@@ -62,6 +62,14 @@ t2 (MkT2 _ (S _)) = 0
 taggedQ :: Tagged -> Nat
 taggedQ (MkTagged n @t q) = case (q :: Q n t) of MkQ -> n
 
+-- A kind signature on a type pattern can mention an earlier retained
+-- argument, for a function and for a constructor field.
+tagFun :: foreach (n :: Nat) -> forall (t :: Tag n). Q n t -> Nat
+tagFun n @(t :: Tag n) q = case (q :: Q n t) of MkQ -> n
+
+taggedK :: Tagged -> Nat
+taggedK (MkTagged n @(t :: Tag n) q) = case (q :: Q n t) of MkQ -> n
+
 -- The kind of t mentions a field that the pattern does not name.
 eZ :: E -> Nat
 eZ (MkE Z @t) = case (MkQ :: Q Z t) of MkQ -> Z
