@@ -173,6 +173,7 @@ import GHC.Builtin.KnownOccs (typeRepIdOcc)
 import GHC.Builtin.Uniques (mkAlphaTyVarUnique)
 import GHC.Builtin.WiredIn.Types
 import GHC.Builtin.WiredIn.Prim
+import Language.Haskell.Syntax.Text (unpackHText)
 
 import GHC.Types.Literal (litValue, mkLitIntWrap, mkLitWordWrap)
 import GHC.Types.Id ( idName, isClassOpId_maybe, isRecordSelector, mkLocalId, mkSysLocalM, setInlinePragma, sourceTableId_maybe, sourceTableKeepsExecutable )
@@ -3089,8 +3090,12 @@ tc_hs_lit_ty mode rn_ty (HsNatural _ lit) exp_kind
            let ty = fromMaybe raw converted
            checkExpKind mode rn_ty ty (typeKind ty) exp_kind
 tc_hs_lit_ty mode rn_ty (HsString _ s) exp_kind
-  = do checkWiredInTyCon typeSymbolKindCon
-       checkExpKind mode rn_ty (mkStrLitTy $ mkFastStringShortText s) typeSymbolKind exp_kind
+  = do list <- tcStringListLiteral exp_kind
+       if list
+         then checkExpKind mode rn_ty (mkPromotedListTy charTy (map mkCharLitTy (unpackHText s)))
+                           (mkListTy charTy) exp_kind
+         else do checkWiredInTyCon typeSymbolKindCon
+                 checkExpKind mode rn_ty (mkStrLitTy $ mkFastStringShortText s) typeSymbolKind exp_kind
 tc_hs_lit_ty mode rn_ty (HsChar _ c) exp_kind
   = do checkWiredInTyCon charTyCon
        checkExpKind mode rn_ty (mkCharLitTy c) charTy exp_kind
@@ -3114,6 +3119,35 @@ tc_hs_lit_ty mode rn_ty lit exp_kind
     prim_lit (HsWordPrim _ n) =
       Just (\platform -> WordPrimTyLit (litValue (mkLitWordWrap platform n)), wordPrimTy)
     prim_lit _ = Nothing
+
+-- | Whether a string literal at this expected kind is a promoted list of
+-- characters. See Note [String literals at a list kind].
+tcStringListLiteral :: ExpKind -> TcM Bool
+tcStringListLiteral (Check expected) = do
+  enabled <- xoptM LangExt.DependentTypes
+  target <- liftZonkM (zonkTcType expected)
+  pure $ enabled && case splitTyConApp_maybe target of
+    Just (tc, [_]) -> tc == listTyCon
+    _ -> False
+tcStringListLiteral (Infer _) = pure False
+
+{- Note [String literals at a list kind]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A string literal in a type has kind Symbol. Under DependentTypes, a string
+literal that GHC checks against a list kind is the promoted list of its
+characters instead, as at the term level, where String is List Char. So
+
+  type S :: String
+  type S = "ab"
+
+gives S = ['a', 'b']. A string literal operand of a closed call is a String
+('closedCallLiteralKind'), so reverse "abc" reduces to "cba". GHC checks the
+element kind against Char, so "ab" at kind List Bool is a kind error.
+
+A Symbol cannot have a list kind, so this changes only programs that GHC
+otherwise rejects. In inference mode, and at the kind Symbol, a string
+literal is still a Symbol.
+-}
 
 -- | Elaborate a literal at a known result kind. See Note [Registered type numerals].
 -- | Elaborate a numeral at the expected kind Int to 'I# n#.
@@ -5906,6 +5940,7 @@ closedConstructorSyntax allow_literals arg = case unLoc (ignoreParens arg) of
   HsExplicitTupleTy _ _ fields -> lengthIs fields 2 && all constructor fields
   HsTyLit _ HsNatural{} -> allow_literals
   HsTyLit _ HsChar{} -> allow_literals
+  HsTyLit _ HsString{} -> allow_literals
   HsKindSig _ operand _ -> constructor operand
   syntax -> case splitHsAppTys syntax of
     (L _ (HsTyVar _ _ (L _ (WithUserRdr _ con))), args)
@@ -5960,11 +5995,13 @@ call stays an ordinary family application, and fT D reduces to D as usual.
 -}
 
 -- | The kind of a literal operand of a closed call. A numeral has the given
--- kind, which is Int at an Int operand and Natural otherwise. An operand
+-- kind, which is Int at an Int operand and Natural otherwise. A string
+-- literal is a String (Note [String literals at a list kind]). An operand
 -- with a kind signature has no literal kind here: the signature decides.
 -- See Note [Int values in closed calls] in GHC.Tc.Gen.ClosedEval.
 closedCallLiteralKind :: Kind -> LHsType GhcRn -> Maybe Kind
 closedCallLiteralKind numeral arg
+  | L _ (HsTyLit _ HsString{}) <- ignoreParens arg = Just (mkListTy charTy)
   | L _ (HsExplicitListTy _ _ elements) <- ignoreParens arg =
       case elements of
         [] -> Just (mkListTy naturalTy)
