@@ -164,6 +164,7 @@ toList (fill 2)
 | Surface language and flags | [GHC User's Guide (`-XDependentTypes`)](../users_guide/exts/dependent_types.rst) |
 | Proposal conformance | [Proposal `#378` and companion proposals](PROPOSAL-378.md) |
 | Status against the Serokell roadmap | [Roadmap status](ROADMAP.md) |
+| Provisional specs for features without an accepted proposal | [Visible forall in pattern synonyms](specs/vdq-pattern-synonyms.md), [visible class variables](specs/visible-class-variables.md) |
 | Typed Core and `.hi` invariants | [Dependent Core specification](CORE.md) |
 | Ambiguities, deviations and known limitations | [Notes on the implementation](IMPLEMENTATION-NOTES.md) |
 | End-to-end runnable examples | [Showcase.hs](Showcase.hs), [Showcase.stdout](Showcase.stdout), [indexed vectors](examples/packed-vector/README.md), [qualified retained functions](examples/qualified-pi/README.md) |
