@@ -347,7 +347,7 @@ termination.
 
 ### L4. Prelude functions with rewrite rules
 
-- **Limit (before flip 7):** when rewrite rules were on (`-O1` and `-O2`),
+- **Former limit:** when rewrite rules were on (`-O1` and `-O2`),
   GHC refused a proof that used the equations of `map` or `(++)` from
   `Prelude` (GHC-83605). For example, this proof compiled at `-O0` and failed
   at `-O1`:
@@ -370,12 +370,14 @@ termination.
   for a function that the call reaches through an unfolding or through the
   right-hand side of an active rule. For example, the boot rule "map"
   rewrites `map` to `build`, so a user rule for `build` makes GHC refuse
-  `l`. The diagnostic names the imported rules. A user rule for `map` in one
-  of the checked shapes (identity, cons and composition traversals) is
-  accepted.
+  `l`. The same check applies to a closed call, such as
+  `map not [True, False]`. The diagnostic names the imported rules, or the
+  function that a rule rewrites. A user rule for `map` in one of the checked
+  shapes (identity, cons and composition traversals) is accepted.
 - **Status:** Implemented for the rules of the boot libraries (tests
-  `NativePreludeRulesProof`, `NativePreludeUserRule`, `NativePreludeBuildRule`
-  and `NativePreludeLocalBuildRule`).
+  `NativePreludeRulesProof`, `NativePreludeUserRule`, `NativePreludeBuildRule`,
+  `NativePreludeLocalBuildRule`, `NativeClosedCallBuildRule` and
+  `NativeClosedCallBuildRuleImported`).
 
 ### L5. A class method with a dictionary from a constraint
 
@@ -404,7 +406,7 @@ termination.
 
 ### L6. Computation over `Int` in types
 
-- **Limit (before flip 7):** a function over `Int` did not compute in a
+- **Former limit:** a function over `Int` did not compute in a
   type. With `addOne :: Int -> Int` and `addOne x = x + 1`, the type
   `addOne 2` stayed stuck, a closed call with an `Int` argument stayed
   stuck, and GHC refused a closed call with an `Int` result, such as

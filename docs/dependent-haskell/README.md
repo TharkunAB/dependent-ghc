@@ -83,7 +83,8 @@ GHC trusts the rewrite rules of the GHC boot libraries, so a proof that uses
 the equations of `map` or `(++)` from `Prelude` also compiles with rewrite
 rules on (`-O1` and `-O2`), without `-fno-enable-rewrite-rules`. GHC refuses
 the proof (GHC-83605) when a user rewrite rule can change a call that it
-uses, and the message names the rule. See entry L4 in the
+uses, and the message names the rule or the function that it rewrites. See
+entry L4 in the
 [notes on the implementation](IMPLEMENTATION-NOTES.md).
 
 ### Compose equality proofs
