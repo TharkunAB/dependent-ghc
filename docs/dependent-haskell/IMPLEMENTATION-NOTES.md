@@ -396,15 +396,26 @@ termination.
 
 ### L6. Computation over `Int` in types
 
-- **Limit:** a function over `Int` does not compute in a type. For example,
-  with `addOne :: Int -> Int` and `addOne x = x + 1`, the type `addOne 2`
-  stays stuck. A closed call with an `Int` argument also stays stuck. GHC refuses a closed call with an
-  `Int` result, such as `length [True, False, True]` (GHC-70565). `Int`
-  numerals promote.
-- **Reason:** the closed evaluator does not support results of type `Int`.
-  The GHC-70565 message lists the supported result types.
-- **Workaround:** use `Natural` or a user-defined natural number type.
-- **Status:** open.
+- **Limit (before flip 7):** a function over `Int` did not compute in a
+  type. With `addOne :: Int -> Int` and `addOne x = x + 1`, the type
+  `addOne 2` stayed stuck, a closed call with an `Int` argument stayed
+  stuck, and GHC refused a closed call with an `Int` result, such as
+  `length [True, False, True]` (GHC-70565).
+- **Resolution:** the closed evaluator supports `Int` as an argument and as
+  a result, also in a list. An `Int` value in a type is `'I# n#`, as for an
+  `Int` numeral. So `addOne 2` reduces to `3`, `fromInt 2` to `S (S Z)`, and
+  `length [True, False, True]` to `3`. A numeral operand has kind `Int` when
+  the function expects `Int`. An operand with a kind signature, such as
+  `compare (2 :: Natural) (3 :: Natural)`, is accepted. See
+  `Note [Int values in closed calls]` in `GHC.Tc.Gen.ClosedEval`.
+- **Still open:** a nullary constant of type `Int` used in a type (`two` in
+  a signature gives GHC-45510, and `double two` stays stuck). A promoted
+  list of bare numerals does not have kind `List Int`: `[1, 2, 3]` at kind
+  `List Int` gives GHC-83865, also outside a closed call, because GHC infers
+  the kind of each element as `Natural`. Write `[1 :: Int, 2 :: Int]`.
+  `Word` and `Integer` are not supported in closed calls.
+- **Status:** Implemented for closed calls (test `NativeClosedCallInt`). The
+  items under **Still open** are open.
 
 ### L7. Homogeneous equality
 
