@@ -321,3 +321,5 @@ test('EarlyClosureCalleeIfaceImporter', extra_files(['EarlyClosureCalleeIfacePro
 test('IndexGivenPmcDirect', normal, compile, ['-dcore-lint -Werror=incomplete-patterns'])
 test('IndexGivenPmcField', normal, compile, ['-dcore-lint -Werror=incomplete-patterns'])
 test('IndexGivenCoerce', normal, compile, ['-dcore-lint'])
+test('IndexGivenOrder', normal, compile, ['-dcore-lint'])
+test('IndexGivenOrientation', normal, compile, ['-dcore-lint'])
