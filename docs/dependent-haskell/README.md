@@ -79,6 +79,10 @@ These proofs compile at `-O0` and `-O2`; GHC checks rewrite-rule interactions
 against each function's published source equations. See the
 [zipper proofs](examples/open-evaluation/PreludeZipRuntime.hs) and
 [map pipeline](examples/open-evaluation/PreludeZipMapRuntime.hs).
+The map pipeline turns off rewrite rules with `-fno-enable-rewrite-rules`.
+With rewrite rules on (`-O1` and `-O2`), GHC refuses a proof that uses the
+equations of `map` or `(++)` from `Prelude` (GHC-83605). See entry L4 in the
+[notes on the implementation](IMPLEMENTATION-NOTES.md).
 
 ### Compose equality proofs
 
@@ -156,6 +160,7 @@ toList (fill 2)
 | --- | --- |
 | Surface language and flags | [GHC User's Guide (`-XDependentTypes`)](../users_guide/exts/dependent_types.rst) |
 | Proposal conformance | [Proposal `#378` and companion proposals](PROPOSAL-378.md) |
+| Status against the Serokell roadmap | [Roadmap status](ROADMAP.md) |
 | Typed Core and `.hi` invariants | [Dependent Core specification](CORE.md) |
 | Ambiguities, deviations and known limitations | [Notes on the implementation](IMPLEMENTATION-NOTES.md) |
 | End-to-end runnable examples | [Showcase.hs](Showcase.hs), [Showcase.stdout](Showcase.stdout), [indexed vectors](examples/packed-vector/README.md), [qualified retained functions](examples/qualified-pi/README.md) |
