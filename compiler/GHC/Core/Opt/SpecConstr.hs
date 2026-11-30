@@ -2861,12 +2861,26 @@ argToPat1 env in_scope val_env pat_ty (Cast arg co) arg_occ arg_str
   where
     Pair ty1 ty2 = coercionKind co
 
+{- Note [SpecConstr and constructor telescopes]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A constructor with a retained field can bind type variables and coercions
+between or after its fields, and the kind of such a type variable can mention
+an earlier field (Note [Constructor telescope after the fields] in
+GHC.Core.DataCon). A specialisation binds the type variables of its call
+pattern before its value arguments, so it would bind such a type variable
+before the field that its kind mentions. Do not specialise on a call pattern
+of such a constructor; worker/wrapper also declines to unbox a retained
+constructor (GHC.Core.Opt.WorkWrap.Utils). A specialisation that binds the
+pattern variables in dependency order would lift this restriction.
+-}
+
   -- Check for a constructor application
   -- NB: this *precedes* the Var case, so that we catch nullary constrs
 argToPat1 env in_scope val_env _pat_ty arg arg_occ _arg_str
   | Just (ConVal _wf (DataAlt dc) args) <- isValue val_env arg
     -- Ignore `_wf` here; see Note [ConVal work-free-ness] (2)
   , not (ignoreDataCon env dc)        -- See Note [NoSpecConstr]
+  , null (dataConTeleBndrs dc)        -- See Note [SpecConstr and constructor telescopes]
   , Just arg_occs <- mb_scrut dc
   = do { let (ty_args, rest_args) = splitAtList (dataConUnivTyVars dc) args
              con_str :: [StrictnessMark]
