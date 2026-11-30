@@ -2350,9 +2350,10 @@ reifyDataCon isGadtDataCon tys dc
   -- RetainedGadtC has no field labels.
   | not (null (dataConRepArgBinders dc)), not (null (dataConFieldLabels dc))
   = noTH NamedRetainedRecordCon (dataConWrapperType dc)
-  -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
-  | any (\b -> ctb_after b < dataConSourceArity dc || isTyVar (ctb_var b)) (dataConTeleBndrs dc)
-  = noTH InteriorConstructorContext (dataConWrapperType dc)
+  -- The Type representation of a telescope suffix has no field bangs.
+  -- See Note [Reifying a constructor telescope].
+  | not (all lazy_bang (teleSuffixBangs dc))
+  = noTH StrictFieldAfterTelescope (dataConWrapperType dc)
   | otherwise
   = do { let -- used for H98 data constructors
              (ex_tvs, theta, arg_tys)
@@ -2450,6 +2451,14 @@ reifyDataCon isGadtDataCon tys dc
                         (reify_context (TH.ForallT [])) (flip (foldr reify_field))
                         remaining late_tvs late_theta suffix (pure result)
                       pure (TH.RetainedGadtC [name] args body) }
+              -- See Note [Reifying a constructor telescope].
+              | not (null ordered_args), Just p0 <- teleSuffixStart dc -> do
+                  { ma <- reifyType unmatchableDataConTy
+                  ; (args, result) <- reify_retained_args
+                      (take p0 ordered_args) (take p0 dcdBangs) (take p0 g_arg_tys)
+                      (\scope -> reifyTeleSuffix ma tvb_subst scope p0 (dataConTeleBndrs dc)
+                                    (drop p0 ordered_args) (drop p0 g_arg_tys) g_res_ty)
+                  ; pure (TH.RetainedGadtC [name] args result) }
               | not (null ordered_args) -> do
                   { (args, result) <- reifyRetainedGadtArgs ordered_args dcdBangs g_arg_tys g_res_ty
                   -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
@@ -2571,11 +2580,18 @@ reifyDataCon isGadtDataCon tys dc
 -- retained binder even when the constructor's field metadata retains it.
 reifyRetainedGadtArgs :: [Maybe Id] -> [TH.Bang] -> [Scaled Type] -> Type
                      -> TcM ([TH.RetainedGadtArg], TH.Type)
-reifyRetainedGadtArgs binders bangs fields result =
+reifyRetainedGadtArgs binders bangs fields result
+  = reify_retained_args binders bangs fields (\scope -> reifyTypeInScope scope result)
+
+-- | Reify retained constructor fields as arguments. The continuation reifies
+-- the rest of the type with the retained fields in scope.
+reify_retained_args :: [Maybe Id] -> [TH.Bang] -> [Scaled Type] -> (NameSet -> TcM TH.Type)
+                    -> TcM ([TH.RetainedGadtArg], TH.Type)
+reify_retained_args binders bangs fields reify_rest =
   assert (binders `equalLength` bangs && binders `equalLength` fields) $
     go emptyNameSet (zip3 binders bangs fields)
   where
-    go scope [] = ([],) <$> reifyTypeInScope scope result
+    go scope [] = ([],) <$> reify_rest scope
     go scope ((binder, bang, Scaled mult ty) : rest) = do
       field_ty <- reifyTypeInScope scope ty
       (arg, rest_scope) <- case binder of
@@ -2587,6 +2603,85 @@ reifyRetainedGadtArgs binders bangs fields result =
                 extendNameSet scope (getName index))
       (args, result') <- go rest_scope rest
       pure (arg : args, result')
+
+{- Note [Reifying a constructor telescope]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A constructor with a retained field can bind telescope binders between or
+after its fields: type variables and equality coercions. See Note
+[Constructor telescope after the fields] in GHC.Core.DataCon. Reify it as a
+quote of the same declaration represents it: the fields before the first
+telescope binder are RetainedGadtC arguments, and the rest is one TH Type,
+with ForEachT for a retained field, a forall for a group of type binders,
+ForallT [] for a group of coercions and an arrow for an ordinary field.
+Then a splice of the reified constructor uses the same conversion as a
+splice of a quote (GHC.ThToHs.cvtRetainedGadtArgs).
+
+A TH Type has no field bangs. A strict or unpacked field after the first
+telescope binder is not reified (StrictFieldAfterTelescope).
+-}
+
+-- | The number of fields before the first telescope binder, when the
+-- constructor has a telescope binder between its fields or a telescope type
+-- binder. See Note [Reifying a constructor telescope].
+teleSuffixStart :: DataCon -> Maybe Int
+teleSuffixStart dc = case dataConTeleBndrs dc of
+  tele@(b : _)
+    | any (\b' -> ctb_after b' < dataConSourceArity dc || isTyVar (ctb_var b')) tele
+    -> Just (ctb_after b)
+  _ -> Nothing
+
+-- | The source bangs of the fields in the reified telescope suffix.
+teleSuffixBangs :: DataCon -> [HsSrcBang]
+teleSuffixBangs dc = maybe [] (\p0 -> drop p0 (dataConSrcBangs dc)) (teleSuffixStart dc)
+
+lazy_bang :: HsSrcBang -> Bool
+lazy_bang (HsSrcBang _ unpack strict) = not (isSrcUnpacked unpack) && not (isSrcStrict strict)
+
+-- | Reify the fields and telescope binders from position n on as one TH
+-- Type. The first argument is the matchability of a forall group.
+-- See Note [Reifying a constructor telescope].
+reifyTeleSuffix :: TH.Type -> Subst -> NameSet -> Int -> [ConTeleBndr] -> [Maybe Id]
+                -> [Scaled Type] -> Type -> TcM TH.Type
+reifyTeleSuffix ma subst = go
+  where
+    go scope n tele binders fields result
+      | (here@(b : _), later) <- span ((<= n) . ctb_after) tele
+      , (grp, rest_here) <- span (same_sort b) here
+      = do { rest <- go scope n (rest_here ++ later) binders fields result
+           ; reify_group scope grp rest }
+    go scope _ [] [] [] result = reifyTypeInScope scope result
+    go scope n tele (Just index : bs) (Scaled _ ty : fs) result = do
+      domain <- reifyTypeInScope scope ty
+      TH.ForEachT TH.BndrReq (reifyName index) domain
+        <$> go (extendNameSet scope (getName index)) (n + 1) tele bs fs result
+    go scope n tele (Nothing : bs) (Scaled mult ty : fs) result = do
+      mult' <- reifyTypeInScope scope mult
+      domain <- reifyTypeInScope scope ty
+      TH.AppT (TH.AppT (TH.AppT TH.MulArrowT mult') domain)
+        <$> go scope (n + 1) tele bs fs result
+    go _ _ _ _ _ _ = panic "reifyTeleSuffix: misaligned telescope"
+
+    sort_of b | isCoVar (ctb_var b)               = 0 :: Int
+              | isVisibleForAllTyFlag (ctb_vis b) = 1
+              | otherwise                         = 2
+    same_sort b1 b2 = sort_of b1 == sort_of b2
+
+    reify_group scope grp@(b : _) rest
+      | isCoVar (ctb_var b)
+      = do { ctxt <- mapM (reifyTypeInScope scope . substTy subst . varType . ctb_var) grp
+           ; pure (TH.ForallT [] ctxt rest) }
+      | isVisibleForAllTyFlag (ctb_vis b)
+      = do { tvs <- mapM (tv_bndr scope ()) grp
+           ; pure (TH.ForallMatchT ma (TH.ForallVisT tvs rest)) }
+      | otherwise
+      = do { tvs <- mapM (tv_bndr scope TH.SpecifiedSpec) grp
+           ; pure (TH.ForallMatchT ma (TH.ForallT tvs [] rest)) }
+    reify_group _ [] _ = panic "reifyTeleSuffix: empty group"
+
+    tv_bndr :: NameSet -> flag -> ConTeleBndr -> TcM (TH.TyVarBndr flag)
+    tv_bndr scope flag b
+      = TH.KindedTV (reifyName (ctb_var b)) flag
+          <$> reifyKindInScope scope (substTy subst (tyVarKind (ctb_var b)))
 
 mkDataConI :: DataCon -> TcM TH.Info
 mkDataConI dc

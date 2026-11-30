@@ -179,8 +179,9 @@ Proposal #378 does not discuss this topic.
   binders together with a prefix context or a prefix existential are not
   supported yet. CorePrep cannot yet pass a constructed index, such as
   `S Z`, to a field whose later type binder has a kind that mentions it; a
-  variable index works. Template Haskell does not reify these
-  constructors.
+  variable index works. Template Haskell reifies these constructors in
+  the form of a quote of the same declaration; a strict or unpacked field
+  after a telescope binder is not reified yet.
 
 ### C2. A result index computed from a retained field
 

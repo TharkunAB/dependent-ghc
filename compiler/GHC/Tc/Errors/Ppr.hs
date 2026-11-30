@@ -8384,7 +8384,7 @@ pprTHReifyError = \case
            DataConVisibleForall    -> (False, text "visible forall in the type of a data constructor")
            FirstClassExistential   -> (False, text "first-class existential type")
            MachineIntTypeLiteral   -> (False, text "machine integer type literal")
-           InteriorConstructorContext -> (False, text "constructor with an interior context")
+           StrictFieldAfterTelescope -> (False, text "constructor with a strict field after a telescope binder")
            NamedRetainedRecordCon  -> (False, text "a named retained record constructor")
 
 pprTypedTHError :: TypedTHError -> DecoratedSDoc
