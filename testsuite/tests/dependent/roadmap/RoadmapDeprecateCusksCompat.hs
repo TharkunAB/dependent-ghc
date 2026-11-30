@@ -1,8 +1,8 @@
 -- Roadmap card deprecate-cusks: -Wcompat includes -Wcusks, so this module fails with -Wcompat -Werror.
 -- Desired: GHC rejects this module with the diagnostic code in the .stderr file.
--- GHC does not do this yet, so the test is marked as expected to fail.
+-- This works now; the test guards it.
 {-# LANGUAGE Haskell2010, PolyKinds, KindSignatures #-}
-module RoadmapDeprecateCusksBroken where
+module RoadmapDeprecateCusksCompat where
 
 import Data.Kind (Type)
 
