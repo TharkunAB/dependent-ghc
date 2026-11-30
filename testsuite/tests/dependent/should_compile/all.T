@@ -342,3 +342,4 @@ test('NativeDepCaseKindDependentPrice', normal, compile, ['-dcore-lint -Wincompl
 test('NativeFoldrEmptyList', normal, compile, ['-dcore-lint'])
 test('NativeFoldrEmptyListO1', [extra_files(['NativeFoldrEmptyList.hs'])], multimod_compile, ['NativeFoldrEmptyList', '-v0 -O1 -dcore-lint'])
 test('NativeStringLiteralKind', normal, compile, ['-dcore-lint'])
+test('RetainedConFlatFields', normal, compile, ['-dcore-lint'])
