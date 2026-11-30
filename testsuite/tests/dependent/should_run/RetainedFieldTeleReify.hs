@@ -40,7 +40,8 @@ $(do
            , copy ''W 'MkW ["index"]
            , copy ''E 'MkE ["index"]
            , copy ''W3 'MkW3 ["index"]
-           , copy ''F 'MkF ["field", "index"] ])
+           , copy ''F 'MkF ["field", "index"]
+           , copy ''T2 'MkT2 ["index", "field"] ])
 
 ix2 :: Ix2 -> Int
 ix2 (MkIx2 n @t q) = case (q :: Q n t) of MkQ -> natToInt n
@@ -60,6 +61,12 @@ w32 (MkW32 n b x) = show (natToInt n)
 mkW32 :: foreach (n :: Nat) -> W32 n
 mkW32 n = MkW32 n Char 'w'
 
+mkT22 :: foreach (n :: Nat) -> T22 (S n)
+mkT22 n = MkT22 n MkBox
+
+t22 :: T22 m -> Int
+t22 (MkT22 n MkBox) = natToInt n
+
 f2 :: F2 -> Int
 f2 (MkF2 i n @t q) = case (q :: Q n t) of MkQ -> i + natToInt n
 
@@ -70,3 +77,4 @@ main = do
   print (e2 (mkE2 two))
   putStrLn (w32 (mkW32 two))
   print (f2 (MkF2 40 two @MkTag MkQ))
+  print (t22 (mkT22 two))
