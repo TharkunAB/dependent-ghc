@@ -74,3 +74,14 @@ eTag (MkE n @t) = case (MkQ :: Q n t) of MkQ -> n
 -- A type binder and a coercion at the same position.
 unboxAt :: Box a -> a
 unboxAt (MkBox _ @b x) = (x :: b)
+
+-- A constructor pattern on the field refines the type of a later field
+-- whose type mentions the type binder. The kind of the binder changes
+-- along the refinement.
+refineQ :: Tagged -> Int
+refineQ (MkTagged Z q) = case q of MkQ -> 0
+refineQ _ = 1
+
+taggedZ :: Tagged -> Nat
+taggedZ (MkTagged Z @t q) = case (q :: Q Z t) of MkQ -> Z
+taggedZ (MkTagged n _) = n

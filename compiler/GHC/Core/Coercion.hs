@@ -98,6 +98,7 @@ module GHC.Core.Coercion (
         -- ** Lifting
         liftCoSubst, liftCoSubstTyVar, liftCoSubstWith, liftCoSubstWithEx,
         emptyLiftingContext, extendLiftingContext, extendLiftingContextAndInScope,
+        extendLiftingContextEx,
         liftCoSubstVarBndrUsing, isMappedByLC, extendLiftingContextCvSubst,
         updateLCSubst,
 

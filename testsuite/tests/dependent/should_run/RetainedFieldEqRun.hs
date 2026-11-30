@@ -8,7 +8,14 @@ import RetainedFieldEqLib
 -- Type patterns bind the type binders after the fields. Two equations
 -- bind the binder with different names.
 ixTagged :: Ix -> Int
+ixTagged (MkIx Z @t q) = case (q :: Q Z t) of MkQ -> 0
 ixTagged (MkIx n @u (_ :: Q n u)) = natToInt n
+
+-- A constructor pattern on the field refines a later field type that
+-- mentions the type binder.
+ixZero :: Ix -> Bool
+ixZero (MkIx Z q) = case q of MkQ -> True
+ixZero _ = False
 
 tailTag :: Tail -> Int
 tailTag (MkTail Z @t) = case (MkQ :: Q Z t) of MkQ -> 0
@@ -51,3 +58,5 @@ main = do
   let three = intToNat 3 in print (ixTagged (MkIx three @MkTag MkQ))
   let one = intToNat 1 in print (tailTag (MkTail one @MkTag))
   let zero = intToNat 0 in print (tailTag (MkTail zero @MkTag))
+  let zero = intToNat 0 in print (ixZero (MkIx zero @MkTag MkQ))
+  let one = intToNat 1 in print (ixZero (MkIx one @MkTag MkQ))
