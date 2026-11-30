@@ -133,6 +133,10 @@ test('DepInstalledBootIfaceDb',
                    'WrongPairRule.hs'])],
      makefile_test, ['DepInstalledBootIfaceDb'])
 
+test('DepHoleFitsPackageDb',
+     [req_host_target_ghc, req_interp, only_ways(['normal']), extra_files(['package_hole_fits'])],
+     makefile_test, ['DepHoleFitsPackageDb'])
+
 test('DepPackageFacadeDb',
      [req_host_target_ghc, only_ways(['normal']),
       extra_files(['package_facade_db', 'PackedVecLibrary.hs', 'RetainedCharVector.hs',

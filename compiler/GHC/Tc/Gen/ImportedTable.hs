@@ -12,7 +12,10 @@ import GHC.Core (CoreExpr, Expr(Var), flattenBinds)
 import GHC.Core.FVs (exprSomeFreeVarsList)
 import GHC.Core.Rules.Trust (bootRuleUnit)
 import GHC.Core.TyCon (closedFamilyTyConCoAxiom_maybe)
-import GHC.Driver.Env (HscEnv, hsc_HUG, hsc_all_home_unit_ids, hsc_units)
+import GHC.Driver.Env (HscEnv(hsc_type_env_vars), hsc_HUG, hsc_all_home_unit_ids, hsc_units)
+import GHC.Driver.Env.KnotVars (emptyKnotVars)
+import GHC.Data.FastString (fsLit)
+import GHC.Types.SrcLoc (mkRealSrcLoc, realSrcLocSpan)
 import GHC.Unit.Home.Graph (lookupHugByModule)
 import GHC.Unit.Home.ModInfo (hm_iface)
 import GHC.Iface.Env (lookupOrig)
@@ -29,7 +32,7 @@ import GHC.Types.Name (getOccName, isExternalName, nameModule_maybe)
 import GHC.Types.Name.Env (lookupNameEnv, mkNameEnv)
 import GHC.Types.Name.Occurrence (mkSourceTableOcc, sourceTableTermOcc)
 import GHC.Types.Name.Set (elemNameSet, emptyNameSet, extendNameSet, mkNameSet, unitNameSet)
-import GHC.Types.SourceFile (isHsBootOrSig)
+import GHC.Types.SourceFile (HscSource(HsSrcFile), isHsBootOrSig)
 import GHC.Types.TyThing (TyThing(..))
 import GHC.Types.TypeEnv (emptyTypeEnv, extendTypeEnvList, lookupTypeEnv)
 import GHC.Types.Var (Id, idDetails, isId, setIdDetails)
@@ -92,7 +95,11 @@ type. GHC then builds the table `T:f` on the importer side, from the Core of
 
 * The certification can start while GHC typechecks a declaration that
   mentions M.T:f. So it must not force the things in the external package
-  state: it looks up only the names that the interface of M declares.
+  state: it looks up only the names that the interface of M declares. It
+  can also start inside `dontLeakTheHUG` in GHC.Iface.Load, which replaces
+  the interactive context and the knot variables of the session with panics
+  in --make mode and in GHCi. So it runs in its own TcM for M, with no knot
+  variables, and does not read the interactive context.
 
 * A module of a home unit can change in the same build. Its unfoldings are
   in its ABI hash, but its simplified Core is not (the interface hash does
@@ -137,7 +144,10 @@ certifyImportedModule :: HscEnv -> Module -> IO ()
 certifyImportedModule hsc_env mod
   | isHoleModule mod || isInteractiveModule mod = pure ()
   | (installed, Nothing) <- getModuleInstantiation mod
-  = void $ initTcInteractive NoTcMPlugins hsc_env $ do
+  -- Use neither the interactive context nor the knot variables of the
+  -- session: importDecl can run this inside dontLeakTheHUG in
+  -- GHC.Iface.Load, which replaces both with panics.
+  = void $ initTc NoTcMPlugins (hsc_env { hsc_type_env_vars = emptyKnotVars }) HsSrcFile False mod loc $ do
       let home = toUnitId (moduleUnit mod) `Set.member` hsc_all_home_unit_ids hsc_env
       from_hpt <- liftIO $ lookupHugByModule mod (hsc_HUG hsc_env)
       loaded <- case from_hpt of
@@ -215,6 +225,7 @@ certifyImportedModule hsc_env mod
   | otherwise = pure ()
   where
     doc = text "imported source tables"
+    loc = realSrcLocSpan (mkRealSrcLoc (fsLit "<imported source tables>") 1 1)
     isCallee v = isId v && isExternalName (idName v) && isNothing (isDataConId_maybe v)
     isUserRule r = ifRuleKind r `notElem` [IfaceAutoRule, IfaceRetainedAutoRule]
                    && not (isNeverActive (ifActivation r))
