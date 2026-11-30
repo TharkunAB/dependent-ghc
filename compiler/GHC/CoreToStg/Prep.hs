@@ -1253,13 +1253,25 @@ nameNativeConstructorArgs platform expr
                  ty' = applyTypeToArgs ty [Var marker]
            ; build ty' (App app atom) ((marker, marker_co) : transport)
                    (wrap . wrap_arg) rest }
+      | Type arg_ty <- arg
+      , ForAllTy _ (Bndr binder _) _ <- coreFullView ty
+      , mentions_marker transport (varType binder)
+      -- See Note [Naming later retained domains].
+      = do { kind_co <- liftNativeIndexTransport platform "a dependent erased binder kind"
+                          transport (varType binder)
+           ; unique <- getUniqueM
+           ; let marker = mkTyVar (mkSystemName unique (mkTyVarOccFS (fsLit "retained_type_template")))
+                                  (varType binder)
+                 prepared_ty = arg_ty `mkCastTy` mkSymCo kind_co
+                 marker_co = mkGReflLeftCo Nominal arg_ty (mkSymCo kind_co)
+           ; build (piResultTy ty (mkTyVarTy marker)) (App app (Type prepared_ty))
+                   ((marker, marker_co) : transport) wrap rest }
       | Type {} <- arg
-      = do { check_erased_binder ty transport
-           ; build (applyTypeToArgs ty [arg]) (App app arg) transport wrap rest }
+      = build (applyTypeToArgs ty [arg]) (App app arg) transport wrap rest
       | Just (_, _, _, arg_ty, res_ty) <- splitFunTy_maybe ty
       = apply_argument arg_ty res_ty
       | Coercion {} <- arg
-      = do { check_erased_binder ty transport
+      = do { check_coercion_binder ty transport
            ; build (applyTypeToArgs ty [arg]) (App app arg) transport wrap rest }
       | otherwise = pprPanic "nameNativeConstructorArgs: application type" (ppr ty $$ ppr expr)
       where
@@ -1277,10 +1289,14 @@ nameNativeConstructorArgs platform expr
                ; let arg' = mkCast arg (mkSymCo (mkSubCo co))
                ; build res_ty (App app arg') transport wrap rest }
 
-    check_erased_binder ty transport
+    mentions_marker transport kind
+      = any (\(index, _) -> anyFreeVarsOfType (== index) kind) transport
+
+    -- See Note [Naming later retained domains].
+    check_coercion_binder ty transport
       | ForAllTy _ma binder _ <- coreFullView ty
-      , any (\(index, _) -> anyFreeVarsOfType (== index) (varType (binderVar binder))) transport
-      = nativeIndexTransportError "a dependent erased binder kind"
+      , mentions_marker transport (varType (binderVar binder))
+      = nativeIndexTransportError "a dependent coercion binder"
       | otherwise = return ()
 
 -- | Name a scalar index and prove its prepared-to-original equality.
@@ -1567,6 +1583,29 @@ with a variable. In particular, a TypeRep
 witness can share an application with a constructed index. See
 Note [Vacuous retained applications] in GHC.Core.Utils.
 
+An erased type argument can also depend on a named index. For example, in
+
+  f :: foreach (n :: Nat) -> forall (i :: Fin n). P n i -> Box
+  f (S Z) @FZ MkP
+
+the kind of i mentions n. Lift the binder kind to
+kappa : K_prepared ~N K_original and apply the prepared function to
+@(ty |> sym kappa). This is the cast of pushCoTyArg in GHC.Core.Opt.Arity.
+Continue the template at a fresh TyVar marker of the template kind. Its
+marker relation is GRefl N ty (sym kappa) : (ty |> sym kappa) ~ ty, at kinds
+K_prepared and K_original. Later domains and the result type then lift
+through this marker like through a retained marker. A TyVar marker occurs in
+the template as TyVarTy, and its endpoints go in the type substitution.
+
+A coercion argument whose binder kind mentions a named index would need a
+CoVar marker with a coercion between coercions. Such a binder is dependent
+only when a later type casts by it. A source program does not produce one:
+GHC does not use an equality context to check the kind of a field type, and
+a data constructor cannot mention a binder after a field in its result type.
+An equality context after a retained field gives a non-dependent coercion
+argument, which an arrow transports. Thus CorePrep still reports a dependent
+coercion binder as unsupported.
+
 The builder prepends marker relations. Reverse that list before constructing
 template TyVars: each later template kind needs the completed earlier prefix.
 
@@ -1609,14 +1648,17 @@ liftNativeIndexTransport platform context transport ty
     -- See Note [Naming later retained domains].
     relevant = reverse (filter (\(index, _) -> anyFreeVarsOfType (== index) ty) transport)
     left_ty = instantiate coercionLKind
+    -- A marker is a retained Id, or a TyVar for an erased type argument.
+    -- See Note [Naming later retained domains].
     instantiate endpoint
-      = substTy (Subst in_scope bindings emptyVarEnv emptyVarEnv) ty
+      = substTy (Subst in_scope id_bindings tv_bindings emptyVarEnv) ty
       where
         in_scope = mkInScopeSet (tyCoVarsOfType ty `unionVarSet`
                                 unionVarSets (map (tyCoVarsOfCo . snd) relevant))
-        bindings = mkVarEnv [(index, mapNativeIndexWithNatural (Just . mkNaturalExpr platform)
-                                     (const (endpoint co)) (Var index))
-                           | (index, co) <- relevant]
+        id_bindings = mkVarEnv [(index, mapNativeIndexWithNatural (Just . mkNaturalExpr platform)
+                                        (const (endpoint co)) (Var index))
+                               | (index, co) <- relevant, isId index]
+        tv_bindings = mkVarEnv [(marker, endpoint co) | (marker, co) <- relevant, isTyVar marker]
 
     -- Each later template kind uses the completed earlier prefix.
     template earlier (index, _) =
@@ -1625,7 +1667,9 @@ liftNativeIndexTransport platform context transport ty
              Nothing -> nativeIndexTransportError context
          ; unique <- getUniqueM
          ; let binder = mkTyVar (mkSystemName unique (mkTyVarOccFS (fsLit "retained"))) kind
-         ; return (earlier ++ [(TermVarTy index, binder)]) }
+               source | isTyVar index = mkTyVarTy index
+                      | otherwise     = TermVarTy index
+         ; return (earlier ++ [(source, binder)]) }
 
 -- | Report the remaining coercion boundary without fabricating index evidence.
 nativeIndexTransportError :: String -> UniqSM a
