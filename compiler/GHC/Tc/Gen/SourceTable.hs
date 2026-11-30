@@ -86,7 +86,8 @@ import GHC.Data.OrdList (fromOL)
 import GHC.Driver.Backend (backendGeneratesCode)
 import GHC.Driver.Config (initSimpleOpts)
 import GHC.Driver.DynFlags (DynFlags(ghcMode, homeUnitId_), isOneShot, unitSettings)
-import GHC.Driver.Env (hsc_HUG, hsc_home_unit, hsc_units, hugRuleInterfacesBelow, hugRulesBelow, lookupIfaceByModuleHsc, visibleUnloadedSourceRuleHeads)
+import GHC.Driver.Env (hsc_HUG, hsc_home_unit, hsc_hooks, hsc_units, hugRuleInterfacesBelow, hugRulesBelow, lookupIfaceByModuleHsc, visibleUnloadedSourceRuleHeads)
+import GHC.Driver.Hooks (importedSourceTablesHook)
 import GHC.Driver.Plugins (hasActiveLatePlugins)
 import GHC.Driver.Session
   ( GeneralFlag(Opt_EnableRewriteRules, Opt_Hpc, Opt_WriteIfSimplifiedCore, Opt_WriteInterface, Opt_WriteSourceEquations)
@@ -240,7 +241,17 @@ isBootModuleReady mod = do
 lookupBootModuleIdMaybe :: Module -> OccName -> TcM (Maybe Id)
 lookupBootModuleIdMaybe mod occ = do
   ready <- isBootModuleReady mod
-  if not ready then pure Nothing else lookupOrig mod occ >>= tcLookupIdMaybe
+  if not ready then pure Nothing else do
+    certifyModuleTables mod
+    lookupOrig mod occ >>= tcLookupIdMaybe
+
+-- | Certify the source tables of a module of another unit that publishes no
+-- tables, so that a lookup of one of its functions sees its table.
+-- See Note [Source tables of imported functions] in GHC.Tc.Gen.ImportedTable.
+certifyModuleTables :: Module -> TcM ()
+certifyModuleTables mod = do
+  hsc_env <- getTopEnv
+  forM_ (importedSourceTablesHook (hsc_hooks hsc_env)) $ \certify -> liftIO (certify hsc_env mod)
 
 recordSourceTableUse :: TcGblEnv -> Name -> TcM ()
 recordSourceTableUse env name =

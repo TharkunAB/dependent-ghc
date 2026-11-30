@@ -8,7 +8,7 @@ module GHC.Tc.Gen.ImportedTable
 
 import GHC.Prelude
 
-import GHC.Core (CoreExpr, flattenBinds)
+import GHC.Core (CoreExpr, Expr(Var), flattenBinds)
 import GHC.Core.TyCon (closedFamilyTyConCoAxiom_maybe)
 import GHC.Driver.Env (HscEnv, hsc_all_home_unit_ids)
 import GHC.Iface.Env (lookupOrig)
@@ -24,7 +24,7 @@ import GHC.Types.InlinePragma (isNeverActive)
 import GHC.Types.Name (getOccName, isExternalName, nameModule_maybe)
 import GHC.Types.Name.Env (lookupNameEnv, mkNameEnv)
 import GHC.Types.Name.Occurrence (sourceTableTermOcc)
-import GHC.Types.Name.Set (elemNameSet, emptyNameSet, mkNameSet)
+import GHC.Types.Name.Set (elemNameSet, emptyNameSet, extendNameSet, mkNameSet, unitNameSet)
 import GHC.Types.SourceFile (isHsBootOrSig)
 import GHC.Types.TyThing (TyThing(..))
 import GHC.Types.TypeEnv (emptyTypeEnv, extendTypeEnvList, lookupTypeEnv)
@@ -56,7 +56,9 @@ type. GHC then builds the table `T:f` on the importer side, from the Core of
   -fwrite-if-simplified-core writes. GHC builds the boot libraries with this
   flag, so their interfaces give the Core of every function, also of
   recursive functions such as `map`. If the interface has no Core of `f`,
-  calls of `f` in types stay stuck.
+  calls of `f` in types stay stuck. The simplifier can make `f` an alias of
+  another function of M, as in `id = breakpoint`. Then `f` takes the Core of
+  that function.
 
 * `certifyImportedModule` gives the Core of all top-level functions of M to
   `caseTablesFromCore`. These are the checks that M would run for its case
@@ -87,6 +89,9 @@ type. GHC then builds the table `T:f` on the importer side, from the Core of
 * A declaration of an importer that mentions M.T:f, its axiom or a companion
   family needs a fingerprint for that name. The interface of M has none, so
   `importedTableOwnerHash` in GHC.Iface.Recomp uses the fingerprint of `f`.
+
+* Other code that looks up a function of M by name to use its table, such as
+  `lookupBootModuleIdMaybe` in GHC.Tc.Gen.SourceTable, certifies M first.
 
 * A module with published tables, or with a withheld body, enables
   -XDependentTypes or -fwrite-source-equations. Its interface decides about
@@ -164,7 +169,15 @@ importedModuleCore :: ModIface -> IfL [(Id, CoreExpr)]
 importedModuleCore iface = do
     ty_var <- liftIO (newIORef emptyTypeEnv)
     binds <- tcTopIfaceBindings ty_var (mapMaybe with_rhs simplified ++ unfolded)
-    pure [(b, e) | (b, e) <- flattenBinds binds, isExternalName (idName b)]
+    let pairs = flattenBinds binds
+        core_env = mkNameEnv [(idName b, e) | (b, e) <- pairs]
+        -- The simplifier can make one function an alias of another, as in
+        -- @id = breakpoint@. Take the Core of the other function.
+        unalias seen (Var v)
+          | not (idName v `elemNameSet` seen), Just e <- lookupNameEnv core_env (idName v)
+          = unalias (extendNameSet seen (idName v)) e
+        unalias _ e = e
+    pure [(b, unalias (unitNameSet (idName b)) e) | (b, e) <- pairs, isExternalName (idName b)]
   where
     templates = [ (name, template)
                 | (_, IfaceId { ifName = name, ifIdInfo = items }) <- mi_decls iface

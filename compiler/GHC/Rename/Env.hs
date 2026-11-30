@@ -1436,7 +1436,11 @@ lookupSourceTables legacy_identity (gbl, lcl) term_rdr
                         base_term <- lookupOrig gHC_INTERNAL_BASE composeIdOcc
                         base_iface <- loadInterfaceForName (text "dependent composition") base_term
                         let base_occ = mkSourceTableOcc composeIdOcc
-                        if isJust (mi_hash_fn base_iface base_occ)
+                        liftIO (certifyImportedModule hsc_env gHC_INTERNAL_BASE)
+                        base_table <- lookupOrig gHC_INTERNAL_BASE base_occ
+                        base_eps <- getEps
+                        if isJust (mi_hash_fn base_iface base_occ) ||
+                           isJust (lookupTypeEnv (eps_PTE base_eps) base_table)
                           then Just <$> lookupOrig gHC_INTERNAL_BASE base_occ
                           else return Nothing
                       _ -> do
