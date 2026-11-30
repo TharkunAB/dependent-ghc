@@ -2844,8 +2844,11 @@ tcHsType mode rn_ty@(HsExplicitListTy _ _ tys) exp_kind
        checkExpKind mode rn_ty ty kind exp_kind
 
   | otherwise
-  = do { tks <- mapM (tc_infer_lhs_type mode) tys
-       ; (taus', kind) <- unifyKinds mode tys tks
+  = do { element <- explicitListElementKind exp_kind
+       ; (taus', kind) <- case element of
+           Just kind -> (, kind) <$> mapM (\ty -> tc_check_lhs_type mode ty kind) tys
+           Nothing -> do { tks <- mapM (tc_infer_lhs_type mode) tys
+                         ; unifyKinds mode tys tks }
        ; let ty = (foldr (mk_cons kind) (mk_nil kind) taus')
        ; checkExpKind mode rn_ty ty (mkListTy kind) exp_kind }
   where
@@ -3053,6 +3056,18 @@ tcHsType mode rn_ty@(XHsType (HsCoreTyRn ty)) exp_kind
            subst = mkTvSubst in_scope (listToUFM_Directly subst_prs)
            ty'   = substTy subst ty
        checkExpKind mode rn_ty ty' (typeKind ty') exp_kind
+
+-- | The element kind Int of an explicit list that GHC checks against the
+-- kind List Int under DependentTypes.
+-- See Note [Kind-checking explicit lists].
+explicitListElementKind :: ExpKind -> TcM (Maybe TcKind)
+explicitListElementKind (Check expected) = do
+  enabled <- xoptM LangExt.DependentTypes
+  target <- liftZonkM (zonkTcType expected)
+  pure $ case splitTyConApp_maybe target of
+    Just (tc, [element]) | enabled, tc == listTyCon, element `tcEqType` intTy -> Just element
+    _ -> Nothing
+explicitListElementKind (Infer _) = pure Nothing
 
 tc_hs_lit_ty :: TcTyMode
              -> HsType GhcRn
@@ -3334,6 +3349,16 @@ Here we want to return (G []), with no instantiation at all.  But since we have
 no lambda in types, we must be careful not to instantiate that `[]`, because we
 can't re-generalise it.  Hence, when kind-checking an explicit list, we need a
 special case for `[]`.
+
+Under DependentTypes, when GHC checks a non-empty explicit list against the
+kind List Int, it checks each element against Int ('explicitListElementKind').
+A numeral at kind Int is an Int value (Note [Int literals in types]), so
+[1, 2] at kind List Int is the list of the Int values 1 and 2. An inferred
+numeral has kind Natural, so with inference [1, 2] does not have kind
+List Int. For any other list kind, GHC infers the kind of each element and
+unifies the kinds, as before. A check against other element kinds changes
+some kind-error diagnostics (for example, the location of the error moves to
+the element), so GHC does it only where a numeral needs it.
 
 Note [Variable Specificity and Forall Visibility]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
