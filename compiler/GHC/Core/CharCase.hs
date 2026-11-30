@@ -20,7 +20,7 @@ import GHC.Builtin.WiredIn.Types
     )
 import GHC.Core (Alt (..), AltCon (..), Bind (..), CoreExpr, Expr (..), collectArgs)
 import GHC.Core.DataCon
-    ( dataConInstOrigArgTys, dataConTyCon, dataConUnivTyVars, dataConUserTyVars
+    ( dataConInstOrigArgTys_maybe, dataConTyCon, dataConUnivTyVars, dataConUserTyVars
     , dataConWorkId, isVanillaDataCon, promoteDataCon, promotedDataConMatchabilityArity
     )
 import GHC.Core.FVs (exprFreeVars)
@@ -215,7 +215,9 @@ literalResult expected expr
         args <- traverse (\case { Type t -> Just t; _ -> Nothing }) ty_args
         guard (all (\t -> noFreeVarsOfType t && isTauTy t) args
                && mkTyConApp tc args `eqType` expected)
-        let field_tys = map scaledThing (dataConInstOrigArgTys dc args)
+        -- A constructor with a retained field can have no flat field types.
+        -- See Note [Retained constructor field telescopes] in GHC.Core.DataCon.
+        field_tys <- map scaledThing <$> dataConInstOrigArgTys_maybe dc args
         guard (length val_args == length field_tys)
         guard (promotedDataConMatchabilityArity dc == 0)
         children <- zipWithM literalResult field_tys val_args

@@ -4744,8 +4744,10 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
           guard (null (tyConStupidTheta tc))
           forM_ (tyConDataCons tc) $ \dc -> do
             guard (isVanillaDataCon dc && dataConUserTyVars dc == dataConUnivTyVars dc)
-            let d_fts = map scaledThing (dataConInstOrigArgTys dc tc_args)
-                spec_row (EmbPatCon dc' _ sub_ps : rest_ps)
+            -- A constructor with a retained field can have no flat field types.
+            -- See Note [Retained constructor field telescopes] in GHC.Core.DataCon.
+            d_fts <- map scaledThing <$> dataConInstOrigArgTys_maybe dc tc_args
+            let spec_row (EmbPatCon dc' _ sub_ps : rest_ps)
                   | dc' == dc = [sub_ps ++ rest_ps | length sub_ps == length d_fts]
                   | otherwise = []
                 spec_row (EmbPatVar _ : rest_ps) =
@@ -4818,7 +4820,7 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
                 | dataConTyCon dc == exp_tc
                 , isVanillaDataCon dc && dataConUserTyVars dc == dataConUnivTyVars dc
                 , eqTypes (map inst z_args) exp_tc_args
-                , let f_tys = map scaledThing (dataConInstOrigArgTys dc exp_tc_args)
+                , Just f_tys <- map scaledThing <$> dataConInstOrigArgTys_maybe dc exp_tc_args
                 , length sub_pats == length f_tys -> do
                     mb_subs <- zipWithM elabEmbPat f_tys sub_pats
                     pure $ do
