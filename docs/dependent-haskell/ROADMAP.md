@@ -88,9 +88,9 @@ Upstream completed.
 | [Visible forall](https://ghc.serokell.io/dh#visible-forall) | Pending | Partial | Aggregate. Kinds, functions and GADTs work. Pattern synonyms and class methods do not. | See the subtasks |
 | [Visible forall in kinds](https://ghc.serokell.io/dh#visible-forall-in-kinds) | Completed | Upstream completed |  | `T16326_Compile1` |
 | [Required type arguments](https://ghc.serokell.io/dh#required-type-arguments) | Completed | Upstream completed |  | `T22326_idv`, `T23738_basic` |
-| [Visible class variables](https://ghc.serokell.io/dh#visible-class-variables) | Pending | Not implemented | The method header `bitSize b :: Int` (Proposal #267) is a parse error. The workaround with an equality constraint works. | None |
+| [Visible class variables](https://ghc.serokell.io/dh#visible-class-variables) | Pending | Not implemented | The method header `bitSize b :: Int` (Proposal #267) is a parse error. The workaround with an equality constraint works. | None; provisional spec: [specs/visible-class-variables.md](specs/visible-class-variables.md) |
 | [Visible forall in GADTs](https://ghc.serokell.io/dh#visible-forall-in-gadts) | Completed | Upstream completed |  | `T25127_data` |
-| [Visible forall in pattern synonyms](https://ghc.serokell.io/dh#visible-forall-in-pattern-synonyms) | Pending | Not implemented | GHC rejects `pattern P :: forall a -> a -> T a` with `pattern P a x = MkT a x`. | None |
+| [Visible forall in pattern synonyms](https://ghc.serokell.io/dh#visible-forall-in-pattern-synonyms) | Pending | Not implemented | GHC rejects `pattern P :: forall a -> a -> T a` with `pattern P a x = MkT a x`. | None; provisional spec: [specs/vdq-pattern-synonyms.md](specs/vdq-pattern-synonyms.md) |
 | [Visibility coercions](https://ghc.serokell.io/dh#visibility-coercions) | Completed | Upstream completed |  | Verified by hand; upstream test not cited |
 | [Nested quantification in GADTs](https://ghc.serokell.io/dh#nested-quantification-in-gadts) | Accepted | Implemented | `forall`, `forall ->` and contexts can follow fields in a prefix constructor. A `forall` after a `foreach` field is not supported yet. | `NativeAlternatingBinders`, `NativeInterleavedForEachForall`, `GadtNestedContextStockOk` |
 | [Embed types](https://ghc.serokell.io/dh#embed-types) | Completed | Upstream completed |  | `T22326_idv` |
@@ -131,6 +131,9 @@ These gaps have no entry yet:
 - `exists` and `some` without the `type` herald in term syntax (syntactic
   unification).
 - Top-level constants in types (function promotion).
-- Visible forall in pattern synonyms and in class methods.
+- Visible forall in pattern synonyms and in class methods. Provisional specs:
+  [visible forall in pattern synonyms](specs/vdq-pattern-synonyms.md) and
+  [visible class variables](specs/visible-class-variables.md). Each needs a
+  GHC proposal before it becomes part of the language.
 
 Evidence marked "verified by hand" needs a regression test.
