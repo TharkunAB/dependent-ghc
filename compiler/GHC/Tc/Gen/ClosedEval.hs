@@ -62,8 +62,8 @@ import GHC.Core.Make
   ( mkCharExpr, mkConsExpr, mkCoreApp, mkCoreApps, mkCoreConWrapApps
   , mkIntExpr, mkListExpr, mkNaturalExpr )
 import GHC.Core.Predicate (getClassPredTys_maybe)
-import GHC.Core.Rules (getRules)
-import GHC.Core.Rules.Trust (bootRuleUnit, trustedClosedRule)
+import GHC.Core.Rules (RuleEnv, emptyRuleEnv, getRules)
+import GHC.Core.Rules.Trust (bootRuleUnit, ruleReach, trustedClosedRule)
 import GHC.Core.TyCo.Rep as TyCoRep
 import GHC.Core.TyCon
 import GHC.Core.Type as Type
@@ -970,10 +970,16 @@ then disagree.
 
 So when rewrite rules are enabled, GHC refuses a closed call (GHC-83605)
 if a function that the call reaches has an active rule that GHC does not
-trust. The call reaches the functions that occur in the call, and the
+trust. The call reaches the functions that occur in the call, the
 functions that occur in the unfoldings and local definitions that it
-reaches. The simplifier can inline only these unfoldings, so a rule can
-rewrite only a call to one of these functions.
+reaches, and the functions in the right-hand side of an active rule for a
+function that it reaches ('ruleReach' in GHC.Core.Rules.Trust). The
+simplifier can inline only these unfoldings and apply only these rules, so
+another rule can rewrite only a call to one of these functions. For
+example, the boot rule "map" rewrites map to build, so a user rule
+"build g = []" makes the term `map not [True, False]` evaluate to [], while
+the closed call gives [False, True]. The source-proof path uses the same
+reach (Note [Rewrite rules and final-Core tables] in GHC.Tc.Gen.SourceTable).
 
 The check sees only the rules that are visible in this module. An
 importer can see an orphan rule that this module does not see, and can
@@ -1020,13 +1026,14 @@ checkClosedCallRules name loc call = do
   rewriting <- goptM Opt_EnableRewriteRules
   env <- getGblEnv
   hsc_env <- getTopEnv
+  -- Without rewrite rules, no rule can rewrite the call.
+  visible <- if rewriting then visibleSourceMethodRules env else pure emptyRuleEnv
   let units = hsc_units hsc_env
-      reached = closedCallReach (tcg_local_open_defs env) call
+      reached = closedCallReach visible (tcg_local_open_defs env) call
       from_boot v = maybe False (bootRuleUnit units . moduleUnitId) (nameModule_maybe (idName v))
       deps = [ (idName v, Nothing, False, [])
              | v <- reached, isExternalName (idName v), not (isDataConWorkId v), not (from_boot v) ]
   when rewriting $ do
-    visible <- visibleSourceMethodRules env
     unloaded <- unloadedSourceRuleHeads env
     let local = sourceRuleOwners (tcg_rules env)
         untrusted = not . trustedClosedRule units
@@ -1074,20 +1081,17 @@ checkClosedCallLocalRules env = do
       forM_ (nameSetElemsStable (reached `intersectNameSet` local)) $ \name ->
         setSrcSpan loc (addErr (TcRnRetainedQuantificationError (RetainedSourceRule name)))
 
--- | The functions that the code of a closed call can reach, in a stable order.
+-- | The functions that the code of a closed call can reach, in a stable order:
+-- through the local definitions, the exposed unfoldings and the right-hand
+-- sides of the active rules ('ruleReach').
 -- See Note [Rewrite rules and closed calls].
-closedCallReach :: NameEnv (Id, Core.CoreExpr) -> Core.CoreExpr -> [Id]
-closedCallReach local_defs call = go emptyVarSet (free call)
+closedCallReach :: RuleEnv -> NameEnv (Id, Core.CoreExpr) -> Core.CoreExpr -> [Id]
+closedCallReach rules local_defs call =
+    ruleReach rules definition isId (exprSomeFreeVarsList isId call)
   where
-    free = exprSomeFreeVarsList isId
-    go _ [] = []
-    go seen (v : vs)
-      | v `elemVarSet` seen = go seen vs
-      | otherwise = v : go (extendVarSet seen v) (definition v ++ vs)
     definition v
-      | Just (_, rhs) <- lookupNameEnv local_defs (idName v) = free rhs
-      | Just template <- Core.maybeUnfoldingTemplate (realIdUnfolding v) = free template
-      | otherwise = []
+      | Just (_, rhs) <- lookupNameEnv local_defs (idName v) = Just rhs
+      | otherwise = Core.maybeUnfoldingTemplate (realIdUnfolding v)
 
 -- | Build the renderer before any nested operand executes.
 closedCallRenderer :: Name -> ClosedCodec -> TcM (Core.CoreExpr -> Core.CoreExpr)

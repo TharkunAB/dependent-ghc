@@ -377,3 +377,7 @@ test('NativePreludeBuildRule',
      extra_files(['NativePreludeBuildRuleProv.hs']),
      multimod_compile_fail, ['NativePreludeBuildRule', '-v0 -O1'])
 test('NativePreludeLocalBuildRule', normal, compile_fail, ['-O1'])
+test('NativeClosedCallBuildRule', normal, compile_fail, ['-O1'])
+test('NativeClosedCallBuildRuleImported',
+     extra_files(['NativePreludeBuildRuleProv.hs']),
+     multimod_compile_fail, ['NativeClosedCallBuildRuleImported', '-v0 -O1'])

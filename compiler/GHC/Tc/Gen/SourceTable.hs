@@ -66,7 +66,7 @@ import GHC.Core.Predicate (classMethodInstTy, getClassPredTys_maybe, isPredTy, m
 import GHC.Core.Reduction (reductionCoercion, reductionReducedType)
 import GHC.Core.RoughMap (RoughMatchTc(RM_KnownTc))
 import GHC.Core.Rules (RuleEnv(..), emptyRuleBase, emptyRuleEnv, extendRuleBaseList, getRules)
-import GHC.Core.Rules.Trust (bootRuleUnit, trustedClosedRule)
+import GHC.Core.Rules.Trust (bootRuleUnit, ruleReach, trustedClosedRule)
 import GHC.Unit.State (UnitState)
 import GHC.Core.SimpleOpt (SimpleOpts, defaultSimpleOpts, simpleOptExpr)
 import qualified GHC.Core.Subst as CoreSubst
@@ -148,7 +148,7 @@ import GHC.Types.Unique.Set (addOneToUniqSet, elementOfUniqSet, emptyUniqSet, mk
 import GHC.Types.Unique.Supply (UniqSupply)
 import GHC.Types.Var (CoVar, Id, VarBndr(..), idDetails, isCoVar, isId, mkTyVar, setIdDetails, varName)
 import GHC.Types.Var.Env (InScopeSet, extendInScopeSet, mkInScopeSet, uniqAway)
-import GHC.Types.Var.Set (TyCoVarSet, delVarSet, elemVarSet, emptyVarSet, extendVarSet, intersectVarSet, isEmptyVarSet, mkVarSet)
+import GHC.Types.Var.Set (TyCoVarSet, delVarSet, elemVarSet, emptyVarSet, intersectVarSet, isEmptyVarSet, mkVarSet)
 import GHC.Unit.External (eps_PIT, eps_rule_base)
 import GHC.Unit.Home (homeUnitId)
 import GHC.Unit.Home.Graph (lookupHugByModule)
@@ -968,22 +968,14 @@ activeMapperRules env = filter (not . isNeverActive . ruleActivation) . getRules
 untrustedMapperRules :: UnitState -> RuleEnv -> Id -> [CoreRule]
 untrustedMapperRules units env = filter (not . trustedClosedRule units) . activeMapperRules env
 
--- | The functions that a call of an owner can reach through the exposed
--- unfoldings and the right-hand sides of the active rules, the owner
--- included.
+-- | The global functions that a call of an owner can reach through the
+-- exposed unfoldings and the right-hand sides of the active rules, the owner
+-- included ('ruleReach').
 -- See Note [Rewrite rules and final-Core tables].
 finalCoreReach :: RuleEnv -> Id -> [Id]
-finalCoreReach env owner = go emptyVarSet [owner]
+finalCoreReach env owner =
+    ruleReach env (maybeUnfoldingTemplate . realIdUnfolding) global [owner]
   where
-    go _ [] = []
-    go seen (v : rest)
-      | v `elemVarSet` seen = go seen rest
-      | otherwise = v : go (extendVarSet seen v) (callees v ++ rest)
-    callees v = unfolded v ++ [u | Rule{ru_rhs = rhs} <- activeMapperRules env v
-                                 , u <- exprSomeFreeVarsList global rhs]
-    unfolded v = case maybeUnfoldingTemplate (realIdUnfolding v) of
-      Just template -> exprSomeFreeVarsList global template
-      Nothing -> []
     global u = isId u && isExternalName (idName u) && isNothing (isDataConId_maybe u)
 
 zipFusionRuleHelpers :: Id -> TyCon -> CoreRule -> Maybe (PhaseNum, Id, Id, Id)

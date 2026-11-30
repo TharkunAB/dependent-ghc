@@ -4,12 +4,18 @@ module GHC.Core.Rules.Trust
   ( trustedClosedRule
   , bootRuleUnit
   , bootRulePackages
+  , ruleReach
   ) where
 
 import GHC.Prelude
 
-import GHC.Core (CoreRule (..), isAutoRule, ruleActivation)
+import GHC.Core (CoreExpr, CoreRule (..), isAutoRule, ruleActivation)
+import GHC.Core.FVs (exprSomeFreeVarsList)
+import GHC.Core.Rules (RuleEnv, getRules)
+import GHC.Types.Id (globaliseId)
 import GHC.Types.InlinePragma (isNeverActive)
+import GHC.Types.Var (Id, Var)
+import GHC.Types.Var.Set (elemVarSet, emptyVarSet, extendVarSet, mkVarSet)
 import GHC.Unit.Info (unitPackageNameString)
 import GHC.Unit.State (UnitState, lookupUnitId)
 import GHC.Unit.Types (UnitId, ghcInternalUnitId, moduleUnitId)
@@ -21,6 +27,26 @@ trustedClosedRule _ BuiltinRule{} = True
 trustedClosedRule units rule =
   isAutoRule rule || isNeverActive (ruleActivation rule) ||
   bootRuleUnit units (moduleUnitId (ru_origin rule))
+
+-- | The functions that a call of the roots can reach in optimised code, in a
+-- stable order: the roots, the functions in the definitions that the second
+-- argument gives, and the functions in the right-hand sides of the active
+-- rules for a reached function. The third argument selects the variables to
+-- follow.
+-- See Note [Rewrite rules and closed calls] in GHC.Tc.Gen.ClosedEval.
+ruleReach :: RuleEnv -> (Id -> Maybe CoreExpr) -> (Var -> Bool) -> [Id] -> [Id]
+ruleReach rules definition follow = go emptyVarSet
+  where
+    go _ [] = []
+    go seen (v : vs)
+      | v `elemVarSet` seen = go seen vs
+      | otherwise = v : go (extendVarSet seen v) (callees v ++ vs)
+    callees v = maybe [] (exprSomeFreeVarsList follow) (definition v) ++
+      [ u | Rule{ru_bndrs = bndrs, ru_rhs = rhs, ru_act = act} <- getRules rules (globaliseId v)
+          , not (isNeverActive act)
+          , let bound = mkVarSet bndrs
+          , u <- exprSomeFreeVarsList follow rhs
+          , not (u `elemVarSet` bound) ]
 
 -- | Whether a unit is one of the GHC boot libraries.
 -- See Note [Rewrite rules and closed calls] in GHC.Tc.Gen.ClosedEval.
