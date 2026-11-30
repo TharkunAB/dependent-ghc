@@ -9,8 +9,10 @@ module GHC.Tc.Gen.ImportedTable
 import GHC.Prelude
 
 import GHC.Core (CoreExpr, Expr(Var), flattenBinds)
+import GHC.Core.FVs (exprSomeFreeVarsList)
+import GHC.Core.Rules.Trust (bootRuleUnit)
 import GHC.Core.TyCon (closedFamilyTyConCoAxiom_maybe)
-import GHC.Driver.Env (HscEnv, hsc_all_home_unit_ids)
+import GHC.Driver.Env (HscEnv, hsc_all_home_unit_ids, hsc_units)
 import GHC.Iface.Env (lookupOrig)
 import GHC.Iface.Load (findAndReadIface)
 import GHC.Iface.Syntax
@@ -18,7 +20,7 @@ import GHC.IfaceToCore (tcTopIfaceBindings)
 import GHC.Tc.Gen.SourceTable (CaseTableScope(..), caseTablesFromCore)
 import GHC.Tc.Utils.Monad
 import GHC.Types.Basic (SourceTableOrigin(NominalSourceTable))
-import GHC.Types.Id (idName, sourceTableId_maybe)
+import GHC.Types.Id (idName, isDataConId_maybe, sourceTableId_maybe)
 import GHC.Types.Id.Info (IdDetails(SourceTableId))
 import GHC.Types.InlinePragma (isNeverActive)
 import GHC.Types.Name (getOccName, isExternalName, nameModule_maybe)
@@ -28,19 +30,20 @@ import GHC.Types.Name.Set (elemNameSet, emptyNameSet, extendNameSet, mkNameSet, 
 import GHC.Types.SourceFile (isHsBootOrSig)
 import GHC.Types.TyThing (TyThing(..))
 import GHC.Types.TypeEnv (emptyTypeEnv, extendTypeEnvList, lookupTypeEnv)
-import GHC.Types.Var (Id, idDetails, setIdDetails)
+import GHC.Types.Var (Id, idDetails, isId, setIdDetails)
 import GHC.Unit.External (ExternalPackageState(..))
-import GHC.Unit.Module (Module, getModuleInstantiation, isHoleModule, moduleUnit)
-import GHC.Unit.Module.Env (extendModuleEnv, lookupModuleEnv)
+import GHC.Unit.Module (Module, getModuleInstantiation, isHoleModule, mkModule, moduleUnit)
+import GHC.Unit.Module.Deps (dep_direct_mods)
+import GHC.Unit.Module.Env (elemModuleSet, extendModuleEnv, lookupModuleEnv, mkModuleSet, moduleSetElts)
 import GHC.Unit.Module.ModIface
-import GHC.Unit.Types (IsBootInterface(NotBoot), isInteractiveModule, toUnitId)
+import GHC.Unit.Types (GenWithIsBoot(..), IsBootInterface(NotBoot), isInteractiveModule, toUnitId)
 import GHC.Data.Maybe (MaybeErr(..))
 import GHC.Utils.Outputable (ppr, text, (<+>))
 
 import Control.Monad (void, when)
 import Data.Foldable (toList)
 import Data.IORef (newIORef)
-import Data.Maybe (isJust, mapMaybe)
+import Data.Maybe (isJust, isNothing, mapMaybe)
 import qualified Data.Set as Set
 
 {- Note [Source tables of imported functions]
@@ -63,9 +66,19 @@ type. GHC then builds the table `T:f` on the importer side, from the Core of
 * `certifyImportedModule` gives the Core of all top-level functions of M to
   `caseTablesFromCore`. These are the checks that M would run for its case
   tables. A user rule of M can change a function of M, so the checks treat
-  the rule heads of M as changed. A call of a function of another module
-  uses only a table that the interface of that module declares. So the
-  result does not depend on the order in which GHC certifies modules.
+  the rule heads of M as changed. GHC trusts the rules of the boot libraries
+  (`bootRuleUnit` in GHC.Core.Rules.Trust), so in a module of a boot library
+  no function counts as changed. A rule of another module that can change a
+  call is checked where a type uses the table.
+
+* A call of a function of another module N uses the table that the
+  interface of N declares. If N is below M (in another unit, or a direct
+  import of M in its own unit), GHC first certifies N and uses its tables
+  too. For example, the table of `span` calls the table of `fst`. Both kinds
+  of table depend only on interfaces, so the result does not depend on the
+  order in which GHC certifies modules. A module that is not below M, for
+  example in an import cycle through a boot file, gives only its declared
+  tables.
 
 * The tables keep the names that M would give them, such as M.T:f. GHC adds
   the tables, their axioms and the owners with their new IdDetails to the
@@ -85,6 +98,9 @@ type. GHC then builds the table `T:f` on the importer side, from the Core of
   The ABI hash covers the unfoldings, but not the simplified Core (the
   interface hash does not cover it either). An installed unit does not
   change in a build, so its simplified Core does not change either.
+  OPEN TODO: a package that is rebuilt in place under the same unit id,
+  after a body change that keeps the ABI hash, can leave stale tables in its
+  importers. A fix needs a usage that records the simplified Core.
 
 * A declaration of an importer that mentions M.T:f, its axiom or a companion
   family needs a fingerprint for that name. The interface of M has none, so
@@ -120,20 +136,40 @@ certifyImportedModule hsc_env mod
           Succeeded (iface, _)
             | not (isHsBootOrSig (mi_hsc_src iface)), not (decidesBodies iface) -> do
                 pairs <- initIfaceTcRn $ initIfaceLcl mod doc NotBoot (importedModuleCore iface)
+                -- Certify the modules below M whose functions the Core calls.
+                let below m = m /= mod && (moduleUnit m /= moduleUnit mod || m `elemModuleSet` imported)
+                    imported = mkModuleSet [ mkModule (moduleUnit mod) name
+                                           | (_, uid, GWIB name NotBoot) <- Set.toList (dep_direct_mods (mi_deps iface))
+                                           , uid == toUnitId (moduleUnit mod) ]
+                    callee_mods = moduleSetElts $ mkModuleSet
+                      [ m | (_, e) <- pairs, v <- exprSomeFreeVarsList isCallee e
+                          , Just m <- [nameModule_maybe (idName v)], below m ]
+                liftIO $ mapM_ (certifyImportedModule hsc_env) callee_mods
                 -- Do not force the things of the external package state: the
                 -- declaration that asked for a table of M can be one of them.
                 implicit <- mapM (lookupOrig mod) (concatMap (ifaceDeclImplicitBndrs . snd) (mi_decls iface))
                 eps <- getEps
                 let names = map (ifName . snd) (mi_decls iface) ++ implicit
                     things = mkNameEnv [(n, t) | n <- names, Just t <- [lookupTypeEnv (eps_PTE eps) n]]
-                    heads = mkNameSet [ifRuleHead r | r <- mi_rules iface, isUserRule r]
+                    -- GHC trusts the rules of the boot libraries. A user rule
+                    -- elsewhere is checked where a type uses the table.
+                    -- TODO: that check must also follow the functions that a
+                    -- call reaches through unfoldings and the right-hand sides
+                    -- of rules (finalCoreReach), so that a user rule for build
+                    -- cannot change a call of map.
+                    heads | bootRuleUnit (hsc_units hsc_env) (toUnitId (moduleUnit mod)) = emptyNameSet
+                          | otherwise = mkNameSet [ifRuleHead r | r <- mi_rules iface, isUserRule r]
                     scope = CaseTableScope
                       { cts_public = const True, cts_characters = False
                       , cts_final_core = True, cts_structural = True
                       , cts_changed = Just (\o -> idName o `elemNameSet` heads) }
                     certified m = lookupModuleEnv (eps_source_table_mods eps) m == Just True
+                    current v = case lookupTypeEnv (eps_PTE eps) (idName v) of
+                      Just (AnId c) -> c
+                      _             -> v
                     callee v = case nameModule_maybe (idName v) of
-                      Just m | certified m -> Nothing
+                      Just m | below m -> sourceTableId_maybe (current v)
+                             | certified m -> Nothing
                       _ -> sourceTableId_maybe v
                 (tables, fields) <- updGblEnv (\env -> env { tcg_mod = mod, tcg_semantic_mod = mod
                                                            , tcg_type_env = things
@@ -154,6 +190,7 @@ certifyImportedModule hsc_env mod
   | otherwise = pure ()
   where
     doc = text "imported source tables"
+    isCallee v = isId v && isExternalName (idName v) && isNothing (isDataConId_maybe v)
     isUserRule r = ifRuleKind r `notElem` [IfaceAutoRule, IfaceRetainedAutoRule]
                    && not (isNeverActive (ifActivation r))
 
