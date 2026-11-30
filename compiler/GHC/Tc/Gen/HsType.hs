@@ -1120,6 +1120,26 @@ Use the ordinary type checker with those indices in scope. The annotation
 does not introduce a retained binder or evaluate its operand.
 -}
 
+{- Note [Runtime indices in type patterns]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A type pattern can follow a retained argument that its kind mentions:
+
+  f :: foreach (n :: Nat) -> forall (t :: Tag n). Q n t -> Nat
+  f n @(t :: Tag n) q = n
+
+The same holds for a type binder after a retained constructor field:
+MkIx n @(t :: Tag n) q. The earlier pattern binds n before the type pattern
+is checked, and the renamer resolves n in the kind signature to that term
+variable. Check the kind signature of a binder type pattern (tc_bndr_in_pat)
+with the runtime indices in scope, as for a pattern signature and Note
+[Runtime indices in expression signatures]. Without DependentTypes there
+are no indices, and the check is the stock one.
+
+A unifier type pattern, such as Just @(Q n MkTag), binds its free type
+variables as in stock GHC, so the n there is a new type variable, not the
+term variable.
+-}
+
 -- | Check retained telescopes in function positions of a complete signature.
 -- See Note [Retained Pi type formation] in GHC.Rename.HsType.
 tcCheckRetainedSigType :: Bool -> SkolemInfo -> LHsType GhcRn -> TcKind -> TcM TcType
@@ -10525,8 +10545,12 @@ skippableTyConBinder vis = not (isVisibleTcbVis vis)
 
 -- Check the kind of a type variable binder
 tcHsTvbKind :: HsBndrVar GhcRn -> LHsKind GhcRn -> TcKind -> TcM ()
-tcHsTvbKind bvar kind expected_kind =
-  do { sig_kind <- tcLHsKindSig ctxt kind
+tcHsTvbKind = tcHsTvbKindWith kindLevelMode
+
+-- | Like 'tcHsTvbKind', in the given mode.
+tcHsTvbKindWith :: TcTyMode -> HsBndrVar GhcRn -> LHsKind GhcRn -> TcKind -> TcM ()
+tcHsTvbKindWith mode bvar kind expected_kind =
+  do { sig_kind <- tc_lhs_kind_sig mode ctxt kind
      ; traceTc "tcHsTvbKind:unifying" (ppr sig_kind $$ ppr expected_kind)
      ; discardResult $ -- See Note [discardResult in tcHsTvbKind]
        unifyKind mb_thing sig_kind expected_kind }
@@ -12414,7 +12438,10 @@ tc_bndr_in_pat bndr wcs imp_ns expected_kind = do
                -- and c.f #16033
              bindNamedWildCardBinders wcs $ \ wcs ->
              tcExtendNameTyVarEnv tkv_prs $
-             do { tcHsTvbKind bvar ki expected_kind
+             -- The kind can mention a retained argument bound earlier in the
+             -- pattern: f n @(t :: Tag n). See Note [Runtime indices in type patterns].
+             do { indices <- tcRetainedAmbientIndices RetainedLocalSignatureIndex ki
+                ; tcHsTvbKindWith (kindLevelMode { mode_indices = indices }) bvar ki expected_kind
                 ; pure wcs }
 
       mapM_ emitNamedTypeHole wcs

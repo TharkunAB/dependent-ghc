@@ -11,6 +11,10 @@ ixTagged :: Ix -> Int
 ixTagged (MkIx Z @t q) = case (q :: Q Z t) of MkQ -> 0
 ixTagged (MkIx n @u (_ :: Q n u)) = natToInt n
 
+-- A kind signature on the type pattern mentions the field.
+ixKind :: Ix -> Int
+ixKind (MkIx n @(t :: Tag n) q) = case (q :: Q n t) of MkQ -> natToInt n
+
 -- A constructor pattern on the field refines a later field type that
 -- mentions the type binder.
 ixZero :: Ix -> Bool
@@ -67,5 +71,6 @@ main = do
   putStrLn (showReq (MkReq (S Z) Bool True show))
   putStrLn (reqText (MkReq Z Char 'c' show))
   let three = intToNat 3 in putStrLn (reqText (MkReq three String "s" id))
+  let five = intToNat 5 in print (ixKind (MkIx five @MkTag MkQ))
   let zero = intToNat 0 in print (ixZero (MkIx zero @MkTag MkQ))
   let one = intToNat 1 in print (ixZero (MkIx one @MkTag MkQ))
