@@ -209,12 +209,8 @@ NativeRetainedFamilyGivenFail.hs:73:55: error: [GHC-83865]
         proof :: F xs2 :~: G xs2
           (bound at NativeRetainedFamilyGivenFail.hs:73:16)
 
-NativeRetainedFamilyGivenFail.hs:80:50: error: [GHC-05617]
-    • Could not deduce ‘extent ~ S n0’
-      from the context: extent ~ Z
-        bound by a type expected by the context:
-                   (extent ~ Z) => Maybe Char
-        at NativeRetainedFamilyGivenFail.hs:80:33-78
+NativeRetainedFamilyGivenFail.hs:80:50: error: [GHC-83865]
+    • Couldn't match type ‘Z’ with ‘S n0’
       Expected: Vec Char ((1 :: Nat) + n0)
         Actual: Vec Char extent
     • In the first argument of ‘firstVec’, namely
@@ -223,7 +219,4 @@ NativeRetainedFamilyGivenFail.hs:80:50: error: [GHC-05617]
         ‘(firstVec (replicateNative extent 'x'))’
       In the second argument of ‘gcastWith’, namely
         ‘(Just (firstVec (replicateNative extent 'x')))’
-    • Relevant bindings include
-        proof :: extent :~: Z
-          (bound at NativeRetainedFamilyGivenFail.hs:80:8)
 

@@ -1,17 +1,10 @@
-NativeRetainedReflGivenFail.hs:29:35: error: [GHC-05617]
-    • Could not deduce ‘k ~ KA’
-      from the context: KB _ ~ k
-        bound by a pattern with constructor:
-                   Refl :: forall {k} (a :: k). a :~: a,
-                 in a case alternative
-        at NativeRetainedReflGivenFail.hs:29:18-21
+NativeRetainedReflGivenFail.hs:29:35: error: [GHC-83865]
+    • Couldn't match type ‘KB _2’ with ‘KA’
       Expected: Box KA
         Actual: Box k
     • In the first argument of ‘needsKA’, namely ‘bx’
       In the expression: needsKA bx
       In a case alternative: Just (ViewKB _ Refl) -> needsKA bx
-    • Relevant bindings include
-        bx :: Box k (bound at NativeRetainedReflGivenFail.hs:28:13)
 
 NativeRetainedReflGivenFail.hs:35:36: error: [GHC-05617]
     • Could not deduce ‘_1 ~ T’
@@ -21,7 +14,7 @@ NativeRetainedReflGivenFail.hs:35:36: error: [GHC-05617]
                  in a case alternative
         at NativeRetainedReflGivenFail.hs:35:18-21
       Expected: Box (KB T)
-        Actual: Box k1
+        Actual: Box k
     • In the first argument of ‘needsKBT’, namely ‘bx’
       In the expression: needsKBT bx
       In a case alternative: Just (ViewKB _ Refl) -> needsKBT bx
@@ -29,7 +22,7 @@ NativeRetainedReflGivenFail.hs:35:36: error: [GHC-05617]
 NativeRetainedReflGivenFail.hs:50:35: error: [GHC-83865]
     • Couldn't match type ‘b0’ with ‘_’
       Expected: Box (KB b0)
-        Actual: Box k1
+        Actual: Box k
       ‘b0’ is untouchable
         inside the constraints: ()
         bound by a retained application

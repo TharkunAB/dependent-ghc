@@ -318,3 +318,6 @@ test('EarlyClosureCalleeIfaceDataO1', extra_files(['EarlyClosureCalleeIfaceData.
 test('EarlyClosureCalleeIfaceOpen', normal, compile, ['-dcore-lint'])
 test('EarlyClosureNoCalleeIface', normal, compile, ['-dcore-lint'])
 test('EarlyClosureCalleeIfaceImporter', extra_files(['EarlyClosureCalleeIfaceProvider.hs']), multimod_compile, ['EarlyClosureCalleeIfaceImporter', '-v0 -dcore-lint'])
+test('IndexGivenPmcDirect', normal, compile, ['-dcore-lint -Werror=incomplete-patterns'])
+test('IndexGivenPmcField', normal, compile, ['-dcore-lint -Werror=incomplete-patterns'])
+test('IndexGivenCoerce', normal, compile, ['-dcore-lint'])

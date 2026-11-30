@@ -32,6 +32,7 @@ module GHC.Tc.Solver.InertSet (
     -- * Inert Irreds
     InertIrreds, delIrred, addIrreds, addIrred, foldIrreds,
     findMatchingIrreds, updIrreds, addIrredToCans,
+    orientGivenTermIndex, findIndexGiven,
 
     -- * Kick-out
     KickOutSpec(..), kickOutRewritableLHS,
@@ -58,10 +59,13 @@ import GHC.Tc.Utils.TcType
 import GHC.Types.Var
 import GHC.Types.Var.Env
 import GHC.Types.Var.Set
-import GHC.Types.Unique( hasKey )
+import GHC.Types.Unique( hasKey, getUnique, nonDetCmpUnique )
 import GHC.Types.Basic( SwapFlag(..) )
 
 import GHC.Core.Reduction
+import GHC.Core.Coercion( Coercion, mkSymCo )
+import GHC.Core.Type( isNativeOpaqueValueId, typeKind )
+import GHC.Core.TyCo.FVs( anyFreeVarsOfType )
 import GHC.Core.Predicate
 import qualified GHC.Core.TyCo.Rep as Rep
 import GHC.Core.TyCon
@@ -1538,6 +1542,43 @@ addIrreds extras irreds
 
 addIrred :: IrredCt -> InertIrreds -> InertIrreds
 addIrred extra irreds = irreds `snocBag` extra
+
+-- | Orient a nominal Given on a retained index as @v := rhs@, with
+-- evidence @co :: v ~ rhs@. The right side must not mention @v@. Of two
+-- retained indices, the one with the larger unique is the left side.
+-- See Note [Rewriting with a Given on a retained index] in GHC.Tc.Solver.Rewrite.
+orientGivenTermIndex :: CtEvidence -> Maybe (Id, Type, Coercion)
+orientGivenTermIndex ev
+  | EqPred NomEq lhs rhs <- classifyPredType (ctEvPred ev)
+  , typeKind lhs `tcEqType` typeKind rhs
+  = let co = ctEvCoercion ev
+    in case (lhs, rhs) of
+         (Rep.TermVarTy v1, Rep.TermVarTy v2)
+           | isNativeOpaqueValueId v1, isNativeOpaqueValueId v2, v1 /= v2 ->
+               if nonDetCmpUnique (getUnique v1) (getUnique v2) == GT
+               then Just (v1, rhs, co)
+               else Just (v2, lhs, mkSymCo co)
+         (Rep.TermVarTy v, r)
+           | isNativeOpaqueValueId v, not (anyFreeVarsOfType (== v) r) ->
+               Just (v, r, co)
+         (l, Rep.TermVarTy v)
+           | isNativeOpaqueValueId v, not (anyFreeVarsOfType (== v) l) ->
+               Just (v, l, mkSymCo co)
+         _ -> Nothing
+  | otherwise = Nothing
+
+-- | The first inert Given that orients to @v := rhs@ for this retained
+-- index, with its evidence and @co :: v ~ rhs@.
+-- See Note [Rewriting with a Given on a retained index] in GHC.Tc.Solver.Rewrite.
+findIndexGiven :: InertIrreds -> Id -> Maybe (CtEvidence, Coercion)
+findIndexGiven irreds index = foldr pick Nothing irreds
+  where
+    pick irred rest
+      | ev@CtGiven {} <- irredCtEvidence irred
+      , Just (v, _, co) <- orientGivenTermIndex ev
+      , v == index
+      = Just (ev, co)
+      | otherwise = rest
 
 updIrreds :: (InertIrreds -> InertIrreds) -> InertCans -> InertCans
 updIrreds upd ics = ics { inert_irreds = upd (inert_irreds ics) }

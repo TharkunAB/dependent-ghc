@@ -20,19 +20,19 @@ NativeRetainedPackageDepBad.hs:21:17: error: [GHC-83865]
         leak :: Proxy r (bound at NativeRetainedPackageDepBad.hs:21:1)
 
 NativeRetainedPackageDepBad.hs:24:34: error: [GHC-05617]
-    • Could not deduce ‘_2 ~ S _2’
-      from the context: p ~ PackVec _2 xs
+    • Could not deduce ‘_1 ~ S _1’
+      from the context: p ~ PackVec _1 xs
         bound by a pattern with constructor:
                    PackVec :: forall a. foreach (n :: Nat) -> Vec a n -> PackedVec a,
                  in an equation for ‘wrongProjection’
         at NativeRetainedPackageDepBad.hs:24:1-35
-      Expected: Vec a (S (Length (PackVec _2 xs1)))
-        Actual: Vec a _2
+      Expected: Vec a (S (Length (PackVec _1 xs1)))
+        Actual: Vec a _1
     • In the expression: xs
       In an equation for ‘wrongProjection’:
           wrongProjection (PackVec _ xs) = xs
     • Relevant bindings include
-        xs :: Vec a _2 (bound at NativeRetainedPackageDepBad.hs:24:28)
+        xs :: Vec a _1 (bound at NativeRetainedPackageDepBad.hs:24:28)
 
 NativeRetainedPackageDepBad.hs:31:54: error: [GHC-83865]
     • Couldn't match type ‘m’ with ‘n3’
@@ -47,14 +47,14 @@ NativeRetainedPackageDepBad.hs:31:54: error: [GHC-83865]
         xs :: Vec Int m (bound at NativeRetainedPackageDepBad.hs:31:18)
 
 NativeRetainedPackageDepBad.hs:34:38: error: [GHC-83865]
-    • Couldn't match type ‘_1’ with ‘Z’
+    • Couldn't match type ‘_’ with ‘Z’
       Expected: p Z
-        Actual: p _1
+        Actual: p _
     • In the expression: value
       In an equation for ‘wrongFamilyResult’:
           wrongFamilyResult (Retain _ value) = value
     • Relevant bindings include
-        value :: p _1 (bound at NativeRetainedPackageDepBad.hs:34:29)
+        value :: p _ (bound at NativeRetainedPackageDepBad.hs:34:29)
 
 NativeRetainedPackageDepBad.hs:37:19: error: [GHC-83865]
     • Couldn't match type ‘xs’ with ‘ys2’
@@ -86,19 +86,41 @@ NativeRetainedPackageDepBad.hs:46:21: error: [GHC-83865]
                    -> foreach (ys :: Vec Bool n) -> (xs :~~: VNil) -> VNil :~~: ys
           (bound at NativeRetainedPackageDepBad.hs:46:1)
 
-NativeRetainedPackageDepBad.hs:57:38: error: [GHC-83865]
-    • Couldn't match type ‘_’ with ‘other’
+NativeRetainedPackageDepBad.hs:57:38: error: [GHC-05617]
+    • Could not deduce ‘VNil ~ other’
+      from the context: (Vec Bool Z ~ Vec Bool n, VNil ~ _)
+        bound by a pattern with constructor:
+                   HRefl :: forall {k1} (a :: k1). a :~~: a,
+                 in a case alternative
+        at NativeRetainedPackageDepBad.hs:52:9-13
+      or from: _ ~ _1
+        bound by a pattern with constructor:
+                   Refl :: forall {k} (a :: k). a :~: a,
+                 in a case alternative
+        at NativeRetainedPackageDepBad.hs:53:13-16
+      or from: (Vec Bool n ~ Vec Bool p, _ ~ _1)
+        bound by a pattern with constructor:
+                   HRefl :: forall {k1} (a :: k1). a :~~: a,
+                 in a case alternative
+        at NativeRetainedPackageDepBad.hs:54:17-21
+      or from: (Vec Bool p ~ Vec Bool q, _ ~ _1)
+        bound by a pattern with constructor:
+                   HRefl :: forall {k1} (a :: k1). a :~~: a,
+                 in a case alternative
+        at NativeRetainedPackageDepBad.hs:55:21-25
+      or from: (Vec Bool q ~ Vec Bool r, _ ~ _1)
+        bound by a pattern with constructor:
+                   HRefl :: forall {k1} (a :: k1). a :~~: a,
+                 in a case alternative
+        at NativeRetainedPackageDepBad.hs:56:25-29
+      or from: (Vec Bool r ~ Vec Bool p, _ ~ _1)
+        bound by a pattern with constructor:
+                   HRefl :: forall {k1} (a :: k1). a :~~: a,
+                 in a case alternative
+        at NativeRetainedPackageDepBad.hs:57:29-33
       Expected: Carrier other
-        Actual: Carrier _
+        Actual: Carrier _2
     • In the expression: pay
       In a case alternative: HRefl -> pay
       In the expression: case back of HRefl -> pay
-    • Relevant bindings include
-        pay :: Carrier _ (bound at NativeRetainedPackageDepBad.hs:50:41)
-        back :: _ :~~: _3 (bound at NativeRetainedPackageDepBad.hs:50:32)
-        branch :: _4 :~~: _ (bound at NativeRetainedPackageDepBad.hs:50:18)
-        p3 :: _ :~~: _5 (bound at NativeRetainedPackageDepBad.hs:50:14)
-        wrongLinked :: foreach (other :: Vec Bool Z)
-                       -> Linked n p q r -> Carrier other
-          (bound at NativeRetainedPackageDepBad.hs:49:1)
 

@@ -24,7 +24,6 @@ import GHC.Tc.Types.Evidence
 import GHC.Tc.Utils.TcType ( isMetaTyVar )
 
 import GHC.Types.Basic( SwapFlag(..) )
-import GHC.Types.Unique ( getUnique, nonDetCmpUnique )
 import GHC.Types.Var ( Id )
 import GHC.Types.Var.Set ( elemVarSet, isEmptyVarSet )
 
@@ -142,26 +141,6 @@ try_inert_irreds inerts irred_w@(IrredCt { ir_ev = ev_w, ir_reason = reason })
       , not (anyFreeVarsOfType (== index) ty)
       = Just (swap, index, tc, ty)
     promoted_wanted _ _ _ = Nothing
-
-orientGivenTermIndex :: CtEvidence -> Maybe (Id, Type, Coercion)
-orientGivenTermIndex ev
-  | EqPred NomEq lhs rhs <- classifyPredType (ctEvPred ev)
-  , typeKind lhs `tcEqType` typeKind rhs
-  = let co = ctEvCoercion ev
-    in case (lhs, rhs) of
-         (TermVarTy v1, TermVarTy v2)
-           | isNativeOpaqueValueId v1, isNativeOpaqueValueId v2, v1 /= v2 ->
-               if nonDetCmpUnique (getUnique v1) (getUnique v2) == GT
-               then Just (v1, rhs, co)
-               else Just (v2, lhs, mkSymCo co)
-         (TermVarTy v, r)
-           | isNativeOpaqueValueId v, not (anyFreeVarsOfType (== v) r) ->
-               Just (v, r, co)
-         (l, TermVarTy v)
-           | isNativeOpaqueValueId v, not (anyFreeVarsOfType (== v) l) ->
-               Just (v, l, mkSymCo co)
-         _ -> Nothing
-  | otherwise = Nothing
 
 findInertGivenTermIndex :: InertIrreds -> Id -> Type -> Maybe (Type, Coercion, Bool, InertIrreds)
 findInertGivenTermIndex irreds target rhs_w = go [] (bagToList irreds)

@@ -19,9 +19,9 @@ NativeGadtRetainedSumPayloadRejects.hs:12:72: error: [GHC-83865]
             = makeNested (S Z) (S Z) (VCons True VNil) (VCons False VNil) VNil
 
 NativeGadtRetainedSumPayloadRejects.hs:15:40: error: [GHC-25897]
-    • Couldn't match type ‘requested’ with ‘_5’
+    • Couldn't match type ‘requested’ with ‘_4’
       Expected: Vec a requested
-        Actual: Vec a _5
+        Actual: Vec a _4
       ‘requested’ is a rigid type variable bound by
         the type signature for:
           badBranch :: forall a b (requested :: Nat).
@@ -31,15 +31,15 @@ NativeGadtRetainedSumPayloadRejects.hs:15:40: error: [GHC-25897]
       In an equation for ‘badBranch’:
           badBranch (Later _ (Pair _ (xs, _))) = xs
     • Relevant bindings include
-        xs :: Vec a _5
+        xs :: Vec a _4
           (bound at NativeGadtRetainedSumPayloadRejects.hs:15:29)
         badBranch :: Later a b -> Vec a requested
           (bound at NativeGadtRetainedSumPayloadRejects.hs:15:1)
 
 NativeGadtRetainedSumPayloadRejects.hs:18:33: error: [GHC-25897]
-    • Couldn't match type ‘caller’ with ‘_4’
+    • Couldn't match type ‘caller’ with ‘_3’
       Expected: Vec Bool caller
-        Actual: Vec Bool _4
+        Actual: Vec Bool _3
       ‘caller’ is a rigid type variable bound by
         the type signature for:
           badEscape :: forall (caller :: Nat). Packed Bool -> Vec Bool caller
@@ -48,23 +48,23 @@ NativeGadtRetainedSumPayloadRejects.hs:18:33: error: [GHC-25897]
       In the expression: forward xs
       In an equation for ‘badEscape’: badEscape (Pair _ xs) = forward xs
     • Relevant bindings include
-        xs :: Vec Bool _4
+        xs :: Vec Bool _3
           (bound at NativeGadtRetainedSumPayloadRejects.hs:18:19)
         badEscape :: Packed Bool -> Vec Bool caller
           (bound at NativeGadtRetainedSumPayloadRejects.hs:18:1)
 
 NativeGadtRetainedSumPayloadRejects.hs:21:56: error: [GHC-83865]
-    • Couldn't match type ‘_2’ with ‘_3’
-      Expected: Vec Bool _3
-        Actual: Vec Bool _2
+    • Couldn't match type ‘_1’ with ‘_2’
+      Expected: Vec Bool _2
+        Actual: Vec Bool _1
     • In the second argument of ‘sameLength’, namely ‘ys’
       In the expression: sameLength xs ys
       In an equation for ‘badIndependent’:
           badIndependent (Pair _ xs) (Pair _ ys) = sameLength xs ys
     • Relevant bindings include
-        ys :: Vec Bool _2
+        ys :: Vec Bool _1
           (bound at NativeGadtRetainedSumPayloadRejects.hs:21:36)
-        xs :: Vec Bool _3
+        xs :: Vec Bool _2
           (bound at NativeGadtRetainedSumPayloadRejects.hs:21:24)
 
 NativeGadtRetainedSumPayloadRejects.hs:24:45: error: [GHC-25897]
@@ -145,18 +145,8 @@ NativeGadtRetainedSumPayloadRejects.hs:31:24: error: [GHC-05617]
         xs :: Vec a size
           (bound at NativeGadtRetainedSumPayloadRejects.hs:30:26)
 
-NativeGadtRetainedSumPayloadRejects.hs:34:40: error: [GHC-05617]
-    • Could not deduce ‘retained_field ~ Z’
-      from the context: retained_field ~ S _
-        bound by a pattern with constructor: S :: Nat -> Nat,
-                 in an equation for ‘wrongDirect’
-        at NativeGadtRetainedSumPayloadRejects.hs:34:24-28
-      or from: n ~ retained_field
-        bound by a pattern with constructor:
-                   DirectVec :: forall a.
-                                foreach (n1 :: Nat) -> Vec a n1 -> DirectVec a n1,
-                 in an equation for ‘wrongDirect’
-        at NativeGadtRetainedSumPayloadRejects.hs:34:30
+NativeGadtRetainedSumPayloadRejects.hs:34:40: error: [GHC-83865]
+    • Couldn't match type ‘S _’ with ‘Z’
       Expected: n :~: Z
         Actual: n :~: n
     • In the first argument of ‘Just’, namely ‘Refl’
@@ -164,21 +154,10 @@ NativeGadtRetainedSumPayloadRejects.hs:34:40: error: [GHC-05617]
       In an equation for ‘wrongDirect’:
           wrongDirect (DirectVec (S _) _) = Just Refl
 
-NativeGadtRetainedSumPayloadRejects.hs:38:27: error: [GHC-05617]
-    • Could not deduce ‘_ ~ Z’
-      from the context: Rectangle Z (S Z) ~ Rectangle _1 _
-        bound by a pattern with constructor:
-                   Tile :: forall a.
-                           foreach (rows :: Nat)
-                           -> foreach (columns :: Nat)
-                              -> Vec (Vec a columns) rows -> Tile a (Rectangle rows columns),
-                 in an equation for ‘wrongTile’
-        at NativeGadtRetainedSumPayloadRejects.hs:38:21-22
+NativeGadtRetainedSumPayloadRejects.hs:38:27: error: [GHC-83865]
+    • Couldn't match type ‘S Z’ with ‘Z’
       Expected: Vec (Vec a Z) (S Z)
-        Actual: Vec (Vec a _) _1
+        Actual: Vec (Vec a _5) _6
     • In the expression: xs
       In an equation for ‘wrongTile’: wrongTile (Tile _ _ xs) = xs
-    • Relevant bindings include
-        xs :: Vec (Vec a _) _1
-          (bound at NativeGadtRetainedSumPayloadRejects.hs:38:21)
 
