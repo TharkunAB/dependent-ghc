@@ -409,8 +409,9 @@ data IfaceConDecl
         ifConArgBinders :: [Maybe IfLclName], -- [] for ordinary fields
           -- See Note [Retained constructor fields in interfaces].
         ifConRetainedFlags :: [DepFunTyFlag],
-        ifConTeleBndrs :: [(Int, IfaceBndr)],
-          -- Worker binders after the fields, with the number of fields before each.
+        ifConTeleBndrs :: [(Int, IfaceForAllBndr)],
+          -- Worker binders after the fields, with the number of fields before
+          -- each and its visibility.
           -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
         ifConFields  :: [FieldLabel],  -- ...ditto... (field labels)
         ifConStricts :: [IfaceBang],
@@ -453,10 +454,11 @@ This keeps metadata available while checking recursive interface declarations.
 Local names add no global dependencies. The field types retain their global
 dependencies.
 
-The worker binders after the fields (ifConTeleBndrs) follow all field binders.
-The writer tidies them in the environment of all fields. The reader decodes
-them in the scope of the decoded fields. See Note [Constructor telescope after
-the fields] in GHC.Core.DataCon.
+Each worker binder after a field (ifConTeleBndrs) records the number of
+fields before it and its visibility. The writer tidies the fields and these
+binders in order, and the reader decodes them in order: a later field can
+mention a type binder. See Note [Constructor telescope after the fields] in
+GHC.Core.DataCon.
 
 Agda serializes a telescope as a domain and an abstraction over its tail using
 de Bruijn indices (Norell, 2007), whereas GHC resolves local interface names to
@@ -1818,7 +1820,7 @@ pprIfaceConDecl ss gadt_style tycon tc_binders parent
            | otherwise
            = sep [pp_field_args, arrow <+> pp_gadt_res_ty]
 
-    pp_retained_args [] [] = pprIfaceContextArr [ty | (_, IfaceIdBndr (_, _, ty)) <- tele]
+    pp_retained_args [] [] = pprIfaceContextArr [ty | (_, Bndr (IfaceIdBndr (_, _, ty)) _) <- tele]
                              <+> pp_gadt_res_ty
     pp_retained_args (binder : binders) ((w, ty) : tys)
       = sep [ case binder of
@@ -2347,7 +2349,7 @@ freeNamesIfConDecl (IfCon { ifConUnivTvs = univ_tvs
     fnList freeNamesIfType (map snd arg_tys) &&&
     mkNameSet (map flSelector flds) &&&
     fnList freeNamesIfType (map snd eq_spec) &&& -- equality constraints
-    fnList freeNamesIfBndr (map snd tele) &&&
+    fnList freeNamesIfBndr (map (binderVar . snd) tele) &&&
     fnList freeNamesIfBang bangs
 
 freeNamesIfBang :: IfaceBang -> NameSet

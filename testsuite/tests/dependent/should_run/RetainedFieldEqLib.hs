@@ -88,6 +88,13 @@ data Tail where
 tailSize :: Tail -> Nat
 tailSize (MkTail n) = n
 
+-- A required type binder after a field.
+data Req where
+  MkReq :: foreach (n :: Nat) -> forall (b :: Type) -> b -> (b -> String) -> Req
+
+showReq :: Req -> String
+showReq (MkReq n b x f) = show (natToInt n) ++ ":" ++ f (x :: b)
+
 -- A result index computed from the retained field.
 data CmpA (m :: Nat) (n :: Nat) where
   LTNatA :: foreach (z :: Nat) -> CmpA m (plus m (S z))

@@ -55,6 +55,7 @@ import GHC.Types.Name.Set
 import GHC.Types.Name
 import GHC.Types.ForeignCall
 import GHC.Types.Id
+import GHC.Types.Var ( VarBndr(..) )
 import GHC.Types.Id.Info
 import GHC.Types.InlinePragma
 import GHC.Types.Demand
@@ -853,7 +854,13 @@ mkDataConRep platform dc_bang_opts fam_envs wrap_name data_con
                  mkCoreLams dict_args $
                  mkCoreLams suffix body
                | otherwise = mkCoreTyLams early_tvbs $
-                 mkCoreLams wrap_args (mkCoreTyLams late_tvbs body)
+                 foldr wrap_lam (mkCoreTyLams late_tvbs body) wrap_args
+             -- A required telescope type binder needs a flag cast.
+             -- See Note [Flag cast in data con wrappers] in GHC.Core.DataCon.
+             wrap_lam v body
+               | b : _ <- [b | b <- tele, ctb_var b == v, isVisibleForAllTyFlag (ctb_vis b)]
+               = mkCoreTyLams [Bndr v (ctb_vis b)] body
+               | otherwise = mkCoreLams [v] body
 
        ; return (DCR { dcr_wrap_id = wrap_id
                      , dcr_boxer   = mk_boxer boxers

@@ -1550,11 +1550,11 @@ tcIfaceDataCons tycon_name tycon if_cons
     -- Decode the telescope binders at their positions: a later field can
     -- mention a type binder. See Note [Constructor telescope after the fields]
     -- in GHC.Core.DataCon.
-    tc_retained_args name flags scope n ((after, bndr) : tele) bs args
+    tc_retained_args name flags scope n ((after, Bndr bndr vis) : tele) bs args
       | after <= n
       = bindIfaceBndr bndr $ \var ->
         do { ~(rest, fields, tele') <- tc_retained_args name flags scope n tele bs args
-           ; return (rest, fields, ConTeleBndr after var : tele') }
+           ; return (rest, fields, ConTeleBndr after var (ifaceForAllTyFlag vis) : tele') }
     tc_retained_args _ _ _ _ [] [] [] = return ([], [], [])
     tc_retained_args name flags scope n tele (mb : bs) ((w, ty) : args)
       = do { ~(mult, field_ty) <- forkM (mk_doc name <+> text "retained field") $

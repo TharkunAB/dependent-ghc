@@ -170,13 +170,14 @@ Proposal #378 does not discuss this topic.
   after that field. The coercions have no runtime representation.
 - **Status:** Implemented, together with an existential `forall` after a
   field (Pico's type binders in the telescope; its kind can mention the
-  earlier fields). A type pattern binds such a type variable at its
-  position, as for an ordinary constructor: `MkIx n @t q`. A kind
-  signature on that type pattern cannot mention a field yet (GHC-45510;
-  functions have the same limit). A class constraint after a field, a required `forall ->`
-  after a field, a type variable bound after a field in the result type,
-  and these binders together with a prefix context or a prefix existential
-  are not supported yet. CorePrep cannot yet pass a constructed index, such
+  earlier fields). The binder can also be required (`forall b ->`), as
+  before the fields: `MkW n Int x` builds a value and `MkW n b x` matches
+  one. A type pattern binds an invisible binder at its position, as for an
+  ordinary constructor: `MkIx n @t q`. A kind signature on that type
+  pattern cannot mention a field yet (GHC-45510; functions have the same
+  limit). A class constraint after a field, a type variable bound after a
+  field in the result type, and these binders together with a prefix
+  context or a prefix existential are not supported yet. CorePrep cannot yet pass a constructed index, such
   as `S Z`, to a field whose later type binder has a kind that mentions it;
   a variable index works. Template Haskell does not reify these
   constructors.

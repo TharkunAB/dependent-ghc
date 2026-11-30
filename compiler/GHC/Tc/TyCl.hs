@@ -5812,7 +5812,7 @@ tcConDecl new_or_data dd_info rep_tycon tc_bndrs _ tag_map
                     (tcDataConMult IsPrefixConGADT) hs_res_ty
               ; let suffix_bang = HsSrcBang NoSourceText NoSrcUnpack NoSrcStrict
                     -- The result still mentions the TcTyCon here, so this walk is safe.
-                    shape = [(pos + length prefix, is_tv) | (pos, is_tv) <- conTeleShape retained suffix_ty]
+                    shape = [(pos + length prefix, mb_vis) | (pos, mb_vis) <- conTeleShape retained suffix_ty]
               ; return (replicate (length prefix) Nothing ++ retained,
                         map snd prefix ++ map (const suffix_bang) retained,
                         shape,
@@ -5848,8 +5848,8 @@ tcConDecl new_or_data dd_info rep_tycon tc_bndrs _ tag_map
        -- that comes from it here: count the binders on the unzonked type, and
        -- take the spine of the list from the names.
        ; co_names <- mapM (const (newSysName (mkVarOcc "co"))) tele_shape
-       ; let tele = [ ConTeleBndr pos (tele_var co_name (tele_entries' !! i))
-                    | (co_name, (pos, _), i) <- zip3 co_names tele_shape [0 :: Int ..] ]
+       ; let tele = [ ConTeleBndr pos (tele_var co_name (tele_entries' !! i)) (fromMaybe Inferred mb_vis)
+                    | (co_name, (pos, mb_vis), i) <- zip3 co_names tele_shape [0 :: Int ..] ]
              tele_var _ (Left tv)        = tv
              tele_var co_name (Right eq) = mkCoVar co_name (fieldEqPrimPred eq)
              -- Keep the field list spine independent of the knot-tied rejig.
@@ -6115,15 +6115,16 @@ boxFieldEqualities preds ty = go ty
       | otherwise = pred
 
 -- | The telescope binders of a retained constructor type, in order: the
--- number of fields before each one, and whether it binds a type variable
--- (or else a predicate). The type is unzonked: it still mentions the TcTyCon.
+-- number of fields before each one, and the visibility of a type variable
+-- binder (or Nothing for a predicate). The type is unzonked: it still
+-- mentions the TcTyCon.
 -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
-conTeleShape :: [Maybe Id] -> TcType -> [(Int, Bool)]
+conTeleShape :: [Maybe Id] -> TcType -> [(Int, Maybe ForAllTyFlag)]
 conTeleShape = go 0
   where
     go n bs (FunTy { ft_af = af, ft_res = res })
-      | isInvisibleFunArg af = (n, False) : go n bs res
-    go n bs (ForAllTy _ _ body) = (n, True) : go n bs body
+      | isInvisibleFunArg af = (n, Nothing) : go n bs res
+    go n bs (ForAllTy _ (Bndr _ vis) body) = (n, Just vis) : go n bs body
     go n (_ : bs) ty = case coreFullView ty of
       DepFunTy _ _ body       -> go (n + 1) bs body
       FunTy { ft_res = body } -> go (n + 1) bs body
@@ -6133,13 +6134,13 @@ conTeleShape = go 0
 -- | Split a zonked retained constructor telescope into its fields, the
 -- telescope binders of the given shape, and the result. Do not look through
 -- synonyms: the result mentions the knot-tied TyCon.
-splitRetainedConTele :: [Maybe Id] -> [(Int, Bool)] -> Type
+splitRetainedConTele :: [Maybe Id] -> [(Int, Maybe ForAllTyFlag)] -> Type
                      -> ([Scaled Type], [Either TyVar PredType], Type)
 splitRetainedConTele = go 0
   where
-    go n bs ((p, False) : ps) (FunTy { ft_arg = arg, ft_res = res })
+    go n bs ((p, Nothing) : ps) (FunTy { ft_arg = arg, ft_res = res })
       | p == n, (fields, tele, body) <- go n bs ps res = (fields, Right arg : tele, body)
-    go n bs ((p, True) : ps) (ForAllTy _ (Bndr tv _) body)
+    go n bs ((p, Just _) : ps) (ForAllTy _ (Bndr tv _) body)
       | p == n, (fields, tele, body') <- go n bs ps body = (fields, Left tv : tele, body')
     go n (mb : bs) ps ty = case (mb, ty) of
       (Just b, DepFunTy _ b' body)
@@ -7118,7 +7119,7 @@ checkValidDataCon dflags existential_ok tc con
              ; unless (null tele || (null theta && null ex_tvs)) $
                  failWithTc $ TcRnRetainedQuantificationError RetainedConContextPrefix
              -- A type binder after a field is existential.
-             ; let late_tvs = mkVarSet [tv | ConTeleBndr _ tv <- tele, isTyVar tv]
+             ; let late_tvs = mkVarSet [tv | ConTeleBndr _ tv _ <- tele, isTyVar tv]
              ; unless (disjointVarSet late_tvs (tyCoVarsOfType (dataConOrigResTy con))
                        && disjointVarSet late_tvs (mkVarSet univ_tvs)) $
                  failWithTc $ TcRnRetainedQuantificationError RetainedConLateResultBinder

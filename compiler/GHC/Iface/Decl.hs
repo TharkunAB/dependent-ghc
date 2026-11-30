@@ -304,11 +304,11 @@ tyConToIfaceDecl env tycon
           -- Tidy each telescope binder at its position: a later field can
           -- mention a type binder.
           -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
-          tidy_tele_args env n (ConTeleBndr after var : tele) fields
+          tidy_tele_args env n (ConTeleBndr after var vis : tele) fields
             | after <= n
             , (env', var') <- tidyVarBndr env var
             , (env'', (bs, ts, tl)) <- tidy_tele_args env' n tele fields
-            = (env'', (bs, ts, (after, toIfaceBndr var') : tl))
+            = (env'', (bs, ts, (after, Bndr (toIfaceBndr var') (IfaceForAllTyFlag vis)) : tl))
           tidy_tele_args env n tele (field : fields)
             | (env', (b, t)) <- tidy_arg env field
             , (env'', (bs, ts, tl)) <- tidy_tele_args env' (n + 1) tele fields
