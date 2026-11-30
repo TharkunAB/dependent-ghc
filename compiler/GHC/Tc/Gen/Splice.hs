@@ -2461,11 +2461,8 @@ reifyDataCon isGadtDataCon tys dc
                   ; pure (TH.RetainedGadtC [name] args result) }
               | not (null ordered_args) -> do
                   { (args, result) <- reifyRetainedGadtArgs ordered_args dcdBangs g_arg_tys g_res_ty
-                  -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
-                  ; let tele_theta = [ substTy tvb_subst (varType (ctb_var b))
-                                     | b <- dataConTeleBndrs dc ]
                   ; result' <- case late_tvs of
-                      [] -> do { ctxt <- reifyCxt (late_theta ++ tele_theta)
+                      [] -> do { ctxt <- reifyCxt late_theta
                                ; pure (if null ctxt then result else TH.ForallT [] ctxt result) }
                       -- Keep the whole group in one forall node.
                       -- See Note [Terminal constructor foralls in TH] in GHC.ThToHs.
@@ -2614,21 +2611,20 @@ telescope binder are RetainedGadtC arguments, and the rest is one TH Type,
 with ForEachT for a retained field, a forall for a group of type binders,
 ForallT [] for a group of coercions and an arrow for an ordinary field.
 Then a splice of the reified constructor uses the same conversion as a
-splice of a quote (GHC.ThToHs.cvtRetainedGadtArgs).
+splice of a quote (GHC.ThToHs.cvtRetainedGadtArgs). Equalities after the
+last field are a ForallT [] context on the result. The scope of the fields
+makes each occurrence of a field an IndexVarT.
 
 A TH Type has no field bangs. A strict or unpacked field after the first
 telescope binder is not reified (StrictFieldAfterTelescope).
 -}
 
--- | The number of fields before the first telescope binder, when the
--- constructor has a telescope binder between its fields or a telescope type
--- binder. See Note [Reifying a constructor telescope].
+-- | The number of fields before the first telescope binder, if the
+-- constructor has one. See Note [Reifying a constructor telescope].
 teleSuffixStart :: DataCon -> Maybe Int
 teleSuffixStart dc = case dataConTeleBndrs dc of
-  tele@(b : _)
-    | any (\b' -> ctb_after b' < dataConSourceArity dc || isTyVar (ctb_var b')) tele
-    -> Just (ctb_after b)
-  _ -> Nothing
+  b : _ -> Just (ctb_after b)
+  []    -> Nothing
 
 -- | The source bangs of the fields in the reified telescope suffix.
 teleSuffixBangs :: DataCon -> [HsSrcBang]

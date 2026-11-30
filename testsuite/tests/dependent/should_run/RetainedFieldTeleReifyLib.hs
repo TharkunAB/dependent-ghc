@@ -33,6 +33,10 @@ data E (m :: Nat) where
 data W3 (m :: Nat) where
   MkW3 :: foreach (n :: Nat) -> forall (b :: Type) -> b -> (m ~ n) => W3 m
 
+-- Only an equality after the fields.
+data T2 (m :: Nat) where
+  MkT2 :: foreach (n :: Nat) -> Box n -> (m ~ S n) => T2 m
+
 -- An ordinary field before the retained field and the type binder.
 data F where
   MkF :: Int -> foreach (n :: Nat) -> forall (t :: Tag n). Q n t -> F
