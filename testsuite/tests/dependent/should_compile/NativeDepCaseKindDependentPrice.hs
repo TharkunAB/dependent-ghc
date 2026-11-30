@@ -1,10 +1,10 @@
 {-# LANGUAGE DependentTypes #-}
 -- The motive does not abstract a value whose type mentions a type variable
--- whose kind mentions n. The pattern-match checker then cannot reduce
--- plus n n with the branch Given n ~ Z, and it reports V1, which the branch
--- cannot reach. A Given rule for family arguments in the checker would
--- remove the warning. See Note [Kind-dependent variables of a dependent case]
--- in GHC.Tc.Gen.Match.
+-- whose kind mentions n. The branch Given n ~ Z still rewrites n in
+-- plus n n (Note [Rewriting with a Given on a retained index] in
+-- GHC.Tc.Solver.Rewrite), so the pattern-match checker knows that the branch
+-- cannot reach V1 and reports no warning. See Note [Kind-dependent variables
+-- of a dependent case] in GHC.Tc.Gen.Match.
 module NativeDepCaseKindDependentPrice where
 
 import Data.Proxy (Proxy (Proxy))
