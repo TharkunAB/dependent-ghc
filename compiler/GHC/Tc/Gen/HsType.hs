@@ -4475,7 +4475,7 @@ tcTermAppInType mode rn_ty exp_kind
       | Just _ <- isClassOpId_maybe fun
       , any (isOpenTypeOperand mode) args = do
           (_, kind) <- tc_infer_lhs_type mode receiver
-          actual <- zonkTcTypeIfNeeded kind
+          actual <- receiverKind kind
           case splitTyConApp_maybe actual of
             Just (tc, [_]) | tc == listTyCon ->
               fmap (checkTableMethod fun) <$> lookupSourceContainerMethod fun (mkTyConTy tc)
@@ -4526,6 +4526,14 @@ tcTermAppInType mode rn_ty exp_kind
                fmap (checkTableMethod fun) <$> lookupSourceUnaryMethod fun actual
              Nothing -> pure Nothing
     checkedClassMethod _ _ = pure Nothing
+
+    -- The kind of an inferred receiver without its outer invisible
+    -- quantifiers. A bare [] has the kind forall a. List a, so a method
+    -- such as foldr finds the list instance only after this step.
+    receiverKind kind = do
+      actual <- zonkTcTypeIfNeeded kind
+      let (_, _, body) = splitInvisPiTys actual
+      pure body
 
     open_mapping_operand = isOpenTypeOperandWith (\(WithUserRdr _ n) -> indexed_variable n)
                                                  (\(WithUserRdr _ n) -> isDataConName n)
