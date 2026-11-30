@@ -112,7 +112,7 @@ import GHC.Core.TyCo.Ppr( debugPprType {- pprTyVar -} )
 import GHC.Core.TyCon
 import GHC.Core.Coercion
 import GHC.Core.Unify
-import GHC.Core.Predicate( EqRel(..) )
+import GHC.Core.Predicate( EqRel(..), tyCoVarsOfTypeWellScoped )
 import GHC.Core.Multiplicity
 import GHC.Core.Reduction
 
@@ -4450,7 +4450,18 @@ tcRetainedIndexCoercion index_ty branch_co original_ty
        ; template_ty <- case abstractNativeIndices [(index_ty, template)] ty of
            Just result -> return result
            Nothing -> failWithTc $ TcRnRetainedQuantificationError (RetainedPatternType original_ty)
-       ; let lc = prepareNativeLiftingContext (mkLiftingContext [(template, branch_co)]) template_ty
+       -- A free type variable whose kind mentions the index changes its kind
+       -- along the proof. Lift it with a coherence coercion.
+       -- See Note [Transport through a retained index].
+       ; let free = tyCoVarsOfType ty
+             dependent v = isTyVar v && v /= template
+                           && template `elemVarSet` tyCoVarsOfType (tyVarKind v)
+             kind_changes = [ (v, mkTyVarTy original)
+                            | v <- tyCoVarsOfTypeWellScoped template_ty, dependent v
+                            , Just original <- [lookupVarSet free v] ]
+             lc = extendLiftingContextEx
+                    (prepareNativeLiftingContext (mkLiftingContext [(template, branch_co)]) template_ty)
+                    kind_changes
              co = liftCoSubst Nominal lc template_ty
              lhs = substTy (lcSubstLeft lc) template_ty
              rhs = substTy (lcSubstRight lc) template_ty
@@ -4477,6 +4488,14 @@ metadata and update source Id prototypes in the body. The owned template
 boundary prepares free runtime metadata explicitly. Nominal lifting builds
 DepFunCo with domain evidence and one common body prefix. Cast the closure;
 eta expansion would change bottom-function behavior in Haskell.
+
+A free type variable can have a kind that mentions the index, for example
+the existential t :: Tag n of a constructor telescope (Note [Constructor
+telescope after the fields] in GHC.Core.DataCon). The abstraction gives it
+the abstracted kind and keeps its Unique. Lifting it with reflexivity gives
+an ill-kinded right-hand side. Bind it in the lifting context with the
+coherence coercion t ~ (t |> kco), where kco lifts its kind
+(extendLiftingContextEx, as for the existentials of a lifted constructor).
 
 Input casts and coercion types whose evidence depends on the selected index
 remain unsupported. See Note [Scoped native index abstraction] in GHC.Core.Coercion.
