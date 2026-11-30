@@ -42,8 +42,19 @@ packageArgs = do
     stageVersion <- readVersion <$> (expr $ ghcVersionStage stage)
 
     mconcat
+        --------------------------- library Core ---------------------------
+        -- Write the simplified Core of every function of a library into its
+        -- interface. A module with -XDependentTypes builds the source table
+        -- of a library function from this Core. See Note [Source tables of
+        -- imported functions] in GHC.Tc.Gen.ImportedTable. The modules with
+        -- -XDependentTypes publish their own tables, and GHC does not write
+        -- the simplified Core of a module with retained dependent types.
+        [ notStage0 ? libraryPackage ? notM (packageOneOf [compiler]) ?
+          builder (Ghc CompileHs) ? notM (inputs ["**/GHC/Exists.hs", "**/GHC/Sigma.hs"]) ?
+          arg "-fwrite-if-simplified-core"
+
         --------------------------------- base ---------------------------------
-        [ package base ? mconcat
+        , package base ? mconcat
           [ -- This fixes the 'unknown symbol stat' issue.
             -- See: https://github.com/snowleopard/hadrian/issues/259.
             builder (Ghc CompileCWithGhc) ? arg "-optc-O2" ]
