@@ -94,6 +94,7 @@ initExternalPackageState = EPS
                             , n_rules_out = 0
                             }
   , eps_defaults         = emptyModuleEnv
+  , eps_source_table_mods = emptyModuleEnv
   }
 
 
@@ -184,7 +185,11 @@ data ExternalPackageState
                                                          -- packages, keyed off the module that declared them
 
         eps_stats :: !EpsStats,                 -- ^ Statistics about what was loaded from external packages
-        eps_defaults :: !(ModuleEnv DefaultEnv) -- ^ Default declarations exported by external packages
+        eps_defaults :: !(ModuleEnv DefaultEnv), -- ^ Default declarations exported by external packages
+        eps_source_table_mods :: !(ModuleEnv Bool)
+          -- ^ The modules of other units that GHC tried to certify source
+          -- tables for, and whether it added tables. See Note [Source
+          -- tables of imported functions] in "GHC.Tc.Gen.ImportedTable".
   }
 
 -- | Accumulated statistics about what we are putting into the 'ExternalPackageState'.
