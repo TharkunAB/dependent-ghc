@@ -962,6 +962,9 @@ hscDesugarAndSimplify summary (FrontendTypecheck tc_result) tc_warnings mb_old_h
           let plugins = th_core_plugins
           optimized <- hscSimplifyWithPluginMutations mb_mut_ref plugins desugared_guts
           mutated_names <- read_plugin_mutations
+          -- See Note [Withdrawing source tables after the Simplifier].
+          checkUsedSourceTableWithdrawals hsc_env hsc_src logger print_config diag_opts tc_result
+            (mg_binds desugared_guts) (snd (invalidSourceMappers mutated_names desugared_guts (Just optimized)))
           (before_tidy, after_tidy) <- splitUniqSupply <$> liftIO (mkSplitUniqSupply HscTag)
           let checked = keepValidatedSourceMappers mutated_names desugared_guts optimized
               simplified_guts = checked { mg_binds = keepCheckedMapWorkers before_tidy tc_result $
@@ -1091,6 +1094,10 @@ hscDesugarAndSimplify summary (FrontendTypecheck tc_result) tc_warnings mb_old_h
                   no_late_plugins local_eval_terms mutated_names
                   (mg_rules guts ++ maybe [] mg_rules active_opt)
                   (mg_binds guts) (mg_binds <$> active_opt) Nothing
+                -- See Note [Withdrawing source tables after the Simplifier].
+                when has_mappers $
+                  checkUsedSourceTableWithdrawals hsc_env hsc_src logger print_config diag_opts tc_result
+                    (mg_binds guts) (snd (invalidSourceMappers emptyNameSet guts (if no_rules then active_opt else Nothing)))
                 let checked_mappers_tc
                       | has_mappers = validateSimpleSourceTables guts (if no_rules then active_opt else Nothing) tc_result
                       | otherwise   = tc_result
@@ -1409,7 +1416,53 @@ checkLocalEvaluatedPluginMutations hsc_env hsc_src logger print_config diag_opts
             setSrcSpan (nameSrcSpan nm) (addErr (TcRnNoSourceTable nm))
           failIfErrsM
 
+{- Note [Withdrawing source tables after the Simplifier]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+After the Simplifier, 'invalidSourceMappers' finds the source tables that
+optimised Core does not confirm: a final-Core mapper that
+'verifyFinalCoreMapper' rejects, a final-Core list table that
+'failedFinalListTables' rejects, and a table whose owner a plugin changed.
+It also adds every table that calls such a table. 'keepValidatedSourceMappers'
+and 'validateSimpleSourceTables' then remove these tables from the module and
+clear the certificates of their owners.
+
+Only a table that no type uses yet can go silently. A type that the
+typechecker has already elaborated can mention the table: a signature, a
+data constructor field, or the coercion of a proof. If GHC removed that
+table, the interface would mention a family that it does not declare, and
+the fingerprint step would panic ("lookup local fingerprint"). So, before the
+removal, 'checkUsedSourceTableWithdrawals' looks for a removed table that a
+type already uses. Such a table is in 'scs_table_uses', or it is an early
+table ('earlyIndexedLookups'). For such a table GHC reports
+'TcRnNoSourceTable' at its owner. This is sound: the typechecker used the
+equations, and the code that runs no longer agrees with them.
+-}
+
+-- | Report a table that 'invalidSourceMappers' removes although a type
+-- already uses it.
+-- See Note [Withdrawing source tables after the Simplifier].
+checkUsedSourceTableWithdrawals
+  :: HscEnv -> HscSource -> Logger -> GhcMessageOpts -> DiagOpts -> TcGblEnv
+  -> [CoreBind] -> NameSet -> Hsc ()
+checkUsedSourceTableWithdrawals hsc_env hsc_src logger print_config diag_opts tc_result binds families
+  | isEmptyNameSet families = pure ()
+  | otherwise = do
+      scs <- liftIO $ readIORef (tcg_source_check tc_result)
+      let early = mkNameSet [tyConName table | (_, table) <- earlyIndexedLookups tc_result]
+          used = scs_table_uses scs `unionNameSet` early
+          bad = filter (`elemNameSet` used) (nameSetElemsStable families)
+          owner_of family = fromMaybe family $ listToMaybe
+            [ idName owner | owner <- bindersOfBinds binds
+                           , Just table <- [sourceTableId_maybe owner], tyConName table == family ]
+      unless (null bad) $
+        runPostTcDiagnostics hsc_env hsc_src logger print_config diag_opts tc_result $ do
+          forM_ bad $ \family ->
+            let owner = owner_of family
+            in setSrcSpan (nameSrcSpan owner) (addErr (TcRnNoSourceTable owner))
+          failIfErrsM
+
 -- | Collect rejected owners and families, including equations that refer to them.
+-- See Note [Withdrawing source tables after the Simplifier].
 invalidSourceMappers :: NameSet -> ModGuts -> Maybe ModGuts -> (NameSet, NameSet)
 invalidSourceMappers mutated_names original final =
     (mkNameSet (map idName (failed ++ mutated_owners)),
