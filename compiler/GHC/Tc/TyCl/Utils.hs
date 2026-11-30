@@ -611,16 +611,20 @@ irDataCon :: DataCon -> RoleM ()
 irDataCon datacon
   = setRoleInferenceVars univ_tvs $
     irExTyVars ex_tvs $ \ ex_var_set ->
-      do let result_scope = extendVarSetList ex_var_set [field | Just field <- field_binders]
+      do -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
+         let tele = dataConTeleBndrs datacon
+             late_tvs = [v | ConTeleBndr _ v <- tele, isTyVar v]
+             local_scope = extendVarSetList ex_var_set late_tvs
+             result_scope = extendVarSetList local_scope [field | Just field <- field_binders]
          mapM_ (irType result_scope) (eqSpecPreds eq_spec)
-         -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
-         mapM_ (irType result_scope) (map (varType . ctb_var) (dataConTeleBndrs datacon))
+         mapM_ (irType result_scope) [varType v | ConTeleBndr _ v <- tele, isCoVar v]
+         mapM_ (markNominal result_scope . tyVarKind) late_tvs
          mapM_ (irType ex_var_set) theta
          if null field_binders
          then do mapM_ (irType ex_var_set) (map scaledThing arg_tys)
                  mapM_ (markNominal ex_var_set) (map tyVarKind ex_tvs ++ map scaledMult arg_tys)
          else do mapM_ (markNominal ex_var_set) (map tyVarKind ex_tvs)
-                 ir_fields ex_var_set field_binders arg_tys
+                 ir_fields local_scope field_binders arg_tys
          -- Field multiplicities are nominal (#18799).
       -- See Note [Role-checking data constructor arguments]
   where

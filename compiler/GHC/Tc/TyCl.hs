@@ -5801,7 +5801,7 @@ tcConDecl new_or_data dd_info rep_tycon tc_bndrs _ tag_map
            _ -> failWithTc $ TcRnRetainedQuantificationError RetainedPackageDeclaration
        ; skol_info <- mkSkolemInfo (DataConSkol name)
        ; tcCheckRuntimeForAllMatchability (hsOuterMatchability outer_bndrs)
-       ; (tclvl, wanted, (tc_outer, (inner_tvbs, ctxt, (retained, bangs, field_eq_positions, full_ty)))) <-
+       ; (tclvl, wanted, (tc_outer, (inner_tvbs, ctxt, (retained, bangs, tele_shape, full_ty)))) <-
            pushLevelAndSolveEqualitiesX "tcConDecl:retained" $
            tcOuterTKBndrs skol_info outer_bndrs $
            tcConDeclTelescope skol_info inner_bndrs $
@@ -5812,10 +5812,10 @@ tcConDecl new_or_data dd_info rep_tycon tc_bndrs _ tag_map
                     (tcDataConMult IsPrefixConGADT) hs_res_ty
               ; let suffix_bang = HsSrcBang NoSourceText NoSrcUnpack NoSrcStrict
                     -- The result still mentions the TcTyCon here, so this walk is safe.
-                    positions = map (+ length prefix) (conTelePositions retained suffix_ty)
+                    shape = [(pos + length prefix, is_tv) | (pos, is_tv) <- conTeleShape retained suffix_ty]
               ; return (replicate (length prefix) Nothing ++ retained,
                         map snd prefix ++ map (const suffix_bang) retained,
-                        positions,
+                        shape,
                         tcMkScaledFunTysU (map fst prefix) suffix_ty) }
        -- Sort outer binders after solving equalities (#28135).
        ; tc_outer <- scopedSortOuter tc_outer
@@ -5832,20 +5832,26 @@ tcConDecl new_or_data dd_info rep_tycon tc_bndrs _ tag_map
                 ; full_ty <- zonkTcTypeToTypeX full_ty
                 ; return (inf_bndrs, tvbs, ctxt, full_ty) }
        ; let -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
-             (arg_tys, field_eqs, res_ty) = splitRetainedConTele retained field_eq_positions full_ty
+             (arg_tys, tele_entries, res_ty) = splitRetainedConTele retained tele_shape full_ty
              res_tmpl = mkDDHeaderTy dd_info rep_tycon tc_bndrs
              (univ_tvs, ex_tvs, user_bndrs, eq_preds, arg_subst)
                = rejigConRes tc_bndrs res_tmpl inf_bndrs tvbs res_ty
+             -- A type binder after a field gets its kind substituted, and so
+             -- do its occurrences in the later fields.
+             (tele_subst, tele_entries') = List.mapAccumL subst_entry arg_subst tele_entries
+             subst_entry s (Left tv)  = let (s', tv') = substTyVarBndr s tv in (s', Left tv')
+             subst_entry s (Right eq) = (s, Right (substTy s eq))
              ctxt' = substTys arg_subst ctxt
-             arg_tys' = map (substScaledTy arg_subst) arg_tys
+             arg_tys' = map (substScaledTy tele_subst) arg_tys
              res_ty' = substTy arg_subst res_ty
        -- The zonked type mentions the knot-tied TyCon. Do not force anything
        -- that comes from it here: count the binders on the unzonked type, and
        -- take the spine of the list from the names.
-       ; co_names <- mapM (const (newSysName (mkVarOcc "co"))) field_eq_positions
-       ; let tele = [ ConTeleBndr pos
-                        (mkCoVar co_name (fieldEqPrimPred (substTy arg_subst (field_eqs !! i))))
-                    | (co_name, pos, i) <- zip3 co_names field_eq_positions [0 :: Int ..] ]
+       ; co_names <- mapM (const (newSysName (mkVarOcc "co"))) tele_shape
+       ; let tele = [ ConTeleBndr pos (tele_var co_name (tele_entries' !! i))
+                    | (co_name, (pos, _), i) <- zip3 co_names tele_shape [0 :: Int ..] ]
+             tele_var _ (Left tv)        = tv
+             tele_var co_name (Right eq) = mkCoVar co_name (fieldEqPrimPred eq)
              -- Keep the field list spine independent of the knot-tied rejig.
              -- See Note [Source retained constructor declarations].
        ; fam_envs <- tcGetFamInstEnvs
@@ -6108,28 +6114,33 @@ boxFieldEqualities preds ty = go ty
                           else mkTyConApp heqTyCon [k1, k2, ty1, ty2]
       | otherwise = pred
 
--- | The number of fields before each predicate of a retained constructor
--- telescope. The type is unzonked: it still mentions the TcTyCon.
+-- | The telescope binders of a retained constructor type, in order: the
+-- number of fields before each one, and whether it binds a type variable
+-- (or else a predicate). The type is unzonked: it still mentions the TcTyCon.
 -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
-conTelePositions :: [Maybe Id] -> TcType -> [Int]
-conTelePositions = go 0
+conTeleShape :: [Maybe Id] -> TcType -> [(Int, Bool)]
+conTeleShape = go 0
   where
     go n bs (FunTy { ft_af = af, ft_res = res })
-      | isInvisibleFunArg af = n : go n bs res
+      | isInvisibleFunArg af = (n, False) : go n bs res
+    go n bs (ForAllTy _ _ body) = (n, True) : go n bs body
     go n (_ : bs) ty = case coreFullView ty of
       DepFunTy _ _ body       -> go (n + 1) bs body
       FunTy { ft_res = body } -> go (n + 1) bs body
-      _ -> pprPanic "conTelePositions" (ppr ty)
+      _ -> pprPanic "conTeleShape" (ppr ty)
     go _ [] _ = []
 
 -- | Split a zonked retained constructor telescope into its fields, the
--- predicates at the given positions, and the result. Do not look through
+-- telescope binders of the given shape, and the result. Do not look through
 -- synonyms: the result mentions the knot-tied TyCon.
-splitRetainedConTele :: [Maybe Id] -> [Int] -> Type -> ([Scaled Type], [PredType], Type)
+splitRetainedConTele :: [Maybe Id] -> [(Int, Bool)] -> Type
+                     -> ([Scaled Type], [Either TyVar PredType], Type)
 splitRetainedConTele = go 0
   where
-    go n bs (p : ps) (FunTy { ft_arg = arg, ft_res = res })
-      | p == n, (fields, preds, body) <- go n bs ps res = (fields, arg : preds, body)
+    go n bs ((p, False) : ps) (FunTy { ft_arg = arg, ft_res = res })
+      | p == n, (fields, tele, body) <- go n bs ps res = (fields, Right arg : tele, body)
+    go n bs ((p, True) : ps) (ForAllTy _ (Bndr tv _) body)
+      | p == n, (fields, tele, body') <- go n bs ps body = (fields, Left tv : tele, body')
     go n (mb : bs) ps ty = case (mb, ty) of
       (Just b, DepFunTy _ b' body)
         | b == b' -> add (Scaled ManyTy (varType b)) body
@@ -7106,6 +7117,11 @@ checkValidDataCon dflags existential_ok tc con
              -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
              ; unless (null tele || (null theta && null ex_tvs)) $
                  failWithTc $ TcRnRetainedQuantificationError RetainedConContextPrefix
+             -- A type binder after a field is existential.
+             ; let late_tvs = mkVarSet [tv | ConTeleBndr _ tv <- tele, isTyVar tv]
+             ; unless (disjointVarSet late_tvs (tyCoVarsOfType (dataConOrigResTy con))
+                       && disjointVarSet late_tvs (mkVarSet univ_tvs)) $
+                 failWithTc $ TcRnRetainedQuantificationError RetainedConLateResultBinder
              ; unless (null tele || validConTeleBndrs univ_tvs (dataConRepArgBinders con) tele) $
                  failWithTc $ TcRnRetainedQuantificationError RetainedPackageDeclaration
              ; unless (isBoxedDataTyCon tc && isLiftedAlgTyCon tc

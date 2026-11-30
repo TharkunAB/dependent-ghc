@@ -3828,6 +3828,10 @@ pprRetainedQuantificationError reason = case reason of
            <+> text "a context after the fields can contain only equality constraints."
          , text "The constraint" <+> quotes (ppr pred) <+> text "is not an equality."
          , text "Put it in a context before the first field." ]
+  RetainedConLateResultBinder ->
+    vcat [ text "In a constructor with a" <+> quotes (text "foreach") <+> text "field,"
+           <+> text "a type variable bound after a field cannot occur in the result type."
+         , text "Bind it before the first field." ]
   RetainedPromotedFieldContext ->
     vcat [ text "A constructor with an equality context after its fields cannot be promoted."
          , text "A kind cannot contain constraints." ]

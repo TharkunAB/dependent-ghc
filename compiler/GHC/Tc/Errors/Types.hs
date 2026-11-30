@@ -5438,6 +5438,8 @@ data RetainedQuantificationError
     -- ^ A context after the fields has a context or an existential before them.
   | RetainedPromotedFieldContext
     -- ^ A promoted constructor with a context after its fields.
+  | RetainedConLateResultBinder
+    -- ^ A type variable bound after a field occurs in the result type.
   | RetainedForEachImplicitVariable RdrName
     -- ^ See Note [Implicit quantification under an outermost foreach]
     -- in GHC.Hs.Utils.

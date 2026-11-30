@@ -3027,15 +3027,24 @@ dataConInstPat fss uniqs mult con inst_tys
       | null retained_binders
       = zipWith4 (mk_id_var full_subst) id_uniqs id_fss arg_tys arg_strs
       | otherwise
-      = snd $ mapAccumL mk_retained_field full_subst $
-          zip retained_binders (zip4 id_uniqs id_fss arg_tys arg_strs)
+      = snd $ mapAccumL mk_retained_slot full_subst $
+          zip3 retained_binders id_uniqs id_fss `align` zip arg_tys arg_strs
+    -- Each slot is a type binder of the telescope or a worker argument.
     retained_binders = case dataConRepArgBinders con of
       [] -> []
-      binders -> [Nothing | _ <- dataConOtherTheta con]
-                 ++ interleaveConTele (dataConTeleBndrs con) (const Nothing) binders
-                 ++ [Nothing | let (_, _, eq_spec, _, _, _) = dataConFullSig con, _ <- eq_spec]
+      binders -> [Right Nothing | _ <- dataConOtherTheta con]
+                 ++ interleaveConTele (dataConTeleBndrs con) tele_slot (map Right binders)
+                 ++ [Right Nothing | let (_, _, eq_spec, _, _, _) = dataConFullSig con, _ <- eq_spec]
       -- See Note [Retained constructor result equality] and
       -- Note [Constructor telescope after the fields] in GHC.Core.DataCon.
+    tele_slot (ConTeleBndr _ v) | isTyVar v = Left v
+                                | otherwise = Right Nothing
+    -- A type slot takes no argument type.
+    align ((Left tv, uniq, fs) : slots) args = (Left (tv, uniq, fs)) : align slots args
+    align ((Right mb, uniq, fs) : slots) ((ty, str) : args) = Right (mb, (uniq, fs, ty, str)) : align slots args
+    align _ _ = []
+    mk_retained_slot subst (Left (tv, uniq, fs)) = mk_ex_var subst (tv, fs, uniq)
+    mk_retained_slot subst (Right field) = mk_retained_field subst field
 
     mk_id_var subst uniq fs (Scaled m ty) str
       = setCaseBndrEvald str $  -- See Note [Mark evaluated arguments]

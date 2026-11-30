@@ -808,7 +808,7 @@ mkDataConRep platform dc_bang_opts fam_envs wrap_name data_con
                | Just n <- dataConContextFieldCount data_con
                , (prefix, suffix) <- splitAt n field_dmds
                = prefix ++ dict_dmds ++ suffix
-               | otherwise = dict_dmds ++ interleaveConTele tele (const topDmd) field_dmds
+               | otherwise = dict_dmds ++ interleaveConTele co_tele (const topDmd) field_dmds
                where
                  field_dmds = map mk_dmd arg_ibangs
                  dict_dmds = replicate (length stupid_theta + length theta) topDmd
@@ -877,11 +877,13 @@ mkDataConRep platform dc_bang_opts fam_envs wrap_name data_con
     ev_tys       = eq_tys ++ theta
     -- A constructor with late evidence has no theta.
     -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
+    -- The type binders of the telescope are type arguments, not fields.
     tele         = dataConTeleBndrs data_con
+    co_tele      = filter (isCoVar . ctb_var) tele
     tele_ty      = unrestricted . varType . ctb_var
     late_evidence = dataConHasLateEvidence data_con
     all_arg_tys
-      | late_evidence = interleaveConTele tele tele_ty orig_arg_tys ++ map unrestricted ev_tys
+      | late_evidence = interleaveConTele co_tele tele_ty orig_arg_tys ++ map unrestricted ev_tys
       | otherwise = map unrestricted ev_tys ++ orig_arg_tys
     ev_ibangs    = map (const HsLazy) ev_tys
     orig_bangs   = dataConSrcBangs data_con
@@ -892,7 +894,7 @@ mkDataConRep platform dc_bang_opts fam_envs wrap_name data_con
       -- in Note [Desugaring unlifted newtypes] in GHC.Core.SimpleOpt.
       = map unrestricted stupid_theta
       | otherwise
-      = (map unrestricted $ stupid_theta ++ theta) ++ interleaveConTele tele tele_ty orig_arg_tys
+      = (map unrestricted $ stupid_theta ++ theta) ++ interleaveConTele co_tele tele_ty orig_arg_tys
     non_wrap_arg_ty
       | omit_newtype_arg
       , [arg_ty] <- map unrestricted theta ++ orig_arg_tys
@@ -931,7 +933,7 @@ mkDataConRep platform dc_bang_opts fam_envs wrap_name data_con
 
     (rep_tys_w_strs, wrappers)
       = unzip (zipWith (dataConArgRep platform) all_arg_tys all_ibangs)
-    all_ibangs | late_evidence = interleaveConTele tele (const HsLazy) arg_ibangs ++ ev_ibangs
+    all_ibangs | late_evidence = interleaveConTele co_tele (const HsLazy) arg_ibangs ++ ev_ibangs
                | otherwise = ev_ibangs ++ arg_ibangs
 
     (unboxers, boxers) = unzip wrappers
@@ -991,6 +993,12 @@ mkDataConRep platform dc_bang_opts fam_envs wrap_name data_con
                          ; (rep_ids, binds) <- go subst2 boxers term_vars
                          ; return (ex_vars ++ rep_ids, binds) } )
 
+    -- A telescope type binder is among the field binders. It has no boxer.
+    -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
+    go subst boxers (src_var : src_vars)
+      | isTyVar src_var
+      = do { (rep_ids, binds) <- go subst boxers src_vars
+           ; return (src_var : rep_ids, binds) }
     go _ [] src_vars = assertPpr (null src_vars) (ppr data_con) $ return ([], [])
     go subst (UnitBox : boxers) (src_var : src_vars)
       = do { (rep_ids2, binds) <- go subst boxers src_vars

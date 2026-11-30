@@ -28,7 +28,7 @@ import GHC.Core.DataCon ( DataCon, dataConRepType, dataConTyCon, dataConTag
                        , dataConTeleBndrs, ConTeleBndr(..), interleaveAt
                        , dataConUnivTyVars, dataConUserTyVarBinders )
 import GHC.Core.Type ( binderVar, coreFullView, isManyTy, isNativeIndexType
-                     , piResultTys, splitInvisPiTys, substTyVar )
+                     , piResultTy, piResultTys, splitInvisPiTys, substTyVar, mkTyVarTy )
 import GHC.Core.TyCon ( isNewTyCon, newTyConCo, tyConDataCons )
 import GHC.Core.FVs ( exprFreeVars )
 import qualified GHC.Core.Subst as Subst
@@ -40,7 +40,7 @@ import GHC.HsToCore.Monad
 import GHC.HsToCore.Errors.Types (DsMessage(DsRetainedPackagePatterns, DsLinearRetainedPackageRows))
 import GHC.HsToCore.Utils
 import GHC.Core ( CoreExpr, Expr(Var), splitNativeIndexedPatternEvidence )
-import GHC.Core.TyCo.Rep ( Type(DepFunTy, FunTy, ft_mult, ft_af, ft_res) )
+import GHC.Core.TyCo.Rep ( Type(DepFunTy, ForAllTy, FunTy, ft_mult, ft_af, ft_res) )
 import GHC.Core.Utils ( applyTypeToArgs )
 import GHC.Core.Make ( mkCoreLets )
 import GHC.Utils.Misc
@@ -367,7 +367,7 @@ matchOneConLike scrut vars ty (eqn1 :| eqns)   -- All eqns for a single construc
                                                      (arg_tys ++ mkTyVarTys tvs1)
                             = [substTyVar subst (binderVar b) | b <- dataConUserTyVarBinders con]
                           (_, _, fields) = splitInvisPiTys (piResultTys (dataConRepType con) rep_ty_args)
-                      in Just <$> retained_fields fields pats
+                      in Just <$> retained_fields tvs1 fields pats
                     _ -> package_error
             _ -> return Nothing
         ; let inst_tys = assert (all tcIsTcTyVar ex_tvs) $
@@ -471,8 +471,10 @@ matchOneConLike scrut vars ty (eqn1 :| eqns)   -- All eqns for a single construc
                               alt_bndrs = case con1 of
                                 RealDataCon con
                                   | dataConHasLateEvidence con
-                                  , (tele_dicts, eq_dicts) <- splitAtList (dataConTeleBndrs con) dicts1
-                                  -> interleaveAt (zip (map ctb_after (dataConTeleBndrs con)) tele_dicts)
+                                  , let tele = dataConTeleBndrs con
+                                        (tele_dicts, eq_dicts)
+                                          = splitAt (count (isCoVar . ctb_var) tele) dicts1
+                                  -> interleaveAt (zip (map ctb_after tele) (tele_binders tele tvs1 tele_dicts))
                                                   arg_vars ++ eq_dicts
                                   | null tvs1, [proof] <- dicts1, isCoVar proof
                                   , isNativeIndexType (mkTyConApp (dataConTyCon con) arg_tys)
@@ -486,23 +488,32 @@ matchOneConLike scrut vars ty (eqn1 :| eqns)   -- All eqns for a single construc
   where
     mult = matchIdMult scrut
 
+    -- The case binders of the telescope, in order.
+    -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
+    tele_binders (b : bs) tvs ds
+      | isTyVar (ctb_var b), tv : tvs' <- tvs = tv : tele_binders bs tvs' ds
+      | d : ds' <- ds = d : tele_binders bs tvs ds'
+    tele_binders _ _ _ = []
+
     indexed_proof
       | RealDataCon con <- con1 = splitNativeIndexedPatternEvidence con dicts1
       | otherwise = Nothing
 
     -- See Note [Retained package equation scope].
-    retained_fields _ [] = return []
-    retained_fields ty pats@(L _ pat : rest)
+    retained_fields _ _ [] = return []
+    retained_fields late ty pats@(L _ pat : rest)
       = case coreFullView ty of
           DepFunTy _ b _ -> select (mkMultMul mult (idMult b))
-          -- Skip a telescope coercion between fields.
+          -- Skip a telescope coercion between fields, and instantiate a
+          -- telescope type binder with the type variable of the pattern.
           -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
-          FunTy { ft_af = af, ft_res = res } | isInvisibleFunArg af -> retained_fields res pats
+          FunTy { ft_af = af, ft_res = res } | isInvisibleFunArg af -> retained_fields late res pats
+          ForAllTy {} | tv : late' <- late -> retained_fields late' (piResultTy ty (mkTyVarTy tv)) pats
           FunTy { ft_mult = w } -> select (mkMultMul mult w)
           _ -> package_error
       where
         select w = do { field <- selectMatchVar w pat
-                      ; fields <- retained_fields (applyTypeToArgs ty [Var field]) rest
+                      ; fields <- retained_fields late (applyTypeToArgs ty [Var field]) rest
                       ; return (field : fields) }
 
     select_indexed_field (L _ (ParPat _ pat)) = select_indexed_field pat

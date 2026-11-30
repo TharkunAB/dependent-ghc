@@ -168,9 +168,15 @@ Proposal #378 does not discuss this topic.
   Given after the earlier field patterns.
 - **Reason:** The equality mentions a field, so its evidence must come
   after that field. The coercions have no runtime representation.
-- **Status:** Implemented. A class constraint after a field, a `forall`
-  after a field, and such a context together with a prefix context or an
-  existential are not supported yet.
+- **Status:** Implemented, together with an existential `forall` after a
+  field (Pico's type binders in the telescope; its kind can mention the
+  earlier fields). A class constraint after a field, a required `forall ->`
+  after a field, a type variable bound after a field in the result type,
+  and these binders together with a prefix context or a prefix existential
+  are not supported yet. CorePrep cannot yet pass a constructed index, such
+  as `S Z`, to a field whose later type binder has a kind that mentions it;
+  a variable index works. Template Haskell does not reify these
+  constructors.
 
 ### C2. A result index computed from a retained field
 

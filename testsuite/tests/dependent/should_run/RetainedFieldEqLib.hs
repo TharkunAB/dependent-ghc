@@ -69,6 +69,25 @@ cmp (S m) (S n) = case cmp m n of
 data Framed (n :: Nat) where
   Framed :: foreach (k :: Nat) -> (n ~ S k) => Vec n Char -> Framed n
 
+data Tag (n :: Nat) = MkTag
+
+data Q (n :: Nat) (t :: Tag n) = MkQ
+
+-- An existential bound after a field. Its kind mentions the field, and
+-- the next field mentions it.
+data Ix where
+  MkIx :: foreach (n :: Nat) -> forall (t :: Tag n). Q n t -> Ix
+
+ixSize :: Ix -> Nat
+ixSize (MkIx n _) = n
+
+-- A type binder after the last field.
+data Tail where
+  MkTail :: foreach (n :: Nat) -> forall (t :: Tag n). Tail
+
+tailSize :: Tail -> Nat
+tailSize (MkTail n) = n
+
 -- A result index computed from the retained field.
 data CmpA (m :: Nat) (n :: Nat) where
   LTNatA :: foreach (z :: Nat) -> CmpA m (plus m (S z))

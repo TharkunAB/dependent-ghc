@@ -1380,6 +1380,17 @@ tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
            ; let independent = not (anyFreeVarsOfType isId mult_ty)
            ; (binders, body_ty) <- go (allow && independent) mode res
            ; return (Nothing : binders, tcMkVisFunTy unmatchableDataConTy mult_ty arg_ty body_ty) }
+    -- An erased type binder after a field. Its kind can mention the fields.
+    -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
+    go allow mode (L loc (HsForAllTy { hst_tele = tele@HsForAllInvis{}, hst_body = body }))
+      | allow_context
+      = setSrcSpanA loc $
+        tcExtendIdEnv (nonDetNameEnvElts (mode_indices mode)) $
+        do { (tvbs, (binders, body_ty)) <- tcTKTelescope mode tele (go allow mode body)
+           -- The binder is existential: it cannot occur in the result.
+           ; when (any ((`elemVarSet` tyCoVarsOfType (final_result body_ty)) . binderVar . snd) tvbs) $
+               failWithTc $ TcRnRetainedQuantificationError RetainedConLateResultBinder
+           ; return (binders, mkForAllTys tvbs body_ty) }
     go _ _ (L loc HsForAllTy{}) = quantifier_after_field loc
     -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
     go allow mode (L loc (HsQualTy _ ctxt body))
@@ -1392,7 +1403,9 @@ tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
     go allow mode body@(L loc _)
       = setSrcSpanA loc $
         do { res_ty <- tc_check_lhs_type mode body liftedTypeKind
-           ; when (anyFreeVarsOfType isId res_ty
+           -- A kind cast can mention a coercion hole, for example under a
+           -- forall after a field. It is not a field.
+           ; when (anyFreeVarsOfType (\v -> isId v && not (isCoVar v)) res_ty
                    && (validate_domain || not (hasCoercionHole res_ty))) $
                do { checked <- if validate_domain
                                then liftZonkM $ zonkTcType res_ty
@@ -1400,6 +1413,11 @@ tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
                   ; unless (allow && retained_result mode checked) $
                       failWithTc $ TcRnRetainedQuantificationError (RetainedConstructorResult checked) }
            ; return ([], res_ty) }
+
+    final_result (DepFunTy _ _ body)          = final_result body
+    final_result (FunTy { ft_res = body })    = final_result body
+    final_result (ForAllTy _ _ body)          = final_result body
+    final_result ty                           = ty
 
     field_equality mode pred@(L loc _)
       = do { pred_ty <- tc_lhs_pred mode pred
