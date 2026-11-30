@@ -13,3 +13,4 @@ test('NativeBodyExportGhci',
      [extra_files(['../should_compile/NativeBodyExportProv.hs'])],
      ghci_script, ['NativeBodyExportGhci.script'])
 test('NativePartialRetainedOpaqueGhci', [extra_files(['../should_fail_extracted/NativePartialRetainedOpaque.hs'])], ghci_script, ['NativePartialRetainedOpaqueGhci.script'])
+test('RetainedConInfo', extra_files(['RetainedConInfoDefs.hs']), ghci_script, ['RetainedConInfo.script'])
