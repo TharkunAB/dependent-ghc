@@ -175,12 +175,12 @@ certifyImportedModule hsc_env mod
                     things = mkNameEnv [(n, t) | n <- names, Just t <- [lookupTypeEnv (eps_PTE eps) n]]
                     -- GHC trusts the rules of the boot libraries. A user rule
                     -- elsewhere is checked where a type uses the table.
-                    -- TODO: that check must also follow the functions that a
-                    -- call reaches through unfoldings and the right-hand sides
-                    -- of rules (ruleReach in GHC.Core.Rules.Trust, together
-                    -- with bootRuleUnit), so that a user rule for build cannot
-                    -- change a call of map. The certification itself must not
-                    -- use it: the rules that a session sees vary.
+                    -- That check follows the functions that a call reaches
+                    -- through unfoldings and the right-hand sides of rules
+                    -- (ruleReach in GHC.Core.Rules.Trust, with bootRuleUnit),
+                    -- so a user rule for build cannot change a call of map.
+                    -- The certification here does not use it, because the
+                    -- rules that a session sees vary.
                     heads | bootRuleUnit (hsc_units hsc_env) (toUnitId (moduleUnit mod)) = emptyNameSet
                           | otherwise = mkNameSet [ifRuleHead r | r <- mi_rules iface, isUserRule r]
                     scope = CaseTableScope
