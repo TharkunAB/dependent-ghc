@@ -1380,9 +1380,10 @@ tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
            ; let independent = not (anyFreeVarsOfType isId mult_ty)
            ; (binders, body_ty) <- go (allow && independent) mode res
            ; return (Nothing : binders, tcMkVisFunTy unmatchableDataConTy mult_ty arg_ty body_ty) }
-    -- An erased type binder after a field. Its kind can mention the fields.
+    -- An erased type binder after a field, invisible (forall b.) or required
+    -- (forall b ->). Its kind can mention the fields.
     -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
-    go allow mode (L loc (HsForAllTy { hst_tele = tele@HsForAllInvis{}, hst_body = body }))
+    go allow mode (L loc (HsForAllTy { hst_tele = tele, hst_body = body }))
       | allow_context
       = setSrcSpanA loc $
         tcExtendIdEnv (nonDetNameEnvElts (mode_indices mode)) $

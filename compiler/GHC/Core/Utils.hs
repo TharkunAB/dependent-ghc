@@ -3037,7 +3037,7 @@ dataConInstPat fss uniqs mult con inst_tys
                  ++ [Right Nothing | let (_, _, eq_spec, _, _, _) = dataConFullSig con, _ <- eq_spec]
       -- See Note [Retained constructor result equality] and
       -- Note [Constructor telescope after the fields] in GHC.Core.DataCon.
-    tele_slot (ConTeleBndr _ v) | isTyVar v = Left v
+    tele_slot (ConTeleBndr _ v _) | isTyVar v = Left v
                                 | otherwise = Right Nothing
     -- A type slot takes no argument type.
     align ((Left tv, uniq, fs) : slots) args = (Left (tv, uniq, fs)) : align slots args

@@ -613,11 +613,11 @@ irDataCon datacon
     irExTyVars ex_tvs $ \ ex_var_set ->
       do -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
          let tele = dataConTeleBndrs datacon
-             late_tvs = [v | ConTeleBndr _ v <- tele, isTyVar v]
+             late_tvs = [v | ConTeleBndr _ v _ <- tele, isTyVar v]
              local_scope = extendVarSetList ex_var_set late_tvs
              result_scope = extendVarSetList local_scope [field | Just field <- field_binders]
          mapM_ (irType result_scope) (eqSpecPreds eq_spec)
-         mapM_ (irType result_scope) [varType v | ConTeleBndr _ v <- tele, isCoVar v]
+         mapM_ (irType result_scope) [varType v | ConTeleBndr _ v _ <- tele, isCoVar v]
          mapM_ (markNominal result_scope . tyVarKind) late_tvs
          mapM_ (irType ex_var_set) theta
          if null field_binders

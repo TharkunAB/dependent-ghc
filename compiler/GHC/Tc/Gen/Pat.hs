@@ -1707,7 +1707,7 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
            ; (aligned, groups) <- align_rep_field n bs ps
            ; pure (aligned, if null prs then groups else (n, prs) : groups) }
 
-    tele_tvbs_at n = [Bndr v Specified | ConTeleBndr p v <- dataConTeleBndrs data_con, p == n, isTyVar v]
+    tele_tvbs_at n = [Bndr v vis | ConTeleBndr p v vis <- dataConTeleBndrs data_con, p == n, isTyVar v]
 
     align_rep_field _ [] [] = pure ([], [])
     align_rep_field _ [] leftovers =
@@ -1819,8 +1819,8 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
     tele_ty_pats tps n = fromMaybe [] (lookup n tps)
 
     -- The telescope type binders and predicates after n fields.
-    tele_at n = ( [v | ConTeleBndr p v <- dataConTeleBndrs data_con, p == n, isTyVar v]
-                , [varType v | ConTeleBndr p v <- dataConTeleBndrs data_con, p == n, isCoVar v] )
+    tele_at n = ( [v | ConTeleBndr p v _ <- dataConTeleBndrs data_con, p == n, isTyVar v]
+                , [varType v | ConTeleBndr p v _ <- dataConTeleBndrs data_con, p == n, isCoVar v] )
 
     tc_rep_field tps mc subst refs pos ((Nothing, arg_ty) : args) (pat : pats)
       = setSrcSpanA (getLoc pat) $

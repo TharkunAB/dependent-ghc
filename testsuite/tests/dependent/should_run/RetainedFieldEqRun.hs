@@ -17,6 +17,11 @@ ixZero :: Ix -> Bool
 ixZero (MkIx Z q) = case q of MkQ -> True
 ixZero _ = False
 
+-- Match a required type binder after a field in the client.
+reqText :: Req -> String
+reqText (MkReq Z _ _ _) = "zero"
+reqText (MkReq _ c y g) = g (y :: c)
+
 tailTag :: Tail -> Int
 tailTag (MkTail Z @t) = case (MkQ :: Q Z t) of MkQ -> 0
 tailTag (MkTail n @u) = case (MkQ :: Q n u) of MkQ -> natToInt n
@@ -58,5 +63,9 @@ main = do
   let three = intToNat 3 in print (ixTagged (MkIx three @MkTag MkQ))
   let one = intToNat 1 in print (tailTag (MkTail one @MkTag))
   let zero = intToNat 0 in print (tailTag (MkTail zero @MkTag))
+  let two = intToNat 2 in putStrLn (showReq (MkReq two Int 7 show))
+  putStrLn (showReq (MkReq (S Z) Bool True show))
+  putStrLn (reqText (MkReq Z Char 'c' show))
+  let three = intToNat 3 in putStrLn (reqText (MkReq three String "s" id))
   let zero = intToNat 0 in print (ixZero (MkIx zero @MkTag MkQ))
   let one = intToNat 1 in print (ixZero (MkIx one @MkTag MkQ))

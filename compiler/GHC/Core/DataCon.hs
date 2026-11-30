@@ -927,8 +927,10 @@ eqSpecPreds spec = [ mkNomEqPred (mkTyVarTy tv) ty
 -- | A binder of the constructor worker telescope that follows source fields.
 -- See Note [Constructor telescope after the fields].
 data ConTeleBndr = ConTeleBndr
-  { ctb_after :: !Arity   -- ^ Number of source fields before this binder
-  , ctb_var   :: TyCoVar  -- ^ The binder
+  { ctb_after :: !Arity         -- ^ Number of source fields before this binder
+  , ctb_var   :: TyCoVar        -- ^ The binder
+  , ctb_vis   :: !ForAllTyFlag  -- ^ Specified or Required for a type variable,
+                                --   Inferred for a coercion variable
   }
 
 -- | Check the binders that follow the fields of a retained constructor.
@@ -947,15 +949,16 @@ validConTeleBndrs univs arg_binders bndrs
     positions = map ctb_after bndrs
     fields = [b | Just b <- arg_binders]
     -- Each binder sees the type binders before it.
-    check earlier b@(ConTeleBndr _ v)
+    check earlier b@(ConTeleBndr _ v _)
       = (if isTyVar v then v : earlier else earlier, valid earlier b)
     scope_at n earlier = mkVarSet (univs ++ earlier ++ [b | Just b <- take n arg_binders])
-    valid earlier (ConTeleBndr after var)
+    valid earlier (ConTeleBndr after var vis)
       = after >= 0 && after <= length arg_binders
         && var `notElem` univs && var `notElem` fields
         && if isTyVar var
-           then tyCoVarsOfType (tyVarKind var) `subVarSet` scope_at after earlier
-           else isCoVar var && case getEqPredTys_maybe (varType var) of
+           then (isSpecifiedForAllTyFlag vis || isVisibleForAllTyFlag vis)
+                && tyCoVarsOfType (tyVarKind var) `subVarSet` scope_at after earlier
+           else isCoVar var && isInferredForAllTyFlag vis && case getEqPredTys_maybe (varType var) of
              Just (Nominal, _, _) -> tyCoVarsOfType (varType var) `subVarSet` scope_at after earlier
              _ -> False
 
@@ -980,7 +983,7 @@ mkConTeleTys binders args tele res = go 0 binders args tele
   where
     go n bs as (b : bs')
       | ctb_after b <= n, isTyVar (ctb_var b)
-      = mkForAllTys [(unmatchableDataConTy, Bndr (ctb_var b) Specified)] (go n bs as bs')
+      = mkForAllTys [(unmatchableDataConTy, Bndr (ctb_var b) (ctb_vis b))] (go n bs as bs')
       | ctb_after b <= n = mkInvisFunTy (varType (ctb_var b)) (go n bs as bs')
     go n (b : bs) (a : as) tl = mkRetainedArgTys [b] [a] (go (n + 1) bs as tl)
     go _ [] [] [] = res
@@ -1183,7 +1186,8 @@ instance Outputable EqSpec where
   ppr (EqSpec tv ty) = ppr (tv, ty)
 
 instance Outputable ConTeleBndr where
-  ppr (ConTeleBndr after var) = ppr after <> colon <+> ppr var <+> dcolon <+> ppr (varType var)
+  ppr (ConTeleBndr after var vis)
+    = ppr after <> colon <+> ppr vis <+> ppr var <+> dcolon <+> ppr (varType var)
 
 {- Note [Bangs on data constructor arguments]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1628,7 +1632,10 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs name declared_infix p
       = pprPanic "mkDataConWithTelescope: telescope binders without retained fields" (ppr name)
       | dataConHasLateEvidence con
       = mkInfForAllTys [(unmatchableDataConTy, tv) | tv <- univ_tvs] $
-        mkConTeleTys arg_binders orig_arg_tys tele_bndrs $
+        -- The worker binds a required type binder with a Specified forall.
+        -- See Note [Flag cast in data con wrappers].
+        mkConTeleTys arg_binders orig_arg_tys
+          [b { ctb_vis = coreTyLamForAllTyFlag } | b <- tele_bndrs] $
         mkScaledFunctionTysU (map unrestricted (eqSpecPreds eq_spec)) $
         mkTyConApp rep_tycon (mkTyVarTys univ_tvs)
       | NoDataConRep <- rep, not (name `hasKey` heqDataConKey)
@@ -2053,12 +2060,14 @@ dataConSourceArity (MkData { dcSourceArity = arity }) = arity
 dataConVisArity :: DataCon -> VisArity
 dataConVisArity (MkData { dcUserTyVarBinders = tvbs
                         , dcOrigArgBinders = arg_binders
+                        , dcTeleBndrs = tele
                         , dcSourceArity = arity })
   = n_of_required_ty_args + n_of_val_args
   where
     n_of_invis_retained   = count (maybe False (invisibleRetainedIdInfo . idInfo)) arg_binders
     n_of_val_args         = arity - n_of_invis_retained
     n_of_required_ty_args = count isVisibleForAllTyBinder tvbs
+                          + count (isVisibleForAllTyFlag . ctb_vis) tele
 
 -- | Gives the number of value arguments (including zero-width coercions)
 -- stored by the given `DataCon`'s worker in its Core representation. This may
@@ -2314,7 +2323,7 @@ dataConHasRetainedResult con
 dataConLateEvidence :: DataCon -> ThetaType
 dataConLateEvidence con
   | null (dcOrigArgBinders con) = []
-  | otherwise = [varType v | ConTeleBndr _ v <- dcTeleBndrs con, isCoVar v]
+  | otherwise = [varType v | ConTeleBndr _ v _ <- dcTeleBndrs con, isCoVar v]
                 ++ eqSpecPreds (dcEqSpec con)
 
 -- | Does the worker take binders after the source fields?
@@ -2588,8 +2597,12 @@ The wrapper supplies the EqSpec coercions. A dcTeleBndrs coercion is an
 argument of the wrapper.
 
 Each entry is a coercion variable of a nominal equality or a type variable
-(an existential bound after a field; it is Specified and does not occur in
-the result). Its type or kind can mention the universals, the retained
+(an existential bound after a field; it does not occur in the result). A
+type variable is Specified (forall b.) or Required (forall b ->), as for a
+forall before the fields. The worker binds it with a Specified forall, and
+the wrapper casts a Required one; see Note [Flag cast in data con
+wrappers]. A Required binder counts in dataConVisArity: MkW n Int x
+builds a value and MkW n b x matches one. Its type or kind can mention the universals, the retained
 fields before it and the earlier type variables of the telescope. The
 worker binds a type variable with a forall at its position. The wrapper
 takes it as a type argument there. A case alternative binds it among the

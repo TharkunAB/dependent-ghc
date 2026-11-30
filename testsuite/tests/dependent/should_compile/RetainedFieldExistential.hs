@@ -85,3 +85,24 @@ refineQ _ = 1
 taggedZ :: Tagged -> Nat
 taggedZ (MkTagged Z @t q) = case (q :: Q Z t) of MkQ -> Z
 taggedZ (MkTagged n _) = n
+
+-- A required type binder after a field: construction takes a type
+-- argument, and a match binds it at its position.
+data W where
+  MkW :: foreach (n :: Nat) -> forall (b :: Type) -> b -> W
+
+mkW :: foreach (n :: Nat) -> W
+mkW n = MkW n Int 3
+
+wSize :: W -> Nat
+wSize (MkW n b x) = case (x :: b) of _ -> n
+
+-- A required binder whose kind mentions the field.
+data RT where
+  MkRT :: foreach (n :: Nat) -> forall (t :: Tag n) -> Q n t -> RT
+
+rt :: foreach (n :: Nat) -> RT
+rt n = MkRT n MkTag MkQ
+
+rtSize :: RT -> Nat
+rtSize (MkRT n t q) = case (q :: Q n t) of MkQ -> n
