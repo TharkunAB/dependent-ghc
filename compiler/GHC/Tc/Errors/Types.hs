@@ -7439,7 +7439,7 @@ data UnrepresentableTypeDescr
   | MachineIntTypeLiteral
   | RetainedFunctionType
   | RetainedRuntimeIndex
-  | InteriorConstructorContext
+  | StrictFieldAfterTelescope
   | NamedRetainedRecordCon
 
 -- FFI error types
