@@ -1,4 +1,4 @@
-module ResultFunctor (Result(..), Translate(..)) where
+{-# OPTIONS_GHC -fwrite-source-equations #-} module ResultFunctor (Result(..), Translate(..)) where
 
 import Data.Kind (Type)
 

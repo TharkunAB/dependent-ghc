@@ -168,3 +168,17 @@ ImportedSourceTablesIface:
 	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O0 -c imported_tables/ImportedLemma.hs -iimported_tables
 	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O0 -c imported_tables/ImportedLemmaClient.hs -iimported_tables
 	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface imported_tables/ImportedLemma.hi | grep -q 'GHC.Internal.Classes.T:&&'
+
+# A dependent module builds the table of a function of a home module from its
+# unfolding, in --make mode and in one-shot mode. A change to the body
+# recompiles the client.
+# See Note [Source tables of imported functions] in GHC.Tc.Gen.ImportedTable.
+ImportedHomeTables:
+	mkdir -p make oneshot
+	cp imported_home/*.hs make/
+	cp imported_home/*.hs oneshot/
+	cd make && '$(TEST_HC)' $(TEST_HC_OPTS) -v0 --make -no-link HomeClient.hs
+	cd oneshot && '$(TEST_HC)' $(TEST_HC_OPTS) -v0 -c HomeProvider.hs && '$(TEST_HC)' $(TEST_HC_OPTS) -v0 -c HomeClient.hs
+	sed -i 's/^flipB True = False$$/flipB True = True/' make/HomeProvider.hs
+	cd make && ! '$(TEST_HC)' $(TEST_HC_OPTS) -v0 --make -no-link HomeClient.hs > err.log 2>&1
+	grep -q 'GHC-83865' make/err.log

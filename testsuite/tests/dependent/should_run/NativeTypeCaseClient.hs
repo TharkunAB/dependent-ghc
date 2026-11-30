@@ -1,4 +1,4 @@
-{-# LANGUAGE GADTs, DataKinds, MagicHash, NoDependentTypes, TypeApplications, TypeFamilies, PolyKinds, RankNTypes, TypeOperators #-}
+{-# LANGUAGE GADTs, DataKinds, MagicHash, NoDependentTypes, TypeApplications, TypeFamilies, PolyKinds, RankNTypes, TypeOperators #-} {-# OPTIONS_GHC -fwrite-source-equations #-}
 module NativeTypeCaseClient where
 
 import Data.Kind (Type)

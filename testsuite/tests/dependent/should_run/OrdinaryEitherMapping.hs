@@ -1,4 +1,4 @@
-{-# LANGUAGE NoDependentTypes #-}
+{-# LANGUAGE NoDependentTypes #-} {-# OPTIONS_GHC -fwrite-source-equations #-}
 module OrdinaryEitherMapping (example) where
 
 import qualified PreludeFmapEitherProof as Proof

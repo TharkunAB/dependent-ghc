@@ -5,6 +5,7 @@
 module ImportedSourceTables where
 
 import Data.Type.Equality ((:~:) (..))
+import Data.List (List)
 
 notInvolutive :: foreach (b :: Bool) -> not (not b) :~: b
 notInvolutive False = Refl
@@ -21,3 +22,7 @@ fstPair = Refl
 
 sndPair :: forall a b (x :: a) (y :: b). snd (x, y) :~: y
 sndPair = Refl
+
+-- The table of span calls the table of fst, which GHC certifies first.
+spanNot :: forall (xs :: List Bool). span not (True : xs) :~: ([] :: List Bool, True : xs)
+spanNot = Refl

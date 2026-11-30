@@ -1,4 +1,4 @@
-{-# LANGUAGE DataKinds, ExplicitNamespaces, GADTs, NoDependentTypes, PolyKinds, RankNTypes, RequiredTypeArguments, ScopedTypeVariables, TypeApplications, TypeOperators #-}
+{-# LANGUAGE DataKinds, ExplicitNamespaces, GADTs, NoDependentTypes, PolyKinds, RankNTypes, RequiredTypeArguments, ScopedTypeVariables, TypeApplications, TypeOperators #-} {-# OPTIONS_GHC -fwrite-source-equations #-}
 module NativeRetainedPackageClients
   ( FlagG(..), runGeneral, runRuntimeProjection, runQuantified, runLinked, runListVector, runDefaultO1
   , Holder(..), viaAlias, viaDirect, oneEq, zeroEq

@@ -1,4 +1,4 @@
-{-# LANGUAGE BangPatterns, DataKinds, GADTs, NoDependentTypes, RankNTypes, RequiredTypeArguments, ScopedTypeVariables #-}
+{-# LANGUAGE BangPatterns, DataKinds, GADTs, NoDependentTypes, RankNTypes, RequiredTypeArguments, ScopedTypeVariables #-} {-# OPTIONS_GHC -fwrite-source-equations #-}
 
 -- | Construct and open imported dependent pairs in ordinary Haskell.
 module ListVectorClient

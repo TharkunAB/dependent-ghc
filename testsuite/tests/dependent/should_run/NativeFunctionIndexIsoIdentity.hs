@@ -1,4 +1,4 @@
-{-# LANGUAGE BangPatterns, NoDependentTypes #-}
+{-# LANGUAGE BangPatterns, NoDependentTypes #-} {-# OPTIONS_GHC -fwrite-source-equations #-}
 module NativeFunctionIndexIsoIdentity (identity, strictIdentity) where
 
 identity :: a -> a

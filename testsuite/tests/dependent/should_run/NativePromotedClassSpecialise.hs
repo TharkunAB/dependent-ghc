@@ -1,4 +1,4 @@
-{-# LANGUAGE ImpredicativeTypes, NoDependentTypes #-}
+{-# LANGUAGE ImpredicativeTypes, NoDependentTypes #-} {-# OPTIONS_GHC -fwrite-source-equations #-}
 module NativePromotedClassSpecialise (runSpecialise) where
 
 import ImplicitVector (Filtered, cells, filterVec, withVector)

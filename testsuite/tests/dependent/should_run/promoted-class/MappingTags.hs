@@ -1,4 +1,4 @@
-module MappingTags (Tagged(..), exchange) where
+{-# OPTIONS_GHC -fwrite-source-equations #-} module MappingTags (Tagged(..), exchange) where
 
 import MappingWorker (MapLike(..))
 

@@ -102,28 +102,24 @@ DependentHoleFits.hs:42:23: error: [GHC-88464]
         plusCommUnsplit (_ :: Nat) (_ :: Nat)
           where plusCommUnsplit :: foreach (m :: Nat)
                                    -> foreach (n :: Nat) -> plus m n :~: plus n m
-        trans (_ :: plus m6 n5 :~: b0) (_ :: b0 :~: plus n5 m6)
+        trans (_ :: plus m6 n5 :~: b1) (_ :: b1 :~: plus n5 m6)
           where trans :: forall {k} (a :: k) (b :: k) (c :: k).
                          (a :~: b) -> (b :~: c) -> a :~: c
-          with trans @(plus m6 n5) @b0 @(plus n5 m6)
+          with trans @(plus m6 n5) @b1 @(plus n5 m6)
         id (_ :: plus m6 n5 :~: plus n5 m6)
           where id :: forall a. a -> a
           with id @(plus m6 n5 :~: plus n5 m6)
+        fst (_ :: Tuple2 (plus m6 n5 :~: plus n5 m6) b0)
+          where fst :: forall a b. Tuple2 a b -> a
+          with fst @(plus m6 n5 :~: plus n5 m6) @b0
+        snd (_ :: Tuple2 a0 (plus m6 n5 :~: plus n5 m6))
+          where snd :: forall a b. Tuple2 a b -> b
+          with snd @a0 @(plus m6 n5 :~: plus n5 m6)
         InternalList.errorEmptyList (_ :: String)
           where InternalList.errorEmptyList :: forall a.
                                                GHC.Internal.Stack.Types.HasCallStack =>
                                                String -> a
           with InternalList.errorEmptyList @(plus m6 n5 :~: plus n5 m6)
-        head (_ :: List (plus m6 n5 :~: plus n5 m6))
-          where head :: forall a.
-                        GHC.Internal.Stack.Types.HasCallStack =>
-                        List a -> a
-          with head @(plus m6 n5 :~: plus n5 m6)
-        last (_ :: List (plus m6 n5 :~: plus n5 m6))
-          where last :: forall a.
-                        GHC.Internal.Stack.Types.HasCallStack =>
-                        List a -> a
-          with last @(plus m6 n5 :~: plus n5 m6)
         (Some refinement hole fits suppressed; use -fmax-refinement-hole-fits=N or -fno-max-refinement-hole-fits)
     Suggested fixes:
       • Pattern-match on ‘m’ (constructors: ‘Zero’,
@@ -146,18 +142,16 @@ DependentHoleFits.hs:46:17: error: [GHC-88464]
         plusCommUnsplit (_ :: Nat) (_ :: Nat)
           where plusCommUnsplit :: foreach (m :: Nat)
                                    -> foreach (n :: Nat) -> plus m n :~: plus n m
-        trans (_ :: plus m5 Zero :~: b0) (_ :: b0 :~: m5)
+        trans (_ :: plus m5 Zero :~: b1) (_ :: b1 :~: m5)
           where trans :: forall {k} (a :: k) (b :: k) (c :: k).
                          (a :~: b) -> (b :~: c) -> a :~: c
-          with trans @(plus m5 Zero) @b0 @m5
+          with trans @(plus m5 Zero) @b1 @m5
         id (_ :: plus m5 Zero :~: m5)
           where id :: forall a. a -> a
           with id @(plus m5 Zero :~: m5)
-        InternalList.errorEmptyList (_ :: String)
-          where InternalList.errorEmptyList :: forall a.
-                                               GHC.Internal.Stack.Types.HasCallStack =>
-                                               String -> a
-          with InternalList.errorEmptyList @(plus m5 Zero :~: m5)
+        fst (_ :: Tuple2 (plus m5 Zero :~: m5) b0)
+          where fst :: forall a b. Tuple2 a b -> a
+          with fst @(plus m5 Zero :~: m5) @b0
         (Some refinement hole fits suppressed; use -fmax-refinement-hole-fits=N or -fno-max-refinement-hole-fits)
     Suggested fix:
       Pattern-match on ‘m’ (constructors: ‘Zero’,
@@ -292,18 +286,34 @@ DependentHoleFits.hs:72:24: error: [GHC-88464]
                                -> foldr plus z (x : xs) :~: plus (foldr plus Zero (x : xs)) z
           (bound at DependentHoleFits.hs:72:1)
       Valid refinement hole fits include
-        trans (_ :: plus x1 (foldr plus z xs1) :~: b0)
-              (_ :: b0 :~: plus (plus x1 (foldr plus Zero xs1)) z)
+        trans (_ :: plus x1 (foldr plus z xs1) :~: b1)
+              (_ :: b1 :~: plus (plus x1 (foldr plus Zero xs1)) z)
           where trans :: forall {k} (a :: k) (b :: k) (c :: k).
                          (a :~: b) -> (b :~: c) -> a :~: c
           with trans @(plus x1 (foldr plus z xs1))
-                     @b0
+                     @b1
                      @(plus (plus x1 (foldr plus Zero xs1)) z)
         id (_ :: plus x1 (foldr plus z xs1)
                  :~: plus (plus x1 (foldr plus Zero xs1)) z)
           where id :: forall a. a -> a
           with id @(plus x1 (foldr plus z xs1)
                     :~: plus (plus x1 (foldr plus Zero xs1)) z)
+        fst (_ :: Tuple2
+                    (plus x1 (foldr plus z xs1)
+                     :~: plus (plus x1 (foldr plus Zero xs1)) z)
+                    b0)
+          where fst :: forall a b. Tuple2 a b -> a
+          with fst @(plus x1 (foldr plus z xs1)
+                     :~: plus (plus x1 (foldr plus Zero xs1)) z)
+                   @b0
+        snd (_ :: Tuple2
+                    a0
+                    (plus x1 (foldr plus z xs1)
+                     :~: plus (plus x1 (foldr plus Zero xs1)) z))
+          where snd :: forall a b. Tuple2 a b -> b
+          with snd @a0
+                   @(plus x1 (foldr plus z xs1)
+                     :~: plus (plus x1 (foldr plus Zero xs1)) z)
         InternalList.errorEmptyList (_ :: String)
           where InternalList.errorEmptyList :: forall a.
                                                GHC.Internal.Stack.Types.HasCallStack =>
@@ -318,22 +328,6 @@ DependentHoleFits.hs:72:24: error: [GHC-88464]
                         List a -> a
           with head @(plus x1 (foldr plus z xs1)
                       :~: plus (plus x1 (foldr plus Zero xs1)) z)
-        last (_ :: List
-                     (plus x1 (foldr plus z xs1)
-                      :~: plus (plus x1 (foldr plus Zero xs1)) z))
-          where last :: forall a.
-                        GHC.Internal.Stack.Types.HasCallStack =>
-                        List a -> a
-          with last @(plus x1 (foldr plus z xs1)
-                      :~: plus (plus x1 (foldr plus Zero xs1)) z)
-        InternalList.maximum (_ :: List
-                                     (plus x1 (foldr plus z xs1)
-                                      :~: plus (plus x1 (foldr plus Zero xs1)) z))
-          where InternalList.maximum :: forall a.
-                                        (Ord a, GHC.Internal.Stack.Types.HasCallStack) =>
-                                        List a -> a
-          with InternalList.maximum @(plus x1 (foldr plus z xs1)
-                                      :~: plus (plus x1 (foldr plus Zero xs1)) z)
         (Some refinement hole fits suppressed; use -fmax-refinement-hole-fits=N or -fno-max-refinement-hole-fits)
     Suggested fixes:
       • Pattern-match on ‘x’ (constructors: ‘Zero’,
@@ -431,10 +425,10 @@ DependentHoleFits.hs:126:19: error: [GHC-88464]
                      -> foreach (u :: Vec a n) -> foreach (v :: Vec a n) -> u :~: v
           (bound at DependentHoleFits.hs:126:1)
       Valid refinement hole fits include
-        trans (_ :: u :~: b0) (_ :: b0 :~: v)
+        trans (_ :: u :~: b1) (_ :: b1 :~: v)
           where trans :: forall {k} (a :: k) (b :: k) (c :: k).
                          (a :~: b) -> (b :~: c) -> a :~: c
-          with trans @u @b0 @v
+          with trans @u @b1 @v
         id (_ :: u :~: v)
           where id :: forall a. a -> a
           with id @(u :~: v)
@@ -471,7 +465,7 @@ DependentHoleFits.hs:173:27: error: [GHC-88464]
                at DependentHoleFits.hs:(170,1)-(172,66)
     • In a case alternative: UVar x -> _
       In the expression:
-        case __a15x of
+        case __acWU of
           UVar x -> _
           ULam b
             -> case
@@ -486,8 +480,8 @@ DependentHoleFits.hs:173:27: error: [GHC-88464]
                of
                  (Refl, Refl) -> Refl
       In an equation for ‘congSubst’:
-          congSubst eq __a15x
-            = case __a15x of
+          congSubst eq __acWU
+            = case __acWU of
                 UVar x -> _
                 ULam b
                   -> case

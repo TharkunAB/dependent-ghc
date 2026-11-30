@@ -1,4 +1,4 @@
-{-# LANGUAGE CPP #-}
+{-# LANGUAGE CPP #-} {-# OPTIONS_GHC -fwrite-source-equations #-}
 module DirectMappingProvider (Alternate (..)) where
 
 class Alternate t where

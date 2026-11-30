@@ -1,4 +1,4 @@
-{-# LANGUAGE DataKinds, GADTs, Modifiers, NoDependentTypes #-}
+{-# LANGUAGE DataKinds, GADTs, Modifiers, NoDependentTypes #-} {-# OPTIONS_GHC -fwrite-source-equations #-}
 {-# LANGUAGE PolyKinds, ScopedTypeVariables, TypeApplications, TypeOperators #-}
 {-# OPTIONS_GHC -fno-enable-rewrite-rules #-}
 module ListFoldrProof (foldNil, foldCons, foldAppend, showListFoldAppend) where

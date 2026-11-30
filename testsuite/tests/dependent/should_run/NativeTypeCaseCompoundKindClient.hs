@@ -1,4 +1,4 @@
-{-# LANGUAGE DataKinds, NoDependentTypes, PolyKinds, RankNTypes, TypeApplications #-}
+{-# LANGUAGE DataKinds, NoDependentTypes, PolyKinds, RankNTypes, TypeApplications #-} {-# OPTIONS_GHC -fwrite-source-equations #-}
 module NativeTypeCaseCompoundKindClient where
 import Data.Proxy (Proxy(..))
 import NativeTypeCaseFieldCompoundKind

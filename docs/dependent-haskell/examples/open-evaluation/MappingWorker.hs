@@ -1,4 +1,4 @@
-module MappingWorker (MapLike(..), mapMaybeValue) where
+{-# OPTIONS_GHC -fwrite-source-equations #-} module MappingWorker (MapLike(..), mapMaybeValue) where
 
 -- | Map the elements of an input selected by its type constructor.
 class MapLike t where

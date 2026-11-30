@@ -1,4 +1,4 @@
-{-# LANGUAGE CPP #-}
+{-# LANGUAGE CPP #-} {-# OPTIONS_GHC -fwrite-source-equations #-}
 {-# OPTIONS_GHC -Wno-inline-rule-shadowing #-}
 module NativeOpenInstalledMapProducer (mapper, example) where
 

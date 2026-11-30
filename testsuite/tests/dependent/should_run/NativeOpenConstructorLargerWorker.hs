@@ -1,4 +1,4 @@
-{-# OPTIONS_GHC -fomit-interface-pragmas #-}
+{-# OPTIONS_GHC -fomit-interface-pragmas #-} {-# OPTIONS_GHC -fwrite-source-equations #-}
 module NativeOpenConstructorLargerWorker
   ( Larger(..), choose, Product(..), project, Marker(..), retain, Deep(..), innermost ) where
 
