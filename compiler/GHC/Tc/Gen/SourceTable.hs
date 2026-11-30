@@ -197,6 +197,9 @@ GHC Proposal #242; Kiss et al., ICFP 2019) function arrows:
      Voigtländer, Fundam. Inform. 2006; Schmidt-Schauß et al., LMCS 2015).
      Closed calls in types have their own rule check.
      See Note [Rewrite rules and closed calls] in GHC.Tc.Gen.ClosedEval.
+     A table that a type already uses is never removed silently. See
+     Note [Withdrawing source tables after the Simplifier] in
+     GHC.Driver.Main.Passes.
 -}
 
 {- Note [Cold ghc-internal interface lookups]
