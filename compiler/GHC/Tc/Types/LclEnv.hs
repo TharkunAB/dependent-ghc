@@ -48,6 +48,7 @@ import GHC.Types.Name.Env ( NameEnv )
 import GHC.Types.SrcLoc ( RealSrcSpan )
 import GHC.Types.Basic ( TopLevelFlag, TypeOrKind )
 import GHC.Types.Var.Env ( VarEnv )
+import GHC.Types.Var.Set ( VarSet )
 
 import GHC.Types.Error ( Messages )
 
@@ -108,6 +109,10 @@ data TcLclCtxt
                                             -- See Note [Lexical Givens]
                                             -- in GHC.Tc.Utils.Monad.
         tcl_source_let_views :: VarEnv TcType, -- Candidates for argument selection.
+        tcl_motive_scrutinees :: VarSet,    -- Scrutinees whose names a dependent-case
+                                            -- motive rebinds. See Note [Kind-dependent
+                                            -- variables of a dependent case]
+                                            -- in GHC.Tc.Gen.Match.
         tcl_bndrs       :: TcBinderStack,   -- Used for reporting relevant bindings,
                                             -- and for tidying type
 

@@ -19,6 +19,7 @@ module GHC.Tc.Utils.Monad(
   getTopEnv, updTopEnv, updTopEnvIO, getGblEnv, updGblEnv,
   setGblEnv, getLclEnv, updLclEnv, updLclCtxt, setLclEnv, restoreLclEnv,
   tcExtendLexicalGivens, getLexicalGivens, getNativeGivens, tcWithSourceLetView,
+  withMotiveScrutinee, getMotiveScrutinees,
   tcWithPartialSigContext, getPartialSigPredicates,
   getTermScopeDepth, getIdTermDepths, tcExtendTermScopeBinders,
   updTopFlags,
@@ -509,6 +510,7 @@ initTcWithGbl hsc_env gbl_env loc do_this
                 tcl_bndrs      = [],
                 tcl_lexical_givens = emptyLexicalGivens,
                 tcl_source_let_views = emptyVarEnv,
+                tcl_motive_scrutinees = emptyVarSet,
                 tcl_tclvl      = topTcLevel,
                 tcl_term_depth = topTermScopeDepth,
                 tcl_id_depths  = emptyVarEnv
@@ -618,6 +620,16 @@ updLclCtxt = updLclEnv . modifyLclCtxt
 tcWithSourceLetView :: Id -> TcType -> TcM a -> TcM a
 tcWithSourceLetView value rhs = updLclCtxt $ \ctxt ->
     ctxt { tcl_source_let_views = extendVarEnv (tcl_source_let_views ctxt) value rhs }
+
+-- | Record a retained scrutinee whose name a dependent-case motive rebinds.
+-- See Note [Kind-dependent variables of a dependent case] in GHC.Tc.Gen.Match.
+withMotiveScrutinee :: Id -> TcM a -> TcM a
+withMotiveScrutinee index = updLclCtxt $ \ctxt ->
+    ctxt { tcl_motive_scrutinees = extendVarSet (tcl_motive_scrutinees ctxt) index }
+
+-- | The retained scrutinees whose names a dependent-case motive rebinds.
+getMotiveScrutinees :: TcM VarSet
+getMotiveScrutinees = tcl_motive_scrutinees . tcl_lcl_ctxt <$> getLclEnv
 
 -- | Record Given evidence parameters in their lexical scope.
 -- See Note [Lexical Givens].

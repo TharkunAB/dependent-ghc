@@ -89,7 +89,7 @@ import GHC.Core.Coercion ( CoercionR, MCoercion(MRefl, MCo), mkCoVarCo, mkCoCast
                          , mkFunCo, mkFunResCo, mkHomoForAllCos
                          , mkTransCo, mkNomReflCo, mkRepReflCo, mkDepFunCoWithVis )
 import GHC.Core.DataCon ( DataCon, dataConCannotMatch, dataConName, dataConSourceArity, dataConTyCon, dataConUnivTyVars, dataConWorkId )
-import GHC.Types.Var ( setVarName )
+import GHC.Types.Var ( setVarName, tyVarKind )
 import GHC.Core.ConLike ( ConLike(RealDataCon) )
 import GHC.Core.Predicate ( getEqPredTys_maybe, mkNomEqPred )
 import GHC.Core.Reduction ( Reduction(..) )
@@ -134,7 +134,7 @@ import Control.Arrow ( second )
 import Data.Foldable (toList)
 import Data.List (find, nub, nubBy, partition, transpose, zipWith4)
 import Data.List.NonEmpty (NonEmpty (..))
-import Data.Maybe (listToMaybe, mapMaybe)
+import Data.Maybe (listToMaybe, mapMaybe, maybeToList)
 
 import qualified GHC.LanguageExtensions as LangExt
 
@@ -940,8 +940,10 @@ tcDependentCaseWithMotiveNorm _ _ (MG { mg_alts = L _ [] }) = pure Nothing
 tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L loc alternatives }) =
   case spec of
     DepVarScrut dependent index -> do
+      -- See Note [Kind-dependent variables of a dependent case].
       let domain  = varType index
-          depends = anyFreeVarsOfType (== index)
+          kind_dependent = mentionsKindDependentTyVar index
+          depends ty = anyFreeVarsOfType (== index) ty && not (kind_dependent ty)
           dep_givens = filter (depends . varType) <$> getNativeGivens
           lookup_case_names = do
             let nms = nameSetElemsStable (retainedCaseNames matches)
@@ -953,7 +955,7 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
           dep_captures gs = do
             resolved <- lookup_case_names
             let named = nub [v | (_, v) <- resolved, depends (varType v)]
-                types = result_ty : map varType (gs ++ named)
+                types = [result_ty | depends result_ty] ++ map varType (gs ++ named)
                 extra = [ v | v <- tyCoVarsOfTypesList types, isId v, not (isCoVar v)
                         , isLocalId v, depends (varType v), v `notElem` named ]
             pure (resolved, scopedSort (named ++ extra))
@@ -987,7 +989,9 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
                            else (&&) <$> (null . snd <$> dep_captures []) <*> (null <$> dep_givens)
       givens <- if dependent then dep_givens else pure []
       (resolved_nms0, captures) <- if dependent then dep_captures givens else pure ([], [])
-      let explicit = dependent && (not (null captures) || not (null givens) || depends result_ty)
+      need_eqv <- if dependent then case_mentions kind_dependent else pure False
+      let explicit = dependent && (not (null captures) || not (null givens) || depends result_ty
+                                   || need_eqv)
       application <- if explicit || not (isTauTy result_ty)
                         || not (isLiftedTypeKind (typeKind result_ty))
                         || anyFreeVarsOfType (const True) result_ty
@@ -1013,18 +1017,27 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
           (cap_subst, shared) <- mapAccumLM bind_cap subst0 captures
           let generalize = Subst.substTy cap_subst
           dictionaries <- newEvVars (map (generalize . varType) givens)
-          let shared_names = map idName shared
+          -- The scrutinee is equal to the motive index. Each branch gets this
+          -- equality at its constructor.
+          -- See Note [Kind-dependent variables of a dependent case].
+          eqv <- if need_eqv
+                 then Just <$> newEvVar (mkNomEqPred (TermVarTy index) (TermVarTy motive_idx))
+                 else pure Nothing
+          let all_dicts    = dictionaries ++ maybeToList eqv
+              shared_names = map idName shared
               aliases_of v = nub (idName v : [nm | (nm, u) <- resolved_nms, u == v])
               lex_env      = ( Just (aliases_of index, motive_idx)
                              , [(aliases_of c, sh_nm) | (c, sh_nm) <- zip captures shared_names] )
               matches'     = prepare_motive_alts Nothing application shared_names constructors
-              arg_tys      = map (mkCheckExpFunPatTy . Scaled ManyTy . varType) (motive_idx : shared ++ dictionaries)
+              arg_tys      = map (mkCheckExpFunPatTy . Scaled ManyTy . varType) (motive_idx : shared ++ all_dicts)
               cap_plan v b = if used_as_idx v then RetainedConIndex b else RetainedConValue
               plan         = RetainedConIndex motive_idx
                              : zipWith cap_plan captures shared
-                             ++ map RetainedConDict dictionaries
-          checked <- tcRetainedConEntryWithEnv lex_env [] arg_tys plan
-                       (mkCheckExpType (generalize result_ty)) matches'
+                             ++ map RetainedConDict all_dicts
+          checked <- maybe id (const (withMotiveScrutinee index)) eqv $
+                     tcRetainedConEntryWithEnv lex_env [] arg_tys plan
+                       (mkCheckExpType (if kind_dependent result_ty then result_ty
+                                        else generalize result_ty)) matches'
           mapM_ (tcEmitBindingUsage . scaleUE ManyTy . singleUsageUE) captures
           -- The checked alternatives keep their contexts. LamCases makes
           -- the pattern-match checker treat them as case alternatives.
@@ -1034,7 +1047,9 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
               args    = map (noLocA . HsVar noExtField . noLocA) captures
               applied = foldl' (\f a -> HsApp noExtField (noLocA f) a)
                                (HsApp noExtField (noLocA fun) idx_arg) args
-          pure (Just (mkHsWrap (mkWpEvVarApps givens) applied))
+              evidence = map (EvExpr . evId) givens
+                         ++ [evCoercion (mkNomReflCo (TermVarTy index)) | isJust eqv]
+          pure (Just (mkHsWrap (mkWpEvApps evidence) applied))
 
     DepCallScrut call_ty fun indices domain scrut -> do
       let call_ids = filter (\v -> isId v && not (isCoVar v)) (tyCoVarsOfTypeList call_ty)
@@ -1042,7 +1057,11 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
             ty' <- liftZonkM (zonkTcType ty)
             ct_loc <- getCtLocM PatCheckOrigin Nothing
             runTcSEqualities (rewriteFamilyAxioms ct_loc ty')
+          -- See Note [Kind-dependent variables of a dependent case].
+          kind_dependent ty = any (\tv -> isTyVar tv && retainedCallOccurs call_ty (tyVarKind tv))
+                                  (tyCoVarsOfTypeList ty)
           depends ty
+            | kind_dependent ty = pure False
             | retainedCallOccurs call_ty ty = pure True
             | all (\v -> anyFreeVarsOfType (== v) ty) call_ids
             = retainedCallOccurs call_ty . (\(Reduction _ v) -> v) <$> family_view ty
@@ -1060,7 +1079,8 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
       let captures = nub (map snd resolved_caps)
       givens <- getNativeGivens >>= filterM (depends . varType)
       result_depends <- depends result_ty
-      let existing_trigger = not (null captures) || not (null givens)
+      kind_trigger <- case_mentions kind_dependent
+      let existing_trigger = not (null captures) || not (null givens) || kind_trigger
                              || result_depends || hasCallTypeAnnotation fun indices matches
       metadata_trigger <- if existing_trigger || retainedCaseHasQuote matches
                           then pure False
@@ -1084,7 +1104,8 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
               transport ty = do
                 Reduction fam_co fam_ty <- family_view ty
                 mkTransCo fam_co <$> tcRetainedCallCoercion call_ty alias_co fam_ty
-          result_co   <- transport result_ty
+          result_co   <- if kind_dependent result_ty then pure (mkNomReflCo result_ty)
+                         else transport result_ty
           capture_cos <- mapM (transport . varType) captures
           given_cos   <- mapM (transport . varType) givens
           motive_idx  <- newSysLocalId (fsLit "call_motive") ManyTy domain
@@ -1129,6 +1150,19 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
               transported = mkHsWrapCo (mkSymCo result_co) applied
           pure (Just (XExpr (NativeCaseAlias scrut alias proof result_ty (noLocA transported))))
   where
+    -- Does the case use a value or a type variable whose type satisfies p,
+    -- or is the result type such a type?
+    -- See Note [Kind-dependent variables of a dependent case].
+    case_mentions p = do
+      let nms = nameSetElemsStable (retainedCaseNames matches)
+      tys <- fmap catMaybes $ forM nms $ \nm -> do
+        thing <- tcLookupLcl_maybe nm
+        case thing of
+          Just (ATcId { tct_id = v }) | isLocalId v, not (isCoVar v) -> pure (Just (varType v))
+          Just (ATyVar _ tv) -> Just <$> liftZonkM (zonkTcType (mkTyVarTy tv))
+          _ -> pure Nothing
+      pure (any p (result_ty : tys))
+
     case_error :: TcM a
     case_error = failWithTc (TcRnRetainedQuantificationError RetainedCasePatterns)
     generated_case = case mg_ext matches of
@@ -1203,6 +1237,74 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
                        _ -> m
           in L mloc (m1 { m_ctxt = ctxt, m_pats = L ploc (subject_pats ++ extra) })
 tcDependentCaseWithMotiveNorm _ _ _ = pure Nothing
+
+-- | Does the type mention a type variable whose kind mentions the index?
+-- The free variables include the variables in kinds, so a variable whose kind
+-- mentions such a variable also counts.
+-- See Note [Kind-dependent variables of a dependent case].
+mentionsKindDependentTyVar :: Id -> Type -> Bool
+mentionsKindDependentTyVar index ty
+  = any (\tv -> isTyVar tv && anyFreeVarsOfType (== index) (tyVarKind tv))
+        (tyCoVarsOfTypeList ty)
+
+{- Note [Kind-dependent variables of a dependent case]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A dependent case on a retained index n abstracts n in a motive with its own
+index m. Consider
+
+  g :: foreach (n :: Nat) -> forall (t :: Tag n). Q n t -> Int
+  g n @t q = case n of
+    Z   -> case (q :: Q Z t) of MkQ -> 0
+    S _ -> 1
+
+The motive replaces n by m in the types of the captured values and in the
+result type. The type variable t was bound before the case, so its kind Tag n
+still mentions n. The copy of q would get the ill-kinded type Q m t.
+
+Thus the motive does not abstract a value, a Given or a result type that
+mentions a type variable whose kind mentions n ('mentionsKindDependentTyVar';
+the free variables include the variables in kinds). Such a value keeps its
+type Q n t, and a branch refines it through a Given about n:
+
+* When the case uses such a value or type variable, the motive is built,
+  also if it captures nothing else. It gets the evidence eqv :: n ~# m as
+  its last argument, applied to Refl. Each branch transports its dictionaries
+  along m ~# 'Z ('withRetainedRowGivens'), so the branch Z has the Givens
+  n ~# 'Z and m ~# 'Z. This is the case rule of Pico, Eisenberg's thesis
+  §5.6.5, rule Alt_Match (Figure 5.6): each alternative has an assumption
+  that relates the scrutinee to the constructor form.
+* In a branch, the name n means m. The signature Q Z t needs Tag n ~ Tag Z,
+  which n ~# 'Z solves. The signature Q n t needs n ~ m, which the solver
+  proves through 'Z. See Note [Paths through a constructor] in
+  GHC.Tc.Solver.Irred.
+* The kind of t still mentions the outer n, whose name the motive rebinds.
+  'withMotiveScrutinee' records n, and check_retained_index in
+  GHC.Tc.Validity accepts the occurrence of n only for such a scrutinee.
+  Another index whose name is not in scope stays an error.
+
+A dependent case on a call f xs ('DepCallScrut') has the same problem for a
+type variable whose kind mentions f xs. It does not abstract such values
+either, and its motive proof m ~# f xs already gives the branch Given.
+
+A branch does not rewrite a type family call such as plus n m in such a type
+with the Given, because the Given is irreducible. The type checker still
+reduces a Wanted with it ('tryRetainedFamilyEquality'), but the pattern-match
+checker only has Givens, so it can report a missing alternative that the
+branch cannot reach.
+
+A cast of t along eqv does not work in the motive: the copy of a captured type
+moves to each branch along m ~# 'Z, and that transport does not support a cast
+whose evidence depends on m. See Note [Transport through a retained index] in
+GHC.Tc.Utils.Unify.
+
+Alternative. The motive could abstract each such type variable as well, with
+a fresh t' :: Tag m and an invisible type pattern in each alternative, as Agda
+does (Cockx and Abel, ICFP 2018: abstract everything that depends on the split
+variable). A retained match group takes an erased column after its index only
+through the interior forall split of a function equation, so this needs a
+second form of the motive. The per-branch assumption above is the rule of the
+thesis, and it is a smaller change.
+-}
 
 -- | Detect whether a renamed AST contains a type annotation spelling the exact
 -- checked opaque call @fun indices@.

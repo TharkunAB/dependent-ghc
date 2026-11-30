@@ -275,7 +275,9 @@ retained index can also replace a Given n ~ m by 'Z ~ m, when n ~ 'Z is
 already inert. So findPath goes through a promoted constructor application
 as well as through a retained index: the path n -> 'Z -> m composes two
 Givens. Each step is a Given, so the path is a proof by transitivity. The
-seen set and the finite edges stop the search.
+seen set and the finite edges stop the search. A branch of a dependent case
+uses this. See Note [Kind-dependent variables of a dependent case] in
+GHC.Tc.Gen.Match.
 -}
 
 -- | Recover a nominal index equality from scoped homogeneous Givens.
