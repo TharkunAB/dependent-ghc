@@ -49,7 +49,7 @@ test('RoadmapUniversalPromotion', [only_ways(['normal'])], compile, [''])
 # Int numerals (also negative) at kind Int, Char and Symbol literals, and numerals at a user Peano type through its Num instance.
 test('RoadmapPromoteLiterals', [only_ways(['normal'])], compile_and_run, [''])
 # a string literal at kind String is the list of its characters (GHC #10776).
-test('RoadmapPromoteLiteralsBrokenString', [expect_broken(10776), only_ways(['normal'])], compile, [''])
+test('RoadmapPromoteLiteralsString', [only_ways(['normal'])], compile, [''])
 # numerals at kind Integer, also negative.
 test('RoadmapPromoteLiteralsBrokenInteger', [expect_fail, only_ways(['normal'])], compile, [''])
 # a fractional literal at kind Double, in a type and as a retained argument.
@@ -84,16 +84,16 @@ test('RoadmapHomogeneousEqualityBroken', [expect_broken(17368), only_ways(['norm
 test('RoadmapPromoteClasses', [only_ways(['normal'])], compile_and_run, [''])
 # a class method in a type that gets its dictionary from a constraint (IMPLEMENTATION-NOTES L5).
 test('RoadmapPromoteClassesBrokenDictionary', [expect_fail, only_ways(['normal'])], compile_and_run, [''])
-# Prelude foldr with an unannotated [] reduces in a type (IMPLEMENTATION-NOTES L5, related limit).
-test('RoadmapPromoteClassesBrokenFoldrNil', [expect_fail, only_ways(['normal'])], compile, [''])
+# Prelude foldr with an unannotated [] reduces in a type.
+test('RoadmapPromoteClassesFoldrNil', [only_ways(['normal'])], compile, [''])
 
 # --- function-promotion: Function promotion (upstream: pending; this fork: Partial)
 # structural functions, Prelude list functions, lambdas, a user fold and qualified names reduce in types; a wrong equation is rejected elsewhere.
 test('RoadmapFunctionPromotion', [only_ways(['normal'])], compile, [''])
 # a top-level constant in a type unfolds, alone and under a function (constructor-only constants unfold, as local constructor lets do).
 test('RoadmapFunctionPromotionBrokenConstant', [expect_fail, only_ways(['normal'])], compile, [''])
-# a nullary constant of type Int used in a type (IMPLEMENTATION-NOTES L6, still open).
-test('RoadmapFunctionPromotionBrokenIntConstant', [expect_fail, only_ways(['normal'])], compile, [''])
+# a nullary Int constant as the argument of a closed call in a type (IMPLEMENTATION-NOTES L6).
+test('RoadmapFunctionPromotionIntConstant', [only_ways(['normal'])], compile, [''])
 # an imported top-level constant as a retained argument whose result type mentions it.
 test('RoadmapFunctionPromotionBrokenImportedConstant', [expect_fail, only_ways(['normal']), extra_files(['RoadmapFunctionPromotionBrokenImportedConstantLib.hs'])], multimod_compile_and_run, ['RoadmapFunctionPromotionBrokenImportedConstant', ''])
 
@@ -171,7 +171,7 @@ test('RoadmapStandaloneKindSignatures', [only_ways(['normal'])], compile, [''])
 # -Wcusks reports a declaration that relies on a CUSK (here as an error with -Werror).
 test('RoadmapDeprecateCusks', [only_ways(['normal']), grep_errmsg(r'(GHC-[0-9]{5})', [1])], compile_fail, ['-Wcusks -Werror'])
 # -Wcompat includes -Wcusks, so this module fails with -Wcompat -Werror.
-test('RoadmapDeprecateCusksBroken', [expect_fail, only_ways(['normal']), grep_errmsg(r'(GHC-[0-9]{5})', [1])], compile_fail, ['-Wcompat -Werror'])
+test('RoadmapDeprecateCusksCompat', [only_ways(['normal']), grep_errmsg(r'(GHC-[0-9]{5})', [1])], compile_fail, ['-Wcompat -Werror'])
 
 # --- invisible-type-arguments: Invisible type arguments (upstream: completed; this fork: Upstream completed)
 # a visible type application f @Int and a type abstraction \ @b -> in a lambda.

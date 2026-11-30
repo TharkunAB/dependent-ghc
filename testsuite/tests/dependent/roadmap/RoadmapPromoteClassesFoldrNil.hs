@@ -1,8 +1,8 @@
--- Roadmap card promote-classes: Prelude foldr with an unannotated [] reduces in a type (IMPLEMENTATION-NOTES L5, related limit).
+-- Roadmap card promote-classes: Prelude foldr with an unannotated [] reduces in a type.
 -- Desired: this module compiles.
--- GHC does not do this yet, so the test is marked as expected to fail.
+-- This works now; the test guards it.
 {-# LANGUAGE DependentTypes, NoListTuplePuns, AllowAmbiguousTypes #-}
-module RoadmapPromoteClassesBrokenFoldrNil where
+module RoadmapPromoteClassesFoldrNil where
 
 import Data.Kind (Type)
 import Data.Proxy (Proxy (Proxy))

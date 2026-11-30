@@ -1,8 +1,8 @@
 -- Roadmap card promote-literals: a string literal at kind String is the list of its characters (GHC #10776).
 -- Desired: this module compiles.
--- GHC does not do this yet, so the test is marked as expected to fail.
+-- This works now; the test guards it.
 {-# LANGUAGE DependentTypes, NoListTuplePuns #-}
-module RoadmapPromoteLiteralsBrokenString where
+module RoadmapPromoteLiteralsString where
 
 import Data.Kind (Type)
 import Data.Proxy (Proxy (Proxy))

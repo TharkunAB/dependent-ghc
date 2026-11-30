@@ -1,8 +1,8 @@
--- Roadmap card function-promotion: a nullary constant of type Int used in a type (IMPLEMENTATION-NOTES L6, still open).
+-- Roadmap card function-promotion: a nullary Int constant as the argument of a closed call in a type (IMPLEMENTATION-NOTES L6).
 -- Desired: this module compiles.
--- GHC does not do this yet, so the test is marked as expected to fail.
+-- This works now; the test guards it.
 {-# LANGUAGE DependentTypes, NoListTuplePuns #-}
-module RoadmapFunctionPromotionBrokenIntConstant where
+module RoadmapFunctionPromotionIntConstant where
 
 import Data.Kind (Type)
 import Data.Proxy (Proxy (Proxy))
