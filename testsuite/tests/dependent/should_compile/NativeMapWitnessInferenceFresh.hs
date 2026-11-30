@@ -1,5 +1,5 @@
 {-# LANGUAGE DataKinds, GADTs, NoDependentTypes, TypeOperators #-}
-module NativeMapWitnessInferenceFreshFail where
+module NativeMapWitnessInferenceFresh where
 
 import Data.Type.Equality ((:~:)(Refl))
 import NativeMapWitnessLib (NegateAll)

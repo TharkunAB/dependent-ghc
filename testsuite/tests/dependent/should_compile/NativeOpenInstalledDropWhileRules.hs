@@ -1,6 +1,6 @@
 {-# LANGUAGE GADTs, NoDependentTypes #-}
 {-# OPTIONS_GHC -O2 -fenable-rewrite-rules #-}
-module NativeOpenInstalledDropWhileRulesFail where
+module NativeOpenInstalledDropWhileRules where
 
 import Data.Type.Equality ((:~:)(Refl))
 import PreludeTakeWhile (PrefixStep(..), RuntimePrefix(..))

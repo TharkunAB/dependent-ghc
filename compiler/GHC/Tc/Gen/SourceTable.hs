@@ -42,7 +42,7 @@ import GHC.Builtin.WiredIn.Types
   ( nilDataCon, consDataCon, boolTy, falseDataCon, trueDataCon, charTy, integerTy, integerTyConName
   , listTyCon, manyDataConTy, matchableDataConTy, mkListTy, mkTupleTy, promotedTupleDataCon, tupleDataCon, tupleTyCon
   , unmatchableDataConTy )
-import GHC.Core (CoreRule(..), isAutoRule, ruleActivation)
+import GHC.Core (CoreRule(..), isAutoRule, maybeUnfoldingTemplate, ruleActivation)
 import qualified GHC.Core as Core
 import GHC.Core.CharCase (certDefault, certOwner, certResultType, certRows, certify, charCaseResultType)
 import GHC.Core.Class (Class, classAllSelIds, classMethods, className, classTyCon, classTyVars)
@@ -66,6 +66,8 @@ import GHC.Core.Predicate (classMethodInstTy, getClassPredTys_maybe, isPredTy, m
 import GHC.Core.Reduction (reductionCoercion, reductionReducedType)
 import GHC.Core.RoughMap (RoughMatchTc(RM_KnownTc))
 import GHC.Core.Rules (RuleEnv(..), emptyRuleBase, emptyRuleEnv, extendRuleBaseList, getRules)
+import GHC.Core.Rules.Trust (bootRuleUnit, trustedClosedRule)
+import GHC.Unit.State (UnitState)
 import GHC.Core.SimpleOpt (SimpleOpts, defaultSimpleOpts, simpleOptExpr)
 import qualified GHC.Core.Subst as CoreSubst
 import GHC.Core.Tidy (tidyCbvInfoTop)
@@ -83,7 +85,7 @@ import GHC.Data.OrdList (fromOL)
 import GHC.Driver.Backend (backendGeneratesCode)
 import GHC.Driver.Config (initSimpleOpts)
 import GHC.Driver.DynFlags (DynFlags(ghcMode, homeUnitId_), isOneShot, unitSettings)
-import GHC.Driver.Env (hsc_HUG, hsc_home_unit, hugRuleInterfacesBelow, hugRulesBelow, lookupIfaceByModuleHsc, visibleUnloadedSourceRuleHeads)
+import GHC.Driver.Env (hsc_HUG, hsc_home_unit, hsc_units, hugRuleInterfacesBelow, hugRulesBelow, lookupIfaceByModuleHsc, visibleUnloadedSourceRuleHeads)
 import GHC.Driver.Plugins (hasActiveLatePlugins)
 import GHC.Driver.Session
   ( GeneralFlag(Opt_EnableRewriteRules, Opt_Hpc, Opt_WriteIfSimplifiedCore, Opt_WriteInterface, Opt_WriteSourceEquations)
@@ -146,7 +148,7 @@ import GHC.Types.Unique.Set (addOneToUniqSet, elementOfUniqSet, emptyUniqSet, mk
 import GHC.Types.Unique.Supply (UniqSupply)
 import GHC.Types.Var (CoVar, Id, VarBndr(..), idDetails, isCoVar, isId, mkTyVar, setIdDetails, varName)
 import GHC.Types.Var.Env (InScopeSet, extendInScopeSet, mkInScopeSet, uniqAway)
-import GHC.Types.Var.Set (TyCoVarSet, delVarSet, elemVarSet, emptyVarSet, intersectVarSet, isEmptyVarSet, mkVarSet)
+import GHC.Types.Var.Set (TyCoVarSet, delVarSet, elemVarSet, emptyVarSet, extendVarSet, intersectVarSet, isEmptyVarSet, mkVarSet)
 import GHC.Unit.External (eps_PIT, eps_rule_base)
 import GHC.Unit.Home (homeUnitId)
 import GHC.Unit.Home.Graph (lookupHugByModule)
@@ -816,14 +818,77 @@ localSourceRuleApart owner checked (L _ HsRule{rd_lhs = lhs})
     transparent _ (WpExistsPack {}) = False
     transparent _ _ = False
 
-{- Note [Certified list fusion rules]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-Standard `map` traversal rules (`map (\x -> x) xs = xs`, `map/cons`, and
-`map f (map g xs) = map (\x -> f (g x)) xs`) and `zip`/`zipWith` `foldr/build`
-fusion rules (Gill, Launchbury, and Peyton Jones, FPCA 1993) preserve lazy list
-equations under `seq` when the fold, step, and left-producer adapter satisfy the
-head-normal-form hypotheses of Johann and Voigtländer (Fundam. Inform. 2006,
-Theorem 8.2) and carry no extra call-by-value marks or user rules on helpers.
+{- Note [Rewrite rules and final-Core tables]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A final-Core table (a FinalCoreSourceTable, for example the table of Prelude
+map or (++)) gives the equations of a function in a type. With
+-fenable-rewrite-rules, the simplifier can rewrite a call of the function in a
+term. If a rule changes the value of the call, the type and the run-time value
+disagree. So 'finalCoreRuleConflict' refuses the equations when a rule that
+GHC does not trust can change a call of the owner.
+
+GHC trusts the same rules as for a closed call ('trustedClosedRule', Note
+[Rewrite rules and closed calls] in GHC.Tc.Gen.ClosedEval): built-in rules,
+rules that GHC makes, rules that are never active, and the rules of the GHC
+boot libraries. For example, base has the rules "map" and "map/coerce" for
+map, and "++" and "++/literal" for (++). These rules are trusted, so a proof
+over map or (++) also compiles with rewrite rules on. Without this trust,
+-O1 refused every proof over these functions.
+
+Why this is sound. The equations in a type give the value of a call. A rule
+breaks the agreement only if it gives a different value for the same
+arguments. The boot libraries state their rules as equations of their own
+functions, for example `map f xs = build (\c n -> foldr (mapFB c f) n xs)`.
+GHC applies these rules to all optimised code, so a boot rule that changed
+a value would be a bug in GHC for every program, not only for Dependent
+Haskell. The closed path relies on the same fact.
+
+With `seq`, these equations hold only up to divergence: foldr/build fusion
+can make a call diverge or raise an exception where the unfused call gives
+a value (Johann and Voigtländer, "Free theorems in the presence of seq",
+POPL 2004). For example, with produce c n = seq n (c True n),
+
+  foldr (\_ _ -> True) (error "empty seed") (map not (build produce))
+
+gives True at -O0, but at -O2 the "map" rule fuses it and the call raises
+"empty seed" (docs/dependent-haskell/examples/open-evaluation/MapFusionDemand.hs).
+So a trusted rule can make a call diverge (or raise) where its equations
+give a value. It never makes a call return a different value. A divergent
+call gives no value, so it cannot contradict a type. The guarantees of
+Dependent Haskell hold up to divergence, as the guarantees of Haskell do:
+"Dependent Haskell, on the other hand, does not care about totality"
+(Eisenberg, Dependent Types in Haskell: Theory and Practice, 2016, Section
+3.3.3).
+
+The importer-side tables of a module without tables trust the same rules
+('bootRuleUnit'), so that the two paths agree. A user rule has no such
+guarantee, so GHC keeps refusing it.
+
+A rule that GHC does not trust can change a call of the owner if it is a rule
+for the owner, or for a function that the call reaches ('finalCoreReach').
+The call reaches the functions in the exposed unfoldings, because the
+simplifier can inline these unfoldings and then apply a rule to a call in
+them. The call also reaches the functions in the right-hand side of an
+active rule for a function that it reaches, because the simplifier can apply
+the rule and then apply another rule to the result. For example, the boot
+rule "map" rewrites map to build, so a user rule for build can change a call
+of map. 'finalCoreRuleConflict' refuses an owner from a boot library when
+another function in this set has such a rule. A rule for the owner itself
+must have one of the shapes below. The unfoldings and the rules of a boot
+library are in its interface, so this set is complete.
+For another owner, GHC keeps the earlier, stricter test: the unfolding of a
+function of the current module is not known when GHC checks a type. A rule of
+the current module for the owner, and a rule head that a loaded interface
+records without its rule ('unloadedSourceRuleHeads'), are never trusted.
+
+A user rule for the owner is accepted only in the shapes that keep the lazy
+list equations ('checkedMapperRules'): the identity traversal
+`map (\x -> x) xs = xs`, the cons traversal, and the composition
+`map f (map g xs) = map (\x -> f (g x)) xs`. A user zip fusion rule must have
+the foldr/build shape of 'zipFusionRuleHelpers' (Gill, Launchbury, and Peyton
+Jones, FPCA 1993), with the head-normal-form conditions of Johann and
+Voigtländer (Fundam. Inform. 2006, Theorem 8.2). Any other user rule is
+refused, and the diagnostic names the rules that GHC does not trust.
 
 Note [Rule-free final-Core identities]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -831,16 +896,13 @@ An owner with type forall a. a -> a, such as Prelude id, keeps a
 FinalCoreSourceTable only when its final Core is \x -> x
 (verifyFinalCoreMapper). This Core calls no other function. So only a
 rule for the owner itself can change a call of the owner. Accept the
-owner when it has no active rule, as for a composition table.
-finalCoreRuleConflict already rejects a rule in the current module and a
-rule head that a loaded interface records without its rule
-(unloadedSourceRuleHeads). GHC loads the orphan modules of the import
-closure before type checking, so their rules are in the visible RuleEnv.
-
-Without this case, a rule-free identity failed at -O1 and passed at -O0.
-Do not accept other rule-free final-Core owners in this way. Their final
-Core can call helpers such as build, and a rule for a helper can change
-their calls.
+owner when it has no active rule that GHC does not trust, as for a
+composition table. finalCoreRuleConflict already rejects a rule in the
+current module and a rule head that a loaded interface records without
+its rule (unloadedSourceRuleHeads). GHC loads the orphan modules of the
+import closure before type checking, so their rules are in the visible
+RuleEnv. For an owner from a boot library, the unfoldings that a call
+reaches are checked as well. See Note [Rewrite rules and final-Core tables].
 -}
 
 exactRuleVars :: [Var] -> [Var] -> Bool
@@ -848,10 +910,11 @@ exactRuleVars binders vars =
     lengthIs binders (length vars) && sizeUniqSet (mkUniqSet vars) == length vars &&
     mkUniqSet binders == mkUniqSet vars
 
--- | Check that no visible rule can change a call of a final-Core owner.
--- See Note [Rule-free final-Core identities].
-checkedMapperRules :: RuleEnv -> Id -> Bool
-checkedMapperRules env owner = case activeMapperRules env owner of
+-- | Check that no visible rule that GHC does not trust can change a call of a
+-- final-Core owner.
+-- See Note [Rewrite rules and final-Core tables].
+checkedMapperRules :: UnitState -> RuleEnv -> Id -> Bool
+checkedMapperRules units env owner = case untrustedMapperRules units env owner of
     [rule] | Just table <- sourceTableId_maybe owner, isTwoListCaseTable table ->
       isJust (checkedImportedSpecConstr env owner table rule)
     rules | Just table <- sourceTableId_maybe owner
@@ -899,6 +962,29 @@ checkedMapperRules env owner = case activeMapperRules env owner of
 
 activeMapperRules :: RuleEnv -> Id -> [CoreRule]
 activeMapperRules env = filter (not . isNeverActive . ruleActivation) . getRules env . globaliseId
+
+-- | The active rules for a function that GHC does not trust.
+-- See Note [Rewrite rules and final-Core tables].
+untrustedMapperRules :: UnitState -> RuleEnv -> Id -> [CoreRule]
+untrustedMapperRules units env = filter (not . trustedClosedRule units) . activeMapperRules env
+
+-- | The functions that a call of an owner can reach through the exposed
+-- unfoldings and the right-hand sides of the active rules, the owner
+-- included.
+-- See Note [Rewrite rules and final-Core tables].
+finalCoreReach :: RuleEnv -> Id -> [Id]
+finalCoreReach env owner = go emptyVarSet [owner]
+  where
+    go _ [] = []
+    go seen (v : rest)
+      | v `elemVarSet` seen = go seen rest
+      | otherwise = v : go (extendVarSet seen v) (callees v ++ rest)
+    callees v = unfolded v ++ [u | Rule{ru_rhs = rhs} <- activeMapperRules env v
+                                 , u <- exprSomeFreeVarsList global rhs]
+    unfolded v = case maybeUnfoldingTemplate (realIdUnfolding v) of
+      Just template -> exprSomeFreeVarsList global template
+      Nothing -> []
+    global u = isId u && isExternalName (idName u) && isNothing (isDataConId_maybe u)
 
 zipFusionRuleHelpers :: Id -> TyCon -> CoreRule -> Maybe (PhaseNum, Id, Id, Id)
 zipFusionRuleHelpers owner table Rule{ru_fn = fn, ru_bndrs = binders, ru_act = ActiveBefore phase, ru_args = lhs, ru_rhs = rhs} = do
@@ -1046,15 +1132,19 @@ checkedZipLeftAdapter adapt expression = isJust $ do
     guard (input == right && nil == nilDataCon && cons == consDataCon && seed == z &&
            cont == k && hl == x && hr == y && f == recur && tr == ys)
 
-finalCoreRuleConflict :: RuleEnv -> NameSet -> NameSet -> Id -> Maybe RetainedQuantificationError
-finalCoreRuleConflict visible unloaded local owner
+-- | Why a rule can change a call of a final-Core owner, if it can.
+-- See Note [Rewrite rules and final-Core tables].
+finalCoreRuleConflict :: UnitState -> RuleEnv -> NameSet -> NameSet -> Id -> Maybe RetainedQuantificationError
+finalCoreRuleConflict units visible unloaded local owner
   | idName owner `elemNameSet` local || idName owner `elemNameSet` unloaded = Just fallback
-  | checkedMapperRules visible owner = Nothing
+  | boot_owner, any changed (filter (/= owner) reached) = Just fallback
+  | checkedMapperRules units visible owner = Nothing
+  | boot_owner, clean owner = Nothing
   | Just table <- sourceTableId_maybe owner
   , isTwoListCaseTable table || isListZipWithTable table
-  , [rule] <- activeMapperRules visible owner
+  , [rule] <- untrusted owner
   , Just (phase, build, fold, step) <- zipFusionRuleHelpers owner table rule =
-      let fold_rules = activeMapperRules visible fold
+      let fold_rules = untrusted fold
           inverse = checkedZipInverse owner fold step phase
           dependencies = map (foldRuleDependencies inverse phase build fold) fold_rules
           helper_conflict = find changed (build : step : concat (catMaybes dependencies))
@@ -1077,13 +1167,18 @@ finalCoreRuleConflict visible unloaded local owner
       | Rule{ru_rhs = rhs} <- rule, (Core.Var peer, _) <- Core.collectArgs rhs
       , peer /= owner, not (idName peer `elemNameSet` local), not (idName peer `elemNameSet` unloaded)
       , Just table <- sourceTableId_maybe peer, isTwoListCaseTable table || isListZipWithTable table
-      , [forward] <- activeMapperRules visible peer
+      , [forward] <- untrusted peer
       , Just (p_phase, p_build, p_fold, p_step) <- zipFusionRuleHelpers peer table forward
       , phase == p_phase, build == p_build, fold == p_fold, checkedZipInverse peer fold p_step phase rule
       = Just [p_step]
       | otherwise = Nothing
-    changed v = idName v `elemNameSet` local || idName v `elemNameSet` unloaded || not (null (activeMapperRules visible v))
+    changed v = idName v `elemNameSet` local || idName v `elemNameSet` unloaded || not (null (untrusted v))
+    untrusted = untrustedMapperRules units visible
+    reached = finalCoreReach visible owner
+    boot_owner = maybe False (bootRuleUnit units . moduleUnitId) (nameModule_maybe (idName owner))
+    clean v = not (changed v)
     fallback = RetainedFinalCoreRulesEnabled (idName owner)
+                 [ru_name r | v <- reached, r <- untrusted v]
 
 recordSourceMethodUse :: Id -> Id -> Id -> TcM ()
 recordSourceMethodUse dfun selector target = do
@@ -1193,7 +1288,7 @@ checkAndInstallSourceProofs env = do
     changed visible unloaded (owner, arg, mapper, checked) = do
       let relevant = filter (not . localSourceRuleApart owner checked) (tcg_rules env)
       local <- sourceRuleOwnersAtTc arg relevant
-      let conflict = Just (RetainedFinalCoreRulesEnabled owner)
+      let conflict = Just (RetainedFinalCoreRulesEnabled owner [])
       if owner `elemNameSet` local then pure conflict else
         if mapper then do
           worker <- tcLookupIdMaybe owner
@@ -1201,8 +1296,9 @@ checkAndInstallSourceProofs env = do
           case worker of
             Just v | finalCoreMapperOwner v, checked == [SourceProofUnknown] ->
                        either Just (const Nothing) <$> checkedAppendFusionRules visible unloaded helper_rules v
-                   | finalCoreMapperOwner v ->
-                       pure (finalCoreRuleConflict visible unloaded helper_rules v)
+                   | finalCoreMapperOwner v -> do
+                       units <- hsc_units <$> getTopEnv
+                       pure (finalCoreRuleConflict units visible unloaded helper_rules v)
             _ -> pure conflict
         else pure $ if owner `elemNameSet` unloaded ||
                        hasSourceMethodRuleAtArgs visible arg checked (mkVanillaGlobal owner liftedTypeKind)
@@ -1789,7 +1885,7 @@ checkedAppendFusionRules visible unloaded local_rules append_owner = do
         is_boot_rule r@Rule{ru_origin = orig} = isAutoRule r || isNeverActive (ruleActivation r) || orig `elem` boot_mods
     if idName append_owner /= append_name || idName append_owner `elemNameSet` local_rules ||
        idName append_owner `elemNameSet` unloaded
-      then pure (Left (RetainedFinalCoreRulesEnabled (idName append_owner)))
+      then pure (Left (RetainedFinalCoreRulesEnabled (idName append_owner) []))
       else do
         let app_rules = activeMapperRules visible append_owner
         if null app_rules || not (all is_boot_rule app_rules)
@@ -1808,6 +1904,7 @@ checkedAppendFusionRules visible unloaded local_rules append_owner = do
 changedSourceUse :: [(Id, Maybe Name)] -> TcM (Maybe RetainedQuantificationError)
 changedSourceUse ops = do
     env <- getGblEnv
+    units <- hsc_units <$> getTopEnv
     visible <- visibleSourceMethodRules env
     unloaded <- unloadedSourceRuleHeads env
     rewriting <- goptM Opt_EnableRewriteRules
@@ -1822,7 +1919,7 @@ changedSourceUse ops = do
                   Just _ -> checkedAppendFusionRules visible unloaded local_rules v >>= \case
                     Left reason -> pure (Just reason)
                     Right _     -> check rest
-                  Nothing -> maybe (check rest) (pure . Just) (finalCoreRuleConflict visible unloaded local_rules v)
+                  Nothing -> maybe (check rest) (pure . Just) (finalCoreRuleConflict units visible unloaded local_rules v)
           | otherwise = do
               local <- sourceRuleOwnersAtTc arg (tcg_rules env)
               if idName v `elemNameSet` local || idName v `elemNameSet` unloaded || hasSourceMethodRuleAt visible arg v
@@ -1912,16 +2009,17 @@ checkSourceMethodUsesWithPending env = do
       unless (isEmptyNameSet imported) $ do
         visible <- visibleSourceMethodRules env
         unloaded <- unloadedSourceRuleHeads env
+        units <- hsc_units <$> getTopEnv
         conflicts <- forM (nameSetElemsStable imported) $ \name -> do
           v <- tcLookupId name
           let local_rules = sourceRuleOwners (tcg_rules env) `minusNameSet` unitNameSet name
               conflict
-                | uses_final_core v = finalCoreRuleConflict visible unloaded local_rules v
+                | uses_final_core v = finalCoreRuleConflict units visible unloaded local_rules v
                 | name `elemNameSet` unloaded || any (\arg -> hasSourceMethodRuleAt visible arg v) (arguments name) =
                     Just (RetainedSourceRule name)
                 | otherwise = Nothing
           forM_ conflict $ \case
-            RetainedFinalCoreRulesEnabled _ -> report name
+            RetainedFinalCoreRulesEnabled _ _ -> report name
             reason -> addErr (TcRnRetainedQuantificationError reason)
           pure conflict
         when (all isNothing conflicts) (recordCommittedHomeRules env)
@@ -1936,7 +2034,7 @@ checkSourceMethodUsesWithPending env = do
           res <- checkedAppendFusionRules visible unloaded (sourceRuleOwners (tcg_rules env)) append_id
           case res of
             Left reason -> do
-              let bad_name = case reason of { RetainedSourceRule n -> n; RetainedFinalCoreRulesEnabled n -> n; _ -> append_name }
+              let bad_name = case reason of { RetainedSourceRule n -> n; RetainedFinalCoreRulesEnabled n _ -> n; _ -> append_name }
               case [r | r <- tcg_rules env, bad_name `elemNameSet` sourceRuleOwners [r]] of
                 r : _ -> setSrcSpanA (getLoc r) (addErr (TcRnRetainedQuantificationError (RetainedSourceRule bad_name)))
                 []    -> addErr (TcRnRetainedQuantificationError reason)
@@ -5120,6 +5218,7 @@ sourceTableTyCons local final_exports raw_binds = do
       then pure False else not . hasActiveLatePlugins <$> getTopEnv
     let checks_final_core = generates_code || no_code_final
         prepare = safeSimpleOptExpr (initSimpleOpts dflags)
+    units <- hsc_units <$> getTopEnv
     (visible_rules, unloaded_rules, local_rules, build_clean) <- if rules && checks_final_core
       then do
         visible <- visibleSourceMethodRules env
@@ -5203,7 +5302,7 @@ sourceTableTyCons local final_exports raw_binds = do
         cand_names = extendNameSetList struct_names [idName f | (f, _, _) <- remaining]
         calleeClean c = not (idName c `elemNameSet` local_rules) &&
           (if finalCoreMapperOwner c
-             then maybe True (\vis -> isNothing (finalCoreRuleConflict vis unloaded_rules local_rules c)) visible_rules
+             then maybe True (\vis -> isNothing (finalCoreRuleConflict units vis unloaded_rules local_rules c)) visible_rules
              else not (idName c `elemNameSet` unloaded_rules) && not (maybe False (`hasSourceMethodRule` c) visible_rules))
         lookupCallee checked actual = do
           let current = case lookupTypeEnv (tcg_type_env env) (idName actual) of

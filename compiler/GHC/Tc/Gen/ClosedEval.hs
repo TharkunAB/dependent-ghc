@@ -983,8 +983,7 @@ also records the reached functions as source-proof dependencies
 occurrence. checkAndInstallSourceProofs in GHC.Tc.Gen.SourceTable puts
 them in the IdInfo of an exported function, and an importer that uses
 the function checks them against its own rules. The dependencies leave
-out the functions of the boot libraries, because the source-proof check
-does not trust boot-library rules, and leave out data constructors. So an
+out the functions of the boot libraries and the data constructors. So an
 importer's orphan rule on a boot-library function is not checked.
 
 GHC trusts these rules:
@@ -1004,10 +1003,9 @@ checkClosedCallLocalRules compares them with the checked rules of the
 module before the interface is written.
 
 The source-proof path (recordSourceProofUse and checkAndInstallSourceProofs
-in GHC.Tc.Gen.SourceTable) defers a similar check. Its rule test does not
-trust boot-package rules, so it would refuse most calls that reach list
-functions. That is why the closed-call check has its own state and its
-own trust test.
+in GHC.Tc.Gen.SourceTable) defers a similar check, with its own state. It
+trusts the same rules. See Note [Rewrite rules and final-Core tables] in
+GHC.Tc.Gen.SourceTable.
 
 Cost: each closed call under -fenable-rewrite-rules computes the visible
 rule base and reads the rule heads of every loaded interface

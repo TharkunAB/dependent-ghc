@@ -79,9 +79,11 @@ These proofs compile at `-O0` and `-O2`; GHC checks rewrite-rule interactions
 against each function's published source equations. See the
 [zipper proofs](examples/open-evaluation/PreludeZipRuntime.hs) and
 [map pipeline](examples/open-evaluation/PreludeZipMapRuntime.hs).
-The map pipeline turns off rewrite rules with `-fno-enable-rewrite-rules`.
-With rewrite rules on (`-O1` and `-O2`), GHC refuses a proof that uses the
-equations of `map` or `(++)` from `Prelude` (GHC-83605). See entry L4 in the
+GHC trusts the rewrite rules of the GHC boot libraries, so a proof that uses
+the equations of `map` or `(++)` from `Prelude` also compiles with rewrite
+rules on (`-O1` and `-O2`), without `-fno-enable-rewrite-rules`. GHC refuses
+the proof (GHC-83605) when a user rewrite rule can change a call that it
+uses, and the message names the rule. See entry L4 in the
 [notes on the implementation](IMPLEMENTATION-NOTES.md).
 
 ### Compose equality proofs

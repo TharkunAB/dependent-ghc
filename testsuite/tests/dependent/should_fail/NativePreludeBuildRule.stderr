@@ -1,6 +1,7 @@
-NativeMapWitnessInferenceFreshFail.hs:8:9: error: [GHC-83605]
+NativePreludeBuildRule.hs:14:11: error: [GHC-83605]
     • GHC cannot use the checked equation for ‘map’ with the current rewrite rules.
+      These rewrite rules can change its result: "build/drop"
       Use -fno-enable-rewrite-rules in the module that needs this equation.
     • In the expression: Refl
-      In an equation for ‘fresh’: fresh = Refl
+      In an equation for ‘mapCons’: mapCons = Refl
 

@@ -347,11 +347,10 @@ termination.
 
 ### L4. Prelude functions with rewrite rules
 
-- **Limit:** when rewrite rules are on, GHC refuses a proof that uses the
-  equations of `map` or `(++)` from `Prelude`. `-O1` and `-O2` turn rewrite
-  rules on. For example, this proof compiles at `-O0` and fails at `-O1` with
-  GHC-83605 ("GHC cannot use the checked equation for 'map' with the current
-  rewrite rules"):
+- **Limit (before flip 7):** when rewrite rules were on (`-O1` and `-O2`),
+  GHC refused a proof that used the equations of `map` or `(++)` from
+  `Prelude` (GHC-83605). For example, this proof compiled at `-O0` and failed
+  at `-O1`:
 
   ```haskell
   l :: forall (f :: Bool -> Bool) (x :: Bool) (xs :: List Bool).
@@ -359,15 +358,24 @@ termination.
   l = Refl
   ```
 
-- **Reason:** a rewrite rule can make the run-time value of a call differ
-  from the value that its equations give. See
-  `Note [Rewrite rules and closed calls]` in `GHC.Tc.Gen.ClosedEval`.
-  `Note [Certified list fusion rules]` in `GHC.Tc.Gen.SourceTable` accepts
-  the standard `map` rules. We do not know yet which rule the check refuses
-  here. The diagnostic does not name the rule.
-- **Workaround:** compile the module with `-fno-enable-rewrite-rules`. A
-  user-defined function without rewrite rules works at `-O2`.
-- **Status:** open.
+- **Resolution:** GHC trusts the rewrite rules of the GHC boot libraries,
+  for example base, as it does for closed calls. So `l` compiles at `-O0`,
+  `-O1` and `-O2`. A trusted rule can make a call diverge or raise an
+  exception where its equations give a value, but it never makes the call
+  return a different value. So the guarantees hold up to divergence, as the
+  guarantees of Haskell do. See `Note [Rewrite rules and final-Core tables]`
+  in `GHC.Tc.Gen.SourceTable`.
+- **Still refused:** a user rule, that is a rule outside the boot libraries,
+  that can change the call. This is a rule for the function itself, or a rule
+  for a function that the call reaches through an unfolding or through the
+  right-hand side of an active rule. For example, the boot rule "map"
+  rewrites `map` to `build`, so a user rule for `build` makes GHC refuse
+  `l`. The diagnostic names the imported rules. A user rule for `map` in one
+  of the checked shapes (identity, cons and composition traversals) is
+  accepted.
+- **Status:** Implemented for the rules of the boot libraries (tests
+  `NativePreludeRulesProof`, `NativePreludeUserRule`, `NativePreludeBuildRule`
+  and `NativePreludeLocalBuildRule`).
 
 ### L5. A class method with a dictionary from a constraint
 
