@@ -1,4 +1,4 @@
-CuskWarning.hs:7:1: warning: [GHC-57439] [-Wcusks]
+CuskWarning.hs:7:1: warning: [GHC-57439] [-Wcusks (in -Wcompat)]
     This declaration uses a complete user-supplied kind signature (CUSK).
     To state this kind explicitly, write
       type TyEq :: forall k l. k -> l -> Bool
@@ -6,7 +6,7 @@ CuskWarning.hs:7:1: warning: [GHC-57439] [-Wcusks]
       {-# LANGUAGE StandaloneKindSignatures, ExplicitForAll #-}
     Enabling StandaloneKindSignatures disables CUSKs for the whole module.
 
-CuskWarning.hs:11:1: warning: [GHC-57439] [-Wcusks]
+CuskWarning.hs:11:1: warning: [GHC-57439] [-Wcusks (in -Wcompat)]
     This declaration uses a complete user-supplied kind signature (CUSK).
     To state this kind explicitly, write
       type Visible :: forall k -> k -> Type
@@ -14,10 +14,11 @@ CuskWarning.hs:11:1: warning: [GHC-57439] [-Wcusks]
       {-# LANGUAGE StandaloneKindSignatures, ExplicitForAll #-}
     Enabling StandaloneKindSignatures disables CUSKs for the whole module.
 
-CuskWarning.hs:14:1: warning: [GHC-57439] [-Wcusks]
+CuskWarning.hs:14:1: warning: [GHC-57439] [-Wcusks (in -Wcompat)]
     This declaration uses a complete user-supplied kind signature (CUSK).
     To state this kind explicitly, write
       type Nonrecursive :: forall k. k -> Type
     Enable the required extensions
       {-# LANGUAGE StandaloneKindSignatures, ExplicitForAll #-}
     Enabling StandaloneKindSignatures disables CUSKs for the whole module.
+

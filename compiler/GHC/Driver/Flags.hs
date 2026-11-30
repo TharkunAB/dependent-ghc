@@ -1476,6 +1476,7 @@ minusWeverythingOpts = [ toEnum 0 .. ]
 minusWcompatOpts :: [WarningFlag]
 minusWcompatOpts
     = [ Opt_WarnPatternNamespaceSpecifier
+      , Opt_WarnCusks
       ]
 
 -- | Things you get with @-Wunused-binds@.
