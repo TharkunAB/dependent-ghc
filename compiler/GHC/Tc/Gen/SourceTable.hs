@@ -151,7 +151,7 @@ import GHC.Types.Unique.Supply (UniqSupply)
 import GHC.Types.Var (CoVar, Id, VarBndr(..), idDetails, isCoVar, isId, mkTyVar, setIdDetails, varName)
 import GHC.Types.Var.Env (InScopeSet, extendInScopeSet, mkInScopeSet, uniqAway)
 import GHC.Types.Var.Set (TyCoVarSet, delVarSet, elemVarSet, emptyVarSet, intersectVarSet, isEmptyVarSet, mkVarSet)
-import GHC.Unit.External (eps_PIT, eps_rule_base)
+import GHC.Unit.External (eps_PIT, eps_PTE, eps_rule_base)
 import GHC.Unit.Home (homeUnitId)
 import GHC.Unit.Home.Graph (lookupHugByModule)
 import GHC.Unit.Home.ModInfo (hm_details)
@@ -254,8 +254,19 @@ currentImportedId env actual
   , Just mod <- nameModule_maybe (idName actual), mod /= tcg_semantic_mod env
   , not (isInteractiveModule mod) = do
       certifyModuleTables mod
-      fromMaybe actual <$> tcLookupIdMaybe (idName actual)
+      fromMaybe actual <$> lookupImportedOwner (idName actual)
   | otherwise = pure actual
+
+-- | Look up an imported function. Prefer the Id with the table that GHC
+-- certified for it: the home package table keeps the Id of a module of a
+-- home unit without that table.
+-- See Note [Source tables of imported functions] in GHC.Tc.Gen.ImportedTable.
+lookupImportedOwner :: Name -> TcM (Maybe Id)
+lookupImportedOwner name = do
+  eps <- getEps
+  case lookupTypeEnv (eps_PTE eps) name of
+    Just (AnId v) | isJust (sourceTableId_maybe v) -> pure (Just v)
+    _ -> tcLookupIdMaybe name
 
 -- | Certify the source tables of a module of another unit that publishes no
 -- tables, so that a lookup of one of its functions sees its table.
@@ -311,7 +322,7 @@ sourceTableOwner table
         then tcLookupIdMaybe name
         else do
           absent <- importedSourceOwnerAbsent table
-          if absent then pure Nothing else tcLookupIdMaybe name
+          if absent then pure Nothing else lookupImportedOwner name
       pure $ do
         fun <- owner
         actual <- sourceTableId_maybe fun

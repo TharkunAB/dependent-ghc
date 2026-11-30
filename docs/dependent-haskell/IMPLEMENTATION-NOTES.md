@@ -159,19 +159,28 @@ Proposal #378 does not discuss this topic.
   tables into its interface, unless `-fwrite-source-equations` is given.
   A `-XDependentTypes` module that uses an imported function `f` in a type
   builds the table of `f` from the unfolding of `f` in the interface of the
-  defining module, and keeps it for the session. A module that exports `f`
-  as `f (..)` also publishes that table in its own interface. GHC builds the
-  boot libraries with `-fwrite-if-simplified-core`, so their interfaces give
-  the Core of every function, also of recursive functions such as `map`.
-  If no Core of `f` is available, calls of `f` in types stay stuck.
+  defining module, and keeps it for the session. For a module of another
+  unit, the Core can also come from the simplified Core of the module
+  (`-fwrite-if-simplified-core`); GHC builds the boot libraries with this
+  flag, so their interfaces give the Core of every function, also of
+  recursive functions such as `map`. For a module of the same unit, only
+  the unfolding counts, because only the unfolding is in its ABI hash.
+  If no Core of `f` is available, calls of `f` in types stay stuck. Every
+  importer builds the table from the Core of the defining module, so a
+  re-export `f (..)` needs no table of its own: with the reading that
+  `pred(..)` "also includes pred's implementation", the implementation is
+  the Core in the interface of the defining module.
 - **Reason:** The interface of a module without `-XDependentTypes` is the
   stock interface, so a change to a function body at -O0 does not recompile
-  the importers. The re-export follows the thesis rule: a module exports the
-  implementation that it can see. Unfoldings are part of the interface hash,
-  so a change to the body of `f` recompiles the re-exporting module.
-- **Status:** Planned. This entry replaces the earlier reading of the
-  Opt-In Principle, "modules without `-XDependentTypes` publish their tables
-  as before".
+  the importers. Unfoldings are part of the interface hash, so a change to
+  the body of `f` at -O1 recompiles the importers that use its table.
+- **Status:** Implemented for the case tables of functions. Planned:
+  importer-side method tables. Open: a package that
+  is rebuilt in place under the same unit id, after a body change that keeps
+  the ABI hash, can leave stale tables in its importers. See
+  `Note [Source tables of imported functions]` in `GHC.Tc.Gen.ImportedTable`.
+  This entry replaces the earlier reading of the Opt-In Principle, "modules
+  without `-XDependentTypes` publish their tables as before".
 
 ## C. Constructor telescopes
 
