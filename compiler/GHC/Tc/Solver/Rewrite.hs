@@ -52,7 +52,7 @@ import GHC.Tc.Gen.SourceTable (isSourceFilterGuard, sourceTableFamilyAppUse)
 import GHC.Utils.Outputable
 import GHC.Utils.Panic
 import GHC.Tc.Solver.Monad as TcS
-import GHC.Tc.Solver.InertSet (inert_irreds)
+import GHC.Tc.Solver.InertSet (inert_irreds, findIndexGiven)
 
 import GHC.Utils.Misc
 import GHC.Data.Maybe
@@ -138,6 +138,7 @@ runRewrite loc flav eq_rel thing_inside
                         , re_evidence_path = []
                         , re_native_lifting = emptyLiftingContext emptyInScopeSet
                         , re_source_lets = source_lets
+                        , re_index_expanding = emptyVarSet
                         , re_native_binders = native_binders
                         , re_fam_axioms_only = False
                         , re_zap_coercions = isEmptyVarEnv source_lets
@@ -856,6 +857,64 @@ rewrite_source_let env ty role v proof nominal_co = do
                     , re_fam_axioms_only = True }
   withRewriteEnv (const rhs_env) (bumpReductionDepthRM ty (rewrite_reduction redn))
 
+{- Note [Rewriting with a Given on a retained index]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A match on a retained index gives a Given equality between the index and
+a constructor form. For example, matching Refl at i :~: S Z gives
+`TermVarTy i ~# S Z`. Eisenberg's thesis (section 4.3.3, "Dependent pattern
+match") describes "the equality assumption of interest ... between the
+scrutinee and the constructor". In Pico (section 5.5.1), every match binds a
+coercion variable that "witnesses the equality between the scrutinee ... and
+the applied data constructor". A coercion can be used at every position of a
+type, also in the argument of a type family.
+
+`TermVarTy i` is not a CanEqLHS, so such a Given stays an inert irreducible.
+The rewriter uses it in the same way as a Given equality on a type variable:
+when it meets `TermVarTy i`, it looks for an inert Given that
+'orientGivenTermIndex' orients to `i := rhs` ('findIndexGiven'), and rewrites
+`i` to `rhs`. So `plus i i` becomes `plus (S Z) (S Z)`, which the axioms of
+`plus` reduce. This also holds in Given-only mode, which the pattern-match
+checker uses. The Given itself stays in the inert irreducibles, so the
+other rules that read it still see it.
+
+The orientation follows a Given on a type variable:
+  * The right side must not mention `i`. So `i ~ S i` rewrites nothing.
+  * For two retained indices, `i ~ j`, the index with the larger unique is
+    the left side.
+  * A Given `F args ~ i` with a type family call is a type-function equality.
+    It is not an irreducible, so it does not rewrite `i`, as for a type
+    variable.
+
+While the rewriter expands the right side of a Given for `i`, it does not
+expand `i` again ('re_index_expanding'). Each expansion also bumps the
+reduction depth. So two Givens `i ~ S j` and `j ~ S i` cannot make the
+rewriter loop. The lookup is off in a retained-function comparison and under
+a lifting context, as for a checked local definition ('allowSourceLet'). It is
+also off during axiom-only reduction ('re_fam_axioms_only').
+-}
+
+-- | The inert Given that fixes this retained index, if any.
+-- See Note [Rewriting with a Given on a retained index].
+lookupIndexGiven :: RewriteEnv -> Id -> RewriteM (Maybe (CtEvidence, Coercion))
+lookupIndexGiven env v
+  | not (allowSourceLet env v) || re_fam_axioms_only env
+    || v `elemVarSet` re_index_expanding env
+  = return Nothing
+  | otherwise
+  = do { inerts <- liftTcS getInertCans
+       ; return (findIndexGiven (inert_irreds inerts) v) }
+
+-- | Rewrite a retained index with its Given @co :: v ~ rhs@, and go on
+-- rewriting @rhs@.
+-- See Note [Rewriting with a Given on a retained index].
+rewrite_index_given :: RewriteEnv -> TcType -> Role -> Id -> CtEvidence -> CoercionN
+                    -> RewriteM Reduction
+rewrite_index_given env ty role v ev co = do
+  recordRewriter ev
+  let redn = downgradeRedn role Nominal (coercionRedn co)
+      rhs_env = env { re_index_expanding = extendVarSet (re_index_expanding env) v }
+  withRewriteEnv (const rhs_env) (bumpReductionDepthRM ty (rewrite_reduction redn))
+
 -- | Allow expanding a checked local definition outside binder-lifting scopes.
 -- Inner Wanteds opened by 'can_eq_nc_depfun' carry their fresh binder in
 -- 're_native_binders' with an empty lifting context, so outer definitions may
@@ -933,8 +992,12 @@ rewrite_one ty@(TermVarTy v)
        ; case lookupVarEnv (re_source_lets env) v of
            Just proof | allowSourceLet env v ->
              rewrite_source_let env ty role v proof (mkCoVarCo proof)
-           _ -> return $! mkReflRedn role
-                  (coercionLKind (liftCoSubstNative (re_native_lifting env) role v)) }
+           _ -> do
+             { mb_given <- lookupIndexGiven env v
+             ; case mb_given of
+                 Just (ev, co) -> rewrite_index_given env ty role v ev co
+                 Nothing -> return $! mkReflRedn role
+                   (coercionLKind (liftCoSubstNative (re_native_lifting env) role v)) } }
   -- Certified functions keep their identity unless unfolded via re_source_lets.
   | isNativeIndexFunctionId v
   = do { role <- getRole

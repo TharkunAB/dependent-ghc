@@ -7,9 +7,9 @@ NativeRetainedPackageClientBad.hs:16:23: error: [GHC-83865]
       In an equation for ‘wrongPair’: wrongPair = Pair True No
 
 NativeRetainedPackageClientBad.hs:19:27: error: [GHC-25897]
-    • Couldn't match type ‘w’ with ‘_2’
+    • Couldn't match type ‘w’ with ‘_1’
       Expected: p w
-        Actual: p _2
+        Actual: p _1
       ‘w’ is a rigid type variable bound by
         the type signature for:
           escapePair :: forall a (p :: a -> *) (w :: a). DPair a p -> p w
@@ -17,7 +17,7 @@ NativeRetainedPackageClientBad.hs:19:27: error: [GHC-25897]
     • In the expression: val
       In an equation for ‘escapePair’: escapePair (Pair _ val) = val
     • Relevant bindings include
-        val :: p _2 (bound at NativeRetainedPackageClientBad.hs:19:20)
+        val :: p _1 (bound at NativeRetainedPackageClientBad.hs:19:20)
         escapePair :: DPair a p -> p w
           (bound at NativeRetainedPackageClientBad.hs:19:1)
 
@@ -97,14 +97,14 @@ NativeRetainedPackageClientBad.hs:32:11: error: [GHC-25897]
           (bound at NativeRetainedPackageClientBad.hs:32:1)
 
 NativeRetainedPackageClientBad.hs:36:43: error: [GHC-25897]
-    • Could not deduce ‘suffix ~ _1’
-      from the context: S Z ~ S _1
+    • Could not deduce ‘suffix ~ Z’
+      from the context: S Z ~ S _
         bound by a pattern with constructor:
                    Refl :: forall {k} (a :: k). a :~: a,
                  in an equation for ‘escapeSplit’
         at NativeRetainedPackageClientBad.hs:36:34-37
       Expected: Vec Bool suffix
-        Actual: Vec Bool _1
+        Actual: Vec Bool _2
       ‘suffix’ is a rigid type variable bound by
         the type signature for:
           escapeSplit :: forall (suffix :: Nat).
@@ -114,8 +114,6 @@ NativeRetainedPackageClientBad.hs:36:43: error: [GHC-25897]
       In an equation for ‘escapeSplit’:
           escapeSplit (S.Pair _ (_, right, Refl)) = right
     • Relevant bindings include
-        right :: Vec Bool _1
-          (bound at NativeRetainedPackageClientBad.hs:36:27)
         escapeSplit :: CheckedSplit Bool (S Z) (S Z) -> Vec Bool suffix
           (bound at NativeRetainedPackageClientBad.hs:36:1)
 

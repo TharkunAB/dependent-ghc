@@ -400,6 +400,12 @@ data RewriteEnv
           -- ^ Selected source definitions in this implication.
           -- See Note [Rewriting checked local indices] in GHC.Tc.Solver.Rewrite.
 
+       , re_index_expanding :: !VarSet
+          -- ^ Retained indices whose Given the rewriter is expanding now.
+          -- The rewriter does not expand them again on this path.
+          -- See Note [Rewriting with a Given on a retained index]
+          -- in GHC.Tc.Solver.Rewrite.
+
        , re_native_binders :: !VarSet
           -- ^ Retained runtime binders in scope during normalization.
           -- Imported Given evidence must not depend on these Ids.

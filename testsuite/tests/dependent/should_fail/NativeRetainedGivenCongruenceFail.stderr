@@ -5,13 +5,13 @@ NativeRetainedGivenCongruenceFail.hs:21:23: error: [GHC-05617]
                    SameP :: forall (c :: Nat). Same c c,
                  in an equation for ‘badResult’
         at NativeRetainedGivenCongruenceFail.hs:21:15-19
-      Expected: isZ x1 :~: isZ (S c1)
+      Expected: isZ x1 :~: isZ (S c)
         Actual: isZ x1 :~: isZ x1
     • In the expression: Refl
       In an equation for ‘badResult’: badResult _ _ SameP = Refl
 
 NativeRetainedGivenCongruenceFail.hs:24:26: error: [GHC-05617]
-    • Could not deduce ‘twoArg x y ~ twoArg y c’
+    • Could not deduce ‘twoArg x y ~ twoArg y x’
       from the context: c ~ x
         bound by a pattern with constructor:
                    SameP :: forall (c :: Nat). Same c c,
@@ -23,13 +23,8 @@ NativeRetainedGivenCongruenceFail.hs:24:26: error: [GHC-05617]
     • In the expression: Refl
       In an equation for ‘badSwapped’: badSwapped _ _ _ SameP = Refl
 
-NativeRetainedGivenCongruenceFail.hs:30:22: error: [GHC-05617]
-    • Could not deduce ‘isZ n ~ True’
-      from the context: n ~ S m
-        bound by a pattern with constructor:
-                   MkIsSucc :: forall (m :: Nat). IsSucc (S m),
-                 in an equation for ‘badGadt’
-        at NativeRetainedGivenCongruenceFail.hs:30:11-18
+NativeRetainedGivenCongruenceFail.hs:30:22: error: [GHC-83865]
+    • Couldn't match type ‘False’ with ‘True’
       Expected: isZ n :~: True
         Actual: isZ n :~: isZ n
     • In the expression: Refl

@@ -1,6 +1,6 @@
 NativeIndexedFinMissingAndMatrix.hs:14:69: error: [GHC-05617]
-    • Could not deduce ‘sourceLength ys ~ sourceLength xs’
-      from the context: xs ~ (_ : _1)
+    • Could not deduce ‘sourceLength _1 ~ sourceLength _2’
+      from the context: xs ~ (_ : _2)
         bound by a pattern with constructor:
                    : :: forall a. a %1 -> [a] %1 -> [a],
                  in an equation for ‘wrongBound’
@@ -27,8 +27,8 @@ NativeIndexedFinMissingAndMatrix.hs:14:69: error: [GHC-05617]
           (bound at NativeIndexedFinMissingAndMatrix.hs:14:1)
 
 NativeIndexedFinMissingAndMatrix.hs:14:88: error: [GHC-05617]
-    • Could not deduce ‘sourceLength xs ~ sourceLength ys’
-      from the context: xs ~ (_ : _1)
+    • Could not deduce ‘sourceLength _2 ~ sourceLength _1’
+      from the context: xs ~ (_ : _2)
         bound by a pattern with constructor:
                    : :: forall a. a %1 -> [a] %1 -> [a],
                  in an equation for ‘wrongBound’
@@ -72,7 +72,7 @@ NativeIndexedFinMissingAndMatrix.hs:16:31: error: [GHC-18872]
 
 NativeIndexedFinMissingAndMatrix.hs:21:31: error: [GHC-83865]
     • Couldn't match type ‘Z’ with ‘S (sourceLength _)’
-      Expected: Vec (a, b) (sourceLength (_1 : _2))
+      Expected: Vec (a, b) (sourceLength (_3 : _4))
         Actual: Vec (a, b) Z
     • In the expression: VNil
       In an equation for ‘wrongMatrix’:
