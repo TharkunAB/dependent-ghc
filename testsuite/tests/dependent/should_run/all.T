@@ -439,3 +439,4 @@ test('NativeErasedKindAfterIndexO2', [extra_files(['NativeErasedKindAfterIndex.h
 test('NativeErasedKindAfterIndexCon', normal, compile_and_run, ['-dcore-lint'])
 test('NativeClosedCallInt', normal, compile_and_run, ['-dcore-lint'])
 test('RetainedFieldTeleReify', [req_th, req_interp, req_rts_linker, only_ways(['normal']), extra_files(['RetainedFieldTeleReifyLib.hs'])], multimod_compile_and_run, ['RetainedFieldTeleReify', '-dcore-lint ' + config.ghc_th_way_flags])
+test('NativeDepCaseKindDependentRun', normal, compile_and_run, ['-dcore-lint'])

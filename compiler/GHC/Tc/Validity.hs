@@ -1624,7 +1624,12 @@ check_retained_index ve v
                            && varType actual `eqType` varType v) out_of_scope }
          else unless (maybe False valid_bound (lookupVarSet (ve_indices ve) v)) $
          do { mb_thing <- tcLookupLcl_maybe (getName v)
+            ; motive_scrutinees <- getMotiveScrutinees
             ; case mb_thing of
+                -- A dependent-case motive rebinds the name of its scrutinee.
+                -- The scrutinee itself stays in scope. See Note
+                -- [Kind-dependent variables of a dependent case] in GHC.Tc.Gen.Match.
+                Just ATcId{} | v `elemVarSet` motive_scrutinees -> return ()
                 Just (ATcId { tct_id = v' }) ->
                   do { binding <- liftZonkM (zonkId v')
                      ; unless (v == binding && eligible binding
