@@ -3964,9 +3964,12 @@ pprRetainedQuantificationError reason = case reason of
     text "A strict prefix pattern before a retained context is not supported when later value patterns remain."
   RetainedResultWrapper ->
     text "This result requires a wrapper that is not supported for retained functions yet."
-  RetainedFinalCoreRulesEnabled fun ->
+  RetainedFinalCoreRulesEnabled fun rules ->
     vcat [ text "GHC cannot use the checked equation for" <+> quotes (ppr fun)
             <+> text "with the current rewrite rules."
+         , ppUnless (null rules) $
+             text "These rewrite rules can change its result:"
+               <+> pprWithCommas (doubleQuotes . ftext) rules
          , text "Use -fno-enable-rewrite-rules in the module that needs this equation." ]
   RetainedSourceRule fun ->
     text "A rewrite rule can change the result of" <+> quotes (ppr fun)

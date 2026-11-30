@@ -1,6 +1,6 @@
 {-# LANGUAGE DataKinds, GADTs, NoDependentTypes, PolyKinds, TypeOperators #-}
 {-# OPTIONS_GHC -O2 -fenable-rewrite-rules #-}
-module NativeOpenInstalledAppendRulesFail where
+module NativeOpenInstalledAppendRules where
 
 import Data.Proxy (Proxy)
 import Data.Type.Equality ((:~:)(Refl))

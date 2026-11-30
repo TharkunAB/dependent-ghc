@@ -5484,7 +5484,9 @@ data RetainedQuantificationError
   | RetainedLiteralDepth Integer
   | RetainedSourceMethodEvidence Name Type
   | RetainedSourceRule Name
-  | RetainedFinalCoreRulesEnabled Name
+  | RetainedFinalCoreRulesEnabled Name [RuleName]
+    -- ^ The names are the rewrite rules that GHC does not trust and that
+    -- can change a call of the function, when GHC knows them.
   | RetainedIndexMultiplicity Type
   | RetainedFunctionArgument
   | RetainedCallIndex

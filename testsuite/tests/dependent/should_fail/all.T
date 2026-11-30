@@ -370,3 +370,10 @@ test('EarlyClosureHelperRule', normal, compile_fail, ['-O1'])
 test('RetainedFieldReqForallFail', normal, compile_fail, [''])
 test('RetainedFieldLateTyPatFail', normal, compile_fail, [''])
 test('RetainedFieldReqArityFail', normal, compile_fail, [''])
+test('NativePreludeUserRule',
+     extra_files(['NativePreludeUserRuleProv.hs']),
+     multimod_compile_fail, ['NativePreludeUserRule', '-v0 -O1'])
+test('NativePreludeBuildRule',
+     extra_files(['NativePreludeBuildRuleProv.hs']),
+     multimod_compile_fail, ['NativePreludeBuildRule', '-v0 -O1'])
+test('NativePreludeLocalBuildRule', normal, compile_fail, ['-O1'])

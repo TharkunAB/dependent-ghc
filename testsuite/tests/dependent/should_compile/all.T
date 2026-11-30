@@ -323,3 +323,7 @@ test('IndexGivenPmcField', normal, compile, ['-dcore-lint -Werror=incomplete-pat
 test('IndexGivenCoerce', normal, compile, ['-dcore-lint'])
 test('IndexGivenOrder', normal, compile, ['-dcore-lint'])
 test('IndexGivenOrientation', normal, compile, ['-dcore-lint'])
+test('NativePreludeRulesProof', normal, compile, ['-O1 -dcore-lint'])
+test('NativeMapWitnessInferenceFresh', extra_files(['../should_run/NativeMapWitnessLib.hs']), multimod_compile, ['NativeMapWitnessInferenceFresh', '-v0 -O1'])
+test('NativeOpenInstalledDropWhileRules', extra_files(['../should_run/PreludeMapLengthSize.hs', '../should_run/PreludeMapLengthSource.hs', '../should_run/PreludeFilterSource.hs', '../should_run/PreludeFilterLengthProof.hs', '../should_run/PreludeFilterRuntime.hs', '../should_run/PreludeTakeWhile.hs']), multimod_compile, ['NativeOpenInstalledDropWhileRules', '-v0'])
+test('NativeOpenInstalledAppendRules', extra_files(['../should_run/PreludeMapLengthSize.hs', '../should_run/PreludeMapLengthSource.hs', '../should_run/PreludeMapLengthProof.hs', '../should_run/PreludeAppendLengthSource.hs']), multimod_compile, ['NativeOpenInstalledAppendRules', '-v0'])
