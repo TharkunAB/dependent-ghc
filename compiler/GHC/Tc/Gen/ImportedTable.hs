@@ -177,8 +177,10 @@ certifyImportedModule hsc_env mod
                     -- elsewhere is checked where a type uses the table.
                     -- TODO: that check must also follow the functions that a
                     -- call reaches through unfoldings and the right-hand sides
-                    -- of rules (finalCoreReach), so that a user rule for build
-                    -- cannot change a call of map.
+                    -- of rules (ruleReach in GHC.Core.Rules.Trust, together
+                    -- with bootRuleUnit), so that a user rule for build cannot
+                    -- change a call of map. The certification itself must not
+                    -- use it: the rules that a session sees vary.
                     heads | bootRuleUnit (hsc_units hsc_env) (toUnitId (moduleUnit mod)) = emptyNameSet
                           | otherwise = mkNameSet [ifRuleHead r | r <- mi_rules iface, isUserRule r]
                     scope = CaseTableScope
