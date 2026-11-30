@@ -3608,12 +3608,19 @@ verifyFinalCoreMapper binds original =
         Just cct | [CompiledCoreRow [PatVar x] (RhsVar y)] <- cct_rows cct -> x == y
         _ -> False
 
+-- | The final-Core list tables that post-Simplifier Core does not confirm.
+-- A table of a nominal owner or of a checked closure is not a final-Core
+-- table, so this check does not apply to it.
+-- See Note [Withdrawing source tables after the Simplifier] in GHC.Driver.Main.Passes.
 failedFinalListTables :: [Core.CoreBind] -> [Core.CoreBind] -> [TyCon] -> [TyCon]
 failedFinalListTables original binds tables =
     [table | table <- tables, isFinalCoreListCaseTable table
-           , not (tyConName table `elemNameSet` early), not (checkedFinalCaseTable (Core.flattenBinds binds) table)]
+           , not (tyConName table `elemNameSet` checked_elsewhere), not (checkedFinalCaseTable (Core.flattenBinds binds) table)]
   where
-    early = mkNameSet [tyConName t | bind <- original, o <- Core.bindersOf bind, SourceTableId _ t NominalSourceTable <- [idDetails o]]
+    checked_elsewhere = mkNameSet [tyConName t | bind <- original, o <- Core.bindersOf bind, Just t <- [checked (idDetails o)]]
+    checked (SourceTableId _ t NominalSourceTable) = Just t
+    checked (CheckedClosureSourceTableId _ t _)    = Just t
+    checked _                                      = Nothing
 
 checkedFinalCaseTable :: [(Id, Core.CoreExpr)] -> TyCon -> Bool
 checkedFinalCaseTable bindings table = isJust $ do

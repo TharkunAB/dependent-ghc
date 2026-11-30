@@ -1436,6 +1436,20 @@ type already uses. Such a table is in 'scs_table_uses', or it is an early
 table ('earlyIndexedLookups'). For such a table GHC reports
 'TcRnNoSourceTable' at its owner. This is sound: the typechecker used the
 equations, and the code that runs no longer agrees with them.
+
+The list check applies only to final-Core tables. A nominal table and a
+checked closure table are not final-Core tables. An early closure table has
+its own check after the Simplifier ('validateEarlyIndexedLookups' in
+GHC.Tc.Gen.SourceClosure). Before 'failedFinalListTables' excluded such a
+table, a scope-indexed table such as
+
+  size :: Expr ctx t -> N
+  size (Lam b)   = S (size b)              -- the index is arg : ctx
+  size (App f _) = helper (size f)
+
+looked like a list table, because an equation passes the promoted list
+`arg : ctx` as a kind argument. GHC then removed the table while a type used
+it, and the fingerprint step panicked.
 -}
 
 -- | Report a table that 'invalidSourceMappers' removes although a type
