@@ -2593,14 +2593,17 @@ the result). Its type or kind can mention the universals, the retained
 fields before it and the earlier type variables of the telescope. The
 worker binds a type variable with a forall at its position. The wrapper
 takes it as a type argument there. A case alternative binds it among the
-fields; dataConRepInstPat returns it in its list of field binders. A
+fields; dataConRepInstPat returns it in its list of field binders. A type
+pattern binds it at its position, as for a forall between the fields of an
+ordinary constructor: MkIx n @t q. Pattern checking splits the type
+patterns off before it lines the patterns up with the fields, and checks
+them after the skolems of their position (GHC.Tc.Gen.Pat). A
 context between fields scopes over the later fields: pattern checking
 brings its Givens in after the earlier field patterns, in one evidence
 group for each position (cpt_ordered_binds), and the Core alternative binds
 the coercion between the fields. The constructor has no other existentials and no
 dcOtherTheta. The coercions have
-no runtime representation. The representation and the interface format
-also allow type variables and earlier positions for a later extension.
+no runtime representation.
 
 The user type also binds the primitive equalities (n ~# plus m (S z)), so the
 wrapper passes them on to the worker without unboxing. GHC prints them as

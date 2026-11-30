@@ -170,7 +170,10 @@ Proposal #378 does not discuss this topic.
   after that field. The coercions have no runtime representation.
 - **Status:** Implemented, together with an existential `forall` after a
   field (Pico's type binders in the telescope; its kind can mention the
-  earlier fields). A class constraint after a field, a required `forall ->`
+  earlier fields). A type pattern binds such a type variable at its
+  position, as for an ordinary constructor: `MkIx n @t q`. A kind
+  signature on that type pattern cannot mention a field yet (GHC-45510;
+  functions have the same limit). A class constraint after a field, a required `forall ->`
   after a field, a type variable bound after a field in the result type,
   and these binders together with a prefix context or a prefix existential
   are not supported yet. CorePrep cannot yet pass a constructed index, such

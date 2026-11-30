@@ -56,3 +56,21 @@ data T2 where
 t2 :: T2 -> Int
 t2 (MkT2 i Z) = i
 t2 (MkT2 _ (S _)) = 0
+
+-- Type patterns bind the type binders after the fields. The kind of t
+-- mentions the field n.
+taggedQ :: Tagged -> Nat
+taggedQ (MkTagged n @t q) = case (q :: Q n t) of MkQ -> n
+
+-- The kind of t mentions a field that the pattern does not name.
+eZ :: E -> Nat
+eZ (MkE Z @t) = case (MkQ :: Q Z t) of MkQ -> Z
+eZ (MkE n) = n
+
+-- A type pattern after the last field.
+eTag :: E -> Nat
+eTag (MkE n @t) = case (MkQ :: Q n t) of MkQ -> n
+
+-- A type binder and a coercion at the same position.
+unboxAt :: Box a -> a
+unboxAt (MkBox _ @b x) = (x :: b)
