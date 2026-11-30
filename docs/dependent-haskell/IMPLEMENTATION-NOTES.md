@@ -418,14 +418,14 @@ termination.
   the function expects `Int`. An operand with a kind signature, such as
   `compare (2 :: Natural) (3 :: Natural)`, is accepted. See
   `Note [Int values in closed calls]` in `GHC.Tc.Gen.ClosedEval`.
+  A promoted list of numerals at kind `List Int`, such as `[1, 2, 3]`, is a
+  list of `Int` values, so `doubleAll [1, 2, 3]` reduces to `[2, 4, 6]`.
+  See `Note [Kind-checking explicit lists]` in `GHC.Tc.Gen.HsType`.
 - **Still open:** a nullary constant of type `Int` used in a type (`two` in
-  a signature gives GHC-45510, and `double two` stays stuck). A promoted
-  list of bare numerals does not have kind `List Int`: `[1, 2, 3]` at kind
-  `List Int` gives GHC-83865, also outside a closed call, because GHC infers
-  the kind of each element as `Natural`. Write `[1 :: Int, 2 :: Int]`.
-  `Word` and `Integer` are not supported in closed calls.
-- **Status:** Implemented for closed calls (test `NativeClosedCallInt`). The
-  items under **Still open** are open.
+  a signature gives GHC-45510, and `double two` stays stuck). `Word` and
+  `Integer` are not supported in closed calls.
+- **Status:** Implemented for closed calls (tests `NativeClosedCallInt` and
+  `NativeListIntLiteral`). The items under **Still open** are open.
 
 ### L7. Homogeneous equality
 
