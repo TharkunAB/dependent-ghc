@@ -442,3 +442,5 @@ test('RetainedFieldTeleReify', [req_th, req_interp, req_rts_linker, only_ways(['
 test('NativeDepCaseKindDependentRun', normal, compile_and_run, ['-dcore-lint'])
 test('NativeDepCaseKindDependentCon', normal, compile_and_run, ['-dcore-lint'])
 test('RetainedConInstApi', [req_host_target_ghc, extra_run_opts(f'"{config.libdir}"'), only_ways(['normal']), extra_files(['RetainedConInstTarget.hs'])], compile_and_run, ['-package ghc'])
+test('NativeReflectAccumLit', extra_files(['NativeReflectAccumLit.hs']), multimod_compile_and_run, ['NativeReflectAccumLitMain', '-dcore-lint'])
+test('NativeReflectAccumLitO2', extra_files(['NativeReflectAccumLit.hs', 'NativeReflectAccumLitMain.hs']), multimod_compile_and_run, ['NativeReflectAccumLitMain', '-O2 -dcore-lint'])

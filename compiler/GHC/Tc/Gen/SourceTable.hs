@@ -5355,7 +5355,12 @@ sourceTableTyCons local final_exports raw_binds = do
           pure (table >>= \fam -> fam <$ guard (matchesSourceFamilyKind ty fam && tyConArity fam > 0))
         certifyNominal callee_pairs owner raw_rhs opt_rhs = do
           let owner_clean = isDefaultInlinePragma (idInlinePragma owner) && calleeClean owner && all (calleeClean . fst) callee_pairs
-              allow_build = not rules || (final_exports && checks_final_core && build_clean && owner_clean)
+              -- A list literal is a call of build when rewrite rules are on.
+              -- The rules of this module are not known yet at type checking;
+              -- the final pass checks them and withdraws a used table. See
+              -- Note [Withdrawing source tables after the Simplifier] in
+              -- GHC.Driver.Main.Passes.
+              allow_build = not rules || (checks_final_core && build_clean && owner_clean)
               spec = (defaultCoreSpec (const True))
                 { ccs_helper = (`lookup` callee_pairs), ccs_predicate = (`lookup` callee_pairs)
                 , ccs_allow_build = allow_build
@@ -5418,7 +5423,7 @@ sourceTableTyCons local final_exports raw_binds = do
                           all_helpers = peer_pairs ++ ext_pairs
                           owners_clean = all (\(o, _, _, _) -> isDefaultInlinePragma (idInlinePragma o) && calleeClean o) members &&
                                          all (calleeClean . fst) ext_pairs
-                          allow_build = not rules || (final_exports && checks_final_core && build_clean && owners_clean)
+                          allow_build = not rules || (checks_final_core && build_clean && owners_clean)
                           spec = (defaultCoreSpec (const True))
                             { ccs_helper = (`lookup` all_helpers), ccs_allow_build = allow_build
                             , ccs_allow_zero_cases = True, ccs_allow_empty_root = True
