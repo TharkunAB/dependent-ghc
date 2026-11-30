@@ -343,7 +343,10 @@ termination.
   [PROPOSAL-378.md](PROPOSAL-378.md), section 4, item 3). A type signature
   accepts the same call as a type that is equal only to itself (see T1).
 - **Workaround:** bind the call to a local variable, as in
-  `let n = fromInt k in vreplicate n 'x'`.
+  `let n = fromInt k in vreplicate n 'x'`. This works only when the result
+  type does not name the call. With the signature
+  `mk :: foreach (k :: Int) -> Vec (fromInt k) Char`, the type of the local
+  variable `n` does not match `fromInt k` (GHC-83865).
 - **Status:** open.
 
 ### L4. Prelude functions with rewrite rules
@@ -395,14 +398,16 @@ termination.
   With an instance `Size Bool`, GHC rejects the call `g True v` with
   GHC-83605. The diagnostic asks for a local variable. After
   `let t = True`, the call `g t v` fails with GHC-83865, because
-  `size @Bool $dSize t` does not reduce. Also, `foldr` from `Prelude`, which
-  is a `Foldable` method, does not reduce in a type when an argument is
-  unknown (GHC-70565).
+  `size @Bool $dSize t` does not reduce.
+- **Related limit:** `foldr` from `Prelude` is a `Foldable` method. With an
+  unannotated `[]`, as in `foldr f z []`, GHC does not reduce the call in a
+  type (GHC-70565). With `([] :: List Bool)`, and for `foldr f z (x : xs)`,
+  the equations of `foldr` reduce, also when `f` is unknown.
 - **Reason:** not known yet. A method at a known instance reduces: for
   `h :: foreach (x :: Bool) -> Vec (size x) Char -> Int`, GHC accepts
   `h True v` and `let t = True in h t v`.
 - **Workaround:** use a function at a known instance, such as `h`. For
-  `foldr`, write a local recursive function.
+  `foldr`, give `[]` a type annotation.
 - **Status:** open.
 
 ### L6. Computation over `Int` in types

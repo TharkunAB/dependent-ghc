@@ -59,10 +59,10 @@ Upstream completed.
 | [Promote unboxed types](https://ghc.serokell.io/dh#promote-unboxed-types) | Pending | Partial | A constructor with an `Int` field promotes, and a family can match `I# 3#`. `Integer` and `Text` literals and unlifted kinds, such as `(x :: Int#)`, do not work. | `NativeUnboxedTupleAndCharPrim` |
 | [Homogeneous equality](https://ghc.serokell.io/dh#homogeneous-equality) | Pending | Not implemented | The Core equality `~#` keeps the kind `forall k1 k2. k1 -> k2 -> CONSTRAINT ZeroBitRep`. | L7 |
 | [Promote classes](https://ghc.serokell.io/dh#promote-classes) | Pending | Partial | A method at a known instance reduces in a type. A method that gets its dictionary from a constraint does not. | `NativeMultiParamMethodOpenEq`, `NativeTableLocalInstance`; L5 |
-| [Function promotion](https://ghc.serokell.io/dh#function-promotion) | Pending | Partial | Structural functions, Prelude list functions and lambdas reduce in types. Functions over `Int` and top-level constants do not. | `NativeSourceTable`, `NativeStructuralCountdown`, `NativeMutualLargeElimData`; L4, L6 |
+| [Function promotion](https://ghc.serokell.io/dh#function-promotion) | Pending | Partial | Structural functions, Prelude list functions, lambdas and closed calls over `Int` reduce in types. Top-level constants do not (L6). | `NativeSourceTable`, `NativeStructuralCountdown`, `NativeMutualLargeElimData`; L4, L6 |
 | [Data family promotion](https://ghc.serokell.io/dh#data-family-promotion) | Pending | Partial | Data-instance constructors promote. A dependent match on a retained data-family value does not refine the types. | `NativeDataFamilyPromotion`, `NativeDataFamilyNewtypeExistential` |
-| [Closed term evaluator](https://ghc.serokell.io/dh#closed-term-evaluator) | Pending | Partial | The card example works. Closed calls over `Natural`, `Char`, `Bool`, lists and boxed data evaluate. Calls with an `Int` argument or result do not. | `NativeClosedLength`, `NativeSameModuleClosedEvalRun`, `NativeClosedLists`; L6 |
-| [Open term evaluator](https://ghc.serokell.io/dh#open-term-evaluator) | Pending | Partial | The card example `id a` and open list equations reduce. When rewrite rules are on (`-O1`, `-O2`), GHC refuses the equations of `map` and `(++)`. | `NativeOpenIdentity`, `NativeOpenMap`; L4 |
+| [Closed term evaluator](https://ghc.serokell.io/dh#closed-term-evaluator) | Pending | Partial | The card example works. Closed calls over `Natural`, `Char`, `Bool`, `Int`, lists and boxed data evaluate. `Word` and `Integer` arguments and results do not (L6). | `NativeClosedLength`, `NativeSameModuleClosedEvalRun`, `NativeClosedLists`; L6 |
+| [Open term evaluator](https://ghc.serokell.io/dh#open-term-evaluator) | Pending | Partial | The card example `id a` and open list equations reduce. With rewrite rules on (`-O1`, `-O2`), the equations of `map` and `(++)` work, because GHC trusts the rules of the boot libraries; a user rule that can change a call is refused (L4). | `NativeOpenIdentity`, `NativeOpenMap`; L4 |
 | [Type-level lambdas](https://ghc.serokell.io/dh#type-level-lambdas) | Pending | Implemented | The card example needs `Map :: (a %U -> b) -> ...` or no kind signature. Proposal #242 makes an unannotated higher-order arrow matchable. | `NativeTypeLambda`, `NativeTypeLambdaEta`, `NativeTypeLambdaCaptureU` |
 | [Type-level let-bindings](https://ghc.serokell.io/dh#type-level-let-bindings) | Pending | Implemented |  | `NativeTypeLet`, `NativeTypeLetParamSynonym` |
 | [Type-level case-expressions](https://ghc.serokell.io/dh#type-level-case-expressions) | Pending | Implemented | A case on a rigid variable stays stuck. | `NativeTypeCase`, `NativeTypeCaseScopedResult` |
@@ -110,12 +110,14 @@ the main open limitations. Each has the status "open".
 
 - **L3**: a retained argument cannot be a call of a function without checked
   equations (dependent products).
-- **L4**: with rewrite rules on, GHC refuses the equations of `map` and
-  `(++)` from `Prelude` (open term evaluator, function promotion).
+- **L4**: implemented for the rules of the boot libraries; a user rule that
+  can change a call is still refused (open term evaluator, function
+  promotion).
 - **L5**: a class method does not reduce in a type when it gets its
   dictionary from a constraint (promote classes).
-- **L6**: functions over `Int` do not compute in types (function promotion,
-  closed term evaluator).
+- **L6**: closed calls over `Int` compute in types; nullary `Int` constants,
+  `Word` and `Integer` are still open (function promotion, closed term
+  evaluator).
 - **L7**: the Core equality is heterogeneous (homogeneous equality, dependent
   Core language).
 
