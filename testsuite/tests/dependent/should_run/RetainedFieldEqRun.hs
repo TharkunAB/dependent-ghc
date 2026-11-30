@@ -5,6 +5,15 @@ module Main where
 
 import RetainedFieldEqLib
 
+-- Type patterns bind the type binders after the fields. Two equations
+-- bind the binder with different names.
+ixTagged :: Ix -> Int
+ixTagged (MkIx n @u (_ :: Q n u)) = natToInt n
+
+tailTag :: Tail -> Int
+tailTag (MkTail Z @t) = case (MkQ :: Q Z t) of MkQ -> 0
+tailTag (MkTail n @u) = case (MkQ :: Q n u) of MkQ -> natToInt n
+
 describe :: Cmp m n -> String
 describe (LTNat z) = "LT " ++ show (natToInt (S z))
 describe EQNat     = "EQ"
@@ -38,3 +47,7 @@ main = do
   putStrLn [frameHead (Framed (S Z) ('x' :> 'y' :> V0))]
   let four = intToNat 4 in print (natToInt (ixSize (MkIx four @MkTag MkQ)))
   let two = intToNat 2 in print (natToInt (tailSize (MkTail two @MkTag)))
+  let zero = intToNat 0 in print (ixTagged (MkIx zero @MkTag MkQ))
+  let three = intToNat 3 in print (ixTagged (MkIx three @MkTag MkQ))
+  let one = intToNat 1 in print (tailTag (MkTail one @MkTag))
+  let zero = intToNat 0 in print (tailTag (MkTail zero @MkTag))

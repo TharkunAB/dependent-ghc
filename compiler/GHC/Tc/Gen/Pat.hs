@@ -81,7 +81,7 @@ import GHC.Utils.Misc
 import GHC.Utils.Outputable as Outputable
 import GHC.Utils.Panic
 import qualified GHC.LanguageExtensions as LangExt
-import Control.Arrow  ( second )
+import Control.Arrow  ( first, second )
 import Control.Monad
 import GHC.Data.Bag (Bag, emptyBag, unionBags)
 import GHC.Data.FastString
@@ -1492,7 +1492,9 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
                  ; unless (null ex_tvs && null eq_spec && null theta
                            && null (dataConTeleBndrs data_con)) $
                      checkGADT con_like ex_tvs all_arg_tys penv
-                 ; (u_args, e_args, v_pats) <- split_rep_args rep_binders arg_pats
+                 -- For a retained constructor, the type patterns of the telescope
+                 -- type binders, keyed by the number of fields before them.
+                 ; (u_args, e_args, v_pats, tele_ty_args) <- split_rep_args rep_binders arg_pats
                  ; expected <- readExpType_maybe (scaledThing pat_ty_scaled)
                  ; fam_res <- maybe (pure Nothing) (match_family_result tycon) expected
                  ; (w, res_tys) <- case fam_res of
@@ -1500,7 +1502,7 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
                      Nothing -> do { case expected >>= tcSplitTyConApp_maybe of
                                        Just (tc, _) | isTypeFamilyTyCon tc || isNewTyCon tc -> bad_pkg_pat
                                        _ -> matchExpectedConTy penv tycon pat_ty_scaled }
-                 ; pure (w, res_tys, u_args, e_args, v_pats, []) }
+                 ; pure (w, res_tys, u_args, e_args, v_pats, tele_ty_args) }
             else
               do { (w, res_tys) <- matchExpectedConTy penv tycon pat_ty_scaled
                  ; setSrcSpanA con_span $ addDataConStupidTheta data_con res_tys
@@ -1548,7 +1550,7 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
             if has_rep_binders
             then setSrcSpanA con_span $
               do { let PrefixCon ann pats = val_arg_pats
-                       check_rep = tc_rep_fields mc tenv [] 1 (zipEqual rep_binders arg_tys) pats
+                       check_rep = tc_rep_fields late_ty_args mc tenv [] 1 (zipEqual rep_binders arg_tys) pats
                  ; if null ex_tvs' && null theta
                    then do { (pats', (givens, late_tvs, groups, binds, r)) <- check_rep
                            -- Telescope coercions between fields need ordered groups.
@@ -1679,8 +1681,8 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
          ; check_con_pat_arity con_like (count isVisArgLPat raw_pats)
          ; (ty_prs, rem_pats) <- zipPatsBndrs raw_pats (dataConUserTyVarBinders data_con)
          ; let (ex_prs, univ_prs) = partition (\(_, tv) -> tv `elem` ex_tvs) ty_prs
-         ; aligned <- align_rep_pats rep_binders rem_pats
-         ; pure (univ_prs, ex_prs, PrefixCon ann aligned) }
+         ; (aligned, tele_prs) <- align_rep_pats 0 rep_binders rem_pats
+         ; pure (univ_prs, ex_prs, PrefixCon ann aligned, tele_prs) }
     split_rep_args _ (RecCon _ fields)
       | let names = map flSelector (dataConFieldLabels data_con)
       , notNull names =
@@ -1691,32 +1693,44 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
                  failWithTc (TcRnRetainedQuantificationError RetainedRecordPatternOrder)
              ; let expanded = map (\nm -> fromMaybe genWildPat (lookupNameEnv by_name nm)) names
              ; check_con_pat_arity (RealDataCon data_con) (length expanded)
-             ; pure ([], [], PrefixCon noExtField expanded) }
+             ; pure ([], [], PrefixCon noExtField expanded, []) }
     split_rep_args _ _ = bad_pkg_pat
 
-    align_rep_pats :: [Maybe Id] -> [LPat GhcRn] -> TcM [LPat GhcRn]
-    align_rep_pats [] [] = pure []
-    align_rep_pats [] leftovers =
+    -- Line the patterns up with the fields. The type patterns of the
+    -- telescope type binders after n fields come before field n + 1. Split
+    -- them off and key them by n.
+    -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
+    align_rep_pats :: Int -> [Maybe Id] -> [LPat GhcRn]
+                   -> TcM ([LPat GhcRn], [(Int, [(HsTyPat GhcRn, TyVar)])])
+    align_rep_pats n bs ps0
+      = do { (prs, ps) <- zipPatsBndrs ps0 (tele_tvbs_at n)
+           ; (aligned, groups) <- align_rep_field n bs ps
+           ; pure (aligned, if null prs then groups else (n, prs) : groups) }
+
+    tele_tvbs_at n = [Bndr v Specified | ConTeleBndr p v <- dataConTeleBndrs data_con, p == n, isTyVar v]
+
+    align_rep_field _ [] [] = pure ([], [])
+    align_rep_field _ [] leftovers =
       do { forM_ [L loc tp | L loc (InvisPat _ tp) <- leftovers] $ \(L loc tp) ->
              setSrcSpanA loc $ addErrTc (TcRnIllegalInvisibleTypePattern tp InvisPatNoForall)
          ; failM }
-    align_rep_pats (Just b : bs) ps
+    align_rep_field n (Just b : bs) ps
       | isInvisibleRetainedBinder b
       = if isInferredRetainedBinder b
-        then (genWildPat :) <$> align_rep_pats bs ps
+        then first (genWildPat :) <$> align_rep_pats (n + 1) bs ps
         else case ps of
           L ploc (InvisPat SpecifiedSpec tp) : ps' -> do
             mb_pat <- tyPatToRetainedPat ploc tp
             case mb_pat of
-              Just pat -> (pat :) <$> align_rep_pats bs ps'
+              Just pat -> first (pat :) <$> align_rep_pats (n + 1) bs ps'
               Nothing  -> setSrcSpanA ploc bad_pkg_pat
-          _ -> (genWildPat :) <$> align_rep_pats bs ps
-    align_rep_pats (_ : bs) (p : ps)
+          _ -> first (genWildPat :) <$> align_rep_pats (n + 1) bs ps
+    align_rep_field n (_ : bs) (p : ps)
       | InvisPat _ tp <- unLoc p
       = do { setSrcSpanA (getLoc p) $ addErrTc (TcRnIllegalInvisibleTypePattern tp InvisPatNoForall)
            ; failM }
-      | otherwise = (p :) <$> align_rep_pats bs ps
-    align_rep_pats _ [] = bad_pkg_pat
+      | otherwise = first (p :) <$> align_rep_pats (n + 1) bs ps
+    align_rep_field _ _ [] = bad_pkg_pat
 
     -- Reduce a leading type-family application to expose a retained constructor's parent TyCon.
     -- See Note [Dependent constructor field telescopes].
@@ -1772,7 +1786,7 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
     -- A telescope coercion between fields scopes over the later fields. Its
     -- group records the number of fields before it.
     -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
-    tc_rep_fields _ subst _ pos [] []
+    tc_rep_fields tps _ subst _ pos [] []
       | null end_tvs, null end_preds
       = do { r <- thing_inside Nothing; pure ([], ([], [], [], emptyTcEvBinds, r)) }
       | otherwise
@@ -1780,13 +1794,14 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
            ; skol <- mkSkolemInfo (PatSkol (RealDataCon data_con) mc)
            ; (subst', tvs) <- tcInstSuperSkolTyVarsX skol subst end_tvs
            ; givens <- newEvVars (substTheta subst' end_preds)
-           ; (binds, r) <- checkConstraints (getSkolemInfo skol) tvs givens (thing_inside Nothing)
+           ; (binds, r) <- checkConstraints (getSkolemInfo skol) tvs givens $
+                             tcConTyArgs subst' penv (tele_ty_pats tps (pos - 1)) (thing_inside Nothing)
            ; pure ([], (givens, tvs, [], binds, r)) }
       where
         (_, _, eq_spec, _, _, _) = dataConFullSig data_con
         (end_tvs, tele_end) = tele_at (pos - 1)
         end_preds = tele_end ++ eqSpecPreds eq_spec
-    tc_rep_fields mc subst refs pos args pats
+    tc_rep_fields tps mc subst refs pos args pats
       | not (null args)
       , (tvs0, preds) <- tele_at (pos - 1)
       , not (null tvs0 && null preds)
@@ -1795,24 +1810,28 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
            ; givens <- newEvVars (substTheta subst' preds)
            ; (binds, (pats', (later, later_tvs, groups, end_binds, r))) <-
                checkConstraints (getSkolemInfo skol) tvs givens $
-                 tc_rep_field mc subst' refs pos args pats
+                 tcConTyArgs subst' penv (tele_ty_pats tps (pos - 1)) $
+                 tc_rep_field tps mc subst' refs pos args pats
            ; pure (pats', (givens ++ later, tvs ++ later_tvs, (pos - 1, binds) : groups, end_binds, r)) }
-      | otherwise = tc_rep_field mc subst refs pos args pats
+      | otherwise = tc_rep_field tps mc subst refs pos args pats
+
+    -- The type patterns of the telescope type binders after n fields.
+    tele_ty_pats tps n = fromMaybe [] (lookup n tps)
 
     -- The telescope type binders and predicates after n fields.
     tele_at n = ( [v | ConTeleBndr p v <- dataConTeleBndrs data_con, p == n, isTyVar v]
                 , [varType v | ConTeleBndr p v <- dataConTeleBndrs data_con, p == n, isCoVar v] )
 
-    tc_rep_field mc subst refs pos ((Nothing, arg_ty) : args) (pat : pats)
+    tc_rep_field tps mc subst refs pos ((Nothing, arg_ty) : args) (pat : pats)
       = setSrcSpanA (getLoc pat) $
         do { let orig_ty = scaleScaled (scaledMult pat_ty_scaled) (substScaledTy subst arg_ty)
            ; co <- refine_rep_type (isRetainedVarPat pat) refs (scaledThing orig_ty)
            ; let scaled_ty = Scaled (scaledMult orig_ty) (pSnd (coercionKind co))
                  wrap_pat (L loc checked) = L loc (mkHsWrapPat (mkWpCastN co) checked (scaledThing orig_ty))
            ; (pat', (pats', r)) <- tcConArg (RealDataCon data_con) penv (pos, pat, scaled_ty) $
-                                     tc_rep_fields mc subst refs (pos + 1) args pats
+                                     tc_rep_fields tps mc subst refs (pos + 1) args pats
            ; pure (wrap_pat pat' : pats', r) }
-    tc_rep_field mc subst refs pos ((Just template, arg_ty) : args) (pat : pats)
+    tc_rep_field tps mc subst refs pos ((Just template, arg_ty) : args) (pat : pats)
       = setSrcSpanA (getLoc pat) $
         do { let orig_ty = scaleScaled (scaledMult pat_ty_scaled) (substScaledTy subst arg_ty)
                  as_pat  = split_alias pat
@@ -1827,7 +1846,7 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
            ; case mb_field of
                Just (_, field) ->
                  do { (pat', (pats', r)) <- tcConArg (RealDataCon data_con) penv (pos, field, orig_ty) $
-                                              tc_rep_fields mc subst' refs (pos + 1) args pats
+                                              tc_rep_fields tps mc subst' refs (pos + 1) args pats
                     ; pure (pat' : pats', r) }
                Nothing ->
                  do { unless (isNativeIndexId idx) $
@@ -1835,9 +1854,12 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
                     ; (pat', (pats', r)) <-
                         tc_rep_con_field mc (RealDataCon data_con) pos (fst <$> as_pat)
                           idx (maybe pat snd as_pat) $ \new_refs ->
-                            tc_rep_fields mc subst' (refs ++ new_refs) (pos + 1) args pats
+                            -- The kind of a later telescope type binder can mention the
+                            -- field, also when the pattern does not name it: MkIx Z @t q.
+                            tcExtendIdEnv [idx] $
+                            tc_rep_fields tps mc subst' (refs ++ new_refs) (pos + 1) args pats
                     ; pure (pat' : pats', r) } }
-    tc_rep_field _ _ _ _ _ _ = bad_pkg_pat
+    tc_rep_field _ _ _ _ _ _ _ = bad_pkg_pat
 
     tc_rep_con_field
       :: HsMatchContextRn -> ConLike -> Int -> Maybe (LocatedN Name) -> Id -> LPat GhcRn
