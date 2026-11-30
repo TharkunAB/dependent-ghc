@@ -1,5 +1,0 @@
-NativeDepCaseKindDependentPrice.hs:33:10: warning: [GHC-62161] [-Wincomplete-patterns (in -Wextra)]
-    Pattern match(es) are non-exhaustive
-    In a case alternative:
-        Patterns of type ‘V n t (plus n n)’ not matched: V1
-
