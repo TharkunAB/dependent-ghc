@@ -602,6 +602,18 @@ different numerals are apart. GHC Proposal #378 (section 4.9) needs this::
 Where the kind is not known yet, as in ``Proxy :: Proxy 3``, the numeral
 has kind ``Natural``. Write ``Proxy (3 :: Int)`` there.
 
+At a list kind, such as ``String``, a string literal in a type is the promoted
+list of its characters, as at the term level::
+
+    type S :: String
+    type S = "ab"                -- S = ['a', 'b']
+
+    rev :: reverse "abc" :~: "cba"
+    rev = Refl
+
+At the kind ``Symbol``, and where the kind is not known yet, a string literal
+has kind ``Symbol``, as before.
+
 GHC also evaluates closed ground calls to ordinary functions at compile time
 during type checking::
 

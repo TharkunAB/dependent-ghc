@@ -53,7 +53,7 @@ Upstream completed.
 | [Dependent sums](https://ghc.serokell.io/dh#dependent-sums) | Pending | Partial | `some` types, `Pair` and refinement on a match work. A nested dot projection of a dependent field, such as `b.inner.letters`, does not. | `NativeScopedSumMatch`, `NativeGadtRetainedSum`, `NativeParamDependentRecordUpdate`; [PROPOSAL-378.md](PROPOSAL-378.md) (`#282` row) |
 | [Dependent Core language](https://ghc.serokell.io/dh#dependent-core-language) | Pending | Partial | Native dependent Core passes Core Lint, STG Lint and Cmm Lint at `-O2`. No typing rules are written down. The Core equality is heterogeneous. | `NativeDepFunUnfolding`, `NativeSimplifier`, `NativeHomogeneousGadtBinders`; L7 |
 | [Universal promotion](https://ghc.serokell.io/dh#universal-promotion) | Pending | Partial | Aggregate of the five promotion cards. All five are partial. | See the subtasks |
-| [Promote literals](https://ghc.serokell.io/dh#promote-literals) | Pending | Partial | `Natural`, `Char`, `Symbol` and `Int` numerals promote, and numerals at a user type through its `Num` instance. String literals at kind `String`, `Integer` literals, fractional literals and polymorphic literals do not. | `NativeIntLiterals`, `NativeAutoNumLiterals`, `NativeNumeralGhci` |
+| [Promote literals](https://ghc.serokell.io/dh#promote-literals) | Pending | Partial | `Natural`, `Char`, `Symbol` and `Int` numerals promote, and numerals at a user type through its `Num` instance. A string literal at kind `String` is the promoted list of its characters. `Integer` literals, fractional literals and polymorphic literals do not. | `NativeIntLiterals`, `NativeAutoNumLiterals`, `NativeNumeralGhci`, `NativeStringLiteralKind` |
 | [Promote Char](https://ghc.serokell.io/dh#promote-char) | Completed | Upstream completed |  | `T11342a` |
 | [Promote Natural](https://ghc.serokell.io/dh#promote-natural) | Completed | Upstream completed |  | `T10776` |
 | [Promote unboxed types](https://ghc.serokell.io/dh#promote-unboxed-types) | Pending | Partial | A constructor with an `Int` field promotes, and a family can match `I# 3#`. `Integer` and `Text` literals and unlifted kinds, such as `(x :: Int#)`, do not work. | `NativeUnboxedTupleAndCharPrim` |
@@ -125,8 +125,8 @@ These gaps have no entry yet:
 
 - A nested dot projection of a dependent field (dependent sums).
 - A dependent match on a retained data-family value (data family promotion).
-- String literals at kind `String`, and `Integer`, fractional and
-  polymorphic literals (promote literals, promote unboxed types).
+- `Integer`, fractional and polymorphic literals (promote literals, promote
+  unboxed types).
 - Implicit opening of a qualified pair `C /\ t` (existential quantification).
 - `exists` and `some` without the `type` herald in term syntax (syntactic
   unification).
