@@ -439,15 +439,10 @@ termination.
   GHC-83605. The diagnostic asks for a local variable. After
   `let t = True`, the call `g t v` fails with GHC-83865, because
   `size @Bool $dSize t` does not reduce.
-- **Related limit:** `foldr` from `Prelude` is a `Foldable` method. With an
-  unannotated `[]`, as in `foldr f z []`, GHC does not reduce the call in a
-  type (GHC-70565). With `([] :: List Bool)`, and for `foldr f z (x : xs)`,
-  the equations of `foldr` reduce, also when `f` is unknown.
 - **Reason:** not known yet. A method at a known instance reduces: for
   `h :: foreach (x :: Bool) -> Vec (size x) Char -> Int`, GHC accepts
   `h True v` and `let t = True in h t v`.
-- **Workaround:** use a function at a known instance, such as `h`. For
-  `foldr`, give `[]` a type annotation.
+- **Workaround:** use a function at a known instance, such as `h`.
 - **Status:** open.
 
 ### L6. Computation over `Int` in types
