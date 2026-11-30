@@ -60,7 +60,7 @@ import GHC.Core.FVs (exprSomeFreeVarsList)
 import GHC.Core.InstEnv (instanceDFunId, lookupUniqueInstEnv)
 import GHC.Core.Make
   ( mkCharExpr, mkConsExpr, mkCoreApp, mkCoreApps, mkCoreConWrapApps
-  , mkListExpr, mkNaturalExpr )
+  , mkIntExpr, mkListExpr, mkNaturalExpr )
 import GHC.Core.Predicate (getClassPredTys_maybe)
 import GHC.Core.Rules (getRules)
 import GHC.Core.Rules.Trust (bootRuleUnit, trustedClosedRule)
@@ -195,6 +195,7 @@ tcDecodeClosedCallOperand owner operand = do
       guard (number >= 0)
       return (mkNaturalExpr platform number)
     decodeScalar _ ClosedChar ty = mkCharExpr <$> isCharLitTy ty
+    decodeScalar platform ClosedInt ty = mkIntExpr platform <$> closedIntLitTy ty
     decodeScalar _ ClosedBool ty = do
       (tc, []) <- splitTyConApp_maybe ty
       con <- isPromotedDataCon_maybe tc
@@ -202,7 +203,8 @@ tcDecodeClosedCallOperand owner operand = do
       pure (Core.Var (dataConWorkId con))
 
 -- | Scalar types with a checked runtime and promoted representation.
-data ClosedCallScalar = ClosedNatural | ClosedChar | ClosedBool
+-- See Note [Int values in closed calls].
+data ClosedCallScalar = ClosedNatural | ClosedChar | ClosedBool | ClosedInt
 
 -- | Value shapes supported in both directions by the closed-call evaluator.
 data ClosedCallShape
@@ -255,6 +257,36 @@ closedScalarKind :: ClosedCallScalar -> Kind
 closedScalarKind ClosedNatural = naturalTy
 closedScalarKind ClosedChar = charTy
 closedScalarKind ClosedBool = boolTy
+closedScalarKind ClosedInt = intTy
+
+-- | The value of an Int in a type, 'I# n#.
+-- See Note [Int values in closed calls].
+closedIntLitTy :: Type -> Maybe Integer
+closedIntLitTy ty = do
+  (tc, [LitTy (IntPrimTyLit n)]) <- splitTyConApp_maybe ty
+  con <- isPromotedDataCon_maybe tc
+  n <$ guard (con == intDataCon)
+
+-- | The type of an Int value, 'I# n#, as for an Int numeral in a type.
+-- See Note [Int literals in types] in GHC.Tc.Gen.HsType.
+closedIntTy :: Integer -> Type
+closedIntTy n = mkPromotedDataConApp intDataCon [LitTy (IntPrimTyLit n)]
+
+{- Note [Int values in closed calls]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A closed call can take and return an Int. In a type, an Int value n is
+'I# n#, the promoted I# applied to an Int# literal (Note [Int literals in
+types] in GHC.Tc.Gen.HsType). ClosedInt is the scalar for it:
+
+  * An operand 'I# n# becomes the Core expression of the Int n
+    ('mkIntExpr').
+  * A result runs through the Show Int instance, as the other scalars do.
+    GHC reads the text as an Integer and builds 'I# n#. The value comes from
+    the target, so it is already in the range of its Int.
+
+So with addOne :: Int -> Int, the type addOne 2 reduces to 3, and
+length [True, False, True] reduces to 3 at kind Int.
+-}
 
 -- | Build the kind used for a case binder or a promoted constructor.
 closedShapeKind :: ClosedCallShape -> Kind
@@ -621,6 +653,7 @@ closedScalar ty
   | ty `tcEqType` naturalTy = Just ClosedNatural
   | ty `tcEqType` charTy = Just ClosedChar
   | ty `tcEqType` boolTy = Just ClosedBool
+  | ty `tcEqType` intTy = Just ClosedInt
   | otherwise = Nothing
 
 ordinaryClosedTyCon :: TyCon -> [Type] -> Bool
@@ -862,7 +895,7 @@ tcPrepareClosedResult name result_kind = do
   shape <- case checked_shape of
     Just shape -> return shape
     Nothing -> bad ("The function returns " ++ showPpr (hsc_dflags hsc_env) result_kind ++
-                    ". Closed calls in types currently support results of type Natural, Char, Bool, " ++
+                    ". Closed calls in types currently support results of type Natural, Int, Char, Bool, " ++
                     "lists, boxed pairs, Maybe, and Either of supported results, " ++
                     "or ordinary boxed datatypes with supported fields and imported constructors.")
   interp <- checkClosedTypeEvalStage hsc_env name
@@ -1469,6 +1502,7 @@ decodeClosedCallResult (ClosedCodec shape nodes) rendered = case shape of
       ClosedNatural -> decodeLiteral scalar is_list (mkNumLitTy . toInteger @Natural)
       ClosedChar -> decodeLiteral scalar is_list mkCharLitTy
       ClosedBool -> decodeLiteral scalar is_list promoteBool
+      ClosedInt -> decodeLiteral scalar is_list closedIntTy
 
     promoteBool b = mkTyConTy (if b then promotedTrueDataCon else promotedFalseDataCon)
 

@@ -5287,14 +5287,16 @@ tcPlanClosedTree mode ordinary hint root arguments = do
       | otherwise = do
           call_loc <- getSrcSpanM
           setSrcSpanA (getLoc arg) $ do
-            let lit_kind = closedCallLiteralKind arg
+            declared_kind <- liftZonkM (zonkTcType expected)
+            -- See Note [Int values in closed calls] in GHC.Tc.Gen.ClosedEval.
+            let lit_kind = closedCallLiteralKind (closedNumeralKind declared_kind) arg
             unless (ordinary || isJust lit_kind) (failWithTc (TcRnNoSourceTable name))
             eligible <- if closedConstructorLiteral arg
                           then pure True
                           else closedConstructorAlias arg
             unless eligible $ do
               declared <- liftZonkM (zonkTcType expected)
-              let scalars = [naturalTy, charTy, boolTy]
+              let scalars = [naturalTy, charTy, boolTy, intTy]
                   cand_kinds = scalars ++ map mkListTy scalars
                   matched_kinds = filter (isJust . tcMatchTy raw_dom) cand_kinds
                   has_con_head = case splitHsAppTys (unLoc (ignoreParens arg)) of
@@ -5410,7 +5412,7 @@ tcPlanClosedTree mode ordinary hint root arguments = do
       values <- liftZonkM (zonkTcTypes (map snd vars))
       let unresolved = [getOccString tv | ((tv, _), value) <- zip vars values, not (ground value)]
           subject = case children of
-            [ClosedLiteral _ syntax _] | isJust (closedCallLiteralKind syntax) -> "The literal argument does"
+            [ClosedLiteral _ syntax _] | isJust (closedCallLiteralKind naturalTy syntax) -> "The literal argument does"
             [ClosedApplication{}]       -> "The checked operand does"
             [ClosedFamilyApplication{}] -> "The checked operand does"
             [CheckedBoundary{}]         -> "The checked operand does"
@@ -5871,6 +5873,7 @@ closedConstructorSyntax allow_literals arg = case unLoc (ignoreParens arg) of
   HsExplicitTupleTy _ _ fields -> lengthIs fields 2 && all constructor fields
   HsTyLit _ HsNatural{} -> allow_literals
   HsTyLit _ HsChar{} -> allow_literals
+  HsKindSig _ operand _ -> constructor operand
   syntax -> case splitHsAppTys syntax of
     (L _ (HsTyVar _ _ (L _ (WithUserRdr _ con))), args)
       | isDataConName con -> all closed_argument args
@@ -5923,8 +5926,12 @@ environment first, and do not read the global TyCon of such a name. The
 call stays an ordinary family application, and fT D reduces to D as usual.
 -}
 
-closedCallLiteralKind :: LHsType GhcRn -> Maybe Kind
-closedCallLiteralKind arg
+-- | The kind of a literal operand of a closed call. A numeral has the given
+-- kind, which is Int at an Int operand and Natural otherwise. An operand
+-- with a kind signature has no literal kind here: the signature decides.
+-- See Note [Int values in closed calls] in GHC.Tc.Gen.ClosedEval.
+closedCallLiteralKind :: Kind -> LHsType GhcRn -> Maybe Kind
+closedCallLiteralKind numeral arg
   | L _ (HsExplicitListTy _ _ elements) <- ignoreParens arg =
       case elements of
         [] -> Just (mkListTy naturalTy)
@@ -5934,11 +5941,21 @@ closedCallLiteralKind arg
   | otherwise = scalarKind arg
   where
     scalarKind operand = case ignoreParens operand of
-      L _ (HsTyLit _ HsNatural{}) -> Just naturalTy
+      L _ (HsTyLit _ HsNatural{}) -> Just numeral
       L _ (HsTyLit _ HsChar{}) -> Just charTy
       L _ (HsTyVar _ _ (L _ (WithUserRdr _ con)))
         | con == trueDataConName || con == falseDataConName -> Just boolTy
       _ -> Nothing
+
+-- | The kind of a numeral operand at this declared operand kind: Int for
+-- Int and a list of Int, and Natural otherwise.
+-- See Note [Int values in closed calls] in GHC.Tc.Gen.ClosedEval.
+closedNumeralKind :: Kind -> Kind
+closedNumeralKind declared
+  | declared `tcEqType` intTy = intTy
+  | Just (tc, [element]) <- splitTyConApp_maybe declared
+  , tc == listTyCon, element `tcEqType` intTy = intTy
+  | otherwise = naturalTy
 
 {- Note [Closed source calls]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

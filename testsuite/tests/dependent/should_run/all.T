@@ -437,3 +437,4 @@ test('RetainedFieldEqRunO1', extra_files(['RetainedFieldEqLib.hs', 'RetainedFiel
 test('NativeErasedKindAfterIndex', normal, compile_and_run, ['-dcore-lint'])
 test('NativeErasedKindAfterIndexO2', [extra_files(['NativeErasedKindAfterIndex.hs'])], multimod_compile_and_run, ['NativeErasedKindAfterIndex', '-O2 -dcore-lint'])
 test('NativeErasedKindAfterIndexCon', normal, compile_and_run, ['-dcore-lint'])
+test('NativeClosedCallInt', normal, compile_and_run, ['-dcore-lint'])
