@@ -114,6 +114,8 @@ test('NativeSourceCallIface',
                   'RetainedSumOperator.hs']),
      makefile_test, ['NativeSourceCallIface'])
 
+test('NonDTInterfaceTables', extra_files(['NonDTInterfaceTables.hs']),
+     makefile_test, ['NonDTInterfaceTables'])
 test('DepIfaceSerialization',
      extra_files(['DepIfaceSerialization.hs',
                   'DepIfaceSerializationClient.hs']),

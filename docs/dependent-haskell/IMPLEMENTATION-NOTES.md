@@ -149,6 +149,30 @@ Proposal #378 does not discuss this topic.
   and GHC refuses to run its compiled code in a closed call. See
   `Note [Exporting function bodies]` in `GHC.Tc.Gen.SourceTable`.
 
+### B6. Bodies of functions from modules without `DependentTypes`
+
+- **Sources:** The Opt-In Principle of Proposal #378: "Users who do not opt
+  into dependent types will not be affected by them." The thesis, §4.4.6:
+  writing `pred(..)` in an export list "also includes pred's
+  implementation".
+- **Resolution:** A module without `-XDependentTypes` writes no source
+  tables into its interface, unless `-fwrite-source-equations` is given.
+  A `-XDependentTypes` module that uses an imported function `f` in a type
+  builds the table of `f` from the unfolding of `f` in the interface of the
+  defining module, and keeps it for the session. A module that exports `f`
+  as `f (..)` also publishes that table in its own interface. GHC builds the
+  boot libraries with `-fwrite-if-simplified-core`, so their interfaces give
+  the Core of every function, also of recursive functions such as `map`.
+  If no Core of `f` is available, calls of `f` in types stay stuck.
+- **Reason:** The interface of a module without `-XDependentTypes` is the
+  stock interface, so a change to a function body at -O0 does not recompile
+  the importers. The re-export follows the thesis rule: a module exports the
+  implementation that it can see. Unfoldings are part of the interface hash,
+  so a change to the body of `f` recompiles the re-exporting module.
+- **Status:** Planned. This entry replaces the earlier reading of the
+  Opt-In Principle, "modules without `-XDependentTypes` publish their tables
+  as before".
+
 ## C. Constructor telescopes
 
 ### C1. An equality after a retained field

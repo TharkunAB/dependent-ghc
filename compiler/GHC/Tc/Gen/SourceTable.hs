@@ -421,10 +421,18 @@ GHC implements the rule as follows.
   -Werror=exported-body-uses-withheld gives that rule. A module without
   -XDependentTypes withholds no body, so the warning does not apply to it.
 
-* A module without -XDependentTypes cannot write `f (..)`. It publishes the
-  tables of its exported functions, as before. This follows the Opt-In
-  Principle of #378: a module that does not opt in is not affected. So the
-  tables of ghc-internal stay available.
+* A module without -XDependentTypes cannot write `f (..)`, and it writes no
+  source tables into its interface, unless -fwrite-source-equations is
+  given. The gate is Opt_WriteSourceEquations, which makeDynFlagsConsistent
+  sets for a module with -XDependentTypes. The gate covers the tables of
+  `sourceTableTyCons` and `sourceCaseTables`, the map-selector aliases of
+  `installSourceMethods` in GHC.Tc.Module, and the method tables that the
+  driver publishes after the simplifier (`finalizeSimplifiedSourceTables`).
+  This follows the Opt-In Principle of #378: "Users who do not opt into
+  dependent types will not be affected by them." So a change to a function
+  body of such a module at -O0 does not change its ABI hash, and its
+  importers do not recompile. See entry B6 of
+  docs/dependent-haskell/IMPLEMENTATION-NOTES.md.
 
 * A function without a source table can still reduce in a type: a closed
   call runs its compiled code (GHC.Tc.Gen.ClosedEval), and an open call can
