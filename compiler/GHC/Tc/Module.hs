@@ -745,7 +745,10 @@ tcRnSrcDecls explicit_mod_hdr export_ies decls
               nominal_owners = if tables_enabled
                 then mkNameSet [ idName owner | pair@(owner, _) <- tables, keep_ahead pair ]
                 else emptyNameSet
-          (cases0, fields) <- sourceCaseTables nominal_owners binds
+          -- See Note [Exporting function bodies] in GHC.Tc.Gen.SourceTable.
+          (cases0, fields) <- if tables_enabled || write_equations
+                              then sourceCaseTables nominal_owners binds
+                              else pure ([], [])
           -- Keep the existing ordinary certificates when both checkers
           -- accept the same owner. Enumeration cases retain executable origin,
           -- while complete source equations stay ahead of final-Core ones.
@@ -773,7 +776,7 @@ tcRnSrcDecls explicit_mod_hdr export_ies decls
             checkLocalIndexedLookupExports with_fields
             failIfErrsM
             env <- installSourceTables (early_nominal ++ new_tables ++ cases)
-            installSourceMethods (\sel -> tables_enabled || sourceMapSelector sel) env }
+            installSourceMethods (\sel -> tables_enabled || (write_equations && sourceMapSelector sel)) env }
 
 -- | Publish only checked method aliases that user rules cannot replace.
 -- See Note [Certifying a source method alias] in GHC.Tc.TyCl.Instance.

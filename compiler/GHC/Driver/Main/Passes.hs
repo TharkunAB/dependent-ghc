@@ -967,8 +967,13 @@ hscDesugarAndSimplify summary (FrontendTypecheck tc_result) tc_warnings mb_old_h
             (mg_binds desugared_guts) (snd (invalidSourceMappers mutated_names desugared_guts (Just optimized)))
           (before_tidy, after_tidy) <- splitUniqSupply <$> liftIO (mkSplitUniqSupply HscTag)
           let checked = keepValidatedSourceMappers mutated_names desugared_guts optimized
-              simplified_guts = checked { mg_binds = keepCheckedMapWorkers before_tidy tc_result $
+              -- See Note [Exporting function bodies] in GHC.Tc.Gen.SourceTable.
+              want_methods = xopt LangExt.DependentTypes dflags ||
+                             gopt Opt_WriteSourceEquations dflags
+              simplified_guts
+                | want_methods = checked { mg_binds = keepCheckedMapWorkers before_tidy tc_result $
                                               publishListFoldMethods (mg_module checked) (mg_binds checked) }
+                | otherwise = checked
 
           (cg_guts, original_details) <-
               liftIO $ hscTidy hsc_env simplified_guts
@@ -984,7 +989,7 @@ hscDesugarAndSimplify summary (FrontendTypecheck tc_result) tc_warnings mb_old_h
           let base_types = finalizeEarlyClosureTypes (Just (cg_binds cg_guts)) exported_names
                              (md_types original_details)
           (method_pub, closure_pub) <- liftIO $
-            finalizeSimplifiedSourceTables hsc_env hsc_src after_tidy True want_closures
+            finalizeSimplifiedSourceTables hsc_env hsc_src after_tidy want_methods want_closures
               (mg_module checked) (mg_binds desugared_guts) (cg_binds cg_guts) tc_result base_types
           let method_details = case method_pub of
                 Just (ids, fams) ->

@@ -138,3 +138,24 @@ NativeBodyExportRecomp:
 NativeBodyImportMinimal:
 	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 --make -Wno-missing-body-imports -ddump-minimal-imports NativeBodyImportWarn.hs
 	grep -qE 'pr ?[(][.][.][)]' NativeBodyImportWarn.imports
+
+# A module without -XDependentTypes writes no source tables, unless
+# -fwrite-source-equations is given. A body edit at -O0 keeps the ABI hash.
+# See Note [Exporting function bodies] in GHC.Tc.Gen.SourceTable.
+nondt_iface_hc = '$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O0 -fno-write-if-simplified-core
+
+NonDTInterfaceTables:
+	mkdir -p plain opted edited
+	$(nondt_iface_hc) -outputdir plain -c NonDTInterfaceTables.hs
+	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface plain/NonDTInterfaceTables.hi > plain.iface
+	! grep -E 'family T:|axiom D:T:|SourceTable|source-table-locations' plain.iface
+	$(nondt_iface_hc) -fwrite-source-equations -outputdir opted -c NonDTInterfaceTables.hs
+	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface opted/NonDTInterfaceTables.hi > opted.iface
+	grep -q 'family T:swapP' opted.iface
+	grep -q 'source-table-locations' opted.iface
+	sed -e 's/^notP True = False$$/notP True = True/' -e 's/^appL (x : xs) ys = x : appL xs ys$$/appL (x : xs) ys = appL xs (x : ys)/' NonDTInterfaceTables.hs > edited/NonDTInterfaceTables.hs
+	! cmp -s NonDTInterfaceTables.hs edited/NonDTInterfaceTables.hs
+	$(nondt_iface_hc) -outputdir edited -c edited/NonDTInterfaceTables.hs
+	grep 'ABI hash' plain.iface > plain.abi
+	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface edited/NonDTInterfaceTables.hi | grep 'ABI hash' > edited.abi
+	cmp plain.abi edited.abi
