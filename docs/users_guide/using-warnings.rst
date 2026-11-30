@@ -175,6 +175,7 @@ as ``-Wno-...`` for every individual warning in the group.
         :columns: 3
 
         * :ghc-flag:`-Wpattern-namespace-specifier`
+        * :ghc-flag:`-Wcusks`
 
 .. ghc-flag:: -w
     :shortdesc: disable all warnings
@@ -1456,6 +1457,9 @@ of ``-W(no-)*``.
     Enabling :extension:`StandaloneKindSignatures` disables :extension:`CUSKs`
     for the whole module. You may need to add several kind signatures when
     you enable the extension.
+
+    This warning is part of :ghc-flag:`-Wcompat`, because :extension:`CUSKs`
+    is deprecated (GHC Proposal #54).
 
 .. ghc-flag:: -Wmissing-exported-pattern-synonym-signatures
     :shortdesc: warn about pattern synonyms without signatures, only if they
