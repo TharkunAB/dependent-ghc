@@ -245,6 +245,18 @@ lookupBootModuleIdMaybe mod occ = do
     certifyModuleTables mod
     lookupOrig mod occ >>= tcLookupIdMaybe
 
+-- | The current Id of an imported function without a table. The caller can
+-- hold the Id from before GHC certified the tables of its module.
+-- See Note [Source tables of imported functions] in GHC.Tc.Gen.ImportedTable.
+currentImportedId :: TcGblEnv -> Id -> TcM Id
+currentImportedId env actual
+  | isNothing (sourceTableId_maybe actual)
+  , Just mod <- nameModule_maybe (idName actual), mod /= tcg_semantic_mod env
+  , not (isInteractiveModule mod) = do
+      certifyModuleTables mod
+      fromMaybe actual <$> tcLookupIdMaybe (idName actual)
+  | otherwise = pure actual
+
 -- | Certify the source tables of a module of another unit that publishes no
 -- tables, so that a lookup of one of its functions sees its table.
 -- See Note [Source tables of imported functions] in GHC.Tc.Gen.ImportedTable.
@@ -268,8 +280,9 @@ coreTypeArgs :: [Core.CoreExpr] -> Maybe [Type]
 coreTypeArgs = traverse (\case Core.Type ty -> Just ty; _ -> Nothing)
 
 tcLookupSourceTableIdAt :: Maybe Name -> Id -> TcM (Maybe Id)
-tcLookupSourceTableIdAt first actual = do
+tcLookupSourceTableIdAt first actual0 = do
     env <- getGblEnv
+    actual <- currentImportedId env actual0
     case sourceTableOccurrence env actual of
       Just fun | Just table <- sourceTableId_maybe fun -> do
         dependencies <- sourceTableDependencies table

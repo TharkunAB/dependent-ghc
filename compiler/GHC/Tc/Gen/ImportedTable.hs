@@ -92,6 +92,9 @@ type. GHC then builds the table `T:f` on the importer side, from the Core of
 
 * Other code that looks up a function of M by name to use its table, such as
   `lookupBootModuleIdMaybe` in GHC.Tc.Gen.SourceTable, certifies M first.
+  Code can also hold an Id of M from before the certification, for example
+  the Id of a call in a retained argument. `tcLookupSourceTableIdAt`
+  certifies M and looks the Id up again (`currentImportedId`).
 
 * A module with published tables, or with a withheld body, enables
   -XDependentTypes or -fwrite-source-equations. Its interface decides about
