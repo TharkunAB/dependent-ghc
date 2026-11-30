@@ -12,7 +12,9 @@ import GHC.Core (CoreExpr, Expr(Var), flattenBinds)
 import GHC.Core.FVs (exprSomeFreeVarsList)
 import GHC.Core.Rules.Trust (bootRuleUnit)
 import GHC.Core.TyCon (closedFamilyTyConCoAxiom_maybe)
-import GHC.Driver.Env (HscEnv, hsc_all_home_unit_ids, hsc_units)
+import GHC.Driver.Env (HscEnv, hsc_HUG, hsc_all_home_unit_ids, hsc_units)
+import GHC.Unit.Home.Graph (lookupHugByModule)
+import GHC.Unit.Home.ModInfo (hm_iface)
 import GHC.Iface.Env (lookupOrig)
 import GHC.Iface.Load (findAndReadIface)
 import GHC.Iface.Syntax
@@ -55,8 +57,8 @@ type. GHC then builds the table `T:f` on the importer side, from the Core of
 `f` in the interface of the module M that defines `f`.
 
 * The Core of `f` is its unfolding. If the interface has no unfolding of
-  `f`, the Core is the binding of `f` in the simplified Core of M, which
-  -fwrite-if-simplified-core writes. GHC builds the boot libraries with this
+  `f` and M is a module of another unit, the Core is the binding of `f` in
+  the simplified Core of M, which -fwrite-if-simplified-core writes. GHC builds the boot libraries with this
   flag, so their interfaces give the Core of every function, also of
   recursive functions such as `map`. If the interface has no Core of `f`,
   calls of `f` in types stay stuck. The simplifier can make `f` an alias of
@@ -92,12 +94,18 @@ type. GHC then builds the table `T:f` on the importer side, from the Core of
   mentions M.T:f. So it must not force the things in the external package
   state: it looks up only the names that the interface of M declares.
 
-* GHC certifies only the modules of other units. A module of a home unit can
-  change in the same build. Its tables come only from its own interface. For
-  a module of another unit, the usage of an importer records the ABI hash.
-  The ABI hash covers the unfoldings, but not the simplified Core (the
-  interface hash does not cover it either). An installed unit does not
-  change in a build, so its simplified Core does not change either.
+* A module of a home unit can change in the same build. Its unfoldings are
+  in its ABI hash, but its simplified Core is not (the interface hash does
+  not cover it either). So GHC certifies a home module from its unfoldings
+  only. Then a change to a body at -O1 recompiles the importer. GHC keys the
+  result by the interface hash of M and certifies M again when the hash
+  changes. The home package table keeps the Ids of a home module without
+  their tables, so a lookup of an owner prefers the Id in the external
+  package state (`lookupImportedOwner` in GHC.Tc.Gen.SourceTable).
+
+* For a module of another unit, the usage of an importer records the ABI
+  hash, which covers the unfoldings. An installed unit does not change in a
+  build, so its simplified Core does not change either.
   OPEN TODO: a package that is rebuilt in place under the same unit id,
   after a body change that keeps the ABI hash, can leave stale tables in its
   importers. A fix needs a usage that records the simplified Core.
@@ -117,25 +125,30 @@ type. GHC then builds the table `T:f` on the importer side, from the Core of
   its bodies, so GHC does not certify it.
 -}
 
--- | Certify the source tables of a module of another unit that publishes no
--- tables, and add them to the external package state. Do this at most once
--- for each module in a session.
+-- | Certify the source tables of a module that publishes no tables, and add
+-- them to the external package state. Do this at most once for each
+-- interface of the module in a session.
 -- See Note [Source tables of imported functions].
 certifyImportedModule :: HscEnv -> Module -> IO ()
 certifyImportedModule hsc_env mod
   | isHoleModule mod || isInteractiveModule mod = pure ()
-  | toUnitId (moduleUnit mod) `Set.member` hsc_all_home_unit_ids hsc_env = pure ()
   | (installed, Nothing) <- getModuleInstantiation mod
   = void $ initTcInteractive NoTcMPlugins hsc_env $ do
-      first <- updateEps $ \eps -> case lookupModuleEnv (eps_source_table_mods eps) mod of
-        Just _  -> (eps, False)
-        Nothing -> (eps { eps_source_table_mods = extendModuleEnv (eps_source_table_mods eps) mod False }, True)
-      when first $ do
-        loaded <- liftIO $ findAndReadIface hsc_env doc installed mod NotBoot
-        case loaded of
-          Succeeded (iface, _)
-            | not (isHsBootOrSig (mi_hsc_src iface)), not (decidesBodies iface) -> do
-                pairs <- initIfaceTcRn $ initIfaceLcl mod doc NotBoot (importedModuleCore iface)
+      let home = toUnitId (moduleUnit mod) `Set.member` hsc_all_home_unit_ids hsc_env
+      from_hpt <- liftIO $ lookupHugByModule mod (hsc_HUG hsc_env)
+      loaded <- case from_hpt of
+        Just hmi -> pure (Succeeded (hm_iface hmi))
+        Nothing  -> fmap fst <$> liftIO (findAndReadIface hsc_env doc installed mod NotBoot)
+      case loaded of
+        Succeeded iface -> do
+          -- A module of a home unit can change in a build. Key the result
+          -- by its interface hash.
+          let key = mi_iface_hash iface
+          first <- updateEps $ \eps -> case lookupModuleEnv (eps_source_table_mods eps) mod of
+            Just (seen, _) | seen == key -> (eps, False)
+            _ -> (eps { eps_source_table_mods = extendModuleEnv (eps_source_table_mods eps) mod (key, False) }, True)
+          when (first && not (isHsBootOrSig (mi_hsc_src iface)) && not (decidesBodies iface)) $ do
+                pairs <- initIfaceTcRn $ initIfaceLcl mod doc NotBoot (importedModuleCore home iface)
                 -- Certify the modules below M whose functions the Core calls.
                 let below m = m /= mod && (moduleUnit m /= moduleUnit mod || m `elemModuleSet` imported)
                     imported = mkModuleSet [ mkModule (moduleUnit mod) name
@@ -163,7 +176,7 @@ certifyImportedModule hsc_env mod
                       { cts_public = const True, cts_characters = False
                       , cts_final_core = True, cts_structural = True
                       , cts_changed = Just (\o -> idName o `elemNameSet` heads) }
-                    certified m = lookupModuleEnv (eps_source_table_mods eps) m == Just True
+                    certified m = maybe False snd (lookupModuleEnv (eps_source_table_mods eps) m)
                     current v = case lookupTypeEnv (eps_PTE eps) (idName v) of
                       Just (AnId c) -> c
                       _             -> v
@@ -185,8 +198,8 @@ certifyImportedModule hsc_env mod
                           [ACoAxiom ax | tc <- tycons, Just ax <- [closedFamilyTyConCoAxiom_maybe tc]]
                 traceTc "importedSourceTables" (ppr mod <+> ppr (map snd tables))
                 updateEps_ $ \e -> e { eps_PTE = extendTypeEnvList (eps_PTE e) new
-                                     , eps_source_table_mods = extendModuleEnv (eps_source_table_mods e) mod True }
-          _ -> pure ()
+                                     , eps_source_table_mods = extendModuleEnv (eps_source_table_mods e) mod (key, True) }
+        Failed _ -> pure ()
   | otherwise = pure ()
   where
     doc = text "imported source tables"
@@ -205,8 +218,8 @@ decidesBodies iface = any decides (mi_decls iface)
 -- | The Core of the top-level functions of a module, from its interface: the
 -- unfolding of a function, else its binding in the simplified Core.
 -- See Note [Source tables of imported functions].
-importedModuleCore :: ModIface -> IfL [(Id, CoreExpr)]
-importedModuleCore iface = do
+importedModuleCore :: Bool -> ModIface -> IfL [(Id, CoreExpr)]
+importedModuleCore home iface = do
     ty_var <- liftIO (newIORef emptyTypeEnv)
     binds <- tcTopIfaceBindings ty_var (mapMaybe with_rhs simplified ++ unfolded)
     let pairs = flattenBinds binds
@@ -223,7 +236,10 @@ importedModuleCore iface = do
                 | (_, IfaceId { ifName = name, ifIdInfo = items }) <- mi_decls iface
                 , HsUnfold _ (IfCoreUnfold _ _ _ template) <- items ]
     template_env = mkNameEnv templates
-    simplified = maybe [] mi_sc_extra_decls (mi_simplified_core iface)
+    -- The interface hash does not cover the simplified Core, so a module of
+    -- a home unit gives only its unfoldings.
+    simplified | home      = []
+               | otherwise = maybe [] mi_sc_extra_decls (mi_simplified_core iface)
     in_simplified = mkNameSet [name | bind <- simplified, IfGblTopBndr name <- toList bind]
     -- A global binder can share its unfolding with the simplified Core. The
     -- external package state can drop that unfolding, so take it from the

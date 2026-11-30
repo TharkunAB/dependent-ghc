@@ -142,6 +142,7 @@ import GHC.Types.Avail
 import GHC.Types.Fixity
 import GHC.Types.Fixity.Env
 import GHC.Types.Name
+import Data.List (stripPrefix)
 import GHC.Types.SafeHaskell
 import GHC.Types.SourceFile
 import GHC.Types.Unique.DSet
@@ -878,8 +879,11 @@ emptyFullModIface mod =
 lookupUsageFingerprint :: ModIface -> OccName -> Maybe (OccName, Fingerprint)
 lookupUsageFingerprint iface occ =
   case mi_hash_fn iface occ of
-    Nothing | Just _ <- sourceTableTermOcc occ -> Just (occ, fingerprint0)
+    Nothing | Just term <- sourceTableTermOcc occ ->
+      Just (occ, maybe fingerprint0 snd (mi_hash_fn iface (owner term)))
     entry -> entry
+  where
+    owner term = maybe term mkVarOcc (stripPrefix "#guard:" (occNameString term))
 
 {- Note [Source table usage fingerprints]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -888,8 +892,12 @@ A signature such as idF :: f a -> f a can implicitly quantify over f.
 If the producer later defines a table for f, the same signature refers to
 the table. The term's ordinary interface type can stay the same.
 
-Record the reserved family OccName with fingerprint0 for an unsuccessful
-lookup. A successful lookup records the family's declaration fingerprint.
+Record the reserved family OccName with the fingerprint of the term for an
+unsuccessful lookup, or fingerprint0 if the term is absent too. A table that
+an importer builds from the unfolding of the term depends on that
+fingerprint. See Note [Source tables of imported functions] in
+GHC.Tc.Gen.ImportedTable. A successful lookup records the family's
+declaration fingerprint.
 Use the same lookup when checking the client's entity usages. A change to
 the equations, addition of a table or removal of a table then invalidates
 the client. Unrelated edits to the producer preserve the recorded hash.
