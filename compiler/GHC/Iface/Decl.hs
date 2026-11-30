@@ -294,19 +294,26 @@ tyConToIfaceDecl env tycon
           if_retained_flags
             | all (== DepFunVisible) raw_retained_flags = []
             | otherwise = raw_retained_flags
-          (con_env4, (if_arg_binders, if_arg_tys))
+          (con_env4, (if_arg_binders, if_arg_tys, if_tele_bndrs))
             | null arg_binders
             = (con_env3, ([], map (\(Scaled w t) -> (tidyToIfaceType con_env3 w
-                                                    , tidyToIfaceType con_env3 t)) arg_tys))
+                                                    , tidyToIfaceType con_env3 t)) arg_tys, []))
             | otherwise
-            = fmap unzip $ mapAccumL tidy_arg con_env3 (zipEqual arg_binders arg_tys)
+            = tidy_tele_args con_env3 0 (dataConTeleBndrs data_con) (zipEqual arg_binders arg_tys)
 
-          -- The telescope binders follow all fields, so their scope is con_env4.
+          -- Tidy each telescope binder at its position: a later field can
+          -- mention a type binder.
           -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
-          (_, if_tele_bndrs) = mapAccumL tidy_tele con_env4 (dataConTeleBndrs data_con)
-          tidy_tele env (ConTeleBndr after var)
-            = (env', (after, toIfaceBndr var'))
-            where (env', var') = tidyVarBndr env var
+          tidy_tele_args env n (ConTeleBndr after var : tele) fields
+            | after <= n
+            , (env', var') <- tidyVarBndr env var
+            , (env'', (bs, ts, tl)) <- tidy_tele_args env' n tele fields
+            = (env'', (bs, ts, (after, toIfaceBndr var') : tl))
+          tidy_tele_args env n tele (field : fields)
+            | (env', (b, t)) <- tidy_arg env field
+            , (env'', (bs, ts, tl)) <- tidy_tele_args env' (n + 1) tele fields
+            = (env'', (b : bs, t : ts, tl))
+          tidy_tele_args env _ _ [] = (env, ([], [], []))
 
           -- See Note [Retained constructor fields in interfaces].
           tidy_arg env (mb_binder, Scaled w ty)

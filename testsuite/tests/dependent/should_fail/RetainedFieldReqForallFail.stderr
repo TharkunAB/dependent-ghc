@@ -1,0 +1,6 @@
+RetainedFieldReqForallFail.hs:8:32: error: [GHC-83605]
+    • In a constructor with a ‘foreach’ field, a ‘forall’ after a field is not supported yet.
+      Put the ‘forall’ binders before the first field.
+    • In the definition of data constructor ‘MkT’
+      In the data type declaration for ‘T’
+

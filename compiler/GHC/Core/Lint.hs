@@ -2170,15 +2170,17 @@ lintCoreAlt scrut_index case_bndr scrut_ty _scrut_mult alt_ty alt@(Alt (DataAlt 
       { in_scope <- getInScope
       ; let (ex_args, field_args) = splitAtList (dataConExTyCoVars con) args
             expected_binders
+              -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
               | dataConHasLateEvidence con
               = null ex_args
-                && map isCoVar field_args
-                     == (interleaveConTele (dataConTeleBndrs con) (const True)
-                           (replicate (dataConSourceArity con) False)
-                         ++ [True | let (_, _, eq_spec, _, _, _) = dataConFullSig con, _ <- eq_spec])
+                && map binder_sort field_args
+                     == (interleaveConTele (dataConTeleBndrs con) (binder_sort . ctb_var)
+                           (replicate (dataConSourceArity con) (0 :: Int))
+                         ++ [1 | let (_, _, eq_spec, _, _, _) = dataConFullSig con, _ <- eq_spec])
               | otherwise = all isTyVar ex_args && all (not . isCoVar) field_args
+            binder_sort v | isTyVar v = 2 | isCoVar v = 1 | otherwise = 0
       ; lintL (all (\v -> not (v `elemInScopeSet` in_scope)) args
-               && all isLocalId field_args
+               && all (\v -> isTyVar v || isLocalId v) field_args
                && expected_binders
                && sizeVarSet (mkVarSet args) == length args)
           (text "Retained constructor fields require fresh local Ids:" <+> ppr args) }

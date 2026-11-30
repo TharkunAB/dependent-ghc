@@ -2351,7 +2351,7 @@ reifyDataCon isGadtDataCon tys dc
   | not (null (dataConRepArgBinders dc)), not (null (dataConFieldLabels dc))
   = noTH NamedRetainedRecordCon (dataConWrapperType dc)
   -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
-  | any ((< dataConSourceArity dc) . ctb_after) (dataConTeleBndrs dc)
+  | any (\b -> ctb_after b < dataConSourceArity dc || isTyVar (ctb_var b)) (dataConTeleBndrs dc)
   = noTH InteriorConstructorContext (dataConWrapperType dc)
   | otherwise
   = do { let -- used for H98 data constructors

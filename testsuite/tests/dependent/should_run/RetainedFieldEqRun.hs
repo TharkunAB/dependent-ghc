@@ -36,3 +36,5 @@ main = do
   mapM_ (\k -> let n = intToNat k in putStrLn (vstr (stretch n ('a' :> V0)))) [0, 1, 3]
   let two = intToNat 2 in putStrLn (vstr (pad (LTNatA two)))
   putStrLn [frameHead (Framed (S Z) ('x' :> 'y' :> V0))]
+  let four = intToNat 4 in print (natToInt (ixSize (MkIx four @MkTag MkQ)))
+  let two = intToNat 2 in print (natToInt (tailSize (MkTail two @MkTag)))

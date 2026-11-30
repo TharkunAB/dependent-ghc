@@ -140,7 +140,7 @@ import GHC.Driver.Env.KnotVars
 import GHC.Unit.Module.WholeCoreBindings
 import Data.IORef
 import Data.Foldable
-import Data.List(nub)
+import Data.List(nub, partition)
 import GHC.Builtin.Modules   ( rOOT_MAIN )
 import GHC.Iface.Errors.Types
 
@@ -1378,7 +1378,7 @@ tcIfaceDataCons tycon_name tycon if_cons
                 -- tuple is needed), which causes trouble if one of
                 -- the argument types was recursively defined.
                 -- See also Note [Tying the knot]
-                ; ~(retained_binders, arg_tys) <-
+                ; ~(retained_binders, arg_tys, tele) <-
                     if null arg_binders
                     then do { arg_tys <- forkM (mk_doc dc_name <+> text "arg_tys") $
                                   do { tys <- mapM (\(w, ty) -> mkScaled <$> tcIfaceType w <*> tcIfaceType ty) args
@@ -1388,9 +1388,9 @@ tcIfaceDataCons tycon_name tycon if_cons
                                              failIfM (text "Invalid interior constructor binder scope:" <+> ppr dc_name)
                                          _ -> check_prefix_scope (concatMap (\(Scaled mult ty) -> [mult, ty]) tys)
                                      ; return tys }
-                            ; return ([], arg_tys) }
+                            ; return ([], arg_tys, []) }
                     else tc_retained_args dc_name retained_flags
-                                          emptyVarSet arg_binders args
+                                          emptyVarSet 0 tele_bndrs arg_binders args
                 ; when (not (null arg_binders) && not (null lbl_names)) $
                     do { checkAcyclicIfaceTypes (ppr dc_name)
                            (map varType univ_tvs ++ map scaledThing arg_tys)
@@ -1401,7 +1401,6 @@ tcIfaceDataCons tycon_name tycon if_cons
                 ; let retained_fields = [field | Just field <- retained_binders]
                 ; eq_spec <- extendIfaceIdEnv retained_fields $ tcIfaceEqSpec spec
                 -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
-                ; tele <- extendIfaceIdEnv retained_fields $ tc_tele_bndrs tele_bndrs
                 ; unless (null tele || validConTeleBndrs univ_tvs retained_binders tele) $
                     failIfM (text "Invalid constructor telescope binders in interface:" <+> ppr dc_name)
                 ; when (not (null arg_binders) && not (null spec)) $
@@ -1468,9 +1467,6 @@ tcIfaceDataCons tycon_name tycon if_cons
           all isInvisibleForAllTyBinder here) &&
          valid_type_groups later rest
 
-    tc_tele_bndrs [] = return []
-    tc_tele_bndrs ((after, bndr) : rest)
-      = bindIfaceBndr bndr $ \var -> (ConTeleBndr after var :) <$> tc_tele_bndrs rest
 
     -- Check only interface syntax here. The parent TyCon is still knot-tied.
     check_retained_shape name wrapper binders args univs users exs spec ctxt tele fields bangs src_bangs
@@ -1496,8 +1492,7 @@ tcIfaceDataCons tycon_name tycon if_cons
                    $$ text "User type binders must match the universal and existential binders outside the result equalities.")
       where
         names = [n | Just n <- binders]
-        coercion_bndr (after, IfaceIdBndr _) = after >= 0 && after <= length args
-        coercion_bndr _ = False
+        coercion_bndr (after, _) = after >= 0 && after <= length args
         univ_names = map ifaceBndrName univs
         ex_names = map ifaceBndrName exs
         user_names = [ifaceBndrName b | Bndr b _ <- users]
@@ -1552,8 +1547,16 @@ tcIfaceDataCons tycon_name tycon if_cons
 
     -- Allocate the lexical binder skeleton before forcing its domain.
     -- See Note [Importing retained constructor field telescopes].
-    tc_retained_args _ _ _ [] [] = return ([], [])
-    tc_retained_args name flags scope (mb : bs) ((w, ty) : args)
+    -- Decode the telescope binders at their positions: a later field can
+    -- mention a type binder. See Note [Constructor telescope after the fields]
+    -- in GHC.Core.DataCon.
+    tc_retained_args name flags scope n ((after, bndr) : tele) bs args
+      | after <= n
+      = bindIfaceBndr bndr $ \var ->
+        do { ~(rest, fields, tele') <- tc_retained_args name flags scope n tele bs args
+           ; return (rest, fields, ConTeleBndr after var : tele') }
+    tc_retained_args _ _ _ _ [] [] [] = return ([], [], [])
+    tc_retained_args name flags scope n tele (mb : bs) ((w, ty) : args)
       = do { ~(mult, field_ty) <- forkM (mk_doc name <+> text "retained field") $
                do { when (isJust mb) $
                       do { mult_shape <- tcIfaceDomainShape w
@@ -1579,8 +1582,8 @@ tcIfaceDataCons tycon_name tycon if_cons
                   ; return (mult, field_ty) }
            ; case mb of
                Nothing -> do
-                 { ~(rest, fields) <- tc_retained_args name flags scope bs args
-                 ; return (Nothing : rest, Scaled mult field_ty : fields) }
+                 { ~(rest, fields, tele') <- tc_retained_args name flags scope (n + 1) tele bs args
+                 ; return (Nothing : rest, Scaled mult field_ty : fields, tele') }
                Just fs -> do
                  { field_name <- newIfaceName (mkVarOccFS (ifLclNameFS fs))
                  ; let (vis, flags') = case flags of
@@ -1589,10 +1592,10 @@ tcIfaceDataCons tycon_name tycon if_cons
                        mark_field = (if isInferredDepFunFlag vis then markInferredRetainedBinder else id)
                                   . (if isInvisibleDepFunFlag vis then markInvisibleRetainedBinder else id)
                        field = mark_field (mkLocalId field_name ManyTy field_ty)
-                 ; ~(rest, fields) <- extendIfaceIdEnv [field] $
-                     tc_retained_args name flags' (extendVarSet scope field) bs args
-                 ; return (Just field : rest, Scaled mult field_ty : fields) } }
-    tc_retained_args name _ _ _ _
+                 ; ~(rest, fields, tele') <- extendIfaceIdEnv [field] $
+                     tc_retained_args name flags' (extendVarSet scope field) (n + 1) tele bs args
+                 ; return (Just field : rest, Scaled mult field_ty : fields, tele') } }
+    tc_retained_args name _ _ _ _ _ _
       = failIfM (text "Invalid retained constructor fields in interface:" <+> ppr name
                    $$ text "Field names and argument types are not aligned.")
 
@@ -3042,7 +3045,10 @@ tcIfaceAlt scrut scrut_index case_bndr (tycon, inst_tys) (DataAlt con, names, rh
        ; uniqs <- getUniquesM
        ; let (ex_tvs, arg_ids) =
                dataConRepFSInstPat (map ifLclNameFS names) uniqs mult con inst_tys
-       ; rhs' <- extendIfaceEnvs ex_tvs $ extendIfaceIdEnv arg_ids $ tcIfaceExpr rhs
+       -- A telescope type binder is among the field binders.
+       -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
+       ; let (late_tvs, ids) = partition isTyVar arg_ids
+       ; rhs' <- extendIfaceEnvs (ex_tvs ++ late_tvs) $ extendIfaceIdEnv ids $ tcIfaceExpr rhs
        ; return (Alt (DataAlt con) (ex_tvs ++ arg_ids) rhs') }
   where
     mult = idMult case_bndr

@@ -1959,8 +1959,9 @@ instCon fuel nabla@MkNabla{nabla_ty_st = ty_st} x con = {-# SCC "instCon" #-} Ma
                                      (inst_tys ++ mkTyVarTys ex_bndrs)
               gammas_rep = substTheta subst_rep (eqSpecPreds eq_spec ++ thetas)
           if dataConHasLateEvidence dc
-            then let (evidence, values) = partition isCoVar fields
-                 in pure (ex_bndrs, map varType evidence, values)
+            then let (late_tvs, binders) = partition isTyVar fields
+                     (evidence, values) = partition isCoVar binders
+                 in pure (ex_bndrs ++ late_tvs, map varType evidence, values)
             else pure (ex_bndrs, gammas_rep, drop (length thetas) fields)
         _ -> (ex_tvs, gammas,) <$> mapM mkPmId field_tys'
       tracePm (hdr "(cts)") $ vcat

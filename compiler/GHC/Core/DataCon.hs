@@ -932,24 +932,31 @@ data ConTeleBndr = ConTeleBndr
   }
 
 -- | Check the binders that follow the fields of a retained constructor.
--- Each binder is a nominal equality coercion. The positions do not decrease.
--- The type of a binder can mention the universals and the retained fields
--- before it. See Note [Constructor telescope after the fields].
+-- Each binder is a nominal equality coercion or a type variable. The
+-- positions do not decrease. The type or kind of a binder can mention the
+-- universals, the retained fields before it and the earlier type binders.
+-- See Note [Constructor telescope after the fields].
 validConTeleBndrs :: [TyVar] -> [Maybe Id] -> [ConTeleBndr] -> Bool
 validConTeleBndrs univs arg_binders bndrs
   = not (null arg_binders)
     && and (zipWith (<=) positions (drop 1 positions))
-    && all valid bndrs && sizeVarSet (mkVarSet vars) == length vars
+    && and (snd (mapAccumL check [] bndrs))
+    && sizeVarSet (mkVarSet vars) == length vars
   where
     vars = map ctb_var bndrs
     positions = map ctb_after bndrs
     fields = [b | Just b <- arg_binders]
-    scope_at n = mkVarSet (univs ++ [b | Just b <- take n arg_binders])
-    valid (ConTeleBndr after var)
+    -- Each binder sees the type binders before it.
+    check earlier b@(ConTeleBndr _ v)
+      = (if isTyVar v then v : earlier else earlier, valid earlier b)
+    scope_at n earlier = mkVarSet (univs ++ earlier ++ [b | Just b <- take n arg_binders])
+    valid earlier (ConTeleBndr after var)
       = after >= 0 && after <= length arg_binders
-        && isCoVar var && var `notElem` univs && var `notElem` fields
-        && case getEqPredTys_maybe (varType var) of
-             Just (Nominal, _, _) -> tyCoVarsOfType (varType var) `subVarSet` scope_at after
+        && var `notElem` univs && var `notElem` fields
+        && if isTyVar var
+           then tyCoVarsOfType (tyVarKind var) `subVarSet` scope_at after earlier
+           else isCoVar var && case getEqPredTys_maybe (varType var) of
+             Just (Nominal, _, _) -> tyCoVarsOfType (varType var) `subVarSet` scope_at after earlier
              _ -> False
 
 -- | Put each entry after the given number of elements of the list.
@@ -971,7 +978,10 @@ mkConTeleTys :: [Maybe Id] -> [Scaled Type] -> [ConTeleBndr] -> Type -> Type
 mkConTeleTys [] args [] res = mkRetainedArgTys [] args res
 mkConTeleTys binders args tele res = go 0 binders args tele
   where
-    go n bs as (b : bs') | ctb_after b <= n = mkInvisFunTy (varType (ctb_var b)) (go n bs as bs')
+    go n bs as (b : bs')
+      | ctb_after b <= n, isTyVar (ctb_var b)
+      = mkForAllTys [(unmatchableDataConTy, Bndr (ctb_var b) Specified)] (go n bs as bs')
+      | ctb_after b <= n = mkInvisFunTy (varType (ctb_var b)) (go n bs as bs')
     go n (b : bs) (a : as) tl = mkRetainedArgTys [b] [a] (go (n + 1) bs as tl)
     go _ [] [] [] = res
     go _ _ _ _ = panic "mkConTeleTys: misaligned telescope"
@@ -2304,11 +2314,13 @@ dataConHasRetainedResult con
 dataConLateEvidence :: DataCon -> ThetaType
 dataConLateEvidence con
   | null (dcOrigArgBinders con) = []
-  | otherwise = map (varType . ctb_var) (dcTeleBndrs con) ++ eqSpecPreds (dcEqSpec con)
+  | otherwise = [varType v | ConTeleBndr _ v <- dcTeleBndrs con, isCoVar v]
+                ++ eqSpecPreds (dcEqSpec con)
 
--- | Does the worker take coercions after the source fields?
+-- | Does the worker take binders after the source fields?
 dataConHasLateEvidence :: DataCon -> Bool
-dataConHasLateEvidence = not . null . dataConLateEvidence
+dataConHasLateEvidence con
+  = not (null (dataConLateEvidence con)) || not (null (dcTeleBndrs con))
 
 -- | Find the retained fields in a supported result argument.
 -- See Note [Retained constructor result equality].
@@ -2575,12 +2587,17 @@ equality]. An EqSpec coercion comes last because it is about the result.
 The wrapper supplies the EqSpec coercions. A dcTeleBndrs coercion is an
 argument of the wrapper.
 
-At present each entry is a coercion variable of a nominal equality. Its
-type can mention the universals and the retained fields before it. A
+Each entry is a coercion variable of a nominal equality or a type variable
+(an existential bound after a field; it is Specified and does not occur in
+the result). Its type or kind can mention the universals, the retained
+fields before it and the earlier type variables of the telescope. The
+worker binds a type variable with a forall at its position. The wrapper
+takes it as a type argument there. A case alternative binds it among the
+fields; dataConRepInstPat returns it in its list of field binders. A
 context between fields scopes over the later fields: pattern checking
 brings its Givens in after the earlier field patterns, in one evidence
 group for each position (cpt_ordered_binds), and the Core alternative binds
-the coercion between the fields. The constructor has no existentials and no
+the coercion between the fields. The constructor has no other existentials and no
 dcOtherTheta. The coercions have
 no runtime representation. The representation and the interface format
 also allow type variables and earlier positions for a later extension.

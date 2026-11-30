@@ -1,0 +1,58 @@
+{-# LANGUAGE DependentTypes #-}
+-- Existential type variables bound after retained fields. A kind can
+-- mention an earlier field, and a later field can mention the variable.
+module RetainedFieldExistential where
+
+import Data.Kind (Type)
+
+data Nat = Z | S Nat
+
+data Fin :: Nat -> Type where
+  FZ :: Fin (S n)
+  FS :: Fin n -> Fin (S n)
+
+data P (n :: Nat) (i :: Fin n) = MkP
+
+data Ix where
+  MkIx :: foreach (n :: Nat) -> forall (i :: Fin n). P n i -> Ix
+
+size :: Ix -> Nat
+size (MkIx n _) = n
+
+-- A kind that does not need a constructed index. A constructed index such
+-- as S Z before a type argument with a dependent kind is a known CorePrep
+-- limit (also for functions).
+data Tag (n :: Nat) = MkTag
+
+data Q (n :: Nat) (t :: Tag n) = MkQ
+
+data Tagged where
+  MkTagged :: foreach (n :: Nat) -> forall (t :: Tag n). Q n t -> Tagged
+
+tagged :: foreach (n :: Nat) -> Tagged
+tagged n = MkTagged n @MkTag MkQ
+
+-- A forall and a context between fields.
+data Box (a :: Type) where
+  MkBox :: foreach (n :: Nat) -> forall b. (b ~ a) => b -> Box a
+
+unbox :: Box a -> a
+unbox (MkBox _ x) = x
+
+box :: Box Int
+box = MkBox Z 3
+
+-- A type binder after the last field.
+data E where
+  MkE :: foreach (n :: Nat) -> forall (t :: Tag n). E
+
+eSize :: E -> Nat
+eSize (MkE n) = n
+
+-- An ordinary field first, and two equations on the same constructor.
+data T2 where
+  MkT2 :: Int -> foreach (n :: Nat) -> forall (b :: Type). T2
+
+t2 :: T2 -> Int
+t2 (MkT2 i Z) = i
+t2 (MkT2 _ (S _)) = 0

@@ -1,0 +1,6 @@
+RetainedFieldLateTyPatFail.hs:15:14: error: [GHC-14964]
+    • Illegal invisible type pattern: @t
+      An invisible type pattern must be checked against a forall.
+    • In the pattern: MkIx n @t _
+      In an equation for ‘size’: size (MkIx n @t _) = n
+

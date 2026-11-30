@@ -1550,16 +1550,16 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
               do { let PrefixCon ann pats = val_arg_pats
                        check_rep = tc_rep_fields mc tenv [] 1 (zipEqual rep_binders arg_tys) pats
                  ; if null ex_tvs' && null theta
-                   then do { (pats', (givens, groups, binds, r)) <- check_rep
+                   then do { (pats', (givens, late_tvs, groups, binds, r)) <- check_rep
                            -- Telescope coercions between fields need ordered groups.
                            -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
                            ; let (end_binds, ordered)
                                    | null groups = (binds, [])
                                    | otherwise   = (emptyTcEvBinds, groups ++ [(length rep_binders, binds)])
-                           ; pure (idHsWrapper, [], givens, end_binds, ordered, PrefixCon ann pats', r) }
+                           ; pure (idHsWrapper, late_tvs, givens, end_binds, ordered, PrefixCon ann pats', r) }
                    else do { when (any isEqClassPred theta) warnMonoLocalBinds
                            ; given <- newEvVars (substTheta tenv theta)
-                           ; (binds, (pats', (_, _, _, r))) <-
+                           ; (binds, (pats', (_, _, _, _, r))) <-
                                checkConstraints skol ex_tvs' given $
                                  tcConTyArgs tenv penv ex_ty_args check_rep
                            ; pure (idHsWrapper, ex_tvs', given, binds, [], PrefixCon ann pats', r) } }
@@ -1773,29 +1773,35 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
     -- group records the number of fields before it.
     -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
     tc_rep_fields _ subst _ pos [] []
-      | null end_preds
-      = do { r <- thing_inside Nothing; pure ([], ([], [], emptyTcEvBinds, r)) }
+      | null end_tvs, null end_preds
+      = do { r <- thing_inside Nothing; pure ([], ([], [], [], emptyTcEvBinds, r)) }
       | otherwise
       = do { let mc = case pe_ctxt penv of { LamPat c -> c; LetPat {} -> PatBindRhs }
            ; skol <- mkSkolemInfo (PatSkol (RealDataCon data_con) mc)
-           ; givens <- newEvVars (substTheta subst end_preds)
-           ; (binds, r) <- checkConstraints (getSkolemInfo skol) [] givens (thing_inside Nothing)
-           ; pure ([], (givens, [], binds, r)) }
+           ; (subst', tvs) <- tcInstSuperSkolTyVarsX skol subst end_tvs
+           ; givens <- newEvVars (substTheta subst' end_preds)
+           ; (binds, r) <- checkConstraints (getSkolemInfo skol) tvs givens (thing_inside Nothing)
+           ; pure ([], (givens, tvs, [], binds, r)) }
       where
         (_, _, eq_spec, _, _, _) = dataConFullSig data_con
-        end_preds = tele_preds_at (pos - 1) ++ eqSpecPreds eq_spec
+        (end_tvs, tele_end) = tele_at (pos - 1)
+        end_preds = tele_end ++ eqSpecPreds eq_spec
     tc_rep_fields mc subst refs pos args pats
       | not (null args)
-      , preds@(_ : _) <- tele_preds_at (pos - 1)
+      , (tvs0, preds) <- tele_at (pos - 1)
+      , not (null tvs0 && null preds)
       = do { skol <- mkSkolemInfo (PatSkol (RealDataCon data_con) mc)
-           ; givens <- newEvVars (substTheta subst preds)
-           ; (binds, (pats', (later, groups, end_binds, r))) <-
-               checkConstraints (getSkolemInfo skol) [] givens $
-                 tc_rep_field mc subst refs pos args pats
-           ; pure (pats', (givens ++ later, (pos - 1, binds) : groups, end_binds, r)) }
+           ; (subst', tvs) <- tcInstSuperSkolTyVarsX skol subst tvs0
+           ; givens <- newEvVars (substTheta subst' preds)
+           ; (binds, (pats', (later, later_tvs, groups, end_binds, r))) <-
+               checkConstraints (getSkolemInfo skol) tvs givens $
+                 tc_rep_field mc subst' refs pos args pats
+           ; pure (pats', (givens ++ later, tvs ++ later_tvs, (pos - 1, binds) : groups, end_binds, r)) }
       | otherwise = tc_rep_field mc subst refs pos args pats
 
-    tele_preds_at n = [varType (ctb_var b) | b <- dataConTeleBndrs data_con, ctb_after b == n]
+    -- The telescope type binders and predicates after n fields.
+    tele_at n = ( [v | ConTeleBndr p v <- dataConTeleBndrs data_con, p == n, isTyVar v]
+                , [varType v | ConTeleBndr p v <- dataConTeleBndrs data_con, p == n, isCoVar v] )
 
     tc_rep_field mc subst refs pos ((Nothing, arg_ty) : args) (pat : pats)
       = setSrcSpanA (getLoc pat) $
