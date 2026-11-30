@@ -18,7 +18,7 @@ DEPENDENT_OBS_EQ_DIR ?= $(firstword $(wildcard $(abspath $(TOP)/../../dependent-
         DepRecompClosedOptimised \
         DepIfaceBinaryMutate DepIfaceGadtFieldsMutate \
         DepInstalledBootIfaceDb DepPackageFacadeDb \
-        DepPluginsPackageDb DepObsEqPackageDb \
+        DepPluginsPackageDb DepObsEqPackageDb DepHoleFitsPackageDb \
         NativeClosedCallNoCodeObjects
 
 # 1a. Home-rule interface-hash invalidation.
@@ -585,3 +585,26 @@ NativeClosedCallNoCodeObjects:
 	$(HC_BASE) -v1 -O0 --make -no-link -outputdir nc_obj NativeClosedCallDependencyCode.hs > nc_obj.log 2>&1; \
 	if grep -Fq 'Compiling ' nc_obj.log; then cat nc_obj.log; exit 1; fi; \
 	test -z "$$(find . -maxdepth 1 -name '*.gbc')"
+
+# A hole-fit search in GHCi and in --make mode loads the type of an installed
+# function that mentions the table of fst. GHC builds that table while it
+# loads the interface, inside dontLeakTheHUG.
+# See Note [Source tables of imported functions] in GHC.Tc.Gen.ImportedTable.
+DepHoleFitsPackageDb:
+	@set -euo pipefail; \
+	libdir="$$('$(TEST_HC)' --print-libdir)"; \
+	unit="tiny-0.1"; \
+	base_id="$$('$(GHC_PKG)' --global-package-db "$$libdir/package.conf.d" --no-user-package-db field base id --simple-output | head -n1)"; \
+	mkdir -p hf_lib hf_cli; \
+	cp package_hole_fits/Lib.hs hf_lib/; \
+	( cd hf_lib && $(HC_BASE) -v0 -O0 -hide-all-packages -package base -this-unit-id "$$unit" -dynamic-too -c Lib.hs ); \
+	'$(GHC_PKG)' init hf_db; \
+	printf 'name: tiny\nversion: 0.1\nid: %s\nkey: %s\nexposed: True\nexposed-modules: Lib\nimport-dirs: "%s/hf_lib"\ndepends: %s\n' \
+	  "$$unit" "$$unit" "$$PWD" "$$base_id" | '$(GHC_PKG)' --global-package-db "$$libdir/package.conf.d" --no-user-package-db --package-db hf_db register - >/dev/null; \
+	cp package_hole_fits/Client.hs hf_cli/; \
+	( cd hf_cli && \
+	  flags="-hide-all-packages -package base -package-db ../hf_db -package-id $$unit"; \
+	  ! $(HC_BASE) -v0 $$flags --make -no-link Client.hs > make.log 2>&1 && \
+	  grep -Fq 'GHC-88464' make.log && ! grep -Fq 'panic' make.log && \
+	  printf ':load Client.hs\n:quit\n' | $(HC_BASE) --interactive -ignore-dot-ghci -v0 $$flags > ghci.log 2>&1; \
+	  grep -Fq 'GHC-88464' ghci.log && ! grep -Fq 'panic' ghci.log )
