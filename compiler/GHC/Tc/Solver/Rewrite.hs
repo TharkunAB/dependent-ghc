@@ -885,6 +885,13 @@ The orientation follows a Given on a type variable:
     It is not an irreducible, so it does not rewrite `i`, as for a type
     variable.
 
+Before such a Given becomes inert, 'kickOutForIndexGiven' in
+GHC.Tc.Solver.Irred kicks out the inert constraints that mention `i`
+('KOAfterAddingIndex'), as GHC does for a new equality on a type variable.
+So the Givens `plus i i ~ j` and `i ~ S Z` give `j ~ S (S Z)` in both
+orders. The Given itself is not in the inert set yet, so it is not kicked
+out, and it does not rewrite itself.
+
 While the rewriter expands the right side of a Given for `i`, it does not
 expand `i` again ('re_index_expanding'). Each expansion also bumps the
 reduction depth. So two Givens `i ~ S j` and `j ~ S i` cannot make the

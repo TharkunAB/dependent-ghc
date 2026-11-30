@@ -35,7 +35,7 @@ import GHC.Data.Bag
 import GHC.Data.TrieMap ( alterTM )
 
 import Control.Applicative ( (<|>) )
-import Control.Monad ( zipWithM )
+import Control.Monad ( unless, zipWithM )
 import Data.Maybe ( fromMaybe, isJust, listToMaybe, mapMaybe )
 import Data.Void( Void )
 
@@ -51,8 +51,22 @@ solveIrred irred
   = do { simpleStage $ traceTcS "solveIrred:" (ppr irred)
        ; tryInertIrreds irred
        ; tryQCsIrredCt irred
+       ; simpleStage (kickOutForIndexGiven irred)
        ; simpleStage (updInertIrreds irred)
        ; stopWithStage (irredCtEvidence irred) "Kept inert IrredCt" }
+
+-- | Before a Given on a retained index becomes inert, kick out the inert
+-- constraints that mention the index, so that the Given rewrites them.
+-- See Note [Rewriting with a Given on a retained index] in GHC.Tc.Solver.Rewrite.
+kickOutForIndexGiven :: IrredCt -> TcS ()
+kickOutForIndexGiven irred
+  | ev@CtGiven {} <- irredCtEvidence irred
+  , Just (index, _, _) <- orientGivenTermIndex ev
+  = do { binders <- getNativeBinderScope
+       ; unless (index `elemVarSet` binders) $
+         kickOutRewritable (KOAfterAddingIndex index) (Given, NomEq) }
+  | otherwise
+  = return ()
 
 
 {- *********************************************************************

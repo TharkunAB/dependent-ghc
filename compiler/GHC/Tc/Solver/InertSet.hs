@@ -1682,10 +1682,15 @@ data KickOutSpec -- See Note [KickOutSpec]
   = KOAfterUnify  TcTyVarSet   -- We have unified these tyvars
   | KOAfterAdding CanEqLHS     -- We are adding to the inert set a canonical equality
                                -- constraint with this LHS
+  | KOAfterAddingIndex Id      -- We are adding to the inert set a Given that
+                               -- rewrites this retained index
+                               -- See Note [Rewriting with a Given on a retained index]
+                               -- in GHC.Tc.Solver.Rewrite
 
 instance Outputable KickOutSpec where
   ppr (KOAfterUnify tvs)  = text "KOAfterUnify" <> ppr tvs
   ppr (KOAfterAdding lhs) = text "KOAfterAdding" <> parens (ppr lhs)
+  ppr (KOAfterAddingIndex v) = text "KOAfterAddingIndex" <> parens (ppr v)
 
 {- Note [KickOutSpec]
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -1780,6 +1785,7 @@ kickOutRewritableLHS ko_spec new_fr@(_, new_role)
       KOAfterUnify tvs                    -> fr_tv_can_rewrite_ty uf (`elemVarSet` tvs)
       KOAfterAdding (TyVarLHS tv)         -> fr_tv_can_rewrite_ty uf (== tv)
       KOAfterAdding (TyFamLHS tf tf_args) -> fr_tf_can_rewrite_ty uf tf tf_args
+      KOAfterAddingIndex index            -> \_ ty -> anyFreeVarsOfType (== index) ty
 
     fr_may_rewrite :: CtFlavourRole -> Bool
     fr_may_rewrite fs = new_fr `eqCanRewriteFR` fs
@@ -1846,6 +1852,7 @@ kickOutRewritableLHS ko_spec new_fr@(_, new_role)
     is_new_lhs = case ko_spec of   -- See Note [KickOutSpec]
           KOAfterUnify tvs  -> is_tyvar_ty_for tvs
           KOAfterAdding lhs -> (`eqType` canEqLHSType lhs)
+          KOAfterAddingIndex index -> is_index index
 
     is_tyvar_ty_for :: TcTyVarSet -> Type -> Bool
     -- True if the type is equal to one of the tyvars
@@ -1859,6 +1866,11 @@ kickOutRewritableLHS ko_spec new_fr@(_, new_role)
           KOAfterUnify tvs                    -> tv_at_head (`elemVarSet` tvs)
           KOAfterAdding (TyVarLHS tv)         -> tv_at_head (== tv)
           KOAfterAdding (TyFamLHS tf tf_args) -> fam_at_head tf tf_args
+          KOAfterAddingIndex index            -> is_index index
+
+    is_index :: Id -> Type -> Bool
+    is_index index (Rep.TermVarTy v) = v == index
+    is_index _     _                 = False
 
     tv_at_head :: (TyVar -> Bool) -> Type -> Bool
     tv_at_head is_tv = go
