@@ -1820,14 +1820,26 @@ pprIfaceConDecl ss gadt_style tycon tc_binders parent
            | otherwise
            = sep [pp_field_args, arrow <+> pp_gadt_res_ty]
 
-    pp_retained_args [] [] = pprIfaceContextArr [ty | (_, Bndr (IfaceIdBndr (_, _, ty)) _) <- tele]
-                             <+> pp_gadt_res_ty
-    pp_retained_args (binder : binders) ((w, ty) : tys)
+    -- Print each telescope binder at its position: a type binder as a
+    -- forall, the coercions as a context.
+    -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
+    pp_retained_args = go_retained 0 tele
+    go_retained n tl binders tys
+      | (cvs@(_ : _), rest) <- span (\(p, b) -> p <= n && is_co b) tl
+      = pprIfaceContextArr [ty | (_, Bndr (IfaceIdBndr (_, _, ty)) _) <- cvs]
+        <+> go_retained n rest binders tys
+    go_retained n ((p, bndr) : rest) binders tys
+      | p <= n
+      = pprIfaceForAllPartMust [(ifaceUnmatchable, bndr)] [] (go_retained n rest binders tys)
+    go_retained _ [] [] [] = pp_gadt_res_ty
+    go_retained n tl (binder : binders) ((w, ty) : tys)
       = sep [ case binder of
                 Nothing -> pprPrecIfaceType funPrec ty
                 Just name -> text "foreach" <+> parens (ppr name <+> dcolon <+> ppr ty)
-            , ppr_arr w <+> pp_retained_args binders tys ]
-    pp_retained_args _ _ = panic "pprIfaceConDecl: misaligned retained fields"
+            , ppr_arr w <+> go_retained (n + 1) tl binders tys ]
+    go_retained _ _ _ _ = panic "pprIfaceConDecl: misaligned retained fields"
+    is_co (Bndr IfaceIdBndr{} _) = True
+    is_co _ = False
 
     -- Constructors are linear by default, but we don't want to show
     -- linear arrows when -XLinearTypes is disabled
