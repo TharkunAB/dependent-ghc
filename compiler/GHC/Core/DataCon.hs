@@ -44,6 +44,7 @@ module GHC.Core.DataCon (
         dataConOtherTheta, validRetainedConTheta,
         dataConInstArgTys, dataConOrigArgTys, dataConOrigResTy,
         dataConInstOrigArgTys, dataConRepArgTys, dataConRepArgBinders, dataConTeleBndrs,
+        dataConInstArgTys_maybe, dataConInstOrigArgTys_maybe,
         dataConResRepTyArgs,
         dataConInstUnivs,
         dataConFieldLabels, dataConFieldType, dataConFieldType_maybe,
@@ -126,7 +127,7 @@ import qualified Data.ByteString.Lazy    as LBS
 import qualified Data.Data as Data
 import Data.Char
 import Data.List( find, mapAccumL )
-import Data.Maybe ( isJust, isNothing )
+import Data.Maybe ( fromMaybe, isJust, isNothing )
 
 {-
 Note [Data constructor representation]
@@ -2532,9 +2533,16 @@ before requesting their promoted TyCon. Anonymous promoted binders would
 leave the original runtime Id out of scope.
 
 The flat instantiated-field APIs cannot return fresh runtime field binders.
-Reject retained constructors in dataConInstSig, dataConInstArgTys and
-dataConInstOrigArgTys. Use dataConRepInstPat for scoped Core patterns. Raw
-argument-type accessors must be used with dataConRepArgBinders.
+dataConInstSig rejects retained constructors. dataConInstArgTys and
+dataConInstOrigArgTys instantiate a retained constructor only when none of
+the returned types mentions a retained field and the constructor binds no
+type variable after a field: then the field binders are not needed, as for
+MkR :: foreach (n :: Nat) -> Int -> R or LTNat :: foreach (z :: Nat) ->
+(n ~ plus m (S z)) => Cmp m n (its field type Nat). Otherwise the _maybe
+variants return Nothing and the plain functions panic. Use dataConRepInstPat
+for scoped Core patterns. Raw argument-type accessors must be used with
+dataConRepArgBinders. Compiler passes still decline retained constructors
+before they ask for flat field types (null dataConRepArgBinders).
 The product splitter declines retained constructors for the same reason.
 Constructor impossibility checking returns False without calling the flat
 signature API. The coverage checker must arrange its own field scope
@@ -2635,43 +2643,82 @@ GHC.Tc.Validity.
 -- NB: these INCLUDE any dictionary args
 --     but EXCLUDE the data-declaration context, which is discarded
 -- It's all post-flattening etc; this is a representation type
+--
+-- Panics for a constructor with a retained field whose representation
+-- argument types mention a retained field, or that binds a type variable
+-- after a retained field. 'dataConInstArgTys_maybe' returns 'Nothing' for
+-- such a constructor. See Note [Retained constructor field telescopes].
 dataConInstArgTys :: DataCon    -- ^ A datacon with no existentials or equality constraints
                                 -- However, it can have a dcTheta (notably it can be a
                                 -- class dictionary, with superclasses)
                   -> [Type]     -- ^ Instantiated at these types
                   -> [Scaled Type]
-dataConInstArgTys dc@(MkData {dcUnivTyVars = univ_tvs,
-                              dcExTyCoVars = ex_tvs}) inst_tys
- | not (null (dataConRepArgBinders dc))
- = pprPanic "dataConInstArgTys: retained constructor field telescope" (ppr dc)
- | otherwise
- = assertPpr (univ_tvs `equalLength` inst_tys)
-             (text "dataConInstArgTys" <+> ppr dc $$ ppr univ_tvs $$ ppr inst_tys) $
-   assertPpr (null ex_tvs) (ppr dc) $
-   map (mapScaledType (substTyWith univ_tvs inst_tys)) (dataConRepArgTys dc)
+dataConInstArgTys dc inst_tys
+  = fromMaybe (noFlatFieldsPanic "dataConInstArgTys" dc) (dataConInstArgTys_maybe dc inst_tys)
+
+-- | Like 'dataConInstArgTys', but 'Nothing' for a constructor with a
+-- retained field whose representation argument types mention a retained
+-- field, or that binds a type variable after a retained field. Use
+-- 'GHC.Core.Utils.dataConRepInstPat' for such a constructor.
+-- See Note [Retained constructor field telescopes].
+dataConInstArgTys_maybe :: DataCon -> [Type] -> Maybe [Scaled Type]
+dataConInstArgTys_maybe dc@(MkData {dcUnivTyVars = univ_tvs,
+                                    dcExTyCoVars = ex_tvs}) inst_tys
+  = assertPpr (univ_tvs `equalLength` inst_tys)
+              (text "dataConInstArgTys" <+> ppr dc $$ ppr univ_tvs $$ ppr inst_tys) $
+    assertPpr (null ex_tvs) (ppr dc) $
+    map (mapScaledType (substTyWith univ_tvs inst_tys)) <$> flatFieldTys dc (dataConRepArgTys dc)
 
 -- | Returns just the instantiated /value/ argument types of a 'DataCon',
 -- (excluding dictionary args)
+--
+-- Panics for a constructor with a retained field whose field types mention
+-- a retained field, or that binds a type variable after a retained field.
+-- 'dataConInstOrigArgTys_maybe' returns 'Nothing' for such a constructor.
+-- See Note [Retained constructor field telescopes].
 dataConInstOrigArgTys
-        :: DataCon      -- Works for any DataCon
+        :: DataCon
         -> [Type]       -- Includes existential tyvar args, but NOT
                         -- equality constraints or dicts
         -> [Scaled Type]
 -- For vanilla datacons, it's all quite straightforward
 -- But for the call in GHC.HsToCore.Match.Constructor, we really do want just
 -- the value args
-dataConInstOrigArgTys dc@(MkData {dcOrigArgTys = arg_tys,
-                                  dcUnivTyVars = univ_tvs}) inst_tys
-  | not (null (dataConRepArgBinders dc))
-  = pprPanic "dataConInstOrigArgTys: retained constructor field telescope" (ppr dc)
-  | otherwise
+dataConInstOrigArgTys dc inst_tys
+  = fromMaybe (noFlatFieldsPanic "dataConInstOrigArgTys" dc) (dataConInstOrigArgTys_maybe dc inst_tys)
+
+-- | Like 'dataConInstOrigArgTys', but 'Nothing' for a constructor with a
+-- retained field whose field types mention a retained field, or that binds
+-- a type variable after a retained field. Use
+-- 'GHC.Core.Utils.dataConRepInstPat' for such a constructor.
+-- See Note [Retained constructor field telescopes].
+dataConInstOrigArgTys_maybe :: DataCon -> [Type] -> Maybe [Scaled Type]
+dataConInstOrigArgTys_maybe dc@(MkData {dcOrigArgTys = arg_tys,
+                                        dcUnivTyVars = univ_tvs}) inst_tys
   = assertPpr (tyvars `equalLength` inst_tys)
               (text "dataConInstOrigArgTys" <+> ppr dc $$ ppr tyvars $$ ppr inst_tys) $
-    substScaledTys subst arg_tys
+    substScaledTys subst <$> flatFieldTys dc arg_tys
   where
     (_, ex_tvs, _, _, _, _) = dataConFullSig dc
     tyvars = univ_tvs ++ ex_tvs
     subst  = zipTCvSubst tyvars inst_tys
+
+-- | The given field types of a constructor, unless a retained field scopes
+-- over them: a type mentions a retained field, or the constructor binds a
+-- type variable after a retained field.
+-- See Note [Retained constructor field telescopes].
+flatFieldTys :: DataCon -> [Scaled Type] -> Maybe [Scaled Type]
+flatFieldTys dc tys
+  | any (isTyVar . ctb_var) (dcTeleBndrs dc) = Nothing
+  | any (\(Scaled m ty) -> any (anyFreeVarsOfType (`elemVarSet` fields)) [m, ty]) tys = Nothing
+  | otherwise = Just tys
+  where
+    fields = mkVarSet [b | Just b <- dcOrigArgBinders dc]
+
+noFlatFieldsPanic :: String -> DataCon -> a
+noFlatFieldsPanic fun dc
+  = pprPanic (fun ++ ": a field type mentions a retained field, or the constructor binds a type variable after a retained field; use dataConRepInstPat")
+             (ppr dc)
 
 -- | Given a data constructor @dc@ with /n/ universally quantified type
 -- variables @a_{1}@, @a_{2}@, ..., @a_{n}@, and given a list of argument
