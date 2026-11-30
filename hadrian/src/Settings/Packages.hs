@@ -53,6 +53,19 @@ packageArgs = do
           builder (Ghc CompileHs) ? notM (inputs ["**/GHC/Exists.hs", "**/GHC/Sigma.hs"]) ?
           arg "-fwrite-if-simplified-core"
 
+        ------------------------- source table bridge -------------------------
+        -- These modules still publish their source tables, so that the method
+        -- fmap of Either and the method foldr of lists keep their method
+        -- tables: GHC.Internal.Data.Either (Functor (Either a)),
+        -- GHC.Internal.Data.Foldable (Foldable []) and GHC.Internal.Base (the
+        -- table of foldr that the Foldable [] alias names). Importer-side
+        -- method tables are planned; see entry B6 of
+        -- docs/dependent-haskell/IMPLEMENTATION-NOTES.md.
+        , package ghcInternal ? builder (Ghc CompileHs) ?
+          inputs [ "**/GHC/Internal/Base.hs", "**/GHC/Internal/Data/Either.hs"
+                 , "**/GHC/Internal/Data/Foldable.hs" ] ?
+          arg "-fwrite-source-equations"
+
         --------------------------------- base ---------------------------------
         , package base ? mconcat
           [ -- This fixes the 'unknown symbol stat' issue.

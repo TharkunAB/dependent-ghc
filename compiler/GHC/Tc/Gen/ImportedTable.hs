@@ -27,7 +27,7 @@ import GHC.Types.Id.Info (IdDetails(SourceTableId))
 import GHC.Types.InlinePragma (isNeverActive)
 import GHC.Types.Name (getOccName, isExternalName, nameModule_maybe)
 import GHC.Types.Name.Env (lookupNameEnv, mkNameEnv)
-import GHC.Types.Name.Occurrence (sourceTableTermOcc)
+import GHC.Types.Name.Occurrence (mkSourceTableOcc, sourceTableTermOcc)
 import GHC.Types.Name.Set (elemNameSet, emptyNameSet, extendNameSet, mkNameSet, unitNameSet)
 import GHC.Types.SourceFile (isHsBootOrSig)
 import GHC.Types.TyThing (TyThing(..))
@@ -122,7 +122,11 @@ type. GHC then builds the table `T:f` on the importer side, from the Core of
 
 * A module with published tables, or with a withheld body, enables
   -XDependentTypes or -fwrite-source-equations. Its interface decides about
-  its bodies, so GHC does not certify it.
+  its bodies, so GHC does not certify it. The exception is a module of a boot
+  library without a withheld body: Hadrian builds a few of them with
+  -fwrite-source-equations (the bridge for method tables, see entry B6 of
+  docs/dependent-haskell/IMPLEMENTATION-NOTES.md), and GHC certifies the
+  functions that they publish no table for.
 -}
 
 -- | Certify the source tables of a module that publishes no tables, and add
@@ -147,7 +151,12 @@ certifyImportedModule hsc_env mod
           first <- updateEps $ \eps -> case lookupModuleEnv (eps_source_table_mods eps) mod of
             Just (seen, _) | seen == key -> (eps, False)
             _ -> (eps { eps_source_table_mods = extendModuleEnv (eps_source_table_mods eps) mod (key, False) }, True)
-          when (first && not (isHsBootOrSig (mi_hsc_src iface)) && not (decidesBodies iface)) $ do
+          -- A boot library that publishes some tables (the bridge in
+          -- Hadrian) gets tables for its other functions.
+          let boot = bootRuleUnit (hsc_units hsc_env) (toUnitId (moduleUnit mod))
+              decides = withholdsBodies iface || (publishesTables iface && not boot)
+              published o = isJust (mi_hash_fn iface (mkSourceTableOcc (getOccName o)))
+          when (first && not (isHsBootOrSig (mi_hsc_src iface)) && not decides) $ do
                 pairs <- initIfaceTcRn $ initIfaceLcl mod doc NotBoot (importedModuleCore home iface)
                 -- Certify the modules below M whose functions the Core calls.
                 let below m = m /= mod && (moduleUnit m /= moduleUnit mod || m `elemModuleSet` imported)
@@ -187,7 +196,8 @@ certifyImportedModule hsc_env mod
                 (tables, fields) <- updGblEnv (\env -> env { tcg_mod = mod, tcg_semantic_mod = mod
                                                            , tcg_type_env = things
                                                            , tcg_exports = mi_exports iface }) $
-                  caseTablesFromCore scope callee emptyNameSet [(pure (Just e), o) | (o, e) <- pairs]
+                  caseTablesFromCore scope callee emptyNameSet
+                    [(pure (Just e), o) | (o, e) <- pairs, not (published o)]
                 let owners = [ case idDetails o of
                                  _ | sourceTableId_maybe o == Just t -> o
                                  SourceTableId _ _ origin -> setIdDetails o (SourceTableId (idName o) t origin)
@@ -207,13 +217,13 @@ certifyImportedModule hsc_env mod
     isUserRule r = ifRuleKind r `notElem` [IfaceAutoRule, IfaceRetainedAutoRule]
                    && not (isNeverActive (ifActivation r))
 
--- | Whether the interface of a module decides about the bodies of its
--- functions: it declares a source table or withholds a body.
-decidesBodies :: ModIface -> Bool
-decidesBodies iface = any decides (mi_decls iface)
-  where
-    decides (_, IfaceId { ifIdDetails = IfWithheldBodyId }) = True
-    decides (_, decl) = isJust (sourceTableTermOcc (getOccName (ifName decl)))
+-- | Whether the interface of a module withholds the body of a function.
+withholdsBodies :: ModIface -> Bool
+withholdsBodies iface = or [True | (_, IfaceId { ifIdDetails = IfWithheldBodyId }) <- mi_decls iface]
+
+-- | Whether the interface of a module declares a source table.
+publishesTables :: ModIface -> Bool
+publishesTables iface = any (isJust . sourceTableTermOcc . getOccName . ifName . snd) (mi_decls iface)
 
 -- | The Core of the top-level functions of a module, from its interface: the
 -- unfolding of a function, else its binding in the simplified Core.
