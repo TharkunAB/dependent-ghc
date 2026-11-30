@@ -536,8 +536,9 @@ importDecl name
             Just thing -> return $ Succeeded thing
             Nothing    -> do
               mb_synth <- synthImportedUninterpretedTyCon name
-              case mb_synth of
-                Just tc -> return $ Succeeded (ATyCon tc)
+              mb_table <- maybe (importedSourceTable name) (pure . Just . ATyCon) mb_synth
+              case mb_table of
+                Just thing -> return $ Succeeded thing
                 Nothing -> return $ Failed $
                   Can'tFindNameInInterface name
                   (filter is_interesting $ nonDetNameEnvElts $ eps_PTE eps)
@@ -545,6 +546,19 @@ importDecl name
   where
     nd_doc = text "Need decl for" <+> ppr name
     is_interesting thing = nameModule name == nameModule (getName thing)
+
+-- | Certify the source tables of the module of a name that its interface
+-- does not declare, and look the name up again. See Note [Source tables of
+-- imported functions] in "GHC.Tc.Gen.ImportedTable".
+importedSourceTable :: Name -> IfM lcl (Maybe TyThing)
+importedSourceTable name = do
+  hsc_env <- getTopEnv
+  case importedSourceTablesHook (hsc_hooks hsc_env) of
+    Just certify -> do
+      liftIO (certify hsc_env (nameModule name))
+      eps <- getEps
+      pure (lookupTypeEnv (eps_PTE eps) name)
+    Nothing -> pure Nothing
 
 -- | Synthesize the canonical equationless closed type family @M.U:f@ on demand
 -- from @M.f@ when @M@ was compiled without a solver plugin, ensuring diamond

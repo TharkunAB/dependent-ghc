@@ -1,0 +1,183 @@
+-- | Source tables of functions from modules that publish no tables.
+--
+-- See Note [Source tables of imported functions].
+module GHC.Tc.Gen.ImportedTable
+  ( certifyImportedModule
+  , importedModuleCore
+  ) where
+
+import GHC.Prelude
+
+import GHC.Core (CoreExpr, flattenBinds)
+import GHC.Core.TyCon (closedFamilyTyConCoAxiom_maybe)
+import GHC.Driver.Env (HscEnv, hsc_all_home_unit_ids)
+import GHC.Iface.Env (lookupOrig)
+import GHC.Iface.Load (findAndReadIface)
+import GHC.Iface.Syntax
+import GHC.IfaceToCore (tcTopIfaceBindings)
+import GHC.Tc.Gen.SourceTable (CaseTableScope(..), caseTablesFromCore)
+import GHC.Tc.Utils.Monad
+import GHC.Types.Basic (SourceTableOrigin(NominalSourceTable))
+import GHC.Types.Id (idName, sourceTableId_maybe)
+import GHC.Types.Id.Info (IdDetails(SourceTableId))
+import GHC.Types.InlinePragma (isNeverActive)
+import GHC.Types.Name (getOccName, isExternalName, nameModule_maybe)
+import GHC.Types.Name.Env (lookupNameEnv, mkNameEnv)
+import GHC.Types.Name.Occurrence (sourceTableTermOcc)
+import GHC.Types.Name.Set (elemNameSet, emptyNameSet, mkNameSet)
+import GHC.Types.SourceFile (isHsBootOrSig)
+import GHC.Types.TyThing (TyThing(..))
+import GHC.Types.TypeEnv (emptyTypeEnv, extendTypeEnvList, lookupTypeEnv)
+import GHC.Types.Var (Id, idDetails, setIdDetails)
+import GHC.Unit.External (ExternalPackageState(..))
+import GHC.Unit.Module (Module, getModuleInstantiation, isHoleModule, moduleUnit)
+import GHC.Unit.Module.Env (extendModuleEnv, lookupModuleEnv)
+import GHC.Unit.Module.ModIface
+import GHC.Unit.Types (IsBootInterface(NotBoot), isInteractiveModule, toUnitId)
+import GHC.Data.Maybe (MaybeErr(..))
+import GHC.Utils.Outputable (ppr, text, (<+>))
+
+import Control.Monad (void, when)
+import Data.Foldable (toList)
+import Data.IORef (newIORef)
+import Data.Maybe (isJust, mapMaybe)
+import qualified Data.Set as Set
+
+{- Note [Source tables of imported functions]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A module without -XDependentTypes writes no source tables into its
+interface (see Note [Exporting function bodies] in GHC.Tc.Gen.SourceTable).
+A module with -XDependentTypes can still call such a function `f` in a
+type. GHC then builds the table `T:f` on the importer side, from the Core of
+`f` in the interface of the module M that defines `f`.
+
+* The Core of `f` is its unfolding. If the interface has no unfolding of
+  `f`, the Core is the binding of `f` in the simplified Core of M, which
+  -fwrite-if-simplified-core writes. GHC builds the boot libraries with this
+  flag, so their interfaces give the Core of every function, also of
+  recursive functions such as `map`. If the interface has no Core of `f`,
+  calls of `f` in types stay stuck.
+
+* `certifyImportedModule` gives the Core of all top-level functions of M to
+  `caseTablesFromCore`. These are the checks that M would run for its case
+  tables. A user rule of M can change a function of M, so the checks treat
+  the rule heads of M as changed. A call of a function of another module
+  uses only a table that the interface of that module declares. So the
+  result does not depend on the order in which GHC certifies modules.
+
+* The tables keep the names that M would give them, such as M.T:f. GHC adds
+  the tables, their axioms and the owners with their new IdDetails to the
+  external package state, once in each session. So all modules of a session
+  share one TyCon for M.T:f. The interface of an importer can refer to
+  M.T:f. When GHC reads such an interface in a later session, the interface
+  of M does not declare M.T:f. Then `importDecl` in GHC.Iface.Load runs the
+  same certification through `importedSourceTablesHook`.
+
+* The certification can start while GHC typechecks a declaration that
+  mentions M.T:f. So it must not force the things in the external package
+  state: it looks up only the names that the interface of M declares.
+
+* GHC certifies only the modules of other units. A module of a home unit can
+  change in the same build. Its tables come only from its own interface. For
+  a module of another unit, the usage of an importer records the ABI hash.
+  The ABI hash covers the unfoldings, but not the simplified Core (the
+  interface hash does not cover it either). An installed unit does not
+  change in a build, so its simplified Core does not change either.
+
+* A declaration of an importer that mentions M.T:f, its axiom or a companion
+  family needs a fingerprint for that name. The interface of M has none, so
+  `importedTableOwnerHash` in GHC.Iface.Recomp uses the fingerprint of `f`.
+
+* A module with published tables, or with a withheld body, enables
+  -XDependentTypes or -fwrite-source-equations. Its interface decides about
+  its bodies, so GHC does not certify it.
+-}
+
+-- | Certify the source tables of a module of another unit that publishes no
+-- tables, and add them to the external package state. Do this at most once
+-- for each module in a session.
+-- See Note [Source tables of imported functions].
+certifyImportedModule :: HscEnv -> Module -> IO ()
+certifyImportedModule hsc_env mod
+  | isHoleModule mod || isInteractiveModule mod = pure ()
+  | toUnitId (moduleUnit mod) `Set.member` hsc_all_home_unit_ids hsc_env = pure ()
+  | (installed, Nothing) <- getModuleInstantiation mod
+  = void $ initTcInteractive NoTcMPlugins hsc_env $ do
+      first <- updateEps $ \eps -> case lookupModuleEnv (eps_source_table_mods eps) mod of
+        Just _  -> (eps, False)
+        Nothing -> (eps { eps_source_table_mods = extendModuleEnv (eps_source_table_mods eps) mod False }, True)
+      when first $ do
+        loaded <- liftIO $ findAndReadIface hsc_env doc installed mod NotBoot
+        case loaded of
+          Succeeded (iface, _)
+            | not (isHsBootOrSig (mi_hsc_src iface)), not (decidesBodies iface) -> do
+                pairs <- initIfaceTcRn $ initIfaceLcl mod doc NotBoot (importedModuleCore iface)
+                -- Do not force the things of the external package state: the
+                -- declaration that asked for a table of M can be one of them.
+                implicit <- mapM (lookupOrig mod) (concatMap (ifaceDeclImplicitBndrs . snd) (mi_decls iface))
+                eps <- getEps
+                let names = map (ifName . snd) (mi_decls iface) ++ implicit
+                    things = mkNameEnv [(n, t) | n <- names, Just t <- [lookupTypeEnv (eps_PTE eps) n]]
+                    heads = mkNameSet [ifRuleHead r | r <- mi_rules iface, isUserRule r]
+                    scope = CaseTableScope
+                      { cts_public = const True, cts_characters = False
+                      , cts_final_core = True, cts_structural = True
+                      , cts_changed = Just (\o -> idName o `elemNameSet` heads) }
+                    certified m = lookupModuleEnv (eps_source_table_mods eps) m == Just True
+                    callee v = case nameModule_maybe (idName v) of
+                      Just m | certified m -> Nothing
+                      _ -> sourceTableId_maybe v
+                (tables, fields) <- updGblEnv (\env -> env { tcg_mod = mod, tcg_semantic_mod = mod
+                                                           , tcg_type_env = things
+                                                           , tcg_exports = mi_exports iface }) $
+                  caseTablesFromCore scope callee emptyNameSet [(pure (Just e), o) | (o, e) <- pairs]
+                let owners = [ case idDetails o of
+                                 _ | sourceTableId_maybe o == Just t -> o
+                                 SourceTableId _ _ origin -> setIdDetails o (SourceTableId (idName o) t origin)
+                                 _ -> setIdDetails o (SourceTableId (idName o) t NominalSourceTable)
+                             | (o, t) <- tables ]
+                    tycons = map snd tables ++ fields
+                    new = map AnId owners ++ map ATyCon tycons ++
+                          [ACoAxiom ax | tc <- tycons, Just ax <- [closedFamilyTyConCoAxiom_maybe tc]]
+                traceTc "importedSourceTables" (ppr mod <+> ppr (map snd tables))
+                updateEps_ $ \e -> e { eps_PTE = extendTypeEnvList (eps_PTE e) new
+                                     , eps_source_table_mods = extendModuleEnv (eps_source_table_mods e) mod True }
+          _ -> pure ()
+  | otherwise = pure ()
+  where
+    doc = text "imported source tables"
+    isUserRule r = ifRuleKind r `notElem` [IfaceAutoRule, IfaceRetainedAutoRule]
+                   && not (isNeverActive (ifActivation r))
+
+-- | Whether the interface of a module decides about the bodies of its
+-- functions: it declares a source table or withholds a body.
+decidesBodies :: ModIface -> Bool
+decidesBodies iface = any decides (mi_decls iface)
+  where
+    decides (_, IfaceId { ifIdDetails = IfWithheldBodyId }) = True
+    decides (_, decl) = isJust (sourceTableTermOcc (getOccName (ifName decl)))
+
+-- | The Core of the top-level functions of a module, from its interface: the
+-- unfolding of a function, else its binding in the simplified Core.
+-- See Note [Source tables of imported functions].
+importedModuleCore :: ModIface -> IfL [(Id, CoreExpr)]
+importedModuleCore iface = do
+    ty_var <- liftIO (newIORef emptyTypeEnv)
+    binds <- tcTopIfaceBindings ty_var (mapMaybe with_rhs simplified ++ unfolded)
+    pure [(b, e) | (b, e) <- flattenBinds binds, isExternalName (idName b)]
+  where
+    templates = [ (name, template)
+                | (_, IfaceId { ifName = name, ifIdInfo = items }) <- mi_decls iface
+                , HsUnfold _ (IfCoreUnfold _ _ _ template) <- items ]
+    template_env = mkNameEnv templates
+    simplified = maybe [] mi_sc_extra_decls (mi_simplified_core iface)
+    in_simplified = mkNameSet [name | bind <- simplified, IfGblTopBndr name <- toList bind]
+    -- A global binder can share its unfolding with the simplified Core. The
+    -- external package state can drop that unfolding, so take it from the
+    -- declaration.
+    rhs (IfGblTopBndr name) IfUseUnfoldingRhs = IfRhs <$> lookupNameEnv template_env name
+    rhs _ r = Just r
+    with_rhs (IfaceNonRec b r) = IfaceNonRec b <$> rhs b r
+    with_rhs (IfaceRec pairs) = IfaceRec <$> traverse (\(b, r) -> (b,) <$> rhs b r) pairs
+    unfolded = [ IfaceNonRec (IfGblTopBndr name) (IfRhs template)
+               | (name, template) <- templates, not (name `elemNameSet` in_simplified) ]

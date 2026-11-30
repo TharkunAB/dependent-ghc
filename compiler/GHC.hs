@@ -395,6 +395,7 @@ import GHC.Tc.Utils.Monad
 import GHC.Tc.Types
 import GHC.Tc.Utils.TcType
 import GHC.Tc.Module hiding (getGHCiMonad)
+import GHC.Tc.Gen.ImportedTable (certifyImportedModule)
 import GHC.Tc.Utils.Instantiate
 import GHC.Tc.Instance.Family
 
@@ -631,8 +632,12 @@ initGhcMonad mb_top_dir = setSession =<< liftIO ( do
     !keep_cafs <- c_keepCAFsForGHCi
     massert $ keep_cafs /= 0
 #endif
-    initHscEnv mb_top_dir
+    withSourceTablesHook <$> initHscEnv mb_top_dir
   )
+  where
+    -- See Note [Source tables of imported functions] in GHC.Tc.Gen.ImportedTable.
+    withSourceTablesHook env =
+      env { hsc_hooks = (hsc_hooks env) { importedSourceTablesHook = Just certifyImportedModule } }
 
 -- %************************************************************************
 -- %*                                                                      *

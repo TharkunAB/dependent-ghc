@@ -67,6 +67,9 @@ import GHC.Hs
 import GHC.Types.Name.Reader
 import GHC.Tc.Errors.Types
 import GHC.Tc.Errors.Ppr (pprScopeError)
+import GHC.Tc.Gen.ImportedTable (certifyImportedModule)
+import GHC.Types.TypeEnv (lookupTypeEnv)
+import GHC.Unit.External (eps_PTE)
 import GHC.Tc.Gen.SourceTable (indexedProjectionSource, isFinalCoreIdentity, isFinalCoreReverseWrapper, sourceBinarySelector)
 import GHC.Tc.Utils.Env
 import GHC.Tc.Types.LclEnv
@@ -1402,8 +1405,17 @@ lookupSourceTables legacy_identity (gbl, lcl) term_rdr
             else do
               iface <- loadInterfaceForName (text "finite source function") term
               name <- lookupOrig mod occ
-              let present occurrence = isJust (mi_hash_fn iface occurrence)
-                  term_occ = nameOccName term
+              -- See Note [Source tables of imported functions] in GHC.Tc.Gen.ImportedTable.
+              hsc_env <- getTopEnv
+              when (isNothing (mi_hash_fn iface occ)) $
+                liftIO (certifyImportedModule hsc_env mod)
+              eps <- getEps
+              let term_occ = nameOccName term
+              certified <- fmap mkOccSet $
+                flip filterM [occ, mkSourceFstOcc term_occ, mkSourceSndOcc term_occ] $ \o ->
+                  (\n -> isJust (lookupTypeEnv (eps_PTE eps) n)) <$> lookupOrig mod o
+              let present occurrence = isJust (mi_hash_fn iface occurrence) ||
+                                       occurrence `elemOccSet` certified
                   uninterp_occ = mkTcOcc ("U:" ++ occNameString term_occ)
               -- Keep the ordinary function available for executable calls.
               -- See Note [Certifying source equations from Core] in GHC.Tc.Gen.SourceTable.

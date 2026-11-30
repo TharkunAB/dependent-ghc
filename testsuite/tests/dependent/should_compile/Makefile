@@ -159,3 +159,12 @@ NonDTInterfaceTables:
 	grep 'ABI hash' plain.iface > plain.abi
 	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface edited/NonDTInterfaceTables.hi | grep 'ABI hash' > edited.abi
 	cmp plain.abi edited.abi
+
+# A dependent module whose interface refers to the table of (&&). A later
+# session reads that interface: the interface of GHC.Internal.Classes does not
+# declare the table, so GHC builds it again from the Core of (&&).
+# See Note [Source tables of imported functions] in GHC.Tc.Gen.ImportedTable.
+ImportedSourceTablesIface:
+	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O0 -c imported_tables/ImportedLemma.hs -iimported_tables
+	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O0 -c imported_tables/ImportedLemmaClient.hs -iimported_tables
+	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface imported_tables/ImportedLemma.hi | grep -q 'GHC.Internal.Classes.T:&&'

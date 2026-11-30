@@ -5,6 +5,7 @@
 -- See Note [Certifying source equations from Core].
 module GHC.Tc.Gen.SourceTable
   ( recordSourceUses, recordUnfoldedSourceUses, sourceTableTyCons, sourceCaseTables
+  , CaseTableScope(..), caseTablesFromCore
   , sourceMapperType, sourceMapperTable, sourceCharacterTables, sourceRetainedWitnessTables
   , publishRetainedRecordWitness, publishPlainRecordFieldSelector
   , checkLocalRetainedWitnessExports, isMonomorphicRetainedWitness
@@ -431,7 +432,9 @@ GHC implements the rule as follows.
   This follows the Opt-In Principle of #378: "Users who do not opt into
   dependent types will not be affected by them." So a change to a function
   body of such a module at -O0 does not change its ABI hash, and its
-  importers do not recompile. See entry B6 of
+  importers do not recompile. A module with -XDependentTypes builds the
+  tables of such functions itself; see Note [Source tables of imported
+  functions] in GHC.Tc.Gen.ImportedTable. See entry B6 of
   docs/dependent-haskell/IMPLEMENTATION-NOTES.md.
 
 * A function without a source table can still reduce in a type: a closed
@@ -5788,12 +5791,44 @@ sourceCaseTables nominal_owners binds = do
       produces_iface = gopt Opt_WriteInterface dflags || not (isOneShot (ghcMode dflags))
   no_code_structural <- if generates_code || gopt Opt_WriteIfSimplifiedCore dflags || not (null (tcg_rules env))
     then pure False else not . hasActiveLatePlugins <$> getTopEnv
-  let checks_final_core = generates_code || (no_code_structural && produces_iface &&
-                                             gopt Opt_WriteSourceEquations dflags && not (gopt Opt_Hpc dflags))
-      can_struct = generates_code || no_code_structural
-      exported = availsToNameSet (tcg_exports env); ruled = sourceRuleOwners (tcg_rules env)
+  let scope = CaseTableScope
+        { cts_public     = publicCaseType env (ordinaryImport rdr_env)
+        , cts_characters = char_tables
+        , cts_final_core = generates_code || (no_code_structural && produces_iface &&
+                                              gopt Opt_WriteSourceEquations dflags && not (gopt Opt_Hpc dflags))
+        , cts_structural = generates_code || no_code_structural
+        , cts_changed    = Nothing }
       imported = ordinaryImport rdr_env
-      public = publicCaseType env imported
+      callee actual | imported (idName actual) = sourceTableId_maybe actual
+                    | otherwise                = Nothing
+  caseTablesFromCore scope callee nominal_owners
+    [(bindingCore b o, o) | b <- binds, o <- collectHsBindBinders CollNoDictBinders (unLoc b)]
+
+-- | What 'caseTablesFromCore' may assume about the module that defines the
+-- functions.
+data CaseTableScope = CaseTableScope
+  { cts_public     :: TyCon -> Bool -- ^ The datatypes that a table can mention.
+  , cts_characters :: Bool          -- ^ Certify functions with a 'Char' result.
+  , cts_final_core :: Bool          -- ^ The Core is the final Core of the module.
+  , cts_structural :: Bool          -- ^ Certify structural and partial cases.
+  , cts_changed    :: Maybe (Id -> Bool)
+    -- ^ The functions that a rule can change. 'Nothing' asks the rules
+    -- that the current module can see.
+  }
+
+-- | Certify the case tables of the given functions from their Core. The
+-- current 'TcGblEnv' describes the module that defines the functions. The
+-- second argument gives the table of a function from another module.
+caseTablesFromCore :: CaseTableScope -> (Id -> Maybe TyCon) -> NameSet
+                   -> [(TcM (Maybe Core.CoreExpr), Id)] -> TcM ([(Id, TyCon)], [TyCon])
+caseTablesFromCore scope callee nominal_owners owners = do
+  env <- getGblEnv
+  dflags <- getDynFlags
+  let char_tables = cts_characters scope
+      checks_final_core = cts_final_core scope
+      can_struct = cts_structural scope
+      exported = availsToNameSet (tcg_exports env); ruled = sourceRuleOwners (tcg_rules env)
+      public = cts_public scope
       eligible_case owner
         | Just kinds <- monomorphicEnumCaseKinds (varType owner) =
             all (maybe False (public . fst) . caseDatatype) kinds
@@ -5825,22 +5860,24 @@ sourceCaseTables nominal_owners binds = do
       eligible o = is_exported o && (final_cand o || not (idName o `elemNameSet` ruled)) &&
                    ((char_tables && isJust (charCaseResultType (varType o))) || isJust (pairCaseType (varType o)) ||
                     isJust (pairBuilderType (varType o)) || eligible_case o)
-      owners = [(b, o) | b <- binds, o <- collectHsBindBinders CollNoDictBinders (unLoc b)]
       candidates = [(b, o) | (b, o) <- owners, eligible o ||
                     (is_exported o && (id_cand o || comp_cand o || final_cand o || rev_wrap_cand o || fold_cand o || zip_cand o))]
   if isHsBootOrSig (tcg_src env) || null candidates then pure ([], []) else do
-    visible <- visibleSourceMethodRules env
-    unloaded <- unloadedSourceRuleHeads env
-    let changed o = idName o `elemNameSet` ruled || idName o `elemNameSet` unloaded || hasSourceMethodRule visible o
-        prepare = safeSimpleOptExpr (initSimpleOpts dflags)
+    changed <- case cts_changed scope of
+      Just changed -> pure changed
+      Nothing -> do
+        visible <- visibleSourceMethodRules env
+        unloaded <- unloadedSourceRuleHeads env
+        pure (\o -> idName o `elemNameSet` ruled || idName o `elemNameSet` unloaded || hasSourceMethodRule visible o)
+    let prepare = safeSimpleOptExpr (initSimpleOpts dflags)
         finalOwner o t = setIdDetails o (SourceTableId (idName o) t FinalCoreSourceTable)
-    all_bind_pairs <- fmap catMaybes $ forM owners $ \(b, o) -> fmap (o,) <$> bindingCore b o
+    all_bind_pairs <- fmap catMaybes $ forM owners $ \(core, o) -> fmap (o,) <$> core
     prepared <- fmap catMaybes $ forM candidates $ \(bind, owner) -> do
       let ruled_owner = changed owner
       if ruled_owner && not (final_cand owner || id_cand owner || fold_cand owner || zip_cand owner || rev_wrap_cand owner)
         then pure Nothing
         else do
-          mb_body <- maybe (bindingCore bind owner) (pure . Just) (lookup owner all_bind_pairs)
+          mb_body <- maybe bind (pure . Just) (lookup owner all_bind_pairs)
           pure $ flip fmap mb_body $ \body ->
             let guarded_cct
                   | isJust (list_case_position owner), let ty = varType owner
@@ -5920,7 +5957,7 @@ sourceCaseTables nominal_owners binds = do
         local_owners = mkNameEnv [(idName o, (b, o)) | (b, o) <- owners]
         helperCore name
           | Just (b, o) <- lookupNameEnv local_owners name, isExternalName name, not (eligible o)
-          , not (changed o), isJust (constructorHelperType (varType o)) = fmap (o,) <$> bindingCore b o
+          , not (changed o), isJust (constructorHelperType (varType o)) = fmap (o,) <$> b
           | otherwise = pure Nothing
         collectHelpers _ [] = pure []
         collectHelpers seen (nm : rest)
@@ -5930,7 +5967,7 @@ sourceCaseTables nominal_owners binds = do
               Nothing -> collectHelpers (extendNameSet seen nm) rest
         lookupHelper helpers actual
           | nameModule_maybe (idName actual) == Just (tcg_semantic_mod env) = lookup actual helpers
-          | imported (idName actual) = sourceTableId_maybe actual
+          | Just table <- callee actual = Just table
           | otherwise = Nothing
         buildHelper done (AcyclicSCC (o, rhs))
           | Just cct <- compileCoreEquations ((defaultCoreSpec public) { ccs_helper = lookupHelper done, ccs_allow_zero_cases = True }) o rhs

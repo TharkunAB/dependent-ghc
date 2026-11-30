@@ -1962,8 +1962,18 @@ mkHashFun hsc_env eps name
                       ; term_str <- stripPrefix "U:" (occNameString occ)
                       ; guard (not (null term_str))
                       ; mi_hash_fn iface (mkVarOcc term_str) }
+                   `orElse` importedTableOwnerHash iface occ
                    `orElse`
                   pprPanic "lookupVers1" (ppr mod <+> ppr occ)))
+
+-- | The fingerprint of the function that owns a source table, its axiom or a
+-- companion family that GHC built on the importer side, because the interface
+-- of the defining module does not declare them.
+-- See Note [Source tables of imported functions] in GHC.Tc.Gen.ImportedTable.
+importedTableOwnerHash :: ModIface -> OccName -> Maybe (OccName, Fingerprint)
+importedTableOwnerHash iface occ = do
+    term <- sourceTableTermOcc (maybe occ mkTcOcc (stripPrefix "D:" (occNameString occ)))
+    mi_hash_fn iface (maybe term mkVarOcc (stripPrefix "#guard:" (occNameString term)))
 
 {- Note [Fingerprinting complete matches]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
