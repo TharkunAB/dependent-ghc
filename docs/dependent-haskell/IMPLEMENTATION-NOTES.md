@@ -174,8 +174,15 @@ Proposal #378 does not discuss this topic.
   stock interface, so a change to a function body at -O0 does not recompile
   the importers. Unfoldings are part of the interface hash, so a change to
   the body of `f` at -O1 recompiles the importers that use its table.
+- **Bridge:** GHC does not yet build the method tables of instances on the
+  importer side. So Hadrian still builds three modules of `ghc-internal` with
+  `-fwrite-source-equations`: `GHC.Internal.Base`, `GHC.Internal.Data.Either`
+  and `GHC.Internal.Data.Foldable`. They publish their own tables, also the
+  method tables of `fmap` for lists and `Either` and of `foldr` for lists,
+  so these methods keep reducing in types. GHC certifies the other functions
+  of these modules on the importer side.
 - **Status:** Implemented for the case tables of functions. Planned:
-  importer-side method tables. Open: a package that
+  importer-side method tables, which remove the bridge. Open: a package that
   is rebuilt in place under the same unit id, after a body change that keeps
   the ABI hash, can leave stale tables in its importers. See
   `Note [Source tables of imported functions]` in `GHC.Tc.Gen.ImportedTable`.

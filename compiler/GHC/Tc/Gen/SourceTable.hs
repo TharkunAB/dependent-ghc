@@ -469,8 +469,9 @@ GHC implements the rule as follows.
   body of such a module at -O0 does not change its ABI hash, and its
   importers do not recompile. A module with -XDependentTypes builds the
   tables of such functions itself; see Note [Source tables of imported
-  functions] in GHC.Tc.Gen.ImportedTable. See entry B6 of
-  docs/dependent-haskell/IMPLEMENTATION-NOTES.md.
+  functions] in GHC.Tc.Gen.ImportedTable. Until it builds method tables too,
+  Hadrian gives three modules of ghc-internal -fwrite-source-equations (the
+  bridge in entry B6 of docs/dependent-haskell/IMPLEMENTATION-NOTES.md).
 
 * A function without a source table can still reduce in a type: a closed
   call runs its compiled code (GHC.Tc.Gen.ClosedEval), and an open call can
