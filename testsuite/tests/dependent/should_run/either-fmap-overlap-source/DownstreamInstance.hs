@@ -1,4 +1,4 @@
-{-# LANGUAGE CPP, FlexibleInstances #-}
+{-# LANGUAGE CPP, FlexibleInstances #-} {-# OPTIONS_GHC -fwrite-source-equations #-}
 {-# OPTIONS_GHC -Wno-orphans #-}
 module DownstreamInstance () where
 

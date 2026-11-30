@@ -1,4 +1,4 @@
-{-# LANGUAGE GADTs, NoDependentTypes #-}
+{-# LANGUAGE GADTs, NoDependentTypes #-} {-# OPTIONS_GHC -fwrite-source-equations #-}
 module RetainedWitness (witness) where
 
 import PackedVecLibrary (Nat(..))

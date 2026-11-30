@@ -1,4 +1,4 @@
-{-# LANGUAGE AllowAmbiguousTypes, FunctionalDependencies, GADTs #-}
+{-# LANGUAGE AllowAmbiguousTypes, FunctionalDependencies, GADTs #-} {-# OPTIONS_GHC -fwrite-source-equations #-}
 module NativeMultiParamMethodOpenEqProvider
   ( Row (..)
   , MyNat (..)

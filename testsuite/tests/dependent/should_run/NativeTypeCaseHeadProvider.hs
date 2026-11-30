@@ -1,4 +1,4 @@
-{-# LANGUAGE ExplicitNamespaces #-}
+{-# LANGUAGE ExplicitNamespaces #-} {-# OPTIONS_GHC -fwrite-source-equations #-}
 module NativeTypeCaseHeadProvider (T(..), D(..), type C, Forget) where
 
 data T = T

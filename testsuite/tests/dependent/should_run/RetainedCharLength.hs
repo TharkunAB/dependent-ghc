@@ -1,4 +1,4 @@
-{-# LANGUAGE GADTs, NoDependentTypes #-}
+{-# LANGUAGE GADTs, NoDependentTypes #-} {-# OPTIONS_GHC -fwrite-source-equations #-}
 module RetainedCharLength (storedLength) where
 
 import PackedVecLibrary (Nat)

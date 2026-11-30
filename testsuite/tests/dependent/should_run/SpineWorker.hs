@@ -1,4 +1,4 @@
-{-# LANGUAGE BangPatterns, NoDependentTypes #-}
+{-# LANGUAGE BangPatterns, NoDependentTypes #-} {-# OPTIONS_GHC -fwrite-source-equations #-}
 module SpineWorker
     ( Spine(..), firstMaybe, firstViaHelper, firstViaWrap, Marked(..), firstViaMark, secondOrFirst, erase, fill
     , boxedFirst, strictFirst, Secret, privateFirst, StrictResult(..), strictResult

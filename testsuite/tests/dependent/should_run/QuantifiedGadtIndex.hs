@@ -1,4 +1,4 @@
-{-# LANGUAGE DataKinds, GADTs, NoDependentTypes, PolyKinds, RankNTypes, RoleAnnotations #-}
+{-# LANGUAGE DataKinds, GADTs, NoDependentTypes, PolyKinds, RankNTypes, RoleAnnotations #-} {-# OPTIONS_GHC -fwrite-source-equations #-}
 {-# LANGUAGE StandaloneKindSignatures, TypeApplications #-}
 module QuantifiedGadtIndex where
 

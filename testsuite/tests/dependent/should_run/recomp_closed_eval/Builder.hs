@@ -1,4 +1,4 @@
-{-# LANGUAGE BangPatterns, ExplicitForAll, NoDependentTypes #-}
+{-# LANGUAGE BangPatterns, ExplicitForAll, NoDependentTypes #-} {-# OPTIONS_GHC -fwrite-source-equations #-}
 module Builder where
 import Numeric.Natural (Natural)
 

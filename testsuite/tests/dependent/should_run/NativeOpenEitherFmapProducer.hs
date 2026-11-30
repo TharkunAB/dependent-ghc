@@ -1,4 +1,4 @@
-{-# LANGUAGE CPP, NoDependentTypes #-}
+{-# LANGUAGE CPP, NoDependentTypes #-} {-# OPTIONS_GHC -fwrite-source-equations #-}
 module NativeOpenEitherFmapProducer (Result(..), Translate(..)) where
 
 data Result e a = Failed e | Succeeded a

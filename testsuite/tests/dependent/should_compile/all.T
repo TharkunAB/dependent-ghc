@@ -117,6 +117,9 @@ test('NativeSourceCallIface',
 test('ImportedSourceTables', normal, compile, [''])
 test('ImportedSourceTablesIface', extra_files(['imported_tables/']),
      makefile_test, ['ImportedSourceTablesIface'])
+test('ImportedMapRulesProof', normal, compile, ['-O1'])
+test('ImportedHomeTables', extra_files(['imported_home/']),
+     makefile_test, ['ImportedHomeTables'])
 test('NonDTInterfaceTables', extra_files(['NonDTInterfaceTables.hs']),
      makefile_test, ['NonDTInterfaceTables'])
 test('DepIfaceSerialization',

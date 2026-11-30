@@ -1,4 +1,4 @@
-{-# LANGUAGE GADTs, NoDependentTypes #-}
+{-# LANGUAGE GADTs, NoDependentTypes #-} {-# OPTIONS_GHC -fwrite-source-equations #-}
 -- | Observe the length stored in an ordinary imported package.
 module PackedLength (packageLength) where
 

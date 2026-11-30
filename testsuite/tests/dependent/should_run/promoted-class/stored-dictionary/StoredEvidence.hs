@@ -1,4 +1,4 @@
-{-# LANGUAGE FlexibleInstances, GADTs, TypeFamilies #-}
+{-# LANGUAGE FlexibleInstances, GADTs, TypeFamilies #-} {-# OPTIONS_GHC -fwrite-source-equations #-}
 module StoredEvidence (Pick(..), Cell(Stored), pack) where
 class Pick a where
     pick :: a -> Bool

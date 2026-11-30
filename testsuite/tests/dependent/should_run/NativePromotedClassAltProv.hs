@@ -1,4 +1,4 @@
-{-# OPTIONS_GHC -O2 #-}
+{-# OPTIONS_GHC -O2 #-} {-# OPTIONS_GHC -fwrite-source-equations #-}
 module NativePromotedClassAltProv (Alternate(..)) where
 class Alternate t where
     spare :: t a -> ()

@@ -1,4 +1,4 @@
-{-# LANGUAGE NoDependentTypes #-}
+{-# LANGUAGE NoDependentTypes #-} {-# OPTIONS_GHC -fwrite-source-equations #-}
 module OrdinaryTheseMapping (report, reportAt) where
 
 import These (These(..))

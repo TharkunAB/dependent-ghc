@@ -1,5 +1,5 @@
 {-# LANGUAGE NoDependentTypes #-}
-{-# OPTIONS_GHC -fno-unoptimized-core-for-interpreter -fno-omit-interface-pragmas #-}
+{-# OPTIONS_GHC -fno-unoptimized-core-for-interpreter -fno-omit-interface-pragmas -fexpose-all-unfoldings #-}
 
 module OpenBuildWorker (Shell (..), Nested (..), build, buildWithUncurry, wrap, echo, buildPair, partialPair, swapPair) where
 

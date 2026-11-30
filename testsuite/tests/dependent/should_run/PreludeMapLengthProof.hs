@@ -1,4 +1,4 @@
-{-# LANGUAGE DataKinds, GADTs, NoDependentTypes, PolyKinds, TypeOperators #-}
+{-# LANGUAGE DataKinds, GADTs, NoDependentTypes, PolyKinds, TypeOperators #-} {-# OPTIONS_GHC -fwrite-source-equations #-}
 {-# OPTIONS_GHC -fno-enable-rewrite-rules #-}
 module PreludeMapLengthProof (Spine(..), Count, lengthMap, showPreludeMapLength) where
 

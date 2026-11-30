@@ -1,4 +1,4 @@
-{-# LANGUAGE DataKinds, Modifiers, NoDependentTypes, ScopedTypeVariables, TypeOperators #-}
+{-# LANGUAGE DataKinds, Modifiers, NoDependentTypes, ScopedTypeVariables, TypeOperators #-} {-# OPTIONS_GHC -fwrite-source-equations #-}
 module OpenMapProof (eachEmpty, eachCons, negateHead, redStops, ordinaryRedStops, greenPermission, firstRowHead) where
 
 import qualified ClosedTableLibrary as C

@@ -1,4 +1,4 @@
-{-# LANGUAGE ExplicitForAll, NoDependentTypes #-}
+{-# LANGUAGE ExplicitForAll, NoDependentTypes #-} {-# OPTIONS_GHC -fwrite-source-equations #-}
 
 module ZipLengthSource (countWithHeader, zipLength) where
 

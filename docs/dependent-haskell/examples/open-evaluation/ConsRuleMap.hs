@@ -1,4 +1,4 @@
-{-# LANGUAGE NoDependentTypes #-}
+{-# LANGUAGE NoDependentTypes #-} {-# OPTIONS_GHC -fwrite-source-equations #-}
 {-# OPTIONS_GHC -fobject-code -fno-omit-interface-pragmas -fno-ignore-interface-pragmas -Wno-inline-rule-shadowing #-}
 module ConsRuleMap (mapper) where
 

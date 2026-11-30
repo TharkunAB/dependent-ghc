@@ -1,4 +1,4 @@
-{-# LANGUAGE NoDependentTypes #-}
+{-# LANGUAGE NoDependentTypes #-} {-# OPTIONS_GHC -fwrite-source-equations #-}
 module NativeRetainedPackageProjRule () where
 import PackedLength (packageLength)
 import PackedVecLibrary (Nat(..))

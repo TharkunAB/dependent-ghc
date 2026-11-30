@@ -1,4 +1,4 @@
-{-# LANGUAGE NoDependentTypes #-}
+{-# LANGUAGE NoDependentTypes #-} {-# OPTIONS_GHC -fwrite-source-equations #-}
 module OpenMapWorker (each, Lamp(..), Signal(..), signal, mayProceed) where
 
 -- | Apply a function to each element and keep the result fields lazy.

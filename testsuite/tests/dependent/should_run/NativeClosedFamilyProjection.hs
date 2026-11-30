@@ -1,4 +1,4 @@
-{-# LANGUAGE NoDependentTypes #-}
+{-# LANGUAGE NoDependentTypes #-} {-# OPTIONS_GHC -fwrite-source-equations #-}
 module NativeClosedFamilyProjection (pick, pickRight, Optional(..), choose, Packet(..), choosePacket, makePacket) where
 
 import Numeric.Natural (Natural)

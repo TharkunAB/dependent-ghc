@@ -1,4 +1,4 @@
-{-# LANGUAGE CPP, FlexibleInstances, NoDependentTypes #-}
+{-# LANGUAGE CPP, FlexibleInstances, NoDependentTypes #-} {-# OPTIONS_GHC -fwrite-source-equations #-}
 module Row (Row(..)) where
 
 -- | A row with two fixed fields and a mapped element.

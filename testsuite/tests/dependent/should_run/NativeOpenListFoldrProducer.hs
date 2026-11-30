@@ -1,4 +1,4 @@
-{-# LANGUAGE CPP #-}
+{-# LANGUAGE CPP #-} {-# OPTIONS_GHC -fwrite-source-equations #-}
 module NativeOpenListFoldrProducer
     ( direct, local, wrongHead, wrongTail, wrongSeed, wrongCallback, wrongOwner
     , forceStep, forceSeed, forceResult, foldBits, foldChars, forceBitStep, forceBitSeed ) where

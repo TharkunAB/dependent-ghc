@@ -1,4 +1,4 @@
-{-# LANGUAGE DataKinds, NoDependentTypes, TypeOperators #-}
+{-# LANGUAGE DataKinds, NoDependentTypes, TypeOperators #-} {-# OPTIONS_GHC -fwrite-source-equations #-}
 {-# OPTIONS_GHC -fenable-rewrite-rules -fomit-interface-pragmas -Wno-orphans -Wno-inline-rule-shadowing #-}
 module NativeOpenMapEmptyRule (emptyUnderRule) where
 

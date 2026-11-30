@@ -1,4 +1,4 @@
-{-# LANGUAGE BangPatterns, ExplicitForAll #-}
+{-# LANGUAGE BangPatterns, ExplicitForAll #-} {-# OPTIONS_GHC -fwrite-source-equations #-}
 {-# LANGUAGE NoDependentTypes #-}
 {-# OPTIONS_GHC -fno-unoptimized-core-for-interpreter -fno-omit-interface-pragmas -fexpose-all-unfoldings #-}
 

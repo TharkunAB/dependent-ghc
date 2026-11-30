@@ -1,4 +1,4 @@
-{-# LANGUAGE DeriveFunctor, NoDependentTypes #-}
+{-# LANGUAGE DeriveFunctor, NoDependentTypes #-} {-# OPTIONS_GHC -fwrite-source-equations #-}
 module These (These(..)) where
 
 -- | A value from either side or a value from both sides.
