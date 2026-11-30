@@ -268,8 +268,18 @@ r ~ Just (cmp x y) prove r ~ Just (cmp x z). For a retained variable,
 finishEndpoint gives Nothing, so nothing changes.
 -}
 
+{- Note [Paths through a constructor]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The Givens n ~ 'Z and m ~ 'Z prove n ~ m. The interaction of Givens on one
+retained index can also replace a Given n ~ m by 'Z ~ m, when n ~ 'Z is
+already inert. So findPath goes through a promoted constructor application
+as well as through a retained index: the path n -> 'Z -> m composes two
+Givens. Each step is a Given, so the path is a proof by transitivity. The
+seen set and the finite edges stop the search.
+-}
+
 -- | Recover a nominal index equality from scoped homogeneous Givens.
--- See Note [Using casted index Givens].
+-- See Note [Using casted index Givens] and Note [Paths through a constructor].
 findRetainedIndexProof :: InertIrreds -> Type -> Type -> Maybe Coercion
 findRetainedIndexProof irreds lhs rhs = direct <|> chained
   where
@@ -294,7 +304,7 @@ findRetainedIndexProof irreds lhs rhs = direct <|> chained
           , co:rest <- path
           = let path_co = foldl' (flip mkTransCo) co rest
             in Just (if isReflCo tail_co then path_co else path_co `mkTransCo` tail_co)
-          | not (isOpaqueTermIndex current) || isJust (lookupTypeMap seen current)
+          | not (isPathNode current) || isJust (lookupTypeMap seen current)
           = go seen pending
           | otherwise
           = go (extendTypeMap seen current ()) (foldr push pending next)
@@ -334,8 +344,15 @@ findRetainedIndexProof irreds lhs rhs = direct <|> chained
     graph = foldl' addArc emptyTypeMap edges
 
     addArc arcs (from, to, co)
-      | isOpaqueTermIndex from = alterTM from (Just . ((to, co):) . fromMaybe []) arcs
+      | isPathNode from = alterTM from (Just . ((to, co):) . fromMaybe []) arcs
       | otherwise = arcs
+
+    -- A path goes through retained indices and through promoted constructor
+    -- applications. See Note [Paths through a constructor].
+    isPathNode ty = isOpaqueTermIndex ty || is_promoted_con ty
+    is_promoted_con ty
+      | Just (tc, _) <- splitTyConApp_maybe ty = isPromotedDataCon tc
+      | otherwise = False
 
     sameEndpoint left right = left `tcEqType` right && typeKind left `tcEqType` typeKind right
 
