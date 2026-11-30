@@ -326,3 +326,96 @@ termination.
   table as the ordinary table `T:f`. That changed the renamer, open
   evaluation, the rule checks and the head that an importer sees. The next
   design puts the equations on the opaque head `U:f` instead.
+
+### L3. A call without checked equations as a retained argument
+
+- **Sources:** GHC Proposal #378 (section "Dependent application and the
+  Static Subset") allows `f (reverse xs)` as an argument: "reverse equals only
+  itself and xs equals only itself".
+- **Limit:** a retained argument cannot be a call of a function that has no
+  checked equations. For example, `fromInt :: Int -> Nat` recurses on `Int`.
+  GHC rejects `vreplicate (fromInt k) 'x'` with GHC-83605 ("No checked source
+  equations are available for 'fromInt' in this retained argument"). The
+  `TERMINATING` pragma does not help for this function.
+- **Reason:** without a type-checker plugin, GHC uses a call in a retained
+  argument only through its checked equations (see
+  [PROPOSAL-378.md](PROPOSAL-378.md), section 4, item 3). A type signature
+  accepts the same call as a type that is equal only to itself (see T1).
+- **Workaround:** bind the call to a local variable, as in
+  `let n = fromInt k in vreplicate n 'x'`.
+- **Status:** open.
+
+### L4. Prelude functions with rewrite rules
+
+- **Limit:** when rewrite rules are on, GHC refuses a proof that uses the
+  equations of `map` or `(++)` from `Prelude`. `-O1` and `-O2` turn rewrite
+  rules on. For example, this proof compiles at `-O0` and fails at `-O1` with
+  GHC-83605 ("GHC cannot use the checked equation for 'map' with the current
+  rewrite rules"):
+
+  ```haskell
+  l :: forall (f :: Bool -> Bool) (x :: Bool) (xs :: List Bool).
+       map f (x : xs) :~: (f x : map f xs)
+  l = Refl
+  ```
+
+- **Reason:** a rewrite rule can make the run-time value of a call differ
+  from the value that its equations give. See
+  `Note [Rewrite rules and closed calls]` in `GHC.Tc.Gen.ClosedEval`.
+  `Note [Certified list fusion rules]` in `GHC.Tc.Gen.SourceTable` accepts
+  the standard `map` rules. We do not know yet which rule the check refuses
+  here. The diagnostic does not name the rule.
+- **Workaround:** compile the module with `-fno-enable-rewrite-rules`. A
+  user-defined function without rewrite rules works at `-O2`.
+- **Status:** open.
+
+### L5. A class method with a dictionary from a constraint
+
+- **Limit:** GHC does not reduce a class method in a type when the method
+  gets its dictionary from a constraint. For example:
+
+  ```haskell
+  class Size a where
+    size :: a -> Nat
+
+  g :: Size a => foreach (x :: a) -> Vec (size x) Char -> Int
+  ```
+
+  With an instance `Size Bool`, GHC rejects the call `g True v` with
+  GHC-83605. The diagnostic asks for a local variable. After
+  `let t = True`, the call `g t v` fails with GHC-83865, because
+  `size @Bool $dSize t` does not reduce. Also, `foldr` from `Prelude`, which
+  is a `Foldable` method, does not reduce in a type when an argument is
+  unknown (GHC-70565).
+- **Reason:** not known yet. A method at a known instance reduces: for
+  `h :: foreach (x :: Bool) -> Vec (size x) Char -> Int`, GHC accepts
+  `h True v` and `let t = True in h t v`.
+- **Workaround:** use a function at a known instance, such as `h`. For
+  `foldr`, write a local recursive function.
+- **Status:** open.
+
+### L6. Computation over `Int` in types
+
+- **Limit:** a function over `Int` does not compute in a type. For example,
+  with `addOne :: Int -> Int` and `addOne x = x + 1`, the type `addOne 2`
+  stays stuck. A closed call with an `Int` argument also stays stuck. GHC refuses a closed call with an
+  `Int` result, such as `length [True, False, True]` (GHC-70565). `Int`
+  numerals promote.
+- **Reason:** the closed evaluator does not support results of type `Int`.
+  The GHC-70565 message lists the supported result types.
+- **Workaround:** use `Natural` or a user-defined natural number type.
+- **Status:** open.
+
+### L7. Homogeneous equality
+
+- **Sources:** the ICFP 2017 specification paper uses a homogeneous
+  equality. GHC issue #17368 tracks homogeneous equality in GHC.
+- **Limit:** the primitive equality `~#` in Core is heterogeneous. Its kind
+  is `forall k1 k2. k1 -> k2 -> CONSTRAINT ZeroBitRep`.
+- **Reason:** the change affects the Core type system. GHC issue #17368 is
+  still open upstream.
+- **Present state:** GADT matches and constructor wrappers pair a coercion
+  with a kind coercion when the two kinds are different (see
+  [CORE.md](CORE.md), section 3.1). This is a local use. It does not make
+  `~#` homogeneous.
+- **Status:** open.
