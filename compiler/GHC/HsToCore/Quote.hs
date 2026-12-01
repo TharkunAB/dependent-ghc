@@ -1581,9 +1581,13 @@ repTy _ (HsTyVar _ _ (L _ (WithUserRdr _ n)))
   | n `hasKey` unrestrictedFunTyConKey = repArrowTyCon
   | n `hasKey` fUNTyConKey             = repMulArrowTyCon
   | n `hasKey` eqTyConKey              = repTequality
+  -- See Note [Quoting term variables in types].
   | isVarName n && not (isExternalName n) = do
-      MkC index <- lookupOcc n
-      rep2 indexVarTName [index]
+      mb_val <- lift $ dsLookupMetaEnv n
+      case mb_val of
+        Just DsBound{} -> lookupOcc n >>= repTvar
+        _ -> do { MkC index <- lookupOcc n
+                ; rep2 indexVarTName [index] }
   | isVarNameSpace     ns = do tv1 <- lookupOcc n
                                repTvar tv1
   | isDataConNameSpace ns = do dc1 <- lookupOcc n
@@ -1700,14 +1704,38 @@ repRetainedTelescope _ vis bndrs body =
     bndrs body
 
 -- | Allocate a fresh term name after quoting its domain.
+-- See Note [Quoting term variables in types].
 repRetainedBinder :: Name -> LHsType GhcRn
                   -> (Core TH.Name -> Core (M TH.Type) -> MetaM (Core (M a)))
                   -> MetaM (Core (M a))
 repRetainedBinder name domain inside = do
   domain' <- repLTy TypeLevel domain
-  addSimpleTyVarBinds FreshNamesOnly [name] $ do
+  fresh <- mkGenSyms [name]
+  term <- mapReaderT (dsExtendMetaEnv (mkNameEnv [(n, DsRetained v) | (n, v) <- fresh])) $ do
     name' <- lookupOcc name
     inside name' domain'
+  wrapGenSyms fresh term
+
+{- Note [Quoting term variables in types]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A renamed type can contain a term variable. TH has two representations:
+IndexVarT for a retained binder, and VarT for a variable that the type
+treats as an ordinary type variable. 'GHC.ThToHs' accepts IndexVarT only
+for a binder of an enclosing ForEachT or retained telescope.
+
+The quotation selects the representation from the binder of the variable:
+
+* A retained binder of the quotation ('repRetainedBinder', DsRetained):
+  IndexVarT.
+* A variable that a pattern or another binder of the quotation binds
+  (DsBound): VarT. For example, `f n t = fromInteger n :: t` with
+  `f :: Integer -> forall a -> Num a => a` uses the required type argument
+  `t` in a type (#281). GHC without the fork quotes this occurrence as VarT
+  (vdq-rta/should_compile/T23739_th_dump1). The splice gives the same exact
+  Name as the binder, so the renamer finds the binder.
+* A variable that the quotation does not bind: IndexVarT. The splice finds
+  the binder in an enclosing retained telescope.
+-}
 
 repTyLit :: HsLit GhcRn -> MetaM (Core (M TH.TyLit))
 repTyLit (HsNatural _ i) = do
@@ -1770,6 +1798,7 @@ repE (HsVar _ (L _ (WithUserRdr _ x))) =
         Nothing            -> do { str <- lift $ globalVar x
                                  ; repVarOrCon x str }
         Just (DsBound y _) -> repVarOrCon x (coreVar y)
+        Just (DsRetained y) -> repVarOrCon x (coreVar y)
         Just (DsSplice e)  -> do { e' <- lift $ dsExpr e
                                  ; return (MkC e') } }
 repE (HsHole (HoleVar (L _ uv))) = do
@@ -2586,6 +2615,7 @@ lookupOccDsM n
           case mb_val of
                 Nothing           -> globalVar n
                 Just (DsBound x _) -> return (coreVar x)
+                Just (DsRetained x) -> return (coreVar x)
                 Just (DsSplice _) -> pprPanic "repE:lookupOcc" (ppr n) }
 
 -- Not bound by the meta-env

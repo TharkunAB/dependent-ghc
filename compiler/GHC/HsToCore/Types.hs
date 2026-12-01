@@ -142,6 +142,11 @@ data DsMetaVal
     -- The Id has type THSyntax.Var. A type binder can have a written
     -- kind name, which classifies an arrow modifier in a raw quotation.
 
+  | DsRetained Id
+    -- A retained (foreach) binder bound inside a quotation. The Id has
+    -- type THSyntax.Var. See Note [Quoting term variables in types] in
+    -- GHC.HsToCore.Quote.
+
   | DsSplice (HsExpr GhcTc) -- These bindings are introduced by
                             -- the PendingSplices on a Hs*Bracket
 
