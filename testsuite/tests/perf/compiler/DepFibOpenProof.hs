@@ -1,5 +1,5 @@
 {-# LANGUAGE AllowAmbiguousTypes #-}
-{-# LANGUAGE DependentTypes #-}
+{-# LANGUAGE DependentTypes, NoListTuplePuns #-}
 
 -- | Compile-time benchmark for symbolic open reduction and inductive proofs.
 -- See Note [Symbolic Fibonacci open-reduction benchmark].
