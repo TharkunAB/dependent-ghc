@@ -344,3 +344,4 @@ test('NativeFoldrEmptyListO1', [extra_files(['NativeFoldrEmptyList.hs'])], multi
 test('NativeStringLiteralKind', normal, compile, ['-dcore-lint'])
 test('RetainedConFlatFields', normal, compile, ['-dcore-lint'])
 test('RetainedTeleSpecConstr', [extra_files(['RetainedTeleSpecConstrDefs.hs'])], multimod_compile, ['RetainedTeleSpecConstr', '-v0 -O2 -dcore-lint -Wno-unusable-unpack-pragmas'])
+test('CoerceToVDQUnmatchable', normal, compile, ['-dlint'])

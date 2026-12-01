@@ -1,6 +1,6 @@
 # Notes on the Implementation
 
-This document records six kinds of notes about how GHC implements
+This document records seven kinds of notes about how GHC implements
 Dependent Haskell:
 
 - **Ambiguities and deviations** (section B): design questions where the
@@ -19,6 +19,9 @@ Dependent Haskell:
 - **Runtime reflection** (section R): how `Typeable` and `Type.Reflection`
   show matchability, where the result differs from GHC without Dependent
   Haskell. Each entry gives the difference, the reason, and the status.
+- **Matchability and coercion** (section M): where Proposal #242 matchability
+  distinctions affect `Coercible` and representational equality. Each entry
+  gives the difference, the reason, and the status.
 - **Known limitations** (section L): programs that the sources allow but
   that GHC does not accept yet, or accepts only in part. Each entry gives
   the limit, the reason, the workaround, and the status.
@@ -354,6 +357,23 @@ termination.
   fingerprints use it. If the stored module differs, the fingerprint
   changes when the `TyCon` is read back from a binary representation. See
   Note [Primitive Typeable module identity] in `GHC.Tc.Instance.Typeable`.
+- **Status:** Implemented.
+
+## M. Matchability and coercion
+
+### M1. Coercion between matchable and unmatchable function types
+
+- **Difference:** `Data.Coerce.coerce` rejects coercing an unmatchable
+  function type (`U`) to a matchable one (`M`), even when the binder
+  visibility differs only between invisible `forall t.` and visible
+  `forall k ->`. Test `CoerceToVDQ` fails with `GHC-18872` for this reason.
+- **Reason:** Under GHC Proposal #242, matchability equality in `ForAllCo`
+  and `FunCo` is nominal, also at `Representational` role (like
+  multiplicity). In `CoerceToVDQ`, `data family S0Inhabitant` fixes its kind
+  `S0` to `forall (k :: Type) -> @M (k %M -> k)`, whereas `forall t. t -> t`
+  is `forall t. @U (t %U -> t)`. Solving `Coercible` requires `U ~N M`,
+  which is false. Coercion to a visible `forall k ->` still works when both
+  sides share `@U` (see `CoerceToVDQUnmatchable`).
 - **Status:** Implemented.
 
 ## L. Known limitations
