@@ -5004,6 +5004,10 @@ data LevelCheck m where
        , lc_term_depthp :: TermScopeDepth
        , lc_id_depthsp  :: VarEnv TermScopeDepth
        , lc_deep        :: Bool
+       , lc_under_fam   :: Bool
+         -- ^ True <=> we are under a type family and lc_deep is False.
+         -- Then fail on a deeper level, but narrow a deeper term depth.
+         -- See Note [Term depth under type families].
        } -> LevelCheck TcM
 
 data ConcreteCheck m where
@@ -5132,7 +5136,8 @@ unifyingLHSMetaTyVarWithDepths_TEFTask id_depths ev lhs_tv =
     , tefTyVar_levelCheck    = LC_Promote { lc_lvlp        = tcTyVarLevel lhs_tv
                                           , lc_term_depthp = metaTyVarTermDepth lhs_tv
                                           , lc_id_depthsp  = id_depths
-                                          , lc_deep        = False }
+                                          , lc_deep        = False
+                                          , lc_under_fam   = False }
     , tefTyVar_concreteCheck = mkConcreteCheck lhs_tv
     , tefTyVar_allowNativeGivenRhs = False
     , tefTyVar_isTyVarTv     = isTyVarTyVar lhs_tv
@@ -5149,7 +5154,8 @@ defaulting_TEFTask lhs_tv =
     , tefTyVar_levelCheck    = LC_Promote { lc_lvlp        = tcTyVarLevel lhs_tv
                                           , lc_term_depthp = metaTyVarTermDepth lhs_tv
                                           , lc_id_depthsp  = emptyVarEnv
-                                          , lc_deep        = True }
+                                          , lc_deep        = True
+                                          , lc_under_fam   = False }
               -- LC_Promote: promote deeper unification variables (DE4)
               -- lc_deep =  True: ...including under type families (DE5)
     , tefTyVar_concreteCheck = mkConcreteCheck lhs_tv
@@ -5303,7 +5309,9 @@ instance Outputable (ConcreteCheck m) where
 instance Outputable (LevelCheck m) where
   ppr (LC_None) = text "LC_None"
   ppr (LC_Check lvl _ _ lenient) = text "LC_Check" <+> ppr lvl <+> ppWhen lenient (text "(lenient)")
-  ppr (LC_Promote lvl _ _ deep)  = text "LC_Promote" <+> ppr lvl <+> ppWhen deep (text "(deep)")
+  ppr (LC_Promote lvl _ _ deep under_fam)
+    = text "LC_Promote" <+> ppr lvl <+> ppWhen deep (text "(deep)")
+      <+> ppWhen under_fam (text "(under family)")
 
 -- | Adjust the 'TyEqFlags' when going under a type family:
 --
@@ -5329,10 +5337,12 @@ famAppArgFlags flags = case flags of
     soluble_occ = \case
       OC_Check tv _ -> OC_Check tv cteSolubleOccurs
       OC_None -> OC_None
+    zap_lc :: LevelCheck n -> LevelCheck n
     zap_lc = \case
-      LC_Promote { lc_lvlp = lvl, lc_term_depthp = td, lc_id_depthsp = ids, lc_deep = deeply }
-        | not deeply
-        -> LC_Check { lc_lvlc = lvl, lc_term_depth = td, lc_id_depthsc = ids, lc_lenient = False }
+      LC_Promote { lc_lvlp = lvl, lc_term_depthp = td, lc_id_depthsp = ids, lc_deep = False }
+        -- See Note [Term depth under type families]
+        -> LC_Promote { lc_lvlp = lvl, lc_term_depthp = td, lc_id_depthsp = ids
+                      , lc_deep = False, lc_under_fam = True }
       lc -> lc
 
 {- Note [checkTyEqRhs]
@@ -5729,7 +5739,8 @@ checkCo flags co =
 
         -- Occurs check (can promote)
         | OC_Check lhs_tv occ_prob <- occ
-        , LC_Promote { lc_lvlp = lhs_tv_lvl, lc_term_depthp = lhs_td, lc_id_depthsp = id_ds } <- lc
+        , LC_Promote { lc_lvlp = lhs_tv_lvl, lc_term_depthp = lhs_td, lc_id_depthsp = id_ds
+                     , lc_under_fam = False } <- lc
         -> do { reason <- checkPromoteFreeVarsWithDepths occ_prob lhs_tv lhs_tv_lvl lhs_td id_ds $
                           tyCoVarsOfCo co
                            -- See Note [Occurs check and coercions]
@@ -5804,6 +5815,31 @@ but it's fine anyway.)
 
 So we only do the level-check in checkTyVar when /unifying/ not for
 skolems (or untouchable unification variables).
+
+Note [Term depth under type families]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A meta variable also has a term-scope depth: the term variables that its
+solution can mention. GHC increases the depth at each local term binder, also
+in a module without DependentTypes. Consider
+
+  [W] alpha[1, depth 0] ~ F beta[1, depth 1]
+
+The levels agree, so the level check of Note [Promotion and level-checking]
+accepts the unification. Only the depth of beta is deeper. If GHC treated the
+depth like a level, it could not unify alpha, and an ordinary program would get
+a worse inferred type or a different error (tests T1897b, T8142, T5853).
+
+So under a type family argument, famAppArgFlags keeps LC_Promote and sets
+lc_under_fam. Then tyVarLevelCheck:
+  * fails for a deeper level, as LC_Check does (we do not promote a level
+    under a type family);
+  * narrows a deeper term depth: beta := beta'[1, depth 0].
+checkCo does not promote under a type family either.
+
+Narrowing is sound: beta' can mention fewer term variables than beta. It can
+lose a solution only when beta must later mention a term variable at depth 1.
+That needs DependentTypes. Without DependentTypes, no type mentions a term
+variable, so the result is the same as in GHC without term depths.
 
 Note [Family applications in canonical constraints]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -6167,6 +6203,10 @@ tyVarLevelCheck lc occ_tv
         if lenient
         then TyVarCheck_Success
         else TyVarCheck_Error (cteProblem cteSkolemEscape)
+      LC_Promote { lc_under_fam = True, lc_term_depthp = lhs_td }
+        -- See Note [Term depth under type families]
+        | lvl_is_deeper -> TyVarCheck_Error (cteProblem cteSkolemEscape)
+        | otherwise     -> TyVarCheck_Promote Nothing (Just lhs_td) Nothing
       LC_Promote { lc_lvlp = lhs_tv_lvl, lc_term_depthp = lhs_td } ->
         TyVarCheck_Promote
           (if lvl_is_deeper then Just lhs_tv_lvl else Nothing)
