@@ -1982,10 +1982,26 @@ ppr_itv_bndrs [] _ = ([], [])
 
 pprIfaceForAllCo :: [(IfaceBndr, ForAllTyFlag, ForAllTyFlag, IfaceCoercion, IfaceMCoercion)] -> SDoc
 pprIfaceForAllCo []  = empty
-pprIfaceForAllCo (bndr@(_,_,_,ma_co,_):bndrs)
-  = sep [ text "forall" <+> pprIfaceForAllCoBndr bndr <> dot
-            <+> char '@' <> pprParendIfaceCoercion ma_co
-        , pprIfaceForAllCo bndrs ]
+pprIfaceForAllCo bndrs
+  = getPprDebug $ \debug ->
+    sdocOption sdocPrintExplicitMatchabilities $ \explicit ->
+      let hide_ma (_,_,_,ma_co,_) = not debug && not explicit && is_fixed_ma_co ma_co
+      in go hide_ma bndrs
+  where
+    go _ [] = empty
+    go hide_ma bs@(bndr@(_,_,_,ma_co,_):rest)
+      | hide_ma bndr
+      , let (hidden, more) = span hide_ma bs
+      = sep [ text "forall" <+> sep (map pprIfaceForAllCoBndr hidden) <> dot
+            , go hide_ma more ]
+      | otherwise
+      = sep [ text "forall" <+> pprIfaceForAllCoBndr bndr <> dot
+                <+> char '@' <> pprParendIfaceCoercion ma_co
+            , go hide_ma rest ]
+    -- See Note [Default forall matchability in diagnostics].
+    is_fixed_ma_co (IfaceReflCo ma) = ma == ifaceMatchable || ma == ifaceUnmatchable
+    is_fixed_ma_co (IfaceGReflCo _ ma IfaceMRefl) = ma == ifaceMatchable || ma == ifaceUnmatchable
+    is_fixed_ma_co _ = False
 
 pprIfaceForAllBndr :: IfaceForAllBndr -> SDoc
 pprIfaceForAllBndr bndr =
