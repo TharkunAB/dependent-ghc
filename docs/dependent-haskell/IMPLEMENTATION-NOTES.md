@@ -1,6 +1,6 @@
 # Notes on the Implementation
 
-This document records five kinds of notes about how GHC implements
+This document records six kinds of notes about how GHC implements
 Dependent Haskell:
 
 - **Ambiguities and deviations** (section B): design questions where the
@@ -16,6 +16,9 @@ Dependent Haskell:
 - **Termination** (section T): what GHC does with a function in a type
   when it has no termination proof, and how a user asserts termination.
   Each entry gives the sources, the resolution, the reason, and the status.
+- **Runtime reflection** (section R): how `Typeable` and `Type.Reflection`
+  show matchability, where the result differs from GHC without Dependent
+  Haskell. Each entry gives the difference, the reason, and the status.
 - **Known limitations** (section L): programs that the sources allow but
   that GHC does not accept yet, or accepts only in part. Each entry gives
   the limit, the reason, the workaround, and the status.
@@ -324,6 +327,23 @@ termination.
       `$case:eval v e2` through the dependent case on the retained `v`. Both are outside the
       certifier.
     - A mutual `eval`/`apply` pair is not supported in the closure certifier. Inline `apply` instead.
+
+## R. Runtime reflection
+
+### R1. The `Fun` pattern and matchability
+
+- **Difference:** `Fun` in `Type.Reflection` matches an unrestricted arrow
+  of any matchability. It provides `fun ~~ FUN @ma 'Many arg res` and
+  `Typeable ma` for an existential `ma`, not `fun ~~ (arg -> res)`.
+- **Reason:** A constructor kind arrow has matchability `M`, and an ordinary
+  function arrow has `U`. Code that inspects kinds with `Fun`, such as test
+  T19288, works as before. Code that uses the equality as an ordinary
+  function must first compare `ma` with `U` (for example with `Fun'`); if it
+  does not, it fails to compile, not at run time. An expression `Fun arg
+  res` needs a known result type, because the builder gets `ma` from
+  `Typeable`. See Note [Matchability in reflection] in
+  `GHC.Internal.Data.Typeable.Internal`.
+- **Status:** Implemented.
 
 ## L. Known limitations
 
