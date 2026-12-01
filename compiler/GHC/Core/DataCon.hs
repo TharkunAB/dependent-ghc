@@ -1674,11 +1674,32 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs name declared_infix p
         && case source_order of
              LegacyConOrder 0 -> True
              _                -> False
-    (prom_ma_tvs, prom_arg_tys, arg_fresh_names)
+    non_dep_lifted_univs
+      = [ isLiftedTypeKind (tyVarKind tv)
+          && not (any (elemVarSet tv . tyCoVarsOfType . tyVarKind) univ_tvs)
+        | tv <- univ_tvs ]
+    (prom_ma_tvs, prom_arg_tys, prom_res_kind, arg_fresh_names)
       | can_gen_prom_matchability
-      = generalisePromotedArgTys (dropList theta fresh_names) (map scaledThing orig_arg_tys)
+      = let (arg_tvs, prom_args, ns1) =
+              generalisePromotedArgTys (dropList theta fresh_names) (map scaledThing orig_arg_tys)
+            (res_tvs, res_kind, ns2) = case orig_res_ty of
+              TyConApp tc res_args
+                | not (null eq_spec)
+                , length res_args == length non_dep_lifted_univs
+                -> let go_res ns acc [] = (reverse acc, [], ns)
+                       go_res ns acc ((ok, arg) : rest)
+                         | ok = let (tvs1, [arg'], ns') = generalisePromotedArgTys ns [arg]
+                                    (tvs2, args', ns'') = go_res ns' (reverse tvs1 ++ acc) rest
+                                in (tvs2, arg' : args', ns'')
+                         | otherwise =
+                                let (tvs2, args', ns'') = go_res ns acc rest
+                                in (tvs2, arg : args', ns'')
+                       (rtvs, rargs, ns') = go_res ns1 [] (zip non_dep_lifted_univs res_args)
+                   in (rtvs, mkTyConApp tc rargs, ns')
+              _ -> ([], orig_res_ty, ns1)
+        in (arg_tvs ++ res_tvs, prom_args, res_kind, ns2)
       | otherwise
-      = ([], map scaledThing orig_arg_tys, dropList theta fresh_names)
+      = ([], map scaledThing orig_arg_tys, orig_res_ty, dropList theta fresh_names)
     prom_ma_bndrs    = mkNamedTyConBinders Inferred prom_ma_tvs
     prom_arg_bndrs   = [ mkAnonTyConBinder (mkTyVar n t)
      {- Visible -}     | (n,t) <- arg_fresh_names `zip` prom_arg_tys ]
@@ -1690,7 +1711,6 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs name declared_infix p
       | OrderedConArgs groups <- source_order
       = foldConSourceGroups (++) (const id) (++) groups prom_tv_bndrs theta prom_arg_bndrs []
       | otherwise = prom_ma_bndrs ++ early_prom_bndrs ++ prom_arg_bndrs ++ late_prom_bndrs
-    prom_res_kind    = orig_res_ty
     promoted
       | null arg_binders
       = mkPromotedDataCon con name prom_info prom_bndrs
