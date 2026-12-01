@@ -255,5 +255,5 @@ test('CuskWarningDefault', [extra_files(['CuskWarning.hs'])], multimod_compile,
      ['CuskWarningDefault', '-v0 -Wno-compat'])
 test('CuskWarningCompat', [extra_files(['CuskWarning.hs'])], multimod_compile,
      ['CuskWarningCompat', '-v0 -Wcompat -Wno-error=cusks -fno-diagnostics-show-caret'])
-test('CuskWarningStandalone', normal, compile, ['-Wcusks'])
+test('CuskWarningStandalone', normal, compile, ['-Wcusks -Wno-deprecated-flags'])
 test('CuskWarningNoTypeImport', normal, compile, ['-Wcusks -Wno-error=cusks -fno-diagnostics-show-caret'])
