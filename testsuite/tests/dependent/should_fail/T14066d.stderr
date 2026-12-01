@@ -1,3 +1,4 @@
+
 T14066d.hs:11:35: error: [GHC-25897]
     • Couldn't match type ‘b1’ with ‘b’
       Expected: (Proxy a, Proxy c, b1)
@@ -14,8 +15,7 @@ T14066d.hs:11:35: error: [GHC-25897]
       In the expression: g y
       In the expression: (fstOf3 y :: Proxy Maybe, g y)
     • Relevant bindings include
-        y :: forall {k} {k1} (a :: k) (c :: k1). (Proxy a, Proxy c, b)
+        y :: forall {k1} {k2} (a :: k1) (c :: k2). (Proxy a, Proxy c, b)
           (bound at T14066d.hs:15:5)
         x :: b (bound at T14066d.hs:11:3)
         f :: b -> (Proxy Maybe, ()) (bound at T14066d.hs:11:1)
-
