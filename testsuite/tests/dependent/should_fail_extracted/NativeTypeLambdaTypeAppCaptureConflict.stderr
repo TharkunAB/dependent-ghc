@@ -5,7 +5,7 @@ NativeTypeLambdaTypeAppCaptureConflict.hs:11:70: error: [GHC-25897]
           badSpliceCapture :: forall {k} (err :: k).
                               Proxy err -> Fields [Either String Int, Either String Bool]
         at NativeTypeLambdaTypeAppCaptureConflict.hs:10:1-92
-    • In the first argument of ‘(\tag_adpu cell_adpv -> Either tag_adpu cell_adpv)’, namely
+    • In the first argument of ‘(\tag_a24j cell_a24k -> Either tag_a24j cell_a24k)’, namely
         ‘err’
       In the type ‘($([t| \tag cell -> Either tag cell |]) err)’
       In the expression:

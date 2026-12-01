@@ -25,7 +25,7 @@ module GHC.Tc.Gen.SourceTable
   , lookupSourceGroundDFun, lookupSourceCheckedMapMethod, publishListFoldMethods, publishListFoldMethodsWith
   , keepCheckedMapWorkers, publishCheckedMapMethods, publishCheckedMapMethodsWith, addSourceMethods, certifyLocalInstanceMethods, sourceRuleOwnersAt
   , recordSourceMethodUse, recordSourceLiteralUse, sourceLiteralWorkers
-  , lookupBootModuleIdMaybe, currentImportedId, isEligibleSourceDFun, isSourceFilterGuard
+  , lookupBootModuleIdMaybe, currentImportedId, canHaveImportedSourceTable, isEligibleSourceDFun, isSourceFilterGuard
   , OptionalSourceUses, optionalSourceUses, registerOptionalSourceUses
   , checkOptionalSourceUses, checkSourceMethodUses
   , withSourceProofSignature, recordSourceProofAliasUse
@@ -278,10 +278,49 @@ hasImportedSourceCert v = isJust (sourceTableId_maybe v) || not (null (sourceMet
 isEligibleSourceDFun :: Id -> Bool
 isEligibleSourceDFun dfun
   | DFunId{} <- idDetails dfun
-  , Just cls <- sourceMethodDFunClass (varType dfun) =
-      any (\sel -> sourceMapSelector sel || isJust (sourceBinarySelector sel) || listFoldSelector cls sel)
-          (classMethods cls)
+  , Just cls <- sourceMethodDFunClass (varType dfun)
+  , let (binders, body) = splitForAllForAllTyBinders (varType dfun)
+  , Just (_, pred_args) <- getClassPredTys_maybe body =
+      any (eligible_method cls binders pred_args) (classMethods cls)
   | otherwise = False
+  where
+    list_ty = mkTyConTy listTyCon
+    eligible_method cls binders pred_args sel
+      | sourceMapSelector sel = True
+      | null binders, [dom] <- pred_args, dom `eqType` list_ty, listFoldSelector cls sel = True
+      | null binders, all (\t -> noFreeVarsOfType t && isTyFamFree t) pred_args
+      , isJust (sourceBinarySelector sel) =
+          any (isJust . ordinaryDataType) pred_args
+      | otherwise = False
+
+-- | Whether an imported function or dictionary function has a type shape that
+-- on-demand certification ('GHC.Tc.Gen.ImportedTable.certifyImportedModule')
+-- can certify. Used to avoid loading and certifying modules for unrelated
+-- functions such as constrained operations, equality combinators, or I/O.
+canHaveImportedSourceTable :: Id -> Bool
+canHaveImportedSourceTable v
+  | isJust (isDataConId_maybe v)
+  || isJust (isPrimOpId_maybe v)
+  || isJust (isClassOpId_maybe v)
+  || isFCallId v
+  || v `hasKey` patErrorIdKey = False
+  | DFunId{} <- idDetails v = isEligibleSourceDFun v
+  | otherwise =
+      let ty = varType v
+      in isJust (constructorCaseType ty)
+      || isJust (monomorphicEnumCaseKinds ty)
+      || isJust (monomorphicGuardedListCaseType ty)
+      || isJust (monomorphicRetainedWitnessType ty)
+      || isJust (partialConstructorCaseType ty)
+      || isJust (pairCaseType ty)
+      || isJust (pairBuilderType ty)
+      || isJust (listFoldType ty)
+      || isJust (listZipWithType ty)
+      || isJust (listReverseWrapperType ty)
+      || isIdentitySourceType ty
+      || isJust (compositionSourceType ty)
+      || isJust (indexedProjectionType ty)
+      || isJust (charCaseResultType ty)
 
 -- | The current Id of an imported function or DFun without source-table
 -- metadata. The caller can hold the Id from before GHC certified the tables
@@ -291,14 +330,7 @@ isEligibleSourceDFun dfun
 currentImportedId :: TcGblEnv -> Id -> TcM Id
 currentImportedId env actual
   | not (hasImportedSourceCert actual)
-  , isNothing (isDataConId_maybe actual)
-  , isNothing (isPrimOpId_maybe actual)
-  , isNothing (isClassOpId_maybe actual)
-  , not (isFCallId actual)
-  , not (actual `hasKey` patErrorIdKey)
-  , case idDetails actual of
-      DFunId{} -> isEligibleSourceDFun actual
-      _        -> True
+  , canHaveImportedSourceTable actual
   , Just mod <- nameModule_maybe (idName actual), mod /= tcg_semantic_mod env
   , not (isInteractiveModule mod) = do
       ready <- isBootModuleReady mod
@@ -5535,10 +5567,12 @@ sourceTableTyCons local final_exports raw_binds = do
       Nothing -> case nominalBindPrecheck (unLoc bind) of
         Nothing -> pure Nothing
         Just (fun, _, evs) -> do
-          clean <- allM emptyEvidence evs
-          if not clean then pure Nothing else do
-            ty <- liftZonkM (zonkTcType (varType fun))
-            if any isMetaTyVar (tyCoVarsOfTypeList ty) then pure Nothing else do
+          ty <- liftZonkM (zonkTcType (varType fun))
+          if any isMetaTyVar (tyCoVarsOfTypeList ty)
+             || not (isJust (splitCoreSignature ty) || isJust (charCaseResultType ty))
+            then pure Nothing else do
+            clean <- allM emptyEvidence evs
+            if not clean then pure Nothing else do
               zonked_bind <- if final_exports then pure bind else do
                 let orig_for_zonk = case unLoc bind of
                       XHsBindsLR AbsBinds{abs_exports = [abe]} ->

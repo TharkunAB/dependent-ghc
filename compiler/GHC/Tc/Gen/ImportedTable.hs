@@ -8,7 +8,7 @@ module GHC.Tc.Gen.ImportedTable
 
 import GHC.Prelude
 
-import GHC.Core (Bind(NonRec), CoreExpr, Expr(Type, Var), flattenBinds, maybeUnfoldingTemplate, mkConApp)
+import GHC.Core (Bind(NonRec), CoreExpr, Expr(Var), flattenBinds, maybeUnfoldingTemplate, mkConApp)
 import GHC.Core.DataCon (classDataCon)
 import GHC.Core.FVs (exprSomeFreeVarsList)
 import GHC.Core.InstEnv (updateClsInstDFuns)
@@ -27,7 +27,7 @@ import GHC.Iface.Syntax
 import GHC.Iface.Type (IfaceType(IfaceForAllTy, IfaceTyConApp))
 import GHC.IfaceToCore (tcIfaceExpr, tcIfaceGlobal, tcTopIfaceBindings)
 import GHC.Tc.Gen.SourceTable
-  ( CaseTableScope(..), caseTablesFromCore, isEligibleSourceDFun
+  ( CaseTableScope(..), canHaveImportedSourceTable, caseTablesFromCore, isEligibleSourceDFun
   , publishCheckedMapMethodsWith, publishListFoldMethodsWith )
 import GHC.Tc.Utils.Monad
 import GHC.Types.Basic (SourceTableOrigin(NominalSourceTable))
@@ -187,8 +187,9 @@ certifyImportedModule hsc_env mod
                                            , uid == toUnitId (moduleUnit mod) ]
                     callee_mods = moduleSetElts $ mkModuleSet
                       [ m | (b, e) <- pairs
-                          , not (isDFunId b) || isEligibleSourceDFun b
+                          , canHaveImportedSourceTable b
                           , v <- exprSomeFreeVarsList isCallee e
+                          , canHaveImportedSourceTable v
                           , Just m <- [nameModule_maybe (idName v)], below m ]
                 liftIO $ mapM_ (certifyImportedModule hsc_env) callee_mods
                 -- Do not force the things of the external package state: the
@@ -298,9 +299,9 @@ importedModuleCore home iface = do
           AnId dfun | isEligibleSourceDFun dfun -> case maybeUnfoldingTemplate (realIdUnfolding dfun) of
             Just rhs_e -> pure (Just (dfun, rhs_e))
             Nothing | null bs -> do
-                let (_, _, cls, pred_tys) = tcSplitDFunTy (varType dfun)
+                let (_, _, cls, _) = tcSplitDFunTy (varType dfun)
                 ops' <- mapM tcIfaceExpr ops
-                pure (Just (dfun, mkConApp (classDataCon cls) (map Type pred_tys ++ ops')))
+                pure (Just (dfun, mkConApp (classDataCon cls) ops'))
             Nothing -> pure Nothing
           _ -> pure Nothing
     pure $ [(b, unalias (unitNameSet (idName b)) e) | (b, e) <- pairs, isExternalName (idName b)]
