@@ -5095,10 +5095,13 @@ notUnifying_TEFTask occ_prob = \case
       , tefTyVar_concreteCheck = CC_None
       , tefTyVar_allowNativeGivenRhs = False
       , tefTyVar_isTyVarTv     = False
-      , tefTyVar_forAllOK      = not (isMetaTyVar tv) || isRuntimeUnkTyVar tv || isQLInstTyVar tv
+      , tefTyVar_forAllOK      = isRuntimeUnkTyVar tv || isQLInstTyVar tv
       , tef_fam_app            = TEFA_Recurse
      }
     -- We need an occurs-check here, but no level check.
+    -- tefTyVar_forAllOK: a skolem LHS does not permit a polytype RHS (TyEq:F).
+    -- A native Given changes this in checkTypeEqNoUnification.
+    -- See Note [Rigid retained indices].
     -- See Note [Promotion and level-checking] wrinkle (W1)
     -- TEFA_Recurse: see Note [Don't cycle-break Wanteds when not unifying]
 
