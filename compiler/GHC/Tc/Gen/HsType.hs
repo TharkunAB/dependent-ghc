@@ -1875,6 +1875,7 @@ tc_top_lhs_type_x decl tyki ctxt (L loc sig_ty@(HsSig { sig_bndrs = hs_outer_bnd
                        ; checkDeclKindMatchability decl ty1 }
                 ; return wanted' }
        ; when (isJust decl) $ defaultDeclKindMatchabilities ty1
+       ; when (is_inst_ctxt ctxt) $ defaultInstPatMatchabilities ty1
        ; kvs <- kindGeneralizeAll skol_info ty1  -- "All" because it's a top-level type
        ; reportUnsolvedEqualities skol_info kvs tclvl wanted
 
@@ -1991,6 +1992,43 @@ defaultDeclKindMatchabilities kind
            when (isMetaTyVar tv && not (isTyVarTyVar tv)
                  && tcEqType (tyVarKind tv) matchabilityTy) $
              liftZonkM $ writeMetaTyVar tv matchableDataConTy }
+
+is_inst_ctxt :: UserTypeCtxt -> Bool
+is_inst_ctxt (InstDeclCtxt {}) = True
+is_inst_ctxt SpecInstCtxt      = True
+is_inst_ctxt _                 = False
+
+-- | Default flexi matchability variables of application heads in a class
+-- instance pattern to 'Matchable' before kind generalisation.
+-- See Note [Matchability of instance patterns] in GHC.Tc.Validity.
+defaultInstPatMatchabilities :: TcType -> TcM ()
+defaultInstPatMatchabilities sig_ty = do
+  sig_ty' <- liftZonkM $ zonkTcType sig_ty
+  let (_, _, head_ty) = tcSplitSigmaTy sig_ty'
+  go head_ty
+  where
+    go ty
+      | Just ty' <- coreView ty = go ty'
+    go (AppTy f a) = do
+      go f
+      go a
+      f_ki <- liftZonkM $ zonkTcType (typeKind f)
+      case tcSplitPiTy_maybe f_ki of
+        Just (ma, _, _) -> do
+          ma' <- liftZonkM $ zonkTcType ma
+          case ma' of
+            TyVarTy tv
+              | isMetaTyVar tv
+              , not (isTyVarTyVar tv)
+              , tcEqType (tyVarKind tv) matchabilityTy
+              -> liftZonkM $ writeMetaTyVar tv matchableDataConTy
+            _ -> pure ()
+        Nothing -> pure ()
+    go (TyConApp _ args)      = mapM_ go args
+    go (FunTy _ _ _ a r)      = go a >> go r
+    go (ForAllTy _ _ r)       = go r
+    go (CastTy t _)           = go t
+    go _                      = pure ()
 
 -- | Typecheck the class in a default declaration, checking that:
 --
@@ -2118,20 +2156,22 @@ tcHsClsInstType user_ctxt hs_inst_ty
 ----------------------------------------------
 -- | Type-check a visible type application
 tcHsTypeApp :: LHsWcType GhcRn -> Kind -> TcM Type
-tcHsTypeApp = tcHsTypeAppWithSource Nothing
+tcHsTypeApp = tcHsTypeAppWithSource Nothing False
 
 -- | Type-check the lowered argument. Use the written syntax in its context.
 -- See Note [Recipe for checking a signature] in GHC.Tc.Gen.HsType
 -- See Note [Renaming type lambdas and type cases] in GHC.Rename.HsType.
-tcHsTypeAppWithSource :: Maybe HsAppTypeSource -> LHsWcType GhcRn -> Kind -> TcM Type
-tcHsTypeAppWithSource source wc_ty kind
+tcHsTypeAppWithSource :: Maybe HsAppTypeSource -> Bool -> LHsWcType GhcRn -> Kind -> TcM Type
+tcHsTypeAppWithSource source is_kind_arg wc_ty kind
   | HsWC { hswc_ext = sig_wcs, hswc_body = hs_ty } <- wc_ty
   = do { mode <- mkHoleMode TypeLevel HM_VTA
                  -- HM_VTA: See Note [Wildcards in visible type application]
        ; indices <- tcRetainedAmbientIndices RetainedTypeArgumentIndex hs_ty
        ; let complete = null sig_wcs && hsTypeHasNoAnonWildcards hs_ty
+             arrow_site | is_kind_arg = KindArgumentArrow
+                        | otherwise   = ArgumentArrow
              mode' = mode { mode_indices = indices
-                          , mode_arrow_site = ArgumentArrow
+                          , mode_arrow_site = arrow_site
                           , mode_complete_type_arg = Just complete }
        ; ty <- addTypeCtxtWithSource source hs_ty $
                solveEqualities "tcHsTypeApp" $
@@ -2523,9 +2563,10 @@ data CallbackArrowMode
 -- | Where an arrow without a written matchability occurs at the type level.
 -- See Note [Type-level arrows in ordinary modules].
 data ArrowSite
-  = SignatureArrow  -- ^ Not in a type argument
-  | ArgumentArrow   -- ^ In a type argument or a visible type argument
-  | PatternArrow    -- ^ In a pattern of a family instance
+  = SignatureArrow    -- ^ Not in a type argument
+  | ArgumentArrow     -- ^ In a type argument or a visible type argument
+  | KindArgumentArrow -- ^ In a visible type argument used as a kind by later binders
+  | PatternArrow      -- ^ In a pattern of a family instance
 
 -- See Note [Levels for wildcards]
 -- Nothing <=> no wildcards expected
@@ -2608,6 +2649,12 @@ forAllMatchabilities mode explicit_ma = mapM $ \ bndr ->
                        | TypeLevel <- mode_tyki mode
                        , FixedTypeArrowMatchability ma <- mode_callback_arrow mode
                        -> return ma
+                       | TypeLevel <- mode_tyki mode
+                       , KindArgumentArrow <- mode_arrow_site mode
+                       -> do { opted_in <- unsaturatedTypeFamiliesEnabled
+                             ; return $ if opted_in
+                                        then unmatchableDataConTy
+                                        else matchableDataConTy }
                        | otherwise -> return (defaultForAllMatchability (mode_tyki mode))
      ; return (ma,bndr) }
 
@@ -3687,10 +3734,11 @@ ordinaryArrowMatchability mode res
              argument_ma | kind_arrow = matchableDataConTy
                          | otherwise  = unmatchableDataConTy
        ; case mode_arrow_site mode of
-           _ | opted_in   -> pure unmatchableDataConTy
-           SignatureArrow -> pure unmatchableDataConTy
-           ArgumentArrow  -> pure argument_ma
-           PatternArrow   ->
+           _ | opted_in      -> pure unmatchableDataConTy
+           SignatureArrow    -> pure unmatchableDataConTy
+           ArgumentArrow     -> pure argument_ma
+           KindArgumentArrow -> pure matchableDataConTy
+           PatternArrow      ->
              do { owner <- tcl_kind_arrow_defaults <$> getLclEnv
                 ; case owner of
                     Nothing -> pure argument_ma
@@ -7125,6 +7173,18 @@ checkExpectedKind mode hs_ty ty act_kind exp_kind
                                             [toKindMatchableArrows exp_kind])
              -> do { enabled <- unsaturatedTypeFamiliesEnabled
                    ; unless enabled $ reportWrittenPartialFamily tc args }
+           TyConApp tc args
+             | isTypeSynonymTyCon tc
+             , args `lengthLessThan` tyConArity tc
+             , let tc_bndrs = tyConBinders tc
+                   vis_req  = count isVisibleTyConBinder tc_bndrs
+                   vis_got  = count (isVisibleTyConBinder . fst) (zip tc_bndrs args)
+             , vis_got < vis_req
+             , isNothing (tcUnifyTys meta_bind [act_kind'] [exp_kind])
+             , isJust (tcUnifyTys meta_bind [toKindMatchableArrows act_kind']
+                                            [toKindMatchableArrows exp_kind])
+             -> do { enabled <- unsaturatedTypeFamiliesEnabled
+                   ; unless enabled $ failWithTc (TcRnArityMismatch (ATyCon tc) vis_req vis_got) }
            _ -> pure ()
 
        ; if act_kind' `tcEqType` exp_kind

@@ -8668,7 +8668,9 @@ tc_inst_forall_arg conc_tvs (ma, tvb, inner_ty) source hs_ty
              kind = tyVarKind tv
              tv_nm   = tyVarName tv
              mb_conc = lookupNameEnv conc_tvs tv_nm
-       ; ty_arg0 <- tcHsTypeAppWithSource source hs_ty kind
+             is_kind_arg = any (elemVarSet tv . tyCoVarsOfType . tyVarKind . binderVar . snd)
+                               (fst (splitForAllForAllTyBinders inner_ty))
+       ; ty_arg0 <- tcHsTypeAppWithSource source is_kind_arg hs_ty kind
 
        -- Is this type variable required to be instantiated to a concrete type?
        -- If so, ensure that that is the case.
