@@ -256,11 +256,23 @@ tidyType env ty@(FunTy _ ma w arg res)
         ; !arg' = tidyType env arg
         ; !res' = tidyType env res }
     in ty { ft_ma = ma', ft_mult = w', ft_arg = arg', ft_res = res' }
-tidyType env (ForAllTy ma (Bndr tv vis) body)
-  = let !ma' = tidyType env ma
-        (body_env, tv') = tidyVarBndr env tv
-    in mkTyCoForAllTy ma' tv' vis (tidyType body_env body)
+tidyType env ty@(ForAllTy {})      = tidyForAllType env ty
+
+-- | Tidy a whole telescope of 'ForAllTy' binders at once. Then binders
+-- with the same name all get a number.
+-- See Note [Tidying multiple names at once] in GHC.Types.Name.Occurrence.
+tidyForAllType :: TidyEnv -> Type -> Type
+tidyForAllType env ty = go (avoidNameClashes (telescope ty) env) ty
+  where
+    telescope (ForAllTy _ (Bndr tv _) body) = tv : telescope body
+    telescope _                             = []
+
     -- See Note [Forall matchability metadata] in GHC.Core.TyCo.Rep.
+    go env (ForAllTy ma (Bndr tv vis) body)
+      = let !ma' = tidyType env ma
+            (body_env, tv') = tidyVarBndr env tv
+        in mkTyCoForAllTy ma' tv' vis (go body_env body)
+    go env body = tidyType env body
 
 ---------------
 tidyAvoiding :: [OccName]
