@@ -52,6 +52,8 @@ import GHC.Core.FamInstEnv
 import GHC.Core.InstEnv
 import GHC.Core.TyCon
 import GHC.Core.TyCo.Rep ( Type(ExistsTy) )
+import GHC.Core.Dependent ( hasNativeDependentExpr )
+import GHC.Core ( Expr(Type) )
 import GHC.Core.Type
 
 import GHC.Hs
@@ -1091,7 +1093,7 @@ cond_args cls _ dit@(DerivInstTys{dit_rep_tc = rep_tc})
     cls_key = classKey cls
     bad_arg_ty arg_ty
       | (cls_key == dataClassKey || cls_key == liftClassKey)
-      , not (isTauTy arg_ty) || is_exists_data_arg arg_ty
+      , is_dependent_data_arg arg_ty
       = True
       | mightBeUnliftedType arg_ty
       = not (ok_ty arg_ty)
@@ -1107,6 +1109,14 @@ cond_args cls _ dit@(DerivInstTys{dit_rep_tc = rep_tc})
 
     check_in :: Type -> [(Type,a)] -> Bool
     check_in arg_ty tbl = any (eqType arg_ty . fst) tbl
+
+-- | Does a field type use native dependent syntax that the generated
+-- 'Data' or 'Lift' code cannot handle? An ordinary polytype field is not
+-- rejected here. GHC generates its code and the type checker reports the
+-- error, as without DependentTypes (test T15883e).
+is_dependent_data_arg :: Type -> Bool
+is_dependent_data_arg t
+  = is_exists_data_arg t || (not (isTauTy t) && hasNativeDependentExpr (Type t))
 
 is_exists_data_arg :: Type -> Bool
 is_exists_data_arg t | Just t' <- coreView t = is_exists_data_arg t'
