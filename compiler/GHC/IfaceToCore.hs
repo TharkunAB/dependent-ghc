@@ -2309,7 +2309,9 @@ tcIfaceType = go
                  do { checkAcyclicIfaceTypes (ppr f) [ty', coercionLKind co', coercionRKind co']
                     ; let valid = coercionRole co' == Nominal
                                && coercionLKind co' `eqType` typeKind ty'
-                               && isJust (nativeIndexCastCo_maybe (SubCo co'))
+                               && ((isReflCo co'
+                                    && isJust (nativeIndexFunctionTypeTys_maybe (typeKind ty')))
+                                   || isJust (nativeIndexCastCo_maybe (SubCo co')))
                     ; unless valid $
                         failIfM (text "Invalid retained function-value cast in interface:"
                                  <+> ppr f)

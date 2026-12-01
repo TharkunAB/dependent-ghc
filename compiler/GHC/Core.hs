@@ -2735,6 +2735,12 @@ computedIndexExpr = nativeIndexExprWith False extra
       (body', index) <- computedIndexExpr body
       return (Tick tick body', index)
     extra (Cast body co)
+      | isReflCo co
+      , let ty = coercionLKind co
+      , isNothing (nativeIndexFunctionTypeTys_maybe ty)
+      = do { (body', index) <- computedIndexExpr body
+           ; guard (sameNativeIndexDomain ty (typeKind index))
+           ; return (Cast body' co, index) }
       | Just delta <- nativeIndexCastCo_maybe co
       , coercionRole delta == Nominal
       , Just (source, _) <- nativeIndexCastDomains delta
@@ -3143,6 +3149,14 @@ nativeIndexExprWith allow_conversions extra = go emptyVarEnv
             | sameNativeIndexDomain (varType v) (typeKind index) -> Just result
             | otherwise -> Nothing
           Nothing -> Just (expr, TermVarTy v)
+      | allow_conversions, Cast body co <- expr
+      , isReflCo co
+      , let ty = coercionLKind co
+      , isNothing (nativeIndexFunctionTypeTys_maybe ty)
+      = do { (body', index) <- go env body
+           ; if sameNativeIndexDomain ty (typeKind index)
+             then Just (Cast body' co, index)
+             else Nothing }
       | allow_conversions, Cast body co <- expr
       , Just delta <- nativeIndexCastCo_maybe co
       , coercionRole delta == Nominal
