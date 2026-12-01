@@ -7166,6 +7166,47 @@ characters. Decode the parsed 'HText' with its modified UTF-8 decoder to
 preserve embedded NUL and each Unicode code point. With @OverloadedStrings@,
 the renamer produces 'HsOverLit', so only a plain 'HsString' uses this
 expansion.
+
+Note [Record selectors in retained operands]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The renamer uses 'HsRecSelRn' for a record selector. A selector application
+looks up the checked source table of the resolved selector, as a named
+function call does. This also records any rewrite-rule dependencies. Keep the
+written selector for the ordinary argument check. If the selector has no
+source table, report an unsupported retained expression at the selector.
+
+Note [Erased arguments of certified source operands]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A retained operand can call a checked source function with an erased element
+parameter. For example, @sourceLength xs@ has type @Nat@ when @xs@ has a
+declared type @[a]@. Its certified head still has type
+@forall a. [a] -> Nat@. Instantiate that erased binder before reading the
+domain of the first runtime argument.
+
+For @zip xs ys@, the declaration of @xs@ fixes the first erased argument and
+the declaration of @ys@ fixes the second. 'chooseRetainedSourceTypes' reads
+the monomorphic declarations of the operands in order. An operand with no
+known type supplies no match. Stop when every unwritten erased binder has a
+choice. Match kinds and types with one immutable substitution. Check the
+substituted domains, binder kinds, scope, and concreteness requirements
+before constructing Core type arguments. A conflict or a missing choice
+rejects the call. This step allocates no inference variables.
+
+A written prefix such as @sourceLength \@a xs@ uses 'tcVTA' at each leading
+specified binder ('applyRetainedSourceType'). Require known types after
+zonking. Do not apply 'tcVTA' to an inferred binder. Remaining erased
+binders use the declaration matching above. Each operand must still match
+its instantiated domain in the ordinary argument check.
+
+Note [Retained argument cast diagnostics]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+@sourceLength \@Bool xs@ requires @[Bool]@ when @xs@ has type @[Int]@.
+Variable resolution emits the ordinary equality wanted and keeps its nominal
+cast. The computed-index grammar cannot use that cast, and its final
+rejection would hide the argument types. When a saturated certified call
+cannot recover its index and its argument is a cast variable, report the
+actual and expected types at the span of that operand. Do not solve
+constraints or check the operand again.
 -}
 
 -- | Is this a written runtime argument for an invisible retained binder?

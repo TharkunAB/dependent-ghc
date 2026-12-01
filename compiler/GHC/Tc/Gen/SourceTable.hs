@@ -5210,7 +5210,7 @@ nominalBindPrecheck binding = do
 {- Note [The TERMINATING pragma]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 A nominal source table normally needs a termination proof: size-change
-termination (Note [Size-change termination for nominal source tables])
+termination (Note [Size-change termination] in GHC.Tc.Gen.SizeChange)
 must accept its self-calls. Without a proof, the function has no equations
 and stays opaque in types, as a partial def in Lean 4.
 
