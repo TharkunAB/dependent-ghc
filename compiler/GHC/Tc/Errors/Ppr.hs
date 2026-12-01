@@ -4264,8 +4264,9 @@ pprHoleFit (HFDC sWrp sWrpVars sTy sProv sMs) (TcHoleFit (HoleFit {..})) =
                  IdHFCand id_ -> text "bound at" <+> ppr (getSrcLoc id_)
 
 -- | Similar to 'tcDeepSplitSigmaTy_maybe', but collects only invisible
--- 'ForAllTyBinder's while looking through function, required-forall, and
--- retained-function binders.
+-- 'ForAllTyBinder's while looking through visible function, required-forall,
+-- and retained-function binders. It stops at the first constraint, so the
+-- fit shows only the type applications before that constraint.
 deepInvisTvBinders :: TcSigmaType -> [ForAllTyBinder]
 deepInvisTvBinders = go
   where
@@ -4273,9 +4274,9 @@ deepInvisTvBinders = go
     go (ForAllTy _ b@(Bndr _ vis) body)
       | isInvisibleForAllTyFlag vis = b : go body
       | otherwise                   = go body
-    go (FunTy { ft_res = res_ty })  = go res_ty
+    go (FunTy { ft_af = af, ft_res = res_ty })
+      | isVisibleFunArg af          = go res_ty
     go (DepFunTy _ _ body)          = go body
-    go (DepDictTy _ body)           = go body
     go _                            = []
 
 -- | Add a "Constraints include..." message.

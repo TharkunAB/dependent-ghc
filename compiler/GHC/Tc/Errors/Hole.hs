@@ -898,12 +898,11 @@ sortHoleFitsBySize = return . sortOn sizeOfFit
 
 -- | Compute the 'TypeSize' of instantiating wrapper types while handling
 -- native dependent type forms ('TermVarTy', 'DepFunTy', 'TermAppTy') without
--- triggering 'pSizeTypeX' panics.
+-- triggering 'pSizeTypeX' panics. Do not count the matchability of a 'FunTy'
+-- or a 'ForAllTy': it is metadata, and it must not change the order of fits.
+-- For other types, the result is equal to 'sizeTypes' without matchabilities.
 holeFitTypesSize :: [Type] -> TypeSize
 holeFitTypesSize tys
-  | not (any needsDepHoleCheck tys)
-  = sizeTypes tys
-  | otherwise
   = case traverse dep_sz tys of
       Nothing -> infinity
       Just ns -> mkIntWithInf (sum ns)
@@ -918,11 +917,10 @@ holeFitTypesSize tys
       | isTypeFamilyTyCon tc  = Nothing
       | otherwise             = (1 +) . sum <$> traverse dep_sz args
     dep_sz (AppTy t1 t2)      = (+) <$> dep_sz t1 <*> dep_sz t2
-    dep_sz (FunTy _ ma w a r) = (\x y u v -> x + y + u + v)
-                                  <$> dep_sz ma <*> dep_sz w <*> dep_sz a <*> dep_sz r
-    dep_sz (ForAllTy ma (Bndr tv _) b)
-                              = (\x y z -> x + y + z)
-                                  <$> dep_sz ma <*> dep_sz (tyVarKind tv) <*> dep_sz b
+    dep_sz (FunTy _ _ w a r)  = (\x y z -> x + y + z)
+                                  <$> dep_sz w <*> dep_sz a <*> dep_sz r
+    dep_sz (ForAllTy _ (Bndr tv _) b)
+                              = (+) <$> dep_sz (tyVarKind tv) <*> dep_sz b
     dep_sz (ExistsTy _ tv b)  = (+) <$> dep_sz (tyVarKind tv) <*> dep_sz b
     dep_sz (DepFunTy _ v b)   = (+) <$> dep_sz (varType v) <*> dep_sz b
     dep_sz (DepDictTy v b)    = (+) <$> dep_sz (varType v) <*> dep_sz b
