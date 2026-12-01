@@ -1450,7 +1450,15 @@ types in error messages] in GHC.Tc.Errors.Ppr. User output still shows
 symbolic matchabilities. When user output shows a matchability, print
 it as a source modifier, even if Modifiers is disabled. For example,
 GHCi can show a matchability variable inferred in an imported family's
-kind. Keep the existing notation for debug and dump output.
+kind.
+
+Dump output also omits a fixed M or U. Thus a Core dump of a program
+without DependentTypes shows no matchability. Kind arrows default to M
+and term arrows default to U, but the printer cannot tell them apart,
+because both have kind Type. Thus dump output omits both values. Dump
+output shows a symbolic matchability, and it shows M and U with
+-fprint-explicit-matchabilities. Debug output keeps the full notation.
+See Note [Default forall matchability in diagnostics] for foralls.
 
 https://ghc-proposals.readthedocs.io/en/latest/proposals/0242-unsaturated-type-families.html#showing-matchabilities
 -}
@@ -1465,7 +1473,7 @@ pprTypeArrow af ma mult =
         -- See Note [Ordinary arrow matchability in user output].
         show_ma
           | user_arrow && explicit = True
-          | user_arrow && not debug && ma == ifaceMatchable = False
+          | not debug && not explicit && ma == ifaceMatchable = False
           | otherwise = ma /= ifaceUnmatchable
     in if user_arrow && (modifiers || not debug)
       then pprArrowWithModifiers ([pprPrecIfaceType appPrec ma | show_ma] ++ mods) af arr
@@ -1911,21 +1919,17 @@ pprUserIfaceForAllWithMatchability bndrs
 -- See Note [Default forall matchability in diagnostics].
 pprDefaultUserForAll :: [(IfaceMatchability, IfaceForAllBndr)] -> SDoc -> SDoc -> SDoc
 pprDefaultUserForAll bndrs ordinary annotated
-  = getPprStyle $ \style ->
-    getPprDebug $ \debug ->
-    sdocOption sdocPrintExplicitKinds $ \print_kinds ->
+  = getPprDebug $ \debug ->
     sdocOption sdocPrintExplicitMatchabilities $ \explicit ->
-      let implicit_ma (ma, bndr) =
-            ma == ifaceUnmatchable
-            || (ma == ifaceMatchable &&
-                (not print_kinds || isInvisibleForAllTyFlag (ifaceForAllTyFlag (binderFlag bndr))))
-      in if userStyle style && not debug && not explicit
+      let implicit_ma (ma, _) =
+            ma == ifaceUnmatchable || ma == ifaceMatchable
+      in if not debug && not explicit
             && all implicit_ma bndrs
          then ordinary else annotated
 
 {- Note [Default forall matchability in diagnostics]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-User output omits fixed M and U on forall binders unless
+User and dump output omit fixed M and U on forall binders unless
 -fprint-explicit-matchabilities is active, matching ordinary arrows.
 For example, an ill-scoped data telescope still shows its required
 binders without exposing their internal matchability. Keep symbolic
