@@ -8114,7 +8114,7 @@ checkValidRoles tc
       = check_ty_roles env Nominal (varType f) >> check_ty_roles env Nominal arg
       | otherwise = pprPanic "check_ty_roles: invalid native call scope" (ppr ty)
     check_ty_roles env _ ty@(TermVarTy v)
-      | isNativeNamedOpaqueFunctionId v = pure ()
+      | isNativeNamedOpaqueFunctionId v || isNativeNamedOpaqueValueId v = pure ()
       | Just Nominal <- lookupVarEnv env v, isNativeRetainedBinder v
       = check_ty_roles env Nominal (varType v) >> check_ty_roles env Nominal (idMult v)
       | otherwise = pprPanic "check_ty_roles: invalid runtime index scope" (ppr ty)

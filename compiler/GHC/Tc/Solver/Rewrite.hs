@@ -1074,7 +1074,7 @@ rewrite_one ty@(TermAppTy f arg)
   = liftTcS $ failTcS $ TcRnRetainedQuantificationError (RetainedSolverType ty)
 
 rewrite_one ty@(TermVarTy v)
-  | isNativeOpaqueValueId v
+  | isNativeOpaqueValueId v || isNativeNamedOpaqueValueId v
   = do { role <- getRole
        ; env <- getRewriteEnv
        ; case lookupVarEnv (re_source_lets env) v of

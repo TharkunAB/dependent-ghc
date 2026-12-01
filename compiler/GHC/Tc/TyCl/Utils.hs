@@ -651,7 +651,7 @@ irType = go
       = markNominal lcls (varType f) >> markNominal lcls arg
       | otherwise = pprPanic "irType: invalid native call scope" (ppr ty)
     go lcls ty@(TermVarTy v)
-      | isNativeNamedOpaqueFunctionId v = pure ()
+      | isNativeNamedOpaqueFunctionId v || isNativeNamedOpaqueValueId v = pure ()
       | v `elemVarSet` lcls, isNativeRetainedBinder v
       = markNominal lcls (varType v) >> markNominal lcls (idMult v)
       | otherwise = pprPanic "irType: invalid runtime index scope" (ppr ty)
@@ -721,7 +721,7 @@ markNominal lcls ty = mapM_ (updateRole Nominal) $
       = get_ty_vars scope (varType f) `unionVarSet` get_ty_vars scope arg
       | otherwise = pprPanic "markNominal: invalid native call scope" (ppr ty)
     get_ty_vars scope ty@(TermVarTy v)
-      | isNativeNamedOpaqueFunctionId v = emptyVarSet
+      | isNativeNamedOpaqueFunctionId v || isNativeNamedOpaqueValueId v = emptyVarSet
       | v `elemVarSet` scope, isNativeRetainedBinder v
       = get_ty_vars scope (varType v) `unionVarSet` get_ty_vars scope (idMult v)
       | otherwise = pprPanic "markNominal: invalid runtime index scope" (ppr ty)

@@ -2016,8 +2016,17 @@ simplArg env mb_arg_info fun_ty (UnSimplified arg_se) arg mco
         , isExternalName (idName fun)
         , isJust (nativeIndexFunctionArgIndex arg)
         -> True
-      DepFunTy{} -> isJust (nativeComputedIndex arg) || isJust (nativeClassSelectorIndex arg)
+        | otherwise
+        -> isJust (nativeComputedIndex arg)
+           || isJust (nativeClassSelectorIndex arg)
+           || (not (isVacuousRetainedBinder binder body) && has_named_opaque_value arg)
       _ -> False
+
+    has_named_opaque_value (Var v)    = isNativeNamedOpaqueValueId v
+    has_named_opaque_value (App f a)  = has_named_opaque_value f || has_named_opaque_value a
+    has_named_opaque_value (Cast e _) = has_named_opaque_value e
+    has_named_opaque_value (Tick _ e) = has_named_opaque_value e
+    has_named_opaque_value _          = False
 
 -- | Find the argument binder of a retained value or private dictionary arrow.
 retainedArgBinder :: Type -> Maybe Id

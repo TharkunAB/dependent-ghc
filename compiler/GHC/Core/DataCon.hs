@@ -2447,7 +2447,9 @@ would be out of scope there. Keep the same order when copying alternative
 binders in GHC.Core.Utils and when checking them in GHC.Core.Lint. An
 interface decodes the proof's type in the scope of the decoded field.
 
-Each retained field has a closed structural index type. It occurs as a
+Each retained field has a closed structural index type, an indexed GADT
+domain, or (when the field occurs directly as a result argument) a lifted
+universal type variable. It occurs as a
 result argument or as a direct visible argument of one promoted
 constructor, or anywhere in a computed result argument (see below). The
 application of a promoted constructor may carry closed erased types for the

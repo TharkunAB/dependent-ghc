@@ -204,7 +204,8 @@ toIfaceTypeX fr (TyVarTy tv)   -- See Note [Free TyVars and CoVars in IfaceType]
   | tv `elemVarSet` fr         = IfaceFreeTyVar tv
   | otherwise                  = IfaceTyVar (toIfaceTyVar tv)
 toIfaceTypeX fr (TermVarTy var)
-  | isNativeNamedOpaqueFunctionId var = IfaceNamedTermVar (idName var)
+  | isNativeNamedOpaqueFunctionId var || isNativeNamedOpaqueValueId var
+  = IfaceNamedTermVar (idName var)
   | var `elemVarSet` fr = IfaceFreeTermVar var
   | otherwise = IfaceTermVar (mkIfLclName (occNameFS (getOccName var)))
 toIfaceTypeX fr (DepDictTy var body)

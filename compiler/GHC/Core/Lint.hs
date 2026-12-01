@@ -2495,7 +2495,7 @@ lintType (TyVarTy tv)
   = lintVarOcc tv
 
 lintType (TermVarTy v)
-  | isNativeNamedOpaqueFunctionId v = lintVarOcc v
+  | isNativeNamedOpaqueFunctionId v || isNativeNamedOpaqueValueId v = lintVarOcc v
   | otherwise
   = do { in_scope <- getInScope
        ; allow_dicts <- lintScopedDictionaryMode

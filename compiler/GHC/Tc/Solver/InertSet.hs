@@ -64,7 +64,7 @@ import GHC.Types.Basic( SwapFlag(..) )
 
 import GHC.Core.Reduction
 import GHC.Core.Coercion( Coercion, mkSymCo )
-import GHC.Core.Type( isNativeOpaqueValueId, typeKind )
+import GHC.Core.Type( isNativeOpaqueValueId, isNativeNamedOpaqueValueId, typeKind )
 import GHC.Core.TyCo.FVs( anyFreeVarsOfType )
 import GHC.Core.Predicate
 import qualified GHC.Core.TyCo.Rep as Rep
@@ -1552,17 +1552,18 @@ orientGivenTermIndex ev
   | EqPred NomEq lhs rhs <- classifyPredType (ctEvPred ev)
   , typeKind lhs `tcEqType` typeKind rhs
   = let co = ctEvCoercion ev
+        is_opaque v = isNativeOpaqueValueId v || isNativeNamedOpaqueValueId v
     in case (lhs, rhs) of
          (Rep.TermVarTy v1, Rep.TermVarTy v2)
-           | isNativeOpaqueValueId v1, isNativeOpaqueValueId v2, v1 /= v2 ->
+           | is_opaque v1, is_opaque v2, v1 /= v2 ->
                if nonDetCmpUnique (getUnique v1) (getUnique v2) == GT
                then Just (v1, rhs, co)
                else Just (v2, lhs, mkSymCo co)
          (Rep.TermVarTy v, r)
-           | isNativeOpaqueValueId v, not (anyFreeVarsOfType (== v) r) ->
+           | is_opaque v, not (anyFreeVarsOfType (== v) r) ->
                Just (v, r, co)
          (l, Rep.TermVarTy v)
-           | isNativeOpaqueValueId v, not (anyFreeVarsOfType (== v) l) ->
+           | is_opaque v, not (anyFreeVarsOfType (== v) l) ->
                Just (v, l, mkSymCo co)
          _ -> Nothing
   | otherwise = Nothing
