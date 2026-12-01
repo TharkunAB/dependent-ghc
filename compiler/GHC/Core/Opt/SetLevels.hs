@@ -692,6 +692,7 @@ lvlMFE env strict_ctxt ann_expr
   |  notWorthFloating expr abs_vars
   || not float_me
   || hasRuntimeIndexRefs env fvs_ty
+  || hasAbstractedRuntimeIndexRefs env abs_vars
   || floatTopLvlOnly env && not (isTopLvl dest_lvl)
          -- Only floating to the top level is allowed.
   || hasFreeJoin env fvs   -- If there is a free join, don't float
@@ -1357,6 +1358,7 @@ lvlBind env (AnnNonRec bndr rhs)
                    --                     (see extendPolyLvlEnv)
   || not (wantToFloat env NonRecursive dest_lvl is_join is_top_bindable)
   || hasRuntimeIndexRefs env ty_fvs
+  || hasAbstractedRuntimeIndexRefs env abs_vars
   || (floatCoreMode (le_switches env) == RetainedCore
       && not (null abs_vars) && keepIndexBinder env bndr)
      -- See Note [Floating index binders].
@@ -1407,6 +1409,7 @@ lvlBind env (AnnNonRec bndr rhs)
 lvlBind env (AnnRec pairs)
   |  not (wantToFloat env Recursive dest_lvl is_join is_top_bindable)
   || hasRuntimeIndexRefs env ty_fvs
+  || hasAbstractedRuntimeIndexRefs env abs_vars
   || (floatCoreMode (le_switches env) == RetainedCore
       && not (null abs_vars) && any (keepIndexBinder env) bndrs)
   = -- No float
@@ -1742,21 +1745,32 @@ can still rename the binder. See Note [Floating retained user unfoldings]
 and Note [Local indices across Core Tidy] in GHC.Iface.Tidy.
 -}
 
--- | Keep the binding scope of the free runtime indices in a float's type.
+-- | Keep the binding scope of the free runtime indices in a float's type
+-- or in the types of its abstracted variables.
 -- See Note [Floating a dependent result].
 hasRuntimeIndexRefs :: LevelEnv -> TyCoVarSet -> Bool
 hasRuntimeIndexRefs _ refs =
     anyVarSet (\v -> isId v && not (isCoVar v)) refs
 
+-- | True when an abstracted variable's type mentions a free runtime Id.
+-- See Note [Floating a dependent result].
+hasAbstractedRuntimeIndexRefs :: LevelEnv -> [OutVar] -> Bool
+hasAbstractedRuntimeIndexRefs env abs_vars =
+    not (null abs_vars)
+    && hasRuntimeIndexRefs env (tyCoVarsOfTypes (map varType abs_vars))
+
 {- Note [Floating a dependent result]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 Do not float an expression or binding whose result type contains a free
-runtime Id. A new top-level binder cannot name the local Id in its type.
-The ordinary abstraction path also cannot introduce a dependent lambda
-and rewrite its applications. Keep these bindings in their existing scope
-until floating supports that abstraction. Free coercion variables still
-use the existing level constraint. A closed dependent arrow has no free
-runtime Id and can float.
+runtime Id. Also do not float when an abstracted variable's type contains
+a free runtime Id, such as a coercion variable whose equality mentions a
+local value binder. A new top-level binder cannot name the local Id in its
+type, and abstracting both the value binder and the dependent binder would
+force mkLamType to synthesize a dependent arrow that ordinary floating does
+not support. Keep these bindings in their existing scope until floating
+supports that abstraction. Free coercion variables whose types do not
+mention runtime Ids still use the existing level constraint. A closed
+dependent arrow has no free runtime Id and can float.
 -}
 
 {- Note [Floating and kind casts]
