@@ -111,7 +111,7 @@ import GHC.Tc.Types.Constraint
 import GHC.Tc.Utils.Env
 import GHC.Tc.Utils.TcMType
 import GHC.Tc.Validity
-import GHC.Core.OpenWhnf (EvalFailure(Exhausted))
+import GHC.Core.OpenWhnf (EvalFailure(Exhausted, UnsupportedCore))
 import GHC.Tc.Gen.OpenTypeEval (OpenTypeFailure(CannotReduce, InvalidInput, UnavailableDefinition),
                                DefinitionFailure(MissingTemplate), instantiateOpenDictMethod, instantiateOpenMethod,
                                openTypeFunctionSignature, observeOpenType,
@@ -176,6 +176,7 @@ import GHC.Builtin.WiredIn.Prim
 import Language.Haskell.Syntax.Text (unpackHText)
 
 import GHC.Types.Literal (litValue, mkLitIntWrap, mkLitWordWrap)
+import GHC.Platform (platformInIntRange)
 import GHC.Types.Id ( idName, isClassOpId_maybe, isRecordSelector, mkLocalId, mkSysLocalM, setInlinePragma, sourceTableId_maybe, sourceTableKeepsExecutable )
 import GHC.Types.Id.Info ( IdDetails(SourceTableId, WithheldBodyId) )
 import GHC.Types.InlinePragma ( InlineSpec(NoInline), neverInlinePragma, setInlinePragmaSpec )
@@ -3143,7 +3144,10 @@ explicitListElementKind (Check expected) = do
   enabled <- xoptM LangExt.DependentTypes
   target <- liftZonkM (zonkTcType expected)
   pure $ case splitTyConApp_maybe target of
-    Just (tc, [element]) | enabled, tc == listTyCon, element `tcEqType` intTy -> Just element
+    Just (tc, [element])
+      | enabled, tc == listTyCon
+      , element `tcEqType` intTy || element `tcEqType` wordTy || element `tcEqType` integerTy
+      -> Just element
     _ -> Nothing
 explicitListElementKind (Infer _) = pure Nothing
 
@@ -3154,9 +3158,9 @@ tc_hs_lit_ty :: TcTyMode
              -> TcM TcType
 tc_hs_lit_ty mode rn_ty (HsNatural _ lit) exp_kind
   = do let n = il_value lit
-       int_lit <- tcIntNumeral exp_kind n
-       case int_lit of
-         Just ty -> checkExpKind mode rn_ty ty intTy exp_kind
+       boxed_lit <- tcBoxedNumeral exp_kind n
+       case boxed_lit of
+         Just (ty, kind) -> checkExpKind mode rn_ty ty kind exp_kind
          Nothing -> do
            -- Ensure that a type-level integer is nonnegative (#8306, #8412, #26861)
            when (n < 0) $
@@ -3226,19 +3230,29 @@ otherwise rejects. In inference mode, and at the kind Symbol, a string
 literal is still a Symbol.
 -}
 
--- | Elaborate a literal at a known result kind. See Note [Registered type numerals].
--- | Elaborate a numeral at the expected kind Int to 'I# n#.
--- See Note [Int literals in types].
-tcIntNumeral :: ExpKind -> Integer -> TcM (Maybe Type)
-tcIntNumeral (Check expected) n = do
+-- | Elaborate a numeral at expected kind Int, Word, or small Integer to
+-- 'I# n#, 'W# w##, or 'IS n#. See Note [Int literals in types].
+tcBoxedNumeral :: ExpKind -> Integer -> TcM (Maybe (Type, Kind))
+tcBoxedNumeral (Check expected) n = do
   enabled <- xoptM LangExt.DependentTypes
   target <- liftZonkM (zonkTcType expected)
-  if enabled && target `tcEqType` intTy
-    then do platform <- targetPlatform <$> getDynFlags
-            let lit = IntPrimTyLit (litValue (mkLitIntWrap platform n))
-            pure (Just (mkPromotedDataConApp intDataCon [LitTy lit]))
+  if not enabled
+    then pure Nothing
+    else if target `tcEqType` intTy
+      then do platform <- targetPlatform <$> getDynFlags
+              let lit = IntPrimTyLit (litValue (mkLitIntWrap platform n))
+              pure (Just (mkPromotedDataConApp intDataCon [LitTy lit], intTy))
+    else if target `tcEqType` wordTy
+      then do platform <- targetPlatform <$> getDynFlags
+              let lit = WordPrimTyLit (litValue (mkLitWordWrap platform n))
+              pure (Just (mkPromotedDataConApp wordDataCon [LitTy lit], wordTy))
+    else if target `tcEqType` integerTy
+      then do platform <- targetPlatform <$> getDynFlags
+              if platformInIntRange platform n
+                then pure (Just (mkPromotedDataConApp integerISDataCon [LitTy (IntPrimTyLit n)], integerTy))
+                else pure Nothing
     else pure Nothing
-tcIntNumeral (Infer _) _ = pure Nothing
+tcBoxedNumeral (Infer _) _ = pure Nothing
 
 {- Note [Int literals in types]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -4307,6 +4321,13 @@ tcTermAppInType mode rn_ty exp_kind
           mb_fun <- resolve_term_head env is_local name
           case (mb_fun, leading_args) of
             (Nothing, _) -> unsupported name
+            -- Bare imported 0-ary top-level constant: keep opaque as TermVarTy
+            -- so type-level occurrences match retained-argument occurrences.
+            (Just fun, Just ([], []))
+              | not is_local, ordinary_call
+              , isNativeNamedOpaqueValueId fun
+              , isNothing (sourceTableId_maybe fun)
+              -> checkExpKind mode rn_ty (TermVarTy fun) (varType fun) exp_kind
             -- An imported function whose body is withheld: keep the stuck call.
             -- See Note [Exporting function bodies] in GHC.Tc.Gen.SourceTable
             (Just fun, _)
@@ -4358,6 +4379,18 @@ tcTermAppInType mode rn_ty exp_kind
                       Right (result, result_kind) -> checkExpKind mode rn_ty result result_kind exp_kind
                       Left (UnavailableDefinition _ MissingTemplate)
                         | not is_local, null exp_ty_args -> stage3_closed_or_uninterp is_local rdr name fun args
+                      Left err@(UnavailableDefinition _ MissingTemplate)
+                        | is_local, null exp_ty_args, not (null args) -> do
+                            staging <- closedOperandStaging args
+                            if isJust staging
+                              then stage3_closed_or_uninterp is_local rdr name fun args
+                              else stage4_uninterp fun (reportOpenTypeFailure name err)
+                      Left err@(CannotReduce UnsupportedCore)
+                        | null exp_ty_args, not (null args) -> do
+                            staging <- closedOperandStaging args
+                            if isJust staging
+                              then stage3_closed_or_uninterp is_local rdr name fun args
+                              else stage4_uninterp fun (reportOpenTypeFailure name err)
                       Left InvalidInput
                         | null exp_ty_args, not (null args) -> stage3_closed_or_uninterp is_local rdr name fun args
                       Left err -> stage4_uninterp fun (reportOpenTypeFailure name err)
@@ -5511,7 +5544,7 @@ tcPlanClosedTree mode ordinary hint root arguments = do
                           else closedConstructorAlias arg
             unless eligible $ do
               declared <- liftZonkM (zonkTcType expected)
-              let scalars = [naturalTy, charTy, boolTy, intTy]
+              let scalars = [naturalTy, charTy, boolTy, intTy, wordTy, integerTy]
                   cand_kinds = scalars ++ map mkListTy scalars
                   matched_kinds = filter (isJust . tcMatchTy raw_dom) cand_kinds
                   has_con_head = case splitHsAppTys (unLoc (ignoreParens arg)) of
@@ -6165,14 +6198,20 @@ closedCallLiteralKind numeral arg
         | con == trueDataConName || con == falseDataConName -> Just boolTy
       _ -> Nothing
 
--- | The kind of a numeral operand at this declared operand kind: Int for
--- Int and a list of Int, and Natural otherwise.
+-- | The kind of a numeral operand at this declared operand kind: Int, Word,
+-- or Integer for those types and lists of them, and Natural otherwise.
 -- See Note [Int values in closed calls] in GHC.Tc.Gen.ClosedEval.
 closedNumeralKind :: Kind -> Kind
 closedNumeralKind declared
   | declared `tcEqType` intTy = intTy
+  | declared `tcEqType` wordTy = wordTy
+  | declared `tcEqType` integerTy = integerTy
   | Just (tc, [element]) <- splitTyConApp_maybe declared
-  , tc == listTyCon, element `tcEqType` intTy = intTy
+  , tc == listTyCon
+  = if element `tcEqType` intTy then intTy
+    else if element `tcEqType` wordTy then wordTy
+    else if element `tcEqType` integerTy then integerTy
+    else naturalTy
   | otherwise = naturalTy
 
 {- Note [Closed source calls]
@@ -6482,14 +6521,36 @@ tcInferTyApps_nosat index_level expected_kind mode0 orig_hs_ty fun orig_hs_args
                                 , ppr (piTyBinderType ki_binder)
                                 , ppr subst ])
                 ; let exp_kind = substTy subst $ piTyBinderType ki_binder
-                ; arg' <- addErrCtxt (FunAppCtxt (FunAppCtxtTy orig_hs_ty arg) n) $
-                          case checked_arg of
-                            Nothing -> check_kind_value fun ki_binder inner_ki args arg exp_kind
-                            Just (arg_ty, arg_kind) ->
-                              checkExpectedKind mode (unLoc arg) arg_ty arg_kind exp_kind
-                ; traceTc "tcInferTyApps (vis normal app) 2" (ppr exp_kind)
-                ; (subst', fun') <- mkAppTyM subst fun ki_binder arg'
-                ; go (n+1) fun' subst' inner_ki args Nothing }
+                ; dependent <- xoptM LangExt.DependentTypes
+                ; exp_kind_z <- liftZonkM (zonkTcType exp_kind)
+                ; case (checked_arg, dropWhile isHsArgPar args, tcSplitPiTy_maybe inner_ki) of
+                    (Nothing, HsValArg _ arg2 : rest2, Just (_, next_binder, after_next))
+                      | dependent
+                      , TypeLevel <- mode_tyki mode
+                      , isNothing (namedPiTyBinder_maybe ki_binder)
+                      , not (isInvisiblePiTyBinder next_binder)
+                      , isNothing (namedPiTyBinder_maybe next_binder)
+                      , Just kv <- getTyVar_maybe exp_kind_z
+                      , isMetaTyVar kv
+                      , let next_kind = substTy subst $ piTyBinderType next_binder
+                      , next_kind `tcEqType` exp_kind
+                      , is_numeral_like_arg arg
+                      , not (is_numeral_like_arg arg2)
+                      -> do { arg2' <- addErrCtxt (FunAppCtxt (FunAppCtxtTy orig_hs_ty arg2) (n+1)) $
+                                       check_kind_value fun next_binder after_next rest2 arg2 next_kind
+                            ; arg1' <- addErrCtxt (FunAppCtxt (FunAppCtxtTy orig_hs_ty arg) n) $
+                                       check_kind_value fun ki_binder inner_ki args arg exp_kind
+                            ; (subst1, fun1) <- mkAppTyM subst fun ki_binder arg1'
+                            ; (subst2, fun2) <- mkAppTyM subst1 fun1 next_binder arg2'
+                            ; go (n+2) fun2 subst2 after_next rest2 Nothing }
+                    _ -> do { arg' <- addErrCtxt (FunAppCtxt (FunAppCtxtTy orig_hs_ty arg) n) $
+                                      case checked_arg of
+                                        Nothing -> check_kind_value fun ki_binder inner_ki args arg exp_kind
+                                        Just (arg_ty, arg_kind) ->
+                                          checkExpectedKind mode (unLoc arg) arg_ty arg_kind exp_kind
+                            ; traceTc "tcInferTyApps (vis normal app) 2" (ppr exp_kind)
+                            ; (subst', fun') <- mkAppTyM subst fun ki_binder arg'
+                            ; go (n+1) fun' subst' inner_ki args Nothing } }
 
           -- no binder; try applying the substitution, or infer another arrow in fun kind
       (HsValArg _ _ : _, Nothing)
@@ -6731,6 +6792,16 @@ tcInferTyApps_nosat index_level expected_kind mode0 orig_hs_ty fun orig_hs_args
         zapped_subst   = zapSubst subst
         substed_fun_ki = substTy subst fun_ki
         hs_ty          = appTypeToArg orig_hs_ty (take (n-1) orig_hs_args)
+
+    is_numeral_like_arg ty = case ignoreParens ty of
+      L _ (HsTyLit _ HsNatural{}) -> True
+      L _ (HsTyLit _ HsString{})  -> True
+      L _ (HsExplicitListTy _ _ (e : es)) -> all is_numeral_elem (e : es)
+      _ -> False
+      where
+        is_numeral_elem elem_ty = case ignoreParens elem_ty of
+          L _ (HsTyLit _ HsNatural{}) -> True
+          _ -> False
 
     check_kind_value (TyConApp tc []) _ _ _ arg expected
       | Just (level, HM_FamPat True) <- mode_holes mode
