@@ -354,6 +354,14 @@ Note [Associated families and their parent class]
 that they have a famTcParent field of (Just cls_tc), which identifies the
 parent class.
 
+The parent class TyCon is knot-tied while GHC type-checks the class
+declaration. Thus functions such as tyConFlavour and isImplicitTyCon must
+look only at the Maybe, and must not inspect cls_tc. For example, an error
+in an associated type default prints the flavour of the family in its
+context; if that inspects cls_tc, the compiler loops. For the same reason,
+a standalone family with a constraint premise keeps its user-written kind
+in the separate field famTcConstrainedKind, and not in famTcParent.
+
 However there is an important sharing relationship between
   * the tyConTyVars of the parent Class
   * the tyConTyVars of the associated TyCon
@@ -976,6 +984,11 @@ data TyConDetails =
 
         famTcParent  :: Maybe TyCon,  -- ^ For *associated* type/data families
                                       -- The class tycon in which the family is declared
+                                      -- See Note [Associated families and their parent class]
+
+        famTcConstrainedKind :: Maybe Kind,
+                                      -- ^ For a standalone family with a constraint
+                                      -- premise: its kind as the user wrote it.
                                       -- See Note [Associated families and their parent class]
 
         famTcInj     :: Injectivity   -- ^ is this a type family injective in
@@ -2335,7 +2348,8 @@ mkFamilyTyCon name kind binders nb_eta res_kind resVar flav parent inj
   = mkTyCon name effective_kind binders nb_eta res_kind (constRoles binders Nominal) $
     FamilyTyCon { famTcResVar = resVar
                 , famTcFlav   = flav
-                , famTcParent = effective_parent
+                , famTcParent = classTyCon <$> parent
+                , famTcConstrainedKind = if is_standalone_constrained then Just kind else Nothing
                 , famTcInj    = inj }
   where
     -- Do not force flav here because forkM axiom knots in GHC.IfaceToCore
@@ -2348,15 +2362,6 @@ mkFamilyTyCon name kind binders nb_eta res_kind resVar flav parent inj
       = mkTyConKindWithMatchability unmatchableDataConTy binders res_kind
       | otherwise
       = kind
-
-    effective_parent = case parent of
-      Just cls -> Just (classTyCon cls)
-      Nothing
-        | is_standalone_constrained -> Just domain_carrier
-        | otherwise                 -> Nothing
-
-    domain_carrier =
-      mkSynonymTyCon name kind [] constraintKind [] kind Nothing False False False False
 
 -- | Create a promoted data constructor 'TyCon'
 -- Somewhat dodgily, we give it the same Name
@@ -2658,9 +2663,8 @@ isOpenTypeFamilyTyCon (TyCon { tyConDetails = details })
 -- | Return the canonical constrained kind of a standalone constrained type
 -- family, if any.
 standaloneFamilyConstrainedKind_maybe :: TyCon -> Maybe Kind
-standaloneFamilyConstrainedKind_maybe (TyCon { tyConDetails = FamilyTyCon { famTcParent = Just tc } })
-  | not (isClassTyCon tc)
-  = synTyConRhs_maybe tc
+standaloneFamilyConstrainedKind_maybe (TyCon { tyConDetails = FamilyTyCon { famTcConstrainedKind = mb_kind } })
+  = mb_kind
 standaloneFamilyConstrainedKind_maybe _ = Nothing
 
 isConstrainedFamilyTyCon :: TyCon -> Bool
@@ -2902,7 +2906,7 @@ isImplicitTyCon (TyCon { tyConName = name, tyConDetails = details }) = go detail
     go (PromotedDataCon {}) = True
     go (SynonymTyCon {})    = False
     go (TcTyCon {})         = False
-    go (FamilyTyCon { famTcParent = parent }) = maybe False isClassTyCon parent
+    go (FamilyTyCon { famTcParent = parent }) = isJust parent
     go (AlgTyCon { algTcRhs = rhs })
        | TupleTyCon {} <- rhs = isWiredInName name
        | SumTyCon {} <- rhs   = True
@@ -3355,11 +3359,10 @@ tyConFlavour (TyCon { tyConDetails = details })
                   AbstractTyCon {}   -> AbstractTypeFlavour
 
   | FamilyTyCon { famTcFlav = flav, famTcParent = parent } <- details
-  , let assoc_parent = parent >>= \tc -> if isClassTyCon tc then Just tc else Nothing
   = case flav of
-      DataFamilyTyCon{}          -> OpenFamilyFlavour (IAmData DataType) assoc_parent
-      OpenTypeFamilyTyCon        -> OpenFamilyFlavour IAmType assoc_parent
-      ConstrainedTypeFamilyTyCon -> OpenFamilyFlavour IAmType assoc_parent
+      DataFamilyTyCon{}          -> OpenFamilyFlavour (IAmData DataType) parent
+      OpenTypeFamilyTyCon        -> OpenFamilyFlavour IAmType parent
+      ConstrainedTypeFamilyTyCon -> OpenFamilyFlavour IAmType parent
       ClosedTypeFamilyTyCon{}    -> ClosedTypeFamilyFlavour
 
   | SynonymTyCon {} <- details                  = TypeSynonymFlavour
