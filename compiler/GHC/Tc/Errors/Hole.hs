@@ -84,7 +84,7 @@ import GHC.Data.Maybe
 
 import Control.Arrow ( (&&&) )
 
-import Control.Monad    ( filterM, replicateM, foldM )
+import Control.Monad    ( filterM, replicateM, foldM, guard )
 import Data.Function    ( on )
 import Data.List        ( partition, sort, sortOn, nubBy, isPrefixOf )
 import Data.Graph       ( graphFromEdges, topSort )
@@ -1654,6 +1654,27 @@ depVisParamDom (DepVisFun dom)         = dom
 depVisParamDom (DepVisForEach _ _ dom) = dom
 depVisParamDom (DepVisReqForAll _ dom) = dom
 
+{- Note [Peeled retained binders in abstract refinement fits]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+An abstract refinement fit (`tcDepInstAndCheck`) peels the binders of a
+candidate. It replaces each peeled retained binder `foreach (f :: a -> b)` by
+a template type variable, and it substitutes the peeled type variables in the
+rest of the type. A substitution of `a` must also map every free retained
+binder whose type mentions `a`; see Note [Substituting runtime Id metadata] in
+GHC.Core.TyCo.Subst. A peeled binder is free in the rest of the telescope,
+and it is not in the substitution.
+
+Usually `abstractNativeIndices` replaces each occurrence of the binder before
+the substitution. It cannot replace the head of a term application: in the
+type `forall a b c. (foreach (y :: b) -> c y) -> foreach (f :: a -> b) ->
+foreach (x :: a) -> c (f x)` of a dependent composition, `f` stays in
+`c (f x)`. A later substitution of `a` and `b` then meets `f` with a stale
+type. So `abstract` declines the candidate when a peeled binder remains, and
+`rekind` declines it when a change of kind meets a free peeled binder whose
+type mentions the variable. The candidate then gives no abstract refinement
+fit; the other refinement fits still check it.
+-}
+
 -- | Check a candidate against a dependent hole type with @n_ref@ missing
 -- visible arguments, instantiating invisible binders, visible @forall a ->@
 -- binders, and 'DepFunTy' binders immutably from the expected result.
@@ -1755,14 +1776,15 @@ tcDepInstAndCheck ds_flag hole n_ref orig_hole_ty cand_ty =
       | ForAllTy _ (Bndr tv vis) body <- ty
       , isInvisibleForAllTyFlag vis
       , not (k == n_ref && isForAllTy orig_hole_ty)
-      = case abstractNativeIndices dep_pairs (tyVarKind tv) of
+      = case abstract dep_pairs (tyVarKind tv) of
           Nothing -> return Nothing
           Just k' ->
             let tv'   = if k' `eqType` tyVarKind tv then tv else setTyVarKind tv k'
-                body' = if k' `eqType` tyVarKind tv then body else Subst.substTyWith [tv] [mkTyVarTy tv'] body
-            in peel_cand k (tv' : invis_rev) (tv' : bind_rev) dep_pairs theta_rev vis_rev body'
+            in case rekind dep_pairs tv tv' body of
+                 Nothing    -> return Nothing
+                 Just body' -> peel_cand k (tv' : invis_rev) (tv' : bind_rev) dep_pairs theta_rev vis_rev body'
       | DepFunTy DepFunInvisible bndr body <- ty
-      = case abstractNativeIndices dep_pairs (varType bndr) of
+      = case abstract dep_pairs (varType bndr) of
           Nothing -> return Nothing
           Just dom' ->
             do { nm <- newSysName (mkTyVarOccFS (occNameFS (getOccName bndr)))
@@ -1770,7 +1792,7 @@ tcDepInstAndCheck ds_flag hole n_ref orig_hole_ty cand_ty =
                ; peel_cand k invis_rev (tv : bind_rev) (dep_pairs ++ [(TermVarTy bndr, tv)]) theta_rev vis_rev body }
       | FunTy { ft_af = af, ft_arg = pred_ty, ft_res = body } <- ty
       , not (isVisibleFunArg af)
-      = case abstractNativeIndices dep_pairs pred_ty of
+      = case abstract dep_pairs pred_ty of
           Nothing -> return Nothing
           Just pred' ->
             peel_cand k invis_rev bind_rev dep_pairs (pred' : theta_rev) vis_rev body
@@ -1778,13 +1800,13 @@ tcDepInstAndCheck ds_flag hole n_ref orig_hole_ty cand_ty =
       = case ty of
           FunTy { ft_af = af, ft_arg = arg_ty, ft_res = body }
             | isVisibleFunArg af ->
-              case abstractNativeIndices dep_pairs arg_ty of
+              case abstract dep_pairs arg_ty of
                 Nothing -> return Nothing
                 Just arg' ->
                   peel_cand (k + 1) invis_rev bind_rev dep_pairs theta_rev
                     (DepVisFun arg' : vis_rev) body
           DepFunTy DepFunVisible bndr body ->
-            case abstractNativeIndices dep_pairs (varType bndr) of
+            case abstract dep_pairs (varType bndr) of
               Nothing -> return Nothing
               Just dom' ->
                 do { nm <- newSysName (mkTyVarOccFS (occNameFS (getOccName bndr)))
@@ -1792,20 +1814,46 @@ tcDepInstAndCheck ds_flag hole n_ref orig_hole_ty cand_ty =
                    ; peel_cand (k + 1) invis_rev (tv : bind_rev) (dep_pairs ++ [(TermVarTy bndr, tv)]) theta_rev
                        (DepVisForEach bndr tv dom' : vis_rev) body }
           ForAllTy _ (Bndr tv Required) body ->
-            case abstractNativeIndices dep_pairs (tyVarKind tv) of
+            case abstract dep_pairs (tyVarKind tv) of
               Nothing -> return Nothing
               Just dom' ->
                 let tv'   = if dom' `eqType` tyVarKind tv then tv else setTyVarKind tv dom'
-                    body' = if dom' `eqType` tyVarKind tv then body else Subst.substTyWith [tv] [mkTyVarTy tv'] body
-                in peel_cand (k + 1) invis_rev (tv' : bind_rev) dep_pairs theta_rev
-                     (DepVisReqForAll tv' dom' : vis_rev) body'
+                in case rekind dep_pairs tv tv' body of
+                     Nothing    -> return Nothing
+                     Just body' -> peel_cand (k + 1) invis_rev (tv' : bind_rev) dep_pairs theta_rev
+                                     (DepVisReqForAll tv' dom' : vis_rev) body'
           _ -> return Nothing
       | otherwise
-      = case abstractNativeIndices dep_pairs ty of
+      = case abstract dep_pairs ty of
           Nothing -> return Nothing
           Just res' ->
             let rest_invis = deepInvisTvVars res'
             in return $ Just (reverse invis_rev ++ rest_invis, reverse bind_rev, reverse theta_rev, reverse vis_rev, res')
+
+    -- Replace the peeled retained binders by their template variables. A
+    -- binder can remain as the head of a term application, as in `c (f x)`;
+    -- then the candidate does not fit an abstract refinement.
+    -- See Note [Peeled retained binders in abstract refinement fits].
+    abstract :: [(Type, TyVar)] -> Type -> Maybe Type
+    abstract pairs t = do
+      t' <- abstractNativeIndices pairs t
+      guard (not (anyVarSet (`elemVarSet` peeledBinders pairs) (tyCoVarsOfType t')))
+      return t'
+
+    -- Give a peeled type variable a new kind in the rest of the telescope.
+    -- A free peeled retained binder whose type mentions the variable has no
+    -- entry in this substitution, so the candidate does not fit.
+    -- See Note [Peeled retained binders in abstract refinement fits].
+    rekind :: [(Type, TyVar)] -> TyVar -> TyVar -> Type -> Maybe Type
+    rekind pairs tv tv' body
+      | tyVarKind tv' `eqType` tyVarKind tv = Just body
+      | anyVarSet (\b -> b `elemVarSet` tyCoVarsOfType body && tv `elemVarSet` tyCoVarsOfType (varType b))
+                  (peeledBinders pairs)
+      = Nothing
+      | otherwise = Just (Subst.substTyWith [tv] [mkTyVarTy tv'] body)
+
+    peeledBinders :: [(Type, TyVar)] -> VarSet
+    peeledBinders pairs = mkVarSet [b | (TermVarTy b, _) <- pairs]
 
 depResHead :: Type -> Maybe TyCon
 depResHead ty | Just ty' <- coreView ty = depResHead ty'
