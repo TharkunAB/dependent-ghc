@@ -967,6 +967,11 @@ mkDataConRep platform dc_bang_opts fam_envs wrap_name data_con
       = False                     -- in GHC.Core.TyCon
 
       | late_evidence = True
+      | not (null (dataConRepArgBinders data_con))
+      -- A retained constructor without late evidence uses a wrapper only
+      -- when the user quantifier order differs from the worker order.
+      -- See Note [Retained constructor field telescopes] in GHC.Core.DataCon.
+      = binderVars (dataConUserTyVarBinders data_con) /= univ_tvs ++ ex_tvs
       | otherwise
       = (not new_tycon
                      -- (Most) newtypes have only a worker, with the exception

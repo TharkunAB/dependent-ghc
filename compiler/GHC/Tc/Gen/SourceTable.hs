@@ -4464,7 +4464,7 @@ publishPlainRecordFieldSelector con idx owner = do
       let tc = dataConTyCon con
           (telescope, body) = splitForAllForAllTyBinders (varType owner)
       guard (isVanillaAlgTyCon tc && isLiftedDataOrNewTyCon tc && [con] == tyConDataCons tc
-             && null (dataConRepArgBinders con))
+             && isVanillaDataCon con && null (dataConRepArgBinders con))
       binders <- traverse ordinaryCaseBinder telescope
       (domain, result) <- caseArrow body
       (tc', args) <- caseDatatype domain

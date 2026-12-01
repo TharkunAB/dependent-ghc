@@ -2162,9 +2162,19 @@ exprIsConAppFor_maybe mode ise@(ISE in_scope id_unf) expr
       where
         (ty_args, val_args) = splitAtList (dataConUnivAndExTyCoVars dc) args
         (in_scope', floats', val_args') = foldr do_one (in_scope, nilOL, []) $
-                                          zipEqual str_marks val_args
+                                          pair_marks str_marks val_args
         str_marks = drop co_arity (dataConRepStrictness dc)
         co_arity = count isCoVar (dataConExTyCoVars dc)
+        -- Retained constructors with late evidence can interleave type
+        -- arguments among value fields; keep them as NotMarkedStrict.
+        pair_marks marks (arg : rest)
+          | isTypeArg arg = (NotMarkedStrict, arg) : pair_marks marks rest
+        pair_marks (m : marks) (arg : rest)
+          = (m, arg) : pair_marks marks rest
+        pair_marks [] [] = []
+        pair_marks marks rest
+          = pprPanic "mkFieldSeqFloats: arity mismatch"
+              (ppr dc $$ ppr marks $$ ppr rest)
         do_one (str, arg) (in_scope,floats,args)
           | NotMarkedStrict <- str   = no_seq
           | exprIsHNF arg            = no_seq
