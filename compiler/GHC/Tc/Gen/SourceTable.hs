@@ -42,7 +42,7 @@ import GHC.Builtin.PrimOps (PrimOp(DataToTagLargeOp, DataToTagSmallOp))
 import GHC.Builtin.WiredIn.Types
   ( nilDataCon, consDataCon, boolTy, falseDataCon, trueDataCon, charTy, integerTy, integerTyConName
   , listTyCon, manyDataConTy, matchableDataConTy, mkListTy, mkTupleTy, promotedTupleDataCon, tupleDataCon, tupleTyCon
-  , unmatchableDataConTy )
+  , unboxedUnitTy, unmatchableDataConTy )
 import GHC.Core (CoreRule(..), isAutoRule, maybeUnfoldingTemplate, ruleActivation)
 import qualified GHC.Core as Core
 import GHC.Core.CharCase (certDefault, certOwner, certResultType, certRows, certify, charCaseResultType)
@@ -123,7 +123,7 @@ import GHC.Types.Avail (availsToNameSet)
 import GHC.Types.Basic (LeftOrRight(..), Origin(..), SourceTableOrigin(..), UnfoldingSource(VanillaSrc), isMarkedCbv, pickLR)
 import GHC.Types.Error (errorsFound)
 import GHC.Types.Id
-  ( globaliseId, idArity, idCbvMarks_maybe, idCoreRules, idInfo, idInlineActivation, idInlinePragma, idMult, idName
+  ( globaliseId, idArity, idCbvMarks_maybe, idCoreRules, idInfo, idInlineActivation, idInlinePragma, idJoinArity, idMult, idName
   , idUnfolding, isClassOpId_maybe, isDataConId_maybe, isDataConWorkId_maybe, isJoinId, isPrimOpId_maybe
   , mkLocalId, mkSysLocal, mkSysLocalM, mkVanillaGlobal, realIdUnfolding, setIdExported, setIdInfo, setIdType, setSourceMethodIds
   , sourceLiteralCons_maybe, sourceMethodAliases, sourceMethodDFunClass, sourceMethodTarget_maybe, sourceTableId_maybe )
@@ -2881,6 +2881,7 @@ data BranchState = BranchState
   , bs_aliases :: [(Id, Id)]
   , bs_known   :: [(Id, (DataCon, [Type], [Id]))]
   , bs_lets    :: [(Id, Core.CoreExpr)]
+  , bs_joins   :: [(Id, ([Core.CoreBndr], Core.CoreExpr))]
   , bs_susps   :: [(Id, (Type, CoreRhs))]
   , bs_projs   :: [(Id, CoreRhs)]
   }
@@ -2911,7 +2912,15 @@ compileCoreEquations spec owner original_rhs = do
     (terms, init_aliases, mb_local_worker, target_loop, unboxed_pair_mode, body0) <-
       unwrapWorkerWrapper parameters prefix_terms domains result raw_body
     let eff_result = maybe result (\l -> mkTupleTy Unboxed [l, l]) unboxed_pair_mode
-        init_st = BranchState (mkInScopeSet (exprsFreeVars [rhs0])) True (map PatVar terms) init_aliases [] [] [] []
+        init_st = BranchState (mkInScopeSet (exprsFreeVars [rhs0])) True (map PatVar terms) init_aliases [] [] [] [] []
+
+        joinArgMatches p a
+          | isTyVar p = Core.isTypeArg a
+          | isCoVar p = Core.isCoArg a
+          | isId p    = not (Core.isTyCoArg a) &&
+                        (definitelyLiftedType (varType p) ||
+                         (varType p `eqType` unboxedUnitTy && case a of { Core.Var _ -> True; _ -> False }))
+          | otherwise = False
 
         descend st raw_e
           | Just (st_nt, nt_body) <- exposeNewtypeUnwrap public public_kind st (stripTicksE isSourceBreakpoint raw_e)
@@ -2924,7 +2933,16 @@ compileCoreEquations spec owner original_rhs = do
             Core.Let (Core.NonRec b _) rest
               | isId b, not (isUnliftedType (varType b)), not (isJoinId b)
               , not (b `elemVarSet` exprsFreeVars [rest]) -> descend st rest
-            Core.Let (Core.NonRec j _) rest | isJoinId j -> descend st rest
+            Core.Let (Core.NonRec j j_rhs) rest | isJoinId j ->
+              let clean_rhs = stripTicksE isSourceBreakpoint j_rhs
+                  j_arity = idJoinArity j
+                  (all_j_params, all_j_body) = Core.collectBinders clean_rhs
+                  st' | not (j `elemVarSet` exprsFreeVars [clean_rhs])
+                      , lengthAtLeast all_j_params j_arity
+                      , let (j_params, extra_params) = splitAt j_arity all_j_params
+                      = st { bs_joins = (j, (j_params, Core.mkLams extra_params all_j_body)) : bs_joins st }
+                      | otherwise = st
+              in descend st' rest
             Core.Let (Core.NonRec b (Core.Var target)) rest
               | isId b, isId target, b /= target, not (isJoinId b), not (scoped b)
               , isNothing (lookup b (bs_aliases st)), varType b `eqType` varType target
@@ -2991,7 +3009,19 @@ compileCoreEquations spec owner original_rhs = do
                               rhsHasPredicateGuard no_rhs || rhsHasPredicateGuard yes_rhs))
                   pure ([CompiledCoreRow (bs_pats st) (RhsGuard guard_spec no_rhs yes_rhs)], b1 || b2)
 
-            _ | not (bs_root st), isJust (matchAbsurdLeaf (bs_aliases st) scoped body) -> pure ([], False)
+            _ | (Core.Var j, args) <- Core.collectArgs body
+              , Just (j_params, j_body) <- lookup j (bs_joins st)
+              , equalLength j_params args
+              , and (zipWith joinArgMatches j_params args) ->
+                  let inlined
+                        | null j_params = j_body
+                        | otherwise =
+                            let in_scope = mkInScopeSet (exprsFreeVars (j_body : args))
+                                sub = CoreSubst.mkOpenSubst in_scope (zip j_params args)
+                            in CoreSubst.substExpr sub j_body
+                      st_jump = st { bs_joins = filter ((/= j) . fst) (bs_joins st) }
+                  in descend st_jump inlined
+              | not (bs_root st), isJust (matchAbsurdLeaf (bs_aliases st) scoped body) -> pure ([], False)
               | not (bs_root st) || ccs_allow_zero_cases spec -> do
                   (leaf, used_b) <- checkLeaf [] False True st eff_result body
                   guard ((null (bs_susps st) || rhsHasTupleProj leaf) &&
