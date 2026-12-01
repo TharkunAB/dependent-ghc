@@ -7809,9 +7809,17 @@ expr_to_type earg =
       -- The type argument is not guarded with the `type` herald, or perhaps
       -- only parts of it are, e.g. `vfun (Maybe Int)` or `vfun (Maybe (type Int))`.
       -- Apply a recursive T2T transformation, preserving `data` heralds.
-      HsWC [] <$> go False earg
+      HsWC [] <$> go False (strip_plain_pars earg)
         <* failIfErrsM   -- Suppress unhelpful errors that arise after a failed T2T
   where
+    -- Like upstream, drop the outer parentheses of the argument, so that
+    -- (-42) gives the type -42 (test T26861). Keep a parenthesis with a
+    -- data herald, because 'go' reads the herald from it.
+    strip_plain_pars :: LHsExpr GhcRn -> LHsExpr GhcRn
+    strip_plain_pars (L l (HsPar _ e))
+      | not (is_data_herald_par l) = strip_plain_pars e
+    strip_plain_pars e = e
+
     is_data_herald_par :: SrcSpanAnnA -> Bool
     is_data_herald_par (EpAnn _ items _) =
       any is_herald_mark items
