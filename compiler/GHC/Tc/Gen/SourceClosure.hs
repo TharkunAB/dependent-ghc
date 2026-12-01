@@ -84,7 +84,8 @@ import GHC.Tc.Utils.TcType (isTyFamFree)
 import GHC.Types.Avail (availsToNameSet)
 import GHC.Types.Basic (SourceTableOrigin(NominalSourceTable))
 import GHC.Types.Id
-  ( Id, idCoreRules, idDetails, idName, isDataConWorkId_maybe, isDataConWrapId_maybe, isJoinId
+  ( Id, idCoreRules, idDetails, idName, isClassOpId_maybe, isDFunId, isDataConWorkId_maybe
+  , isDataConWrapId_maybe, isFCallId, isJoinId, isPrimOpId_maybe
   , mkLocalCoVar, mkLocalId, setIdExported, sourceTableId_maybe )
 import GHC.Types.Id.Info (IdDetails(CheckedClosureSourceTableId, SourceTableId, VanillaId))
 import GHC.Types.Id.Make (DataConBangOpts(FixedBangOpts))
@@ -2259,6 +2260,11 @@ refreshImportedCallees env is_imported exprs = do
       && isNothing (sourceTableId_maybe v)
       && isNothing (isDataConWorkId_maybe v)
       && isNothing (isDataConWrapId_maybe v)
+      && isNothing (isClassOpId_maybe v)
+      && isNothing (isPrimOpId_maybe v)
+      && not (isDFunId v)
+      && not (isFCallId v)
+      && not (v `hasKey` patErrorIdKey)
       && is_imported (idName v)
 
 {- Note [Mutually recursive indexed source tables]
@@ -2350,7 +2356,7 @@ publishCheckedSourceClosures original_binds final_binds final_types = do
         original = map (safeSimpleOptBind opts) unoptimized
         final = stripBreakpointTicks final_binds
         unopt_env = mkBindEnv unoptimized; orig_env = mkBindEnv original; fin_env = mkBindEnv final
-    imp_callees <- refreshImportedCallees env ((/= here) . nameModule_maybe) (map snd original)
+    imp_callees <- refreshImportedCallees env (ordinaryImport rdr_env) (map snd original)
     let floated v = isFloatedConstructorHelper ((`elemNameSet` exported) . idName) fin_env v || isPatErrorHelper fin_env v
         lookupLocal name = case lookupTypeEnv final_types name of
           Just (AnId actual) | idName actual == name, nameModule_maybe name == here -> Just actual
@@ -2402,7 +2408,7 @@ sourceEarlyClosureTables group_owners definitions = do
           public tc = available (tyConName tc)
           orig_pairs = map (safeSimpleOptBind (initSimpleOpts dflags)) (nonDetNameEnvElts definitions)
           orig_env = mkBindEnv orig_pairs
-      imp_callees <- refreshImportedCallees env ((/= here) . nameModule_maybe) (map snd orig_pairs)
+      imp_callees <- refreshImportedCallees env (ordinaryImport rdr_env) (map snd orig_pairs)
       let in_group_set = mkNameSet (map idName group_owners)
           lookupDef name = fst <$> lookupNameEnv definitions name
           lookupOwner v = do

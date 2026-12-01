@@ -24,12 +24,14 @@ import GHC.Unit.Home.ModInfo (hm_iface)
 import GHC.Iface.Env (lookupOrig)
 import GHC.Iface.Load (findAndReadIface)
 import GHC.Iface.Syntax
+import GHC.Iface.Type (IfaceType(IfaceForAllTy, IfaceTyConApp))
 import GHC.IfaceToCore (tcIfaceExpr, tcIfaceGlobal, tcTopIfaceBindings)
 import GHC.Tc.Gen.SourceTable
-  ( CaseTableScope(..), caseTablesFromCore, publishCheckedMapMethodsWith, publishListFoldMethodsWith )
+  ( CaseTableScope(..), caseTablesFromCore, isEligibleSourceDFun
+  , publishCheckedMapMethodsWith, publishListFoldMethodsWith )
 import GHC.Tc.Utils.Monad
 import GHC.Types.Basic (SourceTableOrigin(NominalSourceTable))
-import GHC.Types.Id (idName, isDFunId, isDataConId_maybe, realIdUnfolding, sourceTableId_maybe)
+import GHC.Types.Id (idName, isClassOpId_maybe, isDFunId, isDataConId_maybe, realIdUnfolding, sourceTableId_maybe)
 import GHC.Types.Id.Info (IdDetails(DFunId, SourceTableId))
 import GHC.Types.InlinePragma (isNeverActive)
 import GHC.Types.Name (getOccName, isExternalName, nameModule_maybe)
@@ -184,7 +186,9 @@ certifyImportedModule hsc_env mod
                                            | (_, uid, GWIB name NotBoot) <- Set.toList (dep_direct_mods (mi_deps iface))
                                            , uid == toUnitId (moduleUnit mod) ]
                     callee_mods = moduleSetElts $ mkModuleSet
-                      [ m | (_, e) <- pairs, v <- exprSomeFreeVarsList isCallee e
+                      [ m | (b, e) <- pairs
+                          , not (isDFunId b) || isEligibleSourceDFun b
+                          , v <- exprSomeFreeVarsList isCallee e
                           , Just m <- [nameModule_maybe (idName v)], below m ]
                 liftIO $ mapM_ (certifyImportedModule hsc_env) callee_mods
                 -- Do not force the things of the external package state: the
@@ -257,7 +261,10 @@ certifyImportedModule hsc_env mod
   where
     doc = text "imported source tables"
     loc = realSrcLocSpan (mkRealSrcLoc (fsLit "<imported source tables>") 1 1)
-    isCallee v = isId v && isExternalName (idName v) && isNothing (isDataConId_maybe v)
+    isCallee v = isId v && isExternalName (idName v)
+                 && isNothing (isDataConId_maybe v)
+                 && not (isDFunId v)
+                 && isNothing (isClassOpId_maybe v)
     isUserRule r = ifRuleKind r `notElem` [IfaceAutoRule, IfaceRetainedAutoRule]
                    && not (isNeverActive (ifActivation r))
 
@@ -288,19 +295,24 @@ importedModuleCore home iface = do
       if nm `elemNameEnv` core_env then pure Nothing else do
         thing <- tcIfaceGlobal nm
         case thing of
-          AnId dfun
-            | Just rhs_e <- maybeUnfoldingTemplate (realIdUnfolding dfun) -> pure (Just (dfun, rhs_e))
-            | null bs -> do
+          AnId dfun | isEligibleSourceDFun dfun -> case maybeUnfoldingTemplate (realIdUnfolding dfun) of
+            Just rhs_e -> pure (Just (dfun, rhs_e))
+            Nothing | null bs -> do
                 let (_, _, cls, pred_tys) = tcSplitDFunTy (varType dfun)
                 ops' <- mapM tcIfaceExpr ops
                 pure (Just (dfun, mkConApp (classDataCon cls) (map Type pred_tys ++ ops')))
+            Nothing -> pure Nothing
           _ -> pure Nothing
     pure $ [(b, unalias (unitNameSet (idName b)) e) | (b, e) <- pairs, isExternalName (idName b)]
         ++ dfun_pairs
   where
+    noIfaceContext (IfaceForAllTy _ _ t) = noIfaceContext t
+    noIfaceContext (IfaceTyConApp _ _)   = True
+    noIfaceContext _                     = False
     dfun_decls = [ (name, bs, ops)
-                 | (_, IfaceId { ifName = name, ifIdDetails = dets, ifIdInfo = items }) <- mi_decls iface
+                 | (_, IfaceId { ifName = name, ifType = ty, ifIdDetails = dets, ifIdInfo = items }) <- mi_decls iface
                  , case dets of { IfDFunId -> True; IfSourceDFunId{} -> True; _ -> False }
+                 , noIfaceContext ty
                  , HsUnfold _ (IfDFunUnfold bs ops) <- items ]
     templates = [ (name, template)
                 | (_, IfaceId { ifName = name, ifIdInfo = items }) <- mi_decls iface
