@@ -755,13 +755,17 @@ tc_pat scaled_exp_pat_ty@(Scaled w_pat exp_pat_ty) penv ps_pat thing_inside =
 
     VarPat x (L l name) -> do
       { (wrap, id) <- tcPatBndr penv name scaled_exp_pat_ty
-      ; let extend | isSystemName name, isUnderscore (nameOccName name)
+      ; let name_span = nameSrcSpan name
+            extend | isSystemName name, isUnderscore (nameOccName name)
                    = tcExtendIdEnv1 name id
-                   | (isSystemName name || isGeneratedSrcSpan (nameSrcSpan name))
+                   | isGeneratedSrcSpan name_span ||
+                     (isSystemName name && not (isGoodSrcSpan name_span))
                    , name == idName id = tcExtendGeneratedIdEnv id
                    | otherwise = tcExtendIdEnv1 name id
             -- Generated patterns have no source binder to report.
             -- See Note [Wildcard retained binders] in GHC.Tc.Gen.Match.
+            -- A Template Haskell splice gives a NameU binder a System
+            -- Name at the splice location. That binder is source code.
       ; res <- tcCheckUsage name w_pat (extend thing_inside)
       ; pat_ty <- readExpType exp_pat_ty
       ; return (mkHsWrapPat wrap (VarPat x (L l id)) pat_ty, res) }
