@@ -6,7 +6,7 @@ module Main (main, originalChoice, specializedChoice) where
 import Data.Kind (Type)
 import Data.Proxy (Proxy(..))
 import Data.Type.Equality ((:~:)(Refl), sym, trans)
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import DownstreamInstance ()
 import ResultFunctor
 import UniversalResultProof (MappedResult, fmapRight, originalRuntime)

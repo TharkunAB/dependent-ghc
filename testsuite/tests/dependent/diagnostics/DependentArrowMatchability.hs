@@ -6,7 +6,8 @@ import Data.Kind (Type)
 import Data.Proxy (Proxy)
 import Data.Type.Equality ((:~:)(Refl))
 import qualified DependentArrowProvider as P
-import GHC.Exts (FUN, M, U, Matchability, Multiplicity(Many))
+import GHC.Exts (FUN, Multiplicity(Many))
+import GHC.Matchability (M, U, Matchability)
 
 -- | Fix the written arrow to M from a datatype constructor.
 type ImportedM = P.D (Type -> Type) Maybe

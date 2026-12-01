@@ -5,7 +5,8 @@ import Data.Kind (Type)
 
 #if defined(INVERSE)
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (FUN, U, Multiplicity(Many))
+import GHC.Exts (FUN, Multiplicity(Many))
+import GHC.Matchability (U)
 
 bad :: forall (f :: FUN @U 'Many Type Type) a b. (f a ~ f b) => a :~: b
 bad = Refl
@@ -15,7 +16,8 @@ import NativeClosedMatchabilityProvider (FixedNullary)
 type family Interpret (b :: Bool) :: FixedNullary
 type instance Interpret 'True = Maybe
 #else
-import GHC.Exts (FUN, M, U, Multiplicity(Many))
+import GHC.Exts (FUN, Multiplicity(Many))
+import GHC.Matchability (M, U)
 import NativeClosedMatchabilityProvider (K)
 
 data Bridge (k :: Type) (f :: k) (g :: k)

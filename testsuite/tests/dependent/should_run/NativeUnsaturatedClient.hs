@@ -4,7 +4,8 @@ module NativeUnsaturatedClient where
 
 import Data.Kind (Type)
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (FUN, M, U, Multiplicity(Many))
+import GHC.Exts (FUN, Multiplicity(Many))
+import GHC.Matchability (M, U)
 import NativeUnsaturatedProvider (Callback, Same, ForwardMap, WrittenMap, NamedMap)
 
 type Alias a = Callback a

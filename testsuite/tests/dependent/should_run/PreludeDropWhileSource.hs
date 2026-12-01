@@ -2,7 +2,7 @@
 {-# OPTIONS_GHC -fno-enable-rewrite-rules #-}
 module PreludeDropWhileSource (Suffix, Rejoined) where
 
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import PreludeAppendLengthSource (Appended)
 
 -- | Use the installed suffix function in a type.

@@ -2,7 +2,7 @@
 module NativeUnsaturatedInvisibleRequiredOff where
 
 import Data.Kind (Type)
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import InvisibleFamily (Required)
 
 type Carry :: (forall k -> @U k %U -> Type) -> Type

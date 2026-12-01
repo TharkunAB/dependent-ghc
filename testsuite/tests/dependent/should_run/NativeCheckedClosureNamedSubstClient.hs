@@ -3,7 +3,7 @@ module NativeCheckedClosureNamedSubstClient where
 
 import Data.Kind (Type)
 import Data.Type.Equality ((:~:) (Refl))
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import qualified NativeCheckedClosureNamedSubstProvider as M
 
 type Step :: forall (g :: M.Ctx) (a :: M.Ty). M.Term g a -> M.Term g a -> Type

@@ -4,7 +4,7 @@
 module RAE_T32a where
 
 import Data.Kind
-import GHC.Exts (M)
+import GHC.Matchability (M)
 
 data family Sing (k :: Type) :: k -> Type
 

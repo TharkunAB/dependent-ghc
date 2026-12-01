@@ -1,7 +1,7 @@
 {-# LANGUAGE DependentTypes, ListTuplePuns, Modifiers #-}
 module NativeOpenConcreteGuardedListStrictFail where
 
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import NativeOpenConcreteGuardedListStrictLib (dropBool)
 
 type DropBool :: (Bool %U -> Bool) %U -> [Bool] %U -> [Bool]

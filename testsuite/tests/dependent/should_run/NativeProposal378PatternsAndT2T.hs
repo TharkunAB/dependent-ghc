@@ -9,7 +9,7 @@ import Data.Kind (Type)
 import Data.Proxy (Proxy (..))
 import Data.Type.Equality ((:~:) (Refl))
 import GHC.Exists
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import GHC.Sigma (Sigma (Pair))
 import GHC.Types (Matchability)
 import NativeProposal378PatternsAndT2TProvider

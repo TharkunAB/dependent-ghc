@@ -2,7 +2,7 @@
 {-# OPTIONS_GHC -fno-enable-rewrite-rules #-}
 module PreludeSpanSource (Span, SpanPrefix, SpanSuffix) where
 
-import GHC.Exts (U)
+import GHC.Matchability (U)
 
 -- | Use the installed pair-producing function in a type.
 type Span :: (a %U -> Bool) -> [a] -> ([a], [a])

@@ -4,7 +4,7 @@ module NativeTypeLambdaReify where
 import qualified Data.Kind as K
 import Data.Proxy (Proxy(..))
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import Language.Haskell.TH
 import Language.Haskell.TH.Syntax (addModFinalizer, mkNameG_tc)
 import System.Directory (doesFileExist, removeFile)

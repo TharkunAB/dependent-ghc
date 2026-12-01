@@ -9,7 +9,7 @@ import Control.Exception (ErrorCall, displayException, evaluate, try)
 import Data.Kind (Type)
 import Data.List (isPrefixOf)
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import qualified NativeCheckedClosureProvider as P
 import qualified NativeCheckedClosureDoubleProvider as DP
 import qualified NativeCheckedClosureDoubleNamed as DN

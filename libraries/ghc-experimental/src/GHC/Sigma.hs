@@ -10,7 +10,8 @@
 -- | Retained dependent pairs used by the experimental sum syntax.
 module GHC.Sigma (Sigma(..), first (..), second, withSigma) where
 
-import GHC.Internal.Types (Type, U)
+import GHC.Internal.Types (Type)
+import GHC.Matchability (U)
 
 -- | A runtime witness paired with a payload at that witness.
 data Sigma (a :: Type) (p :: a %U -> Type) where

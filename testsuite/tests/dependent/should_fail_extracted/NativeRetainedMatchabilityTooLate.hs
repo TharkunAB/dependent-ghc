@@ -1,6 +1,6 @@
 {-# LANGUAGE DependentTypes, ListTuplePuns #-}
 module NativeRetainedMatchabilityTooLate where
-import GHC.Exts (Matchability, U)
+import GHC.Matchability (Matchability, U)
 
 data Witness (ma :: Matchability) where
     UnmatchableWitness :: Witness U

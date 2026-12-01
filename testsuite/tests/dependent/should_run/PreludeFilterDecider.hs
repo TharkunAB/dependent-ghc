@@ -4,7 +4,7 @@ module PreludeFilterDecider
     ( FilterDecider(..), SomeFilterDecider(..), DecidedFilterBound(..)
     , Always, negationDecider, alwaysDecider, packDecidedBound, showDecidedBound ) where
 
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import PreludeFilterLengthProof (AtMost)
 import PreludeFilterRuntime (BooleanResult(..), negationResult, runtimeFilterBoundWith)
 import PreludeFilterSource (FilterWith, Negation)

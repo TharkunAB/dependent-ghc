@@ -1,7 +1,7 @@
 {-# LANGUAGE DataKinds, DependentTypes, ListTuplePuns, Modifiers, StandaloneKindSignatures #-}
 module PreludeMapLengthSource (Count, Mapped) where
 
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import qualified Prelude as P
 import qualified PreludeMapLengthSize as S
 

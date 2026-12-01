@@ -7,7 +7,7 @@ module NativeTypeLambdaScope
   ) where
 import Data.Kind (Type)
 import Data.Proxy (Proxy)
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import TypeLambda (Fields, Map)
 
 type ApplyTwo :: (Type %U -> Type %U -> Type) -> Type -> Type -> Type

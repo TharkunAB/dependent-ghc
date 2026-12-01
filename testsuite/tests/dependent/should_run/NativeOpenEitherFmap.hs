@@ -8,7 +8,7 @@ import Data.Kind (Type)
 import Data.Proxy (Proxy(..))
 import Data.Type.Equality ((:~:)(Refl))
 import DownstreamInstance ()
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import NativeOpenEitherFmapBranch (branchProof, literalArrowProof, nestedRightProof, userExample)
 import qualified OrdinaryEitherMapping
 import PreludeFmapEitherProof (MappedEither, example)

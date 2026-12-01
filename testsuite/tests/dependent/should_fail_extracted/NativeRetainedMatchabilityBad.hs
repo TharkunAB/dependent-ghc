@@ -1,6 +1,6 @@
 {-# LANGUAGE DependentTypes, ListTuplePuns #-}
 module NativeRetainedMatchabilityBad where
-import GHC.Exts (M)
+import GHC.Matchability (M)
 
 data Reading (tag :: Bool) (m :: Maybe a) = Reading Int
 

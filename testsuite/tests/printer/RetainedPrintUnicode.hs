@@ -5,7 +5,7 @@
 
 module RetainedPrintUnicode where
 
-import GHC.Exts (U)
+import GHC.Matchability (U)
 
 keep ∷ foreach -- Retain this Boolean argument.
     (b ∷ Bool)

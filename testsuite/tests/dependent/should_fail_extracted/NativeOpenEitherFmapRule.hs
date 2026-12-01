@@ -5,7 +5,7 @@ module NativeOpenEitherFmapRule where
 import CheckedEitherInput (Input)
 import Data.Proxy (Proxy)
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import PreludeFmapEitherProof (MappedEither)
 
 {-# RULES "fmap/either/branch" [~1] forall f (x :: Either Bool a). fmap f x = Left False #-}

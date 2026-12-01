@@ -1,7 +1,7 @@
 {-# LANGUAGE DependentTypes, ListTuplePuns, KindSignatures, Modifiers, TypeFamilies #-}
 module NativeTypeCaseSynonymCatchAll where
 import Data.Kind (Type)
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import NativeTypeCaseHeadProvider (Forget)
 type Identity a = a
 type Indirect a = Identity a

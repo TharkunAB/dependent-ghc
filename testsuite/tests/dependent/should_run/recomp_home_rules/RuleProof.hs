@@ -5,7 +5,7 @@ import Data.Kind (Type)
 import Data.Proxy (Proxy)
 import Data.Type.Equality ((:~:)(Refl))
 import FoldProvider (fold)
-import GHC.Exts (Matchability(Matchable), U)
+import GHC.Matchability (Matchability(Matchable), U)
 import RuleBridge (value)
 
 type Callback (f :: Type %('Matchable) -> Type) = f Bool

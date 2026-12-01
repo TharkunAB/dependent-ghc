@@ -3,7 +3,7 @@ module PreludeMappingProof (mapNothing (..), mapJust (..), mapTwice (..), exampl
 
 import Data.Proxy (Proxy(..))
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import Prelude
 
 -- | Use the installed Functor Maybe instance with an abstract callback.

@@ -2,7 +2,7 @@
 module NativePercentArrowPprLost where
 import Data.Kind (Type)
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (U)
+import GHC.Matchability (U)
 
 type Recovered :: (a -> b) -> [a] -> [b]
 type family Recovered f xs where

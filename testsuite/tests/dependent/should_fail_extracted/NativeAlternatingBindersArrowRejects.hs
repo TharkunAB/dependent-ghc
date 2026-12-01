@@ -2,7 +2,7 @@
 {-# LANGUAGE PolyKinds, RequiredTypeArguments, ScopedTypeVariables, TypeAbstractions #-}
 module NativeAlternatingBindersArrowRejects where
 
-import GHC.Exts (M)
+import GHC.Matchability (M)
 
 data Payload (tag :: Bool) (m :: Maybe a) = Payload Int
 

@@ -4,7 +4,7 @@
 module T12088sg3 where
 
 import Data.Kind (Type)
-import GHC.Exts (M, U)
+import GHC.Matchability (M, U)
 
 type family Promote (k :: Type) :: Type
 type family PromoteX (a :: k) :: Promote k

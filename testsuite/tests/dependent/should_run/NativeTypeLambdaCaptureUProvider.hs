@@ -6,7 +6,7 @@ module NativeTypeLambdaCaptureUProvider where
 import Data.Kind (Type)
 import Data.Proxy (Proxy (Proxy))
 import Data.Type.Equality ((:~:) (Refl))
-import GHC.Exts (M, U)
+import GHC.Matchability (M, U)
 
 type LeibnizU (x :: a) (y :: a) = forall (p :: a %U -> Type). p x -> p y
 

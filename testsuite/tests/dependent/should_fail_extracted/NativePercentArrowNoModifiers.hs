@@ -1,4 +1,4 @@
 {-# LANGUAGE LinearTypes, NoModifiers #-}
 module NativePercentArrowNoModifiers where
-import GHC.Exts (U)
+import GHC.Matchability (U)
 type Bad = Int %U -> Bool

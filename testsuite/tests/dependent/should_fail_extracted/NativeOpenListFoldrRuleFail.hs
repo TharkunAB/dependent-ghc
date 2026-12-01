@@ -5,7 +5,7 @@ module NativeOpenListFoldrRuleFail where
 
 import Data.Proxy (Proxy)
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import ListFoldrSource (Folded)
 import qualified NativeOpenListFoldrProducer as F
 import PreludeAppendLengthSource (Appended)

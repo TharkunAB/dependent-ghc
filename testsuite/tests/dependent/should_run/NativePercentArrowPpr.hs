@@ -2,7 +2,7 @@
 module NativePercentArrowPpr (Map, Recovered, Callback, checked) where
 import Data.Kind (Type)
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (Matchability(Unmatchable), U)
+import GHC.Matchability (Matchability(Unmatchable), U)
 
 type Map :: (a %Unmatchable -> b) -> [a] -> [b]
 type family Map f xs where

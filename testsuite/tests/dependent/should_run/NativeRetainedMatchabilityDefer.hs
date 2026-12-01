@@ -1,7 +1,7 @@
 {-# LANGUAGE DependentTypes, ListTuplePuns #-}
 {-# OPTIONS_GHC -fdefer-type-errors -Wno-deferred-type-errors #-}
 module NativeRetainedMatchabilityDefer where
-import GHC.Exts (M)
+import GHC.Matchability (M)
 import NativeRetainedMatchabilityRetained (Reading)
 
 badOrdinary :: Int %M -> Int

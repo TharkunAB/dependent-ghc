@@ -5,7 +5,8 @@ module DependentArrowMatchabilityFail where
 import Data.Kind (Type)
 import DependentArrowMatchability (AppliedDefault)
 import qualified DependentArrowProvider as P
-import GHC.Exts (FUN, M, U, Multiplicity(Many))
+import GHC.Exts (FUN, Multiplicity(Many))
+import GHC.Matchability (M, U)
 
 -- | Reject mismatched explicit matchability arguments.
 type BadMaybeU = P.D (FUN @U 'Many Type Type) Maybe

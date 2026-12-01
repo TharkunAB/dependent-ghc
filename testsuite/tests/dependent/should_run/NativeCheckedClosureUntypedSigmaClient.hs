@@ -2,7 +2,7 @@
 module NativeCheckedClosureUntypedSigmaClient where
 
 import Data.Type.Equality ((:~:) (Refl))
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import GHC.Types (Matchability)
 import qualified NativeCheckedClosureUntypedSigmaProvider as U
 

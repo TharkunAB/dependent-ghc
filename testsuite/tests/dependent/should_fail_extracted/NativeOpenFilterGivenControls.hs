@@ -7,7 +7,7 @@ import Data.Coerce (Coercible, coerce)
 import Data.Kind (Type)
 import Data.Proxy (Proxy)
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import PreludeFilterSource (FilterWith)
 
 withoutResult :: forall a (p :: a %U -> Bool) (x :: a) (xs :: [a]).

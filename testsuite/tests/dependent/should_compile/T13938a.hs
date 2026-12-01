@@ -14,7 +14,7 @@
 module T13938a where
 
 import Data.Kind (Type)
-import GHC.Exts (M)
+import GHC.Matchability (M)
 
 data family Sing (a :: k)
 data instance Sing (z :: [a]) where

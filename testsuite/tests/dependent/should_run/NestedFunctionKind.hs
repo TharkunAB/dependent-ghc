@@ -4,7 +4,7 @@
 module NestedFunctionKind (type (~>), Demote) where
 
 import Data.Kind (Type)
-import GHC.Exts (M)
+import GHC.Matchability (M)
 
 -- | Represent the domain and result of a type-level function.
 data TyFun :: Type -> Type -> Type

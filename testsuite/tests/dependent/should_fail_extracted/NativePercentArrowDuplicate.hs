@@ -1,4 +1,4 @@
 {-# LANGUAGE Modifiers #-}
 module NativePercentArrowDuplicate where
-import GHC.Exts (M, U)
+import GHC.Matchability (M, U)
 type Bad = Int %M %U -> Bool

@@ -1,6 +1,6 @@
 {-# LANGUAGE BangPatterns, DependentTypes, ListTuplePuns #-}
 module NativeRetainedMatchabilityRetained where
-import GHC.Exts (Matchability, U)
+import GHC.Matchability (Matchability, U)
 
 data Reading (tag :: Bool) (m :: Maybe a) = Reading Int
 

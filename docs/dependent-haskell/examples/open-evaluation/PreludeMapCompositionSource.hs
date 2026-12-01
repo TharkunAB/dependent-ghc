@@ -1,7 +1,7 @@
 {-# LANGUAGE DataKinds, DependentTypes, ListTuplePuns, Modifiers, StandaloneKindSignatures #-}
 module PreludeMapCompositionSource (ComposedMap) where
 
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import qualified Prelude as P
 import PreludeMapLengthSource (Mapped)
 

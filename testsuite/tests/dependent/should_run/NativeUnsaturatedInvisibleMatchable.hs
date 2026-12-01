@@ -2,7 +2,7 @@
 {-# LANGUAGE StandaloneKindSignatures, TypeAbstractions, TypeFamilies #-}
 module NativeUnsaturatedInvisibleMatchable where
 import Data.Kind (Type)
-import GHC.Exts (M, U)
+import GHC.Matchability (M, U)
 import InvisibleFamily (PickVisible, ReadAt, Required)
 
 type Bad :: forall k. @M k

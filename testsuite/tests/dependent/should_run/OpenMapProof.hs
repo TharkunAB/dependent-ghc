@@ -4,7 +4,7 @@ module OpenMapProof (eachEmpty, eachCons, negateHead, redStops, ordinaryRedStops
 import qualified ClosedTableLibrary as C
 import Data.Proxy (Proxy)
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import OpenMapSource (AtGreen, Each, Heads, NegateAll, OrdinarySignals, Signals)
 import qualified OpenMapWorker as W
 import qualified SpineWorker as S

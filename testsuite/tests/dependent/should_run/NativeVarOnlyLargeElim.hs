@@ -4,7 +4,7 @@ module Main where
 
 import Data.Kind (Type)
 import GHC.Tuple (Unit)
-import GHC.Types (U)
+import GHC.Matchability (U)
 
 data Nat = Zero | Succ Nat
 

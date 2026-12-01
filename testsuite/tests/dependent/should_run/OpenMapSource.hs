@@ -2,7 +2,7 @@
 module OpenMapSource (Each, NegateAll, Signals, OrdinarySignals, OrdinaryPrefix, AtGreen, Heads) where
 
 import qualified ClosedTableLibrary as C
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import qualified OpenMapWorker as W
 import qualified SpineWorker as S
 

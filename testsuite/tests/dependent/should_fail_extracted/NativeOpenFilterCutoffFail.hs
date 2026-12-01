@@ -3,7 +3,7 @@
 module NativeOpenFilterCutoffFail where
 
 import Data.Kind (Type)
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import PreludeFilterCutoff (decideRow)
 import PreludeFilterLengthProof (AtMost)
 import PreludeFilterRuntime (BooleanResult, negationResult, runtimeFilterBoundFor)

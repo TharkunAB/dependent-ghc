@@ -4,7 +4,7 @@
 module A where
 
 import Data.Kind
-import GHC.Exts (M)
+import GHC.Matchability (M)
 
 data family Sing (k :: Type) :: k -> Type
 type Sing' (x :: k) = Sing k x

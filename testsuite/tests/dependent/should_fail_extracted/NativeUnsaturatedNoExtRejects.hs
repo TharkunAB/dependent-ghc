@@ -4,7 +4,8 @@ module NativeUnsaturatedNoExtRejects where
 
 import Data.Proxy (Proxy(Proxy))
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (FUN, Multiplicity(Many), U)
+import GHC.Exts (FUN, Multiplicity(Many))
+import GHC.Matchability (U)
 import GHC.TypeNats (CmpNat)
 import NativeStandaloneUnsaturationProvider (Box(Box), Identity)
 import NativeUnsaturatedProvider (NamedMap, Select)

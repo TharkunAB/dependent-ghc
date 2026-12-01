@@ -7,7 +7,7 @@ module PreludeFilterRuntime
     , showRuntimeBound ) where
 
 import Data.Kind (Type)
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import Prelude (Bool(..), String, show)
 import qualified Prelude as P
 import PreludeFilterLengthProof

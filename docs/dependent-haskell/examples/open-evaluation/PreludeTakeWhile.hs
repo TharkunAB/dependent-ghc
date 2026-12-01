@@ -5,7 +5,7 @@ module PreludeTakeWhile
     ( Prefix, Enabled, PrefixStep(..), RuntimePrefix(..), observePrefix (..), prefixObservation (..) ) where
 
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import PreludeFilterRuntime (BooleanResult(..), booleanResult)
 
 -- | Use the installed prefix function in a type.

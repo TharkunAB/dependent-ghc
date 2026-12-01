@@ -21,7 +21,7 @@
 module GADTSingletons where
 
 import Data.Kind
-import GHC.Exts (M)
+import GHC.Matchability (M)
 import Data.Type.Equality
 import Unsafe.Coerce
 

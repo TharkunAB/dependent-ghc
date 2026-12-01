@@ -5,7 +5,8 @@ module DependentArrowMatchabilitySigFail where
 import Data.Kind (Type)
 import Data.Proxy (Proxy)
 import qualified DependentArrowProvider as P
-import GHC.Exts (FUN, M, U, Matchability, Multiplicity(Many))
+import GHC.Exts (FUN, Multiplicity(Many))
+import GHC.Matchability (M, U, Matchability)
 
 -- | Keep the written modifier even when a later use needs U.
 laterBinderBad :: forall (f :: Type %M -> Type). Proxy (P.D (Type %U -> Type) f) -> Proxy f -> Proxy f

@@ -1,4 +1,4 @@
 {-# LANGUAGE Modifiers, NoDependentTypes #-}
 module NativePercentArrowRecord where
-import GHC.Exts (M)
+import GHC.Matchability (M)
 data R = R { unR %M :: Int }

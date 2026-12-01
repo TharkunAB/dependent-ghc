@@ -4,7 +4,7 @@ module NativeOpenEitherFmapWrong where
 
 import Data.Proxy (Proxy)
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import PreludeFmapEitherProof (MappedEither)
 
 wrongRight :: forall a b (f :: a %U -> b) (x :: a).

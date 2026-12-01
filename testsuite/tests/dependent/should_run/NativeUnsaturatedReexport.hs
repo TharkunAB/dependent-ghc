@@ -3,7 +3,8 @@
 module NativeUnsaturatedReexport (module P, rawProof, directChecked, noPolyProofs) where
 
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (FUN, Multiplicity(Many), U)
+import GHC.Exts (FUN, Multiplicity(Many))
+import GHC.Matchability (U)
 import NativeUnsaturatedProvider as P
 
 type Apply :: FUN @U 'Many Bool Bool -> Bool

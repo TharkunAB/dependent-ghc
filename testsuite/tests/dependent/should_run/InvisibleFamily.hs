@@ -5,7 +5,7 @@ module InvisibleFamily
    ReadAt, ReadFlag, ReadType, Required, RequiredPair, requiredArguments, wrappedValues) where
 
 import Data.Kind (Type)
-import GHC.Exts (M, U)
+import GHC.Matchability (M, U)
 
 -- | A family indexed by the kind of its result.
 type Select :: forall k. @U k

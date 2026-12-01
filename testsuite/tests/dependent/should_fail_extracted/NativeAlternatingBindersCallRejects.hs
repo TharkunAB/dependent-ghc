@@ -4,7 +4,7 @@
 module NativeAlternatingBindersCallRejects where
 
 import Data.Type.Equality ((:~:))
-import GHC.Exts (M)
+import GHC.Matchability (M)
 import NativeAlternatingBindersProvider
 
 wrongKind = forwardKind True @'EQ Marker

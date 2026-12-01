@@ -8,7 +8,7 @@ module BookBetaReduction (Step(..), Progress(..), progress (..), progressExample
 import BookDeBruijn
 import Data.Kind (Type)
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (U)
+import GHC.Matchability (U)
 
 -- | One call-by-value reduction. The endpoints have the same context and type.
 type Step :: forall (g :: Ctx) (a :: Ty). Term g a -> Term g a -> Type
