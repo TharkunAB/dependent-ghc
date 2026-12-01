@@ -354,3 +354,9 @@ test('ClosedEvalRetainedCtor',
      [req_interp, req_rts_linker, only_ways(['normal']),
       extra_files(['ClosedEvalRetainedCtorDefs.hs'])],
      multimod_compile, ['ClosedEvalRetainedCtor', '-v0 -O0 -dcore-lint ' + config.ghc_th_way_flags])
+test('SameModuleIndexedHelper',
+     [extra_files(['SameModuleIndexedHelperDefs.hs', 'SameModuleIndexedHelperLib.hs'])],
+     multimod_compile, ['SameModuleIndexedHelper', '-v0 -O0 -dcore-lint'])
+test('NonRecPolyAppIndex',
+     [extra_files(['NonRecPolyAppIndexDefs.hs'])],
+     multimod_compile, ['NonRecPolyAppIndex', '-v0 -O0 -dcore-lint'])
