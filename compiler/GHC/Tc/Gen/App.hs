@@ -53,7 +53,7 @@ import GHC.Tc.Types.Constraint (WantedConstraints(wc_simple, wc_impl), emptyWC, 
                                 mkNonCanonical, DelayedError(DE_SourceMethod), Implication(..))
 import GHC.Tc.Types.CtLoc ( CtLoc, ctLocEnv, ctLocLevel, mkGivenLoc )
 import GHC.Tc.Types.ErrCtxt ( FunAppCtxtFunArg(..), ReportRedundantConstraints(NoRRC) )
-import GHC.Tc.Types.LclEnv ( getLclEnvBinderStack, getLclEnvTypeEnv )
+import GHC.Tc.Types.LclEnv ( getLclEnvBinderStack, getLclEnvDotLetRhss, getLclEnvTypeEnv )
 import GHC.Tc.Types.Origin
 import GHC.Tc.Utils.TcType as TcType
 import GHC.Tc.Zonk.TcType
@@ -77,7 +77,7 @@ import GHC.Core.TyCo.Rep
 import GHC.Core.TyCo.FVs
 import GHC.Core.TyCo.Ppr
 import qualified GHC.Core.TyCo.Subst as Subst
-import GHC.Core.Unify ( tcMatchTyX_BM, tcMatchRetainedTyX_BM, tcUnifyTys, BindFlag(..), BindTvFun )
+import GHC.Core.Unify ( tcMatchTy, tcMatchTyX_BM, tcMatchRetainedTyX_BM, tcUnifyTys, BindFlag(..), BindTvFun )
 import GHC.Core.Type
 import GHC.Core.UsageEnv ( UsageEnv, popUE, singleUsageUE, zeroUE )
 import GHC.Core.Coercion
@@ -104,7 +104,7 @@ import GHC.Types.Var.FV
 import GHC.Types.Name
 import GHC.Unit.Types ( isInteractiveModule )
 import GHC.Types.Name.Env
-import GHC.Types.Name.Set ( elemNameSet, mkNameSet )
+import GHC.Types.Name.Set ( NameSet, elemNameSet, emptyNameSet, extendNameSet, mkNameSet )
 import GHC.Types.Unique ( getKey, getUnique )
 import GHC.Types.Name.Reader
 import GHC.Types.SrcLoc
@@ -8449,6 +8449,26 @@ the `EExpand` wrapper for diagnostics and recording GRE / keep-alive usage.
 Ordinary non-dependent records have no matching dependent selector candidate and
 continue through `HasField` unchanged.
 
+Note [Let-bound receivers of a dependent projection]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In `let i = b.inner in vlen i.letters`, `letters` is a dependent selector of
+`Inner`. The unsigned local binding is not generalised, so `i` has an unfilled
+metavariable type `alpha`, and Quick Look checks the argument `i.letters` under
+a fresh constraint set where the outer `HasField "inner" Outer alpha` Wanted is
+not visible.
+
+When `GHC.Tc.Gen.Bind` extends the local environment for an unsigned local
+non-recursive dot-projection binding (`tcNonRecValBind` and acyclic SCCs in
+`tc_rec_group`), it records `(base_name, field_chain)` in `tcl_dot_let_rhss` on
+`TcLclCtxt`, which is preserved lexically across Quick Look. Keying by renamed
+`Name` avoids shadowing conflicts. When `peekDotReceiverTyCon` sees a local
+variable whose zonked type is an unfilled metavariable, it follows
+`tcl_dot_let_rhss` (with a visited-set cycle guard) to recover the receiver
+`TyCon`, checking that each intermediate record field selector is in scope in
+the `GlobalRdrEnv` so hidden fields overridden by custom `HasField` instances
+are not assumed. Rewriting `i.letters` to `letters i` then unifies `alpha` with
+`Inner`, and the solver discharges the `HasField` Wanted as usual.
+
 Note [Operator sections in T2T]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 Proposal #378 and PLFA use left and right operator sections such as `cong (+ p) eq`,
@@ -8526,7 +8546,7 @@ tcResolveDependentDot record_use allow_plain_recsel recv dfo = do
       lbl_fs = mkFastStringShortText (field_label lbl)
   rdr_env <- getGlobalRdrEnv
   let gres = lookupGRE rdr_env (LookupOccName (mkVarOccFS lbl_fs) (RelevantGREsFOS WantBoth))
-  candidates <- catMaybes <$> mapM classify_candidate gres
+  candidates <- catMaybes <$> mapM (classify_candidate allow_plain_recsel) gres
   case candidates of
     [] -> pure Nothing
     _  -> do
@@ -8549,8 +8569,8 @@ tcResolveDependentDot record_use allow_plain_recsel recv dfo = do
     removeDupsOn f = foldr (\x (acc, ()) ->
       if any (\y -> f x == f y) acc then (acc, ()) else (x : acc, ())) ([], ())
 
-    classify_candidate :: GlobalRdrElt -> TcM (Maybe (GlobalRdrElt, Id, TyCon))
-    classify_candidate gre = do
+    classify_candidate :: Bool -> GlobalRdrElt -> TcM (Maybe (GlobalRdrElt, Id, TyCon))
+    classify_candidate allow_plain gre = do
       mb_id <- tcLookupIdMaybe (greName gre)
       case mb_id of
         Nothing -> pure Nothing
@@ -8569,7 +8589,7 @@ tcResolveDependentDot record_use allow_plain_recsel recv dfo = do
                 | isVisibleFunArg af
                 , isJust (sourceTableId_maybe sel_id)
                 , Just (rec_tc, args) <- tcSplitTyConApp_maybe arg_ty
-                , allow_plain_recsel || is_dep_witness_projection sel_id rec_tc -> do
+                , allow_plain || is_dep_witness_projection sel_id rec_tc -> do
                     fam_envs <- tcGetFamInstEnvs
                     let (r_tc, _, _) = tcLookupDataFamInst fam_envs rec_tc args
                     pure (Just (gre, sel_id, r_tc))
@@ -8586,9 +8606,10 @@ tcResolveDependentDot record_use allow_plain_recsel recv dfo = do
     peekDotReceiverTyCon :: LHsExpr GhcRn -> TcM (Maybe TyCon)
     peekDotReceiverTyCon e = case unLoc (stripParensLHsExpr e) of
       HsVar _ lname -> do
-        mb_id <- tcLookupIdMaybe (unLocWithUserRdr lname)
+        let nm = unLocWithUserRdr lname
+        mb_id <- tcLookupIdMaybe nm
         case mb_id of
-          Just v  -> liftZonkM (zonkTcType (varType v)) >>= tycon_of_type
+          Just _  -> peek_var_ty emptyNameSet nm >>= maybe (pure Nothing) tycon_of_type
           Nothing -> probe_infer e
       XExpr (ExpandedThingRn (HSE (ExprCtxt (HsGetField _ inner_recv (L _ inner_dfo))) _)) -> do
         mb_inner_sel <- tcResolveDependentDot False True inner_recv inner_dfo
@@ -8617,6 +8638,71 @@ tcResolveDependentDot record_use allow_plain_recsel recv dfo = do
                       Nothing -> probe_infer e
               _ -> probe_infer e
       _ -> probe_infer e
+
+    -- See Note [Let-bound receivers of a dependent projection].
+    peek_var_ty :: NameSet -> Name -> TcM (Maybe TcType)
+    peek_var_ty seen nm
+      | nm `elemNameSet` seen = pure Nothing
+      | otherwise = do
+          mb_id <- tcLookupIdMaybe nm
+          case mb_id of
+            Nothing -> pure Nothing
+            Just v  -> do
+              ty <- liftZonkM (zonkTcType (varType v))
+              mb_tc <- tycon_of_type ty
+              case mb_tc of
+                Just _ -> pure (Just ty)
+                Nothing
+                  | Just tv <- getTyVar_maybe ty
+                  , isTcTyVar tv && isMetaTyVar tv -> do
+                      dot_rhss <- getLclEnvDotLetRhss <$> getLclEnv
+                      case lookupNameEnv dot_rhss nm of
+                        Just (base_nm, fields) -> do
+                          mb_base_ty <- peek_var_ty (extendNameSet seen nm) base_nm
+                          case mb_base_ty of
+                            Just base_ty -> foldM step_field_ty (Just base_ty) fields
+                            Nothing      -> pure Nothing
+                        Nothing -> pure Nothing
+                  | otherwise -> pure Nothing
+
+    step_field_ty :: Maybe TcType -> FieldLabelString -> TcM (Maybe TcType)
+    step_field_ty Nothing _ = pure Nothing
+    step_field_ty (Just cur_ty) field_lbl = do
+      mb_cur_tc <- tycon_of_type cur_ty
+      case mb_cur_tc of
+        Nothing -> pure Nothing
+        Just cur_tc -> do
+          rdr_env <- getGlobalRdrEnv
+          let f_gres = lookupGRE rdr_env
+                (LookupOccName (mkVarOccFS (mkFastStringShortText (field_label field_lbl)))
+                               (RelevantGREsFOS WantBoth))
+          f_cands <- catMaybes <$> mapM (classify_candidate True) f_gres
+          let dep_matches = [ sel_id | (_, sel_id, cand_tc) <- f_cands, cand_tc == cur_tc ]
+          case removeDupsOn idName dep_matches of
+            ([sel_id], _) -> do
+              sel_ty <- liftZonkM (zonkTcType (idType sel_id))
+              let (_tvs, _theta, rho) = tcRetainedInstTelescope sel_ty
+              pure $ case coreFullView rho of
+                DepFunTy DepFunVisible bndr body ->
+                  Just (inst_field_res (varType bndr) body cur_ty)
+                FunTy { ft_arg = arg_ty, ft_res = body } ->
+                  Just (inst_field_res arg_ty body cur_ty)
+                _ -> Nothing
+            _ | Just fl <- lookupTyConFieldLabel field_lbl cur_tc
+              , isJust (lookupGRE_Name rdr_env (flSelector fl)) -> do
+                  mb_fld_id <- tcLookupIdMaybe (flSelector fl)
+                  pure $ do
+                    fld_id <- mb_fld_id
+                    let (_tvs, _theta, rho) = tcSplitSigmaTy (idType fld_id)
+                    (_, arg_ty, res_ty) <- tcSplitFunTy_maybe rho
+                    pure (inst_field_res (scaledThing arg_ty) res_ty cur_ty)
+              | otherwise -> pure Nothing
+
+    inst_field_res :: TcType -> TcType -> TcType -> TcType
+    inst_field_res arg_ty res_ty cur_ty =
+      case tcMatchTy arg_ty cur_ty of
+        Just subst -> Subst.substTyUnchecked subst res_ty
+        Nothing    -> res_ty
 
     probe_infer :: LHsExpr GhcRn -> TcM (Maybe TyCon)
     probe_infer expr = do

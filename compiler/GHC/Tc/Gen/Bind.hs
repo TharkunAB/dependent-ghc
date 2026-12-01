@@ -34,6 +34,7 @@ import GHC.Tc.Errors.Types
 import GHC.Tc.Gen.Sig
 import GHC.Tc.Utils.Concrete ( hasFixedRuntimeRep_syntactic )
 import GHC.Tc.Utils.Monad
+import GHC.Tc.Types.LclEnv ( getLclEnvDotLetRhss )
 import GHC.Tc.Types.Origin
 import GHC.Tc.Types.ErrCtxt( ReportRedundantConstraints(..) )
 import GHC.Tc.Utils.Env
@@ -73,6 +74,7 @@ import GHC.Types.Var.Env( TyVarEnv, mkVarEnv, lookupVarEnv )
 import GHC.Types.Name
 import GHC.Types.Name.Set
 import GHC.Types.Name.Env
+import GHC.Types.Name.Reader ( unLocWithUserRdr )
 import GHC.Types.SourceFile
 import GHC.Types.SrcLoc
 
@@ -91,6 +93,7 @@ import GHC.Data.Maybe
 import Control.Monad
 import Data.Foldable (find, traverse_)
 import Data.List (partition)
+import Data.List.NonEmpty (NonEmpty((:|)))
 
 {-
 ************************************************************************
@@ -391,7 +394,50 @@ tcNonRecValBind top_lvl sig_fn prag_fn lbind inside
        ; let closed = isClosedBndrGroup type_env [lbind]
        ; (binds, ids) <- tcPolyBinds top_lvl sig_fn prag_fn
                                     NonRecursive NonRecursive closed [lbind]
-       ; tcExtendLetEnv top_lvl sig_fn closed ids (inside binds) }
+       ; dot_rhss <- extractDotLetRhss top_lvl sig_fn [lbind]
+       ; tcExtendLetEnv top_lvl sig_fn closed ids $
+         tcExtendDotLetRhss dot_rhss (inside binds) }
+
+-- | Extract unsigned local dot-projection bindings (@let i = b.inner@ or
+-- @let i = b.a.b@) so dependent @OverloadedRecordDot@ resolution can inspect
+-- the receiver when @i@'s type is still an unfilled metavariable.
+-- See Note [Let-bound receivers of a dependent projection] in GHC.Tc.Gen.App.
+extractDotLetRhss :: TopLevelFlag -> TcSigFun -> [LHsBind GhcRn]
+                  -> TcM [(Name, (Name, [FieldLabelString]))]
+extractDotLetRhss TopLevel _ _ = pure []
+extractDotLetRhss NotTopLevel sig_fn binds = do
+    dot_rhss <- getLclEnvDotLetRhss <$> getLclEnv
+    pure (mapMaybe (extract_one dot_rhss) binds)
+  where
+    extract_one dot_rhss (L _ bind) = do
+      (name, rhs) <- case bind of
+        FunBind { fun_id = L _ nm
+                , fun_matches = MG { mg_alts = L _
+                    [L _ Match { m_pats = L _ []
+                               , m_grhss = GRHSs _ (L _ (GRHS _ [] r) :| [])
+                                                 (L _ EmptyLocalBinds{}) }] } } ->
+          Just (nm, r)
+        PatBind { pat_lhs = L _ (VarPat _ (L _ nm))
+                , pat_rhs = GRHSs _ (L _ (GRHS _ [] r) :| [])
+                                  (L _ EmptyLocalBinds{}) } ->
+          Just (nm, r)
+        _ -> Nothing
+      guard (not (hasCompleteSig sig_fn name))
+      chain <- peel_dot_chain dot_rhss [] rhs
+      pure (name, chain)
+
+    peel_dot_chain dot_rhss acc e = case unLoc (stripParensLHsExpr e) of
+      XExpr (ExpandedThingRn (HSE (ExprCtxt (HsGetField _ recv (L _ dfo))) _)) ->
+        peel_dot_chain dot_rhss (unLoc (dfoLabel dfo) : acc) recv
+      HsApp _ fn recv
+        | XExpr (ExpandedThingRn (HSE (ExprCtxt (HsProjection _ (dfo :| []))) _)) <- unLoc (stripParensLHsExpr fn) ->
+          peel_dot_chain dot_rhss (unLoc (dfoLabel dfo) : acc) recv
+      HsVar _ lname ->
+        let base_nm = unLocWithUserRdr lname
+        in if not (null acc) || base_nm `elemNameEnv` dot_rhss
+             then Just (base_nm, acc)
+             else Nothing
+      _ -> Nothing
 
 ---------------------
 tc_rec_group :: forall thing.
@@ -428,10 +474,14 @@ tc_rec_group top_lvl sig_fn prag_fn binds thing_inside
     go :: ClosedTypeId -> [SCC (LHsBind GhcRn)] -> TcM (LHsBinds GhcTc, thing)
     go closed (scc:sccs)
             = do  { (binds1, ids1) <- tc_scc closed scc
+                  ; dot_rhss <- case scc of
+                      AcyclicSCC bind -> extractDotLetRhss top_lvl sig_fn [bind]
+                      CyclicSCC{}     -> pure []
                    -- recursive bindings must be unrestricted
                    -- (the ids added to the environment here are
                    --  the name of the recursive definitions)
                   ; (binds2, thing) <- tcExtendLetEnv top_lvl sig_fn closed ids1 $
+                                       tcExtendDotLetRhss dot_rhss $
                                        go closed sccs
                   ; return (binds1 ++ binds2, thing) }
     go _ [] = do  { thing <- thing_inside; return ([], thing) }

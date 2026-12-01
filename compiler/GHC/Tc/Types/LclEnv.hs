@@ -13,6 +13,7 @@ module GHC.Tc.Types.LclEnv (
   , getLclEnvTcLevel
   , getLclEnvTermDepth
   , getLclEnvIdDepths
+  , getLclEnvDotLetRhss
   , getLclEnvThLevel
   , setLclEnvTcLevel
   , setLclEnvLoc
@@ -45,6 +46,7 @@ import GHC.Core.UsageEnv ( UsageEnv )
 import GHC.Types.Name ( Name )
 import GHC.Types.Name.Reader ( LocalRdrEnv )
 import GHC.Types.Name.Env ( NameEnv )
+import Language.Haskell.Syntax.Basic ( FieldLabelString )
 import GHC.Types.SrcLoc ( RealSrcSpan )
 import GHC.Types.Basic ( TopLevelFlag, TypeOrKind )
 import GHC.Types.Var.Env ( VarEnv )
@@ -109,6 +111,10 @@ data TcLclCtxt
                                             -- See Note [Lexical Givens]
                                             -- in GHC.Tc.Utils.Monad.
         tcl_source_let_views :: VarEnv TcType, -- Candidates for argument selection.
+        tcl_dot_let_rhss :: !(NameEnv (Name, [FieldLabelString])),
+                                            -- Local unsigned dot-projection let bindings.
+                                            -- See Note [Let-bound receivers of a dependent projection]
+                                            -- in GHC.Tc.Gen.App.
         tcl_motive_scrutinees :: VarSet,    -- Scrutinees whose names a dependent-case
                                             -- motive rebinds. See Note [Kind-dependent
                                             -- variables of a dependent case]
@@ -153,6 +159,9 @@ setLclEnvThLevel l = modifyLclCtxt (\env -> env { tcl_th_ctxt = l })
 
 getLclEnvThBndrs :: TcLclEnv -> ThBindEnv
 getLclEnvThBndrs = tcl_th_bndrs . tcl_lcl_ctxt
+
+getLclEnvDotLetRhss :: TcLclEnv -> NameEnv (Name, [FieldLabelString])
+getLclEnvDotLetRhss = tcl_dot_let_rhss . tcl_lcl_ctxt
 
 getLclEnvArrowCtxt :: TcLclEnv -> ArrowCtxt
 getLclEnvArrowCtxt = tcl_arrow_ctxt . tcl_lcl_ctxt
