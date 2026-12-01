@@ -4022,7 +4022,7 @@ runPackageSourceRejectChecks = do
     forM_
         [ ("OpaqueIntField", 83605, "not a supported domain for this retained binder", [], [],
             ["newtype Wrapped = Wrapped Int"] ++ declaration "forall a. foreach (n :: Wrapped) -> Bool -> PackedVec a")
-        , ("StrictData", 83605, "StrictData", ["StrictData"], [], package)
+        , ("UnpackField", 83605, "retained constructor", [], [], declaration "foreach (n :: Nat) -> {-# UNPACK #-} !Int -> PackedVec a")
         , ("TypeData", 83605, "retained constructor", ["TypeData"], [], ["type data PackedVec a where", "  PackVec :: foreach (n :: Nat) -> Vec a n -> PackedVec a"])
         , ("WrongConstructorEquality", 18872, "PackVec", [], [], equalityPackage ++
             ["bad :: PackedVec Bool", "bad = PackVec @Bool (S Z) (VCons True VNil)"])

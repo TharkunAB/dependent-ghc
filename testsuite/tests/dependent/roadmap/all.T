@@ -31,7 +31,7 @@ test('RoadmapDependentSums', [only_ways(['normal'])], compile_and_run, [''])
 # a nested dot projection of a dependent field, b.inner.letters (GHC Proposal #282).
 test('RoadmapDependentSumsBrokenNestedDot', [expect_fail, only_ways(['normal'])], compile_and_run, [''])
 # a dependent field projection through a let-bound inner record without a signature.
-test('RoadmapDependentSumsBrokenLetDot', [expect_fail, only_ways(['normal'])], compile_and_run, [''])
+test('RoadmapDependentSumsBrokenLetDot', [only_ways(['normal'])], compile_and_run, [''])
 # a record type with two constructors that share a dependent field, and an update of it.
 test('RoadmapDependentSumsBrokenMultiCon', [expect_fail, only_ways(['normal'])], compile_and_run, [''])
 
