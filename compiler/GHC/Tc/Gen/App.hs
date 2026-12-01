@@ -105,7 +105,7 @@ import GHC.Types.Name
 import GHC.Unit.Types ( isInteractiveModule )
 import GHC.Types.Name.Env
 import GHC.Types.Name.Set ( NameSet, elemNameSet, emptyNameSet, extendNameSet, mkNameSet )
-import GHC.Types.Unique ( getKey, getUnique )
+import GHC.Types.Unique ( getKey )
 import GHC.Types.Name.Reader
 import GHC.Types.SrcLoc
 import GHC.Types.SourceText ( SourceText(NoSourceText) )
@@ -4518,6 +4518,12 @@ tcExprToRetainedCore mode0 lexpr0 = runMaybeT (go mode0 lexpr0)
             (body', bh, bg) <- go mode body
             (arg', ah, ag)  <- go mode arg
             return (Core.App (Core.Lam bndr' body') arg', bh ++ ah, bg ++ ag)
+        | RCM_RetainedArg <- mode
+        , XExpr (ConLikeTc (RealDataCon con)) <- unLoc (strip_checked fun)
+        , con == wordDataCon
+        , HsLit _ (HsWordPrim _ w) <- unLoc (strip_checked arg) -> do
+            platform <- liftMaybeT getPlatform
+            return (Core.mkConApp wordDataCon [Core.Lit (mkLitWordWrap platform w)], [], [])
         | otherwise -> do
             (fun', fh, fg) <- go_fun mode fun
             (arg', ah, ag) <- go mode arg
@@ -4609,10 +4615,6 @@ tcExprToRetainedCore mode0 lexpr0 = runMaybeT (go mode0 lexpr0)
             platform <- liftMaybeT getPlatform
             guard (platformInIntRange platform n)
             return (Core.mkConApp integerISDataCon [Core.Lit (mkLitIntWrap platform n)], [], [])
-      HsApp _ (L _ (XExpr (ConLikeTc (RealDataCon con)))) (L _ (HsLit _ (HsWordPrim _ w)))
-        | RCM_RetainedArg <- mode, con == wordDataCon -> do
-            platform <- liftMaybeT getPlatform
-            return (Core.mkConApp wordDataCon [Core.Lit (mkLitWordWrap platform w)], [], [])
       HsOverLit _ (OverLit { ol_ext = OverLitTc { ol_rebindable = False
                                                 , ol_witness = witness
                                                 , ol_type = result_ty }

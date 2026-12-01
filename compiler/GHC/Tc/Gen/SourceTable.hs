@@ -6180,7 +6180,7 @@ caseTablesFromCore scope callee nominal_owners owners = do
       eligible_case owner
         | Just kinds <- monomorphicEnumCaseKinds (varType owner) =
             all (maybe False (public . fst) . caseDatatype) kinds
-        | Just (con, _) <- monomorphicRetainedWitnessType (varType owner) = public (dataConTyCon con)
+        | Just (con : _, _) <- monomorphicRetainedWitnessType (varType owner) = public (dataConTyCon con)
         | Just sig@(ConstructorCaseType _ tc _ domains pos _) <- constructorCaseType (varType owner)
         , not (isBinaryListCase sig || isTwoStructuralCase sig || isSizeListCase sig) =
             (pos == 1 && (tc == listTyCon || public tc)) || (isPermutingConstructorCase sig && public tc) ||
