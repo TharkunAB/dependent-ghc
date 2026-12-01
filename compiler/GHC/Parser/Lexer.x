@@ -1816,8 +1816,12 @@ varsym opws@OpWsPrefix = sym $ \span exts s ->
   if | s == fsLit "@" ->
          -- OpWsPrefix excludes the start of a comment. Keep the brace as
          -- its own token so that it opens the usual explicit layout context.
+         -- Only DependentTypes has retained arguments. Without it, a
+         -- prefix @ before an opening brace is a type application, as in
+         -- GHC without this syntax (test T22478b).
          do { AI _ next <- getInput
-            ; return $ if nextCharIs next (== '{') then ITretainedApp else ITtypeApp }
+            ; return $ if xtest DependentTypesBit exts && nextCharIs next (== '{')
+                       then ITretainedApp else ITtypeApp }
      | s == fsLit "%" ->
          if xtest ModifiersBit exts || xtest LinearTypesBit exts
          then return ITpercent
