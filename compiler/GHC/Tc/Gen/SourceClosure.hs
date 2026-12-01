@@ -467,7 +467,9 @@ isRuntimeAlgTyCon tc = isAlgTyCon tc && not (isNewTyCon tc) && not (hasTypeDataT
 isIndexedAlgDomain :: Type -> Bool
 isIndexedAlgDomain ty
   | Just (tc, args@(_ : _)) <- splitTyConApp_maybe ty
-  = isRuntimeAlgTyCon tc && (any (not . DC.isVanillaDataCon) (tyConDataCons tc) || any (not . isLiftedTypeKind . typeKind) args)
+  = isRuntimeAlgTyCon tc &&
+    (any (not . DC.isVanillaDataCon) (tyConDataCons tc)
+     || any (\a -> not (isLiftedTypeKind (typeKind a)) || isIndexedAlgDomain a) args)
   | otherwise = False
 
 isIndexedCallbackTy :: Type -> Bool
@@ -2259,9 +2261,13 @@ publishCheckedSourceClosures original_binds final_binds final_types = do
           guard (isExternalName owner && owner `elemNameSet` exported)
           actual <- lookupLocal owner
           actual <$ case idDetails actual of { VanillaId -> Just (); CheckedClosureSourceTableId{} -> Just (); _ -> Nothing }
-        resolveDepId v | nameModule_maybe (idName v) == here = lookupClosureRoot v
-                       | isJust (sourceTableId_maybe v) = Just v
-                       | otherwise = Nothing
+        resolveDepId v
+          | nameModule_maybe (idName v) == here =
+              lookupClosureRoot v <|> do
+                actual <- lookupLocal (idName v)
+                actual <$ guard (isExternalName (idName actual) && isJust (sourceTableId_maybe actual))
+          | isJust (sourceTableId_maybe v) = Just v
+          | otherwise = Nothing
         extDeps keep old actual =
           traverse lookupLocal $ nameSetElemsStable $ mkNameSet $
             filter (\n -> n /= idName old && keep n) (reachable orig_env old ++ reachable fin_env actual)
