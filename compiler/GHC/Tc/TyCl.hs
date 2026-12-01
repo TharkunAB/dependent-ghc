@@ -69,7 +69,8 @@ import GHC.Builtin.WiredIn.Types ( oneDataConTy, unitTy, makeRecoveryTyCon
                                , consDataCon, nilDataCon, tupleDataCon
                                , manyDataConTy, matchableDataConTy, unmatchableDataConTy, matchabilityTy
                                , eqTyCon, heqTyCon
-                               , liftedTypeKindTyConName, listTyConName, tYPETyConName )
+                               , liftedTypeKindTyConName, constraintKindTyConName
+                               , listTyConName, tYPETyConName )
 
 import GHC.Rename.Env( lookupConstructorFields )
 
@@ -1783,6 +1784,21 @@ kindForAllRhs params rhs = case unLoc (ignoreParens rhs) of
             || name `elem` vis_b
           _ -> False
 
+-- | Recognize foralls without a written matchability around Type or
+-- Constraint, such as @forall (b :: Bool). Type@.
+-- See Note [Inferred matchability for ordinary kind-arrow synonyms].
+sortForAllRhs :: LHsType GhcRn -> Bool
+sortForAllRhs rhs = case unLoc (ignoreParens rhs) of
+  HsForAllTy { hst_tele = tele, hst_body = body } ->
+    isNothing (hsf_matchability tele) && (sortForAllRhs body || is_sort body)
+  _ -> False
+  where
+    is_sort ty = case unLoc (ignoreParens ty) of
+      HsStarTy{} -> True
+      HsTyVar _ NotPromoted (L _ (WithUserRdr _ name)) ->
+        name == liftedTypeKindTyConName || name == constraintKindTyConName
+      _ -> False
+
 {- Note [Inferred matchability for ordinary kind-arrow synonyms]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 In ordinary Haskell modules (where neither UnsaturatedTypeFamilies nor
@@ -1822,6 +1838,15 @@ synonym also gets the binder. `forAllMatchabilities` gives the binder to each
 forall in the RHS that has no written matchability, and `tc_fun_type` gives it
 to each arrow. A standalone kind signature for the synonym does not change
 this rule: the signature fixes the visible kind, and the binder is inferred.
+
+A forall around Type or Constraint, as in
+
+  type C k = forall (x :: k). Type           -- dependent/should_fail/T15825
+
+classifies only type-level things in such a module, because no term computes
+a type. Its forall is M, as `sortForAllRhs` finds, so the synonym does not get
+the binder. The binder would show in a message that prints inferred arguments,
+as C @{M} k.
 -}
 
 {- Note [Defunctionalization kind-arrow synonyms]
@@ -4624,7 +4649,10 @@ tcTySynRhs metadata roles_info tc_name hs_ty
                          is_defun <- if isLiftedTypeKind res_kind
                                      then isDefunKindSynRhs hs_ty
                                      else pure False
-                         if is_defun
+                         -- See Note [Inferred matchability for ordinary kind-arrow synonyms].
+                         opted_in <- unsaturatedTypeFamiliesEnabled <||> xoptM LangExt.Modifiers
+                         let sort_forall = not opted_in && sortForAllRhs hs_ty
+                         if is_defun || sort_forall
                            then tcCheckMatchabilitySynRhs matchableDataConTy hs_ty res_kind
                            else tcCheckSynonymRhs tc_name hs_ty res_kind
 
