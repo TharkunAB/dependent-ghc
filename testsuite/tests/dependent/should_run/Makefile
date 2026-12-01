@@ -65,10 +65,10 @@ DepRecompScopedDictionary:
 	( cd sd_reify && ! $(HC_BASE) $(ghcThWayFlags) -v0 -fno-code -c ScopedReify.hs > reify.log 2>&1 && grep -Fq '[GHC-75721]' reify.log ); \
 	cp recomp_home_rules/Provider.hs recomp_home_rules/CompileTime.hs recomp_home_rules/ScopedMain.hs sd_inc/; \
 	( cd sd_inc && \
-	  printf ':main\n:quit\n' | $(HC_BASE) --interactive -ignore-dot-ghci -fbyte-code -fwrite-if-simplified-core -fprefer-byte-code -DSCOPED_DICTIONARY_EXPORT -v3 -ddump-if-trace ScopedMain.hs > first.log 2>&1 && \
+	  printf ':main\n:quit\n' | '$(TEST_HC)' $(TEST_HC_OPTS_INTERACTIVE) -package-env - -fbyte-code -fwrite-if-simplified-core -fprefer-byte-code -DSCOPED_DICTIONARY_EXPORT -v3 -ddump-if-trace ScopedMain.hs > first.log 2>&1 && \
 	  grep -Fq '((True,False),(False,True),(True,()))' first.log && \
 	  sed 's/opposite True, opposite False/opposite False, opposite True/' CompileTime.hs > CompileTime.tmp && mv CompileTime.tmp CompileTime.hs && \
-	  printf ':main\n:quit\n' | $(HC_BASE) --interactive -ignore-dot-ghci -fbyte-code -fwrite-if-simplified-core -fprefer-byte-code -DSCOPED_DICTIONARY_EXPORT -v3 -ddump-if-trace ScopedMain.hs > second.log 2>&1 && \
+	  printf ':main\n:quit\n' | '$(TEST_HC)' $(TEST_HC_OPTS_INTERACTIVE) -package-env - -fbyte-code -fwrite-if-simplified-core -fprefer-byte-code -DSCOPED_DICTIONARY_EXPORT -v3 -ddump-if-trace ScopedMain.hs > second.log 2>&1 && \
 	  grep -Eq 'Skipping +Provider' second.log && \
 	  grep -Fq 'Generating ByteCode for Provider' second.log && \
 	  grep -Fq '((False,True),(True,False),(True,()))' second.log ); \
@@ -606,5 +606,5 @@ DepHoleFitsPackageDb:
 	  flags="-hide-all-packages -package base -package-db ../hf_db -package-id $$unit"; \
 	  ! $(HC_BASE) -v0 $$flags --make -no-link Client.hs > make.log 2>&1 && \
 	  grep -Fq 'GHC-88464' make.log && ! grep -Fq 'panic' make.log && \
-	  printf ':load Client.hs\n:quit\n' | $(HC_BASE) --interactive -ignore-dot-ghci -v0 $$flags > ghci.log 2>&1; \
+	  printf ':load Client.hs\n:quit\n' | '$(TEST_HC)' $(TEST_HC_OPTS_INTERACTIVE) -package-env - $$flags > ghci.log 2>&1; \
 	  grep -Fq 'GHC-88464' ghci.log && ! grep -Fq 'panic' ghci.log )
