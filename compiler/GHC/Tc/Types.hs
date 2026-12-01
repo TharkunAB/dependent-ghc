@@ -812,6 +812,11 @@ data TcGblEnv
         tcg_th_remote_state :: TcRef (Maybe (ForeignRef (IORef QState))),
         -- ^ Template Haskell state
 
+        tcg_internal_state :: TcRef (Map TypeRep Dynamic),
+        -- ^ Per-module state of the type checker, keyed by type. Template
+        -- Haskell code cannot see it.
+        -- See Note [Type checker state and Template Haskell state].
+
         tcg_th_docs   :: TcRef THDocs,
         -- ^ Docs added in Template Haskell via @putDoc@.
 
@@ -874,6 +879,21 @@ data TcGblEnv
         tcg_next_wrapper_num :: TcRef (ModuleEnv Int)
         -- ^ See Note [Generating fresh names for FFI wrappers]
     }
+
+{- Note [Type checker state and Template Haskell state]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Template Haskell code reads and writes 'tcg_th_state' with getQ and putQ.
+When a Q computation in 'recover' fails, it keeps its putQ effects (#27022).
+'qRecover' uses 'tryTcDiscardingErrs', so this function must not restore
+'tcg_th_state'.
+
+The type checker also keeps per-module state for dependent types, for
+example GHC.Tc.Gen.HsType.SynthTypeState, GHC.Tc.Gen.App.AppUnpackState and
+GHC.Tc.Zonk.Type.ReadOnlyFinalZonk. A speculative check that fails must
+not leave its changes in this state. Thus this state is in a separate map,
+'tcg_internal_state', and 'tryTcDiscardingErrs' restores only that map and
+'tcg_source_check'.
+-}
 
 -- NB: topModIdentity, not topModSemantic!
 -- Definition sites of orphan identities will be identity modules, not semantic
