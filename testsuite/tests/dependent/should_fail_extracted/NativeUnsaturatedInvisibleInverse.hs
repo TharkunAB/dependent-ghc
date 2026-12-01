@@ -4,7 +4,7 @@ module NativeUnsaturatedInvisibleInverse where
 
 import Data.Kind (Type)
 import Data.Type.Equality
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import InvisibleFamily (IndexedVisible, Required)
 
 data Box (f :: forall k. @U k)

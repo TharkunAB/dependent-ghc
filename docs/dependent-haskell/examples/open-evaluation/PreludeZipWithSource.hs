@@ -1,7 +1,7 @@
 {-# LANGUAGE DataKinds, DependentTypes, ListTuplePuns, Modifiers, StandaloneKindSignatures, TypeFamilies #-}
 module PreludeZipWithSource (Zipped, PairHeads, Minimum) where
 
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import Prelude (Bool)
 import qualified Prelude
 import qualified PreludeMapLengthSize as S

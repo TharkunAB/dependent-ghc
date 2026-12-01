@@ -6,7 +6,7 @@ module NativeCheckedClosureFail where
 import Data.Kind (Type)
 import Data.Proxy (Proxy)
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import qualified NativeCheckedClosureProvider as P
 import qualified NativeCheckedClosureDoubleProvider as DP
 import qualified NativeCheckedClosureDoubleNamed as DN

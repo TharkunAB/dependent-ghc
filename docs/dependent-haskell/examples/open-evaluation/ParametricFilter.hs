@@ -4,7 +4,7 @@
 module ParametricFilter (FilterKind, FilterNaturality, filterNaturality) where
 
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import qualified ParametricFilterAdapters as A
 
 -- | The kind of an erased polymorphic filter-shaped function.

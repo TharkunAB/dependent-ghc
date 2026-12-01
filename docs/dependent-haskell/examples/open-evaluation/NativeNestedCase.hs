@@ -19,7 +19,8 @@ module NativeNestedCase
 
 import Data.Kind (Type)
 import Data.Proxy (Proxy(..))
-import GHC.Exts (Int#, LiftedRep, Multiplicity, RuntimeRep(IntRep), TYPE, U)
+import GHC.Exts (Int#, LiftedRep, Multiplicity, RuntimeRep(IntRep), TYPE)
+import GHC.Matchability (U)
 
 type Pick d = case d of
   Just (Just field) -> Proxy field

@@ -2,7 +2,7 @@
 {-# LANGUAGE RequiredTypeArguments, StandaloneKindSignatures, TypeApplications #-}
 module NativePercentArrow where
 import Data.Kind (Type)
-import GHC.Exts (M)
+import GHC.Matchability (M)
 import NativePercentArrowOnlyModifiers ()
 import NativePercentArrowProvider ()
 

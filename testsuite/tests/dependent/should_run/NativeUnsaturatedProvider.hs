@@ -2,7 +2,8 @@
 {-# LANGUAGE TypeAbstractions, TypeApplications, TypeFamilies, TypeOperators #-}
 module NativeUnsaturatedProvider (Select, Callback, Same, ForwardMap, WrittenMap, NamedMap) where
 
-import GHC.Exts (FUN, U, Multiplicity(Many))
+import GHC.Exts (FUN, Multiplicity(Many))
+import GHC.Matchability (U)
 import GHC.Matchability (Matchability)
 
 type family Select (a :: Bool) (b :: Bool) :: Bool

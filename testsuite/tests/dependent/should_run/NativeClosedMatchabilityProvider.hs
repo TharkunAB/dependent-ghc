@@ -2,7 +2,8 @@
 module NativeClosedMatchabilityProvider (K, Forward, Nullary, FixedNullary) where
 
 import Data.Kind (Type)
-import GHC.Exts (FUN, Multiplicity(Many), U)
+import GHC.Exts (FUN, Multiplicity(Many))
+import GHC.Matchability (U)
 
 type family K (b :: Bool) :: Type where
   K 'True = Type -> Type

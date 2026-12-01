@@ -5,7 +5,7 @@ module NativeOpenEitherFmapOverlap where
 
 import Data.Proxy (Proxy)
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import NativeOpenEitherFmapProducer (Result(..), Translate(..))
 
 instance {-# INCOHERENT #-} Translate (Result Bool) where

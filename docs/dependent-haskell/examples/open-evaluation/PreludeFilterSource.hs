@@ -1,7 +1,7 @@
 {-# LANGUAGE DataKinds, DependentTypes, ListTuplePuns, Modifiers, PolyKinds, StandaloneKindSignatures #-}
 module PreludeFilterSource (FilterNegated, FilterIdentity, FilterWith, Negation) where
 
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import qualified Prelude as P
 
 -- | Keep the elements for which Boolean negation returns true.

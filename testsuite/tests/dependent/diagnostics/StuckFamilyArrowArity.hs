@@ -5,7 +5,7 @@
 module StuckFamilyArrowArity where
 
 import Data.Kind (Type)
-import GHC.Exts (M, U)
+import GHC.Matchability (M, U)
 
 type family Expected (k :: Type) :: Type where
     Expected (Type %U -> Type) = Type

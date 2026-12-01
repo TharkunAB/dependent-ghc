@@ -2,7 +2,7 @@
 {-# LANGUAGE RequiredTypeArguments, StandaloneKindSignatures, TypeApplications, TypeOperators #-}
 module NativePercentArrowAliases where
 import Data.Kind (Type)
-import GHC.Exts (M, U)
+import GHC.Matchability (M, U)
 import NativePercentArrowAliasProvider (type (~>))
 
 data LocalTyFun a b

@@ -4,7 +4,7 @@ module NativeOpenMatchabilityExtra where
 import Data.Kind (Type)
 import Data.Proxy (Proxy(..))
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (M, Matchability, U)
+import GHC.Matchability (M, Matchability, U)
 import NativeOpenMatchabilityCongNat (Nat(..), add (..), addRight)
 import T14174a (type ElimBool)
 

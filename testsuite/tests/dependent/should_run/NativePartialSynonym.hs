@@ -4,7 +4,7 @@ module NativePartialSynonym where
 
 import Data.Kind (Type)
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (U)
+import GHC.Matchability (U)
 
 type Column err a = Either err (Maybe a)
 type Drop (unused :: Type) a = a

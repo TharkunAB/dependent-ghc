@@ -1,7 +1,7 @@
 {-# LANGUAGE DataKinds, DependentTypes, ListTuplePuns, Modifiers, StandaloneKindSignatures, TypeFamilies #-}
 module ListFoldrSource (Folded, HeadStep) where
 
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import qualified GHC.Internal.List as List
 
 -- | Use the installed list fold with an arbitrary combiner and seed.

@@ -3,7 +3,8 @@
 module NativePercentArrowProvider where
 import Data.Kind (Type)
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (FUN, Matchability, M, U, Multiplicity(Many, One))
+import GHC.Exts (FUN, Multiplicity(Many, One))
+import GHC.Matchability (Matchability, M, U)
 
 type Callback :: (Type %U -> Type) -> Type
 data Callback f where

@@ -8,7 +8,7 @@ module NativeSameModRuleNamedSingleSubst
 
 import Data.Kind (Type)
 import Data.Type.Equality ((:~:) (Refl))
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import GHC.Types (Matchability)
 
 data Ty = TNat | TArr Ty Ty

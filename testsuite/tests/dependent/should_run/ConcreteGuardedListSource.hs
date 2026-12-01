@@ -2,7 +2,7 @@
 module ConcreteGuardedListSource (DropBool, DropMarkers, Negated, IsMarker) where
 
 import ConcreteGuardedList (Signal, dropBool, dropMarkers, isMarker)
-import GHC.Exts (U)
+import GHC.Matchability (U)
 
 -- | Use the ordinary Boolean function in a type.
 type DropBool :: (Bool %U -> Bool) %U -> [Bool] %U -> [Bool]

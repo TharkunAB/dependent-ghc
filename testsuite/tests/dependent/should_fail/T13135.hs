@@ -17,7 +17,7 @@ module T13135 where
 
 
 import Data.Kind (Type)
-import GHC.Exts (M)
+import GHC.Matchability (M)
 
 
 class sub :<: sup

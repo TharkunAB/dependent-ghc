@@ -2,7 +2,8 @@
 {-# LANGUAGE TemplateHaskell, TypeApplications, TypeOperators #-}
 module NativePercentArrowQuote where
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (FUN, M, U, Matchability, Multiplicity(One))
+import GHC.Exts (FUN, Multiplicity(One))
+import GHC.Matchability (M, U, Matchability)
 import Language.Haskell.TH
 import NativePercentArrowProvider (LeftOrder)
 

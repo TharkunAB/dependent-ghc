@@ -6,7 +6,7 @@ module NativeOpenEitherFmapGiven where
 import Data.Kind (Constraint)
 import Data.Proxy (Proxy)
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import qualified Prelude as P
 
 data Dict (p :: Constraint) where

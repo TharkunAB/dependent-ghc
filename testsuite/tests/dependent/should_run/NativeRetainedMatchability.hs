@@ -3,7 +3,7 @@ module Main where
 import Control.Exception (SomeException, displayException, evaluate, try)
 import Data.IORef (newIORef, readIORef)
 import Data.List (isInfixOf)
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import qualified NativeRetainedMatchabilityDefer as Defer
 import qualified NativeRetainedMatchabilityOrdinary as Ordinary
 import qualified NativeRetainedMatchabilityRetained as Retained

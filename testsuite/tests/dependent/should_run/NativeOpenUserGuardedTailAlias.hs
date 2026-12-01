@@ -1,7 +1,7 @@
 {-# LANGUAGE DependentTypes, ListTuplePuns, Modifiers #-}
 module NativeOpenUserGuardedTailAlias (Remainder, Negated) where
 
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import qualified NativeOpenUserGuardedTailLib as User
 
 type Remainder :: (a %U -> Bool) %U -> [a] %U -> [a]

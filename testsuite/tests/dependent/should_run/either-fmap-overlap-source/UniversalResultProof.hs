@@ -6,7 +6,7 @@ module UniversalResultProof (MappedResult, fmapRight, originalRuntime) where
 import Data.Kind (Type)
 import Data.Proxy (Proxy)
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import ResultFunctor
 
 type MappedResult :: forall e a. (a %U -> Type) -> Result e a -> Result e Type

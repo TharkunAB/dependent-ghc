@@ -5,7 +5,7 @@
 module NativeCheckedClosureRulesFail where
 
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import qualified NativeCheckedClosureProvider as P
 import qualified NativeCheckedClosureDoubleNamed as DN
 import qualified NativeCheckedLookupProvider as LP

@@ -5,7 +5,7 @@ module DirectMappingControl where
 
 import Data.Proxy (Proxy)
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import Prelude
 #if defined(ALTERNATE) || defined(STRICT_FIELD)
 import DirectMappingProvider (Alternate(..))

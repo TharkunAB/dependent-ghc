@@ -5,7 +5,7 @@ module PreludeFoldrProof (foldNil, foldCons, foldAppend, foldMap, example, showF
 
 import Data.Proxy (Proxy(..))
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import ListFoldrSource (HeadStep)
 import PreludeMapLengthProof (Spine(..))
 import Prelude (Bool(..))

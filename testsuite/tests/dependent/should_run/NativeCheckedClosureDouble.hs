@@ -9,7 +9,7 @@ import Data.Kind (Type)
 #endif
 import Data.Type.Equality ((:~:) (Refl))
 #if defined(ABSTRACT_RENAMING) || defined(ABSTRACT_SUBST) || defined(ABSTRACT_SUBST_EQ)
-import GHC.Exts (U)
+import GHC.Matchability (U)
 #endif
 #ifdef HELPER_RULE
 import NativeCheckedClosureDoubleRule ()

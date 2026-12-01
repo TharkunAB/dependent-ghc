@@ -4,7 +4,7 @@
 
 module RetainedPrint where
 
-import GHC.Exts (M, U)
+import GHC.Matchability (M, U)
 
 keep :: foreach -- Retain this Boolean argument.
     (b :: Bool)

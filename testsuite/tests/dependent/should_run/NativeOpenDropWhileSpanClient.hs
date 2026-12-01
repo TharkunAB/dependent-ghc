@@ -7,7 +7,7 @@ module NativeOpenDropWhileSpanClient
 import Data.Kind (Type)
 import Data.Proxy (Proxy)
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import qualified NativeOpenDropWhileWalkShapes as W
 import NativeOpenSpanShapes (lazySpan)
 import PreludeDropWhileSource (Rejoined)

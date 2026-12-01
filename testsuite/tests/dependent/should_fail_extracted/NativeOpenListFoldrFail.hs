@@ -6,7 +6,7 @@ module NativeOpenListFoldrFail where
 import Data.Kind (Constraint)
 import Data.Proxy (Proxy)
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import ListFoldrSource (Folded)
 import Prelude (Bool)
 import qualified Prelude as P

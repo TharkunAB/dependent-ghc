@@ -6,7 +6,7 @@
 module T12442 where
 
 import Data.Kind
-import GHC.Exts (M)
+import GHC.Matchability (M)
 
 data family Sing (a :: k)
 data TyFun :: Type -> Type -> Type

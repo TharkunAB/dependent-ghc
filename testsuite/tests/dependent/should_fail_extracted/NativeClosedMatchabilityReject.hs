@@ -1,7 +1,8 @@
 {-# LANGUAGE DataKinds, GADTs, NoDependentTypes, PolyKinds, TypeApplications, TypeFamilies, TypeOperators #-}
 module NativeClosedMatchabilityReject where
 import Data.Kind (Type)
-import GHC.Exts (FUN, M, U, Multiplicity(Many))
+import GHC.Exts (FUN, Multiplicity(Many))
+import GHC.Matchability (M, U)
 import NativeClosedMatchabilityProvider (FixedNullary, K)
 
 type family Interpret (b :: Bool) :: FixedNullary

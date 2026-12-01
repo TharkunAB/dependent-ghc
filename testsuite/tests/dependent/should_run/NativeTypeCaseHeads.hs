@@ -3,7 +3,7 @@
 module NativeTypeCaseHeads where
 
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (M)
+import GHC.Matchability (M)
 import qualified NativeTypeCaseHeadProvider as Only (type C, type T)
 import NativeTypeCaseHeadProvider (D(..))
 

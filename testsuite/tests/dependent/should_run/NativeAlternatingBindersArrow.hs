@@ -9,7 +9,7 @@ module NativeAlternatingBindersArrow
   , inferArrow
   ) where
 
-import GHC.Exts (M, Matchability, U)
+import GHC.Matchability (M, Matchability, U)
 
 data Payload (tag :: Bool) (m :: Maybe a) = Payload Int
 

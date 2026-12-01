@@ -4,7 +4,7 @@ module PreludeFilterAppendProof (FilterDecisions(..), filterAppend, showPreludeF
 
 import Data.Proxy (Proxy(..))
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import PreludeAppendLengthSource (Appended)
 import PreludeFilterRuntime (BooleanResult(..))
 import PreludeFilterSource (FilterWith, Negation)

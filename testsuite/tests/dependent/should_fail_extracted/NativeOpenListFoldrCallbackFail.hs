@@ -2,7 +2,7 @@
              StandaloneKindSignatures #-}
 module NativeOpenListFoldrCallbackFail where
 
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import qualified NativeOpenListFoldrProducer as F
 
 newtype WrappedBool = WrappedBool Bool

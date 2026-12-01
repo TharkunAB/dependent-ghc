@@ -2,7 +2,8 @@
 module NativeOpenMatchabilityConflict where
 
 import Data.Kind (Type)
-import GHC.Exts (FUN, Multiplicity(Many), U)
+import GHC.Exts (FUN, Multiplicity(Many))
+import GHC.Matchability (U)
 
 type family Arrow (b :: Bool) :: Type
 type family Apply (b :: Bool) (f :: Arrow b) :: Type

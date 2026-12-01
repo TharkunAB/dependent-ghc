@@ -22,7 +22,7 @@ module LopezJuan where
 import Data.Type.Equality ( (:~~:)(..) )
 import Data.Kind ( Type )
 import Data.Proxy ( Proxy )
-import GHC.Exts ( M )
+import GHC.Matchability (M)
 
 -- amazingly, this worked without modification
 

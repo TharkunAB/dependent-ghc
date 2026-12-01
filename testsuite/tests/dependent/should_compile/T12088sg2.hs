@@ -4,7 +4,7 @@
 module T12088sg2 where
 
 import Data.Kind
-import GHC.Exts (M)
+import GHC.Matchability (M)
 
 type family Demote (k :: Type) :: Type
 type family DemoteX (a :: k) :: Demote k

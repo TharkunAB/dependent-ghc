@@ -3,7 +3,8 @@
 module NativeUnsaturatedMatchAndSynRejects where
 
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (FUN, M, Multiplicity(Many))
+import GHC.Exts (FUN, Multiplicity(Many))
+import GHC.Matchability (M)
 import NativePartialSynonym (Drop, Slot)
 import NativeUnsaturatedProvider (Callback, NamedMap, Same, Select, WrittenMap)
 

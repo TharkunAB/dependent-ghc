@@ -5,7 +5,7 @@ module NativeOpenEitherFmapStrict where
 
 import Data.Proxy (Proxy)
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (U)
+import GHC.Matchability (U)
 
 data Result e a = Failed e | Succeeded a
 

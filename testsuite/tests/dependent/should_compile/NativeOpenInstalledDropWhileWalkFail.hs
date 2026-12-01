@@ -2,7 +2,7 @@
 {-# OPTIONS_GHC -O2 #-}
 module NativeOpenInstalledDropWhileWalkFail where
 
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import qualified NativeOpenInstalledDropWhileBadWalks as BW
 
 type BadHead :: (a %U -> Bool) -> [a] -> [a]

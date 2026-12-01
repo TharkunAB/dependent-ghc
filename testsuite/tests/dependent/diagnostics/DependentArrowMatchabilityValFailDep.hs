@@ -6,7 +6,8 @@ import Data.Proxy (Proxy)
 import Data.Type.Equality ((:~:)(Refl))
 import DependentArrowMatchability (ascribedDefault, binderDefault, nestedBinder)
 import qualified DependentArrowProvider as P
-import GHC.Exts (FUN, U, Multiplicity(Many))
+import GHC.Exts (FUN, Multiplicity(Many))
+import GHC.Matchability (U)
 
 type family NestedAbstract :: (Type %U -> Type) %U -> Type
 

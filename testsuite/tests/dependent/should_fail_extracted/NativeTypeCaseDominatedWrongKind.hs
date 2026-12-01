@@ -1,7 +1,7 @@
 {-# LANGUAGE DataKinds, DependentTypes, ListTuplePuns, GADTs, Modifiers, PolyKinds, TypeFamilies #-}
 module NativeTypeCaseDominatedWrongKind where
 import Data.Kind (Type)
-import GHC.Exts (U)
+import GHC.Matchability (U)
 
 type Bad = ((\d -> case d of
   Just _ -> Int

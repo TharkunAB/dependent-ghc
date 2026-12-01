@@ -6,7 +6,7 @@ module PreludeFilterLengthProof
     , showPreludeFilterLength ) where
 
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import PreludeFilterSource (FilterWith, Negation)
 import qualified PreludeMapLengthSize as S
 import PreludeMapLengthSource (Count)

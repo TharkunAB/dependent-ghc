@@ -2,7 +2,7 @@
 module NativePromotedClassAltControl (altControl) where
 import Data.Proxy (Proxy)
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (U)
+import GHC.Matchability (U)
 import NativePromotedClassAltProv (Alternate(..))
 
 altControl :: forall a b (f :: a %U -> b) (x :: a). Proxy f -> Proxy x

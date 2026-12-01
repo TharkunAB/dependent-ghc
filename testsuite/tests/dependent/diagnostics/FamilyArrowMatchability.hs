@@ -5,7 +5,8 @@
 module FamilyArrowMatchability where
 
 import Data.Kind (Type)
-import GHC.Exts (FUN, Multiplicity (Many), U)
+import GHC.Exts (FUN, Multiplicity (Many))
+import GHC.Matchability (U)
 
 type family Expected :: Type where
     Expected = FUN @U 'Many Type Type
