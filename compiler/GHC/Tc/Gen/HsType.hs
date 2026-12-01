@@ -6577,6 +6577,21 @@ tcInferTyApps_nosat index_level expected_kind mode0 orig_hs_ty fun orig_hs_args
                             Just (defaults, _) -> bind <$> fresh_kind_arrow arrow_lvl defaults
                             Nothing -> default_prom_binder tv }
               _ -> default_prom_binder tv
+          -- Promoted GADT return-index matchability binders unify with either M or U.
+          -- See Note [Matchability of promoted constructor function fields]
+          -- in GHC.Core.DataCon.
+          | Inferred <- flag
+          , TypeLevel <- mode_tyki mode
+          , tyVarKind tv `tcEqType` matchabilityTy
+          , Just (tc, _) <- tcSplitTyConApp_maybe fun
+          , isPromotedDataCon tc
+          , tv `elemVarSet` tyCoVarsOfType (tyConResKind tc)
+          = do { owner <- tcl_kind_arrow_defaults <$> getLclEnv
+               ; opted_in <- unsaturatedTypeFamiliesEnabled <||> xoptM LangExt.Modifiers
+               ; let lvl = if opted_in then TypeLevel else KindLevel
+               ; case owner of
+                   Just (defaults, _) -> bind <$> fresh_kind_arrow lvl defaults
+                   Nothing -> fresh }
           -- See Note [Omitted matchability in higher-order arguments].
           | Specified <- flag
           , TypeLevel <- mode_tyki mode
@@ -6725,7 +6740,7 @@ tcInferTyApps_nosat index_level expected_kind mode0 orig_hs_ty fun orig_hs_args
       , kind_var == tv
       = do { owner <- tcl_kind_arrow_defaults <$> getLclEnv
            ; case owner of
-               Nothing -> tc_check_lhs_type mode arg expected
+               Nothing -> tc_check_lhs_type (mode { mode_arrow_site = KindArgumentArrow }) arg expected
                Just (defaults, _) -> check_arrows defaults arg expected }
       | TypeLevel <- mode_tyki mode
       , Just (tc, _) <- tcSplitTyConApp_maybe fun
@@ -6757,9 +6772,11 @@ tcInferTyApps_nosat index_level expected_kind mode0 orig_hs_ty fun orig_hs_args
     check_arrows defaults (L _ (HsParTy _ arg)) expected =
       check_arrows defaults arg expected
     check_arrows defaults (L loc (HsFunTy _ mult domain range)) expected =
-      setSrcSpanA loc $
-      tc_fun_type_x (check_arrows defaults) (\_ -> fresh_kind_arrow TypeLevel defaults)
-                    mode mult domain range (Check expected)
+      setSrcSpanA loc $ do
+        opted_in <- unsaturatedTypeFamiliesEnabled <||> xoptM LangExt.Modifiers
+        let lvl = if opted_in then TypeLevel else KindLevel
+        tc_fun_type_x (check_arrows defaults) (\_ -> fresh_kind_arrow lvl defaults)
+                      mode mult domain range (Check expected)
     check_arrows defaults arg expected =
       let deferred_mode = case mode_synonym_metadata mode of
             Just _ -> mode
