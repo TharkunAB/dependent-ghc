@@ -25,7 +25,7 @@ module GHC.Tc.Gen.SourceTable
   , lookupSourceGroundDFun, lookupSourceCheckedMapMethod, publishListFoldMethods
   , keepCheckedMapWorkers, publishCheckedMapMethods, addSourceMethods, certifyLocalInstanceMethods, sourceRuleOwnersAt
   , recordSourceMethodUse, recordSourceLiteralUse, sourceLiteralWorkers
-  , lookupBootModuleIdMaybe, isSourceFilterGuard
+  , lookupBootModuleIdMaybe, currentImportedId, isSourceFilterGuard
   , OptionalSourceUses, optionalSourceUses, registerOptionalSourceUses
   , checkOptionalSourceUses, checkSourceMethodUses
   , withSourceProofSignature, recordSourceProofAliasUse
@@ -245,16 +245,37 @@ lookupBootModuleIdMaybe mod occ = do
     certifyModuleTables mod
     lookupOrig mod occ >>= tcLookupIdMaybe
 
+{- Note [Certifying imported callees during source-table construction]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A module with -XDependentTypes can define a function whose body calls an
+imported function `g` from a module `M` that publishes no source tables
+(for example, `(++)` from `GHC.Internal.Base`). If no type in the defining
+module calls `g`, GHC has not certified `M` yet when `sourceTableTyCons`,
+`sourceCaseTables`, or `GHC.Tc.Gen.SourceClosure` inspects the body. The
+desugared expression then carries `g` as a `VanillaId`, without its table.
+
+`lookupCallee` in `sourceTableTyCons`, `sourceCaseTables`, and the closure
+entry points therefore refresh imported callees through `currentImportedId`,
+which certifies `M` (when `isBootModuleReady`) and reads the updated `Id`
+from the external package state. Returning the updated `Id` ensures that
+`calleeClean` sees `FinalCoreSourceTable` on trusted boot-library callees
+when rewrite rules are enabled. Modules that withhold bodies are skipped by
+`certifyImportedModule`, so withheld bodies remain opaque.
+-}
+
 -- | The current Id of an imported function without a table. The caller can
 -- hold the Id from before GHC certified the tables of its module.
--- See Note [Source tables of imported functions] in GHC.Tc.Gen.ImportedTable.
+-- See Note [Source tables of imported functions] in GHC.Tc.Gen.ImportedTable
+-- and Note [Certifying imported callees during source-table construction].
 currentImportedId :: TcGblEnv -> Id -> TcM Id
 currentImportedId env actual
   | isNothing (sourceTableId_maybe actual)
   , Just mod <- nameModule_maybe (idName actual), mod /= tcg_semantic_mod env
   , not (isInteractiveModule mod) = do
-      certifyModuleTables mod
-      fromMaybe actual <$> lookupImportedOwner (idName actual)
+      ready <- isBootModuleReady mod
+      if not ready then pure actual else do
+        certifyModuleTables mod
+        fromMaybe actual <$> lookupImportedOwner (idName actual)
   | otherwise = pure actual
 
 -- | Look up an imported function. Prefer the Id with the table that GHC
@@ -5375,14 +5396,20 @@ sourceTableTyCons local final_exports raw_binds = do
           (if finalCoreMapperOwner c
              then maybe True (\vis -> isNothing (finalCoreRuleConflict units vis unloaded_rules local_rules c)) visible_rules
              else not (idName c `elemNameSet` unloaded_rules) && not (maybe False (`hasSourceMethodRule` c) visible_rules))
+        -- See Note [Certifying imported callees during source-table construction].
         lookupCallee checked actual = do
           let current = case lookupTypeEnv (tcg_type_env env) (idName actual) of
                 Just (AnId fun) | fun == actual -> sourceTableId_maybe fun; _ -> Nothing
-              table = if idName actual `elemNameSet` local_names then snd <$> find ((== actual) . fst) checked
-                      else if nameModule_maybe (idName actual) == Just (tcg_semantic_mod env) then current
-                      else sourceTableId_maybe actual
-          ty <- liftZonkM (zonkTcType (varType actual))
-          pure (table >>= \fam -> fam <$ guard (matchesSourceFamilyKind ty fam && tyConArity fam > 0))
+          (actual', table) <-
+            if idName actual `elemNameSet` local_names
+              then pure (actual, snd <$> find ((== actual) . fst) checked)
+              else if nameModule_maybe (idName actual) == Just (tcg_semantic_mod env)
+                then pure (actual, current)
+                else do
+                  cur <- currentImportedId env actual
+                  pure (cur, sourceTableId_maybe cur)
+          ty <- liftZonkM (zonkTcType (varType actual'))
+          pure (table >>= \fam -> (actual', fam) <$ guard (matchesSourceFamilyKind ty fam && tyConArity fam > 0))
         certifyNominal callee_pairs owner raw_rhs opt_rhs = do
           let owner_clean = isDefaultInlinePragma (idInlinePragma owner) && calleeClean owner && all (calleeClean . fst) callee_pairs
               -- A list literal is a call of build when rewrite rules are on.
@@ -5445,7 +5472,7 @@ sourceTableTyCons local final_exports raw_binds = do
                   let group_set = mkNameSet [idName o | (o, _, _, _) <- members]
                       ext_callees = nubBy (\a b -> idName a == idName b)
                                       [c | (_, _, _, cs) <- members, c <- cs, not (idName c `elemNameSet` group_set)]
-                  resolved_ext <- traverse (\c -> fmap (c,) <$> lookupCallee checked c) ext_callees
+                  resolved_ext <- traverse (lookupCallee checked) ext_callees
                   mb_phs <- traverse (\(o, _, _, _) -> mkPlaceholderFamily o) members
                   case (sequence resolved_ext, sequence mb_phs) of
                     (Just ext_pairs, Just ph_tcs) -> do
@@ -5490,9 +5517,9 @@ sourceTableTyCons local final_exports raw_binds = do
         stepScc (available, checked) (AcyclicSCC (owner, payload, cs))
           | all (\f -> not (idName f `elemNameSet` cand_names) || idName f `elemNameSet` available) cs = do
               mb_tbl <- case payload of
-                Left (emb, emb_calls) -> certifyEmbSpec strict final_exports env (lookupCallee checked) emb_calls emb
+                Left (emb, emb_calls) -> certifyEmbSpec strict final_exports env (fmap (fmap snd) . lookupCallee checked) emb_calls emb
                 Right (raw_rhs, opt_rhs, callees) -> do
-                  resolved <- traverse (\c -> fmap (c,) <$> lookupCallee checked c) callees
+                  resolved <- traverse (lookupCallee checked) callees
                   maybe (pure Nothing) (\pairs -> certifyNominal pairs owner raw_rhs opt_rhs) (sequence resolved)
               pure $ case mb_tbl of
                 Nothing        -> (available, checked)
@@ -5860,6 +5887,7 @@ sourceCaseTables nominal_owners binds = do
   char_tables <- xoptM LangExt.DependentTypes
   dflags <- getDynFlags
   rdr_env <- getGlobalRdrEnv
+  eps <- getEps
   let generates_code = backendGeneratesCode (backend dflags)
       produces_iface = gopt Opt_WriteInterface dflags || not (isOneShot (ghcMode dflags))
   no_code_structural <- if generates_code || gopt Opt_WriteIfSimplifiedCore dflags || not (null (tcg_rules env))
@@ -5872,8 +5900,13 @@ sourceCaseTables nominal_owners binds = do
         , cts_structural = generates_code || no_code_structural
         , cts_changed    = Nothing }
       imported = ordinaryImport rdr_env
-      callee actual | imported (idName actual) = sourceTableId_maybe actual
-                    | otherwise                = Nothing
+      -- See Note [Certifying imported callees during source-table construction].
+      callee actual
+        | imported (idName actual) =
+            case lookupTypeEnv (eps_PTE eps) (idName actual) of
+              Just (AnId cur) | Just tbl <- sourceTableId_maybe cur -> Just tbl
+              _ -> sourceTableId_maybe actual
+        | otherwise = Nothing
   caseTablesFromCore scope callee nominal_owners
     [(bindingCore b o, o) | b <- binds, o <- collectHsBindBinders CollNoDictBinders (unLoc b)]
 
