@@ -3771,12 +3771,28 @@ tcValArgExpr :: QLFlag -> Int -> (HsExpr GhcRn, SrcSpan) -> HsExprLoc
 tcValArgExpr do_ql pos rn_fun_head lspan sc_arg_ty larg@(L arg_loc arg)
   = tcWithRetainedHoleScope larg $
     addArgCtxt pos rn_fun_head larg $
-    do { -- Crucial step: expose QL results before checking exp_arg_ty
+    do { mb_st <- getAppUnpackState
+         -- Crucial step: expose QL results before checking exp_arg_ty
          -- See Note [Instantiation variables are short lived]
-         Scaled mult exp_arg_ty <- case do_ql of
+       ; dep <- xoptM LangExt.DependentTypes
+       ; Scaled mult exp_arg_ty <- case do_ql of
               DoQL -> liftZonkM $ zonkScaledTcType sc_arg_ty
-              NoQL -> Scaled <$> zonkAppTypeIfNeeded (scaledMult sc_arg_ty)
-                             <*> zonkAppTypeIfNeeded (scaledThing sc_arg_ty)
+              NoQL
+                -- An implicit existential operand or DependentTypes module
+                -- inspects the zonked argument type (e.g. tcLambdaMatches,
+                -- tcNativeLet). See Note [Implicit existential arguments].
+                | isJust mb_st || dep
+                -> Scaled <$> zonkAppTypeIfNeeded (scaledMult sc_arg_ty)
+                          <*> zonkAppTypeIfNeeded (scaledThing sc_arg_ty)
+                | otherwise
+                -> do { has_dep <- tcHasDepImports
+                      ; if not has_dep
+                        then return sc_arg_ty
+                        else do { arg_z <- zonkAppTypeIfNeeded (scaledThing sc_arg_ty)
+                                ; if hasNativeDependentExpr (Core.Type arg_z)
+                                  then Scaled <$> zonkAppTypeIfNeeded (scaledMult sc_arg_ty)
+                                              <*> pure arg_z
+                                  else return sc_arg_ty } }
        ; traceTc "tcValArg {" $
          vcat [ text "arg lspan:" <+> ppr lspan
               , text "rn_head" <+> ppr rn_fun_head
@@ -3784,7 +3800,6 @@ tcValArgExpr do_ql pos rn_fun_head lspan sc_arg_ty larg@(L arg_loc arg)
               , text "arg:" <+> ppr larg
               , text "arg_loc:" <+> ppr arg_loc
               ]
-       ; mb_st <- getAppUnpackState
        ; demands <- case mb_st of
            Just _  -> demandsPayload exp_arg_ty
            Nothing -> pure False
