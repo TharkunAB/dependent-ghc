@@ -8,10 +8,13 @@ module GHC.Tc.Gen.ImportedTable
 
 import GHC.Prelude
 
-import GHC.Core (CoreExpr, Expr(Var), flattenBinds)
+import GHC.Core (Bind(NonRec), CoreExpr, Expr(Type, Var), flattenBinds, maybeUnfoldingTemplate, mkConApp)
+import GHC.Core.DataCon (classDataCon)
 import GHC.Core.FVs (exprSomeFreeVarsList)
+import GHC.Core.InstEnv (updateClsInstDFuns)
 import GHC.Core.Rules.Trust (bootRuleUnit)
 import GHC.Core.TyCon (closedFamilyTyConCoAxiom_maybe)
+import GHC.Tc.Utils.TcType (tcSplitDFunTy)
 import GHC.Driver.Env (HscEnv(hsc_type_env_vars), hsc_HUG, hsc_all_home_unit_ids, hsc_units)
 import GHC.Driver.Env.KnotVars (emptyKnotVars)
 import GHC.Data.FastString (fsLit)
@@ -21,21 +24,22 @@ import GHC.Unit.Home.ModInfo (hm_iface)
 import GHC.Iface.Env (lookupOrig)
 import GHC.Iface.Load (findAndReadIface)
 import GHC.Iface.Syntax
-import GHC.IfaceToCore (tcTopIfaceBindings)
-import GHC.Tc.Gen.SourceTable (CaseTableScope(..), caseTablesFromCore)
+import GHC.IfaceToCore (tcIfaceExpr, tcIfaceGlobal, tcTopIfaceBindings)
+import GHC.Tc.Gen.SourceTable
+  ( CaseTableScope(..), caseTablesFromCore, publishCheckedMapMethodsWith, publishListFoldMethodsWith )
 import GHC.Tc.Utils.Monad
 import GHC.Types.Basic (SourceTableOrigin(NominalSourceTable))
-import GHC.Types.Id (idName, isDataConId_maybe, sourceTableId_maybe)
-import GHC.Types.Id.Info (IdDetails(SourceTableId))
+import GHC.Types.Id (idName, isDFunId, isDataConId_maybe, realIdUnfolding, sourceTableId_maybe)
+import GHC.Types.Id.Info (IdDetails(DFunId, SourceTableId))
 import GHC.Types.InlinePragma (isNeverActive)
 import GHC.Types.Name (getOccName, isExternalName, nameModule_maybe)
-import GHC.Types.Name.Env (lookupNameEnv, mkNameEnv)
+import GHC.Types.Name.Env (elemNameEnv, isEmptyNameEnv, lookupNameEnv, mkNameEnv)
 import GHC.Types.Name.Occurrence (mkSourceTableOcc, sourceTableTermOcc)
 import GHC.Types.Name.Set (elemNameSet, emptyNameSet, extendNameSet, mkNameSet, unitNameSet)
 import GHC.Types.SourceFile (HscSource(HsSrcFile), isHsBootOrSig)
 import GHC.Types.TyThing (TyThing(..))
 import GHC.Types.TypeEnv (emptyTypeEnv, extendTypeEnvList, lookupTypeEnv)
-import GHC.Types.Var (Id, idDetails, isId, setIdDetails)
+import GHC.Types.Var (Id, idDetails, isId, setIdDetails, varType)
 import GHC.Unit.External (ExternalPackageState(..))
 import GHC.Unit.Module (Module, getModuleInstantiation, isHoleModule, mkModule, moduleUnit)
 import GHC.Unit.Module.Deps (dep_direct_mods)
@@ -45,10 +49,10 @@ import GHC.Unit.Types (GenWithIsBoot(..), IsBootInterface(NotBoot), isInteractiv
 import GHC.Data.Maybe (MaybeErr(..))
 import GHC.Utils.Outputable (ppr, text, (<+>))
 
-import Control.Monad (void, when)
+import Control.Monad (forM, void, when)
 import Data.Foldable (toList)
 import Data.IORef (newIORef)
-import Data.Maybe (isJust, isNothing, mapMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, mapMaybe)
 import qualified Data.Set as Set
 
 {- Note [Source tables of imported functions]
@@ -134,6 +138,12 @@ type. GHC then builds the table `T:f` on the importer side, from the Core of
   -fwrite-source-equations (the bridge for method tables, see entry B6 of
   docs/dependent-haskell/IMPLEMENTATION-NOTES.md), and GHC certifies the
   functions that they publish no table for.
+* `certifyImportedModule` also certifies instance-method tables and dictionary
+  aliases (`publishListFoldMethodsWith` and `publishCheckedMapMethodsWith`)
+  from the DFun unfoldings and method workers in the interface. It installs
+  the updated DFuns in `eps_PTE` and updates `eps_inst_env` with
+  `updateClsInstDFuns`, without forcing unrelated external package state
+  entries.
 -}
 
 -- | Certify the source tables of a module that publishes no tables, and add
@@ -209,18 +219,39 @@ certifyImportedModule hsc_env mod
                                                            , tcg_type_env = things
                                                            , tcg_exports = mi_exports iface }) $
                   caseTablesFromCore scope callee emptyNameSet
-                    [(pure (Just e), o) | (o, e) <- pairs, not (published o)]
+                    [(pure (Just e), o) | (o, e) <- pairs, not (isDFunId o), not (published o)]
                 let owners = [ case idDetails o of
                                  _ | sourceTableId_maybe o == Just t -> o
                                  SourceTableId _ _ origin -> setIdDetails o (SourceTableId (idName o) t origin)
                                  _ -> setIdDetails o (SourceTableId (idName o) t NominalSourceTable)
                              | (o, t) <- tables ]
-                    tycons = map snd tables ++ fields
-                    new = map AnId owners ++ map ATyCon tycons ++
+                    owner_env = mkNameEnv [(idName o, o) | o <- owners]
+                    updated_binds = [ NonRec (fromMaybe o (lookupNameEnv owner_env (idName o))) e | (o, e) <- pairs ]
+                    fold_binds = publishListFoldMethodsWith current mod updated_binds
+                    fold_dfuns = [ b | NonRec b _ <- fold_binds, DFunId _ (Just _) <- [idDetails b] ]
+                    things_with_owners = extendTypeEnvList things
+                      (map AnId (owners ++ fold_dfuns) ++ map ATyCon (map snd tables ++ fields))
+                (method_ids, method_tcs) <- updGblEnv (\env -> env { tcg_mod = mod, tcg_semantic_mod = mod
+                                                                   , tcg_type_env = things_with_owners
+                                                                   , tcg_exports = mi_exports iface }) $ do
+                  env' <- getGblEnv
+                  fromMaybe (pure ([], [])) $
+                    publishCheckedMapMethodsWith (const True) (\o -> idName o `elemNameSet` heads) current env' fold_binds
+                let method_names = mkNameSet (map idName method_ids)
+                    all_owners = owners
+                              ++ filter (\b -> not (idName b `elemNameSet` method_names)) fold_dfuns
+                              ++ method_ids
+                    all_dfuns = mkNameEnv [(idName d, d) | d <- all_owners, DFunId _ (Just _) <- [idDetails d]]
+                    tycons = map snd tables ++ fields ++ method_tcs
+                    new = map AnId all_owners ++ map ATyCon tycons ++
                           [ACoAxiom ax | tc <- tycons, Just ax <- [closedFamilyTyConCoAxiom_maybe tc]]
-                traceTc "importedSourceTables" (ppr mod <+> ppr (map snd tables))
-                updateEps_ $ \e -> e { eps_PTE = extendTypeEnvList (eps_PTE e) new
-                                     , eps_source_table_mods = extendModuleEnv (eps_source_table_mods e) mod (key, True) }
+                    upd_dfun d = fromMaybe d (lookupNameEnv all_dfuns (idName d))
+                traceTc "importedSourceTables" (ppr mod <+> ppr (map snd tables ++ method_tcs))
+                updateEps_ $ \e -> e
+                  { eps_PTE = extendTypeEnvList (eps_PTE e) new
+                  , eps_inst_env = if isEmptyNameEnv all_dfuns then eps_inst_env e
+                                   else updateClsInstDFuns upd_dfun (eps_inst_env e)
+                  , eps_source_table_mods = extendModuleEnv (eps_source_table_mods e) mod (key, True) }
         Failed _ -> pure ()
   | otherwise = pure ()
   where
@@ -253,8 +284,24 @@ importedModuleCore home iface = do
           | not (idName v `elemNameSet` seen), Just e <- lookupNameEnv core_env (idName v)
           = unalias (extendNameSet seen (idName v)) e
         unalias _ e = e
-    pure [(b, unalias (unitNameSet (idName b)) e) | (b, e) <- pairs, isExternalName (idName b)]
+    dfun_pairs <- fmap catMaybes $ forM dfun_decls $ \(nm, bs, ops) ->
+      if nm `elemNameEnv` core_env then pure Nothing else do
+        thing <- tcIfaceGlobal nm
+        case thing of
+          AnId dfun
+            | Just rhs_e <- maybeUnfoldingTemplate (realIdUnfolding dfun) -> pure (Just (dfun, rhs_e))
+            | null bs -> do
+                let (_, _, cls, pred_tys) = tcSplitDFunTy (varType dfun)
+                ops' <- mapM tcIfaceExpr ops
+                pure (Just (dfun, mkConApp (classDataCon cls) (map Type pred_tys ++ ops')))
+          _ -> pure Nothing
+    pure $ [(b, unalias (unitNameSet (idName b)) e) | (b, e) <- pairs, isExternalName (idName b)]
+        ++ dfun_pairs
   where
+    dfun_decls = [ (name, bs, ops)
+                 | (_, IfaceId { ifName = name, ifIdDetails = dets, ifIdInfo = items }) <- mi_decls iface
+                 , case dets of { IfDFunId -> True; IfSourceDFunId{} -> True; _ -> False }
+                 , HsUnfold _ (IfDFunUnfold bs ops) <- items ]
     templates = [ (name, template)
                 | (_, IfaceId { ifName = name, ifIdInfo = items }) <- mi_decls iface
                 , HsUnfold _ (IfCoreUnfold _ _ _ template) <- items ]

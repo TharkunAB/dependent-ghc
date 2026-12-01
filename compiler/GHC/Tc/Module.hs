@@ -94,6 +94,7 @@ import GHC.Tc.Gen.SourceTable (hasExprHole, hasPendingTypedSplice, sourceTableTy
                                hasSourceMethodRule, hasSourceMethodRuleAt, sourceLiteralWorkers, checkSourceMethodUses,
                                checkOptionalSourceUses, checkAndInstallSourceProofs,
                                addSourceMethods, certifyLocalInstanceMethods,
+                               finalCoreMapperOwner, finalCoreRuleConflict,
                                sourceMapSelector, sourceTableDependencies)
 import GHC.Tc.Gen.Foreign
 import GHC.Tc.Deriv (DerivInfo(..))
@@ -865,13 +866,18 @@ installSourceTables tables = do
       dependencies <- mapM (\(_, table, _, _) -> sourceTableDependencies table) prepared
       -- Dependency lookup can load interfaces that contain rules.
       rewriting <- goptM Opt_EnableRewriteRules
+      units <- hsc_units <$> getTopEnv
       visible <- if rewriting then Just <$> visibleSourceMethodRules env else pure Nothing
       unloaded <- if rewriting then unloadedSourceRuleHeads env else pure emptyNameSet
       used <- scs_table_uses <$> readTcRef (tcg_source_check env)
       let ruled = sourceRuleOwners (tcg_rules env)
-          changed fun = idName fun `elemNameSet` ruled
-                        || idName fun `elemNameSet` unloaded
-                        || maybe False (`hasSourceMethodRule` fun) visible
+          changed fun
+            | finalCoreMapperOwner fun =
+                maybe False (\vis -> isJust (finalCoreRuleConflict units vis unloaded ruled fun)) visible
+            | otherwise =
+                idName fun `elemNameSet` ruled
+                || idName fun `elemNameSet` unloaded
+                || maybe False (`hasSourceMethodRule` fun) visible
       ids <- forM (zip prepared dependencies) $ \((fun, table, origin, target_details), callees) -> do
         let name = idName fun
             reject diagnostic = do
