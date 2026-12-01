@@ -1940,9 +1940,15 @@ named by the user. No annotation names the new index.
 {- Note [Matchability schemes for open families]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 An open family's arity is fixed before its instances are checked. If a
-local declaration uses it as a kind, an inferred index lets a later
-instance interpret a written bare arrow both as an ordinary function
-type and as a kind for an applicable type constructor.
+local family declaration uses it as its result kind, an inferred index
+lets a later instance interpret a written bare arrow both as an ordinary
+function type and as a kind for an applicable type constructor:
+
+  type family Demote (k :: Type) :: Type
+  type family DemoteX (a :: k) :: Demote k
+  $(return [])
+  type instance Demote (TyFun a b %M -> Type) = DemoteX a -> DemoteX b
+  type instance DemoteX (TyCon1 (Either a)) = Either (DemoteX a)
 
 The declaration pass collects the resolved family heads before checking
 the SCCs. This lets a later declaration select a scheme for an earlier
@@ -1952,6 +1958,19 @@ exported result as a kind. An importer cannot change a family's arity.
 An owner can declare the index in a standalone signature when its
 declarations provide neither use. Preserve explicit signatures and
 injectivity annotations.
+
+Do not add the index when the family is only the kind of a binder. A
+kind-level occurrence selects M and a type-level occurrence selects U, so
+the two occurrences of Rep k in
+
+  class Generic a where type Rep a :: Type
+  class PGeneric a where type PTo (x :: Rep a) :: a
+  sTo :: forall (a :: Rep k). Sing a -> Sing (PTo a :: k)
+  genericToSing :: (SingKind (Rep k), ...) => ...
+
+become different types for a rigid k (typecheck/should_compile/T16204a).
+A binder kind does not make the result of the family a kind for a type
+constructor, so the index has no use there.
 
 An equation can return an application of the same family that appears in
 its result kind. For example:
@@ -1977,7 +1996,7 @@ data OpenFamilyCandidates = OpenFamilyCandidates
 openFamilyMatchabilityCandidates :: [TyClGroup GhcRn] -> OpenFamilyCandidates
 openFamilyMatchabilityCandidates groups =
   OpenFamilyCandidates
-    (intersectNameSet local_open_families (referenced_families `unionNameSet` arrow_equations))
+    (intersectNameSet local_open_families (result_kind_families `unionNameSet` arrow_equations))
     (mkNameEnv [(family, head_name) | (family, rhs) <- equations_rhs,
                  Just head_name <- [lookupNameEnv result_heads family],
                  kindHead rhs == Just head_name])
@@ -2006,12 +2025,14 @@ openFamilyMatchabilityCandidates groups =
     local_open_families = mkNameSet
       [unLoc name | FamilyDecl{fdInfo = OpenTypeFamily{}, fdLName = name,
                                 fdInjectivityAnn = Nothing} <- declarations]
-    referenced_families = mkNameSet
-      [name | fam <- declarations, kind <- declaredKinds fam, Just name <- [kindHead kind]]
 
     equations_rhs = [(family, caseAliasBody rhs) | group <- groups,
                       FamEqn{feqn_tycon = L _ family, feqn_rhs = rhs} <- groupEquations group]
     arrow_equations = mkNameSet [family | (family, rhs) <- equations_rhs, matchabilityArrow rhs]
+    result_kind_families = mkNameSet
+      [ name | FamilyDecl{fdResultSig = L _ result} <- declarations
+             , Just kind <- [famResultKindSignature result]
+             , Just name <- [kindHead kind] ]
     result_heads = mkNameEnv [(name, head_name) | FamilyDecl{fdLName = L _ name,
                                 fdResultSig = L _ result} <- declarations,
                               name `elemNameSet` local_open_families,
@@ -2033,11 +2054,6 @@ openFamilyMatchabilityCandidates groups =
     families (FamDecl{tcdFam = f}) = [f]
     families (ClassDecl{tcdCExt = (HsNestedGroup{ng_ats = ats}, _)}) = map unLoc ats
     families _ = []
-
-    declaredKinds FamilyDecl{fdTyVars = HsQTvs{hsq_explicit = args},
-                             fdResultSig = L _ result} =
-      [kind | L _ HsTvb{tvb_kind = HsBndrKind _ kind} <- args] ++
-      maybeToList (famResultKindSignature result)
 
     kindHead kind = case unLoc (ignoreParens kind) of
       HsAppTy _ f _ -> kindHead f
