@@ -40,7 +40,7 @@ import GHC.Builtin.WiredIn.Types
 import GHC.Hs
 
 import {-# SOURCE #-} GHC.Tc.Gen.Splice (runTopSplice)
-import GHC.Tc.Types ( TcM, TcGblEnv(tcg_th_state) )
+import GHC.Tc.Types ( TcM, TcGblEnv(tcg_internal_state) )
 import GHC.Tc.Types.TcRef
 import GHC.Tc.TyCl.Build ( TcMethInfo, MethInfo )
 import GHC.Tc.Utils.Env ( tcLookupGlobalOnly )
@@ -456,7 +456,7 @@ live unfilled 'MetaTv' unification variables and 'HoleExprRef' references.
 Writing defaulted types ('UnusedType', 'Many', or 'LiftedRep') back into those
 'MetaTv' references would clobber active unification variables before the
 constraint solver reaches their implications. 'withReadOnlyFinalZonk' sets a
-scoped flag in 'tcg_th_state'. When that flag is active:
+scoped flag in 'tcg_internal_state'. When that flag is active:
 1. 'zonkTyVarOcc' records the defaulted 'Type' in 'ze_meta_tv_env' without
    calling 'writeMetaTyVarRef'. Every occurrence within the 'ZonkEnv' receives
    the same 'Type', and live solver 'MetaTv' references remain 'Flexi'.
@@ -470,7 +470,7 @@ newtype ReadOnlyFinalZonk = ReadOnlyFinalZonk Bool
 isReadOnlyFinalZonk :: TcM Bool
 isReadOnlyFinalZonk = do
   gbl <- getGblEnv
-  st_map <- readTcRef (tcg_th_state gbl)
+  st_map <- readTcRef (tcg_internal_state gbl)
   let rep = typeRep (Proxy :: Proxy ReadOnlyFinalZonk)
   pure $ case Map.lookup rep st_map >>= fromDynamic of
     Just (ReadOnlyFinalZonk b) -> b
@@ -482,7 +482,7 @@ isReadOnlyFinalZonk = do
 withReadOnlyFinalZonk :: TcM a -> TcM a
 withReadOnlyFinalZonk thing_inside = do
   gbl <- getGblEnv
-  let ref = tcg_th_state gbl
+  let ref = tcg_internal_state gbl
       rep = typeRep (Proxy :: Proxy ReadOnlyFinalZonk)
   st_map0 <- readTcRef ref
   let prev :: ReadOnlyFinalZonk

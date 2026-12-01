@@ -585,14 +585,14 @@ data AppUnpackState = AppUnpackState
 getAppUnpackState :: TcM (Maybe AppUnpackState)
 getAppUnpackState = do
   gbl <- getGblEnv
-  st_map <- readTcRef (tcg_th_state gbl)
+  st_map <- readTcRef (tcg_internal_state gbl)
   let rep = typeRep (Proxy :: Proxy (Maybe AppUnpackState))
   pure $ join (Map.lookup rep st_map >>= fromDynamic)
 
 withAppUnpackState :: Maybe AppUnpackState -> TcM a -> TcM a
 withAppUnpackState next thing_inside = do
   gbl <- getGblEnv
-  let ref = tcg_th_state gbl
+  let ref = tcg_internal_state gbl
       rep = typeRep (Proxy :: Proxy (Maybe AppUnpackState))
   st_map0 <- readTcRef ref
   let prev :: Maybe AppUnpackState

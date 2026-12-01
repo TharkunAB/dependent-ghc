@@ -1232,7 +1232,7 @@ tcCheckHoleFit ds_flag (TypedHole {..}) hole_ty cand_ty = discardErrs $
                         | otherwise
                         = d
                 ; gbl <- getGblEnv
-                ; th_st <- readTcRef (tcg_th_state gbl)
+                ; in_st <- readTcRef (tcg_internal_state gbl)
                 ; sc_st <- readTcRef (tcg_source_check gbl)
                 ; (rem, _) <- tryTc $ updTopFlags cap_depth
                                     $ runTcSEarlyAbort
@@ -1240,7 +1240,7 @@ tcCheckHoleFit ds_flag (TypedHole {..}) hole_ty cand_ty = discardErrs $
                 ; traceTc "}" empty
                 ; if any isSolvedWC rem
                   then return (Just wrap)
-                  else do { writeTcRef (tcg_th_state gbl) th_st
+                  else do { writeTcRef (tcg_internal_state gbl) in_st
                           ; writeTcRef (tcg_source_check gbl) sc_st
                           ; return Nothing }
                 } }

@@ -7247,7 +7247,7 @@ replaceTypeTermIds env
     go_co co                     = co
 
 -- | Per-module state for synthesized closed type families, synonyms, and
--- retained function helpers, stored in 'tcg_th_state' and mirrored to
+-- retained function helpers, stored in 'tcg_internal_state' and mirrored to
 -- 'tcg_type_env_var' so no global 'IORef's are used.
 data SynthTypeState = SynthTypeState
   { sts_tycons         :: !(NameEnv TyCon)
@@ -7266,7 +7266,7 @@ emptySynthTypeState =
 getSynthTypeState :: TcM SynthTypeState
 getSynthTypeState = do
   gbl <- getGblEnv
-  st_map <- readTcRef (tcg_th_state gbl)
+  st_map <- readTcRef (tcg_internal_state gbl)
   let rep = typeRep (Proxy :: Proxy SynthTypeState)
   pure $ fromMaybe emptySynthTypeState (Map.lookup rep st_map >>= fromDynamic)
 
@@ -7276,7 +7276,7 @@ modifySynthTypeState mod_key f def_val = do
   if tcg_mod gbl /= mod_key
     then pure def_val
     else do
-      let ref = tcg_th_state gbl
+      let ref = tcg_internal_state gbl
           rep = typeRep (Proxy :: Proxy SynthTypeState)
       st_map <- readTcRef ref
       let cur = fromMaybe emptySynthTypeState (Map.lookup rep st_map >>= fromDynamic)
