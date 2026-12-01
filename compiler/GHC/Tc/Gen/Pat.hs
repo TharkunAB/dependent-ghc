@@ -1522,7 +1522,13 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
                      -- See Note [Freshen existentials]
 
         ; let pat_mult         = scaledMult pat_ty_scaled
-              arg_tys_scaled   = map (scaleScaled pat_mult) (substScaledTys tenv arg_tys)
+              -- Do not flat-substitute retained constructor fields: later
+              -- fields can mention an earlier retained binder whose type
+              -- changes under tenv.
+              -- See Note [Retained constructor field telescopes] in GHC.Core.DataCon.
+              arg_tys_scaled
+                | has_rep_binders = arg_tys
+                | otherwise       = map (scaleScaled pat_mult) (substScaledTys tenv arg_tys)
               trailing_context = dataConHasTrailingContext data_con
               source_order     = dataConSourceOrder data_con
               skol             = getSkolemInfo skol_info

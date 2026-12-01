@@ -1504,6 +1504,9 @@ findTypeShape fam_envs ty
 
        | not (isNewTyCon tc)
        , Just con <- tyConSingleDataCon_maybe tc
+       , null (dataConRepArgBinders con)
+         -- Do not flat-substitute retained constructor fields.
+         -- See Note [Retained constructor field telescopes] in GHC.Core.DataCon.
        , not (any isCoVar (dataConExTyCoVars con))
        , Just rec_tc <- if isTupleTyCon tc
                         then Just rec_tc
