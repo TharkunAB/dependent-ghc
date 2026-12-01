@@ -35,17 +35,17 @@ $(do
     info <- TH.reify ''F2
     case info of
       TH.TyConI (TH.DataD [] _ vars kind
-        [TH.ForallMatchC ma (TH.ForallC tvs [ord@(TH.AppT (TH.ConT cls1) (TH.VarT early))]
+        [TH.ForallC tvs [ord@(TH.AppT (TH.ConT cls1) (TH.VarT early))]
           (TH.RetainedGadtC [_]
             [field@(TH.GadtValueArg _ _ (TH.VarT fieldName))]
             (TH.ForallT [] [eq@(TH.AppT (TH.ConT cls2) (TH.VarT late))]
-              (TH.AppT (TH.ConT parent) (TH.VarT result)))))] [])
+              (TH.AppT (TH.ConT parent) (TH.VarT result))))] [])
         | cls1 == ''Ord, cls2 == ''Eq, parent == ''F2,
           all (== early) [fieldName,late,result] ->
             pure [TH.DataD [] local vars kind
-                [TH.ForallMatchC ma (TH.ForallC tvs [ord]
+                [TH.ForallC tvs [ord]
                     (TH.RetainedGadtC [local] [field] (TH.ForallT [] [eq]
-                       (TH.AppT (TH.ConT local) (TH.VarT result)))))] []]
+                       (TH.AppT (TH.ConT local) (TH.VarT result))))] []]
       _ -> fail (show info))
 
 $([d| data QuotedF2 a where

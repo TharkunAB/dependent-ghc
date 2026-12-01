@@ -2509,10 +2509,8 @@ reifyDataCon isGadtDataCon tys dc
                          ; ex_tvs'' <- case to_invis_bndrs ex_tvs' of
                              Nothing  -> noTH DataConVisibleForall (dataConWrapperType dc)
                              Just tvs -> reifyTyVarBndrs tvs
-                         ; ma <- reifyType unmatchableDataConTy
-                         ; let con = TH.ForallC ex_tvs'' cxt main_con
-                         ; return $ if null ex_tvs'' || not isGadtDataCon then con
-                                    else TH.ForallMatchC ma con }
+                         -- No ForallMatchC: see Note [Reifying forall matchability].
+                         ; return (TH.ForallC ex_tvs'' cxt main_con) }
        ; assert (not (null ordered_args) || r_arg_tys `equalLength` dcdBangs)
          ret_con }
   where
@@ -3124,7 +3122,14 @@ Reify the actual metadata type. Do not replace an alias or a variable with a
 default. See Note [Forall matchability wrappers] in GHC.Internal.TH.Syntax.
 
 Data constructor and pattern synonym binders describe runtime abstractions.
-These binders have U metadata. Their reified nonempty groups retain U too.
+These binders always have U metadata, and a splice gives an unannotated
+group of these binders U. U is also the default of an ordinary type (see
+'reifyModeDefaultMa'). Thus a ForallC and the groups of a pattern synonym
+type have no ForallMatchC or ForallMatchT wrapper. This is the Template
+Haskell output of GHC without the fork, which a program without
+-XDependentTypes must see. The groups of a RetainedGadtC have no such
+counterpart. They keep their U annotation.
+
 Empty context-only groups have no binder to annotate. Preserve those groups
 in pattern synonym signatures to separate required and provided contexts.
 -}
@@ -3150,11 +3155,8 @@ reifyPatSynType (univTyVars, req, exTyVars, prov, argTys, resTy)
        ; exTyVars'   <- reifyTyVarBndrs exTyVars
        ; prov'       <- reifyCxt prov
        ; tau'        <- reifyType (mkScaledFunTysU argTys resTy)
-       ; ma <- reifyType unmatchableDataConTy
-       ; let slot tvs ctxt body =
-               let ty = TH.ForallT tvs ctxt body
-               in if null tvs then ty else TH.ForallMatchT ma ty
-       ; return $ slot univTyVars' req' $ slot exTyVars' prov' tau' }
+         -- No ForallMatchT: see Note [Reifying forall matchability].
+       ; return $ TH.ForallT univTyVars' req' $ TH.ForallT exTyVars' prov' tau' }
 
 reifyKind :: Kind -> TcM TH.Kind
 reifyKind = reifyKindInScope emptyNameSet
