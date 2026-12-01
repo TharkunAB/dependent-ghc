@@ -191,9 +191,15 @@ These opt-in controls drive checkModuleTotality (none enabled by -Wall or
      recursive occurrence (including mutual recursion, type families and
      expanded synonyms).
   3. -Wnon-total-bindings emits DsNonTotalBinding warnings on user top-level
-     bindings that are not verified as total.
-  4. The warning group -Wtotality enables both -Wnon-positive-datatypes and
-     -Wnon-total-bindings, so -Werror=totality rejects both as compile errors.
+     bindings that are classified as unknown (not verified as total and not
+     total assuming TERMINATING).
+  4. -Wterminating-pragmas emits DsAssumedTermination warnings on user
+     top-level bindings that carry a TERMINATING pragma or rely transitively
+     on one.
+  5. The warning group -Wtotality enables -Wnon-positive-datatypes,
+     -Wnon-total-bindings, and -Wterminating-pragmas, so -Werror=totality
+     rejects non-positive datatypes, unverified bindings, and TERMINATING
+     assumptions as compile errors.
 
 None of these flags alter Core conversion, simplifier rules, or .hi files.
 -fwrite-totality records the verdicts in the interface; see
@@ -208,10 +214,12 @@ is Morally Correct", POPL 2006). So `apply f x = f x` is total relative to
 
 A binding is `total` when it is covered, its desugared Core meets the
 obligations of Note [Totality of desugared Core], and its recursion passes
-the size-change test. Otherwise it is `unknown`, with one primary reason
-('TotalityReason'). The reasons have a fixed precedence ('reasonRank'), and
-among reasons of the same rank the first one in Core order wins, so the
-report is deterministic.
+the size-change test. A binding that has no other failure but relies on one
+or more TERMINATING pragmas (directly or transitively) is
+`total assuming TERMINATING`, listing the assumed functions deterministically.
+Otherwise it is `unknown`, with one primary reason ('TotalityReason'). The
+reasons have a fixed precedence ('reasonRank'), and among reasons of the
+same rank the first one in Core order wins, so the report is deterministic.
 
 The checker classifies every binding of the module, including generated
 ones such as record selectors, because user bindings call them. It reports
@@ -300,15 +308,22 @@ violations:
   * a foreign call, a primitive operation that can fail
     ('primOpOkForSpeculation'), and `unsafeEqualityProof`, `unsafeCoerce#`
     and the method of `WithDict`;
-  * a TERMINATING pragma on the function. The pragma asserts termination,
-    and the check does not take an assertion as a proof, also when it could
-    prove the function total (see Note [The TERMINATING pragma] in
-    GHC.Tc.Gen.SourceTable). A type-valued function with the pragma has a
-    certified table without a termination check, so it is not total either;
   * a method selection on a dictionary that the binding does not bind, and
     an occurrence of a dictionary function or of a dictionary that the
     module binds at the top level. Instances are not checked yet. Equality
     evidence is a coercion, so it is total.
+
+A TERMINATING pragma on a function does not waive the obligations above
+(coverage, bottoming calls, non-positive datatypes, unsafe operations,
+rewrite rules, or calls to unknown bindings). When every member of a
+recursive SCC carries a TERMINATING pragma (or is a local binding inside one),
+the checker skips the escaping-recursion and size-change tests for that SCC
+and classifies the SCC as `total assuming TERMINATING`, recording its own
+name and any transitive TERMINATING assumptions from its callees. Even when
+size-change would prove termination, the pragma still records the assumption
+(see Note [The TERMINATING pragma] in GHC.Tc.Gen.SourceTable). A certified
+type-valued function with the pragma is likewise `total assuming TERMINATING`
+when its coverage holds.
 
 A call of a function-typed or dictionary-typed variable (a parameter, a
 lambda-bound variable or a constructor field) is allowed: this is the
@@ -338,6 +353,9 @@ is not total.
 -- See Note [Advisory totality report].
 data TotalityStatus
   = Total
+  | TotalAssuming ![Name]
+    -- ^ Total assuming the listed TERMINATING functions terminate.
+    -- Non-empty, deduplicated, sorted by 'stableNameCmp'.
   | NotTotal !TotalityReason
 
 -- | Why a binding is not verified as total. See Note [Advisory totality report].
@@ -375,8 +393,6 @@ data TotalityReason
   | UnsafeId !Name
   | RuleHead
     -- ^ A rewrite rule of the module can replace the calls of the binding
-  | AssertedTermination
-    -- ^ A TERMINATING pragma asserts that the binding terminates
   | UncheckedLargeElim
   | UnsupportedBinding
 
@@ -404,13 +420,13 @@ reasonRank r = case r of
   UnsafePrimOp {}        -> 9
   UnsafeId {}            -> 9
   RuleHead               -> 6
-  AssertedTermination    -> 5
   UncheckedLargeElim     -> 10
   UnsupportedBinding     -> 10
 
 instance Outputable TotalityStatus where
-  ppr Total          = text "total"
-  ppr (NotTotal r)   = text "unknown" <+> parens (ppr r)
+  ppr Total              = text "total"
+  ppr (TotalAssuming ns) = text "total assuming TERMINATING" <+> parens (pprWithCommas (quotes . ppr) ns)
+  ppr (NotTotal r)       = text "unknown" <+> parens (ppr r)
 
 instance Outputable TotalityReason where
   ppr r = case r of
@@ -443,7 +459,6 @@ instance Outputable TotalityReason where
                                <+> text "which can fail"
     UnsafeId n            -> text "uses" <+> quotes (ppr n)
     RuleHead              -> text "a rewrite rule can replace its calls"
-    AssertedTermination   -> text "a TERMINATING pragma asserts its termination; GHC does not check it"
     UncheckedLargeElim    -> text "the type-level equations are not certified"
     UnsupportedBinding    -> text "the binding could not be desugared"
     where
@@ -478,7 +493,6 @@ pprReasonKind k culprit = case k of
   ReasonLargeElim          -> text "type-valued functions are not checked yet"
   ReasonUnsupported        -> text "the binding could not be checked"
   ReasonSourceImport       -> text "calls" <+> named <+> text "through a {-# SOURCE #-} import"
-  ReasonAssertedTermination -> text "a TERMINATING pragma asserts its termination"
   where
     named = maybe (text "a function") (quotes . ppr) culprit
 
@@ -523,22 +537,24 @@ data BindingCore = BindingCore
 
 -- | Analyze local datatypes and zonked top-level bindings, dumping totality
 -- output when @-ddump-totality@ is set, and return any requested
--- @-Wnon-positive-datatypes@ or @-Wnon-total-bindings@ warnings and, under
--- @-fwrite-totality@, the verdicts to record.
+-- @-Wnon-positive-datatypes@, @-Wnon-total-bindings@, or
+-- @-Wterminating-pragmas@ warnings and, under @-fwrite-totality@, the verdicts
+-- to record.
 -- See Note [Advisory totality report] and
 -- Note [Totality verdicts in interfaces].
 checkModuleTotality :: HscEnv -> TcGblEnv -> IO (Messages DsMessage, NameEnv TotalityInfo)
 checkModuleTotality hsc_env tcg_env = do
-  let dflags         = hsc_dflags hsc_env
-      logger         = hsc_logger hsc_env
-      this_mod       = tcg_semantic_mod tcg_env
-      ptc            = initPromotionTickContext dflags
-      name_ppr_ctx   = mkNamePprCtx ptc (hsc_unit_env hsc_env) (tcg_rdr_env tcg_env)
-      diag_opts      = initDiagOpts dflags
-      want_dump      = logHasDumpFlag logger Opt_D_dump_totality
-      want_non_pos   = wopt Opt_WarnNonPositiveDatatypes dflags
-      want_non_total = wopt Opt_WarnNonTotalBindings dflags
-      want_record    = gopt Opt_WriteTotality dflags
+  let dflags           = hsc_dflags hsc_env
+      logger           = hsc_logger hsc_env
+      this_mod         = tcg_semantic_mod tcg_env
+      ptc              = initPromotionTickContext dflags
+      name_ppr_ctx     = mkNamePprCtx ptc (hsc_unit_env hsc_env) (tcg_rdr_env tcg_env)
+      diag_opts        = initDiagOpts dflags
+      want_dump        = logHasDumpFlag logger Opt_D_dump_totality
+      want_non_pos     = wopt Opt_WarnNonPositiveDatatypes dflags
+      want_non_total   = wopt Opt_WarnNonTotalBindings dflags
+      want_terminating = wopt Opt_WarnTerminatingPragmas dflags
+      want_record      = gopt Opt_WriteTotality dflags
 
   eps <- hscEPS hsc_env
   asserted <- readIORef (tcg_terminating tcg_env)
@@ -553,7 +569,7 @@ checkModuleTotality hsc_env tcg_env = do
       non_pos_tcs   = filter isUserTyCon local_non_pos
 
   all_results <-
-    if want_non_total || want_dump || want_record
+    if want_non_total || want_terminating || want_dump || want_record
       then do
         let tops        = sortBy compareTopBinding (collectTopBindings this_mod (tcg_binds tcg_env))
             pmc_hsc_env = hscUpdateFlags enablePmcFlags hsc_env
@@ -601,8 +617,10 @@ checkModuleTotality hsc_env tcg_env = do
           text "at" <+> int (srcSpanStartLine sp) <> colon <> int (srcSpanStartCol sp)
         _ -> empty
       pprResult tb status = case status of
-        Total      -> text "total"
-        NotTotal r -> text "unknown" <+> parens (ppr r <+> locate tb r)
+        Total            -> text "total"
+        TotalAssuming ns -> text "total assuming TERMINATING"
+                              <+> parens (pprWithCommas (quotes . ppr) ns)
+        NotTotal r       -> text "unknown" <+> parens (ppr r <+> locate tb r)
 
   if want_dump
     then do
@@ -631,7 +649,7 @@ checkModuleTotality hsc_env tcg_env = do
               non_pos_tcs
         | otherwise = emptyMessages
 
-      all_msgs
+      non_total_msgs
         | want_non_total =
             foldr
               (\(tb, status) acc -> case status of
@@ -639,10 +657,29 @@ checkModuleTotality hsc_env tcg_env = do
                   mkMsgEnvelope diag_opts (tbSpan tb) name_ppr_ctx
                     (DsNonTotalBinding (tbName tb) (ppr r <+> locate tb r))
                     `addMessage` acc
-                Total -> acc)
+                Total           -> acc
+                TotalAssuming _ -> acc)
               non_pos_msgs
               binding_results
         | otherwise = non_pos_msgs
+
+      all_msgs
+        | want_terminating =
+            foldr
+              (\(tb, status) acc -> case status of
+                TotalAssuming ns ->
+                  mkMsgEnvelope diag_opts (tbSpan tb) name_ppr_ctx
+                    (DsAssumedTermination (tbName tb) ns)
+                    `addMessage` acc
+                NotTotal _
+                  | tbName tb `elemNameSet` asserted ->
+                      mkMsgEnvelope diag_opts (tbSpan tb) name_ppr_ctx
+                        (DsAssumedTermination (tbName tb) [tbName tb])
+                        `addMessage` acc
+                _ -> acc)
+              non_total_msgs
+              binding_results
+        | otherwise = non_total_msgs
 
   return (all_msgs, verdicts)
   where
@@ -669,10 +706,10 @@ typecheck-only module copies it into its type environment
 methods record no verdict yet.
 
 Stability:
-  * A verdict contains a reason kind and at most one external Name: the
-    function or TyCon that the reason names. It contains no source span,
-    no pattern and no Unique, so the interface is deterministic and a
-    change of layout does not change it.
+  * A verdict contains either a reason kind with at most one external Name or
+    a deterministically sorted list of external assumed TERMINATING Names. It
+    contains no source span, no pattern and no Unique, so the interface is
+    deterministic and a change of layout does not change it.
   * An 'IfaceId' with 'TotalityUnchecked' has the same bytes as before the
     field existed: the field changes the tag of the declaration only when
     it is present. So a module without -XDependentTypes and without
@@ -692,8 +729,10 @@ ask for the check: the module then records no verdicts.
 -- | The verdict to record for a classified binding.
 -- See Note [Totality verdicts in interfaces].
 totalityInfoOf :: TotalityStatus -> TotalityInfo
-totalityInfoOf Total        = TotalityFun VerdictTotal
-totalityInfoOf (NotTotal r) =
+totalityInfoOf Total              = TotalityFun VerdictTotal
+totalityInfoOf (TotalAssuming ns) =
+  TotalityFun (VerdictTotalAssuming (filter isExternalName ns))
+totalityInfoOf (NotTotal r)       =
   TotalityFun (VerdictNotTotal (reasonKind r) (mfilter isExternalName (recordedCulprit r)))
 
 -- | Does a binding record a verdict? The dictionary functions and default
@@ -718,7 +757,6 @@ reasonKind r = case r of
   NoDecrease {}          -> ReasonNoDecrease
   TooManyGraphs          -> ReasonTooManyGraphs
   RuleHead               -> ReasonRuleHead
-  AssertedTermination    -> ReasonAssertedTermination
   CallsNotTotal {}       -> ReasonCallsNotTotal
   CallsUnclassified {}   -> ReasonCallsNotTotal
   CallsImported {}       -> ReasonCallsNotTotal
@@ -1024,11 +1062,13 @@ data NodeShape = NodeShape
 
 -- | A node of a unit, ready to walk.
 data NodeDef = NodeDef
-  { nd_var   :: !Id
-  , nd_body  :: !CoreExpr
-  , nd_env   :: !WalkEnv
-  , nd_extra :: ![TotalityReason]
+  { nd_var         :: !Id
+  , nd_body        :: !CoreExpr
+  , nd_env         :: !WalkEnv
+  , nd_extra       :: ![TotalityReason]
     -- ^ Reasons that do not come from the walk, such as missing cases
+  , nd_asserted_by :: !(Maybe Name)
+    -- ^ The enclosing top-level TERMINATING binding, if any
   }
 
 -- | The walk environment of one node.
@@ -1055,11 +1095,12 @@ data CallSite = CallSite
 
 -- | What the walk of a node finds.
 data WalkOut = WalkOut
-  { wo_bad   :: [TotalityReason]
-  , wo_calls :: [CallSite]
-  , wo_refs  :: [Id]
-  , wo_vals  :: [Id]
-  , wo_defs  :: [NodeDef]
+  { wo_bad     :: [TotalityReason]
+  , wo_assumed :: [Name]
+  , wo_calls   :: [CallSite]
+  , wo_refs    :: [Id]
+  , wo_vals    :: [Id]
+  , wo_defs    :: [NodeDef]
   }
 
 instance Semi.Semigroup WalkOut where
@@ -1067,14 +1108,27 @@ instance Semi.Semigroup WalkOut where
 
 -- | Combine the findings of two walks.
 andOut :: WalkOut -> WalkOut -> WalkOut
-andOut (WalkOut a1 b1 c1 d1 e1) (WalkOut a2 b2 c2 d2 e2) =
-  WalkOut (a1 ++ a2) (b1 ++ b2) (c1 ++ c2) (d1 ++ d2) (e1 ++ e2)
+andOut (WalkOut a1 m1 b1 c1 d1 e1) (WalkOut a2 m2 b2 c2 d2 e2) =
+  WalkOut (a1 ++ a2) (m1 ++ m2) (b1 ++ b2) (c1 ++ c2) (d1 ++ d2) (e1 ++ e2)
 
 instance Monoid WalkOut where
-  mempty = WalkOut [] [] [] [] []
+  mempty = WalkOut [] [] [] [] [] []
 
 bad :: TotalityReason -> WalkOut
 bad r = mempty { wo_bad = [r] }
+
+assumed :: [Name] -> WalkOut
+assumed ns = mempty { wo_assumed = ns }
+
+-- | Sort and deduplicate names deterministically by 'stableNameCmp'.
+nubSortNames :: [Name] -> [Name]
+nubSortNames = dedup . sortBy stableNameCmp
+  where
+    dedup []       = []
+    dedup [x]      = [x]
+    dedup (x:y:xs)
+      | x == y     = dedup (y:xs)
+      | otherwise  = x : dedup (y:xs)
 
 -- | Classify the members of one unit. See Note [Totality of desugared Core].
 analyseUnit :: ClassifyCtx -> NameEnv TotalityStatus -> [(TopBinding, BindingCore)]
@@ -1129,8 +1183,10 @@ analyseUnit ctx status_env members =
           , nd_extra = [ r | (tb, bc') <- members, tbName tb == idName b, Just r <- [bc_coverage bc'] ]
                        ++ [ UncheckedLargeElim | isLargeElim (idType b), not (cc_certified ctx (idName b)) ]
                        ++ [ RuleHead | idName b `elemNameSet` cc_rule_heads ctx ]
-                       ++ [ AssertedTermination | idName b `elemNameSet` cc_asserted ctx ]
                        ++ mapMaybe (castReason ctx) rhs_cos
+          , nd_asserted_by = if idName b `elemNameSet` cc_asserted ctx
+                             then Just (idName b)
+                             else Nothing
           }
       | (b, rhs, bc) <- top_pairs
       , let (rhs_cos, bndrs, inner) = splitNodeRhs rhs
@@ -1173,6 +1229,20 @@ analyseUnit ctx status_env members =
           isLargeElimReason UncheckedLargeElim = True
           isLargeElimReason _                  = False
           owns = [ (d, r) | m@(d, _) <- ms, Just r <- [own m] ]
+          all_asserted = all (isJust . nd_asserted_by . fst) ms
+          scc_assumed = nubSortNames $
+            [ nm | (d, _) <- ms, Just nm <- [nd_asserted_by d] ]
+            ++ concat [ wo_assumed out
+                      | (d, out) <- ms
+                      , not (isLargeElim (idType (nd_var d))) ]
+            ++ concat [ ns
+                      | (d, out) <- ms
+                      , not (isLargeElim (idType (nd_var d)))
+                      , v <- wo_refs out
+                      , not (v `elemVarSet` in_scc)
+                      , Just (TotalAssuming ns) <- [lookupVarEnv acc v] ]
+          withAssumed Total | not (null scc_assumed) = TotalAssuming scc_assumed
+          withAssumed s                              = s
           escapes = [ v | (_, out) <- ms, v <- wo_vals out, v `elemVarSet` in_scc ]
           cyclic = case scc of
             CyclicSCC {} -> True
@@ -1183,10 +1253,12 @@ analyseUnit ctx status_env members =
                 \d -> case lookup (nd_var d) [ (nd_var d', r) | (d', r) <- owns ] of
                         Just r  -> NotTotal r
                         Nothing -> NotTotal (CallsNotTotal (idName (nd_var d0)) r0)
-            | v : _ <- escapes = const (NotTotal (EscapingRecursion (idName v)))
-            | cyclic = let status = sizeChangeStatus ms calls
-                       in \d -> startCycleAt (idName (nd_var d)) status
-            | otherwise = const Total
+            | not all_asserted, v : _ <- escapes =
+                const (NotTotal (EscapingRecursion (idName v)))
+            | cyclic, not all_asserted =
+                let status = sizeChangeStatus ms calls
+                in \d -> withAssumed (startCycleAt (idName (nd_var d)) status)
+            | otherwise = const (withAssumed Total)
       in foldl' (\m (d, _) -> extendVarEnv m (nd_var d) (verdict d)) acc ms
 
     sizeChangeStatus ms calls =
@@ -1294,9 +1366,10 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
             then mempty
             else bad (UsesInstance (idType v))
       | nameModule_maybe name == Just this_mod = case lookupNameEnv status_env name of
-          Just Total        -> mempty
-          Just (NotTotal r) -> bad (CallsNotTotal name r)
-          Nothing           -> bad (CallsUnclassified name)
+          Just Total              -> mempty
+          Just (TotalAssuming ns) -> assumed ns
+          Just (NotTotal r)       -> bad (CallsNotTotal name r)
+          Nothing                 -> bad (CallsUnclassified name)
       | otherwise = importedOut v
       where
         name = idName v
@@ -1306,10 +1379,12 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
       | name `elemNameSet` cc_rule_heads ctx || cc_rewritten ctx v =
           bad (CallsImported name ReasonRuleHead Nothing)
       | otherwise = case totalityInfo (idInfo v) of
-          TotalityFun VerdictTotal          -> mempty
-          TotalityFun (VerdictNotTotal k c) -> bad (CallsImported name k c)
-          _ | cc_source_import ctx name     -> bad (CallsSourceImport name)
-            | otherwise                     -> bad (CallsUnchecked name)
+          TotalityFun VerdictTotal                -> mempty
+          TotalityFun (VerdictTotalAssuming [])   -> assumed [name]
+          TotalityFun (VerdictTotalAssuming ns)   -> assumed ns
+          TotalityFun (VerdictNotTotal k c)       -> bad (CallsImported name k c)
+          _ | cc_source_import ctx name           -> bad (CallsSourceImport name)
+            | otherwise                           -> bad (CallsUnchecked name)
       where
         name = idName v
 
@@ -1369,7 +1444,8 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
                     { we_self = b
                     , we_pats = we_pats outer ++ map SizeVar own }
       in (shape, NodeDef { nd_var = b, nd_body = inner, nd_env = env
-                         , nd_extra = mapMaybe (castReason ctx) rhs_cos })
+                         , nd_extra = mapMaybe (castReason ctx) rhs_cos
+                         , nd_asserted_by = nd_asserted_by def })
 
     walkAlt :: WalkEnv -> CoreExpr -> Id -> Alt Id -> WalkOut
     walkAlt env scrut b (Alt con fields rhs) = posOut `andOut` walkExpr env2 rhs

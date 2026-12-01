@@ -311,9 +311,12 @@ termination.
     retained argument accepts a call of it (test `TerminatingNominal`).
   - **Safe Haskell:** the pragma is allowed, as `UndecidableInstances` is. A
     false assertion can make type checking fail, but it cannot make it unsound.
-  - **Totality:** the advisory totality report (`-Wtotality`) reports an
-    asserted function and its callers as of unknown totality, because the
-    pragma asserts termination and does not prove it.
+  - **Totality:** the advisory totality report classifies an asserted function
+    (when it has no other totality failure) and its callers as
+    `total assuming TERMINATING`, listing the assumed functions transitively.
+    `-Wnon-total-bindings` accepts these bindings, while `-Wterminating-pragmas`
+    (included in `-Wtotality`) warns on each use so `-Werror=totality` enforces
+    the pragma-free subset.
   - **Without `-XDependentTypes`:** the lexer does not know the pragma, as in
     stock GHC. GHC warns under `-Wunrecognised-pragmas` and ignores it.
 - **Status:** implemented in both certifiers. See Note [The TERMINATING pragma] in

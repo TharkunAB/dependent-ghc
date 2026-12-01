@@ -236,6 +236,7 @@ deSugar hsc_env
                && (logHasDumpFlag logger Opt_D_dump_totality
                    || wopt Opt_WarnNonPositiveDatatypes dflags
                    || wopt Opt_WarnNonTotalBindings dflags
+                   || wopt Opt_WarnTerminatingPragmas dflags
                    || gopt Opt_WriteTotality dflags)
               then checkModuleTotality hsc_env tcg_env
               else return (emptyMessages, emptyNameEnv)

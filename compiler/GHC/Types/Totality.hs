@@ -31,9 +31,14 @@ data TotalityInfo
     -- its dictionary ('Nothing' when the dictionary escapes)
   deriving Eq
 
--- | Whether a binding is total, and if not, why.
+-- | Whether a binding is total, total assuming TERMINATING pragmas, or not
+-- verified as total.
 data TotalityVerdict
   = VerdictTotal
+  | VerdictTotalAssuming ![Name]
+    -- ^ Total assuming the listed TERMINATING functions terminate.
+    -- Sorted by 'stableNameCmp'. Empty when all assumed names were
+    -- unexported local bindings stripped from the interface.
   | VerdictNotTotal !ReasonKind !(Maybe Name)
     -- ^ The kind of the reason, and the function or TyCon that it names
   deriving Eq
@@ -58,7 +63,6 @@ data ReasonKind
   | ReasonLargeElim
   | ReasonUnsupported
   | ReasonSourceImport
-  | ReasonAssertedTermination
   deriving (Eq, Enum, Bounded)
 
 instance Outputable TotalityInfo where
@@ -68,7 +72,9 @@ instance Outputable TotalityInfo where
   ppr (TotalityDefault v sel) = text "default" <+> ppr v <+> maybe (text "escapes") ppr sel
 
 instance Outputable TotalityVerdict where
-  ppr VerdictTotal               = text "total"
+  ppr VerdictTotal                = text "total"
+  ppr (VerdictTotalAssuming [])   = text "total assuming TERMINATING"
+  ppr (VerdictTotalAssuming ns)   = text "total assuming TERMINATING" <+> parens (pprWithCommas ppr ns)
   ppr (VerdictNotTotal k culprit) = text "unknown" <+> parens (ppr k <> maybe empty ((space <>) . ppr) culprit)
 
 instance Outputable ReasonKind where
@@ -91,7 +97,6 @@ instance Outputable ReasonKind where
     ReasonLargeElim          -> "large-elimination"
     ReasonUnsupported        -> "unsupported"
     ReasonSourceImport       -> "source-import"
-    ReasonAssertedTermination -> "asserted-termination"
 
 instance NFData TotalityInfo where
   rnf TotalityUnchecked       = ()
@@ -100,7 +105,8 @@ instance NFData TotalityInfo where
   rnf (TotalityDefault v sel) = rnf v `seq` rnf sel
 
 instance NFData TotalityVerdict where
-  rnf VerdictTotal              = ()
+  rnf VerdictTotal                = ()
+  rnf (VerdictTotalAssuming ns)   = rnf ns
   rnf (VerdictNotTotal k culprit) = k `seq` rnf culprit
 
 instance Binary TotalityInfo where
@@ -115,11 +121,13 @@ instance Binary TotalityInfo where
     _ -> TotalityDefault <$> get bh <*> get bh
 
 instance Binary TotalityVerdict where
-  put_ bh VerdictTotal              = putByte bh 0
+  put_ bh VerdictTotal                = putByte bh 0
   put_ bh (VerdictNotTotal k culprit) = putByte bh 1 >> put_ bh k >> put_ bh culprit
+  put_ bh (VerdictTotalAssuming ns)   = putByte bh 2 >> put_ bh ns
   get bh = getByte bh >>= \case
     0 -> pure VerdictTotal
-    _ -> VerdictNotTotal <$> get bh <*> get bh
+    1 -> VerdictNotTotal <$> get bh <*> get bh
+    _ -> VerdictTotalAssuming <$> get bh
 
 instance Binary ReasonKind where
   put_ bh k = putByte bh (fromIntegral (fromEnum k))

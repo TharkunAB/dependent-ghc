@@ -706,18 +706,20 @@ mkIface_ hsc_env
 {- Note [Sanitising totality culprits in interfaces]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 An exported binding's totality verdict can name a local binding or datatype
-from the same module, such as an unexported helper or a non-positive datatype
-that does not appear in the interface declarations. Interface fingerprinting
-looks up every local name in the declaration table and panics if the name is
-absent.
+from the same module, such as an unexported helper, an unexported TERMINATING
+binding, or a non-positive datatype that does not appear in the interface
+declarations. Interface fingerprinting looks up every local name in the
+declaration table and panics if the name is absent.
 
-Strip any local culprit name whose OccName is not declared by the interface
+Strip any local name whose OccName is not declared by the interface
 (including implicit binders) and any internal name. Keep wired-in names and
-external names from other modules.
+external names from other modules. When all assumed TERMINATING names are
+stripped, keep VerdictTotalAssuming [] so importers still know that the
+binding relies on a TERMINATING assumption.
 -}
 
--- | Drop culprit names in 'ifIdTotality' that are local to this module
--- but absent from the interface declarations.
+-- | Drop local names in 'ifIdTotality' that are absent from the interface
+-- declarations.
 -- See Note [Sanitising totality culprits in interfaces].
 sanitizeIfaceDeclTotality :: Module -> OccSet -> IfaceDecl -> IfaceDecl
 sanitizeIfaceDeclTotality semantic_mod local_occs decl@(IfaceId { ifIdTotality = tot }) =
@@ -729,6 +731,8 @@ sanitizeIfaceDeclTotality semantic_mod local_occs decl@(IfaceId { ifIdTotality =
     sanitize_info (TotalityDefault v sel) = TotalityDefault (sanitize_verdict v) sel
 
     sanitize_verdict VerdictTotal = VerdictTotal
+    sanitize_verdict (VerdictTotalAssuming ns) =
+      VerdictTotalAssuming (filter (not . drop_name) ns)
     sanitize_verdict (VerdictNotTotal k (Just n))
       | drop_name n = VerdictNotTotal k Nothing
     sanitize_verdict v = v

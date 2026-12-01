@@ -1058,6 +1058,7 @@ rnTotalityInfo = \case
   TotalityDefault v sel   -> (\v' -> TotalityDefault v' sel) <$> rnVerdict v
   where
     rnVerdict VerdictTotal = pure VerdictTotal
+    rnVerdict (VerdictTotalAssuming ns) = VerdictTotalAssuming <$> traverse rnIfaceGlobal ns
     rnVerdict (VerdictNotTotal k culprit) = VerdictNotTotal k <$> traverse rnIfaceGlobal culprit
 
 rnSourceProofRule :: Rename IfaceSourceProofRule

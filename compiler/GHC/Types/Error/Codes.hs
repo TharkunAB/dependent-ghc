@@ -234,6 +234,7 @@ type family GhcDiagnosticCode c = n | n -> c where
   GhcDiagnosticCode "DsIncompleteRecordSelector"                    = 17335
   GhcDiagnosticCode "DsNonPositiveDatatype"                         = 92841
   GhcDiagnosticCode "DsNonTotalBinding"                             = 92842
+  GhcDiagnosticCode "DsAssumedTermination"                          = 92843
 
     -- Constructors of 'UselessSpecialisePragmaReason'
   GhcDiagnosticCode "UselessSpecialiseForClassMethodSelector"       = 93315

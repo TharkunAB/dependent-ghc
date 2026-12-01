@@ -1133,6 +1133,7 @@ data WarningFlag =
    | Opt_WarnCusks                                  -- ^ @since 10.2
    | Opt_WarnNonPositiveDatatypes                   -- ^ @since 10.2
    | Opt_WarnNonTotalBindings                       -- ^ @since 10.2
+   | Opt_WarnTerminatingPragmas                     -- ^ @since 10.2
    | Opt_WarnExportedBodyUsesWithheld               -- ^ @since 10.2
    | Opt_WarnMissingBodyImports                     -- ^ @since 10.2
    | Opt_WarnImplicitFunctionQuantification         -- ^ @since 10.2
@@ -1267,6 +1268,7 @@ warnFlagNames wflag = case wflag of
   Opt_WarnCusks                                   -> "cusks" :| []
   Opt_WarnNonPositiveDatatypes                    -> "non-positive-datatypes" :| []
   Opt_WarnNonTotalBindings                        -> "non-total-bindings" :| []
+  Opt_WarnTerminatingPragmas                      -> "terminating-pragmas" :| []
   Opt_WarnExportedBodyUsesWithheld                -> "exported-body-uses-withheld" :| []
   Opt_WarnMissingBodyImports                      -> "missing-body-imports" :| []
   Opt_WarnImplicitFunctionQuantification          -> "implicit-function-quantification" :| []
@@ -1490,4 +1492,5 @@ unusedBindsFlags = [ Opt_WarnUnusedTopBinds
 totalityFlags :: [WarningFlag]
 totalityFlags = [ Opt_WarnNonPositiveDatatypes
                 , Opt_WarnNonTotalBindings
+                , Opt_WarnTerminatingPragmas
                 ]
