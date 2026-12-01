@@ -987,28 +987,35 @@ mkRecSelBinds :: [TyCon] -> TcM [(Id, LHsBind GhcRn)]
 mkRecSelBinds tycons = concat <$> mapM make_selectors tycons
   where
     make_selectors tc
-      | [con] <- tyConDataCons tc
-      , first : rest <- dataConFieldLabels con
-      , Just (witness, payloads) <- retainedWitnessPayloads con
-      = do { let cons = [RealDataCon con]
-                 parent = RecSelData tc
-                 selector = fst (mkOneRecordSelector cons parent first FieldSelectors)
-           ; table <- publishRetainedRecordWitness con selector
-           ; record <- mkSysLocalM (fsLit "record") ManyTy (dataConOrigResTy con)
-           ; let first_sel = mkRecordSelector (Just table) Nothing cons parent first FieldSelectors
-                 parameters = mkTyVarTys (dataConUnivTyVars con)
+      | cons@(con0 : _) <- tyConDataCons tc
+      , Just con_infos@((_, first0, _, _, _) : _) <- traverse retained_con_info cons
+      , all (\(_, first_fl, _, _, _) -> flLabel first_fl == flLabel first0) con_infos
+      = do { let all_cons = map RealDataCon cons
+                 parent   = RecSelData tc
+                 selector = fst (mkOneRecordSelector all_cons parent first0 FieldSelectors)
+           ; table <- publishRetainedRecordWitness cons selector
+           ; record <- mkSysLocalM (fsLit "record") ManyTy (dataConOrigResTy con0)
+           ; let first_sel = mkRecordSelector (Just table) Nothing all_cons parent first0 FieldSelectors
+                 parameters = mkTyVarTys (dataConUnivTyVars con0)
                  index = mkTyConApp table (parameters ++ [TermVarTy record])
                  (telescope, _) = splitForAllForAllTyBinders (idType selector)
-                 payload_sel fld payload =
-                   let res_ty = instRetainedFieldType [(witness, index)] payload
+                 payload_entries = collect_payloads emptyNameEnv
+                   [ (con, witness, fl, payload)
+                   | (con, _, rest_fls, witness, payloads) <- con_infos
+                   , (fl, payload) <- zipEqual rest_fls payloads ]
+                 payload_sel (owner_con, witness, fld, payload) =
+                   let aligned = if owner_con == con0
+                                   then payload
+                                   else substTyWith (dataConUnivTyVars owner_con) parameters payload
+                       res_ty  = instRetainedFieldType [(witness, index)] aligned
                    in if anyFreeVarsOfType (== record) res_ty
                         then mkRecordSelector Nothing
                                (Just (mkForAllTys telescope (mkDepFunTy record res_ty)))
-                               cons parent fld FieldSelectors
-                        else mkOneRecordSelector cons parent fld FieldSelectors
-           ; pure (first_sel : zipWithEqual payload_sel rest payloads) }
+                               all_cons parent fld FieldSelectors
+                        else mkOneRecordSelector all_cons parent fld FieldSelectors
+           ; pure (first_sel : map payload_sel payload_entries) }
       | [con] <- tyConDataCons tc
-      , flds@(_ : _) <- tyConFieldLabels tc
+      , flds@(_ : _) <- dataConFieldLabels con
       = do { let cons   = [RealDataCon con]
                  parent = RecSelData tc
            ; traverse (\(idx, fl) -> do
@@ -1020,6 +1027,16 @@ mkRecSelBinds tycons = concat <$> mapM make_selectors tycons
                      ; pure $ maybe plain (\tbl -> mkRecordSelector (Just tbl) Nothing cons parent fl FieldSelectors) mb_table } })
                (zip [0..] flds) }
       | otherwise = pure (map (mkRecSelBind . (tc,)) (tyConFieldLabels tc))
+      where
+        retained_con_info con = do
+          first_fl : rest_fls <- pure (dataConFieldLabels con)
+          (witness, payloads) <- retainedWitnessPayloads con
+          pure (con, first_fl, rest_fls, witness, payloads)
+
+        collect_payloads _ [] = []
+        collect_payloads seen (entry@(_, _, fl, _) : rest)
+          | flSelector fl `elemNameEnv` seen = collect_payloads seen rest
+          | otherwise = entry : collect_payloads (extendNameEnv seen (flSelector fl) ()) rest
 
 mkRecSelBind :: (TyCon, FieldLabel) -> (Id, LHsBind GhcRn)
 mkRecSelBind (tycon, fl)
