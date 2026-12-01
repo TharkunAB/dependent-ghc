@@ -256,16 +256,23 @@ solveEqualitiesSelectingMetadata infer_arrows default_unresolved callsite thing_
                   ; defaults <- if infer_arrows
                                 then Just <$> ((,) <$> TcM.newTcRef [] <*> TcM.newTcRef [])
                                 else pure Nothing
-                  ; (res, wanted) <- captureConstraints $
+                  ; (mb_res, wanted) <- TcM.tryCaptureConstraints $
                       TcM.updLclEnv (setDefaults defaults) thing_inside
-                  ; wanted <- runTcSEqualities (simplifyTopWanteds wanted)
-                  ; wanted <- case defaults of
-                      Nothing -> return wanted
-                      Just (ref, indices_ref) -> do
-                        arrows <- TcM.readTcRef ref
-                        indices <- TcM.readTcRef indices_ref
-                        settleArrows owner arrows indices wanted
-                  ; return (wanted,res) }
+                  ; let run_settle w = case defaults of
+                          Nothing -> return w
+                          Just (ref, indices_ref) -> do
+                            arrows <- TcM.readTcRef ref
+                            indices <- TcM.readTcRef indices_ref
+                            settleArrows owner arrows indices w
+                  ; case mb_res of
+                      Nothing -> do
+                        wanted <- run_settle wanted
+                        TcM.emitConstraints wanted
+                        TcM.failM
+                      Just res -> do
+                        wanted <- runTcSEqualities (simplifyTopWanteds wanted)
+                        wanted <- run_settle wanted
+                        return (wanted, res) }
        ; traceTc "pushLevelAndSolveEqualitiesX }" (vcat [ text "Residual:" <+> ppr wanted
                                                        , text "Level:" <+> ppr tclvl ])
        ; return (tclvl, wanted, res) }
