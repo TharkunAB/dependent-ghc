@@ -89,7 +89,6 @@ import GHC.Core.TyCon
 import GHC.Core.DataCon
 import GHC.Core.Unify
 
-import GHC.Types.SourceText ( SourceText(NoSourceText) )
 import GHC.Types.ForeignCall ( typeCheckCType )
 import GHC.Types.Id
 import GHC.Types.Id.Make
@@ -5843,7 +5842,7 @@ tcConDecl _ dd_info rep_tycon tc_bndrs _ tag_map
                      -> pure ()
            _ -> failWithTc (TcRnRetainedQuantificationError RetainedPackageDeclaration)
        ; skol_info <- mkSkolemInfo (DataConSkol name)
-       ; (tclvl, wanted, (retained, full_ty)) <-
+       ; (tclvl, wanted, (retained, bangs, full_ty)) <-
            pushLevelAndSolveEqualitiesX "tcConDecl:retained record" $
              tcCheckRetainedConType True False False (tcDataConMult IsNotPrefixConGADT) sig
        ; reportUnsolvedEqualities skol_info (binderVars tc_bndrs) tclvl wanted
@@ -5853,14 +5852,13 @@ tcConDecl _ dd_info rep_tycon tc_bndrs _ tag_map
        ; let (arg_tys, res_ty) = splitRetainedConFields retained zonked
              univs = binderVars parameters
              user_tvbs = tyVarSpecToBinders (tyConInvisTVBinders parameters)
-             unbanged = HsSrcBang NoSourceText NoSrcUnpack NoSrcStrict
        ; field_lbls <- lookupConstructorFields (noUserRdr name)
        ; rep_nm <- newTyConRepName name
        ; fam_envs <- tcGetFamInstEnvs
        ; dflags <- getDynFlags
        ; con <- buildDataConWithTelescope (LegacyConOrder 0) retained [] fam_envs
                    (SrcBangOpts (initBangOpts dflags)) name False rep_nm
-                   (map (const unbanged) retained) field_lbls univs [] user_tvbs [] []
+                   bangs field_lbls univs [] user_tvbs [] []
                    arg_tys res_ty rep_tycon tag_map
        ; pure (NE.singleton con) }
 
@@ -5986,15 +5984,14 @@ tcConDecl new_or_data dd_info rep_tycon tc_bndrs _ tag_map
            tcOuterTKBndrs skol_info outer_bndrs $
            tcConDeclTelescope skol_info inner_bndrs $
            do { prefix <- tcConGADTArgs (TheKind liftedTypeKind) args
-              ; (retained, suffix_ty) <-
+              ; (retained, suffix_bangs, suffix_ty) <-
                   tcCheckRetainedConType True
                     (retainedResultAllowed outer_bndrs inner_bndrs args) True
                     (tcDataConMult IsPrefixConGADT) hs_res_ty
-              ; let suffix_bang = HsSrcBang NoSourceText NoSrcUnpack NoSrcStrict
-                    -- The result still mentions the TcTyCon here, so this walk is safe.
+              ; let -- The result still mentions the TcTyCon here, so this walk is safe.
                     shape = [(pos + length prefix, mb_vis) | (pos, mb_vis) <- conTeleShape retained suffix_ty]
               ; return (replicate (length prefix) Nothing ++ retained,
-                        map snd prefix ++ map (const suffix_bang) retained,
+                        map snd prefix ++ suffix_bangs,
                         shape,
                         tcMkScaledFunTysU (map fst prefix) suffix_ty) }
        -- Sort outer binders after solving equalities (#28135).
@@ -6238,11 +6235,10 @@ checkRetainedConShape :: NewOrData -> [LHsGadtTelescope GhcRn]
                       -> HsConDeclGADTDetails GhcRn -> LHsType GhcRn -> TcM ()
 checkRetainedConShape new_or_data telescope args res_ty
   = setSrcSpanA (getLoc res_ty) $
-    do { strict_data <- xoptM LangExt.StrictData
-       ; unless (not strict_data && new_or_data /= NewType
-                 && not (any is_forall (dropWhile (not . has_context) telescope))
-                 && plain_prefix args) $
-           failWithTc $ TcRnRetainedQuantificationError RetainedPackageDeclaration }
+    unless (new_or_data /= NewType
+            && not (any is_forall (dropWhile (not . has_context) telescope))
+            && plain_prefix args) $
+      failWithTc $ TcRnRetainedQuantificationError RetainedPackageDeclaration
   where
     has_context (L _ (HsGadtContext (L _ (HsContext _ ctxt)))) = not (null ctxt)
     has_context _ = False
@@ -6252,8 +6248,8 @@ checkRetainedConShape new_or_data telescope args res_ty
 
     plain_prefix (PrefixConGADT _ fields) = all plain_field fields
     plain_prefix _ = False
-    plain_field (CDF _ unpack strict _ _ _)
-      = not (isSrcUnpacked unpack) && not (isSrcStrict strict)
+    plain_field (CDF _ unpack _ _ _ _)
+      = not (isSrcUnpacked unpack)
 
 -- | A retained result has no erased binders or context.
 retainedResultAllowed :: HsOuterSigTyVarBndrs GhcRn

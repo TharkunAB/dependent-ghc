@@ -934,8 +934,13 @@ mkDataConRep platform dc_bang_opts fam_envs wrap_name data_con
                                         -- detect this later (see test T2334A)
       | otherwise
       = case dc_bang_opts of
-          SrcBangOpts bang_opts -> zipWith (dataConSrcToImplBang platform bang_opts fam_envs)
-                                    orig_arg_tys orig_bangs
+          SrcBangOpts bang_opts ->
+            let bang_opts'
+                  | null (dataConRepArgBinders data_con) = bang_opts
+                  | otherwise = bang_opts { bang_opt_unbox_small  = False
+                                          , bang_opt_unbox_strict = False }
+            in zipWith (dataConSrcToImplBang platform bang_opts' fam_envs)
+                 orig_arg_tys orig_bangs
           FixedBangOpts bangs   -> bangs
 
     (rep_tys_w_strs, wrappers)

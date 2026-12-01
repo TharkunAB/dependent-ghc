@@ -1486,11 +1486,11 @@ tcIfaceDataCons tycon_name tycon if_cons
                     || (not wrapper && null spec && user_names == univ_names ++ ex_names))
                 && ordinary_data
                 && (null bangs || bangs `equalLength` args)
-                && all lazy_bang bangs
+                && all non_unpack_bang bangs
                 && (null src_bangs || src_bangs `equalLength` args)
-                && all lazy_src_bang src_bangs) $
+                && all non_unpack_src_bang src_bangs) $
           failIfM (text "Invalid retained constructor fields in interface:" <+> ppr name
-                   $$ text "Expected aligned distinct field names and a lazy data constructor."
+                   $$ text "Expected aligned distinct field names and a non-unpacked data constructor."
                    $$ text "User type binders must match the universal and existential binders outside the result equalities.")
       where
         names = [n | Just n <- binders]
@@ -1542,10 +1542,10 @@ tcIfaceDataCons tycon_name tycon if_cons
         field_arg (_, Required)                  = Nothing
         field_arg _                              = Just []
         matching_users expected = expected `equalLength` user_names && all (`elem` expected) user_names
-        lazy_bang IfNoBang = True
-        lazy_bang _        = False
-        lazy_src_bang (IfSrcBang unpack strict)
-          = not (isSrcUnpacked unpack) && not (isSrcStrict strict)
+        non_unpack_bang IfNoBang = True
+        non_unpack_bang IfStrict = True
+        non_unpack_bang _        = False
+        non_unpack_src_bang (IfSrcBang unpack _) = not (isSrcUnpacked unpack)
 
     -- Allocate the lexical binder skeleton before forcing its domain.
     -- See Note [Importing retained constructor field telescopes].
@@ -2001,7 +2001,6 @@ tcIfaceDataDomainShape binders ctxt parent cons
     indexed_gadt_con con = null (ifConCtxt con) && null (ifConArgBinders con)
                         && all type_bndr (ifConExTCvs con)
                         && all lazy_bang (ifConStricts con)
-                        && length (ifConEqSpec con) <= 1
     type_bndr (IfaceTvBndr _) = True
     type_bndr _                 = False
     lazy_bang IfNoBang = True
