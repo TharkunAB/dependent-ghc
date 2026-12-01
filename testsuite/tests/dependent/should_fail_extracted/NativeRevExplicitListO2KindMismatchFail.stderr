@@ -1,6 +1,6 @@
 NativeRevExplicitListO2KindMismatchFail.hs:8:45: error: [GHC-83865]
-    • Couldn't match kind: forall x. @GHC.Internal.Types.U
-                           Maybe x %GHC.Internal.Types.U -> Maybe x
+    • Couldn't match kind: forall x. @GHC.Matchability.U
+                           Maybe x %GHC.Matchability.U -> Maybe x
                      with: forall x. @GHC.Internal.Types.Matchable
                            Maybe x %GHC.Internal.Types.Matchable -> Maybe x
       Expected kind ‘forall x. @GHC.Internal.Types.Matchable

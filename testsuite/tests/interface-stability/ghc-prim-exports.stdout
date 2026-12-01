@@ -1292,7 +1292,7 @@ module GHC.Prim where
   type DoubleX8# :: TYPE (GHC.Internal.Types.VecRep GHC.Internal.Types.Vec8 GHC.Internal.Types.DoubleElemRep)
   data DoubleX8#
   type role FUN nominal representational representational
-  type FUN :: forall (n :: GHC.Internal.Types.Multiplicity) -> forall {q :: GHC.Internal.Types.RuntimeRep} {r :: GHC.Internal.Types.RuntimeRep}. TYPE q -> TYPE r -> *
+  type FUN :: forall (m :: GHC.Internal.Types.Matchability). forall (n :: GHC.Internal.Types.Multiplicity) -> forall {q :: GHC.Internal.Types.RuntimeRep} {r :: GHC.Internal.Types.RuntimeRep}. TYPE q -> TYPE r -> *
   data FUN n a b
   type Float# :: TYPE GHC.Internal.Types.FloatRep
   data Float#
@@ -3967,6 +3967,8 @@ module GHC.Types where
   type LiftedRep = BoxedRep Lifted
   type List :: * -> *
   data List a = ...
+  type Matchability :: *
+  data Matchability = Matchable | Unmatchable
   type Module :: *
   data Module = Module TrName TrName
   type MultMul :: Multiplicity -> Multiplicity -> Multiplicity
@@ -7010,7 +7012,7 @@ module GHC.Types where
   class (a ~ b) => (~) a b
     {-# MINIMAL #-}
   type (~~) :: forall k0 k1. k0 -> k1 -> Constraint
-  class (a ~~ b) => (~~) a b
+  class (~~) a b
     {-# MINIMAL #-}
 
 

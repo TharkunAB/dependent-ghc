@@ -1,4 +1,4 @@
-NativeClosedMatchabilityReject.hs:8:33: error: [GHC-83865]
+NativeClosedMatchabilityReject.hs:9:33: error: [GHC-83865]
     • Couldn't match kind ‘GHC.Internal.Types.Matchable’
                      with ‘GHC.Internal.Types.Unmatchable’
       Expected kind ‘FixedNullary’,
@@ -6,7 +6,7 @@ NativeClosedMatchabilityReject.hs:8:33: error: [GHC-83865]
     • In the type ‘Maybe’
       In the type family instance declaration for ‘Interpret’
 
-NativeClosedMatchabilityReject.hs:12:24: error: [GHC-83865]
+NativeClosedMatchabilityReject.hs:13:24: error: [GHC-83865]
     • Couldn't match kind ‘GHC.Internal.Types.Unmatchable’
                      with ‘GHC.Internal.Types.Matchable’
       Expected kind ‘K True’, but ‘g’ has kind ‘* %U -> *’

@@ -1,4 +1,4 @@
-DependentArrowMatchabilitySigFail.hs:11:79: error: [GHC-83865]
+DependentArrowMatchabilitySigFail.hs:12:79: error: [GHC-83865]
     • Couldn't match kind ‘GHC.Internal.Types.Matchable’
                      with ‘GHC.Internal.Types.Unmatchable’
       Expected kind ‘* %U -> *’, but ‘f’ has kind ‘* %M -> *’
@@ -10,7 +10,7 @@ DependentArrowMatchabilitySigFail.hs:11:79: error: [GHC-83865]
                                                                      %U -> Type) f)
                                                          -> Proxy f -> Proxy f
 
-DependentArrowMatchabilitySigFail.hs:15:27: error: [GHC-97739]
+DependentArrowMatchabilitySigFail.hs:16:27: error: [GHC-97739]
     • These kind and type variables: (f :: Type -> Type)
                                      (m :: Matchability)
       are out of dependency order. Perhaps try this ordering:
@@ -20,7 +20,7 @@ DependentArrowMatchabilitySigFail.hs:15:27: error: [GHC-97739]
                                   (m :: Matchability). Proxy (P.D (FUN @m 'Many Type Type) f)
                                                        -> Proxy f -> Proxy f
 
-DependentArrowMatchabilitySigFail.hs:21:29: error: [GHC-83865]
+DependentArrowMatchabilitySigFail.hs:22:29: error: [GHC-83865]
     • Couldn't match kind ‘GHC.Internal.Types.Unmatchable’
                      with ‘GHC.Internal.Types.Matchable’
       Expected kind ‘* %M -> *’, but ‘P.Abstract’ has kind ‘* %U -> *’

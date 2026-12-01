@@ -1,4 +1,4 @@
-DependentArrowMatchabilityFailDep.hs:9:47: error: [GHC-83865]
+DependentArrowMatchabilityFailDep.hs:10:47: error: [GHC-83865]
     • Couldn't match kind ‘GHC.Internal.Types.Matchable’
                      with ‘GHC.Internal.Types.Unmatchable’
       Expected kind ‘* %U -> *’,
@@ -7,7 +7,7 @@ DependentArrowMatchabilityFailDep.hs:9:47: error: [GHC-83865]
       In the type ‘P.D (FUN @U 'Many Type Type) Maybe’
       In the type synonym declaration for ‘BadMaybeU’
 
-DependentArrowMatchabilityFailDep.hs:10:50: error: [GHC-83865]
+DependentArrowMatchabilityFailDep.hs:11:50: error: [GHC-83865]
     • Couldn't match kind ‘GHC.Internal.Types.Unmatchable’
                      with ‘GHC.Internal.Types.Matchable’
       Expected kind ‘* %M -> *’, but ‘P.Abstract’ has kind ‘* %U -> *’
@@ -15,14 +15,14 @@ DependentArrowMatchabilityFailDep.hs:10:50: error: [GHC-83865]
       In the type ‘P.D (FUN @M 'Many Type Type) P.Abstract’
       In the type synonym declaration for ‘BadAbstractM’
 
-DependentArrowMatchabilityFailDep.hs:13:23: error: [GHC-83865]
+DependentArrowMatchabilityFailDep.hs:14:23: error: [GHC-83865]
     • Couldn't match kind ‘GHC.Internal.Types.Unmatchable’
                      with ‘GHC.Internal.Types.Matchable’
       Expected kind ‘* %M -> *’, but ‘P.Abstract’ has kind ‘* %U -> *’
     • In the type ‘(P.Abstract :: Type %M -> Type)’
       In the type synonym declaration for ‘BadAnnotation’
 
-DependentArrowMatchabilityFailDep.hs:16:81: error: [GHC-83865]
+DependentArrowMatchabilityFailDep.hs:17:81: error: [GHC-83865]
     • Couldn't match kind ‘GHC.Internal.Types.Matchable’
                      with ‘GHC.Internal.Types.Unmatchable’
       Expected kind ‘* %U -> *’, but ‘f’ has kind ‘* %M -> *’

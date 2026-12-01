@@ -5855,6 +5855,24 @@ module GHC.Exception.Backtrace.Experimental where
   setBacktraceMechanismState :: BacktraceMechanism -> GHC.Internal.Types.Bool -> GHC.Internal.Types.IO ()
   setCollectExceptionAnnotation :: forall a. GHC.Internal.Exception.Context.ExceptionAnnotation a => (GHC.Internal.Stack.Types.HasCallStack => GHC.Internal.Types.IO a) -> GHC.Internal.Types.IO ()
 
+module GHC.Exists where
+  -- Safety: Safe-Inferred
+  type (/\) :: Constraint -> * -> *
+  data (/\) c a where
+    MkCPair :: forall (c :: Constraint) a. c => a -> (/\) c a
+  type Exists :: forall {k} {m :: GHC.Internal.Types.Matchability}. (k %m -> *) -> *
+  type Exists p = exists (x :: k) | p x
+  Pack :: GHC.Exists.PackTag
+  type role Witness phantom
+  type Witness :: forall {k}. k -> *
+  data Witness a where
+    Witness :: forall {k} (a :: k). Witness a
+  discardEvidence :: forall (c :: Constraint) a. (c /\ a) -> a
+  mapExists :: forall {k} {mp :: GHC.Internal.Types.Matchability} {mq :: GHC.Internal.Types.Matchability} (p :: k %mp -> *) (q :: k %mq -> *). (forall (x :: k) -> p x -> q x) -> (exists (x :: k) | p x) -> exists (x :: k) | q x
+  uncurryExists :: forall {k1} {k2} {m1 :: GHC.Internal.Types.Matchability} {m2 :: GHC.Internal.Types.Matchability} (p :: k1 %m1 -> k2 %m2 -> *) r. (exists (x :: k1) | exists (y :: k2) | p x y) -> (forall (x :: k1) (y :: k2) -> p x y -> r) -> r
+  withEvidence :: forall (c :: Constraint) a r. (c /\ a) -> (c => a -> r) -> r
+  withExists :: forall {k} {m :: GHC.Internal.Types.Matchability} (p :: k %m -> *) r. (exists (x :: k) | p x) -> (forall (x :: k) -> p x -> r) -> r
+
 module GHC.PrimOps where
   -- Safety: Unsafe
   (*#) :: Int# -> Int# -> Int#
@@ -5925,7 +5943,7 @@ module GHC.PrimOps where
   type Down :: * -> *
   newtype Down a = Down {getDown :: a}
   type role FUN nominal representational representational
-  type FUN :: forall (n :: Multiplicity) -> forall {q :: RuntimeRep} {r :: RuntimeRep}. TYPE q -> TYPE r -> *
+  type FUN :: forall (m :: Matchability). forall (n :: Multiplicity) -> forall {q :: RuntimeRep} {r :: RuntimeRep}. TYPE q -> TYPE r -> *
   data FUN n a b
   type Float :: *
   data Float = F# Float#
@@ -6005,6 +6023,8 @@ module GHC.PrimOps where
   type role MVar# nominal representational
   type MVar# :: forall {l :: Levity}. * -> TYPE (BoxedRep l) -> UnliftedType
   data MVar# a b
+  type Matchability :: *
+  data Matchability = Matchable | Unmatchable
   MkSolo# :: forall (k :: RuntimeRep) (a :: TYPE k). a -> (# a #)
   type MultMul :: Multiplicity -> Multiplicity -> Multiplicity
   type family MultMul a b where
@@ -7802,7 +7822,7 @@ module GHC.PrimOps where
   class (a ~ b) => (~) a b
     {-# MINIMAL #-}
   type (~~) :: forall k0 k1. k0 -> k1 -> Constraint
-  class (a ~~ b) => (~~) a b
+  class (~~) a b
     {-# MINIMAL #-}
 
 module GHC.Profiling.Eras where
@@ -7907,6 +7927,20 @@ module GHC.RTS.Flags.Experimental where
   getRTSFlags :: GHC.Internal.Types.IO RTSFlags
   getTickyFlags :: GHC.Internal.Types.IO TickyFlags
   getTraceFlags :: GHC.Internal.Types.IO TraceFlags
+
+module GHC.Sigma where
+  -- Safety: Safe-Inferred
+  type role Sigma nominal representational
+  type Sigma :: forall a -> (a %GHC.Matchability.U -> *) -> *
+  data Sigma a p where
+    Pair :: forall a (p :: a %GHC.Matchability.U -> *). foreach (x :: a) -> p x -> Sigma a p
+  first :: forall a (p :: a %GHC.Matchability.U -> *). Sigma a p -> a
+  second :: forall a (b :: a %GHC.Matchability.U -> *). foreach (p :: Sigma a b) -> b (first p)
+  withSigma :: forall a (p :: a %GHC.Matchability.U -> *) r. Sigma a p -> (foreach (x :: a) -> p x -> r) -> r
+
+module GHC.Sigma.Projection where
+  -- Safety: Safe-Inferred
+  second :: forall a (b :: a %GHC.Matchability.U -> *). foreach (p :: GHC.Sigma.Sigma a b) -> b (GHC.Sigma.first p)
 
 module GHC.Stack.Annotation.Experimental where
   -- Safety: None

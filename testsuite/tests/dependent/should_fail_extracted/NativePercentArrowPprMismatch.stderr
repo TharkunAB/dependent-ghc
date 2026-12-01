@@ -1,4 +1,4 @@
-NativePercentArrowPprMismatch.hs:7:7: error: [GHC-83865]
+NativePercentArrowPprMismatch.hs:8:7: error: [GHC-83865]
     • Couldn't match type ‘GHC.Internal.Types.Matchable’
                      with ‘GHC.Internal.Types.Unmatchable’
       Expected: (Int %M %1 -> Bool) :~: (Int %U %1 -> Bool)
