@@ -350,3 +350,7 @@ test('FloatOutBottomCoercionOrderLint', normal, compile, ['-O2 -dcore-lint'])
 test('TotalityListIndexNonPositive', normal, compile, ['-Werror=non-positive-datatypes'])
 test('WriteTotalityUnexported', normal, compile, ['-fwrite-interface -fwrite-totality'])
 test('PromotedRetainedGadtTypeable', normal, compile, ['-O0 -dcore-lint'])
+test('ClosedEvalRetainedCtor',
+     [req_interp, req_rts_linker, only_ways(['normal']),
+      extra_files(['ClosedEvalRetainedCtorDefs.hs'])],
+     multimod_compile, ['ClosedEvalRetainedCtor', '-v0 -O0 -dcore-lint ' + config.ghc_th_way_flags])
