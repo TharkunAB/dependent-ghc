@@ -61,7 +61,7 @@ import Control.Monad
 import Control.Applicative (liftA3)
 import GHC.Builtin.WiredIn.Types
   ( tYPETyCon, falseDataCon, trueDataCon
-  , unmatchableDataConTyCon, matchableDataConTyCon
+  , unmatchableDataConTyCon, matchableDataConTyCon, matchableDataConTy
   , manyDataConTyCon, oneDataConTyCon
   , boxedRepDataConTyCon, liftedDataConTyCon, unliftedDataConTyCon )
 import Data.List ( find )
@@ -686,26 +686,107 @@ rewrite_args_tc
   -> [Type]
   -> RewriteM ArgsReductions -- See the commentary on rewrite_args
 rewrite_args_tc tc m_roles tys
-  | no_named_pi tc_kind
-  = case m_roles of
-      Nothing    -> rewrite_args_fast tys
-      Just roles -> rewrite_args_roles_fast roles tys
-  | otherwise
-  = let (all_bndrs, inner_ki, _) = split_pi_tys' tc_kind
-    in rewrite_args_slow all_bndrs inner_ki emptyVarSet
-         (fromMaybe (Inf.repeat Nominal) m_roles) tys
+  = case kind_pi_shape tc_kind of
+      KindNoNamedPi ->
+        case m_roles of
+          Nothing    -> rewrite_args_fast tys
+          Just roles -> rewrite_args_roles_fast roles tys
+      KindHasNamedPi
+        -- Saturated fast path: avoid splitting tc_kind.
+        -- See Note [Rewriting arguments with the TyCon binders].
+        | tys `lengthAtLeast` tyConArity tc ->
+          let !tc_bndrs = ty_con_binders_pi_tys (tyConBinders tc)
+              (res_bndrs, res_inner_ki, _) = split_pi_tys' (tyConResKind tc)
+              !all_bndrs = tc_bndrs `chkAppend` res_bndrs
+          in rewrite_args_slow all_bndrs res_inner_ki emptyVarSet
+               (fromMaybe (Inf.repeat Nominal) m_roles) tys
+      _ ->
+        let (kind_bndrs, kind_inner_ki, _) = split_pi_tys' tc_kind
+            (res_bndrs, res_inner_ki, _) = split_pi_tys' (tyConResKind tc)
+            tc_bndrs = tyConBindersPiTyBinders (tyConBinders tc)
+            -- See Note [Rewriting arguments with the TyCon binders].
+            (all_bndrs, inner_ki)
+              | kind_bndrs `lengthAtLeast` length tc_bndrs
+              = ( zipWith (\ (ma, _) bndr -> (ma, bndr)) kind_bndrs tc_bndrs
+                  ++ res_bndrs
+                , res_inner_ki )
+              | otherwise
+              = (kind_bndrs, kind_inner_ki)
+        in rewrite_args_slow all_bndrs inner_ki emptyVarSet
+             (fromMaybe (Inf.repeat Nominal) m_roles) tys
   where
     tc_kind = tyConKind tc
+
+{- Note [Rewriting arguments with the TyCon binders]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+rewrite_args_tc gives each argument its binder in the kind of the TyCon. Take
+the binders from tyConBinders, and split only tyConResKind, as stock GHC does.
+Do not split tyConKind: a synonym in the kind can bind the same variable twice.
+For example (polykinds/T19092):
+
+  type PolyKinded res = forall (k :: Type). k -> res
+  type (===) :: PolyKinded (PolyKinded Bool)
+
+The expansion of the kind is forall k. k -> forall k. k -> Bool, with one
+variable k for both foralls. simplifyArgsWorker binds each forall variable in
+its lifting context. A reflexive coercion goes to the substitution, another
+coercion goes to the coercion map, and a lookup tries the coercion map first.
+So if the first kind argument rewrites and the second does not, the fourth
+argument gets the coercion of the first kind argument. The result is an
+ill-kinded coercion, and checkZappedRedn panics. The variables of
+tyConBinders are distinct.
+
+simplifyArgsWorker ignores the matchability of every consumed binder and reads
+it only for unapplied binders when it builds final_kind. When the application
+supplies at least tyConArity arguments and tc_kind has no dependent term
+binder, every binder of tyConBinders is consumed. Use tyConBinders directly
+with matchableDataConTy and split only tyConResKind, avoiding split_pi_tys' on
+tc_kind on the hot path (see T9872d).
+
+For an undersaturated application, take the matchability of each tyConBinder
+from split_pi_tys' tc_kind so final_kind keeps the declared matchabilities.
+split_pi_tys' does not split a dependent term binder (DepFunTy). When tc_kind
+has such a binder and it stops the split before the end of tyConBinders, use
+the split of tc_kind as before.
+-}
+
+data KindPiShape
+  = KindNoNamedPi    -- ^ No ForAllTy, DepFunTy, or DepDictTy
+  | KindHasNamedPi   -- ^ At least one ForAllTy, and no DepFunTy or DepDictTy
+  | KindHasDepTermPi -- ^ Contains a DepFunTy or DepDictTy
+
+-- | Zero-allocation classification of the outer binders of a 'Kind'.
+kind_pi_shape :: Kind -> KindPiShape
+kind_pi_shape = go False
+  where
+    go !has_fa (FunTy { ft_res = res })     = go has_fa res
+    go _       (ForAllTy _ _ res)           = go True res
+    go _       (DepFunTy {})                = KindHasDepTermPi
+    go _       (DepDictTy {})               = KindHasDepTermPi
+    go has_fa  ty | Just ty' <- coreView ty = go has_fa ty'
+    go True    _                            = KindHasNamedPi
+    go False   _                            = KindNoNamedPi
 
 -- | Zero-allocation check that a 'Kind' has no dependent 'ForAllTy',
 -- 'DepFunTy', or 'DepDictTy' binders.
 no_named_pi :: Kind -> Bool
-no_named_pi (FunTy { ft_res = res }) = no_named_pi res
-no_named_pi (ForAllTy {})            = False
-no_named_pi (DepFunTy {})            = False
-no_named_pi (DepDictTy {})           = False
+no_named_pi (FunTy { ft_res = res })     = no_named_pi res
+no_named_pi (ForAllTy {})                = False
+no_named_pi (DepFunTy {})                = False
+no_named_pi (DepDictTy {})               = False
 no_named_pi ty | Just ty' <- coreView ty = no_named_pi ty'
-no_named_pi _                        = True
+no_named_pi _                            = True
+
+-- | Convert 'TyConBinder's to matchability-tagged 'PiTyBinder's for the
+-- saturated path of 'rewrite_args_tc'.
+ty_con_binders_pi_tys :: [TyConBinder] -> [(Type, PiTyBinder)]
+ty_con_binders_pi_tys [] = []
+ty_con_binders_pi_tys (Bndr tv vis : bs) =
+  let !b = case vis of
+             NamedTCB f -> Named (Bndr tv f)
+             AnonTCB    -> Anon (tymult (varType tv)) FTF_T_T
+      !rest = ty_con_binders_pi_tys bs
+  in (matchableDataConTy, b) : rest
 
 {-# INLINE rewrite_args_fast #-}
 -- | fast path rewrite_args, in which none of the binders are named and
