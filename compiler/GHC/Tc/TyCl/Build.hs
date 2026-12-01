@@ -199,7 +199,7 @@ buildDataConWithRetainedArgs :: [Maybe Id] -- ^ Retained field binders, or []
 buildDataConWithRetainedArgs binders = buildDataConWithTelescope (LegacyConOrder 0) binders []
 
 -- | Build a constructor with an ordered source telescope.
--- Retained fields use the direct lazy representation, without a wrapper.
+-- Retained fields keep their source strictness without unpacking.
 buildDataConWithTelescope :: ConSourceOrder -- ^ Constructor argument order
                             -> [Maybe Id] -- ^ Retained field binders, or []
                             -> [ConTeleBndr] -- ^ Worker binders after the fields, or []
@@ -258,14 +258,7 @@ buildDataConWithTelescope late_count retained_binders tele_bndrs fam_envs dc_ban
                 | otherwise
                 = (ex_tvs, us)
               (dc_rep, impl_bangs, str_marks)
-                | null retained_binders || dataConHasLateEvidence data_con
-                  || retained_reorder
                 = initUs_ worker_us (mkDataConRep platform dc_bang_opts fam_envs wrap_name data_con)
-                | otherwise
-                = (NoDataConRep, map (const HsLazy) arg_tys, [])
-              -- A wrapper reorders the user quantifiers.
-              -- See Note [Retained constructor field telescopes] in GHC.Core.DataCon.
-              retained_reorder = binderVars user_tvbs /= univ_tvs ++ ex_tvs
 
         ; traceIf (text "buildDataCon 2" <+> ppr src_name)
         ; return data_con }
