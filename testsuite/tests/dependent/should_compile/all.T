@@ -400,3 +400,6 @@ test('LetDotDependent', normal, compile, ['-O2 -dcore-lint'])
 test('StrictRetainedCon',
      [extra_files(['StrictRetainedConDefs.hs'])],
      multimod_compile, ['StrictRetainedCon', '-v0 -O2 -dcore-lint'])
+test('TopLevelConstantTypeMismatch',
+     [only_ways(['normal']), extra_files(['TopLevelConstantTypeMismatchDef.hs'])],
+     multimod_compile, ['TopLevelConstantTypeMismatch', '-v0'])

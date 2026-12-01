@@ -180,17 +180,15 @@ Proposal #378 does not discuss this topic.
   stock interface, so a change to a function body at -O0 does not recompile
   the importers. Unfoldings are part of the interface hash, so a change to
   the body of `f` at -O1 recompiles the importers that use its table.
-- **Bridge:** GHC does not yet build the method tables of instances on the
-  importer side. So Hadrian still builds three modules of `ghc-internal` with
-  `-fwrite-source-equations`: `GHC.Internal.Base`, `GHC.Internal.Data.Either`
-  and `GHC.Internal.Data.Foldable`. They publish their own tables, also the
-  method tables of `fmap` for lists and `Either` and of `foldr` for lists,
-  so these methods keep reducing in types. GHC certifies the other functions
-  of these modules on the importer side.
-- **Status:** Implemented for the case tables of functions. Planned:
-  importer-side method tables, which remove the bridge. Open: a package that
-  is rebuilt in place under the same unit id, after a body change that keeps
-  the ABI hash, can leave stale tables in its importers. See
+- **Bridge:** Importer-side certification now builds method tables for
+  imported instances (for example `fmap`, `bimap`, and `foldr`). Hadrian
+  still passes `-fwrite-source-equations` to three modules of `ghc-internal`
+  (`GHC.Internal.Base`, `GHC.Internal.Data.Either`, and
+  `GHC.Internal.Data.Foldable`) until that build setting is removed.
+- **Status:** Implemented for function case tables and imported instance
+  method tables. Open: remove the three-module Hadrian setting; a package
+  that is rebuilt in place under the same unit id, after a body change that
+  keeps the ABI hash, can leave stale tables in its importers. See
   `Note [Source tables of imported functions]` in `GHC.Tc.Gen.ImportedTable`.
   This entry replaces the earlier reading of the Opt-In Principle, "modules
   without `-XDependentTypes` publish their tables as before".
@@ -220,14 +218,17 @@ Proposal #378 does not discuss this topic.
   before the fields: `MkW n Int x` builds a value and `MkW n b x` matches
   one. A type pattern binds an invisible binder at its position, as for an
   ordinary constructor: `MkIx n @t q`, also with a kind signature that
-  mentions a field: `MkIx n @(t :: Tag n) q`. A class constraint after a
-  field, a type variable bound after a field in the result type, and these
-  binders together with a prefix context or a prefix existential are not
-  supported yet. CorePrep cannot yet pass a constructed index, such as
-  `S Z`, to a field whose later type binder has a kind that mentions it; a
-  variable index works. Template Haskell reifies these constructors in
-  the form of a quote of the same declaration; a strict or unpacked field
-  after a telescope binder is not reified yet.
+  mentions a field: `MkIx n @(t :: Tag n) q`. Retained constructor fields
+  also support strictness annotations (`!`) and `-XStrictData`, multi-index
+  GADT branches, and in-scope retained indices in kind signatures. A class
+  constraint after a field, a type variable bound after a field in the
+  result type, these binders together with a prefix context or a prefix
+  existential, and `UNPACK` on retained constructor fields are not supported
+  yet. CorePrep cannot yet pass a constructed index, such as `S Z`, to a
+  field whose later type binder has a kind that mentions it; a variable
+  index works. Template Haskell reifies these constructors in the form of a
+  quote of the same declaration; a strict or unpacked field after a
+  telescope binder is not reified yet.
 
 ### C2. A result index computed from a retained field
 
@@ -248,6 +249,25 @@ Proposal #378 does not discuss this topic.
 - **Status:** Limitation. See L1 for the sources, the reason and the
   workaround.
 
+### C4. Dependent record projections and multi-constructor dependent sums
+
+- **Sources:** GHC Proposal #282 (`OverloadedRecordDot`), Proposal #583
+  (`HasField`), and the dependent sums card of the roadmap.
+- **Resolution:** Dependent record sums support single dot projections
+  (`r.letters`), `let`-bound dot receivers without type signatures
+  (`let i = b.inner in vlen i.letters`), nested dot projections
+  (`b.inner.letters`), and multi-constructor records that share dependent
+  fields and record updates.
+- **Boundaries:**
+  - `let`-bound dot receivers must be non-cyclic.
+  - Custom user `HasField` instances keep precedence over dependent selector
+    rewriting.
+  - `UNPACK` pragmas on retained constructor fields are not supported yet
+    (strictness `!` and `-XStrictData` work; see C1).
+- **Status:** Implemented (tests `RoadmapDependentSums`,
+  `RoadmapDependentSumsBrokenLetDot`, `RoadmapDependentSumsBrokenNestedDot`,
+  and `RoadmapDependentSumsBrokenMultiCon`).
+
 ## E. Extensions
 
 ### E1. `DependentTypes` and list and tuple puns
@@ -262,6 +282,39 @@ Proposal #378 does not discuss this topic.
 - **Reason:** Consistency and least surprise. No other implied extension
   changes how existing code parses, and a user who adds `DependentTypes` to
   the extensions of a package keeps a working `main :: IO ()`.
+- **Status:** Implemented.
+
+### E2. Deprecation of `-XCUSKs`
+
+- **Sources:** Accepted GHC Proposal #54 (`StandaloneKindSignatures`) and
+  Proposal #425.
+- **Resolution:** Enabling `-XCUSKs` emits a deprecation warning that points
+  to `-XStandaloneKindSignatures`. `-XNoCUSKs` stays silent. `-Wcusks` is
+  part of `-Wcompat` and suggests the standalone kind signature to write.
+- **Boundary:** This is deprecation by warning only, not removal.
+  `Haskell98` and `Haskell2010` keep `CUSKs` on for backward compatibility,
+  while `GHC2021`, `GHC2024`, and `DependentTypes` keep `CUSKs` off.
+- **Status:** Implemented (tests `CuskWarning`, `CuskWarningCompat`,
+  `RoadmapDeprecateCusksFlag`, and `RoadmapDeprecateNoCusksFlag`).
+
+### E3. Syntactic unification and index unification boundaries
+
+- **Sources:** GHC Proposal #378 (§4.3 and §4.7), Proposal #281, upstream
+  issue #24159, and upstream issue #25121.
+- **Resolution:** Surface term syntax accepts `Int -> Bool`, `foreach`, and
+  `∏` as type arguments, and structural unification works across retained
+  indices, promoted constructors, and opaque `TermVarTy` constants
+  (including imported 0-ary constants).
+- **Boundaries:**
+  - `exists` and `some` remain ordinary identifiers in term syntax (so
+    `Control.Applicative.some` keeps working) and require the `type` herald
+    there.
+  - A type written outside an argument position (such as `f x = Int -> Int`)
+    remains a parse error per upstream grammar design (#24159), and `HsExpr`
+    and `HsType` remain separate internal ASTs (#25121).
+  - Structural index unification does not perform higher-order Miller
+    pattern unification for type lambdas or partially applied functions, and
+    does not reduce calls beyond the open-term and closed-term evaluators.
 - **Status:** Implemented.
 
 ## T. Termination of functions in types
@@ -499,31 +552,46 @@ termination.
 - **Workaround:** use a function at a known instance, such as `h`.
 - **Status:** open.
 
-### L6. Computation over `Int` in types
+### L6. Computation over numeric types and constants in types
 
-- **Former limit:** a function over `Int` did not compute in a
-  type. With `addOne :: Int -> Int` and `addOne x = x + 1`, the type
-  `addOne 2` stayed stuck, a closed call with an `Int` argument stayed
+- **Former limit:** a function over `Int`, `Word`, or `Integer` did not
+  compute in a type. With `addOne :: Int -> Int` and `addOne x = x + 1`, the
+  type `addOne 2` stayed stuck, a closed call with an `Int` argument stayed
   stuck, and GHC refused a closed call with an `Int` result, such as
   `length [True, False, True]` (GHC-70565).
-- **Resolution:** the closed evaluator supports `Int` as an argument and as
-  a result, also in a list. An `Int` value in a type is `'I# n#`, as for an
-  `Int` numeral. So `addOne 2` reduces to `3`, `fromInt 2` to `S (S Z)`, and
-  `length [True, False, True]` to `3`. A numeral operand has kind `Int` when
-  the function expects `Int`. An operand with a kind signature, such as
-  `compare (2 :: Natural) (3 :: Natural)`, is accepted. See
-  `Note [Int values in closed calls]` in `GHC.Tc.Gen.ClosedEval`.
+- **Resolution:** the closed evaluator supports `Int`, `Word`, and small
+  `Integer` values (`'IS n#`) as arguments and results, also in lists,
+  together with `fromIntegral`, numeral-first `List Int` equalities (such as
+  `[2, 4, 6] :~: doubleAll [1, 2, 3]`), and user `Num` instances whose
+  `fromInteger` uses guards or `if` expressions. An `Int` value in a type is
+  `'I# n#`, as for an `Int` numeral. So `addOne 2` reduces to `3`,
+  `fromInt 2` to `S (S Z)`, and `length [True, False, True]` to `3`. A
+  numeral operand takes the kind that the function expects. An operand with
+  a kind signature, such as `compare (2 :: Natural) (3 :: Natural)`, is
+  accepted. See `Note [Int values in closed calls]` in `GHC.Tc.Gen.ClosedEval`.
   A promoted list of numerals at kind `List Int`, such as `[1, 2, 3]`, is a
   list of `Int` values, so `doubleAll [1, 2, 3]` reduces to `[2, 4, 6]`.
   See `Note [Kind-checking explicit lists]` in `GHC.Tc.Gen.HsType`. A
   nullary `Int` constant also works as an argument to a closed call over
-  `Int` (for example `addOne two` reduces to `3`).
-- **Still open:** a bare top-level constant in a type signature (`two` gives
-  GHC-45510), a top-level constant of an algebraic type in an open call
-  (`double two` stays stuck), and `Word` and `Integer` in closed calls.
-- **Status:** Implemented for closed calls (tests `NativeClosedCallInt`,
-  `NativeListIntLiteral`, and `RoadmapFunctionPromotionIntConstant`). The
-  items under **Still open** are open.
+  `Int` (for example `addOne two` reduces to `3`), and imported 0-ary
+  top-level constants work as opaque retained indices (`TermVarTy`) with
+  structural unification.
+- **Still open / boundaries:** large arbitrary-precision `Integer` literals
+  outside `Int#` range (`IP`/`IN`) and arbitrary uncertified `Num` instances
+  stay outside closed evaluation. A bare top-level constant in a type
+  signature (`two` gives GHC-45510) and body unfolding of a 0-ary algebraic
+  top-level constant (`double two` stays stuck) remain open under function
+  promotion.
+- **Status:** Implemented for closed evaluation (tests `NativeClosedCallInt`,
+  `NativeListIntLiteral`, `RoadmapFunctionPromotionIntConstant`,
+  `RoadmapFunctionPromotionBrokenImportedConstant`,
+  `TopLevelConstantTypeMismatch`,
+  `RoadmapClosedTermEvaluatorBrokenWord`,
+  `RoadmapClosedTermEvaluatorBrokenInteger`,
+  `RoadmapClosedTermEvaluatorBrokenNumeralFirst`,
+  `RoadmapClosedTermEvaluatorBrokenFromIntegral`, and
+  `RoadmapPromoteLiteralsBrokenUserNumIf`). The items under **Still open /
+  boundaries** remain open.
 
 ### L7. Homogeneous equality
 

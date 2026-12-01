@@ -2,8 +2,8 @@
 
 This page gives the status of this GHC fork against the
 [Dependent Haskell roadmap](https://ghc.serokell.io/dh) of Serokell. The
-roadmap has 55 cards. The status is for 2026-12-01 and commit `6f2f019a75`
-of the branch `dependent-haskell`.
+roadmap has 55 cards. The status is for 2026-12-01 on the branch
+`dependent-haskell`.
 
 The fork uses these design sources, in this order:
 
@@ -37,8 +37,8 @@ the known limitations.
   regression suite in `testsuite/tests/dependent/roadmap`. An entry such as
   L3 is in [IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md).
 
-Summary: of the 30 cards that upstream does not mark completed, 9 are
-Implemented, 18 are Partial and 3 are Not implemented. The other 25 cards are
+Summary: of the 30 cards that upstream does not mark completed, 14 are
+Implemented, 13 are Partial and 3 are Not implemented. The other 25 cards are
 Upstream completed.
 
 ## Status
@@ -46,39 +46,39 @@ Upstream completed.
 | Card | Upstream status | Fork status | Note | Evidence |
 | --- | --- | --- | --- | --- |
 | [Dependent Haskell](https://ghc.serokell.io/dh#dependent-haskell) | Pending | Partial | Aggregate. The card example `index :: foreach (xs :: List a) -> Fin (length xs) -> a` works with a static list and a run-time list. | `NativeUserGuideSnippets`, `NativeProposal378Quantifiers`, `RoadmapDependentHaskell` |
-| [Dependent retained quantifiers](https://ghc.serokell.io/dh#dependent-retained-quantifiers) | Pending | Partial | Aggregate of dependent products and dependent sums. | See the subtasks |
-| [Dependent products](https://ghc.serokell.io/dh#dependent-products) | Pending | Partial | `foreach` arguments, dependent matches and `foreach` callbacks work. An argument cannot be a call of a function without checked equations. | `NativeAbsurdForEachCoverage`, `NativeLinearForEachAndExtendedLet`, `NativeIndexedFin`; L3 |
-| [Dependent sums](https://ghc.serokell.io/dh#dependent-sums) | Pending | Partial | `some` types, `Pair` and refinement on a match work. A nested dot projection of a dependent field, such as `b.inner.letters`, does not. | `NativeScopedSumMatch`, `NativeGadtRetainedSum`, `NativeParamDependentRecordUpdate`; [PROPOSAL-378.md](PROPOSAL-378.md) (`#282` row) |
+| [Dependent retained quantifiers](https://ghc.serokell.io/dh#dependent-retained-quantifiers) | Pending | Partial | Aggregate of dependent products (partial) and dependent sums (implemented). | See the subtasks |
+| [Dependent products](https://ghc.serokell.io/dh#dependent-products) | Pending | Partial | `foreach` arguments, dependent matches (including multi-index GADT branches and `!`/`StrictData` retained constructors), and `foreach` callbacks work. An argument cannot be a call of a function without checked equations. `UNPACK` on retained constructors stays open. | `NativeAbsurdForEachCoverage`, `NativeLinearForEachAndExtendedLet`, `NativeIndexedFin`; L3, C1 |
+| [Dependent sums](https://ghc.serokell.io/dh#dependent-sums) | Pending | Implemented | `some` types, `Pair`, refinement on a match, dependent records, `let`-bound dot receivers, nested dot projections (`b.inner.letters`), and multi-constructor dependent records work. Boundary: `let` receivers must be non-cyclic, custom `HasField` instances take precedence, and `UNPACK` on retained constructors stays open (C4). | `NativeScopedSumMatch`, `NativeGadtRetainedSum`, `NativeParamDependentRecordUpdate`, `RoadmapDependentSums`, `RoadmapDependentSumsBrokenLetDot`, `RoadmapDependentSumsBrokenNestedDot`, `RoadmapDependentSumsBrokenMultiCon`; C4 |
 | [Dependent Core language](https://ghc.serokell.io/dh#dependent-core-language) | Pending | Partial | Native dependent Core passes Core Lint, STG Lint and Cmm Lint at `-O2`. No typing rules are written down. The Core equality is heterogeneous. | `NativeDepFunUnfolding`, `NativeSimplifier`, `NativeHomogeneousGadtBinders`; L7 |
 | [Universal promotion](https://ghc.serokell.io/dh#universal-promotion) | Pending | Partial | Aggregate of the five promotion cards. All five are partial. | See the subtasks |
-| [Promote literals](https://ghc.serokell.io/dh#promote-literals) | Pending | Partial | `Natural`, `Char`, `Symbol` and `Int` numerals promote, and numerals at a user type through its `Num` instance. A string literal at kind `String` is the promoted list of its characters. `Integer` literals, fractional literals and polymorphic literals do not. | `NativeIntLiterals`, `NativeAutoNumLiterals`, `NativeNumeralGhci`, `NativeStringLiteralKind` |
+| [Promote literals](https://ghc.serokell.io/dh#promote-literals) | Pending | Partial | `Natural`, `Char`, `Symbol`, `Int`, `Word`, and small `Integer` (`'IS n#`) numerals promote, and numerals at a user type through certified guard or `if` `Num` instances. A string literal at kind `String` is the promoted list of its characters. Large `Integer` literals outside `Int#` range, fractional literals, polymorphic literals, and arbitrary uncertified `Num` instances do not. | `NativeIntLiterals`, `NativeAutoNumLiterals`, `NativeNumeralGhci`, `NativeStringLiteralKind`, `RoadmapPromoteLiteralsBrokenInteger`, `RoadmapPromoteLiteralsBrokenUserNumIf` |
 | [Promote Char](https://ghc.serokell.io/dh#promote-char) | Completed | Upstream completed |  | `T11342a` |
 | [Promote Natural](https://ghc.serokell.io/dh#promote-natural) | Completed | Upstream completed |  | `T10776` |
-| [Promote unboxed types](https://ghc.serokell.io/dh#promote-unboxed-types) | Pending | Partial | A constructor with an `Int` field promotes, and a family can match `I# 3#`. `Integer` and `Text` literals and unlifted kinds, such as `(x :: Int#)`, do not work. | `NativeUnboxedTupleAndCharPrim` |
+| [Promote unboxed types](https://ghc.serokell.io/dh#promote-unboxed-types) | Pending | Partial | Constructors with `Int` or small `Integer` fields promote, and a family can match `I# 3#`. Large `Integer` and `Text` literals and unlifted kinds, such as `(x :: Int#)`, do not work. | `NativeUnboxedTupleAndCharPrim`, `RoadmapPromoteUnboxedTypesBrokenIntegerField` |
 | [Homogeneous equality](https://ghc.serokell.io/dh#homogeneous-equality) | Pending | Not implemented | The Core equality `~#` keeps the kind `forall k1 k2. k1 -> k2 -> CONSTRAINT ZeroBitRep`. | L7 |
 | [Promote classes](https://ghc.serokell.io/dh#promote-classes) | Pending | Partial | A method at a known instance reduces in a type. A method that gets its dictionary from a constraint does not. | `NativeMultiParamMethodOpenEq`, `NativeTableLocalInstance`; L5 |
-| [Function promotion](https://ghc.serokell.io/dh#function-promotion) | Pending | Partial | Structural functions, Prelude list functions, lambdas and closed calls over `Int` reduce in types. Top-level constants do not (L6). | `NativeSourceTable`, `NativeStructuralCountdown`, `NativeMutualLargeElimData`; L4, L6 |
+| [Function promotion](https://ghc.serokell.io/dh#function-promotion) | Pending | Partial | Structural functions (including mutual indexed SCCs and sub-pattern recursion), Prelude list functions, lambdas, imported instance methods, and closed calls over `Int`, `Word`, and small `Integer` reduce in types. Imported top-level constants work as opaque retained indices, but 0-ary constant body unfolding stays open (L6). | `NativeSourceTable`, `NativeStructuralCountdown`, `NativeMutualLargeElimData`, `RoadmapFunctionPromotionBrokenImportedConstant`, `TopLevelConstantTypeMismatch`; L4, L6 |
 | [Data family promotion](https://ghc.serokell.io/dh#data-family-promotion) | Pending | Partial | Data-instance constructors promote. A dependent match on a retained data-family value does not refine the types. | `NativeDataFamilyPromotion`, `NativeDataFamilyNewtypeExistential` |
-| [Closed term evaluator](https://ghc.serokell.io/dh#closed-term-evaluator) | Pending | Partial | The card example works. Closed calls over `Natural`, `Char`, `Bool`, `Int`, lists and boxed data evaluate. `Word` and `Integer` arguments and results do not (L6). | `NativeClosedLength`, `NativeSameModuleClosedEvalRun`, `NativeClosedLists`; L6 |
-| [Open term evaluator](https://ghc.serokell.io/dh#open-term-evaluator) | Pending | Partial | The card example `id a` and open list equations reduce. With rewrite rules on (`-O1`, `-O2`), the equations of `map` and `(++)` work, because GHC trusts the rules of the boot libraries; a user rule that can change a call is refused (L4). | `NativeOpenIdentity`, `NativeOpenMap`; L4 |
+| [Closed term evaluator](https://ghc.serokell.io/dh#closed-term-evaluator) | Pending | Implemented | The card example works. Closed calls over `Natural`, `Char`, `Bool`, `Int`, `Word`, small `Integer` (`'IS n#`), `fromIntegral`, numeral-first `List Int` equalities, lists, boxed data, and certified guard or `if` `Num` instances evaluate. Boundary: large `Integer` values outside `Int#` range (`IP`/`IN`) and arbitrary uncertified `Num` instances remain outside closed evaluation (L6). | `NativeClosedLength`, `NativeSameModuleClosedEvalRun`, `NativeClosedLists`, `RoadmapClosedTermEvaluator`, `RoadmapClosedTermEvaluatorBrokenWord`, `RoadmapClosedTermEvaluatorBrokenInteger`, `RoadmapClosedTermEvaluatorBrokenNumeralFirst`, `RoadmapClosedTermEvaluatorBrokenFromIntegral`; L6 |
+| [Open term evaluator](https://ghc.serokell.io/dh#open-term-evaluator) | Pending | Implemented | The card example `id a`, open list equations, mutual indexed SCCs, term-only imported callees, imported instance methods (`bimap`/`fmap`/`foldr`), and sub-pattern recursion reduce. With rewrite rules on (`-O1`, `-O2`), GHC trusts boot-library rules and refuses an untrusted user rule that can change a call (L4). Boundary: 0-ary top-level constants stay opaque `TermVarTy` indices until constant unfolding lands (L6), and non-total or uncertified bindings stay opaque (T1). | `NativeOpenIdentity`, `NativeOpenMap`, `RoadmapOpenTermEvaluator`; L4, T1 |
 | [Type-level lambdas](https://ghc.serokell.io/dh#type-level-lambdas) | Pending | Implemented | The card example needs `Map :: (a %U -> b) -> ...` or no kind signature. Proposal #242 makes an unannotated higher-order arrow matchable. | `NativeTypeLambda`, `NativeTypeLambdaEta`, `NativeTypeLambdaCaptureU` |
 | [Type-level let-bindings](https://ghc.serokell.io/dh#type-level-let-bindings) | Pending | Implemented |  | `NativeTypeLet`, `NativeTypeLetParamSynonym` |
 | [Type-level case-expressions](https://ghc.serokell.io/dh#type-level-case-expressions) | Pending | Implemented | A case on a rigid variable stays stuck. | `NativeTypeCase`, `NativeTypeCaseScopedResult` |
-| [Clean up the language](https://ghc.serokell.io/dh#clean-up-the-language) | Pending | Partial | Aggregate. Existential quantification, CUSK deprecation and visible forall are partial. | See the subtasks |
+| [Clean up the language](https://ghc.serokell.io/dh#clean-up-the-language) | Pending | Partial | Aggregate. Existential quantification and visible forall are partial. | See the subtasks |
 | [Dependency analysis](https://ghc.serokell.io/dh#dependency-analysis) | Accepted | Implemented | A type declaration can use a term function that the module defines later. | `NativeSourceTable`, `NativeStagedCalleeTable`, `T12088a` |
 | [Existential quantification](https://ghc.serokell.io/dh#existential-quantification) | Pending | Partial | `exists` types with implicit packing, `Pack` and `withEvidence` work. Inference does not open a qualified pair `C /\ t`. | `NativeExistsQualifiedPack`, `NativeExistsInferredResult`, `NativeExistentialSource` |
 | [Unsaturated type families](https://ghc.serokell.io/dh#unsaturated-type-families) | Accepted | Implemented | Matchability uses modifier syntax (`%M`, `%U`, `%m`). An unannotated higher-order arrow in a kind signature is matchable, as Proposal #242 requires. | `NativeUnsaturatedFamily`, `NativeLaterMatchability`, `NativeMatchabilityPolyFamily` |
 | [Constrained type families](https://ghc.serokell.io/dh#constrained-type-families) | Pending | Implemented | An associated family at a type without a class instance is rejected. | `NativeConstrainedFamily`, `NativeStandaloneConstrainedFamily`, `NativeConstrainedFamOmitPremise` |
 | [Modifiers syntax](https://ghc.serokell.io/dh#modifiers-syntax) | Completed | Upstream completed |  | `Modifiers` |
 | [Standalone kind signatures](https://ghc.serokell.io/dh#standalone-kind-signatures) | Completed | Upstream completed |  | `saks001` |
-| [Deprecate CUSKs](https://ghc.serokell.io/dh#deprecate-cusks) | Accepted | Partial | `-Wcusks` is part of `-Wcompat` and suggests a standalone kind signature. CUSKs stay on in `Haskell98` and `Haskell2010` for compatibility. They are off in `GHC2021`, `GHC2024` and under `DependentTypes`. | `CuskWarning`, `CuskWarningDefault`, `CuskWarningCompat`, `RoadmapDeprecateCusksCompat` |
+| [Deprecate CUSKs](https://ghc.serokell.io/dh#deprecate-cusks) | Accepted | Implemented | `-XCUSKs` emits a deprecation warning that suggests `-XStandaloneKindSignatures`, `-XNoCUSKs` stays silent, and `-Wcusks` is part of `-Wcompat`. Boundary: deprecation warns without removing CUSKs; `Haskell98` and `Haskell2010` keep CUSKs on for compatibility, while `GHC2021`, `GHC2024` and `DependentTypes` keep them off (E2). | `CuskWarning`, `CuskWarningDefault`, `CuskWarningCompat`, `RoadmapDeprecateCusksCompat`, `RoadmapDeprecateCusksFlag`, `RoadmapDeprecateNoCusksFlag`; E2 |
 | [Invisible type arguments](https://ghc.serokell.io/dh#invisible-type-arguments) | Completed | Upstream completed |  | `Vta1`, `T17594a` |
 | [Invisible binders in types](https://ghc.serokell.io/dh#invisible-binders-in-types) | Completed | Upstream completed |  | `T22560a` |
 | [Invisible binders in functions](https://ghc.serokell.io/dh#invisible-binders-in-functions) | Completed | Upstream completed |  | `T17594a` |
 | [Invisible binders in constructors](https://ghc.serokell.io/dh#invisible-binders-in-constructors) | Completed | Upstream completed | `@a` binders in pattern synonyms (GHC #27642) are not implemented here either. | `TyAppPat_Existential` |
 | [Visible type applications](https://ghc.serokell.io/dh#visible-type-applications) | Completed | Upstream completed |  | `Vta1` |
 | [Visible kind applications](https://ghc.serokell.io/dh#visible-kind-applications) | Completed | Upstream completed |  | `T12045a` |
-| [Syntactic unification](https://ghc.serokell.io/dh#syntactic-unification) | Accepted | Partial | `Int -> Bool`, `foreach` and `∏` work as term-syntax arguments. `exists` and `some` need the `type` herald. A type in any other term position is a parse error, not a type error. | `NativeProposal378PatternsAndT2T`, `NativeTermSomeExists`, `NativeForallTypeArgument` |
+| [Syntactic unification](https://ghc.serokell.io/dh#syntactic-unification) | Accepted | Implemented | `Int -> Bool`, `foreach` and `∏` work as term-syntax arguments, and structural index unification works across retained indices, promoted constructors, and opaque `TermVarTy` constants (including imported 0-ary constants). Boundaries: `exists` and `some` need the `type` herald in term syntax, a type outside an argument position stays a parse error per upstream #24159, `HsExpr` and `HsType` remain separate internal ASTs (#25121), and index unification excludes higher-order Miller pattern unification and reduction beyond open or closed evaluation (E3). | `NativeProposal378PatternsAndT2T`, `NativeTermSomeExists`, `NativeForallTypeArgument`, `RoadmapSyntacticUnification`; E3 |
 | [Namespace management](https://ghc.serokell.io/dh#namespace-management) | Accepted | Implemented | Namespaced fixity declarations, namespaced `WARNING` pragmas and the `data` herald in types work. | `T14032a`, `T24396`, `NativeDataHeraldInTypes` |
 | [Pun warnings](https://ghc.serokell.io/dh#pun-warnings) | Accepted | Implemented | `-Wpun-bindings` and `-Wpun-uses` (Proposal #765). | `ToplevelPunBindings`, `PunUses` |
 | [Namespace-specified imports](https://ghc.serokell.io/dh#namespace-specified-imports) | Completed | Upstream completed |  | `T25899b` |
@@ -117,23 +117,23 @@ the main open and partial limitations:
   promotion).
 - **L5**: a class method does not reduce in a type when it gets its
   dictionary from a constraint (promote classes).
-- **L6**: closed calls over `Int` (including a nullary `Int` constant as an
-  argument) compute in types; bare top-level constants in signatures,
-  algebraic constants in open calls, `Word` and `Integer` are still open
-  (function promotion, closed term evaluator).
+- **L6**: closed calls over `Int`, `Word`, and small `Integer` (`'IS n#`),
+  `fromIntegral`, numeral-first `List Int` equalities, and certified `if`
+  `Num` instances compute in types; large `Integer` literals outside `Int#`
+  range (`IP`/`IN`), arbitrary uncertified `Num` instances, bare top-level
+  constants in signatures, and algebraic 0-ary constant body unfolding are
+  still open (function promotion, promote literals).
 - **L7**: the Core equality is heterogeneous (homogeneous equality, dependent
   Core language).
 
 These gaps have no entry yet:
 
-- A nested dot projection of a dependent field (dependent sums).
+- `UNPACK` on retained constructor fields (dependent products, dependent sums).
 - A dependent match on a retained data-family value (data family promotion).
-- `Integer`, fractional and polymorphic literals (promote literals, promote
-  unboxed types).
+- Large `Integer` (`IP`/`IN`), fractional, `Text`, and polymorphic literals,
+  and unlifted kinds (promote literals, promote unboxed types).
 - Implicit opening of a qualified pair `C /\ t` (existential quantification).
-- `exists` and `some` without the `type` herald in term syntax (syntactic
-  unification).
-- Top-level constants in types (function promotion).
+- Top-level 0-ary constant body unfolding in types (function promotion).
 - Visible forall in pattern synonyms and in class methods. Provisional specs:
   [visible forall in pattern synonyms](specs/vdq-pattern-synonyms.md) and
   [visible class variables](specs/visible-class-variables.md). Each needs a
