@@ -127,8 +127,11 @@ fromDynamic (Dynamic t v)
 
 -- (f::(a->b)) `dynApply` (x::a) = (f a)::b
 dynApply :: Dynamic -> Dynamic -> Maybe Dynamic
-dynApply (Dynamic (Fun ta tr) f) (Dynamic ta' x)
-  | Just HRefl <- ta `eqTypeRep` ta'
+dynApply (Dynamic (Fun' ma ta tr) f) (Dynamic ta' x)
+  -- Fun also matches a constructor kind arrow (M). Only a U arrow is an
+  -- ordinary function. See Note [Matchability in reflection].
+  | Just HRefl <- ma `eqTypeRep` trUnmatchable
+  , Just HRefl <- ta `eqTypeRep` ta'
   , Just HRefl <- typeRep @Type `eqTypeRep` typeRepKind tr
   = Just (Dynamic tr (f x))
 dynApply _ _

@@ -87,7 +87,7 @@ module GHC.Internal.Data.Typeable.Internal (
     typeSymbolTypeRep, typeNatTypeRep, typeCharTypeRep,
 
     -- * For internal use
-    trLiftedRep
+    trLiftedRep, trMany, trUnmatchable
   ) where
 
 import GHC.Internal.Base
@@ -258,9 +258,15 @@ uses mkTrAppChecked to reconstruct the same TrFun and fingerprint in both
 cases. A generic application must not produce a second reflected identity
 for a saturated FUN type.
 
-The Fun pattern keeps its runtime U/Many contract. Fun' exposes the
-matchability of any Many arrow. Kind checks must use Fun' because constructor
-kind arrows have M. The application decoder retains metadata in the FUN kind
+The Fun pattern matches any Many arrow, as in GHC without matchability.
+It provides fun ~~ FUN @ma 'Many arg res for an existential ma, and Typeable
+ma. Constructor kind arrows have M, so kind checks that use Fun (test T19288)
+work as before. Code that uses the equality as an ordinary U arrow, for
+example to apply a function, must first compare ma with U; without that
+comparison the program fails to compile instead of failing at run time. The
+builder takes ma from Typeable, so an expression Fun arg res needs a known
+result type. Fun' also exposes the TypeRep of ma. The application decoder
+retains metadata in the FUN kind
 arguments; it does not encode an M arrow with the runtime Fun constructor.
 splitApps omits kind arguments, including matchability. Fun' and the App'/Con'
 decomposition retain that metadata.
@@ -432,17 +438,20 @@ instance Ord SomeTypeRep where
 -- typeRep \@(Int -> Char) === Fun (typeRep \@Int) (typeRep \@Char)
 -- @
 --
+-- The pattern matches an unrestricted arrow of any matchability: an ordinary
+-- function arrow and a constructor kind arrow.
+-- See Note [Matchability in reflection].
 pattern Fun :: forall k (fun :: k). ()
-            => forall (r1 :: RuntimeRep) (r2 :: RuntimeRep)
+            => forall (ma :: Matchability) (r1 :: RuntimeRep) (r2 :: RuntimeRep)
                       (arg :: TYPE r1) (res :: TYPE r2).
-               (k ~ Type, fun ~~ (arg -> res))
+               (k ~ Type, fun ~~ FUN @ma 'Many arg res, Typeable ma)
             => TypeRep arg
             -> TypeRep res
             -> TypeRep fun
 pattern Fun arg res <- TrFun {trFunArg = arg, trFunRes = res,
-                             trFunMatch = (eqTypeRep trUnmatchable -> Just HRefl),
+                             trFunMatch = (typeableInstance -> TypeableInstance),
                              trFunMul = (eqTypeRep trMany -> Just HRefl)}
-  where Fun arg res = mkTrFun trUnmatchable trMany arg res
+  where Fun arg res = mkTrFun typeRep trMany arg res
 
 -- | An unrestricted function arrow with explicit matchability metadata.
 pattern Fun' :: forall k (fun :: k). ()
