@@ -69,7 +69,7 @@ module GHC.Core.Type (
         hasConstraintPremise,
         isNativeIndexFunctionId, nativeIndexFunctionTys_maybe,
         isNativeDepFunctionId, nativeTermAppKind_maybe, nativeTypeCallStep_maybe,
-        isNativeNamedOpaqueFunctionId,
+        isNativeNamedOpaqueFunctionId, isNativeNamedOpaqueValueId,
         nativeIndexFunctionTypeTys_maybe, nativeCallSpine_maybe,
         isNativeOpaqueValueId, isNativeOpaqueValueType, isNativeClassDictionaryId,
         markInferredRetainedBinder, isInferredRetainedBinder,
@@ -279,7 +279,7 @@ import {-# SOURCE #-} GHC.Builtin.WiredIn.Types
    , manyDataConTy, oneDataConTy, matchableDataConTy, unmatchableDataConTy
    , liftedRepTy )
 
-import GHC.Types.Name( Name, hasKnownKey, nameModule_maybe )
+import GHC.Types.Name( Name, hasKnownKey, isVarOcc, nameModule_maybe, nameOccName )
 import GHC.Unit.Types (isInteractiveModule)
 import GHC.Builtin.KnownKeys
 
@@ -2702,6 +2702,20 @@ isNativeNamedOpaqueFunctionId f
     && maybe False (not . isInteractiveModule) (nameModule_maybe (varName f))
     && noFreeVarsOfType (varType f)
     && isJust (nativeIndexFunctionTypeTys_maybe (varType f))
+
+-- | Check a closed, compiled top-level value binding without inspecting its body.
+isNativeNamedOpaqueValueId :: Id -> Bool
+isNativeNamedOpaqueValueId v
+  = isGlobalId v && not (isCoVar v)
+    && isManyTy (idMult v)
+    && isVarOcc (nameOccName (varName v))
+    && maybe False (not . isInteractiveModule) (nameModule_maybe (varName v))
+    && noFreeVarsOfType ty
+    && isTauTy ty
+    && not (isFunTy ty)
+    && isNativeOpaqueValueType ty
+  where
+    ty = varType v
 
 -- | Check the ordinary function type shared by heads and retained binders.
 -- See Note [Function-valued retained binders].

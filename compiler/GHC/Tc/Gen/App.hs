@@ -4572,7 +4572,9 @@ tcExprToRetainedCore mode0 lexpr0 = runMaybeT (go mode0 lexpr0)
                   guard (varType owner' `tcEqType` varType occ)
                   return (Core.Var owner', [owner'], [])
                 Nothing
-                  | isNativeOpaqueValueId occ || isNativeNamedOpaqueFunctionId occ ->
+                  | isNativeOpaqueValueId occ
+                    || isNativeNamedOpaqueFunctionId occ
+                    || isNativeNamedOpaqueValueId occ ->
                       return (Core.Var occ, [], [])
                   | otherwise -> mzero
       XExpr (HsRecSelTc FieldOcc{foLabel = L _ sel_id}) -> case mode of
@@ -4826,6 +4828,7 @@ tcPreUnifyRetainedSpine fun_orig inst_final mb_exp fun_ty0 val_args = do
           | DepFunTy DepFunInvisible b r <- t, inst_final = go_post (extendVarSet cr b) r
           | DepDictTy d r <- t = go_post (extendVarSet cr d) r
           | FunTy af _ _ _ r <- t, isInvisibleFunArg af, inst_final = go_post cr r
+          | ForAllTy _ (Bndr _ Required) _ <- t = Just (cr, t)
           | isRetainedMonoType t = Just (cr, t)
           | otherwise = Nothing
     peel_result crossed n ty
@@ -4903,6 +4906,7 @@ tcPreUnifyMetaSkeleton mb_orig crossed right_bound actual0 expected0 = do
                 if isMetaTyVar v
                 then isPromotableMetaTyVar v
                 else not (tcTyVarLevel v `strictlyDeeperThan` tv_lvl)
+            | isNativeNamedOpaqueValueId v = True
             | otherwise =
                 (isNativeOpaqueValueId v || isNativeIndexFunctionId v)
                 && maybe False (<= tv_depth) (lookupIdTermDepth id_depths v)
@@ -4974,6 +4978,10 @@ tcPreUnifyMetaSkeleton mb_orig crossed right_bound actual0 expected0 = do
            ; tcPreUnifyMetaSkeleton mb_orig crossed right_bound m1  m2
            ; tcPreUnifyMetaSkeleton mb_orig crossed right_bound d1  d2
            ; tcPreUnifyMetaSkeleton mb_orig crossed right_bound r1  r2 }
+      | ForAllTy _ (Bndr tv1 Required) r1 <- act
+      , ForAllTy _ (Bndr tv2 Required) r2 <- exp_ty
+      = do { tcPreUnifyMetaSkeleton mb_orig crossed right_bound (tyVarKind tv1) (tyVarKind tv2)
+           ; tcPreUnifyMetaSkeleton mb_orig (extendVarSet crossed tv1) (extendVarSet right_bound tv2) r1 r2 }
       | DepFunTy vis1 b1 r1 <- act
       , DepFunTy vis2 b2 r2 <- exp_ty
       , vis1 == vis2
@@ -6716,6 +6724,10 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
                         tcEmitBindingUsage (singleUsageUE arg_id)
                         core <- tcRetainedArgVar (lexprCtOrigin original) expected arg_id
                         return (core, wrap_var_cast loc core arg_id)
+                      else if isNativeNamedOpaqueValueId arg_id2
+                      then do
+                        core <- tcRetainedArgVar (lexprCtOrigin original) expected arg_id2
+                        return (core, wrap_var_cast loc core arg_id2)
                       else case nameModule_maybe (getName arg_id2) of
                         Just m | isGlobalId arg_id2, isInteractiveModule m ->
                           failWithTc $ TcRnRetainedQuantificationError

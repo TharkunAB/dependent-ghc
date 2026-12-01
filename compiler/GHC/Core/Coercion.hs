@@ -2173,7 +2173,7 @@ prepareNativeLiftingContext initial template = foldl' prepare initial (runtime_v
 -- | Lift one runtime source occurrence without inferring its variable sort.
 liftCoSubstNative :: LiftingContext -> Role -> Id -> Coercion
 liftCoSubstNative lc@(LC _ _ native) role source
-  | isNativeNamedOpaqueFunctionId source
+  | isNativeNamedOpaqueFunctionId source || isNativeNamedOpaqueValueId source
   = mkReflCo role (TermVarTy source)
   | not (isNativeOpaqueValueId source)
   = pprPanic "liftCoSubstNative: invalid source Id" (ppr source)

@@ -30,6 +30,7 @@ import GHC.Core.Class (classOpItems, classTyCon)
 import GHC.Core.Predicate (getClassPredTys_maybe, mkClassPred)
 import GHC.Core.Type (coreFullView, isNativeRetainedBinderType, isNativeIndexFunctionId
                      , isNativeDepFunctionId, isNativeNamedOpaqueFunctionId
+                     , isNativeNamedOpaqueValueId
                      , isNativeClassDictionaryId, isNativeOpaqueValueId
                      , isNativeRetainedBinder, isNativeIndexDomainConversion
                      , mkForAllTys, mkInvisFunTys, mkTyVarTys, splitForAllTyCoVars, splitFunTy_maybe
@@ -548,7 +549,9 @@ scanType ClassAppTy{} = NativeScan (ScanRes True)
 scanType (TyVarTy tv) = scanVarKind tv
 scanType (TermVarTy v) =
     dictionaryOperandForm
-      (unsupportedShape (not (isNativeOpaqueValueId v || isNativeNamedOpaqueFunctionId v)) <>
+      (unsupportedShape (not (isNativeOpaqueValueId v
+                              || isNativeNamedOpaqueFunctionId v
+                              || isNativeNamedOpaqueValueId v)) <>
        scanVarKind v)
 scanType (TermAppTy f arg) = gentleForm (scanCallHead f <> scanType arg)
 -- The type binder itself is safe for Quick Look. Check its kind and payload.

@@ -1017,8 +1017,10 @@ isOpaqueIndexEquality allow_apart_opaque ty1 ty2 =
       | Just (hd, _) <- tcSplitAppTy_maybe ty = not (isMatchableFunTy (typeKind hd))
       | otherwise = False
     same_domain v ty =
-      (isNativeRetainedBinder v && domain `eqType` kind)
-      || (allow_apart_opaque && isNativeOpaqueValueId v && not (typesAreApart domain kind))
+      ((isNativeRetainedBinder v || isNativeNamedOpaqueValueId v) && domain `eqType` kind)
+      || (allow_apart_opaque
+          && (isNativeOpaqueValueId v || isNativeNamedOpaqueValueId v)
+          && not (typesAreApart domain kind))
       where
         domain = varType v
         kind   = typeKind ty
@@ -4011,7 +4013,8 @@ tryRetainedFamilyEquality ev lhs rhs
     congruent ty = family ty <|> sourceHead ty
     sourceHead (TyConApp tc args)
       | saturatedSourceHead tc args
-      , any (anyFreeVarsOfType isNativeOpaqueValueId) args = Just (tc, args)
+      , any (anyFreeVarsOfType (\v -> isNativeOpaqueValueId v || isNativeNamedOpaqueValueId v)) args
+      = Just (tc, args)
     sourceHead _ = Nothing
 
     sameFamily irreds = do
@@ -4100,7 +4103,9 @@ tryRetainedFamilyEquality ev lhs rhs
     safeRetainedTarget index = go
       where
         go (TyVarTy tv) = go (varType tv)
-        go ty@(TermVarTy v) = not (ty `tcEqType` index) && isNativeOpaqueValueId v && go (varType v)
+        go ty@(TermVarTy v) = not (ty `tcEqType` index)
+                              && (isNativeOpaqueValueId v || isNativeNamedOpaqueValueId v)
+                              && go (varType v)
         go (LitTy _) = True
         go (CoercionTy _) = True
         go (CastTy ty _) = go ty

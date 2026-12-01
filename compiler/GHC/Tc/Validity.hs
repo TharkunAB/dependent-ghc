@@ -1493,7 +1493,9 @@ check_type ve (TermAppTy head_id arg)
            Just (domain, _) | typeKind arg `eqType` domain -> return ()
            _ -> failWithTc $ TcRnRetainedQuantificationError RetainedCallIndex }
 check_type ve (TermVarTy v)
-  = do { unless (isNativeOpaqueValueId v || isNativeNamedOpaqueFunctionId v) $
+  = do { unless (isNativeOpaqueValueId v
+                 || isNativeNamedOpaqueFunctionId v
+                 || isNativeNamedOpaqueValueId v) $
            failWithTc $ TcRnRetainedQuantificationError (RetainedInvalidBinder v)
        ; check_retained_index ve v }
 check_type ve ty@(DepFunTy vis v body)
@@ -1618,9 +1620,11 @@ check_retained_index ve v
        ; case level of
            Comp -> return ()
            _ -> failWithTc $ TcRnRetainedQuantificationError RetainedStaging
-       ; if isNativeNamedOpaqueFunctionId v
+       ; if isNativeNamedOpaqueFunctionId v || isNativeNamedOpaqueValueId v
          then do { actual <- tcLookupId (getName v)
-                 ; unless (actual == v && isNativeNamedOpaqueFunctionId actual
+                 ; unless (actual == v
+                           && (isNativeNamedOpaqueFunctionId actual
+                               || isNativeNamedOpaqueValueId actual)
                            && varType actual `eqType` varType v) out_of_scope }
          else unless (maybe False valid_bound (lookupVarSet (ve_indices ve) v)) $
          do { mb_thing <- tcLookupLcl_maybe (getName v)
@@ -1640,6 +1644,7 @@ check_retained_index ve v
                        && eqType (varType v) (varType binding)
     eligible index = isNativeIndexId index
                   || isNativeNamedOpaqueFunctionId index
+                  || isNativeNamedOpaqueValueId index
                   || (not (isExternalName (getName index)) && isNativeOpaqueValueId index)
     out_of_scope = failWithTc $ TcRnRetainedQuantificationError (RetainedIndexOutOfScope v)
 

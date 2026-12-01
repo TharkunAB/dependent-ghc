@@ -1408,7 +1408,9 @@ tcIfaceDataCons tycon_name tycon if_cons
                            (map varType univ_tvs ++ map varType retained_fields ++ map eqSpecType eq_spec)
                        ; let valid = validRetainedResultEqSpec univ_tvs retained_fields eq_spec
                                   && all (\f -> isNativeClosedIndexType (varType f)
-                                             || isNativeIndexedGadtFieldDomain (varType f))
+                                             || isNativeIndexedGadtFieldDomain (varType f)
+                                             || (isTyVarTy (varType f)
+                                                 && isNativeOpaqueValueType (varType f)))
                                          retained_fields
                                   && all (not . anyFreeVarsOfType isId . scaledMult) arg_tys
                        ; unless valid $
@@ -2188,8 +2190,9 @@ tcIfaceType = go
     go (IfaceNamedTermVar name)
       = do { thing <- tcIfaceGlobal name
            ; case thing of
-               AnId v | isNativeNamedOpaqueFunctionId v -> return (TermVarTy v)
-               _ -> failIfM (text "Invalid named retained callback in interface:" <+> ppr name) }
+               AnId v | isNativeNamedOpaqueFunctionId v || isNativeNamedOpaqueValueId v
+                      -> return (TermVarTy v)
+               _ -> failIfM (text "Invalid named retained index in interface:" <+> ppr name) }
     go (IfaceTermVar n)
       = do { v <- tcIfaceLclId n
            ; checkAcyclicIfaceTypes (ppr n) [idMult v, varType v]

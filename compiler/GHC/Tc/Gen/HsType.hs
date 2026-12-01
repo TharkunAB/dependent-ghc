@@ -1461,7 +1461,7 @@ tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
     result_fields ty
       | Just fields <- retainedResultFields_maybe ty
       , not validate_domain ||
-          (all (valid_result_field_domain . varType) fields && validRetainedResultKind ty)
+          (all (valid_result_field_domain True . varType) fields && validRetainedResultKind ty)
       = Just fields
       -- A computed result, such as plus m (S z).
       -- See Note [Retained constructor result equality] in GHC.Core.DataCon.
@@ -1469,12 +1469,14 @@ tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
       , fields@(_ : _) <- filter (\v -> isId v && isLocalId v) (tyCoVarsOfTypeList ty)
       = Just fields
       | Just fields <- computedResultFields_maybe ty
-      , all (valid_result_field_domain . varType) fields
+      , all (valid_result_field_domain False . varType) fields
       = Just fields
       | otherwise = Nothing
       where
-        valid_result_field_domain fty
-          = isNativeClosedIndexType fty || Core.isNativeIndexedGadtFieldDomain fty
+        valid_result_field_domain allow_tyvar fty
+          = isNativeClosedIndexType fty
+            || Core.isNativeIndexedGadtFieldDomain fty
+            || (allow_tyvar && isTyVarTy fty && isNativeOpaqueValueType fty)
 
     bind_indices allow _ mode [] body = go allow mode body
     bind_indices allow vis mode (L loc bndr : rest) body

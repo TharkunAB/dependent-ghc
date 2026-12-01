@@ -3143,7 +3143,11 @@ nativeIndexExprWith allow_conversions extra = go emptyVarEnv
       -- See Note [Boxed Int literal indices].
       | Just (con, n) <- boxedIntLiteral_maybe expr
       = Just (expr, mkPromotedDataConApp con [LitTy (IntPrimTyLit n)])
-      | Var v <- expr, isNativeOpaqueValueId v
+      | Var v <- expr
+      , isNativeOpaqueValueId v
+        || (isNativeNamedOpaqueValueId v
+            && isNothing (isDataConWorkId_maybe v)
+            && isNothing (isDataConWrapId_maybe v))
       = case lookupVarEnv env v of
           Just result@(_, index)
             | sameNativeIndexDomain (varType v) (typeKind index) -> Just result

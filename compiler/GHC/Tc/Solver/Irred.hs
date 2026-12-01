@@ -149,7 +149,7 @@ try_inert_irreds inerts irred_w@(IrredCt { ir_ev = ev_w, ir_reason = reason })
   where
     ct_w = CIrredCan irred_w
     promoted_wanted swap (TermVarTy index) ty@(TyConApp tc args)
-      | isNativeOpaqueValueId index
+      | isNativeOpaqueValueId index || isNativeNamedOpaqueValueId index
       , isPromotedDataCon tc || isGenerativeTyCon tc Nominal
       , length args == tyConArity tc
       , not (anyFreeVarsOfType (== index) ty)
@@ -227,7 +227,7 @@ runtime-binder comparison keeps its existing read-only scope.
 -- | Is this the type of an occurrence of a rigid runtime index, or of a call
 -- that GHC cannot reduce? See Note [Opaque call indices].
 isOpaqueTermIndex :: Type -> Bool
-isOpaqueTermIndex (TermVarTy v) = isNativeOpaqueValueId v
+isOpaqueTermIndex (TermVarTy v) = isNativeOpaqueValueId v || isNativeNamedOpaqueValueId v
 isOpaqueTermIndex ty@AppTy{} = isJust (nativeCallSpine_maybe ty)
 isOpaqueTermIndex ty@TermAppTy{} = isJust (nativeCallSpine_maybe ty)
 isOpaqueTermIndex _ = False
