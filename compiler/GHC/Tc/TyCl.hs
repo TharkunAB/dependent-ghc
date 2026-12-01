@@ -2848,9 +2848,9 @@ get_fam_decl_initial_kind mb_parent_tycon
                , fdInfo      = info }
   = kc_header $
     case resultSig of
-      KindSig _ ki                          -> TheKind <$> tcLHsFamilyResultKindSig ctxt ki
+      KindSig _ ki                          -> TheKind <$> result_kind ki
       TyVarSig _ (L _ tvb) | HsTvb { tvb_kind = HsBndrKind _ ki } <- tvb
-                                            -> TheKind <$> tcLHsFamilyResultKindSig ctxt ki
+                                            -> TheKind <$> result_kind ki
       _ -- open type families have * return kind by default
         | tcFlavourIsOpen flav              -> return (TheKind liftedTypeKind)
                -- closed type families have their return kind inferred
@@ -2863,6 +2863,41 @@ get_fam_decl_initial_kind mb_parent_tycon
       _ -> kcDeclHeader InitialKindInfer name flav ktvs
     flav = familyInfoTyConFlavour mb_parent_tycon info
     ctxt = TyFamResKindCtxt name
+
+    -- See Note [Matchable result kinds of data families].
+    result_kind ki = do
+      kind <- tcLHsFamilyResultKindSig ctxt ki
+      case flav of
+        OpenFamilyFlavour IAmData{} _ -> do
+          matchable_prefix kind
+          liftZonkM (zonkTcType kind)
+        _ -> pure kind
+
+    matchable_prefix kind
+      | Just (ma, _, rest) <- tcSplitPiTy_maybe kind
+      = do { _ <- unifyType Nothing ma matchableDataConTy
+           ; matchable_prefix rest }
+      | otherwise = pure ()
+
+{- Note [Matchable result kinds of data families]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A data family instance can bind each binder of the result kind of its
+family, so each of these binders is matchable (GHC Proposal #242: the kind
+arrows of data families are matchable). An arrow written in the result kind
+is at KindLevel and is M. But a synonym in the result kind gives its arrows
+and foralls an inferred index (see Note [Inferred matchability for ordinary
+kind-arrow synonyms]), and tcLHsFamilyResultKindSig gives that index a
+variable, which the family can generalise:
+
+  type Varianced = forall (var :: Var). Type
+  data family Parser :: Varianced          -- polykinds/T15874
+  data instance Parser = P
+
+Then Parser has the kind forall {m}. Varianced @{m}, and the instance cannot
+show that its forall is M. Thus unify the matchability of each binder of the
+result kind of a data family with M. A synonym index in the kind of a binder
+(as in `data family StaticRep :: Effect -> Type`) is not affected.
+-}
 
 -- See Note [Standalone kind signatures for associated types]
 check_initial_kind_assoc_fam
