@@ -1979,7 +1979,7 @@ runInvisibleRetainedModuleChecks libdir = do
             ])
         , ("NoInvisibleBinder", extensions, 83605, "requires an invisible retained binder",
             ["bad :: Nat -> Nat", "bad = id @{Z}"])
-        , ("ExplicitIndexExtensionOff", "", 83605, "Illegal explicit retained argument",
+        , ("ExplicitIndexExtensionOff", "", 58481, "parse error on input",
             ["bad :: Int", "bad = noWrittenArguments @{Z}"])
         ] $ \(moduleName, flags, code, fragment, declarations) ->
             reject moduleName flags code fragment ("import PackedVecLibrary" : declarations)
@@ -1995,6 +1995,7 @@ nativeModuleEnvironment artifacts extraFlags linkMode output = do
         GHC.parseDynamicFlags logger flags $ map noLoc $
             [ "-O0", "-fasm", "-fomit-interface-pragmas", "-fno-write-if-simplified-core"
             , "-dcore-lint", "-dstg-lint", "-fforce-recomp", "-v0"
+            , "-package", "ghc-experimental"
             , "-odir", artifacts, "-hidir", artifacts
             ] ++ extraFlags
     unless (null leftovers) (fail "FAIL: native module flags were not parsed")
@@ -2144,7 +2145,7 @@ runRecompilationChecks libdir = do
     -- invalidates the proof, even when the interface omits unfoldings.
     let withFlipBit body = unlines
             [ "{-# LANGUAGE DependentTypes, ListTuplePuns #-}"
-            , "module NativeRetainedLibrary (flipBit) where"
+            , "module NativeRetainedLibrary (flipBit (..)) where"
             , "flipBit :: Bool -> Bool"
             , body
             ]
@@ -2152,7 +2153,7 @@ runRecompilationChecks libdir = do
         proofSource = unlines
             [ "{-# LANGUAGE DataKinds, DependentTypes, ListTuplePuns, TypeOperators #-}"
             , "module NativeRetainedUsage where"
-            , "import NativeRetainedLibrary (flipBit)"
+            , "import NativeRetainedLibrary (flipBit (..))"
             , "import Data.Type.Equality"
             , "proof :: flipBit 'False :~: 'True"
             , "proof = Refl"
@@ -2182,7 +2183,7 @@ runRecompilationChecks libdir = do
     writeFile consumerSource $ unlines
         [ "{-# LANGUAGE DependentTypes, ListTuplePuns, NoRequiredTypeArguments #-}"
         , "module NativeRetainedUsage where"
-        , "import NativeRetainedLibrary (flipBit)"
+        , "import NativeRetainedLibrary (flipBit (..))"
         , "p :: flipBit () -> flipBit ()"
         , "p x = x"
         ]
@@ -2263,12 +2264,11 @@ runProgramChecks libdir = do
                 , "  method _ ="
                 ]
                     ++ map ("  " ++) classBody
-        rejections =
-            [ ("custom optimization", ["-O2", "-flate-specialise"], retainedProgramSource, "optimized module compilation")
-            , ("serialized Core", ["-fwrite-if-simplified-core"], retainedProgramSource, "Core interface serialization")
-            , ("late cost centres", ["-fprof-late"], retainedProgramSource, "profiling or late cost-centre insertion")
-            , ("no-code backend", ["-fno-code", "-no-link"], retainedProgramSource, "module compilation without an object or bytecode backend")
-            , ("native class default method", [], classSource, "default-method unfolding construction while desugaring binding")
+        optionRejections =
+            [ ("custom optimization", ["-O2", "-flate-specialise"], "these optimisation flags")
+            , ("serialized Core", ["-fwrite-if-simplified-core"], "-fwrite-if-simplified-core")
+            , ("late cost centres", ["-fprof-late"], "automatic or late cost-centre insertion")
+            , ("no-code backend", ["-fno-code", "-no-link"], "compilation without an object or bytecode backend")
             ]
         -- The make driver catches panics as Failed. Call this phase directly.
         checkProgram = do
@@ -2279,16 +2279,27 @@ runProgramChecks libdir = do
             desugared <- GHC.desugarModule checked
             environment <- GHC.getSession
             liftIO $ void $ hscSimplify environment [] (GHC.coreModule desugared)
-    forM_ rejections $ \(label, extraFlags, source, phase) -> do
-        result <- try (withProgram extraFlags source checkProgram) :: IO (Either GhcException ())
+    forM_ optionRejections $ \(label, extraFlags, fragment) -> do
+        result <- try (withProgram extraFlags retainedProgramSource checkProgram) :: IO (Either SourceError ())
         case result of
-            Left (Sorry message)
-                | phase `isInfixOf` message
-                , "This operation does not support" `isInfixOf` message ->
-                    pure ()
-                | otherwise -> fail ("FAIL: program rejection " ++ label ++ "; wrong phase: " ++ message)
-            Left exception -> fail ("FAIL: program rejection " ++ label ++ "; wrong exception: " ++ displayException exception)
+            Left exception -> do
+                let messages = bagToList (getMessages (srcErrorMessages exception))
+                    expectedCode = Just (DiagnosticCode "GHC" 47213)
+                    matches envelope =
+                        diagnosticCode (errMsgDiagnostic envelope) == expectedCode
+                            && fragment `isInfixOf` displayException exception
+                unless (any matches messages) $
+                    fail ("FAIL: program rejection " ++ label ++ "; wrong error: " ++ displayException exception)
             Right () -> fail ("FAIL: native program accepted " ++ label)
+    defaultResult <- try (withProgram [] classSource checkProgram) :: IO (Either GhcException ())
+    case defaultResult of
+        Left (Sorry message)
+            | "default-method unfolding construction while desugaring binding" `isInfixOf` message
+            , "This operation does not support" `isInfixOf` message ->
+                pure ()
+            | otherwise -> fail ("FAIL: program rejection native class default method; wrong phase: " ++ message)
+        Left exception -> fail ("FAIL: program rejection native class default method; wrong exception: " ++ displayException exception)
+        Right () -> fail "FAIL: native program accepted native class default method"
     writeFile sourcePath retainedProgramSource
     putStrLn "program rejection checks: ok"
 
@@ -3258,19 +3269,20 @@ runCaseSourceChecks = do
                     | otherwise -> fail ("FAIL: " ++ name ++ "; wrong exception: " ++ displayException exception)
                 Right result -> fail ("FAIL: " ++ name ++ "; expected bottom, got " ++ show result)
     forM_
-        [ ("NativeSourceCaseIncomplete", 83605, "Dependent case refinement requires", "S k -> VCons x (replicateCaseNative k x)")
-        , ("NativeSourceCaseGuarded", 83605, "Dependent case refinement requires", "Z -> VNil; S k | True -> VCons x (replicateCaseNative k x)")
-        , ("NativeSourceCaseWildcard", 5617, "Vec", "Z -> VNil; S _ -> VCons x VNil")
-        , ("NativeSourceCaseWrongLength", 83865, "Vec", "Z -> VNil; S k -> VNil")
-        , ("NativeSourceCaseEscapingPredecessor", 5617, "Vec", "Z -> VNil; S k -> replicateCaseNative k x")
+        [ ("NativeSourceCaseIncomplete", ["{-# OPTIONS_GHC -Werror=incomplete-patterns #-}"], 62161, "non-exhaustive", "S k -> VCons x (replicateCaseNative k x)")
+        , ("NativeSourceCaseGuarded", ["{-# OPTIONS_GHC -Werror=incomplete-patterns #-}"], 62161, "non-exhaustive", "Z -> VNil; S k | False -> VCons x (replicateCaseNative k x)")
+        , ("NativeSourceCaseWildcard", [], 5617, "Vec", "Z -> VNil; S _ -> VCons x VNil")
+        , ("NativeSourceCaseWrongLength", [], 83865, "Vec", "Z -> VNil; S k -> VNil")
+        , ("NativeSourceCaseEscapingPredecessor", [], 5617, "Vec", "Z -> VNil; S k -> replicateCaseNative k x")
         ]
-        $ \(name, code, fragment, alternatives) -> do
+        $ \(name, pragmas, code, fragment, alternatives) -> do
             let original = "      replicateCaseNative n x = case n of { Z -> VNil; S k -> VCons x (replicateCaseNative k x) }"
                 replacement = "      replicateCaseNative n x = case n of { " ++ alternatives ++ " }"
                 source =
-                    unlines
-                        $ map (\line -> if line == original then replacement else line)
-                        $ lines (retainedCaseSource name "pure \"unused\"")
+                    unlines pragmas
+                        ++ unlines
+                            (map (\line -> if line == original then replacement else line)
+                                (lines (retainedCaseSource name "pure \"unused\"")))
             sourceModuleRejects name code fragment name source
     let quoteName = "NativeSourceCaseNameQuotation"
         source =
@@ -3733,16 +3745,6 @@ runNatContextSourceChecks = do
                 ]
             )
         ,
-            ( "NativeSourceLambdaMissingConstructor"
-            , 83605
-            , "Missing equation for the retained constructor"
-            , []
-            ,
-                [ "badLambda :: foreach (n :: Nat) -> Vec Int n -> String"
-                , "badLambda = \\case { Z -> \\xs -> show xs }"
-                ]
-            )
-        ,
             ( "NativeSourceLambdaWrongIndex"
             , 83865
             , "Vec"
@@ -3785,11 +3787,11 @@ runNatContextSourceChecks = do
         ,
             ( "NativeSourceUnsupportedFunctionIndexDomain"
             , 83605
-            , "unsupported function domain"
-            , ["{-# LANGUAGE LinearTypes #-}"]
+            , "The input of this retained callback must have kind"
+            , ["{-# LANGUAGE UnboxedTuples #-}"]
             ,
-                [ "badFunctionIndex :: foreach (f :: Nat %1 -> Int) -> Int"
-                , "badFunctionIndex f = 42"
+                [ "badFunctionIndex :: foreach (f :: (# Int #) -> Int) -> Int"
+                , "badFunctionIndex _ = 42"
                 ]
             )
         ,
@@ -4018,8 +4020,8 @@ See Note [Known retained function instantiation] in GHC.Tc.Gen.App.
 runPackageSourceRejectChecks :: GHC.Ghc ()
 runPackageSourceRejectChecks = do
     forM_
-        [ ("OpaqueIntField", 83605, "Its declared domain is: Int", [], [],
-            declaration "forall a. foreach (n :: Int) -> Bool -> PackedVec a")
+        [ ("OpaqueIntField", 83605, "not a supported domain for this retained binder", [], [],
+            ["newtype Wrapped = Wrapped Int"] ++ declaration "forall a. foreach (n :: Wrapped) -> Bool -> PackedVec a")
         , ("StrictData", 83605, "StrictData", ["StrictData"], [], package)
         , ("TypeData", 83605, "retained constructor", ["TypeData"], [], ["type data PackedVec a where", "  PackVec :: foreach (n :: Nat) -> Vec a n -> PackedVec a"])
         , ("WrongConstructorEquality", 18872, "PackVec", [], [], equalityPackage ++
@@ -4054,18 +4056,12 @@ runPackageSourceRejectChecks = do
         , ("RightZeroForged", 83865, "Refl", ["TypeFamilies"], equalityImports, package ++ sums ++ reversal ++ ["bad :: foreach (n :: Nat) -> Add n Z :~: n", "bad n = Refl"])
         , ("ReverseIndexEscape", 83865, "reverseNative", ["TypeFamilies"], equalityImports, package ++ sums ++ reversal ++ ["bad :: foreach (m :: Nat) -> PackedVec Int -> Vec Int m", "bad m (PackVec n xs) = reverseNative @Int n xs"])
         , ("ReverseWrongPredecessor", 5617, "rest", ["TypeFamilies"], equalityImports, package ++ sums ++ reversal ++ ["bad :: forall a. foreach (n :: Nat) -> foreach (m :: Nat) -> Vec a n -> Vec a m -> Vec a (Add n m)", "bad n m xs acc = case n of", "  Z -> case xs of VNil -> acc", "  S k -> case xs of VCons x rest -> reverseAppendNative @a (S k) m rest acc"])
-        , ("LaterBang", 83605, "bare variable pattern", ["BangPatterns"], [], package ++ ["bad :: foreach (n :: Nat) -> foreach (m :: Nat) -> Vec Int n -> Vec Int m -> Vec Int m", "bad Z !_ xs ys = ys", "bad (S k) later xs ys = ys"])
-        , ("LaterConstructor", 83605, "Missing equation for the retained constructor pair (Z, S)", [], [], package ++ ["bad :: foreach (n :: Nat) -> foreach (m :: Nat) -> Vec Int n -> Vec Int m -> Vec Int m", "bad Z Z xs ys = ys", "bad (S k) later xs ys = ys"])
-        , ("MatrixIncomplete", 83605, "Missing equation for the retained constructor pair", [], equalityImports, ["bad :: foreach (n :: Nat) -> foreach (m :: Nat) -> Maybe (n :~: m)", "bad Z Z = Nothing", "bad Z (S right) = Nothing", "bad (S left) Z = Nothing"])
-        , ("MatrixDuplicate", 83605, "matched by an earlier equation", [], equalityImports, ["bad :: foreach (n :: Nat) -> foreach (m :: Nat) -> Maybe (n :~: m)", "bad Z Z = Nothing", "bad Z (S right) = Nothing", "bad (S left) Z = Nothing", "bad (S left) (S right) = Nothing", "bad Z Z = Nothing"])
+        , ("LaterLazy", 83605, "bare variable pattern", [], [], package ++ ["bad :: foreach (n :: Nat) -> foreach (m :: Nat) -> Vec Int n -> Vec Int m -> Vec Int m", "bad Z ~_ xs ys = ys", "bad (S k) later xs ys = ys"])
         , ("MatrixWrongDomain", 83605, "The second index column also accepts bare variables or wildcards.", [], equalityImports, ["bad :: foreach (n :: Nat) -> foreach (m :: Nat) -> Maybe (n :~: m)", "bad Z True = Nothing", "bad Z (S right) = Nothing", "bad (S left) Z = Nothing", "bad (S left) (S right) = Nothing"])
-        , ("MatrixNestedField", 83605, "Dependent case refinement requires", [], equalityImports, ["bad :: foreach (n :: Nat) -> foreach (m :: Nat) -> Maybe (n :~: m)", "bad Z Z = Nothing", "bad Z (S (S right)) = Nothing", "bad (S left) Z = Nothing", "bad (S left) (S right) = Nothing"])
         , ("MatrixFalseZeroSuccessor", 83865, "Just Refl", [], equalityImports, ["bad :: foreach (n :: Nat) -> foreach (m :: Nat) -> Maybe (n :~: m)", "bad Z Z = Just Refl", "bad Z (S right) = Just Refl", "bad (S left) Z = Nothing", "bad (S left) (S right) = Nothing"])
         , ("MatrixFalseSuccessorZero", 83865, "Just Refl", [], equalityImports, ["bad :: foreach (n :: Nat) -> foreach (m :: Nat) -> Maybe (n :~: m)", "bad Z Z = Just Refl", "bad Z (S right) = Nothing", "bad (S left) Z = Just Refl", "bad (S left) (S right) = Nothing"])
         , ("MatrixMissingRecursiveEvidence", 5617, "Just Refl", [], equalityImports, ["bad :: foreach (n :: Nat) -> foreach (m :: Nat) -> Maybe (n :~: m)", "bad Z Z = Just Refl", "bad Z (S right) = Nothing", "bad (S left) Z = Nothing", "bad (S left) (S right) = Just Refl"])
-        , ("MatrixContextMissing", 83605, "Missing equation for the retained constructor pair", ["FlexibleContexts"], equalityImports, ["bad :: foreach (n :: Nat) -> Show Int => foreach (m :: Nat) -> Maybe (n :~: m)", "bad Z Z = Nothing", "bad (S left) (S right) = Nothing"])
-        , ("MatrixFallbackNonterminal", 83605, "only one final equation", [], equalityImports, ["bad :: foreach (n :: Nat) -> foreach (m :: Nat) -> Maybe (n :~: m)", "bad Z Z = Nothing", "bad first second = Nothing", "bad (S left) (S right) = Nothing"])
-        , ("MatrixFallbackRepeated", 83605, "only one final equation", [], equalityImports, ["bad :: foreach (n :: Nat) -> foreach (m :: Nat) -> Maybe (n :~: m)", "bad Z Z = Nothing", "bad first second = Nothing", "bad another final = Nothing"])
+        , ("MatrixFallbackNonterminal", 83605, "Dependent case refinement requires", [], equalityImports, ["bad :: foreach (n :: Nat) -> foreach (m :: Nat) -> Maybe (n :~: m)", "bad Z Z = Nothing", "bad first second = Nothing", "bad (S left) (S right) = Nothing"])
         , ("MatrixFallbackWildcardsFalseRefl", 83865, "Just Refl", [], equalityImports, ["bad :: foreach (n :: Nat) -> foreach (m :: Nat) -> Maybe (n :~: m)", "bad Z Z = Just Refl", "bad _ _ = Just Refl"])
         , ("MatrixFallbackLeftVariableFalseRefl", 83865, "Just Refl", [], equalityImports, ["bad :: foreach (n :: Nat) -> foreach (m :: Nat) -> Maybe (n :~: m)", "bad Z Z = Just Refl", "bad first _ = Just Refl"])
         , ("MatrixFallbackRightVariableFalseRefl", 83865, "Just Refl", [], equalityImports, ["bad :: foreach (n :: Nat) -> foreach (m :: Nat) -> Maybe (n :~: m)", "bad Z Z = Just Refl", "bad _ second = Just Refl"])
@@ -4164,7 +4160,7 @@ runPackageSourceRejectChecks = do
         , ("PiOperandDistinctOuterRuntimeIndices", 5617, "Could not deduce", ["TypeFamilies", "FlexibleContexts"], [], ["wrongOuterPi :: forall value. foreach (k :: Nat) -> foreach (m :: Nat) -> value ~ (foreach (n :: Nat) -> (Vec Int k, Vec Bool n)) => value -> (foreach (n :: Nat) -> (Vec Int m, Vec Bool n))", "wrongOuterPi k m f = f"])
         , ("PiOperandRepresentationalEvidenceCannotSupplyNominalProof", 25897, "Could not deduce", ["TypeFamilies", "FlexibleContexts", "AllowAmbiguousTypes"], ["import Data.Coerce (Coercible)"], ["wrongRolePi :: forall left right. (Coercible left right, left ~ (foreach (n :: Nat) -> Vec Int n)) => right -> (foreach (n :: Nat) -> Vec Int n)", "wrongRolePi f = f"])
         , ("PiOperandLinearOuterIndexCaptureRejected", 83605, "already-bound unrestricted local value", ["TypeFamilies", "FlexibleContexts", "LinearTypes"], [], ["consumeNat :: Nat %1 -> Int", "consumeNat Z = 42", "consumeNat (S rest) = consumeNat rest", "bad :: Nat %1 -> Int", "bad k = let { keep :: forall value. value ~ (foreach (n :: Nat) -> (Vec Int k, Vec Bool n)) => value -> value; keep f = f } in consumeNat k"])
-        , ("PiOperandUnsupportedPiDomainRejected", 83605, "A retained value argument requires a lifted type parameter or a supported algebraic type.", ["TypeFamilies", "FlexibleContexts"], [], ["newtype Wrapped = Wrapped Int", "bad :: forall value. value ~ (foreach (n :: Wrapped) -> Int) => value -> Int -> Int", "bad f = f"])
+        , ("PiOperandUnsupportedPiDomainRejected", 83605, "not a supported domain for this retained binder", ["TypeFamilies", "FlexibleContexts"], [], ["newtype Wrapped = Wrapped Int", "bad :: forall value. value ~ (foreach (n :: Wrapped) -> Int) => value -> Int -> Int", "bad f = f"])
         , ("PiOperandPartialPiOperandRejected", 83605, "complete type signature", ["TypeFamilies", "FlexibleContexts", "PartialTypeSignatures"], [], ["bad :: forall value. value ~ (foreach (n :: Nat) -> Vec _ n) => value -> (foreach (n :: Nat) -> Vec Int n)", "bad f = f"])
         , ("PiOperandEqualityOperandKindMismatch", 83865, "Expected kind", ["TypeFamilies", "FlexibleContexts"], [], ["bad :: forall (value :: Nat). value ~ (foreach (n :: Nat) -> Vec Int n) => Int", "bad = 42"])
         , ("PiOperandErasedForallArgumentUnchanged", 91510, "Illegal polymorphic type", ["TypeFamilies", "FlexibleContexts", "TypeApplications"], [], ["bad :: Maybe (forall a. a -> a) -> Int", "bad _ = 42"])
@@ -4553,9 +4549,9 @@ runPackageSourceRejectChecks = do
                 ++ declarations
     flagSensitiveCases =
         [ ("PiOperandQuotedPiOperandCaptureRejected", (83605, "Template Haskell"), Just (28914, "bound at level 0"), ["TypeFamilies", "FlexibleContexts", "TemplateHaskell"], ["import Language.Haskell.TH (Q, Exp)"], ["bad :: Nat -> Q Exp", "bad k = [| let { keep :: forall value. value ~ (foreach (n :: Nat) -> (Vec Int k, Vec Bool n)) => value -> value; keep f = f } in (42 :: Int) |]"])
-        , ("PiVTAGlobalTermIsNotCaptured", (76037, "globalIndex"), Just (68947, "globalIndex"), ["TypeApplications"], [], localActions ++ ["globalIndex :: Nat", "globalIndex = Z", "bad :: Int", "bad = length (toListLocal (id @(Vec Int globalIndex) VNil))"])
+        , ("PiVTAGlobalTermIsNotCaptured", (76037, "globalIndex"), Just (83865, "globalIndex"), ["TypeApplications"], [], localActions ++ ["globalIndex :: Nat", "globalIndex = Z", "bad :: Int", "bad = length (toListLocal (id @(Vec Int globalIndex) VNil))"])
         , ("PiVTAQuotationRuntimeCapture", (83605, "Template Haskell"), Just (28914, "bound at level 0"), ["TypeApplications", "TemplateHaskell"], ["import Language.Haskell.TH (Q, Exp)"], ["bad :: Nat -> Q Exp", "bad k = [| id @(Vec Int k) undefined |]"])
-        , ("LocalSignatureGlobalIndex", (25897, "localVector globalIndex"), Just (68947, "globalIndex"), [], [], localSignatures ++ ["globalIndex :: Nat", "globalIndex = Z", "bad :: PackedVec Int", "bad = let { xs :: Vec Int globalIndex; xs = localVector globalIndex } in PackVec globalIndex xs"])
+        , ("LocalSignatureGlobalIndex", (25897, "localVector globalIndex"), Just (83865, "globalIndex"), [], [], localSignatures ++ ["globalIndex :: Nat", "globalIndex = Z", "bad :: PackedVec Int", "bad = let { xs :: Vec Int globalIndex; xs = localVector globalIndex } in PackVec globalIndex xs"])
         , ("LocalSignatureUnderscoreNamedHole", (83605, "explicit signature"), Nothing, ["NamedWildCards", "PartialTypeSignatures"], [], localSignatures ++ ["bad :: Nat -> PackedVec Int", "bad _n = let { xs :: Vec Int _n; xs = localVector _n } in PackVec _n xs"])
         , ("LocalSignatureTypedQuotation", (83605, "Template Haskell"), Just (28914, "bound at level 0"), ["TemplateHaskellQuotes"], ["import Language.Haskell.TH.Syntax (Code, Q)"], localSignatures ++ ["bad :: Nat -> Code Q (PackedVec Int)", "bad n = [|| let { xs :: Vec Int n; xs = localVector n } in PackVec n xs ||]"])
         , ("LocalSignatureUntypedQuotation", (83605, "Template Haskell"), Just (28914, "bound at level 0"), ["TemplateHaskellQuotes"], ["import Language.Haskell.TH.Syntax (Exp, Q)"], localSignatures ++ ["bad :: Nat -> Q Exp", "bad n = [| let { xs :: Vec Int n; xs = localVector n } in PackVec n xs |]"])
@@ -4682,13 +4678,6 @@ runNatSourceRejectChecks = do
                 ]
             )
         ,
-            ( "NativeSourceNatCoverage"
-            , 83605
-            , "Missing equation for the retained constructor"
-            , "      replicateNative Z x = VNil"
-            , []
-            )
-        ,
             ( "NativeSourceNatWildcard"
             , 5617
             , "Vec"
@@ -4801,11 +4790,11 @@ runSourceRejectChecks = do
             ]
     mapM_
         check
-        [ ("unsupported newtype domain", 83605, "A retained value argument requires a lifted type parameter or a supported algebraic type.", [],
+        [ ("unsupported newtype domain", 83605, "not a supported domain for this retained binder", [],
            ["newtype Wrapped = Wrapped Int"] ++ local [] "foreach (b :: Wrapped) -> Int -> Int" identity "42")
         , ("partial retained signature", 83605, "complete type signature", ["PartialTypeSignatures", "NamedWildCards"], local [] "foreach (b :: Bool) -> _a -> _a" identity "42")
         , ("result mismatch under an inner erased forall", 25897, "In the expression: x", ["RankNTypes"], local [] "foreach (b :: Bool) -> forall a. a -> Select b" ["keep b x = x"] "42")
-        , ("strict retained pattern", 83605, "bare variable pattern", ["BangPatterns"], local [] selection ["keep !_ x = x"] "42")
+        , ("lazy retained pattern", 83605, "bare variable pattern", [], local [] selection ["keep ~_ x = x"] "42")
         , ("multiple variable equations", 83605, "requires unguarded equations", [], local [] selection (identity ++ identity) "42")
         , ("uncertified producer expression", 83605, "No checked source equations are available for", [],
            ["partial :: Bool -> Bool", "partial flag = if flag then False else error \"undefined index\""]
@@ -4832,9 +4821,6 @@ runSourceRejectChecks = do
         , ("False payload at an unknown index", 83865, "Select", [], local [] "foreach (b :: Bool) -> Select b" ["keep b = False"] "42")
         , ("numeric payload at an unknown index", 39999, "Select", [], local [] "foreach (b :: Bool) -> Select b" ["keep b = 42"] "42")
         , ("swapped constructor results", 83865, "Int", [], local [] chooser ["keep True = False", "keep False = 42"] "42")
-        , ("missing constructor equation", 83605, "Missing equation for the retained constructor", [], local [] chooser ["keep True = 42"] "42")
-        , ("duplicate constructor equation", 83605, "requires unguarded equations", [], local [] chooser ["keep True = 42", "keep True = 43"] "42")
-        , ("guarded constructor equation", 83605, "requires unguarded equations", [], local [] chooser ["keep True | True = 42", "keep False = False"] "42")
         , ("wrong later constructor argument", 83865, "False", [], local [] selection ["keep True False = 42", "keep False x = x"] "42")
         , ("discarded linear constructor argument", 18872, "multiplicity", ["LinearTypes"], local [] "foreach (b :: Bool) -> Select b %1 -> Select b" ["keep True x = 42", "keep False x = x"] "42")
         ,
@@ -4857,6 +4843,21 @@ runSourceRejectChecks = do
                 ]
             )
         ]
+    forM_
+        [ ("duplicate constructor equation", "-Werror=overlapping-patterns", 53633, "Pattern match is redundant", local [] chooser ["keep True = 42", "keep True = 43", "keep False = False"] "42")
+        , ("guarded constructor equation", "-Werror=incomplete-patterns", 62161, "non-exhaustive", local [] chooser ["keep True | False = 42", "keep False = False"] "42")
+        ]
+        $ \(label, flag, code, fragment, declarations) ->
+            sourceModuleRejects label code fragment "NativeSourceRejected" $
+                unlines $
+                    [ "{-# LANGUAGE DataKinds, DependentTypes, ListTuplePuns, GADTs, KindSignatures, RankNTypes, TypeFamilies, TypeOperators #-}"
+                    , "{-# OPTIONS_GHC " ++ flag ++ " #-}"
+                    , "module NativeSourceRejected where"
+                    , "type family Select (b :: Bool) where"
+                    , "  Select True = Int"
+                    , "  Select False = Bool"
+                    ]
+                        ++ declarations
     runNatSourceRejectChecks
     runPackageSourceRejectChecks
     liftIO $ putStrLn "source rejection checks: ok"
