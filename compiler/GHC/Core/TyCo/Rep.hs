@@ -2599,12 +2599,13 @@ noView _ = Nothing
 
 typeSize :: Type -> Int
 -- The size of the syntax tree of a type.  No special treatment
--- for type synonyms or type families.
+-- for type synonyms or type families.  Do not count the matchability of a
+-- FunTy or a ForAllTy.  We also do not count the multiplicity of a FunTy.
 typeSize (LitTy {})                 = 1
 typeSize (TyVarTy {})               = 1
 typeSize (AppTy t1 t2)              = typeSize t1 + typeSize t2
-typeSize (FunTy _ ma _ t1 t2)       = typeSize ma + typeSize t1 + typeSize t2
-typeSize (ForAllTy ma (Bndr tv _) t) = typeSize ma + typeSize (varType tv) + typeSize t
+typeSize (FunTy _ _ _ t1 t2)        = typeSize t1 + typeSize t2
+typeSize (ForAllTy _ (Bndr tv _) t) = typeSize (varType tv) + typeSize t
 typeSize (ClassAppTy _ inst dict operand kind) = 1 + sum (map typeSize [inst, dict, operand, kind])
 typeSize (DepDictTy b t) = 1 + typeSize (varType b) + typeSize t
 typeSize (TermAppTy f arg)         = 1 + typeSize (varType f) + typeSize arg
@@ -2625,9 +2626,10 @@ coercionSize (TyConAppCo _ _ args) = 1 + sum (map coercionSize args)
 coercionSize (AppCo co arg)        = coercionSize co + coercionSize arg
 coercionSize (TermAppCo f co)      = 1 + typeSize (varType f) + coercionSize co
 coercionSize (DepFunCo _ _ b domain co) = 1 + typeSize (varType b) + mCoercionSize domain + coercionSize co
-coercionSize (ForAllCo { fco_ma = ma, fco_kind = h, fco_body = co })
-                                   = 1 + coercionSize ma + coercionSize co + mCoercionSize h
-coercionSize (FunCo _ _ _ ma w c1 c2) = 1 + coercionSize ma + coercionSize c1 + coercionSize c2
+-- Do not count the matchability coercion. See typeSize.
+coercionSize (ForAllCo { fco_kind = h, fco_body = co })
+                                   = 1 + coercionSize co + mCoercionSize h
+coercionSize (FunCo _ _ _ _ w c1 c2) = 1 + coercionSize c1 + coercionSize c2
                                                          + coercionSize w
 coercionSize (CoVarCo _)         = 1
 coercionSize (HoleCo _)          = 1
