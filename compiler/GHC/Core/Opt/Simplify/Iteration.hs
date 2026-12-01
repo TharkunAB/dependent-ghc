@@ -902,7 +902,12 @@ prepareRhs env top_lvl occ rhs0
 
 makeTrivialArg :: HasDebugCallStack => SimplEnvIS -> ArgSpec
                -> SimplM (LetFloats, ArgSpec)
-makeTrivialArg env arg@(ValArg { as_arg = e, as_dmd = dmd })
+makeTrivialArg env arg@(ValArg { as_arg = e, as_dmd = dmd, as_hole_ty = hole_ty })
+  | sm_core_mode (seMode env) == RetainedCore
+  , isJust (retainedArgBinder hole_ty)
+    -- See Note [Keep checked source calls in retained arguments].
+  = return (emptyLetFloats, arg)
+  | otherwise
   = do { (floats, e') <- makeTrivial env NotTopLevel dmd (fsLit "arg") e
        ; return (floats, arg { as_arg = e' }) }
 makeTrivialArg _ arg@(TyArg {})
@@ -4571,7 +4576,7 @@ mkDupableContWithDmds env dmds
         ; arg' <- simplArg env' Nothing hole_ty se arg arg_mco
         ; (let_floats2, arg'') <-
             if | sm_core_mode (seMode env) == RetainedCore
-               , DepFunTy{} <- coreFullView hole_ty
+               , isJust (retainedArgBinder hole_ty)
                  -- See Note [Keep checked source calls in retained arguments].
                  -> return (emptyLetFloats, arg')
                | otherwise -> makeTrivial env' NotTopLevel dmd (fsLit "karg") arg'
