@@ -1609,7 +1609,7 @@ repTy tyki (HsFunTy _ w@(HsModifiedFunArr _ mods arr) f a) = do
   modifiers <- lift $ xoptM LangExt.Modifiers
   (mMult, mMa) <- if modifiers
     then do
-      (multiplicities, matchabilities) <- partitionEithers <$> mapM quoteArrowModifier mods
+      (multiplicities, matchabilities) <- partitionEithers <$> mapM (quoteArrowModifier True) mods
       case (arr, multiplicities, matchabilities) of
         (HsStandardArr _, [], []) -> pure (Nothing, Nothing)
         (HsStandardArr _, [m], []) -> pure (Just m, Nothing)
@@ -1966,10 +1966,13 @@ repE e@(HsStar{}) = notHandled (ThExpressionForm e)
 
 -- | Classify only kind information available without typechecking a raw quote.
 -- An explicit kind signature or scoped binder kind is enough. For a resolved
--- global atom, use its declaration's kind. Keep unknown kinds unsupported.
-quoteArrowModifier :: LHsModifier GhcRn
+-- global atom, use its declaration's kind. If the first argument is True and
+-- LinearTypes is on, a modifier of unknown kind is a multiplicity. Otherwise
+-- unknown kinds are unsupported.
+-- See Note [Quoting a modifier of unknown kind].
+quoteArrowModifier :: Bool -> LHsModifier GhcRn
                    -> MetaM (Either (LHsType GhcRn) (LHsType GhcRn))
-quoteArrowModifier modifier@(L loc (HsModifier printed ty)) = do
+quoteArrowModifier unknown_is_mult modifier@(L loc (HsModifier printed ty)) = do
   linear <- lift $ xoptM LangExt.LinearTypes
   kind <- case printed of
     ModifierPrintsAs1 | linear -> pure (Just multiplicityTyConName)
@@ -1977,6 +1980,7 @@ quoteArrowModifier modifier@(L loc (HsModifier printed ty)) = do
   case kind of
     Just n | n == multiplicityTyConName, linear -> pure (Left ty)
            | n == matchabilityTyConName -> pure (Right ty)
+    Nothing | unknown_is_mult, linear -> pure (Left ty)
     _ -> notHandledL (locA loc) (ThUnclassifiedArrowModifier modifier)
   where
     go (L _ (HsParTy _ t)) = go t
@@ -1999,6 +2003,22 @@ quoteArrowModifier modifier@(L loc (HsModifier printed ty)) = do
           | n == matchableDataConName || n == unmatchableDataConName -> pure (Just matchabilityTyConName)
         _ -> pure Nothing
     go _ = pure Nothing
+
+{- Note [Quoting a modifier of unknown kind]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A raw quotation is not kind-checked. Thus 'quoteArrowModifier' knows the
+kind of a modifier only from a kind signature, a binder kind, or a global
+name. In a function type, GHC without the fork quotes the modifier of
+`a %m -> b` as the multiplicity (MulArrowT m). It does not look at the kind.
+The fork adds Matchability modifiers. A modifier of known kind Matchability
+is a matchability. With LinearTypes, a modifier of unknown kind in a
+function type stays a multiplicity, as in GHC without the fork (tests
+th/T21942, linear/should_compile/LinearTH2). Without LinearTypes, it is an
+error, because the quotation cannot select a kind
+(dependent/should_fail/NativePercentArrowQuoteUnknown). A field of a
+RetainedGadtC has no counterpart in GHC without the fork. Its modifier must
+have a known kind (gadt/TerminalGadtThBadMultiplicity).
+-}
 
 repFunArrMult :: HsModifiedFunArrOf (LocatedA (HsExpr GhcRn)) GhcRn -> MetaM (Core (M TH.Exp))
 repFunArrMult (HsModifiedFunArr _ mods arr) = case (arr, mods) of
@@ -3296,7 +3316,7 @@ repGadtValueArg unpack strict (HsModifiedFunArr _ mods arr) ty = do
     (HsStandardArr _, [mod@(L _ (HsModifier _ ann))]) -> do
       modifiers <- lift $ xoptM LangExt.Modifiers
       if modifiers
-        then quoteArrowModifier mod >>= either (repLTy KindLevel)
+        then quoteArrowModifier False mod >>= either (repLTy KindLevel)
                (const (notHandled $ ThUnexpectedModifier mods))
         else repLTy KindLevel ann
     _ -> notHandled $ ThUnexpectedModifier mods
