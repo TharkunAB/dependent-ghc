@@ -48,6 +48,7 @@ import GHC.Platform
 
 import GHC.Types.Id
 import GHC.Types.Var  ( visArgConstraintLike )
+import GHC.Types.Var.Set ( VarSet, mkVarSet, delVarSet, disjointVarSet, intersectVarSet )
 import GHC.Types.Id.Info
 import GHC.Types.Cpr
 import GHC.Types.Basic( TypeOrConstraint(..) )
@@ -92,17 +93,46 @@ infixl 4 `mkCoreApp`, `mkCoreApps`
 *                                                                      *
 ************************************************************************
 -}
--- | Sort the variables, putting type and covars first, in scoped order,
--- and then other Ids
+-- | Sort the variables into a valid telescope, placing type variables,
+-- coercion variables, and other Ids in that order unless a binder's type
+-- depends on a later variable.
 --
 -- It is a deterministic sort, meaning it doesn't look at the values of
 -- Uniques. For explanation why it's important See Note [Unique Determinism]
 -- in GHC.Types.Unique.
 sortQuantVars :: [Var] -> [Var]
-sortQuantVars vs = sorted_tcvs ++ ids
+sortQuantVars vs
+  | disjointVarSet id_set (tyCoVarsOfTypes (map varType vs))
+  = scopedSort tcvs ++ ids
+  | otherwise
+  = topo_sort initial_rem all_vars
   where
     (tcvs, ids) = partition (isTyVar <||> isCoVar) vs
-    sorted_tcvs = scopedSort tcvs
+    id_set      = mkVarSet ids
+    all_vars    = mkVarSet vs
+    (tvs, cvs)  = partition isTyVar tcvs
+    initial_rem = [ (v, deps_of v) | v <- tvs ++ cvs ++ ids ]
+
+    deps_of :: Var -> VarSet
+    deps_of v = delVarSet (tyCoVarsOfType (varType v) `intersectVarSet` all_vars) v
+
+    topo_sort :: [(Var, VarSet)] -> VarSet -> [Var]
+    topo_sort [] _ = []
+    topo_sort rem_items@((hd_v, _) : hd_rest) rem_set =
+      let (v, rest) = case pick_ready rem_items of
+                        Just picked -> picked
+                        Nothing     -> (hd_v, hd_rest)
+          rem_set'  = if any (\(u, _) -> u == v) rest
+                      then rem_set
+                      else delVarSet rem_set v
+      in v : topo_sort rest rem_set'
+      where
+        pick_ready [] = Nothing
+        pick_ready (item@(cand, deps) : others)
+          | disjointVarSet deps rem_set = Just (cand, others)
+          | otherwise = case pick_ready others of
+              Just (picked, others') -> Just (picked, item : others')
+              Nothing                -> Nothing
 
 -- | Bind a binding group over an expression, using a @let@ or @case@ as
 -- appropriate (see "GHC.Core#let_can_float_invariant")
