@@ -381,3 +381,22 @@ test('IsoBimapRetained', normal, compile, ['-O2 -dcore-lint'])
 test('TotalityTerminatingAssume',
      [extra_files(['TotalityTerminatingAssumeProv.hs'])],
      multimod_compile, ['TotalityTerminatingAssume', '-v0 -fwrite-interface -fwrite-totality -Werror=non-total-bindings -Werror=non-positive-datatypes'])
+test('NativeIndexedFinStrictData', normal, compile, ['-XStrictData -O2 -dcore-lint'])
+test('NativeTypeCaseRetainedConThBang',
+     [req_interp, req_rts_linker, only_ways(['normal'])],
+     compile, ['-O0 -dcore-lint ' + config.ghc_th_way_flags])
+test('SubstTyInvalidNativeHead', normal, compile, ['-O2 -dcore-lint'])
+test('TwoIndexGadtForeach',
+     [extra_files(['TwoIndexGadtForeachDefs.hs'])],
+     multimod_compile, ['TwoIndexGadtForeach', '-v0 -O2 -dcore-lint'])
+test('ThickFinSubtermCert',
+     [extra_files(['ThickFinSubtermCertProv.hs'])],
+     multimod_compile, ['ThickFinSubtermCert', '-v0 -O2 -dcore-lint'])
+test('ThReifyKindIndex',
+     [req_interp, req_rts_linker, only_ways(['normal']),
+      extra_files(['ThReifyKindIndexLib.hs'])],
+     multimod_compile, ['ThReifyKindIndex', '-v0 -O0 -dcore-lint ' + config.ghc_th_way_flags])
+test('LetDotDependent', normal, compile, ['-O2 -dcore-lint'])
+test('StrictRetainedCon',
+     [extra_files(['StrictRetainedConDefs.hs'])],
+     multimod_compile, ['StrictRetainedCon', '-v0 -O2 -dcore-lint'])
