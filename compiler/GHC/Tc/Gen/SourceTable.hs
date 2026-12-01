@@ -9,7 +9,7 @@ module GHC.Tc.Gen.SourceTable
   , sourceMapperType, sourceMapperTable, sourceCharacterTables, sourceRetainedWitnessTables
   , publishRetainedRecordWitness, publishPlainRecordFieldSelector
   , checkLocalRetainedWitnessExports, isMonomorphicRetainedWitness
-  , finalCoreMappers, verifyFinalCoreMapper, failedFinalListTables, finalCoreSourceFamilies
+  , finalCoreMapperOwner, finalCoreMappers, finalCoreRuleConflict, verifyFinalCoreMapper, failedFinalListTables, finalCoreSourceFamilies
   , isFinalCoreIdentity, indexedProjectionSource, isFinalCoreReverseWrapper
   , sourcePairBuilderField, sourceRuleOwners, sourceTableOccurrence, tcLookupSourceTableId
   , withholdSourceBodies, withheldBodyUses, coreFamilyReductions, sourceEquationOwnerOcc, isImportedTableWithoutEquations
@@ -22,8 +22,8 @@ module GHC.Tc.Gen.SourceTable
   , visibleSourceMethodRules, unloadedSourceRuleHeads, hasSourceMethodRule, hasSourceMethodRuleAt
   , sourceEquationDatatypes, publicCaseType, ordinaryImport
   , sourceBinarySelector, sourceMapSelector, lookupSourceUnaryMethod, lookupSourceBinaryMethod, lookupSourceContainerMethod
-  , lookupSourceGroundDFun, lookupSourceCheckedMapMethod, publishListFoldMethods
-  , keepCheckedMapWorkers, publishCheckedMapMethods, addSourceMethods, certifyLocalInstanceMethods, sourceRuleOwnersAt
+  , lookupSourceGroundDFun, lookupSourceCheckedMapMethod, publishListFoldMethods, publishListFoldMethodsWith
+  , keepCheckedMapWorkers, publishCheckedMapMethods, publishCheckedMapMethodsWith, addSourceMethods, certifyLocalInstanceMethods, sourceRuleOwnersAt
   , recordSourceMethodUse, recordSourceLiteralUse, sourceLiteralWorkers
   , lookupBootModuleIdMaybe, currentImportedId, isSourceFilterGuard
   , OptionalSourceUses, optionalSourceUses, registerOptionalSourceUses
@@ -82,6 +82,7 @@ import GHC.Core.Utils (exprType, findAlt, mergeAlts, stripTicksE, stripTicksTopE
 import GHC.Data.Bag (emptyBag, isEmptyBag)
 import GHC.Data.FastString (fsLit)
 import GHC.Data.Graph.Directed (Node(..), SCC(..), stronglyConnCompFromEdgedVerticesUniq)
+import GHC.Data.Maybe (MaybeErr(..))
 import GHC.Data.OrdList (fromOL)
 import GHC.Driver.Backend (backendGeneratesCode)
 import GHC.Driver.Config (initSimpleOpts)
@@ -98,7 +99,11 @@ import GHC.HsToCore.Errors.Ppr ()
 import GHC.HsToCore.Monad (initDsTc)
 import GHC.HsToCore.Pmc.Utils (allPmCheckWarnings)
 import GHC.Iface.Env (lookupOrig)
-import GHC.Iface.Load (loadInterfaceForName)
+import GHC.Iface.Load (findAndReadIface, loadInterfaceForName)
+import GHC.Iface.Syntax
+  ( IfaceBindingX(IfaceNonRec), IfaceDecl(IfaceId, ifIdInfo, ifName), IfaceInfoItem(HsUnfold)
+  , IfaceMaybeRhs(IfRhs), IfaceTopBndrInfo(IfGblTopBndr), IfaceUnfolding(IfCoreUnfold) )
+import GHC.IfaceToCore (tcIfaceExpr)
 import qualified GHC.LanguageExtensions as LangExt
 import GHC.Settings (UnitSettings(unitSettings_ghcInternalUnitId))
 import GHC.Tc.Errors.Types (RetainedQuantificationError(..), TcRnMessage(..))
@@ -114,7 +119,7 @@ import GHC.Tc.Utils.Env (tcGetInstEnvs, tcLookupId, tcLookupIdMaybe)
 import GHC.Tc.Utils.Instantiate (freshenTyVarBndrs)
 import GHC.Tc.Utils.Monad
   ( TcM, addErr, attemptM, checkNoErrs, failM, failWithTc, getEps, getGblEnv, getGlobalRdrEnv, getLclEnv
-  , getTcEvBindsMap, getTcEvBindsState, getTopEnv, goptM, keepAlive, liftZonkM, newSysName
+  , getTcEvBindsMap, getTcEvBindsState, getTopEnv, goptM, initIfaceLcl, initIfaceTcRn, keepAlive, liftZonkM, newSysName
   , readTcRef, recordHomeRuleDependencies, setSrcSpan, setSrcSpanA, updTcRef, updTopFlags, xoptM )
 import GHC.Tc.Utils.TcType (isMetaTyVar, isTyFamFree)
 import GHC.Tc.Zonk.TcType (zonkTcType, zonkTcTypes)
@@ -154,13 +159,13 @@ import GHC.Types.Var.Set (TyCoVarSet, delVarSet, elemVarSet, emptyVarSet, inters
 import GHC.Unit.External (eps_PIT, eps_PTE, eps_rule_base)
 import GHC.Unit.Home (homeUnitId)
 import GHC.Unit.Home.Graph (lookupHugByModule)
-import GHC.Unit.Home.ModInfo (hm_details)
+import GHC.Unit.Home.ModInfo (hm_details, hm_iface)
 import GHC.Unit.Module (Module, getModuleInstantiation, isHoleModule)
 import GHC.Unit.Module.Deps (imp_boot_mods)
 import GHC.Unit.Module.Env (lookupInstalledModuleEnv, moduleSetElts, sizeModuleEnv)
 import GHC.Unit.Module.ModDetails (md_rules)
-import GHC.Unit.Module.ModIface (mi_boot, mi_hash_fn)
-import GHC.Unit.Types (GenWithIsBoot(..), ghcInternalUnitId, isInteractiveModule, moduleName, moduleUnitId)
+import GHC.Unit.Module.ModIface (mi_boot, mi_decls, mi_hash_fn, mi_sc_extra_decls, mi_simplified_core)
+import GHC.Unit.Types (GenWithIsBoot(..), IsBootInterface(NotBoot), ghcInternalUnitId, isInteractiveModule, moduleName, moduleUnitId)
 import GHC.Utils.Misc (equalLength, lengthAtLeast, lengthIs)
 import GHC.Utils.Monad (allM, anyM)
 import GHC.Utils.Outputable (ppr, text)
@@ -263,13 +268,19 @@ when rewrite rules are enabled. Modules that withhold bodies are skipped by
 `certifyImportedModule`, so withheld bodies remain opaque.
 -}
 
--- | The current Id of an imported function without a table. The caller can
--- hold the Id from before GHC certified the tables of its module.
+-- | Whether an imported Id already carries a certified source table or
+-- checked instance-method aliases.
+hasImportedSourceCert :: Id -> Bool
+hasImportedSourceCert v = isJust (sourceTableId_maybe v) || not (null (sourceMethodAliases v))
+
+-- | The current Id of an imported function or DFun without source-table
+-- metadata. The caller can hold the Id from before GHC certified the tables
+-- of its module.
 -- See Note [Source tables of imported functions] in GHC.Tc.Gen.ImportedTable
 -- and Note [Certifying imported callees during source-table construction].
 currentImportedId :: TcGblEnv -> Id -> TcM Id
 currentImportedId env actual
-  | isNothing (sourceTableId_maybe actual)
+  | not (hasImportedSourceCert actual)
   , Just mod <- nameModule_maybe (idName actual), mod /= tcg_semantic_mod env
   , not (isInteractiveModule mod) = do
       ready <- isBootModuleReady mod
@@ -278,15 +289,15 @@ currentImportedId env actual
         fromMaybe actual <$> lookupImportedOwner (idName actual)
   | otherwise = pure actual
 
--- | Look up an imported function. Prefer the Id with the table that GHC
--- certified for it: the home package table keeps the Id of a module of a
--- home unit without that table.
+-- | Look up an imported function or DFun. Prefer the Id with the table or
+-- method aliases that GHC certified for it: the home package table keeps the
+-- Id of a module of a home unit without that metadata.
 -- See Note [Source tables of imported functions] in GHC.Tc.Gen.ImportedTable.
 lookupImportedOwner :: Name -> TcM (Maybe Id)
 lookupImportedOwner name = do
   eps <- getEps
   case lookupTypeEnv (eps_PTE eps) name of
-    Just (AnId v) | isJust (sourceTableId_maybe v) -> pure (Just v)
+    Just (AnId v) | hasImportedSourceCert v -> pure (Just v)
     _ -> tcLookupIdMaybe name
 
 -- | Certify the source tables of a module of another unit that publishes no
@@ -1471,7 +1482,7 @@ lookupInstalledOrGlobalId env name =
   case lookupTypeEnv (tcg_type_env env) name of
     Just (AnId v) -> pure (Just v)
     _ | nameModule_maybe name == Just (tcg_semantic_mod env) -> pure Nothing
-      | otherwise -> tcLookupIdMaybe name
+      | otherwise -> lookupImportedOwner name >>= traverse (currentImportedId env)
 
 lookupSourceContainerMethod :: Id -> Type -> TcM (Maybe (Id, Id, TyCon))
 lookupSourceContainerMethod selector domain
@@ -1595,17 +1606,34 @@ sourceMapSelectorWithTarget selector = do
     cls <- isClassOpId_maybe selector
     let cls_tvs = classTyVars cls
         (_, body) = splitForAllForAllTyBinders (classMethodInstTy selector (mkTyVarTys cls_tvs))
-    (callback, rest) <- caseArrow body
-    (input, output) <- caseArrow callback
-    (receiver, result) <- caseArrow rest
-    (recv_head, recv_arg) <- splitAppTy_maybe receiver
-    (res_head, res_arg) <- splitAppTy_maybe result
-    let (head_fn, head_args) = splitAppTys recv_head
-    head_tvs <- traverse getTyVar_maybe (head_fn : head_args)
-    guard (not (null head_tvs) && all (`elem` cls_tvs) head_tvs &&
-           sizeUniqSet (mkUniqSet head_tvs) == length head_tvs &&
-           recv_head `eqType` res_head && recv_arg `eqType` input && res_arg `eqType` output)
-    pure (cls, recv_head)
+        head_ok h = do
+          let (head_fn, head_args) = splitAppTys h
+          head_tvs <- traverse getTyVar_maybe (head_fn : head_args)
+          guard (not (null head_tvs) && all (`elem` cls_tvs) head_tvs &&
+                 sizeUniqSet (mkUniqSet head_tvs) == length head_tvs)
+    (cb1, rest1) <- caseArrow body
+    (in1, out1) <- caseArrow cb1
+    let unary = do
+          (receiver, result) <- caseArrow rest1
+          (recv_head, recv_arg) <- splitAppTy_maybe receiver
+          (res_head, res_arg) <- splitAppTy_maybe result
+          head_ok recv_head
+          guard (recv_head `eqType` res_head && recv_arg `eqType` in1 && res_arg `eqType` out1)
+          pure (cls, recv_head)
+        binary = do
+          (cb2, rest2) <- caseArrow rest1
+          (in2, out2) <- caseArrow cb2
+          (receiver, result) <- caseArrow rest2
+          (recv_p1, recv_arg2) <- splitAppTy_maybe receiver
+          (recv_head, recv_arg1) <- splitAppTy_maybe recv_p1
+          (res_p1, res_arg2) <- splitAppTy_maybe result
+          (res_head, res_arg1) <- splitAppTy_maybe res_p1
+          head_ok recv_head
+          guard (recv_head `eqType` res_head &&
+                 recv_arg1 `eqType` in1 && recv_arg2 `eqType` in2 &&
+                 res_arg1 `eqType` out1 && res_arg2 `eqType` out2)
+          pure (cls, recv_head)
+    unary <|> binary
 
 sourceMapSelector :: Id -> Bool
 sourceMapSelector = isJust . sourceMapSelectorWithTarget
@@ -1630,6 +1658,13 @@ checkedMapPrefixAllowEmpty allow_empty (ConstructorCaseType _ tc params [callbac
   | Just (prefix, input) <- unsnoc params, allow_empty || not (null prefix)
   , Just (from, to) <- caseArrow callback, input `eqType` from, result `eqType` mkTyConApp tc (prefix ++ [to])
   = Just prefix
+checkedMapPrefixAllowEmpty _ (ConstructorCaseType _ tc params [cb1, cb2, _] 2 result)
+  | Just (prefix_in1, in2) <- unsnoc params
+  , Just (prefix, in1) <- unsnoc prefix_in1
+  , Just (from1, to1) <- caseArrow cb1, Just (from2, to2) <- caseArrow cb2
+  , in1 `eqType` from1, in2 `eqType` from2
+  , result `eqType` mkTyConApp tc (prefix ++ [to1, to2])
+  = Just prefix
 checkedMapPrefixAllowEmpty _ _ = Nothing
 
 fixedMapTypes :: ConstructorCaseType -> [Type]
@@ -1638,21 +1673,41 @@ fixedMapTypes sig@(ConstructorCaseType binders _ _ [callback, _] 1 _)
   , Just (from, _) <- caseArrow callback, Just mapped_tv <- getTyVar_maybe from
   , let qvars = mkTyVarTys (binderVars binders)
   = [ty | ty <- prefix, mapped_tv `notElem` tyCoVarsOfTypeList ty, caseKind qvars ty]
+fixedMapTypes sig@(ConstructorCaseType binders _ _ [cb1, cb2, _] 2 _)
+  | Just prefix <- checkedMapPrefixAllowEmpty True sig
+  , Just (from1, _) <- caseArrow cb1, Just tv1 <- getTyVar_maybe from1
+  , Just (from2, _) <- caseArrow cb2, Just tv2 <- getTyVar_maybe from2
+  , let qvars = mkTyVarTys (binderVars binders)
+  = [ty | ty <- prefix, tv1 `notElem` tyCoVarsOfTypeList ty, tv2 `notElem` tyCoVarsOfTypeList ty, caseKind qvars ty]
 fixedMapTypes _ = []
 
 data CheckedMethodTarget = FreshMethodWorker Id CompiledCoreTable | ExistingMethodWorker Id
 
 keepCheckedMapWorkers :: UniqSupply -> TcGblEnv -> [Core.CoreBind] -> [Core.CoreBind]
-keepCheckedMapWorkers supply env binds
+keepCheckedMapWorkers _ env binds
   | isEmptyNameSet targets = binds
   | otherwise = map (\case Core.NonRec v r -> Core.NonRec (mark v) r
                            Core.Rec ps -> Core.Rec [(mark v, r) | (v, r) <- ps]) binds
   where
-    targets = mkNameSet [idName o | (_, fs) <- checkedMapWorkers supply env binds, (_, FreshMethodWorker o _) <- fs]
+    targets = mkNameSet [idName o | (_, fs) <- checkedMapWorkers env binds, (_, FreshMethodWorker o _) <- fs]
     mark v | idName v `elemNameSet` targets = setIdExported v | otherwise = v
 
 publishCheckedMapMethods :: UniqSupply -> TcGblEnv -> [Core.CoreBind] -> Maybe (TcM ([Id], [TyCon]))
-publishCheckedMapMethods supply env binds
+publishCheckedMapMethods _ env binds =
+    publishCheckedMapMethodsWith visible is_ruled id env binds
+  where
+    local_rules = sourceRuleOwners (tcg_rules env)
+    is_ruled v = idName v `elemNameSet` local_rules
+    visible tc = tc == listTyCon || isBoxedTupleTyCon tc ||
+                 publicCaseType env (ordinaryImport (tcg_rdr_env env)) tc
+
+-- | Certify map and binary instance-method workers from module Core using
+-- caller-supplied visibility, rule-head, and external-Id resolution hooks.
+-- See Note [Source tables of imported functions] in GHC.Tc.Gen.ImportedTable.
+publishCheckedMapMethodsWith
+  :: (TyCon -> Bool) -> (Id -> Bool) -> (Id -> Id) -> TcGblEnv -> [Core.CoreBind]
+  -> Maybe (TcM ([Id], [TyCon]))
+publishCheckedMapMethodsWith visible is_ruled resolve_ext env binds
   | null candidates = Nothing
   | otherwise = Just $ do
       let owners = nubBy (\(a, _) (b, _) -> a == b) [(o, cct) | (_, fs) <- candidates, (_, FreshMethodWorker o cct) <- fs]
@@ -1667,10 +1722,21 @@ publishCheckedMapMethods supply env binds
   where
     isExt (_, FreshMethodWorker o _)  = isExternalName (idName o)
     isExt (_, ExistingMethodWorker o) = isExternalName (idName o)
-    candidates = [(dfun, ext) | (dfun, fs) <- checkedMapWorkers supply env binds, let ext = filter isExt fs, not (null ext)]
+    candidates = [(dfun, ext) | (dfun, fs) <- checkedMapWorkersWith visible is_ruled resolve_ext env binds
+                              , let ext = filter isExt fs, not (null ext)]
 
-checkedMapWorkers :: UniqSupply -> TcGblEnv -> [Core.CoreBind] -> [(Id, [(Id, CheckedMethodTarget)])]
-checkedMapWorkers _ env binds
+checkedMapWorkers :: TcGblEnv -> [Core.CoreBind] -> [(Id, [(Id, CheckedMethodTarget)])]
+checkedMapWorkers env binds = checkedMapWorkersWith visible is_ruled id env binds
+  where
+    local_rules = sourceRuleOwners (tcg_rules env)
+    is_ruled v = idName v `elemNameSet` local_rules
+    visible tc = tc == listTyCon || isBoxedTupleTyCon tc ||
+                 publicCaseType env (ordinaryImport (tcg_rdr_env env)) tc
+
+checkedMapWorkersWith
+  :: (TyCon -> Bool) -> (Id -> Bool) -> (Id -> Id) -> TcGblEnv -> [Core.CoreBind]
+  -> [(Id, [(Id, CheckedMethodTarget)])]
+checkedMapWorkersWith visible is_ruled resolve_ext env binds
   | null dfuns = []
   | otherwise  = mapMaybe selected dfuns
   where
@@ -1678,18 +1744,15 @@ checkedMapWorkers _ env binds
     dfuns = [p | p@(v, _) <- pairs, DFunId{} <- [idDetails v]]
     owners = mkNameEnv [(idName v, p) | p@(v, _) <- pairs]
     exported = availsToNameSet (tcg_exports env)
-    local_rules = sourceRuleOwners (tcg_rules env)
-    visible tc = tc == listTyCon || isBoxedTupleTyCon tc ||
-                 publicCaseType env (ordinaryImport (tcg_rdr_env env)) tc
     current_id v
       | nameModule_maybe (idName v) == Just (tcg_semantic_mod env) =
           case lookupTypeEnv (tcg_type_env env) (idName v) of
             Just (AnId installed) -> installed
             _ -> maybe v fst (lookupNameEnv owners (idName v))
-      | otherwise = v
+      | otherwise = resolve_ext v
     selected (dfun, rhs) = do
       cls <- sourceMethodDFunClass (varType dfun)
-      guard (not (idName dfun `elemNameSet` local_rules))
+      guard (not (is_ruled dfun))
       let (binders, body) = Core.collectBinders rhs
       guard (all isTyVar binders && exprType rhs `eqType` varType dfun)
       (_, pred_args) <- getClassPredTys_maybe (exprType body)
@@ -1698,7 +1761,7 @@ checkedMapWorkers _ env binds
       (dfun, methods) <$ guard (not (null methods))
 
     checkSlot cls pred_args binders slot@(selector, _)
-      | selector `elem` classMethods cls, not (idName selector `elemNameSet` local_rules) =
+      | selector `elem` classMethods cls, not (is_ruled selector) =
           checkMapSlot cls pred_args binders slot <|> checkBinarySlot pred_args binders slot
       | otherwise = Nothing
 
@@ -1706,26 +1769,33 @@ checkedMapWorkers _ env binds
       guard (sourceMapSelector selector)
       (Core.Var worker, args) <- pure (Core.collectArgs (stripTicksTopE isSourceBreakpoint field))
       types <- coreTypeArgs args
-      (owner, rhs) <- lookupNameEnv owners (idName worker)
-      guard (eqTypes types (mkTyVarTys binders) && not (idName owner `elemNameSet` exported) &&
-             not (idName owner `elemNameSet` local_rules) && isNothing (sourceTableId_maybe (current_id owner)) &&
+      guard (eqTypes types (mkTyVarTys binders) &&
              exprType field `eqType` classMethodInstTy selector pred_args)
-      sig <- constructorCaseType (varType owner)
-      guard (isJust (checkedMapPrefixAllowEmpty (length pred_args > 1) sig) &&
-             (length (classTyVars cls) > 1 || lengthIs pred_args 1))
-      (selector,) . FreshMethodWorker owner <$> compileOrdinaryCase visible (const Nothing) sig owner rhs
+      let cur = current_id worker
+      case sourceTableId_maybe cur of
+        Just _ | not (is_ruled cur) -> pure (selector, ExistingMethodWorker cur)
+        _ -> do
+          (owner, rhs) <- lookupNameEnv owners (idName worker)
+          guard (not (idName owner `elemNameSet` exported) &&
+                 not (is_ruled owner) && isNothing (sourceTableId_maybe (current_id owner)))
+          sig <- constructorCaseType (varType owner)
+          guard (isJust (checkedMapPrefixAllowEmpty (length pred_args > 1) sig) &&
+                 (length (classTyVars cls) > 1 || lengthIs pred_args 1))
+          (selector,) . FreshMethodWorker owner <$> compileOrdinaryCase visible (const Nothing) sig owner rhs
 
     checkBinarySlot pred_args binders (selector, field) = do
       guard (null binders && all (\t -> noFreeVarsOfType t && isTyFamFree t) pred_args && isJust (sourceBinarySelector selector))
       let stripped = stripTicksTopE isSourceBreakpoint field
       Core.Var worker <- pure stripped
-      guard (exprType stripped `eqType` classMethodInstTy selector pred_args && not (idName worker `elemNameSet` local_rules))
+      guard (exprType stripped `eqType` classMethodInstTy selector pred_args && not (is_ruled worker))
       let cur = current_id worker
       case sourceTableId_maybe cur of
-        Just _ | varType cur `eqType` classMethodInstTy selector pred_args -> pure (selector, ExistingMethodWorker cur)
+        Just _ | not (is_ruled cur), varType cur `eqType` classMethodInstTy selector pred_args ->
+          pure (selector, ExistingMethodWorker cur)
         _ -> do
           (owner, rhs) <- lookupNameEnv owners (idName worker)
-          guard (not (idName owner `elemNameSet` exported) && isNothing (sourceTableId_maybe (current_id owner)) &&
+          guard (not (idName owner `elemNameSet` exported) && not (is_ruled owner) &&
+                 isNothing (sourceTableId_maybe (current_id owner)) &&
                  varType owner `eqType` classMethodInstTy selector pred_args)
           let clean_rhs = safeSimpleOptExpr defaultSimpleOpts (stripTicksE isSourceBreakpoint rhs)
           cct <- compileStructuralCore visible owner clean_rhs <|>
@@ -1742,7 +1812,13 @@ addSourceMethods dfun methods =
     _ -> dfun
 
 publishListFoldMethods :: Module -> [Core.CoreBind] -> [Core.CoreBind]
-publishListFoldMethods mod binds
+publishListFoldMethods = publishListFoldMethodsWith id
+
+-- | Attach certified list-fold aliases to 'Foldable []' DFuns, using
+-- @resolve_ext@ to look up external targets whose tables were certified on
+-- demand.
+publishListFoldMethodsWith :: (Id -> Id) -> Module -> [Core.CoreBind] -> [Core.CoreBind]
+publishListFoldMethodsWith resolve_ext mod binds
   | not (any (any is_list_dfun . Core.bindersOf) binds) = binds
   | otherwise = map (\case Core.NonRec v r -> Core.NonRec (publish v r) r
                            Core.Rec ps -> Core.Rec [(publish v r, r) | (v, r) <- ps]) binds
@@ -1751,7 +1827,8 @@ publishListFoldMethods mod binds
     is_list_dfun v | DFunId{} <- idDetails v, Just (_, [dom]) <- getClassPredTys_maybe (varType v) = dom `eqType` list_ty
                    | otherwise = False
     locals = mkNameEnv [(idName v, v) | bind <- binds, v <- Core.bindersOf bind]
-    current f | nameModule_maybe (idName f) == Just mod = lookupNameEnv locals (idName f) | otherwise = Just f
+    current f | nameModule_maybe (idName f) == Just mod = lookupNameEnv locals (idName f)
+              | otherwise = Just (resolve_ext f)
     publish v rhs = fromMaybe v $ do
       DFunId{} <- pure (idDetails v)
       (cls, [domain]) <- getClassPredTys_maybe (varType v)
@@ -2230,6 +2307,11 @@ constructorCaseType tau = do
     let quantified = binderVars binders; kinds = mkTyVarTys quantified
     (first, rest) <- caseArrow body
     (domain, carried, domains, pos, result) <- case (caseArrow first, caseArrow rest) of
+      (Just (i1, o1), Just (second, rest2))
+        | all (caseKind kinds) [i1, o1]
+        , Just (i2, o2) <- caseArrow second, all (caseKind kinds) [i2, o2]
+        , Just (third, res) <- caseArrow rest2
+        -> Just (third, [], [first, second, third], 2, res)
       (Just (i, o), Just (second, res)) | all (caseKind kinds) [i, o] -> Just (second, [], [first, second], 1, res)
       (Nothing, Just (second, res)) -> Just (first, [second], [first, second], 0, res)
       (Nothing, Nothing)            -> Just (first, [], [first], 0, rest)
@@ -2249,7 +2331,7 @@ constructorCaseType tau = do
         guard ((isJust (monomorphicEnumCaseArity tau) || not (null params)) &&
                sizeUniqSet (mkUniqSet params) == length params)
     guard (tyCoVarsOfTypes domains == mkUniqSet quantified && caseKind kinds result && all (caseKind kinds) carried &&
-           (tc /= listTyCon || pos == 1 || two_lists) && (tc /= tupleTyCon Boxed 2 || pos == 1))
+           (tc /= listTyCon || pos == 1 || two_lists) && (tc /= tupleTyCon Boxed 2 || pos >= 1))
     pure sig
 
 directRetainedWitnessType :: Type -> Maybe (DataCon, ConstructorCaseType)
@@ -3835,7 +3917,11 @@ checkedFinalCaseTable bindings table = isJust $ do
                              \cct -> guard (matchesCompiledTable table Nothing cct)
             check Nothing <|> (checkedSpecConstrWorker bindings table owner >>= check . Just)
         | otherwise -> do
-            let calleeLookup fn = sourceTableId_maybe fn >>= \fam ->
+            let callee_tcs = fromMaybe [] (sourceTableCallees table)
+                named_callee fn = find (\fam ->
+                  nameModule_maybe (tyConName fam) == nameModule_maybe (idName fn) &&
+                  sourceTableTermOcc (nameOccName (tyConName fam)) == Just (nameOccName (idName fn))) callee_tcs
+                calleeLookup fn = (sourceTableId_maybe fn <|> named_callee fn) >>= \fam ->
                   fam <$ guard (isJust (sourceTableTermOcc (nameOccName (tyConName fam))))
                 spec = base_spec
                   { ccs_helper           = if isFinalSourceListTable table then calleeLookup else const Nothing
@@ -5045,20 +5131,30 @@ sourceMatches binding = do
         XHsBindsLR (AbsBinds { abs_tvs = [], abs_ev_vars = [], abs_ev_binds = evs
                              , abs_exports = [ABE { abe_poly = fun, abe_mono = mono, abe_wrap = WpHole }]
                              , abs_binds = body_binds, abs_sig = has_sig }) -> do
-          (bound, body_tvs, matches) <- listToMaybe
-            [ fb | L _ b <- body_binds, Just fb@(f, _, _) <- [funBind b], f == mono ]
-          (fun, mono, body_tvs, matches, evs) <$ guard (bound == mono && (null body_tvs || has_sig))
+          (bound, body_tvs, wrap_evs, matches) <- listToMaybe
+            [ fb | L _ b <- body_binds, Just fb@(f, _, _, _) <- [funBind b], f == mono ]
+          (fun, mono, body_tvs, matches, evs ++ wrap_evs) <$ guard (bound == mono && (null body_tvs || has_sig))
         _ -> do
-          (f, [], ms) <- funBind binding
-          pure (f, f, [], ms, [])
+          (f, [], wrap_evs, ms) <- funBind binding
+          pure (f, f, [], ms, wrap_evs)
     (fun, mono, body_tvs, evidence, matches) <$ guard (isExternalName (varName fun))
   where
+    -- Signed polymorphic bindings place solved implication dictionaries in a
+    -- WpLet wrapper on the inner FunBind; collect them so emptyEvidence checks
+    -- that every bound dictionary is a certified instance DFun.
+    peelEvLets WpHole          = Just []
+    peelEvLets (WpLet ev)      = Just [ev]
+    peelEvLets (WpSubType w)   = peelEvLets w
+    peelEvLets (WpCompose a b) = (++) <$> peelEvLets a <*> peelEvLets b
+    peelEvLets _               = Nothing
+
     funBind (FunBind { fun_ext = (wrap, []), fun_id = L _ f, fun_matches = mg })
-      | (tvs, WpHole) <- collectHsWrapBinders wrap
+      | (tvs, rest) <- collectHsWrapBinders wrap
+      , Just wrap_evs <- peelEvLets rest
       , all (\tv -> isTyVar tv && (tcIsLiftedTypeKind (tyVarKind tv)
                                    || isJust (ordinaryDataType (tyVarKind tv))
                                    || tcIsLiftedTypeKind (typeKind (tyVarKind tv)))) tvs
-      = Just (f, tvs, mg)
+      = Just (f, tvs, wrap_evs, mg)
     funBind _ = Nothing
 
 emptyEvidence :: TcEvBinds -> TcM Bool
@@ -5067,20 +5163,21 @@ emptyEvidence ev_binds = do
     binds <- case ev_binds of
       EvBinds bs    -> pure ( foldr (:) [] bs )
       TcEvBinds var -> foldr (:) [] . evBindMapBinds <$> getTcEvBindsMap var
-    pure (all (certified_ev_bind env) binds)
+    allM (certified_ev_bind env) binds
   where
     certified_ev_bind env EvBind{eb_rhs = EvExpr e} = certified_dict_expr env e
-    certified_ev_bind _ _                           = False
+    certified_ev_bind _ _                           = pure False
 
     certified_dict_expr env expr =
       let (hd, args) = Core.collectArgs expr
       in case hd of
-           Core.Var v
-             | DFunId{} <- idDetails (installed_id env v)
-             , let cur = installed_id env v
-             , not (null (sourceMethodAliases cur))
-             -> all (\a -> Core.isTypeArg a || certified_dict_expr env a) args
-           _ -> False
+           Core.Var v -> do
+             cur <- currentImportedId env (installed_id env v)
+             case idDetails cur of
+               DFunId{} | not (null (sourceMethodAliases cur)) ->
+                 allM (\a -> if Core.isTypeArg a then pure True else certified_dict_expr env a) args
+               _ -> pure False
+           _ -> pure False
 
     installed_id env v = case lookupTypeEnv (tcg_type_env env) (idName v) of
       Just (AnId cur) -> cur
@@ -5093,22 +5190,99 @@ rewriteCertifiedDictCalls env = go
       Just (AnId cur) -> cur
       _               -> v
 
+    isHigherOrderArg e =
+      not (Core.isTyCoArg e)
+      && isJust (caseArrow (exprType e))
+      && case stripTicksTopE isSourceBreakpoint e of
+           Core.Var{} -> False
+           _          -> True
+
+    -- Read the Core template of a certified method worker. At -O0,
+    -- Opt_IgnoreInterfacePragmas drops non-compulsory unfoldings on imported
+    -- Ids, so read the interface declaration or simplified Core. External
+    -- package interfaces in eps_PIT strip mi_decls, so read the interface file
+    -- when the module is not in the home unit graph.
+    lookupMethodTemplate target
+      | Just tmpl <- maybeUnfoldingTemplate (realIdUnfolding target) = pure (Just tmpl)
+      | Just mod <- nameModule_maybe (idName target)
+      , mod /= tcg_semantic_mod env
+      , not (isHoleModule mod || isInteractiveModule mod)
+      , (installed, Nothing) <- getModuleInstantiation mod = do
+          hsc_env <- getTopEnv
+          from_hpt <- liftIO (lookupHugByModule mod (hsc_HUG hsc_env))
+          mb_iface <- case from_hpt of
+            Just hmi -> pure (Just (hm_iface hmi))
+            Nothing  -> do
+              loaded <- liftIO (findAndReadIface hsc_env (text "source method unfolding") installed mod NotBoot)
+              pure $ case loaded of
+                Succeeded (iface, _) -> Just iface
+                Failed _             -> Nothing
+          case mb_iface of
+            Nothing -> pure Nothing
+            Just iface ->
+              case listToMaybe
+                     [ tmpl
+                     | (_, IfaceId { ifName = nm, ifIdInfo = items }) <- mi_decls iface
+                     , nm == idName target
+                     , HsUnfold _ (IfCoreUnfold _ _ _ tmpl) <- items ] of
+                Just if_expr ->
+                  Just <$> initIfaceTcRn (initIfaceLcl mod (text "source method unfolding") NotBoot (tcIfaceExpr if_expr))
+                Nothing ->
+                  case [ rhs
+                       | Just sc <- [mi_simplified_core iface]
+                       , IfaceNonRec (IfGblTopBndr nm) (IfRhs rhs) <- mi_sc_extra_decls sc
+                       , nm == idName target ] of
+                    if_expr : _ ->
+                      Just <$> initIfaceTcRn (initIfaceLcl mod (text "source method core") NotBoot (tcIfaceExpr if_expr))
+                    [] -> pure Nothing
+      | otherwise = pure Nothing
+
+    tryBetaInlineMethod sel dfun target call_args
+      | any isHigherOrderArg call_args
+      , not (finalCoreMapperOwner target) = do
+          mb_tmpl <- lookupMethodTemplate target
+          case mb_tmpl of
+            Just tmpl
+              | not (target `elemVarSet` exprsFreeVars [tmpl])
+              , exprType tmpl `eqType` varType target -> do
+                  rules <- goptM Opt_EnableRewriteRules
+                  clean <- if not rules then pure True else do
+                    visible <- visibleSourceMethodRules env
+                    unloaded <- unloadedSourceRuleHeads env
+                    let local_rules = sourceRuleOwners (tcg_rules env)
+                        plain v = not (idName v `elemNameSet` local_rules
+                                       || idName v `elemNameSet` unloaded
+                                       || hasSourceMethodRule visible v)
+                    pure (all plain [sel, dfun, target])
+                  pure (if clean then Just (Core.mkApps tmpl call_args) else Nothing)
+            _ -> pure Nothing
+      | otherwise = pure Nothing
+
     go expr
       | (Core.Var sel, args) <- Core.collectArgs expr
       , Just cls <- isClassOpId_maybe sel
       , let n_cls = length (classTyVars cls)
-      , (ty_args, Core.Var raw_dfun : rest_args) <- splitAt n_cls args
+      , (ty_args, dfun_expr : rest_args) <- splitAt n_cls args
       , Just pred_tys <- coreTypeArgs ty_args
-      , let dfun = installed_id raw_dfun
-      , Just target_name <- sourceMethodTarget_maybe dfun sel
+      , (Core.Var raw_dfun, dfun_args) <- Core.collectArgs (stripTicksTopE isSourceBreakpoint dfun_expr)
+      , Just dfun_ty_args <- coreTypeArgs dfun_args
       = do
-          mb_target <- lookupInstalledOrGlobalId env target_name
-          case mb_target of
-            Just target
-              | isJust (sourceTableId_maybe target)
-              , varType target `eqType` classMethodInstTy sel pred_tys
-              -> Core.mkApps (Core.Var target) <$> traverse go rest_args
-            _ -> go_default expr
+          dfun <- currentImportedId env (installed_id raw_dfun)
+          case sourceMethodTarget_maybe dfun sel of
+            Just target_name -> do
+              mb_target <- lookupInstalledOrGlobalId env target_name
+              case mb_target of
+                Just target
+                  | isJust (sourceTableId_maybe target)
+                  , Just applied_ty <- erasedMethodType (varType target) dfun_ty_args
+                  , applied_ty `eqType` classMethodInstTy sel pred_tys
+                  -> do
+                      rest_args' <- traverse go rest_args
+                      let call_args = map Core.Type dfun_ty_args ++ rest_args'
+                      mb_inlined <- tryBetaInlineMethod sel dfun target call_args
+                      pure (fromMaybe (Core.mkApps (Core.Var target) call_args) mb_inlined)
+                _ -> go_default expr
+            Nothing -> go_default expr
     go expr = go_default expr
 
     go_default (Core.App f a)                 = Core.App <$> go f <*> go a
@@ -5287,8 +5461,8 @@ records the names in tcg_terminating and accepts the pragma only at the top
 level. Without DependentTypes the lexer does not know the pragma (Note
 [Pragmas of DependentTypes] in GHC.Parser.Lexer), as in stock GHC. The
 advisory totality report reads tcg_terminating and reports the function and
-its callers as of unknown totality, because the pragma does not prove
-termination.
+its callers as "total assuming TERMINATING" (flagged by -Wterminating-pragmas,
+included in -Wtotality), because the pragma does not prove termination.
 -}
 
 sourceTableTyCons :: Bool -> Bool -> LHsBinds GhcTc -> TcM [(Id, TyCon)]

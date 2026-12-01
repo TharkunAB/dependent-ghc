@@ -39,7 +39,8 @@ import GHC.Tc.Errors.Types
 import GHC.Tc.Gen.Expr (tcCheckMonoExpr)
 import GHC.Tc.Gen.OpenTypeEval (readOpenDefinition, readOpenMethodWorker)
 import GHC.Tc.Gen.SourceTable
-  ( captureSourceMethodProof, closedSourceProofArgs, isImportedTableWithoutEquations, sourceRuleOwners
+  ( captureSourceMethodProof, closedSourceProofArgs, currentImportedId
+  , isImportedTableWithoutEquations, sourceRuleOwners
   , unloadedSourceRuleHeads, visibleSourceMethodRules )
 import GHC.Tc.Solver (simplifyTopNoDefaulting)
 import GHC.Tc.Types.Constraint (WantedConstraints)
@@ -1416,16 +1417,17 @@ rewriteSameModuleClosedExpr locals expr
 closedMethodProof :: TcGblEnv -> Id -> [Var] -> TcM (Maybe (Id, Id))
 closedMethodProof env selector free
   | Just cls <- isClassOpId_maybe selector
-  , [dfun] <- [v | v <- free, isDFunId v
-                 , Just (actual, [_]) <- [getClassPredTys_maybe (idType v)]
-                 , cls == actual]
+  , [raw_dfun] <- [v | v <- free, isDFunId v
+                     , Just (actual, [_]) <- [getClassPredTys_maybe (idType v)]
+                     , cls == actual]
   = do
       state <- scs_rule_uses <$> readTcRef (tcg_source_check env)
       case sourceProofSignature state of
         Nothing -> pure Nothing
         Just _ -> do
+          dfun <- currentImportedId env raw_dfun
           worker <- case sourceMethodTarget_maybe dfun selector of
-            Just name -> tcLookupIdMaybe name
+            Just name -> tcLookupIdMaybe name >>= traverse (currentImportedId env)
             Nothing -> either (const Nothing) Just <$> readOpenMethodWorker dfun selector
           return ((dfun,) <$> worker)
   | otherwise = pure Nothing
