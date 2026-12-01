@@ -2912,7 +2912,7 @@ constr :: { LConDecl GhcPs }
 
 forall :: { Located [LHsGadtTelescope GhcPs] }
         : 'forall' tv_bndrs '.' forall_matchability forall
-            {% do { hintExplicitForall $1
+            {% do { checkConForallNesting $5
                   ; acs (comb4 $1 $3 $4 $5) (\loc cs -> L loc $
                       L (noAnnSrcSpan (comb3 $1 $3 $4))
                         (HsGadtForAll noExtField
@@ -4921,6 +4921,24 @@ hintExplicitForall tok = do
     unless (explicit_forall_enabled || in_rule_prag) $
       addError $ mkPlainErrorMsgEnvelope (getLoc tok) $
         PsErrExplicitForall (isUnicode tok)
+
+-- | A Haskell 98 data constructor can have several forall telescopes only
+-- with DependentTypes. Without it, report a later telescope as a parse error
+-- on its forall token, as GHC does without this syntax. Like upstream, the
+-- first telescope needs no ExplicitForAll: the renamer reports a missing
+-- ExistentialQuantification instead.
+-- See Note [Constructor telescope contexts] in GHC.Hs.Decls.
+checkConForallNesting :: Located [LHsGadtTelescope GhcPs] -> P ()
+checkConForallNesting (L _ (L _ (HsGadtForAll _ HsForAllInvis { hsf_xinvis = ann }) : _))
+  | (tok@(EpUniTok _ uni), _, _) <- anns ann
+  = do { dependent <- getBit DependentTypesBit
+       ; unless dependent $
+           addFatalError $ mkPlainErrorMsgEnvelope (getHasLoc tok) $
+             PsErrParse (tok_str uni) (PsErrParseDetails False False False False False) }
+  where
+    tok_str UnicodeSyntax = "∀"
+    tok_str NormalSyntax  = "forall"
+checkConForallNesting _ = return ()
 
 -- Hint about qualified-do
 hintQualifiedDo :: Located Token -> P ()
