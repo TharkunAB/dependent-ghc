@@ -25,7 +25,7 @@ module GHC.Tc.Gen.SourceTable
   , lookupSourceGroundDFun, lookupSourceCheckedMapMethod, publishListFoldMethods, publishListFoldMethodsWith
   , keepCheckedMapWorkers, publishCheckedMapMethods, publishCheckedMapMethodsWith, addSourceMethods, certifyLocalInstanceMethods, sourceRuleOwnersAt
   , recordSourceMethodUse, recordSourceLiteralUse, sourceLiteralWorkers
-  , lookupBootModuleIdMaybe, currentImportedId, isSourceFilterGuard
+  , lookupBootModuleIdMaybe, currentImportedId, isEligibleSourceDFun, isSourceFilterGuard
   , OptionalSourceUses, optionalSourceUses, registerOptionalSourceUses
   , checkOptionalSourceUses, checkSourceMethodUses
   , withSourceProofSignature, recordSourceProofAliasUse
@@ -129,7 +129,7 @@ import GHC.Types.Basic (LeftOrRight(..), Origin(..), SourceTableOrigin(..), Unfo
 import GHC.Types.Error (errorsFound)
 import GHC.Types.Id
   ( globaliseId, idArity, idCbvMarks_maybe, idCoreRules, idInfo, idInlineActivation, idInlinePragma, idJoinArity, idMult, idName
-  , idUnfolding, isClassOpId_maybe, isDataConId_maybe, isDataConWorkId_maybe, isJoinId, isPrimOpId_maybe
+  , idUnfolding, isClassOpId_maybe, isDataConId_maybe, isDataConWorkId_maybe, isFCallId, isJoinId, isPrimOpId_maybe
   , mkLocalId, mkSysLocal, mkSysLocalM, mkVanillaGlobal, realIdUnfolding, setIdExported, setIdInfo, setIdType, setSourceMethodIds
   , sourceLiteralCons_maybe, sourceMethodAliases, sourceMethodDFunClass, sourceMethodTarget_maybe, sourceTableId_maybe )
 import GHC.Types.Id.Info (IdDetails(CheckedClosureSourceTableId, DFunId, SourceTableId, VanillaId, WithheldBodyId), SourceDFun(..), setSourceProofRuleInfo)
@@ -273,6 +273,16 @@ when rewrite rules are enabled. Modules that withhold bodies are skipped by
 hasImportedSourceCert :: Id -> Bool
 hasImportedSourceCert v = isJust (sourceTableId_maybe v) || not (null (sourceMethodAliases v))
 
+-- | Whether a dictionary function can acquire checked method aliases from
+-- 'publishListFoldMethodsWith' or 'publishCheckedMapMethodsWith'.
+isEligibleSourceDFun :: Id -> Bool
+isEligibleSourceDFun dfun
+  | DFunId{} <- idDetails dfun
+  , Just cls <- sourceMethodDFunClass (varType dfun) =
+      any (\sel -> sourceMapSelector sel || isJust (sourceBinarySelector sel) || listFoldSelector cls sel)
+          (classMethods cls)
+  | otherwise = False
+
 -- | The current Id of an imported function or DFun without source-table
 -- metadata. The caller can hold the Id from before GHC certified the tables
 -- of its module.
@@ -281,6 +291,14 @@ hasImportedSourceCert v = isJust (sourceTableId_maybe v) || not (null (sourceMet
 currentImportedId :: TcGblEnv -> Id -> TcM Id
 currentImportedId env actual
   | not (hasImportedSourceCert actual)
+  , isNothing (isDataConId_maybe actual)
+  , isNothing (isPrimOpId_maybe actual)
+  , isNothing (isClassOpId_maybe actual)
+  , not (isFCallId actual)
+  , not (actual `hasKey` patErrorIdKey)
+  , case idDetails actual of
+      DFunId{} -> isEligibleSourceDFun actual
+      _        -> True
   , Just mod <- nameModule_maybe (idName actual), mod /= tcg_semantic_mod env
   , not (isInteractiveModule mod) = do
       ready <- isBootModuleReady mod
