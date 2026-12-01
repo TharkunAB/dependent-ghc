@@ -60,6 +60,7 @@ import GHC.Iface.Binary (CheckHiWay (CheckHiWay), CompressionIFace (..), TraceBi
 import GHC.Iface.Decl (tyThingToIfaceDecl)
 import GHC.Iface.Env (extendIfaceIdEnv)
 import GHC.Iface.Syntax (IfGuidance (IfWhen), IfaceAlt (..), IfaceBang (IfNoBang, IfStrict), IfaceConAlt (..), IfaceConDecl (..), IfaceConDecls (IfDataTyCon), IfaceDecl (IfaceData, IfaceId, IfaceSynonym, ifCons, ifKind, ifName, ifParent, ifResKind), IfaceExpr (..), IfaceIdDetails (IfDFunId, IfVanillaId), IfaceInfoItem (HsUnfold), IfaceRule (IfaceRule), IfaceRuleKind (IfaceUserRule), IfaceSrcBang (IfSrcBang), IfaceTyConParent (IfDataInstance), IfaceUnfolding (IfCoreUnfold, IfDFunUnfold))
+import GHC.Types.Totality (TotalityInfo (TotalityUnchecked))
 import GHC.Iface.Type (IfaceAppArgs (IA_Nil, IA_Arg), IfaceBndr (IfaceIdBndr, IfaceTvBndr), IfaceCoercion (IfaceCoVarCo, IfaceForAllCo, IfaceTermAppCo), IfaceForAllTyFlag (IfaceForAllTyFlag), IfaceTyCon (IfaceTyCon), IfaceTyConSort (IfaceNormalTyCon), IfaceType (..), getIfaceType, putIfaceType, ifaceBndrName, ifLclNameFS, mkIfLclName, mkIfaceForAllTvBndr, mkIfaceTyConInfo)
 import GHC.IfaceToCore (tcIfaceDecl, tcIfaceExpr, tcIfaceRules)
 import qualified GHC.Parser as Parser
@@ -2147,7 +2148,7 @@ runIfaceChecks libdir = runGhc (Just libdir) $ do
             importTemplate :: HscEnv -> IfaceType -> IfaceExpr -> IO CoreExpr
             importTemplate importEnv declared body = do
                 let name = mkExternalName (unique 330) ifaceModule (mkVarOcc "native_unfolding") noSrcSpan
-                    declaration = IfaceId name declared IfVanillaId [HsUnfold False (IfCoreUnfold VanillaSrc cache (IfWhen 0 False False) body)] []
+                    declaration = IfaceId name declared IfVanillaId [HsUnfold False (IfCoreUnfold VanillaSrc cache (IfWhen 0 False False) body)] [] TotalityUnchecked
                 thing <-
                     initIfaceLoad importEnv
                         $ initIfaceLcl ifaceModule (text "native unfolding test") NotBoot
@@ -3268,7 +3269,7 @@ runIfaceChecks libdir = runGhc (Just libdir) $ do
             let name = mkExternalName (unique 337) ifaceModule (mkVarOcc "native_dictionary") noSrcSpan
                 dfunType = mkTyConApp eqTyCon [liftedTypeKind, original, original]
                 operators = map toIfaceExpr [Type liftedTypeKind, Type original, Type original, Coercion (mkNomReflCo original)]
-                declaration = IfaceId name (toIfaceType dfunType) IfDFunId [HsUnfold False (IfDFunUnfold [] operators)] []
+                declaration = IfaceId name (toIfaceType dfunType) IfDFunId [HsUnfold False (IfDFunUnfold [] operators)] [] TotalityUnchecked
             thing <-
                 initIfaceLoad importEnv
                     $ initIfaceLcl ifaceModule (text "native dictionary test") NotBoot
@@ -3542,7 +3543,7 @@ runIfaceChecks libdir = runGhc (Just libdir) $ do
             hiddenTypes =
                 map (tidyTopType . mkDepFunTyWithVis DepFunInvisible b) [intTy, keepResult (TermVarTy b)]
             hiddenDecl (u, ty) =
-                (fingerprint0, IfaceId name (toIfaceType ty) IfVanillaId [] [])
+                (fingerprint0, IfaceId name (toIfaceType ty) IfVanillaId [] [] TotalityUnchecked)
               where
                 name = mkExternalName (unique u) hiddenModule (mkVarOcc ("hidden" ++ show u)) noSrcSpan
             hiddenIface = set_mi_decls (map hiddenDecl (zip [17206, 17207] hiddenTypes)) (emptyFullModIface hiddenModule)
@@ -3557,7 +3558,7 @@ runIfaceChecks libdir = runGhc (Just libdir) $ do
             check "versioned hidden retained interface declaration count" (length (mi_decls decoded) == length hiddenTypes)
             forM_ (zip hiddenTypes (mi_decls decoded)) $ \(hidden, (_, decl)) ->
                 case decl of
-                    IfaceId _ converted@(IfaceDepFunTy DepFunInvisible _ _) _ _ _ -> do
+                    IfaceId _ converted@(IfaceDepFunTy DepFunInvisible _ _) _ _ _ _ -> do
                         restored <- restore [] converted
                         checkType dflags "hidden retained interface round trip" hidden restored
                     _ -> fail "FAIL: the interface lost a hidden retained binder"
