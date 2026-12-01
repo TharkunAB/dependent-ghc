@@ -2556,9 +2556,10 @@ nativeIndexType structural_fields = go []
       , tcIsLiftedTypeKind (typeKind ty)
       , null (tyConStupidTheta tc)
       , let cons = tyConDataCons tc
-            package_root = structural_fields && null path && isSingleton cons
+            package_root = structural_fields && null path
+                           && not (null cons) && all dataConHasPromotedRetained cons
       , (all (tcIsLiftedTypeKind . tyVarKind) (tyConTyVars tc) && all argument args)
-         || (package_root && any dataConHasPromotedRetained cons
+         || (package_root
              && and (zipWith (package_argument (tyConTyVars tc) args) (tyConTyVars tc) args))
       , Just fields <- concat <$> traverse (con_fields package_root ty args) cons
       = all (field path ((tc, args) : path)) fields

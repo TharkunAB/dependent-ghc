@@ -3176,7 +3176,7 @@ expandRetainedRecordUpdate cons_ne@(con0 NE.:| _) fields supplied record_expr re
           align_payload t
             | con == base_con = t
             | otherwise       = align (instRetainedFieldType [(w, TermVarTy w0)] t)
-      pure (w0, map align_payload payloads, w_fl, p_fls, align w_orig_ty, map (fmap align) p_orig_tys)
+      pure (w0, map align_payload payloads, w_fl, p_fls, align w_orig_ty, map (\(Scaled m t) -> Scaled m (align t)) p_orig_tys)
 
     dedup_fields _ [] = []
     dedup_fields seen (entry@(fld, _) : rest)
@@ -3289,8 +3289,9 @@ genRetainedRecordUpd :: TcType -> [([LPat GhcRn], HsExpr GhcRn)] -> [LHsExpr Ghc
 genRetainedRecordUpd signature eqns args = do
     update <- newSysName (mkVarOcc "update_payload")
     let update_id = mkLocalId update ManyTy signature
+        mk_eqn :: ([LPat GhcRn], HsExpr GhcRn) -> LMatch GhcRn (LHsExpr GhcRn)
         mk_eqn (pats, rhs) =
-          mkMatch (mkPrefixFunRhs (noLocA update) noAnn) (noLocA pats) (wrapGenSpan rhs)
+          mkMatch (mkPrefixFunRhs (noLocA update :: LocatedN Name) noAnn) (noLocA pats) (wrapGenSpan rhs)
                   (noLocA emptyLocalBinds)
         binding = noLocA (genFunBind (noLocA update) (map mk_eqn eqns))
         binds = HsValBinds noAnn $ XValBindsLR $
