@@ -1108,7 +1108,10 @@ rewrite_one ty@(DepFunTy vis b body)
                               (\_ _ -> domain) lc b
        ; Reduction body_co _ <- withNativeLifting lc' b' $ rewrite_one body
        ; let co = mkDepFunCoWithVis vis vis b' (coToMCo (reductionCoercion domain)) body_co
-       ; return $! mkReduction co (coercionRKind co) }
+       -- Zonk the coercion RHS so xi satisfies Note [Rewriting] (F1): body_co
+       -- can retain filled metavariables dropped as Refl by mkTransCo.
+       ; rhs_ty <- liftTcS $ zonkTcType (coercionRKind co)
+       ; return $! mkReduction co rhs_ty }
   | otherwise
   = liftTcS $ failTcS $ TcRnRetainedQuantificationError (RetainedSolverType ty)
 
@@ -1132,8 +1135,10 @@ rewrite_one ty@ExistsTy{}
                    ; if isReflCo scoped_co
                      then return $! mkReflRedn role (lcSubstLeftRefl lc ty')
                      else if typeKind (coercionRKind scoped_co) `eqType` liftedTypeKind
-                          then let co = mkExistsCo flag role scoped_co
-                               in return $! mkReduction co (coercionRKind co)
+                          then do { let co = mkExistsCo flag role scoped_co
+                                  -- Zonk the coercion RHS so xi satisfies Note [Rewriting] (F1).
+                                  ; rhs_ty <- liftTcS $ zonkTcType (coercionRKind co)
+                                  ; return $! mkReduction co rhs_ty }
                           else return $! mkReflRedn role (lcSubstLeftRefl lc ty') }
            _ -> return $! mkReflRedn role (lcSubstLeftRefl lc ty') }
 
