@@ -2812,11 +2812,11 @@ isNativeStructuralFunctionType ty
 
 {- Note [Primitive family pattern binders]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-A closed type family equation can match the field of promoted I#, W#, or C#.
+A closed type family equation can match the field of promoted I#, W#, C#, or IS.
 It binds an erased Int#, Word#, or Char# index only in the matching immediate
 constructor field. The binder cannot occur in the right-hand side.
 These rules permit matching a known constructor application and leave a
-neutral Int, Word, or Char stuck.
+neutral Int, Word, Char, or Integer stuck.
 
 The axiom binds the variable without introducing a ForAllTy. The ordinary
 FORALL1 rule and runtime index readback keep their existing scope. See
@@ -2827,9 +2827,10 @@ GHC.Tc.Gen.HsType for source binding and GHC.Core.Lint for axiom checking.
 -- See Note [Primitive family pattern binders].
 primFamilyPatFieldKind :: Name -> Maybe Kind
 primFamilyPatFieldKind con
-  | con `hasKey` intDataConKey  = Just intPrimTy
-  | con `hasKey` wordDataConKey = Just wordPrimTy
-  | con `hasKey` charDataConKey = Just charPrimTy
+  | con `hasKey` intDataConKey       = Just intPrimTy
+  | con `hasKey` integerISDataConKey = Just intPrimTy
+  | con `hasKey` wordDataConKey      = Just wordPrimTy
+  | con `hasKey` charDataConKey      = Just charPrimTy
   | otherwise = Nothing
 
 -- | Test the kinds that require the closed-family field scope check.

@@ -479,8 +479,8 @@ addFamInstsWithHelpers helper_tycons fam_insts
 
 {- Note [Automatic FromNatural synthesis for certified Num instances]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-Under DependentTypes (and DependentTypes), a Peano datatype with
-a ground Num instance whose fromInteger method follows the certified 3-guard
+Under DependentTypes, a Peano datatype with a ground Num instance whose
+fromInteger method follows the certified 3-guard or if-then-else
 zero/successor definition can interpret type-level numerals directly without
 a separate `type instance FromNatural T n = ...` declaration.
 
@@ -567,15 +567,23 @@ synthesizeCertifiedFromNatural (Just excluded_targets) local_infos explicit_fams
       (L _ FunBind{fun_matches = MG{mg_alts = L _ [L _ match]}}, _, _)
         <- findMethodBind sel_name binds emptyPragEnv
       Match{m_pats = L _ [pat],
-            m_grhss = GRHSs _ (negative :| [zero_grhs, positive]) (L _ EmptyLocalBinds{})} <- pure match
+            m_grhss = GRHSs _ grhss (L _ EmptyLocalBinds{})} <- pure match
       n <- var_pat pat
-      (lt_test, _)      <- guarded negative
-      (eq_test, z_rhs)  <- guarded zero_grhs
-      (pos_test, s_rhs) <- guarded positive
-      guard (binary_rn n gHC_CLASSES (mkVarOcc "<") 0 lt_test)
-      guard (binary_rn n gHC_CLASSES eqClassOpOcc 0 eq_test)
-      oth <- var_expr pos_test
-      guard (getOccName oth == mkVarOcc "otherwise" && nameModule_maybe oth == Just gHC_INTERNAL_BASE)
+      (z_rhs, s_rhs) <- case grhss of
+        negative :| [zero_grhs, positive] -> do
+          (lt_test, _)      <- guarded negative
+          (eq_test, z_expr) <- guarded zero_grhs
+          (pos_test, s_expr) <- guarded positive
+          guard (binary_rn n gHC_CLASSES (mkVarOcc "<") 0 lt_test)
+          guard (binary_rn n gHC_CLASSES eqClassOpOcc 0 eq_test)
+          oth <- var_expr pos_test
+          guard (getOccName oth == mkVarOcc "otherwise" && nameModule_maybe oth == Just gHC_INTERNAL_BASE)
+          pure (z_expr, s_expr)
+        L _ (GRHS _ [] rhs) :| [] -> do
+          HsIf _ cond z_expr s_expr <- pure (strip_parens rhs)
+          guard (binary_rn n gHC_CLASSES (mkVarOcc "<=") 0 cond)
+          pure (z_expr, s_expr)
+        _ -> Nothing
       z_name <- var_expr z_rhs
       HsApp _ succ_e rec_e <- pure (strip_parens s_rhs)
       s_name <- var_expr succ_e
@@ -1612,15 +1620,23 @@ checkedSourceLiteral :: DFunId -> Id -> Type -> VarEnv EvTerm -> [TcEvBinds]
 checkedSourceLiteral dfun selector target top_evidence evs match = do
     guard (in_module num_module fromIntegerClassOpOcc selector)
     Match{m_pats = L _ [L _ (VarPat _ (L _ n))],
-          m_grhss = GRHSs _ (negative :| [zero, positive]) (L _ EmptyLocalBinds{})} <- pure match
+          m_grhss = GRHSs _ grhss (L _ EmptyLocalBinds{})} <- pure match
     guard (idType n `eqType` integerTy)
-    (lt, _) <- guarded negative
-    (eq, zero_expr) <- guarded zero
-    (yes, step_expr) <- guarded positive
-    lt_ops <- binary n gHC_CLASSES (mkVarOcc "<") 0 lt
-    eq_ops <- binary n gHC_CLASSES eqClassOpOcc 0 eq
-    HsVar _ (L _ otherwise_id) <- pure (expression yes)
-    guard (in_module gHC_INTERNAL_BASE (mkVarOcc "otherwise") otherwise_id)
+    (branch_ops, zero_expr, step_expr) <- case grhss of
+      negative :| [zero, positive] -> do
+        (lt, _) <- guarded negative
+        (eq, z_expr) <- guarded zero
+        (yes, s_expr) <- guarded positive
+        lt_ops <- binary n gHC_CLASSES (mkVarOcc "<") 0 lt
+        eq_ops <- binary n gHC_CLASSES eqClassOpOcc 0 eq
+        HsVar _ (L _ otherwise_id) <- pure (expression yes)
+        guard (in_module gHC_INTERNAL_BASE (mkVarOcc "otherwise") otherwise_id)
+        pure ((otherwise_id, Nothing) : lt_ops ++ eq_ops, z_expr, s_expr)
+      L _ (GRHS _ [] rhs) :| [] -> do
+        HsIf _ cond z_expr s_expr <- pure (expression rhs)
+        le_ops <- binary n gHC_CLASSES (mkVarOcc "<=") 0 cond
+        pure (le_ops, z_expr, s_expr)
+      _ -> Nothing
     XExpr (ConLikeTc (RealDataCon z)) <- pure (expression zero_expr)
     HsApp _ successor rec <- pure (expression step_expr)
     XExpr (ConLikeTc (RealDataCon s)) <- pure (expression successor)
@@ -1628,7 +1644,7 @@ checkedSourceLiteral dfun selector target top_evidence evs match = do
     (op, actual) <- selection target (expression convert)
     guard (op == selector && actual == dfun)
     sub_ops <- binary n num_module minusClassOpOcc 1 arg
-    pure (SourceLiteralMethod z s ((otherwise_id, Nothing) : lt_ops ++ eq_ops ++ sub_ops))
+    pure (SourceLiteralMethod z s (branch_ops ++ sub_ops))
   where
     num_module = mkGhcInternalModule (fsLit "GHC.Internal.Num")
     in_module mod occ v = getOccName v == occ && nameModule_maybe (idName v) == Just mod
@@ -1692,11 +1708,13 @@ checkedSourceLiteral dfun selector target top_evidence evs match = do
 {- Note [Certifying a source literal conversion]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 For a nonnegative literal, follow the checked implementation of the selected
-Num.fromInteger field. Its negative guard must compare the same Integer input
-with zero. That branch is unreachable and can, for example, throw Underflow.
-The zero branch must return a nullary constructor. The remaining branch must
-apply a unary constructor to the same method at the same dictionary on n - 1.
-setSourceLiteralCons checks both constructors against the result datatype.
+Num.fromInteger field. Either the 3-guard form (n < 0, n == 0, otherwise) or
+the if-then-else form (if n <= 0 then Z else S (fromInteger (n - 1))) is
+accepted. In the 3-guard form, the negative guard compares the same Integer
+input with zero and its branch is unreachable. The zero branch must return a
+nullary constructor. The remaining branch must apply a unary constructor to
+the same method at the same dictionary on n - 1. setSourceLiteralCons checks
+both constructors against the result datatype.
 
 Each Integer operation must use its GHC.Internal class selector and ground
 Integer dictionary. Follow variable evidence aliases from the zonked method

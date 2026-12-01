@@ -4664,6 +4664,8 @@ simpleUnifyCheckWithDepths id_depths caller given_eq_lvl lhs_tv rhs
       = rhs_is_bad False bound_ids (varType v) || rhs_is_bad False bound_ids (idMult v)
       | lhs_tv_is_concrete || lhs_tv_is_tyvartv || forall_ok
       = True
+      | isNativeNamedOpaqueValueId v
+      = rhs_is_bad False bound_ids (varType v) || rhs_is_bad False bound_ids (idMult v)
       | not (isNativeOpaqueValueId v || isNativeIndexFunctionId v)
       = True
       | Just d <- lookupIdTermDepth id_depths v
@@ -5493,7 +5495,7 @@ check_ty_eq_rhs_bvs under_pi bound_ids flags ty
         -> return $ PuFail (cteProblem cteConcrete)
         | is_tyvartv
         -> return $ PuFail impredicativeProblem
-        | isNativeOpaqueValueId v || isNativeIndexFunctionId v
+        | isNativeOpaqueValueId v || isNativeIndexFunctionId v || isNativeNamedOpaqueValueId v
         , term_id_in_scope v
         -> do { v_res <- check_bound_id v
               ; return (mkReflRedn Nominal . TermVarTy <$> v_res) }
@@ -5656,18 +5658,20 @@ check_ty_eq_rhs_bvs under_pi bound_ids flags ty
     seq_fail (PuFail r) _ = PuFail r
     seq_fail _ fallback   = fallback
 
-    term_id_in_scope v = case flags of
-      TEFTyFam {} -> True
-      TEFTyVar { tefTyVar_levelCheck = lc } -> case lc of
-        LC_None -> True
-        LC_Check { lc_term_depth = d, lc_id_depthsc = ids, lc_lenient = lenient } ->
-          case lookupIdTermDepth ids v of
-            Just vd -> vd <= d
-            Nothing -> lenient && isLocalId v
-        LC_Promote { lc_term_depthp = d, lc_id_depthsp = ids } ->
-          case lookupIdTermDepth ids v of
-            Just vd -> vd <= d
-            Nothing -> False
+    term_id_in_scope v
+      | isNativeNamedOpaqueValueId v = True
+      | otherwise = case flags of
+          TEFTyFam {} -> True
+          TEFTyVar { tefTyVar_levelCheck = lc } -> case lc of
+            LC_None -> True
+            LC_Check { lc_term_depth = d, lc_id_depthsc = ids, lc_lenient = lenient } ->
+              case lookupIdTermDepth ids v of
+                Just vd -> vd <= d
+                Nothing -> lenient && isLocalId v
+            LC_Promote { lc_term_depthp = d, lc_id_depthsp = ids } ->
+              case lookupIdTermDepth ids v of
+                Just vd -> vd <= d
+                Nothing -> False
 
     check_bound_id v = do
       vt_res <- check_ty_eq_rhs_bvs False bound_ids (no_break flags) (varType v)
@@ -5714,7 +5718,7 @@ check_ty_eq_rhs_bvs under_pi bound_ids flags ty
           vt_res <- check_ty_eq_rhs_bvs False bound_ids (no_break flags) (varType v)
           return (v <$ vt_res)
       | native_given = return (PuOK mempty v)
-      | isNativeOpaqueValueId v || isNativeIndexFunctionId v
+      | isNativeOpaqueValueId v || isNativeIndexFunctionId v || isNativeNamedOpaqueValueId v
       , term_id_in_scope v = check_bound_id v
       | otherwise = return $ PuFail (cteProblem cteSkolemEscape)
 
@@ -6271,6 +6275,9 @@ checkPromoteFreeVarsWithDepths occ_prob lhs_tv lhs_tv_lvl lhs_td id_depths vs
         no_promotion = not lvl_deeper && not depth_deeper
 
     check_id v
+      | isNativeNamedOpaqueValueId v
+      = checkPromoteFreeVarsWithDepths occ_prob lhs_tv lhs_tv_lvl lhs_td id_depths
+          (tyCoVarsOfTypes [varType v, idMult v])
       | isNativeOpaqueValueId v || isNativeIndexFunctionId v
       , Just vd <- lookupIdTermDepth id_depths v
       , vd <= lhs_td

@@ -61,7 +61,8 @@ import GHC.Core.FVs (exprSomeFreeVarsList)
 import GHC.Core.InstEnv (instanceDFunId, lookupUniqueInstEnv)
 import GHC.Core.Make
   ( mkCharExpr, mkConsExpr, mkCoreApp, mkCoreApps, mkCoreConWrapApps
-  , mkIntExpr, mkListExpr, mkNaturalExpr )
+  , mkIntExpr, mkIntegerExpr, mkListExpr, mkNaturalExpr, mkWordExpr )
+import GHC.Platform ( Platform, platformInIntRange, platformInWordRange )
 import GHC.Core.Predicate (getClassPredTys_maybe)
 import GHC.Core.Rules (RuleEnv, emptyRuleEnv, getRules)
 import GHC.Core.Rules.Trust (bootRuleUnit, ruleReach, trustedClosedRule)
@@ -213,6 +214,11 @@ tcDecodeClosedCallOperand owner operand = do
       return (mkNaturalExpr platform number)
     decodeScalar _ ClosedChar ty = mkCharExpr <$> isCharLitTy ty
     decodeScalar platform ClosedInt ty = mkIntExpr platform <$> closedIntLitTy ty
+    decodeScalar platform ClosedWord ty = mkWordExpr platform <$> closedWordLitTy ty
+    decodeScalar platform ClosedInteger ty = do
+      n <- closedIntegerLitTy ty
+      guard (platformInIntRange platform n)
+      pure (mkIntegerExpr platform n)
     decodeScalar _ ClosedBool ty = do
       (tc, []) <- splitTyConApp_maybe ty
       con <- isPromotedDataCon_maybe tc
@@ -221,7 +227,8 @@ tcDecodeClosedCallOperand owner operand = do
 
 -- | Scalar types with a checked runtime and promoted representation.
 -- See Note [Int values in closed calls].
-data ClosedCallScalar = ClosedNatural | ClosedChar | ClosedBool | ClosedInt
+data ClosedCallScalar
+  = ClosedNatural | ClosedChar | ClosedBool | ClosedInt | ClosedWord | ClosedInteger
 
 -- | Value shapes supported in both directions by the closed-call evaluator.
 data ClosedCallShape
@@ -275,6 +282,8 @@ closedScalarKind ClosedNatural = naturalTy
 closedScalarKind ClosedChar = charTy
 closedScalarKind ClosedBool = boolTy
 closedScalarKind ClosedInt = intTy
+closedScalarKind ClosedWord = wordTy
+closedScalarKind ClosedInteger = integerTy
 
 -- | The value of an Int in a type, 'I# n#.
 -- See Note [Int values in closed calls].
@@ -288,6 +297,34 @@ closedIntLitTy ty = do
 -- See Note [Int literals in types] in GHC.Tc.Gen.HsType.
 closedIntTy :: Integer -> Type
 closedIntTy n = mkPromotedDataConApp intDataCon [LitTy (IntPrimTyLit n)]
+
+-- | The value of a Word in a type, 'W# w##.
+closedWordLitTy :: Type -> Maybe Integer
+closedWordLitTy ty = do
+  (tc, [LitTy (WordPrimTyLit w)]) <- splitTyConApp_maybe ty
+  con <- isPromotedDataCon_maybe tc
+  w <$ guard (con == wordDataCon)
+
+-- | The type of a Word value, 'W# w##, within target Word range.
+closedWordTy :: Platform -> Integer -> Maybe Type
+closedWordTy platform w
+  | platformInWordRange platform w
+  = Just (mkPromotedDataConApp wordDataCon [LitTy (WordPrimTyLit w)])
+  | otherwise = Nothing
+
+-- | The value of a small Integer in a type, 'IS n#.
+closedIntegerLitTy :: Type -> Maybe Integer
+closedIntegerLitTy ty = do
+  (tc, [LitTy (IntPrimTyLit n)]) <- splitTyConApp_maybe ty
+  con <- isPromotedDataCon_maybe tc
+  n <$ guard (con == integerISDataCon)
+
+-- | The type of a small Integer value, 'IS n#, within target Int range.
+closedIntegerTy :: Platform -> Integer -> Maybe Type
+closedIntegerTy platform n
+  | platformInIntRange platform n
+  = Just (mkPromotedDataConApp integerISDataCon [LitTy (IntPrimTyLit n)])
+  | otherwise = Nothing
 
 {- Note [Int values in closed calls]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -671,6 +708,8 @@ closedScalar ty
   | ty `tcEqType` charTy = Just ClosedChar
   | ty `tcEqType` boolTy = Just ClosedBool
   | ty `tcEqType` intTy = Just ClosedInt
+  | ty `tcEqType` wordTy = Just ClosedWord
+  | ty `tcEqType` integerTy = Just ClosedInteger
   | otherwise = Nothing
 
 ordinaryClosedTyCon :: TyCon -> [Type] -> Bool
@@ -993,7 +1032,8 @@ tcPrepareClosedResult name result_kind = do
       Left exn -> bad (displayException exn)
       Right Nothing -> bad "Compile-time evaluation exceeded the time limit."
       Right (Just rendered) -> pure rendered
-    case decodeClosedCallResult shape rendered of
+    platform <- targetPlatform <$> getDynFlags
+    case decodeClosedCallResult platform shape rendered of
       Just ty | typeKind ty `tcEqType` result_kind -> return ty
       _ -> bad "The value returned by the interpreter does not match the checked result type."
   where
@@ -1433,8 +1473,8 @@ closedMethodProof env selector free
   | otherwise = pure Nothing
 
 -- | Decode the canonical response from the interpreter.
-decodeClosedCallResult :: ClosedCodec -> String -> Maybe Type
-decodeClosedCallResult (ClosedCodec shape nodes) rendered = case shape of
+decodeClosedCallResult :: Platform -> ClosedCodec -> String -> Maybe Type
+decodeClosedCallResult platform (ClosedCodec shape nodes) rendered = case shape of
   ClosedScalar scalar -> decodeScalar scalar False rendered
   ClosedScalarList scalar -> decodeScalar scalar True rendered
   _ -> do
@@ -1544,24 +1584,26 @@ decodeClosedCallResult (ClosedCodec shape nodes) rendered = case shape of
       return (value, rest)
 
     decodeScalar scalar is_list = case scalar of
-      ClosedNatural -> decodeLiteral scalar is_list (mkNumLitTy . toInteger @Natural)
-      ClosedChar -> decodeLiteral scalar is_list mkCharLitTy
-      ClosedBool -> decodeLiteral scalar is_list promoteBool
-      ClosedInt -> decodeLiteral scalar is_list closedIntTy
+      ClosedNatural -> decodeLiteral scalar is_list (Just . mkNumLitTy . toInteger @Natural)
+      ClosedChar -> decodeLiteral scalar is_list (Just . mkCharLitTy)
+      ClosedBool -> decodeLiteral scalar is_list (Just . promoteBool)
+      ClosedInt -> decodeLiteral scalar is_list (Just . closedIntTy)
+      ClosedWord -> decodeLiteral scalar is_list (closedWordTy platform)
+      ClosedInteger -> decodeLiteral scalar is_list (closedIntegerTy platform)
 
     promoteBool b = mkTyConTy (if b then promotedTrueDataCon else promotedFalseDataCon)
 
-    decodeLiteral :: (Read a, Show a) => ClosedCallScalar -> Bool -> (a -> Type)
+    decodeLiteral :: (Read a, Show a) => ClosedCallScalar -> Bool -> (a -> Maybe Type)
                   -> String -> Maybe Type
     decodeLiteral scalar is_list promote
-      | is_list = decodeCanonical (mkPromotedListTy (closedScalarKind scalar) . map promote)
+      | is_list = decodeCanonical (fmap (mkPromotedListTy (closedScalarKind scalar)) . traverse promote)
       | otherwise = decodeCanonical promote
 
-    decodeCanonical :: (Read a, Show a) => (a -> Type) -> String -> Maybe Type
+    decodeCanonical :: (Read a, Show a) => (a -> Maybe Type) -> String -> Maybe Type
     decodeCanonical promote input = do
       value <- readMaybe input
       guard (show value == input)
-      return (promote value)
+      promote value
 
 {- Note [Closed results with an existential witness]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
