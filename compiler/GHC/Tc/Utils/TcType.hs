@@ -2541,16 +2541,34 @@ pSizeTypeX bvs (TyVarTy tv)
 pSizeTypeX _   (LitTy {})                = pSizeOne
 pSizeTypeX bvs (TyConApp tc tys)         = pSizeTyConAppX bvs tc tys
 pSizeTypeX bvs (AppTy fun arg)           = pSizeTypeX bvs fun `addPSize` pSizeTypeX bvs arg
-pSizeTypeX bvs (FunTy _ ma w arg res)    = pSizeTypeX bvs ma `addPSize` pSizeTypeX bvs w `addPSize` pSizeTypeX bvs arg `addPSize`
+pSizeTypeX bvs (FunTy _ ma w arg res)    = pSizeMaX bvs ma `addPSize` pSizeTypeX bvs w `addPSize` pSizeTypeX bvs arg `addPSize`
                                            pSizeTypeX bvs res
 pSizeTypeX bvs (ExistsTy _ tv body)     = pSizeTypeX bvs (tyVarKind tv) `addPSize`
                                            pSizeTypeX (bvs `extendVarSet` tv) body
   -- See Note [Existential types in instance arguments].
-pSizeTypeX bvs (ForAllTy ma (Bndr tv _) ty) = pSizeTypeX bvs ma `addPSize`
+pSizeTypeX bvs (ForAllTy ma (Bndr tv _) ty) = pSizeMaX bvs ma `addPSize`
                                            pSizeTypeX bvs (tyVarKind tv) `addPSize`
                                            pSizeTypeX (bvs `extendVarSet` tv) ty
 pSizeTypeX bvs (CastTy ty _)             = pSizeTypeX bvs ty
 pSizeTypeX _   (CoercionTy {})           = pSizeOne
+
+-- | Paterson size of the matchability of an arrow or a forall.
+-- See Note [Matchability in the Paterson size].
+pSizeMaX :: VarSet -> Type -> PatersonSize
+pSizeMaX bvs ma
+  | noFreeVarsOfType ma = pSizeZero
+  | otherwise           = pSizeTypeX bvs ma
+
+{- Note [Matchability in the Paterson size]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Each FunTy and ForAllTy has a matchability (see Note [Forall matchability
+metadata] in GHC.Core.TyCo.Rep). The user does not usually write it. A closed
+matchability, such as U or M, adds nothing to the Paterson size. Then a type
+without matchability variables has the same size as in GHC without the
+matchability field, and the termination checks accept the same programs
+(test T15473). A matchability that mentions a type variable counts like any
+other type, so that the variable check still sees the variable.
+-}
 
 pSizeTypesX :: VarSet -> PatersonSize -> [Type] -> PatersonSize
 pSizeTypesX bvs sz tys = foldr (addPSize . pSizeTypeX bvs) sz tys
