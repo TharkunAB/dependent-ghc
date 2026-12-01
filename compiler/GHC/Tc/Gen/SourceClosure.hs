@@ -104,7 +104,7 @@ import GHC.Types.Tickish (GenTickish(Breakpoint))
 import GHC.Types.TyThing (TyThing(AConLike, ATyCon, AnId), implicitTyConThings)
 import GHC.Types.TypeEnv (TypeEnv, lookupTypeEnv, typeEnvElts, typeEnvIds)
 import GHC.Types.Unique (hasKey)
-import GHC.Types.Unique.Set (addOneToUniqSet, elementOfUniqSet, emptyUniqSet, mkUniqSet, unionUniqSets)
+import GHC.Types.Unique.Set (addOneToUniqSet, elementOfUniqSet, emptyUniqSet, mkUniqSet, nonDetEltsUniqSet, unionUniqSets)
 import GHC.Types.Var
   ( ForAllTyFlag(Inferred, Specified), TyVar, Var, VarBndr(Bndr), eqForAllVis, isCoVar, isId
   , isLocalId, isTyVar, mkTyVar, mkTyVarBinders, setIdDetails, varType )
@@ -652,6 +652,9 @@ indexedFields pat = go pat []
 
 indexedAlt :: Id -> DC.DataCon -> [Var] -> Maybe (IndexedPattern, [Var])
 indexedAlt scrutinee con binders = do
+    -- Constructors with retained field binders carry dependent field types
+    -- that cannot be flattened by a plain type-variable substitution.
+    guard (null (DC.dataConRepArgBinders con))
     let kind = varType scrutinee
     (tc, args) <- splitTyConApp_maybe kind
     (universals, exs, specs, [], fields, _) <- pure (DC.dataConFullSig con)
@@ -851,6 +854,7 @@ compileIndexedCore bindings resolveTable mb_case_names mb_expected owner rhs = d
               go_scrut _ = Nothing
 
           freshAltBinders scrut_ty dc = do
+            guard (null (DC.dataConRepArgBinders dc))
             (tc, args) <- MaybeT (pure (splitTyConApp_maybe scrut_ty))
             let (univs, exs, specs, thetas, fields, _) = DC.dataConFullSig dc
             guard (tc == DC.dataConTyCon dc && null thetas && length args == length univs &&
@@ -960,7 +964,9 @@ compileIndexedCore bindings resolveTable mb_case_names mb_expected owner rhs = d
                 , any (\(_, pat) -> case pat of { IndexedConstructor{} -> True; _ -> False }) pats
                 , Just rc <- indexedResultCase (isPatErrorExpr bindings) (unwrapLocalCallbackLets expr)
                 -> pure [(pats, proofs, Right rc)]
-              Core.Case{} -> MaybeT (pure Nothing)
+              Core.Case{}
+                | isJust mb_expected -> pure [(pats, proofs, Left (unwrapLocalCallbackLets expr))]
+                | otherwise          -> MaybeT (pure Nothing)
               _ -> pure [(pats, proofs, Left (unwrapLocalCallbackLets expr))]
 
           compileExpr allow_self row_pats param_lhs_env floats val_env specialize proofs mb_exp_rhs = go floats
@@ -971,6 +977,10 @@ compileIndexedCore bindings resolveTable mb_case_names mb_expected owner rhs = d
               unwrapCast e = Just e
 
               go fl uc (Core.Cast e co) = guard (validCast co) *> go fl uc e
+              go fl _ expr@(Core.Case scrut_e bndr res_ty alts)
+                | Just (TyConApp exp_tc exp_as) <- mb_exp_rhs
+                , isJust (closedFamilyTyConCoAxiom_maybe exp_tc) =
+                    compileInlinedHelperCase fl expr scrut_e bndr res_ty alts exp_tc exp_as
               go fl uc expr
                 | Just eta_v <- peelEtaTarget expr, Just v_ty <- lookup eta_v val_env = pure (False, [], const v_ty)
                 | otherwise = do
@@ -1049,6 +1059,69 @@ compileIndexedCore bindings resolveTable mb_case_names mb_expected owner rhs = d
                     pure (False, [], const (mkTyConApp map_tc map_prefix))
               compileInlinedCb _ _ _ _ = MaybeT (pure Nothing)
 
+              -- Verify a post-Simplifier case expression that arose from
+              -- inlining a certified helper (such as maybeFinFS) around a call.
+              -- Each constructor alternative must match the expected helper
+              -- family reduced on that constructor.
+              compileInlinedHelperCase fl expr scrut_e bndr res_ty alts exp_tc exp_as = do
+                guard (varType bndr `eqType` exprType scrut_e && res_ty `eqType` exprType expr)
+                (tc, _) <- MaybeT (pure (splitTyConApp_maybe (varType bndr)))
+                guard (isRuntimeAlgTyCon tc)
+                (s_self, s_tabs, s_fn) <- go fl False scrut_e
+                let self_tc = fromMaybe header $
+                      find (\t -> tyConName t == idName owner) (nonDetEltsUniqSet (tyConsOfTypes exp_as))
+                    scrut_ty = s_fn self_tc
+                arg_idx <- MaybeT (pure (findIndex (`eqType` scrut_ty) exp_as))
+                let cons = tyConDataCons tc
+                    mb_def = listToMaybe [def_e | Core.Alt Core.DEFAULT [] def_e <- alts]
+                parsed <- fmap catMaybes $ MaybeT $ pure $ traverse (\case
+                  Core.Alt (Core.DataAlt dc) bs rhs_e | dc `elem` cons -> Just (Just (dc, (bs, rhs_e)))
+                  Core.Alt Core.DEFAULT [] _ -> Just Nothing
+                  _ -> Nothing) alts
+                guard (length parsed == length (nubBy (\a b -> fst a == fst b) parsed))
+                let leaf_vars = concatMap (indexedFields . snd) row_pats
+                alt_tabs <- fmap concat $ traverse (\dc -> do
+                  mb_branch <- case lookup dc parsed of
+                    Just (bs, rhs_e) ->
+                      if isPatErrorExpr bindings rhs_e
+                        then do
+                          refuted <- lift (isRefutedBranch bndr (varType bndr) dc leaf_vars proofs)
+                          Nothing <$ guard refuted
+                        else pure (Just (bs, rhs_e))
+                    Nothing -> do
+                      refuted <- lift (isRefutedBranch bndr (varType bndr) dc leaf_vars proofs)
+                      if refuted then pure Nothing else case mb_def of
+                        Just def_raw | not (isPatErrorExpr bindings def_raw) -> do
+                          bs <- freshAltBinders (varType bndr) dc
+                          pure (Just (bs, def_raw))
+                        _ -> MaybeT (pure Nothing)
+                  case mb_branch of
+                    Nothing -> pure []
+                    Just (bs, alt_rhs) -> do
+                      (alt_pat, alt_eqs) <- MaybeT (pure (indexedAlt bndr dc bs))
+                      alt_spec <- if null alt_eqs
+                        then pure specialize
+                        else do
+                          let step_cos = map CoVarCo alt_eqs
+                          step_sub <- MaybeT (pure (tcUnifyTys alwaysBindTv
+                            (map (specialize . coercionRKind) step_cos)
+                            (map (specialize . coercionLKind) step_cos)))
+                          pure (substTyUnchecked step_sub . specialize)
+                      (alt_pat_ty, alt_val_env) <- indexedPatternTypes alt_spec alt_pat
+                      let merged_env = (bndr, alt_pat_ty) : alt_val_env ++ [(u, alt_spec t) | (u, t) <- val_env]
+                      (a_self, a_tabs, a_fn) <-
+                        compileExpr False row_pats param_lhs_env fl merged_env alt_spec (proofs ++ alt_eqs) Nothing False
+                                    (unwrapLocalCallbackLets alt_rhs)
+                      guard (not a_self)
+                      let exp_as_at_con = [if i == arg_idx then alt_pat_ty else alt_spec a | (i, a) <- zip [0 ..] exp_as]
+                          reduced = reductionReducedType $
+                            normaliseTcAppWithFuel 2000 emptyFamInstEnvs Nominal exp_tc exp_as_at_con
+                      guard (reduced `eqType` a_fn header)
+                      pure a_tabs) cons
+                let res fam = mkTyConApp exp_tc [if i == arg_idx then s_fn fam else a | (i, a) <- zip [0 ..] exp_as]
+                guard (typeKind (res header) `eqType` specialize (exprType expr))
+                pure (s_self, s_tabs ++ alt_tabs, res)
+
               compileSelf fl uc callee expr args = case mb_pack of
                 Just (package, outer_pat) | input_v : _ <- val_params -> do
                   guard (uc && is_prenex)
@@ -1095,19 +1168,24 @@ compileIndexedCore bindings resolveTable mb_case_names mb_expected owner rhs = d
                             case pat of
                               IndexedVariable u -> (False,) <$> (guard (actual_v == u) *> lookup actual_v val_env)
                               IndexedConstructor{} -> (True,) <$> (guard (actual_v `elem` indexedFields pat) *> lookup actual_v val_env)
-                        | IndexedConstructor _ pat_con pat_src pat_fs <- pat = do
-                            unwrapped <- unwrapCast arg_e
-                            let (raw_b, ops) = Core.collectArgs unwrapped
-                            Core.Var builder <- unwrapCast raw_b
-                            (con, supplied, sub_es) <- indexedConstructor specialize builder ops
-                            guard (con == pat_con && lazyConstructor con &&
-                                   eqTypes supplied (map specialize pat_src) &&
-                                   length sub_es == length pat_fs &&
-                                   all (caseCoercion proofs) [co | Core.Coercion co <- ops])
-                            sub_res <- zipWithM checkSubterm pat_fs sub_es
-                            let (sub_dec, sub_tys) = unzip sub_res
-                            packed <- checkedPromoted con (specialize (exprType unwrapped)) supplied sub_tys
-                            pure (or sub_dec, packed)
+                        | IndexedConstructor _ pat_con pat_src pat_fs <- pat =
+                            (do unwrapped <- unwrapCast arg_e
+                                let (raw_b, ops) = Core.collectArgs unwrapped
+                                Core.Var builder <- unwrapCast raw_b
+                                (con, supplied, sub_es) <- indexedConstructor specialize builder ops
+                                guard (con == pat_con && lazyConstructor con &&
+                                       eqTypes supplied (map specialize pat_src) &&
+                                       length sub_es == length pat_fs &&
+                                       all (caseCoercion proofs) [co | Core.Coercion co <- ops])
+                                sub_res <- zipWithM checkSubterm pat_fs sub_es
+                                let (sub_dec, sub_tys) = unzip sub_res
+                                packed <- checkedPromoted con (specialize (exprType unwrapped)) supplied sub_tys
+                                pure (or sub_dec, packed))
+                            -- Descend into a proper child sub-pattern (for example,
+                            -- FS i under FS (FS i)). Because sub is strictly smaller
+                            -- than pat and checkSubterm never increases size, the
+                            -- argument strictly decreases.
+                            <|> listToMaybe [ (True, ty) | sub <- pat_fs, Just (_, ty) <- [checkSubterm sub arg_e] ]
                         | otherwise = Nothing
                       checkParam (param_v, arg_e)
                         | Just (Core.Var actual_v) <- unwrapCast arg_e
@@ -1386,7 +1464,9 @@ compileIndexedCore bindings resolveTable mb_case_names mb_expected owner rhs = d
           let isUninhabited ty = case splitTyConApp_maybe (coreFullView ty) of
                 Just (otc, oargs) -> isRuntimeAlgTyCon otc && all (DC.dataConCannotMatch oargs) (tyConDataCons otc)
                 Nothing -> False
-              field_tys = [substTyUnchecked subst (inst (scaledThing f)) | f <- fields]
+              field_tys
+                | null (DC.dataConRepArgBinders dc) = [substTyUnchecked subst (inst (scaledThing f)) | f <- fields]
+                | otherwise                         = []
               other_tys = [substTyUnchecked subst (varType v) | v <- leaf_vars, v /= scrut]
           in any isUninhabited (field_tys ++ other_tys)
 
@@ -1500,6 +1580,9 @@ publishCompiledIndexedM is_early public owner orig mb_fin helpers = runMaybeT $ 
           Just fin | null (ci_table_callees fin), not (null (ci_table_callees orig))
                    , length (ci_rows fin) == length (ci_rows orig)
                    , all (isNothing . snd) (ci_rows fin)
+                   , let fin_tcs = tyConsOfTypes [coAxBranchRHS (applyRow eq (make [])) | (eq, _) <- ci_rows fin]
+                   , not (any (\tc -> tyConName tc /= root_name && isJust (closedFamilyTyConCoAxiom_maybe tc))
+                              (nonDetEltsUniqSet fin_tcs))
                    -> (fin, [h | h <- helpers, any (\c -> idName c == idName h) (ci_table_callees fin)])
           _        -> (orig, helpers)
         branches = [applyRow eq table | (eq, _) <- ci_rows chosen]
