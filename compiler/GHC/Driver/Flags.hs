@@ -121,6 +121,8 @@ extensionDeprecation = \case
                                                  "It has never been fully implemented or adequately documented."
   LangExt.AutoDeriveTypeable                -> ExtensionFlagDeprecatedCond turnOn
                                                  "Typeable instances are created automatically for all types since GHC 8.2."
+  LangExt.CUSKs                             -> ExtensionFlagDeprecatedCond turnOn
+                                                 "Use -XStandaloneKindSignatures instead."
   LangExt.DatatypeContexts                  -> ExtensionFlagDeprecatedCond turnOn
                                                  "It was widely considered a misfeature, and has been removed from the Haskell language."
   LangExt.NullaryTypeClasses                -> ExtensionDeprecatedFor [LangExt.MultiParamTypeClasses]
