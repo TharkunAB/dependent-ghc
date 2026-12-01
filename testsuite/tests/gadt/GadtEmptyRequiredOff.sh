@@ -20,20 +20,28 @@ check() {
         test "$status" -eq 0 || { cat "$log"; return 1; }
     else
         test "$status" -eq 1 && grep -Fq "$expected" "$log" || { cat "$log"; return 1; }
-        case "$shape" in
-            SOURCE)
+        case "$shape-$name" in
+            SOURCE-explicit)
+                check_location "$log" 13:20
+                test "$(grep -Fc "$vdq" "$log")" -eq 1
+                ;;
+            SOURCE-*)
                 check_location "$log" 10:14
                 check_location "$log" 13:20
                 ;;
-            QUOTE)
+            QUOTE-explicit)
+                check_location "$log" 20:39
+                test "$(grep -Fc "$vdq" "$log")" -eq 1
+                ;;
+            QUOTE-*)
                 check_location "$log" 19:33
                 check_location "$log" 20:39
                 ;;
-            RECORD_SOURCE)
+            RECORD_SOURCE-*)
                 check_location "$log" 58:32
                 test "$(grep -Fc "$vdq" "$log")" -eq 1
                 ;;
-            RECORD_SPLICE)
+            RECORD_SPLICE-*|SPLICE_LATE-explicit)
                 test "$(grep -Fc "$vdq" "$log")" -eq 1
                 ;;
         esac
@@ -42,7 +50,12 @@ check() {
 
 for shape in SOURCE QUOTE SPLICE_LEADING SPLICE_LATE SPLICE_STRUCTURED SPLICE_GADTC TYPE_DATA TERM_REQUIRED; do
     check "$shape" default "$vdq"
-    check "$shape" explicit '' "$explicit"
+    case "$shape" in
+        # Without DependentTypes, a forall after a field has the error of GHC
+        # without the fork. RequiredTypeArguments accepts only a leading group.
+        SOURCE|QUOTE|SPLICE_LATE) check "$shape" explicit "$vdq" "$explicit" ;;
+        *) check "$shape" explicit '' "$explicit" ;;
+    esac
     check "$shape" off "$vdq" "$off"
     check "$shape" implied '' "$implied"
     check "$shape" override "$vdq" "$implied" "$off"
@@ -62,5 +75,5 @@ check SPLICE_FIELD default ''
 check SPLICE_FIELD override '' "$implied" "$off"
 check CAPTURE default ''
 check CAPTURE explicit 'term variables cannot be promoted' "$explicit"
-check CAPTURE implied '[GHC-68947]' "$implied"
+check CAPTURE implied '[GHC-45510]' "$implied"
 check CAPTURE override '' "$implied" "$off"
