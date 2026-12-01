@@ -53,7 +53,7 @@ ForAllTy ma bndr body     -- Quantifier carrying Matchability (M or U)
 - Algebraic GADT constructors can mix universal and existential `forall` binders, class and equality constraints, and visible or invisible `foreach` fields (`MkT :: forall a -> foreach (n :: Nat) -> Vec a n -> T`).
 - A retained constructor whose user quantifiers have another order than the datatype parameters gets a wrapper that reorders them, as an ordinary GADT constructor does; its worker quantifies in datatype order.
 - `DataCon` stores optional retained field binder names (`ifConArgBinders :: [Maybe IfLclName]` in interfaces) alongside `dcOrigArgTys` rather than placing runtime `Id`s in `dcExTyCoVars`.
-- Each retained field binds its runtime `Id` over subsequent field types in source order and occupies one ordinary lazy runtime slot in the heap object. The constructor result type cannot contain free field `Id`s.
+- Each retained field binds its runtime `Id` over subsequent field types in source order and occupies one ordinary lazy runtime slot in the heap object. A constructor result type can mention retained fields (for example `Cmp m (plus m (S z))`); GHC elaborates such a result index into a fresh universal parameter and a trailing `EqSpec` equality (see [IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md), entry C2).
 
 ## 3. Dependent Coercions, Roles, and Normalization
 
@@ -101,7 +101,7 @@ ForAllTy ma bndr body     -- Quantifier carrying Matchability (M or U)
 - Functions returning `Data.Kind.Type` (`f :: D -> Type`) elaborate as large eliminations whose `type` right-hand sides populate `T:f :: D -> Type`.
 - The export list of a `-XDependentTypes` module controls which equations its interface publishes (Eisenberg's thesis §4.4.6; `Note [Exporting function bodies]` in `GHC.Tc.Gen.SourceTable`). A function exported only as `f` gets a `T:f` without equations (`IfaceClosedTyFamTyCon Nothing`). An item `f (..)`, `module M` for the current module, or a missing export list keeps the equations. The owner keeps `IfSourceTableId`, so `T:f args` stays one stuck type in the defining module and in importers. The `D:T:f` axiom stays in the interface for casts in exposed unfoldings. A withheld function without a table gets `IfWithheldBodyId`; importers neither run its code nor read its unfolding in types. Import lists and re-exports do not change the published equations.
 - Closed ground calls (`GHC.Tc.Gen.Splice`) execute via bytecode in the target interpreter when no open variables appear, and open symbolic calls reduce through bounded lazy WHNF readback (`GHC.Core.OpenWhnf` and `GHC.Tc.Gen.OpenTypeEval`).
-- When at least one `TcPlugin` is active, uncertified open term calls `f args` elaborate to deterministic equationless closed type families (`U:<occ>`) instead of failing immediately, allowing solver plugins to test, rewrite, or refute open equalities.
+- Under `-XDependentTypes` or when at least one `TcPlugin` is active, uncertified open term calls `f args` elaborate to deterministic equationless closed type families (`U:<occ>`) instead of failing immediately. These opaque heads compare equal only to themselves and allow solver plugins to test, rewrite, or refute open equalities.
 
 ## 7. Interface Serialization (`.hi` and `.hie`)
 
