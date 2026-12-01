@@ -7,7 +7,7 @@ Proxy (* -> *)
 Proxy (* %'Unmatchable -> *)
 Proxy ((* %'Unmatchable -> *) -> *)
 Proxy ((* -> *) -> *)
-* -> *
+* %'Matchable -> *
 * %'Matchable -> *
 True
 True

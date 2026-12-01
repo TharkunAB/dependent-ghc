@@ -8,9 +8,6 @@ import GHC.Matchability (M, U)
 import LaterMatchability (ForwardBox, KnownListCallback, Map, Recipe)
 import PromotedEndo (Endo(Endo))
 
-type Apply f a = f a
-type BadApplyOff = Apply KnownListCallback Bool
-
 type Holder :: ((Bool %M -> Bool %M -> Type) %M -> Endo @M @M Bool) -> Type
 data Holder f
 type BadEndo1 = Holder ('Endo @U)
