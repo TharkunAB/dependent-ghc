@@ -22,7 +22,7 @@ module GHC.Rename.HsType (
         lookupField, mkHsOpTyRn,
         rnLTyVar, classifyTypeCasePattern, warnPunnedTypeSyntax, warnPunnedTyConSyntax,
 
-        rnHsConDeclField, rnRetainedSigType,
+        rnHsConDeclField, rnRetainedSigType, rnRetainedGadtSuffix,
         isInferredForEachBndr, splitForEachBndrModifiers,
         rnWithRetainedAliases,
 
@@ -389,6 +389,12 @@ rnRetainedSigType :: HsDocContext -> LHsType GhcPs
                   -> RnM (LHsType GhcRn, FreeNames)
 rnRetainedSigType doc = rnRetainedSigTypeWith (mkTyKiEnv doc TypeLevel RnTypeBody)
 
+-- | Rename retained telescopes and annotated fields in a GADT constructor suffix.
+-- See Note [Late GADT field annotations].
+rnRetainedGadtSuffix :: HsDocContext -> LHsType GhcPs
+                     -> RnM (LHsType GhcRn, FreeNames)
+rnRetainedGadtSuffix doc = rnRetainedSigTypeWith (mkTyKiEnv doc TypeLevel RnGadtSuffix)
+
 -- | Preserve the splice continuation while traversing a retained telescope.
 rnRetainedSigTypeWith :: RnTyKiEnv -> LHsType GhcPs
                      -> RnM (LHsType GhcRn, FreeNames)
@@ -401,12 +407,26 @@ rnRetainedSigTypeWith env (L loc (HsQualTy _ ctxt body))
        ; (body', body_fvs) <- rnRetainedSigTypeWith env body
        ; pure (L loc (HsQualTy noExtField ctxt' body'), ctxt_fvs `plusFN` body_fvs) }
 rnRetainedSigTypeWith env (L loc (HsFunTy x mult arg res))
+  -- See Note [Late GADT field annotations].
+  | RnGadtSuffix <- rtke_what env
+  , field <- mkConDeclField mult arg
+  , cdf_bang field /= NoSrcStrict || cdf_unpack field /= NoSrcUnpack
   = setSrcSpanA loc $
-    do { (arg', arg_fvs) <- rnRetainedSigTypeWith env arg
+    do { (field', fvs1) <- rnHsConDeclFieldTyKi (env { rtke_what = RnTypeBody }) field
+       ; (res', fvs2) <- rnRetainedSigTypeWith env res
+       ; let arg' = L (getLoc arg) (XHsType (HsGadtFieldRn field'))
+       ; pure (L loc (HsFunTy x (cdf_multiplicity field') arg' res'),
+               fvs1 `plusFN` fvs2) }
+  | otherwise
+  = setSrcSpanA loc $
+    do { (arg', arg_fvs) <- rnRetainedSigTypeWith field_env arg
        ; (res', res_fvs) <- rnRetainedSigTypeWith env res
-       ; (mult', mult_fvs) <- rnHsModifiedFunArrWith (rnModifier env) mult
+       ; (mult', mult_fvs) <- rnHsModifiedFunArrWith (rnModifier field_env) mult
        ; pure (L loc (HsFunTy x mult' arg' res'),
                plusFNs [arg_fvs, res_fvs, mult_fvs]) }
+  where
+    field_env | RnGadtSuffix <- rtke_what env = env { rtke_what = RnTypeBody }
+              | otherwise = env
 rnRetainedSigTypeWith env (L loc (HsForEachTy x bndrs body))
   = setSrcSpanA loc $
     do { ((bndrs', body'), fvs) <-
@@ -463,8 +483,10 @@ rnRetainedTelescope env rn_body bndrs body
                ; pure ((bndr' : rest', body'), plusFNs [mod_fvs, domain_fvs, body_fvs]) }
           _ -> failWithTc $ TcRnRetainedQuantificationError RetainedBinderNeedsName
       where
+        domain_env | RnGadtSuffix <- rtke_what env = env { rtke_what = RnTypeBody }
+                   | otherwise = env
         rn_bndr_kind (HsBndrKind _ domain) = do
-          (domain', domain_fvs) <- rnLHsTyKi env domain
+          (domain', domain_fvs) <- rnLHsTyKi domain_env domain
           pure (HsBndrKind noExtField domain', domain_fvs)
         rn_bndr_kind (HsBndrNoKind _) =
           pure (HsBndrNoKind noExtField, emptyFNs)
@@ -1068,11 +1090,12 @@ rnLHsTyKi env (L loc ty)
        ; return (L loc ty', fvs) }
   where
     env' | RnGadtSuffix <- rtke_what env = case ty of
-             HsForAllTy{} -> env
-             HsQualTy{}   -> env
-             HsFunTy{}    -> env
-             HsParTy{}    -> env
-             _            -> env { rtke_what = RnTypeBody }
+             HsForAllTy{}  -> env
+             HsForEachTy{} -> env
+             HsQualTy{}    -> env
+             HsFunTy{}     -> env
+             HsParTy{}     -> env
+             _             -> env { rtke_what = RnTypeBody }
          | otherwise = env
 
 rnHsTyKi :: RnTyKiEnv -> HsType GhcPs -> RnM (HsType GhcRn, FreeNames)

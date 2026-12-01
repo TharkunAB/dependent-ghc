@@ -6,7 +6,7 @@
 -}
 
 module GHC.Tc.Validity (
-  Rank(..), UserTypeCtxt(..), checkValidType, checkValidMonoType,
+  Rank(..), UserTypeCtxt(..), checkValidType, checkValidTypeWithIndices, checkValidMonoType,
   reportWrittenPartialFamily,
   checkValidTheta, checkConstrainedSignature, checkAssociatedFamilyCoverage,
   checkStandaloneFamilyCoverage,
@@ -381,7 +381,12 @@ checkValidType :: UserTypeCtxt -> Type -> TcM ()
 -- Assumes argument is well-kinded;
 --    that is, checkValidType doesn't need to do kind checking
 -- Not used for instance decls; checkValidInstance instead
-checkValidType ctxt ty
+checkValidType = checkValidTypeWithIndices emptyVarSet
+
+-- | Like 'checkValidType', with retained runtime indices and dictionaries
+-- that are already in scope from an enclosing signature.
+checkValidTypeWithIndices :: VarSet -> UserTypeCtxt -> Type -> TcM ()
+checkValidTypeWithIndices indices ctxt ty
   = do { traceTc "checkValidType" (ppr ty <+> text "::" <+> ppr (typeKind ty))
        ; rankn_flag  <- xoptM LangExt.RankNTypes
        ; impred_flag <- xoptM LangExt.ImpredicativeTypes
@@ -435,7 +440,7 @@ checkValidType ctxt ty
        ; expand <- initialExpandMode
        ; let ve = ValidityEnv{ ve_tidy_env = env, ve_ctxt = ctxt
                              , ve_rank = rank, ve_expand = expand
-                             , ve_indices = emptyVarSet, ve_imported_synonym = False
+                             , ve_indices = indices, ve_imported_synonym = False
                              , ve_partial_family_hint = True
                              , ve_instance_pat = Nothing }
 
@@ -445,7 +450,8 @@ checkValidType ctxt ty
        ; checkNoErrs $
          do { -- See Note [Validity of retained binders].
               mapM_ (check_retained_index ve)
-                [v | v <- fvs, isId v, not (isCoVar v)]
+                [v | v <- fvs, isId v, not (isCoVar v)
+                   , not (isNativeClassDictionaryId v && v `elemVarSet` indices)]
             ; check_type ve ty
             ; checkConstrainedSignature ctxt ty
             ; checkUserTypeError ctxt ty

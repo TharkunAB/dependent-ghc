@@ -4073,31 +4073,39 @@ nativeIndexedGadtSpecs_maybe = eligible True
       | let tc = dataConTyCon con
       , isVanillaAlgTyCon tc, isBoxedDataTyCon tc
       , null (dataConRepArgBinders con)
-      , (_, exs, specs, [], fields, _) <- dataConFullSig con
+      , (univs, exs, specs, [], fields, _) <- dataConFullSig con
       , all isTyVar exs, null (dataConStupidTheta con)
       , dataConRepArity con == length specs + length fields
       , all (\(Scaled mult ty) -> (isOneTy mult || isManyTy mult) && isNativeOpaqueValueType ty) fields
       , all (not . isBanged) (dataConImplBangs con)
+      , all (\spec -> tyVarKind (eqSpecTyVar spec) `eqType` typeKind (eqSpecType spec)) specs
+      , all (\tv -> all (not . anyFreeVarsOfType (== tv) . varType) (univs ++ exs))
+            (map eqSpecTyVar specs)
       , case specs of
           [] -> not (null exs)
                 || (allow_ordinary &&
                     (any supports_ordinary_sibling (tyConDataCons tc) ||
                      isNativeOpaqueOrdinaryCon con))
-          [spec] -> not (null fields) || not (null exs) || noFreeVarsOfType (eqSpecType spec)
-                    || isNativeIndexedDiagonalCon con
-          _ -> False
+          _  -> not (null fields) || not (null exs)
+                || all (noFreeVarsOfType . eqSpecType) specs
+                || isNativeIndexedDiagonalCon con
       = Just specs
       | otherwise = Nothing
 
     supports_ordinary_sibling = isJust . eligible False
 
--- | Identify a nullary branch that needs diagonal index evidence.
+-- | Identify a nullary branch whose result equalities mention universal variables.
 -- See Note [Native indexed branch evidence].
 isNativeIndexedDiagonalCon :: DataCon -> Bool
 isNativeIndexedDiagonalCon con
-  | (universals, [], [spec], [], [], _) <- dataConFullSig con
-  , Just rhs <- getTyVar_maybe (eqSpecType spec)
-  = rhs /= eqSpecTyVar spec && rhs `elem` universals
+  | (universals, [], specs@(_ : _), [], [], _) <- dataConFullSig con
+  , let eq_tvs = map eqSpecTyVar specs
+        non_eq_univs = [tv | tv <- universals, tv `notElem` eq_tvs]
+        mentions_univ spec
+          = not (noFreeVarsOfType (eqSpecType spec))
+            && not (anyFreeVarsOfType (`notElem` non_eq_univs) (eqSpecType spec))
+  = any mentions_univ specs
+    && all (\spec -> noFreeVarsOfType (eqSpecType spec) || mentions_univ spec) specs
   | otherwise = False
 
 {- Note [Native indexed branch evidence]
@@ -4107,6 +4115,13 @@ and the actual head and tail fields. Use the constructor's user argument
 order to form the promoted constructor at Vec a (S m). Lift co through
 Vec and cast the constructor back to the scrutinee kind Vec a n. A final
 CoVar proves that the actual scrutinee is that constructor.
+
+A constructor can also refine two or more universal indices at once, such as
+TNil :: Thin Zero Zero or TKeep :: Thin m n -> Thin (Succ m) (Succ n). Each
+EqSpec must be homogeneous, and no refined universal can occur in the kind of
+any universal or existential binder. Lift every bound nominal EqSpec coercion
+through the type constructor to build the single kind cast back to the
+scrutinee domain.
 
 Scope the ordinary binders before the virtual proof. Core Lint derives
 both endpoints from the strict case and the exact ordinary binders.

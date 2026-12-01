@@ -190,6 +190,7 @@ import GHC.Types.Error (mkPlainError, getErrorMessages)
 import GHC.Types.TypeEnv (TypeEnv, lookupTypeEnv)
 import GHC.Types.Var.Env
 import GHC.Types.Basic
+import GHC.Types.SourceText ( SourceText(NoSourceText) )
 import GHC.Types.SrcLoc
 import GHC.Types.Unique.FM (listToUFM_Directly)
 import GHC.Types.Unique.Supply
@@ -1382,10 +1383,11 @@ tcCheckRetainedConType :: Bool
                       -> Bool -- ^ Permit retained fields to determine the result indices
                       -> Bool -- ^ Permit an equality context after the last field
                       -> (HsModifiedFunArr GhcRn -> TcM Mult)
-                      -> LHsType GhcRn -> TcM ([Maybe Id], TcType)
+                      -> LHsType GhcRn -> TcM ([Maybe Id], [HsSrcBang], TcType)
 tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
   = go allow_result typeLevelMode
   where
+    unbanged = HsSrcBang NoSourceText NoSrcUnpack NoSrcStrict
     valid_field_domain ty = not validate_domain || Core.isNativeRetainedGadtFieldType ty
     go allow mode (L _ (HsParTy _ body)) = go allow mode body
     go allow mode (L loc (HsForEachTy ann bndrs body))
@@ -1396,11 +1398,18 @@ tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
            ; bind_indices allow vis mode bndrs body }
     go allow mode (L loc (HsFunTy _ mult arg res))
       = setSrcSpanA loc $
-        do { arg_ty <- tc_check_lhs_type mode arg liftedTypeKind
+        do { let (arg_ty_hs, arg_bang@(HsSrcBang _ unpack _)) = case unLoc arg of
+                   XHsType (HsGadtFieldRn field) ->
+                     (cdf_type field, HsSrcBang NoSourceText (cdf_unpack field) (cdf_bang field))
+                   _ -> (arg, unbanged)
+           ; when (isSrcUnpacked unpack) $
+               failWithTc $ TcRnRetainedQuantificationError RetainedPackageDeclaration
+           ; arg_ty <- tc_check_lhs_type mode arg_ty_hs liftedTypeKind
            ; mult_ty <- tc_field_mult mult
            ; let independent = not (anyFreeVarsOfType isId mult_ty)
-           ; (binders, body_ty) <- go (allow && independent) mode res
-           ; return (Nothing : binders, tcMkVisFunTy unmatchableDataConTy mult_ty arg_ty body_ty) }
+           ; (binders, bangs, body_ty) <- go (allow && independent) mode res
+           ; return (Nothing : binders, arg_bang : bangs,
+                     tcMkVisFunTy unmatchableDataConTy mult_ty arg_ty body_ty) }
     -- An erased type binder after a field, invisible (forall b.) or required
     -- (forall b ->). Its kind can mention the fields.
     -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
@@ -1408,19 +1417,19 @@ tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
       | allow_context
       = setSrcSpanA loc $
         tcExtendIdEnv (nonDetNameEnvElts (mode_indices mode)) $
-        do { (tvbs, (binders, body_ty)) <- tcTKTelescope mode tele (go allow mode body)
+        do { (tvbs, (binders, bangs, body_ty)) <- tcTKTelescope mode tele (go allow mode body)
            -- The binder is existential: it cannot occur in the result.
            ; when (any ((`elemVarSet` tyCoVarsOfType (final_result body_ty)) . binderVar . snd) tvbs) $
                failWithTc $ TcRnRetainedQuantificationError RetainedConLateResultBinder
-           ; return (binders, mkForAllTys tvbs body_ty) }
+           ; return (binders, bangs, mkForAllTys tvbs body_ty) }
     go _ _ (L loc HsForAllTy{}) = quantifier_after_field loc
     -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
     go allow mode (L loc (HsQualTy _ ctxt body))
       | allow_context
       = setSrcSpanA loc $
         do { preds <- mapM (field_equality mode) (hsc_ctxt (unLoc ctxt))
-           ; (binders, res_ty) <- go allow mode body
-           ; return (binders, tcMkPhiTy preds res_ty) }
+           ; (binders, bangs, res_ty) <- go allow mode body
+           ; return (binders, bangs, tcMkPhiTy preds res_ty) }
     go _ _ (L loc HsQualTy{})   = quantifier_after_field loc
     go allow mode body@(L loc _)
       = setSrcSpanA loc $
@@ -1434,7 +1443,7 @@ tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
                                else pure res_ty
                   ; unless (allow && retained_result mode checked) $
                       failWithTc $ TcRnRetainedQuantificationError (RetainedConstructorResult checked) }
-           ; return ([], res_ty) }
+           ; return ([], [], res_ty) }
 
     final_result (DepFunTy _ _ body)          = final_result body
     final_result (FunTy { ft_res = body })    = final_result body
@@ -1493,9 +1502,9 @@ tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
                      mode' = mode { mode_indices = extendNameEnv (mode_indices mode) name index }
                      vis'  | isInvisibleDepFunFlag vis, isInferredForEachBndr bndr = DepFunInferred
                            | otherwise = vis
-               ; (binders, body_ty) <- tcExtendTermScopeBinders [index] $
-                                         bind_indices allow vis mode' rest body
-               ; return (Just index : binders, mkDepFunTyWithVis vis' index body_ty) }
+               ; (binders, bangs, body_ty) <- tcExtendTermScopeBinders [index] $
+                                                bind_indices allow vis mode' rest body
+               ; return (Just index : binders, unbanged : bangs, mkDepFunTyWithVis vis' index body_ty) }
           HsTvb _ () (HsBndrWildCard _) (HsBndrKind _ domain)
             | isInvisibleDepFunFlag vis ->
               do { domain_ty <- tcRetainedBinderDomain valid_field_domain mode domain
@@ -1503,26 +1512,26 @@ tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
                  ; let index = mark_bndr (mkLocalId sys_name ManyTy domain_ty)
                        vis'  | isInferredForEachBndr bndr = DepFunInferred
                              | otherwise                 = DepFunInvisible
-                 ; (binders, body_ty) <- tcExtendTermScopeBinders [index] $
-                                           bind_indices allow vis mode rest body
-                 ; return (Just index : binders, mkDepFunTyWithVis vis' index body_ty) }
+                 ; (binders, bangs, body_ty) <- tcExtendTermScopeBinders [index] $
+                                                  bind_indices allow vis mode rest body
+                 ; return (Just index : binders, unbanged : bangs, mkDepFunTyWithVis vis' index body_ty) }
             | otherwise ->
               do { domain_ty <- tc_check_lhs_type mode domain liftedTypeKind
-                 ; (binders, body_ty) <- bind_indices allow vis mode rest body
-                 ; return (Nothing : binders, tcMkVisFunTy unmatchableDataConTy ManyTy domain_ty body_ty) }
+                 ; (binders, bangs, body_ty) <- bind_indices allow vis mode rest body
+                 ; return (Nothing : binders, unbanged : bangs, tcMkVisFunTy unmatchableDataConTy ManyTy domain_ty body_ty) }
           HsTvb _ () (HsBndrVar _ (L _ name)) (HsBndrNoKind _) ->
             do { domain_meta <- newFlexiTyVarTy liftedTypeKind
                ; let temp_index = mark_bndr (mkLocalId name ManyTy domain_meta)
                      mode' = mode { mode_indices = extendNameEnv (mode_indices mode) name temp_index }
-               ; (binders, raw_body_ty) <- tcExtendTermScopeBinders [temp_index] $
-                                             bind_indices allow vis mode' rest body
+               ; (binders, bangs, raw_body_ty) <- tcExtendTermScopeBinders [temp_index] $
+                                                    bind_indices allow vis mode' rest body
                ; domain_ty <- liftZonkM (zonkTcType domain_meta)
                ; unless (valid_field_domain domain_ty) $
                    failWithTc $ TcRnRetainedQuantificationError (RetainedUnsupportedDomain domain_ty)
                ; body_ty0 <- liftZonkM (zonkTcType raw_body_ty)
                ; let index = mark_bndr (mkLocalId name ManyTy domain_ty)
                      body_ty = replaceTermVarInType temp_index (TermVarTy index) body_ty0
-               ; return (Just index : binders, mkDepFunTyWithVis vis index body_ty) }
+               ; return (Just index : binders, unbanged : bangs, mkDepFunTyWithVis vis index body_ty) }
           _ -> failWithTc $ TcRnRetainedQuantificationError RetainedBinderCount
 
     unsupported loc = setSrcSpanA loc $
@@ -12976,7 +12985,9 @@ tc_lhs_kind_sig mode ctxt hs_kind
          --      it's crucial that the kind we instantiate is fully zonked,
          --      else we may fail to substitute properly
 
-       ; checkValidType ctxt kind
+       ; indices <- liftZonkM $ mapM zonkId
+                      (nonDetNameEnvElts (mode_indices mode) ++ mode_dictionaries mode)
+       ; checkValidTypeWithIndices (mkVarSet indices) ctxt kind
        ; traceTc "tcLHsKindSig2" (ppr kind)
        ; return kind }
 

@@ -3945,7 +3945,7 @@ rnConDecl _ decl@(ConDeclGADT { con_names   = names
         ; (new_res_ty, fvs3) <-
             if hsHasForEachTy (unLoc res_ty)
             then do { enabled <- xoptM LangExt.DependentTypes
-                    ; if enabled then rnRetainedSigType ctxt res_ty
+                    ; if enabled then rnRetainedGadtSuffix ctxt res_ty
                                  else rnLHsType ctxt res_ty }
             else case HsDecls.splitGadtInterior args res_ty of
                    Just{} -> rnLHsGadtSuffix ctxt res_ty

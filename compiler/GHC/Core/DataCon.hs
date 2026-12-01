@@ -1497,8 +1497,8 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs name declared_infix p
         && valid_record && isVanillaAlgTyCon rep_tycon
         && not (isTypeDataTyCon rep_tycon)
         && isLiftedTypeKind (tyConResKind rep_tycon)
-        && all lazy_src arg_stricts
-        && all lazy_impl impl_bangs && not (any isMarkedStrict str_marks)
+        && all non_unpack_src arg_stricts
+        && all non_unpack_impl impl_bangs
         && valid_fields emptyVarSet arg_binders orig_arg_tys
         && valid_result
 
@@ -1543,10 +1543,10 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs name declared_infix p
         univ_set = mkVarSet univ_tvs
         ex_set   = mkVarSet ex_tvs
 
-    lazy_src (HsSrcBang _ unpack strict)
-      = not (isSrcUnpacked unpack) && not (isSrcStrict strict)
-    lazy_impl HsLazy = True
-    lazy_impl _      = False
+    non_unpack_src (HsSrcBang _ unpack _) = not (isSrcUnpacked unpack)
+    non_unpack_impl HsLazy       = True
+    non_unpack_impl (HsStrict _) = True
+    non_unpack_impl HsUnpack{}   = False
 
     valid_fields _ [] [] = True
     valid_fields scope (mb : bs) (Scaled mult ty : tys)
@@ -1570,11 +1570,14 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs name declared_infix p
       | otherwise = True
 
     valid_indexed_con tc dc
-      | (_, exs, specs, [], fields, _) <- dataConFullSig dc
+      | (univs, exs, specs, [], fields, _) <- dataConFullSig dc
       , all isTyVar exs
       , null (dataConStupidTheta dc)
       , dataConRepArity dc == length specs + length fields
       , all (not . isBanged) (dataConImplBangs dc)
+      , all (\spec -> tyVarKind (eqSpecTyVar spec) `eqType` typeKind (eqSpecType spec)) specs
+      , all (\tv -> all (not . anyFreeVarsOfType (== tv) . varType) (univs ++ exs))
+            (map eqSpecTyVar specs)
       = case specs of
           [] -> not (null exs)
                 || any (\c -> not (null (dcEqSpec c)) || not (null (dataConExTyCoVars c)))
@@ -1582,15 +1585,20 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs name declared_infix p
                 || (all (\c -> isVanillaDataCon c && null (dataConRepArgBinders c)
                                && isNothing (dataConWrapId_maybe c)) (tyConDataCons tc)
                     && not (isNativeIndexType (mkTyConApp tc (mkTyVarTys (tyConTyVars tc)))))
-          [spec] -> not (null fields) || not (null exs) || noFreeVarsOfType (eqSpecType spec)
-                    || is_diagonal dc spec
-          _ -> False
+          _  -> not (null fields) || not (null exs)
+                || all (noFreeVarsOfType . eqSpecType) specs
+                || is_diagonal dc
       | otherwise = False
 
-    is_diagonal dc spec
-      | (univs, [], [_], [], [], _) <- dataConFullSig dc
-      , Just rhs <- getTyVar_maybe (eqSpecType spec)
-      = rhs /= eqSpecTyVar spec && rhs `elem` univs
+    is_diagonal dc
+      | (univs, [], specs@(_ : _), [], [], _) <- dataConFullSig dc
+      , let eq_tvs = map eqSpecTyVar specs
+            non_eq_univs = [tv | tv <- univs, tv `notElem` eq_tvs]
+            mentions_univ spec
+              = not (noFreeVarsOfType (eqSpecType spec))
+                && not (anyFreeVarsOfType (`notElem` non_eq_univs) (eqSpecType spec))
+      = any mentions_univ specs
+        && all (\spec -> noFreeVarsOfType (eqSpecType spec) || mentions_univ spec) specs
       | otherwise = False
 
     is_vanilla = null ex_tvs && null eq_spec && null theta && null tele_bndrs
@@ -1794,6 +1802,7 @@ promotedRetainedFields :: DataCon -> Maybe [(Maybe Id, Type)]
 promotedRetainedFields con
   | binders@(Just witness : rest) <- dataConRepArgBinders con
   , null (dcTeleBndrs con)
+  , all (not . isBanged) (dataConImplBangs con)
   , (univs, [], [], [], fields@(Scaled witness_mult witness_ty : payloads@(_ : _)), result)
       <- dataConFullSig con
   , all isNothing rest
