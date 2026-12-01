@@ -2,7 +2,7 @@
 
 This page gives the status of this GHC fork against the
 [Dependent Haskell roadmap](https://ghc.serokell.io/dh) of Serokell. The
-roadmap has 55 cards. The status is for 2026-11-30 and commit `802864c67f`
+roadmap has 55 cards. The status is for 2026-12-01 and commit `6f2f019a75`
 of the branch `dependent-haskell`.
 
 The fork uses these design sources, in this order:
@@ -33,11 +33,9 @@ the known limitations.
 - An aggregate card has subtasks. It is Implemented only when all its
   subtasks are Implemented.
 - **Evidence**: a name in backquotes is a test in `testsuite/tests`. The
-  dependent tests are in `testsuite/tests/dependent`. An entry such as L3 is
-  in [IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md). "Verified by hand,
-  no test yet" means that a manual check passed and a test is missing.
-  "Verified by hand; upstream test not cited" means that a manual check
-  passed and that this page does not name an upstream test yet.
+  dependent tests are in `testsuite/tests/dependent`, including a card-by-card
+  regression suite in `testsuite/tests/dependent/roadmap`. An entry such as
+  L3 is in [IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md).
 
 Summary: of the 30 cards that upstream does not mark completed, 9 are
 Implemented, 18 are Partial and 3 are Not implemented. The other 25 cards are
@@ -47,7 +45,7 @@ Upstream completed.
 
 | Card | Upstream status | Fork status | Note | Evidence |
 | --- | --- | --- | --- | --- |
-| [Dependent Haskell](https://ghc.serokell.io/dh#dependent-haskell) | Pending | Partial | Aggregate. The card example `index :: foreach (xs :: List a) -> Fin (length xs) -> a` works with a static list and a run-time list. | `NativeUserGuideSnippets`, `NativeProposal378Quantifiers`; card example: verified by hand, no test yet |
+| [Dependent Haskell](https://ghc.serokell.io/dh#dependent-haskell) | Pending | Partial | Aggregate. The card example `index :: foreach (xs :: List a) -> Fin (length xs) -> a` works with a static list and a run-time list. | `NativeUserGuideSnippets`, `NativeProposal378Quantifiers`, `RoadmapDependentHaskell` |
 | [Dependent retained quantifiers](https://ghc.serokell.io/dh#dependent-retained-quantifiers) | Pending | Partial | Aggregate of dependent products and dependent sums. | See the subtasks |
 | [Dependent products](https://ghc.serokell.io/dh#dependent-products) | Pending | Partial | `foreach` arguments, dependent matches and `foreach` callbacks work. An argument cannot be a call of a function without checked equations. | `NativeAbsurdForEachCoverage`, `NativeLinearForEachAndExtendedLet`, `NativeIndexedFin`; L3 |
 | [Dependent sums](https://ghc.serokell.io/dh#dependent-sums) | Pending | Partial | `some` types, `Pair` and refinement on a match work. A nested dot projection of a dependent field, such as `b.inner.letters`, does not. | `NativeScopedSumMatch`, `NativeGadtRetainedSum`, `NativeParamDependentRecordUpdate`; [PROPOSAL-378.md](PROPOSAL-378.md) (`#282` row) |
@@ -73,7 +71,7 @@ Upstream completed.
 | [Constrained type families](https://ghc.serokell.io/dh#constrained-type-families) | Pending | Implemented | An associated family at a type without a class instance is rejected. | `NativeConstrainedFamily`, `NativeStandaloneConstrainedFamily`, `NativeConstrainedFamOmitPremise` |
 | [Modifiers syntax](https://ghc.serokell.io/dh#modifiers-syntax) | Completed | Upstream completed |  | `Modifiers` |
 | [Standalone kind signatures](https://ghc.serokell.io/dh#standalone-kind-signatures) | Completed | Upstream completed |  | `saks001` |
-| [Deprecate CUSKs](https://ghc.serokell.io/dh#deprecate-cusks) | Accepted | Partial | `-Wcusks` suggests a standalone kind signature. CUSKs stay on in `Haskell98` and `Haskell2010` for compatibility. They are off in `GHC2021`, `GHC2024` and under `DependentTypes`. | `CuskWarning`, `CuskWarningDefault` |
+| [Deprecate CUSKs](https://ghc.serokell.io/dh#deprecate-cusks) | Accepted | Partial | `-Wcusks` is part of `-Wcompat` and suggests a standalone kind signature. CUSKs stay on in `Haskell98` and `Haskell2010` for compatibility. They are off in `GHC2021`, `GHC2024` and under `DependentTypes`. | `CuskWarning`, `CuskWarningDefault`, `CuskWarningCompat`, `RoadmapDeprecateCusksCompat` |
 | [Invisible type arguments](https://ghc.serokell.io/dh#invisible-type-arguments) | Completed | Upstream completed |  | `Vta1`, `T17594a` |
 | [Invisible binders in types](https://ghc.serokell.io/dh#invisible-binders-in-types) | Completed | Upstream completed |  | `T22560a` |
 | [Invisible binders in functions](https://ghc.serokell.io/dh#invisible-binders-in-functions) | Completed | Upstream completed |  | `T17594a` |
@@ -91,23 +89,27 @@ Upstream completed.
 | [Visible class variables](https://ghc.serokell.io/dh#visible-class-variables) | Pending | Not implemented | The method header `bitSize b :: Int` (Proposal #267) is a parse error. The workaround with an equality constraint works. | None; provisional spec: [specs/visible-class-variables.md](specs/visible-class-variables.md) |
 | [Visible forall in GADTs](https://ghc.serokell.io/dh#visible-forall-in-gadts) | Completed | Upstream completed |  | `T25127_data` |
 | [Visible forall in pattern synonyms](https://ghc.serokell.io/dh#visible-forall-in-pattern-synonyms) | Pending | Not implemented | GHC rejects `pattern P :: forall a -> a -> T a` with `pattern P a x = MkT a x`. | None; provisional spec: [specs/vdq-pattern-synonyms.md](specs/vdq-pattern-synonyms.md) |
-| [Visibility coercions](https://ghc.serokell.io/dh#visibility-coercions) | Completed | Upstream completed |  | Verified by hand; upstream test not cited |
-| [Nested quantification in GADTs](https://ghc.serokell.io/dh#nested-quantification-in-gadts) | Accepted | Implemented | `forall`, `forall ->` and contexts can follow fields in a prefix constructor. A `forall` after a `foreach` field is not supported yet. | `NativeAlternatingBinders`, `NativeInterleavedForEachForall`, `GadtNestedContextStockOk` |
+| [Visibility coercions](https://ghc.serokell.io/dh#visibility-coercions) | Completed | Upstream completed | Coercing between matchable (`@M`) and unmatchable (`@U`) function types fails because matchability equality is nominal (`CoerceToVDQ` is marked `expect_fail`; M1). Coercion works when both sides share `@U`. | `RoadmapVisibilityCoercions`, `CoerceToVDQUnmatchable`; M1 |
+| [Nested quantification in GADTs](https://ghc.serokell.io/dh#nested-quantification-in-gadts) | Accepted | Implemented | `forall`, `forall ->` and contexts can follow fields in a prefix constructor. Existential and required `forall` binders and equality contexts can also follow a `foreach` field. A class constraint after a field, a late type variable in the result type, and a prefix context or existential with a telescope are not supported yet (C1). | `NativeAlternatingBinders`, `NativeInterleavedForEachForall`, `GadtNestedContextStockOk`, `RetainedFieldExistential`; C1 |
 | [Embed types](https://ghc.serokell.io/dh#embed-types) | Completed | Upstream completed |  | `T22326_idv` |
 | [Term variable capture](https://ghc.serokell.io/dh#term-variable-capture) | Completed | Upstream completed | Under `DependentTypes`, a name that is a term variable refers to the term in a type, as Proposal #378 specifies. | `T22513a` |
-| [No star kind syntax](https://ghc.serokell.io/dh#no-star-kind-syntax) | Completed | Upstream completed |  | Verified by hand; upstream test not cited |
+| [No star kind syntax](https://ghc.serokell.io/dh#no-star-kind-syntax) | Completed | Upstream completed |  | `RoadmapNoStarKindSyntax` |
 | [The forall keyword](https://ghc.serokell.io/dh#the-forall-keyword) | Completed | Upstream completed |  | `T20609` |
-| [The tilde operator](https://ghc.serokell.io/dh#the-tilde-operator) | Completed | Upstream completed |  | Verified by hand; upstream test not cited |
-| [The dot type operator](https://ghc.serokell.io/dh#the-dot-type-operator) | Completed | Upstream completed |  | Verified by hand; upstream test not cited |
-| [Whitespace-sensitive operators](https://ghc.serokell.io/dh#whitespace-sensitive-operators) | Completed | Upstream completed |  | Verified by hand; upstream test not cited |
+| [The tilde operator](https://ghc.serokell.io/dh#the-tilde-operator) | Completed | Upstream completed |  | `RoadmapTheTildeOperator` |
+| [The dot type operator](https://ghc.serokell.io/dh#the-dot-type-operator) | Completed | Upstream completed |  | `RoadmapTheDotTypeOperator` |
+| [Whitespace-sensitive operators](https://ghc.serokell.io/dh#whitespace-sensitive-operators) | Completed | Upstream completed |  | `RoadmapWhitespaceSensitiveOperators` |
 | [Unify type and kind variables](https://ghc.serokell.io/dh#unify-type-and-kind-variables) | Completed | Upstream completed |  | `InferDependency`, `KindLevels` |
 | [Unify types and kinds](https://ghc.serokell.io/dh#unify-types-and-kinds) | Completed | Upstream completed |  | `Dep1`, `KindEqualities` |
 
 ## Open work
 
 These entries in [IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md) record
-the main open limitations. Each has the status "open".
+the main open and partial limitations:
 
+- **L1**: a constructor with an equality context after a retained field, or
+  with one retained field, cannot be promoted (universal promotion).
+- **L2**: a function whose equation calls a function without checked
+  equations gets no table; under investigation (function promotion).
 - **L3**: a retained argument cannot be a call of a function without checked
   equations (dependent products).
 - **L4**: implemented for the rules of the boot libraries; a user rule that
@@ -115,9 +117,10 @@ the main open limitations. Each has the status "open".
   promotion).
 - **L5**: a class method does not reduce in a type when it gets its
   dictionary from a constraint (promote classes).
-- **L6**: closed calls over `Int` compute in types; nullary `Int` constants,
-  `Word` and `Integer` are still open (function promotion, closed term
-  evaluator).
+- **L6**: closed calls over `Int` (including a nullary `Int` constant as an
+  argument) compute in types; bare top-level constants in signatures,
+  algebraic constants in open calls, `Word` and `Integer` are still open
+  (function promotion, closed term evaluator).
 - **L7**: the Core equality is heterogeneous (homogeneous equality, dependent
   Core language).
 
@@ -135,5 +138,3 @@ These gaps have no entry yet:
   [visible forall in pattern synonyms](specs/vdq-pattern-synonyms.md) and
   [visible class variables](specs/visible-class-variables.md). Each needs a
   GHC proposal before it becomes part of the language.
-
-Evidence marked "verified by hand" needs a regression test.

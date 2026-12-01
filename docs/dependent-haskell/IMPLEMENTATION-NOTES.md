@@ -512,12 +512,15 @@ termination.
   `Note [Int values in closed calls]` in `GHC.Tc.Gen.ClosedEval`.
   A promoted list of numerals at kind `List Int`, such as `[1, 2, 3]`, is a
   list of `Int` values, so `doubleAll [1, 2, 3]` reduces to `[2, 4, 6]`.
-  See `Note [Kind-checking explicit lists]` in `GHC.Tc.Gen.HsType`.
-- **Still open:** a nullary constant of type `Int` used in a type (`two` in
-  a signature gives GHC-45510, and `double two` stays stuck). `Word` and
-  `Integer` are not supported in closed calls.
-- **Status:** Implemented for closed calls (tests `NativeClosedCallInt` and
-  `NativeListIntLiteral`). The items under **Still open** are open.
+  See `Note [Kind-checking explicit lists]` in `GHC.Tc.Gen.HsType`. A
+  nullary `Int` constant also works as an argument to a closed call over
+  `Int` (for example `addOne two` reduces to `3`).
+- **Still open:** a bare top-level constant in a type signature (`two` gives
+  GHC-45510), a top-level constant of an algebraic type in an open call
+  (`double two` stays stuck), and `Word` and `Integer` in closed calls.
+- **Status:** Implemented for closed calls (tests `NativeClosedCallInt`,
+  `NativeListIntLiteral`, and `RoadmapFunctionPromotionIntConstant`). The
+  items under **Still open** are open.
 
 ### L7. Homogeneous equality
 
