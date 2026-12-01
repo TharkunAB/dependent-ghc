@@ -404,19 +404,33 @@ keeps peer signatures in scope at the hole.
 localSourceTableBinders :: [TyClGroup GhcPs] -> [LHsBindLR GhcRn GhcPs] -> [LSig GhcPs] -> RnM [(Name, Name)]
 localSourceTableBinders tycl_decls binds sigs = do
   rdr_env <- getGlobalRdrEnv
-  let fun_names =
-        [ n | L _ FunBind{fun_id = L _ n, fun_matches = MG{mg_alts = L _ rows}} <- binds
-            , isExternalName n
-            , nameOccName n `elemOccSet` eligible_signed
-            , not (null rows)
-            , not (has_ps_splice rows)
-            , not (has_ps_hole rows)
-            , all eligible_row rows
-            , any row_has_pat_scrutiny rows
-              || any row_has_case_or_emb rows
-              || nameOccName n `elemOccSet` large_or_ho_signed
-              || all row_builds_con rows
-              || closure_wrapper_shape rows ]
+  let cand_funs =
+        [ (n, rows)
+        | L _ FunBind{fun_id = L _ n, fun_matches = MG{mg_alts = L _ rows}} <- binds
+        , isExternalName n
+        , nameOccName n `elemOccSet` eligible_signed
+        , not (null rows)
+        , not (has_ps_splice rows)
+        , not (has_ps_hole rows)
+        , all eligible_row rows ]
+      base_occs = mkOccSet
+        [ nameOccName n
+        | (n, rows) <- cand_funs
+        , any row_has_pat_scrutiny rows
+          || any row_has_case_or_emb rows
+          || nameOccName n `elemOccSet` large_or_ho_signed
+          || all row_builds_con rows
+          || closure_wrapper_shape rows ]
+      -- Admit zero-case wrappers that apply another local source-table binder.
+      close_wrappers known =
+        let next = mkOccSet
+              [ nameOccName n
+              | (n, rows) <- cand_funs
+              , not (nameOccName n `elemOccSet` known)
+              , all (row_calls_known known n) rows ]
+        in if isEmptyOccSet next then known else close_wrappers (known `unionOccSets` next)
+      fun_occs = close_wrappers base_occs
+      fun_names = [ n | (n, _) <- cand_funs, nameOccName n `elemOccSet` fun_occs ]
       rec_witness_names =
         [ greName gre
         | tg <- tycl_decls
@@ -633,6 +647,40 @@ localSourceTableBinders tycl_decls binds sigs = do
           OpApp _ _ (L _ (HsVar _ (L _ rdr))) _ -> isRdrDataCon rdr
           _ -> False
     row_builds_con _ = False
+
+    row_calls_known :: OccSet -> Name -> LMatch GhcPs (LHsExpr GhcPs) -> Bool
+    row_calls_known known bndr (L _ Match{m_pats = L _ pats, m_grhss = GRHSs _ (L _ (GRHS _ [] rhs) :| []) (L _ EmptyLocalBinds{})}) =
+      expr_calls_known False rhs
+      where
+        pat_occs = mkOccSet (concatMap collect_pat_vars pats)
+        collect_pat_vars (L _ p) = case p of
+          VarPat _ (L _ rdr) -> [rdrNameOcc rdr]
+          ParPat _ inner -> collect_pat_vars inner
+          SigPat _ inner _ -> collect_pat_vars inner
+          AsPat _ (L _ rdr) inner -> rdrNameOcc rdr : collect_pat_vars inner
+          TuplePat _ fs _ -> concatMap collect_pat_vars fs
+          ListPat _ fs -> concatMap collect_pat_vars fs
+          ConPat{pat_args = args} -> concatMap collect_pat_vars (hsConPatArgs args)
+          _ -> []
+        is_known_callee rdr =
+          not (isRdrDataCon rdr)
+          && let occ = rdrNameOcc rdr
+             in occ /= nameOccName bndr
+                && occ `elemOccSet` known
+                && not (occ `elemOccSet` pat_occs)
+                && case rdr of
+                     Unqual _     -> True
+                     Qual mod_n _ -> mod_n == moduleName (nameModule bndr)
+                     Orig m _     -> m == nameModule bndr
+                     Exact _      -> maybe False (\nm -> nameModule_maybe nm == nameModule_maybe bndr)
+                                                 (rdrNameExactName_maybe rdr)
+        expr_calls_known seen_app e = case unLoc (stripParensLHsExpr e) of
+          HsVar _ (L _ rdr) -> seen_app && is_known_callee rdr
+          HsApp _ f _ -> expr_calls_known True f
+          HsAppType _ f _ -> expr_calls_known True f
+          OpApp _ _ op _ -> expr_calls_known True op
+          _ -> False
+    row_calls_known _ _ _ = False
 
     closure_wrapper_shape :: [LMatch GhcPs (LHsExpr GhcPs)] -> Bool
     closure_wrapper_shape [L _ Match{m_pats = L _ pats@(_:_:_), m_grhss = GRHSs _ (L _ (GRHS _ [] rhs) :| []) (L _ EmptyLocalBinds{})}]

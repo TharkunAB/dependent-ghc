@@ -361,3 +361,4 @@ test('NonRecPolyAppIndex',
      [extra_files(['NonRecPolyAppIndexDefs.hs'])],
      multimod_compile, ['NonRecPolyAppIndex', '-v0 -O0 -dcore-lint'])
 test('NestedPatternFailJoin', normal, compile, ['-O0 -dcore-lint'])
+test('SameModuleWrapperCert', normal, compile, ['-O0 -dcore-lint'])
