@@ -403,3 +403,4 @@ test('StrictRetainedCon',
 test('TopLevelConstantTypeMismatch',
      [only_ways(['normal']), extra_files(['TopLevelConstantTypeMismatchDef.hs'])],
      multimod_compile, ['TopLevelConstantTypeMismatch', '-v0'])
+test('NativeTypeCaseOpenMissingCatchAll', normal, compile, ['-Wincomplete-patterns'])
