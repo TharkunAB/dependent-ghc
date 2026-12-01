@@ -19,6 +19,7 @@ module GHC.Tc.Utils.Monad(
   getTopEnv, updTopEnv, updTopEnvIO, getGblEnv, updGblEnv,
   setGblEnv, getLclEnv, updLclEnv, updLclCtxt, setLclEnv, restoreLclEnv,
   tcExtendLexicalGivens, getLexicalGivens, getNativeGivens, tcWithSourceLetView,
+  tcExtendDotLetRhss,
   withMotiveScrutinee, getMotiveScrutinees,
   tcWithPartialSigContext, getPartialSigPredicates,
   getTermScopeDepth, getIdTermDepths, tcExtendTermScopeBinders,
@@ -512,6 +513,7 @@ initTcWithGbl hsc_env gbl_env loc do_this
                 tcl_bndrs      = [],
                 tcl_lexical_givens = emptyLexicalGivens,
                 tcl_source_let_views = emptyVarEnv,
+                tcl_dot_let_rhss = emptyNameEnv,
                 tcl_motive_scrutinees = emptyVarSet,
                 tcl_tclvl      = topTcLevel,
                 tcl_term_depth = topTermScopeDepth,
@@ -622,6 +624,14 @@ updLclCtxt = updLclEnv . modifyLclCtxt
 tcWithSourceLetView :: Id -> TcType -> TcM a -> TcM a
 tcWithSourceLetView value rhs = updLclCtxt $ \ctxt ->
     ctxt { tcl_source_let_views = extendVarEnv (tcl_source_let_views ctxt) value rhs }
+
+-- | Record unsigned local dot-projection let bindings for dependent
+-- OverloadedRecordDot resolution.
+-- See Note [Let-bound receivers of a dependent projection] in GHC.Tc.Gen.App.
+tcExtendDotLetRhss :: [(Name, (Name, [FieldLabelString]))] -> TcM a -> TcM a
+tcExtendDotLetRhss []    = id
+tcExtendDotLetRhss pairs = updLclCtxt $ \ctxt ->
+    ctxt { tcl_dot_let_rhss = extendNameEnvList (tcl_dot_let_rhss ctxt) pairs }
 
 -- | Record a retained scrutinee whose name a dependent-case motive rebinds.
 -- See Note [Kind-dependent variables of a dependent case] in GHC.Tc.Gen.Match.
