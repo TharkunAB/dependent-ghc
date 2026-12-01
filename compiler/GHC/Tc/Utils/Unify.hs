@@ -112,7 +112,7 @@ import GHC.Core.TyCo.Ppr( debugPprType {- pprTyVar -} )
 import GHC.Core.TyCon
 import GHC.Core.Coercion
 import GHC.Core.Unify
-import GHC.Core.Predicate( EqRel(..), tyCoVarsOfTypeWellScoped )
+import GHC.Core.Predicate( EqRel(..), tyCoVarsOfTypeWellScoped, isCallStackPredTy )
 import GHC.Core.Multiplicity
 import GHC.Core.Reduction
 
@@ -2041,6 +2041,7 @@ tc_sub_type_ds pos ds_flag unify inst_orig ctxt ty_actual ty_expected
   | case inst_orig of
       AmbiguityCheckOrigin {} -> False
       _                      -> ty_actual `tcEqType` ty_expected
+  , not (any isCallStackPredTy theta_actual)
   = pure idHsWrapper
 
   | definitely_poly ty_expected   -- See Note [Don't skolemise unnecessarily]
@@ -2069,6 +2070,8 @@ tc_sub_type_ds pos ds_flag unify inst_orig ctxt ty_actual ty_expected
                            tc_sub_type_shallow unify inst_orig ty_actual sk_rho }
 
        ; return (sk_wrap <.> inner_wrap) }
+  where
+    (_, theta_actual, _) = tcSplitNestedSigmaTys ty_actual
 
 {- Note [Identity subsumption and runtime foralls]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -2083,6 +2086,15 @@ An ambiguity check must still skolemize and instantiate its types. Its purpose
 is to detect constraints that cannot be solved after instantiation. Returning
 an identity wrapper there could suppress that check. Exclude
 AmbiguityCheckOrigin from this fast path.
+
+A type with a CallStack constraint does not use this fast path either.
+The general path instantiates the constraint with the origin of the
+subsumption check. When the solver solves that Wanted from the Given, it
+pushes a call-site frame. See Note [Overview of implicit CallStacks] in
+GHC.Tc.Types.Evidence. For example, an instance signature
+  fail :: HasCallStack => String -> IO a
+gives the frame "a type signature in an instance". The identity wrapper
+would drop that frame (tests DsDoExprFailMsg and withFile002).
 -}
 
 ----------------------
