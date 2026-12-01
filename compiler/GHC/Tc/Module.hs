@@ -1633,6 +1633,14 @@ checkListBy check_fun as bs mk_err = wrapErrs mk_err $ go 1 as bs
 ----------------
 checkBootTyCon :: HsBootOrSig -> TyCon -> TyCon -> BootErrsM BootTyConMismatch
 checkBootTyCon boot_or_sig tc1 tc2
+  -- A parameterized synonym never implements abstract data. Report this
+  -- before the kind check. See (SAD1) in Note [Synonyms implement abstract data]
+  | Hsig <- boot_or_sig
+  , isAbstractTyCon tc1
+  , Just (tvs, ty) <- synTyConDefn_maybe tc2
+  , not (null tvs)
+  = checkSynAbsData tc1 tc2 tvs ty
+
   | not (eqType (tyConKind tc1) (tyConKind tc2))
   -- First off, check the kind
   = bootErr TyConKindMismatch
@@ -1935,6 +1943,15 @@ an abstract data declaration @data T@ using a type synonym @type T tvs = rhs@:
      applications.
      See 'invalidAbsDataSubTypes' which computes a collection of
      invalid subtypes.
+
+(SAD1) checkBootTyCon checks condition 1 before it compares the kinds. The
+  binders of a type synonym are unmatchable, and the binders of abstract
+  data are matchable. Thus the kind of `type T a = [a]` is not equal to the
+  kind of `data T a`, although both kinds print as `Type -> Type`. A kind
+  check first would hide the specific error and its eta-reduction hint.
+  This order does not accept more programs: checkSynAbsData always rejects
+  a parameterized synonym. After eta-reduction, the kind check runs on the
+  nullary synonym.
 
 See also 'HowAbstract' and Note [Skolem abstract data].
 -}
