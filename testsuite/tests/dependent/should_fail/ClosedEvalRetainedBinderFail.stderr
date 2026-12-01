@@ -1,0 +1,8 @@
+ClosedEvalRetainedBinderFail.hs:15:11: error: [GHC-70565]
+    • Cannot evaluate ‘useFinRet’ in a type.
+        Closed calls do not support functions with retained binders.
+    • In the first argument of ‘(:~:)’, namely ‘useFinRet (S n) (FS x)’
+      In the type signature:
+        badRet :: forall (n :: Nat)
+                         (x :: Fin (S n)). useFinRet (S n) (FS x) :~: S (useFinRet n x)
+

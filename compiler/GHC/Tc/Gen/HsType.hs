@@ -5355,6 +5355,10 @@ tcPlanClosedTree mode ordinary hint root arguments = do
           domains = map scaledThing arrows
       checkCompleteClosedCall mode name
       tcPreflightClosedCall name
+      case coreFullView codomain of
+        DepFunTy{} -> failWithTc (TcRnClosedTypeEval name
+          "Closed calls do not support functions with retained binders.")
+        _ -> pure ()
       unless (equalLength domains args) (closedCallArityError name domains args)
       unless (ordinary || lengthIs domains 1) (failWithTc (TcRnNoSourceTable name))
       unless (all isTyVar tvs && rho `tcEqType` foldr mkVisFunTyManyU codomain domains) $

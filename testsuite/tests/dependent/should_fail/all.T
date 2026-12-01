@@ -384,3 +384,6 @@ test('NativeClosedCallBuildRuleImported',
      extra_files(['NativePreludeBuildRuleProv.hs']),
      multimod_compile_fail, ['NativeClosedCallBuildRuleImported', '-v0 -O1'])
 test('NativeReflectAccumLitRule', normal, compile_fail, ['-O1'])
+test('ClosedEvalRetainedBinderFail',
+     [extra_files(['ClosedEvalRetainedBinderFailDefs.hs'])],
+     multimod_compile_fail, ['ClosedEvalRetainedBinderFail', '-v0 -O0'])

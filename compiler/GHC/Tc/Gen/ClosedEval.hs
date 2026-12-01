@@ -181,12 +181,28 @@ tcDecodeClosedCallOperand owner operand = do
           rest_args <- maybe (Left UnsupportedClosedShape) Right
                          (stripPromotedDataConMatchabilityArgs con args)
           let (type_args, values) = splitAt (length (dataConUserTyVars con)) rest_args
-          (ClosedConstructorPlan source_args _, fields) <-
-            closedConstructorPlan (Just type_args) kind kinds con
-          ensure (closedConstructorArgumentsMatch fields values)
-          found <- traverse (decode platform rdr_env) values
-          return (mkCoreConWrapApps con (map Core.Type source_args ++ map fst found),
-                  plusNameEnvList (own_gres : map snd found))
+          if null (dataConRepArgBinders con)
+            then do
+              (ClosedConstructorPlan source_args _, fields) <-
+                closedConstructorPlan (Just type_args) kind kinds con
+              ensure (closedConstructorArgumentsMatch fields values)
+              found <- traverse (decode platform rdr_env) values
+              return (mkCoreConWrapApps con (map Core.Type source_args ++ map fst found),
+                      plusNameEnvList (own_gres : map snd found))
+            else do
+              (source_args, witness_val, witness_kind) <-
+                closedRetainedOperandPlan type_args kind con values
+              found <- traverse (decode platform rdr_env) values
+              case found of
+                (witness_core, _) : _ -> do
+                  -- Reject witnesses that Core.retainedArgIndex does not
+                  -- recognize, so applyTypeToArgs in exprType cannot panic.
+                  ensure (maybe False (\idx -> idx `tcEqType` witness_val
+                                            && typeKind idx `eqType` witness_kind)
+                                (Core.retainedArgIndex witness_core))
+                  return (mkCoreConWrapApps con (map Core.Type source_args ++ map fst found),
+                          plusNameEnvList (own_gres : map snd found))
+                [] -> Left UnsupportedClosedShape
 
     ensure ok = unless ok (Left UnsupportedClosedShape)
 
@@ -768,6 +784,31 @@ closedConstructorPlan checked_args here args con
               maybe True (and . zipWith tcEqType source_args) checked_args) $
         Left UnsupportedClosedShape
       return (ClosedConstructorPlan source_args indices, fields)
+  | otherwise = Left UnsupportedClosedShape
+
+-- | Instantiate a promotable retained constructor for decoding a ground operand.
+-- See Note [Promoting one retained witness] in GHC.Core.DataCon.
+closedRetainedOperandPlan :: [Type] -> Kind -> DataCon -> [Type]
+                          -> Either ClosedShapeError ([Type], Type, Type)
+closedRetainedOperandPlan type_args kind con values
+  | Just (witness, payload_tys) <- retainedWitnessPayloads con
+  , let univs = dataConUnivTyVars con
+  , equalLength type_args univs
+  , all closedGroundType type_args
+  , witness_val : payload_vals <- values
+  , equalLength payload_vals payload_tys
+  , closedGroundType witness_val
+  = let subst = substTyWith univs type_args
+        witness_kind = subst (varType witness)
+        payload_kinds = map (instRetainedFieldType [(witness, witness_val)] . subst) payload_tys
+        fields = witness_kind : payload_kinds
+    in if subst (dataConOrigResTy con) `tcEqType` kind
+          && and (zipWith (\tv arg -> subst (tyVarKind tv) `tcEqType` typeKind arg)
+                          univs type_args)
+          && all closedGroundField fields
+          && closedConstructorArgumentsMatch fields values
+       then Right (type_args, witness_val, witness_kind)
+       else Left UnsupportedClosedShape
   | otherwise = Left UnsupportedClosedShape
 
 -- | Project the actual case evidence and orient it from the local index to ground.
