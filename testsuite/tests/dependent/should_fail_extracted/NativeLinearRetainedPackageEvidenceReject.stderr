@@ -29,7 +29,7 @@ NativeLinearRetainedPackageEvidenceReject.hs:15:69: error: [GHC-05617]
         at NativeLinearRetainedPackageEvidenceReject.hs:15:18-22
       or from: retained_field ~ Pair b payload
         bound by a pattern with constructor:
-                   Pair :: forall a (p :: a %GHC.Internal.Types.U -> *).
+                   Pair :: forall a (p :: a %GHC.Matchability.U -> *).
                            foreach (x :: a) -> p x %1 -> Sigma a p,
                  in an equation for ‘wrongMark’
         at NativeLinearRetainedPackageEvidenceReject.hs:15:24-39

@@ -152,13 +152,7 @@
              (EpaComments
               []))
             (ConDeclH98
-             (AnnConDeclH98
-              (EpUniTok (EpaSpan { <no location info> }) NormalSyntax)
-              (EpTok
-               (EpaSpan { <no location info> }))
-              (EpUniTok
-               (EpaSpan { <no location info> })
-               (NormalSyntax)))
+             (NoExtField)
              []
              (L
               (EpAnn
@@ -169,9 +163,7 @@
                 []))
               (Unqual
                {OccName: MigrationQuery}))
-             (False)
              []
-             (Nothing)
              (PrefixCon
               (NoExtField)
               [(CDF
@@ -220,13 +212,7 @@
              (EpaComments
               []))
             (ConDeclH98
-             (AnnConDeclH98
-              (EpUniTok (EpaSpan { <no location info> }) NormalSyntax)
-              (EpTok
-               (EpaSpan { <no location info> }))
-              (EpUniTok
-               (EpaSpan { <no location info> })
-               (NormalSyntax)))
+             (NoExtField)
              []
              (L
               (EpAnn
@@ -237,9 +223,7 @@
                 []))
               (Unqual
                {OccName: MigrationCode}))
-             (False)
              []
-             (Nothing)
              (PrefixCon
               (NoExtField)
               [(CDF

@@ -5,8 +5,8 @@ NativeOpenInstalledDropWhileFail.hs:16:34: error: [GHC-05617]
                         ~ (x : xs2)’
       from the context: xs ~ (x : xs2)
         bound by a pattern with constructor:
-                   Decide :: forall {a} (p :: a %GHC.Internal.Types.U -> Bool)
-                                    (x :: a) (xs :: [a]).
+                   Decide :: forall {a} (p :: a %GHC.Matchability.U -> Bool) (x :: a)
+                                    (xs :: [a]).
                              BooleanResult (p x)
                              -> FilterDecisions p xs -> FilterDecisions p (x : xs),
                  in an equation for ‘wrongSpanDecision’
@@ -28,8 +28,8 @@ NativeOpenInstalledDropWhileFail.hs:20:34: error: [GHC-05617]
                         ~ (x : xs2)’
       from the context: xs ~ (x : xs2)
         bound by a pattern with constructor:
-                   Decide :: forall {a} (p :: a %GHC.Internal.Types.U -> Bool)
-                                    (x :: a) (xs :: [a]).
+                   Decide :: forall {a} (p :: a %GHC.Matchability.U -> Bool) (x :: a)
+                                    (xs :: [a]).
                              BooleanResult (p x)
                              -> FilterDecisions p xs -> FilterDecisions p (x : xs),
                  in an equation for ‘wrongDropDecision’

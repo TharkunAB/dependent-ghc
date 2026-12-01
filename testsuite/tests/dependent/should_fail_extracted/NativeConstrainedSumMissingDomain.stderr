@@ -7,7 +7,7 @@ NativeConstrainedSumMissingDomain.hs:9:48: error: [GHC-39999]
 
 NativeConstrainedSumMissingDomain.hs:15:60: error: [GHC-83605]
     • Quick Look inference does not support this retained type yet:
-      forall a (p :: a %GHC.Internal.Types.U -> *).
+      forall a (p :: a %GHC.Matchability.U -> *).
       foreach (x :: a) -> p x -> Sigma a p
     • In the second argument of ‘readForwarded’, namely
         ‘(Pair True (error "missing constructor domain"))’

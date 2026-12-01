@@ -1,4 +1,4 @@
-NativeOpenMatchabilityConflict.hs:11:27: error: [GHC-83865]
+NativeOpenMatchabilityConflict.hs:12:27: error: [GHC-83865]
     • Couldn't match kind ‘GHC.Internal.Types.Matchable’
                      with ‘GHC.Internal.Types.Unmatchable’
       Expected kind ‘Arrow True’,
