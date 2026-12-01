@@ -1184,7 +1184,7 @@ tcCheckRetainedType allow_function witness_skol = go
            ; checkExpKind mode ty sigma liftedTypeKind (Check kind) }
     go mode (L loc (HsFunTy _ mult arg res)) kind
       = setSrcSpanA loc $
-        tc_fun_type_x (go mode) (pure unmatchableDataConTy) mode mult arg res (Check kind)
+        tc_fun_type_x (go mode) (\_ -> pure unmatchableDataConTy) mode mult arg res (Check kind)
     go mode (L loc ty@(HsForAllTy { hst_tele = tele@HsForAllVis{}
                                  , hst_body = body })) kind
       | allow_function
@@ -2131,6 +2131,7 @@ tcHsTypeAppWithSource source wc_ty kind
        ; indices <- tcRetainedAmbientIndices RetainedTypeArgumentIndex hs_ty
        ; let complete = null sig_wcs && hsTypeHasNoAnonWildcards hs_ty
              mode' = mode { mode_indices = indices
+                          , mode_arrow_site = ArgumentArrow
                           , mode_complete_type_arg = Just complete }
        ; ty <- addTypeCtxtWithSource source hs_ty $
                solveEqualities "tcHsTypeApp" $
@@ -2209,10 +2210,12 @@ tcFamTyPatsX prefix fam_tc hs_pats
          vcat [ ppr fam_tc, text "arity:" <+> ppr fam_arity ]
 
        ; raw_fields <- primFamilyPatEnabled fam_tc
-       ; mode <- mkHoleMode TypeLevel (HM_FamPat raw_fields)
+       ; hole_mode <- mkHoleMode TypeLevel (HM_FamPat raw_fields)
                  -- HM_FamPat: See Note [Wildcards in family instances] in
                  -- GHC.Rename.Module
        ; let fun_ty = mkTyConApp fam_tc prefix
+             -- See Note [Type-level arrows in ordinary modules].
+             mode = hole_mode { mode_arrow_site = PatternArrow }
        ; (fam_app, res_kind) <- tcInferTyApps mode lhs_fun fun_ty hs_pats
 
        -- Hack alert: see Note [tcFamTyPats: zonking the result kind]
@@ -2492,6 +2495,7 @@ data TcTyMode
   = TcTyMode { mode_tyki :: TypeOrKind
              , mode_declaration :: Bool
              , mode_callback_arrow :: CallbackArrowMode
+             , mode_arrow_site :: ArrowSite
              , mode_source_givens :: [PredType]
              , mode_holes :: HoleInfo
              , mode_indices :: NameEnv Id
@@ -2516,6 +2520,13 @@ data CallbackArrowMode
   | InferDatatypeArrows NameSet
   | FixedTypeArrowMatchability TcType
 
+-- | Where an arrow without a written matchability occurs at the type level.
+-- See Note [Type-level arrows in ordinary modules].
+data ArrowSite
+  = SignatureArrow  -- ^ Not in a type argument
+  | ArgumentArrow   -- ^ In a type argument or a visible type argument
+  | PatternArrow    -- ^ In a pattern of a family instance
+
 -- See Note [Levels for wildcards]
 -- Nothing <=> no wildcards expected
 type HoleInfo = Maybe (TcLevel, HoleMode)
@@ -2535,6 +2546,7 @@ mkMode :: TypeOrKind -> TcTyMode
 mkMode tyki = TcTyMode { mode_tyki = tyki, mode_holes = Nothing
                       , mode_declaration = False
                       , mode_callback_arrow = OrdinaryArrowChecking
+                      , mode_arrow_site = SignatureArrow
                       , mode_source_givens = []
                       , mode_indices = emptyNameEnv
                       , mode_dictionaries = []
@@ -2554,6 +2566,7 @@ mkHoleMode tyki hm
        ; return (TcTyMode { mode_tyki  = tyki
                           , mode_declaration = False
                          , mode_callback_arrow = OrdinaryArrowChecking
+                          , mode_arrow_site = SignatureArrow
                           , mode_source_givens = []
                           , mode_holes = Just (lvl,hm)
                           , mode_indices = emptyNameEnv
@@ -3624,9 +3637,75 @@ tc_fun_type :: TcTyMode -> HsModifiedFunArr GhcRn -> LHsType GhcRn -> LHsType Gh
             -> TcM TcType
 tc_fun_type mode = tc_fun_type_x (tc_check_lhs_type mode) default_ma mode
   where
-    default_ma = case mode_callback_arrow mode of
+    default_ma res = case mode_callback_arrow mode of
       FixedTypeArrowMatchability ma -> pure ma
-      _                             -> pure unmatchableDataConTy
+      _                             -> ordinaryArrowMatchability mode res
+
+{- Note [Type-level arrows in ordinary modules]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+GHC Proposal #242 gives an unmatchable (U) arrow to a term-level function
+type and a matchable (M) arrow to a kind. The syntax does not always show
+which one an arrow is. GHC uses U at TypeLevel and M at KindLevel. But a
+type argument is at TypeLevel and can still be a kind:
+
+  ty @(Type -> Type) @[]                 -- ty :: forall k (a :: k). T a
+  fKindSig :: P Maybe -> (P Maybe, P (Type -> Type))
+  newtype instance Free (j -> Type) k p a = ...
+
+Stock GHC has one arrow, so these programs are correct. In a module
+without UnsaturatedTypeFamilies and DependentTypes, no term computes a
+type, and each type-level function is a type constructor, which is
+matchable. Thus an arrow whose result is a sort (TYPE r or CONSTRAINT r,
+after more arrows) can only classify type constructors. In a type
+argument of such a module, give this arrow M. The arrows of a term
+signature are not in a type argument, so `foo :: A -> Type` keeps a U
+arrow. Other arrows in a type argument keep U, as in `Maybe (Int -> Int)`.
+
+A family instance pattern must also agree with its class instance:
+
+  class C (a :: k) where type T k :: Type
+  instance C Left where type T (a -> Either a b) = Int
+
+Here `a -> Either a b` is the kind of Left, which is M. Thus an arrow in
+a family instance pattern gets a matchability variable. The consistency
+constraint of the instance (addConsistencyConstraints in GHC.Tc.TyCl)
+solves it. The enclosing kind solver defaults an unsolved variable to the
+choice for a type argument.
+
+A module that enables UnsaturatedTypeFamilies or DependentTypes uses U
+for each of these arrows, as Proposal #242 says.
+-}
+
+-- | Choose the matchability of a type-level arrow without a written
+-- matchability. See Note [Type-level arrows in ordinary modules].
+ordinaryArrowMatchability :: TcTyMode -> TcType -> TcM Matchability
+ordinaryArrowMatchability mode res
+  = do { opted_in <- unsaturatedTypeFamiliesEnabled
+       ; res <- liftZonkM (zonkTcType res)
+       ; let (_, _, final) = splitPiTys res
+             kind_arrow = isTYPEorCONSTRAINT final
+             argument_ma | kind_arrow = matchableDataConTy
+                         | otherwise  = unmatchableDataConTy
+       ; case mode_arrow_site mode of
+           _ | opted_in   -> pure unmatchableDataConTy
+           SignatureArrow -> pure unmatchableDataConTy
+           ArgumentArrow  -> pure argument_ma
+           PatternArrow   ->
+             do { owner <- tcl_kind_arrow_defaults <$> getLclEnv
+                ; case owner of
+                    Nothing -> pure argument_ma
+                    Just (defaults, _) ->
+                      do { ma <- newFlexiTyVar matchabilityTy
+                         ; let level | kind_arrow = KindLevel
+                                     | otherwise  = TypeLevel
+                         ; updTcRef defaults ((ma, level) :)
+                         ; pure (mkTyVarTy ma) } } }
+
+-- | Arrows in an argument of a type application are in a type argument.
+-- See Note [Type-level arrows in ordinary modules].
+argumentArrowSite :: ArrowSite -> ArrowSite
+argumentArrowSite SignatureArrow = ArgumentArrow
+argumentArrowSite site           = site
 
 -- | Recognize the existing kind scheme used by the inferred arrow index.
 inferredMatchabilityIndex :: TyConBinder -> Bool
@@ -3762,7 +3841,7 @@ tcCheckMatchabilityArrow ma hs_ty kind
   | L l (HsFunTy _ arr a b) <- ignoreParens hs_ty
   , matchabilityArrow hs_ty
   = setSrcSpanA l $
-      tc_fun_type_x (tcCheckMatchabilitySynRhs ma) (pure ma) typeLevelMode arr a b (Check kind)
+      tc_fun_type_x (tcCheckMatchabilitySynRhs ma) (\_ -> pure ma) typeLevelMode arr a b (Check kind)
   | otherwise = tcCheckLHsType hs_ty kind
 
 {- Note [Checking local lambda captures]
@@ -3799,7 +3878,7 @@ tc_vis_forall_type mode ty tele check_body exp_kind
 -- | Check an ordinary arrow with the supplied checker for its child types.
 -- See Note [Source retained signatures].
 tc_fun_type_x :: (LHsType GhcRn -> TcKind -> TcM TcType)
-              -> TcM Type -> TcTyMode -> HsModifiedFunArr GhcRn -> LHsType GhcRn -> LHsType GhcRn
+              -> (TcType -> TcM Type) -> TcTyMode -> HsModifiedFunArr GhcRn -> LHsType GhcRn -> LHsType GhcRn
               -> ExpKind -> TcM TcType
 tc_fun_type_x check type_level_ma mode mult ty1 ty2 exp_kind = case mode_tyki mode of
   TypeLevel ->
@@ -3809,7 +3888,7 @@ tc_fun_type_x check type_level_ma mode mult ty1 ty2 exp_kind = case mode_tyki mo
        ; ty1'  <- check ty1 arg_k
        ; ty2'  <- check ty2 res_k
        ; (mult', explicit_ma) <- tc_arrow_modifiers mode mult
-       ; ma <- maybe type_level_ma pure explicit_ma
+       ; ma <- maybe (type_level_ma ty2') pure explicit_ma
        ; checkExpKind mode (HsFunTy noExtField mult ty1 ty2)
                       (tcMkVisFunTy ma (fromMaybe manyDataConTy mult') ty1' ty2')
                       liftedTypeKind exp_kind }
@@ -6156,7 +6235,7 @@ tcInferTyApps mode hs_ty fun hs_args
 -- | Apply the arguments while retaining the remaining invisible binders.
 tcInferTyApps_nosat :: TypeOrKind -> Maybe Kind -> TcTyMode -> LHsType GhcRn -> TcType
                     -> [LHsTypeArg GhcRn] -> TcM (TcType, TcKind)
-tcInferTyApps_nosat index_level expected_kind mode orig_hs_ty fun orig_hs_args
+tcInferTyApps_nosat index_level expected_kind mode0 orig_hs_ty fun orig_hs_args
   = do { traceTc "tcInferTyApps {" (ppr orig_hs_ty $$ ppr orig_hs_args)
        ; keep_inferred_prefix <- case (expected_kind, fun) of
            (Just expected, TyConApp tc [])
@@ -6211,6 +6290,9 @@ tcInferTyApps_nosat index_level expected_kind mode orig_hs_ty fun orig_hs_args
        ; traceTc "tcInferTyApps }" (ppr f_args <+> dcolon <+> ppr res_k)
        ; return (f_args, res_k) }
   where
+    -- The arguments are type arguments.
+    -- See Note [Type-level arrows in ordinary modules].
+    mode = mode0 { mode_arrow_site = argumentArrowSite (mode_arrow_site mode0) }
 
     infer_family_arrows
       | InferUnsignedFamilyArrows <- mode_callback_arrow mode = True
@@ -6628,7 +6710,7 @@ tcInferTyApps_nosat index_level expected_kind mode orig_hs_ty fun orig_hs_args
       check_arrows defaults arg expected
     check_arrows defaults (L loc (HsFunTy _ mult domain range)) expected =
       setSrcSpanA loc $
-      tc_fun_type_x (check_arrows defaults) (fresh_kind_arrow TypeLevel defaults)
+      tc_fun_type_x (check_arrows defaults) (\_ -> fresh_kind_arrow TypeLevel defaults)
                     mode mult domain range (Check expected)
     check_arrows defaults arg expected =
       let deferred_mode = case mode_synonym_metadata mode of
@@ -11426,6 +11508,7 @@ bindExplicitTKBndrsX skol_mode@(SM { sm_parent = check_parent, sm_kind = ctxt_ki
     tc_ki_mode = TcTyMode { mode_tyki = KindLevel, mode_holes = hole_info
                          , mode_declaration = False
                          , mode_callback_arrow = OrdinaryArrowChecking
+                         , mode_arrow_site = SignatureArrow
                          , mode_source_givens = []
                          , mode_indices = indices
                          , mode_dictionaries = []
