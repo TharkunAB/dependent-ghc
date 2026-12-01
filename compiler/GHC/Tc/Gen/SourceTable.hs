@@ -2384,35 +2384,37 @@ constructorCaseType tau = do
            (tc /= listTyCon || pos == 1 || two_lists) && (tc /= tupleTyCon Boxed 2 || pos >= 1))
     pure sig
 
-directRetainedWitnessType :: Type -> Maybe (DataCon, ConstructorCaseType)
+directRetainedWitnessType :: Type -> Maybe ([DataCon], ConstructorCaseType)
 directRetainedWitnessType ty =
     monomorphicRetainedWitnessType ty <|> do
       sig@(ConstructorCaseType _ tc args [domain] 0 result) <- constructorCaseType ty
-      [con] <- pure (tyConDataCons tc)
-      witness : _ <- pure (dataConOrigArgTys con)
-      guard (isJust (getTyVar_maybe result) && isRetainedCaseRoot domain tc &&
-             result `eqType` substTyWith (dataConUnivTyVars con) args (scaledThing witness))
-      pure (con, sig)
+      cons@(_ : _) <- pure (tyConDataCons tc)
+      let witness_matches con = case dataConOrigArgTys con of
+            witness : _ -> result `eqType` substTyWith (dataConUnivTyVars con) args (scaledThing witness)
+            []          -> False
+      guard (isJust (getTyVar_maybe result) && isRetainedCaseRoot domain tc && all witness_matches cons)
+      pure (cons, sig)
 
-monomorphicRetainedWitnessType :: Type -> Maybe (DataCon, ConstructorCaseType)
+monomorphicRetainedWitnessType :: Type -> Maybe ([DataCon], ConstructorCaseType)
 monomorphicRetainedWitnessType ty = do
     res@(_, ConstructorCaseType [] _ _ _ _ _) <- retainedWitnessType ty
     pure res
 
-retainedWitnessType :: Type -> Maybe (DataCon, ConstructorCaseType)
+retainedWitnessType :: Type -> Maybe ([DataCon], ConstructorCaseType)
 retainedWitnessType ty = do
     let (telescope, body) = splitForAllForAllTyBinders ty
     binders <- traverse ordinaryCaseBinder telescope
     (domain, result) <- caseArrow body
     (tc, args) <- caseDatatype domain
-    [con] <- pure (tyConDataCons tc)
-    witness : _ <- pure (dataConOrigArgTys con)
-    let inst_witness_ty = substTyWith (dataConUnivTyVars con) args (scaledThing witness)
+    cons@(_ : _) <- pure (tyConDataCons tc)
+    let witness_matches con = case dataConOrigArgTys con of
+          witness : _ -> result `eqType` substTyWith (dataConUnivTyVars con) args (scaledThing witness)
+          []          -> False
     guard (all (isLiftedTypeKind . varType) (binderVars binders) &&
            eqTypes args (mkTyVarTys (binderVars binders)) &&
-           (null binders || not (null (dataConFieldLabels con))) &&
-           isRetainedCaseRoot domain tc && result `eqType` inst_witness_ty)
-    pure (con, ConstructorCaseType binders tc args [domain] 0 result)
+           (null binders || all (not . null . dataConFieldLabels) cons) &&
+           isRetainedCaseRoot domain tc && all witness_matches cons)
+    pure (cons, ConstructorCaseType binders tc args [domain] 0 result)
 
 ordinaryCaseBinder :: (Type, ForAllTyBinder) -> Maybe ForAllTyBinder
 ordinaryCaseBinder (ma, binder@(Bndr v (Invisible _))) | ma `eqType` unmatchableDataConTy, isTyVar v = Just binder
@@ -2429,7 +2431,8 @@ monomorphicGuardedListCaseType ty = do
 
 isRetainedCaseRoot :: Type -> TyCon -> Bool
 isRetainedCaseRoot domain tc
-  | [con] <- tyConDataCons tc, dataConHasPromotedRetained con = isJust (nativeIndexDataConTyArgs domain con)
+  | cons@(_ : _) <- tyConDataCons tc
+  = all (\con -> dataConHasPromotedRetained con && isJust (nativeIndexDataConTyArgs domain con)) cons
   | otherwise = False
 
 caseArrow :: Type -> Maybe (Type, Type)
@@ -2840,14 +2843,18 @@ sourceCaseVisibleArity table
             Just [con] | con == tupleDataCon Boxed 2 -> Just 1
             _ -> Nothing
           Nothing
-            | Just (expected, ConstructorCaseType tele _ _ _ _ _) <- retainedWitnessType kind -> do
-                [branch] <- pure branches
-                (con, witness : _) <- caseBranch tele branch
-                ([pattern_ty], _) <- branchPatterns tele branch
-                (_, rest_args) <- splitPromotedDataConApp pattern_ty
+            | Just (expected_cons, ConstructorCaseType tele _ _ _ _ _) <- retainedWitnessType kind -> do
                 let arity = length tele
-                1 <$ guard (con == expected && eqTypes (take arity rest_args) (mkTyVarTys (take arity (coAxBranchTyVars branch))) &&
-                            coAxBranchRHS branch `eqType` witness)
+                    check_branch branch = do
+                      (con, witness : _) <- caseBranch tele branch
+                      ([pattern_ty], _) <- branchPatterns tele branch
+                      (_, rest_args) <- splitPromotedDataConApp pattern_ty
+                      guard (eqTypes (take arity rest_args) (mkTyVarTys (take arity (coAxBranchTyVars branch))) &&
+                             coAxBranchRHS branch `eqType` witness)
+                      pure con
+                matched_cons <- traverse check_branch branches
+                1 <$ guard (lengthIs branches (length expected_cons) &&
+                            mkUniqSet matched_cons == mkUniqSet expected_cons)
             | otherwise -> case constructorCaseType kind <|> monomorphicGuardedListCaseType kind of
                 Just (ConstructorCaseType tele tc _ domains pos _)
                   | isNothing (monomorphicEnumCaseArity kind), let vis = length domains
@@ -2959,7 +2966,7 @@ data CoreCompileSpec = CoreCompileSpec
   , ccs_allow_guard       :: Bool
   , ccs_check_kind_public :: Bool
   , ccs_fixed_kinds       :: [Type]
-  , ccs_witness_root      :: Maybe DataCon
+  , ccs_witness_root      :: Maybe [DataCon]
   }
 
 defaultCoreSpec :: (TyCon -> Bool) -> CoreCompileSpec
@@ -3366,9 +3373,12 @@ compileCoreEquations spec owner original_rhs = do
 
     (rows, used_build) <- descend init_st body0
     guard (not (null rows) || (ccs_allow_empty_root spec && any (isJust . emptyCaseDatatype) domains))
-    forM_ (ccs_witness_root spec) $ \con -> do
-      [CompiledCoreRow [PatCon actual _ (PatVar witness : payloads)] (RhsVar value)] <- pure rows
-      guard (actual == con && value == witness && all isPatVar payloads)
+    forM_ (ccs_witness_root spec) $ \cons -> do
+      let check_row (CompiledCoreRow [PatCon actual _ (PatVar witness : payloads)] (RhsVar value))
+            | value == witness && all isPatVar payloads = Just actual
+          check_row _ = Nothing
+      actuals <- traverse check_row rows
+      guard (lengthIs rows (length cons) && mkUniqSet actuals == mkUniqSet cons)
     pure CompiledCoreTable
       { cct_binders    = zipWith (\(Bndr v _) (Bndr _ vis) -> Bndr v vis) telescope declared_tele
       , cct_domains    = domains
@@ -3499,7 +3509,7 @@ compileCoreEquations spec owner original_rhs = do
 
     publicFieldKind dc parameters fields public kind
       | Just (family, index) <- splitAppTy_maybe kind, any (eqType family) parameters, any (eqType index) fields = True
-      | Just dc == ccs_witness_root spec = caseKind (parameters ++ fields) kind
+      | maybe False (dc `elem`) (ccs_witness_root spec) = caseKind (parameters ++ fields) kind
       | otherwise = casePublicKind public (parameters ++ fields) kind
 
     matchAbsurdLeaf aliases scoped expr
@@ -4414,21 +4424,26 @@ sourceRetainedWitnessTables definitions = do
                     | otherwise = ordinaryImport rdr_env n
         public = visibleCaseType available
     fmap catMaybes $ forM (sortBy (\(l, _) (r, _) -> stableNameCmp (idName l) (idName r)) (nonDetNameEnvElts definitions)) $
-      \(owner, rhs) -> case directRetainedWitnessType (varType owner) >>= \(con, _) ->
-                            compileCoreEquations ((defaultCoreSpec public) { ccs_witness_root = Just con }) owner rhs of
+      \(owner, rhs) -> case directRetainedWitnessType (varType owner) >>= \(cons, _) ->
+                            compileCoreEquations ((defaultCoreSpec public) { ccs_witness_root = Just cons }) owner rhs of
         Just cct -> Just . (owner,) <$> publishCompiledTable owner cct
         Nothing  -> pure Nothing
 
-publishRetainedRecordWitness :: DataCon -> Id -> TcM TyCon
-publishRetainedRecordWitness con owner
+publishRetainedRecordWitness :: [DataCon] -> Id -> TcM TyCon
+publishRetainedRecordWitness cons owner
   | Just (expected, ConstructorCaseType tele _ args domains _ result) <- retainedWitnessType (varType owner)
-  , con == expected, Just witness : _ <- dataConRepArgBinders con, _ : payloads <- dataConOrigArgTys con = do
-      let instantiate = substTyWith (dataConUnivTyVars con) args
-          inst_witness = setIdType witness (instantiate (varType witness))
-          subst_witness = CoreSubst.substTy (CoreSubst.extendSubst (CoreSubst.mkEmptySubst (mkInScopeSet (tyCoVarsOfTypes (result : domains)))) witness (Core.Type (TermVarTy inst_witness)))
-      fields <- mapM (mkSysLocalM (fsLit "field") ManyTy . subst_witness . instantiate . scaledThing) payloads
-      publishCompiledTable owner
-        (CompiledCoreTable tele domains result [CompiledCoreRow [PatCon con args (map PatVar (inst_witness : fields))] (RhsVar inst_witness)] False)
+  , cons == expected = do
+      rows <- forM cons $ \con -> case (dataConRepArgBinders con, dataConOrigArgTys con) of
+        (Just witness : _, _ : payloads) -> do
+          let instantiate = substTyWith (dataConUnivTyVars con) args
+              inst_witness = setIdType witness (instantiate (varType witness))
+              subst_witness = CoreSubst.substTy
+                (CoreSubst.extendSubst (CoreSubst.mkEmptySubst (mkInScopeSet (tyCoVarsOfTypes (result : domains))))
+                                       witness (Core.Type (TermVarTy inst_witness)))
+          fields <- mapM (mkSysLocalM (fsLit "field") ManyTy . subst_witness . instantiate . scaledThing) payloads
+          pure (CompiledCoreRow [PatCon con args (map PatVar (inst_witness : fields))] (RhsVar inst_witness))
+        _ -> pprPanic "publishRetainedRecordWitness: invalid constructor" (ppr con)
+      publishCompiledTable owner (CompiledCoreTable tele domains result rows False)
   | otherwise = pprPanic "publishRetainedRecordWitness: invalid selector" (ppr owner)
 
 -- | Publish a source equation family for a total single-constructor record field selector
@@ -6368,10 +6383,10 @@ compileOrdinaryCase :: (TyCon -> Bool) -> (Id -> Maybe TyCon) -> ConstructorCase
                     -> Maybe CompiledCoreTable
 compileOrdinaryCase = compileOrdinaryCaseWithWitness Nothing
 
-compileOrdinaryCaseWithWitness :: Maybe DataCon -> (TyCon -> Bool) -> (Id -> Maybe TyCon)
+compileOrdinaryCaseWithWitness :: Maybe [DataCon] -> (TyCon -> Bool) -> (Id -> Maybe TyCon)
                                -> ConstructorCaseType -> Id -> Core.CoreExpr -> Maybe CompiledCoreTable
-compileOrdinaryCaseWithWitness mb_con public helper sig@(ConstructorCaseType _ _ _ _ pos _) owner rhs = do
-    let spec = (defaultCoreSpec public) { ccs_helper = helper, ccs_fixed_kinds = fixedMapTypes sig, ccs_witness_root = mb_con }
+compileOrdinaryCaseWithWitness mb_cons public helper sig@(ConstructorCaseType _ _ _ _ pos _) owner rhs = do
+    let spec = (defaultCoreSpec public) { ccs_helper = helper, ccs_fixed_kinds = fixedMapTypes sig, ccs_witness_root = mb_cons }
     cct <- compileCoreEquations spec owner rhs
     let multi = isTwoListCase sig || isTwoStructuralCase sig || isSizeListCase sig
     cct <$ guard (all (\(CompiledCoreRow ps _) -> pos < length ps && isPatCon (ps !! pos) &&

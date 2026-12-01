@@ -435,13 +435,9 @@ localSourceTableBinders tycl_decls binds sigs = do
         [ greName gre
         | tg <- tycl_decls
         , L _ DataDecl{tcdLName = L _ tc_rdr,
-                       tcdDataDefn = HsDataDefn{dd_cons = DataTypeCons False [L _ con_decl]}}
+                       tcdDataDefn = HsDataDefn{dd_cons = DataTypeCons False con_decls@(_ : _)}}
             <- group_tyclds tg
-        , Just (first_rdr, first_spec, rest) <- [rec_con_fields con_decl]
-        , plain_rec_spec first_spec
-        , all (plain_rec_spec . cdrf_spec . unLoc) rest
-        , let witness_tv = mkRdrUnqual (setOccNameSpace tvName (rdrNameOcc (unLoc first_rdr)))
-        , any (rec_uses_witness witness_tv) rest
+        , Just first_rdr <- [shared_rec_witness con_decls]
         , tc_gre : _ <- [lookupGRE rdr_env (LookupRdrName tc_rdr (RelevantGREsFOS WantNormal))]
         , gre <- lookupGRE rdr_env (LookupRdrName (unLoc first_rdr) (RelevantGREsFOS WantBoth))
         , greParent gre == ParentIs (greName tc_gre)
@@ -449,6 +445,23 @@ localSourceTableBinders tycl_decls binds sigs = do
   mapM (\n -> (n,) <$> lookupOrig (nameModule n) (mkSourceTableOcc (nameOccName n)))
        (fun_names ++ rec_witness_names)
   where
+    shared_rec_witness (L _ con0 : rest_cons) = do
+      first0 <- rec_witness_field con0
+      others <- traverse (rec_witness_field . unLoc) rest_cons
+      if all (\r -> rdrNameOcc (unLoc r) == rdrNameOcc (unLoc first0)) others
+        then Just first0
+        else Nothing
+    shared_rec_witness [] = Nothing
+
+    rec_witness_field con_decl = do
+      (first_rdr, first_spec, rest) <- rec_con_fields con_decl
+      let witness_tv = mkRdrUnqual (setOccNameSpace tvName (rdrNameOcc (unLoc first_rdr)))
+      if plain_rec_spec first_spec
+         && all (plain_rec_spec . cdrf_spec . unLoc) rest
+         && any (rec_uses_witness witness_tv) rest
+        then Just first_rdr
+        else Nothing
+
     rec_con_fields ConDeclH98{con_telescope = [], con_modifiers = [],
                               con_args = RecCon _ (L _ (L _ (HsConDeclRecField _ [L _ (FieldOcc _ first_rdr)] first_spec) : rest@(_ : _)))}
       = Just (first_rdr, first_spec, rest)
@@ -3327,7 +3340,7 @@ rnDataDefn record_parent doc (HsDataDefn { dd_cType = cType, dd_ctxt = context, 
                                 | otherwise = emptyLocalRdrEnv
                     setLocalRdrEnv rdr_env thing
         ; let retained_parent
-                | DataTypeCons False [_] <- condecls
+                | DataTypeCons False (_ : _) <- condecls
                 , isNothing cType, isNothing context, isNothing m_sig, null derivs
                 = record_parent
                 | otherwise = Nothing
