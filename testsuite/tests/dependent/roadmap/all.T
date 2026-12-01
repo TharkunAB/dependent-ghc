@@ -25,15 +25,15 @@ test('RoadmapDependentProducts', [only_ways(['normal'])], compile_and_run, [''])
 # a call of a function without checked equations as a retained argument (IMPLEMENTATION-NOTES L3). GHC Proposal #378 allows `f (reverse xs)`.
 test('RoadmapDependentProductsBroken', [expect_fail, only_ways(['normal'])], compile_and_run, [''])
 
-# --- dependent-sums: Dependent sums (upstream: pending; this fork: Partial)
+# --- dependent-sums: Dependent sums (upstream: pending; this fork: Implemented)
 # some (a :: Bool) | F a with refinement on a match, and a single dependent field projection.
 test('RoadmapDependentSums', [only_ways(['normal'])], compile_and_run, [''])
 # a nested dot projection of a dependent field, b.inner.letters (GHC Proposal #282).
-test('RoadmapDependentSumsBrokenNestedDot', [expect_fail, only_ways(['normal'])], compile_and_run, [''])
+test('RoadmapDependentSumsBrokenNestedDot', [only_ways(['normal'])], compile_and_run, [''])
 # a dependent field projection through a let-bound inner record without a signature.
 test('RoadmapDependentSumsBrokenLetDot', [only_ways(['normal'])], compile_and_run, [''])
 # a record type with two constructors that share a dependent field, and an update of it.
-test('RoadmapDependentSumsBrokenMultiCon', [expect_fail, only_ways(['normal'])], compile_and_run, [''])
+test('RoadmapDependentSumsBrokenMultiCon', [only_ways(['normal'])], compile_and_run, [''])
 
 # --- dependent-core-language: Dependent Core language (upstream: pending; this fork: Partial)
 # Open: written typing rules for the native Core (no program test), and homogeneous equality (see that card).
@@ -51,13 +51,13 @@ test('RoadmapPromoteLiterals', [only_ways(['normal'])], compile_and_run, [''])
 # a string literal at kind String is the list of its characters (GHC #10776).
 test('RoadmapPromoteLiteralsString', [only_ways(['normal'])], compile, [''])
 # numerals at kind Integer, also negative.
-test('RoadmapPromoteLiteralsBrokenInteger', [expect_fail, only_ways(['normal'])], compile, [''])
+test('RoadmapPromoteLiteralsBrokenInteger', [only_ways(['normal'])], compile, [''])
 # a fractional literal at kind Double, in a type and as a retained argument.
 test('RoadmapPromoteLiteralsBrokenFractional', [expect_fail, only_ways(['normal'])], compile, [''])
 # an overloaded numeral at an abstract Num type in a type, as 3 :: a in a term.
 test('RoadmapPromoteLiteralsBrokenPoly', [expect_fail, only_ways(['normal'])], compile, [''])
 # numerals at a user Peano type whose fromInteger uses an if expression (the guard form works).
-test('RoadmapPromoteLiteralsBrokenUserNumIf', [expect_fail, only_ways(['normal'])], compile_and_run, [''])
+test('RoadmapPromoteLiteralsBrokenUserNumIf', [only_ways(['normal'])], compile_and_run, [''])
 
 # --- promote-char: Promote Char (upstream: completed; this fork: Upstream completed)
 # a character literal as a type of kind Char, read back with charVal.
@@ -71,7 +71,7 @@ test('RoadmapPromoteNatural', [only_ways(['normal'])], compile_and_run, [''])
 # a promoted constructor with an Int field, and a closed family that matches I# 3#.
 test('RoadmapPromoteUnboxedTypes', [only_ways(['normal'])], compile, [''])
 # a promoted constructor with an Integer field and a numeral argument.
-test('RoadmapPromoteUnboxedTypesBrokenIntegerField', [expect_fail, only_ways(['normal'])], compile, [''])
+test('RoadmapPromoteUnboxedTypesBrokenIntegerField', [only_ways(['normal'])], compile, [''])
 # a type family over the unlifted kind Int# (GHC #14180).
 test('RoadmapPromoteUnboxedTypesBrokenUnliftedKind', [expect_broken(14180), only_ways(['normal'])], compile, [''])
 
@@ -95,7 +95,7 @@ test('RoadmapFunctionPromotionBrokenConstant', [expect_fail, only_ways(['normal'
 # a nullary Int constant as the argument of a closed call in a type (IMPLEMENTATION-NOTES L6).
 test('RoadmapFunctionPromotionIntConstant', [only_ways(['normal'])], compile, [''])
 # an imported top-level constant as a retained argument whose result type mentions it.
-test('RoadmapFunctionPromotionBrokenImportedConstant', [expect_fail, only_ways(['normal']), extra_files(['RoadmapFunctionPromotionBrokenImportedConstantLib.hs'])], multimod_compile_and_run, ['RoadmapFunctionPromotionBrokenImportedConstant', ''])
+test('RoadmapFunctionPromotionBrokenImportedConstant', [only_ways(['normal']), extra_files(['RoadmapFunctionPromotionBrokenImportedConstantLib.hs'])], multimod_compile_and_run, ['RoadmapFunctionPromotionBrokenImportedConstant', ''])
 
 # --- data-family-promotion: Data family promotion (upstream: pending; this fork: Partial)
 # a data-instance constructor is promoted and matched by a closed type family.
@@ -103,19 +103,19 @@ test('RoadmapDataFamilyPromotion', [only_ways(['normal'])], compile, [''])
 # a dependent match on a retained value of a data-family type refines the types.
 test('RoadmapDataFamilyPromotionBroken', [expect_fail, only_ways(['normal'])], compile_and_run, [''])
 
-# --- closed-term-evaluator: Closed term evaluator (upstream: pending; this fork: Partial)
+# --- closed-term-evaluator: Closed term evaluator (upstream: pending; this fork: Implemented)
 # the card example Vec (length [1, 2, 3]) Bool, and the #378 collatz on Natural, evaluated on closed inputs.
 test('RoadmapClosedTermEvaluator', [only_ways(['normal'])], compile_and_run, [''])
-# a closed call over Word in a type (IMPLEMENTATION-NOTES L6, still open).
-test('RoadmapClosedTermEvaluatorBrokenWord', [expect_fail, only_ways(['normal'])], compile, [''])
-# a closed call over Integer in a type (IMPLEMENTATION-NOTES L6, still open).
-test('RoadmapClosedTermEvaluatorBrokenInteger', [expect_fail, only_ways(['normal'])], compile, [''])
+# a closed call over Word in a type (IMPLEMENTATION-NOTES L6).
+test('RoadmapClosedTermEvaluatorBrokenWord', [only_ways(['normal'])], compile, [''])
+# a closed call over Integer in a type (IMPLEMENTATION-NOTES L6).
+test('RoadmapClosedTermEvaluatorBrokenInteger', [only_ways(['normal'])], compile, [''])
 # a list of Int numerals on the left of a closed call over List Int; the order of the two sides must not matter.
-test('RoadmapClosedTermEvaluatorBrokenNumeralFirst', [expect_fail, only_ways(['normal'])], compile, [''])
+test('RoadmapClosedTermEvaluatorBrokenNumeralFirst', [only_ways(['normal'])], compile, [''])
 # a closed call of a function that converts with fromIntegral.
-test('RoadmapClosedTermEvaluatorBrokenFromIntegral', [expect_fail, only_ways(['normal'])], compile, [''])
+test('RoadmapClosedTermEvaluatorBrokenFromIntegral', [only_ways(['normal'])], compile, [''])
 
-# --- open-term-evaluator: Open term evaluator (upstream: pending; this fork: Partial)
+# --- open-term-evaluator: Open term evaluator (upstream: pending; this fork: Implemented)
 # The rewrite-rule refusal of map and (++) (IMPLEMENTATION-NOTES L4) is fixed separately; Prelude foldr with an unannotated [] is in promote-classes.
 # the card example `x :: forall a. Num a => id a`, open list equations, and an inductive proof over a retained callback.
 test('RoadmapOpenTermEvaluator', [only_ways(['normal'])], compile_and_run, [''])
@@ -167,11 +167,15 @@ test('RoadmapModifiersSyntax', [only_ways(['normal'])], compile_and_run, [''])
 # standalone kind signatures, also for polymorphic recursion.
 test('RoadmapStandaloneKindSignatures', [only_ways(['normal'])], compile, [''])
 
-# --- deprecate-cusks: Deprecate CUSKs (upstream: accepted; this fork: Partial)
+# --- deprecate-cusks: Deprecate CUSKs (upstream: accepted; this fork: Implemented)
 # -Wcusks reports a declaration that relies on a CUSK (here as an error with -Werror).
 test('RoadmapDeprecateCusks', [only_ways(['normal']), grep_errmsg(r'(GHC-[0-9]{5})', [1])], compile_fail, ['-Wcusks -Werror'])
 # -Wcompat includes -Wcusks, so this module fails with -Wcompat -Werror.
 test('RoadmapDeprecateCusksCompat', [only_ways(['normal']), grep_errmsg(r'(GHC-[0-9]{5})', [1])], compile_fail, ['-Wcompat -Werror'])
+# enabling -XCUSKs emits -Wdeprecated-flags (here as an error with -Werror=deprecated-flags).
+test('RoadmapDeprecateCusksFlag', [only_ways(['normal']), grep_errmsg(r'(GHC-[0-9]{5})', [1])], compile_fail, ['-Werror=deprecated-flags'])
+# disabling -XNoCUSKs does not emit -Wdeprecated-flags.
+test('RoadmapDeprecateNoCusksFlag', [only_ways(['normal'])], compile, ['-Werror=deprecated-flags'])
 
 # --- invisible-type-arguments: Invisible type arguments (upstream: completed; this fork: Upstream completed)
 # a visible type application f @Int and a type abstraction \ @b -> in a lambda.
@@ -199,7 +203,7 @@ test('RoadmapVisibleTypeApplications', [only_ways(['normal'])], compile_and_run,
 # a visible kind application P1 @Bool True in a type.
 test('RoadmapVisibleKindApplications', [only_ways(['normal'])], compile, [''])
 
-# --- syntactic-unification: Syntactic unification (upstream: accepted; this fork: Partial)
+# --- syntactic-unification: Syntactic unification (upstream: accepted; this fork: Implemented)
 # Not tested as gaps: exists and some need the type herald in term syntax (they are variables there, by design),
 # and a type outside an argument (f x = Int -> Int) is a parse error by an upstream grammar choice (#24159).
 # type syntax in term syntax: an arrow, a list type, foreach and the product sign as arguments, and exists and some with the type herald.
