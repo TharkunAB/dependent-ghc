@@ -1,6 +1,6 @@
 {-# LANGUAGE DataKinds, DependentTypes, ListTuplePuns, GADTs, TypeOperators #-}
 {-# OPTIONS_GHC -O2 -fenable-rewrite-rules #-}
-module NativeLocalListAccumulatorRevRuleFail where
+module NativeLocalListAccumulatorRevRules where
 
 import Data.Type.Equality ((:~:)(Refl))
 

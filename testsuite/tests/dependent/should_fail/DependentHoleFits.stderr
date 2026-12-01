@@ -465,7 +465,7 @@ DependentHoleFits.hs:173:27: error: [GHC-88464]
                at DependentHoleFits.hs:(170,1)-(172,66)
     • In a case alternative: UVar x -> _
       In the expression:
-        case __acWW of
+        case __acW2 of
           UVar x -> _
           ULam b
             -> case
@@ -480,8 +480,8 @@ DependentHoleFits.hs:173:27: error: [GHC-88464]
                of
                  (Refl, Refl) -> Refl
       In an equation for ‘congSubst’:
-          congSubst eq __acWW
-            = case __acWW of
+          congSubst eq __acW2
+            = case __acW2 of
                 UVar x -> _
                 ULam b
                   -> case

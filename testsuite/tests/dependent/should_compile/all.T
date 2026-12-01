@@ -362,3 +362,22 @@ test('NonRecPolyAppIndex',
      multimod_compile, ['NonRecPolyAppIndex', '-v0 -O0 -dcore-lint'])
 test('NestedPatternFailJoin', normal, compile, ['-O0 -dcore-lint'])
 test('SameModuleWrapperCert', normal, compile, ['-O0 -dcore-lint'])
+test('NativeLocalListAccumulatorRevRules', normal, compile, ['-O2 -fenable-rewrite-rules'])
+test('MutRecIndexedCert',
+     [extra_files(['MutRecIndexedCertDefs.hs'])],
+     multimod_compile, ['MutRecIndexedCert', '-v0 -O2 -dcore-lint'])
+test('KindPolyRetained',
+     [extra_files(['KindPolyRetainedDefs.hs'])],
+     multimod_compile, ['KindPolyRetained', '-v0 -O2 -dcore-lint'])
+test('TopLevelConstantIndex',
+     [extra_files(['TopLevelConstantIndexProv.hs', 'TopLevelConstantIndexPlain.hs'])],
+     multimod_compile, ['TopLevelConstantIndex', '-v0 -O2 -dcore-lint'])
+test('ImportedTermOnlyCallee',
+     [extra_files(['ImportedTermOnlyCalleeProv.hs'])],
+     multimod_compile, ['ImportedTermOnlyCallee', '-v0 -O2 -dcore-lint'])
+test('VdqResultPeel', normal, compile, ['-O0 -dcore-lint'])
+test('IsoPolyRetainedInfer', normal, compile, ['-O2 -dcore-lint'])
+test('IsoBimapRetained', normal, compile, ['-O2 -dcore-lint'])
+test('TotalityTerminatingAssume',
+     [extra_files(['TotalityTerminatingAssumeProv.hs'])],
+     multimod_compile, ['TotalityTerminatingAssume', '-v0 -fwrite-interface -fwrite-totality -Werror=non-total-bindings -Werror=non-positive-datatypes'])

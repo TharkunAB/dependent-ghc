@@ -278,7 +278,7 @@ test('NativeTotalityFail', normal, compile_fail, ['-Werror=totality'])
 test('NativeTotalityCoverageFail', normal, compile_fail, ['-Werror=non-total-bindings'])
 test('NativeTotalityRejected', normal, compile_fail, ['-Werror=totality'])
 test('NativeTotalityRuleFail', normal, compile_fail, ['-Werror=non-total-bindings'])
-test('NativeTotalityTerminating', normal, compile_fail, ['-Werror=non-total-bindings'])
+test('NativeTotalityTerminating', normal, compile_fail, ['-Werror=totality'])
 test('NativeTotalityImports',
      extra_files(['NativeTotalityImportsProv.hs', 'NativeTotalityImportsPlain.hs',
                   'NativeTotalityImportsBoot.hs', 'NativeTotalityImportsBoot.hs-boot']),
@@ -387,3 +387,6 @@ test('NativeReflectAccumLitRule', normal, compile_fail, ['-O1'])
 test('ClosedEvalRetainedBinderFail',
      [extra_files(['ClosedEvalRetainedBinderFailDefs.hs'])],
      multimod_compile_fail, ['ClosedEvalRetainedBinderFail', '-v0 -O0'])
+test('TotalityTerminatingSafeFail',
+     [extra_files(['TotalityTerminatingSafeFailProv.hs'])],
+     multimod_compile_fail, ['TotalityTerminatingSafeFail', '-v0 -fwrite-interface -fwrite-totality -Werror=totality'])

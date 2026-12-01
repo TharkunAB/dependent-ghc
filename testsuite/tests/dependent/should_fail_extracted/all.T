@@ -48,7 +48,6 @@ test('NativeOpenInstalledReverseProofFail', extra_files(['../should_run/PreludeM
 test('NativeOpenInstalledReverseBadWorkersFail', extra_files(['../should_run/NativeOpenInstalledReverseProducer.hs']), multimod_compile_fail, ['NativeOpenInstalledReverseBadWorkersFail', '-v0 -fwrite-source-equations -fomit-interface-pragmas -fno-write-if-simplified-core'])
 test('NativeLocalListAccumulatorFail', extra_files(['../should_run/NativeLocalListAccumulatorLib.hs', '../should_run/NativeLocalListAccumulatorRevSource.hs']), multimod_compile_fail, ['NativeLocalListAccumulatorFail', '-v0'])
 test('NativeLocalListAccumulatorStagingFail', extra_files(['NativeLocalListAccumulatorStrict.hs']), multimod_compile_fail, ['NativeLocalListAccumulatorStagingFail', '-v0'])
-test('NativeLocalListAccumulatorRevRuleFail', normal, compile_fail, [''])
 test('NativeLocalListAccumulatorRuleFail', extra_files(['../should_run/NativeLocalListAccumulatorRevSource.hs']), multimod_compile_fail, ['NativeLocalListAccumulatorRuleFail', '-v0'])
 test('NativeRevExplicitListO2RuleFail', extra_files(['../should_run/NativeRevExplicitListO2Ops.hs', '../should_run/NativeRevExplicitListO2Shunt.hs']), multimod_compile_fail, ['NativeRevExplicitListO2RuleFail', '-v0 -O2'])
 test('NativeRevExplicitListO2WithheldFail', extra_files(['NativeRevExplicitListO2WithheldProvider.hs']), multimod_compile_fail, ['NativeRevExplicitListO2WithheldFail', '-v0 -O2'])

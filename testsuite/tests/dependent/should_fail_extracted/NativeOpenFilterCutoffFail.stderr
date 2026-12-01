@@ -27,11 +27,12 @@ NativeOpenFilterCutoffFail.hs:26:19: error: [GHC-39999]
       prevents the constraint ‘(Show b0)’ from being solved.
       Probable fix: use a type annotation to specify what ‘b0’ should be.
       Potentially matching instances:
+        instance (Show a, Show b) => Show (Either a b)
+          -- Defined in ‘GHC.Internal.Data.Either’
         instance Show (AtMost m n)
           -- Defined at PreludeFilterLengthProof.hs:20:1
-        instance Show Integer -- Defined in ‘GHC.Internal.Show’
-        ...plus 26 others
-        ...plus 107 instances involving out-of-scope types
+        ...plus 27 others
+        ...plus 122 instances involving out-of-scope types
         (use -fprint-potential-instances to see them all)
     • In the expression: choose @Bool (type Negation) negationResult
       In an equation for ‘ambiguousResult’:
