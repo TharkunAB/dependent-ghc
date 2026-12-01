@@ -2240,9 +2240,15 @@ pprIfaceTypeApp prec tc args = pprTyTcApp prec tc args
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 FUN and (->) have a leading specified matchability argument. A partial
 application remains a TyConApp, so it does not use the FunTy arrow printer.
-Print that argument even when other invisible arguments are hidden. Otherwise
-FUN @M Many and FUN @U Many print alike. The same rule preserves variables
-and computed metadata. Keep the remaining argument visibilities unchanged.
+Use the rule of the FunTy arrow printer for that argument. See Note [Ordinary
+arrow matchability in user output]. Omit a fixed M or U, and print
+FUN 'Many as (->). For example, show the Applicative instance for functions
+as Applicative ((->) r). Print the argument for a variable or computed
+matchability. Also print it for debug output, -fprint-explicit-matchabilities,
+and -fprint-explicit-kinds. The mismatch reporter sets explicit kinds when
+two partial arrows differ only in this argument, because the argument is an
+invisible TyCon argument. See Note [mayLookIdentical] in
+GHC.Core.TyCo.Compare. Keep the remaining argument visibilities unchanged.
 Render the matchability argument directly. ppr_app_arg hides specified arguments
 when explicit kind printing is off, even if its caller retains the argument.
 See Note [Arrow matchability in Haddock] in Haddock.Convert for source ASTs.
@@ -2283,6 +2289,7 @@ pprTyTcApp :: PprPrec -> IfaceTyCon -> IfaceAppArgs -> SDoc
 pprTyTcApp ctxt_prec tc tys =
     sdocOption sdocPrintExplicitKinds $ \print_kinds ->
     sdocOption sdocPrintTypeAbbreviations $ \print_type_abbreviations ->
+    sdocOption sdocPrintExplicitMatchabilities $ \print_matchabilities ->
     getPprDebug $ \debug ->
     getPprStyle $ \style ->
 
@@ -2364,10 +2371,22 @@ pprTyTcApp ctxt_prec tc tys =
          || tc `ifaceTyConHasKey` unrestrictedFunTyConKey
        , IA_Arg ma ma_flag args <- tys
        , isInvisibleForAllTyFlag (ifaceForAllTyFlag ma_flag)
+       , debug || print_kinds || print_matchabilities
+         || (ma /= ifaceMatchable && ma /= ifaceUnmatchable)
        -> pprIfacePrefixApp ctxt_prec (pprParendIfaceTyCon tc) $
           (char '@' <> ppr_ty appPrec ma) :
           map (ppr_app_arg appPrec) (appArgsIfaceTypesForAllTyFlags $
             stripInvisArgs (PrintExplicitKinds print_kinds) args)
+
+       | tc `ifaceTyConHasKey` fUNTyConKey
+       , IA_Arg _ _ (IA_Arg (IfaceTyConApp rep IA_Nil) (IfaceForAllTyFlag Required) args) <- tys
+       , rep `ifaceTyConHasKey` manyDataConKey
+       , print_type_abbreviations  -- See Note [Printing type abbreviations]
+       -> pprIfacePrefixApp ctxt_prec (parens arrow) (map (ppr_app_arg appPrec) $
+          appArgsIfaceTypesForAllTyFlags $
+          stripInvisArgs (PrintExplicitKinds print_kinds) args)
+          -- Use appArgsIfaceTypesForAllTyFlags to print invisible arguments
+          -- correctly (#19310)
 
        | tc `ifaceTyConHasKey` errorMessageTypeErrorFamKey
        , not debug
