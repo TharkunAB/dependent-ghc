@@ -827,9 +827,12 @@ pragma, it reduces to ``Succ (Succ Zero)``.
 - The pragma changes only the termination check. A function outside the
   fragment that GHC can compile to equations still does not reduce.
 - For mutually recursive functions, each function needs the pragma.
-- The pragma does not make a function total for :ghc-flag:`-Wtotality`. An
-  asserted function is not proved total, so the report names it as
-  ``unknown``, also when the check could prove it, and so are its callers.
+- In :ghc-flag:`-ddump-totality`, an asserted function with no other totality
+  failure and its callers are reported as ``total assuming TERMINATING``,
+  listing the assumed functions transitively. :ghc-flag:`-Wnon-total-bindings`
+  accepts them, while :ghc-flag:`-Wterminating-pragmas` (included in
+  :ghc-flag:`-Wtotality`) flags each use, also when the check could prove the
+  function total.
 - The pragma is allowed under :extension:`Safe`. Its equations do not overlap,
   so a false assertion can make type checking fail, but it cannot make it
   unsound.
@@ -990,8 +993,8 @@ GADT equality Givens:
 Dependent Haskell does not require termination by default. Authors who want
 strict positivity or structural termination checks can enable
 :ghc-flag:`-Wnon-positive-datatypes`, :ghc-flag:`-Wnon-total-bindings`,
-the warning group :ghc-flag:`-Wtotality`, or the dump flag
-:ghc-flag:`-ddump-totality`. None of these flags are enabled by
+:ghc-flag:`-Wterminating-pragmas`, the warning group :ghc-flag:`-Wtotality`,
+or the dump flag :ghc-flag:`-ddump-totality`. None of these flags are enabled by
 :ghc-flag:`-Wall` or :extension:`DependentTypes`.
 
 .. ghc-flag:: -Wnon-positive-datatypes
@@ -1026,15 +1029,30 @@ the warning group :ghc-flag:`-Wtotality`, or the dump flag
     :default: off
     :since: 10.2
 
-    Warn when a top-level value binding cannot be verified as ``total``
-    (see :ghc-flag:`-ddump-totality`). The warning gives the reason, for
-    example missing cases, a call of ``error``, recursion that does not
-    decrease, a non-positive datatype, or a call of an imported function
-    without totality information. Use ``-Werror=non-total-bindings`` to
-    reject unverified bindings as compile errors.
+    Warn when a top-level value binding cannot be verified as ``total`` or
+    ``total assuming TERMINATING`` (see :ghc-flag:`-ddump-totality`). The
+    warning gives the reason, for example missing cases, a call of ``error``,
+    recursion that does not decrease, a non-positive datatype, or a call of an
+    imported function without totality information. Use
+    ``-Werror=non-total-bindings`` to reject unverified bindings as compile
+    errors while allowing explicit ``TERMINATING`` assertions.
+
+.. ghc-flag:: -Wterminating-pragmas
+    :shortdesc: Warn on top-level bindings that rely on TERMINATING pragmas.
+    :type: dynamic
+    :reverse: -Wno-terminating-pragmas
+    :category: warnings
+
+    :default: off
+    :since: 10.2
+
+    Warn when a top-level binding carries a ``TERMINATING`` pragma or relies
+    transitively on a ``TERMINATING`` binding (local or imported). Use
+    ``-Werror=terminating-pragmas`` or ``-Werror=totality`` to reject
+    ``TERMINATING`` assumptions as compile errors.
 
 .. ghc-flag:: -Wtotality
-    :shortdesc: Enable -Wnon-positive-datatypes and -Wnon-total-bindings.
+    :shortdesc: Enable -Wnon-positive-datatypes, -Wnon-total-bindings, and -Wterminating-pragmas.
     :type: dynamic
     :reverse: -Wno-totality
     :category: warnings
@@ -1042,9 +1060,9 @@ the warning group :ghc-flag:`-Wtotality`, or the dump flag
     :default: off
     :since: 10.2
 
-    Warning group enabling both :ghc-flag:`-Wnon-positive-datatypes` and
-    :ghc-flag:`-Wnon-total-bindings`. Pass ``-Werror=totality`` to turn both
-    checks into compile errors.
+    Warning group enabling :ghc-flag:`-Wnon-positive-datatypes`,
+    :ghc-flag:`-Wnon-total-bindings`, and :ghc-flag:`-Wterminating-pragmas`.
+    Pass ``-Werror=totality`` to turn all three checks into compile errors.
 
 .. ghc-flag:: -ddump-totality
     :shortdesc: Dump totality classifications for top-level bindings.

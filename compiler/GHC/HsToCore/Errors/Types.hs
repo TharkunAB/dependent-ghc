@@ -184,6 +184,9 @@ data DsMessage
   -- A top-level binding could not be verified as total, with the reason.
   | DsNonTotalBinding !Name !SDoc
 
+  -- A top-level binding is total only assuming TERMINATING pragmas.
+  | DsAssumedTermination !Name ![Name]
+
   deriving Generic
 
 -- The positional number of the argument for an expression (first, second, third, etc)

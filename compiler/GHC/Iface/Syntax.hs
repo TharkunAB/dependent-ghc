@@ -2276,17 +2276,21 @@ freeNamesIfAxBranch (IfaceAxBranch { ifaxbTyVars   = tyvars
     freeNamesIfAppArgs lhs &&&
     freeNamesIfType rhs
 
--- | The names that the reasons of a totality verdict name. The fingerprint
--- of the declaration depends on them.
+-- | The names that a totality verdict mentions. The fingerprint of the
+-- declaration depends on them.
 -- See Note [Totality verdicts in interfaces] in GHC.Tc.Gen.Totality.
 freeNamesTotality :: TotalityInfo -> NameSet
-freeNamesTotality tot = mkNameSet [ n | VerdictNotTotal _ (Just n) <- verdicts ]
+freeNamesTotality tot = mkNameSet (concatMap verdict_names verdicts)
   where
     verdicts = case tot of
       TotalityUnchecked     -> []
       TotalityFun v         -> [v]
       TotalityDFun vs       -> vs
       TotalityDefault v _   -> [v]
+    verdict_names VerdictTotal                 = []
+    verdict_names (VerdictTotalAssuming ns)    = ns
+    verdict_names (VerdictNotTotal _ (Just n)) = [n]
+    verdict_names (VerdictNotTotal _ Nothing)  = []
 
 freeNamesIfIdDetails :: IfaceIdDetails -> NameSet
 freeNamesIfIdDetails (IfRecSelId tc first_con _ fl table) =

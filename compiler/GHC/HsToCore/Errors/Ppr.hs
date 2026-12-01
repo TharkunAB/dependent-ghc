@@ -274,6 +274,13 @@ instance Diagnostic DsMessage where
     DsNonTotalBinding name reason -> mkSimpleDecorated $
       text "Binding" <+> quotes (ppr name)
         <+> text "could not be verified as total:" <+> reason <> dot
+    DsAssumedTermination name assumed -> mkSimpleDecorated $
+      text "Binding" <+> quotes (ppr name)
+        <+> text "is total assuming TERMINATING"
+        <> (if null assumed
+            then empty
+            else space <> parens (pprWithCommas (quotes . ppr) assumed))
+        <> dot
 
   diagnosticReason = \case
     DsUnknownMessage m          -> diagnosticReason m
@@ -308,6 +315,7 @@ instance Diagnostic DsMessage where
     DsIncompleteRecordSelector{}                -> WarningWithFlag Opt_WarnIncompleteRecordSelectors
     DsNonPositiveDatatype{}                     -> WarningWithFlag Opt_WarnNonPositiveDatatypes
     DsNonTotalBinding{}                         -> WarningWithFlag Opt_WarnNonTotalBindings
+    DsAssumedTermination{}                      -> WarningWithFlag Opt_WarnTerminatingPragmas
 
   diagnosticHints = \case
     DsUnknownMessage m          -> diagnosticHints m
@@ -348,6 +356,7 @@ instance Diagnostic DsMessage where
     DsIncompleteRecordSelector{}                -> noHints
     DsNonPositiveDatatype{}                     -> noHints
     DsNonTotalBinding{}                         -> noHints
+    DsAssumedTermination{}                      -> noHints
 
   diagnosticCode = constructorCode @GHC
 
