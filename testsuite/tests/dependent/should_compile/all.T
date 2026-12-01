@@ -347,3 +347,5 @@ test('RetainedTeleSpecConstr', [extra_files(['RetainedTeleSpecConstrDefs.hs'])],
 test('CoerceToVDQUnmatchable', normal, compile, ['-dlint'])
 test('SimplifierFloatRetainedArgLint', normal, compile, ['-O2 -dcore-lint'])
 test('FloatOutBottomCoercionOrderLint', normal, compile, ['-O2 -dcore-lint'])
+test('TotalityListIndexNonPositive', normal, compile, ['-Werror=non-positive-datatypes'])
+test('WriteTotalityUnexported', normal, compile, ['-fwrite-interface -fwrite-totality'])

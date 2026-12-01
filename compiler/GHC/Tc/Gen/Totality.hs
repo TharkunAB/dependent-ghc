@@ -33,8 +33,9 @@ import GHC.Core.Rules.Trust (bootRuleUnit, trustedClosedRule)
 import GHC.Core.SimpleOpt (simpleOptExpr)
 import GHC.Core.Dependent (hasExistentialExpr, hasNativeDependentExpr)
 import GHC.Core.TyCo.Compare (eqTypes)
-import GHC.Core.TyCo.FVs (tyCoVarsOfType, tyConsOfType)
+import GHC.Core.TyCo.FVs (tyCoVarsOfType, tyCoVarsOfTypes, tyConsOfType)
 import GHC.Core.TyCo.Rep (Coercion, Kind, Type (..))
+import GHC.Core.TyCo.Subst (extendSubstInScopeSetFromSource)
 import GHC.Core.TyCon
   ( TyCon
   , closedFamilyTyConCoAxiom_maybe
@@ -42,12 +43,26 @@ import GHC.Core.TyCon
   , isAlgTyCon
   , isClassTyCon
   , isFamilyTyCon
+  , isTypeSynonymTyCon
   , tyConDataCons
   , tyConName
   , tyConResKind
   , tyConTyVars
   )
-import GHC.Core.Type (coreFullView, expandTypeSynonyms, getTyVar_maybe, mkTyVarTys, splitAppTys, substTyWithUnchecked, tcIsLiftedTypeKind, tyConAppTyCon_maybe)
+import GHC.Core.Type
+  ( coreFullView
+  , expandTypeSynonyms
+  , getTyVar_maybe
+  , isCoercionTy
+  , mkTvSubstPrs
+  , mkTyVarTys
+  , splitAppTys
+  , substTy
+  , substTyWithUnchecked
+  , substVarBndrs
+  , tcIsLiftedTypeKind
+  , tyConAppTyCon_maybe
+  )
 import GHC.Data.Bag (bagToList)
 import GHC.Data.Graph.Directed
   ( Node (..)
@@ -448,7 +463,9 @@ pprReasonKind k culprit = case k of
   ReasonCallsBottom        -> text "calls" <+> named
   ReasonDeferredTypeError  -> text "deferred type error"
   ReasonMissingRecordField -> text "a record construction leaves a field undefined"
-  ReasonNonPositiveType    -> text "uses the non-positive datatype" <+> named
+  ReasonNonPositiveType    -> case culprit of
+    Just n  -> text "uses the non-positive datatype" <+> quotes (ppr n)
+    Nothing -> text "uses a non-positive datatype"
   ReasonEscapingRecursion  -> text "a recursive function is used as a value"
   ReasonNoDecrease         -> text "recursion does not decrease"
   ReasonTooManyGraphs      -> text "the size-change test exceeded 512 call graphs"
@@ -1665,28 +1682,77 @@ isOpaqueFamily tc =
   isFamilyTyCon tc && null (closedFamilyBranches tc) && kindHoldsTypes (tyConResKind tc)
 
 -- | Can a type of this kind be, or contain, the type of a value? A kind can
--- when it mentions @TYPE@, @CONSTRAINT@, a type family, a variable of such
--- a kind, or a data type with a field of such a kind, as @data Box = B
--- (Type -> Type)@ has. So @Natural@, @Bool -> Bool@ and @UTerm n@ with
--- @n :: Nat@ cannot.
+-- when it mentions @TYPE@, @CONSTRAINT@, a type family, a class, an abstract
+-- datatype, a variable of such a kind, or a datatype whose instantiated
+-- constructor fields or existential kinds hold types, as @data Box = B
+-- (Type -> Type)@ or @[Type]@ has. So @Natural@, @[Natural]@, @Bool -> Bool@
+-- and @UTerm n@ with @n :: Nat@ cannot.
 -- See Note [Positivity through type families and indices].
 kindHoldsTypes :: Kind -> Bool
 kindHoldsTypes = go emptyNameSet
   where
-    go seen k =
-      any (\tc -> isTypeTc tc || isFamilyTyCon tc || holdsByField seen tc) tcs
-        || any (go seen . varType) (nonDetEltsUniqSet (tyCoVarsOfType k))
-      where
-        tcs = nonDetEltsUniqSet (tyConsOfType (expandTypeSynonyms k))
+    go :: NameSet -> Kind -> Bool
+    go seen k = case coreFullView k of
+      TyVarTy tv -> go seen (varType tv)
+
+      TyConApp tc args
+        | isTypeTc tc || isFamilyTyCon tc || isClassTyCon tc
+          || isAbstractTyCon tc || isTypeSynonymTyCon tc
+        -> True
+        | isAlgTyCon tc
+        -> if tyConName tc `elemNameSet` seen
+           then any (go seen) args
+           else let seen' = extendNameSet seen (tyConName tc)
+                in any (conHoldsTypes seen' args) (tyConDataCons tc)
+        | otherwise
+        -> any (go seen) args
+
+      AppTy f a -> go seen f || go seen a
+
+      FunTy { ft_arg = arg, ft_res = res } -> go seen arg || go seen res
+
+      ForAllTy _ bndr body -> go seen (binderType bndr) || go seen body
+
+      DepFunTy _ b body -> go seen (varType b) || go seen body
+
+      ExistsTy _ tv body -> go seen (varType tv) || go seen body
+
+      DepDictTy b body -> go seen (varType b) || go seen body
+
+      CastTy t _ -> go seen t
+
+      LitTy _ -> False
+
+      CoercionTy _ -> False
+
+      TermVarTy v -> go seen (varType v)
+
+      TermAppTy f arg -> go seen (varType f) || go seen arg
+
+      ClassAppTy _ inst dict operand kind ->
+        go seen inst || go seen dict || go seen operand || go seen kind
 
     isTypeTc tc = tc `hasKey` tYPETyConKey || tc `hasKey` cONSTRAINTTyConKey
 
-    -- The set stops the recursion through recursive data types.
-    holdsByField seen tc
-      | tyConName tc `elemNameSet` seen || not (isAlgTyCon tc) = False
-      | otherwise =
-          let seen' = extendNameSet seen (tyConName tc)
-          in any (go seen' . scaledThing) (concatMap dataConOrigArgTys (tyConDataCons tc))
+    conHoldsTypes :: NameSet -> [Type] -> DataCon -> Bool
+    conHoldsTypes seen' args dc =
+      let (univ_tvs, ex_tvs, _, _, orig_args, _) = dataConFullSig dc
+          (univ_args, extra_args) = splitAt (length univ_tvs) args
+          (bound_tvs, bound_args) = unzip
+            [ (tv, arg) | (tv, arg) <- zip univ_tvs univ_args
+                        , not (isCoercionTy arg) ]
+          rem_univ_tvs = drop (length univ_args) univ_tvs
+          src_fvs = tyCoVarsOfTypes (map varType rem_univ_tvs
+                                     ++ map varType ex_tvs
+                                     ++ map scaledThing orig_args)
+          subst0 = extendSubstInScopeSetFromSource
+                     (mkTvSubstPrs (zip bound_tvs bound_args)) src_fvs
+          (subst1, rem_univ_tvs') = substVarBndrs subst0 rem_univ_tvs
+          (subst2, ex_tvs') = substVarBndrs subst1 ex_tvs
+      in any (go seen' . varType) rem_univ_tvs'
+           || any (go seen' . varType) ex_tvs'
+           || any (go seen' . substTy subst2 . scaledThing) orig_args
+           || any (go seen') extra_args
 
 -- | Does a type reach one of the given TyCons, or an opaque family?
 mentionsTyCons :: FamInstEnvs -> NameSet -> Type -> Bool

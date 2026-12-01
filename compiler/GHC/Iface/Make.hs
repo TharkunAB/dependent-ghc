@@ -77,6 +77,7 @@ import GHC.Types.Name.Reader
 import GHC.Types.Name.Env
 import GHC.Types.Name.Set
 import GHC.Types.DefaultEnv ( ClassDefaults (..), DefaultEnv, defaultList )
+import GHC.Types.Totality ( TotalityInfo(..), TotalityVerdict(..) )
 import GHC.Types.Unique.DSet
 import GHC.Types.TypeEnv
 import GHC.Types.SourceFile
@@ -421,19 +422,24 @@ mkIface_ hsc_env
           if gopt Opt_WriteIfSimplifiedCore dflags
           then Just (IfaceSimplifiedCore [ toIfaceTopBind b | b <- core_prog ] modBreaks emptyIfaceForeign)
           else Nothing
-        decls  = [ tyThingToIfaceDecl entity
-                 | entity <- entities,
-                   let name = getName entity,
-                   not (isImplicitTyThing entity),
-                      -- No implicit Ids and class tycons in the interface file
-                   not (isWiredInName name),
-                      -- Nor wired-in things; the compiler knows about them anyhow
-                   nameIsLocalOrFrom semantic_mod name  ]
-                      -- Sigh: see Note [Root-main Id] in GHC.Tc.Module
-                      -- NB: ABSOLUTELY need to check against semantic_mod,
-                      -- because all of the names in an hsig p[H=<H>]:H
-                      -- are going to be for <H>, not the former id!
-                      -- See Note [Identity versus semantic module]
+        raw_decls = [ tyThingToIfaceDecl entity
+                    | entity <- entities,
+                      let name = getName entity,
+                      not (isImplicitTyThing entity),
+                         -- No implicit Ids and class tycons in the interface file
+                      not (isWiredInName name),
+                         -- Nor wired-in things; the compiler knows about them anyhow
+                      nameIsLocalOrFrom semantic_mod name ]
+                         -- Sigh: see Note [Root-main Id] in GHC.Tc.Module
+                         -- NB: ABSOLUTELY need to check against semantic_mod,
+                         -- because all of the names in an hsig p[H=<H>]:H
+                         -- are going to be for <H>, not the former id!
+                         -- See Note [Identity versus semantic module]
+        local_iface_occs = mkOccSet
+          [ occ
+          | d <- raw_decls
+          , occ <- getOccName d : ifaceDeclImplicitBndrs d ]
+        decls = map (sanitizeIfaceDeclTotality semantic_mod local_iface_occs) raw_decls
 
         fixities    = sortBy (comparing fst)
           [(occ,fix) | FixItem occ fix <- nonDetNameEnvElts fix_env]
@@ -696,6 +702,43 @@ mkIface_ hsc_env
      rule_has_dep r =
        ifRuleKind r `notElem` [IfaceUserRule, IfaceAutoRule]
        || hasIfacePackageExpr (ifRuleRhs r)
+
+{- Note [Sanitising totality culprits in interfaces]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+An exported binding's totality verdict can name a local binding or datatype
+from the same module, such as an unexported helper or a non-positive datatype
+that does not appear in the interface declarations. Interface fingerprinting
+looks up every local name in the declaration table and panics if the name is
+absent.
+
+Strip any local culprit name whose OccName is not declared by the interface
+(including implicit binders) and any internal name. Keep wired-in names and
+external names from other modules.
+-}
+
+-- | Drop culprit names in 'ifIdTotality' that are local to this module
+-- but absent from the interface declarations.
+-- See Note [Sanitising totality culprits in interfaces].
+sanitizeIfaceDeclTotality :: Module -> OccSet -> IfaceDecl -> IfaceDecl
+sanitizeIfaceDeclTotality semantic_mod local_occs decl@(IfaceId { ifIdTotality = tot }) =
+  decl { ifIdTotality = sanitize_info tot }
+  where
+    sanitize_info TotalityUnchecked       = TotalityUnchecked
+    sanitize_info (TotalityFun v)         = TotalityFun (sanitize_verdict v)
+    sanitize_info (TotalityDFun vs)       = TotalityDFun (map sanitize_verdict vs)
+    sanitize_info (TotalityDefault v sel) = TotalityDefault (sanitize_verdict v) sel
+
+    sanitize_verdict VerdictTotal = VerdictTotal
+    sanitize_verdict (VerdictNotTotal k (Just n))
+      | drop_name n = VerdictNotTotal k Nothing
+    sanitize_verdict v = v
+
+    drop_name n =
+      not (isWiredInName n)
+      && (not (isExternalName n)
+          || (nameModule n == semantic_mod
+              && not (getOccName n `elemOccSet` local_occs)))
+sanitizeIfaceDeclTotality _ _ decl = decl
 
 --------------------------
 defaultsToIfaceDefaults :: DefaultEnv -> [IfaceDefault]
