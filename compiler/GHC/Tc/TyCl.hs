@@ -2907,16 +2907,25 @@ get_fam_decl_initial_kind mb_parent_tycon
     -- See Note [Matchable result kinds of data families].
     result_kind ki = do
       kind <- tcLHsFamilyResultKindSig ctxt ki
+      opted_in <- unsaturatedTypeFamiliesEnabled
       case flav of
         OpenFamilyFlavour IAmData{} _ -> do
-          matchable_prefix kind
+          matchable_prefix True kind
+          liftZonkM (zonkTcType kind)
+        OpenFamilyFlavour IAmType _ | not opted_in -> do
+          matchable_prefix True kind
           liftZonkM (zonkTcType kind)
         _ -> pure kind
 
-    matchable_prefix kind
+    matchable_prefix only_flexi kind
       | Just (ma, _, rest) <- tcSplitPiTy_maybe kind
-      = do { _ <- unifyType Nothing ma matchableDataConTy
-           ; matchable_prefix rest }
+      = do { ma' <- liftZonkM (zonkTcType ma)
+           ; let should_unify
+                   | not only_flexi = True
+                   | Just tv <- getTyVar_maybe ma' = isMetaTyVar tv && not (isTyVarTyVar tv)
+                   | otherwise = False
+           ; when should_unify $ void $ unifyType Nothing ma' matchableDataConTy
+           ; matchable_prefix only_flexi rest }
       | otherwise = pure ()
 
 {- Note [Matchable result kinds of data families]
