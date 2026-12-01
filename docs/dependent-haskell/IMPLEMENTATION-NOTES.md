@@ -345,6 +345,17 @@ termination.
   `GHC.Internal.Data.Typeable.Internal`.
 - **Status:** Implemented.
 
+### R2. The module of a primitive type constructor
+
+- **Difference:** The `TyCon` of a primitive type, such as `Int64#` or
+  `TYPE`, gives the module `GHC.Internal.Prim`. GHC without Dependent
+  Haskell gives `GHC.Internal.Types` (test T22510).
+- **Reason:** `GHC.Internal.Prim` defines these types, and their
+  fingerprints use it. If the stored module differs, the fingerprint
+  changes when the `TyCon` is read back from a binary representation. See
+  Note [Primitive Typeable module identity] in `GHC.Tc.Instance.Typeable`.
+- **Status:** Implemented.
+
 ## L. Known limitations
 
 ### L1. Promotion of a constructor with an equality after a field
