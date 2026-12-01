@@ -2589,6 +2589,12 @@ forAllMatchabilities mode explicit_ma = mapM $ \ bndr ->
   do { ma <- case explicit_ma of
                Just ma -> return ma
                Nothing | mode_declaration mode -> newFlexiTyVarTy matchabilityTy
+                       -- A synonym index covers foralls as well as arrows.
+                       -- See Note [Inferred matchability for ordinary kind-arrow synonyms]
+                       -- in GHC.Tc.TyCl.
+                       | TypeLevel <- mode_tyki mode
+                       , FixedTypeArrowMatchability ma <- mode_callback_arrow mode
+                       -> return ma
                        | otherwise -> return (defaultForAllMatchability (mode_tyki mode))
      ; return (ma,bndr) }
 

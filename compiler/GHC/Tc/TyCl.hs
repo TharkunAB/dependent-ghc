@@ -1427,8 +1427,16 @@ kcTyClGroup open_indices kisig_env decls
         ; let (generalized_tcs, plans) = unzip with_metadata
               metadata = mkNameEnv [(tyConName tc, plan)
                                    | (tc, Just plan) <- zip generalized_tcs plans]
+          -- A standalone kind signature does not change the meaning of the
+          -- arrows and foralls in a synonym RHS.
+          -- See Note [Inferred matchability for ordinary kind-arrow synonyms].
+        ; let index_signed_synonym tc
+                | TypeSynonymFlavour <- tyConFlavour tc
+                = fst <$> inferArrowIndices emptyNameEnv (map fst kinded_decls) tc
+                | otherwise = pure tc
+        ; signed_tcs <- traverse index_signed_synonym checked_tcs
         ; poly_tcs <- traverse (inferOpenMatchability open_indices kisig_env)
-                    (checked_tcs ++ generalized_tcs)
+                    (signed_tcs ++ generalized_tcs)
         ; whenWOptM Opt_WarnCusks $ do
             dflags <- getDynFlags
             rdr_env <- getGlobalRdrEnv
@@ -1612,9 +1620,10 @@ inferArrowIndices :: NameEnv SynonymMetadata -> [LTyClDecl GhcRn]
 inferArrowIndices metadata decls tc
   | isLiftedTypeKind (tyConResKind tc)
   , not (any inferredMatchabilityIndex (tyConBinders tc))
-  , [SynDecl { tcdRhs = rhs }] <- [d | L _ d <- decls, tcdName d == tyConName tc]
+  , [SynDecl { tcdTyVars = tvs, tcdRhs = rhs }] <- [d | L _ d <- decls, tcdName d == tyConName tc]
   , (tyConArity tc == 0 && null (tyConBinders tc) && legacyKindArrowTree rhs)
-    || pureKindArrowChain rhs
+    || pureKindArrowChain (hsExplicitLTyVarNames tvs) rhs
+    || kindForAllRhs (hsExplicitLTyVarNames tvs) rhs
   , can_share_legacy_index rhs (lookupNameEnv metadata (tyConName tc)) = do
       unsat <- unsaturatedTypeFamiliesEnabled
       mods  <- xoptM LangExt.Modifiers
@@ -1702,25 +1711,77 @@ legacyKindArrowTree rhs =
           _ -> (False, False, True)
 
 -- | Recognize a parameterized synonym RHS consisting solely of bare standard
--- arrows over type variables and Type, ending in Type (such as @a -> b -> Type@).
-pureKindArrowChain :: LHsType GhcRn -> Bool
-pureKindArrowChain rhs = matchabilityArrow rhs && go False rhs
+-- arrows over type variables, Type, and Constraint, mentioning at least one
+-- sort (*, Type, or Constraint) and ending in a sort or in a parameter of
+-- the synonym (such as @a -> b -> Type@ or @(k -> Constraint) -> k -> k@).
+pureKindArrowChain :: [Name] -> LHsType GhcRn -> Bool
+pureKindArrowChain params rhs = matchabilityArrow rhs && go False False rhs
   where
-    go seen_arr ty
+    go seen_arr seen_sort ty
       | L _ (HsFunTy _ (HsModifiedFunArr _ [] HsStandardArr{}) dom res) <- ignoreParens ty
-      = leaf dom && go True res
-      | otherwise = seen_arr && end_star ty
+      , (ok, dom_sort) <- leaf dom
+      = ok && go True (seen_sort || dom_sort) res
+      | otherwise = seen_arr && end_ok seen_sort ty
     leaf ty
       | L _ (HsFunTy _ (HsModifiedFunArr _ [] HsStandardArr{}) dom res) <- ignoreParens ty
-      = leaf dom && leaf res
+      = let (ok1, s1) = leaf dom
+            (ok2, s2) = leaf res
+        in (ok1 && ok2, s1 || s2)
       | otherwise = case unLoc (ignoreParens ty) of
-          HsStarTy{} -> True
-          HsTyVar _ NotPromoted _ -> True
-          _ -> False
-    end_star ty = case unLoc (ignoreParens ty) of
+          HsStarTy{} -> (True, True)
+          HsTyVar _ NotPromoted (L _ (WithUserRdr _ name)) -> (True, is_sort_name name)
+          _ -> (False, False)
+    end_ok seen_sort ty = case unLoc (ignoreParens ty) of
       HsStarTy{} -> True
-      HsTyVar _ NotPromoted (L _ (WithUserRdr _ name)) -> name == liftedTypeKindTyConName
+      HsTyVar _ NotPromoted (L _ (WithUserRdr _ name)) ->
+        is_sort_name name || (seen_sort && name `elem` params)
       _ -> False
+    is_sort_name name =
+      name == liftedTypeKindTyConName || name == constraintKindTyConName
+
+-- | Recognize a synonym RHS that starts with an unannotated forall and whose
+-- body is a bare kind-arrow chain ending in Type, Constraint, a non-shadowed
+-- synonym parameter, or a visibly quantified variable (such as
+-- @forall k. k -> res@, @forall k. k -> Type@, or @forall k -> k -> k@).
+kindForAllRhs :: [Name] -> LHsType GhcRn -> Bool
+kindForAllRhs params rhs = case unLoc (ignoreParens rhs) of
+  HsForAllTy { hst_tele = tele, hst_body = body }
+    | isNothing (hsf_matchability tele) ->
+        let (vis_b, all_b) = tele_names tele
+        in go_teles vis_b all_b body
+  _ -> False
+  where
+    tele_names tele = case tele of
+      HsForAllVis _ _ bs   -> let ns = hsLTyVarNames bs in (ns, ns)
+      HsForAllInvis _ _ bs -> ([], hsLTyVarNames bs)
+
+    go_teles vis_b all_b ty = case unLoc (ignoreParens ty) of
+      HsForAllTy { hst_tele = tele, hst_body = body }
+        | isNothing (hsf_matchability tele) ->
+            let (v', a') = tele_names tele
+            in go_teles (vis_b ++ v') (all_b ++ a') body
+        | otherwise -> False
+      _ -> go_arrows False ty
+      where
+        go_arrows seen_arr t
+          | L _ (HsFunTy _ (HsModifiedFunArr _ [] HsStandardArr{}) dom res) <- ignoreParens t
+          = leaf dom && go_arrows True res
+          | otherwise = seen_arr && end_ok t
+        leaf t
+          | L _ (HsFunTy _ (HsModifiedFunArr _ [] HsStandardArr{}) dom res) <- ignoreParens t
+          = leaf dom && leaf res
+          | otherwise = case unLoc (ignoreParens t) of
+              HsStarTy{} -> True
+              HsTyVar _ NotPromoted _ -> True
+              _ -> False
+        end_ok t = case unLoc (ignoreParens t) of
+          HsStarTy{} -> True
+          HsTyVar _ NotPromoted (L _ (WithUserRdr _ name)) ->
+            name == liftedTypeKindTyConName
+            || name == constraintKindTyConName
+            || (name `elem` params && name `notElem` all_b)
+            || name `elem` vis_b
+          _ -> False
 
 {- Note [Inferred matchability for ordinary kind-arrow synonyms]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1746,6 +1807,21 @@ every bare arrow in the tree and forwards it to a single indexed head when
 present. Kind-level uses then select M and type-level uses select U. Modules
 that enable UnsaturatedTypeFamilies or DependentTypes retain Proposal #242's
 fixed U default on synonym RHSs.
+
+The same problem occurs for a forall in a synonym RHS, and for an arrow
+chain that ends in a parameter of the synonym:
+
+  type HRank1 ty = forall k1. k1 -> ty
+  type FREE k = (k -> Constraint) -> (k -> k)
+  data HREFL11 :: HRank1 (HRank1 Type)
+  data family Free k :: FREE k
+
+A datatype kind needs a matchable forall and matchable arrows, but a fixed U
+default gives an unmatchable forall and unmatchable arrows. Thus such a
+synonym also gets the binder. `forAllMatchabilities` gives the binder to each
+forall in the RHS that has no written matchability, and `tc_fun_type` gives it
+to each arrow. A standalone kind signature for the synonym does not change
+this rule: the signature fixes the visible kind, and the binder is inferred.
 -}
 
 {- Note [Defunctionalization kind-arrow synonyms]
