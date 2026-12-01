@@ -186,7 +186,7 @@ import GHC.Types.Var
 import GHC.Types.Var.Set
 import GHC.Types.Name
 import GHC.Data.Pair (pFst, pSnd)
-import GHC.Types.Error (mkPlainError)
+import GHC.Types.Error (mkPlainError, getErrorMessages)
 import GHC.Types.TypeEnv (TypeEnv, lookupTypeEnv)
 import GHC.Types.Var.Env
 import GHC.Types.Basic
@@ -213,7 +213,7 @@ import GHC.Data.List.Infinite ( Infinite (..) )
 import qualified GHC.Data.List.Infinite as Inf
 import GHC.Data.List.SetOps
 import GHC.Data.Maybe as Maybe
-import GHC.Data.Bag( unitBag, mapBagM_ )
+import GHC.Data.Bag( unitBag, mapBagM_, lengthBag )
 
 import Data.Function ( on )
 import Data.List.NonEmpty ( NonEmpty(..), nonEmpty )
@@ -7287,15 +7287,24 @@ modifySynthTypeState mod_key f def_val = do
 -- | Snapshot 'SynthTypeState' across an attempted declaration group and restore
 -- it if the action fails or emits errors so retried groups start from a clean
 -- ordinal state.
+--
+-- Run the action with the ordinary errors variable. Then checks such as
+-- 'whenNoErrs' inside the group still see errors from earlier groups, as
+-- without this wrapper (test T12083a).
 withRollbackSynthTypeState :: TcM a -> TcM a
 withRollbackSynthTypeState act = do
   cur_mod <- tcg_mod <$> getGblEnv
   saved <- getSynthTypeState
   let rollback = modifySynthTypeState cur_mod (const (saved, ())) ()
-  (mb_res, had_errs) <- askErrsFound (attemptM act)
+  errs_var <- getErrsVar
+  let n_errs = lengthBag . getErrorMessages <$> readTcRef errs_var
+  n_before <- n_errs
+  (mb_res, lie) <- tryCaptureConstraints act
+  emitConstraints lie
+  n_after <- n_errs
   case mb_res of
     Just res -> do
-      when had_errs rollback
+      when (n_after > n_before || insolubleWC lie) rollback
       pure res
     Nothing  -> rollback >> failM
 
