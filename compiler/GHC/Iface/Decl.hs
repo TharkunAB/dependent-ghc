@@ -328,7 +328,8 @@ classToIfaceDecl :: TidyEnv -> Class -> (TidyEnv, IfaceDecl)
 classToIfaceDecl env clas
   = ( env1
     , IfaceClass { ifName   = getName tycon,
-                   ifKind   = tidyToIfaceType env1 $ tyConKind tycon,
+                   ifKind   = tidyToIfaceType emptyTidyEnv $ tyConKind tycon,
+                     -- emptyTidyEnv: the kind as a whole is not under any binders
                    ifRoles  = tyConRoles (classTyCon clas),
                    ifBinders = toIfaceForAllBndrs tc_binders,
                    ifBody   = body,
