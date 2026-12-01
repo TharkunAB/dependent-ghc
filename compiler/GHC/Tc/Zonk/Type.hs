@@ -1791,11 +1791,13 @@ zonk_pat (XPat ext) = case ext of
     do { pat' <- zonk_pat pat
        ; return $ XPat $ ExpansionPat orig pat' }
   ; CoPat co_fn pat ty ->
-    -- See Note [Eliminating reflexive CoPats] in GHC.HsToCore.Match.
+    -- See Note [Eliminating reflexive CoPats] in GHC.HsToCore.Match
+    -- and Note [Retained constructor matches] in GHC.Tc.Gen.Match.
     do { co_fn'   <- zonkCoFn co_fn
        ; pat'     <- zonk_pat pat
        ; ty'      <- noBinders $ zonkTcTypeToTypeX ty
        ; return $ if isReflHsWrapper co_fn'
+                     && not (anyFreeVarsOfType isNonCoVarId ty')
                   then pat'
                   else XPat $ CoPat co_fn' pat' ty' }
   ; NativeExistsPat ty witness payload ev_binds pat ->
