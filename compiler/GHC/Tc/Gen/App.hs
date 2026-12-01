@@ -27,7 +27,7 @@ import GHC.Rename.Env ( addUsedGRE, DeprecationWarnings(AllDeprecationWarnings, 
 import GHC.Rename.Utils ( mkExpandedLExpr )
 import GHC.Tc.Gen.Head
 import GHC.Tc.Gen.Match ( implicitPayloadType, tcCloseRuntimeScope )
-import GHC.Tc.Gen.SourceTable ( tcLookupSourceTableId, sourceTableOccurrence, recordSourceMethodUse, recordSourceLiteralUse, lookupBootModuleIdMaybe )
+import GHC.Tc.Gen.SourceTable ( tcLookupSourceTableId, sourceTableOccurrence, recordSourceMethodUse, recordSourceLiteralUse, lookupBootModuleIdMaybe, currentImportedId )
 import GHC.Tc.Gen.Sig ( isCompleteHsSig )
 import GHC.Tc.Errors.Types
 import GHC.Tc.Errors.Ppr
@@ -4738,9 +4738,10 @@ tcExprToRetainedCore mode0 lexpr0 = runMaybeT (go mode0 lexpr0)
         Right (inst, []) -> return (getName (instanceDFunId inst))
         _ -> mzero
       env <- liftMaybeT getGblEnv
-      dfun <- case lookupTypeEnv (tcg_type_env env) dfun_name of
+      dfun0 <- case lookupTypeEnv (tcg_type_env env) dfun_name of
         Just (AnId d) -> pure d
         _             -> MaybeT (tcLookupIdMaybe dfun_name)
+      dfun <- liftMaybeT (currentImportedId env dfun0)
       guard (isDFunId dfun && varType dfun `tcEqType` varType wanted
              && noFreeVarsOfType (varType dfun))
       return (selector, dfun, wanted)
@@ -5844,9 +5845,10 @@ tcRetainedDFun method sel cls domain = do
     Right (inst, []) -> do
       env <- getGblEnv
       let dfun_name = getName (instanceDFunId inst)
-      mb_dfun <- case lookupTypeEnv (tcg_type_env env) dfun_name of
+      mb_dfun0 <- case lookupTypeEnv (tcg_type_env env) dfun_name of
         Just (AnId d) -> pure (Just d)
         _             -> tcLookupIdMaybe dfun_name
+      mb_dfun <- traverse (currentImportedId env) mb_dfun0
       when (nameIsLocalOrFrom (tcg_semantic_mod env) dfun_name
             && maybe True (\d -> isNothing (sourceMethodTarget_maybe d sel)
                                  && isNothing (sourceLiteralCons_maybe d sel)) mb_dfun) $
@@ -6101,34 +6103,79 @@ tcCheckRetainedFunctionArgM domain arg = setSrcSpanA (getLoc arg) $
       (written_tys, sigma) <- foldM (applyRetainedSourceType unsupported owner)
                                     ([], varType owner) written
       let (binders, body) = tcSplitForAllInvisTyVars sigma
-          non_meta t = pure $
-            if any (\v -> isTcTyVar v && isMetaTyVar v) (tyCoVarsOfTypeList t)
-            then Nothing
-            else Just t
+          has_metas t = any (\v -> isTcTyVar v && isMetaTyVar v) (tyCoVarsOfTypeList t)
+          non_meta t = pure $ if has_metas t then Nothing else Just t
           body_clues = case (coreFullView body, coreFullView expected0) of
             (FunTy _ _ _ b_in b_out, FunTy _ _ _ e_in e_out) ->
               [(b_in, non_meta e_in), (b_out, non_meta e_out), (body, non_meta expected0)]
             _ -> [(body, non_meta expected0)]
+          ambiguous = failWithTc $ TcRnRetainedQuantificationError RetainedFunctionArgumentAmbiguous
       (choices, expected') <- case binders of
         [] -> do
-          when (any (\v -> isTcTyVar v && isMetaTyVar v) (tyCoVarsOfTypeList expected0)) $
+          when (has_metas expected0) $
             tcPreUnifyMetaSkeleton Nothing emptyVarSet emptyVarSet expected0 body
           expected' <- liftZonkM (zonkTcType expected0)
           if eqType body expected' then return ([], expected') else unsupported
         _ -> do
           let tvs = map snd binders
-          cs <- chooseRetainedSourceTypes unsupported owner sigma tvs body_clues
-          let body_inst = substTyWith tvs cs body
-          when (any (\v -> isTcTyVar v && isMetaTyVar v) (tyCoVarsOfTypeList expected0)) $
-            tcPreUnifyMetaSkeleton Nothing emptyVarSet emptyVarSet expected0 body_inst
-          expected' <- liftZonkM (zonkTcType expected0)
-          return (cs, expected')
+          if has_metas expected0
+            then do
+              mb_inferred <- infer_named_meta owner sigma tvs body expected0
+              case mb_inferred of
+                Just res -> return res
+                Nothing -> do
+                  -- Fall back to non-meta clues if one endpoint fixes all binders.
+                  cs <- chooseRetainedSourceTypes ambiguous owner sigma tvs body_clues
+                  let body_inst = substTyWith tvs cs body
+                  tcPreUnifyMetaSkeleton Nothing emptyVarSet emptyVarSet expected0 body_inst
+                  expected' <- liftZonkM (zonkTcType expected0)
+                  return (cs, expected')
+            else do
+              cs <- chooseRetainedSourceTypes unsupported owner sigma tvs body_clues
+              expected' <- liftZonkM (zonkTcType expected0)
+              return (cs, expected')
       let all_tys  = written_tys ++ choices
           head_tc  = mkSourceHeadTc loc orig_fun owner all_tys
           arg_core = Core.mkTyApps (Core.Var owner) all_tys
       case Core.nativeIndexFunctionArgIndex arg_core of
         Just index | typeKind index `tcEqType` expected' -> return (arg_core, head_tc)
         _ -> unsupported
+
+    -- Instantiate a polymorphic certified callback against an expected arrow
+    -- that still contains metavariables (for example in an unsigned binding).
+    infer_named_meta owner sigma tvs body expected0
+      | isEmptyNameEnv (idConcreteTvs owner)
+      , all isTyVar tvs
+      , all (`elemVarSet` tyCoVarsOfType body) tvs
+      , isJust (nativeIndexFunctionTypeTys_maybe body)
+      = do { cur_lvl <- getTcLevel
+           ; (inst_subst, meta_tvs) <- newMetaTyVars tvs
+           ; let body_inst = Subst.substTy inst_subst body
+                 bind_touchable v _
+                   | isTcTyVar v, isTouchableMetaTyVar cur_lvl v = BindMe
+                   | otherwise                                   = DontBindMe
+           ; case tcUnifyTys bind_touchable [body_inst] [expected0] of
+               Nothing -> return Nothing
+               Just _  -> do
+                 { (co, eq_wc) <- captureConstraints (unifyType Nothing body_inst expected0)
+                 ; res_wc <- if isEmptyWC eq_wc
+                             then return eq_wc
+                             else runTcSEqualities (simplifyTopWanteds eq_wc)
+                 ; co'        <- liftZonkM (zonkCo co)
+                 ; expected'  <- liftZonkM (zonkTcType expected0)
+                 ; choices'   <- liftZonkM (mapM zonkTcType (mkTyVarTys meta_tvs))
+                 ; body_inst' <- liftZonkM (zonkTcType body_inst)
+                 ; valid      <- tcRetainedInstScope (sigma : choices' ++ [expected'])
+                 ; if isReflCo co'
+                      && isEmptyWC res_wc
+                      && body_inst' `tcEqType` expected'
+                      && valid
+                      && all noQuickLookVars (sigma : choices' ++ [expected'])
+                      && and (zipWith (\tv ty -> substTyWith tvs choices' (tyVarKind tv) `eqType` typeKind ty)
+                                      tvs choices')
+                   then return (Just (choices', expected'))
+                   else return Nothing } }
+      | otherwise = return Nothing
 
 -- | Build a type-applied checked head preserving record selector representation.
 mkSourceHeadTc :: SrcSpanAnnA -> LHsExpr GhcRn -> Id -> [Type] -> LHsExpr GhcTc

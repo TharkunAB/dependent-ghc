@@ -4006,6 +4006,9 @@ pprRetainedQuantificationError reason = case reason of
     vcat [ text "GHC cannot use this function-valued retained argument."
          , text "Pass an unrestricted local function or a named unary function"
            <+> text "with checked source equations at the required type." ]
+  RetainedFunctionArgumentAmbiguous ->
+    vcat [ text "GHC cannot determine the type arguments for this function-valued retained argument."
+         , text "Give the enclosing binding a type signature, or supply visible type arguments." ]
   RetainedCallIndex ->
     text "An opaque call index requires a local unrestricted function applied to value arguments of its declared domains."
   RetainedSelectorReceiver ->

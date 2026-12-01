@@ -5489,6 +5489,7 @@ data RetainedQuantificationError
     -- can change a call of the function, when GHC knows them.
   | RetainedIndexMultiplicity Type
   | RetainedFunctionArgument
+  | RetainedFunctionArgumentAmbiguous
   | RetainedCallIndex
   | RetainedCallInstrumentation
   | RetainedIndexLambdaStrict
