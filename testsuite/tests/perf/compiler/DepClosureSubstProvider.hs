@@ -15,20 +15,20 @@ module DepClosureSubstProvider
   , Tag (..)
   , MarkedVar (..)
   , FoundVar (..)
-  , extFin
-  , renameUTm
-  , extsUTm
-  , substUTm
-  , substSingleU
-  , plugUCtx
-  , extVar
-  , renameTm
-  , extsTm
-  , substTm
-  , substSingle
-  , substPair
-  , findMarkedVar
-  , markFoundVar
+  , extFin (..)
+  , renameUTm (..)
+  , extsUTm (..)
+  , substUTm (..)
+  , substSingleU (..)
+  , plugUCtx (..)
+  , extVar (..)
+  , renameTm (..)
+  , extsTm (..)
+  , substTm (..)
+  , substSingle (..)
+  , substPair (..)
+  , findMarkedVar (..)
+  , markFoundVar (..)
   ) where
 
 {- Note [Checked source closures for substitution]

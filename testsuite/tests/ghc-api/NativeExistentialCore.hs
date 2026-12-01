@@ -112,8 +112,10 @@ verify interfacePath env = do
     forM_ [NomEq, ReprEq] $ \role -> do
         let rewritable = anyRewritableTyVar role (\_ _ tv -> tv == c)
         assert "the forall scan missed a free variable" (rewritable (universal a free))
-        assert "the bar scan entered an opaque package" (not (rewritable open))
-        assert "the dot scan entered an opaque package" (not (rewritable (ExistsTy ImplicitExists a free)))
+        assert "the bar scan missed a free variable in a lifted package" (rewritable open)
+        assert "the dot scan missed a free variable in a lifted package" (rewritable (ExistsTy ImplicitExists a free))
+        assert "the existential scan entered a non-lifted binder package" (not (rewritable (fixture badBinder free)))
+        assert "the existential scan treated a bound variable as free" (not (anyRewritableTyVar role (\_ _ tv -> tv == a) closed))
     let known = fixture a (mkTyConApp maybeTyCon [boolTy])
     assert "opaque existential matching solved through the body" $
         isNothing (tcMatchTy open known) && not (typesCantMatch [(open, known)])

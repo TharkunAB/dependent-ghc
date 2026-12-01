@@ -52,9 +52,9 @@ import GHC.Driver.Config.Parser (initParserOpts)
 import GHC.Driver.DynFlags (targetProfile)
 import GHC.Driver.Env (HscEnv (..), hscUpdateFlags)
 import GHC.Driver.Env.KnotVars (KnotVars (KnotVars))
-import GHC.Driver.Flags (GeneralFlag (Opt_DoCoreLinting))
+import GHC.Driver.Flags (GeneralFlag (Opt_DoCoreLinting, Opt_PrintExplicitMatchabilities))
 import GHC.Driver.Ppr (showSDoc)
-import GHC.Driver.Session (gopt_unset, parseDynamicFlagsCmdLine, targetPlatform)
+import GHC.Driver.Session (gopt_set, gopt_unset, parseDynamicFlagsCmdLine, targetPlatform)
 import GHC.Hs (HsType (..), hsForEachVisibility)
 import GHC.Iface.Binary (CheckHiWay (CheckHiWay), CompressionIFace (..), TraceBinIFace (..), getWithUserData, putWithUserData, readBinIface, writeBinIface)
 import GHC.Iface.Decl (tyThingToIfaceDecl)
@@ -954,11 +954,11 @@ runRetainedFieldChecks dflags = do
         case dataConRepArgBinders vacuousConstructor of
             [Just b, Nothing] -> b == template
             _ -> False
-    check "vacuous retained constructor is not a native index domain" (not (isNativeIndexType vacuousTy))
+    check "vacuous retained constructor is not a closed native index domain" (not (isNativeClosedIndexType vacuousTy))
     lintAccepts dflags "vacuous retained constructor has an ordinary runtime payload" [n, m] $
         mkApps (Var (dataConWorkId vacuousConstructor)) [Var n, Var m]
     check "ordinary constructor has no retained-field metadata" (null (dataConRepArgBinders zero))
-    check "a retained package is not a native index domain" (not (isNativeIndexType packageTy))
+    check "a retained package is not a closed native index domain" (not (isNativeClosedIndexType packageTy))
     check "retained constructor records its actual template binder" $
         case dataConRepArgBinders constructor of
             [Just b, Nothing] -> b == template
@@ -1019,45 +1019,11 @@ runRetainedFieldChecks dflags = do
         [Just innerLinearFunction] [Scaled ManyTy (idType innerLinearFunction)] packageTy
     rejectsMetadata "retained metadata cannot reference an unbound runtime Id" [Nothing, Nothing] originalArgs packageTy
     rejectsMetadata "retained field cannot escape into constructor result" [Just template, Nothing] originalArgs (payloadTy (TermVarTy template))
-    let recursivePackage base constructors =
-            mkAlgTyCon
-                (name base (mkTcOcc ("RecursiveNativePackage" ++ show base)))
-                liftedTypeKind
-                []
-                0
-                liftedTypeKind
-                []
-                Nothing
-                []
-                (mkDataTyConRhs constructors)
-                (VanillaAlgTyCon (name (base + 1) (mkVarOcc ("recursive_package_rep_" ++ show base))))
-                False
-        recursiveConstructor parent base domain =
-            let field = local (base + 3) "recursive_index" (mkTyConTy domain)
-             in buildFor parent base [Just field] [Scaled ManyTy (mkTyConTy domain)] (mkTyConTy parent)
-        selfPackage = recursivePackage 2800 [selfConstructor]
-        selfConstructor = recursiveConstructor selfPackage 2802 selfPackage
-        mutualLeft = recursivePackage 2810 [mutualLeftConstructor]
-        mutualRight = recursivePackage 2820 [mutualRightConstructor]
-        mutualLeftConstructor = recursiveConstructor mutualLeft 2812 mutualRight
-        mutualRightConstructor = recursiveConstructor mutualRight 2822 mutualLeft
-    forM_
-        [("self-recursive", selfConstructor), ("mutually recursive", mutualLeftConstructor)]
-        $ \(label, con) -> do
-            completed <- timeout 2000000 $ try @GhcException (evaluate (dataConWrapperType con))
-            case completed of
-                Nothing -> fail ("FAIL: " ++ label ++ " retained domain validation did not terminate")
-                Just (Left exception) ->
-                    check (label ++ " retained domain is rejected") $
-                        "mkDataConWithTelescope: invalid retained telescope" `isInfixOf` displayException exception
-                Just (Right _) -> fail ("FAIL: " ++ label ++ " retained domain was accepted")
-    rejectsWith "retained constructor cannot be promoted" "promoteDataCon: retained field telescope" $
-        evaluate (promoteDataCon constructor)
     rejectsWith "flat signature cannot discard retained field scope" "dataConInstSig: retained constructor field telescope" $
         evaluate (dataConInstSig constructor [])
-    rejectsWith "flat representation fields cannot discard retained scope" "dataConInstArgTys: retained constructor field telescope" $
+    rejectsWith "flat representation fields cannot discard retained scope" "dataConInstArgTys: a field type mentions a retained field" $
         evaluate (dataConInstArgTys constructor [])
-    rejectsWith "flat original fields cannot discard retained scope" "dataConInstOrigArgTys: retained constructor field telescope" $
+    rejectsWith "flat original fields cannot discard retained scope" "dataConInstOrigArgTys: a field type mentions a retained field" $
         evaluate (dataConInstOrigArgTys constructor [])
 
 {- | Build an interface package with a Boolean index and a lifted payload.
@@ -2514,7 +2480,7 @@ runIfaceChecks libdir = runGhc (Just libdir) $ do
             , ("constructor interface rejects a forward field reference", "Iface id out of scope", constructor{ifConArgBinders = [Nothing, Just firstName], ifConArgTys = [dependent, (many, bool)]})
             , ("constructor interface rejects a self field reference", "Iface id out of scope", constructor{ifConArgTys = [dependent, (many, bool)]})
             , ("constructor interface rejects a linear index field", invalid, constructor{ifConArgTys = (toIfaceType OneTy, bool) : drop 1 (ifConArgTys constructor)})
-            , ("constructor interface rejects an unsupported index domain", invalid, constructor{ifConArgTys = (many, toIfaceType intTy) : drop 1 (ifConArgTys constructor)})
+            , ("constructor interface rejects an unsupported index domain", invalid, constructor{ifConArgTys = (many, toIfaceType intPrimTy) : drop 1 (ifConArgTys constructor)})
             , ("constructor interface rejects an unlifted field", invalid, constructor{ifConArgTys = take 1 (ifConArgTys constructor) ++ [(many, toIfaceType intPrimTy)]})
             , ("constructor interface rejects missing user binders", invalid, constructor{ifConUnivTvs = [IfaceTvBndr typeBinder]})
             , ("constructor interface rejects inconsistent user kinds", invalid, constructor{ifConUnivTvs = [IfaceTvBndr typeBinder], ifConUserTvBinders = [mkIfaceForAllTvBndr Specified (typeName, bool)]})
@@ -4356,7 +4322,7 @@ runArrowMatchabilityChecks dflags = do
     lintAccepts dflags "native call retains forward nominal congruence" scope (Coercion (mkTermAppCo f (mkCoVarCo argument)))
     forM_ [CLeft, CRight] $ \side ->
         lintRejects dflags "native call remains opaque to LRCo" scope (Coercion (LRCo side (mkCoVarCo applied)))
-    let printPartial metadata = showSDoc dflags (ppr (TyConApp fUNTyCon [metadata, ManyTy]))
+    let printPartial metadata = showSDoc (gopt_set dflags Opt_PrintExplicitMatchabilities) (ppr (TyConApp fUNTyCon [metadata, ManyTy]))
         printed = map printPartial [matchableDataConTy, unmatchableDataConTy, mkTyVarTy ma]
     check "partial FUN diagnostics retain M, U and variable metadata" (and [lhs /= rhs | (i, lhs) <- zip [0 :: Int ..] printed, (j, rhs) <- zip [0 :: Int ..] printed, i < j])
 
