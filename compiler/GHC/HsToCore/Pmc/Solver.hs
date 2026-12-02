@@ -60,13 +60,14 @@ import GHC.Types.Unique.Supply
 import GHC.Tc.Utils.Monad   (getGblEnv)
 
 import GHC.Core
-import GHC.Core.Dependent   (hasNativeDependentExprRhs)
+import GHC.Core.Dependent   (hasExistentialExpr, hasNativeDependentExpr, hasNativeDependentExprRhs)
 import GHC.Core.FVs         (exprFreeVars)
 import GHC.Core.TyCo.Compare( eqType )
 import GHC.Core.Map.Expr
 import GHC.Core.Predicate (getEqPredTys_maybe, isEqClassPred, typeDeterminesValue, mkNomEqPred)
 import qualified GHC.Core.Subst as CoreSubst
-import GHC.Core.SimpleOpt (simpleOptExpr, exprIsConApp_maybe)
+import GHC.Core.Opt.OccurAnal (SimplCoreMode(..))
+import GHC.Core.SimpleOpt (simpleOptExpr, simpleOptNativeExpr, exprIsConAppFor_maybe)
 import GHC.Core.Utils     (exprType, dataConOrigInstPat)
 import GHC.Core.Make      (mkCoreConApps, mkListExpr, mkCharExpr, mkImpossibleExpr)
 
@@ -1254,14 +1255,42 @@ addUnpackCt nabla@MkNabla{ nabla_tm_st = ts }
 --     for other literals. See 'coreExprAsPmLit'.
 --   * Finally, if we have @let x = e@ and we already have seen @let y = e@, we
 --     want to record @x ~ y@.
+{- Note [Pattern-match checking on native dependent expressions]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+addCoreCt simplifies the desugared scrutinee before extracting term
+constraints. Ordinary simpleOptExpr runs occurAnalyseExpr in OrdinaryCore
+mode, which ignores TermVarTy references inside types and coercions.
+When tc_retained_list_operands lifts a non-atomic list element into a
+local binding such as
+
+  let element = Succ Zero in f [Zero, element]
+
+OrdinaryCore occurrence analysis sees one term occurrence of element and
+pre-inlines the let inside the retained list argument of f. That breaks
+the scope of element in coercions and puts a Let inside a retained
+argument, which causes applyTypeToArgs to panic when exprType inspects
+the simplified expression.
+
+When the expression contains native dependent Core or existential
+packages, run simpleOptNativeExpr and pass RetainedCore to
+exprIsConAppFor_maybe. This preserves runtime index bindings and their
+scopes. See Note [Restricted dependent simplification] in
+GHC.Core.SimpleOpt.
+-}
+
 addCoreCt :: Nabla -> Id -> CoreExpr -> MaybeT DsM Nabla
 -- See Note [Desugaring HsExpr during pattern-match checking]
+-- See Note [Pattern-match checking on native dependent expressions]
 addCoreCt nabla x e = do
   simpl_opts <- initSimpleOpts <$> getDynFlags
-  let e' = simpleOptExpr simpl_opts e
+  let e' | is_native = simpleOptNativeExpr e
+         | otherwise = simpleOptExpr simpl_opts e
   -- lift $ tracePm "addCoreCt" (ppr x <+> dcolon <+> ppr (idType x) $$ ppr e $$ ppr e')
   execStateT (core_expr x e') nabla
   where
+    is_native = hasNativeDependentExpr e || hasExistentialExpr e
+    con_mode  = if is_native then RetainedCore else OrdinaryCore
+
     -- Takes apart a 'CoreExpr' and tries to extract as much information about
     -- literals and constructor applications as possible.
     core_expr :: Id -> CoreExpr -> StateT Nabla (MaybeT DsM) ()
@@ -1284,7 +1313,7 @@ addCoreCt nabla x e = do
       | Just lit <- coreExprAsPmLit e
       = pm_lit x lit
       | Just (in_scope, empty_floats, dc, _arg_tys, args)
-            <- exprIsConApp_maybe in_scope_env e
+            <- exprIsConAppFor_maybe con_mode in_scope_env e
       , isEmptyFloatBinds empty_floats
       = data_con_app x in_scope dc args
       -- See Note [Detecting pattern synonym applications in expressions]

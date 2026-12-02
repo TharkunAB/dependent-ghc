@@ -48,7 +48,7 @@ import GHC.Core.Dependent
   ( hasExistentialExpr, hasNativeDepFunType, hasNativeDependentExpr, hasNativeDependentExprRhs
   , hasNativeDependentUnfolding, isRetainedVanillaDefaultMethod, supportsNativeRuleBinds )
 import GHC.Core.SimpleOpt
-import GHC.Core.Opt.OccurAnal ( occurAnalyseExpr )
+import GHC.Core.Opt.OccurAnal ( occurAnalyseExpr, occurAnalyseNativeExpr )
 import GHC.Core.InstEnv ( CanonicalEvidence(..) )
 import GHC.Core.Make
 import GHC.Core.Make.BigTuple
@@ -1483,7 +1483,13 @@ decomposeRuleLhs dflags orig_bndrs orig_lhs rhs_fvs
    orig_bndr_set = mkVarSet orig_bndrs
 
    lhs1         = drop_dicts orig_lhs
-   lhs2         = simpleOptExpr simpl_opts lhs1  -- See Note [Simplify rule LHS]
+   lhs2
+     -- See Note [Pattern-match checking on native dependent expressions]
+     -- in GHC.HsToCore.Pmc.Solver.
+     | hasNativeDependentExpr lhs1 || hasExistentialExpr lhs1
+     = simpleOptNativeExpr lhs1
+     | otherwise
+     = simpleOptExpr simpl_opts lhs1  -- See Note [Simplify rule LHS]
    (fun2,args2) = collectArgs lhs2
 
    decompose (Var fn_id) args
@@ -1497,7 +1503,11 @@ decomposeRuleLhs dflags orig_bndrs orig_lhs rhs_fvs
        = wrap_lets needed bnds body
      where
        needed = orig_bndr_set `minusVarSet` exprFreeVars body
-       (bnds, body) = split_lets (occurAnalyseExpr e)
+       occ_e | hasNativeDependentExpr e || hasExistentialExpr e
+             = occurAnalyseNativeExpr e
+             | otherwise
+             = occurAnalyseExpr e
+       (bnds, body) = split_lets occ_e
            -- The occurAnalyseExpr drops dead bindings which is
            -- crucial to ensure that every binding is used later;
            -- which in turn makes wrap_lets work right
