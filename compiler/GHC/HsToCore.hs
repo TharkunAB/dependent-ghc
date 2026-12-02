@@ -46,7 +46,13 @@ import GHC.Tc.Utils.Monad
   , getGblEnv, setEnvs
   )
 import GHC.Tc.Module ( runTcInteractive )
-import GHC.Tc.Gen.Totality ( checkModuleTotality, setTotalityVerdicts )
+import GHC.Tc.Gen.Totality
+  ( SharedDesugar (..)
+  , checkModuleTotality
+  , enableSharedPmcFlags
+  , filterUserDsMessages
+  , setTotalityVerdicts
+  )
 
 import GHC.Core.Type
 import GHC.Core.TyCo.Compare( eqType )
@@ -194,7 +200,22 @@ deSugar hsc_env
               pure $ HpcInfo (fromIntegral $ sizeSS hpcTicks) hashNo
             _ -> pure $ emptyHpcInfo
 
-        ; (msgs, mb_res) <- initDs hsc_env tcg_env $
+        ; total_pragmas <- readIORef (tcg_total tcg_env)
+        ; let want_binding_totality =
+                not (isHsBootOrSig hsc_src)
+                && (logHasDumpFlag logger Opt_D_dump_totality
+                    || wopt Opt_WarnNonTotalBindings dflags
+                    || wopt Opt_WarnTerminatingPragmas dflags
+                    || gopt Opt_WriteTotality dflags
+                    || not (isEmptyNameSet total_pragmas))
+              want_totality =
+                want_binding_totality
+                || (not (isHsBootOrSig hsc_src) && wopt Opt_WarnNonPositiveDatatypes dflags)
+              ds_hsc_env
+                | want_binding_totality = hscUpdateFlags enableSharedPmcFlags hsc_env
+                | otherwise             = hsc_env
+
+        ; (raw_msgs, mb_res) <- initDs ds_hsc_env tcg_env $
                        do { dsEvBinds ev_binds $ \ ds_ev_binds -> do
                           { core_prs <- dsTopLHsBinds binds_cvr
                           ; core_prs <- patchMagicDefns core_prs
@@ -206,6 +227,7 @@ deSugar hsc_env
                                   | gopt Opt_Hpc dflags = hpcInitCode (targetPlatform $ hsc_dflags hsc_env) mod ds_hpc_info
                                   | otherwise = mempty
                           ; return ( ds_ev_binds
+                                   , core_prs
                                    , static_prs
                                      `appOL` foreign_prs
                                      `appOL` core_prs
@@ -213,9 +235,13 @@ deSugar hsc_env
                                    , spec_rules ++ ds_rules
                                    , ds_fords `appendStubC` hpc_init) } }
 
+        ; let msgs
+                | want_binding_totality = filterUserDsMessages dflags raw_msgs
+                | otherwise             = raw_msgs
+
         ; case mb_res of {
            Nothing -> return (msgs, Nothing) ;
-           Just (ds_ev_binds, all_prs, all_rules, ds_fords) ->
+           Just (ds_ev_binds, core_prs, all_prs, all_rules, ds_fords) ->
 
      do {       -- Add export flags to bindings
           keep_alive <- readIORef keep_var
@@ -232,16 +258,15 @@ deSugar hsc_env
 
         ; endPassHscEnvIO hsc_env name_ppr_ctx CoreDesugar ds_binds ds_rules_for_imps
 
-        ; total_pragmas <- readIORef (tcg_total tcg_env)
         ; (totality_msgs, verdicts) <-
-            if not (isHsBootOrSig hsc_src)
-               && (logHasDumpFlag logger Opt_D_dump_totality
-                   || wopt Opt_WarnNonPositiveDatatypes dflags
-                   || wopt Opt_WarnNonTotalBindings dflags
-                   || wopt Opt_WarnTerminatingPragmas dflags
-                   || gopt Opt_WriteTotality dflags
-                   || not (isEmptyNameSet total_pragmas))
-              then checkModuleTotality hsc_env tcg_env
+            if want_totality
+              then let shared
+                         | want_binding_totality = Just SharedDesugar
+                             { sd_binds = mapFst (restoreSourceTableId type_env) (fromOL core_prs)
+                             , sd_msgs  = raw_msgs
+                             }
+                         | otherwise = Nothing
+                   in checkModuleTotality hsc_env tcg_env shared
               else return (emptyMessages, emptyNameEnv)
 
         ; let pluginModules = map lpModule (loadedPlugins (hsc_plugins hsc_env))
