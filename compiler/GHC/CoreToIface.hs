@@ -67,7 +67,6 @@ import GHC.Core.TyCo.FVs ( univCoDepsCoVars, univCoDepsHoles )
 import GHC.Core.TyCo.Compare( eqType )
 import GHC.Core.TyCo.Tidy
 
-import GHC.Builtin.WiredIn.Prim ( eqPrimTyCon, eqReprPrimTyCon )
 import GHC.Builtin.WiredIn.Types ( boolTyCon, heqTyCon )
 import GHC.Builtin.WiredIn.Ids ( noinlineIdName, noinlineConstraintIdName )
 
@@ -259,7 +258,7 @@ toIfaceTypeX fr (TyConApp tc tys)
   , n_tys == 2*arity
   = IfaceTupleTy BoxedTuple IsPromoted (toIfaceTcArgsX fr tc (drop arity tys))
 
-  | tc `elem` [ eqPrimTyCon, eqReprPrimTyCon, heqTyCon ]
+  | tc == heqTyCon
   , (k1:k2:_) <- tys
   = let info = mkIfaceTyConInfo NotPromoted sort
         sort | k1 `eqType` k2 = IfaceEqualityTyCon
@@ -387,7 +386,7 @@ toIfaceCoercionX fr co
       -- See Note [Free TyVars and CoVars in IfaceType] in GHC.Iface.Type
       | cv `elemVarSet` fr = IfaceFreeCoVar cv
       | otherwise          = IfaceCoVarCo (toIfaceCoVar cv)
-    go (HoleCo h)          = IfaceHoleCo  (coHoleCoVar h)
+    go (HoleCo h)          = IfaceHoleCo  (coHoleName h)
 
     go (AppCo co1 co2)     = IfaceAppCo  (go co1) (go co2)
     go (SymCo co)          = IfaceSymCo (go co)
@@ -444,7 +443,7 @@ toIfaceCoercionX fr co
       | cv `elemVarSet` fr = IfaceUnivCoDepFreeCoVar cv
       | otherwise          = IfaceUnivCoDepCoVar (toIfaceCoVar cv)
 
-    go_dep_hole h = IfaceUnivCoDepHole (coHoleCoVar h)
+    go_dep_hole h = IfaceUnivCoDepHole (coHoleName h)
 
 toIfaceAxiomRule :: CoAxiomRule -> IfaceAxiomRule
 toIfaceAxiomRule (BuiltInFamRew  bif) = IfaceAR_X (mkIfLclName (bifrw_name bif))

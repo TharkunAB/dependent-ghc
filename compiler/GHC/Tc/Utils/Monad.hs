@@ -2669,12 +2669,12 @@ emitNamedTypeHole (name, tv)
 
 -- | Put a value in a coercion hole
 fillCoercionHole :: CoercionHole -> CoercionPlusHoles -> TcM ()
-fillCoercionHole (CH { ch_ref = ref, ch_co_var = cv }) co
+fillCoercionHole (CH { ch_ref = ref, ch_name = nm }) co
   = do { when debugIsOn $
          do { cts <- readTcRef ref
             ; whenIsJust cts $ \old_co ->
-              pprPanic "Filling a filled coercion hole" (ppr cv $$ ppr co $$ ppr old_co) }
-       ; traceTc "Filling coercion hole" (ppr cv <+> text ":=" <+> ppr co)
+              pprPanic "Filling a filled coercion hole" (ppr nm $$ ppr co $$ ppr old_co) }
+       ; traceTc "Filling coercion hole" (ppr nm <+> text ":=" <+> ppr co)
        ; writeTcRef ref (Just co) }
 
 

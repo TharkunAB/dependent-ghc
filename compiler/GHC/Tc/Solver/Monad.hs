@@ -2391,12 +2391,27 @@ keeps the two coercions in scope without binding a heterogeneous CoVar.
 emitNewGivens :: CtLoc -> [(Role,TcCoercion)] -> TcS ()
 emitNewGivens loc pts
   = do { traceTcS "emitNewGivens" (ppr pts)
-       ; gs <- mapM (newGivenEv loc) $
-                [ (mkEqPredRole role ty1 ty2, evCoercion co)
+       ; gs <- concat <$> mapM mk_one
+                [ (role, co, ty1, ty2)
                 | (role, co) <- pts
                 , let Pair ty1 ty2 = coercionKind co
                 , not (ty1 `tcEqType` ty2) ] -- Kill reflexive Givens at birth
        ; emitWorkNC (map CtGiven gs) }
+  where
+    mk_one (role, co, ty1, ty2)
+      | let k1 = typeKind ty1
+            k2 = typeKind ty2
+      , not (k1 `tcEqType` k2)
+      = do { kind_ev <- newGivenEv (mkKindEqLoc ty1 ty2 loc)
+                          (mkNomEqPred k2 k1, evCoercion (mkSymCo (mkKindCo co)))
+           ; let kind_co = givenCtEvCoercion kind_ev
+           ; val_ev <- newGivenEv loc
+                         (mkEqPredRole role ty1 (mkCastTy ty2 kind_co),
+                          evCoercion (co `mkTransCo` mkGReflRightCo role ty2 kind_co))
+           ; return [kind_ev, val_ev] }
+      | otherwise
+      = do { ev <- newGivenEv loc (mkEqPredRole role ty1 ty2, evCoercion co)
+           ; return [ev] }
 
 emitChildEqs :: CtEvidence -> Cts -> TcS ()
 -- Emit a bunch of equalities into the work list
@@ -2416,10 +2431,8 @@ emitChildEqs ev eqs
 newWantedEq :: CtLoc -> CoHoleSet -> Role -> TcType -> TcType
             -> TcS (WantedCtEvidence, CoercionHole)
 newWantedEq loc rewriters role lhs rhs =
-  do { hole <- wrapTcS $ TcM.newCoercionHole pred
-     ; return (mkWantedCt loc rewriters pred (HoleDest hole), hole) }
-  where
-    pred = mkEqPredRole role lhs rhs
+  do { hole <- wrapTcS $ TcM.newCoercionHole role lhs rhs
+     ; return (mkWantedCt loc rewriters (mkWantedEqPredRole role lhs rhs) (HoleDest hole), hole) }
 
 -- | Create structured evidence for a Wanted equality from its endpoints.
 newWantedEqEvidence :: CtLoc -> CoHoleSet -> Role -> TcType -> TcType

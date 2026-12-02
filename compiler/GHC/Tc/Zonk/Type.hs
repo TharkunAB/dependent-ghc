@@ -548,19 +548,27 @@ zonkCoVarOcc cv
           _        -> mkCoVarCo <$> (lift $ liftZonkM $ zonkCoVar cv) }
 
 zonkCoHole :: CoercionHole -> ZonkTcM Coercion
-zonkCoHole hole@(CH { ch_ref = ref, ch_co_var = cv })
+zonkCoHole hole@(CH { ch_ref = ref, ch_name = nm, ch_role = role, ch_lhs = lhs, ch_rhs = rhs })
   = do { contents <- readTcRef ref
        ; case contents of
            Just (CPH { cph_co = co })
                    -> do { co' <- zonkCoToCo co
-                         ; lift $ liftZonkM $ checkCoercionHole cv co' }
+                         ; lift $ liftZonkM $ checkCoercionHole hole co' }
 
               -- This next case should happen only in the presence of
               -- (undeferred) type errors. Originally, I put in a panic
               -- here, but that caused too many uses of `failIfErrsM`.
            Nothing -> do { lift $ traceTc "Zonking unfilled coercion hole" (ppr hole)
-                         ; cv' <- lift $ liftZonkM $ zonkCoVar cv
-                         ; return $ mkCoVarCo cv' } }
+                         ; lhs' <- zonkTcTypeToTypeX lhs
+                         ; rhs' <- zonkTcTypeToTypeX rhs
+                         ; let lhs_kind = typeKind lhs'
+                               rhs_kind = typeKind rhs'
+                         ; if lhs_kind `eqType` rhs_kind
+                           then return $ mkCoVarCo (mkCoVar nm (mkEqPredRole role lhs' rhs'))
+                           else let kind_cv = mkCoVar nm (mkNomEqPred rhs_kind lhs_kind)
+                                    kind_co = mkCoVarCo kind_cv
+                                    val_cv  = mkCoVar nm (mkEqPredRole role lhs' (mkCastTy rhs' kind_co))
+                                in return $ mkCoVarCo val_cv `mkTransCo` mkGReflLeftCo role rhs' kind_co } }
                              -- This will be an out-of-scope variable, but keeping
                              -- this as a coercion hole led to #15787
 

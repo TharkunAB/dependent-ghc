@@ -26,14 +26,17 @@ module GHC.Core.TyCo.FVs
         addUnivCoDepCoVar, addUnivCoDepHole,
         mapUnivCoDeps, mapUnivCoDepsM, unionUnivCoDeps, minusUnivCoDeps,
         addUnivCoTypeDeps,
-        univCoDepsDeepCoVars, univCoDepsHasHoles,
+        univCoDepsDeepCoVars, univCoDepsDeepHoles, univCoDepsHasHoles,
 
         -- Selective
         someTyCoVarsOfType, someTyCoVarsOfTypes,
 
-        -- CoVars only
+        -- CoVars and CoercionHoles only
         coVarsOfType, coVarsOfTypes,
         coVarsOfCo, coVarsOfCos,
+        coHolesOfType, coHolesOfTypes,
+        coHolesOfCo, coHolesOfCos,
+        tyCoVarsOfCoHoles,
 
         -- Selective, deterministic, composable
         shallowSelTypeFV,
@@ -277,12 +280,11 @@ deepCosFV   :: [Coercion] -> TyCoFV
 (deepTypeFV, deepTypesFV, deepCoFV, deepCosFV) = foldTyCo deepTcvFolder
 
 deepTcvFolder :: TyCoFolder TyCoFV
-deepTcvFolder = deepFolder (deepUnitFV fvs) fvs addBndrFV
-  where fvs = deepTypeFV . varType
+deepTcvFolder = deepFolder (deepUnitFV (deepTypeFV . varType)) deepTypeFV addBndrFV
 
 deepFolder :: Monoid fv
            => (TyCoVar -> fv)        -- ^ an occurrence of a variable
-           -> (TyCoVar -> fv)        -- ^ the free variables of a variable's type
+           -> (Type -> fv)           -- ^ the free variables of a type
            -> (TyCoVar -> fv -> fv)  -- ^ go under a binder
            -> TyCoFolder fv
 -- A folder computing deep free variables; the occurrence function is one of
@@ -293,13 +295,13 @@ deepFolder :: Monoid fv
 -- led to some big slow downs.  See Note [The one-shot state monad trick]
 -- in GHC.Utils.Monad
 {-# INLINE deepFolder #-}
-deepFolder occ fvs_of_type add_bndr
+deepFolder occ fvs_of_ty add_bndr
   = TyCoFolder { tcf_view = noView  -- See Note [Free vars and synonyms]
                , tcf_tyvar = occ, tcf_covar = occ
                , tcf_termvar = scopedTermOccurrence occ
-               , tcf_hole  = fvs_of_type . coHoleCoVar
+               , tcf_hole  = \h -> fvs_of_ty (coHoleLhs h) `mappend` fvs_of_ty (coHoleRhs h)
                      -- We don't collect the CoercionHole itself, but we /do/
-                     -- need to collect the free variables of its /kind/
+                     -- need to collect the free variables of its endpoints.
                      -- See Note [CoercionHoles and coercion free variables]
                , tcf_lit   = const mempty
                , tcf_tycobinder = add_bndr
@@ -463,13 +465,10 @@ univCoDepsSize (UnivCoDeps { ucd_cvs = cvs, ucd_holes = holes })
   = sizeDVarSet cvs + sizeUniqDSet holes
 
 -- | Does the given coercion variable occur in these dependent coercions?
---
--- The 'CoVar' of a dependent 'CoercionHole' counts as an occurrence.
 elemUnivCoDeps :: CoVar -> UnivCoDeps -> Bool
 elemUnivCoDeps _ NoUnivCoDeps = False
-elemUnivCoDeps cv (UnivCoDeps { ucd_cvs = cvs, ucd_holes = holes })
-  =  cv `elemDVarSet` cvs
-  || anyUniqDSet ((== cv) . coHoleCoVar) holes
+elemUnivCoDeps cv (UnivCoDeps { ucd_cvs = cvs })
+  = cv `elemDVarSet` cvs
 
 -- | Build the dependencies of a 'UnivCo': all its coercion variables and
 -- coercion holes, in deterministic order.
@@ -582,12 +581,23 @@ minusUnivCoDeps (UnivCoDeps cvs1 holes1) (UnivCoDeps cvs2 holes2) =
   mkUnivCoDepsSets (cvs1 `minusDVarSet` cvs2) (holes1 `minusUniqDSet` holes2)
 
 -- | The coercion variables a 'UnivCoDeps' depends on, including those free in
--- the kinds of the coercions.
+-- the kinds of the coercions and endpoints of dependent holes.
 univCoDepsDeepCoVars :: UnivCoDeps -> CoVarSet
 univCoDepsDeepCoVars deps
-  = coVarsOfTypes (map varType dep_cvs) `extendVarSetList` dep_cvs
+  = coVarsOfTypes (map varType dep_cvs ++ hole_tys) `extendVarSetList` dep_cvs
   where
-    dep_cvs = univCoDepsShallowCoVars deps
+    dep_cvs  = univCoDepsCoVars deps
+    hole_tys = concatMap (\h -> [coHoleLhs h, coHoleRhs h]) (univCoDepsHoles deps)
+
+-- | The coercion holes a 'UnivCoDeps' depends on, including those free in
+-- the kinds of dependent coercion variables and endpoints of dependent holes.
+univCoDepsDeepHoles :: UnivCoDeps -> CoHoleSet
+univCoDepsDeepHoles deps
+  = coHolesOfTypes (map varType dep_cvs ++ hole_tys) `unionCoHoleSet` mkCoHoleSet dep_holes
+  where
+    dep_cvs   = univCoDepsCoVars deps
+    dep_holes = univCoDepsHoles deps
+    hole_tys  = concatMap (\h -> [coHoleLhs h, coHoleRhs h]) dep_holes
 
 -- | Add the (shallow) coercion variables and coercion holes free in the given
 -- types to the dependencies.
@@ -596,12 +606,6 @@ univCoDepsDeepCoVars deps
 addUnivCoTypeDeps :: [Type] -> UnivCoDeps -> UnivCoDeps
 addUnivCoTypeDeps tys deps
   = runFVAcc (univCoDepsOfTypesFV tys) deps
-
--- | The (shallow) coercion variables a 'UnivCoDeps' depends on, including
--- the 'coHoleCoVar's of the coercion holes.
-univCoDepsShallowCoVars :: UnivCoDeps -> [CoVar]
-univCoDepsShallowCoVars deps =
-  univCoDepsCoVars deps ++ map coHoleCoVar (univCoDepsHoles deps)
 
 -- | Returns free variables of types, including kind variables as
 -- a deterministically ordered list. For type synonyms it does /not/ expand the
@@ -617,8 +621,7 @@ deepDetCoFV    :: Coercion -> DTyCoFV
 
 deepDetTcvFolder :: TyCoFolder DTyCoFV
 -- This one returns a /deterministic/ set
-deepDetTcvFolder = deepFolder (deepDetUnitFV fvs) fvs addBndrFV
-  where fvs = deepDetTypeFV . varType
+deepDetTcvFolder = deepFolder (deepDetUnitFV (deepDetTypeFV . varType)) deepDetTypeFV addBndrFV
 
 deepDetUnitFV :: (TyCoVar -> DTyCoFV) -- ^ the free variables of a variable's type
               -> TyCoVar -> DTyCoFV
@@ -663,7 +666,7 @@ selectiveTcvFolder
                , tcf_tycobinder = addBndrSelectiveFV
                , tcf_termbinder = addBndrSelectiveFV }
   where
-    do_hole hole = shallowSelTypeFV (varType (coHoleCoVar hole))
+    do_hole hole = shallowSelTypeFV (coHoleLhs hole) `mappend` shallowSelTypeFV (coHoleRhs hole)
 
 shallowSelUnitFV :: TyCoVar -> SelectiveDFV
 shallowSelUnitFV v = MkFV (\env -> EndoOS (do_it env))
@@ -688,8 +691,7 @@ deepSelCoFV   :: Coercion -> SelectiveDFV
 (deepSelTypeFV, _, deepSelCoFV, _) = foldTyCo deepSelectiveTcvFolder
 
 deepSelectiveTcvFolder :: TyCoFolder SelectiveDFV
-deepSelectiveTcvFolder = deepFolder (deepSelUnitFV fvs) fvs addBndrSelectiveFV
-  where fvs = deepSelTypeFV . varType
+deepSelectiveTcvFolder = deepFolder (deepSelUnitFV (deepSelTypeFV . varType)) deepSelTypeFV addBndrSelectiveFV
 
 deepSelUnitFV :: (TyCoVar -> SelectiveDFV) -- ^ the free variables of a variable's type
               -> TyCoVar -> SelectiveDFV
@@ -763,9 +765,59 @@ deepCoVarFolder = TyCoFolder { tcf_view = noView
 
     do_covar = deepUnitFV (deepCoVarTypeFV . varType)
 
-    do_hole hole  = do_covar (coHoleCoVar hole)
-      -- We /do/ treat a CoercionHole as a free variable
-      -- See Note [CoercionHoles and coercion free variables]
+    do_hole hole = deepCoVarTypeFV (coHoleLhs hole) `mappend` deepCoVarTypeFV (coHoleRhs hole)
+
+-- | Free coercion holes of a type or coercion, looking deeply into CoVar kinds
+-- and hole endpoints.
+coHolesOfType  :: Type       -> CoHoleSet
+coHolesOfTypes :: [Type]     -> CoHoleSet
+coHolesOfCo    :: Coercion   -> CoHoleSet
+coHolesOfCos   :: [Coercion] -> CoHoleSet
+
+coHolesOfType  ty  = runCoHoles (deepCoHoleTypeFV ty)
+coHolesOfTypes tys = runCoHoles (deepCoHoleTypesFV tys)
+coHolesOfCo    co  = runCoHoles (deepCoHoleCoFV co)
+coHolesOfCos   cos = runCoHoles (deepCoHoleCosFV cos)
+
+-- | Deep free type and coercion variables appearing in the endpoints of the
+-- given coercion holes.
+tyCoVarsOfCoHoles :: CoHoleSet -> TyCoVarSet
+tyCoVarsOfCoHoles holes
+  = tyCoVarsOfTypes [ty | h <- nonDetEltsCoHoleSet holes, ty <- [coHoleLhs h, coHoleRhs h]]
+
+type CoHoleFV = FV BoundVars (EndoOS CoHoleSet)
+
+runCoHoles :: CoHoleFV -> CoHoleSet
+runCoHoles fv = runFVAcc fv emptyCoHoleSet
+
+deepCoHoleTypeFV  :: Type       -> CoHoleFV
+deepCoHoleTypesFV :: [Type]     -> CoHoleFV
+deepCoHoleCoFV    :: Coercion   -> CoHoleFV
+deepCoHoleCosFV   :: [Coercion] -> CoHoleFV
+(deepCoHoleTypeFV, deepCoHoleTypesFV, deepCoHoleCoFV, deepCoHoleCosFV)
+  = foldTyCo deepCoHoleFolder
+
+deepCoHoleFolder :: TyCoFolder CoHoleFV
+deepCoHoleFolder
+  = TyCoFolder { tcf_view       = noView
+               , tcf_tyvar      = const mempty
+               , tcf_covar      = do_covar
+               , tcf_termvar    = deepCoHoleTypeFV . varType
+               , tcf_hole       = do_hole
+               , tcf_lit        = const mempty
+               , tcf_tycobinder = addBndrFV
+               , tcf_termbinder = addBndrFV }
+  where
+    do_covar cv = MkFV $ \bvs -> EndoOS $ \acc ->
+      if cv `elemVarSet` bvs
+        then acc
+        else runFVAcc (deepCoHoleTypeFV (varType cv)) acc
+    do_hole hole = MkFV $ \_ -> EndoOS $ \acc ->
+      if hole `elemCoHoleSet` acc
+        then acc
+        else let acc1 = acc `addRewriter` hole
+                 acc2 = runFVAcc (deepCoHoleTypeFV (coHoleLhs hole)) acc1
+             in runFVAcc (deepCoHoleTypeFV (coHoleRhs hole)) acc2
 
 -------- Accumulating UnivCoDeps -----------
 
@@ -924,7 +976,7 @@ almost_devoid_co_var_of_co (FunCo { fco_ma = ma, fco_mult = w, fco_arg = co1, fc
   && almost_devoid_co_var_of_co co1 cv
   && almost_devoid_co_var_of_co co2 cv
 almost_devoid_co_var_of_co (CoVarCo v) cv = v /= cv
-almost_devoid_co_var_of_co (HoleCo h)  cv = (coHoleCoVar h) /= cv
+almost_devoid_co_var_of_co (HoleCo _)  _  = True
 almost_devoid_co_var_of_co (AxiomCo _ cs) cv
   = almost_devoid_co_var_of_cos cs cv
 almost_devoid_co_var_of_co (UnivCo { uco_lty = t1, uco_rty = t2, uco_deps = deps }) cv
@@ -1304,7 +1356,7 @@ afvFolder = TyCoFolder { tcf_view = noView  -- See Note [Free vars and synonyms]
     -- and check its kind (this is a deep folder)
     do_tcv tcv = MkFV $ \ (bvs,check_fv) ->
                  Any (not (tcv `elemVarSet` bvs) && check_fv tcv)
-    do_hole hole = do_tcv (coHoleCoVar hole)
+    do_hole hole = afv_type (coHoleLhs hole) `mappend` afv_type (coHoleRhs hole)
 
 afv_type  :: Type     -> FV (BoundVars, TyVar -> Bool) DM.Any
 afv_types :: [Type]   -> FV (BoundVars, TyVar -> Bool) DM.Any
@@ -1700,8 +1752,8 @@ occCheckExpand vs_to_avoid ty
       | bad_var_occ as c              = Nothing
       | otherwise                     = return c
 
-    -- A coercion hole is never expanded, so we only check its variable
+    -- A coercion hole is never expanded, so check its endpoint types directly.
     go_hole :: (VarSet, VarEnv TyCoVar) -> CoercionHole -> Maybe ()
     go_hole (as, _) h
-      | bad_var_occ as (ch_co_var h)  = Nothing
-      | otherwise                     = return ()
+      | anyFreeVarsOfTypes (`elemVarSet` as) [coHoleLhs h, coHoleRhs h] = Nothing
+      | otherwise                                                       = return ()

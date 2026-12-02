@@ -1549,7 +1549,7 @@ addIrred extra irreds = irreds `snocBag` extra
 -- See Note [Rewriting with a Given on a retained index] in GHC.Tc.Solver.Rewrite.
 orientGivenTermIndex :: CtEvidence -> Maybe (Id, Type, Coercion)
 orientGivenTermIndex ev
-  | EqPred NomEq lhs rhs <- classifyPredType (ctEvPred ev)
+  | EqPred NomEq lhs rhs <- classifyCtEvidence ev
   , typeKind lhs `tcEqType` typeKind rhs
   = let co = ctEvCoercion ev
         is_opaque v = isNativeOpaqueValueId v || isNativeNamedOpaqueValueId v
@@ -1591,8 +1591,8 @@ delIrred :: IrredCt -> InertCans -> InertCans
 delIrred (IrredCt { ir_ev = ev }) ics
   = updIrreds (filterBag keep) ics
   where
-    ev_id = ctEvEvId ev
-    keep (IrredCt { ir_ev = ev' }) = ev_id /= ctEvEvId ev'
+    ev_u = ctEvUnique ev
+    keep (IrredCt { ir_ev = ev' }) = ev_u /= ctEvUnique ev'
 
 foldIrreds :: (IrredCt -> b -> b) -> InertIrreds -> b -> b
 foldIrreds k irreds z = foldr k z irreds
@@ -1600,7 +1600,7 @@ foldIrreds k irreds z = foldr k z irreds
 findMatchingIrreds :: InertIrreds -> CtEvidence
                    -> (Bag (IrredCt, SwapFlag), InertIrreds)
 findMatchingIrreds irreds ev
-  | EqPred eq_rel1 lty1 rty1 <- classifyPredType pred
+  | EqPred eq_rel1 lty1 rty1 <- classifyCtEvidence ev
     -- See Note [Solving irreducible equalities]
   = partitionBagWith (match_eq eq_rel1 lty1 rty1) irreds
   | otherwise
@@ -1612,7 +1612,7 @@ findMatchingIrreds irreds ev
       | otherwise                         = Right irred
 
     match_eq eq_rel1 lty1 rty1 irred
-      | EqPred eq_rel2 lty2 rty2 <- classifyPredType (irredCtPred irred)
+      | EqPred eq_rel2 lty2 rty2 <- classifyCtEvidence (irredCtEvidence irred)
       , eq_rel1 == eq_rel2
       , Just swap <- match_eq_help lty1 rty1 lty2 rty2
       = Left (irred, swap)

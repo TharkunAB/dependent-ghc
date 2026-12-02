@@ -151,7 +151,7 @@ classifyPredType :: HasDebugCallStack => PredType -> Pred
 classifyPredType ev_ty
   = assertPpr (isPredTy ev_ty) (ppr ev_ty) $
     case splitTyConApp_maybe ev_ty of
-      Just (tc, [_, _, ty1, ty2])
+      Just (tc, [_, ty1, ty2])
         | tc `hasKey` eqReprPrimTyConKey -> EqPred ReprEq ty1 ty2
         | tc `hasKey` eqPrimTyConKey     -> EqPred NomEq  ty1 ty2
 
@@ -371,31 +371,37 @@ eqRelRole ReprEq = Representational
 
 -- | Creates a primitive nominal type equality predicate.
 --      t1 ~# t2
--- Invariant: the types are not Coercions
-mkNomEqPred :: Type -> Type -> Type
+-- Invariant: the types are not Coercions and share the same kind.
+mkNomEqPred :: HasDebugCallStack => Type -> Type -> Type
 mkNomEqPred ty1 ty2
-  = mkTyConApp eqPrimTyCon [k1, k2, ty1, ty2]
+  = assertPpr (k1 `eqType` k2)
+      (text "mkNomEqPred: mixed kinds" $$ ppr ty1 <+> dcolon <+> ppr k1
+                                       $$ ppr ty2 <+> dcolon <+> ppr k2) $
+    mkTyConApp eqPrimTyCon [k1, ty1, ty2]
   where
     k1 = typeKind ty1
     k2 = typeKind ty2
 
 -- | Creates a primitive representational type equality predicate.
 --      t1 ~R# t2
--- Invariant: the types are not Coercions
-mkReprEqPred :: Type -> Type -> Type
-mkReprEqPred ty1  ty2
-  = mkTyConApp eqReprPrimTyCon [k1, k2, ty1, ty2]
+-- Invariant: the types are not Coercions and share the same kind.
+mkReprEqPred :: HasDebugCallStack => Type -> Type -> Type
+mkReprEqPred ty1 ty2
+  = assertPpr (k1 `eqType` k2)
+      (text "mkReprEqPred: mixed kinds" $$ ppr ty1 <+> dcolon <+> ppr k1
+                                        $$ ppr ty2 <+> dcolon <+> ppr k2) $
+    mkTyConApp eqReprPrimTyCon [k1, ty1, ty2]
   where
     k1 = typeKind ty1
     k2 = typeKind ty2
 
 -- | Makes a primitive unlifted equality predicate at the given role
-mkEqPred :: EqRel -> Type -> Type -> PredType
+mkEqPred :: HasDebugCallStack => EqRel -> Type -> Type -> PredType
 mkEqPred NomEq  = mkNomEqPred
 mkEqPred ReprEq = mkReprEqPred
 
 -- | Makes a primitive unlifted equality predicate at the given role
-mkEqPredRole :: Role -> Type -> Type -> PredType
+mkEqPredRole :: HasDebugCallStack => Role -> Type -> Type -> PredType
 mkEqPredRole Nominal          = mkNomEqPred
 mkEqPredRole Representational = mkReprEqPred
 mkEqPredRole Phantom          = panic "mkEqPred phantom"
@@ -403,7 +409,7 @@ mkEqPredRole Phantom          = panic "mkEqPred phantom"
 getEqPredTys :: PredType -> (Type, Type)
 getEqPredTys ty
   = case splitTyConApp_maybe ty of
-      Just (tc, [_, _, ty1, ty2])
+      Just (tc, [_, ty1, ty2])
         |  tc `hasKey` eqPrimTyConKey
         || tc `hasKey` eqReprPrimTyConKey
         -> (ty1, ty2)
@@ -412,7 +418,7 @@ getEqPredTys ty
 getEqPredTys_maybe :: PredType -> Maybe (Role, Type, Type)
 getEqPredTys_maybe ty
   = case splitTyConApp_maybe ty of
-      Just (tc, [_, _, ty1, ty2])
+      Just (tc, [_, ty1, ty2])
         | tc `hasKey` eqPrimTyConKey     -> Just (Nominal, ty1, ty2)
         | tc `hasKey` eqReprPrimTyConKey -> Just (Representational, ty1, ty2)
       _ -> Nothing

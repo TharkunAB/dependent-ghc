@@ -1739,7 +1739,7 @@ hasRetainedFunction = getAny . go_ty
       , tcf_termvar = const mempty
       , tcf_termbinder = \_ _ -> Any True
       , tcf_tycobinder = \_ body -> body
-      , tcf_hole = go_ty . varType . coHoleCoVar }
+      , tcf_hole = \h -> go_ty (coHoleLhs h) <> go_ty (coHoleRhs h) }
 
 {- Note [Matching retained function types]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -2980,9 +2980,9 @@ ty_co_match menv subst (ForAllTy ma1 (Bndr tv1 vis1t) ty1)
 --   1. Given:
 --        cv1      :: (s1 :: k1) ~r (s2 :: k2)
 --        kind_co2 :: (s1' ~ s2') ~N (t1 ~ t2)
---        eta1      = mkSelCo (SelTyCon 2 role) (downgradeRole r Nominal kind_co2)
+--        eta1      = mkSelCo (SelTyCon 1 role) (downgradeRole r Nominal kind_co2)
 --                 :: s1' ~ t1
---        eta2      = mkSelCo (SelTyCon 3 role) (downgradeRole r Nominal kind_co2)
+--        eta2      = mkSelCo (SelTyCon 2 role) (downgradeRole r Nominal kind_co2)
 --                 :: s2' ~ t2
 --      Wanted:
 --        subst1 <- ty_co_match menv subst  s1 eta1 kco1 kco2

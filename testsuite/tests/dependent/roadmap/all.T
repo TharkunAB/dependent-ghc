@@ -75,9 +75,9 @@ test('RoadmapPromoteUnboxedTypesBrokenIntegerField', [only_ways(['normal'])], co
 # a type family over the unlifted kind Int# (GHC #14180).
 test('RoadmapPromoteUnboxedTypesBrokenUnliftedKind', [only_ways(['normal'])], compile, [''])
 
-# --- homogeneous-equality: Homogeneous equality (upstream: pending; this fork: Not implemented)
+# --- homogeneous-equality: Homogeneous equality (upstream: pending; this fork: Implemented)
 # the Core equality (~#) is homogeneous: one kind binder and two types (GHC #17368).
-test('RoadmapHomogeneousEqualityBroken', [expect_broken(17368), only_ways(['normal'])], compile_and_run, ['-package ghc'])
+test('RoadmapHomogeneousEqualityBroken', [only_ways(['normal'])], compile_and_run, ['-package ghc'])
 
 # --- promote-classes: Promote classes (upstream: pending; this fork: Implemented)
 # a class method at a known instance in an index, also for a retained receiver and a let-bound receiver; (==) at Bool.

@@ -12,7 +12,8 @@ module GHC.Core.Coercion (
         MCoercion(..), MCoercionN, MCoercionR,
         CoSel(..), FunSel(..), ForAllSel(..),
         UnivCoProvenance, CoercionHole(..),
-        coHoleCoVar, setCoHoleCoVar,
+        coHoleName, coHoleRole, coHoleLhs, coHoleRhs,
+        coHoleKind, coHoleTypesRole, setCoHoleTypes,
         LeftOrRight(..),
         Var, CoVar, TyCoVar,
         Role(..), ltRole,
@@ -133,8 +134,7 @@ module GHC.Core.Coercion (
 
         multToCo, mkRuntimeRepCo,
 
-        hasCoercionHole,
-        setCoHoleType
+        hasCoercionHole
        ) where
 
 import {-# SOURCE #-} GHC.CoreToIface (toIfaceTyCon, tidyToIfaceTcArgs)
@@ -559,7 +559,7 @@ coVarTypes cv | (ty1, ty2, _) <- coVarTypesRole cv = Pair ty1 ty2
 
 coVarTypesRole :: HasDebugCallStack => CoVar -> (Type,Type,Role)
 coVarTypesRole cv
- | Just (tc, [_,_,ty1,ty2]) <- splitTyConApp_maybe (varType cv)
+ | Just (tc, [_,ty1,ty2]) <- splitTyConApp_maybe (varType cv)
  = (ty1, ty2, eqTyConRole tc)
  | otherwise
  = pprPanic "coVarTypesRole, non coercion variable"
@@ -1964,8 +1964,7 @@ extendLiftingContextEx lc@(LC subst env native) ((v,ty):rest)
         lift_s1 = ty_co_subst lc r s1
         lift_s2 = ty_co_subst lc r s2
         kco     = mkTyConAppCo Nominal (equalityTyCon r)
-                               [ mkKindCo lift_s1, mkKindCo lift_s2
-                               , lift_s1         , lift_s2          ]
+                               [ mkKindCo lift_s1, lift_s1, lift_s2 ]
         lc'     = LC (subst `extendSubstInScopeSet` tyCoVarsOfCo co)
                      (extendVarEnv env v
                         (mkProofIrrelCo Nominal kco co $
@@ -2567,8 +2566,8 @@ liftCoSubstCoVarBndrUsing view_co fun lc@(LC subst cenv native) old_var
 
     role   = coVarRole old_var
     eta'   = downgradeRole role Nominal eta
-    eta1   = mkSelCo (SelTyCon 2 role) eta'
-    eta2   = mkSelCo (SelTyCon 3 role) eta'
+    eta1   = mkSelCo (SelTyCon 1 role) eta'
+    eta2   = mkSelCo (SelTyCon 2 role) eta'
 
     co1     = mkCoVarCo new_var
     co2     = mkSymCo eta1 `mkTransCo` co1 `mkTransCo` eta2
@@ -2723,7 +2722,7 @@ coercion_lr_kind which orig_co
             subst = mkIdSubst scope (unitVarEnv b argument)
         in mkDepFunTyWithVis visR target (substTy subst body)
     go (CoVarCo cv)           = go_covar cv
-    go (HoleCo h)             = go_covar (coHoleCoVar h)
+    go (HoleCo h)             = pickLR which (coHoleLhs h, coHoleRhs h)
     go (SymCo co)             = pickLR which (coercionRKind co, coercionLKind co)
     go (TransCo co1 co2)      = pickLR which (go co1,           go co2)
     go (LRCo lr co)           = pickLR lr (splitAppTy (go co))
@@ -2831,8 +2830,8 @@ coercion_lr_kind which orig_co
                k2    = coercionRKind k_co
                r     = coVarRole cv1
                k_co' = downgradeRole r Nominal k_co
-               eta1  = mkSelCo (SelTyCon 2 r) k_co'
-               eta2  = mkSelCo (SelTyCon 3 r) k_co'
+               eta1  = mkSelCo (SelTyCon 1 r) k_co'
+               eta2  = mkSelCo (SelTyCon 2 r) k_co'
 
                -- k_co :: (t1 ~r t2) ~N (s1 ~r s2)
                -- k1    = t1 ~r t2
@@ -2891,7 +2890,7 @@ coercionRole = go
     go (ForAllCo { fco_body = co }) = go co
     go (FunCo { fco_role = r })     = r
     go (CoVarCo cv)                 = coVarRole cv
-    go (HoleCo h)                   = coVarRole (coHoleCoVar h)
+    go (HoleCo h)                   = coHoleRole h
     go (UnivCo { uco_role = r })    = r
     go (SymCo co)                   = go co
     go (TransCo co1 _co2)           = go co1
@@ -2910,8 +2909,10 @@ mkCoercionType Representational = mkReprEqPred
 mkCoercionType Phantom          = \ty1 ty2 ->
   let ki1 = typeKind ty1
       ki2 = typeKind ty2
-  in
-  TyConApp eqPhantPrimTyCon [ki1, ki2, ty1, ty2]
+  in assertPpr (ki1 `eqType` ki2)
+       (text "mkCoercionType Phantom: mixed kinds" $$ ppr ty1 <+> dcolon <+> ppr ki1
+                                                   $$ ppr ty2 <+> dcolon <+> ppr ki2) $
+     TyConApp eqPhantPrimTyCon [ki1, ty1, ty2]
 
 -- | Assuming that two types are the same, ignoring coercions, find
 -- a nominal coercion between the types. This is useful when optimizing
@@ -3000,8 +3001,8 @@ buildCoercion orig_ty1 orig_ty2 = go orig_ty1 orig_ty2
 
             r    = coVarRole cv1
             kind_co' = downgradeRole r Nominal kind_co
-            eta1 = mkSelCo (SelTyCon 2 r) kind_co'
-            eta2 = mkSelCo (SelTyCon 3 r) kind_co'
+            eta1 = mkSelCo (SelTyCon 1 r) kind_co'
+            eta2 = mkSelCo (SelTyCon 2 r) kind_co'
 
             subst = mkEmptySubst $ mkInScopeSet $
                     tyCoVarsOfType ty2 `unionVarSet` tyCoVarsOfCo kind_co
@@ -3053,8 +3054,4 @@ has_co_hole_ty :: Type -> Monoid.Any
 -- See wrinkle (DE6) of Note [Defaulting equalities] in GHC.Tc.Solver.Default
 hasCoercionHole :: Type -> Bool
 hasCoercionHole = Monoid.getAny . has_co_hole_ty
-
--- | Set the type of a 'CoercionHole'
-setCoHoleType :: CoercionHole -> Type -> CoercionHole
-setCoHoleType h t = setCoHoleCoVar h (setVarType (coHoleCoVar h) t)
 

@@ -7180,7 +7180,7 @@ foldQLInstVars check_tv ty
 
     do_bndr _ = id
 
-    do_hole hole = do_ty (coVarKind (coHoleCoVar hole))
+    do_hole hole = do_ty (coHoleLhs hole) `mappend` do_ty (coHoleRhs hole)
                      -- See (MIV2) in Note [Monomorphise instantiation variables]
 
     do_tv :: TcTyVar -> FV () a

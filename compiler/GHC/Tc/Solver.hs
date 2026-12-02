@@ -54,6 +54,7 @@ import GHC.Tc.Utils.TcType
 import GHC.Builtin.WiredIn.Types (matchabilityTy, matchableDataConTy, unmatchableDataConTy)
 import GHC.Core.Predicate
 import GHC.Core.Reduction ( Reduction )
+import GHC.Core.TyCo.FVs ( coHolesOfTypes, tyCoVarsOfCoHoles )
 import GHC.Core.Type
 import GHC.Core.Ppr
 import GHC.Driver.Ppr (showPpr)
@@ -1257,10 +1258,10 @@ simplifyInfer top_lvl rhs_tclvl infer_mode sigs name_taus wanteds
        -- NB: bound_theta are fully zonked
        -- rec {..}: see Note [Keeping SkolemInfo inside a SkolemTv]
        --           in GHC.Tc.Utils.TcType
-       ; rec { (qtvs, bound_theta, co_vars) <- decideQuantification
-                                                     top_lvl rhs_tclvl infer_mode
-                                                     skol_info name_taus partial_sigs
-                                                     wanted_dq
+       ; rec { (qtvs, bound_theta, co_vars, co_holes) <- decideQuantification
+                                                            top_lvl rhs_tclvl infer_mode
+                                                            skol_info name_taus partial_sigs
+                                                            wanted_dq
 
              ; bound_theta_vars <- mapM TcM.newEvVar bound_theta
 
@@ -1275,7 +1276,7 @@ simplifyInfer top_lvl rhs_tclvl infer_mode sigs name_taus wanteds
 
        -- Now emit the residual constraint
        ; emitResidualConstraints rhs_tclvl skol_info ev_binds_var
-                                 co_vars qtvs bound_theta_vars
+                                 co_vars co_holes qtvs bound_theta_vars
                                  wanted_transformed
 
          -- All done!
@@ -1359,22 +1360,24 @@ retryTypeCalls lvl binds calls wanteds = TcM.setTcLevel lvl (go calls wanteds)
 
 --------------------
 emitResidualConstraints :: TcLevel -> SkolemInfoAnon -> EvBindsVar
-                        -> CoVarSet -> [TcTyVar] -> [EvVar]
+                        -> CoVarSet -> CoHoleSet -> [TcTyVar] -> [EvVar]
                         -> WantedConstraints -> TcM ()
 -- Emit the remaining constraints from the RHS.
 emitResidualConstraints rhs_tclvl skol_info ev_binds_var
-                        co_vars qtvs full_theta_vars wanteds
+                        co_vars co_holes qtvs full_theta_vars wanteds
   | isEmptyWC wanteds
   = return ()
 
   | otherwise
   = do { wanted_simple <- TcM.liftZonkM $ TcM.zonkSimples (wc_simple wanteds)
        ; let (outer_simple, inner_simple) = partitionBag is_mono wanted_simple
-             is_mono ct
-               | Just ct_ev_id <- wantedEvId_maybe ct
-               = ct_ev_id `elemVarSet` co_vars
-               | otherwise
-               = False
+             is_mono ct = case ctEvidence ct of
+               CtWanted (WantedCt { ctev_dest = EvVarDest ct_ev_id })
+                 -> ct_ev_id `elemVarSet` co_vars
+               CtWanted (WantedCt { ctev_dest = HoleDest hole })
+                 -> hole `elemCoHoleSet` co_holes
+               CtGiven {}
+                 -> False
              -- Reason for the partition:
              -- see Note [Emitting the residual implication in simplifyInfer]
 
@@ -1649,11 +1652,12 @@ decideQuantification
   -> WantedConstraints     -- Candidate theta; already zonked
   -> TcM ( [TcTyVar]       -- Quantify over these (skolems)
          , [PredType]      -- and this context (fully zonked)
-         , CoVarSet)
+         , CoVarSet
+         , CoHoleSet )
 -- See Note [Deciding quantification]
 decideQuantification top_lvl rhs_tclvl infer_mode skol_info name_taus psigs wanted
   = do { -- Step 1: find the mono_tvs
-       ; (candidates, co_vars)
+       ; (candidates, co_vars, co_holes)
              <- decideAndPromoteTyVars top_lvl rhs_tclvl infer_mode name_taus psigs wanted
 
        -- Step 2: default any non-mono tyvars, and re-simplify
@@ -1689,9 +1693,10 @@ decideQuantification top_lvl rhs_tclvl infer_mode skol_info name_taus psigs want
                  , text "candidates:" <+> ppr candidates
                  , text "psig_theta:" <+> ppr psig_theta
                  , text "co_vars:"    <+> ppr co_vars
+                 , text "co_holes:"   <+> ppr co_holes
                  , text "qtvs:"       <+> ppr qtvs
                  , text "theta:"      <+> ppr theta ])
-       ; return (qtvs, theta, co_vars) }
+       ; return (qtvs, theta, co_vars, co_holes) }
 
   where
     has_extra_constraints_wildcard (TISI { sig_inst_wcx = Just {} }) = True
@@ -1789,7 +1794,7 @@ decideAndPromoteTyVars :: TopLevelFlag -> TcLevel
                        -> [(Name,TcType)]
                        -> [TcIdSigInst]
                        -> WantedConstraints
-                       -> TcM ([PredType], CoVarSet)
+                       -> TcM ([PredType], CoVarSet, CoHoleSet)
 -- See Note [decideAndPromoteTyVars]
 decideAndPromoteTyVars top_lvl rhs_tclvl infer_mode name_taus psigs wanted
   = do { dflags <- getDynFlags
@@ -1813,14 +1818,14 @@ decideAndPromoteTyVars top_lvl rhs_tclvl infer_mode name_taus psigs wanted
              mr_no_quant_tvs              = tyCoVarsOfTypes mr_no_quant
 
              -- The co_var_tvs are tvs mentioned in the types of covars or
-             -- coercion holes. We can't quantify over these covars, so we
-             -- must include the variable in their types in the mono_tvs.
+             -- coercion holes. We can't quantify over these covars or holes, so
+             -- we must include the variables in their types in the mono_tvs.
              -- E.g.  If we can't quantify over co :: k~Type, then we can't
              --       quantify over k either!  Hence closeOverKinds
-             -- Recall that coVarsOfTypes also returns coercion holes
-             co_vars    = coVarsOfTypes (mkTyVarTys psig_qtvs ++ psig_theta
-                                         ++ tau_tys ++ post_mr_quant)
-             co_var_tvs = closeOverKinds co_vars
+             seed_tys   = mkTyVarTys psig_qtvs ++ psig_theta ++ tau_tys ++ post_mr_quant
+             co_vars    = coVarsOfTypes seed_tys
+             co_holes   = coHolesOfTypes seed_tys
+             co_var_tvs = closeOverKinds co_vars `unionVarSet` tyCoVarsOfCoHoles co_holes
 
              -- outer_tvs are mentioned in `wanted`, and belong to some outer level.
              -- We definitely can't quantify over them
@@ -1898,9 +1903,10 @@ decideAndPromoteTyVars top_lvl rhs_tclvl infer_mode name_taus psigs wanted
            , text "no_quant_tvs =" <+> ppr no_quant_tvs
            , text "mr_no_quant =" <+> ppr mr_no_quant
            , text "final_quant =" <+> ppr final_quant
-           , text "co_vars =" <+> ppr co_vars ]
+           , text "co_vars =" <+> ppr co_vars
+           , text "co_holes =" <+> ppr co_holes ]
 
-       ; return (final_quant, co_vars) }
+       ; return (final_quant, co_vars, co_holes) }
           -- We return `co_vars` that appear free in the final quantified types
           -- we can't quantify over these, and we must make sure they are in scope
 

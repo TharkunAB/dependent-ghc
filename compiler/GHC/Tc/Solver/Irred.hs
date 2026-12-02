@@ -115,7 +115,7 @@ try_inert_irreds inerts irred_w@(IrredCt { ir_ev = ev_w, ir_reason = reason })
                  ; continueWith () } }
 
   | CtWanted (WantedCt { ctev_dest = dest }) <- ev_w
-  , EqPred NomEq lhs rhs <- classifyPredType (ctEvPred ev_w)
+  , EqPred NomEq lhs rhs <- classifyCtEvidence ev_w
   , isOpaqueTermIndex lhs || isOpaqueTermIndex rhs
   , Just co <- findRetainedIndexProof (inert_irreds inerts) lhs rhs
   = do { let holes = foldr (flip addRewriter) emptyCoHoleSet
@@ -125,7 +125,7 @@ try_inert_irreds inerts irred_w@(IrredCt { ir_ev = ev_w, ir_reason = reason })
 
   -- See Note [Using a promoted head from a retained index Given].
   | CtWanted (WantedCt { ctev_dest = dest }) <- ev_w
-  , EqPred NomEq lhs rhs <- classifyPredType (ctEvPred ev_w)
+  , EqPred NomEq lhs rhs <- classifyCtEvidence ev_w
   , Just (swap, index, tc, expected) <-
       promoted_wanted NotSwapped lhs rhs <|> promoted_wanted IsSwapped rhs lhs
   = do { binders <- getNativeBinderScope
@@ -135,9 +135,9 @@ try_inert_irreds inerts irred_w@(IrredCt { ir_ev = ev_w, ir_reason = reason })
            Just (known, known_co)
              | not (known `tcEqType` expected) ->
              do { loc <- bumpReductionDepth (ctEvLoc ev_w) (ctEvPred ev_w)
-                ; (child, hole) <- newWantedEq loc (ctEvRewriters ev_w)
-                                              Nominal known expected
-                ; emitChildEqs ev_w (unitBag (mkNonCanonical (CtWanted child)))
+                ; (child, hole) <- newWantedEqEvidence loc (ctEvRewriters ev_w)
+                                                       Nominal known expected
+                ; emitChildEqs ev_w (unitBag (mkNonCanonical child))
                 ; let co = maybeSymCo swap (known_co `mkTransCo` mkHoleCo hole)
                 ; setWantedEq dest (CPH co (unitCoHoleSet hole))
                 ; stopWith ev_w "Used promoted head from retained index Given" }
@@ -181,7 +181,7 @@ findPromotedIndexGiven irreds index head_tc =
   where
     match irred
       | ev@CtGiven {} <- irredCtEvidence irred
-      , EqPred NomEq lhs rhs <- classifyPredType (ctEvPred ev)
+      , EqPred NomEq lhs rhs <- classifyCtEvidence ev
       = let co = ctEvCoercion ev
         in orient lhs rhs co <|> orient rhs lhs (mkSymCo co)
       | otherwise = Nothing
@@ -362,7 +362,7 @@ findRetainedIndexProof irreds lhs rhs = direct <|> chained
 
     addEdges irred rest
       | ev@CtGiven {} <- irredCtEvidence irred
-      , EqPred NomEq left right <- classifyPredType (ctEvPred ev)
+      , EqPred NomEq left right <- classifyCtEvidence ev
       = givenEdges left right (ctEvCoercion ev) rest
       | otherwise = rest
 

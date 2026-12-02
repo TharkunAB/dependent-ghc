@@ -1114,7 +1114,7 @@ tcSpecPrag poly_id (SpecSigE nm rule_bndrs spec_e inl)
        ; let tv_bndrs = filter isTyVar rule_bndrs'
              qevs = map ctEvId (bagToList quant_cands)
        ; emitResidualConstraints rhs_tclvl skol_info_anon ev_binds_var
-                                 emptyVarSet tv_bndrs qevs
+                                 emptyVarSet emptyCoHoleSet tv_bndrs qevs
                                  residual_wc
 
          -- (5) Wrap the call in the combined evidence bindings

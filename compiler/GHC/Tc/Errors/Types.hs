@@ -51,6 +51,7 @@ module GHC.Tc.Errors.Types (
   , TcRnNoDerivStratSpecifiedInfo(..)
 
   , ErrorItem(..), errorItemOrigin, errorItemEqRel, errorItemPred, errorItemCtLoc
+  , classifyErrorItem, errorItemEqTys
 
   , SolverReport(..), SupplementaryInfo(..)
   , SolverReportWithCtxt(..)
@@ -231,7 +232,7 @@ import GHC.Core.FamInstEnv (FamInst, reduceScopedSumPayload_maybe)
 import GHC.Core.Reduction (reductionReducedType)
 import GHC.Core.InstEnv (LookupInstanceErrReason, ClsInst, DFunId)
 import GHC.Core.PatSyn (PatSyn)
-import GHC.Core.Predicate (EqRel, predTypeEqRel)
+import GHC.Core.Predicate (EqRel, Pred(..), classifyPredType, getEqPredTys, predTypeEqRel)
 import GHC.Core.TyCon (TyCon, FamTyConFlav, AlgTyConRhs)
 import GHC.Core.Type (Kind, Type, ThetaType, PredType, ErrorMsgType, ForAllTyFlag, ForAllTyBinder, splitTyConAppNoView_maybe)
 
@@ -5804,6 +5805,9 @@ data ErrorItem
   = EI { ei_pred     :: PredType         -- report about this
          -- The ei_pred field will never be an unboxed equality with
          -- a (casted) tyvar on the right; this is guaranteed by the solver
+       , ei_eq       :: Maybe (EqRel, Type, Type)
+         -- ^ Structured equality endpoints, retained even when a heterogeneous
+         --   Wanted falls back to '(~~)' in 'ei_pred' (#17368).
        , ei_evdest   :: Maybe TcEvDest
          -- ^ for Wanteds, where to put the evidence
          --   for Givens, Nothing
@@ -5833,13 +5837,24 @@ errorItemOrigin :: ErrorItem -> CtOrigin
 errorItemOrigin = ctLocOrigin . ei_loc
 
 errorItemEqRel :: ErrorItem -> EqRel
-errorItemEqRel = predTypeEqRel . ei_pred
+errorItemEqRel (EI { ei_eq = Just (rel, _, _) }) = rel
+errorItemEqRel (EI { ei_pred = pred })           = predTypeEqRel pred
 
 errorItemCtLoc :: ErrorItem -> CtLoc
 errorItemCtLoc = ei_loc
 
 errorItemPred :: ErrorItem -> PredType
 errorItemPred = ei_pred
+
+-- | Classify an 'ErrorItem', preserving structured equality endpoints when present.
+classifyErrorItem :: ErrorItem -> Pred
+classifyErrorItem (EI { ei_eq = Just (rel, lhs, rhs) }) = EqPred rel lhs rhs
+classifyErrorItem (EI { ei_pred = pred })               = classifyPredType pred
+
+-- | Extract the equality endpoints of an equality 'ErrorItem'.
+errorItemEqTys :: ErrorItem -> (Type, Type)
+errorItemEqTys (EI { ei_eq = Just (_, lhs, rhs) }) = (lhs, rhs)
+errorItemEqTys (EI { ei_pred = pred })             = getEqPredTys pred
 
 {- Note [discardProvCtxtGivens]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

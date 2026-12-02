@@ -29,7 +29,8 @@ import GHC.Core.Reduction( Reduction, isReflRedn )
 import GHC.Core
 import GHC.Core.Make
 import GHC.Core.Make.Box ( boxDictTy, liftConstraint, unliftConstraintExpr )
-import GHC.Core.Coercion( mkSubCo, mkCoVarCo, coHoleCoVar, hasCoercionHole )
+import GHC.Core.Coercion( mkSubCo, mkCoVarCo, mkTransCo, mkGReflLeftCo
+                        , coHoleRole, coHoleLhs, coHoleRhs, hasCoercionHole )
 import GHC.Core.Unify    ( tcMatchTyKis )
 import GHC.Core.Predicate
 import GHC.Core.Type
@@ -297,24 +298,40 @@ solveImplicationUsingUnsatGiven unsat_given
     go_simple :: Ct -> TcS ()
     go_simple ct = case ctEvidence ct of
       CtWanted wanted@(WantedCt { ctev_dest = dest })
-        -> do { ev_expr <- unsatisfiableEvExpr unsat_given (wantedCtPredType wanted)
-              ; case dest of
-                  EvVarDest {} -> setWantedDict dest EvNonCanonical $ EvExpr ev_expr
-                  -- Make sure to handle coercion holes (see #28081):
-                  --
-                  --   hole_co_var = <unsatisfiableEvExpr>
-                  --   {hole} := hole_co_var
-                  --
-                  -- See also Note [Deferred errors for coercion holes] in GHC.Tc.Errors.
-                  HoleDest hole ->
-                    do { let co_var = coHoleCoVar hole
-                       ; setEvBind $ mkWantedEvBind co_var EvNonCanonical (EvExpr ev_expr)
-                       ; setWantedEq dest $
-                           CPH { cph_co    = mkCoVarCo co_var
-                               , cph_holes = emptyCoHoleSet
-                               }
-                       }
-              }
+        -> case dest of
+             EvVarDest {} ->
+               do { ev_expr <- unsatisfiableEvExpr unsat_given (wantedCtPredType wanted)
+                  ; setWantedDict dest EvNonCanonical $ EvExpr ev_expr }
+             -- Make sure to handle coercion holes (see #28081). Split mixed-kind
+             -- holes into two homogeneous evidence variables (#17368).
+             -- See also Note [Deferred errors for coercion holes] in GHC.Tc.Errors.
+             HoleDest hole ->
+               do { lhs <- TcS.zonkTcType (coHoleLhs hole)
+                  ; rhs <- TcS.zonkTcType (coHoleRhs hole)
+                  ; let role     = coHoleRole hole
+                        lhs_kind = typeKind lhs
+                        rhs_kind = typeKind rhs
+                  ; co <- if lhs_kind `tcEqType` rhs_kind
+                          then do { let eq_pred = mkEqPredRole role lhs rhs
+                                  ; co_var <- TcS.newEvVar eq_pred
+                                  ; ev_expr <- unsatisfiableEvExpr unsat_given eq_pred
+                                  ; setEvBind $ mkWantedEvBind co_var EvNonCanonical (EvExpr ev_expr)
+                                  ; return (mkCoVarCo co_var) }
+                          else do { let kind_pred = mkNomEqPred rhs_kind lhs_kind
+                                  ; kind_var <- TcS.newEvVar kind_pred
+                                  ; kind_expr <- unsatisfiableEvExpr unsat_given kind_pred
+                                  ; setEvBind $ mkWantedEvBind kind_var EvNonCanonical (EvExpr kind_expr)
+                                  ; let kind_co    = mkCoVarCo kind_var
+                                        index_pred = mkEqPredRole role lhs (mkCastTy rhs kind_co)
+                                  ; index_var <- TcS.newEvVar index_pred
+                                  ; index_expr <- unsatisfiableEvExpr unsat_given index_pred
+                                  ; setEvBind $ mkWantedEvBind index_var EvNonCanonical (EvExpr index_expr)
+                                  ; return (mkCoVarCo index_var `mkTransCo` mkGReflLeftCo role rhs kind_co) }
+                  ; setWantedEq dest $
+                      CPH { cph_co    = co
+                          , cph_holes = emptyCoHoleSet
+                          }
+                  }
       _ -> return ()
 
 -- | Create an evidence expression for an arbitrary constraint using
@@ -583,12 +600,12 @@ defaultEquality encl_eqs ct
             -- by defaulting @alpha := Int@, which is useful in practice
             -- (see Note [Defaulting representational equalities]).
            ; let loc' = loc `updateCtLocOrigin` DefaultReprEqOrigin z_ty1 z_ty2
-           ; nom_ev <- newWantedNC loc' rws $ mkNomEqPred z_ty1 z_ty2
+           ; (nom_ev, _) <- newWantedEqEvidence loc' rws Nominal z_ty1 z_ty2
 
             -- Call the solver on this nominal equality
            ; residual_wc <-
                nestTcS $
-                 solveWanteds (emptyWC { wc_simple = unitBag (mkNonCanonical $ CtWanted nom_ev) })
+                 solveWanteds (emptyWC { wc_simple = unitBag (mkNonCanonical nom_ev) })
 
            ; traceTcS "defaultEquality ReprEq }" $ vcat
                [ text "ct:" <+> ppr ct
@@ -601,7 +618,7 @@ defaultEquality encl_eqs ct
 
              -- Solve the representational equality from the nominal one
              -- using mkSubCo
-           ; let nom_co = wantedCtEvCoercion nom_ev
+           ; let nom_co = ctEvCoercion nom_ev
            ; setEqIfWanted ev $
               CPH { cph_co = mkSubCo nom_co, cph_holes = emptyCoHoleSet }
            ; return residual_wc }

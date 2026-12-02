@@ -73,7 +73,9 @@ module GHC.Core.TyCo.Rep (
 
         UnivCoDeps(..),
 
-        CoercionHole(..), CoercionPlusHoles(..), coHoleCoVar, setCoHoleCoVar,
+        CoercionHole(..), CoercionPlusHoles(..),
+        coHoleName, coHoleRole, coHoleLhs, coHoleRhs,
+        coHoleKind, coHoleTypesRole, setCoHoleTypes,
         CoercionN, CoercionR, CoercionP, KindCoercion,
         MCoercion(..), MCoercionR, MCoercionN, KindMCoercion,
 
@@ -81,6 +83,7 @@ module GHC.Core.TyCo.Rep (
         --   CoHoleSet(..) is exported concretely only for zonkCoHoleSet
         CoHoleSet(..), emptyCoHoleSet, isEmptyCoHoleSet, elemCoHoleSet,
         addRewriter, unitCoHoleSet, unionCoHoleSet, delCoHoleSet,
+        mkCoHoleSet, minusCoHoleSet, subCoHoleSet, nonDetEltsCoHoleSet,
 
         -- * Functions over types
         mkNakedTyConTy, mkTyVarTy, mkTyVarTys,
@@ -121,6 +124,7 @@ import {-# SOURCE #-} GHC.Core.Type( chooseFunTyFlag, typeKind, typeTypeOrConstr
    -- Transitively pulls in a LOT of stuff, better to break the loop
 
 -- friends:
+import GHC.Types.Name ( Name )
 import GHC.Types.Var
 import GHC.Types.Var.Set
   ( elemVarSet, DCoVarSet, dVarSetElems )
@@ -132,6 +136,7 @@ import GHC.Core.TyCon
 import GHC.Core.Coercion.Axiom
 
 -- others
+import GHC.Data.Pair ( Pair(..) )
 import GHC.Types.Basic ( LeftOrRight(..), pickLR )
 import GHC.Utils.Outputable
 import GHC.Data.FastString
@@ -2215,9 +2220,14 @@ The invariant is established by 'mkUnivCoAddTypeDeps'/'addUnivCoTypeDeps'.
 %********************************************************************* -}
 
 -- | A coercion to be filled in by the type-checker. See Note [Coercion holes]
+-- Store the hole name, role, and endpoint types directly so heterogeneous
+-- solver holes do not require a heterogeneous 'CoVar' (#17368).
 data CoercionHole
-  = CH { ch_co_var  :: CoVar  -- See Note [Coercion holes] wrinkle (COH2)
-       , ch_ref :: IORef (Maybe CoercionPlusHoles)
+  = CH { ch_name :: Name
+       , ch_role :: Role
+       , ch_lhs  :: Type
+       , ch_rhs  :: Type
+       , ch_ref  :: IORef (Maybe CoercionPlusHoles)
        }
 
 data CoercionPlusHoles
@@ -2227,11 +2237,26 @@ data CoercionPlusHoles
     --          the free coercion holes of `cph_co`
    -- See (COH5) in Note [Coercion holes]
 
-coHoleCoVar :: CoercionHole -> CoVar
-coHoleCoVar = ch_co_var
+coHoleName :: CoercionHole -> Name
+coHoleName = ch_name
 
-setCoHoleCoVar :: CoercionHole -> CoVar -> CoercionHole
-setCoHoleCoVar h cv = h { ch_co_var = cv }
+coHoleRole :: CoercionHole -> Role
+coHoleRole = ch_role
+
+coHoleLhs :: CoercionHole -> Type
+coHoleLhs = ch_lhs
+
+coHoleRhs :: CoercionHole -> Type
+coHoleRhs = ch_rhs
+
+coHoleKind :: CoercionHole -> Pair Type
+coHoleKind (CH { ch_lhs = lhs, ch_rhs = rhs }) = Pair lhs rhs
+
+coHoleTypesRole :: CoercionHole -> (Type, Type, Role)
+coHoleTypesRole (CH { ch_lhs = lhs, ch_rhs = rhs, ch_role = role }) = (lhs, rhs, role)
+
+setCoHoleTypes :: CoercionHole -> Type -> Type -> CoercionHole
+setCoHoleTypes h lhs rhs = h { ch_lhs = lhs, ch_rhs = rhs }
 
 instance Data.Data CoercionHole where
   -- don't traverse?
@@ -2240,7 +2265,7 @@ instance Data.Data CoercionHole where
   dataTypeOf _ = mkNoRepType "CoercionHole"
 
 instance Outputable CoercionHole where
-  ppr (CH { ch_co_var = cv }) = braces (ppr cv)
+  ppr (CH { ch_name = nm }) = braces (ppr nm)
 
 instance Outputable CoercionPlusHoles where
   ppr (CPH { cph_co = co, cph_holes = holes })
@@ -2249,7 +2274,7 @@ instance Outputable CoercionPlusHoles where
                        , text "cph_holes =" <+> ppr holes ])
 
 instance Uniquable CoercionHole where
-  getUnique (CH { ch_co_var = cv }) = getUnique cv
+  getUnique (CH { ch_name = nm }) = getUnique nm
 
 
 -- | A CoHoleSet stores a set of CoercionHoles that have been used to rewrite
@@ -2278,6 +2303,18 @@ isEmptyCoHoleSet = coerce (isEmptyUniqSet @CoercionHole)
 
 addRewriter :: CoHoleSet -> CoercionHole -> CoHoleSet
 addRewriter = coerce (addOneToUniqSet @CoercionHole)
+
+mkCoHoleSet :: [CoercionHole] -> CoHoleSet
+mkCoHoleSet = coerce (mkUniqSet @CoercionHole)
+
+minusCoHoleSet :: CoHoleSet -> CoHoleSet -> CoHoleSet
+minusCoHoleSet = coerce (minusUniqSet @CoercionHole)
+
+subCoHoleSet :: CoHoleSet -> CoHoleSet -> Bool
+subCoHoleSet s1 s2 = isEmptyCoHoleSet (s1 `minusCoHoleSet` s2)
+
+nonDetEltsCoHoleSet :: CoHoleSet -> [CoercionHole]
+nonDetEltsCoHoleSet = coerce (nonDetEltsUniqSet @CoercionHole)
 
 {- Note [Coercion holes]
 ~~~~~~~~~~~~~~~~~~~~~~~~

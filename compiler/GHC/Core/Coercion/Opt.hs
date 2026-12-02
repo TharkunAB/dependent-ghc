@@ -14,7 +14,8 @@ import GHC.Tc.Utils.TcType   ( exactTyCoVarsOfType )
 
 import GHC.Core.TyCo.Rep
 import GHC.Core.TyCo.FVs( mkUnivCoDeps, mapUnivCoDeps, unionUnivCoDeps, addUnivCoTypeDeps
-                        , addUnivCoDep, univCoDepsDeepCoVars )
+                        , addUnivCoDep, univCoDepsDeepCoVars, univCoDepsDeepHoles
+                        , coHolesOfCo, coHolesOfTypes )
 import GHC.Core.TyCo.Subst
 import GHC.Core.TyCo.Compare( eqType, eqTypeIgnoringMultiplicity )
 import GHC.Core.Coercion
@@ -875,9 +876,9 @@ opt_univ1 env prov cvs' role oty1 oty2
         eta   = mkUnivCo prov cvs' Nominal k1 k2
         eta_d = downgradeRole r' Nominal eta
           -- eta gets opt'ed soon, but not yet.
-        n_co  = (mkSymCo $ mkSelCo (SelTyCon 2 r') eta_d) `mkTransCo`
+        n_co  = (mkSymCo $ mkSelCo (SelTyCon 1 r') eta_d) `mkTransCo`
                 (mkCoVarCo cv1) `mkTransCo`
-                (mkSelCo (SelTyCon 3 r') eta_d)
+                (mkSelCo (SelTyCon 2 r') eta_d)
         ty2'  = substTyWithCoVars [cv2] [n_co] ty2
 
         (env', cv1', eta') = optForAllCoBndr env False cv1 eta
@@ -1092,8 +1093,8 @@ opt_trans_rule opts is co1 co2
     --   co1 = /\ (cv1 : kco1) <visL, visM>. r1
     --   co2 = /\ (cv2 : kco2) <visM, visR>. r2
     -- Wanted:
-    --   n1 = nth 2 kco1
-    --   n2 = nth 3 kco1
+    --   n1 = nth 1 kco1
+    --   n2 = nth 2 kco1
     --   nco = /\ cv1 : (kco1;kco2). (r1; r2[cv2 |-> (sym n1);cv1;n2])
     = fireTransRule "EtaAllTy_co" co1 co2 $
       mkForAllCo cv1 visL visR (opt_trans opts is mco1 mco2) (coToMCo (opt_trans opts is kco1 kco2))
@@ -1102,8 +1103,8 @@ opt_trans_rule opts is co1 co2
       is'  = is `extendInScopeSet` cv1
       role = coVarRole cv1
       kco1' = downgradeRole role Nominal kco1
-      n1   = mkSelCo (SelTyCon 2 role) kco1'
-      n2   = mkSelCo (SelTyCon 3 role) kco1'
+      n1   = mkSelCo (SelTyCon 1 role) kco1'
+      n2   = mkSelCo (SelTyCon 2 role) kco1'
       r2'  = substCo (zipCvSubst [cv2] [(mkSymCo n1) `mk_trans_co`
                                         (mkCoVarCo cv1) `mk_trans_co` n2])
                     r2
@@ -1349,6 +1350,12 @@ lintZappedTransCo lint_cfg is r (Pair ty1 ty2) discarded_co zapped_transco
       , let declared = univCoDepsDeepCoVars deps `unionVarSet` coVarsOfTypes [lty, rty]
             missing  = coVarsOfCo discarded_co `minusVarSet` declared
       , not (isEmptyVarSet missing) ]
+      ++
+      [ hang (text "unrecorded coercion hole dependencies:") 2 (ppr missing_holes)
+      | UnivCo { uco_lty = lty, uco_rty = rty, uco_deps = deps } <- [zapped_transco]
+      , let declared_holes = univCoDepsDeepHoles deps `unionCoHoleSet` coHolesOfTypes [lty, rty]
+            missing_holes  = coHolesOfCo discarded_co `minusCoHoleSet` declared_holes
+      , not (isEmptyCoHoleSet missing_holes) ]
 {-# NOINLINE lintZappedTransCo #-} -- cold code (only for Core Lint)
 
 {- Note [Push transitivity inside axioms]
@@ -1626,8 +1633,8 @@ Similarly, we do this
 Here,
 
   h1   = mkSelCo Nominal 0 g       :: (s1~s2)~(s3~s4)
-  eta1 = mkSelCo (SelTyCon 2 r) h1 :: (s1 ~ s3)
-  eta2 = mkSelCo (SelTyCon 3 r) h1 :: (s2 ~ s4)
+  eta1 = mkSelCo (SelTyCon 1 r) h1 :: (s1 ~ s3)
+  eta2 = mkSelCo (SelTyCon 2 r) h1 :: (s2 ~ s4)
   h2   = mkInstCo g (cv1 ~ (sym eta1;c1;eta2))
 -}
 etaForAllCo_ty_maybe :: Coercion
@@ -1672,9 +1679,9 @@ etaForAllCo_co_maybe co
         r        = coVarRole cv1
         l_co     = mkCoVarCo cv1
         kind_co' = downgradeRole r Nominal kind_co
-        r_co     = mkSymCo (mkSelCo (SelTyCon 2 r) kind_co')
+        r_co     = mkSymCo (mkSelCo (SelTyCon 1 r) kind_co')
                    `mk_trans_co` l_co
-                   `mk_trans_co` mkSelCo (SelTyCon 3 r) kind_co'
+                   `mk_trans_co` mkSelCo (SelTyCon 2 r) kind_co'
     in Just ( cv1, vis1, vis2, mkSelCo (SelForAll SelFAMatch) co, kind_co
             , mkInstCo co (mkProofIrrelCo Nominal kind_co l_co r_co))
 
