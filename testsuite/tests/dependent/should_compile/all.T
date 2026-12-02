@@ -486,3 +486,7 @@ test('TotalityBaseVerdicts', [only_ways(['normal'])], compile, ['-O0 -fno-code -
 test('BuildCoercionExistsOpt', [only_ways(['normal'])], compile, ['-O1 -dcore-lint'])
 test('RetainedFieldHetEq', [only_ways(['normal'])], compile, ['-dcore-lint'])
 test('RetainedExistentialRejig', [only_ways(['normal'])], compile, ['-O1 -dcore-lint'])
+test('SpecConstrUnliftedTermVarCo', [only_ways(['normal'])], compile, ['-O2 -dcore-lint -dstg-lint'])
+test('StrictRetainedRecordCaseFallback', [only_ways(['normal'])], compile, ['-O2 -dcore-lint -Werror=incomplete-patterns'])
+test('UserConjunctionTyFamAmbiguity', [only_ways(['normal'])], compile, ['-O0 -dcore-lint'])
+test('SimplClonedRetainedAltUnfolding', [only_ways(['normal'])], compile, ['-O2 -dcore-lint -dstg-lint'])

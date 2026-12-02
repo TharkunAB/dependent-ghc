@@ -474,3 +474,5 @@ test('NativePromoteClassSubMismatch',
 test('DepFunMultDictMapFail', [grep_errmsg(r'(GHC-39999)', [1])], compile_fail, ['-dcore-lint'])
 test('ConstrainedFamSuperclassFail', [grep_errmsg(r'(GHC-90647)', [1])], compile_fail, [''])
 test('ConstrainedFamDerivingFail', [grep_errmsg(r'(GHC-39999)', [1])], compile_fail, [''])
+test('DataFamInstPromotedCoVarFail', [only_ways(['normal']), grep_errmsg(r'(GHC-83605)', [1])], compile_fail, [''])
+test('TypeableConstraintKindFail', [only_ways(['normal']), grep_errmsg(r'(GHC-39999)', [1])], compile_fail, [''])
