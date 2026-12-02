@@ -1,125 +1,759 @@
 # Dependent Core Specification
 
-This document specifies GHC's typed dependent Core representation, matchability annotations, coercion and Lint invariants, interface encoding, source-equation certification, and STG erasure.
+This document specifies GHC's typed Dependent Core intermediate language. It defines the Core syntax, context and relevance rules, kinding judgments, homogeneous coercion typing, expression typing with graded multiplicities, `GHC.Core.Lint` enforcement, source-equation certification, interface serialization, and erasure to STG.
 
-## 1. Core Type Syntax and Matchability
+## 1. Overview and Design Sources
 
-`GHC.Core.TyCo.Rep.Type` extends System FC with four dependent constructors and explicit matchability metadata on functions and quantifiers:
+Dependent Core extends GHC's System FC intermediate language with retained dependent functions (`DepFunTy`), scoped class dictionary binders (`DepDictTy`), erased first-class existentials (`ExistsTy`), runtime term-variable and call indices (`TermVarTy`, `TermAppTy`, `ClassAppTy`), explicit matchability annotations (`Matchability`), and homogeneous primitive equality types (`~#`, `~R#`, `~P#`).
+
+The design follows these sources in priority order:
+
+1. GHC Proposal #378 (*Design for Dependent Types*) and accepted GHC proposals: #242 (Matchability), #281 (Required Type Arguments), #473 (First-Class Existentials), and #17368 (Homogeneous Equality).
+2. Richard Eisenberg's PhD thesis (2016, Chapter 5 — Pico) and the ICFP 2017 specification paper (*System DC*), extended with role-aware dependent coercions (*System DR*, ICFP 2019) and graded multiplicities (*GraD*, POPL 2021).
+3. Standard dependent type theory conventions (telescopic contexts, canonical index forms, and call-by-need ANF transport).
+4. Direct verification against the compiler implementation (`compiler/GHC/Core/Lint.hs`, `GHC.Core.TyCo.Rep`, `GHC.Core.Coercion`, `GHC.Core.DataCon`, `GHC.Core.Dependent`, `GHC.Builtin.CoercionRules`) and the mechanized soundness formalization at `https://github.com/TharkunAB/dependent-haskell-core`.
+
+## 2. Core Syntax
+
+The grammar below follows `GHC.Core.TyCo.Rep`, `GHC.Core`, and `GHC.Core.DataCon`.
+
+### 2.1 Roles, Matchability, Visibility, and Multiplicity
 
 ```text
-DepFunTy vis b result     -- Dependent function type (foreach -> / foreach .)
-ExistsTy tv body          -- Erased first-class existential type (exists . / |)
-TermVarTy b               -- Rigid runtime term-variable index
-TermAppTy f arg           -- Scoped runtime function-application index
-FunTy af mult arg res     -- Arrow carrying Matchability in FunTyFlag
-ForAllTy ma bndr body     -- Quantifier carrying Matchability (M or U)
+Role            ρ  ::= N | R | P                           -- Nominal, Representational, Phantom
+Matchability    μ  ::= M | U | τ                           -- Matchable, Unmatchable, or type of kind Matchability
+ForAllVis       vf ::= Inferred | Specified | Required     -- ForAllTyFlag (erased quantifier visibility)
+DepFunVis       vd ::= DepFunVisible | DepFunInvisible     -- foreach -> | foreach .
+ExistsFlag      ef ::= ExplicitExists | ImplicitExists     -- exists . | existential constraint form
+FunTyFlag       af ::= FTF_T_T | FTF_T_C | FTF_C_T | FTF_C_C
+Multiplicity    π  ::= 0 | 1 | Many | τ                    -- Type of kind Multiplicity (0 only at type/coercion level)
+LeftOrRight     lr ::= CLeft | CRight
 ```
 
-### 1.1 Retained Function Binders (`DepFunTy` and `TermVarTy`)
+### 2.2 Types and Kinds
 
-- In `DepFunTy vis b result`, `b` is a local non-coercion, non-join value `Id` whose type has kind `Type` (or lifted value representation) and whose multiplicity is `Many`, `One`, or a multiplicity variable `m`.
-- `vis` is `DepFunVisible` (`foreach (x :: a) -> b`) or `DepFunInvisible` (`foreach (x :: a). b`).
-- `TermVarTy b` embeds a lexical runtime `Id` `b` into a type at kind `varType b`, preserving `b`'s `Unique` across occurrences. Constructor indices (`'True`, `'Zero`, `'Succ n`) use standard `DataKinds` promotion (`TyConApp`), so `DataKinds` constructors and `TermVarTy` variables compose directly inside type expressions such as `'Succ (TermVarTy n)`.
-- `mkDepFunTy` canonicalizes a visible `DepFunVisible` binder with multiplicity `Many` that does not occur free in `result` to an ordinary unmatchable arrow `FunTy`. Invisible `DepFunInvisible` binders and non-`Many` binders preserve `DepFunTy` so visibility coercions and linear multiplicity checks retain binder structure.
-- Core value lambdas `\ (b :: a) -> body` have visible `DepFunTy` types; a representational visibility coercion converts between `DepFunVisible` and `DepFunInvisible` without allocating an extra runtime lambda.
+Dependent Core uses a single syntactic category for types and kinds (`Type` in `GHC.Core.TyCo.Rep`):
 
-### 1.2 Erased Existential Types (`ExistsTy`)
+```text
+Type, Kind  τ, κ ::=
+    | a                                                    -- TyVarTy a        (erased type variable)
+    | TermVarTy b                                          -- TermVarTy b      (lexical runtime Id index)
+    | TermAppTy f τ                                        -- TermAppTy f arg  (scoped runtime call index)
+    | ClassAppTy sel inst (TermVarTy d) (TermVarTy x) κ    -- ClassAppTy       (scoped class-method call index)
+    | T τ_1 ... τ_n                                        -- TyConApp T tys   (datatype, promoted DataCon, TyFam, T:f, U:f)
+    | τ_1 τ_2                                              -- AppTy t1 t2      (higher-order type application)
+    | FunTy af μ π τ_1 τ_2                                 -- Arrow with flag, matchability μ, multiplicity π
+    | ForAllTy μ (a :_{vf} κ) τ                            -- Erased type/coercion quantifier with matchability μ
+    | DepFunTy vd (b :_π τ_1) τ_2                          -- Retained dependent function (foreach (b :: τ_1) ->/. τ_2)
+    | DepDictTy (d : τ_1) τ_2                              -- Scoped class dictionary binder
+    | ExistsTy ef (a : κ) τ                                -- Erased first-class existential (exists (a :: κ). τ)
+    | lit                                                  -- LitTy (Nat, Symbol, Char, Int#, Word#)
+    | τ |> γ                                               -- CastTy ty co     (nominal kind cast)
+    | CoercionTy γ                                         -- CoercionTy co    (coercion embedded as type argument)
+```
 
-- `ExistsTy tv body` binds an erased type or coercion variable `tv` existentially over `body` (`GHC Proposal #473`).
-- `ExistsTy` introduces zero runtime wrapper boxes: packing casts or wraps an expression at its witness instantiation, and elimination opens `tv` as a fresh skolem in scope over the continuation while preserving call-by-need laziness on the payload.
+Shorthand notation used in rules:
 
-### 1.3 Scoped Runtime Application Indices (`TermAppTy`)
+- `τ_1 ->_{μ,π} τ_2` denotes `FunTy FTF_T_T μ π τ_1 τ_2`.
+- `∀_μ (a : κ). τ` denotes `ForAllTy μ (Bndr a vf) τ`.
+- `Π_{vd} (b :_π τ_1). τ_2` denotes `DepFunTy vd b τ_2` where `b` has type `τ_1` and multiplicity `π`.
+- `∃ (a : κ). τ` denotes `ExistsTy ef a τ`.
+- `Type` denotes `TYPE LiftedRep` (`liftedTypeKind`), and `Constraint` denotes `CONSTRAINT LiftedRep`.
 
-- `TermAppTy f arg` represents a stuck runtime call index `f arg` in a type when `f` is an in-scope function `Id` (for example a `foreach (f :: a -> b) ->` parameter or function-valued constructor field) applied to an index `arg`.
-- `TermAppTy` has kind equal to the result type of `f` instantiated at `arg`, remains opaque to constructor discrimination until `f` is instantiated to a known function with certified equations, and compares nominally by head and argument.
+### 2.3 Coercions
 
-### 1.4 Arrow and Quantifier Matchability (`Matchability`)
+```text
+MCoercion   mγ ::= MRefl | MCo γ
 
-- `Matchability` (`GHC.Matchability`) has constructors `Matchable` (`M`) and `Unmatchable` (`U`) (`GHC Proposal #242`).
-- Ordinary value arrows default to `U`; datatype and class constructor kind arrows default to `M`; type synonym and type family arity prefixes use `U` while preserving the declared result kind.
-- `ForAllTy ma bndr body` stores `ma :: Matchability` outside `bndr`'s scope. Runtime type and coercion lambdas require `U`; generative datatype and class quantifiers use `M`.
-- Decomposition of `f a ~ g b` into `f ~ g` and `a ~ b` (`LRCo`, injective decomposition, and solver decomposition) requires matchability `M` on the arrow kind. Forward congruence (`AppCo`) holds for both `M` and `U`.
+CoSel       cs ::= SelTyCon i ρ                            -- Project i-th TyCon argument at role ρ
+                 | SelFun (SelMatch | SelMult | SelArg | SelRes)
+                 | SelForAll (SelFAMatch | SelKind)        -- Project ForAllTy matchability or binder kind
 
-## 2. Structural Index Domains and Retained Constructor Fields
+Coercion    γ  ::=
+    | Refl τ                                               -- Nominal reflexivity
+    | GRefl ρ τ mγ                                         -- Generalized reflexivity with optional nominal kind coercion
+    | TyConAppCo ρ T [γ_1, ..., γ_n]                       -- Type-constructor congruence
+    | AppCo γ_1 γ_2                                        -- Type-application congruence
+    | TermAppCo f γ                                        -- Scoped runtime-call argument congruence (Nominal)
+    | DepFunCo vd_1 vd_2 b mγ_dom γ_body                   -- Dependent-function congruence and visibility conversion
+    | ForAllCo vf_1 vf_2 γ_μ (a : mγ_κ) γ_body             -- Quantifier congruence (kind, matchability, visibility)
+    | FunCo ρ af_1 af_2 γ_μ γ_π γ_1 γ_2                    -- Arrow congruence
+    | CoVarCo c                                            -- Coercion variable occurrence
+    | HoleCo h                                             -- Solver coercion hole (eliminated before Core output)
+    | AxiomCo ax [γ_1, ..., γ_n]                           -- Type-family, newtype, or built-in CoAxiomRule
+    | UnivCo prov ρ [γ_dep...] τ_1 τ_2                     -- Unsafe, phantom, canonical, or plugin coercion
+    | SymCo γ                                              -- Symmetry
+    | TransCo γ_1 γ_2                                      -- Transitivity
+    | SelCo cs γ                                           -- Projection from TyConApp, FunTy, or ForAllTy
+    | LRCo lr γ                                            -- Left/right decomposition of Matchable AppTy
+    | InstCo γ γ_arg                                       -- Quantifier instantiation
+    | KindCo γ                                             -- Kind extraction
+    | SubCo γ                                              -- Role weakening from Nominal to Representational
+```
 
-### 2.1 Admissible Index Domains
+### 2.4 Expressions, Alternatives, and Contexts
 
-- `isNativeIndexType` validates lifted algebraic datatypes, GADT index domains, closed parameterized containers (`[a]`, `Maybe a`, `Either a b`, `(a, b)`, `Vec a n`), function-domain parameters (`a -> b`), and `Type` runtime witnesses (`Typeable` evidence).
-- Recursive datatypes require regular parameter occurrences along recursive cycles; newtypes and unboxed types are rejected as `foreach` binder domains unless promoted via explicit primitive field rules (`Int#`, `Word#`, `Char#`, `(# a, b #)`).
-- For imported declarations, `NativeDomainShape` (`GHC.Core.TyCon`) provides a lazy precheck that detects alias-only synonym cycles and validates domain shapes before allocating local `Id`s during interface decoding.
+```text
+Expr        e  ::=
+    | x                                                    -- Var x            (term variable or DataCon worker)
+    | lit                                                  -- Lit l            (primitive or boxed literal)
+    | e_1 e_2                                              -- App e1 e2        (value, Type τ, or Coercion γ argument)
+    | λb. e                                                -- Lam b e          (TyVar, CoVar, or value/dict Id binder)
+    | let b = e_1 in e_2                                   -- Let (NonRec b e1) e2
+    | letrec { b_i = e_i } in e                            -- Let (Rec [(bi, ei)]) e
+    | case e of b :: τ_res { alt_1; ...; alt_m }           -- Case scrut case_bndr res_ty alts
+    | e |> γ                                               -- Cast e co        (Representational cast)
+    | Tick t e                                             -- Tick tickish e
+    | Type τ                                               -- Type argument wrapper (argument position only)
+    | Coercion γ                                           -- Coercion argument wrapper (argument position only)
+    | Pack τ_pkg τ_wit e                                   -- Pack (∃ a. τ) wit payload
+    | Unpack (a, x :_π τ_x) = e_1 in e_2                   -- Unpack witness payload package body
 
-### 2.2 Retained Constructor Fields (`DataCon`)
+Alt         alt ::=
+    | DataAlt K [b_1, ..., b_k] -> e                       -- Constructor match (with optional trailing virtual CoVar)
+    | LitAlt lit -> e                                      -- Unlifted literal match
+    | DEFAULT [] -> e                                      -- Standard wildcard match
+    | DEFAULT [c] -> e                                     -- Native index alias match (c :: TermVarTy b ~# idx)
 
-- Algebraic GADT constructors can mix universal and existential `forall` binders, class and equality constraints, and visible or invisible `foreach` fields (`MkT :: forall a -> foreach (n :: Nat) -> Vec a n -> T`).
-- A retained constructor whose user quantifiers have another order than the datatype parameters gets a wrapper that reorders them, as an ordinary GADT constructor does; its worker quantifies in datatype order.
-- `DataCon` stores optional retained field binder names (`ifConArgBinders :: [Maybe IfLclName]` in interfaces) alongside `dcOrigArgTys` rather than placing runtime `Id`s in `dcExTyCoVars`.
-- Each retained field binds its runtime `Id` over subsequent field types in source order and occupies one ordinary lazy runtime slot in the heap object. A constructor result type can mention retained fields (for example `Cmp m (plus m (S z))`); GHC elaborates such a result index into a fresh universal parameter and a trailing `EqSpec` equality (see [IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md), entry C2).
+Context     Γ  ::=
+    | ·                                                    -- Empty context
+    | Γ, a : κ                                             -- Erased type variable
+    | Γ, c : τ_1 ~_ρ τ_2                                   -- Coercion variable (homogeneous endpoints)
+    | Γ, x :_π τ                                           -- Runtime value variable (ordinary or retained index)
+    | Γ, d :_dict C τ_1 ... τ_n                            -- Scoped class dictionary variable
+```
 
-## 3. Dependent Coercions, Roles, and Normalization
+## 3. Contexts, Relevance, Index Domains, and Constructor Telescopes
 
-### 3.1 `DepFunCo` and Homogeneous GADT Coercions
+### 3.1 Context Well-Formedness (`Γ ⊢ ok`)
 
-- `DepFunCo` witnesses equality between two `DepFunTy` types over a shared runtime binder `b`, carrying nominal domain consistency and a scoped body coercion at the parent role (Nominal or Representational).
-- Nominal equality can weaken to representational equality (`SubCo`), whereas constructor discrimination and argument congruence in dependent indices require Nominal role (`System DR`).
-- GADT pattern matching and constructor wrapper elaboration bind homogeneous coercion variables (`lhs ~# rhs` paired with explicit kind coercions when endpoints have distinct kinds) so nested matches remain well-kinded under Core Lint.
+A context `Γ` is an ordered telescope. Each binder is checked in the prefix to its left, and duplicate binder uniques are forbidden.
 
-### 3.2 Scoped Family Normalization Beneath `DepFunTy`
+```text
+  -------- (Ctx-Empty)
+   · ⊢ ok
 
-- The constraint solver and `tcRewriteFamilyAxioms` reduce top-level closed and open type-family axioms beneath `DepFunTy` binders at Nominal and Representational roles (`mkDepFunRedn`), leaving stuck applications neutral.
-- Normalization beneath a `DepFunTy` binder excludes ambient local Given equalities and solver plugins so rewriting never captures an out-of-scope coercion variable, and never performs function eta-expansion (`seq (\x -> bottom) True` vs `seq bottom True`).
-- After rewriting both endpoints, the canonicalizer checks alpha-equivalence of `DepFunTy`, `ExistsTy`, `TermVarTy`, and `TermAppTy` by reflexivity.
+   Γ ⊢ ok    Rel(Γ) ⊢ κ : Type    a ∉ dom(Γ)
+  -------------------------------------------- (Ctx-TyVar)
+                  Γ, a : κ ⊢ ok
 
-## 4. Dependent Pattern Matching, Case Evidence, and Core Lint
+   Γ ⊢ ok    Rel(Γ) ⊢ τ_1 : κ    Rel(Γ) ⊢ τ_2 : κ    c ∉ dom(Γ)
+  --------------------------------------------------------------- (Ctx-CoVar)
+                    Γ, c : τ_1 ~_ρ τ_2 ⊢ ok
 
-### 4.1 Branch-Local Refinement Coercions
+   Γ ⊢ ok    Rel(Γ) ⊢ τ : TYPE r    Rel(Γ) ⊢ π : Multiplicity    x ∉ dom(Γ)
+  --------------------------------------------------------------------------- (Ctx-Id)
+                             Γ, x :_π τ ⊢ ok
+```
 
-- Core `Case scrut case_bndr res_ty alts` keeps `res_ty` outside `case_bndr` and alternative binder scopes.
-- When a `DataAlt` refines a retained index (such as `Var b` or a checked `TermAppTy` scrutinee), the alternative binds the constructor's real runtime fields `x_1 .. x_k` followed by a trailing virtual nominal coercion binder:
-  ```text
-  Alt (DataAlt S) [k :: Nat, cv :: TermVarTy n ~# 'S (TermVarTy k)] rhs
-  ```
-- Each field `x_i` enters scope before `cv` is kind-checked, and `cv` scopes only over `rhs`.
-- Proof-bearing `Case` expressions must have exhaustive alternatives (all constructors of the domain, after refuting GADT-impossible constructors, or a valid `DEFAULT` branch) so contradictory branch evidence is guarded by strict runtime case evaluation.
-- Runtime `Type` pattern matching on `foreach (a :: Type) ->` lowers unadorned type branches (`Int -> ...`, `[Char] -> ...`, `_ -> ...`) against the runtime `TypeRep` witness and introduces local nominal type equality in each matched branch.
+Every `CoVar` in `Γ` is homogeneous: `τ_1` and `τ_2` share a single kind `κ`.
 
-### 4.2 Dependent Core Lint and Multiplicity Usage
+### 3.2 Relevance Discipline (`Rel(Γ)`)
 
-- Core Lint (`GHC.Core.Lint`) checks lexical `Id` scope for every `TermVarTy` and `TermAppTy`, validates `DepFunTy` application substitution `result[b := arg_index]`, verifies `ExistsTy` packing and opening, checks `Matchability` proofs in `FunCo` and `ForAllCo`, and enforces exhaustive coverage on proof-bearing alternatives.
-- Following graded dependent type discipline (`GraD`), type-level index and coercion occurrences of a `DepFunTy` binder consume `0` runtime multiplicity, while term-level occurrences must satisfy the binder's declared multiplicity (`%1`, `%m`, or `Many`).
+Types and coercions are erased at runtime. Following Pico and GraD, all type and coercion judgments use the relevance projection `Rel(Γ)`:
 
-## 5. Simplifier, Core-to-Core Pipeline, and Plugins
+- Every runtime variable `x :_π τ` in `Γ` is available inside types and coercions at multiplicity `0` when `x` is eligible as a runtime index (`isNativeOpaqueValueId`, or `isNativeClassDictionaryId` under scoped-dictionary mode).
+- Local `let`-bound variables in `Γ` are eligible as `TermVarTy` indices only when they have unrestricted multiplicity `Many` (`not (b ∈ let_vars) || idMult b == Many`). This prevents duplicating a linear `let`-bound thunk through type-level references.
+- An erased `TyVar` `a : κ` or `CoVar` `c : τ_1 ~_ρ τ_2` is available in types and coercions under `Rel(Γ)`, but cannot appear as a runtime `Var` expression in `Γ ⊢ e : τ`.
+
+### 3.3 Admissible Index Domains (`isNativeIndexType`)
+
+Only selected types can serve as the domain `τ_1` of a `DepFunTy` binder or as the type of a `TermVarTy` index (`GHC.Core.Type.isNativeIndexType`):
+
+- Lifted algebraic datatypes and GADT index domains (including nullary enums and recursive structural types such as `Nat`, `Bool`, `Ordering`, `Fin n`).
+- Closed parameterized containers (`[a]`, `Maybe a`, `Either a b`, `(a, b)`, `Vec a n`), where recursive occurrences of the datatype use regular type arguments.
+- Function domains (`a -> b` and `DepFunTy` callbacks) for higher-order retained parameters (`isNativeIndexFunctionId` and `isNativeDepFunctionId`).
+- Runtime `Type` witnesses (`foreach (a :: Type) ->`), backed by `Typeable` evidence.
+- Explicit primitive field types inside algebraic containers (`Int#`, `Word#`, `Char#`, unboxed tuples `(# a, b #)`).
+- Newtypes and arbitrary unboxed types are rejected as `foreach` domains.
+- For imported declarations, `NativeDomainShape` (`GHC.Core.TyCon`) runs a lazy precheck during interface loading to reject alias-only type-synonym cycles and validate domain shapes before allocating local `Id`s.
+
+### 3.4 Retained Constructor Telescopes (`DataCon`)
+
+An algebraic GADT constructor can interleave universal `forall` binders, existential `forall` binders, class and equality constraints, and visible or invisible `foreach` fields:
+
+```text
+MkT :: forall a -> foreach (n :: Nat) -> Vec a n -> T
+```
+
+`GHC.Core.DataCon` represents a constructor telescope with four coordinated fields:
+
+- `dcUnivTyVars`: datatype parameters in datatype declaration order.
+- `dcExTyCoVars`: existential type and coercion variables bound before source fields (empty when late telescope evidence applies).
+- `dcRepArgBinders :: [Maybe Id]`: optional retained field binders aligned with `dcOrigArgTys`. Retained runtime `Id`s live here rather than in `dcExTyCoVars`.
+- `dcTeleBndrs :: [ConTeleBndr]`: worker binders interleaved after source fields when existential binders or constraints depend on earlier retained fields (`Note [Constructor telescope after the fields]` in `GHC.Core.DataCon`).
+- `dcEqSpec :: [EqSpec]`: trailing equality constraints derived from the constructor's return type (for example, `Cmp m (plus m (S z))` elaborates to a fresh universal parameter `r` and `r ~# plus m (S z)`). By `Note [The dcEqSpec domain invariant]`, the left-hand variables of `dcEqSpec` belong to `dcUnivTyVars` and never occur in `dcExTyCoVars` or `dcOtherTheta`.
+
+Each retained field enters scope over subsequent field types and `dcEqSpec` equations in source order. At runtime, each retained field occupies one ordinary lazy slot in the heap constructor object. When the user quantifier order differs from datatype parameter order, GHC generates a wrapper that reorders arguments while the worker quantifies in datatype order.
+
+## 4. Kinding and Type Well-Formedness (`Γ ⊢ τ : κ`)
+
+All kinding rules operate in `Rel(Γ)` (written `Γ` below when unambiguous).
+
+### 4.1 Variables and Runtime Indices
+
+```text
+   (a : κ) ∈ Γ
+  -------------- (K-TyVar)
+   Γ ⊢ a : κ
+
+   (b :_π τ) ∈ Γ    eligible_index(Γ, b)    τ_b = varType(b)    π_b = idMult(b)
+  ------------------------------------------------------------------------------- (K-TermVar)
+                           Γ ⊢ TermVarTy b : τ_b
+```
+
+Side condition `eligible_index(Γ, b)`:
+
+- Either `b` is a named opaque top-level function or value identifier (`isNativeNamedOpaqueFunctionId` or `isNativeNamedOpaqueValueId`),
+- Or `b` is a local variable in scope with matching `varType` and `idMult` such that `isNativeOpaqueValueId b` holds and (`b ∉ let_vars(Γ)` or `π = Many`),
+- Or scoped-dictionary mode is enabled and `isNativeClassDictionaryId b` holds.
+
+```text
+   (f :_π (τ_dom ->_{μ,π'} τ_res)) ∈ Γ    isNativeIndexFunctionId(f)
+   Γ ⊢ τ : τ_dom
+  -------------------------------------------------------------------- (K-TermApp-Fun)
+                     Γ ⊢ TermAppTy f τ : τ_res
+
+   (f :_π (Π_{DepFunVisible} (b :_{π'} τ_dom). τ_res)) ∈ Γ    isNativeDepFunctionId(f)
+   Γ ⊢ τ : τ_dom
+  -------------------------------------------------------------------------------------- (K-TermApp-Dep)
+                      Γ ⊢ TermAppTy f τ : τ_res[b := τ]
+```
+
+Curried runtime calls `AppTy (TermAppTy f τ_1) τ_2` are permitted only when the spine forms a valid native call (`nativeCallSpine_maybe` succeeds).
+
+```text
+   scoped_dict_mode    checkScopedSelectorShape(Γ, sel, inst, d, x) = Just checked
+   Γ ⊢ scopedSelectorExpr(checked) : κ_res    Γ ⊢ κ : Type    κ = κ_res
+  --------------------------------------------------------------------------------- (K-ClassApp)
+          Γ ⊢ ClassAppTy sel inst (TermVarTy d) (TermVarTy x) κ : κ
+```
+
+`ClassAppTy` requires both the dictionary operand and the value operand to be `TermVarTy` variables in scope; any other argument shape is ill-formed.
+
+### 4.2 Constructors, Application, Arrows, and Quantifiers
+
+```text
+   tyConKind(T) = κ_0    Γ ⊢_app κ_0 @ [τ_1, ..., τ_n] ~> κ
+   (T is not a saturated FunTy; synonyms/families satisfy arity or partial-function rules)
+  ----------------------------------------------------------------------------------------- (K-TyConApp)
+                                Γ ⊢ T τ_1 ... τ_n : κ
+
+   Γ ⊢ τ_1 : κ_1    Γ ⊢_app κ_1 @ [τ_2] ~> κ
+   τ_1 ≠ TyConApp _ _    τ_1 ≠ TermVarTy f (for native function f)
+  ------------------------------------------------------------------ (K-App)
+                          Γ ⊢ τ_1 τ_2 : κ
+```
+
+Here `Γ ⊢_app κ_fun @ [τ_1, ..., τ_n] ~> κ_res` instantiates `ForAllTy` and `FunTy` kind binders left-to-right via `lintApp` (Section 7). `DepFunTy` binders cannot appear inside a type-level application spine.
+
+```text
+   Γ ⊢ τ_1 : TYPE r_1 (or CONSTRAINT r_1 per af)
+   Γ ⊢ τ_2 : TYPE r_2 (or CONSTRAINT r_2 per af)
+   Γ ⊢ μ : Matchability    Γ ⊢ π : Multiplicity    lintArrow(af, μ, τ_1, τ_2, π)
+  ------------------------------------------------------------------------------- (K-Fun)
+                    Γ ⊢ FunTy af μ π τ_1 τ_2 : Type
+
+   Γ ⊢ μ : Matchability    Γ ⊢ κ : Type    Γ, a : κ ⊢ τ : κ_body
+   (if a is a CoVar: vf is a Core TyLam flag, and μ = U implies a ∈ fv(τ))
+   (no skolem escape of a in κ_body)
+  -------------------------------------------------------------------------- (K-ForAll)
+                    Γ ⊢ ForAllTy μ (a :_{vf} κ) τ : κ_body
+```
+
+Matchability defaults (`GHC.Matchability`, Proposal #242):
+
+- Ordinary value arrows default to `U` (`Unmatchable`).
+- Datatype and class constructor kind arrows default to `M` (`Matchable`).
+- Type synonym and type family arity prefixes use `U` while preserving the declared result kind.
+- Runtime type and coercion lambdas require `U`; generative datatype and class quantifiers use `M`.
+
+### 4.3 Dependent Functions, Scoped Dictionaries, and Existentials
+
+```text
+   isNativeOpaqueValueId(b)    (vd = DepFunInvisible  ∨  b ∈ fv(τ_2))
+   Γ ⊢ τ_1 : Type    Γ ⊢ π : Multiplicity    Γ, b :_π τ_1 ⊢ τ_2 : Type
+  ----------------------------------------------------------------------- (K-DepFun)
+                   Γ ⊢ DepFunTy vd (b :_π τ_1) τ_2 : Type
+
+   scoped_dict_mode    isNativeClassDictionaryId(d)
+   Γ ⊢ τ_1 : Constraint    Γ, d :_dict τ_1 ⊢ τ_2 : Type
+  ------------------------------------------------------- (K-DepDict)
+               Γ ⊢ DepDictTy (d : τ_1) τ_2 : Type
+
+   isTyVar(a)    Γ ⊢ κ : Type    Γ, a : κ ⊢ τ : Type
+  ----------------------------------------------------- (K-Exists)
+             Γ ⊢ ExistsTy ef (a : κ) τ : Type
+```
+
+Canonicalization invariant for `mkDepFunTy`:
+
+- A visible `DepFunVisible` binder with `b ∉ fv(τ_2)` and multiplicity `Many` canonicalizes to an unmatchable ordinary arrow `FunTy FTF_T_T U Many τ_1 τ_2`.
+- Invisible `DepFunInvisible` binders and non-`Many` binders preserve `DepFunTy` so visibility coercions and linearity checks retain binder structure.
+
+### 4.4 Literals, Kind Casts, and Coercion Types
+
+```text
+   lit has built-in kind κ_lit  (Nat, Symbol, Char, Int#, or Word#)
+  ------------------------------------------------------------------- (K-Lit)
+                            Γ ⊢ lit : κ_lit
+
+   Γ ⊢ τ : κ_1    Γ ⊢ γ : κ_1 ~_N κ_2    Γ ⊢ κ_2 : Type
+  ------------------------------------------------------- (K-Cast)
+                      Γ ⊢ τ |> γ : κ_2
+
+   Γ ⊢ γ : τ_1 ~_ρ τ_2    Γ ⊢ τ_1 : κ    Γ ⊢ τ_2 : κ
+  ----------------------------------------------------- (K-Coercion)
+            Γ ⊢ CoercionTy γ : (τ_1 ~_ρ# τ_2)
+```
+
+## 5. Homogeneous Coercion Typing (`Γ ⊢ γ : τ₁ ~_ρ τ₂`)
+
+### 5.1 Homogeneous Primitive Equality Types (`#17368`)
+
+Dependent Core uses homogeneous primitive equality type constructors (`GHC.Builtin.WiredIn.Prim`):
+
+```text
+(~#)  :: forall k. k -> k -> CONSTRAINT ZeroBitRep    -- Nominal          (roles: [N, N, N])
+(~R#) :: forall k. k -> k -> CONSTRAINT ZeroBitRep    -- Representational (roles: [N, R, R])
+(~P#) :: forall k. k -> k -> CONSTRAINT ZeroBitRep    -- Phantom          (roles: [N, P, P])
+```
+
+Key invariants:
+
+- Every `CoVar` in Core binds a homogeneous equality `τ_1 ~_ρ# τ_2` where `typeKind τ_1 = typeKind τ_2 = κ`.
+- Every `Coercion` expression in Core (`Expr.Coercion γ`) has equal endpoint kinds (`typeKind τ_1 = typeKind τ_2`).
+- Internal coercion AST constructors (`GRefl`, `KindCo`, `ForAllCo`, `CoercionHole`) can still carry heterogeneous intermediate coercions during coercion construction and typechecking. Whenever a coercion is abstracted as a `CoVar` or placed in a Core `Coercion` expression, heterogeneous endpoints are split into a kind coercion `γ_κ : κ_1 ~_N κ_2` paired with a homogeneous cast coercion `(τ_1 |> γ_κ) ~_ρ τ_2`.
+- `SelTyCon` indices on `(~#)`, `(~R#)`, and `(~P#)` are `0` (shared kind `k`), `1` (left endpoint), and `2` (right endpoint).
+
+We write `Γ ⊢ γ : τ_1 ~_ρ τ_2` for the general coercion judgment (allowing heterogeneous intermediate endpoints `τ_1 : κ_1` and `τ_2 : κ_2` related by `KindCo γ : κ_1 ~_N κ_2`), and `Γ ⊢_hom γ : τ_1 ~_ρ τ_2` when `κ_1 = κ_2`.
+
+### 5.2 Core Coercion Formation Rules
+
+#### Reflexivity, Variables, Symmetry, Transitivity, Subtyping, and Kind Extraction
+
+```text
+   Γ ⊢ τ : κ
+  ----------------------- (C-Refl)
+   Γ ⊢ Refl τ : τ ~_N τ
+
+   Γ ⊢ τ : κ_1    Γ ⊢ γ_κ : κ_1 ~_N κ_2
+  ------------------------------------------------------- (C-GRefl)
+   Γ ⊢ GRefl ρ τ (MCo γ_κ) : τ ~_ρ (τ |> γ_κ)
+
+   (c : τ_1 ~_ρ# τ_2) ∈ Γ
+  ------------------------- (C-CoVar)
+   Γ ⊢ CoVarCo c : τ_1 ~_ρ τ_2
+
+   Γ ⊢ γ : τ_1 ~_ρ τ_2
+  ----------------------------- (C-Sym)
+   Γ ⊢ SymCo γ : τ_2 ~_ρ τ_1
+
+   Γ ⊢ γ_1 : τ_1 ~_ρ τ_2    Γ ⊢ γ_2 : τ_2 ~_ρ τ_3
+  ------------------------------------------------- (C-Trans)
+          Γ ⊢ TransCo γ_1 γ_2 : τ_1 ~_ρ τ_3
+
+   Γ ⊢ γ : τ_1 ~_N τ_2
+  ---------------------------- (C-Sub)
+   Γ ⊢ SubCo γ : τ_1 ~_R τ_2
+
+   Γ ⊢ γ : τ_1 ~_ρ τ_2    Γ ⊢ τ_1 : κ_1    Γ ⊢ τ_2 : κ_2
+  --------------------------------------------------------- (C-Kind)
+                 Γ ⊢ KindCo γ : κ_1 ~_N κ_2
+```
+
+When `mγ = MRefl`, `GRefl ρ τ MRefl` has type `τ ~_ρ τ`.
+
+#### Structural Congruence Rules
+
+```text
+   ∀i. Γ ⊢ γ_i : τ_i ~_{ρ_i} σ_i    ρ_i = tyConRole(ρ, T, i)
+   Γ ⊢ T τ_1 ... τ_n : κ_1    Γ ⊢ T σ_1 ... σ_n : κ_2
+   (T is not a saturated FunTy or saturated TypeSynonym)
+  ----------------------------------------------------------------- (C-TyConApp)
+   Γ ⊢ TyConAppCo ρ T [γ_1, ..., γ_n] : (T τ_1 ... τ_n) ~_ρ (T σ_1 ... σ_n)
+
+   Γ ⊢ γ_1 : τ_1 ~_ρ σ_1    Γ ⊢ γ_2 : τ_2 ~_{ρ_2} σ_2
+   (ρ = P ⇒ ρ_2 ∈ {N, P};   ρ ∈ {N, R} ⇒ ρ_2 = N)
+   Γ ⊢ τ_1 τ_2 : κ_1    Γ ⊢ σ_1 σ_2 : κ_2    γ_1 ≠ TyConAppCo _ _ _
+  -------------------------------------------------------------------- (C-App)
+             Γ ⊢ AppCo γ_1 γ_2 : (τ_1 τ_2) ~_ρ (σ_1 σ_2)
+
+   (f :_π (τ_dom -> τ_res)) ∈ Γ    isNativeIndexFunctionId(f)
+   Γ ⊢ γ : τ_1 ~_N τ_2    Γ ⊢ τ_1 : τ_dom    Γ ⊢ τ_2 : τ_dom
+  -------------------------------------------------------------- (C-TermApp)
+       Γ ⊢ TermAppCo f γ : (TermAppTy f τ_1) ~_N (TermAppTy f τ_2)
+
+   Γ ⊢ γ_1 : τ_1 ~_ρ σ_1    Γ ⊢ γ_2 : τ_2 ~_ρ σ_2
+   Γ ⊢ γ_μ : μ_1 ~_{ρ_m} μ_2    Γ ⊢ γ_π : π_1 ~_{ρ_m} π_2
+   (ρ_m = P if ρ = P, else N)
+   Γ ⊢ FunTy af_1 μ_1 π_1 τ_1 τ_2 : Type    Γ ⊢ FunTy af_2 μ_2 π_2 σ_1 σ_2 : Type
+  --------------------------------------------------------------------------------- (C-Fun)
+   Γ ⊢ FunCo ρ af_1 af_2 γ_μ γ_π γ_1 γ_2
+       : (FunTy af_1 μ_1 π_1 τ_1 τ_2) ~_ρ (FunTy af_2 μ_2 π_2 σ_1 σ_2)
+```
+
+#### Quantifier and Dependent-Function Congruence
+
+```text
+   Γ ⊢ γ_μ : μ_1 ~_N μ_2    Γ ⊢ μ_1 : Matchability    Γ ⊢ μ_2 : Matchability
+   (mγ_κ = MRefl ⇒ κ_1 = κ_2 = varType(a);
+    mγ_κ = MCo γ_κ ⇒ Γ ⊢ γ_κ : κ_1 ~_N κ_2 ∧ κ_1 = varType(a))
+   Γ, a : κ_1 ⊢ γ_body : τ_1 ~_ρ τ_2
+   (ρ = N ⇒ eqForAllVis(vf_1, vf_2))
+   (if a is a CoVar: vf_1, vf_2 are Core TyLam flags and a occurs only in Refl/GRefl of γ_body)
+  ----------------------------------------------------------------------------------------------- (C-ForAll)
+   Γ ⊢ ForAllCo vf_1 vf_2 γ_μ (a : mγ_κ) γ_body
+       : (ForAllTy μ_1 (a :_{vf_1} κ_1) τ_1) ~_ρ (ForAllTy μ_2 (a :_{vf_2} κ_2) τ_2[a := a |> SymCo mγ_κ])
+
+   isNativeOpaqueValueId(b)    τ_dom1 = varType(b)
+   (mγ_dom = MRefl ⇒ τ_dom2 = τ_dom1;
+    mγ_dom = MCo δ ⇒ Γ ⊢ δ : τ_dom1 ~_N τ_dom2 ∧ isNativeIndexDomainConversion(τ_dom1, τ_dom2))
+   Γ, b :_π τ_dom1 ⊢ γ_body : τ_1 ~_ρ τ_2    Γ, b :_π τ_dom1 ⊢ τ_1 : Type    Γ, b :_π τ_dom1 ⊢ τ_2 : Type
+   (ρ = N ⇒ eqDepFunVis(vd_1, vd_2))
+  ----------------------------------------------------------------------------------------------------------- (C-DepFun)
+   Γ ⊢ DepFunCo vd_1 vd_2 b mγ_dom γ_body
+       : (DepFunTy vd_1 (b :_π τ_dom1) τ_1) ~_ρ (DepFunTy vd_2 (b' :_π τ_dom2) τ_2[b := b' |> SymCo mγ_dom])
+```
+
+A representational `DepFunCo` with `vd_1 ≠ vd_2` converts between `DepFunVisible` (`foreach ->`) and `DepFunInvisible` (`foreach .`) without allocating a wrapper lambda at runtime.
+
+#### Decomposition and Instantiation Rules
+
+```text
+   Γ ⊢ γ : (T τ_1 ... τ_n) ~_ρ (T σ_1 ... σ_n)
+   isInjectiveTyCon(T, ρ)    0 ≤ i < n    ρ_i = tyConRole(ρ, T, i)
+  ------------------------------------------------------------------- (C-Sel-TyCon)
+                 Γ ⊢ SelCo (SelTyCon i ρ_i) γ : τ_i ~_{ρ_i} σ_i
+
+   Γ ⊢ γ : (FunTy af_1 μ_1 π_1 τ_1 τ_2) ~_ρ (FunTy af_2 μ_2 π_2 σ_1 σ_2)
+  ------------------------------------------------------------------------ (C-Sel-Fun)
+   Γ ⊢ SelCo (SelFun SelMatch) γ : μ_1 ~_{ρ_m} μ_2
+   Γ ⊢ SelCo (SelFun SelMult)  γ : π_1 ~_{ρ_m} π_2
+   Γ ⊢ SelCo (SelFun SelArg)   γ : τ_1 ~_ρ σ_1
+   Γ ⊢ SelCo (SelFun SelRes)   γ : τ_2 ~_ρ σ_2
+
+   Γ ⊢ γ : (ForAllTy μ_1 (a : κ_1) τ_1) ~_ρ (ForAllTy μ_2 (b : κ_2) τ_2)
+   ρ ≠ P    (both binders are TyVars or both are CoVars)
+  ------------------------------------------------------------------------ (C-Sel-ForAll)
+   Γ ⊢ SelCo (SelForAll SelFAMatch) γ : μ_1 ~_N μ_2
+   Γ ⊢ SelCo (SelForAll SelKind)    γ : κ_1 ~_N κ_2
+
+   Γ ⊢ γ : (f τ) ~_N (g σ)
+   isMatchableFunTy(typeKind(f))    isMatchableFunTy(typeKind(g))
+  ------------------------------------------------------------------ (C-LR)
+   Γ ⊢ LRCo CLeft  γ : f ~_N g
+   Γ ⊢ LRCo CRight γ : τ ~_N σ
+
+   Γ ⊢ γ : (ForAllTy μ_1 (a : κ_1) τ_1) ~_ρ (ForAllTy μ_2 (b : κ_2) τ_2)
+   Γ ⊢ γ_arg : σ_1 ~_N σ_2    Γ ⊢ σ_1 : κ_1    Γ ⊢ σ_2 : κ_2
+  ------------------------------------------------------------------------ (C-Inst)
+             Γ ⊢ InstCo γ γ_arg : τ_1[a := σ_1] ~_ρ τ_2[b := σ_2]
+```
+
+Decomposition via `LRCo` requires matchability `M` on both function kinds (`isMatchableFunTy`). Forward congruence (`AppCo`) applies to both `M` and `U`.
+
+#### Axiom and Universal Coercions
+
+```text
+   ∀i. Γ ⊢ γ_i : τ_i ~_{ρ_i} σ_i    [ρ_1, ..., ρ_n] = coAxiomRuleArgRoles(ax)
+   ax proves (τ_L, τ_R) from [(τ_1, σ_1), ..., (τ_n, σ_n)] at role ρ
+  ----------------------------------------------------------------------------- (C-Axiom)
+                   Γ ⊢ AxiomCo ax [γ_1, ..., γ_n] : τ_L ~_ρ τ_R
+
+   Γ ⊢ τ_1 : κ_1    Γ ⊢ τ_2 : κ_2    ∀j. Γ ⊢ γ_dep,j : _ ~_N _
+   prov admits role ρ  (PhantomProv: P; CanonicalProv: R; PluginProv/UnsafeCoerceProv: N/R/P)
+  --------------------------------------------------------------------------------------------- (C-Univ)
+                      Γ ⊢ UnivCo prov ρ [γ_dep...] τ_1 τ_2 : τ_1 ~_ρ τ_2
+```
+
+### 5.3 Built-In Coercion Rules (`GHC.Builtin.CoercionRules`)
+
+Interface-serializable built-in `CoAxiomRule`s extend `AxiomCo` for dependent constructs:
+
+| Rule name | Role | Purpose |
+| :--- | :--- | :--- |
+| `NominalExistsCo` / `RepresentationalExistsCo` (explicit & implicit) | `N` / `R` | Lifts a `ForAllCo` between `ForAllTy U a τ_1` and `ForAllTy U a τ_2` to equality between `ExistsTy ef a τ_1` and `ExistsTy ef a τ_2`. |
+| `MatchableAppProjection` (`CLeft` / `CRight`) | `N` | Projects the head or argument from a nominal equality between matchable applications when saved head/argument evidence witnesses the split. |
+| `ClassAppMethod` | `N` | Reduces a ground `ClassAppTy sel inst (TermVarTy d) op κ` to the certified `SourceTable` family application of the resolved class instance method. |
+| `ClassAppSuper` | `N` | Equates two `ClassAppTy` indices whose dictionary variables stand in a direct superclass-to-subclass relation for the same class instance and operand. |
+| `ScopedSigmaClosure` / `ScopedLambdaClosure` | `N` | Proves nominal equality between defunctionalized higher-order closure representations capturing scoped variables. |
+| `ScopedLambdaEta` | `N` | Proves nominal equality for certified eta-equivalent scoped closure representations. |
+| `ScopedCaseTree` | `N` | Proves nominal equality between equivalent certified case-tree representations. |
+| `FromNaturalNum` | `N` | Proves one nominal reduction step of `FromNatural` on a certified Peano natural type. |
+| `BoxedPairReconstruction` | `N` | Reconstructs a promoted boxed pair `'((fst p), (snd p)) ~# p` for certified boxed-pair projections. |
+| `typeNatCoAxiomRules` | `N` | Built-in arithmetic identities over `GHC.TypeNats`. |
+
+### 5.4 Scoped Family Normalization Beneath `DepFunTy`
+
+The constraint solver and `tcRewriteFamilyAxioms` reduce top-level closed and open type-family axioms beneath `DepFunTy` binders at Nominal and Representational roles (`mkDepFunRedn`), leaving stuck applications neutral:
+
+- Normalization beneath a `DepFunTy` binder excludes ambient local Given equalities and solver plugins so rewriting never captures an out-of-scope coercion variable.
+- Normalization never performs general function eta-expansion (preserving `seq (\x -> bottom) True` versus `seq bottom True`).
+- After rewriting both endpoints, the canonicalizer checks alpha-equivalence of `DepFunTy`, `ExistsTy`, `TermVarTy`, `TermAppTy`, and `ClassAppTy` by reflexivity.
+
+## 6. Expression Typing and Graded Usage (`Γ ⊢ e : τ | Δ`)
+
+Expression typing tracks a usage environment `Δ` (`UsageEnv`) mapping each runtime variable in scope to its runtime usage multiplicity (`0`, `1`, `Many`, or a multiplicity expression). Following GraD:
+
+- Type and coercion occurrences (`Type τ`, `Coercion γ`, `TermVarTy b`, `TermAppTy f arg`, `ClassAppTy`, and cast coercions) contribute `0` usage (`zeroUE`).
+- Term-level occurrences consume `1` unit of the variable's usage, scaled by the binder's declared multiplicity `π` at application and `case` sites.
+- Sub-usage checking (`Δ(x) ⊆ π`) ensures that a `%1` binder is used linearly at runtime even when it appears zero or many times inside dependent types and coercions.
+
+### 6.1 Variables, Literals, Coercions, and Casts
+
+```text
+   (x :_π τ) ∈ Γ    isNonCoVarId(x)    (not a type-data constructor)
+  --------------------------------------------------------------------- (T-Var)
+                       Γ ⊢ x : τ | { x ↦ 1 }
+
+   lit has type τ_lit
+  -------------------------------- (T-Lit)
+   Γ ⊢ Lit lit : τ_lit | ∅
+
+   Γ ⊢_hom γ : τ_1 ~_ρ τ_2
+  ---------------------------------------------- (T-Coercion)
+   Γ ⊢ Coercion γ : (τ_1 ~_ρ# τ_2) | ∅
+
+   Γ ⊢ e : τ_1 | Δ    Γ ⊢ γ : τ_1 ~_R τ_2    Rel(Γ) ⊢ τ_2 : TYPE r
+  ------------------------------------------------------------------- (T-Cast)
+                       Γ ⊢ e |> γ : τ_2 | Δ
+```
+
+### 6.2 Abstractions (`Lam`)
+
+```text
+   Rel(Γ) ⊢ κ : Type    Γ, a : κ ⊢ e : τ | Δ
+  --------------------------------------------------------- (T-Lam-Ty)
+   Γ ⊢ λ(a : κ). e : ForAllTy U (a :_{Inferred} κ) τ | Δ
+
+   Rel(Γ) ⊢ τ_1 : κ    Rel(Γ) ⊢ τ_2 : κ    Γ, c : τ_1 ~_ρ# τ_2 ⊢ e : τ | Δ
+  --------------------------------------------------------------------------- (T-Lam-Co)
+   Γ ⊢ λ(c : τ_1 ~_ρ# τ_2). e : ForAllTy U (c :_{Inferred} (τ_1 ~_ρ# τ_2)) τ | Δ
+
+   Rel(Γ) ⊢ τ_1 : TYPE r    Γ, x :_π τ_1 ⊢ e : τ_2 | Δ    x ∉ fv(τ_2)    Δ(x) ⊆ π
+  ----------------------------------------------------------------------------------- (T-Lam-Val)
+                Γ ⊢ λ(x :_π τ_1). e : FunTy FTF_T_T U π τ_1 τ_2 | Δ \ x
+
+   isNativeOpaqueValueId(b)    Rel(Γ) ⊢ τ_1 : Type
+   Γ, b :_π τ_1 ⊢ e : τ_2 | Δ    b ∈ fv(τ_2)    Rel(Γ), b :_π τ_1 ⊢ τ_2 : Type    Δ(b) ⊆ π
+  ------------------------------------------------------------------------------------------- (T-Lam-DepFun)
+             Γ ⊢ λ(b :_π τ_1). e : DepFunTy DepFunVisible (b :_π τ_1) τ_2 | Δ \ b
+
+   scoped_dict_mode    isNativeClassDictionaryId(d)    Rel(Γ) ⊢ τ_1 : Constraint
+   Γ, d :_dict τ_1 ⊢ e : τ_2 | Δ    d ∈ fv(τ_2)    Rel(Γ), d :_dict τ_1 ⊢ τ_2 : Type
+  ------------------------------------------------------------------------------------- (T-Lam-DepDict)
+                 Γ ⊢ λ(d : τ_1). e : DepDictTy (d : τ_1) τ_2 | Δ \ d
+```
+
+Value lambdas whose binder occurs free in the result type produce a visible `DepFunTy` (or `DepDictTy` for scoped dictionaries). An invisible `DepFunInvisible` type is introduced by casting a visible `DepFunTy` with a representational visibility `DepFunCo`.
+
+### 6.3 Applications (`App`)
+
+```text
+   Γ ⊢ e : ForAllTy μ (a : κ) τ | Δ    Rel(Γ) ⊢ σ : κ    σ ≠ CoercionTy _
+  -------------------------------------------------------------------------- (T-App-Ty)
+                        Γ ⊢ e (Type σ) : τ[a := σ] | Δ
+
+   Γ ⊢ e : ForAllTy μ (c : τ_1 ~_ρ# τ_2) τ | Δ    Γ ⊢_hom γ : τ_1 ~_ρ τ_2
+  -------------------------------------------------------------------------- (T-App-Co)
+                    Γ ⊢ e (Coercion γ) : τ[c := γ] | Δ
+
+   Γ ⊢ e_1 : FunTy af μ π τ_1 τ_2 | Δ_1    Γ ⊢ e_2 : τ_1 | Δ_2
+  --------------------------------------------------------------- (T-App-Val)
+                 Γ ⊢ e_1 e_2 : τ_2 | Δ_1 + π · Δ_2
+
+   Γ ⊢ e_1 : DepFunTy vd (b :_π τ_1) τ_2 | Δ_1    Γ ⊢ e_2 : τ_1 | Δ_2
+   admissible_retained_arg(Γ, b, τ_2, e_2) = idx
+  ----------------------------------------------------------------------- (T-App-DepFun)
+             Γ ⊢ e_1 e_2 : τ_2[b := idx] | Δ_1 + π · Δ_2
+
+   scoped_dict_mode    Γ ⊢ e_1 : DepDictTy (d : τ_1) τ_2 | Δ_1
+   e_2 = Var d'    isNativeClassDictionaryId(d')    Γ ⊢ d' : τ_1 | Δ_2
+  ----------------------------------------------------------------------- (T-App-DepDict)
+       Γ ⊢ e_1 (Var d') : τ_2[d := TermVarTy d'] | Δ_1 + Many · Δ_2
+```
+
+Retained argument admissibility (`admissible_retained_arg`, enforced by `lintRetainedArgument`):
+
+- If `b ∉ fv(τ_2)` (vacuous retained binder), any well-typed `e_2` is admissible and substitution is a no-op.
+- If `b` is a function-valued retained binder (`isNativeIndexFunctionId b`), `e_2` must denote an admissible function index (`nativeIndexFunctionArgIndex e_2 = Just idx` with `typeKind idx = τ_1`), and any certified source-table head must match the binding in scope.
+- Otherwise (`isNativeOpaqueValueId b`), `e_2` must yield a canonical index (`retainedArgIndex e_2 = Just idx`), which covers lexical variables (`TermVarTy`), promoted data constructor trees (`TyConApp`), certified `SourceTable` calls, and casts/ticks around them, with every source-table owner matching its in-scope binding.
+- Computed retained arguments that do not directly have a canonical index are ANF-bound before application (with a `DEFAULT [cv]` alias coercion when needed).
+
+### 6.4 Let Bindings (`Let`)
+
+```text
+   Rel(Γ) ⊢ σ : κ    Γ, a : κ ⊢ e : τ | Δ    a ∉ fv(τ)
+  ------------------------------------------------------- (T-Let-Ty)
+             Γ ⊢ let a = Type σ in e : τ | Δ
+
+   Γ ⊢ e_1 : τ_1 | Δ_1    Γ, x :_π τ_1 ⊢ e_2 : τ_2 | Δ_2    x ∉ fv(τ_2)
+   Δ_2(x) ⊆ π    (if x is a join point, join-point invariants hold)
+  ------------------------------------------------------------------------ (T-Let-NonRec)
+          Γ ⊢ let x :_π τ_1 = e_1 in e_2 : τ_2 | (Δ_2 \ x) + Δ_2(x) · Δ_1
+
+   Γ' = Γ, x_1 :_Many τ_1, ..., x_n :_Many τ_n
+   ∀i. Γ' ⊢ e_i : τ_i | Δ_i    Γ' ⊢ e : τ | Δ_body    ∀i. x_i ∉ fv(τ)
+  ---------------------------------------------------------------------- (T-Let-Rec)
+   Γ ⊢ letrec { x_i = e_i } in e : τ | (Δ_body + Many · Σ Δ_i) \ {x_i}
+```
+
+### 6.5 First-Class Existentials (`Pack` and `Unpack`)
+
+```text
+   Rel(Γ) ⊢ τ_pkg : Type    coreFullView(τ_pkg) = ExistsTy ef (a : κ) τ_body
+   Rel(Γ) ⊢ σ : κ    Γ ⊢ e : τ_body[a := σ] | Δ
+  ---------------------------------------------------------------------------- (T-Pack)
+                      Γ ⊢ Pack τ_pkg σ e : τ_pkg | Δ
+
+   Γ ⊢ e_1 : τ_pkg | Δ_1    coreFullView(τ_pkg) = ExistsTy ef (a : κ) τ_body
+   isTyVar(b)    varType(b) = κ    isNonCoVarId(x)    not (isJoinId x)
+   τ_x = τ_body[a := b]    Γ, b : κ, x :_π τ_x ⊢ e_2 : τ_res | Δ_2
+   b ∉ fv(τ_res)    x ∉ fv(τ_res)
+  ---------------------------------------------------------------------------- (T-Unpack)
+         Γ ⊢ Unpack (b, x :_π τ_x) = e_1 in e_2 : τ_res | Δ_2[x := Δ_1]
+```
+
+`ExistsTy` introduces zero runtime heap boxes: `Pack` evaluates to its payload after erasure, and `Unpack` opens the witness `b` as a fresh skolem in scope over `e_2` while keeping call-by-need laziness on `x`.
+
+### 6.6 Dependent Pattern Matching and Case Evidence (`Case`)
+
+In `case e of b :_π τ_scrut :: τ_res { alt_1; ...; alt_m }`, the result type `τ_res` is checked outside the scope of `b` and outside all alternative binders.
+
+#### Standard Algebraic Alternative
+
+```text
+   Γ ⊢ e : T σ_1 ... σ_r | Δ_s    Rel(Γ) ⊢ τ_res : Type
+   K has instantiated payload telescope [b_1, ..., b_k] matching T σ_1 ... σ_r
+   (interleaving dcTeleBndrs and dcEqSpec when dataConHasLateEvidence K)
+   Γ, b :_π (T σ_1 ... σ_r), b_1, ..., b_k ⊢ rhs : τ_res | Δ_alt
+   case linearity holds for b and each value binder b_i
+  ------------------------------------------------------------------------------ (T-Case-Alt)
+        DataAlt K [b_1, ..., b_k] -> rhs  is well-typed at τ_res
+```
+
+#### Dependent Index-Refining Alternative (`isNativeIndexDataAlt`)
+
+When the scrutinee `e` has a supported native index `idx = exprToNativeCaseIndex(e)` (such as `TermVarTy n` or a checked `TermAppTy` scrutinee), a `DataAlt` binds the constructor's runtime fields `x_1, ..., x_k` followed by one fresh trailing virtual nominal `CoVar`:
+
+```text
+   idx = exprToNativeCaseIndex(e)    K has type arguments σ_1 ... σ_r
+   x_1, ..., x_k are fresh unrestricted native index Ids matching K's fields
+   cv is a fresh local CoVar with type:
+       idx ~# 'K σ_1 ... σ_r (TermVarTy x_1) ... (TermVarTy x_k)
+   Γ, b :_π τ_scrut, x_1, ..., x_k, cv ⊢ rhs : τ_res | Δ_alt
+   (exhaustiveness: alts contains DEFAULT or covers every DataCon of T)
+  ------------------------------------------------------------------------------ (T-Case-Index)
+        DataAlt K [x_1, ..., x_k, cv] -> rhs  is well-typed at τ_res
+```
+
+Each field `x_i` enters scope before `cv` is kind-checked, and `cv` scopes only over `rhs`. Exhaustiveness on proof-bearing `Case` expressions ensures that contradictory branch evidence is guarded by strict runtime case evaluation.
+
+#### Native Index Alias Alternative (`isNativeIndexAliasAlt`)
+
+When a `Case` names a computed index scrutinee `e` via its fresh unrestricted case binder `b`, a `DEFAULT` alternative can bind one fresh nominal `CoVar` equating `TermVarTy b` to `idx = exprToNativeCaseIndex(e)`:
+
+```text
+   idx = exprToNativeCaseIndex(e)    Rel(Γ) ⊢ idx : τ_scrut
+   b is a fresh unrestricted native index Id    cv is a fresh local CoVar
+   cv : (TermVarTy b) ~# idx
+   Γ, b :_Many τ_scrut, cv ⊢ rhs : τ_res | Δ_alt
+  ------------------------------------------------------------------------- (T-Case-Alias)
+              DEFAULT [cv] -> rhs  is well-typed at τ_res
+```
+
+#### Runtime `Type` Pattern Matching
+
+Pattern matching on `foreach (a :: Type) ->` lowers unadorned type branches (`Int -> ...`, `[Char] -> ...`, `_ -> ...`) against the runtime `TypeRep` witness and introduces a local nominal type equality coercion in each matched branch.
+
+#### Case Usage Combination
+
+The usage environment of `case e of b :_π ... { alt_1; ...; alt_m }` is `π · Δ_s + sup(Δ_1, ..., Δ_m)`, matching `lintCaseExpr`.
+
+## 7. Enforcement in `GHC.Core.Lint`
+
+Every formal judgment in Sections 3 through 6 maps directly to a checking function in `compiler/GHC/Core/Lint.hs`:
+
+| Rule Group | `GHC.Core.Lint` Function(s) | Key Invariants Checked |
+| :--- | :--- | :--- |
+| Context & binders | `lintBinder`, `lintBinders`, `lintIdBndr`, `lintTyCoBndr` | Unique scope, kind/type well-formedness, multiplicity kind, let-var tracking (`markLetVars`). |
+| Type kinding (`Γ ⊢ τ : κ`) | `lintType`, `lintArrow`, `lintForAllBody`, `checkScopedSelectorShape` | `TermVarTy` scope & unrestricted let-var rule, `TermAppTy` head & domain kind, `ClassAppTy` scoped variables & result kind, `DepFunTy` non-vacuity & `Type` result, `DepDictTy` mode & `Type` result, `ExistsTy` `Type` binder kind & payload, `Matchability` kind, no `TyConApp`/`TermVarTy f` on left of `AppTy`. |
+| Coercion typing (`Γ ⊢ γ : τ₁ ~_ρ τ₂`) | `lintCoercion`, `lintCoVarOcc` | Homogeneous `CoVar` and `Coercion` expression endpoints, `GRefl` nominal kind match, `TermAppCo` nominal argument & domain kind, `DepFunCo` nominal domain conversion & visibility/role match, `ForAllCo` matchability & `CoVar` constraints, `FunCo` role propagation, `SelCo` injectivity, `LRCo` `isMatchableFunTy`, `InstCo` kind match, `AxiomCo` role & rule verification, `SubCo` nominal input. |
+| Expressions (`Γ ⊢ e : τ`) | `lintCoreExpr`, `lintLambda`, `lintCoreArgs`, `lintApp`, `lintValApp`, `lintRetainedArgument`, `lintCoreForAllArg` | `Pack`/`Unpack` witness kind & skolem escape, `DepFunTy` retained argument admissibility & source-table owner check, `DepDictTy` dictionary variable check, `Cast` representational role, `Coercion` homogeneous endpoints. |
+| Dependent `Case` & telescopes | `lintCaseExpr`, `checkCaseAlts`, `lintCoreAlt`, `lintAltBinders` | Proof-bearing branch exhaustiveness, fresh field and trailing `CoVar` binders, `DEFAULT [cv]` alias equality, `dcTeleBndrs` + `dcEqSpec` binder interleaving. |
+| Graded linearity | `lintLinearBinder`, `checkLinearity`, `checkCaseLinearity`, `lintValArg` | Zero usage for types and coercions, runtime usage sub-multiplicity checks on lambdas, applications, lets, and case branches. |
+
+## 8. Simplifier, Source Equations, Plugins, and Interface Serialization
+
+### 8.1 Simplifier, Core-to-Core Pipeline, and Plugins
 
 - `GHC.Core.Dependent` classifies native dependent Core forms across `ScanPurpose` modes (`DetectNative`, `CheckGentle`, `CheckUserRules`, `CheckDepFunUnfolding`, `CheckErasedTypes`).
-- Modules containing native dependent Core run `occurAnalyseNativeExpr` (which retains local bindings referenced in `TermVarTy`, `TermAppTy`, coercions, case result types, or stable unfoldings before dropping dead `NonRec` bindings) and `simpleOptNativeProgram` (performing capture-safe dependent beta-reduction on admissible variable/constructor indices and known-constructor case reduction while preserving lazy `let` sharing and rejecting general function eta-reduction).
+- Modules containing native dependent Core run `occurAnalyseNativeExpr` (retaining local bindings referenced in `TermVarTy`, `TermAppTy`, `ClassAppTy`, coercions, case result types, or stable unfoldings before dropping dead `NonRec` bindings) and `simpleOptNativeProgram` (performing capture-safe dependent beta-reduction on admissible variable/constructor indices and known-constructor case reduction while preserving lazy `let` sharing and rejecting general function eta-reduction).
 - Validated `INLINE` and `INLINABLE` `DepFunTy` unfolding templates (`supportsNativeDepFunUnfolding`) serialize across `.hi` interfaces and specialize at call sites.
-- Standard GHC plugins (`sourcePlugin`, `renamerPlugin`, `splicePlugin`, `tcPlugin`, `defaultingPlugin`, `holeFitPlugin`, and `installCoreToDos` Core-to-Core passes) run under Dependent Core Lint prior to post-optimization source-equation verification; only active `latePlugin` hooks, profiling cost-centre insertion, and the JavaScript backend reject native dependent Core.
+- Standard GHC plugins (`sourcePlugin`, `renamerPlugin`, `splicePlugin`, `tcPlugin`, `defaultingPlugin`, `holeFitPlugin`, and `installCoreToDos` Core-to-Core passes) run under Dependent Core Lint prior to post-optimization source-equation verification. Active `latePlugin` hooks, profiling cost-centre insertion, and the JavaScript backend reject native dependent Core.
 
-## 6. Source Equations, Closures, and Compile-Time Evaluation
+### 8.2 Source Equations, Closures, and Compile-Time Evaluation
 
 - When `-fwrite-source-equations` is active (on by default under `-XDependentTypes`), GHC certifies structural functions and closure-capturing higher-order traversals into closed type families (`SourceTable` `T:<name>` and defunctionalized `CheckedClosureSourceTable` families in `GHC.Tc.Gen.SourceTable` and `GHC.Tc.Gen.SourceClosure`).
-- Certification runs in topological SCC order during module typechecking so later declarations in the same module can reduce earlier functions in types, and re-verifies post-optimization Core (`matchesFinalSourceTable`) before writing `.hi` interfaces (including under `-fno-code -fwrite-interface`), tracking rewrite-rule dependencies per function.
+- Certification runs in topological SCC order during module typechecking so later declarations in the same module reduce earlier functions in types. Before writing `.hi` interfaces (including under `-fno-code -fwrite-interface`), GHC re-verifies post-optimization Core (`matchesFinalSourceTable`) and tracks rewrite-rule dependencies per function.
 - Functions returning `Data.Kind.Type` (`f :: D -> Type`) elaborate as large eliminations whose `type` right-hand sides populate `T:f :: D -> Type`.
 - The export list of a `-XDependentTypes` module controls which equations its interface publishes (Eisenberg's thesis §4.4.6; `Note [Exporting function bodies]` in `GHC.Tc.Gen.SourceTable`). A function exported only as `f` gets a `T:f` without equations (`IfaceClosedTyFamTyCon Nothing`). An item `f (..)`, `module M` for the current module, or a missing export list keeps the equations. The owner keeps `IfSourceTableId`, so `T:f args` stays one stuck type in the defining module and in importers. The `D:T:f` axiom stays in the interface for casts in exposed unfoldings. A withheld function without a table gets `IfWithheldBodyId`; importers neither run its code nor read its unfolding in types. Import lists and re-exports do not change the published equations.
 - Closed ground calls (`GHC.Tc.Gen.Splice`) execute via bytecode in the target interpreter when no open variables appear, and open symbolic calls reduce through bounded lazy WHNF readback (`GHC.Core.OpenWhnf` and `GHC.Tc.Gen.OpenTypeEval`).
 - Under `-XDependentTypes` or when at least one `TcPlugin` is active, uncertified open term calls `f args` elaborate to deterministic equationless closed type families (`U:<occ>`) instead of failing immediately. These opaque heads compare equal only to themselves and allow solver plugins to test, rewrite, or refute open equalities.
 
-## 7. Interface Serialization (`.hi` and `.hie`)
+### 8.3 Interface Serialization (`.hi` and `.hie`)
 
-- `IfaceType` encodes `IfaceDepFunTy` (visibility, `IfaceIdBndr`, body), `IfaceExistsTy`, `IfaceTermVar` (`IfLclName`), `IfaceTermAppTy`, and arrow/quantifier `Matchability` annotations without writing raw `Unique`s to disk.
-- Tidying assigns distinct local `OccName`s to nested `DepFunTy` binders before serialization; `IfaceToCore` allocates fresh local `Id`s on import, reconstructs virtual case-branch coercion binders from the scrutinee and `DataCon`, and runs Dependent Core Lint inside each imported native unfolding's `forkM` thunk.
-- Interface fingerprints include `Matchability` metadata, retained constructor field binders, and published `SourceTable` axioms so downstream consumers recompile automatically when equations or signatures change.
+- `IfaceType` encodes `IfaceDepFunTy` (visibility, `IfaceIdBndr`, body), `IfaceDepDictTy`, `IfaceExistsTy`, `IfaceTermVar` (`IfLclName`), `IfaceTermAppTy`, `IfaceClassAppTy`, and arrow/quantifier `Matchability` annotations without writing raw `Unique`s to disk.
+- Tidying assigns distinct local `OccName`s to nested `DepFunTy` binders before serialization. `IfaceToCore` allocates fresh local `Id`s on import, reconstructs virtual case-branch coercion binders from the scrutinee and `DataCon`, and runs Dependent Core Lint inside each imported native unfolding's `forkM` thunk.
+- Interface fingerprints include `Matchability` metadata, retained constructor field binders, `dcTeleBndrs`, and published `SourceTable` axioms so downstream consumers recompile automatically when equations or signatures change.
 - With `-fwrite-ide-info`, `.hie` files record retained binder visibilities and runtime index occurrences.
 
-## 8. CorePrep, Erasure, and STG/Bytecode Lowering
+## 9. CorePrep, Erasure, Operational Semantics, and Soundness
 
-- `CoreToStg.Prep` preserves Dependent Core typing through ANF conversion (`cpCloneBndr` updates `TermVarTy` references whenever a runtime `Id` is cloned, `mkEtaWW` substitutes fresh eta binders into dependent codomains, and computed retained arguments bind lazy ANF names paired with scoped nominal transport equalities). Under `-dcore-lint`, Core Lint runs both before and after `CorePrep`.
-- `CoreToStg` erases types, casts, `ExistsTy` witnesses, and trailing virtual alternative coercion binders while preserving real constructor fields, ordinary zero-width coercion-token arguments (`Note [Coercion tokens]` in `GHC.CoreToStg`), strict case discrimination, and lazy runtime thunks.
-- Under `-dstg-lint`, STG Lint (`lintStgAppReps`) checks runtime representation compatibility across erased `DepFunTy` spines before native code generation (Cmm/NCG/LLVM) or GHCi bytecode compilation.
-- As for ordinary modules, whole-program Core and STG Lint of a native dependent module run only under `-dcore-lint` and `-dstg-lint`. Lint of imported native unfoldings and of Core plugin output on retained Core always runs (Note [Native Core Lint is opt-in] in `GHC.Driver.Main.Passes`).
+### 9.1 ANF Conversion in `CoreToStg.Prep`
 
-## 9. Historical Provenance and References
+`GHC.CoreToStg.Prep` preserves Dependent Core typing through ANF conversion:
 
-The Core binder representation builds on Richard Eisenberg's 2014 `nokinds-pi` prototype branch (`b64ef80f8002727422c05092f429c38d0527ed0b`), extended to modern GHC with explicit `TermVarTy`/`TermAppTy` indices, `ExistsTy`, `Matchability`, call-by-need ANF lowering, and certified source equations:
+- `cpCloneBndr` updates `TermVarTy` references whenever a runtime `Id` is cloned.
+- `mkEtaWW` substitutes fresh eta binders into dependent `DepFunTy` codomains.
+- Computed retained arguments bind lazy ANF names paired with scoped nominal transport equalities (`DEFAULT [cv]` alias cases or local casts).
+- Under `-dcore-lint`, Core Lint runs both before and after `CorePrep`.
+
+### 9.2 Erasure to STG (`CoreToStg`)
+
+`GHC.CoreToStg` defines the erasure translation from prepared Dependent Core to untyped STG:
+
+- Types (`Type τ`), nominal and representational casts (`Cast e γ`), `Pack` wrappers, and `Unpack` type-witness binders erase completely.
+- Trailing virtual alternative coercion binders (`DataAlt K [x_1, ..., x_k, cv]` and `DEFAULT [cv]`) erase completely.
+- Retained `DepFunTy` binders and arguments remain ordinary runtime lambda parameters and call arguments (identical in calling convention to `FunTy`).
+- Scoped `DepDictTy` binders remain ordinary runtime class dictionary parameters.
+- Real constructor fields, ordinary zero-width coercion-token arguments (`Note [Coercion tokens]` in `GHC.CoreToStg`), strict `case` evaluation, and lazy runtime thunks are preserved.
+
+### 9.3 STG/Cmm Verification and Opt-In Lint Policy
+
+- Under `-dstg-lint`, STG Lint (`lintStgAppReps`) checks runtime representation compatibility across erased `DepFunTy` spines before native code generation (Cmm/NCG/LLVM) or GHCi bytecode compilation. `-dcmm-lint` verifies the lowered Cmm representation.
+- As for ordinary modules, whole-program Core Lint and STG Lint of a native dependent module run only under `-dcore-lint` and `-dstg-lint`. Lint of imported native unfoldings and of Core plugin output on retained Core always runs (`Note [Native Core Lint is opt-in]` in `GHC.Driver.Main.Passes`).
+
+### 9.4 Operational Semantics and Soundness
+
+Dependent Core inherits call-by-need operational semantics from System FC and Pico:
+
+- Evaluation reduces head-position beta-redexes, `let` bindings, `case` scrutiny on constructors, and cast push rules (pushing representational casts across lambdas, applications, and constructor applications without inspecting erased types).
+- Because casts erase to nothing in STG, cast-push reductions correspond to zero runtime steps.
+
+The core dependent fragment is formalized and machine-checked in Dependent Haskell itself at `https://github.com/TharkunAB/dependent-haskell-core`. That formalization models telescopic contexts with `Rel(Γ)` relevance, structural index datatypes, constructor telescopes with retained fields and GADT equations, nominal and representational coercions with sound role tables, and call-by-name/lazy evaluation, and proves:
+
+1. **Coercion consistency (`completeN`, `completeR`, and head-consistency corollaries)**: Every closed nominal or representational coercion relates two parallel-rewrite-joinable types. Distinct datatype constructors, promoted constructors, and type-former heads are provably disjoint (`closedCon`, `absurdClosed`, `rClosedDataEq`, `rClosedDataNotArr`, `rClosedArrNotPi`).
+2. **Type preservation (`preserve`)**: Every operational step of a closed well-typed expression preserves its type, including pushing nominal and representational casts into constructor telescopes.
+3. **Progress (`progress`)**: Every closed well-typed expression is either a value or takes an operational step; absurd branches (`EAbsurd`) are unreachable in closed programs by nominal consistency.
+4. **Type erasure simulation (`irrelSubst`, `eraseStep`, `eraseSteps`, `typesDoNotBlock`)**: Well-typed expressions do not depend at runtime on erased type or coercion variables. Erasing all types, coercions, and casts simulates every typed step in zero or one runtime step, and types never block runtime evaluation.
+
+GHC features beyond the mechanized kernel — graded multiplicities (`GraD`), first-class existentials (`ExistsTy`), matchability (`Matchability`), scoped class dictionaries (`DepDictTy`/`ClassAppTy`), unboxed representations, and `SourceTable` certification — follow the corresponding published metatheory in Section 10 and are checked dynamically at compile time by `GHC.Core.Lint`.
+
+## 10. Historical Provenance and References
+
+The Core binder representation builds on Richard Eisenberg's 2014 `nokinds-pi` prototype branch (`b64ef80f8002727422c05092f429c38d0527ed0b`), extended to modern GHC with explicit `TermVarTy`/`TermAppTy`/`ClassAppTy` indices, `DepDictTy`, `ExistsTy`, `Matchability`, homogeneous primitive equality (`#17368`), call-by-need ANF lowering, and certified source equations:
 
 - Richard A. Eisenberg, *Dependent Types in Haskell: Theory and Practice*, PhD dissertation, University of Pennsylvania, 2016.
 - Stephanie Weirich, Antoine Voizard, Pedro Henrique Azevedo de Amorim, and Richard A. Eisenberg, *A Specification for Dependent Types in Haskell*, Proc. ACM Program. Lang. 1 (ICFP), Article 31, 2017.
@@ -128,3 +762,5 @@ The Core binder representation builds on Richard Eisenberg's 2014 `nokinds-pi` p
 - Pritam Choudhury, Harley Eades III, Richard A. Eisenberg, and Stephanie Weirich, *A Graded Dependent Type System with a Usage-Aware Semantics*, Proc. ACM Program. Lang. 5 (POPL), Article 50, 2021.
 - Richard A. Eisenberg, Guillaume Duboc, Stephanie Weirich, and Daniel Lee, *An Existential Crisis Resolved: Type Inference for First-Class Existential Types*, Proc. ACM Program. Lang. 5 (ICFP), Article 64, 2021.
 - Paulette Koronkevich, Ramon Rakow, Amal Ahmed, and William J. Bowman, *ANF Preserves Dependent Types up to Extensional Equality*, JFP 32, e12, 2022.
+- GHC Proposals #242 (*Matchability*), #281 (*Visible forall in types of terms*), #378 (*Design for Dependent Types*), #473 (*First-Class Existentials*), and GHC #17368 (*Homogeneous Equality*).
+- Mechanized Dependent Core soundness formalization: `https://github.com/TharkunAB/dependent-haskell-core`.
