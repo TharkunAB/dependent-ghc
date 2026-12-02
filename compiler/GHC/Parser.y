@@ -1852,12 +1852,15 @@ qvarcon :: { LocatedN RdrName }
 --
 decl_cls  :: { LHsDecl GhcPs }
 decl_cls  : at_decl_cls                 { $1 }
-          | decl                        { $1 }
+          | sigdecl_cls                 { $1 }
+          | infixexp opt_sig rhs        {% mkValDefDecl $1 $2 $3 }
+          | pattern_synonym_decl        { $1 }
+          | splice_exp                  { mkSpliceDecl $1 }
 
           -- A 'default' signature used with the generic-programming extension
           | 'default' infixexp '::' sigtype
                     {% runPV (unECP $2) >>= \ $2 ->
-                       do { (v, mb_hdr) <- checkValSigLhsWithHeader $2
+                       do { (v, mb_hdr) <- checkValSigLhsWithHeader True $2
                           ; let err = text "in default signature" <> colon <+>
                                       quotes (ppr $2)
                           ; amsA' (sLL $1 $> $ SigD noExtField $ ClassOpSig (ClassOpSigAnn (AnnSig (epUniTok $3) Nothing (Just (epTok $1))) mb_hdr) True [v] $4) }}
@@ -3026,17 +3029,7 @@ There's an awkward overlap with a type signature.  Consider
 decl_no_th :: { LHsDecl GhcPs }
         : sigdecl               { $1 }
 
-        | infixexp opt_sig rhs  {% runPV (unECP $1) >>= \ $1 ->
-                                       do { let { l = comb2 $1 $> }
-                                          ; r <- checkValDef l $1 $2 $3;
-                                        -- Depending upon what the pattern looks like we might get either
-                                        -- a FunBind or PatBind back from checkValDef; and attached modifiers
-                                        -- may get moved from the pattern to the binding. See
-                                        -- Note [FunBind vs PatBind] in Language.Haskell.Syntax.Binds and
-                                        -- Note [Modifiers on patterns vs bindings] in
-                                        -- Language.Haskell.Syntax.Pat.
-                                          ; !cs <- getCommentsFor l
-                                          ; return $! (sL (commentsA l cs) $ ValD noExtField r) } }
+        | infixexp opt_sig rhs  {% mkValDefDecl $1 $2 $3 }
         | pattern_synonym_decl  { $1 }
 
 decl    :: { LHsDecl GhcPs }
@@ -3071,17 +3064,20 @@ sigdecl :: { LHsDecl GhcPs }
         :
         -- See Note [Declaration/signature overlap] for why we need infixexp here
           infixexp     '::' sigtype
-                        {% do { $1 <- runPV (unECP $1)
-                              ; (v, mb_hdr) <- checkValSigLhsWithHeader $1
-                              ; let ann = AnnSig (epUniTok $2) Nothing Nothing
-                              ; case mb_hdr of
-                                  Nothing -> amsA' (sLL $1 $> $ SigD noExtField $
-                                    TypeSig ann [] [v] (mkHsWildCardBndrs $3))
-                                  Just hdr -> amsA' (sLL $1 $> $ SigD noExtField $
-                                    ClassOpSig (ClassOpSigAnn ann (Just hdr)) False [v] $3) } }
+                        {% mkValSigDecl False $1 $2 $3 }
+        | sigdecl_rest  { $1 }
 
+sigdecl_cls :: { LHsDecl GhcPs }
+        :
+        -- See Note [Declaration/signature overlap] for why we need infixexp here
+          infixexp     '::' sigtype
+                        {% mkValSigDecl True $1 $2 $3 }
+        | sigdecl_rest  { $1 }
+
+sigdecl_rest :: { LHsDecl GhcPs }
+        :
         -- See Note [Type declarations in where clauses] in GHC.Parser.PostProcess.
-        | infixexp     '::' sigtype tdecl_block
+          infixexp     '::' sigtype tdecl_block
                         {% do { $1 <- runPV (unECP $1)
                               ; v <- checkValSigLhs $1
                               ; amsA' (sLL $1 $4 $ SigD noExtField $
@@ -5361,6 +5357,41 @@ markDataHeraldLoc (L (EpAnn anc items cs) node) =
   L (EpAnn anc (mark : items) cs) node
   where
     mark = AddSemiAnn (EpTok (EpaDelta noSrcSpan (SameLine 1) []))
+
+-- | Build a value binding declaration from a parsed LHS, optional result
+-- signature, and RHS.
+-- Depending upon what the pattern looks like, 'checkValDef' returns either a
+-- 'FunBind' or a 'PatBind', and moves attached modifiers from the pattern to
+-- the binding. See Note [FunBind vs PatBind] in Language.Haskell.Syntax.Binds
+-- and Note [Modifiers on patterns vs bindings] in Language.Haskell.Syntax.Pat.
+mkValDefDecl :: ECP
+             -> Maybe (EpUniToken "::" "\8759", LHsType GhcPs)
+             -> Located (GRHSs GhcPs (LHsExpr GhcPs))
+             -> P (LHsDecl GhcPs)
+mkValDefDecl lhs_ecp opt_sig rhs = do
+  lhs <- runPV (unECP lhs_ecp)
+  let l = comb2 lhs rhs
+  r <- checkValDef l lhs opt_sig rhs
+  !cs <- getCommentsFor l
+  return $! (sL (commentsA l cs) $ ValD noExtField r)
+
+-- | Build a value signature or class method header signature declaration.
+-- Set @in_cls@ to 'True' inside a class body so a method header without
+-- @-XClassMethodHeaders@ reports 'PsErrInvalidTypeSig_ClassMethodHeader'.
+mkValSigDecl :: Bool
+             -> ECP
+             -> Located Token
+             -> LHsSigType GhcPs
+             -> P (LHsDecl GhcPs)
+mkValSigDecl in_cls lhs_ecp dcolon_tok sig_ty = do
+  lhs <- runPV (unECP lhs_ecp)
+  (v, mb_hdr) <- checkValSigLhsWithHeader in_cls lhs
+  let ann = AnnSig (epUniTok dcolon_tok) Nothing Nothing
+  case mb_hdr of
+    Nothing -> amsA' (sLL lhs sig_ty $ SigD noExtField $
+      TypeSig ann [] [v] (mkHsWildCardBndrs sig_ty))
+    Just hdr -> amsA' (sLL lhs sig_ty $ SigD noExtField $
+      ClassOpSig (ClassOpSigAnn ann (Just hdr)) False [v] sig_ty)
 
 startLocSpan ::EpaLocation -> EpaLocation
 startLocSpan l@(EpaDelta{}) = l
