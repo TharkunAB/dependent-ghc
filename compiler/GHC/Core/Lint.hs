@@ -1854,7 +1854,14 @@ lintRetainedArgument b body arg
           Just (bound, _) -> lintL (sourceTableId_maybe bound == Just fam)
             (text "Retained source call has different equations at its binding:" <+> ppr fun)
           Nothing -> return ()
-      Nothing -> return ()
+      Nothing -> case uninterpTableId_maybe fun of
+        Just fam -> do
+          env <- getInVarEnv
+          case lookupVarEnv env fun of
+            Just (bound, _) -> lintL (uninterpTableId_maybe bound == Just fam)
+              (text "Retained uninterpreted call has different family at its binding:" <+> ppr fun)
+            Nothing -> return ()
+        Nothing -> return ()
 
     unsupported = text "Unsupported retained runtime argument:" <+> ppr arg
 

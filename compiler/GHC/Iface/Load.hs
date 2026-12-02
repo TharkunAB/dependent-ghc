@@ -120,6 +120,7 @@ import GHC.Parser.Annotation( noLocA, noAnn )
 
 import GHC.Types.Annotations
 import GHC.Types.Id
+import GHC.Types.Id.Info ( IdDetails(UninterpTableId, VanillaId, WithheldBodyId) )
 import GHC.Types.Var ( TyVar, VarBndr(..), PiTyBinder(Named), Specificity(..), ForAllTyFlag(..), mkTyVar, isTyVar, tyVarKind, varType )
 import GHC.Types.Var.Env ( mkInScopeSet )
 import GHC.Types.Unique.Supply ( getUniqueM )
@@ -597,9 +598,15 @@ synthImportedUninterpretedTyCon name
           fam_tc = mkFamilyTyCon name tc_kind tc_binders 0 res_kind Nothing
                      (ClosedTypeFamilyTyCon (CTF no_ax)) Nothing NotInjective
       lift $ updateEps $ \e ->
-        case lookupTypeEnv (eps_PTE e) name of
-          Just (ATyCon existing) -> (e, existing)
-          _ -> (e { eps_PTE = extendTypeEnv (eps_PTE e) (ATyCon fam_tc) }, fam_tc)
+        let (tc_out, pte1) = case lookupTypeEnv (eps_PTE e) name of
+              Just (ATyCon existing) -> (existing, eps_PTE e)
+              _ -> (fam_tc, extendTypeEnv (eps_PTE e) (ATyCon fam_tc))
+            pte2 = case lookupTypeEnv pte1 term_name of
+              Just (AnId v)
+                | case idDetails v of { VanillaId -> True; WithheldBodyId -> True; _ -> False } ->
+                    extendTypeEnv pte1 (AnId (setIdDetails v (UninterpTableId term_name tc_out (isWithheldBodyId v))))
+              _ -> pte1
+        in (e { eps_PTE = pte2 }, tc_out)
   | otherwise = pure Nothing
   where
     peel_invis :: Subst.Subst -> Type -> IfM lcl (Maybe ([TyVar], Type))

@@ -87,7 +87,7 @@ import GHC.Tc.Gen.SourceClosure
   ( checkLocalIndexedLookupExports, earlyClosureCandidateType, earlyIndexedLookups
   , pruneUnusedIndexedLookups, sourceEarlyClosureTables )
 import {-# SOURCE #-} GHC.Tc.Gen.ClosedEval (checkClosedCallLocalRules)
-import GHC.Tc.Gen.SourceTable (hasExprHole, hasPendingTypedSplice, sourceTableTyCons, sourceCaseTables, sourceMapperType, sourceMapperTable, sourceCharacterTables, sourceRetainedWitnessTables, sourceLocalBooleanCases, checkLocalRetainedWitnessExports, isMonomorphicRetainedWitness,
+import GHC.Tc.Gen.SourceTable (hasExprHole, hasPendingTypedSplice, sourceTableTyCons, sourceCaseTables, uninterpEquationTables, sourceMapperType, sourceMapperTable, sourceCharacterTables, sourceRetainedWitnessTables, sourceLocalBooleanCases, checkLocalRetainedWitnessExports, isMonomorphicRetainedWitness,
                                isStructuralSourceTable, isNominalStructuralSource, isSimpleNominalTable, isLargeElimTable, pruneDeadNonRecLets, rebuildSourceFamilyWith,
                                isSourceFilterGuard, sourceTableCallees, sourceTableFamilyUse,
                                sourceRuleOwners, sourceRuleOwnersAt, visibleSourceMethodRules, unloadedSourceRuleHeads,
@@ -777,7 +777,25 @@ tcRnSrcDecls explicit_mod_hdr export_ies decls
             checkLocalIndexedLookupExports with_fields
             failIfErrsM
             env <- installSourceTables (early_nominal ++ new_tables ++ cases)
-            installSourceMethods (\sel -> tables_enabled || (write_equations && sourceMapSelector sel)) env }
+            env_u <- installUninterpEquationTables True env
+            installSourceMethods (\sel -> tables_enabled || (write_equations && sourceMapSelector sel)) env_u }
+
+-- | Publish checked equations on @M.U:f@ for functions that lack a @T:f@ table
+-- because an equation calls an uncertified helper. See entry L2 in
+-- docs/dependent-haskell/IMPLEMENTATION-NOTES.md.
+installUninterpEquationTables :: Bool -> TcGblEnv -> TcM TcGblEnv
+installUninterpEquationTables final_exports env = setGblEnv env $ do
+  pairs <- uninterpEquationTables final_exports getOrCreateUninterpretedTyCon (tcg_binds env)
+  env0 <- installForgetMTyCons env
+  if null pairs
+    then pure env0
+    else do
+      let tcs    = map snd pairs
+          owners = map fst pairs
+          things = map ATyCon tcs
+                   ++ [ACoAxiom ax | tc <- tcs, Just ax <- [closedFamilyTyConCoAxiom_maybe tc]]
+          env1   = env0 { tcg_type_env = extendTypeEnvList (tcg_type_env env0) things }
+      setGblEnv env1 $ tcExtendGlobalValEnv owners getGblEnv
 
 -- | Publish only checked method aliases that user rules cannot replace.
 -- See Note [Certifying a source method alias] in GHC.Tc.TyCl.Instance.
@@ -2830,7 +2848,8 @@ tcTopSrcTablesCont has_open_demands prev_deriv prev_methods finish_cont group = 
                     setSrcSpan (nameSrcSpan term) (addErr (TcRnNoSourceTable term))
               failIfErrsM
               addTopEvBinds evs $ do
-                tables_env <- installEarlyTables (tables, companions, helpers)
+                tables_env0 <- installEarlyTables (tables, companions, helpers)
+                tables_env  <- installUninterpEquationTables False tables_env0
                 setGblEnv tables_env $
                   withLocalOpenDefinitions local_defs $
                     -- The early batch got prev_deriv, and deriving_info returns the rest of it.
@@ -4360,6 +4379,7 @@ installForgetMTyCons :: TcGblEnv -> TcM TcGblEnv
 installForgetMTyCons env = do
   forget_tcs <- drainForgetMTyCons (tcg_mod env)
   synth_funs <- drainSynthesizedSourceFuns (tcg_mod env)
+  uninterp_owners <- drainUninterpRetainedOwners (tcg_mod env)
   let synth_ids   = [fid | (fid, _, _) <- synth_funs]
       synth_binds = [fb  | (_, fb, _)  <- synth_funs]
       synth_tcs   = [ftc | (_, _, ftc) <- synth_funs]
@@ -4369,9 +4389,20 @@ installForgetMTyCons env = do
   env1 <- if null new_tcs
           then pure env
           else setGblEnv env (fst <$> addTyConsToGblEnv new_tcs)
+  let upd_uninterp_ids =
+        [ setIdDetails v (UninterpTableId owner_nm fam_tc' (isWithheldBodyId v))
+        | (owner_nm, fam_tc) <- uninterp_owners
+        , Just (AnId v) <- [lookupTypeEnv (tcg_type_env env1) owner_nm]
+        , case idDetails v of { VanillaId -> True; WithheldBodyId -> True; _ -> False }
+        , let fam_tc' = case lookupTypeEnv (tcg_type_env env1) (tyConName fam_tc) of
+                          Just (ATyCon existing) -> existing
+                          _                      -> fam_tc ]
+  env1b <- if null upd_uninterp_ids
+           then pure env1
+           else setGblEnv env1 (tcExtendGlobalValEnv upd_uninterp_ids getGblEnv)
   if null synth_funs
-    then pure env1
-    else setGblEnv env1 $ do
+    then pure env1b
+    else setGblEnv env1b $ do
       env2 <- tcExtendGlobalValEnv synth_ids getGblEnv
       pure (env2 `addTypecheckedBinds` [synth_binds])
 
@@ -4908,6 +4939,7 @@ tcRnStmt hsc_env rdr_stmt
     ((bound_ids, tc_expr), fix_env) <- tcUserStmt rdr_stmt ;
     _ <- drainForgetMTyCons =<< getModule ;
     _ <- drainSynthesizedSourceFuns =<< getModule ;
+    _ <- drainUninterpRetainedOwners =<< getModule ;
     zonked_expr <- zonkTopLExpr tc_expr ;
     zonked_ids  <- zonkTopBndrs bound_ids ;
     env <- getGblEnv ;
@@ -5804,6 +5836,7 @@ ppr_types debug type_env
                     && case idDetails id of
                          VanillaId              -> True
                          WithheldBodyId         -> True
+                         UninterpTableId {}     -> True
                          SourceTableId {}       -> True
                          WorkerLikeId {}        -> True
                          RecSelId {}            -> True

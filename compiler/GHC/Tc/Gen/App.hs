@@ -95,9 +95,9 @@ import GHC.Types.Basic ( RecFlag(NonRecursive), TypeOrKind(TypeLevel), intGtLimi
                        , Origin(Generated), GenReason(OtherExpansion), DoPmc(SkipPmc) )
 import GHC.Types.TypeEnv ( lookupTypeEnv )
 import GHC.Types.Var
-import GHC.Types.Id ( idName, idType, isRecordSelector, mkLocalId, isClassOpId_maybe, isDFunId, realIdUnfolding, recordSelectorTyCon_maybe, setInlinePragma, sourceTableId_maybe, sourceMethodTarget_maybe, sourceLiteralCons_maybe )
+import GHC.Types.Id ( idDetails, idName, idType, isRecordSelector, isWithheldBodyId, mkLocalId, isClassOpId_maybe, isDFunId, realIdUnfolding, recordSelectorTyCon_maybe, setIdDetails, setInlinePragma, sourceTableId_maybe, sourceMethodTarget_maybe, sourceLiteralCons_maybe )
 import GHC.Types.InlinePragma ( neverInlinePragma )
-import GHC.Types.Id.Info ( RecSelParent(RecSelData) )
+import GHC.Types.Id.Info ( IdDetails(UninterpTableId, VanillaId, WithheldBodyId), RecSelParent(RecSelData) )
 import GHC.Types.FieldLabel ( FieldLabel(flSelector) )
 import GHC.Types.Var.Set ( VarSet, IdSet, DTyCoVarSet, elemVarSet, emptyVarSet, extendVarSet, isEmptyVarSet, mkVarSet, sizeVarSet, unionVarSet, unitVarSet
                          , emptyDVarSet, isEmptyDVarSet, elemDVarSet, unionDVarSet, dVarSetElems )
@@ -7093,12 +7093,43 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
                        _ -> pure Nothing
                      case certified of
                        Just v -> instantiate_source expected fun v written (arg : later)
+                       Nothing
+                         | not (is_rec_sel fun), Just fn <- mb_id -> do
+                             uninterp <- tcRetainedUninterpHead fn (length (arg : later))
+                             case uninterp of
+                               Just v  -> instantiate_source expected fun v written (arg : later)
+                               Nothing -> setSrcSpanA (getLoc fun) $
+                                 failWithTc (TcRnRetainedQuantificationError (RetainedUncheckedSourceCall n))
                        _ -> setSrcSpanA (getLoc fun) $
                               if is_rec_sel fun
                               then unsupported
                               else failWithTc (TcRnRetainedQuantificationError (RetainedUncheckedSourceCall n))
                Nothing -> resolve_with_args env m_here expected (arg : later) fun
            ; apply env m_here app_loc core_fun fun_tc arg }
+
+    -- Allow a saturated call of an uncertified top-level function as a retained
+    -- argument via its opaque @M.U:f@ family. See entry L3 in
+    -- docs/dependent-haskell/IMPLEMENTATION-NOTES.md.
+    tcRetainedUninterpHead :: Id -> Int -> TcM (Maybe Id)
+    tcRetainedUninterpHead fn n_val_args
+      | isJust (isClassOpId_maybe fn) || isDFunId fn || isRecordSelector fn = pure Nothing
+      | not (case idDetails fn of
+               VanillaId         -> True
+               WithheldBodyId    -> True
+               UninterpTableId{} -> True
+               _                 -> False) = pure Nothing
+      | otherwise = do
+          allowed <- canUseUninterpretedTerm fn
+          if not allowed then pure Nothing else do
+            mb_fam <- getOrCreateUninterpretedTyCon fn n_val_args
+            case mb_fam of
+              Just fam_tc
+                | n_val_args == length (filterOut isInvisibleTyConBinder (tyConBinders fam_tc)) -> do
+                    gbl <- getGblEnv
+                    when (nameIsLocalOrFrom (tcg_semantic_mod gbl) (idName fn)) $
+                      recordUninterpRetainedOwner (idName fn) fam_tc
+                    pure (Just (setIdDetails fn (UninterpTableId (idName fn) fam_tc (isWithheldBodyId fn))))
+              _ -> pure Nothing
 
     -- See Note [Erased arguments of certified source operands] and
     -- Note [Pre-unifying polymorphic retained domains in inference mode].

@@ -3183,6 +3183,7 @@ wantCallsFor _env f
       DFunId {}        -> True
       VanillaId {}     -> True
       WithheldBodyId {} -> True
+      UninterpTableId {} -> True
       SourceTableId {} -> True
       CheckedClosureSourceTableId {} -> True
       JoinId {}        -> True

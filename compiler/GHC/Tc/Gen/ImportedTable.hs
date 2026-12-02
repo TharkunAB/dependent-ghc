@@ -263,7 +263,10 @@ certifyImportedModule hsc_env mod
 
 -- | Whether the interface of a module withholds the body of a function.
 withholdsBodies :: ModIface -> Bool
-withholdsBodies iface = or [True | (_, IfaceId { ifIdDetails = IfWithheldBodyId }) <- mi_decls iface]
+withholdsBodies iface =
+  or [ True
+     | (_, IfaceId { ifIdDetails = dets }) <- mi_decls iface
+     , case dets of { IfWithheldBodyId -> True; IfUninterpTableId _ True -> True; _ -> False } ]
 
 -- | Whether the interface of a module declares a source table.
 publishesTables :: ModIface -> Bool

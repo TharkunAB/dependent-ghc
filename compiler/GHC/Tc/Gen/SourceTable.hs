@@ -4,7 +4,7 @@
 --
 -- See Note [Certifying source equations from Core].
 module GHC.Tc.Gen.SourceTable
-  ( recordSourceUses, recordUnfoldedSourceUses, sourceTableTyCons, sourceCaseTables
+  ( recordSourceUses, recordUnfoldedSourceUses, sourceTableTyCons, sourceCaseTables, uninterpEquationTables
   , CaseTableScope(..), caseTablesFromCore
   , sourceMapperType, sourceMapperTable, sourceCharacterTables, sourceRetainedWitnessTables
   , publishRetainedRecordWitness, publishPlainRecordFieldSelector
@@ -131,12 +131,13 @@ import GHC.Types.Id
   ( globaliseId, idArity, idCbvMarks_maybe, idCoreRules, idInfo, idInlineActivation, idInlinePragma, idJoinArity, idMult, idName
   , idUnfolding, isClassOpId_maybe, isDataConId_maybe, isDataConWorkId_maybe, isFCallId, isJoinId, isPrimOpId_maybe
   , mkLocalId, mkSysLocal, mkSysLocalM, mkVanillaGlobal, realIdUnfolding, setIdExported, setIdInfo, setIdType, setSourceMethodIds
-  , sourceLiteralCons_maybe, sourceMethodAliases, sourceMethodDFunClass, sourceMethodTarget_maybe, sourceTableId_maybe )
-import GHC.Types.Id.Info (IdDetails(CheckedClosureSourceTableId, DFunId, SourceTableId, VanillaId, WithheldBodyId), SourceDFun(..), setSourceProofRuleInfo)
+  , sourceLiteralCons_maybe, sourceMethodAliases, sourceMethodDFunClass, sourceMethodTarget_maybe, sourceTableId_maybe
+  , uninterpTableId_maybe )
+import GHC.Types.Id.Info (IdDetails(CheckedClosureSourceTableId, DFunId, SourceTableId, UninterpTableId, VanillaId, WithheldBodyId), SourceDFun(..), setSourceProofRuleInfo)
 import GHC.Types.InlinePragma (ActivationX(ActiveAfter, ActiveBefore), PhaseNum, isDefaultInlinePragma, isNeverActive, isOpaquePragma)
 import GHC.Types.Name
   ( Name, OccName, SourceProofArg(..), SourceProofArgs, SourceProofRule, isExternalName, isFieldOcc, isVarOcc
-  , mkInstTyCoOcc, nameIsLocalOrFrom, mkSourceFstOcc, mkSourceSndOcc, mkSourceTableOcc, mkTyVarOcc, mkVarOcc, nameModule, nameModule_maybe
+  , mkInstTyCoOcc, nameIsLocalOrFrom, mkSourceFstOcc, mkSourceSndOcc, mkSourceTableOcc, mkTcOcc, mkTyVarOcc, mkVarOcc, nameModule, nameModule_maybe
   , nameOccName, nameSrcSpan, nameStableString, occNameString, setOccNameSpace, sourceTableTermOcc, stableNameCmp, tidyNameOcc, tvName )
 import GHC.Types.Name.Env (NameEnv, delFromNameEnv, elemNameEnv, extendNameEnv, extendNameEnv_C, isEmptyNameEnv, lookupNameEnv, mkNameEnv, nonDetNameEnvElts, plusNameEnv_C)
 import GHC.Types.Name.Reader (GlobalRdrElt, GlobalRdrEnv, gre_imp, isLocalGRE, is_decl, is_isboot, lookupGRE_Name)
@@ -572,17 +573,24 @@ withholdSourceBodies withheld type_env
   | isEmptyNameSet withheld = type_env
   | otherwise = extendTypeEnvList type_env $
       [ATyCon (without_equations t) | t <- tables] ++
-      [ AnId (setIdDetails v WithheldBodyId) | AnId v <- typeEnvElts type_env
-                                             , idName v `elemNameSet` withheld
-                                             , VanillaId <- [idDetails v] ]
+      [ AnId (case idDetails v of
+                UninterpTableId nm tbl False -> setIdDetails v (UninterpTableId nm tbl True)
+                _                            -> setIdDetails v WithheldBodyId)
+      | AnId v <- typeEnvElts type_env
+      , idName v `elemNameSet` withheld
+      , case idDetails v of
+          VanillaId               -> True
+          UninterpTableId _ _ False -> True
+          _                       -> False ]
   where
     tables = [ t | AnId v <- typeEnvElts type_env
                  , idName v `elemNameSet` withheld
                  , function_table v
-                 , Just t <- [sourceTableId_maybe v] ]
+                 , Just t <- [sourceTableId_maybe v <|> uninterpTableId_maybe v] ]
     function_table v = case idDetails v of
       SourceTableId {}               -> True
       CheckedClosureSourceTableId {} -> True
+      UninterpTableId {}             -> True
       _                              -> False
     without_equations t =
       mkFamilyTyCon (tyConName t) (tyConKind t) (tyConBinders t) 0 (tyConResKind t)
@@ -3721,10 +3729,51 @@ publishBooleanSelector owner result = do
     pure (buildSourceFamily name axiom (mkAnonTyConBinders binders) result [choose falseDataCon no, choose trueDataCon yes])
 
 makeSourceFamily :: Name -> [TyConBinder] -> Kind -> [TyCon -> CoAxBranch] -> TcM TyCon
-makeSourceFamily fun binders res_kind branches = do
-    name <- newImplicitBinder fun mkSourceTableOcc
+makeSourceFamily = makeSourceFamilyWithOcc mkSourceTableOcc
+
+makeSourceFamilyWithOcc :: (OccName -> OccName) -> Name -> [TyConBinder] -> Kind
+                        -> [TyCon -> CoAxBranch] -> TcM TyCon
+makeSourceFamilyWithOcc mk_occ fun binders res_kind branches = do
+    name <- newImplicitBinder fun mk_occ
     ax_name <- newImplicitBinder name mkInstTyCoOcc
     pure (buildSourceFamily name ax_name binders res_kind branches)
+
+-- | Publish checked equations on the opaque @M.U:f@ family for a function
+-- without callback or predicate guards.
+publishUninterpCompiledTable :: Id -> CompiledCoreTable -> TcM (Maybe TyCon)
+publishUninterpCompiledTable owner cct
+  | any (\(CompiledCoreRow _ r) -> rhsHasCallbackGuard r || rhsHasPredicateGuard r) (cct_rows cct)
+  = pure Nothing
+  | otherwise = do
+      let telescope = cct_binders cct; domains = cct_domains cct
+          result = cct_result cct; rows = cct_rows cct
+          term = idName owner; loc = nameSrcSpan term
+          mk_uninterp_occ occ = mkTcOcc ("U:" ++ occNameString occ)
+      mb_projs <- case [l | CompiledCoreRow _ r <- rows, Just l <- [findProjListTy r]] of
+        l : _ -> guardedListProjections l
+        []    -> pure (Just (listTyCon, listTyCon))
+      case mb_projs of
+        Nothing -> pure Nothing
+        Just projs -> do
+          (renaming, quantifiers) <- freshenTyVarBndrs (binderVars telescope)
+          let kind_binders = zipWith mkNamedTyConBinder (map binderFlag telescope) quantifiers
+              instantiate  = substTyUnchecked renaming . expandTypeSynonyms
+              q_tys        = mkTyVarTys quantifiers
+              inst_res     = instantiate result
+          operands <- mapM (freshSysTyVar "arg" . instantiate) domains
+          built <- forM rows $ \(CompiledCoreRow patterns rhs) -> do
+            (lhs_pats, scoped) <- publishPats instantiate [] patterns
+            let fields = reverse scoped
+            pure (quantifiers ++ map snd fields, lhs_pats, fields, rhs)
+          let checkValid = all (all isTyFamFree . coAxBranchLHS)
+              branchesOf tc = maybe [] (fromBranches . coAxiomBranches) (closedFamilyTyConCoAxiom_maybe tc)
+              hdr = kind_binders ++ mkAnonTyConBinders operands
+              mk_br (vars, lhs_pats, fields, rhs) fam =
+                mkCoAxBranch vars [] [] (q_tys ++ lhs_pats) (translateRhs fam projs instantiate fields rhs)
+                  (map (const Nominal) vars) loc
+          table <- makeSourceFamilyWithOcc mk_uninterp_occ term hdr inst_res (map mk_br built)
+          let brs = branchesOf table
+          pure (if not (null brs) && checkValid brs then Just table else Nothing)
 
 buildSourceFamily :: Name -> Name -> [TyConBinder] -> Kind -> [TyCon -> CoAxBranch] -> TyCon
 buildSourceFamily name ax_name binders res_kind branches =
@@ -5778,16 +5827,159 @@ sourceTableTyCons local final_exports raw_binds = do
           where
             grp_set = mkNameSet [idName o | (o, _, _) <- group]
     snd <$> foldM stepScc (struct_names, structural) sccs
-  where
-    -- See Note [Export lists and published tables].
-    publicTableTypes env table =
-      let tables = sourceTableWithCallees table; rdr_env = tcg_rdr_env env; imported = ordinaryImport rdr_env
-          not_boot n | nameModule_maybe n == Just (tcg_semantic_mod env) = True
-                     | Just gre <- lookupGRE_Name rdr_env n = nonBootGRE gre
-                     | otherwise = True
-          builtin tc = tc == listTyCon || isBoxedTupleTyCon tc || isKindTyCon tc
-      in all (\tc -> builtin tc || publicCaseType env imported tc) (tablePromotedParents True tables) &&
-         all (\tc -> builtin tc || not_boot (tyConName tc)) (sourceEquationDatatypes tables)
+
+-- | Check that every promoted datatype mentioned in a published source table
+-- is publicly visible and not from an hs-boot module.
+-- See Note [Export lists and published tables].
+publicTableTypes :: TcGblEnv -> TyCon -> Bool
+publicTableTypes env table =
+  let tables = sourceTableWithCallees table; rdr_env = tcg_rdr_env env; imported = ordinaryImport rdr_env
+      not_boot n | nameModule_maybe n == Just (tcg_semantic_mod env) = True
+                 | Just gre <- lookupGRE_Name rdr_env n = nonBootGRE gre
+                 | otherwise = True
+      builtin tc = tc == listTyCon || isBoxedTupleTyCon tc || isKindTyCon tc
+  in all (\tc -> builtin tc || publicCaseType env imported tc) (tablePromotedParents True tables) &&
+     all (\tc -> builtin tc || not_boot (tyConName tc)) (sourceEquationDatatypes tables)
+
+-- | Build checked equations on the opaque @M.U:f@ family for top-level
+-- functions that lack a @T:f@ table because one or more equations call an
+-- uncertified helper. See entry L2 in
+-- docs/dependent-haskell/IMPLEMENTATION-NOTES.md.
+uninterpEquationTables :: Bool -> (Id -> Int -> TcM (Maybe TyCon))
+                       -> LHsBinds GhcTc -> TcM [(Id, TyCon)]
+uninterpEquationTables final_exports getUninterp raw_binds = do
+    dep_types <- xoptM LangExt.DependentTypes
+    strict    <- xoptM LangExt.Strict
+    hpc       <- goptM Opt_Hpc
+    if not dep_types || strict || hpc
+      then pure []
+      else do
+        env         <- getGblEnv
+        dflags      <- getDynFlags
+        terminating <- readTcRef (tcg_terminating env)
+        let binds       = unpackSourceBinds raw_binds
+            prepare     = safeSimpleOptExpr (initSimpleOpts dflags)
+            local_rules = sourceRuleOwners (tcg_rules env)
+            asserted o  = idName o `elemNameSet` terminating
+            already_has o = case lookupTypeEnv (tcg_type_env env) (idName o) of
+              Just (AnId v)
+                | isJust (sourceTableId_maybe v) -> True
+                | Just ut <- uninterpTableId_maybe v
+                , isJust (closedFamilyTyConCoAxiom_maybe ut) -> True
+              _ -> False
+        prepared <- fmap catMaybes $ forM binds $ \bind ->
+          case readEmbSpec (unLoc bind) of
+            Just {} -> pure Nothing
+            Nothing -> case nominalBindPrecheck (unLoc bind) of
+              Nothing -> pure Nothing
+              Just (fun, _, evs)
+                | already_has fun
+                || not (isDefaultInlinePragma (idInlinePragma fun))
+                || idName fun `elemNameSet` local_rules -> pure Nothing
+                | otherwise -> do
+                    ty <- liftZonkM (zonkTcType (varType fun))
+                    if any isMetaTyVar (tyCoVarsOfTypeList ty)
+                       || isNothing (splitCoreSignature ty)
+                      then pure Nothing
+                      else do
+                        clean <- allM emptyEvidence evs
+                        if not clean then pure Nothing else do
+                          zonked_bind <- if final_exports then pure bind else do
+                            let orig_for_zonk = case unLoc bind of
+                                  XHsBindsLR AbsBinds{abs_exports = [abe]} ->
+                                    fromMaybe bind $ find (\orig_b -> case unLoc orig_b of
+                                      XHsBindsLR orig_abs -> any (\e -> idName (abe_poly e) == idName (abe_poly abe)) (abs_exports orig_abs)
+                                      _ -> False) raw_binds
+                                  _ -> bind
+                            (_, _, [zb], _, _, _, _) <- withReadOnlyFinalZonk $ zonkTopDecls emptyBag [orig_for_zonk] [] [] [] []
+                            pure $ case unLoc zb of
+                              XHsBindsLR zb_abs@AbsBinds{abs_exports = exports@(_ : _ : _)}
+                                | Just abe' <- find (\e -> idName (abe_poly e) == idName fun) exports ->
+                                    L (getLoc zb) (XHsBindsLR (zb_abs { abs_exports = [abe'] }))
+                              _ -> zb
+                          let owner = setIdType fun ty
+                          mb_rhs <- bindingCore zonked_bind owner
+                          case mb_rhs of
+                            Nothing -> pure Nothing
+                            Just rhs -> do
+                              rewritten <- rewriteCertifiedDictCalls env (prepare rhs)
+                              let opt_rhs = prepare rewritten
+                                  callees = exprSomeFreeVarsList
+                                    (\v -> isId v && isExternalName (idName v)
+                                           && idName v /= idName owner
+                                           && not (v `hasKey` patErrorIdKey)
+                                           && isNothing (isDataConWorkId_maybe v))
+                                    opt_rhs
+                              if null callees
+                                then pure Nothing
+                                else pure (Just (owner, opt_rhs, callees))
+        let cand_names = mkNameSet [idName o | (o, _, _) <- prepared]
+            sccs = stronglyConnCompFromEdgedVerticesUniq
+              [ DigraphNode cand (idName owner) [idName c | c <- cs, idName c `elemNameSet` cand_names]
+              | cand@(owner, _, cs) <- prepared ]
+            resolveCallee built actual = do
+              let local_tbl = case lookupTypeEnv (tcg_type_env env) (idName actual) of
+                    Just (AnId v) | v == actual ->
+                      fmap (, False) (sourceTableId_maybe v)
+                      <|> fmap (, True) (uninterpTableId_maybe v)
+                    _ -> Nothing
+              (actual', mb_cert) <- case snd <$> find ((== actual) . fst) built of
+                Just ut -> pure (actual, Just (ut, True))
+                Nothing
+                  | nameModule_maybe (idName actual) == Just (tcg_semantic_mod env) ->
+                      pure (actual, local_tbl)
+                  | otherwise -> do
+                      cur <- currentImportedId env actual
+                      pure (cur, fmap (, False) (sourceTableId_maybe cur)
+                                 <|> fmap (, True) (uninterpTableId_maybe cur))
+              ty <- liftZonkM (zonkTcType (varType actual'))
+              case mb_cert of
+                Just (fam, used_u)
+                  | matchesSourceFamilyKind ty fam && tyConArity fam > 0
+                  , used_u || not (idName actual' `elemNameSet` local_rules)
+                  -> pure (Just (actual', fam, used_u))
+                _ -> do
+                  let (_, rho) = splitForAllInvisTyBinders ty
+                      (_, domains, _) = splitFunTys rho
+                      arity = length domains
+                  if arity > 0 && isNothing (isClassOpId_maybe actual')
+                    then do
+                      mb_ufam <- getUninterp actual' arity
+                      pure $ do
+                        ufam <- mb_ufam
+                        guard (matchesSourceFamilyKind ty ufam && tyConArity ufam > 0)
+                        pure (actual', ufam, True)
+                    else pure Nothing
+            stepScc built (AcyclicSCC (owner, opt_rhs, callees)) = do
+              resolved <- traverse (resolveCallee built) callees
+              case sequence resolved of
+                Just triples | any (\(_, _, used_u) -> used_u) triples -> do
+                  let callee_pairs = [(c, fam) | (c, fam, _) <- triples]
+                      spec = (defaultCoreSpec (const True))
+                        { ccs_helper = (`lookup` callee_pairs)
+                        , ccs_predicate = (`lookup` callee_pairs)
+                        , ccs_allow_build = False
+                        , ccs_allow_zero_cases = True
+                        , ccs_allow_empty_root = True
+                        , ccs_allow_tail_self = True
+                        , ccs_allow_sct_self = True
+                        , ccs_allow_top_apply = True
+                        , ccs_allow_guard = False
+                        , ccs_allow_call_self = True
+                        , ccs_check_kind_public = False }
+                  case compileCoreEquations spec owner opt_rhs
+                         >>= checkNominalCoreShapeWithSct False (not (asserted owner)) of
+                    Just cct -> do
+                      mb_tbl <- publishUninterpCompiledTable owner cct
+                      case mb_tbl of
+                        Just tbl | not final_exports || publicTableTypes env tbl ->
+                          let owner' = setIdDetails owner (UninterpTableId (idName owner) tbl False)
+                          in pure (built ++ [(owner', tbl)])
+                        _ -> pure built
+                    Nothing -> pure built
+                _ -> pure built
+            stepScc built (CyclicSCC _) = pure built
+        foldM stepScc [] sccs
 
 -- See Note [Size-change termination] in GHC.Tc.Gen.SizeChange.
 buildCallSctGraph :: Int -> [CorePat] -> Int -> [CoreRhs] -> SctGraph

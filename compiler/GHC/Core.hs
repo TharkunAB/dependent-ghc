@@ -146,7 +146,7 @@ import GHC.Types.Name.Set
 import GHC.Types.Var.Env( InScopeSet, IdEnv, emptyVarEnv, lookupVarEnv, extendVarEnv, mapVarEnv, mkInScopeSet )
 import GHC.Types.Var.Set ( unionVarSet )
 import GHC.Types.Var
-import {-# SOURCE #-} GHC.Types.Id ( isDataConWorkId_maybe, isDataConWrapId_maybe, idName, sourceTableId_maybe )
+import {-# SOURCE #-} GHC.Types.Id ( isDataConWorkId_maybe, isDataConWrapId_maybe, idName, sourceTableId_maybe, uninterpTableId_maybe )
 import GHC.Types.Literal
 import GHC.Types.Tickish
 import GHC.Types.Basic
@@ -2695,7 +2695,9 @@ hasComputedIndexSyntax (Tick HpcTick{} _) = True
 hasComputedIndexSyntax (Cast body _) = hasComputedIndexSyntax body
 hasComputedIndexSyntax expr = case collectArgs expr of
   (Var fun, args@(_ : _)) ->
-    isJust (sourceTableId_maybe fun) || any hasComputedIndexSyntax args
+    isJust (sourceTableId_maybe fun)
+    || isJust (uninterpTableId_maybe fun)
+    || any hasComputedIndexSyntax args
   _ -> False
 
 lexicalCallCaseIndex :: CoreExpr -> Maybe Type
@@ -2750,7 +2752,7 @@ computedIndexExpr = nativeIndexExprWith False extra
            ; return (Cast body' (SubCo delta), mkCastTy index delta) }
     extra expr
       | (Var fun, args@(_:_)) <- collectArgs expr
-      , Just family <- sourceTableId_maybe fun
+      , Just family <- sourceTableId_maybe fun <|> uninterpTableId_maybe fun
       , let (type_args, values) = span isTypeArg args
       , Just (tys, body, family_subst, binders) <- sourceIndexHead fun family type_args
       , let (_, domains, result) = splitFunTys body
