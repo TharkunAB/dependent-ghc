@@ -6781,14 +6781,18 @@ metavariable, or a sigma type whose body is a type variable. Unify the types
 instead, as in Note [Introducing an implicit existential]. Thus an existing
 pair passes through unchanged and is not forced.
 
-The draft also asks to open an inferred C /\ ty and to assume C anywhere in
-the innermost lambda or case (rule IGiven). This is not implemented. It
-needs Givens that arrive after their implication starts, and the draft's
-Ambiguity rule needs a new kind of Given in the solver. Use withEvidence,
-discardEvidence or a match on MkCPair to use the dictionary of a pair. Since
-the draft rules open a pair before they check it, the draft would unpack and
-repack an existing pair at a qualified pair type. Unification gives the same
-type.
+Application checking ('GHC.Tc.Gen.App'), case expressions and lexical let
+bindings ('GHC.Tc.Gen.Expr'), function equations ('GHC.Tc.Gen.Match'), and
+nested constructor patterns ('GHC.Tc.Gen.Pat') also open an inferred or
+matched qualified pair @C /\\ ty@ (both under @exists@ and standalone) when
+the context demands the payload rather than a qualified pair. Opening binds
+the dictionary with 'NativeExistsQualUnpack' (or a 'ConPat' for 'MkCPair' in
+nested patterns) and passes it as a Given to the enclosing application or
+pattern implication. Combinators whose formal argument is itself @C' /\\ ty'@
+(such as 'withEvidence') and explicit 'MkCPair' patterns still receive the
+pair intact. Full enclosing-lambda hoisting of Givens and custom ambiguity
+checking (draft proposal #473 rules IGiven and Ambiguity) remain outside this
+scope.
 -}
 
 -- | Test whether an existential package has a predicative, family-free tau

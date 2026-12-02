@@ -1180,6 +1180,16 @@ zonkExpr (XExpr (NativeExistsUnpack witness payload result_ty package body))
          do { body' <- zonkLExpr body
             ; return (XExpr (NativeExistsUnpack witness' payload' result_ty' package' body')) } }
 
+zonkExpr (XExpr (NativeExistsQualUnpack ev_var payload schema result_ty pair body))
+  = do { schema' <- zonkTcTypeToTypeX schema
+       ; result_ty' <- zonkTcTypeToTypeX result_ty
+       ; pair' <- zonkLExpr pair
+       ; runZonkBndrT (do { ev_var' <- zonkEvBndrX ev_var
+                          ; payload' <- zonkIdBndrX payload
+                          ; return (ev_var', payload') }) $ \(ev_var', payload') ->
+         do { body' <- zonkLExpr body
+            ; return (XExpr (NativeExistsQualUnpack ev_var' payload' schema' result_ty' pair' body')) } }
+
 zonkExpr (XExpr (NativeCaseAlias scrut value proof result_ty body))
   = do { scrut' <- zonkLExpr scrut
        ; result_ty' <- zonkTcTypeToTypeX result_ty

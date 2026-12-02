@@ -143,11 +143,11 @@ test('RoadmapCleanUpTheLanguage', [only_ways(['normal'])], compile, [''])
 # a data declaration uses a term function declared later, and a term -> type -> term -> type chain.
 test('RoadmapDependencyAnalysis', [only_ways(['normal'])], compile_and_run, [''])
 
-# --- existential-quantification: Existential quantification (upstream: pending; this fork: Partial)
+# --- existential-quantification: Existential quantification (upstream: pending; this fork: Implemented)
 # exists a. Show a /\ a opened with withEvidence, Pack @Int with the | form, and implicit opening of a plain exists.
 test('RoadmapExistentialQuantification', [only_ways(['normal'])], compile_and_run, [''])
-# implicit opening of a qualified pair C /\ t (rule IGiven of the draft proposal #473).
-test('RoadmapExistentialQuantificationBroken', [expect_fail, only_ways(['normal'])], compile_and_run, [''])
+# implicit opening of a qualified pair C /\ t in applications.
+test('RoadmapExistentialQuantificationBroken', [only_ways(['normal'])], compile_and_run, [''])
 
 # --- unsaturated-type-families: Unsaturated type families (upstream: accepted; this fork: Implemented)
 # a %U Map takes a partially applied type family and a partially applied type synonym.
