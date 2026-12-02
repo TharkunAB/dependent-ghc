@@ -1615,10 +1615,11 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
                     -> do { (names, pats) <- mapAndUnzipM id prepare
                           ; return (PrefixCon ann pats, Just (scrut, names)) }
                   _ -> return (val_arg_pats, Nothing)
-              ; let field_tys
-                      | Just (_, _ : _) <- indexed_fields
-                      = map (scaleScaled ManyTy) (substScaledTys tenv arg_tys)
-                      | otherwise = arg_tys_scaled
+              ; field_tys <- case indexed_fields of
+                  Just (_, _ : _) ->
+                    traverse (\(Scaled _ ty) -> Scaled ManyTy <$> liftZonkM (zonkTcType ty))
+                             (substScaledTys tenv arg_tys)
+                  _ -> pure arg_tys_scaled
               ; when (case indexed_fields of Just (_, _ : _) -> True; _ -> False) $
                   tcSubMult (pe_orig penv) ManyTy pat_mult
               -- See Note [Native indexed branch evidence] in GHC.Core.

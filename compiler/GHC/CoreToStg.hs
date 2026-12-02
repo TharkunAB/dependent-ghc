@@ -19,8 +19,11 @@ import GHC.Core
 import GHC.Core.Make        ( mkImpossibleExpr )
 import GHC.Core.Utils
 import GHC.Core.Opt.Arity   ( manifestArity )
+import GHC.Core.Coercion        ( mkUnivCo )
+import GHC.Core.Coercion.Axiom  ( Role (Representational) )
 import GHC.Core.Type
-import GHC.Core.TyCo.Rep    ( Type (..), scaledThing )
+import GHC.Core.TyCo.FVs        ( anyFreeVarsOfType )
+import GHC.Core.TyCo.Rep        ( Type (..), UnivCoProvenance (PluginProv), scaledThing )
 import GHC.Core.Predicate   ( isCoVarType )
 import GHC.Core.TyCon
 import GHC.Core.DataCon
@@ -765,7 +768,20 @@ nameComputedOperands (Cast body co) = (`Cast` co) <$> nameComputedOperands body
 nameComputedOperands call = do
     let (fun, args) = collectArgs call
     (rev_binds, atoms) <- mapAccumLM name_operand [] args
-    return (mkLets (reverse rev_binds) (mkApps fun atoms))
+    if null rev_binds
+      then return call
+      else do
+        let app     = mkApps fun atoms
+            app_ty  = exprType app
+            call_ty = exprType call
+            bndrs   = bindersOfBinds rev_binds
+            -- A DepFunTy call can mention a newly named operand in app_ty.
+            -- CoreToStg erases Cast, so cast back to call_ty to keep exprType
+            -- closed over the outer Let binders.
+            body | any (\b -> anyFreeVarsOfType (== b) app_ty) bndrs
+                 = Cast app (mkUnivCo (PluginProv "CoreToStg") [] Representational app_ty call_ty)
+                 | otherwise = app
+        return (mkLets (reverse rev_binds) body)
   where
     name_operand binds arg
       | exprIsTrivial arg = return (binds, arg)

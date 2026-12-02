@@ -571,10 +571,15 @@ dsExpr (HsCase ctxt discrim matches)
   where
     indexed_row match =
       case hsLMatchPats match of
-        [L _ (ConPat { pat_con = L _ (RealDataCon con)
-                     , pat_con_ext = ConPatTc { cpt_dicts = dicts } })]
-          | Just _ <- splitNativeIndexedPatternEvidence con dicts -> True
-        _ -> False
+        [pat] -> indexed_pat (unLoc pat)
+        _     -> False
+    indexed_pat (ParPat _ p)         = indexed_pat (unLoc p)
+    indexed_pat (BangPat _ p)        = indexed_pat (unLoc p)
+    indexed_pat (XPat (CoPat _ p _)) = indexed_pat p
+    indexed_pat (ConPat { pat_con = L _ (RealDataCon con)
+                        , pat_con_ext = ConPatTc { cpt_dicts = dicts } })
+      | Just _ <- splitNativeIndexedPatternEvidence con dicts = True
+    indexed_pat _ = False
 
 -- Pepe: The binds are in scope in the body but NOT in the binding group
 --       This is to avoid silliness in breakpoints

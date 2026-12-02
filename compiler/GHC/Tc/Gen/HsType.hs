@@ -8046,16 +8046,20 @@ tcInternSynthClosedFamilyTcbs
   :: Name -> (TyCon -> Bool) -> TcM (Maybe ([TyConBinder], Kind, SynthClosedFamFlav))
   -> TcM (Maybe TyCon)
 tcInternSynthClosedFamilyTcbs fam_name valid build_spec = do
-  mb_existing <- lookupPendingSynthTyCon fam_name
-  case mb_existing of
-    Just existing -> pure (if valid existing then Just existing else Nothing)
-    Nothing -> do
-      mb_spec <- build_spec
-      case mb_spec of
-        Nothing -> pure Nothing
-        Just (tc_binders, res_kind, flav) -> do
-          tc <- mkSynthClosedFamilyTcbs fam_name tc_binders res_kind flav
-          Just <$> registerSynthTyCon tc
+  gbl <- getGblEnv
+  case lookupTypeEnv (tcg_type_env gbl) fam_name of
+    Just (ATyCon existing) -> pure (if valid existing then Just existing else Nothing)
+    _ -> do
+      mb_existing <- lookupPendingSynthTyCon fam_name
+      case mb_existing of
+        Just existing -> pure (if valid existing then Just existing else Nothing)
+        Nothing -> do
+          mb_spec <- build_spec
+          case mb_spec of
+            Nothing -> pure Nothing
+            Just (tc_binders, res_kind, flav) -> do
+              tc <- mkSynthClosedFamilyTcbs fam_name tc_binders res_kind flav
+              Just <$> registerSynthTyCon tc
 
 -- | Intern a synthesized closed 'FamilyTyCon' in the current module's
 -- 'SynthTypeState', reusing an existing entry when 'fam_name' is already bound.
