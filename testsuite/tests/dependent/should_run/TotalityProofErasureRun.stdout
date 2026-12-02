@@ -8,3 +8,6 @@ preserved:sym
 preserved:tricky
 preserved:listvoid
 preserved:absurd
+preserved:wrapper
+preserved:box
+preserved:rnf
