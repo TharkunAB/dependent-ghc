@@ -2618,6 +2618,9 @@ tcIfaceTyLit :: IfaceTyLit -> IfL TyLit
 tcIfaceTyLit (IfaceNumTyLit n) = return (NumTyLit n)
 tcIfaceTyLit (IfaceIntPrimTyLit n) = return (IntPrimTyLit n)
 tcIfaceTyLit (IfaceWordPrimTyLit n) = return (WordPrimTyLit n)
+tcIfaceTyLit (IfaceBigNatPrimTyLit n) = return (BigNatPrimTyLit n)
+tcIfaceTyLit (IfaceFloatPrimTyLit w) = return (FloatPrimTyLit w)
+tcIfaceTyLit (IfaceDoublePrimTyLit w) = return (DoublePrimTyLit w)
 tcIfaceTyLit (IfaceStrTyLit n) = return (StrTyLit (getLexicalFastString n))
 tcIfaceTyLit (IfaceCharTyLit n) = return (CharTyLit n)
 

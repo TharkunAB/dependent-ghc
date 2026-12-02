@@ -418,3 +418,6 @@ test('PatSynVisForAllFailMismatch', [grep_errmsg(r'(GHC-[0-9]{5})', [1])], compi
 test('DependentUnliftedKindsMismatch',
      [only_ways(['normal']), grep_errmsg(r'(GHC-[0-9]{5})', [1])],
      compile_fail, [''])
+test('DependentPromotedLiteralsFail',
+     [only_ways(['normal']), grep_errmsg(r'(GHC-[0-9]{5})', [1])],
+     compile_fail, [''])

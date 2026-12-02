@@ -143,6 +143,7 @@ import GHC.Utils.Binary
 import Control.DeepSeq
 import Data.Coerce
 import qualified Data.Data as Data hiding ( TyCon )
+import Data.Word ( Word32, Word64 )
 import Data.IORef ( IORef )   -- for CoercionHole
 
 import qualified Data.Monoid as M
@@ -428,8 +429,11 @@ data TyLit
   = NumTyLit Integer
   | StrTyLit FastString
   | CharTyLit Char
-  | IntPrimTyLit Integer  -- ^ A signed machine integer of kind @Int#@.
-  | WordPrimTyLit Integer -- ^ An unsigned machine integer of kind @Word#@.
+  | IntPrimTyLit Integer    -- ^ A signed machine integer of kind @Int#@.
+  | WordPrimTyLit Integer   -- ^ An unsigned machine integer of kind @Word#@.
+  | BigNatPrimTyLit Integer -- ^ A nonnegative big natural of kind @ByteArray#@ (@BigNat#@).
+  | FloatPrimTyLit Word32   -- ^ An IEEE-754 binary32 bit pattern of kind @Float#@.
+  | DoublePrimTyLit Word64  -- ^ An IEEE-754 binary64 bit pattern of kind @Double#@.
   deriving (Eq, Data.Data)
 
 -- Non-determinism arises due to uniqCompareFS
@@ -447,14 +451,20 @@ cmpTyLitWith w (StrTyLit  x) (StrTyLit  y) = compare (w x) (w y)
 cmpTyLitWith _ (CharTyLit x) (CharTyLit y) = compare x y
 cmpTyLitWith _ (IntPrimTyLit x) (IntPrimTyLit y) = compare x y
 cmpTyLitWith _ (WordPrimTyLit x) (WordPrimTyLit y) = compare x y
+cmpTyLitWith _ (BigNatPrimTyLit x) (BigNatPrimTyLit y) = compare x y
+cmpTyLitWith _ (FloatPrimTyLit x) (FloatPrimTyLit y) = compare x y
+cmpTyLitWith _ (DoublePrimTyLit x) (DoublePrimTyLit y) = compare x y
 cmpTyLitWith _ a b = compare (tag a) (tag b)
   where
     tag :: TyLit -> Int
-    tag NumTyLit{}  = 0
-    tag StrTyLit{}  = 1
-    tag CharTyLit{} = 2
-    tag IntPrimTyLit{} = 3
-    tag WordPrimTyLit{} = 4
+    tag NumTyLit{}        = 0
+    tag StrTyLit{}        = 1
+    tag CharTyLit{}       = 2
+    tag IntPrimTyLit{}    = 3
+    tag WordPrimTyLit{}   = 4
+    tag BigNatPrimTyLit{} = 5
+    tag FloatPrimTyLit{}  = 6
+    tag DoublePrimTyLit{} = 7
 
 instance Outputable TyLit where
    ppr = pprTyLit

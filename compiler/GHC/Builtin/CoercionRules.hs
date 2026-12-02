@@ -14,7 +14,11 @@ import GHC.Prelude
 
 import GHC.Builtin.Modules (gHC_INTERNAL_TYPENATS)
 import GHC.Builtin.WiredIn.TypeLits (typeNatCoAxiomRules)
-import GHC.Builtin.WiredIn.Types (promotedTupleDataCon, tupleTyCon)
+import GHC.Builtin.WiredIn.Types
+  ( doubleDataCon, doubleTy, floatDataCon, floatTy, intDataCon, intTy
+  , integerIPDataCon, integerISDataCon, integerTy, naturalTy
+  , promotedTupleDataCon, tupleTyCon, wordDataCon, wordTy )
+import GHC.Float ( castDoubleToWord64, castFloatToWord32 )
 import GHC.Core (ScopedDictResolution(..), nativeClassSelectorTys, projectUniqueClassDict)
 import GHC.Core.Coercion (classAppCongRule, existsCoRule, matchableAppProjectionRule, mkNomReflCo, mkSymCo)
 import GHC.Core.Coercion.Axiom
@@ -22,7 +26,7 @@ import GHC.Core.DataCon
   ( DataCon, HsImplBang(..), dataConImplBangs, dataConName, dataConOrigArgTys, dataConTyCon
   , dataConUnivTyVars, dataConInstOrigArgTys
   , dataConRepArgBinders, isVanillaDataCon )
-import GHC.Core.TyCo.Rep (Coercion(AxiomCo), Scaled(..), Type(ClassAppTy, TermVarTy, TyVarTy, TyConApp), scaledThing)
+import GHC.Core.TyCo.Rep (Coercion(AxiomCo), Scaled(..), Type(ClassAppTy, LitTy, TermVarTy, TyVarTy, TyConApp), TyLit(..), scaledThing)
 import GHC.Core.TyCo.Compare
   ( eqType, eqTypeX, eqTypes, eqVarBndrs, eqScopedSigmaClosures, eqScopedLambdaClosures
   , eqInstantiatedScopedClosures )
@@ -197,26 +201,60 @@ validFromNaturalNumStep lhs rhs
   , nameModule_maybe (tyConName fam_tc) == Just gHC_INTERNAL_TYPENATS
   , Just k <- isNumLitTy lit_ty
   , k >= 0
-  , Just (tc, []) <- splitTyConApp_maybe target
-  , isNativeIndexType target
-  , not (isGadtSyntaxTyCon tc)
-  , [c1, c2] <- tyConDataCons tc
-  , Just (con_tc, con_args) <- splitTyConApp_maybe rhs
-  , Just con <- isPromotedDataCon_maybe con_tc
-  , let other = if con == c1 then c2 else c1
-  , con == c1 || con == c2
-  = if k == 0
-      then null con_args
-           && null (dataConOrigArgTys con)
-           && is_unary_peano tc other
-      else case con_args of
-             [arg_ty] ->
-               is_unary_peano tc con
-               && null (dataConOrigArgTys other)
-               && arg_ty `eqType` mkTyConApp fam_tc [target, mkNumLitTy (k - 1)]
-             _ -> False
+  = valid_builtin target k rhs || valid_peano fam_tc target k rhs
   | otherwise = False
   where
+    valid_builtin target k rhs_ty
+      | target `eqType` naturalTy
+      = rhs_ty `eqType` mkNumLitTy k
+      | target `eqType` intTy
+      , Just (con_tc, [LitTy (IntPrimTyLit n)]) <- splitTyConApp_maybe rhs_ty
+      , isPromotedDataCon_maybe con_tc == Just intDataCon
+      = n == k || (k >= 2^(31 :: Int)
+                   && ((k - n) `rem` (2^(64 :: Int)) == 0 || (k - n) `rem` (2^(32 :: Int)) == 0))
+      | target `eqType` wordTy
+      , Just (con_tc, [LitTy (WordPrimTyLit w)]) <- splitTyConApp_maybe rhs_ty
+      , isPromotedDataCon_maybe con_tc == Just wordDataCon
+      = w == k || (k >= 2^(32 :: Int)
+                   && ((k - w) `rem` (2^(64 :: Int)) == 0 || (k - w) `rem` (2^(32 :: Int)) == 0))
+      | target `eqType` integerTy
+      = case splitTyConApp_maybe rhs_ty of
+          Just (con_tc, [LitTy (IntPrimTyLit n)])
+            | isPromotedDataCon_maybe con_tc == Just integerISDataCon -> n == k
+          Just (con_tc, [LitTy (BigNatPrimTyLit n)])
+            | isPromotedDataCon_maybe con_tc == Just integerIPDataCon -> n == k && k >= 2^(31 :: Int)
+          _ -> False
+      | target `eqType` doubleTy
+      , Just (con_tc, [LitTy (DoublePrimTyLit w)]) <- splitTyConApp_maybe rhs_ty
+      , isPromotedDataCon_maybe con_tc == Just doubleDataCon
+      = w == castDoubleToWord64 (fromInteger k)
+      | target `eqType` floatTy
+      , Just (con_tc, [LitTy (FloatPrimTyLit w)]) <- splitTyConApp_maybe rhs_ty
+      , isPromotedDataCon_maybe con_tc == Just floatDataCon
+      = w == castFloatToWord32 (fromInteger k)
+      | otherwise = False
+
+    valid_peano fam_tc target k rhs_ty
+      | Just (tc, []) <- splitTyConApp_maybe target
+      , isNativeIndexType target
+      , not (isGadtSyntaxTyCon tc)
+      , [c1, c2] <- tyConDataCons tc
+      , Just (con_tc, con_args) <- splitTyConApp_maybe rhs_ty
+      , Just con <- isPromotedDataCon_maybe con_tc
+      , let other = if con == c1 then c2 else c1
+      , con == c1 || con == c2
+      = if k == 0
+          then null con_args
+               && null (dataConOrigArgTys con)
+               && is_unary_peano tc other
+          else case con_args of
+                 [arg_ty] ->
+                   is_unary_peano tc con
+                   && null (dataConOrigArgTys other)
+                   && arg_ty `eqType` mkTyConApp fam_tc [target, mkNumLitTy (k - 1)]
+                 _ -> False
+      | otherwise = False
+
     is_unary_peano tc succ_con
       | [Scaled _ field] <- dataConOrigArgTys succ_con
       , [HsLazy] <- dataConImplBangs succ_con

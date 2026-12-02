@@ -65,7 +65,7 @@ import qualified GHC.Core as Core
 import GHC.Core.Dependent ( hasNativeDependentExpr, hasScopedDictionaryType
                           , supportsQuickLookType )
 import GHC.Core.FamInstEnv ( reduceTyFamApp_maybe )
-import GHC.Core.Make ( mkCharExpr, mkCoreTup, mkNaturalExpr )
+import GHC.Core.Make ( mkCharExpr, mkCoreTup, mkIntegerExpr, mkNaturalExpr )
 import GHC.Core.Multiplicity ( mkMultMul )
 import GHC.Core.Reduction ( Reduction(..), mkReduction )
 import GHC.Core.Utils ( applyTypeToArgs, exprType, isVacuousRetainedBinder )
@@ -83,7 +83,7 @@ import GHC.Core.UsageEnv ( UsageEnv, popUE, singleUsageUE, zeroUE )
 import GHC.Core.Coercion
 import GHC.Core.Coercion.Axiom (coAxiomBranches, coAxBranchLHS, coAxBranchRHS, coAxBranchCoVars, fromBranches)
 
-import GHC.Builtin.WiredIn.Types ( charTy, eqClass, heqClass, intDataCon, integerISDataCon, integerTy, intTy, matchabilityTy, multiplicityTy, runtimeRepTy, nilDataCon, consDataCon, mkListTy, tupleDataCon, unitDataCon, unmatchableDataConTy, wordDataCon, wordTy )
+import GHC.Builtin.WiredIn.Types ( charTy, doubleDataCon, doubleTy, eqClass, floatDataCon, floatTy, heqClass, intDataCon, integerTy, intTy, matchabilityTy, multiplicityTy, runtimeRepTy, nilDataCon, consDataCon, mkListTy, tupleDataCon, unitDataCon, unmatchableDataConTy, wordDataCon, wordTy )
 import GHC.Builtin.PrimOps( tagToEnumKey )
 import GHC.Builtin.KnownKeys
 import GHC.Builtin.KnownOccs ( composeIdOcc, fromIntegerClassOpOcc )
@@ -110,8 +110,8 @@ import GHC.Types.Unique ( getKey )
 import GHC.Types.Name.Reader
 import GHC.Types.SrcLoc
 import GHC.Types.SourceText ( SourceText(NoSourceText) )
-import GHC.Types.Literal ( litValue, mkLitIntWrap, mkLitWordWrap )
-import GHC.Platform ( platformInIntRange )
+import GHC.Types.Literal ( Literal(LitFloating), litValue, mkLitDouble, mkLitFloat, mkLitIntWrap, mkLitWordWrap )
+import GHC.Types.Literal.Floating ( LitFloatingType(..), doubleToLitFloating, floatToLitFloating )
 import GHC.Types.Var.Env  ( emptyTidyEnv, mkInScopeSet )
 
 import GHC.Data.Maybe
@@ -4721,8 +4721,17 @@ tcExprToRetainedCore mode0 lexpr0 = runMaybeT (go mode0 lexpr0)
       HsLit _ (XLit (HsInteger _ n ty))
         | RCM_RetainedArg <- mode, ty `tcEqType` integerTy -> do
             platform <- liftMaybeT getPlatform
-            guard (platformInIntRange platform n)
-            return (Core.mkConApp integerISDataCon [Core.Lit (mkLitIntWrap platform n)], [], [])
+            return (mkIntegerExpr platform n, [], [])
+      HsLit _ (HsWordPrim _ w)
+        | RCM_RetainedArg <- mode -> do
+            platform <- liftMaybeT getPlatform
+            return (Core.Lit (mkLitWordWrap platform w), [], [])
+      HsLit _ (HsFloatPrim _ fl)
+        | RCM_RetainedArg <- mode ->
+            return (Core.Lit (mkLitFloat (rationalFromFractionalLit fl)), [], [])
+      HsLit _ (HsDoublePrim _ fl)
+        | RCM_RetainedArg <- mode ->
+            return (Core.Lit (mkLitDouble (rationalFromFractionalLit fl)), [], [])
       HsOverLit _ (OverLit { ol_ext = OverLitTc { ol_rebindable = False
                                                 , ol_witness = witness
                                                 , ol_type = result_ty }
@@ -6016,14 +6025,57 @@ tcRetainedNumeral domain from n = do
     else if domain `tcEqType` integerTy
     then do
       platform <- getPlatform
-      unless (platformInIntRange platform n) unverified
       wantRetainedMethod sel dfun
-      let lit = mkLitIntWrap platform n
-      return (Core.mkConApp integerISDataCon [Core.Lit lit],
+      return (mkIntegerExpr platform n,
               noLocA (HsLit noExtField (XLit (HsInteger NoSourceText n integerTy))))
+    else if domain `tcEqType` doubleTy
+    then do
+      wantRetainedMethod sel dfun
+      let d = fromInteger n :: Double
+          d_con = noLocA (XExpr (ConLikeTc (RealDataCon doubleDataCon)))
+          d_lit = noLocA (HsLit noExtField (HsDoublePrim noExtField (mkFractionalLitFromInteger (n < 0) (abs n))))
+      return (Core.mkConApp doubleDataCon [Core.Lit (LitFloating LitDouble (doubleToLitFloating d))],
+              noLocA (HsApp noExtField d_con d_lit))
+    else if domain `tcEqType` floatTy
+    then do
+      wantRetainedMethod sel dfun
+      let f = fromInteger n :: Float
+          f_con = noLocA (XExpr (ConLikeTc (RealDataCon floatDataCon)))
+          f_lit = noLocA (HsLit noExtField (HsFloatPrim noExtField (mkFractionalLitFromInteger (n < 0) (abs n))))
+      return (Core.mkConApp floatDataCon [Core.Lit (LitFloating LitFloat (floatToLitFloating f))],
+              noLocA (HsApp noExtField f_con f_lit))
     else do
       (zero, succ_con) <- maybe unverified return (sourceLiteralCons_maybe dfun sel)
       buildRetainedNumeral dfun sel zero succ_con n
+
+-- | Elaborate a fractional literal at a known retained Double or Float domain.
+tcRetainedFractional :: Type -> Name -> FractionalLit GhcRn -> TcM (Core.CoreExpr, LHsExpr GhcTc)
+tcRetainedFractional domain from fl = do
+  let unverified :: TcM a
+      unverified = failWithTc (TcRnRetainedQuantificationError (RetainedLiteralConversion from domain))
+  sel <- tcLookupIdMaybe from >>= maybe unverified return
+  cls <- case isClassOpId_maybe sel of
+    Just cls | cls `hasKey` fractionalClassKey, noFreeVarsOfType domain -> return cls
+    _ -> unverified
+  dfun <- tcRetainedDFun from sel cls domain >>= maybe unverified return
+  let fl_tc = convertFractionalLit fl
+  if domain `tcEqType` doubleTy
+    then do
+      wantRetainedMethod sel dfun
+      let d = fromRational (rationalFromFractionalLit fl) :: Double
+          d_con = noLocA (XExpr (ConLikeTc (RealDataCon doubleDataCon)))
+          d_lit = noLocA (HsLit noExtField (HsDoublePrim noExtField fl_tc))
+      return (Core.mkConApp doubleDataCon [Core.Lit (LitFloating LitDouble (doubleToLitFloating d))],
+              noLocA (HsApp noExtField d_con d_lit))
+    else if domain `tcEqType` floatTy
+    then do
+      wantRetainedMethod sel dfun
+      let f = fromRational (rationalFromFractionalLit fl) :: Float
+          f_con = noLocA (XExpr (ConLikeTc (RealDataCon floatDataCon)))
+          f_lit = noLocA (HsLit noExtField (HsFloatPrim noExtField fl_tc))
+      return (Core.mkConApp floatDataCon [Core.Lit (LitFloating LitFloat (floatToLitFloating f))],
+              noLocA (HsApp noExtField f_con f_lit))
+    else unverified
 
 -- | Build the Core index and checked constructor expression from a nonnegative conversion.
 buildRetainedNumeral :: Id -> Id -> DataCon -> DataCon -> Integer
@@ -6730,13 +6782,17 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
                   ; return (foldr cons_c nil_c chars, expanded) }
           HsOverLit _ (OverLit OverLitRn{ol_from_fun = L _ from} (HsIntegral lit))
             | let n = il_value lit
-            , n >= 0 || expected `tcEqType` intTy || expected `tcEqType` wordTy || expected `tcEqType` integerTy
+            , n >= 0 || expected `tcEqType` intTy || expected `tcEqType` wordTy
+              || expected `tcEqType` integerTy
+              || expected `tcEqType` doubleTy || expected `tcEqType` floatTy
             -> do { (core, generated) <- tcRetainedNumeral expected from n
                   ; return (core, L loc (XExpr (ExpandedThingTc (HSE (ExprCtxt expr) generated)))) }
           -- A negated boxed numeral. See Note [Int literals in types] in GHC.Tc.Gen.HsType.
           NegApp _ (L _ (HsOverLit _ (OverLit OverLitRn{ol_from_fun = L _ from} (HsIntegral lit))))
                    (SyntaxExprRn (HsVar _ neg))
-            | expected `tcEqType` intTy || expected `tcEqType` wordTy || expected `tcEqType` integerTy
+            | expected `tcEqType` intTy || expected `tcEqType` wordTy
+              || expected `tcEqType` integerTy
+              || expected `tcEqType` doubleTy || expected `tcEqType` floatTy
             -> do { let neg_name = unLocWithUserRdr neg
                   ; mb_neg <- tcLookupIdMaybe neg_name
                   ; case mb_neg >>= isClassOpId_maybe of
@@ -6744,6 +6800,21 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
                       _ -> failWithTc $ TcRnRetainedQuantificationError
                              (RetainedLiteralConversion neg_name expected)
                   ; (core, generated) <- tcRetainedNumeral expected from (negate (il_value lit))
+                  ; return (core, L loc (XExpr (ExpandedThingTc (HSE (ExprCtxt expr) generated)))) }
+          HsOverLit _ (OverLit OverLitRn{ol_from_fun = L _ from} (HsFractional fl))
+            | expected `tcEqType` doubleTy || expected `tcEqType` floatTy
+            -> do { (core, generated) <- tcRetainedFractional expected from fl
+                  ; return (core, L loc (XExpr (ExpandedThingTc (HSE (ExprCtxt expr) generated)))) }
+          NegApp _ (L _ (HsOverLit _ (OverLit OverLitRn{ol_from_fun = L _ from} (HsFractional fl))))
+                   (SyntaxExprRn (HsVar _ neg))
+            | expected `tcEqType` doubleTy || expected `tcEqType` floatTy
+            -> do { let neg_name = unLocWithUserRdr neg
+                  ; mb_neg <- tcLookupIdMaybe neg_name
+                  ; case mb_neg >>= isClassOpId_maybe of
+                      Just cls | cls `hasKey` numClassKey -> pure ()
+                      _ -> failWithTc $ TcRnRetainedQuantificationError
+                             (RetainedLiteralConversion neg_name expected)
+                  ; (core, generated) <- tcRetainedFractional expected from (negateFractionalLit fl)
                   ; return (core, L loc (XExpr (ExpandedThingTc (HSE (ExprCtxt expr) generated)))) }
           ExprWithTySig _ operand sig
             | isCompleteHsSig sig -> do
@@ -6754,7 +6825,18 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
                     cast_err = failWithTc $ TcRnRetainedQuantificationError
                                  (RetainedIndexArgumentCast annotated expected')
                     is_num_lit = case unLoc (stripParensLHsExpr operand) of
-                      HsOverLit _ (OverLit _ (HsIntegral lit)) -> il_value lit >= 0
+                      HsOverLit _ (OverLit _ (HsIntegral lit)) ->
+                        il_value lit >= 0 || annotated `tcEqType` intTy || annotated `tcEqType` wordTy
+                          || annotated `tcEqType` integerTy
+                          || annotated `tcEqType` doubleTy || annotated `tcEqType` floatTy
+                      HsOverLit _ (OverLit _ (HsFractional _)) ->
+                        annotated `tcEqType` doubleTy || annotated `tcEqType` floatTy
+                      NegApp _ (L _ (HsOverLit _ (OverLit _ (HsIntegral _)))) _ ->
+                        annotated `tcEqType` intTy || annotated `tcEqType` wordTy
+                          || annotated `tcEqType` integerTy
+                          || annotated `tcEqType` doubleTy || annotated `tcEqType` floatTy
+                      NegApp _ (L _ (HsOverLit _ (OverLit _ (HsFractional _)))) _ ->
+                        annotated `tcEqType` doubleTy || annotated `tcEqType` floatTy
                       _ -> False
                 if is_num_lit
                   then do

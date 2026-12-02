@@ -66,6 +66,7 @@ import GHC.Core.TyCo.Rep
 import GHC.Core.TyCo.Tidy (tidyOpenTypes, tidyOpenTypesX)
 import GHC.Core.TyCon
 import GHC.Core.Type
+import GHC.Float (castWord32ToFloat, castWord64ToDouble)
 import GHC.Hs
 import GHC.Types.Basic (DefMethSpec (..), TupleSort (..))
 import GHC.Types.Id (idType, setIdType)
@@ -94,7 +95,7 @@ import Haddock.GhcUtils (defaultRuntimeRepVars, mkEmptySigType, orderedFVs, repa
 import Haddock.Interface.RenameType
 import Haddock.Types
 
-import GHC.Data.FastString (fastStringToShortText, mkFastStringShortText)
+import GHC.Data.FastString (fastStringToShortText, mkFastString, mkFastStringShortText)
 
 -- | Whether or not to default 'RuntimeRep' variables to 'LiftedRep'. Check
 -- out Note [Defaulting RuntimeRep variables] in GHC.Iface.Type for the
@@ -1439,6 +1440,19 @@ Remarks:
 
 synifyTyLit :: TyLit -> HsLit GhcRn
 synifyTyLit (NumTyLit n) = HsNatural noExtField (mkIntegralLit n)
+synifyTyLit (IntPrimTyLit n) = HsIntPrim NoSourceText n
+synifyTyLit (WordPrimTyLit n) = HsWordPrim NoSourceText n
+synifyTyLit (BigNatPrimTyLit n) = HsNatural noExtField (mkIntegralLit n)
+synifyTyLit (FloatPrimTyLit w) =
+  let f = castWord32ToFloat w
+  in if isNaN f || isInfinite f
+       then HsString NoSourceText (fastStringToShortText (mkFastString (show f ++ "#")))
+       else HsFloatPrim noExtField (mkFractionalLitFromRational (toRational f))
+synifyTyLit (DoublePrimTyLit w) =
+  let d = castWord64ToDouble w
+  in if isNaN d || isInfinite d
+       then HsString NoSourceText (fastStringToShortText (mkFastString (show d ++ "##")))
+       else HsDoublePrim noExtField (mkFractionalLitFromRational (toRational d))
 synifyTyLit (StrTyLit s) = HsString NoSourceText (fastStringToShortText s)
 synifyTyLit (CharTyLit c) = HsChar NoSourceText c
 

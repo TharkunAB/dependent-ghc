@@ -710,9 +710,12 @@ kindIsTypeable (TyConApp tc args)
   = do { tc_ok <- tyConIsTypeable tc
        ; if tc_ok then allM kindIsTypeable args else return False }
 kindIsTypeable (ForAllTy{})         = return False
-kindIsTypeable (LitTy IntPrimTyLit{}) = return False
-kindIsTypeable (LitTy WordPrimTyLit{}) = return False
-kindIsTypeable (LitTy _)            = return True
+kindIsTypeable (LitTy IntPrimTyLit{})    = return False
+kindIsTypeable (LitTy WordPrimTyLit{})   = return False
+kindIsTypeable (LitTy BigNatPrimTyLit{}) = return False
+kindIsTypeable (LitTy FloatPrimTyLit{})  = return False
+kindIsTypeable (LitTy DoublePrimTyLit{}) = return False
+kindIsTypeable (LitTy _)                 = return True
 kindIsTypeable (CastTy{})           = return False
   -- See Note [Typeable instances for casted types]
 kindIsTypeable (CoercionTy{})       = return False
@@ -907,6 +910,15 @@ mkKindRepRhs stuff@(Stuff {..}) in_scope = new_kind_rep_shortcut
 
     new_kind_rep ki@(LitTy WordPrimTyLit{})
       = pprPanic "mkKindRepRhs: unsupported primitive Word# literal" (ppr ki)
+
+    new_kind_rep ki@(LitTy BigNatPrimTyLit{})
+      = pprPanic "mkKindRepRhs: unsupported primitive BigNat# literal" (ppr ki)
+
+    new_kind_rep ki@(LitTy FloatPrimTyLit{})
+      = pprPanic "mkKindRepRhs: unsupported primitive Float# literal" (ppr ki)
+
+    new_kind_rep ki@(LitTy DoublePrimTyLit{})
+      = pprPanic "mkKindRepRhs: unsupported primitive Double# literal" (ppr ki)
 
     -- See Note [Typeable instances for casted types]
     new_kind_rep (CastTy ty co)

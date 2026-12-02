@@ -437,3 +437,6 @@ test('PatSynVisForAll', normal, compile, ['-O2 -dcore-lint'])
 test('DependentUnliftedKinds',
      [only_ways(['normal']), extra_files(['DependentUnliftedKindsProvider.hs'])],
      multimod_compile, ['DependentUnliftedKinds', '-v0 -O2 -dcore-lint'])
+test('DependentPromotedLiterals',
+     [only_ways(['normal']), extra_files(['DependentPromotedLiteralsProvider.hs'])],
+     multimod_compile, ['DependentPromotedLiterals', '-v0 -O2 -dcore-lint'])

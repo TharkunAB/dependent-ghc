@@ -61,7 +61,10 @@ import GHC.Core.FVs (exprSomeFreeVarsList)
 import GHC.Core.InstEnv (instanceDFunId, lookupUniqueInstEnv)
 import GHC.Core.Make
   ( mkCharExpr, mkConsExpr, mkCoreApp, mkCoreApps, mkCoreConWrapApps
-  , mkIntExpr, mkIntegerExpr, mkListExpr, mkNaturalExpr, mkWordExpr )
+  , mkDoubleExpr, mkFloatExpr, mkIntExpr, mkIntegerExpr, mkListExpr, mkNaturalExpr, mkWordExpr )
+import GHC.Types.Literal.Floating ( doubleToLitFloating, floatToLitFloating )
+import Data.Word ( Word32, Word64 )
+import GHC.Float ( castDoubleToWord64, castFloatToWord32, castWord32ToFloat, castWord64ToDouble )
 import GHC.Platform ( Platform, platformInIntRange, platformInWordRange )
 import GHC.Core.Predicate (getClassPredTys_maybe)
 import GHC.Core.Rules (RuleEnv, emptyRuleEnv, getRules)
@@ -214,10 +217,12 @@ tcDecodeClosedCallOperand owner operand = do
     decodeScalar _ ClosedChar ty = mkCharExpr <$> isCharLitTy ty
     decodeScalar platform ClosedInt ty = mkIntExpr platform <$> closedIntLitTy ty
     decodeScalar platform ClosedWord ty = mkWordExpr platform <$> closedWordLitTy ty
-    decodeScalar platform ClosedInteger ty = do
-      n <- closedIntegerLitTy ty
-      guard (platformInIntRange platform n)
-      pure (mkIntegerExpr platform n)
+    decodeScalar platform ClosedInteger ty =
+      mkIntegerExpr platform <$> closedIntegerLitTy ty
+    decodeScalar _ ClosedDouble ty =
+      mkDoubleExpr . doubleToLitFloating . castWord64ToDouble <$> closedDoubleLitTy ty
+    decodeScalar _ ClosedFloat ty =
+      mkFloatExpr . floatToLitFloating . castWord32ToFloat <$> closedFloatLitTy ty
     decodeScalar _ ClosedBool ty = do
       (tc, []) <- splitTyConApp_maybe ty
       con <- isPromotedDataCon_maybe tc
@@ -228,6 +233,7 @@ tcDecodeClosedCallOperand owner operand = do
 -- See Note [Int values in closed calls].
 data ClosedCallScalar
   = ClosedNatural | ClosedChar | ClosedBool | ClosedInt | ClosedWord | ClosedInteger
+  | ClosedDouble | ClosedFloat
 
 -- | Value shapes supported in both directions by the closed-call evaluator.
 data ClosedCallShape
@@ -283,6 +289,8 @@ closedScalarKind ClosedBool = boolTy
 closedScalarKind ClosedInt = intTy
 closedScalarKind ClosedWord = wordTy
 closedScalarKind ClosedInteger = integerTy
+closedScalarKind ClosedDouble = doubleTy
+closedScalarKind ClosedFloat = floatTy
 
 -- | The value of an Int in a type, 'I# n#.
 -- See Note [Int values in closed calls].
@@ -311,19 +319,47 @@ closedWordTy platform w
   = Just (mkPromotedDataConApp wordDataCon [LitTy (WordPrimTyLit w)])
   | otherwise = Nothing
 
--- | The value of a small Integer in a type, 'IS n#.
+-- | The value of an Integer in a type ('IS n#, 'IP bn, or 'IN bn).
 closedIntegerLitTy :: Type -> Maybe Integer
-closedIntegerLitTy ty = do
-  (tc, [LitTy (IntPrimTyLit n)]) <- splitTyConApp_maybe ty
-  con <- isPromotedDataCon_maybe tc
-  n <$ guard (con == integerISDataCon)
+closedIntegerLitTy ty = case splitTyConApp_maybe ty of
+  Just (tc, [LitTy (IntPrimTyLit n)])
+    | Just con <- isPromotedDataCon_maybe tc, con == integerISDataCon -> Just n
+  Just (tc, [LitTy (BigNatPrimTyLit n)])
+    | Just con <- isPromotedDataCon_maybe tc, con == integerIPDataCon -> Just n
+    | Just con <- isPromotedDataCon_maybe tc, con == integerINDataCon -> Just (negate n)
+  _ -> Nothing
 
--- | The type of a small Integer value, 'IS n#, within target Int range.
+-- | The type of an Integer value ('IS n#, 'IP bn, or 'IN bn).
 closedIntegerTy :: Platform -> Integer -> Maybe Type
 closedIntegerTy platform n
   | platformInIntRange platform n
   = Just (mkPromotedDataConApp integerISDataCon [LitTy (IntPrimTyLit n)])
-  | otherwise = Nothing
+  | n < 0
+  = Just (mkPromotedDataConApp integerINDataCon [LitTy (BigNatPrimTyLit (negate n))])
+  | otherwise
+  = Just (mkPromotedDataConApp integerIPDataCon [LitTy (BigNatPrimTyLit n)])
+
+-- | The IEEE-754 bit pattern of a Double in a type, 'D# d##.
+closedDoubleLitTy :: Type -> Maybe Word64
+closedDoubleLitTy ty = do
+  (tc, [LitTy (DoublePrimTyLit w)]) <- splitTyConApp_maybe ty
+  con <- isPromotedDataCon_maybe tc
+  w <$ guard (con == doubleDataCon)
+
+-- | The type of a Double value, 'D# d##.
+closedDoubleTy :: Double -> Type
+closedDoubleTy d = mkPromotedDataConApp doubleDataCon [LitTy (DoublePrimTyLit (castDoubleToWord64 d))]
+
+-- | The IEEE-754 bit pattern of a Float in a type, 'F# f#.
+closedFloatLitTy :: Type -> Maybe Word32
+closedFloatLitTy ty = do
+  (tc, [LitTy (FloatPrimTyLit w)]) <- splitTyConApp_maybe ty
+  con <- isPromotedDataCon_maybe tc
+  w <$ guard (con == floatDataCon)
+
+-- | The type of a Float value, 'F# f#.
+closedFloatTy :: Float -> Type
+closedFloatTy f = mkPromotedDataConApp floatDataCon [LitTy (FloatPrimTyLit (castFloatToWord32 f))]
 
 {- Note [Int values in closed calls]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -709,6 +745,8 @@ closedScalar ty
   | ty `tcEqType` intTy = Just ClosedInt
   | ty `tcEqType` wordTy = Just ClosedWord
   | ty `tcEqType` integerTy = Just ClosedInteger
+  | ty `tcEqType` doubleTy = Just ClosedDouble
+  | ty `tcEqType` floatTy = Just ClosedFloat
   | otherwise = Nothing
 
 ordinaryClosedTyCon :: TyCon -> [Type] -> Bool
@@ -1589,6 +1627,8 @@ decodeClosedCallResult platform (ClosedCodec shape nodes) rendered = case shape 
       ClosedInt -> decodeLiteral scalar is_list (Just . closedIntTy)
       ClosedWord -> decodeLiteral scalar is_list (closedWordTy platform)
       ClosedInteger -> decodeLiteral scalar is_list (closedIntegerTy platform)
+      ClosedDouble -> decodeLiteral scalar is_list (Just . closedDoubleTy)
+      ClosedFloat -> decodeLiteral scalar is_list (Just . closedFloatTy)
 
     promoteBool b = mkTyConTy (if b then promotedTrueDataCon else promotedFalseDataCon)
 

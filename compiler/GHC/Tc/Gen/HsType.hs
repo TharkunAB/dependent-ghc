@@ -182,6 +182,7 @@ import Language.Haskell.Syntax.Text (unpackHText)
 
 import GHC.Types.Literal (litValue, mkLitIntWrap, mkLitWordWrap)
 import GHC.Platform (platformInIntRange)
+import GHC.Float (castDoubleToWord64, castFloatToWord32)
 import GHC.Types.Id ( idName, isClassOpId_maybe, isRecordSelector, mkLocalId, mkSysLocalM, setInlinePragma, sourceTableId_maybe, sourceTableKeepsExecutable )
 import GHC.Types.Id.Info ( IdDetails(SourceTableId) )
 import GHC.Types.InlinePragma ( InlineSpec(NoInline), neverInlinePragma, setInlinePragmaSpec )
@@ -3149,7 +3150,9 @@ explicitListElementKind (Check expected) = do
   pure $ case splitTyConApp_maybe target of
     Just (tc, [element])
       | enabled, tc == listTyCon
-      , element `tcEqType` intTy || element `tcEqType` wordTy || element `tcEqType` integerTy
+      , element `tcEqType` intTy || element `tcEqType` wordTy
+        || element `tcEqType` integerTy
+        || element `tcEqType` doubleTy || element `tcEqType` floatTy
       -> Just element
     _ -> Nothing
 explicitListElementKind (Infer _) = pure Nothing
@@ -3173,6 +3176,12 @@ tc_hs_lit_ty mode rn_ty (HsNatural _ lit) exp_kind
            converted <- if n < 0 then pure Nothing else tcConvertedNumeral mode exp_kind raw
            let ty = fromMaybe raw converted
            checkExpKind mode rn_ty ty (typeKind ty) exp_kind
+tc_hs_lit_ty mode rn_ty lit@(HsDouble _ fl) exp_kind
+  = do { native <- xoptM LangExt.DependentTypes
+       ; if not native
+           then failWithTc (TcRnUnpromotableLit lit)
+           else do { (ty, kind) <- tcBoxedFractional exp_kind fl
+                   ; checkExpKind mode rn_ty ty kind exp_kind } }
 tc_hs_lit_ty mode rn_ty (HsString _ s) exp_kind
   = do list <- tcStringListLiteral exp_kind
        if list
@@ -3202,7 +3211,27 @@ tc_hs_lit_ty mode rn_ty lit exp_kind
       Just (\platform -> IntPrimTyLit (litValue (mkLitIntWrap platform n)), intPrimTy)
     prim_lit (HsWordPrim _ n) =
       Just (\platform -> WordPrimTyLit (litValue (mkLitWordWrap platform n)), wordPrimTy)
+    prim_lit (HsFloatPrim _ fl) =
+      let bits = castFloatToWord32 (fromRational (rationalFromFractionalLit fl))
+      in Just (\_ -> FloatPrimTyLit bits, floatPrimTy)
+    prim_lit (HsDoublePrim _ fl) =
+      let bits = castDoubleToWord64 (fromRational (rationalFromFractionalLit fl))
+      in Just (\_ -> DoublePrimTyLit bits, doublePrimTy)
     prim_lit _ = Nothing
+
+-- | Elaborate a fractional literal at kind Float when expected, or Double
+-- otherwise (including unconstrained kind metavariables such as @Proxy 2.5@).
+tcBoxedFractional :: ExpKind -> FractionalLit GhcRn -> TcM (Type, Kind)
+tcBoxedFractional exp_kind fl = do
+  let r = rationalFromFractionalLit fl
+  is_float <- case exp_kind of
+    Check expected -> (`tcEqType` floatTy) <$> liftZonkM (zonkTcType expected)
+    Infer _        -> pure False
+  if is_float
+    then let bits = castFloatToWord32 (fromRational r)
+         in pure (mkPromotedDataConApp floatDataCon [LitTy (FloatPrimTyLit bits)], floatTy)
+    else let bits = castDoubleToWord64 (fromRational r)
+         in pure (mkPromotedDataConApp doubleDataCon [LitTy (DoublePrimTyLit bits)], doubleTy)
 
 -- | Whether a string literal at this expected kind is a promoted list of
 -- characters. See Note [String literals at a list kind].
@@ -3233,8 +3262,8 @@ otherwise rejects. In inference mode, and at the kind Symbol, a string
 literal is still a Symbol.
 -}
 
--- | Elaborate a numeral at expected kind Int, Word, or small Integer to
--- 'I# n#, 'W# w##, or 'IS n#. See Note [Int literals in types].
+-- | Elaborate a numeral at expected kind Int, Word, Integer, Double, or Float.
+-- See Note [Int literals in types].
 tcBoxedNumeral :: ExpKind -> Integer -> TcM (Maybe (Type, Kind))
 tcBoxedNumeral (Check expected) n = do
   enabled <- xoptM LangExt.DependentTypes
@@ -3251,9 +3280,19 @@ tcBoxedNumeral (Check expected) n = do
               pure (Just (mkPromotedDataConApp wordDataCon [LitTy lit], wordTy))
     else if target `tcEqType` integerTy
       then do platform <- targetPlatform <$> getDynFlags
-              if platformInIntRange platform n
-                then pure (Just (mkPromotedDataConApp integerISDataCon [LitTy (IntPrimTyLit n)], integerTy))
-                else pure Nothing
+              let ty | platformInIntRange platform n
+                     = mkPromotedDataConApp integerISDataCon [LitTy (IntPrimTyLit n)]
+                     | n < 0
+                     = mkPromotedDataConApp integerINDataCon [LitTy (BigNatPrimTyLit (negate n))]
+                     | otherwise
+                     = mkPromotedDataConApp integerIPDataCon [LitTy (BigNatPrimTyLit n)]
+              pure (Just (ty, integerTy))
+    else if target `tcEqType` doubleTy
+      then let bits = castDoubleToWord64 (fromInteger n)
+           in pure (Just (mkPromotedDataConApp doubleDataCon [LitTy (DoublePrimTyLit bits)], doubleTy))
+    else if target `tcEqType` floatTy
+      then let bits = castFloatToWord32 (fromInteger n)
+           in pure (Just (mkPromotedDataConApp floatDataCon [LitTy (FloatPrimTyLit bits)], floatTy))
     else pure Nothing
 tcBoxedNumeral (Infer _) _ = pure Nothing
 
@@ -3291,8 +3330,17 @@ tcConvertedNumeral mode (Check expected) raw
             | tc /= naturalTyCon, isAlgTyCon tc, isLiftedAlgTyCon tc
             , length args == tyConArity tc, noFreeVarsOfType target ->
                 registered target
-          _ -> pure Nothing
+          _ | not (target `tcEqType` naturalTy)
+            , tcIsLiftedTypeKind (typeKind target) -> do
+                has_num <- hasNumConstraintInScope mode target
+                if has_num then wrap_natural_literal target else pure Nothing
+            | otherwise -> pure Nothing
   where
+    wrap_natural_literal target = do
+      marker <- lookupOrig gHC_INTERNAL_TYPENATS (mkTcOcc "NaturalLiteral")
+      tc <- tcLookupTyCon marker
+      pure (Just (mkTyConApp tc [target, raw]))
+
     registered target = do
       name <- lookupOrig gHC_INTERNAL_TYPENATS (mkTcOcc "FromNatural")
       envs <- tcGetFamInstEnvs
@@ -3304,11 +3352,25 @@ tcConvertedNumeral mode (Check expected) raw
                        args = [target, raw]
                  , isTypeFamilyTyCon fam, tyConArity fam == 2
                  , any (visible . fim_instance) (lookupFamInstEnv envs fam args)
-                 -> do marker <- lookupOrig gHC_INTERNAL_TYPENATS (mkTcOcc "NaturalLiteral")
-                       tc <- tcLookupTyCon marker
-                       pure (Just (mkTyConApp tc args))
+                 -> wrap_natural_literal target
         _ -> pure Nothing
 tcConvertedNumeral _ (Infer _) _ = pure Nothing
+
+-- | Test whether an enclosing signature context or lexical Given supplies
+-- @Num target@ (directly or through a superclass such as @Integral@ or
+-- @Fractional@). See Note [Registered type numerals].
+hasNumConstraintInScope :: TcTyMode -> Type -> TcM Bool
+hasNumConstraintInScope mode target = do
+  lexical <- getLexicalGivens
+  let preds = mode_source_givens mode ++ map varType lexical
+  zonked <- liftZonkM (mapM zonkTcType preds)
+  let expanded = [ q | p <- zonked, q <- p : transSuperClasses p ]
+  pure (any matches_num expanded)
+  where
+    matches_num pred_ty
+      | Just (cls, [arg]) <- getClassPredTys_maybe pred_ty
+      = cls `hasKey` numClassKey && arg `tcEqType` target
+      | otherwise = False
 
 {- Note [Registered type numerals]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -6246,6 +6308,7 @@ closedConstructorSyntax allow_literals arg = case unLoc (ignoreParens arg) of
   HsExplicitListTy _ _ elements -> all constructor elements
   HsExplicitTupleTy _ _ fields -> lengthIs fields 2 && all constructor fields
   HsTyLit _ HsNatural{} -> allow_literals
+  HsTyLit _ HsDouble{}  -> allow_literals
   HsTyLit _ HsChar{} -> allow_literals
   HsTyLit _ HsString{} -> allow_literals
   HsKindSig _ operand _ -> constructor operand
@@ -6319,24 +6382,30 @@ closedCallLiteralKind numeral arg
   where
     scalarKind operand = case ignoreParens operand of
       L _ (HsTyLit _ HsNatural{}) -> Just numeral
+      L _ (HsTyLit _ HsDouble{}) ->
+        Just (if numeral `tcEqType` floatTy then floatTy else doubleTy)
       L _ (HsTyLit _ HsChar{}) -> Just charTy
       L _ (HsTyVar _ _ (L _ (WithUserRdr _ con)))
         | con == trueDataConName || con == falseDataConName -> Just boolTy
       _ -> Nothing
 
 -- | The kind of a numeral operand at this declared operand kind: Int, Word,
--- or Integer for those types and lists of them, and Natural otherwise.
--- See Note [Int values in closed calls] in GHC.Tc.Gen.ClosedEval.
+-- Integer, Double, or Float for those types and lists of them, and Natural
+-- otherwise. See Note [Int values in closed calls] in GHC.Tc.Gen.ClosedEval.
 closedNumeralKind :: Kind -> Kind
 closedNumeralKind declared
   | declared `tcEqType` intTy = intTy
   | declared `tcEqType` wordTy = wordTy
   | declared `tcEqType` integerTy = integerTy
+  | declared `tcEqType` doubleTy = doubleTy
+  | declared `tcEqType` floatTy = floatTy
   | Just (tc, [element]) <- splitTyConApp_maybe declared
   , tc == listTyCon
   = if element `tcEqType` intTy then intTy
     else if element `tcEqType` wordTy then wordTy
     else if element `tcEqType` integerTy then integerTy
+    else if element `tcEqType` doubleTy then doubleTy
+    else if element `tcEqType` floatTy then floatTy
     else naturalTy
   | otherwise = naturalTy
 
@@ -6921,12 +6990,14 @@ tcInferTyApps_nosat index_level expected_kind mode0 orig_hs_ty fun orig_hs_args
 
     is_numeral_like_arg ty = case ignoreParens ty of
       L _ (HsTyLit _ HsNatural{}) -> True
+      L _ (HsTyLit _ HsDouble{})  -> True
       L _ (HsTyLit _ HsString{})  -> True
       L _ (HsExplicitListTy _ _ (e : es)) -> all is_numeral_elem (e : es)
       _ -> False
       where
         is_numeral_elem elem_ty = case ignoreParens elem_ty of
           L _ (HsTyLit _ HsNatural{}) -> True
+          L _ (HsTyLit _ HsDouble{})  -> True
           _ -> False
 
     check_kind_value (TyConApp tc []) _ _ _ arg expected

@@ -167,10 +167,16 @@ import GHC.Builtin.CoercionRules ( proveFromNaturalNum )
 import GHC.Builtin.KnownKeys ( callStackTyConKey, exceptionContextTyConKey )
 import GHC.Builtin.KnownOccs ( fromIntegerClassOpOcc )
 import GHC.Builtin.Modules ( gHC_INTERNAL_TYPENATS, mkGhcInternalModule )
-import GHC.Builtin.WiredIn.Types ( heqDataCon )
+import GHC.Builtin.WiredIn.Types
+  ( doubleDataCon, doubleTy, floatDataCon, floatTy, heqDataCon
+  , intDataCon, intTy, integerIPDataCon, integerISDataCon, integerTy
+  , naturalTy, wordDataCon, wordTy )
+import GHC.Platform ( platformInIntRange )
+import GHC.Types.Literal ( litValue, mkLitIntWrap, mkLitWordWrap )
+import GHC.Float ( castDoubleToWord64, castFloatToWord32 )
 
 import GHC.Core ( Expr(Var,Coercion), Alt(..), AltCon(DataAlt) )
-import GHC.Core.DataCon ( promoteDataCon )
+import GHC.Core.DataCon ( mkPromotedDataConApp, promoteDataCon )
 import GHC.Core.Make ( mkWildCase )
 import GHC.Core.Type
 import GHC.Core.TyCo.Rep as Rep
@@ -2521,8 +2527,9 @@ matchFamTcM tycon args
           2 (vcat [ text "Rewrites to:" <+> ppr ty
                   , text "Coercion:" <+> ppr co ])
 
--- | Reduce FromNatural at a concrete literal using a certified ground Num
--- dictionary when no explicit FromNatural family instance matches.
+-- | Reduce FromNatural at a concrete literal using a built-in numeric target
+-- or a certified ground Num dictionary when no explicit FromNatural family
+-- instance matches.
 matchCertifiedFromNatural :: TyCon -> [Type] -> TcM (Maybe ReductionN)
 matchCertifiedFromNatural tycon args@[target, lit_ty]
   | nameOccName (tyConName tycon) == mkTcOcc "FromNatural"
@@ -2532,30 +2539,55 @@ matchCertifiedFromNatural tycon args@[target, lit_ty]
   , noFreeVarsOfType target
   = do { enabled <- TcM.xoptM LangExt.DependentTypes
        ; if not enabled then return Nothing else
-         do { let num_mod = mkGhcInternalModule (fsLit "GHC.Internal.Num")
-            ; from_int <- lookupOrig num_mod fromIntegerClassOpOcc
-            ; mb_sel <- TcM.tcLookupIdMaybe from_int
-            ; case mb_sel >>= (\sel -> (sel,) <$> isClassOpId_maybe sel) of
-                Nothing -> return Nothing
-                Just (sel, num_cls) ->
-                  do { inst_envs <- TcM.tcGetInstEnvs
-                     ; case lookupUniqueInstEnv inst_envs num_cls [target] of
-                         Right (inst, []) ->
-                           do { let raw_dfun = instanceDFunId inst
-                              ; dfun <- fromMaybe raw_dfun <$> TcM.tcLookupIdMaybe (getName raw_dfun)
-                              ; case sourceLiteralCons_maybe dfun sel of
-                                  Just (zero_con, succ_con) ->
-                                    do { recordSourceLiteralUse dfun sel
-                                       ; let lhs_ty = mkTyConApp tycon args
-                                             rhs_ty
-                                               | k == 0
-                                               = mkTyConApp (promoteDataCon zero_con) []
-                                               | otherwise
-                                               = mkTyConApp (promoteDataCon succ_con)
-                                                   [mkTyConApp tycon [target, mkNumLitTy (k - 1)]]
-                                       ; return (flip mkReduction rhs_ty <$> proveFromNaturalNum lhs_ty rhs_ty) }
-                                  Nothing -> return Nothing }
-                         _ -> return Nothing } } }
+         do { platform <- targetPlatform <$> getDynFlags
+            ; let lhs_ty = mkTyConApp tycon args
+                  mb_builtin
+                    | target `tcEqType` naturalTy
+                    = Just (mkNumLitTy k)
+                    | target `tcEqType` intTy
+                    = Just (mkPromotedDataConApp intDataCon
+                              [LitTy (IntPrimTyLit (litValue (mkLitIntWrap platform k)))])
+                    | target `tcEqType` wordTy
+                    = Just (mkPromotedDataConApp wordDataCon
+                              [LitTy (WordPrimTyLit (litValue (mkLitWordWrap platform k)))])
+                    | target `tcEqType` integerTy
+                    = Just $ if platformInIntRange platform k
+                             then mkPromotedDataConApp integerISDataCon [LitTy (IntPrimTyLit k)]
+                             else mkPromotedDataConApp integerIPDataCon [LitTy (BigNatPrimTyLit k)]
+                    | target `tcEqType` doubleTy
+                    = Just (mkPromotedDataConApp doubleDataCon
+                              [LitTy (DoublePrimTyLit (castDoubleToWord64 (fromInteger k)))])
+                    | target `tcEqType` floatTy
+                    = Just (mkPromotedDataConApp floatDataCon
+                              [LitTy (FloatPrimTyLit (castFloatToWord32 (fromInteger k)))])
+                    | otherwise = Nothing
+            ; case mb_builtin of
+                Just rhs_ty ->
+                  return (flip mkReduction rhs_ty <$> proveFromNaturalNum lhs_ty rhs_ty)
+                Nothing ->
+                  do { let num_mod = mkGhcInternalModule (fsLit "GHC.Internal.Num")
+                     ; from_int <- lookupOrig num_mod fromIntegerClassOpOcc
+                     ; mb_sel <- TcM.tcLookupIdMaybe from_int
+                     ; case mb_sel >>= (\sel -> (sel,) <$> isClassOpId_maybe sel) of
+                         Nothing -> return Nothing
+                         Just (sel, num_cls) ->
+                           do { inst_envs <- TcM.tcGetInstEnvs
+                              ; case lookupUniqueInstEnv inst_envs num_cls [target] of
+                                  Right (inst, []) ->
+                                    do { let raw_dfun = instanceDFunId inst
+                                       ; dfun <- fromMaybe raw_dfun <$> TcM.tcLookupIdMaybe (getName raw_dfun)
+                                       ; case sourceLiteralCons_maybe dfun sel of
+                                           Just (zero_con, succ_con) ->
+                                             do { recordSourceLiteralUse dfun sel
+                                                ; let rhs_ty
+                                                        | k == 0
+                                                        = mkTyConApp (promoteDataCon zero_con) []
+                                                        | otherwise
+                                                        = mkTyConApp (promoteDataCon succ_con)
+                                                            [mkTyConApp tycon [target, mkNumLitTy (k - 1)]]
+                                                ; return (flip mkReduction rhs_ty <$> proveFromNaturalNum lhs_ty rhs_ty) }
+                                           Nothing -> return Nothing }
+                                  _ -> return Nothing } } } }
 matchCertifiedFromNatural _ _ = return Nothing
 
 solverDepthError :: CtLoc -> TcType -> TcM a

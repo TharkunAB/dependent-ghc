@@ -1011,11 +1011,11 @@ cpeBodyF env (Case scrut bndr ty alts)
              unfolding
                | [Alt DEFAULT [proof] _] <- alts
                , isCoVar proof
-               , isBoxedBigNaturalLiteral scrut
                , Just index <- exprToNativeCaseIndex scrut
-               , Just n <- isNumLitTy index
-               , n > platformMaxWord (cp_platform (cpe_config env))
                , varType proof `eqType` mkNomEqPred (TermVarTy bndr) index
+               , (isBoxedBigNaturalLiteral scrut
+                  && maybe False (> platformMaxWord (cp_platform (cpe_config env))) (isNumLitTy index))
+                 || isBoxedBigIntegerLiteral scrut
                -- See Note [Large Natural literals in prepared Core].
                = mkCoreUnfolding VanillaSrc False scrut
                    (Just (UnfoldingCache True True False False)) UnfNever

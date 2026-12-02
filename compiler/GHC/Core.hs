@@ -48,7 +48,8 @@ module GHC.Core (
         nativeFamilyConHead_maybe, nativeFamilyPromotedCon_maybe, isDataFamInstCoercion,
         containsIndexedConOperand, containsGeneralIndexedConOperand, containsRetainedCharLiteral,
         containsRetainedDataFamilyConOperand,
-        containsRetainedNaturalLiteral, isBoxedBigNaturalLiteral, isBoxedLiteralIndex,
+        containsRetainedNaturalLiteral, isBoxedBigNaturalLiteral, isBoxedBigIntegerLiteral,
+        isBoxedLiteralIndex,
         isNativeIndexAlt, isNativeIndexDataAlt, isNativeIndexAliasAlt, isNativeIndexAliasBinder,
         isNativeIndexedDataAlt, splitNativeIndexedDataAlt, isNativeIndexedGadtCon,
         isNativeIndexedGadtFieldDomain, isNativeRetainedGadtFieldType, isNewtypeRetainedDomain,
@@ -123,9 +124,9 @@ import GHC.Platform
 
 import GHC.Core.Type
 import GHC.Core.TyCo.Compare ( eqType )
-import GHC.Core.TyCo.Rep ( Type(TermVarTy, ClassAppTy, TyConApp, CastTy, LitTy), TyLit(IntPrimTyLit, WordPrimTyLit), Coercion(SubCo, SymCo, TransCo, AppCo, AxiomCo), Scaled(..) )
+import GHC.Core.TyCo.Rep ( Type(TermVarTy, ClassAppTy, TyConApp, CastTy, LitTy), TyLit(IntPrimTyLit, WordPrimTyLit, BigNatPrimTyLit, FloatPrimTyLit, DoublePrimTyLit), Coercion(SubCo, SymCo, TransCo, AppCo, AxiomCo), Scaled(..) )
 import qualified GHC.Core.TyCo.Subst as TyCoSubst
-import GHC.Builtin.KnownKeys ( boolTyConKey, charDataConKey, intDataConKey, integerISDataConKey, wordDataConKey, naturalNSDataConKey, naturalNBDataConKey )
+import GHC.Builtin.KnownKeys ( boolTyConKey, charDataConKey, doubleDataConKey, floatDataConKey, intDataConKey, integerISDataConKey, integerIPDataConKey, integerINDataConKey, wordDataConKey, naturalNSDataConKey, naturalNBDataConKey )
 import {-# SOURCE #-} GHC.Builtin.WiredIn.Types (unmatchableDataConTy)
 import GHC.Core.Coercion
 import GHC.Core.Coercion.Axiom (CoAxiom, Unbranched, CoAxiomRule(UnbranchedAxiom), coAxiomArity, coAxiomTyCon)
@@ -148,6 +149,10 @@ import GHC.Types.Var.Set ( unionVarSet )
 import GHC.Types.Var
 import {-# SOURCE #-} GHC.Types.Id ( isDataConWorkId_maybe, isDataConWrapId_maybe, idName, sourceTableId_maybe, uninterpTableId_maybe )
 import GHC.Types.Literal
+import GHC.Types.Literal.Floating
+  ( doubleToLitFloating, floatToLitFloating
+  , litFloatingToHostDouble, litFloatingToHostFloat )
+import GHC.Float ( castDoubleToWord64, castFloatToWord32, castWord32ToFloat, castWord64ToDouble )
 import GHC.Types.Tickish
 import GHC.Types.Basic
 import GHC.Types.Unique
@@ -3192,6 +3197,12 @@ nativeIndexExprWith allow_conversions extra = go emptyVarEnv
       = Just (expr, mkPromotedDataConApp con [LitTy (IntPrimTyLit n)])
       | Just (con, w) <- boxedWordLiteral_maybe expr
       = Just (expr, mkPromotedDataConApp con [LitTy (WordPrimTyLit w)])
+      | Just (con, n) <- boxedBigIntegerLiteral_maybe expr
+      = Just (expr, mkPromotedDataConApp con [LitTy (BigNatPrimTyLit n)])
+      | Just (con, w) <- boxedFloatLiteral_maybe expr
+      = Just (expr, mkPromotedDataConApp con [LitTy (FloatPrimTyLit w)])
+      | Just (con, w) <- boxedDoubleLiteral_maybe expr
+      = Just (expr, mkPromotedDataConApp con [LitTy (DoublePrimTyLit w)])
       | Var v <- expr
       , isNativeOpaqueValueId v
         || (isNativeNamedOpaqueValueId v
@@ -3454,6 +3465,15 @@ mapNativeIndexWithNatural mk_natural subst expr
     from_index ty
       | Just (con, w) <- wordLiteralIndex_maybe ty
       = Just (mkConApp con [Lit (mkLitWordUnchecked w)])
+    from_index ty
+      | Just (con, n) <- bigIntegerLiteralIndex_maybe ty
+      = Just (mkConApp con [Lit (mkLitBigNat n)])
+    from_index ty
+      | Just (con, w) <- floatLiteralIndex_maybe ty
+      = Just (mkConApp con [Lit (LitFloating LitFloat (floatToLitFloating (castWord32ToFloat w)))])
+    from_index ty
+      | Just (con, w) <- doubleLiteralIndex_maybe ty
+      = Just (mkConApp con [Lit (LitFloating LitDouble (doubleToLitFloating (castWord64ToDouble w)))])
     from_index (TermVarTy v)
       | isNativeOpaqueValueId v = Just (Var v)
     from_index (CastTy index delta)
@@ -3723,6 +3743,37 @@ boxedWordLiteral_maybe (App (Var worker) (Lit (LitNumber LitNumWord w)))
   , con `hasKey` wordDataConKey = Just (con, w)
 boxedWordLiteral_maybe _ = Nothing
 
+-- | Recognise a boxed large Integer literal IP bn or IN bn.
+boxedBigIntegerLiteral_maybe :: CoreExpr -> Maybe (DataCon, Integer)
+boxedBigIntegerLiteral_maybe (App (Var worker) (Lit (LitNumber LitNumBigNat n)))
+  | Just con <- isDataConWorkId_maybe worker
+  , n >= 0
+  , con `hasKey` integerIPDataConKey || con `hasKey` integerINDataConKey
+  = Just (con, n)
+boxedBigIntegerLiteral_maybe _ = Nothing
+
+-- | Test for the boxed large Integer form that CorePrep must lower to bytes.
+isBoxedBigIntegerLiteral :: CoreExpr -> Bool
+isBoxedBigIntegerLiteral expr@(App _ (Lit (LitNumber LitNumBigNat _)))
+  = isJust (boxedBigIntegerLiteral_maybe expr)
+isBoxedBigIntegerLiteral _ = False
+
+-- | Recognise a boxed Float literal F# f# and return its IEEE-754 bit pattern.
+boxedFloatLiteral_maybe :: CoreExpr -> Maybe (DataCon, Word32)
+boxedFloatLiteral_maybe (App (Var worker) (Lit (LitFloating LitFloat lf)))
+  | Just con <- isDataConWorkId_maybe worker
+  , con `hasKey` floatDataConKey
+  = Just (con, castFloatToWord32 (litFloatingToHostFloat lf))
+boxedFloatLiteral_maybe _ = Nothing
+
+-- | Recognise a boxed Double literal D# d## and return its IEEE-754 bit pattern.
+boxedDoubleLiteral_maybe :: CoreExpr -> Maybe (DataCon, Word64)
+boxedDoubleLiteral_maybe (App (Var worker) (Lit (LitFloating LitDouble lf)))
+  | Just con <- isDataConWorkId_maybe worker
+  , con `hasKey` doubleDataConKey
+  = Just (con, castDoubleToWord64 (litFloatingToHostDouble lf))
+boxedDoubleLiteral_maybe _ = Nothing
+
 -- | Recognise the index 'I# n# or 'IS n# of a boxed Int or small Integer literal.
 -- See Note [Boxed Int literal indices].
 intLiteralIndex_maybe :: Type -> Maybe (DataCon, Integer)
@@ -3745,12 +3796,45 @@ wordLiteralIndex_maybe ty
   = Just (con, w)
   | otherwise = Nothing
 
--- | Test for the index of a boxed Char, Natural, Int, Word, or small Integer literal.
+-- | Recognise the index 'IP bn or 'IN bn of a boxed large Integer literal.
+bigIntegerLiteralIndex_maybe :: Type -> Maybe (DataCon, Integer)
+bigIntegerLiteralIndex_maybe ty
+  | TyConApp tc args <- coreFullView ty
+  , Just con <- isPromotedDataCon_maybe tc
+  , con `hasKey` integerIPDataConKey || con `hasKey` integerINDataConKey
+  , Just [LitTy (BigNatPrimTyLit n)] <- stripPromotedDataConMatchabilityArgs con args
+  = Just (con, n)
+  | otherwise = Nothing
+
+-- | Recognise the index 'F# f# of a boxed Float literal.
+floatLiteralIndex_maybe :: Type -> Maybe (DataCon, Word32)
+floatLiteralIndex_maybe ty
+  | TyConApp tc args <- coreFullView ty
+  , Just con <- isPromotedDataCon_maybe tc
+  , con `hasKey` floatDataConKey
+  , Just [LitTy (FloatPrimTyLit w)] <- stripPromotedDataConMatchabilityArgs con args
+  = Just (con, w)
+  | otherwise = Nothing
+
+-- | Recognise the index 'D# d## of a boxed Double literal.
+doubleLiteralIndex_maybe :: Type -> Maybe (DataCon, Word64)
+doubleLiteralIndex_maybe ty
+  | TyConApp tc args <- coreFullView ty
+  , Just con <- isPromotedDataCon_maybe tc
+  , con `hasKey` doubleDataConKey
+  , Just [LitTy (DoublePrimTyLit w)] <- stripPromotedDataConMatchabilityArgs con args
+  = Just (con, w)
+  | otherwise = Nothing
+
+-- | Test for the index of a boxed Char, Natural, Int, Word, Integer, Float, or Double literal.
 isBoxedLiteralIndex :: Type -> Bool
 isBoxedLiteralIndex index
   = isJust (isCharLitTy index) || isJust (isNumLitTy index)
     || isJust (intLiteralIndex_maybe index)
     || isJust (wordLiteralIndex_maybe index)
+    || isJust (bigIntegerLiteralIndex_maybe index)
+    || isJust (floatLiteralIndex_maybe index)
+    || isJust (doubleLiteralIndex_maybe index)
 
 {- Note [Boxed Int literal indices]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

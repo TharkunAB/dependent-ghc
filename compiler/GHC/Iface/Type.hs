@@ -104,7 +104,8 @@ import {-# SOURCE #-} GHC.Tc.Utils.TcType ( isMetaTyVar, isTyConableTyVar )
 import Data.Maybe (fromMaybe, isJust)
 import Data.Proxy
 import qualified Data.Semigroup as Semi
-import Data.Word (Word8)
+import Data.Word (Word8, Word32, Word64)
+import GHC.Float (castWord32ToFloat, castWord64ToDouble)
 import Control.Arrow (first)
 import Control.DeepSeq
 import Control.Monad ((<$!>))
@@ -375,6 +376,9 @@ data IfaceTyLit
   | IfaceCharTyLit Char
   | IfaceIntPrimTyLit Integer
   | IfaceWordPrimTyLit Integer
+  | IfaceBigNatPrimTyLit Integer
+  | IfaceFloatPrimTyLit Word32
+  | IfaceDoublePrimTyLit Word64
   deriving (Eq, Ord)
 
 type IfaceTyConBinder    = VarBndr IfaceBndr TyConBndrVis
@@ -2351,14 +2355,40 @@ pprTyTcApp ctxt_prec tc tys =
        , IA_Arg (IfaceLitTy (IfaceCharTyLit c)) (IfaceForAllTyFlag Required) IA_Nil <- tys
        -> text (show c) <> char '#'
 
-       -- An Int index 'I# n# prints as the numeral n, as a Char or Natural
-       -- index prints as its literal. See Note [Int literals in types] in
-       -- GHC.Tc.Gen.HsType.
-       | tc `ifaceTyConHasKey` intDataConKey
+       -- An Int or small Integer index 'I# n# or 'IS n# prints as the numeral n,
+       -- and large Integer / Double / Float indices print as their literals.
+       -- See Note [Int literals in types] in GHC.Tc.Gen.HsType.
+       | tc `ifaceTyConHasKey` intDataConKey || tc `ifaceTyConHasKey` integerISDataConKey
        , isPromoted (ifaceTyConIsPromoted info)
        , not debug
        , IA_Arg (IfaceLitTy (IfaceIntPrimTyLit n)) _ IA_Nil <- tys
        -> if n < 0 then maybeParen ctxt_prec opPrec (integer n) else integer n
+
+       | tc `ifaceTyConHasKey` integerIPDataConKey
+       , isPromoted (ifaceTyConIsPromoted info)
+       , not debug
+       , IA_Arg (IfaceLitTy (IfaceBigNatPrimTyLit n)) _ IA_Nil <- tys
+       -> integer n
+
+       | tc `ifaceTyConHasKey` integerINDataConKey
+       , isPromoted (ifaceTyConIsPromoted info)
+       , not debug
+       , IA_Arg (IfaceLitTy (IfaceBigNatPrimTyLit n)) _ IA_Nil <- tys
+       -> maybeParen ctxt_prec opPrec (integer (negate n))
+
+       | tc `ifaceTyConHasKey` doubleDataConKey
+       , isPromoted (ifaceTyConIsPromoted info)
+       , not debug
+       , IA_Arg (IfaceLitTy (IfaceDoublePrimTyLit w)) _ IA_Nil <- tys
+       -> let d = castWord64ToDouble w
+          in if d < 0 then maybeParen ctxt_prec opPrec (ppr d) else ppr d
+
+       | tc `ifaceTyConHasKey` floatDataConKey
+       , isPromoted (ifaceTyConIsPromoted info)
+       , not debug
+       , IA_Arg (IfaceLitTy (IfaceFloatPrimTyLit w)) _ IA_Nil <- tys
+       -> let f = castWord32ToFloat w
+          in if f < 0 then maybeParen ctxt_prec opPrec (ppr f) else ppr f
 
        | IfaceTupleTyCon arity sort <- ifaceTyConSort info
        , not debug
@@ -2686,6 +2716,9 @@ pprIfaceTyLit (IfaceStrTyLit n) = text (show n)
 pprIfaceTyLit (IfaceCharTyLit c) = text (show c)
 pprIfaceTyLit (IfaceIntPrimTyLit n) = integer n <> char '#'
 pprIfaceTyLit (IfaceWordPrimTyLit n) = integer n <> text "##"
+pprIfaceTyLit (IfaceBigNatPrimTyLit n) = integer n <> text "#bn"
+pprIfaceTyLit (IfaceFloatPrimTyLit w) = ppr (castWord32ToFloat w) <> char '#'
+pprIfaceTyLit (IfaceDoublePrimTyLit w) = ppr (castWord64ToDouble w) <> text "##"
 
 pprIfaceCoercion, pprParendIfaceCoercion :: IfaceCoercion -> SDoc
 pprIfaceCoercion = ppr_co topPrec
@@ -2896,11 +2929,18 @@ instance Outputable IfaceTyLit where
   ppr = pprIfaceTyLit
 
 instance Binary IfaceTyLit where
-  put_ bh (IfaceNumTyLit n)   = putByte bh 1 >> put_ bh n
-  put_ bh (IfaceStrTyLit n)   = putByte bh 2 >> put_ bh n
-  put_ bh (IfaceCharTyLit n)      = putByte bh 3 >> put_ bh n
-  put_ bh (IfaceIntPrimTyLit n)   = putByte bh 4 >> put_ bh n
-  put_ bh (IfaceWordPrimTyLit n)  = putByte bh 5 >> put_ bh n
+  -- Binary tags for IfaceTyLit:
+  --   1 = Natural, 2 = Symbol, 3 = Char, 4 = Int#, 5 = Word#,
+  --   6 = BigNat# (ByteArray#), 7 = Float# (IEEE-754 Word32),
+  --   8 = Double# (IEEE-754 Word64).
+  put_ bh (IfaceNumTyLit n)        = putByte bh 1 >> put_ bh n
+  put_ bh (IfaceStrTyLit n)        = putByte bh 2 >> put_ bh n
+  put_ bh (IfaceCharTyLit n)       = putByte bh 3 >> put_ bh n
+  put_ bh (IfaceIntPrimTyLit n)    = putByte bh 4 >> put_ bh n
+  put_ bh (IfaceWordPrimTyLit n)   = putByte bh 5 >> put_ bh n
+  put_ bh (IfaceBigNatPrimTyLit n) = putByte bh 6 >> put_ bh n
+  put_ bh (IfaceFloatPrimTyLit w)  = putByte bh 7 >> put_ bh w
+  put_ bh (IfaceDoublePrimTyLit w) = putByte bh 8 >> put_ bh w
 
   get bh =
     do tag <- getByte bh
@@ -2913,6 +2953,9 @@ instance Binary IfaceTyLit where
                  ; return (IfaceCharTyLit n) }
          4 -> IfaceIntPrimTyLit <$> get bh
          5 -> IfaceWordPrimTyLit <$> get bh
+         6 -> IfaceBigNatPrimTyLit <$> get bh
+         7 -> IfaceFloatPrimTyLit <$> get bh
+         8 -> IfaceDoublePrimTyLit <$> get bh
          _ -> panic ("get IfaceTyLit " ++ show tag)
 
 instance Binary IfaceAppArgs where
@@ -3440,6 +3483,9 @@ instance NFData IfaceTyLit where
     IfaceNumTyLit f1 -> rnf f1
     IfaceIntPrimTyLit f1 -> rnf f1
     IfaceWordPrimTyLit f1 -> rnf f1
+    IfaceBigNatPrimTyLit f1 -> rnf f1
+    IfaceFloatPrimTyLit f1 -> rnf f1
+    IfaceDoublePrimTyLit f1 -> rnf f1
     IfaceStrTyLit f1 -> rnf f1
     IfaceCharTyLit f1 -> rnf f1
 

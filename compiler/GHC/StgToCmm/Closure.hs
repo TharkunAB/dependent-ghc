@@ -953,6 +953,9 @@ getTyLitDescription l =
     NumTyLit n -> show n
     IntPrimTyLit n -> show n ++ "#"
     WordPrimTyLit n -> show n ++ "##"
+    BigNatPrimTyLit n -> show n ++ "#bn"
+    FloatPrimTyLit w -> "f" ++ show w ++ "#"
+    DoublePrimTyLit w -> "d" ++ show w ++ "##"
     StrTyLit n -> show n
     CharTyLit n -> show n
 

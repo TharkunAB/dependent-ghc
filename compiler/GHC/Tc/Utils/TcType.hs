@@ -1607,6 +1607,9 @@ getDFunTyLitKey :: TyLit -> OccName
 getDFunTyLitKey (NumTyLit n) = mkOccName Name.varName (show n)
 getDFunTyLitKey (IntPrimTyLit n) = mkOccName Name.varName (show n ++ "#")
 getDFunTyLitKey (WordPrimTyLit n) = mkOccName Name.varName (show n ++ "##")
+getDFunTyLitKey (BigNatPrimTyLit n) = mkOccName Name.varName (show n ++ "#bn")
+getDFunTyLitKey (FloatPrimTyLit w) = mkOccName Name.varName ("f" ++ show w ++ "#")
+getDFunTyLitKey (DoublePrimTyLit w) = mkOccName Name.varName ("d" ++ show w ++ "##")
 getDFunTyLitKey (StrTyLit n) = mkOccName Name.varName (show n)  -- hm
 getDFunTyLitKey (CharTyLit n) = mkOccName Name.varName (show n)
 
