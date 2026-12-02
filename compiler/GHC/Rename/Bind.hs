@@ -20,7 +20,8 @@ module GHC.Rename.Bind (
 
    -- Other bindings
    rnMethodBinds, renameSigs, bindRuleBndrs,
-   rnMatchGroup, rnGRHSs, rnGRHS, rnSrcFixityDecl,
+   rnMatchGroup, rnMatchGroupWithScopes, sigInvisRetainedSlots,
+   rnGRHSs, rnGRHS, rnSrcFixityDecl,
    makeMiniFixityEnv, MiniFixityEnv, emptyMiniFixityEnv,
    HsSigCtxt(..),
 
@@ -746,13 +747,13 @@ rnBind sig_fn bind@(FunBind { fun_id = name
                             , fun_matches = matches })
        -- invariant: no free vars here when it's a FunBind
   = do  { let plain_name = unLoc name
-              (ty_names, runtime_scopes, written_kinds, _) = sig_fn plain_name
+              (ty_names, runtime_scopes, mb_invis_slots, written_kinds, _) = sig_fn plain_name
               (leading, interior) = span ((== 0) . fst) runtime_scopes
 
         ; (matches', rhs_fvs) <- bindSigTyVarsFV ty_names $
                                   withWrittenSignatureKinds written_kinds $
                                   bindLocalNamesFV (concatMap snd leading) $
-                                    rnMatchGroupWithScopes interior
+                                    rnMatchGroupWithScopes interior mb_invis_slots
                                         (mkPrefixFunRhs name noAnn) rnLExpr matches
         ; let is_infix = isInfixFunBind bind
         ; when is_infix $ checkPrecMatch plain_name matches'
@@ -770,7 +771,7 @@ rnBind sig_fn bind@(FunBind { fun_id = name
       }
 
 rnBind sig_fn (PatSynBind x bind)
-  = do  { let patsyn_sig_fn n = let (tvs, _, _, vis_counts) = sig_fn n in (tvs, vis_counts)
+  = do  { let patsyn_sig_fn n = let (tvs, _, _, _, vis_counts) = sig_fn n in (tvs, vis_counts)
         ; (bind', name, fvs) <- rnPatSynBind patsyn_sig_fn bind
         ; return (PatSynBind x bind', name, fvs) }
 
@@ -899,24 +900,62 @@ depAnalBinds binds_w_dus
 --           (x,y) = e
 --      In e, 'a' will be in scope, and it'll be the one from 'y'!
 
--- | The erased names, retained names, written kinds, and pattern-synonym
--- visible forall counts scoped over a definition.
-type ScopedSignatureBinders = ([Name], [(VisArity, [Name])], LocalSignatureKinds, (Int, Int))
+-- | The erased names, retained names, invisible-binder retention flags,
+-- written kinds, and pattern-synonym visible forall counts scoped over a
+-- definition.
+type ScopedSignatureBinders =
+  ([Name], [(VisArity, [Name])], Maybe [(VisArity, [Bool])], LocalSignatureKinds, (Int, Int))
+
+-- | Record, at each visible argument position, whether each specified
+-- invisible binder in a signature is retained ('True', @foreach (...) .@)
+-- or erased ('False', @forall a .@). Inferred binders (@{a}@, @{x :: t}@)
+-- cannot be matched by an explicit @\@p@ pattern and are skipped.
+sigInvisRetainedSlots :: LHsSigType GhcRn -> [(VisArity, [Bool])]
+sigInvisRetainedSlots (L _ (HsSig { sig_bndrs = outer, sig_body = body })) =
+  add_slots 0 outer_erased (go 0 body)
+  where
+    outer_erased = case outer of
+      HsOuterImplicit { hso_ximplicit = tvs } -> replicate (length tvs) False
+      HsOuterExplicit { hso_bndrs = bndrs }   ->
+        [ False | L _ bndr <- bndrs, hsTyVarBndrFlag bndr == SpecifiedSpec ]
+
+    go !pos ty = case unLoc (ignoreParens ty) of
+      HsQualTy _ _ inner -> go pos inner
+      HsForAllTy { hst_tele = HsForAllInvis { hsf_invis_bndrs = bndrs }, hst_body = inner } ->
+        let spec_erased = [ False | L _ bndr <- bndrs
+                                  , hsTyVarBndrFlag bndr == SpecifiedSpec ]
+        in add_slots pos spec_erased (go pos inner)
+      HsForAllTy { hst_tele = HsForAllVis { hsf_vis_bndrs = bndrs }, hst_body = inner } ->
+        go (pos + length bndrs) inner
+      HsForEachTy ann bndrs inner
+        | isInvisibleDepFunFlag (hsForEachVisibility ann) ->
+            let spec_retained = [ True | L _ bndr <- bndrs
+                                       , not (isInferredForEachBndr bndr) ]
+            in add_slots pos spec_retained (go pos inner)
+        | otherwise ->
+            go (pos + length bndrs) inner
+      HsFunTy _ _ _ res -> go (pos + 1) res
+      _ -> []
+
+    add_slots _ [] rest = rest
+    add_slots pos bs ((pos', bs') : rest)
+      | pos == pos' = (pos, bs ++ bs') : rest
+    add_slots pos bs rest = (pos, bs) : rest
 
 -- | Find erased and invisible retained names that scope over a definition.
 -- See Note [Invisible retained definitions].
 mkScopedSigBndrs :: [LSig GhcRn] -> Name -> ScopedSignatureBinders
-mkScopedSigBndrs sigs = \n -> lookupNameEnv env n `orElse` ([], [], [], (0, 0))
+mkScopedSigBndrs sigs = \n -> lookupNameEnv env n `orElse` ([], [], Nothing, [], (0, 0))
   where
     env = mkHsSigEnv get_scoped sigs
 
     get_scoped (L _ (ClassOpSig _ _ names sig_ty))
-      = Just (names, (hsScopedTvs sig_ty, [], [], (0, 0)))
+      = Just (names, (hsScopedTvs sig_ty, [], Just (sigInvisRetainedSlots sig_ty), [], (0, 0)))
     get_scoped (L _ (TypeSig _ _ names sig_ty@HsWC{hswc_body = sig}))
       = let scoped = hsWcScopedTvs sig_ty
-        in Just (names, (scoped, after_context (hsSigWcType sig_ty), signatureWrittenKinds scoped sig, (0, 0)))
+        in Just (names, (scoped, after_context (hsSigWcType sig_ty), Just (sigInvisRetainedSlots sig), signatureWrittenKinds scoped sig, (0, 0)))
     get_scoped (L _ (PatSynSig _ names sig_ty))
-      = Just (names, (hsScopedTvs sig_ty, [], [], patSynSigVisCounts sig_ty))
+      = Just (names, (hsScopedTvs sig_ty, [], Nothing, [], patSynSigVisCounts sig_ty))
     get_scoped _ = Nothing
 
     after_context ty
@@ -1822,18 +1861,20 @@ rnMatchGroup :: (Outputable (body GhcPs), AnnoBody body) => HsMatchContextRn
              -> (LocatedA (body GhcPs) -> RnM (LocatedA (body GhcRn), FreeNames))
              -> MatchGroup GhcPs (LocatedA (body GhcPs))
              -> RnM (MatchGroup GhcRn (LocatedA (body GhcRn)), FreeNames)
-rnMatchGroup = rnMatchGroupWithScopes []
+rnMatchGroup = rnMatchGroupWithScopes [] Nothing
 
--- | Rename a match group with implicit runtime names from its signature.
+-- | Rename a match group with implicit runtime names and invisible-binder
+-- retention flags from its signature.
 rnMatchGroupWithScopes :: (Outputable (body GhcPs), AnnoBody body)
-                       => [(VisArity, [Name])] -> HsMatchContextRn
+                       => [(VisArity, [Name])] -> Maybe [(VisArity, [Bool])]
+                       -> HsMatchContextRn
                        -> (LocatedA (body GhcPs) -> RnM (LocatedA (body GhcRn), FreeNames))
                        -> MatchGroup GhcPs (LocatedA (body GhcPs))
                        -> RnM (MatchGroup GhcRn (LocatedA (body GhcRn)), FreeNames)
-rnMatchGroupWithScopes scopes ctxt rnBody (MG { mg_alts = L lm ms, mg_ext = (origin, mann) })
+rnMatchGroupWithScopes scopes mb_invis_slots ctxt rnBody (MG { mg_alts = L lm ms, mg_ext = (origin, mann) })
          -- see Note [Empty MatchGroups]
   = do { when (null ms) $ checkEmptyCase ctxt
-       ; (new_ms, ms_fvs) <- mapFvRn (rnMatch scopes ctxt rnBody) ms
+       ; (new_ms, ms_fvs) <- mapFvRn (rnMatch scopes mb_invis_slots ctxt rnBody) ms
        ; return (mkMatchGroup origin mann (L lm new_ms), ms_fvs) }
 
 -- Check the validity of a MatchGroup with an empty list of alternatives.
@@ -1866,19 +1907,19 @@ checkEmptyCase ctxt
         _ -> False
 
 rnMatch :: AnnoBody body
-        => [(VisArity, [Name])] -> HsMatchContextRn
+        => [(VisArity, [Name])] -> Maybe [(VisArity, [Bool])] -> HsMatchContextRn
         -> (LocatedA (body GhcPs) -> RnM (LocatedA (body GhcRn), FreeNames))
         -> LMatch GhcPs (LocatedA (body GhcPs))
         -> RnM (LMatch GhcRn (LocatedA (body GhcRn)), FreeNames)
-rnMatch scopes ctxt rnBody = wrapLocFstMA (rnMatch' scopes ctxt rnBody)
+rnMatch scopes mb_invis_slots ctxt rnBody = wrapLocFstMA (rnMatch' scopes mb_invis_slots ctxt rnBody)
 
 rnMatch' :: (AnnoBody body)
-         => [(VisArity, [Name])] -> HsMatchContextRn
+         => [(VisArity, [Name])] -> Maybe [(VisArity, [Bool])] -> HsMatchContextRn
          -> (LocatedA (body GhcPs) -> RnM (LocatedA (body GhcRn), FreeNames))
          -> Match GhcPs (LocatedA (body GhcPs))
          -> RnM (Match GhcRn (LocatedA (body GhcRn)), FreeNames)
-rnMatch' scopes ctxt rnBody (Match { m_ctxt = mf, m_pats = L l pats, m_grhss = grhss })
-  = rnPats ctxt scopes pats $ \ pats' -> do
+rnMatch' scopes mb_invis_slots ctxt rnBody (Match { m_ctxt = mf, m_pats = L l pats, m_grhss = grhss })
+  = rnPats ctxt scopes mb_invis_slots pats $ \ pats' -> do
         { (grhss', grhss_fvs) <- rnGRHSs ctxt rnBody grhss
         ; let mf' = case (ctxt, mf) of
                       (FunRhs { mc_fun = L _ funid }, FunRhs { mc_fun = L lf _ })

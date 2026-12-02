@@ -486,3 +486,4 @@ test('TotalityProofErasureRun', [only_ways(['normal'])], compile_and_run, ['-O2 
 test('UnpackRetainedRecord', [extra_files(['UnpackRetainedRecordDefs.hs'])], multimod_compile_and_run, ['UnpackRetainedRecord', '-O2 -funbox-small-strict-fields -dcore-lint -dstg-lint'])
 test('UnpackRetainedRecordO0', [extra_files(['UnpackRetainedRecordDefs.hs', 'UnpackRetainedRecord.hs'])], multimod_compile_and_run, ['UnpackRetainedRecord', '-O0 -dcore-lint -dstg-lint'])
 test('WorkWrapRetainedConstructor', [only_ways(['normal'])], compile_and_run, ['-O2 -dcore-lint -dstg-lint'])
+test('ErasedBinderScope', normal, compile_and_run, ['-dcore-lint'])

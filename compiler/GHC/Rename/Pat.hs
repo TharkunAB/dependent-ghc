@@ -83,6 +83,7 @@ import Data.Foldable
 import Data.Function       ( on )
 import Data.Functor.Identity ( Identity (..) )
 import qualified Data.List.NonEmpty as NE
+import Data.Maybe          ( isNothing, listToMaybe )
 import Data.Ratio
 import Control.Monad.Trans.Writer.CPS
 import Control.Monad.Trans.Class
@@ -448,32 +449,42 @@ rn_pats_general ctxt rename_pats thing_inside = do
 
 -- | Choose the pattern renamer for the current match.
 -- See Note [Invisible binders in functions] in GHC.Hs.Pat.
-rnMatchPat :: HsMatchContextRn -> LPat GhcPs -> CpsRn (LPat GhcRn)
-rnMatchPat ctxt = case ctxt of
-  FunRhs{} -> rnLArgPatAndThen maker
-  LamAlt LamSingle -> rnLArgPatAndThen maker
-  LamAlt LamCases -> rnLArgPatAndThen maker
+rnMatchPat :: Maybe Bool -> HsMatchContextRn -> LPat GhcPs -> CpsRn (LPat GhcRn)
+rnMatchPat mb_ret ctxt = case ctxt of
+  FunRhs{} -> rnLArgPatAndThen mb_ret maker
+  LamAlt LamSingle -> rnLArgPatAndThen mb_ret maker
+  LamAlt LamCases -> rnLArgPatAndThen mb_ret maker
   _ -> rnLPatAndThen maker
   where maker = matchNameMaker ctxt
 
--- | Rename written patterns with signature scopes at their visible positions.
+-- | Rename written patterns with signature scopes and invisible-binder
+-- retention flags at their visible positions.
 rnPats :: HsMatchContextRn   -- For error messages and choosing if @-patterns are allowed
        -> [(VisArity, [Name])]
+       -> Maybe [(VisArity, [Bool])]
        -> [LPat GhcPs]
        -> ([LPat GhcRn] -> RnM (a, FreeNames))
        -> RnM (a, FreeNames)
-rnPats ctxt scopes pats =
-  rn_pats_general ctxt (walk 0 scopes pats)
+rnPats ctxt scopes mb_invis_slots pats =
+  rn_pats_general ctxt (walk 0 0 scopes pats)
   where
-    rename = rnMatchPat ctxt
-    walk :: VisArity -> [(VisArity, [Name])] -> [LPat GhcPs] -> CpsRn [LPat GhcRn]
-    walk _ [] ps = mapM rename ps
-    walk pos ((start, names) : rest) ps
+    rename mb_ret = rnMatchPat mb_ret ctxt
+
+    invis_slot_at pos idx = do
+      slots <- mb_invis_slots
+      flags <- lookup pos slots
+      listToMaybe (drop idx flags)
+
+    walk :: VisArity -> Int -> [(VisArity, [Name])] -> [LPat GhcPs] -> CpsRn [LPat GhcRn]
+    walk pos idx ((start, names) : rest) ps
       | pos == start, any isVisArgLPat ps =
-          CpsRn $ \k -> bindLocalNamesFV names $ unCpsRn (walk pos rest ps) k
-    walk pos remaining (pat : ps) =
-      (:) <$> rename pat <*> walk (if isVisArgLPat pat then pos + 1 else pos) remaining ps
-    walk _ _ [] = pure []
+          CpsRn $ \k -> bindLocalNamesFV names $ unCpsRn (walk pos idx rest ps) k
+    walk pos idx remaining (pat : ps)
+      | isVisArgLPat pat =
+          (:) <$> rename Nothing pat <*> walk (pos + 1) 0 remaining ps
+      | otherwise =
+          (:) <$> rename (invis_slot_at pos idx) pat <*> walk pos (idx + 1) remaining ps
+    walk _ _ _ [] = pure []
 
 rnPat :: forall a. HsMatchContextRn      -- For error messages and choosing if @-patterns are allowed
       -> LPat GhcPs
@@ -481,7 +492,7 @@ rnPat :: forall a. HsMatchContextRn      -- For error messages and choosing if @
       -> RnM (a, FreeNames)     -- Variables bound by pattern do not
                                -- appear in the result FreeNames
 rnPat ctxt pat thing_inside =
-  rn_pats_general ctxt (Identity <$> rnMatchPat ctxt pat) (thing_inside . runIdentity)
+  rn_pats_general ctxt (Identity <$> rnMatchPat Nothing ctxt pat) (thing_inside . runIdentity)
 
 applyNameMaker :: NameMaker -> LocatedN RdrName -> RnM (LocatedN Name)
 applyNameMaker mk rdr = do { (n, _fvs) <- runCps (newPatLName mk rdr)
@@ -511,8 +522,15 @@ rnBindPat name_maker pat = runCps (rnLPatAndThen name_maker pat)
 -}
 
 
-rnLArgPatAndThen :: NameMaker -> LocatedA (Pat GhcPs) -> CpsRn (LocatedA (Pat GhcRn))
-rnLArgPatAndThen mk = wrapSrcSpanCps rnArgPatAndThen where
+-- | Rename a function, lambda, or constructor argument pattern.
+-- For an invisible pattern @\@tp@ under @-XDependentTypes@, only install a
+-- term-namespace alias when the corresponding signature slot is a retained
+-- @foreach@ binder ('Just True'), or when the slot retention is unknown
+-- ('Nothing') and no outer local term binding with the same 'OccName' is in
+-- scope. Known erased @forall@ binders ('Just False') never shadow outer
+-- term bindings.
+rnLArgPatAndThen :: Maybe Bool -> NameMaker -> LocatedA (Pat GhcPs) -> CpsRn (LocatedA (Pat GhcRn))
+rnLArgPatAndThen mb_retained mk = wrapSrcSpanCps rnArgPatAndThen where
 
   rnArgPatAndThen (InvisPat (_, spec) tp) = do
     tp' <- rnHsTyPat HsTypePatCtx tp
@@ -521,11 +539,17 @@ rnLArgPatAndThen mk = wrapSrcSpanCps rnArgPatAndThen where
     let ex_tvs = hstp_exp_tvs (hstp_ext tp') ++ hstp_imp_tvs (hstp_ext tp')
     liftCpsWithCont $ \k -> do
       dep <- xoptM LangExt.DependentTypes
-      if dep && not (null ex_tvs)
+      if dep && not (null ex_tvs) && mb_retained /= Just False
         then do
           rdr_env <- getLocalRdrEnv
-          let rdr_env' = foldl' (\e tv -> extendLocalRdrEnvWithAlias e (setOccNameSpace varName (nameOccName tv)) tv)
-                                rdr_env ex_tvs
+          let add_alias e tv =
+                let var_occ = setOccNameSpace varName (nameOccName tv)
+                in case mb_retained of
+                     Just True -> extendLocalRdrEnvWithAlias e var_occ tv
+                     _ | isNothing (lookupLocalRdrOcc e var_occ)
+                       -> extendLocalRdrEnvWithAlias e var_occ tv
+                       | otherwise -> e
+              rdr_env' = foldl' add_alias rdr_env ex_tvs
           setLocalRdrEnv rdr_env' (k ())
         else k ()
     pure (InvisPat spec tp')
@@ -542,7 +566,7 @@ rnLPatsAndThen mk = traverse (rnLPatAndThen mk)
 {-# SPECIALISE rnLPatsAndThen :: NameMaker -> NE.NonEmpty (LPat GhcPs) -> CpsRn (NE.NonEmpty (LPat GhcRn)) #-}
 
 rnLArgPatsAndThen :: NameMaker -> [LPat GhcPs] -> CpsRn [LPat GhcRn]
-rnLArgPatsAndThen mk = traverse (rnLArgPatAndThen mk)
+rnLArgPatsAndThen mk = traverse (rnLArgPatAndThen Nothing mk)
 
 --------------------
 -- The workhorse
