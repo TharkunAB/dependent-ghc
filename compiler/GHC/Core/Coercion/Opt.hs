@@ -307,7 +307,7 @@ opt_co4 env sym rep r co
    assertPpr (res_role == coercionRole result)
              (vcat [ text "Role:" <+> ppr r
                    , text "Result: " <+>  ppr result
-                   , text "Result type:" <+> ppr (coercionType result) ]) $
+                   , text "Result kind/role:" <+> ppr (coercionKindRole result) ]) $
    result
 
   where

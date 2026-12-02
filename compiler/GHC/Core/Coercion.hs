@@ -183,7 +183,6 @@ import GHC.Utils.Outputable
 import GHC.Utils.Panic
 
 import Control.Monad (foldM, zipWithM)
-import Data.Function ( on )
 import Data.Char( isDigit )
 import qualified Data.Monoid as Monoid
 import Data.List.NonEmpty ( NonEmpty (..) )
@@ -1743,13 +1742,31 @@ topNormaliseNewType_maybe ty
 %************************************************************************
 -}
 
--- | Syntactic equality of coercions
+-- | Syntactic equality of coercions. Compare role, endpoint kinds, and
+-- endpoints directly so heterogeneous internal coercions do not call
+-- 'coercionType'.
 eqCoercion :: Coercion -> Coercion -> Bool
-eqCoercion = eqType `on` coercionType
+eqCoercion co1 co2
+  = r1 == r2
+    && eqType (typeKind t1l) (typeKind t2l)
+    && eqType (typeKind t1r) (typeKind t2r)
+    && eqType t1l t2l
+    && eqType t1r t2r
+  where
+    (Pair t1l t1r, r1) = coercionKindRole co1
+    (Pair t2l t2r, r2) = coercionKindRole co2
 
--- | Compare two 'Coercion's, with respect to an RnEnv2
+-- | Compare two 'Coercion's, with respect to an RnEnv2.
 eqCoercionX :: RnEnv2 -> Coercion -> Coercion -> Bool
-eqCoercionX env = eqTypeX env `on` coercionType
+eqCoercionX env co1 co2
+  = r1 == r2
+    && eqTypeX env (typeKind t1l) (typeKind t2l)
+    && eqTypeX env (typeKind t1r) (typeKind t2r)
+    && eqTypeX env t1l t2l
+    && eqTypeX env t1r t2r
+  where
+    (Pair t1l t1r, r1) = coercionKindRole co1
+    (Pair t2l t2r, r2) = coercionKindRole co2
 
 {-
 %************************************************************************
