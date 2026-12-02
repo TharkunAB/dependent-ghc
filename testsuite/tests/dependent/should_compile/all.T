@@ -405,6 +405,12 @@ test('TwoIndexGadtForeach',
 test('ThickFinSubtermCert',
      [extra_files(['ThickFinSubtermCertProv.hs'])],
      multimod_compile, ['ThickFinSubtermCert', '-v0 -O2 -dcore-lint'])
+test('ThReifyFamilyKind',
+     [req_th, req_interp, req_rts_linker, only_ways(['normal'])],
+     compile, [config.ghc_th_way_flags])
+test('ThReifyFamilyKindLegacy',
+     [req_th, req_interp, req_rts_linker, only_ways(['normal'])],
+     compile, [config.ghc_th_way_flags])
 test('ThReifyKindIndex',
      [req_interp, req_rts_linker, only_ways(['normal']),
       extra_files(['ThReifyKindIndexLib.hs'])],
