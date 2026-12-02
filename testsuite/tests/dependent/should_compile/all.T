@@ -531,3 +531,4 @@ test('NativePromotedListSugarCallback', [only_ways(['normal'])], compile,
      ['-O0 -dcore-lint'])
 test('NativePromotedNestedComprehension', [only_ways(['normal'])], compile,
      ['-O0 -dcore-lint'])
+test('NativeMillerCapturedEta', normal, compile, ['-dcore-lint'])

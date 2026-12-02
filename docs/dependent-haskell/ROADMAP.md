@@ -79,7 +79,7 @@ Upstream completed.
 | [Invisible binders in constructors](https://ghc.serokell.io/dh#invisible-binders-in-constructors) | Completed | Upstream completed | `@a` binders in pattern synonyms (GHC #27642) are not implemented here either. | `TyAppPat_Existential` |
 | [Visible type applications](https://ghc.serokell.io/dh#visible-type-applications) | Completed | Upstream completed |  | `Vta1` |
 | [Visible kind applications](https://ghc.serokell.io/dh#visible-kind-applications) | Completed | Upstream completed |  | `T12045a` |
-| [Syntactic unification](https://ghc.serokell.io/dh#syntactic-unification) | Accepted | Partial | Surface coverage: `Int -> Bool`, `foreach`, and `∏` work as term-syntax arguments, and structural index unification works across retained indices, promoted constructors, and opaque `TermVarTy` constants. Gap against Serokell's unified-AST goal: the grammar and internal `HsExpr` and `HsType` ASTs remain distinct (#25121), `exists` and `some` need the `type` herald in term syntax, types outside argument positions stay parse errors per upstream #24159, and index unification excludes higher-order Miller pattern unification (E3). | `NativeProposal378PatternsAndT2T`, `NativeTermSomeExists`, `NativeForallTypeArgument`, `RoadmapSyntacticUnification`; E3 |
+| [Syntactic unification](https://ghc.serokell.io/dh#syntactic-unification) | Accepted | Partial | `Int -> Bool`, `foreach`, and `∏` work as term-syntax arguments. Structural index unification covers retained indices, promoted constructors, and opaque `TermVarTy` constants. The equality solver infers unmatchable result functions from Miller-pattern arguments (E3). The grammar and internal `HsExpr` and `HsType` ASTs remain distinct (#25121). `exists` and `some` need the `type` herald in term syntax. Types outside argument positions stay parse errors (#24159). | `NativeProposal378PatternsAndT2T`, `NativeTermSomeExists`, `NativeForallTypeArgument`, `RoadmapSyntacticUnification`, `NativeDependentCompose`, `NativeMillerCapturedEta`, `NativeMillerInvalidPatterns`; E3 |
 | [Namespace management](https://ghc.serokell.io/dh#namespace-management) | Accepted | Implemented | Namespaced fixity declarations, namespaced `WARNING` pragmas and the `data` herald in types work. | `T14032a`, `T24396`, `NativeDataHeraldInTypes` |
 | [Pun warnings](https://ghc.serokell.io/dh#pun-warnings) | Accepted | Implemented | `-Wpun-bindings` and `-Wpun-uses` (Proposal #765). | `ToplevelPunBindings`, `PunUses` |
 | [Namespace-specified imports](https://ghc.serokell.io/dh#namespace-specified-imports) | Completed | Upstream completed |  | `T25899b` |
@@ -144,8 +144,7 @@ These gaps have no entry yet:
   promote unboxed types).
 - Direct type-level syntactic sugar (`if`, operator sections, `\case`,
   arithmetic sequences, list comprehensions; promote syntactic sugar).
-- Unified `HsExpr`/`HsType` internal AST and higher-order Miller pattern
-  unification (syntactic unification).
+- Unified `HsExpr`/`HsType` internal AST (syntactic unification).
 - Interleaved visible `forall` binders after value arrows in pattern synonyms
   (visible forall in pattern synonyms) and Template Haskell `ForEachT`
   multiplicity and inferred-specificity fields (dependent products).

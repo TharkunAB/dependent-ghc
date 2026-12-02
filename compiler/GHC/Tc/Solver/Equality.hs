@@ -14,7 +14,7 @@ import {-# SOURCE #-} GHC.Tc.Gen.HsType( tcSynthesizeMillerMotive )
 
 import GHC.Builtin.CoercionRules
   ( proveBoxedPairProjection, proveScopedSigmaClosure, proveScopedLambdaClosure
-  , proveScopedLambdaEta, proveScopedCaseTree )
+  , proveScopedLambdaEta, contractScopedLambdaEta, proveScopedCaseTree )
 import GHC.Builtin.WiredIn.Types ( heqClass, matchabilityTy, unmatchableDataConTy )
 import GHC.Tc.Gen.SourceTable ( sourceTableFamilyAppUse, sourceTableOwner )
 import GHC.Tc.Errors.Types ( RetainedQuantificationError(..), TcRnMessage(..) )
@@ -73,7 +73,7 @@ import GHC.Types.SrcLoc ( SrcSpan(RealSrcSpan) )
 
 import Control.Applicative ( (<|>) )
 import Control.Monad
-import Data.Maybe ( isJust, isNothing )
+import Data.Maybe ( fromMaybe, isJust, isNothing )
 import Data.List  ( zip4 )
 
 import qualified Data.Semigroup as S
@@ -698,6 +698,19 @@ can_eq_nc ces _ _ ev eq_rel lhs _ rhs _
   = do { setEqIfWanted ev (CPH (downgradeRole (eqRelRole eq_rel) Nominal co) emptyCoHoleSet)
        ; stopWith ev "Checked scoped type lambda" }
 
+-- See Note [Contracting a forwarding type lambda].
+can_eq_nc ces rdr_env envs ev NomEq lhs ps_lhs rhs ps_rhs
+  | bothRewritten ces, isWanted ev
+  , let lhs_eta = contractScopedLambdaEta lhs
+        rhs_eta = contractScopedLambdaEta rhs
+  , isJust lhs_eta || isJust rhs_eta
+  = do { let lhs_redn = fromMaybe (mkReflRedn Nominal ps_lhs) lhs_eta
+             rhs_redn = fromMaybe (mkReflRedn Nominal ps_rhs) rhs_eta
+             lhs' = reductionReducedType lhs_redn
+             rhs' = reductionReducedType rhs_redn
+       ; ev' <- rewriteEqEvidence ev NotSwapped lhs_redn rhs_redn emptyCoHoleSet
+       ; can_eq_nc ces rdr_env envs ev' NomEq lhs' lhs' rhs' rhs' }
+
 -- Decompose unsaturated injective scoped closure families at Nominal role.
 can_eq_nc ces _ _ ev NomEq ty1 _ ty2 _
   | bothRewritten ces, isWanted ev
@@ -944,6 +957,20 @@ can_eq_nc_post_miller _ _rdr_env _envs ev eq_rel ty1 ps_ty1 ty2 ps_ty2
                   | otherwise -> finishCanWithIrred ShapeMismatchReason ev }
           -- No need to call canEqSoftFailure/canEqHardFailure because they
           -- rewrite, and the types involved here are already rewritten
+
+{- Note [Contracting a forwarding type lambda]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A callback argument can give a wanted between '\b -> ?f b' and a
+different type lambda. Neither operand is an application of a meta to
+a rigid spine. Check the first lambda's forwarding equation and contract
+it to '?f'. The ordinary equality solver can now assign '?f' to the other
+lambda, subject to the usual scope and occurs checks.
+
+Contract only rewritten nominal wanteds. Each contraction replaces the
+closure with one of its captures. Rewriting the closure already rewrote its
+captures, so the solver can resume with both sides marked rewritten.
+See Note [Eta for a forwarding type lambda] in GHC.Builtin.CoercionRules.
+-}
 
 {- Note [Congruence for generated type lambdas]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
