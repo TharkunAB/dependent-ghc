@@ -4,10 +4,11 @@ import Control.Monad (forM_, unless)
 import Data.Maybe (isJust, isNothing)
 import GHC (getSession, getSessionDynFlags, runGhc, setSessionDynFlags)
 import GHC.Builtin.WiredIn.Prim (proxyPrimTyCon)
-import GHC.Builtin.WiredIn.Types (boolTy, intTy, liftedTypeKind, trueDataCon, unmatchableDataConTy)
+import GHC.Builtin.WiredIn.Types (boolTy, intTy, liftedTypeKind, manyDataConTy, trueDataCon, unmatchableDataConTy)
 import GHC.Core (Expr (..))
 import GHC.Core.Coercion
-import GHC.Core.DataCon (dataConWorkId)
+import GHC.Core.DataCon (dataConWorkId, promoteDataCon)
+import GHC.Core.Dependent (hasNativeDependentExprRhs)
 import GHC.Core.Lint (lintExpr)
 import GHC.Core.Map.Type (emptyTypeMap, extendTypeMap, lookupTypeMap)
 import GHC.Core.Predicate (mkEqPredRole)
@@ -24,6 +25,7 @@ import GHC.Iface.Syntax (IfaceExpr (..))
 import GHC.Iface.Type (IfaceForAllTyFlag (..))
 import GHC.IfaceToCore (tcIfaceExpr)
 import GHC.Tc.Utils.Monad (initIfaceLcl, initIfaceLoad)
+import GHC.Types.Id (mkSysLocal)
 import GHC.Types.Name (mkSysTvName, mkSystemVarName)
 import GHC.Types.Unique (mkUniqueGrimilyWithTag)
 import GHC.Types.Var
@@ -98,6 +100,23 @@ main = do
           (mkSystemVarName (mkUniqueGrimilyWithTag 'q' tag) (fsLit "proof"))
           (mkEqPredRole role intTy intTy)
       coVar = cv 3 Nominal
+      promotedTrue = TyConApp (promoteDataCon trueDataCon) []
+      logicalLambda = Lam (setVarTermMode LogicalMode a) (Var (dataConWorkId trueDataCon))
+      forward mode = let index = setVarTermMode mode b
+                     in Lam index (App logicalLambda (Type (TyVarTy index)))
+      unknown = tv 7
+      callback = mkSysLocal (fsLit "callback") (mkUniqueGrimilyWithTag 'q' 8) manyDataConTy
+                   (FunTy FTF_Logical unmatchableDataConTy manyDataConTy boolTy boolTy)
+      checkCall index = lintExpr (initLintConfig (hsc_dflags env) [callback, unknown])
+                                 (Coercion (mkNomReflCo index))
+  lint (App logicalLambda (Type promotedTrue))
+  check "unused logical argument triggers interface unfolding checks"
+    (hasNativeDependentExprRhs logicalLambda)
+  lint (forward LogicalMode)
+  check "an ordinary type variable supplies no logical evidence"
+    (isJust (lintExpr (initLintConfig (hsc_dflags env) []) (forward ProgrammaticMode)))
+  check "closed logical index call" (isNothing (checkCall (TermAppTy callback promotedTrue)))
+  check "unknown logical index call" (isJust (checkCall (TermAppTy callback (TyVarTy unknown))))
   forM_ flags $ \flag -> do
     let mode = forAllTermMode flag
         bound = setVarTermMode mode a

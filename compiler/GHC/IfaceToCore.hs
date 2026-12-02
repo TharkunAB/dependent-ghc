@@ -52,6 +52,7 @@ import GHC.Tc.Utils.TcType
 import GHC.Tc.Utils.Env
 
 import GHC.Core.Type
+import GHC.Core.Termination (isFiniteLogicalIndex)
 import GHC.Core.Coercion
 import GHC.Core.Coercion.Axiom
 import GHC.Core.FVs
@@ -103,6 +104,7 @@ import GHC.Data.List.SetOps (hasNoDups)
 import qualified Data.Set as Set
 import GHC.Data.Maybe
 import GHC.Data.FastString
+import GHC.Data.FastString.Env (lookupFsEnv)
 
 import GHC.Types.Annotations
 import GHC.Types.SourceFile
@@ -147,7 +149,7 @@ import GHC.Iface.Errors.Types
 import Language.Haskell.Syntax.BooleanFormula (BooleanFormula)
 import Language.Haskell.Syntax.BooleanFormula qualified as BF(BooleanFormula(..))
 import Language.Haskell.Syntax.Extension (NoExtField (NoExtField))
-import GHC.Builtin.KnownKeys (ioTyConKey)
+import GHC.Builtin.KnownKeys (ioTyConKey, logicalFunTyConKey)
 
 {-
 This module takes
@@ -2233,18 +2235,19 @@ tcIfaceType = go
       -- See Note [Opaque call indices in interfaces] in GHC.Iface.Type.
       = do { f <- tcIfaceLclId fun
            ; checkAcyclicIfaceTypes (ppr fun) [idMult f, varType f]
-           ; case nativeIndexFunctionTys_maybe f of
+           ; arg' <- go arg
+           ; case nativeTermAppKind_maybe f arg' of
                Nothing ->
                  failIfM (text "Invalid retained call head in interface:" <+> ppr fun
                           $$ text "Expected a local unrestricted function with lifted argument and result types."
                           $$ text "Actual type:" <+> ppr (varType f)
                           $$ text "Actual multiplicity:" <+> ppr (idMult f))
                Just (domain, _) ->
-                 do { arg' <- go arg
-                    ; unless (typeKind arg' `eqType` domain) $
+                 do { unless (typeKind arg' `eqType` domain) $
                         failIfM (text "Invalid retained call argument in interface for:" <+> ppr fun
                                  $$ text "Expected kind:" <+> ppr domain
                                  $$ text "Actual kind:" <+> ppr (typeKind arg'))
+                    ; check_call_index_mode f domain arg'
                     ; return (TermAppTy f arg') } }
     go (IfaceNamedTermVar name)
       = do { thing <- tcIfaceGlobal name
@@ -2319,6 +2322,9 @@ tcIfaceType = go
                             $$ text "Actual kind:" <+> ppr (typeKind body'))
                ; return (mkDepFunTyWithVis vis v body') } }
     go (IfaceLitTy l)            = LitTy <$> tcIfaceTyLit l
+    go (IfaceFunTy FTF_Logical ma w arg res)
+      = do { ty <- FunTy FTF_Logical <$> go ma <*> go w <*> go arg <*> go res
+           ; check_logical_arrow ty }
     go (IfaceFunTy flag ma w t1 t2) = FunTy flag <$> go ma <*> go w <*> go t1 <*> go t2
     go (IfaceTupleTy s i tks)    = tcIfaceTupleTy s i tks
     go (IfaceAppTy t ts)
@@ -2375,7 +2381,8 @@ tcIfaceType = go
                _ | any (call_operand False) args ->
                      check_call_arg_kinds (ppr tc) (tyConKind tc') tks'
                _ -> return ()
-           ; return (mkTyConApp tc' tks') }
+           ; let ty = mkTyConApp tc' tks'
+           ; if tyConUnique tc' == logicalFunTyConKey then check_logical_arrow ty else return ty }
     go (IfaceForAllTy ma bndr t)
       = do { let Bndr tv iface_vis = bndr
                  vis = ifaceForAllTyFlag iface_vis
@@ -2408,12 +2415,32 @@ tcIfaceType = go
     cast_function_head (CastTy ty _) = cast_function_head ty
     cast_function_head _ = Nothing
 
+    check_logical_arrow ty@(FunTy FTF_Logical ma w domain result) = do
+      checkAcyclicIfaceTypes (text "logical arrow") [ma, w, domain, result]
+      unless (isNativeClosedIndexType domain && chooseFunTyFlag domain result == FTF_T_T
+              && typeKind ma `eqType` matchabilityTy && isMultiplicityTy (typeKind w)) $
+        failIfM (text "Invalid logical arrow in interface:" <+> ppr ty)
+      return ty
+    check_logical_arrow partial = return partial
+
+    check_call_index_mode f domain arg =
+      when (nativeDependentCallMode_maybe f == Just LogicalMode) $ do
+        lcl <- getLclEnv
+        let bound v = case lookupFsEnv (if isTyVar v then if_tv_env lcl else if_id_env lcl)
+                                       (occNameFS (getOccName v)) of
+              Just actual -> actual == v && varTermMode actual == LogicalMode
+                                    && varType actual `eqType` varType v
+              Nothing -> False
+        unless (isFiniteLogicalIndex bound domain arg) $
+          failIfM (text "Logical call in interface requires a finite constructor index:" <+> ppr arg)
+
     -- A raw ordinary application can expose a native function-value head.
     -- Check its argument before the smart maker forms TermAppTy.
     app _ fun@(TermVarTy f) arg
       = do { checkAcyclicIfaceTypes (ppr f) [varType f, arg]
-           ; case nativeIndexFunctionTys_maybe f of
-               Just (domain, _) | typeKind arg `eqType` domain ->
+           ; case nativeTermAppKind_maybe f arg of
+               Just (domain, _) | typeKind arg `eqType` domain -> do
+                 check_call_index_mode f domain arg
                  return (mkAppTy fun arg)
                _ -> failIfM (text "Invalid retained function-value application in interface:"
                              <+> ppr f) }
@@ -2425,6 +2452,8 @@ tcIfaceType = go
                _ -> failIfM (text "A retained call result cannot be applied to this argument in an interface:"
                              <+> ppr fun <+> ppr arg) }
     app _ fun@(TyConApp tc _) arg
+      | tyConUnique tc == logicalFunTyConKey
+      = check_logical_arrow (mkAppTy fun arg)
       | Just con <- isPromotedDataCon_maybe tc
       , not (null (dataConRepArgBinders con)) || isNativeIndexedGadtCon con
       = do { check_iface_retained_args (ppr tc) (typeKind fun) [arg]

@@ -47,7 +47,7 @@ import GHC.Core
 import GHC.Core.FVs
 import GHC.Core.Utils
 import GHC.Core.Dependent (hasScopedDictionaryExpr, hasScopedDictionaryProgram)
-import GHC.Core.Termination (isFiniteLogicalArgument)
+import GHC.Core.Termination (isFiniteLogicalArgument, isFiniteLogicalIndex)
 import GHC.Core.Stats ( coreBindsStats )
 import GHC.Core.Class (classMethods)
 import GHC.Core.DataCon
@@ -1315,6 +1315,7 @@ lintLambda var lintBody =
     addLoc (LambdaBodyOf var) $
     lintBinder LambdaBind var $
     withLogicalLambda var $
+    withLogicalIndexBinder (varTermMode var) var $
     do { (body_ty, ue) <- lintBody
        ; when (isNonCoVarId var && anyFreeVarsOfType (== var) body_ty
                               && not (isNativeOpaqueValueId var)) $
@@ -2614,8 +2615,8 @@ lintType (TermVarTy v)
        ; lintVarOcc v }
 
 lintType (TermAppTy f arg)
-  | isNativeDepFunctionId f
-  , DepFunTy DepFunVisible bndr _ <- coreFullView (varType f)
+  | Just mode <- nativeDependentCallMode_maybe f
+  , Just (domain, _) <- nativeTermAppKind_maybe f arg
   = do { in_scope <- getInScope
        ; lintL (maybe False (\actual -> isNativeDepFunctionId actual
                                  && varType actual `eqType` varType f
@@ -2625,9 +2626,10 @@ lintType (TermAppTy f arg)
             <+> dcolon <+> ppr (varType f))
        ; lintVarOcc f
        ; lintType arg
-       ; lintL (typeKind arg `eqType` varType bndr)
+       ; lintL (typeKind arg `eqType` domain)
            (text "Dependent runtime call argument has the wrong kind:" <+> ppr arg
-            $$ text "Expected:" <+> ppr (varType bndr)) }
+            $$ text "Expected:" <+> ppr domain)
+       ; when (mode == LogicalMode) (lintLogicalIndex domain arg) }
   | otherwise
   = do { (domain, _) <- lintNativeIndexFunction f
        ; lintType arg
@@ -2683,6 +2685,7 @@ lintType (DepFunTy vis b body)
        ; lintL (isInvisibleDepFunFlag vis || b `elemVarSet` tyCoVarsOfType body)
            (text "Vacuous visible retained dependent binder:" <+> ppr b)
        ; lintBinder LambdaBind b $
+         withLogicalIndexBinder (depFunTermMode vis) b $
          do { lintType body
             ; lintL (typeKind body `eqType` liftedTypeKind)
                 (text "Retained dependent result must have kind Type:" <+> ppr body) } }
@@ -2770,7 +2773,7 @@ lintType ty@(ForAllTy {})
                          || anyFreeVarsOfType (== tcv) body_ty) $
                     text "Vacuous unmatchable CoVar forall:" <+> ppr ty }
 
-           ; go (tcv : tcvs) body_ty } }
+           ; withLogicalIndexBinder mode tcv (go (tcv : tcvs) body_ty) } }
 
     go tcvs body_ty
       = do { lintType body_ty
@@ -2949,7 +2952,7 @@ lintApp msg lint_forall_arg lint_arrow_arg runtime_arg !orig_fun_ty all_args acc
                go subst fun_ty acc []
                  = return (substTy subst fun_ty, acc)
 
-               go subst (ForAllTy _ma (Bndr tv _vis) body_ty) acc (arg:args)
+               go subst (ForAllTy _ma (Bndr tv vis) body_ty) acc (arg:args)
                  = do { arg' <- lint_forall_arg tv arg
                       ; let tv_kind = substTy subst (varType tv)
                             karg'   = typeKind arg'
@@ -2958,6 +2961,7 @@ lintApp msg lint_forall_arg lint_arrow_arg runtime_arg !orig_fun_ty all_args acc
                         lint_app_fail_msg msg orig_fun_ty all_args
                             (hang (text "Forall:" <+> (ppr tv $$ ppr tv_kind))
                                 2 (ppr arg' <+> dcolon <+> ppr karg'))
+                      ; when (forAllTermMode vis == LogicalMode) (lintLogicalIndex tv_kind arg')
                       ; go subst' body_ty acc args }
 
                go subst (DepDictTy b body_ty) acc (arg:args)
@@ -3589,8 +3593,12 @@ lintCoercion orig_co@(InstCo co arg)
                 (Just (_lma,ltv,lty1), Just (_rma,rtv,rty1))
                   | typeKind arg_lty `eqType` substTy lsubst (tyVarKind ltv)
                   , typeKind arg_rty `eqType` substTy rsubst (tyVarKind rtv)
-                  -> return ( (extendTCvSubst lsubst ltv arg_lty, lty1)
-                            , (extendTCvSubst rsubst rtv arg_rty, rty1) )
+                  -> do { when (varTermMode ltv == LogicalMode) $
+                            lintLogicalIndex (substTy lsubst (tyVarKind ltv)) arg_lty
+                        ; when (varTermMode rtv == LogicalMode) $
+                            lintLogicalIndex (substTy rsubst (tyVarKind rtv)) arg_rty
+                        ; return ( (extendTCvSubst lsubst ltv arg_lty, lty1)
+                                 , (extendTCvSubst rsubst rtv arg_rty, rty1) ) }
                   | otherwise
                   -> failWithL (hang (text "Kind mis-match in inst coercion")
                                    2 (vcat [ text "arg"  <+> ppr arg
@@ -4065,6 +4073,7 @@ data LintEnv
            -- See Note [Join points]
 
        , le_logical_args :: !VarSet -- Logical arguments introduced by enclosing lambdas.
+       , le_logical_indices :: !VarSet -- Validated retained or erased logical binders.
        , le_let_vars :: !VarSet
            -- ^ Non-top-level let-bound Ids in scope (must be Many if used in TermVarTy)
 
@@ -4431,6 +4440,7 @@ initL cfg m
              , le_in_scope = mkInScopeSetList vars
              , le_joins    = emptyUniqMap
              , le_logical_args = emptyVarSet
+             , le_logical_indices = emptyVarSet
              , le_let_vars = emptyVarSet
              , le_loc      = []
              , le_ue_aliases = emptyNameEnv
@@ -4455,6 +4465,22 @@ withLogicalLambda v body
 
 getLogicalArgs :: LintM VarSet
 getLogicalArgs = LintM $ \env errs -> fromBoxedLResult (Just (le_logical_args env), errs)
+
+-- | The caller has checked the binder against its enclosing type or lambda.
+withLogicalIndexBinder :: TerminationMode -> Var -> LintM a -> LintM a
+withLogicalIndexBinder ProgrammaticMode _ body = body
+withLogicalIndexBinder LogicalMode v body = LintM $ \env errs ->
+  unLintM body (env { le_logical_indices = extendVarSet (le_logical_indices env) v }) errs
+
+-- | Check a type argument against the original logical binding in this scope.
+lintLogicalIndex :: Type -> Type -> LintM ()
+lintLogicalIndex domain arg = do
+  scope <- LintM $ \env errs -> fromBoxedLResult (Just (le_logical_indices env), errs)
+  let bound v = case lookupVarSet scope v of
+        Just actual -> isTyVar actual == isTyVar v && varType actual `eqType` varType v
+        Nothing -> False
+  lintL (isFiniteLogicalIndex bound domain arg)
+    (text "Logical type argument requires a finite constructor index:" <+> ppr arg)
 
 markLetVars :: [Id] -> LintM a -> LintM a
 markLetVars ids m = LintM $ \env errs ->
@@ -4565,6 +4591,7 @@ addInScopeId id thing_inside
       = env { le_level = level1, le_vars = in_vars'
             , le_in_scope = in_scope `extendInScopeSet` id
             , le_logical_args = delVarSet (le_logical_args env) id
+            , le_logical_indices = delVarSet (le_logical_indices env) id
             , le_joins = valid_joins', le_ue_aliases = aliases' }
       where
         !level1 = level + 1
@@ -4589,6 +4616,7 @@ addInScopeTyCoVar tcv thing_inside
         env' = env { le_level = level'
                    , le_in_scope = in_scope `extendInScopeSet` tcv
                    , le_logical_args = delVarSet (le_logical_args env) tcv
+                   , le_logical_indices = delVarSet (le_logical_indices env) tcv
                    , le_vars = extendVarEnv in_vars tcv (tcv, level') }
     in unLintM thing_inside env' errs
 

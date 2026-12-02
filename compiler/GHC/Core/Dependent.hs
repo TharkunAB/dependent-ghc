@@ -487,7 +487,14 @@ scanTick _ = mempty
 
 -- | Inspect a variable's type and multiplicity.
 scanAnnotations :: Var -> NativeScan
-scanAnnotations v = scanType (varType v) <> maybe mempty scanType (varMultMaybe v)
+scanAnnotations v = scanTerminationMode (varTermMode v) $
+    scanType (varType v) <> maybe mempty scanType (varMultMaybe v)
+
+-- | Logical binders require native unfolding checks even when the body
+-- ignores the argument and contains no retained variable occurrence.
+scanTerminationMode :: TerminationMode -> NativeScan -> NativeScan
+scanTerminationMode ProgrammaticMode children = children
+scanTerminationMode LogicalMode children = gentleForm children
 
 -- | Inspect bound-identifier metadata once per identifier.
 scanBinder :: Var -> NativeScan
@@ -570,9 +577,9 @@ scanType (DepFunTy _ b body) =
 scanType (LitTy _) = mempty
 scanType (TyConApp tc args) = scanList scanType args <> scanSynonym tc
 scanType (AppTy fun arg) = scanType fun <> scanType arg
-scanType (FunTy _ ma mult arg res) =
+scanType (FunTy flag ma mult arg res) = scanTerminationMode (funTyTermMode flag) $
     scanType ma <> scanType arg <> scanType mult <> scanType res
-scanType (ForAllTy ma (Bndr var _) body) =
+scanType (ForAllTy ma (Bndr var vis) body) = scanTerminationMode (forAllTermMode vis) $
   scanType ma <> scanType (varType var) <> scanType body
 scanType (CastTy ty co) = scanType ty <> scanCo co
 scanType (CoercionTy co) = scanCo co
@@ -634,9 +641,11 @@ scanCo (KindCo co) = scanCo co
 scanCo (SubCo co) = scanCo co
 scanCo (UnivCo{uco_lty = left, uco_rty = right, uco_deps = deps}) =
     scanType left <> scanType right <> scanDeps deps
-scanCo (FunCo{fco_ma = ma, fco_mult = mult, fco_arg = arg, fco_res = res}) =
+scanCo (FunCo{fco_afl = l, fco_afr = r, fco_ma = ma, fco_mult = mult, fco_arg = arg, fco_res = res}) =
+    scanTerminationMode (funTyTermMode l) $ scanTerminationMode (funTyTermMode r) $
     scanCo ma <> scanCo mult <> scanCo arg <> scanCo res
-scanCo (ForAllCo{fco_tcv = var, fco_ma = ma, fco_kind = kind, fco_body = body}) =
+scanCo (ForAllCo{fco_visL = l, fco_visR = r, fco_tcv = var, fco_ma = ma, fco_kind = kind, fco_body = body}) =
+    scanTerminationMode (forAllTermMode l) $ scanTerminationMode (forAllTermMode r) $
     scanCo ma <> scanMCo kind <> scanType (varType var) <> scanCo body
 
 -- | Inspect an optional coercion.
