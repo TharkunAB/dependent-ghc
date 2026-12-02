@@ -69,9 +69,9 @@ import GHC.Types.Var
 import GHC.Types.Id
 import GHC.Types.Id.Info
 import GHC.Types.Basic
-import GHC.Types.Name   ( OccName, NamedThing(..), isInternalName, mkSystemName )
+import GHC.Types.Name   ( OccName, NamedThing(..), isInternalName, mkSystemName, mkSystemVarName )
 import GHC.Types.Name.Occurrence (occNameString, mkTyVarOccFS)
-import GHC.Types.Var.Env ( mkInScopeSet, mkVarEnv, emptyVarEnv )
+import GHC.Types.Var.Env ( mkInScopeSet, mkVarEnv )
 import GHC.Types.Var.Set ( unionVarSet, unionVarSets, extendVarSetList )
 import GHC.Types.Literal
 import GHC.Types.Tickish
@@ -1283,9 +1283,23 @@ nameNativeConstructorArgs do_lint platform expr
       = build (applyTypeToArgs ty [arg]) (App app arg) transport wrap rest
       | Just (_, _, _, arg_ty, res_ty) <- splitFunTy_maybe ty
       = apply_argument arg_ty res_ty
+      | Coercion co_arg <- arg
+      , ForAllTy _ (Bndr binder _) _ <- coreFullView ty
+      , isCoVar binder
+      , mentions_marker transport (varType binder)
+      -- See Note [Naming later retained domains].
+      = do { kind_co <- liftNativeIndexTransport do_lint platform "a dependent coercion binder"
+                          transport (varType binder)
+           ; let prepared_co
+                   | isReflCo kind_co = co_arg
+                   | otherwise        = mkCoCast co_arg (mkSymCo (mkSubCo kind_co))
+           ; marker <- mkSysLocalOrCoVarM (fsLit "retained_co_template") ManyTy (varType binder)
+           ; let marker_co = mkProofIrrelCo Nominal kind_co prepared_co co_arg
+           ; build (applyTypeToArgs ty [Coercion (mkCoVarCo marker)])
+                   (App app (Coercion prepared_co))
+                   ((marker, marker_co) : transport) wrap rest }
       | Coercion {} <- arg
-      = do { check_coercion_binder ty transport
-           ; build (applyTypeToArgs ty [arg]) (App app arg) transport wrap rest }
+      = build (applyTypeToArgs ty [arg]) (App app arg) transport wrap rest
       | otherwise = pprPanic "nameNativeConstructorArgs: application type" (ppr ty $$ ppr expr)
       where
         -- The selector records these variables by identity. Do not replace
@@ -1304,13 +1318,6 @@ nameNativeConstructorArgs do_lint platform expr
 
     mentions_marker transport kind
       = any (\(index, _) -> anyFreeVarsOfType (== index) kind) transport
-
-    -- See Note [Naming later retained domains].
-    check_coercion_binder ty transport
-      | ForAllTy _ma binder _ <- coreFullView ty
-      , mentions_marker transport (varType (binderVar binder))
-      = nativeIndexTransportError "a dependent coercion binder"
-      | otherwise = return ()
 
 -- | Name a scalar index and prove its prepared-to-original equality.
 -- The wrapper evaluates constructor WHNFs, but does not evaluate their fields.
@@ -1621,14 +1628,19 @@ K_prepared and K_original. Later domains and the result type then lift
 through this marker like through a retained marker. A TyVar marker occurs in
 the template as TyVarTy, and its endpoints go in the type substitution.
 
-A coercion argument whose binder kind mentions a named index would need a
-CoVar marker with a coercion between coercions. Such a binder is dependent
-only when a later type casts by it. A source program does not produce one:
-GHC does not use an equality context to check the kind of a field type, and
-a data constructor cannot mention a binder after a field in its result type.
-An equality context after a retained field gives a non-dependent coercion
-argument, which an arrow transports. Thus CorePrep still reports a dependent
-coercion binder as unsupported.
+A coercion argument whose binder kind mentions a named index arises when a
+retained constructor worker transports a later result index's kind across an
+earlier result equality, as in
+
+  At :: foreach (n :: Nat) -> forall (i :: Fin n) -> At n i
+
+Lift the CoVar binder's equality type along the active marker relations to
+kappa : (s_prep ~# t_prep) ~N (s_orig ~# t_orig), and transport the incoming
+coercion argument to prepared_co = mkCoCast co_arg (sym (SubCo kappa)).
+Continue the template at a fresh CoVar marker of the template equality type.
+Its marker relation is ProofIrrelCo Nominal kappa prepared_co co_arg, which
+relates CoercionTy prepared_co to CoercionTy co_arg. Later types that cast by
+this CoVar marker lift through abstractNativeIndices and liftCoSubst.
 
 The builder prepends marker relations. Reverse that list before constructing
 template TyVars: each later template kind needs the completed earlier prefix.
@@ -1677,17 +1689,21 @@ liftNativeIndexTransport do_lint platform context transport ty
     -- See Note [Naming later retained domains].
     relevant = reverse (filter (\(index, _) -> anyFreeVarsOfType (== index) ty) transport)
     left_ty = instantiate coercionLKind
-    -- A marker is a retained Id, or a TyVar for an erased type argument.
+    -- A marker is a retained Id, a TyVar for an erased type argument, or a
+    -- CoVar for a dependent coercion argument.
     -- See Note [Naming later retained domains].
     instantiate endpoint
-      = substTy (Subst in_scope id_bindings tv_bindings emptyVarEnv) ty
+      = substTy (Subst in_scope id_bindings tv_bindings cv_bindings) ty
       where
         in_scope = mkInScopeSet (tyCoVarsOfType ty `unionVarSet`
                                 unionVarSets (map (tyCoVarsOfCo . snd) relevant))
         id_bindings = mkVarEnv [(index, mapNativeIndexWithNatural (Just . mkNaturalExpr platform)
                                         (const (endpoint co)) (Var index))
-                               | (index, co) <- relevant, isId index]
+                               | (index, co) <- relevant, isId index, not (isCoVar index)]
         tv_bindings = mkVarEnv [(marker, endpoint co) | (marker, co) <- relevant, isTyVar marker]
+        cv_bindings = mkVarEnv [(marker, inner_co)
+                               | (marker, co) <- relevant, isCoVar marker
+                               , Just inner_co <- [isCoercionTy_maybe (endpoint co)]]
 
     -- Each later template kind uses the completed earlier prefix.
     template earlier (index, _) =
@@ -1695,9 +1711,13 @@ liftNativeIndexTransport do_lint platform context transport ty
              Just kind -> return kind
              Nothing -> nativeIndexTransportError context
          ; unique <- getUniqueM
-         ; let binder = mkTyVar (mkSystemName unique (mkTyVarOccFS (fsLit "retained"))) kind
-               source | isTyVar index = mkTyVarTy index
-                      | otherwise     = TermVarTy index
+         ; let binder
+                 | isCoVar index = mkCoVar (mkSystemVarName unique (fsLit "retained_co")) kind
+                 | otherwise     = mkTyVar (mkSystemName unique (mkTyVarOccFS (fsLit "retained"))) kind
+               source
+                 | isCoVar index = CoercionTy (mkCoVarCo index)
+                 | isTyVar index = mkTyVarTy index
+                 | otherwise     = TermVarTy index
          ; return (earlier ++ [(source, binder)]) }
 
 -- | Report the remaining coercion boundary without fabricating index evidence.

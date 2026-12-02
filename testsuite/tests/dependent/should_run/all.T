@@ -518,6 +518,7 @@ test('LateConstructorResult',
 test('RetainedResultTransport',
      [only_ways(['normal']), extra_files(['RetainedResultTransportTypes.hs'])],
      makefile_test, ['RetainedResultTransport'])
+test('RetainedResultTransportO2', normal, compile_and_run, ['-O2 -dcore-lint -dstg-lint'])
 test('NativePromoteClassPoly', extra_files(['NativePromoteClassPolyProvider.hs']), multimod_compile_and_run, ['NativePromoteClassPoly', '-O0 -dcore-lint -dstg-lint'])
 test('NativePromoteClassPolyO2', extra_files(['NativePromoteClassPolyProvider.hs', 'NativePromoteClassPoly.hs']), multimod_compile_and_run, ['NativePromoteClassPoly', '-O2 -dcore-lint -dstg-lint'])
 test('NativePromotedClassHeader', extra_files(['NativePromotedClassHeaderProvider.hs']), multimod_compile_and_run, ['NativePromotedClassHeader', '-O0 -dcore-lint -dstg-lint'])
