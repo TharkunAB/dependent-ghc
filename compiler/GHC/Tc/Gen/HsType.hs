@@ -4279,7 +4279,12 @@ tcTermAppInType mode rn_ty exp_kind
     ready_partial_call
       | Just (_, RetrySigCalls, _) <- mode_pending_calls mode = True
       | otherwise = False
-    unsupported = failWithTc . TcRnNoSourceTable
+    -- A bare unapplied term variable that is neither a 0-ary constant nor an
+    -- opaque callback reports TermVariablePE (GHC-45510), preserving the
+    -- RequiredTypeArguments lexical-capture diagnostic.
+    unsupported nm
+      | null hs_args = promotionErr nm TermVariablePE
+      | otherwise    = failWithTc (TcRnNoSourceTable nm)
 
     -- Stage 1b: Local runtime function index head (TermVarTy / TermAppTy).
     stage1_runtime_or_external
