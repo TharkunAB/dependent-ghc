@@ -14,6 +14,8 @@ mod closure_flags;
 mod arena;
 mod encode;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod elf_got;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod elf_util;
 mod exec_page;
 #[cfg(target_os = "linux")]

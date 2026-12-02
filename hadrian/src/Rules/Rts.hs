@@ -57,6 +57,7 @@ rtsRules = priority 3 $ do
                 , "rts/rust/closure_flags.rs"
                 , "rts/rust/arena.rs"
                 , "rts/rust/encode.rs"
+                , "rts/rust/elf_got.rs"
                 , "rts/rust/elf_util.rs"
                 , "rts/rust/exec_page.rs"
                 , "rts/rust/fd_wakeup.rs"
