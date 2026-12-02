@@ -457,7 +457,7 @@ localSourceTableBinders tycl_decls binds sigs = do
       (first_rdr, first_spec, rest) <- rec_con_fields con_decl
       let witness_tv = mkRdrUnqual (setOccNameSpace tvName (rdrNameOcc (unLoc first_rdr)))
       if plain_rec_spec first_spec
-         && all (plain_rec_spec . cdrf_spec . unLoc) rest
+         && all (payload_rec_spec . cdrf_spec . unLoc) rest
          && any (rec_uses_witness witness_tv) rest
         then Just first_rdr
         else Nothing
@@ -472,6 +472,9 @@ localSourceTableBinders tycl_decls binds sigs = do
     plain_rec_spec CDF{cdf_bang = NoSrcStrict, cdf_unpack = NoSrcUnpack,
                        cdf_multiplicity = HsModifiedFunArr _ [] (HsStandardArr _)} = True
     plain_rec_spec _ = False
+
+    payload_rec_spec CDF{cdf_multiplicity = HsModifiedFunArr _ [] (HsStandardArr _)} = True
+    payload_rec_spec _ = False
 
     rec_uses_witness witness_tv (L _ (HsConDeclRecField _ [_] fld)) =
       ty_uses_scalar_witness witness_tv (cdf_type fld)

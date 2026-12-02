@@ -1,4 +1,5 @@
 {-# LANGUAGE DependentTypes #-}
+{-# OPTIONS_GHC -Wno-unusable-unpack-pragmas #-}
 -- Regression test: strict or UNPACK equality-bearing fields (such as (:~:),
 -- Coercion, or a newtype wrapping (:~:)) in a retained constructor must stay
 -- boxed so -funbox-small-strict-fields does not introduce CoVar fields into

@@ -4189,6 +4189,7 @@ isNativeIndexDataAlt con args
   , isVanillaAlgTyCon (dataConTyCon con)
   , isBoxedDataTyCon (dataConTyCon con)
   , null (dataConRepArgBinders con) || dataConHasPromotedRetained con
+  , not (dataConInStrictRetainedRecord con)
   , (_, [], [], [], _, _) <- dataConFullSig con
   , not (isNativeIndexedGadtCon con)
   = True

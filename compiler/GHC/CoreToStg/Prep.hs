@@ -1484,6 +1484,17 @@ prepareNativeCaseScrutinee do_lint platform ty scrut
 -- | Give the alternative its prepared proof and recover the original proof in its RHS.
 transportNativeCaseAlt :: Id -> CoercionN -> CoreAlt -> UniqSM CoreAlt
 transportNativeCaseAlt bndr scrut_co alt@(Alt con args rhs)
+  | DataAlt dc <- con
+  , isStrictRetainedRecordDataAlt dc args
+  , Just (fields, old_cv) <- snocView args
+  , Just (fam_tc, fam_args) <- splitTyConApp_maybe (coVarLType old_cv)
+  , Just (ty_args, _) <- snocView fam_args
+  = do { let lifted_scrut_co = mkTyConAppCo Nominal fam_tc (map mkNomReflCo ty_args ++ [scrut_co])
+             prepared_lhs    = mkTyConApp fam_tc (ty_args ++ [prepared_index])
+       ; cv <- mkSysLocalOrCoVarM (fsLit "native_case") ManyTy
+                 (mkNomEqPred prepared_lhs (coVarRType old_cv))
+       ; let old_co = mkTransCo (mkSymCo lifted_scrut_co) (mkCoVarCo cv)
+       ; return (Alt con (fields ++ [cv]) (replace_proof old_cv old_co rhs)) }
   | isNativeIndexAlt alt
   , Just (fields, old_cv) <- snocView args
   = do { cv <- mkSysLocalOrCoVarM (fsLit "native_case") ManyTy

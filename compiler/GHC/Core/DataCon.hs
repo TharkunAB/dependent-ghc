@@ -2674,7 +2674,7 @@ canUnpackRetainedField parent_tc tele_bndrs mb ty
     && not (unpacks_to_covar (unitNameSet (tyConName parent_tc)) ty)
   where
     unpacks_to_covar seen t
-      | isEqPred t = True
+      | isPredTy t = True
       | Just (tc, args) <- splitTyConApp_maybe t
       , let tc_name = tyConName tc
       , not (tc_name `elemNameSet` seen)
@@ -2685,7 +2685,7 @@ canUnpackRetainedField parent_tc tele_bndrs mb ty
           else case tyConDataCons_maybe tc of
                  Just [con] ->
                    not (null (dcEqSpec con))
-                   || any isEqPred (dataConOtherTheta con)
+                   || not (null (dataConOtherTheta con))
                    || any (unpacks_to_covar seen' . scaledThing) (dataConOrigArgTys con)
                  _ -> False
       | otherwise = False

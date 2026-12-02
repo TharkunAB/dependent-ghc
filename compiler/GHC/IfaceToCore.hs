@@ -1558,7 +1558,7 @@ tcIfaceDataCons tycon_name tycon if_cons
           | otherwise  = all valid_bang (zip3 binders args bangs)
         valid_bang (mb, (_, ty), bang)
           | is_unpack_bang bang
-          = isNothing mb && null fields && not (mentions_retained_or_tele ty)
+          = isNothing mb && not (mentions_retained_or_tele ty)
           | otherwise = True
         mentions_retained_or_tele ty
           = let lns = ifaceLocalNames ty
@@ -2874,11 +2874,13 @@ tcIfaceExpr (IfaceCase scrut case_bndr alts)  = do
           return (DataAlt dc)
         native_data_alt siblings name names = do
           dc <- tcIfaceDataCon name
-          let structural = isNativeIndexDataAlt dc names
-                || isStrictRetainedRecordDataAlt dc names
+          let is_strict_rec = isStrictRetainedRecordDataAlt dc names
+              structural = is_strict_rec
+                || isNativeIndexDataAlt dc names
                 || (isNativeOpaqueOrdinaryCon dc && isNativeIndexedDataAlt dc names && hasNoDups names
                     && isNativeIndexType (exprType scrut'))
-          unless (structural && dataConHasPromotedRetainedSiblings dc == siblings) $
+              expected_siblings = not is_strict_rec && dataConHasPromotedRetainedSiblings dc
+          unless (structural && expected_siblings == siblings) $
             failIfM (text "Missing or unsupported constructor proof in interface alternative:" <+> ppr dc <+> ppr names)
           return (DataAlt dc)
     resolved <- forM alts $ \ (IfaceAlt con names rhs) -> do
