@@ -156,7 +156,13 @@ import GHC.Types.SrcLoc
   , srcSpanStartLine
   , unLoc
   )
-import GHC.Types.Totality (ReasonKind (..), TotalityInfo (..), TotalityVerdict (..))
+import GHC.Types.Totality
+  ( ReasonKind (..)
+  , TotalityInfo (..)
+  , TotalityProvenance (..)
+  , TotalityVerdict (..)
+  , mergeTotalityProv
+  )
 import GHC.Types.TyThing (TyThing (..))
 import GHC.Types.TypeEnv (TypeEnv, extendTypeEnv, lookupTypeEnv)
 import GHC.Types.Unique (hasKey)
@@ -385,11 +391,22 @@ is not total.
 -- | Totality classification for one binding.
 -- See Note [Advisory totality report].
 data TotalityStatus
-  = Total
+  = Total !TotalityProvenance
+    -- ^ Proven total by GHC's built-in checker or a totality-checking plugin.
   | TotalAssuming ![Name]
     -- ^ Total assuming the listed TERMINATING functions terminate.
     -- Non-empty, deduplicated, sorted by 'stableNameCmp'.
   | NotTotal !TotalityReason
+    -- ^ Definitely partial or refuted (unconditional bottom, explicit
+    -- PARTIAL pragma, or refuted by a totality-checking plugin).
+  | UnknownTotality !TotalityReason
+    -- ^ Could not verify totality.
+
+-- | Extract the failure reason from a non-total or unknown status.
+statusReason :: TotalityStatus -> Maybe TotalityReason
+statusReason (NotTotal r)        = Just r
+statusReason (UnknownTotality r) = Just r
+statusReason _                   = Nothing
 
 -- | Why a binding is not verified as total. See Note [Advisory totality report].
 data TotalityReason
@@ -428,11 +445,16 @@ data TotalityReason
     -- ^ A rewrite rule of the module can replace the calls of the binding
   | UncheckedLargeElim
   | UnsupportedBinding
+  | DeclaredPartial
+    -- ^ Explicit PARTIAL pragma on the binding.
+  | PluginRefuted !String !SDoc
+    -- ^ A totality-checking plugin refuted totality with a diagnostic reason.
 
 -- | The precedence of the reasons: the lowest rank is reported.
 -- See Note [Advisory totality report].
 reasonRank :: TotalityReason -> Int
 reasonRank r = case r of
+  PluginRefuted {}       -> 1
   MissingCases {}        -> 1
   PartialSelector {}     -> 1
   CallsBottom {}         -> 2
@@ -455,11 +477,15 @@ reasonRank r = case r of
   RuleHead               -> 6
   UncheckedLargeElim     -> 10
   UnsupportedBinding     -> 10
+  DeclaredPartial        -> 10
 
 instance Outputable TotalityStatus where
-  ppr Total              = text "total"
+  ppr (Total CoreTotalityProv)        = text "total"
+  ppr (Total (PluginTotalityProv ps)) =
+    text "total" <+> parens (text "plugin" <+> brackets (pprWithCommas text ps))
   ppr (TotalAssuming ns) = text "total assuming TERMINATING" <+> parens (pprWithCommas (quotes . ppr) ns)
-  ppr (NotTotal r)       = text "unknown" <+> parens (ppr r)
+  ppr (NotTotal r)       = text "not total" <+> parens (ppr r)
+  ppr (UnknownTotality r) = text "unknown" <+> parens (ppr r)
 
 instance Outputable TotalityReason where
   ppr r = case r of
@@ -493,6 +519,8 @@ instance Outputable TotalityReason where
     RuleHead              -> text "a rewrite rule can replace its calls"
     UncheckedLargeElim    -> text "the type-level equations are not certified"
     UnsupportedBinding    -> text "the binding could not be desugared"
+    DeclaredPartial       -> text "carries a PARTIAL pragma"
+    PluginRefuted p msg   -> text "refuted by plugin" <+> quotes (text p) <> colon <+> msg
     where
       -- One level of a chain of reasons. See Note [Advisory totality report].
       nested (CallsNotTotal m _) = text "calls" <+> quotes (ppr m) <> comma <+> text "which is not total"
@@ -525,6 +553,7 @@ pprReasonKind k culprit = case k of
   ReasonLargeElim          -> text "type-valued functions are not checked yet"
   ReasonUnsupported        -> text "the binding could not be checked"
   ReasonSourceImport       -> text "calls" <+> named <+> text "through a {-# SOURCE #-} import"
+  ReasonPluginRefuted      -> text "refuted by a totality plugin"
   where
     named = maybe (text "a function") (quotes . ppr) culprit
 
@@ -793,6 +822,7 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
               , cc_rewritten  = is_rewritten
               , cc_source_import = sourceImported tcg_env
               , cc_asserted   = asserted
+              , cc_declared_partial = declared_partial
               , cc_certified  = \n -> case lookupTypeEnv (tcg_type_env tcg_env) n of
                   Just (AnId v) | SourceTableId {} <- idDetails v -> True
                   _                                               -> False
@@ -804,7 +834,7 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
             sccs     = stronglyConnCompFromEdgedVerticesUniq nodes
             status_env = foldl' (classifyUnit ctx) emptyNameEnv sccs
             results  =
-              [ (tb, fromMaybe (NotTotal UnsupportedBinding) (lookupNameEnv status_env (tbName tb)))
+              [ (tb, fromMaybe (UnknownTotality UnsupportedBinding) (lookupNameEnv status_env (tbName tb)))
               | tb <- tops
               ]
             dm_rhss  = mkNameEnv
@@ -844,10 +874,13 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
           text "at" <+> int (srcSpanStartLine sp) <> colon <> int (srcSpanStartCol sp)
         _ -> empty
       pprResult tb status = case status of
-        Total            -> text "total"
+        Total CoreTotalityProv        -> text "total"
+        Total (PluginTotalityProv ps) ->
+          text "total" <+> parens (text "plugin" <+> brackets (pprWithCommas text ps))
         TotalAssuming ns -> text "total assuming TERMINATING"
                               <+> parens (pprWithCommas (quotes . ppr) ns)
-        NotTotal r       -> text "unknown" <+> parens (ppr r <+> locate tb r)
+        NotTotal r        -> text "not total" <+> parens (ppr r <+> locate tb r)
+        UnknownTotality r -> text "unknown" <+> parens (ppr r <+> locate tb r)
 
   if want_dump
     then do
@@ -879,8 +912,8 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
       non_total_msgs
         | want_non_total =
             foldr
-              (\(tb, status) acc -> case status of
-                NotTotal r
+              (\(tb, status) acc -> case statusReason status of
+                Just r
                   | not (tbName tb `elemNameSet` declared_partial)
                   , not (tbName tb `elemNameSet` required_total) ->
                       mkMsgEnvelope diag_opts (tbSpan tb) name_ppr_ctx
@@ -897,13 +930,13 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
               (\(tb, status) acc ->
                 if tbName tb `elemNameSet` required_total
                   then case status of
-                    Total
+                    _
                       | tbName tb `elemNameSet` declared_partial ->
                           mkMsgEnvelope diag_opts (tbSpan tb) name_ppr_ctx
                             (DsTotalPragmaFailed (tbName tb)
                               (text "also carries a PARTIAL pragma"))
                             `addMessage` acc
-                      | otherwise -> acc
+                    Total _ -> acc
                     TotalAssuming ns ->
                       mkMsgEnvelope diag_opts (tbSpan tb) name_ppr_ctx
                         (DsTotalPragmaFailed (tbName tb)
@@ -911,6 +944,10 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
                             <+> parens (pprWithCommas (quotes . ppr) ns)))
                         `addMessage` acc
                     NotTotal r ->
+                      mkMsgEnvelope diag_opts (tbSpan tb) name_ppr_ctx
+                        (DsTotalPragmaFailed (tbName tb) (ppr r <+> locate tb r))
+                        `addMessage` acc
+                    UnknownTotality r ->
                       mkMsgEnvelope diag_opts (tbSpan tb) name_ppr_ctx
                         (DsTotalPragmaFailed (tbName tb) (ppr r <+> locate tb r))
                         `addMessage` acc
@@ -927,8 +964,9 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
                   mkMsgEnvelope diag_opts (tbSpan tb) name_ppr_ctx
                     (DsAssumedTermination (tbName tb) ns)
                     `addMessage` acc
-                NotTotal _
-                  | tbName tb `elemNameSet` asserted ->
+                _
+                  | isJust (statusReason status)
+                  , tbName tb `elemNameSet` asserted ->
                       mkMsgEnvelope diag_opts (tbSpan tb) name_ppr_ctx
                         (DsAssumedTermination (tbName tb) [tbName tb])
                         `addMessage` acc
@@ -985,11 +1023,13 @@ ask for the check: the module then records no verdicts.
 
 -- | Convert one classification status into a serializable interface verdict.
 verdictOf :: TotalityStatus -> TotalityVerdict
-verdictOf Total              = VerdictTotal
+verdictOf (Total p)          = VerdictTotal p
 verdictOf (TotalAssuming ns) =
   VerdictTotalAssuming (filter isExternalName ns)
 verdictOf (NotTotal r)       =
   VerdictNotTotal (reasonKind r) (mfilter isExternalName (recordedCulprit r))
+verdictOf (UnknownTotality r) =
+  VerdictUnknown (reasonKind r) (mfilter isExternalName (recordedCulprit r))
 
 -- | The verdict to record for a classified external binding.
 -- See Note [Totality verdicts in interfaces] and
@@ -1022,8 +1062,9 @@ dfunTotalityInfo ctx status_env local_dfuns dfun status =
   case lookupNameEnv local_dfuns (idName dfun) of
     Nothing  -> TotalityFun (verdictOf status)
     Just ldf -> case status of
-      Total -> TotalityDFun (replicate (length (ldf_fields ldf)) VerdictTotal)
-      NotTotal r | isDFunOwnFailure r ->
+      Total CoreTotalityProv ->
+        TotalityDFun (replicate (length (ldf_fields ldf)) (VerdictTotal CoreTotalityProv))
+      _ | Just r <- statusReason status, isDFunOwnFailure r ->
         TotalityDFun (replicate (length (ldf_fields ldf)) (verdictOf status))
       _ -> TotalityDFun (map (fieldVerdict ldf) (ldf_fields ldf))
   where
@@ -1035,6 +1076,7 @@ dfunTotalityInfo ctx status_env local_dfuns dfun status =
       TooManyGraphs        -> True
       RuleHead             -> True
       UnsupportedBinding   -> True
+      PluginRefuted {}     -> True
       _                    -> False
 
     fieldVerdict ldf field =
@@ -1062,10 +1104,15 @@ dfunTotalityInfo ctx status_env local_dfuns dfun status =
       in if not (null (wo_defs out))
            then verdictOf status
            else case wo_bad out of
-             rs@(_ : _) ->
-               verdictOf (NotTotal (List.minimumBy (comparing reasonRank) rs))
+             rs@(_ : _) -> case status of
+               Total _ -> verdictOf status
+               _ ->
+                 let r = List.minimumBy (comparing reasonRank) rs
+                     st | isUnconditionalBottomExpr False field = NotTotal r
+                        | otherwise                             = UnknownTotality r
+                 in verdictOf st
              [] -> case nubSortNames (wo_assumed out) of
-               [] -> VerdictTotal
+               [] -> VerdictTotal (wo_prov out)
                ns -> VerdictTotalAssuming (filter isExternalName ns)
 
 -- | Which dictionary fields a default method selects from its class dictionary
@@ -1154,6 +1201,8 @@ reasonKind r = case r of
   UnsafeId {}            -> ReasonUnsafe
   UncheckedLargeElim     -> ReasonLargeElim
   UnsupportedBinding     -> ReasonUnsupported
+  DeclaredPartial        -> ReasonUnsupported
+  PluginRefuted {}       -> ReasonPluginRefuted
 
 -- | The name that a recorded reason keeps.
 recordedCulprit :: TotalityReason -> Maybe Name
@@ -1977,6 +2026,8 @@ data ClassifyCtx = ClassifyCtx
     -- ^ The heads of the rewrite rules of the module that GHC does not trust
   , cc_asserted :: !NameSet
     -- ^ The functions of the module with a TERMINATING pragma
+  , cc_declared_partial :: !NameSet
+    -- ^ The functions of the module with a PARTIAL pragma
   , cc_certified :: Name -> Bool
     -- ^ Does the function have a certified source table?
   , cc_source_import :: Name -> Bool
@@ -2117,6 +2168,7 @@ data CallSite = CallSite
 data WalkOut = WalkOut
   { wo_bad     :: [TotalityReason]
   , wo_assumed :: [Name]
+  , wo_prov    :: !TotalityProvenance
   , wo_calls   :: [CallSite]
   , wo_refs    :: [Id]
   , wo_vals    :: [Id]
@@ -2128,17 +2180,21 @@ instance Semi.Semigroup WalkOut where
 
 -- | Combine the findings of two walks.
 andOut :: WalkOut -> WalkOut -> WalkOut
-andOut (WalkOut a1 m1 b1 c1 d1 e1) (WalkOut a2 m2 b2 c2 d2 e2) =
-  WalkOut (a1 ++ a2) (m1 ++ m2) (b1 ++ b2) (c1 ++ c2) (d1 ++ d2) (e1 ++ e2)
+andOut (WalkOut a1 m1 p1 b1 c1 d1 e1) (WalkOut a2 m2 p2 b2 c2 d2 e2) =
+  WalkOut (a1 ++ a2) (m1 ++ m2) (mergeTotalityProv p1 p2) (b1 ++ b2) (c1 ++ c2) (d1 ++ d2) (e1 ++ e2)
 
 instance Monoid WalkOut where
-  mempty = WalkOut [] [] [] [] [] []
+  mempty = WalkOut [] [] CoreTotalityProv [] [] [] []
 
 bad :: TotalityReason -> WalkOut
 bad r = mempty { wo_bad = [r] }
 
 assumed :: [Name] -> WalkOut
 assumed ns = mempty { wo_assumed = ns }
+
+provOut :: TotalityProvenance -> WalkOut
+provOut CoreTotalityProv = mempty
+provOut p                = mempty { wo_prov = p }
 
 -- | Sort and deduplicate names deterministically by 'stableNameCmp'.
 nubSortNames :: [Name] -> [Name]
@@ -2161,6 +2217,49 @@ isLargeElim ty = tcIsLiftedTypeKind (resultType ty)
       DepDictTy _ body   -> resultType body
       other              -> other
 
+-- | Test whether a Core expression unconditionally evaluates to bottom
+-- without branching on any argument (peeling outer lambdas, casts, ticks,
+-- non-recursive let wrappers, and inspecting only the scrutinee of a case).
+-- Branch-local bottoms inside multi-branch cases return 'False' so refinement
+-- plugins can prove unreachable branches.
+isUnconditionalBottomExpr :: Bool -> CoreExpr -> Bool
+isUnconditionalBottomExpr allow_type_error = go
+  where
+    go (Lam _ body)          = go body
+    go (Cast inner _)        = go inner
+    go (Tick _ inner)        = go inner
+    go (Let (NonRec _ _) b)  = go b
+    go (Let (Rec _) b)       = go b
+    go (Case scrut _ _ _)    = go scrut
+    go expr                  = case collectArgs expr of
+      (f, _) -> case peelHeadVar f of
+        Just v -> isUnconditionalBottomId allow_type_error v
+        Nothing -> False
+
+    peelHeadVar (Var v)      = Just v
+    peelHeadVar (Cast e _)   = peelHeadVar e
+    peelHeadVar (Tick _ e)   = peelHeadVar e
+    peelHeadVar _            = Nothing
+
+    isUnconditionalBottomId allow_te v
+      | v `hasKey` typeErrorIdKey = not allow_te
+      | v `hasKey` patErrorIdKey
+        || v `hasKey` recConErrorIdKey
+        || v `hasKey` recSelErrorIdKey = True
+      | isDeadEndId v && not (hasRecordedTotalVerdict v) = True
+      | otherwise = False
+
+    hasRecordedTotalVerdict v = case totalityInfo (idInfo v) of
+      TotalityFun verdict       -> is_total_verdict verdict
+      TotalityDFun vs           -> all is_total_verdict vs
+      TotalityDefault verdict _ -> is_total_verdict verdict
+      TotalityUnchecked         -> False
+      where
+        is_total_verdict (VerdictTotal _)         = True
+        is_total_verdict (VerdictTotalAssuming _) = True
+        is_total_verdict (VerdictNotTotal _ _)    = False
+        is_total_verdict (VerdictUnknown _ _)     = False
+
 -- | Classify the members of one unit. See Note [Totality of desugared Core].
 analyseUnit :: ClassifyCtx -> NameEnv TotalityStatus -> [(TopBinding, BindingCore)]
             -> [(Name, TotalityStatus)]
@@ -2168,10 +2267,13 @@ analyseUnit ctx status_env members =
   [ (tbName tb, status)
   | (tb, bc) <- members
   , let status = case bc_coverage bc of
-          Just r | null (bc_pairs bc) -> NotTotal r
+          Just r | null (bc_pairs bc) ->
+            if tbName tb `elemNameSet` cc_declared_partial ctx
+              then NotTotal r
+              else UnknownTotality r
           _ -> case [ b | (b, _) <- bc_pairs bc, idName b == tbName tb ] of
-                 b : _ -> fromMaybe (NotTotal UnsupportedBinding) (lookupVarEnv node_status b)
-                 []    -> NotTotal UnsupportedBinding
+                 b : _ -> fromMaybe (UnknownTotality UnsupportedBinding) (lookupVarEnv node_status b)
+                 []    -> UnknownTotality UnsupportedBinding
   ]
   where
     -- The pairs of all members, once each: the members of a pattern
@@ -2267,7 +2369,8 @@ analyseUnit ctx status_env members =
             [ CallsNotTotal (idName v) r
             | v <- wo_refs out
             , not (v `elemVarSet` in_scc)
-            , Just (NotTotal r) <- [lookupVarEnv acc v] ]
+            , Just st <- [lookupVarEnv acc v]
+            , Just r  <- [statusReason st] ]
           own (d, out)
             | any isLargeElimReason (nd_extra d) = Just UncheckedLargeElim
             | otherwise = firstReason (nd_extra d ++ wo_bad out ++ callee_bad out)
@@ -2285,8 +2388,23 @@ analyseUnit ctx status_env members =
                       , v <- wo_refs out
                       , not (v `elemVarSet` in_scc)
                       , Just (TotalAssuming ns) <- [lookupVarEnv acc v] ]
-          withAssumed Total | not (null scc_assumed) = TotalAssuming scc_assumed
-          withAssumed s                              = s
+          scc_prov =
+            foldl' mergeTotalityProv CoreTotalityProv $
+              [ wo_prov out | (_, out) <- ms ]
+              ++ [ p
+                 | (_, out) <- ms
+                 , v <- wo_refs out
+                 , not (v `elemVarSet` in_scc)
+                 , Just (Total p) <- [lookupVarEnv acc v] ]
+          withAssumed (Total p) | not (null scc_assumed) = TotalAssuming scc_assumed
+                                | otherwise              = Total (mergeTotalityProv p scc_prov)
+          withAssumed s                                  = s
+          failStatus d r
+            | idName (nd_var d) `elemNameSet` cc_declared_partial ctx
+              || isUnconditionalBottomExpr (we_allow_type_error (nd_env d)) (nd_body d)
+            = NotTotal r
+            | otherwise
+            = UnknownTotality r
           escapes = [ v | (_, out) <- ms, v <- wo_vals out, v `elemVarSet` in_scc ]
           cyclic = case scc of
             CyclicSCC {} -> True
@@ -2295,14 +2413,21 @@ analyseUnit ctx status_env members =
           verdict
             | (d0, r0) : _ <- owns =
                 \d -> case lookup (nd_var d) [ (nd_var d', r) | (d', r) <- owns ] of
-                        Just r  -> NotTotal r
-                        Nothing -> NotTotal (CallsNotTotal (idName (nd_var d0)) r0)
+                        Just r  -> failStatus d r
+                        Nothing -> failStatus d (CallsNotTotal (idName (nd_var d0)) r0)
             | not all_asserted, v : _ <- escapes =
-                const (NotTotal (EscapingRecursion (idName v)))
+                \d -> failStatus d (EscapingRecursion (idName v))
             | cyclic, not all_asserted =
                 let status = sizeChangeStatus ms calls
-                in \d -> withAssumed (startCycleAt (idName (nd_var d)) status)
-            | otherwise = const (withAssumed Total)
+                in \d -> case status of
+                           UnknownTotality r -> failStatus d (startCycleReason (idName (nd_var d)) r)
+                           _ | idName (nd_var d) `elemNameSet` cc_declared_partial ctx
+                             -> NotTotal DeclaredPartial
+                           _ -> withAssumed status
+            | otherwise = \d ->
+                if idName (nd_var d) `elemNameSet` cc_declared_partial ctx
+                  then NotTotal DeclaredPartial
+                  else withAssumed (Total CoreTotalityProv)
       in foldl' (\m (d, _) -> extendVarEnv m (nd_var d) (verdict d)) acc ms
 
     sizeChangeStatus ms calls =
@@ -2317,19 +2442,19 @@ analyseUnit ctx status_env members =
             SctTerminates -> SctTerminates
             _             -> sizeChange (mkGraphs extendedSct)
       in case verdict of
-           SctTerminates -> Total
-           SctTooLarge   -> NotTotal TooManyGraphs
+           SctTerminates -> Total CoreTotalityProv
+           SctTooLarge   -> UnknownTotality TooManyGraphs
            SctNoDecrease _ path ->
              let path_calls = [ c | i <- path, Just c <- [listToMaybe (drop i calls)] ]
                  names = case path_calls of
                    c : _ -> idName (cs_caller c) : map (idName . cs_callee) path_calls
                    []    -> []
-             in NotTotal (NoDecrease names)
+             in UnknownTotality (NoDecrease names)
 
     -- Report the cycle of a 'NoDecrease' reason from the node itself.
-    startCycleAt n (NotTotal (NoDecrease ns@(_ : _)))
-      | (pre, post@(_ : _)) <- break (== n) (init ns) = NotTotal (NoDecrease (post ++ pre ++ [n]))
-    startCycleAt _ status = status
+    startCycleReason n (NoDecrease ns@(_ : _))
+      | (pre, post@(_ : _)) <- break (== n) (init ns) = NoDecrease (post ++ pre ++ [n])
+    startCycleReason _ r = r
 
 -- | Walk the body of one node. See Note [Totality of desugared Core].
 walkNode :: ClassifyCtx -> NameEnv TotalityStatus -> NameEnv (Id, NodeShape) -> NodeDef
@@ -2534,17 +2659,18 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
         name = idName v
 
     localStatusOut v status = case status of
-      Total            -> mempty
+      Total p          -> provOut p
       TotalAssuming ns -> assumed ns
-      NotTotal r
-        | not (isExternalName (idName v)) && isDictTy (idType v) ->
-            case r of
-              UsesInstance {}   -> bad r
-              CallsNotTotal {}  -> bad r
-              CallsImported {}  -> bad r
-              CallsUnchecked {} -> bad r
-              _                 -> bad (UsesInstance (dfunHead (idType v)))
-        | otherwise -> bad (CallsNotTotal (idName v) r)
+      _ | Just r <- statusReason status ->
+        if not (isExternalName (idName v)) && isDictTy (idType v)
+          then case r of
+            UsesInstance {}   -> bad r
+            CallsNotTotal {}  -> bad r
+            CallsImported {}  -> bad r
+            CallsUnchecked {} -> bad r
+            _                 -> bad (UsesInstance (dfunHead (idType v)))
+          else bad (CallsNotTotal (idName v) r)
+        | otherwise -> mempty
 
     -- An empty-case eliminator such as @absurd :: Void -> a@ receives a
     -- bottoming demand signature at @-O1@, so 'isDeadEndId' is True even
@@ -2556,15 +2682,17 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
       TotalityDefault verdict _ -> isTotalVerdict verdict
       TotalityUnchecked         -> False
       where
-        isTotalVerdict VerdictTotal             = True
+        isTotalVerdict (VerdictTotal _)         = True
         isTotalVerdict (VerdictTotalAssuming _) = True
         isTotalVerdict (VerdictNotTotal _ _)    = False
+        isTotalVerdict (VerdictUnknown _ _)     = False
 
     verdictOut name verdict = case verdict of
-      VerdictTotal              -> mempty
+      VerdictTotal p            -> provOut p
       VerdictTotalAssuming []   -> assumed [name]
       VerdictTotalAssuming ns   -> assumed ns
       VerdictNotTotal k c       -> bad (CallsImported name k c)
+      VerdictUnknown k c        -> bad (CallsImported name k c)
 
     importedVerdictOut v verdict
       | idName v `elemNameSet` cc_rule_heads ctx || cc_rewritten ctx v =

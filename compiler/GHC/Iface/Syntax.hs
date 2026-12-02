@@ -2345,10 +2345,12 @@ freeNamesTotality tot = mkNameSet (concatMap verdict_names verdicts)
       TotalityFun v         -> [v]
       TotalityDFun vs       -> vs
       TotalityDefault v _   -> [v]
-    verdict_names VerdictTotal                 = []
+    verdict_names (VerdictTotal _)             = []
     verdict_names (VerdictTotalAssuming ns)    = ns
     verdict_names (VerdictNotTotal _ (Just n)) = [n]
     verdict_names (VerdictNotTotal _ Nothing)  = []
+    verdict_names (VerdictUnknown _ (Just n))  = [n]
+    verdict_names (VerdictUnknown _ Nothing)   = []
 
 freeNamesIfIdDetails :: IfaceIdDetails -> NameSet
 freeNamesIfIdDetails (IfRecSelId tc first_con _ fl table) =

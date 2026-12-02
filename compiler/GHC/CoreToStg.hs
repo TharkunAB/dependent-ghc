@@ -1095,12 +1095,14 @@ with 'coercionTokenId'. Erasing the call here keeps Core Lint intact and
 removes the runtime proof recursion before STG Lint, Unarise, and Cmm.
 
 Soundness invariants:
-1. Machine-verified totality only:
-   The callee @f@ must carry @TotalityFun VerdictTotal@. Never erase
-   @TotalityUnchecked@, @VerdictNotTotal@, or @VerdictTotalAssuming@ (from
-   @TERMINATING@ pragmas). Do not attach verdicts for warning or dump flags
-   such as @-Wnon-total-bindings@, @-Wterminating-pragmas@, or
-   @-ddump-totality@, so warning and dump flags never change code generation.
+1. Machine-verified or plugin-certified totality only:
+   The callee @f@ must carry @TotalityFun (VerdictTotal _)@ (either
+   @CoreTotalityProv@ or @PluginTotalityProv _@, matching the trust model of
+   @UnivCo (PluginProv _)@). Never erase @TotalityUnchecked@,
+   @VerdictNotTotal@, or @VerdictTotalAssuming@ (from @TERMINATING@ pragmas).
+   Do not attach verdicts for warning or dump flags such as
+   @-Wnon-total-bindings@, @-Wterminating-pragmas@, or @-ddump-totality@, so
+   warning and dump flags never change code generation.
 2. Non-bottoming callee:
    Require @not (isDeadEndId f)@. This rejects vacuous eliminators such as
    @absurd :: Void -> Int :~: Bool@, which are total yet never return @Refl@.
@@ -1177,7 +1179,7 @@ isErasedTotalProofCase _ _ _ = Nothing
 -- See Note [Erasing proven-total zero-payload proofs].
 erasedTotalProofCon_maybe :: Id -> [CoreArg] -> Type -> Maybe DataCon
 erasedTotalProofCon_maybe f core_args res_ty
-  | TotalityFun VerdictTotal <- totalityInfo (idInfo f)
+  | TotalityFun (VerdictTotal _) <- totalityInfo (idInfo f)
   , not (isDeadEndId f)
   , Just (poly_tvs, arg_tys, fun_res_ty) <- splitTotalFunSig (idType f)
   , let val_args = filter (not . isTypeArg) core_args

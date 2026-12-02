@@ -763,11 +763,13 @@ sanitizeIfaceDeclTotality write_totality semantic_mod local_occs decl@(IfaceId {
     sanitize_info (TotalityDFun vs)       = TotalityDFun (map sanitize_verdict vs)
     sanitize_info (TotalityDefault v sel) = TotalityDefault (sanitize_verdict v) sel
 
-    sanitize_verdict VerdictTotal = VerdictTotal
+    sanitize_verdict (VerdictTotal p) = VerdictTotal p
     sanitize_verdict (VerdictTotalAssuming ns) =
       VerdictTotalAssuming (filter (not . drop_name) ns)
     sanitize_verdict (VerdictNotTotal k (Just n))
       | drop_name n = VerdictNotTotal k Nothing
+    sanitize_verdict (VerdictUnknown k (Just n))
+      | drop_name n = VerdictUnknown k Nothing
     sanitize_verdict v = v
 
     drop_name n =

@@ -5,6 +5,10 @@
 -- See Note [Totality verdicts in interfaces] in GHC.Tc.Gen.Totality.
 module GHC.Types.Totality
   ( TotalityInfo (..)
+  , TotalityProvenance (..)
+  , mkPluginTotalityProv
+  , mergeTotalityProv
+  , isPluginTotalityProv
   , TotalityVerdict (..)
   , ReasonKind (..)
   ) where
@@ -16,6 +20,8 @@ import GHC.Utils.Binary
 import GHC.Utils.Outputable
 
 import Control.DeepSeq (NFData (..))
+import Data.List (sort)
+import qualified Data.Semigroup as Semi
 
 -- | The recorded totality of one binding.
 data TotalityInfo
@@ -31,19 +37,61 @@ data TotalityInfo
     -- its dictionary ('Nothing' when the dictionary escapes)
   deriving Eq
 
--- | Whether a binding is total, total assuming TERMINATING pragmas, or not
--- verified as total.
+-- | How a total verdict was established.
+data TotalityProvenance
+  = CoreTotalityProv
+    -- ^ Verified by GHC's built-in totality checker.
+  | PluginTotalityProv ![String]
+    -- ^ Certified directly or transitively by one or more totality plugins.
+    -- Non-empty, deduplicated, sorted lexicographically.
+  deriving (Eq, Ord)
+
+-- | Construct plugin provenance for one non-empty plugin identifier.
+mkPluginTotalityProv :: String -> TotalityProvenance
+mkPluginTotalityProv p = PluginTotalityProv [p]
+
+-- | Merge two totality provenances. 'CoreTotalityProv' is the identity.
+mergeTotalityProv :: TotalityProvenance -> TotalityProvenance -> TotalityProvenance
+mergeTotalityProv CoreTotalityProv p = p
+mergeTotalityProv p CoreTotalityProv = p
+mergeTotalityProv (PluginTotalityProv ps) (PluginTotalityProv qs) =
+  PluginTotalityProv (dedupSorted (sort (ps ++ qs)))
+  where
+    dedupSorted [] = []
+    dedupSorted [x] = [x]
+    dedupSorted (x : y : xs)
+      | x == y    = dedupSorted (y : xs)
+      | otherwise = x : dedupSorted (y : xs)
+
+-- | Return 'True' when a provenance records at least one totality plugin.
+isPluginTotalityProv :: TotalityProvenance -> Bool
+isPluginTotalityProv CoreTotalityProv       = False
+isPluginTotalityProv (PluginTotalityProv _) = True
+
+instance Semi.Semigroup TotalityProvenance where
+  (<>) = mergeTotalityProv
+
+instance Monoid TotalityProvenance where
+  mempty = CoreTotalityProv
+
+-- | Whether a binding is total, total assuming TERMINATING pragmas,
+-- definitely partial (not total), or unverified (unknown).
 data TotalityVerdict
-  = VerdictTotal
+  = VerdictTotal !TotalityProvenance
+    -- ^ Proven total by GHC's built-in checker or a totality plugin.
   | VerdictTotalAssuming ![Name]
     -- ^ Total assuming the listed TERMINATING functions terminate.
     -- Sorted by 'stableNameCmp'. Empty when all assumed names were
     -- unexported local bindings stripped from the interface.
   | VerdictNotTotal !ReasonKind !(Maybe Name)
-    -- ^ The kind of the reason, and the function or TyCon that it names
+    -- ^ Definitely partial or refuted (unconditional bottom, explicit
+    -- PARTIAL pragma, or refuted by a totality-checking plugin).
+  | VerdictUnknown !ReasonKind !(Maybe Name)
+    -- ^ Could not verify totality (for example SCT no-decrease, branch-local
+    -- bottom or missing cases, unchecked import, FFI, or plugin unknown).
   deriving Eq
 
--- | The kinds of reason why a binding is not total.
+-- | The kinds of reason why a binding is not verified as total.
 data ReasonKind
   = ReasonMissingCases
   | ReasonPartialSelector
@@ -63,6 +111,7 @@ data ReasonKind
   | ReasonLargeElim
   | ReasonUnsupported
   | ReasonSourceImport
+  | ReasonPluginRefuted
   deriving (Eq, Enum, Bounded)
 
 instance Outputable TotalityInfo where
@@ -71,11 +120,18 @@ instance Outputable TotalityInfo where
   ppr (TotalityDFun vs)       = text "dfun" <+> brackets (pprWithCommas ppr vs)
   ppr (TotalityDefault v sel) = text "default" <+> ppr v <+> maybe (text "escapes") ppr sel
 
+instance Outputable TotalityProvenance where
+  ppr CoreTotalityProv        = text "core"
+  ppr (PluginTotalityProv ps) = parens (text "plugin" <+> brackets (pprWithCommas text ps))
+
 instance Outputable TotalityVerdict where
-  ppr VerdictTotal                = text "total"
+  ppr (VerdictTotal CoreTotalityProv)        = text "total"
+  ppr (VerdictTotal (PluginTotalityProv ps)) =
+    text "total" <+> parens (text "plugin" <+> brackets (pprWithCommas text ps))
   ppr (VerdictTotalAssuming [])   = text "total assuming TERMINATING"
   ppr (VerdictTotalAssuming ns)   = text "total assuming TERMINATING" <+> parens (pprWithCommas ppr ns)
-  ppr (VerdictNotTotal k culprit) = text "unknown" <+> parens (ppr k <> maybe empty ((space <>) . ppr) culprit)
+  ppr (VerdictNotTotal k culprit) = text "not total" <+> parens (ppr k <> maybe empty ((space <>) . ppr) culprit)
+  ppr (VerdictUnknown k culprit)  = text "unknown" <+> parens (ppr k <> maybe empty ((space <>) . ppr) culprit)
 
 instance Outputable ReasonKind where
   ppr k = text $ case k of
@@ -97,6 +153,7 @@ instance Outputable ReasonKind where
     ReasonLargeElim          -> "large-elimination"
     ReasonUnsupported        -> "unsupported"
     ReasonSourceImport       -> "source-import"
+    ReasonPluginRefuted      -> "plugin-refuted"
 
 instance NFData TotalityInfo where
   rnf TotalityUnchecked       = ()
@@ -104,10 +161,15 @@ instance NFData TotalityInfo where
   rnf (TotalityDFun vs)       = rnf vs
   rnf (TotalityDefault v sel) = rnf v `seq` rnf sel
 
+instance NFData TotalityProvenance where
+  rnf CoreTotalityProv        = ()
+  rnf (PluginTotalityProv ps) = rnf ps
+
 instance NFData TotalityVerdict where
-  rnf VerdictTotal                = ()
+  rnf (VerdictTotal p)            = rnf p
   rnf (VerdictTotalAssuming ns)   = rnf ns
   rnf (VerdictNotTotal k culprit) = k `seq` rnf culprit
+  rnf (VerdictUnknown k culprit)  = k `seq` rnf culprit
 
 instance Binary TotalityInfo where
   put_ bh TotalityUnchecked       = putByte bh 0
@@ -121,13 +183,17 @@ instance Binary TotalityInfo where
     _ -> TotalityDefault <$> get bh <*> get bh
 
 instance Binary TotalityVerdict where
-  put_ bh VerdictTotal                = putByte bh 0
-  put_ bh (VerdictNotTotal k culprit) = putByte bh 1 >> put_ bh k >> put_ bh culprit
-  put_ bh (VerdictTotalAssuming ns)   = putByte bh 2 >> put_ bh ns
+  put_ bh (VerdictTotal CoreTotalityProv)        = putByte bh 0
+  put_ bh (VerdictNotTotal k culprit)            = putByte bh 1 >> put_ bh k >> put_ bh culprit
+  put_ bh (VerdictTotalAssuming ns)              = putByte bh 2 >> put_ bh ns
+  put_ bh (VerdictTotal (PluginTotalityProv ps)) = putByte bh 3 >> put_ bh ps
+  put_ bh (VerdictUnknown k culprit)             = putByte bh 4 >> put_ bh k >> put_ bh culprit
   get bh = getByte bh >>= \case
-    0 -> pure VerdictTotal
+    0 -> pure (VerdictTotal CoreTotalityProv)
     1 -> VerdictNotTotal <$> get bh <*> get bh
-    _ -> VerdictTotalAssuming <$> get bh
+    2 -> VerdictTotalAssuming <$> get bh
+    3 -> VerdictTotal . PluginTotalityProv <$> get bh
+    _ -> VerdictUnknown <$> get bh <*> get bh
 
 instance Binary ReasonKind where
   put_ bh k = putByte bh (fromIntegral (fromEnum k))
