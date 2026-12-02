@@ -87,7 +87,7 @@ import GHC.Iface.Load (loadInterfaceForName, loadModuleInterface)
 import GHC.Linker.Loader (executableDependenciesAvailable)
 import GHC.Rename.Env (DeprecationWarnings(..), addUsedGREs)
 import GHC.Runtime.Context (extendInteractiveContextWithIds)
-import GHC.Runtime.Interpreter (Interp, evalString)
+import GHC.Runtime.Interpreter (Interp, evalStringTimeout)
 import GHC.Types.SafeHaskell (SafeHaskellMode(..), getSafeMode)
 import GHC.Unit.Home (isHomeModule)
 import GHC.Unit.Module (Module, isInteractiveModule, moduleUnit)
@@ -128,7 +128,6 @@ import qualified Data.Map.Strict as Map
 import Data.Maybe
 import qualified Data.Set as Set
 import Numeric.Natural (Natural)
-import System.Timeout (timeout)
 import Text.Read (readMaybe)
 
 -- | Check a staged expression and attach the evidence from the supplied solver.
@@ -1070,7 +1069,7 @@ tcPrepareClosedResult name result_kind = do
           pure (value, local_links ++ links, plusUDFM local_pkgs packages)
         (value, links, packages) <- either (bad . displayException) pure compiled
         recordThNeededRuntimeDeps links packages
-        outcome <- tryAllM $ liftIO $ timeout 10000000 (evalString interp value)
+        outcome <- tryAllM $ liftIO $ evalStringTimeout 10000000 interp value
         case outcome of
           Left exn | Just async <- (fromException exn :: Maybe SomeAsyncException) ->
             liftIO $ throwIO async
