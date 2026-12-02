@@ -6,6 +6,8 @@ module GHC.Builtin.CoercionRules
   , proveScopedLambdaEta
   , proveScopedCaseTree
   , fromNaturalNumRule, proveFromNaturalNum
+  , classAppMethodRule, proveClassAppMethod
+  , classAppSuperRule, proveClassAppSuper
   ) where
 
 import GHC.Prelude
@@ -13,13 +15,14 @@ import GHC.Prelude
 import GHC.Builtin.Modules (gHC_INTERNAL_TYPENATS)
 import GHC.Builtin.WiredIn.TypeLits (typeNatCoAxiomRules)
 import GHC.Builtin.WiredIn.Types (promotedTupleDataCon, tupleTyCon)
-import GHC.Core.Coercion (existsCoRule, matchableAppProjectionRule, mkNomReflCo, mkSymCo)
+import GHC.Core (ScopedDictResolution(..), nativeClassSelectorTys, projectUniqueClassDict)
+import GHC.Core.Coercion (classAppCongRule, existsCoRule, matchableAppProjectionRule, mkNomReflCo, mkSymCo)
 import GHC.Core.Coercion.Axiom
 import GHC.Core.DataCon
   ( DataCon, HsImplBang(..), dataConImplBangs, dataConName, dataConOrigArgTys, dataConTyCon
   , dataConUnivTyVars, dataConInstOrigArgTys
   , dataConRepArgBinders, isVanillaDataCon )
-import GHC.Core.TyCo.Rep (Coercion(AxiomCo), Scaled(..), Type(TyVarTy, TyConApp), scaledThing)
+import GHC.Core.TyCo.Rep (Coercion(AxiomCo), Scaled(..), Type(ClassAppTy, TermVarTy, TyVarTy, TyConApp), scaledThing)
 import GHC.Core.TyCo.Compare
   ( eqType, eqTypeX, eqTypes, eqVarBndrs, eqScopedSigmaClosures, eqScopedLambdaClosures
   , eqInstantiatedScopedClosures )
@@ -59,7 +62,115 @@ builtInCoAxiomRules =
       , (scopedLambdaClosureName, scopedLambdaClosureRule)
       , (scopedLambdaEtaName, scopedLambdaEtaRule)
       , (scopedCaseTreeName, scopedCaseTreeRule)
-      , (fromNaturalNumName, fromNaturalNumRule) ]
+      , (fromNaturalNumName, fromNaturalNumRule)
+      , classAppCongRule
+      , (classAppMethodName, classAppMethodRule)
+      , (classAppSuperName, classAppSuperRule) ]
+
+{- Note [Reduction rules for scoped class applications]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A scoped class application @ClassAppTy sel inst (TermVarTy dict) op kind@
+remains opaque while its dictionary comes from an abstract local constraint.
+Two checked nominal built-in rules handle concrete resolution and superclass
+projection without changing interface serialization:
+
+1. @ClassAppMethod@ connects @ClassAppTy sel inst (TermVarTy dict) op kind@
+   to a certified closed source-table family application @T:m op@ when @inst@
+   is ground and family-free and @dict@ matches the selector predicate (either
+   directly or via a unique superclass projection). The typechecker emits
+   'DE_SourceMethod' whenever it applies this rule so the constraint solver
+   verifies that @dict@ solves to the matching context-free ground @DFunId@
+   rather than a local Given.
+
+2. @ClassAppSuper@ connects @ClassAppTy sel inst (TermVarTy d_direct) op kind@
+   to @ClassAppTy sel inst (TermVarTy d_sub) op kind@ when @d_direct@ has the
+   direct selector predicate and @d_sub@ has a strict subclass predicate with a
+   unique superclass path to that predicate. The constraint solver applies this
+   rule only when @d_direct@ is a Wanted dictionary whose unique lexical Given
+   comes from the superclass of @d_sub@.
+-}
+
+classAppMethodName, classAppSuperName :: FastString
+classAppMethodName = fsLit "ClassAppMethod"
+classAppSuperName  = fsLit "ClassAppSuper"
+
+-- | Built-in nominal reduction from a ground 'ClassAppTy' to its certified
+-- source-table family application.
+-- See Note [Reduction rules for scoped class applications].
+classAppMethodRule :: CoAxiomRule
+classAppMethodRule = BuiltInEqRule classAppMethodName proves
+  where
+    proves [Pair lhs _, Pair rhs result]
+      | validClassAppMethodStep lhs rhs = Just (Pair lhs result)
+    proves _ = Nothing
+
+-- | Produce nominal evidence reducing a ground 'ClassAppTy' to its certified
+-- source-table family application.
+proveClassAppMethod :: Type -> Type -> Maybe Coercion
+proveClassAppMethod lhs rhs
+  | validClassAppMethodStep lhs rhs
+  = Just (AxiomCo classAppMethodRule [mkNomReflCo lhs, mkNomReflCo rhs])
+  | otherwise = Nothing
+
+validClassAppMethodStep :: Type -> Type -> Bool
+validClassAppMethodStep lhs rhs
+  | ClassAppTy sel inst (TermVarTy dict) op kind <- lhs
+  , TyConApp table [op'] <- rhs
+  , op `eqType` op'
+  , noFreeVarsOfType inst && isFamFreeTy inst
+  , Just (predicate, domain, result_kind) <- nativeClassSelectorTys sel inst
+  , typeKind op `eqType` domain
+  , kind `eqType` result_kind
+  , isNativeClassDictionaryId dict
+  , case projectUniqueClassDict predicate [dict] of
+      ScopedDirectDict d       -> d == dict
+      ScopedSuperclassDict d _ -> d == dict
+      _                        -> False
+  , isJust (sourceTableTermOcc (nameOccName (tyConName table)))
+  , isJust (isClosedSynFamilyTyConWithAxiom_maybe table)
+  , tyConArity table == 1
+  , typeKind rhs `eqType` result_kind
+  = True
+  | otherwise = False
+
+-- | Built-in nominal step equating a direct Wanted dictionary 'ClassAppTy'
+-- with its unique superclass-bearing lexical Given dictionary.
+-- See Note [Reduction rules for scoped class applications].
+classAppSuperRule :: CoAxiomRule
+classAppSuperRule = BuiltInEqRule classAppSuperName proves
+  where
+    proves [Pair lhs _, Pair rhs result]
+      | validClassAppSuperStep lhs rhs = Just (Pair lhs result)
+    proves _ = Nothing
+
+-- | Produce nominal evidence equating a Wanted direct dictionary 'ClassAppTy'
+-- with its superclass-bearing Given dictionary.
+proveClassAppSuper :: Type -> Type -> Maybe Coercion
+proveClassAppSuper lhs rhs
+  | validClassAppSuperStep lhs rhs
+  = Just (AxiomCo classAppSuperRule [mkNomReflCo lhs, mkNomReflCo rhs])
+  | otherwise = Nothing
+
+validClassAppSuperStep :: Type -> Type -> Bool
+validClassAppSuperStep lhs rhs
+  | ClassAppTy sel1 inst1 (TermVarTy d_direct) op1 kind1 <- lhs
+  , ClassAppTy sel2 inst2 (TermVarTy d_sub) op2 kind2 <- rhs
+  , sel1 == sel2
+  , inst1 `eqType` inst2
+  , op1 `eqType` op2
+  , kind1 `eqType` kind2
+  , d_direct /= d_sub
+  , Just (predicate, domain, result_kind) <- nativeClassSelectorTys sel1 inst1
+  , typeKind op1 `eqType` domain
+  , kind1 `eqType` result_kind
+  , isNativeClassDictionaryId d_direct
+  , isNativeClassDictionaryId d_sub
+  , ScopedDirectDict d1 <- projectUniqueClassDict predicate [d_direct]
+  , d1 == d_direct
+  , ScopedSuperclassDict d2 _ <- projectUniqueClassDict predicate [d_sub]
+  , d2 == d_sub
+  = True
+  | otherwise = False
 
 fromNaturalNumName :: FastString
 fromNaturalNumName = fsLit "FromNaturalNum"

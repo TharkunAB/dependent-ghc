@@ -1001,7 +1001,7 @@ substIfaceType env ty
         body_env
           | name' == name = without_binder
           | otherwise = extendFsEnv without_binder (ifLclNameFS name) (IfaceTyVar name')
-    go (IfaceClassAppTy method inst dict arg) = IfaceClassAppTy method (go inst) dict arg
+    go (IfaceClassAppTy method inst dict arg) = IfaceClassAppTy method (go inst) dict (go arg)
     go (IfaceDepDictTy {})   = pprPanic "substIfaceType: scoped dictionary binder" (ppr ty)
     go (IfaceDepFunTy {})    = pprPanic "substIfaceType: native dependent Core not implemented" (ppr ty)
     go (IfaceTyVar tv)        = substIfaceTyVar env tv
@@ -1709,7 +1709,7 @@ defaultIfaceTyVarsOfKind def_rep def_mult ty = go emptyFsEnv True ty
     go subs rank1 (IfaceDepDictTy (w, var, pred_ty) res)
       = IfaceDepDictTy (go subs False w, var, go subs False pred_ty) (go subs rank1 res)
     go subs rank1 (IfaceClassAppTy method inst dict arg)
-      = IfaceClassAppTy method (go subs rank1 inst) dict arg
+      = IfaceClassAppTy method (go subs rank1 inst) dict (go subs False arg)
 
     go _ _ ty@(IfaceTermVar {}) = ty
     go _ _ ty@(IfaceNamedTermVar {}) = ty
@@ -3044,7 +3044,7 @@ putIfaceType bh (IfaceDepFunTy vis bndr body)
   = do { putByte bh 10; put_ bh vis; put_ bh bndr; put_ bh body }
 putIfaceType bh (IfaceDepDictTy bndr body)
   = do { putByte bh 15; put_ bh bndr; put_ bh body }
-putIfaceType bh (IfaceClassAppTy method inst dict@IfaceTermVar{} arg@IfaceTermVar{})
+putIfaceType bh (IfaceClassAppTy method inst dict@IfaceTermVar{} arg)
   = do { putByte bh 16; put_ bh method; put_ bh inst; put_ bh dict; put_ bh arg }
 putIfaceType _ ty@IfaceClassAppTy{}
   = pprPanic "Cannot serialise an unscoped class selector" (ppr ty)

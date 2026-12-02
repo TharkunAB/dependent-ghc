@@ -34,8 +34,7 @@ import GHC.Core.Opt.OccurAnal( OccurAnalOpts(..), SimplCoreMode(..), occurAnalys
                              canDropNativeLocalBinding,
                              occurAnalysePgm, zapLambdaBndrs )
 import GHC.Core.DataCon
-import GHC.Core.Dependent ( hasNativeDependentExpr, hasScopedDictionaryExpr
-                          , hasScopedDictionaryType )
+import GHC.Core.Dependent ( hasNativeDependentExpr )
 import GHC.Core.Coercion.Opt ( optCoercion, optTransCo, OptCoercionOpts (..) )
 import GHC.Core.Type hiding ( substTy, extendTvSubst, extendCvSubst, extendTvSubstList
                             , isInScope, substTyVarBndr, cloneTyVarBndr )
@@ -318,13 +317,6 @@ simpleOptNativeProgram = map simplify_bind
   where
     simplify_bind (NonRec b rhs) = NonRec b (simpleOptNativeExpr rhs)
     simplify_bind (Rec pairs) = Rec [(b, simpleOptNativeExpr rhs) | (b, rhs) <- pairs]
-
--- | A private class selector requires a local variable as its operand.
--- Keep a retained binding if a nonvariable could reach a selector annotation.
-selectorSafeIndexSubstitution :: CoreExpr -> Type -> Bool
-selectorSafeIndexSubstitution _ TermVarTy{} = True
-selectorSafeIndexSubstitution body _ =
-    not (hasScopedDictionaryExpr body || hasScopedDictionaryType (exprType body))
 
 {- Note [Restricted dependent simplification]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -816,7 +808,6 @@ simple_app env e0@(Lam {}) as0@(_:_)
         in case nativeLocalFunctionArgIndex arg of
              Just index
                | idType b' `eqType` typeKind index
-               , selectorSafeIndexSubstitution body index
                -> do_beta (env' { soe_subst = extendIdSubst (soe_subst env') b arg })
                           body as
              _ -> rebuild_app env (simple_opt_expr env e) args
@@ -829,7 +820,7 @@ simple_app env e0@(Lam {}) as0@(_:_)
       -- See Note [Restricted dependent simplification].
       = let arg = simple_opt_clo (soeInScope env') a
         in case exprToNativeIndex arg of
-             Just index | selectorSafeIndexSubstitution body index
+             Just _
                -> do_beta (env' { soe_subst = extendIdSubst (soe_subst env') b arg })
                           body as
              _ -> rebuild_app env (simple_opt_expr env e) args
@@ -2013,7 +2004,6 @@ exprIsConAppFor_maybe mode ise@(ISE in_scope id_unf) expr
                      then nativeLocalFunctionArgIndex arg
                      else exprToNativeIndex arg
             guard (typeKind index `eqType` idType bndr')
-            guard (selectorSafeIndexSubstitution body index)
             go (extend subst bndr arg) floats body (CC args mco)
        | do_beta_by_substitution bndr arg
        = go (extend subst bndr arg) floats body (CC args mco)
