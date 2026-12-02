@@ -696,8 +696,9 @@ checkModuleTotality hsc_env tcg_env = do
       total_pragma_msgs
         | want_total_pragmas =
             foldr
-              (\(tb, status) acc
-                | tbName tb `elemNameSet` required_total -> case status of
+              (\(tb, status) acc ->
+                if tbName tb `elemNameSet` required_total
+                  then case status of
                     Total
                       | tbName tb `elemNameSet` declared_partial ->
                           mkMsgEnvelope diag_opts (tbSpan tb) name_ppr_ctx
@@ -715,7 +716,7 @@ checkModuleTotality hsc_env tcg_env = do
                       mkMsgEnvelope diag_opts (tbSpan tb) name_ppr_ctx
                         (DsTotalPragmaFailed (tbName tb) (ppr r <+> locate tb r))
                         `addMessage` acc
-                | otherwise -> acc)
+                  else acc)
               non_total_msgs
               binding_results
         | otherwise = non_total_msgs
