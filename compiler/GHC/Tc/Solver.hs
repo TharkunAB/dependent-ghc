@@ -1425,17 +1425,13 @@ findInferredDiff annotated_theta inferred_theta
          -- because we have either promoted them or unified them
          -- See `Note [Quantification and partial signatures]` Wrinkle 2
 
-       ; return (map (box_pred . ctPred) $
+       ; return (mapMaybe box_ct $
                  bagToList (wc_simple residual_wc)) }
   where
-     box_pred :: PredType -> PredType
-     box_pred pred = case classifyPredType pred of
-                        EqPred rel ty1 ty2
-                          | Just (cls,tys) <- boxEqPred rel ty1 ty2
-                          -> mkClassPred cls tys
-                          | otherwise
-                          -> pred
-                        _other -> pred
+     box_ct :: Ct -> Maybe PredType
+     box_ct ct = case classifyCtEvidence (ctEvidence ct) of
+                   EqPred rel ty1 ty2 -> uncurry mkClassPred <$> boxEqPred rel ty1 ty2
+                   _other             -> Just (ctPred ct)
 
 {- Note [Emitting the residual implication in simplifyInfer]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1810,7 +1806,7 @@ decideAndPromoteTyVars top_lvl rhs_tclvl infer_mode name_taus psigs wanted
              -- Get candidate constraints, decide which we can potentially quantify
              -- The `no_quant_tvs` are free in constraints we can't quantify.
              (can_quant_cts, no_quant_tvs) = approximateWCX False wanted
-             can_quant = ctsPreds can_quant_cts
+             can_quant = mapMaybe ctQuantPred_maybe (bagToList can_quant_cts)
              can_quant_tvs = tyCoVarsOfTypes can_quant
 
              -- Step 2 of Note [decideAndPromoteTyVars]
@@ -2199,11 +2195,23 @@ defaultTyVarsAndSimplify rhs_tclvl candidates
                                            simplifyWantedsTcM clone_wanteds
               -- Discard evidence; simples is fully zonked
 
-           ; let new_candidates = ctsPreds simples
+           ; let new_candidates = mapMaybe ctQuantPred_maybe (bagToList simples)
            ; traceTc "Simplified after defaulting" $
                       vcat [ text "Before:" <+> ppr candidates
                            , text "After:"  <+> ppr new_candidates ]
            ; return new_candidates }
+
+-- | Extract a quantifiable predicate from a candidate 'Ct'.
+-- Inspect structured equality evidence ('HoleDest' and 'EvVarDest') with
+-- 'classifyCtEvidence' and drop equalities that 'boxEqPred' cannot box,
+-- instead of falling back to '(~~)' via 'ctPred' (#17368).
+ctQuantPred_maybe :: Ct -> Maybe PredType
+ctQuantPred_maybe ct
+  = case classifyCtEvidence (ctEvidence ct) of
+      EqPred eq_rel ty1 ty2
+        | isJust (boxEqPred eq_rel ty1 ty2) -> Just (ctPred ct)
+        | otherwise                         -> Nothing
+      _ -> Just (ctPred ct)
 
 ------------------
 decideQuantifiedTyVars

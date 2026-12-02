@@ -759,7 +759,8 @@ definitelyApartPred TySt { ty_st_inert = inert, ty_st_ret_equiv = mb_equiv } pre
         _ -> case (splitTyConApp_maybe a, splitTyConApp_maybe b) of
           (Just (tc1, as1), Just (tc2, as2))
             | isGenerativeTyCon tc1 Nominal
-            , isGenerativeTyCon tc2 Nominal ->
+            , isGenerativeTyCon tc2 Nominal
+            , not (tyConSkolem tc1 || tyConSkolem tc2) ->
                 if tc1 /= tc2
                   then True
                   else isInjectiveTyCon tc1 Nominal

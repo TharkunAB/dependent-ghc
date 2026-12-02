@@ -1989,8 +1989,10 @@ approx_wc incl_nq encl_eqs skol_tvs (WC { wc_simple = simples, wc_impl = implics
                             False  -- See Wrinkle (W4)
 
     -- See Note [Quantifying over equality constraints]
-    quantify_equality NomEq  ty1 ty2 = quant_fun ty1 || quant_fun ty2
-    quantify_equality ReprEq _   _   = True
+    quantify_equality NomEq  ty1 ty2
+      = (quant_fun ty1 || quant_fun ty2) && isJust (boxEqPred NomEq ty1 ty2)
+    quantify_equality ReprEq ty1 ty2
+      = isJust (boxEqPred ReprEq ty1 ty2)
 
     quant_fun ty
       = case tcSplitTyConApp_maybe ty of

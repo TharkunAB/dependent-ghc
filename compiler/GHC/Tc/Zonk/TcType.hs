@@ -817,10 +817,16 @@ tidyCtEvidence :: TidyEnv -> CtEvidence -> CtEvidence
      -- NB: we do not tidy the ctev_evar field because we don't
      --     show it in error messages
 tidyCtEvidence env ctev
-  = runIdentity (traverseCtEvPred (Identity . tidyOpenType env) ctev)
+  = case runIdentity (traverseCtEvPred (Identity . tidyOpenType env) ctev) of
+      CtWanted wev@(WantedCt { ctev_dest = HoleDest hole })
+        -> CtWanted (wev { ctev_dest = HoleDest (hole { ch_lhs = tidyOpenType env (ch_lhs hole)
+                                                      , ch_rhs = tidyOpenType env (ch_rhs hole) }) })
+      ctev' -> ctev'
   -- tidyOpenType: for (beta ~ (forall a. a->a), don't gratuitously
   -- rename the 'forall a' just because of an 'a' in scope somewhere
   -- else entirely.
+  -- Also tidy ch_lhs and ch_rhs on coercion holes so equality error
+  -- reporting reads tidied endpoints from HoleDest (#17368).
 
 tidyHole :: TidyEnv -> Hole -> Hole
 tidyHole env h@(Hole { hole_ty = ty })
