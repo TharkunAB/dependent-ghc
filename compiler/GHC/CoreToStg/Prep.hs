@@ -1972,7 +1972,7 @@ cpeApp top_env expr
         | needs_retained_index mb_fun_ty
         , Just index <- nativeDeferredArgIndex arg
         -- See Note [Naming computed retained arguments at erasure].
-        -> let call = prepare_computation arg in
+        -> let call = prepare_computation env arg in
            case nativeDeferredArgIndex call of
              Just index' | index' `eqType` cpSubstTy env index
                -> rebuild_app' env as (App fun' call) (advance_fun_ty mb_fun_ty call)
@@ -1980,16 +1980,24 @@ cpeApp top_env expr
              _ -> throwGhcException (Sorry
                "CorePrep could not preserve the index of a computed retained argument.")
         where
-          prepare_computation (App f a) = App (prepare_computation f) (prepare_computation a)
-          prepare_computation (Tick tick@HpcTick{} body) = Tick tick (prepare_computation body)
-          prepare_computation (Tick tick body)
-            | not (tickishIsCode tick) = Tick tick (prepare_computation body)
-          prepare_computation (Type ty) = Type (cpSubstTy env ty)
-          prepare_computation (Coercion co) = Coercion (cpSubstNativeCo env co)
-          prepare_computation (Cast body co) = Cast (prepare_computation body) (cpSubstNativeCo env co)
-          prepare_computation (Var v) = lookupCorePrepEnv env v
-          prepare_computation literal@Lit{} = literal
-          prepare_computation e = pprPanic "CorePrep: malformed retained computation" (ppr e)
+          prepare_computation env' (App f a) =
+            App (prepare_computation env' f) (prepare_computation env' a)
+          prepare_computation env' (Lam b body)
+            | isId b, not (isCoVar b)
+            = let b'    = setIdType b (cpSubstTy env' (idType b))
+                  env'' = extendCorePrepEnv env' b b'
+              in Lam b' (prepare_computation env'' body)
+          prepare_computation env' (Tick tick@HpcTick{} body) =
+            Tick tick (prepare_computation env' body)
+          prepare_computation env' (Tick tick body)
+            | not (tickishIsCode tick) = Tick tick (prepare_computation env' body)
+          prepare_computation env' (Type ty) = Type (cpSubstTy env' ty)
+          prepare_computation env' (Coercion co) = Coercion (cpSubstNativeCo env' co)
+          prepare_computation env' (Cast body co) =
+            Cast (prepare_computation env' body) (cpSubstNativeCo env' co)
+          prepare_computation env' (Var v) = lookupCorePrepEnv env' v
+          prepare_computation _ literal@Lit{} = literal
+          prepare_computation _ e = pprPanic "CorePrep: malformed retained computation" (ppr e)
 
       AIApp arg -> do
         -- See Note [Retained constructor arguments in CorePrep].
