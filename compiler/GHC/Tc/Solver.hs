@@ -505,6 +505,7 @@ floatKindEqualities wc = float_wc emptyVarSet Nothing wc
       = Nothing
       where
         is_source_method DE_SourceMethod {} = True
+        is_source_method DE_SourceSuper {} = True
         is_source_method _ = False
         is_floatable ct
            | insolubleCt ct = False

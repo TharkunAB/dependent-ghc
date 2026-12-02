@@ -857,6 +857,10 @@ simplifyDelayedErrors = mapMaybeBagM simpl_err
       = do { bindings <- getInScopeEvBindsVars >>= traverse TcS.getTcEvBindsMap
            ; checked <- sourceMethodEvidenceMatches bindings ev dfun
            ; return (if checked then Nothing else Just err) }
+    simpl_err err@(DE_SourceSuper ev super_given _ _)
+      = do { bindings <- getInScopeEvBindsVars >>= traverse TcS.getTcEvBindsMap
+           ; checked <- sourceSuperEvidenceMatches bindings ev super_given
+           ; return (if checked then Nothing else Just err) }
 
     simpl_hole :: Hole -> TcS Hole
 

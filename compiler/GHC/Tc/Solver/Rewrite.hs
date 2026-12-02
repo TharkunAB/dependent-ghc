@@ -1092,13 +1092,24 @@ rewrite_one ty@ClassAppTy{}
           | not (dict_l `elem` all_given_ids) ->
             -- First equate a Wanted direct dictionary with its unique lexical
             -- superclass Given so polymorphic superclass wrappers unify cleanly.
+            -- Verify that the Wanted dictionary actually solves via a superclass
+            -- projection from d_sub (either already bound or via DE_SourceSuper).
             case Core.projectUniqueClassDict predicate direct_given_ids of
               Core.ScopedSuperclassDict d_sub _
                 | idType dict_l `tcEqType` predicate
                 , d_sub /= dict_l
                 , let rhs_super = ClassAppTy sel inst_l (TermVarTy d_sub) op' kind_l
-                , Just co_super <- proveClassAppSuper lhs_ty rhs_super
-                -> return $! downgradeRedn role Nominal (mkReduction (mkTransCo co_cong co_super) rhs_super)
+                , Just co_super <- proveClassAppSuper lhs_ty rhs_super -> do
+                    bindings <- liftTcS (getInScopeEvBindsVars >>= traverse getTcEvBindsMap)
+                    case firstJust (\scope -> lookupEvBind scope dict_l) bindings of
+                      Just _ -> do
+                        matches <- liftTcS (sourceSuperEvidenceMatches bindings dict_l d_sub)
+                        if matches
+                          then return $! downgradeRedn role Nominal (mkReduction (mkTransCo co_cong co_super) rhs_super)
+                          else keep_cong
+                      Nothing -> do
+                        liftTcS (emitDelayedErrorTcS (DE_SourceSuper dict_l d_sub (idName sel) (re_loc env)))
+                        return $! downgradeRedn role Nominal (mkReduction (mkTransCo co_cong co_super) rhs_super)
               _ | noFreeVarsOfType inst_l && isTyFamFree inst_l
                 , not (any (\g -> varType g `tcEqType` predicate) all_given_ids)
                 , not (any (\g -> varType g `tcEqType` idType dict_l) all_given_ids)

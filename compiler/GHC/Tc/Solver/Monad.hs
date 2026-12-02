@@ -59,6 +59,7 @@ module GHC.Tc.Solver.Monad (
     splitGivenKindCo, newHomogeneousGivenEq,
     emitChildEqs, bumpReductionDepth, bumpReductionDepthTcM,
     emitDelayedErrorTcS, takeDelayedErrorsTcS,
+    sourceSuperEvidenceMatches,
 
     getInstEnvs, getFamInstEnvs,                -- Getting the environments
     getTopEnv, getGblEnv, getLclEnv, setSrcSpan,
@@ -177,7 +178,7 @@ import GHC.Platform ( platformInIntRange )
 import GHC.Types.Literal ( litValue, mkLitIntWrap, mkLitWordWrap )
 import GHC.Float ( castDoubleToWord64, castFloatToWord32 )
 
-import GHC.Core ( Expr(Var,Coercion), Alt(..), AltCon(DataAlt) )
+import GHC.Core ( Expr(Var,Coercion), Alt(..), AltCon(DataAlt), collectArgs, isTypeArg )
 import GHC.Core.DataCon ( mkPromotedDataConApp, promoteDataCon )
 import GHC.Core.Make ( mkWildCase )
 import GHC.Core.Type
@@ -1155,10 +1156,52 @@ emitDelayedErrorTcS err = mkTcS $ \env ->
     add_err e@(DE_SourceMethod ev dfun _ _) bag
       | anyBag (same_source_method ev dfun) bag = bag
       | otherwise = bag `snocBag` e
+    add_err e@(DE_SourceSuper ev super_given _ _) bag
+      | anyBag (same_source_super ev super_given) bag = bag
+      | otherwise = bag `snocBag` e
     add_err e bag = bag `snocBag` e
 
     same_source_method ev dfun (DE_SourceMethod ev' dfun' _ _) = ev == ev' && dfun == dfun'
     same_source_method _ _ _ = False
+
+    same_source_super ev super_given (DE_SourceSuper ev' super_given' _ _)
+      = ev == ev' && super_given == super_given'
+    same_source_super _ _ _ = False
+
+-- | Check that a Wanted dictionary solved to a superclass projection chain
+-- from the expected lexical Given dictionary.
+-- See Note [Checked source method evidence] in GHC.Tc.Solver.Solve.
+sourceSuperEvidenceMatches :: [EvBindsMap] -> EvVar -> Id -> TcS Bool
+sourceSuperEvidenceMatches bindings dictionary expected_sub
+  = do { dictionary <- zonk_id dictionary
+       ; expected_sub <- zonk_id expected_sub
+       ; if isClassPred (idType dictionary) && isClassPred (idType expected_sub)
+         then go emptyVarSet False dictionary expected_sub
+         else return False }
+  where
+    zonk_id var = wrapTcS (TcM.liftZonkM (TcM.zonkId var))
+
+    go seen stepped current target
+      | current == target = return stepped
+      | current `elemVarSet` seen = return False
+      | Just EvBind { eb_rhs = EvExpr rhs }
+          <- asum [lookupEvBind scope current | scope <- bindings]
+      = case peel_super rhs of
+          Just (next, is_sc_step) -> do
+            next' <- zonk_id next
+            go (extendVarSet seen current) (stepped || is_sc_step) next' target
+          Nothing -> return False
+      | otherwise = return False
+
+    peel_super expr = case collectArgs expr of
+      (Var f, []) -> Just (f, False)
+      (Var f, args)
+        | Just cls <- isClassOpId_maybe f
+        , f `elem` classSCSelIds cls
+        , Just (ty_args, Var next) <- snocView args
+        , all isTypeArg ty_args
+        -> Just (next, True)
+      _ -> Nothing
 
 -- | Drain the delayed checks emitted while solving the current implication.
 takeDelayedErrorsTcS :: TcS (Bag DelayedError)

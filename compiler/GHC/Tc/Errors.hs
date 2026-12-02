@@ -486,6 +486,7 @@ reportImplic ctxt implic@(Implic { ic_skols  = tvs
       = anyBag is_source_method errors
         || anyBag (has_source_method_check . ic_wanted) implics
     is_source_method DE_SourceMethod {} = True
+    is_source_method DE_SourceSuper {} = True
     is_source_method _ = False
 
     insoluble    = isInsolubleStatus status
@@ -778,6 +779,8 @@ reportWanteds ctxt tc_lvl wc@(WC { wc_simple = simples, wc_impl = implics
           DE_Multiplicity mult_co loc
             -> (es1, es2, es3, (mult_co, loc):es4, es5)
           DE_SourceMethod ev _ method loc
+            -> (es1, es2, es3, es4, (ev, method, loc):es5)
+          DE_SourceSuper ev _ method loc
             -> (es1, es2, es3, es4, (ev, method, loc):es5)
 
     -- This obligation must remain an error with -fdefer-type-errors.
