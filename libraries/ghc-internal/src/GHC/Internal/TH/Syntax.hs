@@ -1451,11 +1451,13 @@ data Type = ForallT [TyVarBndr Specificity] Cxt Type -- ^ @forall \<vars\>. \<ct
           | WildCardT                      -- ^ @_@
           | ImplicitParamT String Type     -- ^ @?x :: t@
           | ForallMatchT Type Type
-          | ForEachT BndrVis Name Type Type
-            -- ^ A retained function type. The name binds a runtime argument
-            -- in the result type. Its domain is outside that scope.
-            -- 'BndrReq' uses @foreach (x :: t) -> r@. 'BndrInvis' uses
-            -- @foreach (x :: t). r@.
+          | ForEachT (Maybe Specificity) Name Type Type Type
+            -- ^ A retained function type. The three types give the
+            -- multiplicity, domain, and result, in that order. The name
+            -- binds a runtime argument in the result only. 'Nothing' gives
+            -- @foreach (x %m :: t) -> r@. @Just 'SpecifiedSpec'@ gives
+            -- @foreach (x %m :: t). r@. @Just 'InferredSpec'@ gives
+            -- @foreach {x %m :: t}. r@.
           | IndexVarT Name                 -- ^ A retained term variable used in a type.
           | CaseT Type [TypeCaseAlt]       -- ^ @case t of { p -> r; ... }@
           | LetT Name Type Type            -- ^ @let v = rhs in body@. The scope of @v@ is @body@.

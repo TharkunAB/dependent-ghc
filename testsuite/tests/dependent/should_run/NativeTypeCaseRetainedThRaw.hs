@@ -7,7 +7,7 @@ module NativeTypeCaseRetainedThRaw
 
 import Data.Proxy (Proxy(..))
 import Language.Haskell.TH
-import Language.Haskell.TH.Syntax (addModFinalizer, dataToExpQ, dataToPatQ, lift, liftTyped)
+import Language.Haskell.TH.Syntax (addModFinalizer, dataToExpQ, dataToPatQ, lift, liftTyped, manyName)
 
 $(do
   ty <- [t| foreach (b :: Bool) -> case b of { True -> Int; False -> Char } |]
@@ -15,10 +15,10 @@ $(do
   scoped <- [t| foreach (b :: Maybe Bool) ->
                  case b of { Just b -> Proxy b; _ -> Proxy False } |]
   case (ty, scoped) of
-    ( ForEachT BndrReq b _
+    ( ForEachT Nothing b _ _
         (CaseT (IndexVarT bUse)
           [TypeCaseAlt (PromotedT t) (ConT i), TypeCaseAlt (PromotedT f) (ConT c)])
-      , ForEachT BndrReq outer _
+      , ForEachT Nothing outer _ _
         (CaseT (IndexVarT outerUse)
           [ TypeCaseAlt (AppT (PromotedT just) (VarT inner)) (AppT (ConT proxy) (VarT innerUse))
           , TypeCaseAlt WildCardT _
@@ -84,7 +84,7 @@ $(do
   case ( [t | SigD name t <- ds, nameBase name == "chooseQuoted"]
        , [(bs, rhs) | TySynD name bs rhs <- ds, nameBase name == "QuotedPick"]
        ) of
-    ( [ForEachT BndrReq b _ (CaseT (IndexVarT bUse) _)]
+    ( [ForEachT Nothing b _ _ (CaseT (IndexVarT bUse) _)]
       , [ ([KindedTV outer _ _], CaseT (VarT outerUse)
             (TypeCaseAlt (AppT (PromotedT just) (VarT inner))
                          (AppT (ConT proxy) (VarT innerUse)) : _))
@@ -144,7 +144,7 @@ retainedCapturedExact :: foreach (flag :: Bool) ->
   $(do
     Just outer <- lookupValueName "flag"
     inner <- newName "flag"
-    pure (ForEachT BndrReq inner (ConT ''Bool) (CaseT (IndexVarT outer)
+    pure (ForEachT Nothing inner (PromotedT manyName) (ConT ''Bool) (CaseT (IndexVarT outer)
       [ TypeCaseAlt (PromotedT 'True) (ConT ''Int)
       , TypeCaseAlt (PromotedT 'False) (ConT ''Char)
       ])))

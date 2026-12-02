@@ -34,11 +34,13 @@ checkWireTypes = do
       tags = map (Bytes.head . encode) old
   unless (tags == [0 .. 28]) (fail (show tags))
   let ix = IndexVarT v
-      new = [ForEachT BndrReq v (ConT (mkName "Bool")) ix, ix,
-             ForEachT BndrInvis v (ConT (mkName "Bool")) ix,
+      domain = ConT (mkName "Bool")
+      new = [ForEachT Nothing v (PromotedT manyName) domain ix, ix,
+             ForEachT (Just SpecifiedSpec) v (PromotedT oneName) domain ix,
+             ForEachT (Just InferredSpec) v (VarT (mkName "m")) domain ix,
              CaseT ix [TypeCaseAlt t (ConT v), TypeCaseAlt WildCardT t],
              LetT v StarT (AppT (VarT v) (VarT v)), LamT [v] t]
-  unless (map (Bytes.head . encode) new == [29, 30, 29, 31, 32, 33])
+  unless (map (Bytes.head . encode) new == [29, 30, 29, 29, 31, 32, 33])
     (fail "Unexpected dependent-type Binary tags")
   unless (map (decode . encode) (old ++ new) == old ++ new)
     (fail "Template Haskell Binary round-trip changed a type")

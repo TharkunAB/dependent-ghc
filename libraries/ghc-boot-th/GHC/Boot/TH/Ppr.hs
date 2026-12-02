@@ -916,14 +916,19 @@ pprType p (ForallT tvars ctxt ty) =
   parensIf (p >= funPrec) $ sep [pprForall tvars ctxt, pprType qualPrec ty]
 pprType p (ForallVisT tvars ty) =
   parensIf (p >= funPrec) $ sep [pprForallVis tvars [], pprType qualPrec ty]
-pprType p (ForEachT vis name domain body) =
+pprType p (ForEachT specificity name mult domain body) =
   parensIf (p >= funPrec) $
     sep [ prefix, pprType qualPrec body ]
   where
-    binder = parens (pprName' Applied name <+> dcolon <+> pprType noPrec domain)
-    prefix = text "foreach" <+> case vis of
-      BndrReq   -> binder <+> text "->"
-      BndrInvis -> binder <> char '.'
+    binder = pprName' Applied name <+> ppr_mult <+> dcolon <+> pprType noPrec domain
+    ppr_mult = case mult of
+      PromotedT c | c == manyName -> empty
+                  | c == oneName  -> text "%1"
+      _ -> char '%' <> pprType appPrec mult
+    prefix = text "foreach" <+> case specificity of
+      Nothing            -> parens binder <+> text "->"
+      Just SpecifiedSpec -> parens binder <> char '.'
+      Just InferredSpec  -> braces binder <> char '.'
 pprType _ (IndexVarT name) = pprName' Applied name
 pprType p (LetT name rhs body) =
   parensIf (p >= funPrec) $

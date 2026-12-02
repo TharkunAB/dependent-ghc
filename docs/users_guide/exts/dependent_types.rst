@@ -201,6 +201,13 @@ Brace-delimited ``foreach {m :: Nat}.`` binders have inferred specificity.
 Explicit ``@arg`` call overrides and ``@pat`` equation patterns skip ``{...}``
 binders.
 
+Template Haskell preserves the multiplicity and specificity of named
+``foreach`` binders with an explicit domain. In ``ForEachT``, the visibility
+is ``Nothing`` for a required binder or ``Just`` its specificity for an
+invisible binder. The type fields give the multiplicity, domain, and result.
+The binder scopes over the result only. ``forEachT`` constructs an unrestricted
+binder. ``forEachWithT`` takes the multiplicity and specificity explicitly.
+
 When a retained binder has kind ``Type``, the bound name stays in scope as a
 type variable in type positions and required type arguments. At runtime, GHC
 passes ``Typeable`` evidence for that binder. Call sites accept unadorned type

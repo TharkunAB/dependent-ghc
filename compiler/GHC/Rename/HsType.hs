@@ -106,7 +106,7 @@ import GHC.Utils.Panic
 import GHC.Data.FastString
 import GHC.Data.Maybe
 import qualified GHC.LanguageExtensions as LangExt
-import Language.Haskell.Syntax.Specificity (Specificity(SpecifiedSpec))
+import Language.Haskell.Syntax.Specificity (Specificity(..))
 
 import Data.Foldable (for_)
 import Data.List (nubBy, partition)
@@ -535,18 +535,10 @@ rebuildForEachBndr
   -> [LHsModifier GhcRn]
   -> HsBndrKind GhcRn
   -> HsTyVarBndr () GhcRn
-rebuildForEachBndr _ xb bvar [] mb_kind = HsTvb xb () bvar mb_kind
-rebuildForEachBndr lb xb bvar mods mb_kind =
-  HsTvb (xb { atv_tv = EpTok (EpaDelta noSrcSpan (SameLine tag) []) })
-        () bvar (HsBndrKind noExtField payload)
+rebuildForEachBndr lb xb = mkHsForEachBndr noExtField lb xb spec
   where
-    inferred = isInferredForEachAnn xb
-    unit_ty = noLocA (HsTupleTy noAnn HsBoxedOrConstraintTuple [])
-    arr     = HsModifiedFunArr noExtField mods (HsStandardArr noExtField)
-    (tag, dom) = case mb_kind of
-      HsBndrKind _ k -> (if inferred then 3 else 2, k)
-      HsBndrNoKind _ -> (if inferred then 5 else 4, unit_ty)
-    payload = L lb (HsFunTy noExtField arr dom unit_ty)
+    spec | isInferredForEachAnn xb = InferredSpec
+         | otherwise               = SpecifiedSpec
 
 {- Note [Multiplicity annotations on retained foreach binders]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

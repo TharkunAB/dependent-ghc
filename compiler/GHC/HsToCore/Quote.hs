@@ -1716,24 +1716,28 @@ repTy tyki (HsIParamTy _ n t) = do
 repTy _ ty                      = notHandled (ThExoticFormOfType ty)
 
 -- | The domain of each retained binder can use earlier binders only.
--- TH 'ForEachT' has no multiplicity or inferred-specificity fields, so reject
--- binders that carry a multiplicity modifier or inferred braces.
 repRetainedTelescope :: Maybe TypeOrKind -> DepFunTyFlag
                      -> [LHsTyVarBndr () GhcRn] -> LHsType GhcRn
                      -> MetaM (Core (M TH.Type))
 repRetainedTelescope tyki _ [] body = repLTyAt tyki body
 repRetainedTelescope tyki vis
-    (L _ bndr@(HsTvb _ () (HsBndrVar _ (L _ name)) (HsBndrKind _ domain)) : rest) body
-  | null (fst (splitForEachBndrModifiers bndr))
-  , not (isInferredForEachBndr bndr)
-  = repRetainedBinder name domain $ \(MkC name') (MkC domain') -> do
-      MkC vis' <- rep2_nw vis_name [] :: MetaM (Core TH.BndrVis)
-      MkC body' <- repRetainedTelescope tyki vis rest body
-      rep2 forEachTName [vis', name', domain', body']
+    (L _ bndr@(HsTvb _ () (HsBndrVar _ (L _ name)) _) : rest) body
+  | (mods, HsBndrKind _ domain) <- splitForEachBndrModifiers bndr
+  = do
+      MkC mult' <- case mods of
+        [] -> lookupOcc manyDataConName >>= repPromotedDataCon
+        [modifier] -> quoteArrowModifier True modifier >>= either (repLTy KindLevel)
+          (const (notHandled $ ThUnexpectedModifier mods))
+        _ -> notHandled $ ThUnexpectedModifier mods
+      MkC spec' <- repMaybe specificityTyConOcc rep_flag specificity
+      repRetainedBinder name domain $ \(MkC name') (MkC domain') -> do
+        MkC body' <- repRetainedTelescope tyki vis rest body
+        rep2 forEachWithTName [spec', name', mult', domain', body']
   where
-    vis_name = case vis of
-      DepFunVisible   -> bndrReqName
-      DepFunInvisible -> bndrInvisName
+    specificity
+      | DepFunVisible <- vis = Nothing
+      | isInferredForEachBndr bndr = Just InferredSpec
+      | otherwise = Just SpecifiedSpec
 repRetainedTelescope _ vis bndrs body =
   notHandled $ ThExoticFormOfType $ HsForEachTy
     (noAnn, case vis of { DepFunVisible -> Left noAnn; DepFunInvisible -> Right noAnn })
