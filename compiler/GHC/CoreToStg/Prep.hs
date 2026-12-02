@@ -1005,7 +1005,7 @@ cpeBodyF env (Case scrut bndr ty alts)
        ; alts' <- mapM (transportNativeCaseAlt bndr co) alts
        ; cpeBodyF env (wrap (Case scrut' bndr ty alts')) }
   | otherwise
-  = do { (floats, scrut') <- cpeBodyF env scrut
+  = do { (floats, scrut') <- prepare_case_scrut
        ; (env', bndr2) <- cpCloneBndr env bndr
        ; let bndr3 = bndr2 `setIdUnfolding` unfolding
              unfolding
@@ -1041,6 +1041,31 @@ cpeBodyF env (Case scrut bndr ty alts)
              -> return (snocFloat floats float, rhs)
            _ -> return (floats, Case scrut' bndr3 (cpSubstTy env ty) alts'') }
   where
+    -- Preserve deferred computed operands of a proof-bearing certified-call
+    -- scrutinee until STG erasure so ANF naming does not break the proof.
+    -- See Note [Naming computed retained arguments at erasure].
+    prepare_case_scrut
+      | cp_allowNativeDependent (cpe_config env)
+      , any (\alt -> isNativeIndexAlt alt || isNativeIndexAliasAlt alt) alts
+      , Just index <- nativeSourceCallIndex scrut
+      , has_deferred_source_operands scrut
+      = let call = prepareNativeComputation env scrut
+        in case nativeSourceCallIndex call of
+             Just index' | index' `eqType` cpSubstTy env index ->
+               return (emptyFloats, call)
+             _ -> throwGhcException (Sorry
+               "CorePrep could not preserve the index of a computed case scrutinee.")
+      | otherwise = cpeBodyF env scrut
+
+    has_deferred_source_operands expr =
+      let (_, args) = collectArgs (strip_casts expr)
+          vals = dropWhile isTypeArg args
+      in all (\a -> exprIsTrivial a || isJust (nativeDeferredArgIndex a)) vals
+         && any (\a -> not (exprIsTrivial a) && isJust (nativeDeferredArgIndex a)) vals
+
+    strip_casts (Cast body _) = strip_casts body
+    strip_casts body          = body
+
     sat_alt env (Alt con bs rhs)
        = do { (env2, bs') <- cpCloneBndrs env bs
             ; rhs' <- cpeBody env2 rhs
@@ -1433,14 +1458,24 @@ nameNativeConFields do_lint platform result_ty con tys build fields
 prepareNativeCaseScrutinee :: Bool -> Platform -> Type -> CoreExpr
                            -> Maybe (UniqSM (CoreExpr, CoercionN, CoreExpr -> CoreExpr))
 prepareNativeCaseScrutinee do_lint platform ty scrut
-  -- A call of a function with a source table: name its operands, and lift
-  -- their proofs through the checked family.
+  | Cast inner co <- scrut
+  , coercionRole co == Representational
+  , Just nominal <- setNominalRole_maybe Representational co
+  , coercionRole nominal == Nominal
+  , Just {} <- nativeSourceCallIndex scrut
+  , Just prepare_inner <- prepareNativeCaseScrutinee do_lint platform ty inner
+  = Just $ do { (inner', inner_co, wrap) <- prepare_inner
+              ; return (Cast inner' co, castNativeIndexCo nominal inner_co, wrap) }
+  -- A call of a function with a source table: name its non-deferred operands,
+  -- keep deferred computed operands intact until erasure, and lift their
+  -- proofs through the checked family.
   -- See Note [Source opaque call refinement] in GHC.Tc.Gen.Match.
+  -- See Note [Naming computed retained arguments at erasure].
   | Just (TyConApp family indices) <- nativeSourceCallIndex scrut
   , (fun_head, args) <- collectArgs scrut
   , let (ty_args, vals) = span isTypeArg args
-  , any (not . exprIsTrivial) vals
-  , all (isJust . normaliseNativeIndexExpr) vals
+  , any needs_name vals
+  , all valid_operand vals
   , vals `leLength` indices
   = Just $ do { named <- mapM name_operand vals
               ; let erased = take (length indices - length vals) indices
@@ -1449,7 +1484,10 @@ prepareNativeCaseScrutinee do_lint platform ty scrut
               ; return ( mkApps fun_head (ty_args ++ [a | (a, _, _) <- named]), co
                        , foldr (.) id [w | (_, _, w) <- named] ) }
   where
+    needs_name v = not (exprIsTrivial v) && isNothing (nativeDeferredArgIndex v)
+    valid_operand v = isJust (nativeDeferredArgIndex v) || isJust (normaliseNativeIndexExpr v)
     name_operand v
+      | Just index <- nativeDeferredArgIndex v = pure (v, mkNomReflCo index, id)
       | exprIsTrivial v, Just (_, index) <- normaliseNativeIndexExpr v = pure (v, mkNomReflCo index, id)
       | otherwise = nameNativeIndexArg do_lint platform ty v
 prepareNativeCaseScrutinee do_lint platform ty (App (Var fun) arg)
@@ -1992,37 +2030,13 @@ cpeApp top_env expr
         | needs_retained_index mb_fun_ty
         , Just index <- nativeDeferredArgIndex arg
         -- See Note [Naming computed retained arguments at erasure].
-        -> let call = prepare_computation env arg in
+        -> let call = prepareNativeComputation env arg in
            case nativeDeferredArgIndex call of
              Just index' | index' `eqType` cpSubstTy env index
                -> rebuild_app' env as (App fun' call) (advance_fun_ty mb_fun_ty call)
                                floats (drop 1 ss) rt_ticks (req_depth-1)
              _ -> throwGhcException (Sorry
                "CorePrep could not preserve the index of a computed retained argument.")
-        where
-          -- Beta-reduce a newtype data-family instance wrapper lambda so
-          -- CoreToStg never sees a Lam at the head of an App.
-          prepare_computation env' (App (Cast (Lam b (Cast (Var b') nt_co)) fun_fam_co) a)
-            | b == b'
-            , isFunTy (coercionLKind fun_fam_co)
-            , isFunTy (coercionRKind fun_fam_co)
-            , let (_, _, arg_co, res_co) = decomposeFunCo fun_fam_co
-            , isReflCo arg_co
-            = Cast (prepare_computation env' a)
-                   (mkTransCo (cpSubstNativeCo env' nt_co) (cpSubstNativeCo env' res_co))
-          prepare_computation env' (App f a) =
-            App (prepare_computation env' f) (prepare_computation env' a)
-          prepare_computation env' (Tick tick@HpcTick{} body) =
-            Tick tick (prepare_computation env' body)
-          prepare_computation env' (Tick tick body)
-            | not (tickishIsCode tick) = Tick tick (prepare_computation env' body)
-          prepare_computation env' (Type ty) = Type (cpSubstTy env' ty)
-          prepare_computation env' (Coercion co) = Coercion (cpSubstNativeCo env' co)
-          prepare_computation env' (Cast body co) =
-            Cast (prepare_computation env' body) (cpSubstNativeCo env' co)
-          prepare_computation env' (Var v) = lookupCorePrepEnv env' v
-          prepare_computation _ literal@Lit{} = literal
-          prepare_computation _ e = pprPanic "CorePrep: malformed retained computation" (ppr e)
 
       AIApp arg -> do
         -- See Note [Retained constructor arguments in CorePrep].
@@ -2086,7 +2100,45 @@ An HPC tick leaves the nominal index unchanged. Preserve the tick in the
 same thunk that contains the instrumented operand. The strict alias case
 for an ordinary constructor would enter this thunk before the callee needs
 it and increment the coverage counter too early.
+
+The same rule applies to a proof-bearing case that scrutinises a certified
+source-table call with nested computed operands, such as
+`case th c (sh (S c) x) of call_index { __DEFAULT co -> ... }`. Naming any
+ordinary constructor operands first with `prepareNativeCaseScrutinee` leaves
+only trivial variables and deferred computed operands. CorePrep then
+substitutes `CorePrepEnv` through the call without ANF-lifting those deferred
+operands, so the DEFAULT or constructor branch proof keeps the exact
+scrutinee index through Core Lint. `GHC.CoreToStg.coreToStgArgs` then lowers
+each deferred operand into a lazy thunk inside the scrutinee application.
 -}
+
+-- | Substitute CorePrep's environment through a deferred computed operand or
+-- proof-bearing source-call scrutinee without ANF-lifting its sub-operands.
+-- See Note [Naming computed retained arguments at erasure].
+prepareNativeComputation :: CorePrepEnv -> CoreExpr -> CoreExpr
+-- Beta-reduce a newtype data-family instance wrapper lambda so
+-- CoreToStg never sees a Lam at the head of an App.
+prepareNativeComputation env' (App (Cast (Lam b (Cast (Var b') nt_co)) fun_fam_co) a)
+  | b == b'
+  , isFunTy (coercionLKind fun_fam_co)
+  , isFunTy (coercionRKind fun_fam_co)
+  , let (_, _, arg_co, res_co) = decomposeFunCo fun_fam_co
+  , isReflCo arg_co
+  = Cast (prepareNativeComputation env' a)
+         (mkTransCo (cpSubstNativeCo env' nt_co) (cpSubstNativeCo env' res_co))
+prepareNativeComputation env' (App f a) =
+  App (prepareNativeComputation env' f) (prepareNativeComputation env' a)
+prepareNativeComputation env' (Tick tick@HpcTick{} body) =
+  Tick tick (prepareNativeComputation env' body)
+prepareNativeComputation env' (Tick tick body)
+  | not (tickishIsCode tick) = Tick tick (prepareNativeComputation env' body)
+prepareNativeComputation env' (Type ty) = Type (cpSubstTy env' ty)
+prepareNativeComputation env' (Coercion co) = Coercion (cpSubstNativeCo env' co)
+prepareNativeComputation env' (Cast body co) =
+  Cast (prepareNativeComputation env' body) (cpSubstNativeCo env' co)
+prepareNativeComputation env' (Var v) = lookupCorePrepEnv env' v
+prepareNativeComputation _ literal@Lit{} = literal
+prepareNativeComputation _ e = pprPanic "CorePrep: malformed retained computation" (ppr e)
 
 {- Note [Retained constructor arguments in CorePrep]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
