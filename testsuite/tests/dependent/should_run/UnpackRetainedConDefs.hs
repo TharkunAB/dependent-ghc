@@ -51,6 +51,19 @@ data TeleUnpack where
 data ExCtxUnpack where
   MkExCtxUnpack :: forall a. Show a => foreach (n :: Nat) -> {-# UNPACK #-} !Int -> a -> ExCtxUnpack
 
+data CountedPayload (n :: Nat) = CountedPayload {-# UNPACK #-} !Int
+
+data OptionalCount where
+  WithCount :: foreach (n :: Nat) -> {-# UNPACK #-} !(CountedPayload n) -> OptionalCount
+  NoCount :: foreach (n :: Nat) -> OptionalCount
+
+data BoxedCount where
+  BoxedCount :: foreach (n :: Nat) -> {-# NOUNPACK #-} !(CountedPayload n) -> BoxedCount
+
+{-# NOINLINE payloadCount #-}
+payloadCount :: forall n. CountedPayload n -> Int
+payloadCount (CountedPayload count) = count
+
 evalPrefix :: PrefixUnpack -> Int
 evalPrefix (MkPrefixUnpack x n Proxy) = x + natToInt n
 

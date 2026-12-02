@@ -535,6 +535,13 @@ shared-type binder groups, and dot or bar delimiters:
   referenced selectors are in scope. You can also bind a named intermediate
   receiver, as in ``let i = b.inner in i.letters``. Dependent record update
   checks interrelated fields together.
+- A retained constructor with no post-field telescope can unpack a strict
+  product payload whose type refers to an earlier retained field. The
+  product's own field types must be independent of that retained field.
+  For example, ``{-# UNPACK #-} !(CountedPayload n)`` can store the ``Int#``
+  field of ``data CountedPayload (n :: Nat) = CountedPayload {-# UNPACK #-} !Int``
+  when optimisations are enabled. The retained ``n`` and equality-bearing
+  fields keep boxed storage.
 
 Limits of the draft proposals
 -----------------------------
