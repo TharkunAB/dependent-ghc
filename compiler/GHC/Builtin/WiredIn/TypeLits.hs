@@ -2,6 +2,7 @@
 
 module GHC.Builtin.WiredIn.TypeLits
   ( tryInteractInertFam, tryInteractTopFam, tryMatchFam
+  , isCmpTypeLitTyCon, tryCmpAntisymGiven, tryCmpTransGiven
 
   , typeNatTyCons
   , typeNatCoAxiomRules
@@ -401,6 +402,133 @@ typeNatCoAxiomRules
          , Just ops <- [builtInClosedTyFamTyCon_maybe tc]
          , pr <- [ (bifinj_name bif, bifinj_axr bif) | bif <- bctfInteract ops ]
               ++ [ (bifrw_name bif,  bifrw_axr bif)  | bif <- bctfMatchFam ops ] ]
+    ++ cmpOrderCoAxiomRules
+
+{- Note [Ordering laws for CmpNat, CmpSymbol, and CmpChar]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The strict total orders CmpNat, CmpSymbol, and CmpChar satisfy:
+
+  * Antisymmetry: (F a b ~ LT) ==> (F b a ~ GT), and (F a b ~ GT) ==> (F b a ~ LT).
+  * Transitivity: (F a b ~ LT, F b c ~ LT) ==> (F a c ~ LT),
+                  (F a b ~ GT, F b c ~ GT) ==> (F a c ~ GT).
+
+These rules run only on Given equalities in GHC.Tc.Solver.FunDeps
+(tryGivenBuiltinFamEqFDs). Putting antisymmetry in bctfInteract would also
+feed it into Wanted fundep improvement (mkTopBuiltinFamEqFDs), which would
+emit redundant Wanted constraints.
+
+Each rule is a BuiltInRule registered in typeNatCoAxiomRules so
+GHC.IfaceToCore.tcIfaceAxiomRule deserializes it by name without changing
+the interface format.
+
+Termination: the solver checks the full set of inert Given equalities for
+the comparison family (not filtered by eqnIsRelevant, because LT and GT
+are apart) and skips any deduced equality that is already inert. Because
+no rule introduces new type terms, the closure is bounded by the pairs of
+existing inert arguments. A strict cycle (such as a < b and b < a) deduces
+F a a ~ LT, which rewrites via the reflexivity axiom to the insoluble
+Given EQ ~ LT and does not enter the inert family map.
+-}
+
+-- | Is this one of the built-in strict comparison families?
+-- See Note [Ordering laws for CmpNat, CmpSymbol, and CmpChar].
+isCmpTypeLitTyCon :: TyCon -> Bool
+isCmpTypeLitTyCon tc
+  = tc == typeNatCmpTyCon || tc == typeSymbolCmpTyCon || tc == typeCharCmpTyCon
+
+cmpAntisymRuleFor :: TyCon -> Maybe CoAxiomRule
+cmpAntisymRuleFor tc
+  | tc == typeNatCmpTyCon    = Just (snd cmpNatAntisymRule)
+  | tc == typeSymbolCmpTyCon = Just (snd cmpSymbolAntisymRule)
+  | tc == typeCharCmpTyCon   = Just (snd cmpCharAntisymRule)
+  | otherwise                = Nothing
+
+cmpTransRuleFor :: TyCon -> Maybe CoAxiomRule
+cmpTransRuleFor tc
+  | tc == typeNatCmpTyCon    = Just (snd cmpNatTransRule)
+  | tc == typeSymbolCmpTyCon = Just (snd cmpSymbolTransRule)
+  | tc == typeCharCmpTyCon   = Just (snd cmpCharTransRule)
+  | otherwise                = Nothing
+
+cmpNatAntisymRule, cmpSymbolAntisymRule, cmpCharAntisymRule :: (FastString, CoAxiomRule)
+cmpNatAntisymRule    = mkCmpAntisymRule "CmpNatAntisym"    typeNatCmpTyCon
+cmpSymbolAntisymRule = mkCmpAntisymRule "CmpSymbolAntisym" typeSymbolCmpTyCon
+cmpCharAntisymRule   = mkCmpAntisymRule "CmpCharAntisym"   typeCharCmpTyCon
+
+cmpNatTransRule, cmpSymbolTransRule, cmpCharTransRule :: (FastString, CoAxiomRule)
+cmpNatTransRule    = mkCmpTransRule "CmpNatTrans"    typeNatCmpTyCon
+cmpSymbolTransRule = mkCmpTransRule "CmpSymbolTrans" typeSymbolCmpTyCon
+cmpCharTransRule   = mkCmpTransRule "CmpCharTrans"   typeCharCmpTyCon
+
+cmpOrderCoAxiomRules :: [(FastString, CoAxiomRule)]
+cmpOrderCoAxiomRules =
+  [ cmpNatAntisymRule, cmpSymbolAntisymRule, cmpCharAntisymRule
+  , cmpNatTransRule, cmpSymbolTransRule, cmpCharTransRule
+  ]
+
+reverseStrictOrdering :: Ordering -> Maybe Ordering
+reverseStrictOrdering LT = Just GT
+reverseStrictOrdering GT = Just LT
+reverseStrictOrdering EQ = Nothing
+
+isStrictOrdering :: Ordering -> Bool
+isStrictOrdering LT = True
+isStrictOrdering GT = True
+isStrictOrdering EQ = False
+
+mkCmpAntisymRule :: String -> TyCon -> (FastString, CoAxiomRule)
+mkCmpAntisymRule str fam_tc = (name, BuiltInRule name Nominal [Nominal] proves)
+  where
+    name = fsLit str
+    proves [Pair lhs rhs] = do
+      (tc, [a, b]) <- splitTyConApp_maybe lhs
+      guard (tc == fam_tc)
+      ord <- isOrderingLitTy rhs
+      rev <- reverseStrictOrdering ord
+      return (Pair (mkTyConApp fam_tc [b, a]) (ordering rev))
+    proves _ = Nothing
+
+mkCmpTransRule :: String -> TyCon -> (FastString, CoAxiomRule)
+mkCmpTransRule str fam_tc = (name, BuiltInEqRule name proves)
+  where
+    name = fsLit str
+    proves [Pair lhs1 rhs1, Pair lhs2 rhs2] = do
+      (tc1, [a, b1]) <- splitTyConApp_maybe lhs1
+      (tc2, [b2, c]) <- splitTyConApp_maybe lhs2
+      guard (tc1 == fam_tc && tc2 == fam_tc && b1 `tcEqType` b2)
+      ord1 <- isOrderingLitTy rhs1
+      ord2 <- isOrderingLitTy rhs2
+      guard (ord1 == ord2 && isStrictOrdering ord1)
+      return (Pair (mkTyConApp fam_tc [a, c]) (ordering ord1))
+    proves _ = Nothing
+
+-- | Given @F a b ~ LT@ (or @GT@), deduce @F b a ~ GT@ (or @LT@).
+-- See Note [Ordering laws for CmpNat, CmpSymbol, and CmpChar].
+tryCmpAntisymGiven :: TyCon -> [Type] -> Type -> Maybe (CoAxiomRule, [Type], Type)
+tryCmpAntisymGiven fam_tc [a, b] rhs
+  | not (a `tcEqType` b)
+  , Just rule <- cmpAntisymRuleFor fam_tc
+  , Just ord <- isOrderingLitTy rhs
+  , Just rev <- reverseStrictOrdering ord
+  = Just (rule, [b, a], ordering rev)
+tryCmpAntisymGiven _ _ _ = Nothing
+
+-- | Given two strict comparisons with the same ordering @F a b ~ ord@ and
+-- @F c d ~ ord@, deduce @F a d ~ ord@ when @b == c@ and @F c b ~ ord@ when
+-- @d == a@.
+-- See Note [Ordering laws for CmpNat, CmpSymbol, and CmpChar].
+tryCmpTransGiven :: TyCon
+                 -> ([Type], Type, e)
+                 -> ([Type], Type, e)
+                 -> [(CoAxiomRule, [e], [Type], Type)]
+tryCmpTransGiven fam_tc ([a, b], rhs1, ev1) ([c, d], rhs2, ev2)
+  | Just rule <- cmpTransRuleFor fam_tc
+  , Just ord1 <- isOrderingLitTy rhs1
+  , Just ord2 <- isOrderingLitTy rhs2
+  , ord1 == ord2 && isStrictOrdering ord1
+  = [ (rule, [ev1, ev2], [a, d], ordering ord1) | b `tcEqType` c ]
+    ++ [ (rule, [ev2, ev1], [c, b], ordering ord1) | d `tcEqType` a ]
+tryCmpTransGiven _ _ _ = []
 
 -------------------------------------------------------------------------------
 --                   Addition (+)
