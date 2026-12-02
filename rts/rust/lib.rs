@@ -25,6 +25,8 @@ mod hash_walk;
 mod pool;
 #[cfg(target_os = "linux")]
 mod posix_time;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod spin_lock;
 mod incall;
 mod liveness;
 mod mark_count;
