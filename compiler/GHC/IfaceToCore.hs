@@ -1368,7 +1368,10 @@ tcIfaceDataCons tycon_name tycon parent if_cons
                 ; when (type_data && (terminal_order /= 0 || is_ordered source_order)) $
                     unless (all isEqClassPred theta) $
                       failIfM (text "Invalid type data constructor context in interface:" <+> ppr dc_name)
-                ; unless (null arg_binders || validRetainedConTheta theta) $
+                ; let valid_theta = case parent of
+                        IfDataInstance{} -> validRetainedFamilyConTheta theta
+                        _                -> validRetainedConTheta theta
+                ; unless (null arg_binders || valid_theta) $
                     failIfM (text "Invalid retained constructor context in interface:" <+> ppr dc_name)
                 -- A predicate or field can refer to this TyCon. Check its
                 -- scope in the same lazy computation that reads the type.
@@ -1500,7 +1503,8 @@ tcIfaceDataCons tycon_name tycon parent if_cons
                 && valid_result && valid_record
                 && ((null ctxt && null exs)
                     || (null result_fields && (not (null tele)
-                                      || ((not wrapper || has_unpack || has_req_forall) && user_names == univ_names ++ ex_names))))
+                                      || ((family_inst || not wrapper || has_unpack || has_req_forall)
+                                          && user_names == univ_names ++ ex_names))))
                 && ordinary_data
                 && (null bangs || bangs `equalLength` args)
                 && valid_bangs
@@ -1517,6 +1521,9 @@ tcIfaceDataCons tycon_name tycon parent if_cons
         univ_names = map ifaceBndrName univs
         ex_names = map ifaceBndrName exs
         user_names = [ifaceBndrName b | Bndr b _ <- users]
+        family_inst = case parent of
+          IfDataInstance{} -> True
+          _                -> False
         has_unpack = any is_unpack_bang bangs
         has_req_forall = any (\(Bndr _ vis) -> isVisibleForAllTyFlag (ifaceForAllTyFlag vis)) users
         is_unpack_bang IfUnpack     = True
@@ -1530,8 +1537,8 @@ tcIfaceDataCons tycon_name tycon parent if_cons
             && null exs && null ctxt && null spec && fields `equalLength` args && hasNoDups fields
           | otherwise = False
         valid_result
-          | IfDataInstance{} <- parent
-          = wrapper && null spec && null ctxt && null exs && null tele && null fields
+          | family_inst
+          = wrapper && null spec && null exs && null tele && null fields
             && matching_users univ_names
           | wrapper
           , not (null spec)

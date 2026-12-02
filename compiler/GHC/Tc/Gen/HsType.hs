@@ -10845,14 +10845,14 @@ tcTyVar mode name      -- Could be a tyvar, a tycon, or a datacon
                        (dataConTeleBndrs dc)) $
                failWithTc $ TcRnRetainedQuantificationError RetainedPromotedFieldContext
            ; unless (null (dataConRepArgBinders dc)
+                     -- Report the written context for a retained family constructor.
+                     || (family_con && not (null theta))
                      || dataConHasPromotedRetainedCon dc
                      || dataConHasPromotedRetainedTele dc) $
                failWithTc $ TcRnRetainedQuantificationError RetainedPackagePromotion
-           ; let family_con = isDataFamInstTyCon (dataConTyCon dc)
            ; when family_con $
                do { enabled <- xoptM LangExt.DependentTypes
                   ; unless enabled $ promotionErr name FamDataConPE }
-           ; let (_, _, _, theta, _, _) = dataConFullSig dc
            ; traceTc "tcTyVar" (ppr dc <+> ppr theta)
              -- promotionErr: Note [No constraints in kinds] in GHC.Tc.Validity
            ; unless (null theta) $
@@ -10877,6 +10877,9 @@ tcTyVar mode name      -- Could be a tyvar, a tycon, or a datacon
                      return (mkTyConApp tc reps, inst_kind)
                    else return (mkTyConApp tc [], tyConKind tc)
                _ -> return (mkTyConApp tc [], tyConKind tc) }
+      where
+        family_con = isDataFamInstTyCon (dataConTyCon dc)
+        (_, _, _, theta, _, _) = dataConFullSig dc
 
 -- | Check the field and result representations of a family constructor
 -- after checking its context.
