@@ -2288,7 +2288,8 @@ withLocalCaseTables demands definitions@(cores, _) check = do
     witnesses <- sourceRetainedWitnessTables cases
     (boolean_cases, selectors) <- sourceLocalBooleanCases cases cores
     with_selectors <- if null selectors then getGblEnv else fst <$> addTyConsToGblEnv selectors
-    checked <- setGblEnv with_selectors (installSourceTables (tables ++ witnesses ++ boolean_cases))
+    checked0 <- setGblEnv with_selectors (installSourceTables (tables ++ witnesses ++ boolean_cases))
+    checked <- installUninterpEquationTables False checked0
     setGblEnv checked (withLocalOpenDefinitions definitions check)
 
 {- Note [Checked local character cases]
