@@ -27,6 +27,7 @@ initCorePrepConfigFor native hsc_env = do
    return $ CorePrepConfig
       { cp_catchNonexhaustiveCases = gopt Opt_CatchNonexhaustiveCases dflags
       , cp_allowNativeDependent = native
+      , cp_doCoreLinting = gopt Opt_DoCoreLinting dflags
       , cp_platform  = targetPlatform dflags
       , cp_arityOpts = if not native && gopt Opt_DoCleverArgEtaExpansion dflags
                        then Just (initArityOpts dflags)
