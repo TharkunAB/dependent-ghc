@@ -89,7 +89,7 @@ import GHC.Parser.PostProcess.Haddock
 import GHC.Parser.Lexer
 import GHC.Parser.HaddockLex
 import GHC.Parser.Annotation
-import GHC.Parser.Types        ( ExplicitNamespaceKeyword(ExplicitDataNamespace) )
+import GHC.Parser.Types        ( ExplicitNamespaceKeyword(ExplicitDataNamespace, ExplicitTypeNamespace) )
 import GHC.Parser.Errors.Types
 import GHC.Parser.Errors.Ppr ()
 import GHC.Parser.String
@@ -1787,40 +1787,43 @@ role : VARID             { sL1 $1 $ Just $ getVARID $1 }
 -- Glasgow extension: pattern synonyms
 pattern_synonym_decl :: { LHsDecl GhcPs }
         : 'pattern' pattern_synonym_lhs '=' pat_syn_pat
-         {%      let (name, args) = $2 in
+         {%      let (name, args, type_args) = $2 in
                  amsA' (sLL $1 $> . ValD noExtField $ mkPatSynBind name args $4
                                                     ImplicitBidirectional
-                      (AnnPSB (epTok $1) Nothing (Just (epTok $3)) Nothing)) }
+                      (AnnPSB (epTok $1) Nothing (Just (epTok $3)) Nothing type_args)) }
 
         | 'pattern' pattern_synonym_lhs '<-' pat_syn_pat
-         {%    let (name, args) = $2 in
+         {%    let (name, args, type_args) = $2 in
                amsA' (sLL $1 $> . ValD noExtField $ mkPatSynBind name args $4 Unidirectional
-                       (AnnPSB (epTok $1) (Just (epUniTok $3)) Nothing Nothing)) }
+                       (AnnPSB (epTok $1) (Just (epUniTok $3)) Nothing Nothing type_args)) }
 
         | 'pattern' pattern_synonym_lhs '<-' pat_syn_pat where_decls
-            {% do { let (name, args) = $2
+            {% do { let (name, args, type_args) = $2
                   ; mg <- mkPatSynMatchGroup name $5
                   ; amsA' (sLL $1 $> . ValD noExtField $
                            mkPatSynBind name args $4 (ExplicitBidirectional mg)
-                            (AnnPSB (epTok $1) (Just (epUniTok $3)) Nothing (Just (sndOf3 $ unLoc $5)) ))
+                            (AnnPSB (epTok $1) (Just (epUniTok $3)) Nothing (Just (sndOf3 $ unLoc $5)) type_args))
                    }}
 
-pattern_synonym_lhs :: { (LocatedN RdrName, HsPatSynDetails GhcPs) }
-        : con pat_syn_args0 { ($1, PrefixCon noExtField $2) }
-        | varid conop varid { ($2, InfixCon noExtField $1 $3) }
-        | con '{' cvars1 '}' { ($1, RecCon (epTok $2, epTok $4) $3) }
+pattern_synonym_lhs :: { (LocatedN RdrName, HsPatSynDetails GhcPs, [Int]) }
+        : con pat_syn_args0 { ($1, PrefixCon noExtField (map fst $2)
+                                 , [i | (i, (_, True)) <- zip [0..] $2]) }
+        | varid conop varid { ($2, InfixCon noExtField $1 $3, []) }
+        | con '{' cvars1 '}' { ($1, RecCon (epTok $2, epTok $4) $3, []) }
 
-pat_syn_args0 :: { [LocatedN RdrName] }
+pat_syn_args0 :: { [(LocatedN RdrName, Bool)] }
         : {- empty -}                 { [] }
         | pat_syn_arg pat_syn_args0   { $1 : $2 }
 
-pat_syn_arg :: { LocatedN RdrName }
-        : varid                       { $1 }
-        | '_'                         { sL1n $1 (mkUnqual varName (fsLit "_")) }
-        | '(' 'type' varid ')'        { sLLa $1 $> (unLoc $3) }
-        | '(' 'type' '_' ')'          { sLLa $1 $> (mkUnqual varName (fsLit "_")) }
-        | PREFIX_AT tyvarid           { sLLa $1 $> (unLoc $2) }
-        | PREFIX_AT '_'               { sLLa $1 $> (mkUnqual tvName (fsLit "_")) }
+pat_syn_arg :: { (LocatedN RdrName, Bool) }
+        : varid                       { ($1, False) }
+        | '_'                         { (sL1n $1 (mkUnqual varName (fsLit "_")), False) }
+        | '(' 'type' varid ')'        {% do { requireTypeHerald (epTok $2)
+                                            ; pure (sLLa $1 $> (unLoc $3), True) } }
+        | '(' 'type' '_' ')'          {% do { requireTypeHerald (epTok $2)
+                                            ; pure (sLLa $1 $> (mkUnqual varName (fsLit "_")), True) } }
+        | PREFIX_AT tyvarid           { (sLLa $1 $> (unLoc $2), False) }
+        | PREFIX_AT '_'               { (sLLa $1 $> (mkUnqual tvName (fsLit "_")), False) }
 
 cvars1 :: { [RecordPatSynField GhcPs] }
        : var                          { [RecordPatSynField (mkFieldOcc $1) $1] }
@@ -5300,6 +5303,14 @@ requireDataHerald data_tok = do
   unless allowed $
     addError $ mkPlainErrorMsgEnvelope (getEpTokenSrcSpan data_tok) $
       PsErrIllegalExplicitNamespace (ExplicitDataNamespace data_tok)
+
+-- | Require @-XExplicitNamespaces@ at an explicit @type@ herald keyword.
+requireTypeHerald :: EpToken "type" -> P ()
+requireTypeHerald type_tok = do
+  allowed <- getBit ExplicitNamespacesBit
+  unless allowed $
+    addError $ mkPlainErrorMsgEnvelope (getEpTokenSrcSpan type_tok) $
+      PsErrIllegalExplicitNamespace (ExplicitTypeNamespace type_tok)
 
 -- | Rewrite a parsed type atom under an explicit @data@ herald so the renamer
 -- resolves constructors and variables in the data/value namespace first.

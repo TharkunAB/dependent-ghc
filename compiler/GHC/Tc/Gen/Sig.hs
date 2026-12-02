@@ -535,6 +535,8 @@ checkPatSynInterleavedVisForAll name hs_body_ty body_ty
     has_interleaved :: Bool -> LHsType GhcRn -> Bool
     has_interleaved seen_arrow (L _ ty) = case ty of
       HsFunTy _ _ _ res -> has_interleaved True res
+      HsForEachTy { hst_xforeach = ann, hst_body = res } ->
+        has_interleaved (seen_arrow || hsForEachVisibility ann == DepFunVisible) res
       HsForAllTy { hst_tele = HsForAllVis{}, hst_body = res }
         | seen_arrow -> True
         | otherwise  -> has_interleaved False res
@@ -542,7 +544,9 @@ checkPatSynInterleavedVisForAll name hs_body_ty body_ty
         has_interleaved seen_arrow res
       HsQualTy { hst_body = res } ->
         has_interleaved seen_arrow res
-      HsParTy{} -> False
+      HsParTy _ inner
+        | seen_arrow -> False
+        | otherwise  -> has_interleaved False inner
       _ -> False
 
 -- | Reject an existential result type in a pattern synonym type.

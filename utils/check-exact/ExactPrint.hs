@@ -2453,7 +2453,7 @@ instance ExactPrint (PatSynBind GhcPs GhcPs) where
   getAnnotationEntry _ = NoEntryVal
   setAnnotationAnchor a _ _ _ = a
 
-  exact (PSB{ psb_ext = AnnPSB ap al ae aw
+  exact (PSB{ psb_ext = AnnPSB ap al ae aw ta
             , psb_id = psyn, psb_args = details
             , psb_def = pat
             , psb_dir = dir }) = do
@@ -2493,7 +2493,7 @@ instance ExactPrint (PatSynBind GhcPs GhcPs) where
           mg' <- markAnnotated mg
           return (al', ae, pat', ExplicitBidirectional mg', aw')
 
-    return (PSB{ psb_ext = AnnPSB ap' al' ae' aw'
+    return (PSB{ psb_ext = AnnPSB ap' al' ae' aw' ta
                , psb_id = psyn', psb_args = details'
                , psb_def = pat'
                , psb_dir = dir' })
