@@ -66,7 +66,7 @@ import GHC.Core.Subst    as Core
 import GHC.Core.Type     as Type
 import GHC.Core.Coercion as Type
 import GHC.Core.TyCo.Compare( eqType, eqTypeIgnoringMultiplicity )
-import GHC.Core.TyCo.Rep ( Type(DepFunTy, TermVarTy), Coercion(..) )
+import GHC.Core.TyCo.Rep ( Type(DepFunTy, DepDictTy, TermVarTy), Coercion(..) )
 
 import GHC.Types.Demand
 import GHC.Types.Cpr( CprSig, mkCprSig, botCpr )
@@ -233,6 +233,9 @@ typeOneShots ty
       = typeOneShot arg : go rec_nts res
 
       | DepFunTy _ _ res <- coreFullView ty
+      = NoOneShotInfo : go rec_nts res
+
+      | DepDictTy _ res <- coreFullView ty
       = NoOneShotInfo : go rec_nts res
 
       | Just (tc,tys) <- splitTyConApp_maybe ty
@@ -2370,7 +2373,7 @@ mkEtaWW orig_oss ppr_orig_expr in_scope orig_ty
 
        ----------- Retained dependent functions
        | DepFunTy vis b res_ty <- coreFullView ty
-       , (subst', eta_id) <- freshEtaId n subst (Scaled ManyTy (varType b))
+       , (subst', eta_id) <- freshEtaId n subst (Scaled (idMult b) (varType b))
        , let eta_id' = eta_id `setIdOneShotInfo` one_shot
              subst'' = Core.extendIdSubst subst' b (Var eta_id')
        , (in_scope, EI bs mco) <- go (n+1) oss1 subst'' res_ty
@@ -2385,6 +2388,16 @@ mkEtaWW orig_oss ppr_orig_expr in_scope orig_ty
                      (in_scope, EI binders (lift_body
                         (mkRepReflCo (Type.substTyUnchecked subst'' res_ty))))
            MCo co -> (in_scope, EI binders (lift_body co))
+
+       ----------- Scoped dependent dictionaries
+       | DepDictTy b res_ty <- coreFullView ty
+       , (subst', eta_id) <- freshEtaId n subst (Scaled (idMult b) (varType b))
+       , let eta_id' = eta_id `setIdOneShotInfo` one_shot
+             subst'' = Core.extendIdSubst subst' b (Var eta_id')
+       , (in_scope, EI bs mco) <- go (n+1) oss1 subst'' res_ty
+       = case checkReflexiveMCo mco of
+           MRefl -> (in_scope, EI (eta_id' : bs) MRefl)
+           MCo _ -> (substInScopeSet subst, EI [] MRefl)
 
        ----------- Function types  (t1 -> t2)
        -- See Note [Ordinary arrow metadata and eta].
@@ -3393,6 +3406,10 @@ etaBodyForJoinPoint need_args body
       | DepFunTy _ index res_ty <- coreFullView ty
       , let (subst', index') = substBndr subst index
       = go (n-1) res_ty subst' (index' : rev_bs) (e `App` Var index')
+
+      | DepDictTy dict res_ty <- coreFullView ty
+      , let (subst', dict') = substBndr subst dict
+      = go (n-1) res_ty subst' (dict' : rev_bs) (e `App` Var dict')
 
       | Just (_, ma, mult, arg_ty, res_ty) <- splitFunTy_maybe ty
       , Type.substTyUnchecked subst ma `eqType` unmatchableDataConTy

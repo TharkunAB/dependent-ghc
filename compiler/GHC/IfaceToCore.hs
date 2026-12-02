@@ -2668,7 +2668,7 @@ tcIfaceCo = go
                             isMatchabilityArgument (coercionRKind co))
                _ -> return ()
            ; return (TyConAppCo r tc' cs') }
-    go (IfaceAppCo c1 c2)        = AppCo <$> go c1 <*> go c2
+    go (IfaceAppCo c1 c2)        = mkAppCo <$> go c1 <*> go c2
     go (IfaceForAllCo tcv visL visR ma k co)
       = do { ma' <- go ma
            ; unless (coercionRole ma' == Nominal) $

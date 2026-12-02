@@ -55,7 +55,7 @@ import GHC.Types.Name.Set
 import GHC.Types.Name
 import GHC.Types.ForeignCall
 import GHC.Types.Id
-import GHC.Types.Var ( VarBndr(..) )
+import GHC.Types.Var ( VarBndr(..), isCoreTyLamForAllTyFlag )
 import GHC.Types.Id.Info
 import GHC.Types.InlinePragma
 import GHC.Types.Demand
@@ -1032,12 +1032,14 @@ mkDataConRep platform dc_bang_opts fam_envs wrap_name data_con
       | late_evidence = True
       | not (null (dataConRepArgBinders data_con))
       -- A retained constructor without late evidence uses a wrapper when
-      -- an ordinary field is unpacked or the user quantifier order differs
-      -- from the worker order.
-      -- See Note [Retained constructor field telescopes] and
-      -- Note [Unpacked ordinary fields in retained constructors] in GHC.Core.DataCon.
+      -- an ordinary field is unpacked, the user quantifier order differs
+      -- from the worker order, or a user forall requires a flag cast.
+      -- See Note [Retained constructor field telescopes],
+      -- Note [Unpacked ordinary fields in retained constructors], and
+      -- Note [Flag cast in data con wrappers] in GHC.Core.DataCon.
       = any isUnpacked (ev_ibangs ++ arg_ibangs)
         || binderVars (dataConUserTyVarBinders data_con) /= univ_tvs ++ ex_tvs
+        || any (not . isCoreTyLamForAllTyFlag) (binderFlags (dataConUserTyVarBinders data_con))
       | otherwise
       = (not new_tycon
                      -- (Most) newtypes have only a worker, with the exception
