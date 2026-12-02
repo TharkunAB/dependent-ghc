@@ -2,8 +2,8 @@
 module WithheldBodyCallbackFail where
 
 import Data.Type.Equality ((:~:)(Refl))
-import WithheldBodyCallbackFailDef (secret, apply (..))
+import WithheldBodyCallbackFailDef (R (MkR), getA)
 
--- Passing a withheld function as a callback must not unfold its body.
-bad :: apply WithheldBodyCallbackFailDef.secret True :~: True
+-- Withheld record selector getA must not reduce in an importer.
+bad :: getA (MkR True) :~: True
 bad = Refl

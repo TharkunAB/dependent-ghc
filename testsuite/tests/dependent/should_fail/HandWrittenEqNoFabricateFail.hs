@@ -2,12 +2,8 @@
 module HandWrittenEqNoFabricateFail where
 
 import Data.Type.Equality ((:~:)(Refl))
+import HandWrittenEqNoFabricateFailProv (Unit (..))
 
-data Unit = MkUnit
-
--- Hand-written Eq returns False at runtime; compiler must not fabricate True.
-instance Eq Unit where
-  _ == _ = (0 :: Int) == (1 :: Int)
-
+-- Hand-written Eq must not certify MkUnit == MkUnit ~ True.
 bad :: (MkUnit == MkUnit) :~: True
 bad = Refl
