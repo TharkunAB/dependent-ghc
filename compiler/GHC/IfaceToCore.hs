@@ -1426,6 +1426,12 @@ tcIfaceDataCons tycon_name tycon if_cons
                 ; stricts <- mapM tc_strict if_stricts
                         -- The IfBang field can mention
                         -- the type itself; hence inside forkM
+                ; unless (null arg_binders) $
+                    forM_ (zip arg_tys stricts) $ \(arg_ty, bang) ->
+                      case bang of
+                        HsUnpack{} -> unless (canUnpackRetainedIndexedProduct tycon_name arg_ty bang) $
+                          failIfM (text "Invalid unpacked indexed field in interface:" <+> ppr dc_name)
+                        _ -> pure ()
                 ; return (eq_spec, theta, retained_binders, tele, arg_tys, stricts) }
 
         -- Remember, tycon is the representation tycon
@@ -1567,8 +1573,11 @@ tcIfaceDataCons tycon_name tycon if_cons
           | otherwise  = all valid_bang (zip3 binders args bangs)
         valid_bang (mb, (_, ty), bang)
           | is_unpack_bang bang
-          = isNothing mb && not (mentions_retained_or_tele ty)
+          = isNothing mb && (not (mentions_retained_or_tele ty)
+                             || (null tele && direct_unpack bang))
           | otherwise = True
+        direct_unpack IfUnpack = True
+        direct_unpack _ = False
         mentions_retained_or_tele ty
           = let lns = ifaceLocalNames ty
             in any (`Set.member` lns) (names ++ tele_names)
