@@ -4243,6 +4243,8 @@ runPackageSourceRejectChecks = do
         , ("SumPartial", ["TypeFamilies"], equalityImports, sums ++ ["good :: foreach (m :: Nat) -> (m :~: m) -> Sum Z m", "good m = Sum m"])
         , ("PiVTANamedWildcard", ["TypeApplications", "NamedWildCards"], [], localActions ++ ["good :: Nat -> Int", "good _k = length (toListLocal (id @(Vec Int _k) (localVector _k)))"])
         , ("PiVTANamedWildcardNoRTA", ["TypeApplications", "NamedWildCards", "NoRequiredTypeArguments"], [], localActions ++ ["good :: Nat -> Int", "good _k = length (toListLocal (id @(Vec Int _k) (localVector _k)))"])
+        , ("PiVTAGlobalConstant", ["TypeApplications"], [], localActions ++ ["globalIndex :: Nat", "globalIndex = Z", "good :: Int", "good = length (toListLocal (id @(Vec Int globalIndex) VNil))"])
+        , ("PiVTAGlobalConstantNoRTA", ["TypeApplications", "NoRequiredTypeArguments"], [], localActions ++ ["globalIndex :: Nat", "globalIndex = Z", "good :: Int", "good = length (toListLocal (id @(Vec Int globalIndex) VNil))"])
         , ("OrdinaryArrowGiven", ["TypeFamilies", "FlexibleContexts"], [], ["ordinaryArrow :: forall value. value ~ (Int -> Int) => value -> Int -> Int", "ordinaryArrow f = f"])
         , ("LaterOrdinaryPattern", [], [], package ++ ["good :: foreach (n :: Nat) -> foreach (m :: Nat) -> Vec Int n -> Vec Int m -> Vec Int m", "good Z right VNil ys = ys", "good (S k) later xs ys = ys"])
         , ("ExistentialConstructor", [], [], declaration "forall a hidden. foreach (n :: Nat) -> Vec a n -> hidden -> PackedVec a")
@@ -4550,9 +4552,8 @@ runPackageSourceRejectChecks = do
                 ++ declarations
     flagSensitiveCases =
         [ ("PiOperandQuotedPiOperandCaptureRejected", (83605, "Template Haskell"), Just (28914, "bound at level 0"), ["TypeFamilies", "FlexibleContexts", "TemplateHaskell"], ["import Language.Haskell.TH (Q, Exp)"], ["bad :: Nat -> Q Exp", "bad k = [| let { keep :: forall value. value ~ (foreach (n :: Nat) -> (Vec Int k, Vec Bool n)) => value -> value; keep f = f } in (42 :: Int) |]"])
-        , ("PiVTAGlobalTermIsNotCaptured", (76037, "globalIndex"), Just (83865, "globalIndex"), ["TypeApplications"], [], localActions ++ ["globalIndex :: Nat", "globalIndex = Z", "bad :: Int", "bad = length (toListLocal (id @(Vec Int globalIndex) VNil))"])
         , ("PiVTAQuotationRuntimeCapture", (83605, "Template Haskell"), Just (28914, "bound at level 0"), ["TypeApplications", "TemplateHaskell"], ["import Language.Haskell.TH (Q, Exp)"], ["bad :: Nat -> Q Exp", "bad k = [| id @(Vec Int k) undefined |]"])
-        , ("LocalSignatureGlobalIndex", (25897, "localVector globalIndex"), Just (83865, "globalIndex"), [], [], localSignatures ++ ["globalIndex :: Nat", "globalIndex = Z", "bad :: PackedVec Int", "bad = let { xs :: Vec Int globalIndex; xs = localVector globalIndex } in PackVec globalIndex xs"])
+        , ("LocalSignatureGlobalIndex", (25897, "localVector globalIndex"), Nothing, [], [], localSignatures ++ ["globalIndex :: Nat", "globalIndex = Z", "bad :: PackedVec Int", "bad = let { xs :: Vec Int globalIndex; xs = localVector globalIndex } in PackVec globalIndex xs"])
         , ("LocalSignatureUnderscoreNamedHole", (83605, "explicit signature"), Nothing, ["NamedWildCards", "PartialTypeSignatures"], [], localSignatures ++ ["bad :: Nat -> PackedVec Int", "bad _n = let { xs :: Vec Int _n; xs = localVector _n } in PackVec _n xs"])
         , ("LocalSignatureTypedQuotation", (83605, "Template Haskell"), Just (28914, "bound at level 0"), ["TemplateHaskellQuotes"], ["import Language.Haskell.TH.Syntax (Code, Q)"], localSignatures ++ ["bad :: Nat -> Code Q (PackedVec Int)", "bad n = [|| let { xs :: Vec Int n; xs = localVector n } in PackVec n xs ||]"])
         , ("LocalSignatureUntypedQuotation", (83605, "Template Haskell"), Just (28914, "bound at level 0"), ["TemplateHaskellQuotes"], ["import Language.Haskell.TH.Syntax (Exp, Q)"], localSignatures ++ ["bad :: Nat -> Q Exp", "bad n = [| let { xs :: Vec Int n; xs = localVector n } in PackVec n xs |]"])
@@ -4797,7 +4798,7 @@ runSourceRejectChecks = do
         , ("result mismatch under an inner erased forall", 25897, "In the expression: x", ["RankNTypes"], local [] "foreach (b :: Bool) -> forall a. a -> Select b" ["keep b x = x"] "42")
         , ("lazy retained pattern", 83605, "bare variable pattern", [], local [] selection ["keep ~_ x = x"] "42")
         , ("multiple variable equations", 83605, "requires unguarded equations", [], local [] selection (identity ++ identity) "42")
-        , ("uncertified producer expression", 83605, "No checked source equations are available for", [],
+        , ("uncertified producer expression", 83865, "Select (partial 'False)", [],
            ["partial :: Bool -> Bool", "partial flag = if flag then False else error \"undefined index\""]
            ++ local [] selection identity "keep (partial False) (42 :: Int)")
         , ("nonreflexive indexed constraint", 18872, "True", [], local [] "foreach (b :: Bool) -> ((b ~ True) => Int) -> Int" identity "42")
@@ -4807,7 +4808,7 @@ runSourceRejectChecks = do
         , ("SPECIALISE expression pragma", 83605, "SPECIALISE pragmas", [], local ["{-# SPECIALISE keep True #-}"] selection identity "42")
         , ("unsigned retained alias", 83605, "requires an explicit signature", [], local [] selection (identity ++ ["alias = keep"]) "42")
         , ("unsigned partial retained alias", 83605, "requires an explicit signature", [], local [] selection (identity ++ ["index :: Bool", "index = False", "alias = keep index"]) "42")
-        , ("unregistered ordinary term name", 37479, "is a term-level binding", [], ["ordinary :: Bool", "ordinary = False", "type Bad = NativeSourceRejected.ordinary"])
+        , ("unregistered ordinary term name", 45510, "term variables cannot be promoted", [], ["ordinary :: Bool -> Bool", "ordinary x = x", "type Bad = NativeSourceRejected.ordinary"])
         , ("constructor payload mismatch", 83865, "second argument", [], local [] selection identity "keep True False")
         ,
             ( "distinct index from a local alias"
