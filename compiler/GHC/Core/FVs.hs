@@ -17,8 +17,10 @@ module GHC.Core.FVs (
         exprFreeIdsDSet,  exprsFreeIdsDSet,
         exprFreeIdsList,  exprsFreeIdsList,
         bindFreeVars, hasFreeVarInCoreAnnotations, hasFreeVarInCoreAnnotationsWith,
-        exprAnnotationFreeVars, coreAnnotationVarSets,
+        exprAnnotationFreeVars, exprAnnotationVars, exprAnnotationVarsWith,
+        coreAnnotationVarSets,
         bindsAnnotationFreeVars, bindsAnnotationVars, bindsAnnotationVarsWith,
+        bindsAnnotationVarsWithApps,
 
         -- * Selective free variables of expressions
         InterestingVarFun,
@@ -290,13 +292,22 @@ hasFreeVarInCoreAnnotations = hasFreeVarInCoreAnnotationsWith (\_ _ -> False)
 hasFreeVarInCoreAnnotationsWith :: (CoreExpr -> CoreExpr -> Bool) -> Var -> CoreExpr -> Bool
 hasFreeVarInCoreAnnotationsWith app target = getAny . expr
   where
-    (expr, _) = coreAnnotationFVs (\fun arg -> Any (app fun arg)) (Any . anyFreeVarsOfType (== target))
+    (expr, _) = coreAnnotationFVs (PerApp (\fun arg -> Any (app fun arg)))
+                                  (Any . anyFreeVarsOfType (== target))
                                   (Any . anyFreeVarsOfCo (== target))
                                   (\b uses -> if b == target then mempty else uses)
 
 -- | Collect the free variables of an expression's Core annotations.
 exprAnnotationFreeVars :: CoreExpr -> VarSet
 exprAnnotationFreeVars = fst (coreAnnotationVarSets (\_ _ -> emptyVarSet))
+
+-- | Collect every variable named in annotations of an expression, even under its binder.
+exprAnnotationVars :: CoreExpr -> VarSet
+exprAnnotationVars = exprAnnotationVarsWith (\_ _ -> emptyVarSet)
+
+-- | Also collect references in selected application operands of an expression.
+exprAnnotationVarsWith :: (CoreExpr -> CoreExpr -> VarSet) -> CoreExpr -> VarSet
+exprAnnotationVarsWith app = fst (coreAnnotationFVs (PerApp app) tyCoVarsOfType tyCoVarsOfCo (const id))
 
 -- | Collect references from binder annotations, RHSs and stable unfoldings.
 -- Include references between the supplied bindings.
@@ -312,20 +323,30 @@ bindsAnnotationVars = bindsAnnotationVarsWith (\_ _ -> emptyVarSet)
 bindsAnnotationVarsWith :: (CoreExpr -> CoreExpr -> VarSet) -> CoreProgram -> VarSet
 bindsAnnotationVarsWith app = foldMap bind
   where
-    (_, bind) = coreAnnotationFVs app tyCoVarsOfType tyCoVarsOfCo (const id)
+    (_, bind) = coreAnnotationFVs (PerApp app) tyCoVarsOfType tyCoVarsOfCo (const id)
+
+-- | Also collect references across each collected application spine.
+bindsAnnotationVarsWithApps :: (CoreExpr -> [CoreExpr] -> VarSet) -> CoreProgram -> VarSet
+bindsAnnotationVarsWithApps app = foldMap bind
+  where
+    (_, bind) = coreAnnotationFVs (PerSpine app) tyCoVarsOfType tyCoVarsOfCo (const id)
 
 -- | Collect free annotation variables and the selected application operands.
 coreAnnotationVarSets :: (CoreExpr -> CoreExpr -> VarSet)
                       -> (CoreExpr -> VarSet, CoreBind -> VarSet)
 coreAnnotationVarSets app =
-    coreAnnotationFVs app tyCoVarsOfType tyCoVarsOfCo (flip delVarSet)
+    coreAnnotationFVs (PerApp app) tyCoVarsOfType tyCoVarsOfCo (flip delVarSet)
+
+data AnnotationAppScan refs
+  = PerApp (CoreExpr -> CoreExpr -> refs)
+  | PerSpine (CoreExpr -> [CoreExpr] -> refs)
 
 coreAnnotationFVs
     :: Monoid refs
-    => (CoreExpr -> CoreExpr -> refs)
+    => AnnotationAppScan refs
     -> (Type -> refs) -> (Coercion -> refs) -> (Var -> refs -> refs)
     -> (CoreExpr -> refs, CoreBind -> refs)
-coreAnnotationFVs app ty co hide = (expr, bind)
+coreAnnotationFVs app_scan ty co hide = (expr, bind)
   where
     annotation b = ty (varType b) <> foldMap ty (varMultMaybe b)
 
@@ -337,7 +358,11 @@ coreAnnotationFVs app ty co hide = (expr, bind)
     expr (Var v) = annotation v
     expr Lit{} = mempty
     expr (Tick tick body) = tickAnn tick <> expr body
-    expr (App fun arg) = app fun arg <> expr fun <> expr arg
+    expr e@(App fun arg) = case app_scan of
+      PerApp app -> app fun arg <> expr fun <> expr arg
+      PerSpine app ->
+        let (hd, args) = collectArgs e
+        in app hd args <> expr hd <> foldMap expr args
     expr (Lam b body) = under [b] (expr body)
     expr (Cast body c) = expr body <> co c
     expr (Pack schema witness payload) = ty schema <> ty witness <> expr payload

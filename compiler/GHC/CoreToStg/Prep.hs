@@ -1201,7 +1201,8 @@ nameNativeConstructorArgs do_lint platform expr
            Nothing
              | any (\a -> not (isTyCoArg a) && not (exprIsTrivial a)) args
              , let fun_ty = exprType fun
-             , any isTypeArg args || hasNativeDepFunType fun_ty
+             -- See Note [Fast spine check for retained dependent functions] in GHC.Core.Dependent.
+             , mayHaveNativeDepFunType fun_ty
              , needs_names fun_ty args ->
                Just <$> build fun_ty fun [] id args
            Nothing -> return Nothing }
@@ -1210,15 +1211,23 @@ nameNativeConstructorArgs do_lint platform expr
 
     needs_names _ [] = False
     needs_names ty (arg : rest)
+      | isTypeArg arg
+      , let (ty_args, rest') = span isTypeArg rest
+      = case rest' of
+          [] -> False
+          _  -> let ty' = applyTypeToArgs ty (arg : ty_args) in
+                mayHaveNativeDepFunType ty' && needs_names ty' rest'
       | FunTy _ _ _ _ res_ty <- coreFullView ty
-      , not (isTypeArg arg)
       = needs_names res_ty rest
       | DepFunTy _ index body <- coreFullView ty
       , not (exprIsTrivial arg)
       , not (isVacuousRetainedBinder index body)
       , Just {} <- normaliseNativeIndexExpr arg
       , Nothing <- nativeDeferredArgIndex arg = True
-      | otherwise = needs_names (applyTypeToArgs ty [arg]) rest
+      | otherwise = case rest of
+          [] -> False
+          _  -> let ty' = applyTypeToArgs ty [arg] in
+                mayHaveNativeDepFunType ty' && needs_names ty' rest
 
     build ty app transport wrap []
       = do { co <- liftNativeIndexTransport do_lint platform "the application result" transport ty
@@ -1864,11 +1873,30 @@ cpeApp top_env expr
 
 
     -- A vacuous argument follows the ordinary CorePrep binding and demand rules.
-    -- See Note [Opaque call arguments in CorePrep].
-    needs_retained_index :: CpeApp -> Bool
-    needs_retained_index fun = case coreFullView (exprType fun) of
+    -- See Note [Opaque call arguments in CorePrep] and
+    -- Note [Fast spine check for retained dependent functions] in GHC.Core.Dependent.
+    needs_retained_index :: Maybe Type -> Bool
+    needs_retained_index (Just fun_ty) = case coreFullView fun_ty of
       DepFunTy _ binder body -> not (isVacuousRetainedBinder binder body)
       _ -> False
+    needs_retained_index Nothing = False
+
+    advance_fun_ty :: Maybe Type -> CoreExpr -> Maybe Type
+    advance_fun_ty Nothing _ = Nothing
+    advance_fun_ty (Just ty) arg'
+      | not (isTypeArg arg')
+      , FunTy _ _ _ _ res_ty <- coreFullView ty
+      = Just res_ty
+      | otherwise
+      = Just (applyTypeToArgs ty [arg'])
+
+    advance_cast_ty :: Maybe Type -> Coercion -> Maybe Type
+    advance_cast_ty Nothing _    = Nothing
+    advance_cast_ty (Just _) co' = Just (coercionRKind co')
+
+    is_cast_arg :: ArgInfo -> Bool
+    is_cast_arg AICast{} = True
+    is_cast_arg _        = False
 
     -- Deconstruct and rebuild the application, floating any non-atomic
     -- arguments to the outside.  We collect the type of the expression,
@@ -1888,46 +1916,56 @@ cpeApp top_env expr
                   ,[CoreTickish] -- Underscoped ticks. See Note [Ticks and mandatory eta expansion]
                   )
     rebuild_app env args app floats ss req_depth =
-      rebuild_app' env args app floats ss [] (fromMaybe 0 req_depth)
+      rebuild_app' env args app mb_fun_ty floats ss [] (fromMaybe 0 req_depth)
+      where
+        mb_fun_ty
+          | cp_allowNativeDependent (cpe_config env)
+          , let app_ty = exprType app
+          , any is_cast_arg args || mayHaveNativeDepFunType app_ty
+          = Just app_ty
+          | otherwise = Nothing
 
     rebuild_app'
         :: CorePrepEnv
         -> [ArgInfo] -- The arguments (inner to outer); substitution not applied
         -> CpeApp    -- Substitution already applied
+        -> Maybe Type -- Current type of CpeApp when retained indices may occur
         -> Floats
         -> [Demand]
         -> [CoreTickish]
         -> Int -- Number of arguments required to satisfy minimal tick scopes.
         -> UniqSM (CpeApp, Floats, [CoreTickish])
-    rebuild_app' _ [] app floats ss rt_ticks !_req_depth
+    rebuild_app' _ [] app _ floats ss rt_ticks !_req_depth
       = assertPpr (null ss) (ppr ss)-- make sure we used all the strictness info
         return (app, floats, rt_ticks)
 
-    rebuild_app' env (a : as) fun' floats ss rt_ticks req_depth = case a of
+    rebuild_app' env (a : as) fun' mb_fun_ty floats ss rt_ticks req_depth = case a of
       -- See Note [Ticks and mandatory eta expansion]
       _ | not (null rt_ticks), req_depth <= 0
         -> let tick_fun = foldr mkTickCpe fun' rt_ticks
-           in rebuild_app' env (a : as) tick_fun floats ss rt_ticks req_depth
+           in rebuild_app' env (a : as) tick_fun mb_fun_ty floats ss rt_ticks req_depth
 
       AIApp (Type arg_ty)
-        -> rebuild_app' env as (App fun' (Type arg_ty')) floats ss rt_ticks req_depth
+        -> rebuild_app' env as (App fun' arg') (advance_fun_ty mb_fun_ty arg')
+                        floats ss rt_ticks req_depth
         where
-           arg_ty' = cpSubstTy env arg_ty
+           arg' = Type (cpSubstTy env arg_ty)
 
       AIApp (Coercion co)
-        -> rebuild_app' env as (App fun' (Coercion co')) floats (drop 1 ss) rt_ticks req_depth
+        -> rebuild_app' env as (App fun' arg') (advance_fun_ty mb_fun_ty arg')
+                        floats (drop 1 ss) rt_ticks req_depth
         where
-           co' = cpSubstCo env co
+           arg' = Coercion (cpSubstCo env co)
 
       AIApp arg
-        | cp_allowNativeDependent (cpe_config env)
-        , needs_retained_index fun'
+        | needs_retained_index mb_fun_ty
         , Just index <- nativeDeferredArgIndex arg
         -- See Note [Naming computed retained arguments at erasure].
         -> let call = prepare_computation arg in
            case nativeDeferredArgIndex call of
              Just index' | index' `eqType` cpSubstTy env index
-               -> rebuild_app' env as (App fun' call) floats (drop 1 ss) rt_ticks (req_depth-1)
+               -> rebuild_app' env as (App fun' call) (advance_fun_ty mb_fun_ty call)
+                               floats (drop 1 ss) rt_ticks (req_depth-1)
              _ -> throwGhcException (Sorry
                "CorePrep could not preserve the index of a computed retained argument.")
         where
@@ -1944,8 +1982,7 @@ cpeApp top_env expr
 
       AIApp arg -> do
         -- See Note [Retained constructor arguments in CorePrep].
-        when (cp_allowNativeDependent (cpe_config env)
-              && needs_retained_index fun' && not (exprIsTrivial arg)
+        when (needs_retained_index mb_fun_ty && not (exprIsTrivial arg)
               && isJust (normaliseNativeIndexExpr arg)) $
           throwGhcException (Sorry
             "Native dependent Core cannot normalize a non-atomic retained argument across this application spine in CorePrep.")
@@ -1955,10 +1992,12 @@ cpeApp top_env expr
                    (ss1 : ss_rest, False) -> (ss1,    ss_rest)
                    ([],            _)     -> (topDmd, [])
         (fs, arg') <- cpeArg env ss1 arg
-        rebuild_app' env as (App fun' arg') (fs `zipFloats` floats) ss_rest rt_ticks (req_depth-1)
+        rebuild_app' env as (App fun' arg') (advance_fun_ty mb_fun_ty arg')
+                     (fs `zipFloats` floats) ss_rest rt_ticks (req_depth-1)
 
       AICast co
-        -> rebuild_app' env as (Cast fun' co') floats ss rt_ticks req_depth
+        -> rebuild_app' env as (Cast fun' co') (advance_cast_ty mb_fun_ty co')
+                        floats ss rt_ticks req_depth
         where
            co' = cpSubstCo env co
 
@@ -1966,10 +2005,10 @@ cpeApp top_env expr
       AITick tickish
         | PlaceRuntime <- tickishPlace tickish
         , req_depth > 0
-        -> rebuild_app' env as fun' floats ss (tickish:rt_ticks) req_depth
+        -> rebuild_app' env as fun' mb_fun_ty floats ss (tickish:rt_ticks) req_depth
         | otherwise
         -- See [Floating Ticks in CorePrep]
-        -> rebuild_app' env as fun' (snocFloat floats (FloatTick tickish)) ss rt_ticks req_depth
+        -> rebuild_app' env as fun' mb_fun_ty (snocFloat floats (FloatTick tickish)) ss rt_ticks req_depth
 
 {- Note [Naming computed retained arguments at erasure]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
