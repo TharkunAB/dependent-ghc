@@ -3158,38 +3158,35 @@ reifyPatSynType (univTyVars, req, exTyVars, prov, argTys, resTy)
        ; tau'  <- reifyType (mkScaledFunTysU argTys resTy)
          -- No ForallMatchT: see Note [Reifying forall matchability].
        ; inner <- reify_group False exTyVars prov' tau'
-       ; reify_group need_sep univTyVars req' inner }
+       ; reify_group True univTyVars req' inner }
   where
-    need_sep = not (null exTyVars && null prov)
-
     to_invis_bndr (Bndr tv (Invisible spec)) = Just (Bndr tv spec)
     to_invis_bndr (Bndr _  Required)         = Nothing
 
     reify_group :: Bool -> [TyVarBinder] -> TH.Cxt -> TH.Type -> TcM TH.Type
-    reify_group force_cxt tvbs cxt body
+    reify_group is_univ tvbs cxt body
       | Just invis <- traverse to_invis_bndr tvbs
       = do { tvbs' <- reifyTyVarBndrs invis
            ; return (TH.ForallT tvbs' cxt body) }
       | otherwise
-      = reify_runs force_cxt tvbs cxt body
+      = reify_runs is_univ tvbs cxt body
 
     reify_runs :: Bool -> [TyVarBinder] -> TH.Cxt -> TH.Type -> TcM TH.Type
-    reify_runs force_cxt [] cxt body
-      | null cxt && not force_cxt = return body
-      | otherwise                 = return (TH.ForallT [] cxt body)
-    reify_runs force_cxt (b : bs) cxt body
+    reify_runs _ [] cxt body
+      = return (TH.ForallT [] cxt body)
+    reify_runs is_univ (b : bs) cxt body
       | isVisibleForAllTyBinder b
       = let (req_bs, rest) = span isVisibleForAllTyBinder (b : bs)
         in do { tvs'  <- reifyTyVarBndrs [Bndr (binderVar tvb) () | tvb <- req_bs]
-              ; body' <- reify_runs force_cxt rest cxt body
+              ; body' <- reify_runs is_univ rest cxt body
               ; return (TH.ForallVisT tvs' body') }
       | otherwise
       = let (inv_bs, rest) = span (not . isVisibleForAllTyBinder) (b : bs)
             invis = [Bndr tv spec | Bndr tv (Invisible spec) <- inv_bs]
         in do { tvs' <- reifyTyVarBndrs invis
-              ; if null rest
+              ; if null rest && not (is_univ && null cxt)
                 then return (TH.ForallT tvs' cxt body)
-                else do { body' <- reify_runs force_cxt rest cxt body
+                else do { body' <- reify_runs is_univ rest cxt body
                         ; return (TH.ForallT tvs' [] body') } }
 
 reifyKind :: Kind -> TcM TH.Kind
