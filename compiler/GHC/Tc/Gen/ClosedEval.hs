@@ -83,7 +83,7 @@ import GHC.Builtin.WiredIn.Types
 import GHC.HsToCore.Expr (dsLExpr)
 import GHC.HsToCore.Monad (initDsTc)
 import GHC.Iface.Env (lookupOrig)
-import GHC.Iface.Load (loadInterfaceForName, loadModuleInterface)
+import GHC.Iface.Load (findAndReadIface, loadInterfaceForName, loadModuleInterface)
 import GHC.Iface.Syntax
   ( IfaceDecl(..), IfaceIdDetails(..), IfaceInfoItem(..), IfaceTypeEvalBodies(..)
   , IfaceUnfolding(..), freeNamesIfExpr )
@@ -93,12 +93,15 @@ import GHC.Runtime.Context (extendInteractiveContextWithIds)
 import GHC.Runtime.Interpreter (Interp, evalStringTimeout)
 import GHC.Types.SafeHaskell (SafeHaskellMode(..), getSafeMode)
 import GHC.Unit.Home (isHomeModule)
-import GHC.Unit.Module (Module, isInteractiveModule, moduleUnit)
+import GHC.Unit.Home.Graph (lookupHugByModule)
+import GHC.Unit.Home.ModInfo (hm_iface)
+import GHC.Unit.Module (Module, getModuleInstantiation, isHoleModule, isInteractiveModule, moduleUnit)
 import GHC.Unit.Module.Deps (dep_trusted_pkgs, imp_mods)
 import GHC.Unit.Module.Imported (imv_is_safe, importedByUser)
 import GHC.Unit.Module.ModIface (ModIface, mi_decls, mi_deps, mi_hsc_src, mi_trust, mi_trust_pkg)
 import GHC.Unit.State (isUnitIdTrusted, isUnitTrusted)
 import GHC.Unit.Types (moduleUnitId)
+import GHC.Data.Maybe (MaybeErr(..))
 
 import GHC.Types.Error (errorsOrFatalWarningsFound, emptyMessages)
 import GHC.Types.Id
@@ -1815,12 +1818,29 @@ tcPreflightClosedCall name = do
 withheldImportedBody :: Module -> ModIface -> Name -> TcM Bool
 withheldImportedBody this_mod iface0 name0 = go emptyNameSet (Just iface0) name0
   where
-    iface_withholds_any iface = any is_withheld_decl (mi_decls iface)
+    iface_withholds_any full_iface = any is_withheld_decl (mi_decls full_iface)
     is_withheld_decl (_, IfaceId { ifIdDetails = dets }) = case dets of
       IfWithheldBodyId          -> True
       IfUninterpTableId _ True  -> True
       _                         -> False
     is_withheld_decl _ = False
+
+    -- Load a full interface (with mi_decls) safely without forcing the
+    -- stripped mi_decls field of a PIT ModIface.
+    load_full_iface nm = case nameModule_maybe nm of
+      Just mod
+        | mod /= this_mod, not (isHoleModule mod || isInteractiveModule mod)
+        , (installed, Nothing) <- getModuleInstantiation mod -> do
+            hsc_env <- getTopEnv
+            mb_hmi <- liftIO (lookupHugByModule mod (hsc_HUG hsc_env))
+            case mb_hmi of
+              Just hmi -> pure (Just (hm_iface hmi))
+              Nothing  -> do
+                loaded <- liftIO (findAndReadIface hsc_env (text "closed call body export check") installed mod NotBoot)
+                pure $ case loaded of
+                  Succeeded (full_iface, _) -> Just full_iface
+                  Failed _                  -> Nothing
+      _ -> pure Nothing
 
     go seen mb_iface name
       | name `elemNameSet` seen = pure False
@@ -1833,32 +1853,32 @@ withheldImportedBody this_mod iface0 name0 = go emptyNameSet (Just iface0) name0
               , isImportedTableWithoutEquations this_mod table -> pure True
               | isDFunId fun -> do
                   let seen' = extendNameSet seen name
-                      from_uf = case unfoldingTemplateOrDFun (realIdUnfolding fun) of
-                        Just tmpl ->
-                          Just [ idName v
-                               | v <- exprSomeFreeVarsList isId tmpl
-                               , isExternalName (idName v)
-                               , not (isDataConWorkId v), not (isDataConWrapId v) ]
-                        Nothing -> Nothing
-                      from_iface = case mb_iface of
-                        Just iface -> case [ ops
-                                           | (_, IfaceId { ifName = nm, ifIdInfo = items }) <- mi_decls iface
-                                           , nm == name
-                                           , HsUnfold _ (IfDFunUnfold _ ops) <- items ] of
-                          ops : _ -> Just [ n | op <- ops, n <- nameSetElemsStable (freeNamesIfExpr op) ]
-                          []      -> Nothing
-                        Nothing -> Nothing
-                  case maybe from_iface Just from_uf of
-                    Just workers -> anyM (go seen' Nothing) workers
-                    Nothing -> case mb_iface of
-                      Just iface | iface_withholds_any iface -> do
-                        mb_teb <- readCachedTypeEvalBodies iface
-                        case mb_teb >>= lookup (getOccName name) . iteb_dfuns of
-                          Just pairs -> anyM (go seen' Nothing . snd) pairs
-                          Nothing -> case mb_teb >>= lookup (getOccName name) . iteb_bodies of
-                            Just body -> anyM (go seen' Nothing) (nameSetElemsStable (freeNamesIfExpr body))
-                            Nothing   -> pure True
-                      _ -> pure False
+                  case unfoldingTemplateOrDFun (realIdUnfolding fun) of
+                    Just tmpl ->
+                      let workers = [ idName v
+                                    | v <- exprSomeFreeVarsList isId tmpl
+                                    , isExternalName (idName v)
+                                    , not (isDataConWorkId v), not (isDataConWrapId v) ]
+                      in anyM (go seen' Nothing) workers
+                    Nothing -> do
+                      mb_teb <- maybe (pure Nothing) readCachedTypeEvalBodies mb_iface
+                      case mb_teb >>= lookup (getOccName name) . iteb_dfuns of
+                        Just pairs -> anyM (go seen' Nothing . snd) pairs
+                        Nothing -> case mb_teb >>= lookup (getOccName name) . iteb_bodies of
+                          Just body -> anyM (go seen' Nothing) (nameSetElemsStable (freeNamesIfExpr body))
+                          Nothing -> do
+                            mb_full <- load_full_iface name
+                            case mb_full of
+                              Nothing -> pure False
+                              Just full_iface ->
+                                case [ ops
+                                     | (_, IfaceId { ifName = nm, ifIdInfo = items }) <- mi_decls full_iface
+                                     , nm == name
+                                     , HsUnfold _ (IfDFunUnfold _ ops) <- items ] of
+                                  ops : _ ->
+                                    anyM (go seen' Nothing)
+                                         [ n | op <- ops, n <- nameSetElemsStable (freeNamesIfExpr op) ]
+                                  [] -> pure (iface_withholds_any full_iface)
             _ -> pure False
 
 -- | Check the execution context before loading code for a type.

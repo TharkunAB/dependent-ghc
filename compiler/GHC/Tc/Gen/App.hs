@@ -9017,9 +9017,8 @@ demoteOpenConstant loc arg_id expected = do
               else do
                 subst <- tcMatchTy res_k expected'
                 ty_args <- traverse (Subst.lookupTyVar subst) tvs
-                guard (all (\t -> not (anyFreeVarsOfType isMetaTyVar t)
-                               && (tcIsLiftedTypeKind (typeKind t)
-                                   || tcIsLiftedTypeKind (typeKind (typeKind t)))) ty_args)
+                guard (all (\t -> tcIsLiftedTypeKind (typeKind t)
+                               || tcIsLiftedTypeKind (typeKind (typeKind t))) ty_args)
                 pure (ty_args, Subst.substTy subst res_k, wrap)
       case mb_inst of
         Just (ty_args, res_k, wrap) -> do
@@ -9027,8 +9026,13 @@ demoteOpenConstant loc arg_id expected = do
           mb_res <- tryTcDiscardingErrs (pure Nothing) $ Just <$>
             observeOpenType is_local False applied res_k []
           case mb_res of
-            Just (Right (ty, used, constructors))
-              | Just expr <- demotePromotedType loc ty -> do
+            Just (Right (ty, used, constructors)) -> do
+              platform <- getPlatform
+              let mb_demoted =
+                    (Left <$> demotePromotedType loc ty)
+                    <|> (Right <$> demoteClosedScalarType platform loc ty)
+              case mb_demoted of
+                Just demoted -> do
                   let locals = tcg_local_open_defs gbl_env
                       lookup_owner n = case lookupNameEnv locals n of
                         Just (owner, _) -> pure owner
@@ -9041,7 +9045,8 @@ demoteOpenConstant loc arg_id expected = do
                     s { scs_evaluated_uses = scs_evaluated_uses s
                           `unionNameSet` constructors
                           `unionNameSet` mkNameSet (map fst used) }
-                  pure (Just (Left expr))
+                  pure (Just demoted)
+                Nothing -> pure Nothing
             Just (Left err)
               | null ty_args
               , is_closed_const_fallback err
