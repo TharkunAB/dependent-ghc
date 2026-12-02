@@ -380,8 +380,9 @@ tc_needs_typeable tc
   | tc `elem` ghcTypesTypeableTyCons = False
   | otherwise = isAlgTyCon tc || isDataFamilyTyCon tc || isClassTyCon tc
 
--- | Get the final representation Ids for ordinary local data types of kind
--- Type. The caller must not make Core that depends on these Ids executable.
+-- | Get the final representation Ids for ordinary local data types whose
+-- visible parameters and result have kind Type. The caller must not make
+-- Core that depends on these Ids executable.
 earlyTypeableRepIds :: TcM [Id]
 earlyTypeableRepIds = do
   env <- getGblEnv
@@ -391,7 +392,7 @@ earlyTypeableRepIds = do
         [ name | tc <- tcg_tcs env
                , tc_needs_typeable tc, isVanillaAlgTyCon tc
                , not (isTypeDataTyCon tc)
-               , tcIsLiftedTypeKind (tyConKind tc)
+               , ordinary_kind (tyConKind tc)
                , Just gre <- [lookupGRE_Name (tcg_rdr_env env) (tyConName tc)]
                , isLocalGRE gre
                , Just name <- [tyConRepName_maybe tc], nameModule_maybe name == Just this_mod
@@ -405,6 +406,13 @@ earlyTypeableRepIds = do
       _  -> do
         rep_ty <- mkTyConTy <$> tcLookupKnownKeyTyCon trTyConTyConKey
         pure (map (mkTypeableRepId rep_ty) candidates)
+  where
+    -- This is the simple KindRepFun case in mkKindRepRhs. Accept
+    -- only Type at each leaf, with no forall or dependent arrow.
+    ordinary_kind (FunTy af ma mult arg res)
+      | af == FTF_T_T, ma `eqType` matchableDataConTy, isManyTy mult
+      = tcIsLiftedTypeKind arg && ordinary_kind res
+    ordinary_kind kind = tcIsLiftedTypeKind kind
 
 
 {- *********************************************************************
