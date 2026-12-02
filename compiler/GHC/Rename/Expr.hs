@@ -31,7 +31,8 @@ import GHC.Tc.Utils.Env ( isBrackLevel )
 import GHC.Tc.Utils.Monad
 
 import GHC.Rename.Bind ( rnLocalBindsAndThen, rnLocalValBindsLHS, rnLocalValBindsRHS
-                       , rnMatchGroup, rnGRHSs, rnGRHS, makeMiniFixityEnv)
+                       , rnMatchGroup, rnMatchGroupWithScopes, sigInvisRetainedSlots
+                       , rnGRHSs, rnGRHS, makeMiniFixityEnv)
 import GHC.Rename.Env
 import GHC.Rename.Fixity
 import GHC.Rename.Utils
@@ -583,10 +584,19 @@ rnExpr (ExprWithTySig _ expr pty)
                           then rnLocalHsSigWcType emptyNameSet ExprWithTySigCtx pty
                           else rnScopedHsSigWcType ExprWithTySigCtx pty
         ; let scoped = hsWcScopedTvs pty'
+              mb_invis_slots = Just (sigInvisRetainedSlots (hswc_body pty'))
         ; (expr', fvExpr) <- bindSigTyVarsFV scoped $
                              withWrittenSignatureKinds (signatureWrittenKinds scoped (hswc_body pty')) $
-                             rnLExpr expr
+                             rn_expr_with_slots mb_invis_slots expr
         ; return (ExprWithTySig noExtField expr' pty', fvExpr `plusFN` fvTy) }
+  where
+    rn_expr_with_slots slots (L l (HsPar _ inner)) = do
+      (inner', fvs) <- rn_expr_with_slots slots inner
+      pure (L l (HsPar noExtField inner'), fvs)
+    rn_expr_with_slots slots (L l (HsLam x lam_variant matches)) = do
+      (matches', fvs_ms) <- rnMatchGroupWithScopes [] slots (LamAlt lam_variant) rnLExpr matches
+      pure (L l (HsLam x lam_variant matches'), fvs_ms)
+    rn_expr_with_slots _ other = rnLExpr other
 
 -- HsIf: see Note [Handling overloaded and rebindable constructs]
 -- Because of the coverage checker it is most convenient /not/ to
