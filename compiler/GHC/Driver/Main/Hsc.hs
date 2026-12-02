@@ -81,6 +81,7 @@ import GHC.Types.TyThing ( TyThing(AnId) )
 import GHC.Parser.Errors.Types
 import GHC.Platform ( platformArch, Arch(ArchJavaScript) )
 
+import GHC.Tc.Gen.ImportedTable ( certifyImportedModule )
 import GHC.Tc.Utils.Monad
 
 import GHC.Unit
@@ -149,7 +150,11 @@ newHscEnvWithHUG top_dir top_dynflags cur_unit home_unit_graph = do
                   , hsc_interp         = Nothing
                   , hsc_unit_env       = unit_env
                   , hsc_plugins        = emptyPlugins
-                  , hsc_hooks          = emptyHooks
+                  -- Install the imported source-table hook in newHscEnvWithHUG.
+                  -- Direct callers of newHscEnv or initHscEnv (such as ghcide)
+                  -- then certify imported source tables automatically.
+                  -- See Note [Source tables of imported functions] in GHC.Tc.Gen.ImportedTable.
+                  , hsc_hooks          = emptyHooks { importedSourceTablesHook = Just certifyImportedModule }
                   , hsc_tmpfs          = tmpfs
                   , hsc_llvm_config    = llvm_config
                   }
