@@ -44,7 +44,7 @@ import GHC.Core (Alt(..), AltCon(..), Bind(..), CoreAlt, CoreExpr, Expr(..), col
 import GHC.Core.FVs (exprFreeVars)
 import GHC.Core.Opt.Arity (etaExpand)
 import GHC.Core.Subst (Subst, extendCvSubst, extendTvSubst, mkEmptySubst, substExpr, substTy)
-import GHC.Core.TyCo.Compare (eqType, eqTypes)
+import GHC.Core.TyCo.Compare (eqType, eqTypeIgnoringMultiplicity, eqTypes)
 import GHC.Core.TyCon
   ( closedFamilyTyConCoAxiom_maybe, isBoxedDataTyCon
   , isNewTyCon, isUnaryClassTyCon, newTyConCo_maybe, tyConDataCons, tyConResKind, tyConSingleDataCon_maybe )
@@ -430,7 +430,7 @@ evaluate local_families indexed limit obtain local record resolve_ty unsolved fi
             definition <- lift (lift (obtain v first_type))
             case definition of
               Just rhs@(Var target)
-                | varType target `eqType` varType v ->
+                | varType target `eqTypeIgnoringMultiplicity` varType v ->
                     recurHead first_type (mkSuspension emptyVarEnv rhs)
               Just rhs -> recur (mkSuspension emptyVarEnv rhs)
               Nothing
@@ -974,16 +974,17 @@ matchNewtypeWrapCo (SymCo co) = matchNewtypeUnwrapCo co
 matchNewtypeWrapCo _          = Nothing
 
 -- | Compare a constructor wrapper unfolding's type against its 'Id' type,
--- ignoring 'Inferred' versus 'Specified' specificity introduced by Core 'Lam'.
+-- ignoring 'Inferred' versus 'Specified' specificity introduced by Core 'Lam'
+-- and arrow multiplicities that eta-reduction may change.
 sameWrapperType :: Type -> Type -> Bool
 sameWrapperType t1 t2
-  | t1 `eqType` t2 = True
+  | t1 `eqTypeIgnoringMultiplicity` t2 = True
   | (b1, r1) <- splitForAllForAllTyBinders t1
   , (b2, r2) <- splitForAllForAllTyBinders t2
   , not (null b1), length b1 == length b2
   , let vs1 = [v | (_, Bndr v _) <- b1]
         vs2 = [v | (_, Bndr v _) <- b2]
-  , and (zipWith (\v1 v2 -> varType v1 `eqType` varType v2) vs1 vs2)
+  , and (zipWith (\v1 v2 -> varType v1 `eqTypeIgnoringMultiplicity` varType v2) vs1 vs2)
   = sameWrapperType (substTyWith vs1 (map mkTyVarTy vs2) r1) r2
   | otherwise = False
 

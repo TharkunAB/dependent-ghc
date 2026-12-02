@@ -76,16 +76,16 @@ import GHC.Core.RoughMap (RoughMatchTc(RM_KnownTc))
 import GHC.Core.Rules (RuleEnv(..), emptyRuleBase, emptyRuleEnv, extendRuleBaseList, getRules)
 import GHC.Core.Rules.Trust (bootRuleUnit, ruleReach, trustedClosedRule)
 import GHC.Unit.State (UnitState)
-import GHC.Core.SimpleOpt (SimpleOpts, defaultSimpleOpts, simpleOptExpr)
+import GHC.Core.SimpleOpt (SimpleOpts(so_eta_red), defaultSimpleOpts, simpleOptExpr)
 import qualified GHC.Core.Subst as CoreSubst
 import GHC.Core.Tidy (tidyCbvInfoTop)
-import GHC.Core.TyCo.Compare (eqType, eqTypes)
+import GHC.Core.TyCo.Compare (eqType, eqTypeIgnoringMultiplicity, eqTypes)
 import GHC.Core.TyCo.FVs (tyCoVarsOfTypeList, tyConsOfTypes)
 import GHC.Core.TyCo.Rep (Coercion(..), MCoercion(..), Type(TyConApp, AppTy, FunTy, TyVarTy, TermVarTy, DepFunTy, DepDictTy, ForAllTy, ExistsTy, CastTy))
 import GHC.Core.TyCon
 import GHC.Core.Type
 import GHC.Core.Unify (alwaysBindTv, tcMatchTys, tcUnifyTys)
-import GHC.Core.Utils (exprType, findAlt, mergeAlts, stripTicksE, stripTicksTopE)
+import GHC.Core.Utils (exprIsTrivial, exprType, findAlt, mergeAlts, stripTicksE, stripTicksTopE)
 import GHC.Data.Bag (emptyBag, isEmptyBag)
 import GHC.Data.FastString (fsLit)
 import GHC.Data.Graph.Directed (Node(..), SCC(..), stronglyConnCompFromEdgedVerticesUniq)
@@ -170,7 +170,7 @@ import GHC.Types.Unique.Set (addOneToUniqSet, elementOfUniqSet, emptyUniqSet, mk
 import GHC.Types.Unique.Supply (UniqSupply)
 import GHC.Types.Var (CoVar, ForAllTyFlag(Invisible), Id, VarBndr(..), idDetails, isCoVar, isGlobalId, isId, mkTyVar, setIdDetails, varName)
 import GHC.Types.Var.Env (InScopeSet, VarEnv, emptyVarEnv, extendInScopeSet, extendVarEnv, extendVarEnvList, lookupVarEnv, mkInScopeSet, uniqAway)
-import GHC.Types.Var.Set (TyCoVarSet, VarSet, delVarSet, elemVarSet, emptyVarSet, extendVarSet, intersectVarSet, isEmptyVarSet, mkVarSet, unionVarSets)
+import GHC.Types.Var.Set (TyCoVarSet, VarSet, delVarSet, elemVarSet, emptyVarSet, extendVarSet, extendVarSetList, intersectVarSet, isEmptyVarSet, mkVarSet, unionVarSets)
 import GHC.Unit.External (eps_PIT, eps_PTE, eps_rule_base)
 import GHC.Unit.Home (homeUnitId)
 import GHC.Unit.Home.Graph (lookupHugByModule)
@@ -1388,16 +1388,17 @@ with `RetainedSourceRule` / `RetainedFinalCoreRulesEnabled` as before.
 -}
 
 -- | Compare a Core template's type against its declared 'Id' type, ignoring
--- 'Inferred' versus 'Specified' binder specificity introduced by Core 'Lam'.
+-- 'Inferred' versus 'Specified' binder specificity introduced by Core 'Lam'
+-- and arrow multiplicities that eta-reduction may change.
 sameTemplateType :: Type -> Type -> Bool
 sameTemplateType t1 t2
-  | tcEqType t1 t2 = True
+  | eqTypeIgnoringMultiplicity t1 t2 = True
   | (b1, r1) <- splitForAllForAllTyBinders t1
   , (b2, r2) <- splitForAllForAllTyBinders t2
   , not (null b1), equalLength b1 b2
   , let vs1 = [v | (_, Bndr v _) <- b1]
         vs2 = [v | (_, Bndr v _) <- b2]
-  , and (zipWith (\v1 v2 -> tcEqType (tyVarKind v1) (tyVarKind v2)) vs1 vs2)
+  , and (zipWith (\v1 v2 -> eqTypeIgnoringMultiplicity (tyVarKind v1) (tyVarKind v2)) vs1 vs2)
   = sameTemplateType (substTyWith vs1 (map mkTyVarTy vs2) r1) r2
   | otherwise = False
 
@@ -4245,7 +4246,7 @@ data BranchState = BranchState
 
 compileCoreEquations :: CoreCompileSpec -> Id -> Core.CoreExpr -> Maybe CompiledCoreTable
 compileCoreEquations spec owner original_rhs = do
-    let rhs0 = stripTicksE isSourceBreakpoint original_rhs
+    let rhs0 = etaExpandMultiplicityReduced owner (stripTicksE isSourceBreakpoint original_rhs)
     guard (exprType rhs0 `eqType` varType owner)
     (declared_tele, _, _) <- splitCoreSignature (varType owner)
     (telescope, domains, result) <- splitCoreSignature (exprType rhs0)
@@ -6566,7 +6567,7 @@ rewriteCertifiedDictCalls env = go
           case mb_tmpl of
             Just tmpl
               | not (target `elemVarSet` exprsFreeVars [tmpl])
-              , exprType tmpl `eqType` varType target ->
+              , sameTemplateType (exprType tmpl) (varType target) ->
                   pure (Just (Core.mkApps tmpl call_args))
             _ -> pure Nothing
       | otherwise = pure Nothing
@@ -8027,10 +8028,39 @@ sourceMapperTable owner rhs = do
                  (guard (isPairPermutationType (varType owner)) *> compilePairCase owner rhs)
     maybe (pure Nothing) (\cct -> Just . (owner,) <$> publishCompiledTable owner cct) mb_cct
 
+-- | Re-expand a trivial Core RHS whose arrow multiplicities differ from the
+-- owner signature after eta-reduction (for example @succN = Succ@ where
+-- @Succ :: Nat %1 -> Nat@ but @succN :: Nat -> Nat@).
+etaExpandMultiplicityReduced :: Id -> Core.CoreExpr -> Core.CoreExpr
+etaExpandMultiplicityReduced owner expr
+  | exprType expr `eqType` varType owner = expr
+  | exprType expr `eqTypeIgnoringMultiplicity` varType owner
+  , let (lams, inner) = Core.collectBinders expr
+  , all isTyVar lams
+  , exprIsTrivial inner
+  , Just (tele, domains, _) <- splitCoreSignature (varType owner)
+  , let tvs = binderVars tele
+        in_scope0 = mkInScopeSet (extendVarSetList (exprsFreeVars [expr]) tvs)
+        alloc sc [] = []
+        alloc sc (d : ds) =
+          let v = uniqAway sc (mkSysLocal (fsLit "eta") minLocalUnique ManyTy d)
+          in v : alloc (extendInScopeSet sc v) ds
+        xs = alloc in_scope0 domains
+  = if null lams
+      then Core.mkLams (tvs ++ xs)
+             (Core.mkApps expr (map (Core.Type . mkTyVarTy) tvs ++ map Core.Var xs))
+      else if lams `equalLength` tvs
+             then let sub = CoreSubst.mkOpenSubst in_scope0
+                              [(tv, Core.Type (mkTyVarTy p)) | (tv, p) <- zip lams tvs]
+                      inner' = CoreSubst.substExpr sub inner
+                  in Core.mkLams (tvs ++ xs) (Core.mkApps inner' (map Core.Var xs))
+             else expr
+  | otherwise = expr
+
 safeSimpleOptExpr :: SimpleOpts -> Core.CoreExpr -> Core.CoreExpr
 safeSimpleOptExpr opts expr
   | hasExistentialExpr expr || hasNativeDependentExpr expr = expr
-  | otherwise                                              = simpleOptExpr opts expr
+  | otherwise                                              = simpleOptExpr (opts { so_eta_red = False }) expr
 
 sourceLocalBooleanCases :: NameEnv (Id, Core.CoreExpr) -> NameEnv (Id, Core.CoreExpr) -> TcM ([(Id, TyCon)], [TyCon])
 sourceLocalBooleanCases roots definitions = do

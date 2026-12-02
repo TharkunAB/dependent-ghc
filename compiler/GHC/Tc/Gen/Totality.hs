@@ -44,7 +44,7 @@ import GHC.Core.Predicate (Pred (..), classifyPredType, getClassPredTys_maybe, i
 import GHC.Core.Reduction (reductionReducedType)
 import GHC.Core.Rules (RuleEnv (..), emptyRuleEnv, getRules)
 import GHC.Core.Rules.Trust (bootRuleUnit, trustedClosedRule)
-import GHC.Core.SimpleOpt (SimpleOpts, simpleOptExpr)
+import GHC.Core.SimpleOpt (SimpleOpts(so_eta_red), simpleOptExpr)
 import GHC.Core.Subst (extendSubstList, mkEmptySubst, substCo, substExprSC)
 import GHC.Core.Utils (exprType)
 import GHC.Core.Dependent (hasExistentialExpr, hasNativeDependentExpr)
@@ -1423,7 +1423,7 @@ hasListDesugarRewrite = go
 totalitySimpleOpt :: SimpleOpts -> CoreExpr -> CoreExpr
 totalitySimpleOpt opts e
   | hasExistentialExpr e || hasNativeDependentExpr e = e
-  | otherwise                                        = simpleOptExpr opts e
+  | otherwise                                        = simpleOptExpr (opts { so_eta_red = False }) e
 
 -- | Desugar one binding privately: run the coverage check without COMPLETE
 -- pragmas and keep the Core. See Note [Advisory totality report] and

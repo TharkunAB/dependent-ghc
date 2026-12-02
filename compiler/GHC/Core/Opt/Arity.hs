@@ -2923,15 +2923,13 @@ getTrivialHead_maybe (Tick t arg)
 getTrivialHead_maybe _ = Nothing
 
 -----------------
--- See Note [Ordinary arrow metadata and eta].
+-- See Note [Ordinary arrow metadata and eta] and (EtaMult) in
+-- Note [Eta reduction soundness].
 mkEtaReduceFunCo :: Var -> Type -> MCoercion -> MCoercion -> Maybe MCoercion
 mkEtaReduceFunCo bndr fun_ty arg_mco res_mco
   | Just (ftf, ma, mult, arg_ty, res_ty) <- splitFunTy_maybe fun_ty
   , ma `eqType` unmatchableDataConTy
-  , idMult bndr `eqType` mult
-  , case arg_mco of
-      MRefl -> isNativeOpaqueValueId bndr || not (bndr `elemVarSet` tyCoVarsOfMCo res_mco)
-      MCo _ -> True
+  , not (bndr `elemVarSet` tyCoVarsOfMCo res_mco)
   = case (arg_mco, res_mco) of
       (MRefl, MRefl) -> Just MRefl    -- Very common case
       _ ->

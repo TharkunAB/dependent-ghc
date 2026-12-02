@@ -639,7 +639,7 @@ readOpenMethodWorker dfun selector = do
                    case args of
                      [Type actual, Var worker]
                        | actual `tcEqType` domain, worker_ok worker
-                       , idType worker `tcEqType` classMethodInstTy selector [domain] ->
+                       , sameTemplateType (idType worker) (classMethodInstTy selector [domain]) ->
                            pure (Right worker)
                      _ -> unavailable WrongTemplateType
              _ -> do
@@ -652,7 +652,7 @@ readOpenMethodWorker dfun selector = do
                    case thing of
                      AnId worker
                        | worker_ok worker
-                       , idType worker `tcEqType` classMethodInstTy selector [domain] ->
+                       , sameTemplateType (idType worker) (classMethodInstTy selector [domain]) ->
                            pure (Right worker)
                      _ -> unavailable WrongTemplateType
                  Nothing -> unavailable MissingTemplate
