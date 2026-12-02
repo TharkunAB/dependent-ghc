@@ -61,6 +61,7 @@ import GHC.Core.ConLike
 import GHC.Core.DataCon
 import GHC.Core.FamInstEnv
 import GHC.Core.PatSyn
+import GHC.Core.Predicate (classOpHeaderBinders)
 import GHC.Core.TyCo.Compare (eqType, eqTypes)
 import GHC.Core.TyCo.Rep
 import GHC.Core.TyCo.Tidy (tidyOpenTypes, tidyOpenTypesX)
@@ -1146,9 +1147,11 @@ synifyType s boundTvs funty@(FunTy af ma w t1 t2)
     s2 = synifyType WithinType boundTvs t2
     w' = synifyMultArrow boundTvs w
 synifyType s boundTvs forallty@(ForAllTy _ma (Bndr _ argf) _ty) =
-  case argf of
-    Required -> synifyVisForAllType boundTvs forallty
-    Invisible _ -> synifySigmaType s boundTvs forallty
+  case s of
+    DeleteTopLevelQuantification -> synifyDeleteTopLevelQuantification boundTvs forallty
+    _ -> case argf of
+      Required -> synifyVisForAllType boundTvs forallty
+      Invisible _ -> synifySigmaType s boundTvs forallty
 synifyType _ _ (LitTy t) = noLocA $ HsTyLit noExtField $ synifyTyLit t
 synifyType s boundTvs (CastTy t _) = synifyType s boundTvs t
 synifyType _ _ (CoercionTy{}) = error "synifyType:Coercion"
@@ -1202,6 +1205,22 @@ synifyForAll mkTele = go
           , hst_xforall = noExtField
           , hst_body = go (extendVarSet boundTvs (binderVar tvb)) noKinds rest body
           }
+
+-- | Strip leading class-method quantifiers (whether 'Inferred', 'Specified',
+-- or 'Required') and the leading class constraint when synifying a class
+-- method signature inside a class body.
+synifyDeleteTopLevelQuantification :: TyVarSet -> Type -> LHsType GhcRn
+synifyDeleteTopLevelQuantification boundTvs ty
+  | all (\(ma, _) -> ma `eqType` unmatchableDataConTy) ma_tvs =
+      synifyType ImplicitizeForAll bodyBoundTvs tau
+  | otherwise =
+      synifyType WithinType boundTvs ty
+  where
+    (ma_tvs, rho) = tcSplitSomeForAllTysPreserveSynonyms (const True) ty
+    bodyBoundTvs = extendVarSetList boundTvs (map (binderVar . snd) ma_tvs)
+    tau = case tcSplitPredFunTyPreserveSynonyms_maybe rho of
+      Just (_, res_ty) -> res_ty
+      Nothing -> rho
 
 -- | Convert a type which starts with a visible forall.
 synifyVisForAllType :: TyVarSet -> Type -> LHsType GhcRn
@@ -1488,7 +1507,14 @@ synifyInstHead (ma_vs, preds, cls, types) associated_families =
     annot_ts = zipWith3 annotHsType args_poly ts ts'
     args_poly = tyConArgsPolyKinded cls_tycon
     synifyClsIdSig = synifyIdSig ShowRuntimeRep DeleteTopLevelQuantification vs
-    specialized_class_methods = [setIdType m (piResultTys (idType m) types) | m <- classMethods cls]
+    specialized_class_methods =
+      [ setIdType m (piResultTys (idType m) hdr_types)
+      | m <- classMethods cls
+      , let hdr = classOpHeaderBinders cls m
+            hdr_types
+              | hdr `equalLength` types = [types !! idx | (idx, _) <- hdr]
+              | otherwise = types
+      ]
 
 -- Convert a family instance, this could be a type family or data family
 synifyFamInst :: FamInst -> Bool -> Either String (InstHead GhcRn)

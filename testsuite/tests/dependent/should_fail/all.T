@@ -433,3 +433,7 @@ test('TypeableUnliftedKindFail', [only_ways(['normal']), grep_errmsg(r'(GHC-3999
 test('HomEqRuleHetWanted', [grep_errmsg(r'(GHC-53522)', [1])], compile_fail, ['-Werror=rule-lhs-equalities'])
 test('HomEqQCHetWanted', [grep_errmsg(r'(GHC-18872)', [1])], compile_fail, [''])
 test('NativePromoteClassCrossImplShadow', [grep_errmsg(r'(GHC-83865)', [1])], compile_fail, [''])
+test('VisibleClassVarsBootMismatch',
+     [extra_files(['VisibleClassVarsBootMismatch.hs', 'VisibleClassVarsBootMismatch.hs-boot', 'VisibleClassVarsBootMismatch_aux.hs']),
+      grep_errmsg(r'(GHC-15843)', [1])],
+     multimod_compile_fail, ['VisibleClassVarsBootMismatch_aux.hs', '-v0'])
