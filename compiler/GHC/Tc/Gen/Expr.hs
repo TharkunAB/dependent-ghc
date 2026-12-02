@@ -975,7 +975,7 @@ tcExpr expr@(HsCase ctxt scrut matches) res_ty
            Just (package, rebuild) -> withAppUnpackState Nothing $ do
              { mult <- newFlexiTyVarTy multiplicityTy
              ; open_call mult package rebuild }
-           Nothing -> withAppUnpackState Nothing $ ordinary_case scrut res_ty } }
+           Nothing -> withAppUnpackState Nothing $ ordinary_case scrut res_ty }
   where
     split_implicit_head_call :: Int -> (LHsExpr GhcRn -> LHsExpr GhcRn)
                              -> LHsExpr GhcRn
