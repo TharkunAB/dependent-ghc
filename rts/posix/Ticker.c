@@ -103,6 +103,15 @@
 #include <unistd.h>
 #include <fcntl.h>
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+#define GHC_RUST_TICKER_STATE 1
+RTS_PRIVATE void ghc_rust_ticker_init_requests(void);
+RTS_PRIVATE unsigned int ghc_rust_ticker_load_requests(void);
+RTS_PRIVATE void ghc_rust_ticker_set_paused(bool paused);
+RTS_PRIVATE bool ghc_rust_ticker_exit_requested(void);
+RTS_PRIVATE void ghc_rust_ticker_request_exit(void);
+#endif
 
 // Forward declarations of local types and helper functions to hide the
 // difference between ppoll() and select()
@@ -125,7 +134,9 @@ static Time ticker_interval = DEFAULT_TICK_INTERVAL;
 // Atomic variable used by client threads to communicate that they want the
 // ticker thread to pause. This communication is one-way, with no
 // acknowledgement.
+#if !defined(GHC_RUST_TICKER_STATE)
 static bool pause_request;
+#endif
 
 #if defined(THREADED_RTS)
 // Atomic variable used by the ctl-c handler (posix signal handler) to
@@ -136,7 +147,9 @@ static bool interrupt_request;
 
 // Atomic variable used by other threads to communicate that they want the
 // ticker thread to exit.
+#if !defined(GHC_RUST_TICKER_STATE)
 static bool exit_request;
+#endif
 
 // Used to wait for the ticker thread to terminate after asking it to exit.
 static OSThreadId ticker_thread_id;
@@ -182,8 +195,14 @@ static void *ticker_thread_func(void *_handle_tick)
             // read them here afterwards.
             collectFdWakeup(notifyfd_r);
 
+#if defined(GHC_RUST_TICKER_STATE)
+            unsigned int requests = ghc_rust_ticker_load_requests();
+            paused = (requests & 1) != 0;
+            exit   = (requests & 2) != 0;
+#else
             paused = ACQUIRE_LOAD_ALWAYS(&pause_request);
             exit   = RELAXED_LOAD_ALWAYS(&exit_request);
+#endif
 
 #if defined(THREADED_RTS)
             if (RELAXED_LOAD_ALWAYS(&interrupt_request)) {
@@ -210,9 +229,13 @@ static void *ticker_thread_func(void *_handle_tick)
 void
 initTicker (Time interval, TickProc handle_tick)
 {
-    ticker_interval     = interval;
-    pause_request       = true;
-    exit_request        = false;
+    ticker_interval = interval;
+#if defined(GHC_RUST_TICKER_STATE)
+    ghc_rust_ticker_init_requests();
+#else
+    pause_request = true;
+    exit_request = false;
+#endif
 
 #if defined(HAVE_SIGNAL_H)
     sigset_t mask, omask;
@@ -262,7 +285,11 @@ initTicker (Time interval, TickProc handle_tick)
 /* Asynchronous. Idempotent. */
 void unpauseTicker(void)
 {
+#if defined(GHC_RUST_TICKER_STATE)
+    ghc_rust_ticker_set_paused(false);
+#else
     RELEASE_STORE_ALWAYS(&pause_request, false);
+#endif
     sendFdWakeup(notifyfd_w);
 }
 
@@ -272,7 +299,11 @@ void unpauseTicker(void)
  */
 void pauseTicker(void)
 {
+#if defined(GHC_RUST_TICKER_STATE)
+    ghc_rust_ticker_set_paused(true);
+#else
     RELEASE_STORE_ALWAYS(&pause_request, true);
+#endif
     sendFdWakeup(notifyfd_w);
 }
 
@@ -289,8 +320,13 @@ void wakeUpRtsViaTicker(void)
  */
 void exitTicker(void)
 {
+#if defined(GHC_RUST_TICKER_STATE)
+    ASSERT(!ghc_rust_ticker_exit_requested());
+    ghc_rust_ticker_request_exit();
+#else
     ASSERT(!RELAXED_LOAD_ALWAYS(&exit_request));
     RELEASE_STORE_ALWAYS(&exit_request, true);
+#endif
     sendFdWakeup(notifyfd_w);
 
     // wait for ticker thread to terminate

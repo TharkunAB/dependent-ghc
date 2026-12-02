@@ -38,6 +38,8 @@ mod posix_time;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod posix_timeout;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod posix_ticker;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod spin_lock;
 mod incall;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
