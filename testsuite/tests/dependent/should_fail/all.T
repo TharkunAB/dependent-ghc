@@ -604,3 +604,5 @@ test('NativeNegativeNumeralWrong',
       extra_files(['../should_run/SignedNumeral.hs']),
       grep_errmsg(r"(Couldn.t match type .2. with .3.)", [1])],
      multimod_compile_fail, ['NativeNegativeNumeralWrong', config.ghc_th_way_flags])
+
+test('TypeLambdaWrongDependentKind', [grep_errmsg(r'(GHC-83865)', [1])], compile_fail, [''])

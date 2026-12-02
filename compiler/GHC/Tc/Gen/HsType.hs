@@ -9249,17 +9249,19 @@ tcHsTypeLambda mb_pre_syn mode src binders0 body0 exp_kind = do
   skol_invis_info <- mkSkolemInfo (TyConSkol ClosedTypeFamilyFlavour fam_name)
   (mid_invis_skols, ek_rho) <- tcSkolemiseInvisibleBndrs (getSkolemInfo skol_invis_info) ek0
   let mid_invis_specs = extract_invis_specs (length mid_invis_skols) ek0
-  (dom_kinds_raw, res_kind0) <- peel_unmatchable_arrows src all_bndrs ek_rho
-  let hs_tvbs0 =
+  (dom_kinds_raw, res_kind_raw) <- peel_unmatchable_arrows src all_bndrs ek_rho
+  let required = map (isJust . fst) dom_kinds_raw
+      hs_tvbs0 =
         [ HsTvb noAnn () (HsBndrVar noExtField b)
             (HsBndrKind noExtField (L (l2l (getLoc b)) (XHsType (HsCoreTyRn dk))))
-        | (b, dk) <- zip all_bndr_names dom_kinds_raw ]
+        | (b, (_, dk)) <- zip all_bndr_names dom_kinds_raw ]
   skol <- mkSkolemInfo (ForAllSkol (HsTyVarBndrsRn hs_tvbs0))
   let kind_mode = mode { mode_tyki = KindLevel
                        , mode_pending_calls = Nothing
                        , mode_complete_type_arg = Nothing }
-      check_bndr_tele [] [] = pure ([], [])
-      check_bndr_tele (L _ (HsTvb _ () _ bkind) : bs) ((b, dk0) : dks) = do
+      check_bndr_tele subst [] [] = pure ([], [], Subst.substTyAddInScope subst res_kind_raw)
+      check_bndr_tele subst (L _ (HsTvb _ () _ bkind) : bs) ((b, (mb_tv, raw_kind)) : dks) = do
+        let dk0 = Subst.substTyAddInScope subst raw_kind
         dk <- case bkind of
           HsBndrNoKind _ -> pure dk0
           HsBndrKind _ hs_k -> do
@@ -9267,11 +9269,15 @@ tcHsTypeLambda mb_pre_syn mode src binders0 body0 exp_kind = do
             _ <- unifyKind (Just (HsTypeRnThing (unLoc hs_k))) sig_k dk0
             liftZonkM (zonkTcType sig_k)
         z_sk <- newSkolemTyVar skol (unLoc b) dk
-        (z_rest, dk_rest) <- tcExtendNameTyVarEnv [(unLoc b, z_sk)] (check_bndr_tele bs dks)
-        pure (z_sk : z_rest, dk : dk_rest)
-      check_bndr_tele _ _ = failWithTc TcRnTypeLambdaContext
-  (z_skols, dom_kinds0) <- tcExtendTyVarEnv mid_invis_skols $
-                             check_bndr_tele all_bndrs (zip all_bndr_names dom_kinds_raw)
+        let next_subst = case mb_tv of
+              Nothing -> subst
+              Just tv -> Subst.extendTvSubstAndInScope subst tv (mkTyVarTy z_sk)
+        (z_rest, dk_rest, res) <- tcExtendNameTyVarEnv [(unLoc b, z_sk)] $
+          check_bndr_tele next_subst bs dks
+        pure (z_sk : z_rest, dk : dk_rest, res)
+      check_bndr_tele _ _ _ = failWithTc TcRnTypeLambdaContext
+  (z_skols, dom_kinds0, res_kind0) <- tcExtendTyVarEnv mid_invis_skols $
+    check_bndr_tele Subst.emptySubst all_bndrs (zip all_bndr_names dom_kinds_raw)
   let body_mode = mode { mode_lambda_root = Just (root_fam, next_owner) }
       solve_if_tc :: TcM a -> TcM a
       solve_if_tc = if in_kc then id else solveEqualities "tcHsTypeLambda"
@@ -9289,10 +9295,10 @@ tcHsTypeLambda mb_pre_syn mode src binders0 body0 exp_kind = do
       mid_skols <- mapM (liftZonkM . zonkTyCoVarKind) mid_invis_skols
       if in_kc
         then do
-          let full_k = mkSpecForAllTys [(unmatchableDataConTy, tv) | tv <- mid_skols]
-                         (foldr mkVisFunTyManyU res_kind dom_kinds)
+          let full_k = lambda_kind required (zip mid_skols mid_invis_specs)
+                         (zipWith setTyVarKind z_skols dom_kinds) res_kind
           checkExpKind mode src (mkTyConApp anyTyCon [full_k]) full_k exp_kind
-        else build_case_lambda gbl_site site wrap_syn_mb fam_name root_fam lam_loc
+        else build_case_lambda required gbl_site site wrap_syn_mb fam_name root_fam lam_loc
                (zip mid_skols mid_invis_specs) z_skols dom_kinds res_kind scrut_col checked_rows
     Nothing -> do
       track_proofs <- xoptM LangExt.DependentTypes
@@ -9311,10 +9317,10 @@ tcHsTypeLambda mb_pre_syn mode src binders0 body0 exp_kind = do
       mid_skols <- mapM (liftZonkM . zonkTyCoVarKind) mid_invis_skols
       if in_kc
         then do
-          let full_k = mkSpecForAllTys [(unmatchableDataConTy, tv) | tv <- mid_skols]
-                         (foldr mkVisFunTyManyU res_kind dom_kinds)
+          let full_k = lambda_kind required (zip mid_skols mid_invis_specs)
+                         (zipWith setTyVarKind z_skols dom_kinds) res_kind
           checkExpKind mode src (mkTyConApp anyTyCon [full_k]) full_k exp_kind
-        else build_beta_lambda site wrap_syn_mb fam_name root_fam lam_loc
+        else build_beta_lambda required site wrap_syn_mb fam_name root_fam lam_loc
                (zip mid_skols mid_invis_specs) z_skols dom_kinds res_kind body_ty proof_deps
   where
     gbl_site = ()
@@ -9346,27 +9352,54 @@ tcHsTypeLambda mb_pre_syn mode src binders0 body0 exp_kind = do
         in sp : extract_invis_specs (n - 1) rest
       | otherwise = replicate n SpecifiedSpec
 
+    -- An explicitly expected required binder supplies the kind of later
+    -- domains. Replace it with the lambda skolem before checking those kinds.
+    -- An unknown expected kind follows the ordinary unmatchable-arrow path.
     peel_unmatchable_arrows _ [] k = pure ([], k)
     peel_unmatchable_arrows hs_src (_ : bs) k = do
       k' <- liftZonkM (zonkTcType k)
-      case tcSplitFunTy_maybe k' of
-        Just (ma, arg, res) | isManyTy (scaledMult arg) -> do
-          let orig = TypeEqOrigin { uo_actual = unmatchableDataConTy
-                                  , uo_expected = ma
-                                  , uo_thing = Just (HsTypeRnThing hs_src)
-                                  , uo_invisible = Nothing }
-          _ <- unifyTypeAndEmit KindLevel orig unmatchableDataConTy ma
+      case tcSplitPiTy_maybe k' of
+        Just (ma, Named (Bndr tv Required), res) | isTyVar tv -> do
+          check_unmatchable hs_src ma
           (ds, rk) <- peel_unmatchable_arrows hs_src bs res
-          pure (scaledThing arg : ds, rk)
-        _ -> do
-          co <- matchExpectedFunKind (HsTypeRnThing hs_src)
-                  (Just (pure unmatchableDataConTy)) (1 + length bs) k'
-          k_exp <- liftZonkM (zonkTcType (pprPanic_or_rhs co k'))
-          case tcSplitFunTy_maybe k_exp of
-            Just (_, arg, res) -> do
-              (ds, rk) <- peel_unmatchable_arrows hs_src bs res
-              pure (scaledThing arg : ds, rk)
-            Nothing -> failWithTc TcRnTypeLambdaContext
+          pure ((Just tv, tyVarKind tv) : ds, rk)
+        _ -> case tcSplitFunTy_maybe k' of
+          Just (ma, arg, res) | isManyTy (scaledMult arg) -> do
+            check_unmatchable hs_src ma
+            (ds, rk) <- peel_unmatchable_arrows hs_src bs res
+            pure ((Nothing, scaledThing arg) : ds, rk)
+          _ -> do
+            co <- matchExpectedFunKind (HsTypeRnThing hs_src)
+                    (Just (pure unmatchableDataConTy)) (1 + length bs) k'
+            k_exp <- liftZonkM (zonkTcType (pprPanic_or_rhs co k'))
+            case tcSplitFunTy_maybe k_exp of
+              Just (_, arg, res) -> do
+                (ds, rk) <- peel_unmatchable_arrows hs_src bs res
+                pure ((Nothing, scaledThing arg) : ds, rk)
+              Nothing -> failWithTc TcRnTypeLambdaContext
+
+    check_unmatchable hs_src ma = do
+      let orig = TypeEqOrigin { uo_actual = unmatchableDataConTy
+                              , uo_expected = ma
+                              , uo_thing = Just (HsTypeRnThing hs_src)
+                              , uo_invisible = Nothing }
+      _ <- unifyTypeAndEmit KindLevel orig unmatchableDataConTy ma
+      pure ()
+
+    lambda_kind required mid_invis z_tvs res_kind
+      | or required =
+          mkTyConKindWithMatchability unmatchableDataConTy
+            (lambda_binders required [] [] mid_invis z_tvs res_kind) res_kind
+      | otherwise = mkSpecForAllTys [(unmatchableDataConTy, tv) | (tv, _) <- mid_invis]
+                      (foldr (mkVisFunTyManyU . tyVarKind) res_kind z_tvs)
+
+    lambda_binders required pre_invis pre_vis mid_invis z_tvs res_kind =
+      let tcbs = mkDependentTyConBinders pre_invis pre_vis mid_invis z_tvs res_kind
+          explicit = mkVarSet [tv | (tv, True) <- zip z_tvs required]
+          set_required (Bndr tv vis)
+            | tv `elemVarSet` explicit = Bndr tv (NamedTCB Required)
+            | otherwise = Bndr tv vis
+      in if or required then map set_required tcbs else tcbs
 
     pprPanic_or_rhs co orig_k = pFst (coercionKind co) `seq` pSnd (coercionKind co)
       where _ = orig_k
@@ -9509,7 +9542,7 @@ tcHsTypeLambda mb_pre_syn mode src binders0 body0 exp_kind = do
             tv' = mkTyVar nm ki
         pure (Subst.extendTvSubstAndInScope s tv (mkTyVarTy tv'), tv')) subst0 skols
 
-    build_beta_lambda site wrap_syn_mb fam_name root_fam lam_loc mid_invis z_skols dom_kinds res_kind body_ty proof_deps = do
+    build_beta_lambda required site wrap_syn_mb fam_name root_fam lam_loc mid_invis z_skols dom_kinds res_kind body_ty proof_deps = do
       (rec_tenv, subst_c, id_env, p_invis0, p_vis0, cap_args0) <-
         prepare_lambda_captures site mid_invis z_skols dom_kinds res_kind [body_ty]
       let res_rec = resolveRecTcTypes rec_tenv
@@ -9525,7 +9558,7 @@ tcHsTypeLambda mb_pre_syn mode src binders0 body0 exp_kind = do
           rhs_raw  = sub_raw body_ty
           rhs_ty'  = res_rec rhs_raw
           qtvs     = map fst p_invis ++ p_vis ++ mid_tvs ++ z_tvs
-          tcbs     = mkDependentTyConBinders p_invis p_vis mid_out z_tvs res_k'
+          tcbs     = lambda_binders required p_invis p_vis mid_out z_tvs res_k'
           leaked   = filterOut (`elemVarSet` mkVarSet qtvs) $
                        tyCoVarsOfTypesList (res_k' : rhs_ty' : map tyVarKind qtvs)
       unless (null leaked
@@ -9595,7 +9628,7 @@ tcHsTypeLambda mb_pre_syn mode src binders0 body0 exp_kind = do
         pat_tvs'    <- mapM (liftZonkM . zonkTyCoVarKind) pat_tvs
         pure (row_loc, pat_hs, pat_tvs', row_mid_tys, row_z_tys, pat_ty, rhs_ty, deps)
 
-    build_case_lambda _ site wrap_syn_mb fam_name root_fam _ mid_invis z_skols dom_kinds res_kind scrut_col checked_rows = do
+    build_case_lambda required _ site wrap_syn_mb fam_name root_fam _ mid_invis z_skols dom_kinds res_kind scrut_col checked_rows = do
       let sig_fvs = tyCoVarsOfTypes (res_kind : dom_kinds ++ map (tyVarKind . fst) mid_invis)
           lhs_pat_tvs = mkVarSet
             [ tv | (_, _, ptvs, mtys, _, p, _, _) <- checked_rows
@@ -9616,7 +9649,7 @@ tcHsTypeLambda mb_pre_syn mode src binders0 body0 exp_kind = do
           sub_raw   = substSynthCaptures id_env subst_z
           sub_rec   = res_rec . sub_raw
           res_k'    = sub_rec res_kind
-          tcbs      = mkDependentTyConBinders p_invis p_vis mid_out z_tvs res_k'
+          tcbs      = lambda_binders required p_invis p_vis mid_out z_tvs res_k'
           fam_kind  = mkTyConKindWithMatchability unmatchableDataConTy tcbs res_k'
           abs_col   = length p_invis + length p_vis + length mid_tvs + scrut_col
           cap_vs    = map fst p_invis ++ p_vis
