@@ -882,9 +882,9 @@ literal in either order. For example, export ``tag (..)`` and define
 Open calls can also return primitive literals at kinds ``Int#``, ``Word#``,
 ``Char#``, ``Float#``, and ``Double#``. For example, a function exported with
 its body as ``mark# (..)`` and defined as ``mark# _ = 'x'#`` at type
-``Bool -> Char#`` lets a client prove ``mark# b :~: 'x'#``. Readback keeps
-the sign bit of floating-point zero, so ``-0.0##`` and ``0.0##`` are distinct
-type literals.
+``Bool -> Char#`` lets a client pass ``mark# b`` to a type family that
+matches on ``'x'#``. Readback keeps the sign bit of floating-point zero,
+so ``-0.0##`` and ``0.0##`` are distinct type literals.
 
 GHC also evaluates closed ground calls to ordinary functions at compile time
 during type checking::

@@ -3,7 +3,7 @@ module Main where
 
 import Data.Proxy (Proxy(..))
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (Char(C#), Double(D#), Float(F#), Int(I#), Int#, Word(W#), Word#)
+import GHC.Exts (Char(C#), Char#, Double(D#), Double#, Float(F#), Float#, Int(I#), Int#, Word(W#), Word#)
 import NativeOpenPrimitiveReadbackProvider
   (signed (..), unsigned (..), character (..), fraction (..), negativeZero (..))
 
@@ -15,19 +15,29 @@ type family IsUnsigned (w :: Word#) :: Bool where
   IsUnsigned 8## = True
   IsUnsigned _ = False
 
+type family IsCharacter (c :: Char#) :: Bool where
+  IsCharacter 'q'# = True
+
+type family IsFraction (f :: Float#) :: Bool where
+  IsFraction 1.5# = True
+
+type family IsNegativeZero (d :: Double#) :: Bool where
+  IsNegativeZero (-0.0##) = True
+  IsNegativeZero _ = False
+
 signedProof :: forall (b :: Bool). Proxy b -> IsSigned (signed b) :~: True
 signedProof _ = Refl
 
 unsignedProof :: forall (b :: Bool). Proxy b -> IsUnsigned (unsigned b) :~: True
 unsignedProof _ = Refl
 
-characterProof :: forall (b :: Bool). Proxy b -> character b :~: 'q'#
+characterProof :: forall (b :: Bool). Proxy b -> IsCharacter (character b) :~: True
 characterProof _ = Refl
 
-floatProof :: forall (b :: Bool). Proxy b -> fraction b :~: 1.5#
+floatProof :: forall (b :: Bool). Proxy b -> IsFraction (fraction b) :~: True
 floatProof _ = Refl
 
-doubleProof :: forall (b :: Bool). Proxy b -> negativeZero b :~: -0.0##
+doubleProof :: forall (b :: Bool). Proxy b -> IsNegativeZero (negativeZero b) :~: True
 doubleProof _ = Refl
 
 main :: IO ()
