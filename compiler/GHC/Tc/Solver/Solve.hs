@@ -91,7 +91,8 @@ solveWanteds wc@(WC { wc_errors = errs })
        ; dflags <- getDynFlags
        ; solved_wc <- simplify_loop 0 (solverIterations dflags) True wc
 
-       ; errs' <- simplifyDelayedErrors errs
+       ; solver_errs <- TcS.takeDelayedErrorsTcS
+       ; errs' <- simplifyDelayedErrors (errs `unionBags` solver_errs)
        ; let final_wc = solved_wc { wc_errors = errs' }
 
        ; ev_binds_var <- getTcEvBindsVar

@@ -401,3 +401,8 @@ test('PromotedRetainedStrictFail', normal, compile_fail, [''])
 test('DependentUninterpMismatchFail',
      [only_ways(['normal']), grep_errmsg(r'Couldn.t match type')],
      compile_fail, ['-O0'])
+test('NativePromoteClassMissingInst', [grep_errmsg(r'(GHC-39999)', [1])], compile_fail, [''])
+test('NativePromoteClassWrongLen', [grep_errmsg(r'(GHC-83865)', [1])], compile_fail, [''])
+test('NativePromoteClassUncertified', [grep_errmsg(r'(GHC-83865)', [1])], compile_fail, [''])
+test('NativePromoteClassGivenShadow', [grep_errmsg(r'(GHC-83865)', [1])], compile_fail, ['-Wno-simplifiable-class-constraints'])
+test('NativePromoteClassSuperShadow', [grep_errmsg(r'(GHC-83865)', [1])], compile_fail, ['-Wno-simplifiable-class-constraints'])

@@ -4198,14 +4198,20 @@ tcTermAppInType mode rn_ty exp_kind
            let inst = varType index
            case Core.nativeClassSelectorTys sel inst of
              Just (predicate, domain, result)
-               | domain `tcEqType` inst
-               , Just dict <- case Core.projectUniqueClassDict predicate (mode_dictionaries mode) of
-                   Core.ScopedDirectDict d       -> Just d
-                   Core.ScopedSuperclassDict d _ -> Just d
-                   _                             -> Nothing
-               , isNativeClassDictionaryId dict
-               -> checkExpKind mode rn_ty
-                    (ClassAppTy sel inst (TermVarTy dict) (TermVarTy index) result) result exp_kind
+               | domain `tcEqType` inst ->
+                 case Core.projectUniqueClassDict predicate (mode_dictionaries mode) of
+                   Core.ScopedDirectDict d
+                     | isNativeClassDictionaryId d
+                     -> checkExpKind mode rn_ty
+                          (ClassAppTy sel inst (TermVarTy d) (TermVarTy index) result) result exp_kind
+                   Core.ScopedSuperclassDict d _
+                     | isNativeClassDictionaryId d
+                     -> checkExpKind mode rn_ty
+                          (ClassAppTy sel inst (TermVarTy d) (TermVarTy index) result) result exp_kind
+                   Core.ScopedNoDict
+                     | noFreeVarsOfType inst && isTyFamFree inst
+                     -> stage1_runtime_or_external
+                   _ -> failWithTc (TcRnRetainedQuantificationError RetainedCallIndex)
              _ -> failWithTc (TcRnRetainedQuantificationError RetainedCallIndex)
          _ -> stage1_runtime_or_external
 
