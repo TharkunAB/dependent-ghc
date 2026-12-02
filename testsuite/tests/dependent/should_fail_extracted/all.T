@@ -422,6 +422,9 @@ test('NativeUnboxedCharPrimDisabled', normal, compile_fail, [''])
 test('NativeUnboxedCharPrimEscape', normal, compile_fail, [''])
 test('NativeUnboxedTupleDisabled', normal, compile_fail, [''])
 test('NativeDataFamilyConstrainedCon', normal, compile_fail, [''])
+test('NativeRetainedFamilyBadEquality',
+     extra_files(['../should_run/NativeRetainedFamilyProvider.hs']),
+     multimod_compile_fail, ['NativeRetainedFamilyBadEquality', '-v0'])
 test('NativeRetainedFamilyClassPromotion',
      [extra_files(['../should_run/NativeRetainedFamilyClassProvider.hs']),
       grep_errmsg(r'(GHC-28374|it has an unpromotable context)', [1])],

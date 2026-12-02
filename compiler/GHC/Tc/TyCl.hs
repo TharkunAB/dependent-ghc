@@ -7391,8 +7391,7 @@ checkValidDataCon dflags existential_ok tc con
                  failWithTc $ TcRnRetainedQuantificationError RetainedPackageDeclaration
              ; unless (isBoxedDataTyCon tc && isLiftedAlgTyCon tc
                        && (isVanillaAlgTyCon tc ||
-                           (family_inst && null ex_tvs
-                            && null eq_spec && null tele && null (dataConFieldLabels con)))
+                           (family_inst && null eq_spec && null (dataConFieldLabels con)))
                        && not (isTypeDataTyCon tc)
                        && all isTyVar ex_tvs
                        && valid_theta
