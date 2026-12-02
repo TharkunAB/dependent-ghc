@@ -1,4 +1,4 @@
-{-# LANGUAGE DependentTypes, LinearTypes, ViewPatterns #-}
+{-# LANGUAGE DependentTypes, LinearTypes, ScopedTypeVariables, ViewPatterns #-}
 module Main where
 
 import GHC.Exists
@@ -42,7 +42,9 @@ useCaseLit p x = case p of
 
 -- ViewPatterns in a let PatBind must not hoist unpacks above the let.
 letViewPat :: (Show a /\ Int) -> (exists b. Show b /\ b) -> String
-letViewPat q p = let (x, (const (show x) -> s)) = (p, q + (1 :: Int)) in s
+letViewPat q p =
+  let (x :: exists b. Show b /\ b, (const (show x) -> s)) = (p, q + (1 :: Int))
+  in s
 
 -- Scoping & laziness checks: dead qualified pairs never hijack instances or
 -- force unused subexpressions across let, tuple, list, if, or case.

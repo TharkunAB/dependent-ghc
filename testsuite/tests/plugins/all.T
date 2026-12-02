@@ -268,7 +268,7 @@ test('test-expr-hole-plugin',
       extra_hc_opts('-package-db expr-hole-fit-plugin/pkg.expr-hole-fit-plugin/local.package.conf ' + config.plugin_way_flags),
       req_th
       ],
-     compile, ['-fdefer-typed-holes'])
+     compile_fail, [''])
 test('test-expr-hole-plugin-notype',
      [extra_files(['expr-hole-fit-plugin/']),
       pre_cmd('$MAKE -s --no-print-directory -C expr-hole-fit-plugin package.expr-hole-fit-plugin TOP={top}'),

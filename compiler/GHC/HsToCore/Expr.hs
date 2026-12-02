@@ -357,7 +357,11 @@ dsExpr e@(XExpr ext_expr_tc)
                       Let (NonRec ev_var ev_rhs) $
                       Let (NonRec payload val_rhs) body' }
                 else do
-                  { wild <- newSysLocalDs (Scaled ManyTy (exprType pair'))
+                  -- Use OneTy on the dead case binder so Core Lint scales
+                  -- pair' usage by One (preserving linear/polymorphic pairs)
+                  -- while MkCPair's Many field multiplicity still matches
+                  -- payload's ManyTy binder annotation.
+                  { wild <- newSysLocalDs (Scaled OneTy (exprType pair'))
                   ; return (Case pair' wild result_ty [Alt (DataAlt dc) [ev_var, payload] body']) } }
         | otherwise
         -> pprPanic "dsExpr: qualified pair unpack" (ppr schema)

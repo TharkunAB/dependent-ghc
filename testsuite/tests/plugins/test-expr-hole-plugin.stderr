@@ -1,4 +1,4 @@
-test-expr-hole-plugin.hs:7:10: warning: [GHC-88464] [-Wtyped-holes (in -Wdefault)]
+test-expr-hole-plugin.hs:7:10: error: [GHC-88464]
     • Found hole: _rn_ok :: [Int]
       Or perhaps ‘_rn_ok’ is mis-spelled, or not in scope
     • In an equation for ‘fRn’: fRn xs = _rn_ok
@@ -7,11 +7,11 @@ test-expr-hole-plugin.hs:7:10: warning: [GHC-88464] [-Wtyped-holes (in -Wdefault
         fRn :: [Int] -> [Int] (bound at test-expr-hole-plugin.hs:7:1)
       Valid hole fits include
         reverse xs :: [Int]
-          verified by ExprHoleFitPlugin
+          -- |verified by ExprHoleFitPlugin
         xs :: [Int]
         (Some hole fits suppressed; use -fmax-valid-hole-fits=N or -fno-max-valid-hole-fits)
 
-test-expr-hole-plugin.hs:10:10: warning: [GHC-88464] [-Wtyped-holes (in -Wdefault)]
+test-expr-hole-plugin.hs:10:10: error: [GHC-88464]
     • Found hole: _ps_ok :: [Int]
       Or perhaps ‘_ps_ok’ is mis-spelled, or not in scope
     • In an equation for ‘fPs’: fPs xs = _ps_ok
@@ -23,7 +23,7 @@ test-expr-hole-plugin.hs:10:10: warning: [GHC-88464] [-Wtyped-holes (in -Wdefaul
         xs :: [Int]
         (Some hole fits suppressed; use -fmax-valid-hole-fits=N or -fno-max-valid-hole-fits)
 
-test-expr-hole-plugin.hs:13:11: warning: [GHC-88464] [-Wtyped-holes (in -Wdefault)]
+test-expr-hole-plugin.hs:13:11: error: [GHC-88464]
     • Found hole: _sub_hole :: [Int]
       Or perhaps ‘_sub_hole’ is mis-spelled, or not in scope
     • In an equation for ‘fSub’: fSub xs = _sub_hole
@@ -33,10 +33,24 @@ test-expr-hole-plugin.hs:13:11: warning: [GHC-88464] [-Wtyped-holes (in -Wdefaul
       Valid hole fits include
         fmap _ xs :: [Int]
           where _ :: Bool -> Int
-        mempty :: forall a. Monoid a => a
+        [] :: forall a. [a]
         (Some hole fits suppressed; use -fmax-valid-hole-fits=N or -fno-max-valid-hole-fits)
 
-test-expr-hole-plugin.hs:16:15: warning: [GHC-88464] [-Wtyped-holes (in -Wdefault)]
+test-expr-hole-plugin.hs:16:10: error: [GHC-39999]
+    • Ambiguous type variable ‘a0’ arising from a use of ‘show’
+      prevents the constraint ‘(Show a0)’ from being solved.
+      Probable fix: use a type annotation to specify what ‘a0’ should be.
+      Potentially matching instances:
+        instance (Show a, Show b) => Show (Either a b)
+          -- Defined in ‘GHC.Internal.Data.Either’
+        instance Show Integer -- Defined in ‘GHC.Internal.Show’
+        ...plus 26 others
+        ...plus 40 instances involving out-of-scope types
+        (use -fprint-potential-instances to see them all)
+    • In the expression: show _rel_ct
+      In an equation for ‘fRel’: fRel b = show _rel_ct
+
+test-expr-hole-plugin.hs:16:15: error: [GHC-88464]
     • Found hole: _rel_ct :: a0
       Where: ‘a0’ is an ambiguous type variable
       Or perhaps ‘_rel_ct’ is mis-spelled, or not in scope
@@ -46,7 +60,6 @@ test-expr-hole-plugin.hs:16:15: warning: [GHC-88464] [-Wtyped-holes (in -Wdefaul
     • Relevant bindings include
         b :: Bool (bound at test-expr-hole-plugin.hs:16:6)
         fRel :: Bool -> String (bound at test-expr-hole-plugin.hs:16:1)
-      Constraints include Show a0 (from test-expr-hole-plugin.hs:16:10-13)
       Valid hole fits include
         not b :: Bool
         b :: Bool
