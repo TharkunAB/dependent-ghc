@@ -31,7 +31,7 @@ import GHC.Iface.Env( newGlobalBinder )
 
 import GHC.Builtin.Modules( gHC_TYPES, gHC_PRIM )
 import GHC.Builtin.KnownOccs
-import GHC.Builtin.KnownKeys (charPrimLitTyConKey, trTyConTyConKey)
+import GHC.Builtin.KnownKeys (charPrimLitTyConKey, hasKey, trTyConTyConKey)
 import GHC.Builtin.WiredIn.Prim ( primTyCons )
 import GHC.Builtin.WiredIn.Types
                   ( runtimeRepTyCon

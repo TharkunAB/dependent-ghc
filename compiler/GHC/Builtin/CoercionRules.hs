@@ -139,7 +139,7 @@ validClassAppMethodStep lhs rhs
       ScopedSuperclassDict d _ -> d == dict
       _                        -> False
   , isJust (sourceTableTermOcc (nameOccName (tyConName table)))
-  , isJust (isClosedSynFamilyTyConWithAxiom_maybe table)
+  , isJust (closedFamilyTyConCoAxiom_maybe table)
   , length args == tyConArity table
   , all validMethodPrefixArg prefix_args
   , Just (_, op_bndr, _) <- splitPiTy_maybe (piResultTys (tyConKind table) prefix_args)
@@ -151,7 +151,7 @@ validClassAppMethodStep lhs rhs
     validMethodPrefixArg arg
       | TyConApp cb_tc cb_args <- arg
       , isJust (sourceTableTermOcc (nameOccName (tyConName cb_tc)))
-      , isJust (isClosedSynFamilyTyConWithAxiom_maybe cb_tc)
+      , isJust (closedFamilyTyConCoAxiom_maybe cb_tc)
       , isPartialTypeFunction cb_tc cb_args
       = all validMethodPrefixArg cb_args
       | otherwise = noFreeVarsOfType arg && isFamFreeTy arg

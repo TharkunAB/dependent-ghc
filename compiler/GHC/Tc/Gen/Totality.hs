@@ -1210,7 +1210,7 @@ collectTopBindings this_mod binds = concatMap top binds
               , not (idName (abe_poly abe) `elemNameSet` covered)
               ]
         in from_inner ++ from_exports
-      XHsBindsLR (VarBind { var_id = poly })
+      VarBind { var_id = poly }
         | local (idName poly) -> [mk poly (locA loc) lbind]
       FunBind { fun_id = L _ poly }
         | local (idName poly) -> [mk poly (locA loc) lbind]

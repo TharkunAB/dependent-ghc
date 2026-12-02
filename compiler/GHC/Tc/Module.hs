@@ -171,7 +171,7 @@ import GHC.Types.DefaultEnv
 import GHC.Types.Fixity.Env
 import GHC.Types.Id as Id
 import GHC.Types.Id.Info( IdDetails(..) )
-import GHC.Types.Var (VarBndr(Bndr), isCoVar, setIdDetails)
+import GHC.Types.Var (VarBndr(Bndr), cmpForAllTyFlagExactly, isCoVar, setIdDetails)
 import GHC.Types.Var.Env
 import GHC.Types.Unique.FM (isNullUFM)
 import GHC.Types.TypeEnv
@@ -1804,7 +1804,7 @@ compatClassOp :: RnEnv2 -> Class -> Class -> HsBootOrSig -> ClassOpItem -> Class
 compatClassOp env c1 c2 boot_or_sig (id1, def_meth1) (id2, def_meth2)
   = do { check (name1 == name2) $
            MismatchedMethodNames
-       ; check (hdr1 == hdr2
+       ; check (same_hdr hdr1 hdr2
                 && (eqTypeX env op_ty1 op_ty2 || bootEqType (idType id1) (idType id2))) $
            MismatchedMethodTypes op_ty1 op_ty2
        ; case boot_or_sig of
@@ -1821,6 +1821,8 @@ compatClassOp env c1 c2 boot_or_sig (id1, def_meth1) (id2, def_meth2)
     op_ty2 = classMethodTy id2
     hdr1 = classOpHeaderBinders c1 id1
     hdr2 = classOpHeaderBinders c2 id2
+    same_hdr h1 h2 = equalLength h1 h2
+      && and (zipWith (\(i1, f1) (i2, f2) -> i1 == i2 && cmpForAllTyFlagExactly f1 f2 == EQ) h1 h2)
 
     eqDM (_, VanillaDM)    (_, VanillaDM)    = True
     eqDM (_, GenericDM t1) (_, GenericDM t2) = eqTypeX env t1 t2
@@ -4434,11 +4436,17 @@ tcTopSrcDeclGroupWithMethods deferred_val_names previous_deriving group@(HsGroup
                 -- may be defined in terms of the former. (For instance,
                 -- the bindings produced in a Data instance.)
         traceTc "Tc5" empty ;
-        (tc_envs, rem_late_insts, mid_staged_inst_binds) <-
-          withLocalOpenDefinitions early_open_defs
-            (tcSourceValueBindsWithInsts stages early_dm_ids late_class_names
-               (trailing_syn_names `unionNameSet` fromMaybe emptyNameSet deferred_val_names)
-               late_insts group);
+        (tc_envs, rem_late_insts, mid_staged_inst_binds) <- do {
+          mid_ref <- newTcRef ([], []) ;
+          tc_envs' <- withLocalOpenDefinitions early_open_defs $ do {
+            (envs', rem_insts, mid_binds) <-
+              tcSourceValueBindsWithInsts stages early_dm_ids late_class_names
+                (trailing_syn_names `unionNameSet` fromMaybe emptyNameSet deferred_val_names)
+                late_insts group ;
+            writeTcRef mid_ref (rem_insts, mid_binds) ;
+            pure envs' } ;
+          (rem_insts, mid_binds) <- readTcRef mid_ref ;
+          pure (tc_envs', rem_insts, mid_binds) } ;
         restoreEnvs tc_envs $ do {
 
                 -- Now GHC-generated derived bindings, generics, and selectors

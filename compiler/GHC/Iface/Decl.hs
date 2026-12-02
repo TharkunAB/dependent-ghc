@@ -379,7 +379,9 @@ classToIfaceDecl env clas
             | hdr `equalLength` cls_tvs
             , map fst hdr /= [0 .. length cls_tvs - 1]
               || any (isVisibleForAllTyFlag . snd) hdr
-              || map snd hdr /= default_flags
+              || not (equalLength hdr default_flags
+                      && and (zipWith (\f1 f2 -> cmpForAllTyFlagExactly f1 f2 == EQ)
+                                      (map snd hdr) default_flags))
             = Just hdr
             | otherwise
             = Nothing

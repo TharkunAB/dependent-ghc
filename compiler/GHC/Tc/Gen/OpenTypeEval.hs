@@ -34,7 +34,7 @@ import GHC.Core.DataCon
   , isVanillaDataCon, splitPromotedDataConApp )
 import GHC.Core.InstEnv (instanceDFunId, isIncoherent, lookupUniqueInstEnv)
 import GHC.Core.TyCon
-  ( isNewTyCon, newTyConCo_maybe, tyConArity, tyConDataCons, tyConName )
+  ( closedFamilyTyConCoAxiom_maybe, isNewTyCon, newTyConCo_maybe, tyConArity, tyConDataCons, tyConName )
 import GHC.Core.Predicate (classMethodInstTy, getClassPredTys_maybe, isUnaryClass)
 import GHC.Core.TyCo.FVs (anyFreeVarsOfType, tyCoVarsOfTypeList)
 import GHC.Core.TyCo.Rep (Coercion, Scaled(..), scaledThing, Type(AppTy, CastTy, TermAppTy, TermVarTy, TyVarTy))
@@ -43,7 +43,7 @@ import GHC.Core.Type (Kind, PredType, Type, FunTyFlag(FTF_T_T), getTyVar_maybe, 
                       splitForAllForAllTyBinders, splitFunTy_maybe, splitTyConApp_maybe,
                       substTyWith, tcIsLiftedTypeKind, typeKind)
 import GHC.Core.Utils (exprType, mkCast)
-import GHC.Core.TyCo.Subst (lookupTyVar, substTheta, substTy)
+import GHC.Core.TyCo.Subst (lookupTyVar, substTheta, substTy, zipTvSubst)
 import GHC.Core.Unify (tcMatchTys)
 import GHC.Data.FastString (fsLit)
 import GHC.Data.Maybe (MaybeErr(..), isJust, isNothing)

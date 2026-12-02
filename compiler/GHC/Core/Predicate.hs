@@ -47,7 +47,7 @@ import GHC.Prelude
 
 import GHC.Core.Type
 import GHC.Core.Class
-import GHC.Core.TyCo.Compare( tcEqTyConApps )
+import GHC.Core.TyCo.Compare( eqType, tcEqTyConApps )
 import GHC.Core.TyCo.FVs( tyCoVarsOfTypeList, tyCoVarsOfTypesList )
 import GHC.Core.TyCon
 import GHC.Core.TyCon.RecWalk
@@ -334,7 +334,9 @@ classOpHasExplicitHeader :: Class -> Id -> Bool
 classOpHasExplicitHeader clas sel_id
   = any (isVisibleForAllTyFlag . snd) hdr
     || map fst hdr /= [0 .. classArity clas - 1]
-    || map snd hdr /= default_flags
+    || not (equalLength hdr default_flags
+            && and (zipWith (\f1 f2 -> cmpForAllTyFlagExactly f1 f2 == EQ)
+                            (map snd hdr) default_flags))
   where
     hdr           = classOpHeaderBinders clas sel_id
     default_flags = map binderFlag $ tyVarSpecToBinders $

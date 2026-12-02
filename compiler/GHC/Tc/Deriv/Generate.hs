@@ -1937,7 +1937,7 @@ gen_Newtype_binds loc' cls inst_tvs inst_tys rhs_ty
         -- 2. All of `to_tvbs`
         --
         -- See Note [GND and ambiguity].
-        apply_cls_arg e (idx, Required)  = nlHsApp e (noLocA (HsEmbTy noAnn (mkHsWildCardBndrs (nlHsCoreTy (underlying_inst_tys !! idx)))))
+        apply_cls_arg e (idx, Required)  = nlHsApp e (noLocA (HsEmbTy noAnn (mkHsWildCardBndrs (noLocA (XHsType (HsCoreTy (underlying_inst_tys !! idx)))))))
         apply_cls_arg e (idx, Specified) = nlHsAppType e (underlying_inst_tys !! idx)
         apply_cls_arg e (_,   Inferred)  = e
 

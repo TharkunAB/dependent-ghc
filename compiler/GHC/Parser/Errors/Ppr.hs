@@ -502,7 +502,7 @@ instance Diagnostic PsMessage where
       -> mkSimpleDecorated $
            text "Illegal role name" <+> quotes (ppr role)
     PsErrInvalidTypeSignature reason lhs
-      -> mkSimpleDecorated $ case reason of
+      -> mkSimpleDecorated $ let placeHolder = angleBrackets . text in case reason of
            PsErrInvalidTypeSig_DataCon   -> text "Invalid data constructor" <+> quotes (ppr lhs) <+>
                                             text "in type signature" <> colon $$
                                             text "You can only define data constructors in data type declarations."
@@ -515,7 +515,6 @@ instance Diagnostic PsMessage where
                                             text "A type signature should be of form" <+>
                                             placeHolder "variables" <+> dcolon <+> placeHolder "type" <>
                                             dot
-            where placeHolder = angleBrackets . text
     PsErrUnexpectedTypeInDecl t what tc tparms equals_or_where
        -> mkSimpleDecorated $
             vcat [ text "Unexpected type" <+> quotes (ppr t)

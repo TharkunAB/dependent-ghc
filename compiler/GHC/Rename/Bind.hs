@@ -36,6 +36,7 @@ import GHC.Prelude
 import {-# SOURCE #-} GHC.Rename.Expr( rnExpr, rnLExpr, rnStmts )
 
 import GHC.Hs
+import GHC.Parser.PostProcess ( setRdrNameSpace )
 import GHC.Tc.Errors.Types
 import GHC.Tc.Utils.Monad
 import GHC.Rename.HsType
@@ -1040,7 +1041,7 @@ rnPatSynBind sig_fn bind@(PSB { psb_id = L l name
             case details of
                PrefixCon x vars ->
                    do { checkDupRdrNames (filter (not . is_wild_rdr . unLoc) vars)
-                      ; let tagged = tag_prefix_args 0 vars
+                      ; let tagged = tag_prefix_args n_vis_univ n_vis_ex 0 vars
                       ; pre_entries <- mapM pre_alloc tagged
                       ; let pre_bind_names =
                               [ unLoc n
@@ -1066,8 +1067,8 @@ rnPatSynBind sig_fn bind@(PSB { psb_id = L l name
                       ; bindSigTyVarsFV scoped_tvs $
                         rnPat PatSynCtx pat $ \pat' ->
                           do { checkDupRdrNames [var1, var2]
-                             ; name1 <- if has_vis_foralls then newLocalBndrRn var1 else lookupPatSynBndr var1
-                             ; name2 <- if has_vis_foralls then newLocalBndrRn var2 else lookupPatSynBndr var2
+                             ; name1 <- if has_vis_foralls then newLocLocalBndrRn var1 else lookupPatSynBndr var1
+                             ; name2 <- if has_vis_foralls then newLocLocalBndrRn var2 else lookupPatSynBndr var2
                              -- ; checkPrecMatch -- TODO
                              ; return ( (pat', InfixCon x name1 name2, emptyNameSet)
                                       , mkFNs (map unLoc [name1, name2])) } }
@@ -1084,7 +1085,7 @@ rnPatSynBind sig_fn bind@(PSB { psb_id = L l name
                                                         , recordPatSynPatVar = hidden })
                                      = do { let visible' = lookupField fld_env visible
                                           ; hidden'  <- if has_vis_foralls
-                                                        then newLocalBndrRn hidden
+                                                        then newLocLocalBndrRn hidden
                                                         else lookupPatSynBndr hidden
                                           ; return $ RecordPatSynField { recordPatSynField  = visible'
                                                                        , recordPatSynPatVar = hidden' } }
@@ -1125,18 +1126,21 @@ rnPatSynBind sig_fn bind@(PSB { psb_id = L l name
     is_wild_rdr :: RdrName -> Bool
     is_wild_rdr r = occNameFS (rdrNameOcc r) == fsLit "_"
 
-    tag_prefix_args :: Int -> [LocatedN RdrName] -> [(PatSynLhsArgRole, LocatedN RdrName)]
-    tag_prefix_args _ [] = []
-    tag_prefix_args vis_i (lv : lvs)
-      | isTvOcc (rdrNameOcc (unLoc lv)) = (LhsInvisTy, lv) : tag_prefix_args vis_i lvs
-      | vis_i < n_vis_univ              = (LhsVisUniv, lv) : tag_prefix_args (vis_i + 1) lvs
-      | vis_i < n_vis_univ + n_vis_ex   = (LhsVisEx,   lv) : tag_prefix_args (vis_i + 1) lvs
-      | otherwise                       = (LhsTerm,    lv) : tag_prefix_args (vis_i + 1) lvs
+    tag_prefix_args :: Int -> Int -> Int -> [LocatedN RdrName] -> [(PatSynLhsArgRole, LocatedN RdrName)]
+    tag_prefix_args _ _ _ [] = []
+    tag_prefix_args n_vis_univ n_vis_ex vis_i (lv : lvs)
+      | isTvOcc (rdrNameOcc (unLoc lv)) = (LhsInvisTy, lv) : tag_prefix_args n_vis_univ n_vis_ex vis_i lvs
+      | vis_i < n_vis_univ              = (LhsVisUniv, lv) : tag_prefix_args n_vis_univ n_vis_ex (vis_i + 1) lvs
+      | vis_i < n_vis_univ + n_vis_ex   = (LhsVisEx,   lv) : tag_prefix_args n_vis_univ n_vis_ex (vis_i + 1) lvs
+      | otherwise                       = (LhsTerm,    lv) : tag_prefix_args n_vis_univ n_vis_ex (vis_i + 1) lvs
+
+    newLocLocalBndrRn :: LocatedN RdrName -> RnM (LocatedN Name)
+    newLocLocalBndrRn lv = do { n <- newLocalBndrRn lv; return (L (getLoc lv) n) }
 
     pre_alloc :: (PatSynLhsArgRole, LocatedN RdrName)
               -> RnM (PatSynLhsArgRole, LocatedN RdrName, Maybe (LocatedN Name))
-    pre_alloc (LhsInvisTy, lv) = do { n <- newLocalBndrRn lv; return (LhsInvisTy, lv, Just n) }
-    pre_alloc (LhsVisUniv, lv) = do { n <- newLocalBndrRn lv; return (LhsVisUniv, lv, Just n) }
+    pre_alloc (LhsInvisTy, lv) = do { n <- newLocLocalBndrRn lv; return (LhsInvisTy, lv, Just n) }
+    pre_alloc (LhsVisUniv, lv) = do { n <- newLocLocalBndrRn lv; return (LhsVisUniv, lv, Just n) }
     pre_alloc (role,       lv) = return (role, lv, Nothing)
 
     resolve_arg :: (PatSynLhsArgRole, LocatedN RdrName, Maybe (LocatedN Name))
@@ -1155,7 +1159,7 @@ rnPatSynBind sig_fn bind@(PSB { psb_id = L l name
                                                     Just tv_n | post_tv /= pre_tv -> return (L (getLoc lv) tv_n, False)
                                                     _ -> return (n, False) } }
     resolve_arg (LhsVisEx, lv, _) _
-      | is_wild_rdr (unLoc lv) = do { n <- newLocalBndrRn lv; return (n, False) }
+      | is_wild_rdr (unLoc lv) = do { n <- newLocLocalBndrRn lv; return (n, False) }
       | otherwise              = do { n <- lookupPatSynTyBndr lv; return (n, False) }
     resolve_arg (LhsTerm, lv, _) _
       = do { n <- lookupPatSynBndr lv; return (n, False) }

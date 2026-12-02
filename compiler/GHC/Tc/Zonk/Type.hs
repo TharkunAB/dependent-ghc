@@ -17,6 +17,7 @@ module GHC.Tc.Zonk.Type (
         zonkTopBndrs,
         zonkTyVarBindersX, zonkTyVarBinderX,
         zonkTyBndrX, zonkTyBndrsX,
+        zonkEvBndrX, zonkEvBndrsX,
         zonkTcTypeToType,  zonkTcTypeToTypeX,
         zonkTcTypesToTypesX, zonkScaledTcTypesToTypesX,
         zonkTyVarOcc,

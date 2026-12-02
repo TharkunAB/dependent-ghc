@@ -139,7 +139,7 @@ import GHC.Core.Predicate (getClassPredTys_maybe)
 import GHC.Core.DataCon
 import GHC.Core.TyCon ( TyCon, isPromotedDataCon_maybe, isVanillaAlgTyCon,
                         isDataFamInstTyCon, tyConDataFamInstSig_maybe,
-                        isClosedSynFamilyTyConWithAxiom_maybe, tyConArity,
+                        closedFamilyTyConCoAxiom_maybe, tyConArity,
                         tyConTyVars, tyConResKind, tyConKind, tyConDataCons, tyConSingleDataCon_maybe,
                         isBoxedDataTyCon, isNewTyCon, isLiftedAlgTyCon, isTypeDataTyCon,
                         newTyConCo_maybe, tyConDataFamCoercion_maybe )
@@ -170,6 +170,7 @@ import GHC.Utils.Panic
 
 import GHC.Data.OrdList
 
+import Control.Applicative ( (<|>) )
 import Data.Data hiding (TyCon)
 import Data.Int
 import Data.List.NonEmpty (nonEmpty)
@@ -4150,7 +4151,7 @@ isStrictRetainedRecordDataAlt con args
 isValidRetainedRecordWitnessFamily :: TyCon -> TyCon -> Bool
 isValidRetainedRecordWitnessFamily fam tc
   | isStrictRetainedRecordTyCon tc
-  , Just ax <- isClosedSynFamilyTyConWithAxiom_maybe fam
+  , Just ax <- closedFamilyTyConCoAxiom_maybe fam
   , let branches = fromBranches (coAxiomBranches ax)
         cons = tyConDataCons tc
         univ_arity = tyConArity tc

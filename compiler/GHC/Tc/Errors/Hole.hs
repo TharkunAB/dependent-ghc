@@ -1325,7 +1325,7 @@ stripExprSubHoles wc@(WC { wc_errors = errs, wc_impl = impls }) =
   where
     split_err (DE_Hole h@(Hole { hole_sort = ExprHole _ })) (hs, es)
       | not (isOutOfScopeHole h)
-      = ((hole_occ h, hole_ty h) : hs, es)
+      = ((rdrNameOcc (hole_occ h), hole_ty h) : hs, es)
     split_err err (hs, es) = (hs, consBag err es)
 
     split_impl imp (hs, is) =

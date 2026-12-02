@@ -378,7 +378,10 @@ tidyCo env co
 
     go_cv cv = tidyTyCoVarOcc env cv
 
-    go_hole (CH cv r) = (CH $! go_cv cv) r
+    go_hole (CH nm r lhs rhs ref)
+      = let !lhs' = tidyType env lhs
+            !rhs' = tidyType env rhs
+        in CH nm r lhs' rhs' ref
     -- Tidy even the holes; tidied types should have tidied kinds
 
 tidyCos :: TidyEnv -> [Coercion] -> [Coercion]
