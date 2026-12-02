@@ -8,7 +8,7 @@ module GHC.Tc.Gen.ImportedTable
 
 import GHC.Prelude
 
-import GHC.Core (Bind(NonRec), CoreExpr, Expr(Var), flattenBinds, maybeUnfoldingTemplate, mkConApp)
+import GHC.Core (Bind(NonRec), CoreExpr, Expr(Var), Unfolding(..), flattenBinds, mkConApp, mkLams)
 import GHC.Core.DataCon (classDataCon)
 import GHC.Core.FVs (exprSomeFreeVarsList)
 import GHC.Core.InstEnv (updateClsInstDFuns)
@@ -36,7 +36,7 @@ import GHC.Types.Id.Info (IdDetails(DFunId, SourceTableId))
 import GHC.Types.InlinePragma (isNeverActive)
 import GHC.Types.Name (getOccName, isExternalName, nameModule_maybe)
 import GHC.Types.Name.Env (elemNameEnv, isEmptyNameEnv, lookupNameEnv, mkNameEnv)
-import GHC.Types.Name.Occurrence (mkSourceTableOcc, sourceTableTermOcc)
+import GHC.Types.Name.Occurrence (sourceTableTermOcc)
 import GHC.Types.Name.Set (elemNameSet, emptyNameSet, extendNameSet, mkNameSet, unitNameSet)
 import GHC.Types.SourceFile (HscSource(HsSrcFile), isHsBootOrSig)
 import GHC.Types.TyThing (TyThing(..))
@@ -135,11 +135,7 @@ type. GHC then builds the table `T:f` on the importer side, from the Core of
 
 * A module with published tables, or with a withheld body, enables
   -XDependentTypes or -fwrite-source-equations. Its interface decides about
-  its bodies, so GHC does not certify it. The exception is a module of a boot
-  library without a withheld body: Hadrian builds a few of them with
-  -fwrite-source-equations (the bridge for method tables, see entry B6 of
-  docs/dependent-haskell/IMPLEMENTATION-NOTES.md), and GHC certifies the
-  functions that they publish no table for.
+  its bodies, so GHC does not certify it.
 * `certifyImportedModule` also certifies instance-method tables and dictionary
   aliases (`publishListFoldMethodsWith` and `publishCheckedMapMethodsWith`)
   from the DFun unfoldings and method workers in the interface. It installs
@@ -173,11 +169,7 @@ certifyImportedModule hsc_env mod
           first <- updateEps $ \eps -> case lookupModuleEnv (eps_source_table_mods eps) mod of
             Just (seen, _) | seen == key -> (eps, False)
             _ -> (eps { eps_source_table_mods = extendModuleEnv (eps_source_table_mods eps) mod (key, False) }, True)
-          -- A boot library that publishes some tables (the bridge in
-          -- Hadrian) gets tables for its other functions.
-          let boot = bootRuleUnit (hsc_units hsc_env) (toUnitId (moduleUnit mod))
-              decides = withholdsBodies iface || (publishesTables iface && not boot)
-              published o = isJust (mi_hash_fn iface (mkSourceTableOcc (getOccName o)))
+          let decides = withholdsBodies iface || publishesTables iface
           when (first && not (isHsBootOrSig (mi_hsc_src iface)) && not decides) $ do
                 pairs <- initIfaceTcRn $ initIfaceLcl mod doc NotBoot (importedModuleCore home iface)
                 -- Certify the modules below M whose functions the Core calls.
@@ -224,7 +216,7 @@ certifyImportedModule hsc_env mod
                                                            , tcg_type_env = things
                                                            , tcg_exports = mi_exports iface }) $
                   caseTablesFromCore scope callee emptyNameSet
-                    [(pure (Just e), o) | (o, e) <- pairs, not (isDFunId o), not (published o)]
+                    [(pure (Just e), o) | (o, e) <- pairs, not (isDFunId o)]
                 let owners = [ case idDetails o of
                                  _ | sourceTableId_maybe o == Just t -> o
                                  SourceTableId _ _ origin -> setIdDetails o (SourceTableId (idName o) t origin)
@@ -296,13 +288,15 @@ importedModuleCore home iface = do
       if nm `elemNameEnv` core_env then pure Nothing else do
         thing <- tcIfaceGlobal nm
         case thing of
-          AnId dfun | isEligibleSourceDFun dfun -> case maybeUnfoldingTemplate (realIdUnfolding dfun) of
-            Just rhs_e -> pure (Just (dfun, rhs_e))
-            Nothing | null bs -> do
+          AnId dfun | isEligibleSourceDFun dfun -> case realIdUnfolding dfun of
+            CoreUnfolding { uf_tmpl = rhs_e } -> pure (Just (dfun, rhs_e))
+            DFunUnfolding { df_bndrs = bndrs, df_con = con, df_args = args } ->
+              pure (Just (dfun, mkLams bndrs (mkConApp con args)))
+            _ | null bs -> do
                 let (_, _, cls, _) = tcSplitDFunTy (varType dfun)
                 ops' <- mapM tcIfaceExpr ops
                 pure (Just (dfun, mkConApp (classDataCon cls) ops'))
-            Nothing -> pure Nothing
+            _ -> pure Nothing
           _ -> pure Nothing
     pure $ [(b, unalias (unitNameSet (idName b)) e) | (b, e) <- pairs, isExternalName (idName b)]
         ++ dfun_pairs
