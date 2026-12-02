@@ -1,6 +1,5 @@
 -- Roadmap card dependent-sums: a nested dot projection of a dependent field, b.inner.letters (GHC Proposal #282).
--- Desired: this program compiles and runs.
--- GHC does not do this yet, so the test is marked as expected to fail.
+-- Expected: this program compiles and runs.
 {-# LANGUAGE DependentTypes, NoListTuplePuns, OverloadedRecordDot #-}
 module Main where
 

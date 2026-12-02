@@ -36,7 +36,7 @@ test('RoadmapDependentSumsBrokenLetDot', [only_ways(['normal'])], compile_and_ru
 test('RoadmapDependentSumsBrokenMultiCon', [only_ways(['normal'])], compile_and_run, [''])
 
 # --- dependent-core-language: Dependent Core language (upstream: pending; this fork: Partial)
-# Open: written typing rules for the native Core (no program test), and homogeneous equality (see that card).
+# Open: CORE.md specifies the typing rules and homogeneous equality is implemented; the mechanized model covers the core fragment while GHC extensions are checked by Core Lint.
 # native dependent Core passes Core, STG and Cmm Lint at -O2 and runs.
 test('RoadmapDependentCoreLanguage', [only_ways(['normal'])], compile_and_run, ['-O2 -dcore-lint -dstg-lint -dcmm-lint'])
 
@@ -79,10 +79,10 @@ test('RoadmapPromoteUnboxedTypesBrokenUnliftedKind', [only_ways(['normal'])], co
 # the Core equality (~#) is homogeneous: one kind binder and two types (GHC #17368).
 test('RoadmapHomogeneousEqualityBroken', [only_ways(['normal'])], compile_and_run, ['-package ghc'])
 
-# --- promote-classes: Promote classes (upstream: pending; this fork: Implemented)
+# --- promote-classes: Promote classes (upstream: pending; this fork: Partial)
 # a class method at a known instance in an index, also for a retained receiver and a let-bound receiver; (==) at Bool.
 test('RoadmapPromoteClasses', [only_ways(['normal'])], compile_and_run, [''])
-# a class method in a type that gets its dictionary from a constraint (IMPLEMENTATION-NOTES L5).
+# a class method in a type that gets its dictionary from a constraint (IMPLEMENTATION-NOTES L5); rigid dictionaries stay abstract until evidence selects an instance.
 test('RoadmapPromoteClassesBrokenDictionary', [only_ways(['normal'])], compile_and_run, [''])
 # Prelude foldr with an unannotated [] reduces in a type.
 test('RoadmapPromoteClassesFoldrNil', [only_ways(['normal'])], compile, [''])
@@ -97,10 +97,14 @@ test('RoadmapFunctionPromotionIntConstant', [only_ways(['normal'])], compile, ['
 # an imported top-level constant as a retained argument whose result type mentions it.
 test('RoadmapFunctionPromotionBrokenImportedConstant', [only_ways(['normal']), extra_files(['RoadmapFunctionPromotionBrokenImportedConstantLib.hs'])], multimod_compile_and_run, ['RoadmapFunctionPromotionBrokenImportedConstant', ''])
 
-# --- data-family-promotion: Data family promotion (upstream: pending; this fork: Implemented)
+# --- promote-syntactic-sugar: Promote syntactic sugar (upstream: pending; this fork: Not implemented)
+# direct type-level syntactic sugar (if, sections, \case, ranges, comprehensions); desugared case works.
+test('RoadmapPromoteSyntacticSugar', [expect_fail, only_ways(['normal'])], compile, [''])
+
+# --- data-family-promotion: Data family promotion (upstream: pending; this fork: Partial)
 # a data-instance constructor is promoted and matched by a closed type family.
 test('RoadmapDataFamilyPromotion', [only_ways(['normal'])], compile, [''])
-# a dependent match on a retained value of a data-family type refines the types.
+# a dependent match on a retained value of a boxed data-family type refines the types; unlifted fields, class contexts and retained representation binders remain restricted.
 test('RoadmapDataFamilyPromotionBroken', [only_ways(['normal'])], compile_and_run, [''])
 
 # --- closed-term-evaluator: Closed term evaluator (upstream: pending; this fork: Implemented)
@@ -203,7 +207,8 @@ test('RoadmapVisibleTypeApplications', [only_ways(['normal'])], compile_and_run,
 # a visible kind application P1 @Bool True in a type.
 test('RoadmapVisibleKindApplications', [only_ways(['normal'])], compile, [''])
 
-# --- syntactic-unification: Syntactic unification (upstream: accepted; this fork: Implemented)
+# --- syntactic-unification: Syntactic unification (upstream: accepted; this fork: Partial)
+# Surface term-argument type syntax works, while HsExpr and HsType remain distinct internal ASTs (#25121).
 # Not tested as gaps: exists and some need the type herald in term syntax (they are variables there, by design),
 # and a type outside an argument (f x = Int -> Int) is a parse error by an upstream grammar choice (#24159).
 # type syntax in term syntax: an arrow, a list type, foreach and the product sign as arguments, and exists and some with the type herald.
@@ -227,7 +232,7 @@ test('RoadmapNamespaceSpecifiedImports', [only_ways(['normal']), extra_files(['R
 test('RoadmapNoListOrTuplePuns', [only_ways(['normal'])], compile_and_run, [''])
 
 # --- visible-forall: Visible forall (upstream: pending; this fork: Partial)
-# Aggregate card: pattern synonyms and class methods are tracked in their own groups below.
+# Aggregate card: kinds, functions, GADTs, class method headers, and prefix pattern synonyms work; syntactic-unification remains Partial and interleaved pattern-synonym binders remain limited.
 # visible forall in a kind, in a function type and in a data constructor.
 test('RoadmapVisibleForall', [only_ways(['normal'])], compile_and_run, [''])
 

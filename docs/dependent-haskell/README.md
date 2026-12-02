@@ -130,7 +130,8 @@ See the [Showcase](Showcase.hs) and
 ## Run `dependent-base` and the Showcase
 
 Set `DEPENDENT_BASE_DIR` to a local checkout of `dependent-base` (by default,
-the scripts look for `../dependent-base` next to the GHC repository root).
+the scripts check `../dependent-libraries/dependent-base` next to the GHC
+repository root and fall back to `../dependent-base`).
 
 Verify `dependent-base` at `-O0` and `-O2`, including `.hi`-only `Haskell2010`
 interoperability:

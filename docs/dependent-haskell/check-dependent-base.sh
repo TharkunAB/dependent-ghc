@@ -12,7 +12,13 @@ libdir=$2
 
 docs=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo_root=$(cd -- "$docs/../.." && pwd)
-dep_base=${DEPENDENT_BASE_DIR:-"$repo_root/../dependent-base"}
+if [[ -n "${DEPENDENT_BASE_DIR:-}" ]]; then
+    dep_base=$DEPENDENT_BASE_DIR
+elif [[ -d "$repo_root/../dependent-libraries/dependent-base/src" ]]; then
+    dep_base="$repo_root/../dependent-libraries/dependent-base"
+else
+    dep_base="$repo_root/../dependent-base"
+fi
 if [[ ! -d "$dep_base/src" ]]; then
     echo "dependent-base source tree not found at $dep_base (set DEPENDENT_BASE_DIR)" >&2
     exit 1
