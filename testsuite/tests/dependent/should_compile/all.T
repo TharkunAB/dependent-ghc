@@ -502,3 +502,6 @@ test('NestedDepFunRetainedCall', [only_ways(['normal'])], compile, ['-O1 -dcore-
 test('VisibleClassVarsWildcards', normal, compile, ['-dcore-lint'])
 test('NativeExtAliasExistentialBundle', normal, compile, ['-dcore-lint'])
 test('NativeExtAliasExtendedLetBundle', normal, compile, ['-dcore-lint'])
+test('IndexedCaseGlobalCafProof',
+     [only_ways(['normal']), extra_files(['IndexedCaseGlobalCafProofProv.hs'])],
+     multimod_compile, ['IndexedCaseGlobalCafProof', '-v0 -O2 -dcore-lint -dstg-lint'])

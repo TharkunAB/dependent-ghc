@@ -3152,10 +3152,7 @@ exprToNativeCaseIndexWith read_head expr@App{}
       mkCastTy fun delta <$ nativeIndexFunctionTypeTys_maybe (coercionRKind delta)
     read_call head_expr = read_head head_expr
 exprToNativeCaseIndexWith _ (Var v)
-  | isNativeOpaqueValueId v
-    || (isNativeNamedOpaqueValueId v
-        && isNothing (isDataConWorkId_maybe v)
-        && isNothing (isDataConWrapId_maybe v))
+  | isNativeOpaqueIndexVar v
   = Just (TermVarTy v)
 exprToNativeCaseIndexWith read_head (Cast inner fam_co)
   | coercionRole fam_co == Representational
@@ -3197,10 +3194,19 @@ exprToNativeCaseIndexWith _ expr
       field_indices <- traverse exprToNativeIndex fields
       nativeFamilyPromotedCon_maybe con tys field_indices
 
--- | Recognize a local value or a checked indexed constructor in a strict case.
+-- | Recognize a local opaque value or a non-constructor global opaque value.
+isNativeOpaqueIndexVar :: Id -> Bool
+isNativeOpaqueIndexVar v
+  = isNativeOpaqueValueId v
+    || (isNativeNamedOpaqueValueId v
+        && isNothing (isDataConWorkId_maybe v)
+        && isNothing (isDataConWrapId_maybe v))
+
+-- | Recognize a local or global opaque value, or a checked indexed
+-- constructor, in a strict case.
 -- See Note [Native indexed branch evidence].
 isNativeCaseValueIndex :: Type -> Bool
-isNativeCaseValueIndex (TermVarTy v) = isNativeOpaqueValueId v
+isNativeCaseValueIndex (TermVarTy v) = isNativeOpaqueIndexVar v
 isNativeCaseValueIndex (CastTy ty _) = isNativeCaseValueIndex ty
 isNativeCaseValueIndex index
   = isNativeConstructedGadtIndex index || isNativeConstructedDataFamilyIndex index
@@ -3257,10 +3263,7 @@ nativeIndexExprWith allow_conversions extra = go emptyVarEnv
       | Just (con, w) <- boxedDoubleLiteral_maybe expr
       = Just (expr, mkPromotedDataConApp con [LitTy (DoublePrimTyLit w)])
       | Var v <- expr
-      , isNativeOpaqueValueId v
-        || (isNativeNamedOpaqueValueId v
-            && isNothing (isDataConWorkId_maybe v)
-            && isNothing (isDataConWrapId_maybe v))
+      , isNativeOpaqueIndexVar v
       = case lookupVarEnv env v of
           Just result@(_, index)
             | sameNativeIndexDomain (varType v) (typeKind index) -> Just result
@@ -3528,7 +3531,7 @@ mapNativeIndexWithNatural mk_natural subst expr
       | Just (con, w) <- doubleLiteralIndex_maybe ty
       = Just (mkConApp con [Lit (LitFloating LitDouble (doubleToLitFloating (castWord64ToDouble w)))])
     from_index (TermVarTy v)
-      | isNativeOpaqueValueId v = Just (Var v)
+      | isNativeOpaqueIndexVar v = Just (Var v)
     from_index (CastTy index delta)
       | Just (source, _) <- nativeIndexCastDomains delta
       , sameNativeIndexDomain source (typeKind index)
