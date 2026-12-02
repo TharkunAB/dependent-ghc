@@ -590,9 +590,16 @@ rnExpr (ExprWithTySig _ expr pty)
                              rn_expr_with_slots mb_invis_slots expr
         ; return (ExprWithTySig noExtField expr' pty', fvExpr `plusFN` fvTy) }
   where
-    rn_expr_with_slots slots (L l (HsPar _ inner)) = do
-      (inner', fvs) <- rn_expr_with_slots slots inner
-      pure (L l (HsPar noExtField inner'), fvs)
+    has_lam (L _ (HsPar _ e)) = has_lam e
+    has_lam (L _ HsLam{})     = True
+    has_lam _                 = False
+
+    -- Only peel HsPar around a lambda so section parentheses stay intact for
+    -- rnExpr (HsPar _ SectionL/SectionR).
+    rn_expr_with_slots slots (L l (HsPar _ inner))
+      | has_lam inner = do
+          (inner', fvs) <- rn_expr_with_slots slots inner
+          pure (L l (HsPar noExtField inner'), fvs)
     rn_expr_with_slots slots (L l (HsLam x lam_variant matches)) = do
       (matches', fvs_ms) <- rnMatchGroupWithScopes [] slots (LamAlt lam_variant) rnLExpr matches
       pure (L l (HsLam x lam_variant matches'), fvs_ms)
