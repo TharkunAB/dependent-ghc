@@ -457,3 +457,7 @@ test('VisibleClassVarsGndClient',
 test('VisibleClassVarsBootOk',
      [extra_files(['VisibleClassVarsBootOk.hs', 'VisibleClassVarsBootOk.hs-boot', 'VisibleClassVarsBootOk_aux.hs'])],
      multimod_compile, ['VisibleClassVarsBootOk_aux.hs', '-v0 -dcore-lint'])
+test('BareTopLevelConstant', [only_ways(['normal'])], compile, ['-O2 -dcore-lint'])
+test('BareTopLevelConstantImported',
+     [only_ways(['normal']), extra_files(['BareTopLevelConstantImportedDef.hs'])],
+     multimod_compile, ['BareTopLevelConstantImported', '-v0 -O2 -dcore-lint'])

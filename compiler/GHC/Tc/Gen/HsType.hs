@@ -117,9 +117,9 @@ import GHC.Tc.Utils.Env
 import GHC.Tc.Utils.TcMType
 import GHC.Tc.Validity
 import GHC.Core.OpenWhnf (EvalFailure(Exhausted, UnsupportedCore))
-import GHC.Tc.Gen.OpenTypeEval (OpenTypeFailure(CannotReduce, InvalidInput, UnavailableDefinition),
+import GHC.Tc.Gen.OpenTypeEval (OpenTypeFailure(CannotReduce, InvalidInput, UnavailableDefinition, UnexpectedNeutral),
                                DefinitionFailure(MissingTemplate), instantiateOpenDictMethod, instantiateOpenMethod,
-                               openTypeFunctionSignature, observeOpenType,
+                               openTypeConstantSignature, openTypeFunctionSignature, observeOpenType,
                                openTypeFailureReason, readOpenMethodWorker)
 import GHC.Tc.Gen.SourceTable (recordUnfoldedSourceUses, sourceTableFamilyUse, sourceTableTypeUses, isImportedTableWithoutEquations,
                               sourceCaseKindUse, sourceTableOccurrence, sourceTableReferenceUse, indexedProjectionSource, isSourceConstructorCase, monomorphicEnumCaseArity, sourceCaseVisibleArity, sourceTableOwner, sourcePairBuilderField,
@@ -4377,10 +4377,11 @@ tcTermAppInType mode rn_ty exp_kind
           mb_fun <- resolve_term_head env is_local name
           case (mb_fun, leading_args) of
             (Nothing, _) -> unsupported name
-            -- Bare imported 0-ary top-level constant: keep opaque as TermVarTy
-            -- so type-level occurrences match retained-argument occurrences.
+            -- Bare imported 0-ary top-level constant whose body is withheld:
+            -- keep opaque as TermVarTy so types match retained arguments.
             (Just fun, Just ([], []))
               | not is_local, ordinary_call
+              , WithheldBodyId <- idDetails fun
               , isNativeNamedOpaqueValueId fun
               , isNothing (sourceTableId_maybe fun)
               -> checkExpKind mode rn_ty (TermVarTy fun) (varType fun) exp_kind
@@ -4393,6 +4394,38 @@ tcTermAppInType mode rn_ty exp_kind
               -> if ordinary_call then use_source_table table else unsupported name
               | not is_local, isWithheldBodyId fun
               -> stage4_uninterp fun (unsupported name)
+            -- Bare 0-ary top-level constant (same-module or imported with body).
+            -- See Note [Bare top-level constants in source types] in GHC.Rename.Env.
+            (Just fun, Just (exp_ty_args, []))
+              | ordinary_call
+              , isNothing (sourceTableId_maybe fun)
+              , not is_local || isJust (lookupNameEnv (tcg_local_open_defs env) name)
+              , Just (tvs, res_k, wrap) <- openTypeConstantSignature is_local fun
+              -> do outcome <- tcTryOpenTypeCall mode name fun (tvs, [], res_k, wrap) exp_ty_args []
+                    case outcome of
+                      Right (result, result_kind) -> checkExpKind mode rn_ty result result_kind exp_kind
+                      Left (UnavailableDefinition _ MissingTemplate)
+                        | not is_local, null exp_ty_args
+                        , isNativeNamedOpaqueValueId fun ->
+                            checkExpKind mode rn_ty (TermVarTy fun) (varType fun) exp_kind
+                      Left err
+                        | is_local, null exp_ty_args
+                        , is_closed_const_fallback err
+                        , is_closed_const_kind res_k ->
+                            run_closed_tree (RunClosedFunction fun) []
+                      Left UnexpectedNeutral
+                        | not is_local, null exp_ty_args
+                        , isNativeNamedOpaqueValueId fun ->
+                            checkExpKind mode rn_ty (TermVarTy fun) (varType fun) exp_kind
+                      Left err -> stage4_uninterp fun (reportOpenTypeFailure name err)
+            -- Bare imported 0-ary top-level constant of an abstract or non-algebraic
+            -- lifted kind: keep opaque as TermVarTy so type-level occurrences match
+            -- retained-argument occurrences.
+            (Just fun, Just ([], []))
+              | not is_local, ordinary_call
+              , isNativeNamedOpaqueValueId fun
+              , isNothing (sourceTableId_maybe fun)
+              -> checkExpKind mode rn_ty (TermVarTy fun) (varType fun) exp_kind
             (Just fun, Nothing)
               | Just table <- partial_source_callback fun val_args_only
               -> checked_callback table
@@ -4426,11 +4459,11 @@ tcTermAppInType mode rn_ty exp_kind
               , not is_local || isJust (lookupNameEnv (tcg_local_open_defs env) name) || isJust (isClassOpId_maybe fun)
               , Just sig@(_, domains, res_k, _) <- openTypeFunctionSignature is_local fun
               , equalLength domains args
-              , let is_open_arg = is_local_open_operand
+              , let is_open_arg = is_local_open_operand env
                     sig_has_retained = any tyHasRetainedCon (res_k : domains)
               , is_local || any is_open_arg args || not (null exp_ty_args) || sig_has_retained
               -- See Note [Type operands of open calls] in GHC.Tc.Gen.OpenTypeEval.
-              , sig_has_retained || all is_type_operand args
+              , sig_has_retained || all (is_type_operand env) args
               -> do outcome <- tcTryOpenTypeCall mode name fun sig exp_ty_args args
                     case outcome of
                       Right (result, result_kind) -> checkExpKind mode rn_ty result result_kind exp_kind
@@ -4695,7 +4728,20 @@ tcTermAppInType mode rn_ty exp_kind
       sourceTableTypeUses head_ty
       tc_app_ty_with_head mode rn_ty exp_kind head_ty
 
-    is_local_open_operand arg = isOpenTypeOperand mode arg || is_type_constructor_app arg
+    is_closed_const_fallback UnexpectedNeutral              = True
+    is_closed_const_fallback (CannotReduce UnsupportedCore) = True
+    is_closed_const_fallback _                              = False
+
+    is_closed_const_kind k =
+      any (tcEqType k) [intTy, wordTy, integerTy, naturalTy, charTy]
+
+    is_local_open_operand env arg =
+      isOpenTypeOperand mode arg || is_type_constructor_app arg || is_local_open_const env arg
+
+    is_local_open_const env arg = case unLoc (ignoreParens arg) of
+      HsTyVar _ NotPromoted (L _ (WithUserRdr _ nm)) ->
+        isVarName nm && nm `elemNameEnv` tcg_local_open_defs env
+      _ -> False
 
     is_type_constructor_app arg = case unLoc (ignoreParens arg) of
       HsTyVar _ NotPromoted (L _ (WithUserRdr _ nm)) -> isTyConName nm
@@ -4707,22 +4753,24 @@ tcTermAppInType mode rn_ty exp_kind
       HsStarTy _          -> True
       _ -> False
 
-    -- An operand built from type constructors, promoted constructors, and
-    -- rigid variables. See Note [Type operands of open calls] in
-    -- GHC.Tc.Gen.OpenTypeEval.
-    is_type_operand arg = case unLoc (ignoreParens arg) of
+    -- An operand built from type constructors, promoted constructors,
+    -- rigid variables, and top-level constants. See Note [Type operands of open calls]
+    -- in GHC.Tc.Gen.OpenTypeEval.
+    is_type_operand env arg = case unLoc (ignoreParens arg) of
       HsTyVar _ _ (L _ (WithUserRdr _ nm)) ->
         isTyConName nm || isDataConName nm || isTyVarName nm
         || isJust (lookupNameEnv (mode_indices mode) nm)
-      HsAppTy _ f a                -> is_type_operand f && is_type_operand a
-      HsAppKindTy _ f k            -> is_type_operand f && is_type_operand k
-      HsListTy _ t                 -> is_type_operand t
-      HsTupleTy _ _ ts             -> all is_type_operand ts
-      HsFunTy _ _ a b              -> is_type_operand a && is_type_operand b
-      HsExplicitListTy _ _ ts      -> all is_type_operand ts
-      HsExplicitTupleTy _ _ ts     -> all is_type_operand ts
-      HsKindSig _ t _              -> is_type_operand t
-      HsOpTy _ l op r              -> all is_type_operand [l, op, r]
+        || (isVarName nm && (nm `elemNameEnv` tcg_local_open_defs env
+                             || not (nameIsLocalOrFrom (tcg_semantic_mod env) nm)))
+      HsAppTy _ f a                -> is_type_operand env f && is_type_operand env a
+      HsAppKindTy _ f k            -> is_type_operand env f && is_type_operand env k
+      HsListTy _ t                 -> is_type_operand env t
+      HsTupleTy _ _ ts             -> all (is_type_operand env) ts
+      HsFunTy _ _ a b              -> is_type_operand env a && is_type_operand env b
+      HsExplicitListTy _ _ ts      -> all (is_type_operand env) ts
+      HsExplicitTupleTy _ _ ts     -> all (is_type_operand env) ts
+      HsKindSig _ t _              -> is_type_operand env t
+      HsOpTy _ l op r              -> all (is_type_operand env) [l, op, r]
       HsStarTy _                   -> True
       _ -> isOpenTypeOperand mode arg || isClosedConTypeOperand arg
 

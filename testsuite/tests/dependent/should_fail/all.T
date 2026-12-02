@@ -439,3 +439,9 @@ test('VisibleClassVarsBootMismatch',
       grep_errmsg(r'(GHC-15843)', [1])],
      multimod_compile_fail, ['VisibleClassVarsBootMismatch_aux.hs', '-v0'])
 test('VisibleClassVarsDepTypesNoExt', [grep_errmsg(r'(GHC-94426)', [1])], compile_fail, [''])
+test('BareTopLevelConstantWithheldFail',
+     [only_ways(['normal']), extra_files(['BareTopLevelConstantWithheldFailDef.hs']), grep_errmsg(r'(GHC-[0-9]{5})', [1])],
+     multimod_compile_fail, ['BareTopLevelConstantWithheldFail', '-v0 -O2'])
+test('BareTopLevelConstantNonTotalFail',
+     [only_ways(['normal']), grep_errmsg(r'(GHC-[0-9]{5})', [1])],
+     compile_fail, ['-freduction-depth=20'])

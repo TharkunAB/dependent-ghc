@@ -87,7 +87,7 @@ test('RoadmapPromoteClassesBrokenDictionary', [only_ways(['normal'])], compile_a
 # Prelude foldr with an unannotated [] reduces in a type.
 test('RoadmapPromoteClassesFoldrNil', [only_ways(['normal'])], compile, [''])
 
-# --- function-promotion: Function promotion (upstream: pending; this fork: Partial)
+# --- function-promotion: Function promotion (upstream: pending; this fork: Implemented)
 # structural functions, Prelude list functions, lambdas, a user fold and qualified names reduce in types; a wrong equation is rejected elsewhere.
 test('RoadmapFunctionPromotion', [only_ways(['normal'])], compile, [''])
 # a top-level constant in a type unfolds, alone and under a function (constructor-only constants unfold, as local constructor lets do).

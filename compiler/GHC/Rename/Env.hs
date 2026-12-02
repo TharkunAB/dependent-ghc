@@ -1278,14 +1278,39 @@ lookupTypeOcc position rdr_name
           return gre { gre_name = table, gre_par = NoParent
                      , gre_info = IAmTyCon ClosedTypeFamilyFlavour }
         [(gre, Nothing)]
-          -- See Note [Qualified callback values in source types].
+          -- See Note [Qualified callback values in source types]
+          -- and Note [Bare top-level constants in source types].
           | BareTypeOccurrence <- position
-          , isQual term_rdr
-          , isImportedGRE gre
-          , any ((== NotBoot) . is_isboot . is_decl) (gre_imp gre)
           , isVarOcc (greOccName gre)
-          -> do { addUsedGRE AllDeprecationWarnings gre
-                ; return gre }
+          -> do { gbl_env <- getGblEnv
+                ; let this_mod = tcg_semantic_mod gbl_env
+                      name = greName gre
+                      from_prev_interactive =
+                        maybe (isInteractiveModule this_mod && name `elemNameEnv` tcg_type_env gbl_env)
+                              (\m -> isInteractiveModule m && m /= this_mod)
+                              (nameModule_maybe name)
+                ; if (isImportedGRE gre || from_prev_interactive)
+                     && (from_prev_interactive || not (nameIsLocalOrFrom this_mod name))
+                  then if from_prev_interactive || any ((== NotBoot) . is_isboot . is_decl) (gre_imp gre)
+                       then do { addUsedGRE AllDeprecationWarnings gre
+                               ; record_type_head gre
+                               ; return gre }
+                       else lookup_demoted rdr_name
+                  else do { level <- getThLevel
+                          ; explicit_levels <- xoptM LangExt.ExplicitLevelImports
+                          ; case level of
+                              Comp | isLocalGRE gre, not explicit_levels
+                                   , nameModule_maybe name == Just this_mod ->
+                                case tcg_local_open_demands gbl_env of
+                                  Just ref -> do
+                                    loc <- getSrcSpanM
+                                    updTcRef ref ((name, loc) :)
+                                    return gre
+                                  Nothing ->
+                                    if name `elemNameEnv` tcg_local_open_defs gbl_env
+                                      then return gre
+                                      else lookup_demoted rdr_name
+                              _ -> lookup_demoted rdr_name } }
         [(gre, Nothing)]
           | Just (open_operands, allow_local_closed) <- ordinaryPosition position
           , isVarOcc (greOccName gre)
@@ -1362,6 +1387,27 @@ continues to use the lexical environment for an unqualified occurrence.
 
 This path does not request an unfolding or execute the function. OPAQUE is an
 optimizer pragma and is not part of this lookup rule.
+
+Note [Bare top-level constants in source types]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Under DependentTypes, a bare top-level term variable in a type (for example
+`two` in `Vec two Char` or `two :~: S (S Z)`) can refer to a 0-ary top-level
+constant instead of failing with GHC-45510.
+
+Lookup checks the type namespace and certified source tables first, then checks
+top-level `VarName` bindings (excluding lexical bindings via `lookupSourceTables`
+and excluding record field selectors via `isVarOcc`).
+
+* For an imported non-boot binding, keep its `GlobalRdrElt` and record it in
+  `scs_type_heads` so `-Wmissing-body-imports` fires if its body is unfolded.
+* For a same-module binding outside splices and `ExplicitLevelImports`, record
+  a local open demand in `tcg_local_open_demands` so `tcLocalOpenGroupWith`
+  checks and desugars the binding into `tcg_local_open_defs` before checking
+  the type that uses it.
+
+The typechecker (`GHC.Tc.Gen.HsType.tcTermAppInType`) then unfolds a non-withheld
+0-ary constant via `openTypeConstantSignature`, keeps a withheld or missing-body
+imported constant opaque as `TermVarTy`, and rejects non-constant terms.
 -}
 
 -- | Find the in-scope term bindings and their finite source tables.

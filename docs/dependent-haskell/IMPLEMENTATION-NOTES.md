@@ -593,24 +593,25 @@ termination.
   A promoted list of numerals at kind `List Int`, such as `[1, 2, 3]`, is a
   list of `Int` values, so `doubleAll [1, 2, 3]` reduces to `[2, 4, 6]`.
   See `Note [Kind-checking explicit lists]` in `GHC.Tc.Gen.HsType`. A
-  nullary `Int` constant also works as an argument to a closed call over
-  `Int` (for example `addOne two` reduces to `3`), 0-ary algebraic top-level
-  constants unfold their bodies in open evaluation (`double two` reduces to
-  `S (S (S (S Z)))`), calls of total functions returning dependent pairs
-  (`some` and retained-field datatypes) reduce in types (`DepPairInType`), and
-  imported 0-ary top-level constants work as opaque retained indices
-  (`TermVarTy`) with structural unification.
+  nullary `Int` constant works both bare and as an argument to a closed call
+  over `Int` (for example `two :~: 2` and `addOne two :~: 3`), 0-ary
+  algebraic top-level constants unfold bare and under functions in types (both
+  same-module and imported with `(..)` at `-O1`/`-O2`, keeping withheld and
+  missing-body imported constants opaque as `TermVarTy` with matching retained
+  arguments), and calls of total functions returning dependent pairs
+  (`some` and retained-field datatypes) reduce in types (`DepPairInType`).
 - **Still open / boundaries:** large arbitrary-precision `Integer` literals
   outside `Int#` range (`IP`/`IN`) and arbitrary uncertified `Num` instances
-  stay outside closed evaluation. A bare top-level constant in a type
-  signature (`two` gives GHC-45510) remains open.
-- **Status:** Implemented for closed evaluation, 0-ary constant unfolding, and
-  dependent-pair calls (tests `NativeClosedCallInt`,
+  stay outside closed evaluation.
+- **Status:** Implemented for closed evaluation, bare and imported 0-ary
+  constant unfolding, and dependent-pair calls (tests `NativeClosedCallInt`,
   `NativeListIntLiteral`, `DepPairInType`,
   `RoadmapFunctionPromotionBrokenConstant`,
   `RoadmapFunctionPromotionIntConstant`,
   `RoadmapFunctionPromotionBrokenImportedConstant`,
-  `TopLevelConstantTypeMismatch`,
+  `TopLevelConstantTypeMismatch`, `BareTopLevelConstant`,
+  `BareTopLevelConstantImported`, `BareTopLevelConstantWithheldFail`,
+  `BareTopLevelConstantNonTotalFail`,
   `RoadmapClosedTermEvaluatorBrokenWord`,
   `RoadmapClosedTermEvaluatorBrokenInteger`,
   `RoadmapClosedTermEvaluatorBrokenNumeralFirst`,

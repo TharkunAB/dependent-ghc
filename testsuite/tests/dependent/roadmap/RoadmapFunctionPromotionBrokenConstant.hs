@@ -1,6 +1,6 @@
 -- Roadmap card function-promotion: a top-level constant in a type unfolds, alone and under a function (constructor-only constants unfold, as local constructor lets do).
 -- Desired: this module compiles.
--- GHC does not do this yet, so the test is marked as expected to fail.
+-- This works now; the test guards it.
 {-# LANGUAGE DependentTypes, NoListTuplePuns #-}
 module RoadmapFunctionPromotionBrokenConstant where
 
