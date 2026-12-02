@@ -111,7 +111,7 @@ import GHC.Types.Unique ( getKey )
 import GHC.Types.Name.Reader
 import GHC.Types.SrcLoc
 import GHC.Types.SourceText ( SourceText(NoSourceText) )
-import GHC.Types.Literal ( Literal(LitFloating), litValue, mkLitDouble, mkLitFloat, mkLitIntWrap, mkLitWordWrap )
+import GHC.Types.Literal ( Literal(LitFloating), litValue, mkLitIntWrap, mkLitWordWrap )
 import GHC.Types.Literal.Floating ( LitFloatingType(..), doubleToLitFloating, floatToLitFloating )
 import GHC.Types.Var.Env  ( emptyTidyEnv, mkInScopeSet )
 
@@ -2533,10 +2533,42 @@ tcRetainedConstructorArgTypeWith view mb_exp = collect []
     collect_source_call name written args = do
       mb_actual <- tcLookupIdMaybe name
       env <- getGblEnv
-      case mb_actual >>= sourceTableOccurrence env of
-        Just owner
-          | Just family <- sourceTableId_maybe owner
-          , isEmptyNameEnv (idConcreteTvs owner) -> do
+      let mb_certified = do
+            owner  <- mb_actual >>= sourceTableOccurrence env
+            family <- sourceTableId_maybe owner
+            return (owner, family)
+      -- Also recognize uncertified/uninterpreted top-level calls (U:f) so nested
+      -- polymorphic retained calls such as @myLen (reverse xs)@ or @g (h xs)@
+      -- infer their outer erased type arguments. See entry L3 in
+      -- docs/dependent-haskell/IMPLEMENTATION-NOTES.md.
+      mb_target <- case mb_certified of
+        Just pair -> return (Just pair)
+        Nothing
+          | Just fn <- mb_actual
+          , let owner0 = fromMaybe fn (sourceTableOccurrence env fn)
+          , not (isJust (isClassOpId_maybe owner0) || isDFunId owner0 || isRecordSelector owner0)
+          , case idDetails owner0 of
+              VanillaId         -> True
+              WithheldBodyId    -> True
+              UninterpTableId{} -> True
+              _                 -> False -> do
+              allowed <- canUseUninterpretedTerm owner0
+              if not allowed then return Nothing else
+                case idDetails owner0 of
+                  UninterpTableId _ fam_tc _
+                    | length args == length (filterOut isInvisibleTyConBinder (tyConBinders fam_tc)) ->
+                        return (Just (owner0, fam_tc))
+                  _ -> do
+                    mb_fam <- getOrCreateUninterpretedTyCon owner0 (length args)
+                    return $ case mb_fam of
+                      Just fam_tc
+                        | length args == length (filterOut isInvisibleTyConBinder (tyConBinders fam_tc)) ->
+                            Just (owner0, fam_tc)
+                      _ -> Nothing
+          | otherwise -> return Nothing
+      case mb_target of
+        Just (owner, family)
+          | isEmptyNameEnv (idConcreteTvs owner) -> do
               owner_ty <- liftZonkM (zonkTcType (varType owner))
               mb_sigma <- apply_written owner written owner_ty
               case mb_sigma of
@@ -4814,10 +4846,10 @@ tcExprToRetainedCore mode0 lexpr0 = runMaybeT (go mode0 lexpr0)
             return (Core.Lit (mkLitWordWrap platform w), [], [])
       HsLit _ (HsFloatPrim _ fl)
         | RCM_RetainedArg <- mode ->
-            return (Core.Lit (mkLitFloat (rationalFromFractionalLit fl)), [], [])
+            return (Core.Lit (LitFloating LitFloat (litFloatingFromFractionalLit LitFloat fl)), [], [])
       HsLit _ (HsDoublePrim _ fl)
         | RCM_RetainedArg <- mode ->
-            return (Core.Lit (mkLitDouble (rationalFromFractionalLit fl)), [], [])
+            return (Core.Lit (LitFloating LitDouble (litFloatingFromFractionalLit LitDouble fl)), [], [])
       HsOverLit _ (OverLit { ol_ext = OverLitTc { ol_rebindable = False
                                                 , ol_witness = witness
                                                 , ol_type = result_ty }
@@ -6148,18 +6180,18 @@ tcRetainedFractional domain from fl = do
   if domain `tcEqType` doubleTy
     then do
       wantRetainedMethod sel dfun
-      let d = fromRational (rationalFromFractionalLit fl) :: Double
+      let lf    = litFloatingFromFractionalLit LitDouble fl
           d_con = noLocA (XExpr (ConLikeTc (RealDataCon doubleDataCon)))
           d_lit = noLocA (HsLit noExtField (HsDoublePrim noExtField fl_tc))
-      return (Core.mkConApp doubleDataCon [Core.Lit (LitFloating LitDouble (doubleToLitFloating d))],
+      return (Core.mkConApp doubleDataCon [Core.Lit (LitFloating LitDouble lf)],
               noLocA (HsApp noExtField d_con d_lit))
     else if domain `tcEqType` floatTy
     then do
       wantRetainedMethod sel dfun
-      let f = fromRational (rationalFromFractionalLit fl) :: Float
+      let lf    = litFloatingFromFractionalLit LitFloat fl
           f_con = noLocA (XExpr (ConLikeTc (RealDataCon floatDataCon)))
           f_lit = noLocA (HsLit noExtField (HsFloatPrim noExtField fl_tc))
-      return (Core.mkConApp floatDataCon [Core.Lit (LitFloating LitFloat (floatToLitFloating f))],
+      return (Core.mkConApp floatDataCon [Core.Lit (LitFloating LitFloat lf)],
               noLocA (HsApp noExtField f_con f_lit))
     else unverified
 

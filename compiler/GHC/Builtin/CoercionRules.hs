@@ -5,7 +5,8 @@ module GHC.Builtin.CoercionRules
   , proveBoxedPairProjection, proveScopedSigmaClosure, proveScopedLambdaClosure
   , proveScopedLambdaEta
   , proveScopedCaseTree
-  , fromNaturalNumRule, proveFromNaturalNum
+  , fromNaturalNumName, fromNaturalNumRule, proveFromNaturalNum
+  , validFromNaturalNumStepWithPlatform
   , classAppMethodRule, proveClassAppMethod
   , classAppSuperRule, proveClassAppSuper
   ) where
@@ -19,6 +20,8 @@ import GHC.Builtin.WiredIn.Types
   , integerIPDataCon, integerISDataCon, integerTy, naturalTy
   , promotedTupleDataCon, tupleTyCon, wordDataCon, wordTy )
 import GHC.Float ( castDoubleToWord64, castFloatToWord32 )
+import GHC.Platform ( Platform, platformInIntRange )
+import GHC.Types.Literal ( litValue, mkLitIntWrap, mkLitWordWrap )
 import GHC.Core (ScopedDictResolution(..), nativeClassSelectorTys, projectUniqueClassDict)
 import GHC.Core.Coercion (classAppCongRule, existsCoRule, matchableAppProjectionRule, mkNomReflCo, mkSymCo)
 import GHC.Core.Coercion.Axiom
@@ -176,26 +179,68 @@ validClassAppSuperStep lhs rhs
   = True
   | otherwise = False
 
+{- Note [Platform-exact FromNaturalNum axiom]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The built-in nominal rule @FromNaturalNum@ proves one reduction step of
+@GHC.Internal.TypeNats.FromNatural target k@ to a promoted literal or
+certified Peano constructor.
+
+For target-word-size-dependent types (@Int@, @Word@, and @Integer@), the
+mapping from @k@ to its promoted representation depends on the target
+platform word size:
+- @Int@ wraps @k@ via @mkLitIntWrap platform k@.
+- @Word@ wraps @k@ via @mkLitWordWrap platform k@.
+- @Integer@ selects @'IS k#@ when @platformInIntRange platform k@ holds
+  and @'IP k#bn@ otherwise.
+
+A platform-independent predicate that accepts both 32-bit and 64-bit
+encodings simultaneously is non-functional and unsound (it could equate
+@'IS 2147483648#@ with @'IP 2147483648#bn@ or two wrapped @Int#@ values).
+Therefore:
+1. 'proveFromNaturalNum' takes the target 'Platform' and validates with
+   'validFromNaturalNumStepWithPlatform', which defines a unique RHS for
+   every @(platform, target, k)@.
+2. Core Lint ('GHC.Core.Lint.lintCoercion') checks every @FromNaturalNum@
+   coercion against the current 'Platform' via
+   'validFromNaturalNumStepWithPlatform'.
+3. 'fromNaturalNumRule''s pure @proves@ function (used by 'coercionKind'
+   without a 'Platform') checks the structural shape only so interface
+   deserialization keeps a single stable rule name (@FromNaturalNum@).
+-}
+
 fromNaturalNumName :: FastString
 fromNaturalNumName = fsLit "FromNaturalNum"
 
--- | Built-in nominal reduction step for FromNatural on a certified Peano type.
+-- | Built-in nominal reduction step for FromNatural on built-in numeric types
+-- and certified Peano types. See Note [Platform-exact FromNaturalNum axiom].
 fromNaturalNumRule :: CoAxiomRule
 fromNaturalNumRule = BuiltInEqRule fromNaturalNumName proves
   where
     proves [Pair lhs _, Pair rhs result]
-      | validFromNaturalNumStep lhs rhs = Just (Pair lhs result)
+      | validFromNaturalNumStepShape lhs rhs = Just (Pair lhs result)
     proves _ = Nothing
 
--- | Produce nominal evidence for one FromNatural step from a certified Num instance.
-proveFromNaturalNum :: Type -> Type -> Maybe Coercion
-proveFromNaturalNum lhs rhs
-  | validFromNaturalNumStep lhs rhs
+-- | Produce nominal evidence for one FromNatural step for the target platform.
+-- See Note [Platform-exact FromNaturalNum axiom].
+proveFromNaturalNum :: Platform -> Type -> Type -> Maybe Coercion
+proveFromNaturalNum platform lhs rhs
+  | validFromNaturalNumStepWithPlatform platform lhs rhs
   = Just (AxiomCo fromNaturalNumRule [mkNomReflCo lhs, mkNomReflCo rhs])
   | otherwise = Nothing
 
-validFromNaturalNumStep :: Type -> Type -> Bool
-validFromNaturalNumStep lhs rhs
+-- | Exact, functional validation of a @FromNaturalNum@ step for the given
+-- target 'Platform'. Every @(platform, target, k)@ admits at most one RHS.
+-- See Note [Platform-exact FromNaturalNum axiom].
+validFromNaturalNumStepWithPlatform :: Platform -> Type -> Type -> Bool
+validFromNaturalNumStepWithPlatform platform = validFromNaturalNumStep (Just platform)
+
+-- | Platform-free structural shape check used only by 'coercionKind'.
+-- Core Lint always runs 'validFromNaturalNumStepWithPlatform' instead.
+validFromNaturalNumStepShape :: Type -> Type -> Bool
+validFromNaturalNumStepShape = validFromNaturalNumStep Nothing
+
+validFromNaturalNumStep :: Maybe Platform -> Type -> Type -> Bool
+validFromNaturalNumStep mb_platform lhs rhs
   | Just (fam_tc, [target, lit_ty]) <- splitTyConApp_maybe lhs
   , nameOccName (tyConName fam_tc) == mkTcOcc "FromNatural"
   , nameModule_maybe (tyConName fam_tc) == Just gHC_INTERNAL_TYPENATS
@@ -210,19 +255,23 @@ validFromNaturalNumStep lhs rhs
       | target `eqType` intTy
       , Just (con_tc, [LitTy (IntPrimTyLit n)]) <- splitTyConApp_maybe rhs_ty
       , isPromotedDataCon_maybe con_tc == Just intDataCon
-      = n == k || (k >= 2^(31 :: Int)
-                   && ((k - n) `rem` (2^(64 :: Int)) == 0 || (k - n) `rem` (2^(32 :: Int)) == 0))
+      = case mb_platform of
+          Just platform -> n == litValue (mkLitIntWrap platform k)
+          Nothing       -> True
       | target `eqType` wordTy
       , Just (con_tc, [LitTy (WordPrimTyLit w)]) <- splitTyConApp_maybe rhs_ty
       , isPromotedDataCon_maybe con_tc == Just wordDataCon
-      = w == k || (k >= 2^(32 :: Int)
-                   && ((k - w) `rem` (2^(64 :: Int)) == 0 || (k - w) `rem` (2^(32 :: Int)) == 0))
+      = case mb_platform of
+          Just platform -> w == litValue (mkLitWordWrap platform k)
+          Nothing       -> True
       | target `eqType` integerTy
       = case splitTyConApp_maybe rhs_ty of
           Just (con_tc, [LitTy (IntPrimTyLit n)])
-            | isPromotedDataCon_maybe con_tc == Just integerISDataCon -> n == k
+            | isPromotedDataCon_maybe con_tc == Just integerISDataCon
+            -> n == k && maybe True (`platformInIntRange` k) mb_platform
           Just (con_tc, [LitTy (BigNatPrimTyLit n)])
-            | isPromotedDataCon_maybe con_tc == Just integerIPDataCon -> n == k && k >= 2^(31 :: Int)
+            | isPromotedDataCon_maybe con_tc == Just integerIPDataCon
+            -> n == k && maybe True (not . (`platformInIntRange` k)) mb_platform
           _ -> False
       | target `eqType` doubleTy
       , Just (con_tc, [LitTy (DoublePrimTyLit w)]) <- splitTyConApp_maybe rhs_ty
