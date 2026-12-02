@@ -1023,20 +1023,24 @@ substNativeIndexBndrUsing
 substNativeIndexBndrUsing subst_ty subst@(Subst in_scope ids tvs cvs) old
   = (Subst (extendInScopeSet in_scope new) ids' tvs cvs, new)
   where
-    old' | isEmptyTypeSubst subst [varType old, idMult old] [] = old
-         | noFreeVarsOfType (varType old), noFreeVarsOfType (idMult old) = old
+    no_change = isEmptyTypeSubst subst [varType old, idMult old] []
+                || (noFreeVarsOfType (varType old) && noFreeVarsOfType (idMult old))
+    old' | no_change = old
          | otherwise = updateIdTypeAndMult (subst_ty subst) old
     new = uniqAway in_scope old'
-    ids' | new == old = delVarEnv ids old
-         | otherwise = extendVarEnv ids old (varToCoreExpr new)
+    ids' | new == old && no_change = delVarEnv ids old
+         | otherwise               = extendVarEnv ids old (varToCoreExpr new)
 
 {- Note [Substituting runtime Id metadata]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 A retained binder's type and multiplicity belong to the source context.
 Substitute them before freshening and before masking the outer Id mapping.
 The binder does not scope over its domain. Install the resulting target Id
-in the in-scope set even when its Unique stays the same. Body occurrences
-then recover its updated metadata. Use the deep operation for deep mapping.
+in the in-scope set even when its Unique stays the same. When the binder
+metadata changes without renaming, also map the old Id to the updated Id in
+the Id substitution environment so deep substitution returns the updated Id
+once instead of substituting its metadata again. Body occurrences then
+recover its updated metadata. Use the deep operation for deep mapping.
 
 For example, substituting a := Bool in a raw binder xs :: [a] must update
 both the binder and its body occurrences to [Bool]. If capture avoidance
