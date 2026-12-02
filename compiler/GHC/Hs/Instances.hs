@@ -658,6 +658,7 @@ deriving instance Data HsTypeGhcPsExt
 deriving instance Data HsTypeLetBind
 deriving instance Data HsTypeLetPair
 deriving instance Data HsTypeLetPat
+deriving instance Data HsTypeQualifier
 deriving instance Data HsTypeCaseAlt
 deriving instance Data HsTypeLamCaseAlt
 deriving instance Data HsTypeGhcRnExt

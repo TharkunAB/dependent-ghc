@@ -116,10 +116,10 @@ import GHC.Tc.Types.Constraint
 import GHC.Tc.Utils.Env
 import GHC.Tc.Utils.TcMType
 import GHC.Tc.Validity
-import GHC.Core.OpenWhnf (EvalFailure(Exhausted, UnsupportedCore))
+import GHC.Core.OpenWhnf (EvalFailure(Exhausted, UnsupportedCore), openDataConFieldTypes)
 import GHC.Tc.Gen.OpenTypeEval (OpenTypeFailure(CannotReduce, HiddenConstructor, InvalidInput, UnavailableDefinition, UnexpectedNeutral),
                                DefinitionFailure(MissingTemplate), instantiateOpenDictMethod, instantiateOpenMethod,
-                               openTypeConstantSignature, openTypeFunctionSignature, observeOpenType,
+                               openTypeConstantSignature, openTypeFunctionSignature, observeOpenTypeWith,
                                openTypeFailureReason, readOpenMethodWorker)
 import GHC.Tc.Gen.SourceTable (recordUnfoldedSourceUses, sourceTableFamilyUse, sourceTableTypeUses, isImportedTableWithoutEquations,
                               sourceCaseKindUse, sourceTableOccurrence, sourceTableReferenceUse, indexedProjectionSource, isSourceConstructorCase, monomorphicEnumCaseArity, sourceCaseVisibleArity, sourceTableOwner, sourcePairBuilderField,
@@ -165,6 +165,7 @@ import qualified GHC.Core as Core
 import GHC.Core.Dependent ( hasNativeDependentExpr )
 import GHC.Core.Predicate ( getClassPredTys_maybe, isCTupleClass )
 import GHC.Core.Type
+import GHC.Core.Utils (exprType)
 import GHC.Core.TyCo.FVs (injectiveVarsOfType)
 import GHC.Core.TyCo.Rep
 import GHC.Core.TyCo.Ppr
@@ -4761,7 +4762,8 @@ tcTermAppInType mode rn_ty exp_kind
            _ -> False
 
     is_local_open_operand env arg =
-      isOpenTypeOperand mode arg || is_type_constructor_app arg || is_local_open_const env arg
+      isTypeLambdaOperand arg || isOpenTypeOperand mode arg
+      || is_type_constructor_app arg || is_local_open_const env arg
 
     is_local_open_const env arg = case unLoc (ignoreParens arg) of
       HsTyVar _ NotPromoted (L _ (WithUserRdr _ nm)) ->
@@ -4797,6 +4799,7 @@ tcTermAppInType mode rn_ty exp_kind
       HsKindSig _ t _              -> is_type_operand env t
       HsOpTy _ l op r              -> all (is_type_operand env) [l, op, r]
       HsStarTy _                   -> True
+      XHsType HsTypeLambdaQuoteRn{} -> True
       _ -> isOpenTypeOperand mode arg || isClosedConTypeOperand arg
 
     retained_identity_operand arg
@@ -5321,7 +5324,17 @@ tcTryOpenTypeCall mode name fun (tvs, domains, result_tpl, wrap) exp_ty_args arg
     else do
       let applied = wrap (foldl' Core.App (Core.Var fun) (map Core.Type ty_args))
           needs_indexed = any tyHasRetainedCon (result_kind : map typeKind operands)
-      fmap (, result_kind) <$> tcObserveOpenTypeCall local needs_indexed applied result_kind operands
+      checked <- zipWithM reflect_callback args operands
+      fmap (, result_kind) <$>
+        tcObserveOpenTypeCallWith local needs_indexed applied result_kind checked
+  where
+    reflect_callback arg operand
+      | isTypeLambdaOperand arg = do
+          mb_core <- setSrcSpanA (getLoc arg) $
+            tryTcDiscardingErrs' (\_ _ -> isJust) (pure Nothing) (pure Nothing)
+              (tcTypeLambdaValue name operand)
+          pure (maybe (Left operand) Right mb_core)
+      | otherwise = pure (Left operand)
 
 -- | Report whether a type mentions a boxed datatype with a promoted retained constructor.
 tyHasRetainedCon :: Type -> Bool
@@ -5512,9 +5525,14 @@ tcOpenTypeContext mode name = do
 -- | Observe checked operands and record every definition used for readback.
 tcObserveOpenTypeCall :: Bool -> Bool -> Core.CoreExpr -> Kind -> [Type]
                       -> TcM (Either OpenTypeFailure Type)
-tcObserveOpenTypeCall local indexed instantiated result_kind operands = do
+tcObserveOpenTypeCall local indexed instantiated result_kind operands =
+  tcObserveOpenTypeCallWith local indexed instantiated result_kind (map Left operands)
+
+tcObserveOpenTypeCallWith :: Bool -> Bool -> Core.CoreExpr -> Kind -> [Either Type Core.CoreExpr]
+                          -> TcM (Either OpenTypeFailure Type)
+tcObserveOpenTypeCallWith local indexed instantiated result_kind operands = do
   env <- getGblEnv
-  outcome <- observeOpenType local indexed instantiated result_kind operands
+  outcome <- observeOpenTypeWith local indexed instantiated result_kind operands
   case outcome of
     Left reason -> return (Left reason)
     Right (result, used, constructors) -> do
@@ -5683,8 +5701,83 @@ data ClosedCallTree
   | ClosedBoundary (LHsType GhcRn) Kind
   | CheckedBoundary ClosedCallValue
   | ClosedCallback SrcSpan Id Type
+  | ClosedTypeCallback SrcSpan Name Type
   | ClosedFamilyApplication SrcSpan Name TyCon [Kind] [Kind] Kind [ClosedCallTree]
   | ClosedApplication SrcSpan Id [(TyVar, Type)] [Type] [Type] Kind [ClosedCallTree]
+
+-- | Recognize the syntactically checked callback accepted by the bridge.
+isTypeLambdaOperand :: LHsType GhcRn -> Bool
+isTypeLambdaOperand arg = case unLoc (ignoreParens arg) of
+  XHsType HsTypeLambdaQuoteRn{} -> True
+  HsKindSig _ operand _ -> isTypeLambdaOperand operand
+  _ -> False
+
+-- | Reflect a constructor-producing type lambda as an ordinary function.
+-- See Note [Type lambda operands of term calls].
+tcTypeLambdaValue :: Name -> Type -> TcM (Maybe Core.CoreExpr)
+tcTypeLambdaValue owner callback = runMaybeT $ do
+  let kind = typeKind callback
+      (_, arrows, result) = splitFunTys kind
+      domains = map scaledThing arrows
+  guard (not (null domains) && kind `tcEqType` foldr mkVisFunTyManyU result domains
+         && all isNativeOpaqueValueType (result : domains))
+  binders <- forM domains $ \domain -> lift $ do
+    tv <- newSysName (mkTyVarOcc "$type_lambda_arg")
+    v <- mkSysLocalM (fsLit "$type_lambda_arg") ManyTy domain
+    pure (mkTyVar tv domain, v)
+  let env = mkVarEnv binders
+      applied = mkAppTys callback (mkTyVarTys (map fst binders))
+  body_ty <- lift $ do
+    loc <- getCtLocM AnnOrigin Nothing
+    reductionReducedType <$> tcRewriteFamilyAxioms loc applied
+  body <- reflect env body_ty
+  let function = foldr (Core.Lam . snd) body binders
+  guard (exprType function `tcEqType` kind)
+  pure function
+  where
+    reflect env ty
+      | Just tv <- getTyVar_maybe ty, Just v <- lookupVarEnv env tv =
+          pure (Core.Var v)
+      | noFreeVarsOfType ty = MaybeT (tcDecodeClosedCallOperand owner ty)
+      | Just (con, args) <- splitPromotedDataConApp ty
+      , Just (parent, parameters) <- splitTyConApp_maybe (typeKind ty)
+      , parent == dataConTyCon con, isBoxedDataTyCon parent
+      , dataConUserTyVars con == dataConUnivTyVars con
+      , Just field_kinds <- openDataConFieldTypes con parameters
+      , let (prefix, fields) = splitAt (length parameters) args
+      , equalLength prefix parameters, and (zipWith tcEqType prefix parameters)
+      , equalLength fields field_kinds
+      , and (zipWith (tcEqType . typeKind) fields field_kinds) = do
+          rdr <- lift (tcg_rdr_env <$> getGblEnv)
+          guard (isBuiltInSyntax (dataConName con) || isJust (lookupGRE_Name rdr (dataConName con)))
+          values <- traverse (reflect env) fields
+          let worker = Core.Var (dataConWorkId con)
+          pure (Core.mkApps worker (map Core.Type parameters ++ values))
+      | otherwise = mzero
+
+{- Note [Type lambda operands of term calls]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A term such as concatMap demands the list returned by its callback.
+Readback can retain an opaque callback application in a result type, but
+cannot use that application's head as a runtime list constructor.
+
+The checker has already built a checked family for an inline type lambda.
+Apply that family to fresh rigid variables under the nominal rewriter.
+Reflect the result only when it is a constructor value with the same
+ordinary, lazy field representation used by the open observer. A bound
+variable reflects as the corresponding runtime argument. Ground values
+reuse the closed operand decoder. This yields a typed Core lambda whose
+body does not inspect the callback arguments. A stuck family application
+does not meet these checks.
+
+Open calls try this reflection after checking the type lambda. Discard a
+failed reflection and keep the original operand. The function can ignore
+that operand or return a symbolic application of it.
+
+The enclosing term call still selects its ordinary dictionaries, checks
+body availability and records the evidence of the closed call. In
+particular, constructors used to reflect an operand must be in scope.
+-}
 
 closedCallArityError :: Name -> [Type] -> [LHsType GhcRn] -> TcM a
 closedCallArityError name domains args =
@@ -5828,6 +5921,10 @@ tcPlanClosedTree mode ordinary hint root arguments = do
       | otherwise = pure (Just expected)
 
     collect_arg deferred_ref outer_call is_unary name raw_dom arg expected
+      | ordinary, isTypeLambdaOperand arg
+      = setSrcSpanA (getLoc arg) $ do
+          checked <- tcCheckUnmatchableOperand mode arg expected
+          return (ClosedTypeCallback (getLocA arg) name checked)
       | ordinary, Just (loc, rdr, child) <- bareClosedCallback arg
       = setSrcSpan loc $ do
           callback <- tcClosedCallback rdr child
@@ -6008,6 +6105,12 @@ tcPlanClosedTree mode ordinary hint root arguments = do
           failWithTc (TcRnClosedTypeEval (getName fun)
             "A closed callback must have an ordinary function type without constraints.")
       return (ClosedCallback loc fun checked)
+    verify _ (ClosedTypeCallback loc owner ty) = setSrcSpan loc $ do
+      checked <- liftZonkM (zonkTcType ty)
+      unless (noFreeVarsOfType checked && isTyFamFree (typeKind checked)) $
+        failWithTc (TcRnClosedTypeEval owner
+          "A type lambda in a closed call must have a fully determined kind and no free operands.")
+      return (ClosedTypeCallback loc owner checked)
     verify _ tree@CheckedBoundary{} = return tree
     verify _ ClosedBoundary{} = panic "tcPlanClosedTree: unprepared boundary"
     verify _ (ClosedApplication loc fun vars constraints inputs result children) = setSrcSpan loc $ do
@@ -6055,6 +6158,12 @@ tcPlanClosedTree mode ordinary hint root arguments = do
     prepare (ClosedCallback loc fun ty) = setSrcSpan loc $ do
       core <- tcPrepareClosedFunctionValue fun ty
       return (OrdinaryClosedCall loc (getName fun) (return core))
+    prepare (ClosedTypeCallback loc owner ty) = setSrcSpan loc $ do
+      callback <- tcTypeLambdaValue owner ty
+      case callback of
+        Just core -> return (OrdinaryClosedCall loc owner (return core))
+        Nothing -> failWithTc (TcRnClosedTypeEval owner
+          "The type lambda must construct an ordinary value from its operands without inspecting them.")
     prepare (CheckedBoundary value) = return value
     prepare (ClosedLiteral name arg literal) = setSrcSpanA (getLoc arg) $ do
       loc <- getSrcSpanM
@@ -6399,6 +6508,7 @@ closedOperandStaging :: [LHsType GhcRn] -> TcM (Maybe Bool)
 closedOperandStaging = runMaybeT . fmap or . traverse contains_staged_call
   where
     contains_staged_call operand
+      | isTypeLambdaOperand operand = return True
       | Just _ <- bareClosedCallback operand = return True
       | Just (_, _, head_name, args) <- nestedClosedCall operand = do
           children <- traverse contains_staged_call args

@@ -2,7 +2,7 @@ module GHC.Tc.Gen.OpenTypeEval
   ( OpenTypeFailure(..)
   , DefinitionFailure(MissingTemplate)
   , openTypeFailureReason
-  , observeOpenType
+  , observeOpenType, observeOpenTypeWith
   , instantiateOpenTypeFunction
   , openTypeFunctionSignature
   , openTypeConstantSignature
@@ -116,8 +116,15 @@ observeOpenType :: Bool -- ^ Local-call flag passed to 'openReadbackM'.
                 -> Bool -- ^ Check known indexed constructor cases.
                 -> CoreExpr -> Kind -> [Type]
                 -> TcM (Either OpenTypeFailure (Type, [(Name, Maybe Name)], NameSet))
-observeOpenType local_call indexed instantiated result_kind operands
-  | Just init_args <- traverse checkedOperand operands = do
+observeOpenType local_call indexed instantiated result_kind operands =
+  observeOpenTypeWith local_call indexed instantiated result_kind (map Left operands)
+
+-- | In addition to ordinary type operands, accept checked Core callbacks.
+-- The caller supplies only callbacks reflected from a checked type lambda.
+observeOpenTypeWith :: Bool -> Bool -> CoreExpr -> Kind -> [Either Type CoreExpr]
+                    -> TcM (Either OpenTypeFailure (Type, [(Name, Maybe Name)], NameSet))
+observeOpenTypeWith local_call indexed instantiated result_kind operands
+  | Just init_args <- traverse (either checkedOperand (Just . OpenKnownFun)) operands = do
       first_outcome <- runAttempt init_args
       case first_outcome of
         Left failure | is_callback_blocked failure -> do
@@ -386,7 +393,7 @@ observeOpenType local_call indexed instantiated result_kind operands
     freshSymbol kind = do
       unique <- newUnique
       pure (mkSysLocal (fsLit "open-type-operand") unique manyDataConTy kind)
-observeOpenType _ _ _ _ _ = pure (Left InvalidInput)
+observeOpenTypeWith _ _ _ _ _ = pure (Left InvalidInput)
 
 {- Note [Type operands of open calls]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

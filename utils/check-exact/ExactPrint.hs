@@ -49,10 +49,10 @@ import GHC.Data.FastString
 import qualified GHC.Data.Strict as Strict
 import GHC.Hs.Decls.Overlap (OverlapMode(..))
 import GHC.Hs.Type
-  ( HsTypeGhcPsExt(HsTypeLambda, HsTypeLet, HsTypeCase, HsTypeCaseAlias, HsTypeCaseHead,
+  ( HsTypeGhcPsExt(HsTypeRange, HsTypeListComp, HsTypeLambda, HsTypeLet, HsTypeCase, HsTypeCaseAlias, HsTypeCaseHead,
                    HsTypeExists, HsTypeSome, HsTypeLetProductCheck, HsTypeLambdaCheck,
                    HsTypeIf, HsTypeSectionL, HsTypeSectionR, HsTypeLamCase)
-  , HsTypeCaseAlt(..), HsTypeLamCaseAlt(..), HsTypeLetBind(..), HsTypeLetPair(..), HsTypeLetPat(..)
+  , HsTypeQualifier(..), HsTypeCaseAlt(..), HsTypeLamCaseAlt(..), HsTypeLetBind(..), HsTypeLetPair(..), HsTypeLetPat(..)
   )
 import GHC.TypeLits
 import GHC.Types.ForeignCall
@@ -4097,6 +4097,21 @@ instance ExactPrint (HsType GhcPs) where
   exact (HsDocTy an ty doc) = do
     ty' <- markAnnotated ty
     return (HsDocTy an ty' doc)
+  exact (XHsType (HsTypeRange (open, dots, close) first next end)) = do
+    open' <- markEpToken open
+    first' <- markAnnotated first
+    next' <- traverse (\(commaTok, n) -> (,) <$> markEpToken commaTok <*> markAnnotated n) next
+    dots' <- markEpToken dots
+    end' <- markAnnotated end
+    close' <- markEpToken close
+    return (XHsType (HsTypeRange (open', dots', close') first' next' end'))
+  exact (XHsType (HsTypeListComp (open, bar, close) body quals)) = do
+    open' <- markEpToken open
+    body' <- markAnnotated body
+    bar' <- markEpToken bar
+    quals' <- traverse markAnnotated quals
+    close' <- markEpToken close
+    return (XHsType (HsTypeListComp (open', bar', close') body' quals'))
   exact (XHsType (HsTypeLambda (lam, arr) binders body)) = do
     lam' <- markEpToken lam
     binders' <- mapM markAnnotated binders
@@ -4352,6 +4367,13 @@ instance ExactPrint (HsSigType GhcPs) where
     return (HsSig a bndrs' ty')
 
 -- ---------------------------------------------------------------------
+
+instance ExactPrint HsTypeQualifier where
+  getAnnotationEntry = const NoEntryVal
+  setAnnotationAnchor q _ _ _ = q
+  exact (HsTypeGenerator pat tok xs) =
+    HsTypeGenerator <$> markAnnotated pat <*> markEpUniToken tok <*> markAnnotated xs
+  exact (HsTypeGuard guard) = HsTypeGuard <$> markAnnotated guard
 
 instance ExactPrint HsTypeCaseAlt where
   getAnnotationEntry = const NoEntryVal
