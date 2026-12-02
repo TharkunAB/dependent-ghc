@@ -2337,18 +2337,26 @@ cvtPatSynSigTy ty
   , Just (_, exis, provs, body) <- invisible_forall inner
   = if null exis && null provs
     then cvtSigType (with_annotation outer_ma (ForallT univs reqs body))
-    else do { ma' <- traverse cvtKind outer_ma
-            ; univs' <- cvtTvs univs
-            ; inner' <- cvtType inner
-            ; reqs' <- cvtContext funPrec reqs
-            ; body' <- returnLA (HsQualTy noExtField reqs' inner')
-              -- Keep the required-context separator even when it is empty.
-              -- Otherwise the existential group becomes universal.
-            ; let outer | null univs = mkHsOuterImplicit
-                        | otherwise = (mkHsOuterExplicit noAnn univs') { hso_matchability = ma' }
-            ; returnLA (HsSig noExtField outer body') }
+    else cvt_with_sep outer_ma univs reqs inner
+  | Just (outer_ma, univs, reqs, inner) <- invisible_forall ty
+  , is_vis_patsyn_inner inner
+  = cvt_with_sep outer_ma univs reqs inner
   | otherwise = cvtSigType ty
   where
+    cvt_with_sep outer_ma univs reqs inner = do
+      ma' <- traverse cvtKind outer_ma
+      univs' <- cvtTvs univs
+      inner' <- cvtType inner
+      reqs' <- cvtContext funPrec reqs
+      body' <- returnLA (HsQualTy noExtField reqs' inner')
+      -- Keep the required-context separator even when it is empty.
+      -- Otherwise the existential group becomes universal.
+      let outer | null univs = mkHsOuterImplicit
+                | otherwise = (mkHsOuterExplicit noAnn univs') { hso_matchability = ma' }
+      returnLA (HsSig noExtField outer body')
+    is_vis_patsyn_inner (ForallVisT _ _) = True
+    is_vis_patsyn_inner (ForallMatchT _ (ForallVisT _ _)) = True
+    is_vis_patsyn_inner _ = False
     invisible_forall (ForallT tvs ctxt body) = Just (Nothing, tvs, ctxt, body)
     invisible_forall (ForallMatchT ma (ForallT tvs@(_ : _) ctxt body)) =
       Just (Just ma, tvs, ctxt, body)
