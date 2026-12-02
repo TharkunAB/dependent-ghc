@@ -292,7 +292,6 @@ dsExpr :: HsExpr GhcTc -> DsM CoreExpr
 dsExpr e@(HsVar {})                 = dsApp e
 dsExpr e@(HsApp {})                 = dsApp e
 dsExpr e@(HsAppType {})             = dsApp e
-dsExpr e@(HsAppRetained {})         = dsApp e
 
 dsExpr (HsHole (_, (HER ref _ _))) = dsEvTerm =<< readMutVar ref
       -- See Note [Holes in expressions] in GHC.Tc.Types.Constraint.
@@ -313,9 +312,10 @@ dsExpr (HsQualLit _ lit)
 
 dsExpr e@(XExpr ext_expr_tc)
   = case ext_expr_tc of
-      HsRecSelTc {} -> dsApp e
-      WrapExpr {}   -> dsApp e
-      ConLikeTc {}  -> dsApp e
+      HsRecSelTc {}    -> dsApp e
+      WrapExpr {}      -> dsApp e
+      ConLikeTc {}     -> dsApp e
+      RetainedAppTc {} -> dsApp e
 
       ExpandedThingTc (HSE _ e) -> dsLExpr e
 
@@ -808,7 +808,7 @@ ds_app (HsApp _ fun arg) hs_args core_args
 
 ds_app (HsAppType arg_ty fun _) hs_args core_args
   = ds_lapp fun hs_args (Type arg_ty : core_args)
-ds_app (HsAppRetained _ fun arg) hs_args core_args
+ds_app (XExpr (RetainedAppTc _ _ fun arg)) hs_args core_args
   = do { core_arg <- unsetGOptM Opt_EnableRewriteRules (dsLExpr arg)
          -- See Note [Desugaring retained operands]
        ; ds_lapp fun (arg : hs_args) (core_arg : core_args) }

@@ -604,7 +604,6 @@ tcExpr :: HsExpr GhcRn
 --   - HsOverLit       overloaded literals
 --   - HsApp           value applications
 --   - HsAppType       type applications
---   - HsAppRetained   explicit invisible retained applications
 
 -- These constructors are the union of
 --   - ones taken apart by GHC.Tc.Gen.Head.splitHsApps
@@ -618,7 +617,6 @@ tcExpr e@(HsVar {})              res_ty = tcApp e e [] res_ty
 tcExpr e@(ExprWithTySig {})      res_ty = tcApp e e [] res_ty
 tcExpr e@(XExpr (HsRecSelRn{}))  res_ty = tcApp e e [] res_ty
 tcExpr e@(HsAppType {})          res_ty = tcCollectApp e res_ty
-tcExpr e@(HsAppRetained {})      res_ty = tcCollectApp e res_ty
 tcExpr e@(HsApp {})              res_ty = tcCollectApp e res_ty
 tcExpr e@(XExpr (ExpandedThingRn (HSE (ExprCtxt HsGetField{}) _))) res_ty
                                         = tcCollectApp e res_ty
@@ -1902,7 +1900,7 @@ tcNativeLet original (L loc (HsValBinds ann (XValBindsLR (HsVBG groups sigs)))) 
                 lambda = wrapGenSpan (HsLam noAnn LamSingle matches)
             fun <- tcWithSourceLetView binder index (tcCheckMonoExprNC lambda signature)
             let result_ty = applyTypeToArgs signature [checked]
-                app = HsAppRetained (DepFunVisible, result_ty) fun argument
+                app = XExpr (RetainedAppTc DepFunVisible result_ty fun argument)
             tcWrapResult (unLoc body) app result_ty (Check expected)
     candidate :: LHsExpr GhcRn -> MaybeT TcM Core.CoreExpr
     candidate (L _ expr) = case expr of

@@ -1036,12 +1036,6 @@ zonkExpr (HsAppType ty e t)
        return (HsAppType new_ty new_e t)
        -- NB: the type is an HsType; can't zonk that!
 
-zonkExpr (HsAppRetained (vis, ty) fun arg)
-  = do new_ty <- zonkTcTypeToTypeX ty
-       new_fun <- zonkLExpr fun
-       new_arg <- zonkLExpr arg
-       return (HsAppRetained (vis, new_ty) new_fun new_arg)
-
 zonkExpr (HsTypedBracket hsb_tc body)
   = (\x -> HsTypedBracket x body) <$> zonkBracket hsb_tc
 
@@ -1170,6 +1164,12 @@ zonkExpr (XExpr (NativeExistsPack schema witness payload))
        ; witness' <- zonkTcTypeToTypeX witness
        ; payload' <- zonkLExpr payload
        ; return (XExpr (NativeExistsPack schema' witness' payload')) }
+
+zonkExpr (XExpr (RetainedAppTc vis ty fun arg))
+  = do { new_ty <- zonkTcTypeToTypeX ty
+       ; new_fun <- zonkLExpr fun
+       ; new_arg <- zonkLExpr arg
+       ; return (XExpr (RetainedAppTc vis new_ty new_fun new_arg)) }
 
 zonkExpr (XExpr (NativeExistsUnpack witness payload result_ty package body))
   = do { result_ty' <- zonkTcTypeToTypeX result_ty

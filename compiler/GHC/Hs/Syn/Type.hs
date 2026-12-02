@@ -118,7 +118,6 @@ hsExprType (HsQualLit _ lit) = case lit of
 hsExprType (HsLam _ _ (MG { mg_ext = match_group })) = matchGroupTcType match_group
 hsExprType (HsApp _ f _) = funResultTy $ lhsExprType f
 hsExprType (HsAppType x f _) = piResultTy (lhsExprType f) x
-hsExprType (HsAppRetained (_, ty) _ _) = ty
 hsExprType (OpApp v _ _ _) = dataConCantHappen v
 hsExprType (NegApp _ _ se) = syntaxExpr_wrappedFunResTy se
 hsExprType (HsPar _ e) = lhsExprType e
@@ -171,6 +170,7 @@ hsExprType (HsFunArr x _ _ _) = dataConCantHappen x
 hsExprType (XExpr (WrapExpr wrap e)) = hsWrapperType wrap $ hsExprType e
 hsExprType (XExpr (ExpandedThingTc (HSE _ e)))  = lhsExprType e
 hsExprType (XExpr (NativeExistsPack schema _ _)) = schema
+hsExprType (XExpr (RetainedAppTc _ ty _ _)) = ty
 hsExprType (XExpr (NativeExistsUnpack _ _ result_ty _ _)) = result_ty
 hsExprType (XExpr (NativeCaseAlias _ _ _ result_ty _)) = result_ty
 hsExprType (XExpr (NativeLetAlias _ _ _ _ result_ty _)) = result_ty

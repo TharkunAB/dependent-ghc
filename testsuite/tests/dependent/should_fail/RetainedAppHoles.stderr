@@ -174,16 +174,3 @@ RetainedAppHoles.hs:56:41: error: [GHC-88464]
         Zero :: Nat
         m :: Nat
 
-RetainedAppHoles.hs:63:28: error: [GHC-88464]
-    • Found hole: _ :: Nat
-    • In the first argument of ‘invisId’, namely ‘_’
-      In the expression: invisId @{_}
-      In an equation for ‘useInvisHole’: useInvisHole m = invisId @{_}
-    • Relevant bindings include
-        m :: Nat (bound at RetainedAppHoles.hs:63:14)
-        useInvisHole :: foreach (m :: Nat) -> plus m Zero :~: m
-          (bound at RetainedAppHoles.hs:63:1)
-      Valid hole fits include
-        Zero :: Nat
-        m :: Nat
-

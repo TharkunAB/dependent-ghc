@@ -3719,8 +3719,6 @@ instance Diagnostic TcRnMessage where
       -> [suggestExtension LangExt.TypeApplications]
     TcRnRetainedQuantificationNotImplemented{}
       -> noHints
-    TcRnRetainedQuantificationError RetainedArgumentExtension
-      -> [UnknownHint (text "Perhaps you intended to use the" <+> quotes (text "DependentTypes") <+> text "extension")]
     TcRnRetainedQuantificationError{}
       -> noHints
     TcRnInvalidRecordField{}
@@ -3862,11 +3860,6 @@ pprRetainedQuantificationError reason = case reason of
            <+> text "before the" <+> quotes (text "foreach") <> comma
            <+> text "or" <+> quotes (text "forall" <+> ppr tv <> dot)
            <+> text "after its binders." ]
-  RetainedArgumentExtension ->
-    text "Illegal explicit retained argument."
-  RetainedExplicitArgument ty ->
-    vcat [ text "An explicit retained argument requires an invisible retained binder."
-         , text "The function has type:" <+> ppr ty ]
   RetainedUnsupportedDomain ty
     | isLiftedTypeKind ty ->
       vcat [ text "A retained binder with domain" <+> quotes (text "Type")
