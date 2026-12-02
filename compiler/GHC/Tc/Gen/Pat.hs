@@ -1505,7 +1505,8 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
         ; (wrap, ctxt_res_tys, univ_ty_args, ex_ty_args, val_arg_pats, late_ty_args) <-
             if has_rep_binders
             then setSrcSpanA con_span $
-              do { unless (all isTyVar ex_tvs && (null eq_spec || (null ex_tvs && null theta))
+              do { unless (all isTyVar ex_tvs
+                           && (not (dataConHasRetainedResult data_con) || (null ex_tvs && null theta))
                            && rep_binders `equalLength` arg_tys
                            && not (pe_lazy penv) && not (inPatBind penv)) bad_pkg_pat
                  ; unless (null ex_tvs && null eq_spec && null theta
