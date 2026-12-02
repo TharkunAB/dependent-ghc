@@ -53,6 +53,7 @@ import GHC.CoreToIface
 import GHC.Core
 import GHC.Core.Class
 import GHC.Core.Coercion.Axiom
+import GHC.Core.DataCon (classDataCon)
 import GHC.Core.Dependent (hasExistentialExpr, hasNativeDepFunType, hasNativeDependentProgram, hasRetainedRuleHead)
 import GHC.Core.FVs (exprFreeVars)
 import GHC.Core.InstEnv
@@ -62,7 +63,7 @@ import GHC.Core.Predicate (classMethodInstTy, getClassPredTys_maybe)
 import GHC.Core.RoughMap ( RoughMatchTc(..) )
 import GHC.Core.Type (splitTyConApp_maybe)
 
-import GHC.Builtin.Names (ioTyConKey)
+import GHC.Builtin.KnownKeys (ioTyConKey)
 
 import GHC.Driver.Config.HsToCore.Usage
 import GHC.Driver.Env
