@@ -468,3 +468,7 @@ test('NativeOpenCharReadbackWrong',
 test('NativeOpenCharReadbackHidden',
      extra_files(['../should_run/NativeOpenCharReadbackProvider.hs']),
      multimod_compile_fail, ['NativeOpenCharReadbackHidden', '-XGHC2024 -O0 -v0'])
+test('NativeOpenCharPairWrong',
+     [extra_files(['../should_run/NativeOpenCharReadbackProvider.hs']),
+      grep_errmsg(r'(GHC-[0-9]{5})', [1])],
+     multimod_compile_fail, ['NativeOpenCharPairWrong', '-XGHC2024 -O0 -v0'])

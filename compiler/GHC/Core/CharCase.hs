@@ -6,6 +6,7 @@ module GHC.Core.CharCase (
     certResultType,
     certDefault,
     charCaseResultType,
+    boxedCharResult,
     certify,
     Failure (..),
 ) where
@@ -191,6 +192,14 @@ checkAlternatives result lifted unboxed known (Alt DEFAULT [] body : alts) = do
     go _ _ = Left InvalidAlternative
 checkAlternatives _ _ _ _ _ = Left AbsentDefault
 
+-- | Reify a character from the exact boxed Core literal.
+boxedCharResult :: Type -> CoreExpr -> Maybe Type
+boxedCharResult expected (App (Var worker) (Lit (LitChar value)))
+    | expected `eqType` charTy
+    , worker == dataConWorkId charDataCon
+    = Just (mkCharLitTy value)
+boxedCharResult _ _ = Nothing
+
 -- | Reify a closed constructor tree or character literal with no computation.
 literalResult :: Type -> CoreExpr -> Maybe Type
 literalResult expected (Let (NonRec binder _) rest)
@@ -198,11 +207,8 @@ literalResult expected (Let (NonRec binder _) rest)
     , isLiftedTypeKind (typeKind (varType binder))
     , not (binder `elemVarSet` exprFreeVars rest)
     = literalResult expected rest
-literalResult expected (App (Var worker) (Lit (LitChar value)))
-    | expected `eqType` charTy
-    , worker == dataConWorkId charDataCon
-    = Just (mkCharLitTy value)
 literalResult expected expr
+    | Just literal <- boxedCharResult expected expr = Just literal
     | (Var worker, raw_args) <- collectArgs expr
     , Just dc <- isDataConWorkId_maybe worker = do
         let tc    = dataConTyCon dc

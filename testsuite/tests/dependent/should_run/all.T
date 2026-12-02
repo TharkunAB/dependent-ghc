@@ -530,4 +530,5 @@ test('NativeOpenCharReadback', extra_files(['NativeOpenCharReadbackProvider.hs']
 test('NativeOpenCharReadbackO2',
      [extra_files(['NativeOpenCharReadback.hs', 'NativeOpenCharReadbackProvider.hs']),
       use_specs({'stdout': 'NativeOpenCharReadback.stdout'})],
-     multimod_compile_and_run, ['NativeOpenCharReadback', '-XGHC2024 -O2 -dcore-lint -dstg-lint'])
+     multimod_compile_and_run,
+     ['NativeOpenCharReadback', '-XGHC2024 -O2 -dcore-lint -dstg-lint -fomit-interface-pragmas -fno-write-if-simplified-core'])

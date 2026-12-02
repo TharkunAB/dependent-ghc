@@ -788,7 +788,11 @@ When open evaluation returns a ``Char`` literal, GHC reads it back as the
 same type-level literal. For example, a function exported with its body as
 ``mark (..)`` and defined as ``mark _ = 'x'`` at type ``Bool -> Char`` lets
 a client prove ``mark b :~: 'x'`` for a rigid ``b :: Bool``. The evaluator
-can read this result without inspecting ``b``.
+can read this result without inspecting ``b``. GHC also records a checked
+equation for a boxed pair that returns a copied argument and a ``Char``
+literal in either order. For example, export ``tag (..)`` and define
+``tag b = (b, 'x')`` at type ``Bool -> (Bool, Char)``. A client that imports
+``tag (..)`` can prove ``tag b :~: '(b, 'x')`` without an interface unfolding.
 
 GHC also evaluates closed ground calls to ordinary functions at compile time
 during type checking::

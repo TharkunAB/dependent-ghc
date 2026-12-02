@@ -52,7 +52,8 @@ import GHC.Builtin.WiredIn.Types
   , unboxedUnitTy, unitDataConId, unmatchableDataConTy )
 import GHC.Core (CoreRule(..), isAutoRule, maybeUnfoldingTemplate, ruleActivation)
 import qualified GHC.Core as Core
-import GHC.Core.CharCase (certDefault, certOwner, certResultType, certRows, certify, charCaseResultType)
+import GHC.Core.CharCase
+  (boxedCharResult, certDefault, certOwner, certResultType, certRows, certify, charCaseResultType)
 import GHC.Core.Class (Class, classAllSelIds, classMethods, className, classSCSelIds, classSCTheta, classTyCon, classTyVars)
 import GHC.Core.Coercion
   ( abstractNativeIndices, coercionLKind, coercionRKind, coercionRole, hasCoercionHole
@@ -5633,8 +5634,8 @@ pairBuilderType ty = do
            body `eqType` foldr mkVisFunTyManyU result domains && all (isLiftedTypeKind . typeKind) domains)
     (\bs -> (bs, domains, result, left, right)) <$> traverse liftedSourceBinder telescope
 
-checkedPairBuilder :: Id -> Core.CoreExpr -> Maybe (TcM (Maybe (Id, TyCon), [TyCon]))
-checkedPairBuilder owner rhs = do
+checkedPairBuilder :: Bool -> Id -> Core.CoreExpr -> Maybe (TcM (Maybe (Id, TyCon), [TyCon]))
+checkedPairBuilder char_tables owner rhs = do
     guard (exprType rhs `eqType` varType owner)
     (tvs, domains, result, left, right) <- pairBuilderType (exprType rhs)
     (signature, _, _, _, _) <- pairBuilderType (varType owner)
@@ -5653,21 +5654,25 @@ checkedPairBuilder owner rhs = do
         complete_poly other = not (null tvs) && all (polySourceType types) (result : domains) && purePairField other
         parameters = zipWith (\v (Bndr _ vis) -> Bndr v (NamedTCB vis)) types signature
         name = idName owner
-        copiedPair known side opaque_kind occ = do
+        copiedPair known side other_kind occ other = do
           args <- forM domains (freshSysTyVar "arg")
           let binders = parameters ++ mkAnonTyConBinders args; vars = types ++ args; lhs = mkTyVarTys vars
               selected = maybe (panic "checkedPairBuilder") mkTyVarTy (lookup known (zip terms args))
-          field_nm <- newImplicitBinder name occ
-          let field = mkFamilyTyCon field_nm (mkTyConKindWithMatchability unmatchableDataConTy binders opaque_kind)
-                        binders 0 opaque_kind Nothing (ClosedTypeFamilyTyCon (CTF Nothing)) Nothing NotInjective
-              pair_fs = pickLR side ([selected, mkTyConApp field lhs], [mkTyConApp field lhs, selected])
+          (other_ty, fields) <- case boxedCharResult other_kind other of
+            Just literal | char_tables -> pure (literal, [])
+            _ -> do
+              field_nm <- newImplicitBinder name occ
+              let field = mkFamilyTyCon field_nm (mkTyConKindWithMatchability unmatchableDataConTy binders other_kind)
+                            binders 0 other_kind Nothing (ClosedTypeFamilyTyCon (CTF Nothing)) Nothing NotInjective
+              pure (mkTyConApp field lhs, [field])
+          let pair_fs = pickLR side ([selected, other_ty], [other_ty, selected])
               pair = mkTyConApp (promotedTupleDataCon Boxed 2) ([left, right] ++ pair_fs)
           table <- makeSourceFamily name binders result
                      [\_ -> mkCoAxBranch vars [] [] lhs pair (map (const Nominal) vars) (nameSrcSpan name)]
-          pure (Just (owner, table), [field])
+          pure (Just (owner, table), fields)
     pure $ case (input x, input y) of
-      (Just v, Nothing) | not (complete_poly y) -> copiedPair v CLeft right mkSourceSndOcc
-      (Nothing, Just v) | not (complete_poly x) -> copiedPair v CRight left mkSourceFstOcc
+      (Just v, Nothing) | not (complete_poly y) -> copiedPair v CLeft right mkSourceSndOcc y
+      (Nothing, Just v) | not (complete_poly x) -> copiedPair v CRight left mkSourceFstOcc x
       _ -> pure (Nothing, [])
 
 sourcePairBuilderField :: TyCon -> Maybe (LeftOrRight, Int)
@@ -7882,7 +7887,7 @@ sourceCaseTables nominal_owners binds = do
 -- functions.
 data CaseTableScope = CaseTableScope
   { cts_public     :: TyCon -> Bool -- ^ The datatypes that a table can mention.
-  , cts_characters :: Bool          -- ^ Certify functions with a 'Char' result.
+  , cts_characters :: Bool          -- ^ Certify 'Char' cases and literal pair fields.
   , cts_final_core :: Bool          -- ^ The Core is the final Core of the module.
   , cts_structural :: Bool          -- ^ Certify structural and partial cases.
   , cts_changed    :: Maybe (Id -> Bool)
@@ -8056,7 +8061,7 @@ caseTablesFromCore scope callee nominal_owners owners = do
     let isEnumBinRow (CompiledCoreRow [PatCon{}, PatVar{}] r) = case r of { RhsVar{} -> True; RhsCon _ _ [] -> True; _ -> False }
         isEnumBinRow _ = False
         certifyRoot (o, rhs)
-          | Just build <- checkedPairBuilder o rhs = build
+          | Just build <- checkedPairBuilder char_tables o rhs = build
           | otherwise = (, []) <$> case rhs of
               Core.Var target | Just res <- charCaseResultType (varType o) -> forwardSourceCharacter env res o target
               _ | isJust (pairCaseType (varType o)), Just cct <- compilePairCase o rhs ->
