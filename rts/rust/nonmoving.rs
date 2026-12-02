@@ -2,8 +2,8 @@ use super::{
     BD_ALLOCATOR_IDX, BD_LINK, BD_NEXT_FREE_SNAP, BD_SCAN, BD_START, CAF_SAVED_INFO,
     CAP_CURRENT_SEGMENTS, CENSUS_ACTIVE, CENSUS_BLOCKS, CENSUS_COLLECTED, CENSUS_FILLED,
     CENSUS_SIZE, CENSUS_WORDS, COMPACT_BLOCK_OWNER, NM_ACTIVE, NM_BLOCK_COUNT, NM_BLOCK_SIZE,
-    NM_FILLED, NM_SEGMENT_BITS, NM_STRUCT_SIZE, SEG_BITMAP, SEG_LINK, SEG_NEXT_FREE,
-    SEG_STRUCT_SIZE, closure_words,
+    NM_DIVISION_CONSTANT, NM_FILLED, NM_SEGMENT_BITS, NM_STRUCT_SIZE, SEG_BITMAP, SEG_LINK,
+    SEG_NEXT_FREE, SEG_STRUCT_SIZE, closure_words,
 };
 use core::mem::{offset_of, size_of};
 use core::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
@@ -19,7 +19,19 @@ struct NonmovingAllocCensus {
     n_live_words: u32,
 }
 
+#[repr(C)]
+struct NonmovingSegmentInfo {
+    allocator_idx: u16,
+    next_free_snap: u16,
+}
+
+const BF_LARGE: u16 = 2;
+const BF_MARKED: u16 = 8;
+const BF_COMPACT: u16 = 512;
+const BF_NONMOVING_SWEEPING: u16 = 2048;
+
 const _: () = {
+    assert!(size_of::<NonmovingSegmentInfo>() == 4);
     assert!(size_of::<NonmovingAllocCensus>() == CENSUS_SIZE);
     assert!(offset_of!(NonmovingAllocCensus, collected_live_words) == CENSUS_COLLECTED);
     assert!(offset_of!(NonmovingAllocCensus, n_active_segs) == CENSUS_ACTIVE);
@@ -142,7 +154,43 @@ core::arch::global_asm!(
     ".hidden ghc_rust_free_large_groups",
     ".hidden ghc_rust_free_dead_compact_regions",
     ".hidden ghc_rust_nonmoving_gc_cafs",
+    ".hidden ghc_rust_nonmoving_is_alive",
 );
+
+/// Decide liveness in the nonmoving snapshot.
+/// C checks heap membership and supplies the compact owner's flags.
+/// The caller supplies segment metadata for a closure in a segment.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_nonmoving_is_alive(
+    closure: *mut u8,
+    flags: u16,
+    segment_info: *const NonmovingSegmentInfo,
+    allocators: *const u8,
+    epoch: u8,
+) -> bool {
+    if flags & (BF_COMPACT | BF_LARGE) != 0 {
+        return flags & BF_NONMOVING_SWEEPING == 0 || flags & BF_MARKED != 0;
+    }
+
+    unsafe {
+        let info = &*segment_info;
+        let alloc = allocators.add(info.allocator_idx as usize * NM_STRUCT_SIZE);
+        let count = alloc.add(NM_BLOCK_COUNT).cast::<u16>().read() as usize;
+        let segment = closure.map_addr(|address| address & !((1usize << NM_SEGMENT_BITS) - 1));
+        let offset = closure
+            .addr()
+            .wrapping_sub(first_block(segment, count).addr());
+        let division = alloc.add(NM_DIVISION_CONSTANT).cast::<u32>().read() as u64;
+        let index = ((offset as u64 * division) >> 32) as usize;
+        let mark = AtomicU8::from_ptr(segment.add(SEG_BITMAP + index)).load(Ordering::Relaxed);
+        if index >= info.next_free_snap as usize {
+            // A zero mark above the snapshot boundary identifies a newer allocation.
+            mark == epoch || mark == 0
+        } else {
+            mark == epoch
+        }
+    }
+}
 
 /// Sweep the detached debug CAF snapshot after marking.
 /// C checks closure types and publishes surviving CAFs under sm_mutex.

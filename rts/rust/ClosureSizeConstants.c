@@ -24,6 +24,7 @@ FIELD(NM_FILLED, struct NonmovingAllocator, filled, struct NonmovingSegment *);
 FIELD(NM_ACTIVE, struct NonmovingAllocator, active, struct NonmovingSegment *);
 FIELD(NM_BLOCK_SIZE, struct NonmovingAllocator, block_size, uint16_t);
 FIELD(NM_BLOCK_COUNT, struct NonmovingAllocator, block_count, uint16_t);
+FIELD(NM_DIVISION_CONSTANT, struct NonmovingAllocator, block_division_constant, uint32_t);
 OFFSET(NM_STRUCT_SIZE, sizeof(struct NonmovingAllocator));
 FIELD(SEG_LINK, struct NonmovingSegment, link, struct NonmovingSegment *);
 FIELD(SEG_BITMAP, struct NonmovingSegment, bitmap[0], uint8_t);

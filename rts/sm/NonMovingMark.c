@@ -37,6 +37,18 @@ static inline bdescr *nonmovingObjectBlock(StgClosure *p)
     return bd;
 }
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED)
+GHC_STATIC_ASSERT(BF_LARGE == 2 && BF_MARKED == 8 && BF_COMPACT == 512 &&
+                  BF_NONMOVING_SWEEPING == 2048, "Rust nonmoving liveness flags");
+GHC_STATIC_ASSERT(sizeof(struct NonmovingSegmentInfo) == 4 &&
+                  offsetof(struct NonmovingSegmentInfo, allocator_idx) == 0 &&
+                  offsetof(struct NonmovingSegmentInfo, next_free_snap) == 2,
+                  "Rust nonmoving segment info layout");
+RTS_PRIVATE bool ghc_rust_nonmoving_is_alive(
+    StgClosure *p, uint16_t flags, const struct NonmovingSegmentInfo *segment_info,
+    const struct NonmovingAllocator *allocators, uint8_t epoch);
+#endif
+
 #if defined(THREADED_RTS)
 static void nonmovingResetUpdRemSetQueue (MarkQueue *rset);
 static void nonmovingResetUpdRemSet (UpdRemSet *rset);
@@ -1920,6 +1932,14 @@ bool nonmovingIsAlive (StgClosure *p)
     // BF_NONMOVING
     ASSERT(bd_flags & BF_NONMOVING);
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED)
+    const struct NonmovingSegmentInfo *segment_info = NULL;
+    if (!(bd_flags & (BF_COMPACT | BF_LARGE))) {
+        segment_info = nonmovingSegmentInfo(nonmovingGetSegment((StgPtr) p));
+    }
+    return ghc_rust_nonmoving_is_alive(p, bd_flags, segment_info,
+                                       nonmovingHeap.allocators, nonmovingMarkEpoch);
+#else
     if (bd_flags & (BF_COMPACT | BF_LARGE)) {
         return (bd_flags & BF_NONMOVING_SWEEPING) == 0
                    // the large object wasn't in the snapshot and therefore wasn't marked
@@ -1955,6 +1975,7 @@ bool nonmovingIsAlive (StgClosure *p)
             return mark == nonmovingMarkEpoch;
         }
     }
+#endif
 }
 
 // Check whether a snapshotted object is alive. That is for an object that we
