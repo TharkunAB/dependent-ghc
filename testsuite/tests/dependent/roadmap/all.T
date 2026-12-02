@@ -239,9 +239,9 @@ test('RoadmapVisibleForallInKinds', [only_ways(['normal'])], compile, [''])
 # a required type argument: sizeOf :: forall a -> Storable a => Int, called as sizeOf Int.
 test('RoadmapRequiredTypeArguments', [only_ways(['normal'])], compile_and_run, [''])
 
-# --- visible-class-variables: Visible class variables (upstream: pending; this fork: Not implemented)
+# --- visible-class-variables: Visible class variables (upstream: pending; this fork: Implemented)
 # a class method header binds the class variable visibly (proposal #267, GHC #25352).
-test('RoadmapVisibleClassVariablesBroken', [expect_broken(25352), only_ways(['normal'])], compile_and_run, [''])
+test('RoadmapVisibleClassVariablesBroken', [only_ways(['normal'])], compile_and_run, [''])
 
 # --- visible-forall-in-gadts: Visible forall in GADTs (upstream: completed; this fork: Upstream completed)
 # a data constructor with a visible forall: MkT :: forall a -> a -> T a.

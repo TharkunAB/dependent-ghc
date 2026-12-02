@@ -1,6 +1,5 @@
 -- Roadmap card visible-class-variables: a class method header binds the class variable visibly (proposal #267, GHC #25352).
 -- Desired: this program compiles and runs.
--- GHC does not do this yet, so the test is marked as expected to fail.
 {-# LANGUAGE DependentTypes, NoListTuplePuns #-}
 module Main where
 

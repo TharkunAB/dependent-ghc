@@ -27,6 +27,7 @@ import GHC.Tc.Gen.Bind
 import GHC.Tc.TyCl
 import GHC.Tc.TyCl.Utils ( addTyConsToGblEnv )
 import GHC.Tc.TyCl.Class ( tcClassDecl2, tcATDefault,
+                           checkClassMethodHeaderBind,
                            HsSigFun, mkHsSigFun, findMethodBind,
                            instantiateMethod )
 import GHC.Tc.Solver( pushLevelAndSolveKindArrowsX, reportUnsolvedEqualities )
@@ -2296,7 +2297,7 @@ tcMethods _skol_info dfun_id clas tyvars dfun_ev_vars inst_tys
     tc_item :: ClassOpItem -> TcM (Id, LHsBind GhcTc, Maybe Implication)
     tc_item (sel_id, dm_info)
       | Just (user_bind, bndr_loc, prags) <- findMethodBind (idName sel_id) binds prag_fn
-      = tcMethodBody False dfun_id clas tyvars dfun_ev_vars inst_tys
+      = tcMethodBody False True dfun_id clas tyvars dfun_ev_vars inst_tys
                      dfun_ev_binds is_derived hs_sig_fn
                      spec_inst_prags prags
                      sel_id user_bind bndr_loc
@@ -2332,7 +2333,7 @@ tcMethods _skol_info dfun_id clas tyvars dfun_ev_vars inst_tys
 
       Just (dm_name, dm_spec) ->
         do { (meth_bind, inline_prags) <- mkDefMethBind inst_loc dfun_id clas sel_id dm_name dm_spec
-           ; tcMethodBody (is_vanilla_dm dm_spec)
+           ; tcMethodBody (is_vanilla_dm dm_spec) False
                           dfun_id clas tyvars dfun_ev_vars inst_tys
                           dfun_ev_binds is_derived hs_sig_fn
                           spec_inst_prags inline_prags
@@ -2474,13 +2475,14 @@ specialization are an example.
 tcMethodBody :: Bool   -- True <=> This is a vanilla default method
                        -- See (TRC5) in Note [Tracking needed EvIds]
                        --            in GHC.Tc.Solver.Solve
+             -> Bool   -- True <=> User-written binding (check class method header)
              -> DFunId -> Class -> [TcTyVar] -> [EvVar] -> [TcType]
              -> TcEvBinds -> Bool
              -> HsSigFun
              -> [LTcSpecPrag] -> [LSig GhcRn]
              -> Id -> LHsBind GhcRn -> SrcSpan
              -> TcM (TcId, LHsBind GhcTc, Maybe Implication)
-tcMethodBody is_vanilla_dm dfun_id clas tyvars dfun_ev_vars inst_tys
+tcMethodBody is_vanilla_dm check_hdr dfun_id clas tyvars dfun_ev_vars inst_tys
              dfun_ev_binds is_derived
              sig_fn spec_inst_prags prags
              sel_id (L bind_loc meth_bind) bndr_loc
@@ -2491,16 +2493,19 @@ tcMethodBody is_vanilla_dm dfun_id clas tyvars dfun_ev_vars inst_tys
                                             mkMethIds dfun_id clas tyvars dfun_ev_vars
                                                       inst_tys sel_id
 
-       ; let lm_bind = meth_bind { fun_id = L (noAnnSrcSpan bndr_loc)
-                                              (idName local_meth_id) }
-                       -- Substitute the local_meth_name for the binder
-                       -- NB: the binding is always a FunBind
+       ; let lm_bind0 = L bind_loc (meth_bind { fun_id = L (noAnnSrcSpan bndr_loc)
+                                                           (idName local_meth_id) })
+                        -- Substitute the local_meth_name for the binder
+                        -- NB: the binding is always a FunBind
+       ; lm_bind <- if check_hdr
+                      then checkClassMethodHeaderBind False clas sel_id tyvars inst_tys lm_bind0
+                      else return lm_bind0
 
             -- taking instance signature into account might change the type of
             -- the local_meth_id
        ; (meth_implic, ev_binds_var, tc_bind)
              <- checkInstConstraints skol_info $
-                tcMethodBodyHelp sig_fn sel_id local_meth_id (L bind_loc lm_bind)
+                tcMethodBodyHelp sig_fn sel_id local_meth_id lm_bind
 
        ; global_meth_id <- addInlinePrags global_meth_id prags
        ; spec_prags     <- tcExtendIdEnv1 meth_name global_meth_id $

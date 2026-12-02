@@ -20,6 +20,7 @@ module GHC.Tc.Gen.Pat
    , tcRetainedCon, tcRetainedConScaled, retainedConPat, expandRetainedPat
    , retainedConIndex, bindRetainedWildcard
    , tyPatToRetainedPat
+   , pat_to_type_pat
    , addDataConStupidTheta
    , zipPatsBndrs, zipConPatsBndrs
    )
