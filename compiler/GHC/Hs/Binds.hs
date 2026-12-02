@@ -154,14 +154,16 @@ type instance XXPatSynBind (GhcPass idL) (GhcPass idR) = DataConCantHappen
 
 data AnnPSB
   = AnnPSB {
-      ap_pattern :: EpToken "pattern",
-      ap_larrow  :: Maybe (EpUniToken "<-" "←"),
-      ap_equal   :: Maybe (EpToken "="),
-      ap_where   :: Maybe (EpToken "where")
+      ap_pattern   :: EpToken "pattern",
+      ap_larrow    :: Maybe (EpUniToken "<-" "←"),
+      ap_equal     :: Maybe (EpToken "="),
+      ap_where     :: Maybe (EpToken "where"),
+      ap_type_args :: ![Int]
+        -- ^ Zero-based positions of prefix LHS arguments written with @(type ...)@.
     } deriving Data
 
 instance NoAnn AnnPSB where
-  noAnn = AnnPSB noAnn noAnn noAnn noAnn
+  noAnn = AnnPSB noAnn noAnn noAnn noAnn []
 
 instance HasLoc (ValBind (GhcPass p) (GhcPass p)) where
   getHasLoc (VbBind b) = getHasLoc b

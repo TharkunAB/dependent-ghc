@@ -1060,7 +1060,8 @@ makeMiniFixityEnv decls = foldlM add_one_sig emptyMiniFixityEnv decls
 rnPatSynBind :: (Name -> ([Name], (Int, Int))) -- Signature tyvars and visible forall counts
              -> PatSynBind GhcRn GhcPs
              -> RnM (PatSynBind GhcRn GhcRn, [Name], Uses)
-rnPatSynBind sig_fn bind@(PSB { psb_id = L l name
+rnPatSynBind sig_fn bind@(PSB { psb_ext = ann_psb
+                              , psb_id = L l name
                               , psb_args = details
                               , psb_def = pat
                               , psb_dir = dir })
@@ -1079,9 +1080,28 @@ rnPatSynBind sig_fn bind@(PSB { psb_id = L l name
             -- renaming 'pat'.
             case details of
                PrefixCon x vars ->
-                   do { checkDupRdrNames (filter (not . is_wild_rdr . unLoc) vars)
+                   do { checkDupRdrNames
+                          [ L loc (setRdrNameSpace r varName)
+                          | L loc r <- vars
+                          , not (is_wild_rdr r) ]
                       ; let tagged = tag_prefix_args n_vis_univ n_vis_ex 0 vars
+                            type_arg_idxs = ap_type_args ann_psb
+                      ; forM_ (zip [0 :: Int ..] tagged) $ \(i, (role, lv)) ->
+                          when (i `elem` type_arg_idxs && role == LhsTerm) $
+                            setSrcSpanA (getLoc lv) $ addErr TcRnIllegalTypePattern
                       ; pre_entries <- mapM pre_alloc tagged
+                      ; unlessXOptM LangExt.TypeAbstractions $
+                          forM_ pre_entries $ \(role, lv, mb_n) ->
+                            case (role, mb_n) of
+                              (LhsInvisTy, Just (L nloc n)) ->
+                                let tp = if is_wild_rdr (unLoc lv)
+                                           then HsTP (HsTPRn [] [] [])
+                                                  (L (l2l nloc) (HsWildCardTy (HoleVar (noLocA unnamedHoleRdrName))))
+                                           else HsTP (HsTPRn [] [] [n])
+                                                  (L (l2l nloc) (HsTyVar noAnn NotPromoted (L nloc (noUserRdr n))))
+                                in setSrcSpanA (getLoc lv) $
+                                   addErr (TcRnIllegalInvisibleTypePattern tp InvisPatWithoutFlag)
+                              _ -> pure ()
                       ; let pre_bind_names =
                               [ unLoc n
                               | (role, lv, Just n) <- pre_entries
