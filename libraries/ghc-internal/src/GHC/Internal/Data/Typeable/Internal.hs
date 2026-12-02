@@ -87,7 +87,7 @@ module GHC.Internal.Data.Typeable.Internal (
     typeSymbolTypeRep, typeNatTypeRep, typeCharTypeRep,
 
     -- * For internal use
-    trLiftedRep, trMany, trUnmatchable
+    trLiftedRep
   ) where
 
 import GHC.Internal.Base
@@ -258,17 +258,16 @@ uses mkTrAppChecked to reconstruct the same TrFun and fingerprint in both
 cases. A generic application must not produce a second reflected identity
 for a saturated FUN type.
 
-The Fun pattern matches any Many arrow, as in GHC without matchability.
-It provides fun ~~ FUN @ma 'Many arg res for an existential ma, and Typeable
-ma. Constructor kind arrows have M, so kind checks that use Fun (test T19288)
-work as before. Code that uses the equality as an ordinary U arrow, for
-example to apply a function, must first compare ma with U; without that
-comparison the program fails to compile instead of failing at run time. The
-builder takes ma from Typeable, so an expression Fun arg res needs a known
-result type. Fun' also exposes the TypeRep of ma. The application decoder
-retains metadata in the FUN kind
-arguments; it does not encode an M arrow with the runtime Fun constructor.
-splitApps omits kind arguments, including matchability. Fun' and the App'/Con'
+The Fun pattern keeps its stock U/Many contract: it matches only unrestricted
+unmatchable (U) function arrows and provides fun ~~ (arg -> res). This design
+is symmetric with App/App' and with LinearTypes, where Fun matches only Many
+arrows. Its builder constructs a U/Many arrow directly without needing a
+known result type. Fun' matches an unrestricted arrow of any matchability and
+exposes the TypeRep of ma. Constructor kind arrows have matchability M, so
+kind checks that inspect arrows (such as test T19288 and funResultTy) must
+use Fun'. The application decoder retains metadata in the FUN kind arguments;
+it does not encode an M arrow with the runtime Fun constructor. splitApps
+omits kind arguments, including matchability. Fun' and the App'/Con'
 decomposition retain that metadata.
 
 A TrApp stores an application whose head can have U matchability. An equality
@@ -438,20 +437,20 @@ instance Ord SomeTypeRep where
 -- typeRep \@(Int -> Char) === Fun (typeRep \@Int) (typeRep \@Char)
 -- @
 --
--- The pattern matches an unrestricted arrow of any matchability: an ordinary
--- function arrow and a constructor kind arrow.
--- See Note [Matchability in reflection].
+-- This pattern matches only unrestricted unmatchable (@U@) function arrows
+-- (@arg -> res@). To match constructor kind arrows (@M@) or arrows of any
+-- matchability, use 'Fun''. See Note [Matchability in reflection].
 pattern Fun :: forall k (fun :: k). ()
-            => forall (ma :: Matchability) (r1 :: RuntimeRep) (r2 :: RuntimeRep)
+            => forall (r1 :: RuntimeRep) (r2 :: RuntimeRep)
                       (arg :: TYPE r1) (res :: TYPE r2).
-               (k ~ Type, fun ~~ FUN @ma 'Many arg res, Typeable ma)
+               (k ~ Type, fun ~~ (arg -> res))
             => TypeRep arg
             -> TypeRep res
             -> TypeRep fun
 pattern Fun arg res <- TrFun {trFunArg = arg, trFunRes = res,
-                             trFunMatch = (typeableInstance -> TypeableInstance),
+                             trFunMatch = (eqTypeRep trUnmatchable -> Just HRefl),
                              trFunMul = (eqTypeRep trMany -> Just HRefl)}
-  where Fun arg res = mkTrFun typeRep trMany arg res
+  where Fun arg res = mkTrFun trUnmatchable trMany arg res
 
 -- | An unrestricted function arrow with explicit matchability metadata.
 pattern Fun' :: forall k (fun :: k). ()

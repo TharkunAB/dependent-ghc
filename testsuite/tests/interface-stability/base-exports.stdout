@@ -10566,7 +10566,7 @@ module Type.Reflection where
   pattern App' :: forall k2 (t :: k2). () => forall (ma :: GHC.Internal.Types.Matchability) k1 (a :: k1 %ma -> k2) (b :: k1). (t ~ a b) => TypeRep a -> TypeRep b -> TypeRep t
   pattern Con :: forall k (a :: k). () => GHC.Internal.Data.Typeable.Internal.NotApplication a => TyCon -> TypeRep a
   pattern Con' :: forall k (a :: k). () => GHC.Internal.Data.Typeable.Internal.NotApplication a => TyCon -> [SomeTypeRep] -> TypeRep a
-  pattern Fun :: forall k (fun :: k). () => forall (ma :: GHC.Internal.Types.Matchability) (r1 :: GHC.Internal.Types.RuntimeRep) (r2 :: GHC.Internal.Types.RuntimeRep) (arg :: TYPE r1) (res :: TYPE r2). (k ~ *, fun ~~ (arg %ma -> res), Typeable ma) => TypeRep arg -> TypeRep res -> TypeRep fun
+  pattern Fun :: forall k (fun :: k). () => forall (r1 :: GHC.Internal.Types.RuntimeRep) (r2 :: GHC.Internal.Types.RuntimeRep) (arg :: TYPE r1) (res :: TYPE r2). (k ~ *, fun ~~ (arg -> res)) => TypeRep arg -> TypeRep res -> TypeRep fun
   pattern Fun' :: forall k (fun :: k). () => forall (ma :: GHC.Internal.Types.Matchability) (r1 :: GHC.Internal.Types.RuntimeRep) (r2 :: GHC.Internal.Types.RuntimeRep) (arg :: TYPE r1) (res :: TYPE r2). (k ~ *, fun ~~ (arg %ma -> res)) => TypeRep ma -> TypeRep arg -> TypeRep res -> TypeRep fun
   type Module :: *
   data Module = ...

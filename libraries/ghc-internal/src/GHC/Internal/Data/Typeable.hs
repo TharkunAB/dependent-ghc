@@ -207,7 +207,7 @@ mkFunTy :: TypeRep -> TypeRep -> TypeRep
 mkFunTy (I.SomeTypeRep arg) (I.SomeTypeRep res)
   | Just HRefl <- I.typeRepKind arg `I.eqTypeRep` liftedTy
   , Just HRefl <- I.typeRepKind res `I.eqTypeRep` liftedTy
-  = I.SomeTypeRep (I.mkTrFun I.trUnmatchable I.trMany arg res)
+  = I.SomeTypeRep (I.Fun arg res)
   | otherwise
   = error $ "mkFunTy: Attempted to construct function type from non-lifted "++
             "type: arg="++show arg++", res="++show res

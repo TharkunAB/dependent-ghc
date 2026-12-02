@@ -190,6 +190,36 @@ Proposal #378 does not discuss this topic.
   Opt-In Principle, "modules without `-XDependentTypes` publish their tables
   as before".
 
+### B7. The `Fun` pattern in `Type.Reflection` and arrow matchability
+
+- **Sources:** GHC Proposal #242 separates unmatchable term function arrows
+  (`U`, written `a -> b`) from matchable constructor kind arrows (`M`,
+  written `a %M -> b`), but does not specify the signature or matching
+  behavior of `Type.Reflection.Fun`. The Opt-In Principle of Proposal #378
+  requires existing code without `-XDependentTypes` to keep working.
+- **Resolution:** `Fun` keeps its stock `base` signature and contract: it
+  matches only unrestricted unmatchable (`U`) function arrows and provides
+  `fun ~~ (arg -> res)`. Its builder `Fun arg res` constructs a `U`/`Many`
+  arrow directly. The `Fun'` pattern matches an unrestricted arrow of any
+  matchability and exposes the `TypeRep` of the matchability parameter `ma`.
+  Code that inspects constructor kind arrows (`M`) or arrows of arbitrary
+  matchability uses `Fun'` (for example `Data.Typeable.funResultTy` and test
+  `T19288`). See `R1` and `Note [Matchability in reflection]` in
+  `GHC.Internal.Data.Typeable.Internal`.
+- **Reason:** Two designs were considered:
+  1. Broad `Fun` (existential `ma` with `fun ~~ FUN @ma 'Many arg res` and
+     `Typeable ma`): preserves kind inspection with `Fun`, but breaks stock
+     Haskell code that matches `Fun arg res` to apply a function (`f x`) and
+     breaks unannotated `Fun arg res` builder expressions at compile time.
+  2. Narrow `Fun` (`U` only, plus `Fun'` for arbitrary `ma`): preserves stock
+     `base` compatibility for dynamic function application (`dynApply`,
+     `Fun arg res -> f x`) and unannotated `Fun` builders, matches the
+     symmetry of `App`/`App'` and `LinearTypes` (where `Fun` matches only
+     `Many` arrows), and lets GHC warn via `-Woverlapping-patterns` when a
+     static `M` arrow is matched against `Fun`. Only polymorphic kind
+     inspection code needs `Fun'`.
+- **Status:** Implemented. See `R1`.
+
 ## C. Constructor telescopes
 
 ### C1. An equality after a retained field
@@ -412,16 +442,15 @@ termination.
 
 ### R1. The `Fun` pattern and matchability
 
-- **Difference:** `Fun` in `Type.Reflection` matches an unrestricted arrow
-  of any matchability. It provides `fun ~~ FUN @ma 'Many arg res` and
-  `Typeable ma` for an existential `ma`, not `fun ~~ (arg -> res)`.
-- **Reason:** A constructor kind arrow has matchability `M`, and an ordinary
-  function arrow has `U`. Code that inspects kinds with `Fun`, such as test
-  T19288, works as before. Code that uses the equality as an ordinary
-  function must first compare `ma` with `U` (for example with `Fun'`); if it
-  does not, it fails to compile, not at run time. An expression `Fun arg
-  res` needs a known result type, because the builder gets `ma` from
-  `Typeable`. See Note [Matchability in reflection] in
+- **Difference:** `Fun` in `Type.Reflection` matches only unrestricted
+  unmatchable (`U`) function arrows (`fun ~~ (arg -> res)`). It does not
+  match constructor kind arrows, which have matchability `M`. `Fun'` matches
+  an unrestricted arrow of any matchability and exposes `TypeRep ma`.
+- **Reason:** Keeping `Fun` at its stock `U`/`Many` signature preserves
+  compatibility for dynamic function application and unannotated `Fun`
+  builders, symmetric with `App`/`App'` and `LinearTypes`. Code that inspects
+  constructor kind arrows (such as `Data.Typeable.funResultTy` and test
+  `T19288`) uses `Fun'`. See `B7` and `Note [Matchability in reflection]` in
   `GHC.Internal.Data.Typeable.Internal`.
 - **Status:** Implemented.
 
