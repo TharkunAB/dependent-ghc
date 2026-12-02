@@ -56,6 +56,7 @@ module GHC.Tc.Solver.Monad (
     setEvBind, setWantedEq, setWantedDict, setEqIfWanted, setDictIfWanted,
     fillCoercionHole,
     newEvVar, newGivenEv, emitNewGivens,
+    splitGivenKindCo, newHomogeneousGivenEq,
     emitChildEqs, bumpReductionDepth, bumpReductionDepthTcM,
     emitDelayedErrorTcS, takeDelayedErrorsTcS,
 
@@ -167,6 +168,7 @@ import GHC.Builtin.CoercionRules ( proveFromNaturalNum )
 import GHC.Builtin.KnownKeys ( callStackTyConKey, exceptionContextTyConKey )
 import GHC.Builtin.KnownOccs ( fromIntegerClassOpOcc )
 import GHC.Builtin.Modules ( gHC_INTERNAL_TYPENATS, mkGhcInternalModule )
+import GHC.Builtin.WiredIn.Prim ( eqPrimTyCon )
 import GHC.Builtin.WiredIn.Types
   ( doubleDataCon, doubleTy, floatDataCon, floatTy, heqDataCon
   , intDataCon, intTy, integerIPDataCon, integerISDataCon, integerTy
@@ -2361,7 +2363,8 @@ newHEqEvVars mk_bind [k,l,a,b] dict
        ; setEvBind (mk_bind index_var index_rhs)
        ; return (kind_var, index_var) }
   where
-    kind_pred = mkNomEqPred k l
+    -- Match the HEq# worker field type @(k :: Type) ~# (l :: Type)@ directly.
+    kind_pred = mkTyConApp eqPrimTyCon [liftedTypeKind, k, l]
     index_pred co = mkNomEqPred (mkCastTy a (mkCoVarCo co)) b
 
     project result_pred pick
@@ -2388,6 +2391,46 @@ depends on ck, so evidence desugaring places ck in scope first. This
 keeps the two coercions in scope without binding a heterogeneous CoVar.
 -}
 
+-- | Split a possibly heterogeneous nominal Given kind coercion into homogeneous
+-- Given evidence bindings, returning both the bound Givens and a reconstructed
+-- coercion with the original endpoints @(a ~# b)@.
+splitGivenKindCo :: CtLoc -> TcCoercion -> TcType -> TcType
+                 -> TcS ([GivenCtEvidence], TcCoercion)
+splitGivenKindCo kloc kco a b
+  | ka `tcEqType` kb
+  = do { ev <- newGivenEv kloc (mkNomEqPred a b, evCoercion kco)
+       ; return ([ev], givenCtEvCoercion ev) }
+  | otherwise
+  = do { (outer_evs, outer_co) <-
+           splitGivenKindCo (mkKindEqLoc a b kloc) (mkSymCo (mkKindCo kco)) kb ka
+       ; let b_cast = mkCastTy b outer_co
+             kco'   = kco `mkTransCo` mkGReflRightCo Nominal b outer_co
+       ; ev <- newGivenEv kloc (mkNomEqPred a b_cast, evCoercion kco')
+       ; let full_co = givenCtEvCoercion ev `mkTransCo` mkGReflLeftCo Nominal b outer_co
+       ; return (outer_evs ++ [ev], full_co) }
+  where
+    ka = typeKind a
+    kb = typeKind b
+
+-- | Split a possibly heterogeneous Given coercion into homogeneous Givens.
+-- Returns any bound kind Givens together with the final homogeneous Given.
+newHomogeneousGivenEq :: CtLoc -> Role -> TcCoercion -> TcType -> TcType
+                      -> TcS ([GivenCtEvidence], GivenCtEvidence)
+newHomogeneousGivenEq loc role co ty1 ty2
+  | k1 `tcEqType` k2
+  = do { ev <- newGivenEv loc (mkEqPredRole role ty1 ty2, evCoercion co)
+       ; return ([], ev) }
+  | otherwise
+  = do { (kind_evs, kind_co) <-
+           splitGivenKindCo (mkKindEqLoc ty1 ty2 loc) (mkSymCo (mkKindCo co)) k2 k1
+       ; val_ev <- newGivenEv loc
+                     ( mkEqPredRole role ty1 (mkCastTy ty2 kind_co)
+                     , evCoercion (co `mkTransCo` mkGReflRightCo role ty2 kind_co) )
+       ; return (kind_evs, val_ev) }
+  where
+    k1 = typeKind ty1
+    k2 = typeKind ty2
+
 emitNewGivens :: CtLoc -> [(Role,TcCoercion)] -> TcS ()
 emitNewGivens loc pts
   = do { traceTcS "emitNewGivens" (ppr pts)
@@ -2398,20 +2441,9 @@ emitNewGivens loc pts
                 , not (ty1 `tcEqType` ty2) ] -- Kill reflexive Givens at birth
        ; emitWorkNC (map CtGiven gs) }
   where
-    mk_one (role, co, ty1, ty2)
-      | let k1 = typeKind ty1
-            k2 = typeKind ty2
-      , not (k1 `tcEqType` k2)
-      = do { kind_ev <- newGivenEv (mkKindEqLoc ty1 ty2 loc)
-                          (mkNomEqPred k2 k1, evCoercion (mkSymCo (mkKindCo co)))
-           ; let kind_co = givenCtEvCoercion kind_ev
-           ; val_ev <- newGivenEv loc
-                         (mkEqPredRole role ty1 (mkCastTy ty2 kind_co),
-                          evCoercion (co `mkTransCo` mkGReflRightCo role ty2 kind_co))
-           ; return [kind_ev, val_ev] }
-      | otherwise
-      = do { ev <- newGivenEv loc (mkEqPredRole role ty1 ty2, evCoercion co)
-           ; return [ev] }
+    mk_one (role, co, ty1, ty2) = do
+      (kind_evs, val_ev) <- newHomogeneousGivenEq loc role co ty1 ty2
+      return (kind_evs ++ [val_ev])
 
 emitChildEqs :: CtEvidence -> Cts -> TcS ()
 -- Emit a bunch of equalities into the work list

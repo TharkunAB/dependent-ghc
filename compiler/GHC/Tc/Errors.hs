@@ -1435,22 +1435,22 @@ addDeferredBinding ctxt supp hints msg (EI { ei_evdest = Just dest
              -> do { -- See Note [Deferred errors for coercion holes]
                      lhs <- liftZonkM (zonkTcType (coHoleLhs hole))
                    ; rhs <- liftZonkM (zonkTcType (coHoleRhs hole))
-                   ; let role     = coHoleRole hole
-                         lhs_kind = typeKind lhs
-                         rhs_kind = typeKind rhs
-                   ; co <- if lhs_kind `tcEqType` rhs_kind
-                           then do { let eq_pred = mkEqPredRole role lhs rhs
-                                   ; co_var <- newEvVar eq_pred
-                                   ; bind_error co_var eq_pred
-                                   ; return (mkCoVarCo co_var) }
-                           else do { let kind_pred = mkNomEqPred rhs_kind lhs_kind
-                                   ; kind_var <- newEvVar kind_pred
-                                   ; let kind_co = mkCoVarCo kind_var
-                                         index_pred = mkEqPredRole role lhs (mkCastTy rhs kind_co)
-                                   ; index_var <- newEvVar index_pred
-                                   ; bind_error kind_var kind_pred
-                                   ; bind_error index_var index_pred
-                                   ; return (mkCoVarCo index_var `mkTransCo` mkGReflLeftCo role rhs kind_co) }
+                   ; let build_co r l t
+                           | l_kind `tcEqType` r_kind
+                           = do { let eq_pred = mkEqPredRole r l t
+                                ; co_var <- newEvVar eq_pred
+                                ; bind_error co_var eq_pred
+                                ; return (mkCoVarCo co_var) }
+                           | otherwise
+                           = do { kind_co <- build_co Nominal r_kind l_kind
+                                ; let index_pred = mkEqPredRole r l (mkCastTy t kind_co)
+                                ; index_var <- newEvVar index_pred
+                                ; bind_error index_var index_pred
+                                ; return (mkCoVarCo index_var `mkTransCo` mkGReflLeftCo r t kind_co) }
+                           where
+                             l_kind = typeKind l
+                             r_kind = typeKind t
+                   ; co <- build_co (coHoleRole hole) lhs rhs
                    ; fillCoercionHole hole (CPH { cph_co = co
                                                 , cph_holes = emptyCoHoleSet }) } }
 addDeferredBinding _ _ _ _ _ = return ()    -- Do not set any evidence for Given

@@ -303,30 +303,29 @@ solveImplicationUsingUnsatGiven unsat_given
                do { ev_expr <- unsatisfiableEvExpr unsat_given (wantedCtPredType wanted)
                   ; setWantedDict dest EvNonCanonical $ EvExpr ev_expr }
              -- Make sure to handle coercion holes (see #28081). Split mixed-kind
-             -- holes into two homogeneous evidence variables (#17368).
+             -- holes recursively into homogeneous evidence variables (#17368).
              -- See also Note [Deferred errors for coercion holes] in GHC.Tc.Errors.
              HoleDest hole ->
                do { lhs <- TcS.zonkTcType (coHoleLhs hole)
                   ; rhs <- TcS.zonkTcType (coHoleRhs hole)
-                  ; let role     = coHoleRole hole
-                        lhs_kind = typeKind lhs
-                        rhs_kind = typeKind rhs
-                  ; co <- if lhs_kind `tcEqType` rhs_kind
-                          then do { let eq_pred = mkEqPredRole role lhs rhs
-                                  ; co_var <- TcS.newEvVar eq_pred
-                                  ; ev_expr <- unsatisfiableEvExpr unsat_given eq_pred
-                                  ; setEvBind $ mkWantedEvBind co_var EvNonCanonical (EvExpr ev_expr)
-                                  ; return (mkCoVarCo co_var) }
-                          else do { let kind_pred = mkNomEqPred rhs_kind lhs_kind
-                                  ; kind_var <- TcS.newEvVar kind_pred
-                                  ; kind_expr <- unsatisfiableEvExpr unsat_given kind_pred
-                                  ; setEvBind $ mkWantedEvBind kind_var EvNonCanonical (EvExpr kind_expr)
-                                  ; let kind_co    = mkCoVarCo kind_var
-                                        index_pred = mkEqPredRole role lhs (mkCastTy rhs kind_co)
-                                  ; index_var <- TcS.newEvVar index_pred
-                                  ; index_expr <- unsatisfiableEvExpr unsat_given index_pred
-                                  ; setEvBind $ mkWantedEvBind index_var EvNonCanonical (EvExpr index_expr)
-                                  ; return (mkCoVarCo index_var `mkTransCo` mkGReflLeftCo role rhs kind_co) }
+                  ; let build_co r l t
+                          | l_kind `tcEqType` r_kind
+                          = do { let eq_pred = mkEqPredRole r l t
+                               ; co_var <- TcS.newEvVar eq_pred
+                               ; ev_expr <- unsatisfiableEvExpr unsat_given eq_pred
+                               ; setEvBind $ mkWantedEvBind co_var EvNonCanonical (EvExpr ev_expr)
+                               ; return (mkCoVarCo co_var) }
+                          | otherwise
+                          = do { kind_co <- build_co Nominal r_kind l_kind
+                               ; let index_pred = mkEqPredRole r l (mkCastTy t kind_co)
+                               ; index_var <- TcS.newEvVar index_pred
+                               ; index_expr <- unsatisfiableEvExpr unsat_given index_pred
+                               ; setEvBind $ mkWantedEvBind index_var EvNonCanonical (EvExpr index_expr)
+                               ; return (mkCoVarCo index_var `mkTransCo` mkGReflLeftCo r t kind_co) }
+                          where
+                            l_kind = typeKind l
+                            r_kind = typeKind t
+                  ; co <- build_co (coHoleRole hole) lhs rhs
                   ; setWantedEq dest $
                       CPH { cph_co    = co
                           , cph_holes = emptyCoHoleSet
@@ -508,7 +507,7 @@ defaultEquality :: Bool -> CtDefaultingStrategy
 -- See Note [Defaulting equalities]
 -- The Bool is True if there are enclosing equalities
 defaultEquality encl_eqs ct
-  | EqPred eq_rel ty1 ty2 <- classifyPredType (ctPred ct)
+  | EqPred eq_rel ty1 ty2 <- classifyCtEvidence (ctEvidence ct)
   = do { -- Remember: `ct` may not be zonked;
          -- see (DE3) in Note [Defaulting equalities]
          z_ty1 <- TcS.zonkTcType ty1

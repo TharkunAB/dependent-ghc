@@ -1984,6 +1984,10 @@ boxEqPred :: EqRel -> Type -> Type -> Maybe (Class, [Type])
 -- Given (t1 ~# t2) or (t1 ~R# t2) return the boxed version
 --       (t1 ~ t2)  or (t1 `Coercible` t2)
 boxEqPred eq_rel ty1 ty2
+  | not (tcIsLiftedTypeKind (typeKind k1) && tcIsLiftedTypeKind (typeKind k2))
+  = Nothing
+    -- (~), (~~), and Coercible all require kind arguments of kind Type.
+  | otherwise
   = case eq_rel of
       NomEq  | homo_kind -> Just (eqClass,        [k1,     ty1, ty2])
              | otherwise -> Just (heqClass,       [k1, k2, ty1, ty2])

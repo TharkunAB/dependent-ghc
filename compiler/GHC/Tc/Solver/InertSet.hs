@@ -195,6 +195,8 @@ isNominalEqualityCt :: Ct -> Bool
 --                     canonical or not
 --     (s ~# t), (s ~ t), or (s ~~ t)
 isNominalEqualityCt ct
+  | CtEqEndpoints rel _ _ <- ctEvEqEndpoints (ctEvidence ct)
+  = rel == NomEq
   | Just tc <- tcTyConAppTyCon_maybe (ctPred ct)
   = tc `hasKey` eqPrimTyConKey || tc `hasKey` heqTyConKey || tc `hasKey` eqTyConKey
   | otherwise
@@ -1802,10 +1804,16 @@ kickOutRewritableLHS ko_spec new_fr@(_, new_role)
     kick_out_irred :: IrredCt -> Bool
     kick_out_irred (IrredCt { ir_ev = ev })
       =  fr_may_rewrite (ctEvFlavour ev, eq_rel)
-      && fr_can_rewrite_ty LookEverywhere eq_rel pred
+      && case ctEvEqEndpoints ev of
+           CtEqEndpoints _ lhs rhs ->
+                fr_can_rewrite_ty LookEverywhere NomEq (typeKind lhs)
+             || fr_can_rewrite_ty LookEverywhere NomEq (typeKind rhs)
+             || fr_can_rewrite_ty LookEverywhere eq_rel lhs
+             || fr_can_rewrite_ty LookEverywhere eq_rel rhs
+           NoCtEqEndpoints ->
+             fr_can_rewrite_ty LookEverywhere eq_rel (ctEvPred ev)
       where
-       pred   = ctEvPred ev
-       eq_rel = predTypeEqRel pred
+       eq_rel = ctEvEqRel ev
 
     -- Implements criteria K1-K3 in Note [Extending the inert equalities]
     kick_out_eq :: EqCt -> Bool

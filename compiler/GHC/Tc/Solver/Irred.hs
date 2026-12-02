@@ -480,6 +480,10 @@ tryQCsIrredCt (IrredCt { ir_ev = ev })
   = Stage $ case ev of
       CtGiven {}
         -> continueWith ()
+      CtWanted (WantedCt { ctev_dest = HoleDest {} })
+        -> continueWith ()
+           -- Wanted equalities carry a CoercionHole, not a dictionary EvVar.
+           -- Equalities consult quantified constraints through lookup_eq_in_qcis.
       CtWanted wev@(WantedCt { ctev_loc = loc })
         -> do { res <- matchLocalInst (wantedCtPredType wev) loc
               ; case res of

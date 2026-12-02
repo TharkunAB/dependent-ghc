@@ -1170,7 +1170,7 @@ dropMisleading wanted@(WC { wc_simple = simples, wc_impl = implics, wc_errors = 
     keep_ct ct
       | keep_guarded ct = True
       | otherwise
-      = case classifyPredType (ctPred ct) of
+      = case classifyCtEvidence (ctEvidence ct) of
            ClassPred cls _ -> isEqualityClass cls
              -- isEqualityClass: see (CERR2) in Note [Constraints and errors]
              --                  in GHC.Tc.Utils.Monad
@@ -1222,7 +1222,7 @@ nonDefaultableTyVarsOfWC (WC { wc_simple = simples, wc_impl = implics, wc_errors
         -- so that we deal uniformly with CNonCanonical (which come up in tcRule),
         -- CEqCan (unsolved but potentially soluble, e.g. @alpha[conc] ~# RR@)
         -- and CIrredCan.
-        case classifyPredType $ ctPred ct of
+        case classifyCtEvidence (ctEvidence ct) of
           EqPred NomEq lhs rhs
             | Just tv <- getTyVar_maybe lhs
             , isConcreteTyVar tv
@@ -1923,7 +1923,7 @@ approx_wc incl_nq encl_eqs skol_tvs (WC { wc_simple = simples, wc_impl = implics
        | pred_tvs `intersectsVarSet` skol_tvs = acc
        | hasNativeDependentExpr (Type pred)    = add_to_no_quant
            -- See Note [Retained residual constraints].
-       | incl_nq || is_quantifiable pred      = add_to_quant
+       | incl_nq || is_quantifiable ct        = add_to_quant
        | otherwise                            = add_to_no_quant
        where
          pred     = ctPred ct
@@ -1931,8 +1931,8 @@ approx_wc incl_nq encl_eqs skol_tvs (WC { wc_simple = simples, wc_impl = implics
          add_to_quant    = (ct `consBag` quant, no_quant)
          add_to_no_quant = (quant, no_quant `unionVarSet` pred_tvs)
 
-    is_quantifiable pred
-       = case classifyPredType pred of
+    is_quantifiable ct
+       = case classifyCtEvidence (ctEvidence ct) of
            -- See the classification in Note [ApproximateWC]
            EqPred eq_rel ty1 ty2
              | encl_eqs  -> False  -- encl_eqs: See Wrinkle (W1)
@@ -1951,7 +1951,7 @@ approx_wc incl_nq encl_eqs skol_tvs (WC { wc_simple = simples, wc_impl = implics
 
            IrredPred {}  -> True  -- See Wrinkle (W2)
 
-           ForAllPred {} -> warnPprTrace True "Unexpected ForAllPred" (ppr pred) $
+           ForAllPred {} -> warnPprTrace True "Unexpected ForAllPred" (ppr (ctPred ct)) $
                             False  -- See Wrinkle (W4)
 
     -- See Note [Quantifying over equality constraints]
@@ -2426,7 +2426,17 @@ pattern CtGiven given <- CtGivenInternal _ given
 -- | Access a Wanted through its typed evidence record.
 pattern CtWanted :: WantedCtEvidence -> CtEvidence
 pattern CtWanted wanted <- CtWantedInternal _ wanted
-  where CtWanted wanted = CtWantedInternal NoCtEqEndpoints wanted
+  where CtWanted wanted = CtWantedInternal (wantedEqEndpoints wanted) wanted
+
+wantedEqEndpoints :: WantedCtEvidence -> CtEqEndpoints
+wantedEqEndpoints (WantedCt { ctev_dest = HoleDest hole })
+  = CtEqEndpoints rel (coHoleLhs hole) (coHoleRhs hole)
+  where
+    rel = case coHoleRole hole of
+      Nominal          -> NomEq
+      Representational -> ReprEq
+      Phantom          -> panic "wantedEqEndpoints: phantom role"
+wantedEqEndpoints _ = NoCtEqEndpoints
 
 {-# COMPLETE CtGiven, CtWanted #-}
 
@@ -2468,9 +2478,11 @@ data WantedCtEvidence =
 mkWantedCt :: CtLoc -> CoHoleSet -> TcPredType -> TcEvDest -> WantedCtEvidence
 mkWantedCt loc rewriters pred dest = WantedCt pred dest loc rewriters
 
--- | Build a well-kinded predicate type for a Wanted equality.
+-- | Build a predicate type for a Wanted equality.
 -- Use the homogeneous primitive equality when both endpoint kinds agree.
--- Fall back to '(~~)' when endpoint kinds differ (#17368).
+-- Fall back to '(~~)' as a display and variable carrier when endpoint kinds
+-- differ (#17368); solver consumers must inspect 'classifyCtEvidence' or
+-- 'ctEvEqEndpoints' rather than 'classifyPredType' on 'ctEvPred'.
 mkWantedEqPred :: EqRel -> TcType -> TcType -> TcPredType
 mkWantedEqPred rel lhs rhs
   | k1 `eqType` k2 = mkEqPred rel lhs rhs
@@ -2710,22 +2722,26 @@ setCtEvPredType (CtGivenInternal old_eq (GivenCt _ ev loc)) new_pred
 setCtEvPredType (CtWantedInternal old_eq (WantedCt _ dest loc rwrs)) new_pred
   = CtWantedInternal new_eq (WantedCt new_pred new_dest loc rwrs)
   where
-    new_eq
-      | CtEqEndpoints {} <- old_eq
-      , EqPred rel lhs rhs <- classifyPredType new_pred
-      = CtEqEndpoints rel lhs rhs
-      | CtEqEndpoints rel _ _ <- old_eq
-      , Just (cls, [_, _, lhs, rhs]) <- getClassPredTys_maybe new_pred
-      , cls `hasKey` heqTyConKey
-      = CtEqEndpoints rel lhs rhs
-      | otherwise = NoCtEqEndpoints
+    new_eq = case dest of
+      HoleDest h ->
+        let rel = case old_eq of
+              CtEqEndpoints r _ _ -> r
+              NoCtEqEndpoints     -> case coHoleRole h of
+                Nominal          -> NomEq
+                Representational -> ReprEq
+                Phantom          -> panic "setCtEvPredType: phantom role"
+        in case classifyPredType new_pred of
+             EqPred rel' lhs rhs -> CtEqEndpoints rel' lhs rhs
+             ClassPred cls [_, _, lhs, rhs]
+               | cls `hasKey` heqTyConKey -> CtEqEndpoints rel lhs rhs
+             _ -> pprPanic "setCtEvPredType: non-equality predicate for HoleDest" (ppr new_pred)
+      EvVarDest {} -> NoCtEqEndpoints
 
     new_dest = case dest of
       EvVarDest ev -> EvVarDest (setVarType ev new_pred)
-      HoleDest h   -> HoleDest $ case classifyPredType new_pred of
-        EqPred _ lhs rhs -> setCoHoleTypes h lhs rhs
-        ClassPred cls [_, _, lhs, rhs] | cls `hasKey` heqTyConKey -> setCoHoleTypes h lhs rhs
-        _ -> pprPanic "setCtEvPredType: non-equality predicate for HoleDest" (ppr new_pred)
+      HoleDest h   -> HoleDest $ case new_eq of
+        CtEqEndpoints _ lhs rhs -> setCoHoleTypes h lhs rhs
+        NoCtEqEndpoints -> pprPanic "setCtEvPredType: non-equality predicate for HoleDest" (ppr new_pred)
 
 instance Outputable TcEvDest where
   ppr (HoleDest h)   = text "hole" <> ppr h

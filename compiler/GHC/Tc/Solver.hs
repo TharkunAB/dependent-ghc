@@ -1433,7 +1433,7 @@ findInferredDiff annotated_theta inferred_theta
                           | Just (cls,tys) <- boxEqPred rel ty1 ty2
                           -> mkClassPred cls tys
                           | otherwise
-                          -> pprPanic "findInferredDiff" (ppr pred)
+                          -> pred
                         _other -> pred
 
 {- Note [Emitting the residual implication in simplifyInfer]
