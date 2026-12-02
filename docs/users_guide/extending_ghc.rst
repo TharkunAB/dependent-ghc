@@ -866,19 +866,21 @@ equationless closed type family (named ``U:<occ>`` in ``f``'s defining module,
 or ``U:@<unit>:<mod>:<occ>`` when ``f`` is imported without a predeclared
 family). A ``TcPluginSolver`` or ``TcPluginRewriter`` can recover the term
 ``Id`` for ``f`` from the family's ``TyCon`` name and rewrite, discharge, or
-refute constraints mentioning that application.
+refute constraints mentioning that application. This uninterpreted-family
+interoperability is an extension beyond GHC Proposal #378.
 
 .. _type-evaluation-plugins:
 
 Type-evaluation plugins
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-The ``typeEvalPlugin`` field of ``Plugin`` installs a fallback for open
-type-level evaluation under :extension:`DependentTypes`. GHC tries its
-own reductions first. The hook can supply a reduction for a stuck,
-saturated type family application. For example, a type-level case can
-use that reduction to inspect its scrutinee. A plugin that handles
-constraint-solver rewrites continues to register ``tcPluginRewrite`` callbacks.
+The ``typeEvalPlugin`` field of ``Plugin`` is an extension beyond GHC Proposal
+#378 that installs a fallback for open type-level evaluation under
+:extension:`DependentTypes`. GHC tries its own reductions first. The hook can
+supply a reduction for a stuck, saturated type family application. For example,
+a type-level case can use that reduction to inspect its scrutinee. A plugin that
+handles constraint-solver rewrites continues to register ``tcPluginRewrite``
+callbacks.
 
 Set ``typeEvalPlugin`` on ``defaultPlugin``. The field takes the
 plugin's command-line options and returns ``Maybe TypeEvalPlugin``.
@@ -1263,6 +1265,33 @@ field, a function that takes the ``CommandLineOption`` strings that are passed
 to the compiler using the :ghc-flag:`-fplugin-opt=⟨module⟩:⟨args⟩` flags and returns a
 ``HoleFitPluginR``. This function can be used to pass the ``CommandLineOption``
 strings along to the candidate and fit plugins respectively.
+
+Expression hole fits
+^^^^^^^^^^^^^^^^^^^^
+
+As a Dependent Haskell extension beyond GHC Proposal #378, ``HoleFit`` in
+``GHC.Tc.Errors.Hole.FitTypes`` provides an ``ExprHoleFit`` constructor for
+compound surface expressions checked by GHC's typechecker::
+
+    data ExprHoleFit = MkExprHoleFit
+      { ehfExpr    :: !(LHsExpr GhcRn)
+      , ehfType    :: !TcType
+      , ehfMatches :: ![(OccName, TcType)]
+      , ehfDoc     :: !(Maybe [HsDocString GhcTc])
+      }
+
+A fit plugin can synthesize a compound expression (such as a lemma application,
+a ``case`` expression, or a partial expression that contains sub-holes ``_``)
+and verify it speculatively against a ``TypedHole`` using ``GHC.Tc.Errors.Hole``::
+
+    tcCheckExprHoleFit   :: TypedHole -> LHsExpr GhcRn -> TcM (Maybe ExprHoleFit)
+    tcCheckPsExprHoleFit :: TypedHole -> LHsExpr GhcPs -> TcM (Maybe ExprHoleFit)
+
+Checking restores the hole's lexical scope, runtime index binders, and Given
+constraints, checks non-``Many`` binder multiplicities, records any expression
+sub-hole types in ``ehfMatches``, and rolls back all mutable ``TcGblEnv`` state
+and flexible metavariables unconditionally. ``findValidHoleFits`` tidies each
+``ExprHoleFit`` type against the hole's ``TidyEnv``.
 
 
 

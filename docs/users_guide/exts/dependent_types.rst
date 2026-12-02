@@ -1224,6 +1224,18 @@ back to type syntax.
 Typed holes, advisory totality, and companion packages
 ------------------------------------------------------
 
+.. note::
+
+    The extended typed-hole API (``ExprHoleFit``, ``tcCheckExprHoleFit``, and
+    ``tcCheckPsExprHoleFit``), opt-in totality and strict-positivity checks
+    (:ghc-flag:`-Wnon-total`, :ghc-flag:`-ddump-totality`,
+    :ghc-flag:`-fwrite-totality`, ``TOTAL``/``PARTIAL``/``TERMINATING``
+    pragmas), verified-total proof erasure (:ghc-flag:`-ferase-total-proofs`),
+    ``U:<name>`` ``TcPlugin`` interoperability, and ``typeEvalPlugin`` are
+    extensions beyond `GHC Proposal #378`_. They follow the Opt-In Principle:
+    modules that do not enable :extension:`DependentTypes` or the relevant
+    flags and plugins are unaffected.
+
 Under :extension:`DependentTypes`, typed holes (see :ref:`typed-holes`) inspect
 local ``foreach`` runtime indices, local ``let`` and ``where`` bindings, and
 GADT equality Givens:
@@ -1239,6 +1251,10 @@ GADT equality Givens:
 - When a hole type contains a stuck promoted function application on an unsplit
   local variable, GHC suggests pattern-matching on that variable and lists its
   constructors under ``Suggested fixes``.
+- Hole-fit plugins (see :ref:`hole-fit-plugins`) can return verified compound
+  expressions via the ``ExprHoleFit`` constructor of ``HoleFit`` and check
+  candidate expressions speculatively with ``tcCheckExprHoleFit`` (on
+  ``LHsExpr GhcRn``) or ``tcCheckPsExprHoleFit`` (on ``LHsExpr GhcPs``).
 
 Dependent Haskell does not require termination by default. Authors who want
 strict positivity or structural termination checks can enable
@@ -1439,10 +1455,15 @@ proof search on top of :extension:`DependentTypes`:
   without wrapper allocation and providing ``Prelude.Dependent``,
   ``Data.{Nat,Fin,Vec,List,Sigma,Exists,Type.Equality}.Dependent``,
   ``Data.Decision``, and ``Data.{Nat,List,Vec}.Dependent.Properties``.
-- ``dependent-obs-eq`` (`TharkunAB/dependent-obs-eq <https://github.com/TharkunAB/dependent-obs-eq>`_):
-  typechecker plugin (``-fplugin=Dependent.Plugin.ObsEq``) and library
-  (``Dependent.ObsEq``) for bounded QuickCheck observational-equivalence testing
-  (``obsEq``) and counterexample shrinking on uninterpreted open term calls.
+- ``dependent-plugins`` (`TharkunAB/dependent-plugins <https://github.com/TharkunAB/dependent-plugins>`_):
+  companion plugin suite providing ``dependent-obs-eq``
+  (``-fplugin=Dependent.Plugin.ObsEq``, bounded QuickCheck
+  observational-equivalence testing and counterexample shrinking on
+  uninterpreted open term calls), ``dependent-eqsat`` (equality saturation and
+  proof-term synthesis), ``dependent-liquid-haskell-plugin`` (Liquid Haskell
+  SMT verification), ``dependent-ott`` (observational type theory via
+  ``typeEvalPlugin``), and ``dependent-xtt`` (cubical path/coercion rules via
+  ``typeEvalPlugin``).
 - ``dependent-proof-search`` (`TharkunAB/dependent-proof-search <https://github.com/TharkunAB/dependent-proof-search>`_):
   ``HoleFitPlugin`` (``-fplugin=Dependent.Plugin.ProofSearch``) providing
   bounded backward-chaining proof synthesis and congruence/transitivity subgoal
