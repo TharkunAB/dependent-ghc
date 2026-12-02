@@ -1549,6 +1549,7 @@ localiseNativeTopIndices name_cache binds = mapM localise_bind binds
         index_vars = operand_vars `unionVarSet` exprAnnotationFreeVars expr
         indices = filter (\v -> v `elemVarSet` candidate_top
                             && (isNativeIndexId v || isNativeIndexFunctionId v
+                                || isStrictRetainedRecordId v
                                 || (v `elemVarSet` index_vars
                                     && (isNativeOpaqueValueId v || isNativeClassDictionaryId v))))
                          (exprFreeVarsList protected_rhs)

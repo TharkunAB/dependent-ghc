@@ -974,8 +974,9 @@ retainedIndexCanMatch :: Nabla -> Id -> DataCon -> Bool
 retainedIndexCanMatch MkNabla{nabla_ty_st = TySt{ ty_st_ret_equiv = mb_equiv }} x con
   | Just (find_rep, terms, ret_ids) <- mb_equiv
   , x `elemVarSet` ret_ids
-  , isNativeIndexId x
-  , Just _ <- nativeIndexDataConTyArgs (idType x) con
+  , isRetainedId x
+  , isJust (nativeIndexDataConTyArgs (idType x) con)
+    || isJust (strictRetainedRecordDataConTyArgs (idType x) con)
   = all compatible (lookupWithDefaultVarEnv terms [] (find_rep x))
   | otherwise = True
   where
@@ -1185,7 +1186,9 @@ addRetainedConFact nabla@MkNabla{ nabla_ty_st = TySt{ ty_st_inert = inert
                , isNothing (lookupVarEnv users x)
                -> pure nabla
              mb_users
-               | not (isNativeIndexId x) || isNothing (nativeIndexDataConTyArgs (idType x) dc)
+               | not (isRetainedId x)
+                 || (isNothing (nativeIndexDataConTyArgs (idType x) dc)
+                     && isNothing (strictRetainedRecordDataConTyArgs (idType x) dc))
                -> pure nabla
                | otherwise ->
                    let (users, nabla0) = case mb_users of
@@ -1226,7 +1229,7 @@ substRetainedValues MkNabla{ nabla_tm_st = ts } = go (16 :: Int)
 
 -- | A runtime Id that can occur in a type as a retained index.
 isRetainedId :: Var -> Bool
-isRetainedId v = isId v && isNativeIndexId v
+isRetainedId v = isId v && (isNativeIndexId v || isStrictRetainedRecordId v)
 
 -- | A non-coercion runtime Id that can appear in a type as a TermVarTy.
 isRuntimeId :: Var -> Bool

@@ -1201,6 +1201,13 @@ tcDataFamInstHeader mb_clsinfo skol_info fam_tc hs_outer_bndrs fixity
             ; stupid_theta      <- zonkTcTypes               stupid_theta
             ; return (final_tvs, non_user_tvs, lhs_ty, master_res_kind, instance_res_kind, stupid_theta) }
 
+       -- Data family representation TyCons and DataCons cannot bind pattern
+       -- CoVars introduced by promoted retained constructor equalities
+       -- (DataFamInstTyCon and wrapFamInstBody require cab_cvs to be empty).
+       ; let pat_cvs = filter isCoVar (tyCoVarsOfTypeList lhs_ty)
+       ; unless (null pat_cvs) $
+           failWithTc (TcRnRetainedQuantificationError (RetainedPatternType lhs_ty))
+
        -- Check that res_kind is OK with checkDataKindSig.  We need to
        -- check that it's ok because res_kind can come from a user-written
        -- kind signature.  See Note [Datatype return kinds], point (4a)

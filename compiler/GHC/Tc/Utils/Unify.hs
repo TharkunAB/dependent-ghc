@@ -1870,16 +1870,17 @@ tcSubTypeAmbiguity ctxt ty
        ; let skol_tvs = map (binderVar . snd . snd) tv_prs
              orig = AmbiguityCheckOrigin ctxt
        ; snd <$> checkConstraints sig_skol skol_tvs given
-           (if has_retained rho_ty
-            then do { (_, actual) <- topInstantiate orig ty
-                    ; case coreFullView actual of
-                        DepDictTy{} -> do
-                          align_receivers actual rho_ty
-                          opened <- open_dictionaries orig given actual
-                          tcExtendIdEnv given (compare_rho opened rho_ty)
-                        _ -> compare_rho actual rho_ty }
-            else do { _ <- tc_sub_type_shallow (unifyType Nothing) orig ty rho_ty
-                    ; pure [] }) }
+           (do { ret <- has_retained rho_ty
+               ; if ret
+                 then do { (_, actual) <- topInstantiate orig ty
+                         ; case coreFullView actual of
+                             DepDictTy{} -> do
+                               align_receivers actual rho_ty
+                               opened <- open_dictionaries orig given actual
+                               tcExtendIdEnv given (compare_rho opened rho_ty)
+                             _ -> compare_rho actual rho_ty }
+                 else do { _ <- tc_sub_type_shallow (unifyType Nothing) orig ty rho_ty
+                         ; pure [] } }) }
   where
     -- See Note [Ambiguity checking retained signatures].
     align_receivers actual expected = case (coreFullView actual, coreFullView expected) of
@@ -1904,22 +1905,33 @@ tcSubTypeAmbiguity ctxt ty
       | otherwise = pure actual
 
     -- Look only at the telescope and at ordinary function arguments.
-    has_retained (DepFunTy DepFunVisible _ _) = True
+    has_retained (DepFunTy DepFunVisible _ _) = pure True
     has_retained (ForAllTy _ _ body)          = has_retained body
     has_retained (ExistsTy _ _ body)          = has_retained body
-    has_retained (FunTy _ _ _ arg res)        = has_retained arg || has_retained res
+    has_retained (FunTy _ _ _ arg res)        = do
+      a <- has_retained arg
+      if a then pure True else has_retained res
     has_retained ty@(TyConApp tc args)
-      | [_, a] <- args
-      , occNameFS (nameOccName (tyConName tc)) == fsLit "/\\"
-      = has_retained a
+      | [_, a] <- args = do
+          is_pair <- isQualifiedPairTyCon tc
+          if is_pair
+            then has_retained a
+            else if isTypeSynonymTyCon tc
+                    && not (isTauTyCon tc && all isTauTy args)
+                 then maybe (pure False) has_retained (coreView ty)
+                 else pure False
       | isTypeSynonymTyCon tc
       , not (isTauTyCon tc && all isTauTy args)
       , Just rhs <- coreView ty               = has_retained rhs
-    has_retained _                            = False
+    has_retained _                            = pure False
 
-    compare_rho actual expected
-      | not (has_retained expected)
-      = check_equality actual expected
+    compare_rho actual expected = do
+      ret <- has_retained expected
+      if not ret
+        then check_equality actual expected
+        else compare_rho_retained actual expected
+
+    compare_rho_retained actual expected
       | DepFunTy DepFunVisible a _ <- coreFullView actual
       , DepFunTy DepFunVisible e _ <- coreFullView expected
       = do { _ <- unifyType Nothing (idMult a) (idMult e)
@@ -1965,9 +1977,11 @@ tcSubTypeAmbiguity ctxt ty
       | TyConApp tc_a [c_a, r_a] <- coreFullView actual
       , TyConApp tc_e [c_e, r_e] <- coreFullView expected
       , tc_a == tc_e
-      , occNameFS (nameOccName (tyConName tc_a)) == fsLit "/\\"
-      = do { _ <- unifyType Nothing c_a c_e
-           ; compare_rho r_a r_e }
+      = do { is_pair <- isQualifiedPairTyCon tc_a
+           ; if is_pair
+             then do { _ <- unifyType Nothing c_a c_e
+                     ; compare_rho r_a r_e }
+             else check_equality actual expected }
       | FunTy af1 ma1 mult1 arg1 res1 <- coreFullView actual
       , FunTy af2 ma2 mult2 arg2 res2 <- coreFullView expected
       , af1 == af2

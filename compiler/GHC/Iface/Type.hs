@@ -2381,14 +2381,14 @@ pprTyTcApp ctxt_prec tc tys =
        , not debug
        , IA_Arg (IfaceLitTy (IfaceDoublePrimTyLit w)) _ IA_Nil <- tys
        -> let d = castWord64ToDouble w
-          in if d < 0 then maybeParen ctxt_prec opPrec (ppr d) else ppr d
+          in if d < 0 || isNegativeZero d then maybeParen ctxt_prec opPrec (ppr d) else ppr d
 
        | tc `ifaceTyConHasKey` floatDataConKey
        , isPromoted (ifaceTyConIsPromoted info)
        , not debug
        , IA_Arg (IfaceLitTy (IfaceFloatPrimTyLit w)) _ IA_Nil <- tys
        -> let f = castWord32ToFloat w
-          in if f < 0 then maybeParen ctxt_prec opPrec (ppr f) else ppr f
+          in if f < 0 || isNegativeZero f then maybeParen ctxt_prec opPrec (ppr f) else ppr f
 
        | IfaceTupleTyCon arity sort <- ifaceTyConSort info
        , not debug

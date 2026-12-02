@@ -983,9 +983,9 @@ GHC.Stg.EnforceEpt.  See also #15696.
 matchTypeable :: Class -> [Type] -> TcM ClsInstResult
 matchTypeable clas [k,t]  -- clas = Typeable
   -- Forall types: see Note [No Typeable for polytypes or qualified types].
-  -- Also require k :: Type, because Typeable :: forall (k :: Type). k -> Constraint
-  -- cannot be instantiated at an unlifted kind such as Int#.
-  | isForAllTy k || not (isLiftedTypeKind (typeKind k)) = return NoInstance
+  -- Also require k :: Type (not Constraint or an unlifted kind such as Int#),
+  -- because Typeable :: forall (k :: Type). k -> Constraint.
+  | isForAllTy k || not (tcIsLiftedTypeKind (typeKind k)) = return NoInstance
 
   -- Functions; but only with a visible argment
   | Just (af,ma,mult,arg,ret) <- splitFunTy_maybe t
@@ -1026,7 +1026,7 @@ doFunTy clas ty ma mult arg_ty ret_ty
 -- of monomorphic kind (e.g. all kind variables have been instantiated).
 doTyConApp :: Class -> Type -> TyCon -> [Kind] -> TcM ClsInstResult
 doTyConApp clas ty tc kind_args
-  | any (not . isLiftedTypeKind . typeKind . typeKind) kind_args
+  | any (not . tcIsLiftedTypeKind . typeKind . typeKind) kind_args
   = return NoInstance
   | otherwise
   = do { typeable <- tyConIsTypeable tc
@@ -1060,8 +1060,8 @@ doTyApp :: Class -> Type -> Type -> KindOrType -> TcM ClsInstResult
 --    Typeable f
 doTyApp clas ty f tk
   | isForAllTy (typeKind f)
-    || not (isLiftedTypeKind (typeKind (typeKind tk)))
-  = return NoInstance -- We can't solve until we know the ctr, or if tk has an unlifted kind.
+    || not (tcIsLiftedTypeKind (typeKind (typeKind tk)))
+  = return NoInstance -- We can't solve until we know the ctr, or if tk has a non-Type kind.
   | otherwise
   = return $ OneInst { cir_new_theta   = map (mk_typeable_pred clas) [f, tk]
                      , cir_mk_ev       = mk_ev

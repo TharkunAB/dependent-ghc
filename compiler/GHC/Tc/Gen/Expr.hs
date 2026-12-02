@@ -1100,6 +1100,7 @@ tcExpr expr@(HsCase ctxt scrut matches) res_ty
                       HsVar _ (L _ index)
                         | dependent, isNativeOpaqueValueId index
                         , not (isNativeIndexId index)
+                        , not (isStrictRetainedRecordId index)
                         -> do { dep <- caseDependsOnIndex index expected matches
                               ; pure (if dep then Just index else Nothing) }
                       _ -> pure Nothing
