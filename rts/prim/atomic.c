@@ -199,6 +199,8 @@ StgWord64 hs_xchg64(StgWord x, StgWord64 val)
 // of code) and synchronizes with acquire loads and release stores in
 // all threads.
 
+#if !defined(USE_RUST_RTS) || defined(TSAN_ENABLED)
+
 StgWord hs_atomicread8(StgWord x)
 {
   return __atomic_load_n((StgWord8 *) x, __ATOMIC_SEQ_CST);
@@ -242,5 +244,7 @@ void hs_atomicwrite64(StgWord x, StgWord64 val)
 {
   __atomic_store_n((StgWord64 *) x, (StgWord64) val, __ATOMIC_SEQ_CST);
 }
+
+#endif
 
 #endif

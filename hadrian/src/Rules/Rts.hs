@@ -47,6 +47,7 @@ rtsRules = priority 3 $ do
             buildRustRts stage "ghc_rts" "rts/rust/lib.rs"
                 [ "rts/rust/adjustor_slots.rs"
                 , "rts/rust/alloc_array.rs"
+                , "rts/rust/atomic_access.rs"
                 , "rts/rust/archive_member.rs"
                 , "rts/rust/block_count.rs"
                 , "rts/rust/c_finalizers.rs"
