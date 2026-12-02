@@ -78,9 +78,9 @@ import GHC.Types.Unique (hasKey)
 import GHC.Types.Unique.Set (nonDetEltsUniqSet)
 import GHC.Types.Var ( VarBndr(..) )
 import GHC.Types.Var.Env ( lookupVarEnv, mkVarEnv )
-import GHC.Types.Var.Set ( VarSet, delVarSetList, emptyVarSet
-                           , intersectsVarSet, isEmptyVarSet, minusVarSet
-                           , mkVarSet, unionVarSet, unionVarSets )
+import GHC.Types.Var.Set ( elemVarSet, emptyVarSet
+                           , isEmptyVarSet, minusVarSet
+                           , unionVarSet, unionVarSets )
 import GHC.Types.Fixity.Env
 import GHC.Types.ForeignStubs (ForeignStubs (NoStubs))
 import GHC.Types.InlinePragma (isNeverActive)
@@ -971,21 +971,25 @@ mkTypeEvalBodies dflags semantic_mod withheld_set type_env local_iface_occs decl
     is_private_id :: Var -> Bool
     is_private_id v = isId v && not (isExternalName (idName v))
 
-    local_binds :: [(VarSet, CoreBind)]
+    local_binds :: [CoreBind]
     local_binds = mapMaybe extract_local core_prog
       where
         extract_local b@(NonRec v _)
-          | is_private_id v = Just (mkVarSet [v], b)
+          | is_private_id v = Just b
           | otherwise       = Nothing
         extract_local (Rec prs)
           = case [(v, r) | (v, r) <- prs, is_private_id v] of
               []        -> Nothing
-              local_prs -> Just (mkVarSet (map fst local_prs), Rec local_prs)
+              local_prs -> Just (Rec local_prs)
 
-    local_bind_by_var = mkVarEnv
-      [ (v, b)
-      | (_, b) <- local_binds
-      , v <- bindersOf b ]
+    -- Map each private helper to its own RHS so a monolithic top-level Rec
+    -- group at -O0 does not pull unrelated helpers into the wrapped closure.
+    local_rhs_by_var = mkVarEnv
+      [ (v, r)
+      | b <- local_binds
+      , (v, r) <- case b of
+                    NonRec v r -> [(v, r)]
+                    Rec prs    -> prs ]
 
     is_withheld v =
       idName v `elemNameSet` withheld_set
@@ -1086,9 +1090,7 @@ mkTypeEvalBodies dflags semantic_mod withheld_set type_env local_iface_occs decl
     wrap_local_helpers rhs0 =
       let init_fvs = exprSomeFreeVars is_private_id rhs0
           needed   = collect_needed init_fvs emptyVarSet
-          binds    = [ strip_bind b
-                     | (b_set, b) <- local_binds
-                     , intersectsVarSet b_set needed ]
+          binds    = mapMaybe (select_needed needed) local_binds
           wrapped  = foldr Let rhs0 binds
           rem_fvs  = exprSomeFreeVars is_private_id wrapped
       in if isEmptyVarSet rem_fvs then Just wrapped else Nothing
@@ -1098,19 +1100,23 @@ mkTypeEvalBodies dflags semantic_mod withheld_set type_env local_iface_occs decl
           | otherwise =
               let seen' = seen `unionVarSet` frontier
                   next  = unionVarSets
-                            [ bind_fvs b
+                            [ exprSomeFreeVars is_private_id r
                             | u <- nonDetEltsUniqSet frontier
-                            , Just b <- [lookupVarEnv local_bind_by_var u] ]
+                            , Just r <- [lookupVarEnv local_rhs_by_var u] ]
                           `minusVarSet` seen'
               in collect_needed next seen'
-        bind_fvs (NonRec _ r) = exprSomeFreeVars is_private_id r
-        bind_fvs (Rec prs)    = unionVarSets [exprSomeFreeVars is_private_id r | (_, r) <- prs]
-                                `delVarSetList` map fst prs
+        select_needed needed (NonRec b r)
+          | b `elemVarSet` needed = Just (NonRec (strip_bndr b) r)
+          | otherwise             = Nothing
+        select_needed needed (Rec prs) =
+          case [(strip_bndr b, r) | (b, r) <- prs, b `elemVarSet` needed] of
+            []       -> Nothing
+            [(b, r)] | not (b `elemVarSet` exprSomeFreeVars is_private_id r)
+                     -> Just (NonRec b r)
+            kept     -> Just (Rec kept)
         -- Localise wrapped top-level helpers so Core Lint and interface
         -- deserialisation see ordinary local Let binders.
         strip_bndr b = setIdInfo (localiseId b) vanillaIdInfo
-        strip_bind (NonRec b r) = NonRec (strip_bndr b) r
-        strip_bind (Rec prs)    = Rec [(strip_bndr b, r) | (b, r) <- prs]
 
     has_fcall :: CoreExpr -> Bool
     has_fcall (Var u)          = isFCallId u
