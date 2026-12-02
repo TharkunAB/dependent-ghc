@@ -1169,10 +1169,11 @@ GHC trusts these rules:
   * built-in rules;
   * rules that GHC makes, for example from SPECIALISE pragmas;
   * rules that are never active;
-  * rules from the core GHC-bundled libraries loaded from GHC's global
-    package database ('coreBootRulePackages' and 'bootRuleUnit' in
-    GHC.Core.Rules.Trust), such as ghc-internal, ghc-prim, and base.
-    Hackage-upgradable packages and user package databases are not trusted.
+  * rules from the GHC boot libraries loaded from GHC's global package
+    database ('bootRulePackages' and 'bootRuleUnit' in GHC.Core.Rules.Trust,
+    matching stagedPackages in hadrian/src/Settings/Default.hs), for example
+    base, containers and text. User package databases and -package-name
+    spoofing are not trusted.
 A rule head from an interface without its rules is not trusted.
 
 The rules of the current module are not known when GHC checks a type
