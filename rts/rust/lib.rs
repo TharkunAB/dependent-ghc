@@ -36,6 +36,8 @@ mod posix_time;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod spin_lock;
 mod incall;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod init_fini;
 mod liveness;
 mod mark_count;
 mod mark_weak;
