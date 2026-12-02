@@ -76,7 +76,7 @@ check guts = do
             mkDataCon conName False conRepName [] [] [NotMarkedStrict] []
                 universals [ckTemplate] noConcreteTyVars (mkTyVarBinders Specified universals)
                 [] [indexProof ckTemplate] [] pairType NoPromInfo pair 1 [] worker
-                (DCR worker vanillaDataConBoxer [mkScaled manyDataConTy (indexProof ckTemplate)])
+                (DCR worker vanillaDataConBoxer [mkScaled manyDataConTy (indexProof ckTemplate)] [1])
         worker = mkDataConWorkId workName con
         instWorker = mkTyApps (Var worker) [k1, k2, a, b]
     ck <- coercion "ck" kindProof

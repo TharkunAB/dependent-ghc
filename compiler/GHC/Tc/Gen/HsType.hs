@@ -4882,7 +4882,8 @@ tc_app_ty_with_head mode rn_ty exp_kind fun_ty
                || (n_expected > 0 && n_expected <= invisibleBndrCount prefix_kind)
              -> return (prefix, prefix_kind)
            _ -> saturateFamApp mode prefix prefix_kind
-       ; ty' <- if isTypeLevel (mode_tyki mode)
+       ; dep_types <- xoptM LangExt.DependentTypes
+       ; ty' <- if dep_types && isTypeLevel (mode_tyki mode)
                 then tcReduceUninterpInSyn ty
                 else pure ty
        ; checkExpKind mode rn_ty ty' inferred_kind exp_kind }
@@ -4895,10 +4896,10 @@ tc_app_ty_with_head mode rn_ty exp_kind fun_ty
 tcReduceUninterpInSyn :: TcType -> TcM TcType
 tcReduceUninterpInSyn ty0
   | Just (syn_tc, syn_args) <- splitTyConAppNoView_maybe ty0
-  , isTypeSynonymTyCon syn_tc
+  , Just rhs <- synTyConRhs_maybe syn_tc
   , syn_args `lengthAtLeast` tyConArity syn_tc
-  , Just expanded <- coreView ty0
-  , hasUninterpTyCon expanded = do
+  , hasUninterpTyCon (8 :: Int) rhs
+  , Just expanded <- coreView ty0 = do
       (changed, reduced) <- go expanded
       pure (if changed then reduced else ty0)
   | otherwise = pure ty0
@@ -4908,14 +4909,16 @@ tcReduceUninterpInSyn ty0
       = Just (mkVarOcc rest)
       | otherwise = Nothing
 
-    hasUninterpTyCon ty
+    hasUninterpTyCon 0 _ = False
+    hasUninterpTyCon d ty
       | Just (tc, args) <- splitTyConAppNoView_maybe ty
       = isJust (uninterpTermOcc tc)
-        || (isTypeSynonymTyCon tc && args `lengthAtLeast` tyConArity tc
-            && maybe False hasUninterpTyCon (coreView ty))
-        || any hasUninterpTyCon args
-      | Just (f, a) <- splitAppTy_maybe ty = hasUninterpTyCon f || hasUninterpTyCon a
-      | Just (_, _, _, a, b) <- splitFunTy_maybe ty = hasUninterpTyCon a || hasUninterpTyCon b
+        || (case synTyConRhs_maybe tc of
+              Just rhs -> hasUninterpTyCon (d - 1) rhs
+              Nothing  -> False)
+        || any (hasUninterpTyCon (d - 1)) args
+      | Just (f, a) <- splitAppTy_maybe ty = hasUninterpTyCon (d - 1) f || hasUninterpTyCon (d - 1) a
+      | Just (_, _, _, a, b) <- splitFunTy_maybe ty = hasUninterpTyCon (d - 1) a || hasUninterpTyCon (d - 1) b
       | otherwise = False
 
     goList [] = pure (False, [])
@@ -4926,10 +4929,10 @@ tcReduceUninterpInSyn ty0
 
     go ty
       | Just (tc, args) <- splitTyConAppNoView_maybe ty
-      , isTypeSynonymTyCon tc
+      , Just rhs <- synTyConRhs_maybe tc
       , args `lengthAtLeast` tyConArity tc
-      , Just expanded <- coreView ty
-      , hasUninterpTyCon expanded = do
+      , hasUninterpTyCon (8 :: Int) rhs
+      , Just expanded <- coreView ty = do
           (changed, reduced) <- go expanded
           pure (if changed then (True, reduced) else (False, ty))
       | Just (tc, args) <- splitTyConAppNoView_maybe ty = do
