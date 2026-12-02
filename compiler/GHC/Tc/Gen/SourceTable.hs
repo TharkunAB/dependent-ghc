@@ -1320,7 +1320,7 @@ finalCoreRuleConflict :: UnitState -> RuleEnv -> NameSet -> NameSet -> Id -> May
 finalCoreRuleConflict units visible unloaded local owner
   | idName owner `elemNameSet` local || idName owner `elemNameSet` unloaded = Just fallback
   | boot_owner, any changed (filter (/= owner) reached) = Just fallback
-  | checkedMapperRules units visible owner = Nothing
+  | checkedMapperRules units visible owner, not (any changed (filter (/= owner) reached)) = Nothing
   | boot_owner, clean owner = Nothing
   | Just table <- sourceTableId_maybe owner
   , isTwoListCaseTable table || isListZipWithTable table
@@ -4147,30 +4147,33 @@ data CompiledCoreTable = CompiledCoreTable
   }
 
 data CoreCompileSpec = CoreCompileSpec
-  { ccs_public            :: TyCon -> Bool
-  , ccs_helper            :: Id -> Maybe TyCon
-  , ccs_predicate         :: Id -> Maybe TyCon
-  , ccs_bindings          :: [(Id, Core.CoreExpr)]
-  , ccs_spec_worker       :: Maybe Id
-  , ccs_partial_root      :: Bool
-  , ccs_allow_build       :: Bool
-  , ccs_allow_zero_cases  :: Bool
-  , ccs_allow_empty_root  :: Bool
-  , ccs_allow_tail_self   :: Bool
-  , ccs_allow_accum_self  :: Bool
-  , ccs_allow_sct_self    :: Bool
-  , ccs_allow_call_self   :: Bool
-  , ccs_allow_top_apply   :: Bool
-  , ccs_allow_guard       :: Bool
-  , ccs_check_kind_public :: Bool
-  , ccs_fixed_kinds       :: [Type]
-  , ccs_witness_root      :: Maybe [DataCon]
+  { ccs_public                :: TyCon -> Bool
+  , ccs_helper                :: Id -> Maybe TyCon
+  , ccs_predicate             :: Id -> Maybe TyCon
+  , ccs_bindings              :: [(Id, Core.CoreExpr)]
+  , ccs_expand_closed_globals :: Bool
+  , ccs_blocked_globals       :: NameSet
+  , ccs_spec_worker           :: Maybe Id
+  , ccs_partial_root          :: Bool
+  , ccs_allow_build           :: Bool
+  , ccs_allow_zero_cases      :: Bool
+  , ccs_allow_empty_root      :: Bool
+  , ccs_allow_tail_self       :: Bool
+  , ccs_allow_accum_self      :: Bool
+  , ccs_allow_sct_self        :: Bool
+  , ccs_allow_call_self       :: Bool
+  , ccs_allow_top_apply       :: Bool
+  , ccs_allow_guard           :: Bool
+  , ccs_check_kind_public     :: Bool
+  , ccs_fixed_kinds           :: [Type]
+  , ccs_witness_root          :: Maybe [DataCon]
   }
 
 defaultCoreSpec :: (TyCon -> Bool) -> CoreCompileSpec
 defaultCoreSpec public = CoreCompileSpec
   { ccs_public = public, ccs_helper = const Nothing, ccs_predicate = const Nothing
-  , ccs_bindings = [], ccs_spec_worker = Nothing, ccs_partial_root = False
+  , ccs_bindings = [], ccs_expand_closed_globals = False, ccs_blocked_globals = emptyNameSet
+  , ccs_spec_worker = Nothing, ccs_partial_root = False
   , ccs_allow_build = False, ccs_allow_zero_cases = False, ccs_allow_empty_root = False
   , ccs_allow_tail_self = False, ccs_allow_accum_self = False, ccs_allow_sct_self = False
   , ccs_allow_call_self = False, ccs_allow_top_apply = False
@@ -4526,7 +4529,8 @@ compileCoreEquations spec owner original_rhs = do
                      (do guard (out_v `notElem` seen_vs)
                          bound <- lookup out_v (bs_lets st) <|>
                                   (guard (not (isExternalName (idName out_v))) *> lookup out_v (ccs_bindings spec))
-                         checkLeaf (out_v : seen_vs) under_c allow_full st expected bound)
+                         checkLeaf (out_v : seen_vs) under_c allow_full st expected bound) <|>
+                     ((, False) <$> expandClosedGlobal seen_vs expected out_v [])
 
                 (Core.Var worker, args)
                   | allow_full, Just list_ty <- unboxed_pair_mode, not under_c
@@ -4567,7 +4571,71 @@ compileCoreEquations spec owner original_rhs = do
                       (arg_doms, fn_res) <- peelFunArgs (length val_args) (varType fn)
                       guard (fn_res `eqType` expected)
                       (rhs_args, b_flags) <- unzip <$> zipWithM (checkLeaf seen_vs True allow_full st) arg_doms val_args
-                      pure (RhsApply fn rhs_args, or b_flags)))
+                      pure (RhsApply fn rhs_args, or b_flags)) <|>
+                  (do (Core.Var out_v, ty_args@(_ : _)) <- pure (Core.collectArgs expr)
+                      guard (isNothing (isDataConWorkId_maybe out_v) && all Core.isTypeArg ty_args)
+                      (, False) <$> expandClosedGlobal seen_vs expected out_v ty_args))
+
+        -- See Note [Expanding closed global constants in post-Simplifier checks].
+        isSafeClosedGlobal binder_v =
+          not (idName binder_v `elemNameSet` ccs_blocked_globals spec) &&
+          all (isNeverActive . ruleActivation) (idCoreRules binder_v) &&
+          not (isOpaquePragma (idInlinePragma binder_v)) &&
+          case idDetails binder_v of
+            WithheldBodyId -> False
+            _              -> True
+
+        instantiateClosedTypeArgs [] expr = Just expr
+        instantiateClosedTypeArgs ty_args expr = do
+          tys <- coreTypeArgs ty_args
+          guard (all public_kind tys)
+          let (lams, body) = Core.collectBinders (stripTicksE isSourceBreakpoint expr)
+              (tvs, rest_lams) = splitAt (length tys) lams
+          guard (lengthIs tvs (length tys) && all isTyVar tvs && null rest_lams)
+          let in_scope = mkInScopeSet (unionVarSets [exprsFreeVars [body], tyCoVarsOfTypes tys])
+              sub = CoreSubst.mkOpenSubst in_scope (zip tvs (map Core.Type tys))
+          pure (CoreSubst.substExpr sub body)
+
+        expandClosedGlobal seen_vs expected out_v ty_args = do
+          guard (ccs_expand_closed_globals spec && out_v `notElem` seen_vs)
+          (binder_v, bound) <- find ((== out_v) . fst) (ccs_bindings spec)
+          guard (isSafeClosedGlobal binder_v)
+          inst_bound <- instantiateClosedTypeArgs ty_args bound
+          checkClosedConTree (binder_v : seen_vs) [] expected inst_bound
+
+        checkClosedConTree seen_vs closed_lets expected raw_expr = do
+          let expr = stripTicksE isSourceBreakpoint raw_expr
+          guard (exprType expr `eqType` expected)
+          case expr of
+            Core.Let (Core.NonRec b r) body ->
+              checkClosedConTree seen_vs ((b, r) : closed_lets) expected body
+            Core.Cast inner_expr sym_co -> do
+              (tc, args) <- caseDatatype expected
+              guard (isNewTyCon tc && public tc && all public_kind args)
+              nt_ax <- newTyConCo_maybe tc
+              [dc] <- pure (tyConDataCons tc)
+              [field_ty] <- openDataConFieldTypes dc args
+              guard (public_kind field_ty && isNewtypeWrapCo nt_ax field_ty expected sym_co)
+              child <- checkClosedConTree seen_vs closed_lets field_ty inner_expr
+              pure (RhsCon dc args [child])
+            _ -> case Core.collectArgs expr of
+              (Core.Var worker, arguments) | Just dc <- isDataConWorkId_maybe worker -> do
+                let tc = dataConTyCon dc; universals = dataConUnivTyVars dc
+                    (type_args, fields) = splitAt (length universals) arguments
+                guard (public tc && dataConUserTyVars dc == universals)
+                args <- coreTypeArgs type_args
+                guard (all public_kind args && mkTyConApp tc args `eqType` expected)
+                kinds <- openDataConFieldTypes dc args
+                guard (lengthIs fields (length kinds))
+                children <- zipWithM (checkClosedConTree seen_vs closed_lets) kinds fields
+                pure (RhsCon dc args children)
+              (Core.Var v, ty_args)
+                | isNothing (isDataConWorkId_maybe v), all Core.isTypeArg ty_args, v `notElem` seen_vs ->
+                  (do guard (null ty_args)
+                      bound <- lookup v closed_lets
+                      checkClosedConTree (v : seen_vs) closed_lets expected bound) <|>
+                  expandClosedGlobal seen_vs expected v ty_args
+              _ -> Nothing
 
     (rows, used_build) <- descend init_st body0
     guard (not (null rows) || (ccs_allow_empty_root spec && any (isJust . emptyCaseDatatype) domains))
@@ -5144,8 +5212,31 @@ compileStructuralCore visible owner rhs = do
         checksOther _ _                                 = False
     cct <$ guard (any (checksOther pos) (cct_rows cct))
 
-verifyFinalCoreMapper :: [Core.CoreBind] -> Id -> Bool
-verifyFinalCoreMapper binds original =
+{- Note [Expanding closed global constants in post-Simplifier checks]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Under -O1/-O2, CSE can replace a closed constructor-tree branch in a
+FinalCoreSourceTable function (for example a list literal desugared via build)
+with a reference to an exported top-level 0-ary binding c = Node [V Z, V Z] in
+the same module.
+
+During post-Simplifier re-verification (verifyFinalCoreMapper and
+checkedFinalCaseTable), compileCoreEquations expands such a top-level binding
+only when ccs_expand_closed_globals is True and every condition below holds:
+
+1. The binding's RHS expands to a closed constructor tree (data constructors,
+   newtype casts, local NonRec lets, and other safe 0-ary bindings in
+   ccs_bindings), with a cycle guard (seen_vs). It rejects recursive, partial,
+   or function-calling bindings.
+2. The binding has no active rewrite rules in mg_rules (ccs_blocked_globals) or
+   in idCoreRules, was not mutated by a Core plugin (ccs_blocked_globals), is
+   not marked OPAQUE, and does not have WithheldBodyId.
+3. For imported callers, finalCoreRuleConflict also checks finalCoreReach on
+   checkedMapperRules owners, so an untrusted orphan rule targeting the shared
+   constant in a client module is still detected and verified.
+-}
+
+verifyFinalCoreMapper :: NameSet -> [Core.CoreBind] -> Id -> Bool
+verifyFinalCoreMapper blocked_globals binds original =
     case [p | p@(v, _) <- bindings, idName v == idName original] of
       [(owner, expression)]
         | not (varType owner `eqType` varType original) -> False
@@ -5155,17 +5246,20 @@ verifyFinalCoreMapper binds original =
               { ccs_allow_zero_cases = True, ccs_allow_top_apply = True, ccs_check_kind_public = False })
               table Nothing owner expression
         | Just table <- sourceTableId_maybe original, isFinalCoreCaseTable table ->
-            checkedFinalCaseTable bindings table
+            checkedFinalCaseTable blocked_globals bindings table
         | Just (_, constructors) <- indexedProjectionSource original ->
             maybe False (\(_, rec_row) -> lengthIs constructors 1 || isJust rec_row)
               (checkedIndexedProjection id owner expression)
         | otherwise -> case finalCoreSourceFamilies original of
-            [table] -> case compileCoreEquations ((defaultCoreSpec (const False)) { ccs_check_kind_public = False }) owner expression of
+            [table] -> case compileCoreEquations ((defaultCoreSpec (const False))
+                { ccs_bindings = bindings, ccs_expand_closed_globals = True, ccs_blocked_globals = blocked_globals
+                , ccs_check_kind_public = False }) owner expression of
               Just cct -> (isValidMapperTable cct || isValidAppendTable cct) && matchesCompiledTable table Nothing cct
               Nothing  -> False
             [table, guard_tc] ->
               matchesSpec ((defaultCoreSpec (const True))
-                { ccs_bindings = bindings, ccs_allow_guard = True, ccs_allow_tail_self = True, ccs_check_kind_public = False })
+                { ccs_bindings = bindings, ccs_expand_closed_globals = True, ccs_blocked_globals = blocked_globals
+                , ccs_allow_guard = True, ccs_allow_tail_self = True, ccs_check_kind_public = False })
                 table (Just guard_tc) owner expression
             _ -> False
       _ -> False
@@ -5184,21 +5278,26 @@ verifyFinalCoreMapper binds original =
 -- A table of a nominal owner or of a checked closure is not a final-Core
 -- table, so this check does not apply to it.
 -- See Note [Withdrawing source tables after the Simplifier] in GHC.Driver.Main.Passes.
-failedFinalListTables :: [Core.CoreBind] -> [Core.CoreBind] -> [TyCon] -> [TyCon]
-failedFinalListTables original binds tables =
+failedFinalListTables :: NameSet -> [Core.CoreBind] -> [Core.CoreBind] -> [TyCon] -> [TyCon]
+failedFinalListTables blocked_globals original binds tables =
     [table | table <- tables, isFinalCoreListCaseTable table
-           , not (tyConName table `elemNameSet` checked_elsewhere), not (checkedFinalCaseTable (Core.flattenBinds binds) table)]
+           , not (tyConName table `elemNameSet` checked_elsewhere)
+           , not (checkedFinalCaseTable blocked_globals (Core.flattenBinds binds) table)]
   where
     checked_elsewhere = mkNameSet [tyConName t | bind <- original, o <- Core.bindersOf bind, Just t <- [checked (idDetails o)]]
     checked (SourceTableId _ t NominalSourceTable) = Just t
     checked (CheckedClosureSourceTableId _ t _)    = Just t
     checked _                                      = Nothing
 
-checkedFinalCaseTable :: [(Id, Core.CoreExpr)] -> TyCon -> Bool
-checkedFinalCaseTable bindings table = isJust $ do
+checkedFinalCaseTable :: NameSet -> [(Id, Core.CoreExpr)] -> TyCon -> Bool
+checkedFinalCaseTable blocked_globals bindings table = isJust $ do
     (owner, rhs) <- find (owns table . fst) bindings
     guard (sourceTableId_maybe owner == Just table)
-    let base_spec = (defaultCoreSpec (const True)) { ccs_check_kind_public = False }
+    let base_spec = (defaultCoreSpec (const True))
+          { ccs_check_kind_public     = False
+          , ccs_bindings              = bindings
+          , ccs_expand_closed_globals = True
+          , ccs_blocked_globals       = blocked_globals }
     case reverseWrapperWorker table of
       Just worker_tc -> do
         (_, _, _, callee) <- directListReverseWrapper owner rhs
@@ -5227,7 +5326,6 @@ checkedFinalCaseTable bindings table = isJust $ do
                   fam <$ guard (isJust (sourceTableTermOcc (nameOccName (tyConName fam))))
                 spec = base_spec
                   { ccs_helper           = if isFinalSourceListTable table then calleeLookup else const Nothing
-                  , ccs_bindings         = bindings
                   , ccs_allow_tail_self  = isReverseWorkerTable table || isTwoStructuralCaseTable table
                   , ccs_allow_accum_self = isReverseWorkerTable table
                   , ccs_allow_call_self  = isFinalSourceListTable table

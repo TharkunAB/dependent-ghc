@@ -167,6 +167,7 @@ import GHC.Types.Var (setIdDetails)
 import GHC.Types.Name.Cache (NameCache)
 import GHC.Types.Name.Env (elemNameEnv, filterNameEnv, lookupNameEnv, mapNameEnv, mkNameEnv)
 import GHC.Types.Name.Reader (ImpItemSpec(..), ImportSpec(..), gre_imp, lookupGRE_Name)
+import GHC.Types.InlinePragma (isNeverActive)
 import GHC.Types.Name.Set (NameSet, emptyNameSet, mkNameSet, elemNameSet, extendNameSet, extendNameSetList, isEmptyNameSet, nameSetElemsStable, unionNameSet)
 import GHC.Types.IPE
 import GHC.Types.Name
@@ -1526,12 +1527,16 @@ invalidSourceMappers mutated_names original final =
       | isEmptyNameSet mutated_names = []
       | otherwise = [ b | (b, _) <- orig_pairs, isJust (sourceTableId_maybe b), reaches_mutated emptyNameSet [idName b] ]
     mutated_tables = mapMaybe sourceTableId_maybe mutated_owners
+    blocked_globals guts = mutated_names `unionNameSet` mkNameSet
+      [ fn
+      | r@(Rule { ru_fn = fn }) <- mg_rules original ++ mg_rules guts
+      , not (isNeverActive (ruleActivation r)) ]
     candidates = finalCoreMappers (mg_binds original)
     failed = case final of
-      Just guts -> filter (not . verifyFinalCoreMapper (mg_binds guts)) candidates
+      Just guts -> filter (not . verifyFinalCoreMapper (blocked_globals guts) (mg_binds guts)) candidates
       Nothing -> candidates
     rejected_list_tables = case final of
-      Just guts -> failedFinalListTables (mg_binds original) (mg_binds guts) (mg_tcs guts)
+      Just guts -> failedFinalListTables (blocked_globals guts) (mg_binds original) (mg_binds guts) (mg_tcs guts)
       Nothing -> []
     tycons = maybe (mg_tcs original) mg_tcs final
     invalidFamily invalid tc = tyConName tc `elemNameSet` invalid
