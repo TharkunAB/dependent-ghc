@@ -3,7 +3,6 @@
 module GHC.Core.Rules.Trust
   ( trustedClosedRule
   , bootRuleUnit
-  , bootRulePackages
   , ruleReach
   ) where
 
@@ -17,8 +16,10 @@ import GHC.Types.InlinePragma (isNeverActive)
 import GHC.Types.Var (Id, Var)
 import GHC.Types.Var.Set (elemVarSet, emptyVarSet, extendVarSet, mkVarSet)
 import GHC.Unit.Info (unitPackageNameString)
-import GHC.Unit.State (UnitState, lookupUnitId)
-import GHC.Unit.Types (UnitId, ghcInternalUnitId, moduleUnitId)
+import GHC.Unit.State (UnitState (globalDbUnits), lookupUnitId)
+import GHC.Unit.Types (UnitId, moduleUnitId, wiredInUnitIds)
+
+import qualified Data.Set as Set
 
 -- | A rule that cannot make a closed call disagree with its run-time value.
 -- See Note [Rewrite rules and closed calls] in GHC.Tc.Gen.ClosedEval.
@@ -48,21 +49,22 @@ ruleReach rules definition follow = go emptyVarSet
           , u <- exprSomeFreeVarsList follow rhs
           , not (u `elemVarSet` bound) ]
 
--- | Whether a unit is one of the GHC boot libraries.
+-- | Whether a unit is a compiler-shipped core boot library whose rewrite
+-- rules GHC trusts. Require either a wired-in 'UnitId' or a unit loaded from
+-- GHC's own global package database ('globalDbUnits') whose package name is
+-- a core non-Hackage boot library, so @-package-name@ flags and user package
+-- databases cannot forge trust.
 -- See Note [Rewrite rules and closed calls] in GHC.Tc.Gen.ClosedEval.
 bootRuleUnit :: UnitState -> UnitId -> Bool
-bootRuleUnit units uid = uid == ghcInternalUnitId ||
-  maybe False ((`elem` bootRulePackages) . unitPackageNameString) (lookupUnitId units uid)
+bootRuleUnit units uid =
+  uid `elem` wiredInUnitIds
+  || (uid `Set.member` globalDbUnits units
+      && maybe False ((`elem` coreBootRulePackages) . unitPackageNameString) (lookupUnitId units uid))
 
--- | The GHC boot libraries, whose rewrite rules a closed call trusts.
--- See Note [Rewrite rules and closed calls] in GHC.Tc.Gen.ClosedEval.
-bootRulePackages :: [String]
-bootRulePackages =
-  [ "array", "base", "binary", "bytestring", "Cabal", "Cabal-syntax", "containers"
-  , "deepseq", "directory", "exceptions", "file-io", "filepath", "ghc", "ghc-bignum"
-  , "ghc-boot", "ghc-boot-th", "ghc-compact", "ghc-experimental", "ghc-heap"
-  , "ghc-internal", "ghc-platform", "ghc-prim", "ghc-toolchain", "ghci"
-  , "haddock-api", "haddock-library", "haskeline", "hpc", "integer-gmp", "mtl"
-  , "os-string", "parsec", "pretty", "process", "semaphore-compat", "stm"
-  , "template-haskell", "template-haskell-lift", "template-haskell-quasiquoter"
-  , "terminfo", "text", "time", "transformers", "unix", "Win32", "xhtml" ]
+-- | Core GHC-bundled libraries whose rewrite rules GHC trusts when loaded
+-- from GHC's own global package database. Hackage-upgradable libraries such
+-- as @text@, @bytestring@, and @containers@ are excluded.
+coreBootRulePackages :: [String]
+coreBootRulePackages =
+  [ "base", "ghc-bignum", "ghc-experimental", "ghc-internal", "ghc-prim"
+  , "integer-gmp", "rts" ]

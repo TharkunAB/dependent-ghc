@@ -1,14 +1,13 @@
 -- | Built-in rules that can occur in an interface coercion.
 module GHC.Builtin.CoercionRules
   ( builtInCoAxiomRules
-  , boxedPairReconstructionRule
   , proveBoxedPairProjection, proveScopedSigmaClosure, proveScopedLambdaClosure
   , proveScopedLambdaEta
   , proveScopedCaseTree
-  , fromNaturalNumName, fromNaturalNumRule, proveFromNaturalNum
+  , fromNaturalNumName, proveFromNaturalNum
   , validFromNaturalNumStepWithPlatform
-  , classAppMethodRule, proveClassAppMethod
-  , classAppSuperRule, proveClassAppSuper
+  , proveClassAppMethod
+  , proveClassAppSuper
   ) where
 
 import GHC.Prelude
@@ -29,6 +28,7 @@ import GHC.Core.DataCon
   ( DataCon, HsImplBang(..), dataConImplBangs, dataConName, dataConOrigArgTys, dataConTyCon
   , dataConUnivTyVars, dataConInstOrigArgTys
   , dataConRepArgBinders, isVanillaDataCon )
+import GHC.Core.Predicate ( getClassPredTys_maybe )
 import GHC.Core.TyCo.Rep (Coercion(AxiomCo), Scaled(..), Type(ClassAppTy, LitTy, TermVarTy, TyVarTy, TyConApp), TyLit(..), scaledThing)
 import GHC.Core.TyCo.Compare
   ( eqType, eqTypeX, eqTypes, eqVarBndrs, eqScopedSigmaClosures, eqScopedLambdaClosures
@@ -39,7 +39,7 @@ import GHC.Data.FastString
 import GHC.Data.Pair
 import GHC.Types.Basic (Boxity(Boxed), LeftOrRight(..))
 import GHC.Types.Id ( isLocalId )
-import GHC.Types.Var (ExistsTyFlag(..), binderVar, tyVarKind)
+import GHC.Types.Var (ExistsTyFlag(..), binderVar, isCoVar, tyVarKind)
 import GHC.Types.Var.Env (emptyInScopeSet, mkRnEnv2)
 import GHC.Types.Var.Set
 import GHC.Types.Name (Name, nameModule_maybe, nameOccName, stableNameCmp)
@@ -133,13 +133,21 @@ validClassAppMethodStep lhs rhs
   , typeKind op `eqType` domain
   , kind `eqType` result_kind
   , isLocalId dict
+  , not (isCoVar dict)
   , isNativeClassDictionaryId dict
+  , Just (_, dict_insts) <- getClassPredTys_maybe (idType dict)
+  , all (\t -> noFreeVarsOfType t && isFamFreeTy t) dict_insts
   , case projectUniqueClassDict predicate [dict] of
       ScopedDirectDict d       -> d == dict
       ScopedSuperclassDict d _ -> d == dict
       _                        -> False
+  , isTypeFamilyTyCon table
   , isJust (sourceTableTermOcc (nameOccName (tyConName table)))
-  , isJust (closedFamilyTyConCoAxiom_maybe table)
+  , Just ax <- closedFamilyTyConCoAxiom_maybe table
+  , let branches = fromBranches (coAxiomBranches ax)
+  , not (null branches)
+  , all (\br -> length (coAxBranchLHS br) == tyConArity table) branches
+  , noFreeVarsOfType (tyConKind table)
   , length args == tyConArity table
   , all validMethodPrefixArg prefix_args
   , Just (_, op_bndr, _) <- splitPiTy_maybe (piResultTys (tyConKind table) prefix_args)
@@ -150,8 +158,10 @@ validClassAppMethodStep lhs rhs
   where
     validMethodPrefixArg arg
       | TyConApp cb_tc cb_args <- arg
+      , isTypeFamilyTyCon cb_tc
       , isJust (sourceTableTermOcc (nameOccName (tyConName cb_tc)))
-      , isJust (closedFamilyTyConCoAxiom_maybe cb_tc)
+      , Just cb_ax <- closedFamilyTyConCoAxiom_maybe cb_tc
+      , not (null (fromBranches (coAxiomBranches cb_ax)))
       , isPartialTypeFunction cb_tc cb_args
       = all validMethodPrefixArg cb_args
       | otherwise = noFreeVarsOfType arg && isFamFreeTy arg
