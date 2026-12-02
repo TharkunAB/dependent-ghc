@@ -186,6 +186,13 @@ MkT :: forall a -> foreach (n :: Nat) -> Vec a n -> T
 - `dcTeleBndrs :: [ConTeleBndr]`: worker binders interleaved after source fields at non-decreasing `ctb_after` positions (`Note [Constructor telescope after the fields]` in `GHC.Core.DataCon`). Each `ConTeleBndr { ctb_after, ctb_var, ctb_vis }` binds a nominal equality `CoVar`, a post-field class dictionary `Id` (`Inferred`), or a late type variable `TyVar` (`Specified` or `Required`). Its type or kind can mention prefix type variables, retained fields before `ctb_after`, and earlier telescope type variables.
 - `dcEqSpec :: [EqSpec]`: trailing equality constraints derived from the constructor's return type (for example, `Cmp m (plus m (S z))` elaborates to a fresh universal parameter `r` and `r ~# plus m (S z)`). By `Note [The dcEqSpec domain invariant]`, the left-hand variables of `dcEqSpec` belong to `dcUnivTyVars` and never occur in `dcExTyCoVars` or `dcOtherTheta`.
 
+A result equality can mention a late erased type binder. For example,
+`Pack :: foreach (n :: Nat) -> forall a. Vec a n -> Sized a` gives the
+worker a fresh universal parameter `r`. The worker binds `a` after
+`n` and takes `r ~# a` after the fields. Both sides of the equality
+must have the same kind. A result refinement that changes the kind of
+another index would require transport across that change.
+
 Each retained field enters scope over subsequent field types, later `dcTeleBndrs`, and `dcEqSpec` equations in source order. At runtime, each retained field stays boxed in one heap slot so its `Id` preserves `DepFunTy` scope, while non-dependent strict ordinary fields can unpack (`dcr_field_counts` and `dataConRepTeleBndrs` remap `ctb_after` from source fields to worker field slots; `Note [Unpacked ordinary fields in retained constructors]`). When the user quantifier order differs from datatype parameter order, GHC generates a wrapper that reorders arguments while the worker quantifies in datatype order. Eligible retained constructors with telescopes also promote into type constructors via `promotedRetainedConTelescope` (`dataConHasPromotedRetainedTele` in `GHC.Core.DataCon`), lifting retained fields and post-field equality constraints into promoted `TyCon` binders and closed-family branch coercion binders (`cab_cvs`).
 
 ## 4. Kinding and Type Well-Formedness (`Γ ⊢ τ : κ`)

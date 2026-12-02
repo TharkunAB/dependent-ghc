@@ -332,7 +332,9 @@ test('NativeForEachForallOrNothingFail', normal, compile_fail, [''])
 test('NativeIntLiteralsApartFail', normal, compile_fail, [''])
 test('NativeIndexedScrutinisedArgFail', normal, compile_fail, [''])
 test('NativeRetainedGivenCongruenceFail', normal, compile_fail, [''])
-test('NativeForeachThenForallConFail', normal, compile_fail, [''])
+test('LateConstructorResultKindFail',
+     [grep_errmsg(r'(GHC-83605|a result index that uses a later type binder must retain its kind\.)', [1])],
+     compile_fail, [''])
 test('NativeRetainedReflGivenFail', normal, compile_fail, [''])
 test('NativeRetainedReflGivenCycleFail', normal, compile_fail, [''])
 test('NativeUnsupportedOptionFail', normal, compile_fail, ['-fwrite-if-simplified-core'])
@@ -371,9 +373,17 @@ test('TerminatingMissing', normal, compile_fail, [''])
 test('TerminatingLoop', normal, compile_fail, ['-freduction-depth=20'])
 test('TerminatingStlcEvalMissing', normal, compile_fail, [''])
 test('EarlyClosureHelperRule', normal, compile_fail, ['-O1'])
-test('RetainedFieldReqForallFail', normal, compile_fail, [''])
+test('LateConstructorResultWrong',
+     [extra_files(['../should_run/LateConstructorResultTypes.hs']),
+      grep_errmsg(r'(LateConstructorResultWrong\.hs):\d+:\d+: .*error:|Couldn.t (match )(?:expected )?(type)',
+                  [1, 2, 3])],
+     multimod_compile_fail, ['LateConstructorResultWrong', ''])
 test('RetainedFieldLateTyPatFail', normal, compile_fail, [''])
 test('RetainedFieldReqArityFail', normal, compile_fail, [''])
+test('HasochismUnorderedList',
+     [extra_files(['../should_run/HasochismOrderedList.hs']),
+      grep_errmsg(r'(GHC-39999|LeN \(S Z\) Z)', [1])],
+     multimod_compile_fail, ['HasochismUnorderedList', ''])
 test('NativePreludeUserRule',
      extra_files(['NativePreludeUserRuleProv.hs']),
      multimod_compile_fail, ['NativePreludeUserRule', '-v0 -O1'])
