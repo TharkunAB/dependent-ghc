@@ -13,7 +13,7 @@ module GHC.Core.Utils (
         mkTick, mkTicks, mkTickNoHNF, tickHNFArgs,
         mkTickCpe,
         bindNonRec, needsCaseBinding, needsCaseBindingL,
-        mkAltExpr, mkDefaultCase, mkSingleAltCase,
+        mkAltExpr, mkDefaultCase, mkSingleAltCase, mkCaseFromLet,
 
         -- * Taking expressions apart
         findDefault, addDefault, findAlt, isDefaultAlt,
@@ -29,7 +29,7 @@ module GHC.Core.Utils (
         exprIsTrivial, getIdFromTrivialExpr, getIdFromTrivialExpr_maybe,
         trivial_expr_fold,
         exprIsDupable, exprIsCheap, exprIsExpandable, exprIsCheapX, CheapAppFun,
-        exprIsHNF, exprOkForSpeculation, exprOkToDiscard, exprOkForSpecEval,
+        exprIsHNF, varIsHNF, exprOkForSpeculation, exprOkToDiscard, exprOkForSpecEval,
         exprIsWorkFree, exprIsConLike,
         isCheapApp, isExpandableApp, isSaturatedConApp,
         exprIsTickedString, exprIsTickedString_maybe,
@@ -840,8 +840,17 @@ bindNonRec bndr rhs body
   | needsCaseBinding (idType bndr) rhs = case_bind
   | otherwise                          = let_bind
   where
-    case_bind = mkDefaultCase rhs bndr body
     let_bind  = Let (NonRec bndr rhs) body
+    case_bind = mkCaseFromLet bndr rhs body
+
+mkCaseFromLet :: Id -> CoreExpr -> CoreExpr -> CoreExpr
+-- Given x=rhs in body, return
+--   case rhs of x { DEFAULT -> body }
+mkCaseFromLet bndr rhs body
+  = mkDefaultCase rhs (mkCaseBndrFromLetBndr bndr) body
+    -- mkCaseBndrFromLetBndr: bndr may have IdInfo that is only
+    -- suitable for a let-binder; if so we must zap it.
+    -- See Note [Core binder IdInfo invariants] in GHC.Core
 
 -- | `needsCaseBinding` tests whether we have to use a @case@ rather than @let@
 -- binding for this expression as per the invariants of 'CoreExpr': see
@@ -2481,7 +2490,7 @@ canCollectArgsThroughTick id t
   = tickishFloatable t || cantEtaReduceFun id
 
 -- | Can we eta-reduce the given function?
--- See Note [Eta reduction soundness], criteria (B), (J), and (W).
+-- See Note [Eta reduction soundness], criteria (EtaB), (EtaJ), and (EtaW).
 cantEtaReduceFun :: Id -> Bool
 cantEtaReduceFun fun
   =    hasNoBinding fun -- (B)
@@ -2719,11 +2728,36 @@ it doesn't have the trickiness of the let-can-float invariant to worry about.
 exprIsHNF :: CoreExpr -> Bool           -- True => Value-lambda, constructor, PAP
 exprIsHNF = exprIsHNFlike isDataConWorkId isEvaldUnfolding True
 
+-- | @varIsHNF v@ is the same as @exprIsHNF (Var v)@, but avoids building
+-- the @Var@ only to take it apart again
+varIsHNF :: Var -> Bool
+varIsHNF = varIsHNFlike isDataConWorkId isEvaldUnfolding
+
 -- | Similar to 'exprIsHNF' but includes CONLIKE functions as well as
 -- data constructors. Conlike arguments are considered interesting by the
 -- inliner.
 exprIsConLike :: CoreExpr -> Bool       -- True => lambda, conlike, PAP
 exprIsConLike = exprIsHNFlike isConLikeId isConLikeUnfolding False
+
+varIsHNFlike :: (Var -> Bool) -> (Unfolding -> Bool) -> Var -> Bool
+-- The (Var v) case of exprIsHNFlike
+{-# INLINE varIsHNFlike #-}
+varIsHNFlike is_con is_con_unf v
+  =  idArity v > 0 || is_con v
+        -- A PAP is a value, as is a nullary constructor, so that [] and ()
+        -- are values, for example; and (e.g.) primops that don't have unfoldings.
+        -- This is (id_app_is_value v []) in exprIsHNFlike
+
+  || is_con_unf (idUnfolding v)
+        -- Check the thing's unfolding; it might be bound to a value
+        --   or to a guaranteed-evaluated variable (isEvaldUnfolding)
+        --   Contrast with Note [exprOkForSpeculation and evaluated variables]
+        -- We don't look through loop breakers here, which is a bit conservative
+        -- but otherwise I worry that if an Id's unfolding is just itself,
+        -- we could get an infinite loop
+
+  || definitelyUnliftedType (idType v)
+        -- Unlifted binders are always evaluated (#20140)
 
 -- | Returns true for values or value-like expressions. These are lambdas,
 -- constructors / CONLIKE functions (as determined by the function argument)
@@ -2738,20 +2772,8 @@ exprIsHNFlike is_con is_con_unf rubbish_lit_result e
   = -- pprTraceWith "hnf" (\r -> ppr r <+> ppr e) $
     is_hnf_like e
   where
-    is_hnf_like (Var v) -- NB: There are no value args at this point
-      =  id_app_is_value v [] -- Catches nullary constructors,
-                              --      so that [] and () are values, for example
-                              -- and (e.g.) primops that don't have unfoldings
-      || is_con_unf (idUnfolding v)
-        -- Check the thing's unfolding; it might be bound to a value
-        --   or to a guaranteed-evaluated variable (isEvaldUnfolding)
-        --   Contrast with Note [exprOkForSpeculation and evaluated variables]
-        -- We don't look through loop breakers here, which is a bit conservative
-        -- but otherwise I worry that if an Id's unfolding is just itself,
-        -- we could get an infinite loop
-
-      || definitelyUnliftedType (idType v)
-        -- Unlifted binders are always evaluated (#20140)
+    is_hnf_like (Var v) = varIsHNFlike is_con is_con_unf v
+                          -- NB: There are no value args at this point
 
     is_hnf_like (Lit lit)
       | isLitRubbish lit = rubbish_lit_result
@@ -2789,6 +2811,8 @@ exprIsHNFlike is_con is_con_unf rubbish_lit_result e
     app_is_value _          _  = False
 
     id_app_is_value id val_args
+      | null val_args  -- We can get here via (f @Int), say
+      = varIsHNFlike is_con is_con_unf id
       | Just dc <- isDataConWorkId_maybe id
       , isUnaryClassDataCon  dc
       = all is_hnf_like val_args  -- Look through unary class data cons
@@ -3482,17 +3506,16 @@ Now
    the caller guarantees to pass an EPT argument (see Note [EPT enforcement] in
    GHC.Core.Stg.EnforceEpt)
 
- * The code generator will discard that "extra eval" case, because $wfoo is
-   CBV.
+ * The code generator will discard that "extra eval" case, because $wfoo is CBV.
 
 See also Note [CBV Function Ids: overview].
 
-In tihs case the argument is known to be properly tagged at the call site so there is
+In this case the argument is known to be properly tagged at the call site so there is
 no additional work for the caller and the worker can be more efficient since it can
 assume the presence of a tag.
 
 This is especially true for recursive functions like this:
-    -- myPred expect it's argument properly tagged
+    -- myPred expects its argument properly tagged
     -- The EnforceEPT pass has made it a CBV function
     myPred !x = ...
 
@@ -3601,16 +3624,17 @@ This note deals with the second part.
 There are multiple reasons why we might not want to insert a seq in the rhs to
 strictify a functions argument:
 
-1) The argument doesn't exist at runtime.
-   For zero width types (like Types) there is no benefit as we don't operate on them
-   at runtime at all. This includes things like void#, coercions and state tokens.
+(WIS1) The argument doesn't exist at runtime: types are erased.
 
-2) The argument is a unlifted type.
-   If the argument is a unlifted type the calling convention already is explicitly
+(WIS2) For zero width types there is no benefit as we don't operate on them at
+   runtime at all. This includes things like void#, coercions and state tokens.
+
+(WIS3) The argument is a unlifted type.
+   If the argument is an unlifted type the calling convention already is explicitly
    cbv. This means inserting a seq on this argument wouldn't do anything as the seq
    would be a no-op *and* it wouldn't affect the calling convention.
 
-3) The argument is absent.
+(WIS4) The argument is absent.
    If the argument is absent in the body there is no advantage to it being passed as
    cbv to the function. The function won't ever look at it so we don't save any work.
 
@@ -3632,7 +3656,7 @@ strictify a functions argument:
    Note [Absent fillers] has an example of this. However this is so rare it's not worth
    caring about here.
 
-5) Functions
+(WIS5) Functions
    Functions are tricky (see Note [TagInfo of functions] in EnforceEpt).
    But the gist of it even if we make a higher order function argument strict
    we can't avoid the tag check when it's used later in the body.
@@ -3640,7 +3664,7 @@ strictify a functions argument:
 
 Wrinkles:
 
-(WIS1) You might have thought that we can omit the eval if the argument is used
+(WIS6) You might have thought that we can omit the eval if the argument is used
    strictly demanded in the body.  But you'd be wrong. Consider this code:
           data T = MkT ![Int]
           f t = case t of MkT xs{Dmd=STR} -> reverse xs
@@ -3696,25 +3720,30 @@ Wrinkles:
 wantCbvForId :: Var -> Bool
 wantCbvForId v
   -- Must be a runtime var.
-  -- See Note [Which Ids should be strictified] point 1)
-  | isId v
-  , not $ isZeroBitTy ty
+  -- See (WIS1) in Note [Which Ids should be strictified]
+  | not (isRuntimeVar v) = False
+
+  -- Not zero-width value
+  -- See (WIS2) in Note [Which Ids should be strictified]
+  | isZeroBitTy ty = False
+
   -- Unlifted things don't need special measures to be treated as cbv
-  -- See Note [Which Ids should be strictified] point 2)
-  , mightBeLiftedType ty
+  -- See (WIS3) in Note [Which Ids should be strictified]
+  | definitelyUnliftedType ty = False
+
+  -- If the var is absent, don't add a seq
+  -- See (WIS4) in Note [Which Ids should be strictified]
+  | isAbsDmd (idDemandInfo v) = False
+
   -- Functions sometimes get a zero tag so we can't eliminate the tag check.
   -- See Note [TagInfo of functions] in EnforceEpt.
-  -- See Note [Which Ids should be strictified] point 5)
-  , not $ isFunTy ty
-  -- If the var is strict already a seq is redundant.
-  -- See Note [Which Ids should be strictified] point 4)
-  , not (isAbsDmd dmd)
-  = True
-  | otherwise
-  = False
+  -- See (WIS5) in Note [Which Ids should be strictified]
+  | isFunTy ty = False
+
+  -- Finally!  We should add a `seq`
+  | otherwise = True
   where
     ty = idType v
-    dmd = idDemandInfo v
 
 {- *********************************************************************
 *                                                                      *

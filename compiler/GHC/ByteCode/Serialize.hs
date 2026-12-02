@@ -6,7 +6,7 @@
 {- | This module implements the serialization of bytecode objects to and from disk.
 -}
 module GHC.ByteCode.Serialize
-  ( writeBinByteCode, readBinByteCode, readOnDiskModuleByteCode
+  ( writeBinByteCode, readBinByteCode, readBinByteCodeHash, readOnDiskModuleByteCode
   , ModuleByteCode(..)
   , BytecodeLibX(..)
   , BytecodeLib
@@ -15,6 +15,8 @@ module GHC.ByteCode.Serialize
   , InterpreterLibraryContents(..)
   , writeBytecodeLib
   , readBytecodeLib
+  , readBytecodeLibInputsHash
+  , fingerprintBytecodeLibInputs
   , mkModuleByteCode
   , fingerprintModuleByteCodeContents
   , decodeOnDiskModuleByteCode
@@ -27,22 +29,25 @@ import GHC.Prelude
 import GHC.ByteCode.Binary
 import GHC.ByteCode.Recomp.Binary (computeFingerprint)
 import GHC.ByteCode.Types
+import GHC.Data.Maybe (rightToMaybe)
 import GHC.Driver.DynFlags
 import GHC.Driver.Env
 import GHC.Iface.Binary
 import GHC.Iface.Recomp.Binary (putNameLiterally)
 import GHC.Linker.Types
-import GHC.Settings.Constants (hiVersion)
 import GHC.Unit.Types
 import GHC.Utils.Binary
-import GHC.Utils.Fingerprint (Fingerprint)
+import GHC.Utils.Exception (tryIO)
+import GHC.Utils.Fingerprint (Fingerprint(..), fingerprintFingerprints)
 import GHC.Utils.Logger
 import GHC.Utils.Panic
 import GHC.Utils.TmpFs
+import GHC.Version (cProjectVersionInt, cProjectPatchLevel1, cProjectPatchLevel2)
 
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Char (ord)
+import Data.List (intercalate, sort)
 import Data.Traversable
 import Data.Word
 import System.Directory
@@ -84,6 +89,7 @@ The ticket where bytecode objects were dicussed is #26298
 See Note [-fwrite-byte-code is not the default]
 See Note [Recompilation avoidance with bytecode objects]
 See Note [Persistent bytecode file headers]
+See Note [Hash of bytecode libs]
 
 Note [Persistent bytecode file headers]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -92,11 +98,35 @@ are version-specific binary formats. Without a small file-level header, stale
 or corrupt files are only discovered once we start deserialising the payload,
 which can lead to confusing failures.
 
-To make these failures explicit, we write a file-kind-specific magic word and
-the current `hiVersion` ahead of the binary payload. Readers validate this
-header before setting up the normal `Name`/`FastString` deserialisation
-machinery. This follows the same approach as normal interface files.
+To make these failures explicit, we write a header ahead of the binary payload:
+
+  * a file-kind-specific magic word,
+  * the version of the compiler (`PersistentBytecodeVersion`),
+  * a hash: the `gbc_hash` of a bytecode file, or the inputs hash of a
+    bytecode library (see Note [Hash of bytecode libs]).
+
+We ensure everthing has a fixed length encoding (see
+`persistentBytecodeHeaderSize`, so that `readPersistentBytecodeHash` can read
+the hash without reading the rest of the file.
+
+Note [Hash of bytecode libs]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A bytecode library records the combined hash of its constituents, so
+that relinking can be skipped when they haven't changed.
+
+We can't hash the library file itself: we would have to build the
+library to know which hash to expect. So we compare the inputs.
+
+The hash is part of the file header, see Note [Persistent bytecode file
+headers]. The constituent hashes are sorted before they are combined, so
+the order of the modules doesn't matter.
 -}
+
+-- | The 'bytecodeLibInputsHash' of a bytecode library, given the hash of each
+-- constituent.
+-- See Note [Hash of bytecode libs]
+fingerprintBytecodeLibInputs :: [Fingerprint] -> Fingerprint
+fingerprintBytecodeLibInputs = fingerprintFingerprints . sort
 
 writeBytecodeLib :: BytecodeLib -> FilePath -> IO ()
 writeBytecodeLib lib path = do
@@ -104,17 +134,22 @@ writeBytecodeLib lib path = do
   createDirectoryIfMissing True (takeDirectory path)
   bh' <- openBinMem initBinMemSize
   bh <- addBinNameWriter bh'
-  writePersistentBytecodeHeader BytecodeLibraryFile bh
+  writePersistentBytecodeHeader BytecodeLibraryFile (bytecodeLibInputsHash lib) bh
   putWithUserData QuietBinIFace NormalCompression bh odbco
   writeBinMem bh path
 
 readBytecodeLib :: HscEnv -> FilePath -> IO OnDiskBytecodeLib
 readBytecodeLib hsc_env path = do
   bh' <- readBinMem path
-  readPersistentBytecodeHeader BytecodeLibraryFile path bh'
+  _inputs_hash <- readPersistentBytecodeHeader BytecodeLibraryFile path bh'
   bh <- addBinNameReader (hsc_NC hsc_env) bh'
   res <- getWithUserData (hsc_NC hsc_env) bh
   pure res
+
+-- | 'Nothing' if the file can't be read or its header is not valid.
+-- See Note [Hash of bytecode libs]
+readBytecodeLibInputsHash :: FilePath -> IO (Maybe Fingerprint)
+readBytecodeLibInputsHash = readPersistentBytecodeHash BytecodeLibraryFile
 
 -- | Convert an 'OnDiskModuleByteCode' to an 'ModuleByteCode'.
 -- 'OnDiskModuleByteCode' is the representation which we read from a file,
@@ -139,6 +174,7 @@ decodeOnDiskBytecodeLib hsc_env odbco = do
   foreign_contents <- traverse (writeInterpreterLibraryFile (hsc_logger hsc_env) (hsc_tmpfs hsc_env) (tmpDir (hsc_dflags hsc_env)))  (bytecodeLibForeign odbco)
   pure $ BytecodeLib {
     bytecodeLibUnitId = bytecodeLibUnitId odbco,
+    bytecodeLibInputsHash = bytecodeLibInputsHash odbco,
     bytecodeLibFiles = bytecodeLibFiles odbco,
     bytecodeLibForeign = foreign_contents
    }
@@ -148,6 +184,7 @@ encodeBytecodeLib (BytecodeLib {..}) = do
   foreign_contents <- traverse readInterpreterLibraryFile bytecodeLibForeign
   pure $ BytecodeLib {
     bytecodeLibUnitId = bytecodeLibUnitId,
+    bytecodeLibInputsHash = bytecodeLibInputsHash,
     bytecodeLibFiles = bytecodeLibFiles,
     bytecodeLibForeign = foreign_contents
    }
@@ -200,10 +237,15 @@ readBinByteCode hsc_env f = do
   odbco <- readOnDiskModuleByteCode hsc_env f
   decodeOnDiskModuleByteCode hsc_env odbco
 
+-- | Read the hash of a bytecode file, without reading the rest of the file.
+-- 'Nothing' if the file can't be read or its header is not valid.
+readBinByteCodeHash :: FilePath -> IO (Maybe Fingerprint)
+readBinByteCodeHash = readPersistentBytecodeHash ModuleByteCodeFile
+
 readOnDiskModuleByteCode :: HscEnv -> FilePath -> IO OnDiskModuleByteCode
 readOnDiskModuleByteCode hsc_env f = do
   bh' <- readBinMem f
-  readPersistentBytecodeHeader ModuleByteCodeFile f bh'
+  _hash <- readPersistentBytecodeHeader ModuleByteCodeFile f bh'
   bh <- addBinNameReader (hsc_NC hsc_env) bh'
   getWithUserData (hsc_NC hsc_env) bh
 
@@ -214,7 +256,7 @@ writeBinByteCode f cbc = do
   bh' <- openBinMem initBinMemSize
   bh <- addBinNameWriter bh'
   odbco <- encodeOnDiskModuleByteCode cbc
-  writePersistentBytecodeHeader ModuleByteCodeFile bh
+  writePersistentBytecodeHeader ModuleByteCodeFile (gbc_hash cbc) bh
   putWithUserData QuietBinIFace NormalCompression bh odbco
   writeBinMem bh f
 
@@ -242,30 +284,82 @@ data PersistentBytecodeFile
   = ModuleByteCodeFile
   | BytecodeLibraryFile
 
+-- | The version of the compiler: major, minor, patch1, patch2
+data PersistentBytecodeVersion
+  = PersistentBytecodeVersion !Word32 !Word32 !Word32 !Word32
+  deriving Eq
+
+instance Binary PersistentBytecodeVersion where
+  put_ bh (PersistentBytecodeVersion a b c d) =
+    mapM_ (put_ bh . FixedLengthEncoding) [a, b, c, d]
+  get bh = PersistentBytecodeVersion <$> field <*> field <*> field <*> field
+    where field = unFixedLength <$> get bh
+
+persistentBytecodeVersion :: PersistentBytecodeVersion
+persistentBytecodeVersion =
+  PersistentBytecodeVersion
+    (version_int `div` 100) (version_int `mod` 100)
+    (read cProjectPatchLevel1) (read cProjectPatchLevel2)
+  where
+    version_int = read cProjectVersionInt
+
+showPersistentBytecodeVersion :: PersistentBytecodeVersion -> String
+showPersistentBytecodeVersion (PersistentBytecodeVersion a b c d) =
+  intercalate "." (map show [a, b, c, d])
+
+-- | The size in bytes of the header: the magic word, the version and the hash.
 -- See Note [Persistent bytecode file headers]
-writePersistentBytecodeHeader :: PersistentBytecodeFile -> WriteBinHandle -> IO ()
-writePersistentBytecodeHeader file_kind bh = do
+persistentBytecodeHeaderSize :: Int
+persistentBytecodeHeaderSize = 4 + 4 * 4 + 2 * 8
+
+-- See Note [Persistent bytecode file headers]
+writePersistentBytecodeHeader :: PersistentBytecodeFile -> Fingerprint -> WriteBinHandle -> IO ()
+writePersistentBytecodeHeader file_kind (Fingerprint w1 w2) bh = do
   put_ bh (persistentBytecodeMagic file_kind)
-  put_ bh (show hiVersion)
+  put_ bh persistentBytecodeVersion
+  put_ bh (FixedLengthEncoding w1)
+  put_ bh (FixedLengthEncoding w2)
 
-readPersistentBytecodeHeader :: PersistentBytecodeFile -> FilePath -> ReadBinHandle -> IO ()
-readPersistentBytecodeHeader file_kind path bh = do
-  let mismatch what expected actual =
-        throwGhcExceptionIO $ ProgramError $
-          persistentBytecodeFileDescription file_kind ++ " header mismatch in " ++ path ++
-          ": " ++ what ++ " (expected " ++ expected ++ ", got " ++ actual ++ ")"
-
+-- | Read only the header of a persistent bytecode file.
+getPersistentBytecodeHeader :: PersistentBytecodeFile -> ReadBinHandle -> IO (Either String Fingerprint)
+getPersistentBytecodeHeader file_kind bh = do
   magic <- get bh
-  let expected_magic = persistentBytecodeMagic file_kind
-  if unFixedLength magic == unFixedLength expected_magic
-    then pure ()
-    else mismatch "magic" (show $ unFixedLength expected_magic) (show $ unFixedLength magic)
+  if unFixedLength magic /= unFixedLength expected_magic
+    then mismatch "magic" (show $ unFixedLength expected_magic) (show $ unFixedLength magic)
+    else do
+      version <- get bh
+      if version /= persistentBytecodeVersion
+        then mismatch "version"
+               (showPersistentBytecodeVersion persistentBytecodeVersion)
+               (showPersistentBytecodeVersion version)
+        else do
+          w1 <- get bh
+          w2 <- get bh
+          pure $ Right (Fingerprint (unFixedLength w1) (unFixedLength w2))
+  where
+    expected_magic = persistentBytecodeMagic file_kind
+    mismatch what expected actual =
+      pure $ Left $ what ++ " (expected " ++ expected ++ ", got " ++ actual ++ ")"
 
-  version <- get bh
-  let expected_version = show hiVersion
-  if version == expected_version
-    then pure ()
-    else mismatch "version" expected_version version
+-- | Validate the header of a persistent bytecode file, and return its hash.
+readPersistentBytecodeHeader :: PersistentBytecodeFile -> FilePath -> ReadBinHandle -> IO Fingerprint
+readPersistentBytecodeHeader file_kind path bh = do
+  r <- getPersistentBytecodeHeader file_kind bh
+  case r of
+    Right hash -> pure hash
+    Left what -> throwGhcExceptionIO $ ProgramError $
+      persistentBytecodeFileDescription file_kind ++ " header mismatch in " ++ path ++
+      ": " ++ what
+
+-- | Read the hash from the header of a persistent bytecode file, without
+-- reading the rest of the file. 'Nothing' if the file can't be read or its
+-- header is not valid.
+readPersistentBytecodeHash :: PersistentBytecodeFile -> FilePath -> IO (Maybe Fingerprint)
+readPersistentBytecodeHash file_kind path = do
+  r <- tryIO $ readBinMemN persistentBytecodeHeaderSize path
+  case r of
+    Right (Just bh) -> rightToMaybe <$> getPersistentBytecodeHeader file_kind bh
+    _ -> pure Nothing
 
 persistentBytecodeFileDescription :: PersistentBytecodeFile -> String
 persistentBytecodeFileDescription ModuleByteCodeFile = "bytecode file"

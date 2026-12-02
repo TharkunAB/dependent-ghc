@@ -344,7 +344,7 @@ matchBangs (var :| vars) ty eqns
   = do  { match_result <- match (var:vars) ty $ NE.toList $
             decomposeFirstPat getBangPat <$> eqns
         ; indices <- getRuntimeIndices
-        ; return (mkEvalMatchResult indices (matchId var) ty match_result) }
+        ; return (mkEvalMatchResult indices (matchId var) match_result) }
 
 matchCoercion :: NonEmpty MatchId -> Type -> NonEmpty EquationInfoNE -> DsM (MatchResult CoreExpr)
 -- Match against a coercion pattern (CoPat)

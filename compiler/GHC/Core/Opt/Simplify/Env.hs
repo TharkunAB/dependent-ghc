@@ -28,7 +28,7 @@ module GHC.Core.Opt.Simplify.Env (
         SimplEnvIS,  checkSimplEnvIS, pprBadSimplEnvIS,
 
         -- * Substitution results
-        SimplSR(..), substId, lookupRecBndr,
+        SimplClo(..), simplCloExpr, substId, lookupRecBndr,
 
         -- * Simplifying 'Id' binders
         simplNonRecBndr, simplNonRecJoinBndr, simplRecBndrs, simplRecJoinBndrs,
@@ -62,7 +62,7 @@ import GHC.Core.Opt.Simplify.Monad
 import GHC.Core.Rules.Config ( RuleOpts(..) )
 import GHC.Core
 import GHC.Core.Utils
-import GHC.Core.Subst( cloneBndr, substExprSC )
+import GHC.Core.Subst( cloneBndr, substExpr )
 import GHC.Core.Unfold
 import GHC.Core.TyCo.Compare (eqType)
 import GHC.Core.TyCo.Rep (Type(DepFunTy, TermVarTy))
@@ -366,12 +366,18 @@ This simplifier phase is stored in the sm_phase field of SimplMode, usin
 the 'SimplPhase' constructor. This allows us to determine which rules/inlinings
 are active.
 
-When we invoke the simplifier on the RHS of a rule, such as 'rhs' above, instead
-of setting the simplifier mode to a single phase, we use a phase range
-corresponding to the range of phases in which the rule is active, with the
-'SimplPhaseRange' constructor. This allows us to check whether other rules or
-inlinings are active throughout the whole activation of the rule.
-See Note [What is active in the RHS of a RULE or unfolding?] in GHC.Core.Opt.Simplify.Utils.
+Wrinkles
+
+(SP1) InitialPhase: see Note [The InitialPhase of the Simplifier]
+    in GHC.Core.Opt.Pipeline.
+
+(SP2) Phase ranges.  When we invoke the simplifier on the RHS of a rule, such as
+    `rhs` above, instead of setting the simplifier mode to a single phase, we use a
+    phase /range/ corresponding to the range of phases in which the rule is active,
+    with the 'SimplPhaseRange' constructor. This allows us to check whether other
+    rules or inlinings are active throughout the whole activation of the rule.  See
+    Note [What is active in the RHS of a RULE or unfolding?]  in
+    GHC.Core.Opt.Simplify.Utils.
 -}
 
 instance Outputable SimplMode where
@@ -481,17 +487,25 @@ pprSimplEnv env
    ppr_one v | isId v = ppr v <+> ppr (idUnfolding v)
              | otherwise = ppr v
 
-type SimplIdSubst = IdEnv SimplSR -- IdId |--> OutExpr
+type SimplIdSubst = IdEnv SimplClo -- IdId |--> OutExpr
         -- See Note [Extending the IdSubstEnv] in GHC.Core.Subst
 
--- | A substitution result.
-data SimplSR
+-- | A "closure" used in the Simplifier.  It is used
+--     * as the range of the substitution, 'SimplIdSubst'
+--     * as the argument in an 'ApplyToVal' continuation
+-- Roughly: either an (InExpr, StaticEnv) pair for an
+--                 as-yet-unsimplified expression
+--          or     an OutExpr, for an already-simplified one
+-- It's a bit like thunk: we may "evaluate" the SimplClo in a ApplyToVal
+--   and thereby transform it from `ContEx` to `DoneEx`
+--   This happens in the `ApplyToVal` case of `mkDupableContWithDmds`
+--   See Note [The argument of ApplyToVal] in GHC.Core.Opt.Simplify.Utils
+data SimplClo
   = DoneEx OutExpr JoinPointHood
        -- If  x :-> DoneEx e ja   is in the SimplIdSubst
        -- then replace occurrences of x by e
        -- and  ja = Just a <=> x is a join-point of arity a
        -- See Note [Join arity in SimplIdSubst]
-
 
   | DoneId OutId
        -- If  x :-> DoneId v   is in the SimplIdSubst
@@ -501,11 +515,11 @@ data SimplSR
 
   | ContEx SimplEnv
            InExpr
-           MOutCoercion  -- See Note [The sc_cast field of ApplyToVal]
+           MOutCoercion  -- See Note [The MOutCoercion field of ContEx]
       -- If   x :-> ContEx static_env e mco   is in the SimplISubst
       -- then replace occurrences of x by (subst static_env e) |> mco
 
-instance Outputable SimplSR where
+instance Outputable SimplClo where
   ppr (DoneId v)    = text "DoneId" <+> ppr v
   ppr (DoneEx e mj) = text "DoneEx" <> pp_mj <+> ppr e
     where
@@ -650,7 +664,7 @@ reSimplifying :: SimplEnv -> Bool
 reSimplifying (SimplEnv { seInlineDepth = n }) = n>0
 
 ---------------------
-extendIdSubst :: SimplEnv -> Id -> SimplSR -> SimplEnv
+extendIdSubst :: SimplEnv -> Id -> SimplClo -> SimplEnv
 extendIdSubst env@(SimplEnv {seIdSubst = subst}) var res
   = assertPpr (isId var && not (isCoVar var)) (ppr var) $
     env { seIdSubst = extendVarEnv subst var res
@@ -1115,7 +1129,7 @@ So we want to look up the inner X.g_34 in the substitution, where we'll
 find that it has been substituted by b.  (Or conceivably cloned.)
 -}
 
-substId :: SimplEnv -> InId -> SimplSR
+substId :: SimplEnv -> InId -> SimplClo
 -- Returns DoneEx only on a non-Var expression
 substId (SimplEnv { seInScope = in_scope, seIdSubst = ids }) v
   = case lookupVarEnv ids v of  -- Note [Global Ids in the substitution]
@@ -1358,6 +1372,8 @@ out_id so that its arity is visible in its RHS. Examples:
     Example: `f = \x. f x`. See Note [Eta reduction in recursive RHSs] for how
     we prevent that.
 
+c.f. (EtaA) in Note [Eta reduction soundness] in GHC.Core.Opt.Arity.
+
 Note [Robust OccInfo]
 ~~~~~~~~~~~~~~~~~~~~~
 It's important that we *do* retain the loop-breaker OccInfo, because
@@ -1495,15 +1511,18 @@ getTCvSubst (SimplEnv { seInScope = in_scope, seIndexSubst = indices
 
 getFullSubst :: InScopeSet -> SimplEnv -> Subst
 getFullSubst in_scope (SimplEnv { seIdSubst = id_env, seTvSubst = tv_env, seCvSubst = cv_env })
-  = mkSubst in_scope (mapVarEnv to_expr id_env) tv_env cv_env
+  = mkSubst in_scope (mapVarEnv (simplCloExpr in_scope) id_env) tv_env cv_env
+
+simplCloExpr :: InScopeSet -> SimplClo -> OutExpr
+-- Turn a SimplClo into an OutExpr, by applying the substitution
+-- (if any) and the pending cast (if any)
+simplCloExpr _        (DoneEx e _)       = e
+simplCloExpr _        (DoneId v)         = Var v
+simplCloExpr in_scope (ContEx env e mco) = mkCastMCo e' mco
   where
-    to_expr :: SimplSR -> CoreExpr
-    -- A tiresome impedence-matcher
-    to_expr (DoneEx e _)       = e
-    to_expr (DoneId v)         = Var v
-    to_expr (ContEx env e mco) = mkCastMCo e' mco
-      where
-        e' = GHC.Core.Subst.substExprSC (getFullSubst in_scope env) e
+    e' = GHC.Core.Subst.substExpr (getFullSubst in_scope env) e
+    -- NB: we use substExpr, not substExprSC: we want to get the benefit of
+    --     knowing what is evaluated etc, via the in-scope set
 
 substTy :: HasDebugCallStack => SimplEnv -> Type -> Type
 substTy env ty = Type.substTy (getTCvSubst env) ty

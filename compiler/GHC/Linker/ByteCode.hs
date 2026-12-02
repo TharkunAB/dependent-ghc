@@ -37,6 +37,8 @@ linkBytecodeLib hsc_env gbcs = do
 
   let bytecodeLib' = BytecodeLib {
     bytecodeLibUnitId = homeUnitId_ dflags,
+    bytecodeLibInputsHash = fingerprintBytecodeLibInputs
+      [ gbc_hash m | m <- on_disk_bcos ++ gbcs ],
     bytecodeLibFiles = all_cbcs,
     bytecodeLibForeign = interpreter_foreign_lib
   }

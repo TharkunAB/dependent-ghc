@@ -241,13 +241,6 @@ void asyncIOCancelSelectBis(CapIOManager *iomgr, StgAsyncIOOp *aiop)
 }
 
 
-bool anyPendingTimeoutsOrIOSelectBis(CapIOManager *iomgr)
-{
-    return !isEmptyTimeoutQueue(iomgr->timeout_queue)
-        || !isEmptyClosureTable(&iomgr->aiop_table);
-}
-
-
 static void notifyIOCompletion(CapIOManager *iomgr, StgAsyncIOOp *aiop)
 {
     ASSERT(aiop->outcome != IOOpOutcomeInFlight);
@@ -368,6 +361,10 @@ void pollCompletedTimeoutsOrIOSelectBis(CapIOManager *iomgr)
         /* Poll for I/O readiness, without waiting. */
         struct timeval tv = (struct timeval) { .tv_sec = 0, .tv_usec = 0 };
         int res = select(maxfd+1, iomgr->rfds, iomgr->wfds, NULL, &tv);
+        debugTrace(DEBUG_iomanager,
+                   "select(nfds = %lu, timeout = 0) = %d",
+                   (unsigned long) maxfd+1, res);
+
         if (res == 0) {
             /* There is no I/O ready. We'll return to the scheduler. */
 
@@ -388,6 +385,10 @@ void pollCompletedTimeoutsOrIOSelectBis(CapIOManager *iomgr)
             reportSelectError();
         }
     }
+
+#if defined(RTS_USER_SIGNALS)
+    startPendingSignalHandlers(iomgr->cap);
+#endif
 }
 
 
@@ -402,12 +403,21 @@ bool awaitCompletedTimeoutsOrIOSelectBis(CapIOManager *iomgr)
      * that select() supports.
      */
     do {
-        /* There is either pending I/O or pending timers. */
-        ASSERT(!isEmptyTimeoutQueue(iomgr->timeout_queue) ||
-               !isEmptyClosureTable(&iomgr->aiop_table));
+        /* We do /not/ require that there be pending I/O or pending timers.
+         * If there is neither, it's because the scheduler wants us to wait
+         * on signals only.
+         */
 
         Time now = getProcessElapsedTime();
         processTimeoutCompletions(iomgr, now);
+
+#if defined(RTS_USER_SIGNALS)
+        /* Final check for pending signals before calling poll. There is
+         * Still a window between here and calling poll when signals could
+         * be delivered and not noticed. See issue #27540.
+         */
+        startPendingSignalHandlers(iomgr->cap);
+#endif
 
         /* If we didn't wake any threads due to expiring timeouts, then we need
          * to wait on I/O. Or to put it another way, even if we did wake some
@@ -424,11 +434,32 @@ bool awaitCompletedTimeoutsOrIOSelectBis(CapIOManager *iomgr)
         /* Decide if we are going to wait if no I/O is ready, either:
          * poll only, wait indefinitely, or wait until a timeout.
          */
-        struct timeval tv, *timeout_us;
-        timeout_us = timeoutInMicroseconds(iomgr, wait, now, &tv);
+        Time timeout = timeoutWaitTime(iomgr, wait, now);
+
+        if (RTS_UNLIKELY(timeout == -1 &&
+                         isEmptyClosureTable(&iomgr->aiop_table))) {
+            /* See Note [Deadlock detection without idle GC] */
+            interrupt = notifyIdleGcDeadlock();
+            if (interrupt) break;
+        }
+
+#if !defined(THREADED_IDLEGC)
+        /* Without threaded idle GC, select() does not get interrupted for an
+         * idle GC. Instead we just limit our wait time to the idle gc delay
+         * time, and if that timeout is reached then we schedule an idle GC
+         * (see handleIdleGcTimeout below).
+         */
+        bool timeout_idlegc_delay;
+        adjustTimeoutForIdleGc(&timeout, &timeout_idlegc_delay);
+#endif
 
         /* Check for I/O readiness, possibly waiting. */
+        struct timeval tv, *timeout_us = timeoutAsTimeval(timeout, &tv);
         int res = select(maxfd+1, iomgr->rfds, iomgr->wfds, NULL, timeout_us);
+
+        debugTrace(DEBUG_iomanager,
+                   "select(nfds = %d, timeout = %" FMT_Int64 " us) = %d",
+                   maxfd+1, TimeToUS(timeout), res);
 
         if (res == 0) {
             /* Success but there is no I/O ready. This can happen either if we
@@ -436,7 +467,10 @@ bool awaitCompletedTimeoutsOrIOSelectBis(CapIOManager *iomgr)
              * occurred before any I/O became ready. Either way, the do-while
              * loop condition will handle it.
              */
-            ASSERT(timeout_us != NULL);
+            ASSERT(timeout != -1);
+#if !defined(THREADED_IDLEGC)
+            handleIdleGcTimeout(timeout_idlegc_delay, &interrupt);
+#endif
 
         } else if (res > 0) {
             int ncompletions = res;
@@ -450,14 +484,13 @@ bool awaitCompletedTimeoutsOrIOSelectBis(CapIOManager *iomgr)
              */
 
         } else if (errno == EINTR) {
-            /* We got interrupted by a signal. In the non-threaded RTS, if the
-             * signal is one of ours we need to return to the scheduler to let
-             * it handle it. Otherwise we would loop and keep waiting for I/O
-             * or timeouts, meaning we would block for a long time before the
-             * signal is serviced.
-             */
+            /* We got interrupted by a signal. */
+
 #if defined(RTS_USER_SIGNALS)
-            if (startPendingSignalHandlers(iomgr->cap)) break;
+            /* Start any corresponding user signal handlers. If any, the run
+             * queue will become non-empty and we will drop out of the loop.
+             */
+            startPendingSignalHandlers(iomgr->cap);
 #endif
 
             /* We can also be interrupted by the shutdown signal handler, which
@@ -549,7 +582,7 @@ static void processBadFds(CapIOManager *iomgr)
 }
 
 
-void interruptIOManagerSelectBis(CapIOManager *iomgr)
+void interruptIOManagerSelectBis(CapIOManager *iomgr USED_IF_PREEMPTION)
 {
 #if defined(HAVE_PREEMPTION)
     sendFdWakeup(iomgr->interrupt_fd_w);

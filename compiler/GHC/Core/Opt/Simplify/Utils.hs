@@ -12,7 +12,8 @@ module GHC.Core.Opt.Simplify.Utils (
         tryEtaExpandRhs, wantEtaExpansion,
 
         -- Inlining,
-        preInlineUnconditionally, postInlineUnconditionally,
+        preInlineLetUnconditionally, preInlineBetaUnconditionally,
+        postInlineUnconditionally,
         activeRule,
         getUnfoldingInRuleMatch,
         updModeForStableUnfoldings, updModeForRuleLHS, updModeForRuleRHS,
@@ -29,6 +30,7 @@ module GHC.Core.Opt.Simplify.Utils (
         hasArgs, countArgs, contOutArgs, dropContArgs,
         mkBoringStop, mkRhsStop, mkLazyArgStop,
         interestingCallContext,
+        pushCast, pushCastMCo, addCastMCo, optOutCoercion,
 
         -- ArgInfo
         ArgInfo(..), ArgSpec(..), RemainingArgDmds, mkArgInfo,
@@ -65,6 +67,7 @@ import GHC.Core.Opt.Simplify.Monad
 import GHC.Core.Type     hiding( substTy )
 import GHC.Core.TyCo.Rep ( Type(DepDictTy, DepFunTy) )
 import GHC.Core.Coercion hiding( substCo )
+import GHC.Core.Coercion.Opt    ( optCoercion )
 import GHC.Core.DataCon ( dataConWorkId, isNullaryRepDataCon )
 import GHC.Core.Multiplicity
 import GHC.Core.Opt.ConstantFold
@@ -174,16 +177,14 @@ data SimplCont
                                 -- Invariant: never an identity coercion
       , sc_opt  :: Bool         -- True <=> sc_co has had optCoercion applied to it
                                 --      See Note [Avoid re-simplifying coercions]
-                                --      in GHC.Core.Opt.Simplify.Iteration
       , sc_cont :: SimplCont }
 
   | ApplyToVal         -- (ApplyToVal arg K)[e] = K[ e arg ]
       { sc_hole_ty :: OutType    -- Type of the function, presumably (forall a. blah)
                                  -- See Note [The hole type in ApplyToTy]
-      , sc_env  :: StaticEnv     -- See Note [StaticEnv]
-      , sc_arg  :: CoreExpr      -- The argument
-      , sc_cast :: MOutCoercion  -- Wrap this OutCoercion around the (simplified) argument
-                                 -- See Note [The sc_cast field of ApplyToVal]
+      , sc_dup  :: DupFlag       -- See Note [The argument of ApplyToVal]
+      , sc_arg  :: SimplClo      -- The argument
+                                 -- Invariant: if sc_arg is a ContEx, then sc_dup = NoDup
       , sc_cont :: SimplCont }
 
   | ApplyToTy          -- (ApplyToTy ty K)[e] = K[ e ty ]
@@ -201,10 +202,11 @@ data SimplCont
   -- The two strict forms have no DupFlag, because we never duplicate them
   | StrictBind          -- (StrictBind x b K)[e] = let x = e in K[b]
                         --       or, equivalently,  = K[ (\x.b) e ]
+                        -- See Note [StrictBind] in GHC.Core.Opt.Simplify.Iteration
       { sc_from  :: FromWhat
       , sc_env   :: StaticEnv  -- See Note [StaticEnv]
                                -- The sc_env in StrictBind is never (Simplified NoDup)
-      , sc_bndr  :: Id
+      , sc_bndr  :: Id         -- See (SB3) in Note [StrictBind]
       , sc_body  :: CoreExpr
 
       , sc_cont  :: SimplCont }
@@ -252,49 +254,85 @@ perhapsSubstTy (UnSimplified env) ty = substTy env ty
 
 {- Note [StaticEnv]
 ~~~~~~~~~~~~~~~~~~~
-Consider ApplyToVal, which has
-    sc_env :: StaticEnv
-    sc_arg :: CoreExpr
-Initially, `sc_arg` is an un-simplified InExpr, and `sc_env` is (UnSimplified env),
-where `env` gives meaning to the free variables of `sc_arg`; in particular, `env`
-may have substitutions that must apply to the argument.
+Consider Select, which has
+    sc_env  :: StaticEnv
+    sc_bndr :: Id
+    sc_alts :: [CoreAlt]
+Initially, `sc_bndr` and `sc_alts` are un-simplified InThings, and `sc_env` is
+(UnSimplified env), where `env` gives meaning to their free variables; in
+particular, `env` may have substitutions that must apply to them.
 
-But sometimes we simplify the argument, and in that case, `sc_arg` is an OutExpr,
-the simplified argument, and `sc_env` is (Simplified NoDup) or (Simplified OkDup).
-The former is the safe, conservative option, but in `mkDupableCont` we want to make
-the continuation duplicable, so we make the argument small and tag it with
-(Simplified OkDup).
+But sometimes (notably in `mkDupableCont`) we simplify them, and in that case
+`sc_bndr` and `sc_alts` are OutThings, and `sc_env` is (Simplified dup).
 
-We later simplify the argument, e.g. in `simplArg`.  Then
-  * If sc_env is Simplified, it's a no-op
-  * If sc_env is (UnSimplified arg_env) we simplify `sc_arg` with
-     - Its captured envt `arg_env`
+When we finally simplify the alternatives (see `mkAltEnv`)
+  * If sc_env is Simplified, there is nothing to do
+  * If sc_env is (UnSimplified alt_env) we simplify them with
+     - Their captured envt `alt_env`
      - but overriding its InScopeSet with the larger one at the
        simplification point.
     Why override the InScopeSet?  Example:
-          (let y = ey in f) ex
-    By the time we simplify ex, 'y' will be in scope.
-  All this is done in `simplArg`.
+          case (let y = ey in f) of alts
+    By the time we simplify alts, 'y' will be in scope.
 
 Note that:
 
 * In the Simplified case there is no environment, because the substitution has
   already been applied.
 
-* We say sc_arg :: CoreExpr, rather than sc_arg :: InExpr or sc_arg :: OutExpr,
-  because whether it is InExpr or OutExpr depends on `sc_env`
+* We say sc_alts :: [CoreAlt], rather than [InAlt] or [OutAlt],
+  because whether they are InAlts or OutAlts depends on `sc_env`
 
-* Same deal for Select, and StrictBind, but the StaticEnv scopes over
-    * sc_bndr and sc_alts (for Select)
-    * sc_bndr and sc_body (for StrictBind)
+* Same deal for StrictBind, where the StaticEnv scopes over sc_bndr and sc_body.
 
-* Even though the InScopeSet of an (UnSimplified se) is overridden in `simplArg`,
-  that InScopeSet is not irrelevant: it should include all the free vars of
-  applying the substitution to the InExpr. Reason: contHoleType uses perhapsSubstTy
-  to apply the substitution to the expression, and that (rightly) gives ASSERT
-  failures if the InScopeSet isn't big enough.
+* ApplyToVal is similar, but simpler: it uses a SimplClo instead.
+  See Note [The argument of ApplyToVal].
+
+* Even though the InScopeSet of an (UnSimplified se) is overridden, that
+  InScopeSet is not irrelevant: it should include all the free vars of
+  applying the substitution to the InThing. Reason: contHoleType uses
+  perhapsSubstTy to apply the substitution to the binder, and that
+  (rightly) gives ASSERT failures if the InScopeSet isn't big enough.
 
 (SE1) If dup = OkToDup, then continuation k is also ok-to-dup
+
+Note [The argument of ApplyToVal]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ApplyToVal has
+    sc_dup :: DupFlag
+    sc_arg :: SimplClo
+
+Initially, `sc_arg` is (ContEx env arg MRefl), where `arg` is the un-simplified
+InExpr, and `env` gives meaning to the free variables of `arg`; in particular,
+`env` may have substitutions that must apply to the argument.
+
+But sometimes we simplify the argument, and in that case, `sc_arg` is
+(DoneEx arg' NotJoinPoint), where `arg'` is the simplified argument.
+
+The `sc_dup` flag says whether the continuation can be duplicated.  NoDup is
+the safe, conservative option, but in `mkDupableCont` we want to make the
+continuation duplicable, so we make the argument small (and hence a DoneEx)
+and set `sc_dup` to OkDup.  Invariants:
+
+  (AV1) If `sc_arg` is a ContEx, then `sc_dup` is NoDup.
+
+  (AV2) If `sc_dup` is OkDup then `sc_cont` is also ok-to-dup; see (SE1)
+        in Note [StaticEnv].
+
+We later simplify the argument, in `simplArg`.  Then
+  * If `sc_arg` is a DoneEx (or DoneId), it's a no-op
+  * If `sc_arg` is (ContEx arg_env arg mco) we simplify `arg` with
+     - Its captured envt `arg_env`
+     - but overriding its InScopeSet with the larger one at the
+       simplification point.
+    Why override the InScopeSet?  Example:
+          (let y = ey in f) ex
+    By the time we simplify ex, 'y' will be in scope.
+    Then we wrap the cast `mco` around the result.
+    See Note [The MOutCoercion field of ContEx].
+
+Using a SimplClo for the argument means that it can be substituted for a lambda
+binder, in `preInlineBetaUnconditionally`, without further ado.
 -}
 
 instance Outputable DupFlag where
@@ -312,9 +350,9 @@ instance Outputable SimplCont where
     = (text "TickIt" <+> ppr t) $$ ppr cont
   ppr (ApplyToTy  { sc_arg_ty = ty, sc_cont = cont })
     = (text "ApplyToTy" <+> pprParendType ty) $$ ppr cont
-  ppr (ApplyToVal { sc_arg = arg, sc_env = env, sc_cont = cont, sc_hole_ty = hole_ty })
-    = (hang (text "ApplyToVal" <> braces (ppr env) <+> text "hole-ty:" <+> pprParendType hole_ty)
-          2 (pprParendExpr arg))
+  ppr (ApplyToVal { sc_arg = arg, sc_dup = dup, sc_cont = cont, sc_hole_ty = hole_ty })
+    = (hang (text "ApplyToVal" <> braces (ppr dup) <+> text "hole-ty:" <+> pprParendType hole_ty)
+          2 (ppr arg))
       $$ ppr cont
   ppr (StrictBind { sc_bndr = b, sc_cont = cont })
     = (text "StrictBind" <+> ppr b) $$ ppr cont
@@ -433,8 +471,8 @@ pushOutArgs fun_ty (arg:args) cont
   = ApplyToTy { sc_hole_ty = fun_ty, sc_arg_ty = ty
               , sc_cont = pushOutArgs (piResultTy fun_ty ty) args cont }
   | otherwise
-  = ApplyToVal { sc_hole_ty = fun_ty, sc_cast = MRefl
-               , sc_arg = arg, sc_env = Simplified NoDup
+  = ApplyToVal { sc_hole_ty = fun_ty
+               , sc_arg = DoneEx arg NotJoinPoint, sc_dup = NoDup
                , sc_cont = pushOutArgs (funResultTy fun_ty) args  cont}
 
 pushArgSpecs :: [ArgSpec]   -- In normal, forward order
@@ -445,7 +483,7 @@ pushArgSpec :: ArgSpec -> SimplCont -> SimplCont
 pushArgSpec (TyArg { as_arg_ty = arg_ty, as_hole_ty = hole_ty }) cont
   = ApplyToTy  { sc_arg_ty = arg_ty, sc_hole_ty = hole_ty, sc_cont = cont }
 pushArgSpec (ValArg { as_arg = arg, as_hole_ty = hole_ty }) cont
-  = ApplyToVal { sc_arg = arg, sc_env = Simplified NoDup, sc_cast = MRefl
+  = ApplyToVal { sc_arg = DoneEx arg NotJoinPoint, sc_dup = NoDup
                , sc_hole_ty = hole_ty, sc_cont = cont }
 
 argSpecArg :: ArgSpec -> OutExpr
@@ -496,7 +534,12 @@ contIsStop _         = False
 contIsDupable :: SimplCont -> Bool
 contIsDupable (Stop {})                    = True
 contIsDupable (ApplyToTy  { sc_cont = k }) = contIsDupable k
-contIsDupable (ApplyToVal { sc_env = se }) = okToDupSE se -- See (SE1) in Note [StaticEnv]
+contIsDupable (ApplyToVal { sc_dup = dup, sc_arg = arg })
+  = assertPpr (not (okToDup dup && is_cont_ex arg)) (ppr arg) $
+    okToDup dup -- See (AV1,AV2) in Note [The argument of ApplyToVal]
+  where
+    is_cont_ex (ContEx {}) = True
+    is_cont_ex _           = False
 contIsDupable (Select { sc_env = se })     = okToDupSE se -- ...ditto...
 contIsDupable (StrictBind { sc_env = se }) = okToDupSE se -- ...ditto...
 contIsDupable (StrictArg { sc_dup = dup }) = okToDup dup  -- ...ditto...
@@ -605,8 +648,8 @@ contArgs env cont
     lone (CastIt {})     = False  --     stops it being "lone"
     lone _               = True
 
-    go args (ApplyToVal { sc_arg = arg, sc_env = se, sc_cont = k })
-                                        = go (interestingArg env se arg : args) k
+    go args (ApplyToVal { sc_arg = arg, sc_cont = k })
+                                        = go (interestingArg env arg : args) k
     go args (ApplyToTy { sc_cont = k }) = go args k
     go args (CastIt { sc_cont = k })    = go args k
     go args k                           = (False, reverse args, k)
@@ -621,15 +664,13 @@ contOutArgs env cont
     go (ApplyToTy { sc_arg_ty = ty, sc_cont = cont })
       = Type ty : go cont
 
-    go (ApplyToVal { sc_arg = arg, sc_env = se, sc_cont = cont })
-      = case se of
-          Simplified {}    -> arg : go cont
-          UnSimplified env -> GHC.Core.Subst.substExpr (getFullSubst in_scope env) arg : go cont
-        -- Make sure we apply the static environment `sc_env` as a substitution
+    go (ApplyToVal { sc_arg = arg, sc_cont = cont })
+      = simplCloExpr in_scope arg : go cont
+        -- Make sure we apply the static environment of a ContEx as a substitution
         --   to get an OutExpr.  See (BF1) in Note [tryRules: plan (BEFORE)]
         --   in GHC.Core.Opt.Simplify.Iteration
-        -- NB: we use substExpr, not substExprSC: we want to get the benefit of
-        --     knowing what is evaluated etc, via the in-scope set
+        -- simplCloExpr also wraps the pending cast (if any) around the argument;
+        --   omitting it can make a rule fail to match (#27963)
 
     -- No more arguments
     go _ = []
@@ -832,6 +873,167 @@ it, but the simplest solution was to check sm_inline; if it is False,
 which it is on the LHS of a rule (see updModeForRuleLHS), then don't
 make use of the strictness info for the function.
 -}
+
+{- *********************************************************************
+*                                                                      *
+          Pushing a cast onto a continuation
+*                                                                      *
+********************************************************************* -}
+
+{- Note [The MOutCoercion field of ContEx]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In the `ApplyToVal` case of `pushCast` we want to push an `OutCoercion` into the
+argument.  But the argument may or may not have been simplified (see Note [The
+argument of ApplyToVal]):
+
+* If it has been simplified, it is (DoneEx arg' _), and we can simply wrap the
+  cast around `arg'`.
+
+* If it has not, it is (ContEx env arg mco), and we definitely can't just wrap
+  the (Out)cast around the InExpr `arg`. Instead we compose it with `mco` --
+  this is the whole reason for the MOutCoercion field of `ContEx`.
+
+All this is done by `mkCloCastMCo`.
+
+We deal with that pending cast mainly in `simplArg`.
+
+But we /also/ sometimes want to substitute that argument for a lambda-binder, in
+`preInlineBetaUnconditionally`; and since the substitution maps an Id to a SimplClo,
+the pending cast comes along for free.  Then we deal with it appropriately when
+/applying/ the substitution in `simplInId`.
+
+Note [Optimising reflexivity]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+It's important (for compiler performance) to get rid of reflexivity as soon
+as it appears.  See #11735, #14737, and #15019.
+
+In particular, we want to behave well on
+
+ *  e |> co1 |> co2
+    where the two happen to cancel out entirely. That is quite common;
+    e.g. a newtype wrapping and unwrapping cancel.
+
+
+ * (f |> co) @t1 @t2 ... @tn x1 .. xm
+   Here we will use pushCoTyArg and pushCoValArg successively, which
+   build up SelCo stacks.  Silly to do that if co is reflexive.
+
+However, we don't want to call isReflexiveCo too much, because it uses
+type equality which is expensive on big types (#14737 comment:7).
+
+A good compromise (determined experimentally) seems to be to call
+isReflexiveCo
+ * when composing casts, and
+ * at the end
+
+In investigating this I saw missed opportunities for on-the-fly
+coercion shrinkage. See #15090.
+
+Note [Avoid re-simplifying coercions]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In some benchmarks (with deeply nested cases) we successively push
+casts onto the SimplCont.  We don't want to call the coercion optimiser
+on each successive composition -- that's at least quadratic.  So:
+
+* The CastIt constructor in SimplCont has a `sc_opt :: Bool` flag to
+  record whether the coercion optimiser has been applied to the coercion.
+
+* In `simplCast`, when we see (Cast e co), we simplify `co` to get
+  an OutCoercion, and built a CastIt with sc_opt=True.
+
+  Actually not quite: if we are simplifying the result of inlining an
+  unfolding (seInlineDepth > 0), then instead of /optimising/ it again,
+  just /substitute/ which is cheaper.  See `simplCoercion`.
+
+* In `pushCast` if we combine this new coercion with an existing one,
+  we build a CastIt for (co1 ; co2) with sc_opt=False.
+
+* When unpacking a CastIt, in `rebuild`, we optimise the (presumably
+  composed) coercion if sc_opt=False; this is done by `optOutCoercion`.
+
+* When duplicating a continuation in `mkDupableContWithDmds`, before
+  duplicating a CastIt, optimise the coercion. Otherwise we'll end up
+  optimising it separately in the duplicate copies.
+
+* See also Note [The MOutCoercion field of ContEx]
+-}
+
+optOutCoercion :: SimplEnvIS -> OutCoercion -> Bool -> OutCoercion
+-- See Note [Avoid re-simplifying coercions]
+optOutCoercion env co already_optimised
+  | already_optimised = co  -- Ditto
+  | otherwise         = optCoercion opts empty_subst co
+  where
+    empty_subst = mkEmptySubst (seInScope env)
+    opts = seOptCoercionOpts env
+
+addCastMCo :: MOutCoercion -> SimplCont -> SimplCont
+-- Simpler version of pushCastMCo when we are certain that
+-- the cast should be at the top; i.e. cont is Stop or StrictArg
+addCastMCo MRefl    cont = cont
+addCastMCo (MCo co) cont = CastIt { sc_co = co, sc_opt = False, sc_cont = cont }
+
+pushCastMCo :: SimplEnv -> MOutCoercion -> SimplCont -> SimplCont
+pushCastMCo _env MRefl    cont = cont
+pushCastMCo env  (MCo co) cont = pushCast env co cont
+
+pushCast :: SimplEnv -> OutCoercion -> SimplCont -> SimplCont
+pushCast env co cont
+  | isReflCo co = cont     -- See Note [Optimising reflexivity]
+  | otherwise   = go co True cont
+  where
+
+    -- ToDo:   pushCast Refl (ApplylToVal arg1 (ApplyToVal arg2 ...))
+    --         will do lots of unnecessary work.
+    go :: OutCoercion -> Bool -> SimplCont -> SimplCont
+    go co1 _ (CastIt { sc_co = co2, sc_cont = cont })  -- See Note [Optimising reflexivity]
+      = go (mkTransCo co1 co2) False cont
+                  -- False: (mkTransCo co1 co2) is not fully optimised
+                  -- See Note [Avoid re-simplifying coercions]
+
+    go co co_is_opt (ApplyToTy { sc_arg_ty = arg_ty, sc_cont = tail })
+      | Just (tyL, arg_ty', m_co') <- pushCoTyArg co arg_ty
+      = {-#SCC "addCoerce-pushCoTyArg" #-}
+        ApplyToTy { sc_arg_ty  = arg_ty'
+                  , sc_cont    = go_mco m_co' co_is_opt tail
+                  , sc_hole_ty = tyL }
+                       -- NB!  As the cast goes past, the
+                       -- type of the hole changes (#16312)
+
+    -- (f |> co) arg   ===>   (f (arg |> co1)) |> co2
+    -- where   co :: (s1->s2) ~ (t1->t2)
+    --         co1 :: t1 ~ s1
+    --         co2 :: s2 ~ t2
+    go co co_is_opt cont@(ApplyToVal { sc_arg = arg, sc_cont = tail })
+      | not co_is_opt
+      = -- pushCoValArg duplicates the coercion, so optimise first
+        go (optOutCoercion (zapSubstEnv env) co co_is_opt) True cont
+
+      | Just (tyL, m_co1, m_co2) <- pushCoValArg co
+      = {-#SCC "addCoerce-pushCoValArg" #-}
+        -- See Note [The MOutCoercion field of ContEx]
+        cont { sc_arg     = mkCloCastMCo arg m_co1
+             , sc_cont    = go_mco m_co2 True tail
+             , sc_hole_ty = tyL }
+
+    go co co_is_opt cont
+      | isReflCo co = cont  -- Having this at the end makes a huge
+                            -- difference in T12227, for some reason
+                            -- See Note [Optimising reflexivity]
+      | otherwise = CastIt { sc_co = co, sc_opt = co_is_opt, sc_cont = cont }
+
+        -- If the first parameter is MRefl, then simplifying revealed a
+        -- reflexive coercion. Omit.
+    go_mco :: MOutCoercion -> Bool -> SimplCont -> SimplCont
+    go_mco MRefl    _   cont = cont
+    go_mco (MCo co) opt cont = go co opt cont
+
+mkCloCastMCo :: SimplClo -> MOutCoercion -> SimplClo
+-- See Note [The MOutCoercion field of ContEx]
+mkCloCastMCo clo               MRefl    = clo
+mkCloCastMCo (DoneId v)        (MCo co) = DoneEx (mkCast (Var v) co) NotJoinPoint
+mkCloCastMCo (DoneEx e _)      (MCo co) = DoneEx (mkCast e co)       NotJoinPoint
+mkCloCastMCo (ContEx se e mco) (MCo co) = ContEx se e (mco `mkTransMCo` MCo co)
 
 
 {-
@@ -1146,19 +1348,17 @@ Wrinkles:
 
 -}
 
-interestingArg :: SimplEnv -> StaticEnv -> CoreExpr -> ArgSummary
+interestingArg :: SimplEnv -> SimplClo -> ArgSummary
 -- See Note [Interesting arguments]
-interestingArg env se e
-  = case se of
-      Simplified {}           -> go env                                0 e
-      UnSimplified static_env -> go (static_env `setInScopeFromE` env) 0 e
+interestingArg env clo
+  = go_clo env 0 clo
   where
+    go_clo _   n (DoneId v)       = go_var n v
+    go_clo env n (DoneEx e _)     = go (zapSubstEnv env)          n e
+    go_clo env n (ContEx se e _)  = go (se `setInScopeFromE` env) n e
+
     -- n is # value args to which the expression is applied
-    go env n (Var v)
-       = case substId env v of
-           DoneId v'            -> go_var n v'
-           DoneEx e _           -> go (zapSubstEnv env)          n e
-           ContEx se e _mco     -> go (se `setInScopeFromE` env) n e
+    go env n (Var v) = go_clo env n (substId env v)
 
     go _   _ (Lit l)
        | isLitRubbish l        = NonTrivArg -- See (IA3) in Note [Interesting arguments]
@@ -1338,43 +1538,6 @@ But this old note is no longer relevant because the specialiser has
 improved: see Note [Account for casts in binding] in
 GHC.Core.Opt.Specialise.  So we seem to have a free choice.
 
-Note [Inlining in gentle mode]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-Something is inlined if
-   (i)   the sm_inline flag is on, AND
-   (ii)  the thing has an INLINE pragma, AND
-   (iii) the thing is inlinable in the earliest phase.
-
-Example of why (iii) is important:
-  {-# INLINE [~1] g #-}
-  g = ...
-
-  {-# INLINE f #-}
-  f x = g (g x)
-
-If we were to inline g into f's inlining, then an importing module would
-never be able to do
-        f e --> g (g e) ---> RULE fires
-because the stable unfolding for f has had g inlined into it.
-
-On the other hand, it is bad not to do ANY inlining into an
-stable unfolding, because then recursive knots in instance declarations
-don't get unravelled.
-
-However, *sometimes* SimplGently must do no call-site inlining at all
-(hence sm_inline = False).  Before full laziness we must be careful
-not to inline wrappers, because doing so inhibits floating
-    e.g. ...(case f x of ...)...
-    ==> ...(case (case x of I# x# -> fw x#) of ...)...
-    ==> ...(case x of I# x# -> case fw x# of ...)...
-and now the redex (f x) isn't floatable any more.
-
-The no-inlining thing is also important for Template Haskell.  You might be
-compiling in one-shot mode with -O2; but when TH compiles a splice before
-running it, we don't want to use -O2.  Indeed, we don't want to inline
-anything, because the byte-code interpreter might get confused about
-unboxed tuples and suchlike.
-
 Note [What is active in the RHS of a RULE or unfolding?]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 Suppose we have either a RULE or a stable unfolding with an explicit activation:
@@ -1467,7 +1630,7 @@ First, consider the following example
 Now, if that's the ONLY occurrence of f, it might be inlined inside g,
 and thence copied multiple times when g is inlined. HENCE we treat
 any occurrence in a stable unfolding as a multiple occurrence, not a single
-one; see OccurAnal.addRuleUsage.
+one; see Note [Occurrences in stable unfoldings and RULES] in GHC.Core.Opt.OccurAnal.
 
 Second, we must be careful when simplifying the RHS that we do not apply RULES
 which are not active over the whole active range of the stable unfolding.
@@ -1496,17 +1659,6 @@ strictness wrapper get activation (ActiveAfter 0).  So the strictness
 wrepper fails the test and won't be inlined into f's stable unfolding. That
 means f can inline, expose the specialised call to g, so the specialisation
 rules can fire.
-
-A note about wrappers
-~~~~~~~~~~~~~~~~~~~~~
-It's also important not to inline a worker back into a wrapper.
-A wrapper looks like
-        wraper = inline_me (\x -> ...worker... )
-Normally, the inline_me prevents the worker getting inlined into
-the wrapper (initially, the worker's only call site!).  But,
-if the wrapper is sure to be called, the strictness analyser will
-mark it 'demanded', so when the RHS is simplified, it'll get an ArgOf
-continuation.
 -}
 
 getUnfoldingInRuleMatch :: SimplEnv -> InScopeEnv
@@ -1661,15 +1813,15 @@ is a term (not a coercion) so we can't necessarily inline the latter in
 the former.
 -}
 
-preInlineUnconditionally
+preInlineLetUnconditionally
     :: SimplEnv -> TopLevelFlag -> InId
-    -> StaticEnv -> CoreExpr -> MOutCoercion  -- The argument
+    -> InExpr -> SimplEnv   -- These two go together
     -> Maybe SimplEnv       -- Returned env has extended substitution
 -- Precondition: rhs satisfies the let-can-float invariant
 -- See Note [Core let-can-float invariant] in GHC.Core
 -- Reason: we don't want to inline single uses, or discard dead bindings,
 --         for unlifted, side-effect-ful bindings
-preInlineUnconditionally env top_lvl bndr rhs_se rhs rhs_mco
+preInlineLetUnconditionally env top_lvl bndr rhs rhs_env
   | not pre_inline_unconditionally           = Nothing
   | not active                               = Nothing
   | isTopLevel top_lvl && isDeadEndId bndr   = Nothing -- Note [Top-level bottoming Ids]
@@ -1681,26 +1833,15 @@ preInlineUnconditionally env top_lvl bndr rhs_se rhs rhs_mco
 
   -- See Note [Stable unfoldings and preInlineUnconditionally]
   | not (isInlinePragma inline_prag)
-  , Just inl <- maybeUnfoldingTemplate unf   = assertPpr (isReflMCo rhs_mco) (ppr bndr) $
-                                               Just $! (extend_subst_with inl)
+  , Just inl <- maybeUnfoldingTemplate unf   = Just $! (extend_subst_with inl)
 
   | otherwise                                = Nothing
   where
     unf = idUnfolding bndr
 
-    -- If the rhs is /not/ already simplified, extend the envt with ContEx, which captures
-    --    the the lexical environment for us to restore in `simplInId`.
-    -- If the rhs /is/ already simplified, then extend the envt with DoneEx;
-    --    That makes `simplInId` call `simplOutExpr` which avoids re-simplifying
-    --    the RHS.
-    -- See Note [Avoid repeated simplification] in GHC.Core.Opt.Simplify.Iteration
-    extend_subst_with inl_rhs
-      = extendIdSubst env bndr $!
-        case rhs_se of
-          Simplified _ -> case rhs_mco of
-                             MRefl  -> DoneEx inl_rhs NotJoinPoint -- Common case
-                             MCo co -> DoneEx (mkCast inl_rhs co) NotJoinPoint
-          UnSimplified rhs_env -> ContEx rhs_env inl_rhs rhs_mco
+    -- The rhs is not yet simplified, so extend the envt with ContEx, which
+    -- captures the lexical environment for us to restore in `simplInId`.
+    extend_subst_with inl_rhs = extendIdSubst env bndr $! ContEx rhs_env inl_rhs MRefl
 
     one_occ IAmDead = True -- Happens in ((\x.1) v)
     one_occ OneOcc{ occ_n_br   = 1
@@ -1715,39 +1856,6 @@ preInlineUnconditionally env top_lvl bndr rhs_se rhs rhs_mco
            $ inlinePragmaActivation inline_prag
              -- See Note [pre/postInlineUnconditionally in gentle mode]
     inline_prag = idInlinePragma bndr
-
--- Be very careful before inlining inside a lambda, because (a) we must not
--- invalidate occurrence information, and (b) we want to avoid pushing a
--- single allocation (here) into multiple allocations (inside lambda).
--- Inlining a *function* with a single *saturated* call would be ok, mind you.
---      || (if is_cheap && not (canInlineInLam rhs) then pprTrace "preinline" (ppr bndr <+> ppr rhs) ok else ok)
---      where
---              is_cheap = exprIsCheap rhs
---              ok = is_cheap && int_cxt
-
-        --      int_cxt         The context isn't totally boring
-        -- E.g. let f = \ab.BIG in \y. map f xs
-        --      Don't want to substitute for f, because then we allocate
-        --      its closure every time the \y is called
-        -- But: let f = \ab.BIG in \y. map (f y) xs
-        --      Now we do want to substitute for f, even though it's not
-        --      saturated, because we're going to allocate a closure for
-        --      (f y) every time round the loop anyhow.
-
-        -- canInlineInLam => free vars of rhs are (Once in_lam) or Many,
-        -- so substituting rhs inside a lambda doesn't change the occ info.
-        -- Sadly, not quite the same as exprIsHNF.
-    canInlineInLam (Lit _)    = True
-    canInlineInLam (Cast e _) = canInlineInLam e
-    canInlineInLam (Lam b e)  = isRuntimeVar b || canInlineInLam e
-    canInlineInLam (Tick t e) = not (tickishIsCode t) && canInlineInLam e
-    canInlineInLam (Var v)    = case idOccInfo v of
-                                  OneOcc { occ_in_lam = IsInsideLam } -> True
-                                  ManyOccs {}                         -> True
-                                  _                                   -> False
-    canInlineInLam _          = False
-      -- not ticks.  Counting ticks cannot be duplicated, and non-counting
-      -- ticks around a Lam will disappear anyway.
 
     early_phase =
       case sePhase env of
@@ -1778,6 +1886,97 @@ preInlineUnconditionally env top_lvl bndr rhs_se rhs rhs_mco
     -- here.
     -- (Nor can we check for `exprIsExpandable rhs`, because that needs to look
     -- at the non-existent unfolding for the `I# 2#` which is also floated out.)
+
+preInlineBetaUnconditionally
+    :: SimplEnv -> Levity -> InId
+    -> SimplClo             -- The argument
+    -> Maybe SimplEnv       -- Returned env has extended substitution
+-- Like preInlineLetUnconditionally, but for a beta-redex (\bndr. body) arg
+-- The argument may or may not be already simplified (DoneEx or ContEx)
+--
+-- The binder is a lambda binder and so lacks most IdInfo;
+--   see Note [Core binder IdInfo invariants]
+--
+-- Compared to preInlineLetUnconditionally we omit some checks:
+--   * The binder is never top-level, so no need for the
+--     Note [Top-level bottoming Ids] check, nor for `early_phase`
+--   * A lambda binder is never a join point, so no need for the
+--     Note [Do not inline exit join points] check
+--   * A lambda binder never has an inline pragma, a stable unfolding, or RULES
+--     (see `lamBndrInfoOK`), so no need to check activation, nor for
+--     Note [Stable unfoldings and preInlineUnconditionally]
+--
+-- And we add one extra one
+--   * Check the let-can-float invariant, and don't inline if not
+
+preInlineBetaUnconditionally env levity bndr arg
+  | assertPpr (lamBndrInfoOK bndr) (ppr bndr) $
+    not pre_inline_unconditionally           = Nothing
+  | isCoVar bndr                             = Nothing -- Note [Do not inline CoVars unconditionally]
+  | not (one_occ (idOccInfo bndr))           = Nothing
+  | needs_case_binding                       = Nothing  -- Enforce the let-can-float invariant
+  | otherwise                                = Just $! extendIdSubst env bndr arg
+    -- If the arg is not yet simplified, it is a ContEx, which captures the
+    --    lexical environment for us to restore in `simplInId`.
+    -- If the arg is already simplified, then it is a DoneEx;
+    --    That makes `simplInId` call `simplOutExpr` which avoids re-simplifying
+    --    the arg.
+    -- See Note [Avoid repeated simplification] in GHC.Core.Opt.Simplify.Iteration
+  where
+    pre_inline_unconditionally = sePreInline env
+
+    needs_case_binding = needsCaseBindingL levity rhs
+    -- Ok to test an InExpr or OutExpr in needsCaseBindingL because
+    -- exprOkForSpeculation is stable under simplification
+
+    rhs :: CoreExpr   -- Can be InExpr or OutExpr, but here it does not matter
+    rhs = case arg of
+            ContEx _ e _ -> e          -- InExpr
+            DoneEx e _   -> e          -- OutExpr
+            DoneId v     -> Var v      -- OutExpr
+
+    one_occ IAmDead = True -- Happens in ((\x.1) v)
+    one_occ OneOcc{ occ_n_br   = 1
+                  , occ_in_lam = NotInsideLam }   = True
+    one_occ OneOcc{ occ_n_br   = 1
+                  , occ_in_lam = IsInsideLam
+                  , occ_int_cxt = IsInteresting } = canInlineInLam rhs
+    one_occ _                                     = False
+
+
+canInlineInLam :: CoreExpr -> Bool
+-- Be very careful before inlining inside a lambda, because (a) we must not
+-- invalidate occurrence information, and (b) we want to avoid pushing a
+-- single allocation (here) into multiple allocations (inside lambda).
+-- Inlining a *function* with a single *saturated* call would be ok, mind you.
+--      || (if is_cheap && not (canInlineInLam rhs) then pprTrace "preinline" (ppr bndr <+> ppr rhs) ok else ok)
+--      where
+--              is_cheap = exprIsCheap rhs
+--              ok = is_cheap && int_cxt
+
+        --      int_cxt         The context isn't totally boring
+        -- E.g. let f = \ab.BIG in \y. map f xs
+        --      Don't want to substitute for f, because then we allocate
+        --      its closure every time the \y is called
+        -- But: let f = \ab.BIG in \y. map (f y) xs
+        --      Now we do want to substitute for f, even though it's not
+        --      saturated, because we're going to allocate a closure for
+        --      (f y) every time round the loop anyhow.
+
+        -- canInlineInLam => free vars of rhs are (Once in_lam) or Many,
+        -- so substituting rhs inside a lambda doesn't change the occ info.
+        -- Sadly, not quite the same as exprIsHNF.
+canInlineInLam (Lit _)    = True
+canInlineInLam (Cast e _) = canInlineInLam e
+canInlineInLam (Lam b e)  = isRuntimeVar b || canInlineInLam e
+canInlineInLam (Tick t e) = not (tickishIsCode t) && canInlineInLam e
+canInlineInLam (Var v)    = case idOccInfo v of
+                              OneOcc { occ_in_lam = IsInsideLam } -> True
+                              ManyOccs {}                         -> True
+                              _                                   -> False
+canInlineInLam _          = False
+  -- not ticks.  Counting ticks cannot be duplicated, and non-counting
+  -- ticks around a Lam will disappear anyway.
 
 {-
 ************************************************************************
@@ -2178,8 +2377,9 @@ tryEtaExpandRhs :: SimplEnv -> BindContext -> OutId -> OutExpr
 tryEtaExpandRhs env bind_cxt bndr rhs
   | seEtaExpand env         -- If Eta-expansion is on
   , wantEtaExpansion rhs    -- and we'd like to eta-expand e
-  , do_eta_expand           -- and e's manifest arity is lower than
-                            --     what it could be
+  , do_eta_expand           -- and arity analysis finds a greater arity
+                            --     than (exprArity e); NB: not manifestArity
+                            --     See Note [Do not eta-expand PAPs]
                             --     (never true for join points)
   =                         -- Do eta-expansion.
     assertPpr( not (isJoinBC bind_cxt) ) (ppr bndr) $
@@ -2198,7 +2398,8 @@ tryEtaExpandRhs env bind_cxt bndr rhs
     (do_eta_expand, arity_type) = findRhsArity arity_opts is_rec bndr rhs
 
 wantEtaExpansion :: CoreExpr -> Bool
--- Mostly True; but False of PAPs which will immediately eta-reduce again
+-- Mostly True; but False of trivial RHSs, and of PAPs at the top of the RHS
+-- (PAPs under value lambdas are dealt with by findRhsArity)
 -- See Note [Which RHSs do we eta-expand?]
 wantEtaExpansion (Cast e _)             = wantEtaExpansion e
 wantEtaExpansion (Tick _ e)             = wantEtaExpansion e
@@ -2214,24 +2415,6 @@ Note [Eta-expanding at let bindings]
 We now eta expand at let-bindings, which is where the payoff comes.
 The most significant thing is that we can do a simple arity analysis
 (in GHC.Core.Opt.Arity.findRhsArity), which we can't do for free-floating lambdas
-
-One useful consequence of not eta-expanding lambdas is this example:
-   genMap :: C a => ...
-   {-# INLINE genMap #-}
-   genMap f xs = ...
-
-   myMap :: D a => ...
-   {-# INLINE myMap #-}
-   myMap = genMap
-
-Notice that 'genMap' should only inline if applied to two arguments.
-In the stable unfolding for myMap we'll have the unfolding
-    (\d -> genMap Int (..d..))
-We do not want to eta-expand to
-    (\d f xs -> genMap Int (..d..) f xs)
-because then 'genMap' will inline, and it really shouldn't: at least
-as far as the programmer is concerned, it's not applied to two
-arguments!
 
 Note [Which RHSs do we eta-expand?]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -2254,7 +2437,22 @@ seems like a Good idea.
 
 Note [Do not eta-expand PAPs]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-We used to have old_arity = manifestArity rhs, which meant that we
+We do not eta-expand a RHS that is a partial application (PAP).  This
+is achieved in two places:
+
+(DEP1) A PAP at the top of the RHS, such as
+          f = g d       -- g has arity 2
+       is rejected by `wantEtaExpansion`.
+
+(DEP2) A PAP under value lambdas, such as
+          f = \x. g x   -- g has arity 3
+       is not eta-expanded because `findRhsArity` asks for eta-expansion
+       only if the arity it finds is greater than (exprArity rhs), and
+       `exprArity` takes account of PAPs: here (exprArity rhs) = 3.
+       Using `manifestArity` (which is 1 here) instead would eta-expand
+       to f = \x y z. g x y z.
+
+Up to 2014 we used old_arity = manifestArity rhs, which meant that we
 would eta-expand even PAPs.  But this gives no particular advantage,
 and can lead to a massive blow-up in code size, exhibited by #9020.
 Suppose we have a PAP
@@ -2270,6 +2468,17 @@ coercions and whatnot that eventually disappear again. For T9020, GHC
 allocated 6.6G before, and 0.8G afterwards; and residency dropped from
 1.8G to 45M.
 
+#27212 tried switching (DEP2) back to manifestArity, with these results:
+
+* T13960: bytestring's
+      cstring1 = \(a::Addr#) @r. cstring2 @r a     -- cstring2 has arity 4
+  was eta-expanded to (\a @r k br s. cstring2 @r a k br s).  That bigger
+  unfolding is inlined at every string literal, adding 6 terms per
+  literal; compile-time allocation went up by 9%.
+
+* T13056: a derived-instance method (\ @a d. lvl @a), where `lvl` is
+  bottoming, was eta-expanded, and then needlessly worker/wrappered.
+
 Moreover, if we eta expand
         f = g d  ==>  f = \x. g d x
 that might in turn make g inline (if it has an inline pragma), which
@@ -2280,6 +2489,24 @@ But note that this won't eta-expand, say
   f = \g -> map g
 Does it matter not eta-expanding such functions?  I'm not sure.  Perhaps
 strictness analysis will have less to bite on?
+
+One useful consequence of not eta-expanding PAPs is this example:
+   genMap :: C a => ...
+   {-# INLINE genMap #-}
+   genMap f xs = ...
+
+   myMap :: D a => ...
+   {-# INLINE myMap #-}
+   myMap = genMap
+
+Notice that 'genMap' should only inline if applied to two arguments.
+In the stable unfolding for myMap we'll have the unfolding
+    (\d -> genMap Int (..d..))
+We do not want to eta-expand to
+    (\d f xs -> genMap Int (..d..) f xs)
+because then 'genMap' will inline, and it really shouldn't: at least
+as far as the programmer is concerned, it's not applied to two
+arguments!
 
 
 ************************************************************************

@@ -81,7 +81,7 @@ import Data.Functor.Const
 import Data.Typeable
 import Data.List ( partition, sort )
 import qualified Data.List.NonEmpty as NE
-import Data.Maybe ( isJust )
+import Data.Maybe ( isJust, isNothing, fromMaybe )
 import Data.Void
 
 import Utils
@@ -125,13 +125,11 @@ defaultEPState = EPState
              , uExtraDPReturn = Nothing
              , pAcceptSpan = False
 
-             , epPos       = (1,1)
-             , pMarkLayout = False
-             , pLHS = LayoutStartCol 1
+             , pPos        = (1,1)
+             , pLayout = [LayoutFrame (LayoutStartCol 1) (Just (LayoutStartCol 1))]
 
              , dPriorEndPosition = (1,1)
-             , dMarkLayout = False
-             , dLHS        = LayoutStartCol 1
+             , dLayout = [LayoutFrame (LayoutStartCol 1) (Just (LayoutStartCol 1))]
 
              , epComments = []
              , epCommentsApplied = []
@@ -175,6 +173,13 @@ instance Monoid w => Semigroup (EPWriter w) where
 instance Monoid w => Monoid (EPWriter w) where
   mempty = EPWriter mempty
 
+-- ---------------------------------------------------------------------
+
+data LayoutFrame = LayoutFrame
+  { lfSaved    :: !LayoutStartCol         -- ^ effective offset at scope entry
+  , lfResolved :: !(Maybe LayoutStartCol) -- ^ column of the first token printed in this scope
+  }
+
 data EPState = EPState
              { uAnchorSpan :: !RealSrcSpan -- ^ in pre-changed AST
                                           -- reference frame, from
@@ -192,16 +197,14 @@ data EPState = EPState
                                    -- end of the span.
 
              -- Print phase
-             , epPos        :: !Pos -- ^ Current output position
-             , pMarkLayout  :: !Bool
-             , pLHS   :: !LayoutStartCol
+             , pPos         :: !Pos -- ^ Current output position
+             , pLayout      :: [LayoutFrame]
 
              -- Delta phase
              , dPriorEndPosition :: !Pos -- ^ End of Position reached
                                          -- when processing the
                                          -- preceding element
-             , dMarkLayout :: !Bool
-             , dLHS        :: !LayoutStartCol
+             , dLayout     :: [LayoutFrame]
 
              -- Shared
              , epComments :: ![Comment]
@@ -1435,13 +1438,8 @@ markAnnListD (Left (o,c)) action = do
   c' <- markEpToken c
   return (Left (o',c'), r)
 markAnnListD (Right ann) action = do
-  (ann',r) <- markAnnList' ann action
+  (ann',r) <- markAnnListA ann action
   return (Right ann',r)
-
-markAnnList' :: (Monad m, Monoid w)
-  => AnnList -> EP w m a -> EP w m (AnnList, a)
-markAnnList' ann action = do
-  markAnnListA ann action
 
 markAnnListA :: (Monad m, Monoid w)
   => AnnList
@@ -1450,7 +1448,10 @@ markAnnListA :: (Monad m, Monoid w)
 markAnnListA (AnnList la semis) action = do
   la0 <- markEpLayoutO la
   semis' <- mapM markEpToken semis
-  r <- action
+  r <- case la of
+         EpNoLayout -> action
+         -- strictly speaking EpExplicitBraces should be without layoyut too
+         _          -> setLayoutBoth $ action
   la1 <- markEpLayoutC la0
   return ((AnnList la1 semis'), r)
 
@@ -1540,10 +1541,6 @@ commentAllocationIn ss = do
   putUnallocatedComments later
   -- debugM $ "commentAllocation:(ss,earlier,later)" ++ show (rs2range ss,earlier,later)
   return earlier
--- ---------------------------------------------------------------------
-
-markAnnotatedWithLayout :: (Monad m, Monoid w) => ExactPrint ast => ast -> EP w m ast
-markAnnotatedWithLayout a = setLayoutBoth $ markAnnotated a
 
 -- ---------------------------------------------------------------------
 -- End of utility functions
@@ -2355,7 +2352,7 @@ instance ExactPrint (ClsInstDecl GhcPs) where
                      , cid_modifiers = mods })
       = do
           (mbWarn', i', w', mbOverlap', inst_ty', mods') <- top_matter
-          (ann_list',  decls') <- markAnnListA ann_list $  setLayoutBoth $ mapM markAnnotated decls
+          (ann_list',  decls') <- markAnnListA ann_list $ mapM markAnnotated decls
           return (ClsInstDecl { cid_ext = (mbWarn', AnnClsInstDecl i' w' ann_list')
                               , cid_poly_ty = inst_ty'
                               , cid_decls = decls'
@@ -2621,7 +2618,7 @@ instance ExactPrint (HsLocalBinds GhcPs) where
         when (not $ isEmptyValBinds valbinds) $ setExtraDP (Just anc)
       _ -> return ()
 
-    (an1, valbinds') <- markAnnListA an0 $ markAnnotatedWithLayout valbinds
+    (an1, valbinds') <- markAnnListA an0 $ markAnnotated valbinds
     debugM $ "exact HsValBinds: an1=" ++ showAst an1
     medr <- getExtraDPReturn
     an2 <- case medr of
@@ -2661,7 +2658,7 @@ instance ExactPrint (HsIPBinds GhcPs) where
   getAnnotationEntry = const NoEntryVal
   setAnnotationAnchor a _ _ _ = a
 
-  exact (IPBinds x binds) = setLayoutBoth $ do
+  exact (IPBinds x binds) = do
       binds' <- mapM markAnnotated binds
       return (IPBinds x binds')
 
@@ -3053,7 +3050,7 @@ instance ExactPrint (HsExpr GhcPs) where
     an0 <- markLensFun an lhsCaseAnnCase markEpToken
     e' <- markAnnotated e
     an1 <- markLensFun an0 lhsCaseAnnOf markEpToken
-    alts' <- setLayoutBoth $ markAnnotated alts
+    alts' <- markAnnotated alts
     return (HsCase an1 e' alts')
 
   exact (HsIf an e1 e2 e3) = do
@@ -3069,13 +3066,13 @@ instance ExactPrint (HsExpr GhcPs) where
 
   exact (HsMultiIf (i,al) mg) = do
     i0 <- markEpToken i
-    (al',mg') <- markAnnListA al $ setLayoutBoth $ markAnnotated mg
+    (al',mg') <- markAnnListA al $ markAnnotated mg
     return (HsMultiIf (i0,al') mg')
 
   exact (HsLet (tkLet, tkIn) binds e) = do
     setLayoutBoth $ do -- Make sure the 'in' gets indented too
       tkLet' <- markEpToken tkLet
-      binds' <- setLayoutBoth $ markAnnotated binds
+      binds' <- markAnnotated binds
       tkIn' <- markEpToken tkIn
       e' <- markAnnotated e
       return (HsLet (tkLet',tkIn') binds' e')
@@ -3170,7 +3167,7 @@ instance ExactPrint (HsExpr GhcPs) where
 
   exact (HsUntypedBracket a (DecBrL (o,c, al) e)) = do
     o' <- markEpToken o
-    (al',e') <- markAnnListA al $ setLayoutBoth $ mapM markAnnotated e
+    (al',e') <- markAnnListA al $ mapM markAnnotated e
     c' <- markEpUniToken c
     return (HsUntypedBracket a (DecBrL (o',c',al') e'))
 
@@ -3284,7 +3281,7 @@ markMaybeDodgyStmts (an,l) stmts =
           c' <- markEpToken c
           return (Left (o',c'), r)
         Right an' -> do
-         (an'',r') <- markAnnListA an' $ markAnnotatedWithLayout stmts
+         (an'',r') <- markAnnListA an' $ markAnnotated stmts
          return (Right an'',r')
       return ((an0, l), stmts')
     else return ((an, l), stmts)
@@ -3337,7 +3334,7 @@ instance ExactPrint (HsUntypedSplice GhcPs) where
     -- the colOffset for now.
     -- TODO: use local?
     oldOffset <- getLayoutOffsetP
-    EPState{pMarkLayout} <- get
+    pMarkLayout <- queryLayoutStack <$> gets pLayout
     unless pMarkLayout $ setLayoutOffsetP 0
     printStringAdvance
             -- Note: Lexer.x does not provide unicode alternative. 2017-02-26
@@ -3560,7 +3557,7 @@ instance ExactPrint (HsCmd GhcPs) where
   exact (HsCmdLet (tkLet, tkIn) binds e) = do
     setLayoutBoth $ do -- Make sure the 'in' gets indented too
       tkLet' <- markEpToken tkLet
-      binds' <- setLayoutBoth $ markAnnotated binds
+      binds' <- markAnnotated binds
       tkIn' <- markEpToken tkIn
       e' <- markAnnotated e
       return (HsCmdLet (tkLet', tkIn') binds' e')
@@ -3619,7 +3616,7 @@ instance (
   exact (RecStmt (an,r) stmts a b c d e) = do
     debugM $ "RecStmt"
     r' <- markEpToken r
-    (an1, stmts') <- markAnnList' an (markAnnotated stmts)
+    (an1, stmts') <- markAnnListA an (markAnnotated stmts)
     return (RecStmt (an1,r') stmts' a b c d e)
 
 -- ---------------------------------------------------------------------
@@ -3718,7 +3715,7 @@ instance ExactPrint (TyClDecl GhcPs) where
       | otherwise       -- Laid out
       = do
           (mods', c', w', vb', fds', lclas', tyvars',context') <- top_matter
-          (al',decls') <- markAnnListA al $ setLayoutBoth $ mapM markAnnotated decls
+          (al',decls') <- markAnnListA al $ mapM markAnnotated decls
           return (ClassDecl {tcdCExt = (AnnClassDecl c' [] [] vb' w' al', lo),
                              tcdCtxt = context', tcdLName = lclas', tcdTyVars = tyvars',
                              tcdFixity = fixity,
@@ -3792,7 +3789,7 @@ instance ExactPrint (FamilyDecl GhcPs) where
                        dd' <- markEpToken dd
                        return (an, dd', mb_eqns)
                      Just eqns -> do
-                       (an',eqns') <- markAnnList' an $ setLayoutBoth $ mapM markAnnotated eqns
+                       (an',eqns') <- markAnnListA an $ mapM markAnnotated eqns
                        return (an', dd, Just eqns')
                  return (w', dd', ClosedTypeFamily an' mb_eqns')
                _ -> return (w, dd, info)
@@ -4486,7 +4483,7 @@ exact_condecls :: (Monad m, Monoid w)
 exact_condecls eq al cs
   | gadt_syntax                  -- In GADT syntax
   = do
-      (al',cs') <- markAnnListA al $ setLayoutBoth $ mapM markAnnotated cs
+      (al',cs') <- markAnnListA al $ mapM markAnnotated cs
       return (eq, al', cs')
   | otherwise                    -- In H98 syntax
   = do
@@ -5237,30 +5234,51 @@ printQueuedComment Comment{commentContents} dp = do
 
 ------------------------------------------------------------------------
 
+effectiveLayout :: [LayoutFrame] -> LayoutStartCol
+effectiveLayout (f:_) = fromMaybe (lfSaved f) (lfResolved f)
+effectiveLayout [] = LayoutStartCol 1
+
+popLayoutStack :: [LayoutFrame] -> [LayoutFrame]
+popLayoutStack (_:rest) = rest
+popLayoutStack [] = []
+
+queryLayoutStack :: [LayoutFrame] -> Bool
+queryLayoutStack (f:_) = isNothing (lfResolved f)
+queryLayoutStack [] = False
+
+
+-- | Work down the stack filling in the resolved layout column for all
+-- so-far-unresolved ones. These can only be in the prefix of the
+-- list.
+resolveLayoutStack :: [LayoutFrame] -> LayoutStartCol -> [LayoutFrame]
+resolveLayoutStack (f:rest) c =
+  case lfResolved f of
+    Nothing -> f { lfResolved = Just c } : resolveLayoutStack rest c
+    Just _  -> f:rest
+resolveLayoutStack [] _ = []
+
 setLayoutBoth :: (Monad m, Monoid w) => EP w m a -> EP w m a
-setLayoutBoth k = do
+setLayoutBoth action = do
   oldLHS <- getLayoutOffsetD
   oldAnchorOffset <- getLayoutOffsetP
   debugM $ "setLayoutBoth: (oldLHS,oldAnchorOffset)=" ++ show (oldLHS,oldAnchorOffset)
-  modify (\a -> a { dMarkLayout = True
-                  , pMarkLayout = True } )
+  modify (\a -> a { dLayout = (LayoutFrame (effectiveLayout (dLayout a)) Nothing:dLayout a)
+                  , pLayout = (LayoutFrame (effectiveLayout (pLayout a)) Nothing:pLayout a)} )
   let reset = do
-        debugM $ "setLayoutBoth:reset: (oldLHS,oldAnchorOffset)=" ++ show (oldLHS,oldAnchorOffset)
-        modify (\a -> a { dMarkLayout = False
-                        , dLHS = oldLHS
-                        , pMarkLayout = False
-                        , pLHS = oldAnchorOffset} )
-  k <* reset
+        debugM $ "pushLayout:reset: (oldLHS,oldAnchorOffset)=" ++ show (oldLHS,oldAnchorOffset)
+        modify (\a -> a { dLayout = popLayoutStack (dLayout a)
+                        , pLayout = popLayoutStack (pLayout a) })
+  action <* reset
 
 ------------------------------------------------------------------------
 
 getPosP :: (Monad m, Monoid w) => EP w m Pos
-getPosP = gets epPos
+getPosP = gets pPos
 
 setPosP :: (Monad m, Monoid w) => Pos -> EP w m ()
 setPosP l = do
   debugM $ "setPosP:" ++ show l
-  modify (\s -> s {epPos = l})
+  modify (\s -> s {pPos = l})
 
 getExtraDP :: (Monad m, Monoid w) => EP w m (Maybe EpaLocation)
 getExtraDP = gets uExtraDP
@@ -5311,14 +5329,13 @@ setPriorEndASTPD pe@(fm,to) = do
 
 setLayoutStartD :: (Monad m, Monoid w) => Int -> EP w m ()
 setLayoutStartD p = do
-  EPState{dMarkLayout} <- get
+  dMarkLayout <- queryLayoutStack <$> gets dLayout
   when dMarkLayout $ do
     debugM $ "setLayoutStartD: setting dLHS=" ++ show p
-    modify (\s -> s { dMarkLayout = False
-                    , dLHS = LayoutStartCol p})
+    modify (\s -> s { dLayout = resolveLayoutStack (dLayout s) (LayoutStartCol p)})
 
 getLayoutOffsetD :: (Monad m, Monoid w) => EP w m LayoutStartCol
-getLayoutOffsetD = gets dLHS
+getLayoutOffsetD = effectiveLayout <$> gets dLayout
 
 setAnchorU :: (Monad m, Monoid w) => RealSrcSpan -> EP w m ()
 setAnchorU rss = do
@@ -5379,12 +5396,12 @@ applyComment c = do
     (h:t) -> modify (\s -> s { epCommentsApplied = (c:h):t } )
 
 getLayoutOffsetP :: (Monad m, Monoid w) => EP w m LayoutStartCol
-getLayoutOffsetP = gets pLHS
+getLayoutOffsetP = effectiveLayout <$> gets pLayout
 
 setLayoutOffsetP :: (Monad m, Monoid w) => LayoutStartCol -> EP w m ()
 setLayoutOffsetP c = do
   debugM $ "setLayoutOffsetP:" ++ show c
-  modify (\s -> s { pLHS = c })
+  modify (\s -> s { pLayout = resolveLayoutStack (pLayout s) c})
 
 
 -- ---------------------------------------------------------------------
@@ -5419,11 +5436,12 @@ adjustDeltaForOffsetM dp = do
 
 printString :: (Monad m, Monoid w) => Bool -> String -> EP w m ()
 printString layout str = do
-  EPState{epPos = (_,c), pMarkLayout} <- get
+  pMarkLayout <- queryLayoutStack <$> gets pLayout
+  EPState{pPos = (_,c) } <- get
   EPOptions{epTokenPrint, epWhitespacePrint} <- ask
   when (pMarkLayout && layout) $ do
     debugM $ "printString: setting pLHS to " ++ show c
-    modify (\s -> s { pLHS = LayoutStartCol c, pMarkLayout = False } )
+    setLayoutOffsetP (LayoutStartCol c)
 
   -- Advance position, taking care of any newlines in the string
   let strDP = dpFromString str

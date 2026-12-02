@@ -408,6 +408,7 @@ test('T10590', [ ignore_stderr
                , when(opsys('mingw32'), skip)
                , js_skip # JS backend doesn't support pipes
                , req_process
+               , all_available_io_managers
                ], compile_and_run, [''])
 
 # Run with stdin and stdout closed -- that is what leaves those descriptors
@@ -451,6 +452,8 @@ test('T13617', [ unless(opsys('mingw32'), skip)],
 # its history.
 test('T12903', [ fragile(21184)
                , js_broken(22374)
+               # The threaded nonmoving-gc doesn't support forkProcess. See #27547
+               , omit_ways(['nonmoving_thr', 'nonmoving_thr_ghc', 'nonmoving_thr_sanity'])
                , req_process]
                , compile_and_run, [''])
 
@@ -687,7 +690,12 @@ test('IOManager', [js_skip, when(arch('wasm32'), skip), when(opsys('mingw32'), s
 test('T24142', [req_target_smp], compile_and_run, ['-threaded -with-rtsopts "-N2"'])
 
 test('T25232', [unless(have_profiling(), skip), only_ways(['normal','nonmoving','nonmoving_prof','nonmoving_thr_prof']), extra_ways(['nonmoving', 'nonmoving_prof'] + (['nonmoving_thr_prof'] if have_threaded() else []))], compile_and_run, [''])
-test('T25280', [unless(opsys('linux'),skip),req_process,js_skip], compile_and_run, [''])
+test('T25280',
+     [unless(opsys('linux'),skip)
+     ,req_process,js_skip
+     # The threaded nonmoving-gc doesn't support forkProcess. See #27547
+     , omit_ways(['nonmoving_thr', 'nonmoving_thr_ghc', 'nonmoving_thr_sanity'])]
+     , compile_and_run , [''])
 
 # N.B. This will likely issue a warning on stderr but we merely care that the
 # program doesn't crash.
@@ -700,6 +708,39 @@ test('T22859',
       when(arch('wasm32'), skip),
       omit_ways(llvm_ways + ['nonmoving_thr', 'nonmoving_thr_sanity'])],
      compile_and_run, ['-with-rtsopts -A8K'])
+
+# Deadlock detection tests
+# A: check we can detect a partial deadlock that is not a system deadlock
+test('T26408a', [exit_code(1), run_timeout_multiplier(0.1)], compile_and_run, [''])
+# B: check we can detect system deadlock with idle GC turned off (+RTS -I0)
+test('T26408b', [omit_ways(threaded_ways),
+                 extra_run_opts('+RTS -I0 -RTS'),
+                 exit_code(1), run_timeout_multiplier(0.1)],
+                compile_and_run, ['-rtsopts'])
+# C: check we do not falsely detect deadlock when blocked only on signals
+# Skip for win32, wasm and js since this test requires posix signals
+test('T26408c', [when(opsys('mingw32'), skip),
+                 when(arch('wasm32'), skip), js_skip,
+                 run_timeout_multiplier(0.1)],
+                makefile_test, ['T26408c'])
+# D: test manual performDeadlockDetection
+test('T26408d', [extra_run_opts('+RTS -I0 -RTS'),
+                 exit_code(1), run_timeout_multiplier(0.1)],
+                compile_and_run, ['-rtsopts'])
+# E: check we do detect deadlock with idle GC off and a long pause
+test('T26408e', [omit_ways(threaded_ways), js_skip,
+                 extra_run_opts('+RTS -I0 -RTS'),
+                 exit_code(1), run_timeout_multiplier(0.1)],
+                compile_and_run, ['-rtsopts'])
+# F: same as E but with manually performed major GC
+test('T26408f', [omit_ways(threaded_ways), js_skip,
+                 extra_run_opts('+RTS -I0 -RTS'),
+                 exit_code(1), run_timeout_multiplier(0.1)],
+                compile_and_run, ['-rtsopts'])
+# TODO: swap omit_ways(threaded_ways) above for omit_ways(['threaded2']), all_available_io_managers
+# TODO: test with I/O managers for threaded ways with +RTS -N1,
+# but it will be broken for now.
+
 
 # These tests need access to the internal RTS headers.
 # TODO: there is probably some cleaner way to do this, and it should probably
