@@ -1487,17 +1487,16 @@ tryMillerPatternUnify ev ty1 ty2 = do
             guard (not (v `elemVarSet` seen))
             (v :) <$> step (extendVarSet seen v) rest
       vars <- step emptyVarSet spine
-      let spine_set = mkVarSet vars
-      -- Ensure earlier spine binders do not depend on later spine binders in reverse,
-      -- and m_tv does not occur in any spine binder's kind/type.
+      -- Ensure that no binder type mentions the function metavariable.
       guard (not (any (\v -> elemVarSet m_tv (tyCoVarsOfType (varType v))) vars))
+      -- The spine check already rejected duplicates. Remove each binder before
+      -- checking its type so the set contains exactly the later binders.
       let ordered_ok _ [] = True
-          ordered_ok bound (v : vs) =
-            let later = mkVarSet vs
+          ordered_ok remaining (v : vs) =
+            let later = delVarSet remaining v
             in not (anyFreeVarsOfType (`elemVarSet` later) (varType v))
-               && ordered_ok (extendVarSet bound v) vs
-      guard (ordered_ok emptyVarSet vars)
-      let _ = spine_set
+               && ordered_ok later vs
+      guard (ordered_ok (mkVarSet vars) vars)
       Just vars
 
     -- If rhs is itself an unfilled touchable MetaTv born inside the binder
