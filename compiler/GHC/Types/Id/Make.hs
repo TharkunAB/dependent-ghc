@@ -995,8 +995,8 @@ mkDataConRep platform dc_bang_opts fam_envs wrap_name data_con
                               || any (isPredTy . scaledThing . fst)
                                   (fst (dataConArgRep platform arg_ty ibang))
                             -> boxed arg_ty src_bang
-                          HsStrict True
-                            | not (canUnpackRetainedIndexedProduct (tyConName tycon) arg_ty (HsUnpack Nothing))
+                          ibang@(HsStrict True)
+                            | not (canUnpackRetainedIndexedProduct (tyConName tycon) arg_ty ibang)
                             -> boxed arg_ty src_bang
                           ibang -> ibang
                       | otherwise
@@ -1333,10 +1333,10 @@ dataConSrcToImplBang platform bang_opts fam_envs arg_ty
 -- See Note [Unpacked ordinary fields in retained constructors] in GHC.Core.DataCon.
 canUnpackRetainedIndexedProduct :: Name -> Scaled Type -> HsImplBang -> Bool
 canUnpackRetainedIndexedProduct parent ty bang
-  | anyFreeVarsOfType isId (scaledThing ty)
-  = case bang of
-      HsUnpack Nothing
-        | Just (tc, args) <- splitTyConApp_maybe (scaledThing ty)
+  | anyFreeVarsOfType isId field_ty
+  = case representation of
+      Just rep_ty
+        | Just (tc, args) <- splitTyConApp_maybe rep_ty
         , tyConName tc /= parent
         , not (isNewTyCon tc)
         , Just [con] <- tyConDataCons_maybe tc
@@ -1347,7 +1347,18 @@ canUnpackRetainedIndexedProduct parent ty bang
       _ -> False
   | otherwise = True
   where
-    independent (Scaled mult field_ty) = not (anyFreeVarsOfTypes isId [mult, field_ty])
+    field_ty = scaledThing ty
+    representation = case bang of
+      HsUnpack Nothing -> Just field_ty
+      HsUnpack (Just co)
+        | coercionRole co == Representational
+        , coercionLKind co `eqType` field_ty
+        , Just (_, rep_ty) <- topNormaliseNewType_maybe field_ty
+        , coercionRKind co `eqType` rep_ty -> Just rep_ty
+      -- At -O0 mark a supported newtype pragma as usable without unpacking.
+      HsStrict True -> Just (maybe field_ty snd (topNormaliseNewType_maybe field_ty))
+      _ -> Nothing
+    independent (Scaled mult rep_field_ty) = not (anyFreeVarsOfTypes isId [mult, rep_field_ty])
 
 -- | Wrappers/Workers and representation following Unpack/Strictness
 -- decisions

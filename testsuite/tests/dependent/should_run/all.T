@@ -472,6 +472,9 @@ test('NativeTypeCaseMissingCatchAllRun', normal, compile_and_run, [''])
 test('StrictRetainedConRun', normal, compile_and_run, ['-O0 -dcore-lint'])
 test('StrictRetainedConRunO2', [extra_files(['StrictRetainedConRun.hs'])], multimod_compile_and_run, ['StrictRetainedConRun', '-O2 -dcore-lint'])
 test('UnpackRetainedCon', [extra_files(['UnpackRetainedConDefs.hs'])], multimod_compile_and_run, ['UnpackRetainedCon', '-O2 -dcore-lint -dstg-lint -Werror=unusable-unpack-pragmas'])
+test('UnpackRetainedNewtype', extra_files(['UnpackRetainedNewtypeProvider.hs']),
+     multimod_compile_and_run,
+     ['UnpackRetainedNewtype', '-O2 -dcore-lint -dstg-lint -Werror=unusable-unpack-pragmas'])
 test('RetainedNonAtomicListRun', normal, compile_and_run, ['-O1 -dcore-lint -dstg-lint'])
 test('RetainedNonAtomicListRunO2', [extra_files(['RetainedNonAtomicListRun.hs'])], multimod_compile_and_run, ['RetainedNonAtomicListRun', '-O2 -dcore-lint -dstg-lint'])
 test('DataFamilyDepMatch', normal, compile_and_run, ['-O2 -dcore-lint -dstg-lint'])
