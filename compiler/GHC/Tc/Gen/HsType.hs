@@ -4411,15 +4411,21 @@ tcTermAppInType mode rn_ty exp_kind
               -> do outcome <- tcTryOpenTypeCall mode name fun (tvs, [], res_k, wrap) exp_ty_args []
                     case outcome of
                       Right (result, result_kind) -> checkExpKind mode rn_ty result result_kind exp_kind
+                      Left err
+                        | null exp_ty_args
+                        , is_closed_const_fallback err
+                        , is_closed_const_kind res_k -> do
+                            can_close <- if is_local then pure True
+                                         else tcHasClosedCallExecutable name
+                            if can_close
+                              then run_closed_tree (RunClosedFunction fun) []
+                              else if not is_local && isNativeNamedOpaqueValueId fun
+                                     then checkExpKind mode rn_ty (TermVarTy fun) (varType fun) exp_kind
+                                     else stage4_uninterp fun (reportOpenTypeFailure name err)
                       Left (UnavailableDefinition _ MissingTemplate)
                         | not is_local, null exp_ty_args
                         , isNativeNamedOpaqueValueId fun ->
                             checkExpKind mode rn_ty (TermVarTy fun) (varType fun) exp_kind
-                      Left err
-                        | is_local, null exp_ty_args
-                        , is_closed_const_fallback err
-                        , is_closed_const_kind res_k ->
-                            run_closed_tree (RunClosedFunction fun) []
                       Left UnexpectedNeutral
                         | not is_local, null exp_ty_args
                         , isNativeNamedOpaqueValueId fun ->
@@ -4749,7 +4755,10 @@ tcTermAppInType mode rn_ty exp_kind
     is_closed_const_fallback _                              = False
 
     is_closed_const_kind k =
-      any (tcEqType k) [intTy, wordTy, integerTy, naturalTy, charTy]
+      any (tcEqType k) [intTy, wordTy, integerTy, naturalTy, charTy, doubleTy, floatTy]
+      || case splitTyConApp_maybe k of
+           Just (tc, [elem_k]) | tc == listTyCon -> is_closed_const_kind elem_k
+           _ -> False
 
     is_local_open_operand env arg =
       isOpenTypeOperand mode arg || is_type_constructor_app arg || is_local_open_const env arg
