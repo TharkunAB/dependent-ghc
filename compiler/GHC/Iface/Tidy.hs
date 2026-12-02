@@ -45,7 +45,9 @@ import GHC.Tc.Utils.Env
 
 import GHC.Core
 import GHC.Core.Utils ( exprType, applyTypeToArgs )
-import GHC.Core.DataCon ( dataConWorkId )
+import GHC.Core.DataCon ( dataConWorkId, dataConExTyCoVars, dataConRepArgTys )
+import GHC.Core.Multiplicity ( scaledThing )
+import GHC.Core.Predicate ( isCoVarType )
 import GHC.Core.Unfold
 import GHC.Core.FVs
 import GHC.Core.Rules (canShareRetainedSpecRule)
@@ -60,7 +62,7 @@ import GHC.Core.Seq         ( seqBinds )
 import GHC.Core.Opt.Arity   ( exprArity, typeArity, exprBotStrictness_maybe )
 import GHC.Core.InstEnv
 import GHC.Core.Type
-import GHC.Core.TyCo.Rep ( Type(DepDictTy, DepFunTy, FunTy, TyConApp) )
+import GHC.Core.TyCo.Rep ( Type(DepDictTy, DepFunTy, ForAllTy, FunTy, TyConApp), coercionSize )
 import GHC.Core.TyCon
 import GHC.Core.TyCo.Tidy
 import GHC.Core.Opt.OccurAnal ( occurAnalyseExpr )
@@ -845,14 +847,19 @@ addExternal opts mentions_marked is_rec mb_rhs id
         stable = isStableSource src
                  && (not (is_depfun_user src) || not (is_rec || loop_breaker))
         -- Good for perf as it might inline
+        -- See Note [Capping coercion-heavy auto-exposed unfoldings]
         profitable
           | never_active = False
           | loop_breaker = False
+          | coercion_heavy_unfolding = False
           | otherwise =
               case guidance of
                 UnfWhen {}  -> True
                 UnfIfGoodArgs {} -> not bottoming_fn
                 UnfNever -> False
+        coercion_heavy_unfolding
+          | isProofOnlyResultTy (idType id) = exprCoercionSizeExceeds 64 exposed_rhs
+          | otherwise                       = exprCoercionSizeExceeds 512 exposed_rhs
         -- Requested by the user through a flag.
         explicitly_requested =
           case opt_expose_unfoldings opts of
@@ -888,6 +895,67 @@ addExternal opts mentions_marked is_rec mb_rhs id
       = not (hasExistentialExpr rhs) &&
         (hasNativeDependentExprRhs (Type (idType id))
          || not (hasNativeDependentUnfolding rhs || mentions_marked rhs))
+
+{- Note [Capping coercion-heavy auto-exposed unfoldings]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+`GHC.Core.Unfold.sizeExpr` charges 0 for `Coercion` and `Type` arguments.
+Proof bindings returning single-constructor equality witnesses such as `(:~:)`
+have tiny term bodies (`Refl`, `case pf of Refl -> Refl`) paired with large
+coercion trees (often hundreds of nodes). Auto-exposing their unfoldings at
+`-O1` inflates `.hi` files up to 5x without helping runtime performance or
+type-level evaluation.
+
+Cap only auto-exposed (`profitable`) unfoldings based on accumulated coercion
+size (`64` nodes for proof-only result types, `512` nodes for other bindings).
+Explicit `INLINE` / `INLINABLE` pragmas, system wrappers, compulsory
+unfoldings, and `-fexpose-all-unfoldings` stay unaffected.
+-}
+
+-- | True when the result type of a function is a single-constructor equality
+-- witness (such as @(:~:)@, @(:~~:)@, or @Eq#@) carrying only coercion fields.
+isProofOnlyResultTy :: Type -> Bool
+isProofOnlyResultTy ty = case splitTyConApp_maybe (peel_res ty) of
+  Just (tc, _)
+    | isDataTyCon tc, not (isClassTyCon tc), not (isNewTyCon tc)
+    , [dc] <- tyConDataCons tc
+    , let rep_args = dataConRepArgTys dc
+    -> all (isCoVarType . scaledThing) rep_args
+       && (any isCoVar (dataConExTyCoVars dc) || not (null rep_args))
+  _ -> False
+  where
+    peel_res t = case coreView t of
+      Just t' -> peel_res t'
+      Nothing -> case t of
+        ForAllTy _ _ res    -> peel_res res
+        FunTy _ _ _ _ res   -> peel_res res
+        DepFunTy _ _ res    -> peel_res res
+        DepDictTy _ res     -> peel_res res
+        _                   -> t
+
+-- | Return True as soon as the total `coercionSize` inside an expression
+-- exceeds @limit@. Short-circuits in O(limit) steps.
+exprCoercionSizeExceeds :: Int -> CoreExpr -> Bool
+exprCoercionSizeExceeds limit expr0 = go 0 expr0 > limit
+  where
+    add !acc !n = acc + n
+
+    go !acc _ | acc > limit = acc
+    go !acc e = case e of
+      Var _             -> acc
+      Lit _             -> acc
+      Type _            -> acc
+      Coercion co       -> add acc (coercionSize co)
+      App f a           -> go (go acc f) a
+      Lam _ body        -> go acc body
+      Cast body co      -> go (add acc (coercionSize co)) body
+      Tick _ body       -> go acc body
+      Pack _ _ payload  -> go acc payload
+      Unpack _ _ sc bd  -> go (go acc sc) bd
+      Let bind body     -> go (go_bind acc bind) body
+      Case sc _ _ alts  -> foldl' (\a (Alt _ _ rhs) -> go a rhs) (go acc sc) alts
+
+    go_bind !acc (NonRec _ rhs) = go acc rhs
+    go_bind !acc (Rec pairs)    = foldl' (\a (_, rhs) -> go a rhs) acc pairs
 
 -- | Recognize marked imports and original top-level definitions.
 -- See Note [Retained user unfoldings across modules].
