@@ -28,7 +28,7 @@ boxLoop 0 (MkBox _ v acc) = sumVec v + acc
 boxLoop k (MkBox n v acc) = boxLoop (k - 1) (MkBox n v (acc + 3))
 
 {-# NOINLINE sigmaLoop #-}
-sigmaLoop :: Int -> Sigma Nat (Vec Int) -> Int -> Int
+sigmaLoop :: Int -> Sigma Nat (\n -> Vec Int n) -> Int -> Int
 sigmaLoop 0 (Pair _ v) acc = sumVec v + acc
 sigmaLoop k (Pair n v) acc = sigmaLoop (k - 1) (Pair n v) (acc + 2)
 
