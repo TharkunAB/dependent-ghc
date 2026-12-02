@@ -10647,15 +10647,17 @@ tcTyVar mode name      -- Could be a tyvar, a tycon, or a datacon
                      || dataConHasPromotedRetainedCon dc
                      || dataConHasPromotedRetainedTele dc) $
                failWithTc $ TcRnRetainedQuantificationError RetainedPackagePromotion
-           ; when (isDataFamInstTyCon (dataConTyCon dc)) $
+           ; let family_con = isDataFamInstTyCon (dataConTyCon dc)
+           ; when family_con $
                do { enabled <- xoptM LangExt.DependentTypes
-                  ; unless (enabled && canPromoteDataFamilyCon dc) $
-                      promotionErr name FamDataConPE }
+                  ; unless enabled $ promotionErr name FamDataConPE }
            ; let (_, _, _, theta, _, _) = dataConFullSig dc
            ; traceTc "tcTyVar" (ppr dc <+> ppr theta)
              -- promotionErr: Note [No constraints in kinds] in GHC.Tc.Validity
            ; unless (null theta) $
              promotionErr name (ConstrainedDataConPE theta)
+           ; when (family_con && not (canPromoteDataFamilyCon dc)) $
+               promotionErr name FamDataConPE
            ; let tc = promoteDataCon dc
            ; case tyConTuple_maybe (dataConTyCon dc) of
                Just UnboxedTuple -> do
@@ -10675,18 +10677,18 @@ tcTyVar mode name      -- Could be a tyvar, a tycon, or a datacon
                    else return (mkTyConApp tc [], tyConKind tc)
                _ -> return (mkTyConApp tc [], tyConKind tc) }
 
--- | Admit lifted family instance constructors with fixed-representation
--- fields and no written class context.
+-- | Check the field and result representations of a family constructor
+-- after checking its context.
 -- See Note [Promoting a simple data family instance constructor].
 canPromoteDataFamilyCon :: DataCon -> Bool
 canPromoteDataFamilyCon dc =
-  all isTyVar exs && null theta
+  all isTyVar exs
   && null (dataConStupidTheta dc)
   && null (dataConRepArgBinders dc)
   && isLiftedTypeKind (typeKind (dataConOrigResTy dc))
   && all (typeHasFixedRuntimeRep . scaledThing) fields
   where
-    (_, exs, _, theta, fields, _) = dataConFullSig dc
+    (_, exs, _, _, fields, _) = dataConFullSig dc
 
 {- Note [Promoting a simple data family instance constructor]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
