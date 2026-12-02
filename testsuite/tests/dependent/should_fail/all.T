@@ -394,6 +394,9 @@ test('TotalityTerminatingSafeFail',
      multimod_compile_fail, ['TotalityTerminatingSafeFail', '-v0 -fwrite-interface -fwrite-totality -Werror=non-total -Werror=terminating-pragmas'])
 test('TotalityWellFoundedAccFail', normal, compile_fail, ['-Werror=non-total'])
 test('TotalityHoRecSoundnessFail', normal, compile_fail, [''])
+test('TotalitySoundnessBypassesFail',
+     [grep_errmsg(r'(Binding .boom(?:List|AppDo|Line). has a TOTAL pragma, but could not be verified as total)', [1])],
+     compile_fail, [''])
 test('TotalityPragmasFail', normal, compile_fail, [''])
 test('TotalityPartialCallerFail', normal, compile_fail, ['-Werror=non-total'])
 test('TotalityInstancesFail',

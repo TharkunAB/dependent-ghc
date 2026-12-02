@@ -320,7 +320,10 @@ deSugar hsc_env
                 mg_complete_matches = complete_matches,
                 mg_docs         = docs
               }
-        ; return (msgs `unionMessages` totality_msgs, Just mod_guts)
+        ; let all_msgs = msgs `unionMessages` totality_msgs
+        ; if errorsFound all_msgs
+            then return (all_msgs, Nothing)
+            else return (all_msgs, Just mod_guts)
         }}}}
 
 combineEvBinds :: [CoreBind] -> [(Id,CoreExpr)] -> [CoreBind]

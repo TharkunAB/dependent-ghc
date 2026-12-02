@@ -1,5 +1,6 @@
 {-# LANGUAGE DependentTypes #-}
 {-# LANGUAGE AllowAmbiguousTypes #-}
+{-# LANGUAGE EmptyCase #-}
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE DataKinds #-}
 
@@ -90,5 +91,6 @@ lookupCompFinSub ::
   foreach (sub2 :: Sub Fin k m) ->
   foreach (i :: Fin k) ->
   lookupSub i (compFinSub sub1 sub2) :~: lookupSub (lookupSub i sub2) sub1
+lookupCompFinSub _    SNil           i      = case i of {}
 lookupCompFinSub _    (SCons _ _)    FZ     = Refl
 lookupCompFinSub sub1 (SCons _ rest) (FS i) = lookupCompFinSub sub1 rest i
