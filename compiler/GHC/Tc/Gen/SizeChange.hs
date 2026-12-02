@@ -10,7 +10,9 @@ module GHC.Tc.Gen.SizeChange
   , SizeArg (..)
   , SctOptions (..)
   , basicSct
+  , extendedNoContextSct
   , extendedSct
+  , maxSctGraphs
   , sizeRel
   , callGraph
   , SctVerdict (..)
@@ -178,6 +180,10 @@ data SctOptions = SctOptions
 basicSct :: SctOptions
 basicSct = SctOptions { sct_extended_order = False, sct_contexts = False }
 
+-- | The extended order, without call contexts.
+extendedNoContextSct :: SctOptions
+extendedNoContextSct = SctOptions { sct_extended_order = True, sct_contexts = False }
+
 -- | The extended order, with call contexts.
 extendedSct :: SctOptions
 extendedSct = SctOptions { sct_extended_order = True, sct_contexts = True }
@@ -240,6 +246,10 @@ callGraph opts src pats dst args =
       | sct_contexts opts = (map patShape pats, map (argShape pats) args)
       | otherwise         = ([], [])
 
+-- | Maximum number of distinct graphs in a size-change closure.
+maxSctGraphs :: Int
+maxSctGraphs = 4096
+
 -- | The result of the size-change test.
 data SctVerdict
   = SctTerminates
@@ -247,26 +257,28 @@ data SctVerdict
     -- ^ An idempotent self-loop without a strict diagonal edge, and the
     -- indices of the generators whose composition gives it
   | SctTooLarge
-    -- ^ The closure has more than 512 graphs
+    -- ^ The closure exceeded 'maxSctGraphs' graphs
 
 -- | The size-change termination test. A witness names generators by their
 -- index in the argument list. See Note [Size-change termination].
 sizeChange :: [SctGraph] -> SctVerdict
 sizeChange initial = go closure0 (Map.toList closure0)
   where
-    maxGraphs = 512
-    gens      = zip [0 :: Int ..] initial
-    closure0  = Map.fromListWith (\_new old -> old) [ (g, [i]) | (i, g) <- gens ]
+    gens       = zip [0 :: Int ..] initial
+    closure0   = Map.fromListWith (\_new old -> old) [ (g, [i]) | (i, g) <- gens ]
+    uniqueGens = [ (i, g) | (g, i : _) <- Map.toList closure0 ]
 
     go closure _
-      | Map.size closure > maxGraphs = SctTooLarge
+      | Map.size closure > maxSctGraphs = SctTooLarge
     go closure [] = check closure
     go closure ((g, path) : todo) =
-      let step (m, acc) (i, h) = case composeSct g h of
-            Just g' | not (g' `Map.member` m) ->
-              let path' = path ++ [i] in (Map.insert g' path' m, (g', path') : acc)
-            _ -> (m, acc)
-          (closure', new) = foldl' step (closure, []) gens
+      let step (m, acc) (i, h)
+            | Map.size m > maxSctGraphs = (m, acc)
+            | Just g' <- composeSct g h
+            , not (g' `Map.member` m) =
+                let path' = path ++ [i] in (Map.insert g' path' m, (g', path') : acc)
+            | otherwise = (m, acc)
+          (closure', new) = foldl' step (closure, []) uniqueGens
       in go closure' (todo ++ reverse new)
 
     check closure = case [ kv | kv@(g, _) <- Map.toList closure, noDecrease g ] of
