@@ -2128,15 +2128,34 @@ mkEqErr1 ctxt item   -- Wanted only
                      -- givens handled in mkGivenErrorReporter
   = do { (ctxt, binds, item) <- relevantBindings True ctxt item
        ; let (ty1_raw, ty2_raw) = errorItemEqTys item
-             (tidy_env1, ty1)   = tidyOpenTypeX (cec_tidy ctxt) ty1_raw
-             (tidy_env2, ty2)   = tidyOpenTypeX tidy_env1       ty2_raw
-             ctxt'              = ctxt { cec_tidy = tidy_env2 }
+             (ctxt', ty1, ty2)
+               -- Thread TidyEnv across both sides only when a scoped ClassAppTy
+               -- is present, so distinct runtime dictionary Ids do not collide
+               -- without re-tidying ordinary Haskell error types.
+               | has_class_app ty1_raw || has_class_app ty2_raw
+               = let (tidy_env1, t1) = tidyOpenTypeX (cec_tidy ctxt) ty1_raw
+                     (tidy_env2, t2) = tidyOpenTypeX tidy_env1       ty2_raw
+                 in (ctxt { cec_tidy = tidy_env2 }, t1, t2)
+               | otherwise
+               = (ctxt, ty1_raw, ty2_raw)
        ; traceTc "mkEqErr1" (ppr item $$ pprCtOrigin (errorItemOrigin item))
        ; err_msg <- mkEqErr_help ctxt' item ty1 ty2
        ; let
            report = add_relevant_bindings binds
                   $ important ctxt' err_msg
        ; return report }
+  where
+    has_class_app (ClassAppTy {})      = True
+    has_class_app (TyConApp _ args)    = any has_class_app args
+    has_class_app (AppTy f a)          = has_class_app f || has_class_app a
+    has_class_app (FunTy _ ma m a r)   = has_class_app ma || has_class_app m
+                                         || has_class_app a || has_class_app r
+    has_class_app (ForAllTy ma _ body) = has_class_app ma || has_class_app body
+    has_class_app (DepFunTy _ _ body)  = has_class_app body
+    has_class_app (DepDictTy _ body)   = has_class_app body
+    has_class_app (TermAppTy _ arg)    = has_class_app arg
+    has_class_app (CastTy ty _)        = has_class_app ty
+    has_class_app _                    = False
 
 -- | This function looks at the 'CtExplanations' field of the 'CtLoc' to
 -- see what might have caused a representational equality to remain unsolved.
