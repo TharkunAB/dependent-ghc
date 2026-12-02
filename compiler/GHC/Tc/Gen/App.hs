@@ -1064,7 +1064,10 @@ unpackImplicitExistsAt cur_st open_qual loc mult mb_key schema checked_pkg = do
                Just (c, a) ->
                  do { ev_var <- newEvVar c
                     ; let body_ty = expandTypeSynonyms a
-                    ; payload <- newSysLocalId (fsLit "unpacked") payload_mult body_ty
+                    -- MkCPair :: c => a -> c /\ a has a Many-multiplicity field
+                    -- in Core, so its pattern binder must carry ManyTy even when
+                    -- the enclosing pair expression is scrutinized linearly.
+                    ; payload <- newSysLocalId (fsLit "unpacked") ManyTy body_ty
                     ; updTcRef (aus_env_ref cur_st) $ \env ->
                         env { aue_rev_pkgs =
                                 OpenedQualPair ev_var payload cur_schema cur_expr
