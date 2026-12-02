@@ -506,3 +506,5 @@ test('IndexedCaseGlobalCafProof',
      [only_ways(['normal']), extra_files(['IndexedCaseGlobalCafProofProv.hs'])],
      multimod_compile, ['IndexedCaseGlobalCafProof', '-v0 -O2 -dcore-lint -dstg-lint'])
 test('RetainedArgFamCastZonk', [only_ways(['normal'])], compile, ['-O0 -dcore-lint'])
+test('TotalityIntEqOrd', [only_ways(['normal'])], compile, ['-O0 -fno-code -Werror=non-total'])
+test('TotalityMutualStructuralFastPath', [only_ways(['normal'])], compile, ['-O0 -fno-code -Werror=non-total'])
