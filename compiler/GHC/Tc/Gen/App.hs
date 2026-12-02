@@ -8448,21 +8448,24 @@ expr_to_type earg =
 
     is_same_retained_type_witness :: Name -> Name -> TcM Bool
     is_same_retained_type_witness u_nm p_nm = do
-      dep <- xoptM LangExt.DependentTypes
-      if not dep
-        then pure False
-        else do
-          mb_u <- tcLookupLcl_maybe u_nm
-          mb_p <- tcLookupLcl_maybe p_nm
-          case (mb_u, mb_p) of
-            (Just (ATcId { tct_id = u_id }), Just (ATyVar _ p_tv)) -> do
+      mb_u <- tcLookupLcl_maybe u_nm
+      mb_p <- tcLookupLcl_maybe p_nm
+      case (mb_u, mb_p) of
+        -- See Note [Scoping stripped class method header binders] in GHC.Tc.TyCl.Class
+        (Just (ATyVar _ u_tv), Just (ATyVar _ p_tv)) ->
+          pure (u_tv == p_tv)
+        (Just (ATcId { tct_id = u_id }), Just (ATyVar _ p_tv)) -> do
+          dep <- xoptM LangExt.DependentTypes
+          if not dep
+            then pure False
+            else do
               mb_rep <- tcTypeRepTarget_maybe (varType u_id)
               case mb_rep of
                 Just (_, target_ty) -> do
                   p_ty <- zonkAppTypeIfNeeded (mkTyVarTy p_tv)
                   pure (tcEqType target_ty p_ty)
                 Nothing -> pure False
-            _ -> pure False
+        _ -> pure False
 
     lookup_rdr :: (GlobalRdrEnv, LocalRdrEnv) -> RdrName -> Maybe ResolvedNameInfo
     lookup_rdr (gbl_env, lcl_env) rdr

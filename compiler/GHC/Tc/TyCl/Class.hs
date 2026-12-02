@@ -249,10 +249,41 @@ tcClassMethodHeader meth_name cls_bndrs (Just raw_bndrs) = do
       rest_ok <- check_dep_order cls_tvs (extendVarSet prior tv) rest
       return (null bad_deps && rest_ok)
 
+{- Note [Scoping stripped class method header binders]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+When an equation for a class method with an explicit header binds class
+variables on the left-hand side, the renamer allocates fresh Names for those
+pattern variables:
+
+  instance Bits a => Bits (Maybe a) where
+    bitSize (Maybe a) = bitSize a + 1
+
+  class GenDefaultBits b where
+    genBits b :: Int
+    default genBits b :: FiniteWidth b => Int
+    genBits b = finiteWidth b
+
+In the right-hand side, term-level occurrences such as @bitSize a@ and
+@finiteWidth b@ resolve to the fresh @varName@ Names from the stripped
+left-hand side patterns. Type-level patterns such as @(type (Maybe a))@ and
+@@(Maybe a)@ also allocate fresh @tvName@ Names in @hstp_exp_tvs@.
+
+'checkClassMethodHeaderBind' strips those leading patterns before
+'tcPolyCheck' runs. It returns the @(Name, TcTyVar)@ bindings that map each
+stripped pattern variable to its matching in-scope class or instance
+'TcTyVar'. The caller extends the local type environment with
+'tcExtendNameTyVarEnv' before checking the method body. When
+@-XScopedTypeVariables@ is also enabled, both the stripped @varName@ and the
+class or instance @tvName@ map to the same 'TcTyVar', so @detect_puns@ in
+"GHC.Tc.Gen.App" accepts them as the same type variable rather than a pun.
+-}
+
 -- | Check and strip leading class-variable patterns from every equation of a
 -- default or instance method binding when the class method has an explicit
--- header.
--- See Note [Class method headers] in "GHC.Types.Id.Make".
+-- header. Return the @(Name, TcTyVar)@ bindings for stripped pattern variables
+-- so the caller can bring them into scope with 'tcExtendNameTyVarEnv'.
+-- See Note [Class method headers] in "GHC.Types.Id.Make" and
+-- Note [Scoping stripped class method header binders].
 checkClassMethodHeaderBind
   :: Bool          -- ^ 'True' for a default method in a class decl, 'False' for an instance
   -> Class
@@ -260,44 +291,50 @@ checkClassMethodHeaderBind
   -> [TcTyVar]     -- ^ In-scope class or instance tyvars
   -> [TcType]      -- ^ Expected type for each class variable (in class order)
   -> LHsBind GhcRn
-  -> TcM (LHsBind GhcRn)
+  -> TcM ([(Name, TcTyVar)], LHsBind GhcRn)
 checkClassMethodHeaderBind is_default clas sel_id scope_tvs inst_tys bind
   | not (classOpHasExplicitHeader clas sel_id)
-  = return bind
+  = return ([], bind)
   | L bind_loc fb@(FunBind { fun_matches = mg@(MG { mg_alts = L alts_loc matches }) }) <- bind
-  = do { matches' <- mapM check_match matches
-       ; return (L bind_loc fb { fun_matches = mg { mg_alts = L alts_loc matches' } }) }
+  = do { (tv_bindss, matches') <- mapAndUnzipM check_match matches
+       ; return ( concat tv_bindss
+                , L bind_loc fb { fun_matches = mg { mg_alts = L alts_loc matches' } } ) }
   | otherwise
-  = return bind
+  = return ([], bind)
   where
     meth_name = idName sel_id
     user_hdr  = [ (idx, flag)
                 | (idx, flag) <- classOpHeaderBinders clas sel_id
                 , flag /= Inferred ]
 
-    check_match :: LMatch GhcRn (LHsExpr GhcRn) -> TcM (LMatch GhcRn (LHsExpr GhcRn))
+    check_match :: LMatch GhcRn (LHsExpr GhcRn)
+                -> TcM ([(Name, TcTyVar)], LMatch GhcRn (LHsExpr GhcRn))
     check_match (L mloc m@(Match { m_pats = L ploc pats })) = do
-      pats' <- strip_pats (locA mloc) user_hdr pats
-      return (L mloc m { m_pats = L ploc pats' })
+      (tv_binds, pats') <- strip_pats (locA mloc) user_hdr pats
+      return (tv_binds, L mloc m { m_pats = L ploc pats' })
 
-    strip_pats _ [] rest_pats = return rest_pats
+    strip_pats :: SrcSpan -> ClassOpHeader -> [LPat GhcRn]
+               -> TcM ([(Name, TcTyVar)], [LPat GhcRn])
+    strip_pats _ [] rest_pats = return ([], rest_pats)
     strip_pats mloc ((idx, Required) : rest_hdr) [] = do
       addErrAt mloc (TcRnClassMethodHeaderError (CMHE_MissingVisibleArg meth_name (inst_tys !! idx)))
-      return []
+      return ([], [])
     strip_pats mloc ((idx, Required) : rest_hdr) (pat@(L pat_loc p) : rest_pats) =
       case p of
         InvisPat{} -> do
           addErrAt (locA pat_loc) (TcRnClassMethodHeaderError (CMHE_InvisPatForVisibleVar meth_name))
           strip_pats mloc rest_hdr rest_pats
         _ -> do
-          check_cls_arg (inst_tys !! idx) pat
-          strip_pats mloc rest_hdr rest_pats
+          binds1 <- check_cls_arg (inst_tys !! idx) pat
+          (binds2, pats') <- strip_pats mloc rest_hdr rest_pats
+          return (binds1 ++ binds2, pats')
     strip_pats mloc ((idx, Specified) : rest_hdr) (pat@(L pat_loc (InvisPat _ tp)) : rest_pats)
       | any (\(_, f) -> f == Required) rest_hdr || not (looks_like_fresh_method_tv tp)
-      = do check_cls_ty_pat (locA pat_loc) (inst_tys !! idx) tp
-           strip_pats mloc rest_hdr rest_pats
+      = do binds1 <- check_cls_ty_pat (locA pat_loc) (inst_tys !! idx) tp
+           (binds2, pats') <- strip_pats mloc rest_hdr rest_pats
+           return (binds1 ++ binds2, pats')
       | otherwise
-      = return (pat : rest_pats)
+      = return ([], pat : rest_pats)
     strip_pats mloc ((_, Specified) : rest_hdr) rest_pats =
       strip_pats mloc rest_hdr rest_pats
     strip_pats mloc ((_, Inferred) : rest_hdr) rest_pats =
@@ -306,49 +343,58 @@ checkClassMethodHeaderBind is_default clas sel_id scope_tvs inst_tys bind
     -- If an optional trailing @tv binds a fresh variable not among the
     -- class/instance tyvars, leave it for the method's own leading forall.
     looks_like_fresh_method_tv (HsTP (HsTPRn [] [] [nm]) (L _ (HsTyVar _ NotPromoted _)))
-      = not (any (\tv -> nameOccName (tyVarName tv) == nameOccName nm) scope_tvs)
+      = not (any (\tv -> getOccFS (tyVarName tv) == getOccFS nm) scope_tvs)
     looks_like_fresh_method_tv _ = False
 
-    check_cls_arg :: TcType -> LPat GhcRn -> TcM ()
+    check_cls_arg :: TcType -> LPat GhcRn -> TcM [(Name, TcTyVar)]
     check_cls_arg exp_ty (L _ (ParPat _ inner)) = check_cls_arg exp_ty inner
-    check_cls_arg _      (L _ (WildPat _))      = return ()
+    check_cls_arg _      (L _ (WildPat _))      = return []
     check_cls_arg exp_ty (L loc (EmbTyPat _ tp)) = check_cls_ty_pat (locA loc) exp_ty tp
     check_cls_arg exp_ty (L loc pat)
       | is_default
       , VarPat _ (L vloc nm) <- pat
       , Just tv <- getTyVar_maybe exp_ty
-      = unless (nameOccName nm == nameOccName (tyVarName tv)) $
-          addErrAt (locA vloc) (TcRnClassMethodHeaderError (CMHE_UnexpectedBind meth_name nm))
+      = if getOccFS nm == getOccFS (tyVarName tv)
+          then return [(nm, tv)]
+          else do
+            addErrAt (locA vloc) (TcRnClassMethodHeaderError (CMHE_UnexpectedBind meth_name nm))
+            return []
       | otherwise
       = setSrcSpanA loc $ do
           tp <- pat_to_type_pat pat
           check_cls_ty_pat (locA loc) exp_ty tp
 
-    check_cls_ty_pat :: SrcSpan -> TcType -> HsTyPat GhcRn -> TcM ()
-    check_cls_ty_pat _ _ (HsTP _ (L _ HsWildCardTy{})) = return ()
+    check_cls_ty_pat :: SrcSpan -> TcType -> HsTyPat GhcRn -> TcM [(Name, TcTyVar)]
+    check_cls_ty_pat _ _ (HsTP _ (L _ HsWildCardTy{})) = return []
     check_cls_ty_pat loc exp_ty (HsTP (HsTPRn _nwcs imp_tvs exp_tvs) hs_ty)
       | is_default
       , L _ (HsTyVar _ NotPromoted (L _ (WithUserRdr _ nm))) <- hs_ty
       , Just tv <- getTyVar_maybe exp_ty
-      = unless (nameOccName nm == nameOccName (tyVarName tv)) $
-          addErrAt loc (TcRnClassMethodHeaderError (CMHE_UnexpectedBind meth_name nm))
+      = if getOccFS nm == getOccFS (tyVarName tv)
+          then return [(nm, tv)]
+          else do
+            addErrAt loc (TcRnClassMethodHeaderError (CMHE_UnexpectedBind meth_name nm))
+            return []
       | otherwise
       = setSrcSpan loc $ do
           let match_tv nm =
-                case [ tv | tv <- scope_tvs, nameOccName (tyVarName tv) == nameOccName nm ] of
+                case [ tv | tv <- scope_tvs, getOccFS (tyVarName tv) == getOccFS nm ] of
                   (tv : _) -> Right (nm, tv)
                   []       -> Left nm
               results = map match_tv (imp_tvs ++ exp_tvs)
               bad_nms = [ nm | Left nm <- results ]
               tv_binds = [ pair | Right pair <- results ]
           if not (null bad_nms)
-            then mapM_ (addErrAt loc . TcRnClassMethodHeaderError . CMHE_UnexpectedBind meth_name) bad_nms
+            then do
+              mapM_ (addErrAt loc . TcRnClassMethodHeaderError . CMHE_UnexpectedBind meth_name) bad_nms
+              return []
             else tcExtendNameTyVarEnv tv_binds $ do
               act_ty0 <- tcHsTypeApp (HsWC [] hs_ty) (typeKind exp_ty)
               act_ty  <- liftZonkM (zonkTcType act_ty0)
               exp_ty' <- liftZonkM (zonkTcType exp_ty)
               unless (act_ty `tcEqType` exp_ty') $
                 addErrAt loc (TcRnClassMethodHeaderError (CMHE_WrongVisibleArg meth_name exp_ty' act_ty))
+              return tv_binds
 
 {-
 ************************************************************************
@@ -470,11 +516,15 @@ tcDefMeth clas tyvars this_dict binds_in hs_sig_fn prag_fn
                                  , sig_ctxt = ctxt
                                  , sig_loc  = getLocA hs_ty }
 
-       ; checked_dm_bind <- checkClassMethodHeaderBind True clas sel_id
-                              tyvars (mkTyVarTys tyvars) (L bind_loc lm_bind)
+       ; recoverM (return []) $ do
+       { (hdr_tv_binds, checked_dm_bind)
+               <- checkNoErrs $
+                  checkClassMethodHeaderBind True clas sel_id
+                    tyvars (mkTyVarTys tyvars) (L bind_loc lm_bind)
 
        ; (ev_binds, (tc_bind, _))
                <- checkConstraints skol_info tyvars [this_dict] $
+                  tcExtendNameTyVarEnv hdr_tv_binds $
                   tcPolyCheck no_prag_fn local_dm_sig checked_dm_bind
 
        ; let export = ABE { abe_poly  = global_dm_id
@@ -489,7 +539,7 @@ tcDefMeth clas tyvars this_dict binds_in hs_sig_fn prag_fn
                                   , abs_binds    = tc_bind
                                   , abs_sig      = True }
 
-       ; return [L bind_loc full_bind] }
+       ; return [L bind_loc full_bind] } }
 
   | otherwise = pprPanic "tcDefMeth" (ppr sel_id)
   where

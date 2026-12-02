@@ -1,4 +1,4 @@
-{-# LANGUAGE ClassMethodHeaders, RequiredTypeArguments #-}
+{-# LANGUAGE ClassMethodHeaders, ExplicitNamespaces, RequiredTypeArguments, TypeAbstractions #-}
 module VisibleClassVarsBadInst where
 
 class Bits b where

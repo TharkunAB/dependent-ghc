@@ -1,4 +1,4 @@
-{-# LANGUAGE ClassMethodHeaders, DerivingStrategies, DerivingVia, GeneralizedNewtypeDeriving, PolyKinds, RequiredTypeArguments, ScopedTypeVariables, TypeApplications #-}
+{-# LANGUAGE ClassMethodHeaders, DerivingStrategies, DerivingVia, ExplicitNamespaces, GeneralizedNewtypeDeriving, PolyKinds, RequiredTypeArguments, ScopedTypeVariables, TypeApplications #-}
 module Main (main) where
 
 import VisibleClassVariablesProvider
@@ -35,6 +35,6 @@ main = do
   print (defBits Bool)
   print (genBits Int)
   print (polyTag Maybe)
-  print (bitSize MyInt)
+  print (bitSize (type MyInt))
   print (popCount (MyInt 5))
-  print (bitSize ViaBool)
+  print (bitSize (type ViaBool))
