@@ -66,7 +66,7 @@ import GHC.Types.CostCentre
 import GHC.Types.Id
 import GHC.Types.Id.Info
 import GHC.Types.Var( isCoVar, isInvisibleAnonPiTyBinder )
-import GHC.Types.Var.Set( isEmptyVarSet, elemVarSet, extendVarSet )
+import GHC.Types.Var.Set( isEmptyVarSet, elemVarSet, extendVarSet, anyVarSet )
 import GHC.Types.Var.Env( mkInScopeSet )
 import GHC.Types.Basic
 import GHC.Types.SrcLoc
@@ -332,9 +332,14 @@ dsExpr e@(XExpr ext_expr_tc)
         , Just dc <- tyConSingleDataCon_maybe tc
         -> do { pair' <- dsLExpr pair_expr
               ; body' <- dsLExpr body
+              ; let pair_has_linear =
+                      anyVarSet (\v -> isLocalId v && not (isManyTy (idMult v)))
+                                (exprFreeVars pair')
               ; if not (isCoVar ev_var)
                    && not (isUnliftedType (idType ev_var))
                    && not (isUnliftedType (idType payload))
+                   && isManyTy (idMult payload)
+                   && not pair_has_linear
                 then do
                   { pair_id <- newSysLocalDs (Scaled ManyTy (exprType pair'))
                   ; wild1   <- newSysLocalDs (Scaled ManyTy (exprType pair'))
@@ -361,20 +366,22 @@ dsExpr e@(XExpr ext_expr_tc)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 A qualified pair C /\ a carries a lifted dictionary (Constraint = CONSTRAINT
 LiftedRep) and a lifted value (Type = TYPE LiftedRep). Desugar
-NativeExistsQualUnpack into lazy projections from a shared let-bound pair
-whenever both binders are lifted and ev_var is not a CoVar:
+NativeExistsQualUnpack into lazy projections from a shared let-bound pair when
+both binders are lifted, ev_var is not a CoVar, the payload multiplicity is
+Many, and pair' contains no linear or multiplicity-polymorphic local Ids:
 
   let pair_id = pair'
       ev_var  = case pair_id of MkCPair d _ -> d
       payload = case pair_id of MkCPair _ x -> x
   in body'
 
-This keeps opening lazy when hoisted to an enclosing application, tuple, list,
-if, or let expression, so unused subexpressions never force a pair eagerly. It
-remains type-sound for boxed equality constraints (~), because unboxing Eq# to
-extract the underlying (~#) coercion still forces ev_var and therefore pair_id.
-At -O1 and -O2, demand analysis restores a single strict case when body'
-demands pair_id strictly.
+This keeps opening lazy inside an enclosing application so unused arguments
+never force a pair eagerly. It remains type-sound for boxed equality
+constraints (~), because unboxing Eq# to extract the underlying (~#) coercion
+still forces ev_var and therefore pair_id. When payload or any free local Id of
+pair' is non-Many, desugar into a single strict Case so LinearTypes Core Lint
+sees exactly one use of pair'. At -O1 and -O2, demand analysis restores a
+single strict case when body' demands pair_id strictly.
 -}
 
       -- See Note [Checked opaque case alias] in GHC.Hs.Expr.

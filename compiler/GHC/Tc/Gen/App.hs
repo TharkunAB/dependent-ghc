@@ -658,6 +658,37 @@ isImplicitOrQualPkg open_qual ty = case coreFullView ty of
   _ | open_qual -> isJust <$> matchQualifiedPair ty
     | otherwise -> pure False
 
+-- | Test whether a type is a qualified pair @C /\\ t@, possibly under one or
+-- more implicit @exists@ binders.
+hasQualifiedPairUnderExists :: TcType -> TcM Bool
+hasQualifiedPairUnderExists ty = case coreFullView ty of
+  ExistsTy ImplicitExists _ body -> hasQualifiedPairUnderExists body
+  _                              -> isJust <$> matchQualifiedPair ty
+
+-- | How strongly a formal parameter or expected type demands unpacking an
+-- implicit existential or qualified pair.
+data PayloadDemand
+  = DemandNone         -- ^ Keep the package intact.
+  | DemandExistsOnly   -- ^ Expected type is @C /\\ t@: unpack outer @exists@.
+  | DemandQualPkg      -- ^ Constrained metavariable: unpack only packages with @C /\\ t@.
+  | DemandFullPayload  -- ^ Concrete or rigid expected type: unpack @exists@ and @C /\\ t@.
+  deriving (Eq)
+
+demandActive :: PayloadDemand -> Bool
+demandActive DemandNone = False
+demandActive _          = True
+
+demandOpensQual :: PayloadDemand -> Bool
+demandOpensQual DemandQualPkg     = True
+demandOpensQual DemandFullPayload = True
+demandOpensQual _                 = False
+
+demandMatchesPkg :: PayloadDemand -> TcType -> TcM Bool
+demandMatchesPkg DemandNone        _  = pure False
+demandMatchesPkg DemandExistsOnly  ty = isImplicitOrQualPkg False ty
+demandMatchesPkg DemandQualPkg     ty = hasQualifiedPairUnderExists ty
+demandMatchesPkg DemandFullPayload ty = isImplicitOrQualPkg True ty
+
 -- | Application-scoped state for @L+1@ implicit existential unpacking.
 data AppUnpackState = AppUnpackState
   { aus_outer_lvl         :: TcLevel
@@ -789,8 +820,16 @@ runAppUnpackScopeIf True exp_res_ty body_action = do
           case mb_ty of
             Just inf_ty -> do
               inf_ty' <- liftZonkM (zonkTcType inf_ty)
-              co <- fillInferResultNoInst inf_ty' outer_ir
-              pure (mkHsWrapCo co expr0, Nothing, pkgs, pkg_w)
+              let skols_set = mkVarSet [w | OpenedExists { oe_witness = w } <- pkgs]
+                  fvs = tyCoVarsOfTypeList inf_ty'
+                  mentions_inner = any (\v -> v `elemVarSet` skols_set
+                                           || (isTcTyVar v && tcTyVarLevel v `strictlyDeeperThan` outer_lvl))
+                                       fvs
+              if not mentions_inner
+                then pure (expr0, Just inf_ty', pkgs, pkg_w)
+                else do
+                  co <- fillInferResultNoInst inf_ty' outer_ir
+                  pure (mkHsWrapCo co expr0, Nothing, pkgs, pkg_w)
             Nothing -> pure (expr0, Nothing, pkgs, pkg_w)
         _ -> pure (expr0, Nothing, pkgs, pkg_w)
   case pkgs of
@@ -808,13 +847,20 @@ runAppUnpackScopeIf True exp_res_ty body_action = do
       unless (isEmptyWC pkg_wanted) $ do
         liftZonkM $ demoteAppMetas outer_lvl app_lvl pkg_wanted Nothing
         emitConstraints pkg_wanted
-      result_ty <- expTypeToType exp_res_ty
+      (res_expr', result_ty) <- case (mb_inf_ty, exp_res_ty) of
+        (Just inf_ty, Infer outer_ir) -> do
+          inf_ty' <- liftZonkM (zonkTcType inf_ty)
+          co <- fillInferResultNoInst inf_ty' outer_ir
+          pure (mkHsWrapCo co res_expr, inf_ty')
+        _ -> do
+          ty <- expTypeToType exp_res_ty
+          pure (res_expr, ty)
       let skols  = [w  | OpenedExists   { oe_witness = w  } <- pkgs]
           givens = [ev | OpenedQualPair { oq_ev_var  = ev } <- pkgs]
       (implics, ev_binds) <- buildImplicationFor app_lvl ExistsUnpackSkol
                                skols givens wanted
       emitImplications implics
-      let inner_body = mkHsWrap (mkWpLet ev_binds) res_expr
+      let inner_body = mkHsWrap (mkWpLet ev_binds) res_expr'
           wrap_opened (OpenedExists { oe_witness = w, oe_payload = p, oe_pkg_expr = e }) acc
             = XExpr (NativeExistsUnpack w p result_ty e (noLocA acc))
           wrap_opened (OpenedQualPair { oq_ev_var = ev, oq_payload = p, oq_schema = s, oq_pair_expr = e }) acc
@@ -995,6 +1041,10 @@ unpackImplicitExistsAt cur_st open_qual loc mult mb_key schema checked_pkg = do
           Nothing -> pure ()
       pure final_payload
   where
+    payload_mult
+      | aus_can_share cur_st, isJust mb_key = ManyTy
+      | otherwise                           = mult
+
     peel cur_schema cur_expr
       | ExistsTy ImplicitExists binder payload_ty <- coreFullView cur_schema
       = do { skol <- setSrcSpan loc $ mkSkolemInfo (UnifyForAllSkol cur_schema)
@@ -1004,7 +1054,7 @@ unpackImplicitExistsAt cur_st open_qual loc mult mb_key schema checked_pkg = do
                           newSkolemTyVar skol name (tyVarKind binder)
            ; let body_ty = substTyWith [binder] [mkTyVarTy witness]
                                        (expandTypeSynonyms payload_ty)
-           ; payload <- newSysLocalId (fsLit "unpacked") mult body_ty
+           ; payload <- newSysLocalId (fsLit "unpacked") payload_mult body_ty
            ; updTcRef (aus_env_ref cur_st) $ \env ->
                env { aue_rev_pkgs = OpenedExists witness payload cur_expr : aue_rev_pkgs env }
            ; continue body_ty payload }
@@ -1014,7 +1064,7 @@ unpackImplicitExistsAt cur_st open_qual loc mult mb_key schema checked_pkg = do
                Just (c, a) ->
                  do { ev_var <- newEvVar c
                     ; let body_ty = expandTypeSynonyms a
-                    ; payload <- newSysLocalId (fsLit "unpacked") ManyTy body_ty
+                    ; payload <- newSysLocalId (fsLit "unpacked") payload_mult body_ty
                     ; updTcRef (aus_env_ref cur_st) $ \env ->
                         env { aue_rev_pkgs =
                                 OpenedQualPair ev_var payload cur_schema cur_expr
@@ -1032,17 +1082,20 @@ unpackImplicitExistsAt cur_st open_qual loc mult mb_key schema checked_pkg = do
         else pure payload
 
 -- | Compute the lexical sharing key for a checked implicit existential or
--- qualified-pair operand.
+-- qualified-pair operand. Require the referenced local variable to be
+-- unrestricted ('ManyTy') so sharing never masks a linearity violation.
 -- See Note [Implicit existential arguments].
 openingKey :: Bool -> LHsExpr GhcRn -> LHsExpr GhcTc -> TcM (Maybe OpeningKey)
 openingKey open_qual original checked
   | HsVar _ (L _ ident) <- bare_expr checked
+  , isManyTy (idMult ident)
   = do { ident_ty <- liftZonkM (zonkTcType (varType ident))
        ; is_pkg <- isImplicitOrQualPkg open_qual ident_ty
        ; return (if is_pkg then (\name -> (name, Nothing)) <$> lexical_name ident else Nothing) }
   | HsApp _ fun operand <- bare_expr checked
   , HsVar _ (L _ producer) <- bare_expr fun
   , HsVar _ (L _ input) <- bare_expr operand
+  , isManyTy (idMult input)
   , let producer_name = getName producer
   , isExternalName producer_name
   , Just input_name <- lexical_name input
@@ -1077,38 +1130,38 @@ openingKey open_qual original checked
     bare_expr :: LHsExpr (GhcPass p) -> HsExpr (GhcPass p)
     bare_expr = unLoc . stripParensLHsExpr
 
--- | Classify whether a formal argument type demands unpacking of an implicit
--- existential (@fst@) and of a qualified pair @C /\\ t@ (@snd@).
+-- | Classify how strongly a formal argument type demands unpacking of an
+-- implicit existential or qualified pair @C /\\ t@.
 -- See Note [Implicit existential arguments].
-demandsPayloadKinds :: Maybe AppUnpackState -> TcType -> TcM (Bool, Bool)
-demandsPayloadKinds Nothing _ = pure (False, False)
+demandsPayloadKinds :: Maybe AppUnpackState -> TcType -> TcM PayloadDemand
+demandsPayloadKinds Nothing _ = pure DemandNone
 demandsPayloadKinds (Just cur_st) raw_ty = go raw_ty
   where
     go t = do
       ty <- unwrapMetaView t
       mb_pair <- matchQualifiedPair ty
       case mb_pair of
-        Just _ -> pure (True, False)
+        Just _ -> pure DemandExistsOnly
         Nothing -> case ty of
-          ExistsTy ImplicitExists _ _ -> pure (False, False)
-          ExistsTy ExplicitExists _ _ -> pure (True, True)
+          ExistsTy ImplicitExists _ _ -> pure DemandNone
+          ExistsTy ExplicitExists _ _ -> pure DemandFullPayload
           TyVarTy tv
             | isTcTyVar tv && isMetaTyVar tv -> do
                 constrained <- isConstrainedMeta cur_st tv
-                pure (constrained, constrained)
-            | otherwise -> pure (True, True)
+                pure (if constrained then DemandQualPkg else DemandNone)
+            | otherwise -> pure DemandFullPayload
           FunTy { ft_af = af } ->
-            let d = isVisibleFunArg af in pure (d, d)
-          AppTy {} -> pure (True, True)
+            pure (if isVisibleFunArg af then DemandFullPayload else DemandNone)
+          AppTy {} -> pure DemandFullPayload
           TyConApp tc args
             | isTypeFamilyTyCon tc -> do
                 envs <- tcGetFamInstEnvs
                 args' <- mapM zonkAppTypeIfNeeded args
                 case reduceTyFamApp_maybe envs Nominal tc args' of
                   Just (Reduction _ red) -> go red
-                  Nothing                -> pure (True, True)
-            | otherwise -> pure (True, True)
-          _ -> pure (False, False)
+                  Nothing                -> pure DemandFullPayload
+            | otherwise -> pure DemandFullPayload
+          _ -> pure DemandNone
 
 tcOrdinaryApp :: HsExpr GhcRn -> HsExpr GhcRn -> [HsExprArg 'TcpRn]
               -> ExpRhoType -> TcM (HsExpr GhcTc)
@@ -1161,10 +1214,8 @@ tcUnpackNullaryHead
   -> HsExpr GhcTc -> TcSigmaType -> [HsExprArg 'TcpRn] -> TcRhoType
   -> TcM (HsExpr GhcTc)
 tcUnpackNullaryHead cur_st rn_expr rn_head@(rn_fun, fun_lspan) tc_fun0 fun_sigma rn_args exp_rho = do
-  (demands_ex, demands_qual) <- demandsPayloadKinds (Just cur_st) exp_rho
-  should_unpack <- if demands_ex
-                   then isImplicitOrQualPkg demands_qual (implicitSpineHead fun_sigma)
-                   else pure False
+  demand <- demandsPayloadKinds (Just cur_st) exp_rho
+  should_unpack <- demandMatchesPkg demand (implicitSpineHead fun_sigma)
   if not should_unpack
     then tcOrdinaryAppWithPrefix [] rn_expr rn_head tc_fun0 fun_sigma rn_args (Check exp_rho)
     else do
@@ -1174,7 +1225,7 @@ tcUnpackNullaryHead cur_st rn_expr rn_head@(rn_fun, fun_lspan) tc_fun0 fun_sigma
           then topInstantiate (exprCtOrigin rn_expr) fun_sigma
           else pure (idHsWrapper, fun_sigma)
       pkg_ty <- liftZonkM (zonkTcType pkg_ty0)
-      still_pkg <- isImplicitOrQualPkg demands_qual pkg_ty
+      still_pkg <- demandMatchesPkg demand pkg_ty
       if not still_pkg
         then do
           emitConstraints pkg_w
@@ -1182,8 +1233,12 @@ tcUnpackNullaryHead cur_st rn_expr rn_head@(rn_fun, fun_lspan) tc_fun0 fun_sigma
         else do
           recordPkgWanted cur_st pkg_w
           let checked_pkg = L (noAnnSrcSpan fun_lspan) (mkHsWrap inst_wrap tc_fun0)
-          mb_key <- openingKey demands_qual (L (noAnnSrcSpan fun_lspan) rn_fun) checked_pkg
-          payload_id <- unpackImplicitExistsAt cur_st demands_qual fun_lspan ManyTy
+              open_qual   = demandOpensQual demand
+              head_mult   = case tc_fun0 of
+                HsVar _ (L _ ident) -> idMult ident
+                _                   -> ManyTy
+          mb_key <- openingKey open_qual (L (noAnnSrcSpan fun_lspan) rn_fun) checked_pkg
+          payload_id <- unpackImplicitExistsAt cur_st open_qual fun_lspan head_mult
                           mb_key pkg_ty checked_pkg
           wrap <- tcSubTypeSigma (exprCtOrigin rn_expr) GenSigCtxt (varType payload_id) exp_rho
           let unpacked = mkHsWrap wrap (mkHsVar (noLocA payload_id))
@@ -1481,8 +1536,9 @@ tcOrdinaryAppScoped fields checked_prefix rn_expr rn_head@(rn_fun, fun_lspan) tc
 -- before unpacking, @Just Nothing@ when it should be inferred before unpacking,
 -- and @Nothing@ when ordinary checking applies.
 -- See Note [Implicit existential arguments].
-tcImplicitPkgOperand :: Bool -> TcType -> LHsExpr GhcRn -> TcM (Maybe (Maybe TcType))
-tcImplicitPkgOperand open_qual formal_domain larg = case unLoc (stripParensLHsExpr larg) of
+tcImplicitPkgOperand :: PayloadDemand -> TcType -> LHsExpr GhcRn -> TcM (Maybe (Maybe TcType))
+tcImplicitPkgOperand DemandNone _ _ = pure Nothing
+tcImplicitPkgOperand demand formal_domain larg = case unLoc (stripParensLHsExpr larg) of
   HsVar _ lname
     | let name = unLocWithUserRdr lname
     , not (isDataOcc (nameOccName name)) -> do
@@ -1490,7 +1546,7 @@ tcImplicitPkgOperand open_qual formal_domain larg = case unLoc (stripParensLHsEx
         id_ty <- traverse (liftZonkM . zonkTcType . varType) mb_id
         case implicitSpineHead <$> id_ty of
           Just ty -> do
-            is_pkg <- isImplicitOrQualPkg open_qual ty
+            is_pkg <- demandMatchesPkg demand ty
             pure (if is_pkg then Just Nothing else Nothing)
           Nothing -> pure Nothing
   ExprWithTySig _ _ sig
@@ -1502,7 +1558,7 @@ tcImplicitPkgOperand open_qual formal_domain larg = case unLoc (stripParensLHsEx
         declared <- tcPackageOperandResult False larg
         case declared of
           Just (schema, check_s) -> do
-            is_pkg <- isImplicitOrQualPkg open_qual schema
+            is_pkg <- demandMatchesPkg demand schema
             if is_pkg
               then pure (Just (if check_s then Just schema else Nothing))
               else check_branches branches
@@ -1511,14 +1567,14 @@ tcImplicitPkgOperand open_qual formal_domain larg = case unLoc (stripParensLHsEx
     declared <- tcPackageOperandResult False larg
     case declared of
       Just (schema, check_s) -> do
-        is_pkg <- isImplicitOrQualPkg open_qual schema
+        is_pkg <- demandMatchesPkg demand schema
         pure (if is_pkg then Just (if check_s then Just schema else Nothing) else Nothing)
       Nothing -> pure Nothing
   _ -> do
     declared <- tcPackageOperandResult False larg
     case declared of
       Just (schema, check_s) -> do
-        is_pkg <- isImplicitOrQualPkg open_qual schema
+        is_pkg <- demandMatchesPkg demand schema
         if is_pkg
           then pure (Just (if check_s then Just schema else Nothing))
           else do { proj <- isProjectedImplicitOperand larg
@@ -1527,6 +1583,8 @@ tcImplicitPkgOperand open_qual formal_domain larg = case unLoc (stripParensLHsEx
         proj <- isProjectedImplicitOperand larg
         pure (if proj then Just Nothing else Nothing)
   where
+    open_qual = demandOpensQual demand
+
     check_branches branches
       | isGuardedTy formal_domain = do
           all_pkg <- allM is_declared_pkg_branch (NE.toList branches)
@@ -1537,10 +1595,12 @@ tcImplicitPkgOperand open_qual formal_domain larg = case unLoc (stripParensLHsEx
       | Just bs <- resultBranches expr = allM is_declared_pkg_branch (NE.toList bs)
       | otherwise = do
           res <- tcDeclaredOperandResult expr
-          maybe (pure False) (isImplicitOrQualPkg open_qual) res
+          maybe (pure False) (demandMatchesPkg demand) res
 
     written_implicit_exists (L _ (HsParTy _ nested)) = written_implicit_exists nested
-    written_implicit_exists (L _ (XHsType (HsTypeExistsRn ImplicitExists _ _))) = pure True
+    written_implicit_exists (L _ (XHsType (HsTypeExistsRn ImplicitExists _ body)))
+      | DemandQualPkg <- demand = written_implicit_exists body
+      | otherwise               = pure True
     written_implicit_exists (L _ (HsOpTy _ _ (L _ (HsTyVar _ _ (L _ (WithUserRdr _ op)))) _))
       | open_qual && occNameFS (nameOccName op) == fsLit "/\\" = pure True
     written_implicit_exists ty
@@ -1551,7 +1611,7 @@ tcImplicitPkgOperand open_qual formal_domain larg = case unLoc (stripParensLHsEx
           else do
             mb_tc <- lookupDeclaredTyConMaybe name
             case mb_tc of
-              Just tc | Just rhs <- synTyConRhs_maybe tc -> isImplicitOrQualPkg open_qual rhs
+              Just tc | Just rhs <- synTyConRhs_maybe tc -> demandMatchesPkg demand rhs
               _ -> pure False
       | otherwise = pure False
 
@@ -1578,7 +1638,7 @@ tcImplicitPkgOperand open_qual formal_domain larg = case unLoc (stripParensLHsEx
                   declared <- tcDeclaredOperandResult operand
                   case declared >>= match_dot tvs tc domain result_var of
                     Just selected -> do
-                      is_pkg <- isImplicitOrQualPkg open_qual selected
+                      is_pkg <- demandMatchesPkg demand selected
                       if not is_pkg
                         then pure False
                         else case lookup result_var (zip specified written) of
@@ -3811,20 +3871,17 @@ tcValArgsWithCache cache do_ql rn_head args = go do_ql 0 0 args
                  -> addArgCtxt pos' rn_head larg $ tcScalingUsage mult $
                     do { tcEmitBindingUsage usage
                        ; mb_st <- getAppUnpackState
-                       ; (demands_ex, demands_qual) <- demandsPayloadKinds mb_st expected
-                       ; actual_schema <- if demands_ex
+                       ; demand <- demandsPayloadKinds mb_st expected
+                       ; actual_schema <- if demandActive demand
                                           then liftZonkM (zonkTcType actual)
                                           else pure actual
-                       ; should_unpack <- if demands_ex
-                                          then isImplicitOrQualPkg demands_qual actual_schema
-                                          else pure False
+                       ; should_unpack <- demandMatchesPkg demand actual_schema
                        ; case mb_st of
                            Just cur_st
                              | should_unpack ->
-                               do { mb_key <- if isManyTy mult
-                                              then openingKey demands_qual larg typed_arg
-                                              else pure Nothing
-                                  ; payload_id <- unpackImplicitExistsAt cur_st demands_qual
+                               do { let open_qual = demandOpensQual demand
+                                  ; mb_key <- openingKey open_qual larg typed_arg
+                                  ; payload_id <- unpackImplicitExistsAt cur_st open_qual
                                                     (getLocA larg) mult mb_key actual_schema typed_arg
                                   ; wrap <- tcSubTypeSigma (exprCtOrigin (unLoc larg))
                                               GenSigCtxt (varType payload_id) expected
@@ -3913,13 +3970,11 @@ tcValArg _ pos rn_fun_head
                                        , text "fun_head" <+> ppr rn_fun_head
                                        , text "tc_arg_head" <+> ppr tc_arg_head])
        ; mb_st <- getAppUnpackState
-       ; (demands_ex, demands_qual) <- demandsPayloadKinds mb_st exp_arg_ty
-       ; actual_pkg_ty <- if demands_ex
+       ; demand <- demandsPayloadKinds mb_st exp_arg_ty
+       ; actual_pkg_ty <- if demandActive demand
                           then liftZonkM (zonkTcType app_res_rho)
                           else pure app_res_rho
-       ; should_unpack <- if demands_ex
-                          then isImplicitOrQualPkg demands_qual actual_pkg_ty
-                          else pure False
+       ; should_unpack <- demandMatchesPkg demand actual_pkg_ty
        ; case mb_st of
            Just cur_st
              | should_unpack ->
@@ -3936,10 +3991,9 @@ tcValArg _ pos rn_fun_head
                                     inst_args app_res_rho inner_exp
                   ; recordPkgWanted cur_st pkg_w
                   ; let checked_pkg = L arg_loc pkg_expr
-                  ; mb_key <- if isManyTy mult
-                              then openingKey demands_qual larg checked_pkg
-                              else pure Nothing
-                  ; payload_id <- unpackImplicitExistsAt cur_st demands_qual (locA arg_loc) mult
+                        open_qual   = demandOpensQual demand
+                  ; mb_key <- openingKey open_qual larg checked_pkg
+                  ; payload_id <- unpackImplicitExistsAt cur_st open_qual (locA arg_loc) mult
                                     mb_key actual_pkg_ty checked_pkg
                   ; wrap <- tcSubTypeSigma (exprCtOrigin rn_expr) GenSigCtxt
                               (varType payload_id) exp_arg_ty
@@ -3952,8 +4006,8 @@ tcValArg _ pos rn_fun_head
                -- NB: whether to do deep /skolemisation/ is independent of data constructors
              ; let is_poly_arg = isSigmaTy exp_arg_ty
                    child_st = case mb_st of
-                     Just cur_st | demands_ex, not is_poly_arg ->
-                       Just cur_st { aus_can_share = aus_can_share cur_st && isManyTy mult }
+                     Just cur_st | demandActive demand, not is_poly_arg ->
+                       Just cur_st
                      _ -> Nothing
              ; (wrap, arg')
                   <- withAppUnpackState child_st $
@@ -4062,10 +4116,8 @@ tcValArgExpr do_ql pos rn_fun_head lspan sc_arg_ty larg@(L arg_loc arg)
               , text "arg:" <+> ppr larg
               , text "arg_loc:" <+> ppr arg_loc
               ]
-       ; (demands_ex, demands_qual) <- demandsPayloadKinds mb_st exp_arg_ty
-       ; mb_pkg_plan <- if demands_ex
-                        then tcImplicitPkgOperand demands_qual exp_arg_ty larg
-                        else pure Nothing
+       ; demand <- demandsPayloadKinds mb_st exp_arg_ty
+       ; mb_pkg_plan <- tcImplicitPkgOperand demand exp_arg_ty larg
        ; case (mb_st, mb_pkg_plan) of
            (Just cur_st, Just mb_known_schema) ->
              do { ((checked_pkg, actual_ty), pkg_w) <- captureConstraints $
@@ -4075,13 +4127,12 @@ tcValArgExpr do_ql pos rn_fun_head lspan sc_arg_ty larg@(L arg_loc arg)
                       Just schema -> (, schema) <$> tcCheckMonoExpr larg schema
                       Nothing     -> tcInferRho larg
                 ; actual_schema <- liftZonkM (zonkTcType actual_ty)
-                ; should_unpack <- isImplicitOrQualPkg demands_qual actual_schema
+                ; should_unpack <- demandMatchesPkg demand actual_schema
                 ; if should_unpack
-                  then do { recordPkgWanted cur_st pkg_w
-                          ; mb_key <- if isManyTy mult
-                                      then openingKey demands_qual larg checked_pkg
-                                      else pure Nothing
-                          ; payload_id <- unpackImplicitExistsAt cur_st demands_qual (locA arg_loc) mult
+                  then do { let open_qual = demandOpensQual demand
+                          ; recordPkgWanted cur_st pkg_w
+                          ; mb_key <- openingKey open_qual larg checked_pkg
+                          ; payload_id <- unpackImplicitExistsAt cur_st open_qual (locA arg_loc) mult
                                             mb_key actual_schema checked_pkg
                           ; wrap <- tcSubTypeSigma (exprCtOrigin arg) GenSigCtxt
                                       (varType payload_id) exp_arg_ty
@@ -4091,8 +4142,8 @@ tcValArgExpr do_ql pos rn_fun_head lspan sc_arg_ty larg@(L arg_loc arg)
                           ; return (fmap (mkHsWrap wrap) checked_pkg) } }
            _ -> do
              { let child_st = case mb_st of
-                     Just cur_st | demands_ex, isPureUnpackSubExpr larg, not (isSigmaTy exp_arg_ty) ->
-                       Just cur_st { aus_can_share = aus_can_share cur_st && isManyTy mult }
+                     Just cur_st | demandActive demand, isPureUnpackSubExpr larg, not (isSigmaTy exp_arg_ty) ->
+                       Just cur_st
                      _ -> Nothing
              ; withAppUnpackState child_st $ do
                  arg' <- tcScalingUsage mult $
@@ -4122,10 +4173,8 @@ tcCheckUnpackableExpr exp_ty larg@(L arg_loc arg) = do
     Nothing -> tcCheckPolyExpr larg exp_ty
     Just cur_st -> do
       exp_ty' <- zonkAppTypeIfNeeded exp_ty
-      (demands_ex, demands_qual) <- demandsPayloadKinds (Just cur_st) exp_ty'
-      mb_pkg_plan <- if demands_ex
-                     then tcImplicitPkgOperand demands_qual exp_ty' larg
-                     else pure Nothing
+      demand <- demandsPayloadKinds (Just cur_st) exp_ty'
+      mb_pkg_plan <- tcImplicitPkgOperand demand exp_ty' larg
       case mb_pkg_plan of
         Just mb_known_schema -> do
           ((checked_pkg, actual_ty), pkg_w) <- captureConstraints $
@@ -4134,12 +4183,13 @@ tcCheckUnpackableExpr exp_ty larg@(L arg_loc arg) = do
               Just schema -> (, schema) <$> tcCheckMonoExpr larg schema
               Nothing     -> tcInferRho larg
           actual_schema <- liftZonkM (zonkTcType actual_ty)
-          should_unpack <- isImplicitOrQualPkg demands_qual actual_schema
+          should_unpack <- demandMatchesPkg demand actual_schema
           if should_unpack
             then do
+              let open_qual = demandOpensQual demand
               recordPkgWanted cur_st pkg_w
-              mb_key <- openingKey demands_qual larg checked_pkg
-              payload_id <- unpackImplicitExistsAt cur_st demands_qual (locA arg_loc) ManyTy
+              mb_key <- openingKey open_qual larg checked_pkg
+              payload_id <- unpackImplicitExistsAt cur_st open_qual (locA arg_loc) ManyTy
                               mb_key actual_schema checked_pkg
               wrap <- tcSubTypeSigma (exprCtOrigin arg) GenSigCtxt
                         (varType payload_id) exp_ty'
@@ -4150,7 +4200,7 @@ tcCheckUnpackableExpr exp_ty larg@(L arg_loc arg) = do
               pure (fmap (mkHsWrap wrap) checked_pkg)
         Nothing ->
           let child_st
-                | demands_ex, isPureUnpackSubExpr larg, not (isSigmaTy exp_ty')
+                | demandActive demand, isPureUnpackSubExpr larg, not (isSigmaTy exp_ty')
                 = Just cur_st
                 | otherwise
                 = Nothing
@@ -10252,20 +10302,30 @@ quickLookArg1 pos app_lspan rn_head larg@(L _ arg) sc_arg_ty@(Scaled _ orig_arg_
                  _ -> return False
            Nothing -> return False
 
+       ; mb_st_ql <- getAppUnpackState
        ; has_pkg_head <- case mb_fun_ty of
            Just (_, sigma)
              | any isHsValArg rn_args
              -> isImplicitOrQualPkg True (implicitSpineHead sigma)
            _ -> pure False
+       ; skip_pkg_res <- case (mb_st_ql, mb_fun_ty) of
+           (Just cur_st, Just (_, sigma))
+             | let arity = count isHsValArg rn_args
+             , arity > 0
+             , Just res <- implicitSpineResult arity sigma -> do
+                 demand <- if aus_in_constrained_ql cur_st
+                           then pure DemandQualPkg
+                           else demandsPayloadKinds (Just cur_st) orig_arg_rho
+                 demandMatchesPkg demand res
+           _ -> pure False
        ; case mb_fun_ty of {
-           _ | known_result || has_pkg_head -> skipQuickLook app_lspan larg sc_arg_ty ;
+           _ | known_result || has_pkg_head || skip_pkg_res -> skipQuickLook app_lspan larg sc_arg_ty ;
            Nothing -> skipQuickLook app_lspan larg sc_arg_ty ;    -- fun is too complicated
            Just (tc_fun_arg_head, fun_sigma_arg_head) ->
 
        -- step 2: use |-inst to instantiate the head applied to the arguments
     do { let arg_tc_head = (tc_fun_arg_head, fun_lspan_arg)
        ; do_ql <- wantQuickLook rn_fun_arg
-       ; mb_st_ql <- getAppUnpackState
        ; orig_constrained <- case mb_st_ql of
            Nothing     -> pure False
            Just cur_st -> typeHasConstrainedMeta cur_st orig_arg_rho
@@ -10315,7 +10375,7 @@ quickLookArg1 pos app_lspan rn_head larg@(L _ arg) sc_arg_ty@(Scaled _ orig_arg_
                                     then pure True
                                     else isConstrainedMeta cur_st tv
                      if constrained
-                       then isImplicitOrQualPkg True =<< liftZonkM (zonkTcType app_res_rho)
+                       then hasQualifiedPairUnderExists =<< liftZonkM (zonkTcType app_res_rho)
                        else pure False
                _ -> pure False
        ; let do_ql_unify = arg_influences_enclosing_call && not skip_pkg_ql

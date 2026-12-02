@@ -769,19 +769,13 @@ tcExpr expr@(ExplicitList _ exprs) res_ty
              -- An explicit list introduces an implicit existential package,
              -- as (:) does. See Note [Introducing an implicit existential]
              -- in GHC.Tc.Utils.Unify.
-             -> do { mb_outer <- getAppUnpackState
-                   ; may_unpack <- case mb_outer of
-                       Nothing -> anyM rnExprMayHaveImplicitExists exprs
-                       Just _  -> pure False
-                   ; let check_list expected_res = do
-                           { (res_ty', pack_wrap) <- peelCheckImplicitExists (exprCtOrigin expr) expected_res
-                           ; res_ty'' <- expTypeToType res_ty'
-                           ; (coi, elt_ty) <- matchExpectedListTy res_ty''
-                           ; exprs' <- mapM (tcCheckUnpackableExpr elt_ty) exprs
-                           ; return $ mkHsWrap pack_wrap $ mkHsWrapCo coi $ ExplicitList elt_ty exprs' }
-                   ; if may_unpack
-                     then runAppUnpackScopeIf True res_ty (\_ inner_res -> check_list inner_res)
-                     else check_list res_ty } }
+             -- Keep element-level unpacking strictly inside any enclosing
+             -- application scope; do not hoist Givens across sibling elements.
+             -> do { (res_ty', pack_wrap) <- peelCheckImplicitExists (exprCtOrigin expr) res_ty
+                   ; res_ty'' <- expTypeToType res_ty'
+                   ; (coi, elt_ty) <- matchExpectedListTy res_ty''
+                   ; exprs' <- mapM (tcCheckUnpackableExpr elt_ty) exprs
+                   ; return $ mkHsWrap pack_wrap $ mkHsWrapCo coi $ ExplicitList elt_ty exprs' } }
   where
     -- Select a declared type without checking an occurrence or collecting usage.
     find_native :: [LHsExpr GhcRn] -> [LHsExpr GhcRn]
@@ -852,27 +846,19 @@ tcExpr expr@(ExplicitTuple x tup_args boxity) res_ty
                  -- See Note [Inference of native tuple fields].
                  ; tcCollectApp (mkExpandedExpr expr (unLoc app)) res_ty }
          else do
-       { mb_outer <- getAppUnpackState
-       ; may_unpack <- case (mb_outer, boxity) of
-           (Nothing, Boxed) -> anyM rnExprMayHaveImplicitExists [arg | Present _ arg <- tup_args]
-           _                -> pure False
-       ; let check_tuple expected_res = do
-               { let arity  = length tup_args
-                     tup_tc = tupleTyCon boxity arity
-                       -- NB: tupleTyCon doesn't flatten 1-tuples
-                       -- See Note [Don't flatten tuples from HsSyn] in GHC.Core.Make
-               ; res_ty' <- expTypeToType expected_res
-               ; (coi, arg_tys) <- matchExpectedTyConApp tup_tc res_ty'
-                                   -- Unboxed tuples have RuntimeRep vars, which we
-                                   -- don't care about here
-                                   -- See Note [Unboxed tuple RuntimeRep vars] in GHC.Core.TyCon
-               ; let arg_tys' = case boxity of Unboxed -> drop arity arg_tys
-                                               Boxed   -> arg_tys
-               ; tup_args1 <- tcCheckExplicitTuple [] tup_args arg_tys'
-               ; return $ mkHsWrapCo coi (ExplicitTuple x tup_args1 boxity) }
-       ; if may_unpack
-         then runAppUnpackScopeIf True res_ty (\_ inner_res -> check_tuple inner_res)
-         else check_tuple res_ty } }
+       { let arity  = length tup_args
+             tup_tc = tupleTyCon boxity arity
+               -- NB: tupleTyCon doesn't flatten 1-tuples
+               -- See Note [Don't flatten tuples from HsSyn] in GHC.Core.Make
+       ; res_ty' <- expTypeToType res_ty
+       ; (coi, arg_tys) <- matchExpectedTyConApp tup_tc res_ty'
+                           -- Unboxed tuples have RuntimeRep vars, which we
+                           -- don't care about here
+                           -- See Note [Unboxed tuple RuntimeRep vars] in GHC.Core.TyCon
+       ; let arg_tys' = case boxity of Unboxed -> drop arity arg_tys
+                                       Boxed   -> arg_tys
+       ; tup_args1 <- tcCheckExplicitTuple [] tup_args arg_tys'
+       ; return $ mkHsWrapCo coi (ExplicitTuple x tup_args1 boxity) } }
 
   | otherwise
   = -- The tup_args are a mixture of Present and Missing (for tuple sections).
@@ -946,8 +932,8 @@ tcExpr (HsLet x (L loc (HsValBinds ann (XValBindsLR (HsVBG groups [])))) body) r
        ; return (HsLet x (L loc binds) body') }
 
 tcExpr original@(HsLet x local_binds@(L loc binds) body) res_ty
-  = do { mb_outer <- getAppUnpackState
-       ; opened <- withAppUnpackState Nothing $ tcLexicalExistsLet original local_binds body res_ty
+  = withAppUnpackState Nothing $
+    do { opened <- tcLexicalExistsLet original local_binds body res_ty
        ; case opened of
            Just expr -> return expr
            Nothing -> do
@@ -960,25 +946,14 @@ tcExpr original@(HsLet x local_binds@(L loc binds) body) res_ty
                      do { strict <- xoptM LangExt.Strict
                         ; if strict
                           then return Nothing
-                          else withAppUnpackState Nothing $
-                                 tcNativeLet original local_binds body expected }
+                          else tcNativeLet original local_binds body expected }
                    _ -> return Nothing
              ; case expansion of
                  Just expr -> return expr
                  Nothing -> do
                    { let names = collectLocalBinders CollNoDictBinders binds
-                   ; hoist_rhs <- case mb_outer of
-                       Nothing -> singletonNonRecLetRhsMayUnpack binds
-                       Just _  -> pure False
-                   ; if hoist_rhs
-                     then runAppUnpackScopeIf True res_ty $ \_ inner_res -> do
-                       { (binds', body') <- tcLocalBinds binds $
-                           withAppUnpackState Nothing $
-                             tcScopedRuntimeBody names body inner_res
-                       ; return (HsLet x (L loc binds') body') }
-                     else withAppUnpackState Nothing $ do
-                       { (binds', body') <- tcLocalBinds binds (tcScopedRuntimeBody names body res_ty)
-                       ; return (HsLet x (L loc binds') body') } } } }
+                   ; (binds', body') <- tcLocalBinds binds (tcScopedRuntimeBody names body res_ty)
+                   ; return (HsLet x (L loc binds') body') } } }
 
 tcExpr (HsCase ctxt scrut matches) res_ty
   | Check schema <- res_ty
@@ -1000,15 +975,7 @@ tcExpr expr@(HsCase ctxt scrut matches) res_ty
            Just (package, rebuild) -> withAppUnpackState Nothing $ do
              { mult <- newFlexiTyVarTy multiplicityTy
              ; open_call mult package rebuild }
-           Nothing -> do
-             { mb_outer <- getAppUnpackState
-             ; scrut_may <- case mb_outer of
-                 Nothing -> rnExprMayHaveImplicitExists scrut
-                 Just _  -> pure False
-             ; if scrut_may
-               then runAppUnpackScopeIf True res_ty $ \_ inner_res ->
-                      ordinary_case scrut inner_res
-               else ordinary_case scrut res_ty } }
+           Nothing -> withAppUnpackState Nothing $ ordinary_case scrut res_ty } }
   where
     split_implicit_head_call :: Int -> (LHsExpr GhcRn -> LHsExpr GhcRn)
                              -> LHsExpr GhcRn
@@ -1207,21 +1174,11 @@ case checker keeps the source patterns and their evaluation order.
 -}
 
 tcExpr (HsIf x pred b1 b2) res_ty
-  = do { mb_outer <- getAppUnpackState
-       ; pred_may <- case mb_outer of
-           Nothing -> rnExprMayHaveImplicitExists pred
-           Just _  -> pure False
-       ; if pred_may
-         then runAppUnpackScopeIf True res_ty (\_ inner_res -> check_if inner_res)
-         else check_if res_ty }
-  where
-    check_if expected_res = do
+  = withAppUnpackState Nothing $ do
       pred' <- tcCheckMonoExpr pred boolTy
-      let res_ty' = adjustExpTypeForCaseBranches expected_res [b1, b2]
-      -- Keep branch-local openings inside each branch while inheriting Givens
-      -- and skolems opened by the condition.
-      (u1, b1') <- withAppUnpackState Nothing $ tcCollectingUsage $ tcMonoLExpr b1 res_ty'
-      (u2, b2') <- withAppUnpackState Nothing $ tcCollectingUsage $ tcMonoLExpr b2 res_ty'
+      let res_ty' = adjustExpTypeForCaseBranches res_ty [b1, b2]
+      (u1, b1') <- tcCollectingUsage $ tcMonoLExpr b1 res_ty'
+      (u2, b2') <- tcCollectingUsage $ tcMonoLExpr b2 res_ty'
       tcEmitBindingUsage (supUE u1 u2)
       return (HsIf x pred' b1' b2')
 
@@ -1816,28 +1773,6 @@ tcLexicalExistsLet original (L bind_loc (HsValBinds ann (XValBindsLR (HsVBG grou
         has_outer_bang (L _ (SigPat _ p _)) = has_outer_bang p
         has_outer_bang _                    = False
 tcLexicalExistsLet _ _ _ _ = return Nothing
-
--- | Test whether a local binding group is a singleton non-recursive binding
--- with no RHS-local binders or polymorphic signatures whose RHS may open an
--- implicit existential or qualified pair @C /\\ t@.
-singletonNonRecLetRhsMayUnpack :: HsLocalBinds GhcRn -> TcM Bool
-singletonNonRecLetRhsMayUnpack (HsValBinds _ (XValBindsLR (HsVBG [(NonRecursive, [L _ bind])] sigs)))
-  | all is_mono_sig sigs
-  = case bind of
-      FunBind { fun_matches = matches }
-        | Just rhs <- lazyLetRhs matches -> rnExprMayHaveImplicitExists rhs
-      PatBind { pat_rhs = GRHSs { grhssGRHSs = L _ (GRHS _ [] rhs) NE.:| []
-                                , grhssLocalBinds = L _ EmptyLocalBinds{} } }
-        -> rnExprMayHaveImplicitExists rhs
-      _ -> pure False
-  where
-    is_mono_sig (L _ (TypeSig _ _ _ (HsWC { hswc_body = L _ (HsSig { sig_bndrs = bndrs
-                                                                   , sig_body = sig_body }) })))
-      = null (hsOuterTyVarNames bndrs)
-        && case splitLHsQualTy sig_body of { (Nothing, _) -> True; _ -> False }
-        && case unLoc sig_body of { HsForAllTy{} -> False; HsQualTy{} -> False; _ -> True }
-    is_mono_sig _ = False
-singletonNonRecLetRhsMayUnpack _ = pure False
 
 {- Note [Scope for a local erased package pattern]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
