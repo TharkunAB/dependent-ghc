@@ -539,6 +539,46 @@ the reduction limit, per-module options, recompilation, and cleanup.
 See `Note [Type-evaluation plugins]` in `GHC.Tc.Gen.OpenTypeEval` and
 `Note [Validating type-evaluation plugin evidence]` in `GHC.Core.Lint`.
 
+### P2. Totality-checking plugins
+
+- **Scope:** Extension beyond GHC Proposal #378 and the Serokell Dependent
+  Haskell roadmap. See also `X3` and `X4`.
+
+`Plugin.totalityCheckPlugin` (`GHC.Driver.Plugins`) installs a fallback
+hook (`TotalityCheckPlugin`, `TotalityCheckCtx`, `TotalityBinding`,
+`TotalityPluginResult`) for strongly connected components (SCCs) that
+GHC's built-in totality checker classifies as `UnknownTotality`.
+
+GHC classifies every top-level SCC into four verdicts (`TotalityVerdict`,
+serialized in `.hi` files under `hiVersion 84`):
+- `VerdictTotal CoreTotalityProv` (`total`): verified by GHC's built-in
+  coverage, positivity, and size-change checks.
+- `VerdictTotal (PluginTotalityProv ps)` (`total (plugin [p1, ...])`):
+  certified directly or transitively by one or more totality-checking
+  plugins, parallel to `UnivCo (PluginProv str)`.
+- `VerdictTotalAssuming ns` (`total assuming TERMINATING (...)`): relies
+  on explicit `TERMINATING` pragmas.
+- `VerdictNotTotal k culprit` (`not total (...)`): definitely partial
+  (explicit `PARTIAL` pragma, unconditional bottom, or refuted by a
+  plugin via `TotalityPluginNotTotal`).
+- `VerdictUnknown k culprit` (`unknown (...)`): could not be verified
+  (SCT `no-decrease`, missing cases, branch-local bottom, unchecked
+  import, FFI, or plugin returned `TotalityPluginUnknown`).
+
+Dispatch is strictly fallback-only: plugins never run on SCCs that GHC
+already classified as `Total`, `TotalAssuming`, or `NotTotal`. Installed
+plugins run in order until one returns `TotalityPluginTotal prov` (with a
+non-empty trimmed provenance label) or `TotalityPluginNotTotal prov doc`
+(which stops the plugin chain). Empty provenance strings are ignored so a
+plugin cannot forge `CoreTotalityProv`. Plugin provenance propagates
+transitively across local and cross-module callers, satisfies
+`{-# TOTAL f #-}`, suppresses `-Wnon-total-bindings`, and permits
+`-ferase-total-proofs` erasure while preserving any upstream
+`TERMINATING` assumptions. Recompilation tracks active
+`totalityCheckPlugin` modules and their ordered options. Each plugin's
+`totalityPluginInit` and `totalityPluginStop` run inside `bracket`.
+See `Note [Totality-checking plugins]` in `GHC.Tc.Gen.Totality`.
+
 ## X. Extensions beyond Proposal #378
 
 These features extend this compiler beyond GHC Proposal #378 and the
@@ -607,6 +647,13 @@ plugins are unaffected.
   - Analysis runs Stage-0 structural and lexicographic measures followed
     by bounded Lee-Jones-Ben-Amram (POPL 2001) size-change termination
     closure (`GHC.Tc.Gen.SizeChange`, `GHC.Tc.Gen.Totality`).
+  - `TotalityVerdict` (`GHC.Types.Totality`, `hiVersion 84`) distinguishes
+    `VerdictTotal !TotalityProvenance` (`CoreTotalityProv` or transitive
+    `PluginTotalityProv ![String]`), `VerdictTotalAssuming ![Name]`,
+    `VerdictNotTotal` (explicit `PARTIAL`, unconditional bottom, or
+    plugin refutation), and `VerdictUnknown` (unverified SCT/coverage/
+    branch-local failures). `Plugin.totalityCheckPlugin` provides a
+    fallback hook for `UnknownTotality` SCCs (see `P2`).
 - **Status:** Implemented.
 
 ### X4. Verified-total zero-payload proof erasure (`-ferase-total-proofs`)
@@ -615,13 +662,14 @@ plugins are unaffected.
 - **What it adds:** Under `-ferase-total-proofs` (implied by `-O1` and
   `-O2`; disable with `-fno-erase-total-proofs`), `GHC.CoreToStg` erases
   saturated `case` scrutinees that call statically verified
-  `VerdictTotal` functions (from `{-# TOTAL f #-}` or
-  `-fwrite-totality`) returning single-constructor, coercion-carrying,
-  zero-payload proof types such as `(:~:)`, `(:~~:)`, or `Eq#`. GHC
-  never erases unverified, `TERMINATING`-assumed, or `unsafeCoerce`
-  proofs. Fast-and-loose reasoning (Danielsson, Hughes, Jansson, and
-  Gibbons, POPL 2006) justifies identical results on finite defined
-  inputs.
+  `VerdictTotal` functions (either `CoreTotalityProv` or
+  `PluginTotalityProv`, from `{-# TOTAL f #-}` or `-fwrite-totality`,
+  matching the trust model of `UnivCo (PluginProv _)`) returning
+  single-constructor, coercion-carrying, zero-payload proof types such as
+  `(:~:)`, `(:~~:)`, or `Eq#`. GHC never erases unverified, `NotTotal`,
+  `TERMINATING`-assumed, or `unsafeCoerce` proofs. Fast-and-loose
+  reasoning (Danielsson, Hughes, Jansson, and Gibbons, POPL 2006)
+  justifies identical results on finite defined inputs.
 - **Status:** Implemented. See
   `Note [Erasing proven-total zero-payload proofs]` in `GHC.CoreToStg`.
 
