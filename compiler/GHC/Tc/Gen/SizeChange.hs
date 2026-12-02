@@ -23,8 +23,10 @@ import GHC.Types.Id (Id)
 import GHC.Types.Name (getName, stableNameCmp)
 import GHC.Utils.Misc (equalLength)
 
-import Data.List (sortBy)
+import Data.List (partition, sortBy)
 import qualified Data.Map.Strict as Map
+import Data.Ord (comparing)
+import qualified Data.Set as Set
 
 {- Note [Size-change termination]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -247,10 +249,16 @@ data SctVerdict
   | SctTooLarge
     -- ^ The closure exceeded 'maxSctGraphs' graphs
 
--- | The size-change termination test. A witness names generators by their
--- index in the argument list. See Note [Size-change termination].
+-- | The size-change termination test. Runs a fast Stage-0 structural and
+-- lexicographic measure check before falling back to full matrix closure, so
+-- large mutually recursive SCCs that decrease structurally on one parameter
+-- (or a lexicographic tuple of parameters) do not hit 'maxSctGraphs'.
+-- A witness names generators by their index in the argument list.
+-- See Note [Size-change termination].
 sizeChange :: [SctGraph] -> SctVerdict
-sizeChange initial = go closure0 (Map.toList closure0)
+sizeChange initial
+  | structuralMeasureTerminates initial = SctTerminates
+  | otherwise = go closure0 (Map.toList closure0)
   where
     gens       = zip [0 :: Int ..] initial
     closure0   = Map.fromListWith (\_new old -> old) [ (g, [i]) | (i, g) <- gens ]
@@ -276,6 +284,127 @@ sizeChange initial = go closure0 (Map.toList closure0)
     noDecrease g@(SctGraph f h _ _ es) =
       f == h && composeSct g g == Just g &&
       not (any (\((i, j), r) -> i == j && r == SctStrict) es)
+
+-- | Fast Stage-0 structural termination check. Repeatedly finds a per-function
+-- parameter index @p(f)@ such that every remaining call edge @f -> g@ is
+-- non-increasing (@SctEq@ or @SctStrict@) from @p(f)@ to @p(g)@ and at least
+-- one edge is strictly decreasing (@SctStrict@), eliminates the strictly
+-- decreasing edges, and repeats until no edges remain.
+--
+-- Soundness: the sequence @(p_1, ..., p_k)@ defines a finite lexicographic
+-- tuple of subterm sizes that strictly decreases on every call edge in the
+-- SCC. Every candidate assignment is explicitly verified by 'validMeasure'.
+structuralMeasureTerminates :: [SctGraph] -> Bool
+structuralMeasureTerminates = go maxLexRounds
+  where
+    maxLexRounds :: Int
+    maxLexRounds = 8
+
+    go _ [] = True
+    go 0 _  = False
+    go rounds gs =
+      case findMeasure True gs of
+        Just _  -> True
+        Nothing -> case findMeasure False gs of
+          Nothing -> False
+          Just p  ->
+            let remaining = filter (not . isStrictUnder p) gs
+            in length remaining < length gs && go (rounds - 1) remaining
+
+    isStrictUnder p (SctGraph s d _ _ es) =
+      case (Map.lookup s p, Map.lookup d p) of
+        (Just i, Just j) -> ((i, j), SctStrict) `elem` es
+        _                -> False
+
+    validMeasure p gs =
+      all (\(SctGraph s d _ _ es) ->
+            case (Map.lookup s p, Map.lookup d p) of
+              (Just i, Just j) -> any (\(k, _) -> k == (i, j)) es
+              _                -> False) gs
+      && any (isStrictUnder p) gs
+
+    findMeasure :: Bool -> [SctGraph] -> Maybe (Map.Map Int Int)
+    findMeasure strictOnly gs = do
+      let edgePairs (SctGraph s d _ _ es) =
+            let ps = [ k | (k, r) <- es, not strictOnly || r == SctStrict ]
+            in (s, d, ps)
+          edges = map edgePairs gs
+      if any (\(_, _, ps) -> null ps) edges
+        then Nothing
+        else do
+          let addNode m (s, d, ps)
+                | s == d =
+                    let diag = Set.fromList [ i | (i, j) <- ps, i == j ]
+                    in Map.insertWith Set.intersection s diag m
+                | otherwise =
+                    let ss = Set.fromList (map fst ps)
+                        ds = Set.fromList (map snd ps)
+                    in Map.insertWith Set.intersection d ds
+                         (Map.insertWith Set.intersection s ss m)
+              cands0 = foldl' addNode Map.empty edges
+          cands <- pruneArcs edges cands0
+          let strictSrcs = foldl' (\m (SctGraph s _ _ _ es) ->
+                                    let ss = Set.fromList [ i | ((i, _), SctStrict) <- es ]
+                                    in Map.insertWith Set.union s ss m)
+                                  Map.empty gs
+          snd (search edges strictSrcs gs 256 Map.empty cands)
+
+    pruneArcs :: [(Int, Int, [(Int, Int)])] -> Map.Map Int (Set.Set Int)
+              -> Maybe (Map.Map Int (Set.Set Int))
+    pruneArcs edges cands
+      | any Set.null (Map.elems cands) = Nothing
+      | otherwise =
+          let step m (s, d, ps)
+                | s == d =
+                    let cs  = Map.findWithDefault Set.empty s m
+                        cs' = Set.fromList [ i | (i, j) <- ps, i == j, i `Set.member` cs ]
+                    in Map.insert s cs' m
+                | otherwise =
+                    let cs  = Map.findWithDefault Set.empty s m
+                        cd  = Map.findWithDefault Set.empty d m
+                        ps' = [ (i, j) | (i, j) <- ps, i `Set.member` cs, j `Set.member` cd ]
+                        cs' = Set.fromList (map fst ps')
+                        cd' = Set.fromList (map snd ps')
+                    in Map.insert d cd' (Map.insert s cs' m)
+              cands' = foldl' step cands edges
+          in if cands' == cands
+               then if any Set.null (Map.elems cands') then Nothing else Just cands'
+               else pruneArcs edges cands'
+
+    search
+      :: [(Int, Int, [(Int, Int)])]
+      -> Map.Map Int (Set.Set Int)
+      -> [SctGraph]
+      -> Int
+      -> Map.Map Int Int
+      -> Map.Map Int (Set.Set Int)
+      -> (Int, Maybe (Map.Map Int Int))
+    search edges strictSrcs gs fuel assigned remaining
+      | Map.null remaining =
+          if validMeasure assigned gs then (fuel, Just assigned) else (fuel, Nothing)
+      | fuel <= 0 = (0, Nothing)
+      | otherwise =
+          let liveFor (u, cs) =
+                let ok i = all (\(s, d, ps) ->
+                      (s /= u || maybe True (\j -> (i, j) `elem` ps) (Map.lookup d assigned))
+                      && (d /= u || maybe True (\j -> (j, i) `elem` ps) (Map.lookup s assigned))
+                      && (s /= u || d /= u || (i, i) `elem` ps)) edges
+                    strict_u = Map.findWithDefault Set.empty u strictSrcs
+                    (pref, rest) = partition (`Set.member` strict_u) (filter ok (Set.toAscList cs))
+                in (u, pref ++ rest)
+              ordered = sortBy (comparing (length . snd)) (map liveFor (Map.toAscList remaining))
+          in case ordered of
+               [] -> (fuel, Nothing)
+               (u, live) : _ ->
+                 let rem' = Map.delete u remaining
+                     tryVals f [] = (f, Nothing)
+                     tryVals f (i : is)
+                       | f <= 0 = (0, Nothing)
+                       | otherwise =
+                           case search edges strictSrcs gs (f - 1) (Map.insert u i assigned) rem' of
+                             res@(_, Just _) -> res
+                             (f', Nothing)   -> tryVals f' is
+                 in tryVals fuel live
 
 -- | Does the size-change test accept the graphs?
 checkSctGraphs :: [SctGraph] -> Bool

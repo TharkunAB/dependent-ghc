@@ -21,9 +21,10 @@ import GHC.Builtin.KnownKeys
   , unpackCStringIdKey, unpackCStringUtf8IdKey, cstringLengthIdKey
   , unsafeCoercePrimIdKey, unsafeEqualityProofIdKey, withDictClassKey
   , cONSTRAINTTyConKey, tYPETyConKey )
-import GHC.Builtin.PrimOps (PrimOp (..))
+import GHC.Builtin.Modules (gHC_TYPES)
+import GHC.Builtin.PrimOps (PrimOp (..), isComparisonPrimOp)
 import GHC.Builtin.WiredIn.Types
-  ( consDataConName, listTyConName, nilDataConName, tupleDataCon, tupleTyCon )
+  ( boolTyCon, consDataConName, listTyConName, nilDataConName, tupleDataCon, tupleTyCon )
 import GHC.Core
   ( Alt (..), AltCon (..), Bind (..), CoreArg, CoreExpr, CoreProgram, Expr (..)
   , bindersOfBinds, collectArgs, flattenBinds, isNativeIndexDataAlt, isValArg
@@ -82,6 +83,7 @@ import GHC.Core.Type
   , tyConAppTyCon_maybe
   )
 import GHC.Data.Bag (bagToList, filterBag)
+import GHC.Data.FastString (fsLit)
 import GHC.Data.Graph.Directed
   ( Node (..)
   , SCC (..)
@@ -139,6 +141,7 @@ import GHC.Types.Name
   , isExternalName
   , nameModule_maybe
   , nameSrcSpan
+  , occNameFS
   , stableNameCmp
   )
 import GHC.Types.Name.Env (NameEnv, emptyNameEnv, extendNameEnvList, isEmptyNameEnv, lookupNameEnv, mkNameEnv, nonDetNameEnvElts)
@@ -2377,6 +2380,23 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
     isEvaluatedTypeErrorLit (Tick _ e) = isEvaluatedTypeErrorLit e
     isEvaluatedTypeErrorLit _          = False
 
+    isTrueId v =
+      nameModule_maybe (idName v) == Just gHC_TYPES
+      && occNameFS (getOccName (idName v)) == fsLit "isTrue#"
+
+    isTotalComparisonExpr e = case collectArgs (stripTicks e) of
+      (Var op_id, op_args)
+        | Just op <- isPrimOpId_maybe op_id
+        , isTotalPrimOp op
+        , isComparisonPrimOp op
+        , not (hasUntrustedRule op_id)
+        , length (filter isValArg op_args) == 2
+        -> True
+      _ -> False
+      where
+        stripTicks (Tick _ inner) = stripTicks inner
+        stripTicks other          = other
+
     walkHead :: WalkEnv -> Id -> [CoreExpr] -> WalkOut
     walkHead env v args
       -- Certified type-valued functions compile their type-expression RHS to
@@ -2387,6 +2407,23 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
       , [msg] <- val_args
       , isEvaluatedTypeErrorLit msg
       = mempty
+
+      -- GHC.Internal.Types.isTrue# and tagToEnum# @Bool are total when
+      -- applied directly to a pure total comparison primop (which returns
+      -- only 0# or 1#). Arbitrary Int# arguments remain rejected.
+      | isTrueId v
+      , not (hasUntrustedRule v)
+      , arg : rest <- val_args
+      , isTotalComparisonExpr arg
+      = walkExpr env arg `andOut` foldMap (walkExpr env) rest
+
+      | Just TagToEnumOp <- isPrimOpId_maybe v
+      , not (hasUntrustedRule v)
+      , Type ty_arg : rest_args <- args
+      , tyConAppTyCon_maybe (coreFullView ty_arg) == Just boolTyCon
+      , arg : rest <- filter isValArg rest_args
+      , isTotalComparisonExpr arg
+      = walkExpr env arg `andOut` foldMap (walkExpr env) rest
 
       -- String-literal unpacking helpers are total only when applied to a
       -- static string literal and not rewritten by an untrusted rule.
