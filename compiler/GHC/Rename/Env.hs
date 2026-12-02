@@ -545,20 +545,21 @@ lookupExactOrOrig_base rdr_name
     cvtEither (Left e)    = ExactOrOrigError e
     cvtEither (Right gre) = FoundExactOrOrig gre
 
--- | Look up a local original name, including a synonym lifted from a field or signature.
--- A reified field or signature can refer to a synonym from an earlier declaration
--- group. The renamer removes its GRE to keep it out of source lookup and exports.
+-- | Look up a local original name, including a private lifted family or
+-- synonym from an earlier declaration group. A reified declaration from an
+-- earlier group can refer to it by exact original name even though the renamer
+-- removes its GRE to keep it out of source lookup and exports.
 lookupLocalOrigGRE :: Name -> RnM (Either NotInScopeError GlobalRdrElt)
 lookupLocalOrigGRE name = do
   exact <- lookupLocalExactGRE name
   case exact of
     Left NoExactName{}
       | any (`isPrefixOf` occNameString (nameOccName name))
-            [ "$signature-lambda:", "$signature-sum:", "$signature-case:"
+            [ "$lambda:", "$case:", "$signature-lambda:", "$signature-sum:", "$signature-case:"
             , "$field-lambda:", "$field-sum:", "$field-case:" ] -> do
         env <- getGblEnv
         return $ case lookupNameEnv (tcg_type_env env) name of
-          Just thing@(ATyCon tc) | isTypeSynonymTyCon tc ->
+          Just thing@(ATyCon tc) | isTypeSynonymTyCon tc || isFamilyTyCon tc ->
             Right (mkExactGRE name (tyThingGREInfo thing))
           _ -> exact
     _ -> return exact

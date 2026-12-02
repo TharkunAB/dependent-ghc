@@ -195,12 +195,12 @@ import GHC.Types.Id.Info ( IdDetails(SourceTableId, WithheldBodyId) )
 import GHC.Types.InlinePragma ( InlineSpec(NoInline), neverInlinePragma, setInlinePragmaSpec )
 import GHC.Types.Name.Env
 import GHC.Types.Name.Reader
-import GHC.Types.Name.Set (NameSet, mkNameSet, unionNameSet, emptyNameSet, isEmptyNameSet, elemNameSet, extendNameSet)
+import GHC.Types.Name.Set (NameSet, mkNameSet, unionNameSet, unionNameSets, unitNameSet, emptyNameSet, isEmptyNameSet, elemNameSet, extendNameSet)
 import GHC.Types.Var
 import GHC.Types.Var.Set
 import GHC.Types.Name
 import GHC.Data.Pair (pFst, pSnd)
-import GHC.Types.Error (mkPlainError, getErrorMessages)
+import GHC.Types.Error (errMsgDiagnostic, errorsFound, getErrorMessages, mkPlainError)
 import GHC.Types.TypeEnv (TypeEnv, lookupTypeEnv)
 import GHC.Types.Var.Env
 import GHC.Types.Basic
@@ -4356,7 +4356,33 @@ tcTermAppInType mode rn_ty exp_kind
              else if isSourceFamilyName name
                then dispatch_source_family loc rdr name
                else tc_app_ty_generic mode rn_ty exp_kind
+      | TypeLevel <- mode_tyki mode
+      , L _ (XHsType (HsTypeLambdaQuoteRn binders body)) <- ignoreParens hs_fun_ty
+      , Just val_args <- hsValArgsOnly hs_args
+      , not (null val_args)
+      = tc_applied_type_lambda binders body val_args
       | otherwise = tc_app_ty_generic mode rn_ty exp_kind
+
+    -- See Note [Beta-reducing applied type lambdas on closed-evaluation failure].
+    tc_applied_type_lambda binders body val_args = do
+      (mb_res, errs) <- tryTc (captureConstraints (tc_app_ty_generic mode rn_ty exp_kind))
+      case mb_res of
+        Just (ty, wanted) | not (errorsFound errs) -> do
+          emitConstraints wanted
+          addMessages errs
+          pure ty
+        _ | any (is_closed_eval_msg . errMsgDiagnostic) (getErrorMessages errs) -> do
+            enabled <- xoptM LangExt.DependentTypes
+            level <- getThLevel
+            case (enabled, level) of
+              (True, Comp) -> tcBetaAppliedTypeLambda mode binders body val_args exp_kind
+              _            -> addMessages errs >> failM
+        _ -> addMessages errs >> failM
+      where
+        is_closed_eval_msg (TcRnMessageWithInfo _ (TcRnMessageDetailed _ msg)) = is_closed_eval_msg msg
+        is_closed_eval_msg TcRnClosedTypeEval{} = True
+        is_closed_eval_msg TcRnNoSourceTable{}  = True
+        is_closed_eval_msg _                    = False
 
     -- Stage 2-4 on a resolved T:f family head.
     dispatch_source_family loc rdr name = do
@@ -9011,6 +9037,181 @@ tcSomeTypeInHsType mode rn_ty sigma_nm dom_hs lam_loc bndr body_hs exp_kind = do
           uniq <- getUniqueM
           fn   <- mk_g ("$some$" ++ show uniq)
           pure (Nothing, fn, fn, fn)
+
+{- Note [Beta-reducing applied type lambdas on closed-evaluation failure]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A promoted operator section such as `(+ 1) (2 :: Nat)` desugars during renaming
+to an applied type lambda `(\_section -> _section + 1) (2 :: Nat)`. When `+` is
+a closed-only class method (`Prelude.+` at `Nat`), lifting `\_section -> _section + 1`
+into a standalone closed type family fails with `TcRnClosedTypeEval` because
+`_section` is a rigid type variable inside the family equation.
+
+When typechecking a direct application of a `HsTypeLambdaQuoteRn` fails with
+`TcRnClosedTypeEval` or `TcRnNoSourceTable` under `-XDependentTypes` at compile
+level, `tcBetaAppliedTypeLambda` falls back to beta-reducing the supplied value
+arguments into the lambda body (preserving binder kind annotations and checking
+unused arguments) and re-checking the reduced type. Because this fallback runs
+only after the normal lifted path fails with a closed-evaluation error, all
+open lambdas, reified `$lambda:` families, and non-closed-eval diagnostics stay
+unchanged.
+-}
+
+-- | Beta-reduce a directly applied post-renaming type lambda after lifting
+-- fails with a closed-evaluation error.
+-- See Note [Beta-reducing applied type lambdas on closed-evaluation failure].
+tcBetaAppliedTypeLambda
+  :: TcTyMode -> [LHsTyVarBndr () GhcRn] -> LHsType GhcRn -> [LHsType GhcRn]
+  -> ExpKind -> TcM TcType
+tcBetaAppliedTypeLambda mode binders0 body0 val_args exp_kind = do
+  let (all_bndrs, inner_body) = coalesce binders0 body0
+      n = min (length all_bndrs) (length val_args)
+      (used_bndrs, rest_bndrs) = splitAt n all_bndrs
+      (used_args, extra_args)  = splitAt n val_args
+      used_names = mapMaybe hsLTyVarName used_bndrs
+  unless (equalLength used_bndrs used_names) $ failWithTc TcRnTypeLambdaContext
+  let wrapped_args = zipWith wrap_arg used_bndrs used_args
+      sub = mkNameEnv (zip used_names wrapped_args)
+      (used_set, body') = substHsTypeRn sub inner_body
+  forM_ (zip used_names wrapped_args) $ \(nm, arg') ->
+    unless (nm `elemNameSet` used_set) $
+      void (tc_infer_lhs_type mode arg')
+  let head_ty = case rest_bndrs of
+        [] -> body'
+        _  -> L (getLoc body') (XHsType (HsTypeLambdaQuoteRn rest_bndrs body'))
+      beta_ty = foldl' (\f a -> L (combineSrcSpansA (getLoc f) (getLoc a)) (HsAppTy noExtField f a))
+                       head_ty extra_args
+  tcLHsType mode beta_ty exp_kind
+  where
+    coalesce bs (L _ (HsParTy _ inner)) = coalesce bs inner
+    coalesce bs (L _ (XHsType (HsTypeLambdaQuoteRn more inner))) = coalesce (bs ++ more) inner
+    coalesce bs b = (bs, b)
+
+    wrap_arg (L _ (HsTvb _ () _ (HsBndrKind _ hs_k))) arg =
+      L (getLoc arg) (HsParTy noAnn (L (getLoc arg) (HsKindSig noAnn arg hs_k)))
+    wrap_arg _ arg =
+      L (getLoc arg) (HsParTy noAnn arg)
+
+-- | Capture-avoiding substitution of renamed type-lambda binders, also
+-- returning the set of binder names that occurred free in the body.
+substHsTypeRn :: NameEnv (LHsType GhcRn) -> LHsType GhcRn -> (NameSet, LHsType GhcRn)
+substHsTypeRn = go
+  where
+    go_list sub ts =
+      let (us, ts') = unzip (map (go sub) ts)
+      in (unionNameSets us, ts')
+
+    go_bndr :: NameEnv (LHsType GhcRn) -> LHsTyVarBndr flg GhcRn
+            -> (NameSet, LHsTyVarBndr flg GhcRn)
+    go_bndr sub (L lb (HsTvb x flg bv (HsBndrKind xk k))) =
+      let (u, k') = go sub k
+      in (u, L lb (HsTvb x flg bv (HsBndrKind xk k')))
+    go_bndr _ bndr = (emptyNameSet, bndr)
+
+    go_bndrs :: NameEnv (LHsType GhcRn) -> [LHsTyVarBndr flg GhcRn]
+             -> (NameSet, [LHsTyVarBndr flg GhcRn])
+    go_bndrs _ [] = (emptyNameSet, [])
+    go_bndrs sub (b : bs) =
+      let (u1, b') = go_bndr sub b
+          sub' = maybe sub (delFromNameEnv sub) (hsLTyVarName b)
+          (u2, bs') = go_bndrs sub' bs
+      in (u1 `unionNameSet` u2, b' : bs')
+
+    go_maybe _   Nothing  = (emptyNameSet, Nothing)
+    go_maybe sub (Just t) = let (u, t') = go sub t in (u, Just t')
+
+    go_tele sub (HsForAllVis x mb_ma bs) =
+      let (u1, mb_ma') = go_maybe sub mb_ma
+          (u2, bs')    = go_bndrs sub bs
+      in (u1 `unionNameSet` u2, HsForAllVis x mb_ma' bs')
+    go_tele sub (HsForAllInvis x mb_ma bs) =
+      let (u1, mb_ma') = go_maybe sub mb_ma
+          (u2, bs')    = go_bndrs sub bs
+      in (u1 `unionNameSet` u2, HsForAllInvis x mb_ma' bs')
+
+    go_arr sub (HsModifiedFunArr x mods arr) =
+      let go_mod (L lm (HsModifier xm m)) = let (u, m') = go sub m in (u, L lm (HsModifier xm m'))
+          (us, mods') = unzip (map go_mod mods)
+      in (unionNameSets us, HsModifiedFunArr x mods' arr)
+
+    go sub lt@(L l ty)
+      | isEmptyNameEnv sub = (emptyNameSet, lt)
+      | otherwise = case ty of
+          HsTyVar _ NotPromoted (L _ (WithUserRdr _ nm))
+            | Just rep <- lookupNameEnv sub nm -> (unitNameSet nm, rep)
+          HsParTy ann t -> let (u, t') = go sub t in (u, L l (HsParTy ann t'))
+          HsKindSig ann t k ->
+            let (u1, t') = go sub t; (u2, k') = go sub k
+            in (u1 `unionNameSet` u2, L l (HsKindSig ann t' k'))
+          HsAppTy x f a ->
+            let (u1, f') = go sub f; (u2, a') = go sub a
+            in (u1 `unionNameSet` u2, L l (HsAppTy x f' a'))
+          HsAppKindTy x f k ->
+            let (u1, f') = go sub f; (u2, k') = go sub k
+            in (u1 `unionNameSet` u2, L l (HsAppKindTy x f' k'))
+          HsFunTy x arr a r ->
+            let (u0, arr') = go_arr sub arr; (u1, a') = go sub a; (u2, r') = go sub r
+            in (unionNameSets [u0, u1, u2], L l (HsFunTy x arr' a' r'))
+          HsOpTy x a op b ->
+            let (u1, a') = go sub a; (u2, op') = go sub op; (u3, b') = go sub b
+            in (unionNameSets [u1, u2, u3], L l (HsOpTy x a' op' b'))
+          HsListTy ann t -> let (u, t') = go sub t in (u, L l (HsListTy ann t'))
+          HsTupleTy ann s ts -> let (u, ts') = go_list sub ts in (u, L l (HsTupleTy ann s ts'))
+          HsSumTy ann ts -> let (u, ts') = go_list sub ts in (u, L l (HsSumTy ann ts'))
+          HsExplicitListTy x p ts -> let (u, ts') = go_list sub ts in (u, L l (HsExplicitListTy x p ts'))
+          HsExplicitTupleTy x p ts -> let (u, ts') = go_list sub ts in (u, L l (HsExplicitTupleTy x p ts'))
+          HsDocTy x t d -> let (u, t') = go sub t in (u, L l (HsDocTy x t' d))
+          HsIParamTy x n t -> let (u, t') = go sub t in (u, L l (HsIParamTy x n t'))
+          HsQualTy x (L lc (HsContext an cs)) b ->
+            let (u1, cs') = go_list sub cs; (u2, b') = go sub b
+            in (u1 `unionNameSet` u2, L l (HsQualTy x (L lc (HsContext an cs')) b'))
+          HsForAllTy x tele b ->
+            let (u1, tele') = go_tele sub tele
+                sub' = delListFromNameEnv sub (hsForAllTelescopeNames tele)
+                (u2, b') = go sub' b
+            in (u1 `unionNameSet` u2, L l (HsForAllTy x tele' b'))
+          HsForEachTy x bs b ->
+            let (u1, bs') = go_bndrs sub bs
+                sub' = delListFromNameEnv sub (mapMaybe hsLTyVarName bs)
+                (u2, b') = go sub' b
+            in (u1 `unionNameSet` u2, L l (HsForEachTy x bs' b'))
+          HsSpliceTy (HsUntypedSpliceTop m t) s ->
+            let (u, t') = go sub t in (u, L l (HsSpliceTy (HsUntypedSpliceTop m t') s))
+          XHsType ext -> case ext of
+            HsTypeLambdaQuoteRn bs b ->
+              let (u1, bs') = go_bndrs sub bs
+                  sub' = delListFromNameEnv sub (mapMaybe hsLTyVarName bs)
+                  (u2, b') = go sub' b
+              in (u1 `unionNameSet` u2, L l (XHsType (HsTypeLambdaQuoteRn bs' b')))
+            HsTypeLambdaCheckRn bs b h ->
+              let (u1, bs') = go_bndrs sub bs
+                  sub' = delListFromNameEnv sub (mapMaybe hsLTyVarName bs)
+                  (u2, b') = go sub' b
+                  (u3, h') = go sub h
+              in (unionNameSets [u1, u2, u3], L l (XHsType (HsTypeLambdaCheckRn bs' b' h')))
+            HsTypeCaseRn scrut rows ->
+              let (u0, scrut') = go sub scrut
+                  go_row (ns, p, r) =
+                    let (ur, r') = go (delListFromNameEnv sub ns) r
+                    in (ur, (ns, p, r'))
+                  (us, rows') = unzip (map go_row rows)
+              in (unionNameSets (u0 : us), L l (XHsType (HsTypeCaseRn scrut' rows')))
+            HsTypeLetRn src b@(L _ nm) r body ->
+              let (u1, r') = go sub r
+                  (u2, body') = go (delFromNameEnv sub nm) body
+              in (u1 `unionNameSet` u2, L l (XHsType (HsTypeLetRn src b r' body')))
+            HsTypeExistsRn flg b body ->
+              let (u1, b') = go_bndr sub b
+                  sub' = maybe sub (delFromNameEnv sub) (hsLTyVarName b)
+                  (u2, body') = go sub' body
+              in (u1 `unionNameSet` u2, L l (XHsType (HsTypeExistsRn flg b' body')))
+            HsTypeCaseAliasRn info body ->
+              let (u, body') = go sub body
+              in (u, L l (XHsType (HsTypeCaseAliasRn info body')))
+            HsTypeLetProductCheckRn c n r ->
+              let (u, r') = go sub r
+              in (u, L l (XHsType (HsTypeLetProductCheckRn c n r')))
+            _ -> (emptyNameSet, lt)
+          _ -> (emptyNameSet, lt)
 
 -- | Lower a post-renaming type lambda ('HsTypeLambdaQuoteRn' or
 -- 'HsTypeLambdaCheckRn') into a synthesized closed type family (and wrapper
