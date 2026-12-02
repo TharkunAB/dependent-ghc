@@ -499,9 +499,12 @@ mkIface_ hsc_env
       maybe False mi_has_dep_constructs <$> lookupIfaceByModuleHsc hsc_env mod
     let has_existential = any decl_has_existential decls || any rule_has_existential iface_rules
         has_depfun_unfold = any has_special_depfun_unfold decls
+        -- Ordinary user RULES (all_rule_heads / sourceRuleHeadsField) do not
+        -- make a module dependently typed; gating mi_has_dep_constructs on
+        -- them would set the flag on base/Prelude and defeat ordinary-Haskell
+        -- fast paths in every downstream module.
         has_dep_constructs = has_existential
                           || has_depfun_unfold
-                          || not (null all_rule_heads)
                           || any decl_has_dep decls
                           || any rule_has_dep iface_rules
                           || direct_dep_has_dep

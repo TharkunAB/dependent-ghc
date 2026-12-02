@@ -2071,9 +2071,11 @@ hscSimplifyWithPluginMutations mb_mut_ref plugins ds_result = do
             let src = nameSrcSpan (idName b)
             in if isGoodSrcSpan src then src else module_loc
       -- See Note [Timing the native dependent passes]
-      native <- withTiming (hsc_logger hsc_env)
-                  (text "Native dependent check" <+> brackets (ppr (mg_module ds_result))) (const ()) $
-                checkNativeDependentModule hsc_env_with_plugins (mg_binds ds_result) (mg_rules ds_result) (mg_tcs ds_result)
+      native <- if mg_has_dep_constructs ds_result || hasActiveCorePlugins hsc_env_with_plugins
+                then withTiming (hsc_logger hsc_env)
+                       (text "Native dependent check" <+> brackets (ppr (mg_module ds_result))) (const ()) $
+                     checkNativeDependentModule hsc_env_with_plugins (mg_binds ds_result) (mg_rules ds_result) (mg_tcs ds_result)
+                else pure False
       -- See Note [Private dictionary programs].
       if native && hasScopedDictionaryProgram (mg_binds ds_result)
         then do
@@ -2387,9 +2389,11 @@ hscTidyScopedDictionary = hscTidy
 hscTidy :: HscEnv -> ModGuts -> IO (CgGuts, ModDetails)
 hscTidy hsc_env guts = do
   -- See Note [Timing the native dependent passes]
-  native <- withTiming (hsc_logger hsc_env)
-              (text "Native dependent check" <+> brackets (ppr (mg_module guts))) (const ()) $
-            checkNativeDependentModule hsc_env (mg_binds guts) (mg_rules guts) (mg_tcs guts)
+  native <- if mg_has_dep_constructs guts || hasActiveCorePlugins hsc_env
+            then withTiming (hsc_logger hsc_env)
+                   (text "Native dependent check" <+> brackets (ppr (mg_module guts))) (const ()) $
+                 checkNativeDependentModule hsc_env (mg_binds guts) (mg_rules guts) (mg_tcs guts)
+            else pure False
   let scoped = native && hasScopedDictionaryProgram (mg_binds guts)
       logger   = hsc_logger hsc_env
   let this_mod = mg_module guts

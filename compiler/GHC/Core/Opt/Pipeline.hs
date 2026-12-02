@@ -606,7 +606,7 @@ pluginMutatedBinders before_guts after_guts =
 
 runCorePasses :: Maybe (IORef NameSet) -> SimplCoreMode -> [CoreToDo] -> ModGuts -> CoreM ModGuts
 runCorePasses mb_mut_ref mode passes guts
-  = do { when (mode == OrdinaryCore) $ liftIO $
+  = do { when (mode == OrdinaryCore && mg_has_dep_constructs guts) $ liftIO $
            rejectNativeDependentProgram "the Core optimization pipeline" (mg_binds guts) (mg_rules guts)
        ; foldM do_pass guts passes }
   where
@@ -673,7 +673,7 @@ doCorePassFor mb_mut_ref core_mode pass guts = do
 
   case pass of
     CoreDesugarOpt            -> {-# SCC "DesugarOpt" #-}
-                                 updateBindsAndRulesM (desugarOpt dflags logger (mg_module guts))
+                                 updateBindsAndRulesM (desugarOpt dflags logger (mg_module guts) (mg_has_dep_constructs guts))
 
     CoreDoSimplify opts       -> {-# SCC "Simplify" #-}
                                  liftIOWithCount $ simplifyPgm logger (hsc_unit_env hsc_env) name_ppr_ctx opts guts
@@ -785,9 +785,10 @@ dmdAnal logger before_ww dflags fam_envs rules binds = do
 -- We could call it directly in the desugarer but we implement it as the first
 -- Core-to-Core pass to accomodate Core plugins that want to see Core even
 -- before the first (simple) optimization took place. See #23337
-desugarOpt :: DynFlags -> Logger -> Module -> CoreProgram -> [CoreRule] -> CoreM (CoreProgram,[CoreRule])
-desugarOpt dflags logger mod binds rules = liftIO $ do
-  rejectNativeDependentProgram "simpleOptPgm" binds rules
+desugarOpt :: DynFlags -> Logger -> Module -> Bool -> CoreProgram -> [CoreRule] -> CoreM (CoreProgram,[CoreRule])
+desugarOpt dflags logger mod has_dep binds rules = liftIO $ do
+  when has_dep $
+    rejectNativeDependentProgram "simpleOptPgm" binds rules
   let simpl_opts = initSimpleOpts dflags
   let !(ds_binds, ds_rules_for_imps, occ_anald_binds) = simpleOptPgm simpl_opts mod binds rules
 

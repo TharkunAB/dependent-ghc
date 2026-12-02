@@ -564,7 +564,9 @@ hscGenHardCode hsc_env cgguts mod_loc output_filename = do
             logger = hsc_logger hsc_env
 
         -- See Note [Compiling native dependent modules] in GHC.Driver.Main.Passes.
-        native <- checkNativeDependentModule hsc_env core_binds [] (cg_tycons cgguts)
+        native <- if cg_has_dep_constructs cgguts || hasActiveLatePlugins hsc_env
+                  then checkNativeDependentModule hsc_env core_binds [] (cg_tycons cgguts)
+                  else pure False
         let dflags = hsc_dflags hsc_env
             scoped = native && hasScopedDictionaryProgram core_binds
         when (native && not (backendWritesFiles (backend dflags))) $
@@ -653,7 +655,7 @@ hscGenHardCode hsc_env cgguts mod_loc output_filename = do
         -------------------
         -- PREPARE FOR CODE GENERATION
         -- Do saturation and convert to A-normal form
-        unless native $
+        when (not native && (cg_has_dep_constructs cgguts || hasActiveLatePlugins hsc_env)) $
           rejectNativeDependentProgram "unchecked late-plugin or implicit-binding output" binds_to_prep []
         cp_cfg <- initCorePrepConfigFor native hsc_env
         let prepare = if scoped then corePrepScopedDictionaryPgm else corePrepPgm

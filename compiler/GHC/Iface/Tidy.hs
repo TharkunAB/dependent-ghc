@@ -443,10 +443,15 @@ tidyProgram opts (ModGuts { mg_module           = mod
                           , mg_modBreaks        = modBreaks
                           , mg_boot_exports     = boot_exports
                           , mg_hpc_info         = hpc_info
+                          , mg_has_dep_constructs = has_dep_constructs
                           }) = do
 
   let marked = retainedUserReferences binds
-      mentions_marked = not . isEmptyVarSet . exprSomeFreeVars marked
+      mentions_marked
+        | opt_has_retained_core opts || opt_has_scoped_dict_core opts
+        = not . isEmptyVarSet . exprSomeFreeVars marked
+        | otherwise
+        = const False
   (unfold_env, tidy_occ_env) <- chooseExternalIds opts mod tcs binds imp_rules mentions_marked
   let (trimmed_binds, trimmed_rules) = findExternalRules opts mod binds imp_rules unfold_env mentions_marked
 
@@ -482,7 +487,9 @@ tidyProgram opts (ModGuts { mg_module           = mod
             (ppr rule)
       _ -> pure ()
 
-  local_index_binds <- localiseNativeTopIndices (opt_name_cache opts) trimmed_binds
+  local_index_binds <- if opt_has_retained_core opts
+                         then localiseNativeTopIndices (opt_name_cache opts) trimmed_binds
+                         else pure trimmed_binds
   (tidy_env, tidy_binds) <- tidyTopBinds unfold_env boot_exports tidy_occ_env local_index_binds
 
   -- See Note [Grand plan for static forms] in GHC.Iface.Tidy.StaticPtrTable.
@@ -548,6 +555,7 @@ tidyProgram opts (ModGuts { mg_module           = mod
                  , cg_modBreaks     = modBreaks
                  , cg_spt_entries   = spt_entries
                  , cg_hpc_info      = hpc_info
+                 , cg_has_dep_constructs = has_dep_constructs || opt_has_retained_core opts
                  }
          , ModDetails { md_types            = tidy_type_env
                       , md_rules            = tidy_rules

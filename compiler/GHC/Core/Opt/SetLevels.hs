@@ -1906,7 +1906,9 @@ The domain of the le_lvl_env is the *post-cloned* Ids
 initialEnv :: FloatOutSwitches -> CoreProgram -> LevelEnv
 initialEnv float_lams binds
   = LE { le_switches  = float_lams
-       , le_index_uses = bindsAnnotationVarsWithApps retainedSpineOperandVars binds
+       , le_index_uses = case floatCoreMode float_lams of
+           RetainedCore -> bindsAnnotationVarsWithApps retainedSpineOperandVars binds
+           OrdinaryCore -> emptyVarSet
        , le_ctxt_lvl  = tOP_LEVEL
        , le_lvl_env   = emptyVarEnv
        , le_subst     = mkEmptySubst in_scope_toplvl
