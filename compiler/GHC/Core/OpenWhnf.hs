@@ -29,7 +29,8 @@ import Data.Maybe (isJust, isNothing)
 import GHC.Builtin.PrimOps (PrimOp(..))
 import GHC.Builtin.WiredIn.Prim (charPrimTy, doublePrimTy, floatPrimTy, intPrimTy, wordPrimTy)
 import GHC.Builtin.WiredIn.Types
-  (charDataCon, charTy, mkCharPrimLitTy, mkPromotedPairTy, pairTyCon, tupleDataCon, unboxedUnitDataCon, unboxedUnitTy, unmatchableDataConTy)
+  (charDataCon, charTy, doubleDataCon, floatDataCon, mkCharPrimLitTy, mkPromotedPairTy,
+   pairTyCon, tupleDataCon, unboxedUnitDataCon, unboxedUnitTy, unmatchableDataConTy)
 import GHC.Core.Coercion (coercionLKind, coercionRKind, coercionType, isReflCo, mkNomReflCo, mkSymCo, mkTransCo)
 import GHC.Core.FamInstEnv (emptyFamInstEnvs, reduceTyFamApp_maybe)
 import GHC.Core.Coercion.Axiom (CoAxiomRule(UnbranchedAxiom), Role(Nominal), coAxiomTyCon)
@@ -68,7 +69,7 @@ import GHC.Types.Basic (Boxity(Boxed), IntWithInf, intGtLimit)
 import GHC.Types.Id (dataConWrapUnfolding_maybe, isDataConWorkId_maybe, isDataConWrapId_maybe, isJoinId, isPrimOpId_maybe)
 import GHC.Types.Literal
   ( LitFloatingType(LitDouble, LitFloat), LitNumType(LitNumInt, LitNumWord)
-  , Literal(LitChar, LitFloating, LitNumber), mkLitIntUnchecked )
+  , Literal(LitChar, LitFloating, LitNumber), literalType, mkLitIntUnchecked )
 import GHC.Types.Literal.Floating (litFloatingToHostDouble, litFloatingToHostFloat)
 import GHC.Types.Var (Id, Var, VarBndr(..), eqForAllVis, isCoVar, isId, isTyVar, varType)
 import GHC.Types.Var.Env (VarEnv, delVarEnv, emptyVarEnv, extendVarEnv, extendVarEnvList, lookupVarEnv,
@@ -225,6 +226,12 @@ openReadbackM local_families indexed limit obtain local origin visible expected 
             else lift (throwE (ReadbackOpaque whnf))
         BoxedChar c
           | charTy `eqType` kind -> pure (mkCharLitTy c, used)
+        BoxedData con [] [Suspension _ (Lit lit) _]
+          | Just prim_ty <- boxedFloatingFieldType con
+          , mkTyConApp (dataConTyCon con) [] `eqType` kind
+          , Just value <- openPrimitiveLiteralType lit
+          , typeKind value `eqType` prim_ty ->
+              pure (mkPromotedDataConApp con [value], used)
         BoxedPair first@(Suspension _ x _) second@(Suspension _ y _)
           | Just (con, [ka, kb]) <- splitTyConApp_maybe kind, con == pairTyCon
           , exprType x `eqType` ka, exprType y `eqType` kb -> do
@@ -317,6 +324,14 @@ openPrimitiveLiteralType (LitFloating LitDouble d) =
   Just (LitTy (DoublePrimTyLit (castDoubleToWord64 (litFloatingToHostDouble d))))
 openPrimitiveLiteralType _ = Nothing
 
+-- | Give the primitive field type of a boxed floating-point literal.
+-- See Note [Open primitive literal results].
+boxedFloatingFieldType :: DataCon -> Maybe Type
+boxedFloatingFieldType con
+  | con == floatDataCon  = Just floatPrimTy
+  | con == doubleDataCon = Just doublePrimTy
+  | otherwise            = Nothing
+
 {- Note [Open primitive literal results]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 GHC.Tc.Gen.OpenTypeEval accepts the primitive result kinds for which
@@ -325,6 +340,12 @@ observed type literal to have the expected kind. A boxed result has a
 different representation. Integer literals already have the target
 machine width. Store floating-point literals by their bits to preserve
 the sign of zero, as for explicit source literals.
+
+A boxed Float or Double has a strict primitive field. Observe the field
+before returning BoxedData so that an unknown payload blocks the entire
+observation. Read back the known value as the corresponding boxed source
+literal. This uses the wired-in constructor and needs no source import of
+that constructor, just like a boxed source literal.
 -}
 
 {- Note [Readback of a rigid callback application]
@@ -529,6 +550,14 @@ evaluate local_families indexed limit obtain local record resolve_ty unsolved fi
             payload <- recur (mkSuspension env arg)
             case payload of
               Literal (LitChar c) -> pure (BoxedChar c)
+              _ -> lift (throwE UnsupportedCore)
+        | Just con <- isDataConWorkId_maybe worker
+        , Just prim_ty <- boxedFloatingFieldType con
+        , exprType arg `eqType` prim_ty -> do
+            payload <- recur (mkSuspension env arg)
+            case payload of
+              Literal lit | literalType lit `eqType` prim_ty ->
+                pure (BoxedData con [] [mkSuspension emptyVarEnv (Lit lit)])
               _ -> lift (throwE UnsupportedCore)
       App (App (Var prim_fn) (Type res_ty)) arg
         | Just TagToEnumOp <- isPrimOpId_maybe prim_fn
