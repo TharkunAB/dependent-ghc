@@ -88,7 +88,7 @@ writeField name x = writeFieldWith name (`put_` x)
 
 writeFieldWith :: FieldName -> (WriteBinHandle -> IO ()) -> ExtensibleFields -> IO ExtensibleFields
 writeFieldWith name write fields = do
-  bh <- openBinMem (1024 * 1024)
+  bh <- openBinMem 4096
   write bh
   --
   bd <- handleData bh
