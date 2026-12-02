@@ -13,6 +13,7 @@ module GHC.Iface.Ext.Fields
    -- * Known field names
    , sourceRuleHeadsField
    , typeEvalBodiesField
+   , charTablesField
    )
 where
 
@@ -107,3 +108,9 @@ sourceRuleHeadsField = "ghc.source-rule-heads.v1"
 -- See Note [Type-level evaluation bodies in interfaces] in GHC.Iface.Make.
 typeEvalBodiesField :: FieldName
 typeEvalBodiesField = "ghc.type-eval-bodies.v1"
+
+-- | Extensible interface field storing delta/run-length encoded large unary
+-- Char closed type-family axioms.
+-- See Note [Compact character tables in interfaces] in GHC.Iface.Binary.
+charTablesField :: FieldName
+charTablesField = "ghc.char-tables.v1"

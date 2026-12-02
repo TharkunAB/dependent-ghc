@@ -469,6 +469,9 @@ test('BareTopLevelConstantImported',
 test('OpenTypeEvalO0',
      [only_ways(['normal']), extra_files(['OpenTypeEvalO0Def.hs'])],
      multimod_compile, ['OpenTypeEvalO0', '-v0 -O0 -dcore-lint'])
+test('CharTableCompact',
+     [only_ways(['normal']), extra_files(['CharTableCompactDef.hs'])],
+     multimod_compile, ['CharTableCompact', '-v0 -O0 -dcore-lint'])
 test('VerifiedUserRulesLocal', [only_ways(['normal'])], compile, ['-O2 -dcore-lint'])
 test('VerifiedUserRulesImported',
      [only_ways(['normal']), extra_files(['VerifiedUserRulesImportedDef.hs'])],
