@@ -522,3 +522,41 @@ test('CseListLitFinalCoreRuleFail',
      [only_ways(['normal']), extra_files(['CseListLitFinalCoreRuleProv.hs']),
       grep_errmsg(r'(\[GHC-83605\])', [1])],
      multimod_compile_fail, ['CseListLitFinalCoreRuleFail', '-v0 -O2 -Wno-inline-rule-shadowing'])
+
+for form, macro in [('If', 'IF'), ('Left', 'LEFT'), ('Right', 'RIGHT'),
+                    ('Case', 'CASE'), ('Cases', 'CASES'),
+                    ('OrderedCases', 'ORDERED_CASES')]:
+    test('NativePromotedSugarWrong' + form,
+         [only_ways(['normal']), extra_files(['NativePromotedSugarWrong.hs']),
+          use_specs({'stderr': 'NativePromotedSugarWrong.stderr'}),
+          grep_errmsg(r'(GHC-[0-9]{5})', [1])],
+         multimod_compile_fail, ['NativePromotedSugarWrong', '-DWRONG_' + macro])
+
+test('NativePromotedSugarWrongCaseArity',
+     [only_ways(['normal']), extra_files(['NativePromotedSugarWrong.hs']),
+      grep_errmsg(r'(Type-level lambda-cases alternatives must have the same positive arity\.)', [1])],
+     multimod_compile_fail, ['NativePromotedSugarWrong', '-DWRONG_CASE_ARITY'])
+
+test('NativePromotedSugarDisabled',
+     [only_ways(['normal']),
+      grep_errmsg(r'(NativePromotedSugarDisabled\.hs:4:[0-9]+:|Type-level if requires -XDependentTypes\.)', [1])],
+     compile_fail, [''])
+test('NativePromotedSugarNoLambdaCase',
+     [only_ways(['normal']), grep_errmsg(r'(GHC-[0-9]{5})', [1])],
+     compile_fail, [''])
+
+test('NativePromotedSugarIfSemis',
+     [only_ways(['normal']), grep_errmsg(r'(\[GHC-[0-9]{5}\])', [1])],
+     compile_fail, [''])
+
+for form, macro in [('Range', 'RANGE'), ('Comprehension', 'COMPREHENSION'),
+                    ('NeutralGuard', 'NEUTRAL_GUARD')]:
+    test('NativePromotedListSugarWrong' + form,
+         [only_ways(['normal']), extra_files(['NativePromotedListSugarWrong.hs']),
+          use_specs({'stderr': 'NativePromotedSugarWrong.stderr'}),
+          grep_errmsg(r'(GHC-[0-9]{5})', [1])],
+         multimod_compile_fail, ['NativePromotedListSugarWrong', '-DWRONG_' + macro])
+
+test('NativePromotedNestedComprehensionDefault',
+     [only_ways(['normal']), grep_errmsg(r'(GHC-[0-9]{5})', [1])],
+     compile_fail, [''])

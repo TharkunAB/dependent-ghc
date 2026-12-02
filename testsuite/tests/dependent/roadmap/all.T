@@ -98,7 +98,8 @@ test('RoadmapFunctionPromotionIntConstant', [only_ways(['normal'])], compile, ['
 test('RoadmapFunctionPromotionBrokenImportedConstant', [only_ways(['normal']), extra_files(['RoadmapFunctionPromotionBrokenImportedConstantLib.hs'])], multimod_compile_and_run, ['RoadmapFunctionPromotionBrokenImportedConstant', ''])
 
 # --- promote-syntactic-sugar: Promote syntactic sugar (upstream: pending; this fork: Not implemented)
-# direct type-level syntactic sugar (if, sections, \case, ranges, comprehensions); desugared case works.
+# a direct finite range in a guarded list comprehension
+# Remove the marker when the compiler qualifies the combined example.
 test('RoadmapPromoteSyntacticSugar', [expect_fail, only_ways(['normal'])], compile, [''])
 
 # --- data-family-promotion: Data family promotion (upstream: pending; this fork: Partial)

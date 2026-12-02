@@ -1,12 +1,10 @@
--- Roadmap card promote-syntactic-sugar: direct type-level syntactic sugar (if, sections, \case, ranges, comprehensions).
--- Desired: this module compiles.
--- GHC does not support direct type-level if expressions yet, so the test is marked as expected to fail.
+-- A finite range supplies the input to a guarded list comprehension.
 {-# LANGUAGE DependentTypes, NoListTuplePuns #-}
 module RoadmapPromoteSyntacticSugar where
 
-import Data.Type.Equality ((:~:) (Refl))
+import Data.Type.Equality ((:~:)(Refl))
 
-type Choice = if True then False else True
+type Selected = [b | b <- [False .. True], b]
 
-check :: Choice :~: False
-check = Refl
+onlyTrue :: Selected :~: [True]
+onlyTrue = Refl

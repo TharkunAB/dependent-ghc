@@ -178,3 +178,11 @@ PercentPrint:
 .PHONY: TypeCasePrint
 TypeCasePrint:
 	$(CHECK_EXACT) $(LIBDIR) TypeCasePrint.hs
+
+.PHONY: TypePromotedSugarPrint
+TypePromotedSugarPrint:
+	$(CHECK_EXACT) $(LIBDIR) TypePromotedSugarPrint.hs
+
+.PHONY: TypePromotedListSugarPrint
+TypePromotedListSugarPrint:
+	$(CHECK_EXACT) $(LIBDIR) TypePromotedListSugarPrint.hs

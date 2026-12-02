@@ -510,3 +510,24 @@ test('TotalityIntEqOrd', [only_ways(['normal'])], compile, ['-O0 -fno-code -Werr
 test('TotalityMutualStructuralFastPath', [only_ways(['normal'])], compile, ['-O0 -fno-code -Werror=non-total'])
 test('LooseTypeMapCastKey', [only_ways(['normal'])], compile, ['-O0 -dcore-lint -fno-zap-coercions'])
 test('CseListLitFinalCore', [only_ways(['normal'])], compile, ['-O2'])
+
+# Compile the provider and the consumer in separate one-shot invocations.
+test('NativePromotedSugarOpen',
+     [only_ways(['normal']), extra_files(['NativePromotedSugarOperator.hs'])],
+     multi_compile,
+     [None, [('NativePromotedSugarOperator.hs', '')],
+      '-O0 -dcore-lint -fomit-interface-pragmas -fno-write-if-simplified-core'])
+test('NativePromotedSugarQuote',
+     [req_th, req_interp, req_rts_linker, only_ways(['normal'])],
+     compile, ['-O0 -dcore-lint ' + config.ghc_th_way_flags])
+test('NativePromotedSugarNoDataKinds',
+     [only_ways(['normal']), grep_errmsg(r'^(type Chosen .* = if .*)$', [1])],
+     compile, ['-ddump-parsed'])
+
+test('NativePromotedListSugarQuote',
+     [req_th, req_interp, req_rts_linker, only_ways(['normal'])],
+     compile, ['-O0 -dcore-lint ' + config.ghc_th_way_flags])
+test('NativePromotedListSugarCallback', [only_ways(['normal'])], compile,
+     ['-O0 -dcore-lint'])
+test('NativePromotedNestedComprehension', [only_ways(['normal'])], compile,
+     ['-O0 -dcore-lint'])
