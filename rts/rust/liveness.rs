@@ -11,6 +11,7 @@ const TAG_MASK: usize = 7;
 const BF_EVACUATED: u16 = 1;
 const BF_LARGE: u16 = 2;
 const BF_MARKED: u16 = 8;
+const BF_COMPACT: u16 = 512;
 const BF_NONMOVING: u16 = 1024;
 const IND: u32 = 27;
 const IND_STATIC: u32 = 28;
@@ -44,7 +45,11 @@ struct HeapRange {
 
 // See Note [Block lookup for closure liveness] in sm/GCAux.c.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn ghc_rust_is_alive_large(pointer: *mut u8, range: &HeapRange) -> *mut u8 {
+unsafe extern "C" fn ghc_rust_is_alive_large(
+    pointer: *mut u8,
+    range: &HeapRange,
+    compact_flags: unsafe extern "C" fn(*mut u8) -> *const u16,
+) -> *mut u8 {
     const MEGABLOCK_MASK: usize = (1 << 20) - 1;
     const BLOCK_MASK: usize = (1 << 12) - 1;
     const FLAGS_OFFSET: usize = 46;
@@ -58,7 +63,11 @@ unsafe extern "C" fn ghc_rust_is_alive_large(pointer: *mut u8, range: &HeapRange
         let block_index = (address & MEGABLOCK_MASK & !BLOCK_MASK) >> 12;
         let descriptor = (address & !MEGABLOCK_MASK) + (block_index << 6);
         // The RTS stores the reserved heap range as exposed addresses.
-        core::ptr::with_exposed_provenance(descriptor + FLAGS_OFFSET)
+        let flags: *const u16 = core::ptr::with_exposed_provenance(descriptor + FLAGS_OFFSET);
+        if unsafe { flags.read() } & BF_COMPACT != 0 {
+            return unsafe { compact_flags(closure) };
+        }
+        flags
     };
     let marked = |closure: *mut u8, flags: *const u16| unsafe {
         let block = flags.cast::<u8>().sub(FLAGS_OFFSET);
@@ -87,6 +96,14 @@ unsafe fn follow(
                 return pointer;
             }
             let bits = flags.read();
+            if bits & BF_COMPACT != 0 {
+                // See Note [Compact region liveness] in sm/GCAux.c.
+                return if bits & (BF_NONMOVING | BF_EVACUATED) != 0 {
+                    pointer
+                } else {
+                    null_mut()
+                };
+            }
             if bits & (BF_NONMOVING | BF_EVACUATED) != 0 {
                 return pointer;
             }

@@ -40,7 +40,8 @@
 #if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED)
 GHC_STATIC_ASSERT(TAG_MASK == 7 && offsetof(StgHeader, info) == 0 &&
                   sizeof(((StgInfoTable *)0)->type) == sizeof(uint32_t), "Rust closure layout");
-GHC_STATIC_ASSERT(BF_EVACUATED == 1 && BF_LARGE == 2 && BF_MARKED == 8 && BF_NONMOVING == 1024,
+GHC_STATIC_ASSERT(BF_EVACUATED == 1 && BF_LARGE == 2 && BF_MARKED == 8 &&
+                  BF_COMPACT == 512 && BF_NONMOVING == 1024,
                   "Rust liveness block flags");
 GHC_STATIC_ASSERT(IND == 27 && IND_STATIC == 28 && BLACKHOLE == 38, "Rust indirection types");
 RTS_PRIVATE StgClosure *ghc_rust_is_alive(StgClosure *p, const StgWord16 *(*flags)(StgClosure *),
@@ -58,13 +59,22 @@ RTS_PRIVATE StgClosure *ghc_rust_is_alive(StgClosure *p, const StgWord16 *(*flag
 GHC_STATIC_ASSERT(offsetof(bdescr, start) == 0 && offsetof(bdescr, u.bitmap) == 24 &&
                   offsetof(bdescr, flags) == 46 && offsetof(struct mblock_address_range, begin) == 0 &&
                   offsetof(struct mblock_address_range, end) == sizeof(StgWord), "Rust megablock lookup");
-RTS_PRIVATE StgClosure *ghc_rust_is_alive_large(StgClosure *p, const struct mblock_address_range *range);
+RTS_PRIVATE StgClosure *ghc_rust_is_alive_large(StgClosure *p, const struct mblock_address_range *range,
+    const StgWord16 *(*compact_flags)(StgClosure *));
 #endif
 
 static const StgWord16 *livenessBlockFlags(StgClosure *q)
 {
     ASSERT(LOOKS_LIKE_CLOSURE_PTR(q));
-    return HEAP_ALLOCED_GC(q) ? &Bdescr((P_)q)->flags : NULL;
+    if (!HEAP_ALLOCED_GC(q)) {
+        return NULL;
+    }
+    bdescr *bd = Bdescr((P_)q);
+    if (bd->flags & BF_COMPACT) {
+        // See Note [Compact region liveness].
+        bd = Bdescr((P_)objectGetCompact(q));
+    }
+    return &bd->flags;
 }
 
 static bool livenessMarked(StgClosure *q)
@@ -83,7 +93,7 @@ isAlive(StgClosure *p)
 #endif
 #if defined(RUST_LARGE_LIVENESS)
     if (type_offset == -8 && offsetof(StgInd, indirectee) == 8) {
-        return ghc_rust_is_alive_large(p, &mblock_address_space);
+        return ghc_rust_is_alive_large(p, &mblock_address_space, livenessBlockFlags);
     }
 #endif
     return ghc_rust_is_alive(p, livenessBlockFlags, livenessMarked, type_offset,
