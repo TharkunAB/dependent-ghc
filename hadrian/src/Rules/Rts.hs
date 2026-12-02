@@ -77,6 +77,7 @@ rtsRules = priority 3 $ do
                 , "rts/rust/suspended_calls.rs"
                 , "rts/rust/sweep.rs"
                 , "rts/rust/thread_label.rs"
+                , "rts/rust/tty.rs"
                 , "rts/rust/timeout_queue.rs"
                 , "rts/rust/top_handler.rs"
                 ] rustCfg output
