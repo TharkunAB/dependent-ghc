@@ -922,6 +922,55 @@ plugin to establish. Checks on its kind, endpoints, role, and scope
 do not establish the asserted equality. GHC plugins run as native
 code in the compiler process.
 
+.. _totality-checking-plugins:
+
+Totality-checking plugins
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The ``totalityCheckPlugin`` field of ``Plugin`` is an extension beyond GHC
+Proposal #378 that installs a fallback when GHC's built-in totality checker
+classifies a strongly connected component (SCC) as unknown. GHC always runs its
+built-in coverage, strict-positivity, and size-change termination checks first.
+Plugins never run on SCCs that GHC already verified as ``total``, classified as
+``total assuming TERMINATING``, or classified as definitely ``not total`` (an
+explicit ``PARTIAL`` pragma or an unconditional bottom).
+
+Set ``totalityCheckPlugin`` on ``defaultPlugin``. The field takes the plugin's
+command-line options and returns ``Maybe TotalityCheckPlugin``. When totality
+checking is active for a module (via ``{-# TOTAL #-}``,
+:ghc-flag:`-Wnon-total-bindings`, :ghc-flag:`-Wterminating-pragmas`,
+:ghc-flag:`-ddump-totality`, or :ghc-flag:`-fwrite-totality`), GHC initializes
+each active plugin once, checks unverified SCCs in topological order, and
+always invokes ``totalityPluginStop`` when finished (protected by ``bracket``)::
+
+    data TotalityCheckPlugin = forall s. TotalityCheckPlugin
+      { totalityPluginInit  :: HscEnv -> IO s
+      , totalityPluginCheck :: s -> TotalityCheckCtx -> [TotalityBinding] -> IO TotalityPluginResult
+      , totalityPluginStop  :: s -> IO ()
+      }
+
+The context supplies the current ``HscEnv`` and ``TcGblEnv``, a pure verdict
+lookup ``tcc_lookup_verdict :: Name -> Maybe TotalityVerdict`` covering
+previously classified local SCCs and imported interfaces, and the built-in
+failure reason ``tcc_builtin_reason``.
+
+A plugin returns one of three results:
+
+- ``TotalityPluginTotal prov``: certify the SCC as total under a non-empty
+  provenance label ``prov`` (parallel to ``UnivCo (PluginProv prov)``) and stop
+  consulting later plugins. An empty or whitespace-only label is ignored.
+- ``TotalityPluginNotTotal prov doc``: refute the SCC as definitely
+  ``not total`` with diagnostic ``doc`` and stop consulting later plugins.
+- ``TotalityPluginUnknown``: defer to the next installed plugin, or keep GHC's
+  ``unknown`` verdict if no plugin decides.
+
+Plugin provenance ``PluginTotalityProv`` propagates transitively across local
+and cross-module callers, appears as ``total (plugin [p1, ...])`` in
+:ghc-flag:`-ddump-totality` and interface files, satisfies ``{-# TOTAL #-}``,
+and participates in :ghc-flag:`-ferase-total-proofs` erasure. Recompilation
+tracks active ``totalityCheckPlugin`` modules and their ordered options, just
+like ``typeEvalPlugin``.
+
 .. _source-plugins:
 
 Source plugins

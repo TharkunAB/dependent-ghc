@@ -1365,22 +1365,31 @@ Under :extension:`DependentTypes`, two per-binding pragmas complement
     and checks pattern-match coverage privately without requiring
     :ghc-flag:`-Wincomplete-patterns`. The coverage check also covers record
     updates, and it does not use ``COMPLETE`` pragmas, because GHC does not
-    verify them. GHC classifies each binding into one of three categories:
+    verify them. GHC classifies each binding into one of four categories:
 
-    - ``total``: for total arguments, the binding gives a total result. A
-      function argument is total when it gives total results for total
-      arguments, so ``apply f x = f x`` is total. The check works on the
-      desugared Core of the binding. Its matches must cover every case. It
-      must not call a function that fails, such as ``error``, or use a
-      non-positive datatype, an unsafe primitive operation or a foreign
-      function. Its recursion, including mutual recursion and recursion
-      through local helpers, must pass the size-change termination test of
-      Lee, Jones and Ben-Amram (POPL 2001). A recursive call decreases when
-      an argument is a strict part of a constructor pattern of the caller.
+    - ``total`` (or ``total (plugin [p1, ...])``): for total arguments, the
+      binding gives a total result. A function argument is total when it gives
+      total results for total arguments, so ``apply f x = f x`` is total. The
+      built-in check works on the desugared Core of the binding: its matches
+      must cover every case, it must not call a function that fails (such as
+      ``error``) or use a non-positive datatype, an unsafe primitive operation,
+      or a foreign function, and its recursion (including mutual recursion and
+      recursion through local helpers) must pass the size-change termination
+      test of Lee, Jones and Ben-Amram (POPL 2001). A recursive call decreases
+      when an argument is a strict part of a constructor pattern of the caller.
+      When a ``totalityCheckPlugin`` certifies an SCC (see
+      :ref:`totality-checking-plugins`), the verdict records the plugin's
+      provenance label and propagates it transitively to local and cross-module
+      callers as ``total (plugin [p1, ...])``.
     - ``total assuming TERMINATING (names)``: GHC verified totality assuming
       the listed ``TERMINATING`` bindings (directly or transitively).
-    - ``unknown (<reason>)``: GHC could not verify the binding. The reason
-      names the first cause, such as ``missing cases: B``,
+    - ``not total (<reason>)``: the binding is definitely partial because it
+      carries a ``PARTIAL`` pragma, unconditionally evaluates to bottom
+      (outside a multi-branch case), or was refuted by a
+      ``totalityCheckPlugin`` via ``TotalityPluginNotTotal``.
+    - ``unknown (<reason>)``: GHC could not verify the binding (and no
+      ``totalityCheckPlugin`` certified or refuted it). The reason names the
+      first cause, such as ``missing cases: B``, branch-local
       ``calls ‘error’``, ``recursion does not decrease: ‘f’ -> ‘f’``, or
       ``calls ‘g’, which is not total``, and the source position of the
       call when there is one.
@@ -1419,10 +1428,11 @@ Under :extension:`DependentTypes`, two per-binding pragmas complement
     spines.
 
     GHC erases only bindings that carry a statically verified ``total`` verdict
-    from a ``{-# TOTAL f #-}`` pragma or from a module compiled with
-    :ghc-flag:`-fwrite-totality`. GHC never erases unverified bindings,
-    bindings that rely on ``TERMINATING``, or proofs built with
-    ``unsafeCoerce``.
+    (either core-verified or certified by a ``totalityCheckPlugin``) from a
+    ``{-# TOTAL f #-}`` pragma or from a module compiled with
+    :ghc-flag:`-fwrite-totality`. GHC never erases unverified (``unknown``) or
+    ``not total`` bindings, bindings that rely on ``TERMINATING``, or proofs
+    built with ``unsafeCoerce``.
 
     Fast-and-loose reasoning on finite total inputs (Danielsson, Hughes,
     Jansson, and Gibbons, *Fast and Loose Reasoning is Morally Correct*,
@@ -1444,7 +1454,9 @@ that GHC cannot reduce elaborates to a deterministic equationless closed type
 family (``U:<name>``), so a ``TcPlugin`` can inspect the call (see
 :ref:`type-family-rewriting-with-plugins`). A ``typeEvalPlugin`` can supply
 nominal equality evidence when open type evaluation of an application
-gets stuck (see :ref:`type-evaluation-plugins`). Only active ``latePlugin`` hooks,
+gets stuck (see :ref:`type-evaluation-plugins`). A ``totalityCheckPlugin``
+provides a fallback when GHC's built-in totality checker classifies an SCC as
+``unknown`` (see :ref:`totality-checking-plugins`). Only active ``latePlugin`` hooks,
 profiling, and JavaScript code generation reject native dependent Core.
 
 Three external companion packages provide standard data structures, testing, and
