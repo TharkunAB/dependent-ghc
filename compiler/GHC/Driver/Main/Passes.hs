@@ -2166,10 +2166,12 @@ hscSimplifyWithPluginMutations mb_mut_ref plugins ds_result = do
           let simplified = simpleOptNativeProgram binds
           endPassHscEnvIO hsc_env_with_plugins name_ppr_ctx CoreDesugarOpt simplified rules
           let result = ds_result { mg_binds = simplified }
+              dflags = hsc_dflags hsc_env_with_plugins
               needs_retained_gentle
-                = not (null (finalCoreMappers simplified))
+                = not (gopt Opt_OmitInterfacePragmas dflags)
+                  || not (null (finalCoreMappers simplified))
                   || not (null (mg_insts result))
-                  || (gopt Opt_WriteSourceEquations (hsc_dflags hsc_env_with_plugins)
+                  || (gopt Opt_WriteSourceEquations dflags
                       && hasCheckedSourceClosureCandidates (mg_exports result) simplified)
           case nativeOptLevel (hsc_dflags hsc_env_with_plugins) of
             Just level -> do
@@ -2272,13 +2274,17 @@ See Note [Scoped class selectors in interfaces] in GHC.Iface.Type.
 {- Note [Retained Core in the Gentle simplifier]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 At -O0, hscSimplify' runs one Gentle iteration after native SimpleOpt
-when the module has no local rules, needs Gentle simplification for
-source-equation certification (provisional FinalCoreSourceTable mappers,
-local class instances, or eligible source-closure candidates under
--fwrite-source-equations), and supportsNativeGentle accepts its bindings.
-Modules without those certification needs keep the native SimpleOpt result,
-matching ordinary -O0 compilation. The scan checks retained binders, their
-proofs, and nominal conversions between eligible endpoints.
+when the module has no local rules, supportsNativeGentle accepts its
+bindings, and the module needs Gentle simplification either for
+interface pragmas and unfoldings (-fno-omit-interface-pragmas, including
+-fexpose-all-unfoldings) or for source-equation certification
+(provisional FinalCoreSourceTable mappers, local class instances, or
+eligible source-closure candidates under -fwrite-source-equations).
+Ordinary -O0 runs simpleOptPgm, which splits top-level Rec groups and
+attaches vanilla unfoldings; native SimpleOpt does not attach unfoldings,
+so Gentle supplies them when interface pragmas are kept. Modules without
+these needs keep the native SimpleOpt result. The scan checks retained
+binders, their proofs, and nominal conversions between eligible endpoints.
 See Note [Nominal domains in retained Gentle] in GHC.Core.Dependent.
 The standard -O1 and -O2 schedules also check any local user rules.
 See Note [Compiling native dependent modules].
