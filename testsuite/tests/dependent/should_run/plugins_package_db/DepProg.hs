@@ -2,8 +2,8 @@
 module Main (main) where
 
 import Data.Type.Equality ((:~:) (Refl))
-import Data.Nat.Dependent (Nat(..), eqSize (..), natToInt, plus)
-import Data.Nat.Dependent.Properties (eqSizeRefl, plusZero)
+import Data.Nat.Dependent (Nat(..), eqNat (..), natToInt, plus)
+import Data.Nat.Dependent.Properties (eqNatRefl, plusZero)
 import Prelude (Bool(..), Eq(..), IO, error, pure)
 
 data Ty = TNat | TArr Ty Ty
@@ -37,8 +37,8 @@ substSingle m v = subst (\case { Z -> v; S x -> Var x }) m
 substLaw :: forall g a (v :: Term g a). substSingle (Var Z) v :~: v
 substLaw = Refl
 
-checkNat :: foreach (n :: Nat) -> (plus n Zero :~: n, eqSize n n :~: True)
-checkNat n = (plusZero n, eqSizeRefl n)
+checkNat :: foreach (n :: Nat) -> (plus n Zero :~: n, eqNat n n :~: True)
+checkNat n = (plusZero n, eqNatRefl n)
 
 main :: IO ()
 main = do
