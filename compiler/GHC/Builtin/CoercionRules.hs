@@ -1,6 +1,7 @@
 -- | Built-in rules that can occur in an interface coercion.
 module GHC.Builtin.CoercionRules
   ( builtInCoAxiomRules
+  , boxedPairReconstructionRule
   , proveBoxedPairProjection, proveScopedSigmaClosure, proveScopedLambdaClosure
   , proveScopedLambdaEta
   , proveScopedCaseTree
