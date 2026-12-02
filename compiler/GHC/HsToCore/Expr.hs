@@ -406,6 +406,7 @@ single strict case when body' demands pair_id strictly.
                         restore arg = arg
                   ; canonical <- case canonical_rhs of
                       CheckedSourceLetRhs (Just operand) -> return (restore operand)
+                      UnavailableSourceLetRhs -> failDs
                       _ -> pprPanic "NativeLetAlias: unrecorded proof" (ppr value $$ ppr proof)
                   ; let mb_index
                           | isNativeIndexFunctionId value = nativeIndexFunctionArgIndex canonical

@@ -736,6 +736,7 @@ data XXExprGhcTc
 data SourceLetRhs
   = PendingSourceLetRhs TcEvBinds CoreExpr
   | CheckedSourceLetRhs (Maybe CoreExpr)
+  | UnavailableSourceLetRhs
 
 {- Note [Checked optional let alias]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -751,6 +752,12 @@ evidence and the candidate Core RHS. Zonking reads the committed proof-use
 marker from ebs_needs. It emits CheckedSourceLetRhs with the canonical RHS
 only when that marker is present. The checked node retains no evidence
 reference. This is the same marker that commits source RULE and ABI uses.
+
+Read-only zonking can inspect a binding before its solver evidence is
+complete. In that case an absent marker produces UnavailableSourceLetRhs.
+If inspection needs the proof, desugaring fails so the caller can treat
+the definition as unavailable. Final zonking still makes the committed
+decision from the original evidence state.
 
 Desugar the body once. If the body does not use the proof, emit an ordinary
 lazy let with the ordinary RHS. Do not inspect the canonical RHS in this

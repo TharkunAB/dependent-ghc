@@ -1202,11 +1202,15 @@ zonkExpr (XExpr (NativeLetAlias rhs canonical value proof result_ty body))
         CoEvBindsVar { ebv_needs = ref } -> readTcRef ref
       if proof `elemVarSet` needs
         then CheckedSourceLetRhs . Just <$> zonkCoreExpr rhs
-        else return (CheckedSourceLetRhs Nothing)
+        else do
+          read_only <- lift isReadOnlyFinalZonk
+          return (if read_only then UnavailableSourceLetRhs else CheckedSourceLetRhs Nothing)
     zonk_canonical PendingSourceLetRhs{} =
       panic "NativeLetAlias: pending RHS has immutable evidence"
     zonk_canonical (CheckedSourceLetRhs rhs) =
       CheckedSourceLetRhs <$> traverse zonkCoreExpr rhs
+    zonk_canonical UnavailableSourceLetRhs =
+      return UnavailableSourceLetRhs
 
 zonkExpr e@(XExpr (ConLikeTc {}))
   = return e
