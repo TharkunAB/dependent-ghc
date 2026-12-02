@@ -1695,11 +1695,16 @@ checkValSigLhs lhs@(L l lhs_expr) =
     make_err reason = addFatalError $
       mkPlainErrorMsgEnvelope (locA l) (PsErrInvalidTypeSignature reason lhs)
 
--- | Like 'checkValSigLhs', but also accepts a Proposal #267 class method
--- header (e.g. @bitSize b@ or @f @@b c @@a@) when -XClassMethodHeaders is
--- enabled. Without the extension, reports 'PsErrInvalidTypeSig_ClassMethodHeader'.
-checkValSigLhsWithHeader :: LHsExpr GhcPs -> P (LocatedN RdrName, Maybe [HsClassMethodBndr 'Parsed])
-checkValSigLhsWithHeader lhs@(L l lhs_expr) =
+-- | Like 'checkValSigLhs', but accepts a class method header
+-- (for example @bitSize b@ or @f @@b c @@a@) when @-XClassMethodHeaders@ is
+-- enabled. When @in_cls@ is 'True' and @-XClassMethodHeaders@ is disabled,
+-- report 'PsErrInvalidTypeSig_ClassMethodHeader'. Outside a class body, fall
+-- back to 'checkValSigLhs' so top-level and local signatures keep the standard
+-- invalid type signature error.
+checkValSigLhsWithHeader :: Bool
+                         -> LHsExpr GhcPs
+                         -> P (LocatedN RdrName, Maybe [HsClassMethodBndr 'Parsed])
+checkValSigLhsWithHeader in_cls lhs@(L l lhs_expr) =
   case lhs_expr of
     HsVar _ lrdr -> do { v <- checkValSigLhs (L l (HsVar noExtField lrdr))
                        ; pure (v, Nothing) }
@@ -1711,9 +1716,11 @@ checkValSigLhsWithHeader lhs@(L l lhs_expr) =
             enabled <- getBit ClassMethodHeadersBit
             if enabled
               then pure (lrdr, Just bndrs)
-              else addFatalError $
-                mkPlainErrorMsgEnvelope (locA l)
-                  (PsErrInvalidTypeSignature PsErrInvalidTypeSig_ClassMethodHeader lhs)
+              else if in_cls
+                then addFatalError $
+                  mkPlainErrorMsgEnvelope (locA l)
+                    (PsErrInvalidTypeSignature PsErrInvalidTypeSig_ClassMethodHeader lhs)
+                else do { v' <- checkValSigLhs lhs; pure (v', Nothing) }
       _ -> do { v <- checkValSigLhs lhs; pure (v, Nothing) }
   where
     reserved_heads =
