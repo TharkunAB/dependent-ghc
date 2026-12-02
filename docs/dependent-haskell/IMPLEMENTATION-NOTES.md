@@ -313,10 +313,15 @@ Proposal #378 does not discuss this topic.
     strict fields of both positional retained constructors and dependent
     records when the unpacked worker representation contains no equality or
     coercion fields (`UnpackRetainedCon`, `UnpackRetainedRecord`,
-    `UnpackEqRetained`). Retained `foreach` fields, dependent payload
-    fields that mention earlier retained or telescope binders, and
-    equality-bearing strict fields such as `!(a :~: b)` stay boxed
-    (strictness `!` and `-XStrictData` work; see C1).
+    `UnpackEqRetained`). A payload type can refer to an earlier retained
+    field if it is an ordinary product with index-independent fields and
+    the outer constructor has no post-field telescope. For example,
+    `CountedPayload n` can store an `Int#` in the worker at `-O2`. The
+    pattern match uses the earlier retained binder to reconstruct the
+    `CountedPayload n` value (`UnpackRetainedCon`). Retained `foreach`
+    fields, payloads with index-dependent product fields, payloads that
+    refer to post-field binders, and equality-bearing strict fields such as
+    `!(a :~: b)` stay boxed.
 - **Status:** Implemented (tests `RoadmapDependentSums`,
   `RoadmapDependentSumsBrokenLetDot`, `RoadmapDependentSumsBrokenNestedDot`,
   and `RoadmapDependentSumsBrokenMultiCon`).

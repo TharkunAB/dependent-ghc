@@ -4,8 +4,25 @@
 {-# LANGUAGE TypeOperators #-}
 module Main where
 
+import Control.Exception (ErrorCall, evaluate, try)
 import Data.Proxy (Proxy (..))
 import UnpackRetainedConDefs
+
+{-# NOINLINE readCount #-}
+readCount :: OptionalCount -> (Int, Int)
+readCount (WithCount n payload) = (natToInt n, payloadCount payload)
+readCount (NoCount n) = (natToInt n, 0)
+
+{-# NOINLINE readBoxedCount #-}
+readBoxedCount :: BoxedCount -> (Int, Int)
+readBoxedCount (BoxedCount n payload) = (natToInt n, payloadCount payload)
+
+throws :: IO a -> IO Bool
+throws action = do
+  result <- try (action >> pure ()) :: IO (Either ErrorCall ())
+  pure $ case result of
+    Left _   -> True
+    Right () -> False
 
 main :: IO ()
 main = do
@@ -32,3 +49,9 @@ main = do
       , MkIndexedUnpack _ () x3 (w, z)
       , MkTeleUnpack _ () x4 Proxy ) ->
         print (natToInt n1 + x1 + x2 + u + v + x3 + w + z + x4)
+  print ( readCount (WithCount n2 (CountedPayload 80))
+        , readBoxedCount (BoxedCount n2 (CountedPayload 80))
+        , readCount (NoCount n2) )
+  unpackedDemand <- throws (evaluate (WithCount n2 (error "unpacked payload")))
+  boxedDemand <- throws (evaluate (BoxedCount n2 (error "boxed payload")))
+  print (unpackedDemand, boxedDemand)
