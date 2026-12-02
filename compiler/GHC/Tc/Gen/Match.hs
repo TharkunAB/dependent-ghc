@@ -655,15 +655,17 @@ splitInteriorForAllMatches arity ty group@(MG { mg_alts = L loc rows, mg_ext = e
       BangPat _ inner    -> pat_vars inner
       SigPat _ inner _   -> pat_vars inner
       AsPat _ (L _ nm) inner -> nm : pat_vars inner
+      XPat (HsPatExpanded _ inner) -> pat_vars (noLocA inner)
       VarPat _ (L _ nm)  -> [nm]
       ConPat { pat_args = PrefixCon _ subs } -> concatMap pat_vars subs
       _ -> []
 
-    strip_w (L _ (ParPat _ p))   = strip_w p
-    strip_w (L _ (BangPat _ p))  = strip_w p
-    strip_w (L _ (SigPat _ p _)) = strip_w p
-    strip_w (L _ (AsPat _ _ p))  = strip_w p
-    strip_w p                    = p
+    strip_w (L _ (ParPat _ p))             = strip_w p
+    strip_w (L _ (BangPat _ p))            = strip_w p
+    strip_w (L _ (SigPat _ p _))           = strip_w p
+    strip_w (L _ (AsPat _ _ p))            = strip_w p
+    strip_w (L loc (XPat (HsPatExpanded _ p))) = strip_w (retainedConPat (L loc p))
+    strip_w p                              = p
 
 -- | Check source patterns against an expected retained function telescope.
 -- See Note [Checked retained lambdas].
@@ -2632,7 +2634,8 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
                      | let col_cvs = [cv | (c, (_, cv)) <- cvs, c == col]
                      , not (null col_cvs)
                      -> let skol = PatSkol (RealDataCon first_con) (m_ctxt match)
-                        in if col == fst (last cvs)
+                        in setSrcSpanA match_loc $
+                           if col == fst (last cvs)
                              then do
                                (eb, r) <- withRetainedRowGivens skol col_cvs rt_plan arg_cos act
                                updTcRef ev_binds_ref ((last col_cvs, eb) :)
