@@ -139,7 +139,9 @@ runRewrite :: Bool -> CtLoc -> CtFlavour -> EqRel -> RewriteM a -> TcS (a, CoHol
 runRewrite allow_type_eval loc flav eq_rel thing_inside
   = do { dflags <- getDynFlags
        ; type_eval_plugins <- if allow_type_eval && xopt LangExt.DependentTypes dflags
-                              then wrapTcS TcM.getTypeEvalPlugins
+                              then do { -- Inspect the list here to avoid a projection thunk.
+                                        !plugins <- wrapTcS TcM.getTypeEvalPlugins
+                                      ; pure plugins }
                               else pure []
        ; let coercion_policy = case type_eval_plugins of
                [] | gopt Opt_ZapCoercions dflags -> ZapRewriteCoercions
