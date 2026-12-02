@@ -19,6 +19,7 @@ module GHC.Driver.Plugins (
     , defaultInstallCoreToDos
     , defaultTcPlugin
     , defaultTypeEvalPlugin
+    , defaultTotalityCheckPlugin
     , defaultDefaultingPlugin
     , defaultDriverPlugin
     , defaultLatePlugin
@@ -59,6 +60,11 @@ module GHC.Driver.Plugins (
       -- type-family application.
     , TypeEvalPlugin(..), TypeEvalCtx(..), TypeEvalResult(..), TypeEvalStep
     , TypeEvalPluginHook
+      -- ** Totality-checking plugins
+      -- | Totality-checking plugins provide a fallback when GHC's built-in
+      -- totality checker cannot verify a strongly connected component.
+    , TotalityCheckPlugin(..), TotalityCheckCtx(..), TotalityBinding(..)
+    , TotalityPluginResult(..), TotalityCheckPluginHook
       -- ** Source plugins
       -- | GHC offers a number of points where plugins can access and modify its
       -- front-end (\"source\") representation. These include:
@@ -109,7 +115,9 @@ import GHC.Parser.Errors.Types (PsWarning, PsError)
 import qualified GHC.Tc.Types
 import GHC.Tc.Types
   ( TcGblEnv, IfM, TcM, tcg_rn_decls, tcg_rn_exports
-  , TypeEvalPlugin(..), TypeEvalCtx(..), TypeEvalResult(..), TypeEvalStep )
+  , TypeEvalPlugin(..), TypeEvalCtx(..), TypeEvalResult(..), TypeEvalStep
+  , TotalityCheckPlugin(..), TotalityCheckCtx(..), TotalityBinding(..)
+  , TotalityPluginResult(..) )
 import GHC.Tc.Errors.Hole.Plugin ( HoleFitPluginR )
 
 import GHC.Core.Opt.Monad ( CoreM )
@@ -176,6 +184,10 @@ data Plugin = Plugin {
   , typeEvalPlugin :: TypeEvalPluginHook
     -- ^ An optional fallback for a stuck, saturated type-family application.
     -- See Note [Type-evaluation plugins] in GHC.Tc.Gen.OpenTypeEval.
+  , totalityCheckPlugin :: TotalityCheckPluginHook
+    -- ^ An optional fallback for certifying or refuting SCCs that GHC's
+    -- built-in totality checker classifies as unknown.
+    -- See Note [Totality-checking plugins] in GHC.Tc.Gen.Totality.
   , defaultingPlugin :: DefaultingPlugin
     -- ^ An optional defaulting plugin, which may specify the
     -- additional type-defaulting rules.
@@ -301,6 +313,7 @@ instance Monoid PluginRecompile where
 type CorePlugin = [CommandLineOption] -> [CoreToDo] -> CoreM [CoreToDo]
 type TcPlugin = [CommandLineOption] -> Maybe GHC.Tc.Types.TcPlugin
 type TypeEvalPluginHook = [CommandLineOption] -> Maybe TypeEvalPlugin
+type TotalityCheckPluginHook = [CommandLineOption] -> Maybe TotalityCheckPlugin
 type DefaultingPlugin = [CommandLineOption] -> Maybe GHC.Tc.Types.DefaultingPlugin
 type HoleFitPlugin = [CommandLineOption] -> Maybe HoleFitPluginR
 type LatePlugin = HscEnv -> [CommandLineOption] -> (CgGuts, CostCentreState) -> IO (CgGuts, CostCentreState)
@@ -327,6 +340,11 @@ defaultTcPlugin _ = Nothing
 defaultTypeEvalPlugin :: TypeEvalPluginHook
 defaultTypeEvalPlugin _ = Nothing
 {-# NOINLINE defaultTypeEvalPlugin #-}
+
+-- | Default 'totalityCheckPlugin' hook that installs no totality-checking plugin.
+defaultTotalityCheckPlugin :: TotalityCheckPluginHook
+defaultTotalityCheckPlugin _ = Nothing
+{-# NOINLINE defaultTotalityCheckPlugin #-}
 
 -- | Default 'defaultingPlugin' hook that installs no defaulting plugin.
 defaultDefaultingPlugin :: DefaultingPlugin
@@ -382,6 +400,7 @@ defaultPlugin = Plugin {
         installCoreToDos      = defaultInstallCoreToDos
       , tcPlugin              = defaultTcPlugin
       , typeEvalPlugin        = defaultTypeEvalPlugin
+      , totalityCheckPlugin   = defaultTotalityCheckPlugin
       , defaultingPlugin      = defaultDefaultingPlugin
       , holeFitPlugin         = const Nothing
       , driverPlugin          = defaultDriverPlugin
@@ -432,7 +451,7 @@ hasActiveCorePlugins = hasActivePluginHook hasDefaultCorePlugin
 hasActiveLatePlugins :: HscEnv -> Bool
 hasActiveLatePlugins = hasActivePluginHook hasDefaultLatePlugin
 
--- | Return 'True' when a 'Plugin' keeps all eleven non-hole hooks from
+-- | Return 'True' when a 'Plugin' keeps all twelve non-hole hooks from
 -- 'defaultPlugin', overriding at most 'holeFitPlugin' and 'pluginRecompile'.
 -- See Note [Plugin hooks and Dependent Haskell pipelines].
 isHoleFitOnlyPlugin :: Plugin -> Bool
@@ -440,6 +459,7 @@ isHoleFitOnlyPlugin p =
      hasDefaultCorePlugin p
   && samePluginHook (tcPlugin p)              defaultTcPlugin
   && samePluginHook (typeEvalPlugin p)        defaultTypeEvalPlugin
+  && samePluginHook (totalityCheckPlugin p)   defaultTotalityCheckPlugin
   && samePluginHook (defaultingPlugin p)      defaultDefaultingPlugin
   && samePluginHook (driverPlugin p)          defaultDriverPlugin
   && hasDefaultLatePlugin p

@@ -105,6 +105,7 @@ import GHC.Driver.DynFlags
   , wopt_set
   )
 import GHC.Driver.Env (HscEnv (..), hscEPS, hscUpdateFlags, hsc_home_unit, hsc_unit_env, hsc_units, hugRulesBelow)
+import GHC.Driver.Plugins (mapPlugins, totalityCheckPlugin)
 import GHC.Hs
 import GHC.HsToCore.Binds (dsEvBinds, dsTopLHsBinds)
 import GHC.HsToCore.Errors.Types (DsMessage (..), ExhaustivityCheckType (..))
@@ -115,7 +116,14 @@ import GHC.HsToCore.Types (DsGblEnv (..))
 import GHC.Tc.Gen.SourceTable (sourceRuleOwners)
 import GHC.Tc.Gen.SizeChange
   ( SctVerdict (..), SizeArg (..), SizePat (..), callGraph, extendedNoContextSct, extendedSct, maxSctGraphs, sizeChange )
-import GHC.Tc.Types (TcGblEnv (..), tcVisibleOrphanMods)
+import GHC.Tc.Types
+  ( TcGblEnv (..)
+  , TotalityCheckCtx (..)
+  , TotalityCheckPlugin (..)
+  , TotalityPluginResult (..)
+  , tcVisibleOrphanMods
+  )
+import qualified GHC.Tc.Types as TcTypes (TotalityBinding (..))
 import GHC.Tc.Types.Evidence (HsWrapper, TcEvBinds)
 import GHC.Tc.Utils.Monad (updGblEnv)
 import GHC.Types.Basic (DoPmc (..), Origin (..), requiresPMC)
@@ -162,6 +170,7 @@ import GHC.Types.Totality
   , TotalityProvenance (..)
   , TotalityVerdict (..)
   , mergeTotalityProv
+  , mkPluginTotalityProv
   )
 import GHC.Types.TyThing (TyThing (..))
 import GHC.Types.TypeEnv (TypeEnv, extendTypeEnv, lookupTypeEnv)
@@ -199,14 +208,15 @@ import GHC.Utils.Panic (GhcException)
 import GHC.Utils.Outputable
 
 import Control.DeepSeq (rnf)
-import Control.Exception (catch, evaluate)
-import Control.Monad (mfilter)
+import Control.Exception (bracket, catch, evaluate)
+import Control.Monad (foldM, mfilter)
 import qualified Data.ByteString.Char8 as BS8
+import Data.Char (isSpace)
 import Data.Data (Data, cast, gmapQ, gmapT)
 import Data.IORef (readIORef)
 import Data.List (sortBy)
 import qualified Data.List as List
-import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
 import Data.Ord (comparing)
 import qualified Data.Semigroup as Semi
 
@@ -832,8 +842,16 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
             nodes    = [ DigraphNode e (tbName tb) (bindingCallees top_set bc)
                        | e@(tb, bc) <- entries ]
             sccs     = stronglyConnCompFromEdgedVerticesUniq nodes
-            status_env = foldl' (classifyUnit ctx) emptyNameEnv sccs
-            results  =
+            raw_plugins = catMaybes (mapPlugins (hsc_plugins hsc_env) totalityCheckPlugin)
+        status_env <-
+          if null raw_plugins
+            then pure (foldl' (classifyUnit ctx) emptyNameEnv sccs)
+            else
+              let imported_verdicts = collectImportedVerdicts entries
+              in withTotalityPlugins hsc_env raw_plugins $ \started ->
+                   foldM (classifyUnitWithPlugins hsc_env tcg_env eps imported_verdicts ctx started)
+                         emptyNameEnv sccs
+        let results  =
               [ (tb, fromMaybe (UnknownTotality UnsupportedBinding) (lookupNameEnv status_env (tbName tb)))
               | tb <- tops
               ]
@@ -2104,6 +2122,191 @@ classifyUnit ctx status_env scc =
   extendNameEnvList status_env (analyseUnit ctx status_env members)
   where
     members = sortBy (\(a, _) (b, _) -> compareTopBinding a b) (flattenSCC scc)
+
+{- Note [Totality-checking plugins]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A totality-checking plugin (installed via the 'totalityCheckPlugin' field of
+'Plugin') provides a fallback for strongly connected components (SCCs) that
+GHC's built-in totality checker classifies as 'UnknownTotality'.
+
+Dispatch invariants:
+
+1. Fallback-only: GHC always runs its built-in coverage, strict positivity,
+   and size-change termination checks first. If every binding in an SCC is
+   already 'Total', 'TotalAssuming', or 'NotTotal' (definite partiality from
+   an explicit PARTIAL pragma or an unconditional bottom), GHC does not call
+   any totality-checking plugin. A plugin never overrides a built-in total
+   verdict or a definite partiality verdict.
+2. Three-way outcome ('TotalityPluginResult'):
+   - 'TotalityPluginTotal prov': certifies the SCC as total under a non-empty,
+     trimmed provenance label @prov@ (parallel to @UnivCo (PluginProv prov)@)
+     and stops the plugin chain. An empty or whitespace-only label is ignored
+     so a plugin cannot forge 'CoreTotalityProv'.
+   - 'TotalityPluginNotTotal prov doc': refutes the SCC as definitely partial
+     ('NotTotal (PluginRefuted prov doc)') and stops the plugin chain.
+   - 'TotalityPluginUnknown': defers to the next installed plugin, or keeps
+     GHC's 'UnknownTotality' verdict if all plugins return unknown.
+3. Transitive provenance and TERMINATING preservation: When a plugin certifies
+   an SCC, GHC merges @mkPluginTotalityProv prov@ with the 'TotalityProvenance'
+   of all upstream local and imported callees. If any upstream callee carries
+   'VerdictTotalAssuming', GHC preserves 'TotalAssuming' so a plugin cannot
+   silently erase an upstream TERMINATING assumption. Subsequent local and
+   cross-module callers inherit 'PluginTotalityProv' transitively through
+   'WalkOut.wo_prov' and interface verdicts ('VerdictTotal !TotalityProvenance').
+4. Exception-safe lifecycle: 'withTotalityPlugins' wraps each plugin's
+   'totalityPluginInit' and 'totalityPluginStop' in 'Control.Exception.bracket'
+   so external solver resources are released even on exceptions.
+5. Zero-cost fast path: When no 'totalityCheckPlugin' is installed, GHC runs
+   the pure 'classifyUnit' fold directly without entering 'IO' per SCC.
+-}
+
+-- | Acquire and release per-module state for all active totality plugins.
+-- See Note [Totality-checking plugins].
+withTotalityPlugins
+  :: HscEnv
+  -> [TotalityCheckPlugin]
+  -> ([TotalityCheckCtx -> [TcTypes.TotalityBinding] -> IO TotalityPluginResult] -> IO a)
+  -> IO a
+withTotalityPlugins _ [] k = k []
+withTotalityPlugins hsc_env (TotalityCheckPlugin init_fn check_fn stop_fn : rest) k =
+  bracket (init_fn hsc_env) stop_fn $ \st ->
+    withTotalityPlugins hsc_env rest $ \rest_checks ->
+      k (check_fn st : rest_checks)
+
+-- | Extract a single 'TotalityVerdict' from an identifier's recorded
+-- 'TotalityInfo', if present.
+idRecordedVerdict :: Id -> Maybe TotalityVerdict
+idRecordedVerdict v = case totalityInfo (idInfo v) of
+  TotalityFun ver       -> Just ver
+  TotalityDefault ver _ -> Just ver
+  TotalityDFun vs       -> combineDFunVerdicts vs
+  TotalityUnchecked     -> Nothing
+  where
+    combineDFunVerdicts [] = Just (VerdictTotal CoreTotalityProv)
+    combineDFunVerdicts vs = go CoreTotalityProv [] vs
+      where
+        go prov [] [] = Just (VerdictTotal prov)
+        go _    ns [] = Just (VerdictTotalAssuming (nubSortNames ns))
+        go prov ns (VerdictTotal p : rest)         = go (mergeTotalityProv prov p) ns rest
+        go prov ns (VerdictTotalAssuming ms : rest) = go prov (ms ++ ns) rest
+        go _    _  (v_bad : _)                     = Just v_bad
+
+-- | Pre-collect recorded verdicts of all free imported identifiers appearing in
+-- desugared module bindings (covering both home-unit and package imports).
+collectImportedVerdicts :: [(TopBinding, BindingCore)] -> NameEnv TotalityVerdict
+collectImportedVerdicts entries = mkNameEnv
+  [ (idName v, ver)
+  | (_, bc) <- entries
+  , (_, rhs) <- bc_pairs bc
+  , v <- exprSomeFreeVarsList isId rhs
+  , Just ver <- [idRecordedVerdict v]
+  ]
+
+-- | Trim leading and trailing whitespace from a plugin provenance label.
+trimPluginProv :: String -> String
+trimPluginProv = dropWhile isSpace . reverse . dropWhile isSpace . reverse
+
+-- | Classify one SCC with fallback dispatch to installed totality plugins.
+-- See Note [Totality-checking plugins].
+classifyUnitWithPlugins
+  :: HscEnv
+  -> TcGblEnv
+  -> ExternalPackageState
+  -> NameEnv TotalityVerdict
+  -> ClassifyCtx
+  -> [TotalityCheckCtx -> [TcTypes.TotalityBinding] -> IO TotalityPluginResult]
+  -> NameEnv TotalityStatus
+  -> SCC (TopBinding, BindingCore)
+  -> IO (NameEnv TotalityStatus)
+classifyUnitWithPlugins hsc_env tcg_env eps imported_verdicts ctx plugins status_env scc = do
+  let members       = sortBy (\(a, _) (b, _) -> compareTopBinding a b) (flattenSCC scc)
+      builtin_pairs = analyseUnit ctx status_env members
+      unknowns      = [ (nm, r) | (nm, UnknownTotality r) <- builtin_pairs ]
+      has_not_total = any (\(_, st) -> case st of { NotTotal _ -> True; _ -> False }) builtin_pairs
+  if null unknowns || has_not_total
+    then pure (extendNameEnvList status_env builtin_pairs)
+    else do
+      let (_, primary_r) = List.minimumBy (comparing (reasonRank . snd)) unknowns
+          lookup_verdict nm
+            | Just st <- lookupNameEnv status_env nm = Just (verdictOf st)
+            | Just ver <- lookupNameEnv imported_verdicts nm = Just ver
+            | Just (AnId v) <- lookupTypeEnv (eps_PTE eps) nm = idRecordedVerdict v
+            | Just (AnId v) <- lookupTypeEnv (tcg_type_env tcg_env) nm = idRecordedVerdict v
+            | otherwise = Nothing
+          plugin_ctx = TotalityCheckCtx
+            { tcc_hsc_env        = hsc_env
+            , tcc_tcg_env        = tcg_env
+            , tcc_lookup_verdict = lookup_verdict
+            , tcc_builtin_reason = (reasonKind primary_r, ppr primary_r)
+            }
+          bindings = sccTotalityBindings members
+      res <- runPlugins plugins plugin_ctx bindings
+      let final_pairs = applyPluginResult members lookup_verdict builtin_pairs res
+      pure (extendNameEnvList status_env final_pairs)
+  where
+    runPlugins [] _ _ = pure TotalityPluginUnknown
+    runPlugins (check_fn : rest) pctx bs = do
+      r <- check_fn pctx bs
+      case r of
+        TotalityPluginUnknown -> runPlugins rest pctx bs
+        TotalityPluginTotal raw_prov
+          | null (trimPluginProv raw_prov) -> runPlugins rest pctx bs
+          | otherwise -> pure (TotalityPluginTotal (trimPluginProv raw_prov))
+        TotalityPluginNotTotal raw_prov msg ->
+          let prov = case trimPluginProv raw_prov of
+                       "" -> "unnamed"
+                       s  -> s
+          in pure (TotalityPluginNotTotal prov msg)
+
+    sccTotalityBindings members = go emptyNameSet members
+      where
+        go _ [] = []
+        go seen ((tb, bc) : rest) =
+          let (seen', here) = go_pairs seen tb (bc_pairs bc)
+          in here ++ go seen' rest
+        go_pairs seen _ [] = (seen, [])
+        go_pairs seen tb ((b, rhs) : ps)
+          | idName b `elemNameSet` seen = go_pairs seen tb ps
+          | otherwise =
+              let (seen', rest') = go_pairs (extendNameSet seen (idName b)) tb ps
+                  binding = TcTypes.TotalityBinding
+                    { TcTypes.tbId          = b
+                    , TcTypes.tbExpr        = rhs
+                    , TcTypes.tbSpan        = tbSpan tb
+                    , TcTypes.tbUserBinding = tbUser tb
+                    }
+              in (seen', binding : rest')
+
+    applyPluginResult _ _ builtin_pairs TotalityPluginUnknown = builtin_pairs
+    applyPluginResult _ _ builtin_pairs (TotalityPluginNotTotal prov msg) =
+      [ (nm, case st of
+               UnknownTotality _ -> NotTotal (PluginRefuted prov msg)
+               other             -> other)
+      | (nm, st) <- builtin_pairs
+      ]
+    applyPluginResult members lookup_verdict builtin_pairs (TotalityPluginTotal prov) =
+      let scc_names = mkNameSet (map (tbName . fst) members)
+          callees =
+            [ idName v
+            | (_, bc) <- members
+            , (_, rhs) <- bc_pairs bc
+            , v <- exprSomeFreeVarsList isId rhs
+            , not (idName v `elemNameSet` scc_names)
+            ]
+          (callee_prov, callee_assumed) = foldl' accum (CoreTotalityProv, []) callees
+          accum (p_acc, a_acc) nm = case lookup_verdict nm of
+            Just (VerdictTotal p)          -> (mergeTotalityProv p_acc p, a_acc)
+            Just (VerdictTotalAssuming []) -> (p_acc, nm : a_acc)
+            Just (VerdictTotalAssuming ns) -> (p_acc, ns ++ a_acc)
+            _                              -> (p_acc, a_acc)
+          new_status
+            | not (null callee_assumed) = TotalAssuming (nubSortNames callee_assumed)
+            | otherwise = Total (mergeTotalityProv (mkPluginTotalityProv prov) callee_prov)
+      in [ (nm, case st of
+                  UnknownTotality _ -> new_status
+                  other             -> other)
+         | (nm, st) <- builtin_pairs
+         ]
 
 -- | The parameters of a node: how many come from the enclosing node, and how
 -- many are its own. See Note [Totality of desugared Core].

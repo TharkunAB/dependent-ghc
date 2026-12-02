@@ -455,21 +455,26 @@ checkPlugins plugins self_recomp = liftIO $ do
 recompPlugins :: Plugins -> IO PluginRecompile
 recompPlugins plugins = mconcat <$> sequence
   (map recomp_loaded (loadedPlugins plugins)
-    ++ map (recomp_one ForceRecompile . epPlugin) (externalPlugins plugins)
-    ++ map (recomp_one ForceRecompile . spPlugin) (staticPlugins plugins))
+    ++ map (recomp_one ForceRecompile ForceRecompile . epPlugin) (externalPlugins plugins)
+    ++ map (recomp_one ForceRecompile ForceRecompile . spPlugin) (staticPlugins plugins))
   where
     recomp_loaded (LoadedPlugin p iface) =
       let plugin_mod = mi_module iface
-          fingerprint = fingerprintStrings
-            ("type-eval-plugin-v1" : unitString (moduleUnit plugin_mod)
-                                  : moduleNameString (moduleName plugin_mod) : paArguments p)
-      in recomp_one (MaybeRecompile fingerprint) p
+          mk_fp tag = fingerprintStrings
+            (tag : unitString (moduleUnit plugin_mod)
+                 : moduleNameString (moduleName plugin_mod) : paArguments p)
+      in recomp_one (MaybeRecompile (mk_fp "type-eval-plugin-v1"))
+                    (MaybeRecompile (mk_fp "totality-check-plugin-v1"))
+                    p
 
-    recomp_one type_eval_recomp p = do
+    recomp_one type_eval_recomp totality_recomp p = do
       recomp <- pluginRecompile' p
-      pure $ case typeEvalPlugin (paPlugin p) (paArguments p) of
-        Nothing -> recomp
-        Just _  -> recomp Data.Semigroup.<> type_eval_recomp
+      let r1 = case typeEvalPlugin (paPlugin p) (paArguments p) of
+                 Nothing -> recomp
+                 Just _  -> recomp Data.Semigroup.<> type_eval_recomp
+      pure $ case totalityCheckPlugin (paPlugin p) (paArguments p) of
+        Nothing -> r1
+        Just _  -> r1 Data.Semigroup.<> totality_recomp
 
 {- Note [Recompiling with type-evaluation plugins]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
