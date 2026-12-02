@@ -76,6 +76,7 @@ rtsRules = priority 3 $ do
                 , "rts/rust/mblock_extents.rs"
                 , "rts/rust/mio.rs"
                 , "rts/rust/prim_float.rs"
+                , "rts/rust/report_memory_map.rs"
                 , "rts/rust/pool.rs"
                 , "rts/rust/posix_time.rs"
                 , "rts/rust/spin_lock.rs"
