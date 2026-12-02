@@ -800,8 +800,8 @@ typeNames ty = go ty Set.empty
         TermAppTy fun arg -> go arg $ go (varType fun) acc
         DepFunTy _ b body -> go body $ go (varType b) $ go (idMult b) acc
         DepDictTy b body -> go body $ go (varType b) acc
-        ClassAppTy sel inst dict arg kind ->
-          go kind $ go arg $ go dict $ go inst (Set.insert (getName sel) acc)
+        ClassAppTy sel insts dict arg kind ->
+          go kind $ go arg $ go dict $ List.foldl' (\s t' -> go t' s) (Set.insert (getName sel) acc) insts
         AppTy t1 t2 -> go t2 $ go t1 acc
         -- See Note [Arrow matchability in Haddock] in Haddock.Convert.
         FunTy _ ma w t1 t2 -> go t2 $ go t1 $ go w $ go ma acc
@@ -886,8 +886,8 @@ defaultRuntimeRepVars = go emptyVarEnv
       DepFunTy vis (go_id subs binder) (go subs body)
     go subs (DepDictTy binder body) =
       DepDictTy (go_id subs binder) (go subs body)
-    go subs (ClassAppTy sel inst dict arg kind) =
-      ClassAppTy (go_id subs sel) (go subs inst) (go subs dict) (go subs arg) (go subs kind)
+    go subs (ClassAppTy sel insts dict arg kind) =
+      ClassAppTy (go_id subs sel) (map (go subs) insts) (go subs dict) (go subs arg) (go subs kind)
     go subs (ExistsTy flag binder body) =
       ExistsTy flag (updateTyVarKind (go subs) binder) (go subs body)
     go subs (TyConApp tc tc_args) =
