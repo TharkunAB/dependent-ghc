@@ -536,3 +536,12 @@ test('NativePromotedNestedComprehension', [only_ways(['normal'])], compile,
      ['-O0 -dcore-lint'])
 test('NativeMillerCapturedEta', normal, compile, ['-dcore-lint'])
 test('O0DepDropUnfoldings', [only_ways(['normal']), extra_files(['O0DepDropUnfoldings.hs'])], makefile_test, ['O0DepDropUnfoldings'])
+test('CorePrepCallIndexDefaultO0',
+     [only_ways(['normal']), extra_files(['CorePrepCallIndexDefaultLib.hs', 'CorePrepCallIndexDefault.hs'])],
+     multimod_compile, ['CorePrepCallIndexDefault', '-v0 -O0 -dcore-lint'])
+test('CorePrepCallIndexDefaultO1',
+     [only_ways(['normal']), extra_files(['CorePrepCallIndexDefaultLib.hs', 'CorePrepCallIndexDefault.hs'])],
+     multimod_compile, ['CorePrepCallIndexDefault', '-v0 -O1 -dcore-lint'])
+test('CorePrepCallIndexDefaultO2',
+     [only_ways(['normal']), extra_files(['CorePrepCallIndexDefaultLib.hs', 'CorePrepCallIndexDefault.hs'])],
+     multimod_compile, ['CorePrepCallIndexDefault', '-v0 -O2 -dcore-lint -dstg-lint'])
