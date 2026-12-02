@@ -41,6 +41,7 @@ module GHC.Tc.Utils.Monad(
   TcMPluginHandling(..),
   withTcMPlugins, shutdownTcMPluginsIO,
   rewriterTcMPlugins, holeFitTcMPlugins, defaultingTcMPlugins, solverTcMPlugins,
+  typeEvalTcMPlugins, getTypeEvalPlugins,
 
   -- * Arrow scopes
   newArrowScope, escapeArrowScope,
@@ -971,18 +972,24 @@ initTcMPlugins hsc_env = mask $ \ restore -> do
   (hf_plugins, hf_stops) <-
     restore (start_holefit_plugins hsc_env)
       `onException` liftIO (runPluginShutdowns (tc_shutdowns ++ dflt_shutdowns))
+  (te_plugins, te_stops) <-
+    restore (start_type_eval_plugins hsc_env)
+      `onException`
+        (sequence_ hf_stops `finally` liftIO (runPluginShutdowns (tc_shutdowns ++ dflt_shutdowns)))
   let runs =
         TcMPluginsRun
           { tcmp_solvers    = solvers
           , tcmp_rewriters  = rewritersUniqFM
           , tcmp_defaulters = defaulters
           , tcmp_hole_fits  = hf_plugins
+          , tcmp_type_eval  = te_plugins
           }
       post_tcs =
         TcMPluginsPostTc
            { tcpt_tc_plugins         = tc_post_tcs
            , tcpt_defaulting_plugins = dflt_post_tcs
            , tcpt_hole_fit_plugins   = hf_stops
+           , tcpt_type_eval_plugins  = te_stops
            }
       shutdowns =
         TcMPluginsShutdown
@@ -1059,6 +1066,17 @@ start_holefit_plugins hsc_env =
       ref <- init
       return (plugin ref, stop ref)
 
+start_type_eval_plugins :: HscEnv -> TcM ([TypeEvalStep], [TcM ()])
+start_type_eval_plugins hsc_env =
+  case catMaybes $ mapPlugins (hsc_plugins hsc_env) typeEvalPlugin of
+    []      -> return ([], [])
+    plugins ->
+      startPluginsWithCleanup sequence_ start_plugin plugins
+  where
+    start_plugin (TypeEvalPlugin init_fn step_fn stop_fn) = do
+      s <- init_fn
+      return (step_fn s, stop_fn s)
+
 -- | Run the "post-tc" actions of all 'TcM' plugins, at the end of typechecking.
 tcMPluginsPostTc :: HasDebugCallStack => TcM ()
 tcMPluginsPostTc = do
@@ -1073,10 +1091,11 @@ tcMPluginsPostTc = do
       (RunningTcMPlugins { rtcmp_post_tc = post_tcs }) ->
         do_post_tcs post_tcs
   where
-    do_post_tcs (TcMPluginsPostTc tcs defs hfs) = do
+    do_post_tcs (TcMPluginsPostTc tcs defs hfs tes) = do
       traverse_ runTcPluginM tcs
       traverse_ runTcPluginM defs
       sequence_ hfs
+      sequence_ tes
 
 -- | Runs both the "post-tc" and "shutdown" actions of all 'TcM' plugins.
 stopTcMPluginsTcM :: TcM ()
@@ -1127,6 +1146,20 @@ defaultingTcMPlugins =
 holeFitTcMPlugins :: HasDebugCallStack => TcMPluginsState -> [HoleFitPlugin]
 holeFitTcMPlugins =
   tcmp_hole_fits . tcMPluginsRunActions . runningTcMPlugins
+
+typeEvalTcMPlugins :: HasDebugCallStack => TcMPluginsState -> [TypeEvalStep]
+typeEvalTcMPlugins =
+  tcmp_type_eval . tcMPluginsRunActions . runningTcMPlugins
+
+-- | Return the running 'typeEvalPlugin' steps for the current module, or @[]@
+-- when none are active.
+getTypeEvalPlugins :: TcM [TypeEvalStep]
+getTypeEvalPlugins = do
+  tcm_plugins_ref <- tcg_plugins <$> getGblEnv
+  tcm_plugins <- readTcRef tcm_plugins_ref
+  return $ case tcm_plugins of
+    TcMPluginsRunning running -> tcmp_type_eval (tcMPluginsRunActions running)
+    _                         -> []
 
 {-
 ************************************************************************
