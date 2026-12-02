@@ -67,6 +67,7 @@ rtsRules = priority 3 $ do
                 , "rts/rust/hash_chain.rs"
                 , "rts/rust/hash_insert.rs"
                 , "rts/rust/hash_walk.rs"
+                , "rts/rust/hs_iface.rs"
                 , "rts/rust/incall.rs"
                 , "rts/rust/liveness.rs"
                 , "rts/rust/mark_count.rs"

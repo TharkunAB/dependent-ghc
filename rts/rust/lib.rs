@@ -24,6 +24,8 @@ mod gc_budget;
 mod hash_chain;
 mod hash_insert;
 mod hash_walk;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod hs_iface;
 mod pool;
 #[cfg(target_os = "linux")]
 mod posix_time;
