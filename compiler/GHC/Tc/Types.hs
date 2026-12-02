@@ -114,6 +114,10 @@ module GHC.Tc.Types(
         TypeEvalPlugin(..), TypeEvalCtx(..), TypeEvalResult(..),
         TypeEvalStep,
 
+        -- Totality-checking plugins
+        TotalityCheckPlugin(..), TotalityCheckCtx(..),
+        TotalityBinding(..), TotalityPluginResult(..),
+
         -- Role annotations
         RoleAnnotEnv, emptyRoleAnnotEnv, mkRoleAnnotEnv,
         lookupRoleAnnot, getRoleAnnots,
@@ -179,7 +183,7 @@ import GHC.Types.Avail
 import GHC.Types.Var
 import GHC.Types.Var.Env (VarEnv)
 import GHC.Types.Var.Set (VarSet)
-import GHC.Types.Totality (TotalityInfo)
+import GHC.Types.Totality (ReasonKind, TotalityInfo, TotalityVerdict)
 import GHC.Types.TypeEnv
 import GHC.Types.SourceFile
 import GHC.Types.SrcLoc
@@ -1458,6 +1462,59 @@ data TypeEvalPlugin = forall s. TypeEvalPlugin
     -- ^ Attempt one fallback reduction step on a stuck open type application.
   , typeEvalPluginStop :: s -> IO ()
     -- ^ Release plugin state when GHC shuts down the module's plugins.
+  }
+
+-- | One binding in a strongly connected component passed to a
+-- totality-checking plugin.
+-- See Note [Totality-checking plugins] in GHC.Tc.Gen.Totality.
+data TotalityBinding = TotalityBinding
+  { tbId          :: !Id
+    -- ^ Top-level binder for this member of the SCC.
+  , tbExpr        :: !CoreExpr
+    -- ^ Desugared Core right-hand side for this binding.
+  , tbSpan        :: !SrcSpan
+    -- ^ Source location of the binding.
+  , tbUserBinding :: !Bool
+    -- ^ 'True' for user-written top-level bindings; 'False' for compiler-generated evidence bindings.
+  }
+
+-- | Read-only context passed to a totality-checking plugin for one SCC.
+-- See Note [Totality-checking plugins] in GHC.Tc.Gen.Totality.
+data TotalityCheckCtx = TotalityCheckCtx
+  { tcc_hsc_env        :: !HscEnv
+    -- ^ Session containing the current module.
+  , tcc_tcg_env        :: !TcGblEnv
+    -- ^ Typechecked module environment.
+  , tcc_lookup_verdict :: Name -> Maybe TotalityVerdict
+    -- ^ Look up the recorded verdict of a previously classified local binding
+    -- or an imported binding.
+  , tcc_builtin_reason :: !(ReasonKind, SDoc)
+    -- ^ Structured reason kind and formatted message explaining why GHC's
+    -- built-in totality checker classified this SCC as unknown.
+  }
+
+-- | Outcome of a single 'totalityPluginCheck' invocation.
+-- See Note [Totality-checking plugins] in GHC.Tc.Gen.Totality.
+data TotalityPluginResult
+  = TotalityPluginTotal !String
+    -- ^ The plugin proved this SCC total under a non-empty provenance label.
+  | TotalityPluginNotTotal !String !SDoc
+    -- ^ The plugin refuted totality as definitely partial with a provenance
+    -- label and diagnostic explanation. Stops later plugins.
+  | TotalityPluginUnknown
+    -- ^ The plugin could not decide; defer to the next plugin or keep GHC's
+    -- unknown verdict.
+
+-- | Fallback hook for certifying or refuting strongly connected components
+-- that GHC's built-in totality checker classifies as unknown.
+-- See Note [Totality-checking plugins] in GHC.Tc.Gen.Totality.
+data TotalityCheckPlugin = forall s. TotalityCheckPlugin
+  { totalityPluginInit  :: HscEnv -> IO s
+    -- ^ Allocate per-module plugin state once before totality checking starts.
+  , totalityPluginCheck :: s -> TotalityCheckCtx -> [TotalityBinding] -> IO TotalityPluginResult
+    -- ^ Inspect one unverified SCC and return total, not total, or unknown.
+  , totalityPluginStop  :: s -> IO ()
+    -- ^ Release plugin state after totality checking finishes.
   }
 
 {- *********************************************************************

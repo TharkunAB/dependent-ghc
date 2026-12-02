@@ -15,6 +15,7 @@ module GHC.Plugins
    , module GHC.Types.Var
    , module GHC.Types.Id
    , module GHC.Types.Id.Info
+   , module GHC.Types.Totality
    , module GHC.Types.PkgQual
    , module GHC.Core.Opt.Monad
    , module GHC.Core.Opt.Pipeline.Types
@@ -84,6 +85,7 @@ import GHC.Types.Name     hiding  ( varName {- reexport from OccName, conflicts 
 import GHC.Types.Var
 import GHC.Types.Id       hiding  ( lazySetIdInfo, setIdExported, setIdNotExported {- all three conflict with Var -} )
 import GHC.Types.Id.Info
+import GHC.Types.Totality
 
 -- Core
 import GHC.Core.Opt.Monad
