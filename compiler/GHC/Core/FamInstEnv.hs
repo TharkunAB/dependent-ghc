@@ -73,7 +73,6 @@ import qualified GHC.Data.List.Infinite as Inf
 
 import Control.Monad
 import Data.Char ( ord )
-import Data.IntMap.Strict ( IntMap )
 import qualified Data.IntMap.Strict as IntMap
 import qualified Data.Map.Strict as Map
 import Data.List ( mapAccumL )
@@ -819,7 +818,6 @@ mkBranchedCoAxiom role ax_name fam_tc branches
             , co_ax_tc       = fam_tc
             , co_ax_role     = role
             , co_ax_source_proof_rules = []
-            , co_ax_char_index = buildCharAxiomIndex branches
             , co_ax_implicit = False
             , co_ax_branches = manyBranchesWithLookup mkClosedBranchLookup
                                                       (computeAxiomIncomps branches) }
@@ -835,7 +833,6 @@ mkUnbranchedCoAxiom ax_name fam_tc branch
             , co_ax_tc       = fam_tc
             , co_ax_role     = Nominal
             , co_ax_source_proof_rules = []
-            , co_ax_char_index = Nothing
             , co_ax_implicit = False
             , co_ax_branches = unbranched (noAxiomIncomps branch) }
                                -- noAxiomIncomps: see (SC1) in
@@ -854,7 +851,6 @@ mkSingleCoAxiom role ax_name tvs eta_tvs cvs fam_tc lhs_tys rhs_ty
             , co_ax_tc       = fam_tc
             , co_ax_role     = role
             , co_ax_source_proof_rules = []
-            , co_ax_char_index = Nothing
             , co_ax_implicit = False
             , co_ax_branches = unbranched (noAxiomIncomps branch) }
                                -- noAxiomIncomps: see (SC1) in
@@ -874,7 +870,6 @@ mkNewTypeCoAxiom name tycon tvs roles rhs_ty
   = CoAxiom { co_ax_unique   = nameUnique name
             , co_ax_name     = name
             , co_ax_source_proof_rules = []
-            , co_ax_char_index = Nothing
             , co_ax_implicit = True  -- See Note [Implicit axioms] in GHC.Core.TyCon
             , co_ax_role     = Representational
             , co_ax_tc       = tycon
@@ -895,13 +890,9 @@ optional unary variable default equation.
   all-pairs compatibility check (every distinct `Char` literal branch is apart
   from all other literal branches, so `cab_overlaps = []` and `cab_incomps = []`
   in O(B)).
-* `mkBranchedCoAxiom` attaches a lazy `IntMap BranchIndex` (`co_ax_char_index`)
-  when a distinct unary `Char` axiom has more than 16 branches.
-* `chooseBranch` dispatches concrete `Char` literal arguments in O(1) via
-  `IntMap.lookup` (falling back to the trailing default branch index when the
-  character is absent from the map, because every preceding branch matches a
-  different `Char` literal and is therefore apart). Non-literal arguments fall
-  through to `findBranch`.
+* Runtime concrete `Char` dispatch is handled uniformly by
+  `mkClosedBranchLookup` (`BHK_Char` `IntMap` bucket plus wildcard fallback).
+  See Note [Indexed dispatch for large closed type families].
 -}
 
 -- | Recognise a closed axiom whose branches are > 16 distinct unary Char
@@ -937,17 +928,6 @@ isUnaryVarDefaultBranch :: CoAxBranch -> Bool
 isUnaryVarDefaultBranch CoAxBranch{ cab_tvs = [tv], cab_cvs = [], cab_lhs = [TyVarTy tv'] }
   = tv == tv'
 isUnaryVarDefaultBranch _ = False
-
--- | Build the lazy O(1) dispatch table for a large distinct unary Char axiom.
-buildCharAxiomIndex :: [CoAxBranch] -> Maybe (IntMap BranchIndex, Maybe BranchIndex)
-buildCharAxiomIndex brs = do
-  (lit_brs, mb_def) <- splitDistinctCharBranches brs
-  let char_map = IntMap.fromList
-        [ (cp, idx)
-        | (idx, br) <- zip [0 :: BranchIndex ..] lit_brs
-        , Just cp <- [unaryCharLitBranch br] ]
-      mb_def_idx = length lit_brs <$ mb_def
-  Just (char_map, mb_def_idx)
 
 {-
 ************************************************************************
@@ -1390,16 +1370,7 @@ chooseBranch axiom tys
              (target_tys, extra_tys) = splitAt num_pats tys
              branches = coAxiomBranches axiom
        ; (ind, inst_tys, inst_cos, arg_cos)
-           <- case (co_ax_char_index axiom, target_tys) of
-                -- See Note [Indexed dispatch for large Char axioms]
-                (Just (char_map, mb_def_idx), [target_ty])
-                  | Just c <- isCharLitTy target_ty ->
-                      case IntMap.lookup (ord c) char_map of
-                        Just idx -> Just (idx, [], [], Nothing)
-                        Nothing  -> case mb_def_idx of
-                          Just def_idx -> Just (def_idx, [target_ty], [], Nothing)
-                          Nothing      -> Nothing
-                _ -> findBranch (coAxiomTyCon axiom) branches target_tys
+           <- findBranch (coAxiomTyCon axiom) branches target_tys
        ; guard (isNothing arg_cos || null extra_tys)
        ; return (ind, inst_tys `chkAppend` extra_tys, inst_cos, arg_cos) }
 

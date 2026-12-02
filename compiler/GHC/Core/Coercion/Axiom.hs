@@ -54,7 +54,6 @@ import Data.Typeable ( Typeable )
 import GHC.Types.SrcLoc
 import qualified Data.Data as Data
 import Data.Array
-import Data.IntMap.Strict ( IntMap )
 import Data.List ( mapAccumL )
 
 -- | The wire name of an existential congruence rule at a checked role.
@@ -291,11 +290,6 @@ data CoAxiom br
     , co_ax_tc       :: TyCon         -- The head of the LHS patterns
                                       -- e.g.  the newtype or family tycon
     , co_ax_branches :: Branches br   -- The branches that form this axiom
-    , co_ax_char_index :: Maybe (IntMap BranchIndex, Maybe BranchIndex)
-      -- ^ Lazy O(1) dispatch table for large distinct unary Char literal
-      --   closed axioms: maps (ord c) to BranchIndex, plus trailing default
-      --   BranchIndex if any. See Note [Indexed dispatch for large Char axioms]
-      --   in GHC.Core.FamInstEnv.
     , co_ax_source_proof_rules :: [(BranchIndex, [SourceProofRule])]
     , co_ax_implicit :: Bool          -- True <=> the axiom is "implicit"
                                       -- See Note [Implicit axioms]
