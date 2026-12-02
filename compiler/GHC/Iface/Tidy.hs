@@ -44,10 +44,8 @@ import GHC.Tc.Types
 import GHC.Tc.Utils.Env
 
 import GHC.Core
-import GHC.Core.Utils ( exprType, applyTypeToArgs )
-import GHC.Core.DataCon ( dataConWorkId, dataConExTyCoVars, dataConRepArgTys )
-import GHC.Core.Multiplicity ( scaledThing )
-import GHC.Core.Predicate ( isCoVarType )
+import GHC.Core.Utils ( exprType, applyTypeToArgs, exprWeightExceeds )
+import GHC.Core.DataCon ( dataConWorkId, dataConExTyCoVars, dataConRepArgTys, isZeroPayloadProofDataCon )
 import GHC.Core.Unfold
 import GHC.Core.FVs
 import GHC.Core.Rules (canShareRetainedSpecRule)
@@ -910,16 +908,18 @@ Explicit `INLINE` / `INLINABLE` pragmas, system wrappers, compulsory
 unfoldings, and `-fexpose-all-unfoldings` stay unaffected.
 -}
 
--- | True when the result type of a function is a single-constructor equality
--- witness (such as @(:~:)@, @(:~~:)@, or @Eq#@) carrying only coercion fields.
+-- | True when the result type of a function is a single-constructor non-class
+-- equality witness (such as @(:~:)@, @(:~~:)@, or @Eq#@) carrying only
+-- coercion fields (or existential coercion variables).
 isProofOnlyResultTy :: Type -> Bool
 isProofOnlyResultTy ty = case splitTyConApp_maybe (peel_res ty) of
   Just (tc, _)
-    | isAlgTyCon tc, not (isClassTyCon tc), not (isNewTyCon tc)
-    , [dc] <- tyConDataCons tc
-    , let rep_args = dataConRepArgTys dc
-    -> all (isCoVarType . scaledThing) rep_args
-       && (any isCoVar (dataConExTyCoVars dc) || not (null rep_args))
+    | not (isClassTyCon tc)
+    , Just dc <- tyConSingleDataCon_maybe tc
+    -> isZeroPayloadProofDataCon dc
+       || (isAlgTyCon tc && not (isNewTyCon tc)
+           && null (dataConRepArgTys dc)
+           && any isCoVar (dataConExTyCoVars dc))
   _ -> False
   where
     peel_res t = case coreView t of
@@ -934,27 +934,10 @@ isProofOnlyResultTy ty = case splitTyConApp_maybe (peel_res ty) of
 -- | Return True as soon as the total `coercionSize` inside an expression
 -- exceeds @limit@. Short-circuits in O(limit) steps.
 exprCoercionSizeExceeds :: Int -> CoreExpr -> Bool
-exprCoercionSizeExceeds limit expr0 = go 0 expr0 > limit
-  where
-    add !acc !n = acc + n
-
-    go !acc _ | acc > limit = acc
-    go !acc e = case e of
-      Var _             -> acc
-      Lit _             -> acc
-      Type _            -> acc
-      Coercion co       -> add acc (coercionSize co)
-      App f a           -> go (go acc f) a
-      Lam _ body        -> go acc body
-      Cast body co      -> go (add acc (coercionSize co)) body
-      Tick _ body       -> go acc body
-      Pack _ _ payload  -> go acc payload
-      Unpack _ _ sc bd  -> go (go acc sc) bd
-      Let bind body     -> go (go_bind acc bind) body
-      Case sc _ _ alts  -> foldl' (\a (Alt _ _ rhs) -> go a rhs) (go acc sc) alts
-
-    go_bind !acc (NonRec _ rhs) = go acc rhs
-    go_bind !acc (Rec pairs)    = foldl' (\a (_, rhs) -> go a rhs) acc pairs
+exprCoercionSizeExceeds limit = exprWeightExceeds limit $ \case
+  Coercion co -> coercionSize co
+  Cast _ co   -> coercionSize co
+  _           -> 0
 
 -- | Recognize marked imports and original top-level definitions.
 -- See Note [Retained user unfoldings across modules].

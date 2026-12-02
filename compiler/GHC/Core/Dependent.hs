@@ -19,7 +19,7 @@ module GHC.Core.Dependent (
     rejectNativeDependentProgram,
     rejectNativeDependentExpr,
     hasScopedDictionaryProgram, hasScopedDictionaryExpr, hasScopedDictionaryType,
-    isScopedSelectorReceiver, rejectScopedDictionaryProgram, rejectScopedDictionaryExpr,
+    rejectScopedDictionaryProgram, rejectScopedDictionaryExpr,
 ) where
 
 import GHC.Prelude
@@ -69,7 +69,7 @@ data ScanState = ScanState
 data ScanPurpose
     = DetectNative | CheckGentle | CheckUserRules | CheckDepFunUnfolding
     | CheckErasedTypes | DetectScopedDictionaries
-    | CheckScopedDictionaryCore | FindScopedSelectorReceiver Id
+    | CheckScopedDictionaryCore
 
 -- | Select which bound-Id metadata a boundary can demand.
 data MetadataScan = AllMetadata | StableMetadata | NoMetadata
@@ -363,24 +363,6 @@ hasScopedDictionaryType :: Type -> Bool
 hasScopedDictionaryType =
     runScanFor DetectScopedDictionaries NoMetadata . scanType
 
--- | Does this binder occur as the receiver of a selector in the remaining type?
--- See Note [Arguments of a method-indexed function].
-isScopedSelectorReceiver :: Id -> Type -> Bool
-isScopedSelectorReceiver binder =
-    runScanFor (FindScopedSelectorReceiver binder) NoMetadata . scanType
-
-{- Note [Arguments of a method-indexed function]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-In a signature such as
-
-  inspect :: Choose a => foreach (x :: a) -> foreach (n :: Natural)
-                      -> Mark (choose x) n
-
-the selector needs the local identity of x. Substituting a literal for
-n preserves that identity. Check the actual receiver throughout the
-remaining type, including the domain of a later binder.
--}
-
 -- | Keep experimental dictionary types out of ordinary CorePrep.
 rejectScopedDictionaryProgram :: CoreProgram -> IO ()
 rejectScopedDictionaryProgram binds =
@@ -412,7 +394,6 @@ gentleForm scan = NativeScan $ \s ->
         CheckUserRules -> runNativeScan scan s
         CheckDepFunUnfolding -> runNativeScan scan s
         DetectScopedDictionaries -> runNativeScan scan s
-        FindScopedSelectorReceiver{} -> runNativeScan scan s
         _           -> ScanRes True s
 
 -- | Check retained binders and operands in the scoped dictionary codec.
@@ -422,14 +403,12 @@ dictionaryOperandForm children = NativeScan $ \s ->
       CheckScopedDictionaryCore -> runNativeScan children s
       _ -> runNativeScan (gentleForm children) s
 
--- | A selector carries a receiver. A dictionary binder only scopes its body.
-scopedDictionaryForm :: Maybe Id -> NativeScan -> NativeScan
-scopedDictionaryForm receiver children = NativeScan $ \s ->
+-- | Check a scoped dictionary binder or selector form.
+scopedDictionaryForm :: NativeScan -> NativeScan
+scopedDictionaryForm children = NativeScan $ \s ->
     case scanPurpose s of
       CheckScopedDictionaryCore -> runNativeScan children s
       CheckDepFunUnfolding -> runNativeScan children s
-      FindScopedSelectorReceiver target
-        | receiver /= Just target -> runNativeScan children s
       _ -> ScanRes True s
 
 -- | Exclude shape diagnostics from the scan for actual dictionary forms.
@@ -437,7 +416,6 @@ unsupportedShape :: Bool -> NativeScan
 unsupportedShape invalid = NativeScan $ \s ->
     case scanPurpose s of
       DetectScopedDictionaries -> ScanRes False s
-      FindScopedSelectorReceiver{} -> ScanRes False s
       _ -> ScanRes invalid s
 
 -- | Detect an erased form and check its children at each supported use.
@@ -571,15 +549,11 @@ scanSynonym tc
 -- | Inspect syntax and synonym bodies, including unused synonym arguments.
 scanType :: Type -> NativeScan
 scanType (DepDictTy dict body) =
-    scopedDictionaryForm Nothing (unsupportedShape (not (isNativeClassDictionaryId dict))
+    scopedDictionaryForm (unsupportedShape (not (isNativeClassDictionaryId dict))
                           <> scanAnnotations dict <> scanType body)
 scanType (ClassAppTy _ insts (TermVarTy dict) arg kind) =
-    scopedDictionaryForm receiver (unsupportedShape (not (isNativeClassDictionaryId dict))
+    scopedDictionaryForm (unsupportedShape (not (isNativeClassDictionaryId dict))
                           <> scanAnnotations dict <> foldMap scanType insts <> scanType arg <> scanType kind)
-  where
-    receiver = case arg of
-      TermVarTy v -> Just v
-      _           -> Nothing
 scanType ClassAppTy{} = NativeScan (ScanRes True)
 scanType (TyVarTy tv) = scanVarKind tv
 scanType (TermVarTy v) =
@@ -606,10 +580,7 @@ scanType (CoercionTy co) = scanCo co
 -- | Apply the retained binder checks, including Note [Abstract witness domains]
 -- in GHC.Core.Type.
 scanRetainedIndex :: Var -> NativeScan
-scanRetainedIndex v = NativeScan $ \s ->
-    case scanPurpose s of
-      FindScopedSelectorReceiver{} -> runNativeScan (scanAnnotations v) s
-      _ -> runNativeScan (unsupportedShape (not (isNativeRetainedBinder v))) s
+scanRetainedIndex v = unsupportedShape (not (isNativeRetainedBinder v))
 
 -- | Check the head and its annotation without examining the function body.
 scanCallHead :: Id -> NativeScan

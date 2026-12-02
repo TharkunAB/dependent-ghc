@@ -477,8 +477,7 @@ todoForTyCons mod mod_id tycons = do
               -- We need type representations for any associated types
             , let promoted = [ promoteDataCon dc
                              | dc <- tyConDataCons tc'
-                             , null (dataConRepArgBinders dc)
-                               || dataConHasPromotedRetainedCon dc ]
+                             , dataConCanPromote dc ]
                   -- Only retained constructors with a checked promoted
                   -- telescope have a promoted TyCon.
                   -- See Note [Promoting retained constructors] in GHC.Core.DataCon.
@@ -644,7 +643,7 @@ tyConIsTypeable tc
   | tc `hasKey` charPrimLitTyConKey = return False
   | not (isJust (tyConRepName_maybe tc)) = return False
   | Just dc <- isPromotedDataCon_maybe tc
-  , not (null (dataConRepArgBinders dc) || dataConHasPromotedRetainedCon dc)
+  , not (dataConCanPromote dc)
   = return False
   | otherwise
   = do { prefix_ok <- allM matchable_bndr bndrs

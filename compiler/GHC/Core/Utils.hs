@@ -37,6 +37,7 @@ module GHC.Core.Utils (
         exprIsUnaryClassFun, isUnaryClassId,
         altsAreExhaustive,
         canCollectArgsThroughTick, cantEtaReduceFun,
+        exprWeightExceeds,
 
         -- * Equality
         cheapEqExpr, cheapEqExpr', diffBinds,
@@ -3118,6 +3119,29 @@ c.f. add_evals in GHC.Core.Opt.Simplify.simplAlt
 *                                                                      *
 ************************************************************************
 -}
+
+-- | Return 'True' as soon as the accumulated node weight of 'expr0' exceeds
+-- @limit@. Short-circuits once @limit@ is exceeded.
+exprWeightExceeds :: Int -> (CoreExpr -> Int) -> CoreExpr -> Bool
+exprWeightExceeds limit weight expr0 = go 0 expr0 > limit
+  where
+    go !acc _ | acc > limit = acc
+    go !acc e =
+      let !acc' = acc + weight e
+      in if acc' > limit then acc' else case e of
+           Var _                   -> acc'
+           Lit _                   -> acc'
+           Type _                  -> acc'
+           Coercion _              -> acc'
+           App f a                 -> go (go acc' f) a
+           Lam _ body              -> go acc' body
+           Cast body _             -> go acc' body
+           Tick _ body             -> go acc' body
+           Pack _ _ payload        -> go acc' payload
+           Unpack _ _ sc bd        -> go (go acc' sc) bd
+           Let (NonRec _ rhs) body -> go (go acc' rhs) body
+           Let (Rec pairs) body    -> go (foldl' (\a (_, rhs) -> go a rhs) acc' pairs) body
+           Case sc _ _ alts        -> foldl' (\a (Alt _ _ rhs) -> go a rhs) (go acc' sc) alts
 
 -- | A cheap equality test which bales out fast!
 --      If it returns @True@ the arguments are definitely equal,
