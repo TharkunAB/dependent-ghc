@@ -26,6 +26,7 @@ import Data.IntMap.Strict (IntMap)
 import qualified Data.IntMap.Strict as IntMap
 import Data.Maybe (isJust, isNothing)
 import GHC.Builtin.PrimOps (PrimOp(..))
+import GHC.Builtin.WiredIn.Prim (intPrimTy, wordPrimTy)
 import GHC.Builtin.WiredIn.Types
   (charDataCon, charTy, mkPromotedPairTy, pairTyCon, tupleDataCon, unboxedUnitDataCon, unboxedUnitTy, unmatchableDataConTy)
 import GHC.Core.Coercion (coercionLKind, coercionRKind, coercionType, isReflCo, mkNomReflCo, mkSymCo, mkTransCo)
@@ -49,7 +50,8 @@ import GHC.Core.TyCon
   ( closedFamilyTyConCoAxiom_maybe, isBoxedDataTyCon
   , isNewTyCon, isUnaryClassTyCon, newTyConCo_maybe, tyConDataCons, tyConResKind, tyConSingleDataCon_maybe )
 import GHC.Core.TyCo.Rep
-  ( Coercion(..), MCoercion(MRefl), Type(TermVarTy), UnivCoProvenance(SubMultProv)
+  ( Coercion(..), MCoercion(MRefl), Type(LitTy, TermVarTy), TyLit(IntPrimTyLit, WordPrimTyLit)
+  , UnivCoProvenance(SubMultProv)
   , UnivCoDeps(NoUnivCoDeps), scaledThing )
 import GHC.Core.TyCo.FVs (anyFreeVarsOfType, noFreeVarsOfType, tyCoVarsOfTypeList)
 import GHC.Core.Type
@@ -61,7 +63,7 @@ import GHC.Core.Type
 import GHC.Core.Utils (exprType, findAlt)
 import GHC.Types.Basic (Boxity(Boxed), IntWithInf, intGtLimit)
 import GHC.Types.Id (dataConWrapUnfolding_maybe, isDataConWorkId_maybe, isDataConWrapId_maybe, isJoinId, isPrimOpId_maybe)
-import GHC.Types.Literal (LitNumType(LitNumInt), Literal(LitChar, LitNumber), mkLitIntUnchecked)
+import GHC.Types.Literal (LitNumType(LitNumInt, LitNumWord), Literal(LitChar, LitNumber), mkLitIntUnchecked)
 import GHC.Types.Var (Id, Var, VarBndr(..), eqForAllVis, isCoVar, isId, isTyVar, varType)
 import GHC.Types.Var.Env (VarEnv, delVarEnv, emptyVarEnv, extendVarEnv, extendVarEnvList, lookupVarEnv,
                           mkInScopeSet)
@@ -204,6 +206,11 @@ openReadbackM local_families indexed limit obtain local origin visible expected 
     readback used kind suspension = do
       whnf <- observe suspension
       case whnf of
+        -- See Note [Open primitive literal results].
+        Literal (LitNumber LitNumInt n)
+          | intPrimTy `eqType` kind -> pure (LitTy (IntPrimTyLit n), used)
+        Literal (LitNumber LitNumWord n)
+          | wordPrimTy `eqType` kind -> pure (LitTy (WordPrimTyLit n), used)
         Neutral (Rigid v)
           | Just ty <- origin v, typeKind ty `eqType` kind -> pure (ty, used)
         Neutral app@Applied{} -> do
@@ -286,6 +293,15 @@ openReadbackM local_families indexed limit obtain local origin visible expected 
     readField (rev_tys, used) (kind, field) = do
       (ty, used') <- readback used kind field
       pure (ty : rev_tys, used')
+
+{- Note [Open primitive literal results]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+GHC.Tc.Gen.OpenTypeEval accepts Int# and Word# as the result of an open
+source function. When evaluation produces the matching Core literal, use
+the same type literal node as an explicit n# or n## in source. The Core
+literal already has the target machine width. Require the exact primitive
+kind, since a boxed result has a different representation.
+-}
 
 {- Note [Readback of a rigid callback application]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

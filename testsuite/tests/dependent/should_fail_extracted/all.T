@@ -457,6 +457,10 @@ test('NativeTypeLambdaConflict', extra_files(['../should_run/TypeLambda.hs', '..
 test('NativeLocalOpenCycle', normal, compile_fail, [''])
 test('NativeOpenFilterGivenControls', extra_files(['../should_run/PreludeMapLengthSize.hs', '../should_run/PreludeMapLengthSource.hs', '../should_run/PreludeFilterSource.hs', '../should_run/PreludeFilterProof.hs', '../should_run/PreludeFilterLengthProof.hs']), multimod_compile_fail, ['NativeOpenFilterGivenControls', '-v0 -O1 -fenable-rewrite-rules -fzap-coercions -fmax-errors=20'])
 test('NativeIndexedIsoOperandFail', normal, compile_fail, [''])
+test('NativeOpenPrimitiveReadbackWrong',
+     [extra_files(['../should_run/NativeOpenPrimitiveReadbackProvider.hs']),
+      grep_errmsg(r'(GHC-[0-9]{5})', [1])],
+     multimod_compile_fail, ['NativeOpenPrimitiveReadbackWrong', '-XGHC2024 -O0 -v0'])
 test('NativeSameModClosedBoom', [req_interp, req_rts_linker], compile_fail, [config.ghc_th_way_flags])
 test('NativeSameModClosedIllTyped', [req_interp, req_rts_linker], compile_fail, [config.ghc_th_way_flags])
 test('NativeClosedReturnedPairFalseProof', [req_interp, req_rts_linker, extra_files(['../should_run/NativeClosedReturnedPairLib.hs'])], multimod_compile_fail, ['NativeClosedReturnedPairFalseProof', '-v0 ' + config.ghc_th_way_flags])
