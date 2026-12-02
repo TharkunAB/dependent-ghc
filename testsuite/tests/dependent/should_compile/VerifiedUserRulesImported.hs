@@ -1,4 +1,4 @@
-{-# LANGUAGE DependentTypes, NoListTuplePuns #-}
+{-# LANGUAGE DependentTypes, NoListTuplePuns, AllowAmbiguousTypes #-}
 module VerifiedUserRulesImported where
 
 import Data.Type.Equality ((:~:) (Refl))

@@ -1,4 +1,4 @@
-{-# LANGUAGE DependentTypes, NoListTuplePuns #-}
+{-# LANGUAGE DependentTypes, NoListTuplePuns, AllowAmbiguousTypes #-}
 {-# OPTIONS_GHC -Wno-inline-rule-shadowing #-}
 module VerifiedUserRulesLocal where
 

@@ -18,7 +18,6 @@ module GHC.Core.OpenWhnf
 
 import GHC.Prelude
 
-import Control.Applicative ((<|>))
 import Control.Monad (foldM, guard)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT, runExceptT, throwE, withExceptT)
@@ -95,7 +94,7 @@ data CaseContinuation = CaseContinuation Env Var Type [CoreAlt]
 -- | A weak head observation of a typed expression.
 data Whnf
   = Lambda Var Suspension
-  | PrimDataToTag
+  | PrimDataToTag PrimOp Type Type
   | Literal Literal
   | BoxedChar Char
   | BoxedPair Suspension Suspension
@@ -111,20 +110,23 @@ data OpenReadbackFailure
   | ReadbackHidden DataCon
 
 -- | An unknown head and its suspended eliminations.
+-- 'PrimBlocked' preserves the primop, type arguments, all operand arguments
+-- (each either an already-evaluated neutral or a suspension), and the neutral
+-- operand that blocked reduction.
 data Neutral
   = Rigid Var
   | Unsolved Var
   | Applied Neutral Suspension
   | NewtypeUnwrap Neutral DataCon [Type]
-  | PrimBlocked Neutral
+  | PrimBlocked PrimOp [Type] [Either Neutral Suspension] Neutral
   | CaseBlocked Neutral CaseContinuation
 
 -- | Recover the underlying rigid variable of a neutral head or newtype projection.
 neutralRigidVar :: Neutral -> Maybe Var
-neutralRigidVar (Rigid v)             = Just v
-neutralRigidVar (NewtypeUnwrap n _ _) = neutralRigidVar n
-neutralRigidVar (PrimBlocked n)       = neutralRigidVar n
-neutralRigidVar _                     = Nothing
+neutralRigidVar (Rigid v)               = Just v
+neutralRigidVar (NewtypeUnwrap n _ _)   = neutralRigidVar n
+neutralRigidVar (PrimBlocked _ _ _ n)   = neutralRigidVar n
+neutralRigidVar _                       = Nothing
 
 -- | A known elimination performed on the observation path.
 -- The caller must supply typed Core. A step is not a Core coercion.
@@ -379,11 +381,11 @@ evaluate local_families indexed limit obtain local record resolve_ty unsolved fi
       pure whnf
   where
     eval_step = case expr of
-      _ | App (App (Var prim_fn) (Type _lev)) (Type scrut_ty) <- expr
+      _ | App (App (Var prim_fn) (Type lev)) (Type scrut_ty) <- expr
         , Just op <- isPrimOpId_maybe prim_fn
         , op == DataToTagSmallOp || op == DataToTagLargeOp
         , isLiftedTypeKind (typeKind scrut_ty) ->
-            pure PrimDataToTag
+            pure (PrimDataToTag op lev scrut_ty)
       _ | Just (con, arguments, fields, missing) <- constructorApplication expr
         , missing > 0 || con /= pairCon ->
             if missing > 0
@@ -486,7 +488,7 @@ evaluate local_families indexed limit obtain local record resolve_ty unsolved fi
         , isBoxedDataTyCon tc -> do
             tag_whnf <- recur (mkSuspension env arg)
             case tag_whnf of
-              Neutral n -> pure (Neutral (PrimBlocked n))
+              Neutral n -> pure (Neutral (PrimBlocked TagToEnumOp [res_ty] [Left n] n))
               Literal (LitNumber LitNumInt tag) ->
                 case [dc | dc <- tyConDataCons tc
                          , null (dataConRepArgTys dc)
@@ -494,12 +496,12 @@ evaluate local_families indexed limit obtain local record resolve_ty unsolved fi
                   [dc] -> pure (BoxedData dc tc_args [])
                   _    -> lift (throwE UnsupportedCore)
               _ -> lift (throwE UnsupportedCore)
-      App (App (App (Var prim_fn) (Type _lev)) (Type _scrut_ty)) arg
+      App (App (App (Var prim_fn) (Type lev)) (Type scrut_ty)) arg
         | Just op <- isPrimOpId_maybe prim_fn
         , op == DataToTagSmallOp || op == DataToTagLargeOp -> do
             val_whnf <- recur (mkSuspension env arg)
             case val_whnf of
-              Neutral n -> pure (Neutral (PrimBlocked n))
+              Neutral n -> pure (Neutral (PrimBlocked op [lev, scrut_ty] [Left n] n))
               BoxedData dc _ _ -> pure (Literal (mkLitIntUnchecked (toInteger (dataConTagZ dc))))
               IndexedData dc _ _ _ _ -> pure (Literal (mkLitIntUnchecked (toInteger (dataConTagZ dc))))
               RetainedData dc _ _ -> pure (Literal (mkLitIntUnchecked (toInteger (dataConTagZ dc))))
@@ -510,11 +512,13 @@ evaluate local_families indexed limit obtain local record resolve_ty unsolved fi
         , Just cmp <- intCmpPrimOp op -> do
             lhs_whnf <- recur (mkSuspension env lhs_arg)
             case lhs_whnf of
-              Neutral n -> pure (Neutral (PrimBlocked n))
+              Neutral n ->
+                pure (Neutral (PrimBlocked op [] [Left n, Right (mkSuspension env rhs_arg)] n))
               Literal (LitNumber LitNumInt i) -> do
                 rhs_whnf <- recur (mkSuspension env rhs_arg)
                 case rhs_whnf of
-                  Neutral n -> pure (Neutral (PrimBlocked n))
+                  Neutral n ->
+                    pure (Neutral (PrimBlocked op [] [Right (mkSuspension emptyVarEnv (Lit (mkLitIntUnchecked i))), Left n] n))
                   Literal (LitNumber LitNumInt j) ->
                     pure (Literal (mkLitIntUnchecked (if cmp i j then 1 else 0)))
                   _ -> lift (throwE UnsupportedCore)
@@ -547,11 +551,11 @@ evaluate local_families indexed limit obtain local record resolve_ty unsolved fi
                 -- See Note [Observing open Core].
                 lift (lift (record ContinueWithUnit))
                 recur (mkSuspension closure body)
-          PrimDataToTag
+          PrimDataToTag op lev scrut_ty
             | not (isTyCoArg arg) -> do
                 val_whnf <- recur (mkSuspension env arg)
                 case val_whnf of
-                  Neutral n -> pure (Neutral (PrimBlocked n))
+                  Neutral n -> pure (Neutral (PrimBlocked op [lev, scrut_ty] [Left n] n))
                   BoxedData dc _ _ -> pure (Literal (mkLitIntUnchecked (toInteger (dataConTagZ dc))))
                   IndexedData dc _ _ _ _ -> pure (Literal (mkLitIntUnchecked (toInteger (dataConTagZ dc))))
                   RetainedData dc _ _ -> pure (Literal (mkLitIntUnchecked (toInteger (dataConTagZ dc))))
@@ -992,84 +996,109 @@ openExprEqM
   -> CoreExpr
   -> CoreExpr
   -> m Bool
-openExprEqM limit obtain fresh_var = go 2 emptyVarEnv
+openExprEqM limit obtain fresh_var rigid0 lhs0 rhs0 =
+    run_eq 2 1 emptyVarEnv rigid0 (mkSuspension emptyVarEnv lhs0) (mkSuspension emptyVarEnv rhs0)
   where
-    go split_depth env rigid lhs rhs = do
-      res <- runExceptT $ evalStateT (compare_top env rigid lhs rhs) initEvalState
-      case res of
-        Right (Right ()) -> pure True
-        Right (Left (Just blocked_var))
-          | split_depth > 0
-          , blocked_var `elemVarSet` rigid
-          , Just (ty_args, dcs) <- finiteEnumDataCons (varType blocked_var) -> do
-              let rigid' = delVarSet rigid blocked_var
-                  branch dc =
-                    let con_expr = mkApps (Var (dataConWorkId dc)) (map Type ty_args)
-                        env'     = extendVarEnv env blocked_var (mkSuspension emptyVarEnv con_expr)
-                    in go (split_depth - 1) env' rigid' lhs rhs
-              andM (map branch dcs)
-        _ -> pure False
+    run_eq split_depth case_depth split_env rigid s1 s2 = do
+      res <- runExceptT $ evalStateT (eqSusp split_depth case_depth split_env rigid s1 s2) initEvalState
+      pure (res == Right True)
 
     andM []       = pure True
     andM (m : ms) = do
       ok <- m
       if ok then andM ms else pure False
 
-    compare_top env rigid lhs rhs =
-      eqSusp 1 rigid (mkSuspension env lhs) (mkSuspension env rhs)
+    obtain_rigid split_env rigid v mb_ty
+      | Just con_expr <- lookupVarEnv split_env v = pure (Just con_expr)
+      | v `elemVarSet` rigid                      = pure Nothing
+      | otherwise                                 = obtain v mb_ty
 
-    obtain_rigid rigid v mb_ty
-      | v `elemVarSet` rigid = pure Nothing
-      | otherwise            = obtain v mb_ty
+    eval_susp split_env rigid s =
+      evaluate True False limit (obtain_rigid split_env rigid)
+               (const (pure ())) (const (pure ())) (\_ ty -> pure ty) emptyVarSet Nothing s
 
-    eqSusp case_depth rigid s1 s2
-      | eqSuspAlpha 16 emptyVarEnv s1 s2 = pure (Right ())
+    eqSusp split_depth case_depth split_env rigid s1 s2
+      | eqSuspAlpha 16 emptyVarEnv s1 s2 = pure True
       | otherwise = do
-          w1 <- evaluate True False limit (obtain_rigid rigid) (const (pure ())) (const (pure ())) (\_ ty -> pure ty) emptyVarSet Nothing s1
-          w2 <- evaluate True False limit (obtain_rigid rigid) (const (pure ())) (const (pure ())) (\_ ty -> pure ty) emptyVarSet Nothing s2
-          eqWhnf case_depth rigid w1 w2
+          w1 <- eval_susp split_env rigid s1
+          w2 <- eval_susp split_env rigid s2
+          ok <- eqWhnf split_depth case_depth split_env rigid w1 w2
+          if ok
+            then pure True
+            else case (w1, w2) of
+              -- Soundness on bottom: only split a finite-enum rigid variable
+              -- when both sides strictly demand that exact variable (so both
+              -- diverge on bottom), and scope the split locally to (s1, s2).
+              (Neutral n1, Neutral n2)
+                | split_depth > 0
+                , Just b1 <- strictHeadRigid rigid n1
+                , Just b2 <- strictHeadRigid rigid n2
+                , b1 == b2
+                , Just (ty_args, dcs) <- finiteEnumDataCons (varType b1) -> do
+                    let rigid' = delVarSet rigid b1
+                        branch dc =
+                          let con_expr   = mkApps (Var (dataConWorkId dc)) (map Type ty_args)
+                              split_env' = extendVarEnv split_env b1 con_expr
+                          in run_eq (split_depth - 1) case_depth split_env' rigid' s1 s2
+                    lift (lift (andM (map branch dcs)))
+              _ -> pure False
 
-    eqWhnf case_depth rigid w1 w2 = case (w1, w2) of
+    eqWhnf split_depth case_depth split_env rigid w1 w2 = case (w1, w2) of
       (Literal l1, Literal l2)
-        | l1 == l2 -> pure (Right ())
+        | l1 == l2 -> pure True
       (BoxedChar c1, BoxedChar c2)
-        | c1 == c2 -> pure (Right ())
+        | c1 == c2 -> pure True
       (BoxedPair a1 b1, BoxedPair a2 b2) ->
-        seqEq [eqSusp case_depth rigid a1 a2, eqSusp case_depth rigid b1 b2]
+        andM [eqSusp split_depth case_depth split_env rigid a1 a2,
+              eqSusp split_depth case_depth split_env rigid b1 b2]
       (BoxedData c1 ts1 fs1, BoxedData c2 ts2 fs2)
         | c1 == c2, eqTypes ts1 ts2, length fs1 == length fs2 ->
-            seqEq (zipWith (eqSusp case_depth rigid) fs1 fs2)
+            andM (zipWith (eqSusp split_depth case_depth split_env rigid) fs1 fs2)
       (IndexedData c1 ts1 ls1 _ fs1, IndexedData c2 ts2 ls2 _ fs2)
         | c1 == c2, eqTypes ts1 ts2, eqTypes ls1 ls2, length fs1 == length fs2 ->
-            seqEq (zipWith (eqSusp case_depth rigid) fs1 fs2)
+            andM (zipWith (eqSusp split_depth case_depth split_env rigid) fs1 fs2)
       (Lambda x1 (Suspension e1 b1 _), Lambda x2 (Suspension e2 b2 _))
         | isId x1, isId x2, not (isCoVar x1), not (isCoVar x2)
         , varType x1 `eqType` varType x2 -> do
             z <- lift (lift (fresh_var (varType x1)))
             let s1' = mkSuspension (extendVarEnv e1 x1 (mkSuspension emptyVarEnv (Var z))) b1
                 s2' = mkSuspension (extendVarEnv e2 x2 (mkSuspension emptyVarEnv (Var z))) b2
-            eqSusp case_depth (extendVarSet rigid z) s1' s2'
+            eqSusp split_depth case_depth split_env (extendVarSet rigid z) s1' s2'
       (Neutral n1, Neutral n2) ->
-        eqNeutral case_depth rigid n1 n2
-      _ -> pure (Left (firstBlocked rigid w1 <|> firstBlocked rigid w2))
+        eqNeutral split_depth case_depth split_env rigid n1 n2
+      _ -> pure False
 
-    eqNeutral case_depth rigid n1 n2 = case (n1, n2) of
+    eqNeutral split_depth case_depth split_env rigid n1 n2 = case (n1, n2) of
       (Rigid v1, Rigid v2)
-        | v1 == v2 -> pure (Right ())
+        | v1 == v2 -> pure True
       (Applied f1 a1, Applied f2 a2) ->
-        seqEq [eqNeutral case_depth rigid f1 f2, eqSusp case_depth rigid a1 a2]
+        andM [eqNeutral split_depth case_depth split_env rigid f1 f2,
+              eqSusp split_depth case_depth split_env rigid a1 a2]
       (NewtypeUnwrap n1' dc1 ts1, NewtypeUnwrap n2' dc2 ts2)
-        | dc1 == dc2, eqTypes ts1 ts2 -> eqNeutral case_depth rigid n1' n2'
-      (PrimBlocked n1', PrimBlocked n2') ->
-        eqNeutral case_depth rigid n1' n2'
+        | dc1 == dc2, eqTypes ts1 ts2 ->
+            eqNeutral split_depth case_depth split_env rigid n1' n2'
+      (PrimBlocked op1 tys1 args1 _, PrimBlocked op2 tys2 args2 _)
+        | op1 == op2, eqTypes tys1 tys2, length args1 == length args2 ->
+            andM (zipWith (eqPrimArg split_depth case_depth split_env rigid) args1 args2)
       (CaseBlocked n1' (CaseContinuation e1 b1 ty1 alts1),
        CaseBlocked n2' (CaseContinuation e2 b2 ty2 alts2))
         | eqType ty1 ty2, length alts1 == length alts2 ->
-            seqEq (eqNeutral case_depth rigid n1' n2' :
-                   zipWith (eqAlt case_depth rigid e1 b1 e2 b2) alts1 alts2)
-      _ -> pure (Left (blockedInNeutral rigid n1 <|> blockedInNeutral rigid n2))
+            andM (eqNeutral split_depth case_depth split_env rigid n1' n2' :
+                  zipWith (eqAlt split_depth case_depth split_env rigid e1 b1 e2 b2) alts1 alts2)
+      _ -> pure False
 
-    eqAlt case_depth rigid e1 b1 e2 b2 (Alt con1 bs1 r1) (Alt con2 bs2 r2)
+    eqPrimArg split_depth case_depth split_env rigid (Left a1) (Left a2) =
+      eqNeutral split_depth case_depth split_env rigid a1 a2
+    eqPrimArg split_depth case_depth split_env rigid (Right s1) (Right s2) =
+      eqSusp split_depth case_depth split_env rigid s1 s2
+    eqPrimArg split_depth case_depth split_env rigid (Left a1) (Right s2) = do
+      w2 <- eval_susp split_env rigid s2
+      eqWhnf split_depth case_depth split_env rigid (Neutral a1) w2
+    eqPrimArg split_depth case_depth split_env rigid (Right s1) (Left a2) = do
+      w1 <- eval_susp split_env rigid s1
+      eqWhnf split_depth case_depth split_env rigid w1 (Neutral a2)
+
+    eqAlt split_depth case_depth split_env rigid e1 b1 e2 b2 (Alt con1 bs1 r1) (Alt con2 bs2 r2)
       | con1 == con2, length bs1 == length bs2
       , all (\v -> isId v && not (isCoVar v)) (b1 : b2 : bs1 ++ bs2)
       , varType b1 `eqType` varType b2
@@ -1083,29 +1112,20 @@ openExprEqM limit obtain fresh_var = go 2 emptyVarEnv
               s1' = mkSuspension e1' r1
               s2' = mkSuspension e2' r2
           if eqSuspAlpha 16 emptyVarEnv s1' s2'
-            then pure (Right ())
+            then pure True
             else if case_depth > 0
-              then eqSusp (case_depth - 1) (extendVarSetList rigid (fb : fbs)) s1' s2'
-              else pure (Left Nothing)
-      | otherwise = pure (Left Nothing)
+              then eqSusp split_depth (case_depth - 1) split_env (extendVarSetList rigid (fb : fbs)) s1' s2'
+              else pure False
+      | otherwise = pure False
 
-    seqEq []       = pure (Right ())
-    seqEq (m : ms) = do
-      r <- m
-      case r of
-        Right () -> seqEq ms
-        Left mb  -> pure (Left mb)
-
-    firstBlocked rigid (Neutral n) = blockedInNeutral rigid n
-    firstBlocked _     _           = Nothing
-
-    blockedInNeutral rigid (CaseBlocked n _)
-      | Just v <- neutralRigidVar n, v `elemVarSet` rigid = Just v
-      | otherwise = blockedInNeutral rigid n
-    blockedInNeutral rigid (Applied n _)         = blockedInNeutral rigid n
-    blockedInNeutral rigid (NewtypeUnwrap n _ _) = blockedInNeutral rigid n
-    blockedInNeutral rigid (PrimBlocked n)       = blockedInNeutral rigid n
-    blockedInNeutral _     _                     = Nothing
+    -- The unique rigid variable strictly demanded at the head of a neutral term.
+    strictHeadRigid rigid (Rigid v)
+      | v `elemVarSet` rigid                      = Just v
+    strictHeadRigid rigid (CaseBlocked n _)       = strictHeadRigid rigid n
+    strictHeadRigid rigid (Applied n _)           = strictHeadRigid rigid n
+    strictHeadRigid rigid (NewtypeUnwrap n _ _)   = strictHeadRigid rigid n
+    strictHeadRigid rigid (PrimBlocked _ _ _ n)   = strictHeadRigid rigid n
+    strictHeadRigid _     _                       = Nothing
 
     eqSuspAlpha :: Int -> VarEnv Var -> Suspension -> Suspension -> Bool
     eqSuspAlpha 0 _ _ _ = False

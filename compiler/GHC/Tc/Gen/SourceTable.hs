@@ -168,7 +168,7 @@ import GHC.Types.Unique.Set (addOneToUniqSet, elementOfUniqSet, emptyUniqSet, mk
 import GHC.Types.Unique.Supply (UniqSupply)
 import GHC.Types.Var (CoVar, ForAllTyFlag(Invisible), Id, VarBndr(..), idDetails, isCoVar, isGlobalId, isId, mkTyVar, setIdDetails, varName)
 import GHC.Types.Var.Env (InScopeSet, emptyVarEnv, extendInScopeSet, extendVarEnv, lookupVarEnv, mkInScopeSet, uniqAway)
-import GHC.Types.Var.Set (TyCoVarSet, delVarSet, elemVarSet, emptyVarSet, intersectVarSet, isEmptyVarSet, mkVarSet)
+import GHC.Types.Var.Set (TyCoVarSet, delVarSet, elemVarSet, emptyVarSet, extendVarSet, intersectVarSet, isEmptyVarSet, mkVarSet)
 import GHC.Unit.External (eps_PIT, eps_PTE, eps_rule_base)
 import GHC.Unit.Home (homeUnitId)
 import GHC.Unit.Home.Graph (lookupHugByModule)
@@ -1562,26 +1562,32 @@ validEquationalRuleBinder v
   | isId v, not (isCoVar v) = isManyTy (idMult v) && isLiftedTypeKind (typeKind (varType v))
   | otherwise = False
 
+lookupRuleFn :: NameEnv (Id, Core.CoreExpr) -> Name -> TcM (Maybe Id)
+lookupRuleFn local_defs fn_name =
+  case lookupNameEnv local_defs fn_name of
+    Just (v, _) -> pure (Just v)
+    Nothing -> do
+      env <- getGblEnv
+      case lookupTypeEnv (tcg_type_env env) fn_name of
+        Just (AnId v) -> pure (Just v)
+        _             -> tcLookupIdMaybe fn_name
+
 -- | Verify a single 'CoreRule' equationally under checked source definitions.
 -- See Note [Equational verification of user rewrite rules].
-verifyCoreRuleEquational :: NameEnv (Id, Core.CoreExpr) -> CoreRule -> TcM Bool
-verifyCoreRuleEquational _ BuiltinRule{} = pure False
-verifyCoreRuleEquational local_defs Rule{ ru_fn = fn_name, ru_bndrs = bndrs, ru_args = args, ru_rhs = rhs }
+verifyCoreRuleEquationalWith
+  :: (Id -> Maybe Type -> TcM (Maybe Core.CoreExpr))
+  -> NameEnv (Id, Core.CoreExpr) -> CoreRule -> TcM Bool
+verifyCoreRuleEquationalWith _ _ BuiltinRule{} = pure False
+verifyCoreRuleEquationalWith obtain local_defs Rule{ ru_fn = fn_name, ru_bndrs = bndrs, ru_args = args, ru_rhs = rhs }
   | not (all validEquationalRuleBinder bndrs) = pure False
   | otherwise = do
-      env <- getGblEnv
-      mb_fn <- case lookupNameEnv local_defs fn_name of
-        Just (v, _) -> pure (Just v)
-        Nothing -> case lookupTypeEnv (tcg_type_env env) fn_name of
-          Just (AnId v) -> pure (Just v)
-          _             -> tcLookupIdMaybe fn_name
+      mb_fn <- lookupRuleFn local_defs fn_name
       case mb_fn of
         Just fn_id
           | case idDetails fn_id of { WithheldBodyId -> False; _ -> True } -> do
               let lhs = Core.mkApps (Core.Var fn_id) args
               if exprType lhs `eqType` exprType rhs && isLiftedTypeKind (typeKind (exprType lhs))
                 then do
-                  obtain <- mkRuleDefinitionProvider local_defs
                   depth <- reductionDepth <$> getDynFlags
                   let limit = min depth (mkIntWithInf 1024)
                       rigid = mkVarSet (filter isId bndrs)
@@ -1591,7 +1597,7 @@ verifyCoreRuleEquational local_defs Rule{ ru_fn = fn_name, ru_bndrs = bndrs, ru_
         _ -> pure False
 
 -- | Verify a single local 'LRuleDecl' equationally and return the non-constructor
--- identifiers referenced in its right-hand side.
+-- identifiers referenced in its left-hand and right-hand sides.
 -- See Note [Equational verification of user rewrite rules].
 verifyLocalHsRuleEquational :: NameEnv (Id, Core.CoreExpr) -> LRuleDecl GhcTc -> TcM (Bool, [Id])
 verifyLocalHsRuleEquational _ (L _ HsRule{ rd_act = act })
@@ -1614,49 +1620,82 @@ verifyLocalHsRuleEquational local_defs rule
                       let limit = min depth (mkIntWithInf 1024)
                           rigid = mkVarSet (filter isId bndrs)
                           fresh ty = (\u -> mkSysLocal (fsLit "rv") u manyDataConTy ty) <$> newUnique
-                          rhs_callees = [ v | v <- exprSomeFreeVarsList isId rhs_core
-                                            , not (v `elemVarSet` rigid)
-                                            , isNothing (isDataConId_maybe v) ]
+                          callees = [ v | e <- [lhs_core, rhs_core]
+                                        , v <- exprSomeFreeVarsList isId e
+                                        , not (v `elemVarSet` rigid)
+                                        , isNothing (isDataConId_maybe v) ]
                       ok <- openExprEqM limit obtain fresh rigid lhs_core rhs_core
-                      pure (ok, rhs_callees)
+                      pure (ok, callees)
                 _ -> pure (False, [])
         _ -> pure (False, [])
 
--- | Check that every active rule reachable from @roots@ through definitions
--- and active rule right-hand sides is either trusted or equationally verified.
+-- | Check that every active rule reachable from @roots@ through checked
+-- definitions (including interface type-eval bodies and source-table Core
+-- templates) and active rules is either trusted or equationally verified.
 -- See Note [Equational verification of user rewrite rules].
 verifyRuleClosure :: UnitState -> RuleEnv -> NameSet -> NameEnv (Id, Core.CoreExpr) -> NameSet -> [Id] -> TcM Bool
 verifyRuleClosure units visible unloaded local_defs unverified_local roots
   | null roots = pure True
-  | otherwise =
-      let def_of v
-            | Just (_, rhs) <- lookupNameEnv local_defs (idName v) = Just rhs
-            | otherwise = maybeUnfoldingTemplate (realIdUnfolding v)
-          keep u = isId u && isNothing (isDataConId_maybe u)
-          reached = ruleReach visible def_of keep roots
-          check_id v
-            | idName v `elemNameSet` unloaded || idName v `elemNameSet` unverified_local = pure False
-            | otherwise = allM check_rule (activeMapperRules visible v)
-          check_rule r
-            | trustedClosedRule units r = pure True
-            | otherwise = verifyCoreRuleEquational local_defs r
-      in allM check_id reached
+  | otherwise = do
+      obtain <- mkRuleDefinitionProvider local_defs
+      verifyRuleClosureWith obtain units visible unloaded local_defs unverified_local roots
+
+verifyRuleClosureWith
+  :: (Id -> Maybe Type -> TcM (Maybe Core.CoreExpr))
+  -> UnitState -> RuleEnv -> NameSet -> NameEnv (Id, Core.CoreExpr) -> NameSet -> [Id] -> TcM Bool
+verifyRuleClosureWith obtain units visible unloaded local_defs unverified_local roots
+  | null roots = pure True
+  | otherwise = do
+      reached <- reachM emptyVarSet roots
+      allM check_id reached
+  where
+    keep u = isId u && isNothing (isDataConId_maybe u)
+    reachM _ [] = pure []
+    reachM seen (v : vs)
+      | v `elemVarSet` seen = reachM seen vs
+      | otherwise = do
+          mb_def <- obtain v Nothing
+          let def_callees = maybe [] (exprSomeFreeVarsList keep) mb_def
+              rule_callees =
+                [ u | Rule{ ru_bndrs = bndrs, ru_args = args, ru_rhs = rhs, ru_act = act }
+                        <- getRules visible (globaliseId v)
+                    , not (isNeverActive act)
+                    , let bound = mkVarSet bndrs
+                    , e <- rhs : args
+                    , u <- exprSomeFreeVarsList keep e
+                    , not (u `elemVarSet` bound) ]
+          rest <- reachM (extendVarSet seen v) (def_callees ++ rule_callees ++ vs)
+          pure (v : rest)
+    check_id v
+      | idName v `elemNameSet` unloaded || idName v `elemNameSet` unverified_local = pure False
+      | otherwise = allM check_rule (activeMapperRules visible v)
+    check_rule r
+      | trustedClosedRule units r = pure True
+      | otherwise = verifyCoreRuleEquationalWith obtain local_defs r
 
 -- | Check whether a single 'CoreRule' is trusted or equationally verified
--- together with the transitive closure of functions called in its RHS.
+-- together with the transitive closure of functions reachable from its
+-- left-hand side, right-hand side, and head definition.
 coreRuleTrustedOrVerified :: UnitState -> RuleEnv -> NameSet -> NameEnv (Id, Core.CoreExpr) -> NameSet -> CoreRule -> TcM Bool
 coreRuleTrustedOrVerified units visible unloaded local_defs unverified_local rule
   | trustedClosedRule units rule = pure True
-  | Rule{ ru_bndrs = bndrs, ru_rhs = rhs } <- rule = do
-      ok <- verifyCoreRuleEquational local_defs rule
+  | Rule{ ru_fn = fn_name, ru_bndrs = bndrs, ru_args = args, ru_rhs = rhs } <- rule = do
+      obtain <- mkRuleDefinitionProvider local_defs
+      ok <- verifyCoreRuleEquationalWith obtain local_defs rule
       if not ok
         then pure False
         else do
           let bset = mkVarSet bndrs
-              callees = [ v | v <- exprSomeFreeVarsList isId rhs
-                            , not (v `elemVarSet` bset)
-                            , isNothing (isDataConId_maybe v) ]
-          verifyRuleClosure units visible unloaded local_defs unverified_local callees
+              keep u = isId u && isNothing (isDataConId_maybe u)
+              callees = [ v | e <- rhs : args
+                            , v <- exprSomeFreeVarsList keep e
+                            , not (v `elemVarSet` bset) ]
+          mb_fn <- lookupRuleFn local_defs fn_name
+          fn_callees <- case mb_fn of
+            Just fn_id -> maybe [] (exprSomeFreeVarsList keep) <$> obtain fn_id Nothing
+            Nothing    -> pure []
+          verifyRuleClosureWith obtain units visible unloaded local_defs unverified_local
+            (fn_callees ++ callees)
   | otherwise = pure False
 
 -- | Return the subset of active local rules that fail equational verification

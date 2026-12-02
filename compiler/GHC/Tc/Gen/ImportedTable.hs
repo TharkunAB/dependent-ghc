@@ -28,7 +28,7 @@ import GHC.Iface.Type (IfaceType(IfaceForAllTy, IfaceTyConApp))
 import GHC.IfaceToCore (tcIfaceExpr, tcIfaceGlobal, tcTopIfaceBindings)
 import GHC.Tc.Gen.SourceTable
   ( CaseTableScope(..), canHaveImportedSourceTable, caseTablesFromCore, isEligibleSourceDFun
-  , publishCheckedMapMethodsWith, publishListFoldMethodsWith )
+  , publishCheckedMapMethodsWith, publishListFoldMethodsWith, sourceMapperType )
 import GHC.Tc.Utils.Monad
 import GHC.Types.Basic (SourceTableOrigin(NominalSourceTable))
 import GHC.Types.Id (idName, isClassOpId_maybe, isDFunId, isDataConId_maybe, realIdUnfolding, sourceTableId_maybe)
@@ -198,12 +198,16 @@ certifyImportedModule hsc_env mod
                     -- so a user rule for build cannot change a call of map.
                     -- The certification here does not use it, because the
                     -- rules that a session sees vary.
-                    heads | bootRuleUnit (hsc_units hsc_env) (toUnitId (moduleUnit mod)) = emptyNameSet
-                          | otherwise = mkNameSet [ifRuleHead r | r <- mi_rules iface, isUserRule r]
+                    rule_heads = mkNameSet [ifRuleHead r | r <- mi_rules iface, isUserRule r]
+                    is_boot = bootRuleUnit (hsc_units hsc_env) (toUnitId (moduleUnit mod))
+                    heads | is_boot   = emptyNameSet
+                          | otherwise = rule_heads
                     scope = CaseTableScope
                       { cts_public = const True, cts_characters = False
                       , cts_final_core = True, cts_structural = True
-                      , cts_changed = Just (\o -> idName o `elemNameSet` heads) }
+                      , cts_changed = Just (\o -> idName o `elemNameSet` heads
+                                               || (is_boot && idName o `elemNameSet` rule_heads
+                                                   && sourceMapperType (varType o))) }
                     certified m = maybe False snd (lookupModuleEnv (eps_source_table_mods eps) m)
                     current v = case lookupTypeEnv (eps_PTE eps) (idName v) of
                       Just (AnId c) -> c
