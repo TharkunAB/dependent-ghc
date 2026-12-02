@@ -3,7 +3,7 @@ module ExprHoleFitPlugin (plugin) where
 import Data.List (find)
 import Data.Maybe (catMaybes)
 
-import GHC.Hs (GhcPs, GhcRn, HoleKind (..), HsExpr (..), LHsExpr, noExtField, noLocA, noUserRdr)
+import GHC.Hs (GhcPs, GhcRn, HoleKind (..), HsExpr (..), LHsExpr, noExtField, noLocA)
 import GHC.Hs.DocString (mkGeneratedHsDocStringGhc)
 import GHC.Plugins
 import GHC.Tc.Types (TcM, TcRef)
@@ -65,7 +65,7 @@ checkFits ref hole fits = do
     _ -> pure fits
 
 holeOccStr :: TypedHole -> Maybe String
-holeOccStr (TypedHole { th_hole = Just (Hole { hole_occ = occ }) }) = Just (occNameString occ)
+holeOccStr (TypedHole { th_hole = Just (Hole { hole_occ = occ }) }) = Just (occNameString (occName occ))
 holeOccStr _ = Nothing
 
 rnVar :: Name -> LHsExpr GhcRn

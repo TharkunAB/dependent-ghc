@@ -88,6 +88,7 @@ import GHC.Data.Maybe
 import Control.Arrow ( (&&&) )
 
 import Control.Monad    ( filterM, replicateM, foldM, guard )
+import Control.Monad.Catch ( finally )
 import Data.Function    ( on )
 import Data.List        ( partition, sort, sortOn, nubBy, isPrefixOf )
 import Data.Graph       ( graphFromEdges, topSort )
@@ -1154,17 +1155,12 @@ isFlexiTyVar tv | isMetaTyVar tv = isFlexi <$> readMetaTyVar tv
 isFlexiTyVar _ = return False
 
 -- | Takes a list of free variables and restores any Flexi type variables in
--- free_vars after the action is run.
+-- free_vars after the action is run, even if the action throws an exception.
 withoutUnification :: TyCoVarSet -> TcM a -> TcM a
 withoutUnification free_vars action =
   do { flexis <- filterM isFlexiTyVar (nonDetVarSetElems free_vars)
                  -- nonDetEltsUFM: order of restoration does not matter
-
-     ; result <- action
-
-       -- Reset any mutated free variables
-     ; mapM_ restore flexis
-     ; return result }
+     ; action `finally` mapM_ restore flexis }
   where
     restore tv = do { traceTc "withoutUnification: restore flexi" (ppr tv)
                     ; writeTcRef (metaTyVarRef tv) Flexi }
@@ -1296,23 +1292,75 @@ expressions containing sub-holes @_@) and check them against a 'TypedHole' via
 Checking is strictly diagnostic:
   1. Restore the hole's local scope with 'withHoleLclEnv' and set the ambient
      'TcLevel' to the innermost enclosing implication level.
-  2. Snapshot and unconditionally restore 'tcg_internal_state',
-     'tcg_source_check', 'tcg_used_gres', and 'tcg_keep', discard all linear
-     'UsageEnv' contributions via 'tcCollectingUsage', discard all messages via
-     'tryTc', and restore all flexi metavariables via 'withoutUnification'.
-  3. Extract genuine expression sub-holes ('DE_Hole' with
+  2. Wrap speculative renaming and checking in 'withSpeculativeTcGblState' so
+     all mutable 'TcGblEnv' tracking refs (internal state, source-check state,
+     used GREs, keep set, Safe Haskell inference state, local open demands,
+     dependent-import flag, and Template Haskell state refs) are restored in a
+     'finally' handler even on exceptions. Discard all linear 'UsageEnv'
+     contributions via 'tcCollectingUsage' and all messages via 'tryTc'.
+  3. Collect and zonk all types in scope of the hole ('hole_ty',
+     'th_relevant_cts', local binders from 'ctl_bndrs', 'hole_term_ids', and
+     'ic_given'/'ic_skols' of 'th_implics') before 'withoutUnification' so
+     direct and indirect flexi metavariables are restored unconditionally.
+  4. Extract genuine expression sub-holes ('DE_Hole' with
      'not . isOutOfScopeHole') from the captured 'WantedConstraints' (including
      under nested implications) before solving, so partial expressions succeed
      and report their sub-hole types in 'ehfMatches', while out-of-scope
      identifiers and other 'DelayedError's remain unsolved and reject the fit.
-  4. Clone 'th_relevant_cts' ('cloneWantedCtEv', avoiding #15370 on
+  5. Clone 'th_relevant_cts' ('cloneWantedCtEv', avoiding #15370 on
      'HoleDest's), wrap the remaining wanteds in 'th_implics' with a fresh
      'EvBindsVar', and solve with 'runTcSEarlyAbort' and 'simplifyTopWanteds'.
-  5. When every non-hole constraint is solved, zonk the hole type and every
+  6. When every non-hole constraint is solved, zonk the hole type and every
      sub-hole type before 'withoutUnification' resets flexi metavariables.
      'findValidHoleFits' then tidies 'ExprHoleFit' types against the hole's
      'TidyEnv' in 'tidyHoleFits'.
 -}
+
+-- | Run a speculative typechecker action while snapshotting and restoring all
+-- mutable 'TcGblEnv' refs unconditionally (even on exception).
+withSpeculativeTcGblState :: TcM a -> TcM a
+withSpeculativeTcGblState action = do
+  gbl <- getGblEnv
+  in_st        <- readTcRef (tcg_internal_state gbl)
+  sc_st        <- readTcRef (tcg_source_check gbl)
+  used_st      <- readTcRef (tcg_used_gres gbl)
+  keep_st      <- readTcRef (tcg_keep gbl)
+  safe_inf_st  <- readTcRef (tcg_safe_infer gbl)
+  safe_rsn_st  <- readTcRef (tcg_safe_infer_reasons gbl)
+  dep_imp_st   <- readTcRef (tcg_has_dep_imports gbl)
+  th_used_st   <- readTcRef (tcg_th_used gbl)
+  th_deps_st   <- readTcRef (tcg_th_needed_deps gbl)
+  th_decls_st  <- readTcRef (tcg_th_topdecls gbl)
+  th_ff_st     <- readTcRef (tcg_th_foreign_files gbl)
+  th_names_st  <- readTcRef (tcg_th_topnames gbl)
+  th_fin_st    <- readTcRef (tcg_th_modfinalizers gbl)
+  th_plug_st   <- readTcRef (tcg_th_coreplugins gbl)
+  th_state_st  <- readTcRef (tcg_th_state gbl)
+  th_docs_st   <- readTcRef (tcg_th_docs gbl)
+  restore_open <- case tcg_local_open_demands gbl of
+    Just ref -> do
+      st <- readTcRef ref
+      pure (writeTcRef ref st)
+    Nothing -> pure (pure ())
+  let restore_gbl = do
+        writeTcRef (tcg_internal_state gbl) in_st
+        writeTcRef (tcg_source_check gbl) sc_st
+        writeTcRef (tcg_used_gres gbl) used_st
+        writeTcRef (tcg_keep gbl) keep_st
+        writeTcRef (tcg_safe_infer gbl) safe_inf_st
+        writeTcRef (tcg_safe_infer_reasons gbl) safe_rsn_st
+        writeTcRef (tcg_has_dep_imports gbl) dep_imp_st
+        writeTcRef (tcg_th_used gbl) th_used_st
+        writeTcRef (tcg_th_needed_deps gbl) th_deps_st
+        writeTcRef (tcg_th_topdecls gbl) th_decls_st
+        writeTcRef (tcg_th_foreign_files gbl) th_ff_st
+        writeTcRef (tcg_th_topnames gbl) th_names_st
+        writeTcRef (tcg_th_modfinalizers gbl) th_fin_st
+        writeTcRef (tcg_th_coreplugins gbl) th_plug_st
+        writeTcRef (tcg_th_state gbl) th_state_st
+        writeTcRef (tcg_th_docs gbl) th_docs_st
+        restore_open
+  action `finally` restore_gbl
 
 -- | Extract typed expression sub-holes from captured 'WantedConstraints' while
 -- keeping out-of-scope holes and all other delayed errors so they remain
@@ -1344,59 +1392,63 @@ tcCheckExprHoleFit (TypedHole { th_hole = Just (Hole { hole_sort = ExprHole _
                                                      , hole_loc  = ct_loc
                                                      , hole_ty   = hole_ty })
                               , th_implics      = implics
-                              , th_relevant_cts = rel_cts }) expr = do
-  gbl <- getGblEnv
-  in_st   <- readTcRef (tcg_internal_state gbl)
-  sc_st   <- readTcRef (tcg_source_check gbl)
-  used_st <- readTcRef (tcg_used_gres gbl)
-  keep_st <- readTcRef (tcg_keep gbl)
-  let free_vars = tyCoVarsOfType hole_ty
-                  `unionVarSet` unionVarSets (map tyCoVarsOfCtEv (bagToList rel_cts))
-      hole_term_ids = [ v
-                      | v <- tyCoVarsOfTypeList hole_ty
-                      , isNonCoVarId v
-                      , not (isGlobalId v)
-                      ]
-      restore_gbl = do
-        writeTcRef (tcg_internal_state gbl) in_st
-        writeTcRef (tcg_source_check gbl) sc_st
-        writeTcRef (tcg_used_gres gbl) used_st
-        writeTcRef (tcg_keep gbl) keep_st
-  mb_fit <- withoutUnification free_vars $
-    withHoleLclEnv ct_loc hole_term_ids implics $ do
-      innermost_lvl <- case implics of
-        []      -> getTcLevel
-        (imp:_) -> pure (ic_tclvl imp)
-      mb_tc <- runSpeculative $
-        setTcLevel innermost_lvl $ do
-          (_, (_, wanted)) <- tcCollectingUsage $
-            captureConstraints (tcCheckPolyExpr expr hole_ty)
-          pure wanted
-      case mb_tc of
-        Nothing -> pure Nothing
-        Just raw_wanted -> do
-          let (sub_holes, wanted) = stripExprSubHoles raw_wanted
-          if isEmptyWC wanted && isEmptyBag rel_cts
-            then Just <$> mk_fit sub_holes
-            else do
-              fresh_binds <- newTcEvBinds
-              cloned_relevants <- mapBagM cloneWantedCtEv rel_cts
-              let wrap_in_impls cts = foldl (flip (set_wc_and_binds fresh_binds)) cts implics
-                  final_wc = wrap_in_impls $ addSimples wanted $
-                             mapBag mkNonCanonical cloned_relevants
-              dep_exts <- xoptM LangExt.DependentTypes
-              let cap_depth d
-                    | dep_exts  = d { reductionDepth = min (reductionDepth d) (mkIntWithInf 24) }
-                    | otherwise = d
-              (rem_wc, _) <- tryTc $ updTopFlags cap_depth
-                                   $ runTcSEarlyAbort
-                                   $ simplifyTopWanteds final_wc
-              if any isSolvedWC rem_wc
-                then Just <$> mk_fit sub_holes
-                else pure Nothing
-  restore_gbl
-  pure mb_fit
+                              , th_relevant_cts = rel_cts }) expr =
+  withSpeculativeTcGblState $ do
+    let lcl_env = ctLocEnv ct_loc
+        hole_term_ids = [ v
+                        | v <- tyCoVarsOfTypeList hole_ty
+                        , isNonCoVarId v
+                        , not (isGlobalId v)
+                        ]
+    bndr_tys <- concat <$> mapM binder_tys (ctl_bndrs lcl_env)
+    let all_givens = concatMap ic_given implics
+        all_skols  = concatMap ic_skols implics
+        seed_tys   =
+          hole_ty
+          : map ctEvPred (bagToList rel_cts)
+          ++ bndr_tys
+          ++ map varType hole_term_ids
+          ++ map varType all_givens
+          ++ map varType all_skols
+    z_seed_tys <- liftZonkM (zonkTcTypes seed_tys)
+    let free_vars = tyCoVarsOfTypes seed_tys `unionVarSet` tyCoVarsOfTypes z_seed_tys
+    withoutUnification free_vars $
+      withHoleLclEnv ct_loc hole_term_ids implics $ do
+        innermost_lvl <- case implics of
+          []      -> getTcLevel
+          (imp:_) -> pure (ic_tclvl imp)
+        mb_tc <- runSpeculative $
+          setTcLevel innermost_lvl $ do
+            (_, (_, wanted)) <- tcCollectingUsage $
+              captureConstraints (tcCheckPolyExpr expr hole_ty)
+            pure wanted
+        case mb_tc of
+          Nothing -> pure Nothing
+          Just raw_wanted -> do
+            let (sub_holes, wanted) = stripExprSubHoles raw_wanted
+            if isEmptyWC wanted && isEmptyBag rel_cts
+              then Just <$> mk_fit sub_holes
+              else do
+                fresh_binds <- newTcEvBinds
+                cloned_relevants <- mapBagM cloneWantedCtEv rel_cts
+                let wrap_in_impls cts = foldl (flip (set_wc_and_binds fresh_binds)) cts implics
+                    final_wc = wrap_in_impls $ addSimples wanted $
+                               mapBag mkNonCanonical cloned_relevants
+                dep_exts <- xoptM LangExt.DependentTypes
+                let cap_depth d
+                      | dep_exts  = d { reductionDepth = min (reductionDepth d) (mkIntWithInf 24) }
+                      | otherwise = d
+                (rem_wc, _) <- tryTc $ updTopFlags cap_depth
+                                     $ runTcSEarlyAbort
+                                     $ simplifyTopWanteds final_wc
+                if any isSolvedWC rem_wc
+                  then Just <$> mk_fit sub_holes
+                  else pure Nothing
   where
+    binder_tys (TcIdBndr ident _)                = pure [varType ident]
+    binder_tys (TcIdBndr_ExpType _ (Check ty) _) = pure [ty]
+    binder_tys (TcIdBndr_ExpType _ (Infer ir) _) = maybeToList <$> readTcRef (ir_ref ir)
+
     runSpeculative :: TcM a -> TcM (Maybe a)
     runSpeculative act = fst <$> tryTc (do { r <- act; failIfErrsM; pure r })
 
@@ -1425,24 +1477,14 @@ tcCheckPsExprHoleFit hole@(TypedHole { th_hole = Just (Hole { hole_sort = ExprHo
                                                             , hole_loc  = ct_loc
                                                             , hole_ty   = hole_ty })
                                      , th_implics = implics }) ps_expr = do
-  gbl <- getGblEnv
-  in_st   <- readTcRef (tcg_internal_state gbl)
-  sc_st   <- readTcRef (tcg_source_check gbl)
-  used_st <- readTcRef (tcg_used_gres gbl)
-  keep_st <- readTcRef (tcg_keep gbl)
   let hole_term_ids = [ v
                       | v <- tyCoVarsOfTypeList hole_ty
                       , isNonCoVarId v
                       , not (isGlobalId v)
                       ]
-      restore_gbl = do
-        writeTcRef (tcg_internal_state gbl) in_st
-        writeTcRef (tcg_source_check gbl) sc_st
-        writeTcRef (tcg_used_gres gbl) used_st
-        writeTcRef (tcg_keep gbl) keep_st
-  mb_rn <- withHoleLclEnv ct_loc hole_term_ids implics $
-    fst <$> tryTc (do { (rn_expr, _) <- rnLExpr ps_expr; failIfErrsM; pure rn_expr })
-  restore_gbl
+  mb_rn <- withSpeculativeTcGblState $
+    withHoleLclEnv ct_loc hole_term_ids implics $
+      fst <$> tryTc (do { (rn_expr, _) <- rnLExpr ps_expr; failIfErrsM; pure rn_expr })
   case mb_rn of
     Nothing      -> pure Nothing
     Just rn_expr -> tcCheckExprHoleFit hole rn_expr

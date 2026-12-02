@@ -465,7 +465,7 @@ DependentHoleFits.hs:173:27: error: [GHC-88464]
                at DependentHoleFits.hs:(170,1)-(172,66)
     • In a case alternative: UVar x -> _
       In the expression:
-        case __a2VD of
+        case _ of
           UVar x -> _
           ULam b
             -> case
@@ -480,8 +480,8 @@ DependentHoleFits.hs:173:27: error: [GHC-88464]
                of
                  (Refl, Refl) -> Refl
       In an equation for ‘congSubst’:
-          congSubst eq __a2VD
-            = case __a2VD of
+          congSubst eq _
+            = case _ of
                 UVar x -> _
                 ULam b
                   -> case
@@ -501,6 +501,7 @@ DependentHoleFits.hs:173:27: error: [GHC-88464]
         congSubst :: SubEq s1 s2
                      -> foreach (t :: UTerm m) -> substU s1 t :~: substU s2 t
           (bound at DependentHoleFits.hs:173:1)
+      Constraints include _ ~ UVar x (from DependentHoleFits.hs:173:20)
       Valid refinement hole fits include
         eq (_ :: Fin m)
           where eq :: SubEq s1 s2
