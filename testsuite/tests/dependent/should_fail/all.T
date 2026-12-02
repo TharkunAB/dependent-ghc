@@ -406,3 +406,5 @@ test('NativePromoteClassWrongLen', [grep_errmsg(r'(GHC-83865)', [1])], compile_f
 test('NativePromoteClassUncertified', [grep_errmsg(r'(GHC-83865)', [1])], compile_fail, [''])
 test('NativePromoteClassGivenShadow', [grep_errmsg(r'(GHC-83865)', [1])], compile_fail, ['-Wno-simplifiable-class-constraints'])
 test('NativePromoteClassSuperShadow', [grep_errmsg(r'(GHC-83865)', [1])], compile_fail, ['-Wno-simplifiable-class-constraints'])
+test('UninterpDepFunFailKind', [grep_errmsg(r'(GHC-[0-9]{5})', [1])], compile_fail, [''])
+test('UninterpDepFunFailIndexMismatch', [grep_errmsg(r'(GHC-[0-9]{5})', [1])], compile_fail, [''])

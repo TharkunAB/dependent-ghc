@@ -429,3 +429,7 @@ test('NativeRetainedScrutineeUncertified',
      [extra_files(['../should_run/NativeRetainedScrutineePolyProvider.hs'])],
      multimod_compile, ['NativeRetainedScrutineeUncertified', '-v0 -O2 -dcore-lint'])
 test('DependentUninterpEquations', [only_ways(['normal'])], compile, ['-O2 -dcore-lint'])
+test('UninterpDepFun', normal, compile, ['-O2 -dcore-lint'])
+test('UninterpDepFunImport',
+     [extra_files(['UninterpDepFunProv.hs', 'UninterpDepFunMid.hs'])],
+     multimod_compile, ['UninterpDepFunImport', '-v0 -O2 -dcore-lint'])
