@@ -43,6 +43,7 @@ import GHC.Types.Id
 import GHC.Types.Id.Info
 import GHC.Types.Demand
 import GHC.Types.Cpr
+import GHC.Types.Var ( varMultMaybe )
 import GHC.Types.Var.Env
 import GHC.Types.Var.Set
 import GHC.Types.Basic
@@ -1050,7 +1051,8 @@ mkWWstr_one opts arg str_mark =
       | otherwise -> do_nothing
 
     DoUnbox dcpc
-      | wo_core_mode opts == RetainedCore || null (dataConRepArgBinders (dcpc_dc dcpc))
+      | wo_core_mode opts == RetainedCore
+        || not (or (dataConKeptFieldFlags (dcpc_dc dcpc)))
       -- See Note [Partial worker/wrapper for retained constructors].
       -> unbox_one_arg opts arg dcpc
       | otherwise -> do_nothing
@@ -1101,16 +1103,20 @@ unbox_one_arg opts arg_var
              -- See Note [Call-by-value for worker args]
              all_str_marks = (map (const NotMarkedStrict) ex_tvs') ++ con_str_marks
 
-             -- Keep retained fields (and any field referenced in a later field's type)
-             -- intact while unboxing or dropping non-retained fields.
+             -- Keep retained fields, dependent dictionaries, and any field
+             -- referenced in a later field's type or multiplicity intact while
+             -- unboxing or dropping independent fields.
              -- See Note [Partial worker/wrapper for retained constructors].
-             field_type_fvs = tyCoVarsOfTypes (map varType arg_ids')
+             field_ann_fvs = unionVarSets
+               [ tyCoVarsOfType (varType v) `unionVarSet`
+                 maybe emptyVarSet tyCoVarsOfType (varMultMaybe v)
+               | v <- arg_ids' ]
              field_keep_indices
-               | null (dataConRepArgBinders dc) = emptyVarSet
+               | wo_core_mode opts /= RetainedCore = emptyVarSet
                | otherwise = mkVarSet
                    [ v
-                   | (v, is_ret) <- zip arg_ids' (dataConRetainedFieldFlags dc)
-                   , is_ret || v `elemVarSet` field_type_fvs ]
+                   | (v, is_kept) <- zip arg_ids' (dataConKeptFieldFlags dc ++ repeat False)
+                   , is_kept || v `elemVarSet` field_ann_fvs ]
 
        ; (nested_useful, worker_args, wrap_fn, wrap_args)
              <- mkWWstrKeeping field_keep_indices opts (ex_tvs' ++ arg_ids') all_str_marks
@@ -1501,33 +1507,70 @@ canUnboxRetainedDataCon dc
                    && null eq_spec
 
 -- | One flag per representation argument of 'dc': 'True' for a retained
--- 'foreach' field, 'False' for ordinary fields and leading constraints.
+-- 'foreach' field or a dictionary slot referenced by a later field's type
+-- or multiplicity, and 'False' for independent fields.
 -- See Note [Partial worker/wrapper for retained constructors].
-dataConRetainedFieldFlags :: DataCon -> [Bool]
-dataConRetainedFieldFlags dc = case dataConRepFieldBinders dc of
-  []      -> replicate (dataConRepArity dc) False
-  binders -> replicate (length (dataConOtherTheta dc)) False ++ map isJust binders
+dataConKeptFieldFlags :: DataCon -> [Bool]
+dataConKeptFieldFlags dc
+  | null (dataConRepArgBinders dc) && null (dataConOtherTheta dc)
+  = replicate (dataConRepArity dc) False
+  | otherwise
+  = zipWith (||) retained_flags dep_dict_flags
+  where
+    rep_arg_tys = dataConRepArgTys dc
+    retained_flags = case dataConRepFieldBinders dc of
+      []      -> replicate (dataConRepArity dc) False
+      binders -> replicate (length (dataConOtherTheta dc)) False ++ map isJust binders
+
+    rep_ty_flags = go_rep_ty (dataConRepType dc)
+    go_rep_ty ty = case coreFullView ty of
+      ForAllTy _ _ res   -> go_rep_ty res
+      DepDictTy d res    -> (d `elemVarSet` tyCoVarsOfType res) : go_rep_ty res
+      DepFunTy _ _ res   -> True : go_rep_ty res
+      FunTy { ft_res = res } -> False : go_rep_ty res
+      _                  -> []
+
+    -- A dictionary slot can appear in a later field's type or multiplicity
+    -- (for example via 'ClassAppTy'). Mark predicate slots as kept when any
+    -- representation argument type or multiplicity mentions a local
+    -- predicate-typed Id.
+    all_field_fvs = unionVarSets
+      [ tyCoVarsOfType m `unionVarSet` tyCoVarsOfType ty
+      | Scaled m ty <- rep_arg_tys ]
+    has_dict_ref = anyVarSet (\v -> isId v && isPredTy (varType v)) all_field_fvs
+    pred_ref_flags = [ has_dict_ref && isPredTy ty | Scaled _ ty <- rep_arg_tys ]
+
+    dep_dict_flags
+      | rep_ty_flags `lengthIs` dataConRepArity dc
+      = zipWith (||) rep_ty_flags pred_ref_flags
+      | otherwise
+      = pred_ref_flags
 
 {- Note [Partial worker/wrapper for retained constructors]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 A single-constructor datatype with retained 'foreach' fields (such as 'Sigma'
-or an indexed container node) can still be unboxed in worker/wrapper as long as
-it has no post-field telescope binders ('dataConRepTeleBndrs') and no GADT
-equality specifications ('dataConEqSpec').
+or an indexed container node) or dependent dictionaries ('DepDictTy' /
+'ClassAppTy') can still be unboxed in worker/wrapper as long as it has no
+post-field telescope binders ('dataConRepTeleBndrs') and no GADT equality
+specifications ('dataConEqSpec').
 
-'dataConRepFSInstPat' already instantiates the retained field telescope from
-left to right so each later field's type references the fresh Id of every
-earlier retained field. In 'unbox_one_arg', pass those retained field Ids (plus
-any field referenced by a later field's type) as 'keep_indices' to
-'mkWWstrKeeping'. Retained fields stay boxed and in scope as leading worker
-parameters (forming a valid 'DepFunTy' worker telescope), while non-retained
+'dataConRepFSInstPat' instantiates the retained field telescope from left to
+right so each later field's type references the fresh Id of every earlier
+retained field. In 'unbox_one_arg', whenever 'wo_core_mode' is 'RetainedCore'
+(even when 'dataConRepArgBinders' is empty, such as a non-'foreach' constructor
+whose dictionary is referenced by a later field's 'ClassAppTy' type), pass the
+kept fields and any field referenced in a later field's type or multiplicity
+('varMultMaybe') as 'keep_indices' to 'mkWWstrKeeping'. Retained fields and
+referenced dictionaries stay boxed and in scope as leading worker parameters
+(forming a valid 'DepFunTy'/'DepDictTy' worker telescope), while independent
 fields (such as strict 'Int' counters or unused payload fields) are unboxed or
 dropped normally.
 
-In 'findTypeShape', map each retained field to 'TsUnk' so demand analysis keeps
-retained fields boxed while discovering boxity for non-retained fields. Gate
-the actual unboxing in 'mkWWstr_one' on 'RetainedCore' so an ordinary module
-cannot introduce a 'DepFunTy' worker.
+In 'findTypeShape', map each kept field or referenced dictionary slot
+('dataConKeptFieldFlags') to 'TsUnk' so demand analysis keeps them boxed while
+discovering boxity for independent fields. Gate unboxing of any constructor
+with kept fields in 'mkWWstr_one' on 'RetainedCore' so an ordinary module
+cannot introduce a 'DepFunTy' or 'DepDictTy' worker.
 -}
 
 findTypeShape :: FamInstEnvs -> Type -> TypeShape
@@ -1581,7 +1624,7 @@ findTypeShape fam_envs ty
          -- Note [Which types are unboxed?] for an example.
        = let go_field True  _      = TsUnk
              go_field False arg_ty = go rec_tc arg_ty
-         in TsProd (zipWith go_field (dataConRetainedFieldFlags con)
+         in TsProd (zipWith go_field (dataConKeptFieldFlags con)
                                      (dubiousDataConInstArgTys con tc_args))
 
        | Just (ty', _) <- instNewTyCon_maybe tc tc_args
