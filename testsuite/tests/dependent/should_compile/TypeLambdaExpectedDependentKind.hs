@@ -26,3 +26,11 @@ type AtBool = BoxFn Bool
 
 partial :: AtBool True :~: Box (Identity Bool True)
 partial = Refl
+
+type InferredBoolBox = (\(k :: Type) (x :: k) -> Box x) Bool
+
+inferredPartial :: InferredBoolBox True :~: Box True
+inferredPartial = Refl
+
+inferredIdentity :: (\(k :: Type) -> \(x :: k) -> x) Bool True :~: True
+inferredIdentity = Refl
