@@ -17,6 +17,7 @@ module GHC.Iface.Load (
         importDecl,
         checkWiredInTyCon, ifCheckWiredInThing,
         loadGlobalName,
+        synthUninterpretedFamilySpec,
 
         -- Known-occ things
         KnownEntitySource(..),
@@ -88,7 +89,7 @@ import GHC.Utils.Outputable as Outputable
 import GHC.Utils.Panic
 import GHC.Utils.Constants (debugIsOn)
 import GHC.Utils.Logger
-import GHC.Utils.Misc( HasDebugCallStack )
+import GHC.Utils.Misc( HasDebugCallStack, count )
 
 import GHC.Settings.Constants
 
@@ -105,10 +106,10 @@ import GHC.Builtin.WiredIn.Ids( seqId )
 import GHC.Core.Rules
 import GHC.Core.TyCon
 import GHC.Core.Type
-  ( Type, splitPiTy_maybe, coreFullView, isLiftedTypeKind, typeKind
-  , isTyVarTy, isManyTy, isInvisibleForAllTyFlag, isInvisiblePiTyBinder
+  ( Type, Kind, coreFullView, tcIsLiftedTypeKind, typeKind
+  , isTyVarTy, isManyTy, replaceTermVarInType
   , mkTyVarTy, mkForAllTy, mkVisFunTyManyU )
-import GHC.Core.TyCo.Rep ( Type(FunTy), FunTyFlag(..) )
+import GHC.Core.TyCo.Rep ( Type(FunTy, ForAllTy, DepFunTy, DepDictTy), FunTyFlag(..) )
 import GHC.Core.TyCo.Compare ( eqType )
 import GHC.Core.TyCo.FVs ( tyCoVarsOfType )
 import qualified GHC.Core.TyCo.Subst as Subst
@@ -121,9 +122,10 @@ import GHC.Parser.Annotation( noLocA, noAnn )
 import GHC.Types.Annotations
 import GHC.Types.Id
 import GHC.Types.Id.Info ( IdDetails(UninterpTableId, VanillaId, WithheldBodyId) )
-import GHC.Types.Var ( TyVar, VarBndr(..), PiTyBinder(Named), Specificity(..), ForAllTyFlag(..), mkTyVar, isTyVar, tyVarKind, varType )
+import GHC.Types.Var ( TyVar, VarBndr(..), Specificity(..), ForAllTyFlag(..), DepFunTyFlag(..), mkTyVar, isTyVar, tyVarKind, varType )
 import GHC.Types.Var.Env ( mkInScopeSet )
-import GHC.Types.Unique.Supply ( getUniqueM )
+import GHC.Types.Var.Set ( elemVarSet, delVarSet, unionVarSet )
+import GHC.Types.Unique.Supply ( MonadUnique, getUniqueM )
 import GHC.Types.Name
 import GHC.Types.Name.Cache
 import GHC.Types.Name.Env
@@ -561,9 +563,136 @@ importedSourceTable name = do
       pure (lookupTypeEnv (eps_PTE eps) name)
     Nothing -> pure Nothing
 
+-- | Binder peeled from a function signature while synthesizing an
+-- uninterpreted closed type family @U:f@.
+data PeeledUninterpBndr
+  = PeeledInvis !TyVar !Specificity
+    -- ^ Invisible binder from erased @forall@ or invisible @foreach@.
+  | PeeledVis !TyVar !Bool
+    -- ^ Visible binder: 'True' for a named dependent binder (@DepFunTy@ or
+    -- required @ForAllTy@) that becomes 'Required' if referenced later,
+    -- 'False' for an ordinary function arrow argument ('AnonTCB').
+
+{- Note [Synthesizing uninterpreted families with DepFunTy]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+An uninterpreted closed type family @U:f@ mirrors the term signature of @f@ as
+a type-level family kind so calls to @f@ in types can be kind-checked without
+equations.
+
+Walk the signature left-to-right across erased 'ForAllTy', retained
+'DepFunTy', and ordinary 'FunTy' arrows:
+
+- Invisible 'ForAllTy' binders with kind 'RuntimeRep' or 'Levity' are
+  instantiated to 'LiftedRep' and 'Lifted'. Other invisible 'ForAllTy' binders
+  become @NamedTCB (Invisible spec)@.
+- Required 'ForAllTy' binders become visible named binders.
+- Retained 'DepFunTy' binders (visible or invisible) allocate a fresh 'TyVar'
+  of the substituted domain kind, replace occurrences of the runtime 'Id' with
+  that 'TyVar' in the remainder via 'replaceTermVarInType', and become
+  @NamedTCB (Invisible spec)@ (for 'DepFunInvisibleSpec') or a visible named
+  binder (for 'DepFunVisible').
+- Ordinary unrestricted 'FunTy' arrows (@FTF_T_T@ with 'ManyTy') allocate
+  anonymous visible 'TyVar's (@AnonTCB@).
+- Constraint arrows (@FTF_C_T@, @FTF_C_C@, and 'DepDictTy') fail synthesis
+  because a closed 'FamilyTyCon' cannot take dictionary arguments in its kind.
+
+Finally, mark each visible named binder as @NamedTCB Required@ if it occurs
+free in any subsequent binder kind or in the result kind, and @AnonTCB@
+otherwise. Both 'getOrCreateUninterpretedTyCon' in "GHC.Tc.Gen.HsType" and
+'synthImportedUninterpretedTyCon' in "GHC.Iface.Load" call
+'synthUninterpretedFamilySpec', guaranteeing identical 'TyConBinder's across
+same-module compilation and cross-module on-demand synthesis.
+-}
+
+-- | Build the 'TyConBinder' telescope and result kind for an uninterpreted
+-- closed type family @U:f@ from the type of @f@.
+-- See Note [Synthesizing uninterpreted families with DepFunTy].
+synthUninterpretedFamilySpec :: MonadUnique m => Type -> m (Maybe ([TyConBinder], Kind))
+synthUninterpretedFamilySpec fun_ty = runMaybeT $ do
+  let init_subst = Subst.mkEmptySubst (mkInScopeSet (tyCoVarsOfType fun_ty))
+  (peeled, res_kind) <- peel init_subst fun_ty
+  let tc_binders = build_tcbs peeled res_kind
+      vis_count  = count isVisibleTyConBinder tc_binders
+  guard (not (vis_count == 0 && isTyVarTy res_kind)
+         && tcIsLiftedTypeKind (typeKind res_kind))
+  pure (tc_binders, res_kind)
+  where
+    peel :: MonadUnique m => Subst.Subst -> Type -> MaybeT m ([PeeledUninterpBndr], Kind)
+    peel subst ty = case coreFullView ty of
+      ForAllTy _ (Bndr tv0 vis) rest
+        | isTyVar tv0 -> do
+            let ki0 = Subst.substTy subst (tyVarKind tv0)
+            case vis of
+              Invisible spec
+                | ki0 `eqType` runtimeRepTy ->
+                    peel (Subst.extendTvSubstAndInScope subst tv0 liftedRepTy) rest
+                | ki0 `eqType` levityTy ->
+                    peel (Subst.extendTvSubstAndInScope subst tv0 liftedDataConTy) rest
+                | tcIsLiftedTypeKind ki0 || tcIsLiftedTypeKind (typeKind ki0) -> do
+                    u <- lift getUniqueM
+                    let nm  = mkSystemName u (mkTyVarOccFS (occNameFS (nameOccName (getName tv0))))
+                        tv' = mkTyVar nm ki0
+                    (bs, res) <- peel (Subst.extendTvSubstAndInScope subst tv0 (mkTyVarTy tv')) rest
+                    pure (PeeledInvis tv' spec : bs, res)
+                | otherwise -> mzero
+              Required
+                | tcIsLiftedTypeKind ki0 || tcIsLiftedTypeKind (typeKind ki0) -> do
+                    u <- lift getUniqueM
+                    let nm  = mkSystemName u (mkTyVarOccFS (occNameFS (nameOccName (getName tv0))))
+                        tv' = mkTyVar nm ki0
+                    (bs, res) <- peel (Subst.extendTvSubstAndInScope subst tv0 (mkTyVarTy tv')) rest
+                    pure (PeeledVis tv' True : bs, res)
+                | otherwise -> mzero
+        | otherwise -> mzero
+
+      DepFunTy vis b rest
+        | isManyTy (Subst.substTy subst (idMult b)) -> do
+            let ki0 = Subst.substTy subst (varType b)
+            guard (tcIsLiftedTypeKind (typeKind ki0))
+            u <- lift getUniqueM
+            let nm    = mkSystemName u (mkTyVarOccFS (occNameFS (nameOccName (getName b))))
+                tv'   = mkTyVar nm ki0
+                rest' = replaceTermVarInType b (mkTyVarTy tv') rest
+                bndr  = case vis of
+                          DepFunVisible          -> PeeledVis tv' True
+                          DepFunInvisibleSpec sp -> PeeledInvis tv' sp
+            (bs, res) <- peel (Subst.extendInScope subst tv') rest'
+            pure (bndr : bs, res)
+        | otherwise -> mzero
+
+      DepDictTy{} -> mzero
+
+      FunTy af _ mult dom rest -> case af of
+        FTF_T_T | isManyTy (Subst.substTy subst mult) -> do
+          let dom' = Subst.substTy subst dom
+          guard (tcIsLiftedTypeKind (typeKind dom'))
+          u <- lift getUniqueM
+          let tv' = mkTyVar (mkSystemName u (mkTyVarOccFS (fsLit "z"))) dom'
+          (bs, res) <- peel (Subst.extendInScope subst tv') rest
+          pure (PeeledVis tv' False : bs, res)
+        FTF_T_T -> pure ([], Subst.substTy subst ty)
+        _       -> mzero
+
+      _ -> pure ([], Subst.substTy subst ty)
+
+    build_tcbs :: [PeeledUninterpBndr] -> Kind -> [TyConBinder]
+    build_tcbs raw res_kind = fst (go raw)
+      where
+        go [] = ([], tyCoVarsOfType res_kind)
+        go (b : rest) =
+          let (rest_tcbs, later_fvs) = go rest
+              (tv, tcb) = case b of
+                PeeledInvis v sp -> (v, Bndr v (NamedTCB (Invisible sp)))
+                PeeledVis v is_named
+                  | is_named && v `elemVarSet` later_fvs -> (v, Bndr v (NamedTCB Required))
+                  | otherwise                            -> (v, Bndr v AnonTCB)
+              fvs' = (later_fvs `delVarSet` tv) `unionVarSet` tyCoVarsOfType (tyVarKind tv)
+          in (tcb : rest_tcbs, fvs')
+
 -- | Synthesize the canonical equationless closed type family @M.U:f@ on demand
 -- from @M.f@ when @M@ was compiled without a solver plugin, ensuring diamond
 -- imports across separate downstream modules resolve the identical 'TyCon'.
+-- See Note [Synthesizing uninterpreted families with DepFunTy].
 synthImportedUninterpretedTyCon :: Name -> IfM lcl (Maybe TyCon)
 synthImportedUninterpretedTyCon name
   | isExternalName name
@@ -579,18 +708,8 @@ synthImportedUninterpretedTyCon name
       fun <- case mb_thing of
         Just (AnId v) -> pure v
         _             -> mzero
-      let init_subst = Subst.mkEmptySubst (mkInScopeSet (tyCoVarsOfType (varType fun)))
-      (p_tvs, rho) <- MaybeT (peel_invis init_subst (varType fun))
-      let (domains, res_kind) = peel_arrows rho
-      guard (not (null domains && isTyVarTy res_kind)
-             && isLiftedTypeKind (typeKind res_kind)
-             && all (isLiftedTypeKind . typeKind) domains)
-      z_tvs <- lift $ mapM (\dom -> do
-                 u <- getUniqueM
-                 pure (mkTyVar (mkSystemName u (mkTyVarOccFS (fsLit "z"))) dom)) domains
-      let tc_binders = mkNamedTyConBinders (Invisible SpecifiedSpec) p_tvs
-                       ++ [Bndr tv AnonTCB | tv <- z_tvs]
-          mk_bndr_ki (Bndr tv (NamedTCB vis)) k = mkForAllTy unmatchableDataConTy (Bndr tv vis) k
+      (tc_binders, res_kind) <- MaybeT (synthUninterpretedFamilySpec (varType fun))
+      let mk_bndr_ki (Bndr tv (NamedTCB vis)) k = mkForAllTy unmatchableDataConTy (Bndr tv vis) k
           mk_bndr_ki (Bndr tv AnonTCB)        k = mkVisFunTyManyU (tyVarKind tv) k
           tc_kind = foldr mk_bndr_ki res_kind tc_binders
           no_ax :: Maybe (CoAxiom a)
@@ -608,32 +727,6 @@ synthImportedUninterpretedTyCon name
               _ -> pte1
         in (e { eps_PTE = pte2 }, tc_out)
   | otherwise = pure Nothing
-  where
-    peel_invis :: Subst.Subst -> Type -> IfM lcl (Maybe ([TyVar], Type))
-    peel_invis subst ty = case splitPiTy_maybe ty of
-      Just (_, Named (Bndr tv0 vis), rest)
-        | isInvisibleForAllTyFlag vis, isTyVar tv0 -> do
-            let ki0 = Subst.substTy subst (tyVarKind tv0)
-            if ki0 `eqType` runtimeRepTy
-              then peel_invis (Subst.extendTvSubstAndInScope subst tv0 liftedRepTy) rest
-              else if ki0 `eqType` levityTy
-                then peel_invis (Subst.extendTvSubstAndInScope subst tv0 liftedDataConTy) rest
-                else if isLiftedTypeKind ki0 || isLiftedTypeKind (typeKind ki0)
-                  then do
-                    u <- getUniqueM
-                    let nm  = mkSystemName u (nameOccName (getName tv0))
-                        tv' = mkTyVar nm ki0
-                    fmap (\(tvs, r) -> (tv' : tvs, r)) <$>
-                      peel_invis (Subst.extendTvSubstAndInScope subst tv0 (mkTyVarTy tv')) rest
-                  else pure Nothing
-      Just (_, b, _) | isInvisiblePiTyBinder b -> pure Nothing
-      _ -> pure (Just ([], Subst.substTy subst ty))
-
-    peel_arrows :: Type -> ([Type], Type)
-    peel_arrows ty = case coreFullView ty of
-      FunTy FTF_T_T _ mult dom rest | isManyTy mult ->
-        let (doms, res) = peel_arrows rest in (dom : doms, res)
-      _ -> ([], ty)
 
 
 {-

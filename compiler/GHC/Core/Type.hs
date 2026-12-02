@@ -2927,7 +2927,7 @@ replaceTermVarInType target replacement ty0
     mentions (TyConApp _ tys)          = any mentions tys
     mentions (CastTy ty co)            = mentions ty || mentions_co co
     mentions (CoercionTy co)           = mentions_co co
-    mentions TyVarTy{}                 = False
+    mentions (TyVarTy tv)              = mentions (tyVarKind tv)
     mentions LitTy{}                   = False
 
     mentions_id v = mentions (varType v) || mentions (idMult v)
@@ -2981,7 +2981,7 @@ replaceTermVarInType target replacement ty0
     go (TyConApp tc tys) = mkTyConApp tc (map go tys)
     go (CastTy ty co) = mkCastTy (go ty) (go_co co)
     go (CoercionTy co) = CoercionTy (go_co co)
-    go ty@TyVarTy{} = ty
+    go (TyVarTy tv) = TyVarTy (go_tcv tv)
     go ty@LitTy{} = ty
 
     go_id v

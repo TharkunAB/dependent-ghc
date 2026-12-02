@@ -132,7 +132,7 @@ import {-# SOURCE #-} GHC.Tc.Gen.ClosedEval (tcPrepareClosedApplication, tcPrepa
 import GHC.Tc.Utils.Unify
 import GHC.Tc.Instance.Family (tcGetFamInstEnvs)
 import GHC.Iface.Env (lookupOrig, newGlobalBinder)
-import GHC.Iface.Load (loadInterfaceForName)
+import GHC.Iface.Load (loadInterfaceForName, synthUninterpretedFamilySpec)
 import GHC.IfaceToCore
 import GHC.Tc.Solver
 import GHC.Tc.Zonk.Type
@@ -4576,12 +4576,23 @@ tcTermAppInType mode rn_ty exp_kind
 
     -- The number of value arguments that a partial call lacks.
     missing_value_args fun args
-      | (_, _, rho) <- splitInvisPiTys (varType fun)
-      , (_, arrows, _) <- splitFunTys rho
-      , let missing = length arrows - length args
+      | let missing = count_vis_args (varType fun) - length args
       , missing > 0
       = Just missing
       | otherwise = Nothing
+      where
+        count_vis_args ty = case coreFullView ty of
+          ForAllTy _ (Bndr _ vis) rest
+            | isVisibleForAllTyFlag vis -> 1 + count_vis_args rest
+            | otherwise                 -> count_vis_args rest
+          DepFunTy vis _ rest
+            | isInvisibleDepFunFlag vis -> count_vis_args rest
+            | otherwise                 -> 1 + count_vis_args rest
+          FunTy FTF_T_T _ mult _ rest
+            | isManyTy mult             -> 1 + count_vis_args rest
+          FunTy af _ _ _ rest
+            | isInvisibleFunArg af      -> count_vis_args rest
+          _                             -> 0
 
     -- Check a partial call as a type lambda with one binder for each
     -- missing argument. See Note [Eta-expanding partial calls in types].
@@ -7796,12 +7807,13 @@ mkDependentTyConBinders pre_invis pre_vis mid_invis tail_vis res_kind =
         in (tcb : rest_tcbs, fvs')
   in fst (build raw)
 
--- | Intern a synthesized closed 'FamilyTyCon' in the current module's
--- 'SynthTypeState', reusing an existing entry when 'fam_name' is already bound.
-tcInternSynthClosedFamily
-  :: Name -> (TyCon -> Bool) -> TcM (Maybe ([TyVar], [TyVar], Kind, SynthClosedFamFlav))
+-- | Intern a synthesized closed 'FamilyTyCon' with explicit 'TyConBinder's in
+-- the current module's 'SynthTypeState', reusing an existing entry when
+-- 'fam_name' is already bound.
+tcInternSynthClosedFamilyTcbs
+  :: Name -> (TyCon -> Bool) -> TcM (Maybe ([TyConBinder], Kind, SynthClosedFamFlav))
   -> TcM (Maybe TyCon)
-tcInternSynthClosedFamily fam_name valid build_spec = do
+tcInternSynthClosedFamilyTcbs fam_name valid build_spec = do
   mb_existing <- lookupPendingSynthTyCon fam_name
   case mb_existing of
     Just existing -> pure (if valid existing then Just existing else Nothing)
@@ -7809,9 +7821,23 @@ tcInternSynthClosedFamily fam_name valid build_spec = do
       mb_spec <- build_spec
       case mb_spec of
         Nothing -> pure Nothing
-        Just (invis_tvs, vis_tvs, res_kind, flav) -> do
-          tc <- mkSynthClosedFamily fam_name invis_tvs vis_tvs res_kind flav
+        Just (tc_binders, res_kind, flav) -> do
+          tc <- mkSynthClosedFamilyTcbs fam_name tc_binders res_kind flav
           Just <$> registerSynthTyCon tc
+
+-- | Intern a synthesized closed 'FamilyTyCon' in the current module's
+-- 'SynthTypeState', reusing an existing entry when 'fam_name' is already bound.
+tcInternSynthClosedFamily
+  :: Name -> (TyCon -> Bool) -> TcM (Maybe ([TyVar], [TyVar], Kind, SynthClosedFamFlav))
+  -> TcM (Maybe TyCon)
+tcInternSynthClosedFamily fam_name valid build_spec =
+  tcInternSynthClosedFamilyTcbs fam_name valid (fmap (fmap to_tcbs) build_spec)
+  where
+    to_tcbs (invis_tvs, vis_tvs, res_kind, flav) =
+      ( mkNamedTyConBinders (Invisible SpecifiedSpec) invis_tvs
+          ++ mkAnonTyConBinders vis_tvs
+      , res_kind
+      , flav )
 
 -- | Synthesize a 1-equation closed 'FamilyTyCon' @$motive@ for higher-order
 -- Miller pattern unification @?m s_1 .. s_k ~ rhs@, abstracting ambient free
@@ -10036,39 +10062,12 @@ getOrCreateUninterpretedTyCon fun n_val_args = do
 
     intern_in_cur_mod cur_mod occ span_loc = do
       fam_name <- newGlobalBinder cur_mod occ Nothing span_loc
-      tcInternSynthClosedFamily fam_name check_arity $ runMaybeT $ do
-        let init_subst = Subst.mkEmptySubst (mkInScopeSet (tyCoVarsOfType (varType fun)))
-        (p_tvs, rho) <- MaybeT (peel_invis init_subst (varType fun))
-        let (domains, res_kind) = peel_arrows rho
-        guard (n_val_args >= length domains
-               && not (null domains && (n_val_args > 0 || isTyVarTy res_kind))
-               && tcIsLiftedTypeKind (typeKind res_kind)
-               && all (tcIsLiftedTypeKind . typeKind) domains)
-        z_tvs <- lift (freshAnonArgTyVars domains)
-        pure (p_tvs, z_tvs, res_kind, SynthUninterpFam)
-
-    peel_invis subst ty = case splitPiTy_maybe ty of
-      Just (_, Named (Bndr tv0 vis), rest)
-        | isInvisibleForAllTyFlag vis, isTyVar tv0 -> do
-            let ki0 = Subst.substTy subst (tyVarKind tv0)
-            if ki0 `tcEqType` runtimeRepTy
-              then peel_invis (Subst.extendTvSubstAndInScope subst tv0 liftedRepTy) rest
-              else if ki0 `tcEqType` levityTy
-                then peel_invis (Subst.extendTvSubstAndInScope subst tv0 liftedDataConTy) rest
-                else if tcIsLiftedTypeKind ki0 || tcIsLiftedTypeKind (typeKind ki0)
-                  then do
-                    nm <- newSysName (mkTyVarOccFS (occNameFS (nameOccName (getName tv0))))
-                    let tv' = mkTyVar nm ki0
-                    fmap (\(tvs, r) -> (tv' : tvs, r)) <$>
-                      peel_invis (Subst.extendTvSubstAndInScope subst tv0 (mkTyVarTy tv')) rest
-                  else pure Nothing
-      Just (_, b, _) | isInvisiblePiTyBinder b -> pure Nothing
-      _ -> pure (Just ([], Subst.substTy subst ty))
-
-    peel_arrows ty = case coreFullView ty of
-      FunTy FTF_T_T _ mult dom rest | isManyTy mult ->
-        let (doms, res) = peel_arrows rest in (dom : doms, res)
-      _ -> ([], ty)
+      -- See Note [Synthesizing uninterpreted families with DepFunTy] in GHC.Iface.Load.
+      tcInternSynthClosedFamilyTcbs fam_name check_arity $ runMaybeT $ do
+        (tc_binders, res_kind) <- MaybeT (synthUninterpretedFamilySpec (varType fun))
+        let vis_count = count isVisibleTyConBinder tc_binders
+        guard (n_val_args >= vis_count && (vis_count > 0 || n_val_args == 0))
+        pure (tc_binders, res_kind, SynthUninterpFam)
 
 ---------------------------
 
