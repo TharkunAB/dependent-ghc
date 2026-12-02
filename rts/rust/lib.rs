@@ -12,6 +12,8 @@ mod clone_stack;
 mod arena;
 mod encode;
 mod exec_page;
+#[cfg(target_os = "linux")]
+mod fd_wakeup;
 mod eventlog_file_writer;
 mod file_lock;
 mod finalizer_batch;

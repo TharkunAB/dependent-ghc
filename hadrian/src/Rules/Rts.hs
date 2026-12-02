@@ -57,6 +57,7 @@ rtsRules = priority 3 $ do
                 , "rts/rust/arena.rs"
                 , "rts/rust/encode.rs"
                 , "rts/rust/exec_page.rs"
+                , "rts/rust/fd_wakeup.rs"
                 , "rts/rust/eventlog_file_writer.rs"
                 , "rts/rust/file_lock.rs"
                 , "rts/rust/finalizer_batch.rs"
