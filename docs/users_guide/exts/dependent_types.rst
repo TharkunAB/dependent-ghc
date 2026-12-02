@@ -1351,7 +1351,9 @@ typechecker (``tcPlugin``), defaulting, and hole-fit plugins run normally, and
 before post-optimization source-equation verification. A term call in a type
 that GHC cannot reduce elaborates to a deterministic equationless closed type
 family (``U:<name>``), so a ``TcPlugin`` can inspect the call (see
-:ref:`type-family-rewriting-with-plugins`). Only active ``latePlugin`` hooks,
+:ref:`type-family-rewriting-with-plugins`). A ``typeEvalPlugin`` can supply
+nominal equality evidence when open type evaluation of an application
+gets stuck (see :ref:`type-evaluation-plugins`). Only active ``latePlugin`` hooks,
 profiling, and JavaScript code generation reject native dependent Core.
 
 Three external companion packages provide standard data structures, testing, and

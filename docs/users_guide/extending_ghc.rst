@@ -868,6 +868,53 @@ family). A ``TcPluginSolver`` or ``TcPluginRewriter`` can recover the term
 ``Id`` for ``f`` from the family's ``TyCon`` name and rewrite, discharge, or
 refute constraints mentioning that application.
 
+.. _type-evaluation-plugins:
+
+Type-evaluation plugins
+~~~~~~~~~~~~~~~~~~~~~~~
+
+The ``typeEvalPlugin`` field of ``Plugin`` installs a fallback for open
+type-level evaluation under :extension:`DependentTypes`. GHC tries its
+own reductions first. The hook can supply a reduction for a stuck,
+saturated type family application. For example, a type-level case can
+use that reduction to inspect its scrutinee. A plugin that handles
+constraint-solver rewrites continues to register ``tcPluginRewrite`` callbacks.
+
+Set ``typeEvalPlugin`` on ``defaultPlugin``. The field takes the
+plugin's command-line options and returns ``Maybe TypeEvalPlugin``.
+Returning ``Nothing`` keeps the standard evaluation path. When the
+field returns a plugin, GHC initializes its state each time it typechecks
+a module. The step uses this state and the current application. GHC
+calls the stop callback when that typechecking session ends::
+
+    data TypeEvalPlugin = forall s. TypeEvalPlugin
+      { typeEvalPluginInit :: HscEnv -> IO s
+      , typeEvalPluginStep :: s -> TypeEvalCtx -> Type -> IO TypeEvalResult
+      , typeEvalPluginStop :: s -> IO ()
+      }
+
+The context supplies the expected result kind, scoped variables of the
+application, the remaining reduction budget, and a totality lookup.
+For each active hook from a loaded plugin module, GHC records the
+resolved module and its options in order. It also records the order of
+the hooks. A change to this configuration requires the module to be
+recompiled. The plugin's ``pluginRecompile`` policy still applies.
+
+Return ``TypeEvalNoRewrite`` when the plugin has no applicable rule.
+Return ``TypeEvalRewriteTo co rhs`` with a nominal coercion from the
+requested application to ``rhs`` when the plugin has a proof. The two
+endpoints must have the same kind. The proof and result may use the
+local variables scoped by the application. Provide a complete proof
+derivation with no unresolved coercion holes or compiler-only
+coercion provenance. Each accepted step uses
+part of the evaluator's reduction budget.
+
+Prefer evidence built from existing coercions and axioms. A nonempty
+``PluginProv`` name identifies an equality that the compiler trusts the
+plugin to establish. Checks on its kind, endpoints, role, and scope
+do not establish the asserted equality. GHC plugins run as native
+code in the compiler process.
+
 .. _source-plugins:
 
 Source plugins
