@@ -36,6 +36,8 @@ insert_plugin EvalPluginNative.hs native
 ./check
 printf 'start\nstop\n' > lifecycle.expected
 cmp lifecycle.expected lifecycle-identity.log
+# The ordinary module starts its hook. The solver must leave the hook idle.
+cmp lifecycle.expected lifecycle-ordinary.log
 
 # Check that the normal recompilation path reuses the successful interface
 # at the same options. The next tests change the command line only.

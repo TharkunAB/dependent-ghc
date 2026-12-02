@@ -30,10 +30,11 @@ plugin = defaultPlugin
         }
 
 lifecycle :: CommandLineOption -> String -> IO ()
-lifecycle mode event = when (mode == "identity" || mode == "decline") $
+lifecycle mode event = when (mode `elem` ["identity", "decline", "ordinary"]) $
   appendFile ("lifecycle-" ++ mode ++ ".log") (event ++ "\n")
 
 step :: CommandLineOption -> IORef Int -> TypeEvalCtx -> Type -> IO TypeEvalResult
+step "ordinary" _ _ _ = TypeEvalNoRewrite <$ lifecycle "ordinary" "step"
 step mode used ctx lhs
   | Just (family, [arg]) <- splitTyConApp_maybe lhs
   , Just origin <- nameModule_maybe (tyConName family)
