@@ -456,7 +456,7 @@ module Language.Haskell.TH where
     | WildCardT
     | ImplicitParamT GHC.Internal.Base.String Type
     | ForallMatchT Type Type
-    | ForEachT BndrVis Name Type Type
+    | ForEachT (GHC.Internal.Maybe.Maybe Specificity) Name Type Type Type
     | IndexVarT Name
     | CaseT Type [TypeCaseAlt]
     | LetT Name Type Type
@@ -535,6 +535,7 @@ module Language.Haskell.TH where
   fieldPat :: forall (m :: * -> *). Quote m => Name -> m Pat -> m FieldPat
   floatPrimL :: GHC.Internal.Real.Rational -> Lit
   forEachT :: forall (m :: * -> *). Quote m => BndrVis -> Name -> m Type -> m Type -> m Type
+  forEachWithT :: forall (m :: * -> *). Quote m => GHC.Internal.Maybe.Maybe Specificity -> Name -> m Type -> m Type -> m Type -> m Type
   forImpD :: forall (m :: * -> *). Quote m => Callconv -> Safety -> GHC.Internal.Base.String -> Name -> m Type -> m Dec
   forallC :: forall (m :: * -> *). Quote m => [TyVarBndr Specificity] -> m Cxt -> m Con -> m Con
   forallE :: forall (m :: * -> *). Quote m => [m (TyVarBndr Specificity)] -> m Exp -> m Exp
@@ -1086,6 +1087,7 @@ module Language.Haskell.TH.Lib where
   fieldPat :: forall (m :: * -> *). GHC.Internal.TH.Monad.Quote m => GHC.Internal.TH.Syntax.Name -> m GHC.Internal.TH.Syntax.Pat -> m GHC.Internal.TH.Syntax.FieldPat
   floatPrimL :: GHC.Internal.Real.Rational -> GHC.Internal.TH.Syntax.Lit
   forEachT :: forall (m :: * -> *). GHC.Internal.TH.Monad.Quote m => GHC.Internal.TH.Syntax.BndrVis -> GHC.Internal.TH.Syntax.Name -> m GHC.Internal.TH.Syntax.Type -> m GHC.Internal.TH.Syntax.Type -> m GHC.Internal.TH.Syntax.Type
+  forEachWithT :: forall (m :: * -> *). GHC.Internal.TH.Monad.Quote m => GHC.Internal.Maybe.Maybe GHC.Internal.TH.Syntax.Specificity -> GHC.Internal.TH.Syntax.Name -> m GHC.Internal.TH.Syntax.Type -> m GHC.Internal.TH.Syntax.Type -> m GHC.Internal.TH.Syntax.Type -> m GHC.Internal.TH.Syntax.Type
   forImpD :: forall (m :: * -> *). GHC.Internal.TH.Monad.Quote m => GHC.Internal.TH.Syntax.Callconv -> GHC.Internal.TH.Syntax.Safety -> GHC.Internal.Base.String -> GHC.Internal.TH.Syntax.Name -> m GHC.Internal.TH.Syntax.Type -> m GHC.Internal.TH.Syntax.Dec
   forallC :: forall (m :: * -> *). GHC.Internal.TH.Monad.Quote m => [GHC.Internal.TH.Syntax.TyVarBndr GHC.Internal.TH.Syntax.Specificity] -> m GHC.Internal.TH.Syntax.Cxt -> m GHC.Internal.TH.Syntax.Con -> m GHC.Internal.TH.Syntax.Con
   forallE :: forall (m :: * -> *). GHC.Internal.TH.Monad.Quote m => [m (GHC.Internal.TH.Syntax.TyVarBndr GHC.Internal.TH.Syntax.Specificity)] -> m GHC.Internal.TH.Syntax.Exp -> m GHC.Internal.TH.Syntax.Exp
@@ -1891,7 +1893,7 @@ module Language.Haskell.TH.Syntax where
     | WildCardT
     | ImplicitParamT GHC.Internal.Base.String Type
     | ForallMatchT Type Type
-    | ForEachT BndrVis Name Type Type
+    | ForEachT (GHC.Internal.Maybe.Maybe Specificity) Name Type Type Type
     | IndexVarT Name
     | CaseT Type [TypeCaseAlt]
     | LetT Name Type Type
