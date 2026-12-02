@@ -1784,6 +1784,7 @@ finalCoreRuleConflictM
 finalCoreRuleConflictM units visible unloaded local_defs unverified_local owner =
   case finalCoreRuleConflict units visible unloaded unverified_local owner of
     Nothing -> pure Nothing
+    Just conflict@(RetainedFinalCoreRulesEnabled _ []) -> pure (Just conflict)
     Just conflict
       | idName owner `elemNameSet` unloaded || idName owner `elemNameSet` unverified_local ->
           pure (Just conflict)

@@ -22,6 +22,7 @@ where
 import GHC.Prelude
 
 import GHC.Hs
+import qualified GHC.LanguageExtensions as LangExt
 
 import GHC.Stg.EnforceEpt.TagSig (StgCgInfos)
 import GHC.StgToCmm.Types (CmmCgInfos (..))
@@ -947,7 +948,7 @@ mkTypeEvalBodies :: DynFlags
                  -> CoreProgram
                  -> Maybe IfaceTypeEvalBodies
 mkTypeEvalBodies dflags semantic_mod withheld_set type_env local_iface_occs decls core_prog
-  | not (gopt Opt_WriteSourceEquations dflags) = Nothing
+  | not (xopt LangExt.DependentTypes dflags && gopt Opt_WriteSourceEquations dflags) = Nothing
   | null sorted_bodies && null sorted_dfuns    = Nothing
   | otherwise = Just (IfaceTypeEvalBodies sorted_bodies sorted_dfuns)
   where
