@@ -2977,39 +2977,36 @@ withIndexedCaseProof scrutinee proof raw_grhss check_action = do
       cap_env = [ (nm, v') | (nm, v) <- resolved, Just v' <- [lookup v cap_lookup] ]
                 ++ [ (idName v, v') | (v, v', _) <- caps ]
   mapM_ (\(v, _, _) -> tcEmitBindingUsage (scaleUE ManyTy (singleUsageUE v))) caps
-  (proof_binds, GRHSs ext rhs_list local_binds) <-
-    checkConstraints (SigTypeSkol GenSigCtxt) [] [proof] $
-      (if null cap_env then id else tcExtendIdEnv2 cap_env) check_action
+  -- Evidence bindings for @proof@ are scoped over the whole branch (including
+  -- @where@ bindings, guards, and RHSs) by @ConPat@'s @cpt_ordered_binds@ in
+  -- GHC.Tc.Gen.Pat. Bind coerced captured locals in scope for all of them too.
+  GRHSs ext rhs_list local_binds <-
+    (if null cap_env then id else tcExtendIdEnv2 cap_env) check_action
   let val_binds =
         [ noLocA (VarBind { var_ext = noExtField
                           , var_id  = v'
                           , var_rhs = mkLHsWrapCo co (nlHsVar v) })
         | (v, v', co) <- caps ]
-      has_guards = any (\(L _ (GRHS _ gs _)) -> not (null gs)) rhs_list
-  if has_guards
-    then do
-      let local_binds'
-            | null val_binds = local_binds
-            | otherwise = case unLoc local_binds of
-                EmptyLocalBinds{} ->
-                  noLocA (HsValBinds noAnn (XValBindsLR (HsVBG [(NonRecursive, val_binds)] [])))
-                HsValBinds x (XValBindsLR (HsVBG grps sigs)) ->
-                  noLocA (HsValBinds x (XValBindsLR (HsVBG ((NonRecursive, val_binds) : grps) sigs)))
-                _ -> local_binds
-          wrap_g (L gloc (GRHS x gs rhs)) = L gloc (GRHS x gs (mkHsDictLet proof_binds rhs))
-      pure (GRHSs ext (fmap wrap_g rhs_list) local_binds')
+  if null val_binds
+    then pure (GRHSs ext rhs_list local_binds)
     else do
-      let cap_let body
-            | null val_binds = body
-            | otherwise = noLocA (HsLet noExtField
-                            (noLocA (HsValBinds noAnn (XValBindsLR (HsVBG [(NonRecursive, val_binds)] []))))
-                            body)
-          where_let body = case unLoc local_binds of
-            EmptyLocalBinds{} -> body
-            _                 -> noLocA (HsLet noExtField local_binds body)
-          wrap_g (L gloc (GRHS x gs rhs))
-            = L gloc (GRHS x gs (mkHsDictLet proof_binds (cap_let (where_let rhs))))
-      pure (GRHSs ext (fmap wrap_g rhs_list) (noLocA emptyLocalBinds))
+      let val_local_binds = noLocA (HsValBinds noAnn (XValBindsLR (HsVBG [(NonRecursive, val_binds)] [])))
+      case unLoc local_binds of
+        EmptyLocalBinds{} ->
+          pure (GRHSs ext rhs_list val_local_binds)
+        HsValBinds x (XValBindsLR (HsVBG grps sigs)) ->
+          pure (GRHSs ext rhs_list (noLocA (HsValBinds x (XValBindsLR (HsVBG ((NonRecursive, val_binds) : grps) sigs)))))
+        HsIPBinds x (IPBinds ip_ev ip_binds) ->
+          let wrap_ip (L iloc (IPBind ip_id ip_orig e)) =
+                L iloc (IPBind ip_id ip_orig (noLocA (HsLet noExtField val_local_binds e)))
+              local_binds' = noLocA (HsIPBinds x (IPBinds ip_ev (map wrap_ip ip_binds)))
+              let_stmt = noLocA (LetStmt noAnn val_local_binds)
+              wrap_g (L gloc (GRHS gx gs rhs)) = L gloc (GRHS gx (let_stmt : gs) rhs)
+          in pure (GRHSs ext (fmap wrap_g rhs_list) local_binds')
+        _ ->
+          let let_stmt = noLocA (LetStmt noAnn val_local_binds)
+              wrap_g (L gloc (GRHS gx gs rhs)) = L gloc (GRHS gx (let_stmt : gs) rhs)
+          in pure (GRHSs ext (fmap wrap_g rhs_list) local_binds)
 
 -- | Check a dependent case on a named opaque GADT or data-family scrutinee.
 tcIndexedCaseMatches :: Id -> HsMatchContextRn -> Scaled TcSigmaTypeFRR
