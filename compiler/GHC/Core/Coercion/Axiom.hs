@@ -730,8 +730,15 @@ coAxiomRuleArgRoles :: CoAxiomRule -> [Role]
 coAxiomRuleArgRoles (BuiltInFamRew  bif) = replicate (bifrw_arity bif) Nominal
 coAxiomRuleArgRoles (BuiltInFamInj {})   = [Nominal]
 coAxiomRuleArgRoles (BuiltInRule _ _ roles _) = roles
-coAxiomRuleArgRoles (UnbranchedAxiom ax) = coAxBranchRoles (coAxiomSingleBranch ax)
-coAxiomRuleArgRoles (BranchedAxiom ax i) = coAxBranchRoles (coAxiomNthBranch ax i)
+coAxiomRuleArgRoles (UnbranchedAxiom ax) = coAxBranchArgRoles (coAxiomSingleBranch ax)
+coAxiomRuleArgRoles (BranchedAxiom ax i) = coAxBranchArgRoles (coAxiomNthBranch ax i)
+
+-- | Roles of all arguments expected by an 'AxiomCo' for a branch: the type
+-- variable roles followed by a 'Nominal' role for each quantified coercion
+-- variable in 'cab_cvs'.
+coAxBranchArgRoles :: CoAxBranch -> [Role]
+coAxBranchArgRoles (CoAxBranch { cab_roles = roles, cab_cvs = cvs })
+  = roles ++ map (const Nominal) cvs
 
 coAxiomRuleBranch_maybe :: CoAxiomRule -> Maybe (TyCon, Role, CoAxBranch)
 coAxiomRuleBranch_maybe (UnbranchedAxiom ax) = Just (co_ax_tc ax, co_ax_role ax, coAxiomSingleBranch ax)

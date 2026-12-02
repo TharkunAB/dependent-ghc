@@ -1040,10 +1040,10 @@ mkAxInstCo :: Role
 -- Only called with BranchedAxiom or UnbranchedAxiom
 mkAxInstCo role axr tys cos
   | arity == n_tys = downgradeRole role ax_role $
-                     AxiomCo axr (rtys `chkAppend` cos)
+                     AxiomCo axr (rtys `chkAppend` rcos)
   | otherwise      = assert (arity < n_tys) $
                      downgradeRole role ax_role $
-                     mkAppCos (AxiomCo axr (ax_args `chkAppend` cos))
+                     mkAppCos (AxiomCo axr (ax_args `chkAppend` rcos))
                               leftover_args
   where
     (ax_role, branch)        = case coAxiomRuleBranch_maybe axr of
@@ -1053,6 +1053,7 @@ mkAxInstCo role axr tys cos
     arity                    = length (coAxBranchTyVars branch)
     arg_roles                = coAxBranchRoles branch
     rtys                     = zipWith mkReflCo (arg_roles ++ repeat Nominal) tys
+    rcos                     = map (mkNomReflCo . mkCoercionTy) cos
     (ax_args, leftover_args) = splitAt arity rtys
 
 -- worker function
