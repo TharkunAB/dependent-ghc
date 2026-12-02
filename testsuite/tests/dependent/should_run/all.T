@@ -596,3 +596,8 @@ test('SystemDEModeNamesNative',
       use_specs({'stdout': 'SystemDEModeNames.stdout'})],
      multimod_compile_and_run,
      ['SystemDEModeNames', '-XDependentTypes -dcore-lint -dstg-lint'])
+test('SystemDEProgrammatic',
+     extra_files(['SystemDEProgrammaticProvider.hs', 'SystemDEProgrammaticShadow.hs',
+                  'SystemDEProgrammaticOff.hs']),
+     multimod_compile_and_run,
+     ['SystemDEProgrammatic', '-Werror=unrecognised-modifiers -dcore-lint -dstg-lint'])

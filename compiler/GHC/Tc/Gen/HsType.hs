@@ -106,7 +106,8 @@ import Control.Monad.Trans.Class (lift)
 import GHC.Prelude hiding ( head, init, last, tail )
 
 import GHC.Hs
-import GHC.Rename.HsType (isInferredForEachBndr, splitForEachBndrModifiers)
+import GHC.Rename.HsType (isInferredForEachBndr, splitForEachBndrModifiers,
+                          terminationModeModule)
 import GHC.Rename.Utils
 import GHC.Tc.Errors.Types
 import GHC.Tc.Utils.Monad
@@ -1223,7 +1224,7 @@ tcCheckRetainedType allow_function witness_skol = go
                 (bndr_mods, raw_kind) = splitForEachBndrModifiers bndr
                 tc_bndr_mult = case bndr_mods of
                   [] -> pure ManyTy
-                  _  -> do { mb_mult <- tc_modifiers_mult mode bndr_mods
+                  _  -> do { (mb_mult, _) <- tc_foreach_modifiers mode bndr_mods
                            ; maybe (pure ManyTy) (liftZonkM . zonkTcType) mb_mult }
                 check_not_fun domain_ty =
                   when (not allow_function && isFunTy domain_ty) $
@@ -2519,7 +2520,7 @@ concern things that the renamer can't handle.
 -- | Check the multiplicity and the matchability of a constructor field arrow.
 tcConArrowMult :: HsModifiedFunArr GhcRn -> TcM (Maybe Mult)
 tcConArrowMult ann = do
-  (mult, ma) <- tc_arrow_modifiers typeLevelMode ann
+  (mult, ma, _) <- tc_arrow_modifiers typeLevelMode ann
   forM_ ma $ \actual -> void (unifyType Nothing actual matchableDataConTy)
   pure mult
 
@@ -3614,45 +3615,91 @@ tc_mult mode (HsModifiedFunArr _ mods arr) = do
     (HsLinearArr _, Nothing) -> pure $ Just oneDataConTy
     (HsLinearArr _, Just _) -> failWithTc TcRnTooManyMultiplicities
 
--- | The two modifier kinds that can annotate a function arrow.
-data ArrowModifier = ArrowMultiplicity | ArrowMatchability
+-- | The modifier kinds that can annotate a function arrow.
+data ArrowModifier = ArrowMultiplicity | ArrowMatchability | ArrowTermination
+
+data PiModifierContext = FunctionArrow | RetainedBinder
 
 -- | Check the arrow annotations. See Note [Arrow matchability modifiers].
 tc_arrow_modifiers :: TcTyMode -> HsModifiedFunArr GhcRn
-                   -> TcM (Maybe Mult, Maybe Matchability)
+                   -> TcM (Maybe Mult, Maybe Matchability, Maybe TerminationMode)
 tc_arrow_modifiers _ (HsModifiedFunArr _ [] arr) =
   case arr of
-    HsStandardArr _ -> pure (Nothing, Nothing)
-    HsLinearArr _   -> pure (Just oneDataConTy, Nothing)
+    HsStandardArr _ -> pure (Nothing, Nothing, Nothing)
+    HsLinearArr _   -> pure (Just oneDataConTy, Nothing, Nothing)
 tc_arrow_modifiers mode ann@(HsModifiedFunArr _ mods arr) = do
   modifiers <- xoptM LangExt.Modifiers
-  if not modifiers then (, Nothing) <$> tc_mult mode ann else do
-    linear_types <- xoptM LangExt.LinearTypes
-    dep_types <- xoptM LangExt.DependentTypes
-    let suggest_kind
-          | linear_types && not dep_types = Just multiplicityTyConName
-          | otherwise                     = Nothing
-        classify k
-          | tcEqType k matchabilityTy = Right ArrowMatchability
-          | isMultiplicityTy k && linear_types = Right ArrowMultiplicity
-          | isMultiplicityTy k = Left SuggestLinear
-          | otherwise = Left DontSuggestLinear
-    (mult, ma) <- foldM (addModifier suggest_kind classify) (Nothing, Nothing) mods
+  if not modifiers then (, Nothing, Nothing) <$> tc_mult mode ann else do
+    result@(mult, ma, term_mode) <- tc_pi_modifiers FunctionArrow mode mods
     case (arr, mult) of
-      (HsLinearArr _, Nothing) -> pure (Just oneDataConTy, ma)
+      (HsLinearArr _, Nothing) -> pure (Just oneDataConTy, ma, term_mode)
       (HsLinearArr _, Just _) -> failWithTc TcRnTooManyMultiplicities
-      (HsStandardArr _, _) -> pure (mult, ma)
+      (HsStandardArr _, _) -> pure result
+
+-- | Check the annotations on a retained binder.
+tc_foreach_modifiers :: TcTyMode -> [LHsModifier GhcRn]
+                     -> TcM (Maybe Mult, Maybe TerminationMode)
+tc_foreach_modifiers mode mods = do
+  modifiers <- xoptM LangExt.Modifiers
+  if not modifiers then (, Nothing) <$> tc_modifiers_mult mode mods else do
+    (mult, _, term_mode) <- tc_pi_modifiers RetainedBinder mode mods
+    pure (mult, term_mode)
+
+-- | Check each modifier once and collect the annotations by kind.
+tc_pi_modifiers :: PiModifierContext -> TcTyMode -> [LHsModifier GhcRn]
+                -> TcM (Maybe Mult, Maybe Matchability, Maybe TerminationMode)
+tc_pi_modifiers context mode mods = do
+  linear_types <- xoptM LangExt.LinearTypes
+  dep_types <- xoptM LangExt.DependentTypes
+  mode_module <- terminationModeModule <$> getDynFlags
+  let suggest_kind = case context of
+        RetainedBinder -> Just multiplicityTyConName
+        FunctionArrow
+          | linear_types && not dep_types -> Just multiplicityTyConName
+          | otherwise                     -> Nothing
+      classify k
+        | FunctionArrow <- context, tcEqType k matchabilityTy = Right ArrowMatchability
+        | isMultiplicityTy k && linear_types = Right ArrowMultiplicity
+        | isMultiplicityTy k = Left SuggestLinear
+        | dep_types, isTerminationModeTyCon mode_module "TerminationMode" k = Right ArrowTermination
+        | otherwise = Left DontSuggestLinear
+  (mult, ma, term_mode) <- foldM (addModifier mode_module suggest_kind classify)
+                               (Nothing, Nothing, Nothing) mods
+  forM_ term_mode $ \(L loc tm) -> setSrcSpanA loc $
+    when (tm == LogicalMode) $ failWithTc TcRnLogicalModifierUnavailable
+  pure (mult, ma, unLoc <$> term_mode)
   where
-    addModifier suggest_kind classify (mult, ma) modifier = do
+    addModifier mode_module suggest_kind classify (mult, ma, term_mode) modifier = do
       found <- tc_modifier_with mode modifier suggest_kind classify
       setSrcSpanA (getLoc modifier) $ case found of
-        Nothing -> pure (mult, ma)
+        Nothing -> pure (mult, ma, term_mode)
         Just (ArrowMultiplicity, m)
-          | isNothing mult -> pure (Just m, ma)
+          | isNothing mult -> pure (Just m, ma, term_mode)
           | otherwise -> failWithTc TcRnTooManyMultiplicities
         Just (ArrowMatchability, m)
-          | isNothing ma -> pure (mult, Just m)
+          | isNothing ma -> pure (mult, Just m, term_mode)
           | otherwise -> failWithTc TcRnTooManyMatchabilities
+        Just (ArrowTermination, m)
+          | isJust term_mode -> failWithTc TcRnTooManyTerminationModifiers
+          | otherwise -> do
+              ty <- liftZonkM (zonkTcType m)
+              -- Type synonyms are transparent. A variable or a stuck type
+              -- family has no statically determined mode here.
+              let found_mode
+                    | isTerminationModeTyCon mode_module "Programmatic" ty = Just ProgrammaticMode
+                    | isTerminationModeTyCon mode_module "Logical" ty = Just LogicalMode
+                    | otherwise = Nothing
+              case found_mode of
+                Just tm -> pure (mult, ma, Just (L (getLoc modifier) tm))
+                Nothing -> failWithTc (TcRnNonConcreteTerminationModifier ty)
+
+-- | Test the original identity of a termination-mode kind or index.
+isTerminationModeTyCon :: Module -> String -> Type -> Bool
+isTerminationModeTyCon mode_module occ ty
+  | Just (tc, []) <- tcSplitTyConApp_maybe ty
+  , let name = tyConName tc
+  = nameModule_maybe name == Just mode_module && nameOccName name == mkTcOcc occ
+  | otherwise = False
 
 {- Note [Arrow matchability modifiers]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -3662,6 +3709,10 @@ modifier's kind once so the order of these annotations is immaterial.
 An explicit matchability takes precedence over the context's default.
 For example, Map can specify an unmatchable callback as (a %U -> b).
 A constructor field arrow must still be matchable.
+
+With DependentTypes, the same classification recognises one termination
+modifier on an arrow or retained binder. Check its kind and its concrete
+value against the names in base:GHC.TerminationMode.
 
 With NoModifiers, keep checking the multiplicity against the expected
 kind. Older linear signatures can use %p without a separate kind for p.
@@ -4057,7 +4108,7 @@ tc_fun_type_x check type_level_ma mode mult ty1 ty2 exp_kind = case mode_tyki mo
        ; res_k <- newOpenTypeKind
        ; ty1'  <- check ty1 arg_k
        ; ty2'  <- check ty2 res_k
-       ; (mult', explicit_ma) <- tc_arrow_modifiers mode mult
+       ; (mult', explicit_ma, _) <- tc_arrow_modifiers mode mult
        ; ma <- maybe (type_level_ma ty2') pure explicit_ma
        ; checkExpKind mode (HsFunTy noExtField mult ty1 ty2)
                       (tcMkVisFunTy ma (fromMaybe manyDataConTy mult') ty1' ty2')
@@ -4075,7 +4126,7 @@ tc_fun_type_x check type_level_ma mode mult ty1 ty2 exp_kind = case mode_tyki mo
                      ; pure (t1, t2) }
              else (,) <$> check ty1 liftedTypeKind
                       <*> check ty2 liftedTypeKind
-       ; (mult', explicit_ma) <- tc_arrow_modifiers mode mult
+       ; (mult', explicit_ma, _) <- tc_arrow_modifiers mode mult
        ; ma <- case explicit_ma of
                  Just ma -> pure ma
                  Nothing | mode_declaration mode -> newFlexiTyVarTy matchabilityTy

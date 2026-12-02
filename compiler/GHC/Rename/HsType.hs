@@ -23,7 +23,7 @@ module GHC.Rename.HsType (
         rnLTyVar, classifyTypeCasePattern, freshTypeBinder, warnPunnedTypeSyntax, warnPunnedTyConSyntax,
 
         rnHsConDeclField, rnRetainedSigType, rnRetainedGadtSuffix,
-        isInferredForEachBndr, splitForEachBndrModifiers,
+        isInferredForEachBndr, splitForEachBndrModifiers, terminationModeModule,
         rnWithRetainedAliases,
 
         -- Precence related stuff
@@ -55,6 +55,8 @@ import {-# SOURCE #-} GHC.Rename.Splice( rnSpliceType, rnSpliceTypeWith,
 import GHC.Core.TyCo.FVs ( tyCoVarsOfTypeList )
 import GHC.Core.TyCo.Rep ( Type, DepFunTyFlag (DepFunInvisible) )
 import GHC.Core.TyCon    ( isKindName )
+import GHC.Driver.DynFlags (DynFlags, baseUnitId, getDynFlags)
+import GHC.Driver.Env (hsc_units)
 import GHC.Driver.Flags
 import GHC.Data.List.SetOps (findDupsEq)
 import GHC.Iface.Env     ( lookupOrig, newGlobalBinder )
@@ -87,6 +89,7 @@ import GHC.Types.FieldLabel
 import GHC.Types.SourceText
 import GHC.Types.Fixity ( compareFixity, negateFixity )
 import GHC.Types.Basic  ( TypeOrKind(..) )
+import GHC.Types.PkgQual (PkgQual(OtherPkg))
 
 import GHC.Builtin( mkUnboundName, isUnboundName )
 import GHC.Builtin.KnownKeys
@@ -95,7 +98,9 @@ import GHC.Builtin.KnownOccs
 import GHC.Builtin.WiredIn.Types
   ( falseDataConName, listTyConName, oneDataConName, trueDataConName )
 
-import GHC.Unit.Module ( getModule, mkModule, mkModuleName )
+import GHC.Unit.Module ( Module, getModule, mkModule, mkModuleName, moduleName, moduleUnitId )
+import GHC.Unit.State ( LookupResult(LookupFound), ModuleLookupScope(LookupUser)
+                      , lookupModuleWithSuggestions )
 import GHC.Unit.Types  ( GenUnit(RealUnit), Definite(Definite) )
 
 import GHC.Utils.Encoding (zEncodeString)
@@ -423,7 +428,7 @@ rnRetainedSigTypeWith env (L loc (HsFunTy x mult arg res))
   = setSrcSpanA loc $
     do { (arg', arg_fvs) <- rnRetainedSigTypeWith field_env arg
        ; (res', res_fvs) <- rnRetainedSigTypeWith env res
-       ; (mult', mult_fvs) <- rnHsModifiedFunArrWith (rnModifier field_env) mult
+       ; (mult', mult_fvs) <- rnHsModifiedFunArrWith (rnPiModifier field_env) mult
        ; pure (L loc (HsFunTy x mult' arg' res'),
                plusFNs [arg_fvs, res_fvs, mult_fvs]) }
   where
@@ -466,7 +471,7 @@ rnRetainedTelescope env rn_body bndrs body
         in case bndr of
           HsTvb xb () (HsBndrVar _ (L lv rdr)) _
             | Just term_rdr <- retained_binder rdr ->
-            do { (mods', mod_fvs) <- mapFvRn (rnModifier env) mods
+            do { (mods', mod_fvs) <- mapFvRn (rnPiModifier env) mods
                ; (mb_kind', domain_fvs) <- rn_bndr_kind raw_kind
                ; name <- newLocalBndrRn (L lv term_rdr)
                ; let occ = setOccNameSpace tvName (rdrNameOcc rdr)
@@ -478,7 +483,7 @@ rnRetainedTelescope env rn_body bndrs body
                           bind_bndrs env' rest }
                ; pure ((bndr' : rest', body'), plusFNs [mod_fvs, domain_fvs, body_fvs]) }
           HsTvb xb () (HsBndrWildCard hk) _ ->
-            do { (mods', mod_fvs) <- mapFvRn (rnModifier env) mods
+            do { (mods', mod_fvs) <- mapFvRn (rnPiModifier env) mods
                ; (mb_kind', domain_fvs) <- rn_bndr_kind raw_kind
                ; let bndr' = L lb (rebuildForEachBndr lb xb (HsBndrWildCard hk) mods' mb_kind')
                ; ((rest', body'), body_fvs) <- bind_bndrs env rest
@@ -985,6 +990,53 @@ rnModifier env =
       _ -> False
     oneType = noLocA $ HsTyVar noAnn NotPromoted $ noLocA $ noUserRdr oneDataConName
 
+-- | The module that defines the source termination-mode kind and indices.
+terminationModeModule :: DynFlags -> Module
+terminationModeModule dflags =
+  mkModule (RealUnit (Definite (baseUnitId dflags))) (mkModuleName "GHC.TerminationMode")
+
+-- | In an arrow or retained binder, try the default mode names after scope
+-- lookup. See Note [Unqualified termination modifiers].
+rnPiModifier :: RnTyKiEnv -> LHsModifier GhcPs -> RnM (LHsModifier GhcRn, FreeNames)
+rnPiModifier env mod@(L loc (HsModifier _ (L ty_loc (HsTyVar _ NotPromoted (L name_loc rdr)))))
+  | Unqual occ <- rdr
+  , Just mode_occ <- case unpackFS (occNameFS occ) of
+      "L" -> Just (mkTcOcc "Logical")
+      "P" -> Just (mkTcOcc "Programmatic")
+      _   -> Nothing
+  = do { dep_types <- xoptM LangExt.DependentTypes
+       ; modifiers <- xoptM LangExt.Modifiers
+       ; if not (dep_types && modifiers) then rnModifier env mod else do
+       { local <- getLocalRdrEnv
+       ; global <- getGlobalRdrEnv
+       ; dflags <- getDynFlags
+       ; this_mod <- getModule
+       ; unit_state <- hsc_units <$> getTopEnv
+       ; let mode_module = terminationModeModule dflags
+             base_unit = baseUnitId dflags
+             in_scope name = isJust (lookupLocalRdrEnv local name)
+                          || not (null (lookupGRE global (LookupRdrName name (RelevantGREsFOS WantNormal))))
+       ; case lookupModuleWithSuggestions unit_state LookupUser (moduleName mode_module) (OtherPkg base_unit) of
+           LookupFound found _
+             | found == mode_module
+             , moduleUnitId this_mod /= base_unit
+             , not (in_scope rdr || maybe False in_scope (demoteRdrNameTcCls rdr))
+             -> do { name <- lookupOrig mode_module mode_occ
+                   ; let ty = L ty_loc (HsTyVar noAnn NotPromoted (L name_loc (WithUserRdr rdr name)))
+                   ; pure (L loc (HsModifier ModifierPrintsAsSelf ty), unitFN name) }
+           _ -> rnModifier env mod } }
+rnPiModifier env mod = rnModifier env mod
+
+{- Note [Unqualified termination modifiers]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Only a bare, unqualified %L or %P can use the fallback. Scoped type names
+and data constructors take precedence. Check for candidates without
+recording a use or handling ambiguity here. Ordinary renaming does both.
+Look in the selected visible base unit. This prevents a different package
+with the same module name from supplying the fallback and avoids a new
+dependency while compiling base itself.
+-}
+
 rnModifierAndWarn :: RnTyKiEnv -> LHsModifier GhcPs -> RnM (LHsModifier GhcRn, FreeNames)
 rnModifierAndWarn env mod = do
   (mod', fns) <- rnModifier env mod
@@ -1154,7 +1206,7 @@ rnHsTyKi env (HsFunTy u mult ty1 ty2)
   | otherwise
   = do { (ty1', fvs1) <- rnLHsTyKi field_env ty1
        ; (ty2', fvs2) <- rnLHsTyKi env ty2
-       ; (mult', w_fvs) <- rnHsModifiedFunArrWith (rnModifier field_env) mult
+       ; (mult', w_fvs) <- rnHsModifiedFunArrWith (rnPiModifier field_env) mult
        ; return (HsFunTy u mult' ty1' ty2'
                 , plusFNs [fvs1, fvs2, w_fvs]) }
   where
