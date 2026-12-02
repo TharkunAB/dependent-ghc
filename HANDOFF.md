@@ -1,6 +1,6 @@
 # Rust RTS handoff · 2 December 2026
 
-The latest runtime change is `7b6ad5268e` on `rust-rts` after a rebase onto upstream GHC `56abdcf4b1`. It targets x86-64 GNU/Linux with Rust 1.100.0. Enable the mixed RTS with `./configure --enable-rust-rts`. [Pull request #2](https://github.com/TharkunAB/dependent-ghc/pull/2) · [Port roadmap](docs/rts/rust-port-roadmap.md)
+The latest runtime change is `96491a4265` on `rust-rts` after a rebase onto upstream GHC `56abdcf4b1`. It targets x86-64 GNU/Linux with Rust 1.100.0. Enable the mixed RTS with `./configure --enable-rust-rts`. [Pull request #2](https://github.com/TharkunAB/dependent-ghc/pull/2) · [Port roadmap](docs/rts/rust-port-roadmap.md)
 
 ## Verified work
 
@@ -9,7 +9,7 @@ The latest runtime change is `7b6ad5268e` on `rust-rts` after a rebase onto upst
 - All four installed static RTS archives contain the corrected C and Rust objects. The four installed shared RTS libraries were relinked from existing objects. Each shared library has the same defined and undefined dynamic symbols as its preceding build.
 - At `015c081f4e`, the original live interior-key check passed in normal, threaded copying, threaded nonmoving, and debug nonmoving static programs, and in all four shared RTS ways. A C-inspected witness at that revision confirmed that an unreachable interior key lost its weak pointer and ran its finalizer in copying and nonmoving threaded debug programs with static and shared RTS libraries.
 
-Rust covers at least one operation in 56 of the 180 baseline C files. Complete C files by static build are 23 threaded release, 22 vanilla, 21 threaded debug, and 19 nonthreaded debug. Cmm has one partial file and no complete file out of 17.
+Rust covers at least one operation in 56 of the 180 baseline C files. Complete C files by static build are 24 threaded release, 23 vanilla, 22 threaded debug, and 20 nonthreaded debug. Cmm has one partial file and no complete file out of 17.
 
 ## Latest C qualification
 
@@ -33,11 +33,13 @@ Direct builds installed the changed C and Rust objects in all four static archiv
 
 `7b6ad5268e` moves all four eventfd wakeup operations in `posix/FdWakeup.c` to Rust on native Linux. C retains the public entries, descriptor assertion, and error reporting. Direct C and Rust lifecycle checks covered combined notifications, empty nonblocking reads, a signal-handler send, a cross-thread wakeup, and closure. Four static Haskell builds called the private RTS entries through a C shim and passed. Four dynamic Haskell builds passed a scheduler and timer smoke. GDB confirmed that the installed threaded dynamic RTS entered Rust for eventfd creation, send, and collect from startup and the ticker thread. All four shared libraries retained their prior symbols and load metadata. The pipe path remains in C. The TSAN C fallback passed a syntax check.
 
+`96491a4265` completes `prim/atomic.c` on native x86-64. Rust defines all 40 public operations. A direct C/Rust comparison checked 40,000 cases across four widths, including narrow arguments, fetch operations, exchange, compare-and-swap success and failure, and read/write; both produced the same checksum. The existing concurrent `AtomicPrimops` regression matched its golden output in all four static ways and in threaded dynamic mode. The shared libraries retained their prior symbols and load metadata. The C-only and TSAN paths remain available.
+
 ## Build and verification
 
 Compile changed RTS C and Rust objects directly for each affected way. Replace the object in each static archive or relink the shared RTS from the existing objects. Check archive members, shared symbols, loaded library paths, and Haskell behavior. Use Hadrian's `quick` flavour for upstream rebases and integration milestones. Defer full `-O0` and `-O2` comparisons until the C files are covered and the RTS is pure Rust.
 
-The full Hadrian build at `7b6ad5268e` remains pending. Its earlier RTS-only retry hit a 12 GiB job limit during library linking. The direct RTS builds and installed-library checks above passed. The generated stage1 compiler, libraries, and RTS outputs are in this worktree's `_build` directory.
+The full Hadrian build at `96491a4265` remains pending. Its earlier RTS-only retry hit a 12 GiB job limit during library linking. The direct RTS builds and installed-library checks above passed. The generated stage1 compiler, libraries, and RTS outputs are in this worktree's `_build` directory.
 
 ## Open correctness work
 
