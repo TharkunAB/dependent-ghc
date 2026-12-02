@@ -490,6 +490,14 @@ test('PatSynInterleaved',
      [req_host_target_ghc, only_ways(['normal']), extra_files(['PatSynInterleavedLib.hs'])],
      makefile_test, ['PatSynInterleaved'])
 test('DependentPromotedLiteralsRun', [only_ways(['normal'])], compile_and_run, ['-O2 -dcore-lint'])
+test('NativeOpenPrimitiveReadback', extra_files(['NativeOpenPrimitiveReadbackProvider.hs']),
+     multimod_compile_and_run,
+     ['NativeOpenPrimitiveReadback', '-XGHC2024 -O0 -dcore-lint -dstg-lint'])
+test('NativeOpenPrimitiveReadbackO2',
+     [extra_files(['NativeOpenPrimitiveReadback.hs', 'NativeOpenPrimitiveReadbackProvider.hs']),
+      use_specs({'stdout': 'NativeOpenPrimitiveReadback.stdout'})],
+     multimod_compile_and_run,
+     ['NativeOpenPrimitiveReadback', '-XGHC2024 -O2 -dcore-lint -dstg-lint -fomit-interface-pragmas -fno-write-if-simplified-core'])
 test('VisibleClassVariables', extra_files(['VisibleClassVariablesProvider.hs']), multimod_compile_and_run, ['VisibleClassVariables', '-dcore-lint'])
 test('VisibleClassVariablesO2', extra_files(['VisibleClassVariablesProvider.hs', 'VisibleClassVariables.hs']), multimod_compile_and_run, ['VisibleClassVariables', '-O2 -dcore-lint -dstg-lint'])
 test('VisibleClassVarsPolyMix', extra_files(['VisibleClassVarsPolyMixProvider.hs']), multimod_compile_and_run, ['VisibleClassVarsPolyMix', '-dcore-lint'])

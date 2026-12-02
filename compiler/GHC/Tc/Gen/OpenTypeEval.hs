@@ -20,6 +20,7 @@ import Control.Monad (foldM, guard)
 import Data.List (elemIndex, sortBy)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (runExceptT, throwE)
+import GHC.Builtin.WiredIn.Prim (intPrimTy, wordPrimTy)
 import GHC.Builtin.WiredIn.Types
   ( anyTypeOfKind, liftedTypeKind, manyDataConTy, unmatchableDataConTy )
 import GHC.Core.Class (Class, classAllSelIds, classTyCon)
@@ -565,6 +566,10 @@ openTypeSignature allow_nullary local_families function
           input <- domainKind domain
           (inputs, output) <- termKinds result
           pure (input : inputs, output)
+      -- See Note [Open primitive literal results] in GHC.Core.OpenWhnf.
+      | not allow_nullary
+      , ty `tcEqType` intPrimTy || ty `tcEqType` wordPrimTy
+      = Just ([], ty)
       | otherwise = ([],) <$> domainKind ty
 
 -- | Instantiate the type binders at 'Type' (or 'Any' at their instantiated kind) and recover the checked input and result kinds.
