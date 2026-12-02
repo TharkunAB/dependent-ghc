@@ -520,6 +520,14 @@ test('NativeScopedRequiredHeaderO2',
       use_specs({'stdout': 'NativeScopedRequiredHeader.stdout'})],
      multimod_compile_and_run,
      ['NativeScopedRequiredHeader', '-O2 -dcore-lint -dstg-lint -fomit-interface-pragmas -fno-write-if-simplified-core'])
+test('NativeScopedRigidHeader',
+     extra_files(['NativeScopedRigidHeaderProvider.hs']),
+     multimod_compile_and_run, ['NativeScopedRigidHeader', '-O0 -dcore-lint -dstg-lint'])
+test('NativeScopedRigidHeaderO2',
+     [extra_files(['NativeScopedRigidHeader.hs', 'NativeScopedRigidHeaderProvider.hs']),
+      use_specs({'stdout': 'NativeScopedRigidHeader.stdout'})],
+     multimod_compile_and_run,
+     ['NativeScopedRigidHeader', '-O2 -dcore-lint -dstg-lint -fomit-interface-pragmas -fno-write-if-simplified-core'])
 test('DataFamGadtGuards', normal, compile_and_run, ['-O2 -dcore-lint -dstg-lint'])
 test('DepFunUninterpRetained', normal, compile_and_run, ['-O2 -dcore-lint -dstg-lint'])
 test('TotalityProofErasureRun', [only_ways(['normal'])], compile_and_run, ['-O2 -dcore-lint -dstg-lint -dcmm-lint'])

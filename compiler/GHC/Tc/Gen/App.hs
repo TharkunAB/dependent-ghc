@@ -71,7 +71,7 @@ import GHC.Tc.Zonk.TcType
 
 import GHC.Core.Class ( Class, classTyVars )
 import GHC.Core.ConLike ( ConLike(..) )
-import GHC.Core.DataCon ( DataCon, dataConConcreteTyVars, dataConFieldLabels, dataConFullSig, dataConName, isNewDataCon, dataConOrigArgTys, dataConOrigResTy, dataConSourceArity, dataConHasRetainedResult, dataConRepArgBinders, dataConTyCon, dataConUnivTyVars, dataConUserTyVars, dataConWorkId, dataConWrapId, promotedDataConMatchabilityArity )
+import GHC.Core.DataCon ( DataCon, dataConConcreteTyVars, dataConFieldLabels, dataConFullSig, dataConName, isNewDataCon, dataConOrigArgTys, dataConOrigResTy, dataConSourceArity, dataConHasRetainedResult, dataConRepArgBinders, dataConTyCon, dataConUnivTyVars, dataConUserTyVarBinders, dataConUserTyVars, dataConWorkId, dataConWrapId, promotedDataConMatchabilityArity )
 import qualified GHC.Core as Core
 import GHC.Core.Dependent ( hasNativeDependentExpr, hasScopedDictionaryType
                           , supportsQuickLookType )
@@ -7427,9 +7427,7 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
         indexed domain = do
           let tvs = dataConUserTyVars dc
               orig_fields = dataConOrigArgTys dc
-              bind tv _ | tv `elem` tvs = BindMe
-                        | otherwise     = DontBindMe
-          case tcMatchTyX_BM bind Subst.emptySubst (dataConOrigResTy dc) domain of
+          case match_constructor_domain dc domain of
             Nothing -> return Nothing
             Just subst0 -> do
               subst <- if isJust (traverse (Subst.lookupTyVar subst0) tvs)
@@ -7445,6 +7443,10 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
                     (prefix, _) <- Core.nativeIndexedConArgs dc tys
                     Just (Core.mkApps (Core.Var (dataConWorkId dc)) prefix)
                 return (con_core, tys)
+
+    match_constructor_domain dc =
+      tcMatchTyX_BM (bindOuterTvs (dataConUserTyVars dc))
+        Subst.emptySubst (dataConOrigResTy dc)
 
     resolve_app :: NameEnv Id -> Mult -> Type -> [LHsExpr GhcRn] -> SrcSpanAnnA
                 -> LHsExpr GhcRn -> LHsExpr GhcRn -> TcM (Core.CoreExpr, LHsExpr GhcTc)
@@ -7702,6 +7704,23 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
       = Just (cloc, unLoc lname, acc)
     split_con_ty_apps_local _ _ = Nothing
 
+    constructor_vta loc _ expected later dc ty_args
+      | null (dataConOrigArgTys dc)
+      , let binders = dataConUserTyVarBinders dc
+      , not (any (isVisibleForAllTyFlag . binderFlag) binders)
+      , any (isInferredForAllTyFlag . binderFlag) binders
+      , Just subst <- match_constructor_domain dc expected
+      = do { -- In Proxy @a, @a skips the inferred kind binder. Check
+             -- the written arguments against the constructor's checked domain.
+             let specified = filter (isSpecifiedForAllTyFlag . binderFlag) binders
+           ; chosen <- maybe unsupported pure $
+               traverse (Subst.lookupTyVar subst . binderVar) specified
+           ; unless (length ty_args <= length chosen) unsupported
+           ; zipWithM_ (\hs_arg ty -> do
+                 written <- tcHsTypeApp hs_arg (typeKind ty)
+                 written' <- liftZonkM (zonkTcType written)
+                 unless (written' `tcEqType` ty) unsupported) ty_args chosen
+           ; constructor loc expected later dc }
     constructor_vta loc cloc expected later dc ty_args = do
       let con_sigma = idType (dataConWrapId dc)
           step (tys, sig) hs_wc
