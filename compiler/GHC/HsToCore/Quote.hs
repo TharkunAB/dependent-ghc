@@ -1105,30 +1105,52 @@ rep_patsyn_ty_sig :: SrcSpan -> LHsSigType GhcRn -> LocatedN Name
 -- see Note [Scoped type variables in quotes]
 -- and Note [Don't quantify implicit type variables in quotes]
 rep_patsyn_ty_sig loc sig_ty nm
-  | ((uni_ma, univs), reqs, ex_groups, provs, ty) <- splitLHsPatSynTy sig_ty
+  | (outer_bndrs, univ_groups, reqs, ex_groups, provs, ty) <- splitLHsPatSynSigTy sig_ty
   = do { nm1 <- lookupLOcc nm
-       ; ma <- repForallMatchability (Just TypeLevel) uni_ma
-       ; th_univs <- rep_ty_sig_tvs univs
-       ; th_reqs  <- repLContext reqs
-       ; th_inner <- rep_ex_groups provs ty ex_groups
-       ; ty1 <- repTForall th_univs th_reqs th_inner >>=
-                  repForallMatch forallMatchTName (not (null univs)) ma
+       ; th_inner <- rep_groups provs (repLTy TypeLevel ty) ex_groups
+       ; ty1 <- case outer_bndrs of
+           HsOuterImplicit{}
+             | null univ_groups -> do
+                 th_univs <- coreListM tyVarBndrSpecTyConOcc []
+                 th_reqs  <- repLContext reqs
+                 repTForall th_univs th_reqs th_inner
+             | otherwise -> rep_groups reqs (pure th_inner) univ_groups
+           HsOuterExplicit{ hso_matchability = uni_ma, hso_bndrs = univs }
+             | null univ_groups -> do
+                 ma <- repForallMatchability (Just TypeLevel) uni_ma
+                 th_univs <- rep_ty_sig_tvs univs
+                 th_reqs  <- repLContext reqs
+                 repTForall th_univs th_reqs th_inner >>=
+                   repForallMatch forallMatchTName (not (null univs)) ma
+             | otherwise -> do
+                 ma <- repForallMatchability (Just TypeLevel) uni_ma
+                 th_univs <- rep_ty_sig_tvs univs
+                 th_empty <- repContext emptyContext
+                 rest <- rep_groups reqs (pure th_inner) univ_groups
+                 repTForall th_univs th_empty rest >>=
+                   repForallMatch forallMatchTName (not (null univs)) ma
        ; sig      <- repProto patSynSigDOcc nm1 ty1
        ; return (loc, sig) }
   where
-    rep_ex_groups provs ty [] = do
+    rep_groups ctxt mk_body [] = do
       tvs <- coreListM tyVarBndrSpecTyConOcc []
-      ctxt <- repLContext provs
-      tau <- repLTy TypeLevel ty
-      repTForall tvs ctxt tau
-    rep_ex_groups provs ty (tele : rest) = case tele of
+      th_ctxt <- repLContext ctxt
+      body <- mk_body
+      repTForall tvs th_ctxt body
+    rep_groups ctxt mk_body (tele : rest) = case tele of
       HsForAllInvis { hsf_matchability = annotation, hsf_invis_bndrs = tvs } -> do
         ma <- repForallMatchability (Just TypeLevel) annotation
         bndrs <- rep_ty_sig_tvs tvs
-        ctxt <- if null rest then repLContext provs else repContext emptyContext
-        body <- if null rest then repLTy TypeLevel ty else rep_ex_groups provs ty rest
-        repTForall bndrs ctxt body >>= repForallMatch forallMatchTName (not (null tvs)) ma
-      HsForAllVis{} -> notHandledL loc ThDataConVisibleForall
+        th_ctxt <- if null rest then repLContext ctxt else repContext emptyContext
+        body <- if null rest then mk_body else rep_groups ctxt mk_body rest
+        repTForall bndrs th_ctxt body >>= repForallMatch forallMatchTName (not (null tvs)) ma
+      HsForAllVis { hsf_matchability = annotation, hsf_vis_bndrs = tvs } -> do
+        ma <- repForallMatchability (Just TypeLevel) annotation
+        bndrs <- repListM tyVarBndrUnitTyConOcc repTyVarBndr tvs
+        body <- if null rest && isNothing ctxt
+                then mk_body
+                else rep_groups ctxt mk_body rest
+        repTForallVis bndrs body >>= repForallMatch forallMatchTName (not (null tvs)) ma
 
 rep_wc_ty_sig :: KnownOcc -> SrcSpan -> LHsSigWcType GhcRn -> LocatedN Name
               -> MetaM (SrcSpan, Core (M TH.Dec))
