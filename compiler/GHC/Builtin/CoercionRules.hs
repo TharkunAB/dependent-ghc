@@ -419,9 +419,10 @@ See Note [Unmatchable applications in immutable unification] in GHC.Core.Unify.
 
 A lambda can also forward to a captured type parameter, as in '\a -> f a'.
 Inspect the raw branch before substituting the captures. Require its body to
-apply that parameter directly to the last binder. The instantiated capture
-must have the same kind as the lambda. The solver can then compare 'f' with
-another function at that kind, even when 'f' is an unfilled metavariable.
+apply that parameter directly to every remaining binder in order. The
+instantiated capture must have the same kind as the lambda. The solver can
+then compare 'f' with another function at that kind, even when 'f' is an
+unfilled metavariable.
 See Note [Contracting a forwarding type lambda] in GHC.Tc.Solver.Equality.
 -}
 
@@ -442,7 +443,7 @@ eqScopedLambdaEta lhs rhs
   | otherwise = False
   where
     forwards_family lambda args family expected
-      | Just (captures, binder, TyConApp head_tc applied) <- forwardingLambdaBranch lambda args
+      | Just (captures, [binder], TyConApp head_tc applied) <- forwardingLambdaBranch lambda args
       , head_tc == family
       , Just (prefix, TyVarTy final) <- snocView applied
       , final == binder
@@ -456,17 +457,21 @@ capturedLambdaTarget lambda = do
   (tc, args) <- splitTyConApp_maybe lambda
   (owner, False) <- closedFamilyScope_maybe tc
   guard (owner == tyConName tc && isUnsaturatedUserFamily tc args)
-  (captures, binder, AppTy (TyVarTy head_tv) (TyVarTy arg_tv)) <-
-    forwardingLambdaBranch tc args
-  guard (arg_tv == binder)
+  (captures, binders, rhs) <- forwardingLambdaBranch tc args
+  (head_tv, applied) <- forwardedVariables rhs []
+  guard (applied == binders)
   target <- lookup head_tv (zip captures args)
   guard (typeKind lambda `eqType` typeKind target)
   pure target
+  where
+    forwardedVariables (AppTy fun (TyVarTy arg)) args =
+      forwardedVariables fun (arg : args)
+    forwardedVariables (TyVarTy head_tv) args = Just (head_tv, args)
+    forwardedVariables _ _ = Nothing
 
--- | Split the variable patterns in a total unary closure branch.
-forwardingLambdaBranch :: TyCon -> [Type] -> Maybe ([TyVar], TyVar, Type)
+-- | Split the captures and unapplied variable patterns in a total closure.
+forwardingLambdaBranch :: TyCon -> [Type] -> Maybe ([TyVar], [TyVar], Type)
 forwardingLambdaBranch tc args = do
-  guard (lengthIs args (tyConArity tc - 1))
   (FTF_T_T, _, _, _, _) <- splitFunTy_maybe (piResultTys (tyConKind tc) args)
   ax <- closedFamilyTyConCoAxiom_maybe tc
   guard (coAxiomRole ax == Nominal && coAxiomTyCon ax == tc)
@@ -474,12 +479,13 @@ forwardingLambdaBranch tc args = do
   guard (null (cab_cvs branch) && null (cab_eta_tvs branch))
   guard (null (cab_incomps branch) && null (cab_overlaps branch))
   vars <- traverse repGetTyVar_maybe (cab_lhs branch)
+  guard (lengthIs vars (tyConArity tc))
   let var_set = mkVarSet vars
   guard (sizeVarSet var_set == length vars && var_set == mkVarSet (cab_tvs branch))
   guard (all (== Nominal) (cab_roles branch))
-  (captures, binder) <- snocView vars
-  guard (equalLength captures args)
-  pure (captures, binder, cab_rhs branch)
+  let (captures, binders) = splitAt (length args) vars
+  guard (not (null binders))
+  pure (captures, binders, cab_rhs branch)
 
 -- | Produce nominal evidence for equal retained constructor case trees.
 proveScopedCaseTree :: Type -> Type -> Maybe Coercion
