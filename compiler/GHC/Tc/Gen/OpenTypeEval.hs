@@ -46,9 +46,10 @@ import GHC.Core.Utils (exprType, mkCast)
 import GHC.Core.TyCo.Subst (lookupTyVar, substTheta, substTy, zipTvSubst)
 import GHC.Core.Unify (tcMatchTys)
 import GHC.Data.FastString (fsLit)
-import GHC.Data.Maybe (MaybeErr(..), isJust, isNothing)
+import GHC.Data.Maybe (MaybeErr(..), catMaybes, isJust, isNothing)
 import GHC.Driver.DynFlags (HasDynFlags(getDynFlags), ghcMode, isOneShot, reductionDepth)
-import GHC.Driver.Env (HscEnv, hsc_HUG, hsc_NC, hsc_all_home_unit_ids, hsc_dflags)
+import GHC.Driver.Env (HscEnv, hsc_HUG, hsc_NC, hsc_all_home_unit_ids, hsc_dflags, hsc_plugins)
+import GHC.Driver.Plugins (TypeEvalPlugin(..), mapPlugins, typeEvalPlugin)
 import GHC.Iface.Binary (getWithUserData)
 import GHC.Iface.Env (lookupOrig)
 import GHC.Iface.Ext.Fields (readFieldWith, typeEvalBodiesField)
@@ -117,8 +118,9 @@ observeOpenType :: Bool -- ^ Local-call flag passed to 'openReadbackM'.
                 -> Bool -- ^ Check known indexed constructor cases.
                 -> CoreExpr -> Kind -> [Type]
                 -> TcM (Either OpenTypeFailure (Type, [(Name, Maybe Name)], NameSet))
-observeOpenType local_call indexed instantiated result_kind operands
-  | Just init_args <- traverse checkedOperand operands = do
+observeOpenType local_call indexed instantiated result_kind operands = do
+  native_outcome <- case traverse checkedOperand operands of
+    Just init_args -> do
       first_outcome <- runAttempt init_args
       case first_outcome of
         Left failure | is_callback_blocked failure -> do
@@ -128,6 +130,14 @@ observeOpenType local_call indexed instantiated result_kind operands
             then runAttempt (map snd resolved)
             else pure first_outcome
         _ -> pure first_outcome
+    Nothing -> pure (Left InvalidInput)
+  case native_outcome of
+    Right ok -> pure (Right ok)
+    Left failure -> do
+      mb_plugin <- tryTypeEvalPlugins instantiated result_kind operands
+      case mb_plugin of
+        Just res -> pure (Right (res, [], emptyNameSet))
+        Nothing  -> pure (Left failure)
   where
     is_callback_blocked GroundTypeCase    = True
     is_callback_blocked UnexpectedNeutral = True
@@ -384,7 +394,38 @@ observeOpenType local_call indexed instantiated result_kind operands
     freshSymbol kind = do
       unique <- newUnique
       pure (mkSysLocal (fsLit "open-type-operand") unique manyDataConTy kind)
-observeOpenType _ _ _ _ _ = pure (Left InvalidInput)
+
+-- | Invoke loaded 'typeEvalPlugin' hooks when native open type evaluation gets
+-- stuck. Returns 'Nothing' immediately when no plugin overrides
+-- 'typeEvalPlugin', and checks kind agreement before accepting a result.
+-- See Note [Type evaluation plugins in OpenTypeEval].
+tryTypeEvalPlugins :: CoreExpr -> Kind -> [Type] -> TcM (Maybe Type)
+tryTypeEvalPlugins instantiated result_kind operands = do
+  hsc_env <- getTopEnv
+  case catMaybes (mapPlugins (hsc_plugins hsc_env) typeEvalPlugin) of
+    []      -> pure Nothing
+    plugins -> go plugins
+  where
+    go [] = pure Nothing
+    go (plugin : rest) = do
+      mb_res <- typeEvalStep plugin instantiated result_kind operands
+      case mb_res of
+        Just res | typeKind res `tcEqType` result_kind -> pure (Just res)
+        _                                              -> go rest
+
+{- Note [Type evaluation plugins in OpenTypeEval]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Open type evaluation reduces source-level functions in types without calling
+'tcPluginRewrite'. A 'TypeEvalPlugin' supplies a fallback step when
+'observeOpenType' cannot reduce a call natively (for example, an OTT 'castObs'
+or XTT endpoint application @at p i0 ~> x@ inside open type evaluation or a
+type-level @case@).
+
+Fast path: when 'hsc_plugins' has no 'typeEvalPlugin' override,
+'tryTypeEvalPlugins' returns 'Nothing' without inspecting the call. When a
+plugin does return a candidate type, 'tryTypeEvalPlugins' verifies that its
+kind matches @result_kind@ before accepting it.
+-}
 
 {- Note [Type operands of open calls]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

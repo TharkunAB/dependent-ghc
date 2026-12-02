@@ -18,6 +18,7 @@ module GHC.Driver.Plugins (
     , defaultPlugin
     , defaultInstallCoreToDos
     , defaultTcPlugin
+    , defaultTypeEvalPlugin
     , defaultDefaultingPlugin
     , defaultDriverPlugin
     , defaultLatePlugin
@@ -53,6 +54,10 @@ module GHC.Driver.Plugins (
       -- | Typechecker plugins allow plugins to provide evidence to the
       -- typechecker.
     , TcPlugin
+      -- ** Open type-evaluation plugins
+      -- | Type-evaluation plugins allow plugins to supply fallback reduction
+      -- rules when open type-level evaluation gets stuck.
+    , TypeEvalPlugin(..), TypeEvalPluginHook
       -- ** Source plugins
       -- | GHC offers a number of points where plugins can access and modify its
       -- front-end (\"source\") representation. These include:
@@ -104,6 +109,8 @@ import qualified GHC.Tc.Types
 import GHC.Tc.Types ( TcGblEnv, IfM, TcM, tcg_rn_decls, tcg_rn_exports  )
 import GHC.Tc.Errors.Hole.Plugin ( HoleFitPluginR )
 
+import GHC.Core ( CoreExpr )
+import GHC.Core.Type ( Kind, Type )
 import GHC.Core.Opt.Monad ( CoreM )
 import GHC.Core.Opt.Pipeline.Types ( CoreToDo )
 import GHC.Hs
@@ -165,6 +172,9 @@ data Plugin = Plugin {
   , tcPlugin :: TcPlugin
     -- ^ An optional typechecker plugin, which may modify the
     -- behaviour of the constraint solver.
+  , typeEvalPlugin :: TypeEvalPluginHook
+    -- ^ An optional open type-evaluation plugin, invoked when
+    -- 'GHC.Tc.Gen.OpenTypeEval.observeOpenType' encounters a stuck call.
   , defaultingPlugin :: DefaultingPlugin
     -- ^ An optional defaulting plugin, which may specify the
     -- additional type-defaulting rules.
@@ -289,6 +299,21 @@ instance Monoid PluginRecompile where
 
 type CorePlugin = [CommandLineOption] -> [CoreToDo] -> CoreM [CoreToDo]
 type TcPlugin = [CommandLineOption] -> Maybe GHC.Tc.Types.TcPlugin
+
+-- | A plugin hook invoked when open type-level evaluation
+-- ('GHC.Tc.Gen.OpenTypeEval.observeOpenType') cannot reduce an application
+-- natively. Return @Just result_ty@ with @typeKind result_ty == result_kind@
+-- to supply a reduced type, or @Nothing@ to decline.
+-- See Note [Type evaluation plugins in OpenTypeEval] in GHC.Tc.Gen.OpenTypeEval.
+data TypeEvalPlugin = TypeEvalPlugin
+  { typeEvalStep :: CoreExpr  -- ^ Instantiated Core head of the call
+                 -> Kind      -- ^ Expected kind of the reduced result
+                 -> [Type]    -- ^ Symbolic type-level operands
+                 -> TcM (Maybe Type)
+  }
+
+type TypeEvalPluginHook = [CommandLineOption] -> Maybe TypeEvalPlugin
+
 type DefaultingPlugin = [CommandLineOption] -> Maybe GHC.Tc.Types.DefaultingPlugin
 type HoleFitPlugin = [CommandLineOption] -> Maybe HoleFitPluginR
 type LatePlugin = HscEnv -> [CommandLineOption] -> (CgGuts, CostCentreState) -> IO (CgGuts, CostCentreState)
@@ -310,6 +335,11 @@ defaultInstallCoreToDos _ todos = return todos
 defaultTcPlugin :: TcPlugin
 defaultTcPlugin _ = Nothing
 {-# NOINLINE defaultTcPlugin #-}
+
+-- | Default 'typeEvalPlugin' hook that installs no type-evaluation plugin.
+defaultTypeEvalPlugin :: TypeEvalPluginHook
+defaultTypeEvalPlugin _ = Nothing
+{-# NOINLINE defaultTypeEvalPlugin #-}
 
 -- | Default 'defaultingPlugin' hook that installs no defaulting plugin.
 defaultDefaultingPlugin :: DefaultingPlugin
@@ -364,6 +394,7 @@ defaultPlugin :: Plugin
 defaultPlugin = Plugin {
         installCoreToDos      = defaultInstallCoreToDos
       , tcPlugin              = defaultTcPlugin
+      , typeEvalPlugin        = defaultTypeEvalPlugin
       , defaultingPlugin      = defaultDefaultingPlugin
       , holeFitPlugin         = const Nothing
       , driverPlugin          = defaultDriverPlugin
@@ -414,13 +445,14 @@ hasActiveCorePlugins = hasActivePluginHook hasDefaultCorePlugin
 hasActiveLatePlugins :: HscEnv -> Bool
 hasActiveLatePlugins = hasActivePluginHook hasDefaultLatePlugin
 
--- | Return 'True' when a 'Plugin' keeps all ten non-hole hooks from
+-- | Return 'True' when a 'Plugin' keeps all eleven non-hole hooks from
 -- 'defaultPlugin', overriding at most 'holeFitPlugin' and 'pluginRecompile'.
 -- See Note [Plugin hooks and Dependent Haskell pipelines].
 isHoleFitOnlyPlugin :: Plugin -> Bool
 isHoleFitOnlyPlugin p =
      hasDefaultCorePlugin p
   && samePluginHook (tcPlugin p)              defaultTcPlugin
+  && samePluginHook (typeEvalPlugin p)        defaultTypeEvalPlugin
   && samePluginHook (defaultingPlugin p)      defaultDefaultingPlugin
   && samePluginHook (driverPlugin p)          defaultDriverPlugin
   && hasDefaultLatePlugin p
@@ -451,11 +483,12 @@ output is checked:
    typechecking and equation synthesis, so promoted source equations and
    desugared Core observe the exact same AST.
 
-2. Driver, interface, solver, defaulting, typecheck-result, and hole-fit hooks
-   ('driverPlugin', 'interfaceLoadAction', 'tcPlugin', 'defaultingPlugin',
-   'typeCheckResultAction', 'holeFitPlugin') run before or during typechecking.
-   Their AST and solver evidence are verified by Core Lint and by the
-   post-optimization source-equation validators in 'GHC.Driver.Main.Passes'.
+2. Driver, interface, solver, type-evaluation, defaulting, typecheck-result,
+   and hole-fit hooks ('driverPlugin', 'interfaceLoadAction', 'tcPlugin',
+   'typeEvalPlugin', 'defaultingPlugin', 'typeCheckResultAction',
+   'holeFitPlugin') run before or during typechecking. Their AST and solver
+   evidence are verified by Core Lint and by the post-optimization
+   source-equation validators in 'GHC.Driver.Main.Passes'.
 
 3. Core-to-Core hooks ('installCoreToDos' and Template Haskell 'addCorePlugin')
    run inside 'hscSimplify'' (both when generating code and when validating
