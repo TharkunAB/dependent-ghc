@@ -322,13 +322,13 @@ Proposal #378 does not discuss this topic.
     records when the unpacked worker representation contains no equality or
     coercion fields (`UnpackRetainedCon`, `UnpackRetainedRecord`,
     `UnpackEqRetained`). A payload type can refer to an earlier retained
-    field if it is an ordinary product with index-independent fields and
+    field if it is an ordinary product and
     the outer constructor has no post-field telescope. For example,
     `CountedPayload n` can store an `Int#` in the worker at `-O2`. The
-    pattern match uses the earlier retained binder to reconstruct the
-    `CountedPayload n` value (`UnpackRetainedCon`). Retained `foreach`
-    fields, payloads with index-dependent product fields, payloads that
-    refer to post-field binders, and equality-bearing strict fields such as
+    pattern match substitutes the earlier retained binder into the unpacked
+    field types, including `Field b` in `Payload (Field b) Int`
+    (`UnpackRetainedCon`). Retained `foreach` fields, indexed payloads in
+    constructors with post-field binders, and equality-bearing strict fields such as
     `!(a :~: b)` stay boxed.
 - **Status:** Implemented (tests `RoadmapDependentSums`,
   `RoadmapDependentSumsBrokenLetDot`, `RoadmapDependentSumsBrokenNestedDot`,
