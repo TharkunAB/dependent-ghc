@@ -470,11 +470,13 @@
         (SigD
          (NoExtField)
          (ClassOpSig
-          (AnnSig
-           (EpUniTok
-            (EpaSpan { T17544_kw.hs:22:15-16 })
-            (NormalSyntax))
-           (Nothing)
+          (ClassOpSigAnn
+           (AnnSig
+            (EpUniTok
+             (EpaSpan { T17544_kw.hs:22:15-16 })
+             (NormalSyntax))
+            (Nothing)
+            (Nothing))
            (Nothing))
           (False)
           [(L
