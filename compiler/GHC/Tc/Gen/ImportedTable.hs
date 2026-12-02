@@ -32,12 +32,12 @@ import GHC.Tc.Gen.SourceTable
 import GHC.Tc.Utils.Monad
 import GHC.Types.Basic (SourceTableOrigin(NominalSourceTable))
 import GHC.Types.Id (idName, isClassOpId_maybe, isDFunId, isDataConId_maybe, realIdUnfolding, sourceTableId_maybe)
-import GHC.Types.Id.Info (IdDetails(DFunId, SourceTableId))
+import GHC.Types.Id.Info (IdDetails(CheckedClosureSourceTableId, DFunId, SourceTableId))
 import GHC.Types.InlinePragma (isNeverActive)
-import GHC.Types.Name (getOccName, isExternalName, nameModule_maybe)
+import GHC.Types.Name (Name, getOccName, isExternalName, nameModule_maybe)
 import GHC.Types.Name.Env (elemNameEnv, isEmptyNameEnv, lookupNameEnv, mkNameEnv)
 import GHC.Types.Name.Occurrence (sourceTableTermOcc)
-import GHC.Types.Name.Set (elemNameSet, emptyNameSet, extendNameSet, mkNameSet, unitNameSet)
+import GHC.Types.Name.Set (NameSet, elemNameSet, emptyNameSet, extendNameSet, mkNameSet, unitNameSet)
 import GHC.Types.SourceFile (HscSource(HsSrcFile), isHsBootOrSig)
 import GHC.Types.TyThing (TyThing(..))
 import GHC.Types.TypeEnv (emptyTypeEnv, extendTypeEnvList, lookupTypeEnv)
@@ -171,7 +171,22 @@ certifyImportedModule hsc_env mod
             _ -> (eps { eps_source_table_mods = extendModuleEnv (eps_source_table_mods eps) mod (key, False) }, True)
           let decides = withholdsBodies iface || publishesTables iface
           when (first && not (isHsBootOrSig (mi_hsc_src iface)) && not decides) $ do
-                pairs <- initIfaceTcRn $ initIfaceLcl mod doc NotBoot (importedModuleCore home iface)
+                -- GHC trusts the rules of the boot libraries. A user rule
+                -- elsewhere is checked where a type uses the table.
+                -- That check follows the functions that a call reaches
+                -- through unfoldings and the right-hand sides of rules
+                -- (ruleReach in GHC.Core.Rules.Trust, with bootRuleUnit),
+                -- so a user rule for build cannot change a call of map.
+                -- The certification here does not use it, because the
+                -- rules that a session sees vary.
+                let rule_heads = mkNameSet [ifRuleHead r | r <- mi_rules iface, isUserRule r]
+                    is_boot = bootRuleUnit (hsc_units hsc_env) (toUnitId (moduleUnit mod))
+                    heads | is_boot   = emptyNameSet
+                          | otherwise = rule_heads
+                pairs_with_aliases <- initIfaceTcRn $ initIfaceLcl mod doc NotBoot
+                                        (importedModuleCoreWithAliases heads home iface)
+                let pairs = [(b, e) | (b, e, _) <- pairs_with_aliases]
+                    alias_env = mkNameEnv [(idName b, as) | (b, _, as) <- pairs_with_aliases, not (null as)]
                 -- Certify the modules below M whose functions the Core calls.
                 let below m = m /= mod && (moduleUnit m /= moduleUnit mod || m `elemModuleSet` imported)
                     imported = mkModuleSet [ mkModule (moduleUnit mod) name
@@ -190,18 +205,6 @@ certifyImportedModule hsc_env mod
                 eps <- getEps
                 let names = map (ifName . snd) (mi_decls iface) ++ implicit
                     things = mkNameEnv [(n, t) | n <- names, Just t <- [lookupTypeEnv (eps_PTE eps) n]]
-                    -- GHC trusts the rules of the boot libraries. A user rule
-                    -- elsewhere is checked where a type uses the table.
-                    -- That check follows the functions that a call reaches
-                    -- through unfoldings and the right-hand sides of rules
-                    -- (ruleReach in GHC.Core.Rules.Trust, with bootRuleUnit),
-                    -- so a user rule for build cannot change a call of map.
-                    -- The certification here does not use it, because the
-                    -- rules that a session sees vary.
-                    rule_heads = mkNameSet [ifRuleHead r | r <- mi_rules iface, isUserRule r]
-                    is_boot = bootRuleUnit (hsc_units hsc_env) (toUnitId (moduleUnit mod))
-                    heads | is_boot   = emptyNameSet
-                          | otherwise = rule_heads
                     scope = CaseTableScope
                       { cts_public = const True, cts_characters = False
                       , cts_final_core = True, cts_structural = True
@@ -221,10 +224,16 @@ certifyImportedModule hsc_env mod
                                                            , tcg_exports = mi_exports iface }) $
                   caseTablesFromCore scope callee emptyNameSet
                     [(pure (Just e), o) | (o, e) <- pairs, not (isDFunId o)]
-                let owners = [ case idDetails o of
+                let owners = [ case (idDetails o, lookupNameEnv alias_env (idName o)) of
+                                 (SourceTableId _ _ NominalSourceTable, Just as) ->
+                                   setIdDetails o (CheckedClosureSourceTableId (idName o) t as)
+                                 (SourceTableId _ _ origin, _)
+                                   | sourceTableId_maybe o == Just t -> o
+                                   | otherwise -> setIdDetails o (SourceTableId (idName o) t origin)
+                                 (_, Just as) ->
+                                   setIdDetails o (CheckedClosureSourceTableId (idName o) t as)
                                  _ | sourceTableId_maybe o == Just t -> o
-                                 SourceTableId _ _ origin -> setIdDetails o (SourceTableId (idName o) t origin)
-                                 _ -> setIdDetails o (SourceTableId (idName o) t NominalSourceTable)
+                                   | otherwise -> setIdDetails o (SourceTableId (idName o) t NominalSourceTable)
                              | (o, t) <- tables ]
                     owner_env = mkNameEnv [(idName o, o) | o <- owners]
                     updated_binds = [ NonRec (fromMaybe o (lookupNameEnv owner_env (idName o))) e | (o, e) <- pairs ]
@@ -280,32 +289,43 @@ publishesTables iface = any (isJust . sourceTableTermOcc . getOccName . ifName .
 -- unfolding of a function, else its binding in the simplified Core.
 -- See Note [Source tables of imported functions].
 importedModuleCore :: Bool -> ModIface -> IfL [(Id, CoreExpr)]
-importedModuleCore home iface = do
+importedModuleCore home iface =
+    map (\(b, e, _) -> (b, e)) <$> importedModuleCoreWithAliases emptyNameSet home iface
+
+importedModuleCoreWithAliases :: NameSet -> Bool -> ModIface -> IfL [(Id, CoreExpr, [Name])]
+importedModuleCoreWithAliases blocked_heads home iface = do
     ty_var <- liftIO (newIORef emptyTypeEnv)
     binds <- tcTopIfaceBindings ty_var (mapMaybe with_rhs simplified ++ unfolded)
     let pairs = flattenBinds binds
         core_env = mkNameEnv [(idName b, e) | (b, e) <- pairs]
         -- The simplifier can make one function an alias of another, as in
-        -- @id = breakpoint@. Take the Core of the other function.
-        unalias seen (Var v)
-          | not (idName v `elemNameSet` seen), Just e <- lookupNameEnv core_env (idName v)
-          = unalias (extendNameSet seen (idName v)) e
-        unalias _ e = e
+        -- @id = breakpoint@. Follow the alias unless the target has an active
+        -- non-boot rule, and record any external alias targets so callers check
+        -- active and orphan RULES on them.
+        unalias seen aliases (Var v)
+          | not (idName v `elemNameSet` seen)
+          , not (idName v `elemNameSet` blocked_heads)
+          , Just e <- lookupNameEnv core_env (idName v)
+          = let aliases' = if isExternalName (idName v) then idName v : aliases else aliases
+            in unalias (extendNameSet seen (idName v)) aliases' e
+        unalias _ aliases e = (e, reverse aliases)
     dfun_pairs <- fmap catMaybes $ forM dfun_decls $ \(nm, bs, ops) ->
       if nm `elemNameEnv` core_env then pure Nothing else do
         thing <- tcIfaceGlobal nm
         case thing of
           AnId dfun | isEligibleSourceDFun dfun -> case realIdUnfolding dfun of
-            CoreUnfolding { uf_tmpl = rhs_e } -> pure (Just (dfun, rhs_e))
+            CoreUnfolding { uf_tmpl = rhs_e } -> pure (Just (dfun, rhs_e, []))
             DFunUnfolding { df_bndrs = bndrs, df_con = con, df_args = args } ->
-              pure (Just (dfun, mkLams bndrs (mkConApp con args)))
+              pure (Just (dfun, mkLams bndrs (mkConApp con args), []))
             _ | null bs -> do
                 let (_, _, cls, _) = tcSplitDFunTy (varType dfun)
                 ops' <- mapM tcIfaceExpr ops
-                pure (Just (dfun, mkConApp (classDataCon cls) ops'))
+                pure (Just (dfun, mkConApp (classDataCon cls) ops', []))
             _ -> pure Nothing
           _ -> pure Nothing
-    pure $ [(b, unalias (unitNameSet (idName b)) e) | (b, e) <- pairs, isExternalName (idName b)]
+    pure $ [ (b, e', as)
+           | (b, e) <- pairs, isExternalName (idName b)
+           , let (e', as) = unalias (unitNameSet (idName b)) [] e ]
         ++ dfun_pairs
   where
     noIfaceContext (IfaceForAllTy _ _ t) = noIfaceContext t
