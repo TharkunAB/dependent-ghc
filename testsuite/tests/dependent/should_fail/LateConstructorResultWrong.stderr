@@ -1,2 +1,2 @@
-LateConstructorResultWrong.hs
-match type
+LateConstructorResultWrong.hs:7:9: [GHC-83865]
+Couldn't match type

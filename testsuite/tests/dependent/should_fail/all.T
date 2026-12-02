@@ -375,13 +375,13 @@ test('TerminatingStlcEvalMissing', normal, compile_fail, [''])
 test('EarlyClosureHelperRule', normal, compile_fail, ['-O1'])
 test('LateConstructorResultWrong',
      [extra_files(['../should_run/LateConstructorResultTypes.hs']),
-      grep_errmsg(r'(LateConstructorResultWrong\.hs):\d+:\d+: .*error:|Couldn.t (match )(?:expected )?(type)',
-                  [1, 2, 3])],
+      grep_errmsg(r'(LateConstructorResultWrong\.hs:\d+:\d+: \[GHC-83865\]|Couldn.t match type)',
+                  [1])],
      multimod_compile_fail, ['LateConstructorResultWrong', ''])
 test('RetainedResultTransportWrong',
      [extra_files(['../should_run/RetainedResultTransportTypes.hs']),
-      grep_errmsg(r'(RetainedResultTransportWrong\.hs):\d+:\d+: .*error:|Couldn.t (match )(?:expected )?(type)',
-                  [1, 2, 3])],
+      grep_errmsg(r'(RetainedResultTransportWrong\.hs:\d+:\d+: \[GHC-83865\]|Couldn.t match type)',
+                  [1])],
      multimod_compile_fail, ['RetainedResultTransportWrong', ''])
 test('RetainedFieldLateTyPatFail', normal, compile_fail, [''])
 test('RetainedFieldReqArityFail', normal, compile_fail, [''])
