@@ -473,5 +473,6 @@ test('VisibleClassVariables', extra_files(['VisibleClassVariablesProvider.hs']),
 test('VisibleClassVariablesO2', extra_files(['VisibleClassVariablesProvider.hs', 'VisibleClassVariables.hs']), multimod_compile_and_run, ['VisibleClassVariables', '-O2 -dcore-lint -dstg-lint'])
 test('VisibleClassVarsPolyMix', extra_files(['VisibleClassVarsPolyMixProvider.hs']), multimod_compile_and_run, ['VisibleClassVarsPolyMix', '-dcore-lint'])
 test('VisibleClassVarsRhsScope', extra_files(['VisibleClassVarsRhsScopeNoStv.hs']), multimod_compile_and_run, ['VisibleClassVarsRhsScope', '-dcore-lint'])
+test('VisibleClassVarsDeriveAnyClass', normal, compile_and_run, ['-dcore-lint'])
 test('DependentConTeleC1Run', [extra_files(['DependentConTeleC1Lib.hs'])], multimod_compile_and_run, ['DependentConTeleC1Run', '-O0 -dcore-lint -dstg-lint'])
 test('DependentConTeleC1RunO2', [extra_files(['DependentConTeleC1Lib.hs', 'DependentConTeleC1Run.hs'])], multimod_compile_and_run, ['DependentConTeleC1Run', '-O2 -dcore-lint -dstg-lint'])

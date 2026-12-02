@@ -285,7 +285,9 @@ renameDeriv inst_infos bagBinds
     -- KindSignatures
     setXOptM LangExt.TypeAbstractions $
     setXOptM LangExt.TypeApplications $
-    -- GND/DerivingVia uses TypeAbstractions & TypeApplications in generated code
+    setXOptM LangExt.RequiredTypeArguments $
+    -- GND/DerivingVia uses TypeAbstractions, TypeApplications, and
+    -- RequiredTypeArguments in generated code
     -- (See Note [Newtype-deriving instances] in GHC.Tc.Deriv.Generate)
     unsetXOptM LangExt.RebindableSyntax $
     -- See Note [Avoid RebindableSyntax when deriving]
@@ -1997,6 +1999,9 @@ genInstBinds spec@(DS { ds_tvs = tyvars, ds_mechanism = mechanism
           -- Skip unboxed tuples checking for derived instances when imported
           -- in a different module, see #20524
         , LangExt.UnboxedTuples
+          -- GND/DerivingVia applies visible class variables via HsEmbTy
+          -- See Note [Class method headers] in GHC.Types.Id.Make
+        , LangExt.RequiredTypeArguments
         ]
       | otherwise
       = []

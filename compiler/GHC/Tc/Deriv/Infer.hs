@@ -382,10 +382,8 @@ inferConstraintsAnyclass
                -- NB: the latter is /not/ quantified over the class variables
                -- See Note [Gathering and simplifying constraints for DeriveAnyClass]
              meth_pred (sel_id, gen_dm_ty)
-               = let (sel_bndrs, _cls_pred, meth_ty) = tcSplitMethodTy (varType sel_id)
-                     sel_tvs   = map snd sel_bndrs
-                     meth_ty'   = substTyWith sel_tvs inst_tys meth_ty
-                     gen_dm_ty' = substTyWith sel_tvs inst_tys gen_dm_ty in
+               = let meth_ty'   = classMethodInstTy sel_id inst_tys
+                     gen_dm_ty' = substTyWith (classTyVars cls) inst_tys gen_dm_ty in
                  -- This is the only place where a SubTypePredSpec is
                  -- constructed instead of a SimplePredSpec. See
                  -- Note [Gathering and simplifying constraints for DeriveAnyClass]

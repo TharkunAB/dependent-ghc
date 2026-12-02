@@ -133,7 +133,7 @@ import GHC.Hs hiding ( FunDep(..) )
 import GHC.Hs.Dump
 
 import GHC.Core.PatSyn
-import GHC.Core.Predicate ( classMethodTy, getClassPredTys_maybe )
+import GHC.Core.Predicate ( classMethodTy, classOpHeaderBinders, getClassPredTys_maybe )
 import GHC.Core.InstEnv
 import GHC.Core.TyCon
 import GHC.Core.DataCon
@@ -1684,7 +1684,7 @@ checkBootTyCon boot_or_sig tc1 tc2
        ; unless (isAbstractTyCon tc1) $
     do { check (liftEq (eqTypeX env) sc_theta1 sc_theta2)
            MismatchedSuperclasses
-       ; checkListBy (compatClassOp env boot_or_sig) op_stuff1 op_stuff2
+       ; checkListBy (compatClassOp env c1 c2 boot_or_sig) op_stuff1 op_stuff2
            MismatchedMethods
        ; checkListBy (compatAT env boot_or_sig) ats1 ats2
            MismatchedATs
@@ -1743,12 +1743,13 @@ checkBootTyCon boot_or_sig tc1 tc2
 emptyRnEnv2 :: RnEnv2
 emptyRnEnv2 = mkRnEnv2 emptyInScopeSet
 
--- | Check that two class methods have compatible type signatures.
-compatClassOp :: RnEnv2 -> HsBootOrSig -> ClassOpItem -> ClassOpItem -> BootErrsM BootMethodMismatch
-compatClassOp env boot_or_sig (id1, def_meth1) (id2, def_meth2)
+-- | Check that two class methods have compatible type signatures and headers.
+compatClassOp :: RnEnv2 -> Class -> Class -> HsBootOrSig -> ClassOpItem -> ClassOpItem -> BootErrsM BootMethodMismatch
+compatClassOp env c1 c2 boot_or_sig (id1, def_meth1) (id2, def_meth2)
   = do { check (name1 == name2) $
            MismatchedMethodNames
-       ; check (eqTypeX env op_ty1 op_ty2 || bootEqType (idType id1) (idType id2)) $
+       ; check (hdr1 == hdr2
+                && (eqTypeX env op_ty1 op_ty2 || bootEqType (idType id1) (idType id2))) $
            MismatchedMethodTypes op_ty1 op_ty2
        ; case boot_or_sig of
            HsBoot ->
@@ -1762,6 +1763,8 @@ compatClassOp env boot_or_sig (id1, def_meth1) (id2, def_meth2)
     name2 = idName id2
     op_ty1 = classMethodTy id1
     op_ty2 = classMethodTy id2
+    hdr1 = classOpHeaderBinders c1 id1
+    hdr2 = classOpHeaderBinders c2 id2
 
     eqDM (_, VanillaDM)    (_, VanillaDM)    = True
     eqDM (_, GenericDM t1) (_, GenericDM t2) = eqTypeX env t1 t2

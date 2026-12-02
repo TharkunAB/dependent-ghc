@@ -451,3 +451,9 @@ test('DependentNestedPolyRetainedCall', [only_ways(['normal'])], compile, ['-O2 
 test('DependentNegZeroLiterals', [only_ways(['normal'])], compile, ['-O2 -dcore-lint'])
 test('HomEqUnliftedKindDeferred', [only_ways(['normal'])], compile,
      ['-fdefer-type-errors -Wno-deferred-type-errors -dcore-lint'])
+test('VisibleClassVarsGndClient',
+     [extra_files(['../should_run/VisibleClassVariablesProvider.hs'])],
+     multimod_compile, ['VisibleClassVarsGndClient', '-v0 -dcore-lint'])
+test('VisibleClassVarsBootOk',
+     [extra_files(['VisibleClassVarsBootOk.hs', 'VisibleClassVarsBootOk.hs-boot', 'VisibleClassVarsBootOk_aux.hs'])],
+     multimod_compile, ['VisibleClassVarsBootOk_aux.hs', '-v0 -dcore-lint'])
