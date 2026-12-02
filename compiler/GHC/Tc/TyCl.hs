@@ -6031,10 +6031,9 @@ tcConDecl new_or_data dd_info rep_tycon tc_bndrs _ tag_map
        ; let tele = [ ConTeleBndr pos (tele_var co_name (tele_entries' !! i)) (fromMaybe Inferred mb_vis)
                     | (co_name, (pos, mb_vis), i) <- zip3 co_names tele_shape [0 :: Int ..] ]
              tele_var _ (Left tv) = tv
-             tele_var ev_name (Right pred_ty) = case getClassPredTys_maybe pred_ty of
-               Just (cls, _) | classTyCon cls == eqTyCon || classTyCon cls == heqTyCon
-                 -> mkCoVar ev_name (fieldEqPrimPred pred_ty)
-               _ -> mkLocalId ev_name ManyTy pred_ty
+             tele_var ev_name (Right pred_ty) = case fieldEqPrimPred_maybe pred_ty of
+               Just prim_pred -> mkCoVar ev_name prim_pred
+               Nothing        -> mkLocalId ev_name ManyTy pred_ty
              -- Keep the field list spine independent of the knot-tied rejig.
              -- See Note [Source retained constructor declarations].
        ; fam_envs <- tcGetFamInstEnvs
@@ -6262,15 +6261,22 @@ retainedResultAllowed :: HsOuterSigTyVarBndrs GhcRn
 retainedResultAllowed HsOuterImplicit{} [] PrefixConGADT{} = True
 retainedResultAllowed _ _ _ = False
 
--- | The primitive equality of a boxed equality in a context after the fields.
+-- | The primitive equality of a homogeneous boxed equality in a context after
+-- the fields. Heterogeneous @(~~)@ remains a boxed dictionary binder instead of
+-- producing an ill-kinded homogeneous @(~#)@ coercion variable.
 -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
-fieldEqPrimPred :: PredType -> PredType
-fieldEqPrimPred pred
-  | Just (_, tys) <- getClassPredTys_maybe pred
-  , [ty1, ty2] <- takeLast 2 tys
-  = mkNomEqPred ty1 ty2
-  | otherwise = pprPanic "fieldEqPrimPred" (ppr pred)
-  where takeLast n xs = drop (length xs - n) xs
+fieldEqPrimPred_maybe :: PredType -> Maybe PredType
+fieldEqPrimPred_maybe pred
+  | Just (cls, tys) <- getClassPredTys_maybe pred
+  , classTyCon cls == eqTyCon
+  , [_, ty1, ty2] <- tys
+  = Just (mkNomEqPred ty1 ty2)
+  | Just (cls, tys) <- getClassPredTys_maybe pred
+  , classTyCon cls == heqTyCon
+  , [k1, k2, ty1, ty2] <- tys
+  , k1 `eqType` k2
+  = Just (mkNomEqPred ty1 ty2)
+  | otherwise = Nothing
 
 -- | The user type of a constructor, with the boxed equalities of the source
 -- in place of the primitive equalities after its fields. The validity check

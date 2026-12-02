@@ -1904,12 +1904,16 @@ unify_ty env (CoercionTy co1) (CoercionTy co2) kco
        ; case co1 of
            CoVarCo cv
              | Matching <- um_unif env
-             , not (cv `elemVarEnv` c_subst)   -- Not forall-bound
-             , Just rhs_co <- adjust_co kco co2
-             , BindMe <- um_bind_tv_fun env cv (CoercionTy rhs_co)
-             -> if mentionsForAllBoundTyVarsR env (tyCoVarsOfCo co2)
-                then surelyApart
-                else extendCvEnv cv rhs_co
+             , not (inRnEnvL (um_rn_env env) cv)
+             , not (cv `elemVarEnv` c_subst)
+             , BindMe <- um_bind_tv_fun env cv (CoercionTy co2)
+             -> case adjust_co kco co2 of
+                  Nothing -> maybeApart MARCast
+                  Just rhs_co
+                    | mentionsForAllBoundTyVarsR env (tyCoVarsOfCo rhs_co)
+                    -> surelyApart
+                    | otherwise
+                    -> extendCvEnv cv rhs_co
 
            _ -> return () }
   where
