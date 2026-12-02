@@ -381,6 +381,10 @@ test('IsoBimapRetained', normal, compile, ['-O2 -dcore-lint'])
 test('TotalityTerminatingAssume',
      [extra_files(['TotalityTerminatingAssumeProv.hs'])],
      multimod_compile, ['TotalityTerminatingAssume', '-v0 -fwrite-interface -fwrite-totality -Werror=non-total-bindings -Werror=non-positive-datatypes'])
+test('TotalityWellFoundedAcc', normal, compile, ['-Werror=totality'])
+test('TotalityDeadEndImport',
+     [extra_files(['TotalityDeadEndImportProv.hs'])],
+     multimod_compile, ['TotalityDeadEndImport', '-v0 -O1 -fwrite-interface -fwrite-totality -Werror=totality'])
 test('NativeIndexedFinStrictData', normal, compile, ['-XStrictData -O2 -dcore-lint'])
 test('NativeTypeCaseRetainedConThBang',
      [req_interp, req_rts_linker, only_ways(['normal'])],
