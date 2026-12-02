@@ -497,6 +497,31 @@ termination.
   sides share `@U` (see `CoerceToVDQUnmatchable`).
 - **Status:** Implemented.
 
+## P. Plugins
+
+### P1. Type-evaluation plugins
+
+Under `DependentTypes`, `typeEvalPlugin` can offer a reduction for a
+saturated type family application after the existing reducers stop.
+The solver tries the returned type with its reduction budget. A
+reflexive step leaves the expression unchanged.
+
+GHC checks the nominal role, endpoints, kind, and scope of the returned
+proof and type. The proof must be complete and retain its derivation.
+A named `PluginProv` records a trusted assertion. The plugin author
+must establish that equality.
+
+The hook state belongs to one module typechecking session. The solver
+keeps plugin evidence and skips family-reduction caching while the
+hooks are active. Recompilation tracks the resolved loaded plugin
+modules and their effective options in order.
+
+`TypeEvalPluginCase` uses a plugin inside a type-level case and asks
+the checker to validate a declared nominal family axiom. It also checks
+the reduction limit, per-module options, recompilation, and cleanup.
+See `Note [Type-evaluation plugins]` in `GHC.Tc.Gen.OpenTypeEval` and
+`Note [Validating type-evaluation plugin evidence]` in `GHC.Core.Lint`.
+
 ## L. Known limitations
 
 ### L1. Promotion of a constructor with a post-field telescope
