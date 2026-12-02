@@ -84,13 +84,16 @@ import qualified GHC.Core.TyCo.Subst as Subst
 import GHC.Core.Type ( coreFullView, expandTypeSynonyms, isFamFreeTy, isManyTy, splitTyConApp_maybe
                      , anyFreeVarsOfType, typeKind, isNativeIndexFunctionId, isNativeOpaqueValueId
                      , isInvisibleForAllTyFlag, isNativeIndexId, nativeIndexDataConTyArgs
+                     , isStrictRetainedRecordId, strictRetainedRecordDataConTyArgs
                      , splitFunTy_maybe, nativeCallSpine_maybe, isInferredRetainedBinder
                      , mkDepFunTyWithVis )
 import GHC.Core.Coercion ( CoercionR, MCoercion(MRefl, MCo), mkCoVarCo, mkCoCast, coercionType, isReflCo
                          , mkSymCo, mkSubCo, coercionKind, coercionLKind
                          , mkFunCo, mkFunResCo, mkHomoForAllCos
                          , mkTransCo, mkNomReflCo, mkRepReflCo, mkDepFunCoWithVis )
-import GHC.Core.DataCon ( DataCon, dataConCannotMatch, dataConName, dataConSourceArity, dataConTyCon, dataConUnivTyVars, dataConWorkId )
+import GHC.Core.DataCon ( DataCon, dataConCannotMatch, dataConFieldLabels, dataConInStrictRetainedRecord
+                        , dataConName, dataConSourceArity, dataConTyCon, dataConUnivTyVars, dataConWorkId )
+import GHC.Types.FieldLabel ( flSelector )
 import GHC.Types.Var ( setVarName, tyVarKind )
 import GHC.Core.ConLike ( ConLike(RealDataCon) )
 import GHC.Core.Predicate ( getEqPredTys_maybe, mkNomEqPred )
@@ -629,7 +632,7 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
     compute_indexed_gadt_columns :: Int -> Type -> TcM [Int]
     compute_indexed_gadt_columns column sigma = case coreFullView sigma of
       DepFunTy DepFunVisible binder body -> do
-        is_gadt <- if isNativeIndexId binder
+        is_gadt <- if isNativeIndexId binder || isStrictRetainedRecordId binder
                    then pure False
                    else do
                      (is_df, dcs) <- lookupMatchDataCons (varType binder)
@@ -646,7 +649,7 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
     tc_retained_dispatched gadt_cols matches
       | arity == 1
       , DepFunTy DepFunVisible binder _ <- coreFullView ty
-      , not (isNativeIndexId binder)
+      , not (isNativeIndexId binder || isStrictRetainedRecordId binder)
       , 0 `elem` gadt_cols
       = do { (_, constructors) <- lookupMatchDataCons (varType binder)
            ; let names = mkNameSet (map dataConName constructors)
@@ -698,7 +701,7 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
            ; let visible = filter (isRetainedSourceArg . snd) (zip [0..] plan)
            ; case drop source_column visible of
                (column, RetainedConIndex index) : _
-                 | isNativeIndexId index
+                 | isNativeIndexId index || isStrictRetainedRecordId index
                  -> do { checked <- tcRetainedLaterMatches (column, index) invis_pat_tys
                                      pat_tys plan rhs_ty matches
                        ; return (wrap, checked) }
@@ -709,7 +712,8 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
       = do { (wrap, (pat_tys, plan, rhs_ty)) <- tcRetainedConArgs herald ctxt arity ty
            ; let visible = filter (isRetainedSourceArg . snd) (zip [0..] plan)
                  lookup_col c = case drop c visible of
-                   (idx_col, RetainedConIndex idx) : _ | isNativeIndexId idx -> Just (idx_col, idx)
+                   (idx_col, RetainedConIndex idx) : _
+                     | isNativeIndexId idx || isStrictRetainedRecordId idx -> Just (idx_col, idx)
                    _ -> Nothing
            ; case traverse lookup_col cols of
                Just mat_cols@(_ : _ : _) ->
@@ -831,7 +835,8 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
         c_cols = constructor_columns gp
         _ = all_ret_cols
         first_col_is_vanilla_retained = case coreFullView ty of
-          DepFunTy DepFunVisible b _ -> isNativeIndexId b && (0 `elem` c_cols)
+          DepFunTy DepFunVisible b _ ->
+            (isNativeIndexId b || isStrictRetainedRecordId b) && (0 `elem` c_cols)
           _ -> False
 
     function_pattern_error = failWithTc $ TcRnRetainedQuantificationError RetainedFunctionPatterns
@@ -854,7 +859,7 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
         | otherwise          -> matching_dep_columns keep column body
       _ -> []
 
-    retained_columns = matching_dep_columns isNativeIndexId
+    retained_columns = matching_dep_columns (\b -> isNativeIndexId b || isStrictRetainedRecordId b)
 
     -- See Note [Function-valued retained binders] in GHC.Core.Type.
     has_function_binder :: Type -> Bool
@@ -1008,7 +1013,7 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
             pure (resolved, scopedSort (named ++ extra))
           use_application = do
             has_dep <- if dependent then pure True else tcHasDepImports
-            if not has_dep || not (dependent || isNativeIndexId index)
+            if not has_dep || not (dependent || isNativeIndexId index || isStrictRetainedRecordId index)
               then pure False
               else do
                 let retained_worker (ATcId { tct_id = w })
@@ -1510,7 +1515,8 @@ completeRetainedCaseRows domain alternatives
             cl <- tcLookupConLike name
             pure $ case cl of
               RealDataCon con
-                | Just _ <- nativeIndexDataConTyArgs domain con
+                | isJust (nativeIndexDataConTyArgs domain con)
+                  || isJust (strictRetainedRecordDataConTyArgs domain con)
                 , fields `lengthIs` dataConSourceArity con -> Just con
               _ -> Nothing
       _ -> pure Nothing
@@ -2411,9 +2417,21 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
       = setSrcSpanA match_loc $
         tcExtendTermScopeBinders [f | (_, _, (_, fs)) <- row, f <- fs] $
         do { cvs <- forM row $ \(column, index, (con, fields)) ->
-               do { cv <- newEvVar (mkNomEqPred (TermVarTy index)
+               case strictRetainedRecordDataConTyArgs (varType index) con of
+                 Just ty_args
+                   | fl0 : _ <- dataConFieldLabels con
+                   , witness : _ <- fields -> do
+                       sel_id <- tcLookupId (flSelector fl0)
+                       case sourceTableId_maybe sel_id of
+                         Just fam -> do
+                           cv <- newEvVar (mkNomEqPred (mkTyConApp fam (ty_args ++ [TermVarTy index]))
+                                                       (TermVarTy witness))
+                           pure (column, (index, cv))
+                         Nothing -> pprPanic "check_row: missing strict retained record witness family" (ppr con)
+                 _ -> do
+                   cv <- newEvVar (mkNomEqPred (TermVarTy index)
                                      (retainedConIndex (varType index) con fields))
-                  ; pure (column, (index, cv)) }
+                   pure (column, (index, cv))
            ; ct_loc <- getCtLocM PatCheckOrigin Nothing
            ; let rt_plan = [arg | (_, arg, _) <- rt_plan_tys]
                  reduce_fams co
@@ -2426,9 +2444,16 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
                  transport ty = foldM apply (mkNomReflCo ty) cvs
                  apply co (_, (index, cv)) =
                    let cur = pSnd (coercionKind co)
-                   in if anyFreeVarsOfType (== index) cur
-                      then mkTransCo co <$> tcRetainedCoercion index (mkCoVarCo cv) cur
-                      else pure co
+                       branch_co = mkCoVarCo cv
+                       lhs = coercionLKind branch_co
+                   in case lhs of
+                        TyConApp{}
+                          | retainedCallOccurs lhs cur
+                          -> mkTransCo co <$> tcRetainedCallCoercion lhs branch_co cur
+                          | otherwise -> pure co
+                        _ | anyFreeVarsOfType (== index) cur
+                          -> mkTransCo co <$> tcRetainedCoercion index branch_co cur
+                          | otherwise -> pure co
            ; raw_arg_cos <- mapM (transport . scaledThing) arg_tys
            ; arg_cos <- zipWithM (\arg co -> case arg of
                                      RetainedConValue -> reduce_fams co
@@ -2486,9 +2511,11 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
                          pure $ case mb of
                            Just (ATcId { tct_id = v }) -> v
                            _                           -> def
-                       bind_view (_, idx_id, (dc, fields)) inner_act = do
-                         actual_fs <- mapM (\f -> lookup_lcl (idName f) f) fields
-                         tcWithSourceLetView idx_id (retainedConIndex (varType idx_id) dc actual_fs) inner_act
+                       bind_view (_, idx_id, (dc, fields)) inner_act
+                         | dataConInStrictRetainedRecord dc = inner_act
+                         | otherwise = do
+                             actual_fs <- mapM (\f -> lookup_lcl (idName f) f) fields
+                             tcWithSourceLetView idx_id (retainedConIndex (varType idx_id) dc actual_fs) inner_act
                    cap_prs <- fmap concat $ forM capture_aliases $ \(orig_nms, sh_nm) -> do
                      bndr <- tcLookupId sh_nm
                      pure [(nm, bndr) | nm <- orig_nms]

@@ -550,7 +550,7 @@ coreToStgExpr (Case scrut bndr _ alts)
               , isCoVar cv
               = filterStgBinders ordinary
               | DataAlt dc <- con
-              , isNativeIndexDataAlt dc binders
+              , isNativeIndexDataAlt dc binders || isStrictRetainedRecordDataAlt dc binders
               , (fields, [cv]) <- splitAt (dataConRepArity dc) binders
               , isCoVar cv
               = filterStgBinders fields

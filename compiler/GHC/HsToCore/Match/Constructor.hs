@@ -30,7 +30,7 @@ import GHC.Core.DataCon ( DataCon, dataConTyCon, dataConTag
                        , dataConExTyCoVars, dataConOtherTheta
                        , dataConUnivTyVars )
 import GHC.Core.Type ( coreFullView, isManyTy, isNativeIndexType
-                     , piResultTy, mkTyVarTy )
+                     , isStrictRetainedRecordType, piResultTy, mkTyVarTy )
 import GHC.Core.TyCon ( isNewTyCon, newTyConCo, tyConDataCons )
 import GHC.Core.FVs ( exprFreeVars )
 import qualified GHC.Core.Subst as Subst
@@ -205,7 +205,9 @@ matchConFamily (var :| vars) ty groups@(group1 :| other_groups)
                                        , cpt_arg_tys = tys } }
           <- firstPat eqn
       = isJust (splitNativeIndexedPatternEvidence con dicts) || case dicts of
-          [cv] -> null tvs && isCoVar cv && isNativeIndexType (mkTyConApp (dataConTyCon con) tys)
+          [cv] -> null tvs && isCoVar cv
+                  && let dom = mkTyConApp (dataConTyCon con) tys
+                     in isNativeIndexType dom || isStrictRetainedRecordType dom
           _ -> False
       | otherwise = False
 
@@ -491,7 +493,8 @@ matchOneConLike scrut vars ty (eqn1 :| eqns)   -- All eqns for a single construc
                                                      arg_vars
                                      ++ eq_dicts
                                   | null tvs1, [proof] <- dicts1, isCoVar proof
-                                  , isNativeIndexType (mkTyConApp (dataConTyCon con) arg_tys)
+                                  , let dom = mkTyConApp (dataConTyCon con) arg_tys
+                                  , isNativeIndexType dom || isStrictRetainedRecordType dom
                                   -- See Note [Retained constructor field scope].
                                   -> arg_vars ++ dicts1
                                 _ | Just (eqs, proof) <- indexed_proof
@@ -662,8 +665,9 @@ indexPatternSubsts patterns = do
         , pat_con_ext = ConPatTc { cpt_tvs = [], cpt_dicts = [cv]
                                 , cpt_arg_tys = tys, cpt_wrap = wrapper } }
       | isCoVar cv, isIdHsWrapper wrapper
-      , length pats == dataConRepArity con
-      , isNativeIndexType (mkTyConApp (dataConTyCon con) tys)
+      , let dom = mkTyConApp (dataConTyCon con) tys
+      , (length pats == dataConRepArity con && isNativeIndexType dom)
+        || (length pats == dataConSourceArity con && isStrictRetainedRecordType dom)
       = do fields <- traverse bare_field pats
            return (con, fields, varType cv)
     fields_and_proof _ = Nothing

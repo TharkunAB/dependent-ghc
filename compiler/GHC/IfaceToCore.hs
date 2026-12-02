@@ -1506,10 +1506,10 @@ tcIfaceDataCons tycon_name tycon if_cons
         is_unpack_bang _            = False
         valid_record
           | null fields = True
-          | IfDataTyCon False [_] <- if_cons
+          | IfDataTyCon False (_ : _) <- if_cons
           , Just _ : rest@(_ : _) <- binders
-          = all isNothing rest && not wrapper && user_names == univ_names && null exs && null ctxt
-            && null spec && fields `equalLength` args && hasNoDups fields
+          = all isNothing rest && (not wrapper || has_unpack) && user_names == univ_names
+            && null exs && null ctxt && null spec && fields `equalLength` args && hasNoDups fields
           | otherwise = False
         valid_result
           | wrapper
@@ -2872,9 +2872,10 @@ tcIfaceExpr (IfaceCase scrut case_bndr alts)  = do
           return (DataAlt dc)
         native_data_alt siblings name names = do
           dc <- tcIfaceDataCon name
-          let structural = isNativeIndexDataAlt dc names ||
-                (isNativeOpaqueOrdinaryCon dc && isNativeIndexedDataAlt dc names && hasNoDups names
-                 && isNativeIndexType (exprType scrut'))
+          let structural = isNativeIndexDataAlt dc names
+                || isStrictRetainedRecordDataAlt dc names
+                || (isNativeOpaqueOrdinaryCon dc && isNativeIndexedDataAlt dc names && hasNoDups names
+                    && isNativeIndexType (exprType scrut'))
           unless (structural && dataConHasPromotedRetainedSiblings dc == siblings) $
             failIfM (text "Missing or unsupported constructor proof in interface alternative:" <+> ppr dc <+> ppr names)
           return (DataAlt dc)
@@ -2906,9 +2907,11 @@ tcIfaceExpr (IfaceCase scrut case_bndr alts)  = do
         IfaceRetainedSiblingsAltWithProof name -> native_data_alt True name names
       return (alt_con, names, rhs)
     let native_alt (DataAlt con, names, _) (IfaceAlt tag _ _) =
-          isNativeIndexDataAlt con names || case tag of
-            IfaceDataAltWithProof{} -> True
-            _ -> False
+          isNativeIndexDataAlt con names
+          || isStrictRetainedRecordDataAlt con names
+          || case tag of
+               IfaceDataAltWithProof{} -> True
+               _ -> False
         native_alt _ _ = False
         has_alt con = any (\(c, _, _) -> c == con) resolved
         constructor_proof = or (zipWith native_alt resolved alts)
@@ -3100,6 +3103,37 @@ tcIfaceAlt scrut scrut_index case_bndr (tycon, inst_tys) (DataAlt con, names, rh
                     ; return (Alt (DataAlt con) (ordinary ++ [cv]) rhs') }
            _ -> failIfM (text "Invalid indexed constructor proof endpoint:"
                          <+> ppr con <+> ppr (exprType scrut)) }
+  | isStrictRetainedRecordDataAlt con names
+  = do { (field_names, proof_name) <- case splitAt (dataConRepArity con) names of
+           (fs, [p]) | hasNoDups names -> return (fs, p)
+           _ -> failIfM (text "Strict retained record interface alternative requires constructor fields followed by one proof, with distinct field and proof names:"
+                         <+> ppr con <+> ppr names)
+       ; index <- case scrut_index of
+           Just i  -> return i
+           Nothing -> failIfM (text "Unsupported scrutinee for strict retained record interface evidence:" <+> ppr scrut)
+       ; tys <- case strictRetainedRecordDataConTyArgs (exprType scrut) con of
+           Just args -> return args
+           Nothing   -> failIfM (text "Unsupported strict retained record constructor domain:" <+> ppr con <+> ppr (exprType scrut))
+       ; uniqs <- getUniquesM
+       ; let (ex, fields) = dataConRepFSInstPat (map ifLclNameFS field_names) uniqs mult con tys
+       ; witness <- case fields of
+           w : _ | null ex && isNativeOpaqueValueId w -> return w
+           _ -> failIfM (text "Invalid constructor fields in strict retained record interface evidence:" <+> ppr con <+> ppr fields)
+       ; fam <- case dataConFieldLabels con of
+           fl0 : _ -> do
+             thing <- tcIfaceGlobal (flSelector fl0)
+             case thing of
+               AnId sel_id
+                 | Just table <- sourceTableId_maybe sel_id
+                 , isValidRetainedRecordWitnessFamily table (dataConTyCon con)
+                 -> return table
+               _ -> failIfM (text "Missing witness source table for strict retained record:" <+> ppr con)
+           [] -> failIfM (text "Missing field labels for strict retained record:" <+> ppr con)
+       ; fresh <- newIfaceName (mkVarOccFS (ifLclNameFS proof_name))
+       ; let cv = mkCoVar fresh (mkNomEqPred (mkTyConApp fam (tys ++ [index])) (TermVarTy witness))
+             binders = fields ++ [cv]
+       ; rhs' <- extendIfaceIdEnv binders (tcIfaceExpr rhs)
+       ; return (Alt (DataAlt con) binders rhs') }
   | isNativeIndexDataAlt con names
   = do { (field_names, proof_name) <- case splitAt (dataConRepArity con) names of
            (fs, [p]) | hasNoDups names -> return (fs, p)
@@ -3565,7 +3599,8 @@ tcIfaceTyCon (IfaceTyCon name info)
               AConLike (RealDataCon dc)
                 -> do { unless (null (dataConRepArgBinders dc)
                                 || dataConHasPromotedRetainedCon dc
-                                || dataConHasPromotedRetainedTele dc) $
+                                || dataConHasPromotedRetainedTele dc
+                                || dataConInStrictRetainedRecord dc) $
                           failIfM (text "Invalid retained constructor fields in interface:"
                                     <+> ppr name $$ text "This retained constructor has no supported promoted field telescope.")
                       ; unless ((ifaceTyConSort info == IfaceRetainedSiblings) == dataConHasPromotedRetainedSiblings dc) $

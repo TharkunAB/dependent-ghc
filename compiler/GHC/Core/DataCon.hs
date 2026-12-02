@@ -77,6 +77,8 @@ module GHC.Core.DataCon (
         promotedDataConMatchabilityArgs, mkPromotedDataConApp,
         stripPromotedDataConMatchabilityArgs, splitPromotedDataConApp,
         promotedRetainedFields, promotedRetainedConFields, retainedWitnessPayloads,
+        promotedRetainedRecordFields, retainedRecordWitnessPayloads,
+        isStrictRetainedRecordTyCon, dataConInStrictRetainedRecord,
         instRetainedFieldType, dataConHasPromotedRetained, dataConHasPromotedRetainedCon,
         dataConHasPromotedRetainedTele,
         dataConHasPromotedRetainedSiblings, validRetainedRecordFields
@@ -1578,7 +1580,7 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs name declared_infix p
     valid_src_bang (Just _, HsSrcBang _ unpack _) = not (isSrcUnpacked unpack)
     valid_src_bang _ = True
     valid_impl_bang (mb, Scaled _ ty, HsUnpack{})
-      = canUnpackRetainedField rep_tycon tele_bndrs fields mb ty
+      = canUnpackRetainedField rep_tycon tele_bndrs mb ty
     valid_impl_bang _ = True
 
     valid_fields _ [] [] = True
@@ -1762,7 +1764,9 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs name declared_infix p
       | null arg_binders
       = mkPromotedDataCon con name prom_info prom_bndrs
                          prom_res_kind (roles Representational) rep_info
-      | Just telescope <- promotedRetainedConFields con
+      | Just telescope <- case promotedRetainedConFields con of
+                            Just t  -> Just t
+                            Nothing -> promotedRetainedRecordFields con
       , let (res_pairs, tele_bndrs) = telescope_binders [] telescope fresh_names
             all_bndrs = prom_tv_bndrs ++ tele_bndrs
             res_kind' = instRetainedFieldType res_pairs prom_res_kind
@@ -2064,6 +2068,51 @@ retainedWitnessPayloads con
   | Just ((Just witness, _) : payloads) <- promotedRetainedFields con
   = Just (witness, map snd payloads)
   | otherwise = Nothing
+
+-- | The source telescope of a retained record constructor, including records
+-- whose ordinary fields are strict or unpacked.
+-- See Note [Unpacked ordinary fields in retained constructors].
+promotedRetainedRecordFields :: DataCon -> Maybe [(Maybe Id, Type)]
+promotedRetainedRecordFields con
+  | not (null (dataConFieldLabels con))
+  , binders@(Just witness : rest) <- dataConRepArgBinders con
+  , null (dcTeleBndrs con)
+  , (univs, [], [], [], fields@(Scaled witness_mult witness_ty : payloads@(_ : _)), result)
+      <- dataConFullSig con
+  , all isNothing rest
+  , map binderVar (dataConUserTyVarBinders con) == univs
+  , isManyTy witness_mult
+  , isNativeClosedIndexType witness_ty
+    || maybe False (`elem` univs) (getTyVar_maybe witness_ty)
+  , witness_ty `eqType` varType witness
+  , not (anyFreeVarsOfType isId result)
+  , all (validRetainedPayload witness) payloads
+  = Just (zip binders (map scaledThing fields))
+  | otherwise = Nothing
+
+-- | The witness and payload field types of a retained record constructor,
+-- including records whose ordinary fields are strict or unpacked.
+-- See Note [Unpacked ordinary fields in retained constructors].
+retainedRecordWitnessPayloads :: DataCon -> Maybe (Id, [Type])
+retainedRecordWitnessPayloads con
+  | Just ((Just witness, _) : payloads) <- promotedRetainedRecordFields con
+  = Just (witness, map snd payloads)
+  | otherwise = Nothing
+
+-- | Does this datatype define a retained record where at least one
+-- constructor has a strict or unpacked field?
+-- See Note [Unpacked ordinary fields in retained constructors].
+isStrictRetainedRecordTyCon :: TyCon -> Bool
+isStrictRetainedRecordTyCon tc
+  | cons@(_ : _) <- tyConDataCons tc
+  = all (isJust . promotedRetainedRecordFields) cons
+    && any (any isBanged . dataConImplBangs) cons
+  | otherwise = False
+
+-- | Does this constructor belong to a strict or unpacked retained record?
+-- See Note [Unpacked ordinary fields in retained constructors].
+dataConInStrictRetainedRecord :: DataCon -> Bool
+dataConInStrictRetainedRecord con = isStrictRetainedRecordTyCon (dataConTyCon con)
 
 -- | Replace each earlier retained binder in a field type by the given type.
 -- See Note [Promoting one retained witness].
@@ -2586,9 +2635,9 @@ dataConTeleBndrs = dcTeleBndrs
 {- Note [Unpacked ordinary fields in retained constructors]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 A retained constructor can unpack an ordinary (non-retained) strict field
-when the constructor has no record labels and the field type does not
-mention any retained field Id or telescope binder. Retained fields stay
-boxed so their runtime Ids preserve DepFunTy scope. Fields whose types
+when the field type does not mention any retained field Id or telescope
+binder and does not unpack to an equality or coercion field. Retained fields
+stay boxed so their runtime Ids preserve DepFunTy scope. Fields whose types
 depend on retained Ids or late telescope binders stay boxed because the
 generated DataConBoxer substitutes only universal and leading existential
 type variables.
@@ -2599,19 +2648,27 @@ Unpacking can turn one source field into 0, 1, or more worker fields.
 'dataConRepFieldBinders' expands 'dcOrigArgBinders' to worker field slots,
 and 'dataConRepTeleBndrs' remaps each 'ctb_after' index from source fields
 to worker field slots.
+
+For a dependent record whose constructors include a strict or unpacked field,
+the branch proof in a dependent match cannot mention boxed source fields
+reconstructed inside the alternative body. Instead, the alternative binds a
+trailing witness-projection CoVar @cv :: T:witness ty_args scrut ~# witness@,
+where @witness@ is the first (always boxed) worker field and @T:witness@ is
+the record's closed witness family. Core Lint validates @T:witness@ directly
+from its axiom branches, and interface serialization reuses
+'IfaceDataAltWithProof' without changing the interface format.
 -}
 
 -- | Can a field of a retained constructor be unpacked in the worker?
--- Rejects retained fields, dependent records, fields mentioning earlier
--- retained binders or telescope binders, and types whose unpacked worker
--- representation introduces equality or coercion fields (such as @(:~:)@ or
--- @Coercible@), because Core Lint expects ordinary unpacked fields of a
--- retained constructor to bind non-CoVar Ids.
+-- Rejects retained fields, fields mentioning earlier retained binders or
+-- telescope binders, and types whose unpacked worker representation
+-- introduces equality or coercion fields (such as @(:~:)@ or @Coercible@),
+-- because Core Lint expects ordinary unpacked fields of a retained
+-- constructor to bind non-CoVar Ids.
 -- See Note [Unpacked ordinary fields in retained constructors].
-canUnpackRetainedField :: TyCon -> [ConTeleBndr] -> [FieldLabel] -> Maybe Id -> Type -> Bool
-canUnpackRetainedField parent_tc tele_bndrs fields mb ty
+canUnpackRetainedField :: TyCon -> [ConTeleBndr] -> Maybe Id -> Type -> Bool
+canUnpackRetainedField parent_tc tele_bndrs mb ty
   = isNothing mb
-    && null fields
     && not (anyFreeVarsOfType isId ty)
     && disjointVarSet (tyCoVarsOfType ty) (mkVarSet (map ctb_var tele_bndrs))
     && not (unpacks_to_covar (unitNameSet (tyConName parent_tc)) ty)

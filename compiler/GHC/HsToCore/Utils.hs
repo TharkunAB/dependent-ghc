@@ -400,6 +400,9 @@ mkDataConCase var ty alts@(alt1 :| _)
             us <- newUniqueSupply
             let (real_args, proofs)
                   | isNativeIndexedDataAlt con args = splitAt (length args - 1) args
+                  | dataConInStrictRetainedRecord con
+                  , length args == dataConSourceArity con + 1
+                  = splitAt (dataConSourceArity con) args
                   | otherwise = (args, [])
                 (rep_ids, binds) = initUs_ us (boxer ty_args real_args)
                 rep_ids' = map (scaleVarBy (matchIdMult var)) rep_ids

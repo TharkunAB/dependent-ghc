@@ -1106,7 +1106,8 @@ tcExpr expr@(HsCase ctxt scrut matches) res_ty
             ; special <- if is_pkg_scrut
                 then dot_case scrut' scrut_ty mult expected
                 else case unLoc (stripParensLHsExpr scrut') of
-                  HsVar _ (L _ index) | not dependent || isNativeIndexId index ->
+                  HsVar _ (L _ index)
+                    | not dependent || isNativeIndexId index || isStrictRetainedRecordId index ->
                     tcRetainedCase dependent index matches expected
                   _ | dependent ->
                     do { mb_ty_case <- case unLoc (stripParensLHsExpr scrut') of
@@ -3306,8 +3307,8 @@ expandRetainedRecordUpdate cons_ne@(con0 NE.:| _) fields supplied record_expr re
     (univ_tvs, _, _, _, _, _) = dataConFullSig con0
 
     retained_info base_con con = do
-      (w0, _)           <- retainedWitnessPayloads base_con
-      (w, payloads)     <- retainedWitnessPayloads con
+      (w0, _)           <- retainedRecordWitnessPayloads base_con
+      (w, payloads)     <- retainedRecordWitnessPayloads con
       w_fl : p_fls      <- pure (dataConFieldLabels con)
       let (con_univs, _, _, _, con_orig_tys, _) = dataConFullSig con
       Scaled _ w_orig_ty : p_orig_tys <- pure con_orig_tys

@@ -1964,12 +1964,14 @@ lintCaseExpr scrut case_bndr alt_ty alts
       = original
       | otherwise = scrut
 
-    legacy_constructor_proof (Alt (DataAlt con) args _) = isNativeIndexDataAlt con args
+    legacy_constructor_proof (Alt (DataAlt con) args _)
+      = isNativeIndexDataAlt con args || isStrictRetainedRecordDataAlt con args
     legacy_constructor_proof _ = False
     is_default (Alt DEFAULT _ _) = True
     is_default _ = False
     covers_domain ty
-      | isNativeIndexType ty, Just (tc, _) <- splitTyConApp_maybe ty
+      | isNativeIndexType ty || isStrictRetainedRecordType ty
+      , Just (tc, _) <- splitTyConApp_maybe ty
       = all (\con -> any (has_con con) alts) (tyConDataCons tc)
       | otherwise = False
     has_con expected (Alt (DataAlt con) _ _) = con == expected
@@ -2157,6 +2159,50 @@ lintCoreAlt scrut_index case_bndr scrut_ty _scrut_mult alt_ty alt@(Alt (DataAlt 
         ; return (deleteUE rhs_ue' case_bndr) } }
     }
     -- See Note [Native algebraic branch evidence].
+  | isStrictRetainedRecordDataAlt con args
+  = addLoc (CaseAlt alt) $ do
+    { index <- case scrut_index of
+        Just index -> return index
+        Nothing -> failWithL (text "Unsupported scrutinee for strict retained record evidence")
+    ; (fields, cv) <- case splitAt (dataConRepArity con) args of
+        (fields, [cv]) -> return (fields, cv)
+        _ -> failWithL (text "Strict retained record alternative must bind its fields followed by one CoVar")
+    ; witness <- case fields of
+        w : _ -> return w
+        [] -> failWithL (text "Strict retained record alternative must bind its witness field")
+    ; in_scope <- getInScope
+    ; let field_set = mkVarSet fields
+    ; lintL (isNativeOpaqueValueId witness
+             && all (\v -> isLocalId v && not (isCoVar v) && not (v `elemInScopeSet` in_scope)) fields
+             && sizeVarSet field_set == length fields)
+        (text "Strict retained record fields must be fresh local non-CoVar identifiers:" <+> ppr fields)
+    ; lintL (isCoVar cv && isLocalId cv && not (cv `elemInScopeSet` in_scope)
+             && not (cv `elemVarSet` field_set))
+        (text "Strict retained record evidence requires a fresh local CoVar:" <+> ppr cv)
+    ; ty_args <- case strictRetainedRecordDataConTyArgs scrut_ty con of
+        Just tys -> return tys
+        Nothing -> failWithL (text "Unsupported strict retained record constructor domain:" <+> ppr scrut_ty)
+    ; let payload_ty = piResultTys (dataConRepType con) ty_args
+          multiplicities = map scaledMult (dataConRepArgTys con)
+    ; lintBinders CasePatBind fields $ do
+      { case getEqPredTys_maybe (varType cv) of
+          Just (Nominal, lhs, rhs_ty)
+            | Just (fam, _) <- splitTyConApp_maybe lhs
+            , isValidRetainedRecordWitnessFamily fam (dataConTyCon con)
+            -> do { ensureEqTys lhs (mkTyConApp fam (ty_args ++ [index]))
+                      (text "Invalid strict retained record witness proof LHS:" <+> ppr cv <+> dcolon <+> ppr (varType cv))
+                  ; ensureEqTys rhs_ty (TermVarTy witness)
+                      (text "Invalid strict retained record witness proof RHS:" <+> ppr cv <+> dcolon <+> ppr (varType cv)) }
+          _ -> failWithL (text "Invalid strict retained record witness branch evidence:"
+                          <+> ppr cv <+> dcolon <+> ppr (varType cv))
+      ; lintBinder CasePatBind cv $ do
+        { rhs_ue <- lintAltExpr rhs alt_ty
+        ; rhs_ue' <- allowDeadOccs $ addLoc (CasePat alt) $
+                      lintAltBinders (deleteUE rhs_ue cv) case_bndr scrut_ty payload_ty
+                                     (zipEqual multiplicities fields)
+        ; return (deleteUE rhs_ue' case_bndr) } }
+    }
+    -- See Note [Unpacked ordinary fields in retained constructors] in GHC.Core.DataCon.
   | isNewTyCon (dataConTyCon con)            -- (DALT1) in Note [DataAlt restrictions] in GHC.Core
   = zeroUE <$ addErrL (mkNewTyDataConAltMsg scrut_ty alt)
   | isUnaryClassTyCon (dataConTyCon con)     -- (DALT3) in Note [DataAlt restrictions] in GHC.Core

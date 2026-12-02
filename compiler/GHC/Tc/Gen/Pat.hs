@@ -1234,7 +1234,7 @@ bindRetainedPatSigVars binders sig_ty (Check expected)
     bind changed (sig, TermVarTy index)
       | Just tv <- getTyVar_maybe sig
       , tv `elemVarSet` binders
-      , isNativeIndexId index
+      , isNativeIndexId index || isStrictRetainedRecordId index
       = do { active <- tcLookupLcl_maybe (idName index)
            ; case active of
                Just (ATcId { tct_id = actual }) | actual == index -> do
@@ -2288,6 +2288,8 @@ tcRetainedConScaled (Scaled scrut_mult domain) source_pat = do
         case con_like of
           RealDataCon con | Just args <- nativeIndexDataConTyArgs domain con
             -> check_fields con args pats
+          RealDataCon con | Just args <- strictRetainedRecordDataConTyArgs domain con
+            -> check_fields con args pats
           _ -> pure Nothing
       _ -> pure Nothing
   where
@@ -2308,7 +2310,7 @@ tcRetainedConScaled (Scaled scrut_mult domain) source_pat = do
                  | otherwise                            = False
 
     check_fields con args pats
-      | dataConHasPromotedRetained con
+      | dataConHasPromotedRetained con || dataConInStrictRetainedRecord con
       , witness_pat : payload_pats <- pats
       , Just template : _ <- dataConRepArgBinders con
       , (univs, [], [], [], witness_ty : payload_tys, _) <- dataConFullSig con
