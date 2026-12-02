@@ -61,7 +61,7 @@ import GHC.Types.Var.Set
     ( CoVarSet, TyVarSet, allVarSet, delVarSet, disjointVarSet, elemVarSet
     , emptyVarSet, extendVarSet, filterVarSet, lookupVarSet, sizeVarSet, unionVarSet
     )
-import GHC.Unit.Module.ModGuts (CgGuts (cg_binds), ModGuts (mg_binds, mg_tcs))
+import GHC.Unit.Module.ModGuts (CgGuts (cg_binds), ModGuts (mg_binds, mg_has_dep_constructs, mg_tcs))
 import GHC.Unit.Module.ModIface (mi_decls, mi_hash_fn, mi_mod_hash)
 import GHC.Unit.Types (mainUnit, mkModule, mkModuleName)
 import GHC.Utils.Outputable (ppr, vcat)
@@ -6148,7 +6148,11 @@ runDomainConversionObjectCheck libdir = do
                     | otherwise = (binder, rhs)
                 replace (NonRec binder rhs) = uncurry NonRec (replacePair (binder, rhs))
                 replace (Rec pairs) = Rec (map replacePair pairs)
-                injected = guts{mg_binds = NonRec kernel kernelRhs : map replace (mg_binds guts)}
+                injected =
+                    guts
+                        { mg_binds = NonRec kernel kernelRhs : map replace (mg_binds guts)
+                        , mg_has_dep_constructs = True
+                        }
             checkKernel "injection" (mg_binds injected)
             simplified <- hscSimplify environment [] injected
             unless (any (\(binder, rhs) -> isEntry binder && hasNativeDependentExpr rhs) (flattenBinds (mg_binds simplified))) $
