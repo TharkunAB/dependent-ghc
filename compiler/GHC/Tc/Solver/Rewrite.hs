@@ -35,7 +35,7 @@ import GHC.Core.TyCo.FVs( univCoDepsDeepCoVars, univCoDepsDeepHoles, univCoDepsH
                         , coHolesOfCo, coHolesOfTypes
                         , emptyUnivCoDeps, isEmptyUnivCoDeps
                         , addUnivCoDep, addUnivCoDepCoVar, addUnivCoDepHole
-                        , unionUnivCoDeps
+                        , unionUnivCoDeps, noFreeVarsOfTypes
                         )
 import GHC.Core.Coercion
 import GHC.Core.Coercion.Axiom ( CoAxiomRule(BranchedAxiom), coAxiomName, coAxiomTyCon
@@ -138,15 +138,18 @@ runRewriteCtEv ev
 runRewrite :: Bool -> CtLoc -> CtFlavour -> EqRel -> RewriteM a -> TcS (a, CoHoleSet)
 runRewrite allow_type_eval loc flav eq_rel thing_inside
   = do { dflags <- getDynFlags
-       ; type_eval_plugins <- if allow_type_eval && xopt LangExt.DependentTypes dflags
-                              then do { -- Inspect the list here to avoid a projection thunk.
-                                        !plugins <- wrapTcS TcM.getTypeEvalPlugins
-                                      ; pure plugins }
-                              else pure []
-       ; let coercion_policy = case type_eval_plugins of
-               [] | gopt Opt_ZapCoercions dflags -> ZapRewriteCoercions
-                  | otherwise                   -> KeepRewriteCoercions
-               plugins -> KeepTypeEvalEvidence plugins
+       ; !installed_plugins <- if xopt LangExt.DependentTypes dflags
+                               then do { -- Inspect the list here to avoid a projection thunk.
+                                         !plugins <- wrapTcS TcM.getTypeEvalPlugins
+                                       ; pure plugins }
+                               else pure []
+       ; coercion_policy <- case installed_plugins of
+           [] | gopt Opt_ZapCoercions dflags -> pure ZapRewriteCoercions
+              | otherwise                    -> pure KeepRewriteCoercions
+           plugins -> do
+             { ev_ref <- newTcRef noTypeEvalEvents
+             ; let !active = if allow_type_eval then plugins else []
+             ; pure $! TrackTypeEvalEvidence (gopt Opt_ZapCoercions dflags) active ev_ref }
        ; native_binders <- getNativeBinderScope
        ; source_lets <- getSourceLetScope
        ; used_cos_ref  <- newTcRef emptyUnivCoDeps
@@ -431,7 +434,7 @@ rewriteType loc ty
 rewriteTyConAppArgsNom :: CtLoc -> TyCon -> [TcType] -> TcS Reduction
 rewriteTyConAppArgsNom loc tc args
   = do { (redn, rewriters) <- runRewrite False loc Given NomEq $
-           withRewriteEnv (\env -> env { re_coercion_policy = KeepRewriteCoercions
+           withRewriteEnv (\env -> env { re_coercion_policy = disableZapAndTypeEval (re_coercion_policy env)
                                       , re_source_lets = emptyVarEnv })
              (rewrite_ty_con_app tc args)
        ; massert (isEmptyCoHoleSet rewriters)
@@ -1652,6 +1655,10 @@ rewriteExactFamApp = rewriteExactFamAppWithOrigins []
 rewriteExactFamAppWithOrigins :: [(Name, [SourceProofRule])] -> TyCon -> [TcType] -> RewriteM Reduction
 rewriteExactFamAppWithOrigins origins tc tys =
   do { let !fam_ty = mkTyConApp tc tys
+     ; env <- getRewriteEnv
+     ; !ev0 <- case re_coercion_policy env of
+         TrackTypeEvalEvidence _ _ ev_ref -> liftTcS (readTcRef ev_ref)
+         _                                -> pure noTypeEvalEvents
      ; (deps, res) <- trackingDependencies $
                       rewrite_exact_fam_app origins fam_ty tc tys
      ; case res of
@@ -1659,19 +1666,28 @@ rewriteExactFamAppWithOrigins origins tc tys =
             -- We only rewrote the arguments: nothing to zap nor cache.
            return redn
          FamAppReduced redn worth_caching _ ->
-           do { -- Zap the reduction (when -fzap-coercions is on).
+           do { -- Zap the reduction (when -fzap-coercions is on and no
+                -- type-evaluation plugin step contributed to it).
+                -- See Note [Type-evaluation plugins and rewrite caching].
               ; source_proof <- not . null <$> reductionSourceAxioms redn
-              ; env <- getRewriteEnv
+              ; (has_type_eval, stuck_seen, plugin_accepted) <- case re_coercion_policy env of
+                  TrackTypeEvalEvidence _ _ ev_ref -> do
+                    !ev1 <- liftTcS (readTcRef ev_ref)
+                    pure ( True
+                         , tee_stuck ev1 /= tee_stuck ev0
+                         , tee_accepted ev1 /= tee_accepted ev0 )
+                  _ -> pure (False, False, False)
               ; let cache_eligible =
                       worth_caching && not source_proof && not (isMarkedSourceFamily tc)
                       && not (re_fam_axioms_only env)
                       && re_eq_rel env == NomEq        -- (FAC_Role)
                       && not (univCoDepsHasHoles deps) -- (FAC_Holes)
-                      && null (re_type_eval_plugins env)
-              ; can_zap <- if (not source_proof && re_zap_coercions env) || cache_eligible
+                      && not stuck_seen
+                      && (not has_type_eval || noFreeVarsOfTypes tys)
+              ; can_zap <- if (not source_proof && not plugin_accepted && re_zap_coercions env) || cache_eligible
                            then liftTcS $ canZapInScopeM env deps fam_ty (reductionReducedType redn)
                            else return False
-              ; zapped_redn <- if source_proof || not can_zap
+              ; zapped_redn <- if source_proof || plugin_accepted || not can_zap
                                then return redn
                                else zapRedn deps fam_ty redn
 
@@ -2019,25 +2035,79 @@ rewrite_exact_fam_app_step origins tc tys
         matches_origin (BranchedAxiom axiom _) = coAxiomTyCon axiom == tc
         matches_origin _ = False
 
+{- Note [Type-evaluation plugins and rewrite caching]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+When a module enables DependentTypes and installs type-evaluation plugins,
+ordinary native type-family reductions must stay fast. Disabling coercion
+zapping and the family application cache globally adds large allocation
+overhead even when no plugin callback fires.
+
+Instead, 'runRewrite' allocates a per-rewrite 'TypeEvalEvents' reference inside
+'TrackTypeEvalEvidence'. It records two monotonic counters:
+
+  1. 'tee_stuck': incremented at STEP 5 ('tryTypeEvalReduction') whenever a
+     saturated family application fails all native reducers. This runs even in
+     Given or representational rewrites where plugin dispatch is inactive, and
+     even when a plugin declines.
+  2. 'tee_accepted': incremented when a type-evaluation plugin returns a valid
+     reduction that makes progress.
+
+'rewriteExactFamAppWithOrigins' compares the counters before and after reducing
+a family application:
+
+  - Coercion zapping stays enabled unless 'tee_accepted' increased inside this
+    reduction. Any reduction that uses accepted plugin evidence, and every
+    enclosing family reduction around it, keeps its unzapped nominal proof.
+    Pure native reductions (including earlier argument reductions) still zap
+    normally without peeking at the lazy coercion field.
+  - Family application cache insertion requires both that 'tee_stuck' did not
+    increase and that the cache key arguments have no free variables
+    ('noFreeVarsOfTypes'). A reduction whose sub-tree hit a stuck family (even
+    with a declining plugin or under a Given rewrite) is never cached, so a
+    later occurrence still invokes the plugin with the same arguments and fuel.
+    Requiring ground arguments prevents a later metavariable unification or
+    nested skolem Given equality from introducing a stuck family behind a
+    cached key. Because canonical Givens already reduce ground family heads, a
+    ground stuck-free entry cannot suppress a plugin call in any consistent
+    inert extension.
+
+The per-rewrite 'TypeEvalEvents' record also caches the zonked inert Given
+scope ('tee_given_scope') across stuck family applications in the same rewrite.
+-}
+
 -- | Offer a stuck, saturated family application to a type-evaluation plugin.
 -- The RHS goes through the normal rewriter and consumes one solver depth step.
+-- See Note [Type-evaluation plugins and rewrite caching].
 tryTypeEvalReduction :: TyCon -> [TcType] -> RewriteM (Maybe Reduction)
-tryTypeEvalReduction tc tys = mkRewriteM $ \env -> case re_type_eval_plugins env of
-  plugins@(_ : _) | re_eq_rel env == NomEq ->
-    runRewriteM (withoutExternalEvidence Nothing (liftTcS (try_plugins env plugins))) env
+tryTypeEvalReduction tc tys = mkRewriteM $ \env -> case re_coercion_policy env of
+  TrackTypeEvalEvidence _ plugins ev_ref -> do
+    updTcRef ev_ref (\e -> e { tee_stuck = tee_stuck e + 1 })
+    case plugins of
+      (_ : _) | re_eq_rel env == NomEq ->
+        runRewriteM (withoutExternalEvidence Nothing (liftTcS (try_plugins env plugins ev_ref))) env
+      _ -> pure Nothing
   _ -> pure Nothing
   where
-    try_plugins env plugins = do
+    try_plugins env plugins ev_ref = do
       dflags <- getDynFlags
       let loc = re_loc env
           limit | reductionDepth dflags == infinity = mkIntWithInf mAX_REDUCTION_DEPTH
                 | otherwise = reductionDepth dflags
           fuel = subGoalDepthRemaining limit (ctLocDepth loc)
           lhs = mkTyConApp tc tys
-      givens <- getInertGivens
-      let covars = filter isCoVar (map ctEvId givens)
-      checked <- mapM TcS.zonkTyCoVarKind covars
-      let given_scope = mkVarSet checked `unionVarSet` tyCoVarsOfTypes (map varType checked)
+      ev <- readTcRef ev_ref
+      given_scope <- case tee_given_scope ev of
+        Just scope -> pure scope
+        Nothing -> do
+          givens <- getInertGivens
+          let covars = filter isCoVar (map ctEvId givens)
+          scope <- if null covars
+                   then pure emptyVarSet
+                   else do
+                     checked <- mapM TcS.zonkTyCoVarKind covars
+                     pure $! mkVarSet checked `unionVarSet` tyCoVarsOfTypes (map varType checked)
+          updTcRef ev_ref (\e -> e { tee_given_scope = Just scope })
+          pure scope
       result <- wrapTcS $ TcM.setCtLocM loc $ tryTypeEvalPlugin plugins fuel given_scope lhs
       forM_ result $ \redn -> do
         -- Like the built-in matcher, report exhaustion only if a step
@@ -2047,6 +2117,7 @@ tryTypeEvalReduction tc tys = mkRewriteM $ \env -> case re_type_eval_plugins env
             TcM.failWithTc (TcRnOpenTypeEval (tyConName tc) Nothing
               "The type-evaluation plugin reduction budget is exhausted.")
         traceTcS "Type-evaluation plugin accepted a rewrite" (ppr lhs $$ ppr (reductionReducedType redn))
+        updTcRef ev_ref (\e -> e { tee_accepted = tee_accepted e + 1 })
         updTcRef (re_used_cos env) (`addUnivCoDep` reductionCoercion redn)
       pure result
 
@@ -2866,7 +2937,6 @@ try_to_reduce tc tys tc_rewriters = mkRewriteM $ \env ->
              = not (re_fam_axioms_only env)
                && (isNothing (re_source_proof env) || not (isMarkedSourceFamily tc))
                && no_scoped_vars
-               && null (re_type_eval_plugins env)
 
            -- STEP 1b & STEP 4b, followed by the top-level instances.
            try_cache
