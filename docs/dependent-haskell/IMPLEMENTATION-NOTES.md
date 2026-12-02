@@ -867,7 +867,9 @@ plugins are unaffected.
 - **Resolution:** `ClassAppTy` and `IfaceClassAppTy` support ground,
   polymorphic, constrained, and multi-parameter class instances,
   reducing class methods in types through certified instances and
-  verified superclass dictionary projections. A rigid caller-supplied
+  verified superclass dictionary projections. A checked method equation can
+  return the boxed machine integer from an `I#` literal. Its interface
+  preserves the integer and the selected instance method. A rigid caller-supplied
   dictionary stays abstract until evidence selects an instance.
 - **Method headers:** A unary method can use reordered specified and
   required class arguments in a type. Source equations use the checked

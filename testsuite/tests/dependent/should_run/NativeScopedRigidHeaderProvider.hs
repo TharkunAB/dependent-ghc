@@ -1,5 +1,5 @@
 {-# LANGUAGE AllowAmbiguousTypes, ClassMethodHeaders, DependentTypes #-}
-{-# LANGUAGE FlexibleContexts, PolyKinds, RequiredTypeArguments, TypeAbstractions #-}
+{-# LANGUAGE FlexibleContexts, NegativeLiterals, PolyKinds, RequiredTypeArguments, TypeAbstractions #-}
 module NativeScopedRigidHeaderProvider where
 
 import Data.Kind (Constraint, Type)
@@ -29,3 +29,21 @@ scoped x = tag (pick Label @k @a x)
 scopedSuper :: forall k (a :: k). Super @k a
             => foreach (x :: Proxy a) -> Tagged (pick Label @k @a x)
 scopedSuper x = tag (pick Label @k @a x)
+
+data Marked (i :: a) = Marked a
+
+class Convert a b where
+  convert :: a -> b
+
+instance Convert Bool Int where
+  convert True = 7
+  convert False = -3
+
+class Convert a b => SubConvert a b
+instance SubConvert Bool Int
+
+direct :: forall a b. Convert a b => foreach (x :: a) -> Marked (convert @a @b x)
+direct x = Marked (convert @a @b x)
+
+inherited :: forall a b. SubConvert a b => foreach (x :: a) -> Marked (convert @a @b x)
+inherited x = Marked (convert @a @b x)

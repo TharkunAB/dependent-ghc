@@ -48,7 +48,7 @@ import GHC.Builtin.KnownOccs (eqClassOpOcc, minusClassOpOcc)
 import GHC.Builtin.Modules (gHC_CLASSES, gHC_INTERNAL_BASE, gHC_INTERNAL_NUM_INTEGER, gHC_TYPES, mkGhcInternalModule)
 import GHC.Builtin.PrimOps (PrimOp(DataToTagLargeOp, DataToTagSmallOp))
 import GHC.Builtin.WiredIn.Types
-  ( nilDataCon, consDataCon, boolTy, falseDataCon, trueDataCon, charTy, integerTy, integerTyConName
+  ( nilDataCon, consDataCon, boolTy, falseDataCon, trueDataCon, charTy, intDataCon, integerTy, integerTyConName
   , listTyCon, manyDataConTy, matchableDataConTy, mkListTy, mkTupleTy, promotedTupleDataCon, tupleDataCon, tupleTyCon
   , unboxedUnitTy, unitDataConId, unmatchableDataConTy )
 import GHC.Core (CoreRule(..), isAutoRule, maybeUnfoldingTemplate, ruleActivation)
@@ -85,7 +85,7 @@ import qualified GHC.Core.Subst as CoreSubst
 import GHC.Core.Tidy (tidyCbvInfoTop)
 import GHC.Core.TyCo.Compare (eqType, eqTypeIgnoringMultiplicity, eqTypes)
 import GHC.Core.TyCo.FVs (tyCoVarsOfTypeList, tyConsOfTypes)
-import GHC.Core.TyCo.Rep (Coercion(..), MCoercion(..), Type(TyConApp, AppTy, FunTy, TyVarTy, TermVarTy, DepFunTy, DepDictTy, ForAllTy, ExistsTy, CastTy))
+import GHC.Core.TyCo.Rep (Coercion(..), MCoercion(..), TyLit(IntPrimTyLit), Type(LitTy, TyConApp, AppTy, FunTy, TyVarTy, TermVarTy, DepFunTy, DepDictTy, ForAllTy, ExistsTy, CastTy))
 import GHC.Core.TyCon
 import GHC.Core.Type
 import GHC.Core.Unify (alwaysBindTv, tcMatchTys, tcUnifyTys)
@@ -141,6 +141,7 @@ import GHC.Tc.Utils.Monad
 import GHC.Tc.Utils.TcType (isMetaTyVar, isTyFamFree, tcEqType)
 import GHC.Tc.Zonk.TcType (zonkTcType, zonkTcTypes)
 import GHC.Tc.Zonk.Type (withReadOnlyFinalZonk, zonkTopDecls)
+import GHC.Types.Literal (Literal(LitNumber), LitNumType(LitNumInt))
 import GHC.Types.Avail (availsToNameSet)
 import GHC.Types.Basic (LeftOrRight(..), Origin(..), SourceTableOrigin(..), UnfoldingSource(VanillaSrc), isMarkedCbv, mkIntWithInf, pickLR)
 import GHC.Types.Error (errorsFound)
@@ -4134,12 +4135,19 @@ data GuardSpec = CallbackGuard Id Id Id | PredicateGuard CoreRhs
 
 data CoreRhs
   = RhsVar Id
+  | RhsInt Integer
   | RhsCon DataCon [Type] [CoreRhs]
   | RhsCall TyCon [Type] [CoreRhs]
   | RhsSelf [Type] [CoreRhs]
   | RhsApply Id [CoreRhs]
   | RhsGuard GuardSpec CoreRhs CoreRhs
   | RhsTupleProj LeftOrRight Type CoreRhs
+
+-- | Recognize the boxed machine integer that appears in desugared equations.
+boxedIntRhs :: Core.CoreExpr -> Maybe CoreRhs
+boxedIntRhs (Core.App (Core.Var worker) (Core.Lit (LitNumber LitNumInt n)))
+  | worker == dataConWorkId intDataCon = Just (RhsInt n)
+boxedIntRhs _ = Nothing
 
 data CompiledCoreRow = CompiledCoreRow [CorePat] CoreRhs
 
@@ -4512,6 +4520,7 @@ compileCoreEquations spec owner original_rhs = do
               pure (res, True)
             _ -> checkNonBuild seen under_con scoped expr
           where
+            checkNonBuild _ _ _ expr | Just lit <- boxedIntRhs expr = Just (lit, False)
             checkNonBuild seen_vs under_c scoped expr =
               (do Core.Cast inner_expr sym_co <- pure expr
                   (tc, args) <- caseDatatype expected
@@ -4612,6 +4621,7 @@ compileCoreEquations spec owner original_rhs = do
           let expr = stripTicksE isSourceBreakpoint raw_expr
           guard (exprType expr `eqType` expected)
           case expr of
+            _ | Just lit <- boxedIntRhs expr -> Just lit
             Core.Let (Core.NonRec b r) body ->
               checkClosedConTree seen_vs ((b, r) : closed_lets) expected body
             Core.Cast inner_expr sym_co -> do
@@ -4976,6 +4986,7 @@ translateRhs family (fst_tc, snd_tc) instantiate fields = go
   where
     fieldTy sel = maybe (panic "translateRhs: unbound field") mkTyVarTy (lookup sel fields)
     go (RhsVar sel)               = fieldTy sel
+    go (RhsInt n)                 = mkPromotedDataConApp intDataCon [LitTy (IntPrimTyLit n)]
     go (RhsCon dc args children)  = mkPromotedDataConApp dc (map instantiate args ++ map go children)
     go (RhsCall tc args children) = mkTyConApp tc (map instantiate args ++ map go children)
     go (RhsSelf args children)    = mkTyConApp family (map instantiate args ++ map go children)
@@ -7323,6 +7334,7 @@ checkSingleSizeChangeTermination cct =
         RhsGuard _ n y                   -> collectSelfCalls n ++ collectSelfCalls y
         RhsTupleProj _ _ inner           -> collectSelfCalls inner
         RhsVar _                         -> []
+        RhsInt _                         -> []
 
 checkMutualSizeChangeTermination :: [(TyCon, CompiledCoreTable)] -> Bool
 checkMutualSizeChangeTermination members =
@@ -7346,6 +7358,7 @@ checkMutualSizeChangeTermination members =
         RhsGuard _ n y                   -> collectPeerCalls self_idx n ++ collectPeerCalls self_idx y
         RhsTupleProj _ _ inner           -> collectPeerCalls self_idx inner
         RhsVar _                         -> []
+        RhsInt _                         -> []
 
 checkNominalCoreShapeWithSct :: Bool -> Bool -> CompiledCoreTable -> Maybe CompiledCoreTable
 checkNominalCoreShapeWithSct strict run_sct = checkNominalCoreShapeWithOpts strict run_sct False
