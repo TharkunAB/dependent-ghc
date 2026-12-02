@@ -3411,8 +3411,14 @@ reifyTypeOfThing th_name = do
   thing <- getThing th_name
   case thing of
     AGlobal (AnId id) -> reifyType (idType id)
-    AGlobal (ATyCon tc) ->
-      reifyTypeInScopeWith (ReifyKindMode (tyConFlavourMatchability (tyConFlavour tc))) emptyNameSet (tyConKind tc)
+    AGlobal (ATyCon tc) -> do
+      dependent_types <- xoptM LangExt.DependentTypes
+      if dependent_types
+        -- A standalone kind signature can use a different arrow default
+        -- from the reified declaration. Keep unmatchable arrows explicit.
+        then reifyKind (tyConKind tc)
+        else reifyTypeInScopeWith (ReifyKindMode (tyConFlavourMatchability (tyConFlavour tc)))
+                                 emptyNameSet (tyConKind tc)
     AGlobal (AConLike (RealDataCon dc)) ->
       reifyType (idType (dataConWrapId dc))
     AGlobal (AConLike (PatSynCon ps)) ->

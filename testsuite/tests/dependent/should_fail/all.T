@@ -244,6 +244,10 @@ test('NativeClosedCallbackKinds',
 test('NativePercentArrowQuoteUnknown', [req_th, only_ways(['normal'])],
      compile_fail, ['-fdiagnostics-show-caret'])
 
+test('ThReifyFamilyKindMismatch',
+     [req_th, req_interp, req_rts_linker, only_ways(['normal'])],
+     compile_fail, [config.ghc_th_way_flags])
+
 test('NativeTypeCaseRetainedReify', [req_th, only_ways(['normal'])],
      compile_fail, ['-fdiagnostics-show-caret ' + config.ghc_th_way_flags])
 test('NativeNestedSumCaptureWrong', normal, compile_fail, [''])
