@@ -23,8 +23,17 @@ outerMixed n m = inner @Int @False 0
 outerLamErased :: Bool -> Bool
 outerLamErased n = ((\ @n _ -> n) :: forall a. a -> Bool) @Int 0
 
+outerLamErasedBind :: Bool -> Bool
+outerLamErasedBind n = f @Int 0
+  where
+    f :: forall a. a -> Bool
+    f = \ @n _ -> n
+
 outerLamRetained :: Bool -> Bool
-outerLamRetained n = ((\ @n _ -> n) :: foreach (k :: Bool). Bool -> Bool) @False True
+outerLamRetained n = f @False True
+  where
+    f :: foreach (k :: Bool). Bool -> Bool
+    f = \ @n _ -> n
 
 useErased :: (forall a. a -> Bool) -> Bool
 useErased f = f @Int 0
@@ -44,6 +53,7 @@ main = print
   , outerRetained True
   , outerMixed True True
   , outerLamErased True
+  , outerLamErasedBind True
   , outerLamRetained True
   , outerUnannotErased True
   , freshUnannotRetained

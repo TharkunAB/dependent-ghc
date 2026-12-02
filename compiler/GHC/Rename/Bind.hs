@@ -20,7 +20,7 @@ module GHC.Rename.Bind (
 
    -- Other bindings
    rnMethodBinds, renameSigs, bindRuleBndrs,
-   rnMatchGroup, rnMatchGroupWithScopes, sigInvisRetainedSlots,
+   rnMatchGroup, rnMatchGroupWithScopes, rnLExprWithInvisSlots, sigInvisRetainedSlots,
    rnGRHSs, rnGRHS, rnSrcFixityDecl,
    makeMiniFixityEnv, MiniFixityEnv, emptyMiniFixityEnv,
    HsSigCtxt(..),
@@ -749,12 +749,18 @@ rnBind sig_fn bind@(FunBind { fun_id = name
   = do  { let plain_name = unLoc name
               (ty_names, runtime_scopes, mb_invis_slots, written_kinds, _) = sig_fn plain_name
               (leading, interior) = span ((== 0) . fst) runtime_scopes
+              rn_rhs = case (mb_invis_slots, unLoc (mg_alts matches)) of
+                (Just slots, L _ (Match { m_pats = L _ ps0 }) : _)
+                  | let (vis_n, invis_tail) = count_lhs_pats ps0
+                        shifted = shift_invis_slots vis_n invis_tail slots
+                  -> rnLExprWithInvisSlots (Just shifted)
+                _ -> rnLExpr
 
         ; (matches', rhs_fvs) <- bindSigTyVarsFV ty_names $
                                   withWrittenSignatureKinds written_kinds $
                                   bindLocalNamesFV (concatMap snd leading) $
                                     rnMatchGroupWithScopes interior mb_invis_slots
-                                        (mkPrefixFunRhs name noAnn) rnLExpr matches
+                                        (mkPrefixFunRhs name noAnn) rn_rhs matches
         ; let is_infix = isInfixFunBind bind
         ; when is_infix $ checkPrecMatch plain_name matches'
 
@@ -769,6 +775,21 @@ rnBind sig_fn bind@(FunBind { fun_id = name
                        , fun_ext     = fvs' },
                   [plain_name], rhs_fvs)
       }
+  where
+    count_lhs_pats = go 0 0
+      where
+        go !v !i [] = (v, i)
+        go !v !i (p : ps)
+          | isVisArgLPat p = go (v + 1) 0 ps
+          | otherwise      = go v (i + 1) ps
+
+    shift_invis_slots vis_n invis_tail slots =
+      [ (pos - vis_n, flags')
+      | (pos, flags) <- slots
+      , pos >= vis_n
+      , let flags' = if pos == vis_n then drop invis_tail flags else flags
+      , not (null flags')
+      ]
 
 rnBind sig_fn (PatSynBind x bind)
   = do  { let patsyn_sig_fn n = let (tvs, _, _, _, vis_counts) = sig_fn n in (tvs, vis_counts)
@@ -776,6 +797,26 @@ rnBind sig_fn (PatSynBind x bind)
         ; return (PatSynBind x bind', name, fvs) }
 
 rnBind _ (VarBind { var_ext = x }) = dataConCantHappen x
+
+-- | Rename an expression while threading signature invisible-binder retention
+-- slots into a top-level lambda (through parentheses), so @f = \\ \@n _ -> n@
+-- and @(\\ \@n _ -> n) :: sig@ know whether @\@n@ is retained or erased.
+-- Only peel 'HsPar' around a lambda so section parentheses stay intact for
+-- @rnExpr (HsPar _ SectionL/SectionR)@.
+rnLExprWithInvisSlots :: Maybe [(VisArity, [Bool])]
+                      -> LHsExpr GhcPs -> RnM (LHsExpr GhcRn, FreeNames)
+rnLExprWithInvisSlots slots (L l (HsPar _ inner))
+  | has_lam inner = do
+      (inner', fvs) <- rnLExprWithInvisSlots slots inner
+      pure (L l (HsPar noExtField inner'), fvs)
+  where
+    has_lam (L _ (HsPar _ e)) = has_lam e
+    has_lam (L _ HsLam{})     = True
+    has_lam _                 = False
+rnLExprWithInvisSlots slots (L l (HsLam x lam_variant lam_matches)) = do
+  (matches', fvs_ms) <- rnMatchGroupWithScopes [] slots (LamAlt lam_variant) rnLExpr lam_matches
+  pure (L l (HsLam x lam_variant matches'), fvs_ms)
+rnLExprWithInvisSlots _ other = rnLExpr other
 
  -- See Note [Pattern bindings that bind no variables]
 isOkNoBindPattern :: LPat GhcRn -> Bool

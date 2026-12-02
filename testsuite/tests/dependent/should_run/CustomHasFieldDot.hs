@@ -23,4 +23,4 @@ instance HasField "first" (Sigma Int) Int where
   getField (MkSigma x) = x + 10
 
 main :: IO ()
-main = print (Z.foo, (MkSigma (5 :: Int)).first)
+main = let z = Z in print (z.foo, (MkSigma (5 :: Int)).first)
