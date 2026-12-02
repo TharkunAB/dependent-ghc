@@ -54,6 +54,8 @@ mod mio;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod native_code_ranges;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod native_adjustor;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod nonmoving_allocate;
 #[cfg(ghc_use_large_address_space)]
 mod mblock_extents;
