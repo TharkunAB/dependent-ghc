@@ -8611,6 +8611,11 @@ environments without pre-renaming 'GhcPs' closure conversion:
   skolemise expected-kind @forall@ prefixes and unmatchable arrows, compile
   direct scrutinee @case@ bodies as multi-branch family equations, and attach
   @CTF_Scoped root False@ so nested lambdas share their outer scope root.
+  When inferring a kind for a fully annotated telescope, check each binder
+  under the preceding binders before building the arrows. For example, in
+  @(k :: Type) (x :: k)@ the second domain requires a named binder for @k@.
+  Filling the expected-kind hole with ordinary arrows first loses this
+  dependency when the lambda is applied to @Bool@.
 * Type cases ('tcHsTypeCase'): synthesize @$case:<Owner>:<i>@ (with
   @CTF_Scoped syn False@ on top-level value signatures for cross-module
   definitional equality) and compile overlapping, wildcard, or nested
@@ -9245,13 +9250,21 @@ tcHsTypeLambda mb_pre_syn mode src binders0 body0 exp_kind = do
   unless (equalLength all_bndrs all_bndr_names) $ failWithTc TcRnTypeLambdaContext
   lam_loc <- getSrcSpanM
   (wrap_syn_mb, fam_name, root_fam, next_owner) <- alloc_lambda_names in_kc site lam_loc
-  ek0 <- expTypeToType exp_kind >>= liftZonkM . zonkTcType
-  skol_invis_info <- mkSkolemInfo (TyConSkol ClosedTypeFamilyFlavour fam_name)
-  (mid_invis_skols, ek_rho) <- tcSkolemiseInvisibleBndrs (getSkolemInfo skol_invis_info) ek0
-  let mid_invis_specs = extract_invis_specs (length mid_invis_skols) ek0
-  (dom_kinds_raw, res_kind_raw) <- peel_unmatchable_arrows src all_bndrs ek_rho
-  let required = map (isJust . fst) dom_kinds_raw
-      hs_tvbs0 =
+  let infer_written = case (exp_kind, all_bndrs) of
+        (Infer _, _ : _ : _) -> all (isHsKindedTyVar . unLoc) all_bndrs
+        _                    -> False
+  (mid_invis_skols, mid_invis_specs, dom_kinds_raw, res_kind_raw) <- if infer_written
+    then do
+      domains <- mapM (const newMetaKindVar) all_bndrs
+      result <- newMetaKindVar
+      pure ([], [], zip (repeat Nothing) domains, result)
+    else do
+      ek0 <- expTypeToType exp_kind >>= liftZonkM . zonkTcType
+      skol_invis_info <- mkSkolemInfo (TyConSkol ClosedTypeFamilyFlavour fam_name)
+      (mid_skols, ek_rho) <- tcSkolemiseInvisibleBndrs (getSkolemInfo skol_invis_info) ek0
+      (domains, result) <- peel_unmatchable_arrows src all_bndrs ek_rho
+      pure (mid_skols, extract_invis_specs (length mid_skols) ek0, domains, result)
+  let hs_tvbs0 =
         [ HsTvb noAnn () (HsBndrVar noExtField b)
             (HsBndrKind noExtField (L (l2l (getLoc b)) (XHsType (HsCoreTyRn dk))))
         | (b, (_, dk)) <- zip all_bndr_names dom_kinds_raw ]
@@ -9278,7 +9291,13 @@ tcHsTypeLambda mb_pre_syn mode src binders0 body0 exp_kind = do
       check_bndr_tele _ _ _ = failWithTc TcRnTypeLambdaContext
   (z_skols, dom_kinds0, res_kind0) <- tcExtendTyVarEnv mid_invis_skols $
     check_bndr_tele Subst.emptySubst all_bndrs (zip all_bndr_names dom_kinds_raw)
-  let body_mode = mode { mode_lambda_root = Just (root_fam, next_owner) }
+  -- A later written binder kind can make an earlier argument dependent.
+  -- Preserve the binder when constructing the inferred kind of the lambda.
+  let required
+        | infer_written = map isNamedTyConBinder $
+            mkDependentTyConBinders [] [] [] (zipWith setTyVarKind z_skols dom_kinds0) liftedTypeKind
+        | otherwise = map (isJust . fst) dom_kinds_raw
+      body_mode = mode { mode_lambda_root = Just (root_fam, next_owner) }
       solve_if_tc :: TcM a -> TcM a
       solve_if_tc = if in_kc then id else solveEqualities "tcHsTypeLambda"
       extend_lam :: TcM a -> TcM a

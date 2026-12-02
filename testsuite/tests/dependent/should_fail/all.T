@@ -606,3 +606,4 @@ test('NativeNegativeNumeralWrong',
      multimod_compile_fail, ['NativeNegativeNumeralWrong', config.ghc_th_way_flags])
 
 test('TypeLambdaWrongDependentKind', [grep_errmsg(r'(GHC-83865)', [1])], compile_fail, [''])
+test('TypeLambdaInferredWrongArgument', [grep_errmsg(r'(GHC-83865)', [1])], compile_fail, [''])
