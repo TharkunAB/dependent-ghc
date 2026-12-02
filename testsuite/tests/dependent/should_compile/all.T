@@ -485,3 +485,4 @@ test('TotalityProofErasureStg',
 test('TotalityBaseVerdicts', [only_ways(['normal'])], compile, ['-O0 -fno-code -Werror=non-total'])
 test('BuildCoercionExistsOpt', [only_ways(['normal'])], compile, ['-O1 -dcore-lint'])
 test('RetainedFieldHetEq', [only_ways(['normal'])], compile, ['-dcore-lint'])
+test('RetainedExistentialRejig', [only_ways(['normal'])], compile, ['-O1 -dcore-lint'])

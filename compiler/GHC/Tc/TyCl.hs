@@ -74,6 +74,7 @@ import GHC.Builtin.WiredIn.Types ( oneDataConTy, unitTy, makeRecoveryTyCon
 
 import GHC.Rename.Env( lookupConstructorFields )
 
+import GHC.Core ( varToCoreExpr )
 import GHC.Core.Multiplicity
 import GHC.Core.FamInstEnv ( mkBranchedCoAxiom, mkCoAxBranch, reduceTyFamApp_maybe )
 import GHC.Core.Reduction ( Reduction(..) )
@@ -81,7 +82,7 @@ import GHC.Core.Coercion
 import GHC.Core.Type
 import GHC.Core.Predicate ( getClassPredTys_maybe, getEqPredTys_maybe, mkNomEqPred )
 import GHC.Core.TyCo.Rep   -- for checkValidRoles
-import GHC.Core.TyCo.Subst (extendSubstInScopeSetFromSource)
+import GHC.Core.TyCo.Subst ( extendSubstInScopeSetFromSource, mkIdSubst, substNativeIndexBndr )
 import GHC.Core.TyCo.Ppr( pprTyVars )
 import GHC.Core.Class
 import GHC.Core.Coercion.Axiom
@@ -5852,14 +5853,14 @@ tcConDecl _ dd_info rep_tycon tc_bndrs _ tag_map
        ; (parameters, zonked) <- initZonkEnv NoFlexi $
            runZonkBndrT (zonkTyVarBindersX tc_bndrs) $ \parameters ->
              (parameters,) <$> zonkTcTypeToTypeX full_ty
-       ; let (arg_tys, res_ty) = splitRetainedConFields retained zonked
+       ; let (retained', arg_tys, res_ty) = splitRetainedConFields retained zonked
              univs = binderVars parameters
              user_tvbs = tyVarSpecToBinders (tyConInvisTVBinders parameters)
        ; field_lbls <- lookupConstructorFields (noUserRdr name)
        ; rep_nm <- newTyConRepName name
        ; fam_envs <- tcGetFamInstEnvs
        ; dflags <- getDynFlags
-       ; con <- buildDataConWithTelescope (LegacyConOrder 0) retained [] fam_envs
+       ; con <- buildDataConWithTelescope (LegacyConOrder 0) retained' [] fam_envs
                    (SrcBangOpts (initBangOpts dflags)) name False rep_nm
                    bangs field_lbls univs [] user_tvbs [] []
                    arg_tys res_ty rep_tycon tag_map
@@ -6012,18 +6013,25 @@ tcConDecl new_or_data dd_info rep_tycon tc_bndrs _ tag_map
                 ; full_ty <- zonkTcTypeToTypeX full_ty
                 ; return (inf_bndrs, tvbs, ctxt, full_ty) }
        ; let -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
-             (arg_tys, tele_entries, res_ty) = splitRetainedConTele retained tele_shape full_ty
+             (retained_zonked, arg_tys, tele_entries, res_ty)
+               = splitRetainedConTele retained tele_shape full_ty
              res_tmpl = mkDDHeaderTy dd_info rep_tycon tc_bndrs
              (univ_tvs, ex_tvs, user_bndrs, eq_preds, arg_subst)
                = rejigConRes tc_bndrs res_tmpl inf_bndrs tvbs res_ty
-             -- A type binder after a field gets its kind substituted, and so
-             -- do its occurrences in the later fields.
-             (tele_subst, tele_entries') = List.mapAccumL subst_entry arg_subst tele_entries
-             subst_entry s (Left tv)  = let (s', tv') = substTyVarBndr s tv in (s', Left tv')
-             subst_entry s (Right eq) = (s, Right (substTy s eq))
+             -- Substitute universal and existential renamings in telescope order
+             -- across retained binders, field types, and post-field entries so
+             -- retained binder types and TermVarTy references stay consistent.
+             (retained', arg_tys', tele_entries', tele_subst)
+               = substRetainedConTele arg_subst retained_zonked arg_tys tele_shape tele_entries
+             retained_id_subst
+               = mkIdSubst (substInScopeSet tele_subst)
+                   (mkVarEnv [ (b, varToCoreExpr b')
+                             | (Just b, Just b') <- zip retained_zonked retained' ])
+             eq_preds' = [ mkEqSpec tv (substTy retained_id_subst ty)
+                         | spec <- eq_preds
+                         , let (tv, ty) = eqSpecPair spec ]
              ctxt' = substTys arg_subst ctxt
-             arg_tys' = map (substScaledTy tele_subst) arg_tys
-             res_ty' = substTy arg_subst res_ty
+             res_ty' = substTy tele_subst res_ty
        -- The zonked type mentions the knot-tied TyCon. Do not force anything
        -- that comes from it here: count the binders on the unzonked type, and
        -- take the spine of the list from the names.
@@ -6040,10 +6048,10 @@ tcConDecl new_or_data dd_info rep_tycon tc_bndrs _ tag_map
        ; dflags <- getDynFlags
        ; let build_one (L loc con_name) = setSrcSpanA loc $
                do { rep_nm <- newTyConRepName con_name
-                  ; buildDataConWithTelescope (LegacyConOrder 0) retained tele fam_envs
+                  ; buildDataConWithTelescope (LegacyConOrder 0) retained' tele fam_envs
                       (SrcBangOpts (initBangOpts dflags)) con_name False rep_nm
                       bangs
-                      [] univ_tvs ex_tvs user_bndrs eq_preds ctxt' arg_tys' res_ty' rep_tycon tag_map }
+                      [] univ_tvs ex_tvs user_bndrs eq_preds' ctxt' arg_tys' res_ty' rep_tycon tag_map }
        ; mapM build_one names }
 
 tcConDecl new_or_data dd_info rep_tycon tc_bndrs _res_kind tag_map
@@ -6317,42 +6325,83 @@ conTeleShape = go 0
       _ -> pprPanic "conTeleShape" (ppr ty)
     go _ [] _ = []
 
--- | Split a zonked retained constructor telescope into its fields, the
--- telescope binders of the given shape, and the result. Do not look through
--- synonyms: the result mentions the knot-tied TyCon.
+-- | Split a zonked retained constructor telescope into its zonked retained
+-- binders, its fields, the telescope binders of the given shape, and the
+-- result. Do not look through synonyms: the result mentions the knot-tied TyCon.
 splitRetainedConTele :: [Maybe Id] -> [(Int, Maybe ForAllTyFlag)] -> Type
-                     -> ([Scaled Type], [Either TyVar PredType], Type)
+                     -> ([Maybe Id], [Scaled Type], [Either TyVar PredType], Type)
 splitRetainedConTele = go 0
   where
     go n bs ((p, Nothing) : ps) (FunTy { ft_arg = arg, ft_res = res })
-      | p == n, (fields, tele, body) <- go n bs ps res = (fields, Right arg : tele, body)
+      | p == n, (zbs, fields, tele, body) <- go n bs ps res
+      = (zbs, fields, Right arg : tele, body)
     go n bs ((p, Just _) : ps) (ForAllTy _ (Bndr tv _) body)
-      | p == n, (fields, tele, body') <- go n bs ps body = (fields, Left tv : tele, body')
+      | p == n, (zbs, fields, tele, body') <- go n bs ps body
+      = (zbs, fields, Left tv : tele, body')
     go n (mb : bs) ps ty = case (mb, ty) of
       (Just b, DepFunTy _ b' body)
-        | b == b' -> add (Scaled ManyTy (varType b)) body
-      (_, FunTy { ft_mult = mult, ft_arg = arg, ft_res = body })
-        -> add (Scaled mult arg) body
+        | b == b' -> add (Just b') (Scaled (idMult b') (varType b')) body
+      (Just b, FunTy { ft_mult = mult, ft_arg = arg, ft_res = body })
+        -> add (Just (setIdMult (setVarType b arg) mult)) (Scaled mult arg) body
+      (Nothing, FunTy { ft_mult = mult, ft_arg = arg, ft_res = body })
+        -> add Nothing (Scaled mult arg) body
       _ -> pprPanic "splitRetainedConTele" (ppr ty)
       where
-        add field body = let (fields, preds, result) = go (n + 1) bs ps body
-                         in (field : fields, preds, result)
-    go _ [] [] ty = ([], [], ty)
+        add zb field body = let (zbs, fields, preds, result) = go (n + 1) bs ps body
+                            in (zb : zbs, field : fields, preds, result)
+    go _ [] [] ty = ([], [], [], ty)
     go _ _ _ ty = pprPanic "splitRetainedConTele" (ppr ty)
 
--- | Split fields with their explicit metadata, including vacuous binders.
-splitRetainedConFields :: [Maybe Id] -> Type -> ([Scaled Type], Type)
-splitRetainedConFields [] ty = ([], ty)
+-- | Substitute universal and existential renamings in telescope order across
+-- retained binders, field types, and post-field telescope entries. Keep the
+-- list spines and 'Nothing'/'Just' tags lazy in the knot-tied 'Subst' so
+-- 'buildDataConWithTelescope' can inspect the field shape before the parent
+-- 'TyCon' knot closes.
+substRetainedConTele :: Subst
+                     -> [Maybe Id]
+                     -> [Scaled Type]
+                     -> [(Int, Maybe ForAllTyFlag)]
+                     -> [Either TyVar PredType]
+                     -> ([Maybe Id], [Scaled Type], [Either TyVar PredType], Subst)
+substRetainedConTele = go 0
+  where
+    go n s bs args ((p, _) : ps) (e : es)
+      | p == n
+      = let ~(s', e') = subst_entry s e
+            ~(bs', args', es', s_final) = go n s' bs args ps es
+        in (bs', args', e' : es', s_final)
+    go n s (mb : bs) (arg : args) ps es
+      = case mb of
+          Nothing ->
+            let arg' = substScaledTy s arg
+                ~(bs', args', es', s_final) = go (n + 1) s bs args ps es
+            in (Nothing : bs', arg' : args', es', s_final)
+          Just b ->
+            let ~(s', b') = substNativeIndexBndr s b
+                arg' = Scaled (idMult b') (varType b')
+                ~(bs', args', es', s_final) = go (n + 1) s' bs args ps es
+            in (Just b' : bs', arg' : args', es', s_final)
+    go _ s [] [] [] [] = ([], [], [], s)
+    go _ _ _ _ _ _     = pprPanic "substRetainedConTele" empty
+
+    subst_entry s (Left tv)  = let (s', tv') = substTyVarBndr s tv in (s', Left tv')
+    subst_entry s (Right eq) = (s, Right (substTy s eq))
+
+-- | Split fields with their explicit zonked metadata, including vacuous binders.
+splitRetainedConFields :: [Maybe Id] -> Type -> ([Maybe Id], [Scaled Type], Type)
+splitRetainedConFields [] ty = ([], [], ty)
 splitRetainedConFields (mb : rest) ty
   = case (mb, coreFullView ty) of
       (Just b, DepFunTy _ b' body)
-        | b == b' -> add (Scaled ManyTy (varType b)) body
-      (_, FunTy { ft_mult = mult, ft_arg = arg, ft_res = body })
-        -> add (Scaled mult arg) body
+        | b == b' -> add (Just b') (Scaled (idMult b') (varType b')) body
+      (Just b, FunTy { ft_mult = mult, ft_arg = arg, ft_res = body })
+        -> add (Just (setIdMult (setVarType b arg) mult)) (Scaled mult arg) body
+      (Nothing, FunTy { ft_mult = mult, ft_arg = arg, ft_res = body })
+        -> add Nothing (Scaled mult arg) body
       _ -> pprPanic "splitRetainedConFields" (ppr ty)
   where
-    add arg body = let (args, result) = splitRetainedConFields rest body
-                   in (arg : args, result)
+    add zb arg body = let (zbs, args, result) = splitRetainedConFields rest body
+                      in (zb : zbs, arg : args, result)
 
 {- Note [Source retained constructor declarations]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
