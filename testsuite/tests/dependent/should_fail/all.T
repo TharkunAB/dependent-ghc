@@ -451,3 +451,7 @@ test('UnverifiedUserRuleLocalFail',
 test('UnverifiedUserRuleTransitiveFail',
      [only_ways(['normal']), grep_errmsg(r'(GHC-[0-9]{5})', [1])],
      compile_fail, ['-O2'])
+test('NativePromoteClassPolySubShadow', [grep_errmsg(r'(GHC-83865)', [1])], compile_fail, ['-Wno-simplifiable-class-constraints'])
+test('NativePromoteClassPolyUncertSub', [grep_errmsg(r'(GHC-83865)', [1])], compile_fail, [''])
+test('NativePromoteClassMultiAmbig', [grep_errmsg(r'(GHC-83605)', [1])], compile_fail, [''])
+test('NativePromoteClassMultiWrongLen', [grep_errmsg(r'(GHC-83865)', [1])], compile_fail, [''])
