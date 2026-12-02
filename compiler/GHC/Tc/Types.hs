@@ -147,6 +147,7 @@ import GHC.Core.Reduction ( Reduction(..) )
 import GHC.Core.Coercion (LiftingContext)
 import GHC.Core.Coercion.Axiom (CoAxiomRule)
 import GHC.Core (CoreExpr)
+import GHC.Core.Map.Expr (CoreMap)
 import GHC.Core.Type
 import GHC.Core.TyCo.Rep ( UnivCoDeps )
 import GHC.Core.TyCon  ( TyCon )
@@ -604,6 +605,10 @@ data SourceCheckState = SourceCheckState
     -- ^ Imported functions that a type of this module calls, as the user
     -- wrote them. See Note [Exporting function bodies] in
     -- GHC.Tc.Gen.SourceTable.
+  , scs_closed_eval_cache :: !(Map [Name] (CoreMap String))
+    -- ^ Per-module memo table of successful ground closed-call evaluations,
+    -- keyed by the same-module local BCO dependency list and the call CoreExpr.
+    -- See Note [ClosedEval ground-call memoization] in GHC.Tc.Gen.ClosedEval.
   }
 
 -- | Initial empty 'SourceCheckState'.
@@ -618,6 +623,7 @@ emptySourceCheckState = SourceCheckState
   , scs_discarded = False
   , scs_unloaded_heads = Nothing
   , scs_type_heads = emptyNameSet
+  , scs_closed_eval_cache = M.empty
   }
 
 -- | 'TcGblEnv' describes the top-level of the module at the

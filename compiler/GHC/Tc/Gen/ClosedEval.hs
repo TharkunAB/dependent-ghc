@@ -59,6 +59,7 @@ import GHC.Core.Coercion
 import GHC.Core.Coercion.Axiom (Role(Nominal, Representational))
 import GHC.Core.DataCon as DataCon
 import GHC.Core.FVs (exprSomeFreeVarsList)
+import GHC.Core.Map.Expr (emptyCoreMap, extendCoreMap, lookupCoreMap)
 import GHC.Core.InstEnv (instanceDFunId, lookupUniqueInstEnv)
 import GHC.Core.Make
   ( mkCharExpr, mkConsExpr, mkCoreApp, mkCoreApps, mkCoreConWrapApps
@@ -1039,44 +1040,85 @@ tcPrepareClosedResult name result_kind = do
     let full_expr0 = mkCoreApp ret response
         (local_bco_names, local_bco_binds, full_expr) =
           rewriteSameModuleClosedExpr (tcg_local_open_defs gbl_env) full_expr0
-        local_alg_tcs = [tc | tc <- tcg_tcs gbl_env, isAlgTyCon tc]
-        needs_local_itbls =
-          not (null local_bco_binds) ||
-          any (\v -> (isDataConWorkId v || isDataConWrapId v)
-                     && nameIsLocalOrFrom (tcg_semantic_mod gbl_env) (idName v))
-              (exprSomeFreeVarsList (const True) full_expr)
-        -- Load the byte code of home dependencies, not their objects.
-        -- See Note [Code for closed calls in types] in GHC.Driver.Downsweep.
-        hsc_env_load = hscUpdateFlags (`gopt_set` Opt_UseBytecodeRatherThanObjects) hsc_env
-        hsc_env_bco =
-          if null local_bco_binds
-            then hsc_env_load
-            else hsc_env_load { hsc_IC = extendInteractiveContextWithIds (hsc_IC hsc_env) (map fst local_bco_binds) }
+        local_bco_key = map (idName . fst) local_bco_binds
     unless (null local_bco_names) $
       updTcRef (tcg_source_check gbl_env) (\s -> s { scs_evaluated_uses = extendNameSetList (scs_evaluated_uses s) local_bco_names })
-    compiled <- tryMostM $ liftIO $ do
-      (local_links, local_pkgs) <-
-        if needs_local_itbls
-          then hscLoadSameModuleClosedBcos hsc_env_bco loc local_alg_tcs local_bco_binds
-          else pure ([], emptyUDFM)
-      (value, links, packages) <- hscCompileCoreExpr hsc_env_bco loc full_expr
-      pure (value, local_links ++ links, plusUDFM local_pkgs packages)
-    (value, links, packages) <- either (bad . displayException) pure compiled
-    recordThNeededRuntimeDeps links packages
-    outcome <- tryAllM $ liftIO $ timeout 10000000 (evalString interp value)
-    rendered <- case outcome of
-      Left exn | Just async <- (fromException exn :: Maybe SomeAsyncException) ->
-        liftIO $ throwIO async
-      Left exn -> bad (displayException exn)
-      Right Nothing -> bad "Compile-time evaluation exceeded the time limit."
-      Right (Just rendered) -> pure rendered
+    -- See Note [ClosedEval ground-call memoization].
+    cached <- lookupClosedEvalCache gbl_env local_bco_key call
+    rendered <- case cached of
+      Just prev_rendered -> pure prev_rendered
+      Nothing -> do
+        let local_alg_tcs = [tc | tc <- tcg_tcs gbl_env, isAlgTyCon tc]
+            needs_local_itbls =
+              not (null local_bco_binds) ||
+              any (\v -> (isDataConWorkId v || isDataConWrapId v)
+                         && nameIsLocalOrFrom (tcg_semantic_mod gbl_env) (idName v))
+                  (exprSomeFreeVarsList (const True) full_expr)
+            -- Load the byte code of home dependencies, not their objects.
+            -- See Note [Code for closed calls in types] in GHC.Driver.Downsweep.
+            hsc_env_load = hscUpdateFlags (`gopt_set` Opt_UseBytecodeRatherThanObjects) hsc_env
+            hsc_env_bco =
+              if null local_bco_binds
+                then hsc_env_load
+                else hsc_env_load { hsc_IC = extendInteractiveContextWithIds (hsc_IC hsc_env) (map fst local_bco_binds) }
+        compiled <- tryMostM $ liftIO $ do
+          (local_links, local_pkgs) <-
+            if needs_local_itbls
+              then hscLoadSameModuleClosedBcos hsc_env_bco loc local_alg_tcs local_bco_binds
+              else pure ([], emptyUDFM)
+          (value, links, packages) <- hscCompileCoreExpr hsc_env_bco loc full_expr
+          pure (value, local_links ++ links, plusUDFM local_pkgs packages)
+        (value, links, packages) <- either (bad . displayException) pure compiled
+        recordThNeededRuntimeDeps links packages
+        outcome <- tryAllM $ liftIO $ timeout 10000000 (evalString interp value)
+        case outcome of
+          Left exn | Just async <- (fromException exn :: Maybe SomeAsyncException) ->
+            liftIO $ throwIO async
+          Left exn -> bad (displayException exn)
+          Right Nothing -> bad "Compile-time evaluation exceeded the time limit."
+          Right (Just out) -> pure out
     platform <- targetPlatform <$> getDynFlags
     case decodeClosedCallResult platform shape rendered of
-      Just ty | typeKind ty `tcEqType` result_kind -> return ty
+      Just ty | typeKind ty `tcEqType` result_kind -> do
+        when (isNothing cached) $
+          insertClosedEvalCache gbl_env local_bco_key call rendered
+        return ty
       _ -> bad "The value returned by the interpreter does not match the checked result type."
   where
     bad :: String -> TcM a
     bad = failWithTc . TcRnClosedTypeEval name
+
+    lookupClosedEvalCache gbl_env key call_expr = do
+      scs <- readTcRef (tcg_source_check gbl_env)
+      pure (Map.lookup key (scs_closed_eval_cache scs) >>= (`lookupCoreMap` call_expr))
+
+    insertClosedEvalCache gbl_env key call_expr rendered_val =
+      updTcRef (tcg_source_check gbl_env) $ \s ->
+        let inner  = Map.findWithDefault emptyCoreMap key (scs_closed_eval_cache s)
+            inner' = extendCoreMap inner call_expr rendered_val
+        in s { scs_closed_eval_cache = Map.insert key inner' (scs_closed_eval_cache s) }
+
+{- Note [ClosedEval ground-call memoization]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Repeated ground closed-call applications (for example, evaluating 'fib 15'
+across multiple type signatures, constraints, or solver iterations within the
+same module) previously re-ran 'hscLoadSameModuleClosedBcos',
+'hscCompileCoreExpr', and 'evalString' on every occurrence.
+
+'scs_closed_eval_cache' in 'SourceCheckState' memoizes the rendered string
+output per module, keyed by @(map (idName . fst) local_bco_binds, call)@
+using 'CoreMap' (which handles alpha-equivalence of Core expressions, types,
+coercions, and literals). The cache lookup happens only after
+'checkClosedCallRules', method-proof recording, and 'scs_evaluated_uses'
+updates have run, so all dependency and rewrite-rule checks execute identically
+on cache hits and misses.
+
+Entries are inserted only after 'evalString' and 'decodeClosedCallResult' both
+succeed, so failing or timed-out evaluations are never cached and in-flight
+evaluations remain cycle-safe. The cache lives in the per-module 'TcGblEnv'
+'TcRef', so it is freed when module typechecking finishes and never leaks
+across GHCi reloads.
+-}
 
 {- Note [Rewrite rules and closed calls]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
