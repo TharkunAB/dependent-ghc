@@ -31,7 +31,13 @@ import GHC.Rename.Env ( addUsedGRE, DeprecationWarnings(AllDeprecationWarnings, 
 import GHC.Rename.Utils ( mkExpandedLExpr )
 import GHC.Tc.Gen.Head
 import GHC.Tc.Gen.Match ( tcCloseRuntimeScope )
-import GHC.Tc.Gen.OpenTypeEval ( observeOpenType, openTypeConstantSignature )
+import {-# SOURCE #-} GHC.Tc.Gen.ClosedEval
+  ( tcHasClosedCallExecutable, tcPrepareClosedApplication, tcPrepareClosedResult )
+import GHC.Tc.Gen.OpenTypeEval ( OpenTypeFailure(..), observeOpenType, openTypeConstantSignature )
+import GHC.Core.OpenWhnf ( EvalFailure(UnsupportedCore) )
+import GHC.Float ( castWord32ToFloat, castWord64ToDouble )
+import GHC.Builtin.WiredIn.Types ( integerINDataCon, integerIPDataCon, integerISDataCon, listTyCon, naturalTy )
+import GHC.Platform ( Platform )
 import GHC.Tc.Gen.SourceTable ( tcLookupSourceTableId, sourceTableOccurrence, recordSourceMethodUse, recordSourceLiteralUse, recordUnfoldedSourceUses, lookupBootModuleIdMaybe, currentImportedId )
 import GHC.Tc.Gen.Sig ( isCompleteHsSig )
 import GHC.Tc.Errors.Types
@@ -2652,23 +2658,29 @@ tcRetainedConstructorArgTypeWith view mb_exp = collect []
                     (Subst.mkEmptySubst (mkInScopeSet (mkVarSet raw_tvs))) raw_tvs
                   let body = Subst.substTy clone_s raw_body
                       (theta, tau) = tcSplitPhiTy body
-                  case peel_fun_args (length args) tau of
-                    Just (fields, result)
+                  mb_peeled <- peel_fun_args_dep (length args) tau
+                  case mb_peeled of
+                    Just (dep_tvs, n_invis_dep, fields, result)
                       | null theta
-                      , length written + length tvs + length args == tyConArity family -> do
-                          let seed_s = seed_from_expected tvs result
-                          subst0 <- foldM (tcMatchDeclaredFieldWith view tvs)
+                      , length written + length tvs + n_invis_dep + length args == tyConArity family -> do
+                          let all_tvs = tvs ++ map fst dep_tvs
+                              seed0   = seed_from_expected all_tvs result
+                          seed_s <- seed_dep_args seed0 dep_tvs args
+                          subst0 <- foldM (tcMatchDeclaredFieldWith view all_tvs)
                                           seed_s (zip fields args)
-                          let subst = fill_from_expected tvs result subst0
-                          case traverse (Subst.lookupTyVar subst) tvs of
+                          let subst = fill_from_expected all_tvs result subst0
+                              res_fvs = tyCoVarsOfType result
+                              needed_dep = [tv | (tv, _) <- dep_tvs, tv `elemVarSet` res_fvs]
+                              needed_tvs = tvs ++ needed_dep
+                          case traverse (Subst.lookupTyVar subst) needed_tvs of
                             Just choices
-                              | let bad_tvs = tvs ++ maybe [] fst mb_exp
+                              | let bad_tvs = all_tvs ++ maybe [] fst mb_exp
                               , not (any (`elemVarSet` tyCoVarsOfTypes choices) bad_tvs)
                               , all (\v -> not (isTyVar v && isMetaTyVar v)) (tyCoVarsOfTypesList choices)
                               , and (zipWith (\tv c ->
                                       eqType (Subst.substTy subst (tyVarKind tv)) (typeKind c))
-                                      tvs choices)
-                              , let ty = substTyWith tvs choices result
+                                      needed_tvs choices)
+                              , let ty = substTyWith needed_tvs choices result
                               , isRetainedValueType ty && noQuickLookVars ty -> do
                                   valid <- tcRetainedInstScope (choices ++ [ty])
                                   return (if valid then Just ty else Nothing)
@@ -2714,6 +2726,64 @@ tcRetainedConstructorArgTypeWith view mb_exp = collect []
       = do { (rest, final_res) <- peel_fun_args (n - 1) res_ty
            ; Just (Scaled mult arg_ty : rest, final_res) }
       | otherwise = Nothing
+
+    -- Like 'peel_fun_args', also peeling 'DepFunTy' (both visible and
+    -- invisible) into fresh temporary 'TyVar's so nested retained calls such
+    -- as @myLen (depHelper n v)@ infer outer erased type arguments.
+    peel_fun_args_dep :: Int -> Type
+                      -> TcM (Maybe ([(TyVar, Maybe Int)], Int, [Scaled Type], Type))
+    peel_fun_args_dep = go 0
+      where
+        go _ 0 res
+          | DepFunTy (DepFunInvisibleSpec _) binder rest_ty <- coreFullView res = do
+              tv_nm <- newSysName (mkTyVarOccFS (occNameFS (nameOccName (getName binder))))
+              let dep_tv = mkTyVar tv_nm (varType binder)
+                  res'   = replaceTermVarInType binder (mkTyVarTy dep_tv) rest_ty
+              mb <- go 0 0 res'
+              pure $ do
+                (dtvs, n_inv, flds, final_res) <- mb
+                pure ((dep_tv, Nothing) : dtvs, n_inv + 1, flds, final_res)
+          | otherwise = pure (Just ([], 0, [], res))
+        go !arg_idx n ty
+          | DepFunTy (DepFunInvisibleSpec _) binder rest_ty <- coreFullView ty = do
+              tv_nm <- newSysName (mkTyVarOccFS (occNameFS (nameOccName (getName binder))))
+              let dep_tv = mkTyVar tv_nm (varType binder)
+                  res'   = replaceTermVarInType binder (mkTyVarTy dep_tv) rest_ty
+              mb <- go arg_idx n res'
+              pure $ do
+                (dtvs, n_inv, flds, final_res) <- mb
+                pure ((dep_tv, Nothing) : dtvs, n_inv + 1, flds, final_res)
+          | DepFunTy DepFunVisible binder rest_ty <- coreFullView ty = do
+              tv_nm <- newSysName (mkTyVarOccFS (occNameFS (nameOccName (getName binder))))
+              let dep_tv = mkTyVar tv_nm (varType binder)
+                  res'   = replaceTermVarInType binder (mkTyVarTy dep_tv) rest_ty
+              mb <- go (arg_idx + 1) (n - 1) res'
+              pure $ do
+                (dtvs, n_inv, flds, final_res) <- mb
+                pure ((dep_tv, Just arg_idx) : dtvs, n_inv, Scaled (idMult binder) (varType binder) : flds, final_res)
+          | Just (af, _, mult, arg_ty, res_ty) <- splitFunTy_maybe ty
+          , isVisibleFunArg af = do
+              mb <- go (arg_idx + 1) (n - 1) res_ty
+              pure $ do
+                (dtvs, n_inv, flds, final_res) <- mb
+                pure (dtvs, n_inv, Scaled mult arg_ty : flds, final_res)
+          | otherwise = pure Nothing
+
+    seed_dep_args subst [] _ = pure subst
+    seed_dep_args subst ((dep_tv, mb_idx) : rest) args
+      | isJust (Subst.lookupTyVar subst dep_tv) = seed_dep_args subst rest args
+      | Just idx <- mb_idx
+      , arg : _ <- drop idx args = case unLoc (stripParensLHsExpr arg) of
+          HsVar _ lname -> do
+            let nm = unLocWithUserRdr lname
+            mb_id <- tcLookupIdMaybe nm
+            case mb_id of
+              Just v | isNativeOpaqueValueId v
+                     , varType v `tcEqType` tyVarKind dep_tv ->
+                  seed_dep_args (Subst.extendTvSubst subst dep_tv (TermVarTy v)) rest args
+              _ -> seed_dep_args subst rest args
+          _ -> seed_dep_args subst rest args
+      | otherwise = seed_dep_args subst rest args
 
 -- | Use a field's declaration only while it can determine a missing binder.
 tcMatchDeclaredField :: [TyVar] -> Subst.Subst -> (Scaled Type, LHsExpr GhcRn) -> TcM Subst.Subst
@@ -7227,7 +7297,9 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
                       then demoteOpenConstant loc arg_id2 expected
                       else pure Nothing
                     case mb_demoted_const of
-                      Just value -> resolve_with_args env m_here expected [] value
+                      Just (Left value) -> resolve_with_args env m_here expected [] value
+                      Just (Right (core_val, val_tc)) ->
+                        return (core_val, L loc (XExpr (ExpandedThingTc (HSE (ExprCtxt expr) val_tc))))
                       Nothing
                         | isNativeOpaqueValueId (setIdMult arg_id2 ManyTy) -> do
                         arg_id <- if isOneTy m_here
@@ -7501,6 +7573,13 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
 
     declared_operands :: Type -> Type -> [LHsExpr GhcRn]
                       -> TcM ([TyVar], [(Type, TcM (Maybe Type))])
+    declared_operands expected ty args
+      | DepFunTy (DepFunInvisibleSpec _) binder result <- coreFullView ty = do
+          tv_name <- newSysName (mkTyVarOccFS (occNameFS (nameOccName (getName binder))))
+          let dep_tv = mkTyVar tv_name (varType binder)
+              res'   = replaceTermVarInType binder (mkTyVarTy dep_tv) result
+          (dep_tvs, rest) <- declared_operands expected res' args
+          pure (dep_tv : dep_tvs, rest)
     declared_operands expected ty (arg : args)
       | Just (af, _, _, formal, result) <- splitFunTy_maybe ty
       , isVisibleFunArg af = do
@@ -8895,36 +8974,50 @@ demotePromotedSynonym loc name
         _ -> Nothing
   | otherwise = pure Nothing
 
--- | Demote a non-withheld 0-ary top-level constant whose checked open unfolding
--- is a closed constructor tree, so retained arguments match type-level constant
--- unfolding.
+-- | Demote a non-withheld 0-ary top-level constant whose checked open or closed
+-- unfolding is a closed constructor or scalar tree, so retained arguments match
+-- type-level constant unfolding (including polymorphic and scalar constants).
 -- See Note [Bare top-level constants in source types] in GHC.Rename.Env.
-demoteOpenConstant :: SrcSpanAnnA -> Id -> Type -> TcM (Maybe (LHsExpr GhcRn))
+demoteOpenConstant
+  :: SrcSpanAnnA -> Id -> Type
+  -> TcM (Maybe (Either (LHsExpr GhcRn) (Core.CoreExpr, LHsExpr GhcTc)))
 demoteOpenConstant loc arg_id expected = do
   enabled <- xoptM LangExt.DependentTypes
   if not enabled
     then pure Nothing
     else do
       gbl_env <- getGblEnv
+      expected' <- liftZonkM (zonkTcType expected)
       let name = idName arg_id
           is_local = nameIsLocalOrFrom (tcg_semantic_mod gbl_env) name
           eligible
             | is_local  = name `elemNameEnv` tcg_local_open_defs gbl_env
-            | otherwise = isNativeNamedOpaqueValueId arg_id
+            | otherwise = not (isWithheldBodyId arg_id)
                           && isNothing (sourceTableId_maybe arg_id)
-                          && case idDetails arg_id of { WithheldBodyId -> False; _ -> True }
-      case (eligible, openTypeConstantSignature is_local arg_id) of
-        (True, Just ([], res_k, wrap))
-          | res_k `tcEqType` expected || anyFreeVarsOfType isMetaTyVar expected -> do
-              mb_obs <- tryTcDiscardingErrs (pure Nothing) $ do
-                res <- observeOpenType is_local False (wrap (Core.Var arg_id)) res_k []
-                pure $ case res of
-                  Right (ty, used, constructors)
-                    | Just expr <- demotePromotedType loc ty -> Just (expr, used, constructors)
-                  _ -> Nothing
-              case mb_obs of
-                Nothing -> pure Nothing
-                Just (expr, used, constructors) -> do
+                          && (isNativeNamedOpaqueValueId arg_id
+                              || isJust (openTypeConstantSignature False arg_id))
+          mb_inst = do
+            guard eligible
+            (tvs, res_k, wrap) <- openTypeConstantSignature is_local arg_id
+            if null tvs
+              then do
+                guard (res_k `tcEqType` expected' || anyFreeVarsOfType isMetaTyVar expected')
+                pure ([], res_k, wrap)
+              else do
+                subst <- tcMatchTy res_k expected'
+                ty_args <- traverse (Subst.lookupTyVar subst) tvs
+                guard (all (\t -> not (anyFreeVarsOfType isMetaTyVar t)
+                               && (tcIsLiftedTypeKind (typeKind t)
+                                   || tcIsLiftedTypeKind (typeKind (typeKind t)))) ty_args)
+                pure (ty_args, Subst.substTy subst res_k, wrap)
+      case mb_inst of
+        Just (ty_args, res_k, wrap) -> do
+          let applied = wrap (foldl' Core.App (Core.Var arg_id) (map Core.Type ty_args))
+          mb_res <- tryTcDiscardingErrs (pure Nothing) $ Just <$>
+            observeOpenType is_local False applied res_k []
+          case mb_res of
+            Just (Right (ty, used, constructors))
+              | Just expr <- demotePromotedType loc ty -> do
                   let locals = tcg_local_open_defs gbl_env
                       lookup_owner n = case lookupNameEnv locals n of
                         Just (owner, _) -> pure owner
@@ -8937,8 +9030,124 @@ demoteOpenConstant loc arg_id expected = do
                     s { scs_evaluated_uses = scs_evaluated_uses s
                           `unionNameSet` constructors
                           `unionNameSet` mkNameSet (map fst used) }
-                  pure (Just expr)
-        _ -> pure Nothing
+                  pure (Just (Left expr))
+            Just (Left err)
+              | null ty_args
+              , is_closed_const_fallback err
+              , is_closed_const_kind res_k -> do
+                  can_close <- if is_local then pure True
+                               else tcHasClosedCallExecutable name
+                  if not can_close then pure Nothing else do
+                    platform <- getPlatform
+                    tryTcDiscardingErrs (pure Nothing) $ do
+                      apply <- tcPrepareClosedApplication arg_id [] res_k []
+                      reify <- tcPrepareClosedResult name res_k
+                      closed_ty <- apply [] >>= reify
+                      pure (Right <$> demoteClosedScalarType platform loc closed_ty)
+            _ -> pure Nothing
+        Nothing -> pure Nothing
+  where
+    is_closed_const_fallback UnexpectedNeutral              = True
+    is_closed_const_fallback (CannotReduce UnsupportedCore) = True
+    is_closed_const_fallback (UnavailableDefinition _ _)    = True
+    is_closed_const_fallback (HiddenConstructor _)          = True
+    is_closed_const_fallback _                              = False
+
+    is_closed_const_kind k =
+      any (tcEqType k) [intTy, wordTy, integerTy, naturalTy, charTy, doubleTy, floatTy]
+      || case splitTyConApp_maybe k of
+           Just (tc, [elem_k]) | tc == listTyCon -> is_closed_const_kind elem_k
+           _ -> False
+
+-- | Demote a closed scalar or scalar-list type returned by 'ClosedEval' into
+-- its matching Core index expression and typechecked surface literal.
+demoteClosedScalarType :: Platform -> SrcSpanAnnA -> Type -> Maybe (Core.CoreExpr, LHsExpr GhcTc)
+demoteClosedScalarType platform loc = go
+  where
+    go ty
+      | Just ty' <- coreView ty = go ty'
+      | let k = typeKind ty
+      , charTy `tcEqType` k
+      , Just c <- isCharLitTy ty
+      = Just (mkCharExpr c, L loc (HsLit noExtField (HsChar NoSourceText c)))
+      | let k = typeKind ty
+      , isNaturalTy k
+      , Just n <- isNumLitTy ty
+      , n >= 0
+      = Just (mkNaturalExpr platform n, L loc (HsLit noExtField (HsNatural noExtField (mkIntegralLit n))))
+      | let k = typeKind ty
+      , intTy `tcEqType` k
+      , Just (tc, [LitTy (IntPrimTyLit n)]) <- splitTyConApp_maybe ty
+      , isPromotedDataCon_maybe tc == Just intDataCon
+      = let lit = mkLitIntWrap platform n
+        in Just (Core.mkConApp intDataCon [Core.Lit lit],
+                 L loc (HsLit noExtField (HsInt noExtField (mkIntegralLit (litValue lit)))))
+      | let k = typeKind ty
+      , wordTy `tcEqType` k
+      , Just (tc, [LitTy (WordPrimTyLit w)]) <- splitTyConApp_maybe ty
+      , isPromotedDataCon_maybe tc == Just wordDataCon
+      = let lit = mkLitWordWrap platform w
+            w_con = noLocA (XExpr (ConLikeTc (RealDataCon wordDataCon)))
+            w_lit = noLocA (HsLit noExtField (HsWordPrim NoSourceText (litValue lit)))
+        in Just (Core.mkConApp wordDataCon [Core.Lit lit],
+                 L loc (HsApp noExtField w_con w_lit))
+      | let k = typeKind ty
+      , integerTy `tcEqType` k
+      , Just n <- integer_lit ty
+      = Just (mkIntegerExpr platform n,
+              L loc (HsLit noExtField (XLit (HsInteger NoSourceText n integerTy))))
+      | let k = typeKind ty
+      , doubleTy `tcEqType` k
+      , Just (tc, [LitTy (DoublePrimTyLit w)]) <- splitTyConApp_maybe ty
+      , isPromotedDataCon_maybe tc == Just doubleDataCon
+      , let d = castWord64ToDouble w
+      , not (isNaN d) && not (isInfinite d)
+      = let fl0 = mkFractionalLitFromRational (toRational d)
+            fl  = if isNegativeZero d then negateFractionalLit fl0 else fl0
+            d_con = noLocA (XExpr (ConLikeTc (RealDataCon doubleDataCon)))
+            d_lit = noLocA (HsLit noExtField (HsDoublePrim noExtField fl))
+        in Just (Core.mkConApp doubleDataCon [Core.Lit (LitFloating LitDouble (doubleToLitFloating d))],
+                 L loc (HsApp noExtField d_con d_lit))
+      | let k = typeKind ty
+      , floatTy `tcEqType` k
+      , Just (tc, [LitTy (FloatPrimTyLit w)]) <- splitTyConApp_maybe ty
+      , isPromotedDataCon_maybe tc == Just floatDataCon
+      , let f = castWord32ToFloat w
+      , not (isNaN f) && not (isInfinite f)
+      = let fl0 = mkFractionalLitFromRational (toRational f)
+            fl  = if isNegativeZero f then negateFractionalLit fl0 else fl0
+            f_con = noLocA (XExpr (ConLikeTc (RealDataCon floatDataCon)))
+            f_lit = noLocA (HsLit noExtField (HsFloatPrim noExtField fl))
+        in Just (Core.mkConApp floatDataCon [Core.Lit (LitFloating LitFloat (floatToLitFloating f))],
+                 L loc (HsApp noExtField f_con f_lit))
+      | let k = typeKind ty
+      , Just (ltc, [elem_k]) <- splitTyConApp_maybe k
+      , ltc == listTyCon
+      = do
+          elems <- split_list ty
+          pairs <- traverse go elems
+          let nil_c = Core.mkConApp nilDataCon [Core.Type elem_k]
+              cons_c (v, _) r = Core.mkConApp consDataCon [Core.Type elem_k, v, r]
+          pure (foldr cons_c nil_c pairs, L loc (ExplicitList elem_k (map snd pairs)))
+      | otherwise = Nothing
+
+    integer_lit ty = case splitTyConApp_maybe ty of
+      Just (tc, [LitTy (IntPrimTyLit n)])
+        | isPromotedDataCon_maybe tc == Just integerISDataCon -> Just n
+      Just (tc, [LitTy (BigNatPrimTyLit n)])
+        | isPromotedDataCon_maybe tc == Just integerIPDataCon -> Just n
+        | isPromotedDataCon_maybe tc == Just integerINDataCon -> Just (negate n)
+      _ -> Nothing
+
+    split_list ty
+      | Just ty' <- coreView ty = split_list ty'
+      | Just (tc, args) <- splitTyConApp_maybe ty
+      , Just dc <- isPromotedDataCon_maybe tc
+      = case (dc == nilDataCon, dc == consDataCon, args) of
+          (True, _, _)              -> Just []
+          (_, True, [_, hd, tl])    -> (hd :) <$> split_list tl
+          _                         -> Nothing
+      | otherwise = Nothing
 
 {- Note [Promoted synonyms as retained arguments]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
