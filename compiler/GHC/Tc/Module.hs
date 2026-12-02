@@ -2807,7 +2807,21 @@ tcTopSrcTablesCont :: Bool -> [DerivInfo] -> [DeferredMethods]
                    -> ([DerivInfo] -> [DeferredMethods] -> [(Name, SrcSpan)] -> HsGroup GhcRn
                        -> TcM (TcGblEnv, TcLclEnv))
                    -> HsGroup GhcRn -> TcM (TcGblEnv, TcLclEnv)
-tcTopSrcTablesCont has_open_demands prev_deriv prev_methods finish_cont group = do
+tcTopSrcTablesCont has_open_demands prev_deriv prev_methods finish_cont group =
+    tcTopSrcTablesContWith group_names has_open_demands prev_deriv prev_methods finish_cont group
+  where
+    -- Remainders remove whole type declaration groups or change only their
+    -- instances. A new renamed splice group starts with a new cache.
+    group_names = mkNameEnv
+      [ (tcdName (unLoc first), sourceTypeGroupNames tg)
+      | tg <- hs_tyclds group, first : _ <- [group_tyclds tg] ]
+
+-- | Reuse the renamed name lists while checking each successive remainder.
+tcTopSrcTablesContWith :: NameEnv [Name] -> Bool -> [DerivInfo] -> [DeferredMethods]
+                       -> ([DerivInfo] -> [DeferredMethods] -> [(Name, SrcSpan)] -> HsGroup GhcRn
+                           -> TcM (TcGblEnv, TcLclEnv))
+                       -> HsGroup GhcRn -> TcM (TcGblEnv, TcLclEnv)
+tcTopSrcTablesContWith group_names has_open_demands prev_deriv prev_methods finish_cont group = do
     enabled <- xoptM LangExt.DependentTypes
     env <- getGblEnv
     has_tc_plugins <- hasTcPlugins
@@ -2832,8 +2846,8 @@ tcTopSrcTablesCont has_open_demands prev_deriv prev_methods finish_cont group = 
       Just (needed, early0, rest0) -> do
         let early_names = mkNameSet (collectHsValBinders CollNoDictBinders (hs_valds early0))
         if isEmptyNameSet early_names
-          then case splitMutualLargeElim env needed group of
-                 Just stage -> tcMutualLargeElimStageCont has_open_demands prev_deriv prev_methods finish_cont stage
+          then case splitMutualLargeElim group_names env needed group of
+                 Just stage -> tcMutualLargeElimStageCont group_names has_open_demands prev_deriv prev_methods finish_cont stage
                  Nothing
                    | has_open_demands -> finish group
                    | otherwise -> do
@@ -2926,7 +2940,7 @@ tcTopSrcTablesCont has_open_demands prev_deriv prev_methods finish_cont group = 
                 setGblEnv tables_env $
                   withLocalOpenDefinitions local_defs $
                     -- The early batch got prev_deriv, and deriving_info returns the rest of it.
-                    tcTopSrcTablesCont has_open_demands deriving_info methods finish_cont rest
+                    tcTopSrcTablesContWith group_names has_open_demands deriving_info methods finish_cont rest
 
 -- | Return the early instances of a class to the rest group when the class
 -- has an instance that stays in the rest group, and some instance of the
@@ -3114,8 +3128,8 @@ the rest of the declaration group.
 
 -- | Identify a mutually recursive stage of local types and source tables.
 -- See Note [Staging mutually recursive large eliminations].
-splitMutualLargeElim :: TcGblEnv -> [(Name, Name)] -> HsGroup GhcRn -> Maybe MutualLargeElimStage
-splitMutualLargeElim env needed group@HsGroup
+splitMutualLargeElim :: NameEnv [Name] -> TcGblEnv -> [(Name, Name)] -> HsGroup GhcRn -> Maybe MutualLargeElimStage
+splitMutualLargeElim group_names env needed group@HsGroup
   { hs_valds = XValBindsLR (HsVBG binds sigs)
   , hs_tyclds = tycls }
   | not (null indexed_owners)
@@ -3135,10 +3149,17 @@ splitMutualLargeElim env needed group@HsGroup
     all_tg_binders = mkNameSet (map fst tg_binders)
     tg_map = M.fromList indexed_tgs
     tg_deps = M.mapWithKey type_group_deps tg_map
+    group_uses names tg =
+      let raw = case group_tyclds tg of
+            first : _
+              | Just refs <- lookupNameEnv group_names (tcdName (unLoc first))
+              -> refs
+            _ -> sourceTypeGroupNames tg
+      in filter (`elemNameSet` names) raw
 
     type_group_deps idx tg =
       let raw = nameSetElemsStable (group_ext tg)
-                ++ localUses all_tg_binders (group_tyclds tg, group_kisigs tg)
+                ++ group_uses all_tg_binders tg
       in filter (/= idx) (type_group_roots raw)
 
     close_tgs = foldl' visit
@@ -3149,7 +3170,7 @@ splitMutualLargeElim env needed group@HsGroup
 
     pending_tables = mkNameSet
       [ fam | (_, fam) <- needed, not (fam `elemNameEnv` tcg_type_env env) ]
-    table_uses = M.map (\tg -> localUses pending_tables (group_tyclds tg, group_kisigs tg)) tg_map
+    table_uses = M.map (group_uses pending_tables) tg_map
     indexed_owners = zip [0 :: Int ..] (mapMaybe eligible_owner needed)
 
     eligible_owner :: (Name, Name) -> Maybe LargeElimOwner
@@ -3287,7 +3308,7 @@ splitMutualLargeElim env needed group@HsGroup
       Just tg ->
         let decls = (group_tyclds tg, group_kisigs tg)
         in not (hasSplice decls)
-           && null (localUses unfinished decls)
+           && null (group_uses unfinished tg)
            && all (ordinary_pre_decl . unLoc) (group_tyclds tg)
       where
         ordinary_pre_decl SynDecl{}   = True
@@ -3302,7 +3323,7 @@ splitMutualLargeElim env needed group@HsGroup
       Just tg ->
         let decls = (group_tyclds tg, group_kisigs tg)
         in not (hasSplice decls)
-           && null (localUses unfinished decls)
+           && null (group_uses unfinished tg)
            && null (localUses families (group_kisigs tg))
            && all (valid_mutual_decl families . unLoc) (group_tyclds tg)
 
@@ -3323,15 +3344,15 @@ splitMutualLargeElim env needed group@HsGroup
       | not (S.member idx moved_set) = Just tg
       | null (group_instds tg)       = Nothing
       | otherwise                    = Just tg { group_tyclds = [], group_kisigs = [], group_roles = [] }
-splitMutualLargeElim _ _ _ = Nothing
+splitMutualLargeElim _ _ _ _ = Nothing
 
 -- | Typecheck one mutually recursive large-elimination stage and continue on the remainder.
 -- See Note [Staging mutually recursive large eliminations].
-tcMutualLargeElimStageCont :: Bool -> [DerivInfo] -> [DeferredMethods]
+tcMutualLargeElimStageCont :: NameEnv [Name] -> Bool -> [DerivInfo] -> [DeferredMethods]
                            -> ([DerivInfo] -> [DeferredMethods] -> [(Name, SrcSpan)] -> HsGroup GhcRn
                                -> TcM (TcGblEnv, TcLclEnv))
                            -> MutualLargeElimStage -> TcM (TcGblEnv, TcLclEnv)
-tcMutualLargeElimStageCont has_open_demands prev_deriv prev_methods finish_cont MutualLargeElimStage
+tcMutualLargeElimStageCont group_names has_open_demands prev_deriv prev_methods finish_cont MutualLargeElimStage
   { mles_owners       = owners
   , mles_pre_tycls    = pre_tycls
   , mles_mutual_tycls = mutual_tycls
@@ -3428,7 +3449,8 @@ tcMutualLargeElimStageCont has_open_demands prev_deriv prev_methods finish_cont 
                       tables_env <- installEarlyTables (zip owners_B final_fams, [], [])
                       setGblEnv tables_env $ do
                         mapM_ sourceTableFamilyUse final_fams
-                        tcTopSrcTablesCont has_open_demands (prev_deriv ++ deriv_pre ++ deriv_mutual) prev_methods finish_cont rest_group
+                        tcTopSrcTablesContWith group_names has_open_demands
+                          (prev_deriv ++ deriv_pre ++ deriv_mutual) prev_methods finish_cont rest_group
   where
     no_source_table term = do
       setSrcSpan (nameSrcSpan term) (addErr (TcRnNoSourceTable term))
@@ -4113,6 +4135,15 @@ localUses :: Data a => NameSet -> a -> [Name]
 localUses names node
   | Just name <- cast node = [name | name `elemNameSet` names]
   | otherwise = concat (gmapQ (localUses names) node)
+
+-- | List the resolved names in the immutable parts of a type declaration group.
+sourceTypeGroupNames :: TyClGroup GhcRn -> [Name]
+sourceTypeGroupNames tg = names (group_tyclds tg, group_kisigs tg)
+  where
+    names :: Data a => a -> [Name]
+    names node
+      | Just name <- cast node = [name]
+      | otherwise = concat (gmapQ names node)
 
 hasSplice :: Data a => a -> Bool
 hasSplice node =
