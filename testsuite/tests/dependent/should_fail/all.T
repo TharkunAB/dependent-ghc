@@ -421,3 +421,10 @@ test('DependentUnliftedKindsMismatch',
 test('DependentPromotedLiteralsFail',
      [only_ways(['normal']), grep_errmsg(r'(GHC-[0-9]{5})', [1])],
      compile_fail, [''])
+test('VisibleClassVarsNoExt', [grep_errmsg(r'(GHC-94426)', [1])], compile_fail, [''])
+test('VisibleClassVarsOutsideClass', [grep_errmsg(r'(GHC-87866)', [1])], compile_fail, [''])
+test('VisibleClassVarsBadHeader', [grep_errmsg(r'(GHC-86267)', [1])], compile_fail, [''])
+test('VisibleClassVarsDepOrder', [grep_errmsg(r'(GHC-86267)', [1])], compile_fail, [''])
+test('VisibleClassVarsBadInst', [grep_errmsg(r'(GHC-86267)', [1])], compile_fail, [''])
+test('VisibleClassVarsBadCall', [grep_errmsg(r'(GHC-95781)', [1])], compile_fail, [''])
+test('VisibleClassVarsBadDefaultSig', [grep_errmsg(r'(GHC-86267)', [1])], compile_fail, [''])
