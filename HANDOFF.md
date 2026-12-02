@@ -1,6 +1,6 @@
 # Rust RTS handoff · 3 December 2026
 
-The latest runtime change is `9f035c1848` on `rust-rts` after a rebase onto upstream GHC `56abdcf4b1`. It targets x86-64 GNU/Linux with Rust 1.100.0. Enable the mixed RTS with `./configure --enable-rust-rts`. [Pull request #2](https://github.com/TharkunAB/dependent-ghc/pull/2) · [Port roadmap](docs/rts/rust-port-roadmap.md)
+The latest runtime change is `be9dbf677e` on `rust-rts` after a rebase onto upstream GHC `56abdcf4b1`. It targets x86-64 GNU/Linux with Rust 1.100.0. Enable the mixed RTS with `./configure --enable-rust-rts`. [Pull request #2](https://github.com/TharkunAB/dependent-ghc/pull/2) · [Port roadmap](docs/rts/rust-port-roadmap.md)
 
 ## Verified work
 
@@ -9,7 +9,7 @@ The latest runtime change is `9f035c1848` on `rust-rts` after a rebase onto upst
 - All four installed static RTS archives contain the corrected C and Rust objects. The four installed shared RTS libraries were relinked from existing objects. Each shared library has the same defined and undefined dynamic symbols as its preceding build.
 - At `015c081f4e`, the original live interior-key check passed in normal, threaded copying, threaded nonmoving, and debug nonmoving static programs, and in all four shared RTS ways. A C-inspected witness at that revision confirmed that an unreachable interior key lost its weak pointer and ran its finalizer in copying and nonmoving threaded debug programs with static and shared RTS libraries.
 
-Rust covers at least one operation in 75 of the 180 baseline C files. Complete C files by static build are 30 threaded release, 28 vanilla, 28 threaded debug, and 25 nonthreaded debug. Cmm has one partial file and no complete file out of 17.
+Rust covers at least one operation in 76 of the 180 baseline C files. Complete C files by static build are 31 threaded release, 29 vanilla, 29 threaded debug, and 26 nonthreaded debug. Cmm has one partial file and no complete file out of 17.
 
 ## Latest C qualification
 
@@ -25,7 +25,9 @@ Direct builds replaced the three changed C objects in all four static archives a
 
 ## Latest Rust coverage
 
-`9f035c1848` moves the ticker's pause and exit request flags from `posix/Ticker.c` to Rust atomics on native x86-64 Linux. Rust preserves the acquire load of pause, relaxed load of exit, and release request stores. C retains the ticker thread, polling, file-descriptor wakeups, and threaded interrupt flag. A controlled C/Rust ticker loop matched one tick, four wakeup sends, two collections, three polls, one join, and one close. Four static archives were rebuilt, and the four shared libraries retained their prior dynamic symbols and load metadata. A Haskell timer workload passed in all eight linked ways with a 1 ms tick and four capabilities in threaded ways. The ThreadSanitizer C fallback passed a syntax check. The interrupt flag's load-then-store acknowledgement remains in C; audit its concurrent request behavior before porting it.
+`be9dbf677e` moves both cached small `Int` and `Char` closure arrays and their initialization from `BuiltinClosures.c` to Rust in four native RTS ways. C supplies the constructor info pointers at startup. A direct C/Rust comparison matched all 528 header pointers and payloads. Four static and four dynamic Haskell programs read every entry from the installed RTS libraries. The static executable contains the Rust initializer and arrays; dynamic executables load this worktree's mixed RTS. Shared symbols and load metadata match the preceding libraries. C-only and ThreadSanitizer fallback syntax checks passed in four ways. Profiling retains the C initializer. Startup performance has not been measured.
+
+`9f035c1848` moves the ticker's pause and exit request flags from `posix/Ticker.c` to Rust atomics on native x86-64 Linux. Rust preserves the acquire load of pause, relaxed load of exit, and release request stores. C retains the ticker thread, polling, file-descriptor wakeups, and threaded interrupt flag. A controlled C/Rust ticker loop matched one tick, four wakeup sends, two collections, three polls, one join, and one close. Four static archives were rebuilt, and the four shared libraries retained their prior dynamic symbols and load metadata. A Haskell timer workload passed in all eight linked ways with a 1 ms tick and four capabilities in threaded ways. The ThreadSanitizer C fallback passed a syntax check. The interrupt flag remains in C. A request between the ticker load and clear is followed by `wakeUpRts`; a request after the clear leaves another fd notification. The current caller needs one scheduler wakeup, so the load/clear sequence can coalesce concurrent requests.
 
 `8656dd0b1e` moves the poll, timespec, and timeval conversions in `posix/Timeout.c` to Rust for vanilla and nonthreaded debug builds on x86-64 Linux. C retains the public entries, debug checks, timeout queue, and ThreadSanitizer fallback. Corrected C and Rust matched an independent oracle on 1,000,012 direct cases per conversion. Linked Haskell FFI checks passed in both nonthreaded static ways; delay and timeout smokes passed in all eight linked ways. Threaded builds use another I/O manager and omit these conversion entries. Four static archives were rebuilt, and the four shared libraries retained their prior dynamic symbols and load metadata. In nine paired direct-call runs, median Rust/C CPU ratios were 1.072 for short waits, 1.019 for capped waits, and 1.189 for zero or indefinite waits. These ratios do not measure event-loop time.
 
@@ -83,7 +85,7 @@ Direct builds installed the changed C and Rust objects in all four static archiv
 
 Compile changed RTS C and Rust objects directly for each affected way. Replace the object in each static archive or relink the shared RTS from the existing objects. Check archive members, shared symbols, loaded library paths, and Haskell behavior. Use Hadrian's `quick` flavour for upstream rebases and integration milestones. Defer full `-O0` and `-O2` comparisons until the C files are covered and the RTS is pure Rust.
 
-The full Hadrian build at `9f035c1848` remains pending. Its earlier RTS-only retry hit a 12 GiB job limit during library linking. The direct RTS builds and installed-library checks above passed. The generated stage1 compiler, libraries, and RTS outputs are in this worktree's `_build` directory.
+The full Hadrian build at `be9dbf677e` remains pending. Its earlier RTS-only retry hit a 12 GiB job limit during library linking. The direct RTS builds and installed-library checks above passed. The generated stage1 compiler, libraries, and RTS outputs are in this worktree's `_build` directory.
 
 ## Open correctness work
 
