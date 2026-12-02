@@ -1399,12 +1399,10 @@ tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
            ; bind_indices allow vis mode bndrs body }
     go allow mode (L loc (HsFunTy _ mult arg res))
       = setSrcSpanA loc $
-        do { let (arg_ty_hs, arg_bang@(HsSrcBang _ unpack _)) = case unLoc arg of
+        do { let (arg_ty_hs, arg_bang) = case unLoc arg of
                    XHsType (HsGadtFieldRn field) ->
                      (cdf_type field, HsSrcBang NoSourceText (cdf_unpack field) (cdf_bang field))
                    _ -> (arg, unbanged)
-           ; when (isSrcUnpacked unpack) $
-               failWithTc $ TcRnRetainedQuantificationError RetainedPackageDeclaration
            ; arg_ty <- tc_check_lhs_type mode arg_ty_hs liftedTypeKind
            ; mult_ty <- tc_field_mult mult
            ; let independent = not (anyFreeVarsOfType isId mult_ty)
@@ -4368,12 +4366,13 @@ tcTermAppInType mode rn_ty exp_kind
               -- Stage 3: Pure OpenTypeEval with ClosedEval bytecode fallback.
               | ordinary_call
               , not is_local || isJust (lookupNameEnv (tcg_local_open_defs env) name) || isJust (isClassOpId_maybe fun)
-              , Just sig@(_, domains, _, _) <- openTypeFunctionSignature is_local fun
+              , Just sig@(_, domains, res_k, _) <- openTypeFunctionSignature is_local fun
               , equalLength domains args
               , let is_open_arg = is_local_open_operand
-              , is_local || any is_open_arg args || not (null exp_ty_args)
+                    sig_has_retained = any tyHasRetainedCon (res_k : domains)
+              , is_local || any is_open_arg args || not (null exp_ty_args) || sig_has_retained
               -- See Note [Type operands of open calls] in GHC.Tc.Gen.OpenTypeEval.
-              , all is_type_operand args
+              , sig_has_retained || all is_type_operand args
               -> do outcome <- tcTryOpenTypeCall mode name fun sig exp_ty_args args
                     case outcome of
                       Right (result, result_kind) -> checkExpKind mode rn_ty result result_kind exp_kind
@@ -4883,9 +4882,116 @@ tc_app_ty_with_head mode rn_ty exp_kind fun_ty
                || (n_expected > 0 && n_expected <= invisibleBndrCount prefix_kind)
              -> return (prefix, prefix_kind)
            _ -> saturateFamApp mode prefix prefix_kind
-       ; checkExpKind mode rn_ty ty inferred_kind exp_kind }
+       ; ty' <- if isTypeLevel (mode_tyki mode)
+                then tcReduceUninterpInSyn ty
+                else pure ty
+       ; checkExpKind mode rn_ty ty' inferred_kind exp_kind }
   where
     (hs_fun_ty, hs_args) = splitHsAppTys rn_ty
+
+-- | When a saturated type synonym expands to a type mentioning an
+-- uninterpreted @U:@ term family, attempt to evaluate each @U:@ call
+-- once its type arguments are instantiated.
+tcReduceUninterpInSyn :: TcType -> TcM TcType
+tcReduceUninterpInSyn ty0
+  | Just (syn_tc, syn_args) <- splitTyConAppNoView_maybe ty0
+  , isTypeSynonymTyCon syn_tc
+  , syn_args `lengthAtLeast` tyConArity syn_tc
+  , Just expanded <- coreView ty0
+  , hasUninterpTyCon expanded = do
+      (changed, reduced) <- go expanded
+      pure (if changed then reduced else ty0)
+  | otherwise = pure ty0
+  where
+    uninterpTermOcc tc
+      | 'U' : ':' : rest <- occNameString (nameOccName (tyConName tc))
+      = Just (mkVarOcc rest)
+      | otherwise = Nothing
+
+    hasUninterpTyCon ty
+      | Just (tc, args) <- splitTyConAppNoView_maybe ty
+      = isJust (uninterpTermOcc tc)
+        || (isTypeSynonymTyCon tc && args `lengthAtLeast` tyConArity tc
+            && maybe False hasUninterpTyCon (coreView ty))
+        || any hasUninterpTyCon args
+      | Just (f, a) <- splitAppTy_maybe ty = hasUninterpTyCon f || hasUninterpTyCon a
+      | Just (_, _, _, a, b) <- splitFunTy_maybe ty = hasUninterpTyCon a || hasUninterpTyCon b
+      | otherwise = False
+
+    goList [] = pure (False, [])
+    goList (t : ts) = do
+      (c1, t') <- go t
+      (c2, ts') <- goList ts
+      pure (c1 || c2, t' : ts')
+
+    go ty
+      | Just (tc, args) <- splitTyConAppNoView_maybe ty
+      , isTypeSynonymTyCon tc
+      , args `lengthAtLeast` tyConArity tc
+      , Just expanded <- coreView ty
+      , hasUninterpTyCon expanded = do
+          (changed, reduced) <- go expanded
+          pure (if changed then (True, reduced) else (False, ty))
+      | Just (tc, args) <- splitTyConAppNoView_maybe ty = do
+          (args_changed, args') <- goList args
+          case uninterpTermOcc tc of
+            Just term_occ -> do
+              mb_red <- tryReduceUninterp tc term_occ args'
+              case mb_red of
+                Just reduced -> pure (True, reduced)
+                Nothing      -> pure (args_changed, mkTyConApp tc args')
+            Nothing -> pure (args_changed, mkTyConApp tc args')
+      | Just (f, a) <- splitAppTy_maybe ty = do
+          (c1, f') <- go f
+          (c2, a') <- go a
+          pure (c1 || c2, if c1 || c2 then mkAppTy f' a' else ty)
+      | FunTy af ma mult a b <- ty = do
+          (c1, a') <- go a
+          (c2, b') <- go b
+          pure (c1 || c2, if c1 || c2 then FunTy af ma mult a' b' else ty)
+      | otherwise = pure (False, ty)
+
+    tryReduceUninterp tc term_occ args = do
+      env <- getGblEnv
+      let sem_mod = tcg_semantic_mod env
+      (is_local, mb_fun) <- case nameModule_maybe (tyConName tc) of
+        Just md | md == sem_mod ->
+          pure (True, case [ owner | (owner, _) <- nonDetNameEnvElts (tcg_local_open_defs env)
+                                   , nameOccName (idName owner) == term_occ ] of
+                        [owner] -> Just owner
+                        _       -> Nothing)
+        Just md -> do
+          mb_id <- tryTcDiscardingErrs (pure Nothing) $ do
+            nm <- lookupOrig md term_occ
+            thing <- tcLookupGlobal nm
+            pure $ case thing of
+              AnId fn -> Just fn
+              _       -> Nothing
+          pure (False, mb_id)
+        Nothing -> pure (False, Nothing)
+      case mb_fun of
+        Just fun
+          | Just (tvs, domains, res_tpl, wrap) <- openTypeFunctionSignature is_local fun
+          , length args == length tvs + length domains -> do
+              zonked_args <- liftZonkM (zonkTcTypes args)
+              let (ty_args, raw_val_args) = splitAt (length tvs) zonked_args
+              if anyVarSet isMetaTyVar (tyCoVarsOfTypes (ty_args ++ raw_val_args))
+                 || not (all (\t -> tcIsLiftedTypeKind (typeKind t) || tcIsLiftedTypeKind (typeKind (typeKind t))) ty_args)
+                then pure Nothing
+                else do
+                  norm_loc <- getCtLocM AnnOrigin Nothing
+                  val_args <- forM raw_val_args $ \op ->
+                    if isTyFamFree op || anyFreeVarsOfType isMetaTyVar op
+                      then pure op
+                      else reductionReducedType <$> tcRewriteFamilyAxioms norm_loc op
+                  let res_kind = Subst.substTy (Subst.zipTvSubst tvs ty_args) res_tpl
+                      applied  = wrap (foldl' Core.App (Core.Var fun) (map Core.Type ty_args))
+                      needs_indexed = any tyHasRetainedCon (res_kind : map typeKind val_args)
+                  outcome <- tcObserveOpenTypeCall is_local needs_indexed applied res_kind val_args
+                  case outcome of
+                    Right reduced | typeKind reduced `tcEqType` res_kind -> pure (Just reduced)
+                    _ -> pure Nothing
+        _ -> pure Nothing
 
 -- | Check an operand at an expected kind. At an unmatchable arrow kind, a
 -- matchable head such as Fin or Succ becomes an eta family.
@@ -4984,7 +5090,19 @@ tcTryOpenTypeCall mode name fun (tvs, domains, result_tpl, wrap) exp_ty_args arg
     then pure (Left InvalidInput)
     else do
       let applied = wrap (foldl' Core.App (Core.Var fun) (map Core.Type ty_args))
-      fmap (, result_kind) <$> tcObserveOpenTypeCall local False applied result_kind operands
+          needs_indexed = any tyHasRetainedCon (result_kind : map typeKind operands)
+      fmap (, result_kind) <$> tcObserveOpenTypeCall local needs_indexed applied result_kind operands
+
+-- | Report whether a type mentions a boxed datatype with a promoted retained constructor.
+tyHasRetainedCon :: Type -> Bool
+tyHasRetainedCon ty
+  | Just ty' <- coreView ty = tyHasRetainedCon ty'
+  | Just (tc, args) <- splitTyConApp_maybe ty
+  = (isBoxedDataTyCon tc && any dataConHasPromotedRetained (tyConDataCons tc))
+    || any tyHasRetainedCon args
+  | Just (_, _, _, a, b) <- splitFunTy_maybe ty
+  = tyHasRetainedCon a || tyHasRetainedCon b
+  | otherwise = False
 
 -- | Specialize a class method dictionary via 'InstEnv' and evaluate open arguments in Core.
 tcTryOpenDictMethodCall

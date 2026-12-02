@@ -24,20 +24,20 @@ import GHC.Builtin.WiredIn.Types
   , mkListTy, nilDataCon, trueDataCon, unmatchableDataConTy )
 import GHC.Core.Class (Class, classAllSelIds, classMethods, classTyCon)
 import GHC.Core (Alt(..), AltCon(..), CoreExpr, Expr(..), maybeUnfoldingTemplate, mkApps, mkLams)
-import GHC.Core.Coercion (mkSubCo, mkSymCo, mkUnbranchedAxInstCo)
+import GHC.Core.Coercion (coercionLKind, coercionRKind, mkSubCo, mkSymCo, mkUnbranchedAxInstCo)
 import GHC.Core.Coercion.Axiom (Role(Representational), coAxBranchLHS, coAxBranchRHS, coAxiomBranches, fromBranches)
 import GHC.Core.Reduction (Reduction(..))
 import GHC.Core.DataCon
-  ( DataCon, classDataCon, dataConName, dataConRepArgTys, dataConTyCon, dataConUnivTyVars, dataConUserTyVars
-  , dataConWorkId, dataConWrapId, isVanillaDataCon
-  , splitPromotedDataConApp )
+  ( DataCon, classDataCon, dataConHasPromotedRetained, dataConName, dataConRepArgTys, dataConTyCon
+  , dataConUnivTyVars, dataConUserTyVars, dataConWorkId, dataConWrapId, instRetainedFieldType
+  , isVanillaDataCon, splitPromotedDataConApp )
 import GHC.Core.InstEnv (instanceDFunId, isIncoherent, lookupUniqueInstEnv)
 import GHC.Core.TyCon
   ( TyCon, closedFamilyTyConCoAxiom_maybe, isBoxedDataTyCon, isNewTyCon
   , newTyConCo_maybe, tyConArity, tyConDataCons, tyConName )
 import GHC.Core.Predicate (classMethodInstTy, getClassPredTys_maybe, isUnaryClass)
 import GHC.Core.TyCo.FVs (anyFreeVarsOfType, tyCoVarsOfTypeList)
-import GHC.Core.TyCo.Rep (Scaled(..), Type(AppTy, TermAppTy, TermVarTy, TyVarTy))
+import GHC.Core.TyCo.Rep (Coercion, Scaled(..), scaledThing, Type(AppTy, CastTy, TermAppTy, TermVarTy, TyVarTy))
 import GHC.Core.Type (Kind, PredType, Type, FunTyFlag(FTF_T_T), getTyVar_maybe, isLiftedDataOrNewTyCon, isLiftedTypeKind, isManyTy,
                       isNativeOpaqueValueId, mkTyConApp, mkTyVarTy, mkVisFunTyManyU,
                       splitForAllForAllTyBinders, splitFunTy_maybe, splitTyConApp_maybe,
@@ -46,24 +46,28 @@ import GHC.Core.Utils (exprType, mkCast)
 import GHC.Core.TyCo.Subst (lookupTyVar, substTheta, substTy, zipTvSubst)
 import GHC.Core.Unify (tcMatchTys)
 import GHC.Data.FastString (fsLit)
-import GHC.Data.Maybe (MaybeErr(..), isNothing)
+import GHC.Data.Maybe (MaybeErr(..), isJust, isNothing)
 import GHC.Driver.DynFlags (HasDynFlags(getDynFlags), ghcMode, isOneShot, reductionDepth)
 import GHC.Driver.Env (HscEnv, hsc_HUG, hsc_all_home_unit_ids, hsc_dflags)
+import GHC.Iface.Env (lookupOrig)
 import GHC.Iface.Load (findAndReadIface)
 import GHC.Iface.Syntax (IfaceDecl(..), IfaceExpr(..), IfaceInfoItem(..), IfaceOneShot(..), IfaceUnfolding(..))
 import GHC.IfaceToCore (tcIfaceExpr)
 import GHC.Rename.Env (DeprecationWarnings(NoDeprecationWarnings), addUsedGREs)
 import GHC.Tc.Gen.SourceTable (groundFirstHead)
 import GHC.Tc.Types (IfL)
-import GHC.Tc.Utils.Env (tcGetInstEnvs)
+import GHC.Tc.Utils.Env (tcGetInstEnvs, tcLookupGlobal)
 import GHC.Tc.Utils.Monad (TcM, getGblEnv, getTopEnv, initIfaceLcl, initIfaceTcRn,
                            liftIO, newTcRef, newUnique, readTcRef, tcg_imports,
-                           tcg_rdr_env, tcg_semantic_mod, tcg_local_open_defs, tcg_local_open_owners, updTcRef)
+                           tcg_rdr_env, tcg_semantic_mod, tcg_local_open_defs, tcg_local_open_owners,
+                           tryTcDiscardingErrs, updTcRef)
 import GHC.Tc.Utils.TcType (TcTyVarDetails(SkolemTv), isMetaTyVar, isTyFamFree, noFreeVarsOfType, tcEqType, tcSplitDFunTy, tcSplitSigmaTy)
 import GHC.Types.Basic (mkIntWithInf)
 import GHC.Types.Id (Id, idName, idType, isClassOpId_maybe, mkSysLocal, realIdUnfolding, sourceTableId_maybe)
 import GHC.Types.Id.Make (mkDictSelRhs)
-import GHC.Types.Name (Name, getOccString, isBuiltInSyntax, isExternalName, nameModule_maybe, stableNameCmp)
+import GHC.Types.Name (Name, getOccString, isBuiltInSyntax, isExternalName, nameModule_maybe,
+                       nameOccName, sourceTableTermOcc, stableNameCmp)
+import GHC.Types.TyThing (TyThing(AnId))
 import GHC.Types.Unique (hasKey)
 import GHC.Types.Name.Env (emptyNameEnv, extendNameEnv_C, lookupNameEnv, nonDetNameEnvElts)
 import GHC.Types.Name.Reader (gre_imp, isLocalGRE, is_decl, is_isboot, lookupGRE_Name)
@@ -98,6 +102,8 @@ data OpenTypeFailure
 data OpenArgument
   = OpenRigid Var [OpenArgument]
   | OpenGroundType Type
+  | OpenKnownFun CoreExpr
+  | OpenCasted OpenArgument Coercion
   | OpenConstructor DataCon [CoreExpr] [OpenArgument]
 
 -- | Symbol table mapping rigid skolems to Core operand Ids and back to source types.
@@ -109,9 +115,24 @@ observeOpenType :: Bool -- ^ Local-call flag passed to 'openReadbackM'.
                 -> CoreExpr -> Kind -> [Type]
                 -> TcM (Either OpenTypeFailure (Type, [(Name, Maybe Name)], NameSet))
 observeOpenType local_call indexed instantiated result_kind operands
-  | Just args <- traverse checkedOperand operands = runExceptT $ do
+  | Just init_args <- traverse checkedOperand operands = do
+      first_outcome <- runAttempt init_args
+      case first_outcome of
+        Left failure | is_callback_blocked failure -> do
+          env <- getGblEnv
+          resolved <- traverse (resolveCallbackArg env) init_args
+          if any fst resolved
+            then runAttempt (map snd resolved)
+            else pure first_outcome
+        _ -> pure first_outcome
+  where
+    is_callback_blocked GroundTypeCase    = True
+    is_callback_blocked UnexpectedNeutral = True
+    is_callback_blocked _                 = False
+
+    runAttempt args = runExceptT $ do
       depth <- reductionDepth <$> lift getDynFlags
-      let limit | indexed = min depth (mkIntWithInf 2048)
+      let limit | indexed = min (depth * mkIntWithInf 8) (mkIntWithInf 2048)
                 | otherwise = depth
       (OperandState _ origins, revArgs) <- lift $
         foldM buildArgument (OperandState emptyVarEnv emptyVarEnv, []) args
@@ -209,7 +230,7 @@ observeOpenType local_call indexed instantiated result_kind operands
                 [gre | con <- constructors, Just gre <- [constructorGRE con]])
               pure (result, concatMap flatten ordered, declarations)
         else throwE InvalidInput
-  where
+
     rigid v
       | isTyVar v
       = isTcTyVar v && (case tcTyVarDetails v of { SkolemTv{} -> True; _ -> False })
@@ -247,6 +268,21 @@ observeOpenType local_call indexed instantiated result_kind operands
       , Just (worker, proofs, field_types) <- openIndexedDataCon con (typeKind ty) source
       , kindsMatch fields field_types
       = OpenConstructor con (map Type worker ++ map Coercion proofs) <$> traverse checkedOperand fields
+      | indexed
+      , CastTy inner co <- ty
+      , let lhs = openFamilyReduction (coercionLKind co)
+            rhs = openFamilyReduction (coercionRKind co)
+      , reductionReducedType lhs `tcEqType` reductionReducedType rhs
+      = (`OpenCasted` co) <$> checkedOperand inner
+      | indexed
+      , Just (con, rest_args) <- splitPromotedDataConApp ty
+      , let (univ_args, fields) = splitAt (length (dataConUnivTyVars con)) rest_args
+      , Just (witness_id, witness_kind, payload_tys) <- openRetainedDataCon con (typeKind ty) univ_args
+      , witness_arg : payload_args <- fields
+      , typeKind witness_arg `tcEqType` witness_kind
+      , let expected_payloads = map (instRetainedFieldType [(witness_id, witness_arg)]) payload_tys
+      , kindsMatch payload_args expected_payloads
+      = OpenConstructor con (map Type univ_args) <$> traverse checkedOperand fields
       -- See Note [Type operands of open calls].
       | isLiftedTypeKind (typeKind ty)
       , not (anyFreeVarsOfType isMetaTyVar ty)
@@ -256,6 +292,47 @@ observeOpenType local_call indexed instantiated result_kind operands
       , isManyTy mult, noFreeVarsOfType ty
       = Just (OpenGroundType ty)
       | otherwise = Nothing
+
+    resolveCallbackArg env orig@(OpenGroundType ty)
+      | Just (FTF_T_T, _, mult, _, _) <- splitFunTy_maybe (typeKind ty)
+      , isManyTy mult = do
+          mb_expr <- resolveGroundCallback env ty
+          pure $ case mb_expr of
+            Just expr -> (True, OpenKnownFun expr)
+            Nothing   -> (False, orig)
+    resolveCallbackArg env (OpenConstructor con erased fields) = do
+      pairs <- traverse (resolveCallbackArg env) fields
+      pure (any fst pairs, OpenConstructor con erased (map snd pairs))
+    resolveCallbackArg env (OpenCasted inner co) = do
+      (changed, inner') <- resolveCallbackArg env inner
+      pure (changed, OpenCasted inner' co)
+    resolveCallbackArg _ other = pure (False, other)
+
+    resolveGroundCallback env ty
+      | TermVarTy fn <- ty
+      , varType fn `tcEqType` typeKind ty
+      = pure (Just (Var fn))
+      | Just (tc, ty_args) <- splitTyConApp_maybe ty
+      , Just term_occ <- sourceTableTermOcc (nameOccName (tyConName tc))
+      = do mb_fn <- case nameModule_maybe (tyConName tc) of
+             Just md | md == tcg_semantic_mod env ->
+               pure $ case [ owner | (owner, _) <- nonDetNameEnvElts (tcg_local_open_defs env)
+                                   , nameOccName (idName owner) == term_occ ] of
+                 [owner] -> Just owner
+                 _       -> Nothing
+             Just md ->
+               tryTcDiscardingErrs (pure Nothing) $ do
+                 nm <- lookupOrig md term_occ
+                 thing <- tcLookupGlobal nm
+                 pure $ case thing of
+                   AnId fn -> Just fn
+                   _       -> Nothing
+             Nothing -> pure Nothing
+           pure $ do
+             fn <- mb_fn
+             let expr = mkApps (Var fn) (map Type ty_args)
+             expr <$ guard (exprType expr `tcEqType` typeKind ty)
+      | otherwise = pure Nothing
 
     -- Reflect the same unmatchable applications that readback can produce.
     -- See Note [Readback of a rigid callback application] in GHC.Core.OpenWhnf.
@@ -277,6 +354,10 @@ observeOpenType local_call indexed instantiated result_kind operands
     buildOperand (OperandState symbols origins) (OpenGroundType ty) = do
       symbol <- freshSymbol (typeKind ty)
       pure (OperandState symbols (extendVarEnv origins symbol ty), Var symbol)
+    buildOperand state (OpenKnownFun expr) = pure (state, expr)
+    buildOperand state (OpenCasted inner co) = do
+      (state', inner_expr) <- buildOperand state inner
+      pure (state', mkCast inner_expr (mkSubCo co))
     buildOperand state (OpenConstructor con erased fields) = do
       (state', revFields) <- foldM buildArgument (state, []) fields
       let fieldExprs = reverse revFields
@@ -365,7 +446,8 @@ openTypeFunctionSignature local_families function
                  in mkCast expr (mkSubCo co)
            pure (wrap, kinds)
          _ -> Nothing
-       guard (not (null domains))
+       guard (not (null domains)
+              || (isNothing (splitFunTy_maybe result) && isLiftedFieldDataTy result))
        pure (tvs, domains, result, wrap)
   | otherwise = Nothing
   where
@@ -373,6 +455,12 @@ openTypeFunctionSignature local_families function
     tvs = [v | (_, Bndr v _) <- binders]
     binder_tys = map mkTyVarTy tvs
     bound ty = any (tcEqType ty) binder_tys
+    isLiftedFieldDataTy ty
+      | Just (con, _) <- splitTyConApp_maybe ty
+      , isLiftedDataOrNewTyCon con
+      = all (all (isLiftedTypeKind . typeKind . scaledThing) . dataConRepArgTys)
+            (tyConDataCons con)
+      | otherwise = False
     domainKind ty
       | bound ty || tcIsLiftedTypeKind ty = Just ty
       | Just (FTF_T_T, ma, mult, a, b) <- splitFunTy_maybe ty
@@ -382,12 +470,17 @@ openTypeFunctionSignature local_families function
       | Just (con, parameters) <- splitTyConApp_maybe ty
       , isLiftedDataOrNewTyCon con
       , tyConArity con == length parameters
-      , all isVanillaDataCon (tyConDataCons con)
+      , all (\dc -> isVanillaDataCon dc || dataConHasPromotedRetained dc) (tyConDataCons con)
       = mkTyConApp con <$> traverse paramKind parameters
       | otherwise = Nothing
     paramKind p
       | Just d <- domainKind p = Just d
       | isTyFamFree p && all (`elem` tvs) (tyCoVarsOfTypeList p) = Just p
+      | Just (fam, fargs) <- splitTyConApp_maybe p
+      , isJust (closedFamilyTyConCoAxiom_maybe fam)
+      , all (`elem` tvs) (tyCoVarsOfTypeList p)
+      , all (isJust . paramKind) fargs
+      = Just p
       | otherwise = Nothing
     termKinds ty
       | Just (FTF_T_T, matchability, multiplicity, domain, result) <- splitFunTy_maybe ty

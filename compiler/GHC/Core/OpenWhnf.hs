@@ -11,7 +11,7 @@ module GHC.Core.OpenWhnf
   , openWhnfM, openWhnfWithLocalM, openWhnfTraceM, CaseStep(..)
   , checkedMultiplicityCast
   , openFamilyReduction
-  , openDataConFieldTypes, openIndexedDataCon, openReadbackM, OpenReadbackFailure(..)
+  , openDataConFieldTypes, openIndexedDataCon, openRetainedDataCon, openReadbackM, OpenReadbackFailure(..)
   , neutralRigidVar
   ) where
 
@@ -20,23 +20,24 @@ import GHC.Prelude
 import Control.Monad (foldM, guard)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT, runExceptT, throwE, withExceptT)
-import Control.Monad.Trans.State.Strict (StateT, evalStateT, get, mapStateT, put)
+import Control.Monad.Trans.State.Strict (StateT, evalStateT, get, mapStateT, put, runStateT)
 import Data.IntMap.Strict (IntMap)
 import qualified Data.IntMap.Strict as IntMap
 import Data.Maybe (isJust, isNothing)
 import GHC.Builtin.PrimOps (PrimOp(..))
 import GHC.Builtin.WiredIn.Types
   (charDataCon, mkPromotedPairTy, pairTyCon, tupleDataCon, unboxedUnitDataCon, unboxedUnitTy, unmatchableDataConTy)
-import GHC.Core.Coercion (coercionLKind, coercionRKind, coercionType, isReflCo, mkNomReflCo)
+import GHC.Core.Coercion (coercionLKind, coercionRKind, coercionType, isReflCo, mkNomReflCo, mkSymCo, mkTransCo)
 import GHC.Core.FamInstEnv (emptyFamInstEnvs, reduceTyFamApp_maybe)
 import GHC.Core.Coercion.Axiom (CoAxiomRule(UnbranchedAxiom), Role(Nominal), coAxiomTyCon)
-import GHC.Core.Reduction (Reduction(..), isReflRedn, mkFunRedn, mkReflRedn)
+import GHC.Core.Reduction
+  (Reduction(..), Reductions(..), isReflRedn, mkAppRedn, mkFunRedn, mkReflRedn, mkTransRedn, mkTyConAppRedn, unzipRedns)
 import GHC.Core.DataCon
   ( DataCon, dataConWorkId, dataConTyCon, dataConFullSig, dataConRepArity
   , dataConRepArgTys, dataConExTyCoVars, dataConTagZ, eqSpecPair
   , dataConRepArgBinders, dataConStupidTheta, dataConImplBangs
   , dataConWrapId_maybe, dataConUserTyVars, dataConUnivTyVars
-  , mkPromotedDataConApp
+  , instRetainedFieldType, mkPromotedDataConApp, retainedWitnessPayloads
   , isBanged, isTypeDataCon )
 import GHC.Core (Alt(..), AltCon(..), Bind(..), CoreAlt, CoreExpr, Expr(..), collectArgs, isTyCoArg)
 import GHC.Core.FVs (exprFreeVars)
@@ -49,17 +50,18 @@ import GHC.Core.TyCon
 import GHC.Core.TyCo.Rep
   ( Coercion(..), MCoercion(MRefl), Type(TermVarTy), UnivCoProvenance(SubMultProv)
   , UnivCoDeps(NoUnivCoDeps), scaledThing )
-import GHC.Core.TyCo.FVs (noFreeVarsOfType)
+import GHC.Core.TyCo.FVs (anyFreeVarsOfType, noFreeVarsOfType, tyCoVarsOfTypeList)
 import GHC.Core.Type
   ( FunTyFlag(FTF_T_T), Kind, Type, isConstraintLikeKind, isLiftedTypeKind, isManyTy, isOneTy
-  , mkAppTy, mkTyConApp, mkTyVarTy
-  , repGetTyVar_maybe, splitForAllForAllTyBinders, splitFunTy_maybe, splitTyConApp_maybe
+  , mkAppTy, mkCastTy, mkTyConApp, mkTyVarTy
+  , repGetTyVar_maybe, replaceTermVarInType, splitAppTy_maybe, splitForAllForAllTyBinders
+  , splitFunTy_maybe, splitTyConApp_maybe
   , substTyWith, tyCoVarsOfType, typeKind )
 import GHC.Core.Utils (exprType, findAlt)
 import GHC.Types.Basic (Boxity(Boxed), IntWithInf, intGtLimit)
 import GHC.Types.Id (dataConWrapUnfolding_maybe, isDataConWorkId_maybe, isDataConWrapId_maybe, isJoinId, isPrimOpId_maybe)
 import GHC.Types.Literal (LitNumType(LitNumInt), Literal(LitChar, LitNumber), mkLitIntUnchecked)
-import GHC.Types.Var (Var, VarBndr(..), eqForAllVis, isCoVar, isId, isTyVar, varType)
+import GHC.Types.Var (Id, Var, VarBndr(..), eqForAllVis, isCoVar, isId, isTyVar, varType)
 import GHC.Types.Var.Env (VarEnv, emptyVarEnv, extendVarEnv, extendVarEnvList, lookupVarEnv,
                           mkInScopeSet)
 import GHC.Types.Var.Set (VarSet, emptyVarSet, elemVarSet, unionVarSet)
@@ -80,10 +82,10 @@ data Suspension = Suspension Env CoreExpr !(Maybe Int)
 mkSuspension :: Env -> CoreExpr -> Suspension
 mkSuspension env expr = Suspension env expr Nothing
 
-data EvalState = EvalState !Int !Int !(IntMap Whnf)
+data EvalState = EvalState !Int !Int !(IntMap Whnf) !(IntMap Type)
 
 initEvalState :: EvalState
-initEvalState = EvalState 1 1 IntMap.empty
+initEvalState = EvalState 1 1 IntMap.empty IntMap.empty
 
 -- | Preserve a case and its environment while its scrutinee is unknown.
 data CaseContinuation = CaseContinuation Env Var Type [CoreAlt]
@@ -98,6 +100,7 @@ data Whnf
   | BoxedData DataCon [Type] [Suspension]
   | Neutral Neutral
   | IndexedData DataCon [Type] [Type] [Coercion] [Suspension]
+  | RetainedData DataCon [Type] [Suspension]
 
 -- | A weak head result cannot be returned as a checked source type.
 data OpenReadbackFailure
@@ -154,11 +157,11 @@ openWhnfTraceM limit obtain = openWhnfTraceWithLocalM limit (\v _ -> obtain v) (
 openWhnfTraceWithLocalM :: Monad m => IntWithInf -> (Var -> Maybe Type -> m (Maybe CoreExpr)) -> (Var -> m ())
                        -> (CaseStep -> m ()) -> VarSet -> CoreExpr -> m (Either EvalFailure Whnf)
 openWhnfTraceWithLocalM limit obtain local record unsolved expr =
-  runExceptT $ evalStateT (evaluate False False limit obtain local record unsolved Nothing (mkSuspension emptyVarEnv expr)) initEvalState
+  runExceptT $ evalStateT (evaluate False False limit obtain local record (\_ ty -> pure ty) unsolved Nothing (mkSuspension emptyVarEnv expr)) initEvalState
 
 -- | Reflect a finite ordinary constructor value or a supplied rigid symbol.
 -- The first observation and every demanded field share one reduction budget.
-openReadbackM :: Monad m => Bool -> Bool -> IntWithInf -> (Var -> Maybe Type -> m (Maybe CoreExpr))
+openReadbackM :: forall m. Monad m => Bool -> Bool -> IntWithInf -> (Var -> Maybe Type -> m (Maybe CoreExpr))
               -> (Var -> m ()) -> (Var -> Maybe Type) -> (DataCon -> m Bool)
               -> Kind -> CoreExpr
               -> m (Either OpenReadbackFailure (Type, [DataCon]))
@@ -166,7 +169,34 @@ openReadbackM local_families indexed limit obtain local origin visible expected 
   runExceptT $ evalStateT (readback [] expected (mkSuspension emptyVarEnv expr)) initEvalState
   where
     observe = mapStateT (withExceptT ReadbackEvaluation)
-            . evaluate local_families indexed limit obtain local (const (pure ())) emptyVarSet Nothing
+            . evaluate local_families indexed limit obtain local (const (pure ())) resolve_ty emptyVarSet Nothing
+
+    -- Resolve lexical 'TermVarTy' occurrences in Core types during indexed or
+    -- retained evaluation by reading back their bound suspensions under the
+    -- shared reduction budget.
+    resolve_ty :: Env -> Type -> StateT EvalState (ExceptT EvalFailure m) Type
+    resolve_ty _ ty
+      | not (anyFreeVarsOfType isId ty) = pure ty
+    resolve_ty env ty = foldM step ty [v | v <- tyCoVarsOfTypeList ty, isId v]
+      where
+        step acc v = case lookupVarEnv env v of
+          Nothing   -> pure acc
+          Just susp@(Suspension _ _ mb_tid) -> do
+            EvalState _ _ _ rb_cache <- get
+            case mb_tid >>= (`IntMap.lookup` rb_cache) of
+              Just v_ty -> pure (replaceTermVarInType v v_ty acc)
+              Nothing -> do
+                vk <- resolve_ty env (varType v)
+                s0 <- get
+                res <- lift (lift (runExceptT (runStateT (readback [] vk susp) s0)))
+                case res of
+                  Right ((v_ty, _), EvalState s1 n1 m1 r1) -> do
+                    let r1' = maybe r1 (\tid -> IntMap.insert tid v_ty r1) mb_tid
+                    put (EvalState s1 n1 m1 r1')
+                    pure (replaceTermVarInType v v_ty acc)
+                  Left (ReadbackEvaluation err) -> lift (throwE err)
+                  Left _ -> pure acc
+
     readback used kind suspension = do
       whnf <- observe suspension
       case whnf of
@@ -191,16 +221,38 @@ openReadbackM local_families indexed limit obtain local origin visible expected 
         IndexedData con arguments _ _ fields
           | Just (_, _, field_kinds) <- openIndexedDataCon con kind arguments
           -> readData used kind whnf con arguments field_kinds fields
+        RetainedData con arguments (witness_susp : payload_susps)
+          | Just (witness_id, witness_kind, payload_tys) <- openRetainedDataCon con kind arguments
+          , length payload_susps == length payload_tys -> do
+              in_scope <- lift (lift (visible con))
+              if not in_scope then lift (throwE (ReadbackHidden con)) else do
+                (witness_ty, used1) <- readback (con : used) witness_kind witness_susp
+                let raw_payloads = map (instRetainedFieldType [(witness_id, witness_ty)]) payload_tys
+                    readPayload (rev_tys, u) (raw_pk, susp) = do
+                      let Reduction co norm_pk = openFamilyReduction raw_pk
+                      (pty, u') <- readback u norm_pk susp
+                      let checked_pty = if isReflCo co then pty else mkCastTy pty (mkSymCo co)
+                      pure (checked_pty : rev_tys, u')
+                (rev_payloads, used') <- foldM readPayload ([], used1) (zip raw_payloads payload_susps)
+                let result = mkPromotedDataConApp con (arguments ++ witness_ty : reverse rev_payloads)
+                if typeKind result `eqType` kind
+                  then pure (result, used')
+                  else lift (throwE (ReadbackOpaque whnf))
         _ -> lift (throwE (ReadbackOpaque whnf))
     readData used kind whnf con arguments field_kinds fields
       | length fields == length field_kinds = do
           in_scope <- lift (lift (visible con))
           if not in_scope then lift (throwE (ReadbackHidden con)) else do
             (rev_tys, used') <- foldM readField ([], con : used) (zip field_kinds fields)
-            let result = mkPromotedDataConApp con (arguments ++ reverse rev_tys)
-            if typeKind result `eqType` kind
+            let result   = mkPromotedDataConApp con (arguments ++ reverse rev_tys)
+                res_kind = typeKind result
+            if res_kind `eqType` kind
               then pure (result, used')
-              else lift (throwE (ReadbackOpaque whnf))
+              else let Reduction co_res norm_res = openFamilyReduction res_kind
+                       Reduction co_exp norm_exp = openFamilyReduction kind
+                   in if norm_res `eqType` norm_exp
+                        then pure (mkCastTy result (mkTransCo co_res (mkSymCo co_exp)), used')
+                        else lift (throwE (ReadbackOpaque whnf))
       | otherwise = lift (throwE (ReadbackOpaque whnf))
     -- See Note [Readback of a rigid callback application].
     readApplication used neutral = case neutral of
@@ -255,18 +307,42 @@ a TermAppTy for a lazy runtime call. A case blocked on the result of f
 cannot choose a branch.
 -}
 
--- | Reduce at most one closed family at each function argument or result.
+-- | Normalize closed type families inside function, constructor, and type
+-- applications up to a fixed step bound.
 -- See Note [Local open family conversion].
 openFamilyReduction :: Type -> Reduction
-openFamilyReduction ty
-  | Just (flag, ma, mult, arg, res) <- splitFunTy_maybe ty =
-      mkFunRedn Nominal flag (mkReflRedn Nominal ma) (mkReflRedn Nominal mult)
-        (openFamilyReduction arg) (openFamilyReduction res)
-  | Just (tc, args) <- splitTyConApp_maybe ty
-  , Just _ <- closedFamilyTyConCoAxiom_maybe tc
-  , Just reduction <- reduceTyFamApp_maybe emptyFamInstEnvs Nominal tc args =
-      reduction
-  | otherwise = mkReflRedn Nominal ty
+openFamilyReduction = go (32 :: Int)
+  where
+    go 0 ty = mkReflRedn Nominal ty
+    go n ty
+      | Just (flag, ma, mult, arg, res) <- splitFunTy_maybe ty =
+          mkFunRedn Nominal flag (mkReflRedn Nominal ma) (mkReflRedn Nominal mult)
+            (go n arg) (go n res)
+      | Just (tc, args) <- splitTyConApp_maybe ty
+      , Just _ <- closedFamilyTyConCoAxiom_maybe tc =
+          let arg_redns = unzipRedns (map (go (n - 1)) args)
+              Reductions arg_cos norm_args = arg_redns
+              app_redn = mkTyConAppRedn Nominal tc arg_redns
+          in case reduceTyFamApp_maybe emptyFamInstEnvs Nominal tc norm_args of
+               Just step_redn ->
+                 let combined = mkTransRedn (reductionCoercion app_redn) step_redn
+                 in mkTransRedn (reductionCoercion combined) (go (n - 1) (reductionReducedType combined))
+               Nothing ->
+                 if all isReflCo arg_cos then mkReflRedn Nominal ty else app_redn
+      | Just (tc, args) <- splitTyConApp_maybe ty
+      , not (null args) =
+          let arg_redns = unzipRedns (map (go (n - 1)) args)
+              Reductions arg_cos _ = arg_redns
+          in if all isReflCo arg_cos
+             then mkReflRedn Nominal ty
+             else mkTyConAppRedn Nominal tc arg_redns
+      | Just (f, a) <- splitAppTy_maybe ty =
+          let rf = go (n - 1) f
+              ra = go (n - 1) a
+          in if isReflRedn rf && isReflRedn ra
+             then mkReflRedn Nominal ty
+             else mkAppRedn rf ra
+      | otherwise = mkReflRedn Nominal ty
 
 {- Note [Local open family conversion]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -281,21 +357,22 @@ same promoted constructor. Other observations leave casts unsupported.
 -}
 
 evaluate :: Monad m => Bool -> Bool -> IntWithInf -> (Var -> Maybe Type -> m (Maybe CoreExpr)) -> (Var -> m ())
-         -> (CaseStep -> m ()) -> VarSet -> Maybe Type -> Suspension
+         -> (CaseStep -> m ()) -> (Env -> Type -> StateT EvalState (ExceptT EvalFailure m) Type)
+         -> VarSet -> Maybe Type -> Suspension
          -> StateT EvalState (ExceptT EvalFailure m) Whnf
-evaluate local_families indexed limit obtain local record unsolved first_type (Suspension env expr mb_tid) = do
-  EvalState steps next_tid memo <- get
-  if intGtLimit steps limit
-    then lift (throwE Exhausted)
-    else put (EvalState (steps + 1) next_tid memo)
+evaluate local_families indexed limit obtain local record resolve_ty unsolved first_type (Suspension env expr mb_tid) = do
+  EvalState steps next_tid memo rb_cache <- get
   case mb_tid of
     Just tid | isNothing first_type, Just cached <- IntMap.lookup tid memo -> pure cached
     _ -> do
+      if intGtLimit steps limit
+        then lift (throwE Exhausted)
+        else put (EvalState (steps + 1) next_tid memo rb_cache)
       whnf <- eval_step
       case mb_tid of
         Just tid | isNothing first_type -> do
-          EvalState s' n' m' <- get
-          put (EvalState s' n' (IntMap.insert tid whnf m'))
+          EvalState s' n' m' r' <- get
+          put (EvalState s' n' (IntMap.insert tid whnf m') r')
         _ -> pure ()
       pure whnf
   where
@@ -311,8 +388,26 @@ evaluate local_families indexed limit obtain local record unsolved first_type (S
             then recur (mkSuspension env (etaExpand missing expr))
             else pure (BoxedData con arguments (map (mkSuspension env) fields))
       _ | indexed
-        , Just (con, arguments, locals, proofs, fields) <- indexedConstructorApplication expr ->
-            pure (IndexedData con arguments locals proofs (map (mkSuspension env) fields))
+        , (Var worker, args) <- collectArgs expr
+        , Just con <- isDataConWorkId_maybe worker
+        , isIndexedOrRetainedCandidate con -> do
+            mb_idx <- indexedConstructorApplicationM (resolve_ty env) con args
+            case mb_idx of
+              Just (arguments, locals, proofs, fields) ->
+                pure (IndexedData con arguments locals proofs (map (mkSuspension env) fields))
+              Nothing -> case retainedConstructorApplication con args of
+                Just (arguments, fields) ->
+                  pure (RetainedData con arguments (map (mkSuspension env) fields))
+                Nothing -> eval_rest
+      _ -> eval_rest
+
+    isIndexedOrRetainedCandidate con =
+      let (_, exs, specs, _, _, _) = dataConFullSig con
+      in isJust (retainedWitnessPayloads con)
+         || not (null exs && null specs)
+         || dataConUserTyVars con /= dataConUnivTyVars con
+
+    eval_rest = case expr of
       Var v
         | Just binding <- lookupVarEnv env v -> do
             lift (lift (local v))
@@ -342,8 +437,8 @@ evaluate local_families indexed limit obtain local record unsolved first_type (S
                 | con' == con, eqTypes tys' tys ->
                     pure (Neutral inner_n)
               _ -> do
-                EvalState s n m <- get
-                put (EvalState s (n + 1) (IntMap.insert n whnf m))
+                EvalState s n m r <- get
+                put (EvalState s (n + 1) (IntMap.insert n whnf m) r)
                 pure (BoxedData con tys [Suspension env body (Just n)])
         | Just (con, tys, field_ty) <- matchNewtypeUnwrapCo co
         , exprType body `eqType` mkTyConApp (dataConTyCon con) tys
@@ -359,12 +454,21 @@ evaluate local_families indexed limit obtain local record unsolved first_type (S
         | indexed
         , coercionLKind co `eqType` coercionRKind co || checkedMultiplicityCast co ->
             recurHead first_type (mkSuspension env body)
-        | local_families
+        | local_families || indexed
         , let lhs = openFamilyReduction (coercionLKind co)
               rhs = openFamilyReduction (coercionRKind co)
         , not (isReflRedn lhs && isReflRedn rhs)
         , reductionReducedType lhs `eqType` reductionReducedType rhs ->
             recurHead first_type (mkSuspension env body)
+        | indexed
+        , anyFreeVarsOfType isId (coercionLKind co) || anyFreeVarsOfType isId (coercionRKind co) -> do
+            lhs_ty <- resolve_ty env (coercionLKind co)
+            rhs_ty <- resolve_ty env (coercionRKind co)
+            let lhs = openFamilyReduction lhs_ty
+                rhs = openFamilyReduction rhs_ty
+            if reductionReducedType lhs `eqType` reductionReducedType rhs
+              then recurHead first_type (mkSuspension env body)
+              else lift (throwE UnsupportedCore)
       Tick _ body -> recurHead first_type (mkSuspension env body)
       Lit lit -> pure (Literal lit)
       Lam binder body -> pure (Lambda binder (mkSuspension env body))
@@ -396,6 +500,7 @@ evaluate local_families indexed limit obtain local record unsolved first_type (S
               Neutral n -> pure (Neutral (PrimBlocked n))
               BoxedData dc _ _ -> pure (Literal (mkLitIntUnchecked (toInteger (dataConTagZ dc))))
               IndexedData dc _ _ _ _ -> pure (Literal (mkLitIntUnchecked (toInteger (dataConTagZ dc))))
+              RetainedData dc _ _ -> pure (Literal (mkLitIntUnchecked (toInteger (dataConTagZ dc))))
               BoxedPair _ _ -> pure (Literal (mkLitIntUnchecked 0))
               _ -> lift (throwE UnsupportedCore)
       App (App (Var prim_fn) lhs_arg) rhs_arg
@@ -425,10 +530,11 @@ evaluate local_families indexed limit obtain local record unsolved first_type (S
         headValue <- recurHead head_type (mkSuspension env fun)
         case headValue of
           Lambda binder (Suspension closure body _)
-            | Type argTy <- arg, isTyVar binder ->
-                let inScope = mkInScopeSet (exprFreeVars body `unionVarSet` tyCoVarsOfType argTy)
-                    subst = extendTvSubst (mkEmptySubst inScope) binder argTy
-                in recur (mkSuspension closure (substExpr subst body))
+            | Type argTy <- arg, isTyVar binder -> do
+                argTy' <- if indexed then resolve_ty env argTy else pure argTy
+                let inScope = mkInScopeSet (exprFreeVars body `unionVarSet` tyCoVarsOfType argTy')
+                    subst = extendTvSubst (mkEmptySubst inScope) binder argTy'
+                recur (mkSuspension closure (substExpr subst body))
             | liftedOrJoinBinder binder ->
                 recur (mkSuspension (extendVarEnv closure binder (mkSuspension env arg)) body)
             | isId binder
@@ -446,20 +552,32 @@ evaluate local_families indexed limit obtain local record unsolved first_type (S
                   Neutral n -> pure (Neutral (PrimBlocked n))
                   BoxedData dc _ _ -> pure (Literal (mkLitIntUnchecked (toInteger (dataConTagZ dc))))
                   IndexedData dc _ _ _ _ -> pure (Literal (mkLitIntUnchecked (toInteger (dataConTagZ dc))))
+                  RetainedData dc _ _ -> pure (Literal (mkLitIntUnchecked (toInteger (dataConTagZ dc))))
                   BoxedPair _ _ -> pure (Literal (mkLitIntUnchecked 0))
                   _ -> lift (throwE UnsupportedCore)
           Neutral neutral -> pure (Neutral (Applied neutral (mkSuspension env arg)))
           _ -> lift (throwE UnsupportedCore)
       Let (NonRec binder rhs) body
         | liftedOrJoinBinder binder -> do
-            EvalState s n m <- get
-            put (EvalState s (n + 1) m)
+            EvalState s n m r <- get
+            put (EvalState s (n + 1) m r)
             recur (mkSuspension (extendVarEnv env binder (Suspension env rhs (Just n))) body)
-        | indexed, isCoVar binder, Coercion co <- rhs
-        , varType binder `eqType` coercionType co ->
-            let inScope = mkInScopeSet (exprFreeVars body `unionVarSet` exprFreeVars rhs)
-                subst = extendCvSubst (mkEmptySubst inScope) binder co
-            in recur (mkSuspension env (substExpr subst body))
+        | indexed, isCoVar binder, Coercion co <- rhs -> do
+            let b_ty = varType binder
+                c_ty = coercionType co
+            ok <- if b_ty `eqType` c_ty
+                  then pure True
+                  else do
+                    b_ty' <- resolve_ty env b_ty
+                    c_ty' <- resolve_ty env c_ty
+                    pure (b_ty' `eqType` c_ty'
+                          || reductionReducedType (openFamilyReduction b_ty')
+                               `eqType` reductionReducedType (openFamilyReduction c_ty'))
+            if ok
+              then let inScope = mkInScopeSet (exprFreeVars body `unionVarSet` exprFreeVars rhs)
+                       subst = extendCvSubst (mkEmptySubst inScope) binder co
+                   in recur (mkSuspension env (substExpr subst body))
+              else lift (throwE UnsupportedCore)
       Let (Rec bindings) body
         | all (liftedOrJoinBinder . fst) bindings ->
             let recEnv = extendVarEnvList env [(binder, mkSuspension recEnv rhs) | (binder, rhs) <- bindings]
@@ -490,10 +608,24 @@ evaluate local_families indexed limit obtain local record unsolved first_type (S
                 case key of
                   DEFAULT | null binders ->
                     recur (mkSuspension (extendVarEnv env binder suspended) body)
-                  DataAlt chosen | chosen == con
-                    , Just (subst, bindings) <- indexedAltBindings body binders local_tys proofs fields ->
-                      recur (mkSuspension (extendVarEnvList env ((binder, suspended) : bindings))
-                                          (substExpr subst body))
+                  DataAlt chosen | chosen == con -> do
+                    mb_bound <- indexedAltBindingsM resolve_ty env body binders local_tys proofs fields
+                    case mb_bound of
+                      Just (subst, bindings) ->
+                        recur (mkSuspension (extendVarEnvList env ((binder, suspended) : bindings))
+                                            (substExpr subst body))
+                      Nothing -> lift (throwE UnsupportedCore)
+                  _ -> lift (throwE UnsupportedCore)
+          RetainedData con arguments fields
+            | Just (Alt key binders body) <- findAlt (DataAlt con) alts ->
+                case key of
+                  DEFAULT | null binders ->
+                    recur (mkSuspension (extendVarEnv env binder suspended) body)
+                  DataAlt chosen
+                    | chosen == con
+                    , Just bindings <- retainedAltBindings con arguments binders fields -> do
+                        bindings' <- memoizeRetainedBindings bindings
+                        recur (mkSuspension (extendVarEnvList env ((binder, suspended) : bindings')) body)
                   _ -> lift (throwE UnsupportedCore)
           Literal lit
             | Just (Alt key [] body) <- findAlt (LitAlt lit) alts -> do
@@ -507,21 +639,32 @@ evaluate local_families indexed limit obtain local record unsolved first_type (S
                 recur (mkSuspension (extendVarEnv env binder suspended) body)
           _ -> lift (throwE UnsupportedCore)
       _ -> lift (throwE UnsupportedCore)
-    recurHead = evaluate local_families indexed limit obtain local record unsolved
+    recurHead = evaluate local_families indexed limit obtain local record resolve_ty unsolved
     recur = recurHead Nothing
     pairCon = tupleDataCon Boxed 2
     pairWorker = dataConWorkId pairCon
+    memoizeRetainedBindings [] = pure []
+    memoizeRetainedBindings ((v, Suspension e ex Nothing) : rest) = do
+      EvalState s n m r <- get
+      put (EvalState s (n + 1) m r)
+      ((v, Suspension e ex (Just n)) :) <$> memoizeRetainedBindings rest
+    memoizeRetainedBindings (b : rest) = (b :) <$> memoizeRetainedBindings rest
     selectData step con fields binder suspended alts
       | Just (Alt key binders body) <- findAlt (DataAlt con) alts
-      , Just bindings <- altBindings key con binders fields = do
+      , Just (bindings, has_dep_co) <- altBindings key con binders fields = do
           lift (lift (record (step key)))
-          recur (mkSuspension (extendVarEnvList env ((binder, suspended) : bindings)) body)
+          bindings' <- if has_dep_co then memoizeRetainedBindings bindings else pure bindings
+          recur (mkSuspension (extendVarEnvList env ((binder, suspended) : bindings')) body)
       | otherwise = lift (throwE MissingAlternative)
 
     altBindings (DataAlt chosen) con binders fields
-      | chosen == con, length binders == length fields
-      , and (zipWith matches binders fields) = Just (zip binders fields)
-    altBindings DEFAULT _ [] _ = Just []
+      | chosen == con
+      , let (val_binders, extra_binders) = break isCoVar binders
+      , null extra_binders || (indexed && all isCoVar extra_binders)
+      , length val_binders == length fields
+      , and (zipWith matches val_binders fields)
+      = Just (zip val_binders fields, not (null extra_binders))
+    altBindings DEFAULT _ [] _ = Just ([], False)
     altBindings _ _ _ _ = Nothing
 
     matches field (Suspension _ body _) =
@@ -552,9 +695,12 @@ checkedMultiplicityCast _ = False
 
 -- | Instantiate only the checked existential and proof arguments of a selected branch.
 -- See Note [Observing indexed constructor cases].
-indexedAltBindings :: CoreExpr -> [Var] -> [Type] -> [Coercion] -> [Suspension]
-                   -> Maybe (Subst, [(Var, Suspension)])
-indexedAltBindings body binders local_tys proofs fields = do
+indexedAltBindingsM
+  :: Monad m
+  => (Env -> Type -> StateT EvalState (ExceptT EvalFailure m) Type)
+  -> Env -> CoreExpr -> [Var] -> [Type] -> [Coercion] -> [Suspension]
+  -> StateT EvalState (ExceptT EvalFailure m) (Maybe (Subst, [(Var, Suspension)]))
+indexedAltBindingsM resolve_ty env body binders local_tys proofs fields = do
     let (tvs, after_types) = splitAt (length local_tys) binders
         (cvs, ids) = splitAt (length proofs) after_types
         free = foldl' unionVarSet (exprFreeVars body)
@@ -562,13 +708,42 @@ indexedAltBindings body binders local_tys proofs fields = do
         bind = mkEmptySubst (mkInScopeSet free)
         types = foldl' (\s (v, t) -> extendTvSubst s v t) bind (zip tvs local_tys)
         subst = foldl' (\s (v, c) -> extendCvSubst s v c) types (zip cvs proofs)
-    guard (length tvs == length local_tys && all isTyVar tvs)
-    guard (and (zipWith (\tv ty -> substTy types (varType tv) `eqType` typeKind ty) tvs local_tys))
-    guard (length cvs == length proofs && all isCoVar cvs)
-    guard (and (zipWith (\cv co -> substTy types (varType cv) `eqType` coercionType co) cvs proofs))
-    guard (length ids == length fields && all liftedBinder ids)
-    guard (and (zipWith (\v (Suspension _ e _) -> substTy subst (varType v) `eqType` exprType e) ids fields))
-    pure (subst, zip ids fields)
+    if length tvs == length local_tys && all isTyVar tvs
+       && length cvs == length proofs && all isCoVar cvs
+       && length ids == length fields && all liftedBinder ids
+      then do
+        tv_kinds  <- traverse (resolve_ty env . substTy types . varType) tvs
+        cv_types  <- traverse (resolve_ty env . substTy types . varType) cvs
+        id_types  <- traverse (resolve_ty env . substTy subst . varType) ids
+        fld_types <- traverse (\(Suspension fenv e _) -> resolve_ty fenv (exprType e)) fields
+        if and (zipWith (\k ty -> k `eqType` typeKind ty) tv_kinds local_tys)
+           && and (zipWith (\cty co -> cty `eqType` coercionType co) cv_types proofs)
+           && and (zipWith sameNorm id_types fld_types)
+          then pure (Just (subst, zip ids fields))
+          else pure Nothing
+      else pure Nothing
+  where
+    sameNorm k1 k2 =
+      k1 `eqType` k2
+      || reductionReducedType (openFamilyReduction k1)
+           `eqType` reductionReducedType (openFamilyReduction k2)
+
+-- | Bind the witness and payload fields of a selected retained constructor branch.
+retainedAltBindings :: DataCon -> [Type] -> [Var] -> [Suspension]
+                    -> Maybe [(Var, Suspension)]
+retainedAltBindings con arguments (w_bndr : p_bndrs) (w_field : p_fields) = do
+    (witness_id, payload_tys) <- retainedWitnessPayloads con
+    let univs = dataConUnivTyVars con
+    guard (length univs == length arguments)
+    guard (length p_bndrs == length payload_tys && length p_fields == length payload_tys)
+    guard (liftedBinder w_bndr && all liftedBinder p_bndrs)
+    let instantiate = substTyWith univs arguments
+        expected_w  = instantiate (varType witness_id)
+        expected_ps = map (instRetainedFieldType [(witness_id, TermVarTy w_bndr)] . instantiate) payload_tys
+    guard (varType w_bndr `eqType` expected_w)
+    guard (and (zipWith (\v ty -> varType v `eqType` ty) p_bndrs expected_ps))
+    pure ((w_bndr, w_field) : zip p_bndrs p_fields)
+retainedAltBindings _ _ _ _ = Nothing
 
 -- | Read a fully applied ordinary constructor worker and its suspended fields.
 constructorApplication :: CoreExpr -> Maybe (DataCon, [Type], [CoreExpr], Int)
@@ -588,31 +763,86 @@ constructorApplication expr
     typeArgument (Type ty) = Just ty
     typeArgument _ = Nothing
 
--- | Recover a saturated indexed worker and retain its actual equality proofs.
-indexedConstructorApplication :: CoreExpr
-                              -> Maybe (DataCon, [Type], [Type], [Coercion], [CoreExpr])
-indexedConstructorApplication expr = do
-    (Var worker, args) <- pure (collectArgs expr)
-    con <- isDataConWorkId_maybe worker
-    let (type_args, rest) = span isTypeArg args
-        (proof_args, fields) = span isTyCoArg rest
-        variables = dataConUnivTyVars con ++ dataConExTyCoVars con
+-- | Recover a saturated retained-field constructor worker and its suspended fields.
+retainedConstructorApplication :: DataCon -> [CoreExpr] -> Maybe ([Type], [CoreExpr])
+retainedConstructorApplication con args = do
+    (witness_id, payload_tys) <- retainedWitnessPayloads con
+    let (type_args, fields) = span isTypeArg args
+        univs = dataConUnivTyVars con
     tys <- traverse (\case Type ty -> Just ty; _ -> Nothing) type_args
-    proofs <- traverse (\case Coercion co -> Just co; _ -> Nothing) proof_args
-    guard (length tys == length variables)
-    let (universals, local_tys) = splitAt (length (dataConUnivTyVars con)) tys
-        kind = mkTyConApp (dataConTyCon con) universals
-    source_args <- traverse (`lookup` zip variables tys) (dataConUserTyVars con)
-    (checked, evidence, field_kinds) <- openIndexedDataCon con kind source_args
-    guard (and (zipWith eqType checked tys))
-    guard (length evidence == length proofs &&
-           and (zipWith eqType (map coercionType evidence) (map coercionType proofs)))
-    guard (length field_kinds == length fields && all (not . isTyCoArg) fields &&
-           and (zipWith eqType field_kinds (map exprType fields)))
-    pure (con, source_args, local_tys, proofs, fields)
+    guard (length tys == length univs)
+    guard (all (not . isTyCoArg) fields)
+    guard (length fields == 1 + length payload_tys)
+    let instantiate = substTyWith univs tys
+        expected_w  = instantiate (varType witness_id)
+    guard (and (zipWith (\v ty -> instantiate (varType v) `eqType` typeKind ty) univs tys))
+    witness_expr : _ <- pure fields
+    let actual_w = exprType witness_expr
+    guard (actual_w `eqType` expected_w
+           || reductionReducedType (openFamilyReduction actual_w)
+                `eqType` reductionReducedType (openFamilyReduction expected_w))
+    pure (tys, fields)
   where
     isTypeArg Type{} = True
     isTypeArg _ = False
+
+-- | Recover a saturated indexed worker and retain its checked equality proofs.
+indexedConstructorApplicationM
+  :: Monad m
+  => (Type -> StateT EvalState (ExceptT EvalFailure m) Type)
+  -> DataCon -> [CoreExpr]
+  -> StateT EvalState (ExceptT EvalFailure m) (Maybe ([Type], [Type], [Coercion], [CoreExpr]))
+indexedConstructorApplicationM resolve con args = do
+    let (type_args, rest) = span isTypeArg args
+        (proof_args, fields) = span isTyCoArg rest
+        variables = dataConUnivTyVars con ++ dataConExTyCoVars con
+    case ( traverse (\case Type ty -> Just ty; _ -> Nothing) type_args
+         , traverse (\case Coercion co -> Just co; _ -> Nothing) proof_args ) of
+      (Just raw_tys, Just proofs)
+        | length raw_tys == length variables
+        , all (not . isTyCoArg) fields -> do
+            tys <- traverse resolve raw_tys
+            let (universals, local_tys) = splitAt (length (dataConUnivTyVars con)) tys
+                kind = mkTyConApp (dataConTyCon con) universals
+            case traverse (`lookup` zip variables tys) (dataConUserTyVars con) of
+              Nothing -> pure Nothing
+              Just source_args ->
+                case openIndexedDataCon con kind source_args of
+                  Nothing -> pure Nothing
+                  Just (checked, evidence, field_kinds)
+                    | and (zipWith eqType checked tys)
+                    , length evidence == length proofs
+                    , length field_kinds == length fields -> do
+                        proof_tys <- traverse (resolve . coercionType) proofs
+                        field_tys <- traverse (resolve . exprType) fields
+                        if and (zipWith eqType (map coercionType evidence) proof_tys)
+                           && and (zipWith sameNorm field_kinds field_tys)
+                          then pure (Just (source_args, local_tys, evidence, fields))
+                          else pure Nothing
+                  _ -> pure Nothing
+      _ -> pure Nothing
+  where
+    isTypeArg Type{} = True
+    isTypeArg _ = False
+    sameNorm k1 k2 =
+      k1 `eqType` k2
+      || reductionReducedType (openFamilyReduction k1)
+           `eqType` reductionReducedType (openFamilyReduction k2)
+
+-- | Instantiate a promotable retained-field constructor at its checked kind.
+openRetainedDataCon :: DataCon -> Kind -> [Type] -> Maybe (Id, Type, [Type])
+openRetainedDataCon con kind parameters = do
+    (tc, universals) <- splitTyConApp_maybe kind
+    (witness_id, payload_tys) <- retainedWitnessPayloads con
+    let univs = dataConUnivTyVars con
+    guard (tc == dataConTyCon con && isBoxedDataTyCon tc && not (isTypeDataCon con))
+    guard (length univs == length universals && length univs == length parameters)
+    guard (and (zipWith eqType universals parameters))
+    let instantiate = substTyWith univs parameters
+        witness_ty  = instantiate (varType witness_id)
+    guard (and (zipWith (\v ty -> instantiate (varType v) `eqType` typeKind ty) univs parameters))
+    guard (isLiftedTypeKind (typeKind kind) && isLiftedTypeKind (typeKind witness_ty))
+    pure (witness_id, witness_ty, map instantiate payload_tys)
 
 -- | Instantiate a promoted ordinary GADT constructor at its checked kind.
 -- See Note [Observing indexed constructor cases].
@@ -641,8 +871,13 @@ openIndexedDataCon con kind source_args = do
                        user_vars source_args))
     proofs <- traverse (\spec ->
         let (tv, rhs) = eqSpecPair spec
-            left = instantiate (mkTyVarTy tv)
-        in mkNomReflCo left <$ guard (left `eqType` instantiate rhs)) specs
+            left  = instantiate (mkTyVarTy tv)
+            right = instantiate rhs
+        in if left `eqType` right
+             then Just (mkNomReflCo left)
+             else let Reduction co_l norm_l = openFamilyReduction left
+                      Reduction co_r norm_r = openFamilyReduction right
+                  in mkTransCo co_l (mkSymCo co_r) <$ guard (norm_l `eqType` norm_r)) specs
     let expected = map coercionType proofs ++ field_kinds
     guard (length expected == dataConRepArity con && length expected == length rep_kinds &&
            and (zipWith eqType expected rep_kinds))

@@ -91,7 +91,7 @@ test('RoadmapPromoteClassesFoldrNil', [only_ways(['normal'])], compile, [''])
 # structural functions, Prelude list functions, lambdas, a user fold and qualified names reduce in types; a wrong equation is rejected elsewhere.
 test('RoadmapFunctionPromotion', [only_ways(['normal'])], compile, [''])
 # a top-level constant in a type unfolds, alone and under a function (constructor-only constants unfold, as local constructor lets do).
-test('RoadmapFunctionPromotionBrokenConstant', [expect_fail, only_ways(['normal'])], compile, [''])
+test('RoadmapFunctionPromotionBrokenConstant', [only_ways(['normal'])], compile, [''])
 # a nullary Int constant as the argument of a closed call in a type (IMPLEMENTATION-NOTES L6).
 test('RoadmapFunctionPromotionIntConstant', [only_ways(['normal'])], compile, [''])
 # an imported top-level constant as a retained argument whose result type mentions it.
