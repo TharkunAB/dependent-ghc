@@ -180,9 +180,14 @@ int timeoutAsPollTimeout(Time waittime)
          */
         const int64_t max_timeout_ms = INT_MAX / 1000;
 
+        // Clamp before rounding so the addition cannot overflow Time.
+        if (waittime >= MSToTime(max_timeout_ms)) {
+            return max_timeout_ms;
+        }
+
         /* convert waittime in nanoseconds to milliseconds, rounding up */
         int64_t waittime_ms = (waittime + 999999) / 1000000;
-        return (waittime_ms < max_timeout_ms) ? waittime_ms : max_timeout_ms;
+        return waittime_ms;
 
     } else {
         /* We must be in the 0 or -1 special cases */
