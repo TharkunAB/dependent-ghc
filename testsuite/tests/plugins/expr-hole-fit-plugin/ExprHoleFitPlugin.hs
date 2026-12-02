@@ -62,6 +62,16 @@ checkFits ref hole fits = do
       mbBad  <- tcCheckPsExprHoleFit hole badNoShow
       mbGood <- tcCheckPsExprHoleFit hole goodShow
       pure (map ExprHoleFit (catMaybes [mbBad, mbGood]) ++ fits)
+    Just "_poly_ok" -> do
+      let goodPoly = psApp (psVar "reverse") (psVar "xs")
+      mbGood <- tcCheckPsExprHoleFit hole goodPoly
+      pure (map ExprHoleFit (catMaybes [mbGood]) ++ fits)
+    Just "_lin_dup" -> do
+      let badDup  = psApp (psApp (psVar "mkPair") (psVar "x")) (psVar "x")
+          goodLin = psApp (psVar "mkZeroPair") (psVar "x")
+      mbBad  <- tcCheckPsExprHoleFit hole badDup
+      mbGood <- tcCheckPsExprHoleFit hole goodLin
+      pure (map ExprHoleFit (catMaybes [mbBad, mbGood]) ++ fits)
     _ -> pure fits
 
 holeOccStr :: TypedHole -> Maybe String
