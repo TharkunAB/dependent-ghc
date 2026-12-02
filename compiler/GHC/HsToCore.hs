@@ -78,6 +78,7 @@ import GHC.Builtin.WiredIn.Ids ( mkRepPolyIdConcreteTyVars )
 
 import GHC.Data.Maybe    ( expectJust, MaybeErr (..) )
 import GHC.Data.OrdList
+import qualified GHC.LanguageExtensions as LangExt
 import GHC.Data.SizedSeq ( sizeSS )
 import GHC.Data.FastString (mkFastStringShortText)
 
@@ -287,6 +288,7 @@ deSugar hsc_env
         ; massert (id_mod == mod)
 
         ; foreign_files <- readIORef th_foreign_files_var
+        ; has_dep_imports <- readIORef (tcg_has_dep_imports tcg_env)
 
         ; docs <- extractDocs dflags tcg_env
 
@@ -318,7 +320,8 @@ deSugar hsc_env
                 mg_safe_haskell = safe_mode,
                 mg_trust_pkg    = imp_trust_own_pkg imports,
                 mg_complete_matches = complete_matches,
-                mg_docs         = docs
+                mg_docs         = docs,
+                mg_has_dep_constructs = xopt LangExt.DependentTypes dflags || has_dep_imports
               }
         ; let all_msgs = msgs `unionMessages` totality_msgs
         ; if errorsFound all_msgs

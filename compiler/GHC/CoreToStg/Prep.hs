@@ -258,7 +258,7 @@ corePrepPgmWith scoped logger cp_cfg pgm_cfg this_mod binds =
     withTiming logger
                (text "CorePrep"<+>brackets (ppr this_mod))
                (\a -> a `seqList` ()) $ do
-    let native = hasNativeDependentProgram binds []
+    let native = cp_checkNativeDependent cp_cfg && hasNativeDependentProgram binds []
         end_pass_cfg = cpPgm_endPassConfig pgm_cfg
     -- See Note [CorePrep for retained dependent programs].
     checked_end_pass_cfg <- if native
@@ -3448,6 +3448,11 @@ data CorePrepConfig = CorePrepConfig
   , cp_allowNativeDependent    :: !Bool
   -- ^ Allow checked native dependent expressions and programs.
   -- See Note [CorePrep for retained dependent programs].
+
+  , cp_checkNativeDependent    :: !Bool
+  -- ^ Scan the program for native dependent Core before preparing.
+  -- Set to 'False' when the driver has already verified that the module
+  -- contains no dependent constructs.
 
   , cp_doCoreLinting           :: !Bool
   -- ^ Whether Core Lint runs on CorePrep output. Coercion-only native index

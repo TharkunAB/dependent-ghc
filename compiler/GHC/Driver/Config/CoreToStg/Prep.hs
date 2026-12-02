@@ -17,16 +17,20 @@ import GHC.Utils.Outputable ( alwaysQualify )
 import GHC.CoreToStg.Prep
 
 initCorePrepConfig :: HscEnv -> IO CorePrepConfig
-initCorePrepConfig = initCorePrepConfigFor False
+initCorePrepConfig = initCorePrepConfigWith False True
 
 -- | Configure CorePrep after the driver has classified the input program or expression.
 -- See Note [CorePrep for retained dependent programs] in GHC.CoreToStg.Prep.
 initCorePrepConfigFor :: Bool -> HscEnv -> IO CorePrepConfig
-initCorePrepConfigFor native hsc_env = do
+initCorePrepConfigFor native = initCorePrepConfigWith native native
+
+initCorePrepConfigWith :: Bool -> Bool -> HscEnv -> IO CorePrepConfig
+initCorePrepConfigWith native check_native hsc_env = do
    let dflags = hsc_dflags hsc_env
    return $ CorePrepConfig
       { cp_catchNonexhaustiveCases = gopt Opt_CatchNonexhaustiveCases dflags
       , cp_allowNativeDependent = native
+      , cp_checkNativeDependent = check_native
       , cp_doCoreLinting = gopt Opt_DoCoreLinting dflags
       , cp_platform  = targetPlatform dflags
       , cp_arityOpts = if not native && gopt Opt_DoCleverArgEtaExpansion dflags
