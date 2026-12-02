@@ -1573,10 +1573,15 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
                            ; pure (idHsWrapper, late_tvs, givens, end_binds, ordered, PrefixCon ann pats', r) }
                    else do { when (any isEqClassPred theta) warnMonoLocalBinds
                            ; given <- newEvVars (substTheta tenv theta)
-                           ; (binds, (pats', (_, _, _, _, r))) <-
+                           ; (binds, (pats', (late_givens, late_tvs, groups, late_binds, r))) <-
                                checkConstraints skol ex_tvs' given $
                                  tcConTyArgs tenv penv ex_ty_args check_rep
-                           ; pure (idHsWrapper, ex_tvs', given, binds, [], PrefixCon ann pats', r) } }
+                           ; let (end_binds, ordered)
+                                   | dataConHasLateEvidence data_con
+                                   = (binds, groups ++ [(length rep_binders, late_binds)])
+                                   | otherwise
+                                   = (binds, [])
+                           ; pure (idHsWrapper, ex_tvs' ++ late_tvs, given ++ late_givens, end_binds, ordered, PrefixCon ann pats', r) } }
             else if null ex_tvs && null eq_spec && null theta
                     && not (isJust index && isNativeIndexedGadtCon data_con)
               -- See Note [Arrows and patterns] and Note [Native indexed branch evidence] in GHC.Core.
@@ -1842,7 +1847,7 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
 
     -- The telescope type binders and predicates after n fields.
     tele_at n = ( [v | ConTeleBndr p v _ <- dataConTeleBndrs data_con, p == n, isTyVar v]
-                , [varType v | ConTeleBndr p v _ <- dataConTeleBndrs data_con, p == n, isCoVar v] )
+                , [varType v | ConTeleBndr p v _ <- dataConTeleBndrs data_con, p == n, not (isTyVar v)] )
 
     tc_rep_field tps mc subst refs pos ((Nothing, arg_ty) : args) (pat : pats)
       = setSrcSpanA (getLoc pat) $

@@ -203,29 +203,37 @@ Proposal #378 does not discuss this topic.
   relevant abstraction. Proposal #378 does not discuss this case. Proposal
   #402 permits "a free order of quantifiers".
 - **Resolution:** A constructor with a `foreach` field can have contexts
-  of `(~)` constraints after its fields, also between fields. The
-  constraints can mention the earlier fields. The worker takes each
-  coercion at its position in the telescope, and a match gives it as a
-  Given after the earlier field patterns.
-- **Reason:** The equality mentions a field, so its evidence must come
-  after that field. The coercions have no runtime representation.
+  of `(~)`, `(~~)`, and ordinary class constraints after its fields, also
+  between fields, and combined with a prefix context or a prefix existential
+  type variable. The constraints can mention the earlier fields and prefix
+  type variables. The worker binds any prefix existentials and prefix
+  dictionaries before the fields, takes each post-field coercion or class
+  dictionary at its position in the telescope, and a match brings each group
+  in as Givens at its position.
+- **Reason:** A post-field constraint can mention a field, so its evidence
+  must come after that field. Coercions have no runtime representation; class
+  dictionaries are ordinary lazy dictionary fields.
 - **Status:** Implemented, together with an existential `forall` after a
   field (Pico's type binders in the telescope; its kind can mention the
   earlier fields). The binder can also be required (`forall b ->`), as
   before the fields: `MkW n Int x` builds a value and `MkW n b x` matches
   one. A type pattern binds an invisible binder at its position, as for an
   ordinary constructor: `MkIx n @t q`, also with a kind signature that
-  mentions a field: `MkIx n @(t :: Tag n) q`. Retained constructor fields
-  also support strictness annotations (`!`), `-XStrictData`, multi-index GADT
-  branches, in-scope retained indices in kind signatures, and `UNPACK` /
+  mentions a field: `MkIx n @(t :: Tag n) q`. Passing a constructed index
+  such as `S Z` to a field whose later type binder has a kind that mentions
+  it works through CorePrep at `-O0` and `-O2` (tests `DependentConTeleC1Run`
+  and `DependentConTeleC1RunO2`). Retained constructor fields also support
+  strictness annotations (`!`), `-XStrictData`, multi-index GADT branches,
+  in-scope retained indices in kind signatures, and `UNPACK` /
   `-funbox-small-strict-fields` on ordinary strict fields
-  (`UnpackRetainedCon`). A class constraint after a field, a type variable
-  bound after a field in the result type, these binders together with a prefix
-  context or a prefix existential, and `UNPACK` on retained `foreach` fields
-  are not supported yet. CorePrep cannot yet pass a constructed index, such as `S Z`, to a
-  field whose later type binder has a kind that mentions it; a variable
-  index works. Template Haskell reifies these constructors in the form of a
-  quote of the same declaration; a strict or unpacked field after a
+  (`UnpackRetainedCon`). Remaining boundaries: a type variable bound after a
+  field cannot occur in the result type (Core `DataAlt` binds universal type
+  parameters before fields; test `RetainedFieldReqForallFail`), implicit
+  parameters and non-class constraint variables are rejected in post-field
+  contexts (test `RetainedFieldTelePredFail`), and `UNPACK` on retained
+  `foreach` fields is not supported yet. Template Haskell reifies these
+  constructors in the form of a quote of the same declaration; a strict or
+  unpacked field after a
   telescope binder is not reified yet.
 
 ### C2. A result index computed from a retained field

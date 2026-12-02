@@ -3000,8 +3000,9 @@ dataConInstPat use_orig fss uniqs mult con inst_tys
     arg_tys
       | use_orig
       , dataConHasLateEvidence con
-      = let co_tele = filter (isCoVar . ctb_var) (dataConTeleBndrs con)
-        in interleaveConTele co_tele (unrestricted . varType . ctb_var) orig_arg_tys
+      = let ev_tele = filter (not . isTyVar . ctb_var) (dataConTeleBndrs con)
+        in map unrestricted theta
+           ++ interleaveConTele ev_tele (unrestricted . varType . ctb_var) orig_arg_tys
            ++ map unrestricted (eqSpecPreds eq_spec)
       | use_orig
       = map unrestricted (eqSpecPreds eq_spec ++ theta) ++ orig_arg_tys

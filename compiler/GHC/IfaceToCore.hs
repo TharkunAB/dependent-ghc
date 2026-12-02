@@ -1401,7 +1401,7 @@ tcIfaceDataCons tycon_name tycon if_cons
                 ; let retained_fields = [field | Just field <- retained_binders]
                 ; eq_spec <- extendIfaceIdEnv retained_fields $ tcIfaceEqSpec spec
                 -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
-                ; unless (null tele || validConTeleBndrs univ_tvs retained_binders tele) $
+                ; unless (null tele || validConTeleBndrs (univ_tvs ++ ex_tvs) retained_binders tele) $
                     failIfM (text "Invalid constructor telescope binders in interface:" <+> ppr dc_name)
                 ; when (not (null arg_binders) && not (null spec)) $
                     do { checkAcyclicIfaceTypes (ppr dc_name)
@@ -1473,7 +1473,7 @@ tcIfaceDataCons tycon_name tycon if_cons
     -- Check only interface syntax here. The parent TyCon is still knot-tied.
     check_retained_shape name wrapper binders args univs users exs spec ctxt tele fields bangs src_bangs
       = unless (binders `equalLength` args
-                && (null tele || (wrapper && null ctxt && null exs && all coercion_bndr tele))
+                && (null tele || (wrapper && all coercion_bndr tele))
                 && hasNoDups names
                 && all type_binder univs && all type_binder exs
                 && all (\(Bndr b _) -> type_binder b) users
@@ -1483,7 +1483,8 @@ tcIfaceDataCons tycon_name tycon if_cons
                 && hasNoDups user_names
                 && valid_result && valid_record
                 && ((null ctxt && null exs)
-                    || ((not wrapper || has_unpack) && null spec && user_names == univ_names ++ ex_names))
+                    || (null spec && (not (null tele)
+                                      || ((not wrapper || has_unpack) && user_names == univ_names ++ ex_names))))
                 && ordinary_data
                 && (null bangs || bangs `equalLength` args)
                 && valid_bangs

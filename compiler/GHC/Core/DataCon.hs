@@ -942,12 +942,13 @@ data ConTeleBndr = ConTeleBndr
   }
 
 -- | Check the binders that follow the fields of a retained constructor.
--- Each binder is a nominal equality coercion or a type variable. The
--- positions do not decrease. The type or kind of a binder can mention the
--- universals, the retained fields before it and the earlier type binders.
+-- Each binder is a nominal equality coercion, a class dictionary, or a type
+-- variable. The positions do not decrease. The type or kind of a binder can
+-- mention the prefix type variables, the retained fields before it, and the
+-- earlier type binders.
 -- See Note [Constructor telescope after the fields].
 validConTeleBndrs :: [TyVar] -> [Maybe Id] -> [ConTeleBndr] -> Bool
-validConTeleBndrs univs arg_binders bndrs
+validConTeleBndrs prefix_tvs arg_binders bndrs
   = not (null arg_binders)
     && and (zipWith (<=) positions (drop 1 positions))
     && and (snd (mapAccumL check [] bndrs))
@@ -959,16 +960,23 @@ validConTeleBndrs univs arg_binders bndrs
     -- Each binder sees the type binders before it.
     check earlier b@(ConTeleBndr _ v _)
       = (if isTyVar v then v : earlier else earlier, valid earlier b)
-    scope_at n earlier = mkVarSet (univs ++ earlier ++ [b | Just b <- take n arg_binders])
+    scope_at n earlier = mkVarSet (prefix_tvs ++ earlier ++ [b | Just b <- take n arg_binders])
     valid earlier (ConTeleBndr after var vis)
       = after >= 0 && after <= length arg_binders
-        && var `notElem` univs && var `notElem` fields
+        && var `notElem` prefix_tvs && var `notElem` fields
         && if isTyVar var
            then (isSpecifiedForAllTyFlag vis || isVisibleForAllTyFlag vis)
                 && tyCoVarsOfType (tyVarKind var) `subVarSet` scope_at after earlier
-           else isCoVar var && isInferredForAllTyFlag vis && case getEqPredTys_maybe (varType var) of
-             Just (Nominal, _, _) -> tyCoVarsOfType (varType var) `subVarSet` scope_at after earlier
-             _ -> False
+           else isInferredForAllTyFlag vis
+                && tyCoVarsOfType (varType var) `subVarSet` scope_at after earlier
+                && if isCoVar var
+                   then case getEqPredTys_maybe (varType var) of
+                          Just (Nominal, _, _) -> True
+                          _                    -> False
+                   else isId var && isManyTy (idMult var)
+                        && case getClassPredTys_maybe (varType var) of
+                             Just (cls, _) -> not (isIPClass cls)
+                             Nothing       -> False
 
 -- | Put each entry after the given number of elements of the list.
 -- The positions do not decrease. See Note [Constructor telescope after the fields].
@@ -1505,8 +1513,8 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs name declared_infix p
     valid_retained_args
       = arg_binders `equalLength` orig_arg_tys
         && all isTyVar ex_tvs && validRetainedConTheta theta && null stupid_theta
-        && (null tele_bndrs || (null ex_tvs && null theta
-                                && validConTeleBndrs univ_tvs arg_binders tele_bndrs))
+        && (null tele_bndrs
+            || validConTeleBndrs (univ_tvs ++ ex_tvs) arg_binders tele_bndrs)
         && (case source_order of
               LegacyConOrder 0 -> null eq_spec || (null ex_tvs && null theta)
               _ -> False)
@@ -1549,7 +1557,8 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs name declared_infix p
         result_subst = mkTvSubstPrs (map eqSpecPair eq_spec)
 
     valid_universals
-      = ((null theta && null ex_tvs) || (null eq_spec && user_tvs == univ_tvs ++ ex_tvs))
+      = ((null theta && null ex_tvs)
+         || (null eq_spec && (user_tvs == univ_tvs ++ ex_tvs || not (null tele_bndrs))))
         && all isTyVar univ_tvs && all isTyVar ex_tvs && all isTyVar user_tvs
         && sizeVarSet univ_set == length univ_tvs
         && sizeVarSet ex_set == length ex_tvs
@@ -1663,6 +1672,8 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs name declared_infix p
       = pprPanic "mkDataConWithTelescope: telescope binders without retained fields" (ppr name)
       | dataConHasLateEvidence con
       = mkInfForAllTys [(unmatchableDataConTy, tv) | tv <- univ_tvs] $
+        mkTyCoInvForAllTys [(unmatchableDataConTy, tv) | tv <- ex_tvs] $
+        mkInvisFunTys theta $
         -- The worker binds a required type binder with a Specified forall.
         -- See Note [Flag cast in data con wrappers].
         let rep_tele = dataConRepTeleBndrs con
@@ -2514,12 +2525,13 @@ dataConHasRetainedResult :: DataCon -> Bool
 dataConHasRetainedResult con
   = not (null (dcOrigArgBinders con)) && not (null (dcEqSpec con))
 
--- | The coercions that the worker takes after source fields: the telescope
--- coercions by position, then the EqSpec. See Note [Constructor telescope after the fields].
+-- | The evidence that the worker takes after source fields: the telescope
+-- coercions and class dictionaries by position, then the EqSpec.
+-- See Note [Constructor telescope after the fields].
 dataConLateEvidence :: DataCon -> ThetaType
 dataConLateEvidence con
   | null (dcOrigArgBinders con) = []
-  | otherwise = [varType v | ConTeleBndr _ v _ <- dcTeleBndrs con, isCoVar v]
+  | otherwise = [varType v | ConTeleBndr _ v _ <- dcTeleBndrs con, not (isTyVar v)]
                 ++ eqSpecPreds (dcEqSpec con)
 
 -- | Does the worker take binders after the source fields?
@@ -2798,42 +2810,47 @@ constructor evidence] in GHC.HsToCore.Match.Constructor.
 
 dcTeleBndrs holds the binders of the worker telescope that follow source
 fields. Each entry records the number of fields before it. The worker binds
-the universals, then the fields and these binders in that order, then the
-coercions of a retained result EqSpec. See Note [Retained constructor result
-equality]. An EqSpec coercion comes last because it is about the result.
-The wrapper supplies the EqSpec coercions. A dcTeleBndrs coercion is an
-argument of the wrapper.
+the universals, then any prefix existentials and prefix theta dictionaries,
+then the fields and these binders in order, then the coercions of a retained
+result EqSpec. See Note [Retained constructor result equality]. An EqSpec
+coercion comes last because it is about the result.
+The wrapper supplies the EqSpec coercions. A dcTeleBndrs coercion or class
+dictionary is an argument of the wrapper.
 
-Each entry is a coercion variable of a nominal equality or a type variable
-(an existential bound after a field; it does not occur in the result). A
-type variable is Specified (forall b.) or Required (forall b ->), as for a
-forall before the fields. The worker binds it with a Specified forall, and
-the wrapper casts a Required one; see Note [Flag cast in data con
-wrappers]. A Required binder counts in dataConVisArity: MkW n Int x
-builds a value and MkW n b x matches one. Its type or kind can mention the universals, the retained
-fields before it and the earlier type variables of the telescope. The
-worker binds a type variable with a forall at its position. The wrapper
-takes it as a type argument there. A case alternative binds it among the
-fields; dataConRepInstPat returns it in its list of field binders. A type
-pattern binds it at its position, as for a forall between the fields of an
-ordinary constructor: MkIx n @t q. Pattern checking splits the type
-patterns off before it lines the patterns up with the fields, and checks
-them after the skolems of their position (GHC.Tc.Gen.Pat). A
-context between fields scopes over the later fields: pattern checking
-brings its Givens in after the earlier field patterns, in one evidence
-group for each position (cpt_ordered_binds), and the Core alternative binds
-the coercion between the fields. The constructor has no other existentials and no
-dcOtherTheta. The coercions have
-no runtime representation.
+Each entry is a coercion variable of a nominal equality, a class dictionary
+Id, or a type variable (an existential bound after a field; it does not occur
+in the result). A type variable is Specified (forall b.) or Required
+(forall b ->), as for a forall before the fields. The worker binds it with a
+Specified forall, and the wrapper casts a Required one; see Note [Flag cast in
+data con wrappers]. A Required binder counts in dataConVisArity: MkW n Int x
+builds a value and MkW n b x matches one. Its type or kind can mention the
+prefix type variables, the retained fields before it, and the earlier type
+variables of the telescope. The worker binds a type variable with a forall at
+its position. The wrapper takes it as a type argument there. A case
+alternative binds it among the fields; dataConRepInstPat returns it in its
+list of field binders. A type pattern binds it at its position, as for a
+forall between the fields of an ordinary constructor: MkIx n @t q. Pattern
+checking splits the type patterns off before it lines the patterns up with the
+fields, and checks them after the skolems of their position (GHC.Tc.Gen.Pat).
+A context between fields scopes over the later fields: pattern checking brings
+its Givens in after the earlier field patterns, in one evidence group for each
+position (cpt_ordered_binds), and the Core alternative binds the evidence
+between the fields. When a constructor also has prefix existentials or prefix
+dcOtherTheta, pattern checking keeps the prefix evidence in cpt_binds and
+places the post-field evidence groups in cpt_ordered_binds; the worker and
+Core alternatives bind the prefix existentials and prefix dictionaries before
+the fields. The coercions have no runtime representation; class dictionaries
+are ordinary lazy dictionary fields.
 
 The user type also binds the primitive equalities (n ~# plus m (S z)), so the
 wrapper passes them on to the worker without unboxing. GHC prints them as
-(~). The source checker accepts only (~) and (~~) in this context. The
-validity check of the constructor takes its user type with the boxed
-equalities of the source (GHC.Tc.TyCl.boxFieldEqualities), because a
-primitive equality is not a valid source constraint. A construction site gets a Wanted
-equality for each binder. A match gets a Given equality for each binder,
-after the field patterns. Promotion is not supported: GHC Proposal #547
+(~). The source checker accepts (~), (~~), and ordinary class constraints
+(excluding implicit parameters) in this context. The validity check of the
+constructor takes its user type with the boxed equalities of the source
+(GHC.Tc.TyCl.boxFieldEqualities), because a primitive equality is not a valid
+source constraint. A construction site gets a Wanted constraint for each
+binder. A match gets a Given constraint for each binder, after the field
+patterns. Promotion is not supported: GHC Proposal #547
 removed constraints in kinds. See Note [No constraints in kinds] in
 GHC.Tc.Validity.
 -}
