@@ -1853,7 +1853,7 @@ getRuleQuantCts wc
       | insolubleWantedCt ct
       = False
       | otherwise
-      = case classifyPredType (ctPred ct) of
+      = case classifyCtEvidence (ctEvidence ct) of
            EqPred {} -> False  -- Note [RULE quantification over equalities]
            _         -> tyCoVarsOfCt ct `disjointVarSet` skol_tvs
 
@@ -1929,7 +1929,7 @@ allPreviouslyQuantifiableEqualities wc = go emptyVarSet wc
     go_simple skol_tvs ct
       | not (tyCoVarsOfCt ct `disjointVarSet` skol_tvs)
       = Nothing
-      | EqPred _ t1 t2 <- classifyPredType (ctPred ct), ok_eq t1 t2
+      | EqPred _ t1 t2 <- classifyCtEvidence (ctEvidence ct), ok_eq t1 t2
       = Just ct
       | otherwise
       = Nothing

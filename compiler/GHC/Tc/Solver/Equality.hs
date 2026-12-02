@@ -2147,20 +2147,18 @@ canEqCast ces rdr_env envs ev eq_rel swapped ty1 co1 ty2 ps_ty2
                        ; can_eq_nc ces_rw rdr_env envs (CtGiven gv) eq_rel ty1 ty1 rhs rhs }
                else case (canEqLHS_maybe ty1, canEqLHS_maybe rhs) of
                  (Just lhs1, _) ->
-                   do { kind_ev <- newGivenEv (mkKindEqLoc ty1 rhs loc)
-                                     (mkNomEqPred k_xi2 k_xi1, evCoercion (mkSymCo (mkKindCo parent)))
-                      ; emitWorkNC [CtGiven kind_ev]
-                      ; let hk = givenCtEvCoercion kind_ev
-                            xi2' = mkCastTy rhs hk
+                   do { (kind_evs, hk) <- splitGivenKindCo (mkKindEqLoc ty1 rhs loc)
+                                            (mkSymCo (mkKindCo parent)) k_xi2 k_xi1
+                      ; emitWorkNC (map CtGiven kind_evs)
+                      ; let xi2' = mkCastTy rhs hk
                       ; gv <- newGivenEv loc (mkEqPred eq_rel ty1 xi2',
                                 evCoercion (parent `mkTransCo` mkGReflRightCo role rhs hk))
                       ; canEqCanLHSHomo (CtGiven gv) eq_rel NotSwapped lhs1 ty1 xi2' xi2' }
                  (Nothing, Just lhs2) ->
-                   do { kind_ev <- newGivenEv (mkKindEqLoc ty1 rhs loc)
-                                     (mkNomEqPred k_xi1 k_xi2, evCoercion (mkKindCo parent))
-                      ; emitWorkNC [CtGiven kind_ev]
-                      ; let hk = givenCtEvCoercion kind_ev
-                            xi1' = mkCastTy ty1 hk
+                   do { (kind_evs, hk) <- splitGivenKindCo (mkKindEqLoc ty1 rhs loc)
+                                            (mkKindCo parent) k_xi1 k_xi2
+                      ; emitWorkNC (map CtGiven kind_evs)
+                      ; let xi1' = mkCastTy ty1 hk
                       ; gv <- newGivenEv loc (mkEqPred eq_rel xi1' rhs,
                                 evCoercion (mkSymCo (mkGReflRightCo role ty1 hk) `mkTransCo` parent))
                       ; canEqCanLHSHomo (CtGiven gv) eq_rel IsSwapped lhs2 rhs xi1' xi1' }
@@ -3042,18 +3040,10 @@ emitSelectorGivens loc selectors
 -- | Bind a projection at its original role after any necessary kind cast.
 -- See Note [Homogeneous selector Givens].
 newSelectorGiven :: CtLoc -> Role -> TcCoercion -> TcType -> TcType -> TcS GivenCtEvidence
-newSelectorGiven loc role co lhs rhs
-  | let k1 = typeKind lhs
-        k2 = typeKind rhs
-  , not (k1 `tcEqType` k2)
-  = do { kind_ev <- newGivenEv (mkKindEqLoc lhs rhs loc)
-                        (mkNomEqPred k2 k1, evCoercion (mkSymCo (mkKindCo co)))
-       ; emitWorkNC [CtGiven kind_ev]
-       ; let kind_co = givenCtEvCoercion kind_ev
-       ; newGivenEv loc (mkEqPredRole role lhs (mkCastTy rhs kind_co),
-                evCoercion (co `mkTransCo` mkGReflRightCo role rhs kind_co)) }
-  | otherwise
-  = newGivenEv loc (mkEqPredRole role lhs rhs, evCoercion co)
+newSelectorGiven loc role co lhs rhs = do
+  (kind_evs, val_ev) <- newHomogeneousGivenEq loc role co lhs rhs
+  unless (null kind_evs) $ emitWorkNC (map CtGiven kind_evs)
+  return val_ev
 
 {- Note [Homogeneous selector Givens]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -3324,12 +3314,10 @@ canEqCanLHSHetero ev eq_rel swapped lhs1 ps_xi1 ki1 xi2 ps_xi2 ki2
       CtGiven (GivenCt { ctev_evar = evar, ctev_loc = loc })
         -> do { let kind_co  = maybeSymCo (flipSwap swapped) $
                                mkKindCo (mkCoVarCo evar)
-                    pred_ty  = mkNomEqPred ki2 ki1
                     kind_loc = mkKindEqLoc xi1 xi2 loc
-              ; kind_var <- newBoundEvVarId pred_ty (evCoercion kind_co)
-              ; let kind_ev = mkGivenEqCt kind_loc kind_var
-              ; emitWorkNC [kind_ev]
-              ; finish emptyCoHoleSet (ctEvCoercion kind_ev) }
+              ; (kind_evs, hom_kind_co) <- splitGivenKindCo kind_loc kind_co ki2 ki1
+              ; emitWorkNC (map CtGiven kind_evs)
+              ; finish emptyCoHoleSet hom_kind_co }
 
       CtWanted (WantedCt { ctev_loc = loc, ctev_rewriters = rws })
          -> do { (unifs, (kind_co, eqs)) <- reportFineGrainUnifications $

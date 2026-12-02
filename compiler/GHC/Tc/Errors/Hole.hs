@@ -1306,7 +1306,7 @@ checkInsolubleM no_givens no_given_dicts wc@(WC { wc_simple = simples })
 
     is_insol_ct :: DynFlags -> Ct -> TcM Bool
     is_insol_ct dflags ct
-      = case classifyPredType (ctPred ct) of
+      = case classifyCtEvidence (ctEvidence ct) of
           ClassPred cls tys
             | no_given_dicts
             , not (isEqualityClass cls)
@@ -1419,7 +1419,7 @@ checkInsoluble :: WantedConstraints -> Bool
 checkInsoluble (WC { wc_simple = simples })
   = any is_insol simples
   where
-    is_insol ct = case classifyPredType (ctPred ct) of
+    is_insol ct = case classifyCtEvidence (ctEvidence ct) of
                     EqPred r t1 t2 -> definitelyNotEqual (eqRelRole r) t1 t2
                     _              -> False
 
