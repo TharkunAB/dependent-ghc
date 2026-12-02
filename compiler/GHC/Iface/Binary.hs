@@ -52,10 +52,13 @@ import GHC.Unit.Module.ModIface
 import GHC.Platform.Profile
 import GHC.Platform
 import GHC.Settings.Constants
-import GHC.Iface.Ext.Fields ( readFieldWith, writeFieldWith, deleteField )
-import GHC.Iface.Syntax (IfaceDecl(..))
-import GHC.Iface.Type (IfaceType(..),
-                       getIfaceType, putIfaceType, ifaceTypeSharedByte)
+import GHC.Iface.Ext.Fields ( readFieldWith, writeFieldWith, deleteField, charTablesField )
+import GHC.Iface.Syntax ( IfaceAxBranch(..), IfaceCharTable(..), IfaceCharTableKind(..)
+                        , IfaceDecl(..) )
+import GHC.Iface.Type ( IfaceAppArgs(..), IfaceForAllTyFlag(..), IfaceTyLit(..), IfaceType(..),
+                        getIfaceType, putIfaceType, ifaceTypeSharedByte )
+import GHC.Types.Var ( ForAllTyFlag(Required) )
+import GHC.Utils.Misc ( lengthAtLeast )
 
 import GHC.Data.FastMutInt
 import GHC.Data.Maybe( orElse )
@@ -67,6 +70,7 @@ import Data.Array.Unsafe
 import Data.Char
 import Data.IORef
 import Data.Map.Strict (Map)
+import qualified Data.Map.Strict as Map
 import Data.Word
 import System.IO.Unsafe
 import Data.Typeable (Typeable)
@@ -192,9 +196,19 @@ getIfaceWithExtFields name_cache bh = do
 
   seekBinReaderRel bh extFields_p_rel
   extFields <- get bh
+  stored_chars <- readFieldWith charTablesField (getWithUserData name_cache) extFields
+  let char_restored_iface = case stored_chars of
+        Nothing -> mod_iface
+        Just entries ->
+          let char_tables = mkOccEnv (entries :: [(OccName, IfaceCharTable)])
+              restore_char (fp, decl@IfaceAxiom{ifName = name, ifAxBranches = []})
+                | Just tbl <- lookupOccEnv char_tables (nameOccName name)
+                = (fp, decl { ifAxBranches = decompressCharAxiom tbl })
+              restore_char other = other
+          in set_mi_decls (map restore_char (mi_decls mod_iface)) mod_iface
   stored <- readFieldWith sourceTableField (getWithUserData name_cache) extFields
   let located_iface = case stored of
-        Nothing -> mod_iface
+        Nothing -> char_restored_iface
         Just entries ->
           let locations = mkOccEnv (entries :: [(OccName, [BinSrcSpan])])
               restore (fp, decl@IfaceAxiom{ifName = name, ifAxBranches = branches})
@@ -204,7 +218,7 @@ getIfaceWithExtFields name_cache bh = do
                         _        -> map unBinSrcSpan locs
                   in (fp, decl { ifAxSourceSpans = spans })
               restore other = other
-          in set_mi_decls (map restore (mi_decls mod_iface)) mod_iface
+          in set_mi_decls (map restore (mi_decls char_restored_iface)) char_restored_iface
   -- Store the 'ModIface' byte array, so that we can avoid serialisation if
   -- the 'ModIface' isn't modified.
   -- See Note [Sharing of ModIface]
@@ -285,12 +299,20 @@ putIfaceWithExtFields traceBinIface compressionLevel bh mod_iface =
   case mi_hi_bytes mod_iface of
     FullIfaceBinHandle Strict.Nothing -> do
       let fields = mi_ext_fields mod_iface
-      fields' <- case sourceTableLocations (mi_decls mod_iface) of
+          (stripped_decls, char_tables) = compressCharAxioms (mi_decls mod_iface)
+          iface_to_write
+            | null char_tables = mod_iface
+            | otherwise        = set_mi_decls stripped_decls mod_iface
+      fields1 <- case sourceTableLocations (mi_decls mod_iface) of
         []   -> pure (deleteField sourceTableField fields)
         locs -> writeFieldWith sourceTableField
                     (\h -> putWithUserData QuietBinIFace NormalCompression h locs) fields
+      fields' <- case char_tables of
+        [] -> pure (deleteField charTablesField fields1)
+        ts -> writeFieldWith charTablesField
+                    (\h -> putWithUserData QuietBinIFace NormalCompression h ts) fields1
       forwardPutRel_ bh (\_ -> put_ bh fields') $
-        putWithUserData traceBinIface compressionLevel bh mod_iface
+        putWithUserData traceBinIface compressionLevel bh iface_to_write
     FullIfaceBinHandle (Strict.Just binData) ->
       putFullBinData bh binData
 
@@ -324,6 +346,135 @@ sourceTableLocations decls =
   where
     compress (s : ss) | all (== s) ss = [BinSrcSpan s]
     compress ss = map BinSrcSpan ss
+
+{- Note [Compact character tables in interfaces]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Large unary character mappings (such as Unicode case-mapping tables with ~1,500
+equations) otherwise serialise ~1,500 full `IfaceAxBranch` ASTs into `mi_decls`,
+consuming ~60 KB per module.
+
+When writing an interface, `compressCharAxioms` detects any `IfaceAxiom` with
+more than 64 literal unary `Char` branches followed by a unary variable default
+branch (and no source proof rules):
+
+* It replaces `ifAxBranches` with `[]` in the written `IfaceAxiom` and stores a
+  compact delta/run-length encoded `IfaceCharTable` in the optional
+  `charTablesField` (`"ghc.char-tables.v1"`) extensible field.
+* `IfaceCharToCharRuns` encodes contiguous code-point runs with a constant
+  delta (`(start, len, delta)`). `IfaceCharToEnumRuns` encodes runs over a
+  palette of up to 64 distinct RHS `IfaceType`s (for `Char -> Bool` or enum
+  mappings).
+* The trailing default branch drops its redundant `ifaxbIncomps` list (which
+  `GHC.IfaceToCore` recomputes in `computeAxiomIncomps` anyway).
+* On read (`getIfaceWithExtFields`), `decompressCharAxiom` restores
+  `ifAxBranches` lazily, so runtime-only importers never allocate the expanded
+  branch list, while nominal type-family equality, forwarding aliases, and
+  `-fno-code` work unchanged.
+-}
+
+-- | Extract compact character tables from large unary Char axioms before
+-- serialising `mi_decls`.
+compressCharAxioms :: [(a, IfaceDecl)] -> ([(a, IfaceDecl)], [(OccName, IfaceCharTable)])
+compressCharAxioms decls = foldr step ([], []) decls
+  where
+    step entry@(fp, decl@IfaceAxiom{ ifName = name
+                                   , ifAxBranches = brs
+                                   , ifAxSourceProofRules = [] }) (ds, ts)
+      | Just tbl <- compressCharAxiom brs
+      = ((fp, decl { ifAxBranches = [] }) : ds, (nameOccName name, tbl) : ts)
+    step entry (ds, ts) = (entry : ds, ts)
+
+-- | Delta/run-length encode a large unary Char closed-family axiom (> 64
+-- literal branches plus one trailing variable default branch).
+compressCharAxiom :: [IfaceAxBranch] -> Maybe IfaceCharTable
+compressCharAxiom brs
+  | lengthAtLeast brs 65
+  , Just (lit_brs, def_br) <- splitLast brs
+  , is_unary_var_default def_br
+  , Just pairs <- traverse extract_char_row lit_brs
+  = let def_clean = def_br { ifaxbIncomps = [] }
+    in case traverse extract_char_rhs pairs of
+         Just char_pairs ->
+           Just (IfaceCharTable (IfaceCharToCharRuns (encode_runs char_pairs)) def_clean)
+         Nothing ->
+           case encode_enum_palette pairs of
+             Just (pal, idx_pairs) ->
+               Just (IfaceCharTable (IfaceCharToEnumRuns pal (encode_runs idx_pairs)) def_clean)
+             Nothing -> Nothing
+  | otherwise = Nothing
+  where
+    splitLast []     = Nothing
+    splitLast [x]    = Just ([], x)
+    splitLast (x:xs) = do { (ys, z) <- splitLast xs; Just (x : ys, z) }
+
+    is_unary_var_default IfaceAxBranch{ ifaxbTyVars = [_]
+                                      , ifaxbEtaTyVars = []
+                                      , ifaxbCoVars = []
+                                      , ifaxbLHS = IA_Arg (IfaceTyVar _) (IfaceForAllTyFlag Required) IA_Nil }
+      = True
+    is_unary_var_default _ = False
+
+    extract_char_row IfaceAxBranch{ ifaxbTyVars = []
+                                  , ifaxbEtaTyVars = []
+                                  , ifaxbCoVars = []
+                                  , ifaxbRoles = []
+                                  , ifaxbIncomps = []
+                                  , ifaxbLHS = IA_Arg (IfaceLitTy (IfaceCharTyLit c)) (IfaceForAllTyFlag Required) IA_Nil
+                                  , ifaxbRHS = rhs }
+      = Just (ord c, rhs)
+    extract_char_row _ = Nothing
+
+    extract_char_rhs (cp, IfaceLitTy (IfaceCharTyLit c_out)) = Just (cp, ord c_out - cp)
+    extract_char_rhs _ = Nothing
+
+    encode_runs :: [(Int, Int)] -> [(Int, Int, Int)]
+    encode_runs [] = []
+    encode_runs ((cp0, val0) : rest) = go cp0 1 val0 rest
+      where
+        go !start !len !val [] = [(start, len, val)]
+        go !start !len !val ((cp, v) : xs)
+          | cp == start + len && v == val = go start (len + 1) val xs
+          | otherwise                     = (start, len, val) : go cp 1 v xs
+
+    encode_enum_palette :: [(Int, IfaceType)] -> Maybe ([IfaceType], [(Int, Int)])
+    encode_enum_palette = go Map.empty [] 0 []
+      where
+        go _ rev_pal _ rev_pairs [] = Just (reverse rev_pal, reverse rev_pairs)
+        go !pal_map rev_pal !next_idx rev_pairs ((cp, rhs) : xs) =
+          case Map.lookup rhs pal_map of
+            Just idx -> go pal_map rev_pal next_idx ((cp, idx) : rev_pairs) xs
+            Nothing
+              | next_idx >= 64 -> Nothing
+              | otherwise ->
+                  go (Map.insert rhs next_idx pal_map)
+                     (rhs : rev_pal)
+                     (next_idx + 1)
+                     ((cp, next_idx) : rev_pairs)
+                     xs
+
+-- | Expand a compact 'IfaceCharTable' back into its ordered 'IfaceAxBranch' list.
+decompressCharAxiom :: IfaceCharTable -> [IfaceAxBranch]
+decompressCharAxiom (IfaceCharTable kind def_br) = lit_branches ++ [def_br]
+  where
+    mk_br !cp rhs = IfaceAxBranch
+      { ifaxbTyVars    = []
+      , ifaxbEtaTyVars = []
+      , ifaxbCoVars    = []
+      , ifaxbLHS       = IA_Arg (IfaceLitTy (IfaceCharTyLit (chr cp))) (IfaceForAllTyFlag Required) IA_Nil
+      , ifaxbRoles     = []
+      , ifaxbRHS       = rhs
+      , ifaxbIncomps   = []
+      }
+    lit_branches = case kind of
+      IfaceCharToCharRuns runs ->
+        [ mk_br cp (IfaceLitTy (IfaceCharTyLit (chr (cp + delta))))
+        | (start, len, delta) <- runs
+        , cp <- [start .. start + len - 1] ]
+      IfaceCharToEnumRuns pal runs ->
+        let pal_arr = listArray (0, length pal - 1) pal
+        in [ mk_br cp (pal_arr ! idx)
+           | (start, len, idx) <- runs
+           , cp <- [start .. start + len - 1] ]
 
 -- | Put a piece of data with an initialised `UserData` field. This
 -- is necessary if you want to serialise Names or FastStrings.

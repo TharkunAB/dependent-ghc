@@ -72,10 +72,11 @@ import qualified GHC.Data.List.Infinite as Inf
 
 import Control.Monad
 import Data.Char ( ord )
-import Data.List ( mapAccumL )
-import Data.Array ( Array, assocs, bounds )
+import Data.IntMap.Strict ( IntMap )
 import qualified Data.IntMap.Strict as IntMap
 import qualified Data.Map.Strict as Map
+import Data.List ( mapAccumL )
+import Data.Array ( Array, assocs, bounds )
 
 {-
 ************************************************************************
@@ -678,7 +679,18 @@ computeAxiomIncomps :: [CoAxBranch] -> [CoAxBranch]
 -- `cab_incomps` and `cab_overlaps` fields, and computes those fields
 -- properly from the list of branches.
 -- See Note [Storing compatibility] in GHC.Core.Coercion.Axiom
+-- See Note [Indexed dispatch for large Char axioms]
 computeAxiomIncomps branches
+  | Just (lit_brs, mb_def) <- splitDistinctCharBranches branches
+  = let clean_lits = [ br { cab_overlaps = [], cab_incomps = [] } | br <- lit_brs ]
+    in case mb_def of
+         Nothing -> clean_lits
+         Just def_br ->
+           let rev_lits = reverse clean_lits
+               incomps  = [ br | br <- rev_lits, compareBranches def_br br == BC_Incompat ]
+               def_br'  = def_br { cab_overlaps = rev_lits, cab_incomps = incomps }
+           in clean_lits ++ [def_br']
+  | otherwise
   = snd (mapAccumL go [] branches)
   where
     go :: [CoAxBranch] -> CoAxBranch -> ([CoAxBranch], CoAxBranch)
@@ -803,6 +815,7 @@ mkBranchedCoAxiom role ax_name fam_tc branches
             , co_ax_tc       = fam_tc
             , co_ax_role     = role
             , co_ax_source_proof_rules = []
+            , co_ax_char_index = buildCharAxiomIndex branches
             , co_ax_implicit = False
             , co_ax_branches = manyBranchesWithLookup mkClosedBranchLookup
                                                       (computeAxiomIncomps branches) }
@@ -818,6 +831,7 @@ mkUnbranchedCoAxiom ax_name fam_tc branch
             , co_ax_tc       = fam_tc
             , co_ax_role     = Nominal
             , co_ax_source_proof_rules = []
+            , co_ax_char_index = Nothing
             , co_ax_implicit = False
             , co_ax_branches = unbranched (noAxiomIncomps branch) }
                                -- noAxiomIncomps: see (SC1) in
@@ -836,6 +850,7 @@ mkSingleCoAxiom role ax_name tvs eta_tvs cvs fam_tc lhs_tys rhs_ty
             , co_ax_tc       = fam_tc
             , co_ax_role     = role
             , co_ax_source_proof_rules = []
+            , co_ax_char_index = Nothing
             , co_ax_implicit = False
             , co_ax_branches = unbranched (noAxiomIncomps branch) }
                                -- noAxiomIncomps: see (SC1) in
@@ -855,6 +870,7 @@ mkNewTypeCoAxiom name tycon tvs roles rhs_ty
   = CoAxiom { co_ax_unique   = nameUnique name
             , co_ax_name     = name
             , co_ax_source_proof_rules = []
+            , co_ax_char_index = Nothing
             , co_ax_implicit = True  -- See Note [Implicit axioms] in GHC.Core.TyCon
             , co_ax_role     = Representational
             , co_ax_tc       = tycon
@@ -864,6 +880,70 @@ mkNewTypeCoAxiom name tycon tvs roles rhs_ty
   where
     branch = mkCoAxBranch tvs [] [] (mkTyVarTys tvs) rhs_ty
                           roles (getSrcSpan name)
+
+{- Note [Indexed dispatch for large Char axioms]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Unary character closed families (such as Unicode simple case mappings with
+~1,500 branches) consist of distinct `Char` literal equations followed by an
+optional unary variable default equation.
+
+* `computeAxiomIncomps` uses `splitDistinctCharBranches` to avoid an O(B^2)
+  all-pairs compatibility check (every distinct `Char` literal branch is apart
+  from all other literal branches, so `cab_overlaps = []` and `cab_incomps = []`
+  in O(B)).
+* `mkBranchedCoAxiom` attaches a lazy `IntMap BranchIndex` (`co_ax_char_index`)
+  when a distinct unary `Char` axiom has more than 16 branches.
+* `chooseBranch` dispatches concrete `Char` literal arguments in O(1) via
+  `IntMap.lookup` (falling back to the trailing default branch index when the
+  character is absent from the map, because every preceding branch matches a
+  different `Char` literal and is therefore apart). Non-literal arguments fall
+  through to `findBranch`.
+-}
+
+-- | Recognise a closed axiom whose branches are > 16 distinct unary Char
+-- literal equations followed by an optional unary variable default equation.
+splitDistinctCharBranches :: [CoAxBranch] -> Maybe ([CoAxBranch], Maybe CoAxBranch)
+splitDistinctCharBranches brs
+  | lengthAtLeast brs 17 = go IntMap.empty [] brs
+  | otherwise            = Nothing
+  where
+    go _ _ [] = Nothing
+    go seen rev_lits [last_br]
+      | Just cp <- unaryCharLitBranch last_br
+      , IntMap.notMember cp seen
+      = Just (reverse (last_br : rev_lits), Nothing)
+      | isUnaryVarDefaultBranch last_br
+      , not (null rev_lits)
+      = Just (reverse rev_lits, Just last_br)
+      | otherwise
+      = Nothing
+    go seen rev_lits (br : rest)
+      | Just cp <- unaryCharLitBranch br
+      , IntMap.notMember cp seen
+      = go (IntMap.insert cp () seen) (br : rev_lits) rest
+      | otherwise
+      = Nothing
+
+unaryCharLitBranch :: CoAxBranch -> Maybe Int
+unaryCharLitBranch CoAxBranch{ cab_tvs = [], cab_cvs = [], cab_lhs = [LitTy (CharTyLit c)] }
+  = Just (ord c)
+unaryCharLitBranch _ = Nothing
+
+isUnaryVarDefaultBranch :: CoAxBranch -> Bool
+isUnaryVarDefaultBranch CoAxBranch{ cab_tvs = [tv], cab_cvs = [], cab_lhs = [TyVarTy tv'] }
+  = tv == tv'
+isUnaryVarDefaultBranch _ = False
+
+-- | Build the lazy O(1) dispatch table for a large distinct unary Char axiom.
+buildCharAxiomIndex :: [CoAxBranch] -> Maybe (IntMap BranchIndex, Maybe BranchIndex)
+buildCharAxiomIndex brs = do
+  (lit_brs, mb_def) <- splitDistinctCharBranches brs
+  let char_map = IntMap.fromList
+        [ (cp, idx)
+        | (idx, br) <- zip [0 :: BranchIndex ..] lit_brs
+        , Just cp <- [unaryCharLitBranch br] ]
+      mb_def_idx = length lit_brs <$ mb_def
+  Just (char_map, mb_def_idx)
 
 {-
 ************************************************************************
@@ -1306,7 +1386,16 @@ chooseBranch axiom tys
              (target_tys, extra_tys) = splitAt num_pats tys
              branches = coAxiomBranches axiom
        ; (ind, inst_tys, inst_cos, arg_cos)
-           <- findBranch (coAxiomTyCon axiom) branches target_tys
+           <- case (co_ax_char_index axiom, target_tys) of
+                -- See Note [Indexed dispatch for large Char axioms]
+                (Just (char_map, mb_def_idx), [target_ty])
+                  | Just c <- isCharLitTy target_ty ->
+                      case IntMap.lookup (ord c) char_map of
+                        Just idx -> Just (idx, [], [], Nothing)
+                        Nothing  -> case mb_def_idx of
+                          Just def_idx -> Just (def_idx, [target_ty], [], Nothing)
+                          Nothing      -> Nothing
+                _ -> findBranch (coAxiomTyCon axiom) branches target_tys
        ; guard (isNothing arg_cos || null extra_tys)
        ; return (ind, inst_tys `chkAppend` extra_tys, inst_cos, arg_cos) }
 

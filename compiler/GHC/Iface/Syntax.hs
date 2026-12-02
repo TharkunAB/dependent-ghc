@@ -15,7 +15,7 @@ module GHC.Iface.Syntax (
         IfaceExpr(..), IfaceIndexedConShape(..), IfaceAlt(..), IfaceLetBndr(..), IfaceBinding,
         IfaceBindingX(..), IfaceMaybeRhs(..), IfaceConAlt(..),
         IfaceIdInfo, IfaceIdDetails(..), IfaceSourceProofRule, IfaceUnfolding(..), IfGuidance(..),
-        IfaceTypeEvalBodies(..),
+        IfaceTypeEvalBodies(..), IfaceCharTable(..), IfaceCharTableKind(..),
         IfaceInfoItem(..), IfaceRule(..), IfaceRuleKind(..), ifRuleAuto, hasIfacePackageExpr, isLexicalPackageRule, IfaceAnnotation(..), IfaceAnnTarget,
         IfaceWarnings(..), IfaceWarningTxt(..), IfaceStringLiteral(..),
         IfaceDefault(..), IfaceClsInst(..), IfaceFamInst(..), IfaceTickish(..),
@@ -647,6 +647,37 @@ data IfaceTypeEvalBodies = IfaceTypeEvalBodies
 instance Binary IfaceTypeEvalBodies where
   put_ bh (IfaceTypeEvalBodies bodies dfuns) = put_ bh bodies >> put_ bh dfuns
   get bh = IfaceTypeEvalBodies <$> get bh <*> get bh
+
+-- | Compact delta/run-length encoded representation of a large unary Char
+-- closed type-family axiom, stored in the optional @ghc.char-tables.v1@
+-- interface field.
+-- See Note [Compact character tables in interfaces] in GHC.Iface.Binary.
+data IfaceCharTable = IfaceCharTable
+  { ict_kind    :: IfaceCharTableKind
+  , ict_default :: IfaceAxBranch
+  }
+
+data IfaceCharTableKind
+  = IfaceCharToCharRuns [(Int, Int, Int)]
+      -- ^ @(startCodePoint, runLength, delta)@ where code point @c@ in
+      --   @[start .. start + len - 1]@ maps to @chr (c + delta)@.
+  | IfaceCharToEnumRuns [IfaceType] [(Int, Int, Int)]
+      -- ^ Distinct RHS palette plus @(startCodePoint, runLength, paletteIdx)@.
+
+instance Binary IfaceCharTable where
+  put_ bh (IfaceCharTable k def) = put_ bh k >> put_ bh def
+  get bh = IfaceCharTable <$> get bh <*> get bh
+
+instance Binary IfaceCharTableKind where
+  put_ bh (IfaceCharToCharRuns runs)     = putByte bh 0 >> put_ bh runs
+  put_ bh (IfaceCharToEnumRuns pal runs) = putByte bh 1 >> put_ bh pal >> put_ bh runs
+  get bh = do
+    tag <- getByte bh
+    case tag of
+      0 -> IfaceCharToCharRuns <$> get bh
+      1 -> IfaceCharToEnumRuns <$> get bh <*> get bh
+      _ -> pprPanic "Binary.get(IfaceCharTableKind): Invalid tag"
+                    (ppr (fromIntegral tag :: Int))
 
 -- We only serialise the IdDetails of top-level Ids, and even then
 -- we only need a very limited selection.  Notably, none of the
