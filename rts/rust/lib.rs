@@ -56,6 +56,8 @@ mod symbol_info;
 mod suspended_calls;
 mod sweep;
 mod thread_label;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod timer;
 #[cfg(unix)]
 mod tty;
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
