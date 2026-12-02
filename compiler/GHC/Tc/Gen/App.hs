@@ -6083,53 +6083,66 @@ tcRetainedValueOperand resolve resolve_scoped_arg domain arg@(L loc original)
   = setSrcSpanA head_loc $ do
       mb_sel <- tcLookupIdMaybe name
       case mb_sel of
-        Just sel | Just cls <- isClassOpId_maybe sel -> do
-          let unchecked :: TcM a
-              unchecked = failWithTc (TcRnRetainedQuantificationError (RetainedUncheckedSourceCall name))
-          scoped <- tcScopedClassOperand domain arg
-          case scoped of
-            Just (selector, insts, operand_ty, dict_expr, index, operand) -> do
-              (_, checked_operand) <- tcScalingUsage ManyTy (resolve_scoped_arg operand_ty operand)
-              let wrapper = mkWpEvApps [EvExpr dict_expr] <.> mkWpTyApps insts
-                  method  = noLocA (mkHsWrap wrapper (mkHsVar (noLocA selector)))
-                  call_tc = mkHsApps method [checked_operand]
-              pure (Core.mkApps (Core.Var selector) (map Core.Type insts ++ [dict_expr, Core.Var index]),
-                    L loc (unLoc call_tc))
-            Nothing -> do
-              case tcSplitSigmaTy (varType sel) of
-                ([(_, tv)], [theta], rho)
-                  | let (_, _, result) = splitFunTys rho
-                  , result `tcEqType` mkTyVarTy tv
-                  , theta `tcEqType` mkClassPred cls [mkTyVarTy tv]
-                  , noFreeVarsOfType domain, typeKind domain `tcEqType` tyVarKind tv -> return ()
-                _ -> unchecked
-              case type_args of
-                [] -> return ()
-                [ty] -> do
-                  (supplied, _) <- tcVTA (idConcreteTvs sel) (varType sel) Nothing ty
-                  unless (supplied `tcEqType` domain) unchecked
-                _ -> unchecked
-              dfun <- tcRetainedDFun name sel cls domain >>= maybe unchecked return
-              platform <- getPlatform
-              case args of
-                [operand]
-                  | Just (zero, successor) <- sourceLiteralCons_maybe dfun sel
-                  , HsOverLit _ (OverLit OverLitRn{ol_rebindable = False} literal)
-                      <- unLoc (stripParensLHsExpr operand)
-                  , Just (HsLit _ (XLit (HsInteger _ n _)))
-                      <- shortCutLit platform literal integerTy
-                  , n >= 0
-                  -> do { (core, generated) <- buildRetainedNumeral dfun sel zero successor n
-                        ; return (core, L loc (XExpr (ExpandedThingTc (HSE (ExprCtxt original) generated)))) }
-                _ -> do
-                  target_name <- maybe unchecked return (sourceMethodTarget_maybe dfun sel)
-                  target <- tcLookupIdMaybe target_name >>= maybe unchecked return
-                  unless (varType target `tcEqType` classMethodInstTy sel [domain]) unchecked
-                  let target_head = L head_loc (HsVar noExtField (fmap (const (noUserRdr target_name)) lname))
-                  (core, checked_call) <- resolve (mkHsApps target_head args)
-                  recordSourceMethodUse dfun sel target
-                  wantRetainedMethod sel dfun
-                  return (core, L loc (XExpr (ExpandedThingTc (HSE (ExprCtxt original) checked_call))))
+        Just sel | Just cls <- isClassOpId_maybe sel ->
+          -- Under -XNegativeLiterals, GHC parses -0.0 as (negate 0.0) so
+          -- fromRational does not discard the negative-zero sign bit.
+          case args of
+            [operand]
+              | null type_args
+              , cls `hasKey` numClassKey
+              , nameOccName name == negateClassOpOcc
+              , domain `tcEqType` doubleTy || domain `tcEqType` floatTy
+              , HsOverLit _ (OverLit OverLitRn{ol_from_fun = L _ from} (HsFractional fl))
+                  <- unLoc (stripParensLHsExpr operand)
+              -> do { (core, generated) <- tcRetainedFractional domain from (negateFractionalLit fl)
+                    ; return (core, L loc (XExpr (ExpandedThingTc (HSE (ExprCtxt original) generated)))) }
+            _ -> do
+              let unchecked :: TcM a
+                  unchecked = failWithTc (TcRnRetainedQuantificationError (RetainedUncheckedSourceCall name))
+              scoped <- tcScopedClassOperand domain arg
+              case scoped of
+                Just (selector, insts, operand_ty, dict_expr, index, operand) -> do
+                  (_, checked_operand) <- tcScalingUsage ManyTy (resolve_scoped_arg operand_ty operand)
+                  let wrapper = mkWpEvApps [EvExpr dict_expr] <.> mkWpTyApps insts
+                      method  = noLocA (mkHsWrap wrapper (mkHsVar (noLocA selector)))
+                      call_tc = mkHsApps method [checked_operand]
+                  pure (Core.mkApps (Core.Var selector) (map Core.Type insts ++ [dict_expr, Core.Var index]),
+                        L loc (unLoc call_tc))
+                Nothing -> do
+                  case tcSplitSigmaTy (varType sel) of
+                    ([(_, tv)], [theta], rho)
+                      | let (_, _, result) = splitFunTys rho
+                      , result `tcEqType` mkTyVarTy tv
+                      , theta `tcEqType` mkClassPred cls [mkTyVarTy tv]
+                      , noFreeVarsOfType domain, typeKind domain `tcEqType` tyVarKind tv -> return ()
+                    _ -> unchecked
+                  case type_args of
+                    [] -> return ()
+                    [ty] -> do
+                      (supplied, _) <- tcVTA (idConcreteTvs sel) (varType sel) Nothing ty
+                      unless (supplied `tcEqType` domain) unchecked
+                    _ -> unchecked
+                  dfun <- tcRetainedDFun name sel cls domain >>= maybe unchecked return
+                  platform <- getPlatform
+                  case args of
+                    [operand]
+                      | Just (zero, successor) <- sourceLiteralCons_maybe dfun sel
+                      , HsOverLit _ (OverLit OverLitRn{ol_rebindable = False} literal)
+                          <- unLoc (stripParensLHsExpr operand)
+                      , Just (HsLit _ (XLit (HsInteger _ n _)))
+                          <- shortCutLit platform literal integerTy
+                      , n >= 0
+                      -> do { (core, generated) <- buildRetainedNumeral dfun sel zero successor n
+                            ; return (core, L loc (XExpr (ExpandedThingTc (HSE (ExprCtxt original) generated)))) }
+                    _ -> do
+                      target_name <- maybe unchecked return (sourceMethodTarget_maybe dfun sel)
+                      target <- tcLookupIdMaybe target_name >>= maybe unchecked return
+                      unless (varType target `tcEqType` classMethodInstTy sel [domain]) unchecked
+                      let target_head = L head_loc (HsVar noExtField (fmap (const (noUserRdr target_name)) lname))
+                      (core, checked_call) <- resolve (mkHsApps target_head args)
+                      recordSourceMethodUse dfun sel target
+                      wantRetainedMethod sel dfun
+                      return (core, L loc (XExpr (ExpandedThingTc (HSE (ExprCtxt original) checked_call))))
         _ -> ordinary
   | otherwise = ordinary
   where
