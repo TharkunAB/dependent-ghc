@@ -274,8 +274,11 @@ Proposal #378 does not discuss this topic.
   - `let`-bound dot receivers must be non-cyclic.
   - Custom user `HasField` instances keep precedence over dependent selector
     rewriting.
-  - `UNPACK` pragmas on ordinary strict fields of retained constructors work
-    (`UnpackRetainedCon`); `UNPACK` on retained `foreach` fields stays open
+  - `UNPACK` pragmas work on ordinary strict fields of positional retained
+    constructors when the unpacked worker representation contains no
+    equality or coercion fields (`UnpackRetainedCon`, `UnpackEqRetained`).
+    Ordinary strict fields of dependent records, retained `foreach` fields,
+    and equality-bearing strict fields such as `!(a :~: b)` stay boxed
     (strictness `!` and `-XStrictData` work; see C1).
 - **Status:** Implemented (tests `RoadmapDependentSums`,
   `RoadmapDependentSumsBrokenLetDot`, `RoadmapDependentSumsBrokenNestedDot`,

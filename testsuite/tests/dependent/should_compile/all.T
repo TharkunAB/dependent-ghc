@@ -443,3 +443,7 @@ test('DependentPromotedLiterals',
 test('DependentPromoteRetainedTele',
      [extra_files(['DependentPromoteRetainedTeleLib.hs'])],
      multimod_compile, ['DependentPromoteRetainedTele', '-v0 -O2 -dcore-lint'])
+test('UnpackEqRetained', [only_ways(['normal'])], compile, ['-O1 -dcore-lint'])
+test('UnpackEqRetainedO2',
+     [only_ways(['normal']), extra_files(['UnpackEqRetained.hs'])],
+     multimod_compile, ['UnpackEqRetained', '-v0 -O2 -dcore-lint'])

@@ -37,7 +37,7 @@ import GHC.Core.Type
 import GHC.Core.Multiplicity
 import GHC.Core.TyCo.Rep
 import GHC.Core.FamInstEnv
-import GHC.Core.Predicate( isUnaryClass )
+import GHC.Core.Predicate( isEqPrimPred, isUnaryClass )
 import GHC.Core.Coercion
 import GHC.Core.Reduction
 import GHC.Core.Make
@@ -985,8 +985,13 @@ mkDataConRep platform dc_bang_opts fam_envs wrap_name data_con
                                               , bang_opt_unbox_strict = False }
                     strip_unpack (HsSrcBang st _ str) = HsSrcBang st NoSrcUnpack str
                     field_bang mb arg_ty src_bang
-                      | canUnpackRetainedField tele (dataConFieldLabels data_con) mb (scaledThing arg_ty)
-                      = dataConSrcToImplBang platform bang_opts fam_envs arg_ty src_bang
+                      | canUnpackRetainedField tycon tele (dataConFieldLabels data_con) mb (scaledThing arg_ty)
+                      = case dataConSrcToImplBang platform bang_opts fam_envs arg_ty src_bang of
+                          ibang@(HsUnpack {})
+                            | any (isEqPrimPred . scaledThing . fst)
+                                  (fst (dataConArgRep platform arg_ty ibang))
+                            -> dataConSrcToImplBang platform no_unbox_opts fam_envs arg_ty (strip_unpack src_bang)
+                          ibang -> ibang
                       | otherwise
                       = dataConSrcToImplBang platform no_unbox_opts fam_envs arg_ty (strip_unpack src_bang)
                 in zipWith3 field_bang (dataConRepArgBinders data_con) orig_arg_tys orig_bangs
