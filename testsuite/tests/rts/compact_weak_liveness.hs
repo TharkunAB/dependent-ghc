@@ -32,9 +32,20 @@ prepareCompact = do
   stable <- newStablePtr compacted
   pure (stable, (weak, name))
 
+{-# NOINLINE prepareInterior #-}
+prepareInterior :: IO (StablePtr [Int], Observation)
+prepareInterior = do
+  compacted <- compact (replicate 90000 (7 :: Int))
+  replicateM_ 2 performBlockingMajorGC
+  key <- evaluate (drop 60000 (getCompact compacted))
+  weak <- mkWeakPtr key Nothing
+  name <- makeStableName key
+  stable <- newStablePtr key
+  pure (stable, (weak, name))
+
 observe :: String -> [Int] -> Observation -> IO ()
-observe label root (weak, name) = do
-  key <- evaluate (drop 60000 root)
+observe label key0 (weak, name) = do
+  key <- evaluate key0
   weakValue <- deRefWeak weak
   nameAfter <- makeStableName key
   putStrLn (label ++ " weak=" ++ show (maybe False (const True) weakValue) ++
@@ -46,10 +57,15 @@ main = do
   (plain, plainObservation) <- preparePlain
   replicateM_ 2 performBlockingMajorGC
   plainRoot <- deRefStablePtr plain
-  observe "PLAIN" plainRoot plainObservation
+  observe "PLAIN" (drop 60000 plainRoot) plainObservation
   freeStablePtr plain
   (compacted, compactObservation) <- prepareCompact
   replicateM_ 2 performBlockingMajorGC
   compactRoot <- deRefStablePtr compacted
-  observe "COMPACT" (getCompact compactRoot) compactObservation
+  observe "COMPACT" (drop 60000 (getCompact compactRoot)) compactObservation
   freeStablePtr compacted
+  (interior, interiorObservation) <- prepareInterior
+  replicateM_ 2 performBlockingMajorGC
+  interiorRoot <- deRefStablePtr interior
+  observe "INTERIOR" interiorRoot interiorObservation
+  freeStablePtr interior

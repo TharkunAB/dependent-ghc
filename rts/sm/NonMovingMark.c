@@ -1392,13 +1392,16 @@ mark_closure (MarkQueue *queue, const StgClosure *p0, StgClosure **origin)
         if (flags & BF_COMPACT) {
             StgCompactNFData *str = objectGetCompact((StgClosure*)p);
             bd = Bdescr((P_)str);
+            // The owner holds the sweep and mark flags. See Note
+            // [Compact region liveness] in GCAux.c.
+            const uint16_t owner_flags = block_get_flags(bd);
 
-            if (! (flags & BF_NONMOVING_SWEEPING)) {
+            if (! (owner_flags & BF_NONMOVING_SWEEPING)) {
                 // Not in the snapshot
                 return;
             }
 
-            if (! (flags & BF_MARKED)) {
+            if (! (owner_flags & BF_MARKED)) {
                 dbl_link_remove(bd, &nonmoving_compact_objects);
                 dbl_link_onto(bd, &nonmoving_marked_compact_objects);
                 StgWord blocks = str->totalW / BLOCK_SIZE_W;
