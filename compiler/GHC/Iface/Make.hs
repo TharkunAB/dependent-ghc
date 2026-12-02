@@ -36,7 +36,7 @@ import GHC.Driver.Errors ( printOrThrowDiagnostics )
 import GHC.Driver.Errors.Types ( GhcMessage(GhcTcRnMessage) )
 import GHC.Driver.Config.Diagnostic ( initDiagOpts, initPrintConfig )
 import GHC.Iface.Env ( lookupNameCache )
-import GHC.Core.TyCon ( tyConName )
+import GHC.Core.TyCon ( tyConName, isAlgTyCon, isClassTyCon, isNewTyCon, tyConDataCons )
 import GHC.Utils.Error ( mkMsgEnvelope )
 import GHC.Types.Error ( mkMessages )
 import GHC.Data.Bag ( listToBag )
@@ -53,19 +53,23 @@ import GHC.CoreToIface
 
 import GHC.Core
 import GHC.Core.Class
+import GHC.Core.Coercion (coercionSize)
 import GHC.Core.Coercion.Axiom
-import GHC.Core.DataCon (classDataCon)
+import GHC.Core.DataCon (classDataCon, dataConRepArgTys, dataConExTyCoVars)
 import GHC.Core.Dependent (hasExistentialExpr, hasNativeDepFunType, hasNativeDependentProgram, hasRetainedRuleHead)
 import GHC.Core.FVs (exprSomeFreeVars)
 import GHC.Core.InstEnv
 import GHC.Core.FamInstEnv
 import GHC.Core.Ppr
-import GHC.Core.Predicate (classMethodInstTy, getClassPredTys_maybe)
+import GHC.Core.Predicate (classMethodInstTy, getClassPredTys_maybe, isCoVarType)
 import GHC.Core.RoughMap ( RoughMatchTc(..) )
+import GHC.Core.TyCo.Rep (Type(ForAllTy, FunTy, DepFunTy, DepDictTy), scaledThing)
 import GHC.Core.Type (splitTyConApp_maybe)
 import GHC.Core.Utils (exprWeightExceeds)
 
-import GHC.Builtin.KnownKeys (ioTyConKey)
+import GHC.Builtin.KnownKeys (ioTyConKey, trTyConTyConKey)
+import GHC.Builtin.KnownOccs (kindRepTyConOcc, trModuleTyConOcc)
+import GHC.Builtin.Modules (gHC_TYPES)
 
 import GHC.Driver.Config.HsToCore.Usage
 import GHC.Driver.Env
@@ -77,7 +81,7 @@ import GHC.Types.Id
 import GHC.Types.Id.Info (IdDetails(UninterpTableId, WithheldBodyId), vanillaIdInfo)
 import GHC.Types.Unique (hasKey)
 import GHC.Types.Unique.Set (nonDetEltsUniqSet)
-import GHC.Types.Var ( VarBndr(..) )
+import GHC.Types.Var ( VarBndr(..), isCoVar )
 import GHC.Types.Var.Env ( lookupVarEnv, mkVarEnv )
 import GHC.Types.Var.Set ( elemVarSet, emptyVarSet
                            , isEmptyVarSet, minusVarSet
@@ -1025,6 +1029,7 @@ mkTypeEvalBodies dflags semantic_mod withheld_set type_env local_iface_occs decl
                     , isExternalName (idName w)
                     , local_ext_ok (idName w)
                     , not (is_withheld w)
+                    , not (is_proof_only_res_ty (idType w))
                     , idType w `tcEqType` classMethodInstTy sel [domain] ]
             pairs   = [(s, idName w) | (s, w) <- valid]
             workers = map snd valid
@@ -1054,6 +1059,62 @@ mkTypeEvalBodies dflags semantic_mod withheld_set type_env local_iface_occs decl
         (_, _, rho) = tcSplitSigmaTy ty
         (_, _, res) = tcSplitFunTys rho
 
+    -- Compiler-generated Typeable descriptors ($tc*, $trModule, $krep*) are
+    -- never evaluated in source types.
+    is_typeable_ty :: Type -> Bool
+    is_typeable_ty ty = case splitTyConApp_maybe res of
+      Just (tc, _) ->
+        tc `hasKey` trTyConTyConKey
+        || (nameModule_maybe (tyConName tc) == Just gHC_TYPES
+            && (getOccName tc == trModuleTyConOcc
+                || getOccName tc == kindRepTyConOcc))
+      Nothing -> False
+      where
+        (_, _, rho) = tcSplitSigmaTy ty
+        (_, _, res) = tcSplitFunTys rho
+
+    -- Proof-only equality witnesses such as (:~:), (:~~:), or Eq# carry only
+    -- coercion fields and are not useful for type-level evaluation.
+    is_proof_only_res_ty :: Type -> Bool
+    is_proof_only_res_ty ty = case splitTyConApp_maybe (peel_res ty) of
+      Just (tc, _)
+        | isAlgTyCon tc, not (isClassTyCon tc), not (isNewTyCon tc)
+        , [dc] <- tyConDataCons tc
+        , let rep_args = dataConRepArgTys dc
+        -> all (isCoVarType . scaledThing) rep_args
+           && (any isCoVar (dataConExTyCoVars dc) || not (null rep_args))
+      _ -> False
+      where
+        peel_res t = case coreView t of
+          Just t' -> peel_res t'
+          Nothing -> case t of
+            ForAllTy _ _ res  -> peel_res res
+            FunTy _ _ _ _ res -> peel_res res
+            DepFunTy _ _ res  -> peel_res res
+            DepDictTy _ res   -> peel_res res
+            _                 -> t
+
+    -- Short-circuit check for coercion-heavy proof bodies, mirroring the
+    -- auto-unfolding cap in GHC.Iface.Tidy.
+    expr_coercion_size_exceeds :: Int -> CoreExpr -> Bool
+    expr_coercion_size_exceeds limit expr0 = go 0 expr0 > limit
+      where
+        go !acc _ | acc > limit = acc
+        go !acc e = case e of
+          Var _          -> acc
+          Lit _          -> acc
+          Type _         -> acc
+          Coercion co    -> acc + coercionSize co
+          App f a        -> go (go acc f) a
+          Lam _ b        -> go acc b
+          Cast x co      -> go (acc + coercionSize co) x
+          Tick _ x       -> go acc x
+          Pack _ _ x     -> go acc x
+          Unpack _ _ s b -> go (go acc s) b
+          Let (NonRec _ r) b -> go (go acc r) b
+          Let (Rec prs) b    -> go (foldl' (\a (_, r) -> go a r) acc prs) b
+          Case s _ _ as      -> foldl' (\a (Alt _ _ r) -> go a r) (go acc s) as
+
     dfun_entry_occs :: OccSet
     dfun_entry_occs = mkOccSet [occ | (occ, _, _) <- dfun_entries]
 
@@ -1080,6 +1141,8 @@ mkTypeEvalBodies dflags semantic_mod withheld_set type_env local_iface_occs decl
       , isNothing (sourceTableId_maybe v)
       , not (hasNativeDepFunType (idType v))
       , not (is_io_ty (idType v))
+      , not (is_typeable_ty (idType v))
+      , not (is_proof_only_res_ty (idType v))
       , let is_const = not eval_dfun && isJust (openTypeConstantSignature False v)
             eligible = eval_dfun
                        || is_const
@@ -1090,6 +1153,7 @@ mkTypeEvalBodies dflags semantic_mod withheld_set type_env local_iface_occs decl
       , Just wrapped <- [wrap_local_helpers rhs0]
       , not (hasExistentialExpr wrapped)
       , not (has_fcall wrapped)
+      , not (expr_coercion_size_exceeds 128 wrapped)
       , expr_nodes_le (if is_const then 4000 else 2000) wrapped
       , let if_expr = toIfaceExpr wrapped
             free_nms = nameSetElemsStable (freeNamesIfExpr if_expr)
