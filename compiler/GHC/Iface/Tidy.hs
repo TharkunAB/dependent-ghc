@@ -874,9 +874,8 @@ addExternal opts mentions_marked is_rec mb_rhs id
             ExposeNone -> False
 
     show_unfolding (DFunUnfolding { df_bndrs = bs, df_con = con, df_args = args })
-       = not (opt_has_scoped_dict_core opts)
-         && (not (opt_has_retained_core opts)
-             || not (hasNativeDependentUnfolding body || mentions_marked body))
+       = (not (opt_has_retained_core opts) && not (opt_has_scoped_dict_core opts))
+         || not (hasNativeDependentUnfolding body || mentions_marked body)
        where
          body = mkLams bs (mkApps (Var (dataConWorkId con)) args)
     show_unfolding _                  = False

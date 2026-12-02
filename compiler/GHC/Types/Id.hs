@@ -319,7 +319,8 @@ splitSourceDFunTy ty
       isTyVar v && ma `eqType` defaultForAllMatchability TypeLevel
     ordinary _ = False
     split_constraints t
-      | Just (FTF_C_T, _, mult, pred_ty, rest) <- splitFunTy_maybe t
+      | Just (af, _, mult, pred_ty, rest) <- splitFunTy_maybe t
+      , af == FTF_C_C || af == FTF_C_T
       , isManyTy mult
       , isClassPred pred_ty
       = do (preds, hd) <- split_constraints rest
