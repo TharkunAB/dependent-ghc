@@ -133,8 +133,8 @@ auditType (DepFunTy _ b body) = auditVar b <> auditType body
 auditType (DepDictTy b body) = auditVar b <> auditType body
 auditType (TermVarTy _) = mempty
 auditType (TermAppTy _ arg) = auditType arg
-auditType (ClassAppTy _ inst d a k) =
-  auditType inst <> auditType d <> auditType a <> auditType k
+auditType (ClassAppTy _ insts d a k) =
+  foldMap auditType insts <> auditType d <> auditType a <> auditType k
 
 auditCo :: Coercion -> (SumInt, [SDoc])
 auditCo (Refl ty) = auditType ty

@@ -925,9 +925,9 @@ holeFitTypesSize tys
     dep_sz (DepFunTy _ v b)   = (+) <$> dep_sz (varType v) <*> dep_sz b
     dep_sz (DepDictTy v b)    = (+) <$> dep_sz (varType v) <*> dep_sz b
     dep_sz (TermAppTy _ a)    = (1 +) <$> dep_sz a
-    dep_sz (ClassAppTy _ i d o k)
-                              = (\x y u v -> 1 + x + y + u + v)
-                                  <$> dep_sz i <*> dep_sz d <*> dep_sz o <*> dep_sz k
+    dep_sz (ClassAppTy _ is d o k)
+                              = (\xs y u v -> 1 + sum xs + y + u + v)
+                                  <$> traverse dep_sz is <*> dep_sz d <*> dep_sz o <*> dep_sz k
     dep_sz (CastTy t _)       = dep_sz t
 
 -- Based on a suggestion by phadej on #ghc, we can sort the found fits

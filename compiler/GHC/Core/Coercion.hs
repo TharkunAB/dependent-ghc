@@ -2054,25 +2054,25 @@ classAppCongRule :: (FastString, CoAxiomRule)
 classAppCongRule = (classAppCongRuleName, BuiltInRule classAppCongRuleName Nominal [Nominal, Nominal] proves)
   where
     proves [Pair lhs0 rhs0, Pair op1 op2]
-      | ClassAppTy sel1 inst1 (TermVarTy dict1) arg1 kind1 <- lhs0
-      , ClassAppTy sel2 inst2 (TermVarTy dict2) arg2 kind2 <- rhs0
+      | ClassAppTy sel1 insts1 (TermVarTy dict1) arg1 kind1 <- lhs0
+      , ClassAppTy sel2 insts2 (TermVarTy dict2) arg2 kind2 <- rhs0
       , sel1 == sel2
-      , inst1 `eqType` inst2
+      , eqTypes insts1 insts2
       , dict1 == dict2
       , kind1 `eqType` kind2
       , arg1 `eqType` op1
       , typeKind op2 `eqType` typeKind arg2
-      = Just (Pair lhs0 (ClassAppTy sel2 inst2 (TermVarTy dict2) op2 kind2))
+      = Just (Pair lhs0 (ClassAppTy sel2 insts2 (TermVarTy dict2) op2 kind2))
     proves _ = Nothing
 
 -- | Build nominal operand congruence for a 'ClassAppTy' node.
 -- See Note [Congruence for scoped class applications].
-mkClassAppCongCo :: Id -> Type -> Id -> CoercionN -> Type -> CoercionN
-mkClassAppCongCo sel inst dict op_co kind
+mkClassAppCongCo :: Id -> [Type] -> Id -> CoercionN -> Type -> CoercionN
+mkClassAppCongCo sel insts dict op_co kind
   | isReflCo op_co = mkNomReflCo lhs
   | otherwise      = AxiomCo (snd classAppCongRule) [mkNomReflCo lhs, op_co]
   where
-    lhs = ClassAppTy sel inst (TermVarTy dict) (coercionLKind op_co) kind
+    lhs = ClassAppTy sel insts (TermVarTy dict) (coercionLKind op_co) kind
 
 -- | Erase the environments in a lifting context
 zapLiftingContext :: LiftingContext -> LiftingContext
@@ -2124,11 +2124,11 @@ ty_co_subst !lc role ty
     go r ty@(DepDictTy {})
       | Just left <- lcOpaqueTypeRefl_maybe lc ty = mkReflCo r left
       | otherwise = pprPanic "ty_co_subst: dependent dictionary changed" (ppr ty)
-    go r ty@(ClassAppTy sel inst (TermVarTy dict) op kind)
-      | Just inst_l <- lcOpaqueTypeRefl_maybe lc inst
+    go r ty@(ClassAppTy sel insts (TermVarTy dict) op kind)
+      | Just insts_l <- traverse (lcOpaqueTypeRefl_maybe lc) insts
       , Just (TermVarTy dict_l) <- lcOpaqueTypeRefl_maybe lc (TermVarTy dict)
       , Just kind_l <- lcOpaqueTypeRefl_maybe lc kind
-      = downgradeRole r Nominal (mkClassAppCongCo sel inst_l dict_l (go Nominal op) kind_l)
+      = downgradeRole r Nominal (mkClassAppCongCo sel insts_l dict_l (go Nominal op) kind_l)
       | Just left <- lcOpaqueTypeRefl_maybe lc ty = mkReflCo r left
       | otherwise = pprPanic "ty_co_subst: class application changed" (ppr ty)
     go r ty@(ClassAppTy {})

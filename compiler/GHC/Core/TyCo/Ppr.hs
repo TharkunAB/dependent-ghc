@@ -260,9 +260,9 @@ debug_ppr_ty _ (TyVarTy tv)
 debug_ppr_ty _ (TermVarTy var)
   = ppr var
 
-debug_ppr_ty prec (ClassAppTy selector inst dict operand _)
+debug_ppr_ty prec (ClassAppTy selector insts dict operand _)
   = maybeParen prec appPrec $
-      ppr selector <+> (char '@' <> debug_ppr_ty appPrec inst)
+      ppr selector <+> sep (map (\inst -> char '@' <> debug_ppr_ty appPrec inst) insts)
         <+> debug_ppr_ty appPrec dict <+> debug_ppr_ty appPrec operand
 debug_ppr_ty prec (DepDictTy var body)
   = maybeParen prec funPrec $

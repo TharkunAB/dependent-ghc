@@ -4734,10 +4734,10 @@ simpleUnifyCheckWithDepths id_depths caller given_eq_lvl lhs_tv rhs
         || rhs_is_bad True (extendVarSet bound_ids b) body
       | otherwise = True
     rhs_is_bad _ _ (DepFunTy DepFunInvisible _ _) = True
-    rhs_is_bad _ bound_ids (ClassAppTy sel inst dict operand kind)
+    rhs_is_bad _ bound_ids (ClassAppTy sel insts dict operand kind)
       | lhs_tv_is_concrete || lhs_tv_is_tyvartv || forall_ok = True
       | not (isExternalName (getName sel)) = True
-      | otherwise = rhs_is_bad False bound_ids inst
+      | otherwise = any (rhs_is_bad False bound_ids) insts
                     || rhs_dict_is_bad bound_ids dict
                     || rhs_is_bad False bound_ids operand
                     || rhs_is_bad False bound_ids kind
@@ -5559,27 +5559,27 @@ check_ty_eq_rhs_bvs under_pi bound_ids flags ty
         | otherwise
         -> return $ PuFail impredicativeProblem
 
-      ClassAppTy sel inst dict operand kind
+      ClassAppTy sel insts dict operand kind
         | not (native_given || family_given) && tefConcrete flags
         -> return $ PuFail (cteProblem cteConcrete)
         | not (native_given || family_given) && is_tyvartv
         -> return $ PuFail impredicativeProblem
         | isExternalName (getName sel)
-        -> do { inst_r <- check_ty_eq_rhs_bvs False bound_ids (no_break flags) inst
-              ; dict_r <- check_dict_arg dict
-              ; op_r   <- check_ty_eq_rhs_bvs False bound_ids (no_break flags) operand
-              ; kind_r <- check_ty_eq_rhs_bvs False bound_ids (no_break flags) kind
-              ; case (inst_r, dict_r, op_r, kind_r) of
-                  (PuOK c1 r1, PuOK c2 r2, PuOK c3 r3, PuOK c4 r4)
-                    | isReflRedn r1, isReflRedn r2, isReflRedn r4
+        -> do { insts_r <- sequenceA <$> mapM (check_ty_eq_rhs_bvs False bound_ids (no_break flags)) insts
+              ; dict_r  <- check_dict_arg dict
+              ; op_r    <- check_ty_eq_rhs_bvs False bound_ids (no_break flags) operand
+              ; kind_r  <- check_ty_eq_rhs_bvs False bound_ids (no_break flags) kind
+              ; case (insts_r, dict_r, op_r, kind_r) of
+                  (PuOK c1 rs1, PuOK c2 r2, PuOK c3 r3, PuOK c4 r4)
+                    | all isReflRedn rs1, isReflRedn r2, isReflRedn r4
                     , TermVarTy dict' <- reductionReducedType r2 ->
-                    let inst' = reductionReducedType r1
-                        op'   = reductionReducedType r3
-                        kind' = reductionReducedType r4
-                        co    = mkClassAppCongCo sel inst' dict' (reductionCoercion r3) kind'
+                    let insts' = map reductionReducedType rs1
+                        op'    = reductionReducedType r3
+                        kind'  = reductionReducedType r4
+                        co     = mkClassAppCongCo sel insts' dict' (reductionCoercion r3) kind'
                     in return $ PuOK (c1 S.<> c2 S.<> c3 S.<> c4) $
-                         mkReduction co (ClassAppTy sel inst' (TermVarTy dict') op' kind')
-                  _ -> return $ ((\_ _ _ _ -> mkReflRedn Nominal ty) <$> inst_r <*> dict_r <*> op_r <*> kind_r)
+                         mkReduction co (ClassAppTy sel insts' (TermVarTy dict') op' kind')
+                  _ -> return $ ((\_ _ _ _ -> mkReflRedn Nominal ty) <$> insts_r <*> dict_r <*> op_r <*> kind_r)
                          `seq_fail` PuFail (cteProblem cteSkolemEscape) }
         | otherwise
         -> return $ PuFail (cteProblem cteSkolemEscape)
@@ -6832,7 +6832,7 @@ isPredicativeExistsTy (ExistsTy _ b r)
     is_tau (TyVarTy _)                          = True
     is_tau (TermVarTy _)                        = True
     is_tau (TermAppTy _ arg)                    = is_tau arg
-    is_tau (ClassAppTy _ inst dict operand knd) = all is_tau [inst, dict, operand, knd]
+    is_tau (ClassAppTy _ insts dict operand knd) = all is_tau (insts ++ [dict, operand, knd])
     is_tau (LitTy _)                            = True
     is_tau (AppTy f a)                          = is_tau f && is_tau a
     is_tau (CastTy t _)                         = is_tau t

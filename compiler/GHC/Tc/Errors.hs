@@ -1946,7 +1946,7 @@ dependentHoleHints ctxt lcl_env (Hole { hole_sort = ExprHole _, hole_ty = hole_t
         go bound (DepDictTy v b) = go bound (varType v) ++ go (extendVarSet bound v) b
         go bound (ExistsTy _ v b) = go bound (varType v) ++ go (extendVarSet bound v) b
         go bound (TermAppTy _ a) = go bound a
-        go bound (ClassAppTy _ i d o k) = go bound i ++ go bound d ++ go bound o ++ go bound k
+        go bound (ClassAppTy _ is d o k) = concatMap (go bound) is ++ go bound d ++ go bound o ++ go bound k
         go bound (CastTy t _) = go bound t
         go _ _ = []
 dependentHoleHints _ _ _ _ = return noHints

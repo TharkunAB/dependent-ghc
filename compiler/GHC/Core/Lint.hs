@@ -610,65 +610,59 @@ withScopedDictionaryLint True check = LintM $ \env lint_errs ->
 
 -- | An experimental neutral selector application held outside the Type AST.
 -- See Note [Scoped selector application prototype].
-data ScopedSelectorApp = ScopedSelectorApp Id Type Id CoreExpr Id Type
+data ScopedSelectorApp = ScopedSelectorApp Id [Type] Id CoreExpr Id Type
 
--- | Check a direct class selector with one type argument and one value operand.
-checkScopedSelectorApp :: LintConfig -> Id -> Type -> Id -> Id -> Maybe ScopedSelectorApp
-checkScopedSelectorApp cfg selector inst dictionary operand
-  = do checked <- checkScopedSelectorShape (mkInScopeSetList (l_vars cfg)) selector inst dictionary operand
+-- | Check a direct class selector with class type arguments and one value operand.
+checkScopedSelectorApp :: LintConfig -> Id -> [Type] -> Id -> Id -> Maybe ScopedSelectorApp
+checkScopedSelectorApp cfg selector insts dictionary operand
+  = do checked <- checkScopedSelectorShape (mkInScopeSetList (l_vars cfg)) selector insts dictionary operand
        guard (isNothing (lintExpr cfg (scopedSelectorExpr checked)))
        return checked
 
--- | Check the selector, instance type, and dictionary variable of a 'ClassAppTy'.
-checkScopedSelectorHead :: InScopeSet -> Id -> Type -> Id -> Maybe (Id, CoreExpr, Type, Type)
-checkScopedSelectorHead scope selector inst dictionary
+-- | Check the selector, class type arguments, and dictionary variable of a 'ClassAppTy'.
+checkScopedSelectorHead :: InScopeSet -> Id -> [Type] -> Id -> Maybe (Id, CoreExpr, Type, Type)
+checkScopedSelectorHead scope selector insts dictionary
   = do cls <- isClassOpId_maybe selector
        guard (isGlobalId selector
                && any (\method -> method == selector && varType method `eqType` varType selector)
                       (classMethods cls))
-       (_, Bndr tv (Invisible _), after_forall) <- splitForAllForAllTyBinder_maybe (varType selector)
-       guard (isTyVar tv && tyVarKind tv `eqType` typeKind inst)
-       (FTF_C_T, _, dict_mult, predicate, method) <- splitFunTy_maybe after_forall
-       (FTF_T_T, matchability, mult, domain, result) <- splitFunTy_maybe method
-       guard (isManyTy dict_mult && isManyTy mult && matchability `eqType` unmatchableDataConTy)
-       (dict_class, [parameter]) <- getClassPredTys_maybe predicate
-       guard (dict_class == cls && parameter `eqType` mkTyVarTy tv)
-       let instantiate = substTyWith [tv] [inst]
+       (predicate, domain, result) <- nativeClassSelectorTys selector insts
        actual <- lookupInScope scope dictionary
        guard (isNativeClassDictionaryId dictionary
               && isNativeClassDictionaryId actual
               && varType actual `eqType` varType dictionary)
-       dict_expr <- case projectUniqueClassDict (instantiate predicate) [actual] of
+       dict_expr <- case projectUniqueClassDict predicate [actual] of
          ScopedDirectDict d | d == actual -> Just (Var actual)
          ScopedSuperclassDict d sc_expr | d == actual -> Just sc_expr
          _ -> Nothing
-       return (actual, dict_expr, instantiate domain, instantiate result)
+       return (actual, dict_expr, domain, result)
 
-checkScopedSelectorShape :: InScopeSet -> Id -> Type -> Id -> Id -> Maybe ScopedSelectorApp
-checkScopedSelectorShape scope selector inst dictionary operand
-  = do (dict, dict_expr, domain, result) <- checkScopedSelectorHead scope selector inst dictionary
+checkScopedSelectorShape :: InScopeSet -> Id -> [Type] -> Id -> Id -> Maybe ScopedSelectorApp
+checkScopedSelectorShape scope selector insts dictionary operand
+  = do (dict, dict_expr, domain, result) <- checkScopedSelectorHead scope selector insts dictionary
        arg <- lookupInScope scope operand
        guard (isNativeOpaqueValueId operand
               && isNativeOpaqueValueId arg
               && varType arg `eqType` varType operand
               && varType arg `eqType` domain)
-       return (ScopedSelectorApp selector inst dict dict_expr arg result)
+       return (ScopedSelectorApp selector insts dict dict_expr arg result)
 
 scopedSelectorExpr :: ScopedSelectorApp -> CoreExpr
-scopedSelectorExpr (ScopedSelectorApp selector inst _ dict_expr arg _) =
-  mkApps (Var selector) [Type inst, dict_expr, Var arg]
+scopedSelectorExpr (ScopedSelectorApp selector insts _ dict_expr arg _) =
+  mkApps (Var selector) (map Type insts ++ [dict_expr, Var arg])
 
 -- | Compare two neutral selector applications under a binder renaming.
 eqScopedSelectorApp :: RnEnv2 -> ScopedSelectorApp -> ScopedSelectorApp -> Bool
-eqScopedSelectorApp env (ScopedSelectorApp f a d _ x _) (ScopedSelectorApp g b e _ y _)
-  = f == g && eqTypeX env a b && rnOccL env d == rnOccR env e && rnOccL env x == rnOccR env y
+eqScopedSelectorApp env (ScopedSelectorApp f as d _ x _) (ScopedSelectorApp g bs e _ y _)
+  = f == g && equalLength as bs && and (zipWith (eqTypeX env) as bs)
+    && rnOccL env d == rnOccR env e && rnOccL env x == rnOccR env y
 
 -- | Substitute scoped variables and recheck the application and its kind.
 substScopedSelectorApp :: LintConfig -> CoreSubst.Subst -> ScopedSelectorApp -> Maybe ScopedSelectorApp
-substScopedSelectorApp cfg subst (ScopedSelectorApp selector inst dictionary _ operand _)
+substScopedSelectorApp cfg subst (ScopedSelectorApp selector insts dictionary _ operand _)
   = do dict <- replace dictionary
        arg <- replace operand
-       checkScopedSelectorApp cfg selector (CoreSubst.substTy subst inst) dict arg
+       checkScopedSelectorApp cfg selector (map (CoreSubst.substTy subst) insts) dict arg
   where
     replace var = case CoreSubst.lookupIdSubst_maybe subst var of
       Just (Var replacement) -> Just replacement
@@ -2572,13 +2566,13 @@ lintType (DepDictTy b body)
             ; lintL (typeKind body `eqType` liftedTypeKind)
                 (text "Dependent dictionary result must have kind Type") } }
 
-lintType (ClassAppTy selector inst (TermVarTy dict) arg kind)
+lintType (ClassAppTy selector insts (TermVarTy dict) arg kind)
   = do { allow_dicts <- lintScopedDictionaryMode
        ; lintL allow_dicts (text "Experimental class selector application")
        ; scope <- getInScope
-       ; case checkScopedSelectorHead scope selector inst dict of
+       ; case checkScopedSelectorHead scope selector insts dict of
            Just (_, dict_expr, domain, result_kind)
-             -> do { lintType inst
+             -> do { mapM_ lintType insts
                    ; _ <- lintCoreExpr dict_expr
                    ; lintType arg
                    ; lintL (typeKind arg `eqType` domain)

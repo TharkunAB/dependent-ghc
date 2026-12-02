@@ -8163,8 +8163,8 @@ checkValidRoles tc
       = check_ty_roles env Nominal (varType d)
       >> check_ty_roles (extendVarEnv env d Nominal) role body
 
-    check_ty_roles env _ (ClassAppTy sel inst dict operand kind)
-      = mapM_ (check_ty_roles env Nominal) [varType sel, inst, dict, operand, kind]
+    check_ty_roles env _ (ClassAppTy sel insts dict operand kind)
+      = mapM_ (check_ty_roles env Nominal) (varType sel : insts ++ [dict, operand, kind])
 
     check_ty_roles env role (TyVarTy tv)
       = case lookupVarEnv env tv of

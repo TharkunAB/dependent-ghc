@@ -452,8 +452,8 @@ eqInstantiatedScopedClosures owners tc1 as1 tc2 as2
             TermVarTy (setIdMult (subst_bndr env v) (subst_cap env (idMult v)))
           TermAppTy f a ->
             TermAppTy (setIdMult (subst_bndr env f) (subst_cap env (idMult f))) (subst_cap env a)
-          ClassAppTy f i d x k ->
-            ClassAppTy f (subst_cap env i) (subst_cap env d) (subst_cap env x) (subst_cap env k)
+          ClassAppTy f is d x k ->
+            ClassAppTy f (map (subst_cap env) is) (subst_cap env d) (subst_cap env x) (subst_cap env k)
           CastTy t co -> CastTy (subst_cap env t) co
           LitTy{} -> ty
           CoercionTy{} -> ty
@@ -483,8 +483,8 @@ eqScopedType owners active mb_env = go_full
         pure $ case mb_env of
           Nothing  -> tv1 == tv2
           Just env -> rnOccL env tv1 == rnOccR env tv2
-      (ClassAppTy f1 a1 d1 x1 k1, ClassAppTy f2 a2 d2 x2 k2)
-        | f1 == f2  -> gos [a1, d1, x1, k1] [a2, d2, x2, k2]
+      (ClassAppTy f1 as1 d1 x1 k1, ClassAppTy f2 as2 d2 x2 k2)
+        | f1 == f2  -> gos (as1 ++ [d1, x1, k1]) (as2 ++ [d2, x2, k2])
         | otherwise -> pure False
       (DepDictTy v1 body1, DepDictTy v2 body2) ->
         let env = fromMaybe (initRnEnv t1 t2) mb_env
@@ -695,8 +695,8 @@ inline_generic_eq_type_x syn_flag mult_flag mb_env
               Nothing  -> tv1 == tv2
               Just env -> rnOccL env tv1 == rnOccR env tv2
 
-      (ClassAppTy f1 a1 d1 x1 k1, ClassAppTy f2 a2 d2 x2 k2)
-        -> f1 == f2 && gos [a1, d1, x1, k1] [a2, d2, x2, k2]
+      (ClassAppTy f1 as1 d1 x1 k1, ClassAppTy f2 as2 d2 x2 k2)
+        -> f1 == f2 && gos (as1 ++ [d1, x1, k1]) (as2 ++ [d2, x2, k2])
 
       (DepDictTy v1 body1, DepDictTy v2 body2)
         -> case mb_env of
@@ -793,7 +793,7 @@ hasCasts :: Type -> Bool
 hasCasts (CastTy {})     = True
 hasCasts (CoercionTy {}) = True
 hasCasts (AppTy t1 t2)   = hasCasts t1 || hasCasts t2
-hasCasts (ClassAppTy _ inst dict operand kind) = any hasCasts [inst, dict, operand, kind]
+hasCasts (ClassAppTy _ insts dict operand kind) = any hasCasts (insts ++ [dict, operand, kind])
 hasCasts (DepDictTy b body) = hasCasts (varType b) || hasCasts body
 hasCasts (TermAppTy _ arg) = hasCasts arg
 hasCasts (ForAllTy ma _ ty) = hasCasts ma || hasCasts ty
@@ -1040,8 +1040,8 @@ nonDetCmpTypeX env orig_t1 orig_t2 =
 
     go env (TyVarTy tv1)       (TyVarTy tv2)
       = liftOrdering $ rnOccL env tv1 `nonDetCmpVar` rnOccR env tv2
-    go env (ClassAppTy f1 a1 d1 x1 k1) (ClassAppTy f2 a2 d2 x2 k2)
-      = liftOrdering (f1 `nonDetCmpVar` f2) `thenCmpTy` gos env [a1, d1, x1, k1] [a2, d2, x2, k2]
+    go env (ClassAppTy f1 as1 d1 x1 k1) (ClassAppTy f2 as2 d2 x2 k2)
+      = liftOrdering (f1 `nonDetCmpVar` f2) `thenCmpTy` gos env (as1 ++ [d1, x1, k1]) (as2 ++ [d2, x2, k2])
     go env (DepDictTy v1 t1) (DepDictTy v2 t2)
       = go env (varType v1) (varType v2) `thenCmpTy` go (rnBndr2 env v1 v2) t1 t2
     go env (TermAppTy f1 a1) (TermAppTy f2 a2)

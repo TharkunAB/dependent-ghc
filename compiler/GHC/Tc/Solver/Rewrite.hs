@@ -1050,21 +1050,21 @@ rewrite_one ty
 rewrite_one ty@ClassAppTy{}
   = do { ty' <- liftTcS $ zonkTcType ty
        ; case ty' of
-           ClassAppTy sel inst (TermVarTy dict) op kind ->
-             rewrite_class_app sel inst dict op kind
+           ClassAppTy sel insts (TermVarTy dict) op kind ->
+             rewrite_class_app sel insts dict op kind
            _ -> liftTcS $ failTcS $ TcRnRetainedQuantificationError (RetainedSolverType ty') }
   where
-    rewrite_class_app sel inst dict op kind = do
+    rewrite_class_app sel insts dict op kind = do
       env <- getRewriteEnv
       role <- getRole
       let lc = re_native_lifting env
-      case ( lcOpaqueTypeRefl_maybe lc inst
+      case ( traverse (lcOpaqueTypeRefl_maybe lc) insts
            , lcOpaqueTypeRefl_maybe lc (TermVarTy dict)
            , lcOpaqueTypeRefl_maybe lc kind ) of
-        (Just inst_l, Just (TermVarTy dict_l), Just kind_l) -> do
+        (Just insts_l, Just (TermVarTy dict_l), Just kind_l) -> do
           Reduction op_co op' <- setEqRel NomEq $ rewrite_one op
-          let co_cong = mkClassAppCongCo sel inst_l dict_l op_co kind_l
-              lhs_ty  = ClassAppTy sel inst_l (TermVarTy dict_l) op' kind_l
+          let co_cong = mkClassAppCongCo sel insts_l dict_l op_co kind_l
+              lhs_ty  = ClassAppTy sel insts_l (TermVarTy dict_l) op' kind_l
               keep_cong = return $! downgradeRedn role Nominal (mkReduction co_cong lhs_ty)
           case re_flavour env of
             Wanted
@@ -1073,12 +1073,12 @@ rewrite_one ty@ClassAppTy{}
                   mode <- liftTcS getTcSMode
                   if tcsmGivenOnly mode
                     then keep_cong
-                    else reduce_class_app env role sel inst_l dict_l op' kind_l co_cong lhs_ty keep_cong
+                    else reduce_class_app env role sel insts_l dict_l op' kind_l co_cong lhs_ty keep_cong
             _ -> keep_cong
         _ -> liftTcS $ failTcS $ TcRnRetainedQuantificationError
-               (RetainedSolverType (ClassAppTy sel inst (TermVarTy dict) op kind))
+               (RetainedSolverType (ClassAppTy sel insts (TermVarTy dict) op kind))
 
-    reduce_class_app env role sel inst_l dict_l op' kind_l co_cong lhs_ty keep_cong = do
+    reduce_class_app env role sel insts_l dict_l op' kind_l co_cong lhs_ty keep_cong = do
       givens <- liftTcS getInertGivens
       let zonk_ev_id ev = liftTcS (wrapTcS (TcM.liftZonkM (TcM.zonkId (ctEvEvId ev))))
       all_given_ids <- sequence
@@ -1087,7 +1087,7 @@ rewrite_one ty@ClassAppTy{}
         [ zonk_ev_id ev
         | CDictCan (DictCt { di_ev = ev }) <- givens
         , GivenOrigin{} <- [ctEvOrigin ev] ]
-      case Core.nativeClassSelectorTys sel inst_l of
+      case Core.nativeClassSelectorTys sel insts_l of
         Just (predicate, _domain, _result)
           | not (dict_l `elem` all_given_ids) ->
             -- First equate a Wanted direct dictionary with its unique lexical
@@ -1098,7 +1098,7 @@ rewrite_one ty@ClassAppTy{}
               Core.ScopedSuperclassDict d_sub _
                 | idType dict_l `tcEqType` predicate
                 , d_sub /= dict_l
-                , let rhs_super = ClassAppTy sel inst_l (TermVarTy d_sub) op' kind_l
+                , let rhs_super = ClassAppTy sel insts_l (TermVarTy d_sub) op' kind_l
                 , Just co_super <- proveClassAppSuper lhs_ty rhs_super -> do
                     bindings <- liftTcS (getInScopeEvBindsVars >>= traverse getTcEvBindsMap)
                     case firstJust (\scope -> lookupEvBind scope dict_l) bindings of
@@ -1110,7 +1110,8 @@ rewrite_one ty@ClassAppTy{}
                       Nothing -> do
                         liftTcS (emitDelayedErrorTcS (DE_SourceSuper dict_l d_sub (idName sel) (re_loc env)))
                         return $! downgradeRedn role Nominal (mkReduction (mkTransCo co_cong co_super) rhs_super)
-              _ | noFreeVarsOfType inst_l && isTyFamFree inst_l
+              _ | [inst_l] <- insts_l
+                , noFreeVarsOfType inst_l && isTyFamFree inst_l
                 , not (any (\g -> varType g `tcEqType` predicate) all_given_ids)
                 , not (any (\g -> varType g `tcEqType` idType dict_l) all_given_ids)
                 -> do
@@ -1718,8 +1719,8 @@ expandedProofSynonyms = go Nothing
         ++ go (Just (bind_env env t1 t2 v1 v2)) b1 b2
     go env (TermAppTy f1 a1) (TermAppTy f2 a2)
       = go env (varType f1) (varType f2) ++ go env a1 a2
-    go env (ClassAppTy _ a1 d1 x1 k1) (ClassAppTy _ a2 d2 x2 k2)
-      = concat (zipWith (go env) [a1, d1, x1, k1] [a2, d2, x2, k2])
+    go env (ClassAppTy _ as1 d1 x1 k1) (ClassAppTy _ as2 d2 x2 k2)
+      = concat (zipWith (go env) (as1 ++ [d1, x1, k1]) (as2 ++ [d2, x2, k2]))
     go env t1 t2
       | Just (f1, a1) <- splitAppTyNoView_maybe t1
       , Just (f2, a2) <- splitAppTyNoView_maybe t2

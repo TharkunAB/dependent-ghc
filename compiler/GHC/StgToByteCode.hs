@@ -2861,7 +2861,7 @@ prepareBreakTick tick_id result fvs
       DepFunTy _ v body          -> concatMap calls (body : local_types v)
       DepDictTy v body           -> concatMap calls (body : local_types v)
       ExistsTy _ v body          -> concatMap calls [varType v, body]
-      ClassAppTy _ inst d a kind -> concatMap calls [inst, d, a, kind]
+      ClassAppTy _ insts d a kind -> concatMap calls (insts ++ [d, a, kind])
       CastTy t _                 -> calls t
       _                     -> []
 

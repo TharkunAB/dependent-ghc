@@ -262,8 +262,8 @@ data Type
 
   | DepDictTy Id Type
       -- ^ Private dependent dictionary binder. See Note [Scoped selector applications].
-  | ClassAppTy Id Type Type Type Type
-      -- ^ Selector, type argument, dictionary index, operand index, checked kind.
+  | ClassAppTy Id [Type] Type Type Type
+      -- ^ Selector, class type arguments, dictionary index, operand index, checked kind.
 
   deriving Data.Data
 
@@ -271,9 +271,10 @@ data Type
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 DepDictTy binds the given dictionary Id in its result, not in its
 predicate. The result has kind Type. ClassAppTy records an opaque
-selector application to a type, a local dictionary and a local operand.
-The final field is the instantiated result kind. Core Lint recomputes
-it from the selector and validates the metadata of both occurrences.
+selector application to class type arguments, a local dictionary, and an
+index operand. The final field is the instantiated result kind. Core Lint
+recomputes it from the selector and validates the metadata of the
+dictionary and operand.
 
 A dictionary application passes ordinary evidence at runtime. The scoped
 interface format records the selector and the names of its two local
@@ -2551,8 +2552,8 @@ foldTyCo (TyCoFolder { tcf_view       = view
     go_ty (TyVarTy tv)        = tyvar tv
     go_ty (TermVarTy v)       = termvar v
     go_ty (TermAppTy f arg)   = termvar f M.<> go_ty arg
-    go_ty (ClassAppTy _ inst dict operand kind)
-      = go_ty inst M.<> go_ty dict M.<> go_ty operand M.<> go_ty kind
+    go_ty (ClassAppTy _ insts dict operand kind)
+      = go_tys insts M.<> go_ty dict M.<> go_ty operand M.<> go_ty kind
     go_ty (DepDictTy b body) = go_ty (varType b) M.<> termbinder b (go_ty body)
     go_ty (ExistsTy _ b body) = go_ty (varType b) M.<> tycobinder b (go_ty body)
     go_ty (DepFunTy _ b body) = go_ty (varType b) M.<> go_ty (idMult b) M.<> termbinder b (go_ty body)
@@ -2653,7 +2654,7 @@ typeSize (TyVarTy {})               = 1
 typeSize (AppTy t1 t2)              = typeSize t1 + typeSize t2
 typeSize (FunTy _ _ _ t1 t2)        = typeSize t1 + typeSize t2
 typeSize (ForAllTy _ (Bndr tv _) t) = typeSize (varType tv) + typeSize t
-typeSize (ClassAppTy _ inst dict operand kind) = 1 + sum (map typeSize [inst, dict, operand, kind])
+typeSize (ClassAppTy _ insts dict operand kind) = 1 + sum (map typeSize (insts ++ [dict, operand, kind]))
 typeSize (DepDictTy b t) = 1 + typeSize (varType b) + typeSize t
 typeSize (TermAppTy f arg)         = 1 + typeSize (varType f) + typeSize arg
 typeSize (TermVarTy v)             = 1 + typeSize (varType v)

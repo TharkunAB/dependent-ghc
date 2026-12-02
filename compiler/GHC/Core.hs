@@ -41,7 +41,7 @@ module GHC.Core (
         termVar_maybe, nativeIndexFunctionVar_maybe, nativeIndexFunctionArgIndex,
         nativeLocalFunctionArgIndex, nativeIndexArgKinds,
         nativeClassSelectorTys, nativeClassSelectorIndex,
-        ScopedDictResolution(..), projectUniqueClassDict,
+        ScopedDictResolution(..), projectUniqueClassDict, reachableClassPredArgs,
         nativeIndexedConArgs,
         nativeIndexedOperandSignature_maybe,
         nativeIndexedConApp_maybe, splitNativeIndexedConApp, isNativeConstructedGadtIndex,
@@ -123,7 +123,7 @@ import GHC.Prelude
 import GHC.Platform
 
 import GHC.Core.Type
-import GHC.Core.TyCo.Compare ( eqType )
+import GHC.Core.TyCo.Compare ( eqType, eqTypes )
 import GHC.Core.TyCo.Rep ( Type(TermVarTy, ClassAppTy, TyConApp, CastTy, LitTy), TyLit(IntPrimTyLit, WordPrimTyLit, BigNatPrimTyLit, FloatPrimTyLit, DoublePrimTyLit), Coercion(SubCo, SymCo, TransCo, AppCo, AxiomCo), Scaled(..) )
 import qualified GHC.Core.TyCo.Subst as TyCoSubst
 import GHC.Builtin.KnownKeys ( boolTyConKey, charDataConKey, doubleDataConKey, floatDataConKey, intDataConKey, integerISDataConKey, integerIPDataConKey, integerINDataConKey, wordDataConKey, naturalNSDataConKey, naturalNBDataConKey )
@@ -131,7 +131,7 @@ import {-# SOURCE #-} GHC.Builtin.WiredIn.Types (unmatchableDataConTy)
 import GHC.Core.Coercion
 import GHC.Core.Coercion.Axiom (CoAxiom, Unbranched, CoAxiomRule(UnbranchedAxiom), coAxiomArity, coAxiomTyCon)
 import GHC.Core.Rules.Config ( RuleOpts )
-import GHC.Core.Class (classMethods, classSCSelIds, classSCTheta, classTyVars)
+import GHC.Core.Class (Class, classMethods, classSCSelIds, classSCTheta, classTyVars)
 import GHC.Core.Predicate (getClassPredTys_maybe)
 import GHC.Core.DataCon
 import GHC.Core.TyCon ( TyCon, isPromotedDataCon_maybe, isVanillaAlgTyCon,
@@ -2809,31 +2809,41 @@ retainedArgIndex expr = case exprToNativeIndex expr of
     Just index -> Just index
     Nothing -> nativeClassSelectorIndex expr
 
--- | Get the instantiated predicate, domain and result of a unary selector.
-nativeClassSelectorTys :: Id -> Type -> Maybe (Type, Type, Type)
-nativeClassSelectorTys selector inst = do
-  (_, Bndr tv (Invisible _), body) <- splitForAllForAllTyBinder_maybe (varType selector)
-  guard (isTyVar tv && tyVarKind tv `eqType` typeKind inst)
+-- | Get the instantiated predicate, domain and result of a class selector.
+nativeClassSelectorTys :: Id -> [Type] -> Maybe (Type, Type, Type)
+nativeClassSelectorTys selector insts = do
+  guard (not (null insts))
+  (tvs, body) <- peel_tvs (length insts) (varType selector)
+  let subst = TyCoSubst.zipTvSubst tvs insts
+  guard (and (zipWith (\tv ty -> TyCoSubst.substTy subst (tyVarKind tv) `eqType` typeKind ty) tvs insts))
   (FTF_C_T, _, dict_mult, predicate, method) <- splitFunTy_maybe body
   (FTF_T_T, ma, mult, domain, result) <- splitFunTy_maybe method
   guard (isManyTy dict_mult && isManyTy mult && ma `eqType` unmatchableDataConTy)
-  (dict_class, [parameter]) <- getClassPredTys_maybe predicate
-  guard (isGlobalId selector && parameter `eqType` mkTyVarTy tv
+  (dict_class, params) <- getClassPredTys_maybe predicate
+  guard (isGlobalId selector && eqTypes params (mkTyVarTys tvs)
          && any (\m -> m == selector && varType m `eqType` varType selector) (classMethods dict_class))
-  let instantiate = TyCoSubst.substTyWith [tv] [inst]
-  return (instantiate predicate, instantiate domain, instantiate result)
+  return (TyCoSubst.substTy subst predicate, TyCoSubst.substTy subst domain, TyCoSubst.substTy subst result)
+  where
+    peel_tvs 0 ty = Just ([], ty)
+    peel_tvs k ty = do
+      (_, Bndr tv (Invisible _), rest) <- splitForAllForAllTyBinder_maybe ty
+      guard (isTyVar tv)
+      (tvs, body) <- peel_tvs (k - 1) rest
+      return (tv : tvs, body)
 
 -- | Recover an opaque application to an explicit local Given (or unique
 -- superclass projection from a local Given) and operand.
 -- See Note [Superclass projection for scoped class selectors].
 nativeClassSelectorIndex :: CoreExpr -> Maybe Type
 nativeClassSelectorIndex expr
-  | (Var selector, [Type inst, dict_arg, Var arg]) <- collectArgs expr
+  | (Var selector, all_args) <- collectArgs expr
+  , (ty_args@(_ : _), [dict_arg, Var arg]) <- span isTypeArg all_args
+  , Just insts <- traverse (\case { Type ty -> Just ty; _ -> Nothing }) ty_args
   , isNativeOpaqueValueId arg
-  , Just (predicate, domain, result) <- nativeClassSelectorTys selector inst
+  , Just (predicate, domain, result) <- nativeClassSelectorTys selector insts
   , varType arg `eqType` domain
   , Just dict <- selector_dict predicate dict_arg
-  = Just (ClassAppTy selector inst (TermVarTy dict) (TermVarTy arg) result)
+  = Just (ClassAppTy selector insts (TermVarTy dict) (TermVarTy arg) result)
   | otherwise = Nothing
   where
     selector_dict predicate (Var dict)
@@ -2902,6 +2912,26 @@ projectUniqueClassDict target_pred givens
                 deeper  = super_paths (sc_pred : visited) sc_expr sc_pred
             in here ++ deeper
           | (sc_pred, sc_sel) <- zip sc_preds (classSCSelIds cls)
+          , isJust (getClassPredTys_maybe sc_pred)
+          , not (any (eqType sc_pred) visited) ]
+      | otherwise = []
+
+-- | All class-argument lists for @target_cls@ reachable from @givens@ directly
+-- or via transitive superclass projection.
+reachableClassPredArgs :: Class -> [Id] -> [[Type]]
+reachableClassPredArgs target_cls givens
+  = [ tys
+    | d <- filter isNativeClassDictionaryId givens
+    , pred_ty <- varType d : super_preds [varType d] (varType d)
+    , Just (cls, tys) <- [getClassPredTys_maybe pred_ty]
+    , cls == target_cls ]
+  where
+    super_preds visited pred_ty
+      | Just (cls, tys) <- getClassPredTys_maybe pred_ty
+      , let sc_preds = map (TyCoSubst.substTyWith (classTyVars cls) tys) (classSCTheta cls)
+      = concat
+          [ sc_pred : super_preds (sc_pred : visited) sc_pred
+          | sc_pred <- sc_preds
           , isJust (getClassPredTys_maybe sc_pred)
           , not (any (eqType sc_pred) visited) ]
       | otherwise = []
