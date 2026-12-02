@@ -585,7 +585,8 @@ ty_con_app_fun_maybe :: (HasDebugCallStack, Outputable a) => a -> a -> TyCon -> 
 {-# INLINE ty_con_app_fun_maybe #-}
 -- Specialise this function for its two call sites
 ty_con_app_fun_maybe unmatchable_ty_co many_ty_co tc args
-  | tc_uniq == fUNTyConKey     = fUN_case
+  | tc_uniq == fUNTyConKey        = fUN_case FTF_T_T
+  | tc_uniq == logicalFunTyConKey = fUN_case FTF_Logical
   | tc_uniq == tcArrowTyConKey = non_FUN_case FTF_T_C
   | tc_uniq == ctArrowTyConKey = non_FUN_case FTF_C_T
   | tc_uniq == ccArrowTyConKey = non_FUN_case FTF_C_C
@@ -595,10 +596,10 @@ ty_con_app_fun_maybe unmatchable_ty_co many_ty_co tc args
 
     -- There is a multiplicity argument, `w`
     -- See Note [Function type constructors and FunTy]
-    fUN_case
+    fUN_case ftf
       | (ma:w:_r1:_r2:a1:a2:rest) <- args
       = assertPpr (null rest) (ppr tc <+> ppr args) $
-        Just (FTF_T_T, ma, w, a1, a2)
+        Just (ftf, ma, w, a1, a2)
       | otherwise = Nothing
 
     -- No multiplicity argument
@@ -890,6 +891,8 @@ mkFunCo2 :: Role -> FunTyFlag -> FunTyFlag
 -- This is the smart constructor for FunCo; it checks invariants
 mkFunCo2 r afl afr ma w arg_co res_co
   -- See Note [No assertion check on mkFunCo]
+  | funTyTermMode afl /= funTyTermMode afr
+  = pprPanic "mkFunCo2: incompatible termination modes" (ppr afl <+> ppr afr)
   | Just (ma_ty, _) <- isReflCo_maybe ma
   , Just (ty1, _) <- isReflCo_maybe arg_co
   , Just (ty2, _) <- isReflCo_maybe res_co

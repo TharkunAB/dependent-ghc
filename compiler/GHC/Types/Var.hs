@@ -85,7 +85,7 @@ module GHC.Types.Var (
         ExistsTyFlag(..), pprExistsTy,
 
         -- * FunTyFlag
-        FunTyFlag(..), isVisibleFunArg, isInvisibleFunArg, isFUNArg,
+        FunTyFlag(..), funTyTermMode, funTyShape, isVisibleFunArg, isInvisibleFunArg, isFUNArg,
         mkFunTyFlag, visArg, invisArg,
         visArgTypeLike, visArgConstraintLike,
         invisArgTypeLike, invisArgConstraintLike,
@@ -750,9 +750,21 @@ data FunTyFlag
   | FTF_T_C           -- (-=>) Type -> Constraint
   | FTF_C_T           -- (=>)  Constraint -> Type
   | FTF_C_C           -- (==>) Constraint -> Constraint
+  | FTF_Logical       -- (%L ->) Type -> Type
   deriving (Eq, Ord, Data)
 
+-- | Recover the argument obligation of an ordinary arrow.
+funTyTermMode :: FunTyFlag -> TerminationMode
+funTyTermMode FTF_Logical = LogicalMode
+funTyTermMode _           = ProgrammaticMode
+
+-- | Recover the cached classification of the two endpoint kinds.
+funTyShape :: FunTyFlag -> FunTyFlag
+funTyShape FTF_Logical = FTF_T_T
+funTyShape af          = af
+
 instance Outputable FunTyFlag where
+  ppr FTF_Logical = text "[%L ->]"
   ppr FTF_T_T  = text "[->]"
   ppr FTF_T_C  = text "[-=>]"
   ppr FTF_C_T  = text "[=>]"
@@ -763,6 +775,7 @@ instance Binary FunTyFlag where
   put_ bh FTF_T_C = putByte bh 1
   put_ bh FTF_C_T = putByte bh 2
   put_ bh FTF_C_C = putByte bh 3
+  put_ bh FTF_Logical = putByte bh 4
 
   get bh = do
     h <- getByte bh
@@ -770,13 +783,16 @@ instance Binary FunTyFlag where
       0 -> return FTF_T_T
       1 -> return FTF_T_C
       2 -> return FTF_C_T
-      _ -> return FTF_C_C
+      3 -> return FTF_C_C
+      4 -> return FTF_Logical
+      _ -> fail ("FunTyFlag: invalid tag " ++ show h)
 
 instance NFData FunTyFlag where
   rnf FTF_T_T = ()
   rnf FTF_T_C = ()
   rnf FTF_C_T = ()
   rnf FTF_C_C = ()
+  rnf FTF_Logical = ()
 
 mkFunTyFlag :: TypeOrConstraint -> TypeOrConstraint -> FunTyFlag
 mkFunTyFlag TypeLike       torc = visArg torc
@@ -806,23 +822,27 @@ isInvisibleFunArg :: FunTyFlag -> Bool
 isInvisibleFunArg af = not (isVisibleFunArg af)
 
 isVisibleFunArg :: FunTyFlag -> Bool
+isVisibleFunArg FTF_Logical = True
 isVisibleFunArg FTF_T_T = True
 isVisibleFunArg FTF_T_C = True
 isVisibleFunArg _       = False
 
 isFUNArg :: FunTyFlag -> Bool
 -- This one, FUN, or (->), has an extra multiplicity argument
+isFUNArg FTF_Logical = True
 isFUNArg FTF_T_T = True
 isFUNArg _       = False
 
 funTyFlagArgTypeOrConstraint :: FunTyFlag -> TypeOrConstraint
 -- Whether it /takes/ a type or a constraint
+funTyFlagArgTypeOrConstraint FTF_Logical = TypeLike
 funTyFlagArgTypeOrConstraint FTF_T_T = TypeLike
 funTyFlagArgTypeOrConstraint FTF_T_C = TypeLike
 funTyFlagArgTypeOrConstraint _       = ConstraintLike
 
 funTyFlagResultTypeOrConstraint :: FunTyFlag -> TypeOrConstraint
 -- Whether it /returns/ a type or a constraint
+funTyFlagResultTypeOrConstraint FTF_Logical = TypeLike
 funTyFlagResultTypeOrConstraint FTF_T_T = TypeLike
 funTyFlagResultTypeOrConstraint FTF_C_T = TypeLike
 funTyFlagResultTypeOrConstraint _       = ConstraintLike
@@ -835,8 +855,10 @@ FunTyFlag is used principally in the FunTy constructor of Type.
   FunTy FTF_T_C t1 t2   means   t1 -=> t2
   FunTy FTF_C_C t1 t2   means   t1 ==> t2
 
-However, the FunTyFlag in a FunTy is just redundant, cached
-information.  In (FunTy { ft_af = af, ft_arg = t1, ft_res = t2 })
+For programmatic arrows, FunTyFlag is cached information about the
+endpoint kinds. For a logical arrow, funTyShape recovers that cache.
+The argument obligation must survive splitting and reconstruction.
+See Note [Logical function type constructor] in GHC.Builtin.WiredIn.Prim.  In (FunTy { ft_af = af, ft_arg = t1, ft_res = t2 })
   ---------------------------------------------
   (isPredTy t1)   (isPredTy ty)     FunTyFlag
   ---------------------------------------------

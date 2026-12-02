@@ -205,7 +205,7 @@ mkLamType v body_ty
      -- See Note [Opaque runtime index values] in GHC.Core.Type.
    = assertPpr (isNativeOpaqueValueId v && typeKind body_ty `eqType` liftedTypeKind)
        (text "Unsupported retained dependent lambda:" <+> ppr v <+> dcolon <+> ppr body_ty) $
-     DepFunTy (setDepFunTermMode (varTermMode v) DepFunVisible) v body_ty
+     mkDepFunTy v body_ty
 
    | depends_on_v
    = pprPanic "mkLamType: unsupported runtime dependency"

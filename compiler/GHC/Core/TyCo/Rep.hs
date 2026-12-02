@@ -967,7 +967,7 @@ mkNakedFunTy ma af arg res
 
 mkFunTy :: HasDebugCallStack => FunTyFlag -> Matchability -> Mult -> Type -> Type -> Type
 mkFunTy af ma mult arg res
-  = assertPpr (af == chooseFunTyFlag arg res) (vcat
+  = assertPpr (funTyShape af == chooseFunTyFlag arg res) (vcat
       [ text "af" <+> ppr af
       , text "chooseAAF" <+> ppr (chooseFunTyFlag arg res)
       , text "arg" <+> ppr arg <+> dcolon <+> ppr (typeKind arg)
@@ -1087,19 +1087,19 @@ mkDepFunTy b = mkDepFunTyWithVis (VisibleDepFun (varTermMode b)) b
 -- See Note [Retained function visibility].
 mkDepFunTyWithVis :: DepFunTyFlag -> Id -> Type -> Type
 mkDepFunTyWithVis vis b body
-  | depFunTermMode vis == LogicalMode
-  || isInvisibleDepFunFlag vis
+  | isInvisibleDepFunFlag vis
   || b `elemVarSet` tyCoVarsOfType body
   = DepFunTy vis (setVarTermMode (depFunTermMode vis) b) body
+  | depFunTermMode vis == LogicalMode
+  = mkFunTy FTF_Logical unmatchableDataConTy (idMult b) (varType b) body
   | otherwise = tcMkVisFunTy unmatchableDataConTy (idMult b) (varType b) body
 
 {- Note [Retained function visibility]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 A retained binder takes a value argument in Core. Its visibility describes
 how the argument is supplied in source. Keep an invisible binder even when
-its Id is absent from the result type. Keep a logical binder as well: its
-argument still has a typing obligation when the result ignores the index.
-A visible programmatic binder with no dependency still collapses to an ordinary visible U/Many arrow. An invisible FunTy
+its Id is absent from the result type. A vacuous visible binder becomes
+a FunTy with the same argument mode and multiplicity. An invisible FunTy
 represents a predicate argument and cannot represent this value binder.
 
 Core Lam has a canonical visible type. A DepFunCo can relate it to an

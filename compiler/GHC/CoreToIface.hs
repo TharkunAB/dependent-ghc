@@ -407,8 +407,8 @@ toIfaceCoercionX fr co
       =  assertPpr (isNothing (tyConAppFunCo_maybe r tc cos)) (ppr co) $
          IfaceTyConAppCo r (toIfaceAppliedTyCon tc cos) (map go cos)
 
-    go (FunCo { fco_role = r, fco_ma = ma, fco_mult = w, fco_arg = co1, fco_res = co2 })
-      = IfaceFunCo r (go ma) (go w) (go co1) (go co2)
+    go (FunCo { fco_role = r, fco_afl = af, fco_ma = ma, fco_mult = w, fco_arg = co1, fco_res = co2 })
+      = IfaceFunCo (funTyTermMode af) r (go ma) (go w) (go co1) (go co2)
 
     go (TermAppCo fun co)
       -- See Note [Function-value call congruence in interfaces].

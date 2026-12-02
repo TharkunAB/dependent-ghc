@@ -989,7 +989,7 @@ matchTypeable clas [k,t]  -- clas = Typeable
 
   -- Functions; but only with a visible argment
   | Just (af,ma,mult,arg,ret) <- splitFunTy_maybe t
-  = if isVisibleFunArg af
+  = if isVisibleFunArg af && funTyTermMode af == ProgrammaticMode
     then doFunTy clas t ma mult arg ret
     else return NoInstance
       -- 'else' case: qualified types like (Num a => blah) are not typeable

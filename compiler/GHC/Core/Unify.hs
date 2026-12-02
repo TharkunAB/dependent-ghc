@@ -2122,7 +2122,10 @@ apartFromDepFun vis ty
   | CoercionTy {} <- ty = surelyApart
   | Just (tc, _) <- splitTyConApp_maybe ty
   , isGenerativeTyCon tc Nominal
-  , not (vis == DepFunVisible && tc == fUNTyCon)
+  , let head_flag = case depFunTermMode vis of
+          ProgrammaticMode -> FTF_T_T
+          LogicalMode      -> FTF_Logical
+  , isInvisibleDepFunFlag vis || tc /= funTyFlagTyCon head_flag
   = surelyApart
   | otherwise = maybeApart MARRetainedFunction
 
@@ -2174,7 +2177,7 @@ unify_tc_app :: UMEnv -> TyCon -> [Type] -> [Type] -> UM ()
 -- Mainly just unifies the argument types;
 -- but with a special case for fUNTyCon
 unify_tc_app env tc tys1 tys2
-  | tc == fUNTyCon
+  | tc == fUNTyCon || tc == funTyFlagTyCon FTF_Logical
   , IgnoreMultiplicities <- um_arr_mult env
   , (ma1 : _mult1 : no_mult_tys1) <- tys1
   , (ma2 : _mult2 : no_mult_tys2) <- tys2

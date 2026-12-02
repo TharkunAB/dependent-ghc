@@ -2679,7 +2679,17 @@ tcIfaceCo = go
 
     go (IfaceReflCo t)           = Refl <$> tcIfaceType t
     go (IfaceGReflCo r t mco)    = GRefl r <$> tcIfaceType t <*> go_mco mco
-    go (IfaceFunCo r ma w c1 c2) = mkFunCoNoFTF r <$> go ma <*> go w <*> go c1 <*> go c2
+    go (IfaceFunCo ProgrammaticMode r ma w c1 c2)
+      = mkFunCoNoFTF r <$> go ma <*> go w <*> go c1 <*> go c2
+    go (IfaceFunCo LogicalMode r ma w c1 c2) = do
+      arg <- go c1
+      res <- go c2
+      let Pair a1 a2 = coercionKind arg
+          Pair b1 b2 = coercionKind res
+      unless (chooseFunTyFlag a1 b1 == FTF_T_T && chooseFunTyFlag a2 b2 == FTF_T_T
+              && isNativeClosedIndexType a1 && isNativeClosedIndexType a2) $
+        failIfM (text "Invalid logical function coercion in interface")
+      mkFunCo r FTF_Logical <$> go ma <*> go w <*> pure arg <*> pure res
     go (IfaceDepFunCo visL visR bndr@(_, name, _) domain body)
       = do { unless (depFunTermMode visL == depFunTermMode visR) $
                failIfM (text "Retained interface coercion changes the argument termination mode:" <+> ppr name)

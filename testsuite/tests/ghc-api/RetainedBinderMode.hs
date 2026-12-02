@@ -73,5 +73,5 @@ main = do
     IfaceLam (Iface.IfaceIdBndr _, _, LogicalMode) (IfaceLcl _) -> pure ()
     _ -> fail "logical lambda unfolding"
   case types of
-    [FunTy {}, DepFunTy {}, DepFunTy {}, DepFunTy {}, DepFunTy {}, DepFunTy {}] -> pure ()
+    [FunTy {}, DepFunTy {}, DepFunTy {}, FunTy {}, DepFunTy {}, DepFunTy {}] -> pure ()
     _ -> fail "vacuous binder canonicalization"

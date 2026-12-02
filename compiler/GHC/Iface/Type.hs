@@ -655,7 +655,7 @@ data IfaceMCoercion
 data IfaceCoercion
   = IfaceReflCo       IfaceType
   | IfaceGReflCo      Role IfaceType (IfaceMCoercion)
-  | IfaceFunCo        Role IfaceCoercion IfaceCoercion IfaceCoercion IfaceCoercion
+  | IfaceFunCo        TerminationMode Role IfaceCoercion IfaceCoercion IfaceCoercion IfaceCoercion
   | IfaceDepFunCo     !DepFunTyFlag !DepFunTyFlag IfaceIdBndr IfaceMCoercion IfaceCoercion
       -- The runtime binder scopes over the body only.
   | IfaceTermAppCo    IfLclName IfaceCoercion -- Diagnostic form; no wire encoding
@@ -1023,7 +1023,7 @@ substIfaceType env ty
 
     go_co (IfaceReflCo ty)           = IfaceReflCo (go ty)
     go_co (IfaceGReflCo r ty mco)    = IfaceGReflCo r (go ty) (go_mco mco)
-    go_co (IfaceFunCo r ma w c1 c2) = IfaceFunCo r (go_co ma) (go_co w) (go_co c1) (go_co c2)
+    go_co (IfaceFunCo mode r ma w c1 c2) = IfaceFunCo mode r (go_co ma) (go_co w) (go_co c1) (go_co c2)
     go_co (IfaceDepFunCo {})
       = panic "substIfaceCoercion: native dependent coercion substitution is not implemented"
     go_co (IfaceTermAppCo fun co) = IfaceTermAppCo fun (go_co co)
@@ -1085,7 +1085,7 @@ ifaceLocalNames = go
     go_co = \case
       IfaceReflCo ty -> go ty
       IfaceGReflCo _ ty mco -> go ty `union` go_mco mco
-      IfaceFunCo _ ma w arg res -> names (map go_co [ma, w, arg, res])
+      IfaceFunCo _ _ ma w arg res -> names (map go_co [ma, w, arg, res])
       IfaceDepFunCo _ _ b k body -> names [bndr (IfaceIdBndr b), go_mco k, go_co body]
       IfaceTermAppCo fun co -> one fun `union` go_co co
       IfaceTyConAppCo _ _ cos -> names (map go_co cos)
@@ -1541,13 +1541,13 @@ ppr_ty ctxt_prec ty@(IfaceFunTy af ma w ty1 ty2)  -- Should be a visible argumen
     --     -> type2
     --     -> type3
     maybeParen ctxt_prec funPrec $
-    sep [ppr_ty funPrec ty1, sep (ppr_fun_tail ma w ty2)]
+    sep [ppr_ty funPrec ty1, sep (ppr_fun_tail af ma w ty2)]
   where
-    ppr_fun_tail mathis wthis (IfaceFunTy af manext wnext ty1 ty2)
-      | isVisibleFunArg af
-      = (pprTypeArrow af mathis wthis <+> ppr_ty funPrec ty1) : ppr_fun_tail manext wnext ty2
-    ppr_fun_tail mathis wthis other_ty
-      = [pprTypeArrow af mathis wthis <+> ppr_ty_nested other_ty]
+    ppr_fun_tail here mathis wthis (IfaceFunTy next manext wnext ty1 ty2)
+      | isVisibleFunArg next
+      = (pprTypeArrow here mathis wthis <+> ppr_ty funPrec ty1) : ppr_fun_tail next manext wnext ty2
+    ppr_fun_tail here mathis wthis other_ty
+      = [pprTypeArrow here mathis wthis <+> ppr_ty_nested other_ty]
 
 ppr_ty ctxt_prec (IfaceAppTy t ts)
   = if_print_coercions
@@ -2759,15 +2759,15 @@ ppr_co ctxt_prec (IfaceDepFunCo visL visR (_, var, arg) domain co)
     ppr_domain IfaceMRefl = empty
     ppr_domain (IfaceMCo proof) = text "|>" <+> pprIfaceCoercion proof
 
-ppr_co ctxt_prec (IfaceFunCo r co_ma co_mult co1 co2)
+ppr_co ctxt_prec (IfaceFunCo mode r co_ma co_mult co1 co2)
   = maybeParen ctxt_prec funPrec $
-    sep (ppr_co funPrec co1 : ppr_fun_tail co_ma co_mult co2)
+    sep (ppr_co funPrec co1 : ppr_fun_tail mode r co_ma co_mult co2)
   where
-    ppr_fun_tail co_ma1 co_mult1 (IfaceFunCo r co_ma2 co_mult2 co1 co2)
-      = (ppr_arrow co_ma1 co_mult1 <> ppr_role r <+> ppr_co funPrec co1)
-        : ppr_fun_tail co_ma2 co_mult2 co2
-    ppr_fun_tail co_ma1 co_mult1 other_co
-      = [ppr_arrow co_ma1 co_mult1 <> ppr_role r <+> pprIfaceCoercion other_co]
+    ppr_fun_tail here role co_ma1 co_mult1 (IfaceFunCo next next_role co_ma2 co_mult2 co1 co2)
+      = (pprTerminationMode here <+> ppr_arrow co_ma1 co_mult1 <> ppr_role role <+> ppr_co funPrec co1)
+        : ppr_fun_tail next next_role co_ma2 co_mult2 co2
+    ppr_fun_tail here role co_ma1 co_mult1 other_co
+      = [pprTerminationMode here <+> ppr_arrow co_ma1 co_mult1 <> ppr_role role <+> pprIfaceCoercion other_co]
 
     ppr_arrow ma w = ppr_mult_arrow w <+> ppr_matchability ma
     ppr_matchability (IfaceReflCo ty) | ty == ifaceUnmatchable = empty
@@ -3251,7 +3251,7 @@ hasIfaceScopedDictCo (IfaceGReflCo _ t mco) =
   where
     has_mco IfaceMRefl = False
     has_mco (IfaceMCo c) = hasIfaceScopedDictCo c
-hasIfaceScopedDictCo (IfaceFunCo _ c1 c2 c3 c4) =
+hasIfaceScopedDictCo (IfaceFunCo _ _ c1 c2 c3 c4) =
   any hasIfaceScopedDictCo [c1, c2, c3, c4]
 hasIfaceScopedDictCo (IfaceTermAppCo _ co) = hasIfaceScopedDictCo co
 hasIfaceScopedDictCo (IfaceDepFunCo _ _ (w, _, arg) dom co) =
@@ -3300,8 +3300,10 @@ instance Binary IfaceCoercion where
           put_ bh a
           put_ bh b
           put_ bh c
-  put_ bh (IfaceFunCo a m w b c) = do
-          putByte bh 3
+  put_ bh (IfaceFunCo mode a m w b c) = do
+          putByte bh $ case mode of
+            ProgrammaticMode -> 3
+            LogicalMode      -> 19
           put_ bh a
           put_ bh m
           put_ bh w
@@ -3380,12 +3382,7 @@ instance Binary IfaceCoercion where
                    b <- get bh
                    c <- get bh
                    return $ IfaceGReflCo a b c
-           3 -> do a  <- get bh
-                   m  <- get bh
-                   w  <- get bh
-                   b  <- get bh
-                   c  <- get bh
-                   return $ IfaceFunCo a m w b c
+           3 -> getFunCo ProgrammaticMode
            4 -> do a <- get bh
                    b <- get bh
                    c <- get bh
@@ -3430,7 +3427,10 @@ instance Binary IfaceCoercion where
                    b <- get bh
                    return $ IfaceAxiomCo a b
            18 -> IfaceDepFunCo <$> get bh <*> get bh <*> get bh <*> get bh <*> get bh
+           19 -> getFunCo LogicalMode
            _ -> panic ("get IfaceCoercion " ++ show tag)
+    where
+      getFunCo mode = IfaceFunCo mode <$> get bh <*> get bh <*> get bh <*> get bh <*> get bh
 
 -- | Only 'IfaceUnivCoDepCoVar' can be serialised, so no tag is written.
 instance Binary IfaceUnivCoDep where
@@ -3508,7 +3508,7 @@ instance NFData IfaceCoercion where
     IfaceTermAppCo fun co -> rnf fun `seq` rnf co
     IfaceReflCo f1 -> rnf f1
     IfaceGReflCo f1 f2 f3 -> rnf f1 `seq` rnf f2 `seq` rnf f3
-    IfaceFunCo f1 f2 f3 f4 f5 -> rnf f1 `seq` rnf f2 `seq` rnf f3 `seq` rnf f4 `seq` rnf f5
+    IfaceFunCo mode f1 f2 f3 f4 f5 -> rnf mode `seq` rnf f1 `seq` rnf f2 `seq` rnf f3 `seq` rnf f4 `seq` rnf f5
     IfaceTyConAppCo f1 f2 f3 -> rnf f1 `seq` rnf f2 `seq` rnf f3
     IfaceAppCo f1 f2 -> rnf f1 `seq` rnf f2
     IfaceForAllCo f1 f2 f3 f4 f5 f6 -> rnf f1 `seq` rnf f2 `seq` rnf f3 `seq` rnf f4 `seq` rnf f5 `seq` rnf f6

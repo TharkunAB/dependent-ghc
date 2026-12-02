@@ -9,6 +9,7 @@ test('AppendSymbolDeductionIface', [req_host_target_ghc, only_ways(['normal']),
 test('FiniteLogicalArgument', [req_host_target_ghc, only_ways(['normal']),
                                extra_files(['FiniteLogicalArgumentData.hs']),
                                extra_run_opts(f'"{config.libdir}"')], compile_and_run, ['-package ghc'])
+test('LogicalArrowRoundTrip', [req_host_target_ghc, only_ways(['normal'])], compile_and_run, ['-package ghc'])
 test('RetainedBinderMode', [req_host_target_ghc, only_ways(['normal']),
                             extra_run_opts(f'"{config.libdir}"')], compile_and_run, ['-package ghc'])
 test('NativeDependentCore', [extra_run_opts(f'"{config.libdir}"')],

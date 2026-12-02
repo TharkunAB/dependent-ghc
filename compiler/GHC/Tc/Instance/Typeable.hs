@@ -48,7 +48,7 @@ import GHC.Types.Name.Reader (isLocalGRE, lookupGRE_Name)
 import GHC.Types.SourceFile (HscSource(HsSrcFile))
 import GHC.Types.TypeEnv (lookupTypeEnv)
 import GHC.Types.Id
-import GHC.Types.Var ( VarBndr(..) )
+import GHC.Types.Var ( VarBndr(..), TerminationMode(..), funTyTermMode )
 import GHC.Types.Var.Set ( isEmptyVarSet )
 
 import GHC.Core.TyCo.Rep( Type(..), TyLit(..), isEmptyCoHoleSet )
@@ -743,7 +743,9 @@ kindIsTypeable (ExistsTy {})        = return False
 kindIsTypeable (DepDictTy {})       = return False
 kindIsTypeable (ClassAppTy {})      = return False
 kindIsTypeable (AppTy a b)          = allM kindIsTypeable [a,b]
-kindIsTypeable (FunTy _ ma w a b)   = allM kindIsTypeable [ma,w,a,b]
+kindIsTypeable (FunTy af ma w a b)
+  | funTyTermMode af == LogicalMode = return False
+  | otherwise                      = allM kindIsTypeable [ma,w,a,b]
 kindIsTypeable (TyConApp tc args)
   = do { tc_ok <- tyConIsTypeable tc
        ; if tc_ok then allM kindIsTypeable args else return False }

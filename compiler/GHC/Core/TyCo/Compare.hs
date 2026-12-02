@@ -477,9 +477,11 @@ eqScopedType owners active mb_env = go_full
       (CastTy t1' _, _)          -> go t1' t2
       (_, CastTy t2' _)          -> go t1 t2'
       (CoercionTy{}, CoercionTy{}) -> pure True
-      (FunTy _ ma1 w1 a1 r1, FunTy _ ma2 w2 a2 r2) ->
-        gos [w1, typeKind a1, typeKind r1, ma1, a1, r1]
-            [w2, typeKind a2, typeKind r2, ma2, a2, r2]
+      (FunTy af1 ma1 w1 a1 r1, FunTy af2 ma2 w2 a2 r2)
+        | funTyTermMode af1 == funTyTermMode af2 ->
+            gos [w1, typeKind a1, typeKind r1, ma1, a1, r1]
+                [w2, typeKind a2, typeKind r2, ma2, a2, r2]
+        | otherwise -> pure False
       (AppTy f1 a1, _)
         | Just (f2, a2) <- tcSplitAppTyNoView_maybe t2 -> gos [f1, a1] [f2, a2]
       (_, AppTy f2 a2)
@@ -708,8 +710,9 @@ inline_generic_eq_type_x syn_flag mult_flag mb_env
     -- kind variable, which causes things to blow up.
     -- See Note [Equality on FunTys] in GHC.Core.TyCo.Rep: we must check
     -- kinds here
-      (FunTy _ ma1 w1 arg1 res1, FunTy _ ma2 w2 arg2 res2)
-        ->   go ma1 ma2
+      (FunTy af1 ma1 w1 arg1 res1, FunTy af2 ma2 w2 arg2 res2)
+        ->   funTyTermMode af1 == funTyTermMode af2
+          && go ma1 ma2
           && fullEq go arg1 arg2
           && fullEq go res1 res2
           && (case mult_flag of
@@ -1035,10 +1038,11 @@ nonDetCmpTypeX env orig_t1 orig_t2 =
       | Just (s1, t1) <- splitAppTyNoView_maybe ty1
       = go env s1 s2 `thenCmpTy` go env t1 t2
 
-    go env (FunTy _ ma1 w1 s1 t1) (FunTy _ ma2 w2 s2 t2)
+    go env (FunTy af1 ma1 w1 s1 t1) (FunTy af2 ma2 w2 s2 t2)
         -- NB: nonDepCmpTypeX does the kind check requested by
         -- Note [Equality on FunTys] in GHC.Core.TyCo.Rep
-      = liftOrdering (nonDetCmpTypeX env s1 s2 S.<> nonDetCmpTypeX env t1 t2)
+      = liftOrdering (compare (funTyTermMode af1) (funTyTermMode af2))
+          `thenCmpTy` liftOrdering (nonDetCmpTypeX env s1 s2 S.<> nonDetCmpTypeX env t1 t2)
           `thenCmpTy` go env ma1 ma2
           `thenCmpTy` go env w1 w2
         -- Comparing multiplicities last because the test is usually true
@@ -1263,7 +1267,9 @@ mayLookIdentical orig_ty1 orig_ty2
     go _ _ (ForAllTy _ b@(Bndr tv _) _) _ | isDefaultableBndr b = discard_defaultable_tyvar tv
     go _ _ _ (ForAllTy _ b@(Bndr tv _) _) | isDefaultableBndr b = discard_defaultable_tyvar tv
 
-    go env _top (FunTy _ ma1 w1 arg1 res1) (FunTy _ ma2 w2 arg2 res2)
+    go env _top (FunTy af1 ma1 w1 arg1 res1) (FunTy af2 ma2 w2 arg2 res2)
+      | funTyTermMode af1 /= funTyTermMode af2 = return False
+      | otherwise
       = do { _mult_ok <- tell_on_mismatch InvisibleMultiplicity $ go env False w1 w2
            ; _reps_ok <- tell_on_mismatch InvisibleRuntimeRep $
                (&&) <$> go env False (typeKind arg1) (typeKind arg2)
