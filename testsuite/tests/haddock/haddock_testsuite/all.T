@@ -36,6 +36,10 @@ test('HaddockErasedExistential',
      makefile_test,
      ['HaddockErasedExistential'])
 
+test('HaddockDependentSignatures',
+     [ignore_stdout, ignore_stderr, req_haddock],
+     makefile_test, ['HaddockDependentSignatures'])
+
 test('haddockIncrementalUnitId',
    [ignore_stderr, req_haddock, extra_files(['IncrementalUnitId.hs'])],
    makefile_test,
