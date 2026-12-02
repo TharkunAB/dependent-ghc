@@ -2352,6 +2352,26 @@ abstractNativeIndices pairs ty = go emptyVarEnv initial_scope pairs ty
             if fty `eqType` varType f then pure () else Nothing
             let f' = maybe f snd (lookupVarEnv renamed f)
             TermAppTy f' <$> go renamed scope replacements arg
+          ClassAppTy sel insts (TermVarTy dict) op kind
+            -- ClassAppCong lifts operand changes only; the class arguments,
+            -- dictionary receiver, and result kind must stay free of
+            -- replacement markers.
+            | independent replacements
+                (tyCoVarsOfTypes insts
+                   `unionVarSet` tyCoVarsOfType (TermVarTy dict)
+                   `unionVarSet` tyCoVarsOfType kind) -> do
+                insts' <- traverse (go renamed scope replacements) insts
+                dict'  <- go renamed scope replacements (TermVarTy dict)
+                op'    <- go renamed scope replacements op
+                kind'  <- go renamed scope replacements kind
+                return (ClassAppTy sel insts' dict' op' kind')
+          ClassAppTy sel insts dict op kind
+            | independent replacements (tyCoVarsOfType original) -> do
+                insts' <- traverse (go renamed scope replacements) insts
+                dict'  <- go renamed scope replacements dict
+                op'    <- go renamed scope replacements op
+                kind'  <- go renamed scope replacements kind
+                return (ClassAppTy sel insts' dict' op' kind')
           DepFunTy vis binder body -> do
             domain <- go renamed scope replacements (varType binder)
             mult <- go renamed scope replacements (idMult binder)
