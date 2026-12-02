@@ -186,8 +186,8 @@ import GHC.Types.Var.Set
 import GHC.Utils.Fingerprint ( Fingerprint )
 import GHC.Tc.Gen.Totality (copyTotalityVerdicts)
 import GHC.Tc.Gen.SourceClosure
-  ( earlyIndexedLookups, finalizeEarlyClosureTypes, publishCheckedSourceClosures
-  , validateEarlyIndexedLookups )
+  ( earlyIndexedLookups, finalizeEarlyClosureTypes, hasCheckedSourceClosureCandidates
+  , publishCheckedSourceClosures, validateEarlyIndexedLookups )
 import GHC.Tc.Gen.SourceTable (finalCoreMappers, verifyFinalCoreMapper, failedFinalListTables,
                                finalCoreSourceFamilies, sourceRuleOwners, sourceTableCallees, publishListFoldMethods,
                                keepCheckedMapWorkers, publishCheckedMapMethods, coreFamilyReductions)
@@ -1074,7 +1074,8 @@ hscDesugarAndSimplify summary (FrontendTypecheck tc_result) tc_warnings mb_old_h
             | let no_rules = null (mg_rules guts)
                   can_publish_methods = want_source_iface && no_late_plugins && no_rules &&
                                         not (null (tcg_insts tc_result))
-                  can_publish_closures = want_closures && no_late_plugins && no_rules
+                  can_publish_closures = want_closures && no_late_plugins && no_rules &&
+                                         hasCheckedSourceClosureCandidates (tcg_exports tc_result) (mg_binds guts)
                   has_mappers = not (null (finalCoreMappers (mg_binds guts)))
             , has_mappers || has_early_lookups || has_local_eval_plugins ||
               can_publish_methods || can_publish_closures -> do
@@ -2135,6 +2136,11 @@ hscSimplifyWithPluginMutations mb_mut_ref plugins ds_result = do
           let simplified = simpleOptNativeProgram binds
           endPassHscEnvIO hsc_env_with_plugins name_ppr_ctx CoreDesugarOpt simplified rules
           let result = ds_result { mg_binds = simplified }
+              needs_retained_gentle
+                = not (null (finalCoreMappers simplified))
+                  || not (null (mg_insts result))
+                  || (gopt Opt_WriteSourceEquations (hsc_dflags hsc_env_with_plugins)
+                      && hasCheckedSourceClosureCandidates (mg_exports result) simplified)
           case nativeOptLevel (hsc_dflags hsc_env_with_plugins) of
             Just level -> do
               forM_ rules $ \rule -> do
@@ -2149,7 +2155,7 @@ hscSimplifyWithPluginMutations mb_mut_ref plugins ds_result = do
                 check_binds_supported supportsNativeRuleBinds level
                   (stripSupportedAutoRules (mg_binds optimized))
               return optimized
-            Nothing | null rules && supportsNativeGentle simplified -> do
+            Nothing | null rules && needs_retained_gentle && supportsNativeGentle simplified -> do
               gentle <- simplifyRetainedGentle hsc_env_with_plugins result
               endPassHscEnvIO hsc_env_with_plugins name_ppr_ctx CoreDesugarOpt (mg_binds gentle) rules
               if hasActiveCorePlugins hsc_env_with_plugins
@@ -2236,9 +2242,13 @@ See Note [Scoped class selectors in interfaces] in GHC.Iface.Type.
 {- Note [Retained Core in the Gentle simplifier]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 At -O0, hscSimplify' runs one Gentle iteration after native SimpleOpt
-when the module has no local rules and supportsNativeGentle accepts its
-bindings. The scan checks retained binders, their proofs, and nominal
-conversions between eligible endpoints.
+when the module has no local rules, needs Gentle simplification for
+source-equation certification (provisional FinalCoreSourceTable mappers,
+local class instances, or eligible source-closure candidates under
+-fwrite-source-equations), and supportsNativeGentle accepts its bindings.
+Modules without those certification needs keep the native SimpleOpt result,
+matching ordinary -O0 compilation. The scan checks retained binders, their
+proofs, and nominal conversions between eligible endpoints.
 See Note [Nominal domains in retained Gentle] in GHC.Core.Dependent.
 The standard -O1 and -O2 schedules also check any local user rules.
 See Note [Compiling native dependent modules].
