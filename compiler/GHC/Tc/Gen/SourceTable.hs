@@ -6904,11 +6904,11 @@ checkMutualSizeChangeTermination members =
         RhsTupleProj _ _ inner           -> collectPeerCalls self_idx inner
         RhsVar _                         -> []
 
-checkNominalCoreShape :: Bool -> CompiledCoreTable -> Maybe CompiledCoreTable
-checkNominalCoreShape strict = checkNominalCoreShapeWithSct strict True
-
 checkNominalCoreShapeWithSct :: Bool -> Bool -> CompiledCoreTable -> Maybe CompiledCoreTable
-checkNominalCoreShapeWithSct strict run_sct cct = do
+checkNominalCoreShapeWithSct strict run_sct = checkNominalCoreShapeWithOpts strict run_sct False
+
+checkNominalCoreShapeWithOpts :: Bool -> Bool -> Bool -> CompiledCoreTable -> Maybe CompiledCoreTable
+checkNominalCoreShapeWithOpts strict run_sct allow_phantom_tvs cct = do
   let tele = cct_binders cct; domains = cct_domains cct; result = cct_result cct; rows = cct_rows cct; tvs = binderVars tele
       validNominalBinder (Bndr tv (Invisible _)) =
         isTyVar tv && (tcIsLiftedTypeKind (tyVarKind tv)
@@ -6923,18 +6923,18 @@ checkNominalCoreShapeWithSct strict run_sct cct = do
   case rows of
     [] -> do
       guard (not strict &&
-             all (`elem` concatMap tyCoVarsOfTypeList (result : domains)) tvs &&
+             (allow_phantom_tvs || all (`elem` concatMap tyCoVarsOfTypeList (result : domains)) tvs) &&
              any (isJust . emptyCaseDatatype) domains &&
              all (\d -> isJust (emptyCaseDatatype d) || allowedNominalType d) domains &&
              allowedNominalType result)
       pure cct
     [CompiledCoreRow pats rhs] | all isPatVar pats -> do
       let is_prod RhsCon{} = True; is_prod RhsCall{} = True; is_prod _ = False
-      guard (all (`elem` concatMap tyCoVarsOfTypeList domains) tvs)
+      guard (allow_phantom_tvs || all (`elem` concatMap tyCoVarsOfTypeList domains) tvs)
       cct <$ guard (not strict && is_prod rhs && not (rhsHasSelf rhs) &&
                     all allowedNominalType domains && allowedNominalType result)
     CompiledCoreRow pats0 _ : _ -> do
-      guard (all (`elem` concatMap tyCoVarsOfTypeList domains) tvs)
+      guard (allow_phantom_tvs || all (`elem` concatMap tyCoVarsOfTypeList domains) tvs)
       guard (all (\(CompiledCoreRow ps _) -> equalLength ps domains) rows)
       guard (any (\(CompiledCoreRow ps _) -> any isPatCon ps) rows)
       if strict
@@ -7090,12 +7090,12 @@ certifyLocalInstanceMethods env0 pairs
                                   (guard (null dfun_tvs && isJust (sourceBinarySelector sel)) *>
                                      compileStructuralCore (const True) meth_id norm_rhs) <|>
                                   (guard (not strict) *>
-                                     (compileCoreEquations spec meth_id norm_rhs >>= checkNominalCoreShape strict))
+                                     (compileCoreEquations spec meth_id norm_rhs >>= checkNominalCoreShapeWithOpts strict True True))
                               else if strict then pure Nothing else do
                                 mb_cb <- abstractDictParamsToCallbacks dfun cls sel meth_id dfun_tvs dfun_theta pred_args clean_rhs
                                 pure $ do
                                   (cb_worker, cb_rhs) <- mb_cb
-                                  compileCoreEquations spec cb_worker cb_rhs >>= checkNominalCoreShape strict
+                                  compileCoreEquations spec cb_worker cb_rhs >>= checkNominalCoreShapeWithOpts strict True True
                             mb_cct <- case (mb_struct, dfun_tvs, dfun_theta, pred_args) of
                               (Just cct, _, _, _) -> pure (Just cct)
                               (Nothing, [], [], [inst_ty]) ->
