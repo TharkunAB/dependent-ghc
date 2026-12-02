@@ -32,6 +32,8 @@ expect_failure inactive.log -fno-code EvalPluginCase.hs
 grep -Fq '[GHC-83865]' inactive.log
 insert_plugin EvalPluginCase.hs
 insert_plugin EvalPluginNative.hs native
+insert_plugin EvalPluginZappedInput.hs dependent-identity
+"${compiler[@]}" -fno-code -fzap-coercions EvalPluginZappedInput.hs
 "${compiler[@]}" -O0 "${identity[@]}" EvalPluginMain.hs -o check
 ./check
 printf 'start\nstop\n' > lifecycle.expected
@@ -66,12 +68,13 @@ expect_case_failure removed-hook.log -fplugin-opt=EvalPlugin:decline -fplugin-op
 expect_failure isolated.log -fforce-recomp -fno-code "${identity[@]}" EvalPluginIsolated.hs
 grep -Eq 'EvalPluginIsolated.hs:.*\[GHC-83865\]' isolated.log
 
-for mode in empty same kind role endpoint scope axiom; do
+for mode in empty same kind zapped role endpoint scope axiom; do
   expect_failure "$mode.log" -fforce-recomp -fno-code -ddump-tc-trace "-fplugin-opt=EvalPlugin:$mode" EvalPluginCase.hs
   grep -Fq '[GHC-83865]' "$mode.log"
 done
 
 grep -Fq 'Type-evaluation plugin rewrite changes kind' kind.log
+grep -Fq 'Compiler-only provenance in type-evaluation plugin evidence: (zapped)' zapped.log
 grep -Fq 'Type-evaluation plugin evidence must have nominal role' role.log
 grep -Fq 'Type-evaluation plugin evidence has incorrect endpoints' endpoint.log
 grep -Fq 'is out of scope' scope.log
