@@ -466,6 +466,9 @@ test('BareTopLevelConstant', [only_ways(['normal'])], compile, ['-O2 -dcore-lint
 test('BareTopLevelConstantImported',
      [only_ways(['normal']), extra_files(['BareTopLevelConstantImportedDef.hs'])],
      multimod_compile, ['BareTopLevelConstantImported', '-v0 -O2 -dcore-lint'])
+test('OpenTypeEvalO0',
+     [only_ways(['normal']), extra_files(['OpenTypeEvalO0Def.hs'])],
+     multimod_compile, ['OpenTypeEvalO0', '-v0 -O0 -dcore-lint'])
 test('VerifiedUserRulesLocal', [only_ways(['normal'])], compile, ['-O2 -dcore-lint'])
 test('VerifiedUserRulesImported',
      [only_ways(['normal']), extra_files(['VerifiedUserRulesImportedDef.hs'])],

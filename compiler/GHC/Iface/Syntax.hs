@@ -15,6 +15,7 @@ module GHC.Iface.Syntax (
         IfaceExpr(..), IfaceIndexedConShape(..), IfaceAlt(..), IfaceLetBndr(..), IfaceBinding,
         IfaceBindingX(..), IfaceMaybeRhs(..), IfaceConAlt(..),
         IfaceIdInfo, IfaceIdDetails(..), IfaceSourceProofRule, IfaceUnfolding(..), IfGuidance(..),
+        IfaceTypeEvalBodies(..),
         IfaceInfoItem(..), IfaceRule(..), IfaceRuleKind(..), ifRuleAuto, hasIfacePackageExpr, isLexicalPackageRule, IfaceAnnotation(..), IfaceAnnTarget,
         IfaceWarnings(..), IfaceWarningTxt(..), IfaceStringLiteral(..),
         IfaceDefault(..), IfaceClsInst(..), IfaceFamInst(..), IfaceTickish(..),
@@ -40,7 +41,7 @@ module GHC.Iface.Syntax (
         fromIfaceWarningTxt,
         -- Free Names
         freeNamesIfDecl, freeNamesIfRule, freeNamesIfFamInst,
-        freeNamesIfConDecls,
+        freeNamesIfConDecls, freeNamesIfExpr,
 
         -- Pretty printing
         pprIfaceExpr,
@@ -633,6 +634,19 @@ type IfUnfoldingCache = UnfoldingCache
 data IfGuidance
   = IfNoGuidance            -- Compute it from the IfaceExpr
   | IfWhen Arity Bool Bool  -- Just like UnfWhen in Core.UnfoldingGuidance
+
+-- | Lightweight Core bodies and ground dictionary method maps used by
+-- cross-module type-level evaluation without exposing runtime unfoldings.
+-- Stored in the optional @ghc.type-eval-bodies.v1@ interface field.
+-- See Note [Type-level evaluation bodies in interfaces] in GHC.Iface.Make.
+data IfaceTypeEvalBodies = IfaceTypeEvalBodies
+  { iteb_bodies :: [(OccName, IfaceExpr)]
+  , iteb_dfuns  :: [(OccName, [(IfExtName, IfExtName)])]
+  }
+
+instance Binary IfaceTypeEvalBodies where
+  put_ bh (IfaceTypeEvalBodies bodies dfuns) = put_ bh bodies >> put_ bh dfuns
+  get bh = IfaceTypeEvalBodies <$> get bh <*> get bh
 
 -- We only serialise the IdDetails of top-level Ids, and even then
 -- we only need a very limited selection.  Notably, none of the

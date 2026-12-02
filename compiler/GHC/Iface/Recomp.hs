@@ -28,7 +28,8 @@ import GHC.Driver.Plugins
 
 
 import GHC.Iface.Syntax
-import GHC.Iface.Binary (sourceTableLocations)
+import GHC.Iface.Binary (getWithUserData, sourceTableLocations)
+import GHC.Iface.Ext.Fields (readFieldWith, typeEvalBodiesField)
 import GHC.Iface.Recomp.Binary
 import GHC.Iface.Recomp.Types
 import GHC.Iface.Load
@@ -1235,7 +1236,8 @@ addFingerprints
         -> PartialModIface
         -> IO ModIface
 addFingerprints hsc_env iface0 = do
-  (abiHashes, caches, decls_w_hashes) <- addAbiHashes hsc_env (mi_mod_info iface0) (mi_public iface0) (mi_deps iface0)
+  mb_teb <- readFieldWith typeEvalBodiesField (getWithUserData (hsc_NC hsc_env)) (mi_ext_fields iface0)
+  (abiHashes, caches, decls_w_hashes) <- addAbiHashes hsc_env (mi_mod_info iface0) (mi_public iface0) (mi_deps iface0) mb_teb
 
    -- put the declarations in a canonical order, sorted by OccName
   let sorted_decls :: [(Fingerprint, IfaceDecl)]
@@ -1283,10 +1285,11 @@ addFingerprints hsc_env iface0 = do
 -- Why the convoluted way? Hashing individual declarations allows us to do fine-grained
 -- recompilation checking for home package modules, which record precisely what they use
 -- from each module.
-addAbiHashes :: HscEnv -> IfaceModInfo -> PartialIfacePublic -> Dependencies -> IO (IfaceAbiHashes, IfaceCache, [(Fingerprint, IfaceDecl)])
+addAbiHashes :: HscEnv -> IfaceModInfo -> PartialIfacePublic -> Dependencies -> Maybe IfaceTypeEvalBodies -> IO (IfaceAbiHashes, IfaceCache, [(Fingerprint, IfaceDecl)])
 addAbiHashes hsc_env info
   iface_public
-  deps = do
+  deps
+  mb_teb = do
   eps <- hscEPS hsc_env
   let
       -- If you have arrived here by accident then congratulations,
@@ -1314,6 +1317,11 @@ addAbiHashes hsc_env info
       (non_orph_fis,   orph_fis)   = mkOrphMap ifFamInstOrph fam_insts
       complete_matches = mkIfaceCompleteMap complete
       ann_fn = mkIfaceAnnCache anns
+      teb_env = case mb_teb of
+        Nothing -> emptyOccEnv
+        Just (IfaceTypeEvalBodies bodies dfuns) ->
+          mkOccEnv ([ (occ, Left expr) | (occ, expr) <- bodies ]
+                 ++ [ (occ, Right ops) | (occ, ops)  <- dfuns  ])
 
         -- The ABI of a declaration represents everything that is made
         -- visible about the declaration that a client can depend on.
@@ -1323,7 +1331,7 @@ addAbiHashes hsc_env info
        -- See also Note [Identity versus semantic module]
       declABI decl = (this_mod, decl, extras)
         where extras = declExtras fix_fn ann_fn non_orph_rules non_orph_insts
-                                  non_orph_fis top_lvl_name_env complete_matches decl
+                                  non_orph_fis top_lvl_name_env complete_matches teb_env decl
 
        -- This is used for looking up the Name of a default method
        -- from its OccName. See Note [default method Name]
@@ -1696,6 +1704,9 @@ data IfaceIdExtras
        [IfaceRule]              -- Rules for the Id
        [AnnPayload]             -- Annotations for the Id
        [IfaceCompleteMatchABI]  -- See Note [Fingerprinting complete matches] for why this is in IdExtras
+       (Maybe (Either IfaceExpr [(IfExtName, IfExtName)]))
+         -- ^ Optional type-eval body or ground DFun worker map from
+         --   @ghc.type-eval-bodies.v1@.
 
 -- When hashing a class or family instance, we hash only the
 -- DFunId or CoAxiom, because that depends on all the
@@ -1735,8 +1746,13 @@ freeNamesDeclExtras IfaceOtherDeclExtras
   = emptyNameSet
 
 freeNamesIdExtras :: IfaceIdExtras -> NameSet
-freeNamesIdExtras (IdExtras _ rules _ complete) =
-  unionNameSets (map freeNamesIfRule rules ++ map freeNamesIfaceCompleteABI complete)
+freeNamesIdExtras (IdExtras _ rules _ complete mb_teb) =
+  unionNameSets (teb_fvs : map freeNamesIfRule rules ++ map freeNamesIfaceCompleteABI complete)
+  where
+    teb_fvs = case mb_teb of
+      Nothing           -> emptyNameSet
+      Just (Left expr)  -> freeNamesIfExpr expr
+      Just (Right ops)  -> mkNameSet [ n | (s, w) <- ops, n <- [s, w] ]
 
 -- | Extract free names from a COMPLETE pragma ABI
 freeNamesIfaceCompleteABI :: IfaceCompleteMatchABI -> NameSet
@@ -1765,7 +1781,12 @@ ppr_id_extras_s :: [IfaceIdExtras] -> SDoc
 ppr_id_extras_s stuff = vcat (map ppr_id_extras stuff)
 
 ppr_id_extras :: IfaceIdExtras -> SDoc
-ppr_id_extras (IdExtras fix rules anns complete) = ppr fix $$ vcat (map ppr rules) $$ vcat (map ppr anns) $$ vcat (map ppr complete)
+ppr_id_extras (IdExtras fix rules anns complete mb_teb) =
+  ppr fix $$ vcat (map ppr rules) $$ vcat (map ppr anns) $$ vcat (map ppr complete)
+  $$ case mb_teb of
+       Nothing          -> Outputable.empty
+       Just (Left expr) -> ppr expr
+       Just (Right ops) -> ppr ops
 
 -- This instance is used only to compute fingerprints
 instance Binary IfaceDeclExtras where
@@ -1791,7 +1812,9 @@ instance Binary IfaceDeclExtras where
 
 instance Binary IfaceIdExtras where
   get _bh = panic "no get for IfaceIdExtras"
-  put_ bh (IdExtras fix rules anns complete) = do { put_ bh fix; put_ bh rules; put_ bh anns; put_ bh complete }
+  put_ bh (IdExtras fix rules anns complete mb_teb) = do
+    put_ bh fix; put_ bh rules; put_ bh anns; put_ bh complete
+    maybe (pure ()) (put_ bh) mb_teb
 
 declExtras :: (OccName -> Maybe Fixity)
            -> (AnnCacheKey -> [AnnPayload])
@@ -1800,10 +1823,11 @@ declExtras :: (OccName -> Maybe Fixity)
            -> OccEnv [IfaceFamInst]
            -> OccEnv IfExtName          -- lookup default method names
            -> OccEnv [IfaceCompleteMatchABI]          -- lookup complete matches
+           -> OccEnv (Either IfaceExpr [(IfExtName, IfExtName)])
            -> IfaceDecl
            -> IfaceDeclExtras
 
-declExtras fix_fn ann_fn rule_env inst_env fi_env dm_env complete_env decl
+declExtras fix_fn ann_fn rule_env inst_env fi_env dm_env complete_env teb_env decl
   = case decl of
       IfaceId{} -> IfaceIdExtras (id_extras n)
       IfaceData{ifCons=cons} ->
@@ -1838,7 +1862,8 @@ declExtras fix_fn ann_fn rule_env inst_env fi_env dm_env complete_env decl
       _other -> IfaceOtherDeclExtras
   where
         n = getOccName decl
-        id_extras occ = IdExtras (fix_fn occ) (lookupOccEnvL rule_env occ) (ann_fn (AnnOccName occ)) (lookup_complete_match occ)
+        id_extras occ = IdExtras (fix_fn occ) (lookupOccEnvL rule_env occ) (ann_fn (AnnOccName occ))
+                                 (lookup_complete_match occ) (lookupOccEnv teb_env occ)
         at_extras (IfaceAT decl _) =
           ( lookupOccEnvL fi_env (getOccName decl) -- Axioms
           , lookupOccEnvL inst_env (getOccName decl) -- Class instances

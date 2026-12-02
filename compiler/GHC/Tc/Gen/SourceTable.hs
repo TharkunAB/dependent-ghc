@@ -91,7 +91,7 @@ import GHC.Data.OrdList (fromOL)
 import GHC.Driver.Backend (backendGeneratesCode)
 import GHC.Driver.Config (initSimpleOpts)
 import GHC.Driver.DynFlags (DynFlags(ghcMode, homeUnitId_), isOneShot, reductionDepth, unitSettings)
-import GHC.Driver.Env (hsc_HUG, hsc_all_home_unit_ids, hsc_home_unit, hsc_hooks, hsc_units, hugRuleInterfacesBelow, hugRulesBelow, lookupIfaceByModuleHsc, visibleUnloadedSourceRuleHeads)
+import GHC.Driver.Env (hsc_HUG, hsc_NC, hsc_all_home_unit_ids, hsc_home_unit, hsc_hooks, hsc_units, hugRuleInterfacesBelow, hugRulesBelow, lookupIfaceByModuleHsc, visibleUnloadedSourceRuleHeads)
 import GHC.Driver.Hooks (importedSourceTablesHook)
 import GHC.Driver.Plugins (hasActiveLatePlugins)
 import GHC.Driver.Session
@@ -103,11 +103,14 @@ import {-# SOURCE #-} GHC.HsToCore.Expr (dsLExpr)
 import GHC.HsToCore.Errors.Ppr ()
 import GHC.HsToCore.Monad (initDsTc)
 import GHC.HsToCore.Pmc.Utils (allPmCheckWarnings)
+import GHC.Iface.Binary (getWithUserData)
 import GHC.Iface.Env (lookupOrig)
+import GHC.Iface.Ext.Fields (readFieldWith, typeEvalBodiesField)
 import GHC.Iface.Load (findAndReadIface, loadInterfaceForName)
 import GHC.Iface.Syntax
   ( IfaceBindingX(IfaceNonRec), IfaceDecl(IfaceId, ifIdInfo, ifName), IfaceInfoItem(HsUnfold)
-  , IfaceMaybeRhs(IfRhs), IfaceTopBndrInfo(IfGblTopBndr), IfaceUnfolding(IfCoreUnfold) )
+  , IfaceMaybeRhs(IfRhs), IfaceTopBndrInfo(IfGblTopBndr), IfaceTypeEvalBodies(iteb_bodies)
+  , IfaceUnfolding(IfCoreUnfold) )
 import GHC.IfaceToCore (tcIfaceExpr)
 import qualified GHC.LanguageExtensions as LangExt
 import GHC.Settings (UnitSettings(unitSettings_ghcInternalUnitId))
@@ -173,7 +176,7 @@ import GHC.Unit.Module (Module, getModuleInstantiation, isHoleModule, moduleUnit
 import GHC.Unit.Module.Deps (imp_boot_mods)
 import GHC.Unit.Module.Env (lookupInstalledModuleEnv, moduleSetElts, sizeModuleEnv)
 import GHC.Unit.Module.ModDetails (md_rules)
-import GHC.Unit.Module.ModIface (mi_boot, mi_decls, mi_hash_fn, mi_hsc_src, mi_sc_extra_decls, mi_semantic_module, mi_simplified_core)
+import GHC.Unit.Module.ModIface (mi_boot, mi_decls, mi_ext_fields, mi_hash_fn, mi_hsc_src, mi_sc_extra_decls, mi_semantic_module, mi_simplified_core)
 import GHC.Unit.Types (GenWithIsBoot(..), IsBootInterface(IsBoot, NotBoot), ghcInternalUnitId, isInteractiveModule, moduleName, moduleUnitId)
 import GHC.Utils.Misc (equalLength, lengthAtLeast, lengthIs)
 import GHC.Utils.Monad (allM, anyM)
@@ -1489,16 +1492,22 @@ readRuleIfaceUnfolding v
                                       installed mod NotBoot
                       pure $ case r of { Succeeded (iface, _) -> Just iface; Failed _ -> Nothing }
               case mb_iface of
-                Just iface | not (isHsBootOrSig (mi_hsc_src iface)) ->
-                  case [ tmpl
-                       | (_, IfaceId { ifName = nm, ifIdInfo = items }) <- mi_decls iface
-                       , nm == idName v
-                       , HsUnfold _ (IfCoreUnfold _ _ _ tmpl) <- items ] of
-                    [tmpl] -> do
+                Just iface | not (isHsBootOrSig (mi_hsc_src iface)) -> do
+                  mb_tmpl <- case [ tmpl
+                                  | (_, IfaceId { ifName = nm, ifIdInfo = items }) <- mi_decls iface
+                                  , nm == idName v
+                                  , HsUnfold _ (IfCoreUnfold _ _ _ tmpl) <- items ] of
+                    [tmpl] -> pure (Just tmpl)
+                    _ -> do
+                      mb_teb <- liftIO $ readFieldWith typeEvalBodiesField
+                                           (getWithUserData (hsc_NC hsc_env)) (mi_ext_fields iface)
+                      pure (mb_teb >>= lookup (nameOccName (idName v)) . iteb_bodies)
+                  case mb_tmpl of
+                    Just tmpl -> do
                       body <- initIfaceTcRn $ initIfaceLcl (mi_semantic_module iface)
                                 (text "verify equational rewrite rule") NotBoot (tcIfaceExpr tmpl)
                       pure $ if sameTemplateType (exprType body) (idType v) then Just body else Nothing
-                    _ -> pure Nothing
+                    Nothing -> pure Nothing
                 _ -> pure Nothing
         _ -> pure Nothing
   | otherwise = pure Nothing
