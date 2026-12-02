@@ -17,7 +17,7 @@ module GHC.Core.DataCon (
         -- ** Equality specs
         EqSpec, mkEqSpec, eqSpecTyVar, eqSpecType,
         ConTeleBndr(..), validConTeleBndrs, interleaveAt, interleaveConTele, mkConTeleTys,
-        eqSpecPair, eqSpecPreds, buildGadtProofs_maybe, dataConGadtProof_maybe,
+        eqSpecPair, eqSpecPreds, dataConEqSpecPreds, buildGadtProofs_maybe, dataConGadtProof_maybe,
         dataConGadtSourceCoercions_maybe,
 
         -- ** Field labels
@@ -39,6 +39,7 @@ module GHC.Core.DataCon (
         orderedConArgsHaveScope,
         dataConTheta, dataConHasRetainedResult, validRetainedResultEqSpec,
         dataConLateEvidence, dataConHasLateEvidence,
+        buildRetainedGadtProofs, dataConRetainedResultProofs,
         retainedResultFields_maybe, validRetainedResultKind, computedResultFields_maybe,
         dataConStupidTheta,
         dataConOtherTheta, validRetainedConTheta,
@@ -106,7 +107,7 @@ import GHC.Core.Class
 import GHC.Types.Name
 import GHC.Types.Name.Set ( elemNameSet, extendNameSet, unitNameSet )
 import GHC.Builtin.KnownKeys
-import {-# SOURCE #-} GHC.Builtin.WiredIn.Types (matchabilityTy, unmatchableDataConTy)
+import {-# SOURCE #-} GHC.Builtin.WiredIn.Types (heqTyCon, matchabilityTy, unmatchableDataConTy)
 import GHC.Core.Predicate
 import {-# SOURCE #-} GHC.Types.Id.Info ( inferredRetainedIdInfo, invisibleRetainedIdInfo )
 import GHC.Types.Var
@@ -531,8 +532,10 @@ data DataCon
 
         dcOrigArgBinders :: [Maybe Id], -- Retained field binders; [] for ordinary fields
                                        -- See Note [Retained constructor field telescopes].
-        dcTeleBndrs :: [ConTeleBndr],   -- Worker binders after source fields; usually []
+        dcTeleBndrs :: [ConTeleBndr],   -- Binders from the source telescope; usually []
                                        -- See Note [Constructor telescope after the fields].
+        dcRetainedResultProofs :: [CoVar], -- Worker-only suffix; usually []
+                                       -- See Note [Retained constructor result equality].
         dcOrigArgTys :: [Scaled Type],  -- Original argument types
                                         -- (before unboxing and flattening of strict fields)
         dcOrigResTy :: Type,            -- Original result type, as seen by the user
@@ -938,6 +941,21 @@ eqSpecPreds :: [EqSpec] -> ThetaType
 eqSpecPreds spec = [ mkNomEqPred (mkTyVarTy tv) ty
                    | EqSpec tv ty <- spec ]
 
+-- | Logical constraints from the result type, for source analysis only.
+-- A heterogeneous constraint has no primitive equality predicate.
+dataConEqSpecPreds :: DataCon -> ThetaType
+dataConEqSpecPreds (MkData { dcOrigArgBinders = binders, dcEqSpec = spec })
+  | null binders = eqSpecPreds spec
+  | otherwise = map source_pred spec
+  where
+    source_pred (EqSpec tv rhs)
+      | lhs_kind `eqType` rhs_kind = mkNomEqPred lhs rhs
+      | otherwise = mkTyConApp heqTyCon [lhs_kind, rhs_kind, lhs, rhs]
+      where
+        lhs = mkTyVarTy tv
+        lhs_kind = tyVarKind tv
+        rhs_kind = typeKind rhs
+
 -- | A binder of the constructor worker telescope that follows source fields.
 -- See Note [Constructor telescope after the fields].
 data ConTeleBndr = ConTeleBndr
@@ -1030,9 +1048,24 @@ type GadtProofStep = LiftingContext -> GadtProofField
 buildGadtProofs_maybe :: UniqSupply -> [EqSpec] -> Maybe ([CoVar], UniqSupply)
 buildGadtProofs_maybe us spec = do
   (lc, binders, _) <- gadtKindTransport_maybe spec
-  let ((rest, _), cvs) = mapAccumL build (us, lc) binders
-  return (cvs, rest)
+  return (buildGadtProofs us lc binders)
+
+-- | Build named proofs after the fields and late erased binders. An empty
+-- list selects the existing anonymous suffix for homogeneous EqSpecs.
+buildRetainedGadtProofs :: UniqSupply -> [EqSpec] -> ([CoVar], UniqSupply)
+buildRetainedGadtProofs us spec
+  | Just (lc, binders, fields) <- gadtKindTransport_maybe spec
+  = buildGadtProofs us lc
+      (binders ++ zip (map eqSpecTyVar (dropList binders spec)) fields)
+  | otherwise
+  = ([], us)
+
+-- | Build the binders in EqSpec order so each proof sees the earlier proofs.
+buildGadtProofs :: UniqSupply -> LiftingContext -> [(TyVar, GadtProofStep)]
+                -> ([CoVar], UniqSupply)
+buildGadtProofs us lc binders = (cvs, rest)
   where
+    ((rest, _), cvs) = mapAccumL build (us, lc) binders
     build (supply, lc) (tv, step) =
       let (unique, rest) = takeUniqFromSupply supply
           field = step lc
@@ -1048,15 +1081,14 @@ gadtKindTransport_maybe spec@(_:_:_)
        ; fields <- traverse (transport prefix) indices
        ; return (emptyLiftingContext in_scope, binders, fields) }
   where
-    (homogeneous, suffix) = span is_homogeneous spec
-    needed = tyCoVarsOfTypes [tyVarKind (eqSpecTyVar eq) | eq <- suffix, not (is_homogeneous eq)]
+    (homogeneous, suffix) = span isHomogeneousEqSpec spec
+    needed = tyCoVarsOfTypes [tyVarKind (eqSpecTyVar eq) | eq <- suffix, not (isHomogeneousEqSpec eq)]
     last_needed = last (0 : [i | (i, eq) <- zip [1..] suffix, eqSpecTyVar eq `elemVarSet` needed])
     (extra, indices) = splitAt last_needed suffix
     prefix = homogeneous ++ extra
 
     (_, binder_steps) = mapAccumL plan_step [] prefix
     plan_step prev eq = (eq : prev, (,) (eqSpecTyVar eq) <$> transport prev eq)
-    is_homogeneous (EqSpec tv rhs) = tyVarKind tv `eqType` typeKind rhs
     in_scope = mkInScopeSet (tyCoVarsOfTypes (map eqSpecType spec ++ map (tyVarKind . eqSpecTyVar) spec))
 
     transport earlier (EqSpec tv rhs_index)
@@ -1110,6 +1142,11 @@ gadtKindTransport_maybe spec@(_:_:_)
         expandedTyVars (CoercionTy co) = tyCoVarsOfCo co
         expandedTyVars ty = tyCoVarsOfType ty
 gadtKindTransport_maybe _ = Nothing
+
+-- | Can this EqSpec be represented directly by a homogeneous primitive
+-- equality?
+isHomogeneousEqSpec :: EqSpec -> Bool
+isHomogeneousEqSpec (EqSpec tv rhs) = tyVarKind tv `eqType` typeKind rhs
 
 -- | Extend a lifting context with the original equality represented by a binder.
 extendGadtProof :: LiftingContext -> TyVar -> GadtProofField -> CoVar -> LiftingContext
@@ -1462,13 +1499,14 @@ mkDataConWithRetainedArgs :: [Maybe Id] -- ^ Retained binders, aligned with orig
           -> DataCon
   -- Can get the tag from the TyCon
 
-mkDataConWithRetainedArgs binders = mkDataConWithTelescope (LegacyConOrder 0) binders []
+mkDataConWithRetainedArgs binders = mkDataConWithTelescope (LegacyConOrder 0) binders [] []
 
 -- | Build a constructor with an ordered source telescope.
 -- See Notes [Terminal constructor type arguments] and [Retained constructor field telescopes].
 mkDataConWithTelescope :: ConSourceOrder -- ^ Constructor argument order
           -> [Maybe Id]               -- ^ Retained binders, aligned with original fields
-          -> [ConTeleBndr]            -- ^ Worker binders after the fields
+          -> [ConTeleBndr]            -- ^ Binders from the source telescope
+          -> [CoVar]                  -- ^ Worker-only EqSpec proof suffix
           -> Name
           -> Bool               -- ^ Is the constructor declared infix?
           -> TyConRepName       -- ^  TyConRepName for the promoted TyCon
@@ -1497,7 +1535,7 @@ mkDataConWithTelescope :: ConSourceOrder -- ^ Constructor argument order
           -> DataCon
   -- Can get the tag from the TyCon
 
-mkDataConWithTelescope source_order arg_binders tele_bndrs name declared_infix prom_info
+mkDataConWithTelescope source_order arg_binders tele_bndrs result_proofs name declared_infix prom_info
           arg_stricts  -- Must match orig_arg_tys 1-1
           impl_bangs   -- Must match orig_arg_tys 1-1
           str_marks    -- Must be empty or match dataConRepArgTys 1-1
@@ -1660,6 +1698,7 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs name declared_infix p
                   dcStupidTheta = stupid_theta,
                   dcOrigArgBinders = arg_binders,
                   dcTeleBndrs = tele_bndrs,
+                  dcRetainedResultProofs = result_proofs,
                   dcOrigArgTys = orig_arg_tys, dcOrigResTy = orig_res_ty,
                   dcRepTyCon = rep_tycon,
                   dcSrcBangs = arg_stricts, dcImplBangs = impl_bangs,
@@ -1676,6 +1715,10 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs name declared_infix p
         -- dictionary arguments right here.
 
     rep_arg_tys = dataConRepArgTys con
+
+    bind_result_proofs
+      | null result_proofs = mkScaledFunctionTysU (map unrestricted (eqSpecPreds eq_spec))
+      | otherwise = mkTyCoInvForAllTys [(unmatchableDataConTy, cv) | cv <- result_proofs]
 
     rep_ty
       | not (null arg_binders), not valid_retained_args
@@ -1694,7 +1737,7 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs name declared_infix p
             rep_field_tys = stripInterleaved rep_ev_positions non_eq_rep_tys
         in mkConTeleTys (dataConRepFieldBinders con) rep_field_tys
              [b { ctb_vis = coreTyLamForAllTyFlag } | b <- rep_tele] $
-           mkScaledFunctionTysU (map unrestricted (eqSpecPreds eq_spec)) $
+           bind_result_proofs $
            mkTyConApp rep_tycon (mkTyVarTys univ_tvs)
       | NoDataConRep <- rep, not (name `hasKey` heqDataConKey)
       = dataConWrapperTypeUnchecked con
@@ -2346,11 +2389,12 @@ dataConKindEqSpec (MkData {dcExTyCoVars = ex_tcvs})
           tv = getTyVar ty1
     ]
 
--- | The *full* constraints on the constructor type, including dependent GADT
--- equalities.
+-- | The logical constraints of the constructor, including dependent GADT
+-- equalities. These are source predicates, in particular for a retained
+-- constructor with a transported result. Use the worker type for evidence slots.
 dataConTheta :: DataCon -> ThetaType
-dataConTheta con@(MkData { dcEqSpec = eq_spec, dcOtherTheta = theta })
-  = eqSpecPreds (dataConKindEqSpec con ++ eq_spec) ++ theta
+dataConTheta con
+  = eqSpecPreds (dataConKindEqSpec con) ++ dataConEqSpecPreds con ++ dataConOtherTheta con
 
 -- | Get the Id of the 'DataCon' worker: a function that is the "actual"
 -- constructor and has no top level binding in the program. The type may
@@ -2776,19 +2820,26 @@ dataConHasRetainedResult con
   = not (null (dcOrigArgBinders con))
     && any (anyFreeVarsOfType isId . eqSpecType) (dcEqSpec con)
 
--- | The evidence that the worker takes after source fields: the telescope
--- coercions and class dictionaries by position, then the EqSpec.
+-- | The anonymous evidence that the worker takes after source fields.
+-- Use 'dataConRetainedResultProofs' for the named EqSpec binders.
 -- See Note [Constructor telescope after the fields].
 dataConLateEvidence :: DataCon -> ThetaType
 dataConLateEvidence con
   | null (dcOrigArgBinders con) = []
   | otherwise = [varType v | ConTeleBndr _ v _ <- dcTeleBndrs con, not (isTyVar v)]
-                ++ eqSpecPreds (dcEqSpec con)
+                ++ [ pred_ty | null (dataConRetainedResultProofs con)
+                             , pred_ty <- eqSpecPreds (dcEqSpec con) ]
+
+-- | Named, scoped worker proofs for retained result refinements, in EqSpec
+-- order. They follow all the source fields and telescope binders.
+dataConRetainedResultProofs :: DataCon -> [CoVar]
+dataConRetainedResultProofs = dcRetainedResultProofs
 
 -- | Does the worker take binders after the source fields?
 dataConHasLateEvidence :: DataCon -> Bool
 dataConHasLateEvidence con
-  = not (null (dataConLateEvidence con)) || not (null (dcTeleBndrs con))
+  = not (null (dcTeleBndrs con))
+    || (not (null (dcOrigArgBinders con)) && not (null (dcEqSpec con)))
 
 -- | Find the retained fields in a supported result argument.
 -- See Note [Retained constructor result equality].
@@ -2840,7 +2891,7 @@ validRetainedResultKind (TyConApp tc args)
       | otherwise = False
 validRetainedResultKind _ = False
 
--- | Check each homogeneous result equality and its use of telescope binders.
+-- | Check each result equality and its use of telescope binders.
 -- See Note [Retained constructor result equality].
 validRetainedResultEqSpec :: [TyVar] -> [Id] -> VarSet -> [EqSpec] -> Bool
 validRetainedResultEqSpec univs fields late_tvs eq_spec
@@ -2849,11 +2900,19 @@ validRetainedResultEqSpec univs fields late_tvs eq_spec
     && all (`elemVarSet` universal_set) result_tvs
     && (isEmptyVarSet result_fields || sizeVarSet result_fields == length fields)
     && result_fields `subVarSet` mkVarSet fields
+    && (null transported ||
+          (all (direct_late_index . eqSpecType) transported && isJust (gadtKindTransport_maybe eq_spec)))
   where
+    transported = filter (not . isHomogeneousEqSpec) eq_spec
+    direct_late_index result
+      | Just tv <- getTyVar_maybe result = tv `elemVarSet` late_tvs
+      | otherwise = False
     pairs = [(tv, retained) | EqSpec tv result <- eq_spec
-                            , Just retained <- [fields_of result]
-                            , varType tv `eqType` typeKind result]
+                            , Just retained <- [fields_of result]]
     fields_of result
+      -- A direct late type variable can mention retained fields in its
+      -- kind. Its binder's scope is checked by validConTeleBndrs.
+      | direct_late_index result = Just []
       | Just retained <- retainedResultFields_maybe result
       , validRetainedResultKind result
       = Just retained
@@ -2895,9 +2954,21 @@ A type variable bound after a field also stays in its source position:
 The worker quantifies a fresh result index before the fields. It binds a
 after n and takes the equality between the index and a after the fields.
 An erased result equality can also use a monotype that mentions a. The
-index and its refinement must have the same kind after rejigging. A kind
-that changes when a retained index is refined would need transport after
-the fields. The retained telescope does not represent that transport.
+index and its refinement can have different kinds after rejigging:
+
+  At :: foreach (n :: Nat) -> forall (i :: Fin n) -> At n i
+
+An earlier EqSpec gives c :: m ~# n. Lift c through Fin and cast the
+universal index before comparing it with i. Bind c and then the second
+proof after n and i in the worker. The second proof's type refers to c,
+so c needs a CoVar forall. A proof that no later type uses can remain
+an anonymous arrow. The wrapper supplies reflexivity for both proofs.
+The interface reader regenerates the binders from the ordered EqSpecs
+in the scope of the decoded fields and types. The promoted constructor
+uses the source telescope and result, which already bind n and i.
+
+Only direct late type variables can use this transport. Each mismatched
+kind must be related by nominal lifting of the earlier EqSpecs.
 When the result equalities use only erased variables, the other retained
 fields need not occur in the result. Those equalities can coexist with
 leading existentials and constructor contexts.
@@ -3280,9 +3351,10 @@ dataConOtherTheta dc = dcOtherTheta dc
 validRetainedConTheta :: ThetaType -> Bool
 validRetainedConTheta = all isClassPred
 
--- | Returns the arg types of the worker, including *all* non-dependent
--- evidence, after any flattening has been done and without substituting for
--- any type variables
+-- | Return the types of worker value and evidence slots for representation
+-- and arity calculations. A retained result proof occupies one zero-bit
+-- slot. Its type can refer to an earlier worker binder. For scoped
+-- instantiation, use the worker telescope or 'GHC.Core.Utils.dataConRepInstPat'.
 dataConRepArgTys :: DataCon -> [Scaled Type]
 dataConRepArgTys (MkData { dcRep        = rep
                          , dcEqSpec     = eq_spec

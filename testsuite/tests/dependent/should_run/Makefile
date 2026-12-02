@@ -26,12 +26,14 @@ DEPENDENT_OBS_EQ_DIR ?= $(firstword $(wildcard $(abspath $(TOP)/../../dependent-
         DepIfaceBinaryMutate DepIfaceGadtFieldsMutate \
         DepInstalledBootIfaceDb DepPackageFacadeDb \
         DepPluginsPackageDb DepObsEqPackageDb DepHoleFitsPackageDb \
-        NativeClosedCallNoCodeObjects HasochismOrderedMerge LateConstructorResult
+        NativeClosedCallNoCodeObjects HasochismOrderedMerge LateConstructorResult \
+        RetainedResultTransport
 
 # Give each client only the provider's interface and object on its import path.
 HasochismOrderedMerge: provider = HasochismOrderedList
 LateConstructorResult: provider = LateConstructorResultTypes
-HasochismOrderedMerge LateConstructorResult:
+RetainedResultTransport: provider = RetainedResultTransportTypes
+HasochismOrderedMerge LateConstructorResult RetainedResultTransport:
 	@set -e; \
 	for opt in 0 2; do \
 	  mkdir "O$$opt"; \

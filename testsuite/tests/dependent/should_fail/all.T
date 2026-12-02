@@ -333,7 +333,7 @@ test('NativeIntLiteralsApartFail', normal, compile_fail, [''])
 test('NativeIndexedScrutinisedArgFail', normal, compile_fail, [''])
 test('NativeRetainedGivenCongruenceFail', normal, compile_fail, [''])
 test('LateConstructorResultKindFail',
-     [grep_errmsg(r'(GHC-83605|a result index that uses a later type binder must retain its kind\.)', [1])],
+     [grep_errmsg(r'(GHC-83605|the result index cannot use this later type binder\.)', [1])],
      compile_fail, [''])
 test('NativeRetainedReflGivenFail', normal, compile_fail, [''])
 test('NativeRetainedReflGivenCycleFail', normal, compile_fail, [''])
@@ -378,6 +378,11 @@ test('LateConstructorResultWrong',
       grep_errmsg(r'(LateConstructorResultWrong\.hs):\d+:\d+: .*error:|Couldn.t (match )(?:expected )?(type)',
                   [1, 2, 3])],
      multimod_compile_fail, ['LateConstructorResultWrong', ''])
+test('RetainedResultTransportWrong',
+     [extra_files(['../should_run/RetainedResultTransportTypes.hs']),
+      grep_errmsg(r'(RetainedResultTransportWrong\.hs):\d+:\d+: .*error:|Couldn.t (match )(?:expected )?(type)',
+                  [1, 2, 3])],
+     multimod_compile_fail, ['RetainedResultTransportWrong', ''])
 test('RetainedFieldLateTyPatFail', normal, compile_fail, [''])
 test('RetainedFieldReqArityFail', normal, compile_fail, [''])
 test('HasochismUnorderedList',

@@ -615,7 +615,7 @@ irDataCon datacon
              late_tvs = [v | ConTeleBndr _ v _ <- tele, isTyVar v]
              local_scope = extendVarSetList ex_var_set late_tvs
              result_scope = extendVarSetList local_scope [field | Just field <- field_binders]
-         mapM_ (irType result_scope) (eqSpecPreds eq_spec)
+         mapM_ (irType result_scope) (dataConEqSpecPreds datacon)
          mapM_ (irType result_scope) [varType v | ConTeleBndr _ v _ <- tele, not (isTyVar v)]
          mapM_ (markNominal result_scope . tyVarKind) late_tvs
          mapM_ (irType ex_var_set) theta
@@ -627,7 +627,7 @@ irDataCon datacon
          -- Field multiplicities are nominal (#18799).
       -- See Note [Role-checking data constructor arguments]
   where
-    (univ_tvs, ex_tvs, eq_spec, theta, arg_tys, _res_ty)
+    (univ_tvs, ex_tvs, _, theta, arg_tys, _res_ty)
       = dataConFullSig datacon
     field_binders = dataConRepArgBinders datacon
 

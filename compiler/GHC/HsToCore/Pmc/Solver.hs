@@ -848,7 +848,15 @@ addPhiTmCt nabla (PhiConCt x con tvs dicts args) = do
   -- PhiConCt correspond to the higher-level φ constraints from the paper with
   -- bindings semantics. It disperses into lower-level δ constraints that the
   -- 'add*Ct' functions correspond to.
-  nabla' <- addTyCts nabla (listToBag (addSharedRetainedResultEqs con dicts))
+  -- The oracle stores predicates without a coercion telescope. Keep
+  -- only the independently scoped facts from a transported result.
+  let scoped_dicts
+        | PmAltConLike (RealDataCon dc) <- con
+        , proofs@(_ : _) <- dataConRetainedResultProofs dc
+        = let (context, suffix) = splitAt (length dicts - length proofs) dicts
+          in context ++ filter (not . anyFreeVarsOfType isCoVar) suffix
+        | otherwise = dicts
+  nabla' <- addTyCts nabla (listToBag (addSharedRetainedResultEqs con scoped_dicts))
   nabla'' <- addConCt nabla' x con tvs args
   foldlM addNotBotCt nabla'' (filterUnliftedFields con args)
 addPhiTmCt nabla (PhiNotConCt x con)       = addNotConCt nabla x con

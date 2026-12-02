@@ -1497,7 +1497,7 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
               has_rep_binders = not (null rep_binders)
               con_like = RealDataCon data_con
               header = L con_span con_like
-              all_arg_tys = eqSpecPreds eq_spec ++ theta ++ map scaledThing arg_tys
+              all_arg_tys = dataConEqSpecPreds data_con ++ theta ++ map scaledThing arg_tys
               mc = case pe_ctxt penv of
                      LamPat c  -> c
                      LetPat {} -> PatBindRhs
@@ -1829,24 +1829,28 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
         prepend co b (rco, tys, rb) = (mkTransCo co rco, tys, b `unionBags` rb)
 
     -- The Givens after the fields: the telescope coercions, then the EqSpec.
+    -- A named result proof can occur in the type of the next proof.
     -- A telescope coercion between fields scopes over the later fields. Its
     -- group records the number of fields before it.
     -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
     tc_rep_fields tps _ subst _ pos [] []
-      | null end_tvs, null end_preds
+      | null end_tvs, null end_preds, null result_proofs
       = do { r <- thing_inside Nothing; pure ([], ([], [], [], emptyTcEvBinds, r)) }
       | otherwise
       = do { let mc = case pe_ctxt penv of { LamPat c -> c; LetPat {} -> PatBindRhs }
            ; skol <- mkSkolemInfo (PatSkol (RealDataCon data_con) mc)
            ; (subst', tvs) <- tcInstSuperSkolTyVarsX skol subst end_tvs
-           ; givens <- newEvVars (substTheta subst' end_preds)
+           ; tele_givens <- newEvVars (substTheta subst' end_preds)
+           ; (_, proof_givens) <- freshenCoVarBndrsX subst' result_proofs
+           ; let givens = tele_givens ++ proof_givens
            ; (binds, r) <- checkConstraints (getSkolemInfo skol) tvs givens $
                              tcConTyArgs subst' penv (tele_ty_pats tps (pos - 1)) (thing_inside Nothing)
            ; pure ([], (givens, tvs, [], binds, r)) }
       where
         (_, _, eq_spec, _, _, _) = dataConFullSig data_con
         (end_tvs, tele_end) = tele_at (pos - 1)
-        end_preds = tele_end ++ eqSpecPreds eq_spec
+        result_proofs = dataConRetainedResultProofs data_con
+        end_preds = tele_end ++ [ pred_ty | null result_proofs, pred_ty <- eqSpecPreds eq_spec ]
     tc_rep_fields tps mc subst refs pos args pats
       | not (null args)
       , (tvs0, preds) <- tele_at (pos - 1)
