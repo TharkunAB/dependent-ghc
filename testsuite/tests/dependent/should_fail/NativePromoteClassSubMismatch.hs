@@ -14,4 +14,4 @@ instance {-# OVERLAPPING #-} Size Tag where
 -- reject the mismatched superclass dictionary instead of reducing size Tag
 -- to S (S Z).
 bad :: Int
-bad = acceptSub Tag (() :> (() :> VNil))
+bad = acceptSub Tag ('a' :> ('b' :> VNil))

@@ -1320,8 +1320,12 @@ addAbiHashes hsc_env info
       teb_env = case mb_teb of
         Nothing -> emptyOccEnv
         Just (IfaceTypeEvalBodies bodies dfuns) ->
-          mkOccEnv ([ (occ, Left expr) | (occ, expr) <- bodies ]
-                 ++ [ (occ, Right ops) | (occ, ops)  <- dfuns  ])
+          let body_env = mkOccEnv [ (occ, IfaceTypeEvalBody expr) | (occ, expr) <- bodies ]
+              add_dfun acc (occ, ops) = extendOccEnv acc occ $
+                case lookupOccEnv acc occ of
+                  Just (IfaceTypeEvalBody expr) -> IfaceTypeEvalBodyAndDFun expr ops
+                  _                             -> IfaceTypeEvalDFun ops
+          in foldl' add_dfun body_env dfuns
 
         -- The ABI of a declaration represents everything that is made
         -- visible about the declaration that a client can depend on.
@@ -1698,14 +1702,19 @@ data IfaceDeclExtras
 
   | IfaceOtherDeclExtras
 
+data IfaceTypeEvalExtra
+  = IfaceTypeEvalBody IfaceExpr
+  | IfaceTypeEvalDFun [(IfExtName, IfExtName)]
+  | IfaceTypeEvalBodyAndDFun IfaceExpr [(IfExtName, IfExtName)]
+
 data IfaceIdExtras
   = IdExtras
        (Maybe Fixity)           -- Fixity of the Id (if it exists)
        [IfaceRule]              -- Rules for the Id
        [AnnPayload]             -- Annotations for the Id
        [IfaceCompleteMatchABI]  -- See Note [Fingerprinting complete matches] for why this is in IdExtras
-       (Maybe (Either IfaceExpr [(IfExtName, IfExtName)]))
-         -- ^ Optional type-eval body or ground DFun worker map from
+       (Maybe IfaceTypeEvalExtra)
+         -- ^ Optional type-eval body and/or ground DFun worker map from
          --   @ghc.type-eval-bodies.v1@.
 
 -- When hashing a class or family instance, we hash only the
@@ -1749,10 +1758,12 @@ freeNamesIdExtras :: IfaceIdExtras -> NameSet
 freeNamesIdExtras (IdExtras _ rules _ complete mb_teb) =
   unionNameSets (teb_fvs : map freeNamesIfRule rules ++ map freeNamesIfaceCompleteABI complete)
   where
+    ops_fvs ops = mkNameSet [ n | (s, w) <- ops, n <- [s, w] ]
     teb_fvs = case mb_teb of
-      Nothing           -> emptyNameSet
-      Just (Left expr)  -> freeNamesIfExpr expr
-      Just (Right ops)  -> mkNameSet [ n | (s, w) <- ops, n <- [s, w] ]
+      Nothing                              -> emptyNameSet
+      Just (IfaceTypeEvalBody expr)        -> freeNamesIfExpr expr
+      Just (IfaceTypeEvalDFun ops)         -> ops_fvs ops
+      Just (IfaceTypeEvalBodyAndDFun e os) -> freeNamesIfExpr e `unionNameSet` ops_fvs os
 
 -- | Extract free names from a COMPLETE pragma ABI
 freeNamesIfaceCompleteABI :: IfaceCompleteMatchABI -> NameSet
@@ -1784,9 +1795,10 @@ ppr_id_extras :: IfaceIdExtras -> SDoc
 ppr_id_extras (IdExtras fix rules anns complete mb_teb) =
   ppr fix $$ vcat (map ppr rules) $$ vcat (map ppr anns) $$ vcat (map ppr complete)
   $$ case mb_teb of
-       Nothing          -> Outputable.empty
-       Just (Left expr) -> ppr expr
-       Just (Right ops) -> ppr ops
+       Nothing                              -> Outputable.empty
+       Just (IfaceTypeEvalBody expr)        -> ppr expr
+       Just (IfaceTypeEvalDFun ops)         -> ppr ops
+       Just (IfaceTypeEvalBodyAndDFun e os) -> ppr e $$ ppr os
 
 -- This instance is used only to compute fingerprints
 instance Binary IfaceDeclExtras where
@@ -1810,6 +1822,12 @@ instance Binary IfaceDeclExtras where
    putByte bh 6; put_ bh fix; put_ bh complete
   put_ bh IfaceOtherDeclExtras = putByte bh 7
 
+instance Binary IfaceTypeEvalExtra where
+  get _bh = panic "no get for IfaceTypeEvalExtra"
+  put_ bh (IfaceTypeEvalBody expr)            = putByte bh 0 >> put_ bh expr
+  put_ bh (IfaceTypeEvalDFun ops)             = putByte bh 1 >> put_ bh ops
+  put_ bh (IfaceTypeEvalBodyAndDFun expr ops) = putByte bh 2 >> put_ bh expr >> put_ bh ops
+
 instance Binary IfaceIdExtras where
   get _bh = panic "no get for IfaceIdExtras"
   put_ bh (IdExtras fix rules anns complete mb_teb) = do
@@ -1823,7 +1841,7 @@ declExtras :: (OccName -> Maybe Fixity)
            -> OccEnv [IfaceFamInst]
            -> OccEnv IfExtName          -- lookup default method names
            -> OccEnv [IfaceCompleteMatchABI]          -- lookup complete matches
-           -> OccEnv (Either IfaceExpr [(IfExtName, IfExtName)])
+           -> OccEnv IfaceTypeEvalExtra
            -> IfaceDecl
            -> IfaceDeclExtras
 

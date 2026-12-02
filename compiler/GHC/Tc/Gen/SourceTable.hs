@@ -167,7 +167,7 @@ import GHC.Types.Unique.FM (plusUFM_C)
 import GHC.Types.Unique.Set (addOneToUniqSet, elementOfUniqSet, emptyUniqSet, mkUniqSet, nonDetEltsUniqSet, sizeUniqSet)
 import GHC.Types.Unique.Supply (UniqSupply)
 import GHC.Types.Var (CoVar, ForAllTyFlag(Invisible), Id, VarBndr(..), idDetails, isCoVar, isGlobalId, isId, mkTyVar, setIdDetails, varName)
-import GHC.Types.Var.Env (InScopeSet, emptyVarEnv, extendInScopeSet, extendVarEnv, lookupVarEnv, mkInScopeSet, uniqAway)
+import GHC.Types.Var.Env (InScopeSet, VarEnv, emptyVarEnv, extendInScopeSet, extendVarEnv, extendVarEnvList, lookupVarEnv, mkInScopeSet, uniqAway)
 import GHC.Types.Var.Set (TyCoVarSet, delVarSet, elemVarSet, emptyVarSet, extendVarSet, intersectVarSet, isEmptyVarSet, mkVarSet)
 import GHC.Unit.External (eps_PIT, eps_PTE, eps_rule_base)
 import GHC.Unit.Home (homeUnitId)
@@ -2116,7 +2116,8 @@ strict subclass type @SubCls sub_insts@, two distinct instance lookups occur:
 1. @plan <- lookupSourceClassMethod sel insts@ resolves @SuperCls insts@ in
    the current module's 'InstEnv' to @smp_expected plan@.
 2. @dict_l@ solves to the subclass instance @SubCls sub_insts@, which carries
-   the superclass dictionary compiled into its 'DFunUnfolding'.
+   the superclass dictionary compiled into its 'DFunUnfolding' or its
+   @ghc.type-eval-bodies.v1@ body at @-O0@.
 
 With orphan or overlapping instances across modules, the superclass dictionary
 carried by the subclass 'DFunId' can differ from @smp_expected plan@. If
@@ -2128,27 +2129,45 @@ method from another instance.
 - It extracts the innermost-first superclass selector chain from the Core
   projection expression returned by 'Core.projectUniqueClassDict'.
 - For each selector step, it projects the corresponding superclass slot from
-  the current 'DFunId'\'s 'DFunUnfolding', instantiating its type and context
-  dictionary binders with the resolved arguments, and evaluates the slot
-  expression to a 'ResolvedSourceDFun'.
+  the current 'DFunId'\'s 'DFunUnfolding' (or, for an imported 'DFunId'
+  compiled at @-O0@ without a 'DFunUnfolding', its @ghc.type-eval-bodies.v1@
+  Core body), instantiating its type and context dictionary binders with the
+  resolved arguments, and evaluates the slot expression.
+- When the Simplifier inlines a superclass 'DFunId' into a dictionary
+  constructor application or newtype cast (for example,
+  @C:Size \@Bool $fSizeBool_$csize@), it projects intermediate superclass
+  slots directly from the constructor fields and checks that the final @sel@
+  slot matches the certified method worker of @expected_super@ and its
+  sub-dictionary tree.
 - For a local 'DFunId' in the current module that does not yet have a
   'DFunUnfolding', it admits only (a) a unique context-predicate passthrough
   in @dfun_theta@ or (b) a monomorphic local instance resolved in the same
   'InstEnv'. Any other case fails closed with 'Nothing'.
-- Finally, it checks that the extracted superclass tree equals @expected_super@
-  node-for-node, and returns all traversed subclass 'DFunId's and superclass
-  selectors so the caller records their active-RULE dependencies.
+- Finally, it checks that the extracted superclass matches @expected_super@,
+  and returns all traversed subclass 'DFunId's and superclass selectors so the
+  caller records their active-RULE dependencies.
 -}
 
+data ExtractedSuperDict
+  = ExtractedDFun ResolvedSourceDFun
+  | ExtractedInlinedDict
+      Class
+      [Type]
+      [(Id, Core.CoreExpr)]
+      [TyVar]
+      [Type]
+      [(Id, ResolvedSourceDFun)]
+      (VarEnv Core.CoreExpr)
+
 -- | Resolve a ground subclass predicate @sub_cls sub_insts@, verify that
--- projecting @sc_expr@ from its 'DFunId' yields @expected_super@, and return
--- the expected subclass 'DFunId' tree together with all traversed 'DFunId's
--- and superclass selectors for active-RULE checking.
+-- projecting @sc_expr@ from its 'DFunId' yields @expected_super@ for method
+-- selector @sel@, and return the expected subclass 'DFunId' tree together with
+-- all traversed 'DFunId's and superclass selectors for active-RULE checking.
 -- See Note [Verifying subclass superclass slots for ClassAppMethod].
 lookupSourceSubDFunTreeForSuper
-  :: Class -> [Type] -> Id -> Core.CoreExpr -> ExpectedSourceDFun
+  :: Class -> [Type] -> Id -> Core.CoreExpr -> Id -> ExpectedSourceDFun
   -> TcM (Maybe (ExpectedSourceDFun, [Id]))
-lookupSourceSubDFunTreeForSuper sub_cls sub_insts dict_root sc_expr expected_super =
+lookupSourceSubDFunTreeForSuper sub_cls sub_insts dict_root sc_expr sel expected_super =
   case extract_sc_chain dict_root sc_expr of
     Nothing -> pure Nothing
     Just sc_sels@(_ : _) -> do
@@ -2156,11 +2175,19 @@ lookupSourceSubDFunTreeForSuper sub_cls sub_insts dict_root sc_expr expected_sup
       case mb_sub of
         Nothing -> pure Nothing
         Just sub_rdf -> do
-          mb_res <- foldM_maybe (step_super 16) (sub_rdf, []) sc_sels
-          pure $ do
-            (extracted_super, used_sels) <- mb_res
-            guard (eqExpectedSourceDFun (toExpectedSourceDFun extracted_super) expected_super)
-            pure (toExpectedSourceDFun sub_rdf, collectResolvedDFuns sub_rdf ++ used_sels)
+          mb_res <- foldM_maybe (step_super 16) (ExtractedDFun sub_rdf, []) sc_sels
+          case mb_res of
+            Nothing -> pure Nothing
+            Just (extracted, used_sels) -> do
+              ok <- case extracted of
+                ExtractedDFun extracted_super ->
+                  pure (eqExpectedSourceDFun (toExpectedSourceDFun extracted_super) expected_super)
+                ExtractedInlinedDict dict_cls dict_inst_args slots ty_bndrs ty_args dict_env let_env ->
+                  matches_inlined_expected expected_super dict_cls dict_inst_args slots
+                    ty_bndrs ty_args dict_env let_env
+              pure $ if ok
+                then Just (toExpectedSourceDFun sub_rdf, collectResolvedDFuns sub_rdf ++ used_sels)
+                else Nothing
     Just [] -> pure Nothing
   where
     extract_sc_chain :: Id -> Core.CoreExpr -> Maybe [Id]
@@ -2187,9 +2214,35 @@ lookupSourceSubDFunTreeForSuper sub_cls sub_insts dict_root sc_expr expected_sup
       DFunId {} -> True
       _         -> False
 
-    step_super :: Int -> (ResolvedSourceDFun, [Id]) -> Id -> TcM (Maybe (ResolvedSourceDFun, [Id]))
+    peel_lets :: VarEnv Core.CoreExpr -> Core.CoreExpr -> (VarEnv Core.CoreExpr, Core.CoreExpr)
+    peel_lets env e = case stripTicksTopE isSourceBreakpoint e of
+      Core.Let (Core.NonRec b r) rest -> peel_lets (extendVarEnv env b r) rest
+      Core.Let (Core.Rec prs) rest    -> peel_lets (extendVarEnvList env prs) rest
+      e'                              -> (env, e')
+
+    extract_dfun_body_slot
+      :: Class -> [TyVar] -> [Type] -> Id -> [Type] -> [ResolvedSourceDFun] -> Core.CoreExpr
+      -> Maybe ([TyVar], [Id], VarEnv Core.CoreExpr, Core.CoreExpr)
+    extract_dfun_body_slot cur_cls dfun_tvs dfun_head_args sc_sel ty_args dict_args body0 = do
+      let (env1, after_lets1) = peel_lets emptyVarEnv body0
+          (bndrs, after_lams) = Core.collectBinders after_lets1
+          (ty_bndrs, dict_bndrs) = splitAt (length ty_args) bndrs
+          (env2, core_body)   = peel_lets env1 after_lams
+      guard (all isTyVar ty_bndrs && equalLength ty_bndrs dfun_tvs)
+      guard (all isId dict_bndrs && equalLength dict_bndrs dict_args)
+      let inst_head = map (substTyWith dfun_tvs (mkTyVarTys ty_bndrs)) dfun_head_args
+      slots <- dictionarySlotsMulti cur_cls inst_head core_body
+      slot_expr <- lookup sc_sel slots
+      pure (ty_bndrs, dict_bndrs, env2, slot_expr)
+
+    step_super :: Int -> (ExtractedSuperDict, [Id]) -> Id -> TcM (Maybe (ExtractedSuperDict, [Id]))
     step_super depth _ _ | depth <= 0 = pure Nothing
-    step_super depth (cur_rdf, seen_sels) sc_sel = do
+    step_super depth (ExtractedInlinedDict cur_cls _ slots ty_bndrs ty_args dict_env let_env, seen_sels) sc_sel
+      | sc_sel `elem` classSCSelIds cur_cls
+      , Just slot_expr <- lookup sc_sel slots
+      = eval_dfun_expr (depth - 1) ty_bndrs ty_args dict_env let_env (sc_sel : seen_sels) slot_expr
+      | otherwise = pure Nothing
+    step_super depth (ExtractedDFun cur_rdf, seen_sels) sc_sel = do
       env <- getGblEnv
       mb_dfun <- lookupInstalledOrGlobalId env (idName (rsd_dfun cur_rdf))
       case mb_dfun of
@@ -2198,15 +2251,23 @@ lookupSourceSubDFunTreeForSuper sub_cls sub_insts dict_root sc_expr expected_sup
           , sc_sel `elem` classSCSelIds cur_cls
           , Just slot_idx <- elemIndex sc_sel (classAllSelIds cur_cls) ->
               case realIdUnfolding dfun of
-                Core.DFunUnfolding { Core.df_bndrs = bndrs, Core.df_args = fields }
-                  | lengthIs fields (length (classAllSelIds cur_cls))
+                Core.DFunUnfolding { Core.df_bndrs = bndrs, Core.df_args = raw_args }
+                  | let (con_ty_args, fields) = span Core.isTypeArg raw_args
+                  , lengthIs con_ty_args (length (classTyVars cur_cls))
+                  , lengthIs fields (length (classAllSelIds cur_cls))
                   , let (ty_bndrs, dict_bndrs) = splitAt (length (rsd_ty_args cur_rdf)) bndrs
                   , all isTyVar ty_bndrs
                   , all isId dict_bndrs
                   , equalLength dict_bndrs (rsd_args cur_rdf) -> do
                       let slot_expr = fields !! slot_idx
                           dict_env  = zip dict_bndrs (rsd_args cur_rdf)
-                      eval_dfun_expr (depth - 1) ty_bndrs (rsd_ty_args cur_rdf) dict_env (sc_sel : seen_sels) slot_expr
+                      eval_dfun_expr (depth - 1) ty_bndrs (rsd_ty_args cur_rdf) dict_env emptyVarEnv (sc_sel : seen_sels) slot_expr
+                Core.CoreUnfolding { Core.uf_tmpl = body0 }
+                  | Just (ty_bndrs, dict_bndrs, let_env, slot_expr) <-
+                      extract_dfun_body_slot cur_cls dfun_tvs dfun_head_args sc_sel
+                        (rsd_ty_args cur_rdf) (rsd_args cur_rdf) body0 -> do
+                      let dict_env = zip dict_bndrs (rsd_args cur_rdf)
+                      eval_dfun_expr (depth - 1) ty_bndrs (rsd_ty_args cur_rdf) dict_env let_env (sc_sel : seen_sels) slot_expr
                 _ | nameIsLocalOrFrom (tcg_semantic_mod env) (idName dfun)
                   , slot_idx < length (classSCTheta cur_cls) -> do
                       let sc_pred_uninst = substTyWith (classTyVars cur_cls) dfun_head_args
@@ -2215,47 +2276,144 @@ lookupSourceSubDFunTreeForSuper sub_cls sub_insts dict_root sc_expr expected_sup
                                                , p `eqType` sc_pred_uninst ]
                       case theta_matches of
                         [j] | j < length (rsd_args cur_rdf) ->
-                          pure (Just (rsd_args cur_rdf !! j, sc_sel : seen_sels))
+                          pure (Just (ExtractedDFun (rsd_args cur_rdf !! j), sc_sel : seen_sels))
                         _ | null dfun_tvs
                           , Just (sc_cls, sc_args) <- getClassPredTys_maybe sc_pred_uninst -> do
                               mb_sc <- resolveSourceDFun (depth - 1) sc_cls sc_args
-                              pure (fmap (, sc_sel : seen_sels) mb_sc)
+                              pure (fmap (\r -> (ExtractedDFun r, sc_sel : seen_sels)) mb_sc)
                           | otherwise -> pure Nothing
-                  | otherwise -> pure Nothing
+                  | otherwise -> do
+                      mb_body <- readRuleIfaceUnfolding dfun
+                      case mb_body of
+                        Just body0
+                          | Just (ty_bndrs, dict_bndrs, let_env, slot_expr) <-
+                              extract_dfun_body_slot cur_cls dfun_tvs dfun_head_args sc_sel
+                                (rsd_ty_args cur_rdf) (rsd_args cur_rdf) body0 -> do
+                              let dict_env = zip dict_bndrs (rsd_args cur_rdf)
+                              eval_dfun_expr (depth - 1) ty_bndrs (rsd_ty_args cur_rdf) dict_env let_env (sc_sel : seen_sels) slot_expr
+                        _ -> pure Nothing
         _ -> pure Nothing
 
     eval_dfun_expr
-      :: Int -> [TyVar] -> [Type] -> [(Id, ResolvedSourceDFun)] -> [Id] -> Core.CoreExpr
-      -> TcM (Maybe (ResolvedSourceDFun, [Id]))
-    eval_dfun_expr depth _ _ _ _ _ | depth <= 0 = pure Nothing
-    eval_dfun_expr depth ty_bndrs ty_args dict_env seen_sels raw_expr =
-      case Core.collectArgs (stripTicksTopE isSourceBreakpoint raw_expr) of
-        (Core.Var v, [])
-          | Just bound <- lookup v dict_env -> pure (Just (bound, seen_sels))
-          | is_dfun_id v                    -> pure (Just (ResolvedSourceDFun v [] [], seen_sels))
-          | otherwise                       -> pure Nothing
-        (Core.Var hd, args@(_ : _))
-          | is_dfun_id hd -> do
-              let (ty_exprs, val_exprs) = span Core.isTypeArg args
-              case coreTypeArgs ty_exprs of
-                Nothing -> pure Nothing
-                Just raw_tys -> do
-                  let inst_tys = map (substTyWith ty_bndrs ty_args) raw_tys
-                  mb_vals <- foldM_maybe
-                    (\(acc_args, acc_sels) e -> do
-                      mb_r <- eval_dfun_expr (depth - 1) ty_bndrs ty_args dict_env acc_sels e
-                      pure (fmap (\(r, s') -> (acc_args ++ [r], s')) mb_r))
-                    ([], seen_sels) val_exprs
-                  pure (fmap (\(val_rdfs, sels') -> (ResolvedSourceDFun hd inst_tys val_rdfs, sels')) mb_vals)
-          | isGlobalId hd
-          , Just sc_cls <- isClassOpId_maybe hd
-          , hd `elem` classSCSelIds sc_cls
-          , (_, [inner]) <- span Core.isTypeArg args -> do
-              mb_inner <- eval_dfun_expr (depth - 1) ty_bndrs ty_args dict_env seen_sels inner
-              case mb_inner of
-                Nothing -> pure Nothing
-                Just (inner_rdf, sels') -> step_super (depth - 1) (inner_rdf, sels') hd
-        _ -> pure Nothing
+      :: Int -> [TyVar] -> [Type] -> [(Id, ResolvedSourceDFun)] -> VarEnv Core.CoreExpr
+      -> [Id] -> Core.CoreExpr
+      -> TcM (Maybe (ExtractedSuperDict, [Id]))
+    eval_dfun_expr depth _ _ _ _ _ _ | depth <= 0 = pure Nothing
+    eval_dfun_expr depth ty_bndrs ty_args dict_env let_env seen_sels raw_expr =
+      case stripTicksTopE isSourceBreakpoint raw_expr of
+        Core.Let (Core.NonRec b r) body ->
+          eval_dfun_expr (depth - 1) ty_bndrs ty_args dict_env (extendVarEnv let_env b r) seen_sels body
+        Core.Let (Core.Rec prs) body ->
+          eval_dfun_expr (depth - 1) ty_bndrs ty_args dict_env (extendVarEnvList let_env prs) seen_sels body
+        e -> case Core.collectArgs e of
+          (Core.Var v, [])
+            | Just bound <- lookup v dict_env -> pure (Just (ExtractedDFun bound, seen_sels))
+            | Just rhs <- lookupVarEnv let_env v ->
+                eval_dfun_expr (depth - 1) ty_bndrs ty_args dict_env let_env seen_sels rhs
+            | is_dfun_id v -> pure (Just (ExtractedDFun (ResolvedSourceDFun v [] []), seen_sels))
+            | otherwise -> try_inlined_dict e
+          (Core.Var hd, args@(_ : _))
+            | Just rhs <- lookupVarEnv let_env hd ->
+                apply_let_fn (depth - 1) ty_bndrs ty_args dict_env let_env seen_sels rhs args
+            | is_dfun_id hd -> do
+                let (ty_exprs, val_exprs) = span Core.isTypeArg args
+                case coreTypeArgs ty_exprs of
+                  Nothing -> pure Nothing
+                  Just raw_tys -> do
+                    let inst_tys = map (substTyWith ty_bndrs ty_args) raw_tys
+                    mb_vals <- foldM_maybe
+                      (\(acc_args, acc_sels) arg_e -> do
+                        mb_r <- eval_dfun_expr (depth - 1) ty_bndrs ty_args dict_env let_env acc_sels arg_e
+                        pure $ case mb_r of
+                          Just (ExtractedDFun r, s') -> Just (acc_args ++ [r], s')
+                          _                          -> Nothing)
+                      ([], seen_sels) val_exprs
+                    pure (fmap (\(val_rdfs, sels') -> (ExtractedDFun (ResolvedSourceDFun hd inst_tys val_rdfs), sels')) mb_vals)
+            | isGlobalId hd
+            , Just sc_cls <- isClassOpId_maybe hd
+            , hd `elem` classSCSelIds sc_cls
+            , (_, [inner]) <- span Core.isTypeArg args -> do
+                mb_inner <- eval_dfun_expr (depth - 1) ty_bndrs ty_args dict_env let_env seen_sels inner
+                case mb_inner of
+                  Nothing -> pure Nothing
+                  Just (inner_dict, sels') -> step_super (depth - 1) (inner_dict, sels') hd
+            | otherwise -> try_inlined_dict e
+          _ -> try_inlined_dict e
+      where
+        try_inlined_dict expr =
+          case getClassPredTys_maybe (exprType expr) of
+            Just (dict_cls, raw_dict_args)
+              | Just slots <- dictionarySlotsMulti dict_cls raw_dict_args expr -> do
+                  let inst_dict_args = map (substTyWith ty_bndrs ty_args) raw_dict_args
+                  pure (Just (ExtractedInlinedDict dict_cls inst_dict_args slots ty_bndrs ty_args dict_env let_env, seen_sels))
+            _ -> pure Nothing
+
+    apply_let_fn
+      :: Int -> [TyVar] -> [Type] -> [(Id, ResolvedSourceDFun)] -> VarEnv Core.CoreExpr
+      -> [Id] -> Core.CoreExpr -> [Core.CoreExpr]
+      -> TcM (Maybe (ExtractedSuperDict, [Id]))
+    apply_let_fn depth _ _ _ _ _ _ _ | depth <= 0 = pure Nothing
+    apply_let_fn depth ty_bndrs ty_args dict_env let_env seen_sels rhs args =
+      let (lam_bndrs, lam_body) = Core.collectBinders (stripTicksTopE isSourceBreakpoint rhs)
+          (lam_ty_bndrs, lam_val_bndrs) = span isTyVar lam_bndrs
+          (arg_tys_raw, arg_vals) = span Core.isTypeArg args
+      in case coreTypeArgs arg_tys_raw of
+           Just raw_tys
+             | equalLength lam_ty_bndrs raw_tys
+             , equalLength lam_val_bndrs arg_vals
+             , all isId lam_val_bndrs -> do
+                 let inst_tys = map (substTyWith ty_bndrs ty_args) raw_tys
+                 mb_val_dicts <- foldM_maybe
+                   (\(acc_d, acc_s) (b, val_e) -> do
+                     mb_r <- eval_dfun_expr depth ty_bndrs ty_args dict_env let_env acc_s val_e
+                     pure $ case mb_r of
+                       Just (ExtractedDFun rdf, s') -> Just ((b, rdf) : acc_d, s')
+                       _                            -> Nothing)
+                   ([], seen_sels) (zip lam_val_bndrs arg_vals)
+                 case mb_val_dicts of
+                   Nothing -> pure Nothing
+                   Just (new_dicts, sels') ->
+                     eval_dfun_expr depth (ty_bndrs ++ lam_ty_bndrs) (ty_args ++ inst_tys)
+                       (new_dicts ++ dict_env) let_env sels' lam_body
+           _ -> pure Nothing
+
+    matches_inlined_expected
+      :: ExpectedSourceDFun -> Class -> [Type] -> [(Id, Core.CoreExpr)]
+      -> [TyVar] -> [Type] -> [(Id, ResolvedSourceDFun)] -> VarEnv Core.CoreExpr
+      -> TcM Bool
+    matches_inlined_expected (ExpectedSourceDFun exp_dfun exp_subs) dict_cls dict_inst_args slots
+                             ty_bndrs ty_args dict_env let_env =
+      case (lookup sel slots, sourceMethodTarget_maybe exp_dfun sel, splitSourceDFunTy (varType exp_dfun)) of
+        (Just raw_meth, Just expected_worker_name, Just (exp_tvs, _, exp_cls, exp_head_args))
+          | exp_cls == dict_cls -> do
+              let (let_env', meth_e) = peel_lets let_env raw_meth
+                  follow :: Int -> Core.CoreExpr -> Core.CoreExpr
+                  follow 0 x = x
+                  follow n (Core.Var v)
+                    | Just r <- lookupVarEnv let_env' v =
+                        let (_, r') = peel_lets let_env' r in follow (n - 1) r'
+                  follow _ x = x
+                  (hd_expr, m_args) = Core.collectArgs (follow 16 meth_e)
+              case hd_expr of
+                Core.Var worker
+                  | idName worker == expected_worker_name
+                  , let (m_ty_exprs, m_val_exprs) = span Core.isTypeArg m_args
+                  , Just raw_m_tys <- coreTypeArgs m_ty_exprs
+                  , equalLength raw_m_tys exp_tvs
+                  , let inst_m_tys = map (substTyWith ty_bndrs ty_args) raw_m_tys
+                  , eqTypes (map (substTyWith exp_tvs inst_m_tys) exp_head_args) dict_inst_args
+                  , equalLength m_val_exprs exp_subs -> do
+                      ok <- foldM_maybe
+                        (\() (arg_e, exp_sub) -> do
+                          mb_r <- eval_dfun_expr 16 ty_bndrs ty_args dict_env let_env' [] arg_e
+                          pure $ case mb_r of
+                            Just (ExtractedDFun rdf, _)
+                              | eqExpectedSourceDFun (toExpectedSourceDFun rdf) exp_sub -> Just ()
+                            _ -> Nothing)
+                        () (zip m_val_exprs exp_subs)
+                      pure (isJust ok)
+                _ -> pure False
+        _ -> pure False
 
 sourceUnarySelectorWithTarget :: Id -> Maybe (Class, TyVar)
 sourceUnarySelectorWithTarget selector = do
@@ -2513,7 +2671,7 @@ dictionarySlotsMulti cls pred_args expr
   = Just [(selector, field)]
   | equalLength pred_args (classTyVars cls)
   , (Core.Var constructor, args) <- Core.collectArgs (stripTicksTopE isSourceBreakpoint expr)
-  , Just con <- isDataConWorkId_maybe constructor, con == tyConSingleDataCon (classTyCon cls)
+  , Just con <- isDataConId_maybe constructor, con == tyConSingleDataCon (classTyCon cls)
   , let (ty_args, fields) = splitAt (length pred_args) args; selectors = classAllSelIds cls
   , Just applied <- coreTypeArgs ty_args, eqTypes applied pred_args, lengthIs fields (length selectors)
   = Just (zip selectors fields)

@@ -28,5 +28,5 @@ instance {-# OVERLAPPABLE #-} Size a where
 instance SubSize a where
   subTag _ = Z
 
-acceptSub :: forall a. SubSize a => foreach (x :: a) -> Vec (size x) () -> Int
+acceptSub :: forall a. SubSize a => foreach (x :: a) -> Vec (size x) Char -> Int
 acceptSub _ _ = 0
