@@ -166,7 +166,7 @@ test('NativeClosedOverloadedString',
      [req_interp, req_rts_linker, only_ways(['normal']),
       extra_files(['NativeClosedOverloadedStringLib.hs'])],
      multimod_compile_and_run,
-     ['NativeClosedOverloadedString', '-package text -Werror=missing-body-imports ' + config.ghc_th_way_flags])
+     ['NativeClosedOverloadedString', '-package text -Werror=missing-body-imports -dcore-lint -dstg-lint ' + config.ghc_th_way_flags])
 test('NativeClosedLists',
      [req_interp, req_rts_linker, only_ways(['normal']), extra_files(['NativeClosedListsLib.hs'])],
      multimod_compile_and_run,

@@ -867,8 +867,22 @@ with ``import Data.Text (unpack (..))``::
     contents = Refl
 
 The call uses ``IsString Text`` and produces a result at kind ``String``.
-Standalone ``Text`` indices still need a representation that GHC can read
-back. This support requires the standard string syntax.
+GHC can also use a ground ``IsString`` instance for a standalone literal.
+When the result has a supported representation, GHC evaluates
+``fromString`` and reads back the result. Otherwise GHC can use an opaque
+application of the worker identified by the imported dictionary.
+For example, the ``Text`` instance uses ``pack``::
+
+    textIndex :: Proxy ("hello" :: Text)
+    textIndex = Proxy
+
+    matchesPack :: pack "hello" :~: ("hello" :: Text)
+    matchesPack = Refl
+
+An opaque application keeps the representation of ``Text`` abstract.
+If two different inputs produce the same text, opaque applications alone
+give no proof of that equality. These conversions require the standard
+string syntax.
 
 When open evaluation returns a ``Char`` literal, GHC reads it back as the
 same type-level literal. For example, a function exported with its body as
