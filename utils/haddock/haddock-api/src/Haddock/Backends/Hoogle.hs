@@ -35,7 +35,9 @@ import GHC.Core.InstEnv
 import GHC.Core.Type (typeKind)
 import qualified GHC.Driver.DynFlags as DynFlags
 import GHC.Driver.Ppr
+import GHC.Rename.HsType (isInferredForEachBndr, splitForEachBndrModifiers)
 import GHC.Types.SourceText
+import GHC.Types.Var (DepFunTyFlag (..), ExistsTyFlag (..))
 import GHC.Unit.State
 import GHC.Utils.Outputable as Outputable
 import GHC.Utils.Panic
@@ -115,12 +117,25 @@ dropHsDocTy = drop_sig_ty
     drop_ty x = x
 
 outHsSigType :: SDocContext -> HsSigType GhcRn -> String
-outHsSigType sDocContext = out sDocContext . reparenSigType . dropHsDocTy
+outHsSigType sDocContext =
+  outDoc sDocContext . pprHoogleSigType . reparenSigType . dropHsDocTy
 
 dropComment :: String -> String
 dropComment (' ' : '-' : '-' : ' ' : _) = []
 dropComment (x : xs) = x : dropComment xs
 dropComment [] = []
+
+outDoc :: SDocContext -> SDoc -> String
+outDoc sDocContext =
+  f
+    . unwords
+    . map (dropWhile isSpace)
+    . lines
+    . Outputable.renderWithContext sDocContext
+  where
+    f xs | " <document comment>" `isPrefixOf` xs = f $ drop 19 xs
+    f (x : xs) = x : f xs
+    f [] = []
 
 outWith :: Outputable a => (SDoc -> String) -> a -> [Char]
 outWith p =
@@ -137,6 +152,125 @@ outWith p =
 
 out :: Outputable a => SDocContext -> a -> String
 out sDocContext = outWith $ Outputable.renderWithContext sDocContext
+
+-- | Check whether a renamed type contains any @foreach@ binder with
+-- encoded multiplicity modifiers or inferred brace specificity.
+hasEncodedForEachL :: LHsType GhcRn -> Bool
+hasEncodedForEachL (L _ ty) = case ty of
+  HsForEachTy _ bndrs body ->
+    any encoded_bndr bndrs || hasEncodedForEachL body
+  HsForAllTy _ _ body -> hasEncodedForEachL body
+  HsQualTy _ (L _ (HsContext _ ctxt)) body ->
+    any hasEncodedForEachL ctxt || hasEncodedForEachL body
+  HsFunTy _ _ a b -> hasEncodedForEachL a || hasEncodedForEachL b
+  HsParTy _ a -> hasEncodedForEachL a
+  HsAppTy _ a b -> hasEncodedForEachL a || hasEncodedForEachL b
+  HsAppKindTy _ a b -> hasEncodedForEachL a || hasEncodedForEachL b
+  HsOpTy _ a op b -> hasEncodedForEachL a || hasEncodedForEachL op || hasEncodedForEachL b
+  HsListTy _ a -> hasEncodedForEachL a
+  HsTupleTy _ _ as -> any hasEncodedForEachL as
+  HsSumTy _ as -> any hasEncodedForEachL as
+  HsKindSig _ a k -> hasEncodedForEachL a || hasEncodedForEachL k
+  HsIParamTy _ _ a -> hasEncodedForEachL a
+  HsExplicitListTy _ _ as -> any hasEncodedForEachL as
+  HsExplicitTupleTy _ _ as -> any hasEncodedForEachL as
+  HsDocTy _ a _ -> hasEncodedForEachL a
+  XHsType (HsTypeExistsRn _ _ body) -> hasEncodedForEachL body
+  _ -> False
+  where
+    encoded_bndr (L _ bndr) =
+      let (mods, raw_kind) = splitForEachBndrModifiers bndr
+          kind_has = case raw_kind of
+            HsBndrNoKind _ -> False
+            HsBndrKind _ k -> hasEncodedForEachL k
+      in isInferredForEachBndr bndr || not (null mods) || kind_has
+
+-- | Render a renamed signature type for Hoogle, decoding encoded @foreach@
+-- binder modifiers and inferred braces.
+pprHoogleSigType :: HsSigType GhcRn -> SDoc
+pprHoogleSigType sig@(HsSig _ bndrs body)
+  | not (hasEncodedForEachL body) = ppr sig
+  | otherwise = case bndrs of
+      HsOuterImplicit{} -> pprHoogleLType body
+      HsOuterExplicit _ ma tvbs ->
+        sep
+          [ pprHsForAllTelescope ((mkHsForAllInvisTele noAnn tvbs){hsf_matchability = ma})
+          , pprHoogleLType body
+          ]
+
+pprHoogleLType :: LHsType GhcRn -> SDoc
+pprHoogleLType lty@(L _ ty)
+  | not (hasEncodedForEachL lty) = ppr lty
+  | otherwise = case ty of
+      HsForEachTy ann bndrs body ->
+        let binders = text "foreach" <+> hsep (map pprHoogleForEachBndr bndrs)
+            prefix_doc = case hsForEachVisibility ann of
+              DepFunVisible -> binders <+> arrow
+              DepFunInvisible -> binders Outputable.<> dot
+         in sep [prefix_doc, pprHoogleLType body]
+      HsForAllTy _ tele body ->
+        sep [pprHsForAll tele Nothing, pprHoogleLType body]
+      HsQualTy _ ctxt body ->
+        sep [pprLHsContext (Just ctxt), pprHoogleLType body]
+      HsFunTy _ mult a b ->
+        sep [pprHoogleLType a, pprHsModifiedFunArr mult <+> pprHoogleLType b]
+      HsParTy _ a ->
+        parens (pprHoogleLType a)
+      HsAppTy _ a b ->
+        pprHoogleLType a <+> pprHoogleLType b
+      HsAppKindTy _ a b ->
+        pprHoogleLType a <+> Outputable.char '@' Outputable.<> pprHoogleLType b
+      HsOpTy _ a op b ->
+        sep [pprHoogleLType a, pprHoogleLType op, pprHoogleLType b]
+      HsListTy _ a ->
+        brackets (pprHoogleLType a)
+      HsTupleTy _ sort as ->
+        case sort of
+          HsUnboxedTuple -> text "(#" <+> hsep (punctuate comma (map pprHoogleLType as)) <+> text "#)"
+          _ -> parens (hsep (punctuate comma (map pprHoogleLType as)))
+      HsSumTy _ as ->
+        text "(#" <+> hsep (punctuate (text "|") (map pprHoogleLType as)) <+> text "#)"
+      HsKindSig _ a k ->
+        pprHoogleLType a <+> dcolon <+> pprHoogleLType k
+      HsIParamTy _ n a ->
+        ppr n <+> dcolon <+> pprHoogleLType a
+      HsExplicitListTy _ prom as ->
+        let tick = case prom of { IsPromoted -> Outputable.char '\''; NotPromoted -> empty }
+         in tick Outputable.<> brackets (hsep (punctuate comma (map pprHoogleLType as)))
+      HsExplicitTupleTy _ prom as ->
+        let tick = case prom of { IsPromoted -> Outputable.char '\''; NotPromoted -> empty }
+         in tick Outputable.<> parens (hsep (punctuate comma (map pprHoogleLType as)))
+      HsDocTy _ a _ ->
+        pprHoogleLType a
+      XHsType (HsTypeExistsRn flag bndr body) ->
+        let sep_doc = case flag of
+              ExplicitExists -> Outputable.char '|'
+              ImplicitExists -> dot
+         in sep [text "exists" <+> ppr bndr Outputable.<> sep_doc, pprHoogleLType body]
+      _ -> ppr lty
+
+pprHoogleForEachBndr :: LHsTyVarBndr () GhcRn -> SDoc
+pprHoogleForEachBndr (L _ bndr) =
+  let (mods, raw_kind) = splitForEachBndrModifiers bndr
+      inferred = isInferredForEachBndr bndr
+      name_doc = case tvb_var bndr of
+        HsBndrVar _ n -> ppr n
+        HsBndrWildCard _ -> Outputable.char '_'
+      mods_doc = hsep (map ppr_mod mods)
+      ppr_mod (L _ (HsModifier ModifierPrintsAs1 _)) = text "%1"
+      ppr_mod (L _ (HsModifier ModifierPrintsAsSelf ty)) =
+        Outputable.char '%' Outputable.<> pprHoogleLType (reparenLType ty)
+      bvar_mods
+        | null mods = name_doc
+        | otherwise = name_doc <+> mods_doc
+      inner = case raw_kind of
+        HsBndrNoKind _ -> bvar_mods
+        HsBndrKind _ k -> bvar_mods <+> dcolon <+> pprHoogleLType (reparenLType k)
+   in if inferred
+        then braces inner
+        else case raw_kind of
+          HsBndrNoKind _ | null mods -> inner
+          _ -> parens inner
 
 operator :: String -> String
 operator (x : xs) | not (isAlphaNum x) && x `notElem` ("_' ([{" :: String) = '(' : x : xs ++ ")"
@@ -294,8 +428,15 @@ ppSynonym sDocContext SynDecl{tcdLName = name, tcdTyVars = tyvars, tcdRhs = L _ 
             <+> braces (hsep (punctuate semi (map row rows)))
       | otherwise = dcolon <+> ppr (reparenLType (synifyKindSig (typeKind ty)))
     row (pat, body) = ppr pat <+> arrow <+> ppr body
-ppSynonym sDocContext x@SynDecl{tcdRhs = rhs} =
-  [out sDocContext x{tcdRhs = reparenLType rhs}]
+ppSynonym sDocContext x@SynDecl{tcdLName = name, tcdTyVars = tyvars, tcdRhs = rhs}
+  | hasEncodedForEachL rhs =
+      [outDoc sDocContext (header <+> equals <+> pprHoogleLType (reparenLType rhs))]
+  | otherwise =
+      [out sDocContext x{tcdRhs = reparenLType rhs}]
+  where
+    header =
+      text "type" <+> pprPrefixOcc (unLoc name)
+        <+> hsep (map (ppr . reparenTyVar . unLoc) (hsq_explicit tyvars))
 ppSynonym sDocContext x = [out sDocContext x]
 
 ppData :: SDocContext -> TyClDecl GhcRn -> [(Name, DocForDecl Name)] -> [String]

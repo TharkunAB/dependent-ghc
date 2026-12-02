@@ -354,10 +354,10 @@ synifyTypeCase (TyConApp tc args)
       [tidyPat, tidyRhs] <- pure (tidyOpenTypes tidyEnv [subst pat, rhs])
       pure (synifyPat tidyPat, synifyPart tidyRhs)
 
-    synifyPat ty = reparenLType $ case synifyKindSig ty of
+    synifyPat ty = reparenLType $ case synifyType WithinType emptyVarSet ty of
       L _ (HsKindSig _ pat _) -> pat
       pat -> pat
-    synifyPart = reparenLType . synifyKindSig
+    synifyPart = reparenLType . synifyType WithinType emptyVarSet
 
     userType = not . any (hasPrefix ("$lambda:" : casePrefixes)) . typeNames
 synifyTypeCase _ = Nothing
@@ -886,7 +886,7 @@ annotHsType _ _ hs_ty@(L _ (HsKindSig{})) = hs_ty
 annotHsType True ty hs_ty
   | not $ isEmptyVarSet $ filterVarSet isTyVar $ tyCoVarsOfType ty =
       let ki = typeKind ty
-          hs_ki = synifyType WithinType emptyVarSet ki
+          hs_ki = synifyType WithinKind emptyVarSet ki
        in noLocA (HsKindSig noAnn hs_ty hs_ki)
 annotHsType _ _ hs_ty = hs_ty
 
@@ -919,6 +919,9 @@ data SynifyTypeState
   = -- | normal situation.  This is the safe one to use if you don't
     -- quite understand what's going on.
     WithinType
+  | -- | kind signature or binder kind, where a bare arrow defaults to
+    -- matchable (@%M@), so an unmatchable arrow keeps its explicit modifier.
+    WithinKind
   | -- | beginning of a function definition, in which, to make it look
     --   less ugly, those rank-1 foralls (without kind annotations) are made
     --   implicit.
@@ -952,12 +955,17 @@ defaultType HideRuntimeRep = defaultRuntimeRepVars
 
 {- Note [Arrow matchability in Haddock]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-The source HsFunTy node has no matchability field. Keep ordinary U arrows in
-arrow notation. Print other metadata as FUN @ma mult arg res. The explicit
-application retains metadata variables and computations without changing the
-runtime argument list. HIE recovery uses IfaceFunTy, which stores metadata.
-Partial FUN and (->) applications remain TyConApps. Preserve their leading
-specified metadata with HsAppKindTy before filtering invisible arguments.
+The source HsFunTy node carries arrow modifiers in HsModifiedFunArr. In a
+type position (WithinType), keep ordinary U arrows in bare arrow notation.
+In a kind position (WithinKind), a bare arrow defaults to matchable (%M)
+under Proposal #242, so an unmatchable arrow keeps its explicit modifier
+(%U or %'Unmatchable) on HsFunTy so copied signatures stay valid for
+unsaturated type families. Print other metadata as FUN @ma mult arg res.
+The explicit application retains metadata variables and computations without
+changing the runtime argument list. HIE recovery uses IfaceFunTy, which
+stores metadata. Partial FUN and (->) applications remain TyConApps.
+Preserve their leading specified metadata with HsAppKindTy before filtering
+invisible arguments.
 See Note [Printing partial arrow matchability] in GHC.Iface.Type.
 
 Include metadata in type-name collection and runtime-representation defaulting.
@@ -1042,11 +1050,14 @@ synifyType _ boundTvs (ExistsTy flag binder body) =
   where
     tvb = noLocA $ HsTvb noAnn SpecifiedSpec
       (HsBndrVar noExtField (noLocA (getName binder)))
-      (HsBndrKind noExtField (synifyType WithinType boundTvs (tyVarKind binder)))
+      (HsBndrKind noExtField (synifyType WithinKind boundTvs (tyVarKind binder)))
     body' = synifyType WithinType (extendVarSet boundTvs binder) body
-synifyType _ boundTvs (TyConApp tc tys) =
+synifyType s boundTvs (TyConApp tc tys) =
   maybe_sig res_ty
   where
+    inner_s = case s of
+      WithinKind -> WithinKind
+      _          -> WithinType
     res_ty :: LHsType GhcRn
     res_ty
       -- See Note [Arrow matchability in Haddock].
@@ -1056,7 +1067,7 @@ synifyType _ boundTvs (TyConApp tc tys) =
             (noLocA $ HsAppKindTy noExtField
               (noLocA $ HsTyVar noAnn NotPromoted (noLocA $ noUserRdr $ getName tc))
               (synifyType WithinType boundTvs ma))
-            (map (synifyType WithinType boundTvs) vis_tys)
+            (map (synifyType inner_s boundTvs) vis_tys)
       -- Use */# instead of TYPE 'Lifted/TYPE 'Unlifted (#473)
       | tc `hasKey` tYPETyConKey
       , [TyConApp rep [TyConApp lev []]] <- tys
@@ -1074,24 +1085,24 @@ synifyType _ boundTvs (TyConApp tc tys) =
                   ConstraintTuple -> HsBoxedOrConstraintTuple
                   UnboxedTuple -> HsUnboxedTuple
               )
-              (map (synifyType WithinType boundTvs) vis_tys)
+              (map (synifyType inner_s boundTvs) vis_tys)
       | isUnboxedSumTyCon tc =
-          noLocA $ HsSumTy noAnn (map (synifyType WithinType boundTvs) vis_tys)
+          noLocA $ HsSumTy noAnn (map (synifyType inner_s boundTvs) vis_tys)
       | Just dc <- isPromotedDataCon_maybe tc
       , isTupleDataCon dc
       , dataConSourceArity dc == length vis_tys =
-          noLocA $ HsExplicitTupleTy noExtField IsPromoted (map (synifyType WithinType boundTvs) vis_tys)
+          noLocA $ HsExplicitTupleTy noExtField IsPromoted (map (synifyType inner_s boundTvs) vis_tys)
       -- ditto for lists
       | getName tc == listTyConName
       , [ty] <- vis_tys =
-          noLocA $ HsListTy noAnn (synifyType WithinType boundTvs ty)
+          noLocA $ HsListTy noAnn (synifyType inner_s boundTvs ty)
       | tc == promotedNilDataCon
       , [] <- vis_tys =
           noLocA $ HsExplicitListTy noExtField IsPromoted []
       | tc == promotedConsDataCon
       , [ty1, ty2] <- vis_tys =
-          let hTy = synifyType WithinType boundTvs ty1
-           in case synifyType WithinType boundTvs ty2 of
+          let hTy = synifyType inner_s boundTvs ty1
+           in case synifyType inner_s boundTvs ty2 of
                 tTy
                   | L _ (HsExplicitListTy _ IsPromoted tTy') <- stripKindSig tTy ->
                       noLocA $ HsExplicitListTy noExtField IsPromoted (hTy : tTy')
@@ -1102,25 +1113,25 @@ synifyType _ boundTvs (TyConApp tc tys) =
       | tc `hasKey` ipClassKey
       , [name, ty] <- tys
       , Just x <- isStrLitTy name =
-          noLocA $ HsIParamTy noAnn (noLocA $ HsIPName (fastStringToShortText x)) (synifyType WithinType boundTvs ty)
+          noLocA $ HsIParamTy noAnn (noLocA $ HsIPName (fastStringToShortText x)) (synifyType inner_s boundTvs ty)
       -- and equalities
       | tc `hasKey` eqTyConKey
       , [ty1, ty2] <- tys =
           noLocA $
             HsOpTy
               noExtField
-              (synifyType WithinType boundTvs ty1)
+              (synifyType inner_s boundTvs ty1)
               (noLocA $ HsTyVar noAnn NotPromoted (noLocA $ noUserRdr eqTyConName))
-              (synifyType WithinType boundTvs ty2)
+              (synifyType inner_s boundTvs ty2)
       -- and infix type operators
       | isSymOcc (nameOccName display_tc_name)
       , ty1 : ty2 : tys_rest <- vis_tys =
           mk_app_tys
             ( HsOpTy
                 noExtField
-                (synifyType WithinType boundTvs ty1)
+                (synifyType inner_s boundTvs ty1)
                 (noLocA $ HsTyVar noAnn prom (noLocA $ noUserRdr display_tc_name))
-                (synifyType WithinType boundTvs ty2)
+                (synifyType inner_s boundTvs ty2)
             )
             tys_rest
       -- Most TyCons:
@@ -1135,7 +1146,7 @@ synifyType _ boundTvs (TyConApp tc tys) =
           foldl
             (\t1 t2 -> noLocA $ HsAppTy noExtField t1 t2)
             (noLocA ty_app)
-            ( map (synifyType WithinType boundTvs) $
+            ( map (synifyType inner_s boundTvs) $
                 filterOut isCoercionTy ty_args
             )
 
@@ -1146,15 +1157,18 @@ synifyType _ boundTvs (TyConApp tc tys) =
     maybe_sig ty'
       | tyConAppNeedsKindSig False tc tys_len =
           let full_kind = typeKind (mkTyConApp tc tys)
-              full_kind' = synifyType WithinType boundTvs full_kind
+              full_kind' = synifyType WithinKind boundTvs full_kind
            in noLocA $ HsKindSig noAnn ty' full_kind'
       | otherwise = ty'
-synifyType _ boundTvs ty@(AppTy{}) =
+synifyType s boundTvs ty@(AppTy{}) =
   let
+    inner_s = case s of
+      WithinKind -> WithinKind
+      _          -> WithinType
     (ty_head, ty_args) = splitAppTys ty
-    ty_head' = synifyType WithinType boundTvs ty_head
+    ty_head' = synifyType inner_s boundTvs ty_head
     ty_args' =
-      map (synifyType WithinType boundTvs) $
+      map (synifyType inner_s boundTvs) $
         filterOut isCoercionTy $
           filterByList
             (map isVisibleForAllTyFlag $ appTyForAllTyFlags ty_head ty_args)
@@ -1163,6 +1177,11 @@ synifyType _ boundTvs ty@(AppTy{}) =
     foldl (\t1 t2 -> noLocA $ HsAppTy noExtField t1 t2) ty_head' ty_args'
 synifyType s boundTvs funty@(FunTy af ma w t1 t2)
   | isInvisibleFunArg af = synifySigmaType s boundTvs funty
+  | WithinKind <- s
+  , ma `eqType` unmatchableDataConTy =
+      let HsModifiedFunArr _ mult_mods arr = w'
+          ma_mod = noLocA $ HsModifier ModifierPrintsAsSelf (synifyType WithinType boundTvs ma)
+       in noLocA $ HsFunTy noExtField (HsModifiedFunArr noExtField (ma_mod : mult_mods) arr) s1 s2
   | ma `eqType` unmatchableDataConTy = noLocA $ HsFunTy noExtField w' s1 s2
   -- See Note [Arrow matchability in Haddock].
   | otherwise = foldl (\f a -> noLocA $ HsAppTy noExtField f a)
@@ -1171,15 +1190,22 @@ synifyType s boundTvs funty@(FunTy af ma w t1 t2)
         (synifyType WithinType boundTvs ma))
       [synifyType WithinType boundTvs w, s1, s2]
   where
-    s1 = synifyType WithinType boundTvs t1
-    s2 = synifyType WithinType boundTvs t2
+    inner_s = case s of
+      WithinKind -> WithinKind
+      _          -> WithinType
+    s1 = synifyType inner_s boundTvs t1
+    s2 = synifyType inner_s boundTvs t2
     w' = synifyMultArrow boundTvs w
 synifyType s boundTvs forallty@(ForAllTy _ma (Bndr _ argf) _ty) =
   case s of
     DeleteTopLevelQuantification -> synifyDeleteTopLevelQuantification boundTvs forallty
     _ -> case argf of
-      Required -> synifyVisForAllType boundTvs forallty
+      Required -> synifyVisForAllType inner_s boundTvs forallty
       Invisible _ -> synifySigmaType s boundTvs forallty
+  where
+    inner_s = case s of
+      WithinKind -> WithinKind
+      _          -> WithinType
 synifyType _ _ (LitTy t) = noLocA $ HsTyLit noExtField $ synifyTyLit t
 synifyType s boundTvs (CastTy t _) = synifyType s boundTvs t
 synifyType _ _ (CoercionTy{}) = error "synifyType:Coercion"
@@ -1251,22 +1277,25 @@ synifyDeleteTopLevelQuantification boundTvs ty
       Nothing -> rho
 
 -- | Convert a type which starts with a visible forall.
-synifyVisForAllType :: TyVarSet -> Type -> LHsType GhcRn
-synifyVisForAllType boundTvs ty =
+synifyVisForAllType :: SynifyTypeState -> TyVarSet -> Type -> LHsType GhcRn
+synifyVisForAllType s boundTvs ty =
   let (ma_tvs, rho) = tcSplitForAllTysReqPreserveSynonyms ty
       bodyBoundTvs = extendVarSetList boundTvs (map (binderVar . snd) ma_tvs)
    in synifyForAll (mkHsForAllVisTele noAnn) boundTvs (noKindSigTyVars ty) ma_tvs
-        (synifyType WithinType bodyBoundTvs rho)
+        (synifyType s bodyBoundTvs rho)
 
 -- | Convert a type which starts with an invisible forall or a constraint.
 synifySigmaType :: SynifyTypeState -> TyVarSet -> Type -> LHsType GhcRn
 synifySigmaType s boundTvs ty =
-  let (ma_tvs, ctx, tau) = tcSplitSigmaTyPreserveSynonyms ty
+  let inner_s = case s of
+        WithinKind -> WithinKind
+        _          -> WithinType
+      (ma_tvs, ctx, tau) = tcSplitSigmaTyPreserveSynonyms ty
       bodyBoundTvs = extendVarSetList boundTvs (map (binderVar . snd) ma_tvs)
       sPhi = HsQualTy
         { hst_ctxt = synifyCtx ctx
         , hst_xqual = noExtField
-        , hst_body = synifyType WithinType bodyBoundTvs tau
+        , hst_body = synifyType inner_s bodyBoundTvs tau
         }
       explicit = synifyForAll (mkHsForAllInvisTele noAnn)
                    boundTvs (noKindSigTyVars ty) ma_tvs (noLocA sPhi)
@@ -1276,6 +1305,7 @@ synifySigmaType s boundTvs ty =
               synifyType ImplicitizeForAll bodyBoundTvs tau
           | otherwise -> explicit
         WithinType -> explicit
+        WithinKind -> explicit
         ImplicitizeForAll -> implicitForAll boundTvs ma_tvs ctx (synifyType WithinType) tau
 
 -- | Use an explicit forall if there are any type variables which require
@@ -1506,7 +1536,7 @@ synifyTyLit (StrTyLit s) = HsString NoSourceText (fastStringToShortText s)
 synifyTyLit (CharTyLit c) = HsChar NoSourceText c
 
 synifyKindSig :: Kind -> LHsKind GhcRn
-synifyKindSig k = synifyType WithinType emptyVarSet k
+synifyKindSig k = synifyType WithinKind emptyVarSet k
 
 stripKindSig :: LHsType GhcRn -> LHsType GhcRn
 stripKindSig (L _ (HsKindSig _ t _)) = t
