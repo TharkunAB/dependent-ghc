@@ -81,7 +81,7 @@ import qualified GHC.LanguageExtensions as LangExt
 
 import Control.Monad
 import Data.List          ( partition )
-import GHC.Data.Maybe     ( mapMaybe )
+import GHC.Data.Maybe     ( isJust, mapMaybe )
 
 {-
 *********************************************************************************
