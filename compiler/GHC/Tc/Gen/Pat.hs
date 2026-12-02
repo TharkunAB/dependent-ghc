@@ -14,7 +14,7 @@ module GHC.Tc.Gen.Pat
    , newLetBndr
    , LetBndrSpec(..)
    , tcCheckPat, tcCheckPat_O, tcInferPat
-   , tcMatchPats, tcMatchPatsWithIndex
+   , tcMatchPats, tcMatchPatsWithColHook, tcMatchPatsWithIndex
    , implicitPayloadType, matchesImplicitPayloadPat, matchImplicitPayloadPatM
    , bindRetainedConFields, bindRetainedConFieldsNested, isRetainedVarPat
    , tcRetainedCon, tcRetainedConScaled, retainedConPat, expandRetainedPat
@@ -171,13 +171,26 @@ tcMatchPats :: forall a.
 -- POSTCONDITION:
 --   Returns only the /value/ patterns; see Note [tcMatchPats]
 
-tcMatchPats match_ctxt pats pat_tys thing_inside
+tcMatchPats match_ctxt = tcMatchPatsWithColHook match_ctxt (\_ act -> act)
+
+-- | Like 'tcMatchPats', invoking a column hook around the continuation right
+-- after checking each value pattern column. The column index counts visible
+-- pattern types ('ExpFunPatTy' and required 'ExpForAllPatTy') starting from 0.
+tcMatchPatsWithColHook
+  :: forall a.
+     HsMatchContextRn
+  -> (Int -> TcM ([LPat GhcTc], a) -> TcM ([LPat GhcTc], a))
+  -> [LPat GhcRn]
+  -> [ExpPatType]
+  -> TcM a
+  -> TcM ([LPat GhcTc], a)
+tcMatchPatsWithColHook match_ctxt col_hook pats pat_tys thing_inside
   = assertPpr (count isVisibleExpPatType pat_tys == count isVisArgLPat pats)
               (ppr pats $$ ppr pat_tys) $
        -- Check PRECONDITION
        -- When we get @patterns the (length pats) will change
     do { err_ctxt <- getErrCtxt
-       ; let loop :: [LPat GhcRn] -> [ExpPatType] -> TcM ([LPat GhcTc], a)
+       ; let loop :: Int -> [LPat GhcRn] -> [ExpPatType] -> TcM ([LPat GhcTc], a)
 
              -- No more patterns.  Discard excess pat_tys;
              -- they should all be invisible.  Example:
@@ -186,16 +199,16 @@ tcMatchPats match_ctxt pats pat_tys thing_inside
              -- We will call tcMatchPats with
              --   pats = [x, @p]
              --   pat_tys = [Int, @a, @b]
-             loop [] pat_tys
+             loop _ [] pat_tys
                = assertPpr (not (any isVisibleExpPatType pat_tys)) (ppr pats $$ ppr pat_tys) $
                  do { res <- setErrCtxt err_ctxt thing_inside
                     ; return ([], res) }
 
              -- ExpForAllPat: expecting a type pattern
-             loop all_pats@(pat : pats) (ExpForAllPatTy _ma (Bndr tv vis) : pat_tys)
+             loop col all_pats@(pat : pats) (ExpForAllPatTy _ma (Bndr tv vis) : pat_tys)
                | isVisibleForAllTyFlag vis
                = do { (_p, (ps, res)) <- tc_forall_lpat tv penv pat $
-                                         loop pats pat_tys
+                                         loop (col + 1) pats pat_tys
 
                     ; return (ps, res) }
                     -- This VisPat is Erased.
@@ -211,11 +224,11 @@ tcMatchPats match_ctxt pats pat_tys thing_inside
                , Invisible spec <- vis
                , pat_spec == spec
                = do { (_p, (ps, res)) <- tc_ty_pat tp tv $
-                                         loop pats pat_tys
+                                         loop col pats pat_tys
                     ; return (ps, res) }
 
                | otherwise  -- Discard invisible pat_ty
-               = loop all_pats pat_tys
+               = loop col all_pats pat_tys
 
              -- This case handles the user error when an InvisPat is used
              -- without a corresponding invisible (Specified) forall in the type
@@ -227,23 +240,23 @@ tcMatchPats match_ctxt pats pat_tys thing_inside
              --          f @a t = ... -- loop (InvisPat{} : _) (ExpForAllPatTy _ (Bndr _ Required) : _)
              --      4.  f :: forall {a}. Int
              --          f @a t = ... -- loop (InvisPat{} : _) (ExpForAllPatTy _ (Bndr _ Inferred) : _)
-             loop (L loc (InvisPat _ tp) : _) _
+             loop _ (L loc (InvisPat _ tp) : _) _
               = setSrcSpanA loc $
                 failWithTc (TcRnIllegalInvisibleTypePattern tp InvisPatNoForall)
 
              -- ExpFunPatTy: expecting a value pattern
              -- tc_lpat will error if it sees a @t type pattern
-             loop (pat : pats) (ExpFunPatTy pat_ty : pat_tys)
+             loop col (pat : pats) (ExpFunPatTy pat_ty : pat_tys)
                = do { (p, (ps, res)) <- tc_lpat pat_ty penv pat $
-                                        loop pats pat_tys
+                                        col_hook col (loop (col + 1) pats pat_tys)
                     ; return (p : ps, res) }
                     -- This VisPat is Retained.
                     -- See Note [Invisible binders in functions] in GHC.Hs.Pat
 
-             loop pats@(_:_) [] = pprPanic "tcMatchPats" (ppr pats)
+             loop _ pats@(_:_) [] = pprPanic "tcMatchPats" (ppr pats)
                     -- Failure of PRECONDITION
 
-       ; loop pats pat_tys }
+       ; loop 0 pats pat_tys }
   where
     penv = PE { pe_lazy = False, pe_ctxt = LamPat match_ctxt, pe_orig = PatOrigin }
 
@@ -2257,13 +2270,25 @@ bindRetainedConFieldsNested nested fields = go . retainedConPat
           (zipWithEqual bind_field fields pats) })
     go pat = pprPanic "bindRetainedConFields: not a checked constructor" (ppr pat)
 
-    bind_field fid (L _ (AsPat _ _ p))
-      | isRetainedVarPat p = bindRetainedWildcard (idName fid) p
+    bind_field fid (L loc (AsPat x vl p))
+      | isRetainedVarPat p
+      = if is_wild_leaf p
+          then bindRetainedWildcard (idName fid) p
+          else L loc (AsPat x (L (getLoc vl) (idName fid)) p)
     bind_field fid p@(L loc _)
       | Just sub <- nested fid
       = L loc (AsPat noExtField (L (noAnnSrcSpan generatedSrcSpan) (idName fid))
                  (bindRetainedConFieldsNested nested sub p))
+    bind_field fid (L loc (ParPat x p))   = L loc (ParPat x (bind_field fid p))
+    bind_field fid (L loc (BangPat x p))  = L loc (BangPat x (bind_field fid p))
+    bind_field fid (L loc (SigPat x p s)) = L loc (SigPat x (bind_field fid p) s)
     bind_field fid p = bindRetainedWildcard (idName fid) p
+
+    is_wild_leaf (L _ (ParPat _ inner))   = is_wild_leaf inner
+    is_wild_leaf (L _ (BangPat _ inner))  = is_wild_leaf inner
+    is_wild_leaf (L _ (SigPat _ inner _)) = is_wild_leaf inner
+    is_wild_leaf (L _ WildPat{})          = True
+    is_wild_leaf _                        = False
 
 -- | Form the complete promoted constructor index of checked runtime fields.
 -- See Note [Parameterized retained constructor patterns].
