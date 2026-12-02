@@ -86,10 +86,10 @@ import GHC.Internal.TypeNats.Internal(CmpNat)
 type Nat = Natural
 
 -- | Interpret a nonnegative type literal at a registered result kind.
--- With @DependentTypes@, an available instance supplies the
--- interpretation when the expected kind is a closed lifted datatype.
--- For example, an instance for a Peano type can map the literal to a
--- sequence of promoted successor constructors. The instance is optional.
+-- With @DependentTypes@, a matching instance can supply the interpretation
+-- when the expected kind is a saturated lifted algebraic type. The kind
+-- can contain free variables. For example, an instance for an indexed type
+-- can interpret a literal at an open bound.
 type family FromNatural (target :: Type) (n :: Natural) :: target
 
 -- | Preserve the source spelling of a converted numeral for diagnostics.

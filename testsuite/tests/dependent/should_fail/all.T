@@ -607,3 +607,10 @@ test('NativeNegativeNumeralWrong',
 
 test('TypeLambdaWrongDependentKind', [grep_errmsg(r'(GHC-83865)', [1])], compile_fail, [''])
 test('TypeLambdaInferredWrongArgument', [grep_errmsg(r'(GHC-83865)', [1])], compile_fail, [''])
+
+test('OpenRegisteredNumeralOutOfBounds',
+     [extra_files(['../should_compile/OpenRegisteredNumerals.hs']),
+      grep_errmsg(r'(GHC-64725|Fin literal out of bounds)', [1])],
+     multimod_compile_fail, ['OpenRegisteredNumeralOutOfBounds', '-v0'])
+test('OpenRegisteredNumeralUnmatched',
+     [grep_errmsg(r'(GHC-83865)', [1])], compile_fail, [''])

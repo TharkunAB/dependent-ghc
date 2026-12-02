@@ -3365,14 +3365,19 @@ tcConvertedNumeral mode (Check expected) raw
         case splitTyConApp_maybe target of
           Just (tc, args)
             | tc /= naturalTyCon, isAlgTyCon tc, isLiftedAlgTyCon tc
-            , length args == tyConArity tc, noFreeVarsOfType target ->
-                registered target
-          _ | not (target `tcEqType` naturalTy)
-            , tcIsLiftedTypeKind (typeKind target) -> do
-                has_num <- hasNumConstraintInScope mode target
-                if has_num then wrap_natural_literal target else pure Nothing
-            | otherwise -> pure Nothing
+            , length args == tyConArity tc ->
+                registered target >>= \case
+                  Nothing | not (noFreeVarsOfType target) -> scoped_num target
+                  result -> pure result
+          _ -> scoped_num target
   where
+    scoped_num target
+      | not (target `tcEqType` naturalTy)
+      , tcIsLiftedTypeKind (typeKind target) = do
+          has_num <- hasNumConstraintInScope mode target
+          if has_num then wrap_natural_literal target else pure Nothing
+      | otherwise = pure Nothing
+
     wrap_natural_literal target = do
       marker <- lookupOrig gHC_INTERNAL_TYPENATS (mkTcOcc "NaturalLiteral")
       tc <- tcLookupTyCon marker
@@ -3421,6 +3426,12 @@ FromNatural T (3 :: Natural). The instance and the ordinary family
 reducer determine its value. This follows the explicit conversion in
 Agda's FROMNAT and the promoted FromInteger in singletons. It does not
 require a change to the Core literal or to runtime number conversion.
+
+The expected kind can contain free variables. For example, an instance for
+FromNatural (Fin n) k matches Fin (Succ m) even when m is abstract. The
+one-way instance match does not instantiate variables in the expected kind.
+It decides whether to elaborate the literal. The solver reduces the family
+application and reports errors from the instance in the usual way.
 
 Keep the converted type inside the ordinary synonym NaturalLiteral T 3
 until reduction needs its expansion. GHC.Iface.Type can then display
