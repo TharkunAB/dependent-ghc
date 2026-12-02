@@ -11496,6 +11496,19 @@ kcInferDeclHeader is_sum name flav
   -- See Note [Required, Specified, and Inferred for types] in GHC.Tc.TyCl
   = addErrCtxt (TyConDeclCtxt name flav) $
     do { rejectInvisibleBinders name hs_bndrs
+       ; dependent <- xoptM LangExt.DependentTypes
+       ; let open_family_kinds = case flav of
+               ClosedTypeFamilyFlavour -> dependent && not is_sum
+               _ -> False
+             ctxt_kind
+               | tcFlavourIsOpen flav = TheKind liftedTypeKind
+               | open_family_kinds    = AnyValueKind
+               | otherwise            = AnyKind
+             result_kind = do
+               result <- kc_res_ki
+               case result of
+                 AnyKind | open_family_kinds -> newExpectedKind AnyValueKind
+                 _                           -> newExpectedKind result
        ; (scoped_kvs, (tc_bndrs, res_kind))
            -- Why bindImplicitTKBndrs_Q_Tv which uses newTyVarTyVar?
            -- See Note [Inferring kinds for type declarations] in GHC.Tc.TyCl
@@ -11503,7 +11516,7 @@ kcInferDeclHeader is_sum name flav
               bindExplicitTKBndrsX (smVanilla { sm_clone = False, sm_parent = True
                                               , sm_tvtv = SMDTyVarTv, sm_kind = ctxt_kind
                                               , sm_family_metadata = tcFlavourIsOpen flav }) hs_bndrs $
-              newExpectedKind =<< kc_res_ki
+              result_kind
               -- Why "_Tv" not "_Skol"? See third wrinkle in
               -- Note [Inferring kinds for type declarations] in GHC.Tc.TyCl,
 
@@ -11554,10 +11567,6 @@ kcInferDeclHeader is_sum name flav
               , text "res_kind:" <+> ppr res_kind
               ]
        ; return tycon }
-  where
-    ctxt_kind | tcFlavourIsOpen flav = TheKind liftedTypeKind
-              | otherwise            = AnyKind
-
 -- rejectInvisibleBinders is called on on the inference code path; there is
 -- no standalone kind signature, nor CUSK.
 -- See Note [No inference for invisible binders in type decls] in GHC.Tc.TyCl
@@ -12004,11 +12013,13 @@ these first.
 data ContextKind = TheKind TcKind   -- ^ a specific kind
                  | AnyKind        -- ^ any kind will do
                  | OpenKind       -- ^ something of the form @TYPE _@
+                 | AnyValueKind   -- ^ a kind whose sort is @TYPE _@
 
 -- debug only
 instance Outputable ContextKind where
   ppr AnyKind = text "AnyKind"
   ppr OpenKind = text "OpenKind"
+  ppr AnyValueKind = text "AnyValueKind"
   ppr (TheKind k) = text "TheKind" <+> ppr k
 
 -----------------------
@@ -12016,6 +12027,7 @@ newExpectedKind :: ContextKind -> TcM TcKind
 newExpectedKind (TheKind k)   = return k
 newExpectedKind AnyKind       = newMetaKindVar
 newExpectedKind OpenKind      = newOpenTypeKind
+newExpectedKind AnyValueKind  = newOpenFlexiTyVarTy
 
 -----------------------
 expectedKindInCtxt :: UserTypeCtxt -> ContextKind
@@ -13979,6 +13991,11 @@ default it to LiftedRep. This keeps ordinary polymorphic kind variables such as
 (a :: k) at kind Type instead of turning them into representation-polymorphic
 binders, while concrete unlifted kinds and explicit TYPE r binders keep their
 exact RuntimeRep.
+
+An inferred closed family header also permits a kind metavariable k :: TYPE r
+for each unannotated parameter and result. The equations can determine r from
+a pattern or its right-hand side. Defaulting during generalisation still sets
+an unconstrained r to LiftedRep.
 -}
 
 -- | Allocate an open sort @TYPE r@ and return its fresh 'RuntimeRep'

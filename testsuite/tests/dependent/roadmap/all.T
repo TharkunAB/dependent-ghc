@@ -74,6 +74,7 @@ test('RoadmapPromoteUnboxedTypes', [only_ways(['normal'])], compile, [''])
 test('RoadmapPromoteUnboxedTypesBrokenIntegerField', [only_ways(['normal'])], compile, [''])
 # a type family over the unlifted kind Int# (GHC #14180).
 test('RoadmapPromoteUnboxedTypesBrokenUnliftedKind', [only_ways(['normal'])], compile, [''])
+test('RoadmapInferPromotedUnboxedKinds', [only_ways(['normal'])], compile, ['-dcore-lint -dstg-lint'])
 
 # --- homogeneous-equality: Homogeneous equality (upstream: pending; this fork: Implemented)
 # the Core equality (~#) is homogeneous: one kind binder and two types (GHC #17368).
