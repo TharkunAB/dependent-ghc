@@ -1112,9 +1112,10 @@ hscDesugarAndSimplify summary (FrontendTypecheck tc_result) tc_warnings mb_old_h
                     liftIO $ finalizeNoCodeSourceTables hsc_env hsc_src can_publish_methods
                                can_publish_closures guts opt_guts checked_mappers_tc
                   _ -> pure checked_mappers_tc
-          _ -> do
+          Just _ -> pure tc_result
+          Nothing -> do
             checkSimplifiedSourceInvariants hsc_env hsc_src logger print_config diag_opts tc_result
-              False local_eval_terms emptyNameSet [] [] Nothing Nothing
+              (not has_local_eval_plugins && not has_early_lookups) local_eval_terms emptyNameSet [] [] Nothing Nothing
             pure tc_result
         -- See Note [Totality verdicts in interfaces] in GHC.Tc.Gen.Totality.
         let final_tc = checked_tc
