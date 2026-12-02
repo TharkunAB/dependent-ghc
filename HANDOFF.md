@@ -1,6 +1,6 @@
 # Rust RTS handoff · 3 December 2026
 
-The latest runtime change is `be9dbf677e` on `rust-rts` after a rebase onto upstream GHC `56abdcf4b1`. It targets x86-64 GNU/Linux with Rust 1.100.0. Enable the mixed RTS with `./configure --enable-rust-rts`. [Pull request #2](https://github.com/TharkunAB/dependent-ghc/pull/2) · [Port roadmap](docs/rts/rust-port-roadmap.md)
+The latest runtime change is `0cb0c4afea` on `rust-rts` after a rebase onto upstream GHC `56abdcf4b1`. It targets x86-64 GNU/Linux with Rust 1.100.0. Enable the mixed RTS with `./configure --enable-rust-rts`. [Pull request #2](https://github.com/TharkunAB/dependent-ghc/pull/2) · [Port roadmap](docs/rts/rust-port-roadmap.md)
 
 ## Verified work
 
@@ -9,7 +9,7 @@ The latest runtime change is `be9dbf677e` on `rust-rts` after a rebase onto upst
 - All four installed static RTS archives contain the corrected C and Rust objects. The four installed shared RTS libraries were relinked from existing objects. Each shared library has the same defined and undefined dynamic symbols as its preceding build.
 - At `015c081f4e`, the original live interior-key check passed in normal, threaded copying, threaded nonmoving, and debug nonmoving static programs, and in all four shared RTS ways. A C-inspected witness at that revision confirmed that an unreachable interior key lost its weak pointer and ran its finalizer in copying and nonmoving threaded debug programs with static and shared RTS libraries.
 
-Rust covers at least one operation in 76 of the 180 baseline C files. Complete C files by static build are 31 threaded release, 29 vanilla, 29 threaded debug, and 26 nonthreaded debug. Cmm has one partial file and no complete file out of 17.
+Rust covers at least one operation in 77 of the 180 baseline C files. Complete C files by static build are 32 threaded release, 30 vanilla, 30 threaded debug, and 27 nonthreaded debug. Cmm has one partial file and no complete file out of 17.
 
 ## Latest C qualification
 
@@ -24,6 +24,8 @@ Direct builds replaced the three changed C objects in all four static archives a
 `18a69516ce` fixes proddable interval coalescing and address-limit checks in C before its Rust port. An interval from 110 to 140 previously merged with a right interval ending at 130 and lost its tail. A controlled run reproduced the loss. The corrected C set preserved the tail and matched a 256-point independent model across one million deterministic queries. It also accepted a range at `UINTPTR_MAX`, rejected a wrapping range, and compiled in all four RTS configurations.
 
 ## Latest Rust coverage
+
+`0cb0c4afea` moves the native AMD64 adjustor lifecycle to Rust. Rust initializes two pools, selects one from the argument type string, creates the wrapper, and frees its stable pointer. C retains the assembly template descriptors. A direct C reference matched pool choice, context, and release for 88,573 type strings. The existing `T24314` callback test matched its golden output in all eight linked RTS ways. The static executable contains the Rust entries; dynamic programs load the installed mixed RTS. Shared symbols and load metadata matched the preceding libraries. C-only and ThreadSanitizer fallback syntax checks passed in four ways. `LibffiAdjustor.c` is absent from this native build, so it remains uncounted. No performance measurement was made.
 
 `be9dbf677e` moves both cached small `Int` and `Char` closure arrays and their initialization from `BuiltinClosures.c` to Rust in four native RTS ways. C supplies the constructor info pointers at startup. A direct C/Rust comparison matched all 528 header pointers and payloads. Four static and four dynamic Haskell programs read every entry from the installed RTS libraries. The static executable contains the Rust initializer and arrays; dynamic executables load this worktree's mixed RTS. Shared symbols and load metadata match the preceding libraries. C-only and ThreadSanitizer fallback syntax checks passed in four ways. Profiling retains the C initializer. Startup performance has not been measured.
 
@@ -85,7 +87,7 @@ Direct builds installed the changed C and Rust objects in all four static archiv
 
 Compile changed RTS C and Rust objects directly for each affected way. Replace the object in each static archive or relink the shared RTS from the existing objects. Check archive members, shared symbols, loaded library paths, and Haskell behavior. Use Hadrian's `quick` flavour for upstream rebases and integration milestones. Defer full `-O0` and `-O2` comparisons until the C files are covered and the RTS is pure Rust.
 
-The full Hadrian build at `be9dbf677e` remains pending. Its earlier RTS-only retry hit a 12 GiB job limit during library linking. The direct RTS builds and installed-library checks above passed. The generated stage1 compiler, libraries, and RTS outputs are in this worktree's `_build` directory.
+The full Hadrian build at `0cb0c4afea` remains pending. Its earlier RTS-only retry hit a 12 GiB job limit during library linking. The direct RTS builds and installed-library checks above passed. The generated stage1 compiler, libraries, and RTS outputs are in this worktree's `_build` directory.
 
 ## Open correctness work
 
