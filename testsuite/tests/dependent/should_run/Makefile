@@ -19,7 +19,21 @@ DEPENDENT_OBS_EQ_DIR ?= $(firstword $(wildcard $(abspath $(TOP)/../../dependent-
         DepIfaceBinaryMutate DepIfaceGadtFieldsMutate \
         DepInstalledBootIfaceDb DepPackageFacadeDb \
         DepPluginsPackageDb DepObsEqPackageDb DepHoleFitsPackageDb \
-        NativeClosedCallNoCodeObjects
+        NativeClosedCallNoCodeObjects HasochismOrderedMerge LateConstructorResult
+
+# Give each client only the provider's interface and object on its import path.
+HasochismOrderedMerge: provider = HasochismOrderedList
+LateConstructorResult: provider = LateConstructorResultTypes
+HasochismOrderedMerge LateConstructorResult:
+	@set -e; \
+	for opt in 0 2; do \
+	  mkdir "O$$opt"; \
+	  ( cd "O$$opt"; \
+	    $(HC_BASE) -v0 -O$$opt -dcore-lint -dstg-lint -outputdir . -c ../$(provider).hs; \
+	    $(HC_BASE) -v0 -O$$opt -dcore-lint -dstg-lint -outputdir . -i -i. -c ../$@.hs; \
+	    $(HC_BASE) -v0 -o client Main.o $(provider).o; \
+	    ./client ); \
+	done
 
 # 1a. Home-rule interface-hash invalidation.
 DepRecompHomeRules:

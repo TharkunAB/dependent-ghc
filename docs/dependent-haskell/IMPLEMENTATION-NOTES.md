@@ -256,10 +256,15 @@ Proposal #378 does not discuss this topic.
   strictness annotations (`!`), `-XStrictData`, multi-index GADT branches,
   in-scope retained indices in kind signatures, and `UNPACK` /
   `-funbox-small-strict-fields` on ordinary strict fields
-  (`UnpackRetainedCon`). Remaining boundaries: a type variable bound after a
-  field cannot occur in the result type (Core `DataAlt` binds universal type
-  parameters before fields; test `RetainedFieldReqForallFail`), implicit
-  parameters and non-class constraint variables are rejected in post-field
+  (`UnpackRetainedCon`). A late type variable can index the result when
+  the result equality preserves the index's kind. `LateConstructorResult`
+  checks required and invisible binders in separate modules at `-O0`
+  and `-O2`. `LateConstructorResultKindFail` checks a refinement that
+  would change the index's kind.
+  `HasochismOrderedMerge` uses the ordering dictionaries from both
+  branches of the paper's generic merge. [Hasochism, §4](https://personal.cis.strath.ac.uk/conor.mcbride/pub/hasochism.pdf#page=5)
+
+  Implicit parameters and non-class constraint variables are rejected in post-field
   contexts (test `RetainedFieldTelePredFail`), and `UNPACK` on retained
   `foreach` fields is not supported yet. Template Haskell reifies these
   constructors in the form of a quote of the same declaration; a strict or

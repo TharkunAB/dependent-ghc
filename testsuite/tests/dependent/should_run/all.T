@@ -435,6 +435,9 @@ test('NativeBodyExportClosed',
      multimod_compile_and_run, ['NativeBodyExportClosed', config.ghc_th_way_flags])
 # A port of the Hasochism programs by Jakob Bruenker. See the test header.
 test('HasochismDependent', normal, compile_and_run, ['-dcore-lint'])
+test('HasochismOrderedMerge',
+     [only_ways(['normal']), extra_files(['HasochismOrderedList.hs'])],
+     makefile_test, ['HasochismOrderedMerge'])
 test('NativeInvisRetainedRequiredArg', normal, compile_and_run, ['-dcore-lint'])
 test('NativeTableLocalInstanceVec', normal, compile_and_run, ['-dcore-lint'])
 test('NativeTableLocalInstanceIncoherent', normal, compile_and_run, [''])
@@ -478,6 +481,9 @@ test('VisibleClassVarsRhsScope', extra_files(['VisibleClassVarsRhsScopeNoStv.hs'
 test('VisibleClassVarsDeriveAnyClass', normal, compile_and_run, ['-dcore-lint'])
 test('DependentConTeleC1Run', [extra_files(['DependentConTeleC1Lib.hs'])], multimod_compile_and_run, ['DependentConTeleC1Run', '-O0 -dcore-lint -dstg-lint'])
 test('DependentConTeleC1RunO2', [extra_files(['DependentConTeleC1Lib.hs', 'DependentConTeleC1Run.hs'])], multimod_compile_and_run, ['DependentConTeleC1Run', '-O2 -dcore-lint -dstg-lint'])
+test('LateConstructorResult',
+     [only_ways(['normal']), extra_files(['LateConstructorResultTypes.hs'])],
+     makefile_test, ['LateConstructorResult'])
 test('NativePromoteClassPoly', extra_files(['NativePromoteClassPolyProvider.hs']), multimod_compile_and_run, ['NativePromoteClassPoly', '-O0 -dcore-lint -dstg-lint'])
 test('NativePromoteClassPolyO2', extra_files(['NativePromoteClassPolyProvider.hs', 'NativePromoteClassPoly.hs']), multimod_compile_and_run, ['NativePromoteClassPoly', '-O2 -dcore-lint -dstg-lint'])
 test('DataFamGadtGuards', normal, compile_and_run, ['-O2 -dcore-lint -dstg-lint'])

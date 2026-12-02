@@ -337,18 +337,32 @@ ordinary data type such as ``Int`` as its domain, for example ``MkT :: foreach
 its index is the local runtime variable, and an equation can bind it only with
 a variable or a wildcard. Retained GADT constructors support
 existential ``forall`` binders, class and equality constraints, and visible or
-invisible ``foreach`` fields (such as
-``MkT :: forall a -> foreach (n :: Nat) -> Vec a n -> T``). The erased binders
-and the context come in one prefix before the first ``foreach`` field, as in
-``MkShow :: forall a. Show a => foreach (n :: Nat) -> Vec a n -> ShowVec``. A
-``forall`` or a context after a ``foreach`` field, as in
-``MkT :: foreach (n :: Nat) -> forall a. Vec a n -> T a``, is not supported
-yet and reports ``GHC-83605``. A constructor without ``foreach`` fields accepts
-nested ``forall`` binders and contexts in any order (GHC Proposal #402). This
-needs :extension:`DependentTypes`: without it, a ``forall`` or a context after
-the context or after a field reports ``GHC-71492``, as in stock GHC.
-Unsigned aliases of retained functions require a complete signature and report
-``GHC-83605``.
+invisible ``foreach`` fields. Class and equality constraints can precede
+or follow a retained field. A constraint can mention binders to its
+left. Matching the constructor brings its constraints into scope in
+the same order as the declaration.
+
+An erased type binder can appear after a retained field. A late type
+variable can also index the result when the resulting equality preserves
+the kind of that index. For example, the result index here has kind
+``Type``::
+
+    data Sized a where
+      Pack :: foreach (n :: Nat) -> forall a. Vec a n -> Sized a
+
+    getSize :: Sized a -> Nat
+    getSize (Pack n @element _) = n
+
+Write a type pattern at the binder's position. For ``forall a.`` that
+pattern is ``@a``. For a required ``forall a ->`` the pattern is ``a``.
+GHC rejects a result equality that would require transporting the
+index across a change of kind.
+
+A constructor without ``foreach`` fields accepts nested ``forall``
+binders and contexts in any order (GHC Proposal #402). This requires
+:extension:`DependentTypes`. With the extension off, a ``forall`` or
+context after a context or field reports ``GHC-71492``. An alias of a
+retained function requires a complete signature.
 
 Constructor equations can match one or more ``foreach`` columns, including
 nested constructor patterns (such as ``S (S k)``) and catch-all ``_`` fallback
