@@ -2425,9 +2425,9 @@ seqCos   :: [Coercion] -> SeqResult
                         , tcf_covar      = seqUnit
                         , tcf_lit        = seqUnit
                         , tcf_hole       = \h -> seqUnit (coHoleName h)
-                                                 <> seqUnit (coHoleRole h)
-                                                 <> seqType (coHoleLhs h)
-                                                 <> seqType (coHoleRhs h)
+                                                 `mappend` seqUnit (coHoleRole h)
+                                                 `mappend` seqType (coHoleLhs h)
+                                                 `mappend` seqType (coHoleRhs h)
                         , tcf_tycobinder = \ _tcv x -> x
                           -- TyCoFolder already traverses the kind of tcv,
                           -- so we don't need to look at it here
