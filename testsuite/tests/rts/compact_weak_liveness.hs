@@ -1,7 +1,7 @@
 module Main where
 
 import Control.Exception (evaluate)
-import Control.Monad (replicateM_)
+import Control.Monad (replicateM_, unless)
 import Foreign.StablePtr
 import GHC.Compact
 import System.Mem (performBlockingMajorGC)
@@ -27,6 +27,8 @@ prepareCompact = do
   compacted <- compact (replicate 90000 (7 :: Int))
   replicateM_ 2 performBlockingMajorGC
   key <- evaluate (drop 60000 (getCompact compacted))
+  inside <- inCompact compacted key
+  unless inside (error "interior key is outside its compact region")
   weak <- mkWeakPtr key Nothing
   name <- makeStableName key
   stable <- newStablePtr compacted
@@ -38,6 +40,8 @@ prepareInterior = do
   compacted <- compact (replicate 90000 (7 :: Int))
   replicateM_ 2 performBlockingMajorGC
   key <- evaluate (drop 60000 (getCompact compacted))
+  inside <- inCompact compacted key
+  unless inside (error "interior key is outside its compact region")
   weak <- mkWeakPtr key Nothing
   name <- makeStableName key
   stable <- newStablePtr key
