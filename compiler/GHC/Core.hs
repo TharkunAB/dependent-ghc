@@ -3152,7 +3152,11 @@ exprToNativeCaseIndexWith read_head expr@App{}
       mkCastTy fun delta <$ nativeIndexFunctionTypeTys_maybe (coercionRKind delta)
     read_call head_expr = read_head head_expr
 exprToNativeCaseIndexWith _ (Var v)
-  | isNativeOpaqueValueId v = Just (TermVarTy v)
+  | isNativeOpaqueValueId v
+    || (isNativeNamedOpaqueValueId v
+        && isNothing (isDataConWorkId_maybe v)
+        && isNothing (isDataConWrapId_maybe v))
+  = Just (TermVarTy v)
 exprToNativeCaseIndexWith read_head (Cast inner fam_co)
   | coercionRole fam_co == Representational
   , Just (fam_ax, rep_args) <- unbranched_axiom fam_co
