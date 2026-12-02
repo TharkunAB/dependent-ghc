@@ -1,6 +1,6 @@
 # Notes on the Implementation
 
-This document records seven kinds of notes about how GHC implements
+This document records nine kinds of notes about how GHC implements
 Dependent Haskell:
 
 - **Ambiguities and deviations** (section B): design questions where the
@@ -22,6 +22,12 @@ Dependent Haskell:
 - **Matchability and coercion** (section M): where Proposal #242 matchability
   distinctions affect `Coercible` and representational equality. Each entry
   gives the difference, the reason, and the status.
+- **Plugins** (section P): plugin hooks added for Dependent Haskell beyond
+  Proposal #378. Each entry gives the hook contract, validation rules, and
+  status.
+- **Extensions beyond Proposal #378** (section X): opt-in compiler features,
+  plugin APIs, totality checks, proof erasure, and diagnostics added beyond
+  GHC Proposal #378 and the Serokell Dependent Haskell roadmap.
 - **Known limitations** (section L): programs that the sources allow but
   that GHC does not accept yet, or accepts only in part. Each entry gives
   the limit, the reason, the workaround, and the status.
@@ -506,6 +512,9 @@ termination.
 
 ### P1. Type-evaluation plugins
 
+- **Scope:** Extension beyond GHC Proposal #378 and the Serokell Dependent
+  Haskell roadmap. See also `X2`.
+
 Under `DependentTypes`, `typeEvalPlugin` can offer a reduction for a
 saturated type family application after the existing reducers stop.
 The solver tries the returned type with its reduction budget. A
@@ -526,6 +535,116 @@ the checker to validate a declared nominal family axiom. It also checks
 the reduction limit, per-module options, recompilation, and cleanup.
 See `Note [Type-evaluation plugins]` in `GHC.Tc.Gen.OpenTypeEval` and
 `Note [Validating type-evaluation plugin evidence]` in `GHC.Core.Lint`.
+
+## X. Extensions beyond Proposal #378
+
+These features extend this compiler beyond GHC Proposal #378 and the
+Serokell Dependent Haskell roadmap. They follow the Opt-In Principle:
+modules that do not enable `-XDependentTypes` or the relevant flags and
+plugins are unaffected.
+
+### X1. Extended typed holes and expression hole-fit plugins
+
+- **Scope:** Extension beyond Proposal #378 and stock GHC typed holes.
+- **What it adds:**
+  - `HoleFit` in `GHC.Tc.Errors.Hole.FitTypes` adds `ExprHoleFit`, which
+    carries a renamed compound expression (`ehfExpr :: LHsExpr GhcRn`),
+    its zonked type (`ehfType`), sub-hole types (`ehfMatches`), and
+    optional documentation (`ehfDoc`).
+  - `GHC.Tc.Errors.Hole` exports `tcCheckExprHoleFit` and
+    `tcCheckPsExprHoleFit` so hole-fit plugins can speculatively
+    typecheck compound expressions (including partial expressions with
+    sub-holes) against a `TypedHole` with full `TcGblEnv` rollback and
+    multiplicity checking.
+  - Built-in hole checking handles `TermVarTy` indices, `foreach`
+    binders, and required `forall a ->` binders across arbitrary
+    `-frefinement-level-hole-fits` levels and
+    `-fabstract-refinement-hole-fits`.
+  - `DependentCaseSplitHint` inspects unsolved hole types for stuck
+    certified function calls on unsplit local variables and suggests
+    pattern-matching on those variables under `Suggested fixes`.
+- **Status:** Implemented. See `Note [Checking expression hole fits]` and
+  `Note [Dependent hole fits and subgoal splitting]` in
+  `GHC.Tc.Errors.Hole`.
+
+### X2. Type-evaluation plugins and uninterpreted family hooks
+
+- **Scope:** Extension beyond Proposal #378.
+- **What it adds:**
+  - `Plugin.typeEvalPlugin` (`GHC.Driver.Plugins`) installs a
+    per-module fallback (`TypeEvalPlugin`, `TypeEvalCtx`,
+    `TypeEvalResult`) for stuck saturated type-family applications under
+    `-XDependentTypes`. GHC validates nominal role, kind, endpoints,
+    scope, completeness, and finite plugin fuel (`GHC.Core.Lint`), and
+    tracks resolved plugin modules and ordered options during
+    recompilation. See `P1`.
+  - When a `tcPlugin` is active under `-XDependentTypes`, uncertified
+    open term calls elaborate to deterministic equationless closed
+    families (`U:<name>`). A `TcPluginSolver` or `TcPluginRewriter` can
+    inspect, rewrite, discharge, or refute constraints over those calls.
+- **Status:** Implemented.
+
+### X3. Opt-in totality, strict-positivity, and termination analysis
+
+- **Scope:** Extension beyond Proposal #378, which preserves general
+  recursion and does not require totality.
+- **What it adds:**
+  - Opt-in flags (off by default; not enabled by `-Wall` or
+    `-XDependentTypes`): `-Wnon-positive-datatypes` (`GHC-92841`),
+    `-Wnon-total-bindings` (`GHC-92842`), `-Wnon-total` (warning group;
+    formerly `-Wtotality`), `-Wterminating-pragmas` (`GHC-92843`),
+    `-ddump-totality`, and `-fwrite-totality`. `-fwrite-totality`
+    records cross-module `TotalityInfo` verdicts in `.hi` interfaces and
+    exposes them to `typeEvalPlugin` through `tec_lookup_totality`.
+  - Per-binding pragmas under `-XDependentTypes`:
+    `{-# TERMINATING f #-}` (see `T2`), `{-# TOTAL f #-}` (compile error
+    `GHC-92844` if unverified or transitively `TERMINATING`), and
+    `{-# PARTIAL f #-}` (suppresses `-Wnon-total-bindings` on `f` while
+    keeping `f` uncertified in types).
+  - Analysis runs Stage-0 structural and lexicographic measures followed
+    by bounded Lee-Jones-Ben-Amram (POPL 2001) size-change termination
+    closure (`GHC.Tc.Gen.SizeChange`, `GHC.Tc.Gen.Totality`).
+- **Status:** Implemented.
+
+### X4. Verified-total zero-payload proof erasure (`-ferase-total-proofs`)
+
+- **Scope:** Extension beyond Proposal #378.
+- **What it adds:** Under `-ferase-total-proofs` (implied by `-O1` and
+  `-O2`; disable with `-fno-erase-total-proofs`), `GHC.CoreToStg` erases
+  saturated `case` scrutinees that call statically verified
+  `VerdictTotal` functions (from `{-# TOTAL f #-}` or
+  `-fwrite-totality`) returning single-constructor, coercion-carrying,
+  zero-payload proof types such as `(:~:)`, `(:~~:)`, or `Eq#`. GHC
+  never erases unverified, `TERMINATING`-assumed, or `unsafeCoerce`
+  proofs. Fast-and-loose reasoning (Danielsson, Hughes, Jansson, and
+  Gibbons, POPL 2006) justifies identical results on finite defined
+  inputs.
+- **Status:** Implemented. See
+  `Note [Erasing proven-total zero-payload proofs]` in `GHC.CoreToStg`.
+
+### X5. Equational verification of user `RULES` pragmas
+
+- **Scope:** Extension beyond Proposal #378.
+- **What it adds:** At `-O1` and `-O2`, GHC verifies user `RULES`
+  pragmas equationally (`GHC.Core.OpenWhnf.openExprEqM`, transitive RHS
+  closure, and exhaustive splitting on small finite datatypes) so
+  verified user rules coexist with open and closed type-level
+  evaluation, while boot-library rules are trusted and unverified
+  altering user rules are refused. See `L4` and
+  `Note [Equational verification of user rewrite rules]` in
+  `GHC.Tc.Gen.SourceTable`.
+- **Status:** Implemented.
+
+### X6. Dependent-type diagnostic warnings and IDE information
+
+- **Scope:** Extension beyond Proposal #378.
+- **What it adds:** Default-on `-XDependentTypes` warnings
+  `-Wimplicit-function-quantification` (`GHC-52963`),
+  `-Wmissing-body-imports` (`GHC-52962`, see `B2`), and
+  `-Wexported-body-uses-withheld` (`GHC-52961`, see `B3`), together with
+  extended `.hie` information (`-fwrite-ide-info`) for retained binder
+  visibilities, runtime index references, and opaque call indices.
+- **Status:** Implemented.
 
 ## L. Known limitations
 
@@ -634,8 +753,8 @@ See `Note [Type-evaluation plugins]` in `GHC.Tc.Gen.OpenTypeEval` and
 
 ### L5. A class method with a dictionary from a constraint
 
-- **Limit:** GHC does not reduce a class method in a type when the method
-  gets its dictionary from a constraint. For example:
+- **Former limit:** GHC did not reduce a class method in a type when the
+  method got its dictionary from a constraint. For example:
 
   ```haskell
   class Size a where
@@ -644,22 +763,21 @@ See `Note [Type-evaluation plugins]` in `GHC.Tc.Gen.OpenTypeEval` and
   g :: Size a => foreach (x :: a) -> Vec (size x) Char -> Int
   ```
 
-  With an instance `Size Bool`, GHC rejects the call `g True v` with
-  GHC-83605. The diagnostic asks for a local variable. After
-  `let t = True`, the call `g t v` fails with GHC-83865, because
-  `size @Bool $dSize t` does not reduce.
-- **Reason:** not known yet. A method at a known instance reduces: for
-  `h :: foreach (x :: Bool) -> Vec (size x) Char -> Int`, GHC accepts
-  `h True v` and `let t = True in h t v`.
-- **Workaround:** use a function at a known instance, such as `h`.
-- **Method headers:** A unary method can use reordered specified class
-  arguments in a type. Source equations use the checked selector
-  telescope to recover the class predicate and its instance. An eligible
-  rigid dictionary stays in the index as an opaque method application.
-  The `NativePromotedClassHeader` test imports a provider and checks
-  both ground and scoped calls. The companion negative test rejects a
-  false result for each kind of call.
-- **Status:** open.
+  With an instance `Size Bool`, GHC rejected the call `g True v` with
+  GHC-83605, and `let t = True in g t v` failed with GHC-83865 because
+  `size @Bool $dSize t` did not reduce.
+- **Resolution:** `ClassAppTy` and `IfaceClassAppTy` support ground,
+  polymorphic, constrained, and multi-parameter class instances,
+  reducing class methods in types through certified instances and
+  verified superclass dictionary projections. A rigid caller-supplied
+  dictionary stays abstract until evidence selects an instance.
+- **Method headers:** A unary method can use reordered specified and
+  required class arguments in a type. Source equations use the checked
+  selector telescope to recover the class predicate and its instance. An
+  eligible rigid dictionary stays in the index as an opaque method
+  application. The `NativePromotedClassHeader` and
+  `NativeScopedRequiredHeader` tests check both ground and scoped calls.
+- **Status:** Implemented.
 
 ### L6. Computation over numeric types and constants in types
 
@@ -711,12 +829,13 @@ See `Note [Type-evaluation plugins]` in `GHC.Tc.Gen.OpenTypeEval` and
 
 - **Sources:** the ICFP 2017 specification paper uses a homogeneous
   equality. GHC issue #17368 tracks homogeneous equality in GHC.
-- **Limit:** the primitive equality `~#` in Core is heterogeneous. Its kind
-  is `forall k1 k2. k1 -> k2 -> CONSTRAINT ZeroBitRep`.
-- **Reason:** the change affects the Core type system. GHC issue #17368 is
-  still open upstream.
-- **Present state:** GADT matches and constructor wrappers pair a coercion
-  with a kind coercion when the two kinds are different (see
-  [CORE.md](CORE.md), section 3.1). This is a local use. It does not make
-  `~#` homogeneous.
-- **Status:** open.
+- **Former limit:** the primitive equality `~#` in Core was
+  heterogeneous, with kind
+  `forall k1 k2. k1 -> k2 -> CONSTRAINT ZeroBitRep`.
+- **Resolution:** Core primitive equalities `~#`, `~R#`, and `~P#` each
+  bind one shared kind (`forall k. k -> k -> CONSTRAINT ZeroBitRep`).
+  Heterogeneous intermediate solver equalities keep both endpoints
+  during typechecking and split into a kind coercion plus a homogeneous
+  coercion before Core output (see [CORE.md](CORE.md), section 5.1).
+- **Status:** Implemented (tests `RoadmapHomogeneousEqualityBroken`,
+  `HomEqUnliftedKindDeferred`).
