@@ -115,6 +115,7 @@ test('NativeUnsaturatedInvisibleMatchable', extra_files(['../should_run/Invisibl
 test('NativeUnsaturatedInvisibleRequiredOff', extra_files(['../should_run/InvisibleFamily.hs']), multimod_compile_fail, ['NativeUnsaturatedInvisibleRequiredOff', '-v0'])
 test('NativeTypeLambdaEtaTermination', normal, compile_fail, [''])
 test('NativeTypeLambdaEtaMatchable', normal, compile_fail, [''])
+test('NativeMillerInvalidPatterns', normal, compile_fail, [''])
 test('NativeTypeLambdaEtaReject', extra_files(['../should_run/NativeTypeLambdaEtaLib.hs']), multimod_compile_fail, ['NativeTypeLambdaEtaReject', '-v0'])
 test('NativeTypeLambdaQuoteWildcardRhs', req_th, compile_fail, [''])
 test('NativeTypeLambdaQuoteScopeRejects', req_th, compile_fail, [''])

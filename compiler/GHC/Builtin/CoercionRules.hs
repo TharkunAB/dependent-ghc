@@ -3,7 +3,7 @@ module GHC.Builtin.CoercionRules
   ( builtInCoAxiomRules
   , boxedPairReconstructionRule
   , proveBoxedPairProjection, proveScopedSigmaClosure, proveScopedLambdaClosure
-  , proveScopedLambdaEta
+  , proveScopedLambdaEta, contractScopedLambdaEta
   , proveScopedCaseTree
   , fromNaturalNumName, proveFromNaturalNum
   , validFromNaturalNumStepWithPlatform
@@ -30,7 +30,8 @@ import GHC.Core.DataCon
   , dataConUnivTyVars, dataConInstOrigArgTys
   , dataConRepArgBinders, isVanillaDataCon )
 import GHC.Core.Predicate ( getClassPredTys_maybe )
-import GHC.Core.TyCo.Rep (Coercion(AxiomCo), Scaled(..), Type(ClassAppTy, LitTy, TermVarTy, TyVarTy, TyConApp), TyLit(..), scaledThing)
+import GHC.Core.Reduction (Reduction(..))
+import GHC.Core.TyCo.Rep (Coercion(AxiomCo), Scaled(..), Type(AppTy, ClassAppTy, LitTy, TermVarTy, TyVarTy, TyConApp), TyLit(..), scaledThing)
 import GHC.Core.TyCo.Compare
   ( eqType, eqTypeX, eqTypes, eqVarBndrs, eqScopedSigmaClosures, eqScopedLambdaClosures
   , eqInstantiatedScopedClosures )
@@ -343,7 +344,12 @@ validFromNaturalNumStep mb_platform lhs rhs
 scopedSigmaClosureRule, scopedLambdaClosureRule, scopedLambdaEtaRule, scopedCaseTreeRule :: CoAxiomRule
 scopedSigmaClosureRule = scopedClosureRule scopedSigmaClosureName eqScopedSigmaClosures
 scopedLambdaClosureRule = scopedClosureRule scopedLambdaClosureName eqScopedLambdaClosures
-scopedLambdaEtaRule = scopedClosureRule scopedLambdaEtaName eqScopedLambdaEta
+scopedLambdaEtaRule = scopedClosureRule scopedLambdaEtaName valid_eta
+  where
+    valid_eta lambda rhs
+      | Just target <- capturedLambdaTarget lambda
+      , target `eqType` rhs = True
+      | otherwise = eqScopedLambdaEta lambda rhs
 scopedCaseTreeRule = scopedClosureRule scopedCaseTreeName eqScopedCaseTrees
 
 scopedClosureRule :: FastString -> (Type -> Type -> Bool) -> CoAxiomRule
@@ -372,12 +378,19 @@ proveScopedLambdaClosure lhs rhs
 -- | Prove equality between a generated lambda and the family it forwards to.
 proveScopedLambdaEta :: Type -> Type -> Maybe Coercion
 proveScopedLambdaEta lhs rhs
-  | eqScopedLambdaEta lhs rhs = Just (evidence lhs rhs)
-  | eqScopedLambdaEta rhs lhs = Just (mkSymCo (evidence rhs lhs))
+  | eqScopedLambdaEta lhs rhs = Just (scopedLambdaEtaEvidence lhs rhs)
+  | eqScopedLambdaEta rhs lhs = Just (mkSymCo (scopedLambdaEtaEvidence rhs lhs))
   | otherwise = Nothing
-  where
-    evidence lambda family = AxiomCo scopedLambdaEtaRule
-      [mkNomReflCo lambda, mkNomReflCo family]
+
+-- | Contract a checked forwarding lambda to its captured function.
+contractScopedLambdaEta :: Type -> Maybe Reduction
+contractScopedLambdaEta lambda = do
+  target <- capturedLambdaTarget lambda
+  pure (Reduction (scopedLambdaEtaEvidence lambda target) target)
+
+scopedLambdaEtaEvidence :: Type -> Type -> Coercion
+scopedLambdaEtaEvidence lambda target = AxiomCo scopedLambdaEtaRule
+  [mkNomReflCo lambda, mkNomReflCo target]
 
 {- Note [Eta for a forwarding type lambda]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -403,6 +416,13 @@ equation, reduction can rewrite the body before the closure is synthesized.
 In that case, compare the capture-instantiated remaining binders and
 right-hand sides of both single-equation families up to alpha-equivalence.
 See Note [Unmatchable applications in immutable unification] in GHC.Core.Unify.
+
+A lambda can also forward to a captured type parameter, as in '\a -> f a'.
+Inspect the raw branch before substituting the captures. Require its body to
+apply that parameter directly to the last binder. The instantiated capture
+must have the same kind as the lambda. The solver can then compare 'f' with
+another function at that kind, even when 'f' is an unfilled metavariable.
+See Note [Contracting a forwarding type lambda] in GHC.Tc.Solver.Equality.
 -}
 
 -- | Check whether a generated lambda is eta-equivalent to a named family.
@@ -422,27 +442,44 @@ eqScopedLambdaEta lhs rhs
   | otherwise = False
   where
     forwards_family lambda args family expected
-      | lengthIs args (tyConArity lambda - 1)
-      , Just (FTF_T_T, _, _, _, _) <- splitFunTy_maybe (typeKind lhs)
-      , Just ax <- closedFamilyTyConCoAxiom_maybe lambda
-      , coAxiomRole ax == Nominal, coAxiomTyCon ax == lambda
-      , Just branch <- coAxiomSingleBranch_maybe ax
-      , null (cab_cvs branch), null (cab_eta_tvs branch)
-      , null (cab_incomps branch), null (cab_overlaps branch)
-      , Just vars <- traverse repGetTyVar_maybe (cab_lhs branch)
-      , let var_set = mkVarSet vars
-      , sizeVarSet var_set == length vars
-      , var_set == mkVarSet (cab_tvs branch)
-      , all (== Nominal) (cab_roles branch)
-      , Just (captures, binder) <- snocView vars
-      , equalLength captures args
-      , TyConApp head_tc applied <- cab_rhs branch
+      | Just (captures, binder, TyConApp head_tc applied) <- forwardingLambdaBranch lambda args
       , head_tc == family
       , Just (prefix, TyVarTy final) <- snocView applied
       , final == binder
       , not (binder `elemVarSet` tyCoVarsOfTypes prefix)
       = eqTypes (substTysWith captures args prefix) expected
       | otherwise = False
+
+-- | Recover the eta contractum of a generated lambda with a captured head.
+capturedLambdaTarget :: Type -> Maybe Type
+capturedLambdaTarget lambda = do
+  (tc, args) <- splitTyConApp_maybe lambda
+  (owner, False) <- closedFamilyScope_maybe tc
+  guard (owner == tyConName tc && isUnsaturatedUserFamily tc args)
+  (captures, binder, AppTy (TyVarTy head_tv) (TyVarTy arg_tv)) <-
+    forwardingLambdaBranch tc args
+  guard (arg_tv == binder)
+  target <- lookup head_tv (zip captures args)
+  guard (typeKind lambda `eqType` typeKind target)
+  pure target
+
+-- | Split the variable patterns in a total unary closure branch.
+forwardingLambdaBranch :: TyCon -> [Type] -> Maybe ([TyVar], TyVar, Type)
+forwardingLambdaBranch tc args = do
+  guard (lengthIs args (tyConArity tc - 1))
+  (FTF_T_T, _, _, _, _) <- splitFunTy_maybe (piResultTys (tyConKind tc) args)
+  ax <- closedFamilyTyConCoAxiom_maybe tc
+  guard (coAxiomRole ax == Nominal && coAxiomTyCon ax == tc)
+  branch <- coAxiomSingleBranch_maybe ax
+  guard (null (cab_cvs branch) && null (cab_eta_tvs branch))
+  guard (null (cab_incomps branch) && null (cab_overlaps branch))
+  vars <- traverse repGetTyVar_maybe (cab_lhs branch)
+  let var_set = mkVarSet vars
+  guard (sizeVarSet var_set == length vars && var_set == mkVarSet (cab_tvs branch))
+  guard (all (== Nominal) (cab_roles branch))
+  (captures, binder) <- snocView vars
+  guard (equalLength captures args)
+  pure (captures, binder, cab_rhs branch)
 
 -- | Produce nominal evidence for equal retained constructor case trees.
 proveScopedCaseTree :: Type -> Type -> Maybe Coercion

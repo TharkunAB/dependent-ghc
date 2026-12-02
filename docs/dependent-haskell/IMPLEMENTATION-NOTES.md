@@ -358,6 +358,12 @@ Proposal #378 does not discuss this topic.
   `∏` as type arguments, and structural unification works across retained
   indices, promoted constructors, and opaque `TermVarTy` constants
   (including imported 0-ary constants).
+  For nominal wanted equalities, GHC can solve an unmatchable function
+  metavariable applied to distinct, locally bound variables. It checks
+  scope and occurrence before using an existing function or building a
+  closed type family for the result. It can also contract a unary
+  forwarding lambda with a captured function, such as `\b -> f b`,
+  to that function.
 - **Boundaries:**
   - `exists` and `some` remain ordinary identifiers in term syntax (so
     `Control.Applicative.some` keeps working) and require the `type` herald
@@ -365,10 +371,12 @@ Proposal #378 does not discuss this topic.
   - A type written outside an argument position (such as `f x = Int -> Int`)
     remains a parse error per upstream grammar design (#24159), and `HsExpr`
     and `HsType` remain separate internal ASTs (#25121).
-  - Structural index unification does not perform higher-order Miller
-    pattern unification for type lambdas or partially applied functions, and
-    does not reduce calls beyond the open-term and closed-term evaluators.
-- **Status:** Implemented.
+  - The solver leaves repeated and non-variable pattern arguments
+    unresolved by the Miller step. It has no general flex–flex procedure
+    for different metavariable applications. Call reduction uses the
+    open-term and closed-term evaluators.
+- **Status:** Partial. See `NativeDependentCompose`,
+  `NativeMillerCapturedEta`, and `NativeMillerInvalidPatterns`.
 
 ## T. Termination of functions in types
 
