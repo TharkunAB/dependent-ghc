@@ -32,5 +32,7 @@ _emptyIndex = At
 _singleIndex :: At ('Tup1 'True :: Tuple Bool)
 _singleIndex = At
 
+type NewtypeIndex = ('MkN 3# :: N Int)
+
 reflected :: String
 reflected = show (typeRep @('Tup2 'True 'False :: Tuple Bool Bool))

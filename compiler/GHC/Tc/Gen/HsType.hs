@@ -10960,17 +10960,14 @@ tcTyVar mode name      -- Could be a tyvar, a tycon, or a datacon
         family_con = isDataFamInstTyCon (dataConTyCon dc)
         (_, _, _, theta, _, _) = dataConFullSig dc
 
--- | Check the field and result representations of a family constructor
--- after checking its context.
+-- | Check the binders and datatype context of a family constructor.
 -- See Note [Promoting a simple data family instance constructor].
 canPromoteDataFamilyCon :: DataCon -> Bool
 canPromoteDataFamilyCon dc =
   all isTyVar exs
   && null (dataConStupidTheta dc)
-  && isLiftedTypeKind (typeKind (dataConOrigResTy dc))
-  && all (typeHasFixedRuntimeRep . scaledThing) fields
   where
-    (_, exs, _, _, fields, _) = dataConFullSig dc
+    (_, exs, _, _, _, _) = dataConFullSig dc
 
 {- Note [Promoting a simple data family instance constructor]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -10982,9 +10979,10 @@ The promoted constructor already uses dataConOrigResTy as its result
 kind. For a data family constructor this is the public family
 application. An equality refinement in EqSpec already appears in this
 result kind, as it does for an ordinary promoted GADT constructor.
-Each source field contributes its type to the promoted signature. A
-field with a fixed unlifted representation, such as Int#, can occur
-there just as it can in an ordinary promoted constructor.
+Each source field contributes its type to the promoted signature. This
+signature can use unlifted types and quantify over RuntimeRep, just as
+an ordinary promoted constructor can. The runtime representation checks
+apply to the data or newtype declaration.
 For a retained field the common retained-constructor check supplies the
 promoted telescope. Its result also uses the public family application.
 See Note [Promoted data constructors] in GHC.Core.TyCon.
