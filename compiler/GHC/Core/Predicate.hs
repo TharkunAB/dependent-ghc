@@ -329,13 +329,16 @@ classOpHeaderBinders clas sel_id
     (sel_bndrs, rho_ty) = splitForAllForAllTyBinders (varType sel_id)
 
 -- | True when @sel_id@ has a class method header that alters binder order or
--- introduces a 'Required' class variable relative to the class declaration.
+-- binder visibility relative to the class declaration.
 classOpHasExplicitHeader :: Class -> Id -> Bool
 classOpHasExplicitHeader clas sel_id
   = any (isVisibleForAllTyFlag . snd) hdr
     || map fst hdr /= [0 .. classArity clas - 1]
+    || map snd hdr /= default_flags
   where
-    hdr = classOpHeaderBinders clas sel_id
+    hdr           = classOpHeaderBinders clas sel_id
+    default_flags = map binderFlag $ tyVarSpecToBinders $
+                    tyConInvisTVBinders (tyConBinders (classTyCon clas))
 
 {- Note [Type determines value]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
