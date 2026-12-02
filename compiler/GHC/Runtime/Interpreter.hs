@@ -13,6 +13,7 @@ module GHC.Runtime.Interpreter
   , abandonStmt
   , evalIO
   , evalString
+  , evalStringTimeout
   , evalStringToIOString
   , mallocData
   , createBCOs
@@ -106,7 +107,7 @@ import GHCi.Run
 import Control.Concurrent
 import Control.Monad
 import Control.Monad.IO.Class
-import Control.Monad.Catch as MC (mask)
+import Control.Monad.Catch as MC (mask, mask_)
 import Data.Binary
 import Data.ByteString (ByteString)
 import qualified Data.ByteString.Short as SBS
@@ -114,6 +115,7 @@ import qualified GHC.Exts.Heap as Heap
 import GHC.Stack.CCS (CostCentre,CostCentreStack)
 import System.Directory
 import System.Process
+import System.Timeout (timeout)
 import qualified GHC.InfoProv as InfoProv
 
 import GHC.Builtin.Modules( gHC_PRIM, gHC_PRIMOPWRAPPERS )
@@ -341,6 +343,49 @@ evalString :: Interp -> ForeignHValue -> IO String
 evalString interp fhv =
   liftIO $ withForeignRef fhv $ \fhv ->
     interpCmd interp (EvalString fhv) >>= fromEvalResult
+
+-- | Execute an action of type @IO String@ with a wall-clock timeout in
+-- microseconds. For an external interpreter, run the blocking IPC call on a
+-- worker thread so the caller remains interruptible, and terminate and reset
+-- the external interpreter process if the timeout expires or the caller is
+-- interrupted.
+evalStringTimeout :: Int -> Interp -> ForeignHValue -> IO (Maybe String)
+evalStringTimeout micros interp fhv = case interpInstance interp of
+#if defined(HAVE_INTERNAL_INTERPRETER)
+  InternalInterp -> timeout micros (evalString interp fhv)
+#endif
+  ExternalInterp ext ->
+    withForeignRef fhv $ \ref -> do
+      res_var <- newEmptyMVar
+      MC.mask $ \restore -> do
+        tid <- forkIOWithUnmask $ \unmask -> do
+          r <- Ex.try $ unmask $ withExtInterp ext $ \inst ->
+            uninterruptibleMask_ $ sendMessage inst (EvalString ref)
+          putMVar res_var r
+        let cancel_worker = do
+              abortExtInterp ext
+              killThread tid
+        mb_res <- restore (timeout micros (takeMVar res_var))
+                    `Ex.onException` cancel_worker
+        case mb_res of
+          Nothing -> do
+            cancel_worker
+            pure Nothing
+          Just (Left (ex :: Ex.SomeException)) -> Ex.throwIO ex
+          Just (Right eval_res) -> Just <$> fromEvalResult eval_res
+
+-- | Forcefully terminate a running external interpreter process and reset its
+-- status to 'InterpPending' so a subsequent operation spawns a fresh process.
+abortExtInterp :: ExtInterp -> IO ()
+abortExtInterp ext = withExtInterpStatus ext $ \mstate ->
+  MC.mask_ $ modifyMVar_ mstate $ \state -> case state of
+    InterpPending -> pure InterpPending
+    InterpRunning i -> do
+      let ph = interpHandle (instProcess i)
+      _ <- Ex.try @Ex.SomeException $ do
+        terminateProcess ph
+        void (waitForProcess ph)
+      pure InterpPending
 
 -- | Execute an action of type @String -> IO String@
 evalStringToIOString :: Interp -> ForeignHValue -> String -> IO String
