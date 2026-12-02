@@ -25,7 +25,7 @@ module Haddock.Backends.Xhtml.Decl
   ) where
 
 import Data.Foldable (toList)
-import Data.List (intersperse, sort)
+import Data.List (intersperse, sort, zip4)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map as Map
 import qualified Data.Maybe as Maybe
@@ -168,6 +168,52 @@ ppFunSig summary links loc leader doc docnames typ fixities splice unicode pkg q
     HideEmptyContexts
   where
     pp_typ = ppLSigType unicode qual HideEmptyContexts typ
+
+-- | Pretty-print a class method signature, preserving any explicit method header.
+ppClassOpSig
+  :: Bool
+  -> LinksInfo
+  -> SrcSpan
+  -> Html
+  -> Maybe [(Bool, DocName)]
+  -> DocForDecl DocName
+  -> [DocName]
+  -> LHsSigType DocNameI
+  -> [(DocName, Fixity)]
+  -> Splice
+  -> Unicode
+  -> Maybe Package
+  -> Qualification
+  -> Html
+ppClassOpSig summary links loc leader Nothing doc docnames typ fixities splice unicode pkg qual =
+  ppFunSig summary links loc leader doc docnames typ fixities splice unicode pkg qual
+ppClassOpSig summary links loc leader (Just hdr) doc docnames typ fixities splice unicode pkg qual =
+  ppTypeOrFunSig
+    summary
+    links
+    loc
+    docnames
+    (unLoc typ)
+    doc
+    ( addFixities $ leader <+> namesHtml <+> hdrHtml <+> dcolon unicode <+> pp_typ
+    , addFixities $ leader <+> namesHtml <+> hdrHtml
+    , dcolon unicode
+    )
+    splice
+    unicode
+    pkg
+    qual
+    HideEmptyContexts
+  where
+    occnames = map (nameOccName . getName) docnames
+    namesHtml = concatHtml $ intersperse (stringToHtml ", ") $ map (ppBinder summary) occnames
+    hdrHtml = hsep $ map pp_bndr hdr
+    pp_bndr (True, n) = ppDocName qual Raw False n
+    pp_bndr (False, n) = atSign <> ppDocName qual Raw False n
+    pp_typ = ppLSigType unicode qual HideEmptyContexts typ
+    addFixities html
+      | summary = html
+      | otherwise = html <+> ppFixities fixities qual
 
 -- | Pretty print a pattern synonym
 ppLPatSig
@@ -326,12 +372,12 @@ ppSubSigLike unicode qual typ argDocs subdocs sep emptyCtxts = do_sig_args 0 sep
     do_largs n leader (L _ t) = do_args n leader t
 
     do_args :: Int -> Html -> HsType DocNameI -> [SubDecl]
-    do_args n leader (HsForEachTy (_, Right _) bndrs ltype) =
-      do_largs n (leader <+> (ppForEachBinders unicode qual bndrs +++ dot)) ltype
-    do_args n leader (HsForEachTy _ bndrs ltype)
+    do_args n leader (HsForEachTy (_, Right _, metas) bndrs ltype) =
+      do_largs n (leader <+> (ppForEachBinders unicode qual metas bndrs +++ dot)) ltype
+    do_args n leader (HsForEachTy (_, _, metas) bndrs ltype)
       | not (null bndrs) =
-          [ (ldr <+> ppForEachBinders unicode qual [bndr], argDoc i, [])
-          | (i, ldr, bndr) <- zip3 [n ..] (leader : repeat (arrow unicode)) bndrs
+          [ (ldr <+> ppForEachBinders unicode qual [bndr_meta] [bndr], argDoc i, [])
+          | (i, ldr, bndr, bndr_meta) <- zip4 [n ..] (leader : repeat (arrow unicode)) bndrs (metas ++ repeat (False, []))
           ]
             ++ do_largs (n + length bndrs) (arrow unicode) ltype
     do_args n leader (HsForAllTy _ tele ltype) =
@@ -821,11 +867,12 @@ ppShortClassDecl
                 ++
                 -- ToDo: add associated type defaults
 
-                [ ppFunSig
+                [ ppClassOpSig
                   summary
                   links
                   loc
                   noHtml
+                  mb_hdr
                   doc
                   names
                   typ
@@ -834,7 +881,7 @@ ppShortClassDecl
                   unicode
                   pkg
                   qual
-                | L _ (ClassOpSig _ False lnames typ) <- sigs
+                | L _ (ClassOpSig mb_hdr False lnames typ) <- sigs
                 , let names = map unLoc lnames
                       subdocName =
                         case Maybe.listToMaybe names of
@@ -953,11 +1000,12 @@ ppClassDecl
       -- Methods
       methodBit =
         subMethods
-          [ ppFunSig
+          [ ppClassOpSig
             summary
             links
             loc
             noHtml
+            mb_hdr
             doc
             [name]
             typ
@@ -967,7 +1015,7 @@ ppClassDecl
             pkg
             qual
             <+> subDefaults (Maybe.maybeToList defSigs)
-          | ClassOpSig _ False lnames typ <- sigs
+          | ClassOpSig mb_hdr False lnames typ <- sigs
           , name <- map unLoc lnames
           , let doc = lookupAnySubdoc name subdocs
                 subfixs = filter ((== name) . fst) fixities
@@ -1810,9 +1858,27 @@ ppForAllMatchability unicode qual =
   maybe noHtml (\ma -> spaceHtml +++ (atSign <> ppLParendType unicode qual HideEmptyContexts ma))
 
 -- | Print retained value binders without the result arrow.
-ppForEachBinders :: Unicode -> Qualification -> [LHsTyVarBndr () DocNameI] -> Html
-ppForEachBinders unicode qual bndrs =
-  hsep (toHtml ("foreach" :: LText) : ppTyVars unicode qual bndrs)
+ppForEachBinders
+  :: Unicode
+  -> Qualification
+  -> [(Bool, [LHsModifier DocNameI])]
+  -> [LHsTyVarBndr () DocNameI]
+  -> Html
+ppForEachBinders unicode qual metas bndrs =
+  hsep (toHtml ("foreach" :: LText) : zipWith pp_bndr (metas ++ repeat (False, [])) bndrs)
+  where
+    pp_bndr (inferred, mods) (L _ (HsTvb _ _ bvar bkind)) = decorate inner
+      where
+        bvar_mods
+          | null mods = ppHsBndrVar qual bvar
+          | otherwise = ppHsBndrVar qual bvar <+> ppr_modifiers mods unicode qual HideEmptyContexts
+        inner = case bkind of
+          HsBndrNoKind _ -> bvar_mods
+          HsBndrKind _ k -> bvar_mods <+> dcolon unicode <+> ppLKind unicode qual k
+        decorate d
+          | inferred = braces d
+          | null mods = parens_if_kind bkind d
+          | otherwise = parens d
 
 ppr_sig_ty :: HsSigType DocNameI -> Unicode -> Qualification -> HideEmptyContexts -> Html
 ppr_sig_ty (HsSig{sig_bndrs = outer_bndrs, sig_body = ltype}) unicode qual emptyCtxts =
@@ -1822,10 +1888,10 @@ ppr_mono_lty :: LHsType DocNameI -> Unicode -> Qualification -> HideEmptyContext
 ppr_mono_lty ty = ppr_mono_ty (unLoc ty)
 
 ppr_mono_ty :: HsType DocNameI -> Unicode -> Qualification -> HideEmptyContexts -> Html
-ppr_mono_ty (HsForEachTy (_, visibility) bndrs ty) unicode qual emptyCtxts =
+ppr_mono_ty (HsForEachTy (_, visibility, metas) bndrs ty) unicode qual emptyCtxts =
   prefix <+> ppr_mono_lty ty unicode qual emptyCtxts
   where
-    binders = ppForEachBinders unicode qual bndrs
+    binders = ppForEachBinders unicode qual metas bndrs
     prefix = case visibility of
       Left _ -> binders <+> arrow unicode
       Right _ -> binders +++ dot

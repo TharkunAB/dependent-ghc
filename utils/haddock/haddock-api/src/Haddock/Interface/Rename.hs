@@ -41,6 +41,7 @@ import GHC.Core.TyCon (tyConResKind)
 import GHC.Core.Type (typeKind)
 import GHC.Driver.DynFlags (getDynFlags)
 import GHC.Hs.Decls.Overlap (OverlapMode(..))
+import GHC.Rename.HsType (isInferredForEachBndr, splitForEachBndrModifiers)
 import GHC.Types.Basic (TupleSort (..))
 import GHC.Types.ForeignCall (CType(..))
 import qualified GHC.Types.ForeignCall as Hs (Header(..))
@@ -380,16 +381,23 @@ renameModifiedFunArr (HsModifiedFunArr _ mods arr) = do
 
 renameType :: HsType GhcRn -> RnM (HsType DocNameI)
 renameType t = case t of
-  HsForEachTy{hst_xforeach = ann, hst_bndrs = bndrs, hst_body = ltype} -> do
-    bndrs' <- mapM (renameLTyVarBndr return) bndrs
+  HsForEachTy{hst_xforeach = (tok, vis), hst_bndrs = bndrs, hst_body = ltype} -> do
+    (metas, bndrs') <- unzip <$> mapM rename_foreach_bndr bndrs
     ltype' <- renameLType ltype
     return
       ( HsForEachTy
-          { hst_xforeach = ann
+          { hst_xforeach = (tok, vis, metas)
           , hst_bndrs = bndrs'
           , hst_body = ltype'
           }
       )
+    where
+      rename_foreach_bndr (L l bndr) = do
+        let (mods, raw_kind) = splitForEachBndrModifiers bndr
+            inferred = isInferredForEachBndr bndr
+        mods' <- renameModifiers mods
+        bndr' <- renameLTyVarBndr return (L l (bndr { tvb_kind = raw_kind }))
+        return ((inferred, mods'), bndr')
   HsForAllTy{hst_tele = tele, hst_body = ltype} -> do
     tele' <- renameHsForAllTelescope tele
     ltype' <- renameLType ltype
@@ -885,10 +893,11 @@ renameSig sig = case sig of
     ltype' <- renameLSigWcType ltype
     mods' <- renameModifiers mods
     return (TypeSig noExtField mods' lnames' ltype')
-  ClassOpSig _ is_default lnames sig_ty -> do
+  ClassOpSig (ClassOpSigAnn _ mb_hdr) is_default lnames sig_ty -> do
     lnames' <- mapM renameNameL lnames
     ltype' <- renameLSigType sig_ty
-    return (ClassOpSig noExtField is_default lnames' ltype')
+    hdr' <- mapM (mapM (\(HsClassMethodBndr vis (L _ n)) -> (\n' -> (vis, n')) <$> renameName n)) mb_hdr
+    return (ClassOpSig hdr' is_default lnames' ltype')
   PatSynSig _ lnames sig_ty -> do
     lnames' <- mapM renameNameL lnames
     sig_ty' <- renameLSigType sig_ty

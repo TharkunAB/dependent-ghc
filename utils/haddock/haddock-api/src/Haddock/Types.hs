@@ -884,7 +884,8 @@ type instance XHsStandardArr DocNameI = NoExtField
 type instance XHsLinearArr DocNameI = NoExtField
 
 type instance XForAllTy DocNameI = EpAnn NoEpAnns
-type instance XForEachTy DocNameI = (EpToken "foreach", Either TokRarrow (EpToken "."))
+type instance XForEachTy DocNameI =
+  (EpToken "foreach", Either TokRarrow (EpToken "."), [(Bool, [LHsModifier DocNameI])])
 type instance XQualTy DocNameI = EpAnn NoEpAnns
 type instance XTyVar DocNameI = EpAnn NoEpAnns
 type instance XStarTy DocNameI = EpAnn NoEpAnns
@@ -955,7 +956,7 @@ type instance XXNamespaceSpecifier DocNameI = DataConCantHappen
 type instance XFixitySig DocNameI = NoExtField
 type instance XFixSig DocNameI = NoExtField
 type instance XPatSynSig DocNameI = NoExtField
-type instance XClassOpSig DocNameI = NoExtField
+type instance XClassOpSig DocNameI = Maybe [(Bool, DocName)]
 type instance XTypeSig DocNameI = NoExtField
 type instance XMinimalSig DocNameI = NoExtField
 
