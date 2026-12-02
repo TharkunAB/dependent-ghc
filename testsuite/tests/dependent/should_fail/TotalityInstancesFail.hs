@@ -1,8 +1,10 @@
-{-# OPTIONS_GHC -Wno-missing-methods #-}
+{-# OPTIONS_GHC -Wno-missing-methods -Werror=non-total #-}
 {-# LANGUAGE DependentTypes #-}
 
 -- Non-total and unchecked class instances must still be rejected.
 module TotalityInstancesFail where
+
+import TotalityInstancesFailUnchecked (UncheckedArg, uncheckedOp)
 
 data Nat = Z | S Nat
 data List a = Nil | Cons a (List a)
@@ -76,5 +78,5 @@ useCircDefault x y = meq x y
 usePolyPartial :: Nat -> Nat
 usePolyPartial x = polyPair x
 
-useUnchecked :: Int -> Int
-useUnchecked x = x + 1
+useUnchecked :: UncheckedArg -> UncheckedArg
+useUnchecked x = uncheckedOp x

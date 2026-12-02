@@ -84,7 +84,7 @@ apply f x = f x
 headOnly :: [a] -> a
 headOnly (x : _) = x
 
--- | Call to an unverified ordinary imported function.
+-- | Call to an imported Prelude function verified in ghc-internal.
 revExternal :: [a] -> [a]
 revExternal xs = Prelude.reverse xs
 

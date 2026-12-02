@@ -476,3 +476,4 @@ test('TotalityProofErasureStg',
       grep_errmsg(r'(case TotalityProofErasureStg\.(plusZeroR|partialProof|termProof))', [1])],
      compile,
      ['-O2 -dcore-lint -dstg-lint -dcmm-lint -ddump-stg-final -dsuppress-uniques -dno-typeable-binds'])
+test('TotalityBaseVerdicts', [only_ways(['normal'])], compile, ['-O0 -fno-code -Werror=non-total'])
