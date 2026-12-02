@@ -1,6 +1,6 @@
 # Rust RTS handoff · 2 December 2026
 
-The latest runtime change is `4655763731` on `rust-rts` after a rebase onto upstream GHC `56abdcf4b1`. It targets x86-64 GNU/Linux with Rust 1.100.0. Enable the mixed RTS with `./configure --enable-rust-rts`. [Pull request #2](https://github.com/TharkunAB/dependent-ghc/pull/2) · [Port roadmap](docs/rts/rust-port-roadmap.md)
+The latest runtime change is `e5d9fea614` on `rust-rts` after a rebase onto upstream GHC `56abdcf4b1`. It targets x86-64 GNU/Linux with Rust 1.100.0. Enable the mixed RTS with `./configure --enable-rust-rts`. [Pull request #2](https://github.com/TharkunAB/dependent-ghc/pull/2) · [Port roadmap](docs/rts/rust-port-roadmap.md)
 
 ## Verified work
 
@@ -9,7 +9,7 @@ The latest runtime change is `4655763731` on `rust-rts` after a rebase onto upst
 - All four installed static RTS archives contain the corrected C and Rust objects. The four installed shared RTS libraries were relinked from existing objects. Each shared library has the same defined and undefined dynamic symbols as its preceding build.
 - At `015c081f4e`, the original live interior-key check passed in normal, threaded copying, threaded nonmoving, and debug nonmoving static programs, and in all four shared RTS ways. A C-inspected witness at that revision confirmed that an unreachable interior key lost its weak pointer and ran its finalizer in copying and nonmoving threaded debug programs with static and shared RTS libraries.
 
-Rust covers at least one operation in 62 of the 180 baseline C files. Complete C files by static build are 28 threaded release, 26 vanilla, 26 threaded debug, and 23 nonthreaded debug. Cmm has one partial file and no complete file out of 17.
+Rust covers at least one operation in 63 of the 180 baseline C files. Complete C files by static build are 29 threaded release, 27 vanilla, 27 threaded debug, and 24 nonthreaded debug. Cmm has one partial file and no complete file out of 17.
 
 ## Latest C qualification
 
@@ -47,11 +47,13 @@ Direct builds installed the changed C and Rust objects in all four static archiv
 
 `4655763731` moves the exported `ghc_hs_iface` pointer in `RtsToHsIface.c` to Rust storage on native x86-64 Linux. C retains the definition for other targets and C-only builds. Direct C/Rust checks matched null initialization, two pointer writes, and reset. Four static archives and four shared libraries retained their prior dynamic symbols and load metadata. A Haskell program checked that `ghc-internal` initialized the pointer, caught a division-by-zero exception, ran GC, and checked the pointer again in all eight linked ways. The mixed ThreadSanitizer C path passed a syntax check.
 
+`e5d9fea614` moves the two public ELF symbol-table lookup operations in `linker/elf_util.c` to Rust on native x86-64 Linux. C passes the list head from `ObjectCode`; Rust traverses the list and checks symbol bounds. Both languages assert the shared record layout. Direct C/Rust checks matched present, missing, boundary, and empty-list cases. Four static archives and four shared libraries retained their dynamic symbols and load metadata. A Haskell FFI program called both public entries in all eight linked ways. GHCi's own linker path remains unqualified until the next compiler integration build. The ThreadSanitizer C fallback passed a syntax check.
+
 ## Build and verification
 
 Compile changed RTS C and Rust objects directly for each affected way. Replace the object in each static archive or relink the shared RTS from the existing objects. Check archive members, shared symbols, loaded library paths, and Haskell behavior. Use Hadrian's `quick` flavour for upstream rebases and integration milestones. Defer full `-O0` and `-O2` comparisons until the C files are covered and the RTS is pure Rust.
 
-The full Hadrian build at `4655763731` remains pending. Its earlier RTS-only retry hit a 12 GiB job limit during library linking. The direct RTS builds and installed-library checks above passed. The generated stage1 compiler, libraries, and RTS outputs are in this worktree's `_build` directory.
+The full Hadrian build at `e5d9fea614` remains pending. Its earlier RTS-only retry hit a 12 GiB job limit during library linking. The direct RTS builds and installed-library checks above passed. The generated stage1 compiler, libraries, and RTS outputs are in this worktree's `_build` directory.
 
 ## Open correctness work
 
