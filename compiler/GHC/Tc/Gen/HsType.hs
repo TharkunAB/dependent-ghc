@@ -128,7 +128,7 @@ import GHC.Tc.Gen.SourceTable (recordUnfoldedSourceUses, sourceTableFamilyUse, s
                               SourceMethodPlan(..), lookupSourceClassMethod,
                               lookupSourceUnaryMethod, lookupSourceBinaryMethod, sourceMapSelector, lookupSourceContainerMethod,
                               lookupSourceGroundDFun, lookupSourceCheckedMapMethod,
-                              recordSourceMethodUse, recordSourceProofAliasUse,
+                              recordSourceDFunUses, recordSourceMethodUse, recordSourceProofAliasUse,
                               takeSourceProofRulesFor, withSourceProofSignature)
 import {-# SOURCE #-} GHC.Tc.Gen.ClosedEval (tcPrepareClosedApplication, tcPrepareClosedFunctionValue, tcPrepareClosedResult, tcCheckClosedCallContext, tcPreflightClosedCall, tcDecodeClosedCallOperand, tcHasClosedCallExecutable, tcHasClosedValueShape)
 import GHC.Tc.Utils.Unify
@@ -5195,7 +5195,9 @@ tcReduceUninterpInSyn ty0
         Nothing -> pure (False, Nothing)
       case mb_fun of
         Just fun
-          | Just (tvs, domains, res_tpl, wrap) <- openTypeFunctionSignature is_local fun
+          | not (isWithheldBodyId fun)
+          , not (maybe False (isImportedTableWithoutEquations sem_mod) (sourceTableId_maybe fun))
+          , Just (tvs, domains, res_tpl, wrap) <- openTypeFunctionSignature is_local fun
           , length args == length tvs + length domains -> do
               zonked_args <- liftZonkM (zonkTcTypes args)
               let (ty_args, raw_val_args) = splitAt (length tvs) zonked_args
@@ -5399,12 +5401,22 @@ tcTryOpenDictMethodCall mode name fun args
           mb_spec <- instantiateOpenDictMethod fun ty_args doms result_kind
           case mb_spec of
             Nothing -> pure Nothing
-            Just specialized -> do
-              observed <- tcObserveOpenTypeCall True True specialized result_kind operands
-              case observed of
-                Right ty -> pure (Just (ty, result_kind))
-                Left (CannotReduce Exhausted) -> reportOpenTypeFailure name (CannotReduce Exhausted)
-                Left _ -> pure Nothing
+            Just (specialized, method_checks, dfuns) -> do
+              -- Verify every resolved dictionary against lexical Givens via
+              -- DE_SourceMethod before observing the method body.
+              forM_ method_checks $ \(pred_ty, expected_dfun) ->
+                checkSourceMethodSelection mode expected_dfun pred_ty (idName fun)
+              errs <- ifErrsM (pure True) (pure False)
+              if errs
+                then pure Nothing
+                else do
+                  observed <- tcObserveOpenTypeCall True True specialized result_kind operands
+                  case observed of
+                    Right ty -> do
+                      recordSourceDFunUses dfuns
+                      pure (Just (ty, result_kind))
+                    Left (CannotReduce Exhausted) -> reportOpenTypeFailure name (CannotReduce Exhausted)
+                    Left _ -> pure Nothing
   | otherwise = pure Nothing
   where
     peel_arrows 0 rest = Just ([], rest)

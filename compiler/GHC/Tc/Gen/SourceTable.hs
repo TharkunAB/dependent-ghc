@@ -145,7 +145,7 @@ import GHC.Types.Id
   , mkLocalId, mkSysLocal, mkSysLocalM, mkVanillaGlobal, realIdUnfolding, setIdExported, setIdInfo, setIdType, setSourceMethodIds
   , sourceLiteralCons_maybe, sourceMethodAliases, sourceMethodDFunClass, sourceMethodTarget_maybe, sourceTableId_maybe
   , splitSourceDFunTy, uninterpTableId_maybe )
-import GHC.Types.Id.Info (IdDetails(CheckedClosureSourceTableId, DFunId, SourceTableId, UninterpTableId, VanillaId, WithheldBodyId), SourceDFun(..), setSourceProofRuleInfo)
+import GHC.Types.Id.Info (IdDetails(CheckedClosureSourceTableId, DFunId, RecSelId, SourceTableId, UninterpTableId, VanillaId, WithheldBodyId, sel_sourceTable), SourceDFun(..), setSourceProofRuleInfo)
 import GHC.Types.Id.Make (mkDictSelRhs)
 import GHC.Types.InlinePragma (ActivationX(ActiveAfter, ActiveBefore), PhaseNum, isDefaultInlinePragma, isNeverActive, isOpaquePragma)
 import GHC.Types.Name
@@ -599,10 +599,11 @@ withholdSourceBodies withheld type_env
                  , function_table v
                  , Just t <- [sourceTableId_maybe v <|> uninterpTableId_maybe v] ]
     function_table v = case idDetails v of
-      SourceTableId {}               -> True
-      CheckedClosureSourceTableId {} -> True
-      UninterpTableId {}             -> True
-      _                              -> False
+      SourceTableId {}                      -> True
+      CheckedClosureSourceTableId {}        -> True
+      UninterpTableId {}                    -> True
+      RecSelId { sel_sourceTable = Just _ } -> True
+      _                                     -> False
     without_equations t =
       mkFamilyTyCon (tyConName t) (tyConKind t) (tyConBinders t) 0 (tyConResKind t)
         (tyConFamilyResVar_maybe t) (ClosedTypeFamilyTyCon (CTF Nothing)) Nothing
@@ -628,9 +629,10 @@ withheldBodyUses this_mod withheld type_env =
     dedup cs = [ c | (k, c) <- zip [0 :: Int ..] cs
                    , tyConName c `notElem` map tyConName (take k cs) ]
     owns_table v = case idDetails v of
-      SourceTableId {}               -> True
-      CheckedClosureSourceTableId {} -> True
-      _                              -> False
+      SourceTableId {}                      -> True
+      CheckedClosureSourceTableId {}        -> True
+      RecSelId { sel_sourceTable = Just _ } -> True
+      _                                     -> False
     -- The source tables that the equations of a table call, also through
     -- local families that are not source tables, such as case families.
     calls t = go (unitNameSet (tyConName t)) (rhs_tycons t)
