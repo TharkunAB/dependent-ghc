@@ -15,7 +15,7 @@ module GHC.Tc.Gen.Pat
    , LetBndrSpec(..)
    , tcCheckPat, tcCheckPat_O, tcInferPat
    , tcMatchPats, tcMatchPatsWithIndex
-   , implicitPayloadType, matchesImplicitPayloadPat
+   , implicitPayloadType, matchesImplicitPayloadPat, matchImplicitPayloadPatM
    , bindRetainedConFields, bindRetainedConFieldsNested, isRetainedVarPat
    , tcRetainedCon, tcRetainedConScaled, retainedConPat, expandRetainedPat
    , retainedConIndex, bindRetainedWildcard
@@ -584,9 +584,10 @@ tc_lpat pat_ty@(Scaled mult expected) penv lpat@(L span pat) thing_inside
       | Check raw_ty <- expected
       , not (is_wrapper pat)
       = do { ty <- liftZonkM (zonkTcType raw_ty)
-           ; if matchesImplicitPayloadPat ty lpat
-             then tcImplicitPat penv lpat (Scaled mult ty) act
-             else tc_pat pat_ty penv pat act }
+           ; mb_open_qual <- matchImplicitPayloadPatM ty lpat
+           ; case mb_open_qual of
+               Just open_qual -> tcImplicitPat open_qual penv lpat (Scaled mult ty) act
+               Nothing        -> tc_pat pat_ty penv pat act }
       | otherwise
       = tc_pat pat_ty penv pat act
 
@@ -3078,9 +3079,11 @@ witness. See 'matchExists' in GHC.HsToCore.Match.
 -}
 
 -- | Check a selected pattern and its continuation under the package opening.
-tcImplicitPat :: PatEnv -> LPat GhcRn -> Scaled TcTypeFRR
+-- When @open_qual@ is True, also peel qualified pairs @C /\\ t@ via their
+-- constructor pattern so the constraint dictionary enters scope as a Given.
+tcImplicitPat :: Bool -> PatEnv -> LPat GhcRn -> Scaled TcTypeFRR
               -> TcM a -> TcM (Pat GhcTc, a)
-tcImplicitPat penv arg_pat@(L _ pat) (Scaled mult schema) thing_inside
+tcImplicitPat open_qual penv arg_pat@(L _ pat) (Scaled mult schema) thing_inside
   = do { when (pe_lazy penv) $ failWithTc TcRnLazyGADTPattern
        ; case pe_ctxt penv of
            LamPat ArrowMatchCtxt{} -> failWithTc TcRnArrowProcGADTPattern
@@ -3098,6 +3101,31 @@ tcImplicitPat penv arg_pat@(L _ pat) (Scaled mult schema) thing_inside
            ; payload <- newSysLocalId (fsLit "unpacked") ManyTy payload_ty
            ; (ev_binds, (pat', res)) <- checkConstraints origin [witness] [] (open payload_ty)
            ; return (XPat (NativeExistsPat ty witness payload ev_binds pat'), res) }
+      | open_qual
+      = do { mb_pair <- matchQualifiedPair ty
+           ; case mb_pair of
+               Just (c, a)
+                 | Just (tc, _) <- splitTyConApp_maybe ty
+                 , Just dc <- tyConSingleDataCon_maybe tc
+                 -> do { let origin = UnifyForAllSkol ty
+                             payload_ty = expandTypeSynonyms a
+                       ; ev_var <- newEvVar c
+                       ; (ev_binds, (pat', res)) <-
+                           checkConstraints origin [] [ev_var] (open payload_ty)
+                       ; let con_pat = ConPat
+                               { pat_con_ext = ConPatTc
+                                   { cpt_tvs = []
+                                   , cpt_dicts = [ev_var]
+                                   , cpt_binds = ev_binds
+                                   , cpt_ordered_binds = []
+                                   , cpt_arg_tys = [c, a]
+                                   , cpt_wrap = idHsWrapper
+                                   }
+                               , pat_con = noLocA (RealDataCon dc)
+                               , pat_args = PrefixCon noExtField [noLocA pat']
+                               }
+                       ; return (con_pat, res) }
+               _ -> tc_pat (Scaled mult (mkCheckExpType ty)) penv pat thing_inside }
       | otherwise = tc_pat (Scaled mult (mkCheckExpType ty)) penv pat thing_inside
 
 -- | Find the shape below consecutive dot binders.
@@ -3113,22 +3141,50 @@ matchesImplicitPayloadPat :: TcType -> LPat GhcRn -> Bool
 matchesImplicitPayloadPat schema
   | ExistsTy ImplicitExists _ body <- coreFullView schema
   , Just (tc, _) <- tcSplitTyConApp_maybe (implicitPayloadType body)
-  = go (map dataConName (tyConDataCons tc))
+  = patMatchesDataCons (map dataConName (tyConDataCons tc))
   | otherwise = const False
+
+-- | Classify whether a source pattern selects the payload of an implicit
+-- existential package or qualified pair @C /\\ t@.
+-- Returns @Just False@ when peeling only @exists@ binders suffices (for
+-- example an explicit @MkCPair@ pattern under @exists@), @Just True@ when
+-- peeling at least one qualified pair @C /\\ t@ is required, and @Nothing@
+-- when ordinary pattern checking applies.
+matchImplicitPayloadPatM :: TcType -> LPat GhcRn -> TcM (Maybe Bool)
+matchImplicitPayloadPatM schema lpat
+  | matchesImplicitPayloadPat schema lpat = pure (Just False)
+  | otherwise = do
+      (payload, peeled_qual) <- peel_qual False schema
+      if not peeled_qual
+        then pure Nothing
+        else case tcSplitTyConApp_maybe payload of
+               Just (tc, _)
+                 | patMatchesDataCons (map dataConName (tyConDataCons tc)) lpat
+                 -> pure (Just True)
+               _ -> pure Nothing
   where
-    go constructors (L _ pat) = case pat of
-      ParPat _ nested -> go constructors nested
-      AsPat _ _ nested -> go constructors nested
-      BangPat _ nested -> go constructors nested
-      LazyPat _ nested -> go constructors nested
-      SigPat _ nested _ -> go constructors nested
-      ModifiedPat _ _ nested -> go constructors nested
-      OrPat _ pats -> any (go constructors) pats
-      ListPat _ _ -> dataConName nilDataCon `elem` constructors
-                     || dataConName consDataCon `elem` constructors
-      ConPat { pat_con = L _ (WithUserRdr _ name) } -> name `elem` constructors
-      TuplePat _ fields boxity -> tupleDataConName boxity (length fields) `elem` constructors
-      _ -> False
+    peel_qual !peeled_q ty = case coreFullView ty of
+      ExistsTy ImplicitExists _ body -> peel_qual peeled_q body
+      view -> do
+        mb_pair <- matchQualifiedPair view
+        case mb_pair of
+          Just (_, a) -> peel_qual True a
+          Nothing     -> pure (view, peeled_q)
+
+patMatchesDataCons :: [Name] -> LPat GhcRn -> Bool
+patMatchesDataCons constructors (L _ pat) = case pat of
+  ParPat _ nested -> patMatchesDataCons constructors nested
+  AsPat _ _ nested -> patMatchesDataCons constructors nested
+  BangPat _ nested -> patMatchesDataCons constructors nested
+  LazyPat _ nested -> patMatchesDataCons constructors nested
+  SigPat _ nested _ -> patMatchesDataCons constructors nested
+  ModifiedPat _ _ nested -> patMatchesDataCons constructors nested
+  OrPat _ pats -> any (patMatchesDataCons constructors) pats
+  ListPat _ _ -> dataConName nilDataCon `elem` constructors
+                 || dataConName consDataCon `elem` constructors
+  ConPat { pat_con = L _ (WithUserRdr _ name) } -> name `elem` constructors
+  TuplePat _ fields boxity -> tupleDataConName boxity (length fields) `elem` constructors
+  _ -> False
 
 -- | Perform a representation polymorphism check on the expected type of
 -- a pattern:

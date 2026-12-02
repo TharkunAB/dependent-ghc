@@ -50,6 +50,7 @@ import GHC.Core.Dependent ( hasNativeDependentExprRhs )
 import GHC.Core.FVs( exprFreeVars, exprFreeVarsList, exprsFreeVarsList )
 import GHC.Core.FamInstEnv( topNormaliseType )
 import GHC.Core.Type
+import GHC.Core.TyCon ( tyConSingleDataCon_maybe )
 import GHC.Core.TyCo.Rep
 import GHC.Core.Utils
 import qualified GHC.Core.Subst as CoreSubst
@@ -324,6 +325,16 @@ dsExpr e@(XExpr ext_expr_tc)
 
       NativeExistsUnpack witness payload _ package body
         -> Unpack witness payload <$> dsLExpr package <*> dsLExpr body
+
+      NativeExistsQualUnpack ev_var payload schema result_ty pair_expr body
+        | Just (tc, _) <- splitTyConApp_maybe schema
+        , Just dc <- tyConSingleDataCon_maybe tc
+        -> do { pair' <- dsLExpr pair_expr
+              ; body' <- dsLExpr body
+              ; wild <- newSysLocalDs (Scaled ManyTy (exprType pair'))
+              ; return (Case pair' wild result_ty [Alt (DataAlt dc) [ev_var, payload] body']) }
+        | otherwise
+        -> pprPanic "dsExpr: qualified pair unpack" (ppr schema)
 
       -- See Note [Checked opaque case alias] in GHC.Hs.Expr.
       NativeCaseAlias scrut value proof result_ty body

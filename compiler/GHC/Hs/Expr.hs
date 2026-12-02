@@ -698,6 +698,10 @@ data XXExprGhcTc
   -- | Scoped witness and payload binders, outer result type, package and body.
   | NativeExistsUnpack TyVar Id Type (LHsExpr GhcTc) (LHsExpr GhcTc)
 
+  -- | Scoped dictionary and payload binders, pair schema, outer result type,
+  -- qualified pair expression, and body.
+  | NativeExistsQualUnpack Id Id Type Type (LHsExpr GhcTc) (LHsExpr GhcTc)
+
   | NativeCaseAlias (LHsExpr GhcTc) Id CoVar Type (LHsExpr GhcTc)
       -- See Note [Checked opaque case alias].
 
@@ -1160,6 +1164,10 @@ instance Outputable XXExprGhcTc where
           , text "of Pack" <+> parens (text "type" <+> ppr witness)
                            <+> ppr payload <+> arrow, ppr body ]
 
+  ppr (NativeExistsQualUnpack ev_var payload _ _ pair body)
+    = sep [ text "case" <+> ppr pair
+          , text "of MkCPair" <+> ppr ev_var <+> ppr payload <+> arrow, ppr body ]
+
   ppr (NativeCaseAlias scrut value proof _ body)
     = sep [ text "<native-case-alias>" <+> ppr scrut
           , text "of" <+> ppr value <+> brackets (ppr proof) <+> text "->"
@@ -1210,6 +1218,7 @@ ppr_infix_expr_tc (ExpandedThingTc (HSE thing _))  = ppr_infix_hs_expansion thin
 ppr_infix_expr_tc (RetainedAppTc {})           = Nothing
 ppr_infix_expr_tc (NativeExistsPack {})      = Nothing
 ppr_infix_expr_tc (NativeExistsUnpack {})    = Nothing
+ppr_infix_expr_tc (NativeExistsQualUnpack {}) = Nothing
 ppr_infix_expr_tc (NativeCaseAlias {})       = Nothing
 ppr_infix_expr_tc (NativeLetAlias {})        = Nothing
 ppr_infix_expr_tc (ConLikeTc con)            = Just (pprInfixOcc (conLikeName con))
@@ -1304,6 +1313,7 @@ hsExprNeedsParens prec = go
     go_x_tc (RetainedAppTc {})               = prec >= appPrec
     go_x_tc (NativeExistsPack {})            = prec >= appPrec
     go_x_tc (NativeExistsUnpack {})          = prec > topPrec
+    go_x_tc (NativeExistsQualUnpack {})      = prec > topPrec
     go_x_tc (NativeCaseAlias {})             = prec > topPrec
     go_x_tc (NativeLetAlias {})              = prec > topPrec
     go_x_tc (ConLikeTc {})                   = False
@@ -1361,6 +1371,7 @@ isAtomicHsExpr (XExpr x)
     go_x_tc (RetainedAppTc {})        = False
     go_x_tc (NativeExistsPack {})     = False
     go_x_tc (NativeExistsUnpack {})   = False
+    go_x_tc (NativeExistsQualUnpack {}) = False
     go_x_tc (NativeCaseAlias {})      = False
     go_x_tc (NativeLetAlias {})       = False
     go_x_tc (ConLikeTc {})            = True

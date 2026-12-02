@@ -45,8 +45,8 @@ import GHC.Tc.Gen.HsType
 import GHC.Tc.Gen.Arrow
 import GHC.Tc.Gen.Match( tcBody, tcScopedRuntimeBody, tcLambdaMatches, tcExprCaseMatches, tcIndexedCaseMatches, tcRetainedCase
                        , tcRetainedCallCase, tcEmptyRetainedScrutinee
-                       , tcOpenImplicitPackage, tcOpenImplicitPackageAt
-                       , implicitPayloadType, matchesImplicitPayloadPat
+                       , tcOpenImplicitPackageWith
+                       , implicitPayloadType, matchImplicitPayloadPatM
                        , tcGRHSNE, tcDoStmts )
 import GHC.Tc.Instance.Family ( tcGetFamInstEnvs )
 import GHC.Tc.Zonk.TcType
@@ -970,13 +970,23 @@ tcExpr expr@(HsCase ctxt scrut matches) res_ty
                           Just (AGlobal (AnId gid))     -> Just gid
                           _                             -> Nothing
            ; ident_ty <- traverse (liftZonkM . zonkTcType . varType) ident
-           ; return $ case implicit_spine_head <$> ident_ty of
-               Just (ExistsTy ImplicitExists _ body)
-                 | Just _ <- drop_vis_funs n (implicitPayloadType body)
-                 -> Just (head_expr, rebuild)
-               _ -> Nothing }
+           ; case implicit_spine_head <$> ident_ty of
+               Just head_ty -> do
+                 (payload_ty, peeled) <- peel_pkg_head False head_ty
+                 pure $ if peeled && isJust (drop_vis_funs n payload_ty)
+                        then Just (head_expr, rebuild)
+                        else Nothing
+               Nothing -> pure Nothing }
       | otherwise = return Nothing
       where
+        peel_pkg_head !peeled ty = case coreFullView ty of
+          ExistsTy ImplicitExists _ b -> peel_pkg_head True b
+          view -> do
+            mb_pair <- matchQualifiedPair view
+            case mb_pair of
+              Just (_, a) -> peel_pkg_head True a
+              Nothing     -> pure (view, peeled)
+
         strip_ty_apps (L _ (HsAppType _ f _)) = strip_ty_apps f
         strip_ty_apps (L _ (HsPar _ f))       = strip_ty_apps f
         strip_ty_apps e                       = e
@@ -996,7 +1006,7 @@ tcExpr expr@(HsCase ctxt scrut matches) res_ty
     open_call mult package rebuild
       = do { (checked, schema) <- tcScalingUsage mult $ tcInferRho package
            ; result_ty <- expTypeToType res_ty
-           ; opened <- tcOpenImplicitPackage (getLocA package) schema checked result_ty $ \payload ->
+           ; opened <- tcOpenImplicitPackageWith True ManyTy (getLocA package) schema checked result_ty $ \payload ->
                let ref = nlHsVar (getName payload)
                    source = rebuild (fmap (\head_expr -> mkExpandedLExpr head_expr ref) package)
                in tcExtendIdEnv [payload] $
@@ -1024,27 +1034,30 @@ tcExpr expr@(HsCase ctxt scrut matches) res_ty
                                      then tcEmptyRetainedScrutinee operand operand_ty
                                      else pure (operand, operand_ty)
             ; dependent <- xoptM LangExt.DependentTypes
-            ; special <- case unLoc (stripParensLHsExpr scrut') of
-                _ | ExistsTy ImplicitExists _ _ <- coreFullView scrut_ty
-                  -> dot_case scrut' scrut_ty mult expected
-                HsVar _ (L _ index) | not dependent || isNativeIndexId index ->
-                  tcRetainedCase dependent index matches expected
-                _ | dependent ->
-                  do { mb_ty_case <- case unLoc (stripParensLHsExpr scrut') of
-                         HsVar _ (L _ index) ->
-                           fmap (fmap preserve_origin) $
-                             tcTypeWitnessCase index scrut_ty mult matches expected
-                         _ -> pure Nothing
-                     ; case mb_ty_case of
-                         Just ty_expr -> pure (Just ty_expr)
-                         Nothing -> do
-                           { call_index <- checkedNativeCallIndex scrut' scrut_ty
-                           ; case call_index of
-                               Nothing -> return Nothing
-                               Just index ->
-                                 fmap (fmap preserve_origin) $
-                                   tcRetainedCallCase index scrut' matches expected } }
-                _ -> return Nothing
+            ; is_pkg_scrut <- case coreFullView scrut_ty of
+                ExistsTy ImplicitExists _ _ -> pure True
+                _ -> isJust <$> matchQualifiedPair scrut_ty
+            ; special <- if is_pkg_scrut
+                then dot_case scrut' scrut_ty mult expected
+                else case unLoc (stripParensLHsExpr scrut') of
+                  HsVar _ (L _ index) | not dependent || isNativeIndexId index ->
+                    tcRetainedCase dependent index matches expected
+                  _ | dependent ->
+                    do { mb_ty_case <- case unLoc (stripParensLHsExpr scrut') of
+                           HsVar _ (L _ index) ->
+                             fmap (fmap preserve_origin) $
+                               tcTypeWitnessCase index scrut_ty mult matches expected
+                           _ -> pure Nothing
+                       ; case mb_ty_case of
+                           Just ty_expr -> pure (Just ty_expr)
+                           Nothing -> do
+                             { call_index <- checkedNativeCallIndex scrut' scrut_ty
+                             ; case call_index of
+                                 Nothing -> return Nothing
+                                 Just index ->
+                                   fmap (fmap preserve_origin) $
+                                     tcRetainedCallCase index scrut' matches expected } }
+                  _ -> return Nothing
             ; case special of
                 Just expr -> return expr
                 Nothing -> do
@@ -1077,19 +1090,26 @@ tcExpr expr@(HsCase ctxt scrut matches) res_ty
     preserve_origin expr' =
       XExpr (ExpandedThingTc (HSE { hse_ctxt = ExprCtxt expr, hse_exp = noLocA expr' }))
 
-    dot_case scrut' schema mult expected
-      | any (payload_alt schema) (unLoc (mg_alts matches))
-      = do { result_ty <- expTypeToType expected
-           ; opened <- tcOpenImplicitPackage (getLocA scrut) schema scrut' result_ty $ \payload ->
-               do { payload_matches <- tcExprCaseMatches ctxt tcBody
-                        (Scaled mult (varType payload)) matches (mkCheckExpType result_ty)
-                  ; return (HsCase ctxt (nlHsVar payload) payload_matches) }
-           ; return (Just (preserve_origin opened)) }
-      | otherwise = return Nothing
+    dot_case scrut' schema mult expected = do
+      mb_open_qual <- first_payload_alt schema (unLoc (mg_alts matches))
+      case mb_open_qual of
+        Just open_qual ->
+          do { result_ty <- expTypeToType expected
+             ; opened <- tcOpenImplicitPackageWith open_qual ManyTy (getLocA scrut) schema scrut' result_ty $ \payload ->
+                 do { payload_matches <- tcExprCaseMatches ctxt tcBody
+                          (Scaled mult (varType payload)) matches (mkCheckExpType result_ty)
+                    ; return (HsCase ctxt (nlHsVar payload) payload_matches) }
+             ; return (Just (preserve_origin opened)) }
+        Nothing -> return Nothing
 
     -- See Note [Matching an implicit existential payload].
-    payload_alt schema (L _ Match{m_pats = L _ [pat]}) = matchesImplicitPayloadPat schema pat
-    payload_alt _ _ = False
+    first_payload_alt _ [] = pure Nothing
+    first_payload_alt schema (L _ Match{m_pats = L _ [pat]} : alts) = do
+      mb <- matchImplicitPayloadPatM schema pat
+      case mb of
+        Just open_qual -> pure (Just open_qual)
+        Nothing        -> first_payload_alt schema alts
+    first_payload_alt schema (_ : alts) = first_payload_alt schema alts
 
 {- Note [Unrestricted data family case fields]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1654,9 +1674,7 @@ tcLexicalExistsLet original (L bind_loc (HsValBinds ann (XValBindsLR (HsVBG grou
       dflags <- liftMaybeT getDynFlags
       guard (tuple_pattern pat || is_strict_let_pat dflags pat)
       (schema, check_schema) <- MaybeT (tcLexicalPackageOperand rhs)
-      case coreFullView schema of
-        ExistsTy ImplicitExists _ _ -> guard (matchesImplicitPayloadPat schema pat)
-        _ -> mzero
+      open_qual <- MaybeT (matchImplicitPayloadPatM schema pat)
       liftMaybeT $ do
         mult <- newMultiplicityVar
         (checked, actual) <- tcScalingUsage mult $
@@ -1664,7 +1682,7 @@ tcLexicalExistsLet original (L bind_loc (HsValBinds ann (XValBindsLR (HsVBG grou
             then (, schema) <$> tcCheckMonoExpr rhs schema
             else tcInferRhoFRR FRRPatBind rhs
         result_ty <- expTypeToType expected
-        opened <- tcOpenImplicitPackageAt mult (getLocA rhs) actual checked result_ty $ \payload -> do
+        opened <- tcOpenImplicitPackageWith open_qual mult (getLocA rhs) actual checked result_ty $ \payload -> do
           let name = getName payload
               replacement = fmap (\source -> mkExpandedLExpr source (nlHsVar name)) rhs
               binding' = binding

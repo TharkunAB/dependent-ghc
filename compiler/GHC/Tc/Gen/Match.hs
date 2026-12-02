@@ -23,8 +23,10 @@ module GHC.Tc.Gen.Match
    , tcMatches
    , tcOpenImplicitPackage
    , tcOpenImplicitPackageAt
+   , tcOpenImplicitPackageWith
    , implicitPayloadType
    , matchesImplicitPayloadPat
+   , matchImplicitPayloadPatM
    , tcGRHSNE
    , tcGRHSsPat
    , TcStmtChecker
@@ -281,44 +283,59 @@ tcFunMatchesWithImplicitPackages
   -> TcM (MatchGroup GhcTc (LHsExpr GhcTc))
 tcFunMatchesWithImplicitPackages ctxt pat_tys exp_ty group
   | Check result <- exp_ty
-  , any is_dot_arg pat_tys
-  , let columns = transpose (map (filter isVisArgLPat . hsLMatchPats) (unLoc (mg_alts group)))
-        plan = select pat_tys columns
-  , any (isJust . snd) plan
-  = do { args <- mapM new_arg [scaled | ExpFunPatTy scaled <- pat_tys]
-       ; body <- go result plan args [] []
-       ; strict <- xoptM LangExt.Strict
-       ; let arg_types = map (\arg -> Scaled (idMult arg) (idType arg)) args
-             arg_pat arg = let var = noLocA (VarPat noExtField (noLocA arg))
-                           in if strict then noLocA (LazyPat noExtField var) else var
-             equation = mkSimpleMatch ctxt (noLocA (map arg_pat args)) (noLocA body)
-       ; return (MG { mg_alts = noLocA [equation]
-                    , mg_ext = MatchGroupTc arg_types result (Generated OtherExpansion SkipPmc) }) }
+  = do { has_pkg <- anyM is_pkg_arg pat_tys
+       ; if not has_pkg
+         then tcExprMatchesWithWhereFrom id ctxt pat_tys exp_ty group
+         else do
+           { let columns = transpose (map (filter isVisArgLPat . hsLMatchPats) (unLoc (mg_alts group)))
+           ; plan <- select pat_tys columns
+           ; if not (any (isJust . snd) plan)
+             then tcExprMatchesWithWhereFrom id ctxt pat_tys exp_ty group
+             else do
+               { args <- mapM new_arg [scaled | ExpFunPatTy scaled <- pat_tys]
+               ; body <- go result plan args [] []
+               ; strict <- xoptM LangExt.Strict
+               ; let arg_types = map (\arg -> Scaled (idMult arg) (idType arg)) args
+                     arg_pat arg = let var = noLocA (VarPat noExtField (noLocA arg))
+                                   in if strict then noLocA (LazyPat noExtField var) else var
+                     equation = mkSimpleMatch ctxt (noLocA (map arg_pat args)) (noLocA body)
+               ; return (MG { mg_alts = noLocA [equation]
+                            , mg_ext = MatchGroupTc arg_types result (Generated OtherExpansion SkipPmc) }) } } }
   | otherwise
   = tcExprMatchesWithWhereFrom id ctxt pat_tys exp_ty group
   where
-    is_dot_arg (ExpFunPatTy (Scaled _ (Check ty)))
-      | ExistsTy ImplicitExists _ _ <- coreFullView ty = True
-    is_dot_arg _ = False
+    is_pkg_arg (ExpFunPatTy (Scaled _ (Check ty))) = case coreFullView ty of
+      ExistsTy ImplicitExists _ _ -> pure True
+      _ -> isJust <$> matchQualifiedPair ty
+    is_pkg_arg _ = pure False
 
-    select [] _ = []
+    select [] _ = pure []
     select (pat_ty:rest) columns
       | isVisibleExpPatType pat_ty, pats:later <- columns
-      = (pat_ty, source_span pat_ty pats) : select rest later
+      = do { picked <- source_span pat_ty pats
+           ; more   <- select rest later
+           ; pure ((pat_ty, picked) : more) }
       | otherwise
-      = (pat_ty, Nothing) : select rest columns
+      = ((pat_ty, Nothing) :) <$> select rest columns
 
-    source_span (ExpFunPatTy (Scaled _ (Check ty))) pats =
-      getLocA <$> find (matchesImplicitPayloadPat ty) pats
-    source_span _ _ = Nothing
+    source_span (ExpFunPatTy (Scaled _ (Check ty))) pats = first_match ty pats
+    source_span _ _ = pure Nothing
+
+    first_match _ [] = pure Nothing
+    first_match ty (p:ps) = do
+      mb <- matchImplicitPayloadPatM ty p
+      case mb of
+        Just open_qual -> pure (Just (getLocA p, open_qual))
+        Nothing        -> first_match ty ps
 
     new_arg (Scaled mult ty) = do { ty' <- readExpType ty
                                  ; newSysLocalId (fsLit "package_arg") mult ty' }
 
     go result ((ExpFunPatTy _, open):rest) (arg:args) checked_tys operands =
       case open of
-        Just loc -> tcOpenImplicitPackage loc (idType arg) (nlHsVar arg) result $ \payload ->
-          go result rest args (payload_pat payload : checked_tys) (nlHsVar payload : operands)
+        Just (loc, open_qual) ->
+          tcOpenImplicitPackageWith open_qual ManyTy loc (idType arg) (nlHsVar arg) result $ \payload ->
+            go result rest args (payload_pat payload : checked_tys) (nlHsVar payload : operands)
         Nothing -> go result rest args (payload_pat arg : checked_tys) (nlHsVar arg : operands)
       where
         payload_pat p = mkCheckExpFunPatTy (Scaled (idMult arg) (idType p))
@@ -350,18 +367,26 @@ their FunRhs context for coverage checks and match failures.
 -- | Open checked dot binders with the result type outside every scope.
 tcOpenImplicitPackage :: SrcSpan -> TcType -> LHsExpr GhcTc -> TcRhoType
                       -> (Id -> TcM (HsExpr GhcTc)) -> TcM (HsExpr GhcTc)
-tcOpenImplicitPackage = tcOpenImplicitPackageAt ManyTy
+tcOpenImplicitPackage = tcOpenImplicitPackageWith False ManyTy
 
 -- | Open checked dot binders with the multiplicity of the payload pattern.
 -- See Note [Type synonyms in implicit existential openings].
 tcOpenImplicitPackageAt :: Mult -> SrcSpan -> TcType -> LHsExpr GhcTc -> TcRhoType
                         -> (Id -> TcM (HsExpr GhcTc)) -> TcM (HsExpr GhcTc)
-tcOpenImplicitPackageAt mult loc schema checked result_ty check_body = open schema checked
+tcOpenImplicitPackageAt = tcOpenImplicitPackageWith False
+
+-- | Open checked implicit existential binders and, when @open_qual@ is True,
+-- qualified pairs @C /\\ t@, keeping the result type outside every scope.
+-- See Note [Type synonyms in implicit existential openings].
+tcOpenImplicitPackageWith :: Bool -> Mult -> SrcSpan -> TcType -> LHsExpr GhcTc -> TcRhoType
+                          -> (Id -> TcM (HsExpr GhcTc)) -> TcM (HsExpr GhcTc)
+tcOpenImplicitPackageWith open_qual mult loc schema checked result_ty check_body =
+  open schema checked
   where
-    open schema checked =
-      case coreFullView schema of
+    open cur_schema cur_checked =
+      case coreFullView cur_schema of
         ExistsTy ImplicitExists binder payload_ty ->
-          do { let origin = UnifyForAllSkol schema
+          do { let origin = UnifyForAllSkol cur_schema
              ; skol <- mkSkolemInfo origin
              ; uniq <- newUnique
              ; let name = mkSystemNameAt uniq (getOccName binder) loc
@@ -371,12 +396,34 @@ tcOpenImplicitPackageAt mult loc schema checked result_ty check_body = open sche
              ; payload <- newSysLocalId (fsLit "unpacked") mult body_ty
              ; (ev_binds, body) <- setSrcSpan loc $
                  checkConstraints origin [witness] [] $
-                   case coreFullView body_ty of
-                     ExistsTy ImplicitExists _ _ -> open body_ty (noLocA (mkHsVar (noLocA payload)))
-                     _ -> check_body payload
-             ; return (XExpr (NativeExistsUnpack witness payload result_ty checked
+                   continue body_ty payload
+             ; return (XExpr (NativeExistsUnpack witness payload result_ty cur_checked
                                  (mkHsDictLet ev_binds (noLocA body)))) }
-        _ -> failWithTc (TcRnExistsPack (ExistsPackInvalidSchema schema))
+        _ | open_qual ->
+          do { mb_pair <- matchQualifiedPair cur_schema
+             ; case mb_pair of
+                 Just (c, a) ->
+                   do { let origin = UnifyForAllSkol cur_schema
+                            body_ty = expandTypeSynonyms a
+                      ; ev_var <- newEvVar c
+                      ; payload <- newSysLocalId (fsLit "unpacked") ManyTy body_ty
+                      ; (ev_binds, body) <- setSrcSpan loc $
+                          checkConstraints origin [] [ev_var] $
+                            continue body_ty payload
+                      ; return (XExpr (NativeExistsQualUnpack ev_var payload cur_schema result_ty
+                                          cur_checked (mkHsDictLet ev_binds (noLocA body)))) }
+                 Nothing -> failWithTc (TcRnExistsPack (ExistsPackInvalidSchema cur_schema)) }
+        _ -> failWithTc (TcRnExistsPack (ExistsPackInvalidSchema cur_schema))
+
+    continue body_ty payload =
+      case coreFullView body_ty of
+        ExistsTy ImplicitExists _ _ -> open body_ty (noLocA (mkHsVar (noLocA payload)))
+        _ | open_qual -> do
+              mb_pair <- matchQualifiedPair body_ty
+              case mb_pair of
+                Just _  -> open body_ty (noLocA (mkHsVar (noLocA payload)))
+                Nothing -> check_body payload
+          | otherwise -> check_body payload
 
 {- Note [Type synonyms in implicit existential openings]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

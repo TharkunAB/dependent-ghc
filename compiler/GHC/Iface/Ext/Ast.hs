@@ -1380,6 +1380,7 @@ instance HiePass p => ToHie (LocatedA (HsExpr (GhcPass p))) where
           RetainedAppTc _ _ fun arg -> [toHie fun, toHie arg]
           NativeExistsPack _ _ payload -> [toHie payload]
           NativeExistsUnpack _ _ _ package body -> [toHie package, toHie body]
+          NativeExistsQualUnpack _ _ _ _ pair body -> [toHie pair, toHie body]
           NativeCaseAlias scrut _ _ _ body
             -> [ toHie scrut, toHie body ]
           NativeLetAlias rhs _ value _ _ body ->

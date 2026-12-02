@@ -37,8 +37,8 @@ the known limitations.
   regression suite in `testsuite/tests/dependent/roadmap`. An entry such as
   L3 is in [IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md).
 
-Summary: of the 30 cards that upstream does not mark completed, 15 are
-Implemented, 12 are Partial and 3 are Not implemented. The other 25 cards are
+Summary: of the 30 cards that upstream does not mark completed, 16 are
+Implemented, 11 are Partial and 3 are Not implemented. The other 25 cards are
 Upstream completed.
 
 ## Status
@@ -64,9 +64,9 @@ Upstream completed.
 | [Type-level lambdas](https://ghc.serokell.io/dh#type-level-lambdas) | Pending | Implemented | The card example needs `Map :: (a %U -> b) -> ...` or no kind signature. Proposal #242 makes an unannotated higher-order arrow matchable. | `NativeTypeLambda`, `NativeTypeLambdaEta`, `NativeTypeLambdaCaptureU` |
 | [Type-level let-bindings](https://ghc.serokell.io/dh#type-level-let-bindings) | Pending | Implemented |  | `NativeTypeLet`, `NativeTypeLetParamSynonym` |
 | [Type-level case-expressions](https://ghc.serokell.io/dh#type-level-case-expressions) | Pending | Implemented | A case on a rigid variable stays stuck. | `NativeTypeCase`, `NativeTypeCaseScopedResult` |
-| [Clean up the language](https://ghc.serokell.io/dh#clean-up-the-language) | Pending | Partial | Aggregate. Existential quantification and visible forall are partial. | See the subtasks |
+| [Clean up the language](https://ghc.serokell.io/dh#clean-up-the-language) | Pending | Partial | Aggregate. Visible forall is partial. | See the subtasks |
 | [Dependency analysis](https://ghc.serokell.io/dh#dependency-analysis) | Accepted | Implemented | A type declaration can use a term function that the module defines later. | `NativeSourceTable`, `NativeStagedCalleeTable`, `T12088a` |
-| [Existential quantification](https://ghc.serokell.io/dh#existential-quantification) | Pending | Partial | `exists` types with implicit packing, `Pack` and `withEvidence` work. Inference does not open a qualified pair `C /\ t`. | `NativeExistsQualifiedPack`, `NativeExistsInferredResult`, `NativeExistentialSource` |
+| [Existential quantification](https://ghc.serokell.io/dh#existential-quantification) | Pending | Implemented | `exists` types with implicit packing, `Pack`, `withEvidence`, and implicit opening of qualified pairs `C /\ t` in applications, `case` expressions, function equations, lexical `let` bindings, and nested constructor patterns work. Boundary: full enclosing-lambda hoisting of Givens and custom ambiguity checking (draft proposal #473 rules `IGiven` and `Ambiguity`) remain outside this scope. | `NativeExistsQualifiedPack`, `NativeExistsQualifiedOpen`, `NativeExistsQualifiedOpenFail`, `NativeExistsInferredResult`, `NativeExistentialSource`, `RoadmapExistentialQuantification`, `RoadmapExistentialQuantificationBroken` |
 | [Unsaturated type families](https://ghc.serokell.io/dh#unsaturated-type-families) | Accepted | Implemented | Matchability uses modifier syntax (`%M`, `%U`, `%m`). An unannotated higher-order arrow in a kind signature is matchable, as Proposal #242 requires. | `NativeUnsaturatedFamily`, `NativeLaterMatchability`, `NativeMatchabilityPolyFamily` |
 | [Constrained type families](https://ghc.serokell.io/dh#constrained-type-families) | Pending | Implemented | An associated family at a type without a class instance is rejected. | `NativeConstrainedFamily`, `NativeStandaloneConstrainedFamily`, `NativeConstrainedFamOmitPremise` |
 | [Modifiers syntax](https://ghc.serokell.io/dh#modifiers-syntax) | Completed | Upstream completed |  | `Modifiers` |

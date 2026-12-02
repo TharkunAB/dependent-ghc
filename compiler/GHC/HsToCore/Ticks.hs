@@ -566,6 +566,7 @@ isCallSite HsCase{}    = True
 isCallSite (XExpr RetainedAppTc{}) = True
 isCallSite (XExpr NativeExistsPack{}) = True
 isCallSite (XExpr NativeExistsUnpack{}) = True
+isCallSite (XExpr NativeExistsQualUnpack{}) = True
 isCallSite (XExpr NativeCaseAlias{}) = True
 isCallSite (XExpr NativeLetAlias{}) = True
 isCallSite (XExpr (ExpandedThingTc (HSE _ e)))
@@ -724,6 +725,10 @@ addTickHsExpr (XExpr (NativeExistsUnpack witness payload result_ty package body)
   = do { package' <- addTickLHsExpr package
        ; body' <- bindNativeCaseIds [payload] (addTickLHsExpr body)
        ; return (XExpr (NativeExistsUnpack witness payload result_ty package' body')) }
+addTickHsExpr (XExpr (NativeExistsQualUnpack ev_var payload schema result_ty pair body))
+  = do { pair' <- addTickLHsExpr pair
+       ; body' <- bindNativeCaseIds [ev_var, payload] (addTickLHsExpr body)
+       ; return (XExpr (NativeExistsQualUnpack ev_var payload schema result_ty pair' body')) }
 addTickHsExpr (XExpr (NativeCaseAlias scrut value proof result_ty body))
   = do { scrut' <- addTickIndex scrut
        ; body' <- bindNativeCaseIds [value, proof] (addTickLHsExpr body)

@@ -1,6 +1,5 @@
--- Roadmap card existential-quantification: implicit opening of a qualified pair C /\ t (rule IGiven of the draft proposal #473).
--- Desired: this program compiles and runs.
--- GHC does not do this yet, so the test is marked as expected to fail.
+-- Roadmap card existential-quantification: implicit opening of a qualified pair C /\ t in applications.
+-- Expected: this program compiles and runs.
 {-# LANGUAGE DependentTypes, NoListTuplePuns #-}
 module Main where
 

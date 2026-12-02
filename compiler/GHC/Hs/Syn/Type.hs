@@ -172,6 +172,7 @@ hsExprType (XExpr (ExpandedThingTc (HSE _ e)))  = lhsExprType e
 hsExprType (XExpr (NativeExistsPack schema _ _)) = schema
 hsExprType (XExpr (RetainedAppTc _ ty _ _)) = ty
 hsExprType (XExpr (NativeExistsUnpack _ _ result_ty _ _)) = result_ty
+hsExprType (XExpr (NativeExistsQualUnpack _ _ _ result_ty _ _)) = result_ty
 hsExprType (XExpr (NativeCaseAlias _ _ _ result_ty _)) = result_ty
 hsExprType (XExpr (NativeLetAlias _ _ _ _ result_ty _)) = result_ty
 hsExprType (XExpr (ConLikeTc con)) = conLikeType con
