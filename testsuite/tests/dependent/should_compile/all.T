@@ -505,3 +505,4 @@ test('NativeExtAliasExtendedLetBundle', normal, compile, ['-dcore-lint'])
 test('IndexedCaseGlobalCafProof',
      [only_ways(['normal']), extra_files(['IndexedCaseGlobalCafProofProv.hs'])],
      multimod_compile, ['IndexedCaseGlobalCafProof', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('RetainedArgFamCastZonk', [only_ways(['normal'])], compile, ['-O0 -dcore-lint'])
