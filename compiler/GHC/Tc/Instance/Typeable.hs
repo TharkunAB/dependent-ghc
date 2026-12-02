@@ -9,6 +9,7 @@
 
 module GHC.Tc.Instance.Typeable (
   mkTypeableBinds
+  , earlyTypeableRepIds
   , tyConIsTypeable
   , kindIsTypeable
   )
@@ -43,6 +44,9 @@ import GHC.Types.Basic ( TypeOrConstraint(..) )
 import GHC.Types.InlinePragma ( neverInlinePragma )
 import GHC.Types.SourceText ( SourceText(..) )
 import GHC.Types.Name
+import GHC.Types.Name.Reader (isLocalGRE, lookupGRE_Name)
+import GHC.Types.SourceFile (HscSource(HsSrcFile))
+import GHC.Types.TypeEnv (lookupTypeEnv)
 import GHC.Types.Id
 import GHC.Types.Var ( VarBndr(..) )
 import GHC.Types.Var.Set ( isEmptyVarSet )
@@ -370,14 +374,37 @@ mkTypeableBinds
       | mod == gHC_TYPES                = False
       | otherwise                       = null tycons_that_need
 
-    tc_needs_typeable :: TyCon -> Bool
-    tc_needs_typeable tc
-      | tc `elem` ghcTypesTypeableTyCons
-      = False
-      | otherwise =
-          isAlgTyCon tc
-       || isDataFamilyTyCon tc
-       || isClassTyCon tc
+-- | The roots from which final Typeable bindings are generated.
+tc_needs_typeable :: TyCon -> Bool
+tc_needs_typeable tc
+  | tc `elem` ghcTypesTypeableTyCons = False
+  | otherwise = isAlgTyCon tc || isDataFamilyTyCon tc || isClassTyCon tc
+
+-- | Get the final representation Ids for ordinary local data types of kind
+-- Type. The caller must not make Core that depends on these Ids executable.
+earlyTypeableRepIds :: TcM [Id]
+earlyTypeableRepIds = do
+  env <- getGblEnv
+  dflags <- getDynFlags
+  let this_mod = tcg_mod env
+      candidates =
+        [ name | tc <- tcg_tcs env
+               , tc_needs_typeable tc, isVanillaAlgTyCon tc
+               , not (isTypeDataTyCon tc)
+               , tcIsLiftedTypeKind (tyConKind tc)
+               , Just gre <- [lookupGRE_Name (tcg_rdr_env env) (tyConName tc)]
+               , isLocalGRE gre
+               , Just name <- [tyConRepName_maybe tc], nameModule_maybe name == Just this_mod
+               , Nothing <- [lookupTypeEnv (tcg_type_env env) name] ]
+  if tcg_src env /= HsSrcFile || this_mod /= tcg_semantic_mod env
+     || this_mod == gHC_TYPES || gopt Opt_NoTypeableBinds dflags
+     || gopt Opt_RebindableKnownNames dflags
+    then pure []
+    else case candidates of
+      [] -> pure []
+      _  -> do
+        rep_ty <- mkTyConTy <$> tcLookupKnownKeyTyCon trTyConTyConKey
+        pure (map (mkTypeableRepId rep_ty) candidates)
 
 
 {- *********************************************************************
@@ -459,18 +486,19 @@ data TyConTodo
                 -- ^ The 'TyCon's in need of bindings kinds
            }
 
+-- | Build the identifier used by the final Typeable binding.
+mkTypeableRepId :: Type -> TyConRepName -> Id
+mkTypeableRepId rep_ty rep_name =
+  mkExportedVanillaId rep_name rep_ty `setInlinePragma` neverInlinePragma
+  -- See Note [NOINLINE on generated Typeable bindings].
+
 todoForTyCons :: Module -> Id -> [TyCon] -> TcM TypeRepTodo
 todoForTyCons mod mod_id tycons = do
     trTyConTy <- mkTyConTy <$> tcLookupKnownKeyTyCon trTyConTyConKey
-    let mk_rep_id :: TyConRepName -> Id
-        mk_rep_id rep_name = mkExportedVanillaId rep_name trTyConTy
-                             `setInlinePragma` neverInlinePragma
-                          -- See Note [NOINLINE on generated Typeable bindings]
-
     let candidate_tycons :: [TypeableTyCon]
         candidate_tycons =
             [ TypeableTyCon { tycon = tc''
-                            , tycon_rep_id = mk_rep_id rep_name
+                            , tycon_rep_id = mkTypeableRepId trTyConTy rep_name
                             }
             | tc     <- tycons
             , tc'    <- tc : tyConATs tc
