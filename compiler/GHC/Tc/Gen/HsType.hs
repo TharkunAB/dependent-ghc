@@ -10675,8 +10675,8 @@ tcTyVar mode name      -- Could be a tyvar, a tycon, or a datacon
                    else return (mkTyConApp tc [], tyConKind tc)
                _ -> return (mkTyConApp tc [], tyConKind tc) }
 
--- | Admit finished lifted data or newtype family instance constructors with
--- no written class context (erased existential type binders are permitted).
+-- | Admit lifted family instance constructors with fixed-representation
+-- fields and no written class context.
 -- See Note [Promoting a simple data family instance constructor].
 canPromoteDataFamilyCon :: DataCon -> Bool
 canPromoteDataFamilyCon dc =
@@ -10684,7 +10684,7 @@ canPromoteDataFamilyCon dc =
   && null (dataConStupidTheta dc)
   && null (dataConRepArgBinders dc)
   && isLiftedTypeKind (typeKind (dataConOrigResTy dc))
-  && all (isLiftedTypeKind . typeKind . scaledThing) fields
+  && all (typeHasFixedRuntimeRep . scaledThing) fields
   where
     (_, exs, _, theta, fields, _) = dataConFullSig dc
 
@@ -10698,6 +10698,9 @@ The promoted constructor already uses dataConOrigResTy as its result
 kind. For a data family constructor this is the public family
 application. An equality refinement in EqSpec already appears in this
 result kind, as it does for an ordinary promoted GADT constructor.
+Each source field contributes its type to the promoted signature. A
+field with a fixed unlifted representation, such as Int#, can occur
+there just as it can in an ordinary promoted constructor.
 See Note [Promoted data constructors] in GHC.Core.TyCon.
 Use the existing promoted DataCon and its Name. Its kind contains
 neither the representation TyCon nor the representation coercion.
