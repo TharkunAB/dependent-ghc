@@ -916,7 +916,7 @@ unfoldings, and `-fexpose-all-unfoldings` stay unaffected.
 isProofOnlyResultTy :: Type -> Bool
 isProofOnlyResultTy ty = case splitTyConApp_maybe (peel_res ty) of
   Just (tc, _)
-    | isDataTyCon tc, not (isClassTyCon tc), not (isNewTyCon tc)
+    | isAlgTyCon tc, not (isClassTyCon tc), not (isNewTyCon tc)
     , [dc] <- tyConDataCons tc
     , let rep_args = dataConRepArgTys dc
     -> all (isCoVarType . scaledThing) rep_args

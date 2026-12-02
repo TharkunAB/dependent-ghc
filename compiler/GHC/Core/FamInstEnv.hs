@@ -687,7 +687,10 @@ computeAxiomIncomps branches
          Nothing -> clean_lits
          Just def_br ->
            let rev_lits = reverse clean_lits
-               incomps  = [ br | br <- rev_lits, compareBranches def_br br == BC_Incompat ]
+               incomps  = [ br | br <- rev_lits
+                               , case compareBranches def_br br of
+                                   BC_Incompat -> True
+                                   _           -> False ]
                def_br'  = def_br { cab_overlaps = rev_lits, cab_incomps = incomps }
            in clean_lits ++ [def_br']
   | otherwise
