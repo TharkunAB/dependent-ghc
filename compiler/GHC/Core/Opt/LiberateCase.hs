@@ -13,6 +13,7 @@ module GHC.Core.Opt.LiberateCase
 import GHC.Prelude
 
 import GHC.Core
+import GHC.Core.DataCon ( dataConRepArgBinders )
 import GHC.Core.TyCo.FVs ( tyCoVarsOfCo, tyCoVarsOfType )
 import GHC.Core.Type ( isNativeIndexFunctionId )
 import GHC.Core.Unfold
@@ -153,6 +154,35 @@ progTypeTermIds = filterVarSet isId . unionVarSets . map bind_fvs
     expr_fvs (Unpack w p pkg body) =
       bndr_fvs w `unionVarSet` bndr_fvs p `unionVarSet` expr_fvs pkg `unionVarSet` expr_fvs body
 
+-- | Check whether an expression binds retained constructor fields or native
+-- index proof binders. Duplicating such a binding without cloning violates
+-- Core Lint.
+hasRetainedCaseAlt :: CoreExpr -> Bool
+hasRetainedCaseAlt (Var _)              = False
+hasRetainedCaseAlt (Lit _)              = False
+hasRetainedCaseAlt (Type _)             = False
+hasRetainedCaseAlt (Coercion _)         = False
+hasRetainedCaseAlt (App f a)            = hasRetainedCaseAlt f || hasRetainedCaseAlt a
+hasRetainedCaseAlt (Lam _ e)            = hasRetainedCaseAlt e
+hasRetainedCaseAlt (Cast e _)           = hasRetainedCaseAlt e
+hasRetainedCaseAlt (Tick _ e)           = hasRetainedCaseAlt e
+hasRetainedCaseAlt (Pack _ _ e)         = hasRetainedCaseAlt e
+hasRetainedCaseAlt (Unpack _ _ pkg e)   = hasRetainedCaseAlt pkg || hasRetainedCaseAlt e
+hasRetainedCaseAlt (Let b e)            = bind_has b || hasRetainedCaseAlt e
+  where
+    bind_has (NonRec _ r) = hasRetainedCaseAlt r
+    bind_has (Rec prs)    = any (hasRetainedCaseAlt . snd) prs
+hasRetainedCaseAlt (Case s _ _ alts)
+  = hasRetainedCaseAlt s || any alt_has alts
+  where
+    alt_has (Alt (DataAlt dc) bs r)
+      = not (null (dataConRepArgBinders dc))
+        || isNativeIndexedDataAlt dc bs
+        || hasRetainedCaseAlt r
+    alt_has alt@(Alt DEFAULT _ r)
+      = isNativeIndexAliasAlt alt || hasRetainedCaseAlt r
+    alt_has (Alt _ _ r) = hasRetainedCaseAlt r
+
 {-
 ************************************************************************
 *                                                                      *
@@ -199,12 +229,13 @@ libCaseBind env (Rec pairs)
                       Just size -> couldBeSmallEnoughToInline (lc_uf_opts env) size $
                                    Let (Rec dup_pairs) (Var unitDataConId)
 
-    ok_pair (id,_)
+    ok_pair (id, rhs)
         =  idArity id > 0                   -- Note [Only functions!]
         && not (isDeadEndId id)             -- Note [Not bottoming Ids]
         && not (isNativeIndexFunctionId id
                 && (isGlobalId id || isExternalName (idName id)
                     || id `elemVarSet` lc_type_ids env))
+        && not (hasRetainedCaseAlt rhs)
 
 {- Note [Not bottoming Ids]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~

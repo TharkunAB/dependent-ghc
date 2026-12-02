@@ -16,7 +16,8 @@ import GHC.Driver.Flags
 
 import GHC.Core
 import GHC.Core.Opt.OccurAnal (SimplCoreMode(..))
-import GHC.Core.TyCo.Rep (Type(DepDictTy, DepFunTy))
+import GHC.Core.TyCo.Rep (Type(DepDictTy, DepFunTy, TyConApp))
+import GHC.Core.TyCon (tyConClass_maybe)
 import GHC.Core.Opt.Simplify.Monad
 import GHC.Core.Opt.ConstantFold
 import GHC.Core.Opt.Stats ( Tick(..) )
@@ -2094,16 +2095,143 @@ simpl_lam env bndr body (ApplyToTy { sc_arg_ty = arg_ty, sc_cont = cont })
   = do { tick (BetaReduction bndr)
        ; simplLam (extendTvSubst env bndr arg_ty) body cont }
 
--- An ordinary result type can hide uses of this binder in the body's types
--- and coercions. Value beta substitution does not rewrite those occurrences.
--- See Note [Retained Core in the Gentle simplifier] in GHC.Driver.Main.Passes.
-simpl_lam env bndr body cont@ApplyToVal{sc_hole_ty = fun_ty}
+{- Note [Retained beta-reduction in simpl_lam]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A retained lambda binder can appear inside types and coercions in the body.
+Ordinary value substitution in SimplEnv updates only term occurrences.
+When the argument simplifies without a cast to a valid retained index target
+(matching GHC.Core.TyCo.Subst.substNativeIndexUsing) and does not duplicate
+work, extend both seIdSubst and seIndexSubst via extendRetainedIdSubst and
+continue beta-reducing. This keeps SpecConstr join-point rules valid, because
+leaving a Lam around a join jump violates the join-point invariant.
+
+When beta-reduction cannot fire, simplify only the single retained binder
+instead of bundling inner ordinary lambdas with collectBinders.
+-}
+simpl_lam env bndr body cont@(ApplyToVal { sc_arg = arg, sc_env = arg_se
+                                         , sc_cast = arg_mco, sc_cont = next_cont
+                                         , sc_hole_ty = fun_ty })
   | sm_core_mode (seMode env) == RetainedCore
   , isJust (retainedArgBinder fun_ty) || retainedAnnotationUse env bndr body
-  = do { let (inner_bndrs, inner_body) = collectBinders body
-       ; (env', bndrs') <- simplLamBndrs env (bndr:inner_bndrs)
-       ; body' <- simplExpr env' inner_body
-       ; rebuild env (mkLams bndrs' body') cont }
+  = case retained_beta_arg of
+      Just arg' -> do
+        tick (BetaReduction bndr)
+        simplLam (extendRetainedIdSubst env bndr arg') body next_cont
+      Nothing -> do
+        (env', bndr') <- simplLamBndr env bndr
+        body' <- simplExpr env' body
+        rebuild env (Lam bndr' body') cont
+  where
+    retained_beta_arg
+      | not (isReflMCo arg_mco) = Nothing
+      | Just arg' <- resolve_arg
+      , range_ok arg'
+      , safe_to_subst arg'
+      = Just arg'
+      | otherwise = Nothing
+
+    resolve_arg = case arg_se of
+      Simplified _ -> Just arg
+      UnSimplified se -> case arg of
+        Var v -> case substId se v of
+          DoneId v' -> Just (Var v')
+          DoneEx e' NotJoinPoint -> Just e'
+          DoneEx _ (JoinPoint {}) -> Nothing
+          ContEx se' e' mco
+            | isReflMCo mco -> Just (CoreSubst.substExpr (getFullSubst (getInScope env) se') e')
+            | otherwise     -> Nothing
+        _ | isJust (retainedArgIndex arg)
+          -> Just (CoreSubst.substExpr (getFullSubst (getInScope env) se) arg)
+          | otherwise -> Nothing
+
+    expected_ty = substTy env (varType bndr)
+
+    is_dict_bndr = case coreFullView (varType bndr) of
+      TyConApp tc _ -> isJust (tyConClass_maybe tc)
+      _             -> False
+
+    range_ok arg'
+      | is_dict_bndr
+      = case termVar_maybe arg' of
+          Just target -> isLocalId target && not (isJoinId target)
+                         && varType target `eqType` expected_ty
+          Nothing     -> False
+      | isNativeIndexFunctionId bndr || isNativeDepFunctionId bndr
+      = case nativeIndexFunctionVar_maybe arg' of
+          Just f  -> varType f `eqType` expected_ty
+          Nothing -> False
+      | otherwise
+      = case arg' of
+          Var v | isLocalId v, not (isJoinId v)
+                -> case retainedArgIndex arg' of
+                     Just idx -> typeKind idx `eqType` expected_ty
+                     Nothing  -> False
+          _ | is_direct_join_jump_arg bndr core_body
+            -> case retainedArgIndex arg' of
+                 Just idx -> typeKind idx `eqType` expected_ty
+                 Nothing  -> False
+            | otherwise -> False
+
+    core_body = peel_saturated_lams body next_cont
+
+    safe_to_subst (Var v) | isLocalId v = not (isJoinId v)
+    safe_to_subst arg'
+      = case occ_in_body bndr core_body of
+          0 -> exprOkForSpeculation arg'
+          1 -> (exprIsCheap arg' && exprOkForSpeculation arg')
+               || is_direct_join_jump_arg bndr core_body
+          _ -> False
+
+    peel_saturated_lams (Lam b e) (ApplyToTy { sc_cont = k })
+      | b /= bndr = peel_saturated_lams e k
+    peel_saturated_lams (Lam b e) (ApplyToVal { sc_cont = k })
+      | b /= bndr = peel_saturated_lams e k
+    peel_saturated_lams e _ = e
+
+    -- True when the saturated body is a direct join jump and @target@ only
+    -- appears as a top-level argument of that jump (never nested inside a
+    -- class selector or strict alias scrutinee).
+    is_direct_join_jump_arg target e = case collectArgs e of
+      (Var j, args) | isJoinId j -> all ok_arg args
+      _                          -> False
+      where
+        ok_arg (Var _) = True
+        ok_arg a       = occ_in_body target a == 0
+
+    -- Count term occurrences of target; return 2 when it appears under a
+    -- remaining lambda, in a recursive binding, or more than once.
+    occ_in_body :: Id -> CoreExpr -> Int
+    occ_in_body target = go
+      where
+        add2 a b = let !s = a + b in if s >= 2 then 2 else s
+        go (Var v)          = if v == target then 1 else 0
+        go (Lit _)          = 0
+        go (Type _)         = 0
+        go (Coercion _)     = 0
+        go (App f a)        = add2 (go f) (go a)
+        go (Cast e _)       = go e
+        go (Tick _ e)       = go e
+        go (Pack _ _ e)     = go e
+        go (Lam b e)
+          | b == target     = 0
+          | go e > 0        = 2
+          | otherwise       = 0
+        go (Let (NonRec b r) e)
+          | b == target     = go r
+          | otherwise       = add2 (go r) (go e)
+        go (Let (Rec prs) e)
+          | any ((== target) . fst) prs = 0
+          | any ((> 0) . go . snd) prs  = 2
+          | otherwise                   = go e
+        go (Case s b _ alts)
+          | b == target     = go s
+          | otherwise       = add2 (go s) (foldl' max 0 (map go_alt alts))
+        go (Unpack w p pkg e)
+          | w == target || p == target = go pkg
+          | otherwise                  = add2 (go pkg) (go e)
+        go_alt (Alt _ bs r)
+          | target `elem` bs = 0
+          | otherwise        = go r
 
 -- Value beta-reduction
 -- This works for /coercion/ lambdas too
@@ -3894,8 +4022,9 @@ simplAlt :: (SimplAltFlag, SimplEnv)
 simplAlt (saf,env) _ _ _ _ cont' alt@(Alt con bndrs rhs)
   -- See Note [Retained Core in the Gentle simplifier] in GHC.Driver.Main.Passes.
   | sm_core_mode (seMode env) == RetainedCore
+  , retained_binders
   = do { (env', bndrs') <- case saf of
-           SAF_In | reSimplifying env, retained_binders -> cloneRetainedAltBinders env bndrs
+           SAF_In | reSimplifying env -> cloneRetainedAltBinders env bndrs
            _ -> simplAltBinders (saf,env) bndrs
        ; rhs' <- simplAltExprC (saf,env') rhs cont'
        ; return (Alt con bndrs' rhs') }
@@ -3908,13 +4037,15 @@ simplAlt (saf,env) _ _ _ _ cont' alt@(Alt con bndrs rhs)
 
 simplAlt (saf,env) _scrut' imposs_deflt_cons case_bndr' bndr_swap' cont' (Alt DEFAULT bndrs rhs)
   = assert (null bndrs) $
-    do  { let env' = addDefaultUnfoldings env case_bndr' bndr_swap' imposs_deflt_cons
+    do  { let env' | altKeepsRetainedIndex env case_bndr' bndr_swap' = env
+                   | otherwise = addDefaultUnfoldings env case_bndr' bndr_swap' imposs_deflt_cons
         ; rhs' <- simplAltExprC (saf,env') rhs cont'
         ; return (Alt DEFAULT [] rhs') }
 
 simplAlt (saf,env) _scrut' _ case_bndr' bndr_swap' cont' (Alt (LitAlt lit) bndrs rhs)
   = assert (null bndrs) $
-    do  { let env' = addAltUnfoldings env case_bndr' bndr_swap' (Lit lit)
+    do  { let env' | altKeepsRetainedIndex env case_bndr' bndr_swap' = env
+                   | otherwise = addAltUnfoldings env case_bndr' bndr_swap' (Lit lit)
         ; rhs' <- simplAltExprC (saf,env') rhs cont'
         ; return (Alt (LitAlt lit) [] rhs') }
 
@@ -3932,10 +4063,27 @@ simplAlt (saf,env) scrut' _ case_bndr' bndr_swap' cont' (Alt (DataAlt con) vs rh
         ; let inst_tys' = tyConAppArgs (idType case_bndr')
               con_app :: OutExpr
               con_app = mkConApp2 con inst_tys' vs'
-              env''   = addAltUnfoldings env' case_bndr' bndr_swap' con_app
+              env'' | altKeepsRetainedIndex env' case_bndr' bndr_swap' = env'
+                    | otherwise = addAltUnfoldings env' case_bndr' bndr_swap' con_app
 
         ; rhs' <- simplAltExprC (saf,env'') rhs cont'
         ; return (Alt (DataAlt con) vs' rhs') }
+
+-- | Check whether the case binder or swapped scrutinee variable can appear in
+-- retained annotations in scope (including join points and unfoldings).
+-- Adding constructor or OtherCon unfoldings to such a variable can prune
+-- alternatives or replace the scrutinee of a nested native index proof case.
+altKeepsRetainedIndex :: SimplEnv -> OutId -> BinderSwapDecision -> Bool
+altKeepsRetainedIndex env case_bndr bndr_swap
+  = sm_core_mode (seMode env) == RetainedCore
+    && (is_retained_var case_bndr
+        || case bndr_swap of
+             DoBinderSwap v _ -> is_retained_var v
+             _                -> False)
+  where
+    is_retained_var v
+      = (isNativeOpaqueValueId v || isNativeClassDictionaryId v)
+        && maybe True (v `elemVarSet`) (seAnnotationVars env)
 
 {- Note [Inlining retained constructor alternatives]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

@@ -17,7 +17,7 @@ module GHC.Core.Opt.Simplify.Env (
         seDoEtaReduction, seEtaExpand, seFloatEnable, seInline, seNames,
         seOptCoercionOpts, sePhase, sePlatform, sePreInline,
         seRuleOpts, seRules, seUnfoldingOpts,
-        mkSimplEnv, extendIdSubst, extendCvIdSubst,
+        mkSimplEnv, extendIdSubst, extendRetainedIdSubst, extendCvIdSubst,
         extendTvSubst, extendCvSubst,
         zapSubstEnv, zapAnnotationVars, setSubstEnv, bumpCaseDepth,
         getInScope, setInScopeFromE, setInScopeFromF,
@@ -656,6 +656,17 @@ extendIdSubst env@(SimplEnv {seIdSubst = subst}) var res
     env { seIdSubst = extendVarEnv subst var res
         , seIndexSubst = delVarEnv (seIndexSubst env) var }
 
+-- | Bind an 'Id' in both the value and runtime-index substitutions.
+extendRetainedIdSubst :: SimplEnv -> Id -> OutExpr -> SimplEnv
+extendRetainedIdSubst env@(SimplEnv {seIdSubst = subst, seIndexSubst = idx_subst}) var out_expr
+  = assertPpr (isId var && not (isCoVar var)) (ppr var) $
+    env { seIdSubst    = extendVarEnv subst var sr
+        , seIndexSubst = extendVarEnv idx_subst var out_expr }
+  where
+    sr = case out_expr of
+           Var v -> DoneId v
+           _     -> DoneEx out_expr NotJoinPoint
+
 extendTvSubst :: SimplEnv -> TyVar -> Type -> SimplEnv
 extendTvSubst env@(SimplEnv {seTvSubst = tsubst}) var res
   = assertPpr (isTyVar var) (ppr var $$ ppr res) $
@@ -791,6 +802,7 @@ setSubstEnv env tvs cvs ids =
       | sm_core_mode (seMode env) == RetainedCore = mapMaybeUFM rename
       | otherwise = const emptyVarEnv
     rename (DoneId v) = Just (Var v)
+    rename (DoneEx e _) | Just _ <- retainedArgIndex e = Just e
     rename _ = Nothing
 
 {-

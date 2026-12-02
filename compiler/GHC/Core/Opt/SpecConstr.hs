@@ -35,7 +35,7 @@ import GHC.Core.Coercion hiding( substCo )
 import GHC.Core.Rules
 import GHC.Core.Predicate ( scopedSort, typeDeterminesValue )
 import GHC.Core.Type     hiding ( substTy )
-import GHC.Core.TyCo.Rep (Type(DepFunTy, DepDictTy))
+import GHC.Core.TyCo.Rep (Type(DepFunTy, DepDictTy, ForAllTy, FunTy), ft_arg, ft_res)
 import GHC.Core.TyCo.Compare ( eqType )
 import GHC.Core.TyCon   (TyCon, tyConName )
 import GHC.Core.Multiplicity
@@ -1181,10 +1181,14 @@ ignoreTyCon env tycon
 forceSpecBndr env var = forceSpecFunTy env . snd . splitForAllTyCoVars . varType $ var
 
 forceSpecFunTy :: ScEnv -> Type -> Bool
-forceSpecFunTy env ty
-  = any (forceSpecArgTy env . scaledThing) args
+forceSpecFunTy env = go
   where
-    (_, args, _) = splitFunTys ty
+    go ty = case coreFullView ty of
+      ForAllTy _ _ res                 -> go res
+      FunTy { ft_arg = a, ft_res = r } -> forceSpecArgTy env a || go r
+      DepFunTy _ b r                   -> forceSpecArgTy env (varType b) || go r
+      DepDictTy _ r                    -> go r
+      _                                -> False
 
 forceSpecArgTy :: ScEnv -> Type -> Bool
 forceSpecArgTy env ty

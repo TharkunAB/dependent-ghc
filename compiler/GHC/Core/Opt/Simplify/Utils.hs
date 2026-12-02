@@ -63,6 +63,7 @@ import GHC.Core.Unfold
 import GHC.Core.Unfold.Make
 import GHC.Core.Opt.Simplify.Monad
 import GHC.Core.Type     hiding( substTy )
+import GHC.Core.TyCo.Rep ( Type(DepDictTy, DepFunTy) )
 import GHC.Core.Coercion hiding( substCo )
 import GHC.Core.DataCon ( dataConWorkId, isNullaryRepDataCon )
 import GHC.Core.Multiplicity
@@ -783,6 +784,19 @@ mkArgInfo env fun rules_for_fun cont
              -- it's strict.
              = dmd
       = dmd' : add_type_strictness fun_ty' rest_dmds
+
+      | DepFunTy _ b fun_ty' <- coreFullView fun_ty
+      , dmd : rest_dmds <- dmds
+      , let dmd'
+             | definitelyUnliftedType (varType b)
+             = strictifyDmd dmd
+             | otherwise
+             = dmd
+      = dmd' : add_type_strictness fun_ty' rest_dmds
+
+      | DepDictTy _ fun_ty' <- coreFullView fun_ty
+      , dmd : rest_dmds <- dmds
+      = dmd : add_type_strictness fun_ty' rest_dmds
 
       | otherwise
       = dmds
