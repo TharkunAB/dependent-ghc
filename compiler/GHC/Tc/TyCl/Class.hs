@@ -48,6 +48,7 @@ import GHC.Tc.Utils.Monad
 import GHC.Tc.TyCl.Build( TcMethInfo )
 
 import GHC.Core.Type     ( extendTvSubstWithClone, getTyVar_maybe, substTyWith, tyCoVarsOfType, typeKind )
+import GHC.Core.Unify    ( BindFlag(..), tcMatchTyX_BM )
 import GHC.Core.Predicate
 import GHC.Core.Multiplicity
 import GHC.Core.Class
@@ -63,8 +64,8 @@ import GHC.Types.Name.Env
 import GHC.Types.Name.Reader ( WithUserRdr(..) )
 import GHC.Types.Name.Set
 import GHC.Types.Var
-import GHC.Types.Var.Env ( lookupVarEnv )
-import GHC.Types.Var.Set ( emptyVarSet, elemVarSet, extendVarSet )
+import GHC.Types.Var.Env ( lookupVarEnv, mkInScopeSet )
+import GHC.Types.Var.Set ( emptyVarSet, elemVarSet, extendVarSet, unionVarSet )
 import GHC.Types.SourceFile (HscSource(..))
 import GHC.Types.SrcLoc
 import GHC.Types.Basic
@@ -361,7 +362,7 @@ checkClassMethodHeaderBind is_default clas sel_id scope_tvs inst_tys bind
       | is_default
       , VarPat _ (L vloc nm) <- pat
       , Just tv <- getTyVar_maybe exp_ty
-      = if getOccFS nm == getOccFS (tyVarName tv)
+      = if getOccFS nm == getOccFS (tyVarName tv) || startsWithUnderscore (nameOccName nm)
           then return [(nm, tv)]
           else do
             addErrAt (locA vloc) (TcRnClassMethodHeaderError (CMHE_UnexpectedBind meth_name nm))
@@ -373,11 +374,11 @@ checkClassMethodHeaderBind is_default clas sel_id scope_tvs inst_tys bind
 
     check_cls_ty_pat :: SrcSpan -> TcType -> HsTyPat GhcRn -> TcM [(Name, TcTyVar)]
     check_cls_ty_pat _ _ (HsTP _ (L _ HsWildCardTy{})) = return []
-    check_cls_ty_pat loc exp_ty (HsTP (HsTPRn _nwcs imp_tvs exp_tvs) hs_ty)
+    check_cls_ty_pat loc exp_ty (HsTP (HsTPRn nwcs imp_tvs exp_tvs) hs_ty)
       | is_default
       , L _ (HsTyVar _ NotPromoted (L _ (WithUserRdr _ nm))) <- hs_ty
       , Just tv <- getTyVar_maybe exp_ty
-      = if getOccFS nm == getOccFS (tyVarName tv)
+      = if getOccFS nm == getOccFS (tyVarName tv) || startsWithUnderscore (nameOccName nm)
           then return [(nm, tv)]
           else do
             addErrAt loc (TcRnClassMethodHeaderError (CMHE_UnexpectedBind meth_name nm))
@@ -387,21 +388,46 @@ checkClassMethodHeaderBind is_default clas sel_id scope_tvs inst_tys bind
           let match_tv nm =
                 case [ tv | tv <- scope_tvs, getOccFS (tyVarName tv) == getOccFS nm ] of
                   (tv : _) -> Right (nm, tv)
-                  []       -> Left nm
-              results = map match_tv (imp_tvs ++ exp_tvs)
-              bad_nms = [ nm | Left nm <- results ]
+                  [] | startsWithUnderscore (nameOccName nm) -> Left (Right nm)
+                     | otherwise                             -> Left (Left nm)
+              results  = map match_tv (imp_tvs ++ exp_tvs)
+              bad_nms  = [ nm | Left (Left nm) <- results ]
+              wild_nms = nwcs ++ [ nm | Left (Right nm) <- results ]
               tv_binds = [ pair | Right pair <- results ]
           if not (null bad_nms)
             then do
               mapM_ (addErrAt loc . TcRnClassMethodHeaderError . CMHE_UnexpectedBind meth_name) bad_nms
               return []
-            else tcExtendNameTyVarEnv tv_binds $ do
+            else tcExtendNameTyVarEnv tv_binds $
+                 bindNamedWildCardBinders wild_nms $ \wc_binds -> do
               act_ty0 <- tcHsTypeApp (HsWC [] hs_ty) (typeKind exp_ty)
               act_ty  <- liftZonkM (zonkTcType act_ty0)
               exp_ty' <- liftZonkM (zonkTcType exp_ty)
-              unless (act_ty `tcEqType` exp_ty') $
-                addErrAt loc (TcRnClassMethodHeaderError (CMHE_WrongVisibleArg meth_name exp_ty' act_ty))
-              return tv_binds
+              if null wc_binds && act_ty `tcEqType` exp_ty'
+                then return tv_binds
+                else do
+                  let exp_fvs  = tyCoVarsOfType exp_ty'
+                      in_scope = mkInScopeSet (tyCoVarsOfType act_ty `unionVarSet` exp_fvs)
+                      bind_tv tv _
+                        | isMetaTyVar tv && not (tv `elemVarSet` exp_fvs) = BindMe
+                        | otherwise                                       = DontBindMe
+                  case tcMatchTyX_BM bind_tv (mkEmptySubst in_scope) act_ty exp_ty' of
+                    Just subst -> do
+                      extra_binds <- fmap catMaybes $ forM wc_binds $ \(wc_nm, wc_tv) ->
+                        case lookupTyVar subst wc_tv of
+                          Nothing -> return Nothing
+                          Just matched_ty
+                            | Just tv <- getTyVar_maybe matched_ty ->
+                                return (Just (wc_nm, tv))
+                            | isTauTy matched_ty -> do
+                                liftZonkM (writeMetaTyVar wc_tv matched_ty)
+                                return (Just (wc_nm, wc_tv))
+                            | otherwise ->
+                                return Nothing
+                      return (tv_binds ++ extra_binds)
+                    Nothing -> do
+                      addErrAt loc (TcRnClassMethodHeaderError (CMHE_WrongVisibleArg meth_name exp_ty' act_ty))
+                      return tv_binds
 
 {-
 ************************************************************************
