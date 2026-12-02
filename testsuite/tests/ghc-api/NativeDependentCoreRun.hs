@@ -1887,7 +1887,7 @@ runInvisibleRetainedModuleChecks libdir = do
             , "withAnchor :: foreach (n :: Nat). Vec Int (Forget n) -> Vec Int n -> Int"
             , "withAnchor _ _ = natToInt n"
             , "controls :: foreach (m :: Nat) -> Vec Int (Forget m) -> Vec Int m -> (Int, Int)"
-            , "controls m xs ys = (observeForgotten @{m} xs, withAnchor xs ys)"
+            , "controls m xs ys = (observeForgotten @m xs, withAnchor xs ys)"
             , "missingSecond :: foreach (n :: Nat). foreach (m :: Nat). Vec Int n -> Int"
             , "missingSecond _ = natToInt m"
             , "refined :: foreach (n :: Nat) -> Vec Int n -> Int"
@@ -1915,16 +1915,16 @@ runInvisibleRetainedModuleChecks libdir = do
             , "        xs = replicateNative @Int n 7"
             , "    print (observeIndex False xs)"
             , "    print (observeIndex @Int False xs)"
-            , "    print (observeIndex @Int @{n} False xs)"
-            , "    print (observeIndex @{n} False xs)"
-            , "    print (noWrittenArguments @{S (S Z)})"
+            , "    print (observeIndex @Int @n False xs)"
+            , "    print (observeIndex @_ @n False xs)"
+            , "    print (noWrittenArguments @(S (S Z)))"
             , "    print (shadowIndex Z xs)"
             , "    bottom <- newIORef (error \"invisible-index-bottom\" :: Nat) >>= readIORef"
             , "    let ys :: Vec Int bottom"
             , "        ys = replicateNative @Int bottom 9"
             , "    print (ignoreIndex ys)"
-            , "    print (ignoreIndex @Int @{bottom} ys)"
-            , "    print (missingIndex @{S bottom} False)"
+            , "    print (ignoreIndex @Int @bottom ys)"
+            , "    print (missingIndex @(S bottom) False)"
             , "    m <- newIORef (S Z) >>= readIORef"
             , "    let zs :: Vec Int m"
             , "        zs = replicateNative @Int m 9"
@@ -1932,8 +1932,8 @@ runInvisibleRetainedModuleChecks libdir = do
             , "        joined = appendHidden xs zs"
             , "    print (toList joined)"
             , "    print (toList (appendHidden @Int xs zs))"
-            , "    print (toList (appendHidden @{n} xs zs))"
-            , "    print (toList (appendHidden @Int @{n} @{m} xs zs))"
+            , "    print (toList (appendHidden @_ @n xs zs))"
+            , "    print (toList (appendHidden @Int @n @m xs zs))"
             , "    print (lengthCode xs zs, lengthCode zs xs, lengthCode xs xs)"
             , "    print (refined n xs, refined Z emptyVector)"
             , "    let lazySucc :: Vec Int (S bottom)"
@@ -1967,7 +1967,7 @@ runInvisibleRetainedModuleChecks libdir = do
             ])
         , ("WrongExplicitIndex", extensions, 83865, "Couldn't match type",
             [ "bad :: foreach (n :: Nat) -> foreach (m :: Nat) -> Vec Int n -> Int"
-            , "bad n m xs = observeIndex @Int @{m} False xs"
+            , "bad n m xs = observeIndex @Int @m False xs"
             ])
         , ("MissingSecondIndex", extensions, 83605, "invisible retained argument ‘m’",
             [ "bad :: foreach (n :: Nat) -> Vec Int n -> Int"
@@ -1977,8 +1977,10 @@ runInvisibleRetainedModuleChecks libdir = do
             [ "bad :: foreach (m :: Nat) -> Vec Int (Forget m) -> Int"
             , "bad m xs = observeForgotten xs"
             ])
-        , ("NoInvisibleBinder", extensions, 83605, "requires an invisible retained binder",
-            ["bad :: Nat -> Nat", "bad = id @{Z}"])
+        , ("NoInvisibleBinder", extensions, 95781, "Cannot apply expression of type",
+            ["bad :: Bool -> Bool", "bad = not @Z"])
+        , ("BracesSyntaxRejected", extensions, 58481, "parse error on input",
+            ["bad :: Int", "bad = noWrittenArguments @{Z}"])
         , ("ExplicitIndexExtensionOff", "", 58481, "parse error on input",
             ["bad :: Int", "bad = noWrittenArguments @{Z}"])
         ] $ \(moduleName, flags, code, fragment, declarations) ->
@@ -4022,7 +4024,6 @@ runPackageSourceRejectChecks = do
     forM_
         [ ("OpaqueIntField", 83605, "not a supported domain for this retained binder", [], [],
             ["newtype Wrapped = Wrapped Int"] ++ declaration "forall a. foreach (n :: Wrapped) -> Bool -> PackedVec a")
-        , ("UnpackField", 83605, "retained constructor", [], [], declaration "foreach (n :: Nat) -> {-# UNPACK #-} !Int -> PackedVec a")
         , ("TypeData", 83605, "retained constructor", ["TypeData"], [], ["type data PackedVec a where", "  PackVec :: foreach (n :: Nat) -> Vec a n -> PackedVec a"])
         , ("WrongConstructorEquality", 18872, "PackVec", [], [], equalityPackage ++
             ["bad :: PackedVec Bool", "bad = PackVec @Bool (S Z) (VCons True VNil)"])

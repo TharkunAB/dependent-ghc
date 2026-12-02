@@ -1483,21 +1483,26 @@ tcIfaceDataCons tycon_name tycon if_cons
                 && hasNoDups user_names
                 && valid_result && valid_record
                 && ((null ctxt && null exs)
-                    || (not wrapper && null spec && user_names == univ_names ++ ex_names))
+                    || ((not wrapper || has_unpack) && null spec && user_names == univ_names ++ ex_names))
                 && ordinary_data
                 && (null bangs || bangs `equalLength` args)
-                && all non_unpack_bang bangs
+                && valid_bangs
                 && (null src_bangs || src_bangs `equalLength` args)
-                && all non_unpack_src_bang src_bangs) $
+                && valid_src_bangs) $
           failIfM (text "Invalid retained constructor fields in interface:" <+> ppr name
-                   $$ text "Expected aligned distinct field names and a non-unpacked data constructor."
+                   $$ text "Expected aligned distinct field names and valid unpacked ordinary fields."
                    $$ text "User type binders must match the universal and existential binders outside the result equalities.")
       where
         names = [n | Just n <- binders]
+        tele_names = [ifaceBndrName b | (_, Bndr b _) <- tele]
         coercion_bndr (after, _) = after >= 0 && after <= length args
         univ_names = map ifaceBndrName univs
         ex_names = map ifaceBndrName exs
         user_names = [ifaceBndrName b | Bndr b _ <- users]
+        has_unpack = any is_unpack_bang bangs
+        is_unpack_bang IfUnpack     = True
+        is_unpack_bang IfUnpackCo{} = True
+        is_unpack_bang _            = False
         valid_record
           | null fields = True
           | IfDataTyCon False [_] <- if_cons
@@ -1516,9 +1521,12 @@ tcIfaceDataCons tycon_name tycon if_cons
             && all (`elem` names) result_fields
             && matching_users (filter (`notElem` result_names) univ_names)
           | otherwise
-            -- Only a reordering wrapper is allowed.
-            -- See Note [Retained constructor field telescopes] in GHC.Core.DataCon.
-          = (not wrapper || user_names /= univ_names ++ ex_names || not (null tele))
+            -- Allow a reordering, telescope, or unboxing wrapper.
+            -- See Note [Retained constructor field telescopes] and
+            -- Note [Unpacked ordinary fields in retained constructors] in GHC.Core.DataCon.
+          = (if wrapper
+             then user_names /= univ_names ++ ex_names || not (null tele) || has_unpack
+             else null tele && not has_unpack)
             && null spec && matching_users (univ_names ++ ex_names)
           where
             pairs = [(lhs, retained) | (lhs, rhs) <- spec
@@ -1542,10 +1550,21 @@ tcIfaceDataCons tycon_name tycon if_cons
         field_arg (_, Required)                  = Nothing
         field_arg _                              = Just []
         matching_users expected = expected `equalLength` user_names && all (`elem` expected) user_names
-        non_unpack_bang IfNoBang = True
-        non_unpack_bang IfStrict = True
-        non_unpack_bang _        = False
-        non_unpack_src_bang (IfSrcBang unpack _) = not (isSrcUnpacked unpack)
+        valid_bangs
+          | null bangs = True
+          | otherwise  = all valid_bang (zip3 binders args bangs)
+        valid_bang (mb, (_, ty), bang)
+          | is_unpack_bang bang
+          = isNothing mb && null fields && not (mentions_retained_or_tele ty)
+          | otherwise = True
+        mentions_retained_or_tele ty
+          = let lns = ifaceLocalNames ty
+            in any (`Set.member` lns) (names ++ tele_names)
+        valid_src_bangs
+          | null src_bangs = True
+          | otherwise = all valid_src_bang (zip binders src_bangs)
+        valid_src_bang (Just _, IfSrcBang unpack _) = not (isSrcUnpacked unpack)
+        valid_src_bang _ = True
 
     -- Allocate the lexical binder skeleton before forcing its domain.
     -- See Note [Importing retained constructor field telescopes].

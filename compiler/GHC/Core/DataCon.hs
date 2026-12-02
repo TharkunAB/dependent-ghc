@@ -44,6 +44,8 @@ module GHC.Core.DataCon (
         dataConOtherTheta, validRetainedConTheta,
         dataConInstArgTys, dataConOrigArgTys, dataConOrigResTy,
         dataConInstOrigArgTys, dataConRepArgTys, dataConRepArgBinders, dataConTeleBndrs,
+        canUnpackRetainedField, dataConRepFieldCounts, dataConRepFieldBinders,
+        dataConRepTeleBndrs, dataConSourceFieldTelescope,
         dataConInstArgTys_maybe, dataConInstOrigArgTys_maybe,
         dataConResRepTyArgs,
         dataConInstUnivs,
@@ -859,6 +861,11 @@ data DataConRep
                                           -- after unboxing and flattening,
                                           -- and *including* all evidence args
 
+        , dcr_field_counts :: [Int]       -- Number of worker representation slots
+                                          -- produced by each source field in
+                                          -- dcOrigArgTys.
+                                          -- See Note [Unpacked ordinary fields in retained constructors].
+
     }
 
 type DataConEnv a = UniqFM DataCon a     -- Keyed by DataCon
@@ -975,6 +982,15 @@ interleaveAt = go 0
 -- | Put the image of each telescope binder at its position among the fields.
 interleaveConTele :: [ConTeleBndr] -> (ConTeleBndr -> a) -> [a] -> [a]
 interleaveConTele tele f = interleaveAt [(ctb_after b, f b) | b <- tele]
+
+-- | Remove the entries that 'interleaveAt' inserted at the given non-decreasing
+-- positions.
+stripInterleaved :: [Arity] -> [a] -> [a]
+stripInterleaved = go 0
+  where
+    go n (p : ps) (_ : ys) | p <= n = go n ps ys
+    go n ps (y : ys) = y : go (n + 1) ps ys
+    go _ _ [] = []
 
 -- | Rebuild a retained field telescope with the telescope coercions at their
 -- positions. See Note [Constructor telescope after the fields].
@@ -1497,8 +1513,7 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs name declared_infix p
         && valid_record && isVanillaAlgTyCon rep_tycon
         && not (isTypeDataTyCon rep_tycon)
         && isLiftedTypeKind (tyConResKind rep_tycon)
-        && all non_unpack_src arg_stricts
-        && all non_unpack_impl impl_bangs
+        && valid_unpacks
         && valid_fields emptyVarSet arg_binders orig_arg_tys
         && valid_result
 
@@ -1514,11 +1529,14 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs name declared_infix p
       | null eq_spec
       = not (anyFreeVarsOfType isId orig_res_ty)
         && valid_universals
-           -- Only a reordering wrapper is allowed.
-           -- See Note [Retained constructor field telescopes].
+           -- Allow a reordering, telescope, or unboxing wrapper.
+           -- See Note [Retained constructor field telescopes] and
+           -- Note [Unpacked ordinary fields in retained constructors].
         && case rep of
-             NoDataConRep -> null tele_bndrs
-             _ -> binderVars user_tvbs /= univ_tvs ++ ex_tvs || not (null tele_bndrs)
+             NoDataConRep -> null tele_bndrs && not (any isUnpacked impl_bangs)
+             _ -> binderVars user_tvbs /= univ_tvs ++ ex_tvs
+                  || not (null tele_bndrs)
+                  || any isUnpacked impl_bangs
       | Just (parent, args) <- splitTyConApp_maybe orig_res_ty
       = parent == rep_tycon
         && validRetainedResultEqSpec univ_tvs [b | Just b <- arg_binders] eq_spec
@@ -1543,10 +1561,14 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs name declared_infix p
         univ_set = mkVarSet univ_tvs
         ex_set   = mkVarSet ex_tvs
 
-    non_unpack_src (HsSrcBang _ unpack _) = not (isSrcUnpacked unpack)
-    non_unpack_impl HsLazy       = True
-    non_unpack_impl (HsStrict _) = True
-    non_unpack_impl HsUnpack{}   = False
+    valid_unpacks
+      = all valid_src_bang (zip arg_binders arg_stricts)
+        && all valid_impl_bang (zip3 arg_binders orig_arg_tys impl_bangs)
+    valid_src_bang (Just _, HsSrcBang _ unpack _) = not (isSrcUnpacked unpack)
+    valid_src_bang _ = True
+    valid_impl_bang (mb, Scaled _ ty, HsUnpack{})
+      = canUnpackRetainedField tele_bndrs fields mb ty
+    valid_impl_bang _ = True
 
     valid_fields _ [] [] = True
     valid_fields scope (mb : bs) (Scaled mult ty : tys)
@@ -1643,10 +1665,14 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs name declared_infix p
       = mkInfForAllTys [(unmatchableDataConTy, tv) | tv <- univ_tvs] $
         -- The worker binds a required type binder with a Specified forall.
         -- See Note [Flag cast in data con wrappers].
-        mkConTeleTys arg_binders orig_arg_tys
-          [b { ctb_vis = coreTyLamForAllTyFlag } | b <- tele_bndrs] $
-        mkScaledFunctionTysU (map unrestricted (eqSpecPreds eq_spec)) $
-        mkTyConApp rep_tycon (mkTyVarTys univ_tvs)
+        let rep_tele = dataConRepTeleBndrs con
+            rep_co_positions = [ctb_after b | b <- rep_tele, isCoVar (ctb_var b)]
+            non_eq_rep_tys = take (length rep_arg_tys - length eq_spec) rep_arg_tys
+            rep_field_tys = stripInterleaved rep_co_positions non_eq_rep_tys
+        in mkConTeleTys (dataConRepFieldBinders con) rep_field_tys
+             [b { ctb_vis = coreTyLamForAllTyFlag } | b <- rep_tele] $
+           mkScaledFunctionTysU (map unrestricted (eqSpecPreds eq_spec)) $
+           mkTyConApp rep_tycon (mkTyVarTys univ_tvs)
       | NoDataConRep <- rep, not (name `hasKey` heqDataConKey)
       = dataConWrapperTypeUnchecked con
         -- With no wrapper, the worker usually has the user-facing type.
@@ -1654,7 +1680,7 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs name declared_infix p
       = mkInfForAllTys [(unmatchableDataConTy, tv) | tv <- univ_tvs] $
         mkTyCoInvForAllTys [(unmatchableDataConTy, tv) | tv <- ex_tvs] $
         mkInvisFunTys theta $
-        mkRetainedArgTys arg_binders orig_arg_tys $
+        mkRetainedArgTys (dataConRepFieldBinders con) (drop (length theta) rep_arg_tys) $
         mkTyConApp rep_tycon (mkTyVarTys univ_tvs)
       | otherwise
       = mkInfForAllTys [(unmatchableDataConTy, tv) | tv <- univ_tvs] $
@@ -2341,6 +2367,67 @@ dataConRepArgBinders = dcOrigArgBinders
 -- See Note [Constructor telescope after the fields].
 dataConTeleBndrs :: DataCon -> [ConTeleBndr]
 dataConTeleBndrs = dcTeleBndrs
+
+{- Note [Unpacked ordinary fields in retained constructors]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A retained constructor can unpack an ordinary (non-retained) strict field
+when the constructor has no record labels and the field type does not
+mention any retained field Id or telescope binder. Retained fields stay
+boxed so their runtime Ids preserve DepFunTy scope. Fields whose types
+depend on retained Ids or late telescope binders stay boxed because the
+generated DataConBoxer substitutes only universal and leading existential
+type variables.
+
+Unpacking can turn one source field into 0, 1, or more worker fields.
+'DCR' stores 'dcr_field_counts' (one count per source field in
+'dcOrigArgTys') in memory without changing the interface format.
+'dataConRepFieldBinders' expands 'dcOrigArgBinders' to worker field slots,
+and 'dataConRepTeleBndrs' remaps each 'ctb_after' index from source fields
+to worker field slots.
+-}
+
+-- | Can a field of a retained constructor be unpacked in the worker?
+-- See Note [Unpacked ordinary fields in retained constructors].
+canUnpackRetainedField :: [ConTeleBndr] -> [FieldLabel] -> Maybe Id -> Type -> Bool
+canUnpackRetainedField tele_bndrs fields mb ty
+  = isNothing mb
+    && null fields
+    && not (anyFreeVarsOfType isId ty)
+    && disjointVarSet (tyCoVarsOfType ty) (mkVarSet (map ctb_var tele_bndrs))
+
+-- | Number of worker representation slots for each source field in
+-- 'dcOrigArgTys'.
+dataConRepFieldCounts :: DataCon -> [Int]
+dataConRepFieldCounts con = case dcRep con of
+  DCR { dcr_field_counts = counts } -> counts
+  NoDataConRep -> replicate (dataConSourceArity con) 1
+
+-- | Retained binders expanded to align 1-1 with the worker field slots.
+-- See Note [Unpacked ordinary fields in retained constructors].
+dataConRepFieldBinders :: DataCon -> [Maybe Id]
+dataConRepFieldBinders con = case dcOrigArgBinders con of
+  [] -> []
+  binders -> concat (zipWith expand binders (dataConRepFieldCounts con))
+  where
+    expand (Just b) 1 = [Just b]
+    expand (Just b) n = pprPanic "dataConRepFieldBinders: unpacked retained field"
+                          (ppr con <+> ppr b <+> ppr n)
+    expand Nothing  n = replicate n Nothing
+
+-- | Telescope binders with 'ctb_after' remapped to worker field slots.
+-- See Note [Unpacked ordinary fields in retained constructors].
+dataConRepTeleBndrs :: DataCon -> [ConTeleBndr]
+dataConRepTeleBndrs con = case dcTeleBndrs con of
+  [] -> []
+  tele ->
+    let offsets = scanl (+) 0 (dataConRepFieldCounts con)
+    in [b { ctb_after = offsets !! ctb_after b } | b <- tele]
+
+-- | Source field telescope of a constructor (source fields interleaved with
+-- telescope binders, excluding leading quantifiers, theta, and EqSpec).
+dataConSourceFieldTelescope :: DataCon -> Type
+dataConSourceFieldTelescope con
+  = mkConTeleTys (dcOrigArgBinders con) (dcOrigArgTys con) (dcTeleBndrs con) (dcOrigResTy con)
 
 -- | A constructor whose result indices refer to its retained fields.
 -- See Note [Retained constructor result equality].

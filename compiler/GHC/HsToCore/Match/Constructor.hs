@@ -22,13 +22,14 @@ import GHC.Hs
 import GHC.HsToCore.Binds
 import GHC.Core.ConLike
 import GHC.Core.Coercion ( MCoercion(..), coercionLKind, mkUnbranchedAxInstCo )
-import GHC.Core.DataCon ( DataCon, dataConRepType, dataConTyCon, dataConTag
+import GHC.Core.DataCon ( DataCon, dataConTyCon, dataConTag
                        , dataConRepArgBinders, dataConRepArity, dataConContextFieldCount
                        , dataConHasLateEvidence, dataConSourceArity
+                       , dataConSourceFieldTelescope
                        , dataConTeleBndrs, ConTeleBndr(..), interleaveAt
-                       , dataConUnivTyVars, dataConUserTyVarBinders )
-import GHC.Core.Type ( binderVar, coreFullView, isManyTy, isNativeIndexType
-                     , piResultTy, piResultTys, splitInvisPiTys, substTyVar, mkTyVarTy )
+                       , dataConUnivTyVars )
+import GHC.Core.Type ( coreFullView, isManyTy, isNativeIndexType
+                     , piResultTy, mkTyVarTy )
 import GHC.Core.TyCon ( isNewTyCon, newTyConCo, tyConDataCons )
 import GHC.Core.FVs ( exprFreeVars )
 import qualified GHC.Core.Subst as Subst
@@ -361,12 +362,11 @@ matchOneConLike scrut vars ty (eqn1 :| eqns)   -- All eqns for a single construc
               putSrcSpanDsA (eqnPatLoc eqn1) $
                   case args1 of
                     PrefixCon _ pats ->
-                      let rep_ty_args
-                            | dataConHasLateEvidence con = arg_tys
-                            | let subst = zipTvSubst (dataConUnivTyVars con ++ ex_tvs)
+                      let subst
+                            | dataConHasLateEvidence con = zipTvSubst (dataConUnivTyVars con) arg_tys
+                            | otherwise = zipTvSubst (dataConUnivTyVars con ++ ex_tvs)
                                                      (arg_tys ++ mkTyVarTys tvs1)
-                            = [substTyVar subst (binderVar b) | b <- dataConUserTyVarBinders con]
-                          (_, _, fields) = splitInvisPiTys (piResultTys (dataConRepType con) rep_ty_args)
+                          fields = substTy subst (dataConSourceFieldTelescope con)
                       in Just <$> retained_fields tvs1 fields pats
                     _ -> package_error
             _ -> return Nothing

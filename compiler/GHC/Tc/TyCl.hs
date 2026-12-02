@@ -6246,10 +6246,8 @@ checkRetainedConShape new_or_data telescope args res_ty
     is_forall (L _ HsGadtForAll{}) = True
     is_forall _ = False
 
-    plain_prefix (PrefixConGADT _ fields) = all plain_field fields
+    plain_prefix PrefixConGADT{} = True
     plain_prefix _ = False
-    plain_field (CDF _ unpack _ _ _ _)
-      = not (isSrcUnpacked unpack)
 
 -- | A retained result has no erased binders or context.
 retainedResultAllowed :: HsOuterSigTyVarBndrs GhcRn

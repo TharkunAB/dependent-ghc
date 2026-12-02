@@ -753,7 +753,12 @@ mkDataConRep platform dc_bang_opts fam_envs wrap_name data_con
                      -- The wrapper passes its telescope coercions on to the worker.
                      -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
                      ; let args = interleaveConTele tele ctb_var fields
-                     ; return (args, mkCoApps (mkVarApps initial_wrap_app args) refls) }
+                           tele_unboxers = interleaveConTele tele (const unitUnboxer)
+                                             (map (fst . snd) orig_arg_reps)
+                     ; body <- mk_rep_app_with (`mkCoApps` refls)
+                                               (zipEqual args tele_unboxers)
+                                               initial_wrap_app
+                     ; return (args, body) }
              else if not (null (dataConRepArgBinders data_con))
                then do { let mb_binders = replicate (length (stupid_theta ++ theta)) Nothing
                                           ++ dataConRepArgBinders data_con
@@ -862,9 +867,10 @@ mkDataConRep platform dc_bang_opts fam_envs wrap_name data_con
                = mkCoreTyLams [Bndr v (ctb_vis b)] body
                | otherwise = mkCoreLams [v] body
 
-       ; return (DCR { dcr_wrap_id = wrap_id
-                     , dcr_boxer   = mk_boxer boxers
-                     , dcr_arg_tys = rep_tys }
+       ; return (DCR { dcr_wrap_id      = wrap_id
+                     , dcr_boxer        = mk_boxer boxers
+                     , dcr_arg_tys      = rep_tys
+                     , dcr_field_counts = map (length . fst) orig_arg_reps }
                 , arg_ibangs, rep_strs) }
 
   where
@@ -889,9 +895,6 @@ mkDataConRep platform dc_bang_opts fam_envs wrap_name data_con
     co_tele      = filter (isCoVar . ctb_var) tele
     tele_ty      = unrestricted . varType . ctb_var
     late_evidence = dataConHasLateEvidence data_con
-    all_arg_tys
-      | late_evidence = interleaveConTele co_tele tele_ty orig_arg_tys ++ map unrestricted ev_tys
-      | otherwise = map unrestricted ev_tys ++ orig_arg_tys
     ev_ibangs    = map (const HsLazy) ev_tys
     orig_bangs   = dataConSrcBangs data_con
 
@@ -934,19 +937,32 @@ mkDataConRep platform dc_bang_opts fam_envs wrap_name data_con
                                         -- detect this later (see test T2334A)
       | otherwise
       = case dc_bang_opts of
-          SrcBangOpts bang_opts ->
-            let bang_opts'
-                  | null (dataConRepArgBinders data_con) = bang_opts
-                  | otherwise = bang_opts { bang_opt_unbox_small  = False
-                                          , bang_opt_unbox_strict = False }
-            in zipWith (dataConSrcToImplBang platform bang_opts' fam_envs)
-                 orig_arg_tys orig_bangs
+          SrcBangOpts bang_opts
+            | null (dataConRepArgBinders data_con) ->
+                zipWith (dataConSrcToImplBang platform bang_opts fam_envs)
+                  orig_arg_tys orig_bangs
+            | otherwise ->
+                let no_unbox_opts = bang_opts { bang_opt_unbox_small  = False
+                                              , bang_opt_unbox_strict = False }
+                    strip_unpack (HsSrcBang st _ str) = HsSrcBang st NoSrcUnpack str
+                    field_bang mb arg_ty src_bang
+                      | canUnpackRetainedField tele (dataConFieldLabels data_con) mb (scaledThing arg_ty)
+                      = dataConSrcToImplBang platform bang_opts fam_envs arg_ty src_bang
+                      | otherwise
+                      = dataConSrcToImplBang platform no_unbox_opts fam_envs arg_ty (strip_unpack src_bang)
+                in zipWith3 field_bang (dataConRepArgBinders data_con) orig_arg_tys orig_bangs
           FixedBangOpts bangs   -> bangs
 
+    orig_arg_reps = zipWith (dataConArgRep platform) orig_arg_tys arg_ibangs
+    ev_arg_reps   = zipWith (dataConArgRep platform) (map unrestricted ev_tys) ev_ibangs
     (rep_tys_w_strs, wrappers)
-      = unzip (zipWith (dataConArgRep platform) all_arg_tys all_ibangs)
-    all_ibangs | late_evidence = interleaveConTele co_tele (const HsLazy) arg_ibangs ++ ev_ibangs
-               | otherwise = ev_ibangs ++ arg_ibangs
+      | late_evidence
+      = unzip (interleaveConTele co_tele
+                 (\b -> ([(tele_ty b, NotMarkedStrict)], (unitUnboxer, unitBoxer)))
+                 orig_arg_reps
+               ++ ev_arg_reps)
+      | otherwise
+      = unzip (ev_arg_reps ++ orig_arg_reps)
 
     (unboxers, boxers) = unzip wrappers
     (rep_tys, rep_strs) = unzip (concat rep_tys_w_strs)
@@ -968,10 +984,13 @@ mkDataConRep platform dc_bang_opts fam_envs wrap_name data_con
 
       | late_evidence = True
       | not (null (dataConRepArgBinders data_con))
-      -- A retained constructor without late evidence uses a wrapper only
-      -- when the user quantifier order differs from the worker order.
-      -- See Note [Retained constructor field telescopes] in GHC.Core.DataCon.
-      = binderVars (dataConUserTyVarBinders data_con) /= univ_tvs ++ ex_tvs
+      -- A retained constructor without late evidence uses a wrapper when
+      -- an ordinary field is unpacked or the user quantifier order differs
+      -- from the worker order.
+      -- See Note [Retained constructor field telescopes] and
+      -- Note [Unpacked ordinary fields in retained constructors] in GHC.Core.DataCon.
+      = any isUnpacked (ev_ibangs ++ arg_ibangs)
+        || binderVars (dataConUserTyVarBinders data_con) /= univ_tvs ++ ex_tvs
       | otherwise
       = (not new_tycon
                      -- (Most) newtypes have only a worker, with the exception
@@ -1027,11 +1046,14 @@ mkDataConRep platform dc_bang_opts fam_envs wrap_name data_con
     go _ (_:_) [] = pprPanic "mk_boxer" (ppr data_con)
 
     mk_rep_app :: [(Id,Unboxer)] -> CoreExpr -> UniqSM CoreExpr
-    mk_rep_app [] con_app
-      = return con_app
-    mk_rep_app ((wrap_arg, unboxer) : prs) con_app
+    mk_rep_app = mk_rep_app_with id
+
+    mk_rep_app_with :: (CoreExpr -> CoreExpr) -> [(Var,Unboxer)] -> CoreExpr -> UniqSM CoreExpr
+    mk_rep_app_with finish [] con_app
+      = return (finish con_app)
+    mk_rep_app_with finish ((wrap_arg, unboxer) : prs) con_app
       = do { (rep_ids, unbox_fn) <- unboxer wrap_arg
-           ; expr <- mk_rep_app prs (mkVarApps con_app rep_ids)
+           ; expr <- mk_rep_app_with finish prs (mkVarApps con_app rep_ids)
            ; return (unbox_fn expr) }
 
 

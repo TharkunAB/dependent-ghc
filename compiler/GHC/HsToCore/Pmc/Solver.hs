@@ -67,7 +67,7 @@ import GHC.Core.Map.Expr
 import GHC.Core.Predicate (getEqPredTys_maybe, isEqClassPred, typeDeterminesValue, mkNomEqPred)
 import qualified GHC.Core.Subst as CoreSubst
 import GHC.Core.SimpleOpt (simpleOptExpr, exprIsConApp_maybe)
-import GHC.Core.Utils     (exprType, dataConRepInstPat)
+import GHC.Core.Utils     (exprType, dataConOrigInstPat)
 import GHC.Core.Make      (mkCoreConApps, mkListExpr, mkCharExpr, mkImpossibleExpr)
 
 import GHC.Data.FastString
@@ -1996,7 +1996,7 @@ instCon fuel nabla@MkNabla{nabla_ty_st = ty_st} x con = {-# SCC "instCon" #-} Ma
           -- See Note [Retained package fields in PMC].
           uniqs <- getUniquesM
           let inst_tys = map (substTyVar sigma_univ) (dataConUnivTyVars dc)
-              (ex_bndrs, fields) = dataConRepInstPat uniqs ManyTy dc inst_tys
+              (ex_bndrs, fields) = dataConOrigInstPat uniqs ManyTy dc inst_tys
               subst_rep = zipTvSubst (dataConUnivTyVars dc ++ ex_tvs)
                                      (inst_tys ++ mkTyVarTys ex_bndrs)
               gammas_rep = substTheta subst_rep (eqSpecPreds eq_spec ++ thetas)
@@ -2049,7 +2049,7 @@ instCon fuel nabla@MkNabla{nabla_ty_st = ty_st} x con = {-# SCC "instCon" #-} Ma
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 A speculative package constructor needs fresh runtime field Ids too. A flat
 type substitution leaves the declaration's retained field templates free in
-later field types. Use dataConRepInstPat to freshen fields from left to right
+later field types. Use dataConOrigInstPat to freshen source fields from left to right
 and substitute each retained Id into the remaining types. Drop the prefix
 of dictionaries after using their predicates in the type oracle.
 
