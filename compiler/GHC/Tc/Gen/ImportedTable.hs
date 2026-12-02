@@ -51,11 +51,15 @@ import GHC.Unit.Types (GenWithIsBoot(..), IsBootInterface(NotBoot), isInteractiv
 import GHC.Data.Maybe (MaybeErr(..))
 import GHC.Utils.Outputable (ppr, text, (<+>))
 
+import Control.Concurrent (ThreadId, myThreadId)
+import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVar, retry, writeTVar)
+import Control.Exception (bracket_)
 import Control.Monad (forM, void, when)
 import Data.Foldable (toList)
 import Data.IORef (newIORef)
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, mapMaybe)
 import qualified Data.Set as Set
+import System.IO.Unsafe (unsafePerformIO)
 
 {- Note [Source tables of imported functions]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -144,10 +148,54 @@ type. GHC then builds the table `T:f` on the importer side, from the Core of
   entries.
 -}
 
+{- Note [Serialising concurrent imported-table certification]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+`certifyImportedModule` records `(key, False)` in `eps_source_table_mods`
+before it builds the source tables of a module and installs them in `eps_PTE`.
+That early marker breaks recursive certification cycles on the same thread.
+
+Under parallel `--make -jN`, a second worker thread can call
+`certifyImportedModule` for the same module while the first thread is still
+certifying it. Without serialisation, the second thread sees the `(key, False)`
+marker, returns at once, and then fails to find the unpopulated `T:f` family in
+`eps_PTE`.
+
+Guard `certifyImportedModule` with a re-entrant lock keyed by `ThreadId`.
+Recursive calls on the owning thread increment the depth counter and continue
+to break cycles through `(key, False)`. Other threads block in STM until the
+owning thread finishes and commits `eps_PTE` and `(key, True)`.
+-}
+
+{-# NOINLINE certifyLock #-}
+certifyLock :: TVar (Maybe (ThreadId, Int))
+certifyLock = unsafePerformIO (newTVarIO Nothing)
+
+withCertifyLock :: IO a -> IO a
+withCertifyLock action = do
+  tid <- myThreadId
+  bracket_ (acquire tid) (release tid) action
+  where
+    acquire tid = atomically $ do
+      cur <- readTVar certifyLock
+      case cur of
+        Nothing -> writeTVar certifyLock (Just (tid, 1))
+        Just (owner, !n)
+          | owner == tid -> writeTVar certifyLock (Just (tid, n + 1))
+          | otherwise    -> retry
+
+    release tid = atomically $ do
+      cur <- readTVar certifyLock
+      case cur of
+        Just (owner, !n)
+          | owner == tid ->
+              writeTVar certifyLock (if n > 1 then Just (tid, n - 1) else Nothing)
+        _ -> pure ()
+
 -- | Certify the source tables of a module that publishes no tables, and add
 -- them to the external package state. Do this at most once for each
 -- interface of the module in a session.
--- See Note [Source tables of imported functions].
+-- See Note [Source tables of imported functions] and
+-- Note [Serialising concurrent imported-table certification].
 certifyImportedModule :: HscEnv -> Module -> IO ()
 certifyImportedModule hsc_env mod
   | isHoleModule mod || isInteractiveModule mod = pure ()
@@ -155,7 +203,7 @@ certifyImportedModule hsc_env mod
   -- Use neither the interactive context nor the knot variables of the
   -- session: importDecl can run this inside dontLeakTheHUG in
   -- GHC.Iface.Load, which replaces both with panics.
-  = void $ initTc NoTcMPlugins (hsc_env { hsc_type_env_vars = emptyKnotVars }) HsSrcFile False mod loc $ do
+  = withCertifyLock $ void $ initTc NoTcMPlugins (hsc_env { hsc_type_env_vars = emptyKnotVars }) HsSrcFile False mod loc $ do
       let home = toUnitId (moduleUnit mod) `Set.member` hsc_all_home_unit_ids hsc_env
       from_hpt <- liftIO $ lookupHugByModule mod (hsc_HUG hsc_env)
       loaded <- case from_hpt of
