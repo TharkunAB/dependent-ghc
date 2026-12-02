@@ -9069,16 +9069,19 @@ tcBetaAppliedTypeLambda mode binders0 body0 val_args exp_kind = do
       (used_args, extra_args)  = splitAt n val_args
       used_names = mapMaybe hsLTyVarName used_bndrs
   unless (equalLength used_bndrs used_names) $ failWithTc TcRnTypeLambdaContext
-  let wrapped_args = zipWith wrap_arg used_bndrs used_args
-      sub = mkNameEnv (zip used_names wrapped_args)
-      (used_set, body') = substHsTypeRn sub inner_body
-  forM_ (zip used_names wrapped_args) $ \(nm, arg') ->
+  let apply_bndr env (name, bndr, arg) =
+        let arg' = wrap_arg env bndr arg
+        in (extendNameEnv env name arg', (name, arg'))
+      (sub, wrapped_args) = mapAccumL apply_bndr emptyNameEnv
+                              (zip3 used_names used_bndrs used_args)
+      rest = case rest_bndrs of
+        [] -> inner_body
+        _  -> L (getLoc inner_body) (XHsType (HsTypeLambdaQuoteRn rest_bndrs inner_body))
+      (used_set, head_ty) = substHsTypeRn sub rest
+  forM_ wrapped_args $ \(nm, arg') ->
     unless (nm `elemNameSet` used_set) $
       void (tc_infer_lhs_type mode arg')
-  let head_ty = case rest_bndrs of
-        [] -> body'
-        _  -> L (getLoc body') (XHsType (HsTypeLambdaQuoteRn rest_bndrs body'))
-      beta_ty = foldl' (\f a -> L (combineSrcSpansA (getLoc f) (getLoc a)) (HsAppTy noExtField f a))
+  let beta_ty = foldl' (\f a -> L (combineSrcSpansA (getLoc f) (getLoc a)) (HsAppTy noExtField f a))
                        head_ty extra_args
   tcLHsType mode beta_ty exp_kind
   where
@@ -9086,9 +9089,11 @@ tcBetaAppliedTypeLambda mode binders0 body0 val_args exp_kind = do
     coalesce bs (L _ (XHsType (HsTypeLambdaQuoteRn more inner))) = coalesce (bs ++ more) inner
     coalesce bs b = (bs, b)
 
-    wrap_arg (L _ (HsTvb _ () _ (HsBndrKind _ hs_k))) arg =
-      L (getLoc arg) (HsParTy noAnn (L (getLoc arg) (HsKindSig noAnn arg hs_k)))
-    wrap_arg _ arg =
+    -- Earlier arguments are in scope in the kind of each later binder.
+    wrap_arg env (L _ (HsTvb _ () _ (HsBndrKind _ hs_k))) arg =
+      let (_, k') = substHsTypeRn env hs_k
+      in L (getLoc arg) (HsParTy noAnn (L (getLoc arg) (HsKindSig noAnn arg k')))
+    wrap_arg _ _ arg =
       L (getLoc arg) (HsParTy noAnn arg)
 
 -- | Capture-avoiding substitution of renamed type-lambda binders, also

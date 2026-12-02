@@ -519,6 +519,7 @@ test('NativePromotedSugarOpen',
      multi_compile,
      [None, [('NativePromotedSugarOperator.hs', '')],
       '-O0 -dcore-lint -fomit-interface-pragmas -fno-write-if-simplified-core'])
+test('NativeAppliedLambdaBinderKind', [only_ways(['normal'])], compile, ['-dcore-lint'])
 test('NativePromotedSugarQuote',
      [req_th, req_interp, req_rts_linker, only_ways(['normal'])],
      compile, ['-O0 -dcore-lint ' + config.ghc_th_way_flags])
