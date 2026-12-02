@@ -319,17 +319,16 @@ Proposal #378 does not discuss this topic.
     rewriting.
   - `UNPACK` pragmas and `-funbox-small-strict-fields` work on ordinary
     strict fields of both positional retained constructors and dependent
-    records when the unpacked worker representation contains no equality or
-    coercion fields (`UnpackRetainedCon`, `UnpackRetainedRecord`,
+    records. This includes a primitive nominal coercion for `(:~:)` and the
+    `Coercible` dictionary for `Coercion` (`UnpackRetainedCon`, `UnpackRetainedRecord`,
     `UnpackEqRetained`). A payload type can refer to an earlier retained
     field if it is an ordinary product and
     the outer constructor has no post-field telescope. For example,
     `CountedPayload n` can store an `Int#` in the worker at `-O2`. The
     pattern match substitutes the earlier retained binder into the unpacked
     field types, including `Field b` in `Payload (Field b) Int`
-    (`UnpackRetainedCon`). Retained `foreach` fields, indexed payloads in
-    constructors with post-field binders, and equality-bearing strict fields such as
-    `!(a :~: b)` stay boxed.
+    (`UnpackRetainedCon`). Retained `foreach` fields and indexed payloads in
+    constructors with post-field binders stay boxed.
 - **Status:** Implemented (tests `RoadmapDependentSums`,
   `RoadmapDependentSumsBrokenLetDot`, `RoadmapDependentSumsBrokenNestedDot`,
   and `RoadmapDependentSumsBrokenMultiCon`).

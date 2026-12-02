@@ -37,7 +37,7 @@ import GHC.Core.Type
 import GHC.Core.Multiplicity
 import GHC.Core.TyCo.Rep
 import GHC.Core.FamInstEnv
-import GHC.Core.Predicate( isPredTy, isUnaryClass )
+import GHC.Core.Predicate( isCoVarType, isEqClassPred, isUnaryClass )
 import GHC.Core.Coercion
 import GHC.Core.Reduction
 import GHC.Core.Subst (extendIdSubstWithClone)
@@ -995,7 +995,7 @@ mkDataConRep platform dc_bang_opts fam_envs wrap_name data_con
                       = case dataConSrcToImplBang platform bang_opts fam_envs arg_ty src_bang of
                           ibang@HsUnpack{}
                             | not (canUnpackRetainedIndexedProduct (tyConName tycon) arg_ty ibang)
-                              || any (isPredTy . scaledThing . fst)
+                              || any (\(Scaled _ ty, _) -> isPredTy ty && not (isCoVarType ty || isEqClassPred ty))
                                   (fst (dataConArgRep platform arg_ty ibang))
                             -> boxed arg_ty src_bang
                           ibang@(HsStrict True)
