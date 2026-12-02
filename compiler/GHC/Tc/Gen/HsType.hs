@@ -1423,9 +1423,6 @@ tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
       = setSrcSpanA loc $
         tcExtendIdEnv (nonDetNameEnvElts (mode_indices mode)) $
         do { (tvbs, (binders, bangs, body_ty)) <- tcTKTelescope mode tele (go allow mode body)
-           -- The binder is existential: it cannot occur in the result.
-           ; when (any ((`elemVarSet` tyCoVarsOfType (final_result body_ty)) . binderVar . snd) tvbs) $
-               failWithTc $ TcRnRetainedQuantificationError RetainedConLateResultBinder
            ; return (binders, bangs, mkForAllTys tvbs body_ty) }
     go _ _ (L loc HsForAllTy{}) = quantifier_after_field loc
     -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
@@ -1449,11 +1446,6 @@ tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
                   ; unless (allow && retained_result mode checked) $
                       failWithTc $ TcRnRetainedQuantificationError (RetainedConstructorResult checked) }
            ; return ([], [], res_ty) }
-
-    final_result (DepFunTy _ _ body)          = final_result body
-    final_result (FunTy { ft_res = body })    = final_result body
-    final_result (ForAllTy _ _ body)          = final_result body
-    final_result ty                           = ty
 
     field_predicate mode pred@(L loc _)
       = do { pred_ty <- tc_lhs_pred mode pred
