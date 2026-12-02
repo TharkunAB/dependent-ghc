@@ -610,7 +610,7 @@ bitfieldGetCallArityInfo (BitField bits) =
 
 bitfieldGetArityInfo :: BitField -> ArityInfo
 bitfieldGetArityInfo (BitField bits) =
-    fromIntegral (bits `shiftR` 33)
+    fromIntegral ((bits `shiftR` 33) .&. ((1 `shiftL` 30) - 1))
 
 bitfieldSetOneShotInfo :: OneShotInfo -> BitField -> BitField
 bitfieldSetOneShotInfo info (BitField bits) =
@@ -641,7 +641,7 @@ bitfieldSetCallArityInfo info bf@(BitField bits) =
 bitfieldSetArityInfo :: ArityInfo -> BitField -> BitField
 bitfieldSetArityInfo info (BitField bits) =
     assert (info < 2^(30 :: Int) - 1) $
-    BitField ((fromIntegral info `shiftL` 33) .|. (bits .&. ((1 `shiftL` 33) - 1)))
+    BitField ((fromIntegral info `shiftL` 33) .|. (bits .&. (bit 63 .|. ((1 `shiftL` 33) - 1))))
 
 -- Getters
 
