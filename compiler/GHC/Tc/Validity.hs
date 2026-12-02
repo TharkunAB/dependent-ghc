@@ -508,15 +508,13 @@ checkConstrainedSignature ctxt ty
     checks_domain TypeAppCtxt = True
     checks_domain ConArgCtxt{} = True
     checks_domain TySynCtxt{} = True
-    checks_domain (InstDeclCtxt False) = True
+    checks_domain (InstDeclCtxt _) = True
     checks_domain _ = False
 
     -- See Note [Family domains beneath retained binders].
     check_telescope origin whole
       | TySynCtxt{} <- origin, isConstraintKind (typeKind whole)
       = go (tcMkDFunPhiTy [whole] unitTy)
-      | InstDeclCtxt False <- origin
-      = check_qualifiers whole
       | otherwise = go whole
       where
         go sig = do
@@ -1144,12 +1142,12 @@ its domain under the final binders and predicates. For example, an inferred
 result hole can contain Elem (f a) when the signature supplies Collects (f a).
 At this point the context is fixed. This check cannot generalise a new Wanted.
 
-Check the premises of an ordinary written instance with the same qualifier
-rule. For example, (Collects c, Show (Elem c)) can supply Collects c while
-checking the second premise. Check before solving the instance constraints can
-reduce an application such as Elem [Int]. The instance-head validity rules
-still check the head. This path checks written class instances. A standalone
-deriving declaration uses its existing deriving checks.
+Check the premises and head of an ordinary or standalone deriving instance
+with the same qualifier rule. For example, (Collects c, Show (Elem c)) can
+supply Collects c while checking the second premise. Check before solving the
+instance constraints can reduce an application such as Elem [Int]. Class
+superclasses, data contexts, and standalone kind contexts forbid constrained
+family applications in checkValidTheta.
 
 For a written type argument, tcHsTypeApp checks formation before the
 function can discard the argument or reduce the family. Both @t and a
@@ -2178,7 +2176,8 @@ checkValidTheta ctxt theta
   = addErrCtxt (ThetaCtxt ctxt theta) $
     do { env <- liftZonkM $ tcInitOpenTidyEnv (tyCoVarsOfTypesList theta)
        ; expand <- initialExpandMode
-       ; check_valid_theta emptyVarSet env ctxt expand theta }
+       ; check_valid_theta emptyVarSet env ctxt expand theta
+       ; mapM_ checkNoConstrainedFamilyApps theta }
 
 -------------------------
 check_valid_theta :: VarSet -> TidyEnv -> UserTypeCtxt -> ExpandMode
@@ -3089,7 +3088,7 @@ checkValidInstance ctxt hs_type ty = case tau of
         ; expand <- initialExpandMode
         ; check_valid_theta emptyVarSet env0 ctxt expand theta
         ; case ctxt of
-            InstDeclCtxt False -> checkConstrainedSignature ctxt ty
+            InstDeclCtxt _ -> checkConstrainedSignature ctxt ty
             _ -> return ()
 
         -- The Termination and Coverage Conditions
