@@ -3334,10 +3334,7 @@ checkRetainedRecordWitness :: TcType -> FieldLabel -> LHsExpr GhcRn -> LHsExpr G
                            -> TcM (Maybe (LHsExpr GhcRn))
 checkRetainedRecordWitness domain field record_expr written
   | HsVar{} <- unLoc (stripParensLHsExpr record_expr)
-  , HsApp _ selector _ <- unLoc (stripParensLHsExpr written)
-  , Just occurrence <- rec_sel_head selector
-  , let field_name = flSelector field
-  , unLoc (foLabel occurrence) == field_name
+  , matches_field_projection (unLoc (stripParensLHsExpr written))
   = tryTcDiscardingErrs (pure Nothing) $ runMaybeT $ do
       let old = wrapGenSpan (genHsApps field_name [record_expr])
       (old_core, _, _) <- liftMaybeT (tcRetainedArg domain old)
@@ -3354,6 +3351,15 @@ checkRetainedRecordWitness domain field record_expr written
       pure written
   | otherwise = pure Nothing
   where
+    field_name = flSelector field
+
+    matches_field_projection (HsApp _ selector _)
+      | Just occurrence <- rec_sel_head selector
+      = unLoc (foLabel occurrence) == field_name
+    matches_field_projection (XExpr (ExpandedThingRn (HSE (ExprCtxt (HsGetField _ _ (L _ dfo))) expanded)))
+      = isStandardGetFieldExp expanded && unLoc (dfoLabel dfo) == flLabel field
+    matches_field_projection _ = False
+
     rec_sel_head e = case unLoc (stripParensLHsExpr e) of
       XExpr (HsRecSelRn occ) -> Just occ
       HsAppType _ inner _    -> rec_sel_head inner
