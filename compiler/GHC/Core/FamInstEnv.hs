@@ -49,6 +49,7 @@ import GHC.Core.FVs( orphNamesOfAxiomLHS )
 
 import GHC.Builtin.CoercionRules
   ( proveScopedSigmaClosure, proveScopedLambdaClosure, proveScopedLambdaEta )
+import GHC.Builtin.KnownKeys ( charDataConKey, hasKey )
 import GHC.Builtin.WiredIn.TypeLits( tryMatchFam )
 
 import GHC.Types.Var.Set
@@ -1475,8 +1476,11 @@ branchHeadKey ty = case coreFullView ty of
   LitTy (CharTyLit c) -> BHK_Char c
   LitTy (NumTyLit n)  -> BHK_Nat  n
   LitTy (StrTyLit s)  -> BHK_Str  s
+  -- Promoted 'C# can unify with CharTyLit in GHC.Core.Unify, so it is not
+  -- disjoint from BHK_Char buckets and must classify as BHK_Wild.
   TyConApp tc _
-    | isGenerativeTyCon tc Nominal -> BHK_Con (tyConName tc)
+    | isGenerativeTyCon tc Nominal
+    , not (tc `hasKey` charDataConKey) -> BHK_Con (tyConName tc)
   _ -> BHK_Wild
 
 isConcreteHeadKey :: BranchHeadKey -> Bool
