@@ -569,7 +569,10 @@ shared-type binder groups, and dot or bar delimiters:
   checks interrelated fields together.
 - A retained constructor with no post-field telescope can unpack a strict
   product payload whose type refers to an earlier retained field. The
-  product's own field types must be independent of that retained field.
+  product's own field types can also refer to the index. For example,
+  unpacking ``Payload n`` from ``data Payload n = Payload (Field n) Int``
+  gives the worker a field of type ``Field n``. An imported pattern match
+  uses its local binder for ``n`` when it reconstructs the payload.
   For example, ``{-# UNPACK #-} !(CountedPayload n)`` can store the ``Int#``
   field of ``data CountedPayload (n :: Nat) = CountedPayload {-# UNPACK #-} !Int``
   when optimisations are enabled. The retained ``n`` and equality-bearing

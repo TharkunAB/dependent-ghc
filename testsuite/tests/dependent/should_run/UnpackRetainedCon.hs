@@ -17,6 +17,10 @@ readCount (NoCount n) = (natToInt n, 0)
 readBoxedCount :: BoxedCount -> (Int, Int)
 readBoxedCount (BoxedCount n payload) = (natToInt n, payloadCount payload)
 
+{-# NOINLINE observe #-}
+observe :: IndexedPayload -> Int
+observe (PackedPayload b (Payload field n)) = fieldValue b field + n
+
 throws :: IO a -> IO Bool
 throws action = do
   result <- try (action >> pure ()) :: IO (Either ErrorCall ())
@@ -55,3 +59,5 @@ main = do
   unpackedDemand <- throws (evaluate (WithCount n2 (error "unpacked payload")))
   boxedDemand <- throws (evaluate (BoxedCount n2 (error "boxed payload")))
   print (unpackedDemand, boxedDemand)
+  print ( observe (PackedPayload True (Payload (WhenTrue 7) 2))
+        , observe (PackedPayload False (Payload (WhenFalse 7) 2)) )

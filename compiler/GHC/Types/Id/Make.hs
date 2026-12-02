@@ -1347,7 +1347,7 @@ canUnpackRetainedIndexedProduct parent ty bang
         , isVanillaDataCon con
         , null (dataConRepArgBinders con)
         , not (anyFreeVarsOfType isId (scaledMult ty))
-        -> all independent (dataConInstOrigArgTys con args)
+        -> all (not . anyFreeVarsOfType isId . scaledMult) (dataConInstOrigArgTys con args)
       _ -> False
   | otherwise = True
   where
@@ -1362,7 +1362,6 @@ canUnpackRetainedIndexedProduct parent ty bang
       -- At -O0 mark a supported newtype pragma as usable without unpacking.
       HsStrict True -> Just (maybe field_ty snd (topNormaliseNewType_maybe field_ty))
       _ -> Nothing
-    independent (Scaled mult rep_field_ty) = not (anyFreeVarsOfTypes isId [mult, rep_field_ty])
 
 -- | Wrappers/Workers and representation following Unpack/Strictness
 -- decisions

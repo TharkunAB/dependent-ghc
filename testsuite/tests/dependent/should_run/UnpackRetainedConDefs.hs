@@ -53,6 +53,19 @@ data ExCtxUnpack where
 
 data CountedPayload (n :: Nat) = CountedPayload {-# UNPACK #-} !Int
 
+data Field (b :: Bool) where
+  WhenTrue :: Int -> Field True
+  WhenFalse :: Int -> Field False
+
+data Payload (b :: Bool) = Payload (Field b) Int
+
+data IndexedPayload where
+  PackedPayload :: foreach (b :: Bool) -> {-# UNPACK #-} !(Payload b) -> IndexedPayload
+
+fieldValue :: foreach (b :: Bool) -> Field b -> Int
+fieldValue True (WhenTrue n) = n
+fieldValue False (WhenFalse n) = -n
+
 data OptionalCount where
   WithCount :: foreach (n :: Nat) -> {-# UNPACK #-} !(CountedPayload n) -> OptionalCount
   NoCount :: foreach (n :: Nat) -> OptionalCount

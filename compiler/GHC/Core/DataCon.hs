@@ -2732,13 +2732,16 @@ dataConTeleBndrs = dcTeleBndrs
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 A retained constructor can unpack a non-retained strict field if the worker
 slots contain no equality or coercion fields. If the source field type
-mentions a retained Id, require an ordinary product with index-independent
-fields and a constructor without a post-field telescope. A newtype can
+mentions a retained Id, require an ordinary product and an enclosing
+constructor without a post-field telescope. The product's field types can
+refer to the earlier retained Id. Their multiplicities must be independent
+of it. A newtype can
 wrap that product. Its unpacking coercion must match the source type and
 the product type after newtype reduction. GHC.IfaceToCore reads that
 coercion with the earlier retained fields in scope. The DataConBoxer in
-GHC.Types.Id.Make uses the earlier retained pattern Ids to rebuild the
-source field, including its newtype cast. It does not substitute post-field
+GHC.Types.Id.Make substitutes the earlier retained pattern Ids into the
+worker field types, the product arguments, and any newtype cast when it
+rebuilds the source field. It does not substitute post-field
 type binders.
 Retained fields stay boxed so their runtime Ids preserve DepFunTy scope.
 
