@@ -1085,7 +1085,9 @@ matchEquations  :: HsMatchContextRn
 matchEquations = matchEquationsForcing []
 
 -- | Like 'matchEquations', but force the given variables, from left to
--- right, before the pattern-match failure.
+-- right, before the pattern-match failure. Do not force a variable again
+-- along a failure path inside a 'Case' that already scrutinized it, because
+-- a forced variable can be linear.
 -- See Note [Implicit absurd clauses of retained matches] in GHC.HsToCore.Pmc.Utils.
 matchEquationsForcing :: [Id] -> HsMatchContextRn
                       -> [Id] -> [EquationInfo] -> Type
@@ -1099,8 +1101,47 @@ matchEquationsForcing forced ctxt vars eqns_info rhs_ty
         ; case forced of
             [] -> extractMatchResult match_result fail_expr
             -- Do not share the failure in a let: a forced variable can be
-            -- linear, and each failure point uses it at most once.
-            _  -> runMatchResult (foldr force fail_expr forced) match_result }
+            -- linear, and each failure point must force only variables not
+            -- already scrutinized along the enclosing case path.
+            _  -> do { fail_marker <- newSysLocalMDs rhs_ty
+                     ; expr <- runMatchResult (Var fail_marker) match_result
+                     ; return (placeForcedFailure fail_marker force fail_expr forced expr) } }
+
+-- | Replace the failure marker with @fail_expr@, forcing only those variables
+-- from @forced@ that have not already been scrutinized by an enclosing 'Case'.
+placeForcedFailure :: Id -> (Id -> CoreExpr -> CoreExpr) -> CoreExpr
+                   -> [Id] -> CoreExpr -> CoreExpr
+placeForcedFailure fail_marker force fail_expr = go
+  where
+    scrut_var (Var v)    = Just v
+    scrut_var (Cast e _) = scrut_var e
+    scrut_var (Tick _ e) = scrut_var e
+    scrut_var _          = Nothing
+
+    go rem_vars (Var v)
+      | v == fail_marker = foldr force fail_expr rem_vars
+      | otherwise        = Var v
+    go _        e@(Lit _)      = e
+    go _        e@(Type _)     = e
+    go _        e@(Coercion _) = e
+    go rem_vars (App f a)      = App (go rem_vars f) (go rem_vars a)
+    go rem_vars (Lam b e)      = Lam b (go rem_vars e)
+    go rem_vars (Cast e co)    = Cast (go rem_vars e) co
+    go rem_vars (Tick t e)     = Tick t (go rem_vars e)
+    go rem_vars (Pack s w e)   = Pack s w (go rem_vars e)
+    go rem_vars (Unpack w p pkg body)
+      = Unpack w p (go rem_vars pkg) (go rem_vars body)
+    go rem_vars (Let (NonRec b r) body)
+      = Let (NonRec b (go rem_vars r)) (go rem_vars body)
+    go rem_vars (Let (Rec prs) body)
+      = Let (Rec [(b, go rem_vars r) | (b, r) <- prs]) (go rem_vars body)
+    go rem_vars (Case scrut b ty alts)
+      = Case (go rem_vars scrut) b ty
+             [Alt con bs (go rem_alts rhs) | Alt con bs rhs <- alts]
+      where
+        rem_alts = case scrut_var scrut of
+          Just v  -> filter (/= v) rem_vars
+          Nothing -> rem_vars
 
 -- | @matchSimply@ is a wrapper for 'match' which deals with the
 -- situation where we want to match a single expression against a single
