@@ -4423,6 +4423,7 @@ tcTermAppInType mode rn_ty exp_kind
                         | not is_local, null exp_ty_args
                         , isNativeNamedOpaqueValueId fun ->
                             checkExpKind mode rn_ty (TermVarTy fun) (varType fun) exp_kind
+                      Left err@(CannotReduce Exhausted) -> reportOpenTypeFailure name err
                       Left err -> stage4_uninterp fun (reportOpenTypeFailure name err)
             -- Bare imported 0-ary top-level constant of an abstract or non-algebraic
             -- lifted kind: keep opaque as TermVarTy so type-level occurrences match
@@ -4742,6 +4743,8 @@ tcTermAppInType mode rn_ty exp_kind
 
     is_closed_const_fallback UnexpectedNeutral              = True
     is_closed_const_fallback (CannotReduce UnsupportedCore) = True
+    is_closed_const_fallback (UnavailableDefinition _ _)    = True
+    is_closed_const_fallback (HiddenConstructor _)          = True
     is_closed_const_fallback _                              = False
 
     is_closed_const_kind k =
