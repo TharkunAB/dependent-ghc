@@ -55,9 +55,9 @@ namedAndSignedHoles m n = plusCommOk _first (_ :: Nat)
 conRetainedHole :: foreach (m :: Nat) -> plus (Succ m) Zero :~: Succ m
 conRetainedHole m = plusIdentityR (Succ _)
 
--- 6. Explicit invisible retained hole @{_}.
+-- 6. Invisible retained wildcard @_ infers the index instead of acting as a hole.
 invisId :: foreach (n :: Nat). plus n Zero :~: n
 invisId @n = plusIdentityR n
 
-useInvisHole :: foreach (m :: Nat) -> plus m Zero :~: m
-useInvisHole m = invisId @{_}
+useInvisWild :: foreach (m :: Nat) -> plus m Zero :~: m
+useInvisWild _ = invisId @_

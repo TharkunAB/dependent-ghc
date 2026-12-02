@@ -16,4 +16,4 @@ agreeImplicit :: foreach (a :: Type). a -> a
 agreeImplicit x = x
 
 wrongImplicit :: Bool
-wrongImplicit = agreeImplicit @{typeRep @Int} True
+wrongImplicit = agreeImplicit @Int True

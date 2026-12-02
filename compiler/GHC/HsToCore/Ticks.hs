@@ -562,8 +562,8 @@ isGoodBreakExpr e = isCallSite e
 isCallSite :: HsExpr GhcTc -> Bool
 isCallSite HsApp{}     = True
 isCallSite HsAppType{} = True
-isCallSite HsAppRetained{} = True
 isCallSite HsCase{}    = True
+isCallSite (XExpr RetainedAppTc{}) = True
 isCallSite (XExpr NativeExistsPack{}) = True
 isCallSite (XExpr NativeExistsUnpack{}) = True
 isCallSite (XExpr NativeCaseAlias{}) = True
@@ -616,8 +616,6 @@ addTickHsExpr (HsApp x e1 e2)          = liftM2 (HsApp x) (addTickLHsExprNever e
 addTickHsExpr (HsAppType x e ty) = do
         e' <- addTickLHsExprNever e
         return (HsAppType x e' ty)
-addTickHsExpr (HsAppRetained info fun arg)
-  = liftM2 (HsAppRetained info) (addTickLHsExprNever fun) (addTickIndex arg)
 addTickHsExpr (OpApp fix e1 e2 e3) =
         liftM4 OpApp
                 (return fix)
@@ -718,6 +716,8 @@ addTickHsExpr (XExpr (WrapExpr w e)) =
         liftM (XExpr . WrapExpr w) $
               (addTickHsExpr e)        -- Explicitly no tick on inside
 addTickHsExpr (XExpr (ExpandedThingTc hse)) = addTickHsExpanded hse
+addTickHsExpr (XExpr (RetainedAppTc vis ty fun arg))
+  = XExpr <$> liftM2 (RetainedAppTc vis ty) (addTickLHsExprNever fun) (addTickIndex arg)
 addTickHsExpr (XExpr (NativeExistsPack schema witness payload)) =
   XExpr . NativeExistsPack schema witness <$> addTickLHsExpr payload
 addTickHsExpr (XExpr (NativeExistsUnpack witness payload result_ty package body))

@@ -1149,10 +1149,9 @@ genericSafeIndexing = do
     observe "infer the column element type from the result"
         ( Column.lookupColumnInferred chars position :: Maybe Char
         , Column.lookupColumnInferred unused (error "forced offset") :: Maybe Char )
-    let ignoredType = error "forced skipped type witness" :: Reflection.TypeRep Char
     observe "skip a typed column request without forcing its witness"
         ( Column.lookupColumnWhen True (Column.ReadColumn position) chars :: Maybe Char
-        , Column.lookupColumnWhen False @{ignoredType} Column.SkipColumn
+        , Column.lookupColumnWhen False @Char Column.SkipColumn
             (error "forced skipped column") :: Maybe Char )
     observe "check a signed position in a packaged vector" $
         case ListVectorClient.fromList values of
@@ -1198,16 +1197,16 @@ invisibleRetainedArguments :: IO ()
 invisibleRetainedArguments = do
     n <- newIORef (2 :: Nat) >>= readIORef
     let vector :: Vec Int n
-        vector = makeInvisibleVector @{n}
+        vector = makeInvisibleVector @n
     observe "invisible retained length" (readInvisibleLength vector)
     observe "invisible retained length with @Int" (readInvisibleLength @Int vector)
-    observe "explicit invisible retained length" (readInvisibleLength @{n} vector)
-    observe "explicit invisible retained length with @Int" (readInvisibleLength @Int @{n} vector)
+    observe "explicit invisible retained length" (readInvisibleLength @_ @n vector)
+    observe "explicit invisible retained length with @Int" (readInvisibleLength @Int @n vector)
     bottom <- newIORef (bottomValue @Nat "ignored invisible length") >>= readIORef
     let unused :: Vec Int bottom
         unused = replicateNative @Int bottom 7
     observe "invisible retained ignores bottom" (ignoreInvisibleLength unused)
-    observe "explicit invisible retained ignores bottom" (ignoreInvisibleLength @Int @{bottom} unused)
+    observe "explicit invisible retained ignores bottom" (ignoreInvisibleLength @Int @bottom unused)
 
 -- | Recover both runtime lengths from the vector declarations.
 inferredAppend :: IO ()
@@ -1221,7 +1220,7 @@ inferredAppend = do
         joined :: Vec Int (n + m)
         joined = appendHidden xs ys
     observe "append with inferred lengths" (toList joined)
-    observe "append with first length written" (toList (appendHidden @{n} xs ys))
+    observe "append with first length written" (toList (appendHidden @_ @n xs ys))
 
 -- | Run each completed source feature group with finite runtime observations.
 -- | Both strict cases select the first input field even when the pair is unknown.

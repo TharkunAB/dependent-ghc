@@ -759,7 +759,7 @@ instance HiePass p => HasType (LocatedA (HsExpr (GhcPass p))) where
       computeType e = case e of
         HsApp{} -> Nothing
         HsAppType{} -> Nothing
-        HsAppRetained{} -> Nothing
+        XExpr RetainedAppTc{} -> Nothing
         NegApp{} -> Nothing
         HsPar _ e -> computeLType e
         ExplicitTuple{} -> Nothing
@@ -1238,10 +1238,6 @@ instance HiePass p => ToHie (LocatedA (HsExpr (GhcPass p))) where
         [ toHie expr
         , toHie $ TS (ResolvedScopes []) sig
         ]
-      HsAppRetained _ fun arg ->
-        [ toHie fun
-        , toHie arg
-        ]
       OpApp _ a b c ->
         [ toHie a
         , toHie b
@@ -1381,6 +1377,7 @@ instance HiePass p => ToHie (LocatedA (HsExpr (GhcPass p))) where
                , toHie (L mspan w) ]
           ExpandedThingTc (HSE _ e)
             -> [ toHie e ]
+          RetainedAppTc _ _ fun arg -> [toHie fun, toHie arg]
           NativeExistsPack _ _ payload -> [toHie payload]
           NativeExistsUnpack _ _ _ package body -> [toHie package, toHie body]
           NativeCaseAlias scrut _ _ _ body

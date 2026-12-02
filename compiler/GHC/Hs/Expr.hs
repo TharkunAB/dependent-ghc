@@ -245,10 +245,6 @@ type instance XAppTypeE      GhcPs = EpToken "@"
 type instance XAppTypeE      GhcRn = Maybe HsAppTypeSource
 type instance XAppTypeE      GhcTc = Type
 
-type instance XAppRetained   GhcPs = (EpToken "@", EpToken "{", EpToken "}")
-type instance XAppRetained   GhcRn = NoExtField
-type instance XAppRetained   GhcTc = (DepFunTyFlag, Type)
-
 -- OpApp not present in GhcTc pass; see GHC.Rename.Expr
 -- Note [Handling overloaded and rebindable constructs]
 type instance XOpApp         GhcPs = NoExtField
@@ -692,6 +688,10 @@ data XXExprGhcTc
 
   | ExpandedThingTc (HsExpansion GhcTc) -- ^ Typechecked expanded expression
 
+  -- | Checked application of a function to a retained argument, recording its
+  -- visibility and substituted result type for zonking, ticking, and desugaring.
+  | RetainedAppTc DepFunTyFlag Type (LHsExpr GhcTc) (LHsExpr GhcTc)
+
   -- | Checked schema, type witness and payload of an explicit package.
   | NativeExistsPack Type Type (LHsExpr GhcTc)
 
@@ -820,7 +820,6 @@ pprExpr (HsPar _ e) = parens (pprLExpr e)
 -- rather than    f (...) (...)
 pprExpr e@(HsApp {})     = pprApp e
 pprExpr e@(HsAppType {}) = pprApp e
-pprExpr e@(HsAppRetained {}) = pprApp e
 
 -- Now trim with pprDeeper, unless the expression is atomic
 -- in which case replacing "x" with "..." is silly
@@ -847,9 +846,11 @@ pprApp app
       = case fun of
           HsApp _         (L _ fun') arg -> go fun' (Left arg : args)
           HsAppType ext   (L _ fun') arg -> go fun' (Right (char '@' <> ppr_type_arg ext arg) : args)
-          HsAppRetained ext (L _ fun') arg
-            | GhcTc <- ghcPass @p, (DepFunVisible, _) <- ext -> go fun' (Left arg : args)
-            | otherwise -> go fun' (Right (char '@' <> braces (pprLExpr arg)) : args)
+          XExpr x
+            | GhcTc <- ghcPass @p
+            , RetainedAppTc vis _ (L _ fun') arg <- x -> case vis of
+                DepFunVisible -> go fun' (Left arg : args)
+                _             -> go fun' (Right (char '@' <> pprParendLExpr appPrec arg) : args)
           _                              -> ppr_app fun args
 
     ppr_type_arg :: XAppTypeE (GhcPass p) -> LHsWcType (NoGhcTc (GhcPass p)) -> SDoc
@@ -894,7 +895,6 @@ ppr_expr :: forall p. (OutputableBndrId p)
 ppr_expr (HsPar _ e)         = parens (ppr_lexpr e)
 ppr_expr e@(HsApp {})        = pprApp e
 ppr_expr e@(HsAppType {})    = pprApp e
-ppr_expr e@(HsAppRetained {}) = pprApp e
 
 ppr_expr (HsVar _ (L _ v))   = pprPrefixOcc v
 ppr_expr (HsIPVar _ v)       = ppr v
@@ -1148,6 +1148,9 @@ instance Outputable XXExprGhcTc where
   ppr (ExpandedThingTc hse)
     = ppr_hse hse
 
+  ppr e@(RetainedAppTc {})
+    = pprApp (XExpr e :: HsExpr GhcTc)
+
   ppr (NativeExistsPack schema witness payload)
     = sep [ text "Pack" <+> char '@' <> parens (ppr schema)
           , parens (text "type" <+> ppr witness), ppr payload ]
@@ -1204,6 +1207,7 @@ ppr_infix_expr_rn (HsRecSelRn f)            = Just (pprInfixOcc f)
 ppr_infix_expr_tc :: XXExprGhcTc -> Maybe SDoc
 ppr_infix_expr_tc (WrapExpr _ e)    = ppr_infix_expr e
 ppr_infix_expr_tc (ExpandedThingTc (HSE thing _))  = ppr_infix_hs_expansion thing
+ppr_infix_expr_tc (RetainedAppTc {})           = Nothing
 ppr_infix_expr_tc (NativeExistsPack {})      = Nothing
 ppr_infix_expr_tc (NativeExistsUnpack {})    = Nothing
 ppr_infix_expr_tc (NativeCaseAlias {})       = Nothing
@@ -1251,7 +1255,6 @@ hsExprNeedsParens prec = go
     go (HsPar{})                      = False
     go (HsApp{})                      = prec >= appPrec
     go (HsAppType {})                 = prec >= appPrec
-    go (HsAppRetained {})             = prec >= appPrec
     go (OpApp{})                      = prec >= opPrec
     go (NegApp{})                     = prec > topPrec
     go (SectionL{})                   = True
@@ -1298,6 +1301,7 @@ hsExprNeedsParens prec = go
     go_x_tc :: XXExprGhcTc -> Bool
     go_x_tc (WrapExpr _ e)                   = hsExprNeedsParens prec e
     go_x_tc (ExpandedThingTc (HSE thing _))  = hsExpandedNeedsParens thing
+    go_x_tc (RetainedAppTc {})               = prec >= appPrec
     go_x_tc (NativeExistsPack {})            = prec >= appPrec
     go_x_tc (NativeExistsUnpack {})          = prec > topPrec
     go_x_tc (NativeCaseAlias {})             = prec > topPrec
@@ -1354,6 +1358,7 @@ isAtomicHsExpr (XExpr x)
     go_x_tc :: XXExprGhcTc -> Bool
     go_x_tc (WrapExpr _ e)            = isAtomicHsExpr e
     go_x_tc (ExpandedThingTc (HSE thing _)) = isAtomicExpandedThingRn thing
+    go_x_tc (RetainedAppTc {})        = False
     go_x_tc (NativeExistsPack {})     = False
     go_x_tc (NativeExistsUnpack {})   = False
     go_x_tc (NativeCaseAlias {})      = False

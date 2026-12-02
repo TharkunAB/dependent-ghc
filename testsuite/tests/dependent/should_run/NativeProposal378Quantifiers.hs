@@ -10,6 +10,9 @@ import NativeProposal378QuantifiersProvider
 natImplicit :: foreach (n :: Natural). Natural
 natImplicit @n = n
 
+unitImplicit :: foreach (u :: Tup.Unit). Tup.Unit
+unitImplicit @u = u
+
 withComputed :: foreach (m :: Nat) (n :: Nat) -> List Char
 withComputed m n = toListVec (vReplicateImplicit @(plus m n) 'k')
 
@@ -82,14 +85,14 @@ checkR16 =
 main :: IO Tup.Unit
 main = do
   let v2 = vReplicateImplicit @(Succ (Succ Zero)) 'a'
-      v1Legacy = vReplicateImplicit @{Succ Zero} 'b'
+      v1 = vReplicateImplicit @(Succ Zero) 'b'
       vExp = vReplicateExplicit @Char @(Succ (Succ Zero)) 'c'
       q1 = quickLength @_ @(Succ (Succ Zero)) v2
-      q2 = quickLength @Char @_ v1Legacy
-      sk = skipInferred @Char @(Succ (Succ Zero)) v1Legacy v2
+      q2 = quickLength @Char @_ v1
+      sk = skipInferred @Char @(Succ (Succ Zero)) v1 v2
       oi = onlyInferred v2
       l1 = lamInvis v2
-      l2 = lamInvis @(Succ Zero) v1Legacy
+      l2 = lamInvis @(Succ Zero) v1
       localLam :: foreach (n :: Nat). Vec Char n -> Nat
       localLam = \ @n _ -> n
       l3 = localLam v2
@@ -97,7 +100,7 @@ main = do
       comp = withComputed (Succ Zero) (Succ (Succ Zero))
       u1 = unannotId Int 99
       u2 = unannotLen (Succ (Succ Zero)) v2
-      u3 = unannotPlus @Char @(Succ Zero) @(Succ (Succ Zero)) v1Legacy v2
+      u3 = unannotPlus @Char @(Succ Zero) @(Succ (Succ Zero)) v1 v2
       u4 = unannotInferred v2
       w1 = wildcardType Bool 41
       e1 = ex5 Int 42
@@ -109,8 +112,9 @@ main = do
       it1 = implType @Int 12
       fw1 = forwardEx5 Bool True
       fw2 = forwardIdDep Nat Zero
-  print
-    ( (toListVec v2, toListVec v1Legacy, toListVec vExp, q1, q2, sk, oi, l1, l2, l3, n7, comp)
+      unit0 = unitImplicit @()
+  unit0 `seq` print
+    ( (toListVec v2, toListVec v1, toListVec vExp, q1, q2, sk, oi, l1, l2, l3, n7, comp)
     , (u1, u2, u3, u4, w1)
     , (e1, e2, e3, e4, e5, d1, it1, fw1, fw2)
     , (checkR04, checkR23, checkR16)

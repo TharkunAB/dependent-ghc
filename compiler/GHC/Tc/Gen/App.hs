@@ -1232,7 +1232,7 @@ tcOrdinaryAppScoped fields checked_prefix rn_expr rn_head@(rn_fun, fun_lspan) tc
        ; native_app <- tcRetainedAppCapability fun_sigma0 exp_res_ty rn_args
        ; dep_ev <- if native_app then return True else tcHasDepImports
        -- See Note [Known native variables with ImpredicativeTypes].
-       ; head_ql <- if not (null fields) || any isExplicitRetainedArg rn_args
+       ; head_ql <- if not (null fields)
                         || (native_app && hasScopedDictionaryPrefix fun_sigma0)
                     then return NoQL
                     else tcRetainedKnownHeadQL native_app wanted_ql rn_args exp_res_ty tc_fun0 fun_sigma0
@@ -3944,7 +3944,6 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
     inst_fun [] | inst_final  = isInvisibleForAllTyFlag
                 | otherwise   = const False
     inst_fun (EValArg {} : _) = isInvisibleForAllTyFlag
-    inst_fun (ERetainedArg {} : _) = isInvisibleForAllTyFlag
     inst_fun _                = isInferredForAllTyFlag
 
     -----------
@@ -3972,11 +3971,10 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
               _ -> return fun_ty
           ; go1 plan fun_orig pos acc fun_ty' args }
 
-    written_type_arg (ETypeArg { ea_loc_span = loc })
+    written_prefix_arg (ETypeArg { ea_loc_span = loc })
       = not (isGeneratedSrcSpan (locA loc))
-    written_type_arg _ = False
-
-    written_prefix_arg arg = written_type_arg arg || isExplicitRetainedArg arg
+    written_prefix_arg (ERetainedArg { ea_retained_vis = DepFunInvisible }) = True
+    written_prefix_arg _ = False
 
     -- go1: fun_ty is not filled-in instantiation variable
     --      ('go' dealt with that case)
@@ -3984,7 +3982,7 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
     -- Handle out-of-scope functions gracefully
     go1 plan fun_orig pos acc fun_ty (arg : rest_args)
       | fun_is_out_of_scope
-      , looks_like_type_arg arg || isExplicitRetainedArg arg
+      , looks_like_type_arg arg
       -- See Note [VTA for out-of-scope functions]
       = go plan fun_orig pos acc fun_ty rest_args
 
@@ -4074,26 +4072,15 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
                 -- nested  forall a. Eq a => forall b. Show b => blah
 
     -- Skip InferredSpec invisible foreach binders ({k :: a}) when a later
-    -- SpecifiedSpec invisible binder is targeted by @arg or @{arg}.
-    go1 plan fun_orig pos acc fun_ty args@(first_arg : _)
-      | is_type_or_retained first_arg
-      , DepFunTy DepFunInvisible binder body <- coreFullView fun_ty
+    -- SpecifiedSpec invisible binder is targeted by @arg.
+    go1 plan fun_orig pos acc fun_ty args@(ETypeArg { ea_hs_ty = hs_ty } : _)
+      | DepFunTy DepFunInvisible binder body <- coreFullView fun_ty
       , isInferredRetainedBinder binder
       = if hasSpecifiedInvisibleArgument body
         then infer_invis_retained plan fun_orig pos acc fun_ty binder body
                (noAnnSrcSpan fun_lspan) args
-        else case first_arg of
-               ETypeArg { ea_hs_ty = hs_ty } ->
-                 do { (_, tidy_ty) <- liftZonkM $ zonkTidyTcType emptyTidyEnv fun_ty
-                    ; failWith $ TcRnInvalidTypeApplication tidy_ty hs_ty }
-               ERetainedArg { ea_arg = arg } ->
-                 addArgCtxt (pos + count written_prefix_arg acc) rn_head arg $
-                   failWithTc (TcRnRetainedQuantificationError (RetainedExplicitArgument fun_ty))
-               _ -> pprPanic "tcInstFun: impossible arg" (ppr first_arg)
-      where
-        is_type_or_retained ETypeArg{}     = True
-        is_type_or_retained ERetainedArg{} = True
-        is_type_or_retained _              = False
+        else do { (_, tidy_ty) <- liftZonkM $ zonkTidyTcType emptyTidyEnv fun_ty
+                ; failWith $ TcRnInvalidTypeApplication tidy_ty hs_ty }
 
     -- Proposal #378 §4.8 & §4.13: canonical @arg override for SpecifiedSpec
     -- invisible foreach binders. See Note [Visible @arg override for invisible foreach].
@@ -4120,13 +4107,6 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
                      do { arg <- type_to_retained_expr hs_ty
                         ; check_invis_retained_operand plan fun_orig pos acc fun_ty
                             ctxt binder body arg rest_args } }
-
-    -- See Note [Explicit invisible retained arguments].
-    go1 plan fun_orig pos acc fun_ty (ERetainedArg { ea_loc_span = loc, ea_arg = arg } : rest_args)
-      | DepFunTy DepFunInvisible binder body <- coreFullView fun_ty
-      = check_invis_retained_operand plan fun_orig pos acc fun_ty loc binder body arg rest_args
-      | otherwise = addArgCtxt (pos + count written_prefix_arg acc) rn_head arg $
-                    failWithTc (TcRnRetainedQuantificationError (RetainedExplicitArgument fun_ty))
 
     -- See Note [Inferring an invisible retained argument].
     go1 plan fun_orig pos acc fun_ty args@(EValArg { ea_arg = first } : _)
@@ -4491,7 +4471,7 @@ tcExprToRetainedCore mode0 lexpr0 = runMaybeT (go mode0 lexpr0)
             (fun', heads, guards) <- go mode fun
             ty' <- liftMaybeT (liftZonkM (zonkTcType ty))
             return (Core.App fun' (Core.Type ty'), heads, guards)
-      HsAppRetained _ fun arg
+      XExpr (RetainedAppTc _ _ fun arg)
         | RCM_RetainedArg <- mode -> do
             (fun', fh, fg) <- go mode fun
             (arg', ah, ag) <- go mode arg
@@ -7048,7 +7028,7 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
                Just index | typeKind index `tcEqType` dom0 ->
                  let res_ty = applyTypeToArgs (exprType core_fun) [core_arg]
                  in return (Core.App core_fun core_arg,
-                            L app_loc (HsAppRetained (DepFunVisible, res_ty) fun_tc arg_tc))
+                            L app_loc (XExpr (RetainedAppTc DepFunVisible res_ty fun_tc arg_tc)))
                _ -> setSrcSpanA (getLoc arg) unsupported }
       | otherwise = apply_ordinary env m_here app_loc core_fun fun_tc arg
 
@@ -7240,7 +7220,7 @@ Check each non-vacuous, hole-free retained argument once in 'tcInstFun':
    Given class selectors.
 2. Recover the 'Core.CoreExpr' index via 'tcExprToRetainedCore'
    ('RCM_RetainedArg') so 'applyTypeToArgs' substitutes the exact index that
-   'dsLExpr' emits for 'HsAppRetained'.
+   'dsLExpr' emits for 'RetainedAppTc'.
 3. Store @Just (checked_tc, arg_ue)@ in 'ea_retained_tc' on 'ERetainedArg'.
    'tcValArg' scales @arg_ue@ once by the retained binder's multiplicity
    ('OneTy', 'ManyTy', or a multiplicity variable) without re-typechecking the
@@ -7257,11 +7237,10 @@ Check each non-vacuous, hole-free retained argument once in 'tcInstFun':
 
 Note [Explicit invisible retained arguments]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-In @f \@Int \@{n} xs@, @\@{n}@ supplies a term-namespace expression to a
-'DepFunInvisible' binder (GHC Proposal #378, §4.7; Norell, PhD thesis,
-Chalmers, 2007). Non-vacuous written operands use the same single-pass retained
-check as visible retained arguments; vacuous binders defer to a single
-'tcPolyExpr' check in 'tcValArg'.
+In @f \@Int \@n xs@, @\@n@ supplies an argument to a 'DepFunInvisible' binder
+(GHC Proposal #378, §4.8; Norell, PhD thesis, Chalmers, 2007). Non-vacuous
+written operands use the same single-pass retained check as visible retained
+arguments; vacuous binders defer to a single 'tcPolyExpr' check in 'tcValArg'.
 
 Note [Quoted strings in retained operands]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -7312,11 +7291,6 @@ cannot recover its index and its argument is a cast variable, report the
 actual and expected types at the span of that operand. Do not solve
 constraints or check the operand again.
 -}
-
--- | Is this a written runtime argument for an invisible retained binder?
-isExplicitRetainedArg :: HsExprArg p -> Bool
-isExplicitRetainedArg ERetainedArg{ ea_retained_vis = DepFunInvisible } = True
-isExplicitRetainedArg _ = False
 
 -- | Check that a known application head has no concreteness requirements.
 hasNoConcreteTyVars :: HsExpr GhcTc -> Bool
@@ -8196,13 +8170,12 @@ expr_to_type earg =
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 Proposal #378 §4.8 and §4.13 use standard @arg syntax at call sites to supply
 an explicit value for a SpecifiedSpec invisible foreach binder, while skipping
-InferredSpec {k :: a} binders just like forall {k}. Legacy @{arg} syntax stays
-available for compatibility.
+InferredSpec {k :: a} binders just like forall {k}.
 
 When @arg instantiates a retained term binder, type_to_retained_expr translates
 the renamed HsWcType back into a renamed HsExpr before passing it to
 tcRetainedOperand. A source-table family name T:f is mapped back to its
-underlying function f so @(f x) checks identically to @{f x}.
+underlying function f so @(f x) resolves to the source function f.
 
 For foreach (a :: Type) -> ..., Proposal #378 §4.9 allows unadorned type
 arguments in term syntax such as ex5 Int 3 and idDep Nat Zero. When an ordinary
@@ -8439,6 +8412,8 @@ type_to_retained_expr wc_ty = do
     go (L l (HsExplicitTupleTy _ _ tys)) = do
       es <- mapM go tys
       pure (L l (ExplicitTuple noExtField [Present noExtField e | e <- es] Boxed))
+    go (L l (HsTupleTy _ HsBoxedOrConstraintTuple [])) =
+      pure (L l (HsVar noExtField (L (l2l l) (noUserRdr (dataConName unitDataCon)))))
     go (L l _) = setSrcSpanA l $
       failWithTc (TcRnRetainedQuantificationError RetainedPartialTypeArgument)
 
@@ -9692,9 +9667,9 @@ quickLookArg1 pos app_lspan rn_head larg@(L _ arg) sc_arg_ty@(Scaled _ orig_arg_
 
        -- Step 1: get the type of the head of the argument
        ; ordinary_args <- tcQuickLookNeedsOrdinaryArgs rn_fun_arg rn_args
-       ; (fun_ue, mb_fun_ty) <- if ordinary_args || any isExplicitRetainedArg rn_args
-                               then return (zeroUE, Nothing)
-                               else tcCollectingUsage $ tcInferAppHead_maybe rn_fun_arg
+       ; (fun_ue, mb_fun_ty) <- if ordinary_args
+                                then return (zeroUE, Nothing)
+                                else tcCollectingUsage $ tcInferAppHead_maybe rn_fun_arg
          -- tcCollectingUsage: the use of an Id at the head generates usage-info
          -- See the call to `tcEmitBindingUsage` in `check_local_id`.  So we must
          -- capture and save it in the `EValArgQL`.  See (QLA6) in
