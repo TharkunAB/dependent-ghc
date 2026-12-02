@@ -1489,6 +1489,24 @@ userTypeError_maybe look_everywhere = go
            | otherwise
            -> Nothing
 
+      | not look_everywhere
+      , tc `hasKey` heqTyConKey
+      , [ k1, k2, ty1, ty2 ] <- tys
+      = if | Just msg <- go k1
+           , isRigidTy k2
+           -> Just msg
+           | Just msg <- go k2
+           , isRigidTy k1
+           -> Just msg
+           | Just msg <- go ty1
+           , isRigidTy ty2
+           -> Just msg
+           | Just msg <- go ty2
+           , isRigidTy ty1
+           -> Just msg
+           | otherwise
+           -> Nothing
+
       -- (UTE1.a) Don't look under type family applications.
       | tyConMustBeSaturated tc
       , not look_everywhere

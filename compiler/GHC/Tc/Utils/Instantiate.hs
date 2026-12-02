@@ -709,10 +709,11 @@ tcInstInvisibleCoBinder fam_pat subst cv
        ; let co = mkCoVarCo cv'
        ; return (extendCvSubst (extendSubstInScope subst cv') cv co, mkCoercionTy co) }
   | Just (Nominal, lhs, rhs) <- getEqPredTys_maybe pred_ty
+  , typeKind lhs `tcEqType` typeKind rhs
   = do { co <- unifyType Nothing lhs rhs
        ; return (extendCvSubst subst cv co, mkCoercionTy co) }
   | otherwise
-  = pprPanic "tcInstInvisibleCoBinder: non-nominal coercion binder"
+  = pprPanic "tcInstInvisibleCoBinder: invalid coercion binder"
              (ppr cv <+> dcolon <+> ppr pred_ty)
   where
     pred_ty = substTy subst (varType cv)
