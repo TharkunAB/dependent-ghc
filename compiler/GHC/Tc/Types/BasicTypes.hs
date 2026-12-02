@@ -151,6 +151,7 @@ data TcPatSynSig
         patsig_req            :: TcThetaType,
         patsig_ex_bndrs       :: [TyVarBinder],   -- Bound by explicit user forall
         patsig_prov           :: TcThetaType,
+        patsig_late_bndrs     :: [(Int, [TyVarBinder])], -- Value arguments since the previous group
         patsig_body_ty        :: TcSigmaType
     }
 

@@ -1889,6 +1889,11 @@ cvtGadtType :: TH.Type -> CvtM (LHsType GhcPs)
 cvtGadtType = cvtTypeKindOnGadtSpine True TypeLevel
 
 cvtTypeKindOnGadtSpine :: Bool -> TypeOrKind -> TH.Type -> CvtM (LHsType GhcPs)
+cvtTypeKindOnGadtSpine in_gadt typeOrKind (ParensT body) = do
+  -- Keep parentheses on standalone types. In a pattern synonym signature
+  -- they can separate a higher-rank result from an interleaved forall.
+  body' <- cvtTypeKindOnGadtSpine in_gadt typeOrKind body
+  returnLA (HsParTy noAnn body')
 cvtTypeKindOnGadtSpine in_gadt typeOrKind ty
   = do { let cvt_body = cvtTypeKindOnGadtSpine in_gadt TypeLevel
        ; (head_ty, tys') <- split_ty_app_with_result (if in_gadt then Just cvt_body else Nothing) ty
@@ -2079,11 +2084,6 @@ cvtTypeKindOnGadtSpine in_gadt typeOrKind ty
                    ; t <- cvtOpAppT IsPromoted t1 s' t2'
                    ; mk_apps (unLoc t) tys'
                    } -- Note [Converting UInfix]
-
-           ParensT t
-             -> do { t' <- cvtType t
-                   ; mk_apps (HsParTy noAnn t') tys'
-                   }
 
            PromotedT nm -> do { nm' <- cNameN nm
                               ; mk_apps (HsTyVar noAnn IsPromoted nm')

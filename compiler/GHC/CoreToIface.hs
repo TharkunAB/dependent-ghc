@@ -538,6 +538,7 @@ patSynToIfaceDecl ps
                 , ifPatArgs       = map (tidyToIfaceType env2 . scaledThing) args
                 , ifPatTy         = tidyToIfaceType env2 rhs_ty
                 , ifFieldLabels   = (patSynFieldLabels ps)
+                , ifPatLateBndrGroups = psLateBndrGroups ps
                 }
   where
     (_univ_tvs, req_theta, _ex_tvs, prov_theta, args, rhs_ty) = patSynSig ps

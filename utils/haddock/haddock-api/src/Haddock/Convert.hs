@@ -1398,6 +1398,8 @@ synifyMultRec boundTvs t = HsModifiedFunArr noExtField mods (HsStandardArr noExt
 synifyPatSynType :: PatSyn -> LHsType GhcRn
 synifyPatSynType ps =
   let (univ_tvbs, req_theta, ex_tvbs, prov_theta, arg_tys, res_ty) = patSynSigBndr ps
+      late_groups = psLateBndrGroups ps
+      (early_tvbs, late_tvbs) = splitPatSynUniversals late_groups univ_tvbs
 
 {- Recall that pattern synonyms have both "required" and "provided" constraints,
 e.g.
@@ -1434,13 +1436,13 @@ Remarks:
         , not (null prov_theta && null ex_tvbs) =
             [unitTy]
         | otherwise = req_theta
-      univ_tvs = mkVarSet $ binderVars univ_tvbs
+      univ_tvs = mkVarSet $ binderVars early_tvbs
       ex_tvs = mkVarSet $ binderVars ex_tvbs
 
 
    in synifyPatSynForAll
         ex_tvs    -- consider the ex_tvs non-free, so that we don't quantify over them here
-        univ_tvbs -- quantify only over the universals
+        early_tvbs -- quantify over the universals before the value arguments
         req_theta'
         ( \_ ->
           synifyPatSynForAll
@@ -1449,7 +1451,7 @@ Remarks:
             prov_theta
             (synifyType WithinType)
         )
-        (mkScaledFunTysU arg_tys res_ty)
+        (mkPatSynArgType late_groups (map scaledThing arg_tys) late_tvbs res_ty)
   where
     to_invis_bndr :: TyVarBinder -> Maybe InvisTVBinder
     to_invis_bndr (Bndr tv (Invisible spec)) = Just (Bndr tv spec)

@@ -9,8 +9,8 @@
 
 Card: visible-forall-in-pattern-synonyms (Serokell roadmap). Upstream: GHC issue
 [#23704](https://gitlab.haskell.org/ghc/ghc/-/issues/23704) ("Visible forall in pattern
-synonyms", open, `P::low`). Status in the fork: not implemented (see [ROADMAP.md](../ROADMAP.md)).
-Date: 2026-11-30. This is a design specification. It changes no code.
+synonyms"). The fork supports the prefix forms and the suffix rule in
+section 3.1. See [ROADMAP.md](../ROADMAP.md) for the corresponding tests.
 
 ## 1. Problem
 
@@ -121,16 +121,32 @@ pattern Ex :: forall. () => forall a -> Show a => a -> Box      -- visible exist
 pattern Q  :: forall a. forall b -> (a, b) -> U a b             -- mixed universals
 ```
 
-Version 1 does not allow a visible binder after a term argument (no #402-style
-interleaving): `pattern R :: Int -> forall a -> a -> T a` is rejected with a message that
-names this restriction. Section 7, Q1, discusses lifting it.
+The initial implementation supports both quantifier groups before term
+arguments. Proposal [#402][proposal-402] allows interleaving in GADT
+constructors and lists pattern synonyms as future work. The rules below
+for interleaved pattern synonyms are part of this fork's provisional design.
+
+A prefix pattern synonym can place a visible `forall` after a term arrow,
+as in `pattern R :: Int -> forall a -> a -> T a`. These binders scope over
+the following arguments and result. The result must determine their type
+variables. A late invisible `forall` in the same position can bind a kind
+or type variable that the result also determines. Check the kinds of these
+binders in source order. The builder and matcher accept arguments in the
+order written in the signature, including across module interfaces.
+
+The two leading context groups retain their existing scope. A context
+after a term arrow in an interleaved signature requires a separate rule
+for the point at which its evidence enters scope. A parenthesized
+higher-rank result retains its existing interpretation.
+
+[proposal-402]: https://ghc-proposals.readthedocs.io/en/latest/proposals/0402-gadt-syntax.html#future-work
 
 ### 3.2 Left-hand side
 
-The left-hand side lists one argument for each visible binder and each term argument, in
-signature order: visible universals, then visible existentials, then term arguments. A
-visible-binder argument is a variable (or `type a`, or `_`). It binds a type variable in the
-term namespace (#281 item 10):
+The left-hand side lists one argument for each visible binder and each term
+argument in signature order. A visible-binder argument is a variable (or
+`type a`, or `_`). It binds a type variable in the term namespace (#281
+item 10):
 
 ```haskell
 pattern P a x = MkT a x                     -- implicitly bidirectional
@@ -268,18 +284,10 @@ The Core of a pattern synonym does not change, only the flags on two types.
 
 ## 7. Open questions
 
-- **Q1. Interleaving.** Should visible binders (and `@`-binders) be allowed between term
-  arguments, as #402 allows in data constructors? Upstream GHC does not allow this for data
-  constructors yet either: the upstream User's Guide says "all foralls in the type of a data
-  constructor (including visible foralls) must occur before constraints or value arguments"
-  and "This restriction is intended to be lifted in the future" (related issue #18389;
-  [RequiredTypeArguments](https://downloads.haskell.org/ghc/latest/docs/users_guide/exts/required_type_arguments.html),
-  in the current upstream version; this tree's copy of the page does not have the
-  sentence). So version 1's restriction matches data constructors. This needs `PatSyn` to carry one
-  telescope instead of "universals, existentials, arguments". It also breaks the matcher
-  shape, because an existential bound after a term argument cannot be a continuation type
-  argument before the term arguments. Recommendation: not in version 1. Specify it upstream
-  first (comment on #23704).
+- **Q1. Interleaving.** The suffix rule in section 3.1 covers universals
+  determined by the result. Late existentials and contexts need rules for
+  when the matcher introduces their evidence. Invisible abstractions on
+  the matcher declaration retain their leading universal scope.
 - **Q2. Universal type patterns that refine.** A type pattern for a visible universal can
   only bind variables of the scrutinee type (`P (Maybe b) x` against `T (Maybe Int)`). Should
   `P Int x` against a polymorphic scrutinee `T a` be an error (rigid mismatch), or a

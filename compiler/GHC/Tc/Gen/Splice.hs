@@ -2213,7 +2213,7 @@ reifyThing (AGlobal (AConLike (RealDataCon dc)))
 
 reifyThing (AGlobal (AConLike (PatSynCon ps)))
   = do { let name = reifyName ps
-       ; ty <- reifyPatSynType (patSynSigBndr ps)
+       ; ty <- reifyPatSynType ps
        ; return (TH.PatSynI name ty) }
 
 reifyThing (ATcId {tct_id = id})
@@ -3155,19 +3155,42 @@ reifyTyLit (CharTyLit c) = return (TH.CharTyLit c)
 reifyTypes :: [Type] -> TcM [TH.Type]
 reifyTypes = mapM reifyType
 
-reifyPatSynType
-  :: ([TyVarBinder], ThetaType, [TyVarBinder], ThetaType, [Scaled Type], Type) -> TcM TH.Type
+reifyPatSynType :: PatSyn -> TcM TH.Type
 -- reifies a pattern synonym's type and returns its *complete* type
 -- signature; see Note [Pattern synonym type signatures and Template
 -- Haskell] in GHC.ThToHs
-reifyPatSynType (univTyVars, req, exTyVars, prov, argTys, resTy)
+reifyPatSynType patsyn
   = do { req'  <- reifyCxt req
        ; prov' <- reifyCxt prov
-       ; tau'  <- reifyType (mkScaledFunTysU argTys resTy)
+       ; tau'  <- foldPatSynArgs reify_values reify_late lateGroups
+                    (map scaledThing argTys) lateTyVars reify_result
          -- No ForallMatchT: see Note [Reifying forall matchability].
        ; inner <- reify_group False exTyVars prov' tau'
-       ; reify_group True univTyVars req' inner }
+       ; reify_group True earlyTyVars req' inner }
   where
+    (univTyVars, req, exTyVars, prov, argTys, resTy) = patSynSigBndr patsyn
+    lateGroups = psLateBndrGroups patsyn
+    (earlyTyVars, lateTyVars) = splitPatSynUniversals lateGroups univTyVars
+
+    reify_values args body = do
+      tys <- reifyTypes args
+      res <- body
+      pure (foldr (TH.AppT . TH.AppT TH.ArrowT) res tys)
+
+    reify_late bndrs body = body >>= reify_runs False bndrs Nothing
+
+    -- Parentheses distinguish a higher-rank result from late quantifiers.
+    reify_result
+      | not (null argTys), has_visible_forall resTy = TH.ParensT <$> reifyType resTy
+      | otherwise = reifyType resTy
+
+    has_visible_forall ty
+      | Just (_, bndr, rest) <- tcSplitForAllTyVarBinder_maybe ty =
+          isVisibleForAllTyBinder bndr || has_visible_forall rest
+      | Just (_, _, rest) <- tcSplitFunTy_maybe ty = has_visible_forall rest
+      | (_ : _, rest) <- tcSplitPhiTy ty = has_visible_forall rest
+      | otherwise = False
+
     to_invis_bndr (Bndr tv (Invisible spec)) = Just (Bndr tv spec)
     to_invis_bndr (Bndr _  Required)         = Nothing
 
@@ -3177,24 +3200,26 @@ reifyPatSynType (univTyVars, req, exTyVars, prov, argTys, resTy)
       = do { tvbs' <- reifyTyVarBndrs invis
            ; return (TH.ForallT tvbs' cxt body) }
       | otherwise
-      = reify_runs is_univ tvbs cxt body
+      = reify_runs is_univ tvbs (Just cxt) body
 
-    reify_runs :: Bool -> [TyVarBinder] -> TH.Cxt -> TH.Type -> TcM TH.Type
-    reify_runs _ [] cxt body
+    reify_runs :: Bool -> [TyVarBinder] -> Maybe TH.Cxt -> TH.Type -> TcM TH.Type
+    reify_runs _ [] Nothing body = pure body
+    reify_runs _ [] (Just cxt) body
       = return (TH.ForallT [] cxt body)
-    reify_runs is_univ (b : bs) cxt body
+    reify_runs is_univ (b : bs) context body
       | isVisibleForAllTyBinder b
       = let (req_bs, rest) = span isVisibleForAllTyBinder (b : bs)
         in do { tvs'  <- reifyTyVarBndrs [Bndr (binderVar tvb) () | tvb <- req_bs]
-              ; body' <- reify_runs is_univ rest cxt body
+              ; body' <- reify_runs is_univ rest context body
               ; return (TH.ForallVisT tvs' body') }
       | otherwise
       = let (inv_bs, rest) = span (not . isVisibleForAllTyBinder) (b : bs)
             invis = [Bndr tv spec | Bndr tv (Invisible spec) <- inv_bs]
+            cxt = fromMaybe [] context
         in do { tvs' <- reifyTyVarBndrs invis
               ; if null rest && not (is_univ && null cxt)
                 then return (TH.ForallT tvs' cxt body)
-                else do { body' <- reify_runs is_univ rest cxt body
+                else do { body' <- reify_runs is_univ rest context body
                         ; return (TH.ForallT tvs' [] body') } }
 
 reifyKind :: Kind -> TcM TH.Kind
@@ -3391,7 +3416,7 @@ reifyTypeOfThing th_name = do
     AGlobal (AConLike (RealDataCon dc)) ->
       reifyType (idType (dataConWrapId dc))
     AGlobal (AConLike (PatSynCon ps)) ->
-      reifyPatSynType (patSynSigBndr ps)
+      reifyPatSynType ps
     ATcId{tct_id = id} -> liftZonkM (zonkTcType (idType id)) >>= reifyType
     ATyVar _ tctv -> liftZonkM (zonkTcTyVar tctv) >>= reifyType
     ATcTypeLet _ _ kind -> liftZonkM (zonkTcType kind) >>= reifyKind

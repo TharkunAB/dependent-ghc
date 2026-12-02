@@ -4,6 +4,13 @@ include $(TOP)/mk/test.mk
 SHELL = /bin/bash
 
 HC_BASE = '$(TEST_HC)' $(TEST_HC_OPTS) -package-env -
+
+.PHONY: PatSynInterleaved
+PatSynInterleaved:
+	@$(HC_BASE) -v0 -O2 -dcore-lint -dstg-lint -c PatSynInterleavedLib.hs
+	@$(HC_BASE) -v0 -O2 -dcore-lint -dstg-lint -c PatSynInterleaved.hs
+	@$(HC_BASE) -v0 PatSynInterleaved.o PatSynInterleavedLib.o -o patsyn-interleaved
+	@./patsyn-interleaved
 DEPENDENT_BASE_DIR ?= $(patsubst %/,%,$(firstword $(wildcard $(abspath $(TOP)/../../dependent-libraries/dependent-base) $(abspath $(TOP)/../../../dependent-libraries/dependent-base) $(abspath $(TOP)/../../../../dependent-libraries/dependent-base) $(abspath $(TOP)/../../../../../dependent-libraries/dependent-base) $(abspath $(TOP)/../../../../../../dependent-libraries/dependent-base) $(abspath $(TOP)/../../dependent-base/dependent-base) $(abspath $(TOP)/../../../dependent-base/dependent-base) $(abspath $(TOP)/../../../../dependent-base/dependent-base) $(abspath $(TOP)/../../../../../dependent-base/dependent-base) $(abspath $(TOP)/../../../../../../dependent-base/dependent-base) $(abspath $(TOP)/../../dependent-base) $(abspath $(TOP)/../../../dependent-base) $(abspath $(TOP)/../../../../dependent-base) $(abspath $(TOP)/../../../../../dependent-base) $(abspath $(TOP)/../../../../../../dependent-base))))
 DEPENDENT_OBS_EQ_DIR ?= $(firstword $(wildcard $(abspath $(TOP)/../../dependent-plugins/dependent-obs-eq) $(abspath $(TOP)/../../../dependent-plugins/dependent-obs-eq) $(abspath $(TOP)/../../../../dependent-plugins/dependent-obs-eq) $(abspath $(TOP)/../../../../../dependent-plugins/dependent-obs-eq) $(abspath $(TOP)/../../../../../../dependent-plugins/dependent-obs-eq) $(abspath $(TOP)/../../dependent-obs-eq) $(abspath $(TOP)/../../../dependent-obs-eq) $(abspath $(TOP)/../../../../dependent-obs-eq) $(abspath $(TOP)/../../../../../dependent-obs-eq) $(abspath $(TOP)/../../../../../../dependent-obs-eq)))
 

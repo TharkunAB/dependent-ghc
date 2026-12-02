@@ -1774,10 +1774,10 @@ instance Diagnostic TcRnMessage where
       vcat [ text "Pattern synonym" <+> quotes (ppr name)
                <+> text "has unsupported arrow matchability:" <+> ppr ma
            , text "Declaration arrows must reduce to Unmatchable (U)." ]
-    TcRnPatSynInterleavedVisForAll name body_ty -> mkSimpleDecorated $
-      vcat [ text "Visible forall after a term argument is not supported in pattern synonym"
-               <+> quotes (ppr name) <> colon
-           , nest 2 (ppr body_ty) ]
+    TcRnPatSynInterleavedVisForAll name body_ty reason -> mkSimpleDecorated $
+      vcat [ text "Unsupported interleaved forall in pattern synonym" <+> quotes (ppr name)
+           , nest 2 (ppr body_ty)
+           , reason ]
     TcRnPatSynVisForAllNonPrefix name is_rec -> mkSimpleDecorated $
       vcat [ (if is_rec then text "Record" else text "Infix")
                <+> text "pattern synonym" <+> quotes (ppr name)

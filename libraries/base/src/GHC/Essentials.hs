@@ -245,6 +245,7 @@ module GHC.Essentials
     , TH.unidir, TH.implBidir, TH.explBidir
     , TH.prefixPatSyn, TH.recordPatSyn, TH.infixPatSyn
     , forallT, forallVisT, forallMatchT, forEachT, forEachWithT, varT, indexVarT, conT, infixT, tupleT
+    , parensT
     , caseT, typeCaseAlt, letT, lamT
     , unboxedTupleT, unboxedSumT, arrowT, mulArrowT, listT
     , appT, appKindT, sigT, equalityT, litT, promotedT

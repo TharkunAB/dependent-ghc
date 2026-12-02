@@ -945,7 +945,7 @@ depAnalBinds binds_w_dus
 -- written kinds, and pattern-synonym visible forall counts scoped over a
 -- definition.
 type ScopedSignatureBinders =
-  ([Name], [(VisArity, [Name])], Maybe [(VisArity, [Bool])], LocalSignatureKinds, (Int, Int))
+  ([Name], [(VisArity, [Name])], Maybe [(VisArity, [Bool])], LocalSignatureKinds, (Int, Int, [(Int, Int)]))
 
 -- | Record, at each visible argument position, whether each specified
 -- invisible binder in a signature is retained ('True', @foreach (...) .@)
@@ -986,15 +986,15 @@ sigInvisRetainedSlots (L _ (HsSig { sig_bndrs = outer, sig_body = body })) =
 -- | Find erased and invisible retained names that scope over a definition.
 -- See Note [Invisible retained definitions].
 mkScopedSigBndrs :: [LSig GhcRn] -> Name -> ScopedSignatureBinders
-mkScopedSigBndrs sigs = \n -> lookupNameEnv env n `orElse` ([], [], Nothing, [], (0, 0))
+mkScopedSigBndrs sigs = \n -> lookupNameEnv env n `orElse` ([], [], Nothing, [], (0, 0, []))
   where
     env = mkHsSigEnv get_scoped sigs
 
     get_scoped (L _ (ClassOpSig _ _ names sig_ty))
-      = Just (names, (hsScopedTvs sig_ty, [], Just (sigInvisRetainedSlots sig_ty), [], (0, 0)))
+      = Just (names, (hsScopedTvs sig_ty, [], Just (sigInvisRetainedSlots sig_ty), [], (0, 0, [])))
     get_scoped (L _ (TypeSig _ _ names sig_ty@HsWC{hswc_body = sig}))
       = let scoped = hsWcScopedTvs sig_ty
-        in Just (names, (scoped, after_context (hsSigWcType sig_ty), Just (sigInvisRetainedSlots sig), signatureWrittenKinds scoped sig, (0, 0)))
+        in Just (names, (scoped, after_context (hsSigWcType sig_ty), Just (sigInvisRetainedSlots sig), signatureWrittenKinds scoped sig, (0, 0, [])))
     get_scoped (L _ (PatSynSig _ names sig_ty))
       = Just (names, (hsScopedTvs sig_ty, [], Nothing, [], patSynSigVisCounts sig_ty))
     get_scoped _ = Nothing
@@ -1098,7 +1098,7 @@ makeMiniFixityEnv decls = foldlM add_one_sig emptyMiniFixityEnv decls
 *                                                                      *
 ********************************************************************* -}
 
-rnPatSynBind :: (Name -> ([Name], (Int, Int))) -- Signature tyvars and visible forall counts
+rnPatSynBind :: (Name -> ([Name], (Int, Int, [(Int, Int)]))) -- Signature variables and visible binder slots
              -> PatSynBind GhcRn GhcPs
              -> RnM (PatSynBind GhcRn GhcRn, [Name], Uses)
 rnPatSynBind sig_fn bind@(PSB { psb_ext = ann_psb
@@ -1109,8 +1109,8 @@ rnPatSynBind sig_fn bind@(PSB { psb_ext = ann_psb
        -- invariant: no free vars here when it's a FunBind
   = do  { pattern_synonym_ok <- xoptM LangExt.PatternSynonyms
         ; unless pattern_synonym_ok (addErr TcRnIllegalPatternSynonymDecl)
-        ; let (scoped_tvs, (n_vis_univ, n_vis_ex)) = sig_fn name
-              has_vis_foralls = n_vis_univ + n_vis_ex > 0
+        ; let (scoped_tvs, (n_vis_univ, n_vis_ex, late_slots)) = sig_fn name
+              has_vis_foralls = n_vis_univ + n_vis_ex > 0 || not (null late_slots)
 
         ; ((pat', details', invis_arg_set), fvs1) <-
             -- We check the 'RdrName's instead of the 'Name's
@@ -1125,7 +1125,7 @@ rnPatSynBind sig_fn bind@(PSB { psb_ext = ann_psb
                           [ L loc (setRdrNameSpace r varName)
                           | L loc r <- vars
                           , not (is_wild_rdr r) ]
-                      ; let tagged = tag_prefix_args n_vis_univ n_vis_ex 0 vars
+                      ; let tagged = tag_prefix_args n_vis_univ n_vis_ex 0 late_slots vars
                             type_arg_idxs = ap_type_args ann_psb
                       ; forM_ (zip [0 :: Int ..] tagged) $ \(i, (role, lv)) ->
                           when (i `elem` type_arg_idxs && role == LhsTerm) $
@@ -1226,13 +1226,21 @@ rnPatSynBind sig_fn bind@(PSB { psb_ext = ann_psb
     is_wild_rdr :: RdrName -> Bool
     is_wild_rdr r = occNameFS (rdrNameOcc r) == fsLit "_"
 
-    tag_prefix_args :: Int -> Int -> Int -> [LocatedN RdrName] -> [(PatSynLhsArgRole, LocatedN RdrName)]
-    tag_prefix_args _ _ _ [] = []
-    tag_prefix_args n_vis_univ n_vis_ex vis_i (lv : lvs)
-      | isTvOcc (rdrNameOcc (unLoc lv)) = (LhsInvisTy, lv) : tag_prefix_args n_vis_univ n_vis_ex vis_i lvs
-      | vis_i < n_vis_univ              = (LhsVisUniv, lv) : tag_prefix_args n_vis_univ n_vis_ex (vis_i + 1) lvs
-      | vis_i < n_vis_univ + n_vis_ex   = (LhsVisEx,   lv) : tag_prefix_args n_vis_univ n_vis_ex (vis_i + 1) lvs
-      | otherwise                       = (LhsTerm,    lv) : tag_prefix_args n_vis_univ n_vis_ex (vis_i + 1) lvs
+    tag_prefix_args :: Int -> Int -> Int -> [(Int, Int)]
+                    -> [LocatedN RdrName] -> [(PatSynLhsArgRole, LocatedN RdrName)]
+    tag_prefix_args _ _ _ _ [] = []
+    tag_prefix_args n_univ n_ex n_vals slots (lv : lvs)
+      | isTvOcc (rdrNameOcc (unLoc lv))
+      = (LhsInvisTy, lv) : tag_prefix_args n_univ n_ex n_vals slots lvs
+      | n_univ > 0
+      = (LhsVisUniv, lv) : tag_prefix_args (n_univ - 1) n_ex n_vals slots lvs
+      | n_ex > 0
+      = (LhsVisEx, lv) : tag_prefix_args 0 (n_ex - 1) n_vals slots lvs
+      | (pos, count) : rest <- slots, pos == n_vals
+      = (LhsVisUniv, lv) : tag_prefix_args 0 0 n_vals
+          (if count == 1 then rest else (pos, count - 1) : rest) lvs
+      | otherwise
+      = (LhsTerm, lv) : tag_prefix_args 0 0 (n_vals + 1) slots lvs
 
     newLocLocalBndrRn :: LocatedN RdrName -> RnM (LocatedN Name)
     newLocLocalBndrRn lv = do { n <- newLocalBndrRn lv; return (L (getLoc lv) n) }

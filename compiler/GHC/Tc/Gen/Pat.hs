@@ -2418,7 +2418,7 @@ tcPatSynPat (L con_span con_name) pat_syn pat_ty penv arg_pats thing_inside
 
         ; checkManyPattern PatternSynonymReason nlWildPatName pat_ty
 
-        ; (univ_ty_args, ex_ty_args, val_arg_pats, _) <- splitConTyArgs con_like arg_pats
+        ; (univ_ty_args, ex_ty_args, val_arg_pats, late_ty_args) <- splitConTyArgs con_like arg_pats
 
         ; wrap <- tcSubTypePat_GenSigCtxt penv (scaledThing pat_ty) ty'
 
@@ -2457,8 +2457,14 @@ tcPatSynPat (L con_span con_name) pat_syn pat_ty penv arg_pats thing_inside
                 tcConTyArgs tenv penv univ_ty_args                             $
                 checkConstraints (getSkolemInfo skol_info) ex_tvs' prov_dicts' $
                 tcConTyArgs tenv penv ex_ty_args                               $
-                tcConValArgs con_like arg_tys_scaled penv val_arg_pats         $
-                thing_inside
+                case psLateBndrGroups pat_syn of
+                  [] -> tcConValArgs con_like arg_tys_scaled penv val_arg_pats thing_inside
+                  groups -> do
+                    let ordered = concatMap (\(n, m) -> [ConValueArgs n, ConTypeArgs m]) groups
+                          ++ [ConValueArgs (length arg_tys_scaled - sum (map fst groups))]
+                    (pats, _, result) <- tcOrderedConArgs con_like penv tenv
+                      (getSkolemInfo skol_info) ordered arg_tys_scaled val_arg_pats late_ty_args [] thing_inside
+                    pure (pats, result)
         ; traceTc "checkConstraints }" (ppr ev_binds)
 
         ; let res_pat = ConPat { pat_con   = L con_span $ PatSynCon pat_syn
@@ -2982,6 +2988,12 @@ zipConPatsBndrs con_like pats
   , (early, late@(_ : _)) <- dataConUserTyVarGroups con
   = do { (early_pairs, remaining) <- zipPatsBndrs pats early
        ; let groups = fromMaybe [(dataConSourceArity con, length late)] (dataConInteriorForAll con)
+       ; (value_pats, later_pairs) <- zip_groups remaining late groups
+       ; return (early_pairs, value_pats, later_pairs) }
+  | PatSynCon ps <- con_like
+  , groups@(_ : _) <- psLateBndrGroups ps
+  , let (early, late) = splitPatSynUniversals groups (patSynUnivTyVarBinders ps)
+  = do { (early_pairs, remaining) <- zipPatsBndrs pats (early ++ patSynExTyVarBinders ps)
        ; (value_pats, later_pairs) <- zip_groups remaining late groups
        ; return (early_pairs, value_pats, later_pairs) }
   | otherwise

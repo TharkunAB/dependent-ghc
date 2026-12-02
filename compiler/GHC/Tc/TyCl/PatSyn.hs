@@ -53,6 +53,7 @@ import GHC.Types.Name.Reader
 import GHC.Types.Name.Set
 import GHC.Types.SrcLoc
 import GHC.Core.PatSyn
+import GHC.Core.TyCo.FVs (injectiveVarsOfType)
 import GHC.Utils.Panic
 import GHC.Utils.Outputable
 import GHC.Data.FastString
@@ -201,6 +202,7 @@ tcInferPatSynDecl (PSB { psb_ext = ext, psb_id = lname@(L _ name), psb_args = de
        ; traceTc "tcInferPatSynDecl }" $ (ppr name $$ ppr ex_tvs)
        ; rec_fields <- lookupConstructorFields $ noUserRdr name
        ; tc_patsyn_finish lname dir is_infix lpat' prag_fn
+                          []
                           (mkTyVarBinders Inferred univ_tvs
                             , req_theta,  ev_binds, req_dicts)
                           (mkTyVarBinders Inferred ex_tvs
@@ -401,6 +403,7 @@ tcCheckPatSynDecl psb@PSB{ psb_ext = ext, psb_id = lname@(L _ name), psb_args = 
                   PatSig{ patsig_implicit_bndrs = implicit_bndrs
                         , patsig_univ_bndrs = explicit_univ_bndrs, patsig_req  = req_theta
                         , patsig_ex_bndrs   = explicit_ex_bndrs,   patsig_prov = prov_theta
+                        , patsig_late_bndrs = late_bndrs
                         , patsig_body_ty    = sig_body_ty }
                   prag_fn
   = do { traceTc "tcCheckPatSynDecl" $
@@ -416,7 +419,9 @@ tcCheckPatSynDecl psb@PSB{ psb_ext = ext, psb_id = lname@(L _ name), psb_args = 
                         _         -> False
              n_vis_univ = count isVisibleForAllTyBinder explicit_univ_bndrs
              n_vis_ex   = count isVisibleForAllTyBinder explicit_ex_bndrs
-             n_vis_ty   = n_vis_univ + n_vis_ex
+             late_tvs   = concatMap snd late_bndrs
+             n_vis_ty   = n_vis_univ + n_vis_ex + count isVisibleForAllTyBinder late_tvs
+             late_groups = [(n, length tvs) | (n, tvs) <- late_bndrs]
 
        -- See Note [Visible forall in pattern synonyms]
        ; when (n_vis_ty > 0) $ do
@@ -425,8 +430,10 @@ tcCheckPatSynDecl psb@PSB{ psb_ext = ext, psb_id = lname@(L _ name), psb_args = 
            ; checkTc (length vis_arg_names >= n_vis_ty) $
                TcRnPatSynMissingVisTyArg name n_vis_ty (length vis_arg_names) }
 
-       ; let (vis_univ_names, rest_names) = splitAt n_vis_univ vis_arg_names
-             (vis_ex_names,   arg_names)  = splitAt n_vis_ex   rest_names
+       ; let (early_univ_names, rest_names) = splitAt n_vis_univ vis_arg_names
+             (vis_ex_names, tail_names)    = splitAt n_vis_ex rest_names
+       ; (late_univ_names, arg_names) <- split_late_names late_bndrs tail_names
+       ; let vis_univ_names = early_univ_names ++ late_univ_names
              decl_arity = length arg_names
 
        ; (mas, arg_tys, pat_ty) <- case tcSplitFunTysN decl_arity sig_body_ty of
@@ -450,11 +457,20 @@ tcCheckPatSynDecl psb@PSB{ psb_ext = ext, psb_id = lname@(L _ name), psb_args = 
        ; let bad_tvs = filter (`elemVarSet` tyCoVarsOfType pat_ty) $ binderVars explicit_ex_bndrs
        ; checkTc (null bad_tvs) $ TcRnPatSynExistentialInResult name pat_ty bad_tvs
 
+       ; let determined = injectiveVarsOfType False pat_ty
+             ex_set = mkVarSet (binderVars explicit_ex_bndrs)
+             ambiguous = [ tv | tv <- binderVars late_tvs
+                              , not (tv `elemVarSet` determined)
+                                || not (isEmptyVarSet (tyCoVarsOfType (tyVarKind tv) `intersectVarSet` ex_set)) ]
+       ; checkTc (null ambiguous) $ TcRnPatSynInterleavedVisForAll name sig_body_ty $
+           text "The result must determine these late binders without existential variables:"
+             <+> pprWithCommas ppr ambiguous
+
          -- See Note [The pattern-synonym signature splitting rule] in GHC.Tc.Gen.Sig
        ; let univ_fvs = closeOverKinds $
-                        (tyCoVarsOfTypes (pat_ty : req_theta) `extendVarSetList` (binderVars explicit_univ_bndrs))
+                        (tyCoVarsOfTypes (pat_ty : req_theta) `extendVarSetList` binderVars (explicit_univ_bndrs ++ late_tvs))
              (extra_univ, extra_ex) = partition ((`elemVarSet` univ_fvs) . binderVar) implicit_bndrs
-             univ_bndrs = tyVarSpecToBinders extra_univ ++ explicit_univ_bndrs
+             univ_bndrs = tyVarSpecToBinders extra_univ ++ explicit_univ_bndrs ++ late_tvs
              ex_bndrs   = tyVarSpecToBinders extra_ex   ++ explicit_ex_bndrs
              univ_tvs   = binderVars univ_bndrs
              ex_tvs     = binderVars ex_bndrs
@@ -477,7 +493,7 @@ tcCheckPatSynDecl psb@PSB{ psb_ext = ext, psb_id = lname@(L _ name), psb_args = 
        ; (skol_subst, skol_ex_bndrs)    <- skolemiseTvBndrsX skol_info skol_subst0   ex_bndrs
        ; let skol_univ_tvs           = binderVars skol_univ_bndrs
              skol_ex_tvs             = binderVars skol_ex_bndrs
-             skol_explicit_univ_bndrs = drop (length extra_univ) skol_univ_bndrs
+             skol_explicit_univ_bndrs = take (length explicit_univ_bndrs) (drop (length extra_univ) skol_univ_bndrs)
              skol_vis_univ_tvs       = [tv | Bndr tv vis <- skol_univ_bndrs, isVisibleForAllTyFlag vis]
              skol_req_theta          = substTheta skol_subst0 req_theta
              skol_prov_theta         = substTheta skol_subst  prov_theta
@@ -540,11 +556,23 @@ tcCheckPatSynDecl psb@PSB{ psb_ext = ext, psb_id = lname@(L _ name), psb_args = 
 
        ; rec_fields <- lookupConstructorFields $ noUserRdr name
        ; tc_patsyn_finish lname dir is_infix lpat' prag_fn
+                          late_groups
                           (skol_univ_bndrs, skol_req_theta, ev_binds, req_dicts)
                           (skol_ex_bndrs, mkTyVarTys ex_tvs', skol_prov_theta, prov_dicts)
                           (args', skol_arg_tys)
                           skol_pat_ty rec_fields }
   where
+    split_late_names [] ns = pure ([], ns)
+    split_late_names ((n, group) : later) ns
+      | (values, rest) <- splitAt n ns
+      , let required = count isVisibleForAllTyBinder group
+      , (types, suffix) <- splitAt required rest
+      , length values == n, length types == required = do
+          (type_names, value_names) <- split_late_names later suffix
+          pure (types ++ type_names, values ++ value_names)
+      | otherwise = failWithTc $ TcRnPatSynInterleavedVisForAll name sig_body_ty $
+          text "The left-hand side must include every argument before and at a late binder group."
+
     -- Match invisible universal @a binders on the LHS against specified
     -- invisible universal binders in signature order.
     match_univ_lhs :: (Name -> Bool) -> [Name] -> [TcTyVarBinder] -> TcM [(Name, TcTyVar)]
@@ -633,11 +661,13 @@ skolemiseTvBndrsX skol_info orig_subst tvs
 A pattern synonym signature can use visible `forall a ->` binders in both its
 universal quantifier group and its existential quantifier group. Each group
 can mix invisible binders (`forall a.`) and visible binders (`forall a ->`).
-Visible binders after a term argument are rejected in `GHC.Tc.Gen.Sig`.
+It can also place binders after value arguments. The result must determine
+each late binder. A late binder's kind must be in scope for the universals.
+GHC.Tc.Gen.Sig removes the late groups from the value spine and records their
+positions. The two leading contexts keep their existing interpretation.
 
 The left-hand side of a pattern synonym with visible binders must use prefix
-syntax and list one parameter per visible universal binder, followed by one
-parameter per visible existential binder, followed by the term parameters:
+syntax and list the visible type and value parameters in signature order:
 
   pattern P :: forall a -> a -> T a
   pattern P a y = MkT a y
@@ -662,6 +692,11 @@ In Core, the matcher keeps all binders invisible (`Specified`), because only
 the type checker constructs matcher calls. The builder carries the user-visible
 type with `Required` binders and is checked via `tcPolyCheck`, which inserts
 the Core visibility casts automatically.
+The matcher quantifies over the late binders with its other universals, since
+the scrutinee determines them. Each entry in psLateBndrGroups gives the number
+of value arguments since the previous group, then the number of binders at
+that position. Match type and value patterns in the recorded order. The
+builder, interface and reified signature also use these positions.
 
 Note [Skolemising when checking a pattern synonym]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -830,6 +865,7 @@ tc_patsyn_finish :: LocatedN Name   -- ^ PatSyn Name
                  -> Bool              -- ^ Whether infix
                  -> LPat GhcTc        -- ^ Pattern of the PatSyn
                  -> TcPragEnv
+                 -> [(Int, Int)]     -- ^ Value and universal binder counts per suffix group
                  -> ([TcTyVarBinder], [PredType], TcEvBinds, [EvVar])
                  -> ([TcTyVarBinder], [TcType], [PredType], [EvTerm])
                  -> ([LHsExpr GhcTc], [TcTypeFRR])
@@ -840,7 +876,7 @@ tc_patsyn_finish :: LocatedN Name   -- ^ PatSyn Name
                  -> [FieldLabel]      -- ^ Selector names
                  -- ^ Whether fields, empty if not record PatSyn
                  -> TcM (LHsBinds GhcTc, TcGblEnv)
-tc_patsyn_finish lname dir is_infix lpat' prag_fn
+tc_patsyn_finish lname dir is_infix lpat' prag_fn late_groups
                  (univ_tvs, req_theta, req_ev_binds, req_dicts)
                  (ex_tvs,   ex_tys,    prov_theta,   prov_dicts)
                  (args, arg_tys)
@@ -888,12 +924,13 @@ tc_patsyn_finish lname dir is_infix lpat' prag_fn
 
        -- Make the 'builder'
        ; builder <- mkPatSynBuilder dir lname
+                                    late_groups
                                     univ_tvs req_theta
                                     ex_tvs   prov_theta
                                     arg_tys pat_ty
 
        -- Make the PatSyn itself
-       ; let patSyn = mkPatSyn (unLoc lname) is_infix
+       ; let patSyn = mkPatSyn (unLoc lname) is_infix late_groups
                         (univ_tvs, req_theta)
                         (ex_tvs, prov_theta)
                         arg_tys
@@ -1078,11 +1115,12 @@ isUnidirectional ExplicitBidirectional{} = False
 -}
 
 mkPatSynBuilder :: HsPatSynDir a -> LocatedN Name
+                -> [(Int, Int)]
                 -> [TyVarBinder] -> ThetaType
                 -> [TyVarBinder] -> ThetaType
                 -> [Type] -> Type
                 -> TcM PatSynBuilder
-mkPatSynBuilder dir (L _ name)
+mkPatSynBuilder dir (L _ name) late_groups
                   univ_bndrs req_theta ex_bndrs prov_theta
                   arg_tys pat_ty
   | isUnidirectional dir
@@ -1090,17 +1128,17 @@ mkPatSynBuilder dir (L _ name)
   | otherwise
   = do { builder_name <- newImplicitBinder name mkBuilderOcc
        ; let theta          = req_theta ++ prov_theta
+             (early_bndrs, late_bndrs) = splitPatSynUniversals late_groups univ_bndrs
              need_dummy_arg = null arg_tys && null theta && not (definitelyLiftedType pat_ty)
                -- At this point, the representation of 'pat_ty' might still be unknown (see T26465c),
                -- so use a conservative test that handles an unknown representation.
                -- Ideally, we'd defer making the builder until the representation is settled,
                -- but that would be a lot more work.
              builder_sigma  = add_void need_dummy_arg $
-                              mkForAllTys [(unmatchableDataConTy,b) | b <- univ_bndrs] $
+                              mkForAllTys [(unmatchableDataConTy,b) | b <- early_bndrs] $
                               mkForAllTys [(unmatchableDataConTy,b) | b <- ex_bndrs] $
                               mkPhiTy theta $
-                              mkVisFunTysManyU arg_tys $
-                              pat_ty
+                              mkPatSynArgType late_groups arg_tys late_bndrs pat_ty
 
        ; return (Just (builder_name, builder_sigma, need_dummy_arg)) }
 

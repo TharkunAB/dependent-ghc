@@ -718,6 +718,7 @@ rnIfaceDecl = \case
     , ifPatTy        = pat_ty0
     , ifPatIsInfix   = is_infix
     , ifFieldLabels  = field_labels
+    , ifPatLateBndrGroups = late_groups
     } -> do
     let rnPat (n, b) = (,) <$> rnIfaceGlobal n <*> pure b
     name           <- rnIfaceGlobal name0
@@ -742,6 +743,7 @@ rnIfaceDecl = \case
         , ifPatTy        = pat_ty
         , ifPatIsInfix   = is_infix
         , ifFieldLabels  = field_labels
+        , ifPatLateBndrGroups = late_groups
         }
 
 rnIfaceClassBody :: Rename IfaceClassBody
