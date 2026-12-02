@@ -396,7 +396,9 @@ test('TotalityWellFoundedAccFail', normal, compile_fail, ['-Werror=non-total'])
 test('TotalityHoRecSoundnessFail', normal, compile_fail, [''])
 test('TotalityPragmasFail', normal, compile_fail, [''])
 test('TotalityPartialCallerFail', normal, compile_fail, ['-Werror=non-total'])
-test('TotalityInstancesFail', normal, compile_fail, ['-Werror=non-total'])
+test('TotalityInstancesFail',
+     [extra_files(['TotalityInstancesFailUnchecked.hs'])],
+     multimod_compile_fail, ['TotalityInstancesFail', '-v0'])
 test('TotalityDependentMatchFail', normal, compile_fail, ['-Werror=non-total'])
 test('CheckZappedRednFail', normal, compile_fail, ['-O0 -dcore-lint'])
 test('RetainedAppBracesParseFail', normal, compile_fail, [''])

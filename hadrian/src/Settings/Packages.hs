@@ -53,6 +53,15 @@ packageArgs = do
           builder (Ghc CompileHs) ? notM (inputs ["**/GHC/Exists.hs", "**/GHC/Sigma.hs"]) ?
           arg "-fwrite-if-simplified-core"
 
+        -------------------------- boot totality ---------------------------
+        -- Write totality verdicts into the interfaces of ghc-internal and
+        -- base so standard Prelude functions and instances (such as ($), id,
+        -- (.), const, not, and Num Int) carry verified totality verdicts.
+        -- Never pass this to stage0 because the bootstrap compiler does not
+        -- recognize -fwrite-totality.
+        , notStage0 ? packageOneOf [ghcInternal, base] ?
+          builder (Ghc CompileHs) ? arg "-fwrite-totality"
+
         --------------------------------- base ---------------------------------
         , package base ? mconcat
           [ -- This fixes the 'unknown symbol stat' issue.

@@ -12,7 +12,7 @@ callsDivergentHelper: unknown (calls ‘divergentHelper’, which is not total (
 loop: unknown (recursion does not decrease: ‘loop’ -> ‘loop’ at 77:10)
 apply: total
 headOnly: unknown (missing cases: [])
-revExternal: unknown (calls ‘Prelude.reverse’ (module ‘GHC.Internal.List’ has no totality information) at 89:18)
+revExternal: total
 evenN: total
 oddN: total
 main: unknown (calls ‘ok’, which is not total (calls ‘headOnly’, which is not total) at 114:8)
