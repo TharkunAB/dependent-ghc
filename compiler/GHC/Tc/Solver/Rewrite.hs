@@ -46,6 +46,7 @@ import GHC.Core.Reduction
 import GHC.Types.Name ( Name, SourceProofRule, nameOccName, sourceTableTermOcc )
 import GHC.Types.Id ( idName, idType )
 import GHC.Types.Unique.FM
+import GHC.Types.Unique.Set ( nonDetEltsUniqSet )
 import GHC.Types.Var
 import GHC.Types.Var.Set
 import GHC.Types.Var.Env
