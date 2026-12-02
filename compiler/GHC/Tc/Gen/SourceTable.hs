@@ -398,7 +398,16 @@ tcLookupSourceTableIdAt first actual0 = do
             build_use <- if finalCoreMapperOwner fun && isFinalSourceListTable table
               then fmap (\b -> [(b, Nothing)]) <$> lookupBootModuleIdMaybe gHC_INTERNAL_BASE (mkVarOcc "build")
               else pure Nothing
-            recordSourceUses ((fun, first) : [(v, Nothing) | v <- callees] ++ fromMaybe [] build_use)
+            let is_early_closure = maybe False (isJust . stripPrefix "D:early:" . occNameString . nameOccName . coAxiomName)
+                                         (closedFamilyTyConCoAxiom_maybe table)
+                direct_aliases = case idDetails fun of
+                  CheckedClosureSourceTableId _ _ hs | not is_early_closure -> mkNameSet hs
+                  _ -> emptyNameSet
+                callee_first v
+                  | idName v `elemNameSet` direct_aliases
+                  , varType v `eqType` varType fun = first
+                  | otherwise = Nothing
+            recordSourceUses ((fun, first) : [(v, callee_first v) | v <- callees] ++ fromMaybe [] build_use)
             forM_ (fun : callees) $ \owner ->
               when (nameModule_maybe (idName owner) == Just (tcg_semantic_mod env)) (keepAlive (idName owner))
             recordSourceTableUse env (tyConName table)
