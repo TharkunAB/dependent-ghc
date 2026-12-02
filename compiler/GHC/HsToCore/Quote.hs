@@ -1767,7 +1767,10 @@ repRetainedTelescope tyki vis
         [modifier] -> quoteArrowModifier True modifier >>= either (repLTy KindLevel)
           (const (notHandled $ ThUnexpectedModifier mods))
         _ -> notHandled $ ThUnexpectedModifier mods
-      MkC spec' <- repMaybe specificityTyConOcc rep_flag specificity
+      -- Read TH.Specificity from specifiedSpec so GHC.KnownKeys does not need
+      -- a separate Specificity TyCon export.
+      spec_ty <- idType <$> lift (dsLookupKnownOccId specifiedSpecName)
+      MkC spec' <- repMaybeT spec_ty rep_flag specificity
       repRetainedBinder name domain $ \(MkC name') (MkC domain') -> do
         MkC body' <- repRetainedTelescope tyki vis rest body
         rep2 forEachWithTName [spec', name', mult', domain', body']

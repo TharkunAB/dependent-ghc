@@ -344,10 +344,9 @@ plainBndrTVName  = mkVarOcc "plainBndrTV"
 kindedBndrTVName = mkVarOcc "kindedBndrTV"
 
 -- data Specificity = ...
-specifiedSpecName, inferredSpecName, specificityTyConOcc :: KnownOcc
+specifiedSpecName, inferredSpecName :: KnownOcc
 specifiedSpecName = mkVarOcc "specifiedSpec"
 inferredSpecName  = mkVarOcc "inferredSpec"
-specificityTyConOcc = mkTcOcc "Specificity"
 
 -- data BndrVis = ...
 bndrReqName, bndrInvisName :: KnownOcc
