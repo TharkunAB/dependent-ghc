@@ -182,6 +182,7 @@ import GHC.Builtin.WiredIn.Prim
 import Language.Haskell.Syntax.Text (unpackHText)
 
 import GHC.Types.Literal (litValue, mkLitIntWrap, mkLitWordWrap)
+import GHC.Types.Literal.Floating (LitFloatingType(..), litFloatingToHostDouble, litFloatingToHostFloat)
 import GHC.Platform (platformInIntRange)
 import GHC.Float (castDoubleToWord64, castFloatToWord32)
 import GHC.Types.Id ( idName, isClassOpId_maybe, isRecordSelector, mkLocalId, mkSysLocalM, setInlinePragma, sourceTableId_maybe, sourceTableKeepsExecutable )
@@ -3213,25 +3214,25 @@ tc_hs_lit_ty mode rn_ty lit exp_kind
     prim_lit (HsWordPrim _ n) =
       Just (\platform -> WordPrimTyLit (litValue (mkLitWordWrap platform n)), wordPrimTy)
     prim_lit (HsFloatPrim _ fl) =
-      let bits = castFloatToWord32 (fromRational (rationalFromFractionalLit fl))
+      let bits = castFloatToWord32 (litFloatingToHostFloat (litFloatingFromFractionalLit LitFloat fl))
       in Just (\_ -> FloatPrimTyLit bits, floatPrimTy)
     prim_lit (HsDoublePrim _ fl) =
-      let bits = castDoubleToWord64 (fromRational (rationalFromFractionalLit fl))
+      let bits = castDoubleToWord64 (litFloatingToHostDouble (litFloatingFromFractionalLit LitDouble fl))
       in Just (\_ -> DoublePrimTyLit bits, doublePrimTy)
     prim_lit _ = Nothing
 
 -- | Elaborate a fractional literal at kind Float when expected, or Double
 -- otherwise (including unconstrained kind metavariables such as @Proxy 2.5@).
+-- Uses 'litFloatingFromFractionalLit' so negative zero (@-0.0@) keeps its sign bit.
 tcBoxedFractional :: ExpKind -> FractionalLit GhcRn -> TcM (Type, Kind)
 tcBoxedFractional exp_kind fl = do
-  let r = rationalFromFractionalLit fl
   is_float <- case exp_kind of
     Check expected -> (`tcEqType` floatTy) <$> liftZonkM (zonkTcType expected)
     Infer _        -> pure False
   if is_float
-    then let bits = castFloatToWord32 (fromRational r)
+    then let bits = castFloatToWord32 (litFloatingToHostFloat (litFloatingFromFractionalLit LitFloat fl))
          in pure (mkPromotedDataConApp floatDataCon [LitTy (FloatPrimTyLit bits)], floatTy)
-    else let bits = castDoubleToWord64 (fromRational r)
+    else let bits = castDoubleToWord64 (litFloatingToHostDouble (litFloatingFromFractionalLit LitDouble fl))
          in pure (mkPromotedDataConApp doubleDataCon [LitTy (DoublePrimTyLit bits)], doubleTy)
 
 -- | Whether a string literal at this expected kind is a promoted list of

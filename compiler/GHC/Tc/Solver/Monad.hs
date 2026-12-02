@@ -2576,7 +2576,7 @@ matchCertifiedFromNatural tycon args@[target, lit_ty]
                     | otherwise = Nothing
             ; case mb_builtin of
                 Just rhs_ty ->
-                  return (flip mkReduction rhs_ty <$> proveFromNaturalNum lhs_ty rhs_ty)
+                  return (flip mkReduction rhs_ty <$> proveFromNaturalNum platform lhs_ty rhs_ty)
                 Nothing ->
                   do { let num_mod = mkGhcInternalModule (fsLit "GHC.Internal.Num")
                      ; from_int <- lookupOrig num_mod fromIntegerClassOpOcc
@@ -2598,7 +2598,7 @@ matchCertifiedFromNatural tycon args@[target, lit_ty]
                                                         | otherwise
                                                         = mkTyConApp (promoteDataCon succ_con)
                                                             [mkTyConApp tycon [target, mkNumLitTy (k - 1)]]
-                                                ; return (flip mkReduction rhs_ty <$> proveFromNaturalNum lhs_ty rhs_ty) }
+                                                ; return (flip mkReduction rhs_ty <$> proveFromNaturalNum platform lhs_ty rhs_ty) }
                                            Nothing -> return Nothing }
                                   _ -> return Nothing } } } }
 matchCertifiedFromNatural _ _ = return Nothing

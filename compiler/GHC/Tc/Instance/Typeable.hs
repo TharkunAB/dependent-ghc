@@ -648,7 +648,8 @@ tyConIsTypeable tc
   = return False
   | otherwise
   = do { prefix_ok <- allM matchable_bndr bndrs
-       ; if prefix_ok then kindIsTypeable body else return False }
+       ; let lifted_bndrs = all (\(_, Bndr tv _) -> isLiftedTypeKind (typeKind (varType tv))) bndrs
+       ; if prefix_ok && lifted_bndrs then kindIsTypeable body else return False }
   where
     (bndrs, body) = splitForAllForAllTyBinders (tyConKind tc)
 

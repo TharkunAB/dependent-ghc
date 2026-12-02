@@ -447,3 +447,5 @@ test('UnpackEqRetained', [only_ways(['normal'])], compile, ['-O1 -dcore-lint'])
 test('UnpackEqRetainedO2',
      [only_ways(['normal']), extra_files(['UnpackEqRetained.hs'])],
      multimod_compile, ['UnpackEqRetained', '-v0 -O2 -dcore-lint'])
+test('DependentNestedPolyRetainedCall', [only_ways(['normal'])], compile, ['-O2 -dcore-lint'])
+test('DependentNegZeroLiterals', [only_ways(['normal'])], compile, ['-O2 -dcore-lint'])

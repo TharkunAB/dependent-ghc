@@ -65,6 +65,7 @@ import GHC.Core.TyCo.FVs
 import GHC.Core.TyCo.Ppr
 import GHC.Core.TyCon as TyCon
 import GHC.Core.Coercion.Axiom
+import GHC.Builtin.CoercionRules ( fromNaturalNumName, validFromNaturalNumStepWithPlatform )
 import GHC.Core.FamInstEnv( compatibleBranches )
 import GHC.Core.Unify
 import GHC.Core.Opt.Arity    ( typeArity, exprIsDeadEnd )
@@ -3484,7 +3485,15 @@ lintCoercion this_co@(AxiomCo ax cos)
                   [pr] -> isJust (bifinj_proves bif pr)
                   _    -> False)
                bad_bif
-    lint_ax (BuiltInRule _ _ _ proves) prs
+    lint_ax (BuiltInRule name _ _ proves) prs
+      -- See Note [Platform-exact FromNaturalNum axiom] in GHC.Builtin.CoercionRules.
+      | name == fromNaturalNumName
+      = do { platform <- getPlatform
+           ; checkL (case prs of
+                       [Pair lhs _, Pair rhs _] ->
+                         validFromNaturalNumStepWithPlatform platform lhs rhs
+                       _ -> False) bad_bif }
+      | otherwise
       = checkL (isJust (proves prs)) bad_bif
     lint_ax (UnbranchedAxiom ax) prs
       = lintBranch this_co (coAxiomTyCon ax) (coAxiomSingleBranch ax) prs
