@@ -2299,20 +2299,33 @@ tcIfaceType = go
                  , not (null (dataConRepArgBinders con)) || indexed ->
                    check_iface_retained_args (ppr tc) (tyConKind tc') tks'
                  | isJust (tyConDataFamCoercion_maybe (dataConTyCon con))
-                 , let (tys, fields) = splitAt (length (dataConUserTyVars con)) tks'
+                 , let rest_args = fromMaybe tks' (stripPromotedDataConMatchabilityArgs con tks')
+                       (tys, fields) = splitAt (length (dataConUserTyVars con)) rest_args
                  , any has_id fields ->
-                 do { checkAcyclicIfaceTypes (ppr tc) tks'
-                    ; unless (isJust (nativeFamilyPromotedCon_maybe con tys fields)) $
-                        failIfM (text "Invalid retained data family constructor fields in interface:"
-                                 <+> ppr tc) }
-                 | let (tys, fields) = splitAt (length (dataConUnivTyVars con)) tks'
+                 if length fields < dataConSourceArity con
+                 then do { check_iface_retained_args (ppr tc) (tyConKind tc') tks'
+                         ; unless (all (\f -> not (has_id f) || isNativeOpaqueValueType (typeKind f)) fields) $
+                             failIfM (text "Invalid retained data family constructor fields in interface:"
+                                      <+> ppr tc) }
+                 else do { checkAcyclicIfaceTypes (ppr tc) tks'
+                         ; unless (isJust (nativeFamilyPromotedCon_maybe con tys fields)) $
+                             failIfM (text "Invalid retained data family constructor fields in interface:"
+                                      <+> ppr tc) }
+                 | let rest_args = fromMaybe tks' (stripPromotedDataConMatchabilityArgs con tks')
+                       (tys, fields) = splitAt (length (dataConUnivTyVars con)) rest_args
                  , any has_id fields ->
-                 do { checkAcyclicIfaceTypes (ppr tc) tks'
-                    ; let valid = isJust (nativeIndexDataConTyArgs (mkTyConApp (dataConTyCon con) tys) con)
-                               && nativeIndexArgKinds con tys fields
-                    ; unless valid $
-                        failIfM (text "Invalid retained constructor fields in interface:"
-                                 <+> ppr tc) }
+                 -- See Note [Unsaturated promoted constructors in interfaces].
+                 if length fields < dataConSourceArity con
+                 then do { check_iface_retained_args (ppr tc) (tyConKind tc') tks'
+                         ; unless (all (\f -> not (has_id f) || isNativeOpaqueValueType (typeKind f)) fields) $
+                             failIfM (text "Invalid retained constructor fields in interface:"
+                                      <+> ppr tc) }
+                 else do { checkAcyclicIfaceTypes (ppr tc) tks'
+                         ; let valid = isJust (nativeIndexDataConTyArgs (mkTyConApp (dataConTyCon con) tys) con)
+                                    && nativeIndexArgKinds con tys fields
+                         ; unless valid $
+                             failIfM (text "Invalid retained constructor fields in interface:"
+                                      <+> ppr tc) }
                _ | any (call_operand False) args ->
                      check_call_arg_kinds (ppr tc) (tyConKind tc') tks'
                _ -> return ()
@@ -2403,6 +2416,7 @@ tcIfaceType = go
     -- append arguments using AppTy. Both forms use the promoted telescope.
     -- Stop at the end of the supplied arguments, so valid prefixes remain
     -- valid. Each preceding argument determines the next dependent kind.
+    -- See Note [Unsaturated promoted constructors in interfaces].
     check_iface_retained_args name = check_iface_arg_kinds name
       (text "Invalid retained constructor fields in interface:" <+> name)
     check_iface_arg_kinds name diagnostic kind args
@@ -2419,6 +2433,21 @@ tcIfaceType = go
             else Just (text "Expected argument kind:" <+> ppr expected
                        $$ text "Actual argument kind:" <+> ppr actual)
           | otherwise = Just (text "The type has no binder for this argument.")
+
+{- Note [Unsaturated promoted constructors in interfaces]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+An exported unfolding can pass a partially applied promoted data constructor
+that mentions a retained binder (for example @'Node t@ of kind @Nat -> T@
+when @Node :: Nat -> Nat -> T@).
+
+When all fields are supplied, validate the saturated application with
+'nativeIndexDataConTyArgs' and 'nativeIndexArgKinds' (or
+'nativeFamilyPromotedCon_maybe' for data families). When fewer fields than
+'dataConSourceArity' are supplied, validate the argument prefix against the
+promoted constructor's kind with 'check_iface_retained_args' and check that
+every field containing a runtime identifier has a valid native opaque value
+domain. Over-applied or ill-kinded applications remain rejected.
+-}
 
 -- | Check a forall annotation before its binder enters scope.
 -- See Note [Forall interface metadata] in GHC.Iface.Type.
