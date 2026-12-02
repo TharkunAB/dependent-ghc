@@ -214,7 +214,7 @@ specUnfolding opts spec_bndrs spec_app rule_lhs_args
       -- to
       --       \sbs. MkD ((\obs. <op1>) spec_args) ... ditto <opn>
   where
-    spec_arg arg = simpleOptExpr opts $
+    spec_arg arg = simpleOptUnfolding opts $
                    spec_app (mkLams old_bndrs arg)
                    -- The beta-redexes created by spec_app will be
                    -- simplified away by simplOptExpr

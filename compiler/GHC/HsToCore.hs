@@ -52,8 +52,9 @@ import GHC.Core.Type
 import GHC.Core.TyCo.Compare( eqType )
 import GHC.Core.TyCon       ( tyConDataCons )
 import GHC.Core
+import GHC.Core.Dependent ( hasExistentialExpr, hasNativeDependentExpr )
 import GHC.Core.FVs       ( exprsSomeFreeVarsList, exprFreeVars )
-import GHC.Core.SimpleOpt ( simpleOptExpr )
+import GHC.Core.SimpleOpt ( simpleOptExpr, simpleOptNativeExpr )
 import GHC.Core.Utils
 import GHC.Core.Unfold.Make
 import GHC.Core.Coercion
@@ -471,7 +472,13 @@ dsRule (L loc (HsRule { rd_name = name
                 -- because they don't show up in the bindings until just before code gen
               fn_name   = idName fn_id
               simpl_opts = initSimpleOpts dflags
-              final_rhs = simpleOptExpr simpl_opts rhs''    -- De-crap it
+              final_rhs
+                -- See Note [Pattern-match checking on native dependent expressions]
+                -- in GHC.HsToCore.Pmc.Solver.
+                | hasNativeDependentExpr rhs'' || hasExistentialExpr rhs''
+                = simpleOptNativeExpr rhs''
+                | otherwise
+                = simpleOptExpr simpl_opts rhs''    -- De-crap it
               rule_name = mkFastStringShortText (unLoc name)
               rule = mkRule this_mod False is_local rule_name rule_act
                             fn_name final_bndrs args final_rhs
