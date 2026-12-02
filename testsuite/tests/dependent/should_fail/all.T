@@ -392,6 +392,7 @@ test('TotalityTerminatingSafeFail',
      [extra_files(['TotalityTerminatingSafeFailProv.hs'])],
      multimod_compile_fail, ['TotalityTerminatingSafeFail', '-v0 -fwrite-interface -fwrite-totality -Werror=non-total -Werror=terminating-pragmas'])
 test('TotalityWellFoundedAccFail', normal, compile_fail, ['-Werror=non-total'])
+test('TotalityHoRecSoundnessFail', normal, compile_fail, [''])
 test('TotalityPragmasFail', normal, compile_fail, [''])
 test('TotalityPartialCallerFail', normal, compile_fail, ['-Werror=non-total'])
 test('CheckZappedRednFail', normal, compile_fail, ['-O0 -dcore-lint'])
