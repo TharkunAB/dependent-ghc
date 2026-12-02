@@ -512,6 +512,14 @@ test('NativePromoteClassPoly', extra_files(['NativePromoteClassPolyProvider.hs']
 test('NativePromoteClassPolyO2', extra_files(['NativePromoteClassPolyProvider.hs', 'NativePromoteClassPoly.hs']), multimod_compile_and_run, ['NativePromoteClassPoly', '-O2 -dcore-lint -dstg-lint'])
 test('NativePromotedClassHeader', extra_files(['NativePromotedClassHeaderProvider.hs']), multimod_compile_and_run, ['NativePromotedClassHeader', '-O0 -dcore-lint -dstg-lint'])
 test('NativePromotedClassHeaderO2', extra_files(['NativePromotedClassHeaderProvider.hs', 'NativePromotedClassHeader.hs']), multimod_compile_and_run, ['NativePromotedClassHeader', '-O2 -dcore-lint -dstg-lint'])
+test('NativeScopedRequiredHeader',
+     extra_files(['NativeScopedRequiredHeaderProvider.hs']),
+     multimod_compile_and_run, ['NativeScopedRequiredHeader', '-O0 -dcore-lint -dstg-lint'])
+test('NativeScopedRequiredHeaderO2',
+     [extra_files(['NativeScopedRequiredHeader.hs', 'NativeScopedRequiredHeaderProvider.hs']),
+      use_specs({'stdout': 'NativeScopedRequiredHeader.stdout'})],
+     multimod_compile_and_run,
+     ['NativeScopedRequiredHeader', '-O2 -dcore-lint -dstg-lint -fomit-interface-pragmas -fno-write-if-simplified-core'])
 test('DataFamGadtGuards', normal, compile_and_run, ['-O2 -dcore-lint -dstg-lint'])
 test('DepFunUninterpRetained', normal, compile_and_run, ['-O2 -dcore-lint -dstg-lint'])
 test('TotalityProofErasureRun', [only_ways(['normal'])], compile_and_run, ['-O2 -dcore-lint -dstg-lint -dcmm-lint'])

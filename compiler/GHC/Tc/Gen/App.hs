@@ -6095,41 +6095,43 @@ tcRetainedValueOperand
   -> (Type -> LHsExpr GhcRn -> TcM (Core.CoreExpr, LHsExpr GhcTc))
   -> Type -> LHsExpr GhcRn
   -> TcM (Core.CoreExpr, LHsExpr GhcTc)
-tcRetainedValueOperand resolve resolve_scoped_arg domain arg@(L loc original)
-  | (op, args@(_:_)) <- split_call arg []
-  , let (L head_loc head_expr, type_args) = peel_ty_apps op []
-  , HsVar _ lname <- head_expr
-  , let name = unLocWithUserRdr lname
-  , isExternalName name, isVarOcc (nameOccName name)
-  = setSrcSpanA head_loc $ do
-      mb_sel <- tcLookupIdMaybe name
-      case mb_sel of
-        Just sel | Just cls <- isClassOpId_maybe sel ->
-          -- Under -XNegativeLiterals, GHC parses -0.0 as (negate 0.0) so
-          -- fromRational does not discard the negative-zero sign bit.
-          case args of
-            [operand]
-              | null type_args
-              , cls `hasKey` numClassKey
-              , nameOccName name == negateClassOpOcc
-              , domain `tcEqType` doubleTy || domain `tcEqType` floatTy
-              , HsOverLit _ (OverLit OverLitRn{ol_from_fun = L _ from} (HsFractional fl))
-                  <- unLoc (stripParensLHsExpr operand)
-              -> do { (core, generated) <- tcRetainedFractional domain from (negateFractionalLit fl)
-                    ; return (core, L loc (XExpr (ExpandedThingTc (HSE (ExprCtxt original) generated)))) }
-            _ -> do
-              let unchecked :: TcM a
-                  unchecked = failWithTc (TcRnRetainedQuantificationError (RetainedUncheckedSourceCall name))
-              scoped <- tcScopedClassOperand domain arg
-              case scoped of
-                Just (selector, insts, operand_ty, dict_expr, index, operand) -> do
-                  (_, checked_operand) <- tcScalingUsage ManyTy (resolve_scoped_arg operand_ty operand)
-                  let wrapper = mkWpEvApps [EvExpr dict_expr] <.> mkWpTyApps insts
-                      method  = noLocA (mkHsWrap wrapper (mkHsVar (noLocA selector)))
-                      call_tc = mkHsApps method [checked_operand]
-                  pure (Core.mkApps (Core.Var selector) (map Core.Type insts ++ [dict_expr, Core.Var index]),
-                        L loc (unLoc call_tc))
-                Nothing -> do
+tcRetainedValueOperand resolve resolve_scoped_arg domain arg@(L loc original) = do
+  scoped <- tcScopedClassOperand domain arg
+  case scoped of
+    Just (selector, insts, operand_ty, dict_expr, index, operand) -> do
+      (_, checked_operand) <- tcScalingUsage ManyTy (resolve_scoped_arg operand_ty operand)
+      let wrapper = mkWpEvApps [EvExpr dict_expr] <.> mkWpTyApps insts
+          method  = noLocA (mkHsWrap wrapper (mkHsVar (noLocA selector)))
+          call_tc = mkHsApps method [checked_operand]
+      pure (Core.mkApps (Core.Var selector) (map Core.Type insts ++ [dict_expr, Core.Var index]),
+            L loc (unLoc call_tc))
+    Nothing -> ground_or_ordinary
+  where
+    ground_or_ordinary
+      | (op, args@(_:_)) <- split_call arg []
+      , let (L head_loc head_expr, type_args) = peel_ty_apps op []
+      , HsVar _ lname <- head_expr
+      , let name = unLocWithUserRdr lname
+      , isExternalName name, isVarOcc (nameOccName name)
+      = setSrcSpanA head_loc $ do
+          mb_sel <- tcLookupIdMaybe name
+          case mb_sel of
+            Just sel | Just cls <- isClassOpId_maybe sel ->
+              -- Under -XNegativeLiterals, GHC parses -0.0 as (negate 0.0) so
+              -- fromRational does not discard the negative-zero sign bit.
+              case args of
+                [operand]
+                  | null type_args
+                  , cls `hasKey` numClassKey
+                  , nameOccName name == negateClassOpOcc
+                  , domain `tcEqType` doubleTy || domain `tcEqType` floatTy
+                  , HsOverLit _ (OverLit OverLitRn{ol_from_fun = L _ from} (HsFractional fl))
+                      <- unLoc (stripParensLHsExpr operand)
+                  -> do { (core, generated) <- tcRetainedFractional domain from (negateFractionalLit fl)
+                        ; return (core, L loc (XExpr (ExpandedThingTc (HSE (ExprCtxt original) generated)))) }
+                _ -> do
+                  let unchecked :: TcM a
+                      unchecked = failWithTc (TcRnRetainedQuantificationError (RetainedUncheckedSourceCall name))
                   case tcSplitSigmaTy (varType sel) of
                     ([(_, tv)], [theta], rho)
                       | let (_, _, result) = splitFunTys rho
@@ -6164,9 +6166,8 @@ tcRetainedValueOperand resolve resolve_scoped_arg domain arg@(L loc original)
                       recordSourceMethodUse dfun sel target
                       wantRetainedMethod sel dfun
                       return (core, L loc (XExpr (ExpandedThingTc (HSE (ExprCtxt original) checked_call))))
-        _ -> ordinary
-  | otherwise = ordinary
-  where
+            _ -> ordinary
+      | otherwise = ordinary
     ordinary = resolve arg
     split_call :: LHsExpr GhcRn -> [LHsExpr GhcRn] -> (LHsExpr GhcRn, [LHsExpr GhcRn])
     split_call (L _ (HsPar _ e)) args = split_call e args
@@ -6198,12 +6199,14 @@ tcScopedClassOperand :: Type -> LHsExpr GhcRn
                      -> TcM (Maybe (Id, [Type], Type, Core.CoreExpr, Id, LHsExpr GhcRn))
 tcScopedClassOperand result_ty call
   | HsApp _ method operand <- unLoc (stripParensLHsExpr call)
-  , let (head_expr, exp_ty_args) = peel_ty_apps method []
+  , let (head_expr, header_args) = split_header method []
   , HsVar _ method_name <- unLoc head_expr
+  , let name = unLocWithUserRdr method_name
+  , isExternalName name, isVarOcc (nameOccName name)
   , HsVar _ operand_name <- unLoc (stripParensLHsExpr operand)
   = do { enabled <- xoptM LangExt.DependentTypes
        ; if not enabled then return Nothing else do
-       { selector <- tcLookupIdMaybe (unLocWithUserRdr method_name)
+       { selector <- tcLookupIdMaybe name
        ; actual <- tcLookupLcl_maybe (unLocWithUserRdr operand_name)
        ; index_id <- case actual of
            Just ATcId{tct_id = index} -> Just <$> liftZonkM (zonkId index)
@@ -6213,7 +6216,7 @@ tcScopedClassOperand result_ty call
            (Just sel, Just index)
              | Just cls <- isClassOpId_maybe sel
              , isNativeOpaqueValueId index -> do
-               mb_insts <- resolve_insts cls sel exp_ty_args (varType index) givens
+               mb_insts <- resolve_insts cls sel header_args (varType index) givens
                case mb_insts of
                  Just insts
                    | Just (predicate, domain, result) <- Core.nativeClassSelectorTys sel insts
@@ -6227,19 +6230,21 @@ tcScopedClassOperand result_ty call
                  _ -> return Nothing
            _ -> return Nothing } }
   where
-    peel_ty_apps expr acc = case unLoc (stripParensLHsExpr expr) of
-      HsAppType _ f ty -> peel_ty_apps f (ty : acc)
-      _                -> (stripParensLHsExpr expr, acc)
+    split_header expr args = case unLoc (stripParensLHsExpr expr) of
+      HsAppType _ f ty -> split_header f (Right ty : args)
+      HsApp _ f arg -> split_header f (Left arg : args)
+      _ -> (stripParensLHsExpr expr, args)
 
     peel_sel_bndrs 0 ty = Just ([], ty)
     peel_sel_bndrs k ty = do
-      (_, bndr@(Bndr tv (Invisible _)), rest) <- splitForAllForAllTyBinder_maybe ty
+      (_, bndr@(Bndr tv _), rest) <- splitForAllForAllTyBinder_maybe ty
       guard (isTyVar tv)
       (bs, body) <- peel_sel_bndrs (k - 1) rest
       return (bndr : bs, body)
 
-    resolve_insts cls sel exp_ty_args operand_ty givens
-      | lengthIs (classTyVars cls) 1, null exp_ty_args
+    resolve_insts cls sel header_args operand_ty givens
+      | lengthIs (classTyVars cls) 1, null header_args
+      , Just (_, Bndr _ (Invisible _), _) <- splitForAllForAllTyBinder_maybe (varType sel)
       = pure (Just [operand_ty])
       | Just (bndrs, body) <- peel_sel_bndrs (length (classTyVars cls)) (varType sel)
       , Just (FTF_C_T, _, _, _, method_ty) <- splitFunTy_maybe body
@@ -6247,12 +6252,12 @@ tcScopedClassOperand result_ty call
       = tryTcDiscardingErrs (pure Nothing) $ do
           let tvs = map binderVar bndrs
           (subst0, mvs) <- newMetaTyVars tvs
-          let spec_mvs = [ mv | (Bndr _ (Invisible SpecifiedSpec), mv) <- zip bndrs mvs ]
-          if length exp_ty_args > length spec_mvs
-            then pure Nothing
-            else do
+          case matchClassMethodHeader (zip (map binderFlag bndrs) mvs) header_args of
+            Nothing -> pure Nothing
+            Just args -> do
               solveEqualities "tcScopedClassOperand" $ do
-                forM_ (zip exp_ty_args spec_mvs) $ \(hs_wc, mv) -> do
+                forM_ args $ \(written, mv) -> do
+                  hs_wc <- either expr_to_type pure written
                   k_mv <- liftZonkM (zonkTcType (tyVarKind mv))
                   ty <- tcHsTypeApp hs_wc k_mv
                   discardResult (unifyType Nothing ty (mkTyVarTy mv))

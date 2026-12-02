@@ -2956,6 +2956,7 @@ retainedArgIndex expr = case exprToNativeIndex expr of
     Nothing -> nativeClassSelectorIndex expr
 
 -- | Get the instantiated predicate, domain and result of a class selector.
+-- Core supplies a type argument for every class binder, including required binders.
 nativeClassSelectorTys :: Id -> [Type] -> Maybe (Type, Type, Type)
 nativeClassSelectorTys selector insts = do
   guard (not (null insts))
@@ -2973,7 +2974,7 @@ nativeClassSelectorTys selector insts = do
   where
     peel_tvs 0 ty = Just ([], ty)
     peel_tvs k ty = do
-      (_, Bndr tv (Invisible _), rest) <- splitForAllForAllTyBinder_maybe ty
+      (_, Bndr tv _, rest) <- splitForAllForAllTyBinder_maybe ty
       guard (isTyVar tv)
       (tvs, body) <- peel_tvs (k - 1) rest
       return (tv : tvs, body)
