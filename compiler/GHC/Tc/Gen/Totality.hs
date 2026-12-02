@@ -95,7 +95,7 @@ import GHC.HsToCore.Binds (dsEvBinds, dsTopLHsBinds)
 import GHC.HsToCore.Errors.Types (DsMessage (..))
 import GHC.HsToCore.Monad (initDs)
 import GHC.HsToCore.Pmc.Ppr (pprUncovered)
-import GHC.HsToCore.Pmc.Utils (isMatchContextPmChecked)
+import GHC.HsToCore.Pmc.Utils (exhaustive)
 import GHC.HsToCore.Types (DsGblEnv (..))
 import GHC.Tc.Gen.SourceTable (sourceRuleOwners)
 import GHC.Tc.Gen.SizeChange
@@ -103,6 +103,7 @@ import GHC.Tc.Gen.SizeChange
 import GHC.Tc.Types (TcGblEnv (..), tcVisibleOrphanMods)
 import GHC.Tc.Types.Evidence (HsWrapper, TcEvBinds)
 import GHC.Tc.Utils.Monad (updGblEnv)
+import GHC.Types.Basic (DoPmc (..), Origin (..), requiresPMC)
 import GHC.Types.Error
   ( Messages
   , MsgEnvelope (..)
@@ -174,7 +175,7 @@ import GHC.Utils.Outputable
 import Control.DeepSeq (rnf)
 import Control.Exception (catch, evaluate)
 import Control.Monad (mfilter)
-import Data.Data (Data, cast, gmapQ)
+import Data.Data (Data, cast, gmapQ, gmapT)
 import Data.IORef (readIORef)
 import Data.List (sortBy)
 import qualified Data.List as List
@@ -1162,12 +1163,14 @@ totalitySimpleOpt dflags e
   | otherwise                                        = simpleOptExpr (initSimpleOpts dflags) e
 
 -- | Desugar one binding privately: run the coverage check without COMPLETE
--- pragmas and keep the Core. See Note [Advisory totality report].
+-- pragmas and keep the Core. See Note [Advisory totality report] and
+-- Note [Coverage checking of generated dependent matches].
 desugarBinding :: HscEnv -> TcGblEnv -> TopBinding -> IO BindingCore
 desugarBinding pmc_hsc_env tcg_env tb = case tbOuterBind tb of
   Nothing ->
     pure BindingCore { bc_coverage = Just UnsupportedBinding, bc_checked = False, bc_pairs = [] }
-  Just outer -> do
+  Just raw_outer -> do
+    let outer = enableDepMatchPmc raw_outer
     (msgs, mb_res) <- initDs pmc_hsc_env tcg_env $
       updGblEnv (\env -> env { ds_complete_matches = [] }) (dsTopLHsBinds [outer])
     let dflags   = hsc_dflags pmc_hsc_env
@@ -1474,10 +1477,79 @@ incompleteReason msg = case msg of
   DsMaxPmCheckModelsReached {}        -> Just (MissingCases (text "the coverage check gave up"))
   _                                   -> Nothing
 
--- | Did the coverage check run on every match of the binding?
--- See Note [Advisory totality report].
+{- Note [Coverage checking of generated dependent matches]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The typechecker lowers multi-column dependent equations ('compileDepClauseCols'
+in GHC.Tc.Gen.Match) and refined single-constructor splits ('split_second_col'
+in GHC.Tc.Gen.Match) into nested @HsCase@ match groups whose 'MatchGroupTc'
+carries @Generated OtherExpansion SkipPmc@. Normal compilation marks them
+@SkipPmc@ to avoid redundant overlap or inaccessible-code warnings on cloned
+rows.
+
+Leaving them @SkipPmc@ in 'desugarBinding' causes two problems for totality:
+  1. GHC's pattern-match checker does not run on the generated inner cases,
+     and 'discard_warnings_if_skip_pmc' in GHC.HsToCore.Match discards
+     warnings inside their bodies.
+  2. 'allMatchesChecked' sees @SkipPmc@ and returns @False@, so even a
+     genuinely exhaustive dependent match is rejected when desugaring emits an
+     unreachable @patError@ failure join point.
+
+In the private copy passed to 'desugarBinding', 'enableDepMatchPmc' rewrites
+@Generated reason SkipPmc@ to @Generated reason DoPmc@ on every 'MatchGroupTc'
+without touching 'tcg_binds' or normal compilation diagnostics. GHC's real
+pattern-match checker then verifies every generated match group for
+exhaustiveness:
+  * Exhaustive dependent matches (including GADT index contradictions proved
+    through closed type families and retained equalities) produce zero
+    uncovered cases, so 'allMatchesChecked' succeeds and unreachable
+    @patError@ join points are ignored.
+  * Incomplete dependent matches produce a 'DsNonExhaustivePatterns' warning
+    in the private desugaring pass (at the enclosing source span from
+    'getSrcSpanDs'), so they are rejected as 'MissingCases'.
+  * 'allMatchesChecked' also checks 'exhaustive' directly (rather than
+    'isMatchContextPmChecked', which is True for overlap-only contexts such as
+    'StmtCtxt') and rejects bindings that already contain an explicit
+    'patError' call in the typechecked AST ('hasExplicitPatError', for example
+    an open runtime @Type@ case without a catch-all).
+-}
+
+-- | Rewrite @SkipPmc@ to @DoPmc@ on 'MatchGroupTc' nodes inside a binding's
+-- private totality copy so generated dependent match trees are checked by
+-- GHC's pattern-match checker.
+-- See Note [Coverage checking of generated dependent matches].
+enableDepMatchPmc :: LHsBind GhcTc -> LHsBind GhcTc
+enableDepMatchPmc = go
+  where
+    go :: Data a => a -> a
+    go node
+      | Just mg <- cast node :: Maybe MatchGroupTc =
+          case mg_origin mg of
+            Generated reason SkipPmc ->
+              fromMaybe node (cast (mg { mg_origin = Generated reason DoPmc }))
+            _ -> node
+      | hasNoExpr node = node
+      | otherwise = gmapT go node
+
+-- | Does the typechecked binding already contain an explicit call to
+-- @patError@ (for example from an open runtime @Type@ case without a
+-- catch-all)?
+-- See Note [Coverage checking of generated dependent matches].
+hasExplicitPatError :: LHsBind GhcTc -> Bool
+hasExplicitPatError = go
+  where
+    go :: Data a => a -> Bool
+    go node
+      | Just (HsVar _ (L _ v)) <- cast node :: Maybe (HsExpr GhcTc)
+      , v `hasKey` patErrorIdKey = True
+      | hasNoExpr node = False
+      | otherwise = or (gmapQ go node)
+
+-- | Did the coverage check verify exhaustiveness on every match of the
+-- binding, with no explicit @patError@ call already in the AST?
+-- See Note [Advisory totality report] and
+-- Note [Coverage checking of generated dependent matches].
 allMatchesChecked :: DynFlags -> LHsBind GhcTc -> Bool
-allMatchesChecked dflags = go
+allMatchesChecked dflags bind = not (hasExplicitPatError bind) && go bind
   where
     go :: Data a => a -> Bool
     go node
@@ -1490,7 +1562,7 @@ allMatchesChecked dflags = go
 
     groupChecked :: MatchGroup GhcTc body -> Bool
     groupChecked (MG { mg_ext = MatchGroupTc { mg_origin = origin }, mg_alts = L _ alts }) =
-      and [ isMatchContextPmChecked dflags origin (m_ctxt m) | L _ m <- alts ]
+      requiresPMC origin && all (exhaustive dflags . m_ctxt . unLoc) alts
 
 -- | Parts of a typechecked binding that contain no source expression. The
 -- generic walks stop there, because types and evidence are large.

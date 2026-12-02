@@ -389,6 +389,7 @@ test('TotalityInstances', normal, compile, ['-Werror=non-total'])
 test('TotalityInstancesCrossMod',
      [extra_files(['TotalityInstancesCrossModProv.hs'])],
      multimod_compile, ['TotalityInstancesCrossMod', '-v0 -fwrite-interface -fwrite-totality -Werror=non-total'])
+test('TotalityDependentMatch', normal, compile, ['-Werror=non-total'])
 test('TotalityPragmasOk', normal, compile, ['-Werror=non-total'])
 test('TotalityPragmasNoDependentTypes', normal, compile, ['-Wunrecognised-pragmas'])
 test('TotalityDeprecatedFlag', normal, compile, ['-Wtotality'])
