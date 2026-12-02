@@ -79,7 +79,7 @@ import GHC.Types.InlinePragma
 import GHC.Types.Tickish
 import GHC.Types.SrcLoc
 import GHC.Types.SourceText
-import GHC.Types.Var( VarBndr(..), DepFunTyFlag(..), binderVar, binderFlag, visArgTypeLike, isSpecifiedForAllTyFlag )
+import GHC.Types.Var( VarBndr(..), DepFunTyFlag(..), ForAllTyFlag(..), binderVar, binderFlag, visArgTypeLike, isSpecifiedForAllTyFlag, isVisibleForAllTyFlag )
 
 import GHC.Unit.Module
 import GHC.Unit.Module.Warnings
@@ -347,6 +347,7 @@ data IfaceClassOp
   = IfaceClassOp IfaceTopBndr
                  IfaceType                         -- Class op type
                  (Maybe (DefMethSpec IfaceType))   -- Default method
+                 (Maybe [(Int, ForAllTyFlag)])     -- Optional class method header
                  -- The types of both the class op itself,
                  -- and the default method, are *not* quantified
                  -- over the class variables
@@ -789,7 +790,7 @@ ifaceDeclImplicitBndrs (IfaceClass { ifName = cls_tc_name
     -- superclass selectors
     [mkSuperDictSelOcc n cls_tc_occ | n <- [1..n_ctxt]] ++
     -- operation selectors
-    [occName op | IfaceClassOp op  _ _ <- sigs]
+    [occName op | IfaceClassOp op  _ _ _ <- sigs]
   where
     cls_tc_occ = occName cls_tc_name
     n_ctxt = length sc_ctxt
@@ -1032,7 +1033,7 @@ instance Outputable IfaceAnnotation where
   ppr (IfaceAnnotation target value) = ppr target <+> colon <+> ppr value
 
 instance NamedThing IfaceClassOp where
-  getName (IfaceClassOp n _ _) = n
+  getName (IfaceClassOp n _ _ _) = n
 
 instance HasOccName IfaceClassOp where
   occName = getOccName
@@ -1339,7 +1340,7 @@ iface_decl_mentioned_vars
         , Set.unions (map (visibleTypeVarOccurencies . class_op_type) sigs)
         ]
   where
-    class_op_type (IfaceClassOp _bndr ty _default) = ty
+    class_op_type (IfaceClassOp _bndr ty _default _hdr) = ty
 
     fundep_names fd = Set.fromList (fst fd) `Set.union` Set.fromList (snd fd)
 
@@ -1698,7 +1699,7 @@ instance Outputable IfaceClassOp where
    ppr = pprIfaceClassOp showToIface
 
 pprIfaceClassOp :: ShowSub -> IfaceClassOp -> SDoc
-pprIfaceClassOp ss (IfaceClassOp n ty dm)
+pprIfaceClassOp ss (IfaceClassOp n ty dm _hdr)
   = pp_sig n ty $$ generic_dm
   where
    generic_dm | Just (GenericDM dm_ty) <- dm
@@ -2340,7 +2341,7 @@ freeNamesIfAT (IfaceAT decl mb_def)
       Just rhs -> freeNamesIfType rhs
 
 freeNamesIfClsSig :: IfaceClassOp -> NameSet
-freeNamesIfClsSig (IfaceClassOp _n ty dm) = freeNamesIfType ty &&& freeNamesDM dm
+freeNamesIfClsSig (IfaceClassOp _n ty dm _hdr) = freeNamesIfType ty &&& freeNamesDM dm
 
 freeNamesDM :: Maybe (DefMethSpec IfaceType) -> NameSet
 freeNamesDM (Just (GenericDM ty)) = freeNamesIfType ty
@@ -2946,15 +2947,18 @@ instance Binary IfaceFamTyConFlav where
                                   (ppr (fromIntegral h :: Int)) }
 
 instance Binary IfaceClassOp where
-    put_ bh (IfaceClassOp n ty def) = do
+    put_ bh (IfaceClassOp n ty def hdr) = do
         putIfaceTopBndr bh n
         put_ bh ty
         put_ bh def
+        put_ bh (fmap (map (\(i, f) -> (i, isVisibleForAllTyFlag f))) hdr)
     get bh = do
         n   <- getIfaceTopBndr bh
         ty  <- get bh
         def <- get bh
-        return (IfaceClassOp n ty def)
+        raw <- get bh
+        let hdr = fmap (map (\(i, v) -> (i, if v then Required else Specified))) raw
+        return (IfaceClassOp n ty def hdr)
 
 instance Binary IfaceAT where
     put_ bh (IfaceAT dec defs) = do
@@ -3749,7 +3753,7 @@ instance NFData IfaceAT where
   rnf (IfaceAT f1 f2) = rnf f1 `seq` rnf f2
 
 instance NFData IfaceClassOp where
-  rnf (IfaceClassOp f1 f2 f3) = rnf f1 `seq` rnf f2 `seq` rnf f3 `seq` ()
+  rnf (IfaceClassOp f1 f2 f3 f4) = rnf f1 `seq` rnf f2 `seq` rnf f3 `seq` rnf f4 `seq` ()
 
 instance NFData IfaceTyConParent where
   rnf = \case

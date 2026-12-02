@@ -1918,7 +1918,7 @@ tcSplitMethodTy :: Type -> ([(Matchability, TyVar)], PredType, Type)
 -- tcSplitMethodTy just peels off the outer forall and
 -- that first predicate
 tcSplitMethodTy ty
-  | (sel_tyvars,sel_rho) <- tcSplitForAllInvisTyVars ty
+  | (sel_tyvars,sel_rho) <- tcSplitForAllTyVars ty
   , Just (first_pred, local_meth_ty) <- tcSplitPredFunTy_maybe sel_rho
   = (sel_tyvars, first_pred, local_meth_ty)
   | otherwise

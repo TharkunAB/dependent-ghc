@@ -854,10 +854,11 @@ rnIfaceConDecl
         }
 
 rnIfaceClassOp :: Rename IfaceClassOp
-rnIfaceClassOp (IfaceClassOp n ty dm) =
+rnIfaceClassOp (IfaceClassOp n ty dm hdr) =
     IfaceClassOp <$> rnIfaceGlobal n
                  <*> rnIfaceType ty
                  <*> rnMaybeDefMethSpec dm
+                 <*> pure hdr
 
 rnMaybeDefMethSpec :: Rename (Maybe (DefMethSpec IfaceType))
 rnMaybeDefMethSpec (Just (GenericDM ty)) = Just . GenericDM <$> rnIfaceType ty

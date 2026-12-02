@@ -7,7 +7,7 @@
 
 module GHC.Core.Class (
         Class,
-        ClassOpItem,
+        ClassOpItem, ClassOpHeader,
         ClassATItem(..), TyFamEqnValidityInfo(..), TypeCasePattern(..), nestedTypeCasePattern,
         ClassMinimalDef,
         DefMethInfo, pprDefMethInfo,
@@ -88,6 +88,11 @@ type FunDep a = ([a],[a])
 type ClassOpItem = ( Id           -- Dictionary selector function
                                   -- See Note [Dictionary selectors]
                    , DefMethInfo) -- Default-method info
+
+-- | Optional class method header: a permutation of the class type variable
+-- indices paired with each binder's 'ForAllTyFlag' ('Required' or 'Specified').
+-- See Note [Class method headers] in "GHC.Types.Id.Make".
+type ClassOpHeader = [(Int, ForAllTyFlag)]
 
 type DefMethInfo = Maybe (Name, DefMethSpec Type)
    -- Nothing                    No default method

@@ -695,7 +695,7 @@ mkIface_ hsc_env
          body_has_dep (IfConcreteClass { ifClassCtxt = ctxt, ifATs = ats, ifSigs = sigs }) =
            any type_has_dep ctxt
            || any (\(IfaceAT d defs) -> decl_has_dep d || any type_has_dep defs) ats
-           || any (\(IfaceClassOp _ ty _) -> type_has_dep ty) sigs
+           || any (\(IfaceClassOp _ ty _ _) -> type_has_dep ty) sigs
      decl_has_dep (IfacePatSyn { ifPatArgs = args, ifPatTy = pat_ty }) =
        any type_has_dep (pat_ty : args)
 

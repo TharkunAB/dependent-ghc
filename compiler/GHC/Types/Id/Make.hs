@@ -15,7 +15,7 @@ have a standard form, namely:
 {-# OPTIONS_GHC -Wno-incomplete-uni-patterns #-}
 
 module GHC.Types.Id.Make (
-        mkDictFunId, mkDictSelId, mkDictSelRhs,
+        mkDictFunId, mkDictSelId, mkDictSelIdWithHeader, mkDictSelRhs,
 
         mkFCallId,
 
@@ -365,22 +365,55 @@ Therefore there is no loss of generality if we make all selectors unrestricted.
 
 -}
 
+{- Note [Class method headers]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+With -XClassMethodHeaders (Proposal #267), a class method signature can bind
+the class variables explicitly with a chosen order and visibility:
+
+  class C a b where
+    f @b a :: (a, b) -> Int
+
+The class dictionary data constructor and its fields do not change: they keep
+the class declaration order and invisible binders. Only the method selector Id
+changes:
+
+1. 'mkDictSelIdWithHeader' builds @sel_ty@ with the header's binder order and
+   'ForAllTyFlag' ('Required' for @a@, 'Specified' for @@b@), while keeping
+   the class predicate @C a b@ in class order.
+2. 'mkDictSelRhs' builds the selector RHS with 'mkCoreTyLams' using the
+   selector's own leading binders, so type lambdas follow header order and
+   receive the flag cast from Note [Flag cast in data con wrappers] in
+   GHC.Core.DataCon whenever any class binder is 'Required'.
+3. 'dictSelRule' drops @n_ty_args@ type arguments regardless of order or
+   visibility and selects from the unchanged dictionary constructor.
+4. Default method Ids (@$dmop@) keep invisible binders in class order so
+   'mkDefMethBind' can still apply them with invisible type arguments.
+-}
+
 mkDictSelId :: Name          -- Name of one of the *value* selectors
                              -- (dictionary superclass or method)
             -> Class -> Id
 -- See Note [Dictionary selectors]
-mkDictSelId name clas
+mkDictSelId name clas = mkDictSelIdWithHeader name clas Nothing
+
+mkDictSelIdWithHeader :: Name -> Class -> Maybe ClassOpHeader -> Id
+-- See Note [Dictionary selectors] and Note [Class method headers]
+mkDictSelIdWithHeader name clas mb_hdr
   = mkGlobalId (ClassOpId clas terminating) name sel_ty info
   where
     tycon          = classTyCon clas
     sel_names      = map idName (classAllSelIds clas)
     [data_con]     = tyConDataCons tycon
-    tyvars         = dataConUserTyVarBinders data_con
+    univ_tvs       = dataConUnivTyVars data_con
+    tyvars         = case mb_hdr of
+                       Nothing  -> dataConUserTyVarBinders data_con
+                       Just hdr -> [ Bndr (getNth univ_tvs idx) vis
+                                   | (idx, vis) <- hdr ]
     n_ty_args      = length tyvars
     arg_tys        = dataConRepArgTys data_con  -- Includes the dictionary superclasses
     val_index      = assoc "MkId.mkDictSelId" (sel_names `zip` [0..]) name
 
-    pred_ty = mkClassPred clas (mkTyVarTys (binderVars tyvars))
+    pred_ty = mkClassPred clas (mkTyVarTys univ_tvs)
     res_ty  = scaledThing (getNth arg_tys val_index)
     sel_ty  = mkForAllTys [(unmatchableDataConTy, tv) | tv <- tyvars] $
               mkFunctionType unmatchableDataConTy ManyTy pred_ty res_ty
@@ -420,12 +453,15 @@ mkDictSelRhs :: Class
              -> Int         -- 0-indexed selector among (superclasses ++ methods)
              -> CoreExpr
 -- See Note [ClassOp/DFun selection] in GHC.Tc.TyCl.Instance
+-- and Note [Class method headers].
 mkDictSelRhs clas val_index
-  = mkLams tyvars (Lam dict_id rhs_body)
+  = mkCoreTyLams sel_tvbs (Lam dict_id rhs_body)
   where
     tycon      = classTyCon clas
     [data_con] = tyConDataCons tycon
     tyvars     = dataConUnivTyVars data_con
+    sel_id     = getNth (classAllSelIds clas) val_index
+    sel_tvbs   = [ b | (_, b) <- take (length tyvars) (fst (splitForAllForAllTyBinders (idType sel_id))) ]
     arg_tys    = dataConRepArgTys data_con  -- Includes the dictionary superclasses
 
     the_arg_id = getNth arg_ids val_index
@@ -438,7 +474,7 @@ mkDictSelRhs clas val_index
              , let sel_ids = classAllSelIds clas
              = assertPpr (val_index == 0)      (ppr clas) $
                assertPpr (length sel_ids == 1) (ppr clas) $
-               Var (head sel_ids) `mkTyApps` mkTyVarTys tyvars `App` Var dict_id
+               Var (head sel_ids) `mkTyApps` mkTyVarTys (binderVars sel_tvbs) `App` Var dict_id
              | otherwise
              = mkSingleAltCase (Var dict_id) dict_id (DataAlt data_con)
                                arg_ids (varToCoreExpr the_arg_id)

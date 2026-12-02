@@ -910,8 +910,16 @@ mkDefaultMethodIds tycons
     , (sel_id, Just (dm_name, dm_spec)) <- classOpItems cls ]
 
 mkDefaultMethodType :: Class -> Id -> DefMethSpec Type -> Type
--- Returns the top-level type of the default method
-mkDefaultMethodType _ sel_id VanillaDM        = idType sel_id
+-- Returns the top-level type of the default method.
+-- Default method Ids keep invisible binders in class order even when the
+-- selector has a class method header. See Note [Class method headers] in
+-- GHC.Types.Id.Make.
+mkDefaultMethodType cls sel_id VanillaDM
+  = mkSigmaTy [(unmatchableDataConTy, b) | b <- tv_bndrs] [pred] meth_ty
+  where
+    (_, pred, meth_ty) = tcSplitMethodTy (idType sel_id)
+    cls_bndrs          = tyConBinders (classTyCon cls)
+    tv_bndrs           = tyVarSpecToBinders $ tyConInvisTVBinders cls_bndrs
 mkDefaultMethodType cls _   (GenericDM dm_ty)
   = mkSigmaTy [(unmatchableDataConTy, b) | b <- tv_bndrs] [pred] dm_ty
    where
