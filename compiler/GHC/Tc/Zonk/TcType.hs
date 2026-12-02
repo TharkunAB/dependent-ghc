@@ -498,7 +498,10 @@ zonkDelayedError (DE_NotConcrete err)
 zonkDelayedError (DE_Multiplicity mult_co loc)
   = DE_Multiplicity <$> zonkCo mult_co <*> pure loc
 zonkDelayedError (DE_SourceMethod ev dfun method loc)
-  = DE_SourceMethod <$> zonkId ev <*> zonkId dfun <*> pure method <*> pure loc
+  = DE_SourceMethod <$> zonkId ev <*> zonkExpectedSourceDFun dfun <*> pure method <*> pure loc
+  where
+    zonkExpectedSourceDFun (ExpectedSourceDFun d subs)
+      = ExpectedSourceDFun <$> zonkId d <*> traverse zonkExpectedSourceDFun subs
 zonkDelayedError (DE_SourceSuper ev super_given method loc)
   = DE_SourceSuper <$> zonkId ev <*> zonkId super_given <*> pure method <*> pure loc
 
@@ -832,7 +835,10 @@ tidyDelayedError env (DE_NotConcrete err) = DE_NotConcrete $ tidyConcreteError e
 tidyDelayedError env (DE_Multiplicity mult_co loc)
   = DE_Multiplicity (tidyCo env mult_co) loc
 tidyDelayedError env (DE_SourceMethod ev dfun method loc)
-  = DE_SourceMethod (tidyEvVar env ev) (tidyEvVar env dfun) method loc
+  = DE_SourceMethod (tidyEvVar env ev) (tidyExpectedSourceDFun dfun) method loc
+  where
+    tidyExpectedSourceDFun (ExpectedSourceDFun d subs)
+      = ExpectedSourceDFun (tidyEvVar env d) (map tidyExpectedSourceDFun subs)
 tidyDelayedError env (DE_SourceSuper ev super_given method loc)
   = DE_SourceSuper (tidyEvVar env ev) (tidyEvVar env super_given) method loc
 

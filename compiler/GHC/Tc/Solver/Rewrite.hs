@@ -54,7 +54,7 @@ import GHC.Driver.DynFlags
 import GHC.Tc.Utils.Monad (rewriterTcMPlugins)
 import qualified GHC.Tc.Utils.Monad as TcM
 import GHC.Tc.Gen.SourceTable
-  ( isSourceFilterGuard, lookupSourceGroundDFun, lookupSourceUnaryMethod
+  ( SourceMethodPlan(..), isSourceFilterGuard, lookupSourceClassMethod, lookupSourceDFunTree
   , recordSourceMethodUse, sourceTableFamilyAppUse )
 import GHC.Utils.Outputable
 import GHC.Utils.Panic
@@ -1110,32 +1110,32 @@ rewrite_one ty@ClassAppTy{}
                       Nothing -> do
                         liftTcS (emitDelayedErrorTcS (DE_SourceSuper dict_l d_sub (idName sel) (re_loc env)))
                         return $! downgradeRedn role Nominal (mkReduction (mkTransCo co_cong co_super) rhs_super)
-              _ | [inst_l] <- insts_l
-                , noFreeVarsOfType inst_l && isTyFamFree inst_l
+              _ | all (\t -> noFreeVarsOfType t && isTyFamFree t) insts_l
                 , not (any (\g -> varType g `tcEqType` predicate) all_given_ids)
                 , not (any (\g -> varType g `tcEqType` idType dict_l) all_given_ids)
                 -> do
-                    mb_method <- liftTcS (wrapTcS (lookupSourceUnaryMethod sel inst_l))
-                    case mb_method of
-                      Just (dfun, worker, table) -> do
-                        mb_expected_dfun <-
-                          if idType dict_l `tcEqType` predicate
-                            then return (Just dfun)
-                            else case (getClassPredTys_maybe (idType dict_l), Core.projectUniqueClassDict predicate [dict_l]) of
-                              (Just (sub_cls, [sub_inst]), Core.ScopedSuperclassDict d _)
-                                | d == dict_l -> liftTcS (wrapTcS (lookupSourceGroundDFun sub_cls sub_inst))
-                              _ -> return Nothing
-                        case mb_expected_dfun of
-                          Just expected_dfun
-                            | let fam_ty = mkTyConApp table [op']
-                            , Just co_method <- proveClassAppMethod lhs_ty fam_ty -> do
-                                liftTcS (wrapTcS (recordSourceMethodUse dfun sel worker))
-                                liftTcS (emitDelayedErrorTcS (DE_SourceMethod dict_l expected_dfun (idName sel) (re_loc env)))
-                                Reduction fam_co fam_nf <- bumpReductionDepthRM lhs_ty (rewrite_one fam_ty)
-                                let step_co = downgradeRole role Nominal (mkTransCo co_cong co_method)
-                                return $! mkReduction (mkTransCo step_co fam_co) fam_nf
-                          _ -> keep_cong
-                      Nothing -> keep_cong
+                    mb_plan <- liftTcS (wrapTcS (lookupSourceClassMethod sel insts_l))
+                    case mb_plan of
+                      Just plan
+                        | not (any (\p -> any (\g -> varType g `tcEqType` p) all_given_ids) (smp_predicates plan)) -> do
+                            mb_expected_tree <-
+                              if idType dict_l `tcEqType` predicate
+                                then return (Just (smp_expected plan))
+                                else case (getClassPredTys_maybe (idType dict_l), Core.projectUniqueClassDict predicate [dict_l]) of
+                                  (Just (sub_cls, sub_insts), Core.ScopedSuperclassDict d _)
+                                    | d == dict_l -> liftTcS (wrapTcS (lookupSourceDFunTree sub_cls sub_insts))
+                                  _ -> return Nothing
+                            case mb_expected_tree of
+                              Just expected_tree
+                                | let fam_ty = mkTyConApp (smp_table plan) (smp_prefix plan ++ [op'])
+                                , Just co_method <- proveClassAppMethod lhs_ty fam_ty -> do
+                                    liftTcS (wrapTcS (mapM_ (\(df, s, w) -> recordSourceMethodUse df s w) (smp_uses plan)))
+                                    liftTcS (emitDelayedErrorTcS (DE_SourceMethod dict_l expected_tree (idName sel) (re_loc env)))
+                                    Reduction fam_co fam_nf <- bumpReductionDepthRM lhs_ty (rewrite_one fam_ty)
+                                    let step_co = downgradeRole role Nominal (mkTransCo co_cong co_method)
+                                    return $! mkReduction (mkTransCo step_co fam_co) fam_nf
+                              _ -> keep_cong
+                      _ -> keep_cong
                 | otherwise -> keep_cong
         _ -> keep_cong
 rewrite_one ty@DepDictTy{}

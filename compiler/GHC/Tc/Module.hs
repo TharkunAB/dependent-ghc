@@ -762,6 +762,8 @@ tcRnSrcDecls explicit_mod_hdr export_ies decls
           with_fields0 <- if null fields then getGblEnv else fst <$> addTyConsToGblEnv fields
           with_fields <- pruneUnusedIndexedLookups with_fields0
           let installed = typeEnvIds (tcg_type_env with_fields)
+              dfun_method_targets = mkNameSet
+                [ target | fun <- installed, (_, target) <- Id.sourceMethodAliases fun ]
               early_closures = earlyIndexedLookups with_fields
               early_closure_owners = mkNameSet (map (idName . fst) early_closures)
               early_nominal = early_closures ++
@@ -770,6 +772,7 @@ tcRnSrcDecls explicit_mod_hdr export_ies decls
                               , not (idName fun `elemNameSet` all_table_owners)
                               , SourceTableId _ table NominalSourceTable <- [idDetails fun]
                               , tyConName table `elemNameSet` local_used_tables
+                                || idName fun `elemNameSet` dfun_method_targets
                                 || isNominalStructuralSource fun
                                 || isLargeElimTable table
                                 || sourceMapperType (idType fun)]
@@ -777,9 +780,36 @@ tcRnSrcDecls explicit_mod_hdr export_ies decls
             checkLocalRetainedWitnessExports with_fields installed
             checkLocalIndexedLookupExports with_fields
             failIfErrsM
-            env <- installSourceTables (early_nominal ++ new_tables ++ cases)
-            env_u <- installUninterpEquationTables True env
-            installSourceMethods (\sel -> tables_enabled || (write_equations && sourceMapSelector sel)) env_u }
+            env0 <- installSourceTables (early_nominal ++ new_tables ++ cases)
+            env_u <- installUninterpEquationTables True env0
+            env <- if (tables_enabled || write_equations) && not (null (tcg_insts env_u))
+              then setGblEnv env_u $ do
+                defer_on <- or <$> sequence
+                  [ goptM Opt_DeferTypeErrors
+                  , goptM Opt_DeferTypedHoles
+                  , goptM Opt_DeferOutOfScopeVariables ]
+                if defer_on
+                  then pure env_u
+                  else do
+                    (def_map, _) <- tryTcDiscardingErrs (pure (emptyNameEnv, emptyNameEnv))
+                                      (opportunisticOpenDefinitions (tcg_ev_binds env_u) (tcg_binds env_u))
+                    (m_binds, m_tables, m_dfuns) <- certifyLocalInstanceMethods env_u (nonDetNameEnvElts def_map)
+                    if null m_dfuns
+                      then pure env_u
+                      else do
+                        env1 <- installSourceTables m_tables
+                        for_ m_dfuns $ \(_, m_pairs) -> for_ m_pairs $ \(_, target) ->
+                          keepAlive (idName target)
+                        let upd_dfuns =
+                              [ let cur = case lookupTypeEnv (tcg_type_env env1) (idName dfun) of
+                                      Just (AnId existing) -> existing
+                                      _                    -> dfun
+                                in addSourceMethods cur m_pairs
+                              | (dfun, m_pairs) <- m_dfuns ]
+                        env2 <- setGblEnv env1 (tcExtendGlobalValEnv upd_dfuns getGblEnv)
+                        pure (env2 { tcg_binds = tcg_binds env2 ++ m_binds })
+              else pure env_u
+            installSourceMethods (\sel -> tables_enabled || (write_equations && sourceMapSelector sel)) env }
 
 -- | Publish checked equations on @M.U:f@ for functions that lack a @T:f@ table
 -- because an equation calls an uncertified helper. See entry L2 in
@@ -4114,9 +4144,13 @@ rejectLocalOpen demands reason = do
     failM
 
 -- | Solve independent source functions before retained calls in the same value group.
+-- Also stage and certify any ready local instances whose value dependencies were
+-- solved in earlier rounds.
 -- See Note [Ordering local source tables] in GHC.Rename.Module.
-tcSourceValueBinds :: HsGroup GhcRn -> TcM (TcGblEnv, TcLclEnv)
-tcSourceValueBinds group = do
+tcSourceValueBindsWithInsts
+  :: Bool -> [Id] -> NameSet -> NameSet -> [InstInfo GhcRn] -> HsGroup GhcRn
+  -> TcM ((TcGblEnv, TcLclEnv), [InstInfo GhcRn], LHsBinds GhcTc)
+tcSourceValueBindsWithInsts stages dm_ids late_class_names deferred_names init_insts group = do
     enabled <- xoptM LangExt.DependentTypes
     env <- getGblEnv
     let cur_mod = tcg_mod env
@@ -4127,27 +4161,83 @@ tcSourceValueBinds group = do
           pure res
     -- Keep one simple-function table for all rounds.
     -- See Note [Ordering local source tables] in GHC.Rename.Module.
-    let check_rounds grp = case if enabled then splitLocalSourceTables TableInTerm (tcg_dus env) (grp { hs_tyclds = [] }) else Nothing of
-          Nothing -> check_group grp
-          Just (_, first, rest) -> do
-            (envs@(first_env, _), wanteds) <- captureTopConstraints (check_group first)
-            restoreEnvs envs $ do
-              evs <- withLaterHoleSigIds (hsGroupTopSigs rest) wanteds (simplifyTop wanteds)
-              let names = mkNameSet (collectHsValBinders CollNoDictBinders (hs_valds first))
-              tables <- sourceTablesFor False names first_env
-              let new_tcs = [ tc | (_, tbl) <- tables
-                                 , tc <- tbl : [g | g <- fromMaybe [] (sourceTableCallees tbl), isSourceFilterGuard g]
-                                 , isNothing (lookupTypeEnv (tcg_type_env first_env) (tyConName tc)) ]
-              addTopEvBinds evs $ do
-                env_tcs <- if null new_tcs then getGblEnv else fst <$> addTyConsToGblEnv new_tcs
-                env' <- setGblEnv env_tcs (installSourceTables tables)
-                setGblEnv env' (check_rounds rest)
-    res <- check_rounds group
+    let check_rounds rem_insts acc_inst_binds grp =
+          case if enabled then splitLocalSourceTables TableInTerm (tcg_dus env) (grp { hs_tyclds = [] }) else Nothing of
+            Nothing -> do
+              envs <- check_group grp
+              pure (envs, rem_insts, acc_inst_binds)
+            Just (_, first, rest) -> do
+              (envs@(first_env, _), wanteds) <- captureTopConstraints (check_group first)
+              restoreEnvs envs $ do
+                evs <- withLaterHoleSigIds (hsGroupTopSigs rest) wanteds (simplifyTop wanteds)
+                let names = mkNameSet (collectHsValBinders CollNoDictBinders (hs_valds first))
+                tables <- sourceTablesFor False names first_env
+                let new_tcs = [ tc | (_, tbl) <- tables
+                                   , tc <- tbl : [g | g <- fromMaybe [] (sourceTableCallees tbl), isSourceFilterGuard g]
+                                   , isNothing (lookupTypeEnv (tcg_type_env first_env) (tyConName tc)) ]
+                addTopEvBinds evs $ do
+                  env_tcs <- if null new_tcs then getGblEnv else fst <$> addTyConsToGblEnv new_tcs
+                  env' <- setGblEnv env_tcs (installSourceTables tables)
+                  let rest_val_names = mkNameSet (collectHsValBinders CollNoDictBinders (hs_valds rest))
+                                       `unionNameSet` deferred_names
+                      (ready_insts, still_late_insts)
+                        | enabled && stages && not (null rem_insts)
+                        = partition (\info ->
+                            null (localUses rest_val_names (ib_binds (iBinds info)))
+                            && null (localUses late_class_names (idType (instanceDFunId (iSpec info)))))
+                            rem_insts
+                        | otherwise = ([], rem_insts)
+                  (env'', newly_staged_binds) <-
+                    if null ready_insts
+                      then pure (env', [])
+                      else setGblEnv env' $ do
+                        l0 <- getLclEnv
+                        ((g1, l1, r_inst_binds), wanteds_inst) <- captureTopConstraints $
+                          tcExtendGlobalValEnv dm_ids $ do
+                            ib <- tcInstDecls2 [] ready_insts
+                            (g_cur, l_cur) <- getEnvs
+                            pure (g_cur, l_cur, ib)
+                        evs_inst <- restoreEnvs (g1, l1) (simplifyTop wanteds_inst)
+                        let g2 = (g1 `addEvBinds` evs_inst) { tcg_binds = tcg_binds env' ++ r_inst_binds }
+                        errs <- ifErrsM (pure True) (pure False)
+                        if errs
+                          then pure (g2 { tcg_binds = tcg_binds env' }, r_inst_binds)
+                          else restoreEnvs (g2, l1) $ do
+                            (_, zonked_ev, zonked_insts, _, _, _, _) <-
+                              withReadOnlyFinalZonk (zonkTopDecls (tcg_ev_binds g2) r_inst_binds [] [] [] [])
+                            defer_on <- or <$> sequence
+                              [ goptM Opt_DeferTypeErrors
+                              , goptM Opt_DeferTypedHoles
+                              , goptM Opt_DeferOutOfScopeVariables ]
+                            (extra_meth_binds, extra_meth_tables, extra_dfuns) <-
+                              if not defer_on && not (null r_inst_binds)
+                                then do
+                                  (def_map, _) <- tryTcDiscardingErrs (pure (emptyNameEnv, emptyNameEnv))
+                                                    (opportunisticOpenDefinitions zonked_ev zonked_insts)
+                                  certifyLocalInstanceMethods g2 (nonDetNameEnvElts def_map)
+                                else pure ([], [], [])
+                            g3 <- setGblEnv g2 (installSourceTables extra_meth_tables)
+                            for_ extra_dfuns $ \(_, m_pairs) -> for_ m_pairs $ \(_, target) ->
+                              keepAlive (idName target)
+                            let upd_dfuns =
+                                  [ let cur = case lookupTypeEnv (tcg_type_env g3) (idName dfun) of
+                                          Just (AnId existing) -> existing
+                                          _                    -> dfun
+                                    in addSourceMethods cur m_pairs
+                                  | (dfun, m_pairs) <- extra_dfuns ]
+                            g3b <- setGblEnv g3 (tcExtendGlobalValEnv upd_dfuns getGblEnv)
+                            let all_staged = r_inst_binds ++ extra_meth_binds
+                                all_zonked = zonked_insts ++ extra_meth_binds
+                            g4 <- installSourceMethods (const True) (g3b { tcg_binds = all_zonked, tcg_ev_binds = zonked_ev })
+                            let g5 = g4 { tcg_binds = tcg_binds env', tcg_ev_binds = tcg_ev_binds g2 }
+                            setLclEnv l0 (pure (g5, all_staged))
+                  setGblEnv env'' (check_rounds still_late_insts (acc_inst_binds ++ newly_staged_binds) rest)
+    res <- check_rounds init_insts [] group
     restore_simple res
   where
     check_group :: HsGroup GhcRn -> TcM (TcGblEnv, TcLclEnv)
     check_group HsGroup{hs_valds = XValBindsLR (HsVBG binds sigs)} = tcTopBinds binds sigs
-    check_group _ = panic "tcSourceValueBinds: expected renamed value bindings"
+    check_group _ = panic "tcSourceValueBindsWithInsts: expected renamed value bindings"
 
     collect_simple_funs :: HsValBinds GhcRn -> NameEnv (Maybe (LocatedN Name), LHsExpr GhcRn)
     collect_simple_funs (XValBindsLR (HsVBG binds _)) = mkNameEnv
@@ -4344,7 +4434,11 @@ tcTopSrcDeclGroupWithMethods deferred_val_names previous_deriving group@(HsGroup
                 -- may be defined in terms of the former. (For instance,
                 -- the bindings produced in a Data instance.)
         traceTc "Tc5" empty ;
-        tc_envs <- withLocalOpenDefinitions early_open_defs (tcSourceValueBinds group);
+        (tc_envs, rem_late_insts, mid_staged_inst_binds) <-
+          withLocalOpenDefinitions early_open_defs
+            (tcSourceValueBindsWithInsts stages early_dm_ids late_class_names
+               (trailing_syn_names `unionNameSet` fromMaybe emptyNameSet deferred_val_names)
+               late_insts group);
         restoreEnvs tc_envs $ do {
 
                 -- Now GHC-generated derived bindings, generics, and selectors
@@ -4358,9 +4452,9 @@ tcTopSrcDeclGroupWithMethods deferred_val_names previous_deriving group@(HsGroup
                 -- now using the kind-checked decls
         traceTc "Tc6" empty ;
         (inst_binds, pending_methods) <- case deferred_val_names of {
-          Just _  -> pure ([], Just (early_dm_ids, late_classes, late_insts)) ;
+          Just _  -> pure ([], Just (early_dm_ids, late_classes, rem_late_insts)) ;
           Nothing -> tcExtendGlobalValEnv early_dm_ids $
-                       (, Nothing) <$> tcInstDecls2 late_classes late_insts } ;
+                       (, Nothing) <$> tcInstDecls2 late_classes rem_late_insts } ;
 
                 -- Foreign exports
         traceTc "Tc7" empty ;
@@ -4374,7 +4468,7 @@ tcTopSrcDeclGroupWithMethods deferred_val_names previous_deriving group@(HsGroup
 
                 -- Wrap up
         traceTc "Tc7a" empty ;
-        let { all_binds = early_staged_binds ++ inst_binds ++ foe_binds
+        let { all_binds = early_staged_binds ++ mid_staged_inst_binds ++ inst_binds ++ foe_binds
 
             ; fo_gres = fi_gres `unionBags` foe_gres
             ; fo_fvs = foldr (\gre fvs -> fvs `addOneFN` (greName gre))
