@@ -16,7 +16,9 @@ import GHC.Driver.Config.Core.Rules ( initRuleOpts )
 
 import GHC.Core.Type  hiding( substTy, substCo, extendTvSubst, zapSubst )
 import GHC.Core.SimpleOpt( defaultSimpleOpts, simpleOptExprWith, simpleOptNativeExpr, exprIsConApp_maybe )
-import GHC.Core.Dependent (hasNativeDependentUnfolding, hasScopedDictionaryProgram)
+import GHC.Core.Dependent (hasNativeDependentUnfolding, hasScopedDictionaryProgram
+                          , supportsNativeUserUnfolding)
+import GHC.Core.TyCo.Compare (eqType)
 import GHC.Core.Opt.OccurAnal (SimplCoreMode(..))
 import GHC.Core.Predicate
 import GHC.Core.Class( classMethods )
@@ -1800,14 +1802,30 @@ specCalls spec_imp env existing_rules calls_for_me fn rhs
 
                  --------------------------------------
                  -- Add a suitable unfolding; see Note [Inline specialisations]
+                 -- and Note [Specialised unfoldings in RetainedCore].
                  -- The wrap_unf_body applies the original unfolding to the specialised
                  -- arguments, not forgetting to wrap the dx_binds around the outside (#22358)
                  simpl_opts = initSimpleOpts dflags
                  wrap_unf_body body = foldr (Let . db_bind) (body `mkApps` spec_args) dx_binds
+                 raw_spec_unf = specUnfolding simpl_opts rule_rhs_args1 wrap_unf_body
+                                              rule_lhs_args fn_unf
                  spec_unf
-                   | RetainedCore <- se_core_mode env = noUnfolding
-                   | otherwise = specUnfolding simpl_opts rule_rhs_args1 wrap_unf_body
-                                               rule_lhs_args fn_unf
+                   | RetainedCore <- se_core_mode env = check_retained_spec_unf raw_spec_unf
+                   | otherwise                        = raw_spec_unf
+                 check_retained_spec_unf unf@(CoreUnfolding { uf_tmpl = tmpl })
+                   | exprType tmpl `eqType` spec_fn_ty1
+                   , not (isRetainedUserUnfolding unf) || supportsNativeUserUnfolding tmpl
+                   = unf
+                 check_retained_spec_unf unf@(DFunUnfolding { df_args = new_args })
+                   | DFunUnfolding { df_args = old_args } <- fn_unf
+                   , and (zipWith same_ty_slot old_args new_args)
+                   , not (hasScopedDictionaryProgram [NonRec fn spec_rhs1])
+                   = unf
+                   where
+                     same_ty_slot (Type {}) (Type {}) = True
+                     same_ty_slot (Type {}) _         = False
+                     same_ty_slot _         _         = True
+                 check_retained_spec_unf _ = noUnfolding
 
                  --------------------------------------
                  -- Adding arity information just propagates it a bit faster
@@ -2116,6 +2134,23 @@ rule a different dictionary from its caller.
 
 Keep the original binding when its type, RHS or unfolding uses a scoped
 method. Other bindings in the module can specialise as usual.
+
+Note [Specialised unfoldings in RetainedCore]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+'specUnfolding' already dispatches through 'simpleOptUnfolding', which uses
+'simpleOptNativeExpr' whenever an unfolding template contains native dependent
+forms. Preserving stable 'UnfWhen' and 'DFunUnfolding' unfoldings on
+specialised bindings in 'RetainedCore' allows inlining of specialised wrappers
+and class methods.
+
+Before attaching a specialised unfolding in 'RetainedCore', check two Core
+Lint invariants:
+* For 'CoreUnfolding', verify that the template type matches 'spec_fn_ty1'
+  and that a 'RetainedUserSrc' template satisfies 'supportsNativeUserUnfolding'.
+* For 'DFunUnfolding', verify that every 'Type' argument slot reduced back to
+  a 'Type' (because 'simpleOptNativeExpr' does not drop non-lifted lets) and
+  that the specialised binding does not carry a scoped dictionary program.
+Otherwise fall back to 'noUnfolding'.
 
 Note [Specialisation modulo dictionary selectors]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
