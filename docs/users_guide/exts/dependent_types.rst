@@ -1206,6 +1206,40 @@ Under :extension:`DependentTypes`, two per-binding pragmas complement
     yet, so a binding that uses one is ``unknown``. The check does not check
     productivity: ``ones = 1 : ones`` is ``unknown``.
 
+.. ghc-flag:: -ferase-total-proofs
+    :shortdesc: Erase saturated calls to statically verified total zero-payload
+        proof functions. Implied by :ghc-flag:`-O` and :ghc-flag:`-O2`.
+    :type: dynamic
+    :reverse: -fno-erase-total-proofs
+    :category: optimization
+
+    :default: off, enabled by :ghc-flag:`-O` and :ghc-flag:`-O2`.
+    :since: 10.2
+
+    Erase saturated ``case`` scrutinees that call statically verified total
+    functions returning a single-constructor, coercion-carrying, zero-payload
+    proof type (such as ``(:~:)``, ``(:~~:)``, or ``Eq#``). GHC enables this
+    flag by default at ``-O1`` (:ghc-flag:`-O`) and :ghc-flag:`-O2`, using the
+    same precedence model as :ghc-flag:`-fenable-rewrite-rules` and
+    :ghc-flag:`-fignore-asserts`. Pass :ghc-flag:`-fno-erase-total-proofs` to
+    disable proof erasure and keep exact :ghc-flag:`-O0` strictness on partial
+    spines.
+
+    GHC erases only bindings that carry a statically verified ``total`` verdict
+    from a ``{-# TOTAL f #-}`` pragma or from a module compiled with
+    :ghc-flag:`-fwrite-totality`. GHC never erases unverified bindings,
+    bindings that rely on ``TERMINATING``, or proofs built with
+    ``unsafeCoerce``.
+
+    Fast-and-loose reasoning on finite total inputs justifies this
+    optimization. Behavior is identical on all finite, defined inputs. On
+    partial or infinite spines, skipping the proof traversal makes the result
+    more defined instead of throwing an exception or diverging.
+
+    Diagnostic and warning flags (:ghc-flag:`-Wnon-total-bindings`,
+    :ghc-flag:`-Wterminating-pragmas`, and :ghc-flag:`-ddump-totality`) never
+    attach totality verdicts and never change code generation.
+
 Standard GHC plugins (:ghc-flag:`-fplugin=⟨module⟩`) work with
 :extension:`DependentTypes`: source, renamer, splice, driver, interface,
 typechecker (``tcPlugin``), defaulting, and hole-fit plugins run normally, and
