@@ -487,7 +487,13 @@ filterT f (TM { tm_var  = tvar, tm_termvar = ttermvar, tm_termapp = ttermapp, tm
        , tm_classapp = fmap (fmap (fmap (fmap (filterTM f)))) tclassapp }
 
 ------------------------
-data NumericTyLitKind = NaturalLit | IntPrimLit | WordPrimLit
+data NumericTyLitKind
+  = NaturalLit
+  | IntPrimLit
+  | WordPrimLit
+  | BigNatPrimLit
+  | FloatPrimLit
+  | DoublePrimLit
   deriving (Eq, Ord)
 
 data TyLitMap a = TLM { tlm_number :: Map.Map (NumericTyLitKind, Integer) a
@@ -518,6 +524,9 @@ lkTyLit l =
     NumTyLit n -> tlm_number >.> Map.lookup (NaturalLit, n)
     IntPrimTyLit n -> tlm_number >.> Map.lookup (IntPrimLit, n)
     WordPrimTyLit n -> tlm_number >.> Map.lookup (WordPrimLit, n)
+    BigNatPrimTyLit n -> tlm_number >.> Map.lookup (BigNatPrimLit, n)
+    FloatPrimTyLit w -> tlm_number >.> Map.lookup (FloatPrimLit, toInteger w)
+    DoublePrimTyLit w -> tlm_number >.> Map.lookup (DoublePrimLit, toInteger w)
     StrTyLit n -> tlm_string >.> (`lookupUDFM` n)
     CharTyLit n -> tlm_char >.> Map.lookup n
 
@@ -527,6 +536,9 @@ xtTyLit l f m =
     NumTyLit n ->  m { tlm_number = Map.alter f (NaturalLit, n) (tlm_number m) }
     IntPrimTyLit n -> m { tlm_number = Map.alter f (IntPrimLit, n) (tlm_number m) }
     WordPrimTyLit n -> m { tlm_number = Map.alter f (WordPrimLit, n) (tlm_number m) }
+    BigNatPrimTyLit n -> m { tlm_number = Map.alter f (BigNatPrimLit, n) (tlm_number m) }
+    FloatPrimTyLit w -> m { tlm_number = Map.alter f (FloatPrimLit, toInteger w) (tlm_number m) }
+    DoublePrimTyLit w -> m { tlm_number = Map.alter f (DoublePrimLit, toInteger w) (tlm_number m) }
     StrTyLit n ->  m { tlm_string = alterUDFM  f (tlm_string m) n }
     CharTyLit n -> m { tlm_char = Map.alter f n (tlm_char m) }
 

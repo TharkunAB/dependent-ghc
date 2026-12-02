@@ -1962,7 +1962,7 @@ lintCaseExpr scrut case_bndr alt_ty alts
       , Just original@(App (Var original_worker) _) <-
           maybeUnfoldingTemplate (idUnfolding case_bndr)
       , worker == original_worker
-      , isBoxedBigNaturalLiteral original
+      , isBoxedBigNaturalLiteral original || isBoxedBigIntegerLiteral original
       = original
       | otherwise = scrut
 
@@ -2781,6 +2781,11 @@ lintTyLit (WordPrimTyLit n)
   = do { platform <- getPlatform
        ; lintL (platformInWordRange platform n)
            (text "Machine word type literal out of range:" <+> integer n) }
+lintTyLit (BigNatPrimTyLit n)
+  | n >= 0    = return ()
+  | otherwise = failWithL (text "Negative BigNat# type literal:" <+> integer n)
+lintTyLit (FloatPrimTyLit _)  = return ()
+lintTyLit (DoublePrimTyLit _) = return ()
 
 -----------------
 lint_ty_app :: Type -> Kind -> [Type] -> LintM ()

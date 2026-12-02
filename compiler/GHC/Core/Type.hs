@@ -3516,6 +3516,9 @@ typeLiteralKind :: TyLit -> Kind
 typeLiteralKind (NumTyLit {}) = naturalTy
 typeLiteralKind (IntPrimTyLit {}) = intPrimTy
 typeLiteralKind (WordPrimTyLit {}) = wordPrimTy
+typeLiteralKind (BigNatPrimTyLit {}) = byteArrayPrimTy
+typeLiteralKind (FloatPrimTyLit {}) = floatPrimTy
+typeLiteralKind (DoublePrimTyLit {}) = doublePrimTy
 typeLiteralKind (StrTyLit {}) = typeSymbolKind
 typeLiteralKind (CharTyLit {}) = charTy
 

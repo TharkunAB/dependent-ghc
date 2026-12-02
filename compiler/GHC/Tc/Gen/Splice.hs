@@ -3138,6 +3138,9 @@ reifyTyLit :: TyCoRep.TyLit -> TcM TH.TyLit
 reifyTyLit (NumTyLit n) = return (TH.NumTyLit n)
 reifyTyLit lit@IntPrimTyLit{} = noTH MachineIntTypeLiteral (LitTy lit)
 reifyTyLit lit@WordPrimTyLit{} = noTH MachineIntTypeLiteral (LitTy lit)
+reifyTyLit lit@BigNatPrimTyLit{} = noTH MachineIntTypeLiteral (LitTy lit)
+reifyTyLit lit@FloatPrimTyLit{} = noTH MachineIntTypeLiteral (LitTy lit)
+reifyTyLit lit@DoublePrimTyLit{} = noTH MachineIntTypeLiteral (LitTy lit)
 reifyTyLit (StrTyLit s) = return (TH.StrTyLit (unpackFS s))
 reifyTyLit (CharTyLit c) = return (TH.CharTyLit c)
 

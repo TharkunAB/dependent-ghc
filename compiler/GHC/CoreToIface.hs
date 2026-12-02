@@ -348,6 +348,9 @@ toIfaceTyLit :: TyLit -> IfaceTyLit
 toIfaceTyLit (NumTyLit x) = IfaceNumTyLit x
 toIfaceTyLit (IntPrimTyLit x) = IfaceIntPrimTyLit x
 toIfaceTyLit (WordPrimTyLit x) = IfaceWordPrimTyLit x
+toIfaceTyLit (BigNatPrimTyLit x) = IfaceBigNatPrimTyLit x
+toIfaceTyLit (FloatPrimTyLit w) = IfaceFloatPrimTyLit w
+toIfaceTyLit (DoublePrimTyLit w) = IfaceDoublePrimTyLit w
 toIfaceTyLit (StrTyLit x) = IfaceStrTyLit (LexicalFastString x)
 toIfaceTyLit (CharTyLit x) = IfaceCharTyLit x
 

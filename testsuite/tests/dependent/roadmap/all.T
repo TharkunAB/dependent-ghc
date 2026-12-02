@@ -53,9 +53,9 @@ test('RoadmapPromoteLiteralsString', [only_ways(['normal'])], compile, [''])
 # numerals at kind Integer, also negative.
 test('RoadmapPromoteLiteralsBrokenInteger', [only_ways(['normal'])], compile, [''])
 # a fractional literal at kind Double, in a type and as a retained argument.
-test('RoadmapPromoteLiteralsBrokenFractional', [expect_fail, only_ways(['normal'])], compile, [''])
+test('RoadmapPromoteLiteralsBrokenFractional', [only_ways(['normal'])], compile, [''])
 # an overloaded numeral at an abstract Num type in a type, as 3 :: a in a term.
-test('RoadmapPromoteLiteralsBrokenPoly', [expect_fail, only_ways(['normal'])], compile, [''])
+test('RoadmapPromoteLiteralsBrokenPoly', [only_ways(['normal'])], compile, [''])
 # numerals at a user Peano type whose fromInteger uses an if expression (the guard form works).
 test('RoadmapPromoteLiteralsBrokenUserNumIf', [only_ways(['normal'])], compile_and_run, [''])
 
