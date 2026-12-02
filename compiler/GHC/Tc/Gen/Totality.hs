@@ -20,7 +20,7 @@ import GHC.Builtin.KnownKeys
   , unpackCStringIdKey, unpackCStringUtf8IdKey, cstringLengthIdKey
   , unsafeCoercePrimIdKey, unsafeEqualityProofIdKey, withDictClassKey
   , cONSTRAINTTyConKey, tYPETyConKey )
-import GHC.Builtin.PrimOps (primOpOkForSpeculation)
+import GHC.Builtin.PrimOps (PrimOp (..))
 import GHC.Builtin.WiredIn.Types
   ( consDataConName, listTyConName, nilDataConName, tupleDataCon, tupleTyCon )
 import GHC.Core
@@ -36,17 +36,18 @@ import GHC.Core.DataCon
   , dataConRepArgTys, dataConRepArity, dataConTyCon, eqSpecPair, eqSpecPreds )
 import GHC.Core.FamInstEnv (FamInstEnvs, normaliseTypeWithFuel)
 import GHC.Core.FVs (exprFreeIds, exprFreeVars, exprSomeFreeVarsList, exprsFreeVars)
-import GHC.Core.Multiplicity (scaledThing)
+import GHC.Core.Make (mkWildValBinder)
+import GHC.Core.Multiplicity (pattern ManyTy, scaledThing)
 import GHC.Core.Predicate (Pred (..), classifyPredType, getClassPredTys_maybe, isDictTy, isEqualityClass)
 import GHC.Core.Reduction (reductionReducedType)
 import GHC.Core.Rules (RuleEnv (..), emptyRuleEnv, getRules)
 import GHC.Core.Rules.Trust (bootRuleUnit, trustedClosedRule)
 import GHC.Core.SimpleOpt (SimpleOpts, simpleOptExpr)
-import GHC.Core.Subst (extendSubstList, mkEmptySubst, substExprSC)
+import GHC.Core.Subst (extendSubstList, mkEmptySubst, substCo, substExprSC)
 import GHC.Core.Utils (exprType)
 import GHC.Core.Dependent (hasExistentialExpr, hasNativeDependentExpr)
 import GHC.Core.TyCo.Compare (eqType)
-import GHC.Core.TyCo.FVs (tyCoVarsOfType, tyCoVarsOfTypes, tyConsOfType)
+import GHC.Core.TyCo.FVs (tyCoVarsOfType, tyCoVarsOfTypes, tyConsOfType, tyConsOfTypes)
 import GHC.Core.TyCo.Rep (Coercion, Kind, Type (..))
 import GHC.Core.TyCo.Subst (extendSubstInScopeSetFromSource)
 import GHC.Core.TyCon
@@ -128,6 +129,7 @@ import GHC.Types.Error
 import GHC.Types.Id
   ( Id, idDetails, idInfo, idMult, idName, idType, modifyIdInfo, isClassOpId_maybe, isDFunId, isDataConWorkId_maybe
   , isDataConWrapId_maybe, isDeadEndId, isFCallId, isJoinId, isPrimOpId_maybe )
+import GHC.Types.Literal (Literal (LitString))
 import GHC.Types.Name
   ( Name
   , getOccName
@@ -189,6 +191,7 @@ import GHC.Utils.Outputable
 import Control.DeepSeq (rnf)
 import Control.Exception (catch, evaluate)
 import Control.Monad (mfilter)
+import qualified Data.ByteString.Char8 as BS8
 import Data.Data (Data, cast, gmapQ, gmapT)
 import Data.IORef (readIORef)
 import Data.List (sortBy)
@@ -333,7 +336,7 @@ violations:
   * any occurrence, as a call or as a value, of a binding or an import whose
     status is not total;
   * a foreign call, a primitive operation that can fail
-    ('primOpOkForSpeculation'), and `unsafeEqualityProof`, `unsafeCoerce#`
+    ('isTotalPrimOp'), and `unsafeEqualityProof`, `unsafeCoerce#`
     and the method of `WithDict`;
   * a dictionary or instance method whose instance is not verified as total
     (see Note [Totality of class instances and methods]). Equality evidence
@@ -728,17 +731,28 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
               | (b, rhs) <- ev_pairs
               ]
             raw_entries = zip tops cores ++ ev_entries
+            rule_heads  = untrustedRuleHeads hsc_env tcg_env
+            is_rewritten v = any (not . trustedClosedRule units) (getRules rule_env v)
+            is_rule_head v = idName v `elemNameSet` rule_heads || is_rewritten v
+            raw_universe = concatMap (\(_, bc) -> concatMap (coreTyCons . snd) (bc_pairs bc)) raw_entries
+            raw_non_pos  = nonPositiveTyCon fam_envs this_mod
+                             (mkNameSet (map tyConName local_non_pos)) raw_universe
+            is_bad_co co = any raw_non_pos (coercionTyCons fam_envs co)
             raw_dfuns   = mkNameEnv
               [ (idName b, ldf)
               | (_, bc) <- raw_entries
               , (b, rhs) <- bc_pairs bc
-              , Just ldf <- [extractLocalDFun b rhs]
+              , not (is_rule_head b)
+              , Just ldf <- [extractLocalDFun is_bad_co b rhs]
               ]
             local_dms   = mkNameEnv
               [ (idName b, ldm)
               | (_, bc) <- raw_entries
+              , isNothing (bc_coverage bc)
+              , bc_checked bc
               , (b, rhs) <- bc_pairs bc
-              , Just ldm <- [extractLocalDefault b rhs]
+              , not (is_rule_head b)
+              , Just ldm <- [extractLocalDefault is_bad_co b rhs]
               ]
             ev_env      = acyclicDictEnv
               (ev_pairs ++ [ (b, rhs)
@@ -750,26 +764,29 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
                            ])
             resolve_bc bc = bc
               { bc_pairs =
-                  [ (b, resolveLocalDictOps ev_env raw_dfuns local_dms rhs)
+                  [ (b, resolveLocalDictOps is_bad_co is_rule_head ev_env raw_dfuns local_dms rhs)
                   | (b, rhs) <- bc_pairs bc
                   ]
               }
             entries     = [ (tb, resolve_bc bc) | (tb, bc) <- raw_entries ]
+            universe    = concatMap (\(_, bc) -> concatMap (coreTyCons . snd) (bc_pairs bc)) entries
+            non_pos_fn  = nonPositiveTyCon fam_envs this_mod
+                            (mkNameSet (map tyConName local_non_pos)) universe
+            is_bad_co' co = any non_pos_fn (coercionTyCons fam_envs co)
             local_dfuns = mkNameEnv
               [ (idName b, ldf)
               | (_, bc) <- entries
               , (b, rhs) <- bc_pairs bc
-              , Just ldf <- [extractLocalDFun b rhs]
+              , not (is_rule_head b)
+              , Just ldf <- [extractLocalDFun is_bad_co' b rhs]
               ]
             top_set  = mkNameSet (map (tbName . fst) entries)
-            universe = concatMap (\(_, bc) -> concatMap (coreTyCons . snd) (bc_pairs bc)) entries
             ctx      = ClassifyCtx
               { cc_this_mod  = this_mod
               , cc_fam_envs  = fam_envs
-              , cc_non_pos   = nonPositiveTyCon fam_envs this_mod
-                                 (mkNameSet (map tyConName local_non_pos)) universe
-              , cc_rule_heads = untrustedRuleHeads hsc_env tcg_env
-              , cc_rewritten  = \v -> any (not . trustedClosedRule units) (getRules rule_env v)
+              , cc_non_pos   = non_pos_fn
+              , cc_rule_heads = rule_heads
+              , cc_rewritten  = is_rewritten
               , cc_source_import = sourceImported tcg_env
               , cc_asserted   = asserted
               , cc_certified  = \n -> case lookupTypeEnv (tcg_type_env tcg_env) n of
@@ -922,11 +939,11 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 Under -fwrite-totality, a module records the verdict of each of its
 top-level bindings in the interface, so that an importing module can use
-it. The flag is off by default, also under -XDependentTypes: the check
-desugars each binding a second time, which costs too much for every
-module. It can become the default under -XDependentTypes when the check
-shares the desugaring of the module. hs-boot and hsig files record
-nothing.
+it. The flag is off by default, also under -XDependentTypes: ordinary
+modules do not pay for totality analysis or store extra interface entries
+unless they opt in. When enabled, the pass shares the module's desugaring
+and pattern-match check (see Note [Sharing desugaring with totality checking]).
+hs-boot and hsig files record nothing.
 
 The verdict is the 'TotalityInfo' field of the IdInfo of the binder
 ('totalityInfoForBind'). The desugarer sets it on the top-level binders, and
@@ -1027,6 +1044,7 @@ dfunTotalityInfo ctx status_env local_dfuns dfun status =
                       , we_ho_vals    = emptyVarEnv
                       , we_nodes      = emptyVarEnv
                       , we_checked    = True
+                      , we_allow_type_error = False
                       , we_bound      = mkVarSet own
                       }
                   , nd_extra       = []
@@ -1495,9 +1513,11 @@ remaining hidden from user-facing reports ('tbUser = False').
 -- | Structural view of a local dictionary function binding.
 -- See Note [Totality of class instances and methods].
 data LocalDFun = LocalDFun
-  { ldf_cls    :: !Class
+  { ldf_id     :: !Id
+  , ldf_cls    :: !Class
   , ldf_bndrs  :: ![Var]
   , ldf_fields :: ![CoreExpr]
+  , ldf_cos    :: ![Coercion]
   }
 
 -- | Structural view of a local default method binding.
@@ -1505,6 +1525,7 @@ data LocalDFun = LocalDFun
 data LocalDefault = LocalDefault
   { ldm_bndrs :: ![Var]
   , ldm_body  :: !CoreExpr
+  , ldm_cos   :: ![Coercion]
   }
 
 -- | Data constructor of a constructor worker or wrapper identifier.
@@ -1520,39 +1541,60 @@ stripCasts e = case e of
   Tick _ inner -> stripCasts inner
   _            -> e
 
--- | Extract the class, binders, and field expressions of a local dictionary
--- function. Handles both data-constructor dictionaries and newtype
--- single-field dictionaries.
-extractLocalDFun :: Id -> CoreExpr -> Maybe LocalDFun
-extractLocalDFun dfun rhs
+-- | Peel outer casts and ticks from a Core expression, returning the
+-- accumulated coercions together with the inner expression.
+peelCasts :: CoreExpr -> ([Coercion], CoreExpr)
+peelCasts e = case e of
+  Cast inner co -> let (cos, h) = peelCasts inner in (co : cos, h)
+  Tick _ inner  -> peelCasts inner
+  _             -> ([], e)
+
+-- | Strip outer casts and ticks only when every stripped coercion is safe
+-- (does not touch a non-positive datatype).
+stripSafeCasts :: (Coercion -> Bool) -> CoreExpr -> Maybe CoreExpr
+stripSafeCasts is_bad_co e =
+  let (cos, inner) = peelCasts e
+  in if any is_bad_co cos then Nothing else Just inner
+
+-- | Extract the class, binders, field expressions, and outer coercions of a
+-- local dictionary function. Handles both data-constructor dictionaries and
+-- newtype single-field dictionaries, refusing any dictionary whose outer
+-- coercions touch a non-positive datatype.
+extractLocalDFun :: (Coercion -> Bool) -> Id -> CoreExpr -> Maybe LocalDFun
+extractLocalDFun is_bad_co dfun rhs
   | isDFunId dfun
   , Just (cls, _) <- getClassPredTys_maybe (dfunHead (idType dfun))
-  = let (_, bndrs, body) = splitNodeRhs rhs
-        sels = classAllSelIds cls
+  , let (rhs_cos, bndrs, body) = splitNodeRhs rhs
+  , not (any is_bad_co rhs_cos)
+  = let sels = classAllSelIds cls
         tc   = classTyCon cls
-        mb_fields = case tyConSingleDataCon_maybe tc of
+        mb_fields_cos = case tyConSingleDataCon_maybe tc of
           Just dc
-            | (Var con, args) <- collectArgs (stripCasts body)
+            | let (body_cos, inner) = peelCasts body
+            , not (any is_bad_co body_cos)
+            , (Var con, args) <- collectArgs inner
             , dataConOf con == Just dc
             , let val_args = filter isValArg args
             , equalLength val_args sels
-            -> Just val_args
+            -> Just (val_args, rhs_cos ++ body_cos)
           _ | isNewTyCon tc
             , [_] <- sels
-            -> Just [body]
+            -> Just ([body], rhs_cos)
             | otherwise -> Nothing
-    in fmap (LocalDFun cls bndrs) mb_fields
+    in fmap (\(fs, cos) -> LocalDFun dfun cls bndrs fs cos) mb_fields_cos
   | otherwise = Nothing
 
--- | Extract the type binders, class dictionary binder, and body of a local
--- default method.
-extractLocalDefault :: Id -> CoreExpr -> Maybe LocalDefault
-extractLocalDefault dm rhs
+-- | Extract the type binders, class dictionary binder, body, and outer
+-- coercions of a local default method, refusing any default method whose
+-- outer coercions touch a non-positive datatype.
+extractLocalDefault :: (Coercion -> Bool) -> Id -> CoreExpr -> Maybe LocalDefault
+extractLocalDefault is_bad_co dm rhs
   | isDefaultMethodOcc (getOccName (idName dm))
-  , let (_, bndrs, body) = splitNodeRhs rhs
+  , let (rhs_cos, bndrs, body) = splitNodeRhs rhs
+  , not (any is_bad_co rhs_cos)
   , (ty_bndrs, d_bndr : rest_bndrs) <- break isNonCoVarId bndrs
   , isJust (getClassPredTys_maybe (idType d_bndr))
-  = Just (LocalDefault (ty_bndrs ++ [d_bndr]) (mkLams rest_bndrs body))
+  = Just (LocalDefault (ty_bndrs ++ [d_bndr]) (mkLams rest_bndrs body) rhs_cos)
   | otherwise = Nothing
 
 -- | Keep only acyclic top-level dictionary bindings for dictionary expansion.
@@ -1571,64 +1613,110 @@ acyclicDictEnv pairs = mkVarEnv
       ]
     sccs = stronglyConnCompFromEdgedVerticesUniq nodes
 
--- | Capture-safe Core substitution for a list of binder/argument pairs.
--- Returns 'Nothing' if any pair has a mismatched binder/argument kind.
-substCoreArgsMaybe :: [(Var, CoreArg)] -> CoreExpr -> Maybe CoreExpr
-substCoreArgsMaybe pairs body
-  | null pairs = Just body
+-- | Capture-safe Core substitution for a list of binder/argument pairs, also
+-- verifying that every substituted outer coercion stays free of non-positive
+-- datatypes. Returns 'Nothing' if any pair has a mismatched kind or any
+-- substituted coercion is unsafe.
+substCoreAndCheckCos
+  :: (Coercion -> Bool) -> [(Var, CoreArg)] -> [Coercion] -> CoreExpr -> Maybe CoreExpr
+substCoreAndCheckCos is_bad_co pairs cos body
+  | null pairs = if any is_bad_co cos then Nothing else Just body
   | all validPair pairs =
       let in_scope = mkInScopeSet (exprFreeVars body `unionVarSet` exprsFreeVars (map snd pairs))
-      in Just (substExprSC (extendSubstList (mkEmptySubst in_scope) pairs) body)
+          subst    = extendSubstList (mkEmptySubst in_scope) pairs
+      in if any (is_bad_co . substCo subst) cos
+           then Nothing
+           else Just (substExprSC subst body)
   | otherwise = Nothing
   where
     validPair (v, Type _)     = isTyVar v
     validPair (v, Coercion _) = isCoVar v
     validPair (v, _)          = isNonCoVarId v
 
+-- | Wrap unused dictionary or context value arguments in a default-alt 'Case'
+-- so the totality walk still checks them after local dictionary reduction.
+keepUnusedArgs :: [CoreExpr] -> CoreExpr -> CoreExpr
+keepUnusedArgs [] body = body
+keepUnusedArgs (a : as) body =
+  let body' = keepUnusedArgs as body
+      wild  = mkWildValBinder ManyTy (exprType a)
+  in Case a wild (exprType body') [Alt DEFAULT [] body']
+
 -- | Match a resolved dictionary expression against a local dictionary function
--- (optionally requiring a specific class).
-matchLocalDFun :: NameEnv LocalDFun -> Maybe Class -> CoreExpr -> Maybe (LocalDFun, [CoreArg])
-matchLocalDFun local_dfuns mb_cls expr = case collectArgs (stripCasts expr) of
-  (Var df, args)
-    | Just ldf <- lookupNameEnv local_dfuns (idName df)
-    , maybe True (== ldf_cls ldf) mb_cls
-    -> Just (ldf, args)
-  _ -> Nothing
+-- (optionally requiring a specific class) without stripping unsafe casts.
+matchLocalDFun
+  :: (Coercion -> Bool) -> NameEnv LocalDFun -> Maybe Class -> CoreExpr
+  -> Maybe (LocalDFun, [CoreArg])
+matchLocalDFun is_bad_co local_dfuns mb_cls expr = do
+  inner <- stripSafeCasts is_bad_co expr
+  case collectArgs inner of
+    (Var df, args)
+      | Just ldf <- lookupNameEnv local_dfuns (idName df)
+      , maybe True (== ldf_cls ldf) mb_cls
+      -> Just (ldf, args)
+    _ -> Nothing
 
 -- | Expand a dictionary expression through local and top-level dictionary
--- bindings and superclass selections to reach a local dictionary function.
-resolveLocalDictExpr :: Int -> VarEnv CoreExpr -> NameEnv LocalDFun -> CoreExpr -> Maybe CoreExpr
-resolveLocalDictExpr 0 _ _ _ = Nothing
-resolveLocalDictExpr fuel denv local_dfuns expr = case collectArgs (stripCasts expr) of
-  (Var df, args)
-    | isJust (lookupNameEnv local_dfuns (idName df))
-    -> Just (mkApps (Var df) args)
-  (Var sel, args)
-    | Just cls <- isClassOpId_maybe sel
-    , classKey cls /= withDictClassKey
-    , Just sel_idx <- List.elemIndex sel (classAllSelIds cls)
-    , [inner_d] <- filter isValArg args
-    , Just inner_res <- resolveLocalDictExpr (fuel - 1) denv local_dfuns inner_d
-    , Just (ldf, dfun_args) <- matchLocalDFun local_dfuns (Just cls) inner_res
-    , equalLength (ldf_bndrs ldf) dfun_args
-    , Just field <- listToMaybe (drop sel_idx (ldf_fields ldf))
-    , Just field' <- substCoreArgsMaybe (zip (ldf_bndrs ldf) dfun_args) field
-    -> resolveLocalDictExpr (fuel - 1) denv local_dfuns field'
-  (Var x, args)
-    | Just rhs <- lookupVarEnv denv x
-    -> resolveLocalDictExpr (fuel - 1) denv local_dfuns (mkApps rhs args)
-  _ -> Nothing
+-- bindings and superclass selections to reach a local dictionary function,
+-- collecting any unused value arguments dropped by superclass selections.
+resolveLocalDictExpr
+  :: Int
+  -> (Coercion -> Bool)
+  -> (Id -> Bool)
+  -> VarEnv CoreExpr
+  -> NameEnv LocalDFun
+  -> CoreExpr
+  -> Maybe (CoreExpr, [CoreExpr])
+resolveLocalDictExpr 0 _ _ _ _ _ = Nothing
+resolveLocalDictExpr fuel is_bad_co is_rule_head denv local_dfuns expr = do
+  inner <- stripSafeCasts is_bad_co expr
+  case collectArgs inner of
+    (Var df, args)
+      | isJust (lookupNameEnv local_dfuns (idName df))
+      , not (is_rule_head df)
+      -> Just (mkApps (Var df) args, [])
+    (Var sel, args)
+      | Just cls <- isClassOpId_maybe sel
+      , classKey cls /= withDictClassKey
+      , not (is_rule_head sel)
+      , Just sel_idx <- List.elemIndex sel (classAllSelIds cls)
+      , [inner_d] <- filter isValArg args
+      , Just (inner_res, inner_dropped) <-
+          resolveLocalDictExpr (fuel - 1) is_bad_co is_rule_head denv local_dfuns inner_d
+      , Just (ldf, dfun_args) <- matchLocalDFun is_bad_co local_dfuns (Just cls) inner_res
+      , equalLength (ldf_bndrs ldf) dfun_args
+      , Just field <- listToMaybe (drop sel_idx (ldf_fields ldf))
+      , Just field' <- substCoreAndCheckCos is_bad_co (zip (ldf_bndrs ldf) dfun_args) (ldf_cos ldf) field
+      -> let field_fvs = exprFreeVars field
+             unused =
+               [ arg
+               | (bndr, arg) <- zip (ldf_bndrs ldf) dfun_args
+               , isValArg arg
+               , not (bndr `elemVarSet` field_fvs)
+               ]
+         in do
+           (res, more_dropped) <-
+             resolveLocalDictExpr (fuel - 1) is_bad_co is_rule_head denv local_dfuns field'
+           Just (res, inner_dropped ++ unused ++ more_dropped)
+    (Var x, args)
+      | Just rhs <- lookupVarEnv denv x
+      -> resolveLocalDictExpr (fuel - 1) is_bad_co is_rule_head denv local_dfuns (mkApps rhs args)
+    _ -> Nothing
 
 -- | De-virtualize local class method selections and local default method
--- instantiations on local dictionary functions.
+-- instantiations on local dictionary functions while preserving unused
+-- context/superclass dictionary arguments, non-positive cast obligations, and
+-- rewrite-rule checks.
 -- See Note [Totality of class instances and methods].
 resolveLocalDictOps
-  :: VarEnv CoreExpr
+  :: (Coercion -> Bool)
+  -> (Id -> Bool)
+  -> VarEnv CoreExpr
   -> NameEnv LocalDFun
   -> NameEnv LocalDefault
   -> CoreExpr
   -> CoreExpr
-resolveLocalDictOps ev_env local_dfuns local_dms = go 16 ev_env
+resolveLocalDictOps is_bad_co is_rule_head ev_env local_dfuns local_dms = go 16 ev_env
   where
     go :: Int -> VarEnv CoreExpr -> CoreExpr -> CoreExpr
     go 0 _ expr = expr
@@ -1636,30 +1724,46 @@ resolveLocalDictOps ev_env local_dfuns local_dms = go 16 ev_env
       App {} ->
         let (f, args) = collectArgs expr
             args' = map (go fuel denv) args
-        in case stripCasts f of
-          Var v
+        in case stripSafeCasts is_bad_co f of
+          Just (Var v)
             -- Class selector applied to a local dictionary function.
             | Just cls <- isClassOpId_maybe v
             , classKey cls /= withDictClassKey
+            , not (is_rule_head v)
             , Just sel_idx <- List.elemIndex v (classAllSelIds cls)
             , (_, d : post_args) <- break isValArg args'
-            , Just resolved <- resolveLocalDictExpr fuel denv local_dfuns d
-            , Just (ldf, dfun_args) <- matchLocalDFun local_dfuns (Just cls) resolved
+            , Just (resolved, dropped) <- resolveLocalDictExpr fuel is_bad_co is_rule_head denv local_dfuns d
+            , Just (ldf, dfun_args) <- matchLocalDFun is_bad_co local_dfuns (Just cls) resolved
             , equalLength (ldf_bndrs ldf) dfun_args
             , Just field <- listToMaybe (drop sel_idx (ldf_fields ldf))
-            , Just field' <- substCoreArgsMaybe (zip (ldf_bndrs ldf) dfun_args) field
-            -> go (fuel - 1) denv (mkApps field' post_args)
+            , Just field' <- substCoreAndCheckCos is_bad_co (zip (ldf_bndrs ldf) dfun_args) (ldf_cos ldf) field
+            -> let field_fvs = exprFreeVars field
+                   unused = dropped ++
+                     [ arg
+                     | (bndr, arg) <- zip (ldf_bndrs ldf) dfun_args
+                     , isValArg arg
+                     , not (bndr `elemVarSet` field_fvs)
+                     ]
+               in keepUnusedArgs unused (go (fuel - 1) denv (mkApps field' post_args))
 
             -- Local default method applied to a local dictionary function.
             | Just ldm <- lookupNameEnv local_dms (idName v)
+            , not (is_rule_head v)
             , length args' >= length (ldm_bndrs ldm)
             , let (dm_args, rest_args) = splitAt (length (ldm_bndrs ldm)) args'
             , Just d <- listToMaybe (reverse dm_args)
-            , Just resolved <- resolveLocalDictExpr fuel denv local_dfuns d
-            , isJust (matchLocalDFun local_dfuns Nothing resolved)
+            , Just (resolved, dropped) <- resolveLocalDictExpr fuel is_bad_co is_rule_head denv local_dfuns d
+            , isJust (matchLocalDFun is_bad_co local_dfuns Nothing resolved)
             , let dm_args' = init dm_args ++ [resolved]
-            , Just body' <- substCoreArgsMaybe (zip (ldm_bndrs ldm) dm_args') (ldm_body ldm)
-            -> go (fuel - 1) denv (mkApps body' rest_args)
+            , Just body' <- substCoreAndCheckCos is_bad_co (zip (ldm_bndrs ldm) dm_args') (ldm_cos ldm) (ldm_body ldm)
+            -> let body_fvs = exprFreeVars (ldm_body ldm)
+                   unused = dropped ++
+                     [ arg
+                     | (bndr, arg) <- zip (ldm_bndrs ldm) dm_args'
+                     , isValArg arg
+                     , not (bndr `elemVarSet` body_fvs)
+                     ]
+               in keepUnusedArgs unused (go (fuel - 1) denv (mkApps body' rest_args))
 
           _ -> mkApps (go fuel denv f) args'
 
@@ -1982,9 +2086,12 @@ data WalkEnv = WalkEnv
     -- inductive field from a 'we_ho_vals' value. Never consulted as a
     -- function head.
     -- See Note [Higher-order structural subterms and Acc].
-  , we_nodes      :: !(VarEnv NodeShape)
-  , we_checked    :: Bool
-  , we_bound      :: !VarSet
+  , we_nodes            :: !(VarEnv NodeShape)
+  , we_checked          :: Bool
+  , we_allow_type_error :: !Bool
+    -- ^ 'True' inside a certified type-valued function (large elimination),
+    -- whose desugared RHS uses @typeError "evaluated type expression"#@.
+  , we_bound            :: !VarSet
     -- ^ The variables that the top-level binding binds. Other free
     -- variables that are not top-level bindings are evidence bindings of
     -- the module.
@@ -2035,6 +2142,17 @@ nubSortNames = dedup . sortBy stableNameCmp
       | x == y     = dedup (y:xs)
       | otherwise  = x : dedup (y:xs)
 
+-- | Is this the type of a type-valued function (large elimination)?
+isLargeElim :: Type -> Bool
+isLargeElim ty = tcIsLiftedTypeKind (resultType ty)
+  where
+    resultType t = case coreFullView t of
+      ForAllTy _ _ body  -> resultType body
+      FunTy _ _ _ _ body -> resultType body
+      DepFunTy _ _ body  -> resultType body
+      DepDictTy _ body   -> resultType body
+      other              -> other
+
 -- | Classify the members of one unit. See Note [Totality of desugared Core].
 analyseUnit :: ClassifyCtx -> NameEnv TotalityStatus -> [(TopBinding, BindingCore)]
             -> [(Name, TotalityStatus)]
@@ -2060,15 +2178,30 @@ analyseUnit ctx status_env members =
 
     -- The node that a call of a top-level binding calls, with its shape. A
     -- binding that is only a cast of another one, as the desugarer makes for
-    -- some signatures, stands for that one.
+    -- some signatures, stands for that one, provided the alias has no own
+    -- totality obligations (non-positive cast, coverage failure, rewrite rule,
+    -- TERMINATING pragma, or large-elimination status).
     top_shapes :: NameEnv (Id, NodeShape)
-    top_shapes = mkNameEnv [ (idName b, target emptyVarSet b rhs) | (b, rhs, _) <- top_pairs ]
+    top_shapes = mkNameEnv [ (idName b, target emptyVarSet b rhs bc) | (b, rhs, bc) <- top_pairs ]
       where
-        rhss = mkVarEnv [ (b, rhs) | (b, rhs, _) <- top_pairs ]
+        info = mkVarEnv [ (b, (rhs, bc)) | (b, rhs, bc) <- top_pairs ]
+        hasOwnObligation b rhs_cos bc =
+          any (isJust . castReason ctx) rhs_cos
+          || isJust (bc_coverage bc)
+          || not (bc_checked bc)
+          || any (\(_, bc') -> isJust (bc_coverage bc'))
+               [ (tb, bc') | (tb, bc') <- members, tbName tb == idName b ]
+          || idName b `elemNameSet` cc_rule_heads ctx
+          || cc_rewritten ctx b
+          || idName b `elemNameSet` cc_asserted ctx
+          || isLargeElim (idType b)
         -- The set stops a cycle of aliases such as @x = y; y = x@.
-        target seen b rhs = case splitNodeRhs rhs of
-          (_, [], Var y)
-            | not (y `elemVarSet` seen'), Just rhs' <- lookupVarEnv rhss y -> target seen' y rhs'
+        target seen b rhs bc = case splitNodeRhs rhs of
+          (rhs_cos, [], Var y)
+            | not (hasOwnObligation b rhs_cos bc)
+            , not (y `elemVarSet` seen')
+            , Just (rhs', bc') <- lookupVarEnv info y
+            -> target seen' y rhs' bc'
           (_, bndrs, _) -> (b, NodeShape 0 (length (filter isId bndrs)))
           where seen' = extendVarSet seen b
 
@@ -2086,11 +2219,12 @@ analyseUnit ctx status_env members =
               , we_ho_vals    = emptyVarEnv
               , we_nodes      = emptyVarEnv
               , we_checked    = bc_checked bc
+              , we_allow_type_error = isLargeElim (idType b) && cc_certified ctx (idName b)
               , we_bound      = mkVarSet own
               }
           , nd_extra = [ r | (tb, bc') <- members, tbName tb == idName b, Just r <- [bc_coverage bc'] ]
                        ++ [ UncheckedLargeElim | isLargeElim (idType b), not (cc_certified ctx (idName b)) ]
-                       ++ [ RuleHead | idName b `elemNameSet` cc_rule_heads ctx ]
+                       ++ [ RuleHead | idName b `elemNameSet` cc_rule_heads ctx || cc_rewritten ctx b ]
                        ++ mapMaybe (castReason ctx) rhs_cos
           , nd_asserted_by = if idName b `elemNameSet` cc_asserted ctx
                              then Just (idName b)
@@ -2128,9 +2262,6 @@ analyseUnit ctx status_env members =
             , Just (NotTotal r) <- [lookupVarEnv acc v] ]
           own (d, out)
             | any isLargeElimReason (nd_extra d) = Just UncheckedLargeElim
-            -- Only the coverage of a certified type-valued function counts.
-            -- See Note [Totality of desugared Core].
-            | isLargeElim (idType (nd_var d)) = firstReason (nd_extra d)
             | otherwise = firstReason (nd_extra d ++ wo_bad out ++ callee_bad out)
           firstReason [] = Nothing
           firstReason rs = Just (List.minimumBy (comparing reasonRank) rs)
@@ -2140,12 +2271,9 @@ analyseUnit ctx status_env members =
           all_asserted = all (isJust . nd_asserted_by . fst) ms
           scc_assumed = nubSortNames $
             [ nm | (d, _) <- ms, Just nm <- [nd_asserted_by d] ]
-            ++ concat [ wo_assumed out
-                      | (d, out) <- ms
-                      , not (isLargeElim (idType (nd_var d))) ]
+            ++ concat [ wo_assumed out | (_, out) <- ms ]
             ++ concat [ ns
-                      | (d, out) <- ms
-                      , not (isLargeElim (idType (nd_var d)))
+                      | (_, out) <- ms
                       , v <- wo_refs out
                       , not (v `elemVarSet` in_scc)
                       , Just (TotalAssuming ns) <- [lookupVarEnv acc v] ]
@@ -2195,14 +2323,6 @@ analyseUnit ctx status_env members =
       | (pre, post@(_ : _)) <- break (== n) (init ns) = NotTotal (NoDecrease (post ++ pre ++ [n]))
     startCycleAt _ status = status
 
-    isLargeElim ty = tcIsLiftedTypeKind (resultType ty)
-    resultType ty = case coreFullView ty of
-      ForAllTy _ _ body   -> resultType body
-      FunTy _ _ _ _ body  -> resultType body
-      DepFunTy _ _ body   -> resultType body
-      DepDictTy _ body    -> resultType body
-      other               -> other
-
 -- | Walk the body of one node. See Note [Totality of desugared Core].
 walkNode :: ClassifyCtx -> NameEnv TotalityStatus -> NameEnv (Id, NodeShape) -> NodeDef
          -> WalkOut
@@ -2233,20 +2353,57 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
       Cast inner co -> castOut co `andOut` walkExpr env inner
       Tick _ inner -> walkExpr env inner
       Type _ -> mempty
-      Coercion _ -> mempty
+      Coercion co -> castOut co
       Pack _ _ inner -> walkExpr env inner
       Unpack _ x pkg body ->
         walkExpr env pkg `andOut` walkExpr (aliasTo env x pkg (forget [x] env)) body
 
     castOut co = maybe mempty bad (castReason ctx co)
 
+    hasUntrustedRule v =
+      idName v `elemNameSet` cc_rule_heads ctx || cc_rewritten ctx v
+
+    isStringLitExpr (Lit (LitString _)) = True
+    isStringLitExpr (Tick _ e)          = isStringLitExpr e
+    isStringLitExpr _                   = False
+
+    isEvaluatedTypeErrorLit (Lit (LitString bs)) =
+      BS8.unpack bs == "evaluated type expression"
+    isEvaluatedTypeErrorLit (Tick _ e) = isEvaluatedTypeErrorLit e
+    isEvaluatedTypeErrorLit _          = False
+
     walkHead :: WalkEnv -> Id -> [CoreExpr] -> WalkOut
     walkHead env v args
+      -- Certified type-valued functions compile their type-expression RHS to
+      -- @typeError "evaluated type expression"#@. Tolerate that sentinel only
+      -- inside a certified large elimination, never in value-level functions.
+      | v `hasKey` typeErrorIdKey
+      , we_allow_type_error env
+      , [msg] <- val_args
+      , isEvaluatedTypeErrorLit msg
+      = mempty
+
+      -- String-literal unpacking helpers are total only when applied to a
+      -- static string literal and not rewritten by an untrusted rule.
+      | any (v `hasKey`) literalKeys
+      , not (hasUntrustedRule v)
+      , addr : rest <- val_args
+      , isStringLitExpr addr
+      = foldMap (walkExpr env) rest
+
+      -- Runtime calls from a value-level function to a type-valued function
+      -- (large elimination) evaluate @typeError "evaluated type expression"#@.
+      | not (we_allow_type_error env)
+      , not (v `elemVarSet` we_bound env)
+      , isLargeElim (idType v)
+      = bad (CallsBottom (idName v)) `andOut` foldMap (walkExpr env) args
+
       -- Class selector applied to an imported dictionary function with
       -- per-field verdicts: check only the selected field plus arguments.
       -- See Note [Totality of class instances and methods].
       | Just cls <- isClassOpId_maybe v
       , classKey cls /= withDictClassKey
+      , not (hasUntrustedRule v)
       , Just sel_idx <- List.elemIndex v (classAllSelIds cls)
       , d : rest <- val_args
       , Just (dfun, dfun_args) <- resolveImportedDFun 16 env d
@@ -2263,12 +2420,16 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
       | isDefaultMethodOcc (getOccName (idName v))
       , isExternalName (idName v)
       , nameModule_maybe (idName v) /= Just this_mod
+      , not (hasUntrustedRule v)
       , TotalityDefault verdict (Just sel_idxs) <- totalityInfo (idInfo v)
       , d : rest <- val_args
       , Just (ldf, dfun_args) <- resolveLocalDFunInWalk 16 env d
+      , not (hasUntrustedRule (ldf_id ldf))
       , equalLength (ldf_bndrs ldf) dfun_args
+      , let is_bad_co = isJust . castReason ctx
       , Just fields <- traverse (\i -> listToMaybe (drop i (ldf_fields ldf))
-                                       >>= substCoreArgsMaybe (zip (ldf_bndrs ldf) dfun_args))
+                                       >>= substCoreAndCheckCos is_bad_co
+                                             (zip (ldf_bndrs ldf) dfun_args) (ldf_cos ldf))
                                 sel_idxs
       = importedVerdictOut v verdict
           `andOut` foldMap (walkExpr env) dfun_args
@@ -2303,13 +2464,17 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
       | v `hasKey` recConErrorIdKey = bad MissingRecordField
       | v `hasKey` recSelErrorIdKey = bad (PartialSelector (idName (we_self env)))
       | v `hasKey` unsafeEqualityProofIdKey || v `hasKey` unsafeCoercePrimIdKey = bad (UnsafeId name)
+      | isExternalName name
+      , hasUntrustedRule v =
+          if nameModule_maybe name == Just this_mod
+            then bad (CallsNotTotal name RuleHead)
+            else bad (CallsImported name ReasonRuleHead Nothing)
       | isDeadEndId v && not (hasTotalVerdict v) = bad (CallsBottom name)
       | Just dc <- dataConOf v =
           if non_pos (dataConTyCon dc) then bad (NonPositiveType (tyConName (dataConTyCon dc))) else mempty
       | isFCallId v = bad (ForeignCall name)
       | Just op <- isPrimOpId_maybe v =
-          if primOpOkForSpeculation op then mempty else bad (UnsafePrimOp name)
-      | any (v `hasKey`) literalKeys = mempty
+          if isTotalPrimOp op then mempty else bad (UnsafePrimOp name)
       | Just cls <- isClassOpId_maybe v =
           if classKey cls == withDictClassKey then bad (UnsafeId name) else mempty
       | Just dict_rhs <- lookupVarEnv (we_dict_exprs env) v =
@@ -2401,17 +2566,20 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
         _ -> Nothing
 
     -- Resolve a dictionary expression to a local dictionary function
-    -- application during the walk.
+    -- application during the walk, without stripping unsafe casts.
     resolveLocalDFunInWalk :: Int -> WalkEnv -> CoreExpr -> Maybe (LocalDFun, [CoreArg])
     resolveLocalDFunInWalk 0 _ _ = Nothing
-    resolveLocalDFunInWalk fuel env expr = case collectArgs (stripCasts expr) of
-      (Var df, args)
-        | Just ldf <- lookupNameEnv (cc_local_dfuns ctx) (idName df)
-        -> Just (ldf, args)
-      (Var x, args)
-        | Just rhs <- lookupDictExpr env x
-        -> resolveLocalDFunInWalk (fuel - 1) env (mkApps rhs args)
-      _ -> Nothing
+    resolveLocalDFunInWalk fuel env expr = do
+      inner <- stripSafeCasts (isJust . castReason ctx) expr
+      case collectArgs inner of
+        (Var df, args)
+          | Just ldf <- lookupNameEnv (cc_local_dfuns ctx) (idName df)
+          , not (hasUntrustedRule df)
+          -> Just (ldf, args)
+        (Var x, args)
+          | Just rhs <- lookupDictExpr env x
+          -> resolveLocalDFunInWalk (fuel - 1) env (mkApps rhs args)
+        _ -> Nothing
 
     literalKeys =
       [ unpackCStringIdKey, unpackCStringUtf8IdKey, unpackCStringAppendIdKey
@@ -2766,13 +2934,114 @@ splitNodeRhs e = case e of
   Lam b inner   -> let (cs, bs, body) = splitNodeRhs inner in (cs, b : bs, body)
   _             -> ([], [], e)
 
+-- | Explicit allowlist of pure, memory-safe, non-trapping primitive operations.
+-- Operations that can trap (integer division/remainder, unchecked shifts),
+-- dereference or fabricate addresses (@addrToAny#@, @anyToAddr#@, @remAddr#@,
+-- @int2Addr#@), or forge tags (@tagToEnum#@) are excluded.
+isTotalPrimOp :: PrimOp -> Bool
+isTotalPrimOp op = case op of
+  -- Char comparisons and ord#
+  CharGtOp -> True; CharGeOp -> True; CharEqOp -> True; CharNeOp -> True
+  CharLtOp -> True; CharLeOp -> True; OrdOp -> True
+  -- Int8#
+  Int8ToIntOp -> True; IntToInt8Op -> True; Int8NegOp -> True
+  Int8AddOp -> True; Int8SubOp -> True; Int8MulOp -> True; Int8ToWord8Op -> True
+  Int8EqOp -> True; Int8GeOp -> True; Int8GtOp -> True
+  Int8LeOp -> True; Int8LtOp -> True; Int8NeOp -> True
+  -- Word8#
+  Word8ToWordOp -> True; WordToWord8Op -> True
+  Word8AddOp -> True; Word8SubOp -> True; Word8MulOp -> True
+  Word8AndOp -> True; Word8OrOp -> True; Word8XorOp -> True; Word8NotOp -> True
+  Word8ToInt8Op -> True
+  Word8EqOp -> True; Word8GeOp -> True; Word8GtOp -> True
+  Word8LeOp -> True; Word8LtOp -> True; Word8NeOp -> True
+  -- Int16#
+  Int16ToIntOp -> True; IntToInt16Op -> True; Int16NegOp -> True
+  Int16AddOp -> True; Int16SubOp -> True; Int16MulOp -> True; Int16ToWord16Op -> True
+  Int16EqOp -> True; Int16GeOp -> True; Int16GtOp -> True
+  Int16LeOp -> True; Int16LtOp -> True; Int16NeOp -> True
+  -- Word16#
+  Word16ToWordOp -> True; WordToWord16Op -> True
+  Word16AddOp -> True; Word16SubOp -> True; Word16MulOp -> True
+  Word16AndOp -> True; Word16OrOp -> True; Word16XorOp -> True; Word16NotOp -> True
+  Word16ToInt16Op -> True
+  Word16EqOp -> True; Word16GeOp -> True; Word16GtOp -> True
+  Word16LeOp -> True; Word16LtOp -> True; Word16NeOp -> True
+  -- Int32#
+  Int32ToIntOp -> True; IntToInt32Op -> True; Int32NegOp -> True
+  Int32AddOp -> True; Int32SubOp -> True; Int32MulOp -> True; Int32ToWord32Op -> True
+  Int32EqOp -> True; Int32GeOp -> True; Int32GtOp -> True
+  Int32LeOp -> True; Int32LtOp -> True; Int32NeOp -> True
+  -- Word32#
+  Word32ToWordOp -> True; WordToWord32Op -> True
+  Word32AddOp -> True; Word32SubOp -> True; Word32MulOp -> True
+  Word32AndOp -> True; Word32OrOp -> True; Word32XorOp -> True; Word32NotOp -> True
+  Word32ToInt32Op -> True
+  Word32EqOp -> True; Word32GeOp -> True; Word32GtOp -> True
+  Word32LeOp -> True; Word32LtOp -> True; Word32NeOp -> True
+  -- Int64#
+  Int64ToIntOp -> True; IntToInt64Op -> True; Int64NegOp -> True
+  Int64AddOp -> True; Int64SubOp -> True; Int64MulOp -> True; Int64ToWord64Op -> True
+  Int64EqOp -> True; Int64GeOp -> True; Int64GtOp -> True
+  Int64LeOp -> True; Int64LtOp -> True; Int64NeOp -> True
+  -- Word64#
+  Word64ToWordOp -> True; WordToWord64Op -> True
+  Word64AddOp -> True; Word64SubOp -> True; Word64MulOp -> True
+  Word64AndOp -> True; Word64OrOp -> True; Word64XorOp -> True; Word64NotOp -> True
+  Word64ToInt64Op -> True
+  Word64EqOp -> True; Word64GeOp -> True; Word64GtOp -> True
+  Word64LeOp -> True; Word64LtOp -> True; Word64NeOp -> True
+  -- Int#
+  IntAddOp -> True; IntSubOp -> True; IntMulOp -> True
+  IntMul2Op -> True; IntMulMayOfloOp -> True
+  IntAndOp -> True; IntOrOp -> True; IntXorOp -> True; IntNotOp -> True
+  IntNegOp -> True; IntAddCOp -> True; IntSubCOp -> True
+  IntGtOp -> True; IntGeOp -> True; IntEqOp -> True; IntNeOp -> True
+  IntLtOp -> True; IntLeOp -> True
+  IntToWordOp -> True; IntToFloatOp -> True; IntToDoubleOp -> True
+  -- Word#
+  WordAddOp -> True; WordAddCOp -> True; WordSubCOp -> True; WordAdd2Op -> True
+  WordSubOp -> True; WordMulOp -> True; WordMul2Op -> True
+  WordAndOp -> True; WordOrOp -> True; WordXorOp -> True; WordNotOp -> True
+  WordToIntOp -> True; WordToFloatOp -> True; WordToDoubleOp -> True
+  WordGtOp -> True; WordGeOp -> True; WordEqOp -> True; WordNeOp -> True
+  WordLtOp -> True; WordLeOp -> True
+  PopCnt8Op -> True; PopCnt16Op -> True; PopCnt32Op -> True; PopCnt64Op -> True; PopCntOp -> True
+  Clz8Op -> True; Clz16Op -> True; Clz32Op -> True; Clz64Op -> True; ClzOp -> True
+  Ctz8Op -> True; Ctz16Op -> True; Ctz32Op -> True; Ctz64Op -> True; CtzOp -> True
+  BSwap16Op -> True; BSwap32Op -> True; BSwap64Op -> True; BSwapOp -> True
+  BRev8Op -> True; BRev16Op -> True; BRev32Op -> True; BRev64Op -> True; BRevOp -> True
+  Narrow8IntOp -> True; Narrow16IntOp -> True; Narrow32IntOp -> True
+  Narrow8WordOp -> True; Narrow16WordOp -> True; Narrow32WordOp -> True
+  -- Float# and Double# (IEEE-754 operations do not trap)
+  FloatGtOp -> True; FloatGeOp -> True; FloatEqOp -> True; FloatNeOp -> True
+  FloatLtOp -> True; FloatLeOp -> True; FloatMinOp -> True; FloatMaxOp -> True
+  FloatAddOp -> True; FloatSubOp -> True; FloatMulOp -> True; FloatDivOp -> True
+  FloatNegOp -> True; FloatFabsOp -> True; FloatToDoubleOp -> True
+  DoubleGtOp -> True; DoubleGeOp -> True; DoubleEqOp -> True; DoubleNeOp -> True
+  DoubleLtOp -> True; DoubleLeOp -> True; DoubleMinOp -> True; DoubleMaxOp -> True
+  DoubleAddOp -> True; DoubleSubOp -> True; DoubleMulOp -> True; DoubleDivOp -> True
+  DoubleNegOp -> True; DoubleFabsOp -> True; DoubleToFloatOp -> True
+  CastDoubleToWord64Op -> True; CastWord64ToDoubleOp -> True
+  -- Tag inspection (never tagToEnum#)
+  DataToTagSmallOp -> True; DataToTagLargeOp -> True
+  _ -> False
+
+-- | All 'TyCon's reachable from a coercion: its left and right endpoint kinds
+-- (after family normalisation) plus every intermediate axiom and 'TyCon'
+-- inside the coercion itself (and any closed-family equations they reach).
+coercionTyCons :: FamInstEnvs -> Coercion -> [TyCon]
+coercionTyCons fam_envs co =
+  reachableTyCons fam_envs (coercionLKind co)
+    ++ reachableTyCons fam_envs (coercionRKind co)
+    ++ reachableFromTyCons fam_envs (nonDetEltsUniqSet (tyConsOfType (CoercionTy co)))
+
 -- | A cast through a non-positive datatype is a positivity obligation.
 -- See Note [Totality of desugared Core].
 castReason :: ClassifyCtx -> Coercion -> Maybe TotalityReason
 castReason ctx co =
   listToMaybe [ NonPositiveType (tyConName tc)
-              | ty <- [coercionLKind co, coercionRKind co]
-              , tc <- reachableTyCons (cc_fam_envs ctx) ty, cc_non_pos ctx tc ]
+              | tc <- coercionTyCons (cc_fam_envs ctx) co, cc_non_pos ctx tc ]
 
 -- | The class constraint that a dictionary function gives.
 dfunHead :: Type -> Type
@@ -2803,20 +3072,63 @@ coreTyCons expr = case expr of
   Let (NonRec _ r) b -> coreTyCons r ++ coreTyCons b
   Let (Rec ps) b -> concatMap (coreTyCons . snd) ps ++ coreTyCons b
   Case s _ _ alts -> coreTyCons s ++ concat [ altTcs con ++ coreTyCons r | Alt con _ r <- alts ]
-  Cast e co -> coreTyCons e ++ nonDetEltsUniqSet (tyConsOfType (coercionLKind co))
-                            ++ nonDetEltsUniqSet (tyConsOfType (coercionRKind co))
+  Cast e co -> coreTyCons e ++ rawCoTyCons co
   Tick _ e -> coreTyCons e
   Type _ -> []
-  Coercion _ -> []
+  Coercion co -> rawCoTyCons co
   Pack _ _ e -> coreTyCons e
   Unpack _ _ p b -> coreTyCons p ++ coreTyCons b
   where
     altTcs (DataAlt dc) = [dataConTyCon dc]
     altTcs _            = []
+    rawCoTyCons co =
+      nonDetEltsUniqSet (tyConsOfTypes [coercionLKind co, coercionRKind co, CoercionTy co])
 
--- | Is a TyCon not strictly positive? A local TyCon uses the analysis of the
--- whole module. The imported TyCons that the module reaches get their SCCs
--- from one graph. The table is lazy, so each TyCon is analysed at most once.
+-- | Is @tc@ a concrete algebraic datatype (data or newtype) subject to
+-- strict positivity checking?
+isAlgDataTyCon :: TyCon -> Bool
+isAlgDataTyCon tc =
+  isAlgTyCon tc && not (isClassTyCon tc)
+    && not (isAbstractTyCon tc) && not (isFamilyTyCon tc)
+
+-- | Compute the mutually recursive algebraic datatype SCCs reachable within
+-- the same unit from a seed list of 'TyCon's (covering both local and
+-- same-unit imported datatypes, including @hs-boot@ cycles).
+computeDatatypeSccs :: FamInstEnvs -> [TyCon] -> NameEnv ([TyCon], NameSet)
+computeDatatypeSccs fam_envs seeds = mkNameEnv
+  [ (tyConName t, (ts, names))
+  | scc <- stronglyConnCompFromEdgedVerticesUniq
+             [ DigraphNode t (tyConName t) (map tyConName next) | (t, next) <- reached ]
+  , let ts    = flattenSCC scc
+        names = mkNameSet (map tyConName ts)
+  , t <- ts
+  ]
+  where
+    reached = go emptyNameSet (filter isAlgDataTyCon seeds)
+    go _ [] = []
+    go seen (t : ts)
+      | tyConName t `elemNameSet` seen = go seen ts
+      | otherwise =
+          let next = [ t' | t' <- fieldTyCons t, isAlgDataTyCon t', sameUnit t t' ]
+          in (t, next) : go (extendNameSet seen (tyConName t)) (next ++ ts)
+
+    sameUnit t t' =
+      fmap moduleUnit (nameModule_maybe (tyConName t))
+        == fmap moduleUnit (nameModule_maybe (tyConName t'))
+
+    fieldTyCons t =
+      [ t'
+      | dc <- tyConDataCons t
+      , let (_, _, eq_spec, theta, orig_args, _) = dataConFullSig dc
+      , ty <- eqSpecPreds eq_spec ++ theta ++ map scaledThing orig_args
+      , t' <- reachableTyCons fam_envs ty
+      ]
+
+-- | Is a TyCon not strictly positive? Local and same-unit imported datatypes
+-- share one SCC graph so cross-module @hs-boot@ cycles are detected. Any
+-- TyCon discovered later (for example through synonym or family expansion)
+-- computes its SCC on demand. The table is lazy, so each TyCon in the
+-- universe is analysed at most once.
 -- See Note [Positivity through type families and indices].
 nonPositiveTyCon :: FamInstEnvs -> Module -> NameSet -> [TyCon] -> TyCon -> Bool
 nonPositiveTyCon fam_envs this_mod local_non_pos universe = \tc ->
@@ -2825,57 +3137,39 @@ nonPositiveTyCon fam_envs this_mod local_non_pos universe = \tc ->
     memo = mkNameEnv [ (tyConName tc, compute tc) | tc <- universe ]
     compute tc
       | isLocal tc = tyConName tc `elemNameSet` local_non_pos
-      | not (isImportedData tc) = False
-      | otherwise = not (isStrictlyPositiveDatatype fam_envs (sccOf tc) tc)
+      | not (isAlgDataTyCon tc) = False
+      | otherwise =
+          let scc_names = snd (sccOf tc)
+          in not (isStrictlyPositiveDatatype fam_envs scc_names tc)
 
     isLocal tc = nameModule_maybe (tyConName tc) == Just this_mod
-    isImportedData tc =
-      not (isLocal tc) && isAlgTyCon tc && not (isClassTyCon tc)
-        && not (isAbstractTyCon tc) && not (isFamilyTyCon tc)
-
-    -- Each imported TyCon that the universe reaches, once, with the TyCons
-    -- that its constructors mention. A cycle of TyCons cannot leave a unit,
-    -- because the units do not depend on each other in a cycle, so the
-    -- search stays in the unit of each TyCon.
-    reached = go emptyNameSet (filter isImportedData universe)
-      where
-        go _ [] = []
-        go seen (t : ts)
-          | tyConName t `elemNameSet` seen = go seen ts
-          | otherwise =
-              let next = [ t' | t' <- fieldTyCons t, isImportedData t', sameUnit t t' ]
-              in (t, next) : go (extendNameSet seen (tyConName t)) (next ++ ts)
-
-    sameUnit t t' = fmap moduleUnit (nameModule_maybe (tyConName t))
-                      == fmap moduleUnit (nameModule_maybe (tyConName t'))
-
-    fieldTyCons t =
-      [ t'
-      | dc <- tyConDataCons t
-      , let (_, _, eq_spec, theta, orig_args, _) = dataConFullSig dc
-      , ty <- eqSpecPreds eq_spec ++ theta ++ map scaledThing orig_args
-      , t' <- reachableTyCons fam_envs ty ]
-
-    scc_env = mkNameEnv
-      [ (tyConName t, names)
-      | scc <- stronglyConnCompFromEdgedVerticesUniq
-                 [ DigraphNode t (tyConName t) (map tyConName next) | (t, next) <- reached ]
-      , let ts = flattenSCC scc
-            names = mkNameSet (map tyConName ts)
-      , t <- ts ]
-    sccOf tc = fromMaybe (unitNameSet (tyConName tc)) (lookupNameEnv scc_env (tyConName tc))
+    scc_env = computeDatatypeSccs fam_envs universe
+    sccOf tc = case lookupNameEnv scc_env (tyConName tc) of
+      Just entry -> entry
+      Nothing    -> fromMaybe ([tc], unitNameSet (tyConName tc))
+                      (lookupNameEnv (computeDatatypeSccs fam_envs [tc]) (tyConName tc))
 
 -- | Find the data and newtype declarations of the module that contain a
--- non-strictly-positive recursive occurrence.
+-- non-strictly-positive recursive occurrence, including mutual recursion
+-- across @hs-boot@ files within the same unit.
 -- See Note [Positivity through type families and indices].
 findNonPositiveDatatypes :: FamInstEnvs -> Module -> [TyCon] -> [TyCon]
 findNonPositiveDatatypes fam_envs this_mod tcs =
   [ tc
   | tc <- sortBy (\a b -> compareSpanAndName (nameSrcSpan (tyConName a)) (tyConName a)
                                              (nameSrcSpan (tyConName b)) (tyConName b)) local_tcs
-  , let scc_names = fromMaybe (unitNameSet (tyConName tc))
-                              (lookupNameEnv scc_env (tyConName tc))
-  , not (isStrictlyPositiveDatatype fam_envs scc_names tc)
+  , let (scc_members, scc_names) =
+          fromMaybe ([tc], unitNameSet (tyConName tc))
+                    (lookupNameEnv scc_env (tyConName tc))
+        -- Report a local datatype if it fails strict positivity itself, or if
+        -- a non-local mutually recursive partner (via hs-boot) fails strict
+        -- positivity in their shared SCC.
+        fails_itself = not (isStrictlyPositiveDatatype fam_envs scc_names tc)
+        fails_imported_partner =
+          any (\m -> nameModule_maybe (tyConName m) /= Just this_mod
+                     && not (isStrictlyPositiveDatatype fam_envs scc_names m))
+              scc_members
+  , fails_itself || fails_imported_partner
   ]
   where
     -- The analysis includes generated TyCons, such as the representation
@@ -2883,39 +3177,10 @@ findNonPositiveDatatypes fam_envs this_mod tcs =
     local_tcs =
       [ tc
       | tc <- tcs
-      , isAlgTyCon tc
-      , not (isClassTyCon tc)
-      , not (isFamilyTyCon tc)
-      , not (isAbstractTyCon tc)
+      , isAlgDataTyCon tc
       , nameModule_maybe (tyConName tc) == Just this_mod
       ]
-    local_set = mkNameSet (map tyConName local_tcs)
-    nodes =
-      [ DigraphNode tc (tyConName tc) (datatypeDeps tc)
-      | tc <- local_tcs
-      ]
-    sccs = stronglyConnCompFromEdgedVerticesUniq nodes
-    scc_env = mkNameEnv
-      [ (tyConName tc, scc_names)
-      | scc <- sccs
-      , let members   = case scc of
-                          AcyclicSCC tc  -> [tc]
-                          CyclicSCC  mts -> mts
-            scc_names = mkNameSet (map tyConName members)
-      , tc <- members
-      ]
-
-    datatypeDeps :: TyCon -> [Name]
-    datatypeDeps tc =
-      [ nm
-      | dc <- tyConDataCons tc
-      , let (_, _, eq_spec, theta, orig_args, _) = dataConFullSig dc
-            tys = eqSpecPreds eq_spec ++ theta ++ map scaledThing orig_args
-      , ty <- tys
-      , dep_tc <- reachableTyCons fam_envs ty
-      , let nm = tyConName dep_tc
-      , nm `elemNameSet` local_set
-      ]
+    scc_env = computeDatatypeSccs fam_envs local_tcs
 
 {- Note [Positivity through type families and indices]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -2986,11 +3251,20 @@ normaliseField fam_envs ty =
 -- on the right-hand sides of the closed family equations that it reaches.
 -- See Note [Positivity through type families and indices].
 reachableTyCons :: FamInstEnvs -> Type -> [TyCon]
-reachableTyCons fam_envs ty0 = go emptyNameSet [normaliseField fam_envs ty0] []
+reachableTyCons fam_envs ty0 =
+  reachableFromTyCons fam_envs (nonDetEltsUniqSet (tyConsOfType (normaliseField fam_envs ty0)))
+
+-- | Expand an initial list of 'TyCon's by following the right-hand sides of
+-- any closed type families they reach.
+reachableFromTyCons :: FamInstEnvs -> [TyCon] -> [TyCon]
+reachableFromTyCons fam_envs initial_tcs =
+  let fams0 = [ tc | tc <- initial_tcs, isFamilyTyCon tc ]
+      seen0 = mkNameSet (map tyConName fams0)
+  in go seen0 (concatMap familyRhss fams0) initial_tcs
   where
     go _ [] acc = acc
     go seen (ty : tys) acc =
-      let tcs   = nonDetEltsUniqSet (tyConsOfType ty)
+      let tcs   = nonDetEltsUniqSet (tyConsOfType (normaliseField fam_envs ty))
           fams  = [ tc | tc <- tcs, isFamilyTyCon tc, not (tyConName tc `elemNameSet` seen) ]
           seen' = extendNameSetList seen (map tyConName fams)
       in go seen' (concatMap familyRhss fams ++ tys) (tcs ++ acc)
@@ -3099,18 +3373,118 @@ isStrictlyPositiveDatatype fam_envs scc_names tc =
       let (_, ex_tvs, eq_spec, theta, orig_args, _) = dataConFullSig dc
           constraints = eqSpecPreds eq_spec ++ theta
           risky = mkVarSet [ tv | tv <- ex_tvs, kindHoldsTypes (tyVarKind tv) ]
+          -- An existential variable that appears alongside a recursive TyCon
+          -- inside a non-recursive container field (such as @b :~: S@) can be
+          -- equated to the recursive datatype itself, so treat it as carrying
+          -- a recursive occurrence across all fields of the constructor.
+          eq_risky = mkVarSet
+            [ tv
+            | arg <- orig_args
+            , let ty = normaliseField fam_envs (scaledThing arg)
+            , not (isDirectRecApp ty)
+            , mentionsTyCons fam_envs scc_names ty
+            , tv <- ex_tvs
+            , tv `elemVarSet` risky
+            , tv `elemVarSet` tyCoVarsOfType ty
+            ]
       in not (any (mentionsTyCons fam_envs scc_names) constraints)
-           && all (strictlyPositiveInSet fam_envs scc_names risky . scaledThing) orig_args
+           && all (strictlyPositiveInSet fam_envs scc_names eq_risky risky . scaledThing) orig_args
 
+    isDirectRecApp ty = case tyConAppTyCon_maybe (coreFullView ty) of
+      Just hd -> tyConName hd `elemNameSet` scc_names
+      Nothing -> False
+
+-- | Close a set of active type variables under constructor GADT equalities.
+closeEqActive :: VarSet -> [(Type, Type)] -> VarSet
+closeEqActive tvs eqs =
+  let step acc (l, r)
+        | not (isEmptyVarSet (tyCoVarsOfType l `intersectVarSet` acc))
+          || not (isEmptyVarSet (tyCoVarsOfType r `intersectVarSet` acc))
+        = acc `unionVarSet` tyCoVarsOfType l `unionVarSet` tyCoVarsOfType r
+        | otherwise = acc
+      tvs' = foldl' step tvs eqs
+  in if sizeVarSet tvs' == sizeVarSet tvs
+       then tvs
+       else closeEqActive tvs' eqs
+
+-- | Check that a type parameter @param_tv@ of a recursive algebraic datatype
+-- @tc@ never occurs in a non-strictly-positive position (to the left of an
+-- arrow, in a binder kind, in a constraint @theta@, or in a non-positive
+-- container) in any constructor of @tc@.
+paramPositiveInTyCon :: FamInstEnvs -> NameSet -> TyCon -> Var -> Bool
+paramPositiveInTyCon fam_envs rec_tcs tc param_tv =
+  all check_con (tyConDataCons tc)
+  where
+    tc_tvs = tyConTyVars tc
+    check_con dc =
+      let (univ_tvs, _, eq_spec, theta, orig_args, _) = dataConFullSig dc
+          inst = substTyWithUnchecked univ_tvs (mkTyVarTys tc_tvs)
+          eqs = [ (inst (mkTyVarTy lhs), inst rhs)
+                | spec <- eq_spec, let (lhs, rhs) = eqSpecPair spec ]
+          active = closeEqActive (unitVarSet param_tv) eqs
+          dc_theta = map (normaliseField fam_envs . inst) theta
+          fields = map (normaliseField fam_envs . inst . scaledThing) orig_args
+      in all (\t -> isEmptyVarSet (tyCoVarsOfType t `intersectVarSet` active)) dc_theta
+           && all (pos_in emptyNameSet active) fields
+
+    pos_in seen active ty0
+      | isEmptyVarSet (tyCoVarsOfType ty0 `intersectVarSet` active) = True
+      | otherwise = case coreFullView ty0 of
+          TyVarTy _ -> True
+          FunTy _ _ _ a b ->
+            isEmptyVarSet (tyCoVarsOfType a `intersectVarSet` active)
+              && pos_in seen active b
+          DepFunTy _ bndr b ->
+            isEmptyVarSet (tyCoVarsOfType (varType bndr) `intersectVarSet` active)
+              && isEmptyVarSet (tyCoVarsOfType (idMult bndr) `intersectVarSet` active)
+              && pos_in seen active b
+          ForAllTy _ bndr b ->
+            isEmptyVarSet (tyCoVarsOfType (binderType bndr) `intersectVarSet` active)
+              && pos_in seen (delVarSet active (binderVar bndr)) b
+          ExistsTy _ tv b ->
+            isEmptyVarSet (tyCoVarsOfType (varType tv) `intersectVarSet` active)
+              && pos_in seen (delVarSet active tv) b
+          DepDictTy d b ->
+            isEmptyVarSet (tyCoVarsOfType (varType d) `intersectVarSet` active)
+              && pos_in seen active b
+          CastTy t _ -> pos_in seen active t
+          app@(AppTy {})
+            | (fun, args) <- splitAppTys app
+            , Just _ <- getTyVar_maybe fun
+            -> all (\a -> isEmptyVarSet (tyCoVarsOfType a `intersectVarSet` active)
+                          || isJust (getTyVar_maybe (coreFullView a))) args
+          TyConApp tc' args
+            | tyConName tc' `elemNameSet` rec_tcs || tyConName tc' `elemNameSet` seen
+            -> all (pos_in seen active) args
+            | isAlgDataTyCon tc'
+            , let tc'_tvs = tyConTyVars tc'
+            , equalLength args tc'_tvs
+            -> all (pos_in seen active) args &&
+               let sub_active = mkVarSet
+                     [ tv | (tv, arg) <- zip tc'_tvs args
+                          , not (isEmptyVarSet (tyCoVarsOfType arg `intersectVarSet` active)) ]
+                   seen' = extendNameSet seen (tyConName tc')
+                   check_sub dc' =
+                     let (u_tvs, _, eqs', th', o_args, _) = dataConFullSig dc'
+                         inst' = substTyWithUnchecked u_tvs (mkTyVarTys tc'_tvs)
+                         eq_prs = [ (inst' (mkTyVarTy l), inst' r)
+                                  | s <- eqs', let (l, r) = eqSpecPair s ]
+                         dc_act = closeEqActive sub_active eq_prs
+                         th_norm = map (normaliseField fam_envs . inst') th'
+                         fs_norm = map (normaliseField fam_envs . inst' . scaledThing) o_args
+                     in all (\t -> isEmptyVarSet (tyCoVarsOfType t `intersectVarSet` dc_act)) th_norm
+                          && all (pos_in seen' dc_act) fs_norm
+               in isEmptyVarSet sub_active || all check_sub (tyConDataCons tc')
+          _ -> False
 
 -- | Check that no 'TyCon' in 'initial_rec_tcs' occurs to the left of an arrow,
 -- inside a binder kind, under a type family, or in a non-strictly-positive
--- container argument; and that no variable in @risky_tvs@ occurs there
+-- container argument; and that no variable in @initial_risky_tvs@ occurs there
 -- either. A risky variable in a strictly positive position is harmless.
 -- See Note [Positivity through type families and indices].
-strictlyPositiveInSet :: FamInstEnvs -> NameSet -> VarSet -> Type -> Bool
-strictlyPositiveInSet fam_envs initial_rec_tcs risky_tvs ty_in =
-  go initial_rec_tcs emptyVarSet (normaliseField fam_envs ty_in)
+strictlyPositiveInSet :: FamInstEnvs -> NameSet -> VarSet -> VarSet -> Type -> Bool
+strictlyPositiveInSet fam_envs initial_rec_tcs initial_pos_tvs initial_risky_tvs ty_in =
+  go initial_rec_tcs initial_pos_tvs initial_risky_tvs (normaliseField fam_envs ty_in)
   where
     -- No occurrence: no variable that carries a recursive TyCon, and no
     -- recursive TyCon (also behind a family).
@@ -3120,39 +3494,56 @@ strictlyPositiveInSet fam_envs initial_rec_tcs risky_tvs ty_in =
 
     -- Nothing that can become an occurrence: also no risky variable. A
     -- position that is not strictly positive needs this.
-    no_risk rec_tcs pos_tvs ty =
+    no_risk rec_tcs pos_tvs risky_tvs ty =
       no_occ rec_tcs pos_tvs ty
         && isEmptyVarSet (tyCoVarsOfType ty `intersectVarSet` risky_tvs)
 
-    go rec_tcs pos_tvs ty0
-      | no_risk rec_tcs pos_tvs ty0 = True
+    isHigherKinded k = case coreFullView k of
+      FunTy {}    -> True
+      ForAllTy {} -> True
+      DepFunTy {} -> True
+      _           -> False
+
+    safeAppArg rec_tcs pos_tvs risky_tvs arg
+      | no_risk rec_tcs pos_tvs risky_tvs arg = True
+      | no_occ rec_tcs pos_tvs arg
+      , Just tv <- getTyVar_maybe (coreFullView arg)
+      , not (isHigherKinded (tyVarKind tv))
+      = True
+      | otherwise = False
+
+    go rec_tcs pos_tvs risky_tvs ty0
+      | no_risk rec_tcs pos_tvs risky_tvs ty0 = True
       | otherwise = case coreFullView ty0 of
           TyVarTy _ -> True
-          FunTy _ _ _ a b -> no_risk rec_tcs pos_tvs a && go rec_tcs pos_tvs b
+          FunTy _ _ _ a b ->
+            no_risk rec_tcs pos_tvs risky_tvs a && go rec_tcs pos_tvs risky_tvs b
           DepFunTy _ bndr b ->
-            no_risk rec_tcs pos_tvs (varType bndr)
-              && no_risk rec_tcs pos_tvs (idMult bndr)
-              && go rec_tcs pos_tvs b
+            no_risk rec_tcs pos_tvs risky_tvs (varType bndr)
+              && no_risk rec_tcs pos_tvs risky_tvs (idMult bndr)
+              && go rec_tcs pos_tvs risky_tvs b
           ForAllTy _ bndr b ->
-            no_risk rec_tcs pos_tvs (binderType bndr)
-              && go rec_tcs (delVarSet pos_tvs (binderVar bndr)) b
+            let tv = binderVar bndr
+            in no_risk rec_tcs pos_tvs risky_tvs (binderType bndr)
+                 && go rec_tcs (delVarSet pos_tvs tv) (delVarSet risky_tvs tv) b
           ExistsTy _ tv b ->
-            no_risk rec_tcs pos_tvs (varType tv)
-              && go rec_tcs (delVarSet pos_tvs tv) b
+            let risky_tvs'
+                  | kindHoldsTypes (varType tv) = extendVarSet risky_tvs tv
+                  | otherwise                   = delVarSet risky_tvs tv
+            in no_risk rec_tcs pos_tvs risky_tvs (varType tv)
+                 && go rec_tcs (delVarSet pos_tvs tv) risky_tvs' b
           DepDictTy d b ->
-            no_risk rec_tcs pos_tvs (varType d) && go rec_tcs pos_tvs b
-          CastTy t _ -> go rec_tcs pos_tvs t
+            no_risk rec_tcs pos_tvs risky_tvs (varType d) && go rec_tcs pos_tvs risky_tvs b
+          CastTy t _ -> go rec_tcs pos_tvs risky_tvs t
           app@(AppTy {})
             -- An application of a variable in a strictly positive position
-            -- is fine when its arguments have no occurrence.
+            -- is fine only when its arguments carry no recursive occurrence
+            -- and no compound or higher-kinded risky variable.
             | (fun, args) <- splitAppTys app
             , Just _ <- getTyVar_maybe fun
-            -> all (no_occ rec_tcs pos_tvs) args
+            -> all (safeAppArg rec_tcs pos_tvs risky_tvs) args
           TyConApp tc args
-            | isAlgTyCon tc
-            , not (isClassTyCon tc)
-            , not (isFamilyTyCon tc)
-            , not (isAbstractTyCon tc)
+            | isAlgDataTyCon tc
             , let tc_tvs = tyConTyVars tc
             , equalLength args tc_tvs
             , all (\dc -> let (univ_tvs, _, eq_spec, _, _, _) = dataConFullSig dc
@@ -3160,30 +3551,26 @@ strictlyPositiveInSet fam_envs initial_rec_tcs risky_tvs ty_in =
                           in all (no_occ rec_tcs outer_pos . expandTypeSynonyms) (eqSpecPreds eq_spec))
                   (tyConDataCons tc)
             -> if tyConName tc `elemNameSet` rec_tcs
-                 then all (\(tv, arg) -> no_occ rec_tcs pos_tvs arg || arg `eqType` mkTyVarTy tv)
+                 then all (\(tv, arg) ->
+                        no_risk rec_tcs pos_tvs risky_tvs arg
+                          || arg `eqType` mkTyVarTy tv
+                          || (no_occ rec_tcs pos_tvs arg
+                              && paramPositiveInTyCon fam_envs rec_tcs tc tv))
                           (zip tc_tvs args)
-                 else all (go rec_tcs pos_tvs) args &&
+                 else all (go rec_tcs pos_tvs risky_tvs) args &&
                       let active_tvs = mkVarSet [ tv | (tv, arg) <- zip tc_tvs args
-                                                     , not (no_risk rec_tcs pos_tvs arg) ]
+                                                     , not (no_risk rec_tcs pos_tvs risky_tvs arg) ]
                           rec_tcs'   = extendNameSet rec_tcs (tyConName tc)
                           check_dc dc =
-                            let (univ_tvs, _, eq_spec, _, orig_args, _) = dataConFullSig dc
+                            let (univ_tvs, _, eq_spec, theta, orig_args, _) = dataConFullSig dc
                                 inst = substTyWithUnchecked univ_tvs (mkTyVarTys tc_tvs)
                                 eqs = [ (inst (mkTyVarTy lhs), inst rhs)
                                       | spec <- eq_spec, let (lhs, rhs) = eqSpecPair spec ]
-                                dc_active = close_eq_active active_tvs eqs
+                                dc_active = closeEqActive active_tvs eqs
+                                dc_theta = map (normaliseField fam_envs . inst) theta
                                 fields = map (normaliseField fam_envs . inst . scaledThing) orig_args
-                            in all (go rec_tcs' dc_active) fields
-                          close_eq_active tvs eqs =
-                            let step acc (l, r)
-                                  | not (isEmptyVarSet (tyCoVarsOfType l `intersectVarSet` acc))
-                                    || not (isEmptyVarSet (tyCoVarsOfType r `intersectVarSet` acc))
-                                  = acc `unionVarSet` tyCoVarsOfType l `unionVarSet` tyCoVarsOfType r
-                                  | otherwise = acc
-                                tvs' = foldl' step tvs eqs
-                            in if sizeVarSet tvs' == sizeVarSet tvs
-                                 then tvs
-                                 else close_eq_active tvs' eqs
+                            in all (no_occ rec_tcs' dc_active) dc_theta
+                                 && all (go rec_tcs' dc_active emptyVarSet) fields
                       in isEmptyVarSet active_tvs ||
                          all check_dc (tyConDataCons tc)
           _ -> False
