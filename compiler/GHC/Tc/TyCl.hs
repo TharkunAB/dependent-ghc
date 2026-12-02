@@ -4185,7 +4185,7 @@ tcClassDecl1 roles_info class_name hs_ctxt meths fundeps sigs ats at_defs
                   -- to be able to declare such empty classes in hs-boot files.
                   -- See #20661.
 
-             unary_class = case ctxt ++ map sndOf3 sig_stuff of
+             unary_class = case ctxt ++ [ty | (_, ty, _, _) <- sig_stuff] of
                               [ty] -> isBoxedType ty
                               _    -> False
                 -- Use a unary class if the data constructor
@@ -7695,7 +7695,7 @@ checkValidClass cls
     -- Note [TyVars and TcTyVars during type checking] in GHC.Tc.Utils.TcType
     -- Hence the mkDefaultMethodType to close the type.
     check_dm ctxt sel_id vanilla_cls_pred vanilla_tau
-             (Just (dm_name, dm_spec@(GenericDM dm_ty)))
+             (Just (dm_name, GenericDM dm_ty))
       = setSrcSpan (getSrcSpan dm_name) $ do
             -- We have carefully set the SrcSpan on the generic
             -- default-method Name to be that of the generic
@@ -7758,8 +7758,13 @@ checkValidClass cls
             addErrTc $
             TcRnDefaultSigMismatch sel_id dm_ty
 
-          -- Now do an ambiguity check on the default type signature.
-          checkValidType ctxt (mkDefaultMethodType cls sel_id dm_spec)
+          -- Now do an ambiguity check on the default type signature, using the
+          -- method selector's header binders so visible class variables are
+          -- not falsely flagged as ambiguous.
+          let (sel_bndrs, _) = splitForAllForAllTyBinders (idType sel_id)
+              dm_check_ty = mkForAllTys (take (length tyvars) sel_bndrs)
+                                        (mkPhiTy [cls_pred] dm_ty)
+          checkValidType ctxt dm_check_ty
     check_dm _ _ _ _ _ = return ()
 
 checkFamFlag :: Name -> TcM ()

@@ -1821,10 +1821,10 @@ declExtras fix_fn ann_fn rule_env inst_env fi_env dm_env complete_env decl
                  ++ (ifDFun <$> lookupOccEnvL inst_env n)
                            -- Include instances and axioms of the associated types
                            -- as well as instances of the class (#5147) (#26183)
-            meths = [id_extras (getOccName op) | IfaceClassOp op _ _ <- sigs]
+            meths = [id_extras (getOccName op) | IfaceClassOp op _ _ _ <- sigs]
             -- Names of all the default methods (see Note [default method Name])
             defms = [ dmName
-                    | IfaceClassOp bndr _ (Just _) <- sigs
+                    | IfaceClassOp bndr _ (Just _) _ <- sigs
                     , let dmOcc = mkDefaultMethodOcc (nameOccName bndr)
                     , Just dmName <- [lookupOccEnv dm_env dmOcc] ]
       IfaceSynonym{} -> IfaceSynonymExtras (fix_fn n)

@@ -340,7 +340,8 @@ type MethInfo       -- A temporary intermediate, to communicate
                     -- between tcClassSigs and buildClass.
   = ( Name   -- Name of the class op
     , Type   -- Type of the class op
-    , Maybe (DefMethSpec (SrcSpan, Type)))
+    , Maybe (DefMethSpec (SrcSpan, Type))
+    , Maybe ClassOpHeader)
          -- Nothing                    => no default method
          --
          -- Just VanillaDM             => There is an ordinary
@@ -390,8 +391,8 @@ buildClass tycon_name kind binders roles fds sc_theta at_items sig_stuff mindef 
               --  superclasses both called C!)
 
         ; let args       = sc_sel_names ++ op_names
-              op_tys     = [ty | (_,ty,_) <- sig_stuff]
-              op_names   = [op | (op,_,_) <- sig_stuff]
+              op_tys     = [ty | (_,ty,_,_) <- sig_stuff]
+              op_names   = [op | (op,_,_,_) <- sig_stuff]
               rec_tycon  = classTyCon rec_clas
               univ_bndrs = tyVarSpecToBinders $ tyConInvisTVBinders binders
               univ_tvs   = binderVars univ_bndrs
@@ -444,9 +445,9 @@ buildClass tycon_name kind binders roles fds sc_theta at_items sig_stuff mindef 
     no_bang = HsSrcBang NoSourceText NoSrcUnpack NoSrcStrict
 
     mk_op_item :: Class -> TcMethInfo -> TcRnIf n m ClassOpItem
-    mk_op_item rec_clas (op_name, _, dm_spec)
+    mk_op_item rec_clas (op_name, _, dm_spec, mb_hdr)
       = do { dm_info <- mk_dm_info op_name dm_spec
-           ; return (mkDictSelId op_name rec_clas, dm_info) }
+           ; return (mkDictSelIdWithHeader op_name rec_clas mb_hdr, dm_info) }
 
     mk_dm_info :: Name -> Maybe (DefMethSpec (SrcSpan, Type))
                -> TcRnIf n m (Maybe (Name, DefMethSpec Type))

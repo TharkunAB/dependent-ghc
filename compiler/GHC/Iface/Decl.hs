@@ -40,11 +40,10 @@ import GHC.Types.Name
 import GHC.Types.Basic
 import GHC.Types.TyThing
 
-import GHC.Utils.Misc (zipEqual)
-import GHC.Utils.Panic.Plain (assert)
+import GHC.Utils.Misc (equalLength, zipEqual)
 
 import GHC.Data.Maybe
-import Data.List ( findIndex, mapAccumL )
+import Data.List ( elemIndex, findIndex, mapAccumL )
 
 {-
 ************************************************************************
@@ -358,18 +357,32 @@ classToIfaceDecl env clas
         (env2, if_decl) = tyConToIfaceDecl env1 tc
 
     toIfaceClassOp (sel_id, def_meth)
-        = assert (map snd sel_tyvars == binderVars tc_binders) $
-          IfaceClassOp (getName sel_id)
+        = IfaceClassOp (getName sel_id)
                        (tidyToIfaceType env1 op_ty)
                        (fmap toDmSpec def_meth)
+                       mb_hdr
         where
                 -- Be careful when splitting the type, because of things
                 -- like         class Foo a where
                 --                op :: (?x :: String) => a -> a
                 -- and          class Baz a where
                 --                op :: (Ord a) => a -> a
-          (sel_tyvars, rho_ty) = splitForAllTyCoVars (idType sel_id)
-          op_ty                = funResultTy rho_ty
+          (sel_bndrs, rho_ty) = splitForAllForAllTyBinders (idType sel_id)
+          cls_tvs             = binderVars tc_binders
+          cls_bndrs           = take (length cls_tvs) (map snd sel_bndrs)
+          op_ty               = funResultTy rho_ty
+          hdr                 = [ (idx, binderFlag bndr)
+                                | bndr <- cls_bndrs
+                                , Just idx <- [elemIndex (binderVar bndr) cls_tvs] ]
+          default_flags       = map binderFlag (tyVarSpecToBinders (tyConInvisTVBinders tc_binders))
+          mb_hdr
+            | hdr `equalLength` cls_tvs
+            , map fst hdr /= [0 .. length cls_tvs - 1]
+              || any (isVisibleForAllTyFlag . snd) hdr
+              || map snd hdr /= default_flags
+            = Just hdr
+            | otherwise
+            = Nothing
 
     toDmSpec :: (Name, DefMethSpec Type) -> DefMethSpec IfaceType
     toDmSpec (_, VanillaDM)       = VanillaDM

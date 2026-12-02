@@ -2172,10 +2172,10 @@ to a lot of effort to prove Refl!  (Eg when solving  10+3 = 10+3; cf #5030)
 -}
 
 zonkTcMethInfoToMethInfoX :: TcMethInfo -> ZonkTcM MethInfo
-zonkTcMethInfoToMethInfoX (name, ty, gdm_spec)
+zonkTcMethInfoToMethInfoX (name, ty, gdm_spec, mb_hdr)
   = do { ty' <- zonkTcTypeToTypeX ty
        ; gdm_spec' <- zonk_gdm gdm_spec
-       ; return (name, ty', gdm_spec') }
+       ; return (name, ty', gdm_spec', mb_hdr) }
   where
     zonk_gdm :: Maybe (DefMethSpec (SrcSpan, TcType))
              -> ZonkTcM (Maybe (DefMethSpec (SrcSpan, Type)))

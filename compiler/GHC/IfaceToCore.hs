@@ -305,8 +305,8 @@ mergeIfaceDecl d1 d2
     , IfaceClass{ ifBody = IfConcreteClass { ifSigs = ops2, ifMinDef = bf2 } } <- d2
     = let ops = nonDetNameEnvElts $
                   plusNameEnv_C mergeIfaceClassOp
-                    (mkNameEnv [ (n, op) | op@(IfaceClassOp n _ _) <- ops1 ])
-                    (mkNameEnv [ (n, op) | op@(IfaceClassOp n _ _) <- ops2 ])
+                    (mkNameEnv [ (n, op) | op@(IfaceClassOp n _ _ _) <- ops1 ])
+                    (mkNameEnv [ (n, op) | op@(IfaceClassOp n _ _ _) <- ops2 ])
 
       in d1 { ifBody = (ifBody d1) {
                 ifSigs  = ops,
@@ -395,7 +395,7 @@ isRepInjectiveIfaceDecl IfaceFamily{ ifFamFlav = IfaceDataFamilyTyCon } = True
 isRepInjectiveIfaceDecl _ = False
 
 mergeIfaceClassOp :: IfaceClassOp -> IfaceClassOp -> IfaceClassOp
-mergeIfaceClassOp op1@(IfaceClassOp _ _ (Just _)) _ = op1
+mergeIfaceClassOp op1@(IfaceClassOp _ _ (Just _) _) _ = op1
 mergeIfaceClassOp _ op2 = op2
 
 -- | Merge two 'OccEnv's of 'IfaceDecl's by 'OccName'.
@@ -907,14 +907,14 @@ tc_iface_decl _parent ignore_prags
         -- so we must not pull on T too eagerly.  See #5970
 
    tc_sig :: IfaceClassOp -> IfL TcMethInfo
-   tc_sig (IfaceClassOp op_name rdr_ty dm)
+   tc_sig (IfaceClassOp op_name rdr_ty dm mb_hdr)
      = do { let doc = mk_op_doc op_name rdr_ty
           ; op_ty <- forkM (doc <+> text "ty") $ tcIfaceType rdr_ty
                 -- Must be done lazily for just the same reason as the
                 -- type of a data con; to avoid sucking in types that
                 -- it mentions unless it's necessary to do so
           ; dm'   <- tc_dm doc dm
-          ; return (op_name, op_ty, dm') }
+          ; return (op_name, op_ty, dm', mb_hdr) }
 
    tc_dm :: SDoc
          -> Maybe (DefMethSpec IfaceType)

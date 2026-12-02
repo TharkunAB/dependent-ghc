@@ -22,6 +22,7 @@ module GHC.Core.Predicate (
   isClassPred, isEqualityClass, isCTupleClass, isUnaryClass,
   getClassPredTys, getClassPredTys_maybe,
   classMethodTy, classMethodInstTy,
+  classOpHeaderBinders, classOpHasExplicitHeader,
 
   -- Implicit parameters
   couldBeIPLike, mightMentionIP, isIPTyCon, isIPClass, decomposeIPPred,
@@ -62,6 +63,7 @@ import GHC.Utils.Outputable
 import GHC.Utils.Misc
 import GHC.Utils.Panic
 import GHC.Data.FastString
+import Data.List ( elemIndex )
 
 import GHC.Exts( inline )
 
@@ -295,14 +297,45 @@ classMethodTy sel_id
     varType sel_id        -- forall a. C n => meth_ty
 
 classMethodInstTy :: Id -> [Type] -> Type
--- Takes a class selector op :: forall a b. C a b => meth_ty
--- and the types [ty1, ty2] at which it is instantiated,
--- returns the instantiated type of its method, meth_ty[t1/a,t2/b]
--- The selector can be a superclass selector, in which case
--- you get back a superclass
+-- Takes a class selector op :: forall hdr_tvs. C a b => meth_ty
+-- and the types [ty1, ty2] (in class declaration order) at which it is
+-- instantiated, and returns meth_ty[ty1/a, ty2/b].
+-- The selector can be a superclass selector, in which case you get back a
+-- superclass.
 classMethodInstTy sel_id arg_tys
+  | Just (_, _, _, pred_ty, res_ty) <- splitFunTy_maybe (dropForAlls (varType sel_id))
+  , Just (_, cls_args) <- getClassPredTys_maybe pred_ty
+  , Just cls_tvs <- traverse getTyVar_maybe cls_args
+  , cls_tvs `equalLength` arg_tys
+  = substTyWith cls_tvs arg_tys res_ty
+  | otherwise
   = funResultTy $
     piResultTys (varType sel_id) arg_tys
+
+-- | Recover the class-variable index and 'ForAllTyFlag' of each leading class
+-- quantifier on a class method selector @sel_id@.
+classOpHeaderBinders :: Class -> Id -> ClassOpHeader
+classOpHeaderBinders clas sel_id
+  | Just (_, _, _, pred_ty, _) <- splitFunTy_maybe rho_ty
+  , Just (_, cls_args) <- getClassPredTys_maybe pred_ty
+  , Just cls_tvs <- traverse getTyVar_maybe cls_args
+  , cls_tvs `equalLength` classTyVars clas
+  = [ (idx, binderFlag bndr)
+    | (_, bndr) <- take (length cls_tvs) sel_bndrs
+    , Just idx <- [elemIndex (binderVar bndr) cls_tvs] ]
+  | otherwise
+  = [ (idx, Specified) | idx <- [0 .. classArity clas - 1] ]
+  where
+    (sel_bndrs, rho_ty) = splitForAllForAllTyBinders (varType sel_id)
+
+-- | True when @sel_id@ has a class method header that alters binder order or
+-- introduces a 'Required' class variable relative to the class declaration.
+classOpHasExplicitHeader :: Class -> Id -> Bool
+classOpHasExplicitHeader clas sel_id
+  = any (isVisibleForAllTyFlag . snd) hdr
+    || map fst hdr /= [0 .. classArity clas - 1]
+  where
+    hdr = classOpHeaderBinders clas sel_id
 
 {- Note [Type determines value]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

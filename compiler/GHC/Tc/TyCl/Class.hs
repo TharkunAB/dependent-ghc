@@ -128,7 +128,7 @@ tcClassSigs clas sigs def_methods
 
        ; op_info <- concatMapM (addLocM (tc_sig gen_dm_env)) vanilla_sigs
 
-       ; let op_names = mkNameSet [ n | (n,_,_) <- op_info ]
+       ; let op_names = mkNameSet [ n | (n,_,_,_) <- op_info ]
        ; sequence_ [ failWithTc (TcRnBadMethodErr clas n)
                    | n <- dm_bind_names, not (n `elemNameSet` op_names) ]
                    -- Value binding for non class-method (ie no TypeSig)
@@ -166,7 +166,7 @@ tcClassSigs clas sigs def_methods
                    -- Class tyvars already in scope
 
            ; traceTc "ClsSig 2" (ppr op_names $$ ppr op_ty)
-           ; return [ (op_name, op_ty, f op_name) | L _ op_name <- op_names ] }
+           ; return [ (op_name, op_ty, f op_name, Nothing) | L _ op_name <- op_names ] }
            where
              f nm | Just lty <- lookupNameEnv gen_dm_env nm = Just (GenericDM lty)
                   | nm `elem` dm_bind_names                 = Just VanillaDM
@@ -346,26 +346,28 @@ tcClassMinimalDef _clas sigs op_info
     -- By default require all methods without a default implementation
     defMindef :: ClassMinimalDef
     defMindef = mkAnd [ noLocA (mkVar NoExtField (noLocA name))
-                      | (name, _, Nothing) <- op_info ]
+                      | (name, _, Nothing, _) <- op_info ]
 
 instantiateMethod :: Class -> TcId -> [TcType] -> TcType
 -- Take a class operation, say
---      op :: forall ab. C a => forall c. Ix c => (b,c) -> a
--- Instantiate it at [ty1,ty2]
+--      op :: forall hdr_tvs. C a b => forall c. Ix c => (b,c) -> a
+-- Instantiate it at [ty1,ty2] (in class declaration order)
 -- Return the "local method type":
---      forall c. Ix x => (ty2,c) -> ty1
+--      forall c. Ix c => (ty2,c) -> ty1
 instantiateMethod clas sel_id inst_tys
-  = assert ok_first_pred local_meth_ty
+  = assert ok_first_pred local_meth_ty'
   where
-    rho_ty = piResultTys (idType sel_id) inst_tys
+    (_, rho_ty) = tcSplitForAllTyVars (idType sel_id)
     (first_pred, local_meth_ty) = tcSplitPredFunTy_maybe rho_ty
                 `orElse` pprPanic "tcInstanceMethod" (ppr sel_id)
 
-    ok_first_pred = case getClassPredTys_maybe first_pred of
-                      Just (clas1, _tys) -> clas == clas1
-                      Nothing -> False
-              -- The first predicate should be of form (C a b)
-              -- where C is the class in question
+    (ok_first_pred, local_meth_ty') = case getClassPredTys_maybe first_pred of
+      Just (clas1, cls_args)
+        | clas == clas1
+        , Just cls_tvs <- traverse getTyVar_maybe cls_args
+        , cls_tvs `equalLength` inst_tys
+        -> (True, substTyWith cls_tvs inst_tys local_meth_ty)
+      _ -> (False, local_meth_ty)
 
 
 ---------------------------
