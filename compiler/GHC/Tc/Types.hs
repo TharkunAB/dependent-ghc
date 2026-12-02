@@ -108,6 +108,10 @@ module GHC.Tc.Types(
         DefaultingPlugin(..), DefaultingProposal(..),
         FillDefaulting,
 
+        -- Open type-evaluation plugins
+        TypeEvalPlugin(..), TypeEvalCtx(..), TypeEvalResult(..),
+        TypeEvalStep,
+
         -- Role annotations
         RoleAnnotEnv, emptyRoleAnnotEnv, mkRoleAnnotEnv,
         lookupRoleAnnot, getRoleAnnots,
@@ -151,7 +155,7 @@ import GHC.Core.Coercion.Axiom (CoAxiomRule)
 import GHC.Core (CoreExpr)
 import GHC.Core.Map.Expr (CoreMap)
 import GHC.Core.Type
-import GHC.Core.TyCo.Rep ( UnivCoDeps )
+import GHC.Core.TyCo.Rep ( Coercion, UnivCoDeps )
 import GHC.Core.TyCon  ( TyCon )
 import GHC.Core.PatSyn ( PatSyn )
 import GHC.Core.Lint   ( lintAxioms )
@@ -1377,6 +1381,50 @@ data DefaultingPlugin = forall s. DefaultingPlugin
     -- ^ Clean up after the plugin, once done processing a module.
   }
 
+-- | Read-only context supplied to 'typeEvalPluginStep' during open type-level
+-- evaluation. Exposes read-only compilation state without exposing mutable
+-- 'TcGblEnv' references.
+-- See Note [Type-evaluation plugins] in GHC.Tc.Gen.OpenTypeEval.
+data TypeEvalCtx = TypeEvalCtx
+  { tec_hsc_env     :: !HscEnv
+    -- ^ Current 'HscEnv' for read-only environment and totality lookups.
+  , tec_call_head   :: !CoreExpr
+    -- ^ Instantiated Core head of the stuck open type-level call.
+  , tec_result_kind :: !Kind
+    -- ^ Expected kind of the reduced result type.
+  , tec_operands    :: ![Type]
+    -- ^ Symbolic type-level operands of the stuck call.
+  , tec_in_scope    :: !VarSet
+    -- ^ Local type, coercion, and runtime variables in scope at the call site.
+  , tec_fuel        :: !Int
+    -- ^ Remaining reduction steps available to plugins for this observation.
+  }
+
+-- | Outcome of a single 'typeEvalPluginStep' invocation.
+data TypeEvalResult
+  = TypeEvalNoRewrite
+    -- ^ The plugin does not rewrite this stuck type application.
+  | TypeEvalRewriteTo !Coercion !Type
+    -- ^ Rewrite @lhs@ to @rhs@ with nominal evidence @co :: lhs ~# rhs@.
+    -- GHC validates the role, endpoints, kind equality, scope, and fuel budget
+    -- before accepting the rewrite.
+
+-- | A started type-evaluation plugin step function.
+type TypeEvalStep = TypeEvalCtx -> Type -> TcM TypeEvalResult
+
+-- | A plugin that supplies soundness-checked fallback reduction steps when
+-- open type-level evaluation ('GHC.Tc.Gen.OpenTypeEval.observeOpenType')
+-- cannot reduce a call natively.
+-- See Note [Type-evaluation plugins] in GHC.Tc.Gen.OpenTypeEval.
+data TypeEvalPlugin = forall s. TypeEvalPlugin
+  { typeEvalPluginInit :: TcM s
+    -- ^ Initialize plugin state once per module when starting typechecking.
+  , typeEvalPluginStep :: s -> TypeEvalCtx -> Type -> TcM TypeEvalResult
+    -- ^ Attempt one fallback reduction step on a stuck open type application.
+  , typeEvalPluginStop :: s -> TcM ()
+    -- ^ Clean up plugin state at the end of typechecking a module.
+  }
+
 {- *********************************************************************
 *                                                                      *
                         Role annotations
@@ -1450,6 +1498,8 @@ data TcMPluginsRun = TcMPluginsRun
     -- ^ Running defaulting plugins.
   , tcmp_hole_fits  :: [HoleFitPlugin]
     -- ^ Running hole-fit plugins.
+  , tcmp_type_eval  :: [TypeEvalStep]
+    -- ^ Running open type-evaluation plugins.
   }
 
 emptyTcMPluginsRun :: TcMPluginsRun
@@ -1458,16 +1508,18 @@ emptyTcMPluginsRun = TcMPluginsRun
   , tcmp_rewriters  = emptyUFM
   , tcmp_defaulters = []
   , tcmp_hole_fits  = []
+  , tcmp_type_eval  = []
   }
 
 -- | The "post-tc" actions for 'TcM' plugins.
 --
--- Includes typechecker plugins, defaulting plugins and hole fit plugins.
+-- Includes typechecker, defaulting, hole-fit, and type-evaluation plugins.
 data TcMPluginsPostTc =
   TcMPluginsPostTc
   { tcpt_tc_plugins         :: [TcPluginM ()]
   , tcpt_defaulting_plugins :: [TcPluginM ()]
   , tcpt_hole_fit_plugins   :: [TcM ()]
+  , tcpt_type_eval_plugins  :: [TcM ()]
   }
 
 emptyTcMPluginsPostTc :: TcMPluginsPostTc
@@ -1475,6 +1527,7 @@ emptyTcMPluginsPostTc = TcMPluginsPostTc
   { tcpt_tc_plugins         = []
   , tcpt_defaulting_plugins = []
   , tcpt_hole_fit_plugins   = []
+  , tcpt_type_eval_plugins  = []
   }
 
 -- | The "shutdown" actions for 'TcM' plugins.
