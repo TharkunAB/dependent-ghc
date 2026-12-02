@@ -6048,12 +6048,16 @@ tcRetainedOperand binder _ arg = withAppUnpackState Nothing $ do
   (core0, tc0, ue) <- if isNativeIndexFunctionType dom_nf
     then tcRetainedFunctionArg dom_nf arg
     else tcRetainedArgScaled (Scaled (idMult binder) dom_nf) arg
-  let result
-        | isReflCo dom_co = (core0, tc0, ue)
-        | otherwise =
-            let sym_co = mkSymCo dom_co
-            in (Core.Cast core0 (SubCo sym_co), mkLHsWrap (WpCast (SubCo sym_co)) tc0, ue)
-  return result
+  -- Checking the operand can fill metavariables that appeared in dom_co.
+  -- Zonk dom_co before wrapping core0 so retainedAppResult sees matching domains.
+  if isReflCo dom_co
+    then return (core0, tc0, ue)
+    else do
+      dom_co' <- liftZonkM (zonkCo dom_co)
+      if isReflCo dom_co'
+        then return (core0, tc0, ue)
+        else let sym_co = mkSymCo dom_co'
+             in return (Core.Cast core0 (SubCo sym_co), mkLHsWrap (WpCast (SubCo sym_co)) tc0, ue)
   where
     domain = varType binder
     isNativeIndexFunctionType = isJust . nativeIndexFunctionTypeTys_maybe
@@ -7618,14 +7622,21 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
                                         else tcRewriteFamilyAxioms loc_ct dom0
            ; (core0, tc0) <- tcScalingUsage b_mult $
                resolve env (mkMultMul m_here b_mult) dom_nf arg
-           ; let (core_arg, arg_tc)
-                   | isReflCo dom_co = (core0, tc0)
-                   | otherwise =
-                       let sym_co = mkSymCo dom_co
-                       in (Core.Cast core0 (SubCo sym_co), mkLHsWrap (WpCast (SubCo sym_co)) tc0)
+           -- Zonk dom_co if checking arg filled metavariables in dom0.
+           ; (core_arg, arg_tc) <- if isReflCo dom_co
+               then return (core0, tc0)
+               else do
+                 dom_co' <- liftZonkM (zonkCo dom_co)
+                 if isReflCo dom_co'
+                   then return (core0, tc0)
+                   else let sym_co = mkSymCo dom_co'
+                        in return (Core.Cast core0 (SubCo sym_co), mkLHsWrap (WpCast (SubCo sym_co)) tc0)
+           ; let has_meta = anyFreeVarsOfType flexible dom0
+           ; fun_ty' <- if has_meta then liftZonkM (zonkTcType (exprType core_fun)) else return (exprType core_fun)
+           ; dom'    <- if has_meta then liftZonkM (zonkTcType dom0) else return dom0
            ; case Core.retainedArgIndex core_arg of
-               Just index | typeKind index `tcEqType` dom0 ->
-                 let res_ty = applyTypeToArgs (exprType core_fun) [core_arg]
+               Just index | typeKind index `tcEqType` dom' ->
+                 let res_ty = applyTypeToArgs fun_ty' [core_arg]
                  in return (Core.App core_fun core_arg,
                             L app_loc (XExpr (RetainedAppTc DepFunVisible res_ty fun_tc arg_tc)))
                _ -> setSrcSpanA (getLoc arg) unsupported }
