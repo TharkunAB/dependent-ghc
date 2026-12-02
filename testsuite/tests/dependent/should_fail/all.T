@@ -563,6 +563,10 @@ for form, macro in [('If', 'IF'), ('Left', 'LEFT'), ('Right', 'RIGHT'),
           grep_errmsg(r'(GHC-[0-9]{5})', [1])],
          multimod_compile_fail, ['NativePromotedSugarWrong', '-DWRONG_' + macro])
 
+test('NativeAppliedLambdaUnusedKind',
+     [only_ways(['normal']), grep_errmsg(r'(GHC-[0-9]{5})', [1])],
+     compile_fail, [''])
+
 test('NativePromotedSugarWrongCaseArity',
      [only_ways(['normal']), extra_files(['NativePromotedSugarWrong.hs']),
       grep_errmsg(r'(Type-level lambda-cases alternatives must have the same positive arity\.)', [1])],
