@@ -2179,17 +2179,19 @@ idRecordedVerdict :: Id -> Maybe TotalityVerdict
 idRecordedVerdict v = case totalityInfo (idInfo v) of
   TotalityFun ver       -> Just ver
   TotalityDefault ver _ -> Just ver
-  TotalityDFun vs       -> combineDFunVerdicts vs
+  TotalityDFun vs       -> Just (combineDFunVerdicts vs)
   TotalityUnchecked     -> Nothing
   where
-    combineDFunVerdicts [] = Just (VerdictTotal CoreTotalityProv)
-    combineDFunVerdicts vs = go CoreTotalityProv [] vs
+    combineDFunVerdicts = go CoreTotalityProv Nothing
       where
-        go prov [] [] = Just (VerdictTotal prov)
-        go _    ns [] = Just (VerdictTotalAssuming (nubSortNames ns))
-        go prov ns (VerdictTotal p : rest)         = go (mergeTotalityProv prov p) ns rest
-        go prov ns (VerdictTotalAssuming ms : rest) = go prov (ms ++ ns) rest
-        go _    _  (v_bad : _)                     = Just v_bad
+        -- A conditional verdict can have no visible assumption names.
+        -- See Note [Sanitising totality culprits in interfaces] in GHC.Iface.Make.
+        go prov Nothing   [] = VerdictTotal prov
+        go _    (Just ns) [] = VerdictTotalAssuming (nubSortNames ns)
+        go prov ns (VerdictTotal p : rest) = go (mergeTotalityProv prov p) ns rest
+        go prov ns (VerdictTotalAssuming ms : rest) =
+          go prov (Just (ms ++ fromMaybe [] ns)) rest
+        go _ _ (v_bad : _) = v_bad
 
 -- | Pre-collect recorded verdicts of all free imported identifiers appearing in
 -- desugared module bindings (covering both home-unit and package imports).

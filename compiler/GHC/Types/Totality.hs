@@ -54,6 +54,8 @@ mkPluginTotalityProv p = PluginTotalityProv [p]
 mergeTotalityProv :: TotalityProvenance -> TotalityProvenance -> TotalityProvenance
 mergeTotalityProv CoreTotalityProv p = p
 mergeTotalityProv p CoreTotalityProv = p
+mergeTotalityProv a@(PluginTotalityProv [p]) (PluginTotalityProv [q])
+  | p == q = a
 mergeTotalityProv (PluginTotalityProv ps) (PluginTotalityProv qs) =
   PluginTotalityProv (dedupSorted (sort (ps ++ qs)))
   where
