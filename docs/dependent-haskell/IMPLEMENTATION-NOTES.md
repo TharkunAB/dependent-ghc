@@ -361,9 +361,10 @@ Proposal #378 does not discuss this topic.
   For nominal wanted equalities, GHC can solve an unmatchable function
   metavariable applied to distinct, locally bound variables. It checks
   scope and occurrence before using an existing function or building a
-  closed type family for the result. It can also contract a unary
-  forwarding lambda with a captured function, such as `\b -> f b`,
-  to that function.
+  closed type family for the result. It can also contract a forwarding
+  lambda with a captured function, such as `\a b -> f a b`. The body must
+  apply the capture directly to all remaining binders in order. The
+  capture must have the same kind as the lambda.
 - **Boundaries:**
   - `exists` and `some` remain ordinary identifiers in term syntax (so
     `Control.Applicative.some` keeps working) and require the `type` herald
@@ -376,7 +377,8 @@ Proposal #378 does not discuss this topic.
     for different metavariable applications. Call reduction uses the
     open-term and closed-term evaluators.
 - **Status:** Partial. See `NativeDependentCompose`,
-  `NativeMillerCapturedEta`, and `NativeMillerInvalidPatterns`.
+  `NativeMillerCapturedEta`, `NativeMillerCapturedEtaOrder`, and
+  `NativeMillerInvalidPatterns`.
 
 ## T. Termination of functions in types
 

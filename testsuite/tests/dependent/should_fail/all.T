@@ -570,3 +570,7 @@ for form, macro in [('Range', 'RANGE'), ('Comprehension', 'COMPREHENSION'),
 test('NativePromotedNestedComprehensionDefault',
      [only_ways(['normal']), grep_errmsg(r'(GHC-[0-9]{5})', [1])],
      compile_fail, [''])
+
+test('NativeMillerCapturedEtaOrder',
+     [grep_errmsg(r'(\[GHC-25897\]|In the expression: Refl)', [1])],
+     compile_fail, [''])
