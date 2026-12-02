@@ -443,9 +443,9 @@ DepPackageFacadeDb:
 	( cd fac_cli && \
 	  cflags="-v0 -i -i. -hide-all-packages -package base -static -package-db ../fac_db -package-id $$unit"; \
 	  for opt in -O0 -O2; do \
-	    $(HC_BASE) $$cflags $$opt -fforce-recomp Main.hs -o observe && \
-	    test "$$(./observe)" = '(1,"r")' && \
-	    $(HC_BASE) $$cflags $$opt -fforce-recomp -c FacadeForward.hs; \
+	    $(HC_BASE) $$cflags $$opt -fforce-recomp Main.hs -o observe || exit 1; \
+	    test "$$(./observe)" = '(1,"r")' || exit 1; \
+	    $(HC_BASE) $$cflags $$opt -fforce-recomp -c FacadeForward.hs || exit 1; \
 	  done && \
 	  ! $(HC_BASE) $$cflags -fforce-recomp -DWRONG -c FacadeForward.hs > wrong.log 2>&1 && \
 	  grep -Fq 'GHC-83865' wrong.log && \

@@ -121,7 +121,10 @@ fingerprintDynFlags hsc_env this_mod nameio =
 
         -- See Note [Recompiling ordinary pair producers]
         -- and Note [Opting in to checked source equations].
-        base_fp | xopt LangExt.DependentTypes dflags = computeFingerprint nameio f
+        base_fp | xopt LangExt.DependentTypes dflags
+                , not (gopt Opt_WriteSourceEquations dflags) =
+                    computeFingerprint nameio (f, "no-write-source-equations-v1" :: String)
+                | xopt LangExt.DependentTypes dflags = computeFingerprint nameio f
                 | gopt Opt_WriteSourceEquations dflags =
                     computeFingerprint nameio (f, "write-source-equations-v1" :: String)
                 | otherwise = computeFingerprint nameio (f, "ordinary-pair-equations-v1" :: String)
