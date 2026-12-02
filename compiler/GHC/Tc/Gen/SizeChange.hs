@@ -1,19 +1,13 @@
 -- | Size-change termination for call graphs.
 -- See Note [Size-change termination].
 module GHC.Tc.Gen.SizeChange
-  ( SctRel (..)
-  , SctGraph (..)
-  , Shape (..)
-  , mkSctGraph
-  , composeSct
+  ( SctGraph
   , SizePat (..)
   , SizeArg (..)
-  , SctOptions (..)
   , basicSct
   , extendedNoContextSct
   , extendedSct
   , maxSctGraphs
-  , sizeRel
   , callGraph
   , SctVerdict (..)
   , sizeChange
@@ -125,13 +119,7 @@ unifyShape (ShapeCon c1 s1) (ShapeCon c2 s2) =
 -- arguments of a call to another. The two shape lists are the call context;
 -- they are empty when the context is not tracked.
 -- See Note [Size-change termination].
-data SctGraph = SctGraph
-  { sg_src        :: !Int
-  , sg_dst        :: !Int
-  , sg_src_shapes :: ![Shape]
-  , sg_dst_shapes :: ![Shape]
-  , sg_edges      :: ![((Int, Int), SctRel)]
-  }
+data SctGraph = SctGraph !Int !Int ![Shape] ![Shape] ![((Int, Int), SctRel)]
   deriving (Eq, Ord)
 
 -- | Build a graph, keeping the stronger relation for each pair of positions.
