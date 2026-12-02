@@ -373,12 +373,12 @@ lkE (D env expr) cm = go expr cm
   where
     go (Var v)              = cm_var  >.> lkVar env v
     go (Lit l)              = cm_lit  >.> lookupTM l
-    go (Type t)             = cm_type >.> lkG (D env t)
+    go (Type t)             = cm_type >.> lkTypeG (D env t)
     go (Coercion c)         = cm_co   >.> lkG (D env c)
     go (Cast e c)           = cm_cast >.> lkG (D env e) >=> lkG (D env c)
     go (Tick tickish e)     = cm_tick >.> lkG (D env e) >=> lkTickish tickish
     go (App e1 e2)          = cm_app  >.> lkG (D env e2) >=> lkG (D env e1)
-    go (Pack schema w p)    = cm_pack >.> lkG (D env schema) >=> lkG (D env w) >=> lkG (D env p)
+    go (Pack schema w p)    = cm_pack >.> lkTypeG (D env schema) >=> lkTypeG (D env w) >=> lkG (D env p)
     go (Unpack w p e body)  = cm_unpack >.> lkG (D env e) >=> lkG (D env (Lam w (Lam p body)))
     go (Lam v e)            = cm_lam  >.> lkG (D (extendCME env v) e)
                               >=> lkBndr env v
@@ -391,7 +391,7 @@ lkE (D env expr) cm = go expr cm
                                  >=> lkG (D env1 e)
                                  >=> lkList (lkBndr env1) bndrs
     go (Case e b ty as)     -- See Note [Empty case alternatives]
-               | null as    = cm_ecase >.> lkG (D env e) >=> lkG (D env ty)
+               | null as    = cm_ecase >.> lkG (D env e) >=> lkTypeG (D env ty)
                | otherwise  = cm_case >.> lkG (D env e)
                               >=> lkList (lkA (extendCME env b)) as
 
@@ -399,7 +399,7 @@ xtE :: DeBruijn CoreExpr -> XT a -> CoreMapX a -> CoreMapX a
 xtE (D env (Var v))              f m = m { cm_var  = cm_var m
                                                  |> xtVar env v f }
 xtE (D env (Type t))             f m = m { cm_type = cm_type m
-                                                 |> xtG (D env t) f }
+                                                 |> xtTypeG (D env t) f }
 xtE (D env (Coercion c))         f m = m { cm_co   = cm_co m
                                                  |> xtG (D env c) f }
 xtE (D _   (Lit l))              f m = m { cm_lit  = cm_lit m  |> alterTM l f }
@@ -410,7 +410,7 @@ xtE (D env (Tick t e))           f m = m { cm_tick = cm_tick m |> xtG (D env e)
 xtE (D env (App e1 e2))          f m = m { cm_app = cm_app m |> xtG (D env e2)
                                                  |>> xtG (D env e1) f }
 xtE (D env (Pack schema w p)) f m = m { cm_pack = cm_pack m
-                                      |> xtG (D env schema) |>> xtG (D env w) |>> xtG (D env p) f }
+                                      |> xtTypeG (D env schema) |>> xtTypeG (D env w) |>> xtG (D env p) f }
 xtE (D env (Unpack w p e body)) f m = m { cm_unpack = cm_unpack m
                                       |> xtG (D env e) |>> xtG (D env (Lam w (Lam p body))) f }
 xtE (D env (Lam v e))            f m = m { cm_lam = cm_lam m
@@ -430,7 +430,7 @@ xtE (D env (Let (Rec prs) e))    f m = m { cm_letr =
                                                             bndrs f }
 xtE (D env (Case e b ty as))     f m
                      | null as   = m { cm_ecase = cm_ecase m |> xtG (D env e)
-                                                 |>> xtG (D env ty) f }
+                                                 |>> xtTypeG (D env ty) f }
                      | otherwise = m { cm_case = cm_case m |> xtG (D env e)
                                                  |>> let env1 = extendCME env b
                                                      in xtList (xtA env1) as f }

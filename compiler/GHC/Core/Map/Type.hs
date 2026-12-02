@@ -17,7 +17,7 @@ module GHC.Core.Map.Type (
    mkDeBruijnContext, extendCME, extendCMEs, emptyCME,
 
    -- * Utilities for use by friends only
-   TypeMapG, CoercionMapG,
+   TypeMapG, lkTypeG, xtTypeG, CoercionMapG,
 
    DeBruijn(..), deBruijnize, eqDeBruijnType, eqDeBruijnVar,
 
@@ -153,10 +153,10 @@ instance Eq (DeBruijn Coercion) where
 
 lkC :: DeBruijn Coercion -> CoercionMapX a -> Maybe a
 lkC (D env co) m
-  = (sel >.> lkG (D env (typeKind t1))
-         >=> lkG (D env (typeKind t2))
-         >=> lkG (D env t1)
-         >=> lkG (D env t2)) m
+  = (sel >.> lkTypeG (D env (typeKind t1))
+         >=> lkTypeG (D env (typeKind t2))
+         >=> lkTypeG (D env t1)
+         >=> lkTypeG (D env t2)) m
   where
     (Pair t1 t2, role) = coercionKindRole co
     sel = case role of
@@ -172,10 +172,10 @@ xtC (D env co) f m
       Phantom          -> m { cm_phant = upd (cm_phant m) }
   where
     (Pair t1 t2, role) = coercionKindRole co
-    upd em = em |> xtG (D env (typeKind t1))
-                |>> xtG (D env (typeKind t2))
-                |>> xtG (D env t1)
-                |>> xtG (D env t2) f
+    upd em = em |> xtTypeG (D env (typeKind t1))
+                |>> xtTypeG (D env (typeKind t2))
+                |>> xtTypeG (D env t1)
+                |>> xtTypeG (D env t2) f
 
 {-
 ************************************************************************
@@ -195,6 +195,21 @@ xtC (D env co) f m
 -- synonyms in Core.
 type TypeMapG = GenMap TypeMapX
 
+-- | Key wrapper for 'TypeMapX' whose 'Eq' instance matches 'lkT' and 'xtT'.
+-- See Note [TypeMapG key equality].
+newtype TypeMapKey = TMK (DeBruijn Type)
+
+instance Eq TypeMapKey where
+  TMK t1 == TMK t2 = eqDeBruijnTypeLoose t1 t2
+
+lkTypeG :: DeBruijn Type -> TypeMapG a -> Maybe a
+lkTypeG k = lkG (TMK k)
+{-# INLINE lkTypeG #-}
+
+xtTypeG :: DeBruijn Type -> XT a -> TypeMapG a -> TypeMapG a
+xtTypeG k = xtG (TMK k)
+{-# INLINE xtTypeG #-}
+
 -- | @TypeMapX a@ is the base map from @DeBruijn Type@ to @a@, but without the
 -- 'GenMap' optimization. See Note [Computing equality on types] in GHC.Core.Type.
 data TypeMapX a
@@ -205,8 +220,10 @@ data TypeMapX a
        , tm_exists :: Map.Map ExistsTyFlag (TypeMapG (TypeMapG a))
        , tm_app    :: TypeMapG (TypeMapG a)  -- Note [Equality on AppTys] in GHC.Core.Type
        , tm_tycon  :: DNameEnv a
-       , tm_forall :: TypeMapG (TypeMapG (BndrMap a)) -- Metadata, body, binder.
+       , tm_forall :: TypeMapG (TypeMapG (BndrMap a)) -- Invisible forall: metadata, body, binder.
              -- See Note [Binders] in GHC.Core.Map.Expr
+       , tm_forall_vis :: TypeMapG (TypeMapG (BndrMap a)) -- Required forall: metadata, body, binder.
+             -- See Note [TypeMapG key equality]
        , tm_tylit  :: TyLitMap a
        , tm_coerce :: Maybe a
        , tm_depdict :: TypeMapG (TypeMapG a)
@@ -214,11 +231,39 @@ data TypeMapX a
        }
     -- Note that there is no tyconapp case; see Note [Equality on AppTys] in GHC.Core.Type
 
+{- Note [TypeMapG key equality]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+GenMap compresses a single entry as SingletonMap k v. On alterTM, xtG compares
+the incoming key with k using Eq (Key m). If the keys compare unequal, xtG
+calls the update function on Nothing and converts the node to MultiMap by
+inserting k and then the incoming key via alterTM on m.
+
+This conversion is sound only when Eq (Key m) agrees with the bucket partition
+of m. If Eq (Key m) returns False for two keys that m stores in the same slot,
+the second alterTM overwrites the first entry and drops the old value.
+
+TypeMapX strips casts in CastTy and ignores coercion kinds in CoercionTy,
+while eqDeBruijnType checks outer kinds when a cast or coercion is present
+(TEQX). When LooseTypeMap (used by TcAppMap for inert_funeqs and inert_dicts)
+holds an entry whose cast contains unzonked metavariables, a second entry with
+the same underlying type and a different cast can fail eqDeBruijnType yet map
+to the same TypeMapX slot, silently discarding an unsolved constraint and
+leaving an unfilled coercion hole.
+
+Therefore TypeMapX keys on TypeMapKey, whose Eq instance (eqDeBruijnTypeLoose)
+omits the top-level TEQX kind check so that singleton comparison matches lkT
+and xtT. TypeMapX also separates visible (Required) and invisible ForAllTy
+binders (tm_forall_vis vs tm_forall) to agree with eqForAllVis.
+eqDeBruijnType and Eq (DeBruijn Type) keep the TEQX kind check for
+GHC.Core.Map.Expr and Eq (DeBruijn Coercion).
+-}
+
 {- Note [Native type-map keys]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 Native types can occur in dictionary constraints and other solver keys.
-GenMap compares singleton keys with eqDeBruijnType. Larger maps use lkT
+GenMap compares singleton keys with eqDeBruijnTypeLoose. Larger maps use lkT
 and xtT. These operations must use the same native equality and scope rules.
+See Note [TypeMapG key equality].
 
 Keep TermVarTy in a separate VarMap from TyVarTy. Reuse eqDeBruijnVar and
 lkVar/xtVar. Bound runtime Ids compare by their de Bruijn positions. Free
@@ -267,7 +312,7 @@ trieMapView _ = Nothing
 instance Functor TypeMapX where
     fmap f TM
       { tm_var = tvar, tm_termvar = ttermvar, tm_termapp = ttermapp, tm_depfun = tdepfun, tm_exists = texists
-      , tm_app = tapp, tm_tycon = ttycon, tm_forall = tforall
+      , tm_app = tapp, tm_tycon = ttycon, tm_forall = tforall, tm_forall_vis = tforall_vis
       , tm_tylit = tlit, tm_coerce = tcoerce
       , tm_depdict = tdepdict, tm_classapp = tclassapp } = TM
       { tm_var = fmap f tvar
@@ -277,12 +322,13 @@ instance Functor TypeMapX where
       , tm_exists = fmap (fmap (fmap f)) texists
       , tm_app = fmap (fmap f) tapp, tm_tycon = fmap f ttycon
       , tm_forall = fmap (fmap (fmap f)) tforall
+      , tm_forall_vis = fmap (fmap (fmap f)) tforall_vis
       , tm_tylit  = fmap f tlit, tm_coerce = fmap f tcoerce
       , tm_depdict = fmap (fmap f) tdepdict
       , tm_classapp = fmap (fmap (fmap (fmap (fmap f)))) tclassapp }
 
 instance TrieMap TypeMapX where
-   type Key TypeMapX = DeBruijn Type
+   type Key TypeMapX = TypeMapKey
    emptyTM  = emptyT
    lookupTM = lkT
    alterTM  = xtT
@@ -305,17 +351,26 @@ eqDeBruijnType :: DeBruijn Type -> DeBruijn Type -> Bool
 eqDeBruijnType env_t1@(D env1 t1) env_t2@(D env2 t2) =
     -- See Note [Non-trivial definitional equality] in GHC.Core.TyCo.Rep
     -- See Note [Computing equality on types]
-    case go env_t1 env_t2 of
-      TEQX  -> toBool (go (D env1 k1) (D env2 k2))
+    case eqDeBruijnTypeX env_t1 env_t2 of
+      TEQX  -> toBool (eqDeBruijnTypeX (D env1 (typeKind t1)) (D env2 (typeKind t2)))
       ty_eq -> toBool ty_eq
   where
-    k1 = typeKind t1
-    k2 = typeKind t2
-
     toBool :: TypeEquality -> Bool
     toBool TNEQ = False
     toBool _    = True
 
+-- | Cast- and kind-ignoring structural equality on 'DeBruijn Type'.
+-- Matches the trie partition of 'TypeMapX' ('lkT' and 'xtT').
+-- See Note [TypeMapG key equality].
+eqDeBruijnTypeLoose :: DeBruijn Type -> DeBruijn Type -> Bool
+eqDeBruijnTypeLoose env_t1 env_t2 =
+    case eqDeBruijnTypeX env_t1 env_t2 of
+      TNEQ -> False
+      _    -> True
+
+eqDeBruijnTypeX :: DeBruijn Type -> DeBruijn Type -> TypeEquality
+eqDeBruijnTypeX = go
+  where
     liftEquality :: Bool -> TypeEquality
     liftEquality False = TNEQ
     liftEquality _     = TEQ
@@ -429,38 +484,42 @@ emptyT = TM { tm_var  = emptyTM
             , tm_app  = emptyTM
             , tm_tycon  = emptyDNameEnv
             , tm_forall = emptyTM
+            , tm_forall_vis = emptyTM
             , tm_tylit  = emptyTyLitMap
             , tm_coerce = Nothing
             , tm_depdict = emptyTM
             , tm_classapp = emptyDNameEnv }
 
 -----------------
-lkT :: DeBruijn Type -> TypeMapX a -> Maybe a
-lkT (D env ty) m = go ty m
+lkT :: TypeMapKey -> TypeMapX a -> Maybe a
+lkT (TMK (D env ty)) m = go ty m
   where
     go ty | Just ty' <- trieMapView ty = go ty'
     go (TermVarTy v)              = tm_termvar >.> lkVar env v
-    go (TermAppTy f arg)          = tm_termapp >.> lkVar env f >=> lkG (D env arg)
-    go (DepDictTy dict ty)       = tm_depdict >.> lkG (D env (varType dict))
-                                               >=> lkG (D (extendCME env dict) ty)
+    go (TermAppTy f arg)          = tm_termapp >.> lkVar env f >=> lkTypeG (D env arg)
+    go (DepDictTy dict ty)       = tm_depdict >.> lkTypeG (D env (varType dict))
+                                               >=> lkTypeG (D (extendCME env dict) ty)
     go (ClassAppTy f insts dict arg kind)
-      = tm_classapp >.> lkDNamed f >=> lkList lkG (map (D env) insts) >=> lkG (D env dict)
-                                   >=> lkG (D env arg) >=> lkG (D env kind)
+      = tm_classapp >.> lkDNamed f >=> lkList lkTypeG (map (D env) insts) >=> lkTypeG (D env dict)
+                                   >=> lkTypeG (D env arg) >=> lkTypeG (D env kind)
     go (ExistsTy flag v ty) = tm_exists >.> Map.lookup flag
-                                       >=> lkG (D env (varType v))
-                                   >=> lkG (D (extendCME env v) ty)
+                                       >=> lkTypeG (D env (varType v))
+                                   >=> lkTypeG (D (extendCME env v) ty)
     go (DepFunTy vis v ty)        = tm_depfun >.> Map.lookup (normalizeDepFunVis vis)
-                                               >=> lkG (D env (varType v))
-                                               >=> lkG (D env (idMult v))
-                                               >=> lkG (D (extendCME env v) ty)
+                                               >=> lkTypeG (D env (varType v))
+                                               >=> lkTypeG (D env (idMult v))
+                                               >=> lkTypeG (D (extendCME env v) ty)
     go (TyVarTy v)                 = tm_var    >.> lkVar env v
-    go (AppTy t1 t2)               = tm_app    >.> lkG (D env t1)
-                                               >=> lkG (D env t2)
+    go (AppTy t1 t2)               = tm_app    >.> lkTypeG (D env t1)
+                                               >=> lkTypeG (D env t2)
     go (TyConApp tc [])            = tm_tycon  >.> lkDNamed tc
     go (LitTy l)                   = tm_tylit  >.> lkTyLit l
-    go (ForAllTy ma (Bndr tv _) ty) = tm_forall >.> lkG (D env ma)
-                                               >=> lkG (D (extendCME env tv) ty)
-                                               >=> lkBndr env tv
+    go (ForAllTy ma (Bndr tv vis) ty) = sel >.> lkTypeG (D env ma)
+                                            >=> lkTypeG (D (extendCME env tv) ty)
+                                            >=> lkBndr env tv
+      where
+        sel | isVisibleForAllTyFlag vis = tm_forall_vis
+            | otherwise                 = tm_forall
     go (CastTy t _)                = go t
     go (CoercionTy {})             = tm_coerce
 
@@ -470,44 +529,49 @@ lkT (D env ty) m = go ty m
     go ty@(FunTy {})               = pprPanic "lkT FunTy" (ppr ty)
 
 -----------------
-xtT :: DeBruijn Type -> XT a -> TypeMapX a -> TypeMapX a
-xtT (D env ty) f m | Just ty' <- trieMapView ty = xtT (D env ty') f m
+xtT :: TypeMapKey -> XT a -> TypeMapX a -> TypeMapX a
+xtT (TMK (D env ty)) f m | Just ty' <- trieMapView ty = xtT (TMK (D env ty')) f m
 
-xtT (D env (TermVarTy v))     f m = m { tm_termvar = tm_termvar m |> xtVar env v f }
-xtT (D env (TermAppTy fun arg)) f m
-  = m { tm_termapp = tm_termapp m |> xtVar env fun |>> xtG (D env arg) f }
-xtT (D env (DepDictTy dict ty)) f m
-  = m { tm_depdict = tm_depdict m |> xtG (D env (varType dict))
-                                  |>> xtG (D (extendCME env dict) ty) f }
-xtT (D env (ClassAppTy method insts dict arg kind)) f m
+xtT (TMK (D env (TermVarTy v)))     f m = m { tm_termvar = tm_termvar m |> xtVar env v f }
+xtT (TMK (D env (TermAppTy fun arg))) f m
+  = m { tm_termapp = tm_termapp m |> xtVar env fun |>> xtTypeG (D env arg) f }
+xtT (TMK (D env (DepDictTy dict ty))) f m
+  = m { tm_depdict = tm_depdict m |> xtTypeG (D env (varType dict))
+                                  |>> xtTypeG (D (extendCME env dict) ty) f }
+xtT (TMK (D env (ClassAppTy method insts dict arg kind))) f m
   = m { tm_classapp = tm_classapp m |> xtDNamed method
-                                    |>> xtList xtG (map (D env) insts) |>> xtG (D env dict)
-                                    |>> xtG (D env arg) |>> xtG (D env kind) f }
-xtT (D env (ExistsTy flag v ty)) f m
+                                    |>> xtList xtTypeG (map (D env) insts) |>> xtTypeG (D env dict)
+                                    |>> xtTypeG (D env arg) |>> xtTypeG (D env kind) f }
+xtT (TMK (D env (ExistsTy flag v ty))) f m
   = m { tm_exists = tm_exists m |> alterTM flag
-                                |>> xtG (D env (varType v))
-                                |>> xtG (D (extendCME env v) ty) f }
-xtT (D env (DepFunTy vis v ty)) f m
+                                |>> xtTypeG (D env (varType v))
+                                |>> xtTypeG (D (extendCME env v) ty) f }
+xtT (TMK (D env (DepFunTy vis v ty))) f m
   = m { tm_depfun = tm_depfun m |> alterTM (normalizeDepFunVis vis)
-                                |>> xtG (D env (varType v))
-                                |>> xtG (D env (idMult v))
-                                |>> xtG (D (extendCME env v) ty) f }
-xtT (D env (TyVarTy v))       f m = m { tm_var    = tm_var m |> xtVar env v f }
-xtT (D env (AppTy t1 t2))     f m = m { tm_app    = tm_app m |> xtG (D env t1)
-                                                            |>> xtG (D env t2) f }
-xtT (D _   (TyConApp tc []))  f m = m { tm_tycon  = tm_tycon m |> xtDNamed tc f }
-xtT (D _   (LitTy l))         f m = m { tm_tylit  = tm_tylit m |> xtTyLit l f }
-xtT (D env (CastTy t _))      f m = xtT (D env t) f m
-xtT (D _   (CoercionTy {}))   f m = m { tm_coerce = tm_coerce m |> f }
-xtT (D env (ForAllTy ma (Bndr tv _) ty)) f m
-  = m { tm_forall = tm_forall m |> xtG (D env ma)
-                                |>> xtG (D (extendCME env tv) ty)
-                                |>> xtBndr env tv f }
+                                |>> xtTypeG (D env (varType v))
+                                |>> xtTypeG (D env (idMult v))
+                                |>> xtTypeG (D (extendCME env v) ty) f }
+xtT (TMK (D env (TyVarTy v)))       f m = m { tm_var    = tm_var m |> xtVar env v f }
+xtT (TMK (D env (AppTy t1 t2)))     f m = m { tm_app    = tm_app m |> xtTypeG (D env t1)
+                                                                   |>> xtTypeG (D env t2) f }
+xtT (TMK (D _   (TyConApp tc [])))  f m = m { tm_tycon  = tm_tycon m |> xtDNamed tc f }
+xtT (TMK (D _   (LitTy l)))         f m = m { tm_tylit  = tm_tylit m |> xtTyLit l f }
+xtT (TMK (D env (CastTy t _)))      f m = xtT (TMK (D env t)) f m
+xtT (TMK (D _   (CoercionTy {})))   f m = m { tm_coerce = tm_coerce m |> f }
+xtT (TMK (D env (ForAllTy ma (Bndr tv vis) ty))) f m
+  | isVisibleForAllTyFlag vis
+  = m { tm_forall_vis = upd (tm_forall_vis m) }
+  | otherwise
+  = m { tm_forall     = upd (tm_forall m) }
+  where
+    upd tm = tm |> xtTypeG (D env ma)
+                |>> xtTypeG (D (extendCME env tv) ty)
+                |>> xtBndr env tv f
 
 -- trieMapView has eliminated non-nullary TyConApp
 -- and FunTy into an AppTy chain
-xtT (D _   ty@(TyConApp _ (_:_))) _ _ = pprPanic "xtT TyConApp" (ppr ty)
-xtT (D _   ty@(FunTy {}))         _ _ = pprPanic "xtT FunTy" (ppr ty)
+xtT (TMK (D _   ty@(TyConApp _ (_:_)))) _ _ = pprPanic "xtT TyConApp" (ppr ty)
+xtT (TMK (D _   ty@(FunTy {})))         _ _ = pprPanic "xtT FunTy" (ppr ty)
 
 fdT :: (a -> b -> b) -> TypeMapX a -> b -> b
 fdT k m = foldTM k (tm_var m)
@@ -518,6 +582,7 @@ fdT k m = foldTM k (tm_var m)
         . foldTM (foldTM k) (tm_app m)
         . foldTM k (tm_tycon m)
         . foldTM (foldTM (foldTM k)) (tm_forall m)
+        . foldTM (foldTM (foldTM k)) (tm_forall_vis m)
         . foldTyLit k (tm_tylit m)
         . foldMaybe k (tm_coerce m)
         . foldTM (foldTM k) (tm_depdict m)
@@ -526,7 +591,7 @@ fdT k m = foldTM k (tm_var m)
 filterT :: (a -> Bool) -> TypeMapX a -> TypeMapX a
 filterT f (TM { tm_var  = tvar, tm_termvar = ttermvar, tm_termapp = ttermapp, tm_depfun = tdepfun, tm_exists = texists
               , tm_app = tapp, tm_tycon = ttycon
-              , tm_forall = tforall, tm_tylit = tlit
+              , tm_forall = tforall, tm_forall_vis = tforall_vis, tm_tylit = tlit
               , tm_coerce = tcoerce, tm_depdict = tdepdict, tm_classapp = tclassapp })
   = TM { tm_var    = filterTM f tvar
        , tm_termvar = filterTM f ttermvar
@@ -536,6 +601,7 @@ filterT f (TM { tm_var  = tvar, tm_termvar = ttermvar, tm_termapp = ttermapp, tm
        , tm_app    = fmap (filterTM f) tapp
        , tm_tycon  = filterTM f ttycon
        , tm_forall = fmap (fmap (filterTM f)) tforall
+       , tm_forall_vis = fmap (fmap (filterTM f)) tforall_vis
        , tm_tylit  = filterTM f tlit
        , tm_coerce = filterMaybe f tcoerce
        , tm_depdict = fmap (filterTM f) tdepdict
@@ -621,13 +687,13 @@ instance Functor TypeMap where
     {-# INLINE fmap #-}
 
 lkTT :: DeBruijn Type -> TypeMap a -> Maybe a
-lkTT (D env ty) (TypeMap m) = lkG (D env $ typeKind ty) m
-                          >>= lkG (D env ty)
+lkTT (D env ty) (TypeMap m) = lkTypeG (D env $ typeKind ty) m
+                          >>= lkTypeG (D env ty)
 
 xtTT :: DeBruijn Type -> XT a -> TypeMap a -> TypeMap a
 xtTT (D env ty) f (TypeMap m)
-  = TypeMap (m |> xtG (D env $ typeKind ty)
-               |>> xtG (D env ty) f)
+  = TypeMap (m |> xtTypeG (D env $ typeKind ty)
+               |>> xtTypeG (D env ty) f)
 
 -- Below are some client-oriented functions which operate on 'TypeMap'.
 
@@ -679,8 +745,8 @@ instance Functor LooseTypeMap where
 instance TrieMap LooseTypeMap where
   type Key LooseTypeMap = Type
   emptyTM = LooseTypeMap emptyTM
-  lookupTM k (LooseTypeMap m) = lookupTM (deBruijnize k) m
-  alterTM k f (LooseTypeMap m) = LooseTypeMap (alterTM (deBruijnize k) f m)
+  lookupTM k (LooseTypeMap m) = lkTypeG (deBruijnize k) m
+  alterTM k f (LooseTypeMap m) = LooseTypeMap (xtTypeG (deBruijnize k) f m)
   foldTM f (LooseTypeMap m) = foldTM f m
   filterTM f (LooseTypeMap m) = LooseTypeMap (filterTM f m)
   mapMaybeTM f (LooseTypeMap m) = LooseTypeMap (mapMaybeTM f m)
@@ -749,10 +815,10 @@ type BndrMap = TypeMapG
 -- of these data types have binding forms.
 
 lkBndr :: CmEnv -> Var -> BndrMap a -> Maybe a
-lkBndr env v m = lkG (D env (varType v)) m
+lkBndr env v m = lkTypeG (D env (varType v)) m
 
 xtBndr :: CmEnv -> Var -> XT a -> BndrMap a -> BndrMap a
-xtBndr env v f = xtG (D env (varType v)) f
+xtBndr env v f = xtTypeG (D env (varType v)) f
 
 --------- Variable occurrence -------------
 data VarMap a = VM { vm_bvar   :: BoundVarMap a  -- Bound variable
@@ -809,7 +875,7 @@ xtDNamed tc f m = alterDNameEnv f m (getName tc)
 mpT :: (a -> Maybe b) -> TypeMapX a -> TypeMapX b
 mpT f (TM { tm_var  = tvar, tm_termvar = ttermvar, tm_termapp = ttermapp, tm_depfun = tdepfun, tm_exists = texists
           , tm_app = tapp, tm_tycon = ttycon
-          , tm_forall = tforall, tm_tylit = tlit
+          , tm_forall = tforall, tm_forall_vis = tforall_vis, tm_tylit = tlit
           , tm_coerce = tcoerce, tm_depdict = tdepdict, tm_classapp = tclassapp })
   = TM { tm_var    = mapMaybeTM f tvar
        , tm_termvar = mapMaybeTM f ttermvar
@@ -819,6 +885,7 @@ mpT f (TM { tm_var  = tvar, tm_termvar = ttermvar, tm_termapp = ttermapp, tm_dep
        , tm_app    = fmap (mapMaybeTM f) tapp
        , tm_tycon  = mapMaybeTM f ttycon
        , tm_forall = fmap (fmap (mapMaybeTM f)) tforall
+       , tm_forall_vis = fmap (fmap (mapMaybeTM f)) tforall_vis
        , tm_tylit  = mapMaybeTM f tlit
        , tm_coerce = tcoerce >>= f
        , tm_depdict = fmap (mapMaybeTM f) tdepdict

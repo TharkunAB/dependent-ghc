@@ -508,3 +508,4 @@ test('IndexedCaseGlobalCafProof',
 test('RetainedArgFamCastZonk', [only_ways(['normal'])], compile, ['-O0 -dcore-lint'])
 test('TotalityIntEqOrd', [only_ways(['normal'])], compile, ['-O0 -fno-code -Werror=non-total'])
 test('TotalityMutualStructuralFastPath', [only_ways(['normal'])], compile, ['-O0 -fno-code -Werror=non-total'])
+test('LooseTypeMapCastKey', [only_ways(['normal'])], compile, ['-O0 -dcore-lint -fno-zap-coercions'])
