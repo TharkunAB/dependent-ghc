@@ -548,10 +548,12 @@ Term promotion, large eliminations, and compile-time evaluation
 
 Under :extension:`DependentTypes`, :ghc-flag:`-fwrite-source-equations` is
 enabled by default. GHC stages top-level datatypes, type families, and value
-bindings in dependency SCC order so functions defined earlier in a module can
-appear in later type signatures in the same module as well as across ``.hi``
-interfaces (including under :ghc-flag:`-fno-code` with
-:ghc-flag:`-fwrite-interface`).
+bindings in dependency order. A type can use a function whose definition
+follows it in the same declaration group. A top-level declaration splice
+ends the group, so earlier declarations cannot use functions from a later
+group. Importing modules can use equations from ``.hi`` interfaces, including
+when you build the provider with :ghc-flag:`-fno-code` and
+:ghc-flag:`-fwrite-interface`.
 
 Promoted conditionals, sections, and lambda-case
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -653,7 +655,16 @@ as ``Bool`` also work without ``type``).
 GHC synthesizes a promoted closed type family for type-level calls such as
 ``valPred v``. Multi-argument functions (``Val -> Val -> Type``), polymorphic
 list eliminations (``forall a. [a] -> Type``), and functions mutually recursive
-with datatypes follow the same rule. The equations can end with a catch-all
+with datatypes follow the same rule. A recursive group can contain several
+such functions and datatypes. For this case, give each function a complete
+type signature and each type a standalone kind signature. Use ordinary
+arrows ending in ``Type`` and unguarded pattern equations for these functions.
+GHC must be able to check the signatures and declaration headers before
+it checks the equations. The bodies of the type declarations can use
+the functions. The equations of one function cannot call another
+function in the same recursive group.
+
+The equations can end with a catch-all
 row, such as ``g _ = Bool``. The first matching equation applies, so a call on
 a rigid argument stays unreduced until an earlier equation cannot match. A
 definition without patterns whose right-hand side is a function or a type

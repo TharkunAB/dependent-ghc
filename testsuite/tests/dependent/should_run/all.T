@@ -340,6 +340,12 @@ test('NativeTotalityReport', omit_ways(ghci_ways), warn_and_run, ['-v0 -ddump-to
 test('NativeRetainedScrutineePoly', extra_files(['NativeRetainedScrutineePolyProvider.hs', 'NativeRetainedScrutineePitaSurface.hs']), multimod_compile_and_run, ['NativeRetainedScrutineePoly', ''])
 test('NativeDataHeraldInTypes', extra_files(['NativeDataHeraldInTypesProvider.hs', 'NativeDataHeraldPunsOn.hs', 'NativeDataHeraldNoPunWarnings.hs']), multimod_compile_and_run, ['NativeDataHeraldInTypes', ''])
 test('NativeMutualLargeElimData', extra_files(['NativeMutualLargeElimDataProvider.hs']), multimod_compile_and_run, ['NativeMutualLargeElimData', '-Werror=inaccessible-code -Werror=incomplete-patterns'])
+test('NativeJointLargeElim',
+     extra_files(['NativeJointLargeElimProvider.hs', 'NativeJointLargeElimProviderReordered.hs']),
+     multimod_compile_and_run, ['NativeJointLargeElim', '-XGHC2024 -O0 -dcore-lint -dstg-lint'])
+test('NativeJointLargeElimO2',
+     extra_files(['NativeJointLargeElim.hs', 'NativeJointLargeElimProvider.hs', 'NativeJointLargeElimProviderReordered.hs']),
+     multimod_compile_and_run, ['NativeJointLargeElim', '-XGHC2024 -O2 -dcore-lint -dstg-lint'])
 test('NativeParamDependentRecordUpdate', extra_files(['NativeParamDependentRecordUpdateProvider.hs', 'NativeParamDependentRecordUpdateOrd.hs']), multimod_compile_and_run, ['NativeParamDependentRecordUpdate', '-fomit-interface-pragmas -fno-write-if-simplified-core'])
 test('NativeDepFunUnfolding', extra_files(['NativeDepFunUnfoldingProvider.hs', 'NativeDepFunUnfoldingDepClient.hs']), multimod_compile_and_run, ['NativeDepFunUnfolding', '-funfolding-use-threshold=1500'])
 test('NativeHomogeneousGadtBinders', [req_host_target_ghc, extra_run_opts(f'"{config.libdir}"'), only_ways(['normal']), extra_files(['NativeHomogeneousGadtBindersTarget.hs'])], multimod_compile_and_run, ['NativeHomogeneousGadtBinders', '-package ghc'])
