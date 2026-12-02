@@ -886,6 +886,16 @@ its body as ``mark# (..)`` and defined as ``mark# _ = 'x'#`` at type
 matches on ``'x'#``. Readback keeps the sign bit of floating-point zero,
 so ``-0.0##`` and ``0.0##`` are distinct type literals.
 
+With :extension:`DependentTypes`, closed type families can infer unlifted
+kinds for their parameters and results from their equations. For example,
+with :extension:`UnboxedTuples`::
+
+    type family First x where
+      First (# a, b #) = a
+
+The parameter accepts unboxed tuple types. Each component representation
+defaults to lifted when the equations leave it unconstrained.
+
 GHC also evaluates closed ground calls to ordinary functions at compile time
 during type checking::
 

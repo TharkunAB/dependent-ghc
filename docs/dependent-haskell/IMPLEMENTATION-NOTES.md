@@ -924,3 +924,21 @@ plugins are unaffected.
   coercion before Core output (see [CORE.md](CORE.md), section 5.1).
 - **Status:** Implemented (tests `RoadmapHomogeneousEqualityBroken`,
   `HomEqUnliftedKindDeferred`).
+
+### L8. Unlifted kinds and primitive results
+
+- **Former limit:** inferred kinds of closed family parameters and results
+  had sort `Type`. An equation could use a promoted constructor of an
+  unlifted datatype when the declaration supplied its kind explicitly.
+- **Resolution:** under `DependentTypes`, inference starts with a kind
+  metavariable of sort `TYPE r` at each unannotated parameter and result.
+  The equations constrain `r`. Kind generalisation defaults an
+  unconstrained `r` to `LiftedRep`. See `Note [Unlifted kinds under
+  DependentTypes]` in `GHC.Tc.Gen.HsType`. Open evaluation reads back
+  supported primitive literals in the same form that the type checker
+  uses for source literals. See `Note [Open primitive literal results]`
+  in `GHC.Core.OpenWhnf`.
+- **Coverage:** `RoadmapInferPromotedUnboxedKinds` checks unboxed tuple and
+  sum type patterns, promoted unlifted datatypes and newtypes, and a
+  kind-polymorphic identity family. `NativeOpenPrimitiveReadback` checks
+  open results at `Int#`, `Word#`, `Char#`, `Float#`, and `Double#`.
