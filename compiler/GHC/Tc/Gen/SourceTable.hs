@@ -6535,24 +6535,30 @@ rewriteCertifiedDictCalls env = go
                     [] -> pure Nothing
       | otherwise = pure Nothing
 
-    tryBetaInlineMethod sel dfun target call_args
+    -- Check that none of the erased selector, dictionary function, or target
+    -- worker can be rewritten by an active untrusted rewrite rule.
+    methodCallRulesClean sel dfun target = do
+      rules <- goptM Opt_EnableRewriteRules
+      if not rules
+        then pure True
+        else do
+          visible <- visibleSourceMethodRules env
+          unloaded <- unloadedSourceRuleHeads env
+          let local_rules = sourceRuleOwners (tcg_rules env)
+              plain v = not (idName v `elemNameSet` local_rules
+                             || idName v `elemNameSet` unloaded
+                             || hasSourceMethodRule visible v)
+          pure (all plain [sel, dfun, target])
+
+    tryBetaInlineMethod target call_args
       | any isHigherOrderArg call_args
       , not (finalCoreMapperOwner target) = do
           mb_tmpl <- lookupMethodTemplate target
           case mb_tmpl of
             Just tmpl
               | not (target `elemVarSet` exprsFreeVars [tmpl])
-              , exprType tmpl `eqType` varType target -> do
-                  rules <- goptM Opt_EnableRewriteRules
-                  clean <- if not rules then pure True else do
-                    visible <- visibleSourceMethodRules env
-                    unloaded <- unloadedSourceRuleHeads env
-                    let local_rules = sourceRuleOwners (tcg_rules env)
-                        plain v = not (idName v `elemNameSet` local_rules
-                                       || idName v `elemNameSet` unloaded
-                                       || hasSourceMethodRule visible v)
-                    pure (all plain [sel, dfun, target])
-                  pure (if clean then Just (Core.mkApps tmpl call_args) else Nothing)
+              , exprType tmpl `eqType` varType target ->
+                  pure (Just (Core.mkApps tmpl call_args))
             _ -> pure Nothing
       | otherwise = pure Nothing
 
@@ -6575,10 +6581,14 @@ rewriteCertifiedDictCalls env = go
                   , Just applied_ty <- erasedMethodType (varType target) dfun_ty_args
                   , applied_ty `eqType` classMethodInstTy sel pred_tys
                   -> do
-                      rest_args' <- traverse go rest_args
-                      let call_args = map Core.Type dfun_ty_args ++ rest_args'
-                      mb_inlined <- tryBetaInlineMethod sel dfun target call_args
-                      pure (fromMaybe (Core.mkApps (Core.Var target) call_args) mb_inlined)
+                      clean <- methodCallRulesClean sel dfun target
+                      if not clean
+                        then go_default expr
+                        else do
+                          rest_args' <- traverse go rest_args
+                          let call_args = map Core.Type dfun_ty_args ++ rest_args'
+                          mb_inlined <- tryBetaInlineMethod target call_args
+                          pure (fromMaybe (Core.mkApps (Core.Var target) call_args) mb_inlined)
                 _ -> go_default expr
             Nothing -> go_default expr
     go expr = go_default expr
