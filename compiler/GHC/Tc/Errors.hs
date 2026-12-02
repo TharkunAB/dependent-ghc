@@ -1852,8 +1852,9 @@ dependentHoleHints ctxt lcl_env (Hole { hole_sort = ExprHole _, hole_ty = hole_t
       && (nameOccName nm `elemOccSet` self_occs)
 
     has_direct_fit home_mod = any (not . is_self_fit home_mod) direct_fits
-    is_self_fit home_mod (TcHoleFit hf) = is_self_nm home_mod (hfName hf)
-    is_self_fit _        (RawHoleFit _) = False
+    is_self_fit home_mod (TcHoleFit hf)    = is_self_nm home_mod (hfName hf)
+    is_self_fit _        (ExprHoleFit _)   = False
+    is_self_fit _        (RawHoleFit _)    = False
 
     refined_vars = mkVarSet
       [ v
