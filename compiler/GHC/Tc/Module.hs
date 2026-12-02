@@ -204,6 +204,7 @@ import GHC.Data.FastString
 import GHC.Data.Maybe
 import GHC.Data.List.SetOps
 import GHC.Data.Bag
+import GHC.Data.Graph.Directed (Node(..), SCC(..), stronglyConnCompFromEdgedVerticesOrd)
 import qualified GHC.Data.BooleanFormula as BF
 
 import Control.Arrow ( second )
@@ -3047,13 +3048,20 @@ closedSourceFamilyUsesIn grp fam = check_closed_uses grp
     local_ty_names :: Data a => a -> [Name]
     local_ty_names node = maybeToList (cast node) ++ concat (gmapQ local_ty_names node)
 
--- | One mutually recursive stage of local types and a Type-valued source equation.
+-- | A signed value binding whose checked equations can be staged.
+data LargeElimOwner = LargeElimOwner
+  { leo_term    :: Name
+  , leo_family  :: Name
+  , leo_sig_loc :: SrcSpanAnnA
+  , leo_sig     :: LHsSigWcType GhcRn
+  , leo_arity   :: Int
+  , leo_uses    :: NameSet
+  }
+
+-- | Local types and the source tables they need in one recursive stage.
 -- See Note [Staging mutually recursive large eliminations].
 data MutualLargeElimStage = MutualLargeElimStage
-  { mles_term         :: Name
-  , mles_family       :: Name
-  , mles_sig_loc      :: SrcSpanAnnA
-  , mles_sig          :: LHsSigWcType GhcRn
+  { mles_owners       :: [LargeElimOwner]
   , mles_pre_tycls    :: [TyClGroup GhcRn]
   , mles_mutual_tycls :: [TyClGroup GhcRn]
   , mles_binds        :: [(RecFlag, LHsBinds GhcRn)]
@@ -3081,107 +3089,145 @@ This cycle is well-founded at the kind level when two conditions hold:
 2. Every datatype or synonym in the mutual cycle has a header kind that
    depends only on earlier declarations, not on logVLam.
 
-splitMutualLargeElim selects one such stage when no non-mutual early
-source table is ready. First, tcMutualLargeElimStage checks any
-prerequisite TyClGroups (such as Val). Second, it checks the explicit
-signature of logVLam to build an abstract closed family placeholder
-(CTF_Abstract) and a TcTyCon of the same kind. Third, it runs a trial
-pass over the mutual TyClGroups and logVLam under CTF_Abstract with no
-lazy thunks, and certifies the closed equations of logVLam. If equation
-certification fails, GHC reports GHC-68947 and stops before publishing
-any table. Fourth, it runs fixM over the mutual TyClGroups with the
-final closed family rebuilt to point to the knot-tied mutual TyCons, and
-checks logVLam once against those final TyCons before installing the
-table and recursing on the rest of the declaration group.
+splitMutualLargeElim selects a stage when no non-mutual table is ready.
+Find the strongly connected components of eligible table bodies and
+TyClGroups. A table body depends on the type declarations it uses.
+A TyClGroup depends on each table that its declarations use. Check the
+one-table components first, in the order of the requested tables. More
+than one table in a component requires a standalone kind signature for
+each type declaration. Those signatures, the declaration headers and the
+value signatures must be checkable before any selected table. Use only
+the renamed declarations of this splice group.
+Each table body can use its own table under the existing certification
+rules. Direct uses of another pending table remain ineligible.
+
+First, check any prerequisite TyClGroups (such as Val). Then check
+each explicit value signature and build an abstract family placeholder
+(CTF_Abstract) and a TcTyCon of the same kind. Check the mutual
+TyClGroups and the value bindings under these placeholders, and
+certify all selected tables before publishing any of them. Run fixM
+over the mutual TyClGroups with the certified tables rebuilt to point
+to the final TyCons. Check the value bindings against those TyCons,
+certify the final bindings, and install the tables. Then continue on
+the rest of the declaration group.
 -}
 
--- | Identify a mutually recursive stage between local types and a Type-valued function.
+-- | Identify a mutually recursive stage of local types and source tables.
 -- See Note [Staging mutually recursive large eliminations].
 splitMutualLargeElim :: TcGblEnv -> [(Name, Name)] -> HsGroup GhcRn -> Maybe MutualLargeElimStage
 splitMutualLargeElim env needed group@HsGroup
   { hs_valds = XValBindsLR (HsVBG binds sigs)
   , hs_tyclds = tycls }
-  = listToMaybe (mapMaybe try_candidate needed)
+  | not (null indexed_owners)
+  = listToMaybe (mapMaybe build_component components)
   where
     value_names = mkNameSet (collectHsValBinders CollNoDictBinders (hs_valds group))
     sigs_by_owner = signaturesByOwner sigs
     indexed_tgs =
-      [ (idx, orig_idx, tg { group_instds = [] })
-      | (orig_idx, tg) <- zip [0 :: Int ..] tycls
-      , not (null (group_tyclds tg))
-      , let idx = orig_idx ]
-    all_tg_binders = mkNameSet
-      [ b | (_, _, tg) <- indexed_tgs, b <- hsTyClForeignBinders [tg] [] ]
-    binder_to_tg = mkNameEnv
-      [ (b, orig_idx)
-      | (_, orig_idx, tg) <- indexed_tgs
+      [ (i, tg { group_instds = [] })
+      | (i, tg) <- zip [0 :: Int ..] tycls
+      , not (null (group_tyclds tg)) ]
+    tg_binders =
+      [ (b, i)
+      | (i, tg) <- indexed_tgs
       , b <- hsTyClForeignBinders [tg] [] ]
-    tg_map = M.fromList [(orig_idx, tg) | (_, orig_idx, tg) <- indexed_tgs]
+    binder_to_tg = mkNameEnv tg_binders
+    all_tg_binders = mkNameSet (map fst tg_binders)
+    tg_map = M.fromList indexed_tgs
+    tg_deps = M.mapWithKey type_group_deps tg_map
 
-    tg_direct_deps :: Int -> [Int]
-    tg_direct_deps idx = case M.lookup idx tg_map of
-      Nothing -> []
-      Just tg ->
-        let raw = nameSetElemsStable (group_ext tg)
-                  ++ localUses all_tg_binders (group_tyclds tg, group_kisigs tg)
-        in [ j | nm <- raw, Just j <- [lookupNameEnv binder_to_tg nm], j /= idx ]
+    type_group_deps idx tg =
+      let raw = nameSetElemsStable (group_ext tg)
+                ++ localUses all_tg_binders (group_tyclds tg, group_kisigs tg)
+      in filter (/= idx) (type_group_roots raw)
 
-    close_tgs :: S.Set Int -> [Int] -> S.Set Int
     close_tgs = foldl' visit
       where
         visit seen i
           | S.member i seen = seen
-          | otherwise = foldl' visit (S.insert i seen) (tg_direct_deps i)
+          | otherwise = foldl' visit (S.insert i seen) (M.findWithDefault [] i tg_deps)
 
-    reaches :: (Int -> Bool) -> Int -> Bool
-    reaches p start = any p (S.toList (close_tgs S.empty [start]))
+    pending_tables = mkNameSet
+      [ fam | (_, fam) <- needed, not (fam `elemNameEnv` tcg_type_env env) ]
+    table_uses = M.map (\tg -> localUses pending_tables (group_tyclds tg, group_kisigs tg)) tg_map
+    indexed_owners = zip [0 :: Int ..] (mapMaybe eligible_owner needed)
 
-    try_candidate :: (Name, Name) -> Maybe MutualLargeElimStage
-    try_candidate (term, fam_name) = do
-      guard (not (fam_name `elemNameEnv` tcg_type_env env))
-      fb@FunBind{fun_matches = MG{mg_alts = L _ alts}, fun_ext = fvs} <- find_singleton_bind term
-      guard (not (hasSplice fb) && not (hasRnExprHole fb) && not (null alts) && all is_emb_ty_match alts)
+    eligible_owner :: (Name, Name) -> Maybe LargeElimOwner
+    eligible_owner (term, fam_name) = do
+      guard (fam_name `elemNameSet` pending_tables)
+      fb@FunBind{fun_matches = MG{mg_alts = L _ alts}, fun_ext = fvs} <- lookupNameEnv owner_binds term
+      L _ Match{m_pats = L _ pats} : _ <- pure alts
+      guard (not (hasSplice fb) && not (hasRnExprHole fb) && all is_emb_ty_match alts)
       (sig_loc, sig_wc) <- find_large_elim_sig term
       let other_values = value_names `delFromNameSet` term
-          other_tables = mkNameSet
-            [ f | (_, f) <- needed, f /= fam_name, not (f `elemNameEnv` tcg_type_env env) ]
-          unfinished = other_values `unionNameSet` other_tables
       guard (isEmptyNameSet (fvs `intersectNameSet` other_values))
       guard (all (\n -> n == fam_name || n `elemNameEnv` tcg_type_env env)
                  [ n | n <- nameSetElemsStable fvs
                      , isJust (sourceTableTermOcc (nameOccName n))
                      , nameModule_maybe n == nameModule_maybe term ])
-      guard (null (localUses (unfinished `extendNameSet` fam_name) sig_wc))
-      let uses_self idx = case M.lookup idx tg_map of
-            Nothing -> False
-            Just tg -> not (null (localUses (unitNameSet fam_name) (group_tyclds tg, group_kisigs tg)))
-          depends_on_self = S.fromList
-            [ idx | (_, idx, _) <- indexed_tgs, reaches uses_self idx ]
-          sig_roots = [ j | nm <- localUses all_tg_binders sig_wc
-                          , Just j <- [lookupNameEnv binder_to_tg nm] ]
-          sig_tgs = close_tgs S.empty sig_roots
-      guard (S.null (S.intersection sig_tgs depends_on_self))
-      let rhs_roots = [ j | nm <- nameSetElemsStable fvs
-                          , Just j <- [lookupNameEnv binder_to_tg nm] ]
-          all_tgs = close_tgs sig_tgs rhs_roots
-          (mutual_set, pre_set) = S.partition (`S.member` depends_on_self) all_tgs
-      guard (not (S.null mutual_set))
-      guard (all (valid_pre_tg unfinished) (S.toList pre_set))
-      guard (all (valid_mutual_tg unfinished fam_name) (S.toList mutual_set))
-      let pre_tycls    = [ tg | (_, idx, tg) <- indexed_tgs, S.member idx pre_set ]
-          mutual_tycls = [ tg | (_, idx, tg) <- indexed_tgs, S.member idx mutual_set ]
+      guard (null (localUses (other_values `unionNameSet` pending_tables) sig_wc))
+      pure LargeElimOwner
+        { leo_term = term, leo_family = fam_name, leo_sig_loc = sig_loc
+        , leo_sig = sig_wc, leo_arity = length pats, leo_uses = fvs }
+
+    type_group_roots names =
+      [ i | nm <- names, Just i <- [lookupNameEnv binder_to_tg nm] ]
+    sig_roots = type_group_roots . localUses all_tg_binders . leo_sig
+    body_roots = type_group_roots . nameSetElemsStable . leo_uses
+
+    owner_by_index = M.fromList indexed_owners
+    family_to_owner = mkNameEnv [(leo_family owner, i) | (i, owner) <- indexed_owners]
+
+    -- Preserve the one-table stage order. Prefer those stages to any
+    -- component that needs several tables.
+    components = map snd (sortBy (comparing fst) indexed_components)
+    indexed_components =
+      [ ((not (null rest), i), (i : rest, S.fromList [j | Left j <- nodes]))
+      | CyclicSCC nodes <- stronglyConnCompFromEdgedVerticesOrd (type_nodes ++ body_nodes)
+      , i : rest <- [sort [j | Right j <- nodes]] ]
+    type_nodes =
+      [ let node = Left i
+            uses = M.findWithDefault [] i table_uses
+            table_deps = [j | n <- uses, Just j <- [lookupNameEnv family_to_owner n]]
+        in DigraphNode node node (map Left deps ++ map Right table_deps)
+      | (i, deps) <- M.toList tg_deps ]
+    body_nodes =
+      [ DigraphNode (Right i) (Right i) (map Left (body_roots owner))
+      | (i, owner) <- indexed_owners ]
+
+    build_component (indices, mutual_set) = do
+      cycle_owners <- traverse (`M.lookup` owner_by_index) indices
+      let sig_tgs = close_tgs S.empty (concatMap sig_roots cycle_owners)
+          all_tgs = close_tgs sig_tgs (S.toList mutual_set ++ concatMap body_roots cycle_owners)
+          pre_set = all_tgs `S.difference` mutual_set
+      guard (S.null (S.intersection sig_tgs mutual_set))
+      case indices of
+        _ : _ : _ -> guard (all signed_tg (S.toList mutual_set))
+        _ -> pure ()
+      build_stage cycle_owners pre_set mutual_set
+
+    signed_tg i = case M.lookup i tg_map of
+      Just tg -> let ks = mkNameSet (map (standaloneKindSigName . unLoc) (group_kisigs tg))
+                 in all ((`elemNameSet` ks) . tcdName . unLoc) (group_tyclds tg)
+      Nothing -> False
+
+    build_stage selected_owners pre_set mutual_set = do
+      let selected_terms = mkNameSet (map leo_term selected_owners)
+          selected_families = mkNameSet (map leo_family selected_owners)
+          other_tables = pending_tables `minusNameSet` selected_families
+          unfinished = (value_names `minusNameSet` selected_terms) `unionNameSet` other_tables
+      guard (all (valid_pre_tg (unfinished `unionNameSet` selected_families)) (S.toList pre_set))
+      guard (all (valid_mutual_tg unfinished selected_families) (S.toList mutual_set))
+      let pre_tycls    = [ tg | (idx, tg) <- indexed_tgs, S.member idx pre_set ]
+          mutual_tycls = [ tg | (idx, tg) <- indexed_tgs, S.member idx mutual_set ]
           moved_set    = S.union pre_set mutual_set
           rest_tycls   = mapMaybe (keep_rest_tg moved_set) (zip [0 :: Int ..] tycls)
-          unit_term    = unitNameSet term
-          (m_binds, r_binds) = partition (any (selectedBind unit_term) . snd) binds
-          (m_sigs, r_sigs)   = splitSignatures unit_term sigs
+          (m_binds, r_binds) = partition (any (selectedBind selected_terms) . snd) binds
+          (m_sigs, r_sigs)   = splitSignatures selected_terms sigs
           rest_group = group { hs_valds = XValBindsLR (HsVBG r_binds r_sigs)
                              , hs_tyclds = rest_tycls }
       pure MutualLargeElimStage
-        { mles_term         = term
-        , mles_family       = fam_name
-        , mles_sig_loc      = sig_loc
-        , mles_sig          = sig_wc
+        { mles_owners       = selected_owners
         , mles_pre_tycls    = pre_tycls
         , mles_mutual_tycls = mutual_tycls
         , mles_binds        = m_binds
@@ -3189,11 +3235,10 @@ splitMutualLargeElim env needed group@HsGroup
         , mles_rest         = rest_group
         }
 
-    find_singleton_bind :: Name -> Maybe (HsBind GhcRn)
-    find_singleton_bind target = listToMaybe
-      [ fb
-      | (_, [L _ fb@FunBind{fun_id = L _ b}]) <- binds
-      , b == target ]
+    owner_binds = mkNameEnv
+      [(b, fb) | (_, [L _ fb@FunBind{fun_id = L _ b}]) <- binds]
+    type_sigs = extendNameEnvList_C (++) emptyNameEnv
+      [(unLoc n, [(loc, wc)]) | L loc (TypeSig _ [] ns wc) <- sigs, n <- ns]
 
     is_emb_ty_match :: LMatch GhcRn (LHsExpr GhcRn) -> Bool
     is_emb_ty_match (L _ Match{m_pats = L _ (_ : _), m_grhss = GRHSs _ (L _ (GRHS _ [] rhs) :| []) (L _ EmptyLocalBinds{})}) =
@@ -3216,10 +3261,7 @@ splitMutualLargeElim env needed group@HsGroup
     find_large_elim_sig target = do
       owner_sigs <- lookupNameEnv sigs_by_owner target
       guard (all allowed_owner_sig owner_sigs)
-      [(sig_loc, sig_wc)] <- pure
-        [ (loc, wc)
-        | L loc (TypeSig _ [] ns wc) <- sigs
-        , any ((== target) . unLoc) ns ]
+      [(sig_loc, sig_wc)] <- lookupNameEnv type_sigs target
       guard (isCompleteHsSig sig_wc && not (hasSplice sig_wc))
       let L _ HsSig{sig_body = body} = hswc_body sig_wc
       guard (has_arrow_to_type False body)
@@ -3254,27 +3296,26 @@ splitMutualLargeElim env needed group@HsGroup
         ordinary_pre_decl ClassDecl{} = True
         ordinary_pre_decl _           = False
 
-    valid_mutual_tg :: NameSet -> Name -> Int -> Bool
-    valid_mutual_tg unfinished fam_name idx = case M.lookup idx tg_map of
+    valid_mutual_tg :: NameSet -> NameSet -> Int -> Bool
+    valid_mutual_tg unfinished families idx = case M.lookup idx tg_map of
       Nothing -> False
       Just tg ->
         let decls = (group_tyclds tg, group_kisigs tg)
-            unit_fam = unitNameSet fam_name
         in not (hasSplice decls)
            && null (localUses unfinished decls)
-           && null (localUses unit_fam (group_kisigs tg))
-           && all (valid_mutual_decl unit_fam . unLoc) (group_tyclds tg)
+           && null (localUses families (group_kisigs tg))
+           && all (valid_mutual_decl families . unLoc) (group_tyclds tg)
 
     valid_mutual_decl :: NameSet -> TyClDecl GhcRn -> Bool
-    valid_mutual_decl unit_fam DataDecl{tcdTyVars = tvs, tcdDataDefn = HsDataDefn{dd_ctxt = ctxt, dd_kindSig = ksig, dd_cons = cons}}
+    valid_mutual_decl families DataDecl{tcdTyVars = tvs, tcdDataDefn = HsDataDefn{dd_ctxt = ctxt, dd_kindSig = ksig, dd_cons = cons}}
       | valid_cons cons
-      = null (localUses unit_fam (tvs, ctxt, ksig))
+      = null (localUses families (tvs, ctxt, ksig))
       where
         valid_cons (DataTypeCons False _) = True
         valid_cons NewTypeCon{}           = True
         valid_cons _                      = False
-    valid_mutual_decl unit_fam SynDecl{tcdTyVars = tvs}
-      = null (localUses unit_fam tvs)
+    valid_mutual_decl families SynDecl{tcdTyVars = tvs}
+      = null (localUses families tvs)
     valid_mutual_decl _ _ = False
 
     keep_rest_tg :: S.Set Int -> (Int, TyClGroup GhcRn) -> Maybe (TyClGroup GhcRn)
@@ -3291,10 +3332,7 @@ tcMutualLargeElimStageCont :: Bool -> [DerivInfo] -> [DeferredMethods]
                                -> TcM (TcGblEnv, TcLclEnv))
                            -> MutualLargeElimStage -> TcM (TcGblEnv, TcLclEnv)
 tcMutualLargeElimStageCont has_open_demands prev_deriv prev_methods finish_cont MutualLargeElimStage
-  { mles_term         = term
-  , mles_family       = fam_name
-  , mles_sig_loc      = sig_loc
-  , mles_sig          = sig_wc
+  { mles_owners       = owners
   , mles_pre_tycls    = pre_tycls
   , mles_mutual_tycls = mutual_tycls
   , mles_binds        = mutual_binds
@@ -3312,27 +3350,24 @@ tcMutualLargeElimStageCont has_open_demands prev_deriv prev_methods finish_cont 
           failIfErrsM
           pure (e_pre, th_p, d_pre, evs_p)
 
-      let mb_syn_arity = listToMaybe
-            [ length pats
-            | (_, bs) <- mutual_binds
-            , L _ FunBind{fun_id = L _ fn, fun_matches = MG{mg_alts = L _ (L _ Match{m_pats = L _ pats} : _)}} <- bs
-            , fn == term ]
-
       updLclCtxt (\lcl -> lcl { tcl_th_bndrs = th_pre `plusNameEnv` tcl_th_bndrs lcl }) $
         setGblEnv env_pre $
         addTopEvBinds evs_pre $ do
-          sig_ty <- setSrcSpanA sig_loc (tcHsSigWcType True (FunSigCtxt term NoRRC) sig_wc)
-          failIfErrsM
-          mb_hdr <- buildPendingLargeElimHeaderWithArity mb_syn_arity fam_name sig_ty
-          (abstract_fam, tc_fam) <- case mb_hdr of
-            Just hdr -> pure hdr
-            Nothing -> do
-              setSrcSpan (nameSrcSpan term) (addErr (TcRnNoSourceTable term))
-              failM
+          headers <- forM owners $ \LargeElimOwner
+            { leo_term = term, leo_family = fam_name, leo_sig_loc = sig_loc
+            , leo_sig = sig_wc, leo_arity = arity } -> do
+              sig_ty <- setSrcSpanA sig_loc (tcHsSigWcType True (FunSigCtxt term NoRRC) sig_wc)
+              failIfErrsM
+              mb_hdr <- buildPendingLargeElimHeaderWithArity (Just arity) fam_name sig_ty
+              case mb_hdr of
+                Just (abstract_fam, tc_fam) -> pure (ATyCon abstract_fam, (fam_name, ATcTyCon tc_fam))
+                Nothing -> no_source_table term
 
-          let with_abstract e = e { tcg_type_env = extendTypeEnv (tcg_type_env e) (ATyCon abstract_fam) }
+          let (abstract_fams, kind_env) = unzip headers
+              with_abstract e =
+                e { tcg_type_env = extendTypeEnvList (tcg_type_env e) abstract_fams }
           -- Phase A: validate mutual declarations and certify equations under CTF_Abstract.
-          table_A <- checkNoErrs $ do
+          tables_A <- checkNoErrs $ do
             (phaseA_env, wanteds_A) <-
               setGblEnv (with_abstract env_pre) $
               captureTopConstraints $ do
@@ -3343,18 +3378,13 @@ tcMutualLargeElimStageCont has_open_demands prev_deriv prev_methods finish_cont 
             setGblEnv phaseA_env $ do
               _ <- simplifyTop wanteds_A
               failIfErrsM
-              certified <- sourceTablesFor True (unitNameSet term) phaseA_env
-              case [tbl | (owner, tbl) <- certified, idName owner == term] of
-                tbl : _ -> pure tbl
-                [] -> do
-                  setSrcSpan (nameSrcSpan term) (addErr (TcRnNoSourceTable term))
-                  failM
+              map snd <$> certify_owners phaseA_env
 
-          -- Phase B: knot-tie mutual TyCons with the rebuilt closed family, then check the term once.
+          -- Phase B: rebuild the tables with the knot-tied TyCons and check the values.
           let mutual_tc_names = mkNameSet [tcdName (unLoc d) | tg <- mutual_tycls, d <- group_tyclds tg]
               mutual_dc_names = mkNameSet
                 [ b | tg <- mutual_tycls, b <- hsTyClForeignBinders [tg] [], isDataConName b ]
-          ((ty_env_B, th_B, deriv_mutual, final_fam), ty_wanteds_B) <-
+          ((ty_env_B, th_B, deriv_mutual, final_fams), ty_wanteds_B) <-
             captureTopConstraints $
             fixM $ \ ~(rec_ty_env, _, _, _) -> do
               let rec_types = tcg_type_env rec_ty_env
@@ -3369,13 +3399,13 @@ tcMutualLargeElimStageCont has_open_demands prev_deriv prev_methods finish_cont 
                           Just (AConLike (RealDataCon dc')) -> promoteDataCon dc'
                           _ -> tc
                     | otherwise = tc
-                  fam_B = rebuildSourceFamilyWith subst_tc table_A
-                  start_env = env_pre { tcg_type_env = extendTypeEnv (tcg_type_env env_pre) (ATyCon fam_B) }
+                  fams_B = map (rebuildSourceFamilyWith subst_tc) tables_A
+                  start_env = env_pre { tcg_type_env = extendTypeEnvList (tcg_type_env env_pre) (map ATyCon fams_B) }
               (checked_ty_env, _, th_bndrs_B, _, derivs_B) <-
                 setGblEnv start_env $
-                tcExtendKindEnvList [(fam_name, ATcTyCon tc_fam)] $
+                tcExtendKindEnvList kind_env $
                 tcTyClsInstDecls DeferDeriving mutual_tycls [] [] []
-              pure (checked_ty_env, th_bndrs_B, derivs_B, fam_B)
+              pure (checked_ty_env, th_bndrs_B, derivs_B, fams_B)
 
           updLclCtxt (\lcl -> lcl { tcl_th_bndrs = th_B `plusNameEnv` tcl_th_bndrs lcl }) $
             setGblEnv ty_env_B $ do
@@ -3388,20 +3418,30 @@ tcMutualLargeElimStageCont has_open_demands prev_deriv prev_methods finish_cont 
                   tcTopBinds mutual_binds mutual_sigs
                 restoreEnvs (val_env_B, val_lcl_B) $ do
                   val_evs_B <- simplifyTop val_wanteds_B
-                  certified_B <- sourceTablesFor True (unitNameSet term) val_env_B
-                  owner_B <- case [owner | (owner, _) <- certified_B, idName owner == term] of
-                    owner : _ -> pure owner
-                    [] -> do
-                      setSrcSpan (nameSrcSpan term) (addErr (TcRnNoSourceTable term))
-                      failM
+                  owners_B <- map fst <$> certify_owners val_env_B
                   failIfErrsM
-                  let clean_val_env = val_env_B { tcg_type_env = delFromNameEnv (tcg_type_env val_env_B) fam_name }
+                  let clean_val_env = val_env_B
+                        { tcg_type_env = delListFromNameEnv (tcg_type_env val_env_B)
+                                           (map leo_family owners) }
                   addTopEvBinds val_evs_B $
                     setGblEnv clean_val_env $ do
-                      tables_env <- installEarlyTables ([(owner_B, final_fam)], [], [])
+                      tables_env <- installEarlyTables (zip owners_B final_fams, [], [])
                       setGblEnv tables_env $ do
-                        sourceTableFamilyUse final_fam
+                        mapM_ sourceTableFamilyUse final_fams
                         tcTopSrcTablesCont has_open_demands (prev_deriv ++ deriv_pre ++ deriv_mutual) prev_methods finish_cont rest_group
+  where
+    no_source_table term = do
+      setSrcSpan (nameSrcSpan term) (addErr (TcRnNoSourceTable term))
+      failM
+
+    certify_owners env = do
+      certified <- sourceTablesFor True (mkNameSet (map leo_term owners)) env
+      let by_owner = extendNameEnvList_C const emptyNameEnv
+            [(idName owner, pair) | pair@(owner, _) <- certified]
+      forM owners $ \req ->
+        case lookupNameEnv by_owner (leo_term req) of
+          Just pair -> pure pair
+          Nothing -> no_source_table (leo_term req)
 
 {- Note [Scheduling a retained witness projection]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
