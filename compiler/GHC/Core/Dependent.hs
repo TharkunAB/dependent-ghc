@@ -7,6 +7,7 @@ module GHC.Core.Dependent (
     supportsNativeDepFunUnfolding,
     supportsScopedDictionaryCore,
     hasNativeDepFunType,
+    mayHaveNativeDepFunType,
     hasRetainedRuleHead, supportsLocalUserRule, supportsErasedUserRule,
     supportsImportedErasedRule, supportsImportedUserRule,
     supportsQuickLookType,
@@ -39,7 +40,7 @@ import GHC.Core.TyCo.Compare (eqType)
 import GHC.Core.Coercion (coercionLKind, coercionRKind, coercionRole, isExistsCoRule)
 import GHC.Core.DataCon (dataConRepType)
 import GHC.Core.TyCo.Rep
-import GHC.Core.TyCon (TyCon, synTyConRhs_maybe, tyConBinders, tyConInvisTVBinders)
+import GHC.Core.TyCon (TyCon, isTypeFamilyTyCon, synTyConRhs_maybe, tyConBinders, tyConInvisTVBinders)
 import GHC.Core.TyCon.Set
 import GHC.Types.Basic (DefMethSpec(VanillaDM, GenericDM))
 import GHC.Types.Id (idCoreRules, idType, isJoinId, isImplicitId, realIdUnfolding)
@@ -136,6 +137,36 @@ supportsScopedDictionaryCore binds =
 -- | Check whether a function telescope binds a native dependent value or dictionary.
 hasNativeDepFunType :: Type -> Bool
 hasNativeDepFunType = hasDepFunTelescope True
+
+-- | Conservatively check whether applying arguments to this type can expose a
+-- 'DepFunTy' or 'DepDictTy' on its function spine.
+-- See Note [Fast spine check for retained dependent functions].
+mayHaveNativeDepFunType :: Type -> Bool
+mayHaveNativeDepFunType = go
+  where
+    go ty = case coreFullView ty of
+      DepFunTy{}          -> True
+      DepDictTy{}         -> True
+      ForAllTy _ _ body   -> go body
+      FunTy{ft_res = res} -> go res
+      TyConApp tc _       -> isTypeFamilyTyCon tc
+      LitTy{}             -> False
+      CoercionTy{}        -> False
+      _                   -> True
+
+{- Note [Fast spine check for retained dependent functions]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+CorePrep, CSE, and SetLevels must identify application arguments that belong to
+a 'DepFunTy' or 'DepDictTy' binder. Calling 'exprType' or 'applyTypeToArgs' at
+every 'App' node walks the application spine repeatedly and takes quadratic
+time on deep dependent terms.
+
+'mayHaveNativeDepFunType' walks only the outer function spine of a head type
+through 'coreFullView'. If the spine ends in a concrete non-family 'TyConApp'
+(such as a datatype or primitive type), no type instantiation along the spine
+can introduce a 'DepFunTy' or 'DepDictTy'. Return 'True' conservatively when
+the spine ends in a type variable, application, cast, or type synonym family.
+-}
 
 -- | Does the rule head take a retained argument in its function telescope?
 hasRetainedRuleHead :: Id -> Bool

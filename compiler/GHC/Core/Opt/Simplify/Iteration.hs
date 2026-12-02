@@ -46,7 +46,7 @@ import GHC.Core.Opt.Arity ( ArityType, exprArity, arityTypeBotSigs_maybe
 import GHC.Core.SimpleOpt ( exprIsConAppFor_maybe, joinPointBinding_maybe, joinPointBindings_maybe )
 import qualified GHC.Core.Subst as CoreSubst
 import GHC.Core.FVs     ( mkRuleInfo, hasFreeVarInCoreAnnotationsWith, coreAnnotationVarSets
-                        , bindsAnnotationVarsWith )
+                        , bindsAnnotationVarsWith, exprAnnotationVarsWith )
 import GHC.Core.Rules   ( lookupRule, getRules )
 import GHC.Core.Multiplicity
 
@@ -2346,6 +2346,14 @@ retainedAnnotationUse env bndr body =
 retainedAnnotationVars :: (InExpr -> VarSet, InBind -> VarSet)
 retainedAnnotationVars = coreAnnotationVarSets retainedCallbackOperandVars
 
+-- | Populate 'seAnnotationVars' lazily for an inlined unfolding or rule RHS.
+-- See Note [Annotation variables of the input program] in GHC.Core.Opt.Simplify.Env.
+setExprAnnotationVars :: SimplEnv -> InExpr -> SimplEnv
+setExprAnnotationVars env expr
+  | sm_core_mode (seMode env) == RetainedCore
+  = env { seAnnotationVars = Just (exprAnnotationVarsWith retainedCallbackOperandVars expr) }
+  | otherwise = env
+
 -- | A callback operand can determine the type of later arguments in its spine.
 retainedCallbackOperandVars :: InExpr -> InExpr -> VarSet
 retainedCallbackOperandVars fun arg
@@ -2717,7 +2725,8 @@ simplOutExpr env expr cont
 
   | Lam {} <- expr
   , cont_has_args
-  = simplLam env (occurAnalyseExprWithMode (sm_core_mode (seMode env)) expr) cont
+  = let expr' = occurAnalyseExprWithMode (sm_core_mode (seMode env)) expr
+    in simplLam (setExprAnnotationVars env expr') expr' cont
     -- ToDo:explain; c.f. Note [Occurrence-analyse after rule firing]
 
   | Cast e co <- expr  -- The inlined expression may be (x |> co)
@@ -2810,7 +2819,7 @@ simplOutId env fun cont
        ; case mb_match of {
              Just (RM { rm_rule = rule, rm_rhs = rhs
                       , rm_args = rhs_args, rm_floats = float_bs })
-                  -> simplExprF env rhs' $
+                  -> simplExprF (setExprAnnotationVars env rhs') rhs' $
                      dropContArgs (ruleArity rule) cont
                   where
                     rhs' = GHC.Core.Make.wrapFloats float_bs $
@@ -2822,7 +2831,7 @@ simplOutId env fun cont
        ; mb_inline <- tryInlining env logger fun cont
        ; case mb_inline of{
             Just expr -> do { checkedTick (UnfoldingDone fun)
-                            ; simplExprF env expr cont } ;
+                            ; simplExprF (setExprAnnotationVars env expr) expr cont } ;
             Nothing ->
 
     -- Neither worked, so just rebuild
@@ -3158,7 +3167,7 @@ fireRuleAFTER env rule_match arg_specs cont
   | RM { rm_rule = rule, rm_rhs = rhs, rm_args = rhs_args
        , rm_floats = float_bs } <- rule_match
   = do { let env' = env `addNewInScopeIds` floatsBinders float_bs
-       ; (floats, e') <- simplExprF env' rhs $
+       ; (floats, e') <- simplExprF (setExprAnnotationVars env' rhs) rhs $
                          pushOutArgs (exprType rhs) rhs_args $
                          pushArgSpecs (drop (ruleArity rule) arg_specs) cont
        ; return $
@@ -4083,7 +4092,7 @@ altKeepsRetainedIndex env case_bndr bndr_swap
   where
     is_retained_var v
       = (isNativeOpaqueValueId v || isNativeClassDictionaryId v)
-        && maybe True (v `elemVarSet`) (seAnnotationVars env)
+        && (reSimplifying env || maybe True (v `elemVarSet`) (seAnnotationVars env))
 
 {- Note [Inlining retained constructor alternatives]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

@@ -98,7 +98,8 @@ import GHC.Core.Make    ( sortQuantVars )
 import GHC.Core.Make.Box ( mkCanonicalCo )
 import GHC.Core.Coercion ( MCoercion(..), MCoercionR, mkSymMCo )
 import GHC.Core.DataCon ( DataCon, dataConTyCon )
-import GHC.Core.TyCo.Rep (Type(DepFunTy, DepDictTy))
+import GHC.Core.Dependent ( mayHaveNativeDepFunType )
+import GHC.Core.TyCo.Rep (Type(DepFunTy, DepDictTy, FunTy))
 import GHC.Core.Type    ( Type, coreFullView, mightBeUnliftedType, typeHasFixedRuntimeRep
                         , mkTyConTy, getRuntimeRep )
 import GHC.Core.Multiplicity     ( pattern ManyTy )
@@ -1719,15 +1720,39 @@ keepIndexBinder :: LevelEnv -> Id -> Bool
 keepIndexBinder env b = isRetainedUserUnfolding (realIdUnfolding b)
                      || b `elemVarSet` le_index_uses env
 
--- | Collect the local variables in the retained operand of an application.
-retainedOperandVars :: CoreExpr -> CoreExpr -> VarSet
-retainedOperandVars fun arg
-  | isValArg arg
-  = case coreFullView (exprType fun) of
-      DepFunTy _ b body | not (isVacuousRetainedBinder b body) -> exprFreeIds arg
-      DepDictTy{} -> exprFreeIds arg
-      _ -> emptyVarSet
-  | otherwise = emptyVarSet
+-- | Collect the local variables in the retained operands of an application spine.
+-- See Note [Fast spine check for retained dependent functions] in GHC.Core.Dependent.
+retainedSpineOperandVars :: CoreExpr -> [CoreExpr] -> VarSet
+retainedSpineOperandVars fun args
+  | not (any isValArg args) = emptyVarSet
+  | not (mayHaveNativeDepFunType fun_ty) = emptyVarSet
+  | otherwise = go fun_ty args
+  where
+    fun_ty = exprType fun
+
+    go _ [] = emptyVarSet
+    go ty (arg : rest)
+      | isTypeArg arg
+      , let (ty_args, rest') = span isTypeArg rest
+      = case rest' of
+          [] -> emptyVarSet
+          _  -> let ty' = applyTypeToArgs ty (arg : ty_args) in
+                if mayHaveNativeDepFunType ty'
+                then go ty' rest'
+                else emptyVarSet
+      | otherwise = case coreFullView ty of
+          DepFunTy _ b body ->
+            (if not (isVacuousRetainedBinder b body) then exprFreeIds arg else emptyVarSet)
+            `unionVarSet` step (applyTypeToArgs ty [arg]) rest
+          DepDictTy{} ->
+            exprFreeIds arg `unionVarSet` step (applyTypeToArgs ty [arg]) rest
+          FunTy _ _ _ _ res_ty ->
+            go res_ty rest
+          _ ->
+            step (applyTypeToArgs ty [arg]) rest
+      where
+        step _   [] = emptyVarSet
+        step ty' rs = go ty' rs
 
 {- Note [Floating index binders]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1881,7 +1906,7 @@ The domain of the le_lvl_env is the *post-cloned* Ids
 initialEnv :: FloatOutSwitches -> CoreProgram -> LevelEnv
 initialEnv float_lams binds
   = LE { le_switches  = float_lams
-       , le_index_uses = bindsAnnotationVarsWith retainedOperandVars binds
+       , le_index_uses = bindsAnnotationVarsWithApps retainedSpineOperandVars binds
        , le_ctxt_lvl  = tOP_LEVEL
        , le_lvl_env   = emptyVarEnv
        , le_subst     = mkEmptySubst in_scope_toplvl

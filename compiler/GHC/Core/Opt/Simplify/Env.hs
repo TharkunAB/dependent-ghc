@@ -781,12 +781,16 @@ anywhere in the input program, also under its binder
 sub-expression of the input program, then the binder is in the set. Thus a
 binder that is not in the set needs no walk.
 
-The set is valid only for InExprs of the input program. Hence:
+The set is valid only for InExprs of the current input tree. Hence:
 
-* 'zapSubstEnv' forgets the set. The simplifier calls it exactly when it
-  simplifies an expression again, or an unfolding or a rule right-hand side
-  that comes from elsewhere (see Note [zapSubstEnv] in
-  GHC.Core.Opt.Simplify.Iteration).
+* 'zapSubstEnv' forgets the set. The simplifier calls it when it enters a
+  rebuilt expression, an unfolding, or a rule right-hand side that comes from
+  elsewhere (see Note [zapSubstEnv] in GHC.Core.Opt.Simplify.Iteration).
+* When entering an inlined unfolding, a beta-reduced 'OutExpr' lambda, or a
+  fired rule right-hand side, the simplifier sets 'seAnnotationVars' lazily
+  for that new expression ('exprAnnotationVarsWith'). Because 'seAnnotationVars'
+  tracks 'InId's of the current expression rather than cloned or outer 'OutId's,
+  'altKeepsRetainedIndex' stays conservative whenever 'reSimplifying' is True.
 * 'simplRules' forgets the set, because the walk does not read rules.
 * 'simplTopBinds' forgets the set when it returns.
 

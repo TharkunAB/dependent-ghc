@@ -8,13 +8,14 @@ module GHC.Core.Opt.CSE (cseProgram, cseProgramWithMode, cseOneExpr) where
 
 import GHC.Prelude
 
-import GHC.Core.Dependent ( hasScopedDictionaryExpr, hasScopedDictionaryProgram )
+import GHC.Core.Dependent ( hasScopedDictionaryExpr, hasScopedDictionaryProgram
+                          , mayHaveNativeDepFunType )
 import GHC.Core.Subst
 import GHC.Core.Opt.OccurAnal ( SimplCoreMode(..) )
-import GHC.Core.TyCo.Rep ( Type(DepDictTy, DepFunTy, TermVarTy) )
+import GHC.Core.TyCo.Rep ( Type(DepDictTy, DepFunTy, FunTy, TermVarTy) )
 import GHC.Types.Var.Env ( mkInScopeSet, mkInScopeSetList )
 import GHC.Types.Id
-import GHC.Core.Utils   ( exprType, mkAltExpr
+import GHC.Core.Utils   ( applyTypeToArgs, exprType, mkAltExpr
                         , exprIsTickedString
                         , stripTicksE, stripTicksT, mkTicks )
 import GHC.Core.FVs     ( exprFreeVars )
@@ -721,15 +722,13 @@ cseExpr env (Type t)              = Type (substTyUnchecked (csEnvSubst env) t)
 cseExpr env (Coercion c)          = Coercion (substCo (csEnvSubst env) c)
 cseExpr _   (Lit lit)             = Lit lit
 cseExpr env (Var v)               = lookupSubst env v
-cseExpr env (App f a)
+cseExpr env app@(App f a)
   | cs_mode env == RetainedCore
-  , case coreFullView (exprType f) of
-      DepFunTy{} -> True
-      DepDictTy{} -> True
-      _ -> False
-  = App (cseExpr env f) (substExpr (csEnvSubst env) a)
+  = cseRetainedApp env app
     -- See Note [CSE for retained operands and case evidence]
-  | otherwise = App (cseExpr env f) (tryForCSE env a)
+    -- and Note [Fast spine check for retained dependent functions] in GHC.Core.Dependent.
+  | otherwise
+  = App (cseExpr env f) (tryForCSE env a)
 cseExpr env (Pack schema witness payload)
   = Pack (substTyUnchecked subst schema) (substTyUnchecked subst witness) (tryForCSE env payload)
   where subst = csEnvSubst env
@@ -745,6 +744,44 @@ cseExpr env (Lam b e)             = let (env', b') = addBinder env b
 cseExpr env (Let bind e)          = let (env', bind') = cseBind NotTopLevel env bind
                                     in Let bind' (cseExpr env' e)
 cseExpr env (Case e bndr ty alts) = cseCase env e bndr ty alts
+
+-- | Walk a collected application spine once in RetainedCore mode so retained
+-- operands skip CSE without calling 'exprType' at every 'App' node.
+cseRetainedApp :: CSEnv -> InExpr -> OutExpr
+cseRetainedApp env app
+  | not (mayHaveNativeDepFunType fun_ty)
+  = foldl' (\acc arg -> App acc (tryForCSE env arg)) fun' args
+  | otherwise
+  = go fun' fun_ty args
+  where
+    (fun, args) = collectArgs app
+    fun'        = cseExpr env fun
+    fun_ty      = exprType fun
+
+    go acc _ [] = acc
+    go acc ty (arg : rest)
+      | isTypeArg arg
+      , let (ty_args, rest') = span isTypeArg rest
+            all_ty_args = arg : ty_args
+            acc' = foldl' (\e a -> App e (cseExpr env a)) acc all_ty_args
+      = case rest' of
+          [] -> acc'
+          _  -> let ty' = applyTypeToArgs ty all_ty_args in
+                if mayHaveNativeDepFunType ty'
+                then go acc' ty' rest'
+                else foldl' (\e a -> App e (tryForCSE env a)) acc' rest'
+      | otherwise = case coreFullView ty of
+          DepFunTy{} ->
+            step (App acc (substExpr (csEnvSubst env) arg)) (applyTypeToArgs ty [arg]) rest
+          DepDictTy{} ->
+            step (App acc (substExpr (csEnvSubst env) arg)) (applyTypeToArgs ty [arg]) rest
+          FunTy _ _ _ _ res_ty ->
+            go (App acc (tryForCSE env arg)) res_ty rest
+          _ ->
+            step (App acc (tryForCSE env arg)) (applyTypeToArgs ty [arg]) rest
+      where
+        step acc' _   [] = acc'
+        step acc' ty' rs = go acc' ty' rs
 
 cseCase :: CSEnv -> InExpr -> InId -> InType -> [InAlt] -> OutExpr
 cseCase env scrut bndr ty alts
