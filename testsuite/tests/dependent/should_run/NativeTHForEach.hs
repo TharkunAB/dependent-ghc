@@ -32,7 +32,7 @@ invisible @c _ _ = (b, c)
 variable :: $(do
   ty <- [t| forall (m :: Multiplicity). foreach (b %m :: Bool) -> Tag b -> MBox m Bool |]
   case ty of
-    ForallMatchT _ (ForallT [KindedTV m SpecifiedSpec _] [] (ForEachT Nothing _ (VarT used) _ _))
+    ForallT [KindedTV m SpecifiedSpec _] [] (ForEachT Nothing _ (VarT used) _ _)
       | m == used -> pure ty
     _ -> fail (show ty))
 variable b _ = MBox b

@@ -947,6 +947,12 @@ depAnalBinds binds_w_dus
 type ScopedSignatureBinders =
   ([Name], [(VisArity, [Name])], Maybe [(VisArity, [Bool])], LocalSignatureKinds, (Int, Int, [(Int, Int)]))
 
+-- | Unwrap parentheses and top-level type splices in a renamed signature.
+stripParensAndSplice :: LHsType GhcRn -> LHsType GhcRn
+stripParensAndSplice (L _ (HsParTy _ ty)) = stripParensAndSplice ty
+stripParensAndSplice (L _ (HsSpliceTy (HsUntypedSpliceTop _ ty) _)) = stripParensAndSplice ty
+stripParensAndSplice ty = ty
+
 -- | Record, at each visible argument position, whether each specified
 -- invisible binder in a signature is retained ('True', @foreach (...) .@)
 -- or erased ('False', @forall a .@). Inferred binders (@{a}@, @{x :: t}@)
@@ -960,7 +966,7 @@ sigInvisRetainedSlots (L _ (HsSig { sig_bndrs = outer, sig_body = body })) =
       HsOuterExplicit { hso_bndrs = bndrs }   ->
         [ False | L _ bndr <- bndrs, hsTyVarBndrFlag bndr == SpecifiedSpec ]
 
-    go !pos ty = case unLoc (ignoreParens ty) of
+    go !pos ty = case unLoc (stripParensAndSplice ty) of
       HsQualTy _ _ inner -> go pos inner
       HsForAllTy { hst_tele = HsForAllInvis { hsf_invis_bndrs = bndrs }, hst_body = inner } ->
         let spec_erased = [ False | L _ bndr <- bndrs
@@ -1000,17 +1006,17 @@ mkScopedSigBndrs sigs = \n -> lookupNameEnv env n `orElse` ([], [], Nothing, [],
     get_scoped _ = Nothing
 
     after_context ty
-      | L _ (HsQualTy _ _ body) <- ignoreParens ty = after_context body
+      | L _ (HsQualTy _ _ body) <- stripParensAndSplice ty = after_context body
       | otherwise = retained_scopes 0 ty
 
     retained_scopes pos ty
-      | L _ (HsForEachTy ann bndrs body) <- ignoreParens ty
+      | L _ (HsForEachTy ann bndrs body) <- stripParensAndSplice ty
       , isInvisibleDepFunFlag (hsForEachVisibility ann)
       = (pos, mapMaybe hsLTyVarName bndrs) : retained_scopes pos body
-      | L _ (HsForEachTy _ bndrs body) <- ignoreParens ty
+      | L _ (HsForEachTy _ bndrs body) <- stripParensAndSplice ty
       = retained_scopes (pos + length bndrs) body
       -- An erased invisible forall takes no value pattern.
-      | L _ (HsForAllTy { hst_tele = HsForAllInvis {}, hst_body = body }) <- ignoreParens ty
+      | L _ (HsForAllTy { hst_tele = HsForAllInvis {}, hst_body = body }) <- stripParensAndSplice ty
       = retained_scopes pos body
       | otherwise = []
 
