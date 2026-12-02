@@ -5,6 +5,8 @@ mod alloc_array;
 mod atomic_access;
 mod archive_member;
 mod block_count;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod builtin_closures;
 mod c_finalizers;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod check_unload;
