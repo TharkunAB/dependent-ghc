@@ -227,6 +227,7 @@ test('NativeLargeElimSameModHiddenCons', normal, compile, [''])
 test('NativeLargeElimHiddenRhsCli', extra_files(['NativeLargeElimHiddenRhsCli_Prov.hs']), multimod_compile, ['NativeLargeElimHiddenRhsCli', '-v0'])
 test('NativeLargeElimHiddenClosRec', normal, compile, [''])
 test('NativeMutualLargeElimUnexportedRhs', normal, compile, [''])
+test('NativeJointLargeElimOrdinary', normal, compile, ['-XGHC2024'])
 test('NativeLargeElimHiddenRhsRec', req_th, compile, [''])
 test('NativeNonRecIndexed',
      [extra_files(['NativeNonRecIndexedProv.hs'])],
