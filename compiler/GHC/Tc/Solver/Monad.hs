@@ -60,6 +60,8 @@ module GHC.Tc.Solver.Monad (
     emitChildEqs, bumpReductionDepth, bumpReductionDepthTcM,
     emitDelayedErrorTcS, takeDelayedErrorsTcS,
     sourceSuperEvidenceMatches,
+    getFamStepCountTcS, bumpFamStepCountTcS,
+    lookupSourceClassMethodCached,
 
     getInstEnvs, getFamInstEnvs,                -- Getting the environments
     getTopEnv, getGblEnv, getLclEnv, setSrcSpan,
@@ -133,7 +135,7 @@ import GHC.Driver.Env
 import qualified GHC.Tc.Utils.Instantiate as TcM
 import GHC.Core.InstEnv
 import GHC.Tc.Instance.Family as FamInst
-import GHC.Tc.Gen.SourceTable (recordSourceLiteralUse, sourceTableFamilyAppUse)
+import GHC.Tc.Gen.SourceTable (SourceMethodPlan, lookupSourceClassMethod, recordSourceLiteralUse, sourceTableFamilyAppUse)
 import GHC.Core.FamInstEnv
 
 import qualified GHC.Tc.Utils.Monad    as TcM
@@ -202,7 +204,7 @@ import GHC.Types.Name
 import GHC.Types.Name.Reader
 import GHC.Types.DefaultEnv ( DefaultEnv )
 import GHC.Types.Var
-import GHC.Types.Var.Env (VarEnv, elemVarEnv, emptyVarEnv, extendVarEnv, extendVarEnvList, plusVarEnv)
+import GHC.Types.Var.Env (VarEnv, elemVarEnv, emptyVarEnv, extendVarEnv, extendVarEnvList, lookupVarEnv, plusVarEnv)
 import GHC.Types.Var.Set
 import GHC.Types.Unique.Supply
 import GHC.Types.Id
@@ -231,7 +233,7 @@ import Data.Foldable hiding ( foldr1 )
 import Data.IORef
 import qualified Data.Set as Set
 import Data.Maybe( catMaybes )
-import Data.List ( mapAccumL )
+import Data.List ( find, mapAccumL )
 
 #if defined(DEBUG)
 import GHC.Types.Unique.Set (nonDetEltsUniqSet)
@@ -1129,6 +1131,14 @@ data TcSEnv
       -- in the current implication.
       tcs_delayed_errors :: TcRef (Bag DelayedError),
 
+      -- | Monotonic counter of type-family reductions in this solver session.
+      -- Used by 'rewrite_exact_fam_app' to detect inner recursive reductions
+      -- under data constructors without inspecting lazy coercions.
+      tcs_fam_steps :: TcRef Int,
+
+      -- | Memo table for ground class method lookups during this solver session.
+      tcs_source_methods :: TcRef (VarEnv [([Type], Maybe SourceMethodPlan)]),
+
       tcs_worklist :: TcRef WorkList
     }
 
@@ -1147,6 +1157,30 @@ mkTcS f = TcS (oneShot f)
 -- | Read the selected definitions in the lexical scope of this solve.
 getSourceLetScope :: TcS (VarEnv CoVar)
 getSourceLetScope = mkTcS $ \env -> return (tcs_source_lets env)
+
+-- | Read the monotonic type-family reduction counter for this solver session.
+getFamStepCountTcS :: TcS Int
+getFamStepCountTcS = mkTcS $ \env -> TcM.readTcRef (tcs_fam_steps env)
+
+-- | Increment the type-family reduction counter for this solver session.
+bumpFamStepCountTcS :: TcS ()
+bumpFamStepCountTcS = mkTcS $ \env -> do
+  let ref = tcs_fam_steps env
+  n <- TcM.readTcRef ref
+  TcM.writeTcRef ref $! n + 1
+
+-- | Look up a ground source class method plan, memoizing results across the
+-- current solver session. The instance arguments must be ground and family-free.
+lookupSourceClassMethodCached :: Id -> [Type] -> TcS (Maybe SourceMethodPlan)
+lookupSourceClassMethodCached sel insts = mkTcS $ \env -> do
+  cache <- TcM.readTcRef (tcs_source_methods env)
+  case lookupVarEnv cache sel >>= find (eqTypes insts . fst) of
+    Just (_, res) -> return res
+    Nothing -> do
+      res <- lookupSourceClassMethod sel insts
+      let entries = (insts, res) : fromMaybe [] (lookupVarEnv cache sel)
+      TcM.writeTcRef (tcs_source_methods env) (extendVarEnv cache sel entries)
+      return res
 
 -- | Record a delayed check for the current implication's 'solveWanteds' pass.
 emitDelayedErrorTcS :: DelayedError -> TcS ()
@@ -1467,6 +1501,8 @@ runTcSWithEvBinds' mode ev_binds_var thing_inside
 
        ; wl_var      <- TcM.newTcRef emptyWorkList
        ; errs_var    <- TcM.newTcRef emptyBag
+       ; fam_steps_var <- TcM.newTcRef 0
+       ; methods_var <- TcM.newTcRef emptyVarEnv
        ; unif_lvl_var <- TcM.newTcRef infiniteTcLevel
        ; term_depth  <- TcM.getTermScopeDepth
        ; id_depths   <- TcM.getIdTermDepths
@@ -1483,6 +1519,8 @@ runTcSWithEvBinds' mode ev_binds_var thing_inside
                           , tcs_pending_implics = False
                           , tcs_covar_level = Nothing
                           , tcs_delayed_errors = errs_var
+                          , tcs_fam_steps = fam_steps_var
+                          , tcs_source_methods = methods_var
                           , tcs_worklist = wl_var }
 
              -- Run the computation

@@ -422,6 +422,10 @@ data RewriteEnv
           -- ^ Whether to perform coercion zapping.
           --
           -- See Note [Coercion zapping] in GHC.Tc.Solver.Rewrite
+
+       , re_class_givens :: !(TcRef (Maybe ([Id], [Id])))
+          -- ^ Lazy per-rewrite cache of zonked inert CDictCan Givens
+          -- @(all_given_ids, direct_given_ids)@ for 'ClassAppTy' rewriting.
        }
 -- RewriteEnv is mostly used in @GHC.Tc.Solver.Rewrite@, but it is defined
 -- here so that it can also be passed to rewriting plugins.
