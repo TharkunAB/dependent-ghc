@@ -1037,7 +1037,7 @@ mkRecSelBinds tycons = concat <$> mapM make_selectors tycons
       where
         retained_con_info con = do
           first_fl : rest_fls <- pure (dataConFieldLabels con)
-          (witness, payloads) <- retainedWitnessPayloads con
+          (witness, payloads) <- retainedRecordWitnessPayloads con
           pure (con, first_fl, rest_fls, witness, payloads)
 
         collect_payloads _ [] = []

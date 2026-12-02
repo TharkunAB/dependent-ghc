@@ -43,3 +43,4 @@ promoteDataCon :: DataCon -> TyCon
 promotedDataConMatchabilityArity :: DataCon -> Arity
 
 dataConHasPromotedRetained :: DataCon -> Bool
+isStrictRetainedRecordTyCon :: TyCon -> Bool

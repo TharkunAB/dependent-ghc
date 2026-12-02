@@ -838,6 +838,12 @@ toIfaceAltWith legacy_structural alt@(Alt (DataAlt con) bs rhs)
         in IfaceAlt (iface_con (getName con))
              (map (mkIfLclName . getOccFS) bs) (toIfaceExpr rhs)
       _ -> pprPanic "toIfaceAlt: invalid indexed constructor proof binder" (ppr alt)
+  | isStrictRetainedRecordDataAlt con bs
+  = case splitAt (dataConRepArity con) bs of
+      (_, [cv]) | isCoVar cv && isLocalId cv ->
+        IfaceAlt (IfaceDataAltWithProof (getName con))
+          (map (mkIfLclName . getOccFS) bs) (toIfaceExpr rhs)
+      _ -> pprPanic "toIfaceAlt: invalid strict retained record proof binder" (ppr alt)
   | isNativeIndexDataAlt con bs
   = case splitAt (dataConRepArity con) bs of
       (fields, [cv]) | all isNativeOpaqueValueId fields && isCoVar cv && isLocalId cv ->

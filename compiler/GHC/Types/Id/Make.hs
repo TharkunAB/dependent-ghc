@@ -985,7 +985,7 @@ mkDataConRep platform dc_bang_opts fam_envs wrap_name data_con
                                               , bang_opt_unbox_strict = False }
                     strip_unpack (HsSrcBang st _ str) = HsSrcBang st NoSrcUnpack str
                     field_bang mb arg_ty src_bang
-                      | canUnpackRetainedField tycon tele (dataConFieldLabels data_con) mb (scaledThing arg_ty)
+                      | canUnpackRetainedField tycon tele mb (scaledThing arg_ty)
                       = case dataConSrcToImplBang platform bang_opts fam_envs arg_ty src_bang of
                           ibang@(HsUnpack {})
                             | any (isEqPrimPred . scaledThing . fst)

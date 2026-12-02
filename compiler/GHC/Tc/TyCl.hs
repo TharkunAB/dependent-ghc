@@ -7168,7 +7168,7 @@ checkValidTyConWithSelectors selectors tc
                ; let has_retained_rec con =
                        not (null (dataConRepArgBinders con)) && not (null (dataConFieldLabels con))
                      retained_first_label con = do
-                       _ <- retainedWitnessPayloads con
+                       _ <- retainedRecordWitnessPayloads con
                        first_fl : _ <- pure (dataConFieldLabels con)
                        pure (flLabel first_fl)
                      shared_witness_ok = case traverse retained_first_label data_cons of
@@ -7291,7 +7291,7 @@ checkFieldCompat fld con1 con2 res1 res2 fty1 fty2
     mb_subst1 = tcMatchTy res1 res2
     -- Equate distinct per-constructor witness binders when both constructors
     -- share the same first retained witness field.
-    fty1' = case (retainedWitnessPayloads con1, retainedWitnessPayloads con2,
+    fty1' = case (retainedRecordWitnessPayloads con1, retainedRecordWitnessPayloads con2,
                   dataConFieldLabels con1, dataConFieldLabels con2) of
               (Just (w1, _), Just (w2, _), f1 : _, f2 : _)
                 | flLabel f1 == flLabel f2

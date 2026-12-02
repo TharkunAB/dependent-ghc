@@ -64,6 +64,7 @@ module GHC.Core.Type (
         mkPiTy, mkPiTys, DepFunTyFlag(..), mkDepFunTy, mkDepFunTyWithVis, isBoolIndexId,
         mkPiTysM, mkPiTysU,
         isNativeIndexId, isNativeIndexType, isNativeClosedIndexType, nativeIndexDataConTyArgs,
+        isStrictRetainedRecordType, strictRetainedRecordDataConTyArgs, isStrictRetainedRecordId,
         isLiftedDataOrNewTyCon,
         primFamilyPatFieldKind, isPrimFamilyPatBinderKind, isPrimFamilyPatBinder,
         hasConstraintPremise,
@@ -254,7 +255,8 @@ import {-# SOURCE #-} GHC.Core.TyCo.Compare ( eqType, eqTypes )
 import GHC.Core.TyCon
 import {-# SOURCE #-} GHC.Core.DataCon
    ( DataCon, dataConTyCon, dataConFullSig, dataConRepArgTys, dataConStupidTheta
-   , dataConWrapId_maybe, dataConRepArgBinders, dataConHasPromotedRetained )
+   , dataConWrapId_maybe, dataConRepArgBinders, dataConHasPromotedRetained
+   , isStrictRetainedRecordTyCon )
 import GHC.Core.Coercion.Axiom
 
 import {-# SOURCE #-} GHC.Core.Coercion
@@ -2687,6 +2689,38 @@ nativeIndexDataConTyArgs domain con
   , tc == dataConTyCon con
   = Just args
   | otherwise = Nothing
+
+-- | Test whether a lifted algebraic type is a strict or unpacked retained
+-- record domain.
+-- See Note [Unpacked ordinary fields in retained constructors] in GHC.Core.DataCon.
+isStrictRetainedRecordType :: Type -> Bool
+isStrictRetainedRecordType domain
+  | TyConApp tc args <- coreFullView domain
+  , isStrictRetainedRecordTyCon tc
+  , isVanillaAlgTyCon tc, isBoxedDataTyCon tc, not (isNewTyCon tc)
+  , tyConArity tc == length args
+  , tcIsLiftedTypeKind (typeKind domain)
+  , null (tyConStupidTheta tc)
+  , all (tcIsLiftedTypeKind . tyVarKind) (tyConTyVars tc)
+  , all isNativeOpaqueValueType args
+  = True
+  | otherwise = False
+
+-- | Recover the universal arguments of a strict or unpacked retained record
+-- constructor.
+-- See Note [Unpacked ordinary fields in retained constructors] in GHC.Core.DataCon.
+strictRetainedRecordDataConTyArgs :: Type -> DataCon -> Maybe [Type]
+strictRetainedRecordDataConTyArgs domain con
+  | isStrictRetainedRecordType domain
+  , TyConApp tc args <- coreFullView domain
+  , tc == dataConTyCon con
+  = Just args
+  | otherwise = Nothing
+
+-- | Test whether an Id has a strict or unpacked retained record domain.
+isStrictRetainedRecordId :: Id -> Bool
+isStrictRetainedRecordId v
+  = isNativeOpaqueValueId v && isStrictRetainedRecordType (varType v)
 
 -- | Return the lifted argument and result domains of a native head.
 -- See Note [Opaque native call indices] in GHC.Core.TyCo.Rep.

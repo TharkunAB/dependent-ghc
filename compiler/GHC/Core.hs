@@ -51,6 +51,7 @@ module GHC.Core (
         containsRetainedNaturalLiteral, isBoxedBigNaturalLiteral, isBoxedBigIntegerLiteral,
         isBoxedLiteralIndex,
         isNativeIndexAlt, isNativeIndexDataAlt, isNativeIndexAliasAlt, isNativeIndexAliasBinder,
+        isStrictRetainedRecordDataAlt, isValidRetainedRecordWitnessFamily,
         isNativeIndexedDataAlt, splitNativeIndexedDataAlt, isNativeIndexedGadtCon,
         isNativeIndexedGadtFieldDomain, isNativeRetainedGadtFieldType, isNewtypeRetainedDomain,
         isNativeIndexedOrdinaryCon, isNativeOpaqueOrdinaryCon, isNativeIndexedDiagonalCon,
@@ -129,13 +130,16 @@ import qualified GHC.Core.TyCo.Subst as TyCoSubst
 import GHC.Builtin.KnownKeys ( boolTyConKey, charDataConKey, doubleDataConKey, floatDataConKey, intDataConKey, integerISDataConKey, integerIPDataConKey, integerINDataConKey, wordDataConKey, naturalNSDataConKey, naturalNBDataConKey )
 import {-# SOURCE #-} GHC.Builtin.WiredIn.Types (unmatchableDataConTy)
 import GHC.Core.Coercion
-import GHC.Core.Coercion.Axiom (CoAxiom, Unbranched, CoAxiomRule(UnbranchedAxiom), coAxiomArity, coAxiomTyCon)
+import GHC.Core.Coercion.Axiom (CoAxiom, Unbranched, CoAxiomRule(UnbranchedAxiom),
+                                coAxiomArity, coAxiomTyCon, coAxiomBranches, fromBranches,
+                                coAxBranchTyVars, coAxBranchCoVars, coAxBranchLHS, coAxBranchRHS)
 import GHC.Core.Rules.Config ( RuleOpts )
 import GHC.Core.Class (Class, classMethods, classSCSelIds, classSCTheta, classTyVars)
 import GHC.Core.Predicate (getClassPredTys_maybe)
 import GHC.Core.DataCon
 import GHC.Core.TyCon ( TyCon, isPromotedDataCon_maybe, isVanillaAlgTyCon,
                         isDataFamInstTyCon, tyConDataFamInstSig_maybe,
+                        isClosedSynFamilyTyConWithAxiom_maybe, tyConArity,
                         tyConTyVars, tyConResKind, tyConKind, tyConDataCons, tyConSingleDataCon_maybe,
                         isBoxedDataTyCon, isNewTyCon, isLiftedAlgTyCon, isTypeDataTyCon,
                         newTyConCo_maybe, tyConDataFamCoercion_maybe )
@@ -3417,7 +3421,7 @@ sameNativeIndexDomain left right
 -- Validate its parent with 'nativeIndexDataConTyArgs' before calling this.
 nativeIndexArgKinds :: DataCon -> [Type] -> [Type] -> Bool
 nativeIndexArgKinds con tys indices
-  | dataConHasPromotedRetained con
+  | dataConHasPromotedRetained con || dataConInStrictRetainedRecord con
   = check (piResultTys (tyConKind (promoteDataCon con)) (promotedDataConMatchabilityArgs con ++ tys)) indices
   | otherwise = indices `equalLength` fields && and (zipWith same_domain indices fields)
   where
@@ -4124,8 +4128,58 @@ ordinary alternative still determines the right endpoint.
 -- Core Lint checks their instantiated domain, count, scope and nominal type.
 isNativeIndexAlt :: Alt b -> Bool
 isNativeIndexAlt (Alt (DataAlt con) args _) =
-  isNativeIndexDataAlt con args || isNativeIndexedDataAlt con args
+  isNativeIndexDataAlt con args
+  || isNativeIndexedDataAlt con args
+  || isStrictRetainedRecordDataAlt con args
 isNativeIndexAlt _ = False
+
+-- | Recognize the trailing witness-projection proof slot on an alternative of
+-- a strict or unpacked retained record constructor.
+-- See Note [Unpacked ordinary fields in retained constructors] in GHC.Core.DataCon.
+isStrictRetainedRecordDataAlt :: DataCon -> [b] -> Bool
+isStrictRetainedRecordDataAlt con args
+  | length args == dataConRepArity con + 1
+  , dataConInStrictRetainedRecord con
+  = True
+  | otherwise = False
+
+-- | Validate that @fam@ is a closed witness-projection family for @tc@:
+-- every constructor @con@ of @tc@ has a branch mapping
+-- @fam ty_args ('con ty_args w _ ...) = w@.
+-- See Note [Unpacked ordinary fields in retained constructors] in GHC.Core.DataCon.
+isValidRetainedRecordWitnessFamily :: TyCon -> TyCon -> Bool
+isValidRetainedRecordWitnessFamily fam tc
+  | isStrictRetainedRecordTyCon tc
+  , Just ax <- isClosedSynFamilyTyConWithAxiom_maybe fam
+  , let branches = fromBranches (coAxiomBranches ax)
+        cons = tyConDataCons tc
+        univ_arity = tyConArity tc
+  , branches `equalLength` cons
+  , Just matched <- traverse (check_branch univ_arity) branches
+  = mkUniqSet matched == mkUniqSet cons
+  | otherwise = False
+  where
+    check_branch univ_arity branch
+      | null (coAxBranchCoVars branch)
+      , let tvs = coAxBranchTyVars branch
+            lhs = coAxBranchLHS branch
+            rhs = coAxBranchRHS branch
+      , length lhs == univ_arity + 1
+      , (lhs_params, [pat_ty]) <- splitAt univ_arity lhs
+      , (param_tvs, field_tvs) <- splitAt univ_arity tvs
+      , eqTypes lhs_params (mkTyVarTys param_tvs)
+      , TyConApp prom_tc prom_args <- pat_ty
+      , Just con <- isPromotedDataCon_maybe prom_tc
+      , dataConTyCon con == tc
+      , Just rest_args <- stripPromotedDataConMatchabilityArgs con prom_args
+      , (con_params, field_pats) <- splitAt univ_arity rest_args
+      , eqTypes con_params (mkTyVarTys param_tvs)
+      , w_tv : _ <- field_tvs
+      , eqTypes field_pats (mkTyVarTys field_tvs)
+      , length field_tvs == dataConSourceArity con
+      , rhs `eqType` mkTyVarTy w_tv
+      = Just con
+      | otherwise = Nothing
 
 -- | Recognize the proof slot from a constructor and its serialized binder names.
 isNativeIndexDataAlt :: DataCon -> [b] -> Bool

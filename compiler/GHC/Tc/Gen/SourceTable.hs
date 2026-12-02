@@ -3069,8 +3069,10 @@ monomorphicGuardedListCaseType ty = do
 
 isRetainedCaseRoot :: Type -> TyCon -> Bool
 isRetainedCaseRoot domain tc
-  | cons@(_ : _) <- tyConDataCons tc
+  | cons@(con0 : _) <- tyConDataCons tc
   = all (\con -> dataConHasPromotedRetained con && isJust (nativeIndexDataConTyArgs domain con)) cons
+    || (isStrictRetainedRecordTyCon tc
+        && isJust (strictRetainedRecordDataConTyArgs domain con0))
   | otherwise = False
 
 caseArrow :: Type -> Maybe (Type, Type)

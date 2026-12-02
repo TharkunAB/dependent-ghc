@@ -483,3 +483,5 @@ test('NativePromoteClassPolyO2', extra_files(['NativePromoteClassPolyProvider.hs
 test('DataFamGadtGuards', normal, compile_and_run, ['-O2 -dcore-lint -dstg-lint'])
 test('DepFunUninterpRetained', normal, compile_and_run, ['-O2 -dcore-lint -dstg-lint'])
 test('TotalityProofErasureRun', [only_ways(['normal'])], compile_and_run, ['-O2 -dcore-lint -dstg-lint -dcmm-lint'])
+test('UnpackRetainedRecord', [extra_files(['UnpackRetainedRecordDefs.hs'])], multimod_compile_and_run, ['UnpackRetainedRecord', '-O2 -funbox-small-strict-fields -dcore-lint -dstg-lint'])
+test('UnpackRetainedRecordO0', [extra_files(['UnpackRetainedRecordDefs.hs', 'UnpackRetainedRecord.hs'])], multimod_compile_and_run, ['UnpackRetainedRecord', '-O0 -dcore-lint -dstg-lint'])
