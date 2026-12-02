@@ -197,9 +197,12 @@ getIfaceWithExtFields name_cache bh = do
         Nothing -> mod_iface
         Just entries ->
           let locations = mkOccEnv (entries :: [(OccName, [BinSrcSpan])])
-              restore (fp, decl@IfaceAxiom{ifName = name})
+              restore (fp, decl@IfaceAxiom{ifName = name, ifAxBranches = branches})
                 | Just locs <- lookupOccEnv locations (nameOccName name)
-                = (fp, decl { ifAxSourceSpans = map unBinSrcSpan locs })
+                = let spans = case locs of
+                        [single] -> replicate (length branches) (unBinSrcSpan single)
+                        _        -> map unBinSrcSpan locs
+                  in (fp, decl { ifAxSourceSpans = spans })
               restore other = other
           in set_mi_decls (map restore (mi_decls mod_iface)) mod_iface
   -- Store the 'ModIface' byte array, so that we can avoid serialisation if
@@ -312,10 +315,15 @@ sourceTableField :: String
 sourceTableField = "ghc.source-table-locations.v1"
 
 -- | Collect locations from the interface declarations, which are in OccName order.
+-- Collapse uniform span lists (for example character tables where every branch
+-- shares the owner span) to a single entry.
 sourceTableLocations :: [(a, IfaceDecl)] -> [(OccName, [BinSrcSpan])]
 sourceTableLocations decls =
-    [ (nameOccName name, map BinSrcSpan spans)
+    [ (nameOccName name, compress spans)
     | (_, IfaceAxiom{ifName = name, ifAxSourceSpans = spans}) <- decls, not (null spans) ]
+  where
+    compress (s : ss) | all (== s) ss = [BinSrcSpan s]
+    compress ss = map BinSrcSpan ss
 
 -- | Put a piece of data with an initialised `UserData` field. This
 -- is necessary if you want to serialise Names or FastStrings.
