@@ -63,6 +63,8 @@ At `3a928fca21`, **71/180 C units** have at least one Rust operation. `linker/Lo
 
 At `3c12449007`, **72/180 C units** have at least one Rust operation. `sm/NonMovingAllocate.c` delegates its next-free bitmap search to Rust. C retains segment allocation, bitmap state, and the debug assertion. The complete-file counts above are unchanged.
 
+At `9aed6a1148`, **73/180 C units** have at least one Rust operation. `CheckUnload.c` delegates sorted object-section lookup to Rust. C retains index allocation, insertion, compaction, object marking, and the public entries. The complete-file counts above are unchanged.
+
 At `287a524c47`, Rust selects the next weak-collection stage and calls the Rust traversal directly. At `e7d838936b`, stable-name lookup calls Rust for indirections and blackholes. Ordinary closures stay on the existing fast path. Four registered static RTS libraries and the shared RTS contain the new stable-name code. A threaded program preserved the identity and hash of 4,096 names across minor and major collections under copying, compacting and nonmoving GC. A second program created names concurrently with major GC. Both changes extend files already counted above. The full stage2 builds at `86f4936fe5`, `d71832b7b7`, `619e876a55`, `10aa98ab3c`, `6b157b4d27`, `d28b8b1f68` and `190e84a609` each routed 169 Haskell compilations through the persistent worker. In each build, all eight registered RTS products matched their build outputs. Each compiler built and ran Tiny and Fibonacci in vanilla static, threaded static and dynamic builds. [Weak stages](../../rts/rust/mark_weak.rs) · [Stable names](../../rts/StableName.c)
 
 | Milestone | Status and next check |
@@ -92,6 +94,7 @@ At `287a524c47`, Rust selects the next weak-collection stage and calls the Rust 
 | Complete symbol extras | Rust writes the x86-64 target address and jump bytes. C allocates nearby memory and changes page protection. Port allocation and protection after checking the contiguous-map, m32 allocator, and position-independent branches separately. |
 | Complete POSIX native loading | Rust owns the list of loadable code ranges. C identifies ELF segments, opens and closes shared objects, and reports loader errors. Check the eager-to-lazy retry and unload ownership before moving the remaining loader decisions. |
 | Complete nonmoving allocation | Rust finds the next free block in a segment bitmap. C still selects allocators, acquires locks, manages segment lists, and updates live-data estimates. Move these state transitions with their ownership and performance checks. |
+| Complete object unload checks | Rust finds a section by address in the sorted index. C owns index updates, loaded-object lists, dependency marking, and the linker lock. Move table maintenance before changing the object-marking transition. |
 | Qualify other targets | AArch64, Windows, 32-bit and Wasm each need a target build and a running program. The native x86-64 results cover only the ways recorded here. |
 
 | Behavior | Evidence on x86-64 GNU/Linux | Branch integration or next check |
@@ -293,6 +296,8 @@ A vanilla workload swept 2,596 segments containing 4,294,665 slots in each of 18
 The full stage2 build at `11142da27d` used the persistent worker for 169 Haskell compilations. All eight installed RTS libraries matched their build products. The compiler built and ran Tiny and Fibonacci in vanilla, threaded and dynamic modes.
 
 At `3c12449007`, Rust searches the bitmap after each nonmoving allocation while C owns the segment and its next-free index. A direct C/Rust check matched 98,688 bitmap cases. Nine paired process-CPU measurements gave median Rust/C ratios of 0.908 for nearby free slots, 1.251 for a distant free slot, and 1.259 for a full tail. A threaded Haskell program retained three million cells across 20 nonmoving major collections; nine paired whole-process runs gave a median ratio of 0.901 (range 0.747–1.161). These cases do not establish a whole-RTS performance ratio.
+
+At `9aed6a1148`, C and Rust section searches agreed with a linear oracle on 245,104 addresses, including duplicate starts, overlaps, gaps, and address limits. Nine paired process-CPU runs of 20 million lookups against 16 entries gave a median Rust/C ratio of 0.766 (range 0.742–0.806). Nine pairs of five million lookups against 1,024 entries gave 0.233 (range 0.229–0.281). These synthetic sorted tables do not measure total GC or object-loading cost.
 
 At `649f90c9db`, the native large-object sweep releases the storage-manager lock after each 10,000 calls to `freeGroup`. Previously the first yield occurred after 10,001 calls. Each group can span several physical blocks. A static threaded regression uses groups of different sizes and verifies the first two yield points and that the mutex is available at each yield. [Native sweep](../../rts/sm/NonMovingSweep.c) · [Yield regression](../../testsuite/tests/rts/nonmoving_large_sweep_yield.c)
 

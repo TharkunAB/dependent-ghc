@@ -1,6 +1,6 @@
 # Rust RTS handoff · 2 December 2026
 
-The latest runtime change is `3c12449007` on `rust-rts` after a rebase onto upstream GHC `56abdcf4b1`. It targets x86-64 GNU/Linux with Rust 1.100.0. Enable the mixed RTS with `./configure --enable-rust-rts`. [Pull request #2](https://github.com/TharkunAB/dependent-ghc/pull/2) · [Port roadmap](docs/rts/rust-port-roadmap.md)
+The latest runtime change is `9aed6a1148` on `rust-rts` after a rebase onto upstream GHC `56abdcf4b1`. It targets x86-64 GNU/Linux with Rust 1.100.0. Enable the mixed RTS with `./configure --enable-rust-rts`. [Pull request #2](https://github.com/TharkunAB/dependent-ghc/pull/2) · [Port roadmap](docs/rts/rust-port-roadmap.md)
 
 ## Verified work
 
@@ -9,7 +9,7 @@ The latest runtime change is `3c12449007` on `rust-rts` after a rebase onto upst
 - All four installed static RTS archives contain the corrected C and Rust objects. The four installed shared RTS libraries were relinked from existing objects. Each shared library has the same defined and undefined dynamic symbols as its preceding build.
 - At `015c081f4e`, the original live interior-key check passed in normal, threaded copying, threaded nonmoving, and debug nonmoving static programs, and in all four shared RTS ways. A C-inspected witness at that revision confirmed that an unreachable interior key lost its weak pointer and ran its finalizer in copying and nonmoving threaded debug programs with static and shared RTS libraries.
 
-Rust covers at least one operation in 72 of the 180 baseline C files. Complete C files by static build are 30 threaded release, 28 vanilla, 28 threaded debug, and 25 nonthreaded debug. Cmm has one partial file and no complete file out of 17.
+Rust covers at least one operation in 73 of the 180 baseline C files. Complete C files by static build are 30 threaded release, 28 vanilla, 28 threaded debug, and 25 nonthreaded debug. Cmm has one partial file and no complete file out of 17.
 
 ## Latest C qualification
 
@@ -22,6 +22,8 @@ Direct builds replaced the three changed C objects in all four static archives a
 `18a69516ce` fixes proddable interval coalescing and address-limit checks in C before its Rust port. An interval from 110 to 140 previously merged with a right interval ending at 130 and lost its tail. A controlled run reproduced the loss. The corrected C set preserved the tail and matched a 256-point independent model across one million deterministic queries. It also accepted a range at `UINTPTR_MAX`, rejected a wrapping range, and compiled in all four RTS configurations.
 
 ## Latest Rust coverage
+
+`9aed6a1148` moves sorted object-section lookup in `CheckUnload.c` to Rust on native x86-64 Linux. C retains the table, its sorted-state assertion, object marking, and the public entries. C and Rust matched a linear oracle on 245,104 addresses, including empty tables, gaps, duplicate starts, overlaps, and the top address boundary. Nine alternating process-CPU pairs gave median Rust/C ratios of 0.766 for 16 entries and 0.233 for 1,024 entries. A Haskell program loaded a native library, prepared the unload check, marked a function address, requested unload, and ran major GC in all four static RTS ways. Four dynamic programs passed load/unload checks; those programs did not call the hidden marking entry directly. Four static archives and four shared libraries retain their prior dynamic symbols and load metadata. The ThreadSanitizer C fallback passed a syntax check. The synthetic timing does not establish a whole-RTS performance ratio.
 
 `3c12449007` moves the next-free bitmap search in `sm/NonMovingAllocate.c` to Rust on native x86-64 Linux. C retains segment layout, the debug assertion, and allocator state. Rust checks the first 16 bytes with SSE2, then calls `memchr` for a longer tail. A direct C/Rust comparison matched 98,688 bitmap cases and checksum `6c147ea842aed525`. In nine alternating process-CPU pairs per case, median Rust/C ratios were 0.908 for nearby free slots, 1.251 for a distant free slot, and 1.259 for a full tail. A threaded Haskell workload retained three million cells across 20 nonmoving major collections with `+RTS -xn -N1`. C and Rust both printed `225001500000`; nine alternating runs had a median whole-process CPU ratio of 0.901 (range 0.747–1.161), with median C and Rust times of 0.732 and 0.699 seconds. Threaded debug, threaded dynamic, and threaded debug dynamic builds printed the same result. Four static archives and four shared libraries retain their prior dynamic symbols and load metadata. The ThreadSanitizer and naive C fallback paths passed syntax checks. These timings apply to the stated bitmap patterns and workload.
 
@@ -75,7 +77,7 @@ Direct builds installed the changed C and Rust objects in all four static archiv
 
 Compile changed RTS C and Rust objects directly for each affected way. Replace the object in each static archive or relink the shared RTS from the existing objects. Check archive members, shared symbols, loaded library paths, and Haskell behavior. Use Hadrian's `quick` flavour for upstream rebases and integration milestones. Defer full `-O0` and `-O2` comparisons until the C files are covered and the RTS is pure Rust.
 
-The full Hadrian build at `3c12449007` remains pending. Its earlier RTS-only retry hit a 12 GiB job limit during library linking. The direct RTS builds and installed-library checks above passed. The generated stage1 compiler, libraries, and RTS outputs are in this worktree's `_build` directory.
+The full Hadrian build at `9aed6a1148` remains pending. Its earlier RTS-only retry hit a 12 GiB job limit during library linking. The direct RTS builds and installed-library checks above passed. The generated stage1 compiler, libraries, and RTS outputs are in this worktree's `_build` directory.
 
 ## Open correctness work
 
