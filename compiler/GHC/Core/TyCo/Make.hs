@@ -238,12 +238,12 @@ mapTyCo (TyCoMapper { tcm_tyvar = tyvar
     go_ty (TyVarTy tv)    = tyvar tv
     go_ty (TermVarTy v)   = termvar v
     go_ty (TermAppTy f arg) = mkAppTy <$> termvar f <*> go_ty arg
-    go_ty (ClassAppTy f inst dict operand kind)
+    go_ty (ClassAppTy f insts dict operand kind)
       = do { dict' <- go_ty dict
            ; operand' <- go_ty operand
            ; case dict' of
                TermVarTy{} ->
-                 ClassAppTy f <$> go_ty inst <*> pure dict' <*> pure operand' <*> go_ty kind
+                 ClassAppTy f <$> traverse go_ty insts <*> pure dict' <*> pure operand' <*> go_ty kind
                _ -> panic "mapTyCo: experimental class selector requires a variable dictionary" }
     go_ty (DepDictTy b body)
       = termbinder b $ \b' -> DepDictTy b' <$> go_ty body

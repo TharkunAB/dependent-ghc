@@ -1487,9 +1487,9 @@ userTypeError_maybe look_everywhere = go
       | not look_everywhere = Nothing
       | otherwise = go arg
     go (DepDictTy v ty) = go (varType v) `firstJust` go ty
-    go (ClassAppTy _ inst dict operand kind)
+    go (ClassAppTy _ insts dict operand kind)
       | not look_everywhere = Nothing
-      | otherwise = firstJusts (map go [inst, dict, operand, kind])
+      | otherwise = firstJusts (map go (insts ++ [dict, operand, kind]))
     go (DepFunTy _ v ty) = go (varType v) `firstJust` go ty
     go (ExistsTy _ v ty) = go (varType v) `firstJust` go ty
     go (FunTy { ft_ma = ma, ft_mult = mult, ft_arg = arg, ft_res = res })

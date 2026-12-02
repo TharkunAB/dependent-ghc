@@ -1687,16 +1687,16 @@ normalise_type ty
                Just left -> return (mkReflRedn role left)
                Nothing -> pprPanic "normalise_type: dependent dictionary changed by lifting context"
                             (ppr ty) }
-    go ty@(ClassAppTy sel inst (TermVarTy dict) op kind)
+    go ty@(ClassAppTy sel insts (TermVarTy dict) op kind)
       = do { lc <- getLC
            ; role <- getRole
-           ; case ( lcOpaqueTypeRefl_maybe lc inst
+           ; case ( traverse (lcOpaqueTypeRefl_maybe lc) insts
                   , lcOpaqueTypeRefl_maybe lc (TermVarTy dict)
                   , lcOpaqueTypeRefl_maybe lc kind ) of
-               (Just inst_l, Just (TermVarTy dict_l), Just kind_l) -> do
+               (Just insts_l, Just (TermVarTy dict_l), Just kind_l) -> do
                  { Reduction op_co op' <- withRole Nominal (normalise_type op)
-                 ; let co = downgradeRole role Nominal (mkClassAppCongCo sel inst_l dict_l op_co kind_l)
-                 ; return (mkReduction co (ClassAppTy sel inst_l (TermVarTy dict_l) op' kind_l)) }
+                 ; let co = downgradeRole role Nominal (mkClassAppCongCo sel insts_l dict_l op_co kind_l)
+                 ; return (mkReduction co (ClassAppTy sel insts_l (TermVarTy dict_l) op' kind_l)) }
                _ -> case lcOpaqueTypeRefl_maybe lc ty of
                       Just left -> return (mkReflRedn role left)
                       Nothing -> pprPanic "normalise_type: class application changed by lifting context"

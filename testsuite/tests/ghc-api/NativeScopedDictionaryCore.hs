@@ -137,12 +137,12 @@ main = do
                 cfgB = initLintConfig flags [b, eb, y]
                 cfgAB = initLintConfig flags [a, b, ea, eb, x, y]
                 rn = mkRnEnv2 emptyInScopeSet
-            Just left <- pure (checkScopedSelectorApp cfgA suc (mkTyVarTy a) ea x)
-            Just right <- pure (checkScopedSelectorApp cfgB suc (mkTyVarTy b) eb y)
-            Just otherGiven <- pure (checkScopedSelectorApp cfgA suc (mkTyVarTy a) ea2 x)
-            Just otherValue <- pure (checkScopedSelectorApp cfgA suc (mkTyVarTy a) ea x2)
-            Just otherMethod <- pure (checkScopedSelectorApp cfgA pre (mkTyVarTy a) ea x)
-            Just printed <- pure (checkScopedSelectorApp cfgA showMethod (mkTyVarTy a) showA x)
+            Just left <- pure (checkScopedSelectorApp cfgA suc [mkTyVarTy a] ea x)
+            Just right <- pure (checkScopedSelectorApp cfgB suc [mkTyVarTy b] eb y)
+            Just otherGiven <- pure (checkScopedSelectorApp cfgA suc [mkTyVarTy a] ea2 x)
+            Just otherValue <- pure (checkScopedSelectorApp cfgA suc [mkTyVarTy a] ea x2)
+            Just otherMethod <- pure (checkScopedSelectorApp cfgA pre [mkTyVarTy a] ea x)
+            Just printed <- pure (checkScopedSelectorApp cfgA showMethod [mkTyVarTy a] showA x)
             Just renamed <- pure (eqVarBndrs rn [a, ea, x] [b, eb, y])
             unless (eqType (scopedSelectorResultKind left) (mkTyVarTy a)
                     && eqType (scopedSelectorResultKind printed) stringTy) $
@@ -152,10 +152,10 @@ main = do
                 fail "selector equality collapsed a different component"
             putStrLn "selector equality preserves the chosen binder, operand and method"
             unless (and
-                [ isNothing (checkScopedSelectorApp cfgAB suc (mkTyVarTy a) eb x)
-                , isNothing (checkScopedSelectorApp cfgA suc (mkTyVarTy a) da x)
-                , isNothing (checkScopedSelectorApp cfgAB suc (mkTyVarTy a) ea y)
-                , isNothing (checkScopedSelectorApp cfgB suc (mkTyVarTy a) ea x)
+                [ isNothing (checkScopedSelectorApp cfgAB suc [mkTyVarTy a] eb x)
+                , isNothing (checkScopedSelectorApp cfgA suc [mkTyVarTy a] da x)
+                , isNothing (checkScopedSelectorApp cfgAB suc [mkTyVarTy a] ea y)
+                , isNothing (checkScopedSelectorApp cfgB suc [mkTyVarTy a] ea x)
                 ]) (fail "selector accepted a wrong dictionary, operand or scope")
             putStrLn "selector rejected wrong dictionaries, wrong operands and out-of-scope evidence"
 
@@ -185,7 +185,7 @@ main = do
             putStrLn "selector substitution preserves variable evidence and rechecks its kind"
 
             let selectorAt selector t evidence value resultKind =
-                    ClassAppTy selector t (TermVarTy evidence) (TermVarTy value) resultKind
+                    ClassAppTy selector [t] (TermVarTy evidence) (TermVarTy value) resultKind
                 selectA = selectorAt suc (mkTyVarTy a) ea x (mkTyVarTy a)
                 selectB = selectorAt suc (mkTyVarTy b) eb y (mkTyVarTy b)
                 showIndex = selectorAt showMethod (mkTyVarTy a) showA x stringTy

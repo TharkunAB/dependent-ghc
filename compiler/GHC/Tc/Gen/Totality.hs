@@ -2114,8 +2114,8 @@ kindHoldsTypes = go emptyNameSet
 
       TermAppTy f arg -> go seen (varType f) || go seen arg
 
-      ClassAppTy _ inst dict operand kind ->
-        go seen inst || go seen dict || go seen operand || go seen kind
+      ClassAppTy _ insts dict operand kind ->
+        any (go seen) insts || go seen dict || go seen operand || go seen kind
 
     isTypeTc tc = tc `hasKey` tYPETyConKey || tc `hasKey` cONSTRAINTTyConKey
 

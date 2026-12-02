@@ -222,7 +222,7 @@ data IfaceType
           -- in interface file size (in GHC's boot libraries).
           -- See !3987.
   | IfaceDepDictTy IfaceIdBndr IfaceType
-  | IfaceClassAppTy Name IfaceType IfaceType IfaceType
+  | IfaceClassAppTy Name [IfaceType] IfaceType IfaceType
       -- See Note [Scoped class selectors in interfaces].
   | IfaceNamedTermVar Name
   deriving (Eq, Ord)
@@ -231,10 +231,11 @@ data IfaceType
 {- Note [Scoped class selectors in interfaces]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 An IfaceDepDictTy binds its Id only in the result type, like IfaceDepFunTy.
-An IfaceClassAppTy stores a global class method, its type argument and two
-lexical references. The reader derives the result kind from the method and
-checks the types of both references. The method is part of the declaration's
-ABI dependencies. Free references can occur in diagnostic types only.
+An IfaceClassAppTy stores a global class method, its class type arguments, a
+lexical dictionary reference, and its value operand index. The reader derives
+the result kind from the method and checks the types of both references. The
+method is part of the declaration's ABI dependencies. Free references can occur
+in diagnostic types only.
 -}
 
 {- Note [Forall interface metadata]
@@ -1004,7 +1005,7 @@ substIfaceType env ty
         body_env
           | name' == name = without_binder
           | otherwise = extendFsEnv without_binder (ifLclNameFS name) (IfaceTyVar name')
-    go (IfaceClassAppTy method inst dict arg) = IfaceClassAppTy method (go inst) dict (go arg)
+    go (IfaceClassAppTy method insts dict arg) = IfaceClassAppTy method (map go insts) dict (go arg)
     go (IfaceDepDictTy {})   = pprPanic "substIfaceType: scoped dictionary binder" (ppr ty)
     go (IfaceDepFunTy {})    = pprPanic "substIfaceType: native dependent Core not implemented" (ppr ty)
     go (IfaceTyVar tv)        = substIfaceTyVar env tv
@@ -1060,7 +1061,7 @@ ifaceLocalNames = go
       IfaceExistsTy _ (var, arg) body -> names [one var, go arg, go body]
       IfaceDepFunTy _ (w, var, arg) body -> names [one var, go w, go arg, go body]
       IfaceDepDictTy (w, var, pred_ty) body -> names [one var, go w, go pred_ty, go body]
-      IfaceClassAppTy _ inst dict arg -> names [go inst, go dict, go arg]
+      IfaceClassAppTy _ insts dict arg -> names (map go insts ++ [go dict, go arg])
       IfaceAppTy fun args -> go fun `union` go_args args
       IfaceFunTy _ ma w arg res -> names (map go [ma, w, arg, res])
       IfaceForAllTy ma (Bndr b _) body -> names [go ma, bndr b, go body]
@@ -1510,9 +1511,9 @@ ppr_ty ctxt_prec (IfaceExistsTy flag (var, arg) res)
 ppr_ty ctxt_prec (IfaceDepDictTy (_, var, pred_ty) res)
   = maybeParen ctxt_prec funPrec $
     sep [parens (ppr var <+> dcolon <+> ppr_ty_nested pred_ty) <+> darrow, ppr_ty_nested res]
-ppr_ty ctxt_prec (IfaceClassAppTy method inst dict arg)
+ppr_ty ctxt_prec (IfaceClassAppTy method insts dict arg)
   = maybeParen ctxt_prec appPrec $
-    ppr method <+> (char '@' <> ppr_ty appPrec inst)
+    ppr method <+> sep (map (\inst -> char '@' <> ppr_ty appPrec inst) insts)
                <+> ppr_ty appPrec dict <+> ppr_ty appPrec arg
 ppr_ty ctxt_prec (IfaceDepFunTy vis (mult, var, arg) res)
   = maybeParen ctxt_prec funPrec $
@@ -1711,8 +1712,8 @@ defaultIfaceTyVarsOfKind def_rep def_mult ty = go emptyFsEnv True ty
 
     go subs rank1 (IfaceDepDictTy (w, var, pred_ty) res)
       = IfaceDepDictTy (go subs False w, var, go subs False pred_ty) (go subs rank1 res)
-    go subs rank1 (IfaceClassAppTy method inst dict arg)
-      = IfaceClassAppTy method (go subs rank1 inst) dict (go subs False arg)
+    go subs rank1 (IfaceClassAppTy method insts dict arg)
+      = IfaceClassAppTy method (map (go subs rank1) insts) dict (go subs False arg)
 
     go _ _ ty@(IfaceTermVar {}) = ty
     go _ _ ty@(IfaceNamedTermVar {}) = ty
@@ -3086,8 +3087,8 @@ putIfaceType bh (IfaceDepFunTy vis bndr body)
   = do { putByte bh 10; put_ bh vis; put_ bh bndr; put_ bh body }
 putIfaceType bh (IfaceDepDictTy bndr body)
   = do { putByte bh 15; put_ bh bndr; put_ bh body }
-putIfaceType bh (IfaceClassAppTy method inst dict@IfaceTermVar{} arg)
-  = do { putByte bh 16; put_ bh method; put_ bh inst; put_ bh dict; put_ bh arg }
+putIfaceType bh (IfaceClassAppTy method insts dict@IfaceTermVar{} arg)
+  = do { putByte bh 16; put_ bh method; put_ bh insts; put_ bh dict; put_ bh arg }
 putIfaceType _ ty@IfaceClassAppTy{}
   = pprPanic "Cannot serialise an unscoped class selector" (ppr ty)
 putIfaceType bh (IfaceTermVar var)
@@ -3461,7 +3462,7 @@ instance NFData IfaceType where
     IfaceExistsTy _ bndr res -> rnf bndr `seq` rnf res
     IfaceDepFunTy vis bndr res -> vis `seq` rnf bndr `seq` rnf res
     IfaceDepDictTy bndr res -> rnf bndr `seq` rnf res
-    IfaceClassAppTy method inst dict arg -> rnf method `seq` rnf inst `seq` rnf dict `seq` rnf arg
+    IfaceClassAppTy method insts dict arg -> rnf method `seq` rnf insts `seq` rnf dict `seq` rnf arg
     IfaceTermVar var -> rnf var
     IfaceNamedTermVar name -> rnf name
     IfaceFreeTermVar var -> var `seq` ()

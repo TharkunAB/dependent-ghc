@@ -2236,12 +2236,12 @@ tcIfaceType = go
           unless (typeKind body' `eqType` liftedTypeKind) $
             failIfM (text "Expected a lifted scoped dictionary result in interface:" <+> ppr name)
           return (DepDictTy dict body')
-    go (IfaceClassAppTy method inst (IfaceTermVar dict) arg)
+    go (IfaceClassAppTy method insts (IfaceTermVar dict) arg)
       = do selector <- tcIfaceExtId method
-           inst' <- go inst
+           insts' <- traverse go insts
            dict' <- tcIfaceLclId dict
            arg' <- go arg
-           case nativeClassSelectorTys selector inst' of
+           case nativeClassSelectorTys selector insts' of
              Just (predicate, domain, result)
                | typeKind arg' `eqType` domain
                , isNativeClassDictionaryId dict'
@@ -2249,7 +2249,7 @@ tcIfaceType = go
                    ScopedDirectDict d       -> d == dict'
                    ScopedSuperclassDict d _ -> d == dict'
                    _                        -> False
-               -> return (ClassAppTy selector inst' (TermVarTy dict') arg' result)
+               -> return (ClassAppTy selector insts' (TermVarTy dict') arg' result)
              _ -> failIfM (text "Invalid scoped class selector in interface:" <+> ppr method)
     go IfaceClassAppTy{}
       = failIfM (text "Scoped class selector in interface requires a lexical dictionary reference")

@@ -100,9 +100,8 @@ synonymTyConsOfType payloads ty
      go (TermAppTy f arg) = go (varType f) `plusNameEnv` go arg
      go (DepFunTy _ v ty) = go (varType v) `plusNameEnv` go (idMult v) `plusNameEnv` go ty
      go (DepDictTy d ty)  = go (varType d) `plusNameEnv` go ty
-     go (ClassAppTy sel inst dict arg kind)
-                          = go (varType sel) `plusNameEnv` go inst `plusNameEnv` go dict
-                            `plusNameEnv` go arg `plusNameEnv` go kind
+     go (ClassAppTy sel insts dict arg kind)
+                          = foldl' plusNameEnv (go (varType sel)) (map go (insts ++ [dict, arg, kind]))
      go (ExistsTy _ v ty)   = go (varType v) `plusNameEnv` go ty
      go (TyConApp tc tys) = go_tc tc `plusNameEnv` go_s tys
      go (LitTy _)         = emptyNameEnv
@@ -661,8 +660,8 @@ irType = go
       | otherwise = pprPanic "irType: invalid retained binder" (ppr ty)
     go lcls (DepDictTy d body)
       = markNominal lcls (varType d) >> go (extendVarSet lcls d) body
-    go lcls (ClassAppTy sel inst dict operand kind)
-      = mapM_ (markNominal lcls) [varType sel, inst, dict, operand, kind]
+    go lcls (ClassAppTy sel insts dict operand kind)
+      = mapM_ (markNominal lcls) (varType sel : insts ++ [dict, operand, kind])
     go lcls (ExistsTy _ v body)
       | typeKind (varType v) `eqType` liftedTypeKind
       , typeKind body `eqType` liftedTypeKind
@@ -734,8 +733,8 @@ markNominal lcls ty = mapM_ (updateRole Nominal) $
     get_ty_vars scope (DepDictTy d body)
       = get_ty_vars scope (varType d) `unionVarSet`
           get_ty_vars (extendVarSet scope d) body
-    get_ty_vars scope (ClassAppTy sel inst dict operand kind)
-      = mapUnionVarSet (get_ty_vars scope) [varType sel, inst, dict, operand, kind]
+    get_ty_vars scope (ClassAppTy sel insts dict operand kind)
+      = mapUnionVarSet (get_ty_vars scope) (varType sel : insts ++ [dict, operand, kind])
     get_ty_vars scope (ExistsTy _ v body)
       = get_ty_vars scope (varType v) `unionVarSet`
           (get_ty_vars (extendVarSet scope v) body `delVarSet` v)

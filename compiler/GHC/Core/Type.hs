@@ -1897,7 +1897,7 @@ fun_kind_arg_flags = go emptySubst
 isTauTy :: Type -> Bool
 isTauTy ty | Just ty' <- coreView ty = isTauTy ty'
 isTauTy (TyVarTy _)       = True
-isTauTy (ClassAppTy _ inst dict operand kind) = all isTauTy [inst, dict, operand, kind]
+isTauTy (ClassAppTy _ insts dict operand kind) = all isTauTy (insts ++ [dict, operand, kind])
 isTauTy DepDictTy{} = False
 isTauTy (TermAppTy _ arg) = isTauTy arg
 isTauTy (TermVarTy _)     = True
@@ -2048,7 +2048,7 @@ See GHC Proposal #242 and Kiss et al. (ICFP 2019).
 isFamFreeTy :: Type -> Bool
 isFamFreeTy ty | Just ty' <- coreView ty = isFamFreeTy ty'
 isFamFreeTy (TyVarTy _)       = True
-isFamFreeTy (ClassAppTy _ inst dict operand kind) = all isFamFreeTy [inst, dict, operand, kind]
+isFamFreeTy (ClassAppTy _ insts dict operand kind) = all isFamFreeTy (insts ++ [dict, operand, kind])
 isFamFreeTy (DepDictTy b ty) = isFamFreeTy (varType b) && isFamFreeTy ty
 isFamFreeTy (TermAppTy _ arg) = isFamFreeTy arg
 isFamFreeTy (TermVarTy _)     = True
@@ -2917,8 +2917,8 @@ replaceTermVarInType target replacement ty0
   where
     mentions (TermVarTy v)             = v == target || mentions_id v
     mentions (TermAppTy v arg)         = v == target || mentions_id v || mentions arg
-    mentions (ClassAppTy _ inst dict arg kind)
-      = mentions inst || mentions dict || mentions arg || mentions kind
+    mentions (ClassAppTy _ insts dict arg kind)
+      = any mentions insts || mentions dict || mentions arg || mentions kind
     mentions (DepFunTy _ b body)       = b /= target && (mentions_id b || mentions body)
     mentions (DepDictTy d body)        = d /= target && (mentions_id d || mentions body)
     mentions (ExistsTy _ v body)       = mentions (varType v) || mentions body
@@ -2966,8 +2966,8 @@ replaceTermVarInType target replacement ty0
     go (TermAppTy v arg)
       | v == target = mkAppTy replacement (go arg)
       | otherwise   = TermAppTy (go_id v) (go arg)
-    go (ClassAppTy sel inst dict arg kind)
-      = ClassAppTy sel (go inst) (go dict) (go arg) (go kind)
+    go (ClassAppTy sel insts dict arg kind)
+      = ClassAppTy sel (map go insts) (go dict) (go arg) (go kind)
     go (DepFunTy vis b body)
       | b == target = DepFunTy vis b body
       | otherwise   = mkDepFunTyWithVis vis (go_id b) (go body)

@@ -1046,9 +1046,9 @@ tcTyFamInstsAndVisX unfold_scoped = go
                                          ++ go is_invis_arg ty
     go is_invis_arg (DepDictTy d ty)     = go True (varType d)
                                          ++ go is_invis_arg ty
-    go is_invis_arg (ClassAppTy sel inst dict arg kind)
+    go is_invis_arg (ClassAppTy sel insts dict arg kind)
                                        = go True (varType sel)
-                                         ++ go True inst
+                                         ++ concatMap (go True) insts
                                          ++ go True dict
                                          ++ go is_invis_arg arg
                                          ++ go True kind
@@ -1169,8 +1169,8 @@ any_rewritable role tv_pred tc_pred ty
       = go uf bvs NomEq (varType v) || go uf bvs NomEq (idMult v) || go uf (bvs `extendVarSet` v) rl ty
     go uf bvs rl (DepDictTy d ty)
       = go uf bvs NomEq (varType d) || go uf (bvs `extendVarSet` d) rl ty
-    go _ bvs _ (ClassAppTy sel inst dict arg kind)
-      = any (go True bvs NomEq) [varType sel, inst, dict, arg, kind]
+    go _ bvs _ (ClassAppTy sel insts dict arg kind)
+      = any (go True bvs NomEq) (varType sel : insts ++ [dict, arg, kind])
     go uf bvs rl (ExistsTy _ tv body)
       | isTyVar tv
       , typeKind (varType tv) `eqType` liftedTypeKind
@@ -2540,8 +2540,8 @@ pSizeTypeX bvs (DepFunTy _ v body)
 pSizeTypeX bvs (DepDictTy d body)
   = pSizeTypeX bvs (varType d) `addPSize`
     pSizeTypeX (bvs `extendVarSet` d) body
-pSizeTypeX bvs (ClassAppTy _ inst dict arg kind)
-  = pSizeTypesX bvs pSizeOne [inst, dict, arg, kind]
+pSizeTypeX bvs (ClassAppTy _ insts dict arg kind)
+  = pSizeTypesX bvs pSizeOne (insts ++ [dict, arg, kind])
 pSizeTypeX bvs (TyVarTy tv)
   | tv `elemVarSet` bvs                  = pSizeOne
   | otherwise                            = PS_Vanilla { ps_tvs = [tv], ps_size = 1 }

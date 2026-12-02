@@ -1969,10 +1969,10 @@ unify_ty env ty1@(DepDictTy {}) ty2@(DepDictTy {}) _
 unify_ty _ DepDictTy{} _ _ = maybeApart MARRetainedFunction
 unify_ty _ _ DepDictTy{} _ = maybeApart MARRetainedFunction
 
-unify_ty env ty1@(ClassAppTy sel1 i1 d1 a1 k1) ty2@(ClassAppTy sel2 i2 d2 a2 k2) _
+unify_ty env ty1@(ClassAppTy sel1 is1 d1 a1 k1) ty2@(ClassAppTy sel2 is2 d2 a2 k2) _
   | not (anyFreeVarsOfTypes isTyCoVar [ty1, ty2])
   , sel1 == sel2
-  , eqTypeX (um_rn_env env) i1 i2
+  , all2 (eqTypeX (um_rn_env env)) is1 is2
   , eqTypeX (um_rn_env env) d1 d2
   , eqTypeX (um_rn_env env) a1 a2
   , eqTypeX (um_rn_env env) k1 k2
@@ -2500,8 +2500,8 @@ uOccursCheck (UMState { um_tv_env = tv_env, um_fam_env = fam_env }) bvs lhs ty
     go :: TyCoVarSet   -- Bound by enclosing foralls; see (OCU1)
        -> Type -> Bool
     go bvs ty | Just ty' <- coreView ty = go bvs ty'
-    go bvs (ClassAppTy _ inst dict operand kind)
-      = go bvs inst || go bvs dict || go bvs operand || go bvs kind
+    go bvs (ClassAppTy _ insts dict operand kind)
+      = any (go bvs) insts || go bvs dict || go bvs operand || go bvs kind
     go bvs (DepDictTy evidence body)
       = go_id bvs evidence ||
         (case lhs of

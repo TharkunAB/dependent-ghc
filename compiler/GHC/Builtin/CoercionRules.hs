@@ -124,11 +124,11 @@ proveClassAppMethod lhs rhs
 
 validClassAppMethodStep :: Type -> Type -> Bool
 validClassAppMethodStep lhs rhs
-  | ClassAppTy sel inst (TermVarTy dict) op kind <- lhs
+  | ClassAppTy sel insts (TermVarTy dict) op kind <- lhs
   , TyConApp table [op'] <- rhs
   , op `eqType` op'
-  , noFreeVarsOfType inst && isFamFreeTy inst
-  , Just (predicate, domain, result_kind) <- nativeClassSelectorTys sel inst
+  , all (\t -> noFreeVarsOfType t && isFamFreeTy t) insts
+  , Just (predicate, domain, result_kind) <- nativeClassSelectorTys sel insts
   , typeKind op `eqType` domain
   , kind `eqType` result_kind
   , isLocalId dict
@@ -166,14 +166,14 @@ proveClassAppSuper lhs rhs
 
 validClassAppSuperStep :: Type -> Type -> Bool
 validClassAppSuperStep lhs rhs
-  | ClassAppTy sel1 inst1 (TermVarTy d_direct) op1 kind1 <- lhs
-  , ClassAppTy sel2 inst2 (TermVarTy d_sub) op2 kind2 <- rhs
+  | ClassAppTy sel1 insts1 (TermVarTy d_direct) op1 kind1 <- lhs
+  , ClassAppTy sel2 insts2 (TermVarTy d_sub) op2 kind2 <- rhs
   , sel1 == sel2
-  , inst1 `eqType` inst2
+  , eqTypes insts1 insts2
   , op1 `eqType` op2
   , kind1 `eqType` kind2
   , d_direct /= d_sub
-  , Just (predicate, domain, result_kind) <- nativeClassSelectorTys sel1 inst1
+  , Just (predicate, domain, result_kind) <- nativeClassSelectorTys sel1 insts1
   , typeKind op1 `eqType` domain
   , kind1 `eqType` result_kind
   , isLocalId d_direct

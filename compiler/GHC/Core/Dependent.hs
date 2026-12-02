@@ -542,9 +542,9 @@ scanType :: Type -> NativeScan
 scanType (DepDictTy dict body) =
     scopedDictionaryForm Nothing (unsupportedShape (not (isNativeClassDictionaryId dict))
                           <> scanAnnotations dict <> scanType body)
-scanType (ClassAppTy _ inst (TermVarTy dict) arg kind) =
+scanType (ClassAppTy _ insts (TermVarTy dict) arg kind) =
     scopedDictionaryForm receiver (unsupportedShape (not (isNativeClassDictionaryId dict))
-                          <> scanAnnotations dict <> scanType inst <> scanType arg <> scanType kind)
+                          <> scanAnnotations dict <> foldMap scanType insts <> scanType arg <> scanType kind)
   where
     receiver = case arg of
       TermVarTy v -> Just v

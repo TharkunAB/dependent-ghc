@@ -558,7 +558,7 @@ runScopedDictionaryChecks libdir = runGhc (Just libdir) $ do
         showA = dictionary 11522 "showA" aTy
         showBool = dictionary 11523 "showBool" boolTy
         x = local 11524 "x" aTy
-        call = ClassAppTy showMethod aTy (TermVarTy showA) (TermVarTy x) stringTy
+        call = ClassAppTy showMethod [aTy] (TermVarTy showA) (TermVarTy x) stringTy
         selectorRange = mkTyConApp proxy [stringTy, call]
         predicateRange = DepDictTy showA boolTy
         bodyRange = DepDictTy showBool selectorRange
@@ -607,7 +607,7 @@ runScopedDictionaryChecks libdir = runGhc (Just libdir) $ do
             actual = Cast (Var callback) (mkSubCo cast)
             dict = dictionary 11532 "showCallback" callbackTy
             usesReceiver r =
-                mkTyConApp proxy [stringTy, ClassAppTy showMethod callbackTy (TermVarTy dict) (TermVarTy r) stringTy]
+                mkTyConApp proxy [stringTy, ClassAppTy showMethod [callbackTy] (TermVarTy dict) (TermVarTy r) stringTy]
             scope = [a, resultCo, receiver, callback, dict]
             match = matchExprs (ISE (mkInScopeSetList scope) (const noUnfolding)) [template]
             operand = constructorIndex trueDataCon

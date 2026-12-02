@@ -210,7 +210,7 @@ data TypeMapX a
        , tm_tylit  :: TyLitMap a
        , tm_coerce :: Maybe a
        , tm_depdict :: TypeMapG (TypeMapG a)
-       , tm_classapp :: DNameEnv (TypeMapG (TypeMapG (TypeMapG (TypeMapG a))))
+       , tm_classapp :: DNameEnv (ListMap TypeMapG (TypeMapG (TypeMapG (TypeMapG a))))
        }
     -- Note that there is no tyconapp case; see Note [Equality on AppTys] in GHC.Core.Type
 
@@ -358,9 +358,9 @@ eqDeBruijnType env_t1@(D env1 t1) env_t2@(D env2 t2) =
                  go (D (extendCME env v) ty) (D (extendCME env' v') ty') `andEq`
                  go (D env (idMult v)) (D env' (idMult v'))
 
-          (ClassAppTy f inst dict arg kind, ClassAppTy f' inst' dict' arg' kind')
+          (ClassAppTy f insts dict arg kind, ClassAppTy f' insts' dict' arg' kind')
               -> liftEquality (f == f') `andEq`
-                 gos env env' [inst, dict, arg, kind] [inst', dict', arg', kind']
+                 gos env env' (insts ++ [dict, arg, kind]) (insts' ++ [dict', arg', kind'])
           (DepDictTy dict ty, DepDictTy dict' ty')
               -> go (D env (varType dict)) (D env' (varType dict')) `andEq`
                  go (D (extendCME env dict) ty) (D (extendCME env' dict') ty')
@@ -442,8 +442,8 @@ lkT (D env ty) m = go ty m
     go (TermAppTy f arg)          = tm_termapp >.> lkVar env f >=> lkG (D env arg)
     go (DepDictTy dict ty)       = tm_depdict >.> lkG (D env (varType dict))
                                                >=> lkG (D (extendCME env dict) ty)
-    go (ClassAppTy f inst dict arg kind)
-      = tm_classapp >.> lkDNamed f >=> lkG (D env inst) >=> lkG (D env dict)
+    go (ClassAppTy f insts dict arg kind)
+      = tm_classapp >.> lkDNamed f >=> lkList lkG (map (D env) insts) >=> lkG (D env dict)
                                    >=> lkG (D env arg) >=> lkG (D env kind)
     go (ExistsTy flag v ty) = tm_exists >.> Map.lookup flag
                                        >=> lkG (D env (varType v))
@@ -477,9 +477,9 @@ xtT (D env (TermAppTy fun arg)) f m
 xtT (D env (DepDictTy dict ty)) f m
   = m { tm_depdict = tm_depdict m |> xtG (D env (varType dict))
                                   |>> xtG (D (extendCME env dict) ty) f }
-xtT (D env (ClassAppTy method inst dict arg kind)) f m
+xtT (D env (ClassAppTy method insts dict arg kind)) f m
   = m { tm_classapp = tm_classapp m |> xtDNamed method
-                                    |>> xtG (D env inst) |>> xtG (D env dict)
+                                    |>> xtList xtG (map (D env) insts) |>> xtG (D env dict)
                                     |>> xtG (D env arg) |>> xtG (D env kind) f }
 xtT (D env (ExistsTy flag v ty)) f m
   = m { tm_exists = tm_exists m |> alterTM flag

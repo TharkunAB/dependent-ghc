@@ -2871,7 +2871,7 @@ survivingEarlyExportedTyCons early_fams tys =
     collect acc (CastTy t _)               = collect acc t
     collect acc (ExistsTy _ v b)           = collect (collectVar acc v) b
     collect acc (DepDictTy d b)            = collect (collectVar acc d) b
-    collect acc (ClassAppTy _ t1 t2 t3 t4) = foldl' collect acc [t1, t2, t3, t4]
+    collect acc (ClassAppTy _ ts t2 t3 t4) = foldl' collect acc (ts ++ [t2, t3, t4])
     collect acc _                          = acc
 
 checkLocalIndexedLookupExports :: TcGblEnv -> TcM ()

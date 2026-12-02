@@ -43,7 +43,7 @@ main = do
                 Just errors -> fail (renderWithContext (defaultSDocContext { sdocPprDebug = True }) (ppr errors))
             selected <- case callee of
                 [] -> do
-                    let indexed = [(inst, dict, varType arg) | ClassAppTy _ inst (TermVarTy dict)
+                    let indexed = [(inst, dict, varType arg) | ClassAppTy _ [inst] (TermVarTy dict)
                                     (TermVarTy arg) _ <- applications nativeClassSelectorIndex rhs]
                     unless (all (\(inst, _, domain) -> eqType inst domain) indexed) $
                         fail "selector operand and instance types differ"

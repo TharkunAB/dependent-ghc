@@ -229,7 +229,7 @@ import Data.Function ( on )
 import Data.List.NonEmpty ( NonEmpty(..), nonEmpty )
 import qualified Data.List.NonEmpty as NE
 import Data.Dynamic (fromDynamic, toDyn)
-import Data.List (elemIndex, intercalate, isPrefixOf, mapAccumL, nub, sort)
+import Data.List (elemIndex, intercalate, isPrefixOf, mapAccumL, nub, nubBy, sort)
 import qualified Data.Map as Map
 import Data.Proxy (Proxy(..))
 import Data.Typeable (typeRep)
@@ -682,7 +682,7 @@ appliedTyVars = go
     go (DepFunTy _ b r)       = go (varType b) `unionVarSet` go r
     go (ExistsTy _ b r)       = go (tyVarKind b) `unionVarSet` go r
     go (DepDictTy b r)        = go (varType b) `unionVarSet` go r
-    go (ClassAppTy _ a d x k) = unionVarSets [go a, go d, go x, go k]
+    go (ClassAppTy _ as d x k) = unionVarSets (map go as ++ [go d, go x, go k])
 
 {- Note [Skipping no-op within-TC zonks]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -712,7 +712,7 @@ canZonkChangeType = go
     go (DepFunTy _ b r)       = go_id b || go r
     go (ExistsTy _ b r)       = go (tyVarKind b) || go r
     go (DepDictTy b r)        = go_id b || go r
-    go (ClassAppTy s a d x k) = go_id s || go a || go d || go x || go k
+    go (ClassAppTy s as d x k) = go_id s || any go as || go d || go x || go k
 
     go_id v = go (varType v) || go (idMult v)
 
@@ -4236,31 +4236,36 @@ tcTermAppInType mode rn_ty exp_kind
   = tcSomeTypeInHsType mode rn_ty s_nm dom_hs (locA lam_loc) bndr body_hs exp_kind
   -- Stage 1a: Scoped dictionary method call on a retained index.
   | not (null (mode_dictionaries mode))
-  , (L _ (HsTyVar _ NotPromoted (L loc (WithUserRdr _ method))), [HsValArg _ arg]) <- splitHsAppTys rn_ty
+  , (L _ (HsTyVar _ NotPromoted (L loc (WithUserRdr _ method))), hs_args_1a) <- splitHsAppTys rn_ty
+  , Just (exp_ty_args_1a, [arg]) <- splitLeadingTypeArgs hs_args_1a
   , L _ (HsTyVar _ NotPromoted (L _ (WithUserRdr _ operand))) <- ignoreParens arg
   , Just index <- lookupNameEnv (mode_indices mode) operand
   , isVarName method, isExternalName method
   = do mb_sel <- tcLookupIdMaybe method
        case mb_sel of
-         Just sel | isJust (isClassOpId_maybe sel) -> setSrcSpanA loc $ do
-           let inst = varType index
-           case Core.nativeClassSelectorTys sel inst of
-             Just (predicate, domain, result)
-               | domain `tcEqType` inst ->
-                 case Core.projectUniqueClassDict predicate (mode_dictionaries mode) of
-                   Core.ScopedDirectDict d
-                     | isNativeClassDictionaryId d
-                     -> checkExpKind mode rn_ty
-                          (ClassAppTy sel inst (TermVarTy d) (TermVarTy index) result) result exp_kind
-                   Core.ScopedSuperclassDict d _
-                     | isNativeClassDictionaryId d
-                     -> checkExpKind mode rn_ty
-                          (ClassAppTy sel inst (TermVarTy d) (TermVarTy index) result) result exp_kind
-                   Core.ScopedNoDict
-                     | noFreeVarsOfType inst && isTyFamFree inst
-                     -> stage1_runtime_or_external
-                   _ -> failWithTc (TcRnRetainedQuantificationError RetainedCallIndex)
-             _ -> failWithTc (TcRnRetainedQuantificationError RetainedCallIndex)
+         Just sel | Just cls <- isClassOpId_maybe sel -> setSrcSpanA loc $ do
+           mb_insts <- tcScopedClassInstArgs mode cls sel exp_ty_args_1a (varType index)
+           case mb_insts of
+             Right insts ->
+               case Core.nativeClassSelectorTys sel insts of
+                 Just (predicate, domain, result)
+                   | domain `tcEqType` varType index ->
+                     case Core.projectUniqueClassDict predicate (mode_dictionaries mode) of
+                       Core.ScopedDirectDict d
+                         | isNativeClassDictionaryId d
+                         -> checkExpKind mode rn_ty
+                              (ClassAppTy sel insts (TermVarTy d) (TermVarTy index) result) result exp_kind
+                       Core.ScopedSuperclassDict d _
+                         | isNativeClassDictionaryId d
+                         -> checkExpKind mode rn_ty
+                              (ClassAppTy sel insts (TermVarTy d) (TermVarTy index) result) result exp_kind
+                       Core.ScopedNoDict
+                         | all (\t -> noFreeVarsOfType t && isTyFamFree t) insts
+                         -> stage1_runtime_or_external
+                       _ -> failWithTc (TcRnRetainedQuantificationError RetainedCallIndex)
+                 _ -> failWithTc (TcRnRetainedQuantificationError RetainedCallIndex)
+             Left True  -> stage1_runtime_or_external
+             Left False -> failWithTc (TcRnRetainedQuantificationError RetainedCallIndex)
          _ -> stage1_runtime_or_external
 
   | otherwise = stage1_runtime_or_external
@@ -4900,6 +4905,62 @@ tcTermAppInType mode rn_ty exp_kind
       , isNativeOpaqueValueId index
       = Just (varType index)
       | otherwise = Nothing
+
+-- | Resolve the class type arguments of a scoped class method call in a type.
+-- Returns @Right insts@ when all class parameters are resolved, @Left True@ to
+-- fall through to ground instance resolution, and @Left False@ to reject.
+tcScopedClassInstArgs :: TcTyMode -> Class -> Id -> [LHsType GhcRn] -> Type
+                      -> TcM (Either Bool [Type])
+tcScopedClassInstArgs mode cls sel exp_ty_args operand_ty
+  | lengthIs (classTyVars cls) 1, null exp_ty_args
+  = pure (Right [operand_ty])
+  | Just (bndrs, body) <- peel_sel_bndrs (length (classTyVars cls)) (varType sel)
+  , Just (FTF_C_T, _, _, _, method_ty) <- splitFunTy_maybe body
+  , Just (FTF_T_T, _, _, dom_tpl, _) <- splitFunTy_maybe method_ty
+  = do let tvs = map binderVar bndrs
+       (subst0, mvs) <- newMetaTyVars tvs
+       let spec_mvs = [ mv | (Bndr _ vis, mv) <- zip bndrs mvs, isSpecifiedForAllTyFlag vis ]
+       if length exp_ty_args > length spec_mvs
+         then pure (Left False)
+         else do
+           ok <- tryTcDiscardingErrs (pure Nothing) $ do
+             solveEqualities "tcScopedClassInstArgs" $ do
+               forM_ (zip exp_ty_args spec_mvs) $ \(hs_arg, mv) -> do
+                 k_mv <- liftZonkM (zonkTcType (tyVarKind mv))
+                 ty <- setSrcSpanA (getLoc hs_arg) (tc_check_lhs_type mode hs_arg k_mv)
+                 discardResult (unifyKind (Just (HsTypeRnThing (unLoc hs_arg))) ty (mkTyVarTy mv))
+               discardResult (unifyKind Nothing (Subst.substTy subst0 dom_tpl) operand_ty)
+             Just <$> liftZonkM (zonkTcTypes (mkTyVarTys mvs))
+           case ok of
+             Nothing -> pure (Left False)
+             Just insts0 -> do
+               let unsolved = [ mv | mv <- mvs, mv `elemVarSet` tyCoVarsOfTypes insts0 ]
+               if null unsolved
+                 then pure (Right insts0)
+                 else do
+                   let cands =
+                         [ cand
+                         | cand <- Core.reachableClassPredArgs cls (mode_dictionaries mode)
+                         , equalLength insts0 cand
+                         , Just u <- [tcUnifyTys (\tv -> if tv `elem` unsolved then BindMe else Skolem) insts0 cand]
+                         , all (\tv -> isJust (Subst.lookupTyVar u tv)) unsolved
+                         , eqTypes (map (Subst.substTy u) insts0) cand
+                         , Just (_, dom, _) <- [Core.nativeClassSelectorTys sel cand]
+                         , dom `tcEqType` operand_ty ]
+                       uniq_cands = nubBy eqTypes cands
+                   pure $ case uniq_cands of
+                     [chosen] -> Right chosen
+                     [] | null exp_ty_args, noFreeVarsOfType operand_ty, isTyFamFree operand_ty
+                        -> Left True
+                     _  -> Left False
+  | otherwise = pure (Left False)
+  where
+    peel_sel_bndrs 0 ty = Just ([], ty)
+    peel_sel_bndrs k ty = do
+      (_, bndr@(Bndr tv (Invisible _)), rest) <- splitForAllForAllTyBinder_maybe ty
+      guard (isTyVar tv)
+      (bs, body) <- peel_sel_bndrs (k - 1) rest
+      return (bndr : bs, body)
 
 tc_app_ty_runtime_head :: TcTyMode -> HsType GhcRn -> ExpKind -> Id -> TcM TcType
 tc_app_ty_runtime_head mode rn_ty exp_kind head_id
@@ -7741,8 +7802,8 @@ replaceTypeTermIds env
     go (ExistsTy vis b r) = ExistsTy vis (setTyVarKind b (go (tyVarKind b))) (go r)
     go (DepDictTy b r)    = DepDictTy (updateIdTypeAndMult go b)
                               (replaceTypeTermIds (delVarEnv env b) r)
-    go (ClassAppTy s a d x k) =
-      ClassAppTy (updateIdTypeAndMult go s) (go a) (go d) (go x) (go k)
+    go (ClassAppTy s as d x k) =
+      ClassAppTy (updateIdTypeAndMult go s) (map go as) (go d) (go x) (go k)
     go (CastTy t co)      = CastTy (go t) (go_co co)
     go (CoercionTy co)    = CoercionTy (go_co co)
     go t                  = t

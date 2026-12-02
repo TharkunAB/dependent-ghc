@@ -860,7 +860,7 @@ constrainedFamilyApps ty = State.evalState (go ty) emptyUniqSet
     go (FunTy _ ma mult a b) = descend [ma, mult, a, b]
     go (ForAllTy ma b ty) = descend [ma, binderType b, ty]
     go (DepDictTy v ty) = descend [varType v, ty]
-    go (ClassAppTy _ inst _ arg kind) = descend [inst, arg, kind]
+    go (ClassAppTy _ insts _ arg kind) = descend (insts ++ [arg, kind])
     go (DepFunTy _ v ty) = descend [varType v, ty]
     go (ExistsTy _ v ty) = descend [varType v, ty]
     go (TermAppTy _ arg) = go arg
@@ -964,7 +964,7 @@ familyDomainObligations ty = State.evalStateT (go ty) emptyUFM
           pure (kinds ++ domain ++ range)
     go (AppTy f x) = children [f, x]
     go (DepDictTy v body) = forbidden [varType v, body]
-    go (ClassAppTy _ inst _ arg kind) = forbidden [inst, arg, kind]
+    go (ClassAppTy _ insts _ arg kind) = forbidden (insts ++ [arg, kind])
     go (DepFunTy _ v body) = do
       binder_uses <- go (varType v)
       body_uses <- go body >>= close_retained v
@@ -1485,10 +1485,10 @@ check_type ve ty@(DepDictTy dict body)
            failWithTc $ TcRnRetainedQuantificationError (RetainedInvalidBinder dict)
        ; check_type ve (varType dict)
        ; check_type (ve { ve_indices = ve_indices ve `extendVarSet` dict }) body }
-check_type ve (ClassAppTy _ inst (TermVarTy dict) arg kind)
+check_type ve (ClassAppTy _ insts (TermVarTy dict) arg kind)
   = do { unless (isNativeClassDictionaryId dict && dict `elemVarSet` ve_indices ve) $
            failWithTc $ TcRnRetainedQuantificationError RetainedCallIndex
-       ; mapM_ (check_type ve) [inst, arg, kind] }
+       ; mapM_ (check_type ve) (insts ++ [arg, kind]) }
 check_type _ ClassAppTy{} = failWithTc $ TcRnRetainedQuantificationError RetainedCallIndex
 check_type ve (TermAppTy head_id arg)
   = do { unless (isNativeIndexFunctionId head_id || isNativeDepFunctionId head_id) $
@@ -2714,8 +2714,8 @@ dropCasts (ForAllTy ma b ty)  = ForAllTy (dropCasts ma) (dropCastsB b) (dropCast
 dropCasts (ExistsTy fl tv ty) = ExistsTy fl tv (dropCasts ty)
 dropCasts (DepFunTy vis b ty) = DepFunTy vis b (dropCasts ty)
 dropCasts (DepDictTy d ty)    = DepDictTy d (dropCasts ty)
-dropCasts (ClassAppTy sel inst dict arg kind)
-                              = ClassAppTy sel (dropCasts inst) (dropCasts dict) (dropCasts arg) (dropCasts kind)
+dropCasts (ClassAppTy sel insts dict arg kind)
+                              = ClassAppTy sel (map dropCasts insts) (dropCasts dict) (dropCasts arg) (dropCasts kind)
 dropCasts (TermAppTy f arg)   = TermAppTy f (dropCasts arg)
 dropCasts ty                  = ty  -- LitTy, TyVarTy, TermVarTy, CoercionTy
 
