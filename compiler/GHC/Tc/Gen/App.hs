@@ -2363,38 +2363,19 @@ tcRetainedDeclaredArgType view_type expr@(L loc HsAppType{})
        ; case mb_id of
            Just var -> do
              { ty0 <- zonkAppTypeIfNeeded (varType var)
-             ; (mb_ty, w) <- captureConstraints $
-                 discardErrs $ tryTcDiscardingErrs (return Nothing) $
-                   runMaybeT $ foldM (step_vta var) ty0 written
+             ; mb_ty <- tcRetainedDeclaredVTA var ty0 written
              ; case mb_ty of
-                 Just ty
-                   | isEmptyWC w -> do
-                       { valid <- tcRetainedInstScope [ty]
-                       ; let (tvs, theta, _) = tcRetainedInstTelescope ty
-                       ; if valid && null tvs && null theta && isRetainedValueType ty
-                                  && noQuickLookVars ty
-                         then do { view <- view_type ty
-                                 ; return (if isRetainedValueType view && noQuickLookVars view
-                                           then Just view else Nothing) }
-                         else return Nothing }
+                 Just ty -> do
+                   { valid <- tcRetainedInstScope [ty]
+                   ; let (tvs, theta, _) = tcRetainedInstTelescope ty
+                   ; if valid && null tvs && null theta && isRetainedValueType ty
+                              && noQuickLookVars ty
+                     then do { view <- view_type ty
+                             ; return (if isRetainedValueType view && noQuickLookVars view
+                                       then Just view else Nothing) }
+                     else return Nothing }
                  _ -> return Nothing }
            Nothing -> return Nothing }
-  where
-    step_vta var sigma hs_ty = do
-      let (inf_tvs, body0)   = tcSplitSomeForAllTyVars isInferredForAllTyFlag sigma
-          (inf_theta, body1) = tcSplitPhiTy body0
-      sigma1 <- if null inf_tvs && null inf_theta
-                then return sigma
-                else snd <$> liftMaybeT (instantiateSigmaQLWithAcc [] NoQL
-                               (OccurrenceOf (idName var)) (idConcreteTvs var) inf_tvs inf_theta body1)
-      case tcSplitForAllTyVarBinder_maybe sigma1 of
-        Just (_, binder, _)
-          | isSpecifiedForAllTyFlag (binderFlag binder) -> do
-              (_, body) <- liftMaybeT (tcVTA (idConcreteTvs var) sigma1 Nothing hs_ty)
-              body' <- liftMaybeT (liftZonkM (zonkTcType body))
-              guard (not (any (\v -> isTcTyVar v && isMetaTyVar v) (tyCoVarsOfTypeList body')))
-              return body'
-        _ -> mzero
 tcRetainedDeclaredArgType view_type (L loc (HsVar _ lname))
   | not (isDataOcc (nameOccName (unLocWithUserRdr lname)))
   = setSrcSpan (locA loc) $
@@ -2429,6 +2410,37 @@ tcRetainedDeclaredArgType view_type (L loc (HsVar _ lname))
                 ; return (if valid then Just fun_ty else Nothing) }
         _ -> return Nothing
 tcRetainedDeclaredArgType _ _ = return Nothing
+
+-- | Read visible type applications without checking the value occurrence.
+-- See Note [Declared retained-domain choices].
+tcRetainedDeclaredVTA :: Id -> TcSigmaType -> [LHsWcType GhcRn] -> TcM (Maybe Type)
+tcRetainedDeclaredVTA var ty written = do
+  (result, wanteds) <- captureConstraints $
+    discardErrs $ tryTcDiscardingErrs (return Nothing) $
+      runMaybeT $ foldM step_vta ty written
+  return (if isEmptyWC wanteds then result else Nothing)
+  where
+    step_vta sigma hs_ty = do
+      let (inf_tvs, body0)   = tcSplitSomeForAllTyVars isInferredForAllTyFlag sigma
+          (inf_theta, body1) = tcSplitPhiTy body0
+      sigma1 <- if null inf_tvs && null inf_theta
+                then return sigma
+                else snd <$> liftMaybeT (instantiateSigmaQLWithAcc [] NoQL
+                               (OccurrenceOf (idName var)) (idConcreteTvs var) inf_tvs inf_theta body1)
+      case tcSplitForAllTyVarBinder_maybe sigma1 of
+        Just (_, binder, _)
+          | isSpecifiedForAllTyFlag (binderFlag binder) -> do
+              (_, body) <- liftMaybeT (tcVTA (idConcreteTvs var) sigma1 Nothing hs_ty)
+              body' <- liftMaybeT (liftZonkM (zonkTcType body))
+              guard (not (any (\v -> isTcTyVar v && isMetaTyVar v) (tyCoVarsOfTypeList body')))
+              return body'
+        _ -> mzero
+
+-- | Recover a constructor's parameters from a checked nominal result type.
+matchRetainedConstructorDomain :: DataCon -> Type -> Maybe Subst.Subst
+matchRetainedConstructorDomain dc =
+  tcMatchTyX_BM (bindOuterTvs (dataConUserTyVars dc))
+    Subst.emptySubst (dataConOrigResTy dc)
 
 -- | Read a visible retained argument's type from its constructor fields or
 -- saturated certified source calls.
@@ -2469,6 +2481,27 @@ tcRetainedConstructorArgTypeWith view mb_exp = collect []
           { thing <- tcLookupGlobal (unLocWithUserRdr qcon)
           ; case thing of
               AConLike (RealDataCon dc)
+                | null (dataConRepArgBinders dc)
+                , null args
+                , let (_, _, _, theta, fields, _) = dataConFullSig dc
+                      binders = dataConUserTyVarBinders dc
+                , null theta, null fields
+                , not (any (isVisibleForAllTyFlag . binderFlag) binders)
+                , any (isInferredForAllTyFlag . binderFlag) binders
+                -> runMaybeT $ do
+                     let wrap = dataConWrapId dc
+                     res_ty <- MaybeT (tcRetainedDeclaredVTA wrap (idType wrap) ty_args)
+                     guard (isTauTy res_ty && isRetainedValueType res_ty && noQuickLookVars res_ty)
+                     subst <- maybe mzero pure (matchRetainedConstructorDomain dc res_ty)
+                     let tvs = dataConUserTyVars dc
+                     choices <- maybe mzero pure (traverse (Subst.lookupTyVar subst) tvs)
+                     let bad_tvs = tvs ++ maybe [] fst mb_exp
+                     guard (not (any (`elemVarSet` tyCoVarsOfTypes choices) bad_tvs))
+                     guard (isJust (nativeIndexDataConTyArgs res_ty dc)
+                            || isJust (Core.nativeIndexedConArgs dc choices))
+                     valid <- liftMaybeT (tcRetainedInstScope [res_ty])
+                     guard valid
+                     return res_ty
                 | null (dataConRepArgBinders dc)
                 , let (_, _, _, theta, _, _) = dataConFullSig dc
                       raw_tvs = dataConUserTyVars dc
@@ -3255,6 +3288,13 @@ while f has type ScopedQ n. The expected result selects index := m, and the
 declared f selects value := ScopedQ n. Keep that complete candidate. The
 ordinary Refl and result checks must diagnose the different scoped indices.
 Do not count the returned ScopedQ telescope as more supplied arguments.
+
+A nullary constructor application such as Proxy @a can also determine a
+retained argument's domain. Apply @a to the specified parameter and
+instantiate the inferred kind binder as in ordinary visible type
+application. Use the result only when its parameters form a complete
+checked constructor domain. The enclosing application can then match
+both k and a before looking up a dictionary.
 
 Run the declaration selector at the NoQL prepass and after VTA too. Reading
 types and zonking filled assignments allocates no native meta. Failed or
@@ -7427,7 +7467,7 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
         indexed domain = do
           let tvs = dataConUserTyVars dc
               orig_fields = dataConOrigArgTys dc
-          case match_constructor_domain dc domain of
+          case matchRetainedConstructorDomain dc domain of
             Nothing -> return Nothing
             Just subst0 -> do
               subst <- if isJust (traverse (Subst.lookupTyVar subst0) tvs)
@@ -7443,10 +7483,6 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
                     (prefix, _) <- Core.nativeIndexedConArgs dc tys
                     Just (Core.mkApps (Core.Var (dataConWorkId dc)) prefix)
                 return (con_core, tys)
-
-    match_constructor_domain dc =
-      tcMatchTyX_BM (bindOuterTvs (dataConUserTyVars dc))
-        Subst.emptySubst (dataConOrigResTy dc)
 
     resolve_app :: NameEnv Id -> Mult -> Type -> [LHsExpr GhcRn] -> SrcSpanAnnA
                 -> LHsExpr GhcRn -> LHsExpr GhcRn -> TcM (Core.CoreExpr, LHsExpr GhcTc)
@@ -7709,7 +7745,7 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
       , let binders = dataConUserTyVarBinders dc
       , not (any (isVisibleForAllTyFlag . binderFlag) binders)
       , any (isInferredForAllTyFlag . binderFlag) binders
-      , Just subst <- match_constructor_domain dc expected
+      , Just subst <- matchRetainedConstructorDomain dc expected
       = do { -- In Proxy @a, @a skips the inferred kind binder. Check
              -- the written arguments against the constructor's checked domain.
              let specified = filter (isSpecifiedForAllTyFlag . binderFlag) binders

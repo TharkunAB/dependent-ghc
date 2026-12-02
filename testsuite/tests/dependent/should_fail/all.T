@@ -538,7 +538,7 @@ test('NativeScopedRequiredHeaderWrong',
       grep_errmsg(r'(GHC-[0-9]{5})', [1])],
      multimod_compile_fail, ['NativeScopedRequiredHeaderWrong', '-v0 -dcore-lint -dstg-lint'])
 for test_name in ['NativeScopedRigidHeaderAmbiguous', 'NativeScopedRigidHeaderMissing',
-                  'NativeScopedRigidHeaderWrong']:
+                  'NativeScopedRigidHeaderWrong', 'NativeScopedRigidHeaderWrongInferred']:
     test(test_name,
          [extra_files(['../should_run/NativeScopedRigidHeaderProvider.hs']),
           grep_errmsg(r'(GHC-[0-9]{5})', [1])],
