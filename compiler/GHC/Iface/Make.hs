@@ -28,6 +28,7 @@ import GHC.StgToCmm.Types (CmmCgInfos (..))
 
 import GHC.Tc.Utils.TcType
 import GHC.Tc.Utils.Monad
+import GHC.Tc.Gen.OpenTypeEval (openTypeConstantSignature, openTypeFunctionSignature)
 import GHC.Tc.Gen.SourceTable (isImportedTableWithoutEquations, sourceEquationOwnerOcc, sourceRuleOwners, withheldBodyUses, withholdSourceBodies)
 import GHC.Tc.Errors.Types ( TcRnMessage(TcRnExportedBodyUsesWithheld) )
 import GHC.Driver.Errors ( printOrThrowDiagnostics )
@@ -52,11 +53,16 @@ import GHC.CoreToIface
 import GHC.Core
 import GHC.Core.Class
 import GHC.Core.Coercion.Axiom
-import GHC.Core.Dependent (hasNativeDependentProgram, hasRetainedRuleHead)
+import GHC.Core.Dependent (hasExistentialExpr, hasNativeDepFunType, hasNativeDependentProgram, hasRetainedRuleHead)
+import GHC.Core.FVs (exprFreeVars)
 import GHC.Core.InstEnv
 import GHC.Core.FamInstEnv
 import GHC.Core.Ppr
+import GHC.Core.Predicate (classMethodInstTy, getClassPredTys_maybe)
 import GHC.Core.RoughMap ( RoughMatchTc(..) )
+import GHC.Core.Type (splitTyConApp_maybe)
+
+import GHC.Builtin.Names (ioTyConKey)
 
 import GHC.Driver.Config.HsToCore.Usage
 import GHC.Driver.Env
@@ -65,7 +71,14 @@ import GHC.Driver.Plugins
 
 import GHC.Types.Basic (isStableUserSource)
 import GHC.Types.Id
+import GHC.Types.Id.Info (IdDetails(WithheldBodyId), vanillaIdInfo)
+import GHC.Types.Unique (hasKey)
+import GHC.Types.Unique.Set (nonDetEltsUniqSet)
 import GHC.Types.Var ( VarBndr(..) )
+import GHC.Types.Var.Env ( lookupVarEnv, mkVarEnv )
+import GHC.Types.Var.Set ( VarSet, delVarSetList, emptyVarSet, filterVarSet
+                           , intersectsVarSet, isEmptyVarSet, minusVarSet
+                           , mkVarSet, unionVarSet, unionVarSets )
 import GHC.Types.Fixity.Env
 import GHC.Types.ForeignStubs (ForeignStubs (NoStubs))
 import GHC.Types.InlinePragma (isNeverActive)
@@ -464,12 +477,20 @@ mkIface_ hsc_env
           source_rule_owners `unionNameSet` iface_rule_heads
         stripped_rule_heads = nameSetElemsStable $ filterNameSet isExternalName $
           source_rule_owners `minusNameSet` iface_rule_heads
-    fields <- if null all_rule_heads
+    let withheld_set = fromMaybe emptyNameSet withheld_bodies
+        type_eval_bodies = mkTypeEvalBodies dflags semantic_mod withheld_set
+                                            type_env local_iface_occs decls core_prog
+    fields0 <- if null all_rule_heads
       then pure emptyExtensibleFields
       else writeFieldWith sourceRuleHeadsField
              (\bh -> putWithUserData QuietBinIFace NormalCompression bh
                        (all_rule_heads, stripped_rule_heads))
              emptyExtensibleFields
+    fields <- case type_eval_bodies of
+      Nothing  -> pure fields0
+      Just teb -> writeFieldWith typeEvalBodiesField
+                    (\bh -> putWithUserData QuietBinIFace NormalCompression bh teb)
+                    fields0
     direct_dep_has_dep <- fmap or $ forM (Set.toList (dep_direct_mods deps)) $ \(_, uid, gwib) -> do
       let mod = mkModule (RealUnit (Definite uid)) (gwib_mod gwib)
       maybe False mi_has_dep_constructs <$> lookupIfaceByModuleHsc hsc_env mod
@@ -883,6 +904,228 @@ mkIfaceImports = map go
 
 mkIfaceExports :: [AvailInfo] -> [IfaceExport] -- Sort to make canonical
 mkIfaceExports as = case sortAvails as of DefinitelyDeterministicAvails sas -> sas
+
+{- Note [Type-level evaluation bodies in interfaces]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Cross-module open-type evaluation (`GHC.Tc.Gen.OpenTypeEval`), imported 0-ary
+constants, ground dictionary method-worker lookups, and equational rewrite-rule
+verification (`GHC.Tc.Gen.SourceTable.readRuleIfaceUnfolding`) previously read
+`HsUnfold (IfCoreUnfold ...)` / `IfDFunUnfold` from `mi_decls`. At `-O0`,
+`Opt_OmitInterfacePragmas` strips all non-compulsory unfoldings, forcing
+provider modules to compile at `-O1` (which also exposes large runtime
+unfoldings to the Simplifier).
+
+To decouple type-level availability from `-O1` runtime inlining, `mkIface_`
+writes an optional `ExtensibleFields` entry (`typeEvalBodiesField` =
+`"ghc.type-eval-bodies.v1"`) gated on `Opt_WriteSourceEquations` (set by
+`-XDependentTypes`):
+
+* It contains `iteb_bodies` (Core bodies for non-withheld 0-ary constants,
+  uncertified open-eval functions, and ground dictionary workers not already
+  carrying a `SourceTable` or `HsUnfold`) and `iteb_dfuns` (compact
+  `(selector, worker)` maps for ground `DFunId`s).
+* Private non-external top-level helpers referenced by an eligible binding are
+  wrapped as local `Let` bindings before `toIfaceExpr`, keeping `mi_decls` and
+  `GHC.Iface.Tidy.chooseExternalIds` untouched.
+* `GHC.IfaceToCore.tcIdInfo` never reads this field, so runtime-only clients
+  pay zero deserialisation cost and the Simplifier never inlines from it.
+* `GHC.Iface.Recomp.addAbiHashes` folds each entry into its owner's
+  `IfaceIdExtras` so clients that depend on an exported body recompile soundly
+  even at `-O0`.
+-}
+
+-- | Build the optional @ghc.type-eval-bodies.v1@ payload for a module compiled
+-- with @-fwrite-source-equations@ / @-XDependentTypes@.
+-- See Note [Type-level evaluation bodies in interfaces].
+mkTypeEvalBodies :: DynFlags
+                 -> Module
+                 -> NameSet
+                 -> TypeEnv
+                 -> OccSet
+                 -> [IfaceDecl]
+                 -> CoreProgram
+                 -> Maybe IfaceTypeEvalBodies
+mkTypeEvalBodies dflags semantic_mod withheld_set type_env local_iface_occs decls core_prog
+  | not (gopt Opt_WriteSourceEquations dflags) = Nothing
+  | null sorted_bodies && null sorted_dfuns    = Nothing
+  | otherwise = Just (IfaceTypeEvalBodies sorted_bodies sorted_dfuns)
+  where
+    has_iface_unfold :: OccSet
+    has_iface_unfold = mkOccSet
+      [ nameOccName nm
+      | IfaceId { ifName = nm, ifIdInfo = infos } <- decls
+      , any is_unfold infos ]
+      where
+        is_unfold (HsUnfold _ IfCoreUnfold{}) = True
+        is_unfold (HsUnfold _ IfDFunUnfold{}) = True
+        is_unfold _                           = False
+
+    top_rhs_env = mkVarEnv (flattenBinds core_prog)
+
+    -- Private non-external top-level bindings, kept in CoreProgram order.
+    local_binds :: [(VarSet, CoreBind)]
+    local_binds = mapMaybe extract_local core_prog
+      where
+        extract_local b@(NonRec v _)
+          | isLocalId v = Just (mkVarSet [v], b)
+          | otherwise   = Nothing
+        extract_local (Rec prs)
+          = case [(v, r) | (v, r) <- prs, isLocalId v] of
+              []        -> Nothing
+              local_prs -> Just (mkVarSet (map fst local_prs), Rec local_prs)
+
+    local_bind_by_var = mkVarEnv
+      [ (v, b)
+      | (_, b) <- local_binds
+      , v <- bindersOf b ]
+
+    is_withheld v =
+      idName v `elemNameSet` withheld_set
+      || case idDetails v of
+           WithheldBodyId -> True
+           _              -> False
+
+    local_ext_ok n =
+      nameModule_maybe n /= Just semantic_mod
+      || getOccName n `elemOccSet` local_iface_occs
+
+    -- Ground DFun (selectorName, workerName) maps.
+    dfun_entries :: [(OccName, [(IfExtName, IfExtName)], [Id])]
+    dfun_entries =
+      [ (getOccName v, pairs, workers)
+      | AnId v <- typeEnvElts type_env
+      , isDFunId v
+      , isExternalName (idName v)
+      , nameIsLocalOrFrom semantic_mod (idName v)
+      , getOccName v `elemOccSet` local_iface_occs
+      , not (getOccName v `elemOccSet` has_iface_unfold)
+      , Just (cls, [domain]) <- [getClassPredTys_maybe (idType v)]
+      , Just rhs <- [lookupVarEnv top_rhs_env v]
+      , let raw_workers = extract_dfun_workers cls rhs
+            valid = [ (idName sel, w)
+                    | (sel, w) <- raw_workers
+                    , isGlobalId w
+                    , isExternalName (idName w)
+                    , local_ext_ok (idName w)
+                    , idType w `tcEqType` classMethodInstTy sel [domain] ]
+            pairs   = [(s, idName w) | (s, w) <- valid]
+            workers = map snd valid
+      , not (null pairs) ]
+
+    extract_dfun_workers cls rhs = case rhs of
+      Cast (Var w) _ | [sel] <- classAllSelIds cls -> [(sel, w)]
+      _ | (Var con, args) <- collectArgs rhs
+        , isDataConId_maybe con == Just (classDataCon cls)
+        , let val_args = [a | a <- args, not (isTypeArg a)]
+              sels     = classAllSelIds cls
+        , length sels == length val_args
+        -> [ (sel, w) | (sel, Var w) <- zip sels val_args ]
+      _ -> []
+
+    dfun_worker_names :: NameSet
+    dfun_worker_names = mkNameSet [ idName w | (_, _, ws) <- dfun_entries, w <- ws ]
+
+    sorted_dfuns :: [(OccName, [(IfExtName, IfExtName)])]
+    sorted_dfuns = sortBy (comparing fst) [(occ, ps) | (occ, ps, _) <- dfun_entries]
+
+    is_io_ty :: Type -> Bool
+    is_io_ty ty = case splitTyConApp_maybe res of
+      Just (tc, _) -> tc `hasKey` ioTyConKey
+      Nothing      -> False
+      where
+        (_, _, rho) = tcSplitSigmaTy ty
+        (_, _, res) = tcSplitFunTys rho
+
+    body_entries :: [(OccName, IfaceExpr)]
+    body_entries =
+      [ (getOccName v, if_expr)
+      | AnId v <- typeEnvElts type_env
+      , isExternalName (idName v)
+      , nameIsLocalOrFrom semantic_mod (idName v)
+      , getOccName v `elemOccSet` local_iface_occs
+      , not (is_withheld v)
+      , not (isImplicitId v)
+      , not (isDFunId v)
+      , not (getOccName v `elemOccSet` has_iface_unfold)
+      , isNothing (sourceTableId_maybe v)
+      , not (hasNativeDepFunType (idType v))
+      , not (is_io_ty (idType v))
+      , let is_const = isJust (openTypeConstantSignature False v)
+            eligible = is_const
+                       || idName v `elemNameSet` dfun_worker_names
+                       || isJust (openTypeFunctionSignature False v)
+      , eligible
+      , Just rhs0 <- [lookupVarEnv top_rhs_env v]
+      , Just wrapped <- [wrap_local_helpers rhs0]
+      , not (hasExistentialExpr wrapped)
+      , not (has_fcall wrapped)
+      , expr_nodes_le (if is_const then 4000 else 2000) wrapped
+      , let if_expr = toIfaceExpr wrapped
+      , all local_ext_ok (nameSetElemsStable (freeNamesIfExpr if_expr)) ]
+
+    sorted_bodies :: [(OccName, IfaceExpr)]
+    sorted_bodies = sortBy (comparing fst) body_entries
+
+    wrap_local_helpers :: CoreExpr -> Maybe CoreExpr
+    wrap_local_helpers rhs0 =
+      let init_fvs = filterVarSet isLocalId (exprFreeVars rhs0)
+          needed   = collect_needed init_fvs emptyVarSet
+          binds    = [ strip_bind b
+                     | (b_set, b) <- local_binds
+                     , intersectsVarSet b_set needed ]
+          wrapped  = foldr Let rhs0 binds
+          rem_fvs  = filterVarSet isLocalId (exprFreeVars wrapped)
+      in if isEmptyVarSet rem_fvs then Just wrapped else Nothing
+      where
+        collect_needed frontier seen
+          | isEmptyVarSet frontier = seen
+          | otherwise =
+              let seen' = seen `unionVarSet` frontier
+                  next  = unionVarSets
+                            [ filterVarSet isLocalId (bind_fvs b)
+                            | u <- nonDetEltsUniqSet frontier
+                            , Just b <- [lookupVarEnv local_bind_by_var u] ]
+                          `minusVarSet` seen'
+              in collect_needed next seen'
+        bind_fvs (NonRec _ r) = exprFreeVars r
+        bind_fvs (Rec prs)    = unionVarSets [exprFreeVars r | (_, r) <- prs]
+                                `delVarSetList` map fst prs
+        strip_bind (NonRec b r) = NonRec (setIdInfo b vanillaIdInfo) r
+        strip_bind (Rec prs)    = Rec [(setIdInfo b vanillaIdInfo, r) | (b, r) <- prs]
+
+    has_fcall :: CoreExpr -> Bool
+    has_fcall (Var u)          = isFCallId u
+    has_fcall (Lit _)          = False
+    has_fcall (Type _)         = False
+    has_fcall (Coercion _)     = False
+    has_fcall (App f a)        = has_fcall f || has_fcall a
+    has_fcall (Lam _ b)        = has_fcall b
+    has_fcall (Cast e _)       = has_fcall e
+    has_fcall (Tick _ e)       = has_fcall e
+    has_fcall (Pack _ _ e)     = has_fcall e
+    has_fcall (Unpack _ _ s b) = has_fcall s || has_fcall b
+    has_fcall (Let (NonRec _ r) b) = has_fcall r || has_fcall b
+    has_fcall (Let (Rec prs) b)    = any (has_fcall . snd) prs || has_fcall b
+    has_fcall (Case s _ _ as)      = has_fcall s || any (\(Alt _ _ r) -> has_fcall r) as
+
+    expr_nodes_le :: Int -> CoreExpr -> Bool
+    expr_nodes_le limit expr0 = go 0 expr0 <= limit
+      where
+        go !n _ | n > limit = n
+        go !n e = case e of
+          Var _          -> n + 1
+          Lit _          -> n + 1
+          Type _         -> n + 1
+          Coercion _     -> n + 1
+          App f a        -> go (go (n + 1) f) a
+          Lam _ b        -> go (n + 1) b
+          Cast x _       -> go (n + 1) x
+          Tick _ x       -> go (n + 1) x
+          Pack _ _ x     -> go (n + 1) x
+          Unpack _ _ s b -> go (go (n + 1) s) b
+          Let (NonRec _ r) b -> go (go (n + 1) r) b
+          Let (Rec prs) b    -> go (foldl' (\a (_, r) -> go a r) (n + 1) prs) b
+          Case s _ _ as      -> foldl' (\a (Alt _ _ r) -> go a r) (go (n + 1) s) as
 
 {-
 Note [Original module]

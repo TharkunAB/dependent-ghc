@@ -48,11 +48,14 @@ import GHC.Core.Unify (tcMatchTys)
 import GHC.Data.FastString (fsLit)
 import GHC.Data.Maybe (MaybeErr(..), isJust, isNothing)
 import GHC.Driver.DynFlags (HasDynFlags(getDynFlags), ghcMode, isOneShot, reductionDepth)
-import GHC.Driver.Env (HscEnv, hsc_HUG, hsc_all_home_unit_ids, hsc_dflags)
+import GHC.Driver.Env (HscEnv, hsc_HUG, hsc_NC, hsc_all_home_unit_ids, hsc_dflags)
+import GHC.Iface.Binary (getWithUserData)
 import GHC.Iface.Env (lookupOrig)
+import GHC.Iface.Ext.Fields (readFieldWith, typeEvalBodiesField)
 import GHC.Iface.Load (findAndReadIface)
-import GHC.Iface.Syntax (IfaceDecl(..), IfaceExpr(..), IfaceInfoItem(..), IfaceOneShot(..), IfaceUnfolding(..))
-import GHC.IfaceToCore (tcIfaceExpr)
+import GHC.Iface.Syntax (IfaceDecl(..), IfaceExpr(..), IfaceInfoItem(..), IfaceOneShot(..),
+                         IfaceTypeEvalBodies(..), IfaceUnfolding(..))
+import GHC.IfaceToCore (tcIfaceExpr, tcIfaceGlobal)
 import GHC.Rename.Env (DeprecationWarnings(NoDeprecationWarnings), addUsedGREs)
 import GHC.Tc.Gen.SourceTable (groundFirstHead, sameTemplateType, sourceTableCoreTemplate)
 import GHC.Tc.Types (IfL)
@@ -65,7 +68,7 @@ import GHC.Tc.Utils.TcType (TcTyVarDetails(SkolemTv), isMetaTyVar, isTyFamFree, 
 import GHC.Types.Basic (mkIntWithInf)
 import GHC.Types.Id (Id, idName, idType, isClassOpId_maybe, mkSysLocal, realIdUnfolding, sourceTableId_maybe)
 import GHC.Types.Id.Make (mkDictSelRhs)
-import GHC.Types.Name (Name, getOccString, isBuiltInSyntax, isExternalName, nameModule_maybe,
+import GHC.Types.Name (Name, getOccName, getOccString, isBuiltInSyntax, isExternalName, nameModule_maybe,
                        nameOccName, sourceTableTermOcc, stableNameCmp)
 import GHC.Types.TyThing (TyThing(AnId))
 import GHC.Types.Unique (hasKey)
@@ -84,7 +87,7 @@ import GHC.Unit.Module (GenWithIsBoot(..), InstalledModule, IsBootInterface(..),
                         getModuleInstantiation, isHoleModule, isInteractiveModule,
                         lookupInstalledModuleEnv, moduleUnit, toUnitId)
 import GHC.Unit.Module.Deps (imp_boot_mods)
-import GHC.Unit.Module.ModIface (ModIface, mi_decls, mi_hsc_src, mi_semantic_module)
+import GHC.Unit.Module.ModIface (ModIface, mi_decls, mi_ext_fields, mi_hsc_src, mi_semantic_module)
 import GHC.Utils.Misc (equalLength)
 import GHC.Utils.Outputable (text)
 
@@ -602,23 +605,40 @@ a symbolic input. A case that needs its value remains stuck.
 -- See Note [Observing an imported method worker].
 readOpenMethodWorker :: Id -> Id -> TcM (Either OpenTypeFailure Id)
 readOpenMethodWorker dfun selector = do
+    hscEnv <- getTopEnv
     info <- readOpenIdInfo dfun
     case info of
       Left failure -> unavailable failure
-      Right (mod, items)
+      Right (iface, items)
         | Just (cls, [domain]) <- getClassPredTys_maybe (idType dfun)
-        , let selectors = classAllSelIds cls
-        , [parameter : fields] <- [ops | HsUnfold _ (IfDFunUnfold [] ops) <- items]
-        , equalLength selectors fields
-        , Just field@IfaceExt{} <- lookup selector (zip selectors fields)
-        -> do
-          args <- readOpenIfaceExpr mod (traverse tcIfaceExpr [parameter, field])
-          case args of
-            [Type actual, Var worker]
-              | actual `tcEqType` domain, isGlobalId worker
-              , idType worker `tcEqType` classMethodInstTy selector [domain] ->
-                  pure (Right worker)
-            _ -> unavailable WrongTemplateType
+        , let mod = mi_semantic_module iface
+              selectors = classAllSelIds cls
+        -> case [ops | HsUnfold _ (IfDFunUnfold [] ops) <- items] of
+             [parameter : fields]
+               | equalLength selectors fields
+               , Just field@IfaceExt{} <- lookup selector (zip selectors fields) -> do
+                   args <- readOpenIfaceExpr mod (traverse tcIfaceExpr [parameter, field])
+                   case args of
+                     [Type actual, Var worker]
+                       | actual `tcEqType` domain, isGlobalId worker
+                       , idType worker `tcEqType` classMethodInstTy selector [domain] ->
+                           pure (Right worker)
+                     _ -> unavailable WrongTemplateType
+             _ -> do
+               -- Fall back to the optional ghc.type-eval-bodies.v1 field when
+               -- -O0 omitted IfDFunUnfold from mi_decls.
+               mb_teb <- liftIO $ readFieldWith typeEvalBodiesField
+                                    (getWithUserData (hsc_NC hscEnv)) (mi_ext_fields iface)
+               case mb_teb >>= lookup (getOccName dfun) . iteb_dfuns >>= lookup (idName selector) of
+                 Just worker_name -> do
+                   thing <- readOpenIfaceExpr mod (tcIfaceGlobal worker_name)
+                   case thing of
+                     AnId worker
+                       | isGlobalId worker
+                       , idType worker `tcEqType` classMethodInstTy selector [domain] ->
+                           pure (Right worker)
+                     _ -> unavailable WrongTemplateType
+                 Nothing -> unavailable MissingTemplate
       _ -> unavailable MissingTemplate
   where
     unavailable = pure . Left . UnavailableDefinition (idName dfun)
@@ -628,6 +648,7 @@ readOpenMethodWorker dfun selector = do
 -- The caller records the Id Name when it consumes the returned definition.
 readOpenDefinition :: Id -> TcM (Either DefinitionFailure CoreExpr)
 readOpenDefinition identifier = do
+  hscEnv <- getTopEnv
   info <- readOpenIdInfo identifier
   let fallback = do
         mb_st <- case sourceTableId_maybe identifier of
@@ -642,13 +663,15 @@ readOpenDefinition identifier = do
       pure $ case fb of
         Right tmpl -> Right tmpl
         Left _     -> Left failure
-    Right (mod, items)
-      | [template] <- [template | HsUnfold _ (IfCoreUnfold _ _ _ template) <- items] -> do
+    Right (iface, items)
+      | let mod = mi_semantic_module iface
+      , [template] <- [template | HsUnfold _ (IfCoreUnfold _ _ _ template) <- items] -> do
           body <- readOpenIfaceExpr mod (tcIfaceExpr template)
           pure $ if sameTemplateType (exprType body) (idType identifier)
             then Right body
             else Left WrongTemplateType
-      | [IfDFunUnfold bs ops] <- [df | HsUnfold _ df@IfDFunUnfold{} <- items]
+      | let mod = mi_semantic_module iface
+      , [IfDFunUnfold bs ops] <- [df | HsUnfold _ df@IfDFunUnfold{} <- items]
       , let (_, _, cls, _) = tcSplitDFunTy (idType identifier)
             con_name       = idName (dataConWrapId (classDataCon cls))
             iface_rhs      = foldr (\b e -> IfaceLam (b, IfaceNoOneShot) e)
@@ -657,7 +680,18 @@ readOpenDefinition identifier = do
           pure $ if sameTemplateType (exprType body) (idType identifier)
             then Right body
             else Left WrongTemplateType
-      | otherwise -> fallback
+      | otherwise -> do
+          -- Check the optional ghc.type-eval-bodies.v1 field when HsUnfold is
+          -- absent (for example at -O0 or on NOINLINE / recursive definitions).
+          mb_teb <- liftIO $ readFieldWith typeEvalBodiesField
+                               (getWithUserData (hsc_NC hscEnv)) (mi_ext_fields iface)
+          case mb_teb >>= lookup (getOccName identifier) . iteb_bodies of
+            Just template -> do
+              body <- readOpenIfaceExpr (mi_semantic_module iface) (tcIfaceExpr template)
+              pure $ if sameTemplateType (exprType body) (idType identifier)
+                then Right body
+                else Left WrongTemplateType
+            Nothing -> fallback
 
 -- | Synthesize the dictionary-unwrap selector expression for a unary class method.
 unaryClassSelRhs :: Class -> TcM (Maybe CoreExpr)
@@ -728,8 +762,8 @@ stdEqListCoreTemplate owner
               else Nothing)
   | otherwise = pure Nothing
 
--- | Read an imported declaration with its optimizer information.
-readOpenIdInfo :: Id -> TcM (Either DefinitionFailure (Module, [IfaceInfoItem]))
+-- | Read an imported declaration with its interface and optimizer information.
+readOpenIdInfo :: Id -> TcM (Either DefinitionFailure (ModIface, [IfaceInfoItem]))
 readOpenIdInfo identifier = do
   hscEnv <- getTopEnv
   tcgEnv <- getGblEnv
@@ -754,7 +788,7 @@ readOpenIdInfo identifier = do
                        | (_, IfaceId { ifName = name, ifIdInfo = info }) <- mi_decls iface
                        , name == requested
                        ] of
-                    [info] -> pure (Right (mi_semantic_module iface, info))
+                    [info] -> pure (Right (iface, info))
                     _ -> pure (Left MissingTemplate)
     _ -> pure (Left UnavailableModule)
   where

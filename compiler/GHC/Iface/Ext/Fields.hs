@@ -12,6 +12,7 @@ module GHC.Iface.Ext.Fields
    , deleteField
    -- * Known field names
    , sourceRuleHeadsField
+   , typeEvalBodiesField
    )
 where
 
@@ -99,3 +100,10 @@ deleteField name (ExtensibleFields fs) = ExtensibleFields $ Map.delete name fs
 -- preserved when @-fno-code@ or @-fomit-interface-pragmas@ strips 'mi_rules'.
 sourceRuleHeadsField :: FieldName
 sourceRuleHeadsField = "ghc.source-rule-heads.v1"
+
+-- | Extensible interface field recording type-level evaluation bodies and
+-- ground dictionary method maps for non-withheld definitions, independent of
+-- runtime @-O1@ unfoldings.
+-- See Note [Type-level evaluation bodies in interfaces] in GHC.Iface.Make.
+typeEvalBodiesField :: FieldName
+typeEvalBodiesField = "ghc.type-eval-bodies.v1"

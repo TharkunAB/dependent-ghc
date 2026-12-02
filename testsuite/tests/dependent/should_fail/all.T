@@ -447,6 +447,9 @@ test('VisibleClassVarsDepTypesNoExt', [grep_errmsg(r'(GHC-94426)', [1])], compil
 test('BareTopLevelConstantWithheldFail',
      [only_ways(['normal']), extra_files(['BareTopLevelConstantWithheldFailDef.hs']), grep_errmsg(r'(GHC-[0-9]{5})', [1])],
      multimod_compile_fail, ['BareTopLevelConstantWithheldFail', '-v0 -O2'])
+test('OpenTypeEvalO0WithheldFail',
+     [only_ways(['normal']), extra_files(['OpenTypeEvalO0WithheldFailDef.hs']), grep_errmsg(r'(GHC-[0-9]{5})', [1])],
+     multimod_compile_fail, ['OpenTypeEvalO0WithheldFail', '-v0 -O0'])
 test('BareTopLevelConstantNonTotalFail',
      [only_ways(['normal']), grep_errmsg(r'(GHC-[0-9]{5})', [1])],
      compile_fail, ['-freduction-depth=20'])
