@@ -291,10 +291,13 @@ extensionName = \case
   LangExt.LazyFieldAnnotations -> "LazyFieldAnnotations"
 
 -- | Is this extension known by any other names? For example
--- -XGeneralizedNewtypeDeriving is accepted
+-- -XGeneralizedNewtypeDeriving is accepted.
+-- -XExistentialTypes and -XExtendedLet are aliases of -XDependentTypes so that
+-- they share its state bit and run the same companion-extension bundle.
 extensionAlternateNames :: LangExt.Extension -> [String]
 extensionAlternateNames = \case
   LangExt.GeneralizedNewtypeDeriving -> ["GeneralisedNewtypeDeriving"]
+  LangExt.DependentTypes             -> ["ExistentialTypes", "ExtendedLet"]
   _ -> []
 
 -- | All the names by which an extension is known.

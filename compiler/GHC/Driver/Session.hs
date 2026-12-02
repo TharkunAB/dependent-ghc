@@ -2744,9 +2744,6 @@ makeExtensionFlags ext = [ makeExtensionFlag name depr ext | (depr, name) <- ext
 
 xFlagsDeps :: [(Deprecation, FlagSpec LangExt.Extension)]
 xFlagsDeps = concatMap makeExtensionFlags [minBound .. maxBound]
-          ++ [ (NotDeprecated, FlagSpec "ExistentialTypes" LangExt.DependentTypes nop AllModes)
-             , (NotDeprecated, FlagSpec "ExtendedLet" LangExt.DependentTypes nop AllModes)
-             ]
 
 -- | Enable the core dependent-types extension bundle.
 -- See Note [Proposal #378 DependentTypes bundle and telescopes].
@@ -2779,10 +2776,11 @@ setDependentTypesBundle True  = do
 {- Note [Proposal #378 DependentTypes bundle and telescopes]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 GHC Proposal #378 (Section 4.12) and GHC Proposal #102 specify one umbrella
-extension, -XDependentTypes. Enabling -XDependentTypes activates
-the standard dependent-types extension bundle
-in setDependentTypesBundle. It does not disable ListTuplePuns: a module that
-adds -XDependentTypes keeps its list and tuple syntax, such as
+extension, -XDependentTypes. -XExistentialTypes and -XExtendedLet are alternate
+names for -XDependentTypes (GHC.Driver.Flags.extensionAlternateNames) so that
+all three share one state bit and activate the standard dependent-types
+extension bundle in setDependentTypesBundle. It does not disable ListTuplePuns:
+a module that adds -XDependentTypes keeps its list and tuple syntax, such as
 `main :: IO ()`. #378 says only that programmers "may find it convenient to
 avoid punning". A module that writes list and tuple values in types enables
 NoListTuplePuns (GHC Proposal #475) itself. See entry E1 of
