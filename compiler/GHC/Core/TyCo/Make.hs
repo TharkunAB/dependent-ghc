@@ -927,8 +927,9 @@ checkFunCo _r afl afr _w arg_co res_co
   | not (ok argl_ty && ok argr_ty && ok resl_ty && ok resr_ty)
   = Just (hang (text "Bad arg or res types") 2 pp_inputs)
 
-  | afl == computed_afl
-  , afr == computed_afr
+  | funTyShape afl == computed_afl
+  , funTyShape afr == computed_afr
+  , funTyTermMode afl == funTyTermMode afr
   = Nothing
   | otherwise
   = Just (vcat [ text "afl (provided,computed):" <+> ppr afl <+> ppr computed_afl
