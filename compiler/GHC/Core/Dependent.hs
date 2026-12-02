@@ -403,7 +403,7 @@ dictionaryOperandForm children = NativeScan $ \s ->
       CheckScopedDictionaryCore -> runNativeScan children s
       _ -> runNativeScan (gentleForm children) s
 
--- | Check a scoped dictionary binder or selector form.
+-- | Check a scoped dictionary binder or selector application.
 scopedDictionaryForm :: NativeScan -> NativeScan
 scopedDictionaryForm children = NativeScan $ \s ->
     case scanPurpose s of
