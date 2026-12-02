@@ -843,7 +843,7 @@ cvtRetainedGadtArgs type_data args result = do
 
     suffix [] = cvtGadtType result
     suffix (GadtIndexArg name domain : rest) =
-      cvtRetainedBinder TH.BndrReq name domain (suffix rest)
+      cvtRetainedBinder Nothing name (PromotedT TH.manyName) domain (suffix rest)
     suffix (GadtInvisibleArgs ma tvs@(_ : _) : rest) = do
       tele <- mkHsForAllInvisTele noAnn <$> cvtTvs tvs
       forall_group ma tele rest
@@ -2008,9 +2008,9 @@ cvtTypeKindOnGadtSpine in_gadt typeOrKind ty
                        then L loc' (HsForAllTy noExtField tele ty')
                        else mkHsForAllTy loc' tele ty' }
 
-           ForEachT vis nm domain ty
+           ForEachT specificity nm mult domain ty
              | null tys'
-             -> cvtRetainedBinder vis nm domain (cvt_body ty)
+             -> cvtRetainedBinder specificity nm mult domain (cvt_body ty)
 
            CaseT scrutinee rows -> do
              scrutinee' <- cvtTypeKind typeOrKind scrutinee
@@ -2141,18 +2141,26 @@ cvtTypeKindOnGadtSpine in_gadt typeOrKind ty
            _ -> failWith (MalformedType typeOrKind ty)
     }
 
--- | The runtime name scopes over the continuation after its domain.
-cvtRetainedBinder :: TH.BndrVis -> TH.Name -> TH.Type -> CvtM (LHsType GhcPs)
+-- | The runtime name scopes over the continuation after its multiplicity and domain.
+cvtRetainedBinder :: Maybe TH.Specificity -> TH.Name -> TH.Type -> TH.Type -> CvtM (LHsType GhcPs)
                   -> CvtM (LHsType GhcPs)
-cvtRetainedBinder vis nm domain body = do
+cvtRetainedBinder specificity nm mult domain body = do
   nm' <- vNameN nm
+  mult' <- cvtKind mult
   domain' <- cvtType domain
   body' <- withRetainedIndex nm (unLoc nm') body
-  binder <- returnLA $
-    HsTvb noAnn () (HsBndrVar noExtField nm') (HsBndrKind noExtField domain')
-  let delimiter = case vis of
-        TH.BndrReq   -> Left noEpUniTok
-        TH.BndrInvis -> Right noEpTok
+  loc <- noAnnSrcSpan <$> getL
+  let mods = case mult' of
+        L _ (HsTyVar _ _ (L _ (rdrNameExactName_maybe -> Just n)))
+          | n == manyDataConName -> []
+        _ -> [L loc (HsModifier noAnn mult')]
+      spec = maybe Hs.SpecifiedSpec cvtFlag specificity
+      binder = L loc $
+        mkHsForEachBndr (EpColon noAnn) loc noAnn spec (HsBndrVar noExtField nm') mods
+          (HsBndrKind noExtField domain')
+      delimiter = case specificity of
+        Nothing -> Left noEpUniTok
+        Just _  -> Right noEpTok
   returnLA (HsForEachTy (noEpTok, delimiter) [binder] body')
 
 hsTypeToArrow :: LHsType GhcPs -> HsModifiedFunArr GhcPs

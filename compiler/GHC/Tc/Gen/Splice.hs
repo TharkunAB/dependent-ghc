@@ -2652,7 +2652,7 @@ reifyTeleSuffix ma subst = go
       = noTH RetainedFunctionType (mkDepFunTy index result)
       | otherwise = do
       domain <- reifyTypeInScope scope ty
-      TH.ForEachT TH.BndrReq (reifyName index) domain
+      TH.ForEachT Nothing (reifyName index) (TH.PromotedT TH.manyName) domain
         <$> go (extendNameSet scope (getName index)) (n + 1) tele bs fs result
     go scope n tele (Nothing : bs) (Scaled mult ty : fs) result = do
       mult' <- reifyTypeInScope scope mult
@@ -3016,19 +3016,16 @@ reifyTypeInScopeWith _ _ ty@ClassAppTy{} = noTH RetainedRuntimeIndex ty
 reifyTypeInScopeWith _ scope ty@(TermVarTy v)
   | getName v `elemNameSet` scope = pure (TH.IndexVarT (reifyName v))
   | otherwise                    = noTH RetainedRuntimeIndex ty
--- TH.ForEachT has no multiplicity or inferred-specificity fields, so reject
--- binders that carry a non-Many multiplicity or inferred specificity.
-reifyTypeInScopeWith mode scope ty@(DepFunTy vis v body)
-  | not (isManyTy (idMult v)) || isInferredDepFunFlag vis || isInferredRetainedBinder v
-  = noTH RetainedFunctionType ty
-  | otherwise
-  = do { domain' <- reifyTypeInScopeWith (reifyModeArg mode) scope (idType v)
+reifyTypeInScopeWith mode scope (DepFunTy vis v body)
+  = do { mult'   <- reifyKindInScope scope (idMult v)
+       ; domain' <- reifyTypeInScopeWith (reifyModeArg mode) scope (idType v)
        ; body' <- reifyTypeInScopeWith mode (extendNameSet scope (getName v)) body
-       ; pure (TH.ForEachT visibility (reifyName v) domain' body') }
+       ; pure (TH.ForEachT specificity (reifyName v) mult' domain' body') }
   where
-    visibility = case vis of
-      DepFunVisible   -> TH.BndrReq
-      DepFunInvisible -> TH.BndrInvis
+    specificity
+      | DepFunVisible <- vis = Nothing
+      | isInferredDepFunFlag vis || isInferredRetainedBinder v = Just TH.InferredSpec
+      | otherwise = Just TH.SpecifiedSpec
 reifyTypeInScopeWith _ _ ty@ExistsTy{} = noTH FirstClassExistential ty
 reifyTypeInScopeWith mode scope ty0@(ForAllTy ma (Bndr tv argf) body)
   | not (reifyModePreservesExplicit mode)

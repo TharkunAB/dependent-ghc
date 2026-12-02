@@ -811,9 +811,21 @@ forallT tvars ctxt ty = do
 forallVisT :: Quote m => [m (TyVarBndr ())] -> m Type -> m Type
 forallVisT tvars ty = ForallVisT <$> sequenceA tvars <*> ty
 
--- | Construct a retained function type.
+-- | Construct an unrestricted retained function type. An invisible binder
+-- has specified specificity.
 forEachT :: Quote m => BndrVis -> Name -> m Type -> m Type -> m Type
-forEachT vis name domain body = ForEachT vis name <$> domain <*> body
+forEachT vis name = forEachWithT specificity name (pure (PromotedT manyName))
+  where
+    specificity = case vis of
+      BndrReq   -> Nothing
+      BndrInvis -> Just SpecifiedSpec
+
+-- | Construct a retained function type with explicit multiplicity. Use
+-- 'Nothing' for a required binder or give the specificity of an invisible
+-- binder. The type arguments give the multiplicity, domain, and result.
+forEachWithT :: Quote m => Maybe Specificity -> Name -> m Type -> m Type -> m Type -> m Type
+forEachWithT specificity name mult domain body =
+  ForEachT specificity name <$> mult <*> domain <*> body
 
 -- | Refer to a retained term variable in a type.
 indexVarT :: Quote m => Name -> m Type

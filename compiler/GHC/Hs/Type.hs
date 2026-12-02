@@ -85,6 +85,7 @@ module GHC.Hs.Type (
         splitHsFunType, hsTyGetAppHead_maybe,
         mkHsOpTy, mkHsAppTy, mkHsAppTys, mkHsAppKindTy,
         ignoreParens, isOpenTypeOperandWith, hsHasForEachTy, hsForEachVisibility, hsSigWcType, hsPatSigType,
+        mkHsForEachBndr,
         hsTypeHasNoAnonWildcards, hsTyVarBndrHasNoAnonWildcards,
         hsTyKindSig,
         setHsTyVarBndrFlag, hsTyVarBndrFlag, updateHsTyVarBndrFlag,
@@ -1097,6 +1098,27 @@ hsHasForEachTy _ = False
 hsForEachVisibility :: XForEachTy (GhcPass p) -> DepFunTyFlag
 hsForEachVisibility (_, Left {}) = DepFunVisible
 hsForEachVisibility (_, Right {}) = DepFunInvisible
+
+-- | Construct a retained binder with its specificity and multiplicity.
+-- See Note [Multiplicity annotations on retained foreach binders] in GHC.Rename.HsType.
+mkHsForEachBndr :: XHsStandardArr (GhcPass p) -> SrcSpanAnnA -> AnnTyVarBndr -> Specificity
+                -> HsBndrVar (GhcPass p) -> [LHsModifier (GhcPass p)]
+                -> HsBndrKind (GhcPass p) -> HsTyVarBndr () (GhcPass p)
+mkHsForEachBndr _ _ ann SpecifiedSpec var [] kind = HsTvb ann () var kind
+mkHsForEachBndr _ _ ann InferredSpec var [] kind =
+  HsTvb (ann { atv_tv = forEachBndrTag 1 }) () var kind
+mkHsForEachBndr sep loc ann spec var mods kind =
+  HsTvb (ann { atv_tv = forEachBndrTag tag }) () var (HsBndrKind noExtField payload)
+  where
+    unit_ty = noLocA (HsTupleTy noAnn HsBoxedOrConstraintTuple [])
+    arr = HsModifiedFunArr noExtField mods (HsStandardArr sep)
+    (tag, domain) = case kind of
+      HsBndrKind _ ty -> (if spec == InferredSpec then 3 else 2, ty)
+      HsBndrNoKind _  -> (if spec == InferredSpec then 5 else 4, unit_ty)
+    payload = L loc (HsFunTy noExtField arr domain unit_ty)
+
+forEachBndrTag :: Int -> EpToken "'"
+forEachBndrTag tag = EpTok (EpaDelta noSrcSpan (SameLine tag) [])
 
 -- | Check anonymous-wildcard absence throughout a renamed type.
 -- See Note [Anonymous wildcards in complete types].

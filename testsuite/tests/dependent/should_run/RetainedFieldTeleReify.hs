@@ -23,7 +23,7 @@ $(do
             rename (ForallT bs ctx t) = ForallT bs (map rename ctx) (rename t)
             rename (ForallVisT bs t) = ForallVisT bs (rename t)
             rename (ForallMatchT m t) = ForallMatchT m (rename t)
-            rename (ForEachT v n k t) = ForEachT v n k (rename t)
+            rename (ForEachT spec n mult k t) = ForEachT spec n mult k (rename t)
             rename ty = ty
             go (ForallMatchC m c) = ForallMatchC m <$> go c
             go (ForallC bs ctx c) = ForallC bs ctx <$> go c

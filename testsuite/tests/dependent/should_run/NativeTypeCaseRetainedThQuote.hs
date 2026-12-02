@@ -15,7 +15,7 @@ fromReify :: $(do
   ty <- reifyType 'shadowed
   let scoped (ForallMatchT _ body) = scoped body
       scoped (ForallT [KindedTV erased _ _] []
-        (AppT (AppT arrow arg) (ForEachT BndrReq runtime _ (AppT _ (IndexVarT used))))) =
+        (AppT (AppT arrow arg) (ForEachT Nothing runtime _ _ (AppT _ (IndexVarT used))))) =
           ordinaryArrow arrow && erased /= runtime && runtime == used && usesErased erased arg
       scoped _ = False
       ordinaryArrow ArrowT = True

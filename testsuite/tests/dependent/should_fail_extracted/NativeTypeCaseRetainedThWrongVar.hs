@@ -5,7 +5,7 @@ import Language.Haskell.TH
 import NativeRetainedTH (Select)
 
 wrongVar :: $(do b <- newName "b"
-                 pure (ForEachT BndrReq b (ConT ''Bool) (AppT (ConT ''Select) (VarT b))))
+                 forEachT BndrReq b (pure (ConT ''Bool)) (pure (AppT (ConT ''Select) (VarT b))))
 wrongVar = undefined
 
 wrongIdxAst :: foreach (flag :: Bool) ->

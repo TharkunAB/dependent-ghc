@@ -287,7 +287,7 @@ infixPatSynName  = mkVarOcc "infixPatSyn"
 recordPatSynName = mkVarOcc "recordPatSyn"
 
 -- data Type = ...
-forallTName, forallVisTName, forallMatchTName, forEachTName, indexVarTName,
+forallTName, forallVisTName, forallMatchTName, forEachWithTName, indexVarTName,
     varTName, conTName, infixTName, tupleTName,
     unboxedTupleTName, unboxedSumTName, arrowTName, mulArrowTName, listTName,
     appTName, appKindTName, sigTName, equalityTName, litTName, promotedTName,
@@ -296,7 +296,7 @@ forallTName, forallVisTName, forallMatchTName, forEachTName, indexVarTName,
 forallTName         = mkVarOcc "forallT"
 forallVisTName      = mkVarOcc "forallVisT"
 forallMatchTName    = mkVarOcc "forallMatchT"
-forEachTName        = mkVarOcc "forEachT"
+forEachWithTName    = mkVarOcc "forEachWithT"
 indexVarTName       = mkVarOcc "indexVarT"
 caseTName           = mkVarOcc "caseT"
 letTName            = mkVarOcc "letT"
@@ -343,9 +343,10 @@ plainBndrTVName  = mkVarOcc "plainBndrTV"
 kindedBndrTVName = mkVarOcc "kindedBndrTV"
 
 -- data Specificity = ...
-specifiedSpecName, inferredSpecName :: KnownOcc
+specifiedSpecName, inferredSpecName, specificityTyConOcc :: KnownOcc
 specifiedSpecName = mkVarOcc "specifiedSpec"
 inferredSpecName  = mkVarOcc "inferredSpec"
+specificityTyConOcc = mkTcOcc "Specificity"
 
 -- data BndrVis = ...
 bndrReqName, bndrInvisName :: KnownOcc
