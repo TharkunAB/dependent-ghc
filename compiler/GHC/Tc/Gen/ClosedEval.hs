@@ -41,8 +41,8 @@ import GHC.Tc.Gen.OpenTypeEval (readOpenDefinition, readOpenMethodWorker)
 import GHC.Tc.Gen.SourceTable
   ( captureSourceMethodProof, closedSourceProofArgs, coreRuleTrustedOrVerified
   , currentImportedId, desugarLocalDefsForRuleCheck, isImportedTableWithoutEquations
-  , sourceRuleOwners, unfoldingTemplateOrDFun, unloadedSourceRuleHeads
-  , unverifiedLocalRuleOwners, visibleSourceMethodRules )
+  , readCachedTypeEvalBodies, sourceRuleOwners, unfoldingTemplateOrDFun
+  , unloadedSourceRuleHeads, unverifiedLocalRuleOwners, visibleSourceMethodRules )
 import GHC.Tc.Solver (simplifyTopNoDefaulting)
 import GHC.Tc.Types.Constraint (WantedConstraints)
 import GHC.Tc.Types.Evidence (EvBind, TcEvBinds(..))
@@ -82,9 +82,7 @@ import GHC.Builtin.WiredIn.Types
 
 import GHC.HsToCore.Expr (dsLExpr)
 import GHC.HsToCore.Monad (initDsTc)
-import GHC.Iface.Binary (getWithUserData)
 import GHC.Iface.Env (lookupOrig)
-import GHC.Iface.Ext.Fields (readFieldWith, typeEvalBodiesField)
 import GHC.Iface.Load (loadInterfaceForName, loadModuleInterface)
 import GHC.Iface.Syntax
   ( IfaceDecl(..), IfaceIdDetails(..), IfaceInfoItem(..), IfaceTypeEvalBodies(..)
@@ -98,7 +96,7 @@ import GHC.Unit.Home (isHomeModule)
 import GHC.Unit.Module (Module, isInteractiveModule, moduleUnit)
 import GHC.Unit.Module.Deps (dep_trusted_pkgs, imp_mods)
 import GHC.Unit.Module.Imported (imv_is_safe, importedByUser)
-import GHC.Unit.Module.ModIface (ModIface, mi_decls, mi_deps, mi_ext_fields, mi_hsc_src, mi_trust, mi_trust_pkg)
+import GHC.Unit.Module.ModIface (ModIface, mi_decls, mi_deps, mi_hsc_src, mi_trust, mi_trust_pkg)
 import GHC.Unit.State (isUnitIdTrusted, isUnitTrusted)
 import GHC.Unit.Types (moduleUnitId)
 
@@ -1024,34 +1022,43 @@ tcPrepareClosedResult name result_kind = do
                     "or ordinary boxed datatypes with supported fields and imported constructors.")
   interp <- checkClosedTypeEvalStage hsc_env name
   failIfErrsM
-  render <- closedCallRenderer name shape
-  ret_id <- lookupOrig gHC_INTERNAL_BASE returnIOIdOcc >>= tcLookupId
-  io_tc <- lookupOrig gHC_TYPES (mkTcOcc "IO") >>= tcLookupTyCon
-  let ret = mkCoreApp (Core.Var ret_id) (Core.Type stringTy)
-      io_string = mkTyConApp io_tc [stringTy]
-  unless (exprType ret `tcEqType` mkVisFunTyManyU stringTy io_string) $
-    bad "Unexpected type for the interpreter response."
   loc <- getSrcSpanM
   return $ \call -> setSrcSpan loc $ do
     failIfErrsM
     unless (exprType call `tcEqType` result_kind) $
       bad "The runtime expression does not have the checked result type."
-    checkClosedCallRules name loc call
-    let response = render call
-    unless (exprType response `tcEqType` stringTy) $
-      bad "Unexpected type for the interpreter response."
     gbl_env <- getGblEnv
-    let full_expr0 = mkCoreApp ret response
-        (local_bco_names, local_bco_binds, full_expr) =
-          rewriteSameModuleClosedExpr (tcg_local_open_defs gbl_env) full_expr0
-        local_bco_key = map (idName . fst) local_bco_binds
-    unless (null local_bco_names) $
-      updTcRef (tcg_source_check gbl_env) (\s -> s { scs_evaluated_uses = extendNameSetList (scs_evaluated_uses s) local_bco_names })
+    let cache_key = (length (nonDetNameEnvElts (tcg_local_open_defs gbl_env)), length (tcg_rules gbl_env))
     -- See Note [ClosedEval ground-call memoization].
-    cached <- lookupClosedEvalCache gbl_env local_bco_key call
-    rendered <- case cached of
-      Just prev_rendered -> pure prev_rendered
+    cached <- lookupClosedEvalCache gbl_env cache_key call
+    case cached of
+      Just (cached_ty, proof_deps, reach_names, local_bco_names) -> do
+        rewriting <- goptM Opt_EnableRewriteRules
+        unless (null local_bco_names) $
+          updTcRef (tcg_source_check gbl_env) $ \s ->
+            s { scs_evaluated_uses = extendNameSetList (scs_evaluated_uses s) local_bco_names }
+        _ <- recordClosedCallProof name loc proof_deps
+        when (rewriting && not (null reach_names)) $
+          updTcRef (tcg_source_check gbl_env) $ \s ->
+            s { scs_closed_reach = (loc, mkNameSet reach_names) : scs_closed_reach s }
+        return cached_ty
       Nothing -> do
+        (proof_deps, reach_names) <- checkClosedCallRules name loc call
+        render <- closedCallRenderer name shape
+        ret_id <- lookupOrig gHC_INTERNAL_BASE returnIOIdOcc >>= tcLookupId
+        io_tc <- lookupOrig gHC_TYPES (mkTcOcc "IO") >>= tcLookupTyCon
+        let ret = mkCoreApp (Core.Var ret_id) (Core.Type stringTy)
+            io_string = mkTyConApp io_tc [stringTy]
+        unless (exprType ret `tcEqType` mkVisFunTyManyU stringTy io_string) $
+          bad "Unexpected type for the interpreter response."
+        let response = render call
+        unless (exprType response `tcEqType` stringTy) $
+          bad "Unexpected type for the interpreter response."
+        let full_expr0 = mkCoreApp ret response
+            (local_bco_names, local_bco_binds, full_expr) =
+              rewriteSameModuleClosedExpr (tcg_local_open_defs gbl_env) full_expr0
+        unless (null local_bco_names) $
+          updTcRef (tcg_source_check gbl_env) (\s -> s { scs_evaluated_uses = extendNameSetList (scs_evaluated_uses s) local_bco_names })
         let local_alg_tcs = [tc | tc <- tcg_tcs gbl_env, isAlgTyCon tc]
             needs_local_itbls =
               not (null local_bco_binds) ||
@@ -1075,19 +1082,18 @@ tcPrepareClosedResult name result_kind = do
         (value, links, packages) <- either (bad . displayException) pure compiled
         recordThNeededRuntimeDeps links packages
         outcome <- tryAllM $ liftIO $ evalStringTimeout 10000000 interp value
-        case outcome of
+        rendered <- case outcome of
           Left exn | Just async <- (fromException exn :: Maybe SomeAsyncException) ->
             liftIO $ throwIO async
           Left exn -> bad (displayException exn)
           Right Nothing -> bad "Compile-time evaluation exceeded the time limit."
           Right (Just out) -> pure out
-    platform <- targetPlatform <$> getDynFlags
-    case decodeClosedCallResult platform shape rendered of
-      Just ty | typeKind ty `tcEqType` result_kind -> do
-        when (isNothing cached) $
-          insertClosedEvalCache gbl_env local_bco_key call rendered
-        return ty
-      _ -> bad "The value returned by the interpreter does not match the checked result type."
+        platform <- targetPlatform <$> getDynFlags
+        case decodeClosedCallResult platform shape rendered of
+          Just ty | typeKind ty `tcEqType` result_kind -> do
+            insertClosedEvalCache gbl_env cache_key call (ty, proof_deps, reach_names, local_bco_names)
+            return ty
+          _ -> bad "The value returned by the interpreter does not match the checked result type."
   where
     bad :: String -> TcM a
     bad = failWithTc . TcRnClosedTypeEval name
@@ -1096,26 +1102,27 @@ tcPrepareClosedResult name result_kind = do
       scs <- readTcRef (tcg_source_check gbl_env)
       pure (Map.lookup key (scs_closed_eval_cache scs) >>= (`lookupCoreMap` call_expr))
 
-    insertClosedEvalCache gbl_env key call_expr rendered_val =
+    insertClosedEvalCache gbl_env key call_expr entry =
       updTcRef (tcg_source_check gbl_env) $ \s ->
         let inner  = Map.findWithDefault emptyCoreMap key (scs_closed_eval_cache s)
-            inner' = extendCoreMap inner call_expr rendered_val
+            inner' = extendCoreMap inner call_expr entry
         in s { scs_closed_eval_cache = Map.insert key inner' (scs_closed_eval_cache s) }
 
 {- Note [ClosedEval ground-call memoization]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 Repeated ground closed-call applications (for example, evaluating 'fib 15'
 across multiple type signatures, constraints, or solver iterations within the
-same module) previously re-ran 'hscLoadSameModuleClosedBcos',
-'hscCompileCoreExpr', and 'evalString' on every occurrence.
+same module) previously re-ran 'checkClosedCallRules', 'closedCallRenderer',
+'hscLoadSameModuleClosedBcos', 'hscCompileCoreExpr', 'evalString', and
+'decodeClosedCallResult' on every occurrence.
 
-'scs_closed_eval_cache' in 'SourceCheckState' memoizes the rendered string
-output per module, keyed by @(map (idName . fst) local_bco_binds, call)@
-using 'CoreMap' (which handles alpha-equivalence of Core expressions, types,
-coercions, and literals). The cache lookup happens only after
-'checkClosedCallRules', method-proof recording, and 'scs_evaluated_uses'
-updates have run, so all dependency and rewrite-rule checks execute identically
-on cache hits and misses.
+'scs_closed_eval_cache' in 'SourceCheckState' memoizes the decoded result
+type together with its rule-proof dependencies, reached names, and same-module
+local BCO names per module, keyed by @(sizeNameEnv local_open_defs, length
+tcg_rules)@ and the call 'CoreExpr' via 'CoreMap'. Cache hits replay
+'recordClosedCallProof', 'scs_closed_reach', and 'scs_evaluated_uses' for the
+new call site without re-running rule traversal, rendering, compilation, or
+bytecode execution.
 
 Entries are inserted only after 'evalString' and 'decodeClosedCallResult' both
 succeed, so failing or timed-out evaluations are never cached and in-flight
@@ -1187,7 +1194,7 @@ unfolding, including those of the boot packages.
 
 -- | Refuse a closed call when an untrusted rewrite rule can change its result.
 -- See Note [Rewrite rules and closed calls].
-checkClosedCallRules :: Name -> SrcSpan -> Core.CoreExpr -> TcM ()
+checkClosedCallRules :: Name -> SrcSpan -> Core.CoreExpr -> TcM ([SourceProofRule], [Name])
 checkClosedCallRules name loc call = do
   rewriting <- goptM Opt_EnableRewriteRules
   env <- getGblEnv
@@ -1231,8 +1238,10 @@ checkClosedCallRules name loc call = do
   -- The source-proof check covers the other functions of an occurrence.
   let own_check | in_signature = reached
                 | otherwise = filter from_boot reached
+      own_names = map idName own_check
   when rewriting $ updTcRef (tcg_source_check env) $ \s ->
-    s { scs_closed_reach = (loc, mkNameSet (map idName own_check)) : scs_closed_reach s }
+    s { scs_closed_reach = (loc, mkNameSet own_names) : scs_closed_reach s }
+  pure (deps, own_names)
 
 -- | Record the functions that a closed call reaches as source-proof
 -- dependencies: on the signature that GHC checks, or as an occurrence.
@@ -1802,8 +1811,8 @@ tcPreflightClosedCall name = do
 -- export, or an imported dictionary function whose method workers include a
 -- withheld body.
 -- See Note [Exporting function bodies] in GHC.Tc.Gen.SourceTable.
-withheldImportedBody :: HscEnv -> Module -> ModIface -> Name -> TcM Bool
-withheldImportedBody hsc_env this_mod iface0 name0 = go emptyNameSet (Just iface0) name0
+withheldImportedBody :: Module -> ModIface -> Name -> TcM Bool
+withheldImportedBody this_mod iface0 name0 = go emptyNameSet (Just iface0) name0
   where
     iface_withholds_any iface = any is_withheld_decl (mi_decls iface)
     is_withheld_decl (_, IfaceId { ifIdDetails = dets }) = case dets of
@@ -1842,8 +1851,7 @@ withheldImportedBody hsc_env this_mod iface0 name0 = go emptyNameSet (Just iface
                     Just workers -> anyM (go seen' Nothing) workers
                     Nothing -> case mb_iface of
                       Just iface | iface_withholds_any iface -> do
-                        mb_teb <- liftIO $ readFieldWith typeEvalBodiesField
-                                             (getWithUserData (hsc_NC hsc_env)) (mi_ext_fields iface)
+                        mb_teb <- readCachedTypeEvalBodies iface
                         case mb_teb >>= lookup (getOccName name) . iteb_dfuns of
                           Just pairs -> anyM (go seen' Nothing . snd) pairs
                           Nothing -> case mb_teb >>= lookup (getOccName name) . iteb_bodies of
@@ -1871,7 +1879,7 @@ checkClosedTypeEvalStage hsc_env name = do
       when (isHsBootOrSig (mi_hsc_src iface)) $
         reject "The defining interface is a boot file or a module signature and provides no executable definition."
       -- See Note [Exporting function bodies] in GHC.Tc.Gen.SourceTable
-      withheld <- withheldImportedBody hsc_env (tcg_semantic_mod gbl_env) iface name
+      withheld <- withheldImportedBody (tcg_semantic_mod gbl_env) iface name
       when withheld $
         reject "The defining module exports this function without its body. Export it as an item f (..) to evaluate it in a type."
       case nameModule_maybe name of
