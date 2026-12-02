@@ -6,6 +6,12 @@ NativeIndexedConsProofBad.hs:12:21: error: [GHC-05617]
                               a -> P.Vec a n -> P.Vec a (P.S n),
                  in a case alternative
         at NativeIndexedConsProofBad.hs:12:5-16
+      or from: input ~ P.VCons _ xs
+        bound by a pattern with constructor:
+                   P.VCons :: forall a (n :: P.Nat).
+                              a -> P.Vec a n -> P.Vec a (P.S n),
+                 in a case alternative
+        at NativeIndexedConsProofBad.hs:12:15-16
       Expected: Seen (P.VCons _ xs1)
         Actual: Seen (P.VCons False xs1)
     • In the expression: seenCons False xs
@@ -23,6 +29,12 @@ NativeIndexedConsProofBad.hs:17:37: error: [GHC-05617]
                               a -> P.Vec a n -> P.Vec a (P.S n),
                  in a case alternative
         at NativeIndexedConsProofBad.hs:17:5-16
+      or from: left ~ P.VCons x xs
+        bound by a pattern with constructor:
+                   P.VCons :: forall a (n :: P.Nat).
+                              a -> P.Vec a n -> P.Vec a (P.S n),
+                 in a case alternative
+        at NativeIndexedConsProofBad.hs:17:15-16
       Expected: Seen right
         Actual: Seen (P.VCons x xs)
     • In the expression: seenCons x xs

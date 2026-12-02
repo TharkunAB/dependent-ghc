@@ -11,6 +11,12 @@ NativeCertifiedSplitReject.hs:19:47: error: [GHC-05617]
                               a -> P.Vec a n -> P.Vec a (P.S n),
                  in a case alternative
         at NativeCertifiedSplitReject.hs:16:25-36
+      or from: retained_case ~ P.VCons x xs2
+        bound by a pattern with constructor:
+                   P.VCons :: forall a (n :: P.Nat).
+                              a -> P.Vec a n -> P.Vec a (P.S n),
+                 in a case alternative
+        at NativeCertifiedSplitReject.hs:16:35-36
       Expected: P.appendVec (P.VCons x left) right :~: P.VCons x xs2
         Actual: P.VCons x xs2 :~: P.VCons x xs2
     • In the second argument of ‘Pair’, namely ‘Refl’

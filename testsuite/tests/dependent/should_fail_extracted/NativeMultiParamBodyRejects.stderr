@@ -16,25 +16,28 @@ NativeMultiParamBodyRejects.hs:13:16: error: [GHC-83605]
 
 NativeMultiParamBodyRejects.hs:18:15: error: [GHC-83865]
     • Couldn't match type ‘False’ with ‘True’
-      Expected: NativeMultiParamMethodOpenEqProvider.$c== MZero MZero
+      Expected: NativeMultiParamMethodOpenEqProvider.$fEqMyNat_$c==
+                  MZero MZero
                 :~: False
         Actual: False :~: False
     • In the expression: Refl
       In an equation for ‘badEq’: badEq MZero = Refl
 
 NativeMultiParamBodyRejects.hs:19:19: error: [GHC-05617]
-    • Could not deduce ‘NativeMultiParamMethodOpenEqProvider.$c== _ _
+    • Could not deduce ‘NativeMultiParamMethodOpenEqProvider.$fEqMyNat_$c==
+                          _ _
                         ~ False’
       from the context: n ~ MSucc _
         bound by a pattern with constructor: MSucc :: MyNat -> MyNat,
                  in an equation for ‘badEq’
         at NativeMultiParamBodyRejects.hs:19:1-22
-      Expected: NativeMultiParamMethodOpenEqProvider.$c==
+      Expected: NativeMultiParamMethodOpenEqProvider.$fEqMyNat_$c==
                   (MSucc _) (MSucc _)
                 :~: False
-        Actual: NativeMultiParamMethodOpenEqProvider.$c==
+        Actual: NativeMultiParamMethodOpenEqProvider.$fEqMyNat_$c==
                   (MSucc _) (MSucc _)
-                :~: NativeMultiParamMethodOpenEqProvider.$c== (MSucc _) (MSucc _)
+                :~: NativeMultiParamMethodOpenEqProvider.$fEqMyNat_$c==
+                      (MSucc _) (MSucc _)
     • In the expression: Refl
       In an equation for ‘badEq’: badEq (MSucc _) = Refl
 

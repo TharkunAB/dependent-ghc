@@ -67,8 +67,12 @@ NativeRetainedPackageDepBad.hs:37:19: error: [GHC-83865]
                        -> foreach (ys :: Vec a n) -> xs :~: ys
           (bound at NativeRetainedPackageDepBad.hs:37:1)
 
-NativeRetainedPackageDepBad.hs:42:20: error: [GHC-83865]
-    • Couldn't match type ‘ys1’ with ‘VNil’
+NativeRetainedPackageDepBad.hs:42:20: error: [GHC-05617]
+    • Could not deduce ‘ys1 ~ VNil’
+      from the context: xs ~ VNil
+        bound by a pattern with constructor: VNil :: forall a. Vec a Z,
+                 in a case alternative
+        at NativeRetainedPackageDepBad.hs:42:5-8
       Expected: ys1 :~: VNil
         Actual: ys1 :~: ys1
     • In the expression: Refl
