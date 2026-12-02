@@ -1075,7 +1075,7 @@ tcExpr expr@(HsCase ctxt scrut matches) res_ty
                 else case unLoc (stripParensLHsExpr scrut') of
                   HsVar _ (L _ index)
                     | not dependent || isNativeIndexId index || isStrictRetainedRecordId index ->
-                    tcRetainedCase dependent index matches expected
+                    tcRetainedCase dependent mult index matches expected
                   _ | dependent ->
                     do { mb_ty_case <- case unLoc (stripParensLHsExpr scrut') of
                            HsVar _ (L _ index) ->

@@ -942,14 +942,14 @@ noMotiveLexEnv :: MotiveLexEnv
 noMotiveLexEnv = (Nothing, [])
 
 data DepCaseSpec
-  = DepVarScrut  Bool Id
+  = DepVarScrut  Bool Mult Id
   | DepCallScrut Type Id [Type] Type (LHsExpr GhcTc)
 
 -- | Elaborate a checked dependent @case@ on a local variable through a shared
 -- motive telescope. See Note [Source retained case refinement].
-tcRetainedCase :: Bool -> Id -> MatchGroup GhcRn (LHsExpr GhcRn) -> ExpRhoType
+tcRetainedCase :: Bool -> Mult -> Id -> MatchGroup GhcRn (LHsExpr GhcRn) -> ExpRhoType
                -> TcM (Maybe (HsExpr GhcTc))
-tcRetainedCase dependent index = tcDependentCaseWithMotive (DepVarScrut dependent index)
+tcRetainedCase dependent scrut_mult index = tcDependentCaseWithMotive (DepVarScrut dependent scrut_mult index)
 
 -- | Elaborate a checked dependent @case@ on an opaque call through a strict
 -- alias and shared motive telescope. See Note [Source opaque call refinement].
@@ -991,7 +991,7 @@ tcDependentCaseWithMotiveNorm
 tcDependentCaseWithMotiveNorm _ _ (MG { mg_alts = L _ [] }) = pure Nothing
 tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L loc alternatives }) =
   case spec of
-    DepVarScrut dependent index -> do
+    DepVarScrut dependent scrut_mult index -> do
       -- See Note [Kind-dependent variables of a dependent case].
       let domain  = varType index
           kind_dependent = mentionsKindDependentTyVar index
@@ -1075,18 +1075,20 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
         then pure Nothing
         else setSrcSpanA loc $ do
           check_common_preconditions
+          let idx_mult = idMult index
+          tcEqMult (OccurrenceOf (idName index)) scrut_mult idx_mult
           -- Nested constructor patterns are checked in place.
           -- See Note [Nested retained constructor patterns].
           resolved_nms <- if dependent then pure resolved_nms0 else lookup_case_names
-          constructors <- resolve_case_rows domain (not application) True
-          motive_idx   <- newSysLocalId (occNameFS (getOccName index)) ManyTy domain
+          constructors <- resolve_case_rows (Scaled idx_mult domain) (not application) True
+          motive_idx   <- newSysLocalId (occNameFS (getOccName index)) idx_mult domain
           let in_scope = mkInScopeSetList
                 (motive_idx : tyCoVarsOfTypesList (result_ty : map varType (index : givens ++ captures)))
               subst0   = Subst.mkIdSubst in_scope (unitVarEnv index (Var motive_idx))
               used_as_idx v = any (anyFreeVarsOfType (== v)) (result_ty : map varType (captures ++ givens))
               bind_cap scope v = do
                 nm <- newSysName (nameOccName (idName v))
-                let sh = mkLocalId nm ManyTy (Subst.substTy scope (varType v))
+                let sh = mkLocalId nm (idMult v) (Subst.substTy scope (varType v))
                 pure (extendIdSubstWithClone scope v sh, sh)
           (cap_subst, shared) <- mapAccumLM bind_cap subst0 captures
           let generalize = Subst.substTy cap_subst
@@ -1103,7 +1105,8 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
               lex_env      = ( Just (aliases_of index, motive_idx)
                              , [(aliases_of c, sh_nm) | (c, sh_nm) <- zip captures shared_names] )
               matches'     = prepare_motive_alts Nothing application shared_names constructors
-              arg_tys      = map (mkCheckExpFunPatTy . Scaled ManyTy . varType) (motive_idx : shared ++ all_dicts)
+              arg_tys      = map (\v -> mkCheckExpFunPatTy (Scaled (idMult v) (varType v)))
+                                 (motive_idx : shared ++ all_dicts)
               cap_plan v b = if used_as_idx v then RetainedConIndex b else RetainedConValue
               plan         = RetainedConIndex motive_idx
                              : zipWith cap_plan captures shared
@@ -1112,7 +1115,7 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
                      tcRetainedConEntryWithEnv lex_env [] arg_tys plan
                        (mkCheckExpType (if kind_dependent result_ty then result_ty
                                         else generalize result_ty)) matches'
-          mapM_ (tcEmitBindingUsage . scaleUE ManyTy . singleUsageUE) captures
+          mapM_ (\v -> tcEmitBindingUsage (scaleUE (idMult v) (singleUsageUE v))) captures
           -- The checked alternatives keep their contexts. LamCases makes
           -- the pattern-match checker treat them as case alternatives.
           -- See Note [Refuting absurd foreach branches via GADT indices].
@@ -1167,7 +1170,7 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
         then pure Nothing
         else setSrcSpanA loc $ do
           check_common_preconditions
-          constructors <- resolve_case_rows domain False False
+          constructors <- resolve_case_rows (Scaled ManyTy domain) False False
           dflags <- getDynFlags
           unless (all (== Breakpoints) (ticks_passes (initTicksConfig dflags))
                   && not (sccProfilingEnabled dflags)) $
@@ -1249,7 +1252,7 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
       unless (isLiftedTypeKind (typeKind result_ty)) $
         failWithTc (TcRnRetainedQuantificationError (RetainedResultKind result_ty))
 
-    resolve_case_rows domain allow_fb allow_empty_dom = do
+    resolve_case_rows (Scaled r_mult domain) allow_fb allow_empty_dom = do
       let domain_cons = maybe [] (runtimeTyConDataCons . fst) (splitTyConApp_maybe (coreFullView domain))
           has_fb
             | allow_fb, not (null (init alternatives))
@@ -1261,7 +1264,7 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
             = setSrcSpanA mloc $ do
                 expanded <- expandRetainedPat pat
                 unless (is_simple_con_pat expanded) case_error
-                (dc, fs) <- tcRetainedCon domain expanded >>= maybe case_error pure
+                (dc, fs) <- tcRetainedConScaled (Scaled r_mult domain) expanded >>= maybe case_error pure
                 pure (dc, fs, grhssIsExhaustive grhss)
           resolve_alt (L mloc _) = setSrcSpanA mloc case_error
           is_simple_con_pat pat = case unLoc (retainedConPat pat) of
@@ -2276,7 +2279,7 @@ tcRetainedLaterMatches (column, index) invis_pat_tys pat_tys plan rhs_ty
       case drop source_column (filter isVisArgLPat pats) of
         pat : _ | isRetainedVarPat pat -> pure []
         pat : _ -> setSrcSpanA (getLoc pat) $
-          do { con <- tcRetainedCon (varType index) pat
+          do { con <- tcRetainedConScaled (Scaled (idMult index) (varType index)) pat
              ; case con of
                  Nothing -> failWithTc (TcRnRetainedQuantificationError RetainedLaterConstructorPattern)
                  Just row@(_, fields) -> do
@@ -2315,7 +2318,19 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
            else pure [(r, m, Nothing) | (r, m) <- written_rows]
        ; let all_rows = grouped_written ++ [(r, m, Just ([], [])) | (r, m) <- synthesized]
        ; (usages, checked) <- mapAndUnzipM
-           (\(row, m, ops) -> tcCollectingUsage (check_row strict ops row rt_plan_tys arg_tys result_ty m))
+           (\(row, m, ops) -> do
+              (ue, m') <- tcCollectingUsage (check_row strict ops row rt_plan_tys arg_tys result_ty m)
+              -- In a constructor branch, the scrutinee is already consumed by
+              -- pattern matching; a non-Many motive scrutinee must not also be
+              -- referenced directly via its lexical alias.
+              case mb_motive_alias of
+                Just (_, mid)
+                  | not (null row)
+                  , not (isManyTy (idMult mid))
+                  , MUsage _ <- lookupUE ue mid
+                  -> tcSubMult (OccurrenceOf (idName mid)) ManyTy (idMult mid)
+                _ -> pure ()
+              pure (ue, m'))
            all_rows
        ; tcEmitBindingUsage (supUEs usages)
        ; case (allow_empty && source_count == 0, [arg | (_, arg, _) <- rt_plan_tys], arg_tys) of
