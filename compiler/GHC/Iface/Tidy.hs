@@ -44,7 +44,7 @@ import GHC.Tc.Types
 import GHC.Tc.Utils.Env
 
 import GHC.Core
-import GHC.Core.Utils ( exprType )
+import GHC.Core.Utils ( exprType, applyTypeToArgs )
 import GHC.Core.DataCon ( dataConWorkId )
 import GHC.Core.Unfold
 import GHC.Core.FVs
@@ -60,7 +60,7 @@ import GHC.Core.Seq         ( seqBinds )
 import GHC.Core.Opt.Arity   ( exprArity, typeArity, exprBotStrictness_maybe )
 import GHC.Core.InstEnv
 import GHC.Core.Type
-import GHC.Core.TyCo.Rep ( Type(DepDictTy, DepFunTy, TyConApp) )
+import GHC.Core.TyCo.Rep ( Type(DepDictTy, DepFunTy, FunTy, TyConApp) )
 import GHC.Core.TyCon
 import GHC.Core.TyCo.Tidy
 import GHC.Core.Opt.OccurAnal ( occurAnalyseExpr )
@@ -1437,9 +1437,15 @@ tidyTopName mod name_cache maybe_ref occ_env id
 localiseNativeTopIndices :: NameCache -> CoreProgram -> IO CoreProgram
 localiseNativeTopIndices name_cache binds = mapM localise_bind binds
   where
+    -- Keep top_binders and candidate_top lazy so ordinary non-dependent modules
+    -- (where hasNativeDependentExprRhs is False on every binding) never build
+    -- them or run isNativeIndexId across all top-level binders.
     top_binders = mkVarSet (bindersOfBinds binds)
+    candidate_top = filterVarSet (\v -> isNativeIndexId v || isNativeIndexFunctionId v
+                                     || isNativeOpaqueValueId v || isNativeClassDictionaryId v)
+                                 top_binders
     top_tables = filterVarSet (\v -> isNonCoVarId v && isJust (sourceTableId_maybe v)
-                                 && isNativeIndexFunctionId v) top_binders
+                                 && isNativeIndexFunctionId v) candidate_top
 
     localise_bind (NonRec bndr rhs)
       = do { (bndr', rhs') <- localise_pair (bndr, rhs)
@@ -1458,6 +1464,7 @@ localiseNativeTopIndices name_cache binds = mapM localise_bind binds
 
     localise_expr bndr expr
       | not (hasNativeDependentExprRhs expr) = return expr
+      | disjointVarSet (exprFreeVars expr) candidate_top = return expr
       | null indices = return expr
       | otherwise
       = assertPpr (not (anyFreeVarsOfType (`elemVarSet` index_set) (idType bndr)))
@@ -1472,7 +1479,7 @@ localiseNativeTopIndices name_cache binds = mapM localise_bind binds
       where
         (operand_vars, protected_rhs) = protect_calls expr
         index_vars = operand_vars `unionVarSet` exprAnnotationFreeVars expr
-        indices = filter (\v -> v `elemVarSet` top_binders
+        indices = filter (\v -> v `elemVarSet` candidate_top
                             && (isNativeIndexId v || isNativeIndexFunctionId v
                                 || (v `elemVarSet` index_vars
                                     && (isNativeOpaqueValueId v || isNativeClassDictionaryId v))))
@@ -1482,26 +1489,40 @@ localiseNativeTopIndices name_cache binds = mapM localise_bind binds
     -- Core.Subst leaves the global reference intact. tidyVarOcc finds the
     -- final top-level binder by Unique. See Note [Local indices across Core Tidy].
     protect_calls :: CoreExpr -> (VarSet, CoreExpr)
-    protect_calls (App fun arg)
-      | DepDictTy{} <- coreFullView (exprType fun)
-      , Var dict <- arg
-      , isNativeClassDictionaryId dict
-      = App <$> protect_calls fun <*> (unitVarSet dict, arg)
-      | DepFunTy _ binder _ <- coreFullView (exprType fun)
-      , isNativeIndexFunctionId binder
-      , Just index@(TyConApp family _) <- nativeIndexFunctionArgIndex arg
-      , (Var callback, args) <- collectArgs arg
-      , Just owner <- lookupVarSet top_binders callback
-      , sourceTableId_maybe owner == Just family
-      = App <$> protect_calls fun
-            <*> (tyCoVarsOfType index, mkApps (Var (globaliseId owner)) args)
-      | DepFunTy{} <- coreFullView (exprType fun)
-      , Just index <- retainedArgIndex arg
-      = let arg' | not (isEmptyVarSet top_tables), Just{} <- nativeComputedIndex arg
-                 = protect_operand arg
-                 | otherwise = arg
-        in App <$> protect_calls fun <*> (tyCoVarsOfType index, arg')
-      | otherwise = App <$> protect_calls fun <*> protect_calls arg
+    protect_calls e@(App {}) =
+      let (head_e, args) = collectArgs e
+      in walk_spine (exprType head_e) (protect_calls head_e) args
+      where
+        walk_spine _ acc [] = acc
+        walk_spine ty acc (arg : rest) =
+          let (arg_res, next_ty) = case arg of
+                Type {}     -> (pure arg, applyTypeToArgs ty [arg])
+                Coercion {} -> (pure arg, applyTypeToArgs ty [arg])
+                _ -> case coreFullView ty of
+                  DepDictTy{}
+                    | Var dict <- arg
+                    , isNativeClassDictionaryId dict
+                    -> ((unitVarSet dict, arg), applyTypeToArgs ty [arg])
+                  DepFunTy _ binder _
+                    | isNativeIndexFunctionId binder
+                    , Just index@(TyConApp{}) <- nativeIndexFunctionArgIndex arg
+                    -> ((tyCoVarsOfType index, protect_callback arg), applyTypeToArgs ty [arg])
+                  DepFunTy{}
+                    | Just index <- retainedArgIndex arg
+                    -> let arg' | not (isEmptyVarSet top_tables), Just{} <- nativeComputedIndex arg
+                                = protect_operand arg
+                                | otherwise = arg
+                       in ((tyCoVarsOfType index, arg'), applyTypeToArgs ty [arg])
+                  FunTy _ _ _ _ res_ty
+                    -> (protect_calls arg, res_ty)
+                  _ -> (protect_calls arg, applyTypeToArgs ty [arg])
+              acc' = App <$> acc <*> arg_res
+          -- Do not force next_ty on the final argument: applyTypeToArgs is not
+          -- needed past the end of the spine and rejects non-indexable trailing
+          -- dependent arguments (such as scoped class-method calls).
+          in case rest of
+               [] -> acc'
+               _  -> walk_spine next_ty acc' rest
     protect_calls (Lam b body) = Lam b <$> protect_calls body
     protect_calls (Let bind body) = Let <$> protect_bind bind <*> protect_calls body
     protect_calls (Case scrut b ty alts)
@@ -1521,6 +1542,26 @@ localiseNativeTopIndices name_cache binds = mapM localise_bind binds
     protect_calls e = pure e
 
     protect_alt (Alt con bs rhs) = Alt con bs <$> protect_calls rhs
+
+    -- Protect top-level source-table owners inside a checked callback argument
+    -- (both the callback head and nested source-function or scalar arguments)
+    -- so alias substitution does not strip their SourceTableId.
+    protect_callback :: CoreExpr -> CoreExpr
+    protect_callback expr
+      | Just (TyConApp family _) <- nativeIndexFunctionArgIndex expr
+      , (Var callback, cb_args) <- collectArgs expr
+      = let head_expr = case lookupVarSet top_binders callback of
+              Just owner | sourceTableId_maybe owner == Just family -> Var (globaliseId owner)
+              _ -> Var callback
+        in mkApps head_expr (map protect_cb_arg cb_args)
+      | otherwise = expr
+      where
+        protect_cb_arg a@Type{}     = a
+        protect_cb_arg a@Coercion{} = a
+        protect_cb_arg a
+          | Just (TyConApp{}) <- nativeIndexFunctionArgIndex a = protect_callback a
+          | not (isEmptyVarSet top_tables), Just{} <- nativeComputedIndex a = protect_operand a
+          | otherwise = a
 
     protect_operand expr
       | (Var fun, args@(_ : _)) <- collectArgs expr
