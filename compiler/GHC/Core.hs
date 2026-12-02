@@ -2856,13 +2856,13 @@ nativeClassSelectorTys selector insts = do
 nativeClassSelectorIndex :: CoreExpr -> Maybe Type
 nativeClassSelectorIndex expr
   | (Var selector, all_args) <- collectArgs expr
-  , (ty_args@(_ : _), [dict_arg, Var arg]) <- span isTypeArg all_args
+  , (ty_args@(_ : _), [dict_arg, arg_expr]) <- span isTypeArg all_args
   , Just insts <- traverse (\case { Type ty -> Just ty; _ -> Nothing }) ty_args
-  , isNativeOpaqueValueId arg
   , Just (predicate, domain, result) <- nativeClassSelectorTys selector insts
-  , varType arg `eqType` domain
+  , Just arg_idx <- retainedArgIndex arg_expr
+  , typeKind arg_idx `eqType` domain
   , Just dict <- selector_dict predicate dict_arg
-  = Just (ClassAppTy selector insts (TermVarTy dict) (TermVarTy arg) result)
+  = Just (ClassAppTy selector insts (TermVarTy dict) arg_idx result)
   | otherwise = Nothing
   where
     selector_dict predicate (Var dict)

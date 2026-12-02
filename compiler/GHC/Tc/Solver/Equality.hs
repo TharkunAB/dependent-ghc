@@ -1008,11 +1008,13 @@ order. See Note [Prevent unification with type families] in GHC.Tc.Utils.Unify.
 isOpaqueIndexEquality :: Bool -> Type -> Type -> Bool
 isOpaqueIndexEquality allow_apart_opaque ty1 ty2 =
   opaque_app ty1 || opaque_app ty2 || case (ty1, ty2) of
-    (TermAppTy f _, ty) -> call_domain f ty
-    (ty, TermAppTy f _) -> call_domain f ty
-    (TermVarTy v, ty)   -> same_domain v ty
-    (ty, TermVarTy v)   -> same_domain v ty
-    _                   -> False
+    (TermAppTy f _, ty)           -> call_domain f ty
+    (ty, TermAppTy f _)           -> call_domain f ty
+    (ClassAppTy _ _ _ _ kind, ty) -> class_domain kind ty
+    (ty, ClassAppTy _ _ _ _ kind) -> class_domain kind ty
+    (TermVarTy v, ty)             -> same_domain v ty
+    (ty, TermVarTy v)             -> same_domain v ty
+    _                             -> False
   where
     opaque_app ty
       | Just (tc, args) <- tcSplitTyConApp_maybe ty
@@ -1029,6 +1031,9 @@ isOpaqueIndexEquality allow_apart_opaque ty1 ty2 =
       where
         domain = varType v
         kind   = typeKind ty
+    class_domain kind ty =
+      kind `eqType` typeKind ty
+      || (allow_apart_opaque && not (typesAreApart kind (typeKind ty)))
     call_domain f ty = case nativeIndexFunctionTys_maybe f of
       Just (_, result) -> typeKind ty `eqType` result
       Nothing          -> False

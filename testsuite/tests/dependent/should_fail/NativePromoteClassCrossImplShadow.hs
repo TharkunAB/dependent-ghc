@@ -31,6 +31,5 @@ acceptSub _ _ = 0
 
 bad :: BigWitness Bool -> Int
 bad w =
-  let v = mkScoped True ('a' :> VNil)
-  in case w of
-       MkBigWitness -> acceptSub True v
+  (\v -> case w of MkBigWitness -> acceptSub True v)
+    (mkScoped True ('a' :> VNil))

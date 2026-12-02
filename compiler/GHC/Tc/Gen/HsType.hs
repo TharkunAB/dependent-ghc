@@ -4975,19 +4975,21 @@ tcScopedClassInstArgs mode cls sel exp_ty_args operand_ty
                if null unsolved
                  then pure (Right insts0)
                  else do
+                   operand_ty' <- liftZonkM (zonkTcType operand_ty)
+                   cand_args <- liftZonkM (mapM zonkTcTypes (Core.reachableClassPredArgs cls (mode_dictionaries mode)))
                    let cands =
                          [ cand
-                         | cand <- Core.reachableClassPredArgs cls (mode_dictionaries mode)
+                         | cand <- cand_args
                          , equalLength insts0 cand
                          , Just u <- [tcUnifyTys (\tv _ -> if tv `elem` unsolved then BindMe else DontBindMe) insts0 cand]
                          , all (\tv -> isJust (Subst.lookupTyVar u tv)) unsolved
                          , eqTypes (map (Subst.substTy u) insts0) cand
                          , Just (_, dom, _) <- [Core.nativeClassSelectorTys sel cand]
-                         , dom `tcEqType` operand_ty ]
+                         , dom `tcEqType` operand_ty' ]
                        uniq_cands = nubBy eqTypes cands
                    pure $ case uniq_cands of
                      [chosen] -> Right chosen
-                     [] | null exp_ty_args, noFreeVarsOfType operand_ty, isTyFamFree operand_ty
+                     [] | null exp_ty_args, noFreeVarsOfType operand_ty', isTyFamFree operand_ty'
                         -> Left True
                      _  -> Left False
   | otherwise = pure (Left False)

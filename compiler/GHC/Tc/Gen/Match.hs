@@ -77,7 +77,7 @@ import GHC.Core.Multiplicity
 import GHC.Core.UsageEnv
 import GHC.Core.TyCon
 import GHC.Core ( Expr(Var, App, Type), exprToNativeIndex, isNativeIndexedGadtCon )
-import GHC.Core.Dependent ( hasNativeDependentExpr )
+import GHC.Core.Dependent ( hasNativeDependentExpr, hasNativeDepFunType )
 import GHC.Core.TyCo.Rep ( Type(DepFunTy, ExistsTy, ForAllTy, FunTy, ft_af, TermVarTy, TyConApp) )
 import GHC.Core.Subst ( extendIdSubstWithClone )
 import qualified GHC.Core.TyCo.Subst as Subst
@@ -2948,7 +2948,8 @@ tcExprCaseMatches ctxt tc_body (Scaled scrut_mult scrut_ty) matches res_ty
       [ExpFunPatTy (Scaled scrut_mult (mkCheckExpType scrut_ty))] res_ty matches
 
 -- | Test whether an indexed @case@ on @index@ has a result type, captured
--- local variable, or in-scope native Given that mentions @index@.
+-- local variable, in-scope native Given, or dependent callee application
+-- that mentions @index@.
 caseDependsOnIndex :: Id -> ExpRhoType -> MatchGroup GhcRn (LHsExpr GhcRn) -> TcM Bool
 caseDependsOnIndex index expected matches = case expected of
   Check result
@@ -2957,7 +2958,15 @@ caseDependsOnIndex index expected matches = case expected of
         givens <- getNativeGivens
         if any (anyFreeVarsOfType (== index) . varType) givens
           then pure True
-          else anyM local_depends (nameSetElemsStable (retainedCaseNames matches))
+          else do
+            let nms     = retainedCaseNames matches
+                nm_list = nameSetElemsStable nms
+            dep_local <- anyM local_depends nm_list
+            if dep_local
+              then pure True
+              else if idName index `elemNameSet` nms
+                then anyM dep_fun_name nm_list
+                else pure False
   Infer _ -> pure False
   where
     local_depends nm = do
@@ -2967,6 +2976,19 @@ caseDependsOnIndex index expected matches = case expected of
           | v /= index, isLocalId v, not (isCoVar v)
           -> anyFreeVarsOfType (== index) (varType v)
         _ -> False
+
+    dep_fun_name nm
+      | not (isVarName nm) = pure False
+      | otherwise = do
+          mb_lcl <- tcLookupLcl_maybe nm
+          case mb_lcl of
+            Just (ATcId { tct_id = v }) -> pure (hasNativeDepFunType (varType v))
+            Just _                      -> pure False
+            Nothing
+              | isExternalName nm -> do
+                  mb_id <- tcLookupIdMaybe nm
+                  pure (maybe False (hasNativeDepFunType . varType) mb_id)
+              | otherwise -> pure False
 
 -- | Scope the nominal constructor proof of an indexed @case@ branch over its
 -- RHSs and transport any captured unrestricted locals whose types mention the
