@@ -18,7 +18,7 @@ module GHC.Tc.Types.CtLoc (
 
   -- * SubGoalDepth
   SubGoalDepth, initialSubGoalDepth, maxSubGoalDepth,
-  bumpSubGoalDepth, subGoalDepthExceeded,
+  bumpSubGoalDepth, subGoalDepthExceeded, subGoalDepthRemaining,
 
   -- * Explanations
   CtExplanations(..), ctLocExplanations, updCtLocExplanations,
@@ -40,7 +40,7 @@ import GHC.Tc.Utils.TcType
 import GHC.Types.Var ( Id )
 import GHC.Types.Var.Env ( VarEnv, extendVarEnv )
 
-import GHC.Types.Basic( IntWithInf, mkIntWithInf, TypeOrKind(..) )
+import GHC.Types.Basic( IntWithInf, mkIntWithInf, subWithInf, TypeOrKind(..) )
 import GHC.Types.SrcLoc
 import GHC.Types.Name.Reader
 import GHC.Types.Unique.Map ( UniqMap, emptyUniqMap, plusUniqMap_C, unitUniqMap, isNullUniqMap )
@@ -126,6 +126,11 @@ maxSubGoalDepth (SubGoalDepth n) (SubGoalDepth m) = SubGoalDepth (n `max` m)
 subGoalDepthExceeded :: IntWithInf -> SubGoalDepth -> Bool
 subGoalDepthExceeded reductionDepth (SubGoalDepth d)
   = mkIntWithInf d > reductionDepth
+
+-- | Number of reductions still permitted at this location, including the
+-- current step if its depth equals the limit.
+subGoalDepthRemaining :: IntWithInf -> SubGoalDepth -> IntWithInf
+subGoalDepthRemaining limit (SubGoalDepth depth) = max 0 (subWithInf limit depth + 1)
 
 
 {- *********************************************************************

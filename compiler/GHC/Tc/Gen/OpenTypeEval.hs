@@ -3,6 +3,7 @@ module GHC.Tc.Gen.OpenTypeEval
   , DefinitionFailure(MissingTemplate)
   , openTypeFailureReason
   , observeOpenType, observeOpenTypeWith
+  , tryTypeEvalPlugin
   , instantiateOpenTypeFunction
   , openTypeFunctionSignature
   , openTypeConstantSignature
@@ -31,10 +32,11 @@ import GHC.Core.DataCon
   , dataConUnivTyVars, dataConUserTyVars, dataConWorkId, dataConWrapId, instRetainedFieldType
   , isVanillaDataCon, splitPromotedDataConApp )
 import GHC.Core.InstEnv (instanceDFunId, isIncoherent, lookupUniqueInstEnv)
+import GHC.Core.Lint (validateTypeEvalPluginRewrite)
 import GHC.Core.TyCon
   ( closedFamilyTyConCoAxiom_maybe, isNewTyCon, newTyConCo_maybe, tyConArity, tyConDataCons, tyConName )
 import GHC.Core.Predicate (classMethodInstTy, getClassPredTys_maybe, isUnaryClass)
-import GHC.Core.TyCo.FVs (anyFreeVarsOfType, tyCoVarsOfTypeList)
+import GHC.Core.TyCo.FVs (anyFreeVarsOfType, tyCoVarsOfType, tyCoVarsOfTypeList)
 import GHC.Core.TyCo.Rep (Coercion, Scaled(..), scaledThing, Type(AppTy, CastTy, TermAppTy, TermVarTy, TyVarTy))
 import GHC.Core.Type (Kind, PredType, Type, FunTyFlag(FTF_T_T), getTyVar_maybe, isLiftedDataOrNewTyCon, isLiftedTypeKind, isManyTy,
                       isNativeOpaqueValueId, mkTyConApp, mkTyVarTy, mkVisFunTyManyU,
@@ -45,6 +47,7 @@ import GHC.Core.TyCo.Subst (lookupTyVar, substTheta, substTy, zipTvSubst)
 import GHC.Core.Unify (tcMatchTys)
 import GHC.Data.FastString (fsLit)
 import GHC.Data.Maybe (MaybeErr(..), isJust, isNothing, listToMaybe)
+import GHC.Driver.Config.Core.Lint (initLintConfig)
 import GHC.Driver.DynFlags (HasDynFlags(getDynFlags), ghcMode, isOneShot, reductionDepth)
 import GHC.Driver.Env (HscEnv, hsc_HUG, hsc_all_home_unit_ids, hsc_dflags)
 import GHC.Iface.Env (lookupOrig)
@@ -56,15 +59,16 @@ import GHC.IfaceToCore (tcIfaceExpr, tcIfaceGlobal)
 import GHC.Rename.Env (DeprecationWarnings(NoDeprecationWarnings), addUsedGREs)
 import GHC.Tc.Gen.SourceTable (groundFirstHead, isImportedTableWithoutEquations,
                                readCachedTypeEvalBodies, sameTemplateType, sourceTableCoreTemplate)
-import GHC.Tc.Types (IfL)
+import GHC.Tc.Types (IfL, TypeEvalResult(..), TypeEvalStep)
 import GHC.Tc.Types.Constraint (ExpectedSourceDFun(..))
 import GHC.Tc.Utils.Env (tcGetInstEnvs, tcLookupGlobal)
 import GHC.Tc.Utils.Monad (TcM, getGblEnv, getTopEnv, initIfaceLcl, initIfaceTcRn,
-                           liftIO, newTcRef, newUnique, readTcRef, tcg_imports,
+                           liftIO, liftZonkM, mkTypeEvalCtx, newTcRef, newUnique, readTcRef, tcg_imports,
                            tcg_rdr_env, tcg_semantic_mod, tcg_local_open_defs, tcg_local_open_owners,
-                           tryTcDiscardingErrs, updTcRef)
+                           traceTc, tryTcDiscardingErrs, updTcRef)
 import GHC.Tc.Utils.TcType (TcTyVarDetails(SkolemTv), isMetaTyVar, isTyFamFree, noFreeVarsOfType, tcEqType, tcSplitDFunTy, tcSplitSigmaTy)
-import GHC.Types.Basic (mkIntWithInf)
+import GHC.Tc.Zonk.TcType (zonkCo, zonkTcType)
+import GHC.Types.Basic (IntWithInf, mkIntWithInf)
 import GHC.Types.Id (Id, idName, idType, isClassOpId_maybe, isWithheldBodyId, mkSysLocal, realIdUnfolding, sourceTableId_maybe)
 import GHC.Types.Id.Make (mkDictSelRhs)
 import GHC.Types.Name (Name, getOccName, getOccString, isBuiltInSyntax, isExternalName, nameModule_maybe,
@@ -77,7 +81,8 @@ import GHC.Types.Name.Set (NameSet, emptyNameSet, isEmptyNameSet, mkNameSet, nam
 import GHC.Types.SourceFile (isHsBootOrSig)
 import GHC.Types.Var (TyVar, Var, ForAllTyFlag(Invisible), VarBndr(..), isGlobalId, isTcTyVar, isTyVar,
                       tcTyVarDetails, tyVarKind, varName, varType)
-import GHC.Types.Var.Env (VarEnv, emptyVarEnv, extendVarEnv, lookupVarEnv)
+import GHC.Types.Var.Env (VarEnv, emptyVarEnv, extendVarEnv, lookupVarEnv, mkInScopeSet)
+import GHC.Types.Var.Set (VarSet, unionVarSet)
 import GHC.Core.OpenWhnf
 import qualified GHC.Unit.Home.Graph as HUG
 import GHC.Unit.Home.ModInfo (hm_iface)
@@ -88,7 +93,61 @@ import GHC.Unit.Module.Deps (imp_boot_mods)
 import GHC.Unit.Module.ModIface (ModIface, mi_decls, mi_hsc_src,
                                  mi_sc_extra_decls, mi_semantic_module, mi_simplified_core)
 import GHC.Utils.Misc (equalLength)
-import GHC.Utils.Outputable (text)
+import GHC.Utils.Outputable (ppr, text, ($$))
+
+-- | Try the active plugins at a stuck nominal family application.
+-- See Note [Type-evaluation plugins].
+tryTypeEvalPlugin :: [TypeEvalStep] -> IntWithInf -> VarSet -> Type -> TcM (Maybe Reduction)
+tryTypeEvalPlugin [] _ _ _ = pure Nothing
+tryTypeEvalPlugin plugins fuel given_scope ty = do
+  lhs <- liftZonkM (zonkTcType ty)
+  dflags <- getDynFlags
+  let scope = tyCoVarsOfType lhs `unionVarSet` given_scope
+      in_scope = mkInScopeSet scope
+      lint_config = initLintConfig dflags []
+  ctx <- mkTypeEvalCtx scope (typeKind lhs) fuel
+  let go [] = pure Nothing
+      go (step : rest) = do
+        outcome <- liftIO (step ctx lhs)
+        case outcome of
+          TypeEvalNoRewrite -> go rest
+          TypeEvalRewriteTo co0 rhs0 -> do
+            (co, rhs) <- liftZonkM ((,) <$> zonkCo co0 <*> zonkTcType rhs0)
+            case validateTypeEvalPluginRewrite lint_config in_scope lhs co rhs of
+              Left reason -> do
+                traceTc "Type-evaluation plugin rejected a rewrite" (ppr lhs $$ reason)
+                go rest
+              Right () | rhs `tcEqType` lhs -> go rest
+                       | otherwise -> pure (Just (Reduction co rhs))
+  go plugins
+
+{- Note [Type-evaluation plugins]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A typed source case becomes a closed type family. When its scrutinee is a
+stuck family application, the rewriter can ask a type-evaluation plugin for
+nominal equality with a more informative scrutinee. The rewriter composes
+the returned proof with congruence and the selected case axiom. An open
+source call without a type-family representation has no redex here.
+Open Core observation only reads back a value. It does not supply equality
+evidence for a plugin step.
+
+The family rewriter tries its existing reducers before it calls this hook.
+It uses the usual reduction-depth step to rewrite an accepted RHS. When
+the user disables the solver depth limit, the plugin dispatch still has a
+finite limit. An unchanged RHS does not count as progress. At zero fuel,
+the callback can decline. Report exhaustion only if it supplies a valid
+step that would make progress. The limit counts accepted reductions.
+It cannot bound the execution of the callback itself.
+
+A plugin receives the lexical variables of the checked redex and the
+solver's in-scope Given coercion variables and their kinds. Use that scope
+to validate the returned proof and RHS together. Record the dependencies
+of accepted evidence. Keep that proof through the enclosing reduction.
+The rewriter does not zap or cache family evidence during a rewrite with
+these hooks enabled. This also keeps earlier argument proofs intact for
+a subsequent plugin step.
+The axiom-only and source certification paths do not call this hook.
+-}
 
 -- | An open application did not produce a checked source type.
 data OpenTypeFailure

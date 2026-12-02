@@ -32,7 +32,7 @@ module GHC.Tc.Types(
         setLclEnvLoc, getLclEnvLoc, lclEnvInGeneratedCode,
         IfGblEnv(..), IfLclEnv(..),
         tcVisibleOrphanMods,
-        RewriteEnv(..),
+        RewriteEnv(..), RewriteCoercionPolicy(..), re_zap_coercions, re_type_eval_plugins,
 
         -- Frontend types (shouldn't really be here)
         FrontendResult(..),
@@ -177,6 +177,7 @@ import GHC.Types.Avail
 import GHC.Types.Var
 import GHC.Types.Var.Env (VarEnv)
 import GHC.Types.Var.Set (VarSet)
+import GHC.Types.Totality (TotalityInfo)
 import GHC.Types.TypeEnv
 import GHC.Types.SourceFile
 import GHC.Types.SrcLoc
@@ -361,6 +362,24 @@ instance ContainsModule gbl => ContainsModule (Env gbl lcl) where
 -- | A 'RewriteEnv' carries the necessary context for performing rewrites
 -- (i.e. type family reductions and following filled-in metavariables)
 -- in the solver.
+-- | Store the evidence policy in the ordinary rewrite environment slot.
+data RewriteCoercionPolicy
+  = ZapRewriteCoercions
+  | KeepRewriteCoercions
+  | KeepTypeEvalEvidence ![TypeEvalStep]
+
+-- | Can this rewrite discard the derivation of its coercion?
+re_zap_coercions :: RewriteEnv -> Bool
+re_zap_coercions env = case re_coercion_policy env of
+  ZapRewriteCoercions -> True
+  _                   -> False
+
+-- | The installed type-evaluation steps applicable to this rewrite.
+re_type_eval_plugins :: RewriteEnv -> [TypeEvalStep]
+re_type_eval_plugins env = case re_coercion_policy env of
+  KeepTypeEvalEvidence steps -> steps
+  _                          -> []
+
 data RewriteEnv
   = RE { re_loc     :: !CtLoc
        -- ^ In which context are we rewriting?
@@ -427,8 +446,8 @@ data RewriteEnv
           -- See Note [Solving retained function equalities]
           -- in GHC.Tc.Solver.Equality.
 
-       , re_zap_coercions :: !Bool
-          -- ^ Whether to perform coercion zapping.
+       , re_coercion_policy :: !RewriteCoercionPolicy
+          -- ^ Evidence required by this rewrite.
           --
           -- See Note [Coercion zapping] in GHC.Tc.Solver.Rewrite
 
@@ -1381,23 +1400,19 @@ data DefaultingPlugin = forall s. DefaultingPlugin
     -- ^ Clean up after the plugin, once done processing a module.
   }
 
--- | Read-only context supplied to 'typeEvalPluginStep' during open type-level
--- evaluation. Exposes read-only compilation state without exposing mutable
--- 'TcGblEnv' references.
+-- | Module and scope of a stuck open type application.
 -- See Note [Type-evaluation plugins] in GHC.Tc.Gen.OpenTypeEval.
 data TypeEvalCtx = TypeEvalCtx
-  { tec_hsc_env     :: !HscEnv
-    -- ^ Current 'HscEnv' for read-only environment and totality lookups.
-  , tec_call_head   :: !CoreExpr
-    -- ^ Instantiated Core head of the stuck open type-level call.
-  , tec_result_kind :: !Kind
-    -- ^ Expected kind of the reduced result type.
-  , tec_operands    :: ![Type]
-    -- ^ Symbolic type-level operands of the stuck call.
-  , tec_in_scope    :: !VarSet
-    -- ^ Local type, coercion, and runtime variables in scope at the call site.
-  , tec_fuel        :: !Int
-    -- ^ Remaining reduction steps available to plugins for this observation.
+  { tec_hsc_env         :: !HscEnv
+    -- ^ Session containing the current module.
+  , tec_result_kind     :: !Kind
+    -- ^ Kind of the application passed to the step.
+  , tec_in_scope        :: !VarSet
+    -- ^ Local variables available to the evidence checker.
+  , tec_fuel            :: !IntWithInf
+    -- ^ Remaining step budget for the current rewrite path.
+  , tec_lookup_totality :: Name -> IO (Maybe TotalityInfo)
+    -- ^ Read the recorded verdict of a visible term identifier.
   }
 
 -- | Outcome of a single 'typeEvalPluginStep' invocation.
@@ -1410,19 +1425,18 @@ data TypeEvalResult
     -- before accepting the rewrite.
 
 -- | A started type-evaluation plugin step function.
-type TypeEvalStep = TypeEvalCtx -> Type -> TcM TypeEvalResult
+type TypeEvalStep = TypeEvalCtx -> Type -> IO TypeEvalResult
 
--- | A plugin that supplies soundness-checked fallback reduction steps when
--- open type-level evaluation ('GHC.Tc.Gen.OpenTypeEval.observeOpenType')
--- cannot reduce a call natively.
+-- | Supply nominal evidence when the rewriter cannot reduce a saturated
+-- type-family application.
 -- See Note [Type-evaluation plugins] in GHC.Tc.Gen.OpenTypeEval.
 data TypeEvalPlugin = forall s. TypeEvalPlugin
-  { typeEvalPluginInit :: TcM s
+  { typeEvalPluginInit :: HscEnv -> IO s
     -- ^ Initialize plugin state once per module when starting typechecking.
-  , typeEvalPluginStep :: s -> TypeEvalCtx -> Type -> TcM TypeEvalResult
+  , typeEvalPluginStep :: s -> TypeEvalStep
     -- ^ Attempt one fallback reduction step on a stuck open type application.
-  , typeEvalPluginStop :: s -> TcM ()
-    -- ^ Clean up plugin state at the end of typechecking a module.
+  , typeEvalPluginStop :: s -> IO ()
+    -- ^ Release plugin state when GHC shuts down the module's plugins.
   }
 
 {- *********************************************************************
@@ -1513,13 +1527,12 @@ emptyTcMPluginsRun = TcMPluginsRun
 
 -- | The "post-tc" actions for 'TcM' plugins.
 --
--- Includes typechecker, defaulting, hole-fit, and type-evaluation plugins.
+-- Includes typechecker, defaulting and hole-fit plugins.
 data TcMPluginsPostTc =
   TcMPluginsPostTc
   { tcpt_tc_plugins         :: [TcPluginM ()]
   , tcpt_defaulting_plugins :: [TcPluginM ()]
   , tcpt_hole_fit_plugins   :: [TcM ()]
-  , tcpt_type_eval_plugins  :: [TcM ()]
   }
 
 emptyTcMPluginsPostTc :: TcMPluginsPostTc
@@ -1527,22 +1540,23 @@ emptyTcMPluginsPostTc = TcMPluginsPostTc
   { tcpt_tc_plugins         = []
   , tcpt_defaulting_plugins = []
   , tcpt_hole_fit_plugins   = []
-  , tcpt_type_eval_plugins  = []
   }
 
 -- | The "shutdown" actions for 'TcM' plugins.
 --
--- Includes typechecker plugins and defaulting plugins.
+-- Includes typechecker, defaulting and type-evaluation plugins.
 data TcMPluginsShutdown =
   TcMPluginsShutdown
   { tcps_tc_plugins         :: [IO ()]
   , tcps_defaulting_plugins :: [IO ()]
+  , tcps_type_eval_plugins  :: [IO ()]
   }
 
 emptyTcMPluginsShutdown :: TcMPluginsShutdown
 emptyTcMPluginsShutdown = TcMPluginsShutdown
   { tcps_tc_plugins         = []
   , tcps_defaulting_plugins = []
+  , tcps_type_eval_plugins  = []
   }
 
 -- | Plugins that run in the typechecker.
