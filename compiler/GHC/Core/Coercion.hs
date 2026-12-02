@@ -2971,7 +2971,47 @@ buildCoercion orig_ty1 orig_ty2 = go orig_ty1 orig_ty2
       | otherwise = pprPanic "buildCoercion: native term-index congruence not implemented"
                       (ppr ty1 $$ ppr ty2)
 
-    go ty1@(DepFunTy {}) ty2
+    go (ExistsTy flag1 tv1 body1) (ExistsTy flag2 tv2 body2)
+      = assertPpr (flag1 == flag2) (vcat [ ppr orig_ty1, ppr orig_ty2 ]) $
+        let scoped = go (existsCoScope tv1 body1) (existsCoScope tv2 body2)
+        in if isReflCo scoped
+           then mkNomReflCo (ExistsTy flag1 tv1 body1)
+           else mkExistsCo flag1 Nominal scoped
+
+    go (ClassAppTy sel1 insts1 (TermVarTy dict1) op1 kind1)
+       (ClassAppTy sel2 insts2 (TermVarTy dict2) op2 kind2)
+      | sel1 == sel2
+      , dict1 == dict2
+      , all2 eqType insts1 insts2
+      , kind1 `eqType` kind2
+      = let op_co = go op1 op2
+        in if isReflCo op_co
+           then mkNomReflCo (ClassAppTy sel1 insts1 (TermVarTy dict1) op1 kind1)
+           else mkClassAppCongCo sel1 insts1 dict1 op_co kind1
+
+    go ty1@(ClassAppTy {}) ty2
+      | ty1 `eqType` ty2 = mkNomReflCo ty1
+      | otherwise = pprPanic "buildCoercion: class application changed"
+                      (ppr ty1 $$ ppr ty2)
+
+    go ty1@(DepDictTy {}) ty2
+      | ty1 `eqType` ty2 = mkNomReflCo ty1
+      | otherwise = pprPanic "buildCoercion: dependent dictionary changed"
+                      (ppr ty1 $$ ppr ty2)
+
+    go ty1@(DepFunTy vis1 b1 body1) ty2@(DepFunTy vis2 b2 body2)
+      | vis1 `eqDepFunVis` vis2
+      , idMult b1 `eqType` idMult b2
+      , let dom_co = go (varType b1) (varType b2)
+      , isReflCo dom_co || isNativeIndexDomainConversion (varType b1) (varType b2)
+      = let argument
+              | isReflCo dom_co = varToCoreExpr b1
+              | otherwise       = mapNativeIndex (\index -> mkCastTy index dom_co)
+                                    (varToCoreExpr b1)
+            scope = mkInScopeSet $
+                      extendVarSet (tyCoVarsOfType body2 `unionVarSet` tyCoVarsOfCo dom_co) b1
+            body2' = substTy (mkIdSubst scope (unitVarEnv b2 argument)) body2
+        in mkDepFunCoWithVis vis1 vis2 b1 (coToMCo dom_co) (go body1 body2')
       | ty1 `eqType` ty2 = mkNomReflCo ty1
       | otherwise = pprPanic "buildCoercion: native dependent congruence not implemented"
                       (ppr ty1 $$ ppr ty2)
