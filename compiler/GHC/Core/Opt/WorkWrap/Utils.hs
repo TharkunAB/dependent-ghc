@@ -63,6 +63,7 @@ import GHC.Utils.Panic
 import Control.Applicative ( (<|>) )
 import Control.Monad ( zipWithM )
 import Data.List ( unzip4 )
+import Data.Maybe ( isJust )
 
 import GHC.Types.RepType
 import GHC.Unit.Types
@@ -661,7 +662,8 @@ canUnboxArg fam_envs ty (n :* sd)
   -- From here we are strict and not absent
   | Just (tc, tc_args, co) <- normSplitTyConApp_maybe fam_envs ty
   , Just [dc] <- canUnboxTyCon tc  -- tc is never a newtype
-  , null (dataConRepArgBinders dc)
+  , canUnboxRetainedDataCon dc
+    -- See Note [Partial worker/wrapper for retained constructors].
   , not (any isCoVar (dataConExTyCoVars dc))
     -- The field demands do not describe existential coercion binders.
   , let arity = dataConRepArity dc
@@ -1047,8 +1049,11 @@ mkWWstr_one opts arg str_mark =
       -> return (usefulSplit, [], nop_fn, absent_filler)
       | otherwise -> do_nothing
 
-    DoUnbox dcpc -> -- pprTrace "mkWWstr_one:1" (ppr (dcpc_dc dcpc) <+> ppr (dcpc_tc_args dcpc) $$ ppr (dcpc_args dcpc)) $
-                    unbox_one_arg opts arg dcpc
+    DoUnbox dcpc
+      | wo_core_mode opts == RetainedCore || null (dataConRepArgBinders (dcpc_dc dcpc))
+      -- See Note [Partial worker/wrapper for retained constructors].
+      -> unbox_one_arg opts arg dcpc
+      | otherwise -> do_nothing
 
     DontUnbox
       | isStrictDmd arg_dmd || isMarkedStrict str_mark
@@ -1096,8 +1101,19 @@ unbox_one_arg opts arg_var
              -- See Note [Call-by-value for worker args]
              all_str_marks = (map (const NotMarkedStrict) ex_tvs') ++ con_str_marks
 
+             -- Keep retained fields (and any field referenced in a later field's type)
+             -- intact while unboxing or dropping non-retained fields.
+             -- See Note [Partial worker/wrapper for retained constructors].
+             field_type_fvs = tyCoVarsOfTypes (map varType arg_ids')
+             field_keep_indices
+               | null (dataConRepArgBinders dc) = emptyVarSet
+               | otherwise = mkVarSet
+                   [ v
+                   | (v, is_ret) <- zip arg_ids' (dataConRetainedFieldFlags dc)
+                   , is_ret || v `elemVarSet` field_type_fvs ]
+
        ; (nested_useful, worker_args, wrap_fn, wrap_args)
-             <- mkWWstr opts (ex_tvs' ++ arg_ids') all_str_marks
+             <- mkWWstrKeeping field_keep_indices opts (ex_tvs' ++ arg_ids') all_str_marks
 
        ; let wrap_arg = mkConApp dc (map Type tc_args ++ wrap_args) `mkCast` mkSymCo co
        -- See Note [Unboxing through unboxed tuples]
@@ -1474,6 +1490,45 @@ dubiousDataConInstArgTys dc tc_args = arg_tys
     -- Then dubiousDataConInstArgTys MkT [Type, Foo] should return
     --        [Foo (ix::Type)], not [Foo (ix::k)]!
 
+-- | True when a constructor's argument telescope can be unpacked in
+-- worker/wrapper while keeping its retained fields intact.
+-- See Note [Partial worker/wrapper for retained constructors].
+canUnboxRetainedDataCon :: DataCon -> Bool
+canUnboxRetainedDataCon dc
+  | null (dataConRepArgBinders dc) = True
+  | otherwise = null (dataConRepTeleBndrs dc)
+                && null (dataConEqSpec dc)
+
+-- | One flag per representation argument of 'dc': 'True' for a retained
+-- 'foreach' field, 'False' for ordinary fields and leading constraints.
+-- See Note [Partial worker/wrapper for retained constructors].
+dataConRetainedFieldFlags :: DataCon -> [Bool]
+dataConRetainedFieldFlags dc = case dataConRepFieldBinders dc of
+  []      -> replicate (dataConRepArity dc) False
+  binders -> replicate (length (dataConOtherTheta dc)) False ++ map isJust binders
+
+{- Note [Partial worker/wrapper for retained constructors]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A single-constructor datatype with retained 'foreach' fields (such as 'Sigma'
+or an indexed container node) can still be unboxed in worker/wrapper as long as
+it has no post-field telescope binders ('dataConRepTeleBndrs') and no GADT
+equality specifications ('dataConEqSpec').
+
+'dataConRepFSInstPat' already instantiates the retained field telescope from
+left to right so each later field's type references the fresh Id of every
+earlier retained field. In 'unbox_one_arg', pass those retained field Ids (plus
+any field referenced by a later field's type) as 'keep_indices' to
+'mkWWstrKeeping'. Retained fields stay boxed and in scope as leading worker
+parameters (forming a valid 'DepFunTy' worker telescope), while non-retained
+fields (such as strict 'Int' counters or unused payload fields) are unboxed or
+dropped normally.
+
+In 'findTypeShape', map each retained field to 'TsUnk' so demand analysis keeps
+retained fields boxed while discovering boxity for non-retained fields. Gate
+the actual unboxing in 'mkWWstr_one' on 'RetainedCore' so an ordinary module
+cannot introduce a 'DepFunTy' worker.
+-}
+
 findTypeShape :: FamInstEnvs -> Type -> TypeShape
 -- Uncover the arrow and product shape of a type
 -- The data type TypeShape is defined in GHC.Types.Demand
@@ -1510,9 +1565,8 @@ findTypeShape fam_envs ty
 
        | not (isNewTyCon tc)
        , Just con <- tyConSingleDataCon_maybe tc
-       , null (dataConRepArgBinders con)
-         -- Do not flat-substitute retained constructor fields.
-         -- See Note [Retained constructor field telescopes] in GHC.Core.DataCon.
+       , canUnboxRetainedDataCon con
+         -- See Note [Partial worker/wrapper for retained constructors].
        , not (any isCoVar (dataConExTyCoVars con))
        , Just rec_tc <- if isTupleTyCon tc
                         then Just rec_tc
@@ -1524,7 +1578,10 @@ findTypeShape fam_envs ty
          -- don't matter.
          -- We really do encounter existentials here, see
          -- Note [Which types are unboxed?] for an example.
-       = TsProd (map (go rec_tc) (dubiousDataConInstArgTys con tc_args))
+       = let go_field True  _      = TsUnk
+             go_field False arg_ty = go rec_tc arg_ty
+         in TsProd (zipWith go_field (dataConRetainedFieldFlags con)
+                                     (dubiousDataConInstArgTys con tc_args))
 
        | Just (ty', _) <- instNewTyCon_maybe tc tc_args
        , Just rec_tc <- checkRecTc rec_tc tc

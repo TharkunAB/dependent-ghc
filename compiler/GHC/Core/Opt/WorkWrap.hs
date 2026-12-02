@@ -18,7 +18,7 @@ import GHC.Core.Unfold.Make
 import GHC.Core.Utils  ( exprType, exprIsHNF )
 import GHC.Core.Type
 import GHC.Core.Opt.OccurAnal (SimplCoreMode(..))
-import GHC.Core.FVs (bindsAnnotationVars)
+import GHC.Core.FVs (bindsAnnotationVars, exprAnnotationFreeVars)
 import GHC.Core.TyCo.FVs (tyCoVarsOfType)
 import GHC.Core.Opt.WorkWrap.Utils
 import GHC.Core.SimpleOpt
@@ -787,11 +787,13 @@ Demand analysis may report an Id as absent even when a type or coercion
 names it. Keep such a let binder's RHS. Both dropping the binding and
 splitting the thunk can otherwise introduce an absent filler.
 
-Keep a manifest argument when an annotation or the result type names it.
-Also check the corresponding argument of the stable template, which can
-use different Ids. Keep these arguments unchanged in the worker. This
-restriction does not add runtime demand. Ordinary absent arguments can
-still be dropped and strict arguments can still be unboxed.
+Keep a manifest argument when a later argument annotation, the result type,
+or any annotation in the body names it. Also check the corresponding argument
+of the stable template, which can use different Ids. Keep these arguments
+unchanged in the worker. A vacuous absent retained argument that appears in
+none of those annotations can be dropped safely without violating Core Lint.
+Ordinary absent arguments can still be dropped and strict arguments can still
+be unboxed.
 
 Retained worker and wrapper unfoldings need the same scope discipline
 as their RHSs. Ordinary SimpleOpt and ordinary occurrence analysis can
@@ -806,7 +808,7 @@ splitFun ww_opts fn_id rhs
                  "splitFun"
                  (ppr fn_id <+> (ppr wrap_dmds $$ ppr cpr)) $
     do { let res_ty = exprType body
-             kept_args = retainedArgs arg_vars res_ty
+             kept_args = retainedArgs arg_vars body res_ty
          ; mb_stuff <- mkWwBodies ww_opts fn_id ww_arity arg_vars kept_args res_ty wrap_dmds cpr
        ; case mb_stuff of
             Nothing -> -- No useful wrapper; leave the binding alone
@@ -843,24 +845,45 @@ splitFun ww_opts fn_id rhs
       | wo_core_mode ww_opts == RetainedCore = simpleOptNativeExpr
       | otherwise = simpleOptExpr (wo_simple_opts ww_opts)
 
-    retainedArgs args res_ty
+    -- | Find the binders in 'arg_list' referenced in a later binder's type or
+    -- multiplicity, in 'result_ty', or in any Core annotation of 'body_expr'.
+    -- See Note [Runtime index references in worker/wrapper].
+    usedInScopeAnnotations :: [Var] -> CoreExpr -> Type -> VarSet
+    usedInScopeAnnotations arg_list body_expr result_ty =
+      fst $ foldr step (emptyVarSet, init_used) arg_list
+      where
+        init_used = exprAnnotationFreeVars body_expr `unionVarSet` tyCoVarsOfType result_ty
+        step v (kept, after_vars) =
+          let kept'
+                | isId v && v `elemVarSet` after_vars = extendVarSet kept v
+                | otherwise                           = kept
+              v_ann = tyCoVarsOfType (varType v) `unionVarSet`
+                      maybe emptyVarSet tyCoVarsOfType (varMultMaybe v)
+          in (kept', after_vars `unionVarSet` v_ann)
+
+    retainedArgs args rhs_body res_ty
       | wo_core_mode ww_opts == RetainedCore
-      = let annotations = wo_index_uses ww_opts
-            result_vars = tyCoVarsOfType res_ty
-            used v = isId v && (v `elemVarSet` annotations || v `elemVarSet` result_vars)
-            retained v = isId v
+      = let rhs_kept = usedInScopeAnnotations args rhs_body res_ty
         in case realIdUnfolding fn_id of
              CoreUnfolding { uf_src = src, uf_tmpl = tmpl }
                | isStableSource src
                -> case collectNValBinders_maybe ww_arity tmpl of
-                    Just (unf_args, body)
+                    Just (unf_args, unf_body)
                       | equalLength args unf_args
-                      -> let unf_result = tyCoVarsOfType (exprType body)
-                             keep v u = used v || (isId u &&
-                                (u `elemVarSet` annotations || u `elemVarSet` unf_result))
-                         in mkVarSet [v | (v,u) <- zip args unf_args, keep v u]
-                    _ -> mkVarSet (filter retained args)
-             _ -> mkVarSet (filter used args)
+                      -> let unf_kept = usedInScopeAnnotations unf_args unf_body (exprType unf_body)
+                             keep v u = v `elemVarSet` rhs_kept || u `elemVarSet` unf_kept
+                         in mkVarSet [v | (v, u) <- zip args unf_args, keep v u]
+                    _ -> let tmpl_has_term_ann =
+                               anyVarSet isNonCoVarId
+                                         (bindsAnnotationVars [NonRec (zapIdUnfolding fn_id) tmpl])
+                         in if tmpl_has_term_ann
+                            then mkVarSet [ v | v <- args
+                                          , v `elemVarSet` rhs_kept
+                                            || (isId v && (isNativeOpaqueValueId v
+                                                           || isNativeClassDictionaryId v
+                                                           || isCoVar v)) ]
+                            else rhs_kept
+             _ -> rhs_kept
       | otherwise = emptyVarSet
 
     uf_opts  = so_uf_opts (wo_simple_opts ww_opts)
