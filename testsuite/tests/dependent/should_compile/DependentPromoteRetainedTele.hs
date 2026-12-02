@@ -1,4 +1,4 @@
-{-# LANGUAGE DependentTypes #-}
+{-# LANGUAGE DependentTypes, TypeFamilies #-}
 -- Client module testing cross-module promotion of constructors with post-field
 -- equality and type telescopes, computed result indices, and type-family
 -- pattern matching on promoted coercion-bearing constructors.

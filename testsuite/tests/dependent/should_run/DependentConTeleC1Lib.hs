@@ -53,11 +53,11 @@ data PrefCtx a (m :: Nat) where
 
 -- Prefix existential combined with a post-field equality.
 data PrefEx (m :: Nat) where
-  MkPrefEx :: forall (k :: Nat). foreach (n :: Nat) -> (m ~ k) => Vec k Int -> PrefEx m
+  MkPrefEx :: forall (m :: Nat) (k :: Nat). foreach (n :: Nat) -> (m ~ k) => Vec k Int -> PrefEx m
 
 -- Prefix existential and prefix class context combined with a post-field equality.
 data PrefBoth (m :: Nat) where
-  MkPrefBoth :: forall a. Show a => foreach (n :: Nat) -> (m ~ S n) => a -> PrefBoth m
+  MkPrefBoth :: forall (m :: Nat) a. Show a => foreach (n :: Nat) -> (m ~ S n) => a -> PrefBoth m
 
 -- Post-field class constraint.
 data PostClass a where

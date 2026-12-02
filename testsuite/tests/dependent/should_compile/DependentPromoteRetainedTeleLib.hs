@@ -1,4 +1,4 @@
-{-# LANGUAGE DependentTypes #-}
+{-# LANGUAGE DependentTypes, TypeFamilies #-}
 {-# OPTIONS_GHC -O1 #-}
 -- Provider module exporting retained constructors with post-field equality
 -- and type telescopes and computed result indices for cross-module promotion

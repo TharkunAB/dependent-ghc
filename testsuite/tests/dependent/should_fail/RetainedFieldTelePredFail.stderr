@@ -1,4 +1,4 @@
-RetainedFieldTelePredFail.hs:11:34: error: [GHC-83605]
+RetainedFieldTelePredFail.hs:11:33: error: [GHC-83605]
     • In a constructor with a ‘foreach’ field, a context after the fields can contain only class and equality constraints.
       The constraint ‘?x::Int’ is not supported here.
     • In the definition of data constructor ‘MkIP’

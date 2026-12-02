@@ -1681,9 +1681,9 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs name declared_infix p
         -- The worker binds a required type binder with a Specified forall.
         -- See Note [Flag cast in data con wrappers].
         let rep_tele = dataConRepTeleBndrs con
-            rep_co_positions = [ctb_after b | b <- rep_tele, isCoVar (ctb_var b)]
-            non_eq_rep_tys = take (length rep_arg_tys - length eq_spec) rep_arg_tys
-            rep_field_tys = stripInterleaved rep_co_positions non_eq_rep_tys
+            rep_ev_positions = [ctb_after b | b <- rep_tele, not (isTyVar (ctb_var b))]
+            non_eq_rep_tys = drop (length theta) (take (length rep_arg_tys - length eq_spec) rep_arg_tys)
+            rep_field_tys = stripInterleaved rep_ev_positions non_eq_rep_tys
         in mkConTeleTys (dataConRepFieldBinders con) rep_field_tys
              [b { ctb_vis = coreTyLamForAllTyFlag } | b <- rep_tele] $
            mkScaledFunctionTysU (map unrestricted (eqSpecPreds eq_spec)) $

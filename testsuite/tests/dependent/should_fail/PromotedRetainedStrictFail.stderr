@@ -2,5 +2,6 @@ PromotedRetainedStrictFail.hs:13:19: error: [GHC-83605]
     • This retained constructor has no supported promoted field telescope.
       Promotion requires the first field to be the only retained field.
       Later fields can mention it anywhere, but no other runtime value.
-    • In the type ‘Proxy ('MkStrictWrap 'Z 1)’
-      In the type declaration for ‘Bad’
+    • In the first argument of ‘Proxy’, namely ‘('MkStrictWrap 'Z 1)’
+      In the type ‘Proxy ('MkStrictWrap 'Z 1)’
+      In the type synonym declaration for ‘Bad’
