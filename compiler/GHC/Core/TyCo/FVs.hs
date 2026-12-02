@@ -38,6 +38,11 @@ module GHC.Core.TyCo.FVs
         coHolesOfCo, coHolesOfCos,
         tyCoVarsOfCoHoles,
 
+        -- Local Ids (CoVars and local TermVarTy Ids) without TyVar set churn
+        localIdVarsOfType, localIdVarsOfCo,
+        addLocalIdVarsOfType, addLocalIdVarsOfCo,
+        addAllLocalIdVarsOfType, addAllLocalIdVarsOfCo,
+
         -- Selective, deterministic, composable
         shallowSelTypeFV,
         deepSelTypeFV, deepSelCoFV, deepSelUnitFV,
@@ -784,6 +789,155 @@ coHolesOfCos   cos = runCoHoles (deepCoHoleCosFV cos)
 tyCoVarsOfCoHoles :: CoHoleSet -> TyCoVarSet
 tyCoVarsOfCoHoles holes
   = tyCoVarsOfTypes [ty | h <- nonDetEltsCoHoleSet holes, ty <- [coHoleLhs h, coHoleRhs h]]
+
+{- Note [Direct local Id collection for RetainedCore annotations]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+RetainedCore passes ('GHC.Core.Opt.OccurAnal', 'GHC.Core.FVs.bindsAnnotationVars',
+'GHC.Core.Opt.Simplify', 'GHC.Core.Opt.SetLevels', 'GHC.Core.Opt.WorkWrap')
+query Core annotations exclusively for local 'Id's ('CoVar's and local runtime
+'TermVarTy' references), never for 'TyVar's. Calling 'tyCoVarsOfType' or
+'tyCoVarsOfCo' and filtering with 'isLocalId' allocates large 'VarSet's full of
+'TyVar's and merges them bottom-up at every AST node.
+
+'localIdVarsOfType', 'localIdVarsOfCo', and their strict accumulator variants
+thread a single '!VarSet' directly, never insert 'TyVar's or 'GlobalId's, skip
+re-walking any local 'Id' already present in the accumulator, and still inspect
+'tyVarKind' so dependent kinds mentioning local runtime 'Id's stay sound.
+-}
+
+-- | Collect all free local 'Id's (both 'CoVar's and local 'TermVarTy' 'Id's)
+-- from a 'Type' without building a 'TyVar' set.
+-- See Note [Direct local Id collection for RetainedCore annotations].
+localIdVarsOfType :: Type -> VarSet
+localIdVarsOfType ty = addLocalIdVarsOfType ty emptyVarSet
+
+-- | Collect all free local 'Id's (both 'CoVar's and local 'TermVarTy' 'Id's)
+-- from a 'Coercion' without building a 'TyVar' set.
+-- See Note [Direct local Id collection for RetainedCore annotations].
+localIdVarsOfCo :: Coercion -> VarSet
+localIdVarsOfCo co = addLocalIdVarsOfCo co emptyVarSet
+
+-- | Accumulate free local 'Id's of a 'Type' into an existing 'VarSet'.
+addLocalIdVarsOfType :: Type -> VarSet -> VarSet
+addLocalIdVarsOfType = addLocalIdVarsOfTypeWith True emptyVarSet
+
+-- | Accumulate free local 'Id's of a 'Coercion' into an existing 'VarSet'.
+addLocalIdVarsOfCo :: Coercion -> VarSet -> VarSet
+addLocalIdVarsOfCo = addLocalIdVarsOfCoWith True emptyVarSet
+
+-- | Accumulate all local 'Id's referenced in a 'Type' (even under their own
+-- binders) into an existing 'VarSet'.
+addAllLocalIdVarsOfType :: Type -> VarSet -> VarSet
+addAllLocalIdVarsOfType = addLocalIdVarsOfTypeWith False emptyVarSet
+
+-- | Accumulate all local 'Id's referenced in a 'Coercion' (even under their
+-- own binders) into an existing 'VarSet'.
+addAllLocalIdVarsOfCo :: Coercion -> VarSet -> VarSet
+addAllLocalIdVarsOfCo = addLocalIdVarsOfCoWith False emptyVarSet
+
+addLocalIdVarsOfTypeWith :: Bool -> VarSet -> Type -> VarSet -> VarSet
+addLocalIdVarsOfTypeWith !respect_bvs = go_ty
+  where
+    add_id :: VarSet -> Id -> VarSet -> VarSet
+    add_id !bvs v !acc
+      | not (isLocalId v)                  = acc
+      | respect_bvs && v `elemVarSet` bvs  = acc
+      | v `elemVarSet` acc                 = acc
+      | otherwise =
+          let !acc1 = extendVarSet acc v
+              !acc2 = go_ty bvs (varType v) acc1
+          in case varMultMaybe v of
+               Nothing -> acc2
+               Just m  -> go_ty bvs m acc2
+
+    go_bndr :: VarSet -> Var -> VarSet -> VarSet
+    go_bndr !bvs b !acc =
+      let !acc1 = go_ty bvs (varType b) acc
+      in case varMultMaybe b of
+           Nothing -> acc1
+           Just m  -> go_ty bvs m acc1
+
+    ext_bndr :: VarSet -> Var -> VarSet
+    ext_bndr !bvs b
+      | respect_bvs && isLocalId b = extendVarSet bvs b
+      | otherwise                  = bvs
+
+    go_ty :: VarSet -> Type -> VarSet -> VarSet
+    go_ty !bvs ty !acc = case ty of
+      TyVarTy tv       -> go_ty bvs (tyVarKind tv) acc
+      TermVarTy v      -> add_id bvs v acc
+      TermAppTy f arg  -> go_ty bvs arg (add_id bvs f acc)
+      ClassAppTy _ insts dict operand kind ->
+        go_ty bvs kind (go_ty bvs operand (go_ty bvs dict (go_tys bvs insts acc)))
+      DepDictTy b body ->
+        go_ty (ext_bndr bvs b) body (go_bndr bvs b acc)
+      ExistsTy _ b body ->
+        go_ty (ext_bndr bvs b) body (go_bndr bvs b acc)
+      DepFunTy _ b body ->
+        go_ty (ext_bndr bvs b) body (go_bndr bvs b acc)
+      LitTy _          -> acc
+      AppTy t1 t2      -> go_ty bvs t2 (go_ty bvs t1 acc)
+      CastTy t co      -> go_co bvs co (go_ty bvs t acc)
+      CoercionTy co    -> go_co bvs co acc
+      TyConApp _ tys   -> go_tys bvs tys acc
+      FunTy { ft_ma = ma, ft_mult = w, ft_arg = arg, ft_res = res } ->
+        go_ty bvs res (go_ty bvs w (go_ty bvs arg (go_ty bvs ma acc)))
+      ForAllTy ma (Bndr tv _) inner ->
+        let !acc1 = go_ty bvs (varType tv) (go_ty bvs ma acc)
+            !bvs' = if respect_bvs && isCoVar tv then extendVarSet bvs tv else bvs
+        in go_ty bvs' inner acc1
+
+    go_tys :: VarSet -> [Type] -> VarSet -> VarSet
+    go_tys _    []     !acc = acc
+    go_tys !bvs (t:ts) !acc = go_tys bvs ts (go_ty bvs t acc)
+
+    go_co :: VarSet -> Coercion -> VarSet -> VarSet
+    go_co !bvs co !acc = case co of
+      Refl ty               -> go_ty bvs ty acc
+      GRefl _ ty MRefl      -> go_ty bvs ty acc
+      GRefl _ ty (MCo c)    -> go_co bvs c (go_ty bvs ty acc)
+      TyConAppCo _ _ cos    -> go_cos bvs cos acc
+      AppCo c1 c2           -> go_co bvs c2 (go_co bvs c1 acc)
+      TermAppCo f c         -> go_co bvs c (add_id bvs f acc)
+      DepFunCo _ _ b dom c  ->
+        go_co (ext_bndr bvs b) c (go_mco bvs dom (go_bndr bvs b acc))
+      CoVarCo cv            -> add_id bvs cv acc
+      AxiomCo _ cos         -> go_cos bvs cos acc
+      HoleCo h              -> go_ty bvs (coHoleRhs h) (go_ty bvs (coHoleLhs h) acc)
+      SymCo c               -> go_co bvs c acc
+      TransCo c1 c2         -> go_co bvs c2 (go_co bvs c1 acc)
+      SelCo _ c             -> go_co bvs c acc
+      LRCo _ c              -> go_co bvs c acc
+      InstCo c1 c2          -> go_co bvs c2 (go_co bvs c1 acc)
+      KindCo c              -> go_co bvs c acc
+      SubCo c               -> go_co bvs c acc
+      UnivCo { uco_lty = t1, uco_rty = t2, uco_deps = deps } ->
+        go_deps bvs deps (go_ty bvs t2 (go_ty bvs t1 acc))
+      FunCo { fco_ma = cm, fco_mult = cw, fco_arg = c1, fco_res = c2 } ->
+        go_co bvs c2 (go_co bvs c1 (go_co bvs cw (go_co bvs cm acc)))
+      ForAllCo { fco_tcv = tcv, fco_ma = ma_co, fco_kind = kind_co, fco_body = c } ->
+        let !acc1 = go_ty bvs (varType tcv) (go_mco bvs kind_co (go_co bvs ma_co acc))
+            !bvs' = if respect_bvs && isCoVar tcv then extendVarSet bvs tcv else bvs
+        in go_co bvs' c acc1
+
+    go_mco :: VarSet -> MCoercion -> VarSet -> VarSet
+    go_mco _    MRefl   !acc = acc
+    go_mco !bvs (MCo c) !acc = go_co bvs c acc
+
+    go_cos :: VarSet -> [Coercion] -> VarSet -> VarSet
+    go_cos _    []     !acc = acc
+    go_cos !bvs (c:cs) !acc = go_cos bvs cs (go_co bvs c acc)
+
+    go_deps :: VarSet -> UnivCoDeps -> VarSet -> VarSet
+    go_deps _    NoUnivCoDeps !acc = acc
+    go_deps !bvs (UnivCoDeps { ucd_cvs = cvs, ucd_holes = holes }) !acc =
+      let !acc1 = foldl' (\a cv -> add_id bvs cv a) acc (dVarSetElems cvs)
+      in foldl' (\a h -> go_ty bvs (coHoleRhs h) (go_ty bvs (coHoleLhs h) a))
+                acc1 (uniqDSetToList holes)
+
+addLocalIdVarsOfCoWith :: Bool -> VarSet -> Coercion -> VarSet -> VarSet
+addLocalIdVarsOfCoWith !respect_bvs bvs co acc =
+  addLocalIdVarsOfTypeWith respect_bvs bvs (CoercionTy co) acc
 
 type CoHoleFV = FV BoundVars (EndoOS CoHoleSet)
 

@@ -44,7 +44,7 @@ import GHC.Core.Utils   ( exprIsTrivial, isDefaultAlt, isExpandableApp,
 import GHC.Core.Opt.Arity   ( joinRhsArity, isOneShotBndr )
 import GHC.Core.Coercion
 import GHC.Core.Type
-import GHC.Core.TyCo.FVs    ( tyCoVarsOfMCo )
+import GHC.Core.TyCo.FVs    ( tyCoVarsOfMCo, localIdVarsOfType, localIdVarsOfCo )
 
 import GHC.Data.Maybe( orElse )
 import GHC.Data.Graph.Directed ( SCC(..), Node(..)
@@ -2885,13 +2885,13 @@ tagRetainedBinder env usage bndr =
 -- | Count runtime indices in a type as scope uses.
 occTypeUses :: OccEnv -> Type -> VarSet
 occTypeUses env ty
-  | oa_core_mode (occ_opts env) == RetainedCore = filterVarSet isLocalId (tyCoVarsOfType ty)
+  | oa_core_mode (occ_opts env) == RetainedCore = localIdVarsOfType ty
   | otherwise = coVarsOfType ty
 
 -- | Count runtime indices in a coercion as scope uses.
 occCoercionUses :: OccEnv -> Coercion -> VarSet
 occCoercionUses env co
-  | oa_core_mode (occ_opts env) == RetainedCore = filterVarSet isLocalId (tyCoVarsOfCo co)
+  | oa_core_mode (occ_opts env) == RetainedCore = localIdVarsOfCo co
   | otherwise = coVarsOfCo co
 
 occAnalArgs :: OccEnv -> CoreExpr -> [CoreExpr]
