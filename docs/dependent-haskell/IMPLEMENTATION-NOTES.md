@@ -525,9 +525,12 @@ proof and type. The proof must be complete and retain its derivation.
 A named `PluginProv` records a trusted assertion. The plugin author
 must establish that equality.
 
-The hook state belongs to one module typechecking session. The solver
-keeps plugin evidence and skips family-reduction caching while the
-hooks are active. Recompilation tracks the resolved loaded plugin
+The hook state belongs to one module typechecking session. While hooks
+are active, the solver preserves plugin evidence when a hook accepts
+and keeps coercion zapping for native reductions when no hook accepts.
+The family-reduction cache stays active for ground reductions that do
+not visit a stuck family application, so hook callbacks remain visible
+on stuck arguments. Recompilation tracks the resolved loaded plugin
 modules and their effective options in order.
 
 `TypeEvalPluginCase` uses a plugin inside a type-level case and asks
