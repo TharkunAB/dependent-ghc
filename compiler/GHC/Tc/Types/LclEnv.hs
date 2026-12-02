@@ -34,6 +34,10 @@ module GHC.Tc.Types.LclEnv (
   , ArrowCtxt(..)
   , ThBindEnv
   , TcTypeEnv
+  , OpeningKey
+  , OpenedPkg(..)
+  , AppUnpackEnv(..)
+  , AppUnpackState(..)
 ) where
 
 import GHC.Prelude
@@ -43,14 +47,18 @@ import GHC.Tc.Errors.Types ( TcRnMessage )
 
 import GHC.Core.UsageEnv ( UsageEnv )
 
+import GHC.Hs.Expr ( LHsExpr )
+import GHC.Hs.Extension ( GhcTc )
+
 import GHC.Types.Name ( Name )
 import GHC.Types.Name.Reader ( LocalRdrEnv )
 import GHC.Types.Name.Env ( NameEnv )
 import Language.Haskell.Syntax.Basic ( FieldLabelString )
 import GHC.Types.SrcLoc ( RealSrcSpan )
 import GHC.Types.Basic ( TopLevelFlag, TypeOrKind )
+import GHC.Types.Var ( EvVar, Id )
 import GHC.Types.Var.Env ( VarEnv )
-import GHC.Types.Var.Set ( VarSet )
+import GHC.Types.Var.Set ( DTyCoVarSet, VarSet )
 
 import GHC.Types.Error ( Messages )
 
@@ -59,6 +67,8 @@ import GHC.Tc.Types.TH
 import GHC.Tc.Types.TcRef
 import GHC.Tc.Types.ErrCtxt
 import GHC.Tc.Types.Constraint ( WantedConstraints )
+
+import qualified Data.Map.Strict as Map
 
 {-
 ************************************************************************
@@ -95,8 +105,50 @@ data TcLclEnv           -- Changes as we move inside an expression
         tcl_lie  :: TcRef WantedConstraints,    -- Place to accumulate type constraints
         -- Omitted arrows default at their source level. Telescope indices can generalize.
         tcl_kind_arrow_defaults :: Maybe (TcRef [(TcTyVar, TypeOrKind)], TcRef [TcTyVar]),
-        tcl_errs :: TcRef (Messages TcRnMessage)     -- Place to accumulate diagnostics
+        tcl_errs :: TcRef (Messages TcRnMessage),     -- Place to accumulate diagnostics
+        -- See Note [Read-only final zonking during constraint solving] in GHC.Tc.Zonk.Type.
+        tcl_read_only_final_zonk :: !Bool,
+        -- See Note [Implicit existential arguments] in GHC.Tc.Gen.App.
+        tcl_app_unpack_state :: !(Maybe AppUnpackState)
     }
+
+-- | Lexical key for sharing an unrestricted existential opening across one
+-- application spine: either a local package variable @(v, Nothing)@ or a
+-- monomorphic unary producer call @(f, Just v)@.
+-- See Note [Implicit existential arguments] in GHC.Tc.Gen.App.
+type OpeningKey = (Name, Maybe Name)
+
+-- | One opened implicit existential binder or qualified pair recorded for an
+-- application spine.
+data OpenedPkg
+  = OpenedExists
+      { oe_witness  :: TcTyVar
+      , oe_payload  :: Id
+      , oe_pkg_expr :: LHsExpr GhcTc
+      }
+  | OpenedQualPair
+      { oq_ev_var    :: EvVar
+      , oq_payload   :: Id
+      , oq_schema    :: TcType
+      , oq_pair_expr :: LHsExpr GhcTc
+      }
+
+-- | Mutable accumulator of packages opened within the active application scope.
+data AppUnpackEnv = AppUnpackEnv
+  { aue_rev_pkgs        :: [OpenedPkg]
+  , aue_keys            :: Map.Map (OpeningKey, Bool) (TcType, Id)
+  , aue_pkg_wanted      :: WantedConstraints
+  , aue_constrained_tvs :: DTyCoVarSet
+  }
+
+-- | Application-scoped state for @L+1@ implicit existential unpacking.
+data AppUnpackState = AppUnpackState
+  { aus_app_lvl           :: TcLevel
+  , aus_can_share         :: Bool
+  , aus_under_many        :: Bool
+  , aus_in_constrained_ql :: Bool
+  , aus_env_ref           :: TcRef AppUnpackEnv
+  }
 
 
 data TcLclCtxt

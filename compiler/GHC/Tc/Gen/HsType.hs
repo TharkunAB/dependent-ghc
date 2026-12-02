@@ -229,11 +229,7 @@ import GHC.Data.Bag( unitBag, mapBagM_, lengthBag )
 import Data.Function ( on )
 import Data.List.NonEmpty ( NonEmpty(..), nonEmpty )
 import qualified Data.List.NonEmpty as NE
-import Data.Dynamic (fromDynamic, toDyn)
 import Data.List (elemIndex, intercalate, isPrefixOf, mapAccumL, nub, nubBy, sort)
-import qualified Data.Map as Map
-import Data.Proxy (Proxy(..))
-import Data.Typeable (typeRep)
 import Control.Monad
 import Data.Data (Data, cast, gmapQ)
 import Data.Tuple (swap)
@@ -7876,30 +7872,8 @@ replaceTypeTermIds env
       FunCo r af1 af2 (go_co ma) (go_co w) (go_co c1) (go_co c2)
     go_co co                     = co
 
--- | Per-module state for synthesized closed type families, synonyms, and
--- retained function helpers, stored in 'tcg_internal_state' and mirrored to
--- 'tcg_type_env_var' so no global 'IORef's are used.
-data SynthTypeState = SynthTypeState
-  { sts_tycons         :: !(NameEnv TyCon)
-  , sts_source_funs    :: !(NameEnv (Id, LHsBind GhcTc, TyCon))
-  , sts_simple_funs    :: !(Maybe (NameEnv (Maybe (LocatedN Name), LHsExpr GhcRn)))
-  , sts_ordinals       :: !(OccEnv Int)
-  , sts_sig_cases      :: !(NameEnv [(Bool, [TyVar], Type, [([Name], LHsType GhcRn, LHsType GhcRn)], TyCon)])
-  , sts_pending_checks  :: ![TcM ()]
-  , sts_synth_fun_ids   :: ![Id]
-  , sts_uninterp_owners :: !(NameEnv (Name, TyCon))
-  }
-
-emptySynthTypeState :: SynthTypeState
-emptySynthTypeState =
-  SynthTypeState emptyNameEnv emptyNameEnv Nothing emptyOccEnv emptyNameEnv [] [] emptyNameEnv
-
 getSynthTypeState :: TcM SynthTypeState
-getSynthTypeState = do
-  gbl <- getGblEnv
-  st_map <- readTcRef (tcg_internal_state gbl)
-  let rep = typeRep (Proxy :: Proxy SynthTypeState)
-  pure $ fromMaybe emptySynthTypeState (Map.lookup rep st_map >>= fromDynamic)
+getSynthTypeState = getGblEnv >>= readTcRef . tcg_synth_type_state
 
 modifySynthTypeState :: Module -> (SynthTypeState -> (SynthTypeState, a)) -> a -> TcM a
 modifySynthTypeState mod_key f def_val = do
@@ -7907,12 +7881,10 @@ modifySynthTypeState mod_key f def_val = do
   if tcg_mod gbl /= mod_key
     then pure def_val
     else do
-      let ref = tcg_internal_state gbl
-          rep = typeRep (Proxy :: Proxy SynthTypeState)
-      st_map <- readTcRef ref
-      let cur = fromMaybe emptySynthTypeState (Map.lookup rep st_map >>= fromDynamic)
-          (!next, res) = f cur
-      writeTcRef ref (Map.insert rep (toDyn next) st_map)
+      let ref = tcg_synth_type_state gbl
+      cur <- readTcRef ref
+      let (!next, res) = f cur
+      writeTcRef ref next
       pure res
 
 -- | Snapshot 'SynthTypeState' across an attempted declaration group and restore

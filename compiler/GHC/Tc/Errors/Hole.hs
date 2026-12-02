@@ -1252,7 +1252,7 @@ tcCheckHoleFit ds_flag (TypedHole {..}) hole_ty cand_ty = discardErrs $
                         | otherwise
                         = d
                 ; gbl <- getGblEnv
-                ; in_st <- readTcRef (tcg_internal_state gbl)
+                ; syn_st <- readTcRef (tcg_synth_type_state gbl)
                 ; sc_st <- readTcRef (tcg_source_check gbl)
                 ; (rem, _) <- tryTc $ updTopFlags cap_depth
                                     $ runTcSEarlyAbort
@@ -1260,7 +1260,7 @@ tcCheckHoleFit ds_flag (TypedHole {..}) hole_ty cand_ty = discardErrs $
                 ; traceTc "}" empty
                 ; if any isSolvedWC rem
                   then return (Just wrap)
-                  else do { writeTcRef (tcg_internal_state gbl) in_st
+                  else do { writeTcRef (tcg_synth_type_state gbl) syn_st
                           ; writeTcRef (tcg_source_check gbl) sc_st
                           ; return Nothing }
                 } }
@@ -1321,7 +1321,7 @@ Checking is strictly diagnostic:
 withSpeculativeTcGblState :: TcM a -> TcM a
 withSpeculativeTcGblState action = do
   gbl <- getGblEnv
-  in_st        <- readTcRef (tcg_internal_state gbl)
+  syn_st       <- readTcRef (tcg_synth_type_state gbl)
   sc_st        <- readTcRef (tcg_source_check gbl)
   used_st      <- readTcRef (tcg_used_gres gbl)
   keep_st      <- readTcRef (tcg_keep gbl)
@@ -1343,7 +1343,7 @@ withSpeculativeTcGblState action = do
       pure (writeTcRef ref st)
     Nothing -> pure (pure ())
   let restore_gbl = do
-        writeTcRef (tcg_internal_state gbl) in_st
+        writeTcRef (tcg_synth_type_state gbl) syn_st
         writeTcRef (tcg_source_check gbl) sc_st
         writeTcRef (tcg_used_gres gbl) used_st
         writeTcRef (tcg_keep gbl) keep_st

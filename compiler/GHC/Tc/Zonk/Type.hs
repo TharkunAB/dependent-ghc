@@ -41,12 +41,12 @@ import GHC.Builtin.WiredIn.Types
 import GHC.Hs
 
 import {-# SOURCE #-} GHC.Tc.Gen.Splice (runTopSplice)
-import GHC.Tc.Types ( TcM, TcGblEnv(tcg_internal_state) )
+import GHC.Tc.Types ( TcM, TcLclEnv(tcl_read_only_final_zonk) )
 import GHC.Tc.Types.TcRef
 import GHC.Tc.TyCl.Build ( TcMethInfo, MethInfo )
 import GHC.Tc.Utils.Env ( tcLookupGlobalOnly )
 import GHC.Tc.Utils.TcType
-import GHC.Tc.Utils.Monad ( newUnusedType, setSrcSpanA, liftZonkM, traceTc, addErr, getGblEnv, tryM )
+import GHC.Tc.Utils.Monad ( newUnusedType, setSrcSpanA, liftZonkM, traceTc, addErr, getLclEnv, updLclEnv )
 import GHC.Tc.Types.Evidence
 import GHC.Tc.Errors.Types
 import GHC.Tc.Zonk.Env
@@ -94,16 +94,11 @@ import GHC.Tc.Types.BasicTypes
 import GHC.Data.Maybe
 import GHC.Data.Bag
 
-import Control.Exception ( throwIO )
 import Control.Monad
 import Control.Monad.Trans.Class ( lift )
-import Data.Dynamic ( fromDynamic, toDyn )
 import Data.List.NonEmpty ( NonEmpty )
 import Data.Foldable ( toList )
-import qualified Data.Map as Map
-import Data.Proxy ( Proxy(..) )
 import Data.Traversable ( for )
-import Data.Typeable ( typeRep )
 
 {- Note [What is zonking?]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -456,8 +451,8 @@ live unfilled 'MetaTv' unification variables and 'HoleExprRef' references.
 
 Writing defaulted types ('UnusedType', 'Many', or 'LiftedRep') back into those
 'MetaTv' references would clobber active unification variables before the
-constraint solver reaches their implications. 'withReadOnlyFinalZonk' sets a
-scoped flag in 'tcg_internal_state'. When that flag is active:
+constraint solver reaches their implications. 'withReadOnlyFinalZonk' sets
+'tcl_read_only_final_zonk' on 'TcLclEnv'. When that flag is active:
 1. 'zonkTyVarOcc' records the defaulted 'Type' in 'ze_meta_tv_env' without
    calling 'writeMetaTyVarRef'. Every occurrence within the 'ZonkEnv' receives
    the same 'Type', and live solver 'MetaTv' references remain 'Flexi'.
@@ -466,36 +461,14 @@ scoped flag in 'tcg_internal_state'. When that flag is active:
    without forcing the live unfilled cell.
 -}
 
-newtype ReadOnlyFinalZonk = ReadOnlyFinalZonk Bool
-
 isReadOnlyFinalZonk :: TcM Bool
-isReadOnlyFinalZonk = do
-  gbl <- getGblEnv
-  st_map <- readTcRef (tcg_internal_state gbl)
-  let rep = typeRep (Proxy :: Proxy ReadOnlyFinalZonk)
-  pure $ case Map.lookup rep st_map >>= fromDynamic of
-    Just (ReadOnlyFinalZonk b) -> b
-    Nothing                    -> False
+isReadOnlyFinalZonk = tcl_read_only_final_zonk <$> getLclEnv
 
 -- | Run a final-zonking action without mutating live 'MetaTv' or 'HoleExprRef'
 -- cells or emitting concrete-defaulting errors.
 -- See Note [Read-only final zonking during constraint solving].
 withReadOnlyFinalZonk :: TcM a -> TcM a
-withReadOnlyFinalZonk thing_inside = do
-  gbl <- getGblEnv
-  let ref = tcg_internal_state gbl
-      rep = typeRep (Proxy :: Proxy ReadOnlyFinalZonk)
-  st_map0 <- readTcRef ref
-  let prev :: ReadOnlyFinalZonk
-      prev = fromMaybe (ReadOnlyFinalZonk False)
-                       (Map.lookup rep st_map0 >>= fromDynamic)
-  writeTcRef ref (Map.insert rep (toDyn (ReadOnlyFinalZonk True)) st_map0)
-  res <- tryM thing_inside
-  st_map1 <- readTcRef ref
-  writeTcRef ref (Map.insert rep (toDyn prev) st_map1)
-  case res of
-    Right val -> pure val
-    Left ex   -> liftIO $ throwIO ex
+withReadOnlyFinalZonk = updLclEnv (\env -> env { tcl_read_only_final_zonk = True })
 
 commitFlexi :: Bool -> ZonkFlexi -> TcTyVar -> Kind -> TcM Type
 commitFlexi _ NoFlexi tv zonked_kind

@@ -103,7 +103,7 @@ import GHC.Types.Id ( idDetails, idName, idType, isRecordSelector, isWithheldBod
 import GHC.Types.InlinePragma ( neverInlinePragma )
 import GHC.Types.Id.Info ( IdDetails(UninterpTableId, VanillaId, WithheldBodyId), RecSelParent(RecSelData) )
 import GHC.Types.FieldLabel ( FieldLabel(flSelector) )
-import GHC.Types.Var.Set ( VarSet, IdSet, DTyCoVarSet, elemVarSet, emptyVarSet, extendVarSet, isEmptyVarSet, mkVarSet, sizeVarSet, unionVarSet, unitVarSet
+import GHC.Types.Var.Set ( VarSet, IdSet, elemVarSet, emptyVarSet, extendVarSet, isEmptyVarSet, mkVarSet, sizeVarSet, unionVarSet, unitVarSet
                          , emptyDVarSet, isEmptyDVarSet, elemDVarSet, unionDVarSet, dVarSetElems )
 import GHC.Types.Var.FV
 import GHC.Types.Name
@@ -130,17 +130,13 @@ import GHC.Utils.Panic
 import qualified GHC.LanguageExtensions as LangExt
 
 import Control.Applicative ( (<|>) )
-import Control.Exception ( throwIO )
 import Control.Monad
 import Data.Data ( Data, cast, gmapQ )
-import Data.Dynamic ( fromDynamic, toDyn )
 import Data.Function
 import Data.List ( find, nubBy, sortOn )
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as Map
-import Data.Proxy ( Proxy(..) )
 import Data.Semigroup
-import Data.Typeable ( typeRep )
 
 import GHC.Prelude
 
@@ -554,35 +550,6 @@ tcApp rn_expr rn_fun rn_args exp_res_ty
                Just (sel_fun, sel_args) -> tcOrdinaryApp rn_expr sel_fun sel_args exp_res_ty
                Nothing                  -> tcOrdinaryApp rn_expr rn_fun rn_args exp_res_ty } }
 
--- | Lexical key for sharing an unrestricted existential opening across one
--- application spine: either a local package variable @(v, Nothing)@ or a
--- monomorphic unary producer call @(f, Just v)@.
--- See Note [Implicit existential arguments].
-type OpeningKey = (Name, Maybe Name)
-
--- | One opened implicit existential binder or qualified pair recorded for an
--- application spine.
-data OpenedPkg
-  = OpenedExists
-      { oe_witness  :: TcTyVar
-      , oe_payload  :: Id
-      , oe_pkg_expr :: LHsExpr GhcTc
-      }
-  | OpenedQualPair
-      { oq_ev_var    :: EvVar
-      , oq_payload   :: Id
-      , oq_schema    :: TcType
-      , oq_pair_expr :: LHsExpr GhcTc
-      }
-
--- | Mutable accumulator of packages opened within the active application scope.
-data AppUnpackEnv = AppUnpackEnv
-  { aue_rev_pkgs        :: [OpenedPkg]
-  , aue_keys            :: Map.Map (OpeningKey, Bool) (TcType, Id)
-  , aue_pkg_wanted      :: WantedConstraints
-  , aue_constrained_tvs :: DTyCoVarSet
-  }
-
 recordPkgWanted :: AppUnpackState -> WantedConstraints -> TcM ()
 recordPkgWanted cur_st w
   | isEmptyWC w = pure ()
@@ -689,38 +656,11 @@ demandMatchesPkg DemandExistsOnly  ty = isImplicitOrQualPkg False ty
 demandMatchesPkg DemandQualPkg     ty = hasQualifiedPairUnderExists ty
 demandMatchesPkg DemandFullPayload ty = isImplicitOrQualPkg True ty
 
--- | Application-scoped state for @L+1@ implicit existential unpacking.
-data AppUnpackState = AppUnpackState
-  { aus_outer_lvl         :: TcLevel
-  , aus_app_lvl           :: TcLevel
-  , aus_can_share         :: Bool
-  , aus_under_many        :: Bool
-  , aus_in_constrained_ql :: Bool
-  , aus_env_ref           :: TcRef AppUnpackEnv
-  }
-
 getAppUnpackState :: TcM (Maybe AppUnpackState)
-getAppUnpackState = do
-  gbl <- getGblEnv
-  st_map <- readTcRef (tcg_internal_state gbl)
-  let rep = typeRep (Proxy :: Proxy (Maybe AppUnpackState))
-  pure $ join (Map.lookup rep st_map >>= fromDynamic)
+getAppUnpackState = tcl_app_unpack_state <$> getLclEnv
 
 withAppUnpackState :: Maybe AppUnpackState -> TcM a -> TcM a
-withAppUnpackState next thing_inside = do
-  gbl <- getGblEnv
-  let ref = tcg_internal_state gbl
-      rep = typeRep (Proxy :: Proxy (Maybe AppUnpackState))
-  st_map0 <- readTcRef ref
-  let prev :: Maybe AppUnpackState
-      prev = join (Map.lookup rep st_map0 >>= fromDynamic)
-  writeTcRef ref (Map.insert rep (toDyn next) st_map0)
-  res <- tryM thing_inside
-  st_map1 <- readTcRef ref
-  writeTcRef ref (Map.insert rep (toDyn prev) st_map1)
-  case res of
-    Right val -> pure val
-    Left ex   -> liftIO $ throwIO ex
+withAppUnpackState next = updLclEnv (\env -> env { tcl_app_unpack_state = next })
 
 -- | Demote unfilled metavariables born at @app_lvl@ back to @outer_lvl@ when an
 -- application unpacked no existential packages.
@@ -802,8 +742,7 @@ runAppUnpackScopeIf True exp_res_ty body_action = do
           pure (Infer ir { ir_lvl = app_lvl, ir_ref = ref })
       env_ref <- newTcRef (AppUnpackEnv [] Map.empty emptyWC emptyDVarSet)
       let root_st = AppUnpackState
-            { aus_outer_lvl         = outer_lvl
-            , aus_app_lvl           = app_lvl
+            { aus_app_lvl           = app_lvl
             , aus_can_share         = True
             , aus_under_many        = False
             , aus_in_constrained_ql = False
