@@ -86,7 +86,7 @@ import GHC.Unit.Module
 import GHC.Unit.Module.Warnings
 
 import GHC.Core.TyCon ( Role (..), Injectivity(..), tyConBndrVisForAllTyFlag )
-import GHC.Core.DataCon (SrcStrictness(..), SrcUnpackedness(..))
+import GHC.Core.DataCon (SrcStrictness(..), SrcUnpackedness(..), interleaveAt)
 import GHC.Stg.EnforceEpt.TagSig
 import GHC.Parser.Annotation (noLocA, noAnn)
 import GHC.Hs.Extension ( GhcPass, GhcRn, GhcTc )
@@ -1870,23 +1870,27 @@ pprIfaceConDecl ss gadt_style tycon tc_binders parent
     -- Print each telescope binder at its position: a type binder as a
     -- forall, the coercions as a context.
     -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
-    pp_retained_args = go_retained 0 tele
-    go_retained n tl binders tys
-      | (cvs@(_ : _), rest) <- span (\(p, b) -> p <= n && is_co b) tl
-      = pprIfaceContextArr [ty | (_, Bndr (IfaceIdBndr (_, _, ty)) _) <- cvs]
-        <+> go_retained n rest binders tys
-    go_retained n ((p, bndr) : rest) binders tys
-      | p <= n
-      = pprIfaceForAllPartMust [(ifaceUnmatchable, bndr)] [] (go_retained n rest binders tys)
-    go_retained _ [] [] [] = pp_gadt_res_ty
-    go_retained n tl (binder : binders) ((w, ty) : tys)
+    pp_retained_args binders tys
+      | binders `equalLength` tys
+      , all (\(p, _) -> p <= length binders) tele
+      = render_retained (interleaveAt (map (\(p, b) -> (p, Left b)) tele)
+                                      (zipWith (\b f -> Right (b, f)) binders tys))
+      | otherwise
+      = panic "pprIfaceConDecl: misaligned retained fields"
+    render_retained [] = pp_gadt_res_ty
+    render_retained items
+      | (cvs@(_ : _), rest) <- span is_co_item items
+      = pprIfaceContextArr [ty | Left (Bndr (IfaceIdBndr (_, _, ty)) _) <- cvs]
+        <+> render_retained rest
+    render_retained (Left bndr : rest)
+      = pprIfaceForAllPartMust [(ifaceUnmatchable, bndr)] [] (render_retained rest)
+    render_retained (Right (binder, (w, ty)) : rest)
       = sep [ case binder of
                 Nothing -> pprPrecIfaceType funPrec ty
                 Just name -> text "foreach" <+> parens (ppr name <+> dcolon <+> ppr ty)
-            , ppr_arr w <+> go_retained (n + 1) tl binders tys ]
-    go_retained _ _ _ _ = panic "pprIfaceConDecl: misaligned retained fields"
-    is_co (Bndr IfaceIdBndr{} _) = True
-    is_co _ = False
+            , ppr_arr w <+> render_retained rest ]
+    is_co_item (Left (Bndr IfaceIdBndr{} _)) = True
+    is_co_item _ = False
 
     -- Constructors are linear by default, but we don't want to show
     -- linear arrows when -XLinearTypes is disabled

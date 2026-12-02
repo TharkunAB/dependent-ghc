@@ -65,6 +65,7 @@ module GHC.Core.DataCon (
         isLazyDataConRep,
         isTupleDataCon, isBoxedTupleDataCon, isUnboxedTupleDataCon,
         isUnboxedSumDataCon, isCovertGadtDataCon, isUnaryClassDataCon,
+        isZeroPayloadProofDataCon, zeroPayloadProofDataCon_maybe,
         isVanillaDataCon, isNewDataCon, isTypeDataCon, isBoxingDataCon,
         dataConHasNoBinding,
         classDataCon, dataConCannotMatch,
@@ -79,7 +80,8 @@ module GHC.Core.DataCon (
         promotedRetainedFields, promotedRetainedConFields, retainedWitnessPayloads,
         promotedRetainedRecordFields, retainedRecordWitnessPayloads,
         isStrictRetainedRecordTyCon, dataConInStrictRetainedRecord,
-        instRetainedFieldType, dataConHasPromotedRetained, dataConHasPromotedRetainedCon,
+        instRetainedFieldType, dataConCanPromote,
+        dataConHasPromotedRetained, dataConHasPromotedRetainedCon,
         dataConHasPromotedRetainedTele,
         dataConHasPromotedRetainedSiblings, validRetainedRecordFields
     ) where
@@ -2040,26 +2042,51 @@ dataConHasPromotedRetainedSiblings :: DataCon -> Bool
 dataConHasPromotedRetainedSiblings con =
     dataConSourceArity con > 2 && dataConHasPromotedRetained con
 
+-- | Can 'con' be promoted into a type via 'promoteDataCon'?
+-- Ordinary constructors (no retained binders) always promote. Retained
+-- constructors promote when they have a supported field, record, or general
+-- post-field telescope.
+dataConCanPromote :: DataCon -> Bool
+dataConCanPromote con
+  = null (dataConRepArgBinders con)
+    || dataConHasPromotedRetainedCon con
+    || isJust (promotedRetainedRecordFields con)
+    || dataConHasPromotedRetainedTele con
+
+-- | True when 'dc' is the sole constructor of a non-newtype algebraic
+-- datatype (not an unboxed tuple or sum) whose representation arguments are
+-- non-empty and all coercion predicates ('isCoVarType').
+-- See Note [Sizing zero-payload proof types] in GHC.Core.Unfold.
+isZeroPayloadProofDataCon :: DataCon -> Bool
+isZeroPayloadProofDataCon dc =
+  isAlgTyCon tc
+  && not (isNewTyCon tc)
+  && not (isUnboxedTupleDataCon dc)
+  && not (isUnboxedSumDataCon dc)
+  && tyConSingleDataCon_maybe tc == Just dc
+  && not (null rep_args)
+  && all (isCoVarType . scaledThing) rep_args
+  where
+    tc       = dataConTyCon dc
+    rep_args = dataConRepArgTys dc
+
+-- | If 'ty' is headed by a single-constructor non-newtype algebraic 'TyCon'
+-- whose sole constructor satisfies 'isZeroPayloadProofDataCon', return it.
+-- Callers with stricter admissibility rules (for example rejecting family or
+-- class TyCons) check those conditions explicitly on the returned 'DataCon'.
+zeroPayloadProofDataCon_maybe :: Type -> Maybe DataCon
+zeroPayloadProofDataCon_maybe ty = case splitTyConApp_maybe (coreFullView ty) of
+  Just (tc, _)
+    | Just dc <- tyConSingleDataCon_maybe tc
+    , isZeroPayloadProofDataCon dc
+    -> Just dc
+  _ -> Nothing
+
 -- | The source telescope of a retained constructor that can be promoted:
 -- each field's retained binder, if any, and its type over the earlier
 -- binders. See Note [Promoting one retained witness].
 promotedRetainedFields :: DataCon -> Maybe [(Maybe Id, Type)]
-promotedRetainedFields con
-  | binders@(Just witness : rest) <- dataConRepArgBinders con
-  , null (dcTeleBndrs con)
-  , all (not . isBanged) (dataConImplBangs con)
-  , (univs, [], [], [], fields@(Scaled witness_mult witness_ty : payloads@(_ : _)), result)
-      <- dataConFullSig con
-  , all isNothing rest
-  , map binderVar (dataConUserTyVarBinders con) == univs
-  , isManyTy witness_mult
-  , isNativeClosedIndexType witness_ty
-    || maybe False (`elem` univs) (getTyVar_maybe witness_ty)
-  , witness_ty `eqType` varType witness
-  , not (anyFreeVarsOfType isId result)
-  , all (validRetainedPayload witness) payloads
-  = Just (zip binders (map scaledThing fields))
-  | otherwise = Nothing
+promotedRetainedFields = promotedRetainedWitnessFields False
 
 -- | The witness and the payload field types of a promotable retained
 -- constructor. See Note [Promoting one retained witness].
@@ -2073,8 +2100,15 @@ retainedWitnessPayloads con
 -- whose ordinary fields are strict or unpacked.
 -- See Note [Unpacked ordinary fields in retained constructors].
 promotedRetainedRecordFields :: DataCon -> Maybe [(Maybe Id, Type)]
-promotedRetainedRecordFields con
-  | not (null (dataConFieldLabels con))
+promotedRetainedRecordFields = promotedRetainedWitnessFields True
+
+-- | Shared telescope check for 'promotedRetainedFields' (lazy, any constructor)
+-- and 'promotedRetainedRecordFields' (record constructor, strict fields allowed).
+promotedRetainedWitnessFields :: Bool -> DataCon -> Maybe [(Maybe Id, Type)]
+promotedRetainedWitnessFields allow_strict_record con
+  | (if allow_strict_record
+       then not (null (dataConFieldLabels con))
+       else all (not . isBanged) (dataConImplBangs con))
   , binders@(Just witness : rest) <- dataConRepArgBinders con
   , null (dcTeleBndrs con)
   , (univs, [], [], [], fields@(Scaled witness_mult witness_ty : payloads@(_ : _)), result)

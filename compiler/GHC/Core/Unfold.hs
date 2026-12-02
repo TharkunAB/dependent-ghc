@@ -40,10 +40,9 @@ import GHC.Prelude
 import GHC.Core
 import GHC.Core.Utils
 import GHC.Core.DataCon
-import GHC.Core.TyCon ( isNewTyCon, tyConSingleDataCon_maybe )
 import GHC.Core.Type
 import GHC.Core.Class( Class )
-import GHC.Core.Predicate( isUnaryClass, isCoVarType )
+import GHC.Core.Predicate( isUnaryClass )
 
 import GHC.Types.Id
 import GHC.Types.Literal
@@ -818,33 +817,10 @@ avoids altering inlining heuristics for ordinary nullary types such as '()' or
 'Proxy', as well as 'State#' / 'IO' wrappers.
 -}
 
--- | True if 'dc' is the sole constructor of a non-newtype algebraic datatype
--- whose representation arguments are non-empty and all coercion predicates.
--- See Note [Sizing zero-payload proof types].
-isZeroPayloadProofDataCon :: DataCon -> Bool
-isZeroPayloadProofDataCon dc =
-  case tyConSingleDataCon_maybe tc of
-    Just dc' -> dc' == dc
-                && not (isNewTyCon tc)
-                && not (null rep_args)
-                && all (isCoVarType . irrelevantMult) rep_args
-    Nothing  -> False
-  where
-    tc       = dataConTyCon dc
-    rep_args = dataConRepArgTys dc
-
 -- | True if 'ty' is headed by a single-constructor coercion-only proof GADT.
 -- See Note [Sizing zero-payload proof types].
 isZeroPayloadProofTy :: Type -> Bool
-isZeroPayloadProofTy ty =
-  case splitTyConApp_maybe ty of
-    Just (tc, _) -> case tyConSingleDataCon_maybe tc of
-      Just dc -> not (isNewTyCon tc)
-                 && not (null rep_args)
-                 && all (isCoVarType . irrelevantMult) rep_args
-        where rep_args = dataConRepArgTys dc
-      Nothing -> False
-    Nothing -> False
+isZeroPayloadProofTy = isJust . zeroPayloadProofDataCon_maybe
 
 -- | Finds a nominal size of a string literal.
 litSize :: Literal -> Int

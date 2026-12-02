@@ -1290,7 +1290,7 @@ doCase d s p scrut bndr alts
               | isUnboxedTupleDataCon dc || isUnboxedSumDataCon dc
               -> NoDiscr
               | otherwise
-              -> DiscrP (fromIntegral (dataConTag dc - fIRST_TAG))
+              -> DiscrP (fromIntegral (dataConTagZ dc))
             LitAlt l -> case l of
               LitNumber LitNumInt i    -> DiscrI (fromInteger i)
               LitNumber LitNumInt8 i   -> DiscrI8 (fromInteger i)

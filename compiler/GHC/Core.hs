@@ -44,7 +44,7 @@ module GHC.Core (
         ScopedDictResolution(..), projectUniqueClassDict, reachableClassPredArgs,
         nativeIndexedConArgs,
         nativeIndexedOperandSignature_maybe,
-        nativeIndexedConApp_maybe, splitNativeIndexedConApp, isNativeConstructedGadtIndex,
+        splitNativeIndexedConApp, isNativeConstructedGadtIndex,
         nativeFamilyConHead_maybe, nativeFamilyPromotedCon_maybe, isDataFamInstCoercion,
         containsIndexedConOperand, containsGeneralIndexedConOperand, containsRetainedCharLiteral,
         containsRetainedDataFamilyConOperand,
@@ -3961,31 +3961,6 @@ literal with ordinary alias evidence because the boxed value is already
 in weak head normal form. The alias case leaves other constructor fields
 lazy.
 -}
-
--- | Instantiate the constructor wrapper from its known result domain.
--- See Note [Indexed GADT constructor operands].
-nativeIndexedConApp_maybe :: Type -> DataCon -> Maybe CoreExpr
-nativeIndexedConApp_maybe domain con = do
-  spec <- nativeIndexedOperandSpec_maybe con
-  guard (isJust (dataConWrapId_maybe con))
-  TyConApp tc args <- Just (coreFullView domain)
-  let univs = dataConUnivTyVars con
-      params = zip univs args
-      refined = eqSpecTyVar spec
-  guard (tc == dataConTyCon con && univs `equalLength` args)
-  actual <- lookup refined params
-  ex_params <- case dataConExTyCoVars con of
-    [] -> Just []
-    [predecessor]
-      | TyConApp successor [_] <- coreFullView (eqSpecType spec)
-      , TyConApp actual_successor [p] <- coreFullView actual
-      , successor == actual_successor -> Just [(predecessor, p)]
-    _ -> Nothing
-  let user_vars = dataConUserTyVars con
-  tys <- traverse (`lookup` (params ++ ex_params)) user_vars
-  let result = substTyWith user_vars tys (dataConOrigResTy con)
-  guard (sameNativeIndexDomain result domain)
-  return (mkTyApps (Var (dataConWrapId con)) tys)
 
 -- | Read a saturated indexed GADT application in wrapper or worker form.
 -- The worker must use reflexive nominal evidence from the wrapper.

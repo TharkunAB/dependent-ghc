@@ -1098,7 +1098,7 @@ Soundness invariants:
 3. Single-constructor coercion-carrying zero-payload result:
    The result type must be an algebraic non-newtype, non-family 'TyCon' with a
    single data constructor @dc@ whose representation fields are non-empty and
-   all coercion variables ('isZeroPayloadProofCon'). Requiring non-empty
+   all coercion variables ('isZeroPayloadProofDataCon'). Requiring non-empty
    coercion fields excludes @()@ and @Proxy@, so strictness helpers such as
    @rnf :: [Int] -> ()@ are never erased.
 4. Hereditarily inhabited argument types:
@@ -1203,27 +1203,13 @@ splitTotalFunSig = go emptyVarSet []
       DepDictTy {} -> Nothing
       res_ty -> Just (tvs, reverse arg_tys, res_ty)
 
--- | Return the single constructor of a zero-payload algebraic proof type.
+-- | Return the single constructor of a zero-payload non-family algebraic proof
+-- type. Family TyCons stay excluded here because Core-to-STG proof erasure
+-- requires a generative algebraic representation.
 zeroPayloadProofConOfType :: Type -> Maybe DataCon
-zeroPayloadProofConOfType ty = case tyConAppTyCon_maybe (coreFullView ty) of
-  Just tc
-    | isAlgTyCon tc
-    , not (isNewTyCon tc)
-    , not (isFamilyTyCon tc)
-    , Just dc <- tyConSingleDataCon_maybe tc
-    , isZeroPayloadProofCon dc
-    -> Just dc
+zeroPayloadProofConOfType ty = case zeroPayloadProofDataCon_maybe ty of
+  Just dc | not (isFamilyTyCon (dataConTyCon dc)) -> Just dc
   _ -> Nothing
-
--- | Return True if @dc@ carries at least one coercion field, has zero
--- non-coercion runtime fields, and is not an unboxed tuple or sum.
-isZeroPayloadProofCon :: DataCon -> Bool
-isZeroPayloadProofCon dc =
-  let rep_tys = dataConRepArgTys dc
-  in not (isUnboxedTupleDataCon dc)
-     && not (isUnboxedSumDataCon dc)
-     && not (null rep_tys)
-     && all (isCoVarType . scaledThing) rep_tys
 
 -- | Return True if @ty@ is hereditarily inhabited, treating @poly_tvs@ as
 -- inhabited. See Note [Erasing proven-total zero-payload proofs].

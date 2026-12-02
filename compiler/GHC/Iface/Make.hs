@@ -63,6 +63,7 @@ import GHC.Core.Ppr
 import GHC.Core.Predicate (classMethodInstTy, getClassPredTys_maybe)
 import GHC.Core.RoughMap ( RoughMatchTc(..) )
 import GHC.Core.Type (splitTyConApp_maybe)
+import GHC.Core.Utils (exprWeightExceeds)
 
 import GHC.Builtin.KnownKeys (ioTyConKey)
 
@@ -1134,23 +1135,7 @@ mkTypeEvalBodies dflags semantic_mod withheld_set type_env local_iface_occs decl
     has_fcall (Case s _ _ as)      = has_fcall s || any (\(Alt _ _ r) -> has_fcall r) as
 
     expr_nodes_le :: Int -> CoreExpr -> Bool
-    expr_nodes_le limit expr0 = go 0 expr0 <= limit
-      where
-        go !n _ | n > limit = n
-        go !n e = case e of
-          Var _          -> n + 1
-          Lit _          -> n + 1
-          Type _         -> n + 1
-          Coercion _     -> n + 1
-          App f a        -> go (go (n + 1) f) a
-          Lam _ b        -> go (n + 1) b
-          Cast x _       -> go (n + 1) x
-          Tick _ x       -> go (n + 1) x
-          Pack _ _ x     -> go (n + 1) x
-          Unpack _ _ s b -> go (go (n + 1) s) b
-          Let (NonRec _ r) b -> go (go (n + 1) r) b
-          Let (Rec prs) b    -> go (foldl' (\a (_, r) -> go a r) (n + 1) prs) b
-          Case s _ _ as      -> foldl' (\a (Alt _ _ r) -> go a r) (go (n + 1) s) as
+    expr_nodes_le limit = not . exprWeightExceeds limit (const 1)
 
 {-
 Note [Original module]
