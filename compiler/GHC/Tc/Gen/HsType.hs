@@ -10684,7 +10684,6 @@ canPromoteDataFamilyCon :: DataCon -> Bool
 canPromoteDataFamilyCon dc =
   all isTyVar exs
   && null (dataConStupidTheta dc)
-  && null (dataConRepArgBinders dc)
   && isLiftedTypeKind (typeKind (dataConOrigResTy dc))
   && all (typeHasFixedRuntimeRep . scaledThing) fields
   where
@@ -10703,6 +10702,8 @@ result kind, as it does for an ordinary promoted GADT constructor.
 Each source field contributes its type to the promoted signature. A
 field with a fixed unlifted representation, such as Int#, can occur
 there just as it can in an ordinary promoted constructor.
+For a retained field the common retained-constructor check supplies the
+promoted telescope. Its result also uses the public family application.
 See Note [Promoted data constructors] in GHC.Core.TyCon.
 Use the existing promoted DataCon and its Name. Its kind contains
 neither the representation TyCon nor the representation coercion.

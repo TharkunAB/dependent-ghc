@@ -750,14 +750,14 @@ tc_iface_decl _ _
                               IfNewTyCon _ con   -> not (null (ifConArgBinders con))
                               _                  -> False
        ; when has_retained $
-           unless (null ctxt && case mb_parent of { IfNoParent -> True; _ -> False }) $
+           unless (null ctxt) $
              failIfM (text "Invalid retained constructor fields in interface:"
                        <+> ppr tc_name
-                       $$ text "Expected an ordinary data parent with an empty context.")
+                       $$ text "Expected a data parent with an empty context.")
        ; kind' <- tcIfaceType kind
        ; shape <- tcIfaceDataDomainShape binders ctxt mb_parent rdr_cons
        ; tycon <- fixM $ \ tycon -> do
-               { cons <- tcIfaceDataCons tc_name tycon rdr_cons
+               { cons <- tcIfaceDataCons tc_name tycon mb_parent rdr_cons
                ; bindIfaceTyConBinders_AT binders $ \ binders' ->
             do { res_kind' <- tcIfaceType res_kind
                ; when has_retained $ unless (res_kind' `eqType` liftedTypeKind) $
@@ -1244,8 +1244,8 @@ tc_ax_branch loc (IfaceAxBranch { ifaxbTyVars = tv_bndrs
                          , cab_overlaps = placeHolderOverlaps
                          , cab_incomps  = placeHolderIncomps }) }
 
-tcIfaceDataCons :: Name -> TyCon -> IfaceConDecls -> IfL AlgTyConRhs
-tcIfaceDataCons tycon_name tycon if_cons
+tcIfaceDataCons :: Name -> TyCon -> IfaceTyConParent -> IfaceConDecls -> IfL AlgTyConRhs
+tcIfaceDataCons tycon_name tycon parent if_cons
   = case if_cons of
         IfAbstractTyCon
           -> return AbstractTyCon
@@ -1530,6 +1530,9 @@ tcIfaceDataCons tycon_name tycon if_cons
             && null exs && null ctxt && null spec && fields `equalLength` args && hasNoDups fields
           | otherwise = False
         valid_result
+          | IfDataInstance{} <- parent
+          = wrapper && null spec && null ctxt && null exs && null tele && null fields
+            && matching_users univ_names
           | wrapper
           , not (null spec)
           = pairs `equalLength` spec

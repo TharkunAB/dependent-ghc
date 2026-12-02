@@ -1562,7 +1562,7 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs result_proofs name de
         && (case source_order of
               LegacyConOrder 0 -> True
               _ -> False)
-        && valid_record && isVanillaAlgTyCon rep_tycon
+        && valid_record && (isVanillaAlgTyCon rep_tycon || isDataFamInstTyCon rep_tycon)
         && not (isTypeDataTyCon rep_tycon)
         && isLiftedTypeKind (tyConResKind rep_tycon)
         && valid_unpacks
@@ -1581,14 +1581,15 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs result_proofs name de
       | null eq_spec
       = not (anyFreeVarsOfType isId orig_res_ty)
         && valid_universals
-           -- Allow a reordering, telescope, or unboxing wrapper.
+           -- A family wrapper casts the worker result to the public family.
+           -- Other wrappers reorder, bind a telescope, or unbox fields.
            -- See Note [Retained constructor field telescopes] and
            -- Note [Unpacked ordinary fields in retained constructors].
         && case rep of
-             NoDataConRep -> null tele_bndrs
+             NoDataConRep -> not (isDataFamInstTyCon rep_tycon) && null tele_bndrs
                              && not (any isUnpacked impl_bangs)
                              && all isCoreTyLamForAllTyFlag (binderFlags user_tvbs)
-             _ -> binderVars user_tvbs /= univ_tvs ++ ex_tvs
+             _ -> isDataFamInstTyCon rep_tycon || binderVars user_tvbs /= univ_tvs ++ ex_tvs
                   || not (null tele_bndrs)
                   || any isUnpacked impl_bangs
                   || any (not . isCoreTyLamForAllTyFlag) (binderFlags user_tvbs)

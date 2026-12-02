@@ -1050,6 +1050,7 @@ mkDataConRep platform dc_bang_opts fam_envs wrap_name data_con
       = any isUnpacked (ev_ibangs ++ arg_ibangs)
         || binderVars (dataConUserTyVarBinders data_con) /= univ_tvs ++ ex_tvs
         || any (not . isCoreTyLamForAllTyFlag) (binderFlags (dataConUserTyVarBinders data_con))
+        || isDataFamInstTyCon tycon  -- Cast the worker result to the family.
       | otherwise
       = (not new_tycon
                      -- (Most) newtypes have only a worker, with the exception
