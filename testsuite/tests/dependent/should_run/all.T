@@ -482,3 +482,4 @@ test('NativePromoteClassPoly', extra_files(['NativePromoteClassPolyProvider.hs']
 test('NativePromoteClassPolyO2', extra_files(['NativePromoteClassPolyProvider.hs', 'NativePromoteClassPoly.hs']), multimod_compile_and_run, ['NativePromoteClassPoly', '-O2 -dcore-lint -dstg-lint'])
 test('DataFamGadtGuards', normal, compile_and_run, ['-O2 -dcore-lint -dstg-lint'])
 test('DepFunUninterpRetained', normal, compile_and_run, ['-O2 -dcore-lint -dstg-lint'])
+test('TotalityProofErasureRun', [only_ways(['normal'])], compile_and_run, ['-O2 -dcore-lint -dstg-lint -dcmm-lint'])

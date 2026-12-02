@@ -20,6 +20,8 @@ import GHC.Core.Make        ( mkImpossibleExpr )
 import GHC.Core.Utils
 import GHC.Core.Opt.Arity   ( manifestArity )
 import GHC.Core.Type
+import GHC.Core.TyCo.Rep    ( Type (..), scaledThing )
+import GHC.Core.Predicate   ( isCoVarType )
 import GHC.Core.TyCon
 import GHC.Core.DataCon
 
@@ -29,17 +31,20 @@ import GHC.Stg.Make
 import GHC.Stg.Utils (allowTopLevelConApp)
 
 import GHC.Types.RepType
-import GHC.Types.Var ( isCoVar )
+import GHC.Types.Var ( VarBndr (..), isCoVar, isInvisibleFunArg )
 import GHC.Types.Id
 import GHC.Types.Id.Info
+import GHC.Types.Totality ( TotalityInfo (..), TotalityVerdict (..) )
 import GHC.Types.CostCentre
 import GHC.Types.Tickish
 import GHC.Types.Var.Env
+import GHC.Types.Var.Set ( VarSet, elemVarSet, emptyVarSet, extendVarSet )
 import GHC.Types.Name   ( isExternalName )
 import GHC.Types.Basic  ( Arity, TypeOrConstraint(..) )
 import GHC.Types.Literal
 import GHC.Types.ForeignCall
 import GHC.Types.IPE
+import GHC.Types.Unique.Set ( UniqSet, addOneToUniqSet, elementOfUniqSet, emptyUniqSet )
 import GHC.Types.Unique.Supply
 import GHC.Types.Unique
 
@@ -49,14 +54,20 @@ import GHC.Platform.Ways
 
 import GHC.Builtin.PrimOps
 import GHC.Builtin.WiredIn.Ids ( coercionTokenId )
+import GHC.Builtin.WiredIn.Prim
+  ( charPrimTyCon, intPrimTyCon, int8PrimTyCon, int16PrimTyCon, int32PrimTyCon
+  , int64PrimTyCon, wordPrimTyCon, word8PrimTyCon, word16PrimTyCon
+  , word32PrimTyCon, word64PrimTyCon, floatPrimTyCon, doublePrimTyCon
+  , proxyPrimTyCon )
 
 import GHC.Utils.Outputable
 import GHC.Utils.Monad
-import GHC.Utils.Misc (HasDebugCallStack)
+import GHC.Utils.Misc ( HasDebugCallStack, equalLength )
 import GHC.Utils.Panic
 import GHC.Data.FastString
 
 import Control.Monad (ap)
+import Data.Maybe ( isNothing )
 
 {- Note [Live vs free]
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -424,18 +435,18 @@ coreToStgExpr (Coercion _)
   = coreToStgApp coercionTokenId [] [] (idType coercionTokenId)
 
 coreToStgExpr expr@(App _ _)
-  = case app_head of
-      Var f -> coreToStgApp f args ticks res_ty -- Regular application
-      Lit l | isLitRubbish l  -- Discard arguments if head is LitRubbish
-                              -- Recompute representation, because in
-                              -- '(RUBBISH[rep] x) :: (T :: TYPE rep2)'
-                              -- rep might not be equal to rep2
-            -> return (StgLit $ LitRubbish TypeLike $ getRuntimeRep res_ty)
+  = do { erase_proofs <- getEraseTotalProofs
+       ; let res_ty                  = exprType expr
+             (app_head, args, ticks) = myCollectArgs erase_proofs expr res_ty
+       ; case app_head of
+           Var f -> coreToStgApp f args ticks res_ty -- Regular application
+           Lit l | isLitRubbish l  -- Discard arguments if head is LitRubbish
+                                   -- Recompute representation, because in
+                                   -- '(RUBBISH[rep] x) :: (T :: TYPE rep2)'
+                                   -- rep might not be equal to rep2
+                 -> return (StgLit $ LitRubbish TypeLike $ getRuntimeRep res_ty)
 
-      _     -> pprPanic "coreToStgExpr - Invalid app head:" (ppr expr)
-    where
-      res_ty                  = exprType expr
-      (app_head, args, ticks) = myCollectArgs expr res_ty
+           _     -> pprPanic "coreToStgExpr - Invalid app head:" (ppr expr) }
 
 coreToStgExpr expr@(Lam {})
   | null val_bndrs
@@ -513,9 +524,15 @@ coreToStgExpr (Case scrut bndr _ alts)
   = coreToStgExpr rhs
 
   | otherwise
-  = do { scrut2 <- coreToStgExpr scrut
-       ; alts2 <- extendVarEnvCts [(bndr, LambdaBound)] (mapM vars_alt alts)
-       ; return (StgCase scrut2 bndr (mkStgAltType bndr alts) alts2) }
+  = do { erase_proofs <- getEraseTotalProofs
+       ; case (if erase_proofs then isErasedTotalProofCase scrut bndr alts else Nothing) of
+           Just rhs ->
+             -- See Note [Erasing proven-total zero-payload proofs]
+             coreToStgExpr rhs
+           Nothing -> do
+             { scrut2 <- coreToStgExpr scrut
+             ; alts2 <- extendVarEnvCts [(bndr, LambdaBound)] (mapM vars_alt alts)
+             ; return (StgCase scrut2 bndr (mkStgAltType bndr alts) alts2) } }
   where
     vars_alt :: CoreAlt -> CtsM StgAlt
     vars_alt alt@(Alt con binders rhs)
@@ -600,14 +617,22 @@ coreToStgApp :: Id            -- Function
              -> CtsM StgExpr
 coreToStgApp fun core_args app_ticks res_ty
   = do { f <- resolvePayloadAlias fun
-       ; how_bound <- lookupVarCts f
-       ; (stg_args, arg_ticks, arg_binds) <- coreToStgArgs core_args
-       ; let app = mkStgApp f how_bound core_args stg_args res_ty
-             all_ticks =  app_ticks ++ arg_ticks
+       ; erase_proofs <- getEraseTotalProofs
+       ; case (if erase_proofs then erasedTotalProofCon_maybe f core_args res_ty else Nothing) of
+           Just dc ->
+             -- See Note [Erasing proven-total zero-payload proofs]
+             let con_args = replicate (dataConRepArity dc) (StgVarArg coercionTokenId)
+                 app      = StgConApp dc NoNumber con_args []
+             in app `seq` return (foldr add_tick app app_ticks)
+           Nothing -> do
+             { how_bound <- lookupVarCts f
+             ; (stg_args, arg_ticks, arg_binds) <- coreToStgArgs core_args
+             ; let app = mkStgApp f how_bound core_args stg_args res_ty
+                   all_ticks =  app_ticks ++ arg_ticks
 
-       -- Forcing these fixes a leak in the code generator,
-       -- noticed while profiling for #4367
-       ; app `seq` return (foldr (StgLet noExtFieldSilent) (foldr add_tick app all_ticks) arg_binds)}
+             -- Forcing these fixes a leak in the code generator,
+             -- noticed while profiling for #4367
+             ; app `seq` return (foldr (StgLet noExtFieldSilent) (foldr add_tick app all_ticks) arg_binds) } }
   where
     add_tick !t !e = StgTick t e
 
@@ -845,7 +870,7 @@ coreToMkStgRhs bndr expr = do
 -- *down*.
 
 newtype CtsM a = CtsM
-    { unCtsM :: Platform -- Needed for checking for bad coercions in coreToStgArgs
+    { unCtsM :: CoreToStgOpts
              -> IdEnv HowBound
              -> UniqSM a
     }
@@ -888,7 +913,7 @@ data LetInfo
 initCts :: CoreToStgOpts -> UniqSupply -> CtsM a -> a
 initCts opts us cts_m
   = initUs_ us $
-    unCtsM cts_m (coreToStg_platform opts) emptyVarEnv
+    unCtsM cts_m opts emptyVarEnv
 
 
 {-# INLINE thenCts #-}
@@ -898,9 +923,9 @@ returnCts :: a -> CtsM a
 returnCts e = CtsM $ \_ _ -> return e
 
 thenCts :: CtsM a -> (a -> CtsM b) -> CtsM b
-thenCts m k = CtsM $ \platform env ->
-              do { v <- unCtsM m platform env
-                 ; unCtsM (k v) platform env }
+thenCts m k = CtsM $ \opts env ->
+              do { v <- unCtsM m opts env
+                 ; unCtsM (k v) opts env }
 
 instance Applicative CtsM where
     pure = returnCts
@@ -910,12 +935,15 @@ instance Monad CtsM where
     (>>=)  = thenCts
 
 getPlatform :: CtsM Platform
-getPlatform = CtsM $ \platform _ -> return platform
+getPlatform = CtsM $ \opts _ -> return (coreToStg_platform opts)
+
+getEraseTotalProofs :: CtsM Bool
+getEraseTotalProofs = CtsM $ \opts _ -> return (coreToStg_eraseTotalProofs opts)
 
 -- Functions specific to this monad:
 
 setCtsEnv :: IdEnv HowBound -> CtsM a -> CtsM a
-setCtsEnv env thing = CtsM $ \platform _ -> unCtsM thing platform env
+setCtsEnv env thing = CtsM $ \opts _ -> unCtsM thing opts env
 
 getCtsEnv :: CtsM (IdEnv HowBound)
 getCtsEnv = CtsM $ \_ env -> return env
@@ -925,8 +953,8 @@ getCtsUnique = CtsM $ \_ _ -> getUniqueM
 
 extendVarEnvCts :: [(Id, HowBound)] -> CtsM a -> CtsM a
 extendVarEnvCts ids_w_howbound expr
-   =    CtsM $   \platform env
-   -> unCtsM expr platform (extendVarEnvList env ids_w_howbound)
+   =    CtsM $   \opts env
+   -> unCtsM expr opts (extendVarEnvList env ids_w_howbound)
 
 {- Note [Erasing a lexical existential]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -988,8 +1016,8 @@ myCollectBinders (JoinPoint n) expr
 -- wrapped in casts, empty case, ticks, etc.
 -- So keep in sync with 'exprIsTrivial'.
 myCollectArgs :: HasDebugCallStack
-              => CoreExpr -> Type -> (CoreExpr, [CoreArg], [StgTickish])
-myCollectArgs expr res_ty
+              => Bool -> CoreExpr -> Type -> (CoreExpr, [CoreArg], [StgTickish])
+myCollectArgs erase_proofs expr res_ty
   = go expr [] []
   where
     go h@(Var f) as ts
@@ -1018,12 +1046,270 @@ myCollectArgs expr res_ty
                    go e [] ts -- NB: Empty case discards arguments
        | Just rhs <- isUnsafeEqualityCase e b alts
        = go rhs as ts         -- Discards unsafeCoerce in App heads
+       | erase_proofs
+       , Just rhs <- isErasedTotalProofCase e b alts
+       = go rhs as ts         -- Discards proven-total zero-payload proof cases
 
     go (Lam b e) as ts
        | isTyVar b
        = go e (drop 1 as) ts -- Note [Collect args]
 
     go e as ts = (e, as, ts)
+
+{- Note [Erasing proven-total zero-payload proofs]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+At -O1 and above ('coreToStg_eraseTotalProofs'), CoreToStg erases saturated
+calls to functions that the totality checker proved total and that return a
+single-constructor zero-payload proof type (such as ':~:', ':~~:', or 'Eq#').
+
+Why erasure happens in CoreToStg:
+Core Lint runs before CoreToStg and checks every coercion witness bound by a
+proof match such as @case plusZeroR n of { Refl co -> v `cast` ... }@.
+CoreToStg drops coercions from 'Cast' nodes and replaces coercion arguments
+with 'coercionTokenId'. Erasing the call here keeps Core Lint intact and
+removes the runtime proof recursion before STG Lint, Unarise, and Cmm.
+
+Soundness invariants:
+1. Machine-verified totality only:
+   The callee @f@ must carry @TotalityFun VerdictTotal@. Never erase
+   @TotalityUnchecked@, @VerdictNotTotal@, or @VerdictTotalAssuming@ (from
+   @TERMINATING@ pragmas).
+2. Non-bottoming callee:
+   Require @not (isDeadEndId f)@. This rejects vacuous eliminators such as
+   @absurd :: Void -> Int :~: Bool@, which are total yet never return @Refl@.
+3. Single-constructor zero-payload result:
+   The result type must be an algebraic non-newtype, non-family 'TyCon' with a
+   single data constructor @dc@ whose representation fields are all coercion
+   variables ('isZeroPayloadProofCon'). Every value of this type has the same
+   runtime constructor @dc@ with zero non-void payload.
+4. Hereditarily inhabited argument types:
+   In lazy Haskell, a total function is only guaranteed to return @dc@ on
+   bottom-free inputs. If an argument type can hold a partial value that
+   cannot be completed to a total value, erasing the call could forge a false
+   coercion from bottom:
+   - @sym :: a :~: b -> b :~: a@ applied to @undefined :: Int :~: Bool@
+   - @tricky :: foreach (b :: Bool) -> (b :~: False -> Void) -> Choose b :~: Int@
+   - @listVoid :: foreach (xs :: List Void) -> ListRes xs :~: Int@ applied to
+     @[undefined]@, where @[]@ exists yet @(:)@ has an uninhabited field @Void@.
+   Therefore every value argument type of @f@ must satisfy
+   'isHereditarilyInhabitedArgTy': it has a finite bottom-free value, and
+   every constructor has no GADT equalities, no existentials, no constraints,
+   no dependent field binders, and only hereditarily inhabited fields.
+   Universally quantified lifted type variables of @f@ itself are treated as
+   inhabited because parametricity requires @f@ to hold when they are
+   instantiated to @()@.
+5. Non-bottom arguments and tick preservation:
+   Reject erasure when any argument is a known bottom ('isDeadEndId'), is a
+   complex non-spine expression, or contains a code tick ('tickishIsCode').
+   In 'Case' position, also require a dead case binder and no non-coercion
+   pattern binders.
+-}
+
+-- | Match a single-alternative 'Case' whose scrutinee is an erasable
+-- proven-total zero-payload proof call.
+-- See Note [Erasing proven-total zero-payload proofs].
+isErasedTotalProofCase :: CoreExpr -> Id -> [CoreAlt] -> Maybe CoreExpr
+isErasedTotalProofCase scrut bndr [Alt con bndrs rhs]
+  | isDeadBinder bndr
+  , alt_ok
+  , Just (f, args) <- peelScrut scrut
+  , Just dc <- erasedTotalProofCon_maybe f args (idType bndr)
+  , case con of
+      DataAlt alt_dc -> dc == alt_dc
+      DEFAULT        -> True
+      LitAlt _       -> False
+  = Just rhs
+  where
+    alt_ok = case con of
+      DataAlt _ -> all (\v -> not (isId v) || isCoVar v) bndrs
+      DEFAULT   -> null bndrs
+      LitAlt _  -> False
+
+    peelScrut = go []
+      where
+        go as (App fun a)  = go (a : as) fun
+        go as (Cast e _)   = go as e
+        go as (Pack _ _ e) = go as e
+        go as (Tick t e)
+          | not (tickishIsCode t) = go as e
+          | otherwise             = Nothing
+        go as (Var f)      = Just (f, as)
+        go _  _            = Nothing
+isErasedTotalProofCase _ _ _ = Nothing
+
+-- | Return the unique zero-payload constructor @dc@ when @f core_args@ is a
+-- saturated, erasable call to a proven-total proof function.
+-- See Note [Erasing proven-total zero-payload proofs].
+erasedTotalProofCon_maybe :: Id -> [CoreArg] -> Type -> Maybe DataCon
+erasedTotalProofCon_maybe f core_args res_ty
+  | TotalityFun VerdictTotal <- totalityInfo (idInfo f)
+  , not (isDeadEndId f)
+  , let (poly_tvs, arg_tys, fun_res_ty) = splitTotalFunSig (idType f)
+        val_args = filter (not . isTypeArg) core_args
+  , val_args `equalLength` arg_tys
+  , Just dc <- zeroPayloadProofConOfType fun_res_ty
+  , zeroPayloadProofConOfType res_ty == Just dc
+  , all (isHereditarilyInhabitedArgTy poly_tvs) arg_tys
+  , not (any argIsBottom val_args)
+  = Just dc
+  | otherwise
+  = Nothing
+
+-- | Split a function type into its universally quantified lifted type
+-- variables, its non-type argument types (including coercion and dictionary
+-- arguments), and its result type.
+splitTotalFunSig :: Type -> (VarSet, [Type], Type)
+splitTotalFunSig = go emptyVarSet []
+  where
+    go tvs arg_tys ty = case coreFullView ty of
+      ForAllTy _ (Bndr b _) res
+        | isCoVar b -> go tvs (varType b : arg_tys) res
+        | otherwise ->
+            let tvs' | isLiftedTypeKind (tyVarKind b) = extendVarSet tvs b
+                     | otherwise                      = tvs
+            in go tvs' arg_tys res
+      FunTy { ft_arg = arg, ft_res = res } ->
+        go tvs (arg : arg_tys) res
+      DepFunTy _ bndr res ->
+        go tvs (varType bndr : arg_tys) res
+      res_ty -> (tvs, reverse arg_tys, res_ty)
+
+-- | Return the single constructor of a zero-payload algebraic proof type.
+zeroPayloadProofConOfType :: Type -> Maybe DataCon
+zeroPayloadProofConOfType ty = case tyConAppTyCon_maybe (coreFullView ty) of
+  Just tc
+    | isAlgTyCon tc
+    , not (isNewTyCon tc)
+    , not (isFamilyTyCon tc)
+    , Just dc <- tyConSingleDataCon_maybe tc
+    , isZeroPayloadProofCon dc
+    -> Just dc
+  _ -> Nothing
+
+-- | Return True if @dc@ has zero non-coercion runtime fields and is not an
+-- unboxed tuple or sum.
+isZeroPayloadProofCon :: DataCon -> Bool
+isZeroPayloadProofCon dc =
+  not (isUnboxedTupleDataCon dc)
+  && not (isUnboxedSumDataCon dc)
+  && all (isCoVarType . scaledThing) (dataConRepArgTys dc)
+
+-- | Return True if @ty@ is hereditarily inhabited, treating @poly_tvs@ as
+-- inhabited. See Note [Erasing proven-total zero-payload proofs].
+isHereditarilyInhabitedArgTy :: VarSet -> Type -> Bool
+isHereditarilyInhabitedArgTy poly_tvs = completable emptyUniqSet maxDepth
+  where
+    maxDepth :: Int
+    maxDepth = 8
+
+    isInhabitedPrimTyCon :: TyCon -> Bool
+    isInhabitedPrimTyCon tc =
+      tc == charPrimTyCon
+      || tc == intPrimTyCon
+      || tc == int8PrimTyCon
+      || tc == int16PrimTyCon
+      || tc == int32PrimTyCon
+      || tc == int64PrimTyCon
+      || tc == wordPrimTyCon
+      || tc == word8PrimTyCon
+      || tc == word16PrimTyCon
+      || tc == word32PrimTyCon
+      || tc == word64PrimTyCon
+      || tc == floatPrimTyCon
+      || tc == doublePrimTyCon
+      || tc == proxyPrimTyCon
+
+    inhabited :: UniqSet TyCon -> Int -> Type -> Bool
+    inhabited _ fuel _ | fuel <= 0 = False
+    inhabited no_reenter fuel ty = case coreFullView ty of
+      ty' | isCoVarType ty' -> True
+      TyVarTy tv -> tv `elemVarSet` poly_tvs
+      FunTy { ft_af = af, ft_res = res }
+        | isInvisibleFunArg af -> False
+        | otherwise            -> inhabited no_reenter (fuel - 1) res
+      DepFunTy _ _ res -> inhabited no_reenter (fuel - 1) res
+      TyConApp tc args
+        | isInhabitedPrimTyCon tc -> True
+        | isNewTyCon tc ->
+            not (tc `elementOfUniqSet` no_reenter)
+            && tyConArity tc == length args
+            && inhabited (addOneToUniqSet no_reenter tc) (fuel - 1)
+                         (newTyConInstRhs tc args)
+        | isAlgTyCon tc
+        , not (isFamilyTyCon tc)
+        , not (isClassTyCon tc)
+        , not (isAbstractTyCon tc)
+        , Just dcs <- tyConDataCons_maybe tc
+        , not (tc `elementOfUniqSet` no_reenter) ->
+            let no_reenter' = addOneToUniqSet no_reenter tc
+            in any (con_inhabited no_reenter' (fuel - 1) args) dcs
+      _ -> False
+
+    con_inhabited :: UniqSet TyCon -> Int -> [Type] -> DataCon -> Bool
+    con_inhabited no_reenter fuel ty_args dc =
+      null (dataConEqSpec dc)
+      && null (dataConExTyCoVars dc)
+      && null (dataConTheta dc)
+      && all isNothing (dataConRepArgBinders dc)
+      && dataConUnivTyVars dc `equalLength` ty_args
+      && case dataConInstArgTys_maybe dc ty_args of
+           Just field_tys ->
+             all (inhabited no_reenter fuel . scaledThing) field_tys
+           Nothing -> False
+
+    completable :: UniqSet TyCon -> Int -> Type -> Bool
+    completable _ fuel _ | fuel <= 0 = False
+    completable assumed fuel ty = case coreFullView ty of
+      ty' | isCoVarType ty' -> True
+      TyVarTy tv -> tv `elemVarSet` poly_tvs
+      FunTy { ft_af = af, ft_res = res }
+        | isInvisibleFunArg af -> False
+        | otherwise            -> completable assumed (fuel - 1) res
+      DepFunTy _ _ res -> completable assumed (fuel - 1) res
+      TyConApp tc args
+        | isInhabitedPrimTyCon tc -> True
+        | isNewTyCon tc ->
+            not (tc `elementOfUniqSet` assumed)
+            && tyConArity tc == length args
+            && completable (addOneToUniqSet assumed tc) (fuel - 1)
+                           (newTyConInstRhs tc args)
+        | isAlgTyCon tc
+        , not (isFamilyTyCon tc)
+        , not (isClassTyCon tc)
+        , not (isAbstractTyCon tc)
+        , Just dcs <- tyConDataCons_maybe tc
+        , not (null dcs) ->
+            if tc `elementOfUniqSet` assumed
+              then all (completable assumed (fuel - 1)) args
+              else inhabited emptyUniqSet fuel ty
+                   && let assumed' = addOneToUniqSet assumed tc
+                      in all (con_completable assumed' (fuel - 1) args) dcs
+      _ -> False
+
+    con_completable :: UniqSet TyCon -> Int -> [Type] -> DataCon -> Bool
+    con_completable assumed fuel ty_args dc =
+      null (dataConEqSpec dc)
+      && null (dataConExTyCoVars dc)
+      && null (dataConTheta dc)
+      && all isNothing (dataConRepArgBinders dc)
+      && dataConUnivTyVars dc `equalLength` ty_args
+      && case dataConInstArgTys_maybe dc ty_args of
+           Just field_tys ->
+             all (completable assumed fuel . scaledThing) field_tys
+           Nothing -> False
+
+-- | Return True if an argument is a known bottom, contains a code tick, or is
+-- a complex non-spine expression that erasure must not discard.
+argIsBottom :: CoreArg -> Bool
+argIsBottom (Coercion _) = False
+argIsBottom (Type _)     = False
+argIsBottom (Lit _)      = False
+argIsBottom (Var v)      = isDeadEndId v
+argIsBottom (Cast e _)   = argIsBottom e
+argIsBottom (Pack _ _ e) = argIsBottom e
+argIsBottom (Tick t e)   = tickishIsCode t || argIsBottom e
+argIsBottom (App f a)    = argIsBottom f || argIsBottom a
+argIsBottom _            = True
 
 {- Note [Collect args]
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -1057,4 +1343,5 @@ data CoreToStgOpts = CoreToStgOpts
   , coreToStg_InfoTableMap :: Bool
   , coreToStg_ExternalDynamicRefs :: Bool
   , coreToStg_stgDebugOpts :: StgDebugOpts
+  , coreToStg_eraseTotalProofs :: !Bool
   }

@@ -439,7 +439,8 @@ mkIface_ hsc_env
           [ occ
           | d <- raw_decls
           , occ <- getOccName d : ifaceDeclImplicitBndrs d ]
-        decls = map (sanitizeIfaceDeclTotality semantic_mod local_iface_occs) raw_decls
+        decls = map (sanitizeIfaceDeclTotality (gopt Opt_WriteTotality dflags)
+                                               semantic_mod local_iface_occs) raw_decls
 
         fixities    = sortBy (comparing fst)
           [(occ,fix) | FixItem occ fix <- nonDetNameEnvElts fix_env]
@@ -719,11 +720,12 @@ binding relies on a TERMINATING assumption.
 -}
 
 -- | Drop local names in 'ifIdTotality' that are absent from the interface
--- declarations.
+-- declarations, and clear 'ifIdTotality' when '-fwrite-totality' is off.
 -- See Note [Sanitising totality culprits in interfaces].
-sanitizeIfaceDeclTotality :: Module -> OccSet -> IfaceDecl -> IfaceDecl
-sanitizeIfaceDeclTotality semantic_mod local_occs decl@(IfaceId { ifIdTotality = tot }) =
-  decl { ifIdTotality = sanitize_info tot }
+sanitizeIfaceDeclTotality :: Bool -> Module -> OccSet -> IfaceDecl -> IfaceDecl
+sanitizeIfaceDeclTotality write_totality semantic_mod local_occs decl@(IfaceId { ifIdTotality = tot })
+  | not write_totality = decl { ifIdTotality = TotalityUnchecked }
+  | otherwise          = decl { ifIdTotality = sanitize_info tot }
   where
     sanitize_info TotalityUnchecked       = TotalityUnchecked
     sanitize_info (TotalityFun v)         = TotalityFun (sanitize_verdict v)
@@ -742,7 +744,7 @@ sanitizeIfaceDeclTotality semantic_mod local_occs decl@(IfaceId { ifIdTotality =
       && (not (isExternalName n)
           || (nameModule n == semantic_mod
               && not (getOccName n `elemOccSet` local_occs)))
-sanitizeIfaceDeclTotality _ _ decl = decl
+sanitizeIfaceDeclTotality _ _ _ decl = decl
 
 --------------------------
 defaultsToIfaceDefaults :: DefaultEnv -> [IfaceDefault]
