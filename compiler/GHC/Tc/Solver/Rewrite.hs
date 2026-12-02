@@ -1150,7 +1150,7 @@ rewrite_one ty@ClassAppTy{}
                                   else case (getClassPredTys_maybe (idType dict_l), Core.projectUniqueClassDict predicate [dict_l]) of
                                     (Just (sub_cls, sub_insts), Core.ScopedSuperclassDict d sc_expr)
                                       | d == dict_l ->
-                                          liftTcS (wrapTcS (lookupSourceSubDFunTreeForSuper sub_cls sub_insts dict_l sc_expr (smp_expected plan)))
+                                          liftTcS (wrapTcS (lookupSourceSubDFunTreeForSuper sub_cls sub_insts dict_l sc_expr sel (smp_expected plan)))
                                     _ -> return Nothing
                               case mb_expected_tree of
                                 Just (expected_tree, extra_rule_ids)

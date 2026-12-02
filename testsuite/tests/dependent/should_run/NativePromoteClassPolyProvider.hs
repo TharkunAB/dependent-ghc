@@ -1,7 +1,7 @@
 {-# LANGUAGE AllowAmbiguousTypes, DependentTypes, MultiParamTypeClasses, NoListTuplePuns, ScopedTypeVariables #-}
 module NativePromoteClassPolyProvider
   ( Nat (..)
-  , plus
+  , plus (..)
   , Vec (..)
   , vlen
   , Size (..)

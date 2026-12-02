@@ -923,9 +923,10 @@ writes an optional `ExtensibleFields` entry (`typeEvalBodiesField` =
 `-XDependentTypes`):
 
 * It contains `iteb_bodies` (Core bodies for non-withheld 0-ary constants,
-  uncertified open-eval functions, and ground dictionary workers not already
-  carrying a `SourceTable` or `HsUnfold`) and `iteb_dfuns` (compact
-  `(selector, worker)` maps for ground `DFunId`s).
+  uncertified open-eval functions, ground dictionary workers not already
+  carrying a `SourceTable` or `HsUnfold`, and subclass `DFunId`s without an
+  interface `DFunUnfolding`) and `iteb_dfuns` (compact `(selector, worker)`
+  maps for ground `DFunId`s).
 * Private non-external top-level helpers referenced by an eligible binding are
   wrapped as local `Let` bindings before `toIfaceExpr`, keeping `mi_decls` and
   `GHC.Iface.Tidy.chooseExternalIds` untouched.
@@ -1043,6 +1044,12 @@ mkTypeEvalBodies dflags semantic_mod withheld_set type_env local_iface_occs decl
         (_, _, rho) = tcSplitSigmaTy ty
         (_, _, res) = tcSplitFunTys rho
 
+    is_sub_dfun :: Id -> Bool
+    is_sub_dfun v =
+      isDFunId v && case splitSourceDFunTy (idType v) of
+        Just (_, _, cls, _) -> not (null (classSCSelIds cls))
+        Nothing             -> False
+
     body_entries :: [(OccName, IfaceExpr)]
     body_entries =
       [ (getOccName v, if_expr)
@@ -1052,13 +1059,15 @@ mkTypeEvalBodies dflags semantic_mod withheld_set type_env local_iface_occs decl
       , getOccName v `elemOccSet` local_iface_occs
       , not (is_withheld v)
       , not (isImplicitId v)
-      , not (isDFunId v)
+      , let sub_dfun = is_sub_dfun v
+      , not (isDFunId v) || sub_dfun
       , not (getOccName v `elemOccSet` has_iface_unfold)
       , isNothing (sourceTableId_maybe v)
       , not (hasNativeDepFunType (idType v))
       , not (is_io_ty (idType v))
-      , let is_const = isJust (openTypeConstantSignature False v)
-            eligible = is_const
+      , let is_const = not sub_dfun && isJust (openTypeConstantSignature False v)
+            eligible = sub_dfun
+                       || is_const
                        || idName v `elemNameSet` dfun_worker_names
                        || isJust (openTypeFunctionSignature False v)
       , eligible
