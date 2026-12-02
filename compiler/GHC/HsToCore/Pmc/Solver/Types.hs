@@ -134,8 +134,12 @@ data TyState = TySt
   -- nominal irreducible Givens on retained runtime Ids, paired with the
   -- set of runtime Ids occurring in those irreds.
   , ty_st_ret_n         :: !Int
-  -- ^ Monotonic counter incremented when runtime-Id nominal irreds are
-  -- present in 'ty_st_inert'.
+  -- ^ Monotonic counter incremented only when the runtime-Id irreds in
+  -- 'ty_st_inert' change.
+  , ty_st_ret_irreds    :: ![PredType]
+  -- ^ Snapshot of the runtime-Id irred predicates in 'ty_st_inert', used to
+  -- avoid recomputing 'ty_st_ret_equiv' or bumping 'ty_st_ret_n' when an
+  -- unrelated Given is added.
   , ty_st_given_ret_ids :: !VarSet
   -- ^ Retained Ids that have appeared in any type fact added to the oracle.
   }
@@ -150,6 +154,7 @@ initTyState = TySt
   , ty_st_inert         = emptyInertSet topTcLevel
   , ty_st_ret_equiv     = Nothing
   , ty_st_ret_n         = 0
+  , ty_st_ret_irreds    = []
   , ty_st_given_ret_ids = emptyVarSet
   }
 

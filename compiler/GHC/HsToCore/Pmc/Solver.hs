@@ -62,9 +62,9 @@ import GHC.Tc.Utils.Monad   (getGblEnv)
 import GHC.Core
 import GHC.Core.Dependent   (hasExistentialExpr, hasNativeDependentExpr, hasNativeDependentExprRhs)
 import GHC.Core.FVs         (exprFreeVars)
-import GHC.Core.TyCo.Compare( eqType )
+import GHC.Core.TyCo.Compare( eqType, eqTypes )
 import GHC.Core.Map.Expr
-import GHC.Core.Predicate (getEqPredTys_maybe, isEqClassPred, typeDeterminesValue, mkNomEqPred)
+import GHC.Core.Predicate (EqRel(NomEq), getEqPredTys_maybe, isEqClassPred, typeDeterminesValue, mkNomEqPred)
 import qualified GHC.Core.Subst as CoreSubst
 import GHC.Core.Opt.OccurAnal (SimplCoreMode(..))
 import GHC.Core.SimpleOpt (simpleOptExpr, simpleOptNativeExpr, exprIsConAppFor_maybe)
@@ -86,7 +86,7 @@ import GHC.Core.TyCo.Subst (elemSubst)
 import GHC.Core.Type
 import GHC.Tc.Solver   (tcNormalise, tcCheckGivens, tcCheckWanteds)
 import GHC.Tc.Solver.InertSet (InertSet(inert_cans), InertCans(..), foldIrreds, foldTyEqs, foldFunEqs)
-import GHC.Tc.Types.Constraint (irredCtPred, eqCtEvidence, ctEvPred)
+import GHC.Tc.Types.Constraint (EqCt(..), irredCtPred, eqCtEvidence, ctEvPred)
 import GHC.Core.Unify    (tcMatchTy)
 import GHC.Core.Coercion
 import GHC.Core.Reduction
@@ -675,39 +675,118 @@ addTyCts nabla0 new_ty_cs0
 -- See Note [Pattern match warnings with insoluble Givens] in GHC.Tc.Solver.
 tyOracle :: TyState -> Bag PredType -> DsM (Maybe TyState)
 tyOracle ty_st@(TySt { ty_st_n = n, ty_st_inert = inert
-                     , ty_st_ret_n = ret_n, ty_st_given_ret_ids = given_ret }) cts
-  | isEmptyBag cts
+                     , ty_st_ret_equiv = old_equiv, ty_st_ret_n = ret_n
+                     , ty_st_ret_irreds = old_ret_irreds
+                     , ty_st_given_ret_ids = given_ret }) cts0
+  | isEmptyBag cts0
   = pure (Just ty_st)
+  | any (definitelyApartPred ty_st) cts0
+  = pure Nothing
   | otherwise
-  = {-# SCC "tyOracle" #-}
-    do { evs <- traverse nameTyCt cts
-       ; tracePm "tyOracle" (ppr n $$ ppr cts $$ ppr inert)
-       ; mb_new_inert <- initTcDsForSolver $ tcCheckGivens inert evs
-       ; dependent <- xopt LangExt.DependentTypes <$> getDynFlags
-       ; return $ do
-           new_inert <- mb_new_inert
-           let new_ret_ids
-                 | not dependent = given_ret
-                 | otherwise = foldr (\ct acc ->
-                     if anyFreeVarsOfType isRuntimeId ct
-                       then extendVarSetList acc (filter isRetainedId (dVarSetElems (tyCoVarsOfTypeDSet ct)))
-                       else acc) given_ret cts
-               irreds = inert_irreds (inert_cans new_inert)
-               has_runtime_irred =
-                 not (isEmptyBag irreds)
-                 && any (anyFreeVarsOfType isRuntimeId . irredCtPred) irreds
-           (mb_equiv, ret_n') <- if has_runtime_irred
-             then do
-               equiv <- retainedGivenEquiv new_inert
-               pure (Just equiv, ret_n + 1)
-             else pure (Nothing, ret_n)
-           pure TySt
-             { ty_st_n             = n + 1
-             , ty_st_inert         = new_inert
-             , ty_st_ret_equiv     = mb_equiv
-             , ty_st_ret_n         = ret_n'
-             , ty_st_given_ret_ids = new_ret_ids
-             } }
+  = case filterBag (not . trivialOrInertPred inert) cts0 of
+      cts
+        | isEmptyBag cts -> pure (Just ty_st)
+        | otherwise -> {-# SCC "tyOracle" #-}
+          do { evs <- traverse nameTyCt cts
+             ; tracePm "tyOracle" (ppr n $$ ppr cts $$ ppr inert)
+             ; mb_new_inert <- initTcDsForSolver $ tcCheckGivens inert evs
+             ; dependent <- xopt LangExt.DependentTypes <$> getDynFlags
+             ; return $ do
+                 new_inert <- mb_new_inert
+                 let new_ret_ids
+                       | not dependent = given_ret
+                       | otherwise = foldr (\ct acc ->
+                           if anyFreeVarsOfType isRuntimeId ct
+                             then extendVarSetList acc (filter isRetainedId (dVarSetElems (tyCoVarsOfTypeDSet ct)))
+                             else acc) given_ret cts
+                     irreds = inert_irreds (inert_cans new_inert)
+                     new_ret_irreds
+                       | isEmptyBag irreds = []
+                       | otherwise = [ pred_ty
+                                     | irred <- bagToList irreds
+                                     , let pred_ty = irredCtPred irred
+                                     , anyFreeVarsOfType isRuntimeId pred_ty ]
+                 (mb_equiv, ret_n') <-
+                   if null new_ret_irreds
+                     then pure (Nothing, if null old_ret_irreds then ret_n else ret_n + 1)
+                     else if eqTypes old_ret_irreds new_ret_irreds
+                       then pure (old_equiv, ret_n)
+                       else do
+                         equiv <- retainedGivenEquiv new_inert
+                         pure (Just equiv, ret_n + 1)
+                 pure TySt
+                   { ty_st_n             = n + 1
+                   , ty_st_inert         = new_inert
+                   , ty_st_ret_equiv     = mb_equiv
+                   , ty_st_ret_n         = ret_n'
+                   , ty_st_ret_irreds    = new_ret_irreds
+                   , ty_st_given_ret_ids = new_ret_ids
+                   } }
+
+-- | Detect obviously unsatisfiable nominal equalities without invoking TcS.
+-- Resolves type variables through inert nominal Givens and retained Ids through
+-- 'ty_st_ret_equiv' up to a small depth bound.
+definitelyApartPred :: TyState -> PredType -> Bool
+definitelyApartPred TySt { ty_st_inert = inert, ty_st_ret_equiv = mb_equiv } pred_ty
+  | Just (Nominal, lhs, rhs) <- getEqPredTys_maybe pred_ty
+  = go (8 :: Int) lhs rhs
+  | otherwise
+  = False
+  where
+    ieqs = inert_eqs (inert_cans inert)
+
+    peel ty = case coreFullView ty of
+      TyVarTy tv
+        | Just eqs <- lookupDVarEnv ieqs tv
+        , Just (EqCt { eq_rhs = rhs }) <- find (\ct -> eq_eq_rel ct == NomEq) eqs
+        -> coreFullView rhs
+      ty' -> ty'
+
+    go 0 _ _ = False
+    go !d t1 t2 =
+      let a = peel t1
+          b = peel t2
+      in case (a, b) of
+        (LitTy l1, LitTy l2) -> l1 /= l2
+        (TermVarTy x, _)
+          | Just (find_rep, terms, ret_ids) <- mb_equiv
+          , x `elemVarSet` ret_ids
+          -> any (\rhs -> go (d - 1) rhs b) (lookupWithDefaultVarEnv terms [] (find_rep x))
+        (_, TermVarTy y)
+          | Just (find_rep, terms, ret_ids) <- mb_equiv
+          , y `elemVarSet` ret_ids
+          -> any (\rhs -> go (d - 1) a rhs) (lookupWithDefaultVarEnv terms [] (find_rep y))
+        _ -> case (splitTyConApp_maybe a, splitTyConApp_maybe b) of
+          (Just (tc1, as1), Just (tc2, as2))
+            | isGenerativeTyCon tc1 Nominal
+            , isGenerativeTyCon tc2 Nominal ->
+                if tc1 /= tc2
+                  then True
+                  else isInjectiveTyCon tc1 Nominal
+                       && equalLength as1 as2
+                       && any (uncurry (go (d - 1))) (zip as1 as2)
+          _ -> False
+
+-- | Return True when a predicate is already satisfied by reflexivity or an
+-- identical inert Given, so invoking 'tcCheckGivens' is a no-op.
+trivialOrInertPred :: InertSet -> PredType -> Bool
+trivialOrInertPred inert pred_ty
+  | Just (role, lhs, rhs) <- getEqPredTys_maybe pred_ty
+  = lhs `eqType` rhs
+    || (role == Nominal && known_nom_eq lhs rhs)
+    || known_irred
+  | otherwise
+  = known_irred
+  where
+    IC { inert_eqs = ieqs, inert_irreds = irreds } = inert_cans inert
+    known_irred = any (\ir -> irredCtPred ir `eqType` pred_ty) irreds
+    known_nom_eq l r = case (l, r) of
+      (TyVarTy tv, _) -> has_inert_eq tv r
+      (_, TyVarTy tv) -> has_inert_eq tv l
+      _               -> False
+    has_inert_eq tv rhs = case lookupDVarEnv ieqs tv of
+      Just eqs -> any (\ct -> eq_eq_rel ct == NomEq && eq_rhs ct `eqType` rhs) eqs
+      Nothing  -> False
 
 -- | Allocates a fresh 'EvVar' name for 'PredTy's
 nameTyCt :: PredType -> DsM EvVar
@@ -1067,13 +1146,26 @@ prepareRetainedTyCts nabla cts = do
   if not dependent || not (any (anyFreeVarsOfType isRetainedId) cts)
     then pure (nabla, cts)
     else do
-      let cts' = filterBag (not . trivial_eq) (mapBag (substRetainedValues nabla) cts)
-          ids  = [v | ct <- bagToList cts', v <- dVarSetElems (tyCoVarsOfTypeDSet ct), isRetainedId v]
+      let ts   = nabla_tm_st nabla
+          cts' = filterBag (not . trivial_eq) (mapBag (substRetainedValues nabla) cts)
+          ids  = [ v
+                 | ct <- bagToList cts'
+                 , v <- dVarSetElems (tyCoVarsOfTypeDSet ct)
+                 , isRetainedId v
+                 , canBeRefuted ts v ]
       pure (foldr markDirty nabla ids, cts')
   where
     trivial_eq ct
       | Just (_, t1, t2) <- getEqPredTys_maybe ct = t1 `eqType` t2
       | otherwise = False
+
+-- | Return True when an unmatched term variable cannot be inhabited by bottom
+-- alone, so marking it dirty for 'inhabitationTest' can actually refute it.
+canBeRefuted :: TmState -> Id -> Bool
+canBeRefuted ts v =
+  let vi = lookupVarInfo ts v
+  in null (vi_pos vi)
+     && (vi_bot vi == IsNotBot || definitelyUnliftedType (idType v))
 
 -- | Record a new constructor fact on a retained Id in the type oracle.
 -- See Note [Retained constructor values in the type oracle].
@@ -1104,7 +1196,7 @@ addRetainedConFact nabla@MkNabla{ nabla_ty_st = TySt{ ty_st_inert = inert
                          | x `elemVarSet` given_ret = filter mentions (inertGivenPreds inert)
                          | otherwise                = []
                        dep_users = [ u | u <- dVarSetElems (lookupWithDefaultVarEnv users emptyDVarSet x)
-                                       , null (vi_pos (lookupVarInfo ts u)) ]
+                                       , canBeRefuted ts u ]
                        nabla' = foldr markDirty nabla0 dep_users
                    in if null givens then pure nabla' else addTyCts nabla' (listToBag givens) }
 addRetainedConFact nabla _ _ = pure nabla
@@ -1804,6 +1896,13 @@ inhabitationTest fuel  old_ty_st nabla@MkNabla{ nabla_tm_st = ts } = {-# SCC "in
 -- Returns `False` when we can skip the inhabitation test, presuming it would
 -- say "yes" anyway. See Note [Shortcutting the inhabitation test].
 varNeedsTesting :: TyState -> Nabla -> VarInfo -> DsM Bool
+varNeedsTesting _         _                              vi
+  -- A lifted unmatched variable that may still be bottom is trivially
+  -- inhabited via 'instBot', which returns 'vi' unchanged.
+  | null (vi_pos vi)
+  , vi_bot vi /= IsNotBot
+  , not (definitelyUnliftedType (idType (vi_id vi)))
+  = pure False
 varNeedsTesting _         MkNabla{nabla_tm_st=tm_st}     vi
   | elemDVarSet (vi_id vi) (ts_dirty tm_st) = pure True
 varNeedsTesting _         _                              vi
@@ -2475,14 +2574,35 @@ generateForScrutinee mode x xs n nabla = do
       -- Also split a retained Id that a later equality argument mentions.
       -- See Note [Retained equalities in uncovered patterns].
       | not (isEmptyPmAltConSet neg) || mode == CaseSplitTopLevel
-        || (dependent && isRetainedId x && any (mentioned_by_evidence . idType) xs)
+        || (dependent && isRetainedId x && any mentioned_by_evidence xs)
       -> try_instantiate x xs n nabla
       -- Else don't do a case split on this var, just print a wildcard.
       -- But try splitting for the remaining vars, of course
       | otherwise
       -> generateInhabitingPatterns mode xs n nabla
   where
-    mentioned_by_evidence ty = isNominalEqualityPred ty && anyFreeVarsOfType (== x) ty
+    -- Only split a retained Id for a later equality argument when the equality
+    -- can actually constrain x. Skip pure alias equalities @x ~# tv@ whose
+    -- target rigid variable @tv@ appears neither in the inert type state nor in
+    -- any other scrutinee in @xs@.
+    mentioned_by_evidence ev_id
+      | let ty = idType ev_id
+      , isNominalEqualityPred ty
+      , anyFreeVarsOfType (== x) ty
+      = case getEqPredTys_maybe ty of
+          Just (Nominal, l, r)
+            | Just tv <- pure_alias_tv (coreFullView l) (coreFullView r)
+            -> tv_is_constrained ev_id tv
+          _ -> True
+      | otherwise = False
+
+    pure_alias_tv (TermVarTy v) (TyVarTy tv) | v == x = Just tv
+    pure_alias_tv (TyVarTy tv) (TermVarTy v) | v == x = Just tv
+    pure_alias_tv _ _ = Nothing
+
+    tv_is_constrained ev_id tv =
+      any (anyFreeVarsOfType (== tv)) (inertGivenPreds (ty_st_inert (nabla_ty_st nabla)))
+      || any (\y -> y /= ev_id && anyFreeVarsOfType (== tv) (idType y)) xs
 
     -- Tries to instantiate a variable by possibly following the chain of
     -- newtypes and then instantiating to all ConLikes of the wrapped type's
