@@ -245,7 +245,9 @@ desugarPat x pat = case pat of
            }
          } ->
     let ordinary_dicts = case con of
-          RealDataCon dc | Just (eqs, _) <- splitNativeIndexedPatternEvidence dc dicts -> eqs
+          RealDataCon dc
+            | not (null dicts)
+            , Just (eqs, _) <- splitNativeIndexedPatternEvidence dc dicts -> eqs
           _ -> dicts
     in desugarConPatOut x con arg_tys ex_tvs ordinary_dicts ps
 

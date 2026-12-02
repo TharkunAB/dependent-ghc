@@ -2619,15 +2619,17 @@ nativeIndexType structural_fields = go []
       , all (tcIsLiftedTypeKind . tyVarKind) univs
       , null (dataConStupidTheta con)
       , isNothing (dataConWrapId_maybe con)
-      , substTyWith univs args res `eqType` domain
+      , subst_ty res `eqType` domain
       , orig_args `equalLength` rep_args
-      , and (zipWith same_field (instantiate orig_args) (instantiate rep_args))
-      = Just (zipWith field_origin orig_args (instantiate rep_args))
+      , null orig_args
+        || and (zipWith same_field (instantiate orig_args) (instantiate rep_args))
+      = Just (if null orig_args then [] else zipWith field_origin orig_args (instantiate rep_args))
       | otherwise = Nothing
       where
         rep_args = dataConRepArgTys con
         (univs, _, _, _, _, _) = dataConFullSig con
-        instantiate = map (mapScaledType (substTyWith univs args))
+        subst_ty = if null univs then id else substTyWith univs args
+        instantiate = if null univs then id else map (mapScaledType subst_ty)
         field_origin (Scaled _ orig) (Scaled _ ty)
           = (is_parameter orig, ty)
         is_parameter orig = case coreFullView orig of

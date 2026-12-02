@@ -4272,12 +4272,17 @@ isNativeOpaqueOrdinaryCon con
                && isNothing (dataConWrapId_maybe dc)
 
 -- | Separate the ordinary GADT equalities from the virtual branch proof.
+-- Reject empty evidence lists and lists whose shape or CoVar binders cannot
+-- hold the trailing proof before inspecting the constructor family.
 -- See Note [Native indexed branch evidence].
 splitNativeIndexedPatternEvidence :: DataCon -> [Var] -> Maybe ([Var], Var)
+splitNativeIndexedPatternEvidence _ [] = Nothing
 splitNativeIndexedPatternEvidence con dicts
-  | Just specs <- nativeIndexedGadtSpecs_maybe con
-  , (eqs, [proof]) <- splitAt (length specs) dicts
-  , all isCoVar eqs, isCoVar proof
+  | (_, _, specs, [], _, _) <- dataConFullSig con
+  , (eqs, [proof]) <- splitAtList specs dicts
+  , isCoVar proof
+  , all isCoVar eqs
+  , isJust (nativeIndexedGadtSpecs_maybe con)
   = Just (eqs, proof)
   | otherwise = Nothing
 
@@ -4285,17 +4290,18 @@ splitNativeIndexedPatternEvidence con dicts
 -- See Note [Native indexed branch evidence].
 nativeIndexedCon_maybe :: Type -> DataCon -> [Var] -> Maybe Type
 nativeIndexedCon_maybe domain con binders
-  | Just specs <- nativeIndexedGadtSpecs_maybe con
-  , TyConApp tc args <- coreFullView domain
+  | TyConApp tc args <- coreFullView domain
   , tc == dataConTyCon con
-  , isNativeOpaqueValueType domain
-  , let univs = dataConUnivTyVars con
-        exs = dataConExTyCoVars con
-        (existentials, remaining) = splitAt (length exs) binders
-        (equalities, fields) = splitAt (length specs) remaining
+  , (univs, exs, specs, [], orig_args, _) <- dataConFullSig con
+  , let (existentials, remaining) = splitAtList exs binders
+        (equalities, fields) = splitAtList specs remaining
   , univs `equalLength` args, exs `equalLength` existentials
   , specs `equalLength` equalities
+  , fields `equalLength` orig_args
   , all isTyVar existentials
+  , all isCoVar equalities
+  , isJust (nativeIndexedGadtSpecs_maybe con)
+  , isNativeOpaqueValueType domain
   , let params = zip univs args
         substitution = params ++ zip exs (mkTyVarTys existentials)
         instantiate = substTyWith (map fst substitution) (map snd substitution)
@@ -4304,7 +4310,6 @@ nativeIndexedCon_maybe domain con binders
   , and (zipWith (\tv actual -> instantiate (varType tv) `eqType` varType actual) exs existentials)
   , Just con_args <- traverse (`lookup` substitution) (dataConUserTyVars con)
   , Just refinements <- traverse (check_equality params instantiate) (zip specs equalities)
-  , fields `equalLength` dataConOrigArgTys con
   , all isNativeOpaqueValueId fields
   , and (zipWith (\field (Scaled _ ty) -> varType field `eqType` instantiate ty)
                  fields (dataConOrigArgTys con))

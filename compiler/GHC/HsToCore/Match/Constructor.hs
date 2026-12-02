@@ -204,6 +204,7 @@ matchConFamily (var :| vars) ty groups@(group1 :| other_groups)
                , pat_con_ext = ConPatTc { cpt_tvs = tvs, cpt_dicts = dicts
                                        , cpt_arg_tys = tys } }
           <- firstPat eqn
+      , not (null dicts)
       = isJust (splitNativeIndexedPatternEvidence con dicts) || case dicts of
           [cv] -> null tvs && isCoVar cv
                   && let dom = mkTyConApp (dataConTyCon con) tys
@@ -513,7 +514,8 @@ matchOneConLike scrut vars ty (eqn1 :| eqns)   -- All eqns for a single construc
     tele_binders _ _ _ = []
 
     indexed_proof
-      | RealDataCon con <- con1 = splitNativeIndexedPatternEvidence con dicts1
+      | RealDataCon con <- con1
+      , not (null dicts1) = splitNativeIndexedPatternEvidence con dicts1
       | otherwise = Nothing
 
     -- See Note [Retained package equation scope].
