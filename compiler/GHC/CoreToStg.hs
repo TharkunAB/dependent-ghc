@@ -1060,7 +1060,8 @@ myCollectArgs erase_proofs expr res_ty
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 At -O1 and above ('coreToStg_eraseTotalProofs'), CoreToStg erases saturated
 calls to functions that the totality checker proved total and that return a
-single-constructor zero-payload proof type (such as ':~:', ':~~:', or 'Eq#').
+single-constructor coercion-carrying zero-payload proof type (such as ':~:',
+':~~:', or 'Eq#').
 
 Why erasure happens in CoreToStg:
 Core Lint runs before CoreToStg and checks every coercion witness bound by a
@@ -1073,31 +1074,40 @@ Soundness invariants:
 1. Machine-verified totality only:
    The callee @f@ must carry @TotalityFun VerdictTotal@. Never erase
    @TotalityUnchecked@, @VerdictNotTotal@, or @VerdictTotalAssuming@ (from
-   @TERMINATING@ pragmas).
+   @TERMINATING@ pragmas). Do not attach verdicts when only @-ddump-totality@
+   is active, so dump flags never change code generation.
 2. Non-bottoming callee:
    Require @not (isDeadEndId f)@. This rejects vacuous eliminators such as
    @absurd :: Void -> Int :~: Bool@, which are total yet never return @Refl@.
-3. Single-constructor zero-payload result:
+3. Single-constructor coercion-carrying zero-payload result:
    The result type must be an algebraic non-newtype, non-family 'TyCon' with a
-   single data constructor @dc@ whose representation fields are all coercion
-   variables ('isZeroPayloadProofCon'). Every value of this type has the same
-   runtime constructor @dc@ with zero non-void payload.
+   single data constructor @dc@ whose representation fields are non-empty and
+   all coercion variables ('isZeroPayloadProofCon'). Requiring non-empty
+   coercion fields excludes @()@ and @Proxy@, so strictness helpers such as
+   @rnf :: [Int] -> ()@ are never erased.
 4. Hereditarily inhabited argument types:
    In lazy Haskell, a total function is only guaranteed to return @dc@ on
    bottom-free inputs. If an argument type can hold a partial value that
    cannot be completed to a total value, erasing the call could forge a false
    coercion from bottom:
    - @sym :: a :~: b -> b :~: a@ applied to @undefined :: Int :~: Bool@
+   - @unwrap :: Wrapper a b -> a :~: b@ where @Wrapper !(a :~: b)@ auto-unpacks
+     to a coercion rep field
+   - @unbox :: Box a b -> a :~: b@ where @EqDict :: (a ~ b) => EqDict a b@
+     wraps a unary class newtype
    - @tricky :: foreach (b :: Bool) -> (b :~: False -> Void) -> Choose b :~: Int@
    - @listVoid :: foreach (xs :: List Void) -> ListRes xs :~: Int@ applied to
      @[undefined]@, where @[]@ exists yet @(:)@ has an uninhabited field @Void@.
-   Therefore every value argument type of @f@ must satisfy
-   'isHereditarilyInhabitedArgTy': it has a finite bottom-free value, and
-   every constructor has no GADT equalities, no existentials, no constraints,
-   no dependent field binders, and only hereditarily inhabited fields.
-   Universally quantified lifted type variables of @f@ itself are treated as
-   inhabited because parametricity requires @f@ to hold when they are
-   instantiated to @()@.
+   Therefore 'splitTotalFunSig' rejects any invisible constraint, dictionary,
+   or coercion argument, and every value argument type of @f@ must satisfy
+   'isHereditarilyInhabitedArgTy': it has a finite bottom-free value, never
+   unwraps a class newtype ('not (isClassTyCon tc)'), never treats a coercion
+   type as inhabited, and every constructor has no GADT equalities, no
+   existentials, no constraints, no dependent field binders, no coercion
+   representation fields, and only hereditarily inhabited original fields
+   ('dataConInstOrigArgTys_maybe'). Universally quantified lifted type
+   variables of @f@ itself are treated as inhabited because parametricity
+   requires @f@ to hold when they are instantiated to @()@.
 5. Non-bottom arguments and tick preservation:
    Reject erasure when any argument is a known bottom ('isDeadEndId'), is a
    complex non-spine expression, or contains a code tick ('tickishIsCode').
@@ -1144,8 +1154,8 @@ erasedTotalProofCon_maybe :: Id -> [CoreArg] -> Type -> Maybe DataCon
 erasedTotalProofCon_maybe f core_args res_ty
   | TotalityFun VerdictTotal <- totalityInfo (idInfo f)
   , not (isDeadEndId f)
-  , let (poly_tvs, arg_tys, fun_res_ty) = splitTotalFunSig (idType f)
-        val_args = filter (not . isTypeArg) core_args
+  , Just (poly_tvs, arg_tys, fun_res_ty) <- splitTotalFunSig (idType f)
+  , let val_args = filter (not . isTypeArg) core_args
   , val_args `equalLength` arg_tys
   , Just dc <- zeroPayloadProofConOfType fun_res_ty
   , zeroPayloadProofConOfType res_ty == Just dc
@@ -1156,23 +1166,26 @@ erasedTotalProofCon_maybe f core_args res_ty
   = Nothing
 
 -- | Split a function type into its universally quantified lifted type
--- variables, its non-type argument types (including coercion and dictionary
--- arguments), and its result type.
-splitTotalFunSig :: Type -> (VarSet, [Type], Type)
+-- variables, its visible value argument types, and its result type.
+-- Reject any invisible constraint, dictionary, or coercion argument.
+splitTotalFunSig :: Type -> Maybe (VarSet, [Type], Type)
 splitTotalFunSig = go emptyVarSet []
   where
     go tvs arg_tys ty = case coreFullView ty of
       ForAllTy _ (Bndr b _) res
-        | isCoVar b -> go tvs (varType b : arg_tys) res
+        | isCoVar b -> Nothing
         | otherwise ->
             let tvs' | isLiftedTypeKind (tyVarKind b) = extendVarSet tvs b
                      | otherwise                      = tvs
             in go tvs' arg_tys res
-      FunTy { ft_arg = arg, ft_res = res } ->
-        go tvs (arg : arg_tys) res
-      DepFunTy _ bndr res ->
-        go tvs (varType bndr : arg_tys) res
-      res_ty -> (tvs, reverse arg_tys, res_ty)
+      FunTy { ft_af = af, ft_arg = arg, ft_res = res }
+        | isInvisibleFunArg af || isCoVarType arg -> Nothing
+        | otherwise -> go tvs (arg : arg_tys) res
+      DepFunTy _ bndr res
+        | isCoVar bndr || isCoVarType (varType bndr) -> Nothing
+        | otherwise -> go tvs (varType bndr : arg_tys) res
+      DepDictTy {} -> Nothing
+      res_ty -> Just (tvs, reverse arg_tys, res_ty)
 
 -- | Return the single constructor of a zero-payload algebraic proof type.
 zeroPayloadProofConOfType :: Type -> Maybe DataCon
@@ -1186,13 +1199,15 @@ zeroPayloadProofConOfType ty = case tyConAppTyCon_maybe (coreFullView ty) of
     -> Just dc
   _ -> Nothing
 
--- | Return True if @dc@ has zero non-coercion runtime fields and is not an
--- unboxed tuple or sum.
+-- | Return True if @dc@ carries at least one coercion field, has zero
+-- non-coercion runtime fields, and is not an unboxed tuple or sum.
 isZeroPayloadProofCon :: DataCon -> Bool
 isZeroPayloadProofCon dc =
-  not (isUnboxedTupleDataCon dc)
-  && not (isUnboxedSumDataCon dc)
-  && all (isCoVarType . scaledThing) (dataConRepArgTys dc)
+  let rep_tys = dataConRepArgTys dc
+  in not (isUnboxedTupleDataCon dc)
+     && not (isUnboxedSumDataCon dc)
+     && not (null rep_tys)
+     && all (isCoVarType . scaledThing) rep_tys
 
 -- | Return True if @ty@ is hereditarily inhabited, treating @poly_tvs@ as
 -- inhabited. See Note [Erasing proven-total zero-payload proofs].
@@ -1222,7 +1237,6 @@ isHereditarilyInhabitedArgTy poly_tvs = completable emptyUniqSet maxDepth
     inhabited :: UniqSet TyCon -> Int -> Type -> Bool
     inhabited _ fuel _ | fuel <= 0 = False
     inhabited no_reenter fuel ty = case coreFullView ty of
-      ty' | isCoVarType ty' -> True
       TyVarTy tv -> tv `elemVarSet` poly_tvs
       FunTy { ft_af = af, ft_res = res }
         | isInvisibleFunArg af -> False
@@ -1230,7 +1244,8 @@ isHereditarilyInhabitedArgTy poly_tvs = completable emptyUniqSet maxDepth
       DepFunTy _ _ res -> inhabited no_reenter (fuel - 1) res
       TyConApp tc args
         | isInhabitedPrimTyCon tc -> True
-        | isNewTyCon tc ->
+        | isNewTyCon tc
+        , not (isClassTyCon tc) ->
             not (tc `elementOfUniqSet` no_reenter)
             && tyConArity tc == length args
             && inhabited (addOneToUniqSet no_reenter tc) (fuel - 1)
@@ -1252,8 +1267,9 @@ isHereditarilyInhabitedArgTy poly_tvs = completable emptyUniqSet maxDepth
       && null (dataConExTyCoVars dc)
       && null (dataConTheta dc)
       && all isNothing (dataConRepArgBinders dc)
+      && not (any (isCoVarType . scaledThing) (dataConRepArgTys dc))
       && dataConUnivTyVars dc `equalLength` ty_args
-      && case dataConInstArgTys_maybe dc ty_args of
+      && case dataConInstOrigArgTys_maybe dc ty_args of
            Just field_tys ->
              all (inhabited no_reenter fuel . scaledThing) field_tys
            Nothing -> False
@@ -1261,7 +1277,6 @@ isHereditarilyInhabitedArgTy poly_tvs = completable emptyUniqSet maxDepth
     completable :: UniqSet TyCon -> Int -> Type -> Bool
     completable _ fuel _ | fuel <= 0 = False
     completable assumed fuel ty = case coreFullView ty of
-      ty' | isCoVarType ty' -> True
       TyVarTy tv -> tv `elemVarSet` poly_tvs
       FunTy { ft_af = af, ft_res = res }
         | isInvisibleFunArg af -> False
@@ -1269,7 +1284,8 @@ isHereditarilyInhabitedArgTy poly_tvs = completable emptyUniqSet maxDepth
       DepFunTy _ _ res -> completable assumed (fuel - 1) res
       TyConApp tc args
         | isInhabitedPrimTyCon tc -> True
-        | isNewTyCon tc ->
+        | isNewTyCon tc
+        , not (isClassTyCon tc) ->
             not (tc `elementOfUniqSet` assumed)
             && tyConArity tc == length args
             && completable (addOneToUniqSet assumed tc) (fuel - 1)
@@ -1294,8 +1310,9 @@ isHereditarilyInhabitedArgTy poly_tvs = completable emptyUniqSet maxDepth
       && null (dataConExTyCoVars dc)
       && null (dataConTheta dc)
       && all isNothing (dataConRepArgBinders dc)
+      && not (any (isCoVarType . scaledThing) (dataConRepArgTys dc))
       && dataConUnivTyVars dc `equalLength` ty_args
-      && case dataConInstArgTys_maybe dc ty_args of
+      && case dataConInstOrigArgTys_maybe dc ty_args of
            Just field_tys ->
              all (completable assumed fuel . scaledThing) field_tys
            Nothing -> False

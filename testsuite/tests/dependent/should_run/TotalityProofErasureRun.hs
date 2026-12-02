@@ -2,6 +2,7 @@
 {-# LANGUAGE TypeFamilies #-}
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE EmptyCase #-}
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# OPTIONS_GHC -Wno-inaccessible-code -Wno-overlapping-patterns #-}
 
@@ -134,6 +135,50 @@ absurdEq v = case v of {}
 exploitAbsurd :: Void -> Int -> Bool
 exploitAbsurd v x = case absurdEq v of Refl -> x
 
+-- Auto-unpacked strict proof field !(a :~: b): MUST NOT be erased.
+data Wrapper a b = Wrapper !(a :~: b)
+
+{-# NOINLINE unwrapEq #-}
+{-# TOTAL unwrapEq #-}
+unwrapEq :: Wrapper a b -> a :~: b
+unwrapEq (Wrapper p) = p
+
+{-# NOINLINE fromMaybeW #-}
+fromMaybeW :: Maybe a -> a
+fromMaybeW (Just x) = x
+fromMaybeW Nothing  = error "unpacked-wrapper"
+
+{-# NOINLINE exploitWrapper #-}
+exploitWrapper :: Maybe (Wrapper Int Bool) -> Int -> Bool
+exploitWrapper mw x = case unwrapEq (fromMaybeW mw) of Refl -> x
+
+-- Unary equality class newtype wrapper: MUST NOT be erased.
+data EqDict a b where
+  EqDict :: (a ~ b) => EqDict a b
+
+data Box a b = Box !(EqDict a b)
+
+{-# NOINLINE unboxEq #-}
+{-# TOTAL unboxEq #-}
+unboxEq :: Box a b -> a :~: b
+unboxEq (Box EqDict) = Refl
+
+{-# NOINLINE exploitBox #-}
+exploitBox :: Maybe (Box Int Bool) -> Int -> Bool
+exploitBox mb x = case unboxEq (fromMaybeW mb) of Refl -> x
+
+-- Unit-returning strictness helper: MUST NOT be erased.
+{-# NOINLINE rnfList #-}
+{-# TOTAL rnfList #-}
+rnfList :: List Int -> ()
+rnfList Nil          = ()
+rnfList (Cons !x xs) = x `seq` rnfList xs
+
+{-# NOINLINE mkBadList #-}
+mkBadList :: Bool -> List Int
+mkBadList True  = Nil
+mkBadList False = Cons (error "rnf-unit") Nil
+
 vecHead :: Vec a (Succ n) -> a
 vecHead (VCons x _) = x
 
@@ -157,3 +202,6 @@ main = do
   expectFail "tricky"      (exploitTricky (error "tricky") True)
   expectFail "listvoid"    (exploitListVoid (Cons (error "listvoid") Nil) True)
   expectFail "absurd"      (exploitAbsurd (error "absurd") 42)
+  expectFail "wrapper"     (exploitWrapper Nothing 42)
+  expectFail "box"         (exploitBox Nothing 42)
+  expectFail "rnf"         (rnfList (mkBadList False))

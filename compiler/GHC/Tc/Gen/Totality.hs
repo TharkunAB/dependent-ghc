@@ -786,14 +786,18 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
               , (b, rhs) <- bc_pairs bc
               , isDefaultMethodOcc (getOccName (idName b))
               ]
-        -- Attach verified verdicts in memory whenever totality checking ran so
-        -- CoreToStg can erase proven-total zero-payload proofs at -O1/-O2. Interface
+        -- Attach verified verdicts in memory when totality checking was
+        -- requested by a semantic flag or pragma (never for -ddump-totality
+        -- alone) so CoreToStg can erase proven-total zero-payload proofs at
+        -- -O1/-O2 without dump flags affecting code generation. Interface
         -- files only serialize verdicts when -fwrite-totality is enabled.
         -- An internal failure must not stop the compilation: the module then
         -- records no verdicts. See Note [Totality verdicts in interfaces] and
         -- Note [Erasing proven-total zero-payload proofs] in GHC.CoreToStg.
+        let attach_verdicts =
+              want_non_total || want_terminating || want_record || want_total_pragmas
         verdicts' <-
-          if not (null results)
+          if attach_verdicts && not (null results)
             then evaluate (forceVerdicts (mkNameEnv
                    [ (tbName tb, totalityInfoForBind ctx status_env local_dfuns dm_rhss (tbPolyId tb) status)
                    | (tb, status) <- results, recordsVerdict (tbPolyId tb) ]))
