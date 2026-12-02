@@ -1040,6 +1040,8 @@ rep_sig (L loc (SpecInstSig _ ty))   = rep_specialiseInst ty (locA loc)
 rep_sig (L _   (MinimalSig {}))      = notHandled ThMinimalPragmas
 rep_sig (L loc (SCCFunSig _ nm str)) = rep_sccFun nm str (locA loc)
 rep_sig (L _   (TerminatingSig {}))  = notHandled ThTerminatingPragmas
+rep_sig (L _   (TotalSig {}))        = notHandled ThTotalPragmas
+rep_sig (L _   (PartialSig {}))      = notHandled ThPartialPragmas
 rep_sig (L loc (CompleteMatchSig _ cls mty))
   = rep_complete_sig cls mty (locA loc)
 rep_sig d@(L _ (XSig {}))             = pprPanic "rep_sig IdSig" (ppr d)

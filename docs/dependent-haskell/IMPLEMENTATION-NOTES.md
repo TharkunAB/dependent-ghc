@@ -369,9 +369,12 @@ termination.
   - **Totality:** the advisory totality report classifies an asserted function
     (when it has no other totality failure) and its callers as
     `total assuming TERMINATING`, listing the assumed functions transitively.
-    `-Wnon-total-bindings` accepts these bindings, while `-Wterminating-pragmas`
-    (included in `-Wtotality`) warns on each use so `-Werror=totality` enforces
-    the pragma-free subset.
+    `-Wnon-total-bindings` and `-Wnon-total` accept these bindings, while the
+    standalone audit flag `-Wterminating-pragmas` warns on each use so
+    `-Werror=terminating-pragmas` enforces the pragma-free subset. Per-binding
+    `{-# TOTAL f #-}` requires verified totality without `TERMINATING`
+    assumptions, and `{-# PARTIAL f #-}` suppresses `-Wnon-total-bindings` on
+    `f` while keeping `f` uncertified for type-level reduction and callers.
   - **Without `-XDependentTypes`:** the lexer does not know the pragma, as in
     stock GHC. GHC warns under `-Wunrecognised-pragmas` and ignores it.
 - **Status:** implemented in both certifiers. See Note [The TERMINATING pragma] in

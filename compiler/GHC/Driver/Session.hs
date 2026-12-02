@@ -2430,9 +2430,11 @@ wWarningFlagsDeps = [minBound..maxBound] >>= \x -> case x of
   Opt_WarnImplicitFunctionQuantification -> warnSpec x
 
 warningGroupsDeps :: [(Deprecation, FlagSpec WarningGroup)]
-warningGroupsDeps = map mk warningGroups
+warningGroupsDeps = map mk warningGroups ++ deprecatedGroups
   where
     mk g = (NotDeprecated, FlagSpec (warningGroupName g) g nop AllModes)
+    deprecatedGroups =
+      [ depFlagSpec "totality" W_non_total "it is renamed to -Wnon-total" ]
 
 -- | These @-\<blah\>@ flags can all be reversed with @-no-\<blah\>@
 negatableFlagsDeps :: [(Deprecation, FlagSpec GeneralFlag)]

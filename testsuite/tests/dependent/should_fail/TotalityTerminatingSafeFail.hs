@@ -1,6 +1,6 @@
 {-# LANGUAGE DependentTypes #-}
 
--- Check that -Werror=totality reports GHC-92843 for transitive TERMINATING
+-- Check that -Werror=terminating-pragmas reports GHC-92843 for transitive TERMINATING
 -- assumptions (both exported and unexported-sanitized) and GHC-92842 when a
 -- TERMINATING binding still has missing cases.
 module TotalityTerminatingSafeFail where

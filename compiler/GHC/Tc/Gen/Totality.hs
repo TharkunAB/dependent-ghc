@@ -122,7 +122,7 @@ import GHC.Types.Name
   )
 import GHC.Types.Name.Env (NameEnv, emptyNameEnv, extendNameEnvList, isEmptyNameEnv, lookupNameEnv, mkNameEnv, nonDetNameEnvElts)
 import GHC.Types.Name.Ppr (mkNamePprCtx)
-import GHC.Types.Name.Set (NameSet, elemNameSet, emptyNameSet, extendNameSet, extendNameSetList, mkNameSet, unitNameSet)
+import GHC.Types.Name.Set (NameSet, elemNameSet, emptyNameSet, extendNameSet, extendNameSetList, isEmptyNameSet, mkNameSet, unitNameSet)
 import GHC.Types.SrcLoc
   ( GenLocated (..)
   , SrcSpan (..)
@@ -195,15 +195,18 @@ These opt-in controls drive checkModuleTotality (none enabled by -Wall or
      recursive occurrence (including mutual recursion, type families and
      expanded synonyms).
   3. -Wnon-total-bindings emits DsNonTotalBinding warnings on user top-level
-     bindings that are classified as unknown (not verified as total and not
-     total assuming TERMINATING).
-  4. -Wterminating-pragmas emits DsAssumedTermination warnings on user
-     top-level bindings that carry a TERMINATING pragma or rely transitively
-     on one.
-  5. The warning group -Wtotality enables -Wnon-positive-datatypes,
-     -Wnon-total-bindings, and -Wterminating-pragmas, so -Werror=totality
-     rejects non-positive datatypes, unverified bindings, and TERMINATING
-     assumptions as compile errors.
+     bindings that are classified as unknown (not verified as total, not
+     total assuming TERMINATING, and not annotated with a PARTIAL pragma).
+  4. -Wterminating-pragmas is a standalone opt-in audit flag that emits
+     DsAssumedTermination warnings on user top-level bindings that carry a
+     TERMINATING pragma or rely transitively on one.
+  5. The warning group -Wnon-total (formerly -Wtotality, now deprecated)
+     enables -Wnon-positive-datatypes and -Wnon-total-bindings, so
+     -Werror=non-total rejects non-positive datatypes and unannotated
+     non-total bindings while respecting explicit PARTIAL and TERMINATING
+     pragmas.
+  6. Per-binding {-# TOTAL f #-} and {-# PARTIAL f #-} pragmas; see
+     Note [The TOTAL and PARTIAL pragmas].
 
 None of these flags alter Core conversion, simplifier rules, or .hi files.
 -fwrite-totality records the verdicts in the interface; see
@@ -539,13 +542,32 @@ data BindingCore = BindingCore
   , bc_pairs    :: ![(Id, CoreExpr)]
   }
 
+{- Note [The TOTAL and PARTIAL pragmas]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Under DependentTypes, two per-binding pragmas complement {-# TERMINATING f #-}:
+
+  * {-# TOTAL f #-} requires GHC to verify that f is total without relying on
+    any TERMINATING pragma (directly or transitively). If f is classified as
+    unknown or total assuming TERMINATING, GHC emits a compile error
+    ('DsTotalPragmaFailed'), even when -Wnon-total and -Wnon-total-bindings
+    are off.
+  * {-# PARTIAL f #-} declares that f is intentionally partial. It suppresses
+    -Wnon-total-bindings on f itself, while keeping f's actual verdict
+    unchanged (not certified for type-level reduction, and recorded as
+    non-total for callers and under -fwrite-totality). A caller annotated
+    with {-# TOTAL g #-} that calls f still fails totality checking.
+
+The renamer accepts both pragmas only at top level and records their names in
+'tcg_total' and 'tcg_partial'. Neither pragma alters interface files.
+-}
+
 -- | Analyze local datatypes and zonked top-level bindings, dumping totality
 -- output when @-ddump-totality@ is set, and return any requested
 -- @-Wnon-positive-datatypes@, @-Wnon-total-bindings@, or
--- @-Wterminating-pragmas@ warnings and, under @-fwrite-totality@, the verdicts
--- to record.
--- See Note [Advisory totality report] and
--- Note [Totality verdicts in interfaces].
+-- @-Wterminating-pragmas@ warnings, any @TOTAL@ pragma failures, and, under
+-- @-fwrite-totality@, the verdicts to record.
+-- See Note [Advisory totality report], Note [The TOTAL and PARTIAL pragmas],
+-- and Note [Totality verdicts in interfaces].
 checkModuleTotality :: HscEnv -> TcGblEnv -> IO (Messages DsMessage, NameEnv TotalityInfo)
 checkModuleTotality hsc_env tcg_env = do
   let dflags           = hsc_dflags hsc_env
@@ -562,6 +584,9 @@ checkModuleTotality hsc_env tcg_env = do
 
   eps <- hscEPS hsc_env
   asserted <- readIORef (tcg_terminating tcg_env)
+  required_total <- readIORef (tcg_total tcg_env)
+  declared_partial <- readIORef (tcg_partial tcg_env)
+  let want_total_pragmas = not (isEmptyNameSet required_total)
   home_rules <- hugRulesBelow hsc_env (homeUnitId (hsc_home_unit hsc_env))
                   (GWIB (moduleName (tcg_mod tcg_env)) NotBoot)
   let units    = hsc_units hsc_env
@@ -573,7 +598,7 @@ checkModuleTotality hsc_env tcg_env = do
       non_pos_tcs   = filter isUserTyCon local_non_pos
 
   all_results <-
-    if want_non_total || want_terminating || want_dump || want_record
+    if want_non_total || want_terminating || want_dump || want_record || want_total_pragmas
       then do
         let tops        = sortBy compareTopBinding (collectTopBindings this_mod (tcg_binds tcg_env))
             pmc_hsc_env = hscUpdateFlags enablePmcFlags hsc_env
@@ -657,15 +682,43 @@ checkModuleTotality hsc_env tcg_env = do
         | want_non_total =
             foldr
               (\(tb, status) acc -> case status of
-                NotTotal r ->
-                  mkMsgEnvelope diag_opts (tbSpan tb) name_ppr_ctx
-                    (DsNonTotalBinding (tbName tb) (ppr r <+> locate tb r))
-                    `addMessage` acc
-                Total           -> acc
-                TotalAssuming _ -> acc)
+                NotTotal r
+                  | not (tbName tb `elemNameSet` declared_partial)
+                  , not (tbName tb `elemNameSet` required_total) ->
+                      mkMsgEnvelope diag_opts (tbSpan tb) name_ppr_ctx
+                        (DsNonTotalBinding (tbName tb) (ppr r <+> locate tb r))
+                        `addMessage` acc
+                _ -> acc)
               non_pos_msgs
               binding_results
         | otherwise = non_pos_msgs
+
+      total_pragma_msgs
+        | want_total_pragmas =
+            foldr
+              (\(tb, status) acc
+                | tbName tb `elemNameSet` required_total -> case status of
+                    Total
+                      | tbName tb `elemNameSet` declared_partial ->
+                          mkMsgEnvelope diag_opts (tbSpan tb) name_ppr_ctx
+                            (DsTotalPragmaFailed (tbName tb)
+                              (text "also carries a PARTIAL pragma"))
+                            `addMessage` acc
+                      | otherwise -> acc
+                    TotalAssuming ns ->
+                      mkMsgEnvelope diag_opts (tbSpan tb) name_ppr_ctx
+                        (DsTotalPragmaFailed (tbName tb)
+                          (text "relies on TERMINATING"
+                            <+> parens (pprWithCommas (quotes . ppr) ns)))
+                        `addMessage` acc
+                    NotTotal r ->
+                      mkMsgEnvelope diag_opts (tbSpan tb) name_ppr_ctx
+                        (DsTotalPragmaFailed (tbName tb) (ppr r <+> locate tb r))
+                        `addMessage` acc
+                | otherwise -> acc)
+              non_total_msgs
+              binding_results
+        | otherwise = non_total_msgs
 
       all_msgs
         | want_terminating =
@@ -681,9 +734,9 @@ checkModuleTotality hsc_env tcg_env = do
                         (DsAssumedTermination (tbName tb) [tbName tb])
                         `addMessage` acc
                 _ -> acc)
-              non_total_msgs
+              total_pragma_msgs
               binding_results
-        | otherwise = non_total_msgs
+        | otherwise = total_pragma_msgs
 
   return (all_msgs, verdicts)
   where

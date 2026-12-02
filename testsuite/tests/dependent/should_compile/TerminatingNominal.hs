@@ -3,7 +3,7 @@
 -- A TERMINATING pragma publishes the equations of a function that
 -- size-change termination cannot prove: log2 recurses on half n, which is
 -- not a subterm of its argument. The data declaration and the retained
--- argument both use the equations. -Wtotality still reports log2.
+-- argument both use the equations. -Wterminating-pragmas still reports log2.
 module TerminatingNominal where
 
 import Data.Type.Equality ((:~:) (Refl))

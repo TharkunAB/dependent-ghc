@@ -99,7 +99,7 @@ NativeTotalityIface:
 	cmp dt.totality rev.totality
 	$(totality_iface_hc) -outputdir plain -c NativeTotalityIfacePlain.hs
 	cp plain/NativeTotalityIfacePlain.hi plain.hi
-	$(totality_iface_hc) -Wtotality -outputdir plain -c NativeTotalityIfacePlain.hs 2>/dev/null
+	$(totality_iface_hc) -Wnon-total -outputdir plain -c NativeTotalityIfacePlain.hs 2>/dev/null
 	cmp plain.hi plain/NativeTotalityIfacePlain.hi
 	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface plain/NativeTotalityIfacePlain.hi > plain.iface
 	! grep -Fq 'Totality:' plain.iface

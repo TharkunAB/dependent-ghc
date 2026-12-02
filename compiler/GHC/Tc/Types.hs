@@ -730,6 +730,14 @@ data TcGblEnv
           -- ^ The functions of this module with a TERMINATING pragma.
           -- See Note [The TERMINATING pragma] in GHC.Tc.Gen.SourceTable.
 
+        tcg_total :: !(TcRef NameSet),
+          -- ^ The functions of this module with a TOTAL pragma.
+          -- See Note [The TOTAL and PARTIAL pragmas] in GHC.Tc.Gen.Totality.
+
+        tcg_partial :: !(TcRef NameSet),
+          -- ^ The functions of this module with a PARTIAL pragma.
+          -- See Note [The TOTAL and PARTIAL pragmas] in GHC.Tc.Gen.Totality.
+
         tcg_local_open_demands :: Maybe (TcRef [(Name, SrcSpan)]),
           -- ^ Record only the local term heads admitted by the source group renamer.
 

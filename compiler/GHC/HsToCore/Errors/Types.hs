@@ -187,6 +187,9 @@ data DsMessage
   -- A top-level binding is total only assuming TERMINATING pragmas.
   | DsAssumedTermination !Name ![Name]
 
+  -- A top-level binding with a TOTAL pragma could not be verified as total.
+  | DsTotalPragmaFailed !Name !SDoc
+
   deriving Generic
 
 -- The positional number of the argument for an expression (first, second, third, etc)
@@ -202,6 +205,8 @@ data ThRejectionReason
   | ThMinimalPragmas
   | ThSCCPragmas
   | ThTerminatingPragmas
+  | ThTotalPragmas
+  | ThPartialPragmas
   | ThNoUserInline
   | ThExoticFormOfType !(HsType GhcRn)
   | ThAmbiguousRecordSelectors !(HsExpr GhcRn)
