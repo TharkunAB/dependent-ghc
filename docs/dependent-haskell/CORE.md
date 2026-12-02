@@ -39,7 +39,7 @@ Type, Kind  τ, κ ::=
     | a                                                    -- TyVarTy a        (erased type variable)
     | TermVarTy b                                          -- TermVarTy b      (lexical runtime Id index)
     | TermAppTy f τ                                        -- TermAppTy f arg  (scoped runtime call index)
-    | ClassAppTy sel inst (TermVarTy d) τ κ                -- ClassAppTy       (scoped class-method call index)
+    | ClassAppTy sel insts (TermVarTy d) τ κ               -- ClassAppTy       (scoped class-method call index; insts :: [Type])
     | T τ_1 ... τ_n                                        -- TyConApp T tys   (datatype, promoted DataCon, TyFam, T:f, U:f)
     | τ_1 τ_2                                              -- AppTy t1 t2      (higher-order type application)
     | FunTy af μ π τ_1 τ_2                                 -- Arrow with flag, matchability μ, multiplicity π
@@ -225,10 +225,10 @@ Side condition `eligible_index(Γ, b)`:
 Curried runtime calls `AppTy (TermAppTy f τ_1) τ_2` are permitted only when the spine forms a valid native call (`nativeCallSpine_maybe` succeeds).
 
 ```text
-   scoped_dict_mode    checkScopedSelectorHead(Γ, sel, inst, d) = Just (_, dict_expr, τ_dom, κ_res)
-   Γ ⊢ inst : _    Γ ⊢ dict_expr : _    Γ ⊢ τ : τ_dom    Γ ⊢ κ : Type    κ = κ_res
-  --------------------------------------------------------------------------------------------------- (K-ClassApp)
-                          Γ ⊢ ClassAppTy sel inst (TermVarTy d) τ κ : κ
+   scoped_dict_mode    checkScopedSelectorHead(Γ, sel, insts, d) = Just (_, dict_expr, τ_dom, κ_res)
+   ∀i. Γ ⊢ inst_i : _    Γ ⊢ dict_expr : _    Γ ⊢ τ : τ_dom    Γ ⊢ κ : Type    κ = κ_res
+  ---------------------------------------------------------------------------------------------------- (K-ClassApp)
+                          Γ ⊢ ClassAppTy sel insts (TermVarTy d) τ κ : κ
 ```
 
 `ClassAppTy` requires the dictionary operand to be a scoped `TermVarTy d` variable in scope (`isNativeClassDictionaryId`), while the value operand `τ` can be any well-kinded type of kind `τ_dom` (including variables, promoted constructors, and nested index expressions). The standalone variable-operand helper `checkScopedSelectorShape` remains for cases where the operand must be a `TermVarTy`.
@@ -483,9 +483,9 @@ Interface-serializable built-in `CoAxiomRule`s extend `AxiomCo` for dependent co
 | :--- | :--- | :--- |
 | `NominalExistsCo` / `RepresentationalExistsCo` (explicit & implicit) | `N` / `R` | Lifts a `ForAllCo` between `ForAllTy U a τ_1` and `ForAllTy U a τ_2` to equality between `ExistsTy ef a τ_1` and `ExistsTy ef a τ_2`. |
 | `MatchableAppProjection` (`CLeft` / `CRight`) | `N` | Projects the head or argument from a nominal equality between matchable applications when saved head/argument evidence witnesses the split. |
-| `ClassAppMethod` | `N` | Reduces a ground `ClassAppTy sel inst (TermVarTy d) op κ` to the certified `SourceTable` family application of the resolved class instance method. |
+| `ClassAppMethod` | `N` | Reduces a ground `ClassAppTy sel insts (TermVarTy d) op κ` to the certified `SourceTable` family application of the resolved class instance method. |
 | `ClassAppSuper` | `N` | Equates two `ClassAppTy` indices whose dictionary variables stand in a direct superclass-to-subclass relation for the same class instance and operand. |
-| `ClassAppCong` | `N` | Proves nominal operand congruence `ClassAppTy sel inst (TermVarTy d) op_1 κ ~_N ClassAppTy sel inst (TermVarTy d) op_2 κ` from `op_1 ~_N op_2` (`GHC.Core.Coercion.classAppCongRule` / `mkClassAppCongCo`). |
+| `ClassAppCong` | `N` | Proves nominal operand congruence `ClassAppTy sel insts (TermVarTy d) op_1 κ ~_N ClassAppTy sel insts (TermVarTy d) op_2 κ` from `op_1 ~_N op_2` (`GHC.Core.Coercion.classAppCongRule` / `mkClassAppCongCo`). |
 | `ScopedSigmaClosure` / `ScopedLambdaClosure` | `N` | Proves nominal equality between defunctionalized higher-order closure representations capturing scoped variables. |
 | `ScopedLambdaEta` | `N` | Proves nominal equality for certified eta-equivalent scoped closure representations. |
 | `ScopedCaseTree` | `N` | Proves nominal equality between equivalent certified case-tree representations. |
