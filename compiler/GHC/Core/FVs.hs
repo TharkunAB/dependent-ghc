@@ -301,45 +301,148 @@ hasFreeVarInCoreAnnotationsWith app target = getAny . expr
 exprAnnotationFreeVars :: CoreExpr -> VarSet
 exprAnnotationFreeVars = fst (coreAnnotationVarSets (\_ _ -> emptyVarSet))
 
--- | Collect every variable named in annotations of an expression, even under its binder.
+-- | Collect every local 'Id' named in annotations of an expression, even under its binder.
 exprAnnotationVars :: CoreExpr -> VarSet
 exprAnnotationVars = exprAnnotationVarsWith (\_ _ -> emptyVarSet)
 
 -- | Also collect references in selected application operands of an expression.
 exprAnnotationVarsWith :: (CoreExpr -> CoreExpr -> VarSet) -> CoreExpr -> VarSet
-exprAnnotationVarsWith app = fst (coreAnnotationFVs (PerApp app) tyCoVarsOfType tyCoVarsOfCo (const id))
+exprAnnotationVarsWith app e =
+  snd (collectCoreAnnotationVars (PerApp app) (emptyVarSet, emptyVarSet) e)
 
 -- | Collect references from binder annotations, RHSs and stable unfoldings.
 -- Include references between the supplied bindings.
 bindsAnnotationFreeVars :: CoreProgram -> VarSet
 bindsAnnotationFreeVars = foldMap (snd (coreAnnotationVarSets (\_ _ -> emptyVarSet)))
 
--- | Collect every variable named in annotations, even under its binder.
+-- | Collect every local 'Id' named in annotations, even under its binder.
 -- This protects binder identities in a single traversal of a Core program.
 bindsAnnotationVars :: CoreProgram -> VarSet
-bindsAnnotationVars = bindsAnnotationVarsWith (\_ _ -> emptyVarSet)
+bindsAnnotationVars binds =
+  snd (foldl' (collectBindAnnotationVars NoAppScan) (emptyVarSet, emptyVarSet) binds)
 
 -- | Also collect references in selected application operands.
 bindsAnnotationVarsWith :: (CoreExpr -> CoreExpr -> VarSet) -> CoreProgram -> VarSet
-bindsAnnotationVarsWith app = foldMap bind
-  where
-    (_, bind) = coreAnnotationFVs (PerApp app) tyCoVarsOfType tyCoVarsOfCo (const id)
+bindsAnnotationVarsWith app binds =
+  snd (foldl' (collectBindAnnotationVars (PerApp app)) (emptyVarSet, emptyVarSet) binds)
 
 -- | Also collect references across each collected application spine.
 bindsAnnotationVarsWithApps :: (CoreExpr -> [CoreExpr] -> VarSet) -> CoreProgram -> VarSet
-bindsAnnotationVarsWithApps app = foldMap bind
-  where
-    (_, bind) = coreAnnotationFVs (PerSpine app) tyCoVarsOfType tyCoVarsOfCo (const id)
+bindsAnnotationVarsWithApps app binds =
+  snd (foldl' (collectBindAnnotationVars (PerSpine app)) (emptyVarSet, emptyVarSet) binds)
 
--- | Collect free annotation variables and the selected application operands.
+-- | Collect free local 'Id' annotation variables and the selected application operands.
 coreAnnotationVarSets :: (CoreExpr -> CoreExpr -> VarSet)
                       -> (CoreExpr -> VarSet, CoreBind -> VarSet)
 coreAnnotationVarSets app =
-    coreAnnotationFVs (PerApp app) tyCoVarsOfType tyCoVarsOfCo (flip delVarSet)
+    coreAnnotationFVs (PerApp app) localIdVarsOfType localIdVarsOfCo (flip delVarSet)
 
 data AnnotationAppScan refs
-  = PerApp (CoreExpr -> CoreExpr -> refs)
+  = NoAppScan
+  | PerApp (CoreExpr -> CoreExpr -> refs)
   | PerSpine (CoreExpr -> [CoreExpr] -> refs)
+
+-- | Strict-accumulator traversal for binder-ignoring annotation variable
+-- collection ('bindsAnnotationVars*' and 'exprAnnotationVars*').
+-- Skips closed 'GlobalId's, scans each local 'Id' type/multiplicity at most
+-- once, and never builds intermediate 'TyVar' sets.
+-- See Note [Direct local Id collection for RetainedCore annotations] in GHC.Core.TyCo.FVs.
+collectCoreAnnotationVars
+  :: AnnotationAppScan VarSet
+  -> (VarSet, VarSet)
+  -> CoreExpr
+  -> (VarSet, VarSet)
+collectCoreAnnotationVars app_scan = go_expr
+  where
+    add_bndr :: Var -> (VarSet, VarSet) -> (VarSet, VarSet)
+    add_bndr b st@(!seen, !acc)
+      | isGlobalId b          = st
+      | b `elemVarSet` seen   = st
+      | otherwise =
+          let !seen' = extendVarSet seen b
+              !acc1  = addAllLocalIdVarsOfType (varType b) acc
+              !acc2  = case varMultMaybe b of
+                         Nothing -> acc1
+                         Just m  -> addAllLocalIdVarsOfType m acc1
+          in (seen', acc2)
+
+    add_unfolding :: Var -> (VarSet, VarSet) -> (VarSet, VarSet)
+    add_unfolding b st
+      | isId b
+      , CoreUnfolding { uf_src = src, uf_tmpl = rhs } <- realIdUnfolding b
+      , isStableSource src = go_expr st rhs
+      | otherwise          = st
+
+    go_expr :: (VarSet, VarSet) -> CoreExpr -> (VarSet, VarSet)
+    go_expr !st@(!seen, !acc) e = case e of
+      Type t        -> (seen, addAllLocalIdVarsOfType t acc)
+      Coercion c    -> (seen, addAllLocalIdVarsOfCo c acc)
+      Var v         -> add_bndr v st
+      Lit{}         -> st
+      Tick tick body -> go_expr (go_tick st tick) body
+      App fun arg -> case app_scan of
+        NoAppScan -> go_expr (go_expr st fun) arg
+        PerApp app ->
+          let !st1 = (seen, acc `unionVarSet` app fun arg)
+          in go_expr (go_expr st1 fun) arg
+        PerSpine app ->
+          let (hd, args) = collectArgs e
+              !st1 = (seen, acc `unionVarSet` app hd args)
+          in foldl' go_expr (go_expr st1 hd) args
+      Lam b body    -> go_expr (add_bndr b st) body
+      Cast body c   ->
+        let !(!s1, !a1) = go_expr st body
+        in (s1, addAllLocalIdVarsOfCo c a1)
+      Pack schema witness payload ->
+        let !acc1 = addAllLocalIdVarsOfType witness (addAllLocalIdVarsOfType schema acc)
+        in go_expr (seen, acc1) payload
+      Unpack witness payload package body ->
+        let !st1 = go_expr st package
+        in go_expr (add_bndr payload (add_bndr witness st1)) body
+      Case scrut b t alts ->
+        let !(!s1, !a1) = go_expr st scrut
+            !st2 = add_bndr b (s1, addAllLocalIdVarsOfType t a1)
+        in foldl' go_alt st2 alts
+      Let (NonRec b rhs) body ->
+        let !st1 = add_bndr b (add_unfolding b (go_expr st rhs))
+        in go_expr st1 body
+      Let (Rec pairs) body ->
+        let !st1 = foldl' (\s (b, rhs) -> add_unfolding b (go_expr (add_bndr b s) rhs)) st pairs
+        in go_expr st1 body
+
+    go_alt :: (VarSet, VarSet) -> CoreAlt -> (VarSet, VarSet)
+    go_alt !st (Alt _ bs rhs) = go_expr (foldl' (flip add_bndr) st bs) rhs
+
+    go_tick :: (VarSet, VarSet) -> CoreTickish -> (VarSet, VarSet)
+    go_tick !st (Breakpoint _ _ ids) = foldl' (flip add_bndr) st ids
+    go_tick !st _                    = st
+
+collectBindAnnotationVars
+  :: AnnotationAppScan VarSet
+  -> (VarSet, VarSet)
+  -> CoreBind
+  -> (VarSet, VarSet)
+collectBindAnnotationVars app_scan = go_bind
+  where
+    go_expr = collectCoreAnnotationVars app_scan
+    add_bndr b st@(!seen, !acc)
+      | isGlobalId b          = st
+      | b `elemVarSet` seen   = st
+      | otherwise =
+          let !seen' = extendVarSet seen b
+              !acc1  = addAllLocalIdVarsOfType (varType b) acc
+              !acc2  = case varMultMaybe b of
+                         Nothing -> acc1
+                         Just m  -> addAllLocalIdVarsOfType m acc1
+          in (seen', acc2)
+    add_unfolding b st
+      | isId b
+      , CoreUnfolding { uf_src = src, uf_tmpl = rhs } <- realIdUnfolding b
+      , isStableSource src = go_expr st rhs
+      | otherwise          = st
+    go_pair !st (b, rhs) = go_expr (add_unfolding b (add_bndr b st)) rhs
+    go_bind !st (NonRec b rhs) = go_pair st (b, rhs)
+    go_bind !st (Rec pairs)    = foldl' go_pair st pairs
 
 coreAnnotationFVs
     :: Monoid refs
@@ -348,7 +451,9 @@ coreAnnotationFVs
     -> (CoreExpr -> refs, CoreBind -> refs)
 coreAnnotationFVs app_scan ty co hide = (expr, bind)
   where
-    annotation b = ty (varType b) <> foldMap ty (varMultMaybe b)
+    annotation b
+      | isGlobalId b = mempty
+      | otherwise    = ty (varType b) <> foldMap ty (varMultMaybe b)
 
     under [] body = body
     under (b : bs) body = annotation b <> hide b (under bs body)
@@ -359,6 +464,7 @@ coreAnnotationFVs app_scan ty co hide = (expr, bind)
     expr Lit{} = mempty
     expr (Tick tick body) = tickAnn tick <> expr body
     expr e@(App fun arg) = case app_scan of
+      NoAppScan  -> expr fun <> expr arg
       PerApp app -> app fun arg <> expr fun <> expr arg
       PerSpine app ->
         let (hd, args) = collectArgs e
