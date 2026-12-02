@@ -1,4 +1,4 @@
-{-# LANGUAGE ClassMethodHeaders, DefaultSignatures, PolyKinds, RequiredTypeArguments, ScopedTypeVariables, TypeApplications #-}
+{-# LANGUAGE ClassMethodHeaders, DefaultSignatures, PolyKinds, RequiredTypeArguments, ScopedTypeVariables, TypeAbstractions, TypeApplications #-}
 module VisibleClassVariablesProvider
   ( Bits (..)
   , Mix (..)

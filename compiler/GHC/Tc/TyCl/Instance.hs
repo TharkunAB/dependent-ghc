@@ -2497,14 +2497,18 @@ tcMethodBody is_vanilla_dm check_hdr dfun_id clas tyvars dfun_ev_vars inst_tys
                                                            (idName local_meth_id) })
                         -- Substitute the local_meth_name for the binder
                         -- NB: the binding is always a FunBind
-       ; lm_bind <- if check_hdr
-                      then checkClassMethodHeaderBind False clas sel_id tyvars inst_tys lm_bind0
-                      else return lm_bind0
+       -- See Note [Scoping stripped class method header binders] in GHC.Tc.TyCl.Class
+       ; (hdr_tv_binds, lm_bind)
+             <- if check_hdr
+                  then checkNoErrs $
+                       checkClassMethodHeaderBind False clas sel_id tyvars inst_tys lm_bind0
+                  else return ([], lm_bind0)
 
             -- taking instance signature into account might change the type of
             -- the local_meth_id
        ; (meth_implic, ev_binds_var, tc_bind)
              <- checkInstConstraints skol_info $
+                tcExtendNameTyVarEnv hdr_tv_binds $
                 tcMethodBodyHelp sig_fn sel_id local_meth_id lm_bind
 
        ; global_meth_id <- addInlinePrags global_meth_id prags
