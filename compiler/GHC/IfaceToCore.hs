@@ -3524,7 +3524,7 @@ tcIfaceTyCon (IfaceTyCon name info)
        ; case thing of
               ATyCon tc -> return tc
               AConLike (RealDataCon dc)
-                -> do { unless (null (dataConRepArgBinders dc) || dataConHasPromotedRetained dc) $
+                -> do { unless (null (dataConRepArgBinders dc) || dataConHasPromotedRetainedCon dc) $
                           failIfM (text "Invalid retained constructor fields in interface:"
                                     <+> ppr name $$ text "This retained constructor has no supported promoted field telescope.")
                       ; unless ((ifaceTyConSort info == IfaceRetainedSiblings) == dataConHasPromotedRetainedSiblings dc) $
