@@ -1,6 +1,6 @@
 # Rust RTS handoff · 2 December 2026
 
-The latest runtime change is `e5d9fea614` on `rust-rts` after a rebase onto upstream GHC `56abdcf4b1`. It targets x86-64 GNU/Linux with Rust 1.100.0. Enable the mixed RTS with `./configure --enable-rust-rts`. [Pull request #2](https://github.com/TharkunAB/dependent-ghc/pull/2) · [Port roadmap](docs/rts/rust-port-roadmap.md)
+The latest runtime change is `6a35fd9c5f` on `rust-rts` after a rebase onto upstream GHC `56abdcf4b1`. It targets x86-64 GNU/Linux with Rust 1.100.0. Enable the mixed RTS with `./configure --enable-rust-rts`. [Pull request #2](https://github.com/TharkunAB/dependent-ghc/pull/2) · [Port roadmap](docs/rts/rust-port-roadmap.md)
 
 ## Verified work
 
@@ -9,13 +9,15 @@ The latest runtime change is `e5d9fea614` on `rust-rts` after a rebase onto upst
 - All four installed static RTS archives contain the corrected C and Rust objects. The four installed shared RTS libraries were relinked from existing objects. Each shared library has the same defined and undefined dynamic symbols as its preceding build.
 - At `015c081f4e`, the original live interior-key check passed in normal, threaded copying, threaded nonmoving, and debug nonmoving static programs, and in all four shared RTS ways. A C-inspected witness at that revision confirmed that an unreachable interior key lost its weak pointer and ran its finalizer in copying and nonmoving threaded debug programs with static and shared RTS libraries.
 
-Rust covers at least one operation in 63 of the 180 baseline C files. Complete C files by static build are 29 threaded release, 27 vanilla, 27 threaded debug, and 24 nonthreaded debug. Cmm has one partial file and no complete file out of 17.
+Rust covers at least one operation in 64 of the 180 baseline C files. Complete C files by static build are 29 threaded release, 27 vanilla, 27 threaded debug, and 24 nonthreaded debug. Cmm has one partial file and no complete file out of 17.
 
 ## Latest C qualification
 
 `38ceb64c80` makes nonmoving marking read the compact owner's sweep and mark flags. `cdb48939a5` makes the stable-name sweep classify interior compact pointers through their owner and run before dead large and compact objects are freed. The old RTS aborted in five of five debug/nonmoving runs of the extended regression. The marking change alone still failed; GDB found a stable-name pointee in a freed, poisoned compact block. With both C changes, five of five threaded-debug nonmoving runs passed. The test checks that each compact key resides in its region.
 
 Direct builds replaced the three changed C objects in all four static archives and all four shared libraries. The shared libraries retained their defined and undefined dynamic symbol sets. The live-key check passed in 14 of 16 static/shared and copying/nonmoving combinations. Nonthreaded debug with nonmoving GC failed in both link modes with `checkClosure: found EVACUATED closure`. Stock GHC 9.14.1 failed the same way in five of five runs, before it reached the new interior-root case. The testsuite now registers the threaded nonmoving sanity way. C-only syntax checks passed for all three changed units in four configurations. A dead compact weak key cleared under copying and nonmoving GC in both the mixed RTS and stock GHC.
+
+`16529738cf` fixes the Linux memory-map reader in C before its Rust port. The old loop printed `Error: Success` at normal EOF when a map length was a multiple of 255 bytes. A controlled file reproduced the failure at 255 bytes. The fixed loop passed 254, 255, 256, and 510-byte reads and still reported an injected partial-read error. It compiled in all four RTS configurations.
 
 ## Latest Rust coverage
 
@@ -49,11 +51,13 @@ Direct builds installed the changed C and Rust objects in all four static archiv
 
 `e5d9fea614` moves the two public ELF symbol-table lookup operations in `linker/elf_util.c` to Rust on native x86-64 Linux. C passes the list head from `ObjectCode`; Rust traverses the list and checks symbol bounds. Both languages assert the shared record layout. Direct C/Rust checks matched present, missing, boundary, and empty-list cases. Four static archives and four shared libraries retained their dynamic symbols and load metadata. A Haskell FFI program called both public entries in all eight linked ways. GHCi's own linker path remains unqualified until the next compiler integration build. The ThreadSanitizer C fallback passed a syntax check.
 
+`6a35fd9c5f` moves the corrected Linux memory-map read loop to Rust. C retains opening, closing, the public entry, and the map header. Direct C/Rust checks matched output for four EOF boundaries and an injected partial-read error. Four static archives and four shared libraries retained their defined dynamic symbols and load metadata. Their only new undefined symbol is libc `ferror`, required by the C correction. A Haskell FFI program printed real map data in all eight linked ways, with 43–83 entries and no false read error. The ThreadSanitizer C fallback passed a syntax check. The standalone Rust helper has no panic dependency.
+
 ## Build and verification
 
 Compile changed RTS C and Rust objects directly for each affected way. Replace the object in each static archive or relink the shared RTS from the existing objects. Check archive members, shared symbols, loaded library paths, and Haskell behavior. Use Hadrian's `quick` flavour for upstream rebases and integration milestones. Defer full `-O0` and `-O2` comparisons until the C files are covered and the RTS is pure Rust.
 
-The full Hadrian build at `e5d9fea614` remains pending. Its earlier RTS-only retry hit a 12 GiB job limit during library linking. The direct RTS builds and installed-library checks above passed. The generated stage1 compiler, libraries, and RTS outputs are in this worktree's `_build` directory.
+The full Hadrian build at `6a35fd9c5f` remains pending. Its earlier RTS-only retry hit a 12 GiB job limit during library linking. The direct RTS builds and installed-library checks above passed. The generated stage1 compiler, libraries, and RTS outputs are in this worktree's `_build` directory.
 
 ## Open correctness work
 
