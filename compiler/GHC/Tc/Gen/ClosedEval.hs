@@ -82,8 +82,13 @@ import GHC.Builtin.WiredIn.Types
 
 import GHC.HsToCore.Expr (dsLExpr)
 import GHC.HsToCore.Monad (initDsTc)
+import GHC.Iface.Binary (getWithUserData)
 import GHC.Iface.Env (lookupOrig)
+import GHC.Iface.Ext.Fields (readFieldWith, typeEvalBodiesField)
 import GHC.Iface.Load (loadInterfaceForName, loadModuleInterface)
+import GHC.Iface.Syntax
+  ( IfaceDecl(..), IfaceIdDetails(..), IfaceInfoItem(..), IfaceTypeEvalBodies(..)
+  , IfaceUnfolding(..), freeNamesIfExpr )
 import GHC.Linker.Loader (executableDependenciesAvailable)
 import GHC.Rename.Env (DeprecationWarnings(..), addUsedGREs)
 import GHC.Runtime.Context (extendInteractiveContextWithIds)
@@ -93,7 +98,7 @@ import GHC.Unit.Home (isHomeModule)
 import GHC.Unit.Module (Module, isInteractiveModule, moduleUnit)
 import GHC.Unit.Module.Deps (dep_trusted_pkgs, imp_mods)
 import GHC.Unit.Module.Imported (imv_is_safe, importedByUser)
-import GHC.Unit.Module.ModIface (ModIface, mi_deps, mi_hsc_src, mi_trust, mi_trust_pkg)
+import GHC.Unit.Module.ModIface (ModIface, mi_decls, mi_deps, mi_ext_fields, mi_hsc_src, mi_trust, mi_trust_pkg)
 import GHC.Unit.State (isUnitIdTrusted, isUnitTrusted)
 import GHC.Unit.Types (moduleUnitId)
 
@@ -1794,14 +1799,58 @@ tcPreflightClosedCall name = do
   return ()
 
 -- | True for an imported function whose body its defining module does not
--- export. See Note [Exporting function bodies] in GHC.Tc.Gen.SourceTable.
-withheldImportedBody :: Module -> Name -> TcM Bool
-withheldImportedBody this_mod name = do
-  mb_fun <- tcLookupIdMaybe name
-  pure $ case mb_fun of
-    Just fun | isWithheldBodyId fun -> True
-             | Just table <- sourceTableId_maybe fun -> isImportedTableWithoutEquations this_mod table
-    _ -> False
+-- export, or an imported dictionary function whose method workers include a
+-- withheld body.
+-- See Note [Exporting function bodies] in GHC.Tc.Gen.SourceTable.
+withheldImportedBody :: HscEnv -> Module -> ModIface -> Name -> TcM Bool
+withheldImportedBody hsc_env this_mod iface0 name0 = go emptyNameSet (Just iface0) name0
+  where
+    iface_withholds_any iface = any is_withheld_decl (mi_decls iface)
+    is_withheld_decl (_, IfaceId { ifIdDetails = dets }) = case dets of
+      IfWithheldBodyId          -> True
+      IfUninterpTableId _ True  -> True
+      _                         -> False
+    is_withheld_decl _ = False
+
+    go seen mb_iface name
+      | name `elemNameSet` seen = pure False
+      | otherwise = do
+          mb_fun <- tcLookupIdMaybe name
+          case mb_fun of
+            Just fun
+              | isWithheldBodyId fun -> pure True
+              | Just table <- sourceTableId_maybe fun
+              , isImportedTableWithoutEquations this_mod table -> pure True
+              | isDFunId fun -> do
+                  let seen' = extendNameSet seen name
+                      from_uf = case unfoldingTemplateOrDFun (realIdUnfolding fun) of
+                        Just tmpl ->
+                          Just [ idName v
+                               | v <- exprSomeFreeVarsList isId tmpl
+                               , isExternalName (idName v)
+                               , not (isDataConWorkId v), not (isDataConWrapId v) ]
+                        Nothing -> Nothing
+                      from_iface = case mb_iface of
+                        Just iface -> case [ ops
+                                           | (_, IfaceId { ifName = nm, ifIdInfo = items }) <- mi_decls iface
+                                           , nm == name
+                                           , HsUnfold _ (IfDFunUnfold _ ops) <- items ] of
+                          ops : _ -> Just [ n | op <- ops, n <- nameSetElemsStable (freeNamesIfExpr op) ]
+                          []      -> Nothing
+                        Nothing -> Nothing
+                  case maybe from_iface Just from_uf of
+                    Just workers -> anyM (go seen' Nothing) workers
+                    Nothing -> case mb_iface of
+                      Just iface | iface_withholds_any iface -> do
+                        mb_teb <- liftIO $ readFieldWith typeEvalBodiesField
+                                             (getWithUserData (hsc_NC hsc_env)) (mi_ext_fields iface)
+                        case mb_teb >>= lookup (getOccName name) . iteb_dfuns of
+                          Just pairs -> anyM (go seen' Nothing . snd) pairs
+                          Nothing -> case mb_teb >>= lookup (getOccName name) . iteb_bodies of
+                            Just body -> anyM (go seen' Nothing) (nameSetElemsStable (freeNamesIfExpr body))
+                            Nothing   -> pure True
+                      _ -> pure False
+            _ -> pure False
 
 -- | Check the execution context before loading code for a type.
 checkClosedTypeEvalStage :: HscEnv -> Name -> TcM Interp
@@ -1822,7 +1871,7 @@ checkClosedTypeEvalStage hsc_env name = do
       when (isHsBootOrSig (mi_hsc_src iface)) $
         reject "The defining interface is a boot file or a module signature and provides no executable definition."
       -- See Note [Exporting function bodies] in GHC.Tc.Gen.SourceTable
-      withheld <- withheldImportedBody (tcg_semantic_mod gbl_env) name
+      withheld <- withheldImportedBody hsc_env (tcg_semantic_mod gbl_env) iface name
       when withheld $
         reject "The defining module exports this function without its body. Export it as an item f (..) to evaluate it in a type."
       case nameModule_maybe name of

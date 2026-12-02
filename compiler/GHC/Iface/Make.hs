@@ -74,7 +74,7 @@ import GHC.Driver.Plugins
 
 import GHC.Types.Basic (isStableUserSource)
 import GHC.Types.Id
-import GHC.Types.Id.Info (IdDetails(WithheldBodyId), vanillaIdInfo)
+import GHC.Types.Id.Info (IdDetails(UninterpTableId, WithheldBodyId), vanillaIdInfo)
 import GHC.Types.Unique (hasKey)
 import GHC.Types.Unique.Set (nonDetEltsUniqSet)
 import GHC.Types.Var ( VarBndr(..) )
@@ -995,8 +995,9 @@ mkTypeEvalBodies dflags semantic_mod withheld_set type_env local_iface_occs decl
     is_withheld v =
       idName v `elemNameSet` withheld_set
       || case idDetails v of
-           WithheldBodyId -> True
-           _              -> False
+           WithheldBodyId           -> True
+           UninterpTableId _ _ True -> True
+           _                        -> False
 
     local_ext_ok n =
       nameModule_maybe n /= Just semantic_mod
@@ -1020,6 +1021,7 @@ mkTypeEvalBodies dflags semantic_mod withheld_set type_env local_iface_occs decl
                     , isGlobalId w
                     , isExternalName (idName w)
                     , local_ext_ok (idName w)
+                    , not (is_withheld w)
                     , idType w `tcEqType` classMethodInstTy sel [domain] ]
             pairs   = [(s, idName w) | (s, w) <- valid]
             workers = map snd valid
@@ -1049,11 +1051,16 @@ mkTypeEvalBodies dflags semantic_mod withheld_set type_env local_iface_occs decl
         (_, _, rho) = tcSplitSigmaTy ty
         (_, _, res) = tcSplitFunTys rho
 
-    is_sub_dfun :: Id -> Bool
-    is_sub_dfun v =
+    dfun_entry_occs :: OccSet
+    dfun_entry_occs = mkOccSet [occ | (occ, _, _) <- dfun_entries]
+
+    is_eval_dfun :: Id -> Bool
+    is_eval_dfun v =
       isDFunId v && case splitSourceDFunTy (idType v) of
-        Just (_, _, cls, _) -> not (null (classSCSelIds cls))
-        Nothing             -> False
+        Just (_, _, cls, _) ->
+          not (null (classSCSelIds cls))
+          || not (getOccName v `elemOccSet` dfun_entry_occs)
+        Nothing -> False
 
     body_entries :: [(OccName, IfaceExpr)]
     body_entries =
@@ -1064,14 +1071,14 @@ mkTypeEvalBodies dflags semantic_mod withheld_set type_env local_iface_occs decl
       , getOccName v `elemOccSet` local_iface_occs
       , not (is_withheld v)
       , not (isImplicitId v)
-      , let sub_dfun = is_sub_dfun v
-      , not (isDFunId v) || sub_dfun
+      , let eval_dfun = is_eval_dfun v
+      , not (isDFunId v) || eval_dfun
       , not (getOccName v `elemOccSet` has_iface_unfold)
       , isNothing (sourceTableId_maybe v)
       , not (hasNativeDepFunType (idType v))
       , not (is_io_ty (idType v))
-      , let is_const = not sub_dfun && isJust (openTypeConstantSignature False v)
-            eligible = sub_dfun
+      , let is_const = not eval_dfun && isJust (openTypeConstantSignature False v)
+            eligible = eval_dfun
                        || is_const
                        || idName v `elemNameSet` dfun_worker_names
                        || isJust (openTypeFunctionSignature False v)
@@ -1082,7 +1089,9 @@ mkTypeEvalBodies dflags semantic_mod withheld_set type_env local_iface_occs decl
       , not (has_fcall wrapped)
       , expr_nodes_le (if is_const then 4000 else 2000) wrapped
       , let if_expr = toIfaceExpr wrapped
-      , all local_ext_ok (nameSetElemsStable (freeNamesIfExpr if_expr)) ]
+            free_nms = nameSetElemsStable (freeNamesIfExpr if_expr)
+      , all local_ext_ok free_nms
+      , not (eval_dfun && any (`elemNameSet` withheld_set) free_nms) ]
 
     sorted_bodies :: [(OccName, IfaceExpr)]
     sorted_bodies = sortBy (comparing fst) body_entries
