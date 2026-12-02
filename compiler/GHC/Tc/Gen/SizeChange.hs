@@ -19,6 +19,7 @@ import GHC.Prelude
 import GHC.Core.DataCon (DataCon)
 import GHC.Core.TyCo.Compare (eqTypes)
 import GHC.Core.TyCo.Rep (Type)
+import GHC.Data.Graph.Directed (Node (..), SCC (..), stronglyConnCompFromEdgedVerticesOrd)
 import GHC.Types.Id (Id)
 import GHC.Types.Name (getName, stableNameCmp)
 import GHC.Utils.Misc (equalLength)
@@ -42,10 +43,23 @@ Lee, Jones, and Ben-Amram (POPL 2001, Theorem 4):
      `sizeRel` compares one argument with one pattern.
      Nested recursive calls (such as `ack m (ack (S m) n)`) emit separate
      call graphs for both the inner and outer calls.
-  2. Compute the transitive closure of the call graphs under edge composition
-     (retaining the stronger `SctStrict` bound when two paths connect `(i, k)`),
-     bounded at 512 graphs so pathological specifications fail closed cleanly.
-  3. Accept iff every idempotent self-loop graph `G` (`G ; G == G`) in the
+  2. Before running the matrix closure, run a Stage-0 structural and
+     lexicographic measure check ('structuralMeasureTerminates'). It
+     repeatedly finds a per-function parameter index @p(f)@ that is
+     non-increasing (@SctEq@ or @SctStrict@) on every call edge in the
+     current cyclic SCC and strictly decreasing (@SctStrict@) on at least one
+     edge, removes the strictly decreasing edges, and restricts the remaining
+     edges to their cyclic SCCs ('cyclicSccEdgeGroups'). Any infinite call
+     chain can decrease @p(f)@ only finitely many times, so its tail must stay
+     inside one cyclic SCC of the remaining non-strict edges. Eliminating
+     acyclic @SctEq@ chains handles desugared @fail_@ continuation join points
+     and wrapper-to-worker edges such as @check -> synth@ without hitting the
+     closure cap.
+  3. If Stage-0 does not conclude, compute the transitive closure of the call
+     graphs under edge composition (retaining the stronger `SctStrict` bound
+     when two paths connect `(i, k)`), bounded at `maxSctGraphs` graphs so
+     pathological specifications fail closed cleanly.
+  4. Accept iff every idempotent self-loop graph `G` (`G ; G == G`) in the
      closure contains at least one strict diagonal edge `(i, i) -> SctStrict`.
 
 The closure uses a worklist: it composes each new graph only with the
@@ -286,16 +300,19 @@ sizeChange initial
       not (any (\((i, j), r) -> i == j && r == SctStrict) es)
 
 -- | Fast Stage-0 structural termination check. Repeatedly finds a per-function
--- parameter index @p(f)@ such that every remaining call edge @f -> g@ is
--- non-increasing (@SctEq@ or @SctStrict@) from @p(f)@ to @p(g)@ and at least
--- one edge is strictly decreasing (@SctStrict@), eliminates the strictly
--- decreasing edges, and repeats until no edges remain.
+-- parameter index @p(f)@ such that every call edge @f -> g@ in a cyclic SCC
+-- is non-increasing (@SctEq@ or @SctStrict@) from @p(f)@ to @p(g)@ and at
+-- least one edge is strictly decreasing (@SctStrict@), eliminates the strictly
+-- decreasing edges, restricts the remaining edges to their cyclic SCCs
+-- (dropping acyclic @SctEq@ chains such as desugared @fail_@ join points or
+-- @check -> synth@ wrappers), and checks each remaining cyclic SCC.
 --
--- Soundness: the sequence @(p_1, ..., p_k)@ defines a finite lexicographic
--- tuple of subterm sizes that strictly decreases on every call edge in the
--- SCC. Every candidate assignment is explicitly verified by 'validMeasure'.
+-- Soundness: any infinite call chain can decrease the well-founded subterm
+-- size @size(v_{p(f)})@ only finitely many times, so its infinite tail must
+-- stay inside one cyclic SCC of the remaining non-strict edges. Every
+-- candidate assignment is explicitly verified by 'validMeasure'.
 structuralMeasureTerminates :: [SctGraph] -> Bool
-structuralMeasureTerminates = go maxLexRounds
+structuralMeasureTerminates initial = all (go maxLexRounds) (cyclicSccEdgeGroups initial)
   where
     maxLexRounds :: Int
     maxLexRounds = 8
@@ -308,8 +325,26 @@ structuralMeasureTerminates = go maxLexRounds
         Nothing -> case findMeasure False gs of
           Nothing -> False
           Just p  ->
-            let remaining = filter (not . isStrictUnder p) gs
-            in length remaining < length gs && go (rounds - 1) remaining
+            let nonStrict = filter (not . isStrictUnder p) gs
+                remGroups = cyclicSccEdgeGroups nonStrict
+            in length nonStrict < length gs && all (go (rounds - 1)) remGroups
+
+    -- Partition @gs@ into one non-empty edge list per cyclic SCC of the call
+    -- graph, discarding edges that do not lie inside any cycle.
+    cyclicSccEdgeGroups :: [SctGraph] -> [[SctGraph]]
+    cyclicSccEdgeGroups gs =
+      let adj = foldl' (\m (SctGraph s d _ _ _) ->
+                          Map.insertWith (++) d []
+                            (Map.insertWith (++) s [d] m))
+                       Map.empty gs
+          nodes = [ DigraphNode u u (Set.toAscList (Set.fromList ds))
+                  | (u, ds) <- Map.toAscList adj ]
+          sccs = stronglyConnCompFromEdgedVerticesOrd nodes
+          cyclicSets = [ Set.fromList vs | CyclicSCC vs <- sccs ]
+          edgesIn s = [ g | g@(SctGraph src dst _ _ _) <- gs
+                          , src `Set.member` s
+                          , dst `Set.member` s ]
+      in filter (not . null) (map edgesIn cyclicSets)
 
     isStrictUnder p (SctGraph s d _ _ es) =
       case (Map.lookup s p, Map.lookup d p) of
@@ -347,7 +382,7 @@ structuralMeasureTerminates = go maxLexRounds
                                     let ss = Set.fromList [ i | ((i, _), SctStrict) <- es ]
                                     in Map.insertWith Set.union s ss m)
                                   Map.empty gs
-          snd (search edges strictSrcs gs 256 Map.empty cands)
+          snd (search edges strictSrcs gs 1024 Map.empty cands)
 
     pruneArcs :: [(Int, Int, [(Int, Int)])] -> Map.Map Int (Set.Set Int)
               -> Maybe (Map.Map Int (Set.Set Int))
@@ -391,11 +426,12 @@ structuralMeasureTerminates = go maxLexRounds
                       && (s /= u || d /= u || (i, i) `elem` ps)) edges
                     strict_u = Map.findWithDefault Set.empty u strictSrcs
                     (pref, rest) = partition (`Set.member` strict_u) (filter ok (Set.toAscList cs))
-                in (u, pref ++ rest)
-              ordered = sortBy (comparing (length . snd)) (map liveFor (Map.toAscList remaining))
+                in (u, null pref, pref ++ rest)
+              ordered = sortBy (comparing (\(_, noPref, live) -> (length live, noPref)))
+                               (map liveFor (Map.toAscList remaining))
           in case ordered of
                [] -> (fuel, Nothing)
-               (u, live) : _ ->
+               (u, _, live) : _ ->
                  let rem' = Map.delete u remaining
                      tryVals f [] = (f, Nothing)
                      tryVals f (i : is)
