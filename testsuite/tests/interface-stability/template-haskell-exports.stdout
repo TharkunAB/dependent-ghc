@@ -273,6 +273,7 @@ module Language.Haskell.TH where
     | LazyFieldAnnotations
     | DependentTypes
     | UnsaturatedTypeFamilies
+    | ClassMethodHeaders
   type FamilyResultSig :: *
   data FamilyResultSig = NoSig | KindSig Kind | TyVarSig (TyVarBndr ())
   type FamilyResultSigQ :: *
@@ -939,6 +940,7 @@ module Language.Haskell.TH.LanguageExtensions where
     | LazyFieldAnnotations
     | DependentTypes
     | UnsaturatedTypeFamilies
+    | ClassMethodHeaders
 
 module Language.Haskell.TH.Lib where
   -- Safety: Safe
@@ -1703,6 +1705,7 @@ module Language.Haskell.TH.Syntax where
     | LazyFieldAnnotations
     | DependentTypes
     | UnsaturatedTypeFamilies
+    | ClassMethodHeaders
   type FamilyResultSig :: *
   data FamilyResultSig = NoSig | KindSig Kind | TyVarSig (TyVarBndr ())
   type FieldExp :: *

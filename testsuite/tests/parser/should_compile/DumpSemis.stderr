@@ -1436,11 +1436,13 @@
         (SigD
          (NoExtField)
          (ClassOpSig
-          (AnnSig
-           (EpUniTok
-            (EpaSpan { DumpSemis.hs:29:9-10 })
-            (NormalSyntax))
-           (Nothing)
+          (ClassOpSigAnn
+           (AnnSig
+            (EpUniTok
+             (EpaSpan { DumpSemis.hs:29:9-10 })
+             (NormalSyntax))
+            (Nothing)
+            (Nothing))
            (Nothing))
           (False)
           [(L

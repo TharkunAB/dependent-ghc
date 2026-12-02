@@ -38,6 +38,7 @@ check title expected got
 expectedGhcOnlyExtensions :: [String]
 expectedGhcOnlyExtensions = [ "QualifiedStrings", "Modifiers", "LazyFieldAnnotations",
                               "DependentTypes", "UnsaturatedTypeFamilies",
+                              "ClassMethodHeaders",
                               "ExistentialTypes", "ExtendedLet" ]
 
 expectedCabalOnlyExtensions :: [String]
