@@ -691,13 +691,13 @@ rnBindLHS name_maker _ (PatSynBind x psb@PSB{ psb_id = rdrname })
   = do { addLocM checkConName rdrname
        ; name <-
            lookupLocatedTopBndrRnN WL_ConLike rdrname -- Should be in scope already
-       ; return (PatSynBind x psb{ psb_ext = noAnn, psb_id = name }) }
+       ; return (PatSynBind x psb{ psb_id = name }) }
 
   | otherwise  -- Pattern synonym, not at top level
   = do { addErr localPatternSynonymErr  -- Complain, but make up a fake
                                         -- name so that we can carry on
        ; name <- applyNameMaker name_maker rdrname
-       ; return (PatSynBind x psb{ psb_ext = noAnn, psb_id = name }) }
+       ; return (PatSynBind x psb{ psb_id = name }) }
   where
     localPatternSynonymErr :: TcRnMessage
     localPatternSynonymErr = TcRnIllegalPatSynDecl rdrname
