@@ -89,6 +89,7 @@ import GHC.Types.Basic
 
 import GHC.Data.FastString
 import GHC.Data.Maybe
+import GHC.Data.Pair ( Pair(..) )
 import GHC.Data.Bag
 import GHC.Data.OrdList
 import GHC.Data.List.SetOps( hasNoDups )
@@ -1096,16 +1097,20 @@ See also
 
 Note [Coercion arguments]
 ~~~~~~~~~~~~~~~~~~~~~~~~~
-What if we have (f (Coercion co)) in the template, where the 'co' is a coercion
-argument to f?  Right now we have nothing in place to ensure that a
-coercion /argument/ in the template is a variable.  We really should,
-perhaps by abstracting over that variable.
+What if we have (f (Coercion co)) in the template, where 'co' is a coercion
+argument to f (for example, a GADT equality evidence argument in a SpecConstr
+rule)?
 
-C.f. the treatment of dictionaries in GHC.HsToCore.Binds.decompseRuleLhs.
-
-For now, though, we simply behave badly, by failing in match_co.
-We really should never rely on matching the structure of a coercion
-(which is just a proof).
+We must never rely on matching the internal proof structure of a coercion,
+because coercions are proof-irrelevant and 'optCoercion' rewrites them freely.
+If 'co' contains no template 'CoVar's, 'match_co' matches by coercion role and
+endpoint types ('coercionKind') alone. Because primitive equality types are
+homogeneous, matching both endpoints via 'match_ty' guarantees that the
+instantiated template coercion has the exact same role and type as the target
+coercion. When 'co' is a single template 'CoVar', 'match_co' binds it via
+'match_var' as before. If 'co' is a compound coercion mentioning a template
+'CoVar', 'match_co' fails safely.
+See Note [SpecConstr and GADT coercion arguments] in GHC.Core.Opt.SpecConstr.
 -}
 
 ----------------------
@@ -1616,28 +1621,37 @@ match_co :: RuleMatchEnv
          -> Coercion
          -> Coercion
          -> Maybe RuleSubst
--- We only match if the template is a coercion variable or Refl:
---   see Note [Casts in the template]
+-- See Note [Casts in the template] and Note [Coercion arguments].
 -- Like 'match' it is /not/ guaranteed that
 --     coercionKind template  =  coercionKind target
 -- But if match_co succeeds, it /is/ guaranteed that
 --     coercionKind (subst template) = coercionKind target
+--     and coercionRole template = coercionRole target
 
 match_co renv subst co1 co2
   | Just cv <- getCoVar_maybe co1
+  , is_tmpl_covar cv
   = match_var renv subst cv (Coercion co2)
 
   | Just (ty1, r1) <- isReflCo_maybe co1
-  = do { (ty2, r2) <- isReflCo_maybe co2
-       ; guard (r1 == r2)
+  , Just (ty2, r2) <- isReflCo_maybe co2
+  = do { guard (r1 == r2)
        ; match_ty renv subst ty1 ty2 }
+
+  | not (anyFreeVarsOfCo is_tmpl_covar co1)
+  = do { guard (coercionRole co1 == coercionRole co2)
+       ; let Pair l1 r1 = coercionKind co1
+             Pair l2 r2 = coercionKind co2
+       ; subst1 <- match_ty renv subst  l1 l2
+       ; match_ty renv subst1 r1 r2 }
 
   | debugIsOn
   = pprTrace "match_co: needs more cases" (ppr co1 $$ ppr co2) Nothing
-    -- Currently just deals with CoVarCo and Refl
 
   | otherwise
   = Nothing
+  where
+    is_tmpl_covar v = isCoVar v && rnOccL (rv_lcl renv) v `elemVarSet` rv_tmpls renv
 
 -------------
 rnMatchBndr2 :: RuleMatchEnv -> Var -> Var -> RuleMatchEnv
