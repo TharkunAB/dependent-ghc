@@ -80,7 +80,7 @@ data MultiRec
 
 -- Dependent record combining a strict equality-bearing field (must stay boxed)
 -- with an unpacked ordinary Int field.
-data EqRec a b = MkEqRec
+data EqRec (a :: Type) (b :: Type) = MkEqRec
   { eqLen   :: Nat
   , eqVec   :: Vec eqLen Char
   , eqProof :: !(a :~: b)

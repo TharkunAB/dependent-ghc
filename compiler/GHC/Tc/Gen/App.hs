@@ -90,7 +90,7 @@ import GHC.Core.Coercion.Axiom (coAxiomBranches, coAxBranchLHS, coAxBranchRHS, c
 import GHC.Builtin.WiredIn.Types ( charTy, doubleDataCon, doubleTy, eqClass, floatDataCon, floatTy, heqClass, intDataCon, integerTy, intTy, matchabilityTy, multiplicityTy, runtimeRepTy, nilDataCon, consDataCon, mkListTy, tupleDataCon, unitDataCon, unmatchableDataConTy, wordDataCon, wordTy )
 import GHC.Builtin.PrimOps( tagToEnumKey )
 import GHC.Builtin.KnownKeys
-import GHC.Builtin.KnownOccs ( composeIdOcc, fromIntegerClassOpOcc )
+import GHC.Builtin.KnownOccs ( composeIdOcc, fromIntegerClassOpOcc, negateClassOpOcc )
 import GHC.Builtin.Modules ( gHC_INTERNAL_BASE )
 
 import GHC.Driver.DynFlags ( GeneralFlag(Opt_DeferTypeErrors, Opt_DeferTypedHoles, Opt_DeferOutOfScopeVariables), DynFlags(reductionDepth), HasDynFlags(getDynFlags) )
@@ -7108,6 +7108,20 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
                              (RetainedLiteralConversion neg_name expected)
                   ; (core, generated) <- tcRetainedFractional expected from (negateFractionalLit fl)
                   ; return (core, L loc (XExpr (ExpandedThingTc (HSE (ExprCtxt expr) generated)))) }
+          -- Under -XNegativeLiterals, GHC parses -0.0 as (negate 0.0) so
+          -- fromRational does not discard the negative-zero sign bit.
+          HsApp _ fun@(L _ (HsVar _ neg))
+                  arg@(L _ (HsOverLit _ (OverLit OverLitRn{ol_from_fun = L _ from} (HsFractional fl))))
+            | null later
+            , expected `tcEqType` doubleTy || expected `tcEqType` floatTy
+            , let neg_name = unLocWithUserRdr neg
+            , nameOccName neg_name == negateClassOpOcc
+            -> do { mb_neg <- tcLookupIdMaybe neg_name
+                  ; case mb_neg >>= isClassOpId_maybe of
+                      Just cls | cls `hasKey` numClassKey -> do
+                        (core, generated) <- tcRetainedFractional expected from (negateFractionalLit fl)
+                        return (core, L loc (XExpr (ExpandedThingTc (HSE (ExprCtxt expr) generated))))
+                      _ -> resolve_app env m_here expected later loc fun arg }
           ExprWithTySig _ operand sig
             | isCompleteHsSig sig -> do
                 annotated <- tcHsSigWcType False (ExprSigCtxt NoRRC) sig
@@ -7129,6 +7143,10 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
                           || annotated `tcEqType` doubleTy || annotated `tcEqType` floatTy
                       NegApp _ (L _ (HsOverLit _ (OverLit _ (HsFractional _)))) _ ->
                         annotated `tcEqType` doubleTy || annotated `tcEqType` floatTy
+                      HsApp _ (L _ (HsVar _ neg))
+                              (L _ (HsOverLit _ (OverLit _ (HsFractional _)))) ->
+                        nameOccName (unLocWithUserRdr neg) == negateClassOpOcc
+                          && (annotated `tcEqType` doubleTy || annotated `tcEqType` floatTy)
                       _ -> False
                 if is_num_lit
                   then do
