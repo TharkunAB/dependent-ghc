@@ -1724,8 +1724,9 @@ tidyTopIdInfo :: TidyEnv -> Name -> Type
 tidyTopIdInfo rhs_tidy_env name rhs_ty orig_rhs tidy_rhs idinfo show_unfold
   | not is_external     -- For internal Ids (not externally visible)
   = vanillaIdInfo       -- we only need enough info for code generation
-                        -- Arity and strictness info are enough;
+                        -- Arity, strictness, and totality info are enough;
                         --      c.f. GHC.Core.Tidy.tidyLetBndr
+        `setTotalityInfo`   totalityInfo idinfo
         `setArityInfo`      arity
         `setDmdSigInfo`     final_sig
         `setCprSigInfo`     final_cpr

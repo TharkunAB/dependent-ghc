@@ -471,3 +471,8 @@ test('VerifiedUserRulesImported',
      [only_ways(['normal']), extra_files(['VerifiedUserRulesImportedDef.hs'])],
      multimod_compile, ['VerifiedUserRulesImported', '-v0 -O2 -dcore-lint'])
 test('SpecConstrGadtCoercionLint', normal, compile, ['-O2 -dcore-lint -dstg-lint'])
+test('TotalityProofErasureStg',
+     [only_ways(['normal']),
+      grep_errmsg(r'(case TotalityProofErasureStg\.(plusZeroR|partialProof|termProof))', [1])],
+     compile,
+     ['-O2 -dcore-lint -dstg-lint -dcmm-lint -ddump-stg-final -dsuppress-uniques -dno-typeable-binds'])
