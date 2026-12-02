@@ -1538,8 +1538,8 @@ tcIfaceDataCons tycon_name tycon parent if_cons
           | otherwise = False
         valid_result
           | family_inst
-          = wrapper && null spec && null exs && null tele && null fields
-            && matching_users univ_names
+          = wrapper && null spec && null fields
+            && matching_users (univ_names ++ ex_names)
           | wrapper
           , not (null spec)
           = pairs `equalLength` spec
