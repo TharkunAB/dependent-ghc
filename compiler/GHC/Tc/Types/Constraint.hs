@@ -135,6 +135,7 @@ import GHC.Tc.Types.ErrCtxt
 import GHC.Tc.Types.CtLoc
 
 import GHC.Builtin.KnownKeys
+import GHC.Builtin.WiredIn.Prim ( eqPrimTyCon, eqReprPrimTyCon )
 import GHC.Builtin.WiredIn.Types ( heqTyCon, unmatchableDataConTy )
 
 import GHC.Types.Var.Set
@@ -2521,11 +2522,14 @@ mkWantedCt loc rewriters pred dest = WantedCt pred dest loc rewriters
 -- 'ctEvEqEndpoints' rather than 'classifyPredType' on 'ctEvPred'.
 mkWantedEqPred :: EqRel -> TcType -> TcType -> TcPredType
 mkWantedEqPred rel lhs rhs
-  | k1 `eqType` k2 = mkEqPred rel lhs rhs
+  | k1 `eqType` k2 = mkTyConApp eq_tc [k1, lhs, rhs]
   | otherwise      = mkTyConApp heqTyCon [k1, k2, lhs, rhs]
   where
     k1 = typeKind lhs
     k2 = typeKind rhs
+    eq_tc = case rel of
+      NomEq  -> eqPrimTyCon
+      ReprEq -> eqReprPrimTyCon
 
 -- | Build a well-kinded predicate type for a Wanted equality at the given role.
 mkWantedEqPredRole :: Role -> TcType -> TcType -> TcPredType

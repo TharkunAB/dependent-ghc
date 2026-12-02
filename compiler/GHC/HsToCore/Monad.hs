@@ -85,6 +85,7 @@ import GHC.Core.Multiplicity
 
 import GHC.IfaceToCore
 import GHC.Iface.Load
+import qualified GHC.LanguageExtensions as LangExt
 
 import GHC.Tc.Utils.Monad
 
@@ -420,17 +421,20 @@ mkDsEnvsFromTcGbl hsc_env msg_var tcg_env
            traverse (lookupCompleteMatch type_env hsc_env) =<<
              localAndImportedCompleteMatches tcg_comp_env eps
        ; tcm_plugins <- liftIO $ readIORef (tcg_plugins tcg_env)
+       ; has_dep_imports <- liftIO $ readIORef (tcg_has_dep_imports tcg_env)
 
        -- Pass the running 'TcM' plugins to the desugarer, so that the pattern-match
        -- checker can invoke the typechecker without having to re-initialise them.
        --
        -- See Note [Stop TcM plugins after desugaring] in GHC.Driver.Main.
        ; let tcm_plugin_env = tcMPluginsRunActions $ runningTcMPlugins tcm_plugins
+             has_dep = xopt LangExt.DependentTypes (hsc_dflags hsc_env) || has_dep_imports
        ; return $ mkDsEnvs unit_env this_mod rdr_env type_env fam_inst_env
                            tcm_plugin_env ptc msg_var cc_st_var statics_var
                            next_wrapper_num_var
                            (tcg_known_key_maps tcg_env) -- Re-use known-entity maps loaded by typechecker
                            ds_complete_matches
+                           has_dep
        }
 
 -- | We have in hand the `CompleteMatches` for the module, but when
@@ -495,7 +499,7 @@ initDsWithModGuts hsc_env (ModGuts { mg_module = this_mod, mg_binds = binds
                              fam_inst_env tcm_plugins ptc
                              msg_var cc_st_var statics_var
                              next_wrapper_num known_key_maps_var
-                             ds_complete_matches
+                             ds_complete_matches True
        ; runDs hsc_env envs thing_inside
        }
 
@@ -566,10 +570,11 @@ mkDsEnvs :: UnitEnv -> Module -> GlobalRdrEnv -> TypeEnv -> FamInstEnv
          -> IORef (ModuleEnv Int)
          -> IORef (Maybe KnownKeyNameMaps)
          -> DsCompleteMatches
+         -> Bool
          -> (DsGblEnv, DsLclEnv)
 mkDsEnvs unit_env mod rdr_env type_env fam_inst_env tcm_plugins ptc msg_var
          cc_st_var statics_var next_wrapper_num known_key_maps_var
-         complete_matches
+         complete_matches has_dep_constructs
   = let if_genv = IfGblEnv { if_doc             = text "mkDsEnvs"
                            , if_rec_types       = KnotVars [mod] knot_var_fun
                            , if_has_dep_imports = Nothing }
@@ -601,6 +606,7 @@ mkDsEnvs unit_env mod rdr_env type_env fam_inst_env tcm_plugins ptc msg_var
                            , ds_static_binds = statics_var
                            , ds_next_wrapper_num = next_wrapper_num
                            , ds_known_key_maps = known_key_maps_var
+                           , ds_has_dep_constructs = has_dep_constructs
                            }
         lcl_env = DsLclEnv { dsl_meta        = emptyNameEnv
                            , dsl_loc         = real_span
