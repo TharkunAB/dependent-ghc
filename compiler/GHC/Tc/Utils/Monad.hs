@@ -12,7 +12,7 @@
 -- getters...).
 module GHC.Tc.Utils.Monad(
   -- * Initialisation
-  initTc, initTcInteractive, initTcRnIf,
+  initTc, initTcGblEnv, initTcWithGbl, initTcInteractive, initTcRnIf,
 
   -- * Simple accessors
   discardResult,
