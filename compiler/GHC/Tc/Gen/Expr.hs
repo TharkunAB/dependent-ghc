@@ -43,7 +43,7 @@ import GHC.Tc.Gen.Bind        ( tcLocalBinds, tcNonRecLets, tcNonRecLetAtType )
 import GHC.Tc.Gen.Sig         ( isCompleteHsSig )
 import GHC.Tc.Gen.HsType
 import GHC.Tc.Gen.Arrow
-import GHC.Tc.Gen.Match( tcBody, tcScopedRuntimeBody, tcLambdaMatches, tcExprCaseMatches, tcIndexedCaseMatches, tcRetainedCase
+import GHC.Tc.Gen.Match( tcBody, tcScopedRuntimeBody, tcLambdaMatches, tcExprCaseMatches, tcIndexedCaseMatches, caseDependsOnIndex, tcRetainedCase
                        , tcRetainedCallCase, tcEmptyRetainedScrutinee
                        , tcOpenImplicitPackageWith
                        , implicitPayloadType, matchImplicitPayloadPatM
@@ -1062,14 +1062,13 @@ tcExpr expr@(HsCase ctxt scrut matches) res_ty
                 Just expr -> return expr
                 Nothing -> do
                   { -- See Note [Unrestricted data family case fields].
-                    let mb_indexed_case = case unLoc (stripParensLHsExpr scrut') of
-                          HsVar _ (L _ index)
-                            | dependent, isNativeOpaqueValueId index
-                            , not (isNativeIndexId index)
-                            , Check result <- expected
-                            , anyFreeVarsOfType (== index) result
-                            -> Just index
-                          _ -> Nothing
+                    mb_indexed_case <- case unLoc (stripParensLHsExpr scrut') of
+                      HsVar _ (L _ index)
+                        | dependent, isNativeOpaqueValueId index
+                        , not (isNativeIndexId index)
+                        -> do { dep <- caseDependsOnIndex index expected matches
+                              ; pure (if dep then Just index else Nothing) }
+                      _ -> pure Nothing
                   ; case unLoc (stripParensLHsExpr scrut') of
                       HsVar _ (L _ index)
                         | dependent, isNativeOpaqueValueId index, isManyTy (idMult index)

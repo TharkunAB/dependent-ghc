@@ -97,11 +97,11 @@ test('RoadmapFunctionPromotionIntConstant', [only_ways(['normal'])], compile, ['
 # an imported top-level constant as a retained argument whose result type mentions it.
 test('RoadmapFunctionPromotionBrokenImportedConstant', [only_ways(['normal']), extra_files(['RoadmapFunctionPromotionBrokenImportedConstantLib.hs'])], multimod_compile_and_run, ['RoadmapFunctionPromotionBrokenImportedConstant', ''])
 
-# --- data-family-promotion: Data family promotion (upstream: pending; this fork: Partial)
+# --- data-family-promotion: Data family promotion (upstream: pending; this fork: Implemented)
 # a data-instance constructor is promoted and matched by a closed type family.
 test('RoadmapDataFamilyPromotion', [only_ways(['normal'])], compile, [''])
 # a dependent match on a retained value of a data-family type refines the types.
-test('RoadmapDataFamilyPromotionBroken', [expect_fail, only_ways(['normal'])], compile_and_run, [''])
+test('RoadmapDataFamilyPromotionBroken', [only_ways(['normal'])], compile_and_run, [''])
 
 # --- closed-term-evaluator: Closed term evaluator (upstream: pending; this fork: Implemented)
 # the card example Vec (length [1, 2, 3]) Bool, and the #378 collatz on Natural, evaluated on closed inputs.

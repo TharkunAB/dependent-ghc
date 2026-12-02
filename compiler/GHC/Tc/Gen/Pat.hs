@@ -48,7 +48,7 @@ import GHC.Types.Name
 import GHC.Types.Name.Env
 import GHC.Types.Name.Reader
 import GHC.Core.Multiplicity
-import GHC.Core (Expr(Var), isNativeIndexedGadtCon, nativeIndexedCon_maybe)
+import GHC.Core (Expr(Var), isDataFamInstCoercion, isNativeIndexedGadtCon, nativeIndexedCon_maybe)
 import qualified GHC.Core.Subst as CoreSubst
 import GHC.Tc.Utils.Concrete ( hasFixedRuntimeRep_kind )
 import GHC.Tc.Utils.Env
@@ -1594,10 +1594,16 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
               ; let as_prefix (PrefixCon ann fields) = Just (ann, fields)
                     as_prefix (InfixCon _ l r)       = Just (noExtField, [l, r])
                     as_prefix _                      = Nothing
+                    is_plain_datafam_wrap w = case w of
+                      WpCast co -> isDataFamInstCoercion tycon co
+                      WpCompose (WpCast co) WpHole -> isDataFamInstCoercion tycon co
+                      WpCompose WpHole (WpCast co) -> isDataFamInstCoercion tycon co
+                      _ -> False
               ; (body_pats, indexed_fields) <- case (index, as_prefix val_arg_pats) of
                   (Just scrut, Just (ann, fields))
                     | not trailing_context, LegacyConOrder _ <- source_order
-                    , isIdHsWrapper wrap, isNativeIndexedGadtCon data_con
+                    , isIdHsWrapper wrap || is_plain_datafam_wrap wrap
+                    , isNativeIndexedGadtCon data_con
                     , given `equalLength` eq_spec
                     , Just prepare <- traverse indexed_field fields
                     -> do { (names, pats) <- mapAndUnzipM id prepare
@@ -1615,9 +1621,13 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
                         Just (scrut, names) -> do
                           fields <- traverse tcLookupId names
                           actual <- traverse zonk_field fields
-                          case nativeIndexedCon_maybe (varType scrut) data_con (ex_tvs' ++ given ++ actual) of
-                            Just con -> Just <$> newEvVar (mkNomEqPred (TermVarTy scrut) con)
-                            Nothing -> return Nothing
+                          rep_tys <- liftZonkM (zonkTcTypes ctxt_res_tys)
+                          let rep_domain = mkTyConApp tycon rep_tys
+                          case nativeIndexedCon_maybe rep_domain data_con (ex_tvs' ++ given ++ actual) of
+                            Just con
+                              | typeKind con `eqType` varType scrut
+                              -> Just <$> newEvVar (mkNomEqPred (TermVarTy scrut) con)
+                            _ -> return Nothing
                         Nothing -> return Nothing
                       result <- thing_inside proof
                       return (proof, result)

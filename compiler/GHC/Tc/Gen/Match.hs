@@ -16,7 +16,7 @@
 -- | Typecheck some @Matches@
 module GHC.Tc.Gen.Match
    ( tcFunBindMatches
-   , tcCaseMatches, tcExprCaseMatches, tcIndexedCaseMatches
+   , tcCaseMatches, tcExprCaseMatches, tcIndexedCaseMatches, caseDependsOnIndex
    , tcRetainedCase
    , tcRetainedCallCase, tcEmptyRetainedScrutinee
    , tcLambdaMatches
@@ -2920,7 +2920,98 @@ tcExprCaseMatches ctxt tc_body (Scaled scrut_mult scrut_ty) matches res_ty
   = tcExprMatchesWithWhereFromWith tc_body id ctxt
       [ExpFunPatTy (Scaled scrut_mult (mkCheckExpType scrut_ty))] res_ty matches
 
--- | Check a dependent case on a named opaque GADT scrutinee.
+-- | Test whether an indexed @case@ on @index@ has a result type, captured
+-- local variable, or in-scope native Given that mentions @index@.
+caseDependsOnIndex :: Id -> ExpRhoType -> MatchGroup GhcRn (LHsExpr GhcRn) -> TcM Bool
+caseDependsOnIndex index expected matches = case expected of
+  Check result
+    | anyFreeVarsOfType (== index) result -> pure True
+    | otherwise -> do
+        givens <- getNativeGivens
+        if any (anyFreeVarsOfType (== index) . varType) givens
+          then pure True
+          else anyM local_depends (nameSetElemsStable (retainedCaseNames matches))
+  Infer _ -> pure False
+  where
+    local_depends nm = do
+      thing <- tcLookupLcl_maybe nm
+      pure $ case thing of
+        Just (ATcId { tct_id = v })
+          | v /= index, isLocalId v, not (isCoVar v)
+          -> anyFreeVarsOfType (== index) (varType v)
+        _ -> False
+
+-- | Scope the nominal constructor proof of an indexed @case@ branch over its
+-- RHSs and transport any captured unrestricted locals whose types mention the
+-- scrutinee (reducing type families such as @G x -> G 'DFT -> Int@).
+withIndexedCaseProof
+  :: Id -> EvVar -> GRHSs GhcRn (LHsExpr GhcRn)
+  -> TcM (GRHSs GhcTc (LHsExpr GhcTc))
+  -> TcM (GRHSs GhcTc (LHsExpr GhcTc))
+withIndexedCaseProof scrutinee proof raw_grhss check_action = do
+  let nms = nameSetElemsStable (retainedCaseNames raw_grhss)
+  resolved <- fmap catMaybes $ forM nms $ \nm -> do
+    thing <- tcLookupLcl_maybe nm
+    pure $ case thing of
+      Just (ATcId { tct_id = v })
+        | v /= scrutinee, isLocalId v, not (isCoVar v)
+        , isManyTy (idMult v)
+        , anyFreeVarsOfType (== scrutinee) (varType v)
+        -> Just (nm, v)
+      _ -> Nothing
+  let unique_vars = nub (map snd resolved)
+  ct_loc <- getCtLocM PatCheckOrigin Nothing
+  let reduce_fams co
+        | isReflCo co = pure co
+        | let cur = pSnd (coercionKind co)
+        , not (isFamFreeTy cur)
+        = do { Reduction fam_co _ <- runTcSEqualities (rewriteFamilyAxioms ct_loc cur)
+             ; pure (mkTransCo co fam_co) }
+        | otherwise = pure co
+  caps <- forM unique_vars $ \v -> do
+    co0 <- tcRetainedIndexCoercion (TermVarTy scrutinee) (mkCoVarCo proof) (varType v)
+    co  <- reduce_fams co0
+    v'  <- newSysLocalId (occNameFS (getOccName v)) (idMult v) (pSnd (coercionKind co))
+    pure (v, v', co)
+  let cap_lookup = [(v, v') | (v, v', _) <- caps]
+      cap_env = [ (nm, v') | (nm, v) <- resolved, Just v' <- [lookup v cap_lookup] ]
+                ++ [ (idName v, v') | (v, v', _) <- caps ]
+  mapM_ (\(v, _, _) -> tcEmitBindingUsage (scaleUE ManyTy (singleUsageUE v))) caps
+  (proof_binds, GRHSs ext rhs_list local_binds) <-
+    checkConstraints (SigTypeSkol GenSigCtxt) [] [proof] $
+      (if null cap_env then id else tcExtendIdEnv2 cap_env) check_action
+  let val_binds =
+        [ noLocA (VarBind { var_ext = noExtField
+                          , var_id  = v'
+                          , var_rhs = mkLHsWrapCo co (nlHsVar v) })
+        | (v, v', co) <- caps ]
+      has_guards = any (\(L _ (GRHS _ gs _)) -> not (null gs)) rhs_list
+  if has_guards
+    then do
+      let local_binds'
+            | null val_binds = local_binds
+            | otherwise = case unLoc local_binds of
+                EmptyLocalBinds{} ->
+                  noLocA (HsValBinds noAnn (XValBindsLR (HsVBG [(NonRecursive, val_binds)] [])))
+                HsValBinds x (XValBindsLR (HsVBG grps sigs)) ->
+                  noLocA (HsValBinds x (XValBindsLR (HsVBG ((NonRecursive, val_binds) : grps) sigs)))
+                _ -> local_binds
+          wrap_g (L gloc (GRHS x gs rhs)) = L gloc (GRHS x gs (mkHsDictLet proof_binds rhs))
+      pure (GRHSs ext (fmap wrap_g rhs_list) local_binds')
+    else do
+      let cap_let body
+            | null val_binds = body
+            | otherwise = noLocA (HsLet noExtField
+                            (noLocA (HsValBinds noAnn (XValBindsLR (HsVBG [(NonRecursive, val_binds)] []))))
+                            body)
+          where_let body = case unLoc local_binds of
+            EmptyLocalBinds{} -> body
+            _                 -> noLocA (HsLet noExtField local_binds body)
+          wrap_g (L gloc (GRHS x gs rhs))
+            = L gloc (GRHS x gs (mkHsDictLet proof_binds (cap_let (where_let rhs))))
+      pure (GRHSs ext (fmap wrap_g rhs_list) (noLocA emptyLocalBinds))
+
+-- | Check a dependent case on a named opaque GADT or data-family scrutinee.
 tcIndexedCaseMatches :: Id -> HsMatchContextRn -> Scaled TcSigmaTypeFRR
                      -> MatchGroup GhcRn (LHsExpr GhcRn) -> ExpRhoType
                      -> TcM (MatchGroup GhcTc (LHsExpr GhcTc))
@@ -2946,7 +3037,7 @@ tcIndexedCaseMatches index ctxt (Scaled mult ty) matches@(MG { mg_alts = L loc a
            (matches { mg_alts = L loc (plug_alts fb_leaf) }) res_ty
     Nothing -> do
       prepared <- prepareUnguardedWhereMatches res_ty matches
-      tcMatchesFromWithIndex (Just (index, mkLHsWrapCo . mkSymCo))
+      tcMatchesFromWithIndex (Just (index, mkLHsWrapCo . mkSymCo, withIndexedCaseProof index))
         (const (map unLoc alts)) ctxt tcBody
         [ExpFunPatTy (Scaled mult (mkCheckExpType ty))] res_ty prepared
 
@@ -3547,7 +3638,11 @@ tcMatchesFrom :: (AnnoBody body, Outputable (body GhcTc))
 tcMatchesFrom source = tcMatchesFromWithIndex Nothing (map (source . unLoc))
 
 tcMatchesFromWithIndex :: (AnnoBody body, Outputable (body GhcTc))
-                       => Maybe (Id, TcCoercion -> LocatedA (body GhcTc) -> LocatedA (body GhcTc))
+                       => Maybe ( Id
+                                , TcCoercion -> LocatedA (body GhcTc) -> LocatedA (body GhcTc)
+                                , EvVar -> GRHSs GhcRn (LocatedA (body GhcRn))
+                                  -> TcM (GRHSs GhcTc (LocatedA (body GhcTc)))
+                                  -> TcM (GRHSs GhcTc (LocatedA (body GhcTc))) )
                        -> ([LMatch GhcRn (LocatedA (body GhcRn))] -> [Match GhcRn (LocatedA (body GhcRn))])
                        -> HsMatchContextRn -> TcMatchAltChecker body -> [ExpPatType] -> ExpRhoType
                        -> MatchGroup GhcRn (LocatedA (body GhcRn))
@@ -3641,7 +3736,11 @@ tcMatchWithEnv :: (AnnoBody body)
 tcMatchWithEnv wrap_grhss = tcMatchWithIndexAndEnv wrap_grhss Nothing
 
 tcMatchWithIndex :: AnnoBody body
-                 => Maybe (Id, TcCoercion -> LocatedA (body GhcTc) -> LocatedA (body GhcTc))
+                 => Maybe ( Id
+                          , TcCoercion -> LocatedA (body GhcTc) -> LocatedA (body GhcTc)
+                          , EvVar -> GRHSs GhcRn (LocatedA (body GhcRn))
+                            -> TcM (GRHSs GhcTc (LocatedA (body GhcTc)))
+                            -> TcM (GRHSs GhcTc (LocatedA (body GhcTc))) )
                  -> TcMatchAltChecker body -> [ExpPatType] -> ExpRhoType
                  -> Match GhcRn (LocatedA (body GhcRn))
                  -> LMatch GhcRn (LocatedA (body GhcRn))
@@ -3650,7 +3749,11 @@ tcMatchWithIndex = tcMatchWithIndexAndEnv id
 
 tcMatchWithIndexAndEnv :: AnnoBody body
                        => (forall r. TcM r -> TcM r)
-                       -> Maybe (Id, TcCoercion -> LocatedA (body GhcTc) -> LocatedA (body GhcTc))
+                       -> Maybe ( Id
+                                , TcCoercion -> LocatedA (body GhcTc) -> LocatedA (body GhcTc)
+                                , EvVar -> GRHSs GhcRn (LocatedA (body GhcRn))
+                                  -> TcM (GRHSs GhcTc (LocatedA (body GhcTc)))
+                                  -> TcM (GRHSs GhcTc (LocatedA (body GhcTc))) )
                        -> TcMatchAltChecker body -> [ExpPatType] -> ExpRhoType
                        -> Match GhcRn (LocatedA (body GhcRn))
                        -> LMatch GhcRn (LocatedA (body GhcRn))
@@ -3664,8 +3767,8 @@ tcMatchWithIndexAndEnv wrap_grhss index tc_body pat_tys rhs_ty source_match matc
       = add_match_ctxt $
         do { (pats', grhss') <- case index of
                Nothing -> tcMatchPats ctxt pats pat_tys (wrap_grhss (tcGRHSs ctxt tc_body grhss rhs_ty))
-               Just (scrutinee, wrap_rhs) ->
-                 tcMatchPatsWithIndex scrutinee ctxt pats pat_tys (wrap_grhss . check_grhss scrutinee wrap_rhs)
+               Just (scrutinee, wrap_rhs, wrap_proof) ->
+                 tcMatchPatsWithIndex scrutinee ctxt pats pat_tys (wrap_grhss . check_grhss scrutinee wrap_rhs wrap_proof)
 
              -- NB: pats' are just the /value/ patterns
              -- See Note [tcMatchPats] in GHC.Tc.Gen.Pat
@@ -3679,12 +3782,18 @@ tcMatchWithIndexAndEnv wrap_grhss index tc_body pat_tys rhs_ty source_match matc
         --     so we don't want to add "In the lambda abstraction \x->e"
         -- But for \cases with many alternatives, it is helpful to say
         --     which particular alternative we are looking at
-        check_grhss scrutinee wrap_rhs (Just proof)
+        check_grhss scrutinee wrap_rhs wrap_proof (Just proof)
           | Check ty <- rhs_ty
-          = do { co <- tcRetainedIndexCoercion (TermVarTy scrutinee) (mkCoVarCo proof) ty
+          = do { co0 <- tcRetainedIndexCoercion (TermVarTy scrutinee) (mkCoVarCo proof) ty
+               ; co <- if isReflCo co0 || isFamFreeTy (pSnd (coercionKind co0))
+                       then pure co0
+                       else do { ct_loc <- getCtLocM PatCheckOrigin Nothing
+                               ; Reduction fam_co _ <- runTcSEqualities (rewriteFamilyAxioms ct_loc (pSnd (coercionKind co0)))
+                               ; pure (mkTransCo co0 fam_co) }
                ; let check_rhs body rhs = wrap_rhs co <$> tc_body body rhs
-               ; tcGRHSs ctxt check_rhs grhss (mkCheckExpType (pSnd (coercionKind co))) }
-        check_grhss _ _ _ = tcGRHSs ctxt tc_body grhss rhs_ty
+               ; wrap_proof proof grhss $
+                   tcGRHSs ctxt check_rhs grhss (mkCheckExpType (pSnd (coercionKind co))) }
+        check_grhss _ _ _ _ = tcGRHSs ctxt tc_body grhss rhs_ty
 
         add_match_ctxt thing_inside = case ctxt of
             LamAlt LamSingle -> thing_inside
