@@ -449,3 +449,5 @@ test('UnpackEqRetainedO2',
      multimod_compile, ['UnpackEqRetained', '-v0 -O2 -dcore-lint'])
 test('DependentNestedPolyRetainedCall', [only_ways(['normal'])], compile, ['-O2 -dcore-lint'])
 test('DependentNegZeroLiterals', [only_ways(['normal'])], compile, ['-O2 -dcore-lint'])
+test('HomEqUnliftedKindDeferred', [only_ways(['normal'])], compile,
+     ['-fdefer-type-errors -Wno-deferred-type-errors -dcore-lint'])

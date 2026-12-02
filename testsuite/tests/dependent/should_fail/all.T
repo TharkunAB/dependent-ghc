@@ -430,3 +430,6 @@ test('VisibleClassVarsBadInst', [grep_errmsg(r'(GHC-86267)', [1])], compile_fail
 test('VisibleClassVarsBadCall', [grep_errmsg(r'(GHC-95781)', [1])], compile_fail, [''])
 test('VisibleClassVarsBadDefaultSig', [grep_errmsg(r'(GHC-86267)', [1])], compile_fail, [''])
 test('TypeableUnliftedKindFail', [only_ways(['normal']), grep_errmsg(r'(GHC-39999)', [1])], compile_fail, [''])
+test('HomEqRuleHetWanted', [grep_errmsg(r'(GHC-53522)', [1])], compile_fail, ['-Werror=rule-lhs-equalities'])
+test('HomEqQCHetWanted', [grep_errmsg(r'(GHC-18872)', [1])], compile_fail, [''])
+test('NativePromoteClassCrossImplShadow', [grep_errmsg(r'(GHC-83865)', [1])], compile_fail, [''])
