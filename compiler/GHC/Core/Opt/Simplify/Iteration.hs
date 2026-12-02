@@ -1381,8 +1381,9 @@ simplExprF1 env expr@(Lam {}) cont
 
 simplExprF1 env (Case scrut bndr _ alts) cont
   | sm_core_mode (seMode env) == RetainedCore
-  , any isNativeIndexAliasAlt alts
-  , isJust (nativeSourceCallIndex scrut)
+  , (any isNativeIndexAliasAlt alts && isJust (nativeSourceCallIndex scrut))
+    || (any (\alt -> isNativeIndexAlt alt || isNativeIndexAliasAlt alt) alts
+        && hasNamedOpaqueValue scrut)
   -- See Note [Keep checked source calls in retained arguments].
   = rebuild env (CoreSubst.substExpr (getFullSubst (getInScope env) env) scrut)
       (Select { sc_bndr = bndr, sc_alts = alts
@@ -2020,14 +2021,17 @@ simplArg env mb_arg_info fun_ty (UnSimplified arg_se) arg mco
         | otherwise
         -> isJust (nativeComputedIndex arg)
            || isJust (nativeClassSelectorIndex arg)
-           || (not (isVacuousRetainedBinder binder body) && has_named_opaque_value arg)
+           || (not (isVacuousRetainedBinder binder body) && hasNamedOpaqueValue arg)
       _ -> False
 
-    has_named_opaque_value (Var v)    = isNativeNamedOpaqueValueId v
-    has_named_opaque_value (App f a)  = has_named_opaque_value f || has_named_opaque_value a
-    has_named_opaque_value (Cast e _) = has_named_opaque_value e
-    has_named_opaque_value (Tick _ e) = has_named_opaque_value e
-    has_named_opaque_value _          = False
+-- | Test whether an expression mentions an imported opaque global value
+-- that must not be inlined out from under a retained operand or case proof.
+hasNamedOpaqueValue :: CoreExpr -> Bool
+hasNamedOpaqueValue (Var v)    = isNativeNamedOpaqueValueId v
+hasNamedOpaqueValue (App f a)  = hasNamedOpaqueValue f || hasNamedOpaqueValue a
+hasNamedOpaqueValue (Cast e _) = hasNamedOpaqueValue e
+hasNamedOpaqueValue (Tick _ e) = hasNamedOpaqueValue e
+hasNamedOpaqueValue _          = False
 
 -- | Find the argument binder of a retained value or private dictionary arrow.
 retainedArgBinder :: Type -> Maybe Id
