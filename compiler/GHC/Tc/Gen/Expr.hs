@@ -46,7 +46,7 @@ import GHC.Tc.Gen.Arrow
 import GHC.Tc.Gen.Match( tcBody, tcScopedRuntimeBody, tcLambdaMatches, tcExprCaseMatches, tcIndexedCaseMatches, caseDependsOnIndex, tcRetainedCase
                        , tcRetainedCallCase, tcEmptyRetainedScrutinee
                        , tcOpenImplicitPackageWith
-                       , implicitPayloadType, matchImplicitPayloadPatM
+                       , matchImplicitPayloadPatM
                        , tcGRHSNE, tcDoStmts )
 import GHC.Tc.Instance.Family ( tcGetFamInstEnvs )
 import GHC.Tc.Zonk.TcType
@@ -532,28 +532,40 @@ tcLambdaExpr x lam_variant matches pat_tys expected
              -> do { (expected', pack_wrap) <- peelCheckImplicitExists (matchesCtOrigin matches) expected
                    ; lam_expr <- tcLambdaExpr x lam_variant matches pat_tys expected'
                    ; return (mkHsWrap pack_wrap lam_expr) }
-           ExistsTy ImplicitExists _ body0
-             | Just _ <- splitVisibleFunTy_maybe (implicitPayloadType body0)
-             -> do { schema <- liftZonkM (zonkTcType view0)
-                   ; impred <- xoptM LangExt.ImpredicativeTypes
-                   ; ds_flag <- getDeepSubsumptionFlag
-                   ; let quick = impred
-                                 && (case ds_flag of Shallow -> True; Deep{} -> False)
-                                 && supportsQuickLookType schema
-                                 && noQuickLookVars schema
-                   ; (binders, witnesses, payload_ty, pack_wrap) <- peel_lambda quick schema
-                   ; when quick $
-                       tcQuickLookLambdaMatches matches binders witnesses payload_ty
-                   ; payload_ty' <- if quick then liftZonkM (zonkTcType payload_ty) else pure payload_ty
-                   ; lam_expr <- check_lambda (mkCheckExpType payload_ty')
-                   ; return (mkHsWrap pack_wrap lam_expr) }
+           ExistsTy ImplicitExists _ _ -> do
+             payload_shape <- peel_lambda_shape view0
+             case splitVisibleFunTy_maybe payload_shape of
+               Just _ -> do
+                 { schema <- liftZonkM (zonkTcType view0)
+                 ; impred <- xoptM LangExt.ImpredicativeTypes
+                 ; ds_flag <- getDeepSubsumptionFlag
+                 ; let quick = impred
+                               && (case ds_flag of Shallow -> True; Deep{} -> False)
+                               && supportsQuickLookType schema
+                               && noQuickLookVars schema
+                 ; (binders, witnesses, payload_ty, pack_wrap) <- peel_lambda quick schema
+                 ; when quick $
+                     tcQuickLookLambdaMatches matches binders witnesses payload_ty
+                 ; payload_ty' <- if quick then liftZonkM (zonkTcType payload_ty) else pure payload_ty
+                 ; lam_expr <- check_lambda (mkCheckExpType payload_ty')
+                 ; return (mkHsWrap pack_wrap lam_expr) }
+               Nothing -> check_lambda expected
            _ -> check_lambda expected }
   | otherwise = check_lambda expected
   where
     check_lambda expected_ty
-      = do { (wrap, matches') <- tcLambdaMatches (HsLam x lam_variant matches)
+      = withAppUnpackState Nothing $
+        do { (wrap, matches') <- tcLambdaMatches (HsLam x lam_variant matches)
                                                  lam_variant matches pat_tys expected_ty
            ; return (mkHsWrap wrap (HsLam x lam_variant matches')) }
+
+    peel_lambda_shape ty = case coreFullView ty of
+      ExistsTy ImplicitExists _ body -> peel_lambda_shape body
+      view -> do
+        mb_pair <- matchQualifiedPair view
+        case mb_pair of
+          Just (_, a) -> peel_lambda_shape a
+          Nothing     -> pure view
 
     peel_lambda quick cur_schema
       | ExistsTy ImplicitExists binder body <- coreFullView cur_schema
@@ -565,7 +577,14 @@ tcLambdaExpr x lam_variant matches pat_tys expected
            ; return (binder : bs, witness : ws, final_body,
                      mkWpExistsPack cur_schema witness <.> inner_wrap) }
       | otherwise
-      = return ([], [], cur_schema, idHsWrapper)
+      = do { mb_pair <- matchQualifiedPair cur_schema
+           ; case mb_pair of
+               Just (c, a) -> do
+                 { ev <- emitWantedEvVar (matchesCtOrigin matches) c
+                 ; (bs, ws, final_body, inner_wrap) <- peel_lambda quick a
+                 ; return (bs, ws, final_body,
+                           WpQualifiedPack cur_schema (EvExpr (evId ev)) <.> inner_wrap) }
+               Nothing -> return ([], [], cur_schema, idHsWrapper) }
 
 {- Note [Implicit existential lambda payloads]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -750,11 +769,19 @@ tcExpr expr@(ExplicitList _ exprs) res_ty
              -- An explicit list introduces an implicit existential package,
              -- as (:) does. See Note [Introducing an implicit existential]
              -- in GHC.Tc.Utils.Unify.
-             -> do { (res_ty', pack_wrap) <- peelCheckImplicitExists (exprCtOrigin expr) res_ty
-                   ; res_ty <- expTypeToType res_ty'
-                   ; (coi, elt_ty) <- matchExpectedListTy res_ty
-                   ; exprs' <- mapM (tcCheckUnpackableExpr elt_ty) exprs
-                   ; return $ mkHsWrap pack_wrap $ mkHsWrapCo coi $ ExplicitList elt_ty exprs' } }
+             -> do { mb_outer <- getAppUnpackState
+                   ; may_unpack <- case mb_outer of
+                       Nothing -> anyM rnExprMayHaveImplicitExists exprs
+                       Just _  -> pure False
+                   ; let check_list expected_res = do
+                           { (res_ty', pack_wrap) <- peelCheckImplicitExists (exprCtOrigin expr) expected_res
+                           ; res_ty'' <- expTypeToType res_ty'
+                           ; (coi, elt_ty) <- matchExpectedListTy res_ty''
+                           ; exprs' <- mapM (tcCheckUnpackableExpr elt_ty) exprs
+                           ; return $ mkHsWrap pack_wrap $ mkHsWrapCo coi $ ExplicitList elt_ty exprs' }
+                   ; if may_unpack
+                     then runAppUnpackScopeIf True res_ty (\_ inner_res -> check_list inner_res)
+                     else check_list res_ty } }
   where
     -- Select a declared type without checking an occurrence or collecting usage.
     find_native :: [LHsExpr GhcRn] -> [LHsExpr GhcRn]
@@ -825,19 +852,27 @@ tcExpr expr@(ExplicitTuple x tup_args boxity) res_ty
                  -- See Note [Inference of native tuple fields].
                  ; tcCollectApp (mkExpandedExpr expr (unLoc app)) res_ty }
          else do
-       { let arity  = length tup_args
-             tup_tc = tupleTyCon boxity arity
-               -- NB: tupleTyCon doesn't flatten 1-tuples
-               -- See Note [Don't flatten tuples from HsSyn] in GHC.Core.Make
-       ; res_ty <- expTypeToType res_ty
-       ; (coi, arg_tys) <- matchExpectedTyConApp tup_tc res_ty
-                           -- Unboxed tuples have RuntimeRep vars, which we
-                           -- don't care about here
-                           -- See Note [Unboxed tuple RuntimeRep vars] in GHC.Core.TyCon
-       ; let arg_tys' = case boxity of Unboxed -> drop arity arg_tys
-                                       Boxed   -> arg_tys
-       ; tup_args1 <- tcCheckExplicitTuple [] tup_args arg_tys'
-       ; return $ mkHsWrapCo coi (ExplicitTuple x tup_args1 boxity) } }
+       { mb_outer <- getAppUnpackState
+       ; may_unpack <- case (mb_outer, boxity) of
+           (Nothing, Boxed) -> anyM rnExprMayHaveImplicitExists [arg | Present _ arg <- tup_args]
+           _                -> pure False
+       ; let check_tuple expected_res = do
+               { let arity  = length tup_args
+                     tup_tc = tupleTyCon boxity arity
+                       -- NB: tupleTyCon doesn't flatten 1-tuples
+                       -- See Note [Don't flatten tuples from HsSyn] in GHC.Core.Make
+               ; res_ty' <- expTypeToType expected_res
+               ; (coi, arg_tys) <- matchExpectedTyConApp tup_tc res_ty'
+                                   -- Unboxed tuples have RuntimeRep vars, which we
+                                   -- don't care about here
+                                   -- See Note [Unboxed tuple RuntimeRep vars] in GHC.Core.TyCon
+               ; let arg_tys' = case boxity of Unboxed -> drop arity arg_tys
+                                               Boxed   -> arg_tys
+               ; tup_args1 <- tcCheckExplicitTuple [] tup_args arg_tys'
+               ; return $ mkHsWrapCo coi (ExplicitTuple x tup_args1 boxity) }
+       ; if may_unpack
+         then runAppUnpackScopeIf True res_ty (\_ inner_res -> check_tuple inner_res)
+         else check_tuple res_ty } }
 
   | otherwise
   = -- The tup_args are a mixture of Present and Missing (for tuple sections).
@@ -905,12 +940,14 @@ tcExpr (HsLet x (L loc (HsValBinds ann (XValBindsLR (HsVBG groups [])))) body) r
   , [(NonRecursive, [binding@(L _ (FunBind { fun_id = L _ name, fun_matches = matches }))])] <- groups
   , Just _ <- lazyLetRhs matches
   , returnsLocal name body
-  = do { (checked, body') <- tcNonRecLetAtType name schema binding (tcMonoLExpr body res_ty)
+  = withAppUnpackState Nothing $
+    do { (checked, body') <- tcNonRecLetAtType name schema binding (tcMonoLExpr body res_ty)
        ; let binds = HsValBinds ann (XValBindsLR (HsVBG [(NonRecursive, checked)] []))
        ; return (HsLet x (L loc binds) body') }
 
 tcExpr original@(HsLet x local_binds@(L loc binds) body) res_ty
-  = do { opened <- tcLexicalExistsLet original local_binds body res_ty
+  = do { mb_outer <- getAppUnpackState
+       ; opened <- withAppUnpackState Nothing $ tcLexicalExistsLet original local_binds body res_ty
        ; case opened of
            Just expr -> return expr
            Nothing -> do
@@ -921,13 +958,27 @@ tcExpr original@(HsLet x local_binds@(L loc binds) body) res_ty
                                     || (isTauTy expected && not (anyFreeVarsOfType
                                                   (\v -> isTyVar v && isMetaTyVar v) expected)) ->
                      do { strict <- xoptM LangExt.Strict
-                        ; if strict then return Nothing else tcNativeLet original local_binds body expected }
+                        ; if strict
+                          then return Nothing
+                          else withAppUnpackState Nothing $
+                                 tcNativeLet original local_binds body expected }
                    _ -> return Nothing
              ; case expansion of
                  Just expr -> return expr
-                 Nothing -> do { let names = collectLocalBinders CollNoDictBinders binds
-                               ; (binds', body') <- tcLocalBinds binds (tcScopedRuntimeBody names body res_ty)
-                               ; return (HsLet x (L loc binds') body') } } }
+                 Nothing -> do
+                   { let names = collectLocalBinders CollNoDictBinders binds
+                   ; hoist_rhs <- case mb_outer of
+                       Nothing -> singletonNonRecLetRhsMayUnpack binds
+                       Just _  -> pure False
+                   ; if hoist_rhs
+                     then runAppUnpackScopeIf True res_ty $ \_ inner_res -> do
+                       { (binds', body') <- tcLocalBinds binds $
+                           withAppUnpackState Nothing $
+                             tcScopedRuntimeBody names body inner_res
+                       ; return (HsLet x (L loc binds') body') }
+                     else withAppUnpackState Nothing $ do
+                       { (binds', body') <- tcLocalBinds binds (tcScopedRuntimeBody names body res_ty)
+                       ; return (HsLet x (L loc binds') body') } } } }
 
 tcExpr (HsCase ctxt scrut matches) res_ty
   | Check schema <- res_ty
@@ -935,19 +986,29 @@ tcExpr (HsCase ctxt scrut matches) res_ty
   , [L _ Match{ m_pats = L _ [L _ (VarPat _ (L _ name))], m_grhss = grhss }] <- unLoc (mg_alts matches)
   , Just rhs <- unguardedRhs grhss
   , returnsLocal name rhs
-  = do { mult <- newMultiplicityVar
+  = withAppUnpackState Nothing $
+    do { mult <- newMultiplicityVar
        ; scrut' <- tcScalingUsage mult (tcCheckMonoExpr scrut schema)
        ; matches' <- tcExprCaseMatches ctxt tcBody (Scaled mult schema) matches res_ty
        ; return (HsCase ctxt scrut' matches') }
 
 tcExpr expr@(HsCase ctxt scrut matches) res_ty
-  = do { mult <- newFlexiTyVarTy multiplicityTy
-       ; head_app <- case unLoc (stripParensLHsExpr scrut) of
+  = do { head_app <- case unLoc (stripParensLHsExpr scrut) of
            HsApp{} -> split_implicit_head_call 0 id scrut
            _ -> return Nothing
        ; case head_app of
-           Just (package, rebuild) -> open_call mult package rebuild
-           Nothing -> ordinary_case mult scrut res_ty }
+           Just (package, rebuild) -> withAppUnpackState Nothing $ do
+             { mult <- newFlexiTyVarTy multiplicityTy
+             ; open_call mult package rebuild }
+           Nothing -> do
+             { mb_outer <- getAppUnpackState
+             ; scrut_may <- case mb_outer of
+                 Nothing -> rnExprMayHaveImplicitExists scrut
+                 Just _  -> pure False
+             ; if scrut_may
+               then runAppUnpackScopeIf True res_ty $ \_ inner_res ->
+                      ordinary_case scrut inner_res
+               else ordinary_case scrut res_ty } }
   where
     split_implicit_head_call :: Int -> (LHsExpr GhcRn -> LHsExpr GhcRn)
                              -> LHsExpr GhcRn
@@ -1010,11 +1071,12 @@ tcExpr expr@(HsCase ctxt scrut matches) res_ty
                let ref = nlHsVar (getName payload)
                    source = rebuild (fmap (\head_expr -> mkExpandedLExpr head_expr ref) package)
                in tcExtendIdEnv [payload] $
-                    ordinary_case mult source (mkCheckExpType result_ty)
+                    ordinary_case source (mkCheckExpType result_ty)
            ; return (preserve_origin opened) }
 
-    ordinary_case mult source expected = do
-               {  -- We used to typecheck the case alternatives first.
+    ordinary_case source expected = do
+               { mult <- newFlexiTyVarTy multiplicityTy
+                -- We used to typecheck the case alternatives first.
                -- The case patterns tend to give good type info to use
                -- when typechecking the scrutinee.  For example
                --   case (map f) of
@@ -1029,10 +1091,14 @@ tcExpr expr@(HsCase ctxt scrut matches) res_ty
               --     case id        of {..}
               --     case (\v -> v) of {..}
               -- This design choice is discussed in #17790
-              (operand, operand_ty) <- tcScalingUsage mult $ tcInferRhoFRR FRRCase source
-            ; (scrut', scrut_ty) <- if null (unLoc (mg_alts matches))
-                                     then tcEmptyRetainedScrutinee operand operand_ty
-                                     else pure (operand, operand_ty)
+              ; (operand, operand_ty) <- tcScalingUsage mult $ tcInferRhoFRR FRRCase source
+              -- Clear AppUnpackState before checking alternatives so pattern
+              -- binders stay inside their branch while still inheriting Givens
+              -- opened by the scrutinee.
+              ; withAppUnpackState Nothing $ do
+              { (scrut', scrut_ty) <- if null (unLoc (mg_alts matches))
+                                       then tcEmptyRetainedScrutinee operand operand_ty
+                                       else pure (operand, operand_ty)
             ; dependent <- xoptM LangExt.DependentTypes
             ; is_pkg_scrut <- case coreFullView scrut_ty of
                 ExistsTy ImplicitExists _ _ -> pure True
@@ -1084,7 +1150,7 @@ tcExpr expr@(HsCase ctxt scrut matches) res_ty
                         tcIndexedCaseMatches index ctxt (Scaled (idMult index) scrut_ty) matches expected
                       Nothing ->
                         tcExprCaseMatches ctxt tcBody (Scaled mult scrut_ty) matches expected
-                  ; return (HsCase ctxt scrut' matches') } }
+                  ; return (HsCase ctxt scrut' matches') } } }
 
     preserve_origin expr' =
       XExpr (ExpandedThingTc (HSE { hse_ctxt = ExprCtxt expr, hse_exp = noLocA expr' }))
@@ -1140,12 +1206,23 @@ case checker keeps the source patterns and their evaluation order.
 -}
 
 tcExpr (HsIf x pred b1 b2) res_ty
-  = do { pred'    <- tcCheckMonoExpr pred boolTy
-       ; let res_ty' = adjustExpTypeForCaseBranches res_ty [b1,b2]
-       ; (u1,b1') <- tcCollectingUsage $ tcMonoLExpr b1 res_ty'
-       ; (u2,b2') <- tcCollectingUsage $ tcMonoLExpr b2 res_ty'
-       ; tcEmitBindingUsage (supUE u1 u2)
-       ; return (HsIf x pred' b1' b2') }
+  = do { mb_outer <- getAppUnpackState
+       ; pred_may <- case mb_outer of
+           Nothing -> rnExprMayHaveImplicitExists pred
+           Just _  -> pure False
+       ; if pred_may
+         then runAppUnpackScopeIf True res_ty (\_ inner_res -> check_if inner_res)
+         else check_if res_ty }
+  where
+    check_if expected_res = do
+      pred' <- tcCheckMonoExpr pred boolTy
+      let res_ty' = adjustExpTypeForCaseBranches expected_res [b1, b2]
+      -- Keep branch-local openings inside each branch while inheriting Givens
+      -- and skolems opened by the condition.
+      (u1, b1') <- withAppUnpackState Nothing $ tcCollectingUsage $ tcMonoLExpr b1 res_ty'
+      (u2, b2') <- withAppUnpackState Nothing $ tcCollectingUsage $ tcMonoLExpr b2 res_ty'
+      tcEmitBindingUsage (supUE u1 u2)
+      return (HsIf x pred' b1' b2')
 
 {-
 Note [MultiWayIf linearity checking]
@@ -1172,7 +1249,8 @@ Not using 'sup' caused #23814.
 -}
 
 tcExpr (HsMultiIf _ alts) res_ty
-  = do { alts' <- tcGRHSNE IfAlt tcBody alts res_ty
+  = withAppUnpackState Nothing $
+    do { alts' <- tcGRHSNE IfAlt tcBody alts res_ty
                   -- See Note [MultiWayIf linearity checking]
        ; res_ty <- readExpType res_ty
        ; return (HsMultiIf res_ty alts') }
@@ -1180,7 +1258,8 @@ tcExpr (HsMultiIf _ alts) res_ty
 tcExpr (HsDo _ do_or_lc stmts) res_ty
   | DoExpr{} <- do_or_lc
   -- ApplicativeDo are typechecked using tcDoStmts
-  = do isApplicativeDo <- xoptM LangExt.ApplicativeDo
+  = withAppUnpackState Nothing $
+    do isApplicativeDo <- xoptM LangExt.ApplicativeDo
        if isApplicativeDo
          then tcDoStmts do_or_lc stmts res_ty
          -- Expand expression on the fly otherwise
@@ -1188,13 +1267,15 @@ tcExpr (HsDo _ do_or_lc stmts) res_ty
          else do { hse <- expandDoStmts do_or_lc stmts
                  ; tcHsExpansion hse res_ty }
   | MDoExpr{} <- do_or_lc
-  = do hse <- expandDoStmts do_or_lc stmts
+  = withAppUnpackState Nothing $
+    do hse <- expandDoStmts do_or_lc stmts
        tcHsExpansion hse res_ty
   | otherwise
   -- ListComp and MonadComp are handled by legacy tcDoStmts for now,
   -- The ultimate goal is to handle them via expandDoStmts.
   -- GHCiStmts are handled completely separate
-  = tcDoStmts do_or_lc stmts res_ty
+  = withAppUnpackState Nothing $
+    tcDoStmts do_or_lc stmts res_ty
 
 tcExpr (HsProc x pat cmd) res_ty
   = do  { (pat', cmd', coi) <- tcProc pat cmd res_ty
@@ -1734,6 +1815,28 @@ tcLexicalExistsLet original (L bind_loc (HsValBinds ann (XValBindsLR (HsVBG grou
         has_outer_bang (L _ (SigPat _ p _)) = has_outer_bang p
         has_outer_bang _                    = False
 tcLexicalExistsLet _ _ _ _ = return Nothing
+
+-- | Test whether a local binding group is a singleton non-recursive binding
+-- with no RHS-local binders or polymorphic signatures whose RHS may open an
+-- implicit existential or qualified pair @C /\\ t@.
+singletonNonRecLetRhsMayUnpack :: HsLocalBinds GhcRn -> TcM Bool
+singletonNonRecLetRhsMayUnpack (HsValBinds _ (XValBindsLR (HsVBG [(NonRecursive, [L _ bind])] sigs)))
+  | all is_mono_sig sigs
+  = case bind of
+      FunBind { fun_matches = matches }
+        | Just rhs <- lazyLetRhs matches -> rnExprMayHaveImplicitExists rhs
+      PatBind { pat_rhs = GRHSs { grhssGRHSs = L _ (GRHS _ [] rhs) NE.:| []
+                                , grhssLocalBinds = L _ EmptyLocalBinds{} } }
+        -> rnExprMayHaveImplicitExists rhs
+      _ -> pure False
+  where
+    is_mono_sig (L _ (TypeSig _ _ _ (HsWC { hswc_body = L _ (HsSig { sig_bndrs = bndrs
+                                                                   , sig_body = sig_body }) })))
+      = null (hsOuterTyVarNames bndrs)
+        && case splitLHsQualTy sig_body of { (Nothing, _) -> True; _ -> False }
+        && case unLoc sig_body of { HsForAllTy{} -> False; HsQualTy{} -> False; _ -> True }
+    is_mono_sig _ = False
+singletonNonRecLetRhsMayUnpack _ = pure False
 
 {- Note [Scope for a local erased package pattern]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

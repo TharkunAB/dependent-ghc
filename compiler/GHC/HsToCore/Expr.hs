@@ -65,7 +65,7 @@ import GHC.Types.Name hiding (varName)
 import GHC.Types.CostCentre
 import GHC.Types.Id
 import GHC.Types.Id.Info
-import GHC.Types.Var( isInvisibleAnonPiTyBinder )
+import GHC.Types.Var( isCoVar, isInvisibleAnonPiTyBinder )
 import GHC.Types.Var.Set( isEmptyVarSet, elemVarSet, extendVarSet )
 import GHC.Types.Var.Env( mkInScopeSet )
 import GHC.Types.Basic
@@ -326,15 +326,56 @@ dsExpr e@(XExpr ext_expr_tc)
       NativeExistsUnpack witness payload _ package body
         -> Unpack witness payload <$> dsLExpr package <*> dsLExpr body
 
+      -- See Note [Lazy qualified pair unpacking].
       NativeExistsQualUnpack ev_var payload schema result_ty pair_expr body
         | Just (tc, _) <- splitTyConApp_maybe schema
         , Just dc <- tyConSingleDataCon_maybe tc
         -> do { pair' <- dsLExpr pair_expr
               ; body' <- dsLExpr body
-              ; wild <- newSysLocalDs (Scaled ManyTy (exprType pair'))
-              ; return (Case pair' wild result_ty [Alt (DataAlt dc) [ev_var, payload] body']) }
+              ; if not (isCoVar ev_var)
+                   && not (isUnliftedType (idType ev_var))
+                   && not (isUnliftedType (idType payload))
+                then do
+                  { pair_id <- newSysLocalDs (Scaled ManyTy (exprType pair'))
+                  ; wild1   <- newSysLocalDs (Scaled ManyTy (exprType pair'))
+                  ; wild2   <- newSysLocalDs (Scaled ManyTy (exprType pair'))
+                  ; ev_tmp  <- newSysLocalDs (Scaled ManyTy (idType ev_var))
+                  ; val_tmp <- newSysLocalDs (Scaled ManyTy (idType payload))
+                  ; dead1   <- newSysLocalDs (Scaled ManyTy (idType payload))
+                  ; dead2   <- newSysLocalDs (Scaled ManyTy (idType ev_var))
+                  ; let ev_rhs  = Case (Var pair_id) wild1 (idType ev_var)
+                                    [Alt (DataAlt dc) [ev_tmp, dead1] (Var ev_tmp)]
+                        val_rhs = Case (Var pair_id) wild2 (idType payload)
+                                    [Alt (DataAlt dc) [dead2, val_tmp] (Var val_tmp)]
+                  ; return $
+                      Let (NonRec pair_id pair') $
+                      Let (NonRec ev_var ev_rhs) $
+                      Let (NonRec payload val_rhs) body' }
+                else do
+                  { wild <- newSysLocalDs (Scaled ManyTy (exprType pair'))
+                  ; return (Case pair' wild result_ty [Alt (DataAlt dc) [ev_var, payload] body']) } }
         | otherwise
         -> pprPanic "dsExpr: qualified pair unpack" (ppr schema)
+
+{- Note [Lazy qualified pair unpacking]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A qualified pair C /\ a carries a lifted dictionary (Constraint = CONSTRAINT
+LiftedRep) and a lifted value (Type = TYPE LiftedRep). Desugar
+NativeExistsQualUnpack into lazy projections from a shared let-bound pair
+whenever both binders are lifted and ev_var is not a CoVar:
+
+  let pair_id = pair'
+      ev_var  = case pair_id of MkCPair d _ -> d
+      payload = case pair_id of MkCPair _ x -> x
+  in body'
+
+This keeps opening lazy when hoisted to an enclosing application, tuple, list,
+if, or let expression, so unused subexpressions never force a pair eagerly. It
+remains type-sound for boxed equality constraints (~), because unboxing Eq# to
+extract the underlying (~#) coercion still forces ev_var and therefore pair_id.
+At -O1 and -O2, demand analysis restores a single strict case when body'
+demands pair_id strictly.
+-}
 
       -- See Note [Checked opaque case alias] in GHC.Hs.Expr.
       NativeCaseAlias scrut value proof result_ty body

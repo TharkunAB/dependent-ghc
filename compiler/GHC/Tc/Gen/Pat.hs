@@ -3170,22 +3170,39 @@ matchImplicitPayloadPatM :: TcType -> LPat GhcRn -> TcM (Maybe Bool)
 matchImplicitPayloadPatM schema lpat
   | matchesImplicitPayloadPat schema lpat = pure (Just False)
   | otherwise = do
-      (payload, peeled_qual) <- peel_qual False schema
-      if not peeled_qual
+      (payload, peeled_ex, peeled_qual) <- peel_qual False False schema
+      if not (peeled_ex || peeled_qual)
         then pure Nothing
         else case tcSplitTyConApp_maybe payload of
                Just (tc, _)
-                 | patMatchesDataCons (map dataConName (tyConDataCons tc)) lpat
+                 | peeled_qual
+                 , patMatchesDataCons (map dataConName (tyConDataCons tc)) lpat
                  -> pure (Just True)
-               _ -> pure Nothing
+               _ | patIsLiteralLike lpat
+                 -> pure (Just peeled_qual)
+                 | otherwise -> pure Nothing
   where
-    peel_qual !peeled_q ty = case coreFullView ty of
-      ExistsTy ImplicitExists _ body -> peel_qual peeled_q body
+    peel_qual !peeled_e !peeled_q ty = case coreFullView ty of
+      ExistsTy ImplicitExists _ body -> peel_qual True peeled_q body
       view -> do
         mb_pair <- matchQualifiedPair view
         case mb_pair of
-          Just (_, a) -> peel_qual True a
-          Nothing     -> pure (view, peeled_q)
+          Just (_, a) -> peel_qual peeled_e True a
+          Nothing     -> pure (view, peeled_e, peeled_q)
+
+patIsLiteralLike :: LPat GhcRn -> Bool
+patIsLiteralLike (L _ pat) = case pat of
+  ParPat _ nested        -> patIsLiteralLike nested
+  AsPat _ _ nested       -> patIsLiteralLike nested
+  BangPat _ nested       -> patIsLiteralLike nested
+  LazyPat _ nested       -> patIsLiteralLike nested
+  SigPat _ nested _      -> patIsLiteralLike nested
+  ModifiedPat _ _ nested -> patIsLiteralLike nested
+  OrPat _ pats           -> any patIsLiteralLike pats
+  LitPat {}              -> True
+  NPat {}                -> True
+  NPlusKPat {}           -> True
+  _                      -> False
 
 patMatchesDataCons :: [Name] -> LPat GhcRn -> Bool
 patMatchesDataCons constructors (L _ pat) = case pat of
