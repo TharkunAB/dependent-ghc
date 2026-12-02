@@ -511,9 +511,21 @@ normalizeRetainedMatchGroup group@(MG { mg_alts = L loc rows })
     pat_has_rec (L _ (ConPat { pat_args = InfixCon _ l r })) = pat_has_rec l || pat_has_rec r
     pat_has_rec _ = False
 
+-- | Structural tree shape of a constructor-only prefix pattern for
+-- 'splitInteriorForAllMatches'. Non-constructor patterns return 'Nothing' so
+-- the split bails out rather than conflating distinct patterns.
+data PrefixPatShape
+  = ShapeWild
+  | ShapeVar
+  | ShapeCon Name [PrefixPatShape]
+  deriving Eq
+
 -- | Split multi-clause matches across an interior @forall@ or constraint suffix
--- by grouping equations that share the same prefix pattern into an inner
--- 'HsLam' checked at the branch-transported suffix polytype.
+-- by grouping adjacent equations that share the same constructor-only prefix
+-- pattern into an inner 'HsLam' checked at the branch-transported suffix
+-- polytype. Bail out if any prefix uses a non-constructor pattern or if an
+-- earlier group overlaps a later group without an unconditionally exhaustive
+-- suffix, so clause order and fallthrough semantics are always preserved.
 splitInteriorForAllMatches
   :: VisArity -> Type -> MatchGroup GhcRn (LHsExpr GhcRn)
   -> TcM (Maybe (VisArity, MatchGroup GhcRn (LHsExpr GhcRn)))
@@ -524,7 +536,9 @@ splitInteriorForAllMatches arity ty group@(MG { mg_alts = L loc rows, mg_ext = e
   , let vis_prefixes = [take prefix_arity (filter isVisArgLPat (hsLMatchPats r)) | r <- rows]
   , any (any (not . isRetainedVarPat)) vis_prefixes
   , not (retainedCaseHasQuote group)
-  = Just . (prefix_arity,) <$> build_split prefix_arity rows
+  , Just grouped <- group_adjacent prefix_arity rows
+  , sound_split grouped
+  = Just . (prefix_arity,) <$> build_split grouped
   | otherwise = pure Nothing
   where
     interior_forall_prefix seen_rt k sigma = case coreFullView sigma of
@@ -549,9 +563,8 @@ splitInteriorForAllMatches arity ty group@(MG { mg_alts = L loc rows, mg_ext = e
       | otherwise      = let (b, a) = split_at_vis n ps in (p : b, a)
     split_at_vis _ [] = ([], [])
 
-    build_split k rs = do
-      grouped <- group_prefix k rs
-      outer_rows <- forM grouped $ \((L mloc first_m, pref_pats), members) -> do
+    build_split grouped = do
+      outer_rows <- forM grouped $ \(_, (L mloc first_m, pref_pats), members) -> do
         let (first_vars, _) = head members
             mk_inner (vars, (L iloc im, suf_pats)) =
               let ren = [(o, f) | (o, f) <- zip vars first_vars, o /= f]
@@ -571,39 +584,78 @@ splitInteriorForAllMatches arity ty group@(MG { mg_alts = L loc rows, mg_ext = e
         pure (L mloc outer_m)
       pure (group { mg_alts = L loc outer_rows })
 
-    group_prefix _ [] = pure []
-    group_prefix k (r@(L _ (Match { m_pats = L _ ps })) : rest) = do
+    -- Group only contiguous rows with identical tree-structured constructor
+    -- shapes so equations are never reordered past overlapping clauses.
+    group_adjacent _ [] = Just []
+    group_adjacent k (r@(L _ (Match { m_pats = L _ ps })) : rest) = do
       let (pref, suf) = split_at_vis k ps
           vis_pref    = filter isVisArgLPat pref
-          key         = map pat_shape vis_pref
-          vars        = concatMap pat_vars vis_pref
-          extract cand@(L _ (Match { m_pats = L _ cps })) =
-            let (cpref, csuf) = split_at_vis k cps
-                cvis          = filter isVisArgLPat cpref
-            in if map pat_shape cvis == key && length (concatMap pat_vars cvis) == length vars
-               then Left (concatMap pat_vars cvis, (cand, csuf))
-               else Right cand
-          (same, others) = partition_either extract rest
-      more <- group_prefix k others
-      pure (((r, pref), (vars, (r, suf)) : same) : more)
+      key <- traverse pat_shape vis_pref
+      let vars = concatMap pat_vars vis_pref
+      (same, others) <- take_same k key (length vars) rest
+      more <- group_adjacent k others
+      pure ((key, (r, pref), (vars, (r, suf)) : same) : more)
 
-    partition_either _ [] = ([], [])
-    partition_either f (x : xs) =
-      let (ls, rs) = partition_either f xs
-      in case f x of
-           Left l  -> (l : ls, rs)
-           Right r -> (ls, r : rs)
+    take_same _ _ _ [] = Just ([], [])
+    take_same k key nvars (cand@(L _ (Match { m_pats = L _ cps })) : rest) = do
+      let (cpref, csuf) = split_at_vis k cps
+          cvis          = filter isVisArgLPat cpref
+      ckey <- traverse pat_shape cvis
+      let cvars = concatMap pat_vars cvis
+      if ckey == key && length cvars == nvars
+        then do
+          (more_same, others) <- take_same k key nvars rest
+          pure ((cvars, (cand, csuf)) : more_same, others)
+        else pure ([], cand : rest)
 
-    pat_shape :: LPat GhcRn -> Maybe [Name]
-    pat_shape p
-      | isRetainedVarPat p = Nothing
-      | ConPat { pat_con = L _ cn, pat_args = PrefixCon _ subs } <- unLoc (strip_w (retainedConPat p))
-      = Just (unwrapUserRdr cn : [nm | Just nms <- map pat_shape subs, nm <- nms])
-      | otherwise = Just []
+    -- An earlier group whose prefix can overlap a later group must have an
+    -- unconditionally exhaustive suffix; otherwise committing to its outer
+    -- branch would drop fallthrough to the later group.
+    sound_split [] = True
+    sound_split ((key, _, members) : rest) =
+      (all (\(later_key, _, _) -> not (prefixes_overlap key later_key)) rest
+       || any (member_exhaustive . snd) members)
+      && sound_split rest
+
+    member_exhaustive (L _ (Match { m_grhss = grhss }), suf_pats) =
+      all suffix_pat_irrefutable suf_pats && grhssIsExhaustive grhss
+
+    suffix_pat_irrefutable (L _ (ParPat _ p))   = suffix_pat_irrefutable p
+    suffix_pat_irrefutable (L _ (BangPat _ p))  = suffix_pat_irrefutable p
+    suffix_pat_irrefutable (L _ (AsPat _ _ p))  = suffix_pat_irrefutable p
+    suffix_pat_irrefutable (L _ (SigPat _ p _)) = suffix_pat_irrefutable p
+    suffix_pat_irrefutable (L _ LazyPat{})      = True
+    suffix_pat_irrefutable (L _ InvisPat{})     = True
+    suffix_pat_irrefutable (L _ EmbTyPat{})     = True
+    suffix_pat_irrefutable (L _ VarPat{})       = True
+    suffix_pat_irrefutable (L _ WildPat{})      = True
+    suffix_pat_irrefutable _                    = False
+
+    prefixes_overlap ps qs =
+      length ps == length qs && and (zipWith shapes_overlap ps qs)
+
+    shapes_overlap ShapeWild _ = True
+    shapes_overlap _ ShapeWild = True
+    shapes_overlap ShapeVar _  = True
+    shapes_overlap _ ShapeVar  = True
+    shapes_overlap (ShapeCon c1 as1) (ShapeCon c2 as2) =
+      c1 == c2 && length as1 == length as2 && and (zipWith shapes_overlap as1 as2)
+
+    pat_shape :: LPat GhcRn -> Maybe PrefixPatShape
+    pat_shape p = case unLoc (strip_w (retainedConPat p)) of
+      WildPat{} -> Just ShapeWild
+      VarPat{}  -> Just ShapeVar
+      ConPat { pat_con = L _ cn, pat_args = PrefixCon _ subs } ->
+        ShapeCon (unwrapUserRdr cn) <$> traverse pat_shape subs
+      _ -> Nothing
 
     pat_vars :: LPat GhcRn -> [Name]
-    pat_vars p = case unLoc (strip_w (retainedConPat p)) of
-      VarPat _ (L _ nm) -> [nm]
+    pat_vars p = case unLoc (retainedConPat p) of
+      ParPat _ inner     -> pat_vars inner
+      BangPat _ inner    -> pat_vars inner
+      SigPat _ inner _   -> pat_vars inner
+      AsPat _ (L _ nm) inner -> nm : pat_vars inner
+      VarPat _ (L _ nm)  -> [nm]
       ConPat { pat_args = PrefixCon _ subs } -> concatMap pat_vars subs
       _ -> []
 
@@ -2571,20 +2623,41 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
                        with_ids  = if null all_prs then id else tcExtendIdEnv2 all_prs
                        with_vars = if null var_bndrs then id else tcExtendIdEnv var_bndrs
                    foldr bind_view (with_vars (with_ids act)) row
-                 check = do
-                   clause <- if source_count == 1
-                     then prepareUnguardedWhere (mkCheckExpType (pSnd (coercionKind result_co)))
-                            (L match_loc prepared)
-                     else pure (L match_loc prepared)
-                   tcMatchWithEnv wrap_grhss check_body (invis_pat_tys ++ refined_args)
-                     (mkCheckExpType (pSnd (coercionKind result_co))) original clause
-           ; (ev_binds, L checked_loc checked) <- case row of
-               [] | null dictionaries -> (emptyTcEvBinds,) <$> check
-                  | otherwise ->
-                      checkConstraints (SigTypeSkol GenSigCtxt) [] dictionaries check
-               (_, _, (first_con, _)) : _ ->
-                 withRetainedRowGivens (PatSkol (RealDataCon first_con) (m_ctxt match))
-                   (map (snd . snd) cvs) rt_plan arg_cos check
+                 fallback_binds = null cvs && not (null dictionaries)
+           ; ev_binds_ref <- newTcRef ([] :: [(EvVar, TcEvBinds)])
+           ; fb_binds_ref <- newTcRef emptyTcEvBinds
+           ; let col_hook :: forall r. Int -> TcM r -> TcM r
+                 col_hook col act = case row of
+                   (_, _, (first_con, _)) : _
+                     | let col_cvs = [cv | (c, (_, cv)) <- cvs, c == col]
+                     , not (null col_cvs)
+                     -> let skol = PatSkol (RealDataCon first_con) (m_ctxt match)
+                        in if col == fst (last cvs)
+                             then do
+                               (eb, r) <- withRetainedRowGivens skol col_cvs rt_plan arg_cos act
+                               updTcRef ev_binds_ref ((last col_cvs, eb) :)
+                               pure r
+                             else do
+                               (eb, r) <- checkConstraints skol [] col_cvs act
+                               updTcRef ev_binds_ref ((last col_cvs, eb) :)
+                               pure r
+                   _ -> act
+                 wrap_grhss_ev :: forall r. TcM r -> TcM r
+                 wrap_grhss_ev act
+                   | fallback_binds = do
+                       (eb, r) <- checkConstraints (SigTypeSkol GenSigCtxt) [] dictionaries (wrap_grhss act)
+                       writeTcRef fb_binds_ref eb
+                       pure r
+                   | otherwise = wrap_grhss act
+           ; clause <- if source_count == 1
+               then prepareUnguardedWhere (mkCheckExpType (pSnd (coercionKind result_co)))
+                      (L match_loc prepared)
+               else pure (L match_loc prepared)
+           ; L checked_loc checked <-
+               tcMatchWithColHookAndEnv col_hook wrap_grhss_ev check_body (invis_pat_tys ++ refined_args)
+                 (mkCheckExpType (pSnd (coercionKind result_co))) original clause
+           ; ev_binds_map <- readTcRef ev_binds_ref
+           ; fb_ev_binds  <- readTcRef fb_binds_ref
            ; let Match { m_pats = L pats_loc checked_pats, m_grhss = grhss } = checked
                  -- A banged operand is forced at once by the inner dispatch.
                  -- See Note [Implicit absurd clauses of retained matches] in
@@ -2594,10 +2667,12 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
                                        | otherwise = pat
                  banged (L l (XPat (CoPat _ p _))) = isBangedLPat (L l p)
                  banged p                          = isBangedLPat p
-                 -- The branch bindings go on the pattern of the last proof
-                 -- in matching order. See Note [Nested retained constructor patterns].
-                 binds_for cv | cv == snd (snd (last cvs)) = ev_binds
-                              | otherwise                  = emptyTcEvBinds
+                 -- Each retained column binds the evidence captured for the
+                 -- columns and body following it on its last proof pattern.
+                 -- Columns before the first retained proof emit evidence to the
+                 -- enclosing scope so they remain in scope before matching.
+                 -- See Note [Nested retained constructor patterns].
+                 binds_for cv = fromMaybe emptyTcEvBinds (lookup cv ev_binds_map)
                  wrap_column (column, argument, _) co (Scaled _ ty) pat@(L pat_loc inner)
                    | Just (index, cv) <- lookup column cvs
                    , let nested = [ (field, (cv', binds_for cv'))
@@ -2611,16 +2686,18 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
                  checked_pats' = zipWith4 wrap_column rt_plan_tys arg_cos arg_tys checked_pats
                  cast_rhs (L rhs_loc (GRHS x guards rhs))
                    = L rhs_loc (GRHS x guards (mkLHsWrapCo (mkSymCo result_co) rhs))
-                 fallback_binds = null cvs && not (null dictionaries)
                  where_binds = grhssLocalBinds grhss
+                 has_where = case unLoc where_binds of
+                   EmptyLocalBinds{} -> False
+                   _                 -> True
+                 -- Bind fallback dictionary evidence in grhssLocalBinds before
+                 -- where-bindings, guards, and RHSs so guards see both.
                  wrap_fallback (L rhs_loc (GRHS x guards rhs))
-                   | fallback_binds =
-                       let body = case unLoc where_binds of
-                             EmptyLocalBinds{} -> rhs
-                             _ -> L (getLoc rhs) (HsLet noExtField where_binds rhs)
-                       in L rhs_loc (GRHS x guards (mkHsDictLet ev_binds body))
+                   | fallback_binds, has_where
+                   = L rhs_loc (GRHS x (L (l2l (getLoc where_binds)) (LetStmt noAnn where_binds) : guards)
+                                       (mkLHsWrapCo (mkSymCo result_co) rhs))
                    | otherwise = cast_rhs (L rhs_loc (GRHS x guards rhs))
-                 locals | fallback_binds = fmap (const emptyLocalBinds) where_binds
+                 locals | fallback_binds = L (getLoc where_binds) (HsIPBinds noAnn (IPBinds fb_ev_binds []))
                         | otherwise      = where_binds
            ; pure (L checked_loc (checked
                { m_pats  = L pats_loc checked_pats'
@@ -2757,6 +2834,8 @@ addRetainedConProof cv binds (BangPat x (L loc pat))
   = BangPat x (L loc (addRetainedConProof cv binds pat))
 addRetainedConProof cv binds (AsPat x a (L loc pat))
   = AsPat x a (L loc (addRetainedConProof cv binds pat))
+addRetainedConProof cv binds (SigPat x (L loc pat) s)
+  = SigPat x (L loc (addRetainedConProof cv binds pat)) s
 addRetainedConProof cv binds (XPat (CoPat w pat ty))
   = XPat (CoPat w (addRetainedConProof cv binds pat) ty)
 addRetainedConProof cv binds (XPat (ExpansionPat orig pat))
@@ -3808,15 +3887,18 @@ In tcMatches, we might encounter an empty list of matches if the user wrote
 
 -------------
 -- | Check a rewritten equation with its original source in the error context.
-tcMatchWithEnv :: (AnnoBody body)
-               => (forall r. TcM r -> TcM r)
-               -> TcMatchAltChecker body
-               -> [ExpPatType]
-               -> ExpRhoType
-               -> Match GhcRn (LocatedA (body GhcRn))
-               -> LMatch GhcRn (LocatedA (body GhcRn))
-               -> TcM (LMatch GhcTc (LocatedA (body GhcTc)))
-tcMatchWithEnv wrap_grhss = tcMatchWithIndexAndEnv wrap_grhss Nothing
+tcMatchWithColHookAndEnv
+  :: (AnnoBody body)
+  => (forall r. Int -> TcM r -> TcM r)
+  -> (forall r. TcM r -> TcM r)
+  -> TcMatchAltChecker body
+  -> [ExpPatType]
+  -> ExpRhoType
+  -> Match GhcRn (LocatedA (body GhcRn))
+  -> LMatch GhcRn (LocatedA (body GhcRn))
+  -> TcM (LMatch GhcTc (LocatedA (body GhcTc)))
+tcMatchWithColHookAndEnv col_hook wrap_grhss =
+  tcMatchWithIndexAndEnv col_hook wrap_grhss Nothing
 
 tcMatchWithIndex :: AnnoBody body
                  => Maybe ( Id
@@ -3828,10 +3910,11 @@ tcMatchWithIndex :: AnnoBody body
                  -> Match GhcRn (LocatedA (body GhcRn))
                  -> LMatch GhcRn (LocatedA (body GhcRn))
                  -> TcM (LMatch GhcTc (LocatedA (body GhcTc)))
-tcMatchWithIndex = tcMatchWithIndexAndEnv id
+tcMatchWithIndex = tcMatchWithIndexAndEnv (\_ act -> act) id
 
 tcMatchWithIndexAndEnv :: AnnoBody body
-                       => (forall r. TcM r -> TcM r)
+                       => (forall r. Int -> TcM r -> TcM r)
+                       -> (forall r. TcM r -> TcM r)
                        -> Maybe ( Id
                                 , TcCoercion -> LocatedA (body GhcTc) -> LocatedA (body GhcTc)
                                 , EvVar -> GRHSs GhcRn (LocatedA (body GhcRn))
@@ -3841,7 +3924,7 @@ tcMatchWithIndexAndEnv :: AnnoBody body
                        -> Match GhcRn (LocatedA (body GhcRn))
                        -> LMatch GhcRn (LocatedA (body GhcRn))
                        -> TcM (LMatch GhcTc (LocatedA (body GhcTc)))
-tcMatchWithIndexAndEnv wrap_grhss index tc_body pat_tys rhs_ty source_match match
+tcMatchWithIndexAndEnv col_hook wrap_grhss index tc_body pat_tys rhs_ty source_match match
   = do { (L loc r) <- wrapLocMA (tc_match pat_tys rhs_ty) match
        ; return (L loc r) }
   where
@@ -3849,7 +3932,7 @@ tcMatchWithIndexAndEnv wrap_grhss index tc_body pat_tys rhs_ty source_match matc
              (Match { m_ctxt = ctxt, m_pats = L l pats, m_grhss = grhss })
       = add_match_ctxt $
         do { (pats', grhss') <- case index of
-               Nothing -> tcMatchPats ctxt pats pat_tys (wrap_grhss (tcGRHSs ctxt tc_body grhss rhs_ty))
+               Nothing -> tcMatchPatsWithColHook ctxt col_hook pats pat_tys (wrap_grhss (tcGRHSs ctxt tc_body grhss rhs_ty))
                Just (scrutinee, wrap_rhs, wrap_proof) ->
                  tcMatchPatsWithIndex scrutinee ctxt pats pat_tys (wrap_grhss . check_grhss scrutinee wrap_rhs wrap_proof)
 
