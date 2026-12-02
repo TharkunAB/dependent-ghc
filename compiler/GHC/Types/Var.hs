@@ -65,7 +65,8 @@ module GHC.Types.Var (
         mustHaveLocalBinding,
 
         -- * ForAllTyFlags
-        ForAllTyFlag(Invisible,Required,Specified,Inferred),
+        ForAllTyFlag(InvisibleForAll,RequiredForAll,Invisible,Required,Specified,Inferred),
+        forAllTermMode, setForAllTermMode,
         Specificity(..),
         isVisibleForAllTyFlag, isInvisibleForAllTyFlag, isInferredForAllTyFlag,
         isSpecifiedForAllTyFlag,
@@ -482,45 +483,64 @@ updateVarTypeM upd var
 *                                                                      *
 ********************************************************************* -}
 
--- | ForAllTyFlag
---
--- Is something required to appear in source Haskell ('Required'),
--- permitted by request ('Specified') (visible type application), or
--- prohibited entirely from appearing in source Haskell ('Inferred')?
--- See Note [VarBndrs, ForAllTyBinders, TyConBinders, and visibility] in "GHC.Core.TyCo.Rep"
-data ForAllTyFlag = Invisible !Specificity
-                  | Required
+-- | The visibility, specificity, and termination mode of an erased binder.
+-- See Note [Comparing visibility] in GHC.Core.TyCo.Compare.
+data ForAllTyFlag = InvisibleForAll !TerminationMode !Specificity
+                  | RequiredForAll !TerminationMode
   deriving (Data)
-  -- No Eq or Ord instances: compare ForAllTyFlags only with
-  -- `eqForAllVis` and `cmpForAllVis`.
-  -- See Note [Comparing visibility] in GHC.Core.TyCo.Compare
+  -- No Eq or Ord instances. Most Core comparisons ignore specificity.
+
+-- These patterns construct and match only the programmatic default.
+-- Use the full constructors or the shape predicates to inspect any mode.
+pattern Invisible :: Specificity -> ForAllTyFlag
+pattern Invisible spec = InvisibleForAll ProgrammaticMode spec
+
+pattern Required :: ForAllTyFlag
+pattern Required = RequiredForAll ProgrammaticMode
 
 pattern Inferred, Specified :: ForAllTyFlag
 pattern Inferred  = Invisible InferredSpec
 pattern Specified = Invisible SpecifiedSpec
 
-{-# COMPLETE Required, Specified, Inferred #-}
+-- | Read the termination obligation of an erased argument.
+forAllTermMode :: ForAllTyFlag -> TerminationMode
+forAllTermMode (InvisibleForAll mode _) = mode
+forAllTermMode (RequiredForAll mode)    = mode
+
+-- | Replace the termination mode while preserving visibility and specificity.
+setForAllTermMode :: TerminationMode -> ForAllTyFlag -> ForAllTyFlag
+setForAllTermMode mode (InvisibleForAll _ spec) = InvisibleForAll mode spec
+setForAllTermMode mode (RequiredForAll _)       = RequiredForAll mode
 
 instance Outputable ForAllTyFlag where
-  ppr Required  = text "[req]"
-  ppr Specified = text "[spec]"
-  ppr Inferred  = text "[infrd]"
+  ppr flag = ppr_vis flag <+> pprTerminationMode (forAllTermMode flag)
+    where
+      ppr_vis (RequiredForAll _)               = text "[req]"
+      ppr_vis (InvisibleForAll _ SpecifiedSpec) = text "[spec]"
+      ppr_vis (InvisibleForAll _ InferredSpec)  = text "[infrd]"
 
 instance Binary ForAllTyFlag where
-  put_ bh Required  = putByte bh 0
-  put_ bh Specified = putByte bh 1
-  put_ bh Inferred  = putByte bh 2
+  put_ bh (RequiredForAll ProgrammaticMode)                = putByte bh 0
+  put_ bh (InvisibleForAll ProgrammaticMode SpecifiedSpec) = putByte bh 1
+  put_ bh (InvisibleForAll ProgrammaticMode InferredSpec)  = putByte bh 2
+  put_ bh (RequiredForAll LogicalMode)                     = putByte bh 3
+  put_ bh (InvisibleForAll LogicalMode SpecifiedSpec)      = putByte bh 4
+  put_ bh (InvisibleForAll LogicalMode InferredSpec)       = putByte bh 5
 
   get bh = do
     h <- getByte bh
     case h of
       0 -> return Required
       1 -> return Specified
-      _ -> return Inferred
+      2 -> return Inferred
+      3 -> return (RequiredForAll LogicalMode)
+      4 -> return (InvisibleForAll LogicalMode SpecifiedSpec)
+      5 -> return (InvisibleForAll LogicalMode InferredSpec)
+      _ -> fail "Unknown ForAllTyFlag tag"
 
 instance NFData ForAllTyFlag where
-  rnf (Invisible spec) = rnf spec
-  rnf Required = ()
+  rnf (InvisibleForAll mode spec) = rnf mode `seq` rnf spec
+  rnf (RequiredForAll mode)       = rnf mode
 
 -- | Does this 'ForAllTyFlag' classify an argument that is written in Haskell?
 isVisibleForAllTyFlag :: ForAllTyFlag -> Bool
@@ -528,65 +548,50 @@ isVisibleForAllTyFlag af = not (isInvisibleForAllTyFlag af)
 
 -- | Does this 'ForAllTyFlag' classify an argument that is not written in Haskell?
 isInvisibleForAllTyFlag :: ForAllTyFlag -> Bool
-isInvisibleForAllTyFlag (Invisible {}) = True
-isInvisibleForAllTyFlag Required       = False
+isInvisibleForAllTyFlag (InvisibleForAll {}) = True
+isInvisibleForAllTyFlag (RequiredForAll {})  = False
 
 isInferredForAllTyFlag :: ForAllTyFlag -> Bool
 -- More restrictive than isInvisibleForAllTyFlag
-isInferredForAllTyFlag (Invisible InferredSpec) = True
-isInferredForAllTyFlag _                        = False
+isInferredForAllTyFlag (InvisibleForAll _ InferredSpec) = True
+isInferredForAllTyFlag _                               = False
 
 isSpecifiedForAllTyFlag :: ForAllTyFlag -> Bool
 -- More restrictive than isInvisibleForAllTyFlag
-isSpecifiedForAllTyFlag (Invisible SpecifiedSpec) = True
-isSpecifiedForAllTyFlag _                         = False
+isSpecifiedForAllTyFlag (InvisibleForAll _ SpecifiedSpec) = True
+isSpecifiedForAllTyFlag _                                = False
 
 coreTyLamForAllTyFlag :: ForAllTyFlag
--- ^ The ForAllTyFlag on a (Lam a e) term, where `a` is a type variable.
--- If you want other ForAllTyFlag, use a cast.
--- See Note [Required foralls in Core] in GHC.Core.TyCo.Rep
+-- ^ The default ForAllTyFlag on a (Lam a e) term binding a type variable.
+-- A logical binder keeps the specified shape and its own mode.
+-- See Note [Required foralls in Core] in GHC.Core.TyCo.Rep.
 coreTyLamForAllTyFlag = Specified
 
+-- | Does the flag have the invisible shape permitted on a Core type lambda?
 isCoreTyLamForAllTyFlag :: ForAllTyFlag -> Bool
--- ^ Is this flag the same as 'coreTyLamForAllTyFlag', according to `eqForAllVis`?
--- Since 'coreTyLamForAllTyFlag' is 'Specified', this is true of any invisible flag;
--- so this function is the same as 'isInvisibleForAllTyFlag', but its name
--- documents its purpose. See Note [Comparing visibility] in GHC.Core.TyCo.Compare
-isCoreTyLamForAllTyFlag (Invisible {}) = True
-isCoreTyLamForAllTyFlag Required       = False
+isCoreTyLamForAllTyFlag = isInvisibleForAllTyFlag
 
--- | Do these denote the same level of visibility? 'Required'
--- arguments are visible, others are not. So this function
--- equates 'Specified' and 'Inferred'.
--- See Note [Comparing visibility] in GHC.Core.TyCo.Compare
+-- | Compare visibility and termination mode, ignoring specificity.
+-- See Note [Comparing visibility] in GHC.Core.TyCo.Compare.
 eqForAllVis :: ForAllTyFlag -> ForAllTyFlag -> Bool
-eqForAllVis Required      Required      = True
-eqForAllVis (Invisible _) (Invisible _) = True
-eqForAllVis _             _             = False
+eqForAllVis a b = isInvisibleForAllTyFlag a == isInvisibleForAllTyFlag b
+               && forAllTermMode a == forAllTermMode b
 
--- | Compare levels of visibility. 'Required' arguments are visible,
--- others are not. So this function equates 'Specified' and 'Inferred'.
--- See Note [Comparing visibility] in GHC.Core.TyCo.Compare
+-- | Order visibility before termination mode, ignoring specificity.
 cmpForAllVis :: ForAllTyFlag -> ForAllTyFlag -> Ordering
-cmpForAllVis Required      Required       = EQ
-cmpForAllVis Required      (Invisible {}) = LT
-cmpForAllVis (Invisible _) Required       = GT
-cmpForAllVis (Invisible _) (Invisible _)  = EQ
+cmpForAllVis a b = compare (isInvisibleForAllTyFlag a, forAllTermMode a)
+                           (isInvisibleForAllTyFlag b, forAllTermMode b)
 
--- | Compare 'ForAllTyFlag's /exactly/, distinguishing 'Specified' from 'Inferred'
--- (unlike 'cmpForAllVis').  The order is Inferred < Specified < Required.
--- Use this only when you really need an exact comparison, e.g. for deduplication
--- in interface files; see Note [Ord instance of IfaceType] in GHC.Iface.Type.
--- Otherwise use 'eqForAllVis' or 'cmpForAllVis';
--- see Note [Comparing visibility] in GHC.Core.TyCo.Compare
+-- | Compare specificity, visibility, and mode. The visibility order is
+-- inferred, specified, required. Use this for interface deduplication.
+-- See Note [Ord instance of IfaceType] in GHC.Iface.Type.
 cmpForAllTyFlagExactly :: ForAllTyFlag -> ForAllTyFlag -> Ordering
-cmpForAllTyFlagExactly Inferred  Inferred  = EQ
-cmpForAllTyFlagExactly Inferred  _         = LT
-cmpForAllTyFlagExactly Specified Inferred  = GT
-cmpForAllTyFlagExactly Specified Specified = EQ
-cmpForAllTyFlagExactly Specified Required  = LT
-cmpForAllTyFlagExactly Required  Required  = EQ
-cmpForAllTyFlagExactly Required  _         = GT
+cmpForAllTyFlagExactly a b = compare (visibility a, forAllTermMode a)
+                                    (visibility b, forAllTermMode b)
+  where
+    visibility (InvisibleForAll _ InferredSpec)  = 0 :: Int
+    visibility (InvisibleForAll _ SpecifiedSpec) = 1
+    visibility (RequiredForAll _)                = 2
 
 -- | Selects checking and elimination at the source existential binder.
 data ExistsTyFlag = ExplicitExists | ImplicitExists
@@ -1023,9 +1028,14 @@ mapVarBndrs :: (var -> var') -> [VarBndr var flag] -> [VarBndr var' flag]
 mapVarBndrs f = map (mapVarBndr f)
 
 instance Outputable tv => Outputable (VarBndr tv ForAllTyFlag) where
-  ppr (Bndr v Required)  = ppr v
-  ppr (Bndr v Specified) = char '@' <> ppr v
-  ppr (Bndr v Inferred)  = braces (ppr v)
+  ppr (Bndr v flag)
+    | isVisibleForAllTyFlag flag   = binder
+    | isSpecifiedForAllTyFlag flag = char '@' <> binder
+    | otherwise                    = braces binder
+    where
+      binder = case forAllTermMode flag of
+        ProgrammaticMode -> ppr v
+        LogicalMode -> parens (ppr v <+> pprTerminationMode LogicalMode)
 
 instance Outputable tv => Outputable (VarBndr tv Specificity) where
   ppr = ppr . tyVarSpecToBinder
@@ -1064,9 +1074,7 @@ data PiTyBinder
 
 instance Outputable PiTyBinder where
   ppr (Anon ty af) = ppr af <+> ppr ty
-  ppr (Named (Bndr v Required))  = ppr v
-  ppr (Named (Bndr v Specified)) = char '@' <> ppr v
-  ppr (Named (Bndr v Inferred))  = braces (ppr v)
+  ppr (Named bndr) = ppr bndr
 
 -- | 'PiTyVarBinder' is like 'PiTyBinder', but there can only be 'TyVar'
 -- in the 'Named' field.

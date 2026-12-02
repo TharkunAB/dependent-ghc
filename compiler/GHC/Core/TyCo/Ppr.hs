@@ -325,8 +325,9 @@ debug_ppr_ty prec (ForAllTy ma (Bndr tv vis) body)
         , ppr body ]
   where
     ppr_bndr
-      | Invisible InferredSpec <- vis = braces (ppr tv)
-      | otherwise = ppr tv
+      | isInferredForAllTyFlag vis = braces annotated
+      | otherwise = annotated
+    annotated = ppr tv <+> pprTerminationMode (forAllTermMode vis)
     separator
       | isInvisibleForAllTyFlag vis = dot
       | otherwise = arrow

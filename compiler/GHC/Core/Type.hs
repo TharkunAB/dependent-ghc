@@ -1554,7 +1554,8 @@ splitForAllTyVars ty = split ty ty []
 splitForAllReqTyBinders :: Type -> ([(Matchability, ReqTyBinder)], Type)
 splitForAllReqTyBinders ty = split ty ty []
   where
-    split _ (ForAllTy ma (Bndr tv Required) ty) tvs = split ty ty ((ma,Bndr tv ()):tvs)
+    split _ (ForAllTy ma (Bndr tv (RequiredForAll mode)) ty) tvs =
+      split ty ty ((ma,Bndr (setVarTermMode mode tv) ()):tvs)
     split orig_ty ty tvs | Just ty' <- coreView ty = split orig_ty ty' tvs
     split orig_ty _                   tvs          = (reverse tvs, orig_ty)
 
@@ -1564,7 +1565,8 @@ splitForAllReqTyBinders ty = split ty ty []
 splitForAllInvisTyBinders :: Type -> ([(Matchability, InvisTyBinder)], Type)
 splitForAllInvisTyBinders ty = split ty ty []
   where
-    split _ (ForAllTy ma (Bndr tv (Invisible spec)) ty) tvs = split ty ty ((ma,Bndr tv spec):tvs)
+    split _ (ForAllTy ma (Bndr tv (InvisibleForAll mode spec)) ty) tvs =
+      split ty ty ((ma,Bndr (setVarTermMode mode tv) spec):tvs)
     split orig_ty ty tvs | Just ty' <- coreView ty       = split orig_ty ty' tvs
     split orig_ty _                   tvs                = (reverse tvs, orig_ty)
 
@@ -3691,9 +3693,9 @@ tyConAppNeedsKindSig spec_inj_pos tc n_args
                           injectiveVarsOfType False (varType tv)
         _              -> emptyVarSet
 
-    source_of_injectivity Required  = True
-    source_of_injectivity Specified = spec_inj_pos
-    source_of_injectivity Inferred  = False
+    source_of_injectivity (RequiredForAll _) = True
+    source_of_injectivity (InvisibleForAll _ SpecifiedSpec) = spec_inj_pos
+    source_of_injectivity (InvisibleForAll _ InferredSpec) = False
 
 {-
 Note [When does a tycon application need an explicit kind signature?]

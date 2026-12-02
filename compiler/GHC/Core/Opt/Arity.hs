@@ -2458,7 +2458,8 @@ mkEtaForAllMCo ma (Bndr tcv vis) ty mco
             | otherwise                   -> mk_fco (mkRepReflCo ty)
       MCo co                              -> mk_fco co
   where
-    mk_fco co = MCo (mkForAllCo tcv vis coreTyLamForAllTyFlag (mkNomReflCo ma) MRefl co)
+    lam_vis = setForAllTermMode (forAllTermMode vis) coreTyLamForAllTyFlag
+    mk_fco co = MCo (mkForAllCo tcv vis lam_vis (mkNomReflCo ma) MRefl co)
     -- etaInfoApp casts the original function to the type of the new lambdas.
     -- etaInfoAbs casts those lambdas back with the symmetric coercion.
     -- See Note [The EtaInfo mechanism] and Note [Required foralls in Core]
@@ -2820,6 +2821,7 @@ tryEtaReduce rec_ids bndrs body eval_sd
       , b == tv
       , Just (ma, bndr, body_ty) <- splitForAllForAllTyBinder_maybe (exprType fun)
       , ma `eqType` unmatchableDataConTy
+      , varTermMode b == forAllTermMode (binderFlag bndr)
       = go bs fun (mkEtaReduceForAllMCo ma bndr body_ty tv mco)
 
       | otherwise
@@ -2963,11 +2965,12 @@ mkEtaReduceForAllMCo ma (Bndr fun_tv vis) body_ty tv mco
                 -- visibility on the inner function (#24014)
              -> MRefl
              | otherwise
-             -> MCo $ mkForAllCo fun_tv vis coreTyLamForAllTyFlag (mkNomReflCo ma) MRefl refl_co
-      MCo co -> MCo $ mkForAllCo tv     vis coreTyLamForAllTyFlag (mkNomReflCo ma) MRefl co
+             -> MCo $ mkForAllCo fun_tv vis lam_vis (mkNomReflCo ma) MRefl refl_co
+      MCo co -> MCo $ mkForAllCo tv     vis lam_vis (mkNomReflCo ma) MRefl co
                 -- Tricky: `fun_tv` scopes over `body_ty` and hence over `refl_co`
                 --    but: `tv` scopes over `mco` and hence over `co`
   where
+    lam_vis = setForAllTermMode (forAllTermMode vis) coreTyLamForAllTyFlag
     refl_co = mkRepReflCo body_ty
 
 {- *********************************************************************

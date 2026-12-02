@@ -1891,8 +1891,11 @@ unify_ty env ty1 (AppTy ty2a ty2b) _kco
 
 unify_ty _ (LitTy x) (LitTy y) _kco | x == y = return ()
 
-unify_ty env (ForAllTy ma1 (Bndr tv1 _) ty1) (ForAllTy ma2 (Bndr tv2 _) ty2) kco
+unify_ty env (ForAllTy ma1 (Bndr tv1 vis1) ty1) (ForAllTy ma2 (Bndr tv2 vis2) ty2) kco
   -- ToDo: See Note [Unifying coercion-foralls]
+  | forAllTermMode vis1 /= forAllTermMode vis2
+  = surelyApart
+  | otherwise
   = do { unify_ty env ma1 ma2 (mkNomReflCo matchabilityTy)
        ; unify_ty env (varType tv1) (varType tv2) (mkNomReflCo liftedTypeKind)
        ; let env' = umRnBndr2 env tv1 tv2

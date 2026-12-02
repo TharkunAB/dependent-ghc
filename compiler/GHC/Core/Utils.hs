@@ -186,7 +186,7 @@ mkLamTypes :: [Var] -> Type -> Type
 
 mkLamType v body_ty
    | isTyVar v
-   = mkForAllTy unmatchableDataConTy (Bndr v coreTyLamForAllTyFlag) body_ty
+   = mkForAllTy unmatchableDataConTy (Bndr v forall_flag) body_ty
      -- coreTyLamForAllTyFlag: see Note [Required foralls in Core]
      --                        in GHC.Core.TyCo.Rep
 
@@ -214,6 +214,7 @@ mkLamType v body_ty
    | otherwise
    = mkFunctionType unmatchableDataConTy (idMult v) (idType v) body_ty
   where
+    forall_flag = setForAllTermMode (varTermMode v) coreTyLamForAllTyFlag
     depends_on_v = anyFreeVarsOfType (== v) body_ty
 
 mkLamTypes vs ty = foldr mkLamType ty vs

@@ -80,7 +80,8 @@ import GHC.Types.Name
 import GHC.Types.TypeEnv (TypeEnv, restoreSourceTableId)
 import GHC.Types.Var.Set
 import GHC.Types.Var.Env
-import GHC.Types.Var( EvVar, mkLocalVar, isRuntimePiTyBinder, coreTyLamForAllTyFlag, isInvisibleDepFunFlag )
+import GHC.Types.Var( EvVar, mkLocalVar, isRuntimePiTyBinder, coreTyLamForAllTyFlag
+                    , isInvisibleDepFunFlag, setForAllTermMode, varTermMode )
 import GHC.Types.SrcLoc
 import GHC.Types.Basic
 import GHC.Types.Unique.Set( nonDetEltsUniqSet )
@@ -1916,8 +1917,8 @@ dsEvTerm (EvFun { et_tvs = tvs, et_given = given
     forall_lams ((prefix_binds, ma_co, tv) : rest) body
       = dsTcEvBinds prefix_binds $ \binds ->
         do { inner <- forall_lams rest body
-           ; let co = mkForAllCo tv coreTyLamForAllTyFlag coreTyLamForAllTyFlag
-                                ma_co MRefl (mkRepReflCo (exprType inner))
+           ; let vis = setForAllTermMode (varTermMode tv) coreTyLamForAllTyFlag
+                 co = mkForAllCo tv vis vis ma_co MRefl (mkRepReflCo (exprType inner))
            ; return $ mkCoreLets binds $ mkCast (Lam tv inner) co }
 
 

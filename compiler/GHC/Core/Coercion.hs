@@ -783,11 +783,14 @@ assertGoodForAllCo :: HasDebugCallStack
 -- Check ForAllCo invariants; see Note [ForAllCo] in GHC.Core.TyCo.Rep
 assertGoodForAllCo tcv visL visR ma_co kind_co co
   | isTyVar tcv
-  = assertPpr ma_co_ok doc
+  = assertPpr same_mode doc
+  . assertPpr ma_co_ok doc
   . assertPpr tcv_kind_co_agree doc
 
   | otherwise
-  = assertPpr ma_co_ok doc
+  = assertPpr same_mode doc
+  . assertPpr (forAllTermMode visL == ProgrammaticMode) doc
+  . assertPpr ma_co_ok doc
   . assertPpr tcv_kind_co_agree doc
         -- The kind of the tycovar should be the left-hand kind of the kind coercion.
   . assertPpr (almostDevoidCoVarOfCo tcv co) doc
@@ -795,6 +798,7 @@ assertGoodForAllCo tcv visL visR ma_co kind_co co
   . assertPpr (isCoreTyLamForAllTyFlag visL && isCoreTyLamForAllTyFlag visR) doc
         -- See (FC7) in Note [ForAllCo] in GHC.Core.TyCo.Rep
   where
+    same_mode = forAllTermMode visL == forAllTermMode visR
     Pair ma1 ma2 = coercionKind ma_co
     ma_co_ok = coercionRole ma_co == Nominal
             && typeKind ma1 `eqType` matchabilityTy

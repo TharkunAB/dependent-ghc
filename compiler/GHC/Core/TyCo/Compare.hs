@@ -826,6 +826,9 @@ We could (and perhaps should) distinguish all three. But for now we distinguish
 Required from Specified/Inferred, and ignore the distinction between Specified
 and Inferred.
 
+We also compare termination mode. Matching visibility does not justify
+comparing a logical binder with a programmatic binder.
+
 The answer doesn't matter too much, provided we are consistent. And we are consistent
 because we always compare ForAllTyFlags with
   * `eqForAllVis`
@@ -1435,7 +1438,8 @@ isDefaultableBndr :: ForAllTyBinder -> Bool
 -- See Note [Showing invisible bits of types in error messages]
 --   in GHC.Tc.Errors.Ppr
 isDefaultableBndr (Bndr tv vis)
-  = isInvisibleForAllTyFlag vis && isDefaultableTyVar tv
+  = isInvisibleForAllTyFlag vis && forAllTermMode vis == ProgrammaticMode
+    && isDefaultableTyVar tv
 isDefaultableTyVar :: TyVar -> Bool
 isDefaultableTyVar tv =
   isLevityTy ki || isRuntimeRepTy ki  || isMultiplicityTy ki

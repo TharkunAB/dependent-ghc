@@ -1,0 +1,147 @@
+module Main (main) where
+
+import Control.Monad (forM_, unless)
+import Data.Maybe (isJust, isNothing)
+import GHC (getSession, getSessionDynFlags, runGhc, setSessionDynFlags)
+import GHC.Builtin.WiredIn.Prim (proxyPrimTyCon)
+import GHC.Builtin.WiredIn.Types (boolTy, intTy, liftedTypeKind, trueDataCon, unmatchableDataConTy)
+import GHC.Core (Expr (..))
+import GHC.Core.Coercion
+import GHC.Core.DataCon (dataConWorkId)
+import GHC.Core.Lint (lintExpr)
+import GHC.Core.Map.Type (emptyTypeMap, extendTypeMap, lookupTypeMap)
+import GHC.Core.Predicate (mkEqPredRole)
+import GHC.Core.TyCo.Compare (eqType)
+import GHC.Core.TyCo.Rep (Type (..), mkForAllTy, mkTyCoForAllTy)
+import GHC.Core.Unify (tcUnifyTy)
+import GHC.Core.Utils (exprType)
+import GHC.CoreToIface (toIfaceExpr, toIfaceType)
+import GHC.Data.FastString (fsLit)
+import GHC.Data.Pair (Pair (..))
+import GHC.Driver.Config.Core.Lint (initLintConfig)
+import GHC.Driver.Env (hsc_dflags)
+import GHC.Iface.Syntax (IfaceExpr (..))
+import GHC.Iface.Type (IfaceForAllTyFlag (..))
+import GHC.IfaceToCore (tcIfaceExpr)
+import GHC.Tc.Utils.Monad (initIfaceLcl, initIfaceLoad)
+import GHC.Types.Name (mkSysTvName, mkSystemVarName)
+import GHC.Types.Unique (mkUniqueGrimilyWithTag)
+import GHC.Types.Var
+import GHC.Unit.Module (IsBootInterface (NotBoot), mainUnit, mkModule, mkModuleName)
+import GHC.Utils.Binary
+import GHC.Utils.Outputable (text)
+import System.Environment (getArgs)
+
+check :: String -> Bool -> IO ()
+check label ok = unless ok (fail label)
+
+flags :: [ForAllTyFlag]
+flags =
+  [ setForAllTermMode mode vis
+  | mode <- [ProgrammaticMode, LogicalMode]
+  , vis <- [Required, Specified, Inferred]
+  ]
+
+checkFlags :: IO ()
+checkFlags =
+  forM_ (zip [0 ..] flags) $ \(tag, flag) -> do
+    writer <- openBinMem 16
+    begin <- tellBinWriter writer
+    put_ writer (IfaceForAllTyFlag flag)
+    end <- tellBinWriter writer
+    reader <- freezeWriteHandle writer
+    seekBinReader reader begin
+    raw <- getByte reader
+    check "interface tag" (raw == tag)
+    seekBinReader reader begin
+    IfaceForAllTyFlag decoded <- get reader
+    consumed <- tellBinReader reader
+    check "interface decode" (cmpForAllTyFlagExactly decoded flag == EQ && consumed == end)
+    let ordinary = case flag of
+          Required -> True
+          Specified -> True
+          Inferred -> True
+          _ -> False
+    check "default patterns" (ordinary == (forAllTermMode flag == ProgrammaticMode))
+    forM_ (zip [0 ..] flags) $ \(otherTag, other) -> do
+      let same =
+            forAllTermMode flag == forAllTermMode other
+              && isInvisibleForAllTyFlag flag == isInvisibleForAllTyFlag other
+      check "visibility equality" (eqForAllVis flag other == same)
+      check "visibility ordering" ((cmpForAllVis flag other == EQ) == same)
+      check
+        "exact interface comparison"
+        ((compare (IfaceForAllTyFlag flag) (IfaceForAllTyFlag other) == EQ) == (tag == otherTag))
+
+main :: IO ()
+main = do
+  [libdir] <- getArgs
+  env <- runGhc (Just libdir) $ do
+    dflags <- getSessionDynFlags
+    setSessionDynFlags dflags
+    getSession
+  checkFlags
+  let tv unique = mkTyVar (mkSysTvName (mkUniqueGrimilyWithTag 'q' unique) (fsLit "b")) boolTy
+      a = tv 1
+      b = tv 2
+      forallTy flag v body = mkForAllTy unmatchableDataConTy (Bndr v flag) body
+      ty v flag = forallTy flag v intTy
+      key flag = (isVisibleForAllTyFlag flag, forAllTermMode flag)
+      table = foldl (\m flag -> extendTypeMap m (ty a flag) (key flag)) emptyTypeMap flags
+      lint expr = check "Core Lint" (isNothing (lintExpr (initLintConfig (hsc_dflags env) []) expr))
+      testModule = mkModule mainUnit (mkModuleName "ForAllBinderMode")
+      decode iface =
+        initIfaceLoad env $
+          initIfaceLcl testModule (text "ForAllBinderMode") NotBoot (tcIfaceExpr iface)
+      cv tag role =
+        mkCoVar
+          (mkSystemVarName (mkUniqueGrimilyWithTag 'q' tag) (fsLit "proof"))
+          (mkEqPredRole role intTy intTy)
+      coVar = cv 3 Nominal
+  forM_ flags $ \flag -> do
+    let mode = forAllTermMode flag
+        bound = setVarTermMode mode a
+        lhs = ty a flag
+    check "alpha-equivalent map lookup" (lookupTypeMap table (ty b flag) == Just (key flag))
+    forM_ flags $ \other -> do
+      check "alpha-equivalent type comparison" (eqType lhs (ty b other) == (key flag == key other))
+      check "unification preserves mode" (isJust (tcUnifyTy lhs (ty b other)) == (mode == forAllTermMode other))
+    Type decoded <- decode (IfaceType (toIfaceType lhs))
+    check "forall type interface" (hasFlag mode flag decoded)
+    let logicalOrDefault = setForAllTermMode mode Specified
+        typedLambda = Lam bound (Var (dataConWorkId trueDataCon))
+    check "lambda type" (hasFlag mode logicalOrDefault (exprType typedLambda))
+    decodedLambda <- decode (toIfaceExpr typedLambda)
+    check "lambda interface" (hasFlag mode logicalOrDefault (exprType decodedLambda))
+    lint typedLambda
+    forM_ [(cv 4 Nominal, Nominal), (cv 5 Representational, Representational)] $ \(proof, role) -> do
+      let rhs_flag = if role == Nominal then flag else logicalOrDefault
+          co = mkForAllCo a flag rhs_flag (mkNomReflCo unmatchableDataConTy) MRefl (mkCoVarCo proof)
+          expr = Lam proof (Coercion co)
+      checkEndpoints mode flag rhs_flag co
+      checkEndpoints mode rhs_flag flag (mkSymCo co)
+      lint expr
+      Lam _ (Coercion decodedCo) <- decode (toIfaceExpr expr)
+      checkEndpoints mode flag rhs_flag decodedCo
+    let phantomBody = mkPhantomCo (mkNomReflCo liftedTypeKind) intTy boolTy
+        phantom = mkForAllCo a flag flag (mkNomReflCo unmatchableDataConTy) MRefl phantomBody
+        proxy = mkTyConAppCo Representational proxyPrimTyCon [mkNomReflCo liftedTypeKind, phantom]
+    checkEndpoints mode flag flag phantom
+    lint (Coercion proxy)
+    Coercion decodedProxy <- decode (toIfaceExpr (Coercion proxy))
+    check "phantom argument interface" (sameKinds (coercionKindRole decodedProxy) (coercionKindRole proxy))
+  case mkTyCoForAllTy unmatchableDataConTy coVar Specified intTy of
+    FunTy{} -> pure ()
+    _ -> fail "programmatic unused coercion-variable binder"
+ where
+  sameKinds (Pair a b, role) (Pair c d, other) = role == other && eqType a c && eqType b d
+
+hasFlag :: TerminationMode -> ForAllTyFlag -> Type -> Bool
+hasFlag mode vis (ForAllTy _ (Bndr v actual) _) =
+  varTermMode v == mode && cmpForAllTyFlagExactly actual vis == EQ
+hasFlag _ _ _ = False
+
+checkEndpoints :: TerminationMode -> ForAllTyFlag -> ForAllTyFlag -> Coercion -> IO ()
+checkEndpoints mode left right co = do
+  let Pair lhs rhs = coercionKind co
+  check "coercion endpoint binders" (hasFlag mode left lhs && hasFlag mode right rhs)

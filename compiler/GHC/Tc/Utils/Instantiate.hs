@@ -821,7 +821,7 @@ tcSuperSkolTyVars tc_lvl skol_info = mapAccumL do_one emptySubst
     do_one subst tv = (extendTvSubstWithClone subst tv new_tv, new_tv)
       where
         kind   = substTyUnchecked subst (tyVarKind tv)
-        new_tv = mkTcTyVar (tyVarName tv) kind details
+        new_tv = setVarTermMode (varTermMode tv) (mkTcTyVar (tyVarName tv) kind details)
 
 -- | Given a list of @['TyVar']@, skolemize the type variables,
 -- returning a substitution mapping the original tyvars to the
@@ -949,7 +949,7 @@ instantiateTyVarsX mk_tv subst tvs
   = case tvs of
       []       -> return (subst, [])
       (tv:tvs) -> do { let kind1 = substTyUnchecked subst (tyVarKind tv)
-                     ; tv' <- mk_tv (tyVarName tv) kind1
+                     ; tv' <- setVarTermMode (varTermMode tv) <$> mk_tv (tyVarName tv) kind1
                      ; let subst1 = extendTCvSubstWithClone subst tv tv'
                      ; (subst', tvs') <- instantiateTyVarsX mk_tv subst1 tvs
                      ; return (subst', tv':tvs') }

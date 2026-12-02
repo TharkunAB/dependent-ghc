@@ -117,7 +117,9 @@ import GHC.Types.Fixity ( LexicalFixity(..) )
 import GHC.Types.SourceText
 import GHC.Types.Name
 import GHC.Types.Name.Reader ( RdrName, WithUserRdr(..), getRdrName, mkOrig, mkRdrUnqual )
-import GHC.Types.Var ( ExistsTyFlag(..), VarBndr, visArgTypeLike, pprExistsTy )
+import GHC.Types.Var ( ExistsTyFlag(..), VarBndr, visArgTypeLike, pprExistsTy
+                    , forAllTermMode, isVisibleForAllTyFlag, isInferredForAllTyFlag
+                    , pprTerminationMode, TerminationMode(..) )
 import GHC.Core.TyCo.Rep ( Type(..) )
 import GHC.Builtin.Modules ( mkGhcInternalModule )
 import GHC.Builtin.WiredIn.Types( anyTyCon, mkTupleStr )
@@ -1878,12 +1880,21 @@ instance OutputableBndrFlag (HsBndrVis (GhcPass p')) p where
 
 instance OutputableBndrFlag ForAllTyFlag p where
   pprTyVarBndr (HsTvb _ spec bvar bkind) =
-      text "forall" <+> decorate (ppr_hs_tvb bvar bkind)
-    where decorate :: SDoc -> SDoc
-          decorate d = case spec of
-            Inferred  -> braces d <> dot
-            Specified -> parens_if_kind bkind d <> dot
-            Required  -> parens_if_kind bkind d <+> text "->"
+      text "forall" <+> decorate
+    where
+      mode = forAllTermMode spec
+      bndr = case mode of
+        ProgrammaticMode -> ppr_hs_tvb bvar bkind
+        LogicalMode -> ppr bvar <+> pprTerminationMode mode <+> case bkind of
+          HsBndrNoKind _ -> empty
+          HsBndrKind _ k -> dcolon <+> ppr k
+      parens_bndr = case mode of
+        ProgrammaticMode -> parens_if_kind bkind bndr
+        LogicalMode -> parens bndr
+      decorate
+        | isInferredForAllTyFlag spec = braces bndr <> dot
+        | isVisibleForAllTyFlag spec = parens_bndr <+> text "->"
+        | otherwise = parens_bndr <> dot
 
 ppr_hs_tvb :: OutputableBndrId p => HsBndrVar (GhcPass p) -> HsBndrKind (GhcPass p) -> SDoc
 ppr_hs_tvb bvar (HsBndrNoKind _) = ppr bvar

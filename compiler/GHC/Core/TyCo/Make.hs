@@ -733,12 +733,12 @@ mkTyCoForAllTys bndrs ty
 
 -- | Make an inferred forall with explicit matchability.
 mkTyCoInvForAllTy :: Matchability -> TyCoVar -> Type -> Type
-mkTyCoInvForAllTy ma tv ty = mkTyCoForAllTy ma tv Inferred ty
+mkTyCoInvForAllTy ma tv ty = mkTyCoForAllTy ma tv (InvisibleForAll (varTermMode tv) InferredSpec) ty
 
 -- | Make an inferred type-variable forall with explicit matchability.
 mkInfForAllTy :: Matchability -> TyVar -> Type -> Type
 mkInfForAllTy ma tv ty = assert (isTyVar tv) $
-                       mkForAllTy ma (Bndr tv Inferred) ty
+                       mkForAllTy ma (Bndr tv (InvisibleForAll (varTermMode tv) InferredSpec)) ty
 
 -- | Make an inferred telescope and preserve each supplied annotation.
 mkTyCoInvForAllTys :: [(Matchability, TyCoVar)] -> Type -> Type
@@ -751,7 +751,7 @@ mkInfForAllTys tvs ty = foldr (uncurry mkInfForAllTy) ty tvs
 -- | Make a specified type-variable forall with explicit matchability.
 mkSpecForAllTy :: Matchability -> TyVar -> Type -> Type
 mkSpecForAllTy ma tv ty = assert (isTyVar tv) $
-                        mkForAllTy ma (Bndr tv Specified) ty
+                        mkForAllTy ma (Bndr tv (InvisibleForAll (varTermMode tv) SpecifiedSpec)) ty
 
 -- | Make specified foralls with one annotation per type variable.
 mkSpecForAllTys :: [(Matchability, TyVar)] -> Type -> Type
@@ -760,7 +760,7 @@ mkSpecForAllTys tvs ty = foldr (uncurry mkSpecForAllTy) ty tvs
 -- | Make required foralls with one annotation per type variable.
 mkVisForAllTys :: [(Matchability, TyVar)] -> Type -> Type
 mkVisForAllTys tvs = assert (all (isTyVar . snd) tvs) $
-                   mkForAllTys [(ma, Bndr tv Required) | (ma, tv) <- tvs]
+                   mkForAllTys [(ma, Bndr tv (RequiredForAll (varTermMode tv))) | (ma, tv) <- tvs]
 
 -- | Given a list of type-level vars and the free vars of a result kind,
 -- makes PiTyBinders, preferring anonymous binders
@@ -777,8 +777,8 @@ mkTyConBindersPreferAnon vars inner_tkvs = assert (all isTyVar vars)
   where
     go :: [TyVar] -> ([TyConBinder], VarSet) -- also returns the free vars
     go [] = ([], inner_tkvs)
-    go (v:vs) | v `elemVarSet` fvs
-              = ( Bndr v (NamedTCB Required) : binders
+    go (v:vs) | varTermMode v == LogicalMode || v `elemVarSet` fvs
+              = ( Bndr v (NamedTCB (RequiredForAll (varTermMode v))) : binders
                 , fvs `delVarSet` v `unionVarSet` kind_vars )
               | otherwise
               = ( Bndr v AnonTCB : binders
@@ -956,7 +956,9 @@ checkFunCo _r afl afr _w arg_co res_co
 mkForAllVisCos :: HasDebugCallStack => [(Matchability, ForAllTyBinder)] -> Coercion -> Coercion
 mkForAllVisCos bndrs orig_co = foldr go orig_co bndrs
   where
-    go (ma, Bndr tv vis) = mkForAllCo tv coreTyLamForAllTyFlag vis (mkNomReflCo ma) MRefl
+    go (ma, Bndr tv vis) =
+      mkForAllCo tv (setForAllTermMode (forAllTermMode vis) coreTyLamForAllTyFlag)
+                 vis (mkNomReflCo ma) MRefl
 
 -- | Quantify a coercion with unchanged binder kinds and visibilities.
 -- Metadata evidence remains nominal and can be non-reflexive.
@@ -970,7 +972,7 @@ mkHomoForAllCo :: CoercionN -> TyVar -> Coercion -> Coercion
 mkHomoForAllCo ma_co tv orig_co
   = mkForAllCo tv vis vis ma_co MRefl orig_co
   where
-    vis = coreTyLamForAllTyFlag
+    vis = setForAllTermMode (varTermMode tv) coreTyLamForAllTyFlag
 
 isReflForAllCo :: TyCoVar -> ForAllTyFlag -> ForAllTyFlag
                -> CoercionN -> KindMCoercion -> Coercion -> Maybe Coercion
@@ -1001,7 +1003,8 @@ mkForAllCoNonRefl tcv visL visR ma_co kind_co co
   = assertGoodForAllCo tcv visL visR ma_co kind_co co $
     assertPpr (not (isReflCo co && isReflCo ma_co && isReflMCo kind_co
                     && visL `eqForAllVis` visR)) (ppr co) $
-    ForAllCo { fco_tcv = tcv, fco_visL = visL, fco_visR = visR
+    ForAllCo { fco_tcv = setVarTermMode (forAllTermMode visL) tcv
+             , fco_visL = visL, fco_visR = visR
              , fco_ma = ma_co, fco_kind = kind_co, fco_body = co }
 
 -- | Build an unzonked forall coercion without invariant assertions.
@@ -1011,7 +1014,9 @@ mkNakedForAllCo tv visL visR ma_co kind_co co
   | Just refl_co <- isReflForAllCo tv visL visR ma_co mco co
   = refl_co
   | otherwise
-  = ForAllCo { fco_tcv = tv, fco_visL = visL, fco_visR = visR
+  = assertPpr (forAllTermMode visL == forAllTermMode visR) (ppr tv) $
+    ForAllCo { fco_tcv = setVarTermMode (forAllTermMode visL) tv
+               , fco_visL = visL, fco_visR = visR
              , fco_ma = ma_co, fco_kind = mco, fco_body = co }
   where
     mco = kindCoToMKindCo kind_co

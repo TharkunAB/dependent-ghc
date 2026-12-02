@@ -392,9 +392,8 @@ type IfaceForAllSpecBndr = VarBndr IfaceBndr Specificity
 -- (see Note [Comparing visibility] in "GHC.Core.TyCo.Compare").  But
 -- 'IfaceType' needs 'Eq' and 'Ord' instances for deduplication during
 -- interface-file serialisation; see Note [Ord instance of IfaceType].
--- Those instances must compare /exactly/, distinguishing 'Specified' from
--- 'Inferred'; otherwise (forall a. ty) and (forall {a}. ty) would be
--- deduplicated into the same table entry.
+-- Those instances must compare termination mode and specificity /exactly/.
+-- Keep (forall a. ty) and (forall {a}. ty) as separate table entries.
 newtype IfaceForAllTyFlag = IfaceForAllTyFlag { ifaceForAllTyFlag :: ForAllTyFlag }
 
 instance Eq IfaceForAllTyFlag where
@@ -955,7 +954,8 @@ visibleTypeVarOccurencies = go
     go (IfaceCoercionTy {})     = mempty -- Safe
 
     go_args IA_Nil = mempty
-    go_args (IA_Arg arg (IfaceForAllTyFlag Required) args) = go arg <> go_args args
+    go_args (IA_Arg arg (IfaceForAllTyFlag vis) args)
+      | isVisibleForAllTyFlag vis = go arg <> go_args args
     go_args (IA_Arg _arg _ args) = go_args args
 
 {- Note [Substitution on IfaceType]
@@ -1384,12 +1384,17 @@ pprIfaceTyConBinders suppress_sig = sep . map go
     go (Bndr (IfaceTvBndr bndr) vis) =
       -- See Note [Pretty-printing invisible arguments]
       case vis of
-        AnonTCB            -> ppr_bndr (UseBndrParens True)
-        NamedTCB Required  -> ppr_bndr (UseBndrParens True)
-        NamedTCB Specified -> char '@' <> ppr_bndr (UseBndrParens True)
-        NamedTCB Inferred  -> char '@' <> braces (ppr_bndr (UseBndrParens False))
+        AnonTCB -> ppr_bndr (UseBndrParens True)
+        NamedTCB flag
+          | isVisibleForAllTyFlag flag -> named_bndr flag
+          | otherwise -> char '@' <> named_bndr flag
       where
         ppr_bndr = pprIfaceTvBndr bndr suppress_sig
+        named_bndr flag
+          | forAllTermMode flag == LogicalMode
+          = pprIfaceForAllBndr (mkIfaceForAllTvBndr flag bndr)
+          | isInferredForAllTyFlag flag = braces (ppr_bndr (UseBndrParens False))
+          | otherwise = ppr_bndr (UseBndrParens True)
 
 instance Binary IfaceBndr where
     put_ bh (IfaceIdBndr aa) = do
@@ -1696,6 +1701,7 @@ defaultIfaceTyVarsOfKind def_rep def_mult ty = go emptyFsEnv True ty
     go subs True (IfaceForAllTy _ (Bndr (IfaceTvBndr (var, var_kind)) argf) ty)
      | isInvisibleForAllTyFlag (ifaceForAllTyFlag argf)  -- Don't default *visible* quantification
                                      -- or we get the mess in #13963
+     , forAllTermMode (ifaceForAllTyFlag argf) == ProgrammaticMode
      , Just substituted_ty <- check_substitution var_kind
       = let subs' = extendFsEnv subs (ifLclNameFS var) substituted_ty
             -- Record that we should replace it with LiftedRep/Lifted/Many,
@@ -1852,13 +1858,11 @@ ppr_app_args ctx_prec = go
 ppr_app_arg :: PprPrec -> (IfaceType, ForAllTyFlag) -> SDoc
 ppr_app_arg ctx_prec (t, argf) =
   sdocOption sdocPrintExplicitKinds $ \print_kinds ->
-  case argf of
-       Required  -> ppr_ty ctx_prec t
-       Specified |  print_kinds
-                 -> char '@' <> ppr_ty appPrec t
-       Inferred  |  print_kinds
-                 -> char '@' <> braces (ppr_ty_nested t)
-       _         -> empty
+  if
+    | isVisibleForAllTyFlag argf -> ppr_ty ctx_prec t
+    | print_kinds, isSpecifiedForAllTyFlag argf -> char '@' <> ppr_ty appPrec t
+    | print_kinds -> char '@' <> braces (ppr_ty_nested t)
+    | otherwise -> empty
 
 -------------------
 pprIfaceForAllPart :: [(IfaceMatchability, IfaceForAllBndr)] -> [IfacePredType] -> SDoc -> SDoc
@@ -1906,9 +1910,9 @@ pprIfaceForAllWithMatchability bndrs
         group = bndr : map snd same
         same_group (ma', bndr')
           = ma == ma' && vis `eqForAllVis` ifaceForAllTyFlag (binderFlag bndr')
-        add_separator stuff = case vis of
-          Required -> stuff <+> arrow
-          _        -> stuff <> dot
+        add_separator stuff
+          | isVisibleForAllTyFlag vis = stuff <+> arrow
+          | otherwise                 = stuff <> dot
 
 -- | Apply user-facing quantifier rules without hiding non-default metadata.
 pprUserIfaceForAllWithMatchability :: [(IfaceMatchability, IfaceForAllBndr)] -> SDoc
@@ -1957,7 +1961,8 @@ pprIfaceForAllWithDefault has_default bndrs
         pprIfaceForAllWithMatchability bndrs
   where
     significant (Bndr bndr (IfaceForAllTyFlag vis))
-      = isVisibleForAllTyFlag vis || not (ifTypeIsVarFree (ifaceBndrType bndr))
+      = isVisibleForAllTyFlag vis || forAllTermMode vis == LogicalMode
+      || not (ifTypeIsVarFree (ifaceBndrType bndr))
 
 -- | Render the "forall ... ." or "forall ... ->" bit of a type.
 pprIfaceForAll :: [IfaceForAllBndr] -> SDoc
@@ -1968,9 +1973,9 @@ pprIfaceForAll bndrs@(Bndr _ (IfaceForAllTyFlag vis) : _)
   where
     (bndrs', docs) = ppr_itv_bndrs bndrs vis
 
-    add_separator stuff = case vis of
-                            Required -> stuff <+> arrow
-                            _inv     -> stuff <>  dot
+    add_separator stuff
+      | isVisibleForAllTyFlag vis = stuff <+> arrow
+      | otherwise                 = stuff <> dot
 
 
 -- | Render the ... in @(forall ... .)@ or @(forall ... ->)@.
@@ -2011,10 +2016,15 @@ pprIfaceForAllCo bndrs
 pprIfaceForAllBndr :: IfaceForAllBndr -> SDoc
 pprIfaceForAllBndr bndr =
   case bndr of
-    Bndr (IfaceTvBndr tv) (IfaceForAllTyFlag Inferred) ->
-      braces $ pprIfaceTvBndr tv suppress_sig (UseBndrParens False)
-    Bndr (IfaceTvBndr tv) _ ->
-      pprIfaceTvBndr tv suppress_sig (UseBndrParens True)
+    Bndr (IfaceTvBndr tv@(name, kind)) (IfaceForAllTyFlag vis)
+      | LogicalMode <- forAllTermMode vis
+      -> let annotated = ppr name <+> pprTerminationMode LogicalMode
+                                  <+> dcolon <+> ppr_ty_nested kind
+         in if isInferredForAllTyFlag vis then braces annotated else parens annotated
+      | isInferredForAllTyFlag vis
+      -> braces (pprIfaceTvBndr tv suppress_sig (UseBndrParens False))
+      | otherwise
+      -> pprIfaceTvBndr tv suppress_sig (UseBndrParens True)
     Bndr (IfaceIdBndr idv) _ -> pprIfaceIdBndr idv
   where
     -- See Note [Suppressing binder signatures]
@@ -2031,8 +2041,8 @@ pprIfaceForAllCoBndr (tcv, visL, visR, _ma_co, kind_mco)
     kind_co = case kind_mco of
                    IfaceMRefl  -> IfaceReflCo (ifaceBndrType tcv)
                    IfaceMCo co -> co
-    pp_vis | isSpecifiedForAllTyFlag visL   -- Omit the visibilities if both are
-           , isSpecifiedForAllTyFlag visR   -- coreTyLamForAllTyFlag (= Specified)
+    pp_vis | Specified <- visL   -- Omit both default Core lambda flags.
+           , Specified <- visR
            = empty
            | otherwise
            = ppr visL <> char '~' <> ppr visR    -- "[spec]~[reqd]"
@@ -2119,7 +2129,7 @@ pprUserIfaceForAll tvs
    = sdocOption sdocPrintExplicitForalls $ \print_foralls ->
      -- See Note [When to print foralls] in this module.
      ppWhen (any tv_has_kind_var tvs
-             || any tv_is_required tvs
+             || any tv_has_explicit_flag tvs
              || print_foralls) $
      pprIfaceForAll tvs
    where
@@ -2127,7 +2137,8 @@ pprUserIfaceForAll tvs
        = not (ifTypeIsVarFree kind)
      tv_has_kind_var _ = False
 
-     tv_is_required = isVisibleForAllTyFlag . ifaceForAllTyFlag . binderFlag
+     tv_has_explicit_flag (Bndr _ (IfaceForAllTyFlag vis)) =
+       isVisibleForAllTyFlag vis || forAllTermMode vis == LogicalMode
 
 {-
 Note [When to print foralls]

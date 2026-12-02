@@ -2377,10 +2377,12 @@ tcIfaceType = go
                _ -> return ()
            ; return (mkTyConApp tc' tks') }
     go (IfaceForAllTy ma bndr t)
-      = do { ma' <- go ma
+      = do { let Bndr tv iface_vis = bndr
+                 vis = ifaceForAllTyFlag iface_vis
+           ; ma' <- go ma
            ; checkIfaceForAllMatchability ma'
-           ; bindIfaceForAllBndr bndr $ \ tv' vis ->
-        ForAllTy ma' (Bndr tv' (ifaceForAllTyFlag vis)) <$> go t }
+           ; bindIfaceErasedBndr (forAllTermMode vis) tv $ \tv' ->
+        ForAllTy ma' (Bndr tv' vis) <$> go t }
     go (IfaceCastTy ty co)
       = do { ty' <- go ty
            ; co' <- tcIfaceCo co
@@ -2718,16 +2720,28 @@ tcIfaceCo = go
            ; return (TyConAppCo r tc' cs') }
     go (IfaceAppCo c1 c2)        = mkAppCo <$> go c1 <*> go c2
     go (IfaceForAllCo tcv visL visR ma k co)
-      = do { ma' <- go ma
+      = do { let left_vis = ifaceForAllTyFlag visL
+                 right_vis = ifaceForAllTyFlag visR
+                 mode = forAllTermMode left_vis
+           ; unless (mode == forAllTermMode right_vis) $
+               failIfM (text "Forall interface coercion changes the argument termination mode:" <+> ppr tcv)
+           ; ma' <- go ma
            ; unless (coercionRole ma' == Nominal) $
                failIfM (text "Invalid forall matchability coercion in interface:"
                         $$ text "Expected a nominal coercion." $$ ppr ma')
            ; checkIfaceForAllMatchability (coercionLKind ma')
            ; checkIfaceForAllMatchability (coercionRKind ma')
            ; k' <- go_mco k
-           ; bindIfaceBndr tcv $ \ tv' ->
+           ; when (mode == LogicalMode) $
+               case k' of
+                 MRefl -> pure ()
+                 MCo kind_co -> unless (isNativeClosedIndexType (coercionRKind kind_co)) $
+                   failIfM (text "Logical forall requires a closed structural kind:" <+> ppr tcv)
+           ; bindIfaceErasedBndr mode tcv $ \tv' ->
         do { co' <- go co
-           ; return (ForAllCo { fco_tcv = tv', fco_visL = ifaceForAllTyFlag visL, fco_visR = ifaceForAllTyFlag visR
+           ; when (coercionRole co' == Nominal && not (left_vis `eqForAllVis` right_vis)) $
+               failIfM (text "Nominal forall interface coercion has different visibilities:" <+> ppr tcv)
+           ; return (ForAllCo { fco_tcv = tv', fco_visL = left_vis, fco_visR = right_vis
                               , fco_ma = ma', fco_kind = k', fco_body = co' }) } }
     go (IfaceCoVarCo n)           = CoVarCo <$> go_var n
     go (IfaceUnivCo p r t1 t2 ds) =
@@ -2829,7 +2843,7 @@ tcIfaceExpr (IfaceLam (bndr, os, mode) body) =
   case (mode, bndr) of
     (ProgrammaticMode, _) -> bindIfaceBndr bndr decode
     (LogicalMode, IfaceIdBndr b) -> bindIfaceIdWith (setVarTermMode mode) b decode
-    (LogicalMode, IfaceTvBndr _) -> failIfM (text "Expected a logical value lambda in interface")
+    (LogicalMode, IfaceTvBndr _) -> bindIfaceErasedBndr mode bndr decode
   where
     decode v = Lam (case os of IfaceOneShot -> setOneShotLambda v; IfaceNoOneShot -> v)
                  <$> tcIfaceExpr body
@@ -3794,6 +3808,18 @@ bindIfaceBndr (IfaceIdBndr bndr) thing_inside
 bindIfaceBndr (IfaceTvBndr bndr) thing_inside
   = bindIfaceTyVar bndr thing_inside
 
+-- | Load the mode before decoding the body of an erased binder.
+bindIfaceErasedBndr :: TerminationMode -> IfaceBndr -> (TyCoVar -> IfL a) -> IfL a
+bindIfaceErasedBndr ProgrammaticMode bndr thing_inside =
+  bindIfaceBndr bndr thing_inside
+bindIfaceErasedBndr LogicalMode (IfaceTvBndr bndr) thing_inside =
+  bindIfaceTyVarWith (setVarTermMode LogicalMode) bndr $ \tv -> do
+    unless (isNativeClosedIndexType (tyVarKind tv)) $
+      failIfM (text "Logical forall requires a closed structural kind:" <+> ppr tv)
+    thing_inside tv
+bindIfaceErasedBndr LogicalMode (IfaceIdBndr bndr) _ =
+  failIfM (text "Logical forall requires a type-variable binder:" <+> ppr (ifaceBndrName (IfaceIdBndr bndr)))
+
 bindIfaceBndrs :: [IfaceBndr] -> ([CoreBndr] -> IfL a) -> IfL a
 bindIfaceBndrs []     thing_inside = thing_inside []
 bindIfaceBndrs (b:bs) thing_inside
@@ -3816,9 +3842,12 @@ bindIfaceForAllBndr (Bndr (IfaceIdBndr tv) vis) thing_inside
   = bindIfaceId tv $ \tv' -> thing_inside tv' vis
 
 bindIfaceTyVar :: IfaceTvBndr -> (TyVar -> IfL a) -> IfL a
-bindIfaceTyVar (occ,kind) thing_inside
+bindIfaceTyVar = bindIfaceTyVarWith id
+
+bindIfaceTyVarWith :: (TyVar -> TyVar) -> IfaceTvBndr -> (TyVar -> IfL a) -> IfL a
+bindIfaceTyVarWith prepare (occ,kind) thing_inside
   = do  { name <- newIfaceName (mkTyVarOccFS (ifLclNameFS occ))
-        ; tyvar <- mk_iface_tyvar name kind
+        ; tyvar <- prepare <$> mk_iface_tyvar name kind
         ; extendIfaceTyVarEnv [tyvar] (thing_inside tyvar) }
 
 bindIfaceTyVars :: [IfaceTvBndr] -> ([TyVar] -> IfL a) -> IfL a

@@ -2755,7 +2755,13 @@ lintType ty@(ForAllTy {})
            ; ensureEqTys (typeKind ma) matchabilityTy $
                text "Invalid forall matchability:" <+> ppr ma
            ; lintTyCoBndr tcv $
-        do { -- See GHC.Core.TyCo.Rep Note [Unused coercion variable in ForAllTy]
+        do { let mode = forAllTermMode vis
+           ; lintL (varTermMode tcv == mode) $
+               text "Forall binder has a different termination mode:" <+> ppr ty
+           ; when (mode == LogicalMode) $
+               lintL (isTyVar tcv && isNativeClosedIndexType (varType tcv)) $
+                 text "Logical forall requires a type variable of closed structural kind:" <+> ppr tcv
+           ; -- See GHC.Core.TyCo.Rep Note [Unused coercion variable in ForAllTy]
              -- Suspicious because it works on InTyCoVar; c.f. ForAllCo
              when (isCoVar tcv) $
              do { lintL (isCoreTyLamForAllTyFlag vis) $
@@ -3330,6 +3336,16 @@ lintCoercion co@(ForAllCo {})
                 Nothing -> return ()
                 Just lk -> ensureEqTys (varType tcv) lk $
                            text "Kind mis-match in ForallCo" <+> ppr co
+
+           ; let mode = forAllTermMode visL
+           ; lintL (mode == forAllTermMode visR && varTermMode tcv == mode) $
+               text "ForallCo changes the argument termination mode:" <+> ppr co
+           ; when (mode == LogicalMode) $
+               lintL (isTyVar tcv && isNativeClosedIndexType (varType tcv)
+                      && case kind_mco of
+                           MRefl -> True
+                           MCo kind_co -> isNativeClosedIndexType (coercionRKind kind_co)) $
+                 text "Logical ForallCo requires a type variable of closed structural kind:" <+> ppr tcv
 
            -- I'm not very sure about this part, because it traverses body_co
            -- but at least it's on a cold path (a ForallCo for a CoVar)
@@ -4422,11 +4438,15 @@ initL cfg m
              , le_diagOpts = l_diagOpts cfg
              }
 
--- | Extend the logical context only for the body of a logical value lambda.
--- A tag on a free occurrence or on an ordinary let does not supply evidence.
+-- | Check logical lambda domains. Only logical value binders extend the
+-- context of admitted runtime arguments.
 withLogicalLambda :: Var -> LintM a -> LintM a
 withLogicalLambda v body
   | varTermMode v == ProgrammaticMode = body
+  | isTyVar v = do
+      lintL (isNativeClosedIndexType (tyVarKind v))
+        (text "Logical type lambda requires a closed structural kind:" <+> ppr v)
+      body
   | otherwise = do
       lintL (isNonCoVarId v && isNativeClosedIndexType (varType v))
         (text "Logical lambda requires a closed structural value domain:" <+> ppr v)
