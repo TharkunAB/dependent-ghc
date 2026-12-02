@@ -428,8 +428,6 @@ test('NativePromoteClassSuperShadow', [grep_errmsg(r'(GHC-83865)', [1])], compil
 test('UninterpDepFunFailKind', [grep_errmsg(r'(GHC-[0-9]{5})', [1])], compile_fail, [''])
 test('UninterpDepFunFailIndexMismatch', [grep_errmsg(r'(GHC-[0-9]{5})', [1])], compile_fail, [''])
 test('PatSynVisForAllFailArity', [grep_errmsg(r'(\[GHC-[0-9]{5}\])', [1])], compile_fail, [''])
-test('PatSynVisForAllFailInterleaved', [grep_errmsg(r'(\[GHC-[0-9]{5}\])', [1])], compile_fail, [''])
-test('PatSynVisForAllFailInterleavedInvis', [grep_errmsg(r'(\[GHC-[0-9]{5}\])', [1])], compile_fail, [''])
 test('PatSynVisForAllFailNoSig', [grep_errmsg(r'(\[GHC-[0-9]{5}\])', [1])], compile_fail, [''])
 test('PatSynVisForAllFailUnboundEx', [grep_errmsg(r'(\[GHC-[0-9]{5}\])', [1])], compile_fail, [''])
 test('PatSynVisForAllFailInfix', [grep_errmsg(r'(\[GHC-[0-9]{5}\])', [1])], compile_fail, [''])
@@ -521,7 +519,8 @@ test('TotalityBadTagToEnumFail',
 test('VisibleClassVarsWildcardsFail', [grep_errmsg(r'(\[GHC-86267\])', [1])], compile_fail, [''])
 test('PatSynVisForAllFailTypeNoExt', [grep_errmsg(r'(\[GHC-47007\])', [1])], compile_fail, [''])
 test('PatSynVisForAllFailTypeTerm', [grep_errmsg(r'(\[GHC-70206\])', [1])], compile_fail, [''])
-test('PatSynVisForAllFailParInterleaved', [grep_errmsg(r'(\[GHC-83607\])', [1])], compile_fail, [''])
+test('PatSynVisForAllLateAmbiguous', [grep_errmsg(r'(\[GHC-83607\])', [1])], compile_fail, [''])
+test('PatSynVisForAllLateContext', [grep_errmsg(r'(\[GHC-83607\])', [1])], compile_fail, [''])
 test('PatSynVisForAllFailDupAt', [grep_errmsg(r'(\[GHC-10498\])', [1])], compile_fail, [''])
 test('PatSynVisForAllFailAtNoExt', [grep_errmsg(r'(\[GHC-78249\])', [1])], compile_fail, [''])
 test('CseListLitFinalCoreRuleFail',

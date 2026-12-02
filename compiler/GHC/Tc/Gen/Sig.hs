@@ -467,8 +467,8 @@ tcPatSynSig name sig_ty
        -- Now do validity checking
        ; checkValidType ctxt $
          build_patsyn_type implicit_bndrs univ_bndrs req ex_bndrs prov body_ty
+       ; (late_bndrs, body_ty) <- splitPatSynLateForAlls name hs_body_ty body_ty
        ; checkPatSynExistsSpine name body_ty
-       ; checkPatSynInterleavedVisForAll name hs_body_ty body_ty
 
        -- Neither argument types nor the return type may be representation polymorphic.
        -- This is because, when creating a matcher:
@@ -499,6 +499,7 @@ tcPatSynSig name sig_ty
                 , patsig_req            = req
                 , patsig_ex_bndrs       = ex_bndrs
                 , patsig_prov           = prov
+                , patsig_late_bndrs     = late_bndrs
                 , patsig_body_ty        = body_ty } }
   where
     ctxt = PatSynCtxt name
@@ -519,35 +520,36 @@ tcPatSynSig name sig_ty
     mk_naked_phi_ty :: [TcPredType] -> TcType -> TcType
     mk_naked_phi_ty theta body = foldr (mkNakedFunTy unmatchableDataConTy invisArgTypeLike) body theta
 
--- | Reject a visible forall after a term argument in a pattern synonym type.
--- Inspect the surface body type so parenthesised higher-rank result types such
--- as @Int -> (forall a -> a -> a)@ remain valid while invisible quantifiers or
--- contexts after a term arrow (such as @Int -> forall a. forall b -> ...@) do
--- not hide an interleaved visible forall.
+-- | Remove late forall groups from the value spine and keep their positions.
+-- Use the surface signature to distinguish groups from higher-rank results.
 -- See Note [Visible forall in pattern synonyms] in GHC.Tc.TyCl.PatSyn.
-checkPatSynInterleavedVisForAll :: Name -> LHsType GhcRn -> Type -> TcM ()
-checkPatSynInterleavedVisForAll name hs_body_ty body_ty
-  | has_interleaved False hs_body_ty
-  = failWithTc (TcRnPatSynInterleavedVisForAll name body_ty)
-  | otherwise
-  = return ()
+splitPatSynLateForAlls :: Name -> LHsType GhcRn -> Type
+                       -> TcM ([(Int, [TyVarBinder])], Type)
+splitPatSynLateForAlls name hs_body_ty body_ty
+  | late_context = reject (text "A context cannot follow a value argument in an interleaved signature.")
+  | otherwise    = go 0 groups body_ty
   where
-    has_interleaved :: Bool -> LHsType GhcRn -> Bool
-    has_interleaved seen_arrow (L _ ty) = case ty of
-      HsFunTy _ _ _ res -> has_interleaved True res
-      HsForEachTy { hst_xforeach = ann, hst_body = res } ->
-        has_interleaved (seen_arrow || hsForEachVisibility ann == DepFunVisible) res
-      HsForAllTy { hst_tele = HsForAllVis{}, hst_body = res }
-        | seen_arrow -> True
-        | otherwise  -> has_interleaved False res
-      HsForAllTy { hst_tele = HsForAllInvis{}, hst_body = res } ->
-        has_interleaved seen_arrow res
-      HsQualTy { hst_body = res } ->
-        has_interleaved seen_arrow res
-      HsParTy _ inner
-        | seen_arrow -> False
-        | otherwise  -> has_interleaved False inner
-      _ -> False
+    (late_context, groups) = patSynLateForAlls hs_body_ty
+    reject :: SDoc -> TcM a
+    reject = failWithTc . TcRnPatSynInterleavedVisForAll name body_ty
+
+    go _ [] ty = pure ([], ty)
+    go previous ((position, teles) : later) ty
+      | Right (mas, args, rest) <- tcSplitFunTysN count ty = do
+          (tvs, suffix) <- take_binders (concatMap hsForAllTelescopeBndrs teles) rest
+          (groups', result) <- go position later suffix
+          pure ((count, tvs) : groups', mkScaledFunTys (zip mas args) result)
+      | otherwise = reject (text "A late type binder must follow ordinary value arguments.")
+      where
+        count = position - previous
+
+    take_binders [] ty = pure ([], ty)
+    take_binders (_ : more) ty
+      | Just (ma, bndr, rest) <- tcSplitForAllTyVarBinder_maybe ty
+      , ma `eqType` unmatchableDataConTy = do
+          (bndrs, body) <- take_binders more rest
+          pure (bndr : bndrs, body)
+      | otherwise = reject (text "Each late type binder must have unmatchable quantification.")
 
 -- | Reject an existential result type in a pattern synonym type.
 -- See Note [Existential types in pattern synonym types].

@@ -25,15 +25,26 @@ $( [d|
 
     pattern BothNoReqSpliced :: forall a -> () => forall b -> Show b => a -> b -> Pair a
     pattern BothNoReqSpliced a b x y = MkPair a b x y
+
+    pattern LateSpliced :: Int -> forall a -> a -> Late a
+    pattern LateSpliced n a x = MkLate a n x
+
+    pattern HigherSpliced :: (forall a -> a -> a) -> (forall a -> a -> a)
+    pattern HigherSpliced f = f
   |] )
 
 -- Also splice a pattern synonym signature directly from reify output.
 $(do PatSynI _ qTy <- reify 'QLib
      PatSynI _ bTy <- reify 'BothNoReqLib
+     PatSynI _ lateTy <- reify 'LateLib
+     PatSynI _ higherTy <- reify 'HigherLib
      let qName = mkName "QReified"
          bName = mkName "BothNoReqReified"
+         lateName = mkName "LateReified"
+         higherName = mkName "HigherReified"
          a = mkName "a"
          b = mkName "b"
+         n = mkName "n"
          p = mkName "p"
          x = mkName "x"
          y = mkName "y"
@@ -42,6 +53,10 @@ $(do PatSynI _ qTy <- reify 'QLib
        , PatSynD qName (PrefixPatSyn [b, p]) ImplBidir (ConP 'MkU [] [VarP b, VarP p])
        , PatSynSigD bName bTy
        , PatSynD bName (PrefixPatSyn [a, b, x, y]) ImplBidir (ConP 'MkPair [] [VarP a, VarP b, VarP x, VarP y])
+       , PatSynSigD lateName lateTy
+       , PatSynD lateName (PrefixPatSyn [n, a, x]) ImplBidir (ConP 'MkLate [] [VarP a, VarP n, VarP x])
+       , PatSynSigD higherName higherTy
+       , PatSynD higherName (PrefixPatSyn [x]) ImplBidir (VarP x)
        ])
 
 useQ :: U Int Bool -> Int
@@ -56,6 +71,12 @@ useBoth (BothNoReqSpliced Int _ n y) = show n ++ ":" ++ show y
 useBothReified :: Pair Int -> String
 useBothReified (BothNoReqReified Int _ n y) = show n ++ ":" ++ show y
 
+useLate :: Late Bool -> (Int, Bool)
+useLate (LateReified n Bool x) = (n, x)
+
+useHigher :: (forall a -> a -> a) -> Bool
+useHigher (HigherReified f) = f Bool True
+
 main :: IO ()
 main = do
   print $(checkReify 'P)
@@ -67,3 +88,5 @@ main = do
   print (useQReified (QReified Bool (8, False)))
   putStrLn (useBoth (BothNoReqSpliced Int Bool 3 True))
   putStrLn (useBothReified (BothNoReqReified Int Char 4 'z'))
+  print (useLate (LateSpliced 12 Bool True))
+  print (useHigher (HigherSpliced (\_ x -> x)))

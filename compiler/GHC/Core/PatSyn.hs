@@ -19,6 +19,7 @@ module GHC.Core.PatSyn (
         patSynMatcher, patSynBuilder,
         patSynUnivTyVarBinders, patSynExTyVars, patSynExTyVarBinders,
         patSynSig, patSynSigBndr,
+        splitPatSynUniversals, mkPatSynArgType, foldPatSynArgs,
         patSynInstArgTys, patSynInstResTy, patSynFieldLabels,
         patSynFieldType,
 
@@ -75,6 +76,7 @@ data PatSyn
 
         -- Universally-quantified type variables
         psUnivTyVars  :: [TyVarBinder],
+        psLateBndrGroups :: [(Int, Int)], -- Value arguments, then universal binders
 
         -- Required dictionaries (may mention psUnivTyVars)
         psReqTheta    :: ThetaType,
@@ -381,6 +383,7 @@ instance Data.Data PatSyn where
 -- | Build a new pattern synonym
 mkPatSyn :: Name
          -> Bool                 -- ^ Is the pattern synonym declared infix?
+         -> [(Int, Int)]         -- ^ Value and universal binder counts per suffix group
          -> ([TyVarBinder], ThetaType) -- ^ Universally-quantified type
                                        -- variables and required dicts
          -> ([TyVarBinder], ThetaType) -- ^ Existentially-quantified type
@@ -394,7 +397,7 @@ mkPatSyn :: Name
          -> PatSyn
  -- NB: The univ and ex vars are both in PiTyVarBinder form and TyVar form for
  -- convenience. All the TyBinders should be Named!
-mkPatSyn name declared_infix
+mkPatSyn name declared_infix late_groups
          (univ_tvs, req_theta)
          (ex_tvs, prov_theta)
          orig_args
@@ -402,6 +405,7 @@ mkPatSyn name declared_infix
          matcher builder field_labels
     = MkPatSyn {psName = name, psUnique = getUnique name,
                 psUnivTyVars = univ_tvs,
+                psLateBndrGroups = late_groups,
                 psExTyVars = ex_tvs,
                 psProvTheta = prov_theta, psReqTheta = req_theta,
                 psInfix = declared_infix,
@@ -469,6 +473,27 @@ patSynSig :: PatSyn -> ([TyVar], ThetaType, [TyVar], ThetaType, [Scaled Type], T
 patSynSig ps = let (u_tvs, req, e_tvs, prov, arg_tys, res_ty) = patSynSigBndr ps
                in (binderVars u_tvs, req, binderVars e_tvs, prov, arg_tys, res_ty)
 
+-- | Split matcher universals into the prefix and interleaved suffix.
+splitPatSynUniversals :: [(Int, Int)] -> [bndr] -> ([bndr], [bndr])
+splitPatSynUniversals groups tvs = splitAt (length tvs - sum (map snd groups)) tvs
+
+-- | Fold the value and type groups of an ordered pattern synonym signature.
+foldPatSynArgs :: ([arg] -> a -> a) -> ([bndr] -> a -> a)
+               -> [(Int, Int)] -> [arg] -> [bndr] -> a -> a
+foldPatSynArgs val ty = go
+  where
+    go [] args [] res = val args res
+    go ((n, m) : groups) args bndrs res =
+      let (before, after) = splitAt n args
+          (group, later) = splitAt m bndrs
+      in val before $ ty group $ go groups after later res
+    go [] _ _ _ = panic "foldPatSynArgs: unplaced type binders"
+
+-- | Rebuild the public signature between its leading contexts and result.
+mkPatSynArgType :: [(Int, Int)] -> [Type] -> [TyVarBinder] -> Type -> Type
+mkPatSynArgType = foldPatSynArgs mkVisFunTysManyU
+  (mkForAllTys . map (unmatchableDataConTy,))
+
 patSynMatcher :: PatSyn -> PatSynMatcher
 patSynMatcher = psMatcher
 
@@ -511,14 +536,16 @@ patSynInstResTy (MkPatSyn { psName = name, psUnivTyVars = univ_tvs
 -- | Print the type of a pattern synonym. The foralls are printed explicitly
 pprPatSynType :: PatSyn -> SDoc
 pprPatSynType (MkPatSyn { psUnivTyVars = univ_tvs,  psReqTheta  = req_theta
+                        , psLateBndrGroups = late_groups
                         , psExTyVars   = ex_tvs,    psProvTheta = prov_theta
                         , psArgs       = orig_args, psResultTy = orig_res_ty })
-  = sep [ pprForAll univ_tvs
+  = sep [ pprForAll early_tvs
         , pprThetaArrowTy req_theta
         , ppWhen insert_empty_ctxt $ parens empty <+> darrow
         , pprType sigma_ty ]
   where
+    (early_tvs, late_tvs) = splitPatSynUniversals late_groups univ_tvs
     sigma_ty = mkForAllTys [(unmatchableDataConTy, tv) | tv <- ex_tvs] $
                mkInvisFunTys prov_theta $
-               mkVisFunTysManyU orig_args orig_res_ty
+               mkPatSynArgType late_groups orig_args late_tvs orig_res_ty
     insert_empty_ctxt = null req_theta && not (null prov_theta && null ex_tvs)

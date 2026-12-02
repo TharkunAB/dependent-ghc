@@ -3655,10 +3655,11 @@ data TcRnMessage where
                                     -> !Type -- ^ The normalized matchability
                                     -> TcRnMessage
 
-  {-| A pattern synonym signature places a visible forall after a term argument.
+  {-| An interleaved pattern synonym signature does not satisfy the suffix rules.
   -}
   TcRnPatSynInterleavedVisForAll :: !Name -- ^ The pattern synonym name
                                  -> !Type -- ^ The body type containing the visible forall
+                                 -> !SDoc -- ^ The unsupported part of the signature
                                  -> TcRnMessage
 
   {-| A pattern synonym with visible forall binders uses infix or record syntax.

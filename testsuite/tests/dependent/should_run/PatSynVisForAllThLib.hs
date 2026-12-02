@@ -43,3 +43,12 @@ pattern QLib b p = MkU b p
 
 pattern BothNoReqLib :: forall a -> () => forall b -> Show b => a -> b -> Pair a
 pattern BothNoReqLib a b x y = MkPair a b x y
+
+data Late a where
+  MkLate :: forall a -> Int -> a -> Late a
+
+pattern LateLib :: Int -> forall a -> a -> Late a
+pattern LateLib n a x = MkLate a n x
+
+pattern HigherLib :: (forall a -> a -> a) -> (forall a -> a -> a)
+pattern HigherLib f = f

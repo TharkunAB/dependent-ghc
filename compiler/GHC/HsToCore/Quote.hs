@@ -1109,7 +1109,7 @@ rep_patsyn_ty_sig :: SrcSpan -> LHsSigType GhcRn -> LocatedN Name
 rep_patsyn_ty_sig loc sig_ty nm
   | (outer_bndrs, univ_groups, reqs, ex_groups, provs, ty) <- splitLHsPatSynSigTy sig_ty
   = do { nm1 <- lookupLOcc nm
-       ; th_inner <- rep_groups False provs (repLTy TypeLevel ty) ex_groups
+       ; th_inner <- rep_groups False provs (rep_body False ty) ex_groups
        ; ty1 <- case outer_bndrs of
            HsOuterImplicit{}
              | null univ_groups -> do
@@ -1134,6 +1134,32 @@ rep_patsyn_ty_sig loc sig_ty nm
        ; sig      <- repProto patSynSigDOcc nm1 ty1
        ; return (loc, sig) }
   where
+    -- Parentheses after a value argument can mark a higher-rank result.
+    -- Keep them when removing them would expose a visible forall.
+    rep_body seen_arg ty = case unLoc ty of
+      HsFunTy _ mult arg res -> repQuotedFunType (Just TypeLevel) mult arg (rep_body True res)
+      HsForAllTy { hst_tele = tele, hst_body = res } ->
+        repQuotedForAll (Just TypeLevel) (rep_body seen_arg) tele res
+      HsQualTy { hst_ctxt = ctxt, hst_body = res } -> do
+        tvs <- coreListM tyVarBndrSpecTyConOcc []
+        ctxt' <- repContext (unLoc ctxt)
+        body' <- rep_body seen_arg res
+        repTForall tvs ctxt' body'
+      HsParTy _ body
+        | seen_arg, has_visible_forall body -> do
+            MkC body' <- repLTy TypeLevel body
+            rep2 parensTName [body']
+        | otherwise -> rep_body seen_arg body
+      _ -> repLTy TypeLevel ty
+
+    has_visible_forall (L _ ty) = case ty of
+      HsForAllTy { hst_tele = HsForAllVis{} } -> True
+      HsForAllTy { hst_body = body }         -> has_visible_forall body
+      HsQualTy { hst_body = body }           -> has_visible_forall body
+      HsFunTy _ _ _ body                     -> has_visible_forall body
+      HsParTy _ body                         -> has_visible_forall body
+      _                                      -> False
+
     is_vis_tele HsForAllVis{} = True
     is_vis_tele _             = False
 
@@ -1586,19 +1612,8 @@ then applies the same lifting and kind checks as for a written lambda.
 
 -- | Quote a type without merging its source forall groups.
 repTy :: Maybe TypeOrKind -> HsType GhcRn -> MetaM (Core (M TH.Type))
-repTy tyki (HsForAllTy { hst_tele = tele, hst_body = body }) = do
-  ma <- repForallMatchability tyki (hsf_matchability tele)
-  case tele of
-    HsForAllInvis { hsf_invis_bndrs = tvs } ->
-      addHsTyVarBinds FreshNamesOnly tvs $ \bndrs -> do
-        let (ctxt, tau) = splitLHsQualTy body
-        ctxt1 <- repContextAt (independentForallContext tyki) (fromMaybeContext ctxt)
-        tau1 <- repLTyAt tyki tau
-        repTForall bndrs ctxt1 tau1 >>= repForallMatch forallMatchTName (not (null tvs)) ma
-    HsForAllVis { hsf_vis_bndrs = tvs } ->
-      addHsTyVarBinds FreshNamesOnly tvs $ \bndrs ->
-      do body1 <- repLTyAt tyki body
-         repTForallVis bndrs body1 >>= repForallMatch forallMatchTName (not (null tvs)) ma
+repTy tyki (HsForAllTy { hst_tele = tele, hst_body = body }) =
+  repQuotedForAll tyki (repLTyAt tyki) tele body
 repTy tyki (HsForEachTy { hst_xforeach = ann, hst_bndrs = bndrs, hst_body = body }) =
   repRetainedTelescope tyki (hsForEachVisibility ann) bndrs body
 repTy tyki (HsQualTy { hst_ctxt = ctxt, hst_body = body }) = do
@@ -1639,39 +1654,8 @@ repTy tyki (HsAppKindTy _ ty ki) = do
                                 ty1 <- repLTyAt tyki ty
                                 ki1 <- repLTy KindLevel ki
                                 repTappKind ty1 ki1
-repTy tyki (HsFunTy _ w@(HsModifiedFunArr _ mods arr) f a) = do
-  f1 <- repLTy (independentForallContext tyki) f
-  a1 <- repLTyAt tyki a
-  modifiers <- lift $ xoptM LangExt.Modifiers
-  (mMult, mMa) <- if modifiers
-    then do
-      (multiplicities, matchabilities) <- partitionEithers <$> mapM (quoteArrowModifier True) mods
-      case (arr, multiplicities, matchabilities) of
-        (HsStandardArr _, [], []) -> pure (Nothing, Nothing)
-        (HsStandardArr _, [m], []) -> pure (Just m, Nothing)
-        (HsStandardArr _, [], [ma]) -> pure (Nothing, Just ma)
-        (HsStandardArr _, [m], [ma]) -> pure (Just m, Just ma)
-        (HsLinearArr _, [], []) -> pure (Just linearMult, Nothing)
-        (HsLinearArr _, [], [ma]) -> pure (Just linearMult, Just ma)
-        _ -> notHandled $ ThUnexpectedModifier mods
-    else (, Nothing) <$> legacyMult w
-  (head_ty, args) <- case mMult of
-    Nothing -> (, [f1,a1]) <$> repArrowTyCon
-    Just m -> do
-      tcon <- repMulArrowTyCon
-      m' <- repLTy (independentForallContext tyki) m
-      pure (tcon, [m', f1, a1])
-  tcon <- case mMa of
-    Nothing -> pure head_ty
-    Just ma -> repLTy KindLevel ma >>= repTappKind head_ty
-  repTapps tcon args
-  where
-    linearMult = noLocA (HsTyVar noAnn NotPromoted (noLocA (noUserRdr oneDataConName)))
-    legacyMult (HsModifiedFunArr _ mods arr) = case (arr, mods) of
-      (HsStandardArr _, []) -> pure Nothing
-      (HsStandardArr _, [L _ (HsModifier _ m)]) -> pure (Just m)
-      (HsLinearArr _, []) -> pure (Just linearMult)
-      _ -> notHandled $ ThUnexpectedModifier mods
+repTy tyki (HsFunTy _ mult arg res) =
+  repQuotedFunType tyki mult arg (repLTyAt tyki res)
 repTy tyki (HsListTy _ t)        = do
                                 t1   <- repLTy (independentForallContext tyki) t
                                 tcon <- repListTyCon
@@ -1714,6 +1698,60 @@ repTy tyki (HsIParamTy _ n t) = do
                              repTImplicitParam n' t'
 
 repTy _ ty                      = notHandled (ThExoticFormOfType ty)
+
+-- | Quote a forall group with its body in the group's binding scope.
+repQuotedForAll :: Maybe TypeOrKind -> (LHsType GhcRn -> MetaM (Core (M TH.Type)))
+                -> HsForAllTelescope GhcRn -> LHsType GhcRn -> MetaM (Core (M TH.Type))
+repQuotedForAll tyki rep_body tele body = do
+  ma <- repForallMatchability tyki (hsf_matchability tele)
+  case tele of
+    HsForAllInvis { hsf_invis_bndrs = tvs } ->
+      addHsTyVarBinds FreshNamesOnly tvs $ \bndrs -> do
+        let (ctxt, tau) = splitLHsQualTy body
+        ctxt1 <- repContextAt (independentForallContext tyki) (fromMaybeContext ctxt)
+        tau1 <- rep_body tau
+        repTForall bndrs ctxt1 tau1 >>= repForallMatch forallMatchTName (not (null tvs)) ma
+    HsForAllVis { hsf_vis_bndrs = tvs } ->
+      addHsTyVarBinds FreshNamesOnly tvs $ \bndrs ->
+      do body1 <- rep_body body
+         repTForallVis bndrs body1 >>= repForallMatch forallMatchTName (not (null tvs)) ma
+
+-- | Quote an arrow, with the supplied quotation for its result.
+repQuotedFunType :: Maybe TypeOrKind -> HsModifiedFunArr GhcRn -> LHsType GhcRn
+                 -> MetaM (Core (M TH.Type)) -> MetaM (Core (M TH.Type))
+repQuotedFunType tyki w@(HsModifiedFunArr _ mods arr) f rep_res = do
+  f1 <- repLTy (independentForallContext tyki) f
+  a1 <- rep_res
+  modifiers <- lift $ xoptM LangExt.Modifiers
+  (mMult, mMa) <- if modifiers
+    then do
+      (multiplicities, matchabilities) <- partitionEithers <$> mapM (quoteArrowModifier True) mods
+      case (arr, multiplicities, matchabilities) of
+        (HsStandardArr _, [], []) -> pure (Nothing, Nothing)
+        (HsStandardArr _, [m], []) -> pure (Just m, Nothing)
+        (HsStandardArr _, [], [ma]) -> pure (Nothing, Just ma)
+        (HsStandardArr _, [m], [ma]) -> pure (Just m, Just ma)
+        (HsLinearArr _, [], []) -> pure (Just linearMult, Nothing)
+        (HsLinearArr _, [], [ma]) -> pure (Just linearMult, Just ma)
+        _ -> notHandled $ ThUnexpectedModifier mods
+    else (, Nothing) <$> legacyMult w
+  (head_ty, args) <- case mMult of
+    Nothing -> (, [f1,a1]) <$> repArrowTyCon
+    Just m -> do
+      tcon <- repMulArrowTyCon
+      m' <- repLTy (independentForallContext tyki) m
+      pure (tcon, [m', f1, a1])
+  tcon <- case mMa of
+    Nothing -> pure head_ty
+    Just ma -> repLTy KindLevel ma >>= repTappKind head_ty
+  repTapps tcon args
+  where
+    linearMult = noLocA (HsTyVar noAnn NotPromoted (noLocA (noUserRdr oneDataConName)))
+    legacyMult (HsModifiedFunArr _ mods arr) = case (arr, mods) of
+      (HsStandardArr _, []) -> pure Nothing
+      (HsStandardArr _, [L _ (HsModifier _ m)]) -> pure (Just m)
+      (HsLinearArr _, []) -> pure (Just linearMult)
+      _ -> notHandled $ ThUnexpectedModifier mods
 
 -- | The domain of each retained binder can use earlier binders only.
 repRetainedTelescope :: Maybe TypeOrKind -> DepFunTyFlag

@@ -976,6 +976,7 @@ tc_iface_decl _ _ (IfacePatSyn{ ifName = name
                               , ifPatReqCtxt = req_ctxt
                               , ifPatArgs = args
                               , ifPatTy = pat_ty
+                              , ifPatLateBndrGroups = late_groups
                               , ifFieldLabels = field_labels })
   = do { traceIf (text "tc_iface_decl" <+> ppr name)
        ; matcher <- tc_pr if_matcher
@@ -989,7 +990,7 @@ tc_iface_decl _ _ (IfacePatSyn{ ifName = name
                 ; req_theta  <- tcIfaceCtxt req_ctxt
                 ; pat_ty     <- tcIfaceType pat_ty
                 ; arg_tys    <- mapM tcIfaceType args
-                ; return $ buildPatSyn name is_infix matcher builder
+                ; return $ buildPatSyn name is_infix late_groups matcher builder
                                        (univ_tvs, req_theta)
                                        (ex_tvs, prov_theta)
                                        arg_tys pat_ty field_labels }

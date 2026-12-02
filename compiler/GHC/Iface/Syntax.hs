@@ -87,6 +87,7 @@ import GHC.Unit.Module.Warnings
 
 import GHC.Core.TyCon ( Role (..), Injectivity(..), tyConBndrVisForAllTyFlag )
 import GHC.Core.DataCon (SrcStrictness(..), SrcUnpackedness(..), interleaveAt)
+import GHC.Core.PatSyn (foldPatSynArgs, splitPatSynUniversals)
 import GHC.Stg.EnforceEpt.TagSig
 import GHC.Parser.Annotation (noLocA, noAnn)
 import GHC.Hs.Extension ( GhcPass, GhcRn, GhcTc )
@@ -273,7 +274,8 @@ data IfaceDecl
                   ifPatReqCtxt    :: IfaceContext,
                   ifPatArgs       :: [IfaceType],
                   ifPatTy         :: IfaceType,
-                  ifFieldLabels   :: [FieldLabel] }
+                  ifFieldLabels   :: [FieldLabel],
+                  ifPatLateBndrGroups :: [(Int, Int)] }
 
 -- See also 'ClassBody'
 data IfaceClassBody
@@ -1660,7 +1662,7 @@ pprIfaceDecl _ (IfacePatSyn { ifName = name,
                               ifPatUnivBndrs = univ_bndrs, ifPatExBndrs = ex_bndrs,
                               ifPatProvCtxt = prov_ctxt, ifPatReqCtxt = req_ctxt,
                               ifPatArgs = arg_tys, ifFieldLabels = pat_fldlbls,
-                              ifPatTy = pat_ty} )
+                              ifPatTy = pat_ty, ifPatLateBndrGroups = late_groups} )
   = sdocWithContext mk_msg
   where
     pat_keywrd = text "pattern"
@@ -1677,11 +1679,14 @@ pprIfaceDecl _ (IfacePatSyn { ifName = name,
                               , ppWhen insert_empty_ctxt $ parens empty <+> darrow
                               , ex_msg
                               , pprIfaceContextArr prov_ctxt
-                              , pprIfaceType $ foldr (IfaceFunTy visArgTypeLike ifaceUnmatchable many_ty)
-                                                     pat_ty arg_tys ])
+                              , pprIfaceType $ foldPatSynArgs
+                                  (flip (foldr (IfaceFunTy visArgTypeLike ifaceUnmatchable many_ty)))
+                                  (flip (foldr (IfaceForAllTy ifaceUnmatchable)))
+                                  late_groups arg_tys late_bndrs pat_ty ])
         pat_body = braces $ sep $ punctuate comma $ map ppr pat_fldlbls
+        (early_bndrs, late_bndrs) = splitPatSynUniversals late_groups univ_bndrs
         univ_msg = pprUserIfaceForAllWithMatchability $
-                     map (ifaceUnmatchable,) univ_bndrs
+                     map (ifaceUnmatchable,) early_bndrs
         ex_msg   = pprUserIfaceForAllWithMatchability $
                      map (ifaceUnmatchable,) ex_bndrs
 
@@ -2768,8 +2773,9 @@ instance Binary IfaceDecl where
         put_ bh branches
         put_deps
 
-    put_ bh (IfacePatSyn a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11) = do
-        putByte bh 7
+    put_ bh (IfacePatSyn a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 groups) = do
+        -- Prefix-only pattern synonyms retain their original encoding.
+        putByte bh (if null groups then 7 else 19)
         putIfaceTopBndr bh a1
         put_ bh a2
         put_ bh a3
@@ -2781,6 +2787,7 @@ instance Binary IfaceDecl where
         put_ bh a9
         put_ bh a10
         put_ bh a11
+        unless (null groups) $ put_ bh groups
 
     put_ bh (IfaceClass {
                 ifName    = a1,
@@ -2857,18 +2864,8 @@ instance Binary IfaceDecl where
             10 -> get_axiom (legacy_axiom_rules <$> getLegacySourceProofRules bh)
             14 -> get_axiom (legacy_axiom_rules <$> get bh)
             15 -> get_axiom (get bh)
-            7 -> do a1 <- getIfaceTopBndr bh
-                    a2 <- get bh
-                    a3 <- get bh
-                    a4 <- get bh
-                    a5 <- get bh
-                    a6 <- get bh
-                    a7 <- get bh
-                    a8 <- get bh
-                    a9 <- get bh
-                    a10 <- get bh
-                    a11 <- get bh
-                    return (IfacePatSyn a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11)
+            7 -> get_pat_syn (pure [])
+            19 -> get_pat_syn (get bh)
             8 -> do a1 <- getIfaceTopBndr bh
                     a2 <- get bh
                     a3 <- get bh
@@ -2883,6 +2880,21 @@ instance Binary IfaceDecl where
                         ifBody = IfAbstractClass })
             _ -> panic (unwords ["Unknown IfaceDecl tag:", show h])
       where
+        get_pat_syn get_groups = do
+          a1 <- getIfaceTopBndr bh
+          a2 <- get bh
+          a3 <- get bh
+          a4 <- get bh
+          a5 <- get bh
+          a6 <- get bh
+          a7 <- get bh
+          a8 <- get bh
+          a9 <- get bh
+          a10 <- get bh
+          a11 <- get bh
+          groups <- get_groups
+          return (IfacePatSyn a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 groups)
+
         get_id get_rules get_tot = do
           name <- get bh
           ~(ty, details, idinfo) <- lazyGet bh
@@ -3796,9 +3808,9 @@ instance NFData IfaceDecl where
       rnf role `seq`
       rnf ax `seq` rnf deps `seq` rnf spans
 
-    IfacePatSyn f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 ->
+    IfacePatSyn f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 groups ->
       rnf f1 `seq` rnf f2 `seq` rnf f3 `seq` rnf f4 `seq` rnf f5 `seq` rnf f6 `seq`
-      rnf f7 `seq` rnf f8 `seq` rnf f9 `seq` rnf f10 `seq` rnf f11 `seq` ()
+      rnf f7 `seq` rnf f8 `seq` rnf f9 `seq` rnf f10 `seq` rnf f11 `seq` rnf groups
 
 instance NFData IfaceAxBranch where
   rnf (IfaceAxBranch f1 f2 f3 f4 f5 f6 f7) =

@@ -481,6 +481,9 @@ test('PatSynVisForAllRunO2',
 test('PatSynVisForAllTh',
      [req_th, req_interp, req_rts_linker, only_ways(['normal']), extra_files(['PatSynVisForAllThLib.hs'])],
      multimod_compile_and_run, ['PatSynVisForAllTh', '-dcore-lint ' + config.ghc_th_way_flags])
+test('PatSynInterleaved',
+     [req_host_target_ghc, only_ways(['normal']), extra_files(['PatSynInterleavedLib.hs'])],
+     makefile_test, ['PatSynInterleaved'])
 test('DependentPromotedLiteralsRun', [only_ways(['normal'])], compile_and_run, ['-O2 -dcore-lint'])
 test('VisibleClassVariables', extra_files(['VisibleClassVariablesProvider.hs']), multimod_compile_and_run, ['VisibleClassVariables', '-dcore-lint'])
 test('VisibleClassVariablesO2', extra_files(['VisibleClassVariablesProvider.hs', 'VisibleClassVariables.hs']), multimod_compile_and_run, ['VisibleClassVariables', '-O2 -dcore-lint -dstg-lint'])

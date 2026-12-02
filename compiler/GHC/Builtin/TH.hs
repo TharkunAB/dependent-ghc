@@ -292,11 +292,12 @@ forallTName, forallVisTName, forallMatchTName, forEachWithTName, indexVarTName,
     unboxedTupleTName, unboxedSumTName, arrowTName, mulArrowTName, listTName,
     appTName, appKindTName, sigTName, equalityTName, litTName, promotedTName,
     promotedTupleTName, promotedNilTName, promotedConsTName,
-    wildCardTName, implicitParamTName, caseTName, typeCaseAltName, letTName, lamTName :: KnownOcc
+    wildCardTName, implicitParamTName, parensTName, caseTName, typeCaseAltName, letTName, lamTName :: KnownOcc
 forallTName         = mkVarOcc "forallT"
 forallVisTName      = mkVarOcc "forallVisT"
 forallMatchTName    = mkVarOcc "forallMatchT"
 forEachWithTName    = mkVarOcc "forEachWithT"
+parensTName         = mkVarOcc "parensT"
 indexVarTName       = mkVarOcc "indexVarT"
 caseTName           = mkVarOcc "caseT"
 letTName            = mkVarOcc "letT"

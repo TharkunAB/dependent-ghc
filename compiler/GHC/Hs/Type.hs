@@ -79,7 +79,7 @@ module GHC.Hs.Type (
         mkHsGadtForAlls, mkHsGadtContext,
         hsLTyVarLocName, hsExplicitLTyVarNames,
         splitLHsInstDeclTy, getLHsInstDeclHead, getLHsInstDeclClass_maybe,
-        splitLHsPatSynTy, splitLHsPatSynSigTy, patSynSigVisCounts,
+        splitLHsPatSynTy, splitLHsPatSynSigTy, patSynSigVisCounts, patSynLateForAlls,
         splitLHsForAllTyInvis, splitLHsForAllTyInvis_KP, splitLHsQualTy,
         splitLHsSigmaTyInvis, splitLHsGadtTy,
         splitHsFunType, hsTyGetAppHead_maybe,
@@ -1439,16 +1439,42 @@ splitLHsPatSynSigTy (L _ HsSig{ sig_bndrs = outer_bndrs, sig_body = body }) =
     is_vis_tele HsForAllVis{} = True
     is_vis_tele _             = False
 
--- | Count visible universal and visible existential binders in a pattern
--- synonym signature.
-patSynSigVisCounts :: LHsSigType (GhcPass p) -> (Int, Int)
+-- | Count the visible prefix binders and locate the visible suffix binders.
+patSynSigVisCounts :: LHsSigType (GhcPass p) -> (Int, Int, [(Int, Int)])
 patSynSigVisCounts sig_ty =
-  let (_, univ_teles, _, ex_teles, _, _) = splitLHsPatSynSigTy sig_ty
-  in (count_vis univ_teles, count_vis ex_teles)
+  let (_, univ_teles, _, ex_teles, _, body) = splitLHsPatSynSigTy sig_ty
+      (_, late) = patSynLateForAlls body
+      slots = [(n, k) | (n, teles) <- late, let k = count_vis teles, k > 0]
+  in (count_vis univ_teles, count_vis ex_teles, slots)
   where
     count_vis = sum . map tele_vis
     tele_vis (HsForAllVis { hsf_vis_bndrs = bndrs }) = length bndrs
     tele_vis _                                       = 0
+
+-- | Find groups after value arrows when the body contains an interleaved
+-- visible forall. Count preceding value arguments and record late contexts.
+-- A parenthesized type after an arrow is the result type.
+patSynLateForAlls :: LHsType (GhcPass p) -> (Bool, [(Int, [HsForAllTelescope (GhcPass p)])])
+patSynLateForAlls body
+  | any (any is_visible . snd) groups = (context, groups)
+  | otherwise = (False, [])
+  where
+    (context, groups) = go 0 body
+    is_visible HsForAllVis{hsf_vis_bndrs = _ : _} = True
+    is_visible _                                 = False
+
+    go n (L _ ty) = case ty of
+      HsFunTy _ _ _ rest -> go (n + 1) rest
+      HsForAllTy{hst_tele = tele, hst_body = rest}
+        | n > 0 -> let (ctx, later) = go n rest
+                   in (ctx, prepend n tele later)
+      HsQualTy{hst_body = rest} -> let (ctx, later) = go n rest in (n > 0 || ctx, later)
+      HsParTy _ rest | n == 0 -> go n rest
+      _ -> (False, [])
+
+    prepend n tele ((m, teles) : later)
+      | n == m = (n, tele : teles) : later
+    prepend n tele later = (n, [tele]) : later
 
 -- | Decompose a sigma type (of the form @forall <tvs>. context => body@)
 -- into its constituent parts.
