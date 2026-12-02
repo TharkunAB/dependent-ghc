@@ -495,3 +495,16 @@ test('RetainedPatSoundness', normal, compile_and_run, ['-dcore-lint'])
 test('TotalityEraseProofFlag', [only_ways(['normal'])], compile_and_run, ['-O2 -fno-erase-total-proofs -dcore-lint -dstg-lint'])
 test('TotalityWarnNoCodegen', [only_ways(['normal'])], compile_and_run, ['-O2 -Wnon-total-bindings -dcore-lint -dstg-lint'])
 test('TypeReflectionFunMatchability', [only_ways(['normal'])], compile_and_run, ['-dcore-lint'])
+
+test('NativePromotedSugar',
+     [only_ways(['normal']), extra_files(['NativePromotedSugarTerms.hs'])],
+     multimod_compile_and_run, ['NativePromotedSugar', '-O0 -dcore-lint -dstg-lint'])
+test('NativePromotedSugarRebindable', [only_ways(['normal'])], compile_and_run,
+     ['-O0 -dcore-lint -dstg-lint'])
+
+test('NativePromotedRanges',
+     [only_ways(['normal']), extra_files(['NativePromotedListSugarTerms.hs'])],
+     multimod_compile_and_run, ['NativePromotedRanges', '-O0 -dcore-lint -dstg-lint'])
+test('NativePromotedComprehensions',
+     [only_ways(['normal']), extra_files(['NativePromotedListSugarTerms.hs'])],
+     multimod_compile_and_run, ['NativePromotedComprehensions', '-O0 -dcore-lint -dstg-lint'])

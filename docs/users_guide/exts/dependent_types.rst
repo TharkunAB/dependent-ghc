@@ -539,6 +539,83 @@ appear in later type signatures in the same module as well as across ``.hi``
 interfaces (including under :ghc-flag:`-fno-code` with
 :ghc-flag:`-fwrite-interface`).
 
+Promoted conditionals, sections, and lambda-case
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+With :extension:`DependentTypes`, an ``if`` expression, an operator section,
+or a lambda-case can occur in a type synonym or type signature::
+
+    {-# LANGUAGE DependentTypes, LambdaCase, NoListTuplePuns #-}
+    import Data.Type.Equality ((:~:)(Refl))
+
+    type Choose (flag :: Bool) = if flag then Int else Char
+    type Prepend = (True :) [False]
+    type Negate (flag :: Bool) = (\case { True -> False; False -> True }) flag
+
+    check :: Negate False :~: True
+    check = Refl
+
+An ordinary type-level conditional checks its condition at kind ``Bool``
+and selects a branch as a type-level ``case`` does. With
+:extension:`RebindableSyntax`, it instead applies the in-scope
+``ifThenElse``. A rebound function needs equations that GHC can use in
+its type-level evaluation context.
+
+A left section ``(x op)`` and a right section ``(op x)`` use the fixity
+and scope of ``op``. They behave as ``\y -> x op y`` and ``\y -> y op x``.
+The ordinary restrictions on type lambdas and on using functions in types
+also apply to the generated expression.
+
+Enable :extension:`LambdaCase` to write ``\case`` or ``\cases`` in a type.
+For ``\cases``, each alternative must contain the same positive number of
+patterns. The type-level patterns follow the rules for type-level ``case``.
+Matching checks alternatives in source order and columns from left to right.
+A required match on an unknown argument can leave the expression unreduced.
+
+A Template Haskell type quotation can represent these constructs with their
+expanded forms. For example, an ordinary quoted ``if`` produces a type
+case. Splicing or reifying a checked declaration can produce equivalent
+syntax with a different spelling. Exact printing of parsed source uses
+the original tokens.
+
+Promoted finite ranges and list comprehensions
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``[a .. b]`` and ``[a, b .. c]`` for finite enumerations in types.
+They use ``enumFromTo`` and ``enumFromThenTo`` at the element kind,
+subject to the usual restrictions on calls in types.
+
+A list comprehension can use generators and Boolean guards. A generator
+visits its elements in input order. If a constructor pattern fails, that
+element contributes no result. Later qualifiers can refer to variables
+bound by earlier generators, and the result can refer to enclosing type
+variables. For example::
+
+    {-# LANGUAGE DependentTypes, NoListTuplePuns #-}
+    import Data.Type.Equality ((:~:)(Refl))
+
+    type Selected = [b | b <- [False .. True], b]
+
+    onlyTrue :: Selected :~: [True]
+    onlyTrue = Refl
+
+:extension:`NoListTuplePuns` lets this example write the promoted list on
+the right of the equality as ``[True]``.
+
+GHC translates each type-level generator to an internal closed type family
+that applies the qualifier body to each element and appends the results.
+The comprehension needs only the public syntax shown here. At term level,
+the same example computes ``concatMap keepTrue [False .. True]``, where
+``keepTrue True = [True]`` and ``keepTrue False = []``.
+
+A guard whose value is unknown can leave a type-level comprehension
+unreduced. A nested generator may require :extension:`UndecidableInstances`
+when its translation passes a type lambda to a type-family application in
+another type lambda.
+
+Other forms of term promotion
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
 A term function whose result type is ``Type`` (from ``Data.Kind``) defines a
 large elimination without a separate ``type family`` declaration::
 
