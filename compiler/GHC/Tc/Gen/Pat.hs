@@ -1626,9 +1626,10 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
                       Just (scrut, names) -> do
                         fields <- traverse tcLookupId names
                         actual <- traverse zonk_field fields
+                        given_zonked <- traverse zonk_field given
                         rep_tys <- liftZonkM (zonkTcTypes ctxt_res_tys)
                         let rep_domain = mkTyConApp tycon rep_tys
-                        case nativeIndexedCon_maybe rep_domain data_con (ex_tvs' ++ given ++ actual) of
+                        case nativeIndexedCon_maybe rep_domain data_con (ex_tvs' ++ given_zonked ++ actual) of
                           Just con
                             | typeKind con `eqType` varType scrut -> do
                                 proof <- newEvVar (mkNomEqPred (TermVarTy scrut) con)

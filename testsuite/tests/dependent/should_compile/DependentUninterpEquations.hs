@@ -1,4 +1,4 @@
-{-# LANGUAGE DependentTypes, NoListTuplePuns #-}
+{-# LANGUAGE DependentTypes, NoListTuplePuns, AllowAmbiguousTypes #-}
 
 -- Check that:
 -- 1. (L3) A saturated call of an uncertified top-level function is accepted as
@@ -41,7 +41,7 @@ eqJustRigid :: forall (k :: Int). orZero (Just k) :~: fromInt k
 eqJustRigid = Refl
 
 -- L2: closed calls still run ClosedEval first.
-eqJustClosed :: orZero (Just 2) :~: S (S Z)
+eqJustClosed :: orZero (Just (2 :: Int)) :~: S (S Z)
 eqJustClosed = Refl
 
 -- L2 inside a datatype index.

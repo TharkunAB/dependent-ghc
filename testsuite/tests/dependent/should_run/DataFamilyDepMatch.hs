@@ -1,7 +1,6 @@
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DependentTypes #-}
 {-# LANGUAGE GADTs #-}
-{-# LANGUAGE NoListTuplePuns #-}
 {-# LANGUAGE TypeFamilies #-}
 module Main where
 

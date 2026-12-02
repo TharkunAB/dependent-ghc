@@ -3156,7 +3156,7 @@ exprToNativeCaseIndexWith _ (Var v)
 exprToNativeCaseIndexWith read_head (Cast inner fam_co)
   | coercionRole fam_co == Representational
   , Just (fam_ax, rep_args) <- unbranched_axiom fam_co
-  , let rep = coAxiomTyCon fam_ax
+  , Just (rep, _) <- splitTyConApp_maybe (coercionRKind fam_co)
   , isDataFamInstTyCon rep && isBoxedDataTyCon rep && not (isTypeDataTyCon rep)
   , Just fam_ax == tyConDataFamCoercion_maybe rep
   , let expected_co = mkUnbranchedAxInstCo Representational fam_ax rep_args []
@@ -4077,6 +4077,9 @@ isNativeDataFamilyCon = isJust . tyConDataFamCoercion_maybe . dataConTyCon
 containsIndexedOperand :: (DataCon -> Bool) -> CoreExpr -> Bool
 containsIndexedOperand accepts = go
   where
+    go e
+      | Just (con, _, _, fields) <- splitNativeFamilyConApp e
+      = accepts con || any go fields
     go (Var v)
       | Just con <- isDataConWorkId_maybe v = accepts con
       | Just con <- isDataConWrapId_maybe v = accepts con

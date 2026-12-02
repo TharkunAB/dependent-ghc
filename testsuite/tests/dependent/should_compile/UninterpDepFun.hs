@@ -35,7 +35,7 @@ replicateArray :: foreach (n :: Nat) -> a -> Array n a
 replicateArray _ _ = unsafeCoerce MkArray
 
 {-# NOINLINE indexArray #-}
-indexArray :: foreach (n :: Nat). Array n a -> Fin n -> a
+indexArray :: forall a. foreach (n :: Nat). Array n a -> Fin n -> a
 indexArray _ _ = unsafeCoerce ()
 
 {-# NOINLINE lookupVec #-}
