@@ -500,3 +500,5 @@ test('RetainedHieScope', [only_ways(['normal'])], compile, ['-fno-code -fwrite-i
 test('BareConstantRetainedPoly', [only_ways(['normal'])], compile, ['-O0 -dcore-lint'])
 test('NestedDepFunRetainedCall', [only_ways(['normal'])], compile, ['-O1 -dcore-lint'])
 test('VisibleClassVarsWildcards', normal, compile, ['-dcore-lint'])
+test('NativeExtAliasExistentialBundle', normal, compile, ['-dcore-lint'])
+test('NativeExtAliasExtendedLetBundle', normal, compile, ['-dcore-lint'])
