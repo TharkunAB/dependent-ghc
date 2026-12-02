@@ -21,7 +21,7 @@ import GHC.Builtin.CoercionRules ( proveClassAppMethod, proveClassAppSuper )
 import qualified GHC.Core as Core
 import GHC.Tc.Types
 import GHC.Tc.Types.Constraint
-import GHC.Tc.Types.CtLoc( CtLoc, resetCtLocDepth )
+import GHC.Tc.Types.CtLoc( CtLoc, ctLocDepth, resetCtLocDepth, subGoalDepthRemaining )
 import GHC.Tc.Types.Origin ( CtOrigin(GivenOrigin) )
 import GHC.Core.Predicate
 import GHC.Tc.Utils.TcType
@@ -43,6 +43,9 @@ import GHC.Core.Coercion.Axiom ( CoAxiomRule(BranchedAxiom), coAxiomName, coAxio
 import GHC.Core.FamInstEnv ( reduceTyFamApp_maybe )
 import GHC.Core.Lint( lintTcCoercion )
 import GHC.Core.Reduction
+import qualified GHC.LanguageExtensions as LangExt
+import GHC.Settings.Constants (mAX_REDUCTION_DEPTH)
+import GHC.Types.Basic (infinity, intGtLimit, mkIntWithInf)
 import GHC.Types.Name ( Name, SourceProofRule, nameOccName, sourceTableTermOcc )
 import GHC.Types.Id ( idName, idType )
 import GHC.Types.Unique.FM
@@ -55,6 +58,7 @@ import GHC.Driver.DynFlags
 import GHC.Tc.Utils.Monad (rewriterTcMPlugins)
 import qualified GHC.Tc.Utils.Monad as TcM
 import GHC.Tc.Zonk.TcType (zonkId)
+import GHC.Tc.Gen.OpenTypeEval (tryTypeEvalPlugin)
 import GHC.Tc.Gen.SourceTable
   ( SourceMethodPlan(..), isSourceFilterGuard, lookupSourceSubDFunTreeForSuper
   , recordSourceDFunUses, recordSourceMethodUse, sourceTableFamilyAppUse )
@@ -125,14 +129,22 @@ liftTcS thing_inside
 -- the rewriting operation
 runRewriteCtEv :: CtEvidence -> RewriteM a -> TcS (a, CoHoleSet)
 runRewriteCtEv ev
-  = runRewrite (ctEvLoc ev) (ctEvFlavour ev) (ctEvRewriteEqRel ev)
+  = runRewrite (isWanted ev && eq_rel == NomEq) (ctEvLoc ev) (ctEvFlavour ev) eq_rel
+  where eq_rel = ctEvRewriteEqRel ev
 
 -- Run thing_inside (which does the rewriting)
 -- Also returns the set of Wanteds which rewrote a Wanted;
 -- See Note [Wanteds rewrite Wanteds: rewriter-sets] in GHC.Tc.Types.Constraint
-runRewrite :: CtLoc -> CtFlavour -> EqRel -> RewriteM a -> TcS (a, CoHoleSet)
-runRewrite loc flav eq_rel thing_inside
+runRewrite :: Bool -> CtLoc -> CtFlavour -> EqRel -> RewriteM a -> TcS (a, CoHoleSet)
+runRewrite allow_type_eval loc flav eq_rel thing_inside
   = do { dflags <- getDynFlags
+       ; type_eval_plugins <- if allow_type_eval && xopt LangExt.DependentTypes dflags
+                              then wrapTcS TcM.getTypeEvalPlugins
+                              else pure []
+       ; let coercion_policy = case type_eval_plugins of
+               [] | gopt Opt_ZapCoercions dflags -> ZapRewriteCoercions
+                  | otherwise                   -> KeepRewriteCoercions
+               plugins -> KeepTypeEvalEvidence plugins
        ; native_binders <- getNativeBinderScope
        ; source_lets <- getSourceLetScope
        ; used_cos_ref  <- newTcRef emptyUnivCoDeps
@@ -151,7 +163,7 @@ runRewrite loc flav eq_rel thing_inside
                         , re_index_expanding = emptyVarSet
                         , re_native_binders = native_binders
                         , re_fam_axioms_only = False
-                        , re_zap_coercions = gopt Opt_ZapCoercions dflags
+                        , re_coercion_policy = coercion_policy
                         , re_class_givens = class_givens_ref }
        ; res <- runRewriteM thing_inside fmode
        ; rewriters <- readTcRef rewriters_ref
@@ -370,7 +382,7 @@ rewriteForErrors :: CtEvidence -> TcType
 rewriteForErrors ev ty
   = do { traceTcS "rewriteForErrors {" (ppr ty)
        ; result@(redn, rewriters) <-
-           runRewrite (ctEvLoc ev) (ctEvFlavour ev) NomEq (rewrite_one ty)
+           runRewrite False (ctEvLoc ev) (ctEvFlavour ev) NomEq (rewrite_one ty)
        ; traceTcS "rewriteForErrors }" (ppr $ reductionReducedType redn)
        ; return $ case ctEvRewriteEqRel ev of
            NomEq -> result
@@ -403,7 +415,7 @@ rewriteArgsNom ev tc tys
 -- only givens.
 rewriteType :: CtLoc -> TcType -> TcS TcType
 rewriteType loc ty
-  = do { (redn, _) <- runRewrite loc Given NomEq $
+  = do { (redn, _) <- runRewrite False loc Given NomEq $
                        rewrite_one ty
                      -- use Given flavor so that it is rewritten
                      -- only w.r.t. Givens, never Wanteds
@@ -416,8 +428,8 @@ rewriteType loc ty
 -- family-free arguments and Givens.
 rewriteTyConAppArgsNom :: CtLoc -> TyCon -> [TcType] -> TcS Reduction
 rewriteTyConAppArgsNom loc tc args
-  = do { (redn, rewriters) <- runRewrite loc Given NomEq $
-           withRewriteEnv (\env -> env { re_zap_coercions = False
+  = do { (redn, rewriters) <- runRewrite False loc Given NomEq $
+           withRewriteEnv (\env -> env { re_coercion_policy = KeepRewriteCoercions
                                       , re_source_lets = emptyVarEnv })
              (rewrite_ty_con_app tc args)
        ; massert (isEmptyCoHoleSet rewriters)
@@ -438,9 +450,9 @@ rewriteFamilyAxiomsWithSourceProofs loc ty =
 -- | Disable inert equalities, plugins and local definitions for this rewrite.
 runFamilyAxioms :: CtLoc -> RewriteM a -> TcS a
 runFamilyAxioms loc rewrite_action
-  = do { (result, rewriters) <- runRewrite loc Given NomEq $
+  = do { (result, rewriters) <- runRewrite False loc Given NomEq $
            withRewriteEnv (\env -> env { re_fam_axioms_only = True
-                                      , re_zap_coercions = False
+                                      , re_coercion_policy = KeepRewriteCoercions
                                       , re_source_lets = emptyVarEnv }) rewrite_action
        ; massert (isEmptyCoHoleSet rewriters)
        ; return result }
@@ -1585,6 +1597,9 @@ STEP 4c (like STEP 1c). Try top-level instances again.
 
   If an instance is found, jump to REWRITE-RESULT.
 
+After the checked filter guard fallback, query a type-evaluation plugin if
+one is available. See Note [Type-evaluation plugins] in GHC.Tc.Gen.OpenTypeEval.
+
 STEP 5: GIVEUP. No progress to be made. Return what we have.
   (Do not REWRITE-RESULT.)
 
@@ -1650,6 +1665,7 @@ rewriteExactFamAppWithOrigins origins tc tys =
                       && not (re_fam_axioms_only env)
                       && re_eq_rel env == NomEq        -- (FAC_Role)
                       && not (univCoDepsHasHoles deps) -- (FAC_Holes)
+                      && null (re_type_eval_plugins env)
               ; can_zap <- if (not source_proof && re_zap_coercions env) || cache_eligible
                            then liftTcS $ canZapInScopeM env deps fam_ty (reductionReducedType redn)
                            else return False
@@ -1969,10 +1985,14 @@ rewrite_exact_fam_app_step origins tc tys
            CachedReduction redn -> return $! FamAppReduced (redn_args_and_then redn) True (Just xis)
            NoFamilyReduction -> do
              guarded <- rewriteFilterGuard tc xis tc_rewriters
-             return $! case guarded of
-               Just redn -> FamAppReduced (redn_args_and_then redn) True Nothing
-               -- We have made no progress at all: STEP 5 (GIVEUP).
-               Nothing -> FamAppNotReduced give_up }}}}}
+             case guarded of
+               Just redn -> return $! FamAppReduced (redn_args_and_then redn) True Nothing
+               Nothing -> do
+                 plugin <- tryTypeEvalReduction tc xis
+                 return $! case plugin of
+                   Just redn -> FamAppReduced (redn_args_and_then redn) False Nothing
+                   -- We have made no progress at all: STEP 5 (GIVEUP).
+                   Nothing -> FamAppNotReduced give_up }}}}}
   where
     try_reduce args rewriters = do
       result <- try_to_reduce tc args rewriters
@@ -1996,6 +2016,37 @@ rewrite_exact_fam_app_step origins tc tys
 
         matches_origin (BranchedAxiom axiom _) = coAxiomTyCon axiom == tc
         matches_origin _ = False
+
+-- | Offer a stuck, saturated family application to a type-evaluation plugin.
+-- The RHS goes through the normal rewriter and consumes one solver depth step.
+tryTypeEvalReduction :: TyCon -> [TcType] -> RewriteM (Maybe Reduction)
+tryTypeEvalReduction tc tys = mkRewriteM $ \env -> case re_type_eval_plugins env of
+  plugins@(_ : _) | re_eq_rel env == NomEq ->
+    runRewriteM (withoutExternalEvidence Nothing (liftTcS (try_plugins env plugins))) env
+  _ -> pure Nothing
+  where
+    try_plugins env plugins = do
+      dflags <- getDynFlags
+      let loc = re_loc env
+          limit | reductionDepth dflags == infinity = mkIntWithInf mAX_REDUCTION_DEPTH
+                | otherwise = reductionDepth dflags
+          fuel = subGoalDepthRemaining limit (ctLocDepth loc)
+          lhs = mkTyConApp tc tys
+      givens <- getInertGivens
+      let covars = filter isCoVar (map ctEvId givens)
+      checked <- mapM TcS.zonkTyCoVarKind covars
+      let given_scope = mkVarSet checked `unionVarSet` tyCoVarsOfTypes (map varType checked)
+      result <- wrapTcS $ TcM.setCtLocM loc $ tryTypeEvalPlugin plugins fuel given_scope lhs
+      forM_ result $ \redn -> do
+        -- Like the built-in matcher, report exhaustion only if a step
+        -- would reduce this type. A plugin that declines leaves it stuck.
+        when (intGtLimit 1 fuel) $
+          wrapTcS $ TcM.setCtLocM loc $
+            TcM.failWithTc (TcRnOpenTypeEval (tyConName tc) Nothing
+              "The type-evaluation plugin reduction budget is exhausted.")
+        traceTcS "Type-evaluation plugin accepted a rewrite" (ppr lhs $$ ppr (reductionReducedType redn))
+        updTcRef (re_used_cos env) (`addUnivCoDep` reductionCoercion redn)
+      pure result
 
 -- | Follow inert or cached family evidence while rewriting its right-hand side.
 -- See Note [Mixed-flavour family rewrite cycles].
@@ -2813,6 +2864,7 @@ try_to_reduce tc tys tc_rewriters = mkRewriteM $ \env ->
              = not (re_fam_axioms_only env)
                && (isNothing (re_source_proof env) || not (isMarkedSourceFamily tc))
                && no_scoped_vars
+               && null (re_type_eval_plugins env)
 
            -- STEP 1b & STEP 4b, followed by the top-level instances.
            try_cache

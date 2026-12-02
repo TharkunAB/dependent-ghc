@@ -41,7 +41,7 @@ module GHC.Tc.Utils.Monad(
   TcMPluginHandling(..),
   withTcMPlugins, shutdownTcMPluginsIO,
   rewriterTcMPlugins, holeFitTcMPlugins, defaultingTcMPlugins, solverTcMPlugins,
-  typeEvalTcMPlugins, getTypeEvalPlugins,
+  getTypeEvalPlugins, mkTypeEvalCtx,
 
   -- * Arrow scopes
   newArrowScope, escapeArrowScope,
@@ -250,6 +250,8 @@ import GHC.Types.Name.Reader
 import GHC.Types.Name
 import GHC.Types.SafeHaskell
 import GHC.Types.Id
+import GHC.Types.Id.Info (totalityInfo)
+import GHC.Types.TyThing (TyThing(AnId))
 import GHC.Types.TypeEnv
 import GHC.Types.Var ( EvVar, isNonCoVarId, varType )
 import GHC.Types.Var.Env
@@ -263,7 +265,7 @@ import GHC.Types.Unique.DFM
 import GHC.Types.Unique.Supply
 import GHC.Types.Unique (uniqueTag)
 import GHC.Types.Annotations
-import GHC.Types.Basic( TypeOrKind(..) )
+import GHC.Types.Basic( TypeOrKind(..), IntWithInf )
 import GHC.Types.CostCentre.State
 import GHC.Types.SourceFile
 
@@ -973,7 +975,7 @@ initTcMPlugins hsc_env = mask $ \ restore -> do
     restore (start_holefit_plugins hsc_env)
       `onException` liftIO (runPluginShutdowns (tc_shutdowns ++ dflt_shutdowns))
   (te_plugins, te_stops) <-
-    restore (start_type_eval_plugins hsc_env)
+    start_type_eval_plugins hsc_env
       `onException`
         (sequence_ hf_stops `finally` liftIO (runPluginShutdowns (tc_shutdowns ++ dflt_shutdowns)))
   let runs =
@@ -989,12 +991,12 @@ initTcMPlugins hsc_env = mask $ \ restore -> do
            { tcpt_tc_plugins         = tc_post_tcs
            , tcpt_defaulting_plugins = dflt_post_tcs
            , tcpt_hole_fit_plugins   = hf_stops
-           , tcpt_type_eval_plugins  = te_stops
            }
       shutdowns =
         TcMPluginsShutdown
           { tcps_tc_plugins         = tc_shutdowns
           , tcps_defaulting_plugins = dflt_shutdowns
+          , tcps_type_eval_plugins  = te_stops
           }
   set_TcMPlugins_initialised $
     RunningTcMPlugins runs post_tcs shutdowns
@@ -1066,15 +1068,15 @@ start_holefit_plugins hsc_env =
       ref <- init
       return (plugin ref, stop ref)
 
-start_type_eval_plugins :: HscEnv -> TcM ([TypeEvalStep], [TcM ()])
+start_type_eval_plugins :: HscEnv -> TcM ([TypeEvalStep], [IO ()])
 start_type_eval_plugins hsc_env =
   case catMaybes $ mapPlugins (hsc_plugins hsc_env) typeEvalPlugin of
     []      -> return ([], [])
     plugins ->
-      startPluginsWithCleanup sequence_ start_plugin plugins
+      startPluginsWithCleanup (liftIO . runPluginShutdowns) start_plugin plugins
   where
     start_plugin (TypeEvalPlugin init_fn step_fn stop_fn) = do
-      s <- init_fn
+      s <- liftIO (init_fn hsc_env)
       return (step_fn s, stop_fn s)
 
 -- | Run the "post-tc" actions of all 'TcM' plugins, at the end of typechecking.
@@ -1091,11 +1093,10 @@ tcMPluginsPostTc = do
       (RunningTcMPlugins { rtcmp_post_tc = post_tcs }) ->
         do_post_tcs post_tcs
   where
-    do_post_tcs (TcMPluginsPostTc tcs defs hfs tes) = do
+    do_post_tcs (TcMPluginsPostTc tcs defs hfs) = do
       traverse_ runTcPluginM tcs
       traverse_ runTcPluginM defs
       sequence_ hfs
-      sequence_ tes
 
 -- | Runs both the "post-tc" and "shutdown" actions of all 'TcM' plugins.
 stopTcMPluginsTcM :: TcM ()
@@ -1104,18 +1105,15 @@ stopTcMPluginsTcM =
 
 -- | Runs the "shutdown" actions of all 'TcM' plugins.
 shutdownTcMPluginsTcM :: TcM ()
-shutdownTcMPluginsTcM = mask_ $ do
-  tcg_env <- getGblEnv
-  tcm_plugins_ref <- tcg_plugins <$> getGblEnv
-  tcm_plugins <- readTcRef tcm_plugins_ref
-  liftIO $ shutdownTcMPlugins tcm_plugins
-  writeTcRef (tcg_plugins tcg_env) TcMPluginsStopped
+shutdownTcMPluginsTcM = do
+  ref <- tcg_plugins <$> getGblEnv
+  liftIO (shutdownTcMPluginsIO ref)
 
 shutdownTcMPluginsIO :: TcRef TcMPluginsState -> IO ()
 shutdownTcMPluginsIO plugins_ref = mask_ $ do
-  tcm_plugins <- readTcRef plugins_ref
+  -- The pipeline can retry cleanup if a shutdown action throws.
+  tcm_plugins <- atomicModifyIORef' plugins_ref (\s -> (TcMPluginsStopped, s))
   shutdownTcMPlugins tcm_plugins
-  writeIORef plugins_ref TcMPluginsStopped
 
 -- | Shutdown all 'TcM' plugins.
 --
@@ -1128,8 +1126,8 @@ shutdownTcMPlugins = \case
     (RunningTcMPlugins { rtcmp_shutdown = stops }) ->
       do_stop stops
   where
-    do_stop (TcMPluginsShutdown tcs defs) =
-      runPluginShutdowns (tcs ++ defs)
+    do_stop (TcMPluginsShutdown tcs defs tes) =
+      runPluginShutdowns (tcs ++ defs ++ tes)
 
 solverTcMPlugins :: HasDebugCallStack => TcMPluginsState -> [TcPluginSolver]
 solverTcMPlugins =
@@ -1147,10 +1145,6 @@ holeFitTcMPlugins :: HasDebugCallStack => TcMPluginsState -> [HoleFitPlugin]
 holeFitTcMPlugins =
   tcmp_hole_fits . tcMPluginsRunActions . runningTcMPlugins
 
-typeEvalTcMPlugins :: HasDebugCallStack => TcMPluginsState -> [TypeEvalStep]
-typeEvalTcMPlugins =
-  tcmp_type_eval . tcMPluginsRunActions . runningTcMPlugins
-
 -- | Return the running 'typeEvalPlugin' steps for the current module, or @[]@
 -- when none are active.
 getTypeEvalPlugins :: TcM [TypeEvalStep]
@@ -1160,6 +1154,22 @@ getTypeEvalPlugins = do
   return $ case tcm_plugins of
     TcMPluginsRunning running -> tcmp_type_eval (tcMPluginsRunActions running)
     _                         -> []
+
+-- | Look up totality metadata in the current lexical scope, module, or
+-- previously loaded interfaces. The callback has no typechecker action.
+mkTypeEvalCtx :: VarSet -> Kind -> IntWithInf -> TcM TypeEvalCtx
+mkTypeEvalCtx scope kind fuel = do
+  hsc_env <- getTopEnv
+  ty_env <- tcg_type_env <$> getGblEnv
+  let lookup_totality name
+        | Just v <- lookupVarSetByName scope name, isNonCoVarId v =
+            pure (Just (totalityInfo (idInfo v)))
+        | Just thing <- lookupTypeEnv ty_env name = pure (verdict thing)
+        | isExternalName name = (>>= verdict) <$> lookupType hsc_env name
+        | otherwise = pure Nothing
+      verdict (AnId v) = Just (totalityInfo (idInfo v))
+      verdict _        = Nothing
+  pure (TypeEvalCtx hsc_env kind scope fuel lookup_totality)
 
 {-
 ************************************************************************

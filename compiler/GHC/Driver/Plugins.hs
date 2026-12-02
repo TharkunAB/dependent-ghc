@@ -55,8 +55,8 @@ module GHC.Driver.Plugins (
       -- typechecker.
     , TcPlugin
       -- ** Open type-evaluation plugins
-      -- | Type-evaluation plugins supply soundness-checked fallback reduction
-      -- rules when open type-level evaluation gets stuck.
+      -- | Type-evaluation plugins supply nominal evidence for a stuck
+      -- type-family application.
     , TypeEvalPlugin(..), TypeEvalCtx(..), TypeEvalResult(..), TypeEvalStep
     , TypeEvalPluginHook
       -- ** Source plugins
@@ -174,8 +174,8 @@ data Plugin = Plugin {
     -- ^ An optional typechecker plugin, which may modify the
     -- behaviour of the constraint solver.
   , typeEvalPlugin :: TypeEvalPluginHook
-    -- ^ An optional open type-evaluation plugin, invoked when
-    -- 'GHC.Tc.Gen.OpenTypeEval.observeOpenType' encounters a stuck call.
+    -- ^ An optional fallback for a stuck, saturated type-family application.
+    -- See Note [Type-evaluation plugins] in GHC.Tc.Gen.OpenTypeEval.
   , defaultingPlugin :: DefaultingPlugin
     -- ^ An optional defaulting plugin, which may specify the
     -- additional type-defaulting rules.

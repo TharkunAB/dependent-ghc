@@ -23,7 +23,7 @@ module GHC.Core.Lint (
     ScopedSelectorApp, checkScopedSelectorApp, eqScopedSelectorApp,
     substScopedSelectorApp, scopedSelectorResultKind,
     lintAxioms,
-    lintTcCoercion, lintCoercion_InScope,
+    lintTcCoercion, lintCoercion_InScope, validateTypeEvalPluginRewrite,
 
     -- ** Debug output
     EndPassConfig (..),
@@ -109,6 +109,7 @@ import GHC.Base (oneShot)
 import GHC.Data.Unboxed
 
 import Control.Monad
+import Data.Char (isSpace)
 import Data.Foldable      ( for_, toList )
 import Data.List.NonEmpty ( NonEmpty(..), groupWith, nonEmpty )
 import Data.Maybe
@@ -3375,6 +3376,23 @@ lintCoercion co@(UnivCo { uco_role = r, uco_prov = prov
        ; lintType ty2
        ; let tk1 = typeKind ty1
              tk2 = typeKind ty2
+             compiler_only = failWithL $
+               text "Compiler-only provenance in type-evaluation plugin evidence:" <+> ppr prov
+       ; plugin_result <- isTypeEvalPluginResult
+       ; when plugin_result $ case prov of
+           PhantomProv -> lintL (tk1 `eqType` tk2)
+             (text "Mixed-kind phantom coercion in type-evaluation plugin evidence")
+           ProofIrrelProv -> do
+             case (ty1, ty2) of
+               (CoercionTy {}, CoercionTy {}) -> return ()
+               _ -> failWithL (text "Proof irrelevance requires two coercions")
+             lintL (r /= Phantom && tk1 `eqType` tk2)
+               (text "Proof irrelevance requires homogeneous coercions at nominal or representational role")
+           PluginProv name -> lintL (not (all isSpace name))
+             (text "Unnamed type-evaluation plugin evidence")
+           SubMultProv   -> compiler_only
+           CanonicalProv -> compiler_only
+           ZappedProv    -> compiler_only
 
          -- Runtime representations are not settled until after constraint solving,
          -- so skip those checks when dealing with a 'TcCoercion'.
@@ -3640,14 +3658,77 @@ lintCoercion_InScope cfg in_scope co
 -- Precondition: the coercion is zonked.
 lintTcCoercion :: LintConfig -> Coercion -> WarnsAndErrs
 lintTcCoercion cfg co
-  = lintCoercion_InScope cfg' in_scope co
+  = lintCoercion_InScope (tcCoercionLintConfig cfg) in_scope co
   where
     -- We don't have an InScopeSet to provide, so treat the free variables of
     -- the coercion as being in scope.
     in_scope = mkInScopeSet (tyCoVarsOfCo co)
-    cfg'     = cfg { l_flags = (l_flags cfg) { lf_tc_coercion       = True
-                                             , lf_check_fixed_rep   = False
-                                             , lf_report_unsat_syns = False } }
+
+-- | Set the lint flags for coercions still in the typechecker.
+tcCoercionLintConfig :: LintConfig -> LintConfig
+tcCoercionLintConfig cfg =
+  cfg { l_flags = (l_flags cfg) { lf_tc_coercion      = True
+                               , lf_check_fixed_rep   = False
+                               , lf_report_unsat_syns = False } }
+
+-- | Check zonked evidence for a type-evaluation plugin result. The caller
+-- supplies the original operand and the compiler's lexical scope.
+-- See Note [Validating type-evaluation plugin evidence].
+validateTypeEvalPluginRewrite
+  :: LintConfig -> InScopeSet -> Type -> Coercion -> Type -> Either SDoc ()
+validateTypeEvalPluginRewrite cfg in_scope lhs co rhs
+  | not (isEmptyCoHoleSet (coHolesOfCo co) && isEmptyCoHoleSet (coHolesOfType rhs))
+  = Left (text "Unfilled coercion hole in type-evaluation plugin evidence")
+  | not (isEmptyBag errs)
+  = Left (vcat (bagToList errs))
+  | coercionRole co /= Nominal
+  = Left (text "Type-evaluation plugin evidence must have nominal role")
+  | not (typeKind lhs `eqType` typeKind rhs)
+  = Left (text "Type-evaluation plugin rewrite changes kind")
+  | isReflCo co, not (lhs `eqType` rhs)
+  = Left (text "Reflexive evidence for unequal type-evaluation endpoints")
+  | Pair co_lhs co_rhs <- coercionKind co
+  , not (co_lhs `eqType` lhs && co_rhs `eqType` rhs)
+  = Left (text "Type-evaluation plugin evidence has incorrect endpoints")
+  | otherwise
+  = Right ()
+  where
+    vars = nonDetEltsUniqSet (getInScopeVars in_scope)
+    cfg' = tcCoercionLintConfig (cfg { l_vars = vars
+                                    , l_flags = (l_flags cfg) { lf_check_linearity = True } })
+    (_, errs) = initL cfg' $ with_plugin_result $
+      withScopedDictionaryLint (hasScopedDictionaryExpr (Coercion co)
+                                  || hasScopedDictionaryExpr (Type rhs)) $
+      addLoc (InCo co) $ do
+        lintCoercion co
+        lintType rhs
+    with_plugin_result check = LintM $ \ env acc ->
+      unLintM check (env { le_type_eval_plugin_result = True }) acc
+    -- nonDet is fine: 'initL' only builds a 'VarEnv' from these.
+
+{- Note [Validating type-evaluation plugin evidence]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The caller supplies the variables in scope at the original redex. Use
+that scope to lint the returned type and coercion. In particular,
+'lintTcCoercion' takes its scope from the coercion itself and cannot
+check for variables that escape the redex.
+Coercion holes have no lexical binding site. This hook cannot track a
+solver dependency on a hole. Reject any unfilled hole in the result.
+The hook requires the proof derivation, or a named plugin assertion.
+Reject compiler-only SubMultProv, CanonicalProv and ZappedProv in the
+result, since their derivations are unavailable. A heterogeneous
+PhantomProv or ProofIrrelProv also needs a kind coercion that UnivCo does
+not retain. Require equal operand kinds for both. ProofIrrelProv must
+relate two CoercionTy operands at nominal or representational role.
+
+Check the proof structure before computing its endpoints. The reduction
+requires nominal evidence from the original redex to the returned type
+at the same kind. A proof with PluginProv records an assertion trusted
+from the plugin. Require its name. Lint checks the assertion's
+structure, scope and kinds.
+Ordinary lint rules rely on the compiler's type constructors and axioms.
+Lint checks their use, including roles and axiom branch applicability.
+-}
 
 {-
 Note [Conflict checking for axiom applications]
@@ -3916,6 +3997,8 @@ type LintLevel = Int
 -- See Note [GHC Formalism]
 data LintEnv
   = LE { le_scoped_dictionaries :: !Bool
+       , le_type_eval_plugin_result :: !Bool
+           -- ^ Check the evidence contract of a type-evaluation plugin.
        , le_flags    :: !LintFlags      -- Linting the result of this pass
        , le_loc      :: [LintLocInfo]   -- Locations
        , le_level    :: !LintLevel
@@ -4291,6 +4374,7 @@ initL cfg m
     vars = l_vars cfg
     init_level = 0
     env = LE { le_scoped_dictionaries = False
+             , le_type_eval_plugin_result = False
              , le_flags    = l_flags cfg
              , le_level    = init_level
              , le_vars     = mkVarEnv [ (v,(v, init_level)) | v <- vars ]
@@ -4336,6 +4420,11 @@ allowDeadOccs =
 
 getLintFlags :: LintM LintFlags
 getLintFlags = LintM $ \ env errs -> fromBoxedLResult (Just (le_flags env), errs)
+
+-- | Check whether Lint is validating a type-evaluation plugin result.
+isTypeEvalPluginResult :: LintM Bool
+isTypeEvalPluginResult =
+  LintM $ \ env errs -> fromBoxedLResult (Just (le_type_eval_plugin_result env), errs)
 
 updLintFlags :: (LintFlags -> LintFlags) -> LintM a -> LintM a
 updLintFlags upd_flags thing_inside
