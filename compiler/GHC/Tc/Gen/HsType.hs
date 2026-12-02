@@ -125,6 +125,7 @@ import GHC.Tc.Gen.SourceTable (recordUnfoldedSourceUses, sourceTableFamilyUse, s
                               sourceCaseKindUse, sourceTableOccurrence, sourceTableReferenceUse, indexedProjectionSource, isSourceConstructorCase, monomorphicEnumCaseArity, sourceCaseVisibleArity, sourceTableOwner, sourcePairBuilderField,
                               isFinalCoreIdentity, isFinalCoreReverseWrapper, isFinalStructuralSource,
                               isLargeElimResultKind, toKindMatchableArrows,
+                              SourceMethodPlan(..), lookupSourceClassMethod,
                               lookupSourceUnaryMethod, lookupSourceBinaryMethod, sourceMapSelector, lookupSourceContainerMethod,
                               lookupSourceGroundDFun, lookupSourceCheckedMapMethod,
                               recordSourceMethodUse, recordSourceProofAliasUse,
@@ -4510,6 +4511,12 @@ tcTermAppInType mode rn_ty exp_kind
                           || isJust (isClassOpId_maybe fun))
                      then stage3_closed_or_uninterp is_local rdr name fun args
                      else stage4_uninterp fun (unsupported name)
+              | not (null exp_ty_args), [arg] <- args
+              , ordinary_call, Just cls <- isClassOpId_maybe fun
+              -> do mb_plan <- checkedExplicitClassMethod cls fun exp_ty_args arg
+                    case mb_plan of
+                      Just check -> check
+                      Nothing    -> stage4_uninterp fun (unsupported name)
               | null exp_ty_args, not (null args)
               , ordinary_call || ((is_local || isQual rdr) && ready_partial_call && lengthIs args 1)
               , not is_local || isJust (lookupNameEnv (tcg_local_open_defs env) name) || isJust (isClassOpId_maybe fun)
@@ -4844,18 +4851,41 @@ tcTermAppInType mode rn_ty exp_kind
                actual <- zonkTcTypeIfNeeded domain
                fmap (checkTableMethod fun) <$> lookupSourceBinaryMethod fun actual
              Nothing -> pure Nothing
+    checkedExplicitClassMethod cls fun exp_ty_args arg = do
+      mb_dom <- case retainedDomain arg of
+        Just domain -> pure (Just domain)
+        Nothing -> tryTcDiscardingErrs (pure Nothing) (Just . snd <$> tc_infer_lhs_type mode arg)
+      case mb_dom of
+        Just domain -> do
+          actual <- zonkTcTypeIfNeeded domain
+          mb_insts <- tcScopedClassInstArgs mode cls fun exp_ty_args actual
+          case mb_insts of
+            Right insts -> fmap (checkMethodPlan fun [HsValArg noExtField arg]) <$> lookupSourceClassMethod fun insts
+            Left _ -> pure Nothing
+        Nothing -> pure Nothing
+
     checkedClassMethod fun [arg]
-      | Just _ <- isClassOpId_maybe fun
+      | Just cls <- isClassOpId_maybe fun
       , Just domain <- retainedDomain arg
       = do actual <- zonkTcTypeIfNeeded domain
-           fmap (checkTableMethod fun) <$> lookupSourceUnaryMethod fun actual
-      | Just _ <- isClassOpId_maybe fun
+           mb_plan <- if lengthIs (classTyVars cls) 1
+             then lookupSourceClassMethod fun [actual]
+             else pure Nothing
+           case mb_plan of
+             Just plan -> pure (Just (checkMethodPlan fun hs_args plan))
+             Nothing   -> fmap (checkTableMethod fun) <$> lookupSourceUnaryMethod fun actual
+      | Just cls <- isClassOpId_maybe fun
       , open_mapping_operand arg || isClosedConTypeOperand arg
       = do mb_dom <- tryTcDiscardingErrs (pure Nothing) (Just . snd <$> tc_infer_lhs_type mode arg)
            case mb_dom of
              Just domain -> do
                actual <- zonkTcTypeIfNeeded domain
-               fmap (checkTableMethod fun) <$> lookupSourceUnaryMethod fun actual
+               mb_plan <- if lengthIs (classTyVars cls) 1
+                 then lookupSourceClassMethod fun [actual]
+                 else pure Nothing
+               case mb_plan of
+                 Just plan -> pure (Just (checkMethodPlan fun hs_args plan))
+                 Nothing   -> fmap (checkTableMethod fun) <$> lookupSourceUnaryMethod fun actual
              Nothing -> pure Nothing
     checkedClassMethod _ _ = pure Nothing
 
@@ -4870,19 +4900,26 @@ tcTermAppInType mode rn_ty exp_kind
     open_mapping_operand = isOpenTypeOperandWith (\(WithUserRdr _ n) -> indexed_variable n)
                                                  (\(WithUserRdr _ n) -> isDataConName n)
 
+    checkMethodPlan fun val_hs_args plan = do
+      mapM_ (\(df, s, w) -> recordSourceMethodUse df s w) (smp_uses plan)
+      checkSourceMethodSelection mode (smp_expected plan) (smp_predicate plan) (idName fun)
+      let head_ty = mkTyConApp (smp_table plan) (smp_prefix plan)
+      (ty, kind) <- tcInferTyApps mode hs_fun_ty head_ty val_hs_args
+      checkExpKind mode rn_ty ty kind exp_kind
+
     checkTableMethod fun selected@(dfun, _, _) =
       checkInstantiatedMethod fun (varType dfun) selected
 
     checkInstantiatedMethod fun predicate (dfun, target, table) = do
       recordSourceMethodUse dfun fun target
-      checkSourceMethodSelection mode dfun predicate (idName fun)
+      checkSourceMethodSelection mode (mkExpectedSourceDFun dfun) predicate (idName fun)
       (ty, kind) <- tcInferTyApps mode hs_fun_ty (mkTyConTy table) hs_args
       checkExpKind mode rn_ty ty kind exp_kind
 
     checkOpenMethod fun left receiver dfun = do
       let name = idName fun
       local <- tcOpenTypeContext mode name
-      checkSourceMethodSelection mode dfun (varType dfun) name
+      checkSourceMethodSelection mode (mkExpectedSourceDFun dfun) (varType dfun) name
       worker <- readOpenMethodWorker dfun fun >>= either (reportOpenTypeFailure name) pure
       recordSourceMethodUse dfun fun worker
       (callback, _) <- tc_infer_lhs_type mode left
@@ -5021,9 +5058,9 @@ four deterministic stages without speculative backtracking:
 sourceMethodContext :: TcTyMode -> [PredType] -> TcTyMode
 sourceMethodContext mode theta = mode { mode_source_givens = theta ++ mode_source_givens mode }
 
--- | Require the ordinary solver to select the exact compiled dictionary.
+-- | Require the ordinary solver to select the exact compiled dictionary tree.
 -- See Note [Select the dictionary for a promoted method] in GHC.Tc.Gen.SourceTable.
-checkSourceMethodSelection :: TcTyMode -> Id -> PredType -> Name -> TcM ()
+checkSourceMethodSelection :: TcTyMode -> ExpectedSourceDFun -> PredType -> Name -> TcM ()
 checkSourceMethodSelection mode dfun predicate selector = do
   lexical <- getLexicalGivens
   written <- newEvVars (mode_source_givens mode)

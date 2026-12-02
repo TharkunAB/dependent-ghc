@@ -1161,7 +1161,7 @@ emitDelayedErrorTcS err = mkTcS $ \env ->
       | otherwise = bag `snocBag` e
     add_err e bag = bag `snocBag` e
 
-    same_source_method ev dfun (DE_SourceMethod ev' dfun' _ _) = ev == ev' && dfun == dfun'
+    same_source_method ev dfun (DE_SourceMethod ev' dfun' _ _) = ev == ev' && eqExpectedSourceDFun dfun dfun'
     same_source_method _ _ _ = False
 
     same_source_super ev super_given (DE_SourceSuper ev' super_given' _ _)

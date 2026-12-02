@@ -54,7 +54,7 @@ import GHC.Tc.Utils.TcMType
 import GHC.Tc.Types.Evidence
 import GHC.Tc.Types.Constraint (WantedConstraints(wc_simple, wc_impl), emptyWC, andWC, isEmptyWC, CtEvidence(CtWanted), TcEvDest(EvVarDest),
                                 ctPred, ctEvLoc, ctEvEvId, mkGivens, mkWantedCt,
-                                mkNonCanonical, DelayedError(DE_SourceMethod), Implication(..))
+                                mkNonCanonical, DelayedError(DE_SourceMethod), mkExpectedSourceDFun, Implication(..))
 import GHC.Tc.Types.CtLoc ( CtLoc, ctLocEnv, ctLocLevel, mkGivenLoc )
 import GHC.Tc.Types.ErrCtxt ( FunAppCtxtFunArg(..), ReportRedundantConstraints(NoRRC) )
 import GHC.Tc.Types.LclEnv ( getLclEnvBinderStack, getLclEnvDotLetRhss, getLclEnvTypeEnv )
@@ -6229,7 +6229,7 @@ wantRetainedMethod sel dfun = do
   let name = getName sel
   ev <- newWanted (RetainedMethodOrigin name) Nothing (varType dfun)
   emitSimple (mkNonCanonical ev)
-  emitDelayedErrors (unitBag (DE_SourceMethod (ctEvEvId ev) dfun name (ctEvLoc ev)))
+  emitDelayedErrors (unitBag (DE_SourceMethod (ctEvEvId ev) (mkExpectedSourceDFun dfun) name (ctEvLoc ev)))
 
 -- | Elaborate a nonnegative literal at a known retained domain in one pass.
 -- See Note [Retained integral literals].

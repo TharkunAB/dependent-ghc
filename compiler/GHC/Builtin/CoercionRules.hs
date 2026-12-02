@@ -125,7 +125,8 @@ proveClassAppMethod lhs rhs
 validClassAppMethodStep :: Type -> Type -> Bool
 validClassAppMethodStep lhs rhs
   | ClassAppTy sel insts (TermVarTy dict) op kind <- lhs
-  , TyConApp table [op'] <- rhs
+  , TyConApp table args <- rhs
+  , Just (prefix_args, op') <- snocView args
   , op `eqType` op'
   , all (\t -> noFreeVarsOfType t && isFamFreeTy t) insts
   , Just (predicate, domain, result_kind) <- nativeClassSelectorTys sel insts
@@ -139,12 +140,21 @@ validClassAppMethodStep lhs rhs
       _                        -> False
   , isJust (sourceTableTermOcc (nameOccName (tyConName table)))
   , isJust (isClosedSynFamilyTyConWithAxiom_maybe table)
-  , [bndr] <- tyConBinders table
-  , tyVarKind (binderVar bndr) `eqType` domain
-  , tyConResKind table `eqType` result_kind
+  , length args == tyConArity table
+  , all validMethodPrefixArg prefix_args
+  , Just (_, op_bndr, _) <- splitPiTy_maybe (piResultTys (tyConKind table) prefix_args)
+  , piTyBinderType op_bndr `eqType` domain
   , typeKind rhs `eqType` result_kind
   = True
   | otherwise = False
+  where
+    validMethodPrefixArg arg
+      | TyConApp cb_tc cb_args <- arg
+      , isJust (sourceTableTermOcc (nameOccName (tyConName cb_tc)))
+      , isJust (isClosedSynFamilyTyConWithAxiom_maybe cb_tc)
+      , isPartialTypeFunction cb_tc cb_args
+      = all validMethodPrefixArg cb_args
+      | otherwise = noFreeVarsOfType arg && isFamFreeTy arg
 
 -- | Built-in nominal step equating a direct Wanted dictionary 'ClassAppTy'
 -- with its unique superclass-bearing lexical Given dictionary.

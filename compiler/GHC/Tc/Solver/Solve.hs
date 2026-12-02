@@ -33,14 +33,14 @@ import qualified GHC.Tc.Zonk.TcType   as TcM
 
 import GHC.Builtin.WiredIn.Types ( unmatchableDataConTy )
 import GHC.Core ( Expr(Type, Var), collectArgs )
-import GHC.Core.Type ( splitForAllForAllTyBinders, substTyWith )
+import GHC.Core.Type ( substTyWith )
 import GHC.Core.Predicate
 import GHC.Core.Reduction
 import GHC.Core.Coercion
 import GHC.Core.TyCo.FVs ( addUnivCoDep, emptyUnivCoDeps, univCoDepsHoles )
 import GHC.Core.Class( classHasSCs )
 
-import GHC.Types.Id( idType, isDFunId )
+import GHC.Types.Id( idType, isDFunId, splitSourceDFunTy )
 import GHC.Types.Var( DFunId, EvVar, ForAllTyFlag(Invisible), VarBndr(..), isTyVar, tyVarKind )
 import GHC.Types.Var.Env
 import GHC.Types.Var.Set
@@ -902,43 +902,55 @@ must reject them even with deferred type errors: the provisional source
 equations have already been used in the result type.
 -}
 
--- | Check the actual solved dictionary without performing instance search.
+-- | Check the actual solved dictionary tree without performing instance search.
 -- See Note [Checked source method evidence].
-sourceMethodEvidenceMatches :: [EvBindsMap] -> EvVar -> DFunId -> TcS Bool
+sourceMethodEvidenceMatches :: [EvBindsMap] -> EvVar -> ExpectedSourceDFun -> TcS Bool
 sourceMethodEvidenceMatches bindings dictionary expected
   = do { dictionary <- zonk_id dictionary
-       ; expected <- zonk_id expected
-       ; if isDFunId expected && isClassPred (idType dictionary)
+       ; if isClassPred (idType dictionary)
             && all rigid (tyCoVarsOfTypeList (idType dictionary))
-         then go emptyVarSet (idType dictionary) expected dictionary
+         then go_var emptyVarSet (idType dictionary) expected dictionary
          else return False }
   where
     zonk_id var = wrapTcS (TcM.liftZonkM (TcM.zonkId var))
     rigid tv = isTyVar tv && isSkolemTyVar tv && not (isRuntimeUnkSkol tv)
-    go seen predicate expected current
+
+    go_var seen predicate expected_tree current
       | current `elemVarSet` seen = return False
       | Just EvBind { eb_info = EvBindWanted {}, eb_rhs = EvExpr rhs }
           <- asum [lookupEvBind scope current | scope <- bindings]
-      , (Var next, args) <- collectArgs rhs
+      = go_expr (extendVarSet seen current) predicate expected_tree rhs
+      | otherwise = return False
+
+    go_expr seen predicate expected_tree@(ExpectedSourceDFun exp_dfun exp_subs) rhs
+      | (Var next, args) <- collectArgs rhs
       = do { next <- zonk_id next
+           ; exp_dfun' <- zonk_id exp_dfun
            ; if isDFunId next then
-               if next == expected then matches predicate next args else return False
+               if next == exp_dfun'
+                 then matches seen predicate next args exp_subs
+                 else return False
              else if null args && idType next `tcEqType` predicate
-               then go (extendVarSet seen current) predicate expected next
+               then go_var seen predicate expected_tree next
                else return False }
       | otherwise = return False
 
-    matches predicate dfun args
-      | (binders, body) <- splitForAllForAllTyBinders (idType dfun)
-      , Just variables <- traverse erasedBinder binders
-      , Just types <- traverse (\case Type ty -> Just ty; _ -> Nothing) args
-      , equalLength variables types, isClassPred body
+    matches seen predicate dfun args exp_subs
+      | Just (tvs, theta, cls, head_args) <- splitSourceDFunTy (idType dfun)
+      , equalLength theta exp_subs
+      , (raw_tys, dict_args) <- splitAt (length tvs) args
+      , Just types <- traverse (\case Type ty -> Just ty; _ -> Nothing) raw_tys
+      , equalLength tvs types
+      , equalLength theta dict_args
       = do { actual <- wrapTcS (TcM.liftZonkM (TcM.zonkTcTypes types))
-           ; return (substTyWith variables actual body `tcEqType` predicate) }
+           ; let head_pred = substTyWith tvs actual (mkClassPred cls head_args)
+                 sub_preds = map (substTyWith tvs actual) theta
+           ; if not (head_pred `tcEqType` predicate)
+               then return False
+               else and <$> sequence
+                      [ go_expr seen sub_pred sub_exp dict_arg
+                      | (sub_pred, dict_arg, sub_exp) <- zip3 sub_preds dict_args exp_subs ] }
       | otherwise = return False
-    erasedBinder (ma, Bndr v (Invisible _))
-      | isTyVar v, ma `tcEqType` unmatchableDataConTy = Just v
-    erasedBinder _ = Nothing
 
 {- Note [Delete dead Given evidence bindings]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

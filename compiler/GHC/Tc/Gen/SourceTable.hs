@@ -25,6 +25,7 @@ module GHC.Tc.Gen.SourceTable
   , visibleSourceMethodRules, unloadedSourceRuleHeads, hasSourceMethodRule, hasSourceMethodRuleAt
   , sourceEquationDatatypes, publicCaseType, ordinaryImport
   , sourceBinarySelector, sourceMapSelector, lookupSourceUnaryMethod, lookupSourceBinaryMethod, lookupSourceContainerMethod
+  , SourceMethodPlan(..), lookupSourceClassMethod, lookupSourceDFunTree
   , lookupSourceGroundDFun, lookupSourceCheckedMapMethod, publishListFoldMethods, publishListFoldMethodsWith
   , keepCheckedMapWorkers, publishCheckedMapMethods, publishCheckedMapMethodsWith, addSourceMethods, certifyLocalInstanceMethods, sourceRuleOwnersAt
   , recordSourceMethodUse, recordSourceLiteralUse, sourceLiteralWorkers
@@ -116,8 +117,9 @@ import GHC.Tc.Instance.Family (tcGetFamInstEnvs)
 import GHC.Tc.TyCl.Build (newImplicitBinder)
 import GHC.Tc.Types (SourceCheckState(..), SourceRuleUses(..), TcGblEnv(..), tcVisibleOrphanMods)
 import GHC.Tc.Types.BasicTypes (TcBinder(TcIdBndr, TcIdBndr_ExpType), TcTyThing(ATcId, ATcTyCon, tct_id))
+import GHC.Tc.Types.Constraint (ExpectedSourceDFun(..))
 import GHC.Tc.Types.ErrCtxt (FunAppCtxtFunArg(..), HsCtxt(..))
-import GHC.Tc.Types.Evidence ((<.>), EvBind(..), EvBindsState(..), EvTerm(..), HsWrapper(..), TcEvBinds(..), collectHsWrapBinders, evBindMapBinds, mkWpEvApps, mkWpTyApps)
+import GHC.Tc.Types.Evidence ((<.>), EvBind(..), EvBindsState(..), EvTerm(..), HsWrapper(..), TcEvBinds(..), collectHsWrapBinders, evBindMapBinds, mkWpEvApps, mkWpEvLams, mkWpTyApps, mkWpTyLams)
 import GHC.Tc.Types.LclEnv (getLclEnvBinderStack, getLclEnvErrCtxt, getLclEnvTypeEnv)
 import GHC.Tc.Utils.Env (tcGetInstEnvs, tcLookupId, tcLookupIdMaybe)
 import GHC.Tc.Utils.Instantiate (freshenTyVarBndrs)
@@ -137,7 +139,7 @@ import GHC.Types.Id
   , idUnfolding, isClassOpId_maybe, isDataConId_maybe, isDataConWorkId_maybe, isFCallId, isJoinId, isPrimOpId_maybe
   , mkLocalId, mkSysLocal, mkSysLocalM, mkVanillaGlobal, realIdUnfolding, setIdExported, setIdInfo, setIdType, setSourceMethodIds
   , sourceLiteralCons_maybe, sourceMethodAliases, sourceMethodDFunClass, sourceMethodTarget_maybe, sourceTableId_maybe
-  , uninterpTableId_maybe )
+  , splitSourceDFunTy, uninterpTableId_maybe )
 import GHC.Types.Id.Info (IdDetails(CheckedClosureSourceTableId, DFunId, SourceTableId, UninterpTableId, VanillaId, WithheldBodyId), SourceDFun(..), setSourceProofRuleInfo)
 import GHC.Types.Id.Make (mkDictSelRhs)
 import GHC.Types.InlinePragma (ActivationX(ActiveAfter, ActiveBefore), PhaseNum, isDefaultInlinePragma, isNeverActive, isOpaquePragma)
@@ -285,17 +287,15 @@ hasImportedSourceCert v = isJust (sourceTableId_maybe v) || not (null (sourceMet
 isEligibleSourceDFun :: Id -> Bool
 isEligibleSourceDFun dfun
   | DFunId{} <- idDetails dfun
-  , Just cls <- sourceMethodDFunClass (varType dfun)
-  , let (binders, body) = splitForAllForAllTyBinders (varType dfun)
-  , Just (_, pred_args) <- getClassPredTys_maybe body =
-      any (eligible_method cls binders pred_args) (classMethods cls)
+  , Just (tvs, [], cls, pred_args) <- splitSourceDFunTy (varType dfun) =
+      any (eligible_method cls tvs pred_args) (classMethods cls)
   | otherwise = False
   where
     list_ty = mkTyConTy listTyCon
-    eligible_method cls binders pred_args sel
+    eligible_method cls tvs pred_args sel
       | sourceMapSelector sel = True
-      | null binders, [dom] <- pred_args, dom `eqType` list_ty, listFoldSelector cls sel = True
-      | null binders, all (\t -> noFreeVarsOfType t && isTyFamFree t) pred_args
+      | null tvs, [dom] <- pred_args, dom `eqType` list_ty, listFoldSelector cls sel = True
+      | null tvs, all (\t -> noFreeVarsOfType t && isTyFamFree t) pred_args
       , isJust (sourceBinarySelector sel) =
           any (isJust . ordinaryDataType) pred_args
       | otherwise = False
@@ -1910,6 +1910,115 @@ from the receiver or operand domain, verify apartness of all competing instances
 and hand the instantiated predicate back to `GHC.Tc.Gen.HsType` so lexical Givens
 and active `RULES` on the selector, `DFunId`, and worker are checked together.
 -}
+
+-- | Resolved plan for reducing a ground class-method application through
+-- certified source-table closed type families (including polymorphic,
+-- constrained, and multi-parameter instances).
+data SourceMethodPlan = SourceMethodPlan
+  { smp_expected   :: ExpectedSourceDFun
+  , smp_predicate  :: PredType
+  , smp_predicates :: [PredType]
+  , smp_uses       :: [(Id, Id, Id)]
+  , smp_table      :: TyCon
+  , smp_prefix     :: [Type]
+  }
+
+-- | Canonical method selector for a constraint in a certified constrained
+-- instance: the same method for the same class, or the unique method of a
+-- single-method class.
+canonicalSubMethod :: Class -> Id -> Class -> Maybe Id
+canonicalSubMethod parent_cls parent_sel sub_cls
+  | sub_cls == parent_cls     = Just parent_sel
+  | [m] <- classMethods sub_cls = Just m
+  | otherwise                 = Nothing
+
+-- | Recursively resolve a ground class-method application @sel \@pred_args@
+-- through certified source-table instances (monomorphic, polymorphic,
+-- constrained, or multi-parameter).
+lookupSourceClassMethod :: Id -> [Type] -> TcM (Maybe SourceMethodPlan)
+lookupSourceClassMethod = resolve_method 16
+  where
+    resolve_method :: Int -> Id -> [Type] -> TcM (Maybe SourceMethodPlan)
+    resolve_method depth selector pred_args
+      | depth <= 0 = pure Nothing
+      | Just cls <- isClassOpId_maybe selector
+      , equalLength pred_args (classTyVars cls)
+      , all (\t -> noFreeVarsOfType t && isTyFamFree t) pred_args = do
+          insts <- tcGetInstEnvs
+          env   <- getGblEnv
+          case lookupUniqueInstEnv insts cls pred_args of
+            Right (inst, inst_ty_args)
+              | not (isIncoherent inst) -> do
+                  mb_dfun <- lookupInstalledOrGlobalId env (idName (instanceDFunId inst))
+                  case mb_dfun of
+                    Just dfun
+                      | Just (dfun_tvs, dfun_theta, dfun_cls, dfun_head_args) <- splitSourceDFunTy (varType dfun)
+                      , dfun_cls == cls
+                      , equalLength dfun_tvs inst_ty_args
+                      , let predicate = mkClassPred cls pred_args
+                      , substTyWith dfun_tvs inst_ty_args (mkClassPred cls dfun_head_args) `eqType` predicate
+                      , Just target_name <- sourceMethodTarget_maybe dfun selector -> do
+                          mb_worker <- lookupInstalledOrGlobalId env target_name
+                          case mb_worker of
+                            Just worker
+                              | Just table <- sourceTableId_maybe worker -> do
+                                  let sub_preds = map (substTyWith dfun_tvs inst_ty_args) dfun_theta
+                                  mb_subs <- sequence <$> forM sub_preds (\sub_pred ->
+                                    case getClassPredTys_maybe sub_pred of
+                                      Just (sub_cls, sub_args)
+                                        | Just sub_sel <- canonicalSubMethod cls selector sub_cls ->
+                                            resolve_method (depth - 1) sub_sel sub_args
+                                      _ -> pure Nothing)
+                                  pure $ do
+                                    sub_plans <- mb_subs
+                                    let cb_tys = [ mkTyConApp (smp_table sp) (smp_prefix sp) | sp <- sub_plans ]
+                                        prefix = inst_ty_args ++ cb_tys
+                                    guard (tyConArity table > length prefix)
+                                    guard (piResultTys (tyConKind table) prefix `eqType` classMethodInstTy selector pred_args)
+                                    pure SourceMethodPlan
+                                      { smp_expected   = ExpectedSourceDFun dfun (map smp_expected sub_plans)
+                                      , smp_predicate  = predicate
+                                      , smp_predicates = predicate : concatMap smp_predicates sub_plans
+                                      , smp_uses       = (dfun, selector, worker) : concatMap smp_uses sub_plans
+                                      , smp_table      = table
+                                      , smp_prefix     = prefix }
+                            _ -> pure Nothing
+                    _ -> pure Nothing
+            _ -> pure Nothing
+      | otherwise = pure Nothing
+
+-- | Recursively resolve a ground class predicate to its expected 'DFunId' tree
+-- for 'DE_SourceMethod' verification (for example, a subclass dictionary whose
+-- superclass method was reduced).
+lookupSourceDFunTree :: Class -> [Type] -> TcM (Maybe ExpectedSourceDFun)
+lookupSourceDFunTree = resolve_dfun 16
+  where
+    resolve_dfun :: Int -> Class -> [Type] -> TcM (Maybe ExpectedSourceDFun)
+    resolve_dfun depth cls pred_args
+      | depth <= 0 = pure Nothing
+      | equalLength pred_args (classTyVars cls)
+      , all (\t -> noFreeVarsOfType t && isTyFamFree t) pred_args = do
+          insts <- tcGetInstEnvs
+          env   <- getGblEnv
+          case lookupUniqueInstEnv insts cls pred_args of
+            Right (inst, inst_ty_args)
+              | not (isIncoherent inst) -> do
+                  mb_dfun <- lookupInstalledOrGlobalId env (idName (instanceDFunId inst))
+                  case mb_dfun of
+                    Just dfun
+                      | Just (dfun_tvs, dfun_theta, dfun_cls, dfun_head_args) <- splitSourceDFunTy (varType dfun)
+                      , dfun_cls == cls
+                      , equalLength dfun_tvs inst_ty_args
+                      , substTyWith dfun_tvs inst_ty_args (mkClassPred cls dfun_head_args) `eqType` mkClassPred cls pred_args -> do
+                          let sub_preds = map (substTyWith dfun_tvs inst_ty_args) dfun_theta
+                          mb_subs <- sequence <$> forM sub_preds (\sub_pred ->
+                            case getClassPredTys_maybe sub_pred of
+                              Just (sub_cls, sub_args) -> resolve_dfun (depth - 1) sub_cls sub_args
+                              Nothing                  -> pure Nothing)
+                          pure (ExpectedSourceDFun dfun <$> mb_subs)
+                    _ -> pure Nothing
+            _ -> pure Nothing
+      | otherwise = pure Nothing
 
 sourceUnarySelectorWithTarget :: Id -> Maybe (Class, TyVar)
 sourceUnarySelectorWithTarget selector = do
@@ -6680,8 +6789,9 @@ isSimpleNominalTable owner table
       CastTy t _      -> validSelfCalls n_invis col_idx field_tvs t
       _               -> True
 
--- | Certify ground unary and binary instance method workers (including stock
--- @deriving Eq@ tag-based @==@ workers) from desugared local instance bindings.
+-- | Certify monomorphic, polymorphic, constrained, and multi-parameter local
+-- instance method workers (including stock @deriving Eq@ tag-based @==@
+-- workers) from desugared local instance bindings.
 certifyLocalInstanceMethods
   :: TcGblEnv -> [(Id, Core.CoreExpr)]
   -> TcM ([LHsBind GhcTc], [(Id, TyCon)], [(Id, [(Id, Id)])])
@@ -6696,41 +6806,78 @@ certifyLocalInstanceMethods env0 pairs
       let prepare = safeSimpleOptExpr (initSimpleOpts dflags)
           local_rules = sourceRuleOwners (tcg_rules env0)
           owners = mkNameEnv [(idName v, (v, rhs)) | (v, rhs) <- pairs]
+          installed_id env v = case lookupTypeEnv (tcg_type_env env) (idName v) of
+            Just (AnId cur) -> cur
+            _               -> v
           step env eq_tables acc_binds acc_tables acc_dfuns [] =
             pure (reverse acc_binds, reverse acc_tables, reverse acc_dfuns)
           step env eq_tables acc_binds acc_tables acc_dfuns pending = do
-            results <- forM pending $ \cand@(dfun, cls, inst_ty, slots) ->
+            results <- forM pending $ \cand@(dfun, cls, dfun_tvs, dfun_theta, pred_args, rhs_tvs, rhs_dicts, slots) ->
               if idName dfun `elemNameSet` local_rules
                 then pure (Left cand)
                 else do
                   slot_res <- fmap catMaybes $ forM slots $ \(sel, field) ->
-                    case stripTicksTopE isSourceBreakpoint field of
-                      Core.Var worker
+                    case Core.collectArgs (stripTicksTopE isSourceBreakpoint field) of
+                      (Core.Var worker, field_args)
                         | not (idName sel `elemNameSet` local_rules)
+                        , let (f_ty_args, f_dict_args) = splitAt (length rhs_tvs) field_args
+                        , Just f_tys <- coreTypeArgs f_ty_args
+                        , eqTypes f_tys (mkTyVarTys rhs_tvs)
+                        , Just f_ds <- traverse (\case { Core.Var d -> Just d; _ -> Nothing }) f_dict_args
+                        , f_ds == rhs_dicts
                         , Just (meth_id, raw_rhs) <- lookupNameEnv owners (idName worker)
-                        , varType meth_id `eqType` classMethodInstTy sel [inst_ty] -> do
+                        , let expected_meth_ty =
+                                mkForAllTys
+                                  (map (\v -> (unmatchableDataConTy, Bndr v (Invisible InferredSpec))) dfun_tvs)
+                                  (foldr (\p r -> mkFunTy FTF_C_T unmatchableDataConTy manyDataConTy p r)
+                                         (classMethodInstTy sel pred_args) dfun_theta)
+                        , varType meth_id `eqType` expected_meth_ty -> do
                             rewritten <- rewriteCertifiedDictCalls env (prepare raw_rhs)
                             let clean_rhs = prepare rewritten
+                                helper_lookup v = sourceTableId_maybe (installed_id env v)
                                 spec = (defaultCoreSpec (const True))
-                                  { ccs_allow_call_self = True, ccs_check_kind_public = False }
-                                mb_struct =
-                                  (guard (isJust (sourceBinarySelector sel)) *>
-                                     compileStructuralCore (const True) meth_id clean_rhs) <|>
+                                  { ccs_helper = helper_lookup
+                                  , ccs_allow_call_self = True
+                                  , ccs_allow_top_apply = True
+                                  , ccs_allow_zero_cases = True
+                                  , ccs_check_kind_public = False }
+                            mb_struct <- if null dfun_theta
+                              then do
+                                let norm_rhs = rewriteSelfDictCalls dfun cls sel meth_id dfun_tvs pred_args clean_rhs
+                                pure $
+                                  (guard (null dfun_tvs && isJust (sourceBinarySelector sel)) *>
+                                     compileStructuralCore (const True) meth_id norm_rhs) <|>
                                   (guard (not strict) *>
-                                     (compileCoreEquations spec meth_id clean_rhs >>= checkNominalCoreShape strict))
-                            mb_cct <- case mb_struct of
-                              Just cct -> pure (Just cct)
-                              Nothing  -> compileDerivedEqCoreM mb_and_tc eq_tables cls sel inst_ty dfun clean_rhs
+                                     (compileCoreEquations spec meth_id norm_rhs >>= checkNominalCoreShape strict))
+                              else if strict then pure Nothing else do
+                                mb_cb <- abstractDictParamsToCallbacks dfun cls sel meth_id dfun_tvs dfun_theta pred_args clean_rhs
+                                pure $ do
+                                  (cb_worker, cb_rhs) <- mb_cb
+                                  compileCoreEquations spec cb_worker cb_rhs >>= checkNominalCoreShape strict
+                            mb_cct <- case (mb_struct, dfun_tvs, dfun_theta, pred_args) of
+                              (Just cct, _, _, _) -> pure (Just cct)
+                              (Nothing, [], [], [inst_ty]) ->
+                                compileDerivedEqCoreM mb_and_tc eq_tables cls sel inst_ty dfun clean_rhs
+                              _ -> pure Nothing
                             case mb_cct of
                               Nothing -> pure Nothing
                               Just cct -> do
-                                (target_id, mb_bind) <- if isExternalName (idName meth_id)
+                                (target_id, mb_bind) <- if isExternalName (idName meth_id) && null dfun_theta
                                   then pure (meth_id, Nothing)
                                   else do
                                     ext_name <- newImplicitBinder (idName dfun) $ \df_occ ->
                                       mkVarOcc (occNameString df_occ ++ "_" ++ occNameString (nameOccName (idName meth_id)))
+                                    (ren, synth_tvs) <- freshenTyVarBndrs dfun_tvs
+                                    let synth_theta = map (substTy ren) dfun_theta
+                                        synth_pred_args = map (substTy ren) pred_args
+                                    synth_dicts <- mapM (mkSysLocalM (fsLit "d") manyDataConTy) synth_theta
                                     let synth = setIdExported (mkLocalId ext_name manyDataConTy (varType meth_id))
-                                        wrap  = mkWpEvApps [EvExpr (Core.Var dfun)] <.> mkWpTyApps [inst_ty]
+                                        dfun_app = Core.mkApps (Core.Var dfun)
+                                                     (map Core.Type (mkTyVarTys synth_tvs) ++ map Core.Var synth_dicts)
+                                        wrap = mkWpTyLams synth_tvs
+                                           <.> mkWpEvLams synth_dicts
+                                           <.> mkWpEvApps [EvExpr dfun_app]
+                                           <.> mkWpTyApps synth_pred_args
                                         rhs_tc = mkLHsWrap wrap (noLocA (HsVar noExtField (noLocA sel)))
                                     pure (synth, Just (mkVarBind synth rhs_tc))
                                 table <- publishCompiledTable target_id cct
@@ -6739,17 +6886,17 @@ certifyLocalInstanceMethods env0 pairs
                       _ -> pure Nothing
                   if null slot_res
                     then pure (Left cand)
-                    else pure (Right (dfun, cls, inst_ty, slot_res))
+                    else pure (Right (dfun, cls, dfun_tvs, dfun_theta, pred_args, slot_res))
             let progressed = [ r | Right r <- results ]
                 remaining  = [ c | Left c <- results ]
             if null progressed
               then pure (reverse acc_binds, reverse acc_tables, reverse acc_dfuns)
               else do
-                let new_binds  = [ b | (_, _, _, ss) <- progressed, (_, _, _, Just b) <- ss ]
-                    new_tables = [ (cid, tbl) | (_, _, _, ss) <- progressed, (_, cid, tbl, _) <- ss ]
-                    new_dfuns  = [ (dfun, [(sel, cid) | (sel, cid, _, _) <- ss]) | (dfun, _, _, ss) <- progressed ]
+                let new_binds  = [ b | (_, _, _, _, _, ss) <- progressed, (_, _, _, Just b) <- ss ]
+                    new_tables = [ (cid, tbl) | (_, _, _, _, _, ss) <- progressed, (_, cid, tbl, _) <- ss ]
+                    new_dfuns  = [ (dfun, [(sel, cid) | (sel, cid, _, _) <- ss]) | (dfun, _, _, _, _, ss) <- progressed ]
                     new_eqs    = [ (inst_ty, tbl)
-                                 | (_, cls, inst_ty, ss) <- progressed, cls `hasKey` eqClassKey
+                                 | (_, cls, [], [], [inst_ty], ss) <- progressed, cls `hasKey` eqClassKey
                                  , (sel, _, tbl, _) <- ss, nameOccName (idName sel) == eqClassOpOcc ]
                     upd_dfun_ids = [ let cur = case lookupTypeEnv (tcg_type_env env) (idName dfun) of
                                            Just (AnId d) -> d
@@ -6766,15 +6913,159 @@ certifyLocalInstanceMethods env0 pairs
       step env0 [] [] [] [] dfun_candidates
   where
     dfun_candidates =
-      [ (dfun, cls, inst_ty, [s | s@(sel, _) <- slots, sel `elem` classMethods cls])
+      [ (dfun, cls, dfun_tvs, dfun_theta, pred_args, rhs_tvs, rhs_dicts,
+         [s | s@(sel, _) <- slots, sel `elem` classMethods cls])
       | (dfun, rhs) <- pairs
       , DFunId{} <- [idDetails dfun]
-      , let (bndrs, body) = Core.collectBinders rhs
-      , null bndrs
+      , let cur_dfun = case lookupTypeEnv (tcg_type_env env0) (idName dfun) of
+              Just (AnId d) -> d
+              _             -> dfun
+      , null (sourceMethodAliases cur_dfun)
       , exprType rhs `eqType` varType dfun
-      , Just (cls, [inst_ty]) <- [getClassPredTys_maybe (varType dfun)]
-      , noFreeVarsOfType inst_ty, isTyFamFree inst_ty
-      , Just slots <- [dictionarySlotsMulti cls [inst_ty] body] ]
+      , Just (dfun_tvs, dfun_theta, cls, pred_args) <- [splitSourceDFunTy (varType dfun)]
+      , all isTyFamFree pred_args && all isTyFamFree dfun_theta
+      , let (bndrs, body) = Core.collectBinders rhs
+            (rhs_tvs, rhs_dicts) = splitAt (length dfun_tvs) bndrs
+      , all isTyVar rhs_tvs && equalLength rhs_tvs dfun_tvs
+      , all isId rhs_dicts && equalLength rhs_dicts dfun_theta
+      , let inst_pred_args = map (substTyWith dfun_tvs (mkTyVarTys rhs_tvs)) pred_args
+      , Just slots <- [dictionarySlotsMulti cls inst_pred_args body] ]
+
+    peelNLams :: Int -> Core.CoreExpr -> Maybe ([Core.CoreBndr], Core.CoreExpr)
+    peelNLams 0 e = Just ([], e)
+    peelNLams k e = case stripTicksTopE isSourceBreakpoint e of
+      Core.Lam b rest -> do
+        (bs, body) <- peelNLams (k - 1) rest
+        pure (b : bs, body)
+      _ -> Nothing
+
+    -- Rewrite recursive calls through @sel \@pred_args (dfun \@tvs)@ inside a
+    -- context-free instance worker to direct self-calls on @meth_id@.
+    rewriteSelfDictCalls dfun _cls sel meth_id dfun_tvs pred_args rhs
+      | Just (w_tvs, w_body) <- peelNLams (length dfun_tvs) rhs
+      , all isTyVar w_tvs
+      , let inst_pred_args = map (substTyWith dfun_tvs (mkTyVarTys w_tvs)) pred_args
+            w_tv_tys = mkTyVarTys w_tvs
+            is_self_dict aliases e = case stripTicksTopE isSourceBreakpoint e of
+              Core.Var d | d `elem` aliases -> True
+              Core.Cast inner _ -> is_self_dict aliases inner
+              e' | (Core.Var hd, as) <- Core.collectArgs e'
+                 , hd == dfun, Just ts <- coreTypeArgs as, eqTypes ts w_tv_tys -> True
+                 | (Core.Var hd, as) <- Core.collectArgs e'
+                 , hd == meth_id, Just ts <- coreTypeArgs as, eqTypes ts w_tv_tys -> True
+                 | otherwise -> False
+            go aliases (Core.Let (Core.NonRec b r) rest)
+              | isId b, is_self_dict aliases r = go (b : aliases) rest
+              | otherwise = Core.Let (Core.NonRec b (go aliases r)) (go (filter (/= b) aliases) rest)
+            go aliases (Core.Let (Core.Rec ps) rest) =
+              let bs = map fst ps
+                  al' = filter (`notElem` bs) aliases
+              in Core.Let (Core.Rec [(b, go al' r) | (b, r) <- ps]) (go al' rest)
+            go aliases e@(Core.App _ _)
+              | (Core.Var hd, all_args) <- Core.collectArgs e
+              , hd == sel
+              , (ty_args, dict_e : rest) <- splitAt (length inst_pred_args) all_args
+              , Just ts <- coreTypeArgs ty_args
+              , eqTypes ts inst_pred_args
+              , is_self_dict aliases dict_e
+              = Core.mkApps (Core.Var meth_id) (map Core.Type w_tv_tys ++ map (go aliases) rest)
+            go aliases (Core.App f a)   = Core.App (go aliases f) (go aliases a)
+            go aliases (Core.Lam b e)   = Core.Lam b (go (filter (/= b) aliases) e)
+            go aliases (Core.Case s b t alts) =
+              Core.Case (go aliases s) b t
+                [Core.Alt c bs (go (filter (`notElem` (b : bs)) aliases) r) | Core.Alt c bs r <- alts]
+            go aliases (Core.Cast e co) = Core.Cast (go aliases e) co
+            go aliases (Core.Tick t e)  = Core.Tick t (go aliases e)
+            go _ other                  = other
+      = Core.mkLams w_tvs (go [] w_body)
+      | otherwise = rhs
+
+    -- Abstract dictionary parameters of a constrained instance worker into
+    -- pure callback parameters so 'compileCoreEquations' can certify a closed
+    -- higher-order source-table family.
+    abstractDictParamsToCallbacks dfun cls sel meth_id dfun_tvs dfun_theta pred_args rhs
+      | Just (w_tvs, after_tvs) <- peelNLams (length dfun_tvs) rhs
+      , all isTyVar w_tvs
+      , Just (w_dicts, w_body) <- peelNLams (length dfun_theta) after_tvs
+      , all isId w_dicts
+      , let tv_tys = mkTyVarTys w_tvs
+            inst_theta = map (substTyWith dfun_tvs tv_tys) dfun_theta
+            inst_pred_args = map (substTyWith dfun_tvs tv_tys) pred_args
+      , eqTypes (map varType w_dicts) inst_theta
+      , Just sub_specs <- sequence
+          [ do (sub_cls, sub_args) <- getClassPredTys_maybe p
+               sub_sel <- canonicalSubMethod cls sel sub_cls
+               let cb_ty = classMethodInstTy sub_sel sub_args
+               guard (isJust (caseArrow cb_ty))
+               pure (d, sub_sel, sub_args, cb_ty)
+          | (d, p) <- zip w_dicts inst_theta ]
+      = do
+          cbs <- mapM (\(_, _, _, cb_ty) -> mkSysLocalM (fsLit "cb") manyDataConTy cb_ty) sub_specs
+          let cb_worker_ty =
+                mkForAllTys
+                  (map (\v -> (unmatchableDataConTy, Bndr v (Invisible InferredSpec))) w_tvs)
+                  (foldr mkVisFunTyManyU (classMethodInstTy sel inst_pred_args) (map varType cbs))
+          cb_worker <- mkSysLocalM (fsLit "cb_worker") manyDataConTy cb_worker_ty
+          let cb_map = [ (d, sub_sel, sub_args, cb) | ((d, sub_sel, sub_args, _), cb) <- zip sub_specs cbs ]
+              matches_w_args all_args =
+                let (t_args, rest1) = splitAt (length w_tvs) all_args
+                    (d_args, rest2) = splitAt (length w_dicts) rest1
+                in case (coreTypeArgs t_args, traverse (\case { Core.Var d -> Just d; _ -> Nothing }) d_args) of
+                     (Just ts, Just ds) | eqTypes ts tv_tys && ds == w_dicts -> Just rest2
+                     _ -> Nothing
+              is_self_dict aliases e = case stripTicksTopE isSourceBreakpoint e of
+                Core.Var d | d `elem` aliases -> True
+                Core.Cast inner _ -> is_self_dict aliases inner
+                e' | (Core.Var hd, as) <- Core.collectArgs e'
+                   , hd == dfun || hd == meth_id
+                   , Just [] <- matches_w_args as -> True
+                   | otherwise -> False
+              match_sub_call hd all_args = listToMaybe
+                [ (cb, rest)
+                | (d, sub_sel, sub_args, cb) <- cb_map
+                , hd == sub_sel
+                , (t_args, dict_e : rest) <- [splitAt (length sub_args) all_args]
+                , Just ts <- [coreTypeArgs t_args]
+                , eqTypes ts sub_args
+                , Core.Var d' <- [stripTicksTopE isSourceBreakpoint dict_e]
+                , d' == d ]
+              go aliases (Core.Let (Core.NonRec b r) rest)
+                | isId b, is_self_dict aliases r = go (b : aliases) rest
+                | otherwise = Core.Let (Core.NonRec b (go aliases r)) (go (filter (/= b) aliases) rest)
+              go aliases (Core.Let (Core.Rec ps) rest) =
+                let bs = map fst ps
+                    al' = filter (`notElem` bs) aliases
+                in Core.Let (Core.Rec [(b, go al' r) | (b, r) <- ps]) (go al' rest)
+              go aliases e@(Core.App _ _)
+                | (Core.Var hd, all_args) <- Core.collectArgs e
+                , Just (cb, rest) <- match_sub_call hd all_args
+                = Core.mkApps (Core.Var cb) (map (go aliases) rest)
+                | (Core.Var hd, all_args) <- Core.collectArgs e
+                , hd == meth_id
+                , Just rest <- matches_w_args all_args
+                = Core.mkApps (Core.Var cb_worker) (map Core.Type tv_tys ++ map Core.Var cbs ++ map (go aliases) rest)
+                | (Core.Var hd, all_args) <- Core.collectArgs e
+                , hd == sel
+                , (t_args, dict_e : rest) <- splitAt (length inst_pred_args) all_args
+                , Just ts <- coreTypeArgs t_args
+                , eqTypes ts inst_pred_args
+                , is_self_dict aliases dict_e
+                = Core.mkApps (Core.Var cb_worker) (map Core.Type tv_tys ++ map Core.Var cbs ++ map (go aliases) rest)
+              go aliases (Core.App f a)   = Core.App (go aliases f) (go aliases a)
+              go aliases (Core.Lam b e)   = Core.Lam b (go (filter (/= b) aliases) e)
+              go aliases (Core.Case s b t alts) =
+                Core.Case (go aliases s) b t
+                  [Core.Alt c bs (go (filter (`notElem` (b : bs)) aliases) r) | Core.Alt c bs r <- alts]
+              go aliases (Core.Cast e co) = Core.Cast (go aliases e) co
+              go aliases (Core.Tick t e)  = Core.Tick t (go aliases e)
+              go _ other                  = other
+              rewritten = go [] w_body
+              cb_rhs = Core.mkLams (w_tvs ++ cbs) rewritten
+              fvs = exprsFreeVars [rewritten]
+          if any (`elemVarSet` fvs) w_dicts || not (exprType cb_rhs `eqType` varType cb_worker)
+            then pure Nothing
+            else pure (Just (cb_worker, cb_rhs))
+      | otherwise = pure Nothing
 
     compileDerivedEqCoreM mb_and_tc eq_tables cls sel inst_ty dfun rhs
       | cls `hasKey` eqClassKey

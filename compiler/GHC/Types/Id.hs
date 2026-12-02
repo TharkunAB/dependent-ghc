@@ -50,7 +50,7 @@ module GHC.Types.Id (
         sourceTableId_maybe, uninterpTableId_maybe, isWithheldBodyId,
         sourceTableKeepsExecutable, sourceMethodAliases, sourceMethodTarget_maybe,
         setSourceMethodIds, setSourceLiteralCons, sourceLiteralCons_maybe, sourceDFunDetails_maybe,
-        sourceMethodDFunClass,
+        sourceMethodDFunClass, splitSourceDFunTy,
 
         -- ** Modifying an Id
         setIdName, setIdUnique, GHC.Types.Id.setIdType, setIdMult,
@@ -155,7 +155,7 @@ import GHC.Types.Var (VarBndr(..), ForAllTyFlag(..), isTyVar)
 import GHC.Core.Coercion.Axiom (ClosedTyFam(CTF, CTF_Scoped))
 import GHC.Core.TyCon (TyCon, closedTypeFamily_maybe, isTerminatingTyCon,
                        isGadtSyntaxTyCon, tyConDataCons, tyConName)
-import GHC.Core.Predicate( getClassPredTys_maybe, isCoVarType )
+import GHC.Core.Predicate( getClassPredTys_maybe, isClassPred, isCoVarType )
 import GHC.Core.DataCon
 import GHC.Core.Class
 import GHC.Core.Multiplicity
@@ -303,18 +303,33 @@ sourceDFunDetails_maybe owner ty methods literal
   = Just (DFunId (isTerminatingTyCon (classTyCon cls)) (Just (SourceDFun owner methods literal)))
   | otherwise = Nothing
 
--- | Read the class of a closed, context-free DFun with erased type parameters.
-sourceMethodDFunClass :: Type -> Maybe Class
-sourceMethodDFunClass ty
+-- | Split a closed DFun type with erased type parameters and optional class
+-- constraints into its type binders, constraints, class, and head arguments.
+splitSourceDFunTy :: Type -> Maybe ([TyVar], [PredType], Class, [Type])
+splitSourceDFunTy ty
   | noFreeVarsOfType ty
-  , let (binders, body) = splitForAllForAllTyBinders ty
+  , let (binders, body0) = splitForAllForAllTyBinders ty
   , all ordinary binders
-  = fst <$> getClassPredTys_maybe body
+  , Just (theta, head_pred) <- split_constraints body0
+  , Just (cls, args) <- getClassPredTys_maybe head_pred
+  = Just ([v | (_, Bndr v _) <- binders], theta, cls, args)
   | otherwise = Nothing
   where
     ordinary (ma, Bndr v (Invisible _)) =
       isTyVar v && ma `eqType` defaultForAllMatchability TypeLevel
     ordinary _ = False
+    split_constraints t
+      | Just (FTF_C_T, _, mult, pred_ty, rest) <- splitFunTy_maybe t
+      , isManyTy mult
+      , isClassPred pred_ty
+      = do (preds, hd) <- split_constraints rest
+           pure (pred_ty : preds, hd)
+      | otherwise = Just ([], t)
+
+-- | Read the class of a closed DFun with erased type parameters and optional
+-- class constraints.
+sourceMethodDFunClass :: Type -> Maybe Class
+sourceMethodDFunClass ty = (\(_, _, cls, _) -> cls) <$> splitSourceDFunTy ty
 
 validSourceMethods :: Class -> [(Name, Name)] -> Bool
 validSourceMethods cls methods =

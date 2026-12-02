@@ -51,7 +51,8 @@ module GHC.Tc.Types.Constraint (
 
         -- Holes
         Hole(..), HoleSort(..), isOutOfScopeHole,
-        DelayedError(..), NotConcreteError(..),
+        DelayedError(..), ExpectedSourceDFun(..), mkExpectedSourceDFun, eqExpectedSourceDFun,
+        NotConcreteError(..),
 
         WantedConstraints(..), insolubleWC, emptyWC, isEmptyWC,
         isSolvedWC, andWC, unionsWC, mkSimpleWC, mkImplicWC,
@@ -381,6 +382,21 @@ instance Outputable QCInst where
 --
 ------------------------------------------------------------------------------
 
+-- | Expected solved dictionary tree for a certified class-method reduction.
+-- See Note [Checked source method evidence] in GHC.Tc.Solver.Solve.
+data ExpectedSourceDFun = ExpectedSourceDFun DFunId [ExpectedSourceDFun]
+
+mkExpectedSourceDFun :: DFunId -> ExpectedSourceDFun
+mkExpectedSourceDFun dfun = ExpectedSourceDFun dfun []
+
+eqExpectedSourceDFun :: ExpectedSourceDFun -> ExpectedSourceDFun -> Bool
+eqExpectedSourceDFun (ExpectedSourceDFun d1 ss1) (ExpectedSourceDFun d2 ss2)
+  = d1 == d2 && equalLength ss1 ss2 && and (zipWith eqExpectedSourceDFun ss1 ss2)
+
+instance Outputable ExpectedSourceDFun where
+  ppr (ExpectedSourceDFun dfun [])   = ppr dfun
+  ppr (ExpectedSourceDFun dfun subs) = parens (ppr dfun <+> sep (map ppr subs))
+
 -- | A delayed error, to be reported after constraint solving, in order to benefit
 -- from deferred unifications.
 data DelayedError
@@ -397,8 +413,8 @@ data DelayedError
     --
     -- See Note [Coercion errors in tcSubMult] in GHC.Tc.Utils.Unify.
 
-  | DE_SourceMethod EvVar DFunId Name CtLoc
-    -- ^ The actual method dictionary must select the checked source instance.
+  | DE_SourceMethod EvVar ExpectedSourceDFun Name CtLoc
+    -- ^ The actual method dictionary must select the checked source instance tree.
     -- See Note [Checked source method evidence] in GHC.Tc.Solver.Solve.
 
   | DE_SourceSuper EvVar Id Name CtLoc
@@ -905,7 +921,10 @@ tcvs_of_errs (DE_Hole hole)         = tcvs_of_hole hole
 tcvs_of_errs (DE_NotConcrete {})    = mempty
 tcvs_of_errs (DE_Multiplicity co _) = deepDetCoFV co
 tcvs_of_errs (DE_SourceMethod ev dfun _ _)
-  = deepDetTypeFV (varType ev) `mappend` deepDetTypeFV (varType dfun)
+  = deepDetTypeFV (varType ev) `mappend` tcvs_of_expected_dfun dfun
+  where
+    tcvs_of_expected_dfun (ExpectedSourceDFun d subs)
+      = deepDetTypeFV (varType d) `mappend` mapUnionFV tcvs_of_expected_dfun subs
 tcvs_of_errs (DE_SourceSuper ev super_given _ _)
   = deepDetTypeFV (varType ev) `mappend` deepDetTypeFV (varType super_given)
 
