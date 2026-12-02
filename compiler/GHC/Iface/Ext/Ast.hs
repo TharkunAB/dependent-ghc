@@ -2006,7 +2006,8 @@ instance ToHie (LocatedA (HsType GhcRn)) where
         , toHie body
         ]
       HsForEachTy _ bndrs body ->
-        [ concatM $ map (toHieRetainedBndr (mkScope body)) bndrs
+        [ concatM $ map (\(RS sc b) -> toHieRetainedBndr sc b)
+                        (listScopes (mkScope body) bndrs)
         , toHie body
         ]
       HsQualTy _ ctx body ->
