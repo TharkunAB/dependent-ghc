@@ -1,6 +1,8 @@
 #if !defined(arm_HOST_ARCH)
 #include "Rts.h"
 
+#if !defined(USE_RUST_RTS) || defined(TSAN_ENABLED)
+
 // Fallbacks for atomic primops on byte arrays. The builtins used
 // below are supported on both GCC and LLVM.
 //
@@ -198,8 +200,6 @@ StgWord64 hs_xchg64(StgWord x, StgWord64 val)
 // __ATOMIC_SEQ_CST: Full barrier in both directions (hoisting and sinking
 // of code) and synchronizes with acquire loads and release stores in
 // all threads.
-
-#if !defined(USE_RUST_RTS) || defined(TSAN_ENABLED)
 
 StgWord hs_atomicread8(StgWord x)
 {
