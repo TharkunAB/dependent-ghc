@@ -31,8 +31,7 @@ import GHC.Tc.Types.Evidence
 import GHC.Tc.Errors.Types
 import GHC.Core.TyCon
 import GHC.Core.TyCo.Rep   -- performs delicate algorithm on types
-import GHC.Core.TyCo.FVs( anyFreeVarsOfType, anyFreeVarsOfTypes
-                        , univCoDepsDeepCoVars, univCoDepsDeepHoles, univCoDepsHasHoles
+import GHC.Core.TyCo.FVs( univCoDepsDeepCoVars, univCoDepsDeepHoles, univCoDepsHasHoles
                         , coHolesOfCo, coHolesOfTypes
                         , emptyUnivCoDeps, isEmptyUnivCoDeps
                         , addUnivCoDep, addUnivCoDepCoVar, addUnivCoDepHole
@@ -1647,18 +1646,18 @@ rewriteExactFamAppWithOrigins origins tc tys =
               ; zapped_redn <- if source_proof then return redn else zapRedn deps fam_ty redn
 
                 -- See Note [The family application cache]
-              ; env <- getRewriteEnv
-              ; mode <- liftTcS getTcSMode
-              ; when (  not (re_fam_axioms_only env)
-                     && not (tcsmGivenOnly mode)
-                     && worth_caching                 -- (FAC_WorthCaching)
-                     && not source_proof
-                     && re_eq_rel env == NomEq        -- (FAC_Role)
-                     && not (univCoDepsHasHoles deps) -- (FAC_Holes)
-                     && canZapInScope env deps fam_ty (reductionReducedType zapped_redn)
-                     ) $
-                  -- NB: (FAC_Flag) is checked in 'extendFamAppCache'.
-                  liftTcS $ extendFamAppCache tc tys zapped_redn
+              ; when (worth_caching && not source_proof && not (isMarkedSourceFamily tc)) $ do
+                  { env <- getRewriteEnv
+                  ; mode <- liftTcS getTcSMode
+                  ; when (  not (re_fam_axioms_only env)
+                         && not (tcsmGivenOnly mode)
+                         && re_eq_rel env == NomEq        -- (FAC_Role)
+                         && not (univCoDepsHasHoles deps) -- (FAC_Holes)
+                         && canZapInScope env deps fam_ty (reductionReducedType zapped_redn)
+                         ) $
+                      -- NB: (FAC_Flag) is checked in 'extendFamAppCache'.
+                      liftTcS $ extendFamAppCache tc tys zapped_redn
+                  }
 
               ; return zapped_redn
               }}
@@ -1868,10 +1867,15 @@ rewrite_exact_fam_app origins fam_ty tc tys
            ; return (redn', worth_caching) }
       | otherwise
       -- See (WorthCaching3) in Note [When is a reduction worth caching?].
-      = do { steps0 <- liftTcS getFamStepCountTcS
-           ; redn <- rewrite_one rhs
-           ; steps1 <- liftTcS getFamStepCountTcS
-           ; return (redn, steps1 > steps0) }
+      = case rhs of
+          TyVarTy {}    -> (, False) <$> rewrite_one rhs
+          LitTy {}      -> (, False) <$> rewrite_one rhs
+          TermVarTy {}  -> (, False) <$> rewrite_one rhs
+          TyConApp _ [] -> (, False) <$> rewrite_one rhs
+          _ -> do { steps0 <- liftTcS getFamStepCountTcS
+                  ; redn <- rewrite_one rhs
+                  ; steps1 <- liftTcS getFamStepCountTcS
+                  ; return (redn, steps1 > steps0) }
 
 -- | Try to reduce the an exactly-saturated type family application once:
 -- STEPs 1-5 of Note [How to normalise a family application].
@@ -2737,6 +2741,16 @@ data FamilyReduction = NoFamilyReduction
                      | CachedReduction !Reduction
 
 -- | Try to reduce a type family application at the current role.
+-- | True when a closed type family carries source-proof rules or method
+-- source equations that must remain visible in the coercion rather than
+-- hidden behind 'inert_famapp_cache'.
+isMarkedSourceFamily :: TyCon -> Bool
+isMarkedSourceFamily tc = case closedFamilyTyConCoAxiom_maybe tc of
+  Just ax -> isMethodSourceFamily tc || not (null (co_ax_source_proof_rules ax))
+  Nothing -> False
+
+-- | Try to reduce a saturated type family application with plugins,
+-- the family application cache, or top-level family instances.
 -- See Note [How to normalise a family application].
 try_to_reduce :: TyCon -> [TcType] -> [TcPluginRewriter] -> RewriteM FamilyReduction
 try_to_reduce tc tys tc_rewriters = mkRewriteM $ \env ->
@@ -2746,8 +2760,7 @@ try_to_reduce tc tys tc_rewriters = mkRewriteM $ \env ->
              { traceTcS "Eager T.F. reduction success" (vcat [ppr tc, ppr tys, ppr redn])
              ; case re_source_proof env of
                  Just ref
-                   | Just ax <- closedFamilyTyConCoAxiom_maybe tc
-                   , isMethodSourceFamily tc || not (null (co_ax_source_proof_rules ax)) ->
+                   | isMarkedSourceFamily tc ->
                      updTcRef ref (\(_, syns) -> (True, syns))
                  _ -> return ()
              ; return $! origin $! case eq_rel of
@@ -2776,7 +2789,7 @@ try_to_reduce tc tys tc_rewriters = mkRewriteM $ \env ->
 
            can_use_cache
              = not (re_fam_axioms_only env)
-               && isNothing (re_source_proof env)
+               && (isNothing (re_source_proof env) || not (isMarkedSourceFamily tc))
                && no_scoped_vars
 
            -- STEP 1b & STEP 4b, followed by the top-level instances.

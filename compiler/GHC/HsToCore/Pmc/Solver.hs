@@ -1376,14 +1376,17 @@ addCoreCt :: Nabla -> Id -> CoreExpr -> MaybeT DsM Nabla
 -- See Note [Pattern-match checking on native dependent expressions]
 addCoreCt nabla x e = do
   simpl_opts <- initSimpleOpts <$> getDynFlags
-  let e' | is_native = simpleOptNativeExpr e
+  has_dep    <- ds_has_dep_constructs <$> lift getGblEnv
+  let is_native = has_dep && (hasNativeDependentExpr e || hasExistentialExpr e)
+      con_mode  = if is_native then RetainedCore else OrdinaryCore
+      e' | is_native = simpleOptNativeExpr e
          | otherwise = simpleOptExpr simpl_opts e
   -- lift $ tracePm "addCoreCt" (ppr x <+> dcolon <+> ppr (idType x) $$ ppr e $$ ppr e')
-  execStateT (core_expr x e') nabla
-  where
-    is_native = hasNativeDependentExpr e || hasExistentialExpr e
-    con_mode  = if is_native then RetainedCore else OrdinaryCore
+  addCoreCtWith con_mode nabla x e'
 
+addCoreCtWith :: SimplCoreMode -> Nabla -> Id -> CoreExpr -> MaybeT DsM Nabla
+addCoreCtWith con_mode nabla x e' = execStateT (core_expr x e') nabla
+  where
     -- Takes apart a 'CoreExpr' and tries to extract as much information about
     -- literals and constructor applications as possible.
     core_expr :: Id -> CoreExpr -> StateT Nabla (MaybeT DsM) ()

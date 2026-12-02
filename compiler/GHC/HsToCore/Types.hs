@@ -96,6 +96,10 @@ data DsGblEnv
     -- ^ Cache of the looked-up 'KnownKeyNameMaps'.
     --
     -- See also 'GHC.Tc.Types.tcg_known_key_maps'.
+
+  , ds_has_dep_constructs :: !Bool
+    -- ^ True when @-XDependentTypes@ is enabled or an imported interface
+    -- carries dependent constructs, so PMC checks for native dependent Core.
   }
 
 instance ContainsModule DsGblEnv where
