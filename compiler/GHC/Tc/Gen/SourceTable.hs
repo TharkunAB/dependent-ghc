@@ -26,9 +26,10 @@ module GHC.Tc.Gen.SourceTable
   , sourceEquationDatatypes, publicCaseType, ordinaryImport
   , sourceBinarySelector, sourceMapSelector, lookupSourceUnaryMethod, lookupSourceBinaryMethod, lookupSourceContainerMethod
   , SourceMethodPlan(..), lookupSourceClassMethod, lookupSourceDFunTree
+  , lookupSourceSubDFunTreeForSuper
   , lookupSourceGroundDFun, lookupSourceCheckedMapMethod, publishListFoldMethods, publishListFoldMethodsWith
   , keepCheckedMapWorkers, publishCheckedMapMethods, publishCheckedMapMethodsWith, addSourceMethods, certifyLocalInstanceMethods, sourceRuleOwnersAt
-  , recordSourceMethodUse, recordSourceLiteralUse, sourceLiteralWorkers
+  , recordSourceMethodUse, recordSourceDFunUses, recordSourceLiteralUse, sourceLiteralWorkers
   , lookupBootModuleIdMaybe, currentImportedId, canHaveImportedSourceTable, isEligibleSourceDFun, isSourceFilterGuard
   , OptionalSourceUses, optionalSourceUses, registerOptionalSourceUses
   , checkOptionalSourceUses, checkSourceMethodUses
@@ -50,7 +51,7 @@ import GHC.Builtin.WiredIn.Types
 import GHC.Core (CoreRule(..), isAutoRule, maybeUnfoldingTemplate, ruleActivation)
 import qualified GHC.Core as Core
 import GHC.Core.CharCase (certDefault, certOwner, certResultType, certRows, certify, charCaseResultType)
-import GHC.Core.Class (Class, classAllSelIds, classMethods, className, classTyCon, classTyVars)
+import GHC.Core.Class (Class, classAllSelIds, classMethods, className, classSCSelIds, classSCTheta, classTyCon, classTyVars)
 import GHC.Core.Coercion
   ( abstractNativeIndices, coercionLKind, coercionRKind, coercionRole, hasCoercionHole
   , isReflCo, mkCoVarCo, mkNomReflCo, mkSymCo, mkTyConAppCo )
@@ -1756,6 +1757,23 @@ recordSourceMethodUse dfun selector target = do
     recordSourceUses (sourceMethodOps dfun selector target)
     captureSourceMethodProof dfun selector target ([], [])
 
+-- | Record active-RULE dependencies for subclass 'DFunId's and superclass
+-- selectors traversed when 'ClassAppMethod' reduces through a subclass
+-- dictionary. See Note [Verifying subclass superclass slots for ClassAppMethod].
+recordSourceDFunUses :: [Id] -> TcM ()
+recordSourceDFunUses []  = pure ()
+recordSourceDFunUses ids = do
+    recordSourceUses [(v, Nothing) | v <- ids]
+    env <- getGblEnv
+    updTcRef (tcg_source_check env) $ \s ->
+      let state = scs_rule_uses s
+      in case sourceProofSignature state of
+           Just owner ->
+             let new_deps = [(idName v, Nothing, False, []) | v <- ids]
+                 !defs' = extendNameEnv_C (++) (sourceProofDefinitions state) owner new_deps
+             in s { scs_rule_uses = state { sourceProofDefinitions = defs' } }
+           Nothing -> s
+
 captureSourceMethodProof :: Id -> Id -> Id -> (SourceProofArgs, [Id]) -> TcM ()
 captureSourceMethodProof dfun selector target (checked, leaves) = do
     env <- getGblEnv
@@ -1997,38 +2015,207 @@ lookupSourceClassMethod = resolve_method 16
             _ -> pure Nothing
       | otherwise = pure Nothing
 
+-- | Resolved ground 'DFunId' tree carrying instantiated type arguments so
+-- superclass dictionary slots can be extracted from 'DFunUnfolding's.
+data ResolvedSourceDFun = ResolvedSourceDFun
+  { rsd_dfun    :: Id
+  , rsd_ty_args :: [Type]
+  , rsd_args    :: [ResolvedSourceDFun]
+  }
+
+toExpectedSourceDFun :: ResolvedSourceDFun -> ExpectedSourceDFun
+toExpectedSourceDFun (ResolvedSourceDFun dfun _ args)
+  = ExpectedSourceDFun dfun (map toExpectedSourceDFun args)
+
+eqExpectedSourceDFun :: ExpectedSourceDFun -> ExpectedSourceDFun -> Bool
+eqExpectedSourceDFun (ExpectedSourceDFun d1 as1) (ExpectedSourceDFun d2 as2)
+  = d1 == d2 && equalLength as1 as2 && and (zipWith eqExpectedSourceDFun as1 as2)
+
+collectResolvedDFuns :: ResolvedSourceDFun -> [Id]
+collectResolvedDFuns (ResolvedSourceDFun dfun _ args)
+  = dfun : concatMap collectResolvedDFuns args
+
+-- | Recursively resolve a ground class predicate to its 'ResolvedSourceDFun'.
+resolveSourceDFun :: Int -> Class -> [Type] -> TcM (Maybe ResolvedSourceDFun)
+resolveSourceDFun depth cls pred_args
+  | depth <= 0 = pure Nothing
+  | equalLength pred_args (classTyVars cls)
+  , all (\t -> noFreeVarsOfType t && isTyFamFree t) pred_args = do
+      insts <- tcGetInstEnvs
+      env   <- getGblEnv
+      case lookupUniqueInstEnv insts cls pred_args of
+        Right (inst, inst_ty_args)
+          | not (isIncoherent inst) -> do
+              mb_dfun <- lookupInstalledOrGlobalId env (idName (instanceDFunId inst))
+              case mb_dfun of
+                Just dfun
+                  | Just (dfun_tvs, dfun_theta, dfun_cls, dfun_head_args) <- splitSourceDFunTy (varType dfun)
+                  , dfun_cls == cls
+                  , equalLength dfun_tvs inst_ty_args
+                  , substTyWith dfun_tvs inst_ty_args (mkClassPred cls dfun_head_args) `eqType` mkClassPred cls pred_args -> do
+                      let sub_preds = map (substTyWith dfun_tvs inst_ty_args) dfun_theta
+                      mb_subs <- sequence <$> forM sub_preds (\sub_pred ->
+                        case getClassPredTys_maybe sub_pred of
+                          Just (sub_cls, sub_args) -> resolveSourceDFun (depth - 1) sub_cls sub_args
+                          Nothing                  -> pure Nothing)
+                      pure (ResolvedSourceDFun dfun inst_ty_args <$> mb_subs)
+                _ -> pure Nothing
+        _ -> pure Nothing
+  | otherwise = pure Nothing
+
 -- | Recursively resolve a ground class predicate to its expected 'DFunId' tree
--- for 'DE_SourceMethod' verification (for example, a subclass dictionary whose
--- superclass method was reduced).
+-- for 'DE_SourceMethod' verification.
 lookupSourceDFunTree :: Class -> [Type] -> TcM (Maybe ExpectedSourceDFun)
-lookupSourceDFunTree = resolve_dfun 16
+lookupSourceDFunTree cls pred_args = fmap toExpectedSourceDFun <$> resolveSourceDFun 16 cls pred_args
+
+{- Note [Verifying subclass superclass slots for ClassAppMethod]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+When 'ClassAppMethod' reduces @sel \@insts dict_l op@ where @dict_l@ has a
+strict subclass type @SubCls sub_insts@, two distinct instance lookups occur:
+
+1. @plan <- lookupSourceClassMethod sel insts@ resolves @SuperCls insts@ in
+   the current module's 'InstEnv' to @smp_expected plan@.
+2. @dict_l@ solves to the subclass instance @SubCls sub_insts@, which carries
+   the superclass dictionary compiled into its 'DFunUnfolding'.
+
+With orphan or overlapping instances across modules, the superclass dictionary
+carried by the subclass 'DFunId' can differ from @smp_expected plan@. If
+'ClassAppMethod' checked only that @dict_l@ solved to the subclass 'DFunId',
+it would reduce @sel@ using one instance while runtime code extracted the
+method from another instance.
+
+'lookupSourceSubDFunTreeForSuper' closes this hole:
+- It extracts the innermost-first superclass selector chain from the Core
+  projection expression returned by 'Core.projectUniqueClassDict'.
+- For each selector step, it projects the corresponding superclass slot from
+  the current 'DFunId'\'s 'DFunUnfolding', instantiating its type and context
+  dictionary binders with the resolved arguments, and evaluates the slot
+  expression to a 'ResolvedSourceDFun'.
+- For a local 'DFunId' in the current module that does not yet have a
+  'DFunUnfolding', it admits only (a) a unique context-predicate passthrough
+  in @dfun_theta@ or (b) a monomorphic local instance resolved in the same
+  'InstEnv'. Any other case fails closed with 'Nothing'.
+- Finally, it checks that the extracted superclass tree equals @expected_super@
+  node-for-node, and returns all traversed subclass 'DFunId's and superclass
+  selectors so the caller records their active-RULE dependencies.
+-}
+
+-- | Resolve a ground subclass predicate @sub_cls sub_insts@, verify that
+-- projecting @sc_expr@ from its 'DFunId' yields @expected_super@, and return
+-- the expected subclass 'DFunId' tree together with all traversed 'DFunId's
+-- and superclass selectors for active-RULE checking.
+-- See Note [Verifying subclass superclass slots for ClassAppMethod].
+lookupSourceSubDFunTreeForSuper
+  :: Class -> [Type] -> Id -> Core.CoreExpr -> ExpectedSourceDFun
+  -> TcM (Maybe (ExpectedSourceDFun, [Id]))
+lookupSourceSubDFunTreeForSuper sub_cls sub_insts dict_root sc_expr expected_super =
+  case extract_sc_chain dict_root sc_expr of
+    Nothing -> pure Nothing
+    Just sc_sels@(_ : _) -> do
+      mb_sub <- resolveSourceDFun 16 sub_cls sub_insts
+      case mb_sub of
+        Nothing -> pure Nothing
+        Just sub_rdf -> do
+          mb_res <- foldM_maybe (step_super 16) (sub_rdf, []) sc_sels
+          pure $ do
+            (extracted_super, used_sels) <- mb_res
+            guard (eqExpectedSourceDFun (toExpectedSourceDFun extracted_super) expected_super)
+            pure (toExpectedSourceDFun sub_rdf, collectResolvedDFuns sub_rdf ++ used_sels)
+    Just [] -> pure Nothing
   where
-    resolve_dfun :: Int -> Class -> [Type] -> TcM (Maybe ExpectedSourceDFun)
-    resolve_dfun depth cls pred_args
-      | depth <= 0 = pure Nothing
-      | equalLength pred_args (classTyVars cls)
-      , all (\t -> noFreeVarsOfType t && isTyFamFree t) pred_args = do
-          insts <- tcGetInstEnvs
-          env   <- getGblEnv
-          case lookupUniqueInstEnv insts cls pred_args of
-            Right (inst, inst_ty_args)
-              | not (isIncoherent inst) -> do
-                  mb_dfun <- lookupInstalledOrGlobalId env (idName (instanceDFunId inst))
-                  case mb_dfun of
-                    Just dfun
-                      | Just (dfun_tvs, dfun_theta, dfun_cls, dfun_head_args) <- splitSourceDFunTy (varType dfun)
-                      , dfun_cls == cls
-                      , equalLength dfun_tvs inst_ty_args
-                      , substTyWith dfun_tvs inst_ty_args (mkClassPred cls dfun_head_args) `eqType` mkClassPred cls pred_args -> do
-                          let sub_preds = map (substTyWith dfun_tvs inst_ty_args) dfun_theta
-                          mb_subs <- sequence <$> forM sub_preds (\sub_pred ->
-                            case getClassPredTys_maybe sub_pred of
-                              Just (sub_cls, sub_args) -> resolve_dfun (depth - 1) sub_cls sub_args
-                              Nothing                  -> pure Nothing)
-                          pure (ExpectedSourceDFun dfun <$> mb_subs)
-                    _ -> pure Nothing
-            _ -> pure Nothing
-      | otherwise = pure Nothing
+    extract_sc_chain :: Id -> Core.CoreExpr -> Maybe [Id]
+    extract_sc_chain root = go []
+      where
+        go acc (Core.Var d) | d == root = Just acc
+        go acc e
+          | (Core.Var sc_sel, args) <- Core.collectArgs e
+          , isGlobalId sc_sel
+          , (_, [inner]) <- span Core.isTypeArg args
+          = go (sc_sel : acc) inner
+        go _ _ = Nothing
+
+    foldM_maybe :: (a -> b -> TcM (Maybe a)) -> a -> [b] -> TcM (Maybe a)
+    foldM_maybe _ acc [] = pure (Just acc)
+    foldM_maybe f acc (x : xs) = do
+      mb <- f acc x
+      case mb of
+        Nothing   -> pure Nothing
+        Just acc' -> foldM_maybe f acc' xs
+
+    is_dfun_id :: Id -> Bool
+    is_dfun_id v = case idDetails v of
+      DFunId {} -> True
+      _         -> False
+
+    step_super :: Int -> (ResolvedSourceDFun, [Id]) -> Id -> TcM (Maybe (ResolvedSourceDFun, [Id]))
+    step_super depth _ _ | depth <= 0 = pure Nothing
+    step_super depth (cur_rdf, seen_sels) sc_sel = do
+      env <- getGblEnv
+      mb_dfun <- lookupInstalledOrGlobalId env (idName (rsd_dfun cur_rdf))
+      case mb_dfun of
+        Just dfun
+          | Just (dfun_tvs, dfun_theta, cur_cls, dfun_head_args) <- splitSourceDFunTy (varType dfun)
+          , sc_sel `elem` classSCSelIds cur_cls
+          , Just slot_idx <- elemIndex sc_sel (classAllSelIds cur_cls) ->
+              case realIdUnfolding dfun of
+                Core.DFunUnfolding { Core.df_bndrs = bndrs, Core.df_args = fields }
+                  | lengthIs fields (length (classAllSelIds cur_cls))
+                  , let (ty_bndrs, dict_bndrs) = splitAt (length (rsd_ty_args cur_rdf)) bndrs
+                  , all isTyVar ty_bndrs
+                  , all isId dict_bndrs
+                  , equalLength dict_bndrs (rsd_args cur_rdf) -> do
+                      let slot_expr = fields !! slot_idx
+                          dict_env  = zip dict_bndrs (rsd_args cur_rdf)
+                      eval_dfun_expr (depth - 1) ty_bndrs (rsd_ty_args cur_rdf) dict_env (sc_sel : seen_sels) slot_expr
+                _ | nameIsLocalOrFrom (tcg_semantic_mod env) (idName dfun)
+                  , slot_idx < length (classSCTheta cur_cls) -> do
+                      let sc_pred_uninst = substTyWith (classTyVars cur_cls) dfun_head_args
+                                             (classSCTheta cur_cls !! slot_idx)
+                          theta_matches  = [ j | (j, p) <- zip [0 :: Int ..] dfun_theta
+                                               , p `eqType` sc_pred_uninst ]
+                      case theta_matches of
+                        [j] | j < length (rsd_args cur_rdf) ->
+                          pure (Just (rsd_args cur_rdf !! j, sc_sel : seen_sels))
+                        _ | null dfun_tvs
+                          , Just (sc_cls, sc_args) <- getClassPredTys_maybe sc_pred_uninst -> do
+                              mb_sc <- resolveSourceDFun (depth - 1) sc_cls sc_args
+                              pure (fmap (, sc_sel : seen_sels) mb_sc)
+                          | otherwise -> pure Nothing
+                  | otherwise -> pure Nothing
+        _ -> pure Nothing
+
+    eval_dfun_expr
+      :: Int -> [TyVar] -> [Type] -> [(Id, ResolvedSourceDFun)] -> [Id] -> Core.CoreExpr
+      -> TcM (Maybe (ResolvedSourceDFun, [Id]))
+    eval_dfun_expr depth _ _ _ _ _ | depth <= 0 = pure Nothing
+    eval_dfun_expr depth ty_bndrs ty_args dict_env seen_sels raw_expr =
+      case Core.collectArgs (stripTicksTopE isSourceBreakpoint raw_expr) of
+        (Core.Var v, [])
+          | Just bound <- lookup v dict_env -> pure (Just (bound, seen_sels))
+          | is_dfun_id v                    -> pure (Just (ResolvedSourceDFun v [] [], seen_sels))
+          | otherwise                       -> pure Nothing
+        (Core.Var hd, args@(_ : _))
+          | is_dfun_id hd -> do
+              let (ty_exprs, val_exprs) = span Core.isTypeArg args
+              case coreTypeArgs ty_exprs of
+                Nothing -> pure Nothing
+                Just raw_tys -> do
+                  let inst_tys = map (substTyWith ty_bndrs ty_args) raw_tys
+                  mb_vals <- foldM_maybe
+                    (\(acc_args, acc_sels) e -> do
+                      mb_r <- eval_dfun_expr (depth - 1) ty_bndrs ty_args dict_env acc_sels e
+                      pure (fmap (\(r, s') -> (acc_args ++ [r], s')) mb_r))
+                    ([], seen_sels) val_exprs
+                  pure (fmap (\(val_rdfs, sels') -> (ResolvedSourceDFun hd inst_tys val_rdfs, sels')) mb_vals)
+          | isGlobalId hd
+          , Just sc_cls <- isClassOpId_maybe hd
+          , hd `elem` classSCSelIds sc_cls
+          , (_, [inner]) <- span Core.isTypeArg args -> do
+              mb_inner <- eval_dfun_expr (depth - 1) ty_bndrs ty_args dict_env seen_sels inner
+              case mb_inner of
+                Nothing -> pure Nothing
+                Just (inner_rdf, sels') -> step_super (depth - 1) (inner_rdf, sels') hd
+        _ -> pure Nothing
 
 sourceUnarySelectorWithTarget :: Id -> Maybe (Class, TyVar)
 sourceUnarySelectorWithTarget selector = do

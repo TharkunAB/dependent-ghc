@@ -451,7 +451,10 @@ checkValidTypeWithIndices indices ctxt ty
          do { -- See Note [Validity of retained binders].
               mapM_ (check_retained_index ve)
                 [v | v <- fvs, isId v, not (isCoVar v)
-                   , not (isNativeClassDictionaryId v && v `elemVarSet` indices)]
+                   , not (isNativeClassDictionaryId v)]
+            ; when (any (\v -> isId v && isNativeClassDictionaryId v
+                               && not (v `elemVarSet` indices)) fvs) $
+                failWithTc $ TcRnRetainedQuantificationError RetainedCallIndex
             ; check_type ve ty
             ; checkConstrainedSignature ctxt ty
             ; checkUserTypeError ctxt ty

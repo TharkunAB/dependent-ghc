@@ -56,8 +56,8 @@ import GHC.Tc.Utils.Monad (rewriterTcMPlugins)
 import qualified GHC.Tc.Utils.Monad as TcM
 import GHC.Tc.Zonk.TcType (zonkId)
 import GHC.Tc.Gen.SourceTable
-  ( SourceMethodPlan(..), isSourceFilterGuard, lookupSourceDFunTree
-  , recordSourceMethodUse, sourceTableFamilyAppUse )
+  ( SourceMethodPlan(..), isSourceFilterGuard, lookupSourceSubDFunTreeForSuper
+  , recordSourceDFunUses, recordSourceMethodUse, sourceTableFamilyAppUse )
 import GHC.Utils.Outputable
 import GHC.Utils.Panic
 import GHC.Tc.Solver.Monad as TcS
@@ -1146,16 +1146,18 @@ rewrite_one ty@ClassAppTy{}
                           | not (any (\p -> any (\g -> varType g `tcEqType` p) all_given_ids) (smp_predicates plan)) -> do
                               mb_expected_tree <-
                                 if idType dict_l `tcEqType` predicate
-                                  then return (Just (smp_expected plan))
+                                  then return (Just (smp_expected plan, []))
                                   else case (getClassPredTys_maybe (idType dict_l), Core.projectUniqueClassDict predicate [dict_l]) of
-                                    (Just (sub_cls, sub_insts), Core.ScopedSuperclassDict d _)
-                                      | d == dict_l -> liftTcS (wrapTcS (lookupSourceDFunTree sub_cls sub_insts))
+                                    (Just (sub_cls, sub_insts), Core.ScopedSuperclassDict d sc_expr)
+                                      | d == dict_l ->
+                                          liftTcS (wrapTcS (lookupSourceSubDFunTreeForSuper sub_cls sub_insts dict_l sc_expr (smp_expected plan)))
                                     _ -> return Nothing
                               case mb_expected_tree of
-                                Just expected_tree
+                                Just (expected_tree, extra_rule_ids)
                                   | let fam_ty = mkTyConApp (smp_table plan) (smp_prefix plan ++ [op'])
                                   , Just co_method <- proveClassAppMethod lhs_ty fam_ty -> do
                                       liftTcS (wrapTcS (mapM_ (\(df, s, w) -> recordSourceMethodUse df s w) (smp_uses plan)))
+                                      liftTcS (wrapTcS (recordSourceDFunUses extra_rule_ids))
                                       liftTcS (emitDelayedErrorTcS (DE_SourceMethod dict_l expected_tree (idName sel) (re_loc env)))
                                       Reduction fam_co fam_nf <- bumpReductionDepthRM lhs_ty (rewrite_one fam_ty)
                                       let step_co = downgradeRole role Nominal (mkTransCo co_cong co_method)

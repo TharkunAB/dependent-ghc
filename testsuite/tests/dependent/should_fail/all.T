@@ -466,3 +466,6 @@ test('NativePromoteClassPolySubShadow', [grep_errmsg(r'(GHC-83865)', [1])], comp
 test('NativePromoteClassPolyUncertSub', [grep_errmsg(r'(GHC-83865)', [1])], compile_fail, [''])
 test('NativePromoteClassMultiAmbig', [grep_errmsg(r'(GHC-83605)', [1])], compile_fail, [''])
 test('NativePromoteClassMultiWrongLen', [grep_errmsg(r'(GHC-83865)', [1])], compile_fail, [''])
+test('NativePromoteClassSubMismatch',
+     [extra_files(['NativePromoteClassSubMismatchProvider.hs']), grep_errmsg(r'(GHC-83865)', [1])],
+     multimod_compile_fail, ['NativePromoteClassSubMismatch', '-v0'])

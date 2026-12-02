@@ -1,6 +1,7 @@
-NativeScopedFamilyNonVarReceiver.hs:4:24: error: [GHC-83605]
-    • A class method in the remaining type uses this argument as its receiver.
-      Bind the argument to a local variable and pass that variable.
-    • In the expression: measuredEntry True 5
-      In an equation for ‘direct’: direct = measuredEntry True 5
-
+NativeScopedFamilyNonVarReceiver.hs:4:1: error: [GHC-83605]
+    • An opaque call index requires a local unrestricted function applied to value arguments of its declared domains.
+    • When checking the inferred type
+        direct :: (TaggedEntry
+                     GHC.Internal.Bignum.Natural.Natural
+                     (compareOrigin @Bool $dCollects True),
+                   GHC.Internal.Data.Proxy.Proxy 5)
