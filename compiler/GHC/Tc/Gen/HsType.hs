@@ -9086,7 +9086,9 @@ tcBetaAppliedTypeLambda mode binders0 body0 val_args exp_kind = do
   tcLHsType mode beta_ty exp_kind
   where
     coalesce bs (L _ (HsParTy _ inner)) = coalesce bs inner
-    coalesce bs (L _ (XHsType (HsTypeLambdaQuoteRn more inner))) = coalesce (bs ++ more) inner
+    coalesce bs (L _ (XHsType (HsTypeLambdaQuoteRn more inner))) =
+      let (rest, body) = coalesce more inner
+      in (bs ++ rest, body)
     coalesce bs b = (bs, b)
 
     -- Earlier arguments are in scope in the kind of each later binder.
@@ -9320,13 +9322,22 @@ tcHsTypeLambda mb_pre_syn mode src binders0 body0 exp_kind = do
     disallow_lambda_site (SynthLocalSig _) = mode_under_forall mode
     disallow_lambda_site _                 = False
 
-    coalesce_lambdas bs (L _ (HsParTy _ inner)) = coalesce_lambdas bs inner
-    coalesce_lambdas bs (L _ (XHsType (HsTypeLambdaQuoteRn more inner)))
-      | let combined = bs ++ more
-            named_occs = [nameOccName nm | Just nm <- map hsLTyVarName combined, not (isSystemName nm)]
-      , null (findDupsEq (==) named_occs)
-      = coalesce_lambdas combined inner
-    coalesce_lambdas bs body = (bs, body)
+    -- Keep shadowing as a boundary between two lambda groups.
+    coalesce_lambdas bs = collect (foldM add_binder emptyOccSet bs) bs
+      where
+        collect seen group (L _ (HsParTy _ inner)) = collect seen group inner
+        collect seen group (L _ (XHsType (HsTypeLambdaQuoteRn more inner)))
+          | Just previous <- seen
+          , Just next <- foldM add_binder previous more
+          = let (rest, body) = collect (Just next) more inner
+            in (group ++ rest, body)
+        collect _ group body = (group, body)
+
+        add_binder seen b
+          | Just nm <- hsLTyVarName b, not (isSystemName nm)
+          = let occ = nameOccName nm
+            in if occ `elemOccSet` seen then Nothing else Just (extendOccSet seen occ)
+          | otherwise = Just seen
 
     extract_invis_specs 0 _ = []
     extract_invis_specs n k
