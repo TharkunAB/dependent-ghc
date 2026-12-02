@@ -215,18 +215,18 @@ option. The list of enabled plugins can be reset with the
     :type: dynamic
     :category: plugins
 
-    Give arguments to a plugin module; module must be specified with
-    :ghc-flag:`-fplugin=⟨module⟩`. The order of plugin pragmas matter but the
-    order of arg pragmas does not. The same set of arguments go to all plugins
-    from the same module.
+    Pass an argument to a module loaded with :ghc-flag:`-fplugin=⟨module⟩`.
+    GHC passes the arguments for each module in option order. Command-line
+    arguments precede arguments in ``OPTIONS_GHC`` pragmas. Each plugin
+    loaded from the same module receives the same ordered list.
 
     ::
 
-      -- Two Echo plugins will both get args A and B.
+      -- Both Echo plugins receive A followed by B.
       {-# OPTIONS -fplugin Echo -fplugin-opt Echo:A #-}
       {-# OPTIONS -fplugin Echo -fplugin-opt Echo:B #-}
 
-      -- While order of the plugins matters, arg order does not.
+      -- Echo1 receives A and runs first. Echo2 receives B and runs second.
       {-# OPTIONS -fplugin-opt Echo2:B #-}
 
       {-# OPTIONS -fplugin Echo1 #-}
@@ -234,7 +234,7 @@ option. The list of enabled plugins can be reset with the
 
       {-# OPTIONS -fplugin Echo2 #-}
 
-    If you want to use the same plugin with different arguments then rexport the
+    If you want to use the same plugin with different arguments then re-export the
     same plugin from different lightweight modules.
 
     ::
@@ -899,6 +899,11 @@ For each active hook from a loaded plugin module, GHC records the
 resolved module and its options in order. It also records the order of
 the hooks. A change to this configuration requires the module to be
 recompiled. The plugin's ``pluginRecompile`` policy still applies.
+
+Return ``Nothing`` from ``typeEvalPlugin`` when the selected options
+provide no evaluation rules. Installing a hook changes how the rewriter
+retains coercions and uses the family application cache, even when native
+reductions handle every application in the module.
 
 Return ``TypeEvalNoRewrite`` when the plugin has no applicable rule.
 Return ``TypeEvalRewriteTo co rhs`` with a nominal coercion from the
