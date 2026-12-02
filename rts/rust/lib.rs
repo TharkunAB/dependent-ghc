@@ -30,6 +30,7 @@ mod prim_float;
 mod stable_name;
 mod stable_ptr;
 mod static_ptr_table;
+mod simd_minmax;
 mod symbol_info;
 mod suspended_calls;
 mod sweep;
