@@ -20,7 +20,7 @@ module GHC.Hs.Type (
         pprHsModifiedFunArr, pprHsModifier, pprLHsModifiers,
 
         HsType(..), HsCoreTy, LHsType, HsKind, LHsKind,
-        HsTypeGhcPsExt(..), HsTypeCaseAlt(..), HsTypeLamCaseAlt(..),
+        HsTypeGhcPsExt(..), HsTypeQualifier(..), HsTypeCaseAlt(..), HsTypeLamCaseAlt(..),
         HsTypeLetBind(..), HsTypeLetPair(..), HsTypeLetPat(..),
         HsTypeGhcRnExt(..), HsTypeLetSource, HsAppTypeSource(..), hsExistsTyFlag,
         mkHsSingleTypeLet, splitHsTypeLet, isTypeLetPairOcc, typeLetSource, preserveTypeLetSource,
@@ -597,6 +597,11 @@ data HsTypeGhcPsExt
   | HsTypeLamCase (EpToken "\\", Either (EpToken "case") (EpToken "cases"))
                   AnnList [LocatedA HsTypeLamCaseAlt]
 
+  | HsTypeRange (EpToken "[", EpToken "..", EpToken "]") (LHsType GhcPs)
+                (Maybe (EpToken ",", LHsType GhcPs)) (LHsType GhcPs)
+  | HsTypeListComp (EpToken "[", EpToken "|", EpToken "]") (LHsType GhcPs)
+                   (NonEmpty (LocatedA HsTypeQualifier))
+
   | HsRecTy     (EpToken "{", EpToken "}")
                 (Located [LHsConDeclRecField GhcPs])
     -- See Note [Parsing data type declarations]
@@ -864,6 +869,15 @@ for a pair only at a source let token. The generated single binds and
 the tails of binding groups need no search for the written group. Keep
 this copy out of generic traversals so they see only the lowered syntax.
 -}
+
+-- | A generator or guard in a type-level list comprehension.
+data HsTypeQualifier
+  = HsTypeGenerator (LHsType GhcPs) (EpUniToken "<-" "←") (LHsType GhcPs)
+  | HsTypeGuard (LHsType GhcPs)
+
+instance Outputable HsTypeQualifier where
+  ppr (HsTypeGenerator pat _ xs) = ppr pat <+> larrow <+> ppr xs
+  ppr (HsTypeGuard guard) = ppr guard
 
 -- | A parsed constructor alternative in a type case.
 data HsTypeCaseAlt
@@ -2108,6 +2122,10 @@ ppr_mono_ty (XHsType t) = case ghcPass @p of
         [] -> lam <+> braces empty
         _  -> lam $$ nest 2 (vcat [hsep (map ppr_mono_lty pats) <+> arrow <+> ppr_mono_lty rhs
                                    | L _ (HsTypeLamCaseAlt pats _ rhs) <- alts])
+    HsTypeRange _ first next end ->
+      brackets (ppr first <> maybe empty (\(_, n) -> comma <> ppr n) next <+> text ".." <+> ppr end)
+    HsTypeListComp _ body qs ->
+      brackets (ppr body <+> vbar <+> pprWithCommas ppr (NE.toList qs))
     HsTypeCaseHead name -> ppr name
     HsTypeSome _ binder domain body ->
       text "some" <+> parens (ppr binder <+> dcolon <+> ppr_mono_lty domain)
@@ -2229,6 +2247,8 @@ hsTypeNeedsParens p = go_hs_ty
         HsRecTy{}   -> False
         HsTypeLambda{} -> p >= topPrec
         HsTypeLambdaCheck{} -> p >= topPrec
+        HsTypeRange{} -> False
+        HsTypeListComp{} -> False
         HsTypeCaseHead{} -> False
         HsTypeSome{} -> p >= topPrec
         HsTypeCaseAlias{} -> p >= topPrec

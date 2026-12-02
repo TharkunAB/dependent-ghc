@@ -90,6 +90,7 @@ import GHC.Types.Basic  ( TypeOrKind(..) )
 
 import GHC.Builtin( mkUnboundName, isUnboundName )
 import GHC.Builtin.KnownKeys
+import GHC.Builtin.Modules (mkGhcInternalModule)
 import GHC.Builtin.KnownOccs
 import GHC.Builtin.WiredIn.Types
   ( falseDataConName, listTyConName, oneDataConName, trueDataConName )
@@ -1284,13 +1285,27 @@ rnHsTyKi env (XHsType (HsTypeIf ((EpTok if_loc, _, _), _) cond yes no)) = do
       let alt name rhs = L (getLoc rhs) (HsTypeCaseAlt (exactTypeVar IsPromoted name) noAnn rhs)
           rows = [alt trueDataConName yes, alt falseDataConName no]
           case_ty = XHsType (HsTypeCase (EpTok if_loc, noAnn) Nothing cond rows)
-          rename_bool_pat :: LHsType GhcPs -> RnM (LHsType GhcRn, FreeNames)
-          rename_bool_pat (L loc (HsTyVar _ IsPromoted (L nloc rdr)))
-            | Just name <- rdrNameExactName_maybe rdr =
-                pure (L loc (HsTyVar noAnn IsPromoted (L nloc (WithUserRdr rdr name))), unitFN name)
-          rename_bool_pat _ = panic "rnHsTyKi: generated Boolean pattern"
       rnTypeCase env case_ty (getEpTokenSrcSpan (EpTok if_loc)) cond rows
-        (rnLHsTyKi env) rename_bool_pat
+        (rnLHsTyKi env) rnGeneratedBoolPattern
+
+rnHsTyKi env (XHsType (HsTypeRange _ first next end)) = do
+  unlessXOptM LangExt.DependentTypes $
+    failWithTc (typeSugarError "Type-level ranges require -XDependentTypes.")
+  let (method, args) = case next of
+        Nothing     -> (enumFromToClassOpOcc, [first, end])
+        Just (_, n) -> (enumFromThenToClassOpOcc, [first, n, end])
+  name <- rnLookupKnownOccName method
+  rnHsTyKi env (unLoc (mkHsAppTys (exactTypeVar NotPromoted name) args))
+
+rnHsTyKi env whole@(XHsType (HsTypeListComp (_, bar, _) body quals)) = do
+  unlessXOptM LangExt.DependentTypes $
+    failWithTc (typeSugarError "Type-level list comprehensions require -XDependentTypes.")
+  -- Use the checked list family, including under NoImplicitPrelude.
+  let list_mod = mkGhcInternalModule (fsLit "GHC.Internal.List")
+  concat_map <- lookupOrig list_mod (mkTcOcc "ConcatMap")
+  (result, fvs) <- rnTypeListComp env whole (getEpTokenSrcSpan bar)
+                      concat_map body (NE.toList quals)
+  pure (unLoc result, fvs)
 
 rnHsTyKi env (XHsType (HsTypeSectionL _ operand op)) =
   rnTypeSection env InfixL operand op
@@ -1528,10 +1543,22 @@ rnTypeCase
   -> (LHsType GhcPs -> RnM (LHsType GhcRn, FreeNames))
   -> (LHsType GhcPs -> RnM (LHsType GhcRn, FreeNames))
   -> RnM (HsType GhcRn, FreeNames)
-rnTypeCase env whole case_span scrutinee alts rename_scrutinee rename_pat = do
+rnTypeCase env whole case_span scrutinee alts rename_scrutinee rename_pat =
+  rnTypeCaseRows env whole case_span scrutinee
+    [(pat, rnLHsTyKi env rhs) | L _ (HsTypeCaseAlt pat _ rhs) <- alts]
+    rename_scrutinee rename_pat
+
+-- | Rename each result in the scope of its checked pattern.
+rnTypeCaseRows
+  :: RnTyKiEnv -> HsType GhcPs -> SrcSpan -> LHsType GhcPs
+  -> [(LHsType GhcPs, RnM (LHsType GhcRn, FreeNames))]
+  -> (LHsType GhcPs -> RnM (LHsType GhcRn, FreeNames))
+  -> (LHsType GhcPs -> RnM (LHsType GhcRn, FreeNames))
+  -> RnM (HsType GhcRn, FreeNames)
+rnTypeCaseRows env whole case_span scrutinee alts rename_scrutinee rename_pat = do
   enabled <- xoptM LangExt.DependentTypes
   unless enabled $ setSrcSpan case_span $ failWithTc TcRnTypeCaseDisabled
-  rows <- forM alts $ \(L _ (HsTypeCaseAlt pat _ rhs)) ->
+  rows <- forM alts $ \(pat, rhs) ->
     case classifyTypeCasePattern pat of
       Just (pattern', _) -> pure (pattern', rhs)
       Nothing -> setSrcSpanA (getLoc pat) $
@@ -1562,7 +1589,7 @@ rnTypeCase env whole case_span scrutinee alts rename_scrutinee rename_pat = do
       bindLocalNamesFV names $ do
         -- See Note [Renaming type lambdas and type cases].
         (pat', pat_fvs) <- rename_pat pat
-        (rhs', rhs_fvs) <- rnLHsTyKi env rhs
+        (rhs', rhs_fvs) <- rhs
         when warn_unused $ warnUnusedTypePatterns names rhs_fvs
         pure ((names, pat', rhs'), pat_fvs `plusFN` rhs_fvs)
 
@@ -1594,6 +1621,70 @@ rnTypeCase env whole case_span scrutinee alts rename_scrutinee rename_pat = do
             then pure True
             else not . null <$> lookupSourceTables False envs term_rdr
       | otherwise = pure False
+
+
+-- | Rename a list comprehension. Each generator binds in subsequent qualifiers
+-- and in the result. See Note [Renaming type-level list comprehensions].
+rnTypeListComp
+  :: RnTyKiEnv -> HsType GhcPs -> SrcSpan -> Name -> LHsType GhcPs
+  -> [LocatedA HsTypeQualifier] -> RnM (LHsType GhcRn, FreeNames)
+rnTypeListComp env whole span concat_map body = go
+  where
+    loc = noAnnSrcSpan span
+    list xs = L loc (HsExplicitListTy noExtField IsPromoted xs)
+    empty_list = pure (list [], emptyFNs)
+
+    go [] = do
+      (item, fvs) <- rnLHsTyKi env body
+      pure (list [item], fvs)
+    go (L qloc q : rest) = setSrcSpanA qloc $ case q of
+      HsTypeGuard cond -> do
+        let bool name = exactTypeVar IsPromoted name
+            bool_patterns = [(bool trueDataConName, go rest), (bool falseDataConName, empty_list)]
+        (result, fvs) <- rnTypeCaseRows env whole span cond bool_patterns
+                           (rnLHsTyKi env) rnGeneratedBoolPattern
+        pure (L qloc result, fvs)
+      HsTypeGenerator pat _ input -> do
+        (xs, xfvs) <- rnLHsTyKi env input
+        let make_callback binder action = do
+              (lam, fvs) <- rnTypeLambda env [binder] action
+              (cm, cfvs) <- rnLHsTyKi env (exactTypeVar NotPromoted concat_map)
+              pure (mkHsAppTys cm [L qloc lam, xs], plusFNs [cfvs, fvs, xfvs])
+        case unLoc (ignoreParens pat) of
+          HsTyVar _ NotPromoted rdr | isRdrTyVar (unLoc rdr) ->
+            make_callback (L (getLoc pat) (HsTvb noAnn () (HsBndrVar noExtField rdr)
+                                                          (HsBndrNoKind noExtField))) (go rest)
+          HsWildCardTy{} -> do
+            (binder, _) <- freshTypeBinder "_generator"
+            make_callback binder (go rest)
+          _ -> do
+            (binder, arg) <- freshTypeBinder "_generator"
+            let fallback = L (getLoc pat) (HsWildCardTy GHC.Hs.HoleError)
+            make_callback binder $ do
+              (result, fvs) <- rnTypeCaseRows env whole span arg
+                                 [(pat, go rest), (fallback, empty_list)]
+                                 (rnLHsTyKi env) (rnLHsTyKi (env { rtke_what = RnTypeCasePat }))
+              pure (L qloc result, fvs)
+
+-- | These patterns come from Boolean syntax. The user did not write a promoted
+-- constructor, so the DataKinds check applies only to the user's operands.
+rnGeneratedBoolPattern :: LHsType GhcPs -> RnM (LHsType GhcRn, FreeNames)
+rnGeneratedBoolPattern (L loc (HsTyVar _ IsPromoted (L nloc rdr)))
+  | Just name <- rdrNameExactName_maybe rdr =
+    pure (L loc (HsTyVar noAnn IsPromoted (L nloc (WithUserRdr rdr name))), unitFN name)
+rnGeneratedBoolPattern _ = panic "rnGeneratedBoolPattern"
+
+{- Note [Renaming type-level list comprehensions]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Use the list translation in section 3.11 of the Haskell Report. A generator
+concatenates its results in input order. Its checked closed family applies
+the callback to each known element and stays stuck on an unknown list tail.
+A variable pattern binds the element directly. A refutable pattern uses a
+checked case with an empty-list fallback. A guard tests Bool even when the
+source enables RebindableSyntax. Generated list constructors need no
+user-written tick. Rename the user's expressions under their original
+extensions and scope.
+-}
 
 {- Note [Renaming type expression sugar]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1841,6 +1932,15 @@ collectFreeCaseRdrs root = go [] (noLocA root)
                 row_bound = pvs ++ bound
             in concatMap (go row_bound) pats ++ go row_bound rhs
           | L _ (HsTypeLamCaseAlt pats _ rhs) <- alts ]
+      XHsType (HsTypeRange _ first next end) ->
+        concatMap (go bound) (first : maybe [] (pure . snd) next ++ [end])
+      XHsType (HsTypeListComp _ body qs) ->
+        let collect bs [] = go bs body
+            collect bs (L _ (HsTypeGuard guard) : rest) = go bs guard ++ collect bs rest
+            collect bs (L _ (HsTypeGenerator pat _ xs) : rest) =
+              let bs' = map unLoc (extractHsTyRdrTyVars pat) ++ bs
+              in go bs xs ++ go bs' pat ++ collect bs' rest
+        in collect bound (NE.toList qs)
       XHsType (HsTypeCaseHead (L _ r)) -> [r | r `notElem` bound]
       XHsType (HsTypeCase _ _ scrut alts) ->
         go bound scrut ++ concat
@@ -3843,6 +3943,15 @@ extract_lty (L _ ty) acc
                                   -> extract_lty domain (extract_body [unLoc binder] body acc)
       XHsType (HsTypeCase _ _ scrutinee alts)
                                   -> extract_lty scrutinee (foldr extract_alt acc alts)
+      XHsType (HsTypeRange _ first next end) ->
+        extract_ltys (first : maybe [] (pure . snd) next ++ [end]) acc
+      XHsType (HsTypeListComp _ body qs) ->
+        let collect [] = extract_lty body []
+            collect (L _ (HsTypeGuard guard) : rest) = extract_lty guard (collect rest)
+            collect (L _ (HsTypeGenerator pat _ xs) : rest) =
+              let bound = map unLoc (extractHsTyRdrTyVars pat)
+              in extract_lty xs (filter ((`notElem` bound) . unLoc) (collect rest))
+        in collect (NE.toList qs) ++ acc
       XHsType (HsTypeIf _ cond yes no) -> extract_ltys [cond, yes, no] acc
       XHsType (HsTypeSectionL _ operand op) -> extract_ltys [operand, op] acc
       XHsType (HsTypeSectionR _ op operand) -> extract_ltys [op, operand] acc

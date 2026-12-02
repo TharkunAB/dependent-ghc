@@ -43,9 +43,9 @@ import qualified Data.List.NonEmpty as NE
 import qualified Prelude -- for happy-generated code
 
 import GHC.Hs
-import GHC.Hs.Type (HsTypeGhcPsExt(HsTypeLambda, HsTypeLet, HsTypeCase, HsTypeExists, HsTypeSome,
+import GHC.Hs.Type (HsTypeGhcPsExt(HsTypeRange, HsTypeListComp, HsTypeLambda, HsTypeLet, HsTypeCase, HsTypeExists, HsTypeSome,
                                   HsTypeIf, HsTypeSectionL, HsTypeSectionR, HsTypeLamCase),
-                    HsTypeCaseAlt(..), HsTypeLamCaseAlt(..),
+                    HsTypeQualifier(..), HsTypeCaseAlt(..), HsTypeLamCaseAlt(..),
                     HsTypeLetBind(..), HsTypeLetPair(..), HsTypeLetPat(..))
 import GHC.Hs.Decls.Overlap ( OverlapMode(..) )
 
@@ -2630,6 +2630,14 @@ atype :: { LHsType GhcPs }
                                             ; amsA' (sLL $1 $> $ HsTupleTy (AnnParensHash (epTok $1) (epTok $3)) HsUnboxedTuple $2) } }
         | '(#' bar_types2 '#)'        {% do { requireLTPuns PEP_SumSyntaxType $1 $>
                                       ; amsA' (sLL $1 $> $ HsSumTy (AnnParensHash (epTok $1) (epTok $3)) $2) } }
+        | '[' ktype '..' ktype ']'
+                {% amsA' (sLL $1 $> (XHsType (HsTypeRange (epTok $1, epTok $3, epTok $5)
+                                               $2 Nothing $4))) }
+        | '[' ktype ',' ktype '..' ktype ']'
+                {% amsA' (sLL $1 $> (XHsType (HsTypeRange (epTok $1, epTok $5, epTok $7)
+                                               $2 (Just (epTok $3, $4)) $6))) }
+        | '[' ktype '|' type_comprehension_quals ']'
+                {% amsA' (sLL $1 $> (XHsType (HsTypeListComp (epTok $1, epTok $3, epTok $5) $2 $4))) }
         | '[' ktype ']'               {% amsA' . sLL $1 $> =<< (mkListSyntaxTy1 (epTok $1) $2 (epTok $3)) }
         | '(' infixtype_lsection ')' {% do { (lhs, op) <- runPV $2
                                             ; amsA' (sLL $1 $> $ XHsType
@@ -2681,6 +2689,15 @@ deriv_types :: { [LHsSigType GhcPs] }
 
         | sigktype ',' deriv_types      {% do { h <- addTrailingCommaA $1 (epTok $2)
                                            ; return (h : $3) } }
+
+type_comprehension_quals :: { NonEmpty (LocatedA HsTypeQualifier) }
+        : type_comprehension_qual { $1 :| [] }
+        | type_comprehension_qual ',' type_comprehension_quals
+               {% do { q <- addTrailingCommaA $1 (epTok $2); return (q NE.<| $3) } }
+
+type_comprehension_qual :: { LocatedA HsTypeQualifier }
+        : ktype '<-' ktype {% amsA' (sLL $1 $> (HsTypeGenerator $1 (epUniTok $2) $3)) }
+        | ktype            { sL1a $1 (HsTypeGuard $1) }
 
 comma_types0  :: { [LHsType GhcPs] }  -- Zero or more:  ty,ty,ty
         : comma_types1                  { $1 }
