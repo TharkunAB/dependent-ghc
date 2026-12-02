@@ -1231,10 +1231,12 @@ Under :extension:`DependentTypes`, two per-binding pragmas complement
     bindings that rely on ``TERMINATING``, or proofs built with
     ``unsafeCoerce``.
 
-    Fast-and-loose reasoning on finite total inputs justifies this
-    optimization. Behavior is identical on all finite, defined inputs. On
-    partial or infinite spines, skipping the proof traversal makes the result
-    more defined instead of throwing an exception or diverging.
+    Fast-and-loose reasoning on finite total inputs (Danielsson, Hughes,
+    Jansson, and Gibbons, *Fast and Loose Reasoning is Morally Correct*,
+    POPL 2006) justifies this optimization. Behavior is identical on all
+    finite, defined inputs. On partial or infinite spines, skipping the proof
+    traversal makes the result more defined instead of throwing an exception
+    or diverging.
 
     Diagnostic and warning flags (:ghc-flag:`-Wnon-total-bindings`,
     :ghc-flag:`-Wterminating-pragmas`, and :ghc-flag:`-ddump-totality`) never

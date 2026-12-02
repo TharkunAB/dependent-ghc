@@ -1080,9 +1080,11 @@ Under -ferase-total-proofs (implied by -O1 and -O2; disable with
 erases saturated calls to functions that the totality checker proved total and
 that return a single-constructor coercion-carrying zero-payload proof type
 (such as ':~:', ':~~:', or 'Eq#'). Like -fignore-asserts, this optimisation
-assumes that arguments of erased proof calls are bottom-free finite values:
-a partial spine such as @S (throw e)@ is already in WHNF, so erasing a
-recursive proof call on it skips forcing the tail exception. Pass
+is justified by fast-and-loose reasoning on finite total inputs (Danielsson,
+Hughes, Jansson, and Gibbons, "Fast and Loose Reasoning is Morally Correct",
+POPL 2006) and assumes that arguments of erased proof calls are bottom-free
+finite values: a partial spine such as @S (throw e)@ is already in WHNF, so
+erasing a recursive proof call on it skips forcing the tail exception. Pass
 -fno-erase-total-proofs when exact partial-spine strictness must match -O0.
 
 Why erasure happens in CoreToStg:
