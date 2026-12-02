@@ -48,8 +48,9 @@ import GHC.Tc.Zonk.TcType
 import GHC.Core.TyCon ( TyCon, isGenerativeTyCon, isInjectiveTyCon, isAlgTyCon, isTypeFamilyTyCon
                       , isPromotedDataCon_maybe, tyConDataCons )
 import GHC.Core.TyCo.Rep ( Type(..) )
+import GHC.Core.UsageEnv ( Usage(..), lookupUE )
 import GHC.Core.Type ( funTyFlagTyCon, coreFullView, splitTyConApp_maybe
-                     , isFamFreeTy, isForAllTy, typeKind, replaceTermVarInType )
+                     , isFamFreeTy, isForAllTy, isManyTy, typeKind, replaceTermVarInType )
 import GHC.Core.Coercion ( abstractNativeIndices, coercionRole )
 import GHC.Core.Dependent ( hasNativeDependentExpr )
 import GHC.Core.Reduction ( Reduction(..) )
@@ -99,7 +100,7 @@ import GHC.Tc.Solver.Monad ( runTcSEarlyAbort, matchFamTcM )
 import GHC.Tc.Instance.Class ( matchGlobalInst, ClsInstResult(..) )
 import GHC.Tc.Utils.Unify
   ( DeepSubsumptionFlag(..), DeepSubsumptionDepth(..)
-  , tcSubTypeHoleFit
+  , tcSubMult, tcSubTypeHoleFit
   )
 
 import GHC.HsToCore.Docs ( extractDocs )
@@ -626,14 +627,16 @@ implicSigSkolPairs implics =
 withHoleLclEnv :: CtLoc -> [Id] -> [Implication] -> TcM a -> TcM a
 withHoleLclEnv ct_loc extra_ids implics thing_inside
   = setCtLocM ct_loc $
-    updLclEnv (setLclEnvRdrEnv (ctl_rdr lcl_env)) $
-    tcExtendNameTyVarEnv (implicSigSkolPairs implics) $
+    updLclEnv (\env -> (setLclEnvRdrEnv (ctl_rdr lcl_env) env)
+                         { tcl_app_unpack_state = Nothing }) $
+    tcExtendNameTyVarEnv (implicSigSkolPairs implics ++ bndr_tvs) $
     tcExtendIdEnv scope_ids $
     tcExtendLexicalGivens all_givens $
     thing_inside
   where
     lcl_env = ctLocEnv ct_loc
     bndr_ids = [ bndr_id | TcIdBndr bndr_id _ <- ctl_bndrs lcl_env ]
+    bndr_tvs = [ (nm, tv) | TcTvBndr nm tv <- reverse (ctl_bndrs lcl_env) ]
     all_givens = concatMap ic_given implics
     given_ids = filter isNonCoVarId $
                 concatMap (tyCoVarsOfTypeList . varType) all_givens
@@ -1293,11 +1296,15 @@ Checking is strictly diagnostic:
   1. Restore the hole's local scope with 'withHoleLclEnv' and set the ambient
      'TcLevel' to the innermost enclosing implication level.
   2. Wrap speculative renaming and checking in 'withSpeculativeTcGblState' so
-     all mutable 'TcGblEnv' tracking refs (internal state, source-check state,
-     used GREs, keep set, Safe Haskell inference state, local open demands,
-     dependent-import flag, and Template Haskell state refs) are restored in a
-     'finally' handler even on exceptions. Discard all linear 'UsageEnv'
-     contributions via 'tcCollectingUsage' and all messages via 'tryTc'.
+     all mutable 'TcGblEnv' tracking refs (synthesized-type state, source-check
+     state, used GREs, keep set, Safe Haskell inference state, local open
+     demands, dependent-import flag, and Template Haskell state refs) are
+     restored in a 'finally' handler even on exceptions. Capture the candidate's
+     'UsageEnv' via 'tcCollectingUsage' so outer usages are not mutated, and
+     check every used non-'Many' local binder against its declared multiplicity
+     via 'tcSubMult' so over-linear candidates are rejected while leaving
+     unused binders allowed for partial contexts. Discard all messages via
+     'tryTc'.
   3. Collect and zonk all types in scope of the hole ('hole_ty',
      'th_relevant_cts', local binders from 'ctl_bndrs', 'hole_term_ids', and
      'ic_given'/'ic_skols' of 'th_implics') before 'withoutUnification' so
@@ -1419,9 +1426,11 @@ tcCheckExprHoleFit (TypedHole { th_hole = Just (Hole { hole_sort = ExprHole _
           (imp:_) -> pure (ic_tclvl imp)
         mb_tc <- runSpeculative $
           setTcLevel innermost_lvl $ do
-            (_, (_, wanted)) <- tcCollectingUsage $
+            (ue, (_, wanted)) <- tcCollectingUsage $
               captureConstraints (tcCheckPolyExpr expr hole_ty)
-            pure wanted
+            (_, mult_wanted) <- captureConstraints $
+              mapM_ (check_linear_usage ue) (ctl_bndrs lcl_env)
+            pure (andWC wanted mult_wanted)
         case mb_tc of
           Nothing -> pure Nothing
           Just raw_wanted -> do
@@ -1448,6 +1457,13 @@ tcCheckExprHoleFit (TypedHole { th_hole = Just (Hole { hole_sort = ExprHole _
     binder_tys (TcIdBndr ident _)                = pure [varType ident]
     binder_tys (TcIdBndr_ExpType _ (Check ty) _) = pure [ty]
     binder_tys (TcIdBndr_ExpType _ (Infer ir) _) = maybeToList <$> readTcRef (ir_ref ir)
+    binder_tys (TcTvBndr _ tv)                   = pure [mkTyVarTy tv, tyVarKind tv]
+
+    check_linear_usage ue (TcIdBndr ident _)
+      | not (isManyTy (idMult ident))
+      , MUsage actual_mult <- lookupUE ue ident
+      = tcSubMult (OccurrenceOf (idName ident)) actual_mult (idMult ident)
+    check_linear_usage _ _ = pure ()
 
     runSpeculative :: TcM a -> TcM (Maybe a)
     runSpeculative act = fst <$> tryTc (do { r <- act; failIfErrsM; pure r })
