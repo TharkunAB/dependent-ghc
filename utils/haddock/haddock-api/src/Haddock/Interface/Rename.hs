@@ -495,10 +495,30 @@ Report it if it reaches this pass, since dropping the binding changes the type.
 
 renameTyLit :: HsLit GhcRn -> HsLit DocNameI
 renameTyLit t = case t of
-  HsNatural _ v -> HsNatural noExtField $ v { il_text = NoExtField }
-  HsString  _ v -> HsString  noExtField v
-  HsChar    _ v -> HsChar    noExtField v
-  _             -> error "renameTyLit: unsupported lit"
+  HsNatural    _ v -> HsNatural    noExtField $ renameIntegralLit v
+  HsInt        _ v -> HsInt        noExtField $ renameIntegralLit v
+  HsString     _ v -> HsString     noExtField v
+  HsStringPrim _ v -> HsStringPrim noExtField v
+  HsChar       _ v -> HsChar       noExtField v
+  HsCharPrim   _ v -> HsCharPrim   noExtField v
+  HsDouble     _ v -> HsDouble     noExtField $ renameFractionalLit v
+  HsIntPrim    _ v -> HsIntPrim    noExtField v
+  HsWordPrim   _ v -> HsWordPrim   noExtField v
+  HsInt8Prim   _ v -> HsInt8Prim   noExtField v
+  HsInt16Prim  _ v -> HsInt16Prim  noExtField v
+  HsInt32Prim  _ v -> HsInt32Prim  noExtField v
+  HsInt64Prim  _ v -> HsInt64Prim  noExtField v
+  HsWord8Prim  _ v -> HsWord8Prim  noExtField v
+  HsWord16Prim _ v -> HsWord16Prim noExtField v
+  HsWord32Prim _ v -> HsWord32Prim noExtField v
+  HsWord64Prim _ v -> HsWord64Prim noExtField v
+  HsFloatPrim  _ v -> HsFloatPrim  noExtField $ renameFractionalLit v
+  HsDoublePrim _ v -> HsDoublePrim noExtField $ renameFractionalLit v
+  where
+    renameIntegralLit :: IntegralLit GhcRn -> IntegralLit DocNameI
+    renameIntegralLit v = v { il_text = NoExtField }
+    renameFractionalLit :: FractionalLit GhcRn -> FractionalLit DocNameI
+    renameFractionalLit (FL txt neg signi expn base) = FL txt neg signi expn base
 
 renameSigType :: HsSigType GhcRn -> RnM (HsSigType DocNameI)
 renameSigType (HsSig{sig_bndrs = bndrs, sig_body = body}) = do

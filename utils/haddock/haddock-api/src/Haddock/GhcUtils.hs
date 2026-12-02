@@ -48,7 +48,7 @@ import GHC.Core.TyCo.Compare (eqType)
 import GHC.Core.TyCo.FVs (deepDetTypesFV)
 import GHC.Core.TyCo.Rep (Type (..))
 import GHC.Core.Type (isRuntimeRepVar)
-import GHC.Data.FastString (FastString, bytesFS)
+import GHC.Data.FastString (FastString, bytesFS, unpackFS)
 import GHC.Data.StringBuffer (StringBuffer)
 import qualified GHC.Data.StringBuffer as S
 import GHC.Driver.Session
@@ -64,6 +64,7 @@ import GHC.Utils.Outputable (Outputable, SDocContext, ppr)
 import GHC.Utils.EndoOS
 import qualified GHC.Utils.Outputable as Outputable
 import GHC.Utils.Panic (panic)
+import Language.Haskell.Syntax.Text (unpackHText)
 
 import Haddock.Types (DocName, DocNameI, ExportInfo, MapHsExists(..), XRecCond, HsTypeDocNameIExt(..))
 
@@ -925,3 +926,40 @@ defaultRuntimeRepVars = go emptyVarEnv
 fromMaybeContext :: Maybe (LHsContext DocNameI) -> HsContext DocNameI
 fromMaybeContext Nothing = HsContext noExtField []
 fromMaybeContext (Just ctxt) = unLoc ctxt
+
+-- | Render a type-level literal in Haskell surface syntax.
+showTyLit :: HsLit DocNameI -> String
+showTyLit = \case
+  HsNatural    _ n  -> show (il_value n)
+  HsInt        _ n  -> show (il_value n)
+  HsString     _ s  -> show (unpackHText s)
+  HsStringPrim _ bs ->
+    Outputable.renderWithContext Outputable.defaultSDocContext (Outputable.pprHsBytes bs)
+  HsChar       _ c  -> show c
+  HsCharPrim   _ c  -> show c ++ "#"
+  HsDouble     _ fl -> showFractionalLit False fl
+  HsIntPrim    _ n  -> show n ++ "#"
+  HsWordPrim   _ n  -> show n ++ "##"
+  HsInt8Prim   _ n  -> show n ++ "#Int8"
+  HsInt16Prim  _ n  -> show n ++ "#Int16"
+  HsInt32Prim  _ n  -> show n ++ "#Int32"
+  HsInt64Prim  _ n  -> show n ++ "#Int64"
+  HsWord8Prim  _ n  -> show n ++ "#Word8"
+  HsWord16Prim _ n  -> show n ++ "#Word16"
+  HsWord32Prim _ n  -> show n ++ "#Word32"
+  HsWord64Prim _ n  -> show n ++ "#Word64"
+  HsFloatPrim  _ fl -> showFractionalLit True fl ++ "#"
+  HsDoublePrim _ fl -> showFractionalLit False fl ++ "##"
+  where
+    showFractionalLit :: Bool -> FractionalLit DocNameI -> String
+    showFractionalLit _ (FL { fl_text = SourceText src }) = unpackFS src
+    showFractionalLit is_float (FL { fl_neg = neg, fl_signi = signi, fl_exp = expn, fl_exp_base = base })
+      | neg && signi == 0 = "-0.0"
+      | otherwise =
+          let radix = case base of
+                Base2  -> 2 :: Rational
+                Base10 -> 10
+              rat = signi * (radix ^^ expn)
+          in if is_float
+               then show (fromRational rat :: Float)
+               else show (fromRational rat :: Double)
