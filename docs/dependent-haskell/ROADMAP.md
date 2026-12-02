@@ -47,7 +47,7 @@ Upstream completed.
 | --- | --- | --- | --- | --- |
 | [Dependent Haskell](https://ghc.serokell.io/dh#dependent-haskell) | Pending | Partial | Aggregate. The card example `index :: foreach (xs :: List a) -> Fin (length xs) -> a` works with a static list and a run-time list. | `NativeUserGuideSnippets`, `NativeProposal378Quantifiers`, `RoadmapDependentHaskell` |
 | [Dependent retained quantifiers](https://ghc.serokell.io/dh#dependent-retained-quantifiers) | Pending | Partial | Aggregate of dependent products (partial) and dependent sums (implemented). | See the subtasks |
-| [Dependent products](https://ghc.serokell.io/dh#dependent-products) | Pending | Partial | `foreach` arguments, dependent matches (including multi-index GADT branches, `!`/`StrictData` retained constructors, and `UNPACK` on ordinary fields of retained constructors), and `foreach` callbacks work. An argument cannot be a call of a function without checked equations. `UNPACK` on retained `foreach` fields stays open. | `NativeAbsurdForEachCoverage`, `NativeLinearForEachAndExtendedLet`, `NativeIndexedFin`, `UnpackRetainedCon`; L3, C1 |
+| [Dependent products](https://ghc.serokell.io/dh#dependent-products) | Pending | Partial | `foreach` arguments, dependent matches (including multi-index GADT branches, `!`/`StrictData` retained constructors, and `UNPACK` on ordinary fields of retained constructors), `foreach` callbacks, and calls of functions without checked equations as retained arguments (`U:f`) work. `UNPACK` on retained `foreach` fields stays open. | `NativeAbsurdForEachCoverage`, `NativeLinearForEachAndExtendedLet`, `NativeIndexedFin`, `UnpackRetainedCon`, `RoadmapDependentProductsBroken`; L3, C1 |
 | [Dependent sums](https://ghc.serokell.io/dh#dependent-sums) | Pending | Implemented | `some` types, `Pair`, refinement on a match, dependent records, `let`-bound dot receivers, nested dot projections (`b.inner.letters`), multi-constructor dependent records, and `UNPACK` on ordinary fields of retained constructors work. Boundary: `let` receivers must be non-cyclic, custom `HasField` instances take precedence, and `UNPACK` on retained `foreach` fields stays open (C4). | `NativeScopedSumMatch`, `NativeGadtRetainedSum`, `NativeParamDependentRecordUpdate`, `UnpackRetainedCon`, `RoadmapDependentSums`, `RoadmapDependentSumsBrokenLetDot`, `RoadmapDependentSumsBrokenNestedDot`, `RoadmapDependentSumsBrokenMultiCon`; C4 |
 | [Dependent Core language](https://ghc.serokell.io/dh#dependent-core-language) | Pending | Partial | Native dependent Core passes Core Lint, STG Lint and Cmm Lint at `-O2`. No typing rules are written down. The Core equality is heterogeneous. | `NativeDepFunUnfolding`, `NativeSimplifier`, `NativeHomogeneousGadtBinders`; L7 |
 | [Universal promotion](https://ghc.serokell.io/dh#universal-promotion) | Pending | Partial | Aggregate of the five promotion cards (function promotion is implemented; the other four are partial). | See the subtasks |
@@ -108,10 +108,12 @@ the main open and partial limitations:
 
 - **L1**: a constructor with an equality context after a retained field, or
   with one retained field, cannot be promoted (universal promotion).
-- **L2**: a function whose equation calls a function without checked
-  equations gets no table; under investigation (function promotion).
-- **L3**: a retained argument cannot be a call of a function without checked
-  equations (dependent products).
+- **L2**: implemented; checked equations for a function that calls an
+  uncertified helper are published on its opaque head `U:f` while closed
+  calls still run `ClosedEval` first (function promotion).
+- **L3**: implemented; a saturated call of a top-level function without
+  checked equations is accepted as a retained argument via `U:f`
+  (dependent products).
 - **L4**: implemented for the rules of the boot libraries; a user rule that
   can change a call is still refused (open term evaluator, function
   promotion).

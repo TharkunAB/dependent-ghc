@@ -402,7 +402,6 @@ test('NativeAutoNumOptInOff', extra_files(['../should_run/NativeAutoNumLiteralsP
 test('NativeAutoNumUnsatFixedU', normal, compile_fail, [''])
 test('NativeProposal378BadSelfLocalSig', extra_files(['../should_run/NativeProposal378PatternsAndT2TProvider.hs']), multimod_compile_fail, ['NativeProposal378BadSelfLocalSig', '-v0'])
 test('NativeProposal378BadInferredConField', extra_files(['../should_run/NativeProposal378PatternsAndT2TProvider.hs']), multimod_compile_fail, ['NativeProposal378BadInferredConField', '-v0'])
-test('NativeRetainedScrutineeUncertified', extra_files(['../should_run/NativeRetainedScrutineePolyProvider.hs']), multimod_compile_fail, ['NativeRetainedScrutineeUncertified', '-v0'])
 test('NativeDataHeraldNoExplicitNsTy', normal, compile_fail, [''])
 test('NativeDataHeraldNoExplicitNsExp', normal, compile_fail, [''])
 test('NativeDataHeraldPunKindMismatch', extra_files(['../should_run/NativeDataHeraldInTypesProvider.hs']), multimod_compile_fail, ['NativeDataHeraldPunKindMismatch', '-v0'])

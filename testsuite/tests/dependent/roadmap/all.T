@@ -23,7 +23,7 @@ test('RoadmapDependentRetainedQuantifiers', [only_ways(['normal'])], compile_and
 # foreach with a run-time argument, a dependent match, foreach callbacks, and a certified call as the argument.
 test('RoadmapDependentProducts', [only_ways(['normal'])], compile_and_run, [''])
 # a call of a function without checked equations as a retained argument (IMPLEMENTATION-NOTES L3). GHC Proposal #378 allows `f (reverse xs)`.
-test('RoadmapDependentProductsBroken', [expect_fail, only_ways(['normal'])], compile_and_run, [''])
+test('RoadmapDependentProductsBroken', [only_ways(['normal'])], compile_and_run, [''])
 
 # --- dependent-sums: Dependent sums (upstream: pending; this fork: Implemented)
 # some (a :: Bool) | F a with refinement on a match, and a single dependent field projection.

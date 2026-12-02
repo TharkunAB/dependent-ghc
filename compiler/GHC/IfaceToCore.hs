@@ -2990,12 +2990,31 @@ tcIfaceExpr (IfaceTick tickish expr) = do
 tcIfaceRetainedApp :: IfaceExpr -> IfaceExpr -> IfL CoreExpr
 tcIfaceRetainedApp fun arg
   = do { f <- tcIfaceExpr fun
-       ; (_, shape, a) <- tcIfaceRetainedOperand arg
+       ; (_, shape, a0) <- tcIfaceRetainedOperand arg
+       ; a <- if isJust (retainedArgIndex a0)
+              then pure a0
+              else refresh_uninterp a0
        ; case coreFullView (exprType f) of
            DepFunTy _ binder _ | all (`matchesIndexedConShape` a) shape
              , Just index <- retainedArgIndex a
              , typeKind index `eqType` varType binder -> return (App f a)
            _ -> failIfM (text "Invalid tagged operand in retained interface application.") }
+  where
+    refresh_uninterp (App e1 e2) = App <$> refresh_uninterp e1 <*> refresh_uninterp e2
+    refresh_uninterp (Cast e co) = (`Cast` co) <$> refresh_uninterp e
+    refresh_uninterp (Tick t e)  = Tick t <$> refresh_uninterp e
+    refresh_uninterp e@(Var v)
+      | isGlobalId v, isExternalName (idName v)
+      , isNothing (sourceTableId_maybe v), isNothing (uninterpTableId_maybe v)
+      , case idDetails v of { VanillaId -> True; WithheldBodyId -> True; _ -> False }
+      , Just md <- nameModule_maybe (idName v), not (isInteractiveModule md) = do
+          u_nm <- lookupOrig md (mkTcOcc ("U:" ++ occNameString (nameOccName (idName v))))
+          res <- importDecl u_nm
+          pure $ case res of
+            Succeeded (ATyCon fam_tc) ->
+              Var (setIdDetails v (UninterpTableId (idName v) fam_tc (isWithheldBodyId v)))
+            _ -> e
+    refresh_uninterp e = pure e
 
 -- | Read optional capability tags in their writer order.
 tcIfaceRetainedOperand :: IfaceExpr -> IfL (Bool, [IfaceIndexedConShape], CoreExpr)
@@ -3182,6 +3201,15 @@ tcIfaceSourceProofRules = traverse $ \((owner, first, mapper), args) ->
 tcIdDetails :: Name -> Type -> IfaceIdDetails -> IfL IdDetails
 tcIdDetails _ _  IfVanillaId           = return VanillaId
 tcIdDetails _ _  IfWithheldBodyId      = return WithheldBodyId
+tcIdDetails owner ty (IfUninterpTableId table_name withheld) = do
+    table <- forkM (text "Uninterpreted family of" <+> ppr owner) $ do
+      thing <- tcIfaceGlobal table_name
+      case thing of
+        ATyCon family
+          | let fun = mkGlobalId (UninterpTableId owner family withheld) owner ty vanillaIdInfo
+          , Just _ <- uninterpTableId_maybe fun -> pure family
+        _ -> failIfM (text "Invalid uninterpreted family for" <+> ppr owner <+> ppr table_name)
+    return (UninterpTableId owner table withheld)
 tcIdDetails owner ty (IfSourceTableId table_name origin) = do
     table <- tcIfaceSourceTable owner ty table_name
     return (SourceTableId owner table origin)

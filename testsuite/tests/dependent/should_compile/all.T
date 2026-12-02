@@ -425,3 +425,7 @@ test('PartialPromotedCtorIface',
 test('PromotedRetainedCon',
      [extra_files(['PromotedRetainedConLib.hs'])],
      multimod_compile, ['PromotedRetainedCon', '-v0 -O2 -dcore-lint'])
+test('NativeRetainedScrutineeUncertified',
+     [extra_files(['../should_run/NativeRetainedScrutineePolyProvider.hs'])],
+     multimod_compile, ['NativeRetainedScrutineeUncertified', '-v0 -O2 -dcore-lint'])
+test('DependentUninterpEquations', [only_ways(['normal'])], compile, ['-O2 -dcore-lint'])

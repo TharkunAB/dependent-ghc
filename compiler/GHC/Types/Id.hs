@@ -47,7 +47,8 @@ module GHC.Types.Id (
         idName, idType, idMult, idScaledType, idUnique, idInfo, idDetails,
         recordSelectorTyCon,
         recordSelectorTyCon_maybe,
-        sourceTableId_maybe, sourceTableKeepsExecutable, sourceMethodAliases, sourceMethodTarget_maybe,
+        sourceTableId_maybe, uninterpTableId_maybe, isWithheldBodyId,
+        sourceTableKeepsExecutable, sourceMethodAliases, sourceMethodTarget_maybe,
         setSourceMethodIds, setSourceLiteralCons, sourceLiteralCons_maybe, sourceDFunDetails_maybe,
         sourceMethodDFunClass,
 
@@ -233,6 +234,28 @@ sourceTableId_maybe fun
   , case ctf of { CTF _ -> True; CTF_Scoped {} -> True; _ -> False }
   = Just table
   | otherwise = Nothing
+
+-- | Recover the opaque uninterpreted family @M.U:f@ attached to a top-level
+-- function for retained arguments without checked source equations.
+uninterpTableId_maybe :: Id -> Maybe TyCon
+uninterpTableId_maybe fun
+  | UninterpTableId owner table _ <- idDetails fun
+  , owner == idName fun
+  , Just mod <- nameModule_maybe owner
+  , nameModule_maybe (tyConName table) == Just mod
+  , 'U' : ':' : rest <- occNameString (nameOccName (tyConName table))
+  , rest == occNameString (nameOccName owner)
+  , Just ctf <- closedTypeFamily_maybe table
+  , case ctf of { CTF _ -> True; CTF_Scoped {} -> True; _ -> False }
+  = Just table
+  | otherwise = Nothing
+
+-- | Report whether the defining module withheld the body of this binding.
+isWithheldBodyId :: Id -> Bool
+isWithheldBodyId fun = case idDetails fun of
+  WithheldBodyId        -> True
+  UninterpTableId _ _ w -> w
+  _                     -> False
 
 -- | Test the origin of an already validated source table owner.
 sourceTableKeepsExecutable :: Id -> Bool

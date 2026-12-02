@@ -79,6 +79,10 @@ module GHC.Tc.Gen.HsType (
         tcRetainedAmbientIndices,
         isLocalTySynLSig, tcWithLocalTySyns,
         drainForgetMTyCons,
+        canUseUninterpretedTerm,
+        getOrCreateUninterpretedTyCon,
+        recordUninterpRetainedOwner,
+        drainUninterpRetainedOwners,
         withRollbackSynthTypeState,
         runPendingSynthChecks,
         pendingSynthSigmaPayloads,
@@ -178,7 +182,7 @@ import Language.Haskell.Syntax.Text (unpackHText)
 import GHC.Types.Literal (litValue, mkLitIntWrap, mkLitWordWrap)
 import GHC.Platform (platformInIntRange)
 import GHC.Types.Id ( idName, isClassOpId_maybe, isRecordSelector, mkLocalId, mkSysLocalM, setInlinePragma, sourceTableId_maybe, sourceTableKeepsExecutable )
-import GHC.Types.Id.Info ( IdDetails(SourceTableId, WithheldBodyId) )
+import GHC.Types.Id.Info ( IdDetails(SourceTableId) )
 import GHC.Types.InlinePragma ( InlineSpec(NoInline), neverInlinePragma, setInlinePragmaSpec )
 import GHC.Types.Name.Env
 import GHC.Types.Name.Reader
@@ -4333,7 +4337,7 @@ tcTermAppInType mode rn_ty exp_kind
               , Just table <- sourceTableId_maybe fun
               , isImportedTableWithoutEquations (tcg_semantic_mod env) table
               -> if ordinary_call then use_source_table table else unsupported name
-              | not is_local, WithheldBodyId <- idDetails fun
+              | not is_local, isWithheldBodyId fun
               -> stage4_uninterp fun (unsupported name)
             (Just fun, Nothing)
               | Just table <- partial_source_callback fun val_args_only
@@ -7627,13 +7631,14 @@ data SynthTypeState = SynthTypeState
   , sts_simple_funs    :: !(Maybe (NameEnv (Maybe (LocatedN Name), LHsExpr GhcRn)))
   , sts_ordinals       :: !(OccEnv Int)
   , sts_sig_cases      :: !(NameEnv [(Bool, [TyVar], Type, [([Name], LHsType GhcRn, LHsType GhcRn)], TyCon)])
-  , sts_pending_checks :: ![TcM ()]
-  , sts_synth_fun_ids  :: ![Id]
+  , sts_pending_checks  :: ![TcM ()]
+  , sts_synth_fun_ids   :: ![Id]
+  , sts_uninterp_owners :: !(NameEnv (Name, TyCon))
   }
 
 emptySynthTypeState :: SynthTypeState
 emptySynthTypeState =
-  SynthTypeState emptyNameEnv emptyNameEnv Nothing emptyOccEnv emptyNameEnv [] []
+  SynthTypeState emptyNameEnv emptyNameEnv Nothing emptyOccEnv emptyNameEnv [] [] emptyNameEnv
 
 getSynthTypeState :: TcM SynthTypeState
 getSynthTypeState = do
@@ -7955,6 +7960,22 @@ drainForgetMTyCons mod_key =
                   , sts_sig_cases      = emptyNameEnv
                   , sts_pending_checks = [] }
              , nonDetNameEnvElts (sts_tycons st) ))
+    []
+
+-- | Record a local top-level function whose @U:@ family was used in a retained
+-- argument so 'installForgetMTyCons' attaches 'UninterpTableId' to its global binding.
+recordUninterpRetainedOwner :: Name -> TyCon -> TcM ()
+recordUninterpRetainedOwner owner_nm fam_tc = do
+  cur_mod <- tcg_mod <$> getGblEnv
+  modifySynthTypeState cur_mod
+    (\st -> (st { sts_uninterp_owners = extendNameEnv (sts_uninterp_owners st) owner_nm (owner_nm, fam_tc) }, ()))
+    ()
+
+-- | Drain all local uninterpreted retained-call owners recorded for the module.
+drainUninterpRetainedOwners :: Module -> TcM [(Name, TyCon)]
+drainUninterpRetainedOwners mod_key =
+  modifySynthTypeState mod_key
+    (\st -> (st { sts_uninterp_owners = emptyNameEnv }, nonDetNameEnvElts (sts_uninterp_owners st)))
     []
 
 -- | Allocate a closed 1-equation source family and top-level helper 'Id' for a

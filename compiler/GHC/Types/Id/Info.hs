@@ -243,6 +243,12 @@ data IdDetails
   -- See Note [Exporting function bodies] in GHC.Tc.Gen.SourceTable.
   | WithheldBodyId
 
+  -- | An opaque or partial closed family @M.U:f@ attached to a top-level
+  -- function so retained arguments can refer to @f x@ without certified
+  -- source equations. The 'Bool' records whether the defining module
+  -- withheld the body of @f@.
+  | UninterpTableId Name TyCon !Bool
+
 data RecSelInfo
   = RSI { rsi_def   :: [ConLike]   -- Record selector defined for these
         , rsi_undef :: [ConLike]   -- Record selector not defined for these
@@ -477,6 +483,8 @@ pprIdDetails other     = brackets (pp other)
    pp (CheckedClosureSourceTableId _ table helpers) =
      text "CheckedClosureSourceTable" <+> ppr table <+> ppr helpers
    pp WithheldBodyId          = text "WithheldBody"
+   pp (UninterpTableId _ table withheld) =
+     text (if withheld then "WithheldUninterpTable" else "UninterpTable") <+> ppr table
    pp (WorkerLikeId dmds)     = text "StrictWorker" <> parens (ppr dmds)
    pp (DataConWorkId _)       = text "DataCon"
    pp (DataConWrapId _)       = text "DataConWrapper"

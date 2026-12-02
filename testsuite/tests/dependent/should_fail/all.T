@@ -398,3 +398,6 @@ test('CheckZappedRednFail', normal, compile_fail, ['-O0 -dcore-lint'])
 test('RetainedAppBracesParseFail', normal, compile_fail, [''])
 test('DataFamilyDepMatchWrongBranch', normal, compile_fail, [''])
 test('PromotedRetainedStrictFail', normal, compile_fail, [''])
+test('DependentUninterpMismatchFail',
+     [only_ways(['normal']), grep_errmsg(r'Couldn.t match type')],
+     compile_fail, ['-O0'])

@@ -592,6 +592,9 @@ toIfaceIdDetails :: Name   -- ^ for trace/panic messages only
                  -> IdDetails -> IfaceIdDetails
 toIfaceIdDetails _ VanillaId                      = IfVanillaId
 toIfaceIdDetails _ WithheldBodyId                 = IfWithheldBodyId
+toIfaceIdDetails name (UninterpTableId owner table withheld)
+  | name == owner = IfUninterpTableId (tyConName table) withheld
+  | otherwise     = if withheld then IfWithheldBodyId else IfVanillaId
 toIfaceIdDetails name (SourceTableId owner table origin)
   | name == owner = IfSourceTableId (tyConName table) origin
   | otherwise     = IfVanillaId

@@ -472,31 +472,28 @@ termination.
   fallback, so a call that reduces today still reduces.
 - **Workaround:** give the helper checked equations, or move the uncovered
   case into a separate function.
-- **Status:** under investigation. A first attempt installed the incomplete
-  table as the ordinary table `T:f`. That changed the renamer, open
-  evaluation, the rule checks and the head that an importer sees. The next
-  design puts the equations on the opaque head `U:f` instead.
+- **Status:** Implemented. `GHC.Tc.Gen.SourceTable.uninterpEquationTables`
+  publishes checked structural equations directly on the opaque head `U:f`
+  (referencing uncertified callees via their opaque `U:g` families) without
+  installing a `T:f` table. Closed calls still run `ClosedEval` first, and
+  body withholding (`withholdSourceBodies`) strips equations from `U:f` when
+  the export list hides the body of `f`.
 
 ### L3. A call without checked equations as a retained argument
 
 - **Sources:** GHC Proposal #378 (section "Dependent application and the
   Static Subset") allows `f (reverse xs)` as an argument: "reverse equals only
   itself and xs equals only itself".
-- **Limit:** a retained argument cannot be a call of a function that has no
-  checked equations. For example, `fromInt :: Int -> Nat` recurses on `Int`.
-  GHC rejects `vreplicate (fromInt k) 'x'` with GHC-83605 ("No checked source
-  equations are available for 'fromInt' in this retained argument"). The
-  `TERMINATING` pragma does not help for this function.
-- **Reason:** without a type-checker plugin, GHC uses a call in a retained
-  argument only through its checked equations (see
-  [PROPOSAL-378.md](PROPOSAL-378.md), section 4, item 3). A type signature
-  accepts the same call as a type that is equal only to itself (see T1).
-- **Workaround:** bind the call to a local variable, as in
-  `let n = fromInt k in vreplicate n 'x'`. This works only when the result
-  type does not name the call. With the signature
-  `mk :: foreach (k :: Int) -> Vec (fromInt k) Char`, the type of the local
-  variable `n` does not match `fromInt k` (GHC-83865).
-- **Status:** open.
+- **Resolution:** Under `-XDependentTypes` (or with an active type-checker
+  plugin), a saturated call of a top-level function `g` without checked
+  equations is accepted as a retained `foreach` argument. Its index is the
+  opaque closed family application `U:g args`, recorded via `UninterpTableId`
+  so Desugar, Simplifier, CorePrep, Core Lint, and interface unfoldings keep
+  the same index across passes and modules. Two distinct uncertified calls
+  never unify, and body withholding (`WithheldBodyId`) stays preserved.
+- **Status:** Implemented (tests `RoadmapDependentProductsBroken`,
+  `NativeRetainedScrutineeUncertified`, `DependentUninterpEquations`, and
+  `DependentUninterpMismatchFail`).
 
 ### L4. Prelude functions with rewrite rules
 

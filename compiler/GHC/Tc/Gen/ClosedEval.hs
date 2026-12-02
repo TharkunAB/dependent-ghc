@@ -103,7 +103,6 @@ import GHC.Types.SrcLoc
 import GHC.Types.Unique.DFM (emptyUDFM, plusUDFM)
 import GHC.Types.Unique.Supply (getUniquesM)
 import GHC.Types.Var
-import GHC.Types.Id.Info (IdDetails(WithheldBodyId))
 import GHC.Types.Var.Env (emptyInScopeSet, emptyVarEnv, extendVarEnv, lookupVarEnv)
 import GHC.Types.Var.Set
 
@@ -1689,7 +1688,7 @@ withheldImportedBody :: Module -> Name -> TcM Bool
 withheldImportedBody this_mod name = do
   mb_fun <- tcLookupIdMaybe name
   pure $ case mb_fun of
-    Just fun | WithheldBodyId <- idDetails fun -> True
+    Just fun | isWithheldBodyId fun -> True
              | Just table <- sourceTableId_maybe fun -> isImportedTableWithoutEquations this_mod table
     _ -> False
 
