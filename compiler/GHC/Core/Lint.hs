@@ -513,7 +513,7 @@ lintCoreBindingsWith scoped cfg binds
        ; checkL (null ext_dups) (dupExtVars ext_dups)
 
          -- Typecheck the bindings
-       ; lintRecBindings TopLevel all_pairs $ return () }
+       ; lintRecBindings TopLevel all_pairs binds $ return () }
   where
     all_pairs = flattenBinds binds
      -- Put all the top-level binders in scope at the start
@@ -703,10 +703,11 @@ Check a core binding, returning the list of variables bound.
 -- Returns a UsageEnv because this function is called in lintCoreExpr for
 -- Let
 
-lintRecBindings :: TopLevelFlag -> [(Id, CoreExpr)]
+lintRecBindings :: TopLevelFlag -> [(Id, CoreExpr)] -> [CoreBind]
                 -> LintM a -> LintM (a, [UsageEnv])
-lintRecBindings top_lvl pairs thing_inside
+lintRecBindings top_lvl pairs original_top_level_binds thing_inside
   = lintIdBndrs top_lvl bndrs $
+    withLogicalTopLevelBinds original_top_level_binds $
     do { ues <- zipWithM lint_pair bndrs rhss
        ; a <- thing_inside
        ; return (a, ues) }
@@ -1132,6 +1133,7 @@ lintCoreExpr (Let (NonRec bndr rhs) body)
   | isId bndr
   = do { -- First Lint the RHS, before bringing the binder into scope
          (rhs_ty, let_ue) <- lintRhs bndr rhs
+       ; finite <- logicalArgumentFact rhs
 
          -- See Note [Multiplicity of let binders] in Var
          -- Now lint the binder
@@ -1139,6 +1141,7 @@ lintCoreExpr (Let (NonRec bndr rhs) body)
     do { lintLetBind NotTopLevel NonRecursive bndr rhs rhs_ty
        ; addAliasUE bndr let_ue $
          markLetVars [bndr] $
+         withLogicalValue bndr finite $
          lintLetBody (BodyOfLet bndr) [bndr] body } }
 
   | otherwise
@@ -1158,7 +1161,7 @@ lintCoreExpr e@(Let (Rec pairs) body)
 
           -- See Note [Multiplicity of let binders] in Var
         ; ((body_type, body_ue), ues) <-
-            lintRecBindings NotTopLevel pairs $
+            lintRecBindings NotTopLevel pairs [] $
             markLetVars bndrs $
             lintLetBody (BodyOfLetRec bndrs) bndrs body
         ; return (body_type, body_ue  `addUE` scaleUE ManyTy (foldr1WithDefault zeroUE addUE ues)) }
@@ -1735,35 +1738,48 @@ lintValArg arg mult fun_ue
        ; return (arg_ty, app_ue) }
 
 -----------------
-lintAltBinders :: UsageEnv
-               -> Var      -- Case binder
-               -> Type     -- Scrutinee type
-               -> Type     -- Constructor type
-               -> [(Mult, OutVar)]    -- Binders
+lintAltBinders :: LintLocInfo
+               -> Bool      -- Finite, closed structural scrutinee
+               -> Var       -- Case binder
+               -> Type      -- Scrutinee type
+               -> Type      -- Constructor type
+               -> [(Mult, OutVar)]
+               -> LintM UsageEnv
                -> LintM UsageEnv
 -- If you edit this function, you may need to update the GHC formalism
 -- See Note [GHC Formalism]
-lintAltBinders rhs_ue _case_bndr scrut_ty con_ty []
-  = do { ensureEqTys con_ty scrut_ty (mkBadPatMsg con_ty scrut_ty)
-       ; return rhs_ue }
-lintAltBinders rhs_ue case_bndr scrut_ty con_ty ((var_w, bndr):bndrs)
-  | isTyVar bndr
-  = do { con_ty' <- lintTyApp con_ty (mkTyVarTy bndr)
-       ; lintAltBinders rhs_ue case_bndr scrut_ty con_ty'  bndrs }
-  | isCoVar bndr
-  , Just (_, cv, body_ty) <- splitForAllCoVar_maybe con_ty
-  = do { ensureEqTys (varType cv) (varType bndr) (mkBadPatMsg con_ty scrut_ty)
-       ; in_scope <- getInScope
-       ; let subst = extendCvSubst (mkEmptySubst in_scope) cv (mkCoVarCo bndr)
-       ; lintAltBinders rhs_ue case_bndr scrut_ty (substTy subst body_ty) bndrs }
-    -- See Note [Linting coercion forall arguments].
-  | otherwise
-  = do { (con_ty', _) <- lintValApp (Var bndr) con_ty (idType bndr) zeroUE zeroUE
-         -- We can pass zeroUE to lintValApp because we ignore its usage
-         -- calculation and compute it in the call for checkCaseLinearity below.
-       ; rhs_ue' <- checkCaseLinearity rhs_ue case_bndr var_w bndr
-       ; lintAltBinders rhs_ue' case_bndr scrut_ty con_ty' bndrs }
-
+lintAltBinders pat_loc scrut_finite case_bndr scrut_ty con_ty fields lint_rhs
+  = go con_ty fields pure
+  where
+    in_pat :: LintM a -> LintM a
+    -- See Note [Dead occurrences].
+    in_pat m = allowDeadOccs (addLoc pat_loc m)
+    go ty [] check_usage
+      = do { in_pat (ensureEqTys ty scrut_ty (mkBadPatMsg ty scrut_ty))
+           ; ue <- lint_rhs
+           ; in_pat (check_usage ue) }
+    go ty ((var_w, bndr):bndrs) check_usage
+      = lintBinder CasePatBind bndr $
+        case () of
+          _ | isTyVar bndr
+            -> do { body <- in_pat (lintTyApp ty (mkTyVarTy bndr))
+                  ; go body bndrs check_usage }
+            | isCoVar bndr
+            , Just (_, cv, body) <- splitForAllCoVar_maybe ty
+            -> do { in_pat (ensureEqTys (varType cv) (varType bndr)
+                                       (mkBadPatMsg ty scrut_ty))
+                  ; in_scope <- getInScope
+                  ; let subst = extendCvSubst (mkEmptySubst in_scope) cv (mkCoVarCo bndr)
+                  ; go (substTy subst body) bndrs check_usage }
+              -- See Note [Linting coercion forall arguments].
+            | otherwise
+            -> do { (body, mode) <- in_pat (lintCaseField bndr ty)
+                  ; let structural = isNativeClosedIndexType (idType bndr)
+                  ; when (mode == LogicalMode) $
+                      in_pat (lintL (isNonCoVarId bndr && structural)
+                        (text "Logical case field requires a closed structural value domain:" <+> ppr bndr))
+                  ; withLogicalValue bndr (mode == LogicalMode || (scrut_finite && structural)) $
+                    go body bndrs (check_usage >=> \ue -> checkCaseLinearity ue case_bndr var_w bndr) }
 
 -- | Implements the case rules for linearity
 checkCaseLinearity :: UsageEnv -> Var -> Mult -> Var -> LintM UsageEnv
@@ -1804,28 +1820,24 @@ lintTyApp fun_ty arg_ty
 
 -----------------
 
--- | @lintValApp arg fun_ty arg_ty@ lints an application of @fun arg@
--- where @fun :: fun_ty@ and @arg :: arg_ty@, returning the type of the
--- application.
-lintValApp :: CoreExpr -> Type -> Type -> UsageEnv -> UsageEnv
-           -> LintM (Type, UsageEnv)
-lintValApp arg fun_ty arg_ty fun_ue arg_ue
-  | DepFunTy vis b res_ty <- coreFullView fun_ty
+-- | Match a pattern binder against the constructor's field type.
+-- See Note [Linting retained constructor fields].
+lintCaseField :: Id -> Type -> LintM (Type, TerminationMode)
+lintCaseField field con_ty
+  | DepFunTy vis b res_ty <- coreFullView con_ty
   = do { ensureEqTys (varType b) arg_ty (mkAppMsg (varType b) arg_ty arg)
-       ; lintRetainedArgument vis b res_ty arg
+       ; lintRetainedIndex b res_ty arg
        ; in_scope <- getInScope
        ; let subst = Subst in_scope (unitVarEnv b arg) emptyVarEnv emptyVarEnv
-       ; return (substTy subst res_ty, addUE fun_ue (scaleUE (idMult b) arg_ue)) }
-    -- See Note [Linting retained constructor fields].
-  | Just (af, _, w, arg_ty', res_ty') <- splitFunTy_maybe fun_ty
-  = do { when (funTyTermMode af == LogicalMode) (lintLogicalArgument arg)
-       ; ensureEqTys arg_ty' arg_ty (mkAppMsg arg_ty' arg_ty arg)
-       ; let app_ue =  addUE fun_ue (scaleUE w arg_ue)
-       ; return (res_ty', app_ue) }
+       ; return (substTy subst res_ty, depFunTermMode vis) }
+  | Just (af, _, _, arg_ty', res_ty) <- splitFunTy_maybe con_ty
+  = do { ensureEqTys arg_ty' arg_ty (mkAppMsg arg_ty' arg_ty arg)
+       ; return (res_ty, funTyTermMode af) }
   | otherwise
-  = failWithL err2
+  = failWithL (mkNonFunAppMsg con_ty arg_ty arg)
   where
-    err2 = mkNonFunAppMsg fun_ty arg_ty arg
+    arg_ty = idType field
+    arg = Var field
 
 -- | Check a retained operand in the current scope.
 -- See Note [Function-valued retained binders] in GHC.Core.Type.
@@ -1837,8 +1849,8 @@ lintRetainedArgument vis b body arg = do
 -- | Check a logical operand in the current lexical context.
 lintLogicalArgument :: CoreExpr -> LintM ()
 lintLogicalArgument arg = do
-  logical_args <- getLogicalArgs
-  lintL (isFiniteLogicalArgument (`elemVarSet` logical_args) arg)
+  finite <- logicalArgumentFact arg
+  lintL finite
     (text "Logical argument requires a finite constructor value:" <+> ppr arg)
 
 lintRetainedIndex :: Id -> Type -> CoreExpr -> LintM ()
@@ -1928,6 +1940,8 @@ lintCaseExpr scrut case_bndr alt_ty alts
             -- See Note [Join points are less general than the paper]
             -- in GHC.Core
 
+       ; finite <- logicalArgumentFact scrut
+
        ; addLoc (CaseTy scrut) $ lintValueType alt_ty
 
        ; checkCaseAlts e scrut scrut_ty alts
@@ -1966,8 +1980,9 @@ lintCaseExpr scrut case_bndr alt_ty alts
        ; ensureEqTys case_bndr_ty scrut_ty (mkScrutMsg case_bndr case_bndr_ty scrut_ty)
          -- See GHC.Core Note [Case expression invariants] item (7)
 
-       ; -- Check the alternatives
-       ; alt_ues <- mapM (lintCoreAlt scrut_index case_bndr scrut_ty scrut_mult alt_ty) alts
+       ; let scrut_finite = finite && isNativeClosedIndexType scrut_ty
+       ; alt_ues <- withLogicalValue case_bndr scrut_finite $
+                    mapM (lintCoreAlt scrut_index scrut_finite case_bndr scrut_ty scrut_mult alt_ty) alts
        ; let case_ue = (scaleUE scrut_mult scrut_ue) `addUE` supUEs alt_ues
        ; return (alt_ty, case_ue) } }
   where
@@ -2081,6 +2096,7 @@ lintAltExpr expr ann_ty
          -- See GHC.Core Note [Case expression invariants] item (6)
 
 lintCoreAlt :: Maybe Type -- Supported native index of the scrutinee
+            -> Bool       -- Finite, closed structural scrutinee
             -> Id         -- Case binder
             -> Type       -- Type of scrutinee
             -> Mult          -- Multiplicity of scrutinee
@@ -2089,7 +2105,7 @@ lintCoreAlt :: Maybe Type -- Supported native index of the scrutinee
             -> LintM UsageEnv
 -- If you edit this function, you may need to update the GHC formalism
 -- See Note [GHC Formalism]
-lintCoreAlt scrut_index case_bndr scrut_ty scrut_mult alt_ty alt@(Alt DEFAULT args rhs)
+lintCoreAlt scrut_index _ case_bndr scrut_ty scrut_mult alt_ty alt@(Alt DEFAULT args rhs)
   | isNativeIndexAliasAlt alt
   = addLoc (CaseAlt alt) $ do
     { index <- case scrut_index of
@@ -2115,7 +2131,7 @@ lintCoreAlt scrut_index case_bndr scrut_ty scrut_mult alt_ty alt@(Alt DEFAULT ar
       ; return rhs_ue' }
     }
     -- See Note [Native index alias evidence].
-lintCoreAlt _ case_bndr _ scrut_mult alt_ty (Alt DEFAULT args rhs) =
+lintCoreAlt _ _ case_bndr _ scrut_mult alt_ty (Alt DEFAULT args rhs) =
   do { lintL (null args) (mkDefaultArgsMsg args)
      ; rhs_ue <- lintAltExpr rhs alt_ty
      ; let (case_bndr_usage, rhs_ue') = popUE rhs_ue case_bndr
@@ -2124,7 +2140,7 @@ lintCoreAlt _ case_bndr _ scrut_mult alt_ty (Alt DEFAULT args rhs) =
      ; ensureSubUsage case_bndr_usage scrut_mult err_msg
      ; return rhs_ue' }
 
-lintCoreAlt _ case_bndr scrut_ty _ alt_ty (Alt (LitAlt lit) args rhs)
+lintCoreAlt _ _ case_bndr scrut_ty _ alt_ty (Alt (LitAlt lit) args rhs)
   | litIsLifted lit
   = failWithL integerScrutinisedMsg
   | otherwise
@@ -2136,7 +2152,7 @@ lintCoreAlt _ case_bndr scrut_ty _ alt_ty (Alt (LitAlt lit) args rhs)
   where
     lit_ty = literalType lit
 
-lintCoreAlt scrut_index case_bndr scrut_ty _scrut_mult alt_ty alt@(Alt (DataAlt con) args rhs)
+lintCoreAlt scrut_index scrut_finite case_bndr scrut_ty _scrut_mult alt_ty alt@(Alt (DataAlt con) args rhs)
   | isStrictRetainedRecordDataAlt con args
   = addLoc (CaseAlt alt) $ do
     { index <- case scrut_index of
@@ -2162,7 +2178,8 @@ lintCoreAlt scrut_index case_bndr scrut_ty _scrut_mult alt_ty alt@(Alt (DataAlt 
         Nothing -> failWithL (text "Unsupported strict retained record constructor domain:" <+> ppr scrut_ty)
     ; let payload_ty = piResultTys (dataConRepType con) ty_args
           multiplicities = map scaledMult (dataConRepArgTys con)
-    ; lintBinders CasePatBind fields $ do
+    ; rhs_ue <- lintAltBinders (CasePat alt) scrut_finite case_bndr scrut_ty payload_ty
+                              (zipEqual multiplicities fields) $ do
       { case getEqPredTys_maybe (varType cv) of
           Just (Nominal, lhs, rhs_ty)
             | Just (fam, _) <- splitTyConApp_maybe lhs
@@ -2173,12 +2190,8 @@ lintCoreAlt scrut_index case_bndr scrut_ty _scrut_mult alt_ty alt@(Alt (DataAlt 
                       (text "Invalid strict retained record witness proof RHS:" <+> ppr cv <+> dcolon <+> ppr (varType cv)) }
           _ -> failWithL (text "Invalid strict retained record witness branch evidence:"
                           <+> ppr cv <+> dcolon <+> ppr (varType cv))
-      ; lintBinder CasePatBind cv $ do
-        { rhs_ue <- lintAltExpr rhs alt_ty
-        ; rhs_ue' <- allowDeadOccs $ addLoc (CasePat alt) $
-                      lintAltBinders (deleteUE rhs_ue cv) case_bndr scrut_ty payload_ty
-                                     (zipEqual multiplicities fields)
-        ; return (deleteUE rhs_ue' case_bndr) } }
+      ; lintBinder CasePatBind cv (fmap (`deleteUE` cv) (lintAltExpr rhs alt_ty)) }
+    ; return (deleteUE rhs_ue case_bndr)
     }
     -- See Note [Unpacked ordinary fields in retained constructors] in GHC.Core.DataCon.
   | isNativeIndexDataAlt con args
@@ -2205,19 +2218,16 @@ lintCoreAlt scrut_index case_bndr scrut_ty _scrut_mult alt_ty alt@(Alt (DataAlt 
           multiplicities
             | dataConHasPromotedRetained con = map scaledMult (dataConRepArgTys con)
             | otherwise = map scaledMult (dataConInstArgTys con ty_args)
-    ; lintBinders CasePatBind fields $ do
+    ; rhs_ue <- lintAltBinders (CasePat alt) scrut_finite case_bndr scrut_ty payload_ty
+                              (zipEqual multiplicities fields) $ do
       { let indices = map TermVarTy fields
       ; lintL (nativeIndexArgKinds con ty_args indices)
           (text "Invalid field kinds in native index evidence:" <+> ppr fields)
       ; let expected = mkNomEqPred index (mkPromotedDataConApp con (ty_args ++ indices))
       ; ensureEqTys (varType cv) expected
           (text "Invalid nominal index branch evidence:" <+> ppr cv <+> dcolon <+> ppr (varType cv))
-      ; lintBinder CasePatBind cv $ do
-        { rhs_ue <- lintAltExpr rhs alt_ty
-        ; rhs_ue' <- allowDeadOccs $ addLoc (CasePat alt) $
-                      lintAltBinders (deleteUE rhs_ue cv) case_bndr scrut_ty payload_ty
-                                     (zipEqual multiplicities fields)
-        ; return (deleteUE rhs_ue' case_bndr) } }
+      ; lintBinder CasePatBind cv (fmap (`deleteUE` cv) (lintAltExpr rhs alt_ty)) }
+    ; return (deleteUE rhs_ue case_bndr)
     }
     -- See Note [Native algebraic branch evidence].
   | isNewTyCon (dataConTyCon con)            -- (DALT1) in Note [DataAlt restrictions] in GHC.Core
@@ -2271,8 +2281,9 @@ lintCoreAlt scrut_index case_bndr scrut_ty _scrut_mult alt_ty alt@(Alt (DataAlt 
     ; lintL (multiplicities `equalLength` ordinary_args)
         (text "Wrong number of constructor alternative binders:" <+> ppr alt)
     ; in_scope <- getInScope
-    ; lintBinders CasePatBind ordinary_args $ do
-      { rhs_ue <- case native_proof of
+    ; rhs_ue <- lintAltBinders (CasePat alt) scrut_finite case_bndr scrut_ty con_payload_ty
+                              (zipEqual multiplicities ordinary_args) $
+        case native_proof of
           Nothing -> lintAltExpr rhs alt_ty
           Just cv | Just index <- scrut_index, isNativeIndexedCaseScrutinee con index
                   , Just constructor <- nativeIndexedCon_maybe scrut_ty con ordinary_args ->
@@ -2284,12 +2295,7 @@ lintCoreAlt scrut_index case_bndr scrut_ty _scrut_mult alt_ty alt@(Alt (DataAlt 
                    (text "Invalid nominal indexed constructor proof:" <+> ppr cv)
                ; lintBinder CasePatBind cv (fmap (`deleteUE` cv) (lintAltExpr rhs alt_ty)) }
           Just cv -> failWithL (text "Invalid indexed constructor proof:" <+> ppr cv)
-      ; rhs_ue' <- allowDeadOccs $  -- See Note [Dead occurrences]
-                   addLoc (CasePat alt) $
-                   lintAltBinders rhs_ue case_bndr scrut_ty con_payload_ty
-                                  (zipEqual multiplicities ordinary_args)
-      ; return $ deleteUE rhs_ue' case_bndr
-      }
+    ; return (deleteUE rhs_ue case_bndr)
    }
 
   | otherwise   -- Scrut-ty is wrong shape
@@ -2297,10 +2303,18 @@ lintCoreAlt scrut_index case_bndr scrut_ty _scrut_mult alt_ty alt@(Alt (DataAlt 
 
 {- Note [Linting retained constructor fields]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-Count a retained Pi as one runtime constructor field. Check an alternative's
-fields as sequential applications of the constructor worker. A retained field
-substitutes its actual Id into the remaining telescope. Checking each field
-against a flat list would lose the dependency on the preceding field.
+Match the alternative's binders against the constructor telescope in order.
+A retained Pi binds one runtime field. Substitute the field Id into the
+remaining telescope to preserve dependencies on earlier fields.
+
+Checking a pattern binder differs from checking an application argument.
+After matching the field type, the declared logical mode establishes a
+finite field in the branch. A programmatic field has this property only
+when the scrutinee already has a finite value of a closed structural type.
+That schema has only structural fields, so a field is a finite subtree.
+Reaching a constructor at runtime only establishes weak head normal form.
+It does not establish that a suspended ordinary field is finite.
+See Note [Finite values in Core Lint].
 
 Require fresh local field Ids before extending the alternative's scope. This
 prevents an outer runtime index from being captured by the new field binding.
@@ -4072,7 +4086,7 @@ data LintEnv
            -- ^ Join points in scope that are valid
            -- See Note [Join points]
 
-       , le_logical_args :: !VarSet -- Logical arguments introduced by enclosing lambdas.
+       , le_logical_values :: VarEnv Bool -- See Note [Finite values in Core Lint].
        , le_logical_indices :: !VarSet -- Validated retained or erased logical binders.
        , le_let_vars :: !VarSet
            -- ^ Non-top-level let-bound Ids in scope (must be Many if used in TermVarTy)
@@ -4439,7 +4453,7 @@ initL cfg m
              , le_vars     = mkVarEnv [ (v,(v, init_level)) | v <- vars ]
              , le_in_scope = mkInScopeSetList vars
              , le_joins    = emptyUniqMap
-             , le_logical_args = emptyVarSet
+             , le_logical_values = emptyVarEnv
              , le_logical_indices = emptyVarSet
              , le_let_vars = emptyVarSet
              , le_loc      = []
@@ -4448,8 +4462,7 @@ initL cfg m
              , le_diagOpts = l_diagOpts cfg
              }
 
--- | Check logical lambda domains. Only logical value binders extend the
--- context of admitted runtime arguments.
+-- | Check the logical domain and record runtime evidence for a value lambda.
 withLogicalLambda :: Var -> LintM a -> LintM a
 withLogicalLambda v body
   | varTermMode v == ProgrammaticMode = body
@@ -4460,11 +4473,53 @@ withLogicalLambda v body
   | otherwise = do
       lintL (isNonCoVarId v && isNativeClosedIndexType (varType v))
         (text "Logical lambda requires a closed structural value domain:" <+> ppr v)
-      LintM $ \env errs ->
-        unLintM body (env { le_logical_args = extendVarSet (le_logical_args env) v }) errs
+      withLogicalValue v True body
 
-getLogicalArgs :: LintM VarSet
-getLogicalArgs = LintM $ \env errs -> fromBoxedLResult (Just (le_logical_args env), errs)
+-- | Record a finite-value judgment in its own lexical scope.
+withLogicalValue :: Id -> Bool -> LintM a -> LintM a
+withLogicalValue v finite body
+  | isNonCoVarId v, not (isJoinId v) = LintM $ \env errs ->
+      unLintM body (env { le_logical_values = extendVarEnv (le_logical_values env) v finite }) errs
+  | otherwise = body
+
+-- | The finite-argument check is evaluated only if its result is needed.
+logicalArgumentFact :: CoreExpr -> LintM Bool
+logicalArgumentFact arg = LintM $ \env errs ->
+  fromBoxedLResult (Just (finiteIn (le_logical_values env) arg), errs)
+
+finiteIn :: VarEnv Bool -> CoreExpr -> Bool
+finiteIn env = isFiniteLogicalArgument (fromMaybe False . lookupVarEnv env)
+
+-- | Use the original binding groups before the top-level lint scope gloms them.
+withLogicalTopLevelBinds :: [CoreBind] -> LintM a -> LintM a
+withLogicalTopLevelBinds [] body = body
+withLogicalTopLevelBinds binds body = LintM $ \env errs ->
+  unLintM body (env { le_logical_values = foldl' add (le_logical_values env) binds }) errs
+  where
+    add values (NonRec v rhs)
+      | isNonCoVarId v, not (isJoinId v) = extendVarEnv values v (finiteIn values rhs)
+    add values _ = values
+
+{- Note [Finite values in Core Lint]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The judgment follows value bindings. An occurrence annotation supplies no
+evidence. A logical value lambda introduces a checked premise. A checked
+nonrecursive binding can reuse the judgment for its RHS in the outer scope.
+Entering another binder of the same Unique removes the outer fact.
+Recursive bindings do not introduce facts. At top level the ordinary lint
+scope contains all binders for rule lookup. The finite judgment uses the
+original ordered nonrecursive groups instead.
+
+CorePrep can name a constructor tree or its fields in a let or case.
+Certify a case alias only if the scrutinee is already finite and its type
+has a closed structural schema. See Note [Linting retained constructor
+fields] for the independent check for a pattern field.
+
+Keep the map and its values lazy. A program with no logical operands
+does not check its RHSs for finiteness or build the top-level value map.
+A demand for the judgment of a shared binding uses the same cached
+result at each occurrence. This judgment does not change Core.
+-}
 
 -- | The caller has checked the binder against its enclosing type or lambda.
 withLogicalIndexBinder :: TerminationMode -> Var -> LintM a -> LintM a
@@ -4590,7 +4645,7 @@ addInScopeId id thing_inside
                 , le_ue_aliases = aliases, le_in_scope = in_scope })
       = env { le_level = level1, le_vars = in_vars'
             , le_in_scope = in_scope `extendInScopeSet` id
-            , le_logical_args = delVarSet (le_logical_args env) id
+            , le_logical_values = delVarEnv (le_logical_values env) id
             , le_logical_indices = delVarSet (le_logical_indices env) id
             , le_joins = valid_joins', le_ue_aliases = aliases' }
       where
@@ -4615,7 +4670,7 @@ addInScopeTyCoVar tcv thing_inside
     let !level' = level + 1
         env' = env { le_level = level'
                    , le_in_scope = in_scope `extendInScopeSet` tcv
-                   , le_logical_args = delVarSet (le_logical_args env) tcv
+                   , le_logical_values = delVarEnv (le_logical_values env) tcv
                    , le_logical_indices = delVarSet (le_logical_indices env) tcv
                    , le_vars = extendVarEnv in_vars tcv (tcv, level') }
     in unLintM thing_inside env' errs

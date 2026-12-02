@@ -3,40 +3,50 @@ module GHC.Core.Termination (isFiniteLogicalArgument, isFiniteLogicalIndex) wher
 
 import GHC.Prelude
 
-import GHC.Core (CoreExpr, Expr(..), collectArgs)
+import GHC.Core (Bind(..), CoreExpr, Expr(..), collectArgsTicks)
+import GHC.Core.Coercion (isReflCo)
 import GHC.Core.DataCon (dataConOrigArgTys, dataConOrigResTy, dataConRepArgTys, dataConUnivTyVars)
 import GHC.Core.TyCo.Compare (eqType)
 import GHC.Core.TyCo.Rep (Type(TyConApp, TyVarTy, TermVarTy), scaledThing)
 import GHC.Core.TyCon (isPromotedDataCon_maybe)
 import GHC.Core.Type (isNativeClosedIndexType)
-import GHC.Types.Id (Id, isDataConWorkId_maybe, isLocalId)
+import GHC.Types.Id (Id, isDataConWorkId_maybe, isJoinId)
+import GHC.Types.Tickish (tickishCounts)
 import GHC.Types.Unique.Set (addOneToUniqSet, elementOfUniqSet, emptyUniqSet)
-import GHC.Types.Var (Var, isTyVar, varType)
+import GHC.Types.Var (Var, isLocalId, isNonCoVarId, isTyVar, varType)
+import GHC.Types.Var.Env (emptyVarEnv, extendVarEnv, lookupVarEnv)
 import GHC.Utils.Misc (equalLength)
+
+import Data.Maybe (fromMaybe, isJust)
 
 -- | Recognize a tree of fully applied monomorphic constructors and
 -- variables whose lexical binders establish the logical judgment.
 -- The caller checks the ordinary Core type of the expression.
 -- See Note [Finite constructor arguments].
 isFiniteLogicalArgument :: (Id -> Bool) -> CoreExpr -> Bool
-isFiniteLogicalArgument in_scope expr = case check emptyUniqSet expr of
-    Nothing -> False
-    Just _  -> True
+isFiniteLogicalArgument in_scope expr =
+    isJust (check emptyUniqSet emptyVarEnv expr)
   where
-    check seen value = case collectArgs value of
-      (Var v, []) | isLocalId v && in_scope v -> Just seen
-      (Var worker, fields)
+    check seen locals value = case collectArgsTicks (not . tickishCounts) value of
+      (Var v, [], _)
+        | fromMaybe (in_scope v) (lookupVarEnv locals v) -> Just seen
+      (Var worker, fields, _)
         | Just con <- isDataConWorkId_maybe worker
         , null (dataConUnivTyVars con)
         , Just seen' <- checkDomain seen (dataConOrigResTy con)
         , fields `equalLength` dataConRepArgTys con
-        -> checkFields seen' fields
+        -> checkFields seen' locals fields
+      (Let (NonRec v rhs) body, [], _)
+        | isNonCoVarId v, not (isJoinId v)
+        -> let finite = isJust (check seen locals rhs)
+           in check seen (extendVarEnv locals v finite) body
+      (Cast body co, [], _) | isReflCo co -> check seen locals body
       _ -> Nothing
 
-    checkFields seen [] = Just seen
-    checkFields seen (field : fields) = case check seen field of
+    checkFields seen _ [] = Just seen
+    checkFields seen locals (field : fields) = case check seen locals field of
       Nothing    -> Nothing
-      Just seen' -> checkFields seen' fields
+      Just seen' -> checkFields seen' locals fields
 
     checkDomain seen ty@(TyConApp tc [])
       | tc `elementOfUniqSet` seen = Just seen
@@ -78,8 +88,16 @@ case to select an alternative, but its tail can still be a suspended
 computation. A type-correct tree built solely out of saturated constructor
 workers of the closed structural domain supplies a finite value.
 An open tree can also use a variable whose enclosing lambda binds a
-logical argument. Consult the binding occurrence in the lexical context.
+logical argument, or whose value the caller has certified. Consult the
+binding occurrence in the lexical context.
 This judgment also applies when a function ignores its argument.
+
+For a nonrecursive let inside the argument, check the RHS in the outer
+scope and use the result only if the body refers to the binder. This
+preserves sharing and replaces any outer fact for a shadowed name.
+Look through non-counting ticks and syntactically reflexive casts. This
+does not remove ticks or coercions from Core. Do not look through
+representation changes or derive facts for recursive bindings.
 
 At the type level, the input must have a promoted constructor at each
 node or a logical variable from the context. Compare each constructor
