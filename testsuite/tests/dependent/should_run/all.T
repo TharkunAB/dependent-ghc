@@ -582,3 +582,9 @@ test('NativeNegativeNumeral',
 
 test('NativeLocalTypeableMethods', normal, compile_and_run, ['-dcore-lint -dstg-lint'])
 test('NativeLocalTypeableOrdinary', normal, compile_and_run, ['-dcore-lint -dstg-lint'])
+test('CorePrepRetainedCoerceArg', [only_ways(['normal'])], compile_and_run,
+     ['-O0 -dcore-lint -dstg-lint'])
+test('CorePrepRetainedCoerceArgO2',
+     [only_ways(['normal']), extra_files(['CorePrepRetainedCoerceArg.hs']),
+      use_specs({'stdout': 'CorePrepRetainedCoerceArg.stdout'})],
+     multimod_compile_and_run, ['CorePrepRetainedCoerceArg', '-O2 -dcore-lint -dstg-lint'])

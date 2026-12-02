@@ -1263,12 +1263,36 @@ nameNativeConstructorArgs do_lint platform expr
       | DepFunTy _ index body <- coreFullView ty
       , isVacuousRetainedBinder index body
       = apply_argument (varType index) body
-      | DepFunTy _ index _ <- coreFullView ty
+      | DepFunTy _ index body <- coreFullView ty
       , Just call_index <- nativeDeferredArgIndex arg
       -- See Note [Naming computed retained arguments at erasure].
-      = if typeKind call_index `eqType` varType index
-        then build (applyTypeToArgs ty [arg]) (App app arg) transport wrap rest
-        else nativeIndexTransportError "the domain of a computed retained argument"
+      -- See Note [Naming later retained domains].
+      = if not (mentions_marker transport (varType index))
+        then if typeKind call_index `eqType` varType index
+             then build (applyTypeToArgs ty [arg]) (App app arg) transport wrap rest
+             else nativeIndexTransportError "the domain of a computed retained argument"
+        else do
+          domain_co <- liftNativeIndexTransport do_lint platform
+                         "the domain of a computed retained argument" transport (varType index)
+          unless (typeKind call_index `eqType` coercionRKind domain_co) $
+            nativeIndexTransportError "the domain of a computed retained argument"
+          let prepared_arg
+                | isReflCo domain_co = arg
+                | otherwise = Cast arg (SubCo (mkSymCo domain_co))
+              expected_index
+                | isReflCo domain_co = call_index
+                | otherwise = call_index `mkCastTy` mkSymCo domain_co
+              marker_co
+                | isReflCo domain_co = mkNomReflCo call_index
+                | otherwise = mkGReflLeftCo Nominal call_index (mkSymCo domain_co)
+          case nativeDeferredArgIndex prepared_arg of
+            Just prepared_index | prepared_index `eqType` expected_index -> do
+              unique <- getUniqueM
+              let marker = mkTyVar (mkSystemName unique (mkTyVarOccFS (fsLit "retained_type_template")))
+                                   (varType index)
+                  ty' = replaceTermVarInType index (mkTyVarTy marker) body
+              build ty' (App app prepared_arg) ((marker, marker_co) : transport) wrap rest
+            _ -> nativeIndexTransportError "the domain of a computed retained argument"
       | DepFunTy _ index _ <- coreFullView ty
       , isNativeIndexFunctionId index
       = case nativeIndexFunctionArgIndex arg of
@@ -1651,6 +1675,16 @@ ordinary argument preparation for a call with `S (S Z)`, as well as one
 with a variable. In particular, a TypeRep
 witness can share an application with a constructed index. See
 Note [Vacuous retained applications] in GHC.Core.Utils.
+
+A deferred computed retained argument (such as an indexed constructor or
+certified call) can also depend on an earlier named index. Lift its binder
+domain to delta : A_prepared ~N A_original, cast the argument to A_prepared
+with SubCo (sym delta) when delta is non-reflexive, and verify that
+nativeDeferredArgIndex recovers (call_index |> sym delta). Continue the
+template with a fresh TyVar marker of the template domain and marker relation
+GRefl N call_index (sym delta) : (call_index |> sym delta) ~ call_index.
+Using a TyVar marker avoids reconstructing a Core term from call_index during
+template instantiation.
 
 An erased type argument can also depend on a named index. For example, in
 
