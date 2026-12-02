@@ -2674,13 +2674,13 @@ dataConTeleBndrs = dcTeleBndrs
 
 {- Note [Unpacked ordinary fields in retained constructors]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-A retained constructor can unpack an ordinary (non-retained) strict field
-when the field type does not mention any retained field Id or telescope
-binder and does not unpack to an equality or coercion field. Retained fields
-stay boxed so their runtime Ids preserve DepFunTy scope. Fields whose types
-depend on retained Ids or late telescope binders stay boxed because the
-generated DataConBoxer substitutes only universal and leading existential
-type variables.
+A retained constructor can unpack a non-retained strict field if the worker
+slots contain no equality or coercion fields. If the source field type
+mentions a retained Id, require an ordinary product with index-independent
+fields and a constructor without a post-field telescope. The
+DataConBoxer in GHC.Types.Id.Make uses the earlier retained pattern Ids to
+rebuild that source field. It does not substitute post-field type binders.
+Retained fields stay boxed so their runtime Ids preserve DepFunTy scope.
 
 Unpacking can turn one source field into 0, 1, or more worker fields.
 'DCR' stores 'dcr_field_counts' (one count per source field in
@@ -2700,8 +2700,9 @@ from its axiom branches, and interface serialization reuses
 -}
 
 -- | Can a field of a retained constructor be unpacked in the worker?
--- Rejects retained fields, fields mentioning earlier retained binders or
--- telescope binders, and types whose unpacked worker representation
+-- Rejects retained fields, fields mentioning earlier retained binders in
+-- a constructor with a post-field telescope, fields mentioning telescope
+-- binders, and types whose unpacked worker representation
 -- introduces equality or coercion fields (such as @(:~:)@ or @Coercible@),
 -- because Core Lint expects ordinary unpacked fields of a retained
 -- constructor to bind non-CoVar Ids.
@@ -2709,7 +2710,7 @@ from its axiom branches, and interface serialization reuses
 canUnpackRetainedField :: TyCon -> [ConTeleBndr] -> Maybe Id -> Type -> Bool
 canUnpackRetainedField parent_tc tele_bndrs mb ty
   = isNothing mb
-    && not (anyFreeVarsOfType isId ty)
+    && (null tele_bndrs || not (anyFreeVarsOfType isId ty))
     && disjointVarSet (tyCoVarsOfType ty) (mkVarSet (map ctb_var tele_bndrs))
     && not (unpacks_to_covar (unitNameSet (tyConName parent_tc)) ty)
   where

@@ -21,7 +21,7 @@ module GHC.Types.Id.Make (
 
         wrapNewTypeBody, wrapFamInstBody,
         DataConBoxer(..), vanillaDataConBoxer,
-        mkDataConRep, mkDataConWorkId,
+        mkDataConRep, mkDataConWorkId, canUnpackRetainedIndexedProduct,
         DataConBangOpts (..), BangOpts (..),
 
     ) where
@@ -40,6 +40,7 @@ import GHC.Core.FamInstEnv
 import GHC.Core.Predicate( isPredTy, isUnaryClass )
 import GHC.Core.Coercion
 import GHC.Core.Reduction
+import GHC.Core.Subst (extendIdSubstWithClone)
 import GHC.Core.Make
 import GHC.Core.FVs     ( mkRuleInfo )
 import GHC.Core.Utils   ( mkCast, coreAltsType )
@@ -984,16 +985,22 @@ mkDataConRep platform dc_bang_opts fam_envs wrap_name data_con
                 let no_unbox_opts = bang_opts { bang_opt_unbox_small  = False
                                               , bang_opt_unbox_strict = False }
                     strip_unpack (HsSrcBang st _ str) = HsSrcBang st NoSrcUnpack str
+                    boxed arg_ty src_bang =
+                      dataConSrcToImplBang platform no_unbox_opts fam_envs arg_ty (strip_unpack src_bang)
                     field_bang mb arg_ty src_bang
                       | canUnpackRetainedField tycon tele mb (scaledThing arg_ty)
                       = case dataConSrcToImplBang platform bang_opts fam_envs arg_ty src_bang of
-                          ibang@(HsUnpack {})
-                            | any (isPredTy . scaledThing . fst)
+                          ibang@HsUnpack{}
+                            | not (canUnpackRetainedIndexedProduct (tyConName tycon) arg_ty ibang)
+                              || any (isPredTy . scaledThing . fst)
                                   (fst (dataConArgRep platform arg_ty ibang))
-                            -> dataConSrcToImplBang platform no_unbox_opts fam_envs arg_ty (strip_unpack src_bang)
+                            -> boxed arg_ty src_bang
+                          HsStrict True
+                            | not (canUnpackRetainedIndexedProduct (tyConName tycon) arg_ty (HsUnpack Nothing))
+                            -> boxed arg_ty src_bang
                           ibang -> ibang
                       | otherwise
-                      = dataConSrcToImplBang platform no_unbox_opts fam_envs arg_ty (strip_unpack src_bang)
+                      = boxed arg_ty src_bang
                 in zipWith3 field_bang (dataConRepArgBinders data_con) orig_arg_tys orig_bangs
           FixedBangOpts bangs   -> bangs
 
@@ -1075,8 +1082,16 @@ mkDataConRep platform dc_bang_opts fam_envs wrap_name data_con
                       do { let (ex_vars, term_vars) = splitAtList ex_tvs src_vars
                                subst1 = zipTvSubst univ_tvs ty_args
                                subst2 = foldl2 extendTCvSubstWithClone subst1 ex_tvs ex_vars
-                         ; (rep_ids, binds) <- go subst2 boxers term_vars
+                         ; (rep_ids, binds) <- go subst2 (zip boxer_binders boxers) term_vars
                          ; return (ex_vars ++ rep_ids, binds) } )
+
+    -- For a field whose type refers to an earlier retained field, reconstruct
+    -- it with the Id from this alternative. Evidence slots bind no such Id.
+    -- See Note [Unpacked ordinary fields in retained constructors] in GHC.Core.DataCon.
+    boxer_binders
+      | null (dataConRepArgBinders data_con) || not (null tele) = repeat Nothing
+      | otherwise = map (const Nothing) (if late_evidence then theta else ev_tys)
+                    ++ dataConRepArgBinders data_con ++ repeat Nothing
 
     -- A telescope type binder is among the field binders. It has no boxer.
     -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
@@ -1085,10 +1100,13 @@ mkDataConRep platform dc_bang_opts fam_envs wrap_name data_con
       = do { (rep_ids, binds) <- go subst boxers src_vars
            ; return (src_var : rep_ids, binds) }
     go _ [] src_vars = assertPpr (null src_vars) (ppr data_con) $ return ([], [])
-    go subst (UnitBox : boxers) (src_var : src_vars)
-      = do { (rep_ids2, binds) <- go subst boxers src_vars
+    go subst ((mb, UnitBox) : boxers) (src_var : src_vars)
+      = do { let subst' = case mb of
+                            Nothing -> subst
+                            Just old -> extendIdSubstWithClone subst old src_var
+           ; (rep_ids2, binds) <- go subst' boxers src_vars
            ; return (src_var : rep_ids2, binds) }
-    go subst (Boxer boxer : boxers) (src_var : src_vars)
+    go subst ((_, Boxer boxer) : boxers) (src_var : src_vars)
       = do { (rep_ids1, arg)  <- boxer subst
            ; (rep_ids2, binds) <- go subst boxers src_vars
            ; return (rep_ids1 ++ rep_ids2, NonRec src_var arg : binds) }
@@ -1309,6 +1327,27 @@ dataConSrcToImplBang platform bang_opts fam_envs arg_ty
 
   | otherwise -- Record the strict-but-no-unpack decision
   = HsStrict False
+
+-- | Check the indexed case without forcing the product's worker layout.
+-- Keep the source and interface paths on the same product shape.
+-- See Note [Unpacked ordinary fields in retained constructors] in GHC.Core.DataCon.
+canUnpackRetainedIndexedProduct :: Name -> Scaled Type -> HsImplBang -> Bool
+canUnpackRetainedIndexedProduct parent ty bang
+  | anyFreeVarsOfType isId (scaledThing ty)
+  = case bang of
+      HsUnpack Nothing
+        | Just (tc, args) <- splitTyConApp_maybe (scaledThing ty)
+        , tyConName tc /= parent
+        , not (isNewTyCon tc)
+        , Just [con] <- tyConDataCons_maybe tc
+        , isVanillaDataCon con
+        , null (dataConRepArgBinders con)
+        , not (anyFreeVarsOfType isId (scaledMult ty))
+        -> all independent (dataConInstOrigArgTys con args)
+      _ -> False
+  | otherwise = True
+  where
+    independent (Scaled mult field_ty) = not (anyFreeVarsOfTypes isId [mult, field_ty])
 
 -- | Wrappers/Workers and representation following Unpack/Strictness
 -- decisions
