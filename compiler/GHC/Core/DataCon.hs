@@ -76,8 +76,8 @@ module GHC.Core.DataCon (
         promoteDataCon, promotedDataConMatchabilityArity,
         promotedDataConMatchabilityArgs, mkPromotedDataConApp,
         stripPromotedDataConMatchabilityArgs, splitPromotedDataConApp,
-        promotedRetainedFields, retainedWitnessPayloads, instRetainedFieldType,
-        dataConHasPromotedRetained,
+        promotedRetainedFields, promotedRetainedConFields, retainedWitnessPayloads,
+        instRetainedFieldType, dataConHasPromotedRetained, dataConHasPromotedRetainedCon,
         dataConHasPromotedRetainedSiblings, validRetainedRecordFields
     ) where
 
@@ -1749,24 +1749,35 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs name declared_infix p
       | null arg_binders
       = mkPromotedDataCon con name prom_info prom_bndrs
                          prom_res_kind (roles Representational) rep_info
-      | Just telescope <- promotedRetainedFields con
+      | Just telescope <- promotedRetainedConFields con
+      , let (res_pairs, tele_bndrs) = telescope_binders [] telescope fresh_names
+            all_bndrs = prom_tv_bndrs ++ tele_bndrs
+            res_kind' = instRetainedFieldType res_pairs prom_res_kind
       = mkPromotedDataCon con name prom_info
-          (prom_tv_bndrs ++ telescope_binders [] telescope fresh_names)
-          prom_res_kind (roles Nominal) rep_info
+          all_bndrs res_kind' (replicate (length all_bndrs) Nominal) rep_info
       | otherwise
       = pprPanic "promoteDataCon: retained field telescope" (ppr name)
 
-    -- A retained field binds a required type variable, which replaces its
-    -- Id in the kinds of the later fields.
-    -- See Note [Promoting one retained witness].
+    -- Each retained field binds a named type variable that replaces its
+    -- runtime Id in the kinds of later fields and in the result kind.
+    -- See Note [Promoting one retained witness] and
+    -- Note [Promoting retained constructors].
+    telescope_binders pairs [] _ = (pairs, [])
     telescope_binders pairs ((mb_binder, ty) : rest) (n : ns)
       | Just binder <- mb_binder
-      = mkNamedTyConBinder Required tv
-          : telescope_binders ((binder, mkTyVarTy tv) : pairs) rest ns
+      , let tv = mkTyVar n (instRetainedFieldType pairs ty)
+            (res_pairs, rest_bndrs) = telescope_binders ((binder, mkTyVarTy tv) : pairs) rest ns
+      = (res_pairs, mkNamedTyConBinder (retained_prom_vis binder) tv : rest_bndrs)
       | otherwise
-      = mkAnonTyConBinder tv : telescope_binders pairs rest ns
-      where tv = mkTyVar n (instRetainedFieldType pairs ty)
-    telescope_binders _ _ _ = []
+      , let tv = mkTyVar n (instRetainedFieldType pairs ty)
+            (res_pairs, rest_bndrs) = telescope_binders pairs rest ns
+      = (res_pairs, mkAnonTyConBinder tv : rest_bndrs)
+    telescope_binders _ _ [] = pprPanic "promoteDataCon: out of fresh names" (ppr name)
+
+    retained_prom_vis binder
+      | isInferredRetainedBinder binder  = Inferred
+      | isInvisibleRetainedBinder binder = Specified
+      | otherwise                        = Required
 
     roles field_role
       | OrderedConArgs groups <- source_order
@@ -1815,6 +1826,74 @@ Records keep the same limit.
 -- See Note [Promoting one retained witness].
 dataConHasPromotedRetained :: DataCon -> Bool
 dataConHasPromotedRetained = isJust . promotedRetainedFields
+
+{- Note [Promoting retained constructors]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+'promotedRetainedFields' checks the narrow 1-witness + 1+-payload package
+shape with no result equalities, used by structural index domains
+('isNativeIndexType'), records, CorePrep field naming, closed evaluation,
+and the 'IfaceRetainedSiblings' interface tag.
+
+'promotedRetainedConFields' generalizes pure type-level promotion to any
+lazy retained constructor whose first field is its only retained field and
+that has no post-field telescope binders ('dcTeleBndrs'), no class
+context, and no stupid theta. This admits:
+
+  * Single-retained-field constructors with zero payloads (for example
+    @MkSingle :: foreach (n :: Nat) -> Single@ and
+    @MkWrap :: foreach (n :: Nat) -> Wrap n@).
+  * Retained constructors with result equalities or computed result
+    indices (for example @LTNatA :: foreach (z :: Nat) -> CmpA m (plus m (S z))@).
+
+'promoteDataCon' replaces the retained field 'Id' by a fresh named type
+variable in all later field kinds and in the result kind, so the promoted
+kind contains no runtime 'Id's and no constraints. Constructors with
+equality contexts after a retained field ('dcTeleBndrs' non-empty) stay
+rejected because kinds cannot contain constraints.
+-}
+
+-- | Can this retained constructor be promoted into a type?
+-- See Note [Promoting retained constructors].
+dataConHasPromotedRetainedCon :: DataCon -> Bool
+dataConHasPromotedRetainedCon = isJust . promotedRetainedConFields
+
+-- | The source telescope of a single-retained-field constructor that can be
+-- promoted into a type. See Note [Promoting retained constructors].
+promotedRetainedConFields :: DataCon -> Maybe [(Maybe Id, Type)]
+promotedRetainedConFields con
+  | Just telescope <- promotedRetainedFields con
+  = Just telescope
+  | binders@(Just witness : rest) <- dataConRepArgBinders con
+  , all isNothing rest
+  , null (dcTeleBndrs con)
+  , all (not . isBanged) (dataConImplBangs con)
+  , (univs, exs, eq_spec, [], fields@(Scaled witness_mult witness_ty : payloads), result)
+      <- dataConFullSig con
+  , binders `equalLength` fields
+  , all isTyVar univs && all isTyVar exs
+  , null (dataConStupidTheta con)
+  , valid_user_tvbs univs exs eq_spec (dataConUserTyVarBinders con)
+  , isManyTy witness_mult
+  , isLiftedTypeKind (typeKind witness_ty)
+  , not (anyFreeVarsOfType isId witness_ty)
+  , witness_ty `eqType` varType witness
+  , all (validRetainedPayload witness) payloads
+  , not (anyFreeVarsOfType (\v -> isId v && v /= witness) result)
+  = Just (zip binders (map scaledThing fields))
+  | otherwise = Nothing
+  where
+    valid_user_tvbs univs exs eq_spec user_tvbs
+      | null eq_spec
+      = let expected = univs ++ exs
+            actual = binderVars user_tvbs
+        in actual `equalLength` expected && all (`elem` expected) actual
+           && sizeVarSet (mkVarSet actual) == length actual
+      | otherwise
+      = let eq_tvs = map eqSpecTyVar eq_spec
+            expected = filter (`notElem` eq_tvs) univs
+            actual = binderVars user_tvbs
+        in null exs && actual `equalLength` expected && all (`elem` expected) actual
+           && sizeVarSet (mkVarSet actual) == length actual
 
 -- | Does the promoted constructor need the sibling-field interface feature?
 dataConHasPromotedRetainedSiblings :: DataCon -> Bool

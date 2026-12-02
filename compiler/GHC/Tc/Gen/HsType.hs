@@ -10154,7 +10154,7 @@ tcTyVar mode name      -- Could be a tyvar, a tycon, or a datacon
       = do { -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
              unless (null (dataConTeleBndrs dc)) $
                failWithTc $ TcRnRetainedQuantificationError RetainedPromotedFieldContext
-           ; unless (null (dataConRepArgBinders dc) || dataConHasPromotedRetained dc) $
+           ; unless (null (dataConRepArgBinders dc) || dataConHasPromotedRetainedCon dc) $
                failWithTc $ TcRnRetainedQuantificationError RetainedPackagePromotion
            ; when (isDataFamInstTyCon (dataConTyCon dc)) $
                do { enabled <- xoptM LangExt.DependentTypes

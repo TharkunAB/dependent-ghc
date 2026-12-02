@@ -422,3 +422,6 @@ test('CmpTypeLitsLaws', normal, compile, ['-O2 -dcore-lint'])
 test('PartialPromotedCtorIface',
      [extra_files(['PartialPromotedCtorIfaceDefs.hs'])],
      multimod_compile, ['PartialPromotedCtorIface', '-v0 -O2 -dcore-lint'])
+test('PromotedRetainedCon',
+     [extra_files(['PromotedRetainedConLib.hs'])],
+     multimod_compile, ['PromotedRetainedCon', '-v0 -O2 -dcore-lint'])

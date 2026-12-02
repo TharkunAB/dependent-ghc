@@ -478,10 +478,10 @@ todoForTyCons mod mod_id tycons = do
             , let promoted = [ promoteDataCon dc
                              | dc <- tyConDataCons tc'
                              , null (dataConRepArgBinders dc)
-                               || dataConHasPromotedRetained dc ]
+                               || dataConHasPromotedRetainedCon dc ]
                   -- Only retained constructors with a checked promoted
                   -- telescope have a promoted TyCon.
-                  -- See Note [Promoting one retained witness] in GHC.Core.DataCon.
+                  -- See Note [Promoting retained constructors] in GHC.Core.DataCon.
             , tc''   <- tc' : promoted
               -- Don't make bindings for data-family instance tycons.
               -- Do, however, make them for their promoted datacon (see #13915).
@@ -643,7 +643,7 @@ tyConIsTypeable :: TyCon -> TcM Bool
 tyConIsTypeable tc
   | not (isJust (tyConRepName_maybe tc)) = return False
   | Just dc <- isPromotedDataCon_maybe tc
-  , not (null (dataConRepArgBinders dc) || dataConHasPromotedRetained dc)
+  , not (null (dataConRepArgBinders dc) || dataConHasPromotedRetainedCon dc)
   = return False
   | otherwise
   = do { prefix_ok <- allM matchable_bndr bndrs
