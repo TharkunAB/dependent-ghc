@@ -1486,7 +1486,7 @@ tcIfaceDataCons tycon_name tycon if_cons
                 && valid_result && valid_record
                 && ((null ctxt && null exs)
                     || (null spec && (not (null tele)
-                                      || ((not wrapper || has_unpack) && user_names == univ_names ++ ex_names))))
+                                      || ((not wrapper || has_unpack || has_req_forall) && user_names == univ_names ++ ex_names))))
                 && ordinary_data
                 && (null bangs || bangs `equalLength` args)
                 && valid_bangs
@@ -1503,6 +1503,7 @@ tcIfaceDataCons tycon_name tycon if_cons
         ex_names = map ifaceBndrName exs
         user_names = [ifaceBndrName b | Bndr b _ <- users]
         has_unpack = any is_unpack_bang bangs
+        has_req_forall = any (\(Bndr _ vis) -> isVisibleForAllTyFlag (ifaceForAllTyFlag vis)) users
         is_unpack_bang IfUnpack     = True
         is_unpack_bang IfUnpackCo{} = True
         is_unpack_bang _            = False
@@ -1510,7 +1511,7 @@ tcIfaceDataCons tycon_name tycon if_cons
           | null fields = True
           | IfDataTyCon False (_ : _) <- if_cons
           , Just _ : rest@(_ : _) <- binders
-          = all isNothing rest && (not wrapper || has_unpack) && user_names == univ_names
+          = all isNothing rest && (not wrapper || has_unpack || has_req_forall) && user_names == univ_names
             && null exs && null ctxt && null spec && fields `equalLength` args && hasNoDups fields
           | otherwise = False
         valid_result
@@ -1524,12 +1525,13 @@ tcIfaceDataCons tycon_name tycon if_cons
             && all (`elem` names) result_fields
             && matching_users (filter (`notElem` result_names) univ_names)
           | otherwise
-            -- Allow a reordering, telescope, or unboxing wrapper.
-            -- See Note [Retained constructor field telescopes] and
-            -- Note [Unpacked ordinary fields in retained constructors] in GHC.Core.DataCon.
+            -- Allow a reordering, telescope, unboxing, or flag-cast wrapper.
+            -- See Note [Retained constructor field telescopes],
+            -- Note [Unpacked ordinary fields in retained constructors], and
+            -- Note [Flag cast in data con wrappers] in GHC.Core.DataCon.
           = (if wrapper
-             then user_names /= univ_names ++ ex_names || not (null tele) || has_unpack
-             else null tele && not has_unpack)
+             then user_names /= univ_names ++ ex_names || not (null tele) || has_unpack || has_req_forall
+             else null tele && not has_unpack && not has_req_forall)
             && null spec && matching_users (univ_names ++ ex_names)
           where
             pairs = [(lhs, retained) | (lhs, rhs) <- spec
