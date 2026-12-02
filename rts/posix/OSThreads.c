@@ -97,6 +97,19 @@
 // TODO does this need configure magic?
 #include <time.h>
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+/* See Note [Condition deadline arithmetic] in rts/rust/osthreads.rs. */
+#define GHC_RUST_CONDITION_DEADLINE 1
+GHC_STATIC_ASSERT(sizeof(Time) == sizeof(int64_t), "Time size");
+GHC_STATIC_ASSERT(sizeof(struct timespec) == 2 * sizeof(int64_t),
+                  "timespec size");
+GHC_STATIC_ASSERT(offsetof(struct timespec, tv_nsec) == sizeof(int64_t),
+                  "timespec nanosecond offset");
+GHC_STATIC_ASSERT(TIME_RESOLUTION == 1000000000, "Time resolution");
+RTS_PRIVATE void ghc_rust_condition_deadline(struct timespec *ts, Time timeout);
+#endif
+
 /*
  * This (allegedly) OS threads independent layer was initially
  * abstracted away from code that used Pthreads, so the functions
@@ -156,11 +169,15 @@ timedWaitCondition ( Condition* pCond, Mutex* pMut, Time timeout) {
     ts.tv_nsec = 1000 * tv.tv_usec;
 #endif
 
+#if defined(GHC_RUST_CONDITION_DEADLINE)
+    ghc_rust_condition_deadline(&ts, timeout);
+#else
     uint64_t sec = TimeToSeconds(timeout);
     ts.tv_sec += sec;
     ts.tv_nsec += TimeToNS(timeout - SecondsToTime(sec));
     ts.tv_sec += ts.tv_nsec / 1000000000;
     ts.tv_nsec %= 1000000000;
+#endif
 
     int ret = pthread_cond_timedwait(&pCond->cond, pMut, &ts);
     switch (ret) {
