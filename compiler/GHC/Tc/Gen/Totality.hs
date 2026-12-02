@@ -18,11 +18,11 @@ import GHC.Builtin.KnownKeys
   , unsafeCoercePrimIdKey, unsafeEqualityProofIdKey, withDictClassKey
   , cONSTRAINTTyConKey, tYPETyConKey )
 import GHC.Builtin.PrimOps (primOpOkForSpeculation)
-import GHC.Core (Alt (..), AltCon (..), Bind (..), CoreExpr, CoreProgram, Expr (..), bindersOfBinds, collectArgs, isValArg)
+import GHC.Core (Alt (..), AltCon (..), Bind (..), CoreExpr, CoreProgram, Expr (..), bindersOfBinds, collectArgs, isValArg, mkApps)
 import GHC.Core.Class (classKey)
 import GHC.Core.Coercion (coercionLKind, coercionRKind)
 import GHC.Core.Coercion.Axiom (CoAxBranch, coAxBranchRHS, coAxiomBranches, fromBranches)
-import GHC.Core.DataCon (DataCon, dataConFullSig, dataConOrigArgTys, dataConUnivTyVars, dataConTyCon, eqSpecPreds)
+import GHC.Core.DataCon (DataCon, dataConFullSig, dataConTyCon, eqSpecPair, eqSpecPreds)
 import GHC.Core.FamInstEnv (FamInstEnvs, normaliseTypeWithFuel)
 import GHC.Core.FVs (exprSomeFreeVarsList)
 import GHC.Core.Multiplicity (scaledThing)
@@ -32,7 +32,7 @@ import GHC.Core.Rules (RuleEnv (..), emptyRuleEnv, getRules)
 import GHC.Core.Rules.Trust (bootRuleUnit, trustedClosedRule)
 import GHC.Core.SimpleOpt (simpleOptExpr)
 import GHC.Core.Dependent (hasExistentialExpr, hasNativeDependentExpr)
-import GHC.Core.TyCo.Compare (eqTypes)
+import GHC.Core.TyCo.Compare (eqType)
 import GHC.Core.TyCo.FVs (tyCoVarsOfType, tyCoVarsOfTypes, tyConsOfType)
 import GHC.Core.TyCo.Rep (Coercion, Kind, Type (..))
 import GHC.Core.TyCo.Subst (extendSubstInScopeSetFromSource)
@@ -55,6 +55,7 @@ import GHC.Core.Type
   , getTyVar_maybe
   , isCoercionTy
   , mkTvSubstPrs
+  , mkTyVarTy
   , mkTyVarTys
   , splitAppTys
   , substTy
@@ -94,7 +95,7 @@ import GHC.HsToCore.Pmc.Utils (isMatchContextPmChecked)
 import GHC.HsToCore.Types (DsGblEnv (..))
 import GHC.Tc.Gen.SourceTable (sourceRuleOwners)
 import GHC.Tc.Gen.SizeChange
-  ( SctVerdict (..), SizeArg (..), SizePat (..), callGraph, extendedSct, sizeChange )
+  ( SctVerdict (..), SizeArg (..), SizePat (..), callGraph, extendedNoContextSct, extendedSct, maxSctGraphs, sizeChange )
 import GHC.Tc.Types (TcGblEnv (..), tcVisibleOrphanMods)
 import GHC.Tc.Types.Evidence (HsWrapper, TcEvBinds)
 import GHC.Tc.Utils.Monad (updGblEnv)
@@ -141,6 +142,7 @@ import GHC.Types.Var.Env (VarEnv, delVarEnvList, emptyVarEnv, extendVarEnv, look
 import GHC.Types.Var.Set
   ( VarSet
   , delVarSet
+  , delVarSetList
   , elemVarSet
   , emptyVarSet
   , extendVarSet
@@ -148,6 +150,8 @@ import GHC.Types.Var.Set
   , intersectVarSet
   , isEmptyVarSet
   , mkVarSet
+  , sizeVarSet
+  , unionVarSet
   )
 import GHC.Unit.External (ExternalPackageState (..))
 import GHC.Unit.Home (homeUnitId)
@@ -439,7 +443,7 @@ instance Outputable TotalityReason where
     EscapingRecursion n   -> text "recursive function" <+> quotes (ppr n) <+> text "is used as a value"
     NoDecrease ns         -> text "recursion does not decrease:"
                                <+> hsep (punctuate (text " ->") (map (quotes . ppr) ns))
-    TooManyGraphs         -> text "the size-change test exceeded 512 call graphs"
+    TooManyGraphs         -> text "the size-change test exceeded" <+> int maxSctGraphs <+> text "call graphs"
     CallsNotTotal n inner -> text "calls" <+> quotes (ppr n) <> comma
                                <+> text "which is not total" <+> parens (nested inner)
     CallsUnclassified n   -> text "calls" <+> quotes (ppr n) <> comma <+> text "which is not checked"
@@ -483,7 +487,7 @@ pprReasonKind k culprit = case k of
     Nothing -> text "uses a non-positive datatype"
   ReasonEscapingRecursion  -> text "a recursive function is used as a value"
   ReasonNoDecrease         -> text "recursion does not decrease"
-  ReasonTooManyGraphs      -> text "the size-change test exceeded 512 call graphs"
+  ReasonTooManyGraphs      -> text "the size-change test exceeded" <+> int maxSctGraphs <+> text "call graphs"
   ReasonRuleHead           -> text "a rewrite rule can replace its calls"
   ReasonCallsNotTotal      -> text "calls" <+> named <> comma <+> text "which is not total"
   ReasonCallsUnchecked     -> text "calls" <+> named <> comma <+> text "which has no totality information"
@@ -1264,9 +1268,15 @@ analyseUnit ctx status_env members =
     sizeChangeStatus ms calls =
       let idx = mkVarEnv [ (nd_var d, i) | (i, (d, _)) <- zip [0 :: Int ..] ms ]
           ix v = fromMaybe 0 (lookupVarEnv idx v)
-          graphs = [ callGraph extendedSct (ix (cs_caller c)) (cs_pats c) (ix (cs_callee c)) (cs_args c)
-                   | c <- calls ]
-      in case sizeChange graphs of
+          mkGraphs opts =
+            [ callGraph opts (ix (cs_caller c)) (cs_pats c) (ix (cs_callee c)) (cs_args c)
+            | c <- calls ]
+          -- Try without call contexts first (a sound over-approximation) to
+          -- avoid C x C shape blowup on large ADTs before refining with contexts.
+          verdict = case sizeChange (mkGraphs extendedNoContextSct) of
+            SctTerminates -> SctTerminates
+            _             -> sizeChange (mkGraphs extendedSct)
+      in case verdict of
            SctTerminates -> Total
            SctTooLarge   -> NotTotal TooManyGraphs
            SctNoDecrease _ path ->
@@ -1304,6 +1314,13 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
       App {} -> case collectArgs expr of
         (f, args)
           | (head_cos, Var v) <- peelHead f -> foldMap castOut head_cos `andOut` walkHead env v args
+          | (head_cos, Lam b inner) <- peelHead f, a : rest <- args ->
+              -- Track immediate beta-redexes emitted by dependent foreach
+              -- desugaring so subterm refinement flows to outer parameters.
+              let (arg_out, env')
+                    | isId b && isValArg a = (walkExpr env a, aliasTo b a (forget [b] env))
+                    | otherwise            = (mempty, forget [b] env)
+              in foldMap castOut head_cos `andOut` arg_out `andOut` walkExpr env' (mkApps inner rest)
           | otherwise -> walkExpr env f `andOut` foldMap (walkExpr env) args
       Lam b body -> walkExpr (forget [b] env) body
       Let bind body -> walkLet env bind body
@@ -1903,18 +1920,35 @@ strictlyPositiveInSet fam_envs initial_rec_tcs risky_tvs ty_in =
             , not (isAbstractTyCon tc)
             , let tc_tvs = tyConTyVars tc
             , equalLength args tc_tvs
-            , all (\dc -> let (_, _, eq_spec, _, _, _) = dataConFullSig dc
-                          in all (no_occ rec_tcs pos_tvs . expandTypeSynonyms) (eqSpecPreds eq_spec))
+            , all (\dc -> let (univ_tvs, _, eq_spec, _, _, _) = dataConFullSig dc
+                              outer_pos = delVarSetList pos_tvs univ_tvs
+                          in all (no_occ rec_tcs outer_pos . expandTypeSynonyms) (eqSpecPreds eq_spec))
                   (tyConDataCons tc)
             -> if tyConName tc `elemNameSet` rec_tcs
-                 then all (no_occ rec_tcs pos_tvs) args || eqTypes args (mkTyVarTys tc_tvs)
+                 then all (\(tv, arg) -> no_occ rec_tcs pos_tvs arg || arg `eqType` mkTyVarTy tv)
+                          (zip tc_tvs args)
                  else all (go rec_tcs pos_tvs) args &&
                       let active_tvs = mkVarSet [ tv | (tv, arg) <- zip tc_tvs args
                                                      , not (no_risk rec_tcs pos_tvs arg) ]
                           rec_tcs'   = extendNameSet rec_tcs (tyConName tc)
-                          inst_fields dc = map (substTyWithUnchecked (dataConUnivTyVars dc) (mkTyVarTys tc_tvs)
-                                                . scaledThing) (dataConOrigArgTys dc)
+                          check_dc dc =
+                            let (univ_tvs, _, eq_spec, _, orig_args, _) = dataConFullSig dc
+                                inst = substTyWithUnchecked univ_tvs (mkTyVarTys tc_tvs)
+                                eqs = [ (inst (mkTyVarTy lhs), inst rhs)
+                                      | spec <- eq_spec, let (lhs, rhs) = eqSpecPair spec ]
+                                dc_active = close_eq_active active_tvs eqs
+                                fields = map (normaliseField fam_envs . inst . scaledThing) orig_args
+                            in all (go rec_tcs' dc_active) fields
+                          close_eq_active tvs eqs =
+                            let step acc (l, r)
+                                  | not (isEmptyVarSet (tyCoVarsOfType l `intersectVarSet` acc))
+                                    || not (isEmptyVarSet (tyCoVarsOfType r `intersectVarSet` acc))
+                                  = acc `unionVarSet` tyCoVarsOfType l `unionVarSet` tyCoVarsOfType r
+                                  | otherwise = acc
+                                tvs' = foldl' step tvs eqs
+                            in if sizeVarSet tvs' == sizeVarSet tvs
+                                 then tvs
+                                 else close_eq_active tvs' eqs
                       in isEmptyVarSet active_tvs ||
-                         all (\dc -> all (go rec_tcs' active_tvs . normaliseField fam_envs) (inst_fields dc))
-                             (tyConDataCons tc)
+                         all check_dc (tyConDataCons tc)
           _ -> False
