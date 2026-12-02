@@ -59,6 +59,8 @@ At `64a5984a9e`, **69/180 C units** have at least one Rust operation. `linker/In
 
 At `cf03e33edd`, **70/180 C units** have at least one Rust operation. `linker/SymbolExtras.c` delegates the x86-64 jump-island write to Rust. C retains symbol-extra allocation, protection, and the public entry, so the complete-file counts above are unchanged.
 
+At `3a928fca21`, **71/180 C units** have at least one Rust operation. `linker/LoadNativeObjPosix.c` delegates allocation and release of the native code range list to Rust. C retains the ELF callback, `dlopen` and `dlclose`, error reporting, and public loader entries. The complete-file counts above are unchanged.
+
 At `287a524c47`, Rust selects the next weak-collection stage and calls the Rust traversal directly. At `e7d838936b`, stable-name lookup calls Rust for indirections and blackholes. Ordinary closures stay on the existing fast path. Four registered static RTS libraries and the shared RTS contain the new stable-name code. A threaded program preserved the identity and hash of 4,096 names across minor and major collections under copying, compacting and nonmoving GC. A second program created names concurrently with major GC. Both changes extend files already counted above. The full stage2 builds at `86f4936fe5`, `d71832b7b7`, `619e876a55`, `10aa98ab3c`, `6b157b4d27`, `d28b8b1f68` and `190e84a609` each routed 169 Haskell compilations through the persistent worker. In each build, all eight registered RTS products matched their build outputs. Each compiler built and ran Tiny and Fibonacci in vanilla static, threaded static and dynamic builds. [Weak stages](../../rts/rust/mark_weak.rs) · [Stable names](../../rts/StableName.c)
 
 | Milestone | Status and next check |
@@ -86,6 +88,7 @@ At `287a524c47`, Rust selects the next weak-collection stage and calls the Rust 
 | Extend coverage into the core runtime | Stable pointers, stable names, spark queues and heap sizing already have Rust operations. Move one root visitor or scheduler state transition at a time. Preserve the collector's ability to update a pointer after it moves an object. |
 | Complete ELF initializer lists | Rust allocates and frees list nodes. C sorts by priority and calls section callbacks. Port sorting through the existing list ABI, then check callback order in a compiler that uses the rebuilt RTS for native object loading. |
 | Complete symbol extras | Rust writes the x86-64 target address and jump bytes. C allocates nearby memory and changes page protection. Port allocation and protection after checking the contiguous-map, m32 allocator, and position-independent branches separately. |
+| Complete POSIX native loading | Rust owns the list of loadable code ranges. C identifies ELF segments, opens and closes shared objects, and reports loader errors. Check the eager-to-lazy retry and unload ownership before moving the remaining loader decisions. |
 | Qualify other targets | AArch64, Windows, 32-bit and Wasm each need a target build and a running program. The native x86-64 results cover only the ways recorded here. |
 
 | Behavior | Evidence on x86-64 GNU/Linux | Branch integration or next check |
