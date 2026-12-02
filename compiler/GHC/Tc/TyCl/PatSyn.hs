@@ -75,7 +75,7 @@ import GHC.Driver.DynFlags ( getDynFlags, xopt_FieldSelectors )
 import qualified GHC.LanguageExtensions as LangExt
 
 import Data.Maybe( fromMaybe, mapMaybe )
-import Control.Monad ( zipWithM )
+import Control.Monad ( void, when, zipWithM, zipWithM_ )
 import Data.List( partition, mapAccumL )
 import Data.List.NonEmpty (NonEmpty, nonEmpty)
 
@@ -400,12 +400,28 @@ tcCheckPatSynDecl psb@PSB{ psb_id = lname@(L _ name), psb_args = details
          vcat [ ppr implicit_bndrs, ppr explicit_univ_bndrs, ppr req_theta
               , ppr explicit_ex_bndrs, ppr prov_theta, ppr sig_body_ty ]
 
-       ; let decl_arity = length arg_names
-             (arg_names, is_infix) = collectPatSynArgInfo details
+       ; let (all_arg_names, is_infix) = collectPatSynArgInfo details
+             is_rec = case details of
+                        RecCon {} -> True
+                        _         -> False
+             n_vis_univ = count isVisibleForAllTyBinder explicit_univ_bndrs
+             n_vis_ex   = count isVisibleForAllTyBinder explicit_ex_bndrs
+             n_vis_ty   = n_vis_univ + n_vis_ex
+
+       -- See Note [Visible forall in pattern synonyms]
+       ; when (n_vis_ty > 0) $ do
+           { checkTc (not is_infix && not is_rec) $
+               TcRnPatSynVisForAllNonPrefix name is_rec
+           ; checkTc (length all_arg_names >= n_vis_ty) $
+               TcRnPatSynMissingVisTyArg name n_vis_ty (length all_arg_names) }
+
+       ; let (vis_univ_names, rest_names) = splitAt n_vis_univ all_arg_names
+             (vis_ex_names,   arg_names)  = splitAt n_vis_ex   rest_names
+             decl_arity = length arg_names
 
        ; (mas, arg_tys, pat_ty) <- case tcSplitFunTysN decl_arity sig_body_ty of
                                  Right stuff  -> return stuff
-                                 Left missing -> wrongNumberOfParmsErr name decl_arity missing
+                                 Left missing -> wrongNumberOfParmsErr name (length all_arg_names) missing
 
        -- Check only declaration arrows. The scrutinee can itself be a function.
        -- Pattern-synonym workers use U. Do not default unknown metadata.
@@ -428,8 +444,8 @@ tcCheckPatSynDecl psb@PSB{ psb_id = lname@(L _ name), psb_args = details
        ; let univ_fvs = closeOverKinds $
                         (tyCoVarsOfTypes (pat_ty : req_theta) `extendVarSetList` (binderVars explicit_univ_bndrs))
              (extra_univ, extra_ex) = partition ((`elemVarSet` univ_fvs) . binderVar) implicit_bndrs
-             univ_bndrs = extra_univ ++ explicit_univ_bndrs
-             ex_bndrs   = extra_ex   ++ explicit_ex_bndrs
+             univ_bndrs = tyVarSpecToBinders extra_univ ++ explicit_univ_bndrs
+             ex_bndrs   = tyVarSpecToBinders extra_ex   ++ explicit_ex_bndrs
              univ_tvs   = binderVars univ_bndrs
              ex_tvs     = binderVars ex_bndrs
 
@@ -449,15 +465,18 @@ tcCheckPatSynDecl psb@PSB{ psb_id = lname@(L _ name), psb_args = details
          -- avoiding level-check errors when unifying.
        ; (skol_subst0, skol_univ_bndrs) <- skolemiseTvBndrsX skol_info emptySubst univ_bndrs
        ; (skol_subst, skol_ex_bndrs)    <- skolemiseTvBndrsX skol_info skol_subst0   ex_bndrs
-       ; let skol_univ_tvs   = binderVars skol_univ_bndrs
-             skol_ex_tvs     = binderVars skol_ex_bndrs
-             skol_req_theta  = substTheta skol_subst0 req_theta
-             skol_prov_theta = substTheta skol_subst  prov_theta
-             skol_arg_tys    = substTys   skol_subst  (map scaledThing arg_tys)
-             skol_pat_ty     = substTy    skol_subst  pat_ty
+       ; let skol_univ_tvs     = binderVars skol_univ_bndrs
+             skol_ex_tvs       = binderVars skol_ex_bndrs
+             skol_vis_univ_tvs = [tv | Bndr tv vis <- skol_univ_bndrs, isVisibleForAllTyFlag vis]
+             skol_req_theta    = substTheta skol_subst0 req_theta
+             skol_prov_theta   = substTheta skol_subst  prov_theta
+             skol_arg_tys      = substTys   skol_subst  (map scaledThing arg_tys)
+             skol_pat_ty       = substTy    skol_subst  pat_ty
 
              univ_tv_prs     = [ (getName orig_univ_tv, skol_univ_tv)
                                | (orig_univ_tv, skol_univ_tv) <- univ_tvs `zip` skol_univ_tvs ]
+                            ++ [ (lhs_name, skol_vis_univ_tv)
+                               | (lhs_name, skol_vis_univ_tv) <- vis_univ_names `zip` skol_vis_univ_tvs ]
 
        -- Right!  Let's check the pattern against the signature
        -- See Note [Checking against a pattern signature]
@@ -473,8 +492,13 @@ tcCheckPatSynDecl psb@PSB{ psb_id = lname@(L _ name), psb_args = details
               ; (inst_subst, ex_tvs') <- mapAccumLM newMetaTyVarX empty_subst skol_ex_tvs
                     -- newMetaTyVarX: see the "Existential type variables"
                     -- part of Note [Checking against a pattern signature]
+              ; let vis_ex_tvs' = [ tv'
+                                  | (Bndr _ vis, tv') <- zip skol_ex_bndrs ex_tvs'
+                                  , isVisibleForAllTyFlag vis ]
               ; traceTc "tcpatsyn1" (vcat [ ppr v <+> dcolon <+> ppr (tyVarKind v) | v <- ex_tvs])
               ; traceTc "tcpatsyn2" (vcat [ ppr v <+> dcolon <+> ppr (tyVarKind v) | v <- ex_tvs'])
+              ; zipWithM_ (tc_vis_ty_arg True)  vis_univ_names skol_vis_univ_tvs
+              ; zipWithM_ (tc_vis_ty_arg False) vis_ex_names   vis_ex_tvs'
               ; let prov_theta' = substTheta inst_subst skol_prov_theta
                   -- Add univ_tvs to the in_scope set to
                   -- satisfy the substitution invariant. There's no need to
@@ -501,11 +525,25 @@ tcCheckPatSynDecl psb@PSB{ psb_id = lname@(L _ name), psb_args = details
 
        ; rec_fields <- lookupConstructorFields $ noUserRdr name
        ; tc_patsyn_finish lname dir is_infix lpat' prag_fn
-                          (tyVarSpecToBinders skol_univ_bndrs, skol_req_theta, ev_binds, req_dicts)
-                          (tyVarSpecToBinders skol_ex_bndrs, mkTyVarTys ex_tvs', skol_prov_theta, prov_dicts)
+                          (skol_univ_bndrs, skol_req_theta, ev_binds, req_dicts)
+                          (skol_ex_bndrs, mkTyVarTys ex_tvs', skol_prov_theta, prov_dicts)
                           (args', skol_arg_tys)
                           skol_pat_ty rec_fields }
   where
+    tc_vis_ty_arg :: Bool -> Name -> TcTyVar -> TcM ()
+    tc_vis_ty_arg is_univ lhs_name expected_tv
+      = setSrcSpan (nameSrcSpan lhs_name) $
+        do { thing <- tcLookup lhs_name
+           ; case thing of
+               ATyVar _ bound_tv ->
+                 void $ unifyType Nothing (mkTyVarTy bound_tv) (mkTyVarTy expected_tv)
+               ATcId {} ->
+                 failWithTc (TcRnPatSynVisTyArgBoundAsTerm name lhs_name)
+               AGlobal (AnId {}) ->
+                 failWithTc (TcRnPatSynVisTyArgBoundAsTerm name lhs_name)
+               _ | is_univ   -> return ()
+                 | otherwise -> pprPanic "tc_vis_ty_arg" (ppr lhs_name) }
+
     tc_arg :: Subst -> Name -> Type -> TcM (LHsExpr GhcTc)
      -- Look up the variable actually bound by lpat
      -- and check that it has the expected type
@@ -548,7 +586,34 @@ skolemiseTvBndrsX skol_info orig_subst tvs
 
        ; return (mapAccumL mk_skol_tv_x orig_subst tvs) }
 
-{- Note [Skolemising when checking a pattern synonym]
+{- Note [Visible forall in pattern synonyms]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A pattern synonym signature can use visible `forall a ->` binders in both its
+universal quantifier group and its existential quantifier group. Each group
+can mix invisible binders (`forall a.`) and visible binders (`forall a ->`).
+Visible binders after a term argument are rejected in `GHC.Tc.Gen.Sig`.
+
+The left-hand side of a pattern synonym with visible binders must use prefix
+syntax and list one parameter per visible universal binder, followed by one
+parameter per visible existential binder, followed by the term parameters:
+
+  pattern P :: forall a -> a -> T a
+  pattern P a y = MkT a y
+
+Visible universal parameters do not need to appear in the RHS pattern. The
+renamer pre-binds them in `GHC.Rename.Bind.rnPatSynBind` so they stay in scope
+if the RHS pattern does not re-bind them, and `tcCheckPatSynDecl` binds them
+to the universal skolems before checking the RHS pattern. Visible existential
+parameters must be bound by the RHS pattern (either as a term-namespace type
+pattern or via a pattern signature / invisible type application), and
+`tcCheckPatSynDecl` unifies them with the existential meta-variables.
+
+In Core, the matcher keeps all binders invisible (`Specified`), because only
+the type checker constructs matcher calls. The builder carries the user-visible
+type with `Required` binders and is checked via `tcPolyCheck`, which inserts
+the Core visibility casts automatically.
+
+Note [Skolemising when checking a pattern synonym]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 Consider
    pattern P1 :: forall a. a -> Maybe a
@@ -1115,13 +1180,25 @@ tcPatToExpr ps_name args pat = go pat
            ; let (early, late) = case con_like of
                    RealDataCon dc -> dataConUserTyVarGroups dc
                    _ -> (conLikeUserTyVarBinders con_like, [])
-           ; (_, val_pats, _) <- zipConPatsBndrs con_like pats
+           ; (early_ty_pats, val_pats, late_ty_pats) <- zipConPatsBndrs con_like pats
                 -- See Note [Discarding types in the builder expression]
-           ; let required_args tvbs = [wildCardTyArg | tvb <- tvbs, isVisibleForAllTyBinder tvb]
+           ; let required_args tvbs ty_pats =
+                   [ ty_pat_to_expr (lookup (binderVar tvb) [(tv, tp) | (tp, tv) <- ty_pats])
+                   | tvb <- tvbs
+                   , isVisibleForAllTyBinder tvb ]
+                 ty_pat_to_expr (Just (HsTP _ ty))
+                   | Just (L l n) <- lhs_ty_var ty = L (l2l l) (mkHsVar (L l n))
+                 ty_pat_to_expr _ = wildCardTyArg
+                 lhs_ty_var (L _ (HsParTy _ inner)) = lhs_ty_var inner
+                 lhs_ty_var (L _ (HsTyVar _ NotPromoted (L l (WithUserRdr _ n))))
+                   | n `elemNameSet` lhsVars = Just (L l n)
+                 lhs_ty_var _ = Nothing
            ; val_exprs <- mapM go val_pats
            ; let con = L (l2l loc) (HsVar noExtField lcon)
            ; return (unLoc $ mkHsApps con
-                       (required_args early ++ val_exprs ++ required_args late)) }
+                       (required_args early early_ty_pats
+                        ++ val_exprs
+                        ++ required_args late (concatMap snd late_ty_pats))) }
 
     mkRecordConExpr :: LocatedN (WithUserRdr Name)
                     -> HsRecFields GhcRn (LPat GhcRn)

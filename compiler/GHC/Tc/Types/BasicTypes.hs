@@ -147,9 +147,9 @@ data TcPatSynSig
         patsig_implicit_bndrs :: [InvisTVBinder], -- Implicitly-bound kind vars (Inferred) and
                                                   -- implicitly-bound type vars (Specified)
           -- See Note [The pattern-synonym signature splitting rule] in GHC.Tc.TyCl.PatSyn
-        patsig_univ_bndrs     :: [InvisTVBinder], -- Bound by explicit user forall
+        patsig_univ_bndrs     :: [TyVarBinder],   -- Bound by explicit user forall
         patsig_req            :: TcThetaType,
-        patsig_ex_bndrs       :: [InvisTVBinder], -- Bound by explicit user forall
+        patsig_ex_bndrs       :: [TyVarBinder],   -- Bound by explicit user forall
         patsig_prov           :: TcThetaType,
         patsig_body_ty        :: TcSigmaType
     }

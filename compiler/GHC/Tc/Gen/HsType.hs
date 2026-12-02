@@ -34,6 +34,7 @@ module GHC.Tc.Gen.HsType (
         tcConDeclTelescope, tcCheckRetainedConType,
         bindOuterSigTKBndrs_Tv,
         tcExplicitTKBndrs, tcRuntimeInvisForAllTelescopes,
+        tcRuntimeForAllTelescopes,
         tcCheckRuntimeForAllMatchability,
         bindNamedWildCardBinders,
 
@@ -11533,6 +11534,22 @@ tcRuntimeInvisForAllTelescopes skol_info (tele@HsForAllInvis{hsf_invis_bndrs = b
      ; return (tvs ++ rest_tvs, a) }
 tcRuntimeInvisForAllTelescopes _ (HsForAllVis{} : _) _ =
   pprPanic "tcRuntimeInvisForAllTelescopes: visible group" empty
+
+-- | Check runtime forall groups (visible or invisible) without flattening their scopes.
+tcRuntimeForAllTelescopes :: SkolemInfo -> [HsForAllTelescope GhcRn]
+                          -> TcM a -> TcM ([TyVarBinder], a)
+tcRuntimeForAllTelescopes _ [] inside = ([],) <$> inside
+tcRuntimeForAllTelescopes skol_info (tele : rest) inside =
+  do { tcCheckRuntimeForAllMatchability (hsf_matchability tele)
+     ; case tele of
+         HsForAllInvis { hsf_invis_bndrs = bndrs } ->
+           do { (tvs, (rest_tvs, a)) <- tcExplicitTKBndrs skol_info bndrs $
+                  tcRuntimeForAllTelescopes skol_info rest inside
+              ; return (tyVarSpecToBinders tvs ++ rest_tvs, a) }
+         HsForAllVis { hsf_vis_bndrs = bndrs } ->
+           do { (tvs, (rest_tvs, a)) <- tcExplicitTKBndrs skol_info bndrs $
+                  tcRuntimeForAllTelescopes skol_info rest inside
+              ; return (tyVarReqToBinders tvs ++ rest_tvs, a) } }
 
 --------------------------------------
 --    HsOuterTyVarBndrs
