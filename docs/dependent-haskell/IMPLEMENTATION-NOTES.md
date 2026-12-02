@@ -219,12 +219,13 @@ Proposal #378 does not discuss this topic.
   one. A type pattern binds an invisible binder at its position, as for an
   ordinary constructor: `MkIx n @t q`, also with a kind signature that
   mentions a field: `MkIx n @(t :: Tag n) q`. Retained constructor fields
-  also support strictness annotations (`!`) and `-XStrictData`, multi-index
-  GADT branches, and in-scope retained indices in kind signatures. A class
-  constraint after a field, a type variable bound after a field in the
-  result type, these binders together with a prefix context or a prefix
-  existential, and `UNPACK` on retained constructor fields are not supported
-  yet. CorePrep cannot yet pass a constructed index, such as `S Z`, to a
+  also support strictness annotations (`!`), `-XStrictData`, multi-index GADT
+  branches, in-scope retained indices in kind signatures, and `UNPACK` /
+  `-funbox-small-strict-fields` on ordinary strict fields
+  (`UnpackRetainedCon`). A class constraint after a field, a type variable
+  bound after a field in the result type, these binders together with a prefix
+  context or a prefix existential, and `UNPACK` on retained `foreach` fields
+  are not supported yet. CorePrep cannot yet pass a constructed index, such as `S Z`, to a
   field whose later type binder has a kind that mentions it; a variable
   index works. Template Haskell reifies these constructors in the form of a
   quote of the same declaration; a strict or unpacked field after a
@@ -262,7 +263,8 @@ Proposal #378 does not discuss this topic.
   - `let`-bound dot receivers must be non-cyclic.
   - Custom user `HasField` instances keep precedence over dependent selector
     rewriting.
-  - `UNPACK` pragmas on retained constructor fields are not supported yet
+  - `UNPACK` pragmas on ordinary strict fields of retained constructors work
+    (`UnpackRetainedCon`); `UNPACK` on retained `foreach` fields stays open
     (strictness `!` and `-XStrictData` work; see C1).
 - **Status:** Implemented (tests `RoadmapDependentSums`,
   `RoadmapDependentSumsBrokenLetDot`, `RoadmapDependentSumsBrokenNestedDot`,
@@ -573,17 +575,21 @@ termination.
   list of `Int` values, so `doubleAll [1, 2, 3]` reduces to `[2, 4, 6]`.
   See `Note [Kind-checking explicit lists]` in `GHC.Tc.Gen.HsType`. A
   nullary `Int` constant also works as an argument to a closed call over
-  `Int` (for example `addOne two` reduces to `3`), and imported 0-ary
-  top-level constants work as opaque retained indices (`TermVarTy`) with
-  structural unification.
+  `Int` (for example `addOne two` reduces to `3`), 0-ary algebraic top-level
+  constants unfold their bodies in open evaluation (`double two` reduces to
+  `S (S (S (S Z)))`), calls of total functions returning dependent pairs
+  (`some` and retained-field datatypes) reduce in types (`DepPairInType`), and
+  imported 0-ary top-level constants work as opaque retained indices
+  (`TermVarTy`) with structural unification.
 - **Still open / boundaries:** large arbitrary-precision `Integer` literals
   outside `Int#` range (`IP`/`IN`) and arbitrary uncertified `Num` instances
   stay outside closed evaluation. A bare top-level constant in a type
-  signature (`two` gives GHC-45510) and body unfolding of a 0-ary algebraic
-  top-level constant (`double two` stays stuck) remain open under function
-  promotion.
-- **Status:** Implemented for closed evaluation (tests `NativeClosedCallInt`,
-  `NativeListIntLiteral`, `RoadmapFunctionPromotionIntConstant`,
+  signature (`two` gives GHC-45510) remains open.
+- **Status:** Implemented for closed evaluation, 0-ary constant unfolding, and
+  dependent-pair calls (tests `NativeClosedCallInt`,
+  `NativeListIntLiteral`, `DepPairInType`,
+  `RoadmapFunctionPromotionBrokenConstant`,
+  `RoadmapFunctionPromotionIntConstant`,
   `RoadmapFunctionPromotionBrokenImportedConstant`,
   `TopLevelConstantTypeMismatch`,
   `RoadmapClosedTermEvaluatorBrokenWord`,
