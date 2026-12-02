@@ -117,7 +117,7 @@ import GHC.Tc.Utils.Env
 import GHC.Tc.Utils.TcMType
 import GHC.Tc.Validity
 import GHC.Core.OpenWhnf (EvalFailure(Exhausted, UnsupportedCore))
-import GHC.Tc.Gen.OpenTypeEval (OpenTypeFailure(CannotReduce, InvalidInput, UnavailableDefinition, UnexpectedNeutral),
+import GHC.Tc.Gen.OpenTypeEval (OpenTypeFailure(CannotReduce, HiddenConstructor, InvalidInput, UnavailableDefinition, UnexpectedNeutral),
                                DefinitionFailure(MissingTemplate), instantiateOpenDictMethod, instantiateOpenMethod,
                                openTypeConstantSignature, openTypeFunctionSignature, observeOpenType,
                                openTypeFailureReason, readOpenMethodWorker)
