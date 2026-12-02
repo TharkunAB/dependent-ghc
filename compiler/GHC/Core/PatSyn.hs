@@ -74,13 +74,13 @@ data PatSyn
                                        -- psArgs
 
         -- Universally-quantified type variables
-        psUnivTyVars  :: [InvisTVBinder],
+        psUnivTyVars  :: [TyVarBinder],
 
         -- Required dictionaries (may mention psUnivTyVars)
         psReqTheta    :: ThetaType,
 
         -- Existentially-quantified type vars
-        psExTyVars    :: [InvisTVBinder],
+        psExTyVars    :: [TyVarBinder],
 
         -- Provided dictionaries (may mention psUnivTyVars or psExTyVars)
         psProvTheta   :: ThetaType,
@@ -381,10 +381,10 @@ instance Data.Data PatSyn where
 -- | Build a new pattern synonym
 mkPatSyn :: Name
          -> Bool                 -- ^ Is the pattern synonym declared infix?
-         -> ([InvisTVBinder], ThetaType) -- ^ Universally-quantified type
-                                         -- variables and required dicts
-         -> ([InvisTVBinder], ThetaType) -- ^ Existentially-quantified type
-                                         -- variables and provided dicts
+         -> ([TyVarBinder], ThetaType) -- ^ Universally-quantified type
+                                       -- variables and required dicts
+         -> ([TyVarBinder], ThetaType) -- ^ Existentially-quantified type
+                                       -- variables and provided dicts
          -> [FRRType]            -- ^ Original arguments
          -> Type                 -- ^ Original result type
          -> PatSynMatcher        -- ^ Matcher
@@ -430,7 +430,8 @@ patSynVisArity :: PatSyn -> VisArity
 patSynVisArity ps = n_of_required_ty_args + n_of_val_args
   where
     n_of_val_args = psArity ps
-    n_of_required_ty_args = 0   -- no visible forall in pattern synonyms yet (#23704)
+    n_of_required_ty_args = count (isVisibleForAllTyFlag . binderFlag)
+                                  (psUnivTyVars ps ++ psExTyVars ps)
 
 -- | Is this a \'vanilla\' pattern synonym (no existentials, no provided constraints)?
 isVanillaPatSyn :: PatSyn -> Bool
@@ -449,16 +450,16 @@ patSynFieldType ps label
       Just (_, ty) -> ty
       Nothing -> pprPanic "dataConFieldType" (ppr ps <+> ppr label)
 
-patSynUnivTyVarBinders :: PatSyn -> [InvisTVBinder]
+patSynUnivTyVarBinders :: PatSyn -> [TyVarBinder]
 patSynUnivTyVarBinders = psUnivTyVars
 
 patSynExTyVars :: PatSyn -> [TyVar]
 patSynExTyVars ps = binderVars (psExTyVars ps)
 
-patSynExTyVarBinders :: PatSyn -> [InvisTVBinder]
+patSynExTyVarBinders :: PatSyn -> [TyVarBinder]
 patSynExTyVarBinders = psExTyVars
 
-patSynSigBndr :: PatSyn -> ([InvisTVBinder], ThetaType, [InvisTVBinder], ThetaType, [Scaled Type], Type)
+patSynSigBndr :: PatSyn -> ([TyVarBinder], ThetaType, [TyVarBinder], ThetaType, [Scaled Type], Type)
 patSynSigBndr (MkPatSyn { psUnivTyVars = univ_tvs, psExTyVars = ex_tvs
                         , psProvTheta = prov, psReqTheta = req
                         , psArgs = arg_tys, psResultTy = res_ty })
@@ -512,12 +513,12 @@ pprPatSynType :: PatSyn -> SDoc
 pprPatSynType (MkPatSyn { psUnivTyVars = univ_tvs,  psReqTheta  = req_theta
                         , psExTyVars   = ex_tvs,    psProvTheta = prov_theta
                         , psArgs       = orig_args, psResultTy = orig_res_ty })
-  = sep [ pprForAll $ tyVarSpecToBinders univ_tvs
+  = sep [ pprForAll univ_tvs
         , pprThetaArrowTy req_theta
         , ppWhen insert_empty_ctxt $ parens empty <+> darrow
         , pprType sigma_ty ]
   where
-    sigma_ty = mkInvisForAllTys [(unmatchableDataConTy, tv) | tv <- ex_tvs] $
+    sigma_ty = mkForAllTys [(unmatchableDataConTy, tv) | tv <- ex_tvs] $
                mkInvisFunTys prov_theta $
                mkVisFunTysManyU orig_args orig_res_ty
     insert_empty_ctxt = null req_theta && not (null prov_theta && null ex_tvs)

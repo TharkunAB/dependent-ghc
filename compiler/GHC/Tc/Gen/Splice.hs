@@ -3145,18 +3145,49 @@ reifyTypes :: [Type] -> TcM [TH.Type]
 reifyTypes = mapM reifyType
 
 reifyPatSynType
-  :: ([InvisTVBinder], ThetaType, [InvisTVBinder], ThetaType, [Scaled Type], Type) -> TcM TH.Type
+  :: ([TyVarBinder], ThetaType, [TyVarBinder], ThetaType, [Scaled Type], Type) -> TcM TH.Type
 -- reifies a pattern synonym's type and returns its *complete* type
 -- signature; see Note [Pattern synonym type signatures and Template
 -- Haskell] in GHC.ThToHs
 reifyPatSynType (univTyVars, req, exTyVars, prov, argTys, resTy)
-  = do { univTyVars' <- reifyTyVarBndrs univTyVars
-       ; req'        <- reifyCxt req
-       ; exTyVars'   <- reifyTyVarBndrs exTyVars
-       ; prov'       <- reifyCxt prov
-       ; tau'        <- reifyType (mkScaledFunTysU argTys resTy)
+  = do { req'  <- reifyCxt req
+       ; prov' <- reifyCxt prov
+       ; tau'  <- reifyType (mkScaledFunTysU argTys resTy)
          -- No ForallMatchT: see Note [Reifying forall matchability].
-       ; return $ TH.ForallT univTyVars' req' $ TH.ForallT exTyVars' prov' tau' }
+       ; inner <- reify_group False exTyVars prov' tau'
+       ; reify_group need_sep univTyVars req' inner }
+  where
+    need_sep = not (null exTyVars && null prov)
+
+    to_invis_bndr (Bndr tv (Invisible spec)) = Just (Bndr tv spec)
+    to_invis_bndr (Bndr _  Required)         = Nothing
+
+    reify_group :: Bool -> [TyVarBinder] -> TH.Cxt -> TH.Type -> TcM TH.Type
+    reify_group force_cxt tvbs cxt body
+      | Just invis <- traverse to_invis_bndr tvbs
+      = do { tvbs' <- reifyTyVarBndrs invis
+           ; return (TH.ForallT tvbs' cxt body) }
+      | otherwise
+      = reify_runs force_cxt tvbs cxt body
+
+    reify_runs :: Bool -> [TyVarBinder] -> TH.Cxt -> TH.Type -> TcM TH.Type
+    reify_runs force_cxt [] cxt body
+      | null cxt && not force_cxt = return body
+      | otherwise                 = return (TH.ForallT [] cxt body)
+    reify_runs force_cxt (b : bs) cxt body
+      | isVisibleForAllTyBinder b
+      = let (req_bs, rest) = span isVisibleForAllTyBinder (b : bs)
+        in do { tvs'  <- reifyTyVarBndrs [Bndr (binderVar tvb) () | tvb <- req_bs]
+              ; body' <- reify_runs force_cxt rest cxt body
+              ; return (TH.ForallVisT tvs' body') }
+      | otherwise
+      = let (inv_bs, rest) = span (not . isVisibleForAllTyBinder) (b : bs)
+            invis = [Bndr tv spec | Bndr tv (Invisible spec) <- inv_bs]
+        in do { tvs' <- reifyTyVarBndrs invis
+              ; if null rest
+                then return (TH.ForallT tvs' cxt body)
+                else do { body' <- reify_runs force_cxt rest cxt body
+                        ; return (TH.ForallT tvs' [] body') } }
 
 reifyKind :: Kind -> TcM TH.Kind
 reifyKind = reifyKindInScope emptyNameSet
