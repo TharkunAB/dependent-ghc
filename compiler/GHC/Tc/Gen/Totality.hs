@@ -4,6 +4,9 @@
 module GHC.Tc.Gen.Totality
   ( TotalityStatus (..)
   , TotalityReason (..)
+  , SharedDesugar (..)
+  , enableSharedPmcFlags
+  , filterUserDsMessages
   , checkModuleTotality
   , setTotalityVerdicts
   , copyTotalityVerdicts
@@ -22,7 +25,8 @@ import GHC.Core (Alt (..), AltCon (..), Bind (..), CoreArg, CoreExpr, CoreProgra
 import GHC.Core.Class (Class, classAllSelIds, classKey, classTyCon)
 import GHC.Core.Coercion (coercionLKind, coercionRKind)
 import GHC.Core.Coercion.Axiom (CoAxBranch, coAxBranchRHS, coAxiomBranches, fromBranches)
-import GHC.Core.DataCon (DataCon, dataConFullSig, dataConRepArgTys, dataConTyCon, eqSpecPair, eqSpecPreds)
+import GHC.Core.ConLike (ConLike (..))
+import GHC.Core.DataCon (DataCon, dataConFullSig, dataConName, dataConRepArgTys, dataConTyCon, eqSpecPair, eqSpecPreds)
 import GHC.Core.FamInstEnv (FamInstEnvs, normaliseTypeWithFuel)
 import GHC.Core.FVs (exprFreeIds, exprFreeVars, exprSomeFreeVarsList, exprsFreeVars)
 import GHC.Core.Multiplicity (scaledThing)
@@ -30,7 +34,7 @@ import GHC.Core.Predicate (Pred (..), classifyPredType, getClassPredTys_maybe, i
 import GHC.Core.Reduction (reductionReducedType)
 import GHC.Core.Rules (RuleEnv (..), emptyRuleEnv, getRules)
 import GHC.Core.Rules.Trust (bootRuleUnit, trustedClosedRule)
-import GHC.Core.SimpleOpt (simpleOptExpr)
+import GHC.Core.SimpleOpt (SimpleOpts, simpleOptExpr)
 import GHC.Core.Subst (extendSubstList, mkEmptySubst, substExprSC)
 import GHC.Core.Utils (exprType)
 import GHC.Core.Dependent (hasExistentialExpr, hasNativeDependentExpr)
@@ -68,7 +72,7 @@ import GHC.Core.Type
   , tcIsLiftedTypeKind
   , tyConAppTyCon_maybe
   )
-import GHC.Data.Bag (bagToList)
+import GHC.Data.Bag (bagToList, filterBag)
 import GHC.Data.Graph.Directed
   ( Node (..)
   , SCC (..)
@@ -92,7 +96,7 @@ import GHC.Driver.DynFlags
 import GHC.Driver.Env (HscEnv (..), hscEPS, hscUpdateFlags, hsc_home_unit, hsc_unit_env, hsc_units, hugRulesBelow)
 import GHC.Hs
 import GHC.HsToCore.Binds (dsEvBinds, dsTopLHsBinds)
-import GHC.HsToCore.Errors.Types (DsMessage (..))
+import GHC.HsToCore.Errors.Types (DsMessage (..), ExhaustivityCheckType (..))
 import GHC.HsToCore.Monad (initDs)
 import GHC.HsToCore.Pmc.Ppr (pprUncovered)
 import GHC.HsToCore.Pmc.Utils (exhaustive)
@@ -104,13 +108,15 @@ import GHC.Tc.Types (TcGblEnv (..), tcVisibleOrphanMods)
 import GHC.Tc.Types.Evidence (HsWrapper, TcEvBinds)
 import GHC.Tc.Utils.Monad (updGblEnv)
 import GHC.Types.Basic (DoPmc (..), Origin (..), requiresPMC)
+import GHC.Types.CompleteMatch (CompleteMatchX (..), CompleteMatches)
 import GHC.Types.Error
   ( Messages
   , MsgEnvelope (..)
   , addMessage
   , emptyMessages
-  , getErrorMessages
-  , getWarningMessages
+  , getMessages
+  , isIntrinsicErrorMessage
+  , mkMessages
   )
 import GHC.Types.Id
   ( Id, idDetails, idInfo, idMult, idName, idType, modifyIdInfo, isClassOpId_maybe, isDFunId, isDataConWorkId_maybe
@@ -131,7 +137,9 @@ import GHC.Types.Name.Set (NameSet, elemNameSet, emptyNameSet, extendNameSet, ex
 import GHC.Types.SrcLoc
   ( GenLocated (..)
   , SrcSpan (..)
+  , getLoc
   , isGeneratedSrcSpan
+  , isSubspanOf
   , leftmost_smallest
   , srcSpanStartCol
   , srcSpanStartLine
@@ -141,6 +149,7 @@ import GHC.Types.Totality (ReasonKind (..), TotalityInfo (..), TotalityVerdict (
 import GHC.Types.TyThing (TyThing (..))
 import GHC.Types.TypeEnv (TypeEnv, extendTypeEnv, lookupTypeEnv)
 import GHC.Types.Unique (hasKey)
+import GHC.Types.Unique.DSet (uniqDSetToList)
 import GHC.Types.Unique.Set (nonDetEltsUniqSet)
 import GHC.Types.Var (Var, binderType, binderVar, isCoVar, isId, isInvisibleFunArg, isNonCoVarId, isTyVar, tyVarKind, varType)
 import GHC.Types.Var.Env (VarEnv, delVarEnv, delVarEnvList, emptyVarEnv, extendVarEnv, extendVarEnvList, lookupVarEnv, mkInScopeSet, mkVarEnv)
@@ -179,7 +188,7 @@ import Data.Data (Data, cast, gmapQ, gmapT)
 import Data.IORef (readIORef)
 import Data.List (sortBy)
 import qualified Data.List as List
-import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
 import Data.Ord (comparing)
 import qualified Data.Semigroup as Semi
 
@@ -565,15 +574,95 @@ The renamer accepts both pragmas only at top level and records their names in
 'tcg_total' and 'tcg_partial'. Neither pragma alters interface files.
 -}
 
+{- Note [Sharing desugaring with totality checking]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Running 'desugarBinding' on every top-level binding repeats desugaring and
+pattern-match coverage checking (PMC) across the whole module, more than
+doubling compile time on pattern-heavy proof modules when totality checking
+or -fwrite-totality is enabled.
+
+When 'GHC.HsToCore.deSugar' knows that binding totality checking will run, it
+enables the four exhaustiveness warning flags ('enableSharedPmcFlags') during
+the single main 'initDs' pass (leaving rewrite rules and HPC flags untouched
+so module Core is unchanged), filters out any newly enabled exhaustiveness
+warnings from the user-facing messages ('filterUserDsMessages'), and passes
+the resulting Core pairs and raw desugarer messages to 'checkModuleTotality'
+in 'SharedDesugar'.
+
+For each top-level binding @tb@, 'checkModuleTotality' reuses the shared Core
+pair directly without calling 'initDs' when all six conditions hold:
+  1. The shared desugar pass had no intrinsic desugaring errors and no
+     incomplete-pattern diagnostic outside all binding spans.
+  2. @-fhpc@ is off.
+  3. Either @-fenable-rewrite-rules@ is off, or @tb@ contains no list literal
+     or list comprehension ('hasListDesugarRewrite').
+  4. No incomplete-pattern diagnostic overlaps @tb@'s source span.
+  5. @tb@'s patterns match no pattern synonym and no constructor/TyCon covered
+     by any local or imported @COMPLETE@ pragma ('usesCompletePragma').
+  6. @tb@'s shared Core RHS does not reference any non-top-level helper binder
+     emitted by the shared desugar pass (such as a @PatBind@ tuple scrutinee
+     or shared monomorphic worker).
+
+Any binding that fails one of these conditions falls back to private
+'desugarBinding' (which clears 'ds_complete_matches' and disables rewrite
+rules), preserving exact verdicts and diagnostics while skipping duplicate
+desugaring and PMC for the common case.
+-}
+
+-- | Pre-desugared Core and desugarer diagnostics from the module's main
+-- desugaring pass. See Note [Sharing desugaring with totality checking].
+data SharedDesugar = SharedDesugar
+  { sd_binds :: ![(Id, CoreExpr)]
+  , sd_msgs  :: !(Messages DsMessage)
+  }
+
+-- | Enable the four exhaustiveness warning flags for a shared desugar pass
+-- without altering rewrite rules or HPC instrumentation.
+-- See Note [Sharing desugaring with totality checking].
+enableSharedPmcFlags :: DynFlags -> DynFlags
+enableSharedPmcFlags dflags =
+  foldl' wopt_set dflags
+    [ Opt_WarnIncompletePatterns
+    , Opt_WarnIncompleteUniPatterns
+    , Opt_WarnIncompleteRecordSelectors
+    , Opt_WarnIncompletePatternsRecUpd
+    ]
+
+-- | Remove exhaustiveness warnings that were only enabled for the shared
+-- totality pass, preserving every diagnostic the user requested.
+-- See Note [Sharing desugaring with totality checking].
+filterUserDsMessages :: DynFlags -> Messages DsMessage -> Messages DsMessage
+filterUserDsMessages orig_dflags =
+  mkMessages . filterBag keep . getMessages
+  where
+    had_any_pmc = any (`wopt` orig_dflags)
+      [ Opt_WarnIncompletePatterns
+      , Opt_WarnIncompleteUniPatterns
+      , Opt_WarnIncompletePatternsRecUpd
+      , Opt_WarnOverlappingPatterns
+      , Opt_WarnIncompleteRecordSelectors
+      ]
+    keep env = case errMsgDiagnostic env of
+      DsNonExhaustivePatterns _ (ExhaustivityCheckType (Just flg)) _ _ _ ->
+        wopt flg orig_dflags
+      DsIncompleteRecordSelector {} ->
+        wopt Opt_WarnIncompleteRecordSelectors orig_dflags
+      DsMaxPmCheckModelsReached {} ->
+        had_any_pmc
+      _ -> True
+
 -- | Analyze local datatypes and zonked top-level bindings, dumping totality
 -- output when @-ddump-totality@ is set, and return any requested
 -- @-Wnon-positive-datatypes@, @-Wnon-total-bindings@, or
 -- @-Wterminating-pragmas@ warnings, any @TOTAL@ pragma failures, and, under
 -- @-fwrite-totality@, the verdicts to record.
 -- See Note [Advisory totality report], Note [The TOTAL and PARTIAL pragmas],
--- and Note [Totality verdicts in interfaces].
-checkModuleTotality :: HscEnv -> TcGblEnv -> IO (Messages DsMessage, NameEnv TotalityInfo)
-checkModuleTotality hsc_env tcg_env = do
+-- Note [Sharing desugaring with totality checking], and
+-- Note [Totality verdicts in interfaces].
+checkModuleTotality
+  :: HscEnv -> TcGblEnv -> Maybe SharedDesugar
+  -> IO (Messages DsMessage, NameEnv TotalityInfo)
+checkModuleTotality hsc_env tcg_env mb_shared = do
   let dflags           = hsc_dflags hsc_env
       logger           = hsc_logger hsc_env
       this_mod         = tcg_semantic_mod tcg_env
@@ -604,10 +693,18 @@ checkModuleTotality hsc_env tcg_env = do
   (all_results, verdicts) <-
     if want_non_total || want_terminating || want_dump || want_record || want_total_pragmas
       then do
-        let tops        = sortBy compareTopBinding (collectTopBindings this_mod (tcg_binds tcg_env))
-            pmc_hsc_env = hscUpdateFlags enablePmcFlags hsc_env
-        cores <- mapM (desugarBinding pmc_hsc_env tcg_env) tops
+        let tops           = sortBy compareTopBinding (collectTopBindings this_mod (tcg_binds tcg_env))
+            pmc_hsc_env    = hscUpdateFlags enablePmcFlags hsc_env
+            pmc_dflags     = hsc_dflags pmc_hsc_env
+            opts           = initSimpleOpts pmc_dflags
+            complete_names = completeMatchNames (tcg_complete_match_env tcg_env ++ eps_complete_matches eps)
         ev_pairs <- desugarEvBinds pmc_hsc_env tcg_env
+        let base_top_set   = mkNameSet (map tbName tops ++ map (idName . fst) ev_pairs)
+            shared_ctx     = prepareSharedDesugar dflags pmc_dflags opts base_top_set tops complete_names <$> mb_shared
+            get_core tb    = case shared_ctx >>= (\f -> f tb) of
+              Just bc -> pure bc
+              Nothing -> desugarBinding pmc_hsc_env tcg_env tb
+        cores <- mapM get_core tops
         let ev_entries =
               [ ( TopBinding
                     { tbPolyId    = b
@@ -1155,12 +1252,122 @@ enablePmcFlags dflags =
     , Opt_WarnIncompleteRecordSelectors
     , Opt_WarnIncompletePatternsRecUpd ]
 
+-- | Prepare a fast lookup from 'TopBinding' to a reused 'BindingCore' from
+-- the module's shared desugaring pass, returning 'Nothing' for any binding
+-- that must fall back to private 'desugarBinding'.
+-- See Note [Sharing desugaring with totality checking].
+prepareSharedDesugar
+  :: DynFlags
+  -> DynFlags
+  -> SimpleOpts
+  -> NameSet
+  -> [TopBinding]
+  -> NameSet
+  -> SharedDesugar
+  -> TopBinding
+  -> Maybe BindingCore
+prepareSharedDesugar dflags pmc_dflags opts top_set tops complete_names sd =
+  \tb -> case tbOuterBind tb of
+    Nothing -> Nothing
+    Just outer
+      | not shared_usable
+        || hasSkipPmcMatch outer
+        || (rewrite_rules && hasListDesugarRewrite outer)
+        || any (spanInBinding tb) inc_spans
+        || usesCompletePragma complete_names outer
+      -> Nothing
+      | otherwise -> case lookupNameEnv sd_pair_env (tbName tb) of
+          Just (b, rhs)
+            | all (\v -> not (idName v `elemNameSet` sd_extra_set))
+                  (exprSomeFreeVarsList isId rhs) ->
+                Just BindingCore
+                  { bc_coverage = Nothing
+                  , bc_checked  = allMatchesChecked pmc_dflags outer
+                  , bc_pairs    = [(b, totalitySimpleOpt opts rhs)]
+                  }
+          _ -> Nothing
+  where
+    rewrite_rules = gopt Opt_EnableRewriteRules dflags
+    all_ms        = bagToList (getMessages (sd_msgs sd))
+    has_err       = any isIntrinsicErrorMessage all_ms
+    inc_spans     = [ errMsgSpan env
+                    | env <- all_ms
+                    , isJust (incompleteReason (errMsgDiagnostic env))
+                    ]
+    unattributed  = any (\sp -> not (any (`spanInBinding` sp) tops)) inc_spans
+    shared_usable = not has_err && not unattributed && not (gopt Opt_Hpc dflags)
+    sd_pair_env   = mkNameEnv [ (idName b, (b, rhs)) | (b, rhs) <- sd_binds sd ]
+    sd_extra_set  = mkNameSet
+      [ idName b
+      | (b, _) <- sd_binds sd
+      , not (idName b `elemNameSet` top_set)
+      ]
+
+    spanInBinding tb sp = case sp of
+      RealSrcSpan {} ->
+        maybe False (\outer -> sp `isSubspanOf` locA (getLoc outer)) (tbOuterBind tb)
+          || sp `isSubspanOf` tbSpan tb
+      _ -> False
+
+-- | Does the binding contain a generated match group marked @SkipPmc@ that
+-- must be rewritten by 'enableDepMatchPmc' during private totality desugaring?
+hasSkipPmcMatch :: LHsBind GhcTc -> Bool
+hasSkipPmcMatch = go
+  where
+    go :: Data a => a -> Bool
+    go node
+      | Just mg <- cast node :: Maybe MatchGroupTc =
+          case mg_origin mg of
+            Generated _ SkipPmc -> True
+            _                   -> False
+      | hasNoExpr node = False
+      | otherwise = or (gmapQ go node)
+
+-- | Collect all constructor and result TyCon names referenced by @COMPLETE@
+-- pragmas in scope.
+completeMatchNames :: CompleteMatches -> NameSet
+completeMatchNames cms = mkNameSet $ concat
+  [ uniqDSetToList (cmConLikes cm) ++ maybeToList (cmResultTyCon cm)
+  | cm <- cms
+  ]
+
+-- | Does the binding match any pattern synonym or any constructor whose
+-- constructor or TyCon appears in an in-scope @COMPLETE@ pragma?
+usesCompletePragma :: NameSet -> LHsBind GhcTc -> Bool
+usesCompletePragma complete_names = go
+  where
+    go :: Data a => a -> Bool
+    go node
+      | Just (ConPat { pat_con = L _ con }) <- cast node :: Maybe (Pat GhcTc) =
+          conUsesComplete con || or (gmapQ go node)
+      | hasNoExpr node = False
+      | otherwise = or (gmapQ go node)
+
+    conUsesComplete (PatSynCon {})   = True
+    conUsesComplete (RealDataCon dc) =
+      dataConName dc `elemNameSet` complete_names
+        || tyConName (dataConTyCon dc) `elemNameSet` complete_names
+
+-- | Does the binding contain a list literal or list comprehension whose
+-- desugaring changes when @-fenable-rewrite-rules@ is active?
+hasListDesugarRewrite :: LHsBind GhcTc -> Bool
+hasListDesugarRewrite = go
+  where
+    go :: Data a => a -> Bool
+    go node
+      | Just expr <- cast node :: Maybe (HsExpr GhcTc) = case expr of
+          ExplicitList {} -> True
+          HsDo _ ListComp _ -> True
+          _ -> or (gmapQ go node)
+      | hasNoExpr node = False
+      | otherwise = or (gmapQ go node)
+
 -- | Simplify non-dependent Core with the simple optimiser while preserving
 -- native dependent and existential expressions unchanged.
-totalitySimpleOpt :: DynFlags -> CoreExpr -> CoreExpr
-totalitySimpleOpt dflags e
+totalitySimpleOpt :: SimpleOpts -> CoreExpr -> CoreExpr
+totalitySimpleOpt opts e
   | hasExistentialExpr e || hasNativeDependentExpr e = e
-  | otherwise                                        = simpleOptExpr (initSimpleOpts dflags) e
+  | otherwise                                        = simpleOptExpr opts e
 
 -- | Desugar one binding privately: run the coverage check without COMPLETE
 -- pragmas and keep the Core. See Note [Advisory totality report] and
@@ -1174,15 +1381,16 @@ desugarBinding pmc_hsc_env tcg_env tb = case tbOuterBind tb of
     (msgs, mb_res) <- initDs pmc_hsc_env tcg_env $
       updGblEnv (\env -> env { ds_complete_matches = [] }) (dsTopLHsBinds [outer])
     let dflags   = hsc_dflags pmc_hsc_env
-        warns    = bagToList (getWarningMessages msgs)
-        errs     = bagToList (getErrorMessages msgs)
-        coverage = listToMaybe (mapMaybe (incompleteReason . errMsgDiagnostic) warns)
+        opts     = initSimpleOpts dflags
+        all_ms   = bagToList (getMessages msgs)
+        has_err  = any isIntrinsicErrorMessage all_ms
+        coverage = listToMaybe (mapMaybe (incompleteReason . errMsgDiagnostic) all_ms)
     pure $ case mb_res of
-      Just core | null errs ->
+      Just core | not has_err ->
         BindingCore
           { bc_coverage = coverage
           , bc_checked  = isNothing coverage && allMatchesChecked dflags outer
-          , bc_pairs    = [ (b, totalitySimpleOpt dflags e) | (b, e) <- fromOL core ]
+          , bc_pairs    = [ (b, totalitySimpleOpt opts e) | (b, e) <- fromOL core ]
           }
       _ -> BindingCore { bc_coverage = Just UnsupportedBinding, bc_checked = False, bc_pairs = [] }
 
@@ -1192,9 +1400,9 @@ desugarEvBinds :: HscEnv -> TcGblEnv -> IO [(Id, CoreExpr)]
 desugarEvBinds pmc_hsc_env tcg_env = do
   (_, mb_res) <- initDs pmc_hsc_env tcg_env $
     dsEvBinds (tcg_ev_binds tcg_env) pure
-  let dflags = hsc_dflags pmc_hsc_env
+  let opts = initSimpleOpts (hsc_dflags pmc_hsc_env)
   pure $ case mb_res of
-    Just binds -> [ (b, totalitySimpleOpt dflags e) | (b, e) <- flattenBinds binds ]
+    Just binds -> [ (b, totalitySimpleOpt opts e) | (b, e) <- flattenBinds binds ]
     Nothing    -> []
 
 {- Note [Totality of class instances and methods]
