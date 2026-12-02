@@ -458,3 +458,12 @@ test('RetainedNonAtomicListRunO2', [extra_files(['RetainedNonAtomicListRun.hs'])
 test('DataFamilyDepMatch', normal, compile_and_run, ['-O2 -dcore-lint -dstg-lint'])
 test('NativePromoteClassConstraint', extra_files(['NativePromoteClassConstraintProvider.hs']), multimod_compile_and_run, ['NativePromoteClassConstraint', '-dcore-lint'])
 test('NativePromoteClassConstraintO1', extra_files(['NativePromoteClassConstraintProvider.hs', 'NativePromoteClassConstraint.hs']), multimod_compile_and_run, ['NativePromoteClassConstraint', '-O1 -dcore-lint'])
+test('PatSynVisForAllRun',
+     [extra_files(['PatSynVisForAllLib.hs'])],
+     multimod_compile_and_run, ['PatSynVisForAllRun', '-O0 -dcore-lint -dstg-lint'])
+test('PatSynVisForAllRunO2',
+     [extra_files(['PatSynVisForAllLib.hs', 'PatSynVisForAllRun.hs'])],
+     multimod_compile_and_run, ['PatSynVisForAllRun', '-O2 -dcore-lint -dstg-lint'])
+test('PatSynVisForAllTh',
+     [req_th, req_interp, req_rts_linker, only_ways(['normal']), extra_files(['PatSynVisForAllThLib.hs'])],
+     multimod_compile_and_run, ['PatSynVisForAllTh', '-dcore-lint ' + config.ghc_th_way_flags])

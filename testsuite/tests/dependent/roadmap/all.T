@@ -247,9 +247,9 @@ test('RoadmapVisibleClassVariablesBroken', [expect_broken(25352), only_ways(['no
 # a data constructor with a visible forall: MkT :: forall a -> a -> T a.
 test('RoadmapVisibleForallInGadts', [only_ways(['normal'])], compile_and_run, [''])
 
-# --- visible-forall-in-pattern-synonyms: Visible forall in pattern synonyms (upstream: pending; this fork: Not implemented)
+# --- visible-forall-in-pattern-synonyms: Visible forall in pattern synonyms (upstream: pending; this fork: Implemented)
 # the card example: a pattern synonym with a visible forall (GHC #23704).
-test('RoadmapVisibleForallInPatternSynonymsBroken', [expect_broken(23704), only_ways(['normal'])], compile_and_run, [''])
+test('RoadmapVisibleForallInPatternSynonymsBroken', [only_ways(['normal'])], compile_and_run, [''])
 
 # --- visibility-coercions: Visibility coercions (upstream: completed; this fork: Upstream completed)
 # visible and invisible foralls in kinds, functions and constructors pass Core Lint at -O1.
