@@ -54,6 +54,8 @@ import GHC.Builtin.WiredIn.TypeLits( tryMatchFam )
 import GHC.Types.Var.Set
 import GHC.Types.Var.Env
 import GHC.Types.Name
+import GHC.Types.Name.Env ( emptyNameEnv, extendNameEnv_C, lookupNameEnv )
+import GHC.Types.Unique.FM ( addToUFM_C, emptyUFM, lookupUFM )
 import GHC.Types.Var
 import GHC.Types.SrcLoc
 import GHC.Types.Name.Set
@@ -69,8 +71,11 @@ import GHC.Data.List.Infinite (Infinite (..))
 import qualified GHC.Data.List.Infinite as Inf
 
 import Control.Monad
-import Data.List( mapAccumL )
-import Data.Array( Array, assocs )
+import Data.Char ( ord )
+import Data.List ( mapAccumL )
+import Data.Array ( Array, assocs, bounds )
+import qualified Data.IntMap.Strict as IntMap
+import qualified Data.Map.Strict as Map
 
 {-
 ************************************************************************
@@ -799,9 +804,12 @@ mkBranchedCoAxiom role ax_name fam_tc branches
             , co_ax_role     = role
             , co_ax_source_proof_rules = []
             , co_ax_implicit = False
-            , co_ax_branches = manyBranches (computeAxiomIncomps branches) }
+            , co_ax_branches = manyBranchesWithLookup mkClosedBranchLookup
+                                                      (computeAxiomIncomps branches) }
                                -- computeAxiomIncomps: see (SC1) in
                                --      Note [Storing compatibility]
+                               -- mkClosedBranchLookup: see
+                               --      Note [Indexed dispatch for large closed type families]
 
 mkUnbranchedCoAxiom :: Name -> TyCon -> CoAxBranch -> CoAxiom Unbranched
 mkUnbranchedCoAxiom ax_name fam_tc branch
@@ -1298,25 +1306,29 @@ chooseBranch axiom tys
              (target_tys, extra_tys) = splitAt num_pats tys
              branches = coAxiomBranches axiom
        ; (ind, inst_tys, inst_cos, arg_cos)
-           <- findBranch (coAxiomTyCon axiom) (unMkBranches branches) target_tys
+           <- findBranch (coAxiomTyCon axiom) branches target_tys
        ; guard (isNothing arg_cos || null extra_tys)
        ; return (ind, inst_tys `chkAppend` extra_tys, inst_cos, arg_cos) }
 
 -- The axiom must *not* be oversaturated
-findBranch :: TyCon -> Array BranchIndex CoAxBranch
+findBranch :: TyCon -> Branches Branched
            -> [Type]
            -> Maybe (BranchIndex, [Type], [Coercion], Maybe [CoercionN])
     -- The optional proofs relate the requested arguments to the axiom LHS.
 findBranch fam_tc branches target_tys
   = -- Implements the Closed Family Matching Rule
     -- in Note [Compatibility]
-    foldr go Nothing (assocs branches)
+    go_list True cands
   where
-    go (index, branch) other
+    (is_concrete_index, cands) = br_lookup_cands branches target_tys
+
+    go_list _ [] = Nothing
+    go_list !is_first ((index, branch) : rest)
       = let CoAxBranch { cab_tvs = tpl_tvs, cab_cvs = tpl_cvs } = branch
         in case matchClosedBranch fam_tc branch target_tys of
         Just (subst, arg_cos)
-          |  apartnessCheck target_tys branch
+          -- See Note [Indexed dispatch for large closed type families].
+          |  (is_concrete_index && is_first) || apartnessCheck target_tys branch
           ,  maybe True (\cos -> apartnessCheck (map coercionRKind cos) branch) arg_cos
           -> -- Matching worked & we're apart from all incompatible branches.
              -- success
@@ -1324,7 +1336,129 @@ findBranch fam_tc branches target_tys
              Just (index, substTyVars subst tpl_tvs, substCoVars subst tpl_cvs, arg_cos)
 
         -- Failure. keep looking
-        _ -> other
+        _ -> go_list False rest
+
+{- Note [Indexed dispatch for large closed type families]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Large closed type families (such as promoted character-mapping tables with
+over a thousand equations) take O(B) time per lookup under a linear scan of
+'assocs branches', and hitting a late wildcard fallback equation also checks
+apartness against every earlier equation in 'cab_incomps'.
+
+For a branched axiom with more than 16 branches, 'mkClosedBranchLookup'
+lazily builds a single-position head index on the first lookup:
+
+1. Pick the argument position 'disc_pos' with the most concrete heads
+   ('LitTy' or a 'Nominal'-generative 'TyConApp' after 'coreFullView').
+   If fewer than half of the branches have a concrete head at 'disc_pos',
+   fall back to the linear list.
+2. Partition all branches in ascending 'BranchIndex' order into per-key maps
+   ('IntMap' for 'Char', 'Map' for 'Integer', 'UniqFM' for 'FastString',
+   'NameEnv' for generative 'TyCon' names) plus a sorted list of wildcard
+   branches whose pattern at 'disc_pos' is not a concrete head.
+3. On lookup of 'target_tys':
+   * If 'target_tys !! disc_pos' has no concrete head (a type variable,
+     type family, application, or cast), return @(False, assocs arr)@ so
+     ordinary linear matching and apartness checks run unchanged.
+   * If 'target_tys !! disc_pos' has concrete key 'k', merge the bucket for
+     'k' with the wildcard list in ascending 'BranchIndex' order and return
+     @(True, cands)@. Every omitted branch has a concrete head disjoint from
+     'k' at 'disc_pos', so it can neither match nor fail 'SurelyApart'.
+   * When 'is_concrete_index' is True and the very first element of 'cands'
+     matches without scoped argument conversion, every earlier branch in the
+     axiom was omitted and is therefore guaranteed surely apart, so
+     'apartnessCheck target_tys branch' is skipped in O(1). Later candidates
+     and scoped conversions run the full 'apartnessCheck'.
+-}
+
+data BranchHeadKey
+  = BHK_Char !Char
+  | BHK_Nat  !Integer
+  | BHK_Str  !FastString
+  | BHK_Con  !Name
+  | BHK_Wild
+
+branchHeadKey :: Type -> BranchHeadKey
+branchHeadKey ty = case coreFullView ty of
+  LitTy (CharTyLit c) -> BHK_Char c
+  LitTy (NumTyLit n)  -> BHK_Nat  n
+  LitTy (StrTyLit s)  -> BHK_Str  s
+  TyConApp tc _
+    | isGenerativeTyCon tc Nominal -> BHK_Con (tyConName tc)
+  _ -> BHK_Wild
+
+isConcreteHeadKey :: BranchHeadKey -> Bool
+isConcreteHeadKey BHK_Wild = False
+isConcreteHeadKey _        = True
+
+-- | Lazily build a head-indexed branch dispatcher for large closed families.
+-- See Note [Indexed dispatch for large closed type families].
+mkClosedBranchLookup :: Array BranchIndex CoAxBranch
+                     -> [Type] -> (Bool, [(BranchIndex, CoAxBranch)])
+mkClosedBranchLookup arr
+  | n <= 16 || arity == 0 = \_ -> (False, all_assocs)
+  | otherwise = \target_tys ->
+      case dispatch_fn of
+        Nothing -> (False, all_assocs)
+        Just fn -> fn target_tys
+  where
+    (lo, hi)   = bounds arr
+    n          = hi - lo + 1
+    all_assocs = assocs arr
+    arity      = case all_assocs of
+                   ((_, br) : _) -> length (coAxBranchLHS br)
+                   []            -> 0
+    dispatch_fn = buildClosedBranchDispatch n arity all_assocs
+
+buildClosedBranchDispatch
+  :: Int -> Int -> [(BranchIndex, CoAxBranch)]
+  -> Maybe ([Type] -> (Bool, [(BranchIndex, CoAxBranch)]))
+buildClosedBranchDispatch n arity all_assocs
+  | best_count * 2 < n = Nothing
+  | otherwise = Just lookup_cands
+  where
+    nthMaybe :: Int -> [a] -> Maybe a
+    nthMaybe i xs = case drop i xs of
+      (x : _) -> Just x
+      []      -> Nothing
+
+    count_pos i =
+      length [ () | (_, br) <- all_assocs
+                  , Just ty <- [nthMaybe i (coAxBranchLHS br)]
+                  , isConcreteHeadKey (branchHeadKey ty) ]
+    (disc_pos, best_count) =
+      foldl' (\best@(_, bc) i -> let c = count_pos i in if c > bc then (i, c) else best)
+             (0, count_pos 0)
+             [1 .. arity - 1]
+
+    (char_map, nat_map, str_map, con_map, wilds) =
+      foldr add_entry (IntMap.empty, Map.empty, emptyUFM, emptyNameEnv, []) all_assocs
+
+    add_entry entry@(_, br) (!cm, !nm, !sm, !tm, ws) =
+      let key = maybe BHK_Wild branchHeadKey (nthMaybe disc_pos (coAxBranchLHS br))
+      in case key of
+           BHK_Char c -> (IntMap.insertWith (++) (ord c) [entry] cm, nm, sm, tm, ws)
+           BHK_Nat  k -> (cm, Map.insertWith (++) k [entry] nm, sm, tm, ws)
+           BHK_Str  s -> (cm, nm, addToUFM_C (\old new -> new ++ old) sm s [entry], tm, ws)
+           BHK_Con  t -> (cm, nm, sm, extendNameEnv_C (\old new -> new ++ old) tm t [entry], ws)
+           BHK_Wild   -> (cm, nm, sm, tm, entry : ws)
+
+    lookup_cands target_tys = case nthMaybe disc_pos target_tys of
+      Nothing -> (False, all_assocs)
+      Just ty -> case branchHeadKey ty of
+        BHK_Char c -> (True, mergeByIndex (IntMap.findWithDefault [] (ord c) char_map) wilds)
+        BHK_Nat  k -> (True, mergeByIndex (Map.findWithDefault [] k nat_map) wilds)
+        BHK_Str  s -> (True, mergeByIndex (fromMaybe [] (lookupUFM str_map s)) wilds)
+        BHK_Con  t -> (True, mergeByIndex (fromMaybe [] (lookupNameEnv con_map t)) wilds)
+        BHK_Wild   -> (False, all_assocs)
+
+    mergeByIndex :: [(BranchIndex, CoAxBranch)] -> [(BranchIndex, CoAxBranch)]
+                 -> [(BranchIndex, CoAxBranch)]
+    mergeByIndex [] ys = ys
+    mergeByIndex xs [] = xs
+    mergeByIndex xs@(x@(ix, _) : xs') ys@(y@(iy, _) : ys')
+      | ix <= iy  = x : mergeByIndex xs' ys
+      | otherwise = y : mergeByIndex xs ys'
 
 {- Note [Scoped closures in closed family matches]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

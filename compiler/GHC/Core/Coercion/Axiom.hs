@@ -6,7 +6,7 @@
 
 module GHC.Core.Coercion.Axiom (
        BranchFlag, Branched, Unbranched, BranchIndex, Branches(..),
-       manyBranches, unbranched,
+       manyBranches, manyBranchesWithLookup, unbranched,
        fromBranches, numBranches,
        mapAccumBranches,
 
@@ -158,42 +158,59 @@ type Unbranched = 'Unbranched
 -- DataKinds and the promotion quote in client modules. This also means that
 -- we don't need to export the term-level constructors, which should never be used.
 
-newtype Branches (br :: BranchFlag)
-  = MkBranches { unMkBranches :: Array BranchIndex CoAxBranch }
+data Branches (br :: BranchFlag)
+  = MkBranches
+    { unMkBranches    :: !(Array BranchIndex CoAxBranch)
+    , br_lookup_cands :: [Type] -> (Bool, [(BranchIndex, CoAxBranch)])
+      -- ^ Candidate selector for closed type family matching.
+      -- Returns @(is_concrete, cands)@ in ascending 'BranchIndex' order.
+      -- See Note [Indexed dispatch for large closed type families] in
+      -- GHC.Core.FamInstEnv.
+    }
 type role Branches nominal
 
 manyBranches :: [CoAxBranch] -> Branches Branched
-manyBranches brs = assert (snd bnds >= fst bnds )
-                   MkBranches (listArray bnds brs)
+manyBranches = manyBranchesWithLookup (\arr _ -> (False, assocs arr))
+
+manyBranchesWithLookup
+  :: (Array BranchIndex CoAxBranch -> [Type] -> (Bool, [(BranchIndex, CoAxBranch)]))
+  -> [CoAxBranch] -> Branches Branched
+manyBranchesWithLookup mk_lookup brs
+  = assert (snd bnds >= fst bnds) $
+    MkBranches arr (mk_lookup arr)
   where
     bnds = (0, length brs - 1)
+    arr  = listArray bnds brs
 
 unbranched :: CoAxBranch -> Branches Unbranched
-unbranched br = MkBranches (listArray (0, 0) [br])
+unbranched br = MkBranches arr (\_ -> (False, assocs arr))
+  where
+    arr = listArray (0, 0) [br]
 
 toBranched :: Branches br -> Branches Branched
-toBranched = MkBranches . unMkBranches
+toBranched (MkBranches arr lk) = MkBranches arr lk
 
 toUnbranched :: Branches br -> Branches Unbranched
-toUnbranched (MkBranches arr) = assert (bounds arr == (0,0) )
-                                MkBranches arr
+toUnbranched (MkBranches arr lk) = assert (bounds arr == (0,0)) $
+                                   MkBranches arr lk
 
 fromBranches :: Branches br -> [CoAxBranch]
 fromBranches = elems . unMkBranches
 
 branchesNth :: Branches br -> BranchIndex -> CoAxBranch
-branchesNth (MkBranches arr) n = arr ! n
+branchesNth (MkBranches arr _) n = arr ! n
 
 numBranches :: Branches br -> Int
-numBranches (MkBranches arr) = snd (bounds arr) + 1
+numBranches (MkBranches arr _) = snd (bounds arr) + 1
 
 -- | The @[CoAxBranch]@ passed into the mapping function is a list of
 -- all previous branches, reversed
 mapAccumBranches :: ([CoAxBranch] -> CoAxBranch -> CoAxBranch)
                   -> Branches br -> Branches br
-mapAccumBranches f (MkBranches arr)
-  = MkBranches (listArray (bounds arr) (snd $ mapAccumL go [] (elems arr)))
+mapAccumBranches f (MkBranches arr _)
+  = MkBranches arr' (\_ -> (False, assocs arr'))
   where
+    arr' = listArray (bounds arr) (snd $ mapAccumL go [] (elems arr))
     go :: [CoAxBranch] -> CoAxBranch -> ([CoAxBranch], CoAxBranch)
     go prev_branches cur_branch = ( cur_branch : prev_branches
                                   , f prev_branches cur_branch )
@@ -360,11 +377,11 @@ coAxiomNthBranch (CoAxiom { co_ax_branches = bs }) index
   = branchesNth bs index
 
 coAxiomSingleBranch :: CoAxiom Unbranched -> CoAxBranch
-coAxiomSingleBranch (CoAxiom { co_ax_branches = MkBranches arr })
+coAxiomSingleBranch (CoAxiom { co_ax_branches = MkBranches arr _ })
   = arr ! 0
 
 coAxiomSingleBranch_maybe :: CoAxiom br -> Maybe CoAxBranch
-coAxiomSingleBranch_maybe (CoAxiom { co_ax_branches = MkBranches arr })
+coAxiomSingleBranch_maybe (CoAxiom { co_ax_branches = MkBranches arr _ })
   | snd (bounds arr) == 0
   = Just $ arr ! 0
   | otherwise
