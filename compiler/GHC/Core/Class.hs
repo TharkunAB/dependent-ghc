@@ -90,7 +90,8 @@ type ClassOpItem = ( Id           -- Dictionary selector function
                    , DefMethInfo) -- Default-method info
 
 -- | Optional class method header: a permutation of the class type variable
--- indices paired with each binder's 'ForAllTyFlag' ('Required' or 'Specified').
+-- indices paired with each binder's 'ForAllTyFlag' ('Inferred', 'Specified',
+-- or 'Required').
 -- See Note [Class method headers] in "GHC.Types.Id.Make".
 type ClassOpHeader = [(Int, ForAllTyFlag)]
 

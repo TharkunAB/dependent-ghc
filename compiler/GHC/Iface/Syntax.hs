@@ -79,7 +79,7 @@ import GHC.Types.InlinePragma
 import GHC.Types.Tickish
 import GHC.Types.SrcLoc
 import GHC.Types.SourceText
-import GHC.Types.Var( VarBndr(..), DepFunTyFlag(..), ForAllTyFlag(..), binderVar, binderFlag, visArgTypeLike, isSpecifiedForAllTyFlag, isVisibleForAllTyFlag )
+import GHC.Types.Var( VarBndr(..), DepFunTyFlag(..), ForAllTyFlag(..), binderVar, binderFlag, visArgTypeLike, isSpecifiedForAllTyFlag )
 
 import GHC.Unit.Module
 import GHC.Unit.Module.Warnings
@@ -2951,13 +2951,12 @@ instance Binary IfaceClassOp where
         putIfaceTopBndr bh n
         put_ bh ty
         put_ bh def
-        put_ bh (fmap (map (\(i, f) -> (i, isVisibleForAllTyFlag f))) hdr)
+        put_ bh hdr
     get bh = do
         n   <- getIfaceTopBndr bh
         ty  <- get bh
         def <- get bh
-        raw <- get bh
-        let hdr = fmap (map (\(i, v) -> (i, if v then Required else Specified))) raw
+        hdr <- get bh
         return (IfaceClassOp n ty def hdr)
 
 instance Binary IfaceAT where
