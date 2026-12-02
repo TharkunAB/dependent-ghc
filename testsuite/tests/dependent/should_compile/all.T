@@ -470,3 +470,4 @@ test('VerifiedUserRulesLocal', [only_ways(['normal'])], compile, ['-O2 -dcore-li
 test('VerifiedUserRulesImported',
      [only_ways(['normal']), extra_files(['VerifiedUserRulesImportedDef.hs'])],
      multimod_compile, ['VerifiedUserRulesImported', '-v0 -O2 -dcore-lint'])
+test('SpecConstrGadtCoercionLint', normal, compile, ['-O2 -dcore-lint -dstg-lint'])

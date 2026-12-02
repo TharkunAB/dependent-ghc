@@ -26,7 +26,7 @@ import GHC.Core.Subst
 import GHC.Core.Utils
 import GHC.Core.Unfold
 import GHC.Core.Opt.Simplify.Inline
-import GHC.Core.FVs     ( exprsFreeVarsList, exprFreeVars )
+import GHC.Core.FVs     ( exprsFreeVarsList, exprFreeVars, exprAnnotationFreeVars )
 import GHC.Core.Opt.Monad
 import GHC.Core.Opt.WorkWrap.Utils
 import GHC.Core.DataCon
@@ -2733,6 +2733,7 @@ callToPat env bndr_occs call@(Call fn args con_env)
                              && not (v `elemVarSet` fn_fvs)
               bad_index    = anyVarSet free_index $
                              tyCoVarsOfTypes (exprType (mkApps (Var fn) pats) : map varType qvars)
+                             `unionVarSet` foldMap exprAnnotationFreeVars pats
         ; warnPprTrace (not (null bad_covars))
               "SpecConstr: bad covars"
               (ppr bad_covars $$ ppr call) $
@@ -2853,6 +2854,40 @@ argToPat1 env in_scope val_env pat_ty (Let _ arg) arg_occ arg_str
 argToPat1 _env _in_scope _val_env pat_ty arg _arg_occ arg_str
   | not (pat_ty `eqType` exprType arg)
   = wildCardPat pat_ty arg_str
+
+   -- Coercion arguments: see Note [SpecConstr and GADT coercion arguments]
+argToPat1 _env in_scope _val_env pat_ty arg@(Coercion co) _arg_occ _arg_str
+  | not (anyFreeVarsOfCo bad_var co)
+  = return (False, arg, [])
+  where
+    pat_ty_fvs = tyCoVarsOfType pat_ty
+    bad_var v  = not (v `elemInScopeSet` in_scope)
+                 && (isCoVar v || not (v `elemVarSet` pat_ty_fvs))
+
+{- Note [SpecConstr and GADT coercion arguments]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A GADT constructor carries an equality coercion argument, for example:
+
+    VCons @Int @N4 @N3 @~(<N4>_N) x xs
+
+Without a 'Coercion' clause, 'argToPat1' turns that coercion argument into a
+fresh wildcard 'CoVar', which then fails the 'bad_covars' check in 'callToPat'
+(Note [SpecConstr and casts]) and blocks specialisation of every GADT pattern.
+
+Preserve 'Coercion co' verbatim when 'pat_ty' matches 'coercionType co' and
+every free variable of 'co' outside 'in_scope' is a non-'CoVar' variable that
+already appears in 'pat_ty':
+
+* Rejecting out-of-scope 'CoVar's preserves the invariant that SpecConstr
+  never quantifies over a coercion variable (#14270, #23209).
+* Requiring every out-of-scope variable of 'co' to appear in 'pat_ty' prevents
+  'optCoercion' in 'simplRules' from dropping a quantified type variable that
+  occurred only inside a cancelled proof step (#10602).
+* Rule matching in 'GHC.Core.Rules.match_co' matches template coercions with
+  no template 'CoVar's by role and endpoint types (proof irrelevance), so
+  closed and type-variable-indexed GADT coercions match reliably even after
+  coercion optimisation.
+-}
 
    -- Casts: see Note [SpecConstr and casts]
 argToPat1 env in_scope val_env pat_ty (Cast arg co) arg_occ arg_str
