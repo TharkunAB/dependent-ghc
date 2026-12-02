@@ -36,6 +36,8 @@ mod hash_walk;
 mod hs_ffi;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod hs_iface;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod idle_gc;
 mod pool;
 #[cfg(target_os = "linux")]
 mod posix_time;

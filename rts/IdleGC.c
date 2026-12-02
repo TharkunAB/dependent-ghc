@@ -293,19 +293,39 @@ enum RecentActivity {
  * We don't need an initIdleGc. All it would do is set
  * recent_activity = ACTIVITY_YES; which we can do statically.
  */
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+/* See Note [Idle GC activity state] in rts/rust/idle_gc.rs. */
+#define GHC_RUST_IDLE_ACTIVITY 1
+GHC_STATIC_ASSERT(sizeof(StgWord) == sizeof(size_t), "StgWord size");
+GHC_STATIC_ASSERT(ACTIVITY_YES == 0 && ACTIVITY_MAYBE_NO == 1 &&
+                  ACTIVITY_INACTIVE == 2 && ACTIVITY_PAUSED == 3 &&
+                  ACTIVITY_DONE_GC == 4, "RecentActivity values");
+RTS_PRIVATE StgWord ghc_rust_idle_gc_swap(StgWord value);
+RTS_PRIVATE StgWord ghc_rust_idle_gc_load(void);
+#else
 static StgWord recent_activity = ACTIVITY_YES;
+#endif
 
 static inline enum RecentActivity
 setRecentActivity(enum RecentActivity new_value)
 {
+#if defined(GHC_RUST_IDLE_ACTIVITY)
+    return (enum RecentActivity) ghc_rust_idle_gc_swap((StgWord) new_value);
+#else
     StgWord old = SEQ_CST_XCHG_ALWAYS((StgPtr) &recent_activity, (StgWord) new_value);
     return (enum RecentActivity) old;
+#endif
 }
 
 static inline enum RecentActivity
 getRecentActivity(void)
 {
+#if defined(GHC_RUST_IDLE_ACTIVITY)
+    return (enum RecentActivity) ghc_rust_idle_gc_load();
+#else
     return (enum RecentActivity) RELAXED_LOAD_ALWAYS(&recent_activity);
+#endif
 }
 
 bool isIdleGcPending(void)
