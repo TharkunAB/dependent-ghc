@@ -31,6 +31,7 @@ import GHC.Core.Reduction (reductionReducedType)
 import GHC.Core.Rules (RuleEnv (..), emptyRuleEnv, getRules)
 import GHC.Core.Rules.Trust (bootRuleUnit, trustedClosedRule)
 import GHC.Core.SimpleOpt (simpleOptExpr)
+import GHC.Core.Utils (exprType)
 import GHC.Core.Dependent (hasExistentialExpr, hasNativeDependentExpr)
 import GHC.Core.TyCo.Compare (eqType)
 import GHC.Core.TyCo.FVs (tyCoVarsOfType, tyCoVarsOfTypes, tyConsOfType)
@@ -138,7 +139,7 @@ import GHC.Types.TypeEnv (TypeEnv, extendTypeEnv, lookupTypeEnv)
 import GHC.Types.Unique (hasKey)
 import GHC.Types.Unique.Set (nonDetEltsUniqSet)
 import GHC.Types.Var (Var, binderType, binderVar, isId, isInvisibleFunArg, tyVarKind, varType)
-import GHC.Types.Var.Env (VarEnv, delVarEnvList, emptyVarEnv, extendVarEnv, lookupVarEnv, mkVarEnv)
+import GHC.Types.Var.Env (VarEnv, delVarEnvList, emptyVarEnv, extendVarEnv, extendVarEnvList, lookupVarEnv, mkVarEnv)
 import GHC.Types.Var.Set
   ( VarSet
   , delVarSet
@@ -1132,22 +1133,25 @@ data NodeDef = NodeDef
 
 -- | The walk environment of one node.
 data WalkEnv = WalkEnv
-  { we_self      :: !Id
-  , we_pats      :: ![SizePat]
-  , we_aliases   :: !(VarEnv Id)
-  , we_known     :: !(VarEnv (DataCon, [Id]))
-  , we_ho_fields :: !VarSet
-    -- ^ Function-typed fields bound by matching a strictly positive recursive
-    -- constructor (such as @f@ in @Acc f@ or @Node f@).
+  { we_self    :: !Id
+  , we_pats    :: ![SizePat]
+  , we_aliases :: !(VarEnv Id)
+  , we_known   :: !(VarEnv (DataCon, [Id]))
+  , we_ho_funs :: !(VarEnv Id)
+    -- ^ Higher-order recursive fields (satisfying 'isHoRecField') and partial
+    -- applications thereof, mapped to the originating pattern-bound field.
+    -- Applying a variable in this map to value arguments produces a strict
+    -- structural subterm of that originating field's constructor pattern.
     -- See Note [Higher-order structural subterms and Acc].
-  , we_app_roots :: !(VarEnv Id)
-    -- ^ Local variables bound to an application of a 'we_ho_fields' variable
-    -- (or to a constructor subterm of such an application), mapped to the
-    -- originating field variable.
+  , we_ho_vals :: !(VarEnv Id)
+    -- ^ Non-function inductive subterm values obtained by fully applying a
+    -- 'we_ho_funs' variable or by projecting a direct first-order same-SCC
+    -- inductive field from a 'we_ho_vals' value. Never consulted as a
+    -- function head.
     -- See Note [Higher-order structural subterms and Acc].
-  , we_nodes     :: !(VarEnv NodeShape)
-  , we_checked   :: Bool
-  , we_bound     :: !VarSet
+  , we_nodes   :: !(VarEnv NodeShape)
+  , we_checked :: Bool
+  , we_bound   :: !VarSet
     -- ^ The variables that the top-level binding binds. Other free
     -- variables that are not top-level bindings are evidence bindings of
     -- the module.
@@ -1240,15 +1244,15 @@ analyseUnit ctx status_env members =
           { nd_var   = b
           , nd_body  = inner
           , nd_env   = WalkEnv
-              { we_self      = b
-              , we_pats      = map SizeVar own
-              , we_aliases   = emptyVarEnv
-              , we_known     = emptyVarEnv
-              , we_ho_fields = emptyVarSet
-              , we_app_roots = emptyVarEnv
-              , we_nodes     = emptyVarEnv
-              , we_checked   = bc_checked bc
-              , we_bound     = mkVarSet own
+              { we_self    = b
+              , we_pats    = map SizeVar own
+              , we_aliases = emptyVarEnv
+              , we_known   = emptyVarEnv
+              , we_ho_funs = emptyVarEnv
+              , we_ho_vals = emptyVarEnv
+              , we_nodes   = emptyVarEnv
+              , we_checked = bc_checked bc
+              , we_bound   = mkVarSet own
               }
           , nd_extra = [ r | (tb, bc') <- members, tbName tb == idName b, Just r <- [bc_coverage bc'] ]
                        ++ [ UncheckedLargeElim | isLargeElim (idType b), not (cc_certified ctx (idName b)) ]
@@ -1540,28 +1544,33 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
                          , nd_asserted_by = nd_asserted_by def })
 
     walkAlt :: WalkEnv -> CoreExpr -> Id -> Alt Id -> WalkOut
-    walkAlt env scrut b (Alt con fields rhs) = posOut `andOut` walkExpr env3 rhs
+    walkAlt env scrut b (Alt con fields rhs) = posOut `andOut` walkExpr env2 rhs
       where
         val_fields = filter isId fields
         posOut = case con of
           DataAlt dc | non_pos (dataConTyCon dc) -> bad (NonPositiveType (tyConName (dataConTyCon dc)))
           _ -> mempty
         env1 = aliasTo env b scrut (forget (b : fields) env)
+        -- See Note [Higher-order structural subterms and Acc].
         env2 = case con of
           DataAlt dc ->
-            let ho_fs  = hoRecFields (cc_fam_envs ctx) non_pos dc val_fields
-                env_ho = env1 { we_ho_fields = extendVarSetList (we_ho_fields env1) ho_fs }
+            let mb_root  = hoValRoot env scrut
+                ho_fs    = hoRecFields (cc_fam_envs ctx) non_pos dc val_fields
+                ho_pairs = [ (f, fromMaybe f mb_root) | f <- ho_fs ]
+                fo_pairs = case mb_root of
+                  Just root ->
+                    [ (x, root)
+                    | x <- firstOrderRecFields (cc_fam_envs ctx) non_pos dc val_fields
+                    ]
+                  Nothing -> []
+                env_ho = env1
+                  { we_ho_funs = extendVarEnvList (we_ho_funs env1) ho_pairs
+                  , we_ho_vals = extendVarEnvList (we_ho_vals env1) fo_pairs
+                  }
             in case scrutVar env scrut of
                  Just v  -> refine dc val_fields v env_ho
                  Nothing -> env_ho
           _ -> env1
-        -- See Note [Higher-order structural subterms and Acc].
-        env3 = case (con, hoAppRoot env scrut) of
-          (DataAlt dc, Just root)
-            | not (non_pos (dataConTyCon dc)) ->
-                env2 { we_app_roots = foldl' (\m f -> extendVarEnv m f root)
-                                             (we_app_roots env2) val_fields }
-          _ -> env2
 
     scrutVar env e = case stripCasts e of
       Var v -> Just (resolve env v)
@@ -1582,33 +1591,50 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
 
     aliasTo env_before b e env_after = case stripCasts e of
       Var v | v /= b -> env_after { we_aliases = extendVarEnv (we_aliases env_after) b (resolve env_before v) }
-      _ | Just root <- hoAppRoot env_before e
-        -> env_after { we_app_roots = extendVarEnv (we_app_roots env_after) b root }
+      _ | Just root <- hoPartialFunRoot env_before e b
+        -> env_after { we_ho_funs = extendVarEnv (we_ho_funs env_after) b root }
+      _ | Just root <- hoValRoot env_before e
+        , not (isFunLikeType (cc_fam_envs ctx) (idType b))
+        -> env_after { we_ho_vals = extendVarEnv (we_ho_vals env_after) b root }
       _ -> env_after
 
     forget vs env = env
-      { we_bound     = extendVarSetList (we_bound env) vs
-      , we_aliases   = delVarEnvList (we_aliases env) vs
-      , we_known     = delVarEnvList (we_known env) vs
-      , we_ho_fields = delVarSetList (we_ho_fields env) vs
-      , we_app_roots = delVarEnvList (we_app_roots env) vs
-      , we_nodes     = delVarEnvList (we_nodes env) vs }
+      { we_bound   = extendVarSetList (we_bound env) vs
+      , we_aliases = delVarEnvList (we_aliases env) vs
+      , we_known   = delVarEnvList (we_known env) vs
+      , we_ho_funs = delVarEnvList (we_ho_funs env) vs
+      , we_ho_vals = delVarEnvList (we_ho_vals env) vs
+      , we_nodes   = delVarEnvList (we_nodes env) vs }
 
+    -- Look up a local higher-order recursive field (or partial application
+    -- thereof). Never consults 'we_ho_vals'.
     -- See Note [Higher-order structural subterms and Acc].
-    hoAppHead env f
+    hoFunRoot env f
       | not (isExternalName (idName f))
       , isNothing (nodeShape env f)
-      = let f' = resolve env f
-        in case lookupVarEnv (we_app_roots env) f' of
-             Just root -> Just root
-             Nothing | f' `elemVarSet` we_ho_fields env -> Just f'
-                     | otherwise                        -> Nothing
+      = lookupVarEnv (we_ho_funs env) (resolve env f)
       | otherwise = Nothing
 
-    hoAppRoot env e = case collectArgs (stripCasts e) of
-      (Var f, [])   -> lookupVarEnv (we_app_roots env) (resolve env f)
-      (Var f, args) | not (null args) -> hoAppHead env f
-      _             -> Nothing
+    -- Originating field of a partial application of a 'we_ho_funs' variable
+    -- whose bound result still has a function type.
+    hoPartialFunRoot env e b = case collectArgs (stripCasts e) of
+      (Var f, args)
+        | not (null args)
+        , Just root <- hoFunRoot env f
+        , not (any isValArg args) || isFunLikeType (cc_fam_envs ctx) (idType b)
+        -> Just root
+      _ -> Nothing
+
+    -- Originating field of an expression that evaluates to a non-function
+    -- strict structural subterm value.
+    hoValRoot env e = case collectArgs (stripCasts e) of
+      (Var x, []) -> lookupVarEnv (we_ho_vals env) (resolve env x)
+      (Var f, args)
+        | any isValArg args
+        , Just root <- hoFunRoot env f
+        , not (isFunLikeType (cc_fam_envs ctx) (exprType e))
+        -> Just root
+      _ -> Nothing
 
     patArg (SizeVar v)        = ArgVar v
     patArg (SizeCon dc ts ps) = ArgCon dc ts (map patArg ps)
@@ -1621,14 +1647,15 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
         -> ArgCon dc [] (map (sizeArgOf env) (filter isValArg args))
       (Var x, []) ->
         let x' = resolve env x
-        in case lookupVarEnv (we_app_roots env) x' of
+        in case lookupVarEnv (we_ho_vals env) x' of
              Just root -> ArgApp root
              Nothing   -> case lookupVarEnv (we_known env) x' of
                Just (dc, fs) -> ArgCon dc [] (map (sizeArgOf env . Var) fs)
                Nothing       -> ArgVar x'
       (Var f, args)
         | any isValArg args
-        , Just root <- hoAppHead env f
+        , Just root <- hoFunRoot env f
+        , not (isFunLikeType (cc_fam_envs ctx) (exprType e))
         -> ArgApp root
       _ -> ArgOther
 
@@ -1647,21 +1674,33 @@ provided @f@'s declared field type in @C@ has at least one value arrow and
 returns a datatype @T'@ in the same strictly positive inductive SCC as @T@
 (Abel and Altenkirch, JFP 2002; Agda and Rocq guard conditions).
 
-Restricting @ArgApp@ to such fields ('we_ho_fields') is required for
-soundness: an unrelated polymorphic function field such as
-@data WrapId = WrapId (forall a. a -> a)@ does not return a subterm of
-@WrapId@, so @badWrapId w@(WrapId f) = badWrapId (f w)@ must not be
-accepted.
+Soundness requires two separate environments with strict invariants:
 
-Non-recursive @let@ bindings and @case@ scrutinees propagate the originating
-field through 'we_app_roots':
-  * @let sub = f y lt in go y sub@ records @sub -> f@, so @sub@ has size
-    @ArgApp f@ even when 'totalitySimpleOpt' preserves native dependent Core.
-  * Curried partial applications (@let h = f y in go y (h lt)@) propagate
-    @h -> f@, so @h lt@ has size @ArgApp f@.
-  * Peeling another constructor from an accessibility step
-    (@case f y lt of Acc g -> go y2 (g y2 lt2)@) maps @g -> f@, so @g y2 lt2@
-    also has size @ArgApp f@.
+  1. 'we_ho_funs' maps a local variable @g@ to its originating pattern-bound
+     field @root@ only when @g@'s declared type satisfies 'isHoRecField' (or
+     @g@ is a type-only or curried partial application of a variable already
+     in 'we_ho_funs' whose result is still function-typed).
+  2. 'we_ho_vals' maps a local variable @x@ to @root@ only when @x@ is a
+     non-function inductive subterm value obtained either by fully applying a
+     'we_ho_funs' variable to value arguments or by projecting a direct
+     first-order same-SCC inductive field ('firstOrderRecFields') from a
+     'we_ho_vals' scrutinee. 'hoFunRoot' never consults 'we_ho_vals'.
+
+Both restrictions are necessary for soundness:
+
+  * An unrelated polymorphic function field such as
+    @data WrapId = WrapId (forall a. a -> a)@ fails 'isHoRecField', so
+    @badWrapId w@(WrapId f) = badWrapId (f w)@ is rejected.
+  * When matching a subterm value @case f Zero of MkSneaky idFun g -> ...@ on
+    @data Sneaky = Leaf | MkSneaky (forall a. a -> a) (Nat -> Sneaky)@, only
+    @g@ satisfies 'isHoRecField' (so @g -> f@ enters 'we_ho_funs'), while
+    @idFun@ satisfies neither 'isHoRecField' nor 'isFirstOrderRecField' and
+    enters neither map. Thus @loop (idFun s)@ is rejected, whereas genuine
+    multi-step @Acc@ peeling (@case f y lt of Acc g -> go y2 (g y2 lt2)@) and
+    curried applications (@let h = f y in go y (h lt)@) remain accepted.
+  * Requiring 'any isValArg args' and @not (isFunLikeType (exprType e))@
+    ensures that a type-only or partial application of @f@ stays in
+    'we_ho_funs' and is never treated as a saturated subterm value.
 -}
 
 -- | Pattern-bound fields of @dc@ whose declared type is a strictly positive
@@ -1678,6 +1717,21 @@ hoRecFields fam_envs non_pos dc val_fields
   where
     tc = dataConTyCon dc
 
+-- | Pattern-bound fields of @dc@ whose declared type is a direct first-order
+-- occurrence of a datatype in the same strictly positive inductive SCC as
+-- @dc@ (with no function arrows).
+-- See Note [Higher-order structural subterms and Acc].
+firstOrderRecFields :: FamInstEnvs -> (TyCon -> Bool) -> DataCon -> [Id] -> [Id]
+firstOrderRecFields fam_envs non_pos dc val_fields
+  | non_pos tc = []
+  | otherwise  =
+      [ f
+      | (f, arg_ty) <- zip val_fields (map scaledThing (dataConRepArgTys dc))
+      , isFirstOrderRecField fam_envs non_pos tc arg_ty
+      ]
+  where
+    tc = dataConTyCon dc
+
 -- | Does @ty@ take at least one value argument and return a datatype in the
 -- same strictly positive inductive SCC as @tc@?
 isHoRecField :: FamInstEnvs -> (TyCon -> Bool) -> TyCon -> Type -> Bool
@@ -1689,20 +1743,45 @@ isHoRecField fam_envs non_pos tc ty0 = go False (normaliseField fam_envs ty0)
       ForAllTy _ _ res   -> go seen_arrow res
       DepDictTy _ res    -> go seen_arrow res
       CastTy inner _     -> go seen_arrow inner
-      TyConApp res_tc _  -> seen_arrow && sameInductiveScc res_tc
+      TyConApp res_tc _  -> seen_arrow && sameInductiveScc fam_envs non_pos tc res_tc
       _                  -> False
 
-    sameInductiveScc res_tc
-      | res_tc == tc = True
-      | isAlgTyCon res_tc
-      , not (isClassTyCon res_tc)
-      , not (isFamilyTyCon res_tc)
-      , not (isAbstractTyCon res_tc)
-      , not (non_pos res_tc)
-      , sameUnit tc res_tc
-      = tyConReaches fam_envs res_tc tc
-      | otherwise = False
+-- | Does @ty@ directly name a datatype in the same strictly positive inductive
+-- SCC as @tc@ with no function arrows?
+isFirstOrderRecField :: FamInstEnvs -> (TyCon -> Bool) -> TyCon -> Type -> Bool
+isFirstOrderRecField fam_envs non_pos tc ty0 = go (normaliseField fam_envs ty0)
+  where
+    go ty = case coreFullView ty of
+      CastTy inner _    -> go inner
+      TyConApp res_tc _ -> sameInductiveScc fam_envs non_pos tc res_tc
+      _                 -> False
 
+-- | Does @ty@ still expect at least one value argument (after stripping
+-- outer erased quantifiers, dictionary binders, and casts)?
+isFunLikeType :: FamInstEnvs -> Type -> Bool
+isFunLikeType fam_envs ty0 = go (normaliseField fam_envs ty0)
+  where
+    go ty = case coreFullView ty of
+      FunTy {}         -> True
+      DepFunTy {}      -> True
+      ForAllTy _ _ res -> go res
+      DepDictTy _ res  -> go res
+      CastTy inner _   -> go inner
+      _                -> False
+
+-- | Is @res_tc@ in the same strictly positive inductive SCC as @tc@?
+sameInductiveScc :: FamInstEnvs -> (TyCon -> Bool) -> TyCon -> TyCon -> Bool
+sameInductiveScc fam_envs non_pos tc res_tc
+  | res_tc == tc = True
+  | isAlgTyCon res_tc
+  , not (isClassTyCon res_tc)
+  , not (isFamilyTyCon res_tc)
+  , not (isAbstractTyCon res_tc)
+  , not (non_pos res_tc)
+  , sameUnit tc res_tc
+  = tyConReaches fam_envs res_tc tc
+  | otherwise = False
+  where
     sameUnit t t' =
       fmap moduleUnit (nameModule_maybe (tyConName t))
         == fmap moduleUnit (nameModule_maybe (tyConName t'))
