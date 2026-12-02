@@ -180,18 +180,15 @@ Proposal #378 does not discuss this topic.
   stock interface, so a change to a function body at -O0 does not recompile
   the importers. Unfoldings are part of the interface hash, so a change to
   the body of `f` at -O1 recompiles the importers that use its table.
-- **Bridge:** Importer-side certification now builds method tables for
-  imported instances (for example `fmap`, `bimap`, and `foldr`). Hadrian
-  still passes `-fwrite-source-equations` to three modules of `ghc-internal`
-  (`GHC.Internal.Base`, `GHC.Internal.Data.Either`, and
-  `GHC.Internal.Data.Foldable`) until that build setting is removed.
 - **Status:** Implemented for function case tables and imported instance
-  method tables. Open: remove the three-module Hadrian setting; a package
-  that is rebuilt in place under the same unit id, after a body change that
-  keeps the ABI hash, can leave stale tables in its importers. See
-  `Note [Source tables of imported functions]` in `GHC.Tc.Gen.ImportedTable`.
-  This entry replaces the earlier reading of the Opt-In Principle, "modules
-  without `-XDependentTypes` publish their tables as before".
+  method tables (for example `fmap`, `bimap`, and `foldr`), and the
+  three-module Hadrian `-fwrite-source-equations` bridge is removed. Open: a
+  package that is rebuilt in place under the same unit id, after a body
+  change that keeps the ABI hash, can leave stale tables in its importers.
+  See `Note [Source tables of imported functions]` in
+  `GHC.Tc.Gen.ImportedTable`. This entry replaces the earlier reading of the
+  Opt-In Principle, "modules without `-XDependentTypes` publish their tables
+  as before".
 
 ## C. Constructor telescopes
 

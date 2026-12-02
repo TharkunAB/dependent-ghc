@@ -550,10 +550,8 @@ GHC implements the rule as follows.
   dependent types will not be affected by them." So a change to a function
   body of such a module at -O0 does not change its ABI hash, and its
   importers do not recompile. A module with -XDependentTypes builds the
-  tables of such functions itself; see Note [Source tables of imported
-  functions] in GHC.Tc.Gen.ImportedTable. Until it builds method tables too,
-  Hadrian gives three modules of ghc-internal -fwrite-source-equations (the
-  bridge in entry B6 of docs/dependent-haskell/IMPLEMENTATION-NOTES.md).
+  tables and instance-method tables of such functions itself; see
+  Note [Source tables of imported functions] in GHC.Tc.Gen.ImportedTable.
 
 * A function without a source table can still reduce in a type: a closed
   call runs its compiled code (GHC.Tc.Gen.ClosedEval), and an open call can
@@ -1545,11 +1543,13 @@ lookupSourceContainerMethod selector domain
         Just dfun -> do
           target <- case sourceMethodTarget_maybe dfun selector of
             Just term -> lookupInstalledOrGlobalId env term
-            Nothing -> pure $ do
+            Nothing -> case do
               Core.DFunUnfolding [] con fields <- pure (idUnfolding dfun)
               slots <- dictionarySlotsMulti cls [domain] (Core.mkApps (Core.Var (dataConWorkId con)) fields)
               Core.Var method <- lookup selector slots
-              pure method
+              pure method of
+              Just method -> lookupInstalledOrGlobalId env (idName method)
+              Nothing     -> pure Nothing
           pure $ do
             method <- target
             guard (varType method `eqType` classMethodInstTy selector [domain])
