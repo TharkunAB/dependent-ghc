@@ -102,10 +102,10 @@ filterSigNames p (TypeSig _ mods ns ty) =
   case filter (p . unLoc) ns of
     [] -> Nothing
     filtered -> Just (TypeSig noAnn mods filtered ty)
-filterSigNames p (ClassOpSig _ is_default ns ty) =
+filterSigNames p (ClassOpSig ann is_default ns ty) =
   case filter (p . unLoc) ns of
     [] -> Nothing
-    filtered -> Just (ClassOpSig noAnn is_default filtered ty)
+    filtered -> Just (ClassOpSig ann is_default filtered ty)
 filterSigNames p (PatSynSig _ ns ty) =
   case filter (p . unLoc) ns of
     [] -> Nothing
@@ -285,19 +285,36 @@ tcdNameI :: TyClDecl DocNameI -> DocName
 tcdNameI = unLoc . tyClDeclLNameI
 
 addClassContext :: Name -> LHsQTyVars GhcRn -> LSig GhcRn -> LSig GhcRn
--- Add the class context to a class-op signature
-addClassContext cls tvs0 (L pos (ClassOpSig _ _ lname ltype)) =
+-- Add the class context (and any explicit class method header quantifiers) to a class-op signature
+addClassContext cls tvs0 (L pos (ClassOpSig (ClassOpSigAnn _ mb_hdr) _ lname ltype)) =
   L pos (TypeSig noAnn [] lname (mkEmptyWildCardBndrs (go_sig_ty ltype)))
   where
     go_sig_ty (L loc (HsSig{sig_bndrs = bndrs, sig_body = ty})) =
-      L
-        loc
-        ( HsSig
-            { sig_ext = noExtField
-            , sig_bndrs = bndrs
-            , sig_body = go_ty ty
-            }
-        )
+      case mb_hdr of
+        Nothing ->
+          L loc (HsSig { sig_ext = noExtField, sig_bndrs = bndrs, sig_body = go_ty ty })
+        Just hdr ->
+          let inner_ty = case bndrs of
+                HsOuterExplicit _ ma exp_bndrs ->
+                  L loc (HsForAllTy noExtField (HsForAllInvis noAnn ma exp_bndrs) ty)
+                HsOuterImplicit{} -> ty
+              body' = foldr wrap_hdr_group (go_ty inner_ty)
+                        (List.groupBy (\a b -> hcmb_vis a == hcmb_vis b) hdr)
+           in L loc (HsSig { sig_ext = noExtField, sig_bndrs = HsOuterImplicit [], sig_body = body' })
+
+    wrap_hdr_group grp body
+      | HsClassMethodBndr True _ : _ <- grp =
+          noLocA $ HsForAllTy noExtField
+            (HsForAllVis noAnn Nothing
+              [ noLocA (HsTvb noAnn () (HsBndrVar noExtField ln) (HsBndrNoKind noExtField))
+              | HsClassMethodBndr _ ln <- grp ])
+            body
+      | otherwise =
+          noLocA $ HsForAllTy noExtField
+            (HsForAllInvis noAnn Nothing
+              [ noLocA (HsTvb noAnn SpecifiedSpec (HsBndrVar noExtField ln) (HsBndrNoKind noExtField))
+              | HsClassMethodBndr _ ln <- grp ])
+            body
 
     go_ty (L loc (HsForAllTy{hst_tele = tele, hst_body = ty})) =
       L

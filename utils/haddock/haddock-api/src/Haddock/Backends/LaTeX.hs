@@ -23,7 +23,7 @@ module Haddock.Backends.LaTeX
 import Control.Monad
 import Data.Char
 import Data.Foldable (toList)
-import Data.List (sort)
+import Data.List (sort, zip4)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map as Map
 import qualified Data.Maybe as Maybe
@@ -519,6 +519,26 @@ ppFunSig leader doc docnames (L _ typ) unicode =
     names = map getName docnames
     lead = maybe id (<+>) leader
 
+-- | Pretty-print a class method signature, preserving any explicit method header.
+ppClassOpSig :: Maybe LaTeX -> Maybe [(Bool, DocName)] -> DocForDecl DocName -> [DocName] -> LHsSigType DocNameI -> Bool -> LaTeX
+ppClassOpSig leader Nothing doc docnames typ unicode =
+  ppFunSig leader doc docnames typ unicode
+ppClassOpSig leader (Just hdr) doc docnames (L _ typ) unicode =
+  ppTypeOrFunSig
+    typ
+    doc
+    ( lead $ namesDoc <+> hdrDoc <+> dcolon False <+> ppSigType False typ
+    , lead $ namesDoc <+> hdrDoc
+    , dcolon unicode
+    )
+    unicode
+  where
+    namesDoc = hsep . punctuate comma $ map (ppSymName . getName) docnames
+    hdrDoc = hsep $ map pp_bndr hdr
+    pp_bndr (True, n) = ppDocName n
+    pp_bndr (False, n) = atSign <> ppDocName n
+    lead = maybe id (<+>) leader
+
 -- | Pretty-print a pattern synonym
 ppLPatSig
   :: DocForDecl DocName
@@ -592,12 +612,12 @@ ppSubSigLike unicode typ argDocs subdocs leader = do_sig_args 0 leader typ
     arg_doc n = rDoc . fmap _doc $ Map.lookup n argDocs
 
     do_args :: Int -> LaTeX -> HsType DocNameI -> [(LaTeX, LaTeX)]
-    do_args n leader (HsForEachTy (_, Right _) bndrs ltype) =
-      do_largs n (leader <+> (ppHsForEachBinders bndrs unicode <> dot)) ltype
-    do_args n leader (HsForEachTy _ bndrs ltype)
+    do_args n leader (HsForEachTy (_, Right _, metas) bndrs ltype) =
+      do_largs n (leader <+> (ppHsForEachBinders metas bndrs unicode <> dot)) ltype
+    do_args n leader (HsForEachTy (_, _, metas) bndrs ltype)
       | not (null bndrs) =
-          [ (decltt ldr, decltt (ppHsForEachBinders [bndr] unicode) <-> arg_doc i <+> nl)
-          | (i, ldr, bndr) <- zip3 [n ..] (leader : repeat (arrow unicode)) bndrs
+          [ (decltt ldr, decltt (ppHsForEachBinders [meta] [bndr] unicode) <-> arg_doc i <+> nl)
+          | (i, ldr, bndr, meta) <- zip4 [n ..] (leader : repeat (arrow unicode)) bndrs (metas ++ repeat (False, []))
           ]
             ++ do_largs (n + length bndrs) (arrow unicode) ltype
     do_args _n leader (HsForAllTy _ tele ltype) =
@@ -660,9 +680,22 @@ ppForAllMatchability unicode =
   maybe empty (\ma -> space <> atSign <> ppr_mono_ty (reparenTypePrec PREC_CON (unLoc ma)) unicode)
 
 -- | Print retained value binders without the result arrow.
-ppHsForEachBinders :: [LHsTyVarBndr () DocNameI] -> Bool -> LaTeX
-ppHsForEachBinders bndrs unicode =
-  hsep (text "foreach" : ppTyVars unicode bndrs)
+ppHsForEachBinders :: [(Bool, [LHsModifier DocNameI])] -> [LHsTyVarBndr () DocNameI] -> Bool -> LaTeX
+ppHsForEachBinders metas bndrs unicode =
+  hsep (text "foreach" : zipWith pp_bndr (metas ++ repeat (False, [])) bndrs)
+  where
+    pp_bndr (inferred, mods) (L _ (HsTvb _ _ bvar bkind)) = decorate inner
+      where
+        bvar_mods
+          | null mods = ppHsBndrVar bvar
+          | otherwise = ppHsBndrVar bvar <+> ppr_modifiers mods unicode
+        inner = case bkind of
+          HsBndrNoKind _ -> bvar_mods
+          HsBndrKind _ k -> bvar_mods <+> dcolon unicode <+> ppLKind unicode k
+        decorate d
+          | inferred = braces d
+          | null mods = parens_if_kind bkind d
+          | otherwise = parens d
 
 ppTyVars :: RenderableBndrFlag flag => Bool -> [LHsTyVarBndr flag DocNameI] -> [LaTeX]
 ppTyVars unicode tvs = map (ppHsTyVarBndr unicode . unLoc) tvs
@@ -791,8 +824,8 @@ ppClassDecl
       methodTable =
         text "\\haddockpremethods{}" <> emph (text "Methods")
           $$ vcat
-            [ ppFunSig leader doc names typ unicode
-            | L _ (ClassOpSig _ is_def lnames typ) <- lsigs
+            [ ppClassOpSig leader mb_hdr doc names typ unicode
+            | L _ (ClassOpSig mb_hdr is_def lnames typ) <- lsigs
             , let doc
                     | is_def = noDocForDecl
                     | otherwise = lookupAnySubdoc firstName subdocs
@@ -1320,13 +1353,13 @@ ppr_mono_lty :: LHsType DocNameI -> Bool -> LaTeX
 ppr_mono_lty ty unicode = ppr_mono_ty (unLoc ty) unicode
 
 ppr_mono_ty :: HsType DocNameI -> Bool -> LaTeX
-ppr_mono_ty (HsForEachTy (_, visibility) bndrs ty) unicode =
+ppr_mono_ty (HsForEachTy (_, visibility, metas) bndrs ty) unicode =
   sep
     [ prefix
     , ppr_mono_lty ty unicode
     ]
   where
-    binders = ppHsForEachBinders bndrs unicode
+    binders = ppHsForEachBinders metas bndrs unicode
     prefix = case visibility of
       Left _ -> binders <+> arrow unicode
       Right _ -> binders <> dot

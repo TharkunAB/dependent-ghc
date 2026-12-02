@@ -61,7 +61,7 @@ import GHC.Core.ConLike
 import GHC.Core.DataCon
 import GHC.Core.FamInstEnv
 import GHC.Core.PatSyn
-import GHC.Core.Predicate (classOpHeaderBinders)
+import GHC.Core.Predicate (classOpHasExplicitHeader, classOpHeaderBinders)
 import GHC.Core.TyCo.Compare (eqType, eqTypes)
 import GHC.Core.TyCo.Rep
 import GHC.Core.TyCo.Tidy (tidyOpenTypes, tidyOpenTypesX)
@@ -195,7 +195,7 @@ tyThingToLHsDecl prr t = case t of
                       noLocA (MinimalSig (noAnn, NoSourceText) . noLocA $ classMinimalDef cl)
                         : [ noLocA tcdSig
                           | clsOp <- classOpItems cl
-                          , tcdSig <- synifyTcIdSig (mkVarSet vs) clsOp
+                          , tcdSig <- synifyTcIdSig cl (mkVarSet vs) clsOp
                           ]
                   , ng_meths = [] -- ignore default method definitions, they don't affect signature
                   -- class associated-types are a subset of TyCon:
@@ -817,17 +817,27 @@ synifyIdSig prr s boundTvs i = TypeSig noAnn [] [n] (synifySigWcType s boundTvs 
     t = defaultType prr (varType i)
 
 -- | Turn a 'ClassOpItem' into a list of signatures. The list returned is going
--- to contain the synified 'ClassOpSig' as well (when appropriate) a default
--- 'ClassOpSig'.
-synifyTcIdSig :: TyVarSet -> ClassOpItem -> [Sig GhcRn]
-synifyTcIdSig boundTvs (i, dm) =
-  [ClassOpSig noAnn False [synifyNameN i] (mainSig (varType i))]
+-- to contain the synified 'ClassOpSig' (preserving any explicit class method
+-- header) as well (when appropriate) a default 'ClassOpSig'.
+synifyTcIdSig :: Class -> TyVarSet -> ClassOpItem -> [Sig GhcRn]
+synifyTcIdSig cl boundTvs (i, dm) =
+  [ClassOpSig (ClassOpSigAnn noAnn mb_hdr) False [synifyNameN i] (mainSig (varType i))]
     ++ [ ClassOpSig noAnn True [noLocA dn] (defSig dt)
        | Just (dn, GenericDM dt) <- [dm]
        ]
   where
     mainSig t = synifySigType DeleteTopLevelQuantification boundTvs t
     defSig t = synifySigType ImplicitizeForAll boundTvs t
+    cls_tvs = classTyVars cl
+    mb_hdr
+      | classOpHasExplicitHeader cl i =
+          Just
+            [ HsClassMethodBndr (isVisibleForAllTyFlag flag) (noLocA (getName tv))
+            | (idx, flag) <- classOpHeaderBinders cl i
+            , case flag of { Inferred -> False; _ -> True }
+            , tv : _ <- [drop idx cls_tvs]
+            ]
+      | otherwise = Nothing
 
 synifyCtx :: [PredType] -> LHsContext GhcRn
 synifyCtx ts = noLocA (HsContext noAnn (map (synifyType WithinType emptyVarSet) ts))
@@ -965,10 +975,12 @@ Id Names. Do not convert a retained binder to erased forall syntax.
 
 Runtime-representation defaulting updates the domain and multiplicity of
 each runtime Id without changing its Name. It applies the same transformation
-to runtime occurrences. Valid retained binders have Many multiplicity; the
-source foreach syntax does not need a separate multiplicity annotation.
-The DocNameI annotation keeps the arrow or dot through renaming. HTML and
-LaTeX use that annotation when they render both signatures and argument docs.
+to runtime occurrences. Retained binders can carry non-Many multiplicities and
+inferred brace specificity. Encode those on the GhcRn HsTvb using the same
+AnnTyVarBndr tags that GHC.Rename.HsType.splitForEachBndrModifiers reads.
+The DocNameI annotation keeps the arrow or dot and per-binder metadata through
+renaming. HTML and LaTeX use that annotation when they render both signatures
+and argument docs.
 -}
 
 -- | Convert a core type into an 'HsType'.
@@ -1003,11 +1015,27 @@ synifyType _ boundTvs (DepFunTy vis binder body) =
     { hst_xforeach = (noAnn, case vis of
         DepFunVisible -> Left noAnn
         DepFunInvisible -> Right noAnn)
-    , hst_bndrs = [noLocA $ HsTvb noAnn ()
-        (HsBndrVar noExtField (noLocA $ getName binder))
-        (HsBndrKind noExtField $ synifyType WithinType boundTvs (varType binder))]
+    , hst_bndrs = [noLocA bndr]
     , hst_body = synifyType WithinType (extendVarSet boundTvs binder) body
     }
+  where
+    inferred = isInferredDepFunFlag vis || isInferredRetainedBinder binder
+    HsModifiedFunArr _ mods _ = synifyMultArrow boundTvs (idMult binder)
+    bvar = HsBndrVar noExtField (noLocA $ getName binder)
+    dom = synifyType WithinType boundTvs (varType binder)
+    bndr
+      | null mods =
+          let ann0
+                | inferred = noAnn { atv_tv = EpTok (EpaDelta noSrcSpan (SameLine 1) []) }
+                | otherwise = noAnn
+           in HsTvb ann0 () bvar (HsBndrKind noExtField dom)
+      | otherwise =
+          let tag = if inferred then 3 else 2
+              ann = noAnn { atv_tv = EpTok (EpaDelta noSrcSpan (SameLine tag) []) }
+              unit_ty = noLocA (HsTupleTy noAnn HsBoxedOrConstraintTuple [])
+              arr = HsModifiedFunArr noExtField mods (HsStandardArr noExtField)
+              payload = noLocA (HsFunTy noExtField arr dom unit_ty)
+           in HsTvb ann () bvar (HsBndrKind noExtField payload)
 synifyType _ boundTvs (ExistsTy flag binder body) =
   -- See Note [Erased existentials in Haddock].
   noLocA $ XHsType $ HsTypeExistsRn flag tvb body'
