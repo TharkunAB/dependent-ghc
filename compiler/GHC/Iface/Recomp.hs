@@ -453,7 +453,40 @@ checkPlugins plugins self_recomp = liftIO $ do
   return $ pluginRecompileToRecompileRequired old_fingerprint new_fingerprint recomp
 
 recompPlugins :: Plugins -> IO PluginRecompile
-recompPlugins plugins = mconcat <$> mapM pluginRecompile' (pluginsWithArgs plugins)
+recompPlugins plugins = mconcat <$> sequence
+  (map recomp_loaded (loadedPlugins plugins)
+    ++ map (recomp_one ForceRecompile . epPlugin) (externalPlugins plugins)
+    ++ map (recomp_one ForceRecompile . spPlugin) (staticPlugins plugins))
+  where
+    recomp_loaded (LoadedPlugin p iface) =
+      let plugin_mod = mi_module iface
+          fingerprint = fingerprintStrings
+            ("type-eval-plugin-v1" : unitString (moduleUnit plugin_mod)
+                                  : moduleNameString (moduleName plugin_mod) : paArguments p)
+      in recomp_one (MaybeRecompile fingerprint) p
+
+    recomp_one type_eval_recomp p = do
+      recomp <- pluginRecompile' p
+      pure $ case typeEvalPlugin (paPlugin p) (paArguments p) of
+        Nothing -> recomp
+        Just _  -> recomp Data.Semigroup.<> type_eval_recomp
+
+{- Note [Recompiling with type-evaluation plugins]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Type-evaluation plugins can affect types and the evidence in an interface.
+The plugin's own recompilation policy still applies. Also fingerprint
+each active type-evaluation plugin's resolved module identity and ordered
+arguments. In particular, purePlugin ignores arguments and flagRecompile
+sorts them. The effective order matters to the callback. Keep the
+sequence of active hooks in the fingerprint because the first accepted
+rewrite wins.
+
+The loader's existing usage records track the loaded objects. External
+and static plugins lack this information, so force recompilation when
+their type-evaluation hooks are active. A plugin that supplies no hook
+keeps its existing fingerprint. See Note [Plugin dependencies] in
+GHC.HsToCore.Usage.
+-}
 
 fingerprintPlugins :: Plugins -> IO Fingerprint
 fingerprintPlugins plugins = fingerprintPluginRecompile <$> recompPlugins plugins
