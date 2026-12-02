@@ -60,6 +60,8 @@ mod thread_label;
 mod timer;
 #[cfg(unix)]
 mod tty;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod unique_globals;
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 mod timeout_queue;
 mod top_handler;
