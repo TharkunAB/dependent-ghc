@@ -491,6 +491,11 @@ test('T14497', [ omit_ways(['profasm'])
                , multi_cpu_race
                ]
                , compile_and_run, ['-O'])
+test('compact_weak_liveness',
+     [extra_hc_opts('-package ghc-compact'),
+      only_ways(['normal', 'nonmoving_thr']),
+      when(have_threaded(), extra_ways(['nonmoving_thr']))],
+     compile_and_run, [''])
 test('T14695', [js_broken(22359), ignore_stderr], makefile_test, ['T14695'])
 test('T14702', [ ignore_stdout
                , when(unregisterised(), skip)

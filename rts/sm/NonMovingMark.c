@@ -1904,15 +1904,17 @@ bool nonmovingIsAlive (StgClosure *p)
     bdescr *bd = Bdescr((P_)p);
     uint16_t bd_flags = block_get_flags(bd);
 
+    // See Note [Compact region liveness] in GCAux.c.
+    if (bd_flags & BF_COMPACT) {
+        bd = Bdescr((P_)objectGetCompact(p));
+        bd_flags = block_get_flags(bd);
+    }
+
     // All non-static objects in the non-moving heap should be marked as
     // BF_NONMOVING
     ASSERT(bd_flags & BF_NONMOVING);
 
     if (bd_flags & (BF_COMPACT | BF_LARGE)) {
-        if (bd_flags & BF_COMPACT) {
-            StgCompactNFData *str = objectGetCompact((StgClosure*)p);
-            bd = Bdescr((P_)str);
-        }
         return (bd_flags & BF_NONMOVING_SWEEPING) == 0
                    // the large object wasn't in the snapshot and therefore wasn't marked
             || (bd_flags & BF_MARKED) != 0;

@@ -1,0 +1,2 @@
+PLAIN weak=True stable=True length=30000
+COMPACT weak=True stable=True length=30000

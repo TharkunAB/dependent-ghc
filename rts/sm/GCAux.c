@@ -14,11 +14,19 @@
 #include "CheckUnload.h"
 #include "Storage.h"
 #include "Compact.h"
+#include "CNF.h"
 #include "Task.h"
 #include "Capability.h"
 #include "Trace.h"
 #include "Schedule.h"
 // DO NOT include "GCTDecl.h", we don't want the register variable
+
+/* Note [Compact region liveness]
+ * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ * A closure can be in a block after the first block of a compact region.
+ * The owner block records the GC state for the whole region. Resolve the
+ * owner before you test liveness. Keep the original pointer and its tag.
+ */
 
 /* -----------------------------------------------------------------------------
    isAlive determines whether the given closure is still alive (after
@@ -109,6 +117,12 @@ isAlive(StgClosure *p)
 
     // ignore closures in generations that we're not collecting.
     bd = Bdescr((P_)q);
+
+    // See Note [Compact region liveness].
+    if (bd->flags & BF_COMPACT) {
+        bd = Bdescr((P_)objectGetCompact(q));
+        return (bd->flags & (BF_NONMOVING | BF_EVACUATED)) ? p : NULL;
+    }
 
     // isAlive is used when scavenging moving generations, before the mark
     // phase. Because we don't know alive-ness of objects before the mark phase
