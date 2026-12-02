@@ -1,13 +1,6 @@
-NativeForeachThenForallConFail.hs:14:32: error: [GHC-83605]
+NativeForeachThenForallConFail.hs:15:32: error: [GHC-83605]
     • In a constructor with a ‘foreach’ field, a type variable bound after a field cannot occur in the result type.
       Bind it before the first field.
     • In the definition of data constructor ‘MkT’
       In the data type declaration for ‘T’
-
-NativeForeachThenForallConFail.hs:17:49: error: [GHC-83605]
-    • In a constructor with a ‘foreach’ field, a context after the fields can contain only equality constraints.
-      The constraint ‘Show a’ is not an equality.
-      Put it in a context before the first field.
-    • In the definition of data constructor ‘MkU’
-      In the data type declaration for ‘U’
 
