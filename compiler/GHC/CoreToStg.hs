@@ -1096,8 +1096,9 @@ Soundness invariants:
 1. Machine-verified totality only:
    The callee @f@ must carry @TotalityFun VerdictTotal@. Never erase
    @TotalityUnchecked@, @VerdictNotTotal@, or @VerdictTotalAssuming@ (from
-   @TERMINATING@ pragmas). Do not attach verdicts when only @-ddump-totality@
-   is active, so dump flags never change code generation.
+   @TERMINATING@ pragmas). Do not attach verdicts for warning or dump flags
+   such as @-Wnon-total-bindings@, @-Wterminating-pragmas@, or
+   @-ddump-totality@, so warning and dump flags never change code generation.
 2. Non-bottoming callee:
    Require @not (isDeadEndId f)@. This rejects vacuous eliminators such as
    @absurd :: Void -> Int :~: Bool@, which are total yet never return @Refl@.

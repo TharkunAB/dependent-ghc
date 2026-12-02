@@ -810,21 +810,25 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
               , (b, rhs) <- bc_pairs bc
               , isDefaultMethodOcc (getOccName (idName b))
               ]
-        -- Attach verified verdicts in memory when totality checking was
-        -- requested by a semantic flag or pragma (never for -ddump-totality
-        -- alone) so CoreToStg can erase proven-total zero-payload proofs at
-        -- -O1/-O2 without dump flags affecting code generation. Interface
-        -- files only serialize verdicts when -fwrite-totality is enabled.
+        -- Attach verified verdicts in memory only when requested by
+        -- -fwrite-totality or TOTAL pragmas (never for warning flags such as
+        -- -Wnon-total-bindings or -Wterminating-pragmas, or dump flags such as
+        -- -ddump-totality), so warning and dump flags never alter code
+        -- generation. Without -fwrite-totality, attach verdicts only to
+        -- bindings explicitly marked with a TOTAL pragma. Interface files only
+        -- serialize verdicts when -fwrite-totality is enabled.
         -- An internal failure must not stop the compilation: the module then
         -- records no verdicts. See Note [Totality verdicts in interfaces] and
         -- Note [Erasing proven-total zero-payload proofs] in GHC.CoreToStg.
-        let attach_verdicts =
-              want_non_total || want_terminating || want_record || want_total_pragmas
+        let attach_verdicts = want_record || want_total_pragmas
+            should_attach tb =
+              recordsVerdict (tbPolyId tb)
+              && (want_record || tbName tb `elemNameSet` required_total)
         verdicts' <-
           if attach_verdicts && not (null results)
             then evaluate (forceVerdicts (mkNameEnv
                    [ (tbName tb, totalityInfoForBind ctx status_env local_dfuns dm_rhss (tbPolyId tb) status)
-                   | (tb, status) <- results, recordsVerdict (tbPolyId tb) ]))
+                   | (tb, status) <- results, should_attach tb ]))
                  `catch` \(_ :: GhcException) -> pure emptyNameEnv
             else pure emptyNameEnv
         return (results, verdicts')
