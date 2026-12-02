@@ -266,8 +266,8 @@ data IfaceDecl
                   -- Everything below is redundant,
                   -- but needed to implement pprIfaceDecl
                   -- See Note [Runtime declaration forall binders].
-                  ifPatUnivBndrs  :: [IfaceForAllSpecBndr],
-                  ifPatExBndrs    :: [IfaceForAllSpecBndr],
+                  ifPatUnivBndrs  :: [IfaceForAllBndr],
+                  ifPatExBndrs    :: [IfaceForAllBndr],
                   ifPatProvCtxt   :: IfaceContext,
                   ifPatReqCtxt    :: IfaceContext,
                   ifPatArgs       :: [IfaceType],
@@ -1635,9 +1635,9 @@ pprIfaceDecl _ (IfacePatSyn { ifName = name,
                                                      pat_ty arg_tys ])
         pat_body = braces $ sep $ punctuate comma $ map ppr pat_fldlbls
         univ_msg = pprUserIfaceForAllWithMatchability $
-                     map (ifaceUnmatchable,) (ifaceForAllSpecToBndrs univ_bndrs)
+                     map (ifaceUnmatchable,) univ_bndrs
         ex_msg   = pprUserIfaceForAllWithMatchability $
-                     map (ifaceUnmatchable,) (ifaceForAllSpecToBndrs ex_bndrs)
+                     map (ifaceUnmatchable,) ex_bndrs
 
         insert_empty_ctxt = null req_ctxt
             && not (null prov_ctxt && isEmpty sdocCtx ex_msg)

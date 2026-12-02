@@ -1390,18 +1390,52 @@ Remarks:
       ex_tvs = mkVarSet $ binderVars ex_tvbs
 
 
-   in implicitForAll
+   in synifyPatSynForAll
         ex_tvs    -- consider the ex_tvs non-free, so that we don't quantify over them here
-        (map (\tvb -> (unmatchableDataConTy, tvb)) univ_tvbs) -- quantify only over the universals
+        univ_tvbs -- quantify only over the universals
         req_theta'
         ( \_ ->
-          implicitForAll
+          synifyPatSynForAll
             univ_tvs -- the univ_tvs are already bound
-            (map (\tvb -> (unmatchableDataConTy, tvb)) ex_tvbs) -- quantify only over the existentials
+            ex_tvbs -- quantify only over the existentials
             prov_theta
             (synifyType WithinType)
         )
         (mkScaledFunTysU arg_tys res_ty)
+  where
+    to_invis_bndr :: TyVarBinder -> Maybe InvisTVBinder
+    to_invis_bndr (Bndr tv (Invisible spec)) = Just (Bndr tv spec)
+    to_invis_bndr (Bndr _  Required)         = Nothing
+
+    synifyPatSynForAll
+      :: TyVarSet -> [TyVarBinder] -> ThetaType
+      -> (TyVarSet -> Type -> LHsType GhcRn) -> Type -> LHsType GhcRn
+    synifyPatSynForAll boundTvs tvbs ctx synInner tau
+      | Just invis_tvbs <- traverse to_invis_bndr tvbs =
+          implicitForAll boundTvs
+            (map (\tvb -> (unmatchableDataConTy, tvb)) invis_tvbs)
+            ctx synInner tau
+      | otherwise =
+          let tvs = binderVars tvbs
+              sRho = synInner (extendVarSetList boundTvs tvs) tau
+              sPhi
+                | null ctx = sRho
+                | otherwise = noLocA HsQualTy
+                    { hst_ctxt = synifyCtx ctx
+                    , hst_xqual = noExtField
+                    , hst_body = sRho
+                    }
+              no_kinds_needed = noKindSigTyVars tau
+              go_bndrs _ [] body = body
+              go_bndrs bound (Bndr tv (Invisible spec) : rest) body =
+                synifyForAll (mkHsForAllInvisTele noAnn) bound no_kinds_needed
+                  [(unmatchableDataConTy, Bndr tv spec)]
+                  (go_bndrs (extendVarSet bound tv) rest body)
+              go_bndrs bound (Bndr tv Required : rest) body =
+                synifyForAll (mkHsForAllVisTele noAnn) bound no_kinds_needed
+                  [(unmatchableDataConTy, Bndr tv ())]
+                  (go_bndrs (extendVarSet bound tv) rest body)
+           in go_bndrs boundTvs tvbs sPhi
 
 synifyTyLit :: TyLit -> HsLit GhcRn
 synifyTyLit (NumTyLit n) = HsNatural noExtField (mkIntegralLit n)

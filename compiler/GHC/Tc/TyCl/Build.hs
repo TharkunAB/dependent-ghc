@@ -288,12 +288,12 @@ mkDataConStupidTheta tycon arg_tys univ_tvs
 ------------------------------------------------------
 buildPatSyn :: Name -> Bool
             -> PatSynMatcher -> PatSynBuilder
-            -> ([InvisTVBinder], ThetaType) -- ^ Univ and req
-            -> ([InvisTVBinder], ThetaType) -- ^ Ex and prov
-            -> [FRRType]                    -- ^ Argument types
-            -> Type                         -- ^ Result type
-            -> [FieldLabel]                 -- ^ Field labels for
-                                            --   a record pattern synonym
+            -> ([TyVarBinder], ThetaType) -- ^ Univ and req
+            -> ([TyVarBinder], ThetaType) -- ^ Ex and prov
+            -> [FRRType]                  -- ^ Argument types
+            -> Type                       -- ^ Result type
+            -> [FieldLabel]               -- ^ Field labels for
+                                          --   a record pattern synonym
             -> PatSyn
 buildPatSyn src_name declared_infix matcher@(_, matcher_ty,_) builder
             (univ_tvs, req_theta) (ex_tvs, prov_theta) arg_tys

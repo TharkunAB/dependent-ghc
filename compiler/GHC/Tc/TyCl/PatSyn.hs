@@ -194,9 +194,9 @@ tcInferPatSynDecl (PSB { psb_id = lname@(L _ name), psb_args = details
        ; traceTc "tcInferPatSynDecl }" $ (ppr name $$ ppr ex_tvs)
        ; rec_fields <- lookupConstructorFields $ noUserRdr name
        ; tc_patsyn_finish lname dir is_infix lpat' prag_fn
-                          (mkTyVarBinders InferredSpec univ_tvs
+                          (mkTyVarBinders Inferred univ_tvs
                             , req_theta,  ev_binds, req_dicts)
-                          (mkTyVarBinders InferredSpec ex_tvs
+                          (mkTyVarBinders Inferred ex_tvs
                             , mkTyVarTys ex_tvs, prov_theta, prov_evs)
                           (map nlHsVar args, map idType args)
                           pat_ty rec_fields } }
@@ -501,8 +501,8 @@ tcCheckPatSynDecl psb@PSB{ psb_id = lname@(L _ name), psb_args = details
 
        ; rec_fields <- lookupConstructorFields $ noUserRdr name
        ; tc_patsyn_finish lname dir is_infix lpat' prag_fn
-                          (skol_univ_bndrs, skol_req_theta, ev_binds, req_dicts)
-                          (skol_ex_bndrs, mkTyVarTys ex_tvs', skol_prov_theta, prov_dicts)
+                          (tyVarSpecToBinders skol_univ_bndrs, skol_req_theta, ev_binds, req_dicts)
+                          (tyVarSpecToBinders skol_ex_bndrs, mkTyVarTys ex_tvs', skol_prov_theta, prov_dicts)
                           (args', skol_arg_tys)
                           skol_pat_ty rec_fields }
   where
@@ -715,8 +715,8 @@ tc_patsyn_finish :: LocatedN Name   -- ^ PatSyn Name
                  -> Bool              -- ^ Whether infix
                  -> LPat GhcTc        -- ^ Pattern of the PatSyn
                  -> TcPragEnv
-                 -> ([TcInvisTVBinder], [PredType], TcEvBinds, [EvVar])
-                 -> ([TcInvisTVBinder], [TcType], [PredType], [EvTerm])
+                 -> ([TcTyVarBinder], [PredType], TcEvBinds, [EvVar])
+                 -> ([TcTyVarBinder], [TcType], [PredType], [EvTerm])
                  -> ([LHsExpr GhcTc], [TcTypeFRR])
                    -- ^ Pattern arguments and types.
                    -- These must have a syntactically fixed RuntimeRep as per
@@ -963,8 +963,8 @@ isUnidirectional ExplicitBidirectional{} = False
 -}
 
 mkPatSynBuilder :: HsPatSynDir a -> LocatedN Name
-                -> [InvisTVBinder] -> ThetaType
-                -> [InvisTVBinder] -> ThetaType
+                -> [TyVarBinder] -> ThetaType
+                -> [TyVarBinder] -> ThetaType
                 -> [Type] -> Type
                 -> TcM PatSynBuilder
 mkPatSynBuilder dir (L _ name)
@@ -981,8 +981,8 @@ mkPatSynBuilder dir (L _ name)
                -- Ideally, we'd defer making the builder until the representation is settled,
                -- but that would be a lot more work.
              builder_sigma  = add_void need_dummy_arg $
-                              mkInvisForAllTys [(unmatchableDataConTy,b) | b <- univ_bndrs] $
-                              mkInvisForAllTys [(unmatchableDataConTy,b) | b <- ex_bndrs] $
+                              mkForAllTys [(unmatchableDataConTy,b) | b <- univ_bndrs] $
+                              mkForAllTys [(unmatchableDataConTy,b) | b <- ex_bndrs] $
                               mkPhiTy theta $
                               mkVisFunTysManyU arg_tys $
                               pat_ty
