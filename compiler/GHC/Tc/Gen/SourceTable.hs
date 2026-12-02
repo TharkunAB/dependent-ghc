@@ -27,6 +27,7 @@ module GHC.Tc.Gen.SourceTable
   , sourceEquationDatatypes, publicCaseType, ordinaryImport
   , sourceBinarySelector, sourceMapSelector, lookupSourceUnaryMethod, lookupSourceBinaryMethod, lookupSourceContainerMethod
   , SourceMethodPlan(..), lookupSourceClassMethod, lookupSourceDFunTree
+  , dictionarySlotsMulti
   , lookupSourceSubDFunTreeForSuper
   , lookupSourceGroundDFun, lookupSourceCheckedMapMethod, publishListFoldMethods, publishListFoldMethodsWith
   , keepCheckedMapWorkers, publishCheckedMapMethods, publishCheckedMapMethodsWith, addSourceMethods, certifyLocalInstanceMethods, sourceRuleOwnersAt
@@ -2828,6 +2829,7 @@ sourceMapSelectorWithTarget selector = do
 sourceMapSelector :: Id -> Bool
 sourceMapSelector = isJust . sourceMapSelectorWithTarget
 
+-- | Read the fields of a checked dictionary at its class predicate.
 dictionarySlotsMulti :: Class -> [Type] -> Core.CoreExpr -> Maybe [(Id, Core.CoreExpr)]
 dictionarySlotsMulti cls pred_args expr
   | equalLength pred_args (classTyVars cls)

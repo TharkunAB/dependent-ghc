@@ -618,3 +618,5 @@ test('OpenRegisteredNumeralOutOfBounds',
      multimod_compile_fail, ['OpenRegisteredNumeralOutOfBounds', '-v0'])
 test('OpenRegisteredNumeralUnmatched',
      [grep_errmsg(r'(GHC-83865)', [1])], compile_fail, [''])
+test('NativeOverloadedTextWrong', [grep_errmsg(r"Couldn't match type")],
+     compile_fail, ['-package text'])

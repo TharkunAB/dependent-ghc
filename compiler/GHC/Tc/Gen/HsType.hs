@@ -121,12 +121,12 @@ import GHC.Core.OpenWhnf (EvalFailure(Exhausted, UnsupportedCore), openDataConFi
 import GHC.Tc.Gen.OpenTypeEval (OpenTypeFailure(CannotReduce, HiddenConstructor, InvalidInput, UnavailableDefinition, UnexpectedNeutral),
                                DefinitionFailure(MissingTemplate), instantiateOpenDictMethod, instantiateOpenMethod,
                                openTypeConstantSignature, openTypeFunctionSignature, observeOpenTypeWith,
-                               openTypeFailureReason, readOpenMethodWorker)
+                               openTypeFailureReason, readOpenDefinition, readOpenMethodWorker)
 import GHC.Tc.Gen.SourceTable (recordUnfoldedSourceUses, sourceTableFamilyUse, sourceTableTypeUses, isImportedTableWithoutEquations,
                               sourceCaseKindUse, sourceTableOccurrence, sourceTableReferenceUse, indexedProjectionSource, isSourceConstructorCase, monomorphicEnumCaseArity, sourceCaseVisibleArity, sourceTableOwner, sourcePairBuilderField,
                               isFinalCoreIdentity, isFinalCoreReverseWrapper, isFinalStructuralSource,
                               isLargeElimResultKind, toKindMatchableArrows,
-                              SourceMethodPlan(..), lookupSourceClassMethod, lookupSourceDFunTree,
+                              SourceMethodPlan(..), lookupSourceClassMethod, lookupSourceDFunTree, dictionarySlotsMulti,
                               lookupSourceUnaryMethod, lookupSourceBinaryMethod, sourceMapSelector, lookupSourceContainerMethod,
                               lookupSourceGroundDFun, lookupSourceCheckedMapMethod,
                               recordSourceDFunUses, recordSourceMethodUse, recordSourceProofAliasUse,
@@ -161,7 +161,7 @@ import GHC.Core.DataCon
 import GHC.Core.Class
 import GHC.Core.FamInstEnv (familyNameInstances, famInstTyCon, lookupFamInstEnv, fim_instance,
                             mkBranchedCoAxiom, mkCoAxBranch, reduceTyFamApp_maybe)
-import GHC.Core.Make (mkIntegerExpr)
+import GHC.Core.Make (mkCharExpr, mkIntegerExpr, mkListExpr)
 import GHC.Tc.TyCl.Build (newImplicitBinder)
 import qualified GHC.Core as Core
 import GHC.Core.Dependent ( hasNativeDependentExpr )
@@ -3184,12 +3184,18 @@ tc_hs_lit_ty mode rn_ty lit@(HsDouble _ fl) exp_kind
            else do { (ty, kind) <- tcBoxedFractional exp_kind fl
                    ; checkExpKind mode rn_ty ty kind exp_kind } }
 tc_hs_lit_ty mode rn_ty (HsString _ s) exp_kind
-  = do list <- tcStringListLiteral exp_kind
+  = do let chars = unpackHText s
+       list <- tcStringListLiteral exp_kind
        if list
-         then checkExpKind mode rn_ty (mkPromotedListTy charTy (map mkCharLitTy (unpackHText s)))
+         then checkExpKind mode rn_ty (mkPromotedListTy charTy (map mkCharLitTy chars))
                            (mkListTy charTy) exp_kind
-         else do checkWiredInTyCon typeSymbolKindCon
-                 checkExpKind mode rn_ty (mkStrLitTy $ mkFastStringShortText s) typeSymbolKind exp_kind
+         else do
+           converted <- tcGroundStringLiteral mode exp_kind chars
+           case converted of
+             Just ty -> checkExpKind mode rn_ty ty (typeKind ty) exp_kind
+             Nothing -> do
+               checkWiredInTyCon typeSymbolKindCon
+               checkExpKind mode rn_ty (mkStrLitTy $ mkFastStringShortText s) typeSymbolKind exp_kind
 tc_hs_lit_ty mode rn_ty (HsChar _ c) exp_kind
   = do checkWiredInTyCon charTyCon
        checkExpKind mode rn_ty (mkCharLitTy c) charTy exp_kind
@@ -3244,6 +3250,61 @@ tcStringListLiteral (Check expected) = do
     Just (tc, [_]) -> tc == listTyCon
     _ -> False
 tcStringListLiteral (Infer _) = pure False
+
+-- | Convert a string at a known ground IsString kind.
+-- See Note [Overloaded string literals at a ground kind].
+tcGroundStringLiteral :: TcTyMode -> ExpKind -> String -> TcM (Maybe Type)
+tcGroundStringLiteral mode (Check expected) chars
+  | Just (_, HM_FamPat{}) <- mode_holes mode = pure Nothing
+  | otherwise = runMaybeT $ do
+      enabled <- lift (xoptM LangExt.DependentTypes)
+      overload <- lift (xoptM LangExt.OverloadedStrings)
+      rebindable <- lift (xoptM LangExt.RebindableSyntax)
+      guard (enabled && overload && not rebindable)
+      target <- lift (liftZonkM (zonkTcType expected))
+      guard (not (target `tcEqType` typeSymbolKind) && noFreeVarsOfType target &&
+             isTyFamFree target && tcIsLiftedTypeKind (typeKind target))
+      selector <- lift (tcLookupKnownOccId fromStringClassOpOcc)
+      cls <- MaybeT (pure (isClassOpId_maybe selector))
+      ground@(ExpectedSourceDFun dfun []) <- MaybeT (lookupSourceDFunTree cls [target])
+      closed <- lift (tcHasClosedValueShape (idName selector) target)
+      let check_selection = checkSourceMethodSelection mode ground (mkClassPred cls [target]) (idName selector)
+      if closed
+        then lift $ do
+          check_selection
+          apply <- tcPrepareClosedApplication selector [stringTy] target []
+          reify <- tcPrepareClosedResult (idName selector) target
+          apply [mkListExpr charTy (map mkCharExpr chars)] >>= reify
+        else do
+          body <- MaybeT (either (const Nothing) Just <$> readOpenDefinition dfun)
+          fields <- MaybeT (pure (dictionarySlotsMulti cls [target] body))
+          Core.Var worker <- MaybeT (pure (lookup selector fields))
+          guard (isExternalName (idName worker) && not (isWithheldBodyId worker) &&
+                 varType worker `tcEqType` mkVisFunTyManyU stringTy target)
+          family <- MaybeT (getOrCreateUninterpretedTyCon worker 1)
+          guard (tyConArity family == 1)
+          let ty = mkTyConApp family [mkPromotedListTy charTy (map mkCharLitTy chars)]
+          guard (typeKind ty `tcEqType` target)
+          lift $ do
+            tcCheckClosedCallContext (idName selector)
+            check_selection
+            recordSourceMethodUse dfun selector worker
+          pure ty
+tcGroundStringLiteral _ (Infer _) _ = pure Nothing
+
+{- Note [Overloaded string literals at a ground kind]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Check the selected IsString dictionary in the written and lexical
+constraint scope. If the result has a closed value shape, evaluate
+fromString and read back its result.
+
+Otherwise use the ordinary opaque application of the exact worker in
+the dictionary. For example, the Text dictionary contains pack, so
+the literal and an explicit call to pack at the same characters have
+the same type. This does not expose the Text representation. Two
+opaque calls with distinct inputs supply no proof of equality even
+when the worker maps those inputs to the same value.
+-}
 
 {- Note [String literals at a list kind]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -6862,8 +6923,8 @@ complete call before it reads back the result. For example, unpack "..."
 reads back a String without reading back the intermediate Text.
 
 Keep the existing interpretation at String and Symbol. Leave inference,
-standalone literals, family calls, and RebindableSyntax on their existing
-paths.
+family calls, and RebindableSyntax on their existing paths. See
+Note [Overloaded string literals at a ground kind] for standalone literals.
 -}
 
 {- Note [Eta-expanding partial calls in types]
