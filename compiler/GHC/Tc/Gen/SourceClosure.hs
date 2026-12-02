@@ -5,6 +5,7 @@
 -- Note [Indexed GADT decision-tree and continuation compilation].
 module GHC.Tc.Gen.SourceClosure
   ( publishCheckedSourceClosures
+  , hasCheckedSourceClosureCandidates
   , earlyClosureCandidateType
   , earlyIndexedLookups
   , pruneUnusedIndexedLookups
@@ -81,7 +82,7 @@ import GHC.Tc.Utils.Monad
   ( SourceCheckState(..), TcGblEnv(..), TcM, addErr, failIfErrsM, getGblEnv, getGlobalRdrEnv, getTopEnv, goptM, liftIO
   , newSysName, readTcRef, setSrcSpan )
 import GHC.Tc.Utils.TcType (isTyFamFree)
-import GHC.Types.Avail (availsToNameSet)
+import GHC.Types.Avail (AvailInfo, availsToNameSet)
 import GHC.Types.Basic (SourceTableOrigin(NominalSourceTable))
 import GHC.Types.Id
   ( Id, idCoreRules, idDetails, idName, isClassOpId_maybe, isDFunId, isDataConWorkId_maybe
@@ -94,10 +95,10 @@ import GHC.Types.Name
   ( Name, NamedThing(getName), isExternalName, isWiredInName, mkDataOcc, mkInstTyCoOcc
   , mkSourceTableOcc, mkTcOcc, mkTyVarOcc, mkVarOcc, nameModule_maybe, nameOccName, nameSrcSpan
   , nameStableString, occNameString, stableNameCmp )
-import GHC.Types.Name.Env (NameEnv, filterNameEnv, lookupNameEnv, mapNameEnv, mkNameEnv, nonDetNameEnvElts)
+import GHC.Types.Name.Env (NameEnv, extendNameEnvList, filterNameEnv, lookupNameEnv, mapNameEnv, mkNameEnv, nonDetNameEnvElts)
 import GHC.Types.Name.Occurrence (lookupOccEnv, mkOccEnv_C, sourceTableTermOcc)
 import GHC.Types.Name.Reader (isLocalGRE, lookupGRE_Name)
-import GHC.Types.Name.Set (NameSet, elemNameSet, emptyNameSet, extendNameSetList, mkNameSet, nameSetElemsStable)
+import GHC.Types.Name.Set (NameSet, elemNameSet, emptyNameSet, extendNameSetList, intersectsNameSet, mkNameSet, nameSetElemsStable, unionNameSet)
 import GHC.Types.SourceText (SourceText(NoSourceText))
 import GHC.Types.SrcLoc (noSrcSpan, unLoc)
 import GHC.Types.Tickish (GenTickish(Breakpoint))
@@ -2423,24 +2424,94 @@ checkMutualIndexedSct ph_tcs branch_lists =
                 [t | (Bndr _ AnonTCB, t) <- zip (tyConBinders src_tc) (coAxBranchLHS br)]
       pure [callGraph basicSct src_idx pats dst_idx args | (dst_idx, args) <- collectPeerCalls (coAxBranchRHS br)]
 
+-- | Fast type-only check for whether a binder's signature can match
+-- 'scopeFamilyInputs'.
+-- See Note [Filtering source-closure candidates].
+eligibleScopeClosureType :: Type -> Bool
+eligibleScopeClosureType ty = isJust $ do
+    let (sig_tvs, sig_tau) = splitForAllTyVars ty
+    (_, Scaled _ sig_body_ty : _ : _, _) <- pure (splitFunTys sig_tau)
+    (sig_term, sig_ctx : sig_rest) <- splitTyConApp_maybe sig_body_ty
+    (sig_ext, sig_ext_args) <- splitTyConApp_maybe sig_ctx
+    case (sig_rest, length sig_ext_args) of
+      ([_], 2) -> guard (length sig_tvs >= 3)
+      ([],  1) -> guard (length sig_tvs == 1)
+      _        -> Nothing
+    guard (isAlgTyCon sig_term && isPromotedDataCon sig_ext)
+
+-- | Fast type-only check for whether a binder's signature can match
+-- 'directScopeShapes'.
+-- See Note [Filtering source-closure candidates].
+eligibleDirectScopeType :: Type -> Bool
+eligibleDirectScopeType ty = isJust $ do
+    let (tvs, tau) = splitForAllTyVars ty
+    (_, Scaled _ cb_ty : Scaled _ op_ty : _, _) <- pure (splitFunTys tau)
+    let is_t_ok = case tvs of
+          [g_tv, _, a_tv] -> is_alg0 (varType g_tv) && is_alg0 (varType a_tv)
+          [g_tv, _]       -> is_alg0 (varType g_tv)
+          _               -> False
+    guard is_t_ok
+    let arity = if length tvs == 3 then 2 else 1
+    (term, t_args) <- splitTyConApp_maybe op_ty
+    (_, [Scaled _ idx_ty], _) <- pure (splitFunTys (snd (splitForAllTyVars cb_ty)))
+    (index, i_args) <- splitTyConApp_maybe idx_ty
+    guard (length t_args == arity && length i_args == arity && all isAlgTyCon [term, index])
+    [_, _] <- pure (tyConDataCons index)
+    pure ()
+  where
+    is_alg0 k = case splitTyConApp_maybe k of
+      Just (tc, []) -> isAlgTyCon tc
+      _             -> False
+
+-- | Fast type-only check for whether any binding in 'binds' can enter
+-- 'publishCheckedSourceClosures'.
+-- See Note [Filtering source-closure candidates].
+hasCheckedSourceClosureCandidates :: [AvailInfo] -> [CoreBind] -> Bool
+hasCheckedSourceClosureCandidates avails binds =
+    any is_cand (Core.bindersOfBinds binds)
+  where
+    exported = availsToNameSet avails
+    is_root v =
+      let owner = idName v
+      in isExternalName owner && owner `elemNameSet` exported
+         && case idDetails v of
+              VanillaId                     -> True
+              CheckedClosureSourceTableId{} -> True
+              _                             -> False
+    is_cand v =
+      (is_root v && (eligibleScopeClosureType (varType v) || isJust (indexedSigHeader v)))
+      || eligibleDirectScopeType (varType v)
+
+{- Note [Filtering source-closure candidates]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+'publishCheckedSourceClosures' runs after tidying on every module with
+'-fwrite-source-equations'. Previously it ran 'safeSimpleOptBind' (which scans
+for native dependent and existential forms and runs 'simpleOptExpr') on every
+top-level binding in the module, searched every binding in 'directScopeShapes'
+and 'closure_cands', and retried every remaining binding on every fixpoint
+iteration of 'runIndexedPasses'.
+
+All three entry points constrain the candidate binder's type before inspecting
+its RHS:
+  * 'scopeFamilyInputs' checks 'eligibleScopeClosureType'.
+  * 'directScopeShapes' checks 'eligibleDirectScopeType'.
+  * 'compileIndexedCore' checks 'indexedSigHeader' on exported 'VanillaId's.
+
+'hasCheckedSourceClosureCandidates' checks these pure type-only predicates up
+front so modules without eligible roots skip 'publishCheckedSourceClosures'
+(and '-O0' Gentle simplification when no mappers or instances exist). When
+candidates exist, 'orig_env' applies 'safeSimpleOptBind' lazily per binding,
+'runClosureStage' filters candidates by type before forcing 'orig_env', and
+'runIndexedPasses' tracks certified tables in a 'NameEnv' and retries on pass
+k+1 only candidates whose reachable 'Id' names intersect the tables certified
+in pass k.
+-}
+
 publishCheckedSourceClosures :: [CoreBind] -> [CoreBind] -> TypeEnv -> TcM ([Id], [TyCon])
 publishCheckedSourceClosures original_binds final_binds final_types = do
     env <- getGblEnv
-    rdr_env <- getGlobalRdrEnv
-    opts <- initSimpleOpts <$> getDynFlags
-    visible <- visibleSourceMethodRules env
-    rule_heads <- visibleClosureRuleHeads env
     let here = Just (tcg_mod env)
         exported = availsToNameSet (tcg_exports env)
-        -- See Note [Export lists and published tables] in GHC.Tc.Gen.SourceTable.
-        public tc = let n = tyConName tc
-                    in nameModule_maybe n == here || isWiredInName n || ordinaryImport rdr_env n
-        unoptimized = stripBreakpointTicks original_binds
-        original = map (safeSimpleOptBind opts) unoptimized
-        final = stripBreakpointTicks final_binds
-        unopt_env = mkBindEnv unoptimized; orig_env = mkBindEnv original; fin_env = mkBindEnv final
-    imp_callees <- refreshImportedCallees env (ordinaryImport rdr_env) (map snd original)
-    let floated v = isFloatedConstructorHelper ((`elemNameSet` exported) . idName) fin_env v || isPatErrorHelper fin_env v
         lookupLocal name = case lookupTypeEnv final_types name of
           Just (AnId actual) | idName actual == name, nameModule_maybe name == here -> Just actual
           _ -> Nothing
@@ -2454,27 +2525,49 @@ publishCheckedSourceClosures original_binds final_binds final_types = do
           guard (isExternalName owner && owner `elemNameSet` exported)
           actual <- lookupLocal owner
           actual <$ case idDetails actual of { VanillaId -> Just (); CheckedClosureSourceTableId{} -> Just (); _ -> Nothing }
-        resolveDepId v
-          | nameModule_maybe (idName v) == here =
-              lookupClosureRoot v <|> do
-                actual <- lookupLocal (idName v)
-                actual <$ guard (isExternalName (idName actual) && isJust (sourceTableId_maybe actual))
-          | isJust (sourceTableId_maybe v) = Just v
-          | Just cur <- lookupNameEnv imp_callees (idName v) = Just cur
-          | otherwise = Nothing
-        extDeps keep old actual =
-          traverse lookupLocal $ nameSetElemsStable $ mkNameSet $
-            filter (\n -> n /= idName old && keep n) (reachable orig_env old ++ reachable fin_env actual)
-        onlyCalls allowed old actual = do
-          old_rhs <- lookupVarEnv unopt_env old
-          new_rhs <- lookupVarEnv fin_env actual
-          guard (hasOnlyAllowedCalls (const False) allowed old_rhs && hasOnlyAllowedCalls floated allowed new_rhs)
-        safe owner hs = all (\v -> (isNominalStructuralSource v || not (hasSourceMethodRule visible v)) && not (idName v `elemNameSet` rule_heads)) (owner : hs)
-        init_tables = [(idName v, tc) | v <- typeEnvIds final_types ++ nonDetNameEnvElts imp_callees
-                                      , Just tc <- [sourceTableId_maybe v]]
-    entries <- runClosureStage False public (map fst original) orig_env (Just fin_env)
-                 lookupOwner lookupClosureRoot resolveDepId extDeps onlyCalls safe init_tables
-    pure ([v | (v, _, _) <- entries], [tc | (_, tcs, _) <- entries, tc <- tcs])
+        is_candidate v =
+          (isJust (lookupClosureRoot v) && (eligibleScopeClosureType (varType v) || isJust (indexedSigHeader v)))
+          || eligibleDirectScopeType (varType v)
+    if not (any is_candidate (Core.bindersOfBinds original_binds))
+      then pure ([], [])
+      else do
+        rdr_env <- getGlobalRdrEnv
+        opts <- initSimpleOpts <$> getDynFlags
+        visible <- visibleSourceMethodRules env
+        rule_heads <- visibleClosureRuleHeads env
+        let -- See Note [Export lists and published tables] in GHC.Tc.Gen.SourceTable.
+            public tc = let n = tyConName tc
+                        in nameModule_maybe n == here || isWiredInName n || ordinaryImport rdr_env n
+            unoptimized = stripBreakpointTicks original_binds
+            final = stripBreakpointTicks final_binds
+            unopt_env = mkBindEnv unoptimized
+            -- Apply 'safeSimpleOptBind' lazily per binding so non-candidates never run it.
+            -- See Note [Filtering source-closure candidates].
+            orig_env = mkBindEnv [(v, snd (safeSimpleOptBind opts (v, rhs))) | (v, rhs) <- unoptimized]
+            fin_env = mkBindEnv final
+        imp_callees <- refreshImportedCallees env (ordinaryImport rdr_env) (map snd unoptimized)
+        let floated v = isFloatedConstructorHelper ((`elemNameSet` exported) . idName) fin_env v || isPatErrorHelper fin_env v
+            resolveDepId v
+              | nameModule_maybe (idName v) == here =
+                  lookupClosureRoot v <|> do
+                    actual <- lookupLocal (idName v)
+                    actual <$ guard (isExternalName (idName actual) && isJust (sourceTableId_maybe actual))
+              | isJust (sourceTableId_maybe v) = Just v
+              | Just cur <- lookupNameEnv imp_callees (idName v) = Just cur
+              | otherwise = Nothing
+            extDeps keep old actual =
+              traverse lookupLocal $ nameSetElemsStable $ mkNameSet $
+                filter (\n -> n /= idName old && keep n) (reachable orig_env old ++ reachable fin_env actual)
+            onlyCalls allowed old actual = do
+              old_rhs <- lookupVarEnv unopt_env old
+              new_rhs <- lookupVarEnv fin_env actual
+              guard (hasOnlyAllowedCalls (const False) allowed old_rhs && hasOnlyAllowedCalls floated allowed new_rhs)
+            safe owner hs = all (\v -> (isNominalStructuralSource v || not (hasSourceMethodRule visible v)) && not (idName v `elemNameSet` rule_heads)) (owner : hs)
+            init_tables = [(idName v, tc) | v <- typeEnvIds final_types ++ nonDetNameEnvElts imp_callees
+                                          , Just tc <- [sourceTableId_maybe v]]
+        entries <- runClosureStage False public (map fst unoptimized) orig_env (Just fin_env)
+                     lookupOwner lookupClosureRoot resolveDepId extDeps onlyCalls safe init_tables
+        pure ([v | (v, _, _) <- entries], [tc | (_, tcs, _) <- entries, tc <- tcs])
 
 sourceEarlyClosureTables :: [Id] -> NameEnv (Id, CoreExpr) -> TcM ([(Id, TyCon)], [TyCon], [Id])
 sourceEarlyClosureTables group_owners definitions = do
@@ -2534,21 +2627,27 @@ runClosureStage is_early public candidates orig_env mb_fin_env
               owner_mod = nameModule_maybe (idName (ss_owner shape))
           in all ((== owner_mod) . nameModule_maybe . tyConName) req
         closure_cands = flip mapMaybe candidates $ \old -> do
+          -- Check type and export eligibility before forcing 'orig_env'.
+          -- See Note [Filtering source-closure candidates].
+          guard (eligibleScopeClosureType (varType old))
+          actual0 <- case mb_fin_env of
+            Nothing -> lookupOwner old
+            Just _  -> lookupClosureRoot old
           orig_s <- lookupVarEnv orig_env old >>= scopeFamilyInputs orig_env old
           guard (checkModScope orig_s)
           (actual, fin_s) <- case mb_fin_env of
-            Nothing -> (, orig_s) <$> lookupOwner old
+            Nothing -> pure (actual0, orig_s)
             Just fin_env -> do
-              act <- lookupClosureRoot old
-              raw_fin_rhs <- lookupVarEnv fin_env act
-              let (_, eff_fin_rhs) = resolveForwardCseAlias fin_env act raw_fin_rhs
-              fs <- scopeFamilyInputs fin_env act eff_fin_rhs
-              (act, fs) <$ guard (sameScopeShape orig_s fs)
+              raw_fin_rhs <- lookupVarEnv fin_env actual0
+              let (_, eff_fin_rhs) = resolveForwardCseAlias fin_env actual0 raw_fin_rhs
+              fs <- scopeFamilyInputs fin_env actual0 eff_fin_rhs
+              (actual0, fs) <$ guard (sameScopeShape orig_s fs)
           hs <- extDeps isExternalName old actual
           (actual, (orig_s, fin_s), hs) <$ guard (not (null hs) && safe actual hs)
 
-        orig_direct = directScopeShapes orig_env candidates
-        fin_direct = maybe [] (\fe -> directScopeShapes fe [v | v <- candidates, isJust (lookupVarEnv fe v)]) mb_fin_env
+        direct_cands = [v | v <- candidates, eligibleDirectScopeType (varType v)]
+        orig_direct = directScopeShapes orig_env direct_cands
+        fin_direct = maybe [] (\fe -> directScopeShapes fe [v | v <- direct_cands, isJust (lookupVarEnv fe v)]) mb_fin_env
         direct_pairs = maybe [(s, s) | s <- orig_direct] (const
           [ (o_s, f_s) | o_s <- orig_direct, checkModScope o_s
                        , Just f_s <- [find (\fs -> sameId (ss_owner o_s) (ss_owner fs)) fin_direct]
@@ -2639,18 +2738,41 @@ runClosureStage is_early public candidates orig_env mb_fin_env
 
     let phase1 = pub_exts ++ pub_rens ++ pub_weaks ++ pub_sexts ++ pub_substs ++ pub_closures
         done1 = mkNameSet [idName v | (v, _, _) <- phase1]
-        tables1 = [(idName v, tc) | (v, tc : _, _) <- phase1] ++ init_tables
-    (phase1 ++) <$> runIndexedPasses done1 tables1
+        tables1_env = mkNameEnv (reverse init_tables)
+                      `extendNameEnvList` [(idName v, tc) | (v, tc : _, _) <- phase1]
+    (phase1 ++) <$> runIndexedPasses Nothing done1 tables1_env
   where
     for_list = flip traverse
     sameId a b = idName a == idName b
 
-    runIndexedPasses done known_tables = do
-      let resolveTable v = lookup (idName v) known_tables <|> sourceTableId_maybe v
-      pass_entries <- fmap catMaybes $ for_list candidates $ \old -> runMaybeT $ do
+    collectReachableIdNames bind_env root = walk emptyVarSet emptyNameSet [root]
+      where
+        walk !_ acc [] = acc
+        walk !seen acc (v : rest)
+          | v `elemVarSet` seen = walk seen acc rest
+          | Just body <- lookupVarEnv bind_env v =
+              let fvs = exprSomeFreeVarsList isId body
+                  acc' = acc `extendNameSetList` (idName v : map idName fvs)
+                  locals = [u | u <- fvs, u `elemVarEnv` bind_env]
+              in walk (extendVarSet seen v) acc' (locals ++ rest)
+          | otherwise = walk seen acc rest
+
+    -- Pre-filter indexed candidates once by export status and signature header.
+    -- See Note [Filtering source-closure candidates].
+    indexed_cands =
+      [ (old, actual, orig_rhs, deps)
+      | old <- candidates
+      , Just actual <- [lookupOwner old]
+      , isJust (indexedSigHeader old)
+      , Just orig_rhs <- [lookupVarEnv orig_env old]
+      , let deps = collectReachableIdNames orig_env old
+                   `unionNameSet` maybe emptyNameSet (`collectReachableIdNames` actual) mb_fin_env ]
+
+    runIndexedPasses mb_new_names done known_tables = do
+      let resolveTable v = lookupNameEnv known_tables (idName v) <|> sourceTableId_maybe v
+      pass_entries <- fmap catMaybes $ for_list indexed_cands $ \(old, actual, orig_rhs, deps) -> runMaybeT $ do
         guard (not (idName old `elemNameSet` done))
-        actual <- MaybeT (pure (lookupOwner old))
-        orig_rhs <- MaybeT (pure (lookupVarEnv orig_env old))
+        guard (maybe True (intersectsNameSet deps) mb_new_names)
         orig_ci <- compileIndexedCore orig_env resolveTable Nothing Nothing old orig_rhs
         sem_callees <- MaybeT (pure (traverse resolveDepId (ci_table_callees orig_ci)))
         (mb_fin_ci, mb_alias) <- case mb_fin_env of
@@ -2676,25 +2798,24 @@ runClosureStage is_early public candidates orig_env mb_fin_env
         pure (v, tcs, hs)
       if not (null pass_entries)
         then do
-          let done' = done `extendNameSetList` [idName v | (v, _, _) <- pass_entries]
-              tables' = [(idName v, tc) | (v, tc : _, _) <- pass_entries] ++ known_tables
-          (pass_entries ++) <$> runIndexedPasses done' tables'
+          let added_names = [idName v | (v, _, _) <- pass_entries]
+              done' = done `extendNameSetList` added_names
+              tables' = known_tables `extendNameEnvList` [(idName v, tc) | (v, tc : _, _) <- pass_entries]
+          (pass_entries ++) <$> runIndexedPasses (Just (mkNameSet added_names)) done' tables'
         else do
           scc_entries <- runMutualIndexedPass done known_tables
           if null scc_entries then pure [] else do
-            let done' = done `extendNameSetList` [idName v | (v, _, _) <- scc_entries]
-                tables' = [(idName v, tc) | (v, tc : _, _) <- scc_entries] ++ known_tables
-            (scc_entries ++) <$> runIndexedPasses done' tables'
+            let added_names = [idName v | (v, _, _) <- scc_entries]
+                done' = done `extendNameSetList` added_names
+                tables' = known_tables `extendNameEnvList` [(idName v, tc) | (v, tc : _, _) <- scc_entries]
+            (scc_entries ++) <$> runIndexedPasses (Just (mkNameSet added_names)) done' tables'
 
     -- See Note [Mutually recursive indexed source tables].
     runMutualIndexedPass done known_tables = do
       let rem_cands =
             [ (old, actual, orig_rhs)
-            | old <- candidates
-            , not (idName old `elemNameSet` done)
-            , Just actual <- [lookupOwner old]
-            , Just orig_rhs <- [lookupVarEnv orig_env old]
-            , isJust (indexedSigHeader old) ]
+            | (old, actual, orig_rhs, _) <- indexed_cands
+            , not (idName old `elemNameSet` done) ]
           rem_set = mkNameSet [idName old | (old, _, _) <- rem_cands]
           sccs = stronglyConnCompFromEdgedVerticesUniq
             [ DigraphNode entry (idName old)
@@ -2702,7 +2823,7 @@ runClosureStage is_early public candidates orig_env mb_fin_env
             | entry@(old, _, orig_rhs) <- rem_cands ]
           stepScc (tbls, acc) (CyclicSCC group) | length group >= 2 = do
             new_entries <- fromMaybe [] <$> runMaybeT (certifyMutualScc tbls group)
-            let tbls' = [(idName v, tc) | (v, tc : _, _) <- new_entries] ++ tbls
+            let tbls' = tbls `extendNameEnvList` [(idName v, tc) | (v, tc : _, _) <- new_entries]
             pure (tbls', acc ++ new_entries)
           stepScc st _ = pure st
       snd <$> foldM stepScc (known_tables, []) sccs
@@ -2716,9 +2837,9 @@ runClosureStage is_early public candidates orig_env mb_fin_env
             pure (mkFamily root_name ax_name hdr_binders hdr_res [], ax_name)
       phs <- traverse mkPlaceholder group
       let ph_tcs = map fst phs
-          scc_tables = [(idName old, ph) | ((old, _, _), ph) <- zip group ph_tcs]
-          resolveTable' v = lookup (idName v) scc_tables
-                        <|> lookup (idName v) known_tables
+          scc_table_env = mkNameEnv [(idName old, ph) | ((old, _, _), ph) <- zip group ph_tcs]
+          resolveTable' v = lookupNameEnv scc_table_env (idName v)
+                        <|> lookupNameEnv known_tables (idName v)
                         <|> sourceTableId_maybe v
       compiled <- flip traverse (zip group ph_tcs) $ \((old, actual, orig_rhs), ph_tc) -> do
         orig_ci <- compileIndexedCore orig_env resolveTable' Nothing Nothing old orig_rhs
