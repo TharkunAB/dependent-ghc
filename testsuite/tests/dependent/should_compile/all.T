@@ -483,3 +483,5 @@ test('TotalityProofErasureStg',
      compile,
      ['-O2 -dcore-lint -dstg-lint -dcmm-lint -ddump-stg-final -dsuppress-uniques -dno-typeable-binds'])
 test('TotalityBaseVerdicts', [only_ways(['normal'])], compile, ['-O0 -fno-code -Werror=non-total'])
+test('BuildCoercionExistsOpt', [only_ways(['normal'])], compile, ['-O1 -dcore-lint'])
+test('RetainedFieldHetEq', [only_ways(['normal'])], compile, ['-dcore-lint'])

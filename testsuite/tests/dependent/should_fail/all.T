@@ -471,3 +471,6 @@ test('NativePromoteClassMultiWrongLen', [grep_errmsg(r'(GHC-83865)', [1])], comp
 test('NativePromoteClassSubMismatch',
      [extra_files(['NativePromoteClassSubMismatchProvider.hs']), grep_errmsg(r'(GHC-83865)', [1])],
      multimod_compile_fail, ['NativePromoteClassSubMismatch', '-v0'])
+test('DepFunMultDictMapFail', [grep_errmsg(r'(GHC-39999)', [1])], compile_fail, ['-dcore-lint'])
+test('ConstrainedFamSuperclassFail', [grep_errmsg(r'(GHC-90647)', [1])], compile_fail, [''])
+test('ConstrainedFamDerivingFail', [grep_errmsg(r'(GHC-39999)', [1])], compile_fail, [''])
