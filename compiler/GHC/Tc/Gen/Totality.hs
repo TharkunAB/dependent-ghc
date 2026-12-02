@@ -1,3 +1,4 @@
+{-# LANGUAGE PatternSynonyms #-}
 -- | Totality and strict positivity checks for top-level bindings and
 -- algebraic datatypes.
 -- See Note [Advisory totality report].
