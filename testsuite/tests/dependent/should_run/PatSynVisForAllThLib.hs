@@ -2,8 +2,23 @@
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE RequiredTypeArguments #-}
+{-# LANGUAGE TemplateHaskell #-}
 
 module PatSynVisForAllThLib where
+
+import Language.Haskell.TH
+
+hasVisForAll :: Type -> Bool
+hasVisForAll (ForallVisT _ _) = True
+hasVisForAll (ForallT _ _ t)  = hasVisForAll t
+hasVisForAll _                = False
+
+checkReify :: Name -> Q Exp
+checkReify n = do
+  info <- reify n
+  case info of
+    PatSynI _ ty -> if hasVisForAll ty then [| True |] else [| False |]
+    _            -> fail ("Expected PatSynI for " ++ show n)
 
 data T a where
   MkT :: forall a -> a -> T a

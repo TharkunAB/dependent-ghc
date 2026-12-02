@@ -6,14 +6,14 @@
 
 module PatSynVisForAllLib
   ( T(..)
-  , pattern P
+  , data P
   , Box(..)
-  , pattern PB
+  , data PB
   , Some(..)
-  , pattern Ex
-  , pattern ExB
+  , data Ex
+  , data ExB
   , U(..)
-  , pattern Q
+  , data Q
   ) where
 
 data T a where
