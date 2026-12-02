@@ -46,7 +46,7 @@ module GHC.Types.Name.Reader (
 
         -- * Local mapping of 'RdrName' to 'Name.Name'
         LocalRdrEnv, emptyLocalRdrEnv, extendLocalRdrEnv, extendLocalRdrEnvList,
-        extendLocalRdrEnvWithAlias,
+        extendLocalRdrEnvWithAlias, extendLocalRdrEnvScope,
         trackPunScopes, extendPunScope, extendImplicitPunScope, localPunScope,
         localImplicitPunCapture,
         lookupLocalRdrEnv, lookupLocalRdrOcc,
@@ -512,6 +512,11 @@ extendLocalRdrEnvList :: LocalRdrEnv -> [Name] -> LocalRdrEnv
 extendLocalRdrEnvList lre@(LRE { lre_env = env, lre_in_scope = ns }) names
   = lre { lre_env = extendOccEnvList env [(nameOccName n, n) | n <- names]
         , lre_in_scope = extendNameSetList ns names }
+
+-- | Add exact names to the scope without changing unqualified lookup.
+extendLocalRdrEnvScope :: LocalRdrEnv -> [Name] -> LocalRdrEnv
+extendLocalRdrEnvScope lre@(LRE { lre_in_scope = names }) binders
+  = lre { lre_in_scope = extendNameSetList names binders }
 
 -- | Enable binding-order tracking for pun warnings.
 trackPunScopes :: LocalRdrEnv -> LocalRdrEnv

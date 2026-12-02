@@ -31,7 +31,7 @@ module GHC.Rename.Utils (
 
         newLocalBndrRn, newLocalBndrsRn,
 
-        bindLocalNames, bindLocalNamesFV, bindImplicitLocalNamesFV,
+        bindLocalNames, bindLocalNamesFV, bindImplicitLocalNamesFV, bindLocalExactNameFV,
         groupPunBinders, recordImplicitPunBinders, delLocalNames,
 
         addNameClashErrRn, mkNameClashErr,
@@ -124,6 +124,12 @@ bindLocalNamesFV :: [Name] -> RnM (a, FreeNames) -> RnM (a, FreeNames)
 bindLocalNamesFV names enclosed_scope
   = do  { (result, fvs) <- bindLocalNames names enclosed_scope
         ; return (result, delFNs names fvs) }
+
+-- | Scope a generated exact binder without capturing an unqualified name.
+bindLocalExactNameFV :: Name -> RnM (a, FreeNames) -> RnM (a, FreeNames)
+bindLocalExactNameFV name action = do
+  (result, fvs) <- bindLocalNamesUsing extendLocalRdrEnvScope [name] action
+  pure (result, delFNs [name] fvs)
 
 -- | Bring implicit variables into the usual reader environment. These binders
 -- do not shadow names in the hypothetical unified namespace.

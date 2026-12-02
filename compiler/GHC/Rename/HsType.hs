@@ -20,7 +20,7 @@ module GHC.Rename.HsType (
         newTyVarNameRn,
         rnHsConDeclRecFields, rnRetainedHsRecordFields,
         lookupField, mkHsOpTyRn,
-        rnLTyVar, classifyTypeCasePattern, warnPunnedTypeSyntax, warnPunnedTyConSyntax,
+        rnLTyVar, classifyTypeCasePattern, freshTypeBinder, warnPunnedTypeSyntax, warnPunnedTyConSyntax,
 
         rnHsConDeclField, rnRetainedSigType, rnRetainedGadtSuffix,
         isInferredForEachBndr, splitForEachBndrModifiers,
@@ -64,7 +64,7 @@ import GHC.Hs
 
 import GHC.Rename.Env
 import GHC.Rename.Doc
-import GHC.Rename.Utils  ( mapFvRn, bindLocalNamesFV, bindImplicitLocalNamesFV
+import GHC.Rename.Utils  ( mapFvRn, bindLocalNamesFV, bindImplicitLocalNamesFV, bindLocalExactNameFV
                          , typeAppErr, newLocalBndrRn, checkDupRdrNames
                          , checkShadowedRdrNames, recordImplicitPunBinders
                          , warnUnusedTypePatterns )
@@ -91,7 +91,8 @@ import GHC.Types.Basic  ( TypeOrKind(..) )
 import GHC.Builtin( mkUnboundName, isUnboundName )
 import GHC.Builtin.KnownKeys
 import GHC.Builtin.KnownOccs
-import GHC.Builtin.WiredIn.Types( listTyConName, oneDataConName )
+import GHC.Builtin.WiredIn.Types
+  ( falseDataConName, listTyConName, oneDataConName, trueDataConName )
 
 import GHC.Unit.Module ( getModule, mkModule, mkModuleName )
 import GHC.Unit.Types  ( GenUnit(RealUnit), Definite(Definite) )
@@ -1268,92 +1269,63 @@ rnHsTyKi env ty@(XHsType (HsBangTy _ bang (L _ inner))) = do
       TcRnUnexpectedAnnotation ty bang
   rnHsTyKi env inner
 
--- See Note [Renaming type lambdas and type cases].
-rnHsTyKi env (XHsType (HsTypeLambda _ binders body)) = do
-  enabled <- xoptM LangExt.DependentTypes
-  unless enabled $ failWithTc TcRnTypeLambdaDisabled
-  when (isRnKindLevel env || null binders) $ failWithTc TcRnTypeLambdaContext
-  level <- getThLevel
-  let named_rdrs = [rdr | L _ (HsTvb _ _ (HsBndrVar _ rdr) _) <- binders]
-      rename_bndr_tele [] k = do
-        (res, fvs) <- k
-        pure (([], res), fvs)
-      rename_bndr_tele (L bloc (HsTvb _ () bvar bkind) : bs) k = do
-        (bkind', kfvs) <- rnHsBndrKind (rtke_ctxt env) bkind
-        case bvar of
-          HsBndrVar _ lrdr@(L vloc _) -> do
-            nm <- newLocalBndrRn lrdr
-            let tvb' = L bloc (HsTvb noAnn () (HsBndrVar noExtField (L vloc nm)) bkind')
-            ((bs', res), bfvs) <- bindLocalNamesFV [nm] (rename_bndr_tele bs k)
-            pure ((tvb' : bs', res), kfvs `plusFN` bfvs)
-          HsBndrWildCard _ -> do
-            nm <- newSysName (mkTyVarOcc "_")
-            let wloc = noAnnSrcSpan (locA bloc)
-                tvb' = L bloc (HsTvb noAnn () (HsBndrVar noExtField (L wloc nm)) bkind')
-            ((bs', res), bfvs) <- rename_bndr_tele bs k
-            pure ((tvb' : bs', res), kfvs `plusFN` bfvs)
-      rename_parts = do
-        checkDupRdrNames named_rdrs
-        rename_bndr_tele binders (rnLHsTyKi env body)
-      rename_quote = do
-        ((binders', body'), fvs) <- rename_parts
-        pure (XHsType (HsTypeLambdaQuoteRn binders' body'), fvs)
-      has_bndr_wildcard bs =
-        any hasExprWildcardRn [k | L _ (HsTvb _ _ _ (HsBndrKind _ k)) <- bs]
-      reject_wildcards binders' body' fvs =
-        when (has_bndr_wildcard binders' || hasExprWildcardRn body'
-              || not (isEmptyNameSet (fvs `intersectNameSet` rtke_nwcs env))) $
-          failWithTc TcRnTypeLambdaContext
-  case level of
-    UntypedBrack{} -> rename_quote
-    Comp -> do
-      unless (rtke_lambda_forall_ok env && allowed_lambda_ctxt (rtke_ctxt env)) $
-        failWithTc TcRnTypeLambdaContext
-      ((binders', body'), fvs) <- rename_parts
-      reject_wildcards binders' body' fvs
-      pure (XHsType (HsTypeLambdaQuoteRn binders' body'), fvs)
-    Brack Comp RnPendingTyped -> rn_typed_quote rename_parts reject_wildcards
-    Brack (Splice Typed Comp) RnPendingTyped -> rn_typed_quote rename_parts reject_wildcards
-    Brack _ RnPendingTyped -> do
-      _ <- checkNoErrs rename_quote
-      failWithTc TcRnTypeLambdaContext
-    _ -> failWithTc TcRnTypeLambdaContext
-  where
-    allowed_lambda_ctxt TySynCtx{}         = True
-    allowed_lambda_ctxt TypeSigCtx{}       = True
-    allowed_lambda_ctxt ConDeclCtx{}       = True
-    allowed_lambda_ctxt ExprWithTySigCtx{} = True
-    allowed_lambda_ctxt HsTypeCtx{}        = True
-    allowed_lambda_ctxt SpliceTypeCtx{}    = True
-    allowed_lambda_ctxt _                  = False
+rnHsTyKi env (XHsType (HsTypeLambda _ binders body)) =
+  rnTypeLambda env binders (rnLHsTyKi env body)
 
-    typed_quote_label (TypeSigCtx (L _ rdr : _)) = Just (occNameString (rdrNameOcc rdr))
-    typed_quote_label ExprWithTySigCtx           = Just "$expression"
-    typed_quote_label HsTypeCtx                  = Just "$type-argument"
-    typed_quote_label _                          = Nothing
+-- See Note [Renaming type expression sugar].
+rnHsTyKi env (XHsType (HsTypeIf ((EpTok if_loc, _, _), _) cond yes no)) = do
+  unlessXOptM LangExt.DependentTypes $
+    failWithTc (typeSugarError "Type-level if requires -XDependentTypes.")
+  rebind <- lookupIfThenElse
+  case rebind of
+    Just name ->
+      rnHsTyKi env (unLoc (foldl' mkHsAppTy (exactTypeVar NotPromoted name) [cond, yes, no]))
+    Nothing -> do
+      let alt name rhs = L (getLoc rhs) (HsTypeCaseAlt (exactTypeVar IsPromoted name) noAnn rhs)
+          rows = [alt trueDataConName yes, alt falseDataConName no]
+          case_ty = XHsType (HsTypeCase (EpTok if_loc, noAnn) Nothing cond rows)
+          rename_bool_pat :: LHsType GhcPs -> RnM (LHsType GhcRn, FreeNames)
+          rename_bool_pat (L loc (HsTyVar _ IsPromoted (L nloc rdr)))
+            | Just name <- rdrNameExactName_maybe rdr =
+                pure (L loc (HsTyVar noAnn IsPromoted (L nloc (WithUserRdr rdr name))), unitFN name)
+          rename_bool_pat _ = panic "rnHsTyKi: generated Boolean pattern"
+      rnTypeCase env case_ty (getEpTokenSrcSpan (EpTok if_loc)) cond rows
+        (rnLHsTyKi env) rename_bool_pat
 
-    rn_typed_quote rename_parts reject_wildcards =
-      case typed_quote_label (rtke_ctxt env) of
-        Just owner_label | rtke_lambda_forall_ok env -> do
-          ((binders', body'), fvs) <- rename_parts
-          reject_wildcards binders' body' fvs
-          let source_name nm = isVarName nm || isJust (sourceTableTermOcc (nameOccName nm))
-          when (nameSetAny source_name fvs) $ failWithTc TcRnTypeLambdaContext
-          cur_mod <- getModule
-          uniq_occ <- chooseUniqueOccTc (mkInstTyTcOcc "$typed-quote")
-          loc <- getSrcSpanM
-          let suffix  = zEncodeString (occNameString uniq_occ)
-              syn_occ = mkTcOcc ("$signature-lambda:" ++ owner_label ++ ":" ++ suffix)
-          syn_name <- newGlobalBinder cur_mod syn_occ Nothing loc
-          let caps      = freeLocalTyVarsInOrder emptyNameSet
-                            (noLocA (XHsType (HsTypeLambdaQuoteRn binders' body')))
-              syn_var   = noLocA (HsTyVar noAnn NotPromoted (noLocA (noUserRdr syn_name)))
-              cap_vars  = [noLocA (HsTyVar noAnn NotPromoted (noLocA (noUserRdr c))) | c <- caps]
-              helper    = foldl' mkHsAppTy syn_var cap_vars
-          pure (XHsType (HsTypeLambdaCheckRn binders' body' helper), fvs `addOneFN` syn_name)
-        _ -> do
-          _ <- checkNoErrs rename_parts
-          failWithTc TcRnTypeLambdaContext
+rnHsTyKi env (XHsType (HsTypeSectionL _ operand op)) =
+  rnTypeSection env InfixL operand op
+
+rnHsTyKi env (XHsType (HsTypeSectionR _ op operand)) =
+  rnTypeSection env InfixR operand op
+
+rnHsTyKi env (XHsType (HsTypeLamCase (EpTok slash_loc, _) _ alts)) = do
+  unlessXOptM LangExt.DependentTypes $
+    failWithTc (typeSugarError "Type-level lambda-case requires -XDependentTypes.")
+  let arity = case alts of
+        L _ (HsTypeLamCaseAlt ps _ _) : _ -> length ps
+        [] -> 1
+      same_arity (L _ (HsTypeLamCaseAlt ps _ _)) = length ps == arity
+      as_scrutinee [v] = v
+      as_scrutinee vs =
+        let span = foldl' combineSrcSpans noSrcSpan (map getLocA vs)
+        in L (noAnnSrcSpan span) (HsExplicitTupleTy noAnn IsPromoted vs)
+      lower_alt (L loc (HsTypeLamCaseAlt ps arrow rhs)) =
+        L loc (HsTypeCaseAlt (as_scrutinee ps) arrow rhs)
+  unless (arity >= 1 && all same_arity alts) $
+    failWithTc (typeSugarError "Type-level lambda-cases alternatives must have the same positive arity.")
+  binders <- forM [1 .. arity] $ \i ->
+    freshTypeBinder ("_lambda_case" ++ show i)
+  let (tvbs, vars) = unzip binders
+      scrutinee = as_scrutinee vars
+      rows = map lower_alt alts
+      case_ty = XHsType (HsTypeCase (EpTok slash_loc, noAnn) Nothing scrutinee rows)
+      rename_case_part | arity == 1 = rnLHsTyKi
+                       | otherwise  = rnGeneratedTypeTuple
+  rnTypeLambda env tvbs $ do
+    (body, fvs) <- rnTypeCase env case_ty (getEpTokenSrcSpan (EpTok slash_loc))
+      scrutinee rows (rename_case_part env)
+        (rename_case_part (env { rtke_what = RnTypeCasePat }))
+    pure (noLocA body, fvs)
 
 rnHsTyKi _ (XHsType HsTypeLambdaCheck{}) = failWithTc TcRnTypeLambdaContext
 
@@ -1430,74 +1402,9 @@ rnHsTyKi env (XHsType (HsTypeLetProductCheck con arity rhs)) = do
   (rhs', rhs_fvs) <- rnLHsTyKi env rhs
   pure (XHsType (HsTypeLetProductCheckRn con' arity rhs'), extendNameSet rhs_fvs (unLoc con'))
 
-rnHsTyKi env whole@(XHsType (HsTypeCase (case_kw, _) _ scrutinee alts)) = do
-  enabled <- xoptM LangExt.DependentTypes
-  let case_span = getEpTokenSrcSpan case_kw
-  unless enabled $ setSrcSpan case_span $ failWithTc TcRnTypeCaseDisabled
-  rows <- forM alts $ \(L _ (HsTypeCaseAlt pat _ rhs)) ->
-    case classifyTypeCasePattern pat of
-      Just (pattern', _) -> pure (pattern', rhs)
-      Nothing -> setSrcSpanA (getLoc pat) $
-        failWithTc (TcRnTypeCasePattern Nothing)
-  level <- getThLevel
-  case level of
-    UntypedBrack{} -> do
-      (scrutinee', scrutinee_fvs) <- rnLHsTyKi env scrutinee
-      (rows', rows_fvs) <- mapFvRn (rn_row False) rows
-      pure (XHsType (HsTypeCaseRn scrutinee' rows'), scrutinee_fvs `plusFN` rows_fvs)
-    Comp -> do
-      unless (not (isRnKindLevel env) && rtke_case_forall_ok env && allowed_case_ctxt (rtke_ctxt env)) $
-        setSrcSpan case_span $ failWithTc TcRnTypeCaseContext
-      check_case_capture_hygiene case_span rows
-      (scrutinee', scrutinee_fvs) <- rnLHsTyKi env scrutinee
-      (rows', rows_fvs) <- mapFvRn (rn_row True) rows
-      pure (XHsType (HsTypeCaseRn scrutinee' rows'), scrutinee_fvs `plusFN` rows_fvs)
-    _ -> setSrcSpan case_span $ failWithTc TcRnTypeCaseContext
-  where
-    allowed_case_ctxt TySynCtx{}      = True
-    allowed_case_ctxt TypeSigCtx{}    = True
-    allowed_case_ctxt ConDeclCtx{}    = True
-    allowed_case_ctxt SpliceTypeCtx{} = True
-    allowed_case_ctxt _               = False
-
-    rn_row warn_unused (pat, rhs) = do
-      names <- mapM newLocalBndrRn (extractHsTyRdrTyVars pat)
-      bindLocalNamesFV names $ do
-        -- See Note [Renaming type lambdas and type cases].
-        (pat', pat_fvs) <- rnLHsTyKi (env { rtke_what = RnTypeCasePat }) pat
-        (rhs', rhs_fvs) <- rnLHsTyKi env rhs
-        when warn_unused $ warnUnusedTypePatterns names rhs_fvs
-        pure ((names, pat', rhs'), pat_fvs `plusFN` rhs_fvs)
-
-    check_case_capture_hygiene case_span rows = case rtke_ctxt env of
-      ConDeclCtx{} -> do
-        envs@(_, lcl) <- getRdrEnvs
-        let fvs = map unLoc (extract_lty (noLocA whole) [])
-        ok <- and <$> mapM (in_con_field_scope envs lcl) fvs
-        unless ok $ setSrcSpan case_span $ failWithTc TcRnTypeCaseContext
-      SpliceTypeCtx{} -> do
-        lcl <- getLocalRdrEnv
-        let lcl_set = extendNameSetList
-                        (mkNameSet (localRdrEnvElts lcl) `unionNameSet` rtke_outer_tvs env)
-                        (rtke_indices env)
-            free_rdrs = collectFreeCaseRdrs whole
-            bad_free r
-              | Unqual{} <- r = elemLocalRdrEnv r lcl || maybe False (`elemLocalRdrEnv` lcl) (demoteRdrNameTv r)
-              | Just n <- rdrNameExactName_maybe r, not (isExternalName n) = not (n `elemNameSet` lcl_set)
-              | otherwise = False
-            bad_pat_bndr (pat, _) = any (\(L _ r) -> maybe False (`elemNameSet` lcl_set) (rdrNameExactName_maybe r))
-                                        (extractHsTyRdrTyVars pat)
-        when (any bad_free free_rdrs || any bad_pat_bndr rows) $
-          setSrcSpan case_span $ failWithTc TcRnTypeCaseContext
-      _ -> pure ()
-
-    in_con_field_scope envs lcl rdr
-      | elemLocalRdrEnv rdr lcl = pure True
-      | Just term_rdr <- demoteRdrNameTv rdr =
-          if elemLocalRdrEnv term_rdr lcl
-            then pure True
-            else not . null <$> lookupSourceTables False envs term_rdr
-      | otherwise = pure False
+rnHsTyKi env whole@(XHsType (HsTypeCase (case_kw, _) _ scrutinee alts)) =
+  rnTypeCase env whole (getEpTokenSrcSpan case_kw) scrutinee alts (rnLHsTyKi env)
+    (rnLHsTyKi (env { rtke_what = RnTypeCasePat }))
 
 rnHsTyKi env ty@(XHsType (HsRecTy {})) = do
   -- Record types (which only show up temporarily in constructor
@@ -1522,6 +1429,243 @@ rnHsTyKi env ty@(HsExplicitTupleTy _ ip tys)
 rnHsTyKi env (HsWildCardTy h)
   = do { checkAnonWildCard env
        ; return (HsWildCardTy h, emptyFNs) }
+
+-- See Note [Renaming type lambdas and type cases].
+rnTypeLambda
+  :: RnTyKiEnv -> [LHsTyVarBndr () GhcPs] -> RnM (LHsType GhcRn, FreeNames)
+  -> RnM (HsType GhcRn, FreeNames)
+rnTypeLambda env binders rename_body = do
+  enabled <- xoptM LangExt.DependentTypes
+  unless enabled $ failWithTc TcRnTypeLambdaDisabled
+  when (isRnKindLevel env || null binders) $ failWithTc TcRnTypeLambdaContext
+  level <- getThLevel
+  let named_rdrs = [rdr | L _ (HsTvb _ _ (HsBndrVar _ rdr) _) <- binders]
+      rename_bndr_tele [] k = do
+        (res, fvs) <- k
+        pure (([], res), fvs)
+      rename_bndr_tele (L bloc (HsTvb _ () bvar bkind) : bs) k = do
+        (bkind', kfvs) <- rnHsBndrKind (rtke_ctxt env) bkind
+        case bvar of
+          HsBndrVar _ lrdr@(L vloc _) -> do
+            nm <- newLocalBndrRn lrdr
+            let tvb' = L bloc (HsTvb noAnn () (HsBndrVar noExtField (L vloc nm)) bkind')
+                bind_bndr | isSystemName nm = bindLocalExactNameFV nm
+                          | otherwise       = bindLocalNamesFV [nm]
+            ((bs', res), bfvs) <- bind_bndr (rename_bndr_tele bs k)
+            pure ((tvb' : bs', res), kfvs `plusFN` bfvs)
+          HsBndrWildCard _ -> do
+            nm <- newSysName (mkTyVarOcc "_")
+            let wloc = noAnnSrcSpan (locA bloc)
+                tvb' = L bloc (HsTvb noAnn () (HsBndrVar noExtField (L wloc nm)) bkind')
+            ((bs', res), bfvs) <- rename_bndr_tele bs k
+            pure ((tvb' : bs', res), kfvs `plusFN` bfvs)
+      rename_parts = do
+        checkDupRdrNames named_rdrs
+        rename_bndr_tele binders rename_body
+      rename_quote = do
+        ((binders', body'), fvs) <- rename_parts
+        pure (XHsType (HsTypeLambdaQuoteRn binders' body'), fvs)
+      has_bndr_wildcard bs =
+        any hasExprWildcardRn [k | L _ (HsTvb _ _ _ (HsBndrKind _ k)) <- bs]
+      reject_wildcards binders' body' fvs =
+        when (has_bndr_wildcard binders' || hasExprWildcardRn body'
+              || not (isEmptyNameSet (fvs `intersectNameSet` rtke_nwcs env))) $
+          failWithTc TcRnTypeLambdaContext
+  case level of
+    UntypedBrack{} -> rename_quote
+    Comp -> do
+      unless (rtke_lambda_forall_ok env && allowed_lambda_ctxt (rtke_ctxt env)) $
+        failWithTc TcRnTypeLambdaContext
+      ((binders', body'), fvs) <- rename_parts
+      reject_wildcards binders' body' fvs
+      pure (XHsType (HsTypeLambdaQuoteRn binders' body'), fvs)
+    Brack Comp RnPendingTyped -> rn_typed_quote rename_parts reject_wildcards
+    Brack (Splice Typed Comp) RnPendingTyped -> rn_typed_quote rename_parts reject_wildcards
+    Brack _ RnPendingTyped -> do
+      _ <- checkNoErrs rename_quote
+      failWithTc TcRnTypeLambdaContext
+    _ -> failWithTc TcRnTypeLambdaContext
+  where
+    allowed_lambda_ctxt TySynCtx{}         = True
+    allowed_lambda_ctxt TypeSigCtx{}       = True
+    allowed_lambda_ctxt ConDeclCtx{}       = True
+    allowed_lambda_ctxt ExprWithTySigCtx{} = True
+    allowed_lambda_ctxt HsTypeCtx{}        = True
+    allowed_lambda_ctxt SpliceTypeCtx{}    = True
+    allowed_lambda_ctxt _                  = False
+
+    typed_quote_label (TypeSigCtx (L _ rdr : _)) = Just (occNameString (rdrNameOcc rdr))
+    typed_quote_label ExprWithTySigCtx           = Just "$expression"
+    typed_quote_label HsTypeCtx                  = Just "$type-argument"
+    typed_quote_label _                          = Nothing
+
+    rn_typed_quote rename_parts reject_wildcards =
+      case typed_quote_label (rtke_ctxt env) of
+        Just owner_label | rtke_lambda_forall_ok env -> do
+          ((binders', body'), fvs) <- rename_parts
+          reject_wildcards binders' body' fvs
+          let source_name nm = isVarName nm || isJust (sourceTableTermOcc (nameOccName nm))
+          when (nameSetAny source_name fvs) $ failWithTc TcRnTypeLambdaContext
+          cur_mod <- getModule
+          uniq_occ <- chooseUniqueOccTc (mkInstTyTcOcc "$typed-quote")
+          loc <- getSrcSpanM
+          let suffix  = zEncodeString (occNameString uniq_occ)
+              syn_occ = mkTcOcc ("$signature-lambda:" ++ owner_label ++ ":" ++ suffix)
+          syn_name <- newGlobalBinder cur_mod syn_occ Nothing loc
+          let caps      = freeLocalTyVarsInOrder emptyNameSet
+                            (noLocA (XHsType (HsTypeLambdaQuoteRn binders' body')))
+              syn_var   = noLocA (HsTyVar noAnn NotPromoted (noLocA (noUserRdr syn_name)))
+              cap_vars  = [noLocA (HsTyVar noAnn NotPromoted (noLocA (noUserRdr c))) | c <- caps]
+              helper    = foldl' mkHsAppTy syn_var cap_vars
+          pure (XHsType (HsTypeLambdaCheckRn binders' body' helper), fvs `addOneFN` syn_name)
+        _ -> do
+          _ <- checkNoErrs rename_parts
+          failWithTc TcRnTypeLambdaContext
+
+
+rnTypeCase
+  :: RnTyKiEnv -> HsType GhcPs -> SrcSpan -> LHsType GhcPs -> [LocatedA HsTypeCaseAlt]
+  -> (LHsType GhcPs -> RnM (LHsType GhcRn, FreeNames))
+  -> (LHsType GhcPs -> RnM (LHsType GhcRn, FreeNames))
+  -> RnM (HsType GhcRn, FreeNames)
+rnTypeCase env whole case_span scrutinee alts rename_scrutinee rename_pat = do
+  enabled <- xoptM LangExt.DependentTypes
+  unless enabled $ setSrcSpan case_span $ failWithTc TcRnTypeCaseDisabled
+  rows <- forM alts $ \(L _ (HsTypeCaseAlt pat _ rhs)) ->
+    case classifyTypeCasePattern pat of
+      Just (pattern', _) -> pure (pattern', rhs)
+      Nothing -> setSrcSpanA (getLoc pat) $
+        failWithTc (TcRnTypeCasePattern Nothing)
+  level <- getThLevel
+  case level of
+    UntypedBrack{} -> do
+      (scrutinee', scrutinee_fvs) <- rename_scrutinee scrutinee
+      (rows', rows_fvs) <- mapFvRn (rn_row False) rows
+      pure (XHsType (HsTypeCaseRn scrutinee' rows'), scrutinee_fvs `plusFN` rows_fvs)
+    Comp -> do
+      unless (not (isRnKindLevel env) && rtke_case_forall_ok env && allowed_case_ctxt (rtke_ctxt env)) $
+        setSrcSpan case_span $ failWithTc TcRnTypeCaseContext
+      check_case_capture_hygiene case_span rows
+      (scrutinee', scrutinee_fvs) <- rename_scrutinee scrutinee
+      (rows', rows_fvs) <- mapFvRn (rn_row True) rows
+      pure (XHsType (HsTypeCaseRn scrutinee' rows'), scrutinee_fvs `plusFN` rows_fvs)
+    _ -> setSrcSpan case_span $ failWithTc TcRnTypeCaseContext
+  where
+    allowed_case_ctxt TySynCtx{}      = True
+    allowed_case_ctxt TypeSigCtx{}    = True
+    allowed_case_ctxt ConDeclCtx{}    = True
+    allowed_case_ctxt SpliceTypeCtx{} = True
+    allowed_case_ctxt _               = False
+
+    rn_row warn_unused (pat, rhs) = do
+      names <- mapM newLocalBndrRn (extractHsTyRdrTyVars pat)
+      bindLocalNamesFV names $ do
+        -- See Note [Renaming type lambdas and type cases].
+        (pat', pat_fvs) <- rename_pat pat
+        (rhs', rhs_fvs) <- rnLHsTyKi env rhs
+        when warn_unused $ warnUnusedTypePatterns names rhs_fvs
+        pure ((names, pat', rhs'), pat_fvs `plusFN` rhs_fvs)
+
+    check_case_capture_hygiene case_span rows = case rtke_ctxt env of
+      ConDeclCtx{} -> do
+        envs@(_, lcl) <- getRdrEnvs
+        let fvs = map unLoc (extract_lty (noLocA whole) [])
+        ok <- and <$> mapM (in_con_field_scope envs lcl) fvs
+        unless ok $ setSrcSpan case_span $ failWithTc TcRnTypeCaseContext
+      SpliceTypeCtx{} -> do
+        lcl <- getLocalRdrEnv
+        let lcl_set = extendNameSetList (rtke_outer_tvs env) (rtke_indices env)
+            in_scope n = inLocalRdrEnvScope n lcl || n `elemNameSet` lcl_set
+            free_rdrs = collectFreeCaseRdrs whole
+            bad_free r
+              | Unqual{} <- r = elemLocalRdrEnv r lcl || maybe False (`elemLocalRdrEnv` lcl) (demoteRdrNameTv r)
+              | Just n <- rdrNameExactName_maybe r, not (isExternalName n) = not (in_scope n)
+              | otherwise = False
+            bad_pat_bndr (pat, _) = any (\(L _ r) -> maybe False in_scope (rdrNameExactName_maybe r))
+                                        (extractHsTyRdrTyVars pat)
+        when (any bad_free free_rdrs || any bad_pat_bndr rows) $
+          setSrcSpan case_span $ failWithTc TcRnTypeCaseContext
+      _ -> pure ()
+
+    in_con_field_scope envs lcl rdr
+      | elemLocalRdrEnv rdr lcl = pure True
+      | Just term_rdr <- demoteRdrNameTv rdr =
+          if elemLocalRdrEnv term_rdr lcl
+            then pure True
+            else not . null <$> lookupSourceTables False envs term_rdr
+      | otherwise = pure False
+
+{- Note [Renaming type expression sugar]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Keep these forms in the parsed syntax for exact printing. At renaming, use
+the same scoped binders, cases and operator applications as the explicit
+forms. This gives the type checker the existing patterns and family checks.
+
+Use the wired-in Boolean constructors for the default type-level if. If
+RebindableSyntax is on, select the term Name with lookupIfThenElse and send
+its application through the ordinary source-function checks. This preserves
+the surrounding lexical binding and any restrictions on its use in a type.
+
+A section introduces an exact binder. Its spelling can survive quotation
+without shadowing an existing source name. Rename the operand before checking
+the section precedence. Keep that operand intact in the generated application.
+For a multi-argument lambda-case, use a tuple case and preserve the source
+order of the columns. The checker recognizes refutable fields as nested
+patterns. Its ordered case compiler tests the columns from left to right.
+It can only skip a row after the first demanded field rules it out.
+-}
+
+-- | Rename the tuple generated for a multi-argument lambda-case. Check
+-- DataKinds in its written fields, not for the generated wrapper.
+rnGeneratedTypeTuple :: RnTyKiEnv -> LHsType GhcPs -> RnM (LHsType GhcRn, FreeNames)
+rnGeneratedTypeTuple env (L loc (HsExplicitTupleTy _ _ fields)) = do
+  (fields', fvs) <- mapFvRn (rnLHsTyKi env) fields
+  pure (L loc (HsExplicitTupleTy noExtField IsPromoted fields'), fvs)
+rnGeneratedTypeTuple _ _ = panic "rnGeneratedTypeTuple: expected tuple"
+
+typeSugarError :: String -> TcRnMessage
+typeSugarError = mkTcRnUnknownMessage . mkPlainError [] . text
+
+exactTypeVar :: PromotionFlag -> Name -> LHsType GhcPs
+exactTypeVar promotion name = noLocA (HsTyVar noAnn promotion (noLocA (nameRdrName name)))
+
+-- | Produce a fresh exact type binder and its occurrence.
+-- The label must be a valid type variable spelling for quotation round trips.
+freshTypeBinder :: String -> RnM (LHsTyVarBndr () GhcPs, LHsType GhcPs)
+freshTypeBinder label = do
+  name <- newSysName (mkTyVarOcc label)
+  loc <- getSrcSpanM
+  let rdr = L (noAnnSrcSpan loc) (nameRdrName name)
+      bndr = HsTvb noAnn () (HsBndrVar noExtField rdr) (HsBndrNoKind noExtField)
+  pure (L (noAnnSrcSpan loc) bndr, exactTypeVar NotPromoted name)
+
+rnTypeSection
+  :: RnTyKiEnv -> FixityDirection -> LHsType GhcPs -> LHsType GhcPs
+  -> RnM (HsType GhcRn, FreeNames)
+rnTypeSection env direction operand op = do
+  unlessXOptM LangExt.DependentTypes $
+    failWithTc (typeSugarError "Type operator sections require -XDependentTypes.")
+  (bndr, fresh) <- freshTypeBinder "_section"
+  let sides :: a -> a -> (a, a)
+      sides binder arg = case direction of
+        InfixL -> (arg, binder)
+        _      -> (binder, arg)
+      (left, right) = sides fresh operand
+      application = HsOpTy noExtField left op right
+  rnTypeLambda env [bndr] $ do
+    (op', op_fvs) <- setSrcSpanA (getLoc op) (rnHsTyOp env application op)
+    (fix@(Fixity section_prec _), fix_fvs) <- lookupTypeFixityWithUsesRn op'
+    (operand', arg_fvs) <- rnLHsTyKi env operand
+    case unLoc operand' of
+      HsOpTy _ _ arg_op _ -> do
+        arg_fix@(Fixity arg_prec assoc) <- lookupTypeFixityRn arg_op
+        unless (section_prec < arg_prec || (section_prec == arg_prec && direction == assoc)) $
+          precParseErr (get_tyop op', fix) (get_tyop arg_op, arg_fix)
+      _ -> pure ()
+    (fresh', fresh_fvs) <- rnLHsTyKi env fresh
+    let (left', right') = sides fresh' operand'
+    pure (noLocA (HsOpTy noExtField left' op' right'),
+          plusFNs [op_fvs, fix_fvs, arg_fvs, fresh_fvs])
 
 
 -- | Recognize a type case pattern and collect its branch-local binders.
@@ -1689,6 +1833,14 @@ collectFreeCaseRdrs root = go [] (noLocA root)
       XHsType (HsTypeLet _ _ _ binds res) ->
         let (v, rhs, body) = splitHsTypeLet binds res
         in go bound rhs ++ go (unLoc v : bound) body
+      XHsType (HsTypeIf _ cond yes no) -> concatMap (go bound) [cond, yes, no]
+      XHsType (HsTypeSectionL _ operand op) -> go bound operand ++ go bound op
+      XHsType (HsTypeSectionR _ op operand) -> go bound op ++ go bound operand
+      XHsType (HsTypeLamCase _ _ alts) -> concat
+          [ let pvs = concatMap (map unLoc . extractHsTyRdrTyVars) pats
+                row_bound = pvs ++ bound
+            in concatMap (go row_bound) pats ++ go row_bound rhs
+          | L _ (HsTypeLamCaseAlt pats _ rhs) <- alts ]
       XHsType (HsTypeCaseHead (L _ r)) -> [r | r `notElem` bound]
       XHsType (HsTypeCase _ _ scrut alts) ->
         go bound scrut ++ concat
@@ -3691,12 +3843,18 @@ extract_lty (L _ ty) acc
                                   -> extract_lty domain (extract_body [unLoc binder] body acc)
       XHsType (HsTypeCase _ _ scrutinee alts)
                                   -> extract_lty scrutinee (foldr extract_alt acc alts)
+      XHsType (HsTypeIf _ cond yes no) -> extract_ltys [cond, yes, no] acc
+      XHsType (HsTypeSectionL _ operand op) -> extract_ltys [operand, op] acc
+      XHsType (HsTypeSectionR _ op operand) -> extract_ltys [op, operand] acc
+      XHsType (HsTypeLamCase _ _ alts) -> foldr extract_lam_alt acc alts
       XHsType {}                  -> acc
       -- We deal with these separately in rnLHsTypeWithWildCards
       HsWildCardTy {}             -> acc
   where
     extract_alt (L _ (HsTypeCaseAlt pat _ body)) acc =
       extract_body (map unLoc (extract_lty pat [])) body acc
+    extract_lam_alt (L _ (HsTypeLamCaseAlt pats _ body)) acc =
+      extract_body (map unLoc (extract_ltys pats [])) body acc
     extract_body bound body acc =
       filter ((`notElem` bound) . unLoc) (extract_lty body []) ++ acc
 

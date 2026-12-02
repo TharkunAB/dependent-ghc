@@ -332,6 +332,14 @@ data PsMessage
        !Bool           -- ^ "else" semi-colon?
        !(HsCmd GhcPs)  -- ^ "else" expr
 
+   -- | Unexpected semi-colons in a conditional type.
+   | PsErrSemiColonsInCondType
+       !(HsType GhcPs) -- ^ condition
+       !Bool          -- ^ "then" semi-colon?
+       !(HsType GhcPs) -- ^ "then" type
+       !Bool          -- ^ "else" semi-colon?
+       !(HsType GhcPs) -- ^ "else" type
+
    -- | @-operator in a pattern position
    | PsErrAtInPatPos
 

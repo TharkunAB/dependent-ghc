@@ -659,6 +659,7 @@ deriving instance Data HsTypeLetBind
 deriving instance Data HsTypeLetPair
 deriving instance Data HsTypeLetPat
 deriving instance Data HsTypeCaseAlt
+deriving instance Data HsTypeLamCaseAlt
 deriving instance Data HsTypeGhcRnExt
 
 -- deriving instance (DataIdLR p p) => Data (HsFunArr p)
