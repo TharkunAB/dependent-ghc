@@ -201,7 +201,7 @@ data TypeMapX a
   = TM { tm_var    :: VarMap a
        , tm_termvar :: VarMap a -- See Note [Native type-map keys]
        , tm_termapp :: VarMap (TypeMapG a)
-       , tm_depfun :: Map.Map DepFunTyFlag (TypeMapG (TypeMapG a))
+       , tm_depfun :: Map.Map DepFunTyFlag (TypeMapG (TypeMapG (TypeMapG a)))
        , tm_exists :: Map.Map ExistsTyFlag (TypeMapG (TypeMapG a))
        , tm_app    :: TypeMapG (TypeMapG a)  -- Note [Equality on AppTys] in GHC.Core.Type
        , tm_tycon  :: DNameEnv a
@@ -230,9 +230,10 @@ the actual scoped head and the argument. This structural lookup does not
 decompose an equality proof or assert that runtime functions are injective.
 
 Keep DepFunTy separate from ordinary arrows and erased foralls. Compare its
-visibility and domain in the outer context. Compare its body after extending
-each context with the runtime binder. The trie stores visibility, domain, then
-the scoped body. This agrees with DepFunTy equality in GHC.Core.TyCo.Compare.
+visibility, domain, and multiplicity in the outer context. Compare its body
+after extending each context with the runtime binder. The trie stores
+visibility, domain, multiplicity, then the scoped body. This agrees with
+DepFunTy equality in GHC.Core.TyCo.Compare and eqDeBruijnType.
 It handles nested binders without capturing a free runtime Id. Existing synonym, cast,
 and kind handling remains in place. No index evaluation or unification occurs.
 
@@ -272,7 +273,7 @@ instance Functor TypeMapX where
       { tm_var = fmap f tvar
       , tm_termvar = fmap f ttermvar
       , tm_termapp = fmap (fmap f) ttermapp
-      , tm_depfun = fmap (fmap (fmap f)) tdepfun
+      , tm_depfun = fmap (fmap (fmap (fmap f))) tdepfun
       , tm_exists = fmap (fmap (fmap f)) texists
       , tm_app = fmap (fmap f) tapp, tm_tycon = fmap f ttycon
       , tm_forall = fmap (fmap (fmap f)) tforall
@@ -450,6 +451,7 @@ lkT (D env ty) m = go ty m
                                    >=> lkG (D (extendCME env v) ty)
     go (DepFunTy vis v ty)        = tm_depfun >.> Map.lookup (normalizeDepFunVis vis)
                                                >=> lkG (D env (varType v))
+                                               >=> lkG (D env (idMult v))
                                                >=> lkG (D (extendCME env v) ty)
     go (TyVarTy v)                 = tm_var    >.> lkVar env v
     go (AppTy t1 t2)               = tm_app    >.> lkG (D env t1)
@@ -488,6 +490,7 @@ xtT (D env (ExistsTy flag v ty)) f m
 xtT (D env (DepFunTy vis v ty)) f m
   = m { tm_depfun = tm_depfun m |> alterTM (normalizeDepFunVis vis)
                                 |>> xtG (D env (varType v))
+                                |>> xtG (D env (idMult v))
                                 |>> xtG (D (extendCME env v) ty) f }
 xtT (D env (TyVarTy v))       f m = m { tm_var    = tm_var m |> xtVar env v f }
 xtT (D env (AppTy t1 t2))     f m = m { tm_app    = tm_app m |> xtG (D env t1)
@@ -510,7 +513,7 @@ fdT :: (a -> b -> b) -> TypeMapX a -> b -> b
 fdT k m = foldTM k (tm_var m)
         . foldTM k (tm_termvar m)
         . foldTM (foldTM k) (tm_termapp m)
-        . foldTM (foldTM (foldTM k)) (tm_depfun m)
+        . foldTM (foldTM (foldTM (foldTM k))) (tm_depfun m)
         . foldTM (foldTM (foldTM k)) (tm_exists m)
         . foldTM (foldTM k) (tm_app m)
         . foldTM k (tm_tycon m)
@@ -528,7 +531,7 @@ filterT f (TM { tm_var  = tvar, tm_termvar = ttermvar, tm_termapp = ttermapp, tm
   = TM { tm_var    = filterTM f tvar
        , tm_termvar = filterTM f ttermvar
        , tm_termapp = fmap (filterTM f) ttermapp
-       , tm_depfun = fmap (fmap (filterTM f)) tdepfun
+       , tm_depfun = fmap (fmap (fmap (filterTM f))) tdepfun
        , tm_exists = fmap (fmap (filterTM f)) texists
        , tm_app    = fmap (filterTM f) tapp
        , tm_tycon  = filterTM f ttycon
@@ -811,7 +814,7 @@ mpT f (TM { tm_var  = tvar, tm_termvar = ttermvar, tm_termapp = ttermapp, tm_dep
   = TM { tm_var    = mapMaybeTM f tvar
        , tm_termvar = mapMaybeTM f ttermvar
        , tm_termapp = fmap (mapMaybeTM f) ttermapp
-       , tm_depfun = fmap (fmap (mapMaybeTM f)) tdepfun
+       , tm_depfun = fmap (fmap (fmap (mapMaybeTM f))) tdepfun
        , tm_exists = fmap (fmap (mapMaybeTM f)) texists
        , tm_app    = fmap (mapMaybeTM f) tapp
        , tm_tycon  = mapMaybeTM f ttycon

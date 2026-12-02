@@ -72,7 +72,7 @@ import GHC.Unit.External ( eps_PTE )
 import GHC.Unit.Module ( moduleUnit, moduleName, moduleNameString )
 import GHC.Unit.Types ( unitString )
 import GHC.Types.Var ( TyVar, mkTyVar, setTyVarKind, isVisibleFunArg, isInvisibleForAllTyFlag
-                     , DepFunTyFlag(..), VarBndr(..), isNonCoVarId, isTyVar
+                     , DepFunTyFlag(..), eqDepFunVis, VarBndr(..), isNonCoVarId, isTyVar
                      , tyVarKind, varType )
 import GHC.Types.Var.Set
 import GHC.Types.Var.Env ( TidyEnv )
@@ -2151,7 +2151,7 @@ matchDepResult bind_tvs formal_res actual_res
     decomp_pairs formal actual
       | DepFunTy vis1 b1 body1 <- coreFullView formal
       , DepFunTy vis2 b2 body2 <- coreFullView actual
-      , vis1 == vis2
+      , vis1 `eqDepFunVis` vis2
       = let body1' = replaceTermVarInType b1 (TermVarTy b2) body1
             rest   = fromMaybe [(body1', body2)] (decomp_pairs body1' body2)
         in Just ((varType b1, varType b2) : rest)

@@ -537,7 +537,7 @@ can_eq_nc ces _rdr_env _envs ev eq_rel ty1@DepFunTy{} _ ty2@DepFunTy{} _
 -- See Note [Solving retained function equalities].
 can_eq_nc ces _rdr_env _envs ev eq_rel ty1@(DepFunTy vis1 _ _) _ ty2@(DepFunTy vis2 _ _) _
   | bothRewritten ces
-  , vis1 == vis2
+  , vis1 `eqDepFunVis` vis2
   , isWanted ev
   = can_eq_nc_depfun_match ev eq_rel ty1 ty2
 
@@ -1108,7 +1108,7 @@ solveBoxedPairComposition ev apps co = do
 can_eq_nc_depfun_match :: CtEvidence -> EqRel -> Type -> Type
                        -> TcS (StopOrContinue (Either IrredCt EqCt))
 can_eq_nc_depfun_match ev eq_rel ty1@(DepFunTy vis1 b1 _) ty2@(DepFunTy vis2 b2 _)
-  | vis1 == vis2
+  | vis1 `eqDepFunVis` vis2
   , CtWanted (WantedCt { ctev_rewriters = rws, ctev_loc = loc }) <- ev
   = do { let has_meta t = anyFreeVarsOfType (\v -> isTcTyVar v && isMetaTyVar v) t
              need_mult  = not (idMult b1 `tcEqType` idMult b2)
@@ -1249,7 +1249,7 @@ can_eq_nc_vacuous_depfun _ _ _ ty1 ty2
 can_eq_nc_depfun :: CtEvidence -> EqRel -> Type -> Type -> MCoercionN
                  -> TcS (StopOrContinue (Either IrredCt EqCt))
 can_eq_nc_depfun ev eq_rel ty1@(DepFunTy vis1 b1 body1) ty2@(DepFunTy vis2 b2 body2) domain
-  | vis1 == vis2
+  | vis1 `eqDepFunVis` vis2
   , CtWanted (WantedCt { ctev_dest = dest, ctev_rewriters = rws, ctev_loc = loc }) <- ev
   = do { b_ty <- zonkTcType (varType b1)
        ; b_mult <- zonkTcType (idMult b1)

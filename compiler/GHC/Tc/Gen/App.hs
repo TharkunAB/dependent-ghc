@@ -5350,7 +5350,7 @@ tcPreUnifyMetaSkeleton mb_orig crossed right_bound actual0 expected0 = do
            ; tcPreUnifyMetaSkeleton mb_orig (extendVarSet crossed tv1) (extendVarSet right_bound tv2) r1 r2 }
       | DepFunTy vis1 b1 r1 <- act
       , DepFunTy vis2 b2 r2 <- exp_ty
-      , vis1 == vis2
+      , vis1 `eqDepFunVis` vis2
       = do { tcPreUnifyMetaSkeleton mb_orig crossed right_bound (idMult b1) (idMult b2)
            ; tcPreUnifyMetaSkeleton mb_orig crossed right_bound (varType b1) (varType b2)
            ; tcPreUnifyMetaSkeleton mb_orig (extendVarSet crossed b1) (extendVarSet right_bound b2) r1 r2 }

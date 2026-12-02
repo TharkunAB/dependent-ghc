@@ -30,7 +30,9 @@ import GHC.Prelude
 
 import GHC.Core.Type( typeKind, coreView, tcSplitAppTyNoView_maybe, splitAppTyNoView_maybe
                     , isLevityTy, isRuntimeRepTy, isMultiplicityTy
-                    , isUnsaturatedUserFamily, splitTyConApp_maybe, repGetTyVar_maybe )
+                    , isUnsaturatedUserFamily, splitTyConApp_maybe, repGetTyVar_maybe
+                    , mkEmptySubst, extendTvSubstList, substInScopeSet
+                    , substTy, substTyVarBndrs )
 import GHC.Core.Coercion.Axiom
 
 import GHC.Core.TyCo.Rep
@@ -331,8 +333,7 @@ eqScopedSigmaClosures = eqScopedClosures sigmaRoot
 
 -- | Check alpha-equivalence of two generated, partially applied type lambdas.
 eqScopedLambdaClosures :: Type -> Type -> Bool
-eqScopedLambdaClosures lhs rhs = eqScopedClosures lambdaRoot lhs rhs
-                               && typeKind lhs `eqType` typeKind rhs
+eqScopedLambdaClosures = eqScopedClosures lambdaRoot
   where
     lambdaRoot tc args
       | Just (owner, False) <- closedFamilyScope_maybe tc
@@ -361,15 +362,18 @@ eqScopedClosures scopeRoot lhs rhs
   , Just owner2 <- scopeRoot tc2 as2
   , isUnsaturatedUserFamily tc1 as1
   , isUnsaturatedUserFamily tc2 as2
-  = if equalLength as1 as2
-      then evalState (eqScopedType (owner1, owner2) [] Nothing lhs rhs) Set.empty
-      else eqInstantiatedScopedClosures (owner1, owner2) tc1 as1 tc2 as2
+  = (if equalLength as1 as2
+       then evalState (eqScopedType (owner1, owner2) [] Nothing lhs rhs) Set.empty
+       else eqInstantiatedScopedClosures (owner1, owner2) tc1 as1 tc2 as2)
+    && typeKind lhs `eqType` typeKind rhs
   | otherwise = False
 
 -- | Compare two partially applied scoped closures with different numbers of
 -- captured arguments but the same remaining arity by substituting each
 -- closure's applied capture prefix into its single branch before alpha-comparing
 -- the remaining lambda binders and RHS.
+-- Uses capture-avoiding 'substTyVarBndrs' and 'substTy' so that free variables
+-- of captured arguments cannot be captured by inner binders in the branch RHS.
 eqInstantiatedScopedClosures :: (Name, Name) -> TyCon -> [Type] -> TyCon -> [Type] -> Bool
 eqInstantiatedScopedClosures owners tc1 as1 tc2 as2
   | let rem_arity = tyConArity tc1 - length as1
@@ -395,16 +399,20 @@ eqInstantiatedScopedClosures owners tc1 as1 tc2 as2
   , set1 == mkVarSet (cab_tvs b1), set2 == mkVarSet (cab_tvs b2)
   = let (cap1, rem1) = splitAt (length as1) lhs_tvs1
         (cap2, rem2) = splitAt (length as2) lhs_tvs2
-        avoid = tyCoVarsOfTypes (as1 ++ as2)
-        in_sc0 = mkInScopeSet (avoid `unionVarSet` mkVarSet (rem1 ++ rem2))
-        (in_sc1, sub1, rem1') = freshen_rem avoid in_sc0 (zipVarEnv cap1 as1) rem1
-        (in_sc2, sub2, rem2') = freshen_rem avoid in_sc1 (zipVarEnv cap2 as2) rem2
-        env0 = mkRnEnv2 in_sc2
+        in_sc0 = mkInScopeSet $
+                   tyCoVarsOfTypes (as1 ++ as2 ++ [cab_rhs b1, cab_rhs b2]
+                                    ++ map tyVarKind (rem1 ++ rem2))
+                   `unionVarSet` mkVarSet (rem1 ++ rem2)
+        sub1_0 = extendTvSubstList (mkEmptySubst in_sc0) (zip cap1 as1)
+        (sub1, rem1') = substTyVarBndrs sub1_0 rem1
+        sub2_0 = extendTvSubstList (mkEmptySubst (substInScopeSet sub1)) (zip cap2 as2)
+        (sub2, rem2') = substTyVarBndrs sub2_0 rem2
+        env0 = mkRnEnv2 (substInScopeSet sub2)
         step (env, acc) (tv1, tv2) =
           (rnBndr2 env tv1 tv2, (env, tyVarKind tv1, tyVarKind tv2) : acc)
         (env_final, rev_k_checks) = foldl' step (env0, []) (zip rem1' rem2')
-        rhs1 = subst_cap sub1 (cab_rhs b1)
-        rhs2 = subst_cap sub2 (cab_rhs b2)
+        rhs1 = substTy sub1 (cab_rhs b1)
+        rhs2 = substTy sub2 (cab_rhs b2)
         check_all = foldr (\ (e, k1, k2) rest ->
                             do { ok <- eqScopedType owners [(tc1, tc2)] (Just e) k1 k2
                                ; if ok then rest else pure False })
@@ -412,51 +420,6 @@ eqInstantiatedScopedClosures owners tc1 as1 tc2 as2
                           (reverse rev_k_checks)
     in evalState check_all Set.empty
   | otherwise = False
-  where
-    freshen_rem _ in_sc sub [] = (in_sc, sub, [])
-    freshen_rem avoid in_sc sub (tv : tvs) =
-      let k'  = subst_cap sub (tyVarKind tv)
-          tv0 = setVarType tv k'
-          tv' | tv `elemVarSet` avoid = uniqAway in_sc tv0
-              | otherwise             = tv0
-          in_sc' = extendInScopeSet in_sc tv'
-          sub'   = extendVarEnv sub tv (TyVarTy tv')
-          (in_sc_f, sub_f, rest) = freshen_rem avoid in_sc' sub' tvs
-      in (in_sc_f, sub_f, tv' : rest)
-
-    app_ty (TyConApp tc tys) a = TyConApp tc (tys ++ [a])
-    app_ty f                 a = AppTy f a
-
-    subst_bndr env v = setVarType v (subst_cap env (varType v))
-
-    subst_cap env ty
-      | isEmptyVarEnv env = ty
-      | otherwise = case ty of
-          TyVarTy tv -> fromMaybe ty (lookupVarEnv env tv)
-          AppTy f a  -> app_ty (subst_cap env f) (subst_cap env a)
-          TyConApp tc tys -> TyConApp tc (map (subst_cap env) tys)
-          FunTy af ma w a r ->
-            FunTy af (subst_cap env ma) (subst_cap env w) (subst_cap env a) (subst_cap env r)
-          ForAllTy ma (Bndr tv vis) r ->
-            let env' = delVarEnv env tv
-            in ForAllTy (subst_cap env ma) (Bndr (subst_bndr env tv) vis) (subst_cap env' r)
-          ExistsTy fl tv r ->
-            let env' = delVarEnv env tv
-            in ExistsTy fl (subst_bndr env tv) (subst_cap env' r)
-          DepFunTy vis v r ->
-            let v' = setIdMult (subst_bndr env v) (subst_cap env (idMult v))
-            in DepFunTy vis v' (subst_cap env r)
-          DepDictTy v r ->
-            DepDictTy (subst_bndr env v) (subst_cap env r)
-          TermVarTy v ->
-            TermVarTy (setIdMult (subst_bndr env v) (subst_cap env (idMult v)))
-          TermAppTy f a ->
-            TermAppTy (setIdMult (subst_bndr env f) (subst_cap env (idMult f))) (subst_cap env a)
-          ClassAppTy f is d x k ->
-            ClassAppTy f (map (subst_cap env) is) (subst_cap env d) (subst_cap env x) (subst_cap env k)
-          CastTy t co -> CastTy (subst_cap env t) co
-          LitTy{} -> ty
-          CoercionTy{} -> ty
 
 eqScopedType :: (Name, Name) -> [(TyCon, TyCon)] -> Maybe RnEnv2 -> Type -> Type
              -> State (Set (Word64, Word64)) Bool
