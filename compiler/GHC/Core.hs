@@ -124,7 +124,7 @@ import GHC.Platform
 
 import GHC.Core.Type
 import GHC.Core.TyCo.Compare ( eqType, eqTypes )
-import GHC.Core.TyCo.Rep ( Type(TermVarTy, ClassAppTy, TyConApp, CastTy, LitTy), TyLit(IntPrimTyLit, WordPrimTyLit, BigNatPrimTyLit, FloatPrimTyLit, DoublePrimTyLit), Coercion(SubCo, SymCo, TransCo, AppCo, AxiomCo), Scaled(..) )
+import GHC.Core.TyCo.Rep ( Type(TermVarTy, ClassAppTy, TyConApp, CastTy, LitTy, DepFunTy), TyLit(IntPrimTyLit, WordPrimTyLit, BigNatPrimTyLit, FloatPrimTyLit, DoublePrimTyLit), Coercion(SubCo, SymCo, TransCo, AppCo, AxiomCo), Scaled(..) )
 import qualified GHC.Core.TyCo.Subst as TyCoSubst
 import GHC.Builtin.KnownKeys ( boolTyConKey, charDataConKey, doubleDataConKey, floatDataConKey, intDataConKey, integerISDataConKey, integerIPDataConKey, integerINDataConKey, wordDataConKey, naturalNSDataConKey, naturalNBDataConKey )
 import {-# SOURCE #-} GHC.Builtin.WiredIn.Types (unmatchableDataConTy)
@@ -174,7 +174,7 @@ import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Word
 
 import Control.DeepSeq
-import Control.Monad ( foldM, guard, zipWithM )
+import Control.Monad ( foldM, guard )
 
 infixl 4 `mkApps`, `mkTyApps`, `mkVarApps`, `App`, `mkCoApps`
 -- Left associative, so that we can say (f `mkTyApps` xs `mkVarApps` ys)
@@ -2760,14 +2760,28 @@ computedIndexExpr = nativeIndexExprWith False extra
       , Just family <- sourceTableId_maybe fun <|> uninterpTableId_maybe fun
       , let (type_args, values) = span isTypeArg args
       , Just (tys, body, family_subst, binders) <- sourceIndexHead fun family type_args
-      , let (_, domains, result) = splitFunTys body
-      , values `equalLength` domains, values `equalLength` binders
-      , result `sameNativeIndexDomain` TyCoSubst.substTy family_subst (tyConResKind family)
-      = do { indices <- zipWithM operand domains values
-           ; if and (zipWith3 (has_domain family_subst) domains binders indices)
-             then Just (expr, mkTyConApp family (tys ++ indices))
+      , values `equalLength` binders
+      = do { (result, final_subst, rev_indices) <- go_args body family_subst binders values []
+           ; if result `sameNativeIndexDomain` TyCoSubst.substTy final_subst (tyConResKind family)
+             then Just (expr, mkTyConApp family (tys ++ reverse rev_indices))
              else Nothing }
       | otherwise = Nothing
+
+    go_args body fam_subst [] [] acc = Just (body, fam_subst, acc)
+    go_args body fam_subst (binder : binders) (val : vals) acc
+      | Just (af, _, mult, domain, rest) <- splitFunTy_maybe body
+      , isVisibleFunArg af = do
+          idx <- operand (Scaled mult domain) val
+          guard (has_domain fam_subst (Scaled mult domain) binder idx)
+          go_args rest (TyCoSubst.extendTvSubst fam_subst binder idx) binders vals (idx : acc)
+      | DepFunTy _ dep_bndr rest <- coreFullView body = do
+          let domain = varType dep_bndr
+              mult   = idMult dep_bndr
+          idx <- operand (Scaled mult domain) val
+          guard (has_domain fam_subst (Scaled mult domain) binder idx)
+          let rest' = replaceTermVarInType dep_bndr idx rest
+          go_args rest' (TyCoSubst.extendTvSubst fam_subst binder idx) binders vals (idx : acc)
+    go_args _ _ _ _ _ = Nothing
 
     operand (Scaled _ domain) value
       | Just _ <- nativeIndexFunctionTypeTys_maybe domain
