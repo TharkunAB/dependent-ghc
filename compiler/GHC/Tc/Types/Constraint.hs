@@ -401,6 +401,12 @@ data DelayedError
     -- ^ The actual method dictionary must select the checked source instance.
     -- See Note [Checked source method evidence] in GHC.Tc.Solver.Solve.
 
+  | DE_SourceSuper EvVar Id Name CtLoc
+    -- ^ A ClassAppSuper rewrite equated a Wanted dictionary with a
+    -- superclass-bearing lexical Given. Verify after solving that the Wanted
+    -- dictionary solved to a superclass projection of that Given.
+    -- See Note [Checked source method evidence] in GHC.Tc.Solver.Solve.
+
 
 instance Outputable DelayedError where
   ppr (DE_Hole hole) = ppr hole
@@ -409,6 +415,9 @@ instance Outputable DelayedError where
   ppr (DE_SourceMethod ev dfun method _)
     = text "Source method evidence:" <+> ppr method <+> ppr ev
       <+> dcolon <+> ppr (varType ev) <+> text "from" <+> ppr dfun
+  ppr (DE_SourceSuper ev super_given method _)
+    = text "Source superclass evidence:" <+> ppr method <+> ppr ev
+      <+> dcolon <+> ppr (varType ev) <+> text "from" <+> ppr super_given
 
 -- | A hole stores the information needed to report diagnostics
 -- about holes in terms (unbound identifiers or underscores) or
@@ -897,6 +906,8 @@ tcvs_of_errs (DE_NotConcrete {})    = mempty
 tcvs_of_errs (DE_Multiplicity co _) = deepDetCoFV co
 tcvs_of_errs (DE_SourceMethod ev dfun _ _)
   = deepDetTypeFV (varType ev) `mappend` deepDetTypeFV (varType dfun)
+tcvs_of_errs (DE_SourceSuper ev super_given _ _)
+  = deepDetTypeFV (varType ev) `mappend` deepDetTypeFV (varType super_given)
 
 tcvs_of_hole :: Hole -> DTyCoFV
 tcvs_of_hole (Hole { hole_ty = ty }) = deepDetTypeFV ty
@@ -1153,6 +1164,7 @@ dropMisleading wanted@(WC { wc_simple = simples, wc_impl = implics, wc_errors = 
     collect_guards WC { wc_errors = errors, wc_impl = implics } acc
       = foldr add_guard (foldr (collect_guards . ic_wanted) acc implics) errors
     add_guard (DE_SourceMethod ev _ _ _) acc = extendVarSet acc ev
+    add_guard (DE_SourceSuper ev _ _ _) acc = extendVarSet acc ev
     add_guard _ acc = acc
 
     keep_guarded ct
@@ -1180,6 +1192,7 @@ dropMisleading wanted@(WC { wc_simple = simples, wc_impl = implics, wc_errors = 
     keep_delayed_error (DE_NotConcrete {}) = True
     keep_delayed_error (DE_Multiplicity {}) = True
     keep_delayed_error (DE_SourceMethod {}) = True
+    keep_delayed_error (DE_SourceSuper {}) = True
 
 isSolvedStatus :: ImplicStatus -> Bool
 isSolvedStatus (IC_Solved {}) = True
@@ -1241,6 +1254,7 @@ nonDefaultableTyVarsOfWC (WC { wc_simple = simples, wc_impl = implics, wc_errors
       non_defaultable_tvs_of_err (DE_Hole {}) = emptyVarSet
       non_defaultable_tvs_of_err (DE_Multiplicity {}) = emptyVarSet
       non_defaultable_tvs_of_err (DE_SourceMethod ev _ _ _) = tyCoVarsOfType (varType ev)
+      non_defaultable_tvs_of_err (DE_SourceSuper ev _ _ _) = tyCoVarsOfType (varType ev)
 
 insolubleWC :: WantedConstraints -> Bool
 insolubleWC (WC { wc_impl = implics, wc_simple = simples, wc_errors = errors })
@@ -1253,6 +1267,7 @@ insolubleWC (WC { wc_impl = implics, wc_simple = simples, wc_errors = errors })
       is_insoluble (DE_NotConcrete {}) = True
       is_insoluble (DE_Multiplicity {}) = False
       is_insoluble (DE_SourceMethod {}) = False
+      is_insoluble (DE_SourceSuper {}) = False
 
 insolubleWantedCt :: Ct -> Bool
 -- | Is this a definitely insoluble Wanted constraint?

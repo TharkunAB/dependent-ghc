@@ -38,7 +38,8 @@ import GHC.Core.Type
 import GHC.Data.FastString
 import GHC.Data.Pair
 import GHC.Types.Basic (Boxity(Boxed), LeftOrRight(..))
-import GHC.Types.Var (ExistsTyFlag(..))
+import GHC.Types.Id ( isLocalId )
+import GHC.Types.Var (ExistsTyFlag(..), binderVar, tyVarKind)
 import GHC.Types.Var.Env (emptyInScopeSet, mkRnEnv2)
 import GHC.Types.Var.Set
 import GHC.Types.Name (Name, nameModule_maybe, nameOccName, stableNameCmp)
@@ -94,7 +95,9 @@ projection without changing interface serialization:
    direct selector predicate and @d_sub@ has a strict subclass predicate with a
    unique superclass path to that predicate. The constraint solver applies this
    rule only when @d_direct@ is a Wanted dictionary whose unique lexical Given
-   comes from the superclass of @d_sub@.
+   comes from the superclass of @d_sub@, and emits 'DE_SourceSuper' (or checks
+   the existing evidence binding) so the solver verifies that @d_direct@ solves
+   via a superclass selector chain from @d_sub@ rather than an outer instance.
 -}
 
 classAppMethodName, classAppSuperName :: FastString
@@ -107,8 +110,8 @@ classAppSuperName  = fsLit "ClassAppSuper"
 classAppMethodRule :: CoAxiomRule
 classAppMethodRule = BuiltInEqRule classAppMethodName proves
   where
-    proves [Pair lhs _, Pair rhs result]
-      | validClassAppMethodStep lhs rhs = Just (Pair lhs result)
+    proves [Pair lhs_l lhs_r, Pair rhs_l rhs_r]
+      | validClassAppMethodStep lhs_r rhs_l = Just (Pair lhs_l rhs_r)
     proves _ = Nothing
 
 -- | Produce nominal evidence reducing a ground 'ClassAppTy' to its certified
@@ -128,6 +131,7 @@ validClassAppMethodStep lhs rhs
   , Just (predicate, domain, result_kind) <- nativeClassSelectorTys sel inst
   , typeKind op `eqType` domain
   , kind `eqType` result_kind
+  , isLocalId dict
   , isNativeClassDictionaryId dict
   , case projectUniqueClassDict predicate [dict] of
       ScopedDirectDict d       -> d == dict
@@ -135,7 +139,9 @@ validClassAppMethodStep lhs rhs
       _                        -> False
   , isJust (sourceTableTermOcc (nameOccName (tyConName table)))
   , isJust (isClosedSynFamilyTyConWithAxiom_maybe table)
-  , tyConArity table == 1
+  , [bndr] <- tyConBinders table
+  , tyVarKind (binderVar bndr) `eqType` domain
+  , tyConResKind table `eqType` result_kind
   , typeKind rhs `eqType` result_kind
   = True
   | otherwise = False
@@ -146,8 +152,8 @@ validClassAppMethodStep lhs rhs
 classAppSuperRule :: CoAxiomRule
 classAppSuperRule = BuiltInEqRule classAppSuperName proves
   where
-    proves [Pair lhs _, Pair rhs result]
-      | validClassAppSuperStep lhs rhs = Just (Pair lhs result)
+    proves [Pair lhs_l lhs_r, Pair rhs_l rhs_r]
+      | validClassAppSuperStep lhs_r rhs_l = Just (Pair lhs_l rhs_r)
     proves _ = Nothing
 
 -- | Produce nominal evidence equating a Wanted direct dictionary 'ClassAppTy'
@@ -170,6 +176,8 @@ validClassAppSuperStep lhs rhs
   , Just (predicate, domain, result_kind) <- nativeClassSelectorTys sel1 inst1
   , typeKind op1 `eqType` domain
   , kind1 `eqType` result_kind
+  , isLocalId d_direct
+  , isLocalId d_sub
   , isNativeClassDictionaryId d_direct
   , isNativeClassDictionaryId d_sub
   , ScopedDirectDict d1 <- projectUniqueClassDict predicate [d_direct]
