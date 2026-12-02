@@ -5751,7 +5751,7 @@ hasMatchabilityMismatch ty1 ty2 =
     go env (FunTy _ ma1 _ arg1 res1) (FunTy _ ma2 _ arg2 res2)
       = not (TypeCompare.eqTypeX env ma1 ma2) || go env arg1 arg2 || go env res1 res2
     go env (DepFunTy vis1 v1 body1) (DepFunTy vis2 v2 body2)
-      | vis1 == vis2
+      | vis1 `eqDepFunVis` vis2
       = go env (varType v1) (varType v2) || go (rnBndr2 env v1 v2) body1 body2
     go env (ExistsTy flag1 v1 body1) (ExistsTy flag2 v2 body2)
       | flag1 == flag2

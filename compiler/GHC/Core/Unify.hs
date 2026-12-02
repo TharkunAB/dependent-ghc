@@ -1929,7 +1929,7 @@ unify_ty env (CoercionTy co1) (CoercionTy co2) kco
 
 -- See Note [Matching retained function types].
 unify_ty env (DepFunTy vis1 b1 body1) (DepFunTy vis2 b2 body2) kco
-  | vis1 == vis2
+  | vis1 `eqDepFunVis` vis2
   , allow_dep_decomp
   , isNativeRetainedBinder b1, isNativeRetainedBinder b2
   , typeKind (varType b1) `eqType` typeKind (varType b2)
@@ -2111,7 +2111,7 @@ unify_ty _ _ _ _ = surelyApart
 apartFromDepFun :: DepFunTyFlag -> Type -> UM ()
 apartFromDepFun vis ty
   | Just ty' <- coreView ty = apartFromDepFun vis ty'
-  | DepFunTy vis2 _ _ <- ty, vis /= vis2 = surelyApart
+  | DepFunTy vis2 _ _ <- ty, not (vis `eqDepFunVis` vis2) = surelyApart
   | LitTy {} <- ty = surelyApart
   | ForAllTy {} <- ty = surelyApart
   | ExistsTy {} <- ty = surelyApart
