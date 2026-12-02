@@ -59,7 +59,8 @@ import GHC.Core.FamInstEnv( normaliseTypeWithFuel )
 import GHC.Core.Class   ( Class )
 import GHC.Core.Coercion( hasCoercionHole, mkSymCo )
 import GHC.Core.Type (anyFreeVarsOfType, mkStrLitTy, mkCastTy, coreFullView, isFamFreeTy)
-import GHC.Core.TyCo.Rep (Type(ExistsTy))
+import GHC.Core.TyCon ( tyConName )
+import GHC.Core.TyCo.Rep (Type(ExistsTy, TyConApp))
 import GHC.Core.TyCo.Ppr( pprTyVars )
 import GHC.Core.TyCo.Tidy( tidyOpenTypeX )
 
@@ -1435,6 +1436,9 @@ checkInferredRetainedTypes local_value infos
     -- Check the kinds and final payload inside the whole package's scope.
     ordinary_schema ty = case coreFullView ty of
       ExistsTy _ binder body -> ordinary_type (varType binder) && ordinary_schema body
+      TyConApp tc [c, a]
+        | occNameFS (nameOccName (tyConName tc)) == fsLit "/\\"
+        -> ordinary_type c && ordinary_schema a
       payload                -> ordinary_type payload
     ordinary_type ty = isTauTy ty && not (hasNativeDependentExpr (Type ty))
 

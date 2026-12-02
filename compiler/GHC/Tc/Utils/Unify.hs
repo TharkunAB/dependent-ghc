@@ -1906,12 +1906,16 @@ tcSubTypeAmbiguity ctxt ty
     -- Look only at the telescope and at ordinary function arguments.
     has_retained (DepFunTy DepFunVisible _ _) = True
     has_retained (ForAllTy _ _ body)          = has_retained body
-    has_retained (FunTy _ _ _ arg res)       = has_retained arg || has_retained res
+    has_retained (ExistsTy _ _ body)          = has_retained body
+    has_retained (FunTy _ _ _ arg res)        = has_retained arg || has_retained res
     has_retained ty@(TyConApp tc args)
+      | [_, a] <- args
+      , occNameFS (nameOccName (tyConName tc)) == fsLit "/\\"
+      = has_retained a
       | isTypeSynonymTyCon tc
       , not (isTauTyCon tc && all isTauTy args)
       , Just rhs <- coreView ty               = has_retained rhs
-    has_retained _                           = False
+    has_retained _                            = False
 
     compare_rho actual expected
       | not (has_retained expected)
@@ -1948,6 +1952,22 @@ tcSubTypeAmbiguity ctxt ty
            ; let actual_arg = mkCastTy (mkTyVarTy skol) kind_co
            ; snd <$> checkConstraints skol_anon [skol] []
                  (compare_rho (substTyWith [a] [actual_arg] body_a) (substTy subst body_e)) }
+      | ExistsTy fl_a a body_a <- coreFullView actual
+      , ExistsTy fl_e e body_e <- coreFullView expected
+      , fl_a == fl_e
+      = do { kind_co <- unifyType Nothing (varType e) (varType a)
+           ; let skol_anon = UnifyForAllSkol expected
+           ; skol_info <- mkSkolemInfo skol_anon
+           ; (subst, [skol]) <- tcInstSkolTyVars skol_info [e]
+           ; let actual_arg = mkCastTy (mkTyVarTy skol) kind_co
+           ; snd <$> checkConstraints skol_anon [skol] []
+                 (compare_rho (substTyWith [a] [actual_arg] body_a) (substTy subst body_e)) }
+      | TyConApp tc_a [c_a, r_a] <- coreFullView actual
+      , TyConApp tc_e [c_e, r_e] <- coreFullView expected
+      , tc_a == tc_e
+      , occNameFS (nameOccName (tyConName tc_a)) == fsLit "/\\"
+      = do { _ <- unifyType Nothing c_a c_e
+           ; compare_rho r_a r_e }
       | FunTy af1 ma1 mult1 arg1 res1 <- coreFullView actual
       , FunTy af2 ma2 mult2 arg2 res2 <- coreFullView expected
       , af1 == af2
@@ -6784,19 +6804,20 @@ metavariable, or a sigma type whose body is a type variable. Unify the types
 instead, as in Note [Introducing an implicit existential]. Thus an existing
 pair passes through unchanged and is not forced.
 
-Application checking ('GHC.Tc.Gen.App'), case expressions and lexical let
-bindings ('GHC.Tc.Gen.Expr'), function equations ('GHC.Tc.Gen.Match'), and
-nested constructor patterns ('GHC.Tc.Gen.Pat') also open an inferred or
+Application checking ('GHC.Tc.Gen.App'), compound expressions (tuples, lists,
+if conditions, case scrutinees, and singleton non-recursive let RHSs in
+'GHC.Tc.Gen.Expr'), function equations ('GHC.Tc.Gen.Match'), and nested
+constructor or literal patterns ('GHC.Tc.Gen.Pat') also open an inferred or
 matched qualified pair @C /\\ ty@ (both under @exists@ and standalone) when
 the context demands the payload rather than a qualified pair. Opening binds
-the dictionary with 'NativeExistsQualUnpack' (or a 'ConPat' for 'MkCPair' in
-nested patterns) and passes it as a Given to the enclosing application or
-pattern implication. Combinators whose formal argument is itself @C' /\\ ty'@
-(such as 'withEvidence') and explicit 'MkCPair' patterns still receive the
-pair intact. Full enclosing-lambda hoisting of Givens and custom ambiguity
-checking (draft proposal #473 rules IGiven and Ambiguity) remain outside this
-scope.
--}
+the dictionary lazily with 'NativeExistsQualUnpack' (see Note [Lazy qualified
+pair unpacking] in GHC.HsToCore.Expr) or with a 'ConPat' for 'MkCPair' in
+nested patterns, and passes it as a Given to the enclosing implication so
+sibling expressions share both witnesses and dictionaries without forcing
+unused pairs. Combinators whose formal argument is itself @C' /\\ ty'@ (such
+as 'withEvidence') and explicit 'MkCPair' patterns still receive the pair
+intact. Unused parameters are never opened eagerly, avoiding silent shadowing
+of top-level instances. -}
 
 -- | Test whether an existential package has a predicative, family-free tau
 -- structure, allowing in-scope free type variables that 'check_ty_eq_rhs'

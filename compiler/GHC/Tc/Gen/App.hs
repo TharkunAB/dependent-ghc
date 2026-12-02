@@ -15,6 +15,8 @@ module GHC.Tc.Gen.App
        , tcQuickLookLambdaMatches
        , tcLexicalPackageOperand
        , tcCheckUnpackableExpr
+       , AppUnpackState, getAppUnpackState, withAppUnpackState
+       , runAppUnpackScopeIf, rnExprMayHaveImplicitExists
        , tcRetainedInferableArg, tcRetainedArg
        , RetainedCoreMode(..), tcExprToRetainedCore
        , tcOptionalLetOperand, tcOptionalLetFunctionOperand
@@ -929,7 +931,7 @@ rnExprMayHaveImplicitExists (L _ expr) = case expr of
     (||) <$> rnExprMayHaveImplicitExists e <*> hsTypeMayHaveImplicitExists body
   ExplicitTuple _ args _ -> anyM id [rnExprMayHaveImplicitExists e | Present _ e <- args]
   ExplicitList _ exprs -> anyM rnExprMayHaveImplicitExists exprs
-  HsIf _ _ t f -> (||) <$> rnExprMayHaveImplicitExists t <*> rnExprMayHaveImplicitExists f
+  HsIf _ p t f -> anyM rnExprMayHaveImplicitExists [p, t, f]
   HsMultiIf _ grhss -> anyM (\(L _ (GRHS _ _ b)) -> rnExprMayHaveImplicitExists b) grhss
   HsCase _ scrut (MG { mg_alts = L _ alts }) ->
     (||) <$> rnExprMayHaveImplicitExists scrut <*> anyM match_may alts
@@ -1116,9 +1118,28 @@ tcOrdinaryApp rn_expr rn_fun rn_args exp_res_ty = do
   let rn_head = (rn_fun, fun_lspan)
   mb_st <- getAppUnpackState
   case mb_st of
-    _ | null rn_args -> do
-      (tc_fun0, fun_sigma0) <- tcInferAppHead rn_head
-      tcOrdinaryAppWithPrefix [] rn_expr rn_head tc_fun0 fun_sigma0 rn_args exp_res_ty
+    _ | all is_par_wrap rn_args -> do
+      (tc_fun0, fun_sigma0) <- withAppUnpackState Nothing $ tcInferAppHead rn_head
+      case exp_res_ty of
+        Check exp_rho -> do
+          fun_sigma <- liftZonkM (zonkTcType fun_sigma0)
+          can_unpack <- case mb_st of
+            Just _  -> pure True
+            Nothing -> isImplicitOrQualPkg True (implicitSpineHead fun_sigma)
+          if not can_unpack
+            then tcOrdinaryAppWithPrefix [] rn_expr rn_head tc_fun0 fun_sigma rn_args exp_res_ty
+            else case mb_st of
+              Just cur_st ->
+                tcUnpackNullaryHead cur_st rn_expr rn_head tc_fun0 fun_sigma rn_args exp_rho
+              Nothing ->
+                runAppUnpackScopeIf True exp_res_ty $ \mb_root_st inner_exp ->
+                  case (mb_root_st, inner_exp) of
+                    (Just cur_st, Check inner_rho) ->
+                      tcUnpackNullaryHead cur_st rn_expr rn_head tc_fun0 fun_sigma rn_args inner_rho
+                    _ ->
+                      tcOrdinaryAppWithPrefix [] rn_expr rn_head tc_fun0 fun_sigma rn_args inner_exp
+        Infer _ ->
+          tcOrdinaryAppWithPrefix [] rn_expr rn_head tc_fun0 fun_sigma0 rn_args exp_res_ty
     Just cur_st -> do
       (tc_fun0, fun_sigma0) <- withAppUnpackState Nothing $ tcInferAppHead rn_head
       fun_sigma <- liftZonkM (zonkTcType fun_sigma0)
@@ -1129,6 +1150,48 @@ tcOrdinaryApp rn_expr rn_fun rn_args exp_res_ty = do
       may_unpack <- spineMayUnpackImplicitExists fun_sigma rn_args
       runAppUnpackScopeIf may_unpack exp_res_ty $ \mb_root_st inner_exp ->
         tcOrdinaryAppHead mb_root_st [] rn_expr rn_head tc_fun0 fun_sigma rn_args inner_exp
+  where
+    is_par_wrap (EWrap (EPar _)) = True
+    is_par_wrap _                = False
+
+-- | Unpack a checked nullary expression (bare variable or parenthesised head)
+-- whose inferred type is an implicit existential or qualified pair @C /\\ t@
+-- when the expected type demands a payload.
+tcUnpackNullaryHead
+  :: AppUnpackState -> HsExpr GhcRn -> (HsExpr GhcRn, SrcSpan)
+  -> HsExpr GhcTc -> TcSigmaType -> [HsExprArg 'TcpRn] -> TcRhoType
+  -> TcM (HsExpr GhcTc)
+tcUnpackNullaryHead cur_st rn_expr rn_head@(rn_fun, fun_lspan) tc_fun0 fun_sigma rn_args exp_rho = do
+  (demands_ex, demands_qual) <- demandsPayloadKinds (Just cur_st) exp_rho
+  should_unpack <- if demands_ex
+                   then isImplicitOrQualPkg demands_qual (implicitSpineHead fun_sigma)
+                   else pure False
+  if not should_unpack
+    then tcOrdinaryAppWithPrefix [] rn_expr rn_head tc_fun0 fun_sigma rn_args (Check exp_rho)
+    else do
+      ((inst_wrap, pkg_ty0), pkg_w) <- captureConstraints $
+        withAppUnpackState Nothing $
+          if isSigmaTy fun_sigma
+          then topInstantiate (exprCtOrigin rn_expr) fun_sigma
+          else pure (idHsWrapper, fun_sigma)
+      pkg_ty <- liftZonkM (zonkTcType pkg_ty0)
+      still_pkg <- isImplicitOrQualPkg demands_qual pkg_ty
+      if not still_pkg
+        then do
+          emitConstraints pkg_w
+          tcOrdinaryAppWithPrefix [] rn_expr rn_head tc_fun0 fun_sigma rn_args (Check exp_rho)
+        else do
+          recordPkgWanted cur_st pkg_w
+          let checked_pkg = L (noAnnSrcSpan fun_lspan) (mkHsWrap inst_wrap tc_fun0)
+          mb_key <- openingKey demands_qual (L (noAnnSrcSpan fun_lspan) rn_fun) checked_pkg
+          payload_id <- unpackImplicitExistsAt cur_st demands_qual fun_lspan ManyTy
+                          mb_key pkg_ty checked_pkg
+          wrap <- tcSubTypeSigma (exprCtOrigin rn_expr) GenSigCtxt (varType payload_id) exp_rho
+          let unpacked = mkHsWrap wrap (mkHsVar (noLocA payload_id))
+          pure $ foldl' (\e arg -> case arg of
+                                     EWrap (EPar _) -> gHsPar (L (noAnnSrcSpan fun_lspan) e)
+                                     _              -> e)
+                        unpacked rn_args
 
 tcOrdinaryAppHead
   :: Maybe AppUnpackState -> [HsExprArg 'TcpInst] -> HsExpr GhcRn -> (HsExpr GhcRn, SrcSpan)
