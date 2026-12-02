@@ -31,7 +31,8 @@ import GHC.Tc.Types.Evidence
 import GHC.Tc.Errors.Types
 import GHC.Core.TyCon
 import GHC.Core.TyCo.Rep   -- performs delicate algorithm on types
-import GHC.Core.TyCo.FVs( univCoDepsDeepCoVars, univCoDepsDeepHoles, univCoDepsHasHoles
+import GHC.Core.TyCo.FVs( anyFreeVarsOfType, anyFreeVarsOfTypes
+                        , univCoDepsDeepCoVars, univCoDepsDeepHoles, univCoDepsHasHoles
                         , coHolesOfCo, coHolesOfTypes
                         , emptyUnivCoDeps, isEmptyUnivCoDeps
                         , addUnivCoDep, addUnivCoDepCoVar, addUnivCoDepHole
@@ -54,7 +55,7 @@ import GHC.Driver.DynFlags
 import GHC.Tc.Utils.Monad (rewriterTcMPlugins)
 import qualified GHC.Tc.Utils.Monad as TcM
 import GHC.Tc.Gen.SourceTable
-  ( SourceMethodPlan(..), isSourceFilterGuard, lookupSourceClassMethod, lookupSourceDFunTree
+  ( SourceMethodPlan(..), isSourceFilterGuard, lookupSourceDFunTree
   , recordSourceMethodUse, sourceTableFamilyAppUse )
 import GHC.Utils.Outputable
 import GHC.Utils.Panic
@@ -135,6 +136,7 @@ runRewrite loc flav eq_rel thing_inside
        ; source_lets <- getSourceLetScope
        ; used_cos_ref  <- newTcRef emptyUnivCoDeps
        ; rewriters_ref <- newTcRef emptyCoHoleSet
+       ; class_givens_ref <- newTcRef Nothing
        ; let fmode = RE { re_loc       = resetCtLocDepth loc
                             -- Start reducing from zero
                         , re_flavour   = flav
@@ -148,9 +150,8 @@ runRewrite loc flav eq_rel thing_inside
                         , re_index_expanding = emptyVarSet
                         , re_native_binders = native_binders
                         , re_fam_axioms_only = False
-                        , re_zap_coercions = isEmptyVarEnv source_lets
-                                             && isEmptyVarSet native_binders
-                                             && gopt Opt_ZapCoercions dflags }
+                        , re_zap_coercions = gopt Opt_ZapCoercions dflags
+                        , re_class_givens = class_givens_ref }
        ; res <- runRewriteM thing_inside fmode
        ; rewriters <- readTcRef rewriters_ref
        ; return (res, rewriters) }
@@ -200,8 +201,7 @@ setEqRel new_eq_rel thing_inside
 -- See Note [Rewriting retained dependent functions].
 withNativeBinder :: Id -> RewriteM a -> RewriteM a
 withNativeBinder b thing_inside
-  = withRewriteEnv (\env -> env { re_native_binders = extendVarSet (re_native_binders env) b
-                               , re_zap_coercions = False }) thing_inside
+  = withRewriteEnv (\env -> env { re_native_binders = extendVarSet (re_native_binders env) b }) thing_inside
 {-# INLINE withNativeBinder #-}
 
 -- | Extend the runtime relation together with its side-effect scope.
@@ -624,6 +624,12 @@ one of the following shapes:
     but only after rewriting one of its arguments.
   (WorthCaching2)
     We rewrote a type family application using an exactly-matching inert.
+  (WorthCaching3)
+    We rewrote a type family application to a non-family-headed RHS (such as a
+    promoted data constructor) and rewriting that RHS performed at least one
+    nested type-family reduction. This caches recursive functions that build
+    constructors around recursive calls (such as Length, plus, or fibPair)
+    without caching trivial single-step base equations or stuck unfoldings.
 
 In particular, if every step in the chain reduces immediately, using a type
 family equation (or a previously cached reduction) without having to rewrite any
@@ -877,8 +883,10 @@ scope. See Note [Native runtime binder scopes] in GHC.Tc.Solver.Monad.
 In this mode:
 
 * Do not query or call rewriting plugins. They can emit Wanted constraints.
-* Do not read or write the family application cache. Its reductions can carry
-  evidence outside the runtime binder's scope.
+* Do not read or write the family application cache for applications whose
+  arguments, reduct, or coercion dependencies mention an active retained Id
+  or local source-let. Applications independent of those local binders may
+  still use the cache safely.
 * Do not rewrite family applications with inert equalities.
 * A type variable can follow an inert Given only when its predicate, canonical
   RHS and evidence coercion have no deep free occurrence of an active retained
@@ -887,8 +895,10 @@ In this mode:
   alone does not detect a hole. This allows an outer runtime index in the Given.
   Preserve eqCanRewriteFR, role conversion and recordRewriter. Do not follow
   Wanted evidence. This read-only path emits no new constraints.
-* Do not zap coercions. Keep the explicit scoped DepFunCo proof, and do not run
-  an intermediate lint check on a body whose runtime Id is not yet bound.
+* Do not zap coercions whose endpoints or dependencies mention an active
+  retained Id or local source-let. Keep the explicit scoped DepFunCo proof,
+  and do not run an intermediate lint check on a body whose runtime Id is not
+  yet bound. Reductions independent of those local binders may still be zapped.
 
 Global family axioms can still reduce. Ordinary type meta-variables can still be
 read and zonked. These paths emit no new constraints or index assignments.
@@ -1078,65 +1088,80 @@ rewrite_one ty@ClassAppTy{}
         _ -> liftTcS $ failTcS $ TcRnRetainedQuantificationError
                (RetainedSolverType (ClassAppTy sel insts (TermVarTy dict) op kind))
 
-    reduce_class_app env role sel insts_l dict_l op' kind_l co_cong lhs_ty keep_cong = do
-      givens <- liftTcS getInertGivens
-      let zonk_ev_id ev = liftTcS (wrapTcS (TcM.liftZonkM (TcM.zonkId (ctEvEvId ev))))
-      all_given_ids <- sequence
-        [ zonk_ev_id ev | CDictCan (DictCt { di_ev = ev }) <- givens ]
-      direct_given_ids <- sequence
-        [ zonk_ev_id ev
-        | CDictCan (DictCt { di_ev = ev }) <- givens
-        , GivenOrigin{} <- [ctEvOrigin ev] ]
+    get_class_givens env = liftTcS $ do
+      let ref = re_class_givens env
+      cached <- readTcRef ref
+      case cached of
+        Just res -> return res
+        Nothing -> do
+          givens <- getInertGivens
+          pairs <- sequence
+            [ do { ev_id <- wrapTcS (TcM.liftZonkM (TcM.zonkId (ctEvEvId ev)))
+                 ; let is_direct = case ctEvOrigin ev of
+                                     GivenOrigin {} -> True
+                                     _              -> False
+                 ; return (ev_id, is_direct) }
+            | CDictCan (DictCt { di_ev = ev }) <- givens ]
+          let all_ids    = map fst pairs
+              direct_ids = [ v | (v, True) <- pairs ]
+              res        = (all_ids, direct_ids)
+          writeTcRef ref (Just res)
+          return res
+
+    reduce_class_app env role sel insts_l dict_l op' kind_l co_cong lhs_ty keep_cong =
       case Core.nativeClassSelectorTys sel insts_l of
-        Just (predicate, _domain, _result)
-          | not (dict_l `elem` all_given_ids) ->
-            -- First equate a Wanted direct dictionary with its unique lexical
-            -- superclass Given so polymorphic superclass wrappers unify cleanly.
-            -- Verify that the Wanted dictionary actually solves via a superclass
-            -- projection from d_sub (either already bound or via DE_SourceSuper).
-            case Core.projectUniqueClassDict predicate direct_given_ids of
-              Core.ScopedSuperclassDict d_sub _
-                | idType dict_l `tcEqType` predicate
-                , d_sub /= dict_l
-                , let rhs_super = ClassAppTy sel insts_l (TermVarTy d_sub) op' kind_l
-                , Just co_super <- proveClassAppSuper lhs_ty rhs_super -> do
-                    bindings <- liftTcS (getInScopeEvBindsVars >>= traverse getTcEvBindsMap)
-                    case firstJust (\scope -> lookupEvBind scope dict_l) bindings of
-                      Just _ -> do
-                        matches <- liftTcS (sourceSuperEvidenceMatches bindings dict_l d_sub)
-                        if matches
-                          then return $! downgradeRedn role Nominal (mkReduction (mkTransCo co_cong co_super) rhs_super)
-                          else keep_cong
-                      Nothing -> do
-                        liftTcS (emitDelayedErrorTcS (DE_SourceSuper dict_l d_sub (idName sel) (re_loc env)))
-                        return $! downgradeRedn role Nominal (mkReduction (mkTransCo co_cong co_super) rhs_super)
-              _ | all (\t -> noFreeVarsOfType t && isTyFamFree t) insts_l
-                , not (any (\g -> varType g `tcEqType` predicate) all_given_ids)
-                , not (any (\g -> varType g `tcEqType` idType dict_l) all_given_ids)
-                -> do
-                    mb_plan <- liftTcS (wrapTcS (lookupSourceClassMethod sel insts_l))
-                    case mb_plan of
-                      Just plan
-                        | not (any (\p -> any (\g -> varType g `tcEqType` p) all_given_ids) (smp_predicates plan)) -> do
-                            mb_expected_tree <-
-                              if idType dict_l `tcEqType` predicate
-                                then return (Just (smp_expected plan))
-                                else case (getClassPredTys_maybe (idType dict_l), Core.projectUniqueClassDict predicate [dict_l]) of
-                                  (Just (sub_cls, sub_insts), Core.ScopedSuperclassDict d _)
-                                    | d == dict_l -> liftTcS (wrapTcS (lookupSourceDFunTree sub_cls sub_insts))
-                                  _ -> return Nothing
-                            case mb_expected_tree of
-                              Just expected_tree
-                                | let fam_ty = mkTyConApp (smp_table plan) (smp_prefix plan ++ [op'])
-                                , Just co_method <- proveClassAppMethod lhs_ty fam_ty -> do
-                                    liftTcS (wrapTcS (mapM_ (\(df, s, w) -> recordSourceMethodUse df s w) (smp_uses plan)))
-                                    liftTcS (emitDelayedErrorTcS (DE_SourceMethod dict_l expected_tree (idName sel) (re_loc env)))
-                                    Reduction fam_co fam_nf <- bumpReductionDepthRM lhs_ty (rewrite_one fam_ty)
-                                    let step_co = downgradeRole role Nominal (mkTransCo co_cong co_method)
-                                    return $! mkReduction (mkTransCo step_co fam_co) fam_nf
-                              _ -> keep_cong
-                      _ -> keep_cong
-                | otherwise -> keep_cong
+        Just (predicate, _domain, _result) -> do
+          (all_given_ids, direct_given_ids) <- get_class_givens env
+          if dict_l `elem` all_given_ids
+            then keep_cong
+            else
+              -- First equate a Wanted direct dictionary with its unique lexical
+              -- superclass Given so polymorphic superclass wrappers unify cleanly.
+              -- Verify that the Wanted dictionary actually solves via a superclass
+              -- projection from d_sub (either already bound or via DE_SourceSuper).
+              case Core.projectUniqueClassDict predicate direct_given_ids of
+                Core.ScopedSuperclassDict d_sub _
+                  | idType dict_l `tcEqType` predicate
+                  , d_sub /= dict_l
+                  , let rhs_super = ClassAppTy sel insts_l (TermVarTy d_sub) op' kind_l
+                  , Just co_super <- proveClassAppSuper lhs_ty rhs_super -> do
+                      bindings <- liftTcS (getInScopeEvBindsVars >>= traverse getTcEvBindsMap)
+                      case firstJust (\scope -> lookupEvBind scope dict_l) bindings of
+                        Just _ -> do
+                          matches <- liftTcS (sourceSuperEvidenceMatches bindings dict_l d_sub)
+                          if matches
+                            then return $! downgradeRedn role Nominal (mkReduction (mkTransCo co_cong co_super) rhs_super)
+                            else keep_cong
+                        Nothing -> do
+                          liftTcS (emitDelayedErrorTcS (DE_SourceSuper dict_l d_sub (idName sel) (re_loc env)))
+                          return $! downgradeRedn role Nominal (mkReduction (mkTransCo co_cong co_super) rhs_super)
+                _ | all (\t -> noFreeVarsOfType t && isTyFamFree t) insts_l
+                  , not (any (\g -> varType g `tcEqType` predicate) all_given_ids)
+                  , not (any (\g -> varType g `tcEqType` idType dict_l) all_given_ids)
+                  -> do
+                      mb_plan <- liftTcS (lookupSourceClassMethodCached sel insts_l)
+                      case mb_plan of
+                        Just plan
+                          | not (any (\p -> any (\g -> varType g `tcEqType` p) all_given_ids) (smp_predicates plan)) -> do
+                              mb_expected_tree <-
+                                if idType dict_l `tcEqType` predicate
+                                  then return (Just (smp_expected plan))
+                                  else case (getClassPredTys_maybe (idType dict_l), Core.projectUniqueClassDict predicate [dict_l]) of
+                                    (Just (sub_cls, sub_insts), Core.ScopedSuperclassDict d _)
+                                      | d == dict_l -> liftTcS (wrapTcS (lookupSourceDFunTree sub_cls sub_insts))
+                                    _ -> return Nothing
+                              case mb_expected_tree of
+                                Just expected_tree
+                                  | let fam_ty = mkTyConApp (smp_table plan) (smp_prefix plan ++ [op'])
+                                  , Just co_method <- proveClassAppMethod lhs_ty fam_ty -> do
+                                      liftTcS (wrapTcS (mapM_ (\(df, s, w) -> recordSourceMethodUse df s w) (smp_uses plan)))
+                                      liftTcS (emitDelayedErrorTcS (DE_SourceMethod dict_l expected_tree (idName sel) (re_loc env)))
+                                      Reduction fam_co fam_nf <- bumpReductionDepthRM lhs_ty (rewrite_one fam_ty)
+                                      let step_co = downgradeRole role Nominal (mkTransCo co_cong co_method)
+                                      return $! mkReduction (mkTransCo step_co fam_co) fam_nf
+                                _ -> keep_cong
+                        _ -> keep_cong
+                  | otherwise -> keep_cong
         _ -> keep_cong
 rewrite_one ty@DepDictTy{}
   = do { ty' <- liftTcS $ zonkTcType ty
@@ -1619,17 +1644,18 @@ rewriteExactFamAppWithOrigins origins tc tys =
               ; zapped_redn <- if source_proof then return redn else zapRedn deps fam_ty redn
 
                 -- See Note [The family application cache]
-              ; eq_rel <- getEqRel
-              ; source_lets <- getRewriteEnvField re_source_lets
-              ; when (  isEmptyVarEnv source_lets
+              ; env <- getRewriteEnv
+              ; mode <- liftTcS getTcSMode
+              ; when (  not (re_fam_axioms_only env)
+                     && not (tcsmGivenOnly mode)
                      && worth_caching                 -- (FAC_WorthCaching)
                      && not source_proof
-                     && eq_rel == NomEq               -- (FAC_Role)
+                     && re_eq_rel env == NomEq        -- (FAC_Role)
                      && not (univCoDepsHasHoles deps) -- (FAC_Holes)
+                     && canZapInScope env deps fam_ty (reductionReducedType zapped_redn)
                      ) $
                   -- NB: (FAC_Flag) is checked in 'extendFamAppCache'.
-                  withoutExternalEvidence () $
-                    liftTcS $ extendFamAppCache tc tys zapped_redn
+                  liftTcS $ extendFamAppCache tc tys zapped_redn
 
               ; return zapped_redn
               }}
@@ -1820,7 +1846,8 @@ rewrite_exact_fam_app origins fam_ty tc tys
            FamAppNotReduced {} -> return step
            -- REWRITE-RESULT: 'F tys' rewrote to 'rhs'; now rewrite 'rhs'.
            FamAppReduced (Reduction co rhs) worth_caching evidence_args
-             -> do { (rest_redn, rest_worth_caching)
+             -> do { liftTcS bumpFamStepCountTcS
+                   ; (rest_redn, rest_worth_caching)
                        <- withFamilyEvidence tc evidence_args $
                           bumpReductionDepthRM fam_ty $ rewrite_rhs rhs
                    ; return $! FamAppReduced (co `mkTransRedn` rest_redn)
@@ -1837,8 +1864,11 @@ rewrite_exact_fam_app origins fam_ty tc tys
            ; redn' <- rewrite_app_ty_args redn tys_rest
            ; return (redn', worth_caching) }
       | otherwise
-      = do { redn <- rewrite_one rhs
-           ; return (redn, False) }
+      -- See (WorthCaching3) in Note [When is a reduction worth caching?].
+      = do { steps0 <- liftTcS getFamStepCountTcS
+           ; redn <- rewrite_one rhs
+           ; steps1 <- liftTcS getFamStepCountTcS
+           ; return (redn, steps1 > steps0) }
 
 -- | Try to reduce the an exactly-saturated type family application once:
 -- STEPs 1-5 of Note [How to normalise a family application].
@@ -2552,12 +2582,36 @@ significant implementation cost).
 -- See (ZapRewrite) in Note [Coercion zapping].
 --
 -- No-op under @-fno-zap-coercions@.
+-- | Check whether a family reduction is independent of active local retained
+-- binders and local source-let definitions, so that zapping and caching are
+-- safe. See Note [Rewriting retained dependent functions].
+canZapInScope :: RewriteEnv -> UnivCoDeps -> TcType -> TcType -> Bool
+canZapInScope env deps lhs xi
+  = (isEmptyVarSet native_binders
+     || (not (mentions_native lhs)
+         && not (mentions_native xi)
+         && (isEmptyVarSet dep_cvs
+             || (disjointVarSet native_binders dep_cvs
+                 && not (anyVarSet (mentions_native . varType) dep_cvs)))))
+    && (isEmptyVarEnv source_lets
+        || (not (mentions_source_let lhs)
+            && not (mentions_source_let xi)
+            && (isEmptyVarSet dep_cvs
+                || not (any (`elemVarSet` dep_cvs) (nonDetEltsUFM source_lets)))))
+  where
+    native_binders      = re_native_binders env
+    source_lets         = re_source_lets env
+    dep_cvs             = univCoDepsDeepCoVars deps
+    mentions_native     = anyFreeVarsOfType (`elemVarSet` native_binders)
+    mentions_source_let = anyFreeVarsOfType (`elemVarEnv` source_lets)
+
 zapRedn :: UnivCoDeps -- ^ dependencies of the coercion being zapped
         -> TcType     -- ^ LHS type of the reduction
         -> Reduction
         -> RewriteM Reduction
 zapRedn deps lhs redn@(Reduction _co xi) = mkRewriteM $ \env ->
   if not (re_zap_coercions env)
+     || not (canZapInScope env deps lhs xi)
   then return redn
   else
   do { let
@@ -2711,14 +2765,27 @@ try_to_reduce tc tys tc_rewriters = mkRewriteM $ \env ->
                  match <- wrapTcS $ TcM.setCtLocM (re_loc env) $ matchFamTcM tc tys
                  maybe (return NoFamilyReduction) (finish FreshReduction) match
 
+           no_scoped_vars
+             = (isEmptyVarSet (re_native_binders env)
+                || not (anyFreeVarsOfTypes (`elemVarSet` re_native_binders env) tys))
+               && (isEmptyVarEnv (re_source_lets env)
+                   || not (anyFreeVarsOfTypes (`elemVarEnv` re_source_lets env) tys))
+
+           can_use_cache
+             = not (re_fam_axioms_only env)
+               && isNothing (re_source_proof env)
+               && no_scoped_vars
+
            -- STEP 1b & STEP 4b, followed by the top-level instances.
-           try_cache = do
-             { cached <- lookupFamilyEvidence eq_rel (re_evidence_path env) tc tys (lookupFamAppCache tc tys)
-             ; maybe match_fam (use_external CachedReduction) cached }
+           try_cache
+             | can_use_cache = do
+               { cached <- lookupFamilyEvidence eq_rel (re_evidence_path env) tc tys (lookupFamAppCache tc tys)
+               ; maybe match_fam (use_external CachedReduction) cached }
+             | otherwise = match_fam
 
        ; if re_fam_axioms_only env || not (isEmptyVarSet (re_native_binders env))
          -- See Note [Rewriting retained dependent functions].
-         then match_fam
+         then try_cache
          else case tc_rewriters of
                 [] -> try_cache
                 _  -> do { plugin <- runTcPluginRewriters env tc_rewriters tys
