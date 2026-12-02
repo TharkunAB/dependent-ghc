@@ -34,8 +34,7 @@ import GHC.Core.DataCon
   , isVanillaDataCon, splitPromotedDataConApp )
 import GHC.Core.InstEnv (instanceDFunId, isIncoherent, lookupUniqueInstEnv)
 import GHC.Core.TyCon
-  ( TyCon, closedFamilyTyConCoAxiom_maybe, isBoxedDataTyCon, isNewTyCon
-  , newTyConCo_maybe, tyConArity, tyConDataCons, tyConName )
+  ( isNewTyCon, newTyConCo_maybe, tyConArity, tyConDataCons, tyConName )
 import GHC.Core.Predicate (classMethodInstTy, getClassPredTys_maybe, isUnaryClass)
 import GHC.Core.TyCo.FVs (anyFreeVarsOfType, tyCoVarsOfTypeList)
 import GHC.Core.TyCo.Rep (Coercion, Scaled(..), scaledThing, Type(AppTy, CastTy, TermAppTy, TermVarTy, TyVarTy))
@@ -44,7 +43,7 @@ import GHC.Core.Type (Kind, PredType, Type, FunTyFlag(FTF_T_T), getTyVar_maybe, 
                       splitForAllForAllTyBinders, splitFunTy_maybe, splitTyConApp_maybe,
                       substTyWith, tcIsLiftedTypeKind, typeKind)
 import GHC.Core.Utils (exprType, mkCast)
-import GHC.Core.TyCo.Subst (lookupTyVar, substTheta, substTy, zipTvSubst)
+import GHC.Core.TyCo.Subst (lookupTyVar, substTheta, substTy)
 import GHC.Core.Unify (tcMatchTys)
 import GHC.Data.FastString (fsLit)
 import GHC.Data.Maybe (MaybeErr(..), isJust, isNothing)
@@ -55,7 +54,7 @@ import GHC.Iface.Load (findAndReadIface)
 import GHC.Iface.Syntax (IfaceDecl(..), IfaceExpr(..), IfaceInfoItem(..), IfaceOneShot(..), IfaceUnfolding(..))
 import GHC.IfaceToCore (tcIfaceExpr)
 import GHC.Rename.Env (DeprecationWarnings(NoDeprecationWarnings), addUsedGREs)
-import GHC.Tc.Gen.SourceTable (groundFirstHead)
+import GHC.Tc.Gen.SourceTable (groundFirstHead, sameTemplateType, sourceTableCoreTemplate)
 import GHC.Tc.Types (IfL)
 import GHC.Tc.Utils.Env (tcGetInstEnvs, tcLookupGlobal)
 import GHC.Tc.Utils.Monad (TcM, getGblEnv, getTopEnv, initIfaceLcl, initIfaceTcRn,
@@ -660,20 +659,6 @@ readOpenDefinition identifier = do
             else Left WrongTemplateType
       | otherwise -> fallback
 
--- | Compare a Core template's type against its declared 'Id' type, ignoring
--- 'Inferred' versus 'Specified' binder specificity introduced by Core 'Lam'.
-sameTemplateType :: Type -> Type -> Bool
-sameTemplateType t1 t2
-  | tcEqType t1 t2 = True
-  | (b1, r1) <- splitForAllForAllTyBinders t1
-  , (b2, r2) <- splitForAllForAllTyBinders t2
-  , not (null b1), equalLength b1 b2
-  , let vs1 = [v | (_, Bndr v _) <- b1]
-        vs2 = [v | (_, Bndr v _) <- b2]
-  , and (zipWith (\v1 v2 -> tcEqType (tyVarKind v1) (tyVarKind v2)) vs1 vs2)
-  = sameTemplateType (substTyWith vs1 (map mkTyVarTy vs2) r1) r2
-  | otherwise = False
-
 -- | Synthesize the dictionary-unwrap selector expression for a unary class method.
 unaryClassSelRhs :: Class -> TcM (Maybe CoreExpr)
 unaryClassSelRhs cls
@@ -742,87 +727,6 @@ stdEqListCoreTemplate owner
               then Just tmpl
               else Nothing)
   | otherwise = pure Nothing
-
--- | Reconstruct a pure Core template from a single-column certified 'SourceTable'
--- when an imported function omits its 'IfCoreUnfold' due to phase pragmas (e.g. '++').
-sourceTableCoreTemplate :: Id -> TyCon -> TcM (Maybe CoreExpr)
-sourceTableCoreTemplate owner table
-  | Just axiom <- closedFamilyTyConCoAxiom_maybe table
-  , let branches = fromBranches (coAxiomBranches axiom)
-        (bndrs, rho) = splitForAllForAllTyBinders (idType owner)
-        tvs = [tv | (_, Bndr tv (Invisible _)) <- bndrs]
-  , not (null branches), equalLength tvs bndrs
-  , Just (doms, res_ty) <- peelValArrows rho
-  , not (null doms) = do
-      arg_ids <- mapM (freshLocal "st_arg") doms
-      wild_ids <- mapM (freshLocal "st_wild") doms
-      let try_col col_idx
-            | Just (tc, tc_args) <- splitTyConApp_maybe (doms !! col_idx)
-            , isBoxedDataTyCon tc = do
-                mb_alts <- traverse (build_alt col_idx tc tc_args arg_ids) branches
-                pure $ do
-                  alts <- sequence mb_alts
-                  let sorted = sortBy (\(Alt c1 _ _) (Alt c2 _ _) -> compare c1 c2) alts
-                      scrut  = arg_ids !! col_idx
-                      wild   = wild_ids !! col_idx
-                      tmpl   = mkLams (tvs ++ arg_ids) (Case (Var scrut) wild res_ty sorted)
-                  tmpl <$ guard (sameTemplateType (exprType tmpl) (idType owner))
-            | otherwise = pure Nothing
-      candidates <- mapM try_col [0 .. length doms - 1]
-      pure (foldr (\a b -> case a of { Just{} -> a; Nothing -> b }) Nothing candidates)
-  | otherwise = pure Nothing
-  where
-    freshLocal :: String -> Type -> TcM Id
-    freshLocal lbl ty = do
-      u <- newUnique
-      pure (mkSysLocal (fsLit lbl) u manyDataConTy ty)
-
-    peelValArrows :: Type -> Maybe ([Type], Type)
-    peelValArrows ty
-      | Just (FTF_T_T, ma, mult, d, r) <- splitFunTy_maybe ty
-      , ma `tcEqType` unmatchableDataConTy, isManyTy mult =
-          case peelValArrows r of
-            Just (ds, out) -> Just (d : ds, out)
-            Nothing        -> Just ([d], r)
-      | otherwise = Just ([], ty)
-
-    build_alt col_idx tc tc_args arg_ids br
-      | let (q_tys, lhs_pats) = splitAt (length tvs) (coAxBranchLHS br)
-      , equalLength lhs_pats arg_ids
-      , Just q_tvs <- traverse getTyVar_maybe q_tys
-      , Just (dc, dc_rest) <- splitPromotedDataConApp (lhs_pats !! col_idx)
-      , dataConTyCon dc == tc
-      , let (dc_univ, dc_field_pats) = splitAt (length tc_args) dc_rest
-      , equalLength dc_univ tc_args
-      , Just field_tvs <- traverse getTyVar_maybe dc_field_pats
-      , Just other_tvs <- sequence [ getTyVar_maybe p | (i, p) <- zip [0 ..] lhs_pats, i /= col_idx ]
-      = do
-          let ty_subst = zipTvSubst q_tvs (map mkTyVarTy tvs)
-          case openDataConFieldTypes dc tc_args of
-            Just field_tys | equalLength field_tys field_tvs -> do
-              field_ids <- mapM (freshLocal "st_f") field_tys
-              let other_ids = [ a | (i, a) <- zip [0 ..] arg_ids, i /= col_idx ]
-                  term_env  = zip other_tvs (map Var other_ids) ++ zip field_tvs (map Var field_ids)
-              pure $ Alt (DataAlt dc) field_ids <$> trans_rhs ty_subst term_env (coAxBranchRHS br)
-            _ -> pure Nothing
-      | otherwise = pure Nothing
-      where
-        (bndrs, _) = splitForAllForAllTyBinders (idType owner)
-        tvs        = [tv | (_, Bndr tv (Invisible _)) <- bndrs]
-
-    trans_rhs ty_subst term_env rhs_ty
-      | Just tv <- getTyVar_maybe rhs_ty = lookup tv term_env
-      | Just (c, c_rest) <- splitPromotedDataConApp rhs_ty = do
-          let (c_univ, c_fields) = splitAt (length (dataConUnivTyVars c)) c_rest
-          val_args <- traverse (trans_rhs ty_subst term_env) c_fields
-          pure (mkApps (Var (dataConWorkId c)) (map (Type . substTy ty_subst) c_univ ++ val_args))
-      | Just (fam, f_args) <- splitTyConApp_maybe rhs_ty
-      , fam == table = do
-          let n_tvs = length [tv | (_, Bndr tv (Invisible _)) <- fst (splitForAllForAllTyBinders (idType owner))]
-              (f_tys, f_vals) = splitAt n_tvs f_args
-          val_args <- traverse (trans_rhs ty_subst term_env) f_vals
-          pure (mkApps (Var owner) (map (Type . substTy ty_subst) f_tys ++ val_args))
-      | otherwise = Nothing
 
 -- | Read an imported declaration with its optimizer information.
 readOpenIdInfo :: Id -> TcM (Either DefinitionFailure (Module, [IfaceInfoItem]))

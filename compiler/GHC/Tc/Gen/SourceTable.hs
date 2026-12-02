@@ -9,9 +9,12 @@ module GHC.Tc.Gen.SourceTable
   , sourceMapperType, sourceMapperTable, sourceCharacterTables, sourceRetainedWitnessTables
   , publishRetainedRecordWitness, publishPlainRecordFieldSelector
   , checkLocalRetainedWitnessExports, isMonomorphicRetainedWitness
-  , finalCoreMapperOwner, finalCoreMappers, finalCoreRuleConflict, verifyFinalCoreMapper, failedFinalListTables, finalCoreSourceFamilies
+  , finalCoreMapperOwner, finalCoreMappers, finalCoreRuleConflict, finalCoreRuleConflictM, verifyFinalCoreMapper, failedFinalListTables, finalCoreSourceFamilies
   , isFinalCoreIdentity, indexedProjectionSource, isFinalCoreReverseWrapper
   , sourcePairBuilderField, sourceRuleOwners, sourceTableOccurrence, tcLookupSourceTableId
+  , sameTemplateType, sourceTableCoreTemplate
+  , desugarLocalDefsForRuleCheck, unverifiedLocalRuleOwners, unverifiedLocalRuleOwnersAtTc
+  , hasUnverifiedSourceMethodRule, hasUnverifiedSourceMethodRuleAt, coreRuleTrustedOrVerified
   , withholdSourceBodies, withheldBodyUses, coreFamilyReductions, sourceEquationOwnerOcc, isImportedTableWithoutEquations
   , sourceTableCallees, sourceTableDependencies, sourceTableTypeUses, sourceTableFamilyUse
   , sourceTableFamilyAppUse, sourceTableReferenceUse, sourceCaseKindUse, sourceCaseVisibleArity
@@ -42,7 +45,7 @@ import GHC.Builtin.PrimOps (PrimOp(DataToTagLargeOp, DataToTagSmallOp))
 import GHC.Builtin.WiredIn.Types
   ( nilDataCon, consDataCon, boolTy, falseDataCon, trueDataCon, charTy, integerTy, integerTyConName
   , listTyCon, manyDataConTy, matchableDataConTy, mkListTy, mkTupleTy, promotedTupleDataCon, tupleDataCon, tupleTyCon
-  , unboxedUnitTy, unmatchableDataConTy )
+  , unboxedUnitTy, unitDataConId, unmatchableDataConTy )
 import GHC.Core (CoreRule(..), isAutoRule, maybeUnfoldingTemplate, ruleActivation)
 import qualified GHC.Core as Core
 import GHC.Core.CharCase (certDefault, certOwner, certResultType, certRows, certify, charCaseResultType)
@@ -62,8 +65,8 @@ import GHC.Core.InstEnv
   ( ClsInst(is_tcs, is_tvs, is_tys), classInstances, instanceCantMatch, instanceDFunId
   , isIncoherent, lookupUniqueInstEnv, roughMatchTcs )
 import GHC.Core.Multiplicity (scaledThing)
-import GHC.Core.OpenWhnf (openDataConFieldTypes)
-import GHC.Core.Predicate (classMethodInstTy, getClassPredTys_maybe, isPredTy, mkClassPred)
+import GHC.Core.OpenWhnf (openDataConFieldTypes, openExprEqM)
+import GHC.Core.Predicate (classMethodInstTy, getClassPredTys_maybe, isPredTy, isUnaryClass, mkClassPred)
 import GHC.Core.Reduction (reductionCoercion, reductionReducedType)
 import GHC.Core.RoughMap (RoughMatchTc(RM_KnownTc))
 import GHC.Core.Rules (RuleEnv(..), emptyRuleBase, emptyRuleEnv, extendRuleBaseList, getRules)
@@ -86,15 +89,16 @@ import GHC.Data.Maybe (MaybeErr(..))
 import GHC.Data.OrdList (fromOL)
 import GHC.Driver.Backend (backendGeneratesCode)
 import GHC.Driver.Config (initSimpleOpts)
-import GHC.Driver.DynFlags (DynFlags(ghcMode, homeUnitId_), isOneShot, unitSettings)
-import GHC.Driver.Env (hsc_HUG, hsc_home_unit, hsc_hooks, hsc_units, hugRuleInterfacesBelow, hugRulesBelow, lookupIfaceByModuleHsc, visibleUnloadedSourceRuleHeads)
+import GHC.Driver.DynFlags (DynFlags(ghcMode, homeUnitId_), isOneShot, reductionDepth, unitSettings)
+import GHC.Driver.Env (hsc_HUG, hsc_all_home_unit_ids, hsc_home_unit, hsc_hooks, hsc_units, hugRuleInterfacesBelow, hugRulesBelow, lookupIfaceByModuleHsc, visibleUnloadedSourceRuleHeads)
 import GHC.Driver.Hooks (importedSourceTablesHook)
 import GHC.Driver.Plugins (hasActiveLatePlugins)
 import GHC.Driver.Session
   ( GeneralFlag(Opt_EnableRewriteRules, Opt_Hpc, Opt_WriteIfSimplifiedCore, Opt_WriteInterface, Opt_WriteSourceEquations)
   , HasDynFlags(getDynFlags), backend, gopt, wopt_unset )
 import GHC.Hs
-import {-# SOURCE #-} GHC.HsToCore.Binds (dsTopLHsBinds)
+import {-# SOURCE #-} GHC.HsToCore.Binds (dsHsWrapper, dsTopLHsBinds)
+import {-# SOURCE #-} GHC.HsToCore.Expr (dsLExpr)
 import GHC.HsToCore.Errors.Ppr ()
 import GHC.HsToCore.Monad (initDsTc)
 import GHC.HsToCore.Pmc.Utils (allPmCheckWarnings)
@@ -120,12 +124,13 @@ import GHC.Tc.Utils.Instantiate (freshenTyVarBndrs)
 import GHC.Tc.Utils.Monad
   ( TcM, addErr, attemptM, checkNoErrs, failM, failWithTc, getEps, getGblEnv, getGlobalRdrEnv, getLclEnv
   , getTcEvBindsMap, getTcEvBindsState, getTopEnv, goptM, initIfaceLcl, initIfaceTcRn, keepAlive, liftZonkM, newSysName
-  , readTcRef, recordHomeRuleDependencies, setSrcSpan, setSrcSpanA, updTcRef, updTopFlags, xoptM )
-import GHC.Tc.Utils.TcType (isMetaTyVar, isTyFamFree)
+  , newTcRef, newUnique, readTcRef, recordHomeRuleDependencies, setSrcSpan, setSrcSpanA, tryTcDiscardingErrs, updTcRef
+  , updTopFlags, xoptM )
+import GHC.Tc.Utils.TcType (isMetaTyVar, isTyFamFree, tcEqType)
 import GHC.Tc.Zonk.TcType (zonkTcType, zonkTcTypes)
 import GHC.Tc.Zonk.Type (withReadOnlyFinalZonk, zonkTopDecls)
 import GHC.Types.Avail (availsToNameSet)
-import GHC.Types.Basic (LeftOrRight(..), Origin(..), SourceTableOrigin(..), UnfoldingSource(VanillaSrc), isMarkedCbv, pickLR)
+import GHC.Types.Basic (LeftOrRight(..), Origin(..), SourceTableOrigin(..), UnfoldingSource(VanillaSrc), isMarkedCbv, mkIntWithInf, pickLR)
 import GHC.Types.Error (errorsFound)
 import GHC.Types.Id
   ( globaliseId, idArity, idCbvMarks_maybe, idCoreRules, idInfo, idInlineActivation, idInlinePragma, idJoinArity, idMult, idName
@@ -134,12 +139,13 @@ import GHC.Types.Id
   , sourceLiteralCons_maybe, sourceMethodAliases, sourceMethodDFunClass, sourceMethodTarget_maybe, sourceTableId_maybe
   , uninterpTableId_maybe )
 import GHC.Types.Id.Info (IdDetails(CheckedClosureSourceTableId, DFunId, SourceTableId, UninterpTableId, VanillaId, WithheldBodyId), SourceDFun(..), setSourceProofRuleInfo)
+import GHC.Types.Id.Make (mkDictSelRhs)
 import GHC.Types.InlinePragma (ActivationX(ActiveAfter, ActiveBefore), PhaseNum, isDefaultInlinePragma, isNeverActive, isOpaquePragma)
 import GHC.Types.Name
   ( Name, OccName, SourceProofArg(..), SourceProofArgs, SourceProofRule, isExternalName, isFieldOcc, isVarOcc
   , mkInstTyCoOcc, nameIsLocalOrFrom, mkSourceFstOcc, mkSourceSndOcc, mkSourceTableOcc, mkTcOcc, mkTyVarOcc, mkVarOcc, nameModule, nameModule_maybe
   , nameOccName, nameSrcSpan, nameStableString, occNameString, setOccNameSpace, sourceTableTermOcc, stableNameCmp, tidyNameOcc, tvName )
-import GHC.Types.Name.Env (NameEnv, delFromNameEnv, elemNameEnv, extendNameEnv, extendNameEnv_C, isEmptyNameEnv, lookupNameEnv, mkNameEnv, nonDetNameEnvElts, plusNameEnv_C)
+import GHC.Types.Name.Env (NameEnv, delFromNameEnv, elemNameEnv, extendNameEnv, extendNameEnv_C, isEmptyNameEnv, lookupNameEnv, mkNameEnv, nonDetNameEnvElts, plusNameEnv, plusNameEnv_C)
 import GHC.Types.Name.Reader (GlobalRdrElt, GlobalRdrEnv, gre_imp, isLocalGRE, is_decl, is_isboot, lookupGRE_Name)
 import GHC.Types.Name.Set
   ( NameSet, elemNameSet, emptyNameSet, extendNameSet, extendNameSetList, filterNameSet
@@ -154,19 +160,19 @@ import GHC.Types.Unique (hasKey, minLocalUnique)
 import GHC.Types.Unique.FM (plusUFM_C)
 import GHC.Types.Unique.Set (addOneToUniqSet, elementOfUniqSet, emptyUniqSet, mkUniqSet, nonDetEltsUniqSet, sizeUniqSet)
 import GHC.Types.Unique.Supply (UniqSupply)
-import GHC.Types.Var (CoVar, Id, VarBndr(..), idDetails, isCoVar, isId, mkTyVar, setIdDetails, varName)
-import GHC.Types.Var.Env (InScopeSet, extendInScopeSet, mkInScopeSet, uniqAway)
+import GHC.Types.Var (CoVar, ForAllTyFlag(Invisible), Id, VarBndr(..), idDetails, isCoVar, isGlobalId, isId, mkTyVar, setIdDetails, varName)
+import GHC.Types.Var.Env (InScopeSet, emptyVarEnv, extendInScopeSet, extendVarEnv, lookupVarEnv, mkInScopeSet, uniqAway)
 import GHC.Types.Var.Set (TyCoVarSet, delVarSet, elemVarSet, emptyVarSet, intersectVarSet, isEmptyVarSet, mkVarSet)
 import GHC.Unit.External (eps_PIT, eps_PTE, eps_rule_base)
 import GHC.Unit.Home (homeUnitId)
 import GHC.Unit.Home.Graph (lookupHugByModule)
 import GHC.Unit.Home.ModInfo (hm_details, hm_iface)
-import GHC.Unit.Module (Module, getModuleInstantiation, isHoleModule)
+import GHC.Unit.Module (Module, getModuleInstantiation, isHoleModule, moduleUnit, toUnitId)
 import GHC.Unit.Module.Deps (imp_boot_mods)
 import GHC.Unit.Module.Env (lookupInstalledModuleEnv, moduleSetElts, sizeModuleEnv)
 import GHC.Unit.Module.ModDetails (md_rules)
-import GHC.Unit.Module.ModIface (mi_boot, mi_decls, mi_hash_fn, mi_sc_extra_decls, mi_simplified_core)
-import GHC.Unit.Types (GenWithIsBoot(..), IsBootInterface(NotBoot), ghcInternalUnitId, isInteractiveModule, moduleName, moduleUnitId)
+import GHC.Unit.Module.ModIface (mi_boot, mi_decls, mi_hash_fn, mi_hsc_src, mi_sc_extra_decls, mi_semantic_module, mi_simplified_core)
+import GHC.Unit.Types (GenWithIsBoot(..), IsBootInterface(IsBoot, NotBoot), ghcInternalUnitId, isInteractiveModule, moduleName, moduleUnitId)
 import GHC.Utils.Misc (equalLength, lengthAtLeast, lengthIs)
 import GHC.Utils.Monad (allM, anyM)
 import GHC.Utils.Outputable (ppr, text)
@@ -177,7 +183,7 @@ import Control.Monad (filterM, foldM, forM, forM_, guard, unless, when, zipWithM
 import Control.Monad.IO.Class (liftIO)
 import Data.Data (Data, cast, gmapQ)
 import Data.Functor.Identity (Identity(..))
-import Data.List (find, findIndex, nubBy, sortBy, stripPrefix, unsnoc)
+import Data.List (elemIndex, find, findIndex, nubBy, sortBy, stripPrefix, unsnoc)
 import Data.List.NonEmpty (NonEmpty(..))
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
 import Data.Semigroup ((<>))
@@ -1307,6 +1313,434 @@ finalCoreRuleConflict units visible unloaded local owner
     fallback = RetainedFinalCoreRulesEnabled (idName owner)
                  [ru_name r | v <- reached, r <- untrusted v]
 
+{- Note [Equational verification of user rewrite rules]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Rewrite rules outside the boot libraries do not carry GHC's boot-library
+trust guarantee. Instead of rejecting every user rule on an open-evaluated
+or certified function, GHC verifies equational soundness directly:
+
+1. Desugar the rule's LHS and RHS to typed Core (for local `HsRule`s, after
+   read-only zonking) and check that all rule binders are type variables or
+   unrestricted lifted term variables (no coercion variables).
+2. Normalize both LHS and RHS with `GHC.Core.OpenWhnf.openExprEqM` using only
+   checked source definitions (local bindings, exposed unfoldings, interface
+   unfoldings, and `sourceTableCoreTemplate`) and NEVER applying rewrite rules
+   during verification. Rigid rule binders stay symbolic; a blocked case on a
+   rigid binder of a small finite nullary-constructor datatype (such as Bool)
+   splits exhaustively over all constructors.
+3. Verify the transitive closure of functions reachable through definitions
+   and active rule right-hand sides (`ruleReach`), so a verified rule cannot
+   redirect evaluation to another function with an unverified rule.
+
+If every active untrusted rule in the reachable closure verifies equationally
+(or matches the existing mapper/zip fusion checks), the function stays valid
+under `-fenable-rewrite-rules`. Any rule that fails verification is rejected
+with `RetainedSourceRule` / `RetainedFinalCoreRulesEnabled` as before.
+-}
+
+-- | Compare a Core template's type against its declared 'Id' type, ignoring
+-- 'Inferred' versus 'Specified' binder specificity introduced by Core 'Lam'.
+sameTemplateType :: Type -> Type -> Bool
+sameTemplateType t1 t2
+  | tcEqType t1 t2 = True
+  | (b1, r1) <- splitForAllForAllTyBinders t1
+  , (b2, r2) <- splitForAllForAllTyBinders t2
+  , not (null b1), equalLength b1 b2
+  , let vs1 = [v | (_, Bndr v _) <- b1]
+        vs2 = [v | (_, Bndr v _) <- b2]
+  , and (zipWith (\v1 v2 -> tcEqType (tyVarKind v1) (tyVarKind v2)) vs1 vs2)
+  = sameTemplateType (substTyWith vs1 (map mkTyVarTy vs2) r1) r2
+  | otherwise = False
+
+-- | Reconstruct a pure Core template from a single-column certified 'SourceTable'
+-- when an imported function omits its 'IfCoreUnfold' due to phase pragmas (e.g. 'map', '++').
+sourceTableCoreTemplate :: Id -> TyCon -> TcM (Maybe Core.CoreExpr)
+sourceTableCoreTemplate owner table
+  | Just axiom <- closedFamilyTyConCoAxiom_maybe table
+  , let branches = fromBranches (coAxiomBranches axiom)
+        (bndrs, rho) = splitForAllForAllTyBinders (idType owner)
+        tvs = [tv | (_, Bndr tv (Invisible _)) <- bndrs]
+  , not (null branches), equalLength tvs bndrs
+  , Just (doms, res_ty) <- peelValArrows rho
+  , not (null doms) = do
+      arg_ids <- mapM (freshLocal "st_arg") doms
+      wild_ids <- mapM (freshLocal "st_wild") doms
+      let try_col col_idx
+            | Just (tc, tc_args) <- splitTyConApp_maybe (doms !! col_idx)
+            , isBoxedDataTyCon tc = do
+                mb_alts <- traverse (build_alt col_idx tc tc_args arg_ids) branches
+                pure $ do
+                  alts <- sequence mb_alts
+                  let sorted = sortBy (\(Core.Alt c1 _ _) (Core.Alt c2 _ _) -> compare c1 c2) alts
+                      scrut  = arg_ids !! col_idx
+                      wild   = wild_ids !! col_idx
+                      tmpl   = Core.mkLams (tvs ++ arg_ids) (Core.Case (Core.Var scrut) wild res_ty sorted)
+                  tmpl <$ guard (sameTemplateType (exprType tmpl) (idType owner))
+            | otherwise = pure Nothing
+      candidates <- mapM try_col [0 .. length doms - 1]
+      pure (foldr (\a b -> case a of { Just{} -> a; Nothing -> b }) Nothing candidates)
+  | otherwise = pure Nothing
+  where
+    freshLocal :: String -> Type -> TcM Id
+    freshLocal lbl ty = do
+      u <- newUnique
+      pure (mkSysLocal (fsLit lbl) u manyDataConTy ty)
+
+    peelValArrows :: Type -> Maybe ([Type], Type)
+    peelValArrows ty
+      | Just (FTF_T_T, ma, mult, d, r) <- splitFunTy_maybe ty
+      , ma `tcEqType` unmatchableDataConTy, isManyTy mult =
+          case peelValArrows r of
+            Just (ds, out) -> Just (d : ds, out)
+            Nothing        -> Just ([d], r)
+      | otherwise = Just ([], ty)
+
+    build_alt col_idx tc tc_args arg_ids br
+      | let (q_tys, lhs_pats) = splitAt (length tvs) (coAxBranchLHS br)
+      , equalLength lhs_pats arg_ids
+      , Just q_tvs <- traverse getTyVar_maybe q_tys
+      , Just (dc, dc_rest) <- splitPromotedDataConApp (lhs_pats !! col_idx)
+      , dataConTyCon dc == tc
+      , let (dc_univ, dc_field_pats) = splitAt (length tc_args) dc_rest
+      , equalLength dc_univ tc_args
+      , Just field_tvs <- traverse getTyVar_maybe dc_field_pats
+      , Just other_tvs <- sequence [ getTyVar_maybe p | (i, p) <- zip [0 ..] lhs_pats, i /= col_idx ]
+      = do
+          let ty_subst = zipTvSubst q_tvs (map mkTyVarTy tvs)
+          case openDataConFieldTypes dc tc_args of
+            Just field_tys | equalLength field_tys field_tvs -> do
+              field_ids <- mapM (freshLocal "st_f") field_tys
+              let other_ids = [ a | (i, a) <- zip [0 ..] arg_ids, i /= col_idx ]
+                  term_env  = zip other_tvs (map Core.Var other_ids) ++ zip field_tvs (map Core.Var field_ids)
+              pure $ Core.Alt (Core.DataAlt dc) field_ids <$> trans_rhs ty_subst term_env (coAxBranchRHS br)
+            _ -> pure Nothing
+      | otherwise = pure Nothing
+      where
+        (bndrs, _) = splitForAllForAllTyBinders (idType owner)
+        tvs        = [tv | (_, Bndr tv (Invisible _)) <- bndrs]
+
+    trans_rhs ty_subst term_env rhs_ty
+      | Just tv <- getTyVar_maybe rhs_ty = lookup tv term_env
+      | Just (c, c_rest) <- splitPromotedDataConApp rhs_ty = do
+          let (c_univ, c_fields) = splitAt (length (dataConUnivTyVars c)) c_rest
+          val_args <- traverse (trans_rhs ty_subst term_env) c_fields
+          pure (Core.mkApps (Core.Var (dataConWorkId c)) (map (Core.Type . substTy ty_subst) c_univ ++ val_args))
+      | Just (fam, f_args) <- splitTyConApp_maybe rhs_ty
+      , fam == table = do
+          let n_tvs = length [tv | (_, Bndr tv (Invisible _)) <- fst (splitForAllForAllTyBinders (idType owner))]
+              (f_tys, f_vals) = splitAt n_tvs f_args
+          val_args <- traverse (trans_rhs ty_subst term_env) f_vals
+          pure (Core.mkApps (Core.Var owner) (map (Core.Type . substTy ty_subst) f_tys ++ val_args))
+      | AppTy fn arg <- rhs_ty =
+          Core.App <$> trans_rhs ty_subst term_env fn <*> trans_rhs ty_subst term_env arg
+      | otherwise = Nothing
+
+-- | Desugar the current module's safe top-level bindings so equational rule
+-- verification can inspect local definitions after final zonking.
+desugarLocalDefsForRuleCheck :: TcGblEnv -> TcM (NameEnv (Id, Core.CoreExpr))
+desugarLocalDefsForRuleCheck env = do
+  let existing = tcg_local_open_defs env
+      safe_binds = [ b | b <- tcg_binds env, not (hasPendingTypedSplice b), not (hasExprHole b) ]
+  if null safe_binds
+    then pure existing
+    else tryTcDiscardingErrs (pure existing) $ do
+      (_, zonked_ev, zonked_binds, _, _, _, _) <-
+        withReadOnlyFinalZonk $ zonkTopDecls (tcg_ev_binds env) safe_binds [] [] [] []
+      let collect_lets (Core.Let b e) = let (bs, body) = collect_lets e in (b : bs, body)
+          collect_lets e              = ([], e)
+          single_export (L loc (XHsBindsLR (ab@AbsBinds{abs_exports = exports@(_ : _ : _)}))) =
+            [L loc (XHsBindsLR (ab { abs_exports = [owner] })) | owner <- exports]
+          single_export bind = [bind]
+      (msgs, mb_pairs) <- initDsTc $
+        dsHsWrapper (WpLet (EvBinds zonked_ev)) $ \wrap_ev -> do
+          core_prs <- dsTopLHsBinds (concatMap single_export zonked_binds)
+          let (ev_core_binds, _) = collect_lets (wrap_ev (Core.Var unitDataConId))
+          return (Core.flattenBinds ev_core_binds ++ fromOL core_prs)
+      let desugared = mkNameEnv
+            [ (idName owner, (owner, rhs))
+            | pairs <- maybeToList mb_pairs, not (errorsFound msgs)
+            , (owner, rhs) <- pairs
+            , sameTemplateType (exprType rhs) (idType owner) ]
+      pure (desugared `plusNameEnv` existing)
+
+readRuleIfaceUnfolding :: Id -> TcM (Maybe Core.CoreExpr)
+readRuleIfaceUnfolding v
+  | not (isGlobalId v) = pure Nothing
+  | WithheldBodyId <- idDetails v = pure Nothing
+  | Just mod <- nameModule_maybe (idName v) = do
+      hsc_env <- getTopEnv
+      tcg_env <- getGblEnv
+      dflags <- getDynFlags
+      case getModuleInstantiation mod of
+        (installed, Nothing)
+          | mod /= tcg_semantic_mod tcg_env
+          , not (isHoleModule mod)
+          , not (isInteractiveModule mod)
+          , not (is_boot_import tcg_env installed) -> do
+              mb_iface <- case lookupHugByModule mod (hsc_HUG hsc_env) of
+                Just hmi -> pure (Just (hm_iface hmi))
+                Nothing
+                  | not (isOneShot (ghcMode dflags))
+                  , toUnitId (moduleUnit mod) `elem` hsc_all_home_unit_ids hsc_env ->
+                      pure Nothing
+                  | otherwise -> do
+                      r <- liftIO $ findAndReadIface hsc_env (text "verify equational rewrite rule")
+                                      installed mod NotBoot
+                      pure $ case r of { Succeeded (iface, _) -> Just iface; Failed _ -> Nothing }
+              case mb_iface of
+                Just iface | not (isHsBootOrSig (mi_hsc_src iface)) ->
+                  case [ tmpl
+                       | (_, IfaceId { ifName = nm, ifIdInfo = items }) <- mi_decls iface
+                       , nm == idName v
+                       , HsUnfold _ (IfCoreUnfold _ _ _ tmpl) <- items ] of
+                    [tmpl] -> do
+                      body <- initIfaceTcRn $ initIfaceLcl (mi_semantic_module iface)
+                                (text "verify equational rewrite rule") NotBoot (tcIfaceExpr tmpl)
+                      pure $ if sameTemplateType (exprType body) (idType v) then Just body else Nothing
+                    _ -> pure Nothing
+                _ -> pure Nothing
+        _ -> pure Nothing
+  | otherwise = pure Nothing
+  where
+    is_boot_import env installed =
+      case lookupInstalledModuleEnv (imp_boot_mods (tcg_imports env)) installed of
+        Just dep -> gwib_isBoot dep == IsBoot
+        Nothing  -> False
+
+mkRuleDefinitionProvider :: NameEnv (Id, Core.CoreExpr) -> TcM (Id -> Maybe Type -> TcM (Maybe Core.CoreExpr))
+mkRuleDefinitionProvider local_defs = do
+  cache_ref <- newTcRef emptyVarEnv
+  pure $ \v _ -> do
+    cache <- readTcRef cache_ref
+    case lookupVarEnv cache v of
+      Just rhs -> pure (Just rhs)
+      Nothing
+        | WithheldBodyId <- idDetails v -> pure Nothing
+        | Just (_, rhs) <- lookupNameEnv local_defs (idName v)
+        , sameTemplateType (exprType rhs) (idType v) -> remember cache_ref v rhs
+        | Just cls <- isClassOpId_maybe v
+        , not (isUnaryClass cls)
+        , Just tmpl <- maybeUnfoldingTemplate (realIdUnfolding v)
+        , sameTemplateType (exprType tmpl) (idType v) -> remember cache_ref v tmpl
+        | Just cls <- isClassOpId_maybe v
+        , not (isUnaryClass cls)
+        , Just idx <- elemIndex v (classAllSelIds cls)
+        , let tmpl = mkDictSelRhs cls idx
+        , sameTemplateType (exprType tmpl) (idType v) -> remember cache_ref v tmpl
+        | Just tmpl <- maybeUnfoldingTemplate (realIdUnfolding v)
+        , sameTemplateType (exprType tmpl) (idType v) -> remember cache_ref v tmpl
+        | otherwise -> do
+            mb_st <- case sourceTableId_maybe v of
+              Just table -> sourceTableCoreTemplate v table
+              Nothing    -> pure Nothing
+            case mb_st of
+              Just tmpl -> remember cache_ref v tmpl
+              Nothing -> do
+                mb_hi <- readRuleIfaceUnfolding v
+                case mb_hi of
+                  Just tmpl -> remember cache_ref v tmpl
+                  Nothing   -> pure Nothing
+  where
+    remember cache_ref v rhs = do
+      updTcRef cache_ref (\m -> extendVarEnv m v rhs)
+      pure (Just rhs)
+
+validEquationalRuleBinder :: Var -> Bool
+validEquationalRuleBinder v
+  | isTyVar v = True
+  | isId v, not (isCoVar v) = isManyTy (idMult v) && isLiftedTypeKind (typeKind (varType v))
+  | otherwise = False
+
+-- | Verify a single 'CoreRule' equationally under checked source definitions.
+-- See Note [Equational verification of user rewrite rules].
+verifyCoreRuleEquational :: NameEnv (Id, Core.CoreExpr) -> CoreRule -> TcM Bool
+verifyCoreRuleEquational _ BuiltinRule{} = pure False
+verifyCoreRuleEquational local_defs Rule{ ru_fn = fn_name, ru_bndrs = bndrs, ru_args = args, ru_rhs = rhs }
+  | not (all validEquationalRuleBinder bndrs) = pure False
+  | otherwise = do
+      env <- getGblEnv
+      mb_fn <- case lookupNameEnv local_defs fn_name of
+        Just (v, _) -> pure (Just v)
+        Nothing -> case lookupTypeEnv (tcg_type_env env) fn_name of
+          Just (AnId v) -> pure (Just v)
+          _             -> tcLookupIdMaybe fn_name
+      case mb_fn of
+        Just fn_id
+          | case idDetails fn_id of { WithheldBodyId -> False; _ -> True } -> do
+              let lhs = Core.mkApps (Core.Var fn_id) args
+              if exprType lhs `eqType` exprType rhs && isLiftedTypeKind (typeKind (exprType lhs))
+                then do
+                  obtain <- mkRuleDefinitionProvider local_defs
+                  depth <- reductionDepth <$> getDynFlags
+                  let limit = min depth (mkIntWithInf 1024)
+                      rigid = mkVarSet (filter isId bndrs)
+                      fresh ty = (\u -> mkSysLocal (fsLit "rv") u manyDataConTy ty) <$> newUnique
+                  openExprEqM limit obtain fresh rigid lhs rhs
+                else pure False
+        _ -> pure False
+
+-- | Verify a single local 'LRuleDecl' equationally and return the non-constructor
+-- identifiers referenced in its right-hand side.
+-- See Note [Equational verification of user rewrite rules].
+verifyLocalHsRuleEquational :: NameEnv (Id, Core.CoreExpr) -> LRuleDecl GhcTc -> TcM (Bool, [Id])
+verifyLocalHsRuleEquational _ (L _ HsRule{ rd_act = act })
+  | isNeverActive act = pure (True, [])
+verifyLocalHsRuleEquational local_defs rule
+  | hasPendingTypedSplice rule || hasExprHole rule = pure (False, [])
+  | otherwise = tryTcDiscardingErrs (pure (False, [])) $ do
+      (_, _, _, _, _, zonked_rules, _) <- withReadOnlyFinalZonk $ zonkTopDecls emptyBag [] [rule] [] [] []
+      case zonked_rules of
+        [L _ HsRule{ rd_bndrs = RuleBndrs{ rb_ext = bndrs }, rd_lhs = lhs_hs, rd_rhs = rhs_hs }]
+          | all validEquationalRuleBinder bndrs -> do
+              (msgs, mb_pair) <- initDsTc $ (,) <$> dsLExpr lhs_hs <*> dsLExpr rhs_hs
+              case mb_pair of
+                Just (lhs_core, rhs_core)
+                  | not (errorsFound msgs)
+                  , exprType lhs_core `eqType` exprType rhs_core
+                  , isLiftedTypeKind (typeKind (exprType lhs_core)) -> do
+                      obtain <- mkRuleDefinitionProvider local_defs
+                      depth <- reductionDepth <$> getDynFlags
+                      let limit = min depth (mkIntWithInf 1024)
+                          rigid = mkVarSet (filter isId bndrs)
+                          fresh ty = (\u -> mkSysLocal (fsLit "rv") u manyDataConTy ty) <$> newUnique
+                          rhs_callees = [ v | v <- exprSomeFreeVarsList isId rhs_core
+                                            , not (v `elemVarSet` rigid)
+                                            , isNothing (isDataConId_maybe v) ]
+                      ok <- openExprEqM limit obtain fresh rigid lhs_core rhs_core
+                      pure (ok, rhs_callees)
+                _ -> pure (False, [])
+        _ -> pure (False, [])
+
+-- | Check that every active rule reachable from @roots@ through definitions
+-- and active rule right-hand sides is either trusted or equationally verified.
+-- See Note [Equational verification of user rewrite rules].
+verifyRuleClosure :: UnitState -> RuleEnv -> NameSet -> NameEnv (Id, Core.CoreExpr) -> NameSet -> [Id] -> TcM Bool
+verifyRuleClosure units visible unloaded local_defs unverified_local roots
+  | null roots = pure True
+  | otherwise =
+      let def_of v
+            | Just (_, rhs) <- lookupNameEnv local_defs (idName v) = Just rhs
+            | otherwise = maybeUnfoldingTemplate (realIdUnfolding v)
+          keep u = isId u && isNothing (isDataConId_maybe u)
+          reached = ruleReach visible def_of keep roots
+          check_id v
+            | idName v `elemNameSet` unloaded || idName v `elemNameSet` unverified_local = pure False
+            | otherwise = allM check_rule (activeMapperRules visible v)
+          check_rule r
+            | trustedClosedRule units r = pure True
+            | otherwise = verifyCoreRuleEquational local_defs r
+      in allM check_id reached
+
+-- | Check whether a single 'CoreRule' is trusted or equationally verified
+-- together with the transitive closure of functions called in its RHS.
+coreRuleTrustedOrVerified :: UnitState -> RuleEnv -> NameSet -> NameEnv (Id, Core.CoreExpr) -> NameSet -> CoreRule -> TcM Bool
+coreRuleTrustedOrVerified units visible unloaded local_defs unverified_local rule
+  | trustedClosedRule units rule = pure True
+  | Rule{ ru_bndrs = bndrs, ru_rhs = rhs } <- rule = do
+      ok <- verifyCoreRuleEquational local_defs rule
+      if not ok
+        then pure False
+        else do
+          let bset = mkVarSet bndrs
+              callees = [ v | v <- exprSomeFreeVarsList isId rhs
+                            , not (v `elemVarSet` bset)
+                            , isNothing (isDataConId_maybe v) ]
+          verifyRuleClosure units visible unloaded local_defs unverified_local callees
+  | otherwise = pure False
+
+-- | Return the subset of active local rules that fail equational verification
+-- (directly or via an unverified callee in their right-hand side).
+unverifiedLocalRules :: UnitState -> RuleEnv -> NameSet -> NameEnv (Id, Core.CoreExpr) -> [LRuleDecl GhcTc] -> TcM [LRuleDecl GhcTc]
+unverifiedLocalRules _ _ _ _ [] = pure []
+unverifiedLocalRules units visible unloaded local_defs rules = do
+  checked <- forM rules $ \r -> do
+    (ok, callees) <- verifyLocalHsRuleEquational local_defs r
+    pure (r, ok, callees)
+  let go bad_owners = do
+        bad_next <- fmap catMaybes $ forM checked $ \(r, ok, callees) ->
+          if not ok
+            then pure (Just r)
+            else do
+              callees_ok <- verifyRuleClosure units visible unloaded local_defs bad_owners callees
+              pure (if callees_ok then Nothing else Just r)
+        let bad_next_owners = sourceRuleOwners bad_next
+        if bad_next_owners == bad_owners
+          then pure bad_next
+          else go bad_next_owners
+      init_bad = sourceRuleOwners [r | (r, ok, _) <- checked, not ok]
+  go init_bad
+
+-- | Return the owners of active local rules that fail equational verification.
+unverifiedLocalRuleOwners :: TcGblEnv -> Maybe Name -> [LRuleDecl GhcTc] -> TcM NameSet
+unverifiedLocalRuleOwners env arg rules
+  | isEmptyNameSet (sourceRuleOwnersAt arg rules) = pure emptyNameSet
+  | otherwise = do
+      units <- hsc_units <$> getTopEnv
+      visible <- visibleSourceMethodRules env
+      unloaded <- unloadedSourceRuleHeads env
+      local_defs <- desugarLocalDefsForRuleCheck env
+      bad <- unverifiedLocalRules units visible unloaded local_defs rules
+      pure (sourceRuleOwnersAt arg bad)
+
+-- | Like 'unverifiedLocalRuleOwners', zonking type arguments for first-arg matching.
+unverifiedLocalRuleOwnersAtTc :: UnitState -> RuleEnv -> NameSet -> NameEnv (Id, Core.CoreExpr) -> Maybe Name -> [LRuleDecl GhcTc] -> TcM NameSet
+unverifiedLocalRuleOwnersAtTc units visible unloaded local_defs arg rules = do
+  raw <- sourceRuleOwnersAtTc arg rules
+  if isEmptyNameSet raw
+    then pure emptyNameSet
+    else do
+      bad <- unverifiedLocalRules units visible unloaded local_defs rules
+      sourceRuleOwnersAtTc arg bad
+
+-- | Check whether an imported/visible function has an active rule at @first@ / @checked@
+-- that is neither trusted nor equationally verified.
+hasUnverifiedSourceMethodRuleAtArgs
+  :: UnitState -> RuleEnv -> NameSet -> NameEnv (Id, Core.CoreExpr) -> NameSet
+  -> Maybe Name -> SourceProofArgs -> Id -> TcM Bool
+hasUnverifiedSourceMethodRuleAtArgs units visible unloaded local_defs unverified_local first checked fun
+  | not (hasSourceMethodRuleAtArgs visible first checked fun) = pure False
+  | otherwise = anyM unverified_rule (getRules visible (globaliseId fun))
+  where
+    applies BuiltinRule{} = False
+    applies Rule{ru_rough = Just other : _, ru_args = Core.Type ty : _}
+      | Just actual <- first, actual /= other
+      , Just (tc, _) <- tcSplitTyConApp_maybe ty
+      , tyConName tc == other, isGenerativeTyCon tc Nominal = False
+    applies Rule{ru_args = args}
+      | not (null checked)
+      , dictionary : values <- filter (not . Core.isTypeArg) args
+      , not (Core.isTyCoArg dictionary), isPredTy (exprType dictionary), not (any Core.isTyCoArg values)
+      , sourceProofArgsApart checked (closedSourceProofArgs (map Just values)) = False
+    applies rule = not (isAutoRule rule || isNeverActive (ruleActivation rule))
+
+    unverified_rule rule
+      | not (applies rule) = pure False
+      | otherwise = not <$> coreRuleTrustedOrVerified units visible unloaded local_defs unverified_local rule
+
+hasUnverifiedSourceMethodRule :: UnitState -> RuleEnv -> NameSet -> NameEnv (Id, Core.CoreExpr) -> NameSet -> Id -> TcM Bool
+hasUnverifiedSourceMethodRule units visible unloaded local_defs unverified_local =
+  hasUnverifiedSourceMethodRuleAtArgs units visible unloaded local_defs unverified_local Nothing []
+
+hasUnverifiedSourceMethodRuleAt :: UnitState -> RuleEnv -> NameSet -> NameEnv (Id, Core.CoreExpr) -> NameSet -> Maybe Name -> Id -> TcM Bool
+hasUnverifiedSourceMethodRuleAt units visible unloaded local_defs unverified_local first =
+  hasUnverifiedSourceMethodRuleAtArgs units visible unloaded local_defs unverified_local first []
+
+-- | Monadic extension of 'finalCoreRuleConflict' that accepts untrusted user
+-- rules verified equationally across the reachable closure.
+-- See Note [Equational verification of user rewrite rules].
+finalCoreRuleConflictM
+  :: UnitState -> RuleEnv -> NameSet -> NameEnv (Id, Core.CoreExpr) -> NameSet -> Id
+  -> TcM (Maybe RetainedQuantificationError)
+finalCoreRuleConflictM units visible unloaded local_defs unverified_local owner =
+  case finalCoreRuleConflict units visible unloaded unverified_local owner of
+    Nothing -> pure Nothing
+    Just conflict
+      | idName owner `elemNameSet` unloaded || idName owner `elemNameSet` unverified_local ->
+          pure (Just conflict)
+      | otherwise -> do
+          ok <- verifyRuleClosure units visible unloaded local_defs unverified_local [owner]
+          pure (if ok then Nothing else Just conflict)
+
 recordSourceMethodUse :: Id -> Id -> Id -> TcM ()
 recordSourceMethodUse dfun selector target = do
     recordSourceUses (sourceMethodOps dfun selector target)
@@ -1390,10 +1824,20 @@ checkAndInstallSourceProofs env = do
         definitions = plusNameEnv_C (++) rhs_proofs (plusNameEnv_C (++) (sourceProofDefinitions state) imported)
     rewriting <- goptM Opt_EnableRewriteRules
     when (rewriting && not (null occurrences)) $ do
+      units <- hsc_units <$> getTopEnv
       visible <- visibleSourceMethodRules env
       unloaded <- unloadedSourceRuleHeads env
+      local_defs_ref <- newTcRef Nothing
+      let get_local_defs = do
+            cached <- readTcRef local_defs_ref
+            case cached of
+              Just defs -> pure defs
+              Nothing   -> do
+                defs <- desugarLocalDefsForRuleCheck env
+                updTcRef local_defs_ref (const (Just defs))
+                pure defs
       conflicts <- forM (reverse occurrences) $ \(_, loc, ops) -> do
-        conflict <- listToMaybe . catMaybes <$> traverse (changed visible unloaded) ops
+        conflict <- listToMaybe . catMaybes <$> traverse (changed units visible unloaded get_local_defs) ops
         forM_ conflict (\reason -> setSrcSpan loc (addErr (TcRnRetainedQuantificationError reason)))
         pure conflict
       when (all isNothing conflicts) (recordCommittedHomeRules env)
@@ -1412,24 +1856,42 @@ checkAndInstallSourceProofs env = do
           types = tcg_type_env env
       pure env { tcg_type_env = extendTypeEnvWithIds types (mapMaybe proof_id (typeEnvIds types)) }
   where
-    changed visible unloaded (owner, arg, mapper, checked) = do
+    changed units visible unloaded get_local_defs (owner, arg, mapper, checked) = do
       let relevant = filter (not . localSourceRuleApart owner checked) (tcg_rules env)
-      local <- sourceRuleOwnersAtTc arg relevant
+      raw_local <- sourceRuleOwnersAtTc arg relevant
+      unverified_local <- if isEmptyNameSet raw_local && isEmptyNameSet (sourceRuleOwners relevant)
+        then pure emptyNameSet
+        else do
+          local_defs <- get_local_defs
+          unverifiedLocalRuleOwnersAtTc units visible unloaded local_defs arg relevant
       let conflict = Just (RetainedFinalCoreRulesEnabled owner [])
-      if owner `elemNameSet` local then pure conflict else
+      if owner `elemNameSet` unverified_local then pure conflict else
         if mapper then do
           worker <- tcLookupIdMaybe owner
-          let helper_rules = sourceRuleOwners relevant `minusNameSet` unitNameSet owner
+          unverified_all <- if isEmptyNameSet (sourceRuleOwners relevant)
+            then pure emptyNameSet
+            else do
+              local_defs <- get_local_defs
+              sourceRuleOwners <$> unverifiedLocalRules units visible unloaded local_defs relevant
+          let helper_rules = unverified_all `minusNameSet` unitNameSet owner
           case worker of
             Just v | finalCoreMapperOwner v, checked == [SourceProofUnknown] ->
                        either Just (const Nothing) <$> checkedAppendFusionRules visible unloaded helper_rules v
                    | finalCoreMapperOwner v -> do
-                       units <- hsc_units <$> getTopEnv
-                       pure (finalCoreRuleConflict units visible unloaded helper_rules v)
+                       case finalCoreRuleConflict units visible unloaded helper_rules v of
+                         Nothing -> pure Nothing
+                         Just _ -> do
+                           local_defs <- get_local_defs
+                           finalCoreRuleConflictM units visible unloaded local_defs helper_rules v
             _ -> pure conflict
-        else pure $ if owner `elemNameSet` unloaded ||
-                       hasSourceMethodRuleAtArgs visible arg checked (mkVanillaGlobal owner liftedTypeKind)
-                    then conflict else Nothing
+        else if owner `elemNameSet` unloaded then pure conflict else do
+          let dummy = mkVanillaGlobal owner liftedTypeKind
+          if not (hasSourceMethodRuleAtArgs visible arg checked dummy)
+            then pure Nothing
+            else do
+              local_defs <- get_local_defs
+              unverified <- hasUnverifiedSourceMethodRuleAtArgs units visible unloaded local_defs unverified_local arg checked dummy
+              pure (if unverified then conflict else Nothing)
 
 stableSourceProofRules :: [SourceProofRule] -> [SourceProofRule]
 stableSourceProofRules = nubBy (==) . sortBy (\(a, b, c, args) (d, e, f, other) ->
@@ -2103,23 +2565,57 @@ changedSourceUse ops = do
     visible <- visibleSourceMethodRules env
     unloaded <- unloadedSourceRuleHeads env
     rewriting <- goptM Opt_EnableRewriteRules
-    let local_rules = sourceRuleOwners (tcg_rules env)
+    local_defs_ref <- newTcRef Nothing
+    let get_local_defs = do
+          cached <- readTcRef local_defs_ref
+          case cached of
+            Just defs -> pure defs
+            Nothing   -> do
+              defs <- desugarLocalDefsForRuleCheck env
+              updTcRef local_defs_ref (const (Just defs))
+              pure defs
+        raw_local_rules = sourceRuleOwners (tcg_rules env)
+        get_unverified_local =
+          if isEmptyNameSet raw_local_rules
+            then pure emptyNameSet
+            else do
+              local_defs <- get_local_defs
+              sourceRuleOwners <$> unverifiedLocalRules units visible unloaded local_defs (tcg_rules env)
         check [] = pure Nothing
         check ((v, arg) : rest)
           | isNominalStructuralSource v, not rewriting = check rest
           | finalCoreMapperOwner v =
               if not rewriting then check rest else do
                 mb_shunt <- enclosingSpineStrictAppendProof v
+                unverified_local <- get_unverified_local
                 case mb_shunt of
-                  Just _ -> checkedAppendFusionRules visible unloaded local_rules v >>= \case
+                  Just _ -> checkedAppendFusionRules visible unloaded unverified_local v >>= \case
                     Left reason -> pure (Just reason)
                     Right _     -> check rest
-                  Nothing -> maybe (check rest) (pure . Just) (finalCoreRuleConflict units visible unloaded local_rules v)
+                  Nothing -> case finalCoreRuleConflict units visible unloaded unverified_local v of
+                    Nothing -> check rest
+                    Just _  -> do
+                      local_defs <- get_local_defs
+                      conflict <- finalCoreRuleConflictM units visible unloaded local_defs unverified_local v
+                      maybe (check rest) (pure . Just) conflict
           | otherwise = do
-              local <- sourceRuleOwnersAtTc arg (tcg_rules env)
-              if idName v `elemNameSet` local || idName v `elemNameSet` unloaded || hasSourceMethodRuleAt visible arg v
+              raw_local <- sourceRuleOwnersAtTc arg (tcg_rules env)
+              local <- if isEmptyNameSet raw_local
+                then pure emptyNameSet
+                else do
+                  local_defs <- get_local_defs
+                  unverifiedLocalRuleOwnersAtTc units visible unloaded local_defs arg (tcg_rules env)
+              if idName v `elemNameSet` local || idName v `elemNameSet` unloaded
                 then pure (Just (RetainedSourceRule (idName v)))
-                else check rest
+                else if not (hasSourceMethodRuleAt visible arg v)
+                  then check rest
+                  else do
+                    local_defs <- get_local_defs
+                    unverified_local <- get_unverified_local
+                    unverified <- hasUnverifiedSourceMethodRuleAt units visible unloaded local_defs unverified_local arg v
+                    if unverified
+                      then pure (Just (RetainedSourceRule (idName v)))
+                      else check rest
     check ops
 
 commitOptionalSourceUses :: TcGblEnv -> TcM ()
@@ -2192,27 +2688,51 @@ checkSourceMethodUsesWithPending env = do
       mkNameSet <$> filterM (fmap (maybe True (not . needs_rules)) . tcLookupIdMaybe) (nameSetElemsStable uses)
     unless (isEmptyNameSet checked_uses) $ do
       types <- sourceRuleTypes . scs_rule_uses <$> readTcRef (tcg_source_check env)
-      let arguments name | Just ts <- lookupNameEnv types name, not (isEmptyNameSet ts) = map Just (nameSetElemsStable ts)
+      visible <- visibleSourceMethodRules env
+      unloaded <- unloadedSourceRuleHeads env
+      units <- hsc_units <$> getTopEnv
+      local_defs_ref <- newTcRef Nothing
+      let get_local_defs = do
+            cached <- readTcRef local_defs_ref
+            case cached of
+              Just defs -> pure defs
+              Nothing   -> do
+                defs <- desugarLocalDefsForRuleCheck env
+                updTcRef local_defs_ref (const (Just defs))
+                pure defs
+          arguments name | Just ts <- lookupNameEnv types name, not (isEmptyNameSet ts) = map Just (nameSetElemsStable ts)
                          | otherwise = [Nothing]
           affected rule name = anyM (\arg -> elemNameSet name <$> sourceRuleOwnersAtTc arg [rule]) (arguments name)
           report name = addErr (TcRnRetainedQuantificationError (RetainedSourceRule name))
-      local <- forM (tcg_rules env) $ \rule -> do
+      bad_local_rules <- if null (tcg_rules env)
+        then pure []
+        else do
+          local_defs <- get_local_defs
+          unverifiedLocalRules units visible unloaded local_defs (tcg_rules env)
+      local <- forM bad_local_rules $ \rule -> do
         let cands = checked_uses `intersectNameSet` sourceRuleOwners [rule]
         (rule,) . mkNameSet <$> filterM (affected rule) (nameSetElemsStable cands)
       let imported = checked_uses `minusNameSet` unionNameSets (map snd local)
+          bad_local_owners = sourceRuleOwners bad_local_rules
       forM_ local (\(rule, names) -> setSrcSpanA (getLoc rule) (mapM_ report (nameSetElemsStable names)))
       unless (isEmptyNameSet imported) $ do
-        visible <- visibleSourceMethodRules env
-        unloaded <- unloadedSourceRuleHeads env
-        units <- hsc_units <$> getTopEnv
         conflicts <- forM (nameSetElemsStable imported) $ \name -> do
           v <- tcLookupId name
-          let local_rules = sourceRuleOwners (tcg_rules env) `minusNameSet` unitNameSet name
-              conflict
-                | uses_final_core v = finalCoreRuleConflict units visible unloaded local_rules v
-                | name `elemNameSet` unloaded || any (\arg -> hasSourceMethodRuleAt visible arg v) (arguments name) =
-                    Just (RetainedSourceRule name)
-                | otherwise = Nothing
+          let local_rules = bad_local_owners `minusNameSet` unitNameSet name
+          conflict <- if uses_final_core v
+            then case finalCoreRuleConflict units visible unloaded local_rules v of
+                   Nothing -> pure Nothing
+                   Just _  -> do
+                     local_defs <- get_local_defs
+                     finalCoreRuleConflictM units visible unloaded local_defs local_rules v
+            else if name `elemNameSet` unloaded
+              then pure (Just (RetainedSourceRule name))
+              else if not (any (\arg -> hasSourceMethodRuleAt visible arg v) (arguments name))
+                then pure Nothing
+                else do
+                  local_defs <- get_local_defs
+                  unverified <- anyM (\arg -> hasUnverifiedSourceMethodRuleAt units visible unloaded local_defs bad_local_owners arg v) (arguments name)
+                  pure (if unverified then Just (RetainedSourceRule name) else Nothing)
           forM_ conflict $ \case
             RetainedFinalCoreRulesEnabled _ _ -> report name
             reason -> addErr (TcRnRetainedQuantificationError reason)
@@ -2226,7 +2746,8 @@ checkSourceMethodUsesWithPending env = do
         forM_ mb_append $ \append_id -> do
           visible <- visibleSourceMethodRules env
           unloaded <- unloadedSourceRuleHeads env
-          res <- checkedAppendFusionRules visible unloaded (sourceRuleOwners (tcg_rules env)) append_id
+          unverified_local <- unverifiedLocalRuleOwners env Nothing (tcg_rules env)
+          res <- checkedAppendFusionRules visible unloaded unverified_local append_id
           case res of
             Left reason -> do
               let bad_name = case reason of { RetainedSourceRule n -> n; RetainedFinalCoreRulesEnabled n _ -> n; _ -> append_name }

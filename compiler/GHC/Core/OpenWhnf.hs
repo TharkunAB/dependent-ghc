@@ -12,11 +12,13 @@ module GHC.Core.OpenWhnf
   , checkedMultiplicityCast
   , openFamilyReduction
   , openDataConFieldTypes, openIndexedDataCon, openRetainedDataCon, openReadbackM, OpenReadbackFailure(..)
+  , openExprEqM
   , neutralRigidVar
   ) where
 
 import GHC.Prelude
 
+import Control.Applicative ((<|>))
 import Control.Monad (foldM, guard)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT, runExceptT, throwE, withExceptT)
@@ -38,8 +40,8 @@ import GHC.Core.DataCon
   , dataConRepArgBinders, dataConStupidTheta, dataConImplBangs
   , dataConWrapId_maybe, dataConUserTyVars, dataConUnivTyVars
   , instRetainedFieldType, mkPromotedDataConApp, retainedWitnessPayloads
-  , isBanged, isTypeDataCon )
-import GHC.Core (Alt(..), AltCon(..), Bind(..), CoreAlt, CoreExpr, Expr(..), collectArgs, isTyCoArg)
+  , isBanged, isTypeDataCon, isVanillaDataCon )
+import GHC.Core (Alt(..), AltCon(..), Bind(..), CoreAlt, CoreExpr, Expr(..), collectArgs, isTyCoArg, mkApps)
 import GHC.Core.FVs (exprFreeVars)
 import GHC.Core.Opt.Arity (etaExpand)
 import GHC.Core.Subst (Subst, extendCvSubst, extendTvSubst, mkEmptySubst, substExpr, substTy)
@@ -62,9 +64,9 @@ import GHC.Types.Basic (Boxity(Boxed), IntWithInf, intGtLimit)
 import GHC.Types.Id (dataConWrapUnfolding_maybe, isDataConWorkId_maybe, isDataConWrapId_maybe, isJoinId, isPrimOpId_maybe)
 import GHC.Types.Literal (LitNumType(LitNumInt), Literal(LitChar, LitNumber), mkLitIntUnchecked)
 import GHC.Types.Var (Id, Var, VarBndr(..), eqForAllVis, isCoVar, isId, isTyVar, varType)
-import GHC.Types.Var.Env (VarEnv, emptyVarEnv, extendVarEnv, extendVarEnvList, lookupVarEnv,
+import GHC.Types.Var.Env (VarEnv, delVarEnv, emptyVarEnv, extendVarEnv, extendVarEnvList, lookupVarEnv,
                           mkInScopeSet)
-import GHC.Types.Var.Set (VarSet, emptyVarSet, elemVarSet, unionVarSet)
+import GHC.Types.Var.Set (VarSet, delVarSet, emptyVarSet, elemVarSet, extendVarSet, extendVarSetList, unionVarSet)
 
 -- | A bounded observation could not produce weak head form.
 data EvalFailure
@@ -974,6 +976,173 @@ sameWrapperType t1 t2
   , and (zipWith (\v1 v2 -> varType v1 `eqType` varType v2) vs1 vs2)
   = sameWrapperType (substTyWith vs1 (map mkTyVarTy vs2) r1) r2
   | otherwise = False
+
+-- | Check whether two typed Core expressions normalize to equivalent open
+-- values under the supplied definition provider, without applying rewrite
+-- rules. Rigid variables in @rigid@ stay unreduced; a blocked case on a rigid
+-- variable of a small finite nullary-constructor datatype splits across all
+-- constructors.
+-- See Note [Equational verification of user rewrite rules] in GHC.Tc.Gen.SourceTable.
+openExprEqM
+  :: Monad m
+  => IntWithInf
+  -> (Var -> Maybe Type -> m (Maybe CoreExpr))
+  -> (Type -> m Var)
+  -> VarSet
+  -> CoreExpr
+  -> CoreExpr
+  -> m Bool
+openExprEqM limit obtain fresh_var = go 2 emptyVarEnv
+  where
+    go split_depth env rigid lhs rhs = do
+      res <- runExceptT $ evalStateT (compare_top env rigid lhs rhs) initEvalState
+      case res of
+        Right (Right ()) -> pure True
+        Right (Left (Just blocked_var))
+          | split_depth > 0
+          , blocked_var `elemVarSet` rigid
+          , Just (ty_args, dcs) <- finiteEnumDataCons (varType blocked_var) -> do
+              let rigid' = delVarSet rigid blocked_var
+                  branch dc =
+                    let con_expr = mkApps (Var (dataConWorkId dc)) (map Type ty_args)
+                        env'     = extendVarEnv env blocked_var (mkSuspension emptyVarEnv con_expr)
+                    in go (split_depth - 1) env' rigid' lhs rhs
+              andM (map branch dcs)
+        _ -> pure False
+
+    andM []       = pure True
+    andM (m : ms) = do
+      ok <- m
+      if ok then andM ms else pure False
+
+    compare_top env rigid lhs rhs =
+      eqSusp 1 rigid (mkSuspension env lhs) (mkSuspension env rhs)
+
+    obtain_rigid rigid v mb_ty
+      | v `elemVarSet` rigid = pure Nothing
+      | otherwise            = obtain v mb_ty
+
+    eqSusp case_depth rigid s1 s2
+      | eqSuspAlpha 16 emptyVarEnv s1 s2 = pure (Right ())
+      | otherwise = do
+          w1 <- evaluate True False limit (obtain_rigid rigid) (const (pure ())) (const (pure ())) emptyVarSet Nothing s1
+          w2 <- evaluate True False limit (obtain_rigid rigid) (const (pure ())) (const (pure ())) emptyVarSet Nothing s2
+          eqWhnf case_depth rigid w1 w2
+
+    eqWhnf case_depth rigid w1 w2 = case (w1, w2) of
+      (Literal l1, Literal l2)
+        | l1 == l2 -> pure (Right ())
+      (BoxedChar c1, BoxedChar c2)
+        | c1 == c2 -> pure (Right ())
+      (BoxedPair a1 b1, BoxedPair a2 b2) ->
+        seqEq [eqSusp case_depth rigid a1 a2, eqSusp case_depth rigid b1 b2]
+      (BoxedData c1 ts1 fs1, BoxedData c2 ts2 fs2)
+        | c1 == c2, eqTypes ts1 ts2, length fs1 == length fs2 ->
+            seqEq (zipWith (eqSusp case_depth rigid) fs1 fs2)
+      (IndexedData c1 ts1 ls1 _ fs1, IndexedData c2 ts2 ls2 _ fs2)
+        | c1 == c2, eqTypes ts1 ts2, eqTypes ls1 ls2, length fs1 == length fs2 ->
+            seqEq (zipWith (eqSusp case_depth rigid) fs1 fs2)
+      (Lambda x1 (Suspension e1 b1 _), Lambda x2 (Suspension e2 b2 _))
+        | isId x1, isId x2, not (isCoVar x1), not (isCoVar x2)
+        , varType x1 `eqType` varType x2 -> do
+            z <- lift (lift (fresh_var (varType x1)))
+            let s1' = mkSuspension (extendVarEnv e1 x1 (mkSuspension emptyVarEnv (Var z))) b1
+                s2' = mkSuspension (extendVarEnv e2 x2 (mkSuspension emptyVarEnv (Var z))) b2
+            eqSusp case_depth (extendVarSet rigid z) s1' s2'
+      (Neutral n1, Neutral n2) ->
+        eqNeutral case_depth rigid n1 n2
+      _ -> pure (Left (firstBlocked rigid w1 <|> firstBlocked rigid w2))
+
+    eqNeutral case_depth rigid n1 n2 = case (n1, n2) of
+      (Rigid v1, Rigid v2)
+        | v1 == v2 -> pure (Right ())
+      (Applied f1 a1, Applied f2 a2) ->
+        seqEq [eqNeutral case_depth rigid f1 f2, eqSusp case_depth rigid a1 a2]
+      (NewtypeUnwrap n1' dc1 ts1, NewtypeUnwrap n2' dc2 ts2)
+        | dc1 == dc2, eqTypes ts1 ts2 -> eqNeutral case_depth rigid n1' n2'
+      (PrimBlocked n1', PrimBlocked n2') ->
+        eqNeutral case_depth rigid n1' n2'
+      (CaseBlocked n1' (CaseContinuation e1 b1 ty1 alts1),
+       CaseBlocked n2' (CaseContinuation e2 b2 ty2 alts2))
+        | eqType ty1 ty2, length alts1 == length alts2 ->
+            seqEq (eqNeutral case_depth rigid n1' n2' :
+                   zipWith (eqAlt case_depth rigid e1 b1 e2 b2) alts1 alts2)
+      _ -> pure (Left (blockedInNeutral rigid n1 <|> blockedInNeutral rigid n2))
+
+    eqAlt case_depth rigid e1 b1 e2 b2 (Alt con1 bs1 r1) (Alt con2 bs2 r2)
+      | con1 == con2, length bs1 == length bs2
+      , all (\v -> isId v && not (isCoVar v)) (b1 : b2 : bs1 ++ bs2)
+      , varType b1 `eqType` varType b2
+      , eqTypes (map varType bs1) (map varType bs2) = do
+          fb  <- lift (lift (fresh_var (varType b1)))
+          fbs <- lift (lift (traverse (fresh_var . varType) bs1))
+          let e1' = extendVarEnvList e1 ((b1, mkSuspension emptyVarEnv (Var fb))
+                                         : zip bs1 (map (mkSuspension emptyVarEnv . Var) fbs))
+              e2' = extendVarEnvList e2 ((b2, mkSuspension emptyVarEnv (Var fb))
+                                         : zip bs2 (map (mkSuspension emptyVarEnv . Var) fbs))
+              s1' = mkSuspension e1' r1
+              s2' = mkSuspension e2' r2
+          if eqSuspAlpha 16 emptyVarEnv s1' s2'
+            then pure (Right ())
+            else if case_depth > 0
+              then eqSusp (case_depth - 1) (extendVarSetList rigid (fb : fbs)) s1' s2'
+              else pure (Left Nothing)
+      | otherwise = pure (Left Nothing)
+
+    seqEq []       = pure (Right ())
+    seqEq (m : ms) = do
+      r <- m
+      case r of
+        Right () -> seqEq ms
+        Left mb  -> pure (Left mb)
+
+    firstBlocked rigid (Neutral n) = blockedInNeutral rigid n
+    firstBlocked _     _           = Nothing
+
+    blockedInNeutral rigid (CaseBlocked n _)
+      | Just v <- neutralRigidVar n, v `elemVarSet` rigid = Just v
+      | otherwise = blockedInNeutral rigid n
+    blockedInNeutral rigid (Applied n _)         = blockedInNeutral rigid n
+    blockedInNeutral rigid (NewtypeUnwrap n _ _) = blockedInNeutral rigid n
+    blockedInNeutral rigid (PrimBlocked n)       = blockedInNeutral rigid n
+    blockedInNeutral _     _                     = Nothing
+
+    eqSuspAlpha :: Int -> VarEnv Var -> Suspension -> Suspension -> Bool
+    eqSuspAlpha 0 _ _ _ = False
+    eqSuspAlpha d alpha s1@(Suspension e1 ex1 _) s2@(Suspension e2 ex2 _) = case (ex1, ex2) of
+      (Tick _ e1', _) -> eqSuspAlpha d alpha (mkSuspension e1 e1') s2
+      (_, Tick _ e2') -> eqSuspAlpha d alpha s1 (mkSuspension e2 e2')
+      (Var v1, _)
+        | Just s1' <- lookupVarEnv e1 v1 -> eqSuspAlpha (d - 1) alpha s1' s2
+      (_, Var v2)
+        | Just s2' <- lookupVarEnv e2 v2 -> eqSuspAlpha (d - 1) alpha s1 s2'
+      (Var v1, Var v2) -> case lookupVarEnv alpha v1 of
+        Just v2' -> v2' == v2
+        Nothing  -> v1 == v2
+      (Lit l1, Lit l2) -> l1 == l2
+      (Type t1, Type t2) -> eqType t1 t2
+      (Coercion c1, Coercion c2) -> eqType (coercionType c1) (coercionType c2)
+      (App f1 a1, App f2 a2) ->
+        eqSuspAlpha (d - 1) alpha (mkSuspension e1 f1) (mkSuspension e2 f2)
+        && eqSuspAlpha (d - 1) alpha (mkSuspension e1 a1) (mkSuspension e2 a2)
+      (Cast body1 c1, Cast body2 c2) ->
+        eqType (coercionType c1) (coercionType c2)
+        && eqSuspAlpha (d - 1) alpha (mkSuspension e1 body1) (mkSuspension e2 body2)
+      (Lam b1 body1, Lam b2 body2)
+        | isId b1, isId b2, not (isCoVar b1), not (isCoVar b2)
+        , varType b1 `eqType` varType b2 ->
+            eqSuspAlpha (d - 1) (extendVarEnv alpha b1 b2)
+                        (mkSuspension (delVarEnv e1 b1) body1)
+                        (mkSuspension (delVarEnv e2 b2) body2)
+      _ -> False
+
+    finiteEnumDataCons ty = do
+      (tc, args) <- splitTyConApp_maybe ty
+      guard (isBoxedDataTyCon tc && not (isNewTyCon tc))
+      let dcs = tyConDataCons tc
+      guard (not (null dcs) && length dcs <= 8)
+      guard (all (\dc -> isVanillaDataCon dc && dataConRepArity dc == 0 && null (dataConExTyCoVars dc)) dcs)
+      pure (args, dcs)
 
 -- | Lifted term and dictionary binders (and join points in local lets) can enter the lazy environment.
 liftedBinder :: Var -> Bool
