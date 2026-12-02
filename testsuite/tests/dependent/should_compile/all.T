@@ -407,3 +407,7 @@ test('NativeTypeCaseOpenMissingCatchAll', normal, compile, ['-Wincomplete-patter
 test('SpecConstrRetainedJoinLint', [only_ways(['normal'])], compile, ['-O2 -dcore-lint'])
 test('LiberateCaseRetainedBinderLint', [only_ways(['normal'])], compile, ['-O2 -dcore-lint'])
 test('ForeachLinearArgDesugarLint', [only_ways(['normal'])], compile, ['-O2 -dcore-lint'])
+test('DepPairInType', [only_ways(['normal'])], compile, ['-O0 -dcore-lint'])
+test('TotalityExistentialPositive', [only_ways(['normal'])], compile, ['-O0 -fno-code -Werror=non-positive-datatypes'])
+test('TotalityForeachSubterm', [only_ways(['normal'])], compile, ['-O0 -fno-code -Werror=non-total-bindings'])
+test('TotalityLargeAdtSct', [only_ways(['normal'])], compile, ['-O0 -fno-code -Werror=non-total-bindings'])
