@@ -1,4 +1,4 @@
-{-# LANGUAGE DependentTypes #-}
+{-# LANGUAGE DependentTypes, AllowAmbiguousTypes #-}
 {-# OPTIONS_GHC -Wno-inline-rule-shadowing #-}
 module UnverifiedUserRuleLocalFail where
 
