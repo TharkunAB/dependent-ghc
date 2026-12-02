@@ -107,6 +107,24 @@ callQualHead f x = f x
 keepWithEvidence :: (exists a. Show a /\ a) -> String
 keepWithEvidence p = withEvidence p show
 
+mkPoly :: Show a => a -> exists b. Show b /\ b
+mkPoly x = x
+
+showPolyNested :: (exists a. Show a /\ a) -> String
+showPolyNested x = show (mkPoly x)
+
+showPolyNestedQL :: (exists a. Show a /\ a) -> String
+showPolyNestedQL x = show $ mkPoly x
+
+eqMaybeEx :: (exists a. Eq a /\ a) -> Bool
+eqMaybeEx p = Just p == Just p
+
+eqListEx :: (exists a. Eq a /\ a) -> Bool
+eqListEx p = [p] == [p]
+
+showFirst :: Show a => Tuple2 a b -> String
+showFirst (x, _) = show x
+
 lazyExConst :: Int
 lazyExConst = const 1 (error "must not force exists" :: exists a. Show a /\ a)
 
@@ -136,6 +154,17 @@ main = do
   putStrLn (letExPair (mkExPair True))
   putStrLn (letBarePair mkBarePair)
   putStrLn (callQualHead mkQualHead 42)
+  putStrLn (mkQualHead 42)
+  putStrLn $ mkQualHead 42
+  putStrLn (showPolyNested (mkShow True))
+  putStrLn (showPolyNestedQL (mkShow False))
+  putStrLn (show (Just (mkShow True)))
+  putStrLn (show $ Just (mkShow False))
+  print (eqMaybeEx (mkEq True))
+  print (eqListEx (mkEq False))
+  putStrLn (show (mkShow True, 1 :: Int))
+  putStrLn (show [mkShow True])
+  putStrLn (showFirst (3 :: Int, error "must not force tuple field" :: exists a. Show a /\ a))
   putStrLn (keepWithEvidence (mkShow False))
   print lazyExConst
   print lazyBareConst

@@ -753,7 +753,7 @@ tcExpr expr@(ExplicitList _ exprs) res_ty
              -> do { (res_ty', pack_wrap) <- peelCheckImplicitExists (exprCtOrigin expr) res_ty
                    ; res_ty <- expTypeToType res_ty'
                    ; (coi, elt_ty) <- matchExpectedListTy res_ty
-                   ; exprs' <- mapM (`tcCheckPolyExpr` elt_ty) exprs
+                   ; exprs' <- mapM (tcCheckUnpackableExpr elt_ty) exprs
                    ; return $ mkHsWrap pack_wrap $ mkHsWrapCo coi $ ExplicitList elt_ty exprs' } }
   where
     -- Select a declared type without checking an occurrence or collecting usage.
@@ -2362,7 +2362,7 @@ tcCheckExplicitTuple mults args tys
            ; args' <- go (i+1) mults args tys
            ; return (Missing (Scaled mult arg_ty) : args') }
     go i mults (Present x expr : args) (arg_ty : tys)
-      = do { expr' <- tcCheckPolyExpr expr arg_ty
+      = do { expr' <- tcCheckUnpackableExpr arg_ty expr
            ; (co, _) <- hasFixedRuntimeRep (FRRUnboxedTuple i) arg_ty
            ; args' <- go (i+1) mults args tys
            ; return (Present x (mkLHsWrap (mkWpCastN co) expr') : args') }
