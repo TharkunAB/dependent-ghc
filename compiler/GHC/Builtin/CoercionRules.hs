@@ -39,7 +39,7 @@ import GHC.Data.FastString
 import GHC.Data.Pair
 import GHC.Types.Basic (Boxity(Boxed), LeftOrRight(..))
 import GHC.Types.Id ( idType, isLocalId )
-import GHC.Types.Var (ExistsTyFlag(..), binderVar, isCoVar, tyVarKind)
+import GHC.Types.Var (ExistsTyFlag(..), isCoVar)
 import GHC.Types.Var.Env (emptyInScopeSet, mkRnEnv2)
 import GHC.Types.Var.Set
 import GHC.Types.Name (Name, nameModule_maybe, nameOccName, stableNameCmp)

@@ -820,7 +820,9 @@ avoids altering inlining heuristics for ordinary nullary types such as '()' or
 -- | True if 'ty' is headed by a single-constructor coercion-only proof GADT.
 -- See Note [Sizing zero-payload proof types].
 isZeroPayloadProofTy :: Type -> Bool
-isZeroPayloadProofTy = isJust . zeroPayloadProofDataCon_maybe
+isZeroPayloadProofTy ty = case zeroPayloadProofDataCon_maybe ty of
+  Just _  -> True
+  Nothing -> False
 
 -- | Finds a nominal size of a string literal.
 litSize :: Literal -> Int

@@ -122,7 +122,7 @@ import GHC.Utils.Misc
 import Control.Monad       ( guard )
 import Data.ByteString     ( ByteString )
 import Data.Function       ( on )
-import Data.List           ( sort, sortBy, partition, zipWith4, zip4, mapAccumL )
+import Data.List           ( sort, sortBy, partition, zipWith4, mapAccumL )
 import qualified Data.List.NonEmpty as NE
 import Data.Ord            ( comparing )
 import qualified Data.Set as Set

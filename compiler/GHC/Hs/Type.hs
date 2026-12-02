@@ -115,7 +115,7 @@ import GHC.Types.Fixity ( LexicalFixity(..) )
 import GHC.Types.SourceText
 import GHC.Types.Name
 import GHC.Types.Name.Reader ( RdrName, WithUserRdr(..), getRdrName, mkOrig, mkRdrUnqual )
-import GHC.Types.Var ( DepFunTyFlag(..), ExistsTyFlag(..), VarBndr, visArgTypeLike, pprExistsTy )
+import GHC.Types.Var ( ExistsTyFlag(..), VarBndr, visArgTypeLike, pprExistsTy )
 import GHC.Core.TyCo.Rep ( Type(..) )
 import GHC.Builtin.Modules ( mkGhcInternalModule )
 import GHC.Builtin.WiredIn.Types( anyTyCon, mkTupleStr )
@@ -1387,8 +1387,8 @@ splitLHsPatSynSigTy (L _ HsSig{ sig_bndrs = outer_bndrs, sig_body = body }) =
           (ctxt, body') = splitLHsQualTy ty1
       in (teles, ctxt, body')
 
-    is_vis_tele HsForAllVis{}   = True
-    is_vis_tele HsForAllInvis{} = False
+    is_vis_tele HsForAllVis{} = True
+    is_vis_tele _             = False
 
 -- | Count visible universal and visible existential binders in a pattern
 -- synonym signature.
@@ -1399,7 +1399,7 @@ patSynSigVisCounts sig_ty =
   where
     count_vis = sum . map tele_vis
     tele_vis (HsForAllVis { hsf_vis_bndrs = bndrs }) = length bndrs
-    tele_vis HsForAllInvis{}                         = 0
+    tele_vis _                                       = 0
 
 -- | Decompose a sigma type (of the form @forall <tvs>. context => body@)
 -- into its constituent parts.
