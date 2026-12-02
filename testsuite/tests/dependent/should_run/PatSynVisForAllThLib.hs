@@ -16,3 +16,15 @@ data Some where
 
 pattern Ex :: forall. () => forall a -> Show a => a -> Some
 pattern Ex a v = MkSome a v
+
+data U a b where
+  MkU :: forall a. forall b -> (a, b) -> U a b
+
+data Pair a where
+  MkPair :: forall a -> forall b -> Show b => a -> b -> Pair a
+
+pattern QLib :: forall a. forall b -> (a, b) -> U a b
+pattern QLib b p = MkU b p
+
+pattern BothNoReqLib :: forall a -> () => forall b -> Show b => a -> b -> Pair a
+pattern BothNoReqLib a b x y = MkPair a b x y

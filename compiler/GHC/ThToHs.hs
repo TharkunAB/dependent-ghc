@@ -2328,41 +2328,117 @@ cvtInjectivityAnnotation (TH.InjectivityAnn annLHS annRHS)
        ; annRHS' <- mapM tNameN annRHS
        ; returnLA (Hs.InjectivityAnn noAnn annLHS' annRHS') }
 
+data PatSynThSeg
+  = PatSynSegInvis (Maybe TH.Kind) [TH.TyVarBndr TH.Specificity] TH.Cxt
+  | PatSynSegVis   (Maybe TH.Kind) [TH.TyVarBndr ()]
+
 cvtPatSynSigTy :: TH.Type -> CvtM (LHsSigType GhcPs)
 -- pattern synonym types are of peculiar shapes, which is why we treat
 -- them separately from regular types;
 -- see Note [Pattern synonym type signatures and Template Haskell]
-cvtPatSynSigTy ty
-  | Just (outer_ma, univs, reqs, inner) <- invisible_forall ty
-  , Just (_, exis, provs, body) <- invisible_forall inner
-  = if null exis && null provs
-    then cvtSigType (with_annotation outer_ma (ForallT univs reqs body))
-    else cvt_with_sep outer_ma univs reqs inner
-  | Just (outer_ma, univs, reqs, inner) <- invisible_forall ty
-  , is_vis_patsyn_inner inner
-  = cvt_with_sep outer_ma univs reqs inner
-  | otherwise = cvtSigType ty
+cvtPatSynSigTy ty = case split_two_groups segs of
+    Just (univ_segs, ex_segs) -> do
+      let ex_empty = case ex_segs of
+            [PatSynSegInvis Nothing [] []] -> True
+            _                              -> False
+      tau' <- cvtType tau
+      inner' <- if ex_empty
+                then pure tau'
+                else cvt_segs False ex_segs tau'
+      cvt_outer (not ex_empty) univ_segs inner'
+    Nothing -> cvtSigType ty
   where
-    cvt_with_sep outer_ma univs reqs inner = do
-      ma' <- traverse cvtKind outer_ma
+    (segs, tau) = peel_segs ty
+
+    peel_segs (ForallT tvs ctxt body) =
+      let (rest, t) = peel_segs body
+      in (PatSynSegInvis Nothing tvs ctxt : rest, t)
+    peel_segs (ForallMatchT ma (ForallT tvs@(_ : _) ctxt body)) =
+      let (rest, t) = peel_segs body
+      in (PatSynSegInvis (Just ma) tvs ctxt : rest, t)
+    peel_segs (ForallVisT tvs body) =
+      let (rest, t) = peel_segs body
+      in (PatSynSegVis Nothing tvs : rest, t)
+    peel_segs (ForallMatchT ma (ForallVisT tvs@(_ : _) body)) =
+      let (rest, t) = peel_segs body
+      in (PatSynSegVis (Just ma) tvs : rest, t)
+    peel_segs t = ([], t)
+
+    is_invis_seg PatSynSegInvis{} = True
+    is_invis_seg PatSynSegVis{}   = False
+
+    valid_group [] = False
+    valid_group gs = case reverse gs of
+      (last_seg : _) | is_invis_seg last_seg -> valid_interior gs
+      _ -> False
+
+    -- Every non-final invisible segment inside a group must bind variables
+    -- with an empty context and be immediately followed by a visible segment
+    -- (or by the final empty-binder context terminator of a visible group).
+    valid_interior [_] = True
+    valid_interior (PatSynSegVis{} : rest) = valid_interior rest
+    valid_interior (PatSynSegInvis _ (_ : _) [] : rest@(next : _)) =
+      case next of
+        PatSynSegVis{} -> valid_interior rest
+        PatSynSegInvis Nothing [] [] | length rest == 1 -> True
+        _ -> False
+    valid_interior _ = False
+
+    split_two_groups xs =
+      let splits = [ (g1, g2)
+                   | i <- [1 .. length xs - 1]
+                   , let (g1, g2) = splitAt i xs
+                   , valid_group g1, valid_group g2 ]
+      in case splits of
+           [pair] -> Just pair
+           _      -> Nothing
+
+    cvt_outer keep_sep [PatSynSegInvis ma univs reqs] inner' = do
+      ma' <- traverse cvtKind ma
       univs' <- cvtTvs univs
-      inner' <- cvtType inner
       reqs' <- cvtContext funPrec reqs
-      body' <- returnLA (HsQualTy noExtField reqs' inner')
-      -- Keep the required-context separator even when it is empty.
-      -- Otherwise the existential group becomes universal.
-      let outer | null univs = mkHsOuterImplicit
-                | otherwise = (mkHsOuterExplicit noAnn univs') { hso_matchability = ma' }
+      loc <- noAnnSrcSpan <$> getL
+      let body' | keep_sep  = L loc (HsQualTy noExtField reqs' inner')
+                | otherwise = mkHsQualTy reqs loc reqs' inner'
+          outer | null univs = mkHsOuterImplicit
+                | otherwise  = (mkHsOuterExplicit noAnn univs') { hso_matchability = ma' }
       returnLA (HsSig noExtField outer body')
-    is_vis_patsyn_inner (ForallVisT _ _) = True
-    is_vis_patsyn_inner (ForallMatchT _ (ForallVisT _ _)) = True
-    is_vis_patsyn_inner _ = False
-    invisible_forall (ForallT tvs ctxt body) = Just (Nothing, tvs, ctxt, body)
-    invisible_forall (ForallMatchT ma (ForallT tvs@(_ : _) ctxt body)) =
-      Just (Just ma, tvs, ctxt, body)
-    invisible_forall _ = Nothing
-    with_annotation Nothing body = body
-    with_annotation (Just ma) body = ForallMatchT ma body
+    cvt_outer keep_sep (PatSynSegInvis ma univs@(_ : _) [] : rest) inner' = do
+      ma' <- traverse cvtKind ma
+      univs' <- cvtTvs univs
+      body' <- cvt_segs keep_sep rest inner'
+      let outer = (mkHsOuterExplicit noAnn univs') { hso_matchability = ma' }
+      returnLA (HsSig noExtField outer body')
+    cvt_outer keep_sep gs inner' = do
+      body' <- cvt_segs keep_sep gs inner'
+      returnLA (HsSig noExtField mkHsOuterImplicit body')
+
+    cvt_segs _ [] body' = pure body'
+    cvt_segs keep_sep [PatSynSegInvis ma tvs cxt] body' = do
+      ma' <- traverse cvtKind ma
+      tvs' <- cvtTvs tvs
+      cxt' <- cvtContext funPrec cxt
+      loc <- noAnnSrcSpan <$> getL
+      let rho' | keep_sep  = L loc (HsQualTy noExtField cxt' body')
+               | otherwise = mkHsQualTy cxt loc cxt' body'
+          tele = (mkHsForAllInvisTele noAnn tvs') { hsf_matchability = ma' }
+      pure (mkHsForAllTy loc tele rho')
+    cvt_segs keep_sep (PatSynSegInvis ma tvs cxt : rest) body' = do
+      ma' <- traverse cvtKind ma
+      tvs' <- cvtTvs tvs
+      cxt' <- cvtContext funPrec cxt
+      inner' <- cvt_segs keep_sep rest body'
+      loc <- noAnnSrcSpan <$> getL
+      let rho' = mkHsQualTy cxt loc cxt' inner'
+          tele = (mkHsForAllInvisTele noAnn tvs') { hsf_matchability = ma' }
+      pure (mkHsForAllTy loc tele rho')
+    cvt_segs keep_sep (PatSynSegVis ma tvs : rest) body' = do
+      ma' <- traverse cvtKind ma
+      tvs' <- cvtTvs tvs
+      inner' <- cvt_segs keep_sep rest body'
+      loc <- noAnnSrcSpan <$> getL
+      let tele = (mkHsForAllVisTele noAnn tvs') { hsf_matchability = ma' }
+      pure (mkHsForAllTy loc tele inner')
 
 -----------------------------------------------------------
 cvtFixity :: TH.Fixity -> Hs.Fixity
