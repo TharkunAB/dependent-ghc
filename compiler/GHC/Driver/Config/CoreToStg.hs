@@ -15,6 +15,5 @@ initCoreToStgOpts dflags = CoreToStgOpts
   , coreToStg_InfoTableMap = gopt Opt_InfoTableMap dflags
   , coreToStg_ExternalDynamicRefs = gopt Opt_ExternalDynamicRefs dflags
   , coreToStg_stgDebugOpts = initStgDebugOpts dflags
-  , coreToStg_eraseTotalProofs =
-      any (\(levels, flag) -> 0 `notElem` levels && gopt flag dflags) optLevelFlags
+  , coreToStg_eraseTotalProofs = gopt Opt_EraseTotalProofs dflags
   }

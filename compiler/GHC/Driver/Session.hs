@@ -2613,6 +2613,7 @@ fFlagsDeps = [
   flagSpec "write-if-simplified-core"         Opt_WriteIfSimplifiedCore,
   flagSpec "write-source-equations"           Opt_WriteSourceEquations,
   flagSpec "write-totality"                   Opt_WriteTotality,
+  flagSpec "erase-total-proofs"               Opt_EraseTotalProofs,
   flagSpec "write-if-self-recomp"             Opt_WriteSelfRecompInfo,
   flagSpec "write-if-self-recomp-flags"       Opt_WriteSelfRecompFlags,
   flagSpec "write-ide-info"                   Opt_WriteHie,

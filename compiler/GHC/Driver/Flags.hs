@@ -903,6 +903,7 @@ data GeneralFlag
    | Opt_ExplicitWriteSourceEquations
    | Opt_SuppressSourceEquations
    | Opt_WriteTotality
+   | Opt_EraseTotalProofs
    deriving (Eq, Show, Enum)
 
 -- | The set of flags which affect optimisation for the purposes of
@@ -933,6 +934,7 @@ optimisationFlags = EnumSet.fromList
    , Opt_SpecConstrKeen
    , Opt_DoLambdaEtaExpansion
    , Opt_IgnoreAsserts
+   , Opt_EraseTotalProofs
    , Opt_DoEtaReduction
    , Opt_CaseMerge
    , Opt_CaseFolding

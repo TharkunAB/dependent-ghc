@@ -1064,6 +1064,7 @@ myCollectArgs erase_proofs expr res_ty
        = go rhs as ts         -- Discards unsafeCoerce in App heads
        | erase_proofs
        , Just rhs <- isErasedTotalProofCase e b alts
+       , exprIsTrivial rhs
        = go rhs as ts         -- Discards proven-total zero-payload proof cases
 
     go (Lam b e) as ts
@@ -1074,10 +1075,15 @@ myCollectArgs erase_proofs expr res_ty
 
 {- Note [Erasing proven-total zero-payload proofs]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-At -O1 and above ('coreToStg_eraseTotalProofs'), CoreToStg erases saturated
-calls to functions that the totality checker proved total and that return a
-single-constructor coercion-carrying zero-payload proof type (such as ':~:',
-':~~:', or 'Eq#').
+Under -ferase-total-proofs (implied by -O1 and -O2; disable with
+-fno-erase-total-proofs; stored in 'coreToStg_eraseTotalProofs'), CoreToStg
+erases saturated calls to functions that the totality checker proved total and
+that return a single-constructor coercion-carrying zero-payload proof type
+(such as ':~:', ':~~:', or 'Eq#'). Like -fignore-asserts, this optimisation
+assumes that arguments of erased proof calls are bottom-free finite values:
+a partial spine such as @S (throw e)@ is already in WHNF, so erasing a
+recursive proof call on it skips forcing the tail exception. Pass
+-fno-erase-total-proofs when exact partial-spine strictness must match -O0.
 
 Why erasure happens in CoreToStg:
 Core Lint runs before CoreToStg and checks every coercion witness bound by a
