@@ -109,8 +109,11 @@ Dependent types
     contain ``pick @Label @Key x``. The class predicate still has order
     ``Pick Key Label``. GHC can reduce the call when it selects a certified
     instance. An eligible scoped dictionary can remain abstract in the
-    index. Type-level calls through this path require specified
-    (``@b``) parameters or inferred parameters.
+    index. A certified ground call with one value operand can also supply
+    required class parameters. A header ``pickRequired b @a :: a -> Bool``
+    accepts ``pickRequired Label @Key x`` in a type. Write the required
+    parameter without ``@``, as in an ordinary call. Scoped dictionaries
+    still require specified or inferred class parameters.
 
 GHC disables :extension:`DependentTypes` by default. Enabling
 :extension:`DependentTypes` turns on :ghc-flag:`-fwrite-source-equations` by
