@@ -5978,9 +5978,6 @@ tcConDecl new_or_data dd_info rep_tycon tc_bndrs _ tag_map
   = addErrCtxt (DataConDefCtxt names) $
     do { let L _ name :| _ = names
        ; checkRetainedConShape new_or_data inner_bndrs args hs_res_ty
-       ; case dd_info of
-           DDataType -> return ()
-           _ -> failWithTc $ TcRnRetainedQuantificationError RetainedPackageDeclaration
        ; skol_info <- mkSkolemInfo (DataConSkol name)
        ; tcCheckRuntimeForAllMatchability (hsOuterMatchability outer_bndrs)
        ; (tclvl, wanted, (tc_outer, (inner_tvbs, ctxt, (retained, bangs, tele_shape, full_ty)))) <-
@@ -7390,7 +7387,10 @@ checkValidDataCon dflags existential_ok tc con
              ; unless (null tele || validConTeleBndrs (univ_tvs ++ ex_tvs) (dataConRepArgBinders con) tele) $
                  failWithTc $ TcRnRetainedQuantificationError RetainedPackageDeclaration
              ; unless (isBoxedDataTyCon tc && isLiftedAlgTyCon tc
-                       && isVanillaAlgTyCon tc && not (isTypeDataTyCon tc)
+                       && (isVanillaAlgTyCon tc ||
+                           (isDataFamInstTyCon tc && null theta && null ex_tvs
+                            && null eq_spec && null tele && null (dataConFieldLabels con)))
+                       && not (isTypeDataTyCon tc)
                        && all isTyVar ex_tvs
                        && validRetainedConTheta theta
                        && ((null theta && null ex_tvs)
