@@ -90,9 +90,10 @@ Virtually all data constructors, even those with rich kinds, can be promoted.
 There are only a couple of exceptions to this rule:
 
 -  Data family instance constructors require :extension:`DependentTypes` for
-   promotion. After GHC has checked the instance, it can promote a lifted
-   instance constructor with fixed-representation fields and no written
-   context. Fields can have types such as ``Int#`` and ``Word#``. A
+   promotion. After GHC has checked the instance, it can promote an
+   instance constructor with no written context. This includes unlifted
+   data and newtype instances and representation-polymorphic newtype
+   instances. Fields can have types such as ``Int#`` and ``Word#``. A
    retained field can also appear in a simple GADT-style data instance::
 
      data family Envelope a
