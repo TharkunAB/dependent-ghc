@@ -745,11 +745,21 @@ simple_app env (Var v) as
   , CoreUnfolding { uf_src = RetainedDefaultSrc, uf_tmpl = rhs } <- idUnfolding v
   = simple_app (soeZapSubst env) rhs as
 
+  -- seqId carries activeAfter (Phase 0) to stay intact on RULE LHSs, so
+  -- isAlwaysActive is False. Native -O0 programs that skip the Gentle
+  -- simplifier must still inline seq's compulsory unfolding before CorePrep
+  -- and CodeGen, which cannot compile uninlined RepPolyIds.
+  | soe_native env
+  , v `hasKey` seqIdKey
+  , let unf = idUnfolding v
+  , isCompulsoryUnfolding unf
+  , Just rhs <- maybeUnfoldingTemplate unf
+  = simple_app (soeZapSubst env) rhs as
+
   | not (soe_native env)
     || v `hasKey` leftSectionKey
     || v `hasKey` rightSectionKey
     || v `hasKey` coerceKey
-    || v `hasKey` seqIdKey
     || v `hasKey` oneShotKey
     || v `hasKey` runRWKey
     || (v `hasKey` unsafeCoercePrimIdKey && is_ghci_result_box as)

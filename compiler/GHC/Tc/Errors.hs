@@ -2127,14 +2127,16 @@ mkEqErr1 :: SolverReportErrCtxt -> ErrorItem -> TcM SolverReport
 mkEqErr1 ctxt item   -- Wanted only
                      -- givens handled in mkGivenErrorReporter
   = do { (ctxt, binds, item) <- relevantBindings True ctxt item
+       ; let (ty1_raw, ty2_raw) = errorItemEqTys item
+             (tidy_env1, ty1)   = tidyOpenTypeX (cec_tidy ctxt) ty1_raw
+             (tidy_env2, ty2)   = tidyOpenTypeX tidy_env1       ty2_raw
+             ctxt'              = ctxt { cec_tidy = tidy_env2 }
        ; traceTc "mkEqErr1" (ppr item $$ pprCtOrigin (errorItemOrigin item))
-       ; err_msg <- mkEqErr_help ctxt item ty1 ty2
+       ; err_msg <- mkEqErr_help ctxt' item ty1 ty2
        ; let
            report = add_relevant_bindings binds
-                  $ important ctxt err_msg
+                  $ important ctxt' err_msg
        ; return report }
-  where
-    (ty1, ty2) = errorItemEqTys item
 
 -- | This function looks at the 'CtExplanations' field of the 'CtLoc' to
 -- see what might have caused a representational equality to remain unsolved.

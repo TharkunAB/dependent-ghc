@@ -1512,7 +1512,8 @@ localiseNativeTopIndices name_cache binds = mapM localise_bind binds
     candidate_top = filterVarSet (\v -> isNativeIndexId v || isNativeIndexFunctionId v
                                      || isNativeOpaqueValueId v || isNativeClassDictionaryId v)
                                  top_binders
-    top_tables = filterVarSet (\v -> isNonCoVarId v && isJust (sourceTableId_maybe v)
+    top_tables = filterVarSet (\v -> isNonCoVarId v
+                                 && (isJust (sourceTableId_maybe v) || isJust (uninterpTableId_maybe v))
                                  && isNativeIndexFunctionId v) candidate_top
 
     localise_bind (NonRec bndr rhs)
@@ -1619,7 +1620,9 @@ localiseNativeTopIndices name_cache binds = mapM localise_bind binds
       | Just (TyConApp family _) <- nativeIndexFunctionArgIndex expr
       , (Var callback, cb_args) <- collectArgs expr
       = let head_expr = case lookupVarSet top_binders callback of
-              Just owner | sourceTableId_maybe owner == Just family -> Var (globaliseId owner)
+              Just owner
+                | sourceTableId_maybe owner == Just family
+                  || uninterpTableId_maybe owner == Just family -> Var (globaliseId owner)
               _ -> Var callback
         in mkApps head_expr (map protect_cb_arg cb_args)
       | otherwise = expr
@@ -1634,7 +1637,9 @@ localiseNativeTopIndices name_cache binds = mapM localise_bind binds
     protect_operand expr
       | (Var fun, args@(_ : _)) <- collectArgs expr
       , Just owner <- lookupVarSet top_tables fun
-      , Just family <- sourceTableId_maybe fun
+      , Just family <- case sourceTableId_maybe fun of
+                         Just fam -> Just fam
+                         Nothing  -> uninterpTableId_maybe fun
       , args `lengthIs` tyConArity family
       = mkApps (Var (globaliseId owner)) (map protect_operand args)
     protect_operand (App fun arg) = App (protect_operand fun) (protect_operand arg)
