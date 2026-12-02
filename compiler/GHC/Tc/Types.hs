@@ -32,7 +32,9 @@ module GHC.Tc.Types(
         setLclEnvLoc, getLclEnvLoc, lclEnvInGeneratedCode,
         IfGblEnv(..), IfLclEnv(..),
         tcVisibleOrphanMods,
-        RewriteEnv(..), RewriteCoercionPolicy(..), re_zap_coercions, re_type_eval_plugins,
+        RewriteEnv(..), RewriteCoercionPolicy(..), TypeEvalEvents(..),
+        noTypeEvalEvents, re_zap_coercions, re_type_eval_plugins,
+        disableZapAndTypeEval,
 
         -- Frontend types (shouldn't really be here)
         FrontendResult(..),
@@ -359,27 +361,46 @@ instance ContainsModule gbl => ContainsModule (Env gbl lcl) where
 ************************************************************************
 -}
 
--- | A 'RewriteEnv' carries the necessary context for performing rewrites
--- (i.e. type family reductions and following filled-in metavariables)
--- in the solver.
+-- | Per-rewrite counters and cached Given scope for type-evaluation plugins.
+-- See Note [Type-evaluation plugins and rewrite caching] in GHC.Tc.Solver.Rewrite.
+data TypeEvalEvents = TypeEvalEvents
+  { tee_stuck       :: !Int
+  , tee_accepted    :: !Int
+  , tee_given_scope :: !(Maybe VarSet)
+  }
+
+-- | Initial empty 'TypeEvalEvents' value.
+noTypeEvalEvents :: TypeEvalEvents
+noTypeEvalEvents = TypeEvalEvents 0 0 Nothing
+
 -- | Store the evidence policy in the ordinary rewrite environment slot.
 data RewriteCoercionPolicy
   = ZapRewriteCoercions
   | KeepRewriteCoercions
-  | KeepTypeEvalEvidence ![TypeEvalStep]
+  | TrackTypeEvalEvidence !Bool ![TypeEvalStep] !(TcRef TypeEvalEvents)
 
--- | Can this rewrite discard the derivation of its coercion?
+-- | Can this rewrite discard the derivation of its coercion when no
+-- type-evaluation plugin step contributed to the reduction?
 re_zap_coercions :: RewriteEnv -> Bool
 re_zap_coercions env = case re_coercion_policy env of
-  ZapRewriteCoercions -> True
-  _                   -> False
+  ZapRewriteCoercions                -> True
+  TrackTypeEvalEvidence zap_flag _ _ -> zap_flag
+  KeepRewriteCoercions               -> False
 
 -- | The installed type-evaluation steps applicable to this rewrite.
 re_type_eval_plugins :: RewriteEnv -> [TypeEvalStep]
 re_type_eval_plugins env = case re_coercion_policy env of
-  KeepTypeEvalEvidence steps -> steps
-  _                          -> []
+  TrackTypeEvalEvidence _ steps _ -> steps
+  _                               -> []
 
+-- | Disable zapping and plugin dispatch while keeping stuck-family tracking.
+disableZapAndTypeEval :: RewriteCoercionPolicy -> RewriteCoercionPolicy
+disableZapAndTypeEval (TrackTypeEvalEvidence _ _ ref) = TrackTypeEvalEvidence False [] ref
+disableZapAndTypeEval _                               = KeepRewriteCoercions
+
+-- | A 'RewriteEnv' carries the necessary context for performing rewrites
+-- (i.e. type family reductions and following filled-in metavariables)
+-- in the solver.
 data RewriteEnv
   = RE { re_loc     :: !CtLoc
        -- ^ In which context are we rewriting?

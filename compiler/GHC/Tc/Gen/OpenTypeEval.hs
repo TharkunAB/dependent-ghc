@@ -143,10 +143,11 @@ It cannot bound the execution of the callback itself.
 A plugin receives the lexical variables of the checked redex and the
 solver's in-scope Given coercion variables and their kinds. Use that scope
 to validate the returned proof and RHS together. Record the dependencies
-of accepted evidence. Keep that proof through the enclosing reduction.
-The rewriter does not zap or cache family evidence during a rewrite with
-these hooks enabled. This also keeps earlier argument proofs intact for
-a subsequent plugin step.
+of accepted evidence. Keep that proof unzapped through the enclosing
+reduction, and keep any reduction that reaches a stuck family or carries free
+variables out of the family application cache. Pure ground native reductions
+that never reach a stuck family still zap and cache normally.
+See Note [Type-evaluation plugins and rewrite caching] in GHC.Tc.Solver.Rewrite.
 The axiom-only and source certification paths do not call this hook.
 -}
 
