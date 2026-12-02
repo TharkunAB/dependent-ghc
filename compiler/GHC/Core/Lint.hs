@@ -2463,8 +2463,19 @@ lintIdBndr top_lvl bind_site id thing_inside
 
        -- Check that lambda, case, and case-alternative binders have
        -- only the IdInfo permitted by the table in
-       -- Note [Core binder IdInfo invariants] in GHC.Core
-       ; checkL (is_let_bind || lamBndrInfoOK id) $
+       -- Note [Core binder IdInfo invariants] in GHC.Core.
+       -- Permit the non-inlining literal unfolding attached after CorePrep;
+       -- see Note [Large Natural literals in prepared Core] in GHC.CoreToStg.Prep.
+       ; after_prep <- lf_after_core_prep <$> getLintFlags
+       ; let prep_big_lit_case_bndr
+               = after_prep
+                 && bind_site == CaseBind
+                 && lamBndrInfoOK (setIdUnfolding id noUnfolding)
+                 && case unf of
+                      CoreUnfolding { uf_tmpl = tmpl, uf_guidance = UnfNever } ->
+                        isBoxedBigNaturalLiteral tmpl || isBoxedBigIntegerLiteral tmpl
+                      _ -> False
+       ; checkL (is_let_bind || lamBndrInfoOK id || prep_big_lit_case_bndr) $
          hang (text "Non-let binder" <+> quotes (ppr id)
                <+> text "has IdInfo that only a let-binder may have")
             2 (vcat [ text "Binding site:" <+> text (show_site bind_site)
