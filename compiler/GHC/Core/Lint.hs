@@ -2174,8 +2174,8 @@ lintCoreAlt scrut_index case_bndr scrut_ty _scrut_mult alt_ty alt@(Alt (DataAlt 
               | dataConHasLateEvidence con
               = null ex_args
                 && map binder_sort field_args
-                     == (interleaveConTele (dataConTeleBndrs con) (binder_sort . ctb_var)
-                           (replicate (dataConSourceArity con) (0 :: Int))
+                     == (interleaveConTele (dataConRepTeleBndrs con) (binder_sort . ctb_var)
+                           (replicate (length (dataConRepFieldBinders con)) (0 :: Int))
                          ++ [1 | let (_, _, eq_spec, _, _, _) = dataConFullSig con, _ <- eq_spec])
               | otherwise = all isTyVar ex_args && all (not . isCoVar) field_args
             binder_sort v | isTyVar v = 2 | isCoVar v = 1 | otherwise = 0

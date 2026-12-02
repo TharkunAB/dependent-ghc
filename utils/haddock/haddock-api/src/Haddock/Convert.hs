@@ -678,7 +678,7 @@ synifyDataCon use_gadt_syntax dc =
       | otherwise =
           HsOuterExplicit
             { hso_xexplicit = noExtField
-            , hso_matchability = Just $ synifyKindSig unmatchableDataConTy
+            , hso_matchability = Nothing
             , hso_bndrs = map synifyTyVarBndr outer_tvbs
             }
 
@@ -687,11 +687,11 @@ synifyDataCon use_gadt_syntax dc =
     mk_telescopes bs
       | (invis, other) <- split_invis_tvbs bs, not (null invis)
       = (mkHsForAllInvisTele noAnn (map synifyTyVarBndr invis))
-          { hsf_matchability = Just $ synifyKindSig unmatchableDataConTy } : mk_telescopes other
+          { hsf_matchability = Nothing } : mk_telescopes other
 
       | (req, other) <- split_req_tvbs bs, not (null req)
       = (mkHsForAllVisTele noAnn (map synifyTyVarBndr req))
-          { hsf_matchability = Just $ synifyKindSig unmatchableDataConTy } : mk_telescopes other
+          { hsf_matchability = Nothing } : mk_telescopes other
 
       | otherwise = []
 
@@ -777,7 +777,7 @@ synifyDataCon use_gadt_syntax dc =
                   [ noLocA $ HsGadtForAll noExtField $
                     (mkHsForAllInvisTele noAnn
                       (map (synifyTyVarBndr . (mkForAllTyBinder InferredSpec)) ex_tvs))
-                      { hsf_matchability = Just $ synifyKindSig unmatchableDataConTy }
+                      { hsf_matchability = Nothing }
                   | not (null ex_tvs)
                   ] ++ maybe [] (pure . noLocA . HsGadtContext) ctx
               , con_args = hat
@@ -1162,11 +1162,13 @@ expects.
 
 {- Note [Forall matchability in Haddock]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-Keep each annotation with its binder. An annotation can refer to an earlier
-binder, but not to its own binder. Emit one source telescope per binder to
-preserve this scope. Print U explicitly when a forall remains explicit.
-Only known-U quantification can use the runtime implicit-quantification
-policy. Other annotations must remain explicit.
+Omit the matchability annotation when it is 'Unmatchable (the default).
+Group consecutive default-'Unmatchable binders into one source telescope.
+Keep any non-default annotation (such as @'Matchable or @m) with its own
+binder in a separate telescope, because the annotation can refer to an
+earlier binder but not to its own binder. Only known-'Unmatchable
+quantification can use the runtime implicit-quantification policy; other
+annotations must remain explicit.
 -}
 
 -- | Convert annotated binders to nested source forall groups.
@@ -1179,14 +1181,26 @@ synifyForAll
   -> LHsType GhcRn
 synifyForAll mkTele = go
   where
+    isDefaultMa ma = ma `eqType` unmatchableDataConTy
+
     go _ _ [] body = body
-    go boundTvs noKinds ((ma, tvb) : tvbs) body =
-      noLocA $ HsForAllTy
-        { hst_tele = (mkTele [synifyTyVarBndr' noKinds tvb])
-            { hsf_matchability = Just $ synifyType WithinType boundTvs ma }
-        , hst_xforall = noExtField
-        , hst_body = go (extendVarSet boundTvs (binderVar tvb)) noKinds tvbs body
-        }
+    go boundTvs noKinds tvbs@((ma, tvb) : rest) body
+      | isDefaultMa ma
+      , (unmatchables, others) <- span (isDefaultMa . fst) tvbs
+      = let bndrs = map snd unmatchables
+        in noLocA $ HsForAllTy
+          { hst_tele = (mkTele (map (synifyTyVarBndr' noKinds) bndrs))
+              { hsf_matchability = Nothing }
+          , hst_xforall = noExtField
+          , hst_body = go (extendVarSetList boundTvs (map binderVar bndrs)) noKinds others body
+          }
+      | otherwise
+      = noLocA $ HsForAllTy
+          { hst_tele = (mkTele [synifyTyVarBndr' noKinds tvb])
+              { hsf_matchability = Just $ synifyType WithinType boundTvs ma }
+          , hst_xforall = noExtField
+          , hst_body = go (extendVarSet boundTvs (binderVar tvb)) noKinds rest body
+          }
 
 -- | Convert a type which starts with a visible forall.
 synifyVisForAllType :: TyVarSet -> Type -> LHsType GhcRn

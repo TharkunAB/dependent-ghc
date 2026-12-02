@@ -44,7 +44,7 @@ module GHC.Core.Utils (
         -- * Manipulating data constructors and types
         exprToType,
         applyTypeToArgs, isVacuousRetainedBinder,
-        dataConRepInstPat, dataConRepFSInstPat,
+        dataConRepInstPat, dataConRepFSInstPat, dataConOrigInstPat,
         isEmptyTy, normSplitTyConApp_maybe,
 
         -- * Working with ticks
@@ -2953,17 +2953,20 @@ These InstPat functions go here to avoid circularity between DataCon and Id
 
 dataConRepInstPat   ::                 [Unique] -> Mult -> DataCon -> [Type] -> ([TyCoVar], [Id])
 dataConRepFSInstPat :: [FastString] -> [Unique] -> Mult -> DataCon -> [Type] -> ([TyCoVar], [Id])
+dataConOrigInstPat  ::                 [Unique] -> Mult -> DataCon -> [Type] -> ([TyCoVar], [Id])
 
-dataConRepInstPat   = dataConInstPat (repeat ((fsLit "ipv")))
-dataConRepFSInstPat = dataConInstPat
+dataConRepInstPat   = dataConInstPat False (repeat ((fsLit "ipv")))
+dataConRepFSInstPat = dataConInstPat False
+dataConOrigInstPat  = dataConInstPat True  (repeat ((fsLit "ipv")))
 
-dataConInstPat :: [FastString]          -- A long enough list of FSs to use for names
+dataConInstPat :: Bool                  -- True <=> use source field types and telescope (for PMC)
+               -> [FastString]          -- A long enough list of FSs to use for names
                -> [Unique]              -- An equally long list of uniques, at least one for each binder
                -> Mult                  -- The multiplicity annotation of the case expression: scales the multiplicity of variables
                -> DataCon
                -> [Type]                -- Types to instantiate the universally quantified tyvars
                -> ([TyCoVar], [Id])     -- Return instantiated variables
--- dataConInstPat arg_fun fss us mult con inst_tys returns a tuple
+-- dataConInstPat use_orig fss us mult con inst_tys returns a tuple
 -- (ex_tvs, arg_ids),
 --
 --   ex_tvs are intended to be used as binders for existential type args
@@ -2971,7 +2974,8 @@ dataConInstPat :: [FastString]          -- A long enough list of FSs to use for 
 --   arg_ids are intended to be used as binders for value arguments,
 --     and their types have been instantiated with inst_tys and ex_tys
 --     The arg_ids include both evidence and
---     programmer-specified arguments (both after rep-ing)
+--     programmer-specified arguments (after rep-ing when use_orig is False,
+--     or source fields when use_orig is True)
 --
 -- Example.
 --  The following constructor T1
@@ -2984,20 +2988,31 @@ dataConInstPat :: [FastString]          -- A long enough list of FSs to use for 
 --   forall a. forall a1. forall b. (a ~ (a1,b)) =>
 --     Int -> b -> T a
 --
---  dataConInstPat fss us T1 (a1',b') will return
+--  dataConInstPat False fss us T1 (a1',b') will return
 --
 --  ([a1'', b''], [c :: (a1', b')~(a1'', b''), x :: Int, y :: b''])
 --
 --  where the double-primed variables are created with the FastStrings and
 --  Uniques given as fss and us
-dataConInstPat fss uniqs mult con inst_tys
+dataConInstPat use_orig fss uniqs mult con inst_tys
   = assert (univ_tvs `equalLength` inst_tys) $
     (ex_bndrs, arg_ids)
   where
     univ_tvs = dataConUnivTyVars con
     ex_tvs   = dataConExTyCoVars con
-    arg_tys  = dataConRepArgTys con
-    arg_strs = drop (count isCoVar ex_tvs) (dataConRepStrictness con)
+    (_, _, eq_spec, theta, orig_arg_tys, _) = dataConFullSig con
+    arg_tys
+      | use_orig
+      , dataConHasLateEvidence con
+      = let co_tele = filter (isCoVar . ctb_var) (dataConTeleBndrs con)
+        in interleaveConTele co_tele (unrestricted . varType . ctb_var) orig_arg_tys
+           ++ map unrestricted (eqSpecPreds eq_spec)
+      | use_orig
+      = map unrestricted (eqSpecPreds eq_spec ++ theta) ++ orig_arg_tys
+      | otherwise = dataConRepArgTys con
+    arg_strs
+      | use_orig  = repeat NotMarkedStrict
+      | otherwise = drop (count isCoVar ex_tvs) (dataConRepStrictness con)
     n_ex = length ex_tvs
 
       -- split the Uniques and FastStrings
@@ -3029,14 +3044,21 @@ dataConInstPat fss uniqs mult con inst_tys
       | otherwise
       = snd $ mapAccumL mk_retained_slot full_subst $
           zip3 retained_binders id_uniqs id_fss `align` zip arg_tys arg_strs
-    -- Each slot is a type binder of the telescope or a worker argument.
-    retained_binders = case dataConRepArgBinders con of
+    -- Each slot is a type binder of the telescope or a constructor argument.
+    field_binders
+      | use_orig  = dataConRepArgBinders con
+      | otherwise = dataConRepFieldBinders con
+    tele_bndrs
+      | use_orig  = dataConTeleBndrs con
+      | otherwise = dataConRepTeleBndrs con
+    retained_binders = case field_binders of
       [] -> []
       binders -> [Right Nothing | _ <- dataConOtherTheta con]
-                 ++ interleaveConTele (dataConTeleBndrs con) tele_slot (map Right binders)
-                 ++ [Right Nothing | let (_, _, eq_spec, _, _, _) = dataConFullSig con, _ <- eq_spec]
-      -- See Note [Retained constructor result equality] and
-      -- Note [Constructor telescope after the fields] in GHC.Core.DataCon.
+                 ++ interleaveConTele tele_bndrs tele_slot (map Right binders)
+                 ++ [Right Nothing | _ <- eq_spec]
+      -- See Note [Retained constructor result equality],
+      -- Note [Constructor telescope after the fields], and
+      -- Note [Unpacked ordinary fields in retained constructors] in GHC.Core.DataCon.
     tele_slot (ConTeleBndr _ v _) | isTyVar v = Left v
                                 | otherwise = Right Nothing
     -- A type slot takes no argument type.
@@ -3070,9 +3092,12 @@ actual pattern Id for the template Id in the remaining field types. Extend the
 in-scope set too, so substitution avoids capture under nested retained binders.
 Do not put these runtime fields among the erased existential binders.
 
-Keep the ordinary constructor path unchanged. The retained subset has no
-representation wrapper. The dictionary prefix has no retained binders.
-See Note [Retained constructor field telescopes] in GHC.Core.DataCon.
+Keep the ordinary constructor path unchanged. A retained constructor can
+unpack ordinary fields; use 'dataConRepFieldBinders' and
+'dataConRepTeleBndrs' for worker patterns, and 'dataConOrigInstPat' for
+source patterns. The dictionary prefix has no retained binders.
+See Note [Retained constructor field telescopes] and
+Note [Unpacked ordinary fields in retained constructors] in GHC.Core.DataCon.
 -}
 
 {-

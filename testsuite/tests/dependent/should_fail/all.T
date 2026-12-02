@@ -391,4 +391,4 @@ test('TotalityTerminatingSafeFail',
      [extra_files(['TotalityTerminatingSafeFailProv.hs'])],
      multimod_compile_fail, ['TotalityTerminatingSafeFail', '-v0 -fwrite-interface -fwrite-totality -Werror=totality'])
 test('CheckZappedRednFail', normal, compile_fail, ['-O0 -dcore-lint'])
-test('RetainedConUnpackFail', normal, compile_fail, ['-O0'])
+test('RetainedAppBracesParseFail', normal, compile_fail, [''])
