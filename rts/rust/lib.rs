@@ -55,6 +55,8 @@ mod stable_ptr;
 mod static_ptr_table;
 mod simd_minmax;
 mod symbol_info;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod symbol_extras;
 mod suspended_calls;
 mod sweep;
 mod thread_label;
