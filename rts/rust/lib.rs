@@ -31,6 +31,8 @@ mod incall;
 mod liveness;
 mod mark_count;
 mod mark_weak;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod mio;
 #[cfg(ghc_use_large_address_space)]
 mod mblock_extents;
 mod prim_float;
