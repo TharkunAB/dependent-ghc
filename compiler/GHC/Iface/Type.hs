@@ -137,7 +137,7 @@ data IfaceBndr          -- Local (non-top-level) binders
 type IfaceIdBndr  = (IfaceType, IfLclName, IfaceType)  -- (multiplicity, name, type)
 type IfaceTvBndr  = (IfLclName, IfaceKind)
 
-type IfaceLamBndr = (IfaceBndr, IfaceOneShot)
+type IfaceLamBndr = (IfaceBndr, IfaceOneShot, TerminationMode)
 
 data IfaceOneShot    -- See Note [Preserve OneShotInfo] in "GHC.Core.Tidy"
   = IfaceNoOneShot   -- and Note [oneShot magic] in "GHC.Types.Id.Make"
@@ -392,9 +392,8 @@ type IfaceForAllSpecBndr = VarBndr IfaceBndr Specificity
 -- (see Note [Comparing visibility] in "GHC.Core.TyCo.Compare").  But
 -- 'IfaceType' needs 'Eq' and 'Ord' instances for deduplication during
 -- interface-file serialisation; see Note [Ord instance of IfaceType].
--- Those instances must compare /exactly/, distinguishing 'Specified' from
--- 'Inferred'; otherwise (forall a. ty) and (forall {a}. ty) would be
--- deduplicated into the same table entry.
+-- Those instances must compare termination mode and specificity /exactly/.
+-- Keep (forall a. ty) and (forall {a}. ty) as separate table entries.
 newtype IfaceForAllTyFlag = IfaceForAllTyFlag { ifaceForAllTyFlag :: ForAllTyFlag }
 
 instance Eq IfaceForAllTyFlag where
@@ -655,7 +654,7 @@ data IfaceMCoercion
 data IfaceCoercion
   = IfaceReflCo       IfaceType
   | IfaceGReflCo      Role IfaceType (IfaceMCoercion)
-  | IfaceFunCo        Role IfaceCoercion IfaceCoercion IfaceCoercion IfaceCoercion
+  | IfaceFunCo        TerminationMode Role IfaceCoercion IfaceCoercion IfaceCoercion IfaceCoercion
   | IfaceDepFunCo     !DepFunTyFlag !DepFunTyFlag IfaceIdBndr IfaceMCoercion IfaceCoercion
       -- The runtime binder scopes over the body only.
   | IfaceTermAppCo    IfLclName IfaceCoercion -- Diagnostic form; no wire encoding
@@ -955,7 +954,8 @@ visibleTypeVarOccurencies = go
     go (IfaceCoercionTy {})     = mempty -- Safe
 
     go_args IA_Nil = mempty
-    go_args (IA_Arg arg (IfaceForAllTyFlag Required) args) = go arg <> go_args args
+    go_args (IA_Arg arg (IfaceForAllTyFlag vis) args)
+      | isVisibleForAllTyFlag vis = go arg <> go_args args
     go_args (IA_Arg _arg _ args) = go_args args
 
 {- Note [Substitution on IfaceType]
@@ -1023,7 +1023,7 @@ substIfaceType env ty
 
     go_co (IfaceReflCo ty)           = IfaceReflCo (go ty)
     go_co (IfaceGReflCo r ty mco)    = IfaceGReflCo r (go ty) (go_mco mco)
-    go_co (IfaceFunCo r ma w c1 c2) = IfaceFunCo r (go_co ma) (go_co w) (go_co c1) (go_co c2)
+    go_co (IfaceFunCo mode r ma w c1 c2) = IfaceFunCo mode r (go_co ma) (go_co w) (go_co c1) (go_co c2)
     go_co (IfaceDepFunCo {})
       = panic "substIfaceCoercion: native dependent coercion substitution is not implemented"
     go_co (IfaceTermAppCo fun co) = IfaceTermAppCo fun (go_co co)
@@ -1085,7 +1085,7 @@ ifaceLocalNames = go
     go_co = \case
       IfaceReflCo ty -> go ty
       IfaceGReflCo _ ty mco -> go ty `union` go_mco mco
-      IfaceFunCo _ ma w arg res -> names (map go_co [ma, w, arg, res])
+      IfaceFunCo _ _ ma w arg res -> names (map go_co [ma, w, arg, res])
       IfaceDepFunCo _ _ b k body -> names [bndr (IfaceIdBndr b), go_mco k, go_co body]
       IfaceTermAppCo fun co -> one fun `union` go_co co
       IfaceTyConAppCo _ _ cos -> names (map go_co cos)
@@ -1304,8 +1304,11 @@ pprIfaceBndrs :: [IfaceBndr] -> SDoc
 pprIfaceBndrs bs = sep (map ppr bs)
 
 pprIfaceLamBndr :: IfaceLamBndr -> SDoc
-pprIfaceLamBndr (b, IfaceNoOneShot) = ppr b
-pprIfaceLamBndr (b, IfaceOneShot)   = ppr b <> text "[OneShot]"
+pprIfaceLamBndr (b, os, mode) = (ppr b <+> pprTerminationMode mode) <> shot
+  where
+    shot = case os of
+      IfaceNoOneShot -> empty
+      IfaceOneShot   -> text "[OneShot]"
 
 pprIfaceIdBndr :: IfaceIdBndr -> SDoc
 pprIfaceIdBndr (w, name, ty) = parens (ppr name <> brackets (ppr_ty_nested w) <+> dcolon <+> ppr_ty_nested ty)
@@ -1381,12 +1384,17 @@ pprIfaceTyConBinders suppress_sig = sep . map go
     go (Bndr (IfaceTvBndr bndr) vis) =
       -- See Note [Pretty-printing invisible arguments]
       case vis of
-        AnonTCB            -> ppr_bndr (UseBndrParens True)
-        NamedTCB Required  -> ppr_bndr (UseBndrParens True)
-        NamedTCB Specified -> char '@' <> ppr_bndr (UseBndrParens True)
-        NamedTCB Inferred  -> char '@' <> braces (ppr_bndr (UseBndrParens False))
+        AnonTCB -> ppr_bndr (UseBndrParens True)
+        NamedTCB flag
+          | isVisibleForAllTyFlag flag -> named_bndr flag
+          | otherwise -> char '@' <> named_bndr flag
       where
         ppr_bndr = pprIfaceTvBndr bndr suppress_sig
+        named_bndr flag
+          | forAllTermMode flag == LogicalMode
+          = pprIfaceForAllBndr (mkIfaceForAllTvBndr flag bndr)
+          | isInferredForAllTyFlag flag = braces (ppr_bndr (UseBndrParens False))
+          | otherwise = ppr_bndr (UseBndrParens True)
 
 instance Binary IfaceBndr where
     put_ bh (IfaceIdBndr aa) = do
@@ -1437,8 +1445,8 @@ pprPrecIfaceType prec ty =
 -- | Render the stored visibility of a retained runtime binder.
 -- See Note [Retained interface visibility].
 pprIfaceDepFunArrow :: DepFunTyFlag -> SDoc
-pprIfaceDepFunArrow DepFunVisible = arrow
-pprIfaceDepFunArrow DepFunInvisible = dot
+pprIfaceDepFunArrow (VisibleDepFun _)     = arrow
+pprIfaceDepFunArrow (InvisibleDepFun _ _) = dot
 
 {- Note [Ordinary arrow matchability in user output]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1524,7 +1532,8 @@ ppr_ty ctxt_prec (IfaceDepFunTy vis (mult, var, arg) res)
         | tc `ifaceTyConHasKey` manyDataConKey -> empty
         | tc `ifaceTyConHasKey` oneDataConKey  -> text "%1"
       _ -> char '%' <> pprPrecIfaceType appPrec mult
-    binder_inner = ppr var <+> mult_doc <+> dcolon <+> ppr_ty_nested arg
+    binder_inner = ppr var <+> mult_doc <+> pprTerminationMode (depFunTermMode vis)
+                   <+> dcolon <+> ppr_ty_nested arg
 ppr_ty ctxt_prec (IfaceTyConApp tc tys) = pprTyTcApp ctxt_prec tc tys
 ppr_ty ctxt_prec (IfaceTupleTy i p tys) = ppr_tuple ctxt_prec i p tys -- always fully saturated
 ppr_ty _         (IfaceLitTy n)         = pprIfaceTyLit n
@@ -1537,13 +1546,13 @@ ppr_ty ctxt_prec ty@(IfaceFunTy af ma w ty1 ty2)  -- Should be a visible argumen
     --     -> type2
     --     -> type3
     maybeParen ctxt_prec funPrec $
-    sep [ppr_ty funPrec ty1, sep (ppr_fun_tail ma w ty2)]
+    sep [ppr_ty funPrec ty1, sep (ppr_fun_tail af ma w ty2)]
   where
-    ppr_fun_tail mathis wthis (IfaceFunTy af manext wnext ty1 ty2)
-      | isVisibleFunArg af
-      = (pprTypeArrow af mathis wthis <+> ppr_ty funPrec ty1) : ppr_fun_tail manext wnext ty2
-    ppr_fun_tail mathis wthis other_ty
-      = [pprTypeArrow af mathis wthis <+> ppr_ty_nested other_ty]
+    ppr_fun_tail here mathis wthis (IfaceFunTy next manext wnext ty1 ty2)
+      | isVisibleFunArg next
+      = (pprTypeArrow here mathis wthis <+> ppr_ty funPrec ty1) : ppr_fun_tail next manext wnext ty2
+    ppr_fun_tail here mathis wthis other_ty
+      = [pprTypeArrow here mathis wthis <+> ppr_ty_nested other_ty]
 
 ppr_ty ctxt_prec (IfaceAppTy t ts)
   = if_print_coercions
@@ -1692,6 +1701,7 @@ defaultIfaceTyVarsOfKind def_rep def_mult ty = go emptyFsEnv True ty
     go subs True (IfaceForAllTy _ (Bndr (IfaceTvBndr (var, var_kind)) argf) ty)
      | isInvisibleForAllTyFlag (ifaceForAllTyFlag argf)  -- Don't default *visible* quantification
                                      -- or we get the mess in #13963
+     , forAllTermMode (ifaceForAllTyFlag argf) == ProgrammaticMode
      , Just substituted_ty <- check_substitution var_kind
       = let subs' = extendFsEnv subs (ifLclNameFS var) substituted_ty
             -- Record that we should replace it with LiftedRep/Lifted/Many,
@@ -1848,13 +1858,11 @@ ppr_app_args ctx_prec = go
 ppr_app_arg :: PprPrec -> (IfaceType, ForAllTyFlag) -> SDoc
 ppr_app_arg ctx_prec (t, argf) =
   sdocOption sdocPrintExplicitKinds $ \print_kinds ->
-  case argf of
-       Required  -> ppr_ty ctx_prec t
-       Specified |  print_kinds
-                 -> char '@' <> ppr_ty appPrec t
-       Inferred  |  print_kinds
-                 -> char '@' <> braces (ppr_ty_nested t)
-       _         -> empty
+  if
+    | isVisibleForAllTyFlag argf -> ppr_ty ctx_prec t
+    | print_kinds, isSpecifiedForAllTyFlag argf -> char '@' <> ppr_ty appPrec t
+    | print_kinds -> char '@' <> braces (ppr_ty_nested t)
+    | otherwise -> empty
 
 -------------------
 pprIfaceForAllPart :: [(IfaceMatchability, IfaceForAllBndr)] -> [IfacePredType] -> SDoc -> SDoc
@@ -1902,9 +1910,9 @@ pprIfaceForAllWithMatchability bndrs
         group = bndr : map snd same
         same_group (ma', bndr')
           = ma == ma' && vis `eqForAllVis` ifaceForAllTyFlag (binderFlag bndr')
-        add_separator stuff = case vis of
-          Required -> stuff <+> arrow
-          _        -> stuff <> dot
+        add_separator stuff
+          | isVisibleForAllTyFlag vis = stuff <+> arrow
+          | otherwise                 = stuff <> dot
 
 -- | Apply user-facing quantifier rules without hiding non-default metadata.
 pprUserIfaceForAllWithMatchability :: [(IfaceMatchability, IfaceForAllBndr)] -> SDoc
@@ -1953,7 +1961,8 @@ pprIfaceForAllWithDefault has_default bndrs
         pprIfaceForAllWithMatchability bndrs
   where
     significant (Bndr bndr (IfaceForAllTyFlag vis))
-      = isVisibleForAllTyFlag vis || not (ifTypeIsVarFree (ifaceBndrType bndr))
+      = isVisibleForAllTyFlag vis || forAllTermMode vis == LogicalMode
+      || not (ifTypeIsVarFree (ifaceBndrType bndr))
 
 -- | Render the "forall ... ." or "forall ... ->" bit of a type.
 pprIfaceForAll :: [IfaceForAllBndr] -> SDoc
@@ -1964,9 +1973,9 @@ pprIfaceForAll bndrs@(Bndr _ (IfaceForAllTyFlag vis) : _)
   where
     (bndrs', docs) = ppr_itv_bndrs bndrs vis
 
-    add_separator stuff = case vis of
-                            Required -> stuff <+> arrow
-                            _inv     -> stuff <>  dot
+    add_separator stuff
+      | isVisibleForAllTyFlag vis = stuff <+> arrow
+      | otherwise                 = stuff <> dot
 
 
 -- | Render the ... in @(forall ... .)@ or @(forall ... ->)@.
@@ -2007,10 +2016,15 @@ pprIfaceForAllCo bndrs
 pprIfaceForAllBndr :: IfaceForAllBndr -> SDoc
 pprIfaceForAllBndr bndr =
   case bndr of
-    Bndr (IfaceTvBndr tv) (IfaceForAllTyFlag Inferred) ->
-      braces $ pprIfaceTvBndr tv suppress_sig (UseBndrParens False)
-    Bndr (IfaceTvBndr tv) _ ->
-      pprIfaceTvBndr tv suppress_sig (UseBndrParens True)
+    Bndr (IfaceTvBndr tv@(name, kind)) (IfaceForAllTyFlag vis)
+      | LogicalMode <- forAllTermMode vis
+      -> let annotated = ppr name <+> pprTerminationMode LogicalMode
+                                  <+> dcolon <+> ppr_ty_nested kind
+         in if isInferredForAllTyFlag vis then braces annotated else parens annotated
+      | isInferredForAllTyFlag vis
+      -> braces (pprIfaceTvBndr tv suppress_sig (UseBndrParens False))
+      | otherwise
+      -> pprIfaceTvBndr tv suppress_sig (UseBndrParens True)
     Bndr (IfaceIdBndr idv) _ -> pprIfaceIdBndr idv
   where
     -- See Note [Suppressing binder signatures]
@@ -2027,8 +2041,8 @@ pprIfaceForAllCoBndr (tcv, visL, visR, _ma_co, kind_mco)
     kind_co = case kind_mco of
                    IfaceMRefl  -> IfaceReflCo (ifaceBndrType tcv)
                    IfaceMCo co -> co
-    pp_vis | isSpecifiedForAllTyFlag visL   -- Omit the visibilities if both are
-           , isSpecifiedForAllTyFlag visR   -- coreTyLamForAllTyFlag (= Specified)
+    pp_vis | Specified <- visL   -- Omit both default Core lambda flags.
+           , Specified <- visR
            = empty
            | otherwise
            = ppr visL <> char '~' <> ppr visR    -- "[spec]~[reqd]"
@@ -2115,7 +2129,7 @@ pprUserIfaceForAll tvs
    = sdocOption sdocPrintExplicitForalls $ \print_foralls ->
      -- See Note [When to print foralls] in this module.
      ppWhen (any tv_has_kind_var tvs
-             || any tv_is_required tvs
+             || any tv_has_explicit_flag tvs
              || print_foralls) $
      pprIfaceForAll tvs
    where
@@ -2123,7 +2137,8 @@ pprUserIfaceForAll tvs
        = not (ifTypeIsVarFree kind)
      tv_has_kind_var _ = False
 
-     tv_is_required = isVisibleForAllTyFlag . ifaceForAllTyFlag . binderFlag
+     tv_has_explicit_flag (Bndr _ (IfaceForAllTyFlag vis)) =
+       isVisibleForAllTyFlag vis || forAllTermMode vis == LogicalMode
 
 {-
 Note [When to print foralls]
@@ -2755,15 +2770,15 @@ ppr_co ctxt_prec (IfaceDepFunCo visL visR (_, var, arg) domain co)
     ppr_domain IfaceMRefl = empty
     ppr_domain (IfaceMCo proof) = text "|>" <+> pprIfaceCoercion proof
 
-ppr_co ctxt_prec (IfaceFunCo r co_ma co_mult co1 co2)
+ppr_co ctxt_prec (IfaceFunCo mode r co_ma co_mult co1 co2)
   = maybeParen ctxt_prec funPrec $
-    sep (ppr_co funPrec co1 : ppr_fun_tail co_ma co_mult co2)
+    sep (ppr_co funPrec co1 : ppr_fun_tail mode r co_ma co_mult co2)
   where
-    ppr_fun_tail co_ma1 co_mult1 (IfaceFunCo r co_ma2 co_mult2 co1 co2)
-      = (ppr_arrow co_ma1 co_mult1 <> ppr_role r <+> ppr_co funPrec co1)
-        : ppr_fun_tail co_ma2 co_mult2 co2
-    ppr_fun_tail co_ma1 co_mult1 other_co
-      = [ppr_arrow co_ma1 co_mult1 <> ppr_role r <+> pprIfaceCoercion other_co]
+    ppr_fun_tail here role co_ma1 co_mult1 (IfaceFunCo next next_role co_ma2 co_mult2 co1 co2)
+      = (pprTerminationMode here <+> ppr_arrow co_ma1 co_mult1 <> ppr_role role <+> ppr_co funPrec co1)
+        : ppr_fun_tail next next_role co_ma2 co_mult2 co2
+    ppr_fun_tail here role co_ma1 co_mult1 other_co
+      = [pprTerminationMode here <+> ppr_arrow co_ma1 co_mult1 <> ppr_role role <+> pprIfaceCoercion other_co]
 
     ppr_arrow ma w = ppr_mult_arrow w <+> ppr_matchability ma
     ppr_matchability (IfaceReflCo ty) | ty == ifaceUnmatchable = empty
@@ -3247,7 +3262,7 @@ hasIfaceScopedDictCo (IfaceGReflCo _ t mco) =
   where
     has_mco IfaceMRefl = False
     has_mco (IfaceMCo c) = hasIfaceScopedDictCo c
-hasIfaceScopedDictCo (IfaceFunCo _ c1 c2 c3 c4) =
+hasIfaceScopedDictCo (IfaceFunCo _ _ c1 c2 c3 c4) =
   any hasIfaceScopedDictCo [c1, c2, c3, c4]
 hasIfaceScopedDictCo (IfaceTermAppCo _ co) = hasIfaceScopedDictCo co
 hasIfaceScopedDictCo (IfaceDepFunCo _ _ (w, _, arg) dom co) =
@@ -3296,8 +3311,10 @@ instance Binary IfaceCoercion where
           put_ bh a
           put_ bh b
           put_ bh c
-  put_ bh (IfaceFunCo a m w b c) = do
-          putByte bh 3
+  put_ bh (IfaceFunCo mode a m w b c) = do
+          putByte bh $ case mode of
+            ProgrammaticMode -> 3
+            LogicalMode      -> 19
           put_ bh a
           put_ bh m
           put_ bh w
@@ -3376,12 +3393,7 @@ instance Binary IfaceCoercion where
                    b <- get bh
                    c <- get bh
                    return $ IfaceGReflCo a b c
-           3 -> do a  <- get bh
-                   m  <- get bh
-                   w  <- get bh
-                   b  <- get bh
-                   c  <- get bh
-                   return $ IfaceFunCo a m w b c
+           3 -> getFunCo ProgrammaticMode
            4 -> do a <- get bh
                    b <- get bh
                    c <- get bh
@@ -3426,7 +3438,10 @@ instance Binary IfaceCoercion where
                    b <- get bh
                    return $ IfaceAxiomCo a b
            18 -> IfaceDepFunCo <$> get bh <*> get bh <*> get bh <*> get bh <*> get bh
+           19 -> getFunCo LogicalMode
            _ -> panic ("get IfaceCoercion " ++ show tag)
+    where
+      getFunCo mode = IfaceFunCo mode <$> get bh <*> get bh <*> get bh <*> get bh <*> get bh
 
 -- | Only 'IfaceUnivCoDepCoVar' can be serialised, so no tag is written.
 instance Binary IfaceUnivCoDep where
@@ -3504,7 +3519,7 @@ instance NFData IfaceCoercion where
     IfaceTermAppCo fun co -> rnf fun `seq` rnf co
     IfaceReflCo f1 -> rnf f1
     IfaceGReflCo f1 f2 f3 -> rnf f1 `seq` rnf f2 `seq` rnf f3
-    IfaceFunCo f1 f2 f3 f4 f5 -> rnf f1 `seq` rnf f2 `seq` rnf f3 `seq` rnf f4 `seq` rnf f5
+    IfaceFunCo mode f1 f2 f3 f4 f5 -> rnf mode `seq` rnf f1 `seq` rnf f2 `seq` rnf f3 `seq` rnf f4 `seq` rnf f5
     IfaceTyConAppCo f1 f2 f3 -> rnf f1 `seq` rnf f2 `seq` rnf f3
     IfaceAppCo f1 f2 -> rnf f1 `seq` rnf f2
     IfaceForAllCo f1 f2 f3 f4 f5 f6 -> rnf f1 `seq` rnf f2 `seq` rnf f3 `seq` rnf f4 `seq` rnf f5 `seq` rnf f6

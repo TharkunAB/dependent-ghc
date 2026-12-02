@@ -2192,7 +2192,7 @@ unify_retained_rho :: (TcType -> TcType -> TcM TcCoercionN)
 unify_retained_rho unify actual expected
   | DepFunTy vis_a b_a _ <- coreFullView actual
   , DepFunTy vis_e b_e _ <- coreFullView expected
-  , vis_a == vis_e
+  , vis_a `eqDepFunVis` vis_e
   , isNativeOpaqueValueId b_a, isNativeOpaqueValueId b_e
   , let domain_a = varType b_a
         domain_e = varType b_e

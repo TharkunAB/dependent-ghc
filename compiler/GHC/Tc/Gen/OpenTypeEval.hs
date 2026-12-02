@@ -80,7 +80,7 @@ import GHC.Types.Name.Reader (gre_imp, isLocalGRE, is_decl, is_isboot, lookupGRE
 import GHC.Types.Name.Set (NameSet, emptyNameSet, isEmptyNameSet, mkNameSet, nameSetElemsStable,
                            unionNameSet, unitNameSet)
 import GHC.Types.SourceFile (isHsBootOrSig)
-import GHC.Types.Var (TyVar, Var, ForAllTyFlag(Invisible), VarBndr(..), isGlobalId, isTcTyVar, isTyVar,
+import GHC.Types.Var (TyVar, Var, TerminationMode(ProgrammaticMode), ForAllTyFlag(Invisible), VarBndr(..), isGlobalId, isTcTyVar, isTyVar,
                       tcTyVarDetails, tyVarKind, varName, varType)
 import GHC.Types.Var.Env (VarEnv, emptyVarEnv, extendVarEnv, lookupVarEnv, mkInScopeSet)
 import GHC.Types.Var.Set (VarSet, unionVarSet)
@@ -784,7 +784,7 @@ readOpenDefinition identifier = do
           , [IfDFunUnfold bs ops] <- [df | HsUnfold _ df@IfDFunUnfold{} <- items]
           , let (_, _, cls, _) = tcSplitDFunTy (idType identifier)
                 con_name       = idName (dataConWrapId (classDataCon cls))
-                iface_rhs      = foldr (\b e -> IfaceLam (b, IfaceNoOneShot) e)
+                iface_rhs      = foldr (\b e -> IfaceLam (b, IfaceNoOneShot, ProgrammaticMode) e)
                                        (foldl' IfaceApp (IfaceExt con_name) ops) bs -> do
               body <- readOpenIfaceExpr mod (tcIfaceExpr iface_rhs)
               pure $ if sameTemplateType (exprType body) (idType identifier)

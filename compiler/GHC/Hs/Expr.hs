@@ -860,7 +860,7 @@ pprApp app
           XExpr x
             | GhcTc <- ghcPass @p
             , RetainedAppTc vis _ (L _ fun') arg <- x -> case vis of
-                DepFunVisible -> go fun' (Left arg : args)
+                VisibleDepFun _ -> go fun' (Left arg : args)
                 _             -> go fun' (Right (char '@' <> pprParendLExpr appPrec arg) : args)
           _                              -> ppr_app fun args
 

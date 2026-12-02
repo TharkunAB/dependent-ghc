@@ -967,7 +967,7 @@ mkNakedFunTy ma af arg res
 
 mkFunTy :: HasDebugCallStack => FunTyFlag -> Matchability -> Mult -> Type -> Type -> Type
 mkFunTy af ma mult arg res
-  = assertPpr (af == chooseFunTyFlag arg res) (vcat
+  = assertPpr (funTyShape af == chooseFunTyFlag arg res) (vcat
       [ text "af" <+> ppr af
       , text "chooseAAF" <+> ppr (chooseFunTyFlag arg res)
       , text "arg" <+> ppr arg <+> dcolon <+> ppr (typeKind arg)
@@ -1033,21 +1033,24 @@ mkScaledFunTysU tys = mkScaledFunTys [(unmatchableDataConTy,ty) | ty <- tys]
 -- | Preserve explicit metadata and assume a canonical coercion binder.
 -- See Note [Unused coercion variable in ForAllTy]
 mkForAllTy :: Matchability -> ForAllTyBinder -> Type -> Type
-mkForAllTy ma bndr body
-  = assertPpr (good_bndr bndr) (ppr ma <+> ppr bndr <+> ppr body) $
-    ForAllTy ma bndr body
+mkForAllTy ma bndr@(Bndr tv vis) body
+  = assertPpr good_bndr (ppr ma <+> ppr bndr <+> ppr body) $
+    ForAllTy ma (Bndr (setVarTermMode mode tv) vis) body
   where
+    mode = forAllTermMode vis
     -- See Note [Forall matchability metadata].
     known_u = ma `eqType` unmatchableDataConTy
-    good_bndr (Bndr cv vis)
-      | isCoVar cv = isCoreTyLamForAllTyFlag vis
-                  && (not known_u || cv `elemVarSet` tyCoVarsOfType body)
-      | otherwise = True
+    good_bndr
+      | mode == LogicalMode = isTyVar tv
+      | isCoVar tv = isCoreTyLamForAllTyFlag vis
+                  && (not known_u || tv `elemVarSet` tyCoVarsOfType body)
+      | otherwise  = True
 
 -- | Make a dependent forall over a TyCoVar
 mkTyCoForAllTy :: Matchability -> TyCoVar -> ForAllTyFlag -> Type -> Type
 mkTyCoForAllTy ma tv vis ty
   | isCoVar tv
+  , forAllTermMode vis == ProgrammaticMode
   , ma `eqType` unmatchableDataConTy
   , not (tv `elemVarSet` tyCoVarsOfType ty)
   = mkFunctionType ma manyDataConTy (varType tv) ty
@@ -1059,10 +1062,10 @@ mkTyCoForAllTy ma tv vis ty
 mkForAllTys :: [(Matchability, ForAllTyBinder)] -> Type -> Type
 mkForAllTys bndrs ty = foldr (uncurry mkForAllTy) ty bndrs
 
--- | Wrap invisible binders and preserve each supplied matchability.
+-- | Wrap invisible binders and preserve their modes and matchabilities.
 mkInvisForAllTys :: [(Matchability, InvisTVBinder)] -> Type -> Type
 mkInvisForAllTys bndrs = mkForAllTys
-  [(ma, Bndr tv (Invisible spec)) | (ma, Bndr tv spec) <- bndrs]
+  [(ma, Bndr tv (InvisibleForAll (varTermMode tv) spec)) | (ma, Bndr tv spec) <- bndrs]
 
 mkPiTy :: HasDebugCallStack => Matchability -> PiTyBinder -> Type -> Type
 mkPiTy ma (Anon ty1 af) ty2 = mkScaledFunTy af ma ty1 ty2
@@ -1081,22 +1084,25 @@ mkPiTysU tbs = mkPiTys [(unmatchableDataConTy,tb) | tb <- tbs]
 
 -- | Construct a visible retained dependent function.
 mkDepFunTy :: Id -> Type -> Type
-mkDepFunTy = mkDepFunTyWithVis DepFunVisible
+mkDepFunTy b = mkDepFunTyWithVis (VisibleDepFun (varTermMode b)) b
 
 -- | Construct a retained function without losing its source visibility.
 -- See Note [Retained function visibility].
 mkDepFunTyWithVis :: DepFunTyFlag -> Id -> Type -> Type
 mkDepFunTyWithVis vis b body
-  | isInvisibleDepFunFlag vis || b `elemVarSet` tyCoVarsOfType body
-  = DepFunTy vis b body
+  | isInvisibleDepFunFlag vis
+  || b `elemVarSet` tyCoVarsOfType body
+  = DepFunTy vis (setVarTermMode (depFunTermMode vis) b) body
+  | depFunTermMode vis == LogicalMode
+  = mkFunTy FTF_Logical unmatchableDataConTy (idMult b) (varType b) body
   | otherwise = tcMkVisFunTy unmatchableDataConTy (idMult b) (varType b) body
 
 {- Note [Retained function visibility]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 A retained binder takes a value argument in Core. Its visibility describes
 how the argument is supplied in source. Keep an invisible binder even when
-its Id is absent from the result type. A visible binder with no dependency
-still collapses to an ordinary visible U/Many arrow. An invisible FunTy
+its Id is absent from the result type. A vacuous visible binder becomes
+a FunTy with the same argument mode and multiplicity. An invisible FunTy
 represents a predicate argument and cannot represent this value binder.
 
 Core Lam has a canonical visible type. A DepFunCo can relate it to an
@@ -1678,6 +1684,10 @@ Several things to note here
       if r=N, then vis1=vis2
   in the typing rule.  See also Note [ForAllTy and type equality] in
   GHC.Core.TyCo.Compare.
+
+  The termination mode is the same at both endpoints at every role.
+  Logical flags can annotate type-variable binders with closed structural
+  kinds. Coercion-variable binders retain the programmatic mode.
 
 (FC4) See Note [Required foralls in Core].
 

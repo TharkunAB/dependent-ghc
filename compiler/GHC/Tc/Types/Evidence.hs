@@ -512,7 +512,8 @@ mkWpForAllCast bndrs res_ty
   where
     -- See Note [Runtime forall matchability] in GHC.Tc.Utils.Instantiate.
     step (ma_co, Bndr tv vis) co
-      = mkForAllCo tv coreTyLamForAllTyFlag vis ma_co MRefl co
+      = mkForAllCo tv (setForAllTermMode (forAllTermMode vis) coreTyLamForAllTyFlag)
+                   vis ma_co MRefl co
 
 mkWpEvLams :: [Var] -> HsWrapper
 mkWpEvLams ids = mk_co_lam_fn WpEvLam ids

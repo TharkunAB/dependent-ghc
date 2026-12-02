@@ -4672,6 +4672,15 @@ data TcRnMessage where
   -- | More than one matchability modifier on the same arrow.
   TcRnTooManyMatchabilities :: TcRnMessage
 
+  -- | More than one termination modifier on an arrow or retained binder.
+  TcRnTooManyTerminationModifiers :: TcRnMessage
+
+  -- | A termination modifier does not reduce to a concrete mode.
+  TcRnNonConcreteTerminationModifier :: TcType -> TcRnMessage
+
+  -- | A logical modifier requires the logical argument checking rules.
+  TcRnLogicalModifierUnavailable :: TcRnMessage
+
   -- | A type lambda appears with DependentTypes disabled.
   TcRnTypeLambdaDisabled :: TcRnMessage
 
@@ -7528,6 +7537,7 @@ data UnrepresentableTypeDescr
   | RetainedRuntimeIndex
   | StrictFieldAfterTelescope
   | NamedRetainedRecordCon
+  | LogicalForAll
 
 -- FFI error types
 data IllegalForeignTypeReason

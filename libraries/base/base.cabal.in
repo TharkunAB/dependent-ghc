@@ -250,6 +250,7 @@ Library
         , GHC.Stack.Types
         , GHC.Stats
         , GHC.Storable
+        , GHC.TerminationMode
         , GHC.TopHandler
         , GHC.TypeError
         , GHC.TypeLits

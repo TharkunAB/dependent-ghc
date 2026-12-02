@@ -69,7 +69,7 @@ module GHC.Core.Type (
         primFamilyPatFieldKind, isPrimFamilyPatBinderKind, isPrimFamilyPatBinder,
         hasConstraintPremise,
         isNativeIndexFunctionId, nativeIndexFunctionTys_maybe,
-        isNativeDepFunctionId, nativeTermAppKind_maybe, nativeTypeCallStep_maybe,
+        isNativeDepFunctionId, nativeDependentCallMode_maybe, nativeTermAppKind_maybe, nativeTypeCallStep_maybe,
         isNativeNamedOpaqueFunctionId, isNativeNamedOpaqueValueId,
         nativeIndexFunctionTypeTys_maybe, nativeCallSpine_maybe,
         isNativeOpaqueValueId, isNativeOpaqueValueType, isNativeClassDictionaryId,
@@ -1554,7 +1554,8 @@ splitForAllTyVars ty = split ty ty []
 splitForAllReqTyBinders :: Type -> ([(Matchability, ReqTyBinder)], Type)
 splitForAllReqTyBinders ty = split ty ty []
   where
-    split _ (ForAllTy ma (Bndr tv Required) ty) tvs = split ty ty ((ma,Bndr tv ()):tvs)
+    split _ (ForAllTy ma (Bndr tv (RequiredForAll mode)) ty) tvs =
+      split ty ty ((ma,Bndr (setVarTermMode mode tv) ()):tvs)
     split orig_ty ty tvs | Just ty' <- coreView ty = split orig_ty ty' tvs
     split orig_ty _                   tvs          = (reverse tvs, orig_ty)
 
@@ -1564,7 +1565,8 @@ splitForAllReqTyBinders ty = split ty ty []
 splitForAllInvisTyBinders :: Type -> ([(Matchability, InvisTyBinder)], Type)
 splitForAllInvisTyBinders ty = split ty ty []
   where
-    split _ (ForAllTy ma (Bndr tv (Invisible spec)) ty) tvs = split ty ty ((ma,Bndr tv spec):tvs)
+    split _ (ForAllTy ma (Bndr tv (InvisibleForAll mode spec)) ty) tvs =
+      split ty ty ((ma,Bndr (setVarTermMode mode tv) spec):tvs)
     split orig_ty ty tvs | Just ty' <- coreView ty       = split orig_ty ty' tvs
     split orig_ty _                   tvs                = (reverse tvs, orig_ty)
 
@@ -2775,19 +2777,30 @@ nativeIndexFunctionTypeTys_maybe ty
 isNativeIndexFunctionId :: Id -> Bool
 isNativeIndexFunctionId = isJust . nativeIndexFunctionTys_maybe
 
--- | Test whether a local runtime binder has a visible dependent function type
--- eligible for type-level application via 'TermAppTy'.
+-- | Test whether a local call needs the retained or logical application rule.
 isNativeDepFunctionId :: Id -> Bool
-isNativeDepFunctionId f
-  = isLocalId f && not (isCoVar f)
-    && not (isJoinIdDetails (idDetails f))
-    && isManyTy (idMult f)
-    && case coreFullView (varType f) of
-         DepFunTy DepFunVisible bndr body ->
-           isManyTy (idMult bndr)
-           && isNativeOpaqueValueType (varType bndr)
-           && tcIsLiftedTypeKind (typeKind body)
-         _ -> False
+isNativeDepFunctionId = isJust . nativeDependentCallMode_maybe
+
+-- | Return the operand mode of a local retained call. An ordinary logical
+-- arrow is the canonical form of a vacuous visible logical binder.
+nativeDependentCallMode_maybe :: Id -> Maybe TerminationMode
+nativeDependentCallMode_maybe f
+  | isLocalId f, not (isCoVar f), not (isJoinIdDetails (idDetails f))
+  , isManyTy (idMult f)
+  = case coreFullView (varType f) of
+      DepFunTy (VisibleDepFun mode) b body
+        | isManyTy (idMult b), varTermMode b == mode
+        , validDomain mode (varType b), tcIsLiftedTypeKind (typeKind body)
+        -> Just mode
+      FunTy FTF_Logical ma mult domain result
+        | ma `eqType` unmatchableDataConTy, isManyTy mult
+        , isNativeClosedIndexType domain, isNativeOpaqueValueType result
+        -> Just LogicalMode
+      _ -> Nothing
+  | otherwise = Nothing
+  where
+    validDomain ProgrammaticMode = isNativeOpaqueValueType
+    validDomain LogicalMode = isNativeClosedIndexType
 
 -- | Compute the expected argument domain and instantiated result kind of one
 -- type-level runtime call step across either an ordinary arrow or a visible
@@ -2809,8 +2822,10 @@ nativeTermAppKind_maybe f arg
   | Just (domain, result) <- nativeIndexFunctionTys_maybe f
   = Just (domain, result)
   | isNativeDepFunctionId f
-  , DepFunTy DepFunVisible bndr body <- coreFullView (varType f)
-  = Just (varType bndr, replaceTermVarInType bndr arg body)
+  = case coreFullView (varType f) of
+      DepFunTy (VisibleDepFun _) bndr body -> Just (varType bndr, replaceTermVarInType bndr arg body)
+      FunTy FTF_Logical _ _ domain result -> Just (domain, result)
+      _ -> Nothing
   | otherwise = Nothing
 
 -- | Recover the lexical head, its checked arguments, and the final result kind.
@@ -3691,9 +3706,9 @@ tyConAppNeedsKindSig spec_inj_pos tc n_args
                           injectiveVarsOfType False (varType tv)
         _              -> emptyVarSet
 
-    source_of_injectivity Required  = True
-    source_of_injectivity Specified = spec_inj_pos
-    source_of_injectivity Inferred  = False
+    source_of_injectivity (RequiredForAll _) = True
+    source_of_injectivity (InvisibleForAll _ SpecifiedSpec) = spec_inj_pos
+    source_of_injectivity (InvisibleForAll _ InferredSpec) = False
 
 {-
 Note [When does a tycon application need an explicit kind signature?]

@@ -588,3 +588,16 @@ test('CorePrepRetainedCoerceArgO2',
      [only_ways(['normal']), extra_files(['CorePrepRetainedCoerceArg.hs']),
       use_specs({'stdout': 'CorePrepRetainedCoerceArg.stdout'})],
      multimod_compile_and_run, ['CorePrepRetainedCoerceArg', '-O2 -dcore-lint -dstg-lint'])
+
+test('SystemDEModeNames', extra_files(['SystemDEModeNamesProvider.hs']),
+     multimod_compile_and_run, ['SystemDEModeNames', '-dcore-lint -dstg-lint'])
+test('SystemDEModeNamesNative',
+     [extra_files(['SystemDEModeNames.hs', 'SystemDEModeNamesProvider.hs']),
+      use_specs({'stdout': 'SystemDEModeNames.stdout'})],
+     multimod_compile_and_run,
+     ['SystemDEModeNames', '-XDependentTypes -dcore-lint -dstg-lint'])
+test('SystemDEProgrammatic',
+     extra_files(['SystemDEProgrammaticProvider.hs', 'SystemDEProgrammaticShadow.hs',
+                  'SystemDEProgrammaticOff.hs']),
+     multimod_compile_and_run,
+     ['SystemDEProgrammatic', '-Werror=unrecognised-modifiers -dcore-lint -dstg-lint'])

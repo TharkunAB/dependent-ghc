@@ -1,0 +1,40 @@
+# Termination modes in Core
+
+A termination mode on a binder specifies what its caller must supply. An argument for a logical binder needs a logical typing derivation. A programmatic binder admits ordinary Haskell expressions. The body of a function has its own typing judgment. The design below targets a restricted implementation of Liu and Weirich’s System DE in lazy Haskell. [ICFP 2023](https://doi.org/10.1145/3607852) · [Mechanization](https://github.com/yiyunliu/LogicProgram/tree/ad37a65ffac3822040ea8a6094b86f16e62bf2c7/coq)
+
+## Source contract
+
+The intended surface forms under `DependentTypes` are:
+
+```haskell
+a %L -> b
+foreach (n %L :: Nat) -> Vec a n
+forall (n %L :: Nat). Vec a n
+```
+
+Omitting a mode or writing `%P` selects the programmatic mode. Multiplicity, termination and matchability are independent. For example, `a %1 %L -> b` requires a logical argument and uses it linearly. Preserve the existing meaning of a required erased binder, an invisible retained binder, and an ordinary lazy application. Print an explicit `%L` where needed for the user to recover the type.
+
+## Typing and evidence
+
+A logical term can be used programmatically at the same type. This subsumption rule has a direction. An FC coercion is symmetric, so binder congruence must require the same termination mode at both ends at every role. Distinguish the termination mode of a binder from its relevance at runtime and its visibility in source. Resurrecting a context for an erased argument makes its variables relevant and preserves their termination modes. [Typing and resurrection](https://github.com/yiyunliu/LogicProgram/blob/ad37a65ffac3822040ea8a6094b86f16e62bf2c7/coq/lp.ott#L687) · [Subsumption](https://github.com/yiyunliu/LogicProgram/blob/ad37a65ffac3822040ea8a6094b86f16e62bf2c7/coq/subsumption.v#L47)
+
+Reflection takes a logical equality witness at mode θ₀ from the outer context. Check θ₀ ≤ θ and type both endpoints at the same type in the outer context at θ. A congruence may extend the inner context. It may not use those additional variables to construct the witness or type the endpoints. Both contexts together must be well formed. [E-Reflect](https://github.com/yiyunliu/LogicProgram/blob/ad37a65ffac3822040ea8a6094b86f16e62bf2c7/coq/lp.ott#L553)
+
+Irrelevant application congruence requires equality of the heads, typing derivations for each argument in the resurrected combined context and typing derivations for both applications. It also requires an equality between the instantiated result types, checked with an empty inner context. The rule casts the left application with that evidence. An initial implementation can require identical instantiated result types and use reflexivity. It must still establish computational irrelevance for the binder. [E-AppCongIrrel](https://github.com/yiyunliu/LogicProgram/blob/ad37a65ffac3822040ea8a6094b86f16e62bf2c7/coq/lp.ott#L629)
+
+## Logical data in a lazy implementation
+
+System DE proves weak normalization of closed logical terms. Its natural successor takes an argument at the same mode as the result. A successor covalue must have an appropriate value in its field. The primitive natural number induction rule checks its motive, scrutinee, base and step logically. The sort can inhabit itself only in the programmatic fragment. Certain logical functions can take a programmatic type argument when the codomain meets the logical type restrictions. [Naturals and induction](https://github.com/yiyunliu/LogicProgram/blob/ad37a65ffac3822040ea8a6094b86f16e62bf2c7/coq/lp.ott#L713) · [Logical types](https://github.com/yiyunliu/LogicProgram/blob/ad37a65ffac3822040ea8a6094b86f16e62bf2c7/coq/LTy.v)
+
+A Haskell case expression can observe the head of a constructor while its fields remain suspended. Start by admitting closed finite logical data and variables with a logical derivation. Track the fields required by the interpretation of each constructor. This check is static. Ordinary Haskell data must retain its lazy behavior. Strict fields force only weak head normal form.
+
+The initial logical fragment accepts finite constructor trees and locally bound logical arguments. An open family application, a stuck or diverging closed family application, or a source equation admitted by a termination assumption supplies no derivation under these rules. An erased logical index will need the same check at instantiation. Keep the distinctions in the elaborator, interface reader and optional Core Lint.
+
+For general positive datatypes, define the interpretation of admissible values. Prove the constructor, recursor, substitution and conversion cases. For recursive source definitions and closed type families, check coverage over the reachable pattern vectors and justify termination across the recursive group. A totality verdict can select candidates to check. A checked logical derivation must survive substitution, separate compilation and optimization.
+
+## Implementation and verification order
+
+1. Preserve grades in binder construction, substitution, coercion endpoints, type equality and ordering, type-map keys, interfaces, and printers. Keep existing interface payload tags for programmatic binders. Coordinate the interface version before emitting new tags. Measure the effect on ordinary modules.
+2. Check annotated binders and arguments during elaboration. Repeat the checks in Core Lint. Include source tests with lint disabled and separate provider and client builds with lint enabled. Check static rejection of other arguments in the restricted fragment.
+3. Add evidence forms only with the rule premises above. Check evidence types during production and interface loading. A source `forall` alone cannot justify irrelevant application congruence. Record which forms of equality, types, and terms the checker admits.
+4. Qualify runtime proof erasure separately. The artifact gives a forward simulation to its own erased calculus. A Haskell implementation must relate this to call-by-need heaps, case analysis, sharing, and `seq`. Test observable behavior at different optimization levels and across an interface. [Erasure theorem](https://github.com/yiyunliu/LogicProgram/blob/ad37a65ffac3822040ea8a6094b86f16e62bf2c7/coq/simulation.v#L234) · [Heap evaluation](https://doi.org/10.1145/158511.158618)

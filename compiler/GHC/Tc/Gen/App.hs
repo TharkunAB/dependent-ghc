@@ -3216,10 +3216,10 @@ retainedDeclaredDomains supplied = go supplied emptyVarSet
       = let (domains, result, masked) = go remaining (extendVarSet bound dict) body
         in (domains, result, DepDictTy dict masked)
     go _ _ ty@(DepFunTy DepFunInvisible _ _) = ([], Nothing, ty)
-    go remaining bound (DepFunTy DepFunVisible binder body)
+    go remaining bound (DepFunTy vis@VisibleDepFun{} binder body)
       = let domain = independent bound True (varType binder)
             (rest, result, masked) = go (remaining - 1) (extendVarSet bound binder) body
-        in (domain : rest, result, DepFunTy DepFunVisible binder masked)
+        in (domain : rest, result, DepFunTy vis binder masked)
     go remaining bound (ForAllTy ma (Bndr tv Required) body)
       = let (rest, result, masked) = go (remaining - 1) (extendVarSet bound tv) body
         in (Nothing : rest, result, ForAllTy ma (Bndr tv Required) masked)

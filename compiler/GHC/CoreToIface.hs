@@ -230,7 +230,7 @@ toIfaceTypeX fr (DepFunTy vis var res)
                   (toIfaceTypeX (fr `delVarSet` var) res)
   where
     vis' | isInvisibleDepFunFlag vis, isInferredDepFunFlag vis || isInferredRetainedBinder var
-         = DepFunInferred
+         = setDepFunTermMode (depFunTermMode vis) DepFunInferred
          | otherwise = vis
 toIfaceTypeX fr ty@(AppTy {})  =
   -- Flatten as many argument AppTys as possible, then turn them into an
@@ -407,8 +407,8 @@ toIfaceCoercionX fr co
       =  assertPpr (isNothing (tyConAppFunCo_maybe r tc cos)) (ppr co) $
          IfaceTyConAppCo r (toIfaceAppliedTyCon tc cos) (map go cos)
 
-    go (FunCo { fco_role = r, fco_ma = ma, fco_mult = w, fco_arg = co1, fco_res = co2 })
-      = IfaceFunCo r (go ma) (go w) (go co1) (go co2)
+    go (FunCo { fco_role = r, fco_afl = af, fco_ma = ma, fco_mult = w, fco_arg = co1, fco_res = co2 })
+      = IfaceFunCo (funTyTermMode af) r (go ma) (go w) (go co1) (go co2)
 
     go (TermAppCo fun co)
       -- See Note [Function-value call congruence in interfaces].
@@ -734,7 +734,7 @@ toIfaceExpr (Lit (LitRubbish tc r)) = IfaceLitRubbish tc (toIfaceType r)
 toIfaceExpr (Lit l)         = IfaceLit l
 toIfaceExpr (Type ty)       = IfaceType (toIfaceType ty)
 toIfaceExpr (Coercion co)   = IfaceCo   (toIfaceCoercion co)
-toIfaceExpr (Lam x b)       = IfaceLam (toIfaceBndr x, toIfaceOneShot x) (toIfaceExpr b)
+toIfaceExpr (Lam x b)       = IfaceLam (toIfaceBndr x, toIfaceOneShot x, varTermMode x) (toIfaceExpr b)
 toIfaceExpr (Pack schema witness payload)
   = IfacePack (toIfaceType schema) (toIfaceType witness) (toIfaceExpr payload)
 toIfaceExpr (Unpack witness value package body)
@@ -909,7 +909,8 @@ mkIfaceApps ty iface (arg : rest)
   , isInvisibleDepFunFlag vis
   , isVacuousRetainedBinder b body
   , Nothing <- retainedArgIndex arg
-  = let co = mkDepFunCoWithVis vis DepFunVisible b MRefl (mkRepReflCo body)
+  = let co = mkDepFunCoWithVis vis (setDepFunTermMode (depFunTermMode vis) DepFunVisible)
+                             b MRefl (mkRepReflCo body)
         apply = IfaceApp (IfaceCast iface (toIfaceCoercion co)) (toIfaceExpr arg)
     in mkIfaceApps body apply rest
 mkIfaceApps ty iface (arg : rest)

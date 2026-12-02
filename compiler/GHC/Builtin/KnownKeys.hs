@@ -708,6 +708,9 @@ exceptionContextTyConKey = mkPreludeTyConUnique 420
 charPrimLitTyConKey :: KnownKey
 charPrimLitTyConKey = mkPreludeTyConUnique 421
 
+logicalFunTyConKey :: KnownKey
+logicalFunTyConKey = mkPreludeTyConUnique 422
+
 unsafeUnpackJSStringUtf8ShShKey  = mkPreludeMiscIdUnique 805
 
 {-

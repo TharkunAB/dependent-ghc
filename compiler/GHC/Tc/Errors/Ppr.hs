@@ -2304,6 +2304,13 @@ instance Diagnostic TcRnMessage where
       text "An arrow can have only one matchability modifier."
     TcRnTooManyMultiplicities -> mkSimpleDecorated $
       text "Too many Multiplicity modifiers"
+    TcRnTooManyTerminationModifiers -> mkSimpleDecorated $
+      text "An arrow or retained binder can have only one termination modifier."
+    TcRnNonConcreteTerminationModifier ty -> mkSimpleDecorated $
+      hang (text "A termination modifier must be Logical or Programmatic.") 2 $
+        text "The given modifier has type" <+> quotes (ppr ty)
+    TcRnLogicalModifierUnavailable -> mkSimpleDecorated $
+      text "Logical termination modifiers are not yet supported."
 
   diagnosticReason :: TcRnMessage -> DiagnosticReason
   diagnosticReason = \case
@@ -3028,6 +3035,12 @@ instance Diagnostic TcRnMessage where
     TcRnTooManyMultiplicities{}
       -> ErrorWithoutFlag
     TcRnTooManyMatchabilities{}
+      -> ErrorWithoutFlag
+    TcRnTooManyTerminationModifiers{}
+      -> ErrorWithoutFlag
+    TcRnNonConcreteTerminationModifier{}
+      -> ErrorWithoutFlag
+    TcRnLogicalModifierUnavailable{}
       -> ErrorWithoutFlag
 
   diagnosticHints = \case
@@ -3848,6 +3861,12 @@ instance Diagnostic TcRnMessage where
     TcRnTooManyMultiplicities{}
       -> noHints
     TcRnTooManyMatchabilities{}
+      -> noHints
+    TcRnTooManyTerminationModifiers{}
+      -> noHints
+    TcRnNonConcreteTerminationModifier{}
+      -> noHints
+    TcRnLogicalModifierUnavailable{}
       -> noHints
 
   diagnosticCode = constructorCode @GHC
@@ -8473,6 +8492,7 @@ pprTHReifyError = \case
            MachineIntTypeLiteral   -> (False, text "machine integer type literal")
            StrictFieldAfterTelescope -> (False, text "constructor with a strict field after a telescope binder")
            NamedRetainedRecordCon  -> (False, text "a named retained record constructor")
+           LogicalForAll           -> (False, text "a logical forall binder")
 
 pprTypedTHError :: TypedTHError -> DecoratedSDoc
 pprTypedTHError = \case

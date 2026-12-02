@@ -122,7 +122,7 @@ import GHC.Parser.Annotation( noLocA, noAnn )
 import GHC.Types.Annotations
 import GHC.Types.Id
 import GHC.Types.Id.Info ( IdDetails(UninterpTableId, VanillaId, WithheldBodyId) )
-import GHC.Types.Var ( TyVar, VarBndr(..), Specificity(..), ForAllTyFlag(..), DepFunTyFlag(..), mkTyVar, isTyVar, tyVarKind, varType, setIdDetails )
+import GHC.Types.Var ( TyVar, VarBndr(..), Specificity(..), ForAllTyFlag(..), DepFunTyFlag(..), TerminationMode(..), depFunTermMode, mkTyVar, isTyVar, tyVarKind, varType, setIdDetails )
 import GHC.Types.Var.Env ( mkInScopeSet )
 import GHC.Types.Var.Set ( elemVarSet, delVarSet, unionVarSet )
 import GHC.Types.Unique.Supply ( MonadUnique, getUniqueM )
@@ -646,7 +646,8 @@ synthUninterpretedFamilySpec fun_ty = runMaybeT $ do
         | otherwise -> mzero
 
       DepFunTy vis b rest
-        | isManyTy (Subst.substTy subst (idMult b)) -> do
+        | ProgrammaticMode <- depFunTermMode vis
+        , isManyTy (Subst.substTy subst (idMult b)) -> do
             let ki0 = Subst.substTy subst (varType b)
             guard (tcIsLiftedTypeKind (typeKind ki0))
             u <- lift getUniqueM
@@ -654,8 +655,8 @@ synthUninterpretedFamilySpec fun_ty = runMaybeT $ do
                 tv'   = mkTyVar nm ki0
                 rest' = replaceTermVarInType b (mkTyVarTy tv') rest
                 bndr  = case vis of
-                          DepFunVisible          -> PeeledVis tv' True
-                          DepFunInvisibleSpec sp -> PeeledInvis tv' sp
+                          VisibleDepFun _        -> PeeledVis tv' True
+                          InvisibleDepFun _ sp   -> PeeledInvis tv' sp
             (bs, res) <- peel (Subst.extendSubstInScope subst tv') rest'
             pure (bndr : bs, res)
         | otherwise -> mzero

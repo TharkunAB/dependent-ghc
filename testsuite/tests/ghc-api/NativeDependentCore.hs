@@ -3481,10 +3481,11 @@ runIfaceChecks libdir = runGhc (Just libdir) $ do
                     "missing interface proof occurrence"
                     "Iface id out of scope"
                     (wrap scrut [falseAlt, IfaceAlt trueCon [proofName] (IfaceCo (IfaceCoVarCo (mkIfLclName (fsLit "missingProof"))))])
-                let payloadName = ifaceBndrName (fst value)
+                let (valueBinder, valueShot, valueMode) = value
+                    payloadName = ifaceBndrName valueBinder
                     invalid = wrap scrut [falseAlt, IfaceAlt trueCon [proofName] (IfaceLcl payloadName)]
                     escapeBinder = IfaceIdBndr (toIfaceType ManyTy, mkIfLclName (fsLit "escape"), toIfaceType (indexed (TermVarTy caseBinder)))
-                    escaping = wrap scrut [falseAlt, IfaceAlt trueCon [proofName] (IfaceLam (escapeBinder, snd value) (IfaceLcl payloadName))]
+                    escaping = wrap scrut [falseAlt, IfaceAlt trueCon [proofName] (IfaceLam (escapeBinder, valueShot, valueMode) (IfaceLcl payloadName))]
                 reject
                     "interface result cannot mention the case binder"
                     "Escaping binder in native index interface result"

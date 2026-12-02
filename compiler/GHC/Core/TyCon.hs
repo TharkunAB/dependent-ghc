@@ -530,12 +530,12 @@ isVisibleTcbVis (NamedTCB vis) = isVisibleForAllTyFlag vis
 isVisibleTcbVis AnonTCB        = True
 
 isInvisSpecTcbVis :: TyConBndrVis -> Bool
-isInvisSpecTcbVis (NamedTCB Specified) = True
-isInvisSpecTcbVis _                    = False
+isInvisSpecTcbVis (NamedTCB vis) = isSpecifiedForAllTyFlag vis
+isInvisSpecTcbVis AnonTCB        = False
 
 isInvisInferTcbVis :: TyConBndrVis -> Bool
-isInvisInferTcbVis (NamedTCB Inferred) = True
-isInvisInferTcbVis _                   = False
+isInvisInferTcbVis (NamedTCB vis) = isInferredForAllTyFlag vis
+isInvisInferTcbVis AnonTCB        = False
 
 isInvisSpecTyConBinder :: VarBndr tv TyConBndrVis -> Bool
 -- Works for IfaceTyConBinder too
@@ -584,12 +584,11 @@ tyConInvisTVBinders :: [TyConBinder]   -- From the TyCon
 tyConInvisTVBinders tc_bndrs
  = map mk_binder tc_bndrs
  where
-   mk_binder (Bndr tv tc_vis) = mkTyVarBinder vis tv
-      where
-        vis = case tc_vis of
-                AnonTCB                  -> SpecifiedSpec
-                NamedTCB Required        -> SpecifiedSpec
-                NamedTCB (Invisible vis) -> vis
+   mk_binder (Bndr tv AnonTCB) = mkTyVarBinder SpecifiedSpec tv
+   mk_binder (Bndr tv (NamedTCB (RequiredForAll mode))) =
+     mkTyVarBinder SpecifiedSpec (setVarTermMode mode tv)
+   mk_binder (Bndr tv (NamedTCB (InvisibleForAll mode spec))) =
+     mkTyVarBinder spec (setVarTermMode mode tv)
 
 -- Returns only tyvars, as covars are always inferred
 tyConVisibleTyVars :: TyCon -> [TyVar]

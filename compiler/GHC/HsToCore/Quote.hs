@@ -1781,7 +1781,7 @@ repRetainedTelescope tyki vis
       | otherwise = Just SpecifiedSpec
 repRetainedTelescope _ vis bndrs body =
   notHandled $ ThExoticFormOfType $ HsForEachTy
-    (noAnn, case vis of { DepFunVisible -> Left noAnn; DepFunInvisible -> Right noAnn })
+    (noAnn, if isInvisibleDepFunFlag vis then Right noAnn else Left noAnn)
     bndrs body
 
 -- | Allocate a fresh term name after quoting its domain.

@@ -591,7 +591,7 @@ mkIface_ hsc_env
          go_expr (IfaceType ty) = hasIfaceScopedDictType ty
          go_expr (IfaceCo co) = hasIfaceScopedDictCo co
          go_expr (IfaceTuple _ args) = any go_expr args
-         go_expr (IfaceLam (bndr, _) rhs) = go_bndr bndr || go_expr rhs
+         go_expr (IfaceLam (bndr, _, _) rhs) = go_bndr bndr || go_expr rhs
          go_expr (IfaceApp fun arg) = go_expr fun || go_expr arg
          go_expr (IfaceIndexedConArg _ arg) = go_expr arg
          go_expr (IfaceRetainedCharArg arg) = go_expr arg

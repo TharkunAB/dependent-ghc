@@ -50,6 +50,7 @@ import GHC.Builtin.Modules( gHC_CLASSES )
 import GHC.Builtin.Uniques  ( mkAlphaTyVarUnique )
 
 import GHC.Core.Type
+import GHC.Core.Termination (isFiniteLogicalIndex)
 import GHC.Core.Unify ( typesAreApart, tcMatchTyKis, tcMatchTyX_BM, BindFlag(..) )
 import GHC.Core.Coercion
 import GHC.Core.Coercion.Axiom
@@ -81,8 +82,8 @@ import GHC.Types.Name.Reader (unLocWithUserRdr)
 import GHC.Types.Var.Env
 import GHC.Types.Var.Set
 import GHC.Types.Var     ( Id, ExistsTyFlag(ImplicitExists), VarBndr(..)
-                        , isInvisibleFunArg, isVisibleFunArg, mkTyVar, tyVarName
-                        , isId, setVarType )
+                        , isInvisibleDepFunFlag, isInvisibleFunArg, isVisibleFunArg, mkTyVar, tyVarName
+                        , isId, setVarType, varTermMode, TerminationMode(..) )
 import GHC.Types.SourceFile
 import GHC.Types.SrcLoc
 import GHC.Types.TyThing ( TyThing(..) )
@@ -1497,8 +1498,15 @@ check_type ve (TermAppTy head_id arg)
        ; check_retained_index ve head_id
        ; check_type ve arg
        ; case nativeTermAppKind_maybe head_id arg of
-           Just (domain, _) | typeKind arg `eqType` domain -> return ()
+           Just (domain, _) | typeKind arg `eqType` domain ->
+             when (nativeDependentCallMode_maybe head_id == Just LogicalMode) $
+               unless (isFiniteLogicalIndex bound domain arg) $
+                 failWithTc $ TcRnRetainedQuantificationError RetainedCallIndex
            _ -> failWithTc $ TcRnRetainedQuantificationError RetainedCallIndex }
+  where
+    bound v = case lookupVarSet (ve_indices ve) v of
+      Just actual -> varTermMode actual == LogicalMode && varType actual `eqType` varType v
+      Nothing -> False
 check_type ve (TermVarTy v)
   = do { unless (isNativeOpaqueValueId v
                  || isNativeNamedOpaqueFunctionId v
@@ -1506,7 +1514,7 @@ check_type ve (TermVarTy v)
            failWithTc $ TcRnRetainedQuantificationError (RetainedInvalidBinder v)
        ; check_retained_index ve v }
 check_type ve ty@(DepFunTy vis v body)
-  = do { when (vis == DepFunInvisible) $
+  = do { when (isInvisibleDepFunFlag vis) $
            checkTcM (forAllAllowed (ve_rank ve)) $
              let (env1, tidy_ty) = tidyOpenTypeX (ve_tidy_env ve) ty
              in (env1, TcRnForAllRankErr (ve_rank ve) tidy_ty)

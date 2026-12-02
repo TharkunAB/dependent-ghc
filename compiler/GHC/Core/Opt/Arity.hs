@@ -2381,16 +2381,18 @@ mkEtaWW orig_oss ppr_orig_expr in_scope orig_ty
        ----------- Retained dependent functions
        | DepFunTy vis b res_ty <- coreFullView ty
        , (subst', eta_id) <- freshEtaId n subst (Scaled (idMult b) (varType b))
-       , let eta_id' = eta_id `setIdOneShotInfo` one_shot
+       , let mode = depFunTermMode vis
+             visible = setDepFunTermMode mode DepFunVisible
+             eta_id' = setVarTermMode mode (eta_id `setIdOneShotInfo` one_shot)
              subst'' = Core.extendIdSubst subst' b (Var eta_id')
        , (in_scope, EI bs mco) <- go (n+1) oss1 subst'' res_ty
        = let binders = eta_id' : bs
              -- This cast goes from the original type to the canonical visible
              -- lambda type. Scope the body proof with the fresh eta Id.
              -- See Note [The EtaInfo mechanism].
-             lift_body co = MCo (mkDepFunCoWithVis vis DepFunVisible eta_id' MRefl co)
+             lift_body co = MCo (mkDepFunCoWithVis vis visible eta_id' MRefl co)
          in case checkReflexiveMCo mco of
-           MRefl | vis == DepFunVisible -> (in_scope, EI binders MRefl)
+           MRefl | vis == visible -> (in_scope, EI binders MRefl)
                  | otherwise ->
                      (in_scope, EI binders (lift_body
                         (mkRepReflCo (Type.substTyUnchecked subst'' res_ty))))
@@ -2456,7 +2458,8 @@ mkEtaForAllMCo ma (Bndr tcv vis) ty mco
             | otherwise                   -> mk_fco (mkRepReflCo ty)
       MCo co                              -> mk_fco co
   where
-    mk_fco co = MCo (mkForAllCo tcv vis coreTyLamForAllTyFlag (mkNomReflCo ma) MRefl co)
+    lam_vis = setForAllTermMode (forAllTermMode vis) coreTyLamForAllTyFlag
+    mk_fco co = MCo (mkForAllCo tcv vis lam_vis (mkNomReflCo ma) MRefl co)
     -- etaInfoApp casts the original function to the type of the new lambdas.
     -- etaInfoAbs casts those lambdas back with the symmetric coercion.
     -- See Note [The EtaInfo mechanism] and Note [Required foralls in Core]
@@ -2818,6 +2821,7 @@ tryEtaReduce rec_ids bndrs body eval_sd
       , b == tv
       , Just (ma, bndr, body_ty) <- splitForAllForAllTyBinder_maybe (exprType fun)
       , ma `eqType` unmatchableDataConTy
+      , varTermMode b == forAllTermMode (binderFlag bndr)
       = go bs fun (mkEtaReduceForAllMCo ma bndr body_ty tv mco)
 
       | otherwise
@@ -2961,11 +2965,12 @@ mkEtaReduceForAllMCo ma (Bndr fun_tv vis) body_ty tv mco
                 -- visibility on the inner function (#24014)
              -> MRefl
              | otherwise
-             -> MCo $ mkForAllCo fun_tv vis coreTyLamForAllTyFlag (mkNomReflCo ma) MRefl refl_co
-      MCo co -> MCo $ mkForAllCo tv     vis coreTyLamForAllTyFlag (mkNomReflCo ma) MRefl co
+             -> MCo $ mkForAllCo fun_tv vis lam_vis (mkNomReflCo ma) MRefl refl_co
+      MCo co -> MCo $ mkForAllCo tv     vis lam_vis (mkNomReflCo ma) MRefl co
                 -- Tricky: `fun_tv` scopes over `body_ty` and hence over `refl_co`
                 --    but: `tv` scopes over `mco` and hence over `co`
   where
+    lam_vis = setForAllTermMode (forAllTermMode vis) coreTyLamForAllTyFlag
     refl_co = mkRepReflCo body_ty
 
 {- *********************************************************************
