@@ -7380,6 +7380,9 @@ checkValidDataCon dflags existential_ok tc con
                    valid_eq_spec = null eq_spec ||
                      validRetainedResultEqSpec univ_tvs retained_fields late_tvs eq_spec
                    tele = dataConTeleBndrs con
+                   family_inst = isDataFamInstTyCon tc
+                   valid_theta = if family_inst then validRetainedFamilyConTheta theta
+                                                else validRetainedConTheta theta
              -- The late binder and its result proofs stay in the telescope.
              ; unless (disjointVarSet late_tvs (mkVarSet univ_tvs)
                        && (disjointVarSet late_tvs (tyCoVarsOfType orig_res_ty) || valid_eq_spec)) $
@@ -7388,11 +7391,11 @@ checkValidDataCon dflags existential_ok tc con
                  failWithTc $ TcRnRetainedQuantificationError RetainedPackageDeclaration
              ; unless (isBoxedDataTyCon tc && isLiftedAlgTyCon tc
                        && (isVanillaAlgTyCon tc ||
-                           (isDataFamInstTyCon tc && null theta && null ex_tvs
+                           (family_inst && null ex_tvs
                             && null eq_spec && null tele && null (dataConFieldLabels con)))
                        && not (isTypeDataTyCon tc)
                        && all isTyVar ex_tvs
-                       && validRetainedConTheta theta
+                       && valid_theta
                        && ((null theta && null ex_tvs)
                            || (not (dataConHasRetainedResult con)
                                && (user_tvs == univ_tvs ++ ex_tvs || not (null tele))))

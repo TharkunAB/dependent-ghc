@@ -42,7 +42,7 @@ module GHC.Core.DataCon (
         buildRetainedGadtProofs, dataConRetainedResultProofs,
         retainedResultFields_maybe, validRetainedResultKind, computedResultFields_maybe,
         dataConStupidTheta,
-        dataConOtherTheta, validRetainedConTheta,
+        dataConOtherTheta, validRetainedConTheta, validRetainedFamilyConTheta,
         dataConInstArgTys, dataConOrigArgTys, dataConOrigResTy,
         dataConInstOrigArgTys, dataConRepArgTys, dataConRepArgBinders, dataConTeleBndrs,
         canUnpackRetainedField, dataConRepFieldCounts, dataConRepFieldBinders,
@@ -1556,7 +1556,7 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs result_proofs name de
   where
     valid_retained_args
       = arg_binders `equalLength` orig_arg_tys
-        && all isTyVar ex_tvs && validRetainedConTheta theta && null stupid_theta
+        && all isTyVar ex_tvs && valid_theta && null stupid_theta
         && (null tele_bndrs
             || validConTeleBndrs (univ_tvs ++ ex_tvs) arg_binders tele_bndrs)
         && (case source_order of
@@ -1568,6 +1568,10 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs result_proofs name de
         && valid_unpacks
         && valid_fields emptyVarSet arg_binders orig_arg_tys
         && valid_result
+
+    valid_theta
+      | isDataFamInstTyCon rep_tycon = validRetainedFamilyConTheta theta
+      | otherwise                  = validRetainedConTheta theta
 
     valid_record
       | null fields = True
@@ -3351,6 +3355,16 @@ dataConOtherTheta dc = dcOtherTheta dc
 -- See Note [Retained constructor equality contexts].
 validRetainedConTheta :: ThetaType -> Bool
 validRetainedConTheta = all isClassPred
+
+-- | Check the prefix context of a simple retained data family constructor.
+-- The worker carries ordinary dictionaries before its retained fields. The
+-- wrapper casts only its result. Promotion still rejects a written context.
+validRetainedFamilyConTheta :: ThetaType -> Bool
+validRetainedFamilyConTheta = all ordinary_class
+  where
+    ordinary_class pred_ty = case getClassPredTys_maybe pred_ty of
+      Just (cls, _) -> not (isEqualityClass cls || isIPClass cls || isCTupleClass cls)
+      Nothing       -> False
 
 -- | Return the types of worker value and evidence slots for representation
 -- and arity calculations. A retained result proof occupies one zero-bit

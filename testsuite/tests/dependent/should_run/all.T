@@ -331,6 +331,8 @@ test('NativeDataFamilyPrimitiveFields', extra_files(['NativeDataFamilyPrimitiveP
      multimod_compile_and_run, ['NativeDataFamilyPrimitiveFields', '-dcore-lint -dstg-lint'])
 test('NativeRetainedFamilyField', extra_files(['NativeRetainedFamilyProvider.hs']),
      multimod_compile_and_run, ['NativeRetainedFamilyField', '-dcore-lint -dstg-lint'])
+test('NativeRetainedFamilyClass', extra_files(['NativeRetainedFamilyClassProvider.hs']),
+     multimod_compile_and_run, ['NativeRetainedFamilyClass', '-dcore-lint -dstg-lint'])
 test('NativeScopedDictionaryWire', extra_files(['promoted-class/ScopedFamilyMethodProvider.hs', 'NativeScopedDictExportProvider.hs', 'NativeScopedDictImportCheck.hs', 'NativeScopedDictAmbigOk.hs']), multimod_compile_and_run, ['NativeScopedDictionaryWire', '-fomit-interface-pragmas -fno-write-if-simplified-core'])
 test('NativeRetainedFamilyDomain', extra_files(['ConstrainedElements.hs', 'ConstrainedElementsClient.hs', 'ConstrainedFormatClient.hs', 'NativeRetainedFamilyDomainChecks.hs']), multimod_compile_and_run, ['NativeRetainedFamilyDomain', '-fomit-interface-pragmas -fno-write-if-simplified-core'])
 test('NativeConstrainedFamily', [req_th, extra_files(['NativeConstrainedFamilyProvider.hs', 'NativeConstrainedFamilyOrdProvider.hs', 'NativeConstrainedFamilyClient.hs', 'NativePartialFamilyScope.hs', 'NativeImprovedFamilyScope.hs', 'NativeFamilyEquationScope.hs', 'NativeDerivedFamilyScope.hs'])], multimod_compile_and_run, ['NativeConstrainedFamily', '-fomit-interface-pragmas -fno-write-if-simplified-core -Wno-partial-type-signatures'])
