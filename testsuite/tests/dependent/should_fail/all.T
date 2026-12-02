@@ -498,3 +498,9 @@ test('ImportedAliasRuleFail',
      [only_ways(['normal']), extra_files(['ImportedAliasRuleFailProv.hs']),
       grep_errmsg(r'(GHC-[0-9]{5})', [1])],
      multimod_compile_fail, ['ImportedAliasRuleFail', '-v0 -O1'])
+test('TotalityPositivityHolesFail',
+     [grep_errmsg(r'(Datatype .(?:Loop|ExistsLoop|R|Bad|Evil). is not strictly positive)', [1])],
+     compile_fail, ['-Werror=non-positive-datatypes'])
+test('TotalitySoundnessHolesFail',
+     [grep_errmsg(r'(Binding .(?:defaultPartialBypass|aliasBypass|addrPrimBypass|ruleClassOpBypass|largeElimCallBypass). has a TOTAL pragma, but could not be verified as total)', [1])],
+     compile_fail, ['-O1'])
