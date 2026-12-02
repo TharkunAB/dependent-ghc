@@ -45,7 +45,7 @@ module GHC.Core (
         nativeIndexedConArgs,
         nativeIndexedOperandSignature_maybe,
         nativeIndexedConApp_maybe, splitNativeIndexedConApp, isNativeConstructedGadtIndex,
-        nativeFamilyConHead_maybe, nativeFamilyPromotedCon_maybe,
+        nativeFamilyConHead_maybe, nativeFamilyPromotedCon_maybe, isDataFamInstCoercion,
         containsIndexedConOperand, containsGeneralIndexedConOperand, containsRetainedCharLiteral,
         containsRetainedDataFamilyConOperand,
         containsRetainedNaturalLiteral, isBoxedBigNaturalLiteral, isBoxedLiteralIndex,
@@ -134,6 +134,7 @@ import GHC.Core.Class (classMethods, classSCSelIds, classSCTheta, classTyVars)
 import GHC.Core.Predicate (getClassPredTys_maybe)
 import GHC.Core.DataCon
 import GHC.Core.TyCon ( TyCon, isPromotedDataCon_maybe, isVanillaAlgTyCon,
+                        isDataFamInstTyCon, tyConDataFamInstSig_maybe,
                         tyConTyVars, tyConResKind, tyConKind, tyConDataCons, tyConSingleDataCon_maybe,
                         isBoxedDataTyCon, isNewTyCon, isLiftedAlgTyCon, isTypeDataTyCon,
                         newTyConCo_maybe, tyConDataFamCoercion_maybe )
@@ -3096,19 +3097,63 @@ exprToNativeCaseIndexWith read_head expr@App{}
     read_call head_expr = read_head head_expr
 exprToNativeCaseIndexWith _ (Var v)
   | isNativeOpaqueValueId v = Just (TermVarTy v)
+exprToNativeCaseIndexWith read_head (Cast inner fam_co)
+  | coercionRole fam_co == Representational
+  , Just (fam_ax, rep_args) <- unbranched_axiom fam_co
+  , let rep = coAxiomTyCon fam_ax
+  , isDataFamInstTyCon rep && isBoxedDataTyCon rep && not (isTypeDataTyCon rep)
+  , Just fam_ax == tyConDataFamCoercion_maybe rep
+  , let expected_co = mkUnbranchedAxInstCo Representational fam_ax rep_args []
+  , coercionLKind fam_co `eqType` coercionLKind expected_co
+  , coercionRKind fam_co `eqType` coercionRKind expected_co
+  , Just index <- exprToNativeCaseIndexWith read_head inner
+  , typeKind index `eqType` coercionLKind fam_co
+  = Just index
 exprToNativeCaseIndexWith _ expr
   | Just index <- exprToNativeIndex expr
   , isNativeIndexType (typeKind index) || isNativeCaseValueIndex index
     || isBoxedLiteralIndex index
   = Just index
+  | Just index <- uncast_datafam_con_index expr
+  = Just index
   | otherwise = Nothing
+  where
+    -- After simplification cancels sym fam_co ; fam_co, a case scrutinee on a
+    -- known data-family constructor can be an uncast representation worker app.
+    uncast_datafam_con_index e = do
+      (Var worker, args) <- Just (collectArgs e)
+      con <- isDataConWorkId_maybe worker
+      let rep = dataConTyCon con
+      guard (isDataFamInstTyCon rep && isBoxedDataTyCon rep && not (isTypeDataTyCon rep))
+      let univs = dataConUnivTyVars con
+          (type_args, _) = splitAt (length univs) args
+      worker_tys <- traverse family_type_arg type_args
+      guard (worker_tys `equalLength` univs)
+      tys <- traverse (`lookup` zip univs worker_tys) (dataConUserTyVars con)
+      (prefix, domains, _, _) <- nativeFamilyConArgs con tys
+      let (actual, fields) = splitAt (length prefix) args
+      guard (actual `equalLength` prefix && and (zipWith sameNativeConPrefixArg actual prefix))
+      guard (fields `equalLength` domains)
+      field_indices <- traverse exprToNativeIndex fields
+      nativeFamilyPromotedCon_maybe con tys field_indices
 
 -- | Recognize a local value or a checked indexed constructor in a strict case.
 -- See Note [Native indexed branch evidence].
 isNativeCaseValueIndex :: Type -> Bool
 isNativeCaseValueIndex (TermVarTy v) = isNativeOpaqueValueId v
 isNativeCaseValueIndex (CastTy ty _) = isNativeCaseValueIndex ty
-isNativeCaseValueIndex index = isNativeConstructedGadtIndex index
+isNativeCaseValueIndex index
+  = isNativeConstructedGadtIndex index || isNativeConstructedDataFamilyIndex index
+
+-- | Recognize a validated promoted data-family constructor application.
+isNativeConstructedDataFamilyIndex :: Type -> Bool
+isNativeConstructedDataFamilyIndex (TyConApp tc args)
+  | Just con <- isPromotedDataCon_maybe tc
+  , isDataFamInstTyCon (dataConTyCon con)
+  , Just rest_args <- stripPromotedDataConMatchabilityArgs con args
+  , let (tys, fields) = splitAt (length (dataConUserTyVars con)) rest_args
+  = isJust (nativeFamilyPromotedCon_maybe con tys fields)
+isNativeConstructedDataFamilyIndex _ = False
 
 -- | Check the index of the actual scrutinee of a GADT alternative.
 isNativeIndexedCaseScrutinee :: DataCon -> Type -> Bool
@@ -3602,6 +3647,23 @@ splitNativeFamilyConApp expr = do
   guard (fields `equalLength` domains)
   return (con, tys, mkApps (mkApps (Var wrapper) type_args), fields)
 
+unbranched_axiom :: Coercion -> Maybe (CoAxiom Unbranched, [Type])
+unbranched_axiom (AxiomCo (UnbranchedAxiom ax) cos)
+  | all isReflCo cos
+  = Just (ax, map coercionLKind cos)
+unbranched_axiom _ = Nothing
+
+-- | Test whether a coercion is the exact representational data-family instance
+-- axiom for @rep_tc@.
+isDataFamInstCoercion :: TyCon -> Coercion -> Bool
+isDataFamInstCoercion rep_tc co
+  | isDataFamInstTyCon rep_tc
+  , Just fam_ax <- tyConDataFamCoercion_maybe rep_tc
+  , coercionRole co == Representational
+  , Just (ax, _) <- unbranched_axiom co
+  = ax == fam_ax
+  | otherwise = False
+
 sym_unbranched_axiom :: Coercion -> Maybe (CoAxiom Unbranched, [Type])
 sym_unbranched_axiom (SymCo (AxiomCo (UnbranchedAxiom ax) cos))
   | all isReflCo cos
@@ -4076,9 +4138,14 @@ nativeIndexedCon_maybe domain con binders
   , and (zipWith (\field (Scaled _ ty) -> varType field `eqType` instantiate ty)
                  fields (dataConOrigArgTys con))
   , let constructor = mkPromotedDataConApp con (con_args ++ map TermVarTy fields)
-        kind_co = mkTyConAppCo Nominal tc
-          [fromMaybe (mkNomReflCo ty) (lookup tv refinements) | (tv, ty) <- params]
-  , coercionLKind kind_co `eqType` domain
+        param_cos = [fromMaybe (mkNomReflCo ty) (lookup tv refinements) | (tv, ty) <- params]
+  , Just (expected_dom, kind_co) <- case tyConDataFamInstSig_maybe tc of
+      Just (fam_tc, fam_pats, fam_ax) ->
+        let fam_ty = coercionLKind (mkUnbranchedAxInstCo Representational fam_ax args [])
+            co = liftCoSubstWith Nominal univs param_cos (mkTyConApp fam_tc fam_pats)
+        in Just (fam_ty, co)
+      Nothing -> Just (domain, mkTyConAppCo Nominal tc param_cos)
+  , coercionLKind kind_co `eqType` expected_dom
   , coercionRKind kind_co `eqType` typeKind constructor
   = Just (mkCastTy constructor (mkSymCo kind_co))
   | otherwise = Nothing
@@ -4099,7 +4166,8 @@ nativeIndexedGadtSpecs_maybe = eligible True
   where
     eligible allow_ordinary con
       | let tc = dataConTyCon con
-      , isVanillaAlgTyCon tc, isBoxedDataTyCon tc
+            is_df = isDataFamInstTyCon tc && isJust (tyConDataFamCoercion_maybe tc)
+      , isVanillaAlgTyCon tc || is_df, isBoxedDataTyCon tc, not (isTypeDataTyCon tc)
       , null (dataConRepArgBinders con)
       , (univs, exs, specs, [], fields, _) <- dataConFullSig con
       , all isTyVar exs, null (dataConStupidTheta con)
@@ -4110,7 +4178,8 @@ nativeIndexedGadtSpecs_maybe = eligible True
       , all (\tv -> all (not . anyFreeVarsOfType (== tv) . varType) (univs ++ exs))
             (map eqSpecTyVar specs)
       , case specs of
-          [] -> not (null exs)
+          [] -> is_df
+                || not (null exs)
                 || (allow_ordinary &&
                     (any supports_ordinary_sibling (tyConDataCons tc) ||
                      isNativeOpaqueOrdinaryCon con))
