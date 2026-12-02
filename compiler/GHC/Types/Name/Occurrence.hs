@@ -857,7 +857,7 @@ isEmptyOccSet     :: OccSet -> Bool
 emptyOccSet       = OccSet emptyFsEnv
 unitOccSet (OccName ns s) = OccSet $ unitFsEnv s (unitUniqSet ns)
 mkOccSet          = extendOccSetList emptyOccSet
-extendOccSet      (OccSet occs) (OccName ns s) = OccSet $ extendFsEnv occs s (unitUniqSet ns)
+extendOccSet      (OccSet occs) (OccName ns s) = OccSet $ extendFsEnv_C unionUniqSets occs s (unitUniqSet ns)
 extendOccSetList  = foldl' extendOccSet
 unionOccSets      (OccSet xs) (OccSet ys) = OccSet $ plusFsEnv_C unionUniqSets xs ys
 unionManyOccSets  = foldl' unionOccSets emptyOccSet
