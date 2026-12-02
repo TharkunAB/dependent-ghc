@@ -884,7 +884,9 @@ Open calls can also return primitive literals at kinds ``Int#``, ``Word#``,
 its body as ``mark# (..)`` and defined as ``mark# _ = 'x'#`` at type
 ``Bool -> Char#`` lets a client pass ``mark# b`` to a type family that
 matches on ``'x'#``. Readback keeps the sign bit of floating-point zero,
-so ``-0.0##`` and ``0.0##`` are distinct type literals.
+so ``-0.0##`` and ``0.0##`` are distinct type literals. Open evaluation
+can also observe a boxed ``Float`` or ``Double`` when its primitive field
+evaluates to a literal.
 
 With :extension:`DependentTypes`, closed type families can infer unlifted
 kinds for their parameters and results from their equations. For example,

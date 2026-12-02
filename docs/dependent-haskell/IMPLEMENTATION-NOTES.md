@@ -941,4 +941,6 @@ plugins are unaffected.
 - **Coverage:** `RoadmapInferPromotedUnboxedKinds` checks unboxed tuple and
   sum type patterns, promoted unlifted datatypes and newtypes, and a
   kind-polymorphic identity family. `NativeOpenPrimitiveReadback` checks
-  open results at `Int#`, `Word#`, `Char#`, `Float#`, and `Double#`.
+  open results at `Int#`, `Word#`, `Char#`, `Float#`, and `Double#`. It
+  also checks boxed `Float` and `Double` results, including the sign of
+  zero returned through a primitive helper.
