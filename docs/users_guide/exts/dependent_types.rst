@@ -836,9 +836,11 @@ pragma, it reduces to ``Succ (Succ Zero)``.
 - In :ghc-flag:`-ddump-totality`, an asserted function with no other totality
   failure and its callers are reported as ``total assuming TERMINATING``,
   listing the assumed functions transitively. :ghc-flag:`-Wnon-total-bindings`
-  accepts them, while :ghc-flag:`-Wterminating-pragmas` (included in
-  :ghc-flag:`-Wtotality`) flags each use, also when the check could prove the
-  function total.
+  and :ghc-flag:`-Wnon-total` accept them, while
+  :ghc-flag:`-Wterminating-pragmas` flags each use, also when the check could
+  prove the function total. A binding annotated with ``{-# TOTAL f #-}``
+  rejects any direct or transitive ``TERMINATING`` dependency as a compile
+  error.
 - The pragma is allowed under :extension:`Safe`. Its equations do not overlap,
   so a false assertion can make type checking fail, but it cannot make it
   unsound.
@@ -999,9 +1001,22 @@ GADT equality Givens:
 Dependent Haskell does not require termination by default. Authors who want
 strict positivity or structural termination checks can enable
 :ghc-flag:`-Wnon-positive-datatypes`, :ghc-flag:`-Wnon-total-bindings`,
-:ghc-flag:`-Wterminating-pragmas`, the warning group :ghc-flag:`-Wtotality`,
-or the dump flag :ghc-flag:`-ddump-totality`. None of these flags are enabled by
-:ghc-flag:`-Wall` or :extension:`DependentTypes`.
+:ghc-flag:`-Wterminating-pragmas`, the warning group :ghc-flag:`-Wnon-total`
+(formerly ``-Wtotality``), or the dump flag :ghc-flag:`-ddump-totality`. None
+of these flags are enabled by :ghc-flag:`-Wall` or
+:extension:`DependentTypes`.
+
+Under :extension:`DependentTypes`, two per-binding pragmas complement
+``{-# TERMINATING f #-}``:
+
+- ``{-# TOTAL f #-}`` requires GHC to verify that ``f`` is total without
+  relying on any ``TERMINATING`` pragma (directly or transitively). If ``f``
+  cannot be verified total or depends on ``TERMINATING``, GHC emits a compile
+  error even when :ghc-flag:`-Wnon-total` is off.
+- ``{-# PARTIAL f #-}`` marks ``f`` as intentionally partial. It suppresses
+  :ghc-flag:`-Wnon-total-bindings` on ``f`` itself while leaving ``f``
+  uncertified for type-level reduction and for callers (a binding with
+  ``{-# TOTAL g #-}`` that calls ``f`` still fails).
 
 .. ghc-flag:: -Wnon-positive-datatypes
     :shortdesc: Warn on data and newtype declarations that are not strictly positive.
@@ -1036,12 +1051,13 @@ or the dump flag :ghc-flag:`-ddump-totality`. None of these flags are enabled by
     :since: 10.2
 
     Warn when a top-level value binding cannot be verified as ``total`` or
-    ``total assuming TERMINATING`` (see :ghc-flag:`-ddump-totality`). The
-    warning gives the reason, for example missing cases, a call of ``error``,
-    recursion that does not decrease, a non-positive datatype, or a call of an
-    imported function without totality information. Use
-    ``-Werror=non-total-bindings`` to reject unverified bindings as compile
-    errors while allowing explicit ``TERMINATING`` assertions.
+    ``total assuming TERMINATING`` (see :ghc-flag:`-ddump-totality`) and does
+    not carry a ``{-# PARTIAL f #-}`` pragma. The warning gives the reason, for
+    example missing cases, a call of ``error``, recursion that does not
+    decrease, a non-positive datatype, or a call of an imported function
+    without totality information. Use ``-Werror=non-total-bindings`` to reject
+    unverified bindings as compile errors while allowing explicit ``PARTIAL``
+    and ``TERMINATING`` annotations.
 
 .. ghc-flag:: -Wterminating-pragmas
     :shortdesc: Warn on top-level bindings that rely on TERMINATING pragmas.
@@ -1052,23 +1068,26 @@ or the dump flag :ghc-flag:`-ddump-totality`. None of these flags are enabled by
     :default: off
     :since: 10.2
 
-    Warn when a top-level binding carries a ``TERMINATING`` pragma or relies
+    Standalone opt-in audit flag (not part of :ghc-flag:`-Wnon-total`). Warn
+    when a top-level binding carries a ``TERMINATING`` pragma or relies
     transitively on a ``TERMINATING`` binding (local or imported). Use
-    ``-Werror=terminating-pragmas`` or ``-Werror=totality`` to reject
-    ``TERMINATING`` assumptions as compile errors.
+    ``-Werror=terminating-pragmas`` to reject ``TERMINATING`` assumptions as
+    compile errors.
 
-.. ghc-flag:: -Wtotality
-    :shortdesc: Enable -Wnon-positive-datatypes, -Wnon-total-bindings, and -Wterminating-pragmas.
+.. ghc-flag:: -Wnon-total
+    :shortdesc: Enable -Wnon-positive-datatypes and -Wnon-total-bindings.
     :type: dynamic
-    :reverse: -Wno-totality
+    :reverse: -Wno-non-total
     :category: warnings
 
     :default: off
     :since: 10.2
 
-    Warning group enabling :ghc-flag:`-Wnon-positive-datatypes`,
-    :ghc-flag:`-Wnon-total-bindings`, and :ghc-flag:`-Wterminating-pragmas`.
-    Pass ``-Werror=totality`` to turn all three checks into compile errors.
+    Warning group enabling :ghc-flag:`-Wnon-positive-datatypes` and
+    :ghc-flag:`-Wnon-total-bindings`. Pass ``-Werror=non-total`` to turn both
+    checks into compile errors while respecting explicit ``PARTIAL`` and
+    ``TERMINATING`` pragmas. The former name ``-Wtotality`` is a deprecated
+    alias for ``-Wnon-total``.
 
 .. ghc-flag:: -ddump-totality
     :shortdesc: Dump totality classifications for top-level bindings.

@@ -1,6 +1,6 @@
 {-# LANGUAGE DependentTypes #-}
 
--- Total bindings that -Wtotality must accept without a warning.
+-- Total bindings that -Wnon-total must accept without a warning.
 module NativeTotalityAccepted where
 
 import Data.List (List)

@@ -26,7 +26,7 @@ module GHC.Driver.Flags
    , minusWeverythingOpts
    , minusWcompatOpts
    , unusedBindsFlags
-   , totalityFlags
+   , nonTotalFlags
 
    , OnOff(..)
    , TurnOnFlag
@@ -1291,7 +1291,7 @@ warnFlagNames wflag = case wflag of
 -- e.g. using @-Wcompat@ to enable all warnings in the 'W_compat' group.
 data WarningGroup = W_compat
                   | W_unused_binds
-                  | W_totality
+                  | W_non_total
                   | W_extended_warnings
                   | W_default
                   | W_extra
@@ -1302,7 +1302,7 @@ data WarningGroup = W_compat
 warningGroupName :: WarningGroup -> String
 warningGroupName W_compat            = "compat"
 warningGroupName W_unused_binds      = "unused-binds"
-warningGroupName W_totality          = "totality"
+warningGroupName W_non_total         = "non-total"
 warningGroupName W_extended_warnings = "extended-warnings"
 warningGroupName W_default           = "default"
 warningGroupName W_extra             = "extra"
@@ -1312,7 +1312,7 @@ warningGroupName W_everything        = "everything"
 warningGroupFlags :: WarningGroup -> [WarningFlag]
 warningGroupFlags W_compat            = minusWcompatOpts
 warningGroupFlags W_unused_binds      = unusedBindsFlags
-warningGroupFlags W_totality          = totalityFlags
+warningGroupFlags W_non_total         = nonTotalFlags
 warningGroupFlags W_extended_warnings = []
 warningGroupFlags W_default           = standardWarnings
 warningGroupFlags W_extra             = minusWOpts
@@ -1328,7 +1328,7 @@ warningGroupFlags W_everything        = minusWeverythingOpts
 warningGroupIncludesExtendedWarnings :: WarningGroup -> Bool
 warningGroupIncludesExtendedWarnings W_compat            = False
 warningGroupIncludesExtendedWarnings W_unused_binds      = False
-warningGroupIncludesExtendedWarnings W_totality          = False
+warningGroupIncludesExtendedWarnings W_non_total         = False
 warningGroupIncludesExtendedWarnings W_extended_warnings = True
 warningGroupIncludesExtendedWarnings W_default           = True
 warningGroupIncludesExtendedWarnings W_extra             = True
@@ -1490,9 +1490,10 @@ unusedBindsFlags = [ Opt_WarnUnusedTopBinds
                    , Opt_WarnUnusedPatternBinds
                    ]
 
--- | Things you get with @-Wtotality@.
-totalityFlags :: [WarningFlag]
-totalityFlags = [ Opt_WarnNonPositiveDatatypes
+-- | Things you get with @-Wnon-total@.
+-- @-Wterminating-pragmas@ is a standalone opt-in audit flag and is not part
+-- of this group.
+nonTotalFlags :: [WarningFlag]
+nonTotalFlags = [ Opt_WarnNonPositiveDatatypes
                 , Opt_WarnNonTotalBindings
-                , Opt_WarnTerminatingPragmas
                 ]

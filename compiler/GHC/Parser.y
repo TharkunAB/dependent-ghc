@@ -665,6 +665,8 @@ are the most common patterns, rewritten as regular expressions for clarity:
  '{-# RULES'              { L _ (ITrules_prag _) }
  '{-# SCC'                { L _ (ITscc_prag _)}
  '{-# TERMINATING'        { L _ (ITterminating_prag _)}
+ '{-# TOTAL'              { L _ (ITtotal_prag _)}
+ '{-# PARTIAL'            { L _ (ITpartial_prag _)}
  '{-# DEPRECATED'         { L _ (ITdeprecated_prag _) }
  '{-# WARNING'            { L _ (ITwarning_prag _) }
  '{-# UNPACK'             { L _ (ITunpack_prag _) }
@@ -3117,6 +3119,12 @@ sigdecl :: { LHsDecl GhcPs }
         | '{-# TERMINATING' qvar '#-}'
           {% amsA' (sLL $1 $> (SigD noExtField (TerminatingSig ((glR $1, epTok $3), (getTERMINATING_PRAGs $1)) $2))) }
 
+        | '{-# TOTAL' qvar '#-}'
+          {% amsA' (sLL $1 $> (SigD noExtField (TotalSig ((glR $1, epTok $3), (getTOTAL_PRAGs $1)) $2))) }
+
+        | '{-# PARTIAL' qvar '#-}'
+          {% amsA' (sLL $1 $> (SigD noExtField (PartialSig ((glR $1, epTok $3), (getPARTIAL_PRAGs $1)) $2))) }
+
         | '{-# SCC' qvar STRING '#-}'
           {% do { scc <- getSCC $3
                 ; let str_lit = StringLiteral (getSTRINGs $3) scc
@@ -4683,6 +4691,8 @@ getWARNING_PRAGs      (L _ (ITwarning_prag      src)) = src
 getDEPRECATED_PRAGs   (L _ (ITdeprecated_prag   src)) = src
 getSCC_PRAGs          (L _ (ITscc_prag          src)) = src
 getTERMINATING_PRAGs  (L _ (ITterminating_prag  src)) = src
+getTOTAL_PRAGs        (L _ (ITtotal_prag        src)) = src
+getPARTIAL_PRAGs      (L _ (ITpartial_prag      src)) = src
 getUNPACK_PRAGs       (L _ (ITunpack_prag       src)) = src
 getNOUNPACK_PRAGs     (L _ (ITnounpack_prag     src)) = src
 getANN_PRAGs          (L _ (ITann_prag          src)) = src

@@ -274,11 +274,11 @@ test('NativeNonPositiveFail', normal, compile_fail, ['-Werror=non-positive-datat
 test('NativeNonPositiveHiddenFail',
      extra_files(['NativeNonPositiveHiddenProvider.hs']),
      multimod_compile_fail, ['NativeNonPositiveHiddenFail', '-v0 -Werror=non-positive-datatypes'])
-test('NativeTotalityFail', normal, compile_fail, ['-Werror=totality'])
+test('NativeTotalityFail', normal, compile_fail, ['-Werror=non-total'])
 test('NativeTotalityCoverageFail', normal, compile_fail, ['-Werror=non-total-bindings'])
-test('NativeTotalityRejected', normal, compile_fail, ['-Werror=totality'])
+test('NativeTotalityRejected', normal, compile_fail, ['-Werror=non-total'])
 test('NativeTotalityRuleFail', normal, compile_fail, ['-Werror=non-total-bindings'])
-test('NativeTotalityTerminating', normal, compile_fail, ['-Werror=totality'])
+test('NativeTotalityTerminating', normal, compile_fail, ['-Werror=terminating-pragmas'])
 test('NativeTotalityImports',
      extra_files(['NativeTotalityImportsProv.hs', 'NativeTotalityImportsPlain.hs',
                   'NativeTotalityImportsBoot.hs', 'NativeTotalityImportsBoot.hs-boot']),
@@ -389,7 +389,9 @@ test('ClosedEvalRetainedBinderFail',
      multimod_compile_fail, ['ClosedEvalRetainedBinderFail', '-v0 -O0'])
 test('TotalityTerminatingSafeFail',
      [extra_files(['TotalityTerminatingSafeFailProv.hs'])],
-     multimod_compile_fail, ['TotalityTerminatingSafeFail', '-v0 -fwrite-interface -fwrite-totality -Werror=totality'])
-test('TotalityWellFoundedAccFail', normal, compile_fail, ['-Werror=totality'])
+     multimod_compile_fail, ['TotalityTerminatingSafeFail', '-v0 -fwrite-interface -fwrite-totality -Werror=non-total -Werror=terminating-pragmas'])
+test('TotalityWellFoundedAccFail', normal, compile_fail, ['-Werror=non-total'])
+test('TotalityPragmasFail', normal, compile_fail, [''])
+test('TotalityPartialCallerFail', normal, compile_fail, ['-Werror=non-total'])
 test('CheckZappedRednFail', normal, compile_fail, ['-O0 -dcore-lint'])
 test('RetainedAppBracesParseFail', normal, compile_fail, [''])

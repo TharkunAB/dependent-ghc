@@ -141,9 +141,9 @@ test('PromotedConKindArrowMatchability', normal, compile, ['-O1 -dcore-lint'])
 test('NativeSourceTypeApp',
      [extra_files(['NativeSourceTypeAppProv.hs'])],
      multimod_compile, ['NativeSourceTypeApp', '-v0 -dcore-lint'])
-test('NativeTotalityWarnings', normal, compile, ['-Wtotality'])
-test('NativeTotalityAccepted', normal, compile, ['-Werror=totality'])
-test('NativeTotalityLargeElim', normal, compile, ['-Werror=totality'])
+test('NativeTotalityWarnings', normal, compile, ['-Wnon-total'])
+test('NativeTotalityAccepted', normal, compile, ['-Werror=non-total'])
+test('NativeTotalityLargeElim', normal, compile, ['-Werror=non-total'])
 test('NativeTotalityIface',
      extra_files(['NativeTotalityIface.hs', 'NativeTotalityIfaceClient.hs',
                   'NativeTotalityIfacePlain.hs']),
@@ -312,7 +312,7 @@ test('RetainedFieldEqCmp', normal, compile, ['-dcore-lint'])
 test('RetainedFieldEqCoverage', normal, compile, ['-dcore-lint'])
 test('RetainedResultComputed', normal, compile, ['-dcore-lint'])
 test('RetainedFieldEqInterior', normal, compile, ['-dcore-lint'])
-test('TerminatingNominal', normal, compile, ['-dcore-lint -Wtotality'])
+test('TerminatingNominal', normal, compile, ['-dcore-lint -Wnon-total -Wterminating-pragmas'])
 test('TerminatingNoDependentTypes', normal, compile, [''])
 test('TerminatingStlcEval', normal, compile, ['-dcore-lint'])
 test('EarlyClosureInlinedHelper', normal, compile, ['-dcore-lint'])
@@ -381,10 +381,13 @@ test('IsoBimapRetained', normal, compile, ['-O2 -dcore-lint'])
 test('TotalityTerminatingAssume',
      [extra_files(['TotalityTerminatingAssumeProv.hs'])],
      multimod_compile, ['TotalityTerminatingAssume', '-v0 -fwrite-interface -fwrite-totality -Werror=non-total-bindings -Werror=non-positive-datatypes'])
-test('TotalityWellFoundedAcc', normal, compile, ['-Werror=totality'])
+test('TotalityWellFoundedAcc', normal, compile, ['-Werror=non-total'])
 test('TotalityDeadEndImport',
      [extra_files(['TotalityDeadEndImportProv.hs'])],
-     multimod_compile, ['TotalityDeadEndImport', '-v0 -O1 -fwrite-interface -fwrite-totality -Werror=totality'])
+     multimod_compile, ['TotalityDeadEndImport', '-v0 -O1 -fwrite-interface -fwrite-totality -Werror=non-total'])
+test('TotalityPragmasOk', normal, compile, ['-Werror=non-total'])
+test('TotalityPragmasNoDependentTypes', normal, compile, ['-Wunrecognised-pragmas'])
+test('TotalityDeprecatedFlag', normal, compile, ['-Wtotality'])
 test('NativeIndexedFinStrictData', normal, compile, ['-XStrictData -O2 -dcore-lint'])
 test('NativeTypeCaseRetainedConThBang',
      [req_interp, req_rts_linker, only_ways(['normal'])],

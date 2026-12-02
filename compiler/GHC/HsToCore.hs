@@ -232,13 +232,15 @@ deSugar hsc_env
 
         ; endPassHscEnvIO hsc_env name_ppr_ctx CoreDesugar ds_binds ds_rules_for_imps
 
+        ; total_pragmas <- readIORef (tcg_total tcg_env)
         ; (totality_msgs, verdicts) <-
             if not (isHsBootOrSig hsc_src)
                && (logHasDumpFlag logger Opt_D_dump_totality
                    || wopt Opt_WarnNonPositiveDatatypes dflags
                    || wopt Opt_WarnNonTotalBindings dflags
                    || wopt Opt_WarnTerminatingPragmas dflags
-                   || gopt Opt_WriteTotality dflags)
+                   || gopt Opt_WriteTotality dflags
+                   || not (isEmptyNameSet total_pragmas))
               then checkModuleTotality hsc_env tcg_env
               else return (emptyMessages, emptyNameEnv)
 

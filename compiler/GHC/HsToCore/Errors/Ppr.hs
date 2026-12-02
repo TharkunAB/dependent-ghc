@@ -179,6 +179,10 @@ instance Diagnostic DsMessage where
                -> mkMsg "SCC pragmas" empty
              ThTerminatingPragmas
                -> mkMsg "TERMINATING pragmas" empty
+             ThTotalPragmas
+               -> mkMsg "TOTAL pragmas" empty
+             ThPartialPragmas
+               -> mkMsg "PARTIAL pragmas" empty
              ThNoUserInline
                -> mkMsg "NOUSERINLINE" empty
              ThTypeCase
@@ -281,6 +285,9 @@ instance Diagnostic DsMessage where
             then empty
             else space <> parens (pprWithCommas (quotes . ppr) assumed))
         <> dot
+    DsTotalPragmaFailed name reason -> mkSimpleDecorated $
+      text "Binding" <+> quotes (ppr name)
+        <+> text "has a TOTAL pragma, but could not be verified as total:" <+> reason <> dot
 
   diagnosticReason = \case
     DsUnknownMessage m          -> diagnosticReason m
@@ -316,6 +323,7 @@ instance Diagnostic DsMessage where
     DsNonPositiveDatatype{}                     -> WarningWithFlag Opt_WarnNonPositiveDatatypes
     DsNonTotalBinding{}                         -> WarningWithFlag Opt_WarnNonTotalBindings
     DsAssumedTermination{}                      -> WarningWithFlag Opt_WarnTerminatingPragmas
+    DsTotalPragmaFailed{}                       -> ErrorWithoutFlag
 
   diagnosticHints = \case
     DsUnknownMessage m          -> diagnosticHints m
@@ -357,6 +365,7 @@ instance Diagnostic DsMessage where
     DsNonPositiveDatatype{}                     -> noHints
     DsNonTotalBinding{}                         -> noHints
     DsAssumedTermination{}                      -> noHints
+    DsTotalPragmaFailed{}                       -> noHints
 
   diagnosticCode = constructorCode @GHC
 

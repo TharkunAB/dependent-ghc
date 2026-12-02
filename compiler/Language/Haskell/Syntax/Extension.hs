@@ -247,6 +247,8 @@ type family XSpecInstSig      x
 type family XMinimalSig       x
 type family XSCCFunSig        x
 type family XTerminatingSig   x
+type family XTotalSig         x
+type family XPartialSig       x
 type family XCompleteMatchSig x
 type family XXSig             x
 

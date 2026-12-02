@@ -1434,6 +1434,19 @@ renameSig ctxt sig@(TerminatingSig (_, st) v)
         ; updTcRef (tcg_terminating env) (`extendNameSet` unLoc new_v)
         ; return (TerminatingSig (noAnn, st) new_v, emptyFNs) }
 
+-- See Note [The TOTAL and PARTIAL pragmas] in GHC.Tc.Gen.Totality.
+renameSig ctxt sig@(TotalSig (_, st) v)
+  = do  { new_v <- lookupSigOccRn ctxt sig v
+        ; env <- getGblEnv
+        ; updTcRef (tcg_total env) (`extendNameSet` unLoc new_v)
+        ; return (TotalSig (noAnn, st) new_v, emptyFNs) }
+
+renameSig ctxt sig@(PartialSig (_, st) v)
+  = do  { new_v <- lookupSigOccRn ctxt sig v
+        ; env <- getGblEnv
+        ; updTcRef (tcg_partial env) (`extendNameSet` unLoc new_v)
+        ; return (PartialSig (noAnn, st) new_v, emptyFNs) }
+
 -- COMPLETE Sigs can refer to imported IDs which is why we use
 -- lookupLocatedOccRn rather than lookupSigOccRn
 renameSig _ctxt (CompleteMatchSig (_, s) bf mty)
@@ -1520,6 +1533,12 @@ okHsSig ctxt (L _ sig)
      (TerminatingSig {}, TopSigCtxt {}) -> True
      (TerminatingSig {}, _)             -> False
 
+     (TotalSig {}, TopSigCtxt {})       -> True
+     (TotalSig {}, _)                   -> False
+
+     (PartialSig {}, TopSigCtxt {})     -> True
+     (PartialSig {}, _)                 -> False
+
      (CompleteMatchSig {}, TopSigCtxt {} ) -> True
      (CompleteMatchSig {}, _)              -> False
 
@@ -1555,6 +1574,8 @@ findDupSigs sigs
     expand_sig sig@(PatSynSig _ ns  _ )          = [(n,sig) | n <- ns]
     expand_sig sig@(SCCFunSig (_, _) n _)           = [(n,sig)]
     expand_sig sig@(TerminatingSig _ n)             = [(n,sig)]
+    expand_sig sig@(TotalSig _ n)                   = [(n,sig)]
+    expand_sig sig@(PartialSig _ n)                 = [(n,sig)]
     expand_sig _ = []
 
     matching_sig :: (LocatedN RdrName, Sig GhcPs) -> (LocatedN RdrName, Sig GhcPs) -> Bool --AZ
@@ -1566,6 +1587,8 @@ findDupSigs sigs
     mtch (PatSynSig _ _ _)     (PatSynSig _ _ _)   = True
     mtch (SCCFunSig{})         (SCCFunSig{})       = True
     mtch (TerminatingSig{})    (TerminatingSig{})  = True
+    mtch (TotalSig{})          (TotalSig{})        = True
+    mtch (PartialSig{})        (PartialSig{})      = True
     mtch _ _ = False
 
 -- Warn about multiple MINIMAL signatures

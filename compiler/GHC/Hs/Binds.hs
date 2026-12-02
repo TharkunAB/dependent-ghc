@@ -731,6 +731,8 @@ type instance XSpecInstSig      (GhcPass p) = ((EpaLocation, EpToken "instance",
 type instance XMinimalSig       (GhcPass p) = ((EpaLocation, EpToken "#-}"), SourceText)
 type instance XSCCFunSig        (GhcPass p) = ((EpaLocation, EpToken "#-}"), SourceText)
 type instance XTerminatingSig   (GhcPass p) = ((EpaLocation, EpToken "#-}"), SourceText)
+type instance XTotalSig         (GhcPass p) = ((EpaLocation, EpToken "#-}"), SourceText)
+type instance XPartialSig       (GhcPass p) = ((EpaLocation, EpToken "#-}"), SourceText)
 type instance XCompleteMatchSig (GhcPass p) = ((EpaLocation, Maybe TokDcolon, EpToken "#-}"), SourceText)
 
 type instance XSpecSigE         GhcPs = AnnSpecSig
@@ -894,6 +896,20 @@ ppr_sig (TerminatingSig (_, src) fn)
           GhcPs -> ppr fn
           GhcRn -> ppr fn
           GhcTc -> ppr fn
+ppr_sig (TotalSig (_, src) fn)
+  = pragSrcBrackets src "{-# TOTAL" ppr_fn
+      where
+        ppr_fn = case ghcPass @p of
+          GhcPs -> ppr fn
+          GhcRn -> ppr fn
+          GhcTc -> ppr fn
+ppr_sig (PartialSig (_, src) fn)
+  = pragSrcBrackets src "{-# PARTIAL" ppr_fn
+      where
+        ppr_fn = case ghcPass @p of
+          GhcPs -> ppr fn
+          GhcRn -> ppr fn
+          GhcTc -> ppr fn
 ppr_sig (SCCFunSig (_, src) fn mlabel)
   = pragSrcBrackets src "{-# SCC" (ppr_fn <+> maybe empty ppr mlabel )
       where
@@ -932,6 +948,8 @@ hsSigDoc (FixSig {})            = text "fixity declaration"
 hsSigDoc (MinimalSig {})        = text "MINIMAL pragma"
 hsSigDoc (SCCFunSig {})         = text "SCC pragma"
 hsSigDoc (TerminatingSig {})    = text "TERMINATING pragma"
+hsSigDoc (TotalSig {})          = text "TOTAL pragma"
+hsSigDoc (PartialSig {})        = text "PARTIAL pragma"
 hsSigDoc (CompleteMatchSig {})  = text "COMPLETE pragma"
 hsSigDoc (XSig _)               = case ghcPass @p of
                                     GhcRn -> text "id signature"
