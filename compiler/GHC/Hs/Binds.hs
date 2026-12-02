@@ -721,9 +721,27 @@ instance OutputableBndrId p => Outputable (IPBind (GhcPass p)) where
 ************************************************************************
 -}
 
+-- | A class variable binder written in a class method header
+-- (for example @b@ for a visible binder or @@b@ for an invisible binder).
+data HsClassMethodBndr p
+  = HsClassMethodBndr
+      { hcmb_vis  :: !Bool -- ^ 'True' for visible (@a@), 'False' for invisible (@@a@)
+      , hcmb_name :: !(LIdP (GhcPass p))
+      }
+
+-- | Annotation and optional Proposal #267 header attached to 'ClassOpSig'.
+data ClassOpSigAnn p
+  = ClassOpSigAnn
+      { cos_ann :: !AnnSig
+      , cos_hdr :: !(Maybe [HsClassMethodBndr p])
+      }
+
+instance NoAnn (ClassOpSigAnn p) where
+  noAnn = ClassOpSigAnn noAnn Nothing
+
 type instance XTypeSig          (GhcPass p) = AnnSig
 type instance XPatSynSig        (GhcPass p) = AnnSig
-type instance XClassOpSig       (GhcPass p) = AnnSig
+type instance XClassOpSig       (GhcPass p) = ClassOpSigAnn p
 type instance XFixSig           (GhcPass p) = ((EpaLocation, Maybe EpaLocation), SourceText)
 type instance XInlineSig        (GhcPass p) = (EpaLocation, EpToken "#-}", ActivationAnn)
 type instance XSpecSig          (GhcPass p) = AnnSpecSig
@@ -849,9 +867,16 @@ ppr_sig :: forall p. (IsPass p, OutputableBndrId p)
         => Sig (GhcPass p) -> SDoc
 ppr_sig (TypeSig _ mods vars ty) =
   pprLHsModifiers mods $$ pprVarSig (map unLoc vars) (ppr ty)
-ppr_sig (ClassOpSig _ is_deflt vars ty)
-  | is_deflt                 = text "default" <+> pprVarSig (map unLoc vars) (ppr ty)
-  | otherwise                = pprVarSig (map unLoc vars) (ppr ty)
+ppr_sig (ClassOpSig (ClassOpSigAnn _ mb_hdr) is_deflt vars ty)
+  | is_deflt                 = text "default" <+> pp_op
+  | otherwise                = pp_op
+  where
+    pp_op = case mb_hdr of
+      Nothing  -> pprVarSig (map unLoc vars) (ppr ty)
+      Just hdr -> sep [ hsep (map (pprPrefixOcc . unLoc) vars ++ map pp_bndr hdr) <+> dcolon
+                      , nest 2 (ppr ty) ]
+    pp_bndr (HsClassMethodBndr True  (L _ n)) = ppr n
+    pp_bndr (HsClassMethodBndr False (L _ n)) = char '@' <> ppr n
 ppr_sig (FixSig _ fix_sig)   = ppr fix_sig
 
 ppr_sig (SpecSig _ var ty inl@(InlinePragma { inl_inline = spec }))

@@ -4199,6 +4199,12 @@ data TcRnMessage where
 
   TcRnRetainedQuantificationError :: RetainedQuantificationError -> TcRnMessage
 
+  {-| TcRnClassMethodHeaderError reports an invalid class method header
+      (Proposal #267) or an invalid type argument in an instance or default
+      method equation for a class method with visible class variables.
+  -}
+  TcRnClassMethodHeaderError :: ClassMethodHeaderErrReason -> TcRnMessage
+
   {-| TcRnInvalidRecordField is an error indicating that a record field was
     used that doesn't exist in a constructor.
 
@@ -5551,6 +5557,28 @@ data RetainedQuantificationError
   | RetainedSelectorReceiver
   | RetainedConstructorResult Type
   | RetainedSumContext
+
+-- | Reasons why a class method header or its equation arguments are invalid.
+data ClassMethodHeaderErrReason
+  = CMHE_NotClassVar !Name !Name
+      -- ^ Method name, non-class variable name
+  | CMHE_DuplicateVar !Name !Name
+      -- ^ Method name, duplicated class variable name
+  | CMHE_MissingVars !Name ![Name]
+      -- ^ Method name, omitted class variable names
+  | CMHE_DependencyOrder !Name !Name !Name
+      -- ^ Method name, variable whose kind mentions the second variable
+  | CMHE_DefaultSigMismatch !Name
+      -- ^ Method name whose default signature header differs
+  | CMHE_MissingVisibleArg !Name !Type
+      -- ^ Method name, expected visible class type argument
+  | CMHE_WrongVisibleArg !Name !Type !Type
+      -- ^ Method name, expected type, actual type
+  | CMHE_InvisPatForVisibleVar !Name
+      -- ^ Method name where @ty was written for a visible class variable
+  | CMHE_UnexpectedBind !Name !Name
+      -- ^ Method name, unexpected variable name in instance method equation
+  deriving Generic
 
 -- | An error in the implementation of an abstract datatype using
 -- a type synonym.

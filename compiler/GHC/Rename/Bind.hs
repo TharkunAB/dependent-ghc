@@ -1392,16 +1392,19 @@ renameValueSig _ ctxt sig = renameSig ctxt sig
 ----------------------
 renameSig :: HsSigCtxt -> Sig GhcPs -> RnM (Sig GhcRn, FreeNames)
 renameSig ctxt sig@TypeSig{} = renameValueSig rnHsSigWcType ctxt sig
-renameSig ctxt sig@(ClassOpSig _ is_deflt vs ty)
+renameSig ctxt sig@(ClassOpSig (ClassOpSigAnn _ mb_hdr) is_deflt vs ty)
   = do  { defaultSigs_on <- xoptM LangExt.DefaultSignatures
         ; when (is_deflt && not defaultSigs_on) $
           addErr (TcRnUnexpectedDefaultSig sig)
         ; new_v <- mapM (lookupSigOccRn ctxt sig) vs
+        ; new_hdr <- traverse (mapM rn_hdr_bndr) mb_hdr
         ; (new_ty, fvs) <- rnHsSigType ty_ctxt TypeLevel ty
-        ; return (ClassOpSig noAnn is_deflt new_v new_ty, fvs) }
+        ; return (ClassOpSig (ClassOpSigAnn noAnn new_hdr) is_deflt new_v new_ty, fvs) }
   where
     v1:|_ = expectNonEmpty vs
     ty_ctxt = ClassMethodSigCtx v1
+    rn_hdr_bndr (HsClassMethodBndr vis bndr)
+      = HsClassMethodBndr vis <$> lookupLocatedOccRn WL_TyVar bndr
 
 renameSig _ (SpecInstSig (_, src) ty)
   = do  { checkInferredVars doc ty
@@ -1537,7 +1540,7 @@ okHsSig :: HsSigCtxt -> LSig (GhcPass a) -> Bool
 okHsSig ctxt (L _ sig)
   = case (sig, ctxt) of
      (ClassOpSig {}, ClsDeclCtxt {})  -> True
-     (ClassOpSig {}, InstDeclCtxt {}) -> True
+     (ClassOpSig (ClassOpSigAnn _ Nothing) _ _ _, InstDeclCtxt {}) -> True
      (ClassOpSig {}, _)               -> False
 
      (TypeSig {}, ClsDeclCtxt {})  -> False

@@ -182,6 +182,7 @@ extensionName = \case
   LangExt.BangPatterns -> "BangPatterns"
   LangExt.TypeFamilies -> "TypeFamilies"
   LangExt.UnsaturatedTypeFamilies -> "UnsaturatedTypeFamilies"
+  LangExt.ClassMethodHeaders -> "ClassMethodHeaders"
   LangExt.TypeFamilyDependencies -> "TypeFamilyDependencies"
   LangExt.TypeInType -> "TypeInType"               -- Deprecated
   LangExt.OverloadedStrings -> "OverloadedStrings"
@@ -379,6 +380,8 @@ impliedXFlags
     , (LangExt.ExplicitLevelImports, Off LangExt.ImplicitStagePersistence)
     , (LangExt.LinearTypes, On LangExt.Modifiers)
     , (LangExt.DependentTypes, On LangExt.RequiredTypeArguments)
+    , (LangExt.DependentTypes, On LangExt.ClassMethodHeaders)
+    , (LangExt.ClassMethodHeaders, On LangExt.RequiredTypeArguments)
   ]
 
 

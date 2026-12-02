@@ -748,6 +748,7 @@ type family GhcDiagnosticCode c = n | n -> c where
   GhcDiagnosticCode "TcRnTypeApplicationsDisabled"                  = 23482
   GhcDiagnosticCode "TcRnRetainedQuantificationNotImplemented"      = 43582
   GhcDiagnosticCode "TcRnRetainedQuantificationError"               = 83605
+  GhcDiagnosticCode "TcRnClassMethodHeaderError"                    = 86267
   GhcDiagnosticCode "TcRnUnpromotableLit"                           = 51819
   GhcDiagnosticCode "TcRnEscapingPrimFamilyBinder"              = 95274
   GhcDiagnosticCode "TcRnUnrecognisedModifier"                      = 49969
