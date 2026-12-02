@@ -479,8 +479,9 @@ test('TypeableConstraintKindFail', [only_ways(['normal']), grep_errmsg(r'(GHC-39
 test('NegZeroIfacePprFail', [only_ways(['normal']), grep_errmsg(r'(Expected: Proxy \(-0\.0\))', [1])], compile_fail, [''])
 test('LinearDepCaseDupFail', [grep_errmsg(r'(GHC-18872)', [1])], compile_fail, [''])
 test('HandWrittenEqNoFabricateFail',
-     [only_ways(['normal']), grep_errmsg(r'(GHC-[0-9]{5})', [1])],
-     compile_fail, ['-O0'])
+     [only_ways(['normal']), extra_files(['HandWrittenEqNoFabricateFailProv.hs']),
+      grep_errmsg(r'(GHC-[0-9]{5})', [1])],
+     multimod_compile_fail, ['HandWrittenEqNoFabricateFail', '-v0 -O0'])
 test('LocalInstWorkerRuleFail',
      [only_ways(['normal']), grep_errmsg(r'(GHC-[0-9]{5})', [1])],
      compile_fail, ['-O1'])

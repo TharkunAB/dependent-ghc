@@ -6,18 +6,18 @@ import Data.Type.Equality ((:~:)(Refl))
 class C a where
   m :: a -> Bool
 
-instance C Bool where
-  m x = x
-
 {-# NOINLINE myWorker #-}
-myWorker :: C a => Maybe a -> Bool
+myWorker :: Maybe Bool -> Bool
 myWorker Nothing  = False
-myWorker (Just x) = m x
+myWorker (Just x) = x
 
 {-# RULES "myWorker/bogus" forall (x :: Maybe Bool). myWorker x = True #-}
 
-instance C a => C (Maybe a) where
+instance C (Maybe Bool) where
   m = myWorker
 
-bad :: m (Nothing :: Maybe Bool) :~: False
+callM :: Maybe Bool -> Bool
+callM x = m x
+
+bad :: callM Nothing :~: False
 bad = Refl

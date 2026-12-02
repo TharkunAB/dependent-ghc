@@ -1,9 +1,5 @@
 {-# LANGUAGE DependentTypes #-}
-module WithheldBodyCallbackFailDef (secret, apply (..)) where
+module WithheldBodyCallbackFailDef (R (MkR), getA) where
 
--- Body of secret is withheld (exported without (..)).
-secret :: Bool -> Bool
-secret x = x
-
-apply :: (Bool -> Bool) -> Bool -> Bool
-apply f x = f x
+-- Record selector getA is exported without (..), so its body is withheld.
+data R = MkR { getA :: Bool }
