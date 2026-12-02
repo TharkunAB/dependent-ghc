@@ -1423,7 +1423,9 @@ tcIfaceDataCons tycon_name tycon if_cons
                                           && all (not . anyFreeVarsOfType isId . scaledMult) arg_tys))
                        ; unless valid $
                            failIfM (text "Invalid retained result field in interface:" <+> ppr dc_name) }
-                ; stricts <- mapM tc_strict if_stricts
+                ; stricts <- if null arg_binders
+                             then mapM tc_strict if_stricts
+                             else tc_retained_stricts [] (zip3 retained_binders arg_tys if_stricts)
                         -- The IfBang field can mention
                         -- the type itself; hence inside forkM
                 ; unless (null arg_binders) $
@@ -1574,10 +1576,8 @@ tcIfaceDataCons tycon_name tycon if_cons
         valid_bang (mb, (_, ty), bang)
           | is_unpack_bang bang
           = isNothing mb && (not (mentions_retained_or_tele ty)
-                             || (null tele && direct_unpack bang))
+                             || null tele)
           | otherwise = True
-        direct_unpack IfUnpack = True
-        direct_unpack _ = False
         mentions_retained_or_tele ty
           = let lns = ifaceLocalNames ty
             in any (`Set.member` lns) (names ++ tele_names)
@@ -1642,6 +1642,16 @@ tcIfaceDataCons tycon_name tycon if_cons
                    $$ text "Field names and argument types are not aligned.")
 
     mk_doc con_name = text "Constructor" <+> ppr con_name
+
+    -- See Note [Unpacked ordinary fields in retained constructors] in GHC.Core.DataCon.
+    tc_retained_stricts _ [] = return []
+    tc_retained_stricts earlier ((mb, ty, bang) : rest) = do
+      strict <- case bang of
+        IfUnpackCo{} | anyFreeVarsOfType isId (scaledThing ty) ->
+          extendIfaceIdEnv earlier (tc_strict bang)
+        _ -> tc_strict bang
+      stricts <- tc_retained_stricts (maybe earlier (: earlier) mb) rest
+      return (strict : stricts)
 
     tc_strict :: IfaceBang -> IfL HsImplBang
     tc_strict IfNoBang = return (HsLazy)
