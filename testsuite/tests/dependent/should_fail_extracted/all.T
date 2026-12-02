@@ -461,3 +461,10 @@ test('NativeSameModClosedBoom', [req_interp, req_rts_linker], compile_fail, [con
 test('NativeSameModClosedIllTyped', [req_interp, req_rts_linker], compile_fail, [config.ghc_th_way_flags])
 test('NativeClosedReturnedPairFalseProof', [req_interp, req_rts_linker, extra_files(['../should_run/NativeClosedReturnedPairLib.hs'])], multimod_compile_fail, ['NativeClosedReturnedPairFalseProof', '-v0 ' + config.ghc_th_way_flags])
 test('NativeDepCaseKindDependentLeak', normal, compile_fail, [''])
+
+test('NativeOpenCharReadbackWrong',
+     extra_files(['../should_run/NativeOpenCharReadbackProvider.hs']),
+     multimod_compile_fail, ['NativeOpenCharReadbackWrong', '-XGHC2024 -O0 -v0'])
+test('NativeOpenCharReadbackHidden',
+     extra_files(['../should_run/NativeOpenCharReadbackProvider.hs']),
+     multimod_compile_fail, ['NativeOpenCharReadbackHidden', '-XGHC2024 -O0 -v0'])

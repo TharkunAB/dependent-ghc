@@ -784,6 +784,12 @@ list of its characters, as at the term level::
 At the kind ``Symbol``, and where the kind is not known yet, a string literal
 has kind ``Symbol``, as before.
 
+When open evaluation returns a ``Char`` literal, GHC reads it back as the
+same type-level literal. For example, a function exported with its body as
+``mark (..)`` and defined as ``mark _ = 'x'`` at type ``Bool -> Char`` lets
+a client prove ``mark b :~: 'x'`` for a rigid ``b :: Bool``. The evaluator
+can read this result without inspecting ``b``.
+
 GHC also evaluates closed ground calls to ordinary functions at compile time
 during type checking::
 

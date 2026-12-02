@@ -525,3 +525,9 @@ test('NativePromotedRanges',
 test('NativePromotedComprehensions',
      [only_ways(['normal']), extra_files(['NativePromotedListSugarTerms.hs'])],
      multimod_compile_and_run, ['NativePromotedComprehensions', '-O0 -dcore-lint -dstg-lint'])
+test('NativeOpenCharReadback', extra_files(['NativeOpenCharReadbackProvider.hs']),
+     multimod_compile_and_run, ['NativeOpenCharReadback', '-XGHC2024 -O0 -dcore-lint -dstg-lint'])
+test('NativeOpenCharReadbackO2',
+     [extra_files(['NativeOpenCharReadback.hs', 'NativeOpenCharReadbackProvider.hs']),
+      use_specs({'stdout': 'NativeOpenCharReadback.stdout'})],
+     multimod_compile_and_run, ['NativeOpenCharReadback', '-XGHC2024 -O2 -dcore-lint -dstg-lint'])
