@@ -9,6 +9,8 @@ mod c_finalizers;
 mod cafs;
 mod closure_table;
 mod clone_stack;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod closure_flags;
 mod arena;
 mod encode;
 mod exec_page;
