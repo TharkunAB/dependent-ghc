@@ -1774,6 +1774,24 @@ instance Diagnostic TcRnMessage where
       vcat [ text "Pattern synonym" <+> quotes (ppr name)
                <+> text "has unsupported arrow matchability:" <+> ppr ma
            , text "Declaration arrows must reduce to Unmatchable (U)." ]
+    TcRnPatSynInterleavedVisForAll name body_ty -> mkSimpleDecorated $
+      vcat [ text "Visible forall after a term argument is not supported in pattern synonym"
+               <+> quotes (ppr name) <> colon
+           , nest 2 (ppr body_ty) ]
+    TcRnPatSynVisForAllNonPrefix name is_rec -> mkSimpleDecorated $
+      vcat [ (if is_rec then text "Record" else text "Infix")
+               <+> text "pattern synonym" <+> quotes (ppr name)
+               <+> text "cannot have visible forall binders."
+           , text "Use prefix syntax instead." ]
+    TcRnPatSynMissingVisTyArg name req_n actual_n -> mkSimpleDecorated $
+      hang (text "Pattern synonym" <+> quotes (ppr name) <+> text "has"
+            <+> speakNOf actual_n (text "argument") <> comma)
+         2 (text "but its type signature requires"
+            <+> speakNOf req_n (text "visible type parameter") <> dot)
+    TcRnPatSynVisTyArgBoundAsTerm ps_name arg_name -> mkSimpleDecorated $
+      text "Pattern synonym" <+> quotes (ppr ps_name)
+        <+> text "binds visible type parameter" <+> quotes (ppr arg_name)
+        <+> text "as a term variable."
     TcRnPatSynInvalidRhs ps_name lpat _ reason -> mkSimpleDecorated $
       vcat [ hang (text "Invalid right-hand side of bidirectional pattern synonym"
                    <+> quotes (ppr ps_name) <> colon)
@@ -2788,6 +2806,14 @@ instance Diagnostic TcRnMessage where
       -> ErrorWithoutFlag
     TcRnPatSynUnsupportedMatchability{}
       -> ErrorWithoutFlag
+    TcRnPatSynInterleavedVisForAll{}
+      -> ErrorWithoutFlag
+    TcRnPatSynVisForAllNonPrefix{}
+      -> ErrorWithoutFlag
+    TcRnPatSynMissingVisTyArg{}
+      -> ErrorWithoutFlag
+    TcRnPatSynVisTyArgBoundAsTerm{}
+      -> ErrorWithoutFlag
     TcRnPatSynInvalidRhs{}
       -> ErrorWithoutFlag
     TcRnTyFamDepsDisabled{}
@@ -3543,6 +3569,14 @@ instance Diagnostic TcRnMessage where
     TcRnPatSynArityMismatch{}
       -> noHints
     TcRnPatSynUnsupportedMatchability{}
+      -> noHints
+    TcRnPatSynInterleavedVisForAll{}
+      -> noHints
+    TcRnPatSynVisForAllNonPrefix{}
+      -> noHints
+    TcRnPatSynMissingVisTyArg{}
+      -> noHints
+    TcRnPatSynVisTyArgBoundAsTerm{}
       -> noHints
     TcRnPatSynInvalidRhs name pat args (PatSynNotInvertible _)
       -> [SuggestExplicitBidiPatSyn name pat args]

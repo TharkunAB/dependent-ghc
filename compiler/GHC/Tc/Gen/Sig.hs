@@ -67,7 +67,7 @@ import GHC.Core.Unify ( matchBindTv, tcMatchRetainedTyX_BM )
 import GHC.Core.Type
 import GHC.Core.Multiplicity
 import GHC.Core.Predicate
-import GHC.Core.TyCo.Rep( Type(DepFunTy, ExistsTy), mkNakedFunTy )
+import GHC.Core.TyCo.Rep( Type(DepFunTy, ExistsTy, ForAllTy), mkNakedFunTy )
 import GHC.Core.TyCon( isTypeFamilyTyCon )
 
 import GHC.Types.Var
@@ -409,13 +409,13 @@ completely solving them.
 tcPatSynSig :: Name -> LHsSigType GhcRn -> TcM TcPatSynSig
 -- See Note [Pattern synonym signatures]
 -- See Note [Recipe for checking a signature] in GHC.Tc.Gen.HsType
-tcPatSynSig name sig_ty@(L _ (HsSig{sig_bndrs = hs_outer_bndrs, sig_body = hs_ty}))
-  | (hs_req, hs_ty1) <- splitLHsQualTy hs_ty
-  , (ex_hs_tvbndrs, hs_prov, hs_body_ty) <- splitLHsSigmaTyInvis hs_ty1
+tcPatSynSig name sig_ty
+  | (hs_outer_bndrs, univ_hs_teles, hs_req, ex_hs_teles, hs_prov, hs_body_ty)
+      <- splitLHsPatSynSigTy sig_ty
   = do { traceTc "tcPatSynSig 1" (ppr sig_ty)
 
        ; skol_info <- mkSkolemInfo (DataConSkol name)
-       ; (tclvl, wanted, (outer_bndrs, (ex_bndrs, (req, prov, body_ty))))
+       ; (tclvl, wanted, (outer_bndrs, (inner_univ_bndrs, (ex_bndrs, (req, prov, body_ty)))))
            <- pushLevelAndSolveEqualitiesX "tcPatSynSig"           $
                      -- See Note [Report unsolved equalities in tcPatSynSig]
               do { res_kind  <- newOpenTypeKind
@@ -424,17 +424,19 @@ tcPatSynSig name sig_ty@(L _ (HsSig{sig_bndrs = hs_outer_bndrs, sig_body = hs_ty
                    -- See Note [Escaping kind in type signatures] in GHC.Tc.Gen.HsType
                  ; tcCheckRuntimeForAllMatchability (hsOuterMatchability hs_outer_bndrs)
                  ; tcOuterTKBndrs skol_info hs_outer_bndrs   $
-                   tcRuntimeInvisForAllTelescopes skol_info ex_hs_tvbndrs $
+                   tcRuntimeForAllTelescopes skol_info univ_hs_teles $
+                   tcRuntimeForAllTelescopes skol_info ex_hs_teles   $
                    do { req     <- tcHsContext hs_req
                       ; prov    <- tcHsContext hs_prov
                       ; body_ty <- tcCheckLHsType hs_body_ty res_kind
                       ; return (req, prov, body_ty) } }
 
        ; let implicit_tvs :: [TcTyVar]
-             univ_bndrs   :: [TcInvisTVBinder]
-             (implicit_tvs, univ_bndrs) = case outer_bndrs of
+             univ_bndrs   :: [TcTyVarBinder]
+             (implicit_tvs, outer_univ_bndrs) = case outer_bndrs of
                HsOuterImplicit{hso_ximplicit = implicit_tvs} -> (implicit_tvs, [])
-               HsOuterExplicit{hso_xexplicit = univ_bndrs}   -> ([], univ_bndrs)
+               HsOuterExplicit{hso_xexplicit = univ_bndrs}   -> ([], tyVarSpecToBinders univ_bndrs)
+             univ_bndrs = outer_univ_bndrs ++ inner_univ_bndrs
 
        ; implicit_tvs <- zonkAndScopedSort implicit_tvs
        ; let implicit_bndrs = mkTyVarBinders SpecifiedSpec implicit_tvs
@@ -466,6 +468,7 @@ tcPatSynSig name sig_ty@(L _ (HsSig{sig_bndrs = hs_outer_bndrs, sig_body = hs_ty
        ; checkValidType ctxt $
          build_patsyn_type implicit_bndrs univ_bndrs req ex_bndrs prov body_ty
        ; checkPatSynExistsSpine name body_ty
+       ; checkPatSynInterleavedVisForAll name body_ty
 
        -- Neither argument types nor the return type may be representation polymorphic.
        -- This is because, when creating a matcher:
@@ -502,9 +505,9 @@ tcPatSynSig name sig_ty@(L _ (HsSig{sig_bndrs = hs_outer_bndrs, sig_body = hs_ty
 
     build_patsyn_type implicit_bndrs univ_bndrs req ex_bndrs prov body
       = mkInvisForAllTys [(unmatchableDataConTy,b) | b <- implicit_bndrs] $
-        mkInvisForAllTys [(unmatchableDataConTy,b) | b <- univ_bndrs] $
+        mkForAllTys [(unmatchableDataConTy,b) | b <- univ_bndrs] $
         mk_naked_phi_ty req $
-        mkInvisForAllTys [(unmatchableDataConTy,b) | b <- ex_bndrs] $
+        mkForAllTys [(unmatchableDataConTy,b) | b <- ex_bndrs] $
         mk_naked_phi_ty prov $
         body
 
@@ -515,6 +518,18 @@ tcPatSynSig name sig_ty@(L _ (HsSig{sig_bndrs = hs_outer_bndrs, sig_body = hs_ty
     --  would work; but it doesn't seem worth duplicating the code.)
     mk_naked_phi_ty :: [TcPredType] -> TcType -> TcType
     mk_naked_phi_ty theta body = foldr (mkNakedFunTy unmatchableDataConTy invisArgTypeLike) body theta
+
+-- | Reject a visible forall after a term argument in a pattern synonym type.
+-- See Note [Visible forall in pattern synonyms] in GHC.Tc.TyCl.PatSyn.
+checkPatSynInterleavedVisForAll :: Name -> Type -> TcM ()
+checkPatSynInterleavedVisForAll name body_ty
+  | not (null arg_tys)
+  , ForAllTy _ (Bndr _ Required) _ <- coreFullView res_ty
+  = failWithTc (TcRnPatSynInterleavedVisForAll name body_ty)
+  | otherwise
+  = return ()
+  where
+    (_, arg_tys, res_ty) = tcSplitFunTys body_ty
 
 -- | Reject an existential result type in a pattern synonym type.
 -- See Note [Existential types in pattern synonym types].

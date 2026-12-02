@@ -3653,6 +3653,31 @@ data TcRnMessage where
                                     -> !Type -- ^ The normalized matchability
                                     -> TcRnMessage
 
+  {-| A pattern synonym signature places a visible forall after a term argument.
+  -}
+  TcRnPatSynInterleavedVisForAll :: !Name -- ^ The pattern synonym name
+                                 -> !Type -- ^ The body type containing the visible forall
+                                 -> TcRnMessage
+
+  {-| A pattern synonym with visible forall binders uses infix or record syntax.
+  -}
+  TcRnPatSynVisForAllNonPrefix :: !Name -- ^ The pattern synonym name
+                               -> !Bool -- ^ True for record syntax, False for infix syntax
+                               -> TcRnMessage
+
+  {-| A pattern synonym equation has fewer arguments than its visible forall binders.
+  -}
+  TcRnPatSynMissingVisTyArg :: !Name  -- ^ The pattern synonym name
+                            -> !Arity -- ^ Required number of visible type parameters
+                            -> !Arity -- ^ Actual number of arguments on the LHS
+                            -> TcRnMessage
+
+  {-| A pattern synonym binds a visible type parameter as a term variable on the RHS.
+  -}
+  TcRnPatSynVisTyArgBoundAsTerm :: !Name -- ^ The pattern synonym name
+                                -> !Name -- ^ The offending parameter name
+                                -> TcRnMessage
+
   {-| TcRnPatSynInvalidRhs is an error group indicating that the pattern on the
     right hand side of a pattern synonym is invalid.
 

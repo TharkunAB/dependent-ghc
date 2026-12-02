@@ -745,7 +745,7 @@ rnBind sig_fn bind@(FunBind { fun_id = name
                             , fun_matches = matches })
        -- invariant: no free vars here when it's a FunBind
   = do  { let plain_name = unLoc name
-              (ty_names, runtime_scopes, written_kinds) = sig_fn plain_name
+              (ty_names, runtime_scopes, written_kinds, _) = sig_fn plain_name
               (leading, interior) = span ((== 0) . fst) runtime_scopes
 
         ; (matches', rhs_fvs) <- bindSigTyVarsFV ty_names $
@@ -769,7 +769,8 @@ rnBind sig_fn bind@(FunBind { fun_id = name
       }
 
 rnBind sig_fn (PatSynBind x bind)
-  = do  { (bind', name, fvs) <- rnPatSynBind (fstOf3 . sig_fn) bind
+  = do  { let patsyn_sig_fn n = let (tvs, _, _, vis_counts) = sig_fn n in (tvs, vis_counts)
+        ; (bind', name, fvs) <- rnPatSynBind patsyn_sig_fn bind
         ; return (PatSynBind x bind', name, fvs) }
 
 rnBind _ (VarBind { var_ext = x }) = dataConCantHappen x
@@ -897,23 +898,24 @@ depAnalBinds binds_w_dus
 --           (x,y) = e
 --      In e, 'a' will be in scope, and it'll be the one from 'y'!
 
--- | The erased names, retained names, and written kinds scoped over a definition.
-type ScopedSignatureBinders = ([Name], [(VisArity, [Name])], LocalSignatureKinds)
+-- | The erased names, retained names, written kinds, and pattern-synonym
+-- visible forall counts scoped over a definition.
+type ScopedSignatureBinders = ([Name], [(VisArity, [Name])], LocalSignatureKinds, (Int, Int))
 
 -- | Find erased and invisible retained names that scope over a definition.
 -- See Note [Invisible retained definitions].
 mkScopedSigBndrs :: [LSig GhcRn] -> Name -> ScopedSignatureBinders
-mkScopedSigBndrs sigs = \n -> lookupNameEnv env n `orElse` ([], [], [])
+mkScopedSigBndrs sigs = \n -> lookupNameEnv env n `orElse` ([], [], [], (0, 0))
   where
     env = mkHsSigEnv get_scoped sigs
 
     get_scoped (L _ (ClassOpSig _ _ names sig_ty))
-      = Just (names, (hsScopedTvs sig_ty, [], []))
+      = Just (names, (hsScopedTvs sig_ty, [], [], (0, 0)))
     get_scoped (L _ (TypeSig _ _ names sig_ty@HsWC{hswc_body = sig}))
       = let scoped = hsWcScopedTvs sig_ty
-        in Just (names, (scoped, after_context (hsSigWcType sig_ty), signatureWrittenKinds scoped sig))
+        in Just (names, (scoped, after_context (hsSigWcType sig_ty), signatureWrittenKinds scoped sig, (0, 0)))
     get_scoped (L _ (PatSynSig _ names sig_ty))
-      = Just (names, (hsScopedTvs sig_ty, [], []))
+      = Just (names, (hsScopedTvs sig_ty, [], [], patSynSigVisCounts sig_ty))
     get_scoped _ = Nothing
 
     after_context ty
@@ -1015,7 +1017,7 @@ makeMiniFixityEnv decls = foldlM add_one_sig emptyMiniFixityEnv decls
 *                                                                      *
 ********************************************************************* -}
 
-rnPatSynBind :: (Name -> [Name])           -- Signature tyvar function
+rnPatSynBind :: (Name -> ([Name], (Int, Int))) -- Signature tyvars and visible forall counts
              -> PatSynBind GhcRn GhcPs
              -> RnM (PatSynBind GhcRn GhcRn, [Name], Uses)
 rnPatSynBind sig_fn bind@(PSB { psb_id = L l name
@@ -1025,40 +1027,61 @@ rnPatSynBind sig_fn bind@(PSB { psb_id = L l name
        -- invariant: no free vars here when it's a FunBind
   = do  { pattern_synonym_ok <- xoptM LangExt.PatternSynonyms
         ; unless pattern_synonym_ok (addErr TcRnIllegalPatternSynonymDecl)
-        ; let scoped_tvs = sig_fn name
+        ; let (scoped_tvs, (n_vis_univ, n_vis_ex)) = sig_fn name
+              has_vis_foralls = n_vis_univ + n_vis_ex > 0
 
-        ; ((pat', details'), fvs1) <- bindSigTyVarsFV scoped_tvs $
-                                      rnPat PatSynCtx pat $ \pat' ->
-         -- We check the 'RdrName's instead of the 'Name's
-         -- so that the binding locations are reported
-         -- from the left-hand side
+        ; ((pat', details'), fvs1) <-
+            -- We check the 'RdrName's instead of the 'Name's
+            -- so that the binding locations are reported
+            -- from the left-hand side.
+            -- Visible universal parameters do not need to be bound by the RHS
+            -- pattern, so pre-bind them before renaming 'pat'.
             case details of
                PrefixCon x vars ->
                    do { checkDupRdrNames vars
-                      ; names <- mapM lookupPatSynBndr vars
-                      ; return ( (pat', PrefixCon x names)
-                               , mkFNs (map unLoc names)) }
+                      ; let (univ_vis_vars, rest_vars) = splitAt n_vis_univ vars
+                            (ex_vis_vars, term_vars)   = splitAt n_vis_ex rest_vars
+                      ; univ_pre_names <- mapM newLocalBndrRn univ_vis_vars
+                      ; bindSigTyVarsFV scoped_tvs $
+                        bindLocalNamesFV (map unLoc univ_pre_names) $
+                        rnPat PatSynCtx pat $ \pat' ->
+                          do { univ_names <- mapM lookupPatSynBndr univ_vis_vars
+                             ; ex_names   <- mapM lookupPatSynTyBndr ex_vis_vars
+                             ; term_names <- mapM lookupPatSynBndr term_vars
+                             ; let names = univ_names ++ ex_names ++ term_names
+                             ; return ( (pat', PrefixCon x names)
+                                      , mkFNs (map unLoc names)) } }
                InfixCon x var1 var2 ->
-                   do { checkDupRdrNames [var1, var2]
-                      ; name1 <- lookupPatSynBndr var1
-                      ; name2 <- lookupPatSynBndr var2
-                      -- ; checkPrecMatch -- TODO
-                      ; return ( (pat', InfixCon x name1 name2)
-                               , mkFNs (map unLoc [name1, name2])) }
+                   do { when has_vis_foralls $
+                          addErr (TcRnPatSynVisForAllNonPrefix name False)
+                      ; bindSigTyVarsFV scoped_tvs $
+                        rnPat PatSynCtx pat $ \pat' ->
+                          do { checkDupRdrNames [var1, var2]
+                             ; name1 <- if has_vis_foralls then newLocalBndrRn var1 else lookupPatSynBndr var1
+                             ; name2 <- if has_vis_foralls then newLocalBndrRn var2 else lookupPatSynBndr var2
+                             -- ; checkPrecMatch -- TODO
+                             ; return ( (pat', InfixCon x name1 name2)
+                                      , mkFNs (map unLoc [name1, name2])) } }
                RecCon x vars ->
-                   do { checkDupRdrNames (map (foLabel . recordPatSynField) vars)
-                      ; fls <- lookupConstructorFields $ noUserRdr name
-                      ; let fld_env = mkFsEnv [ (mkFastStringShortText (field_label $ flLabel fl), fl) | fl <- fls ]
-                      ; let rnRecordPatSynField
-                              (RecordPatSynField { recordPatSynField  = visible
-                                                 , recordPatSynPatVar = hidden })
-                              = do { let visible' = lookupField fld_env visible
-                                   ; hidden'  <- lookupPatSynBndr hidden
-                                   ; return $ RecordPatSynField { recordPatSynField  = visible'
-                                                                , recordPatSynPatVar = hidden' } }
-                      ; names <- mapM rnRecordPatSynField  vars
-                      ; return ( (pat', RecCon x names)
-                               , mkFNs (map (unLoc . recordPatSynPatVar) names)) }
+                   do { when has_vis_foralls $
+                          addErr (TcRnPatSynVisForAllNonPrefix name True)
+                      ; bindSigTyVarsFV scoped_tvs $
+                        rnPat PatSynCtx pat $ \pat' ->
+                          do { checkDupRdrNames (map (foLabel . recordPatSynField) vars)
+                             ; fls <- lookupConstructorFields $ noUserRdr name
+                             ; let fld_env = mkFsEnv [ (mkFastStringShortText (field_label $ flLabel fl), fl) | fl <- fls ]
+                             ; let rnRecordPatSynField
+                                     (RecordPatSynField { recordPatSynField  = visible
+                                                        , recordPatSynPatVar = hidden })
+                                     = do { let visible' = lookupField fld_env visible
+                                          ; hidden'  <- if has_vis_foralls
+                                                        then newLocalBndrRn hidden
+                                                        else lookupPatSynBndr hidden
+                                          ; return $ RecordPatSynField { recordPatSynField  = visible'
+                                                                       , recordPatSynPatVar = hidden' } }
+                             ; names <- mapM rnRecordPatSynField vars
+                             ; return ( (pat', RecCon x names)
+                                      , mkFNs (map (unLoc . recordPatSynPatVar) names)) } }
 
         ; (dir', fvs2) <- case dir of
             Unidirectional -> return (Unidirectional, emptyFNs)
@@ -1092,6 +1115,18 @@ rnPatSynBind sig_fn bind@(PSB { psb_id = L l name
   where
     -- See Note [Renaming pattern synonym variables]
     lookupPatSynBndr = wrapLocMA lookupLocalOccRn
+
+    -- Look up a visible existential parameter bound by the RHS pattern.
+    -- Accept either a term-namespace binding (from a required type pattern)
+    -- or a type-variable-namespace binding (from a pattern signature or @-app).
+    lookupPatSynTyBndr = wrapLocMA $ \rdr ->
+      do { mb_val <- lookupLocalOccRn_maybe rdr
+         ; case mb_val of
+             Just n  -> return n
+             Nothing -> do { mb_tv <- lookupLocalOccRn_maybe (setRdrNameSpace rdr tvName)
+                           ; case mb_tv of
+                               Just n  -> return n
+                               Nothing -> lookupLocalOccRn rdr } }
 
 
 {-

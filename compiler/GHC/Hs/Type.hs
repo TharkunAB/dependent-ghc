@@ -78,7 +78,7 @@ module GHC.Hs.Type (
         mkHsGadtForAlls, mkHsGadtContext,
         hsLTyVarLocName, hsExplicitLTyVarNames,
         splitLHsInstDeclTy, getLHsInstDeclHead, getLHsInstDeclClass_maybe,
-        splitLHsPatSynTy,
+        splitLHsPatSynTy, splitLHsPatSynSigTy, patSynSigVisCounts,
         splitLHsForAllTyInvis, splitLHsForAllTyInvis_KP, splitLHsQualTy,
         splitLHsSigmaTyInvis, splitLHsGadtTy,
         splitHsFunType, hsTyGetAppHead_maybe,
@@ -1327,6 +1327,79 @@ splitLHsPatSynTy ty = (univs, reqs, exis, provs, ty4)
     (univs, ty1) = split_sig_ty ty
     (reqs,  ty2) = splitLHsQualTy ty1
     (exis, provs, ty4) = splitLHsSigmaTyInvis ty2
+
+{- Note [Splitting pattern synonym signatures with visible foralls]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A pattern synonym signature has two quantifier groups: universals before the
+required context, and existentials before the provided context. Each group can
+mix invisible binders (`forall a.`) and visible binders (`forall a ->`).
+
+Because `HsOuterExplicit` stores only a leading invisible quantifier, visible
+universal binders appear inside `sig_body` as `HsForAllVis` telescopes.
+When `sig_bndrs` is `HsOuterExplicit` and no context separates two telescopes:
+- if a second quantifier or context follows, or any leading telescope is
+  visible, the leading telescopes belong to the universal group
+  (e.g. `forall a. forall b -> (a, b) -> U a b`);
+- otherwise all leading telescopes are invisible and remain existential,
+  preserving `pattern P :: forall d. forall c. c -> d -> T d`.
+-}
+
+-- | Decompose a pattern synonym signature into outer universal binders,
+-- inner universal telescopes, required context, existential telescopes,
+-- provided context, and body type.
+-- See Note [Splitting pattern synonym signatures with visible foralls].
+splitLHsPatSynSigTy ::
+     LHsSigType (GhcPass p)
+  -> ( HsOuterSigTyVarBndrs (GhcPass p)
+     , [HsForAllTelescope (GhcPass p)]
+     , Maybe (LHsContext (GhcPass p))
+     , [HsForAllTelescope (GhcPass p)]
+     , Maybe (LHsContext (GhcPass p))
+     , LHsType (GhcPass p) )
+splitLHsPatSynSigTy (L _ HsSig{ sig_bndrs = outer_bndrs, sig_body = body }) =
+  case outer_bndrs of
+    HsOuterImplicit{} ->
+      let (univ_teles, ty0)        = split_foralls body
+          (reqs, ty1)              = splitLHsQualTy ty0
+          (ex_teles, provs, body') = split_sigma ty1
+      in (outer_bndrs, univ_teles, reqs, ex_teles, provs, body')
+    HsOuterExplicit{} ->
+      case splitLHsQualTy body of
+        (Just req, ty1) ->
+          let (ex_teles, provs, body') = split_sigma ty1
+          in (outer_bndrs, [], Just req, ex_teles, provs, body')
+        (Nothing, ty0) ->
+          let (teles1, ty1)           = split_foralls ty0
+              (mb_ctxt1, ty2)         = splitLHsQualTy ty1
+              (teles2, mb_ctxt2, ty3) = split_sigma ty2
+          in if not (null teles2) || isJust mb_ctxt2 || any is_vis_tele teles1
+             then (outer_bndrs, teles1, mb_ctxt1, teles2, mb_ctxt2, ty3)
+             else (outer_bndrs, [], Nothing, teles1, mb_ctxt1, ty2)
+  where
+    split_foralls ty = case unLoc (ignoreParens ty) of
+      HsForAllTy { hst_tele = tele, hst_body = rest } ->
+        let (teles, body') = split_foralls rest
+        in (tele : teles, body')
+      _ -> ([], ty)
+
+    split_sigma ty =
+      let (teles, ty1)  = split_foralls ty
+          (ctxt, body') = splitLHsQualTy ty1
+      in (teles, ctxt, body')
+
+    is_vis_tele HsForAllVis{}   = True
+    is_vis_tele HsForAllInvis{} = False
+
+-- | Count visible universal and visible existential binders in a pattern
+-- synonym signature.
+patSynSigVisCounts :: LHsSigType (GhcPass p) -> (Int, Int)
+patSynSigVisCounts sig_ty =
+  let (_, univ_teles, _, ex_teles, _, _) = splitLHsPatSynSigTy sig_ty
+  in (count_vis univ_teles, count_vis ex_teles)
+  where
+    count_vis = sum . map tele_vis
+    tele_vis (HsForAllVis { hsf_vis_bndrs = bndrs }) = length bndrs
+    tele_vis HsForAllInvis{}                         = 0
 
 -- | Decompose a sigma type (of the form @forall <tvs>. context => body@)
 -- into its constituent parts.
