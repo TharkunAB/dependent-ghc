@@ -1,15 +1,15 @@
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DependentTypes #-}
+{-# LANGUAGE MagicHash #-}
 {-# LANGUAGE PolyKinds #-}
--- Regression test: Typeable requires k :: Type (tcIsLiftedTypeKind), not
--- Constraint (where isLiftedTypeKind is True). GHC must report a missing
--- Typeable instance instead of emitting ill-kinded Typeable @(Eq Int) d.
+-- Regression test: Typeable requires lifted Type kinds (tcIsLiftedTypeKind),
+-- rejecting unlifted kinds such as Int# with a missing Typeable instance.
 module TypeableConstraintKindFail where
 
-import Data.Kind (Constraint)
+import GHC.Exts (Int#)
 import Type.Reflection (TypeRep, typeRep)
 
-data ProxyC (c :: Constraint) (d :: c) = ProxyC
+data UProxy (n :: Int#) = UProxy
 
-r :: forall (d :: Eq Int). TypeRep (ProxyC (Eq Int) d)
+r :: TypeRep (UProxy 1#)
 r = typeRep

@@ -476,3 +476,4 @@ test('ConstrainedFamSuperclassFail', [grep_errmsg(r'(GHC-90647)', [1])], compile
 test('ConstrainedFamDerivingFail', [grep_errmsg(r'(GHC-39999)', [1])], compile_fail, [''])
 test('DataFamInstPromotedCoVarFail', [only_ways(['normal']), grep_errmsg(r'(GHC-83605)', [1])], compile_fail, [''])
 test('TypeableConstraintKindFail', [only_ways(['normal']), grep_errmsg(r'(GHC-39999)', [1])], compile_fail, [''])
+test('NegZeroIfacePprFail', [only_ways(['normal']), grep_errmsg(r'(Expected: Proxy \(-0\.0\))', [1])], compile_fail, [''])

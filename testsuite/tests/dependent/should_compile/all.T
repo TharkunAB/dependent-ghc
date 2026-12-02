@@ -490,3 +490,9 @@ test('SpecConstrUnliftedTermVarCo', [only_ways(['normal'])], compile, ['-O2 -dco
 test('StrictRetainedRecordCaseFallback', [only_ways(['normal'])], compile, ['-O2 -dcore-lint -Werror=incomplete-patterns'])
 test('UserConjunctionTyFamAmbiguity', [only_ways(['normal'])], compile, ['-O0 -dcore-lint'])
 test('SimplClonedRetainedAltUnfolding', [only_ways(['normal'])], compile, ['-O2 -dcore-lint -dstg-lint'])
+test('RetainedReqForallConWrapper', [only_ways(['normal'])], compile, ['-O2 -dcore-lint'])
+test('FloatInDepBinderAndScrut', [only_ways(['normal'])], compile, ['-O2 -dcore-lint -dstg-lint'])
+test('ArityLinearDepFunEta', [only_ways(['normal'])], compile, ['-O2 -dcore-lint -dstg-lint'])
+test('TidyDepFunMult',
+     [only_ways(['normal']), extra_files(['TidyDepFunMultProv.hs'])],
+     multimod_compile, ['TidyDepFunMult', '-v0 -O1 -dcore-lint'])
