@@ -7,7 +7,7 @@ module Main (main) where
 import Data.Type.Equality ((:~:) (Refl))
 import GHC.TerminationMode (L, P, TerminationMode (Logical, Programmatic))
 import SystemDEModeNamesProvider (Tagged (..), legacy, logical, programmatic)
-import Type.Reflection (SomeTypeRep (..), typeRep, typeRepKind)
+import Type.Reflection (SomeTypeRep (..), typeRep, typeRepKind, typeRepTyCon, tyConModule)
 
 logicalAlias :: L :~: Logical
 logicalAlias = Refl
@@ -25,6 +25,7 @@ modeReps :: Bool
 modeReps =
   typeRepKind (typeRep @Logical) == typeRep @TerminationMode
     && typeRepKind (typeRep @Programmatic) == typeRep @TerminationMode
+    && tyConModule (typeRepTyCon (typeRep @TerminationMode)) == "GHC.Internal.Types"
     && SomeTypeRep (typeRep @Logical) /= SomeTypeRep (typeRep @Programmatic)
 
 main :: IO ()

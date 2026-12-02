@@ -1,5 +1,4 @@
 {-# LANGUAGE Safe #-}
-{-# LANGUAGE TypeData #-}
 
 -- | Type-level termination modes. Use 'L' for the logical mode and 'P' for
 -- the programmatic mode.
@@ -9,8 +8,7 @@ module GHC.TerminationMode
   , P
   ) where
 
--- | The logical and programmatic termination modes.
-type data TerminationMode = Logical | Programmatic
+import GHC.Internal.Types (TerminationMode(..))
 
 -- | The logical mode.
 type L = Logical

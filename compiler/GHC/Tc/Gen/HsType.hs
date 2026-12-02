@@ -106,8 +106,7 @@ import Control.Monad.Trans.Class (lift)
 import GHC.Prelude hiding ( head, init, last, tail )
 
 import GHC.Hs
-import GHC.Rename.HsType (isInferredForEachBndr, splitForEachBndrModifiers,
-                          terminationModeModule)
+import GHC.Rename.HsType (isInferredForEachBndr, splitForEachBndrModifiers)
 import GHC.Rename.Utils
 import GHC.Tc.Errors.Types
 import GHC.Tc.Utils.Monad
@@ -179,7 +178,7 @@ import GHC.Core.Unify ( BindFlag(..), alwaysBindTv, tcMatchTy, tcMatchTyKis,
                         typeListsAreApart, typesAreApart )
 
 import GHC.Builtin( allNameStrings )
-import GHC.Builtin.Modules (gHC_INTERNAL_TYPENATS, mkGhcInternalModule)
+import GHC.Builtin.Modules (gHC_TYPES, gHC_INTERNAL_TYPENATS, mkGhcInternalModule)
 import GHC.Builtin.KnownKeys
 import GHC.Builtin.KnownOccs (fromIntegerClassOpOcc, fromStringClassOpOcc, typeRepIdOcc)
 import GHC.Builtin.Uniques (mkAlphaTyVarUnique)
@@ -3651,7 +3650,6 @@ tc_pi_modifiers :: PiModifierContext -> TcTyMode -> [LHsModifier GhcRn]
 tc_pi_modifiers context mode mods = do
   linear_types <- xoptM LangExt.LinearTypes
   dep_types <- xoptM LangExt.DependentTypes
-  mode_module <- terminationModeModule <$> getDynFlags
   let suggest_kind = case context of
         RetainedBinder -> Just multiplicityTyConName
         FunctionArrow
@@ -3661,15 +3659,15 @@ tc_pi_modifiers context mode mods = do
         | FunctionArrow <- context, tcEqType k matchabilityTy = Right ArrowMatchability
         | isMultiplicityTy k && linear_types = Right ArrowMultiplicity
         | isMultiplicityTy k = Left SuggestLinear
-        | dep_types, isTerminationModeTyCon mode_module "TerminationMode" k = Right ArrowTermination
+        | dep_types, isTerminationModeTyCon "TerminationMode" k = Right ArrowTermination
         | otherwise = Left DontSuggestLinear
-  (mult, ma, term_mode) <- foldM (addModifier mode_module suggest_kind classify)
+  (mult, ma, term_mode) <- foldM (addModifier suggest_kind classify)
                                (Nothing, Nothing, Nothing) mods
   forM_ term_mode $ \(L loc tm) -> setSrcSpanA loc $
     when (tm == LogicalMode) $ failWithTc TcRnLogicalModifierUnavailable
   pure (mult, ma, unLoc <$> term_mode)
   where
-    addModifier mode_module suggest_kind classify (mult, ma, term_mode) modifier = do
+    addModifier suggest_kind classify (mult, ma, term_mode) modifier = do
       found <- tc_modifier_with mode modifier suggest_kind classify
       setSrcSpanA (getLoc modifier) $ case found of
         Nothing -> pure (mult, ma, term_mode)
@@ -3686,19 +3684,19 @@ tc_pi_modifiers context mode mods = do
               -- Type synonyms are transparent. A variable or a stuck type
               -- family has no statically determined mode here.
               let found_mode
-                    | isTerminationModeTyCon mode_module "Programmatic" ty = Just ProgrammaticMode
-                    | isTerminationModeTyCon mode_module "Logical" ty = Just LogicalMode
+                    | isTerminationModeTyCon "Programmatic" ty = Just ProgrammaticMode
+                    | isTerminationModeTyCon "Logical" ty = Just LogicalMode
                     | otherwise = Nothing
               case found_mode of
                 Just tm -> pure (mult, ma, Just (L (getLoc modifier) tm))
                 Nothing -> failWithTc (TcRnNonConcreteTerminationModifier ty)
 
 -- | Test the original identity of a termination-mode kind or index.
-isTerminationModeTyCon :: Module -> String -> Type -> Bool
-isTerminationModeTyCon mode_module occ ty
+isTerminationModeTyCon :: String -> Type -> Bool
+isTerminationModeTyCon occ ty
   | Just (tc, []) <- tcSplitTyConApp_maybe ty
   , let name = tyConName tc
-  = nameModule_maybe name == Just mode_module && nameOccName name == mkTcOcc occ
+  = nameModule_maybe name == Just gHC_TYPES && nameOccName name == mkTcOcc occ
   | otherwise = False
 
 {- Note [Arrow matchability modifiers]
@@ -3712,7 +3710,7 @@ A constructor field arrow must still be matchable.
 
 With DependentTypes, the same classification recognises one termination
 modifier on an arrow or retained binder. Check its kind and its concrete
-value against the names in base:GHC.TerminationMode.
+value against their defining names in ghc-internal:GHC.Internal.Types.
 
 With NoModifiers, keep checking the multiplicity against the expected
 kind. Older linear signatures can use %p without a separate kind for p.
