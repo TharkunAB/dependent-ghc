@@ -404,3 +404,6 @@ test('TopLevelConstantTypeMismatch',
      [only_ways(['normal']), extra_files(['TopLevelConstantTypeMismatchDef.hs'])],
      multimod_compile, ['TopLevelConstantTypeMismatch', '-v0'])
 test('NativeTypeCaseOpenMissingCatchAll', normal, compile, ['-Wincomplete-patterns'])
+test('SpecConstrRetainedJoinLint', [only_ways(['normal'])], compile, ['-O2 -dcore-lint'])
+test('LiberateCaseRetainedBinderLint', [only_ways(['normal'])], compile, ['-O2 -dcore-lint'])
+test('ForeachLinearArgDesugarLint', [only_ways(['normal'])], compile, ['-O2 -dcore-lint'])

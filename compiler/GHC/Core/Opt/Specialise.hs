@@ -31,7 +31,8 @@ import GHC.Core.Unify     ( tcMatchTy )
 import GHC.Core.Rules
 import GHC.Core.Subst (substTickish)
 import GHC.Core.TyCon (tyConClass_maybe)
-import GHC.Core.TyCo.Rep (Type(DepFunTy, DepDictTy, ForAllTy, FunTy), ft_res)
+import GHC.Core.Multiplicity ( scaledThing )
+import GHC.Core.TyCo.Rep (Type(DepFunTy, DepDictTy, ForAllTy, FunTy), ft_af, ft_arg, ft_mult, ft_res)
 import GHC.Core.Utils     ( exprIsTrivial, exprIsTopLevelBindable
                           , applyTypeToArgs, isVacuousRetainedBinder
                           , mkCast, exprType, exprIsHNF
@@ -3121,8 +3122,25 @@ mkCallUDs' env f args
 
   where
     _trace_doc = vcat [ppr f, ppr args, ppr ci_key]
-    (_, pis, _)        = splitPiTys (idType f)
-    constrained_tyvars = tyCoVarsOfTypes $ getTheta pis
+    pis                = split_spec_pis (idType f)
+    constrained_tyvars = tyCoVarsOfTypes $
+                         filter (not . anyFreeVarsOfType isId) (getTheta pis)
+
+    -- Peel value and type binders across DepFunTy and DepDictTy so class
+    -- dictionaries after a retained argument can still specialise. Treat
+    -- DepFunTy and DepDictTy as visible UnspecArg so SpecDict never fires on
+    -- a dependent dictionary.
+    split_spec_pis :: Type -> [PiTyBinder]
+    split_spec_pis ty = case coreFullView ty of
+      ForAllTy _ bndr res
+        -> Named bndr : split_spec_pis res
+      FunTy { ft_af = af, ft_mult = mult, ft_arg = arg, ft_res = res }
+        -> Anon (mkScaled mult arg) af : split_spec_pis res
+      DepFunTy _ b res
+        -> Anon (mkScaled (idMult b) (varType b)) FTF_T_T : split_spec_pis res
+      DepDictTy b res
+        -> Anon (mkScaled (idMult b) (varType b)) FTF_T_T : split_spec_pis res
+      _ -> []
 
     ci_key :: [SpecArg]
     ci_key = dropWhileEndLE (not . isSpecDict) $
@@ -3141,8 +3159,9 @@ mkCallUDs' env f args
     -- For "invisibleFunArg", which are the type-class dictionaries,
     -- we decide on a case by case basis if we want to specialise
     -- on this argument; if so, SpecDict, if not UnspecArg
-    mk_spec_arg arg (Anon _pred af)
+    mk_spec_arg arg (Anon pred af)
       | isInvisibleFunArg af
+      , not (anyFreeVarsOfType isId (scaledThing pred))
       , interestingDict env arg
               -- See Note [Interesting dictionary arguments]
       = SpecDict arg

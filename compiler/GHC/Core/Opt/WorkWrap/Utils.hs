@@ -1495,6 +1495,12 @@ findTypeShape fam_envs ty
        | Just (_ma, _, ty') <- splitForAllTyCoVar_maybe ty
        = go rec_tc ty'
 
+       | DepFunTy _ _ res <- coreFullView ty
+       = TsFun (go rec_tc res)
+
+       | DepDictTy _ res <- coreFullView ty
+       = TsFun (go rec_tc res)
+
        | otherwise
        = TsUnk
 

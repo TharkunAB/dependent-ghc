@@ -23,6 +23,7 @@ import GHC.Core.DataCon
 import GHC.Core.Utils
 import GHC.Core.TyCon
 import GHC.Core.Type
+import GHC.Core.TyCo.Rep ( Type(DepDictTy, DepFunTy, ForAllTy, FunTy), ft_res )
 import GHC.Core.FVs      ( rulesRhsFreeIds, bndrRuleAndUnfoldingVars, idRuleVars )
 import GHC.Core.Coercion ( Coercion, isCoVar )
 import GHC.Core.TyCo.FVs     ( coVarsOfCos )
@@ -1251,12 +1252,17 @@ addUnfoldingDemands env rhs_sd id rhs_dmd_ty
 -- | The result type after applying 'idArity' many arguments. Returns 'Nothing'
 -- when the type doesn't have exactly 'idArity' many arrows.
 resultType_maybe :: Id -> Maybe Type
-resultType_maybe id
-  | (_,pis,ret_ty) <- splitPiTys (idType id)
-  , count isAnonPiTyBinder pis == idArity id
-  = Just $! ret_ty
-  | otherwise
-  = Nothing
+resultType_maybe id = go 0 (idType id)
+  where
+    arity = idArity id
+    go :: Int -> Type -> Maybe Type
+    go !n ty = case coreFullView ty of
+      ForAllTy _ _ res     -> go n res
+      FunTy { ft_res = r } -> go (n + 1) r
+      DepFunTy _ _ r       -> go (n + 1) r
+      DepDictTy _ r        -> go (n + 1) r
+      _ | n == arity       -> Just $! ty
+        | otherwise        -> Nothing
 
 unboxedWhenSmall :: AnalEnv -> RecFlag -> Maybe Type -> SubDemand -> SubDemand
 -- See Note [Unboxed demand on function bodies returning small products]
