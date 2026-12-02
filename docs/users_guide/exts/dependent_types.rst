@@ -115,6 +115,9 @@ Dependent types
     parameter without ``@``, as in an ordinary call. The same spelling works
     on a retained argument with a unique scoped dictionary or a unique
     superclass projection. The result then depends on that dictionary.
+    For example, if the selected instance defines ``convert True = 7`` at
+    result type ``Int``, a call with that instance can refine the index to
+    ``(7 :: Int)``. This works through a superclass constraint as well.
 
 GHC disables :extension:`DependentTypes` by default. Enabling
 :extension:`DependentTypes` turns on :ghc-flag:`-fwrite-source-equations` by
