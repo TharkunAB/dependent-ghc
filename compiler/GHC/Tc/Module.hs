@@ -774,7 +774,10 @@ tcRnSrcDecls explicit_mod_hdr export_ies decls
                 [(fun, table) | fun <- installed
                               , not (idName fun `elemNameSet` early_closure_owners)
                               , not (idName fun `elemNameSet` all_table_owners)
-                              , SourceTableId _ table NominalSourceTable <- [idDetails fun]
+                              , Just table <- [case idDetails fun of
+                                                 SourceTableId _ tbl NominalSourceTable -> Just tbl
+                                                 CheckedClosureSourceTableId _ tbl _    -> Just tbl
+                                                 _                                      -> Nothing]
                               , tyConName table `elemNameSet` local_used_tables
                                 || idName fun `elemNameSet` dfun_method_targets
                                 || isNominalStructuralSource fun

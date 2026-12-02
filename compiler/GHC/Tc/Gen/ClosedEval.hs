@@ -41,8 +41,8 @@ import GHC.Tc.Gen.OpenTypeEval (readOpenDefinition, readOpenMethodWorker)
 import GHC.Tc.Gen.SourceTable
   ( captureSourceMethodProof, closedSourceProofArgs, coreRuleTrustedOrVerified
   , currentImportedId, desugarLocalDefsForRuleCheck, isImportedTableWithoutEquations
-  , sourceRuleOwners, unloadedSourceRuleHeads, unverifiedLocalRuleOwners
-  , visibleSourceMethodRules )
+  , sourceRuleOwners, unfoldingTemplateOrDFun, unloadedSourceRuleHeads
+  , unverifiedLocalRuleOwners, visibleSourceMethodRules )
 import GHC.Tc.Solver (simplifyTopNoDefaulting)
 import GHC.Tc.Types.Constraint (WantedConstraints)
 import GHC.Tc.Types.Evidence (EvBind, TcEvBinds(..))
@@ -1272,7 +1272,7 @@ closedCallReach rules local_defs call =
   where
     definition v
       | Just (_, rhs) <- lookupNameEnv local_defs (idName v) = Just rhs
-      | otherwise = Core.maybeUnfoldingTemplate (realIdUnfolding v)
+      | otherwise = unfoldingTemplateOrDFun (realIdUnfolding v)
 
 -- | Build the renderer before any nested operand executes.
 closedCallRenderer :: Name -> ClosedCodec -> TcM (Core.CoreExpr -> Core.CoreExpr)

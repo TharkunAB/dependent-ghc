@@ -23,6 +23,7 @@ module GHC.Tc.Gen.SourceTable
   , isNominalStructuralSource, isSimpleNominalTable, isLargeElimTable, isLargeElimResultKind
   , pruneDeadNonRecLets, hasPendingTypedSplice, hasExprHole, toKindMatchableArrows, rebuildSourceFamilyWith, tidySourceAxBranch
   , visibleSourceMethodRules, unloadedSourceRuleHeads, hasSourceMethodRule, hasSourceMethodRuleAt
+  , unfoldingTemplateOrDFun
   , sourceEquationDatatypes, publicCaseType, ordinaryImport
   , sourceBinarySelector, sourceMapSelector, lookupSourceUnaryMethod, lookupSourceBinaryMethod, lookupSourceContainerMethod
   , SourceMethodPlan(..), lookupSourceClassMethod, lookupSourceDFunTree
@@ -151,7 +152,7 @@ import GHC.Types.Name
   ( Name, OccName, SourceProofArg(..), SourceProofArgs, SourceProofRule, isExternalName, isFieldOcc, isVarOcc
   , mkInstTyCoOcc, nameIsLocalOrFrom, mkSourceFstOcc, mkSourceSndOcc, mkSourceTableOcc, mkTcOcc, mkTyVarOcc, mkVarOcc, nameModule, nameModule_maybe
   , nameOccName, nameSrcSpan, nameStableString, occNameString, setOccNameSpace, sourceTableTermOcc, stableNameCmp, tidyNameOcc, tvName )
-import GHC.Types.Name.Env (NameEnv, delFromNameEnv, elemNameEnv, extendNameEnv, extendNameEnv_C, isEmptyNameEnv, lookupNameEnv, mkNameEnv, nonDetNameEnvElts, plusNameEnv, plusNameEnv_C)
+import GHC.Types.Name.Env (NameEnv, delFromNameEnv, elemNameEnv, emptyNameEnv, extendNameEnv, extendNameEnv_C, isEmptyNameEnv, lookupNameEnv, mkNameEnv, nonDetNameEnvElts, plusNameEnv, plusNameEnv_C)
 import GHC.Types.Name.Reader (GlobalRdrElt, GlobalRdrEnv, gre_imp, isLocalGRE, is_decl, is_isboot, lookupGRE_Name)
 import GHC.Types.Name.Set
   ( NameSet, elemNameSet, emptyNameSet, extendNameSet, extendNameSetList, filterNameSet
@@ -168,7 +169,7 @@ import GHC.Types.Unique.Set (addOneToUniqSet, elementOfUniqSet, emptyUniqSet, mk
 import GHC.Types.Unique.Supply (UniqSupply)
 import GHC.Types.Var (CoVar, ForAllTyFlag(Invisible), Id, VarBndr(..), idDetails, isCoVar, isGlobalId, isId, mkTyVar, setIdDetails, varName)
 import GHC.Types.Var.Env (InScopeSet, VarEnv, emptyVarEnv, extendInScopeSet, extendVarEnv, extendVarEnvList, lookupVarEnv, mkInScopeSet, uniqAway)
-import GHC.Types.Var.Set (TyCoVarSet, delVarSet, elemVarSet, emptyVarSet, extendVarSet, intersectVarSet, isEmptyVarSet, mkVarSet)
+import GHC.Types.Var.Set (TyCoVarSet, VarSet, delVarSet, elemVarSet, emptyVarSet, extendVarSet, intersectVarSet, isEmptyVarSet, mkVarSet, unionVarSets)
 import GHC.Unit.External (eps_PIT, eps_PTE, eps_rule_base)
 import GHC.Unit.Home (homeUnitId)
 import GHC.Unit.Home.Graph (lookupHugByModule)
@@ -1113,13 +1114,20 @@ activeMapperRules env = filter (not . isNeverActive . ruleActivation) . getRules
 untrustedMapperRules :: UnitState -> RuleEnv -> Id -> [CoreRule]
 untrustedMapperRules units env = filter (not . trustedClosedRule units) . activeMapperRules env
 
+-- | Extract a Core template from an 'Unfolding', including a 'DFunUnfolding'
+-- whose dictionary arguments reference class method workers.
+unfoldingTemplateOrDFun :: Core.Unfolding -> Maybe Core.CoreExpr
+unfoldingTemplateOrDFun (Core.DFunUnfolding { Core.df_bndrs = bndrs, Core.df_con = con, Core.df_args = args }) =
+  Just (Core.mkLams bndrs (Core.mkConApp con args))
+unfoldingTemplateOrDFun uf = maybeUnfoldingTemplate uf
+
 -- | The global functions that a call of an owner can reach through the
 -- exposed unfoldings and the right-hand sides of the active rules, the owner
 -- included ('ruleReach').
 -- See Note [Rewrite rules and final-Core tables].
 finalCoreReach :: RuleEnv -> Id -> [Id]
 finalCoreReach env owner =
-    ruleReach env (maybeUnfoldingTemplate . realIdUnfolding) global [owner]
+    ruleReach env (unfoldingTemplateOrDFun . realIdUnfolding) global [owner]
   where
     global u = isId u && isExternalName (idName u) && isNothing (isDataConId_maybe u)
 
@@ -1538,7 +1546,7 @@ mkRuleDefinitionProvider local_defs = do
         , Just idx <- elemIndex v (classAllSelIds cls)
         , let tmpl = mkDictSelRhs cls idx
         , sameTemplateType (exprType tmpl) (idType v) -> remember cache_ref v tmpl
-        | Just tmpl <- maybeUnfoldingTemplate (realIdUnfolding v)
+        | Just tmpl <- unfoldingTemplateOrDFun (realIdUnfolding v)
         , sameTemplateType (exprType tmpl) (idType v) -> remember cache_ref v tmpl
         | otherwise -> do
             mb_st <- case sourceTableId_maybe v of
@@ -1572,6 +1580,101 @@ lookupRuleFn local_defs fn_name =
         Just (AnId v) -> pure (Just v)
         _             -> tcLookupIdMaybe fn_name
 
+-- | Reject trivially self-looping rewrite rules (for example @f x = f x@ or
+-- @f x = f (f x)@) while admitting rules that eliminate the head, strictly
+-- reduce occurrences of the head, or call the head on a strict subterm of a
+-- constructor-matched argument (for example @double (S n) = S (S (double n))@).
+isNonLoopingRule :: Core.CoreExpr -> Core.CoreExpr -> Bool
+isNonLoopingRule lhs rhs = case Core.collectArgs (stripTicksTopE isSourceBreakpoint lhs) of
+    (Core.Var fn, lhs_args) ->
+      let lhs_cnt = countId fn lhs
+          rhs_cnt = countId fn rhs
+          strict_subvars = ruleStrictSubvars lhs_args
+      in rhs_cnt == 0
+         || rhs_cnt < lhs_cnt
+         || (rhs_cnt == lhs_cnt
+             && not (isEmptyVarSet strict_subvars)
+             && allCallsStrictSubterm fn strict_subvars rhs)
+    _ -> False
+  where
+    countId :: Id -> Core.CoreExpr -> Int
+    countId fn = go
+      where
+        go (Core.Var v)        = if v == fn then 1 else 0
+        go (Core.App f a)      = go f + go a
+        go (Core.Lam b e)      = if b == fn then 0 else go e
+        go (Core.Let bind e)   = case bind of
+          Core.NonRec b r -> go r + (if b == fn then 0 else go e)
+          Core.Rec ps     -> if any ((== fn) . fst) ps then 0 else sum (map (go . snd) ps) + go e
+        go (Core.Case s b _ as) =
+          go s + if b == fn then 0 else sum [if fn `elem` bs then 0 else go r | Core.Alt _ bs r <- as]
+        go (Core.Cast e _)     = go e
+        go (Core.Tick _ e)     = go e
+        go _                   = 0
+
+-- | Pattern variables bound strictly inside a constructor-matched value
+-- argument on a rule LHS.
+ruleStrictSubvars :: [Core.CoreExpr] -> VarSet
+ruleStrictSubvars = unionVarSets . map arg_subvars
+  where
+    arg_subvars e = case Core.collectArgs (stripTicksTopE isSourceBreakpoint e) of
+      (Core.Var con, args) | isJust (isDataConId_maybe con) ->
+        exprsFreeVars [a | a <- args, not (Core.isTypeArg a)]
+      _ -> emptyVarSet
+
+-- | True when every call to @target@ in @expr@ passes at least one bare term
+-- variable from @strict_subvars@ as a value argument.
+allCallsStrictSubterm :: Id -> VarSet -> Core.CoreExpr -> Bool
+allCallsStrictSubterm target strict_subvars = go
+  where
+    is_strict_var e = case stripTicksTopE isSourceBreakpoint e of
+      Core.Var v -> v `elemVarSet` strict_subvars
+      _          -> False
+    go e@(Core.App _ _)
+      | (Core.Var hd, args) <- Core.collectArgs e
+      , hd == target
+      = any is_strict_var [a | a <- args, not (Core.isTypeArg a)]
+        && all go args
+    go (Core.Var v)        = v /= target
+    go (Core.App f a)      = go f && go a
+    go (Core.Lam b e)      = b == target || go e
+    go (Core.Let bind e)   = case bind of
+      Core.NonRec b r -> go r && (b == target || go e)
+      Core.Rec ps     -> any ((== target) . fst) ps || (all (go . snd) ps && go e)
+    go (Core.Case s b _ as) =
+      go s && (b == target || all (\(Core.Alt _ bs r) -> target `elem` bs || go r) as)
+    go (Core.Cast e _)     = go e
+    go (Core.Tick _ e)     = go e
+    go _                   = True
+
+-- | Non-constructor callees in a rule RHS that are not called strictly on a
+-- constructor-matched subterm of the LHS. Used to reject mutually cycling
+-- rewrite rules (for example @f x = g x@ together with @g x = f x@).
+ruleNonDecreasingTargets :: VarSet -> Core.CoreExpr -> Core.CoreExpr -> [Name]
+ruleNonDecreasingTargets rigid lhs rhs =
+    [ idName v
+    | v <- exprSomeFreeVarsList keep rhs
+    , isEmptyVarSet strict_subvars || not (allCallsStrictSubterm v strict_subvars rhs) ]
+  where
+    keep u = isId u && not (u `elemVarSet` rigid) && isNothing (isDataConId_maybe u)
+    strict_subvars = case Core.collectArgs (stripTicksTopE isSourceBreakpoint lhs) of
+      (_, lhs_args) -> ruleStrictSubvars lhs_args
+
+-- | Names participating in a cycle of non-decreasing active rewrite rules.
+nonDecreasingRuleCycleNodes :: [(Name, [Name])] -> NameSet
+nonDecreasingRuleCycleNodes edges =
+    mkNameSet
+      [ n
+      | CyclicSCC ns <- stronglyConnCompFromEdgedVerticesUniq
+          [ DigraphNode n n (nonDetEltsUniqSet dsts)
+          | (n, dsts) <- nonDetNameEnvElts grouped ]
+      , n <- ns ]
+  where
+    grouped = foldl' (\acc (src, dsts) ->
+                        extendNameEnv_C (\(_, a) (_, b) -> (src, unionNameSets [a, b]))
+                                        acc src (src, mkNameSet dsts))
+                     emptyNameEnv edges
+
 -- | Verify a single 'CoreRule' equationally under checked source definitions.
 -- See Note [Equational verification of user rewrite rules].
 verifyCoreRuleEquationalWith
@@ -1586,7 +1689,9 @@ verifyCoreRuleEquationalWith obtain local_defs Rule{ ru_fn = fn_name, ru_bndrs =
         Just fn_id
           | case idDetails fn_id of { WithheldBodyId -> False; _ -> True } -> do
               let lhs = Core.mkApps (Core.Var fn_id) args
-              if exprType lhs `eqType` exprType rhs && isLiftedTypeKind (typeKind (exprType lhs))
+              if exprType lhs `eqType` exprType rhs
+                 && isLiftedTypeKind (typeKind (exprType lhs))
+                 && isNonLoopingRule lhs rhs
                 then do
                   depth <- reductionDepth <$> getDynFlags
                   let limit = min depth (mkIntWithInf 1024)
@@ -1597,14 +1702,15 @@ verifyCoreRuleEquationalWith obtain local_defs Rule{ ru_fn = fn_name, ru_bndrs =
         _ -> pure False
 
 -- | Verify a single local 'LRuleDecl' equationally and return the non-constructor
--- identifiers referenced in its left-hand and right-hand sides.
+-- identifiers referenced in its left-hand and right-hand sides, together with
+-- non-decreasing rule-dependency edges for cycle detection.
 -- See Note [Equational verification of user rewrite rules].
-verifyLocalHsRuleEquational :: NameEnv (Id, Core.CoreExpr) -> LRuleDecl GhcTc -> TcM (Bool, [Id])
+verifyLocalHsRuleEquational :: NameEnv (Id, Core.CoreExpr) -> LRuleDecl GhcTc -> TcM (Bool, [Id], Maybe (Name, [Name]))
 verifyLocalHsRuleEquational _ (L _ HsRule{ rd_act = act })
-  | isNeverActive act = pure (True, [])
+  | isNeverActive act = pure (True, [], Nothing)
 verifyLocalHsRuleEquational local_defs rule
-  | hasPendingTypedSplice rule || hasExprHole rule = pure (False, [])
-  | otherwise = tryTcDiscardingErrs (pure (False, [])) $ do
+  | hasPendingTypedSplice rule || hasExprHole rule = pure (False, [], Nothing)
+  | otherwise = tryTcDiscardingErrs (pure (False, [], Nothing)) $ do
       (_, _, _, _, _, zonked_rules, _) <- withReadOnlyFinalZonk $ zonkTopDecls emptyBag [] [rule] [] [] []
       case zonked_rules of
         [L _ HsRule{ rd_bndrs = RuleBndrs{ rb_ext = bndrs }, rd_lhs = lhs_hs, rd_rhs = rhs_hs }]
@@ -1614,7 +1720,8 @@ verifyLocalHsRuleEquational local_defs rule
                 Just (lhs_core, rhs_core)
                   | not (errorsFound msgs)
                   , exprType lhs_core `eqType` exprType rhs_core
-                  , isLiftedTypeKind (typeKind (exprType lhs_core)) -> do
+                  , isLiftedTypeKind (typeKind (exprType lhs_core))
+                  , isNonLoopingRule lhs_core rhs_core -> do
                       obtain <- mkRuleDefinitionProvider local_defs
                       depth <- reductionDepth <$> getDynFlags
                       let limit = min depth (mkIntWithInf 1024)
@@ -1624,10 +1731,13 @@ verifyLocalHsRuleEquational local_defs rule
                                         , v <- exprSomeFreeVarsList isId e
                                         , not (v `elemVarSet` rigid)
                                         , isNothing (isDataConId_maybe v) ]
+                          mb_edge = case Core.collectArgs (stripTicksTopE isSourceBreakpoint lhs_core) of
+                            (Core.Var hd, _) -> Just (idName hd, ruleNonDecreasingTargets rigid lhs_core rhs_core)
+                            _                -> Nothing
                       ok <- openExprEqM limit obtain fresh rigid lhs_core rhs_core
-                      pure (ok, callees)
-                _ -> pure (False, [])
-        _ -> pure (False, [])
+                      pure (ok, callees, if ok then mb_edge else Nothing)
+                _ -> pure (False, [], Nothing)
+        _ -> pure (False, [], Nothing)
 
 -- | Check that every active rule reachable from @roots@ through checked
 -- definitions (including interface type-eval bodies and source-table Core
@@ -1647,7 +1757,16 @@ verifyRuleClosureWith obtain units visible unloaded local_defs unverified_local 
   | null roots = pure True
   | otherwise = do
       reached <- reachM emptyVarSet roots
-      allM check_id reached
+      ok_rules <- allM check_id reached
+      if not ok_rules
+        then pure False
+        else do
+          let edges =
+                [ (fn_name, ruleNonDecreasingTargets (mkVarSet (filter isId bndrs)) (Core.mkApps (Core.Var v) args) rhs)
+                | v <- reached
+                , r@Rule{ ru_fn = fn_name, ru_bndrs = bndrs, ru_args = args, ru_rhs = rhs } <- activeMapperRules visible v
+                , not (trustedClosedRule units r) ]
+          pure (isEmptyNameSet (nonDecreasingRuleCycleNodes edges))
   where
     keep u = isId u && isNothing (isDataConId_maybe u)
     reachM _ [] = pure []
@@ -1704,10 +1823,21 @@ unverifiedLocalRules :: UnitState -> RuleEnv -> NameSet -> NameEnv (Id, Core.Cor
 unverifiedLocalRules _ _ _ _ [] = pure []
 unverifiedLocalRules units visible unloaded local_defs rules = do
   checked <- forM rules $ \r -> do
-    (ok, callees) <- verifyLocalHsRuleEquational local_defs r
-    pure (r, ok, callees)
-  let go bad_owners = do
-        bad_next <- fmap catMaybes $ forM checked $ \(r, ok, callees) ->
+    (ok, callees, mb_edge) <- verifyLocalHsRuleEquational local_defs r
+    pure (r, ok, callees, mb_edge)
+  let local_edges = [ e | (_, True, _, Just e) <- checked ]
+      visible_edges =
+        [ (fn_name, ruleNonDecreasingTargets (mkVarSet (filter isId bndrs)) (Core.mkApps (Core.Var v) args) rhs)
+        | (_, True, callees, _) <- checked
+        , v <- callees
+        , r@Rule{ ru_fn = fn_name, ru_bndrs = bndrs, ru_args = args, ru_rhs = rhs } <- activeMapperRules visible v
+        , not (trustedClosedRule units r) ]
+      cyclic_heads = nonDecreasingRuleCycleNodes (local_edges ++ visible_edges)
+      checked' =
+        [ (r, ok && maybe True (\(h, _) -> not (h `elemNameSet` cyclic_heads)) mb_edge, callees)
+        | (r, ok, callees, mb_edge) <- checked ]
+      go bad_owners = do
+        bad_next <- fmap catMaybes $ forM checked' $ \(r, ok, callees) ->
           if not ok
             then pure (Just r)
             else do
@@ -1717,7 +1847,7 @@ unverifiedLocalRules units visible unloaded local_defs rules = do
         if bad_next_owners == bad_owners
           then pure bad_next
           else go bad_next_owners
-      init_bad = sourceRuleOwners [r | (r, ok, _) <- checked, not ok]
+      init_bad = sourceRuleOwners [r | (r, ok, _) <- checked', not ok]
   go init_bad
 
 -- | Return the owners of active local rules that fail equational verification.
@@ -1794,8 +1924,11 @@ finalCoreRuleConflictM units visible unloaded local_defs unverified_local owner 
 
 recordSourceMethodUse :: Id -> Id -> Id -> TcM ()
 recordSourceMethodUse dfun selector target = do
-    recordSourceUses (sourceMethodOps dfun selector target)
-    captureSourceMethodProof dfun selector target ([], [])
+    extra_helpers <- case idDetails target of
+      CheckedClosureSourceTableId _ _ hs -> catMaybes <$> traverse tcLookupIdMaybe hs
+      _ -> pure []
+    recordSourceUses (sourceMethodOps dfun selector target ++ [(h, Nothing) | h <- extra_helpers])
+    captureSourceMethodProof dfun selector target ([], extra_helpers)
 
 -- | Record active-RULE dependencies for subclass 'DFunId's and superclass
 -- selectors traversed when 'ClassAppMethod' reduces through a subclass
@@ -1818,12 +1951,16 @@ captureSourceMethodProof :: Id -> Id -> Id -> (SourceProofArgs, [Id]) -> TcM ()
 captureSourceMethodProof dfun selector target (checked, leaves) = do
     env <- getGblEnv
     let ops = sourceMethodOps dfun selector target
+        closure_hs = case idDetails target of
+          CheckedClosureSourceTableId _ _ hs -> hs
+          _ -> []
     updTcRef (tcg_source_check env) $ \s ->
       let state = scs_rule_uses s
       in case sourceProofSignature state of
            Just owner ->
              let new_deps = [(idName v, first, finalCoreMapperOwner v, if v == selector then checked else []) | (v, first) <- ops]
                             ++ [(idName v, Nothing, False, []) | v <- leaves]
+                            ++ [(h, Nothing, False, []) | h <- closure_hs]
                  !defs' = extendNameEnv_C (++) (sourceProofDefinitions state) owner new_deps
              in s { scs_rule_uses = state { sourceProofDefinitions = defs' } }
            Nothing -> s
@@ -7200,10 +7337,9 @@ certifyLocalInstanceMethods env0 pairs
   | otherwise = do
       strict <- xoptM LangExt.Strict
       dflags <- getDynFlags
-      mb_and_tc <- do
-        mb_and <- lookupBootModuleIdMaybe gHC_CLASSES (mkVarOcc "&&")
-        pure (mb_and >>= sourceTableId_maybe)
-      let prepare = safeSimpleOptExpr (initSimpleOpts dflags)
+      mb_and_id <- lookupBootModuleIdMaybe gHC_CLASSES (mkVarOcc "&&")
+      let mb_and_tc = mb_and_id >>= sourceTableId_maybe
+          prepare = safeSimpleOptExpr (initSimpleOpts dflags)
           local_rules = sourceRuleOwners (tcg_rules env0)
           owners = mkNameEnv [(idName v, (v, rhs)) | (v, rhs) <- pairs]
           installed_id env v = case lookupTypeEnv (tcg_type_env env) (idName v) of
@@ -7226,6 +7362,7 @@ certifyLocalInstanceMethods env0 pairs
                         , Just f_ds <- traverse (\case { Core.Var d -> Just d; _ -> Nothing }) f_dict_args
                         , f_ds == rhs_dicts
                         , Just (meth_id, raw_rhs) <- lookupNameEnv owners (idName worker)
+                        , not (idName meth_id `elemNameSet` local_rules)
                         , let expected_meth_ty =
                                 mkForAllTys
                                   (map (\v -> (unmatchableDataConTy, Bndr v (Invisible InferredSpec))) dfun_tvs)
@@ -7234,16 +7371,18 @@ certifyLocalInstanceMethods env0 pairs
                         , varType meth_id `eqType` expected_meth_ty -> do
                             rewritten <- rewriteCertifiedDictCalls env (prepare raw_rhs)
                             let clean_rhs = prepare rewritten
-                                helper_lookup v = sourceTableId_maybe (installed_id env v)
+                                helper_lookup v
+                                  | idName v `elemNameSet` local_rules = Nothing
+                                  | otherwise = sourceTableId_maybe (installed_id env v)
                                 spec = (defaultCoreSpec (const True))
                                   { ccs_helper = helper_lookup
                                   , ccs_allow_call_self = True
                                   , ccs_allow_top_apply = True
                                   , ccs_allow_zero_cases = True
                                   , ccs_check_kind_public = False }
+                                norm_rhs = rewriteSelfDictCalls dfun cls sel meth_id dfun_tvs pred_args clean_rhs
                             mb_struct <- if null dfun_theta
                               then do
-                                let norm_rhs = rewriteSelfDictCalls dfun cls sel meth_id dfun_tvs pred_args clean_rhs
                                 pure $
                                   (guard (null dfun_tvs && isJust (sourceBinarySelector sel)) *>
                                      compileStructuralCore (const True) meth_id norm_rhs) <|>
@@ -7257,7 +7396,7 @@ certifyLocalInstanceMethods env0 pairs
                             mb_cct <- case (mb_struct, dfun_tvs, dfun_theta, pred_args) of
                               (Just cct, _, _, _) -> pure (Just cct)
                               (Nothing, [], [], [inst_ty]) ->
-                                compileDerivedEqCoreM mb_and_tc eq_tables cls sel inst_ty dfun clean_rhs
+                                compileDerivedEqCoreM mb_and_id mb_and_tc eq_tables cls sel inst_ty dfun meth_id norm_rhs
                               _ -> pure Nothing
                             case mb_cct of
                               Nothing -> pure Nothing
@@ -7281,7 +7420,12 @@ certifyLocalInstanceMethods env0 pairs
                                         rhs_tc = mkLHsWrap wrap (noLocA (HsVar noExtField (noLocA sel)))
                                     pure (synth, Just (mkVarBind synth rhs_tc))
                                 table <- publishCompiledTable target_id cct
-                                let certified_id = setIdDetails target_id (SourceTableId (idName target_id) table NominalSourceTable)
+                                let target_details
+                                      | target_id /= meth_id && isExternalName (idName meth_id)
+                                      = CheckedClosureSourceTableId (idName target_id) table [idName meth_id]
+                                      | otherwise
+                                      = SourceTableId (idName target_id) table NominalSourceTable
+                                    certified_id = setIdDetails target_id target_details
                                 pure (Just (sel, certified_id, table, mb_bind))
                       _ -> pure Nothing
                   if null slot_res
@@ -7295,9 +7439,9 @@ certifyLocalInstanceMethods env0 pairs
                 let new_binds  = [ b | (_, _, _, _, _, ss) <- progressed, (_, _, _, Just b) <- ss ]
                     new_tables = [ (cid, tbl) | (_, _, _, _, _, ss) <- progressed, (_, cid, tbl, _) <- ss ]
                     new_dfuns  = [ (dfun, [(sel, cid) | (sel, cid, _, _) <- ss]) | (dfun, _, _, _, _, ss) <- progressed ]
-                    new_eqs    = [ (inst_ty, tbl)
+                    new_eqs    = [ (inst_ty, tbl, cid)
                                  | (_, cls, [], [], [inst_ty], ss) <- progressed, cls `hasKey` eqClassKey
-                                 , (sel, _, tbl, _) <- ss, nameOccName (idName sel) == eqClassOpOcc ]
+                                 , (sel, cid, tbl, _) <- ss, nameOccName (idName sel) == eqClassOpOcc ]
                     upd_dfun_ids = [ let cur = case lookupTypeEnv (tcg_type_env env) (idName dfun) of
                                            Just (AnId d) -> d
                                            _             -> dfun
@@ -7480,7 +7624,7 @@ certifyLocalInstanceMethods env0 pairs
             else pure (Just (cb_worker, cb_rhs))
       | otherwise = pure Nothing
 
-    compileDerivedEqCoreM mb_and_tc eq_tables cls sel inst_ty dfun rhs
+    compileDerivedEqCoreM mb_and_id mb_and_tc eq_tables cls sel inst_ty dfun meth_id rhs
       | cls `hasKey` eqClassKey
       , nameOccName (idName sel) == eqClassOpOcc
       , Just (tc, tc_args) <- splitTyConApp_maybe inst_ty
@@ -7491,7 +7635,7 @@ certifyLocalInstanceMethods env0 pairs
       , let all_ids = exprSomeFreeVarsList isId rhs
             has_tag_op = any (\v -> maybe False (\op -> op == DataToTagSmallOp || op == DataToTagLargeOp) (isPrimOpId_maybe v)) all_ids
             ext_ids = [ v | v <- all_ids, isExternalName (idName v), isNothing (isDataConWorkId_maybe v) ]
-            ok_ext v = v == dfun || v == sel || v `hasKey` patErrorIdKey
+            ok_ext v = v == dfun || v == meth_id || v == sel || v `hasKey` patErrorIdKey
                     || maybe False (\m -> moduleUnitId m == ghcInternalUnitId) (nameModule_maybe (idName v))
                     || isCertifiedFieldEqDFun v
       , lengthIs dcs 1 || has_tag_op
@@ -7500,13 +7644,35 @@ certifyLocalInstanceMethods env0 pairs
           pure (CompiledCoreTable [] [inst_ty, inst_ty] boolTy <$> sequence mb_rows <*> pure False)
       | otherwise = pure Nothing
       where
+        field_worker_set = mkVarSet (meth_id : [cid | (_, _, cid) <- eq_tables])
+
         isCertifiedFieldEqDFun v
           | DFunId{} <- idDetails v
           , Just (c, [fty]) <- getClassPredTys_maybe (varType v)
-          , c `hasKey` eqClassKey = any (eqType fty . fst) eq_tables
-          | otherwise = False
+          , c `hasKey` eqClassKey = any (\(t, _, _) -> eqType fty t) eq_tables
+          | otherwise = any (\(_, _, cid) -> cid == v) eq_tables
 
-        lookupEqTable fty = snd <$> find (eqType fty . fst) eq_tables
+        lookupEqEntry fty = find (\(t, _, _) -> eqType fty t) eq_tables
+
+        -- Symbolically verify each (dc1, dc2) equation against rhs via OpenWhnf
+        -- so hand-written non-structural Eq instances cannot fabricate equations.
+        eq_obtain unfold_and v _
+          | v `elemVarSet` field_worker_set || v == dfun || v == sel = pure Nothing
+          | not unfold_and, Just and_id <- mb_and_id, v == and_id    = pure Nothing
+          | maybe False (\m -> moduleUnitId m == ghcInternalUnitId) (nameModule_maybe (idName v))
+          = pure (unfoldingTemplateOrDFun (realIdUnfolding v))
+          | otherwise = pure Nothing
+
+        verify_eq_row tc_args dc1 dc2 xs ys expected_expr = do
+          let con1 = Core.mkApps (Core.Var (dataConWorkId dc1)) (map Core.Type tc_args ++ map Core.Var xs)
+              con2 = Core.mkApps (Core.Var (dataConWorkId dc2)) (map Core.Type tc_args ++ map Core.Var ys)
+              actual_expr = Core.mkApps rhs [con1, con2]
+              rigid = mkVarSet (xs ++ ys)
+              fresh ty = (\u -> mkSysLocal (fsLit "eqv") u manyDataConTy ty) <$> newUnique
+              limit = mkIntWithInf 128
+          ok1 <- openExprEqM limit (eq_obtain False) fresh rigid actual_expr expected_expr
+          if ok1 then pure True
+                 else openExprEqM limit (eq_obtain True) fresh rigid actual_expr expected_expr
 
         build_eq_row tc_args dc1 dc2
           | Just ftys1 <- openDataConFieldTypes dc1 tc_args
@@ -7514,22 +7680,31 @@ certifyLocalInstanceMethods env0 pairs
               xs <- mapM (mkSysLocalM (fsLit "eq_x") manyDataConTy) ftys1
               ys <- mapM (mkSysLocalM (fsLit "eq_y") manyDataConTy) ftys2
               let lhs = [PatCon dc1 tc_args (map PatVar xs), PatCon dc2 tc_args (map PatVar ys)]
-              if dc1 /= dc2
-                then pure (Just (CompiledCoreRow lhs (RhsCon falseDataCon [] [])))
-                else case zip3 ftys1 xs ys of
-                  [] -> pure (Just (CompiledCoreRow lhs (RhsCon trueDataCon [] [])))
-                  [(fty, x, y)] -> pure (CompiledCoreRow lhs <$> field_cmp fty x y)
-                  triples
-                    | Just and_tc <- mb_and_tc ->
-                        pure $ do
-                          c0 : cs <- traverse (\(fty, x, y) -> field_cmp fty x y) triples
-                          pure (CompiledCoreRow lhs (foldr (\a b -> RhsCall and_tc [] [a, b]) c0 cs))
-                    | otherwise -> pure Nothing
+                  mb_pair
+                    | dc1 /= dc2 = Just (RhsCon falseDataCon [] [], Core.Var (dataConWorkId falseDataCon))
+                    | otherwise = case zip3 ftys1 xs ys of
+                        [] -> Just (RhsCon trueDataCon [] [], Core.Var (dataConWorkId trueDataCon))
+                        [(fty, x, y)] -> field_cmp fty x y
+                        triples
+                          | Just and_id <- mb_and_id
+                          , Just and_tc <- mb_and_tc -> do
+                              (r0, e0) : rest <- traverse (\(fty, x, y) -> field_cmp fty x y) triples
+                              let r_all = foldr (\(a, _) b -> RhsCall and_tc [] [a, b]) r0 rest
+                                  e_all = foldr (\(_, a) b -> Core.mkApps (Core.Var and_id) [a, b]) e0 rest
+                              pure (r_all, e_all)
+                          | otherwise -> Nothing
+              case mb_pair of
+                Nothing -> pure Nothing
+                Just (row_rhs, expected_expr) -> do
+                  ok <- verify_eq_row tc_args dc1 dc2 xs ys expected_expr
+                  pure (if ok then Just (CompiledCoreRow lhs row_rhs) else Nothing)
           | otherwise = pure Nothing
 
         field_cmp fty x y
-          | fty `eqType` inst_ty = Just (RhsSelf [] [RhsVar x, RhsVar y])
-          | Just eq_tc <- lookupEqTable fty = Just (RhsCall eq_tc [] [RhsVar x, RhsVar y])
+          | fty `eqType` inst_ty =
+              Just (RhsSelf [] [RhsVar x, RhsVar y], Core.mkApps (Core.Var meth_id) [Core.Var x, Core.Var y])
+          | Just (_, eq_tc, cid) <- lookupEqEntry fty =
+              Just (RhsCall eq_tc [] [RhsVar x, RhsVar y], Core.mkApps (Core.Var cid) [Core.Var x, Core.Var y])
           | otherwise = Nothing
 
 compileBooleanGuardCase :: (TyCon -> Bool) -> (Id -> Maybe TyCon) -> Id -> Core.CoreExpr -> TcM (Maybe ((Id, TyCon), TyCon))
