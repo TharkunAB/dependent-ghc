@@ -84,3 +84,7 @@ grep -Fq 'Type-evaluation plugin accepted a rewrite' axiom.log
 expect_failure cycle.log -fforce-recomp -fno-code -ddump-tc-trace -freduction-depth=6 -fplugin-opt=EvalPlugin:cycle EvalPluginCase.hs
 test "$(grep -Fc 'Type-evaluation plugin accepted a rewrite' cycle.log)" -ge 2
 grep -Eq 'The type-evaluation plugin reduction budget is exhausted|Reduction stack overflow' cycle.log
+
+# The plugin still has a finite budget when the ordinary depth cap is off.
+expect_failure unlimited.log -fforce-recomp -fno-code -freduction-depth=0 -fplugin-opt=EvalPlugin:ordinary-depth-disabled EvalPluginCase.hs
+grep -Fq 'The type-evaluation plugin reduction budget is exhausted' unlimited.log

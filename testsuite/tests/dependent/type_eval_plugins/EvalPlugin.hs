@@ -52,8 +52,8 @@ step mode used ctx lhs
             (mkUnivCo (PluginProv "EvalPluginFamilies.ExternalIdentity") [] Nominal lhs arg) arg
       "same" -> limited 1 $ pure $ TypeEvalRewriteTo (mkNomReflCo lhs) lhs
       "kind" -> pure $ TypeEvalRewriteTo (mkNomReflCo lhs) boolTy
-      _ | mode `elem` ["axiom", "cycle", "role", "endpoint", "scope"] ->
-        limited (if mode == "cycle" then 8 else 1) $ do
+      _ | mode `elem` ["axiom", "cycle", "ordinary-depth-disabled", "role", "endpoint", "scope"] ->
+        limited axiomLimit $ do
           -- A variable quantified by the equation is local to that equation.
           let argument = if mode == "scope" then Nothing else Just arg
           (co, rhs) <- reverseAlias ctx origin argument
@@ -64,6 +64,11 @@ step mode used ctx lhs
       _ -> pure TypeEvalNoRewrite
 
     -- Bound the test's work independently of the compiler's fuel.
+    axiomLimit = case mode of
+      "cycle" -> 8
+      "ordinary-depth-disabled" -> 512
+      _ -> 1
+
     limited limit run = do
       previous <- atomicModifyIORef' used (\n -> (n + 1, n))
       if previous < limit then run else pure TypeEvalNoRewrite
