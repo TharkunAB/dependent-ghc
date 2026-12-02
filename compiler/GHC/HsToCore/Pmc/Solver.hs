@@ -58,6 +58,7 @@ import GHC.Types.Var.Set
 import GHC.Types.Unique.Supply
 
 import GHC.Tc.Utils.Monad   (getGblEnv)
+import GHC.Tc.Utils.TcType  (isTyFamFree)
 
 import GHC.Core
 import GHC.Core.Dependent   (hasExistentialExpr, hasNativeDependentExpr, hasNativeDependentExprRhs)
@@ -665,22 +666,22 @@ addTyCts :: Nabla -> Bag PredType -> MaybeT DsM Nabla
 addTyCts nabla0 new_ty_cs0
   | isEmptyBag new_ty_cs0 = pure nabla0
   | otherwise = do
-  (nabla@MkNabla{ nabla_ty_st = ty_st }, new_ty_cs) <- lift (prepareRetainedTyCts nabla0 new_ty_cs0)
-  ty_st' <- MaybeT (tyOracle ty_st new_ty_cs)
+  (nabla@MkNabla{ nabla_ty_st = ty_st, nabla_tm_st = tm_st }, new_ty_cs) <- lift (prepareRetainedTyCts nabla0 new_ty_cs0)
+  ty_st' <- MaybeT (tyOracle tm_st ty_st new_ty_cs)
   pure nabla{ nabla_ty_st = ty_st' }
 
 -- | Add some extra type constraints to the 'TyState'; return 'Nothing' if we
 -- find a contradiction (e.g. @Int ~ Bool@).
 --
 -- See Note [Pattern match warnings with insoluble Givens] in GHC.Tc.Solver.
-tyOracle :: TyState -> Bag PredType -> DsM (Maybe TyState)
-tyOracle ty_st@(TySt { ty_st_n = n, ty_st_inert = inert
-                     , ty_st_ret_equiv = old_equiv, ty_st_ret_n = ret_n
-                     , ty_st_ret_irreds = old_ret_irreds
-                     , ty_st_given_ret_ids = given_ret }) cts0
+tyOracle :: TmState -> TyState -> Bag PredType -> DsM (Maybe TyState)
+tyOracle tm_st ty_st@(TySt { ty_st_n = n, ty_st_inert = inert
+                           , ty_st_ret_equiv = old_equiv, ty_st_ret_n = ret_n
+                           , ty_st_ret_irreds = old_ret_irreds
+                           , ty_st_given_ret_ids = given_ret }) cts0
   | isEmptyBag cts0
   = pure (Just ty_st)
-  | any (definitelyApartPred ty_st) cts0
+  | any (definitelyApartPred tm_st ty_st) cts0
   = pure Nothing
   | otherwise
   = case filterBag (not . trivialOrInertPred inert) cts0 of
@@ -724,10 +725,12 @@ tyOracle ty_st@(TySt { ty_st_n = n, ty_st_inert = inert
                    } }
 
 -- | Detect obviously unsatisfiable nominal equalities without invoking TcS.
--- Resolves type variables through inert nominal Givens and retained Ids through
--- 'ty_st_ret_equiv' up to a small depth bound.
-definitelyApartPred :: TyState -> PredType -> Bool
-definitelyApartPred TySt { ty_st_inert = inert, ty_st_ret_equiv = mb_equiv } pred_ty
+-- Resolves type variables through inert nominal Givens, strips kind casts,
+-- checks retained Ids against both 'TmState' constructor facts and
+-- 'ty_st_ret_equiv', and compares generative nominal type constructors up to
+-- a small depth bound.
+definitelyApartPred :: TmState -> TyState -> PredType -> Bool
+definitelyApartPred tm_st TySt { ty_st_inert = inert, ty_st_ret_equiv = mb_equiv } pred_ty
   | Just (Nominal, lhs, rhs) <- getEqPredTys_maybe pred_ty
   = go (8 :: Int) lhs rhs
   | otherwise
@@ -735,24 +738,46 @@ definitelyApartPred TySt { ty_st_inert = inert, ty_st_ret_equiv = mb_equiv } pre
   where
     ieqs = inert_eqs (inert_cans inert)
 
-    peel ty = case coreFullView ty of
+    peel :: Int -> Type -> Type
+    peel 0  ty = coreFullView ty
+    peel !k ty = case coreFullView ty of
+      CastTy inner _ -> peel (k - 1) inner
       TyVarTy tv
         | Just eqs <- lookupDVarEnv ieqs tv
         , Just (EqCt { eq_rhs = rhs }) <- find (\ct -> eq_eq_rel ct == NomEq) eqs
-        -> coreFullView rhs
+        -> peel (k - 1) rhs
       ty' -> ty'
+
+    tm_apart_con :: Id -> Type -> Bool
+    tm_apart_con x other
+      | Just (tc, _) <- splitTyConApp_maybe other
+      , Just dc <- isPromotedDataCon_maybe tc
+      , not (isNewDataCon dc)
+      = let vi = lookupVarInfo tm_st x
+            neg_hit = vi_bot vi == IsNotBot
+                      && elemPmAltConSet (PmAltConLike (RealDataCon dc)) (vi_neg vi)
+            pos_hit = any (\p -> case paca_con p of
+                            PmAltConLike (RealDataCon dc') ->
+                              not (isNewDataCon dc')
+                              && dataConTyCon dc' == dataConTyCon dc
+                              && dc' /= dc
+                            _ -> False) (vi_pos vi)
+        in neg_hit || pos_hit
+      | otherwise = False
 
     go 0 _ _ = False
     go !d t1 t2 =
-      let a = peel t1
-          b = peel t2
+      let a = peel 8 t1
+          b = peel 8 t2
       in case (a, b) of
         (LitTy l1, LitTy l2) -> l1 /= l2
         (TermVarTy x, _)
+          | tm_apart_con x b -> True
           | Just (find_rep, terms, ret_ids) <- mb_equiv
           , x `elemVarSet` ret_ids
           -> any (\rhs -> go (d - 1) rhs b) (lookupWithDefaultVarEnv terms [] (find_rep x))
         (_, TermVarTy y)
+          | tm_apart_con y a -> True
           | Just (find_rep, terms, ret_ids) <- mb_equiv
           , y `elemVarSet` ret_ids
           -> any (\rhs -> go (d - 1) a rhs) (lookupWithDefaultVarEnv terms [] (find_rep y))
@@ -774,20 +799,26 @@ trivialOrInertPred :: InertSet -> PredType -> Bool
 trivialOrInertPred inert pred_ty
   | Just (role, lhs, rhs) <- getEqPredTys_maybe pred_ty
   = lhs `eqType` rhs
-    || (role == Nominal && known_nom_eq lhs rhs)
+    || (role == Nominal && (known_nom_eq lhs rhs || known_irred_nom lhs rhs))
     || known_irred
   | otherwise
   = known_irred
   where
     IC { inert_eqs = ieqs, inert_irreds = irreds } = inert_cans inert
     known_irred = any (\ir -> irredCtPred ir `eqType` pred_ty) irreds
-    known_nom_eq l r = case (l, r) of
-      (TyVarTy tv, _) -> has_inert_eq tv r
-      (_, TyVarTy tv) -> has_inert_eq tv l
-      _               -> False
-    has_inert_eq tv rhs = case lookupDVarEnv ieqs tv of
-      Just eqs -> any (\ct -> eq_eq_rel ct == NomEq && eq_rhs ct `eqType` rhs) eqs
-      Nothing  -> False
+    known_irred_nom l r = any (\ir -> case getEqPredTys_maybe (irredCtPred ir) of
+      Just (Nominal, il, irhs) -> (il `eqType` l && irhs `eqType` r)
+                               || (il `eqType` r && irhs `eqType` l)
+      _                        -> False) irreds
+    peel_eq :: Int -> Type -> Type
+    peel_eq 0  ty = ty
+    peel_eq !k ty = case ty of
+      TyVarTy tv
+        | Just eqs <- lookupDVarEnv ieqs tv
+        , Just (EqCt { eq_rhs = rhs }) <- find (\ct -> eq_eq_rel ct == NomEq) eqs
+        -> peel_eq (k - 1) rhs
+      _ -> ty
+    known_nom_eq l r = peel_eq 8 l `eqType` peel_eq 8 r
 
 -- | Allocates a fresh 'EvVar' name for 'PredTy's
 nameTyCt :: PredType -> DsM EvVar
@@ -1925,6 +1956,24 @@ varNeedsTesting old_ty_st MkNabla{nabla_ty_st = new_ty_st} vi
   , Just (_, _, ret_ids) <- ty_st_ret_equiv new_ty_st
   , anyFreeVarsOfType (`elemVarSet` ret_ids) (idType (vi_id vi))
   = pure True
+  -- When neither TyState carries canonical type/family equalities and the
+  -- variable type is a type-family-free algebraic application with no affected
+  -- runtime Ids, pmTopNormaliseType produces the same result in both states.
+  | let vi_ty = idType (vi_id vi)
+        no_can_eqs st =
+          let ic = inert_cans (ty_st_inert st)
+          in isEmptyDVarEnv (inert_eqs ic)
+             && foldFunEqs (\_ _ -> False) (inert_funeqs ic) True
+  , no_can_eqs old_ty_st
+  , no_can_eqs new_ty_st
+  , not (anyFreeVarsOfType isRuntimeId vi_ty)
+    || ty_st_ret_n old_ty_st == ty_st_ret_n new_ty_st
+  , Just (tc, args) <- splitTyConApp_maybe vi_ty
+  , isAlgTyCon tc
+  , not (isNewTyCon tc)
+  , not (isFamilyTyCon tc)
+  , all isTyFamFree args
+  = pure False
 varNeedsTesting old_ty_st MkNabla{nabla_ty_st=new_ty_st} vi = do
   -- These normalisations are relatively expensive, but still better than having
   -- to perform a full inhabitation test

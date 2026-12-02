@@ -422,6 +422,7 @@ mkDsEnvsFromTcGbl hsc_env msg_var tcg_env
              localAndImportedCompleteMatches tcg_comp_env eps
        ; tcm_plugins <- liftIO $ readIORef (tcg_plugins tcg_env)
        ; has_dep_imports <- liftIO $ readIORef (tcg_has_dep_imports tcg_env)
+       ; solver_gbl_var <- liftIO $ newIORef Nothing
 
        -- Pass the running 'TcM' plugins to the desugarer, so that the pattern-match
        -- checker can invoke the typechecker without having to re-initialise them.
@@ -435,6 +436,7 @@ mkDsEnvsFromTcGbl hsc_env msg_var tcg_env
                            (tcg_known_key_maps tcg_env) -- Re-use known-entity maps loaded by typechecker
                            ds_complete_matches
                            has_dep
+                           solver_gbl_var
        }
 
 -- | We have in hand the `CompleteMatches` for the module, but when
@@ -484,6 +486,7 @@ initDsWithModGuts hsc_env (ModGuts { mg_module = this_mod, mg_binds = binds
        ; msg_var          <- newIORef emptyMessages
        ; statics_var      <- newIORef nilOL
        ; known_key_maps_var <- newIORef Nothing
+       ; solver_gbl_var     <- newIORef Nothing
        ; eps <- liftIO $ hscEPS hsc_env
        ; let unit_env = hsc_unit_env hsc_env
              type_env = typeEnvFromEntities ids tycons patsyns fam_insts
@@ -499,7 +502,7 @@ initDsWithModGuts hsc_env (ModGuts { mg_module = this_mod, mg_binds = binds
                              fam_inst_env tcm_plugins ptc
                              msg_var cc_st_var statics_var
                              next_wrapper_num known_key_maps_var
-                             ds_complete_matches True
+                             ds_complete_matches True solver_gbl_var
        ; runDs hsc_env envs thing_inside
        }
 
@@ -522,45 +525,46 @@ initTcDsForSolver thing_inside
          --
          --  - ds_fam_inst_env tells it how to reduce type families,
          --  - ds_gbl_rdr_env  tells it which newtypes it can unwrap.
-       ; let DsGblEnv { ds_mod          = mod
-                      , ds_type_env     = type_env
-                      , ds_fam_inst_env = fam_inst_env
-                      , ds_gbl_rdr_env  = rdr_env
-                      , ds_tcm_plugins  = tcm_plugins
+       ; let DsGblEnv { ds_mod            = mod
+                      , ds_type_env       = type_env
+                      , ds_fam_inst_env   = fam_inst_env
+                      , ds_gbl_rdr_env    = rdr_env
+                      , ds_tcm_plugins    = tcm_plugins
+                      , ds_solver_gbl_env = solver_gbl_ref
                       } = gbl
              DsLclEnv { dsl_loc = loc } = lcl
 
-       ; let
-           -- We specifically stored TcM plugins in the DsGblEnv so that we
-           -- can invoke the typechecker without having to re-initialise them.
-           running_tcm_plugins =
-             TcMPluginsRunning $
-               RunningTcMPlugins
-                 tcm_plugins
-                 emptyTcMPluginsPostTc
-                 emptyTcMPluginsShutdown
+       ; mb_cached <- liftIO $ readIORef solver_gbl_ref
+       ; tc_gbl <- case mb_cached of
+           Just cached -> pure cached
+           Nothing -> liftIO $ do
+             -- We specifically stored TcM plugins in the DsGblEnv so that we
+             -- can invoke the typechecker without having to re-initialise them.
+             let running_tcm_plugins =
+                   TcMPluginsRunning $
+                     RunningTcMPlugins
+                       tcm_plugins
+                       emptyTcMPluginsPostTc
+                       emptyTcMPluginsShutdown
+             tcm_plugins_ref <- newIORef running_tcm_plugins
+             tc_gbl0 <- initTcGblEnv hsc_env HsSrcFile False mod loc
+             -- See Note [Source uses in discarded solver runs] in GHC.Tc.Gen.SourceTable.
+             modifyIORef' (tcg_source_check tc_gbl0) (\s -> s { scs_discarded = True })
+             let tc_gbl1 = tc_gbl0
+                   { tcg_fam_inst_env   = fam_inst_env
+                   , tcg_rdr_env        = rdr_env
+                   , tcg_type_env       = type_env
+                   , tcg_plugins        = tcm_plugins_ref
+                     -- Re-use known-entity maps
+                   , tcg_known_key_maps = ds_known_key_maps gbl
+                   }
+             writeIORef solver_gbl_ref (Just tc_gbl1)
+             pure tc_gbl1
 
-       ; tcm_plugins_ref <- liftIO $ newIORef running_tcm_plugins
-       ; (msgs, mb_ret) <- liftIO $ initTc UseRunningTcMPlugins hsc_env HsSrcFile False mod loc $
-         updGblEnv (\tc_gbl -> tc_gbl { tcg_fam_inst_env = fam_inst_env
-                                      , tcg_rdr_env      = rdr_env
-                                      , tcg_type_env     = type_env
-                                      , tcg_plugins      = tcm_plugins_ref
-                                        -- Re-use known-entity maps
-                                      , tcg_known_key_maps = ds_known_key_maps gbl }) $
-         discardSourceUses thing_inside
+       ; (msgs, mb_ret) <- liftIO $ initTcWithGbl hsc_env tc_gbl loc thing_inside
        ; case mb_ret of
            Just ret -> pure ret
            Nothing  -> panicMessage "initTcDsForSolver" (getErrorMessages msgs) }
-
--- | The 'TcGblEnv' of 'initTcDsForSolver' is dropped after the run, so the
--- solver need not record source uses in it.
--- See Note [Source uses in discarded solver runs] in GHC.Tc.Gen.SourceTable.
-discardSourceUses :: TcM a -> TcM a
-discardSourceUses thing_inside
-  = do { env <- getGblEnv
-       ; updTcRef (tcg_source_check env) (\s -> s { scs_discarded = True })
-       ; thing_inside }
 
 mkDsEnvs :: UnitEnv -> Module -> GlobalRdrEnv -> TypeEnv -> FamInstEnv
          -> TcMPluginsRun
@@ -571,10 +575,11 @@ mkDsEnvs :: UnitEnv -> Module -> GlobalRdrEnv -> TypeEnv -> FamInstEnv
          -> IORef (Maybe KnownKeyNameMaps)
          -> DsCompleteMatches
          -> Bool
+         -> IORef (Maybe TcGblEnv)
          -> (DsGblEnv, DsLclEnv)
 mkDsEnvs unit_env mod rdr_env type_env fam_inst_env tcm_plugins ptc msg_var
          cc_st_var statics_var next_wrapper_num known_key_maps_var
-         complete_matches has_dep_constructs
+         complete_matches has_dep_constructs solver_gbl_var
   = let if_genv = IfGblEnv { if_doc             = text "mkDsEnvs"
                            , if_rec_types       = KnotVars [mod] knot_var_fun
                            , if_has_dep_imports = Nothing }
@@ -607,6 +612,7 @@ mkDsEnvs unit_env mod rdr_env type_env fam_inst_env tcm_plugins ptc msg_var
                            , ds_next_wrapper_num = next_wrapper_num
                            , ds_known_key_maps = known_key_maps_var
                            , ds_has_dep_constructs = has_dep_constructs
+                           , ds_solver_gbl_env = solver_gbl_var
                            }
         lcl_env = DsLclEnv { dsl_meta        = emptyNameEnv
                            , dsl_loc         = real_span

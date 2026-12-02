@@ -27,7 +27,7 @@ import GHC.Types.Name.Reader (GlobalRdrEnv)
 
 import GHC.Hs (LForeignDecl, HsExpr, GhcTc)
 
-import GHC.Tc.Types (TcRnIf, IfGblEnv, IfLclEnv, TcMPluginsRun)
+import GHC.Tc.Types (TcGblEnv, TcRnIf, IfGblEnv, IfLclEnv, TcMPluginsRun)
 
 import GHC.HsToCore.Pmc.Types (Nablas)
 import GHC.HsToCore.Errors.Types
@@ -100,6 +100,9 @@ data DsGblEnv
   , ds_has_dep_constructs :: !Bool
     -- ^ True when @-XDependentTypes@ is enabled or an imported interface
     -- carries dependent constructs, so PMC checks for native dependent Core.
+
+  , ds_solver_gbl_env :: IORef (Maybe TcGblEnv)
+    -- ^ Cached read-only 'TcGblEnv' reused across 'initTcDsForSolver' calls.
   }
 
 instance ContainsModule DsGblEnv where
