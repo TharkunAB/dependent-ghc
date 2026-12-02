@@ -9,8 +9,8 @@ module DependentPromotedLiteralsProvider
   , IsTwoPointFive
   , IsBigPos
   , Peano (..)
-  , addOneBig
-  , halfD
+  , addOneBig (..)
+  , halfD (..)
   , polyThree
   , polyIntegral
   , polyFractional

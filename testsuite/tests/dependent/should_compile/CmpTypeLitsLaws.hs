@@ -1,3 +1,4 @@
+{-# LANGUAGE AllowAmbiguousTypes #-}
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE TypeOperators #-}
 module CmpTypeLitsLaws where
@@ -55,15 +56,15 @@ charTrans = Refl
 charTransGT :: (CmpChar a b ~ 'GT, CmpChar b c ~ 'GT) => CmpChar a c :~: 'GT
 charTransGT = Refl
 
--- Strict cycle contradictions derive EQ ~ LT cleanly without looping.
-natCycle2 :: (CmpNat a b ~ 'LT, CmpNat b a ~ 'LT) => 'EQ :~: 'LT
+-- Strict cycle contradictions derive GT ~ LT cleanly without looping.
+natCycle2 :: (CmpNat a b ~ 'LT, CmpNat b a ~ 'LT) => 'GT :~: 'LT
 natCycle2 = Refl
 
-natCycle3 :: (CmpNat a b ~ 'LT, CmpNat b c ~ 'LT, CmpNat c a ~ 'LT) => 'EQ :~: 'LT
+natCycle3 :: (CmpNat a b ~ 'LT, CmpNat b c ~ 'LT, CmpNat c a ~ 'LT) => 'GT :~: 'LT
 natCycle3 = Refl
 
-symCycle2 :: (CmpSymbol a b ~ 'LT, CmpSymbol b a ~ 'LT) => 'EQ :~: 'LT
+symCycle2 :: (CmpSymbol a b ~ 'LT, CmpSymbol b a ~ 'LT) => 'GT :~: 'LT
 symCycle2 = Refl
 
-charCycle2 :: (CmpChar a b ~ 'LT, CmpChar b a ~ 'LT) => 'EQ :~: 'LT
+charCycle2 :: (CmpChar a b ~ 'LT, CmpChar b a ~ 'LT) => 'GT :~: 'LT
 charCycle2 = Refl

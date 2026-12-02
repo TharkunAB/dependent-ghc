@@ -8,11 +8,8 @@ type family IsZero (x :: Int#) :: Bool where
   IsZero 0# = True
   IsZero _ = False
 
-badKindWord :: IsZero 0## :~: True
-badKindWord = Refl
+badKindWord = Refl :: IsZero 0## :~: True
 
-badKindChar :: IsZero 'a'# :~: True
-badKindChar = Refl
+badKindChar = Refl :: IsZero 'a'# :~: True
 
-badValue :: IsZero 1# :~: True
-badValue = Refl
+badValue = Refl :: IsZero 1# :~: True
