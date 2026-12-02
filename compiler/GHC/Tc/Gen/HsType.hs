@@ -1432,7 +1432,7 @@ tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
     go allow mode (L loc (HsQualTy _ ctxt body))
       | allow_context
       = setSrcSpanA loc $
-        do { preds <- mapM (field_equality mode) (hsc_ctxt (unLoc ctxt))
+        do { preds <- mapM (field_predicate mode) (hsc_ctxt (unLoc ctxt))
            ; (binders, bangs, res_ty) <- go allow mode body
            ; return (binders, bangs, tcMkPhiTy preds res_ty) }
     go _ _ (L loc HsQualTy{})   = quantifier_after_field loc
@@ -1455,10 +1455,10 @@ tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
     final_result (ForAllTy _ _ body)          = final_result body
     final_result ty                           = ty
 
-    field_equality mode pred@(L loc _)
+    field_predicate mode pred@(L loc _)
       = do { pred_ty <- tc_lhs_pred mode pred
            ; case getClassPredTys_maybe pred_ty of
-               Just (cls, _) | cls `hasKey` eqTyConKey || cls `hasKey` heqTyConKey
+               Just (cls, _) | not (cls `hasKey` ipClassKey)
                  -> return pred_ty
                _ -> setSrcSpanA loc $ failWithTc $
                       TcRnRetainedQuantificationError (RetainedConContextPredicate pred_ty) }

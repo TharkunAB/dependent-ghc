@@ -6027,8 +6027,11 @@ tcConDecl new_or_data dd_info rep_tycon tc_bndrs _ tag_map
        ; co_names <- mapM (const (newSysName (mkVarOcc "co"))) tele_shape
        ; let tele = [ ConTeleBndr pos (tele_var co_name (tele_entries' !! i)) (fromMaybe Inferred mb_vis)
                     | (co_name, (pos, mb_vis), i) <- zip3 co_names tele_shape [0 :: Int ..] ]
-             tele_var _ (Left tv)        = tv
-             tele_var co_name (Right eq) = mkCoVar co_name (fieldEqPrimPred eq)
+             tele_var _ (Left tv) = tv
+             tele_var ev_name (Right pred_ty) = case getClassPredTys_maybe pred_ty of
+               Just (cls, _) | classTyCon cls == eqTyCon || classTyCon cls == heqTyCon
+                 -> mkCoVar ev_name (fieldEqPrimPred pred_ty)
+               _ -> mkLocalId ev_name ManyTy pred_ty
              -- Keep the field list spine independent of the knot-tied rejig.
              -- See Note [Source retained constructor declarations].
        ; fam_envs <- tcGetFamInstEnvs
@@ -7312,22 +7315,19 @@ checkValidDataCon dflags existential_ok tc con
                    valid_eq_spec = null eq_spec ||
                      validRetainedResultEqSpec univ_tvs retained_fields eq_spec
                    tele = dataConTeleBndrs con
-             -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
-             ; unless (null tele || (null theta && null ex_tvs)) $
-                 failWithTc $ TcRnRetainedQuantificationError RetainedConContextPrefix
              -- A type binder after a field is existential.
              ; let late_tvs = mkVarSet [tv | ConTeleBndr _ tv _ <- tele, isTyVar tv]
              ; unless (disjointVarSet late_tvs (tyCoVarsOfType (dataConOrigResTy con))
                        && disjointVarSet late_tvs (mkVarSet univ_tvs)) $
                  failWithTc $ TcRnRetainedQuantificationError RetainedConLateResultBinder
-             ; unless (null tele || validConTeleBndrs univ_tvs (dataConRepArgBinders con) tele) $
+             ; unless (null tele || validConTeleBndrs (univ_tvs ++ ex_tvs) (dataConRepArgBinders con) tele) $
                  failWithTc $ TcRnRetainedQuantificationError RetainedPackageDeclaration
              ; unless (isBoxedDataTyCon tc && isLiftedAlgTyCon tc
                        && isVanillaAlgTyCon tc && not (isTypeDataTyCon tc)
                        && all isTyVar ex_tvs
                        && validRetainedConTheta theta
                        && ((null theta && null ex_tvs)
-                           || (null eq_spec && user_tvs == univ_tvs ++ ex_tvs))
+                           || (null eq_spec && (user_tvs == univ_tvs ++ ex_tvs || not (null tele))))
                        && valid_eq_spec && checkDataConTyVars con
                        && sizeVarSet (mkVarSet user_tvs) == length user_tvs) $
                  failWithTc $ TcRnRetainedQuantificationError RetainedPackageDeclaration

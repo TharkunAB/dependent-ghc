@@ -5485,9 +5485,7 @@ data RetainedQuantificationError
   | RetainedInvisibleArgument Id
   | RetainedConQuantifierAfterField
   | RetainedConContextPredicate PredType
-    -- ^ A context after the fields contains a constraint other than an equality.
-  | RetainedConContextPrefix
-    -- ^ A context after the fields has a context or an existential before them.
+    -- ^ A context after the fields contains an unsupported constraint.
   | RetainedPromotedFieldContext
     -- ^ A promoted constructor with a context after its fields.
   | RetainedConLateResultBinder

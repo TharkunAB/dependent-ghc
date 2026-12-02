@@ -2655,13 +2655,13 @@ reifyTeleSuffix ma subst = go
         <$> go scope (n + 1) tele bs fs result
     go _ _ _ _ _ _ = panic "reifyTeleSuffix: misaligned telescope"
 
-    sort_of b | isCoVar (ctb_var b)               = 0 :: Int
+    sort_of b | not (isTyVar (ctb_var b))         = 0 :: Int
               | isVisibleForAllTyFlag (ctb_vis b) = 1
               | otherwise                         = 2
     same_sort b1 b2 = sort_of b1 == sort_of b2
 
     reify_group scope grp@(b : _) rest
-      | isCoVar (ctb_var b)
+      | not (isTyVar (ctb_var b))
       = do { ctxt <- mapM (reifyTypeInScope scope . substTy subst . varType . ctb_var) grp
            ; pure (TH.ForallT [] ctxt rest) }
       | isVisibleForAllTyFlag (ctb_vis b)

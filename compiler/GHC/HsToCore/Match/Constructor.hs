@@ -27,6 +27,7 @@ import GHC.Core.DataCon ( DataCon, dataConTyCon, dataConTag
                        , dataConHasLateEvidence, dataConSourceArity
                        , dataConSourceFieldTelescope
                        , dataConTeleBndrs, ConTeleBndr(..), interleaveAt
+                       , dataConExTyCoVars, dataConOtherTheta
                        , dataConUnivTyVars )
 import GHC.Core.Type ( coreFullView, isManyTy, isNativeIndexType
                      , piResultTy, mkTyVarTy )
@@ -362,12 +363,18 @@ matchOneConLike scrut vars ty (eqn1 :| eqns)   -- All eqns for a single construc
               putSrcSpanDsA (eqnPatLoc eqn1) $
                   case args1 of
                     PrefixCon _ pats ->
-                      let subst
-                            | dataConHasLateEvidence con = zipTvSubst (dataConUnivTyVars con) arg_tys
-                            | otherwise = zipTvSubst (dataConUnivTyVars con ++ ex_tvs)
-                                                     (arg_tys ++ mkTyVarTys tvs1)
+                      let (ex_tvs_pat, late_tvs_pat)
+                            | dataConHasLateEvidence con = splitAtList (dataConExTyCoVars con) tvs1
+                            | otherwise                  = (tvs1, [])
+                          subst
+                            | dataConHasLateEvidence con =
+                                zipTvSubst (dataConUnivTyVars con ++ dataConExTyCoVars con)
+                                           (arg_tys ++ mkTyVarTys ex_tvs_pat)
+                            | otherwise =
+                                zipTvSubst (dataConUnivTyVars con ++ ex_tvs)
+                                           (arg_tys ++ mkTyVarTys tvs1)
                           fields = substTy subst (dataConSourceFieldTelescope con)
-                      in Just <$> retained_fields tvs1 fields pats
+                      in Just <$> retained_fields late_tvs_pat fields pats
                     _ -> package_error
             _ -> return Nothing
         ; let inst_tys = assert (all tcIsTcTyVar ex_tvs) $
@@ -472,10 +479,17 @@ matchOneConLike scrut vars ty (eqn1 :| eqns)   -- All eqns for a single construc
                                 RealDataCon con
                                   | dataConHasLateEvidence con
                                   , let tele = dataConTeleBndrs con
+                                        (ex_tvs_pat, late_tvs_pat)
+                                          = splitAtList (dataConExTyCoVars con) tvs1
+                                        (prefix_dicts, rest_dicts)
+                                          = splitAtList (dataConOtherTheta con) dicts1
                                         (tele_dicts, eq_dicts)
-                                          = splitAt (count (isCoVar . ctb_var) tele) dicts1
-                                  -> interleaveAt (zip (map ctb_after tele) (tele_binders tele tvs1 tele_dicts))
-                                                  arg_vars ++ eq_dicts
+                                          = splitAt (count (not . isTyVar . ctb_var) tele) rest_dicts
+                                  -> ex_tvs_pat ++ prefix_dicts
+                                     ++ interleaveAt (zip (map ctb_after tele)
+                                                          (tele_binders tele late_tvs_pat tele_dicts))
+                                                     arg_vars
+                                     ++ eq_dicts
                                   | null tvs1, [proof] <- dicts1, isCoVar proof
                                   , isNativeIndexType (mkTyConApp (dataConTyCon con) arg_tys)
                                   -- See Note [Retained constructor field scope].

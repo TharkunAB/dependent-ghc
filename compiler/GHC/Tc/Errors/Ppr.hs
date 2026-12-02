@@ -3874,9 +3874,8 @@ pprRetainedQuantificationError reason = case reason of
          , text "Put the" <+> quotes (text "forall") <+> text "binders before the first field." ]
   RetainedConContextPredicate pred ->
     vcat [ text "In a constructor with a" <+> quotes (text "foreach") <+> text "field,"
-           <+> text "a context after the fields can contain only equality constraints."
-         , text "The constraint" <+> quotes (ppr pred) <+> text "is not an equality."
-         , text "Put it in a context before the first field." ]
+           <+> text "a context after the fields can contain only class and equality constraints."
+         , text "The constraint" <+> quotes (ppr pred) <+> text "is not supported here." ]
   RetainedConLateResultBinder ->
     vcat [ text "In a constructor with a" <+> quotes (text "foreach") <+> text "field,"
            <+> text "a type variable bound after a field cannot occur in the result type."
@@ -3884,12 +3883,6 @@ pprRetainedQuantificationError reason = case reason of
   RetainedPromotedFieldContext ->
     vcat [ text "A constructor with an equality context after its fields cannot be promoted."
          , text "A kind cannot contain constraints." ]
-  RetainedConContextPrefix ->
-    vcat [ text "In a constructor with a" <+> quotes (text "foreach") <+> text "field,"
-           <+> text "a context after the fields is not supported yet together with"
-           <+> text "a context or an existential type variable before the fields."
-         , text "Put all the equalities in the context after the fields,"
-           <+> text "and use only the datatype parameters." ]
   RetainedForEachImplicitVariable tv ->
     vcat [ text "Not in scope: type variable" <+> quotes (ppr tv) <> dot
          , text "A signature that starts with an invisible" <+> quotes (text "foreach")

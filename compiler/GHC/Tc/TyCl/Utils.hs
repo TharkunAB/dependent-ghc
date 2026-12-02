@@ -617,7 +617,7 @@ irDataCon datacon
              local_scope = extendVarSetList ex_var_set late_tvs
              result_scope = extendVarSetList local_scope [field | Just field <- field_binders]
          mapM_ (irType result_scope) (eqSpecPreds eq_spec)
-         mapM_ (irType result_scope) [varType v | ConTeleBndr _ v _ <- tele, isCoVar v]
+         mapM_ (irType result_scope) [varType v | ConTeleBndr _ v _ <- tele, not (isTyVar v)]
          mapM_ (markNominal result_scope . tyVarKind) late_tvs
          mapM_ (irType ex_var_set) theta
          if null field_binders

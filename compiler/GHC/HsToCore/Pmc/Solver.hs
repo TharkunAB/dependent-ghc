@@ -101,7 +101,7 @@ import Control.Monad.Trans.State.Strict
 import Data.Coerce
 import Data.Foldable (foldlM, toList)
 import Data.Monoid   (Any(..))
-import Data.List     (sortBy, find, partition)
+import Data.List     (sortBy, find)
 import qualified Data.List.NonEmpty as NE
 import Data.Ord      (comparing)
 
@@ -2030,9 +2030,16 @@ instCon fuel nabla@MkNabla{nabla_ty_st = ty_st} x con = {-# SCC "instCon" #-} Ma
                                      (inst_tys ++ mkTyVarTys ex_bndrs)
               gammas_rep = substTheta subst_rep (eqSpecPreds eq_spec ++ thetas)
           if dataConHasLateEvidence dc
-            then let (late_tvs, binders) = partition isTyVar fields
-                     (evidence, values) = partition isCoVar binders
-                 in pure (ex_bndrs ++ late_tvs, map varType evidence, values)
+            then let (prefix_dicts, rest_fields) = splitAt (length thetas) fields
+                     tele = dataConTeleBndrs dc
+                     slots = interleaveConTele tele
+                               (\b -> if isTyVar (ctb_var b) then 2 :: Int else 1)
+                               (replicate (dataConSourceArity dc) 0)
+                             ++ replicate (length eq_spec) 1
+                     late_tvs = [v | (2, v) <- zipEqual slots rest_fields]
+                     late_ev  = [varType v | (1, v) <- zipEqual slots rest_fields]
+                     values   = [v | (0, v) <- zipEqual slots rest_fields]
+                 in pure (ex_bndrs ++ late_tvs, map varType prefix_dicts ++ late_ev, values)
             else pure (ex_bndrs, gammas_rep, drop (length thetas) fields)
         _ -> (ex_tvs, gammas,) <$> mapM mkPmId field_tys'
       tracePm (hdr "(cts)") $ vcat
