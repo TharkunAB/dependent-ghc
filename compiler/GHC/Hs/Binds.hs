@@ -137,9 +137,18 @@ type instance XXHsBindsLR GhcPs pR = DataConCantHappen
 type instance XXHsBindsLR GhcRn pR = DataConCantHappen
 type instance XXHsBindsLR GhcTc pR = AbsBinds
 
+-- | Post-renaming metadata for a 'PatSynBind'.
+data PatSynBindExtRn = PatSynBindExtRn
+  { psb_fvs        :: !NameSet
+    -- ^ Post-renaming free variables. See Note [Bind free vars]
+  , psb_invis_args :: !NameSet
+    -- ^ LHS argument names written with an invisible @a binder.
+  }
+  deriving Data
+
 type instance XPSB         (GhcPass idL) GhcPs = AnnPSB
-type instance XPSB         (GhcPass idL) GhcRn = NameSet -- Post renaming, FVs. See Note [Bind free vars]
-type instance XPSB         (GhcPass idL) GhcTc = NameSet
+type instance XPSB         (GhcPass idL) GhcRn = PatSynBindExtRn
+type instance XPSB         (GhcPass idL) GhcTc = PatSynBindExtRn
 
 type instance XXPatSynBind (GhcPass idL) (GhcPass idR) = DataConCantHappen
 
@@ -624,7 +633,7 @@ instance Outputable ABExport where
 
 instance (OutputableBndrId l, OutputableBndrId r)
           => Outputable (PatSynBind (GhcPass l) (GhcPass r)) where
-  ppr (PSB{ psb_id = (L _ psyn), psb_args = details, psb_def = pat,
+  ppr (PSB{ psb_ext = ext, psb_id = (L _ psyn), psb_args = details, psb_def = pat,
             psb_dir = dir })
       = ppr_lhs <+> ppr_rhs
     where
@@ -640,10 +649,13 @@ instance (OutputableBndrId l, OutputableBndrId r)
                     GhcTc -> ppr v
           PrefixCon _ vs   -> hsep (pprPrefixOcc psyn : map ppr_v vs)
             where
+                ppr_arg :: Outputable a => Bool -> a -> SDoc
+                ppr_arg True  arg = char '@' <> ppr arg
+                ppr_arg False arg = ppr arg
                 ppr_v v = case ghcPass @r of
-                    GhcPs -> ppr v
-                    GhcRn -> ppr v
-                    GhcTc -> ppr v
+                    GhcPs -> ppr_arg (isTvOcc (occName (unLoc v))) v
+                    GhcRn -> ppr_arg (unLoc v `elemNameSet` psb_invis_args ext) v
+                    GhcTc -> ppr_arg (getName (unLoc v) `elemNameSet` psb_invis_args ext) v
           RecCon _ vs      -> pprPrefixOcc psyn
                             <> braces (sep (punctuate comma (map ppr_v vs)))
             where

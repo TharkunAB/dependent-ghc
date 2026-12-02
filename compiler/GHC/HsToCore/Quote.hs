@@ -86,6 +86,7 @@ import GHC.Types.InlinePragma
 import GHC.Types.SourceText
 import GHC.Types.Name hiding( varName, tcName )
 import GHC.Types.Name.Env
+import GHC.Types.Name.Set
 
 import GHC.TypeLits
 import Data.Kind (Constraint)
@@ -2372,7 +2373,8 @@ rep_bind (L loc (PatBind { pat_lhs = pat
         ; ans' <- wrapGenSyms ss ans
         ; return (locA loc, ans') }
 
-rep_bind (L loc (PatSynBind _ (PSB { psb_id   = syn
+rep_bind (L loc (PatSynBind _ (PSB { psb_ext  = ext
+                                   , psb_id   = syn
                                    , psb_args = args
                                    , psb_def  = pat
                                    , psb_dir  = dir })))
@@ -2380,7 +2382,7 @@ rep_bind (L loc (PatSynBind _ (PSB { psb_id   = syn
        ; dir'      <- repPatSynDir dir
        ; ss        <- mkGenArgSyms args
        ; patSynD'  <- addBinds ss (
-         do { args'  <- repPatSynArgs args
+         do { args'  <- repPatSynArgs (psb_invis_args ext) args
             ; pat'   <- repLP pat
             ; repPatSynD syn' args' dir' pat' })
        ; patSynD'' <- wrapGenArgSyms args ss patSynD'
@@ -2420,15 +2422,16 @@ repPatSynD :: Core TH.Name
 repPatSynD (MkC syn) (MkC args) (MkC dir) (MkC pat)
   = krep2 patSynDOcc [syn, args, dir, pat]
 
-repPatSynArgs :: HsPatSynDetails GhcRn -> MetaM (Core (M TH.PatSynArgs))
-repPatSynArgs (PrefixCon _ args)
-  = do { args' <- repList nameTyConOcc lookupLOcc args
+repPatSynArgs :: NameSet -> HsPatSynDetails GhcRn -> MetaM (Core (M TH.PatSynArgs))
+repPatSynArgs invis_args (PrefixCon _ args)
+  = do { let vis_args = filter (not . (`elemNameSet` invis_args) . unLoc) args
+       ; args' <- repList nameTyConOcc lookupLOcc vis_args
        ; repPrefixPatSynArgs args' }
-repPatSynArgs (InfixCon _ arg1 arg2)
+repPatSynArgs _ (InfixCon _ arg1 arg2)
   = do { arg1' <- lookupLOcc arg1
        ; arg2' <- lookupLOcc arg2
        ; repInfixPatSynArgs arg1' arg2' }
-repPatSynArgs (RecCon _ fields)
+repPatSynArgs _ (RecCon _ fields)
   = do { sels' <- repList nameTyConOcc (lookupOcc . unLoc . foLabel) sels
        ; repRecordPatSynArgs sels' }
   where sels = map recordPatSynField fields

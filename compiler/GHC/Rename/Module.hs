@@ -4169,9 +4169,9 @@ extendPatSynEnv dup_fields_ok has_sel val_decls local_fix_env thing = do {
       | otherwise
       = return names
 
-conDetailsVisArity :: HsPatSynDetails (GhcPass p) -> VisArity
+conDetailsVisArity :: HsPatSynDetails GhcPs -> VisArity
 conDetailsVisArity = \case
-  PrefixCon _ args -> length args
+  PrefixCon _ args -> length (filter (not . isTvOcc . rdrNameOcc . unLoc) args)
   RecCon _ flds -> length flds
   InfixCon _ _ _ -> 2
 

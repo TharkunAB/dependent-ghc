@@ -1806,13 +1806,21 @@ pattern_synonym_decl :: { LHsDecl GhcPs }
                    }}
 
 pattern_synonym_lhs :: { (LocatedN RdrName, HsPatSynDetails GhcPs) }
-        : con vars0 { ($1, PrefixCon noExtField $2) }
+        : con pat_syn_args0 { ($1, PrefixCon noExtField $2) }
         | varid conop varid { ($2, InfixCon noExtField $1 $3) }
         | con '{' cvars1 '}' { ($1, RecCon (epTok $2, epTok $4) $3) }
 
-vars0 :: { [LocatedN RdrName] }
+pat_syn_args0 :: { [LocatedN RdrName] }
         : {- empty -}                 { [] }
-        | varid vars0                 { $1 : $2 }
+        | pat_syn_arg pat_syn_args0   { $1 : $2 }
+
+pat_syn_arg :: { LocatedN RdrName }
+        : varid                       { $1 }
+        | '_'                         { sL1n $1 (mkUnqual varName (fsLit "_")) }
+        | '(' 'type' varid ')'        { sLLa $1 $> (unLoc $3) }
+        | '(' 'type' '_' ')'          { sLLa $1 $> (mkUnqual varName (fsLit "_")) }
+        | PREFIX_AT tyvarid           { sLLa $1 $> (unLoc $2) }
+        | PREFIX_AT '_'               { sLLa $1 $> (mkUnqual tvName (fsLit "_")) }
 
 cvars1 :: { [RecordPatSynField GhcPs] }
        : var                          { [RecordPatSynField (mkFieldOcc $1) $1] }

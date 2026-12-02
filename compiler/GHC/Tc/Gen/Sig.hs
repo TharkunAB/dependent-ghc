@@ -67,7 +67,7 @@ import GHC.Core.Unify ( matchBindTv, tcMatchRetainedTyX_BM )
 import GHC.Core.Type
 import GHC.Core.Multiplicity
 import GHC.Core.Predicate
-import GHC.Core.TyCo.Rep( Type(DepFunTy, ExistsTy, ForAllTy), mkNakedFunTy )
+import GHC.Core.TyCo.Rep( Type(DepFunTy, ExistsTy), mkNakedFunTy )
 import GHC.Core.TyCon( isTypeFamilyTyCon )
 
 import GHC.Types.Var
@@ -468,7 +468,7 @@ tcPatSynSig name sig_ty
        ; checkValidType ctxt $
          build_patsyn_type implicit_bndrs univ_bndrs req ex_bndrs prov body_ty
        ; checkPatSynExistsSpine name body_ty
-       ; checkPatSynInterleavedVisForAll name body_ty
+       ; checkPatSynInterleavedVisForAll name hs_body_ty body_ty
 
        -- Neither argument types nor the return type may be representation polymorphic.
        -- This is because, when creating a matcher:
@@ -520,16 +520,30 @@ tcPatSynSig name sig_ty
     mk_naked_phi_ty theta body = foldr (mkNakedFunTy unmatchableDataConTy invisArgTypeLike) body theta
 
 -- | Reject a visible forall after a term argument in a pattern synonym type.
+-- Inspect the surface body type so parenthesised higher-rank result types such
+-- as @Int -> (forall a -> a -> a)@ remain valid while invisible quantifiers or
+-- contexts after a term arrow (such as @Int -> forall a. forall b -> ...@) do
+-- not hide an interleaved visible forall.
 -- See Note [Visible forall in pattern synonyms] in GHC.Tc.TyCl.PatSyn.
-checkPatSynInterleavedVisForAll :: Name -> Type -> TcM ()
-checkPatSynInterleavedVisForAll name body_ty
-  | not (null arg_tys)
-  , ForAllTy _ (Bndr _ Required) _ <- coreFullView res_ty
+checkPatSynInterleavedVisForAll :: Name -> LHsType GhcRn -> Type -> TcM ()
+checkPatSynInterleavedVisForAll name hs_body_ty body_ty
+  | has_interleaved False hs_body_ty
   = failWithTc (TcRnPatSynInterleavedVisForAll name body_ty)
   | otherwise
   = return ()
   where
-    (_, arg_tys, res_ty) = tcSplitFunTys body_ty
+    has_interleaved :: Bool -> LHsType GhcRn -> Bool
+    has_interleaved seen_arrow (L _ ty) = case ty of
+      HsFunTy _ _ _ res -> has_interleaved True res
+      HsForAllTy { hst_tele = HsForAllVis{}, hst_body = res }
+        | seen_arrow -> True
+        | otherwise  -> has_interleaved False res
+      HsForAllTy { hst_tele = HsForAllInvis{}, hst_body = res } ->
+        has_interleaved seen_arrow res
+      HsQualTy { hst_body = res } ->
+        has_interleaved seen_arrow res
+      HsParTy{} -> False
+      _ -> False
 
 -- | Reject an existential result type in a pattern synonym type.
 -- See Note [Existential types in pattern synonym types].
