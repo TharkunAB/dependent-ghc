@@ -6,8 +6,7 @@ Dependent types
 .. extension:: DependentTypes
     :shortdesc: Enable the GHC Proposal #378 Dependent Haskell extension bundle.
 
-    :implies: :extension:`ExistentialTypes`, :extension:`ExtendedLet`,
-              :extension:`GADTs`, :extension:`DataKinds`,
+    :implies: :extension:`GADTs`, :extension:`DataKinds`,
               :extension:`PolyKinds`, :extension:`TypeOperators`,
               :extension:`RankNTypes`, :extension:`ScopedTypeVariables`,
               :extension:`TypeApplications`, :extension:`TypeAbstractions`,
@@ -21,38 +20,88 @@ Dependent types
     extensions. Enabling this extension also enables
     :ghc-flag:`-fwrite-source-equations` by default.
 
+.. _GHC Proposal #267: https://github.com/ghc-proposals/ghc-proposals/pull/267
 .. _GHC Proposal #378: https://github.com/ghc-proposals/ghc-proposals/blob/master/proposals/0378-dependent-type-design.rst
 .. _GHC Proposal #473: https://github.com/ghc-proposals/ghc-proposals/pull/473
 .. _GHC Proposal #523: https://github.com/ghc-proposals/ghc-proposals/pull/523
 
 .. extension:: ExistentialTypes
-    :shortdesc: Enable first-class existential quantification.
+    :shortdesc: Alias for :extension:`DependentTypes` enabling first-class existential quantification.
 
-    :implies: :extension:`RequiredTypeArguments`
+    :implies: :extension:`GADTs`, :extension:`DataKinds`,
+              :extension:`PolyKinds`, :extension:`TypeOperators`,
+              :extension:`RankNTypes`, :extension:`ScopedTypeVariables`,
+              :extension:`TypeApplications`, :extension:`TypeAbstractions`,
+              :extension:`StandaloneKindSignatures`, :extension:`EmptyCase`,
+              :extension:`Modifiers`, :extension:`RequiredTypeArguments`,
+              :extension:`ExplicitNamespaces`
     :since: 10.2
     :status: Experimental
 
     Enable first-class existential quantification (``exists``,
-    `GHC Proposal #473`_).
+    `GHC Proposal #473`_). In this compiler, :extension:`ExistentialTypes` is
+    an alias of :extension:`DependentTypes`: both names share one extension
+    state bit and enable the same companion-extension bundle and
+    :ghc-flag:`-fwrite-source-equations` default. Disabling
+    ``-XNoExistentialTypes`` also disables :extension:`DependentTypes`.
 
-    This extension follows the current text of draft proposal #473
+    This feature follows the current text of draft proposal #473
     (pull request head ``72de21d16a``). The proposal is not accepted.
     Its design, and thus this extension, can change.
 
 .. extension:: ExtendedLet
-    :shortdesc: Enable local let bindings in types and local type synonyms in terms.
+    :shortdesc: Alias for :extension:`DependentTypes` enabling local let bindings in types and local type synonyms in terms.
 
-    :implies: :extension:`RequiredTypeArguments`
+    :implies: :extension:`GADTs`, :extension:`DataKinds`,
+              :extension:`PolyKinds`, :extension:`TypeOperators`,
+              :extension:`RankNTypes`, :extension:`ScopedTypeVariables`,
+              :extension:`TypeApplications`, :extension:`TypeAbstractions`,
+              :extension:`StandaloneKindSignatures`, :extension:`EmptyCase`,
+              :extension:`Modifiers`, :extension:`RequiredTypeArguments`,
+              :extension:`ExplicitNamespaces`
     :since: 10.2
     :status: Experimental
 
     Enable local ``let ... in ...`` bindings in types and nonrecursive local
     ``type`` synonyms inside term-level ``let`` and ``where`` blocks
-    (`GHC Proposal #523`_).
+    (`GHC Proposal #523`_). In this compiler, :extension:`ExtendedLet` is an
+    alias of :extension:`DependentTypes`: both names share one extension state
+    bit and enable the same companion-extension bundle and
+    :ghc-flag:`-fwrite-source-equations` default. Disabling
+    ``-XNoExtendedLet`` also disables :extension:`DependentTypes`.
 
-    This extension follows the current text of draft proposal #523
+    This feature follows the current text of draft proposal #523
     (pull request head ``f7861dfa72``). The proposal is not accepted and its
     pull request is closed. Its design, and thus this extension, can change.
+
+.. extension:: ClassMethodHeaders
+    :shortdesc: Allow visible class variables in class method headers.
+
+    :implies: :extension:`RequiredTypeArguments`
+    :since: 10.2
+    :status: Experimental
+
+    Allow class method declarations to bind class parameters visibly on the
+    left of ``::`` (`GHC Proposal #267`_). Enabling
+    :extension:`ClassMethodHeaders` is independent of
+    :extension:`DependentTypes`::
+
+        {-# LANGUAGE ClassMethodHeaders #-}
+
+        class Bits b where
+          bitSize b :: Int
+
+        instance Bits Int where
+          bitSize Int = 64
+
+        width :: Int
+        width = bitSize Int
+
+    Instance equations and default methods accept constructor type patterns,
+    type-variable patterns, and wildcards (including named wildcards).
+    :extension:`DeriveAnyClass`, :extension:`GeneralizedNewtypeDeriving`, and
+    ``hs-boot`` files preserve method headers. Proposal #267 is not accepted
+    upstream, so this syntax can change.
 
 GHC disables :extension:`DependentTypes` by default. Enabling
 :extension:`DependentTypes` turns on :ghc-flag:`-fwrite-source-equations` by
@@ -405,8 +454,8 @@ shared-type binder groups, and dot or bar delimiters:
   form and the dot form::
 
       {-# LANGUAGE DependentTypes #-}
+      import Data.Tuple.Experimental (Tuple2)
       import GHC.Exists
-      import GHC.Tuple (Tuple2)
 
       showPacked :: (exists a | Tuple2 a (a -> String)) -> String
       showPacked (Pack @a (x, render)) = render (x :: a)
@@ -423,12 +472,12 @@ shared-type binder groups, and dot or bar delimiters:
   checks the expression against ``t``, and packs the dictionary with
   ``MkCPair``. This also works below an implicit existential, as in
   ``toVec :: List a -> exists n. KnownNat n /\ Vec n a``. A value that already
-  has a ``/\`` type passes through unchanged. GHC does not yet open an
-  inferred ``c /\ t`` and assume ``c``, as the draft proposal asks. Use
-  ``withEvidence``, ``discardEvidence`` or a match on ``MkCPair`` to use the
-  dictionary. Thus the draft's recursive equation
-  ``toVec (x : xs) = x :> toVec xs`` is rejected; write
-  ``toVec (x : xs) = withEvidence (toVec xs) (\v -> x :> v)``.
+  has a ``/\`` type passes through unchanged. GHC lazily opens an inferred
+  ``c /\ t`` and brings ``c`` into scope across applications, tuples, lists,
+  ``if`` conditions, ``case`` scrutinees and patterns, singleton non-recursive
+  ``let`` right-hand sides, function equations, and lambdas without forcing
+  unused parameters. Use ``withEvidence``, ``discardEvidence``, or a match on
+  ``MkCPair`` when explicit unpacking is needed.
 - A binding without a signature can infer a function type whose result is an
   implicit existential. For example, ``f xs = fromList xs`` infers
   ``f :: forall a. List a -> exists n. Vec n a`` when
@@ -447,11 +496,11 @@ shared-type binder groups, and dot or bar delimiters:
   (``pkg.first`` and ``pkg.second``) by substituting ``r`` into dependent field
   result types. As for a record field, the projection needs its function in
   scope: import ``first`` and ``second`` from ``GHC.Sigma`` to write
-  ``pkg.first`` and ``pkg.second``. ``r`` must be a retained index, such as a variable: a nested
-  projection ``b.inner.letters`` of a dependent field is not supported yet,
-  because ``b.inner`` is an ordinary selector call. Write
-  ``let i = b.inner in i.letters`` instead. Dependent record update checks
-  interrelated fields together.
+  ``pkg.first`` and ``pkg.second``. Nested projections such as
+  ``b.inner.letters`` work when GHC can resolve each selector and the
+  referenced selectors are in scope. You can also bind a named intermediate
+  receiver, as in ``let i = b.inner in i.letters``. Dependent record update
+  checks interrelated fields together.
 
 Limits of the draft proposals
 -----------------------------
@@ -461,12 +510,10 @@ text of the unaccepted draft proposals #473 (pull request head
 ``72de21d16a``) and #523 (pull request head ``f7861dfa72``). Their design can
 change. GHC does not yet implement these parts of draft #473:
 
-- Opening an inferred ``c /\ t`` and assuming ``c`` anywhere in the innermost
-  lambda or ``case`` (rule IGiven), and the draft's rule that rejects a
-  constraint that two such assumptions can solve. This needs assumptions that
-  become available after their scope starts, and a new kind of assumption in
-  the constraint solver. Use ``withEvidence``, ``discardEvidence`` or a match
-  on ``MkCPair``.
+- Full draft-#473 ``IGiven`` scoping for ``c /\ t`` everywhere in an enclosing
+  lambda or ``case``, and the draft's rule that rejects a constraint that two
+  such assumptions can solve. Use ``withEvidence``, ``discardEvidence``, or a
+  match on ``MkCPair`` when implicit opening does not apply.
 - ``Witness`` as a type-level function of an expression. This needs
   expressions in types. ``GHC.Exists.Witness`` is a different type: an erased
   witness token.
@@ -509,7 +556,9 @@ large elimination without a separate ``type family`` declaration::
     defaultVal Bot       = ()
     defaultVal (Arr _ b) = \_ -> defaultVal b
 
-Each equation right-hand side writes its result type with the ``type`` herald.
+Each equation right-hand side can write its result type with the ``type``
+herald to make the type interpretation explicit (plain type constructors such
+as ``Bool`` also work without ``type``).
 GHC synthesizes a promoted closed type family for type-level calls such as
 ``valPred v``. Multi-argument functions (``Val -> Val -> Type``), polymorphic
 list eliminations (``forall a. [a] -> Type``), and functions mutually recursive
@@ -540,12 +589,15 @@ evaluation, and the result applies them. For example, with
 to the call ``f2 Zero Zero``.
 
 The export list of a function decides whether importers can reduce calls of
-it in types. When a module exports ``valPred``, importers reduce ``valPred``
-calls, also when the module exports ``Val`` without its constructors, or when
-an equation names a type that the module does not export. The same holds for
-functions that return values, such as a lookup over an indexed type. An
-equation that calls another local function in a type needs that function in
-the export list too.
+it in types (see *Exporting function bodies* below). When a module has no
+export list, or writes ``module LargeElim (Val, valPred (..)) where`` with an
+explicit body export ``valPred (..)``, importers reduce ``valPred`` calls,
+also when the module exports ``Val`` without its constructors, or when an
+equation names a type that the module does not export. A plain export item
+``valPred`` in an explicit export list withholds its equations. The same holds
+for functions that return values, such as a lookup over an indexed type.
+Checked equations can refer to private local functions, whereas a plain export
+item for a local callee withholds its equations.
 
 Nonrecursive local ``let`` and ``where`` bindings in the static subset unfold
 their definitions in dependent types while keeping lazy runtime sharing. This
@@ -591,8 +643,11 @@ explicit ``FromNatural`` instance from ``GHC.TypeNats.Experimental`` in
 At the expected kind ``Int``, a numeral in a type is the promoted ``'I# n#``,
 and a negative numeral is allowed (with :extension:`NegativeLiterals`). A
 retained argument at an ``Int`` domain can be a numeral, also a negated one,
-and its index is the same type. Equal numerals give equal indices, and
-different numerals are apart. GHC Proposal #378 (section 4.9) needs this::
+and its index is the same type. Bounded ``Int`` and ``Word`` literals convert
+to the target platform's word width (wrapping modulo ``2^width``), so distinct
+source numerals that wrap to the same target value denote the same promoted
+index, while distinct target values are apart. GHC Proposal #378 (section 4.9)
+needs this::
 
     data X (a :: Int) (b :: Int) = X
 
@@ -648,6 +703,16 @@ a call that fails or exceeds the evaluation limit, and to a call that is stuck
 on a rigid argument. For example, ``Proxy (loop Zero)`` is a valid type for a
 divergent ``loop``. But ``pm Zero :~: Int`` has no proof for a partial ``pm``
 with ``pm Zero = Int``, because the call ``pm Zero`` stays opaque.
+
+When GHC attempts to run a closed call during type checking, it needs an
+interpreter for the target. For a cross-compiler, configure a compatible
+external interpreter and its target libraries; this prerequisite also applies
+under :ghc-flag:`-fno-code`. Quotations, splices,
+:extension:`ExplicitLevelImports`, ``hs-boot`` files, and Backpack signatures
+disable closed execution. When closed execution is unavailable or fails, an
+ordinary call site falls back to an opaque head, so a subsequent type mismatch
+can report a failed equality rather than an interpreter diagnostic. Checked
+equations reduce in the type checker without this interpreter prerequisite.
 
 A closed call runs the code of the module that defines the function. So in
 ``ghc --make``, GHC builds byte code for the home modules that a module with
@@ -870,8 +935,8 @@ type lambdas::
     {-# LANGUAGE DependentTypes, TypeFamilies #-}
     module SurfaceGuide (PairUp, Payload, ByType, WithError, Result) where
     import Data.Kind (Type)
+    import Data.Tuple.Experimental (Tuple2)
     import GHC.Matchability (U)
-    import GHC.Tuple (Tuple2)
 
     type PairUp a = let b = Maybe a in Tuple2 b b
 
@@ -1107,7 +1172,7 @@ Under :extension:`DependentTypes`, two per-binding pragmas complement
     and checks pattern-match coverage privately without requiring
     :ghc-flag:`-Wincomplete-patterns`. The coverage check also covers record
     updates, and it does not use ``COMPLETE`` pragmas, because GHC does not
-    verify them. GHC classifies each binding into one of two categories:
+    verify them. GHC classifies each binding into one of three categories:
 
     - ``total``: for total arguments, the binding gives a total result. A
       function argument is total when it gives total results for total
@@ -1119,6 +1184,8 @@ Under :extension:`DependentTypes`, two per-binding pragmas complement
       through local helpers, must pass the size-change termination test of
       Lee, Jones and Ben-Amram (POPL 2001). A recursive call decreases when
       an argument is a strict part of a constructor pattern of the caller.
+    - ``total assuming TERMINATING (names)``: GHC verified totality assuming
+      the listed ``TERMINATING`` bindings (directly or transitively).
     - ``unknown (<reason>)``: GHC could not verify the binding. The reason
       names the first cause, such as ``missing cases: B``,
       ``calls ‘error’``, ``recursion does not decrease: ‘f’ -> ‘f’``, or
@@ -1169,12 +1236,12 @@ proof search on top of :extension:`DependentTypes`:
 Implied extensions, reserved keywords, and diagnostics
 ------------------------------------------------------
 
-:extension:`ExistentialTypes` and :extension:`ExtendedLet` imply
-:extension:`RequiredTypeArguments` and enable
-:ghc-flag:`-fwrite-source-equations` unless
-:ghc-flag:`-fno-write-source-equations` is given. :extension:`DependentTypes`
-implies :extension:`ExistentialTypes`, :extension:`ExtendedLet`,
-:extension:`GADTs` (which implies :extension:`GADTSyntax` and
+:extension:`ExistentialTypes` and :extension:`ExtendedLet` are aliases of
+:extension:`DependentTypes`: all three names share one extension state bit and
+activate the same companion-extension bundle and
+:ghc-flag:`-fwrite-source-equations` default (unless
+:ghc-flag:`-fno-write-source-equations` is given). Enabling any of the three
+implies :extension:`GADTs` (which implies :extension:`GADTSyntax` and
 :extension:`MonoLocalBinds`), :extension:`DataKinds`, :extension:`PolyKinds`,
 :extension:`TypeOperators`, :extension:`RankNTypes` (which implies
 :extension:`ExplicitForAll`), :extension:`ScopedTypeVariables`,
@@ -1182,10 +1249,12 @@ implies :extension:`ExistentialTypes`, :extension:`ExtendedLet`,
 :extension:`StandaloneKindSignatures` (which disables :extension:`CUSKs`),
 :extension:`EmptyCase`, :extension:`Modifiers`,
 :extension:`RequiredTypeArguments`, and :extension:`ExplicitNamespaces`. It
-does not imply :extension:`NoListTuplePuns`. A later ``No...`` flag or pragma
-overrides any implied extension. :extension:`DependentTypes` also
-permits unsaturated type-family and type-synonym applications at unmatchable
-arrow kinds without implying :extension:`TypeFamilies` or
+does not imply :extension:`NoListTuplePuns` or
+:extension:`ClassMethodHeaders`. A later ``No...`` flag or pragma overrides
+any implied extension; ``-XNoExistentialTypes`` and ``-XNoExtendedLet`` turn
+off the shared :extension:`DependentTypes` bit. :extension:`DependentTypes`
+also permits unsaturated type-family and type-synonym applications at
+unmatchable arrow kinds without implying :extension:`TypeFamilies` or
 :ghc-flag:`-fprint-explicit-matchabilities`.
 
 When these extensions are disabled, ``foreach``, ``exists``, and ``some``
@@ -1203,7 +1272,7 @@ function named ``exists`` keep working::
 
     {-# LANGUAGE DependentTypes #-}
     import Control.Applicative (some)
-    import GHC.Types (List)
+    import Data.List (List)
 
     digits :: Maybe (List Int)
     digits = some Nothing
