@@ -1517,17 +1517,14 @@ ppr_ty ctxt_prec (IfaceClassAppTy method insts dict arg)
                <+> ppr_ty appPrec dict <+> ppr_ty appPrec arg
 ppr_ty ctxt_prec (IfaceDepFunTy vis (mult, var, arg) res)
   = maybeParen ctxt_prec funPrec $
-    case vis of
-      DepFunVisible   -> sep [binder, arrow <+> body]
-      DepFunInvisible -> sep [binder <> dot, body]
+      pprDepFunTy vis binder_inner (ppr_ty_nested res)
   where
     mult_doc = case mult of
       IfaceTyConApp tc IA_Nil
         | tc `ifaceTyConHasKey` manyDataConKey -> empty
         | tc `ifaceTyConHasKey` oneDataConKey  -> text "%1"
       _ -> char '%' <> pprPrecIfaceType appPrec mult
-    binder = text "foreach" <+> parens (ppr var <+> mult_doc <+> dcolon <+> ppr_ty_nested arg)
-    body = ppr_ty_nested res
+    binder_inner = ppr var <+> mult_doc <+> dcolon <+> ppr_ty_nested arg
 ppr_ty ctxt_prec (IfaceTyConApp tc tys) = pprTyTcApp ctxt_prec tc tys
 ppr_ty ctxt_prec (IfaceTupleTy i p tys) = ppr_tuple ctxt_prec i p tys -- always fully saturated
 ppr_ty _         (IfaceLitTy n)         = pprIfaceTyLit n
@@ -2098,7 +2095,19 @@ ppr_sigma show_forall ctxt_prec iface_ty
           -- non-recursive (see #18458).
           -- Then it could handle both invisible and required binders, and
           -- splitIfaceReqForallTy wouldn't be necessary here.
-    in ppr_iface_forall_part show_forall invis_tvs theta $
+        -- An outermost invisible foreach disables implicit forall
+        -- quantification in Haskell source syntax (forall-or-nothing), so
+        -- print the enclosing `forall` explicitly when invisible erased
+        -- binders precede an invisible `foreach`.
+        show_forall'
+          | ShowForAllWhen <- show_forall
+          , not (null invis_tvs)
+          , IfaceDepFunTy vis _ _ <- tau'
+          , isInvisibleDepFunFlag vis
+          = ShowForAllMust
+          | otherwise
+          = show_forall
+    in ppr_iface_forall_part show_forall' invis_tvs theta $
        sep [pprIfaceForAllWithMatchability req_tvs, ppr_ty_nested tau']
 
 pprUserIfaceForAll :: [IfaceForAllBndr] -> SDoc
