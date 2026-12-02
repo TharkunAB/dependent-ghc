@@ -7466,21 +7466,32 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
       let (binders, body) = tcSplitForAllInvisTyVars sigma
       inferred_tys <- if null binders
         then return []
-        else chooseRetainedSourceTypes unsupported owner sigma (map snd binders)
-               (declared_operands expected body args)
+        else do
+          (dep_tvs, ops) <- declared_operands expected body args
+          chooseRetainedSourceTypesWithDep unsupported owner sigma (map snd binders) dep_tvs ops
       let all_tys = written_tys ++ inferred_tys
           head_tc = mkSourceHeadTc (getLoc orig_fun) orig_fun owner all_tys
       return (Core.mkTyApps (Core.Var owner) all_tys, head_tc)
 
+    declared_operands :: Type -> Type -> [LHsExpr GhcRn]
+                      -> TcM ([TyVar], [(Type, TcM (Maybe Type))])
     declared_operands expected ty (arg : args)
       | Just (af, _, _, formal, result) <- splitFunTy_maybe ty
-      , isVisibleFunArg af
-      = (formal, tcRetainedConstructorArgTypeWith pure Nothing arg) : declared_operands expected result args
+      , isVisibleFunArg af = do
+          (dep_tvs, rest) <- declared_operands expected result args
+          pure (dep_tvs, (formal, tcRetainedConstructorArgTypeWith pure Nothing arg) : rest)
+      | DepFunTy DepFunVisible binder result <- coreFullView ty = do
+          tv_name <- newSysName (mkTyVarOccFS (occNameFS (nameOccName (getName binder))))
+          let dep_tv = mkTyVar tv_name (varType binder)
+              res'   = replaceTermVarInType binder (mkTyVarTy dep_tv) result
+          (dep_tvs, rest) <- declared_operands expected res' args
+          pure (dep_tv : dep_tvs, (varType binder, tcRetainedConstructorArgTypeWith pure Nothing arg) : rest)
     declared_operands expected result []
       | not (isFunTy result)
+      , case coreFullView result of { DepFunTy{} -> False; _ -> True }
       , isTyFamFree result
-      = [(result, known_expected expected)]
-    declared_operands _ _ _ = []
+      = pure ([], [(result, known_expected expected)])
+    declared_operands _ _ _ = pure ([], [])
 
     known_expected expected = do
       expected' <- liftZonkM (zonkTcType expected)
@@ -7623,10 +7634,19 @@ applyRetainedSourceType unsupported owner (tys, sigma) ty
 -- See Note [Erased arguments of certified source operands].
 chooseRetainedSourceTypes :: TcM [Type] -> Id -> Type -> [TyVar]
                           -> [(Type, TcM (Maybe Type))] -> TcM [Type]
-chooseRetainedSourceTypes unsupported owner sigma tvs operands
+chooseRetainedSourceTypes unsupported owner sigma tvs operands =
+  chooseRetainedSourceTypesWithDep unsupported owner sigma tvs [] operands
+
+-- | Like 'chooseRetainedSourceTypes', allowing synthetic template variables
+-- @dep_tvs@ substituted for @DepFunTy@ binders while solving only @tvs@.
+chooseRetainedSourceTypesWithDep :: TcM [Type] -> Id -> Type -> [TyVar] -> [TyVar]
+                                 -> [(Type, TcM (Maybe Type))] -> TcM [Type]
+chooseRetainedSourceTypesWithDep unsupported owner sigma tvs dep_tvs operands
   | isEmptyNameEnv (idConcreteTvs owner) = go Subst.emptySubst [] operands
   | otherwise = unsupported
   where
+    match_tvs = tvs ++ dep_tvs
+
     go subst matched rest
       | Just choices <- traverse (Subst.lookupTyVar subst) tvs
       = validate subst matched choices
@@ -7636,13 +7656,13 @@ chooseRetainedSourceTypes unsupported owner sigma tvs operands
           case actual of
             Nothing -> go subst matched later
             Just ty
-              | Just next <- matchRetainedAppType tvs subst formal ty
+              | Just next <- matchRetainedAppType match_tvs subst formal ty
               -> go next ((formal, ty) : matched) later
               | otherwise -> unsupported
       | otherwise = unsupported
 
     validate subst matched choices
-      | not (any (`elemVarSet` tyCoVarsOfTypes choices) tvs)
+      | not (any (`elemVarSet` tyCoVarsOfTypes choices) match_tvs)
       , and (zipWith (\tv ty -> eqType (Subst.substTy subst (tyVarKind tv)) (typeKind ty))
                      tvs choices)
       , all (\(formal, actual) -> eqType (Subst.substTy subst formal) actual) matched
