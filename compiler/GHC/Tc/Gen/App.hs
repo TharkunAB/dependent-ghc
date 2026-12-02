@@ -75,14 +75,14 @@ import GHC.Core.Multiplicity ( mkMultMul )
 import GHC.Core.Reduction ( Reduction(..), mkReduction )
 import GHC.Core.Utils ( applyTypeToArgs, exprType, isVacuousRetainedBinder )
 import GHC.Core.FVs ( exprFreeVars, exprFreeVarsList )
-import GHC.Core.InstEnv ( lookupUniqueInstEnv, instanceDFunId )
+import GHC.Core.InstEnv ( ClsInst(is_tys), classNameInstances, lookupUniqueInstEnv, instanceDFunId )
 import GHC.Core.Predicate ( classMethodInstTy, getClassPredTys_maybe, getEqPredTys_maybe )
 import GHC.Core.TyCon
 import GHC.Core.TyCo.Rep
 import GHC.Core.TyCo.FVs
 import GHC.Core.TyCo.Ppr
 import qualified GHC.Core.TyCo.Subst as Subst
-import GHC.Core.Unify ( tcMatchTy, tcMatchTyX_BM, tcMatchRetainedTyX_BM, tcUnifyTys, BindFlag(..), BindTvFun )
+import GHC.Core.Unify ( tcMatchTy, tcMatchTys, tcMatchTyX_BM, tcMatchRetainedTyX_BM, tcUnifyTys, BindFlag(..), BindTvFun )
 import GHC.Core.Type
 import GHC.Core.UsageEnv ( UsageEnv, popUE, singleUsageUE, zeroUE )
 import GHC.Core.Coercion
@@ -108,6 +108,7 @@ import GHC.Types.Var.Set ( VarSet, IdSet, elemVarSet, emptyVarSet, extendVarSet,
                          , emptyDVarSet, isEmptyDVarSet, elemDVarSet, unionDVarSet, dVarSetElems )
 import GHC.Types.Var.FV
 import GHC.Types.Name
+import GHC.Unit.Module ( moduleName, moduleNameString )
 import GHC.Unit.Types ( isInteractiveModule )
 import GHC.Types.Name.Env
 import GHC.Types.Name.Set ( NameSet, elemNameSet, emptyNameSet, extendNameSet, mkNameSet, unionNameSet )
@@ -9156,24 +9157,52 @@ tcResolveDependentDot record_use allow_plain_recsel recv dfo = do
   case candidates of
     [] -> pure Nothing
     _  -> do
-      mb_recv_tc <- peekDotReceiverTyCon recv
-      case mb_recv_tc of
+      mb_recv <- peekDotReceiverTyCon recv
+      case mb_recv of
         Nothing -> pure Nothing
-        Just recv_tc ->
+        Just (recv_tc, recv_ty) ->
           let matches = [ (gre, sel_id)
                         | (gre, sel_id, cand_tc) <- candidates
                         , cand_tc == recv_tc ]
           in case removeDupsOn (idName . snd) matches of
                ([(gre, sel_id)], _) -> do
-                 when record_use $ do
-                   addUsedGRE AllDeprecationWarnings gre
-                   keepAlive (idName sel_id)
-                 pure (Just (gre, sel_id))
+                 custom <- has_custom_hasfield_inst lbl_fs recv_ty
+                 if custom
+                   then pure Nothing
+                   else do
+                     when record_use $ do
+                       addUsedGRE AllDeprecationWarnings gre
+                       keepAlive (idName sel_id)
+                     pure (Just (gre, sel_id))
                _ -> pure Nothing
   where
     removeDupsOn :: Eq b => (a -> b) -> [a] -> ([a], ())
     removeDupsOn f = foldr (\x (acc, ()) ->
       if any (\y -> f x == f y) acc then (acc, ()) else (x : acc, ())) ([], ())
+
+    is_from_ghc_sigma :: Name -> Bool
+    is_from_ghc_sigma nm =
+      maybe False (\m -> moduleNameString (moduleName m) == "GHC.Sigma")
+                  (nameModule_maybe nm)
+
+    is_sigma_projection :: Id -> TyCon -> Bool
+    is_sigma_projection sel_id rec_tc =
+      is_from_ghc_sigma (idName sel_id)
+      && occNameFS (getOccName sel_id) `elem` [fsLit "first", fsLit "second"]
+      && is_from_ghc_sigma (tyConName rec_tc)
+      && occNameFS (getOccName rec_tc) == fsLit "Sigma"
+
+    has_custom_hasfield_inst :: FastString -> TcType -> TcM Bool
+    has_custom_hasfield_inst field_fs recv_ty = do
+      inst_envs <- tcGetInstEnvs
+      let has_field_nm = mkInternalName hasFieldClassKey (mkTcOcc "HasField") noSrcSpan
+          field_ty = mkStrLitTy field_fs
+          insts = classNameInstances inst_envs has_field_nm
+          matches_inst inst = case is_tys inst of
+            [_, inst_x, inst_r, _] ->
+              isJust (tcMatchTys [inst_x, inst_r] [field_ty, recv_ty])
+            _ -> False
+      pure (any matches_inst insts)
 
     classify_candidate :: Bool -> GlobalRdrElt -> TcM (Maybe (GlobalRdrElt, Id, TyCon))
     classify_candidate allow_plain gre = do
@@ -9187,7 +9216,8 @@ tcResolveDependentDot record_use allow_plain_recsel recv dfo = do
             then pure Nothing
             else case coreFullView rho of
               DepFunTy DepFunVisible bndr _
-                | Just (rec_tc, args) <- tcSplitTyConApp_maybe (varType bndr) -> do
+                | Just (rec_tc, args) <- tcSplitTyConApp_maybe (varType bndr)
+                , isRecordSelector sel_id || is_sigma_projection sel_id rec_tc -> do
                     fam_envs <- tcGetFamInstEnvs
                     let (r_tc, _, _) = tcLookupDataFamInst fam_envs rec_tc args
                     pure (Just (gre, sel_id, r_tc))
@@ -9195,6 +9225,7 @@ tcResolveDependentDot record_use allow_plain_recsel recv dfo = do
                 | isVisibleFunArg af
                 , isJust (sourceTableId_maybe sel_id)
                 , Just (rec_tc, args) <- tcSplitTyConApp_maybe arg_ty
+                , isRecordSelector sel_id || is_sigma_projection sel_id rec_tc
                 , allow_plain || is_dep_witness_projection sel_id rec_tc -> do
                     fam_envs <- tcGetFamInstEnvs
                     let (r_tc, _, _) = tcLookupDataFamInst fam_envs rec_tc args
@@ -9207,9 +9238,9 @@ tcResolveDependentDot record_use allow_plain_recsel recv dfo = do
       , cons@(_ : _) <- tyConDataCons parent_tc
       = all (not . null . dataConRepArgBinders) cons
       | otherwise
-      = occNameFS (getOccName rec_tc) == fsLit "Sigma"
+      = is_sigma_projection sel_id rec_tc
 
-    peekDotReceiverTyCon :: LHsExpr GhcRn -> TcM (Maybe TyCon)
+    peekDotReceiverTyCon :: LHsExpr GhcRn -> TcM (Maybe (TyCon, TcType))
     peekDotReceiverTyCon e = case unLoc (stripParensLHsExpr e) of
       HsVar _ lname -> do
         let nm = unLocWithUserRdr lname
@@ -9230,11 +9261,13 @@ tcResolveDependentDot record_use allow_plain_recsel recv dfo = do
                   _                             -> Nothing
             maybe (probe_infer e) tycon_of_type mb_res
           Nothing -> do
-            mb_inner_tc <- peekDotReceiverTyCon inner_recv
-            case mb_inner_tc of
-              Just inner_tc
+            mb_inner <- peekDotReceiverTyCon inner_recv
+            rdr_env <- getGlobalRdrEnv
+            case mb_inner of
+              Just (inner_tc, _)
                 | let inner_lbl = unLoc (dfoLabel inner_dfo)
-                , Just fl <- lookupTyConFieldLabel inner_lbl inner_tc -> do
+                , Just fl <- lookupTyConFieldLabel inner_lbl inner_tc
+                , isJust (lookupGRE_Name rdr_env (flSelector fl)) -> do
                     mb_fld_id <- tcLookupIdMaybe (flSelector fl)
                     case mb_fld_id of
                       Just fld_id -> do
@@ -9275,10 +9308,10 @@ tcResolveDependentDot record_use allow_plain_recsel recv dfo = do
     step_field_ty :: Maybe TcType -> FieldLabelString -> TcM (Maybe TcType)
     step_field_ty Nothing _ = pure Nothing
     step_field_ty (Just cur_ty) field_lbl = do
-      mb_cur_tc <- tycon_of_type cur_ty
-      case mb_cur_tc of
+      mb_cur <- tycon_of_type cur_ty
+      case mb_cur of
         Nothing -> pure Nothing
-        Just cur_tc -> do
+        Just (cur_tc, _) -> do
           rdr_env <- getGlobalRdrEnv
           let f_gres = lookupGRE rdr_env
                 (LookupOccName (mkVarOccFS (mkFastStringShortText (field_label field_lbl)))
@@ -9311,7 +9344,7 @@ tcResolveDependentDot record_use allow_plain_recsel recv dfo = do
         Just subst -> Subst.substTyUnchecked subst res_ty
         Nothing    -> res_ty
 
-    probe_infer :: LHsExpr GhcRn -> TcM (Maybe TyCon)
+    probe_infer :: LHsExpr GhcRn -> TcM (Maybe (TyCon, TcType))
     probe_infer expr = do
       (_, mb_ty) <- tcCollectingUsage $
                       fst <$> captureConstraints (fst <$> tryTc (snd <$> tcInferRho expr))
@@ -9319,12 +9352,12 @@ tcResolveDependentDot record_use allow_plain_recsel recv dfo = do
         Just ty -> liftZonkM (zonkTcType ty) >>= tycon_of_type
         Nothing -> pure Nothing
 
-    tycon_of_type :: TcType -> TcM (Maybe TyCon)
+    tycon_of_type :: TcType -> TcM (Maybe (TyCon, TcType))
     tycon_of_type ty = case tcSplitTyConApp_maybe ty of
       Just (tc, args) -> do
         fam_envs <- tcGetFamInstEnvs
         let (r_tc, _, _) = tcLookupDataFamInst fam_envs tc args
-        pure (Just r_tc)
+        pure (Just (r_tc, ty))
       Nothing -> pure Nothing
 
 {- Note [RequiredTypeArguments and the T2T mapping]
