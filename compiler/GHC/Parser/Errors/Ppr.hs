@@ -462,6 +462,16 @@ instance Diagnostic PsMessage where
             expr = text "if"   <+> ppr c <> pprOptSemi st <+>
                    text "then" <+> ppr t <> pprOptSemi se <+>
                    text "else" <+> ppr e
+    PsErrSemiColonsInCondType c st t se e
+      -> mkSimpleDecorated $
+           text "Unexpected semi-colons in conditional type:"
+           $$ nest 4 expr
+         where
+            pprOptSemi True  = semi
+            pprOptSemi False = empty
+            expr = text "if"   <+> ppr c <> pprOptSemi st <+>
+                   text "then" <+> ppr t <> pprOptSemi se <+>
+                   text "else" <+> ppr e
     PsErrAtInPatPos
       -> mkSimpleDecorated $
            text "Found a binding for the"
@@ -705,6 +715,7 @@ instance Diagnostic PsMessage where
     PsErrPrecedenceOutOfRange{}                   -> ErrorWithoutFlag
     PsErrSemiColonsInCondExpr{}                   -> ErrorWithoutFlag
     PsErrSemiColonsInCondCmd{}                    -> ErrorWithoutFlag
+    PsErrSemiColonsInCondType{}                   -> ErrorWithoutFlag
     PsErrAtInPatPos                               -> ErrorWithoutFlag
     PsErrParseErrorOnInput{}                      -> ErrorWithoutFlag
     PsErrMalformedDecl{}                          -> ErrorWithoutFlag
@@ -855,6 +866,7 @@ instance Diagnostic PsMessage where
     PsErrPrecedenceOutOfRange{}                   -> noHints
     PsErrSemiColonsInCondExpr{}                   -> [suggestExtension LangExt.DoAndIfThenElse]
     PsErrSemiColonsInCondCmd{}                    -> [suggestExtension LangExt.DoAndIfThenElse]
+    PsErrSemiColonsInCondType{}                   -> [suggestExtension LangExt.DoAndIfThenElse]
     PsErrAtInPatPos                               -> noHints
     PsErrParseErrorOnInput{}                      -> noHints
     PsErrMalformedDecl{}                          -> noHints

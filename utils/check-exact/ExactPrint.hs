@@ -49,8 +49,10 @@ import GHC.Data.FastString
 import qualified GHC.Data.Strict as Strict
 import GHC.Hs.Decls.Overlap (OverlapMode(..))
 import GHC.Hs.Type
-  ( HsTypeGhcPsExt(HsTypeLambda, HsTypeLet, HsTypeCase, HsTypeCaseAlias, HsTypeCaseHead, HsTypeExists, HsTypeSome, HsTypeLetProductCheck, HsTypeLambdaCheck)
-  , HsTypeCaseAlt(..), HsTypeLetBind(..), HsTypeLetPair(..), HsTypeLetPat(..)
+  ( HsTypeGhcPsExt(HsTypeLambda, HsTypeLet, HsTypeCase, HsTypeCaseAlias, HsTypeCaseHead,
+                   HsTypeExists, HsTypeSome, HsTypeLetProductCheck, HsTypeLambdaCheck,
+                   HsTypeIf, HsTypeSectionL, HsTypeSectionR, HsTypeLamCase)
+  , HsTypeCaseAlt(..), HsTypeLamCaseAlt(..), HsTypeLetBind(..), HsTypeLetPair(..), HsTypeLetPat(..)
   )
 import GHC.TypeLits
 import GHC.Types.ForeignCall
@@ -4113,6 +4115,35 @@ instance ExactPrint (HsType GhcPs) where
         close' <- markEpToken close
         return (Just (open', close'), alts')
     return (XHsType (HsTypeCase (case_tok', of_tok') braces' scrutinee' alts'))
+  exact (XHsType (HsTypeIf ((ifTok, thenTok, elseTok), (beforeThen, beforeElse)) cond yes no)) = do
+    ifTok' <- markEpToken ifTok
+    cond' <- markAnnotated cond
+    beforeThen' <- traverse markEpToken beforeThen
+    thenTok' <- markEpToken thenTok
+    yes' <- markAnnotated yes
+    beforeElse' <- traverse markEpToken beforeElse
+    elseTok' <- markEpToken elseTok
+    no' <- markAnnotated no
+    return (XHsType (HsTypeIf ((ifTok', thenTok', elseTok'), (beforeThen', beforeElse')) cond' yes' no'))
+  exact (XHsType (HsTypeSectionL (open, close) lhs op)) = do
+    open' <- markEpToken open
+    lhs' <- markAnnotated lhs
+    op' <- markAnnotated op
+    close' <- markEpToken close
+    return (XHsType (HsTypeSectionL (open', close') lhs' op'))
+  exact (XHsType (HsTypeSectionR (open, close) op rhs)) = do
+    open' <- markEpToken open
+    op' <- markAnnotated op
+    rhs' <- markAnnotated rhs
+    close' <- markEpToken close
+    return (XHsType (HsTypeSectionR (open', close') op' rhs'))
+  exact (XHsType (HsTypeLamCase (lam, keyword) ann alts)) = do
+    lam' <- markEpToken lam
+    keyword' <- case keyword of
+      Left caseTok -> Left <$> markEpToken caseTok
+      Right casesTok -> Right <$> markEpToken casesTok
+    (ann', alts') <- markAnnListA ann $ setLayoutBoth $ mapM markAnnotated alts
+    return (XHsType (HsTypeLamCase (lam', keyword') ann' alts'))
   exact (XHsType (HsTypeCaseHead name)) =
     XHsType . HsTypeCaseHead <$> markAnnotated name
   exact (XHsType (HsTypeSome (some, open, signature, close, bar) binder domain body)) = do
@@ -4327,6 +4358,12 @@ instance ExactPrint HsTypeCaseAlt where
   setAnnotationAnchor alt _ _ _ = alt
   exact (HsTypeCaseAlt pat arr rhs) =
     HsTypeCaseAlt <$> markAnnotated pat <*> markEpUniToken arr <*> markAnnotated rhs
+
+instance ExactPrint HsTypeLamCaseAlt where
+  getAnnotationEntry = const NoEntryVal
+  setAnnotationAnchor alt _ _ _ = alt
+  exact (HsTypeLamCaseAlt pats arr rhs) =
+    HsTypeLamCaseAlt <$> mapM markAnnotated pats <*> markEpUniToken arr <*> markAnnotated rhs
 
 instance ExactPrint HsTypeLetBind where
   getAnnotationEntry = const NoEntryVal

@@ -98,6 +98,8 @@ module GHC.Parser.PostProcess (
         warnStarIsType,
         warnPrepositiveQualifiedModule,
         failOpFewArgs,
+        checkTypeRightSection,
+        checkDoAndIfThenElse,
         failNotEnabledImportQualifiedPost,
         failImportQualifiedTwice,
         failSpliceOrQuoteTwice,
@@ -1740,9 +1742,9 @@ checkValSigLhsWithHeader in_cls lhs@(L l lhs_expr) =
 
 
 checkDoAndIfThenElse
-  :: (Outputable a, Outputable b, Outputable c)
+  :: MonadP m
   => (a -> Bool -> b -> Bool -> c -> PsMessage)
-  -> LocatedA a -> Bool -> LocatedA b -> Bool -> LocatedA c -> PV ()
+  -> LocatedA a -> Bool -> LocatedA b -> Bool -> LocatedA c -> m ()
 checkDoAndIfThenElse err guardExpr semiThen thenExpr semiElse elseExpr
  | semiThen || semiElse = do
       doAndIfThenElse <- getBit DoAndIfThenElseBit
@@ -3665,6 +3667,13 @@ failOpFewArgs (L _ (HsTyVar _ _ (L loc op))) =
 failOpFewArgs (L l (HsWildCardTy _)) =
   addFatalError $ mkPlainErrorMsgEnvelope (getHasLoc l) $ PsErrInvalidInfixHole
 failOpFewArgs op = pprPanic "failOpFewArgs: impossible type operator" (ppr op)
+
+-- | As in a term section, an unqualified minus cannot open a right section.
+checkTypeRightSection :: LHsType GhcPs -> P ()
+checkTypeRightSection op@(L _ (HsTyVar _ NotPromoted (L _ name)))
+  | isUnqual name
+  , occNameFS (rdrNameOcc name) == fsLit "-" = failOpFewArgs op
+checkTypeRightSection _ = pure ()
 
 requireExplicitNamespaces :: MonadP m => ExplicitNamespaceKeyword -> m ()
 requireExplicitNamespaces kw = do

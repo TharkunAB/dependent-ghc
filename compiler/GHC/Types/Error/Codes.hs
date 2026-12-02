@@ -354,6 +354,7 @@ type family GhcDiagnosticCode c = n | n -> c where
   GhcDiagnosticCode "PsErrPrecedenceOutOfRange"                     = 25078
   GhcDiagnosticCode "PsErrSemiColonsInCondExpr"                     = 75254
   GhcDiagnosticCode "PsErrSemiColonsInCondCmd"                      = 18910
+  GhcDiagnosticCode "PsErrSemiColonsInCondType"                     = 87342
   GhcDiagnosticCode "PsErrAtInPatPos"                               = 08382
   GhcDiagnosticCode "PsErrParseErrorOnInput"                        = 66418
   GhcDiagnosticCode "PsErrMalformedDecl"                            = 85316

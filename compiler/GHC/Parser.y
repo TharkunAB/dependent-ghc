@@ -43,8 +43,10 @@ import qualified Data.List.NonEmpty as NE
 import qualified Prelude -- for happy-generated code
 
 import GHC.Hs
-import GHC.Hs.Type (HsTypeGhcPsExt(HsTypeLambda, HsTypeLet, HsTypeCase, HsTypeExists, HsTypeSome),
-                    HsTypeCaseAlt(..), HsTypeLetBind(..), HsTypeLetPair(..), HsTypeLetPat(..))
+import GHC.Hs.Type (HsTypeGhcPsExt(HsTypeLambda, HsTypeLet, HsTypeCase, HsTypeExists, HsTypeSome,
+                                  HsTypeIf, HsTypeSectionL, HsTypeSectionR, HsTypeLamCase),
+                    HsTypeCaseAlt(..), HsTypeLamCaseAlt(..),
+                    HsTypeLetBind(..), HsTypeLetPair(..), HsTypeLetPat(..))
 import GHC.Hs.Decls.Overlap ( OverlapMode(..) )
 
 import GHC.Driver.Backpack.Syntax
@@ -2348,6 +2350,14 @@ ctype   :: { LHsType GhcPs }
         | '\\' type_lambda_binders '->' ctype
                                      {% amsA' (sLL $1 $> $
                                           XHsType (HsTypeLambda (epTok $1, epUniTok $3) $2 $4)) }
+        | '\\' 'lcase' type_lambda_alts(type_lambda_case_pat)
+                                     {% let (L _ (ann, rows)) = $3 in
+                                          amsA' (sLL $1 $> $ XHsType
+                                            (HsTypeLamCase (epTok $1, Left (epTok $2)) ann rows)) }
+        | '\\' 'lcases' type_lambda_alts(type_lambda_cases_pats)
+                                     {% let (L _ (ann, rows)) = $3 in
+                                          amsA' (sLL $1 $> $ XHsType
+                                            (HsTypeLamCase (epTok $1, Right (epTok $2)) ann rows)) }
         | 'data' atype               {% mkHsDataHeraldTy (comb2 $1 $>) (epTok $1) $2 }
         | 'some' some_bndrs1 some_separator ctype
                                      {% mkHsSomeTelescope $1 $2 $3 $4 }
@@ -2392,6 +2402,12 @@ is connected to the first type too.
 type :: { LHsType GhcPs }
         -- See Note [%shift: type -> btype]
         : btype %shift                 { $1 }
+        | 'if' ctype optSemi 'then' ctype optSemi 'else' ctype
+                                       {% do { checkDoAndIfThenElse PsErrSemiColonsInCondType
+                                                   $2 (snd $3) $5 (snd $6) $8
+                                             ; amsA' (sLL $1 $> $ XHsType
+                                                 (HsTypeIf ((epTok $1, epTok $4, epTok $7), (fst $3, fst $6))
+                                                           $2 $5 $8)) } }
         | 'case' ctype 'of' vocurly typecase_alts close
                                        {% amsA' (sLL $1 $5 $ XHsType
                                            (HsTypeCase (epTok $1, epTok $3) Nothing
@@ -2502,6 +2518,47 @@ typecase_alts :: { Located [LocatedA HsTypeCaseAlt] }
 typecase_alt :: { LocatedA HsTypeCaseAlt }
         : btype '->' ctype               {% amsA' (sLL $1 $> (HsTypeCaseAlt $1 (epUniTok $2) $3)) }
 
+type_lambda_alts(PATS) :: { Located (AnnList, [LocatedA HsTypeLamCaseAlt]) }
+        : '{' type_lambda_items(PATS) '}'
+                                         { let (semis, rows) = unLoc $2 in
+                                           sLL $1 $> (AnnList (EpExplicitBraces (epTok $1) (epTok $3)) semis,
+                                                      reverse rows) }
+        | vocurly type_lambda_items(PATS) close
+                                         { let (semis, rows) = unLoc $2 in
+                                           sLL $1 $2 (AnnList (EpVirtualBraces (glR $1)) semis, reverse rows) }
+
+type_lambda_items(PATS) :: { Located ([EpToken ";"], [LocatedA HsTypeLamCaseAlt]) }
+        : type_lambda_rows(PATS)         { sL1 $1 ([], unLoc $1) }
+        | ';' type_lambda_items(PATS)    { let (semis, rows) = unLoc $2 in
+                                           sLL $1 $> (mzEpTok $1 : semis, rows) }
+        | {- empty -}                   { noLoc ([], []) }
+
+-- In reverse source order. Literal separators belong to the preceding row.
+type_lambda_rows(PATS) :: { Located [LocatedA HsTypeLamCaseAlt] }
+        : type_lambda_row(PATS)          { sL1 $1 [$1] }
+        | type_lambda_rows(PATS) ';' type_lambda_row(PATS)
+                                         {% case unLoc $1 of
+                                               a:as -> do { a' <- addTrailingSemiA a (mzEpTok $2)
+                                                          ; return (sLL $1 $> ($3 : a' : as)) }
+                                               [] -> return (sL1 $3 [$3]) }
+        | type_lambda_rows(PATS) ';'     {% case unLoc $1 of
+                                               a:as -> do { a' <- addTrailingSemiA a (mzEpTok $2)
+                                                          ; return (sLL $1 $> (a' : as)) }
+                                               [] -> return $1 }
+
+type_lambda_row(PATS) :: { LocatedA HsTypeLamCaseAlt }
+        : PATS '->' ctype                {% let row = HsTypeLamCaseAlt $1 (epUniTok $2) $3 in
+                                           amsA' (case $1 of
+                                             pat:_ -> sLL pat $3 row
+                                             [] -> sLL $2 $3 row) }
+
+type_lambda_case_pat :: { [LHsType GhcPs] }
+        : btype                          { [$1] }
+
+type_lambda_cases_pats :: { [LHsType GhcPs] }
+        : atype type_lambda_cases_pats   { $1 : $2 }
+        | {- empty -}                   { [] }
+
 btype :: { LHsType GhcPs }
         : infixtype                     {% runPV $1 }
 
@@ -2515,9 +2572,22 @@ infixtype :: { forall b. DisambTD b => PV (LocatedA b) }
         | unpackedness infixtype        { $2 >>= \ $2 ->
                                           mkUnpackednessPV $1 $2 }
 
+-- A left section has the same operator spine as an infix type, but ends in
+-- an operator. Continue the spine here so a trailing operator is detected
+-- before infixtype has to decide whether to shift it as another infix use.
+infixtype_lsection :: { PV (LHsType GhcPs, LHsType GhcPs) }
+        : ftype tyop                    { fmap (,$2) $1 }
+        | ftype tyop infixtype_lsection { do { lhs <- $1
+                                             ; (rhs, op) <- $3
+                                             ; when (looksLikeMult lhs $2 rhs) $ hintLinear (getLocA $2)
+                                             ; body <- mkHsOpTyPV lhs $2 rhs
+                                             ; return (body, op) } }
+
 ftype :: { forall b. DisambTD b => PV (LocatedA b) }
         : atype                         { mkHsAppTyHeadPV $1 }
-        | tyop                          { failOpFewArgs $1 }
+        | tyop %shift                   { failOpFewArgs $1 }
+          -- If an operand follows an operator immediately inside parentheses,
+          -- shift it into the right section instead of reporting a bare operator.
         | ftype tyarg                   { $1 >>= \ $1 ->
                                           mkHsAppTyPV $1 $2 }
         | ftype PREFIX_AT atype         { $1 >>= \ $1 ->
@@ -2561,6 +2631,12 @@ atype :: { LHsType GhcPs }
         | '(#' bar_types2 '#)'        {% do { requireLTPuns PEP_SumSyntaxType $1 $>
                                       ; amsA' (sLL $1 $> $ HsSumTy (AnnParensHash (epTok $1) (epTok $3)) $2) } }
         | '[' ktype ']'               {% amsA' . sLL $1 $> =<< (mkListSyntaxTy1 (epTok $1) $2 (epTok $3)) }
+        | '(' infixtype_lsection ')' {% do { (lhs, op) <- runPV $2
+                                            ; amsA' (sLL $1 $> $ XHsType
+                                                (HsTypeSectionL (epTok $1, epTok $3) lhs op)) } }
+        | '(' tyop btype ')'         {% do { checkTypeRightSection $2
+                                            ; amsA' (sLL $1 $> $ XHsType
+                                                (HsTypeSectionR (epTok $1, epTok $4) $2 $3)) } }
         | '(' ktype ')'               {% amsA' (sLL $1 $> $ HsParTy (epTok $1, epTok $3) $2) }
                                       -- see Note [Promotion] for the followings
         | SIMPLEQUOTE '(' ')'         {% do { requireLTPuns PEP_QuoteDisambiguation $1 $>

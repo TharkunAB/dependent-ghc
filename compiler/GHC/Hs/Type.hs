@@ -20,7 +20,8 @@ module GHC.Hs.Type (
         pprHsModifiedFunArr, pprHsModifier, pprLHsModifiers,
 
         HsType(..), HsCoreTy, LHsType, HsKind, LHsKind,
-        HsTypeGhcPsExt(..), HsTypeCaseAlt(..), HsTypeLetBind(..), HsTypeLetPair(..), HsTypeLetPat(..),
+        HsTypeGhcPsExt(..), HsTypeCaseAlt(..), HsTypeLamCaseAlt(..),
+        HsTypeLetBind(..), HsTypeLetPair(..), HsTypeLetPat(..),
         HsTypeGhcRnExt(..), HsTypeLetSource, HsAppTypeSource(..), hsExistsTyFlag,
         mkHsSingleTypeLet, splitHsTypeLet, isTypeLetPairOcc, typeLetSource, preserveTypeLetSource,
         HsForAllTelescope(..), EpAnnForallVis, EpAnnForallInvis,
@@ -588,6 +589,14 @@ data HsTypeGhcPsExt
                (Maybe (EpToken "{", EpToken "}"))
                (LHsType GhcPs) [LocatedA HsTypeCaseAlt]
 
+  | HsTypeIf ((EpToken "if", EpToken "then", EpToken "else"),
+             (Maybe (EpToken ";"), Maybe (EpToken ";")))
+             (LHsType GhcPs) (LHsType GhcPs) (LHsType GhcPs)
+  | HsTypeSectionL (EpToken "(", EpToken ")") (LHsType GhcPs) (LHsType GhcPs)
+  | HsTypeSectionR (EpToken "(", EpToken ")") (LHsType GhcPs) (LHsType GhcPs)
+  | HsTypeLamCase (EpToken "\\", Either (EpToken "case") (EpToken "cases"))
+                  AnnList [LocatedA HsTypeLamCaseAlt]
+
   | HsRecTy     (EpToken "{", EpToken "}")
                 (Located [LHsConDeclRecField GhcPs])
     -- See Note [Parsing data type declarations]
@@ -859,6 +868,10 @@ this copy out of generic traversals so they see only the lowered syntax.
 -- | A parsed constructor alternative in a type case.
 data HsTypeCaseAlt
   = HsTypeCaseAlt (LHsType GhcPs) (EpUniToken "->" "→") (LHsType GhcPs)
+
+-- | A parsed alternative in a type-level @\case@ or @\cases@.
+data HsTypeLamCaseAlt
+  = HsTypeLamCaseAlt [LHsType GhcPs] (EpUniToken "->" "→") (LHsType GhcPs)
 
 {- Note [Parsing data type declarations]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1992,6 +2005,10 @@ ppr_mono_lty :: OutputableBndrId p
              => LHsType (GhcPass p) -> SDoc
 ppr_mono_lty ty = ppr_mono_ty (unLoc ty)
 
+-- | Print a type section operator in its written infix position.
+pprTypeSectionOp :: LHsType GhcPs -> SDoc
+pprTypeSectionOp op = fromMaybe (ppr_mono_lty op) (ppr_infix_ty op)
+
 ppr_mono_ty :: forall p. (OutputableBndrId p) => HsType (GhcPass p) -> SDoc
 ppr_mono_ty (HsForAllTy { hst_tele = tele, hst_body = ty })
   = sep [pprHsForAll tele Nothing, ppr_mono_lty ty]
@@ -2078,6 +2095,19 @@ ppr_mono_ty (XHsType t) = case ghcPass @p of
       text "case" <+> ppr_mono_lty scrutinee <+> text "of"
         $$ nest 2 (vcat [ppr_mono_lty pat <+> arrow <+> ppr_mono_lty rhs
                        | L _ (HsTypeCaseAlt pat _ rhs) <- alts])
+    HsTypeIf (_, (beforeThen, beforeElse)) cond yes no ->
+      let endSemi tok = if isJust tok then semi else empty
+      in sep [ text "if" <+> ppr_mono_lty cond <> endSemi beforeThen
+             , text "then" <+> ppr_mono_lty yes <> endSemi beforeElse
+             , text "else" <+> ppr_mono_lty no ]
+    HsTypeSectionL _ lhs op -> parens (ppr_mono_lty lhs <+> pprTypeSectionOp op)
+    HsTypeSectionR _ op rhs -> parens (pprTypeSectionOp op <+> ppr_mono_lty rhs)
+    HsTypeLamCase (_, keyword) _ alts ->
+      let lam = text (either (const "\\case") (const "\\cases") keyword)
+      in case alts of
+        [] -> lam <+> braces empty
+        _  -> lam $$ nest 2 (vcat [hsep (map ppr_mono_lty pats) <+> arrow <+> ppr_mono_lty rhs
+                                   | L _ (HsTypeLamCaseAlt pats _ rhs) <- alts])
     HsTypeCaseHead name -> ppr name
     HsTypeSome _ binder domain body ->
       text "some" <+> parens (ppr binder <+> dcolon <+> ppr_mono_lty domain)
@@ -2206,6 +2236,10 @@ hsTypeNeedsParens p = go_hs_ty
         HsTypeExists{} -> p >= funPrec
         HsTypeLet{} -> p >= topPrec
         HsTypeCase{} -> p >= topPrec
+        HsTypeIf{} -> p >= topPrec
+        HsTypeSectionL{} -> False
+        HsTypeSectionR{} -> False
+        HsTypeLamCase{} -> p >= topPrec
       GhcRn -> case t of
         HsCoreTyRn ty -> go_core_ty ty
         HsGadtFieldRn{} -> False
