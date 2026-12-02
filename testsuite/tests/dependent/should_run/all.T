@@ -510,6 +510,8 @@ test('LateConstructorResult',
      makefile_test, ['LateConstructorResult'])
 test('NativePromoteClassPoly', extra_files(['NativePromoteClassPolyProvider.hs']), multimod_compile_and_run, ['NativePromoteClassPoly', '-O0 -dcore-lint -dstg-lint'])
 test('NativePromoteClassPolyO2', extra_files(['NativePromoteClassPolyProvider.hs', 'NativePromoteClassPoly.hs']), multimod_compile_and_run, ['NativePromoteClassPoly', '-O2 -dcore-lint -dstg-lint'])
+test('NativePromotedClassHeader', extra_files(['NativePromotedClassHeaderProvider.hs']), multimod_compile_and_run, ['NativePromotedClassHeader', '-O0 -dcore-lint -dstg-lint'])
+test('NativePromotedClassHeaderO2', extra_files(['NativePromotedClassHeaderProvider.hs', 'NativePromotedClassHeader.hs']), multimod_compile_and_run, ['NativePromotedClassHeader', '-O2 -dcore-lint -dstg-lint'])
 test('DataFamGadtGuards', normal, compile_and_run, ['-O2 -dcore-lint -dstg-lint'])
 test('DepFunUninterpRetained', normal, compile_and_run, ['-O2 -dcore-lint -dstg-lint'])
 test('TotalityProofErasureRun', [only_ways(['normal'])], compile_and_run, ['-O2 -dcore-lint -dstg-lint -dcmm-lint'])

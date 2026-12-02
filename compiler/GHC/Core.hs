@@ -135,7 +135,7 @@ import GHC.Core.Coercion.Axiom (CoAxiom, Unbranched, CoAxiomRule(UnbranchedAxiom
                                 coAxBranchTyVars, coAxBranchCoVars, coAxBranchLHS, coAxBranchRHS)
 import GHC.Core.Rules.Config ( RuleOpts )
 import GHC.Core.Class (Class, classMethods, classSCSelIds, classSCTheta, classTyVars)
-import GHC.Core.Predicate (getClassPredTys_maybe)
+import GHC.Core.Predicate (classOpPredicateArgs, getClassPredTys_maybe)
 import GHC.Core.DataCon
 import GHC.Core.TyCon ( TyCon, isPromotedDataCon_maybe, isVanillaAlgTyCon,
                         isDataFamInstTyCon, tyConDataFamInstSig_maybe,
@@ -2966,7 +2966,8 @@ nativeClassSelectorTys selector insts = do
   (FTF_T_T, ma, mult, domain, result) <- splitFunTy_maybe method
   guard (isManyTy dict_mult && isManyTy mult && ma `eqType` unmatchableDataConTy)
   (dict_class, params) <- getClassPredTys_maybe predicate
-  guard (isGlobalId selector && eqTypes params (mkTyVarTys tvs)
+  guard (isGlobalId selector
+         && eqTypes params (classOpPredicateArgs dict_class selector (mkTyVarTys tvs))
          && any (\m -> m == selector && varType m `eqType` varType selector) (classMethods dict_class))
   return (TyCoSubst.substTy subst predicate, TyCoSubst.substTy subst domain, TyCoSubst.substTy subst result)
   where

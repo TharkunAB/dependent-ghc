@@ -164,7 +164,7 @@ import GHC.Core.Make (mkIntegerExpr)
 import GHC.Tc.TyCl.Build (newImplicitBinder)
 import qualified GHC.Core as Core
 import GHC.Core.Dependent ( hasNativeDependentExpr )
-import GHC.Core.Predicate ( getClassPredTys_maybe, isCTupleClass )
+import GHC.Core.Predicate ( classOpPredicateArgs, classOpSelectorArgs, getClassPredTys_maybe, isCTupleClass )
 import GHC.Core.Type
 import GHC.Core.Utils (exprType)
 import GHC.Core.TyCo.FVs (injectiveVarsOfType)
@@ -4931,7 +4931,8 @@ tcTermAppInType mode rn_ty exp_kind
           actual <- zonkTcTypeIfNeeded domain
           mb_insts <- tcScopedClassInstArgs mode cls fun exp_ty_args actual
           case mb_insts of
-            Right insts -> fmap (checkMethodPlan fun [HsValArg noExtField arg]) <$> lookupSourceClassMethod fun insts
+            Right insts -> fmap (checkMethodPlan fun [HsValArg noExtField arg])
+                          <$> lookupSourceClassMethod fun (classOpPredicateArgs cls fun insts)
             Left _ -> pure Nothing
         Nothing -> pure Nothing
 
@@ -5025,7 +5026,8 @@ tcScopedClassInstArgs mode cls sel exp_ty_args operand_ty
                    cand_args <- liftZonkM (mapM zonkTcTypes (Core.reachableClassPredArgs cls (mode_dictionaries mode)))
                    let cands =
                          [ cand
-                         | cand <- cand_args
+                         | predicate_args <- cand_args
+                         , let cand = classOpSelectorArgs cls sel predicate_args
                          , equalLength insts0 cand
                          , Just u <- [tcUnifyTys (\tv _ -> if tv `elem` unsolved then BindMe else DontBindMe) insts0 cand]
                          , all (\tv -> isJust (Subst.lookupTyVar u tv)) unsolved

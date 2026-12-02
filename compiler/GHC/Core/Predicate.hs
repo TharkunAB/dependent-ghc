@@ -23,6 +23,7 @@ module GHC.Core.Predicate (
   getClassPredTys, getClassPredTys_maybe,
   classMethodTy, classMethodInstTy,
   classOpHeaderBinders, classOpHasExplicitHeader,
+  classOpSelectorArgs, classOpPredicateArgs,
 
   -- Implicit parameters
   couldBeIPLike, mightMentionIP, isIPTyCon, isIPClass, decomposeIPPred,
@@ -63,7 +64,7 @@ import GHC.Utils.Outputable
 import GHC.Utils.Misc
 import GHC.Utils.Panic
 import GHC.Data.FastString
-import Data.List ( elemIndex )
+import Data.List ( elemIndex, sortOn )
 
 import GHC.Exts( inline )
 
@@ -327,6 +328,33 @@ classOpHeaderBinders clas sel_id
   = [ (idx, Specified) | idx <- [0 .. classArity clas - 1] ]
   where
     (sel_bndrs, rho_ty) = splitForAllForAllTyBinders (varType sel_id)
+
+-- | Put the arguments of a class predicate in the selector's binder order.
+-- See Note [Class method argument order].
+classOpSelectorArgs :: Class -> Id -> [Type] -> [Type]
+classOpSelectorArgs cls sel args =
+  [args !! i | (i, _) <- classOpHeaderBinders cls sel]
+
+-- | Put a full list of selector type arguments in class declaration order.
+-- See Note [Class method argument order].
+classOpPredicateArgs :: Class -> Id -> [Type] -> [Type]
+classOpPredicateArgs cls sel args =
+  map snd (sortOn fst (zip (map fst (classOpHeaderBinders cls sel)) args))
+
+{- Note [Class method argument order]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The type binders in a selector follow its method header. The arguments
+of the class predicate still follow the class declaration. For example:
+
+  class C a b where
+    f @b @a :: a -> Bool
+
+The selector has type 'forall b a. C a b => a -> Bool'. The source-table
+worker looks up evidence in class declaration order. An alias for the
+worker passes type arguments in selector order. Use the checked selector
+type to translate between the two orders. Only translate full type
+argument lists, including inferred kind arguments.
+-}
 
 -- | True when @sel_id@ has a class method header that alters binder order or
 -- binder visibility relative to the class declaration.
