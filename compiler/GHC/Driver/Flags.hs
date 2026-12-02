@@ -380,7 +380,6 @@ impliedXFlags
     , (LangExt.ExplicitLevelImports, Off LangExt.ImplicitStagePersistence)
     , (LangExt.LinearTypes, On LangExt.Modifiers)
     , (LangExt.DependentTypes, On LangExt.RequiredTypeArguments)
-    , (LangExt.DependentTypes, On LangExt.ClassMethodHeaders)
     , (LangExt.ClassMethodHeaders, On LangExt.RequiredTypeArguments)
   ]
 

@@ -437,3 +437,4 @@ test('VisibleClassVarsBootMismatch',
      [extra_files(['VisibleClassVarsBootMismatch.hs', 'VisibleClassVarsBootMismatch.hs-boot', 'VisibleClassVarsBootMismatch_aux.hs']),
       grep_errmsg(r'(GHC-15843)', [1])],
      multimod_compile_fail, ['VisibleClassVarsBootMismatch_aux.hs', '-v0'])
+test('VisibleClassVarsDepTypesNoExt', [grep_errmsg(r'(GHC-94426)', [1])], compile_fail, [''])
