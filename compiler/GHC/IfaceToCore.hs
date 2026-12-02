@@ -1419,7 +1419,7 @@ tcIfaceDataCons tycon_name tycon parent if_cons
                                = isNativeClosedIndexType (varType field)
                                  || isNativeIndexedGadtFieldDomain (varType field)
                                  || (isTyVarTy (varType field) && isNativeOpaqueValueType (varType field))
-                             valid = validRetainedResultEqSpec univ_tvs retained_fields
+                             valid = validRetainedResultEqSpec family_inst univ_tvs retained_fields
                                        (mkVarSet late_tvs) eq_spec
                                   && (not has_retained_result
                                       || (all valid_retained_domain retained_fields
@@ -1469,6 +1469,10 @@ tcIfaceDataCons tycon_name tycon parent if_cons
                       IfDataTyCon False _ -> True
                       _                   -> False
 
+    family_inst = case parent of
+                    IfDataInstance{} -> True
+                    _                -> False
+
     type_data = case if_cons of
                   IfDataTyCon True _ -> True
                   _                  -> False
@@ -1504,7 +1508,7 @@ tcIfaceDataCons tycon_name tycon parent if_cons
                 && ((null ctxt && null exs)
                     || (null result_fields && (not (null tele)
                                       || ((family_inst || not wrapper || has_unpack || has_req_forall)
-                                          && user_names == univ_names ++ ex_names))))
+                                          && user_names == expected_users))))
                 && ordinary_data
                 && (null bangs || bangs `equalLength` args)
                 && valid_bangs
@@ -1521,9 +1525,6 @@ tcIfaceDataCons tycon_name tycon parent if_cons
         univ_names = map ifaceBndrName univs
         ex_names = map ifaceBndrName exs
         user_names = [ifaceBndrName b | Bndr b _ <- users]
-        family_inst = case parent of
-          IfDataInstance{} -> True
-          _                -> False
         has_unpack = any is_unpack_bang bangs
         has_req_forall = any (\(Bndr _ vis) -> isVisibleForAllTyFlag (ifaceForAllTyFlag vis)) users
         is_unpack_bang IfUnpack     = True
@@ -1537,9 +1538,7 @@ tcIfaceDataCons tycon_name tycon parent if_cons
             && null exs && null ctxt && null spec && fields `equalLength` args && hasNoDups fields
           | otherwise = False
         valid_result
-          | family_inst
-          = wrapper && null spec && null fields
-            && matching_users (univ_names ++ ex_names)
+          | family_inst, not wrapper || not (null fields) = False
           | wrapper
           , not (null spec)
           = pairs `equalLength` spec
@@ -1547,19 +1546,21 @@ tcIfaceDataCons tycon_name tycon parent if_cons
             && (null result_fields || length names == length (nub result_fields))
             && all (`elem` univ_names) result_names
             && all (`elem` names) result_fields
-            && matching_users (filter (`notElem` result_names) univ_names ++ ex_names)
+            && matching_users expected_users
           | otherwise
             -- Allow a reordering, telescope, unboxing, or flag-cast wrapper.
             -- See Note [Retained constructor field telescopes],
             -- Note [Unpacked ordinary fields in retained constructors], and
             -- Note [Flag cast in data con wrappers] in GHC.Core.DataCon.
           = (if wrapper
-             then user_names /= univ_names ++ ex_names || not (null tele) || has_unpack || has_req_forall
+             then family_inst || user_names /= univ_names ++ ex_names
+                  || not (null tele) || has_unpack || has_req_forall
              else null tele && not has_unpack && not has_req_forall)
             && null spec && matching_users (univ_names ++ ex_names)
         pairs = [(lhs, retained) | (lhs, rhs) <- spec
                                  , Just retained <- [fields_in_result rhs]]
         result_names = map fst pairs
+        expected_users = filter (`notElem` result_names) univ_names ++ ex_names
         result_fields = concatMap snd pairs
         fields_in_result (IfaceTermVar field) = Just [field]
         fields_in_result (IfaceTyConApp tc args)
@@ -1572,7 +1573,7 @@ tcIfaceDataCons tycon_name tycon parent if_cons
         fields_in_result ty
           | fields@(_ : _) <- filter (`elem` names) (Set.toList (ifaceLocalNames ty))
           = Just fields
-          | any (`Set.member` ifaceLocalNames ty) late_tv_names
+          | family_inst || any (`Set.member` ifaceLocalNames ty) late_tv_names
           = Just []
         fields_in_result _ = Nothing
         field_arg (IfaceTermVar field, Required) = Just [field]

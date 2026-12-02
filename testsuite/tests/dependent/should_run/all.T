@@ -331,6 +331,8 @@ test('NativeDataFamilyPrimitiveFields', extra_files(['NativeDataFamilyPrimitiveP
      multimod_compile_and_run, ['NativeDataFamilyPrimitiveFields', '-dcore-lint -dstg-lint'])
 test('NativeRetainedFamilyField', extra_files(['NativeRetainedFamilyProvider.hs']),
      multimod_compile_and_run, ['NativeRetainedFamilyField', '-dcore-lint -dstg-lint'])
+test('NativeRetainedFamilyResult', extra_files(['NativeRetainedFamilyResultProvider.hs']),
+     multimod_compile_and_run, ['NativeRetainedFamilyResult', '-dcore-lint -dstg-lint'])
 test('NativeRetainedFamilyClass', extra_files(['NativeRetainedFamilyClassProvider.hs']),
      multimod_compile_and_run, ['NativeRetainedFamilyClass', '-dcore-lint -dstg-lint'])
 test('NativeScopedDictionaryWire', extra_files(['promoted-class/ScopedFamilyMethodProvider.hs', 'NativeScopedDictExportProvider.hs', 'NativeScopedDictImportCheck.hs', 'NativeScopedDictAmbigOk.hs']), multimod_compile_and_run, ['NativeScopedDictionaryWire', '-fomit-interface-pragmas -fno-write-if-simplified-core'])
