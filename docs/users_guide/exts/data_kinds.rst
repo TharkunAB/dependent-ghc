@@ -89,9 +89,11 @@ give rise to the following kinds and type constructors: ::
 Virtually all data constructors, even those with rich kinds, can be promoted.
 There are only a couple of exceptions to this rule:
 
--  Data family instance constructors cannot be promoted at the moment. GHC's
-   type theory just isn’t up to the task of promoting data families, which
-   requires full dependent types.
+-  Data family instance constructors require :extension:`DependentTypes` for
+   promotion. After GHC has checked the instance, it can promote a lifted
+   instance constructor with fixed-representation fields, no class context,
+   and no retained field binders. Fields can have types such as ``Int#``
+   and ``Word#``.
 
 -  Data constructors with contexts cannot be promoted. For example::
 
