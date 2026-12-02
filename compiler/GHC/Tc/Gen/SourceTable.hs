@@ -71,7 +71,9 @@ import GHC.Core.InstEnv
   , isIncoherent, lookupUniqueInstEnv, roughMatchTcs )
 import GHC.Core.Multiplicity (scaledThing)
 import GHC.Core.OpenWhnf (openDataConFieldTypes, openExprEqM)
-import GHC.Core.Predicate (classMethodInstTy, getClassPredTys_maybe, isPredTy, isUnaryClass, mkClassPred)
+import GHC.Core.Predicate
+  (classMethodInstTy, classOpPredicateArgs, classOpSelectorArgs, getClassPredTys_maybe,
+   isPredTy, isUnaryClass, mkClassPred)
 import GHC.Core.Reduction (reductionCoercion, reductionReducedType)
 import GHC.Core.RoughMap (RoughMatchTc(RM_KnownTc))
 import GHC.Core.Rules (RuleEnv(..), emptyRuleBase, emptyRuleEnv, extendRuleBaseList, getRules)
@@ -6680,7 +6682,8 @@ rewriteCertifiedDictCalls env = go
       , Just cls <- isClassOpId_maybe sel
       , let n_cls = length (classTyVars cls)
       , (ty_args, dfun_expr : rest_args) <- splitAt n_cls args
-      , Just pred_tys <- coreTypeArgs ty_args
+      , Just selector_tys <- coreTypeArgs ty_args
+      , let pred_tys = classOpPredicateArgs cls sel selector_tys
       , (Core.Var raw_dfun, dfun_args) <- Core.collectArgs (stripTicksTopE isSourceBreakpoint dfun_expr)
       , Just dfun_ty_args <- coreTypeArgs dfun_args
       = do
@@ -7555,7 +7558,7 @@ certifyLocalInstanceMethods env0 pairs
                                         wrap = mkWpTyLams synth_tvs
                                            <.> mkWpEvLams synth_dicts
                                            <.> mkWpEvApps [EvExpr dfun_app]
-                                           <.> mkWpTyApps synth_pred_args
+                                           <.> mkWpTyApps (classOpSelectorArgs cls sel synth_pred_args)
                                         rhs_tc = mkLHsWrap wrap (noLocA (HsVar noExtField (noLocA sel)))
                                     pure (synth, Just (mkVarBind synth rhs_tc))
                                 table <- publishCompiledTable target_id cct
@@ -7624,10 +7627,11 @@ certifyLocalInstanceMethods env0 pairs
 
     -- Rewrite recursive calls through @sel \@pred_args (dfun \@tvs)@ inside a
     -- context-free instance worker to direct self-calls on @meth_id@.
-    rewriteSelfDictCalls dfun _cls sel meth_id dfun_tvs pred_args rhs
+    rewriteSelfDictCalls dfun cls sel meth_id dfun_tvs pred_args rhs
       | Just (w_tvs, w_body) <- peelNLams (length dfun_tvs) rhs
       , all isTyVar w_tvs
       , let inst_pred_args = map (substTyWith dfun_tvs (mkTyVarTys w_tvs)) pred_args
+            selector_args = classOpSelectorArgs cls sel inst_pred_args
             w_tv_tys = mkTyVarTys w_tvs
             is_self_dict aliases e = case stripTicksTopE isSourceBreakpoint e of
               Core.Var d | d `elem` aliases -> True
@@ -7649,7 +7653,7 @@ certifyLocalInstanceMethods env0 pairs
               , hd == sel
               , (ty_args, dict_e : rest) <- splitAt (length inst_pred_args) all_args
               , Just ts <- coreTypeArgs ty_args
-              , eqTypes ts inst_pred_args
+              , eqTypes ts selector_args
               , is_self_dict aliases dict_e
               = Core.mkApps (Core.Var meth_id) (map Core.Type w_tv_tys ++ map (go aliases) rest)
             go aliases (Core.App f a)   = Core.App (go aliases f) (go aliases a)
@@ -7680,11 +7684,12 @@ certifyLocalInstanceMethods env0 pairs
                sub_sel <- canonicalSubMethod cls sel sub_cls
                let cb_ty = classMethodInstTy sub_sel sub_args
                guard (isJust (caseArrow cb_ty))
-               pure (d, sub_sel, sub_args, cb_ty)
+               pure (d, sub_sel, classOpSelectorArgs sub_cls sub_sel sub_args, cb_ty)
           | (d, p) <- zip w_dicts inst_theta ]
       = do
           cbs <- mapM (\(_, _, _, cb_ty) -> mkSysLocalM (fsLit "cb") manyDataConTy cb_ty) sub_specs
-          let cb_worker_ty =
+          let selector_args = classOpSelectorArgs cls sel inst_pred_args
+              cb_worker_ty =
                 mkForAllTys
                   (map (\v -> (unmatchableDataConTy, Bndr v (Invisible InferredSpec))) w_tvs)
                   (foldr mkVisFunTyManyU (classMethodInstTy sel inst_pred_args) (map varType cbs))
@@ -7706,11 +7711,11 @@ certifyLocalInstanceMethods env0 pairs
                    | otherwise -> False
               match_sub_call d_al hd all_args = listToMaybe
                 [ (cb, rest)
-                | (d, sub_sel, sub_args, cb) <- cb_map
+                | (d, sub_sel, sub_selector_args, cb) <- cb_map
                 , hd == sub_sel
-                , (t_args, dict_e : rest) <- [splitAt (length sub_args) all_args]
+                , (t_args, dict_e : rest) <- [splitAt (length sub_selector_args) all_args]
                 , Just ts <- [coreTypeArgs t_args]
-                , eqTypes ts sub_args
+                , eqTypes ts sub_selector_args
                 , Core.Var d' <- [stripTicksTopE isSourceBreakpoint dict_e]
                 , resolve_dict d_al d' == d ]
               go aliases d_al (Core.Let (Core.NonRec b r) rest)
@@ -7741,7 +7746,7 @@ certifyLocalInstanceMethods env0 pairs
                 , hd == sel
                 , (t_args, dict_e : rest) <- splitAt (length inst_pred_args) all_args
                 , Just ts <- coreTypeArgs t_args
-                , eqTypes ts inst_pred_args
+                , eqTypes ts selector_args
                 , is_self_dict aliases d_al dict_e
                 = Core.mkApps (Core.Var cb_worker) (map Core.Type tv_tys ++ map Core.Var cbs ++ map (go aliases d_al) rest)
               go aliases d_al (Core.App f a)   = Core.App (go aliases d_al f) (go aliases d_al a)

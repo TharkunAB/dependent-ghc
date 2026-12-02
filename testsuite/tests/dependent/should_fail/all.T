@@ -517,6 +517,10 @@ test('TotalityBadTagToEnumFail',
      [grep_errmsg(r'(Binding .(?:badIsTrue|badTagToEnum). has a TOTAL pragma, but could not be verified as total)', [1])],
      compile_fail, ['-O0'])
 test('VisibleClassVarsWildcardsFail', [grep_errmsg(r'(\[GHC-86267\])', [1])], compile_fail, [''])
+test('NativePromotedClassHeaderWrong',
+     [extra_files(['../should_run/NativePromotedClassHeaderProvider.hs']),
+      grep_errmsg(r'(GHC-[0-9]{5})', [1])],
+     multimod_compile_fail, ['NativePromotedClassHeaderWrong', '-v0 -dcore-lint -dstg-lint'])
 test('PatSynVisForAllFailTypeNoExt', [grep_errmsg(r'(\[GHC-47007\])', [1])], compile_fail, [''])
 test('PatSynVisForAllFailTypeTerm', [grep_errmsg(r'(\[GHC-70206\])', [1])], compile_fail, [''])
 test('PatSynVisForAllLateAmbiguous', [grep_errmsg(r'(\[GHC-83607\])', [1])], compile_fail, [''])

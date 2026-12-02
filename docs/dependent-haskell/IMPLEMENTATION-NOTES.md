@@ -647,6 +647,13 @@ See `Note [Type-evaluation plugins]` in `GHC.Tc.Gen.OpenTypeEval` and
   `h :: foreach (x :: Bool) -> Vec (size x) Char -> Int`, GHC accepts
   `h True v` and `let t = True in h t v`.
 - **Workaround:** use a function at a known instance, such as `h`.
+- **Method headers:** A unary method can use reordered specified class
+  arguments in a type. Source equations use the checked selector
+  telescope to recover the class predicate and its instance. An eligible
+  rigid dictionary stays in the index as an opaque method application.
+  The `NativePromotedClassHeader` test imports a provider and checks
+  both ground and scoped calls. The companion negative test rejects a
+  false result for each kind of call.
 - **Status:** open.
 
 ### L6. Computation over numeric types and constants in types

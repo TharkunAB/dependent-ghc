@@ -103,6 +103,15 @@ Dependent types
     ``hs-boot`` files preserve method headers. Proposal #267 is not accepted
     upstream, so this syntax can change.
 
+    With :extension:`DependentTypes`, a method with one value operand can
+    appear in a type with its specified parameters in header order. For
+    example, the method header ``pick @b @a :: a -> Bool`` lets a type
+    contain ``pick @Label @Key x``. The class predicate still has order
+    ``Pick Key Label``. GHC can reduce the call when it selects a certified
+    instance. An eligible scoped dictionary can remain abstract in the
+    index. Type-level calls through this path require specified
+    (``@b``) parameters or inferred parameters.
+
 GHC disables :extension:`DependentTypes` by default. Enabling
 :extension:`DependentTypes` turns on :ghc-flag:`-fwrite-source-equations` by
 default. Pass :ghc-flag:`-fno-write-source-equations` to disable
