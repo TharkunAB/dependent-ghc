@@ -979,8 +979,18 @@ substNativeIndexUsing subst_ty subst@(Subst in_scope ids _ _) v
         _ -> pprPanic "substTy: unsupported experimental dictionary substitution" (ppr v)
   | isNativeIndexFunctionId v || isNativeDepFunctionId v
   = case lookupVarEnv ids v of
-      Nothing | isNativeIndexFunctionId actual || isNativeDepFunctionId actual -> check_function (TermVarTy actual)
-              | otherwise -> invalid_head (ppr actual)
+      Nothing -> case lookupInScope in_scope v of
+        Just b
+          | isNativeIndexFunctionId b || isNativeDepFunctionId b -> check_function (TermVarTy b)
+          | otherwise -> invalid_head (ppr b)
+        Nothing ->
+          -- A free function-valued retained field outside in_scope (for example
+          -- when dubiousDataConInstArgTys instantiates dataConRepArgTys without
+          -- scoping field binders) updates its type under the substitution.
+          let v' = updateIdTypeAndMult (subst_ty subst) v
+          in if isNativeIndexFunctionId v' || isNativeDepFunctionId v'
+               then TermVarTy v'
+               else invalid_head (ppr v')
       Just rhs | Just index <- case nativeIndexFunctionArgIndex rhs of
                                  Just i  -> Just i
                                  Nothing -> retainedArgIndex rhs
