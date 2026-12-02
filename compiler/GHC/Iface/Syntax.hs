@@ -80,7 +80,7 @@ import GHC.Types.InlinePragma
 import GHC.Types.Tickish
 import GHC.Types.SrcLoc
 import GHC.Types.SourceText
-import GHC.Types.Var( VarBndr(..), DepFunTyFlag(..), ForAllTyFlag(..), binderVar, binderFlag, visArgTypeLike, isSpecifiedForAllTyFlag )
+import GHC.Types.Var( VarBndr(..), TerminationMode(..), DepFunTyFlag(..), ForAllTyFlag(..), binderVar, binderFlag, visArgTypeLike, isSpecifiedForAllTyFlag )
 
 import GHC.Unit.Module
 import GHC.Unit.Module.Warnings
@@ -2558,7 +2558,7 @@ freeNamesIfExpr (IfaceFCall _ ty)     = freeNamesIfType ty
 freeNamesIfExpr (IfaceType ty)        = freeNamesIfType ty
 freeNamesIfExpr (IfaceCo co)          = freeNamesIfCoercion co
 freeNamesIfExpr (IfaceTuple _ as)     = fnList freeNamesIfExpr as
-freeNamesIfExpr (IfaceLam (b,_) body) = freeNamesIfBndr b &&& freeNamesIfExpr body
+freeNamesIfExpr (IfaceLam (b,_,_) body) = freeNamesIfBndr b &&& freeNamesIfExpr body
 freeNamesIfExpr (IfacePack package_ty witness payload)
   = freeNamesIfType package_ty &&& freeNamesIfType witness &&& freeNamesIfExpr payload
 freeNamesIfExpr (IfaceUnpack witness payload@(mult, _, _) package body)
@@ -3487,8 +3487,10 @@ instance Binary IfaceExpr where
         putByte bh 3
         put_ bh ac
         put_ bh ad
-    put_ bh (IfaceLam (ae, os) af) = do
-        putByte bh 4
+    put_ bh (IfaceLam (ae, os, mode) af) = do
+        putByte bh $ case mode of
+          ProgrammaticMode -> 4
+          LogicalMode      -> 23
         put_ bh ae
         put_ bh os
         put_ bh af
@@ -3570,10 +3572,7 @@ instance Binary IfaceExpr where
             3 -> do ac <- get bh
                     ad <- get bh
                     return (IfaceTuple ac ad)
-            4 -> do ae <- get bh
-                    os <- get bh
-                    af <- get bh
-                    return (IfaceLam (ae, os) af)
+            4 -> getLam ProgrammaticMode
             5 -> do ag <- get bh
                     ah <- get bh
                     return (IfaceApp ag ah)
@@ -3611,7 +3610,13 @@ instance Binary IfaceExpr where
             20 -> IfaceRetainedNaturalArg <$> get bh
             21 -> IfaceDictApp <$> get bh <*> get bh
             22 -> IfaceIndexedConArg IfaceDataFamilyCon <$> get bh
+            23 -> getLam LogicalMode
             _ -> ioError (userError ("get IfaceExpr: invalid expression tag " ++ show h))
+      where
+        getLam mode = do
+          bndr <- get bh
+          os <- get bh
+          IfaceLam (bndr, os, mode) <$> get bh
 
 instance Binary IfaceTickish where
     put_ bh (IfaceHpcTick m ix) = do

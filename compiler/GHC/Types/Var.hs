@@ -43,11 +43,11 @@ module GHC.Types.Var (
         OutVar, OutCoVar, OutId, OutTyVar, OutTyCoVar,
 
         -- ** Taking 'Var's apart
-        varName, varUnique, varType,
+        varName, varUnique, varType, varTermMode,
         varMultMaybe, idMult,
 
         -- ** Modifying 'Var's
-        setVarName, setVarUnique, setVarType,
+        setVarName, setVarUnique, setVarType, setVarTermMode,
         updateVarType, updateVarTypeM,
 
         -- ** Constructing, taking apart, modifying 'Id's
@@ -273,6 +273,7 @@ data Var
                                      -- ^ Key for fast comparison
                                      -- Identical to the Unique in the name,
                                      -- cached here for speed
+        varTermMode :: !TerminationMode,
         varType    :: Kind           -- ^ The type or kind of the 'Var' in question
  }
 
@@ -282,6 +283,7 @@ data Var
         varName        :: !Name,
         realUnique     :: {-# UNPACK #-} !Unique,
         varType        :: Kind,
+        varTermMode    :: !TerminationMode,
         tc_tv_details  :: TcTyVarDetails
   }
 
@@ -289,6 +291,7 @@ data Var
         varName    :: !Name,
         realUnique :: {-# UNPACK #-} !Unique,
         varType    :: Type,
+        varTermMode :: !TerminationMode,
         varMult    :: Mult,             -- See Note [Multiplicity of let binders]
         idScope    :: IdScope,
         id_details :: IdDetails,        -- Stable, doesn't change
@@ -600,6 +603,16 @@ pprExistsTy flag binder payload =
 -- See Note [Termination modes on retained binders].
 data TerminationMode = ProgrammaticMode | LogicalMode
   deriving (Eq, Ord, Data, Show)
+
+-- | Set the mode on a binding occurrence. A use site gets its obligation
+-- from the binding in its lexical context.
+setVarTermMode :: TerminationMode -> Var -> Var
+setVarTermMode mode v
+  | varTermMode v == mode = v
+  | otherwise             = v { varTermMode = mode }
+
+instance NFData TerminationMode where
+  rnf mode = mode `seq` ()
 
 -- | Print a source annotation when a binder requires a logical argument.
 pprTerminationMode :: TerminationMode -> SDoc
@@ -1323,7 +1336,8 @@ updateTyVarKindM update tv
 mkTyVar :: Name -> Kind -> TyVar
 mkTyVar name kind = TyVar { varName    = name
                           , realUnique = nameUnique name
-                          , varType  = kind
+                          , varTermMode = ProgrammaticMode
+             , varType  = kind
                           }
 
 mkTcTyVar :: Name -> Kind -> TcTyVarDetails -> TyVar
@@ -1332,6 +1346,7 @@ mkTcTyVar name kind details
     TcTyVar {   varName    = name,
                 realUnique = nameUnique name,
                 varType  = kind,
+                varTermMode = ProgrammaticMode,
                 tc_tv_details = details
         }
 
@@ -1387,6 +1402,7 @@ mk_id :: Name -> Mult -> Type -> IdScope -> IdDetails -> IdInfo -> Id
 mk_id name !w ty scope details info
   = Id { varName    = name,
          realUnique = nameUnique name,
+         varTermMode = ProgrammaticMode,
          varMult    = w,
          varType    = ty,
          idScope    = scope,

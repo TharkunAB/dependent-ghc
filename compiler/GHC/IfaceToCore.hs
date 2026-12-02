@@ -2302,11 +2302,9 @@ tcIfaceType = go
                (text "Invalid retained binder in interface:" <+> ppr name)
                (nativeDomainShapePossible NativeFieldMultUse mult_shape
                 && nativeDomainShapePossible NativeOpaqueUse domain_shape)
-           ; bindIfaceId bndr $ \ v0 ->
-             let v | isInferredDepFunFlag vis = markInferredRetainedBinder v0
-                   | otherwise                = v0
-                 bind_v = if isInferredDepFunFlag vis then extendIfaceIdEnv [v] else id
-             in bind_v $ do
+           ; let mark v | isInferredDepFunFlag vis = markInferredRetainedBinder v
+                        | otherwise                = v
+           ; bindIfaceIdWith (mark . setVarTermMode (depFunTermMode vis)) bndr $ \v -> do
                { checkAcyclicIfaceTypes (ppr name) [idMult v, varType v]
                ; unless (isNativeOpaqueValueId v) $
                    failIfM (text "Invalid retained binder in interface:" <+> ppr v
@@ -2683,13 +2681,15 @@ tcIfaceCo = go
     go (IfaceGReflCo r t mco)    = GRefl r <$> tcIfaceType t <*> go_mco mco
     go (IfaceFunCo r ma w c1 c2) = mkFunCoNoFTF r <$> go ma <*> go w <*> go c1 <*> go c2
     go (IfaceDepFunCo visL visR bndr@(_, name, _) domain body)
-      = do { domain' <- go_mco domain
+      = do { unless (depFunTermMode visL == depFunTermMode visR) $
+               failIfM (text "Retained interface coercion changes the argument termination mode:" <+> ppr name)
+           ; domain' <- go_mco domain
            ; case domain' of
                MRefl -> pure ()
                MCo delta -> unless (coercionRole delta == Nominal) $
                  failIfM (text "Invalid retained domain coercion in interface for:" <+> ppr name
                           $$ text "Expected nominal evidence." $$ ppr delta)
-           ; bindIfaceId bndr $ \ bndr' ->
+           ; bindIfaceIdWith (setVarTermMode (depFunTermMode visL)) bndr $ \bndr' ->
         do { body' <- go body
            ; unless (coercionRole body' /= Nominal || visL `eqDepFunVis` visR) $
                failIfM (text "Invalid retained function coercion in interface for:" <+> ppr name
@@ -2815,12 +2815,14 @@ tcIfaceExpr (IfaceTuple sort args)
   where
     arity = length args
 
-tcIfaceExpr (IfaceLam (bndr, os) body)
-  = bindIfaceBndr bndr $ \bndr' ->
-    Lam (tcIfaceOneShot os bndr') <$> tcIfaceExpr body
+tcIfaceExpr (IfaceLam (bndr, os, mode) body) =
+  case (mode, bndr) of
+    (ProgrammaticMode, _) -> bindIfaceBndr bndr decode
+    (LogicalMode, IfaceIdBndr b) -> bindIfaceIdWith (setVarTermMode mode) b decode
+    (LogicalMode, IfaceTvBndr _) -> failIfM (text "Expected a logical value lambda in interface")
   where
-    tcIfaceOneShot IfaceOneShot b = setOneShotLambda b
-    tcIfaceOneShot _            b = b
+    decode v = Lam (case os of IfaceOneShot -> setOneShotLambda v; IfaceNoOneShot -> v)
+                 <$> tcIfaceExpr body
 
 tcIfaceExpr (IfacePack schema witness payload)
   = do { schema' <- tcIfaceType schema
@@ -3754,11 +3756,18 @@ tcIfaceImplicit n = do
 -}
 
 bindIfaceId :: IfaceIdBndr -> (Id -> IfL a) -> IfL a
-bindIfaceId (w, fs, ty) thing_inside
+bindIfaceId = bindIfaceIdWith id
+
+-- | Install the final binding in the environment used to decode its scope.
+bindIfaceIdWith :: (Id -> Id) -> IfaceIdBndr -> (Id -> IfL a) -> IfL a
+bindIfaceIdWith prepare (w, fs, ty) thing_inside
   = do  { name <- newIfaceName (mkVarOccFS (ifLclNameFS fs))
         ; ty' <- tcIfaceType ty
         ; w' <- tcIfaceType w
-        ; let id = mkLocalIdOrCoVar name w' ty'
+        ; let id = prepare (mkLocalIdOrCoVar name w' ty')
+        ; when (varTermMode id == LogicalMode) $
+            unless (isNonCoVarId id && isNativeClosedIndexType ty') $
+              failIfM (text "Logical binder requires a closed structural value domain:" <+> ppr id)
           -- We should not have "OrCoVar" here, this is a bug (#17545)
         ; extendIfaceIdEnv [id] (thing_inside id) }
 

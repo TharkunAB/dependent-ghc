@@ -986,7 +986,9 @@ rnIfaceLetBndr (IfLetBndr fs ty info jpi)
     = IfLetBndr fs <$> rnIfaceType ty <*> rnIfaceIdInfo info <*> pure jpi
 
 rnIfaceLamBndr :: Rename IfaceLamBndr
-rnIfaceLamBndr (bndr, oneshot) = (,) <$> rnIfaceBndr bndr <*> pure oneshot
+rnIfaceLamBndr (bndr, oneshot, mode) = do
+    bndr' <- rnIfaceBndr bndr
+    pure (bndr', oneshot, mode)
 
 rnIfaceMCo :: Rename IfaceMCoercion
 rnIfaceMCo IfaceMRefl    = pure IfaceMRefl

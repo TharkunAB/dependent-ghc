@@ -1,6 +1,16 @@
 module Main (main) where
 
 import Control.Monad (forM_, unless)
+import Data.Maybe (isNothing)
+import GHC (getSessionDynFlags, runGhc)
+import GHC.Core (Expr(..))
+import GHC.Core.Lint (lintExpr)
+import GHC.Core.Utils (exprType)
+import GHC.CoreToIface (toIfaceExpr)
+import GHC.Driver.Config.Core.Lint (initLintConfig)
+import GHC.Iface.Syntax (IfaceExpr(..))
+import qualified GHC.Iface.Type as Iface
+import System.Environment (getArgs)
 import GHC.Builtin.WiredIn.Types (boolTy, manyDataConTy)
 import GHC.Core.Map.Type (emptyTypeMap, extendTypeMap, lookupTypeMap)
 import GHC.Core.TyCo.Compare (eqType)
@@ -16,6 +26,8 @@ check label ok = unless ok (fail label)
 
 main :: IO ()
 main = do
+  [libdir] <- getArgs
+  dflags <- runGhc (Just libdir) getSessionDynFlags
   let flags = [setDepFunTermMode mode vis
               | mode <- [ProgrammaticMode, LogicalMode]
               , vis <- [DepFunVisible, DepFunInvisible, DepFunInferred]]
@@ -44,6 +56,17 @@ main = do
       check "type equality" (eqType (ty flag) (ty other) == same)
       let table = extendTypeMap emptyTypeMap (ty flag) True
       check "type-map lookup" (lookupTypeMap table (ty other) == if same then Just True else Nothing)
+  let mode = setDepFunTermMode LogicalMode DepFunVisible
+      logicalBinder = setVarTermMode LogicalMode binder
+      fun = mkSysLocal (fsLit "consume") (mkUniqueGrimilyWithTag 'n' 43) manyDataConTy (ty mode)
+      consume x = App (Var fun) (Var x)
+      accepted expr = isNothing (lintExpr (initLintConfig dflags [fun]) expr)
+  check "logical lambda type" (eqType (exprType (Lam logicalBinder (Var logicalBinder))) (ty mode))
+  check "logical forwarding" (accepted (Lam logicalBinder (consume binder)))
+  check "ordinary binder cannot supply a logical argument" (not (accepted (Lam binder (consume binder))))
+  case toIfaceExpr (Lam logicalBinder (Var logicalBinder)) of
+    IfaceLam (Iface.IfaceIdBndr _, _, LogicalMode) (IfaceLcl _) -> pure ()
+    _ -> fail "logical lambda unfolding"
   case types of
     [FunTy {}, DepFunTy {}, DepFunTy {}, DepFunTy {}, DepFunTy {}, DepFunTy {}] -> pure ()
     _ -> fail "vacuous binder canonicalization"

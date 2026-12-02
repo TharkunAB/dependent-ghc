@@ -1314,6 +1314,7 @@ lintLambda :: Var -> LintM (Type, UsageEnv) -> LintM (Type, UsageEnv)
 lintLambda var lintBody =
     addLoc (LambdaBodyOf var) $
     lintBinder LambdaBind var $
+    withLogicalLambda var $
     do { (body_ty, ue) <- lintBody
        ; when (isNonCoVarId var && anyFreeVarsOfType (== var) body_ty
                               && not (isNativeOpaqueValueId var)) $
@@ -1828,8 +1829,9 @@ lintValApp arg fun_ty arg_ty fun_ue arg_ue
 -- See Note [Function-valued retained binders] in GHC.Core.Type.
 lintRetainedArgument :: DepFunTyFlag -> Id -> Type -> CoreExpr -> LintM ()
 lintRetainedArgument vis b body arg = do
-  when (depFunTermMode vis == LogicalMode) $
-    lintL (isFiniteLogicalArgument arg)
+  when (depFunTermMode vis == LogicalMode) $ do
+    logical_args <- getLogicalArgs
+    lintL (isFiniteLogicalArgument (`elemVarSet` logical_args) arg)
       (text "Logical retained argument requires a finite constructor value:" <+> ppr arg)
   lintRetainedIndex b body arg
 
@@ -2668,6 +2670,11 @@ lintType ClassAppTy{} = failWithL (text "Class selector application requires a s
 lintType (DepFunTy vis b body)
   = do { lintL (isNativeOpaqueValueId b)
            (text "Invalid retained runtime binder:" <+> ppr b <+> dcolon <+> ppr (varType b))
+       ; when (depFunTermMode vis == LogicalMode) $
+           lintL (isNativeClosedIndexType (varType b))
+             (text "Logical retained binder requires a closed structural domain:" <+> ppr b)
+       ; lintL (varTermMode b == depFunTermMode vis)
+           (text "Retained binder and function type have different termination modes:" <+> ppr b)
        ; lintL (depFunTermMode vis == LogicalMode || isInvisibleDepFunFlag vis
                 || b `elemVarSet` tyCoVarsOfType body)
            (text "Vacuous visible retained dependent binder:" <+> ppr b)
@@ -3273,6 +3280,8 @@ lintCoercion co@(DepFunCo visL visR b domain body_co)
                     (text "Unsupported retained domain conversion:" <+> ppr delta) }
        ; lintBinder LambdaBind b $
          do { lintCoercion body_co
+            ; lintL (depFunTermMode visL == varTermMode b)
+                (text "Retained coercion binder has a different termination mode:" <+> ppr b)
             ; lintL (depFunTermMode visL == depFunTermMode visR)
                 (text "Retained coercion changes the argument termination mode:" <+> ppr co)
             ; lintL (coercionRole body_co /= Nominal || visL `eqDepFunVis` visR)
@@ -4026,6 +4035,7 @@ data LintEnv
            -- ^ Join points in scope that are valid
            -- See Note [Join points]
 
+       , le_logical_args :: !VarSet -- Logical arguments introduced by enclosing lambdas.
        , le_let_vars :: !VarSet
            -- ^ Non-top-level let-bound Ids in scope (must be Many if used in TermVarTy)
 
@@ -4391,12 +4401,27 @@ initL cfg m
              , le_vars     = mkVarEnv [ (v,(v, init_level)) | v <- vars ]
              , le_in_scope = mkInScopeSetList vars
              , le_joins    = emptyUniqMap
+             , le_logical_args = emptyVarSet
              , le_let_vars = emptyVarSet
              , le_loc      = []
              , le_ue_aliases = emptyNameEnv
              , le_platform = l_platform cfg
              , le_diagOpts = l_diagOpts cfg
              }
+
+-- | Extend the logical context only for the body of a logical value lambda.
+-- A tag on a free occurrence or on an ordinary let does not supply evidence.
+withLogicalLambda :: Var -> LintM a -> LintM a
+withLogicalLambda v body
+  | varTermMode v == ProgrammaticMode = body
+  | otherwise = do
+      lintL (isNonCoVarId v && isNativeClosedIndexType (varType v))
+        (text "Logical lambda requires a closed structural value domain:" <+> ppr v)
+      LintM $ \env errs ->
+        unLintM body (env { le_logical_args = extendVarSet (le_logical_args env) v }) errs
+
+getLogicalArgs :: LintM VarSet
+getLogicalArgs = LintM $ \env errs -> fromBoxedLResult (Just (le_logical_args env), errs)
 
 markLetVars :: [Id] -> LintM a -> LintM a
 markLetVars ids m = LintM $ \env errs ->
@@ -4506,6 +4531,7 @@ addInScopeId id thing_inside
                 , le_ue_aliases = aliases, le_in_scope = in_scope })
       = env { le_level = level1, le_vars = in_vars'
             , le_in_scope = in_scope `extendInScopeSet` id
+            , le_logical_args = delVarSet (le_logical_args env) id
             , le_joins = valid_joins', le_ue_aliases = aliases' }
       where
         !level1 = level + 1
@@ -4529,6 +4555,7 @@ addInScopeTyCoVar tcv thing_inside
     let !level' = level + 1
         env' = env { le_level = level'
                    , le_in_scope = in_scope `extendInScopeSet` tcv
+                   , le_logical_args = delVarSet (le_logical_args env) tcv
                    , le_vars = extendVarEnv in_vars tcv (tcv, level') }
     in unLintM thing_inside env' errs
 

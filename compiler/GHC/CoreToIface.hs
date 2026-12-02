@@ -734,7 +734,7 @@ toIfaceExpr (Lit (LitRubbish tc r)) = IfaceLitRubbish tc (toIfaceType r)
 toIfaceExpr (Lit l)         = IfaceLit l
 toIfaceExpr (Type ty)       = IfaceType (toIfaceType ty)
 toIfaceExpr (Coercion co)   = IfaceCo   (toIfaceCoercion co)
-toIfaceExpr (Lam x b)       = IfaceLam (toIfaceBndr x, toIfaceOneShot x) (toIfaceExpr b)
+toIfaceExpr (Lam x b)       = IfaceLam (toIfaceBndr x, toIfaceOneShot x, varTermMode x) (toIfaceExpr b)
 toIfaceExpr (Pack schema witness payload)
   = IfacePack (toIfaceType schema) (toIfaceType witness) (toIfaceExpr payload)
 toIfaceExpr (Unpack witness value package body)

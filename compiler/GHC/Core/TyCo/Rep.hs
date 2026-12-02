@@ -1090,7 +1090,7 @@ mkDepFunTyWithVis vis b body
   | depFunTermMode vis == LogicalMode
   || isInvisibleDepFunFlag vis
   || b `elemVarSet` tyCoVarsOfType body
-  = DepFunTy vis b body
+  = DepFunTy vis (setVarTermMode (depFunTermMode vis) b) body
   | otherwise = tcMkVisFunTy unmatchableDataConTy (idMult b) (varType b) body
 
 {- Note [Retained function visibility]

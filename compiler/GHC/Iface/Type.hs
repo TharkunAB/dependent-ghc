@@ -137,7 +137,7 @@ data IfaceBndr          -- Local (non-top-level) binders
 type IfaceIdBndr  = (IfaceType, IfLclName, IfaceType)  -- (multiplicity, name, type)
 type IfaceTvBndr  = (IfLclName, IfaceKind)
 
-type IfaceLamBndr = (IfaceBndr, IfaceOneShot)
+type IfaceLamBndr = (IfaceBndr, IfaceOneShot, TerminationMode)
 
 data IfaceOneShot    -- See Note [Preserve OneShotInfo] in "GHC.Core.Tidy"
   = IfaceNoOneShot   -- and Note [oneShot magic] in "GHC.Types.Id.Make"
@@ -1304,8 +1304,11 @@ pprIfaceBndrs :: [IfaceBndr] -> SDoc
 pprIfaceBndrs bs = sep (map ppr bs)
 
 pprIfaceLamBndr :: IfaceLamBndr -> SDoc
-pprIfaceLamBndr (b, IfaceNoOneShot) = ppr b
-pprIfaceLamBndr (b, IfaceOneShot)   = ppr b <> text "[OneShot]"
+pprIfaceLamBndr (b, os, mode) = (ppr b <+> pprTerminationMode mode) <> shot
+  where
+    shot = case os of
+      IfaceNoOneShot -> empty
+      IfaceOneShot   -> text "[OneShot]"
 
 pprIfaceIdBndr :: IfaceIdBndr -> SDoc
 pprIfaceIdBndr (w, name, ty) = parens (ppr name <> brackets (ppr_ty_nested w) <+> dcolon <+> ppr_ty_nested ty)

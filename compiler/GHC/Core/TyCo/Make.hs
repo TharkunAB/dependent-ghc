@@ -836,7 +836,7 @@ mkDepFunCoWithVis visL visR b domain co
       (text "Retained coercion changes the argument termination mode:" <+> ppr b) $
     assertPpr (coercionRole co /= Nominal || visL `eqDepFunVis` visR)
       (text "Nominal retained coercion has different visibilities:" <+> ppr b) $
-    DepFunCo visL visR b domain co
+    DepFunCo visL visR (setVarTermMode (depFunTermMode visL) b) domain co
 
 {- Note [Retained function visibility coercions]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

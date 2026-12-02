@@ -2379,23 +2379,20 @@ mkEtaWW orig_oss ppr_orig_expr in_scope orig_ty
        = (in_scope, EI (tcv' : bs) (mkEtaForAllMCo (Type.substTyUnchecked subst ma) (Bndr tcv' vis) (Type.substTyUnchecked subst' ty') mco))
 
        ----------- Retained dependent functions
-       | DepFunTy vis _ _ <- coreFullView ty
-       , depFunTermMode vis == LogicalMode
-       -- A fresh ordinary lambda binder cannot express this obligation.
-       = (substInScopeSet subst, EI [] MRefl)
-
        | DepFunTy vis b res_ty <- coreFullView ty
        , (subst', eta_id) <- freshEtaId n subst (Scaled (idMult b) (varType b))
-       , let eta_id' = eta_id `setIdOneShotInfo` one_shot
+       , let mode = depFunTermMode vis
+             visible = setDepFunTermMode mode DepFunVisible
+             eta_id' = setVarTermMode mode (eta_id `setIdOneShotInfo` one_shot)
              subst'' = Core.extendIdSubst subst' b (Var eta_id')
        , (in_scope, EI bs mco) <- go (n+1) oss1 subst'' res_ty
        = let binders = eta_id' : bs
              -- This cast goes from the original type to the canonical visible
              -- lambda type. Scope the body proof with the fresh eta Id.
              -- See Note [The EtaInfo mechanism].
-             lift_body co = MCo (mkDepFunCoWithVis vis DepFunVisible eta_id' MRefl co)
+             lift_body co = MCo (mkDepFunCoWithVis vis visible eta_id' MRefl co)
          in case checkReflexiveMCo mco of
-           MRefl | vis == DepFunVisible -> (in_scope, EI binders MRefl)
+           MRefl | vis == visible -> (in_scope, EI binders MRefl)
                  | otherwise ->
                      (in_scope, EI binders (lift_body
                         (mkRepReflCo (Type.substTyUnchecked subst'' res_ty))))
