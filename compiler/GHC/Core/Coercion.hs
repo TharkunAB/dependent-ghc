@@ -2328,17 +2328,19 @@ liftCoSubstNativeBndrUsing view fun lc@(LC subst env native) source
       Subst scope ids tvs cvs -> Subst scope (delVarEnv ids source) tvs cvs
 
 -- | Abstract checked native indices in a source type and its Id metadata.
--- Replacements are completed target TyVars. Return them once.
+-- Replacements are completed target TyVars or CoVars. Return them once.
 -- See Note [Scoped native index abstraction].
-abstractNativeIndices :: [(Type, TyVar)] -> Type -> Maybe Type
+abstractNativeIndices :: [(Type, TyCoVar)] -> Type -> Maybe Type
 abstractNativeIndices pairs ty = go emptyVarEnv initial_scope pairs ty
   where
     initial_scope = mkInScopeSet $
-      tyCoVarsOfType ty `unionVarSet`
-      tyCoVarsOfTypes (map (mkTyVarTy . snd) pairs)
+      extendVarSetList
+        (tyCoVarsOfType ty `unionVarSet` tyCoVarsOfTypes (map (varType . snd) pairs))
+        (map snd pairs)
 
     go renamed scope replacements original
-      | Just target <- lookup_index replacements original = Just (mkTyVarTy target)
+      | Just target <- lookup_index replacements original
+      = Just (if isCoVar target then CoercionTy (mkCoVarCo target) else mkTyVarTy target)
       | otherwise = case original of
           TermVarTy v
             | Just (_, target) <- lookupVarEnv renamed v -> Just (TermVarTy target)
@@ -2399,11 +2401,13 @@ abstractNativeIndices pairs ty = go emptyVarEnv initial_scope pairs ty
                      <*> go renamed scope replacements res
           LitTy {} -> Just original
           CastTy body co
-            | independent replacements (tyCoVarsOfCo co) ->
-                mkCastTy <$> go renamed scope replacements body <*> pure (rename_co renamed scope co)
+            | let co' = rename_co renamed scope replacements co
+            , independent replacements (tyCoVarsOfCo co') ->
+                mkCastTy <$> go renamed scope replacements body <*> pure co'
           CoercionTy co
-            | independent replacements (tyCoVarsOfCo co) ->
-                Just (CoercionTy (rename_co renamed scope co))
+            | let co' = rename_co renamed scope replacements co
+            , independent replacements (tyCoVarsOfCo co') ->
+                Just (CoercionTy co')
           _ -> Nothing
 
     lookup_index [] _ = Nothing
@@ -2415,33 +2419,40 @@ abstractNativeIndices pairs ty = go emptyVarEnv initial_scope pairs ty
     independent replacements vars = all independent_of replacements
       where
         independent_of (TermVarTy v, _) = not (v `elemVarSet` vars)
+        independent_of (TyVarTy tv, _) = not (tv `elemVarSet` vars)
+        independent_of (CoercionTy (CoVarCo cv), _) = not (cv `elemVarSet` vars)
         independent_of (index, _) = disjointVarSet vars (tyCoVarsOfType index)
 
-    rename_co renamed scope co = substCo (Subst scope ids tvs cvs) co
+    rename_co renamed scope replacements co = substCo (Subst scope ids tvs cvs) co
       where
         entries = map snd (nonDetUFMToList renamed)
         ids = mkVarEnv [(source, varToCoreExpr target) | (source,target) <- entries
                       , isId source, not (isCoVar source)]
-        tvs = mkVarEnv [(source, mkTyVarTy target)
-                      | (source,target) <- entries, isTyVar source]
-        cvs = mkVarEnv [(source, mkCoVarCo target)
-                      | (source,target) <- entries, isCoVar source]
+        tvs = mkVarEnv $ [(source, mkTyVarTy target)
+                        | (source,target) <- entries, isTyVar source]
+                      ++ [(source, mkTyVarTy target)
+                        | (TyVarTy source, target) <- replacements, isTyVar target]
+        cvs = mkVarEnv $ [(source, mkCoVarCo target)
+                        | (source,target) <- entries, isCoVar source]
+                      ++ [(source, mkCoVarCo target)
+                        | (CoercionTy (CoVarCo source), target) <- replacements, isCoVar target]
 
 {- Note [Scoped native index abstraction]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 The input is a source type. Free runtime Ids have source metadata. A bound
 source Id maps explicitly to its target prototype; no in-scope lookup decides
 whether metadata needs another substitution. Map a binder's domain before its
-body, and return stored targets and replacement TyVars once. Preserve forall
+body, and return stored targets and replacement TyCoVars once. Preserve forall
 metadata outside its own group. Do not inspect recursive IdInfo.
 
-The temporary TyVars are local lifting templates. They do not become checked
-runtime indices. Input casts and coercion types retain independent evidence;
-abstracting selected runtime indices inside such evidence remains unsupported.
-When abstracting one runtime variable, check whether the coercion mentions
-that variable. Its type can share parameters with the coercion. For example,
-a prefix of type Vec a (S k) and a GADT branch proof about k share k, but
-the branch proof is independent of the prefix. The free variables of a
+The temporary TyVars and CoVars are local lifting templates. They do not become
+checked runtime indices. Input casts and coercion types substitute TyVar and
+CoVar markers and otherwise retain independent evidence; abstracting selected
+runtime Ids directly inside such evidence remains unsupported.
+When abstracting one runtime variable, check whether the renamed coercion still
+mentions any marker. Its type can share parameters with the coercion. For
+example, a prefix of type Vec a (S k) and a GADT branch proof about k share k,
+but the branch proof is independent of the prefix. The free variables of a
 coercion include the types of its CoVars. This also catches an occurrence
 of the prefix in a CoVar endpoint.
 The later lifting step constructs new domain evidence explicitly.
