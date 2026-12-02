@@ -1643,7 +1643,7 @@ tcIfaceDataCons tycon_name tycon parent if_cons
                          []       -> (DepFunVisible, [])
                        mark_field = (if isInferredDepFunFlag vis then markInferredRetainedBinder else id)
                                   . (if isInvisibleDepFunFlag vis then markInvisibleRetainedBinder else id)
-                       field = mark_field (mkLocalId field_name ManyTy field_ty)
+                       field = setVarTermMode (depFunTermMode vis) (mark_field (mkLocalId field_name ManyTy field_ty))
                  ; ~(rest, fields, tele') <- extendIfaceIdEnv [field] $
                      tc_retained_args name flags' (extendVarSet scope field) (n + 1) tele bs args
                  ; return (Just field : rest, Scaled mult field_ty : fields, tele') } }
@@ -2694,7 +2694,7 @@ tcIfaceCo = go
            ; unless (coercionRole body' /= Nominal || visL `eqDepFunVis` visR) $
                failIfM (text "Invalid retained function coercion in interface for:" <+> ppr name
                         $$ text "Nominal evidence requires identical visibilities.")
-           ; return (DepFunCo visL visR bndr' domain' body') } }
+           ; return (mkDepFunCoWithVis visL visR bndr' domain' body') } }
     go (IfaceTermAppCo {})
       = failIfM (text "Opaque runtime call congruence interfaces are not implemented.")
     go (IfaceTyConAppCo r tc cs)

@@ -819,7 +819,8 @@ mkDepFunCo b = mkDepFunCoWithDomain b MRefl
 -- | Bind a visible runtime index with nominal evidence for its new domain.
 -- See Note [Retained dependent function coercions] in GHC.Core.TyCo.Rep.
 mkDepFunCoWithDomain :: Id -> MCoercionN -> Coercion -> Coercion
-mkDepFunCoWithDomain = mkDepFunCoWithVis DepFunVisible DepFunVisible
+mkDepFunCoWithDomain b = mkDepFunCoWithVis vis vis b
+  where vis = VisibleDepFun (varTermMode b)
 
 -- | Bind a runtime index with explicit endpoint visibility and domain evidence.
 -- See Note [Retained function visibility coercions].

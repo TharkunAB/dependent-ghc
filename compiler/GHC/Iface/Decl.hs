@@ -286,7 +286,7 @@ tyConToIfaceDecl env tycon
 
           arg_binders = dataConRepArgBinders data_con
           raw_retained_flags =
-            [ if isInvisibleRetainedBinder b
+            [ setDepFunTermMode (varTermMode b) $ if isInvisibleRetainedBinder b
               then if isInferredRetainedBinder b then DepFunInferred else DepFunInvisible
               else DepFunVisible
             | Just b <- arg_binders ]

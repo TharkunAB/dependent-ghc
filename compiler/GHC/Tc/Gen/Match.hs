@@ -90,7 +90,7 @@ import GHC.Core.Type ( coreFullView, expandTypeSynonyms, isFamFreeTy, isManyTy, 
 import GHC.Core.Coercion ( CoercionR, MCoercion(MRefl, MCo), mkCoVarCo, mkCoCast, coercionType, isReflCo
                          , mkSymCo, mkSubCo, coercionKind, coercionLKind
                          , mkFunCo, mkFunResCo, mkHomoForAllCos
-                         , mkTransCo, mkNomReflCo, mkRepReflCo, mkDepFunCoWithVis )
+                         , mkTransCo, mkNomReflCo, mkRepReflCo, mkDepFunCo, mkDepFunCoWithVis )
 import GHC.Core.DataCon ( DataCon, dataConCannotMatch, dataConFieldLabels, dataConInStrictRetainedRecord
                         , dataConName, dataConSourceArity, dataConTyCon, dataConUnivTyVars, dataConWorkId )
 import GHC.Types.FieldLabel ( flSelector )
@@ -231,10 +231,10 @@ tcFunBindMatches ctxt fun_name mult written_matches invis_pat_tys source_exp_ty
 -- | Expose leading implicit runtime binders and preserve their scope in the cast.
 exposeInvisibleRetained :: Type -> ([Id], CoercionR)
 exposeInvisibleRetained ty
-  | DepFunTy DepFunInvisible binder body <- coreFullView ty
+  | DepFunTy vis@(InvisibleDepFun mode _) binder body <- coreFullView ty
   = let (binders, co) = exposeInvisibleRetained body
     in ( binder : binders
-       , mkDepFunCoWithVis DepFunVisible DepFunInvisible binder MRefl co )
+       , mkDepFunCoWithVis (VisibleDepFun mode) vis binder MRefl co )
   | otherwise = ([], mkRepReflCo ty)
 
 -- | Align written @\@pat@ abstractions with 'SpecifiedSpec' invisible retained
@@ -1831,7 +1831,7 @@ matchRetainedLambdaArrow herald arity ty
 -- | Lift a result cast through a retained runtime binder.
 liftRetainedLambdaWrap :: Id -> HsWrapper -> HsWrapper
 liftRetainedLambdaWrap index (WpCast co) =
-  mkWpCastR (mkDepFunCoWithVis DepFunVisible DepFunVisible index MRefl co)
+  mkWpCastR (mkDepFunCo index co)
 liftRetainedLambdaWrap _ wrap = wrap
 
 -- | Build the cast for an ordinary runtime lambda and its result.

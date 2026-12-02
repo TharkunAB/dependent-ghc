@@ -3032,7 +3032,8 @@ mkRetainedArgTys (mb : bs) (arg : args) res
   = case mb of
       Nothing -> mkScaledFunTysU [arg] body
       Just b  -> mkDepFunTyWithVis
-                   (if invisibleRetainedIdInfo (idInfo b) then DepFunInvisible else DepFunVisible)
+                   (setDepFunTermMode (varTermMode b) $
+                      if invisibleRetainedIdInfo (idInfo b) then DepFunInvisible else DepFunVisible)
                    b body
   where
     body = mkRetainedArgTys bs args res

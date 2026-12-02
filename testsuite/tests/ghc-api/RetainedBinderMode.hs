@@ -43,6 +43,11 @@ main = do
     seekBinReader reader begin
     raw <- getByte reader
     check "interface tag" (raw == tag)
+    let ordinary = case flag of
+          DepFunVisible   -> True
+          DepFunInvisible -> True
+          _               -> False
+    check "default binder patterns" (ordinary == (depFunTermMode flag == ProgrammaticMode))
     seekBinReader reader begin
     decoded <- get reader
     consumed <- tellBinReader reader

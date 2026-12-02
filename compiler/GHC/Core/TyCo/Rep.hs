@@ -1081,7 +1081,7 @@ mkPiTysU tbs = mkPiTys [(unmatchableDataConTy,tb) | tb <- tbs]
 
 -- | Construct a visible retained dependent function.
 mkDepFunTy :: Id -> Type -> Type
-mkDepFunTy = mkDepFunTyWithVis DepFunVisible
+mkDepFunTy b = mkDepFunTyWithVis (VisibleDepFun (varTermMode b)) b
 
 -- | Construct a retained function without losing its source visibility.
 -- See Note [Retained function visibility].

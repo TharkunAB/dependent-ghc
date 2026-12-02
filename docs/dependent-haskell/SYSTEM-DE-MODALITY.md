@@ -28,6 +28,8 @@ System DE proves weak normalization of closed logical terms. Its natural success
 
 A Haskell case expression can observe the head of a constructor while its fields remain suspended. Start by admitting closed finite logical data and variables with a logical derivation. Track the fields required by the interpretation of each constructor. This check is static. Ordinary Haskell data must retain its lazy behavior. Strict fields force only weak head normal form.
 
+The initial logical fragment accepts finite constructor trees and locally bound logical arguments. An open family application, a stuck or diverging closed family application, or a source equation admitted by a termination assumption supplies no derivation under these rules. An erased logical index will need the same check at instantiation. Keep the distinctions in the elaborator, interface reader and optional Core Lint.
+
 For general positive datatypes, define the interpretation of admissible values. Prove the constructor, recursor, substitution and conversion cases. For recursive source definitions and closed type families, check coverage over the reachable pattern vectors and justify termination across the recursive group. A totality verdict can select candidates to check. A checked logical derivation must survive substitution, separate compilation and optimization.
 
 ## Implementation and verification order

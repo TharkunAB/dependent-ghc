@@ -1440,8 +1440,8 @@ pprPrecIfaceType prec ty =
 -- | Render the stored visibility of a retained runtime binder.
 -- See Note [Retained interface visibility].
 pprIfaceDepFunArrow :: DepFunTyFlag -> SDoc
-pprIfaceDepFunArrow DepFunVisible = arrow
-pprIfaceDepFunArrow DepFunInvisible = dot
+pprIfaceDepFunArrow (VisibleDepFun _)     = arrow
+pprIfaceDepFunArrow (InvisibleDepFun _ _) = dot
 
 {- Note [Ordinary arrow matchability in user output]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

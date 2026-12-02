@@ -81,7 +81,7 @@ import GHC.Types.Name.Reader (unLocWithUserRdr)
 import GHC.Types.Var.Env
 import GHC.Types.Var.Set
 import GHC.Types.Var     ( Id, ExistsTyFlag(ImplicitExists), VarBndr(..)
-                        , isInvisibleFunArg, isVisibleFunArg, mkTyVar, tyVarName
+                        , isInvisibleDepFunFlag, isInvisibleFunArg, isVisibleFunArg, mkTyVar, tyVarName
                         , isId, setVarType )
 import GHC.Types.SourceFile
 import GHC.Types.SrcLoc
@@ -1506,7 +1506,7 @@ check_type ve (TermVarTy v)
            failWithTc $ TcRnRetainedQuantificationError (RetainedInvalidBinder v)
        ; check_retained_index ve v }
 check_type ve ty@(DepFunTy vis v body)
-  = do { when (vis == DepFunInvisible) $
+  = do { when (isInvisibleDepFunFlag vis) $
            checkTcM (forAllAllowed (ve_rank ve)) $
              let (env1, tidy_ty) = tidyOpenTypeX (ve_tidy_env ve) ty
              in (env1, TcRnForAllRankErr (ve_rank ve) tidy_ty)

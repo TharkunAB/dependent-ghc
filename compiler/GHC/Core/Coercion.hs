@@ -1554,7 +1554,7 @@ mkPiCo r ma v co
 mkFunResCo :: Role -> Matchability -> Id -> Coercion -> Coercion
 mkFunResCo role ma id res_co
   | isNonCoVarId id
-  , id `elemVarSet` tyCoVarsOfCo res_co
+  , varTermMode id == LogicalMode || id `elemVarSet` tyCoVarsOfCo res_co
   = if isNativeOpaqueValueId id && ma `eqType` unmatchableDataConTy
     then mkDepFunCo id res_co
     else if isNativeClassDictionaryId id

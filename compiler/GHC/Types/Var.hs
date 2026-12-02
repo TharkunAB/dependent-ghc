@@ -77,7 +77,7 @@ module GHC.Types.Var (
         depFunTermMode, setDepFunTermMode,
 
         -- * Retained function visibility
-        DepFunTyFlag(DepFunVisible, DepFunInvisibleSpec, DepFunInvisible, DepFunInferred),
+        DepFunTyFlag(VisibleDepFun, InvisibleDepFun, DepFunVisible, DepFunInvisibleSpec, DepFunInvisible, DepFunInferred),
         isInvisibleDepFunFlag, isInferredDepFunFlag,
         eqDepFunVis, cmpDepFunVis, normalizeDepFunVis, pprDepFunTy,
 
@@ -630,7 +630,7 @@ data DepFunTyFlag
 A binder's mode states an obligation on its argument. Visibility records
 how the caller supplies the argument. Both visible and invisible retained
 binders consume a value in Core. The visibility patterns below construct
-the programmatic default. When transforming a type, retain the original
+and match the programmatic default. When transforming a type, retain the original
 flag or copy its mode if the visibility changes.
 
 Nominal type comparison and TypeMap keys distinguish the modes. A coercion
@@ -640,12 +640,10 @@ not supply a symmetric equality of function types.
 -}
 
 pattern DepFunVisible :: DepFunTyFlag
-pattern DepFunVisible <- VisibleDepFun _
-  where DepFunVisible = VisibleDepFun ProgrammaticMode
+pattern DepFunVisible = VisibleDepFun ProgrammaticMode
 
 pattern DepFunInvisibleSpec :: Specificity -> DepFunTyFlag
-pattern DepFunInvisibleSpec spec <- InvisibleDepFun _ spec
-  where DepFunInvisibleSpec spec = InvisibleDepFun ProgrammaticMode spec
+pattern DepFunInvisibleSpec spec = InvisibleDepFun ProgrammaticMode spec
 
 -- | Read the obligation for an argument at this binder.
 depFunTermMode :: DepFunTyFlag -> TerminationMode
@@ -654,8 +652,8 @@ depFunTermMode (InvisibleDepFun mode _) = mode
 
 -- | Replace the termination mode while preserving visibility and specificity.
 setDepFunTermMode :: TerminationMode -> DepFunTyFlag -> DepFunTyFlag
-setDepFunTermMode mode DepFunVisible             = VisibleDepFun mode
-setDepFunTermMode mode (DepFunInvisibleSpec sp)  = InvisibleDepFun mode sp
+setDepFunTermMode mode (VisibleDepFun _)      = VisibleDepFun mode
+setDepFunTermMode mode (InvisibleDepFun _ sp) = InvisibleDepFun mode sp
 
 instance Show DepFunTyFlag where
   show flag = vis ++ case depFunTermMode flag of
@@ -663,9 +661,9 @@ instance Show DepFunTyFlag where
     LogicalMode      -> " %L"
     where
       vis = case flag of
-        DepFunVisible                       -> "DepFunVisible"
-        DepFunInvisibleSpec SpecifiedSpec   -> "DepFunInvisible"
-        DepFunInvisibleSpec InferredSpec    -> "DepFunInferred"
+        VisibleDepFun _                     -> "DepFunVisible"
+        InvisibleDepFun _ SpecifiedSpec     -> "DepFunInvisible"
+        InvisibleDepFun _ InferredSpec      -> "DepFunInferred"
 
 pattern DepFunInvisible :: DepFunTyFlag
 pattern DepFunInvisible <- DepFunInvisibleSpec _
@@ -675,17 +673,14 @@ pattern DepFunInvisible <- DepFunInvisibleSpec _
 pattern DepFunInferred :: DepFunTyFlag
 pattern DepFunInferred = DepFunInvisibleSpec InferredSpec
 
-{-# COMPLETE DepFunVisible, DepFunInvisible #-}
-{-# COMPLETE DepFunVisible, DepFunInvisibleSpec #-}
-
 -- | Test whether a 'DepFunTyFlag' is invisible in source syntax.
 isInvisibleDepFunFlag :: DepFunTyFlag -> Bool
-isInvisibleDepFunFlag DepFunVisible           = False
-isInvisibleDepFunFlag (DepFunInvisibleSpec _) = True
+isInvisibleDepFunFlag VisibleDepFun{}   = False
+isInvisibleDepFunFlag InvisibleDepFun{} = True
 
 -- | Test whether an invisible 'DepFunTyFlag' has 'InferredSpec'.
 isInferredDepFunFlag :: DepFunTyFlag -> Bool
-isInferredDepFunFlag (DepFunInvisibleSpec InferredSpec) = True
+isInferredDepFunFlag (InvisibleDepFun _ InferredSpec) = True
 isInferredDepFunFlag _                                  = False
 
 -- | Compare visibility and mode, ignoring invisible specificity.
@@ -709,11 +704,11 @@ normalizeDepFunVis flag                    = flag
 -- | Print a retained quantifier binder and body using the source delimiter
 -- for its visibility and specificity.
 pprDepFunTy :: DepFunTyFlag -> SDoc -> SDoc -> SDoc
-pprDepFunTy DepFunVisible binder_inner body =
+pprDepFunTy (VisibleDepFun _) binder_inner body =
   sep [text "foreach" <+> parens binder_inner, arrow <+> body]
-pprDepFunTy (DepFunInvisibleSpec SpecifiedSpec) binder_inner body =
+pprDepFunTy (InvisibleDepFun _ SpecifiedSpec) binder_inner body =
   sep [text "foreach" <+> parens binder_inner <> dot, body]
-pprDepFunTy (DepFunInvisibleSpec InferredSpec) binder_inner body =
+pprDepFunTy (InvisibleDepFun _ InferredSpec) binder_inner body =
   sep [text "foreach" <+> braces binder_inner <> dot, body]
 
 instance Binary DepFunTyFlag where

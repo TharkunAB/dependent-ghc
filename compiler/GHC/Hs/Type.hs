@@ -2080,8 +2080,8 @@ ppr_mono_ty (HsForEachTy { hst_xforeach = ann, hst_bndrs = bndrs, hst_body = ty 
   where
     binders = text "foreach" <+> interppSP bndrs
     prefix = case hsForEachVisibility ann of
-      DepFunVisible   -> binders <+> arrow
-      DepFunInvisible -> binders <> dot
+      VisibleDepFun _     -> binders <+> arrow
+      InvisibleDepFun _ _ -> binders <> dot
 
 ppr_mono_ty (HsQualTy { hst_ctxt = ctxt, hst_body = ty })
   = sep [pprLHsContextAlways ctxt, ppr_mono_lty ty]
