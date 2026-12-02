@@ -6,7 +6,7 @@ import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import GHC.Core.Coercion.Axiom
   (CoAxiomRule(BranchedAxiom), coAxiomSingleBranch_maybe, coAxBranchTyVars)
 import GHC.Core.TyCo.Compare (eqType)
-import GHC.Core.TyCo.Rep (UnivCoProvenance(PluginProv))
+import GHC.Core.TyCo.Rep (UnivCoProvenance(PluginProv, ZappedProv))
 import GHC.Plugins
 import GHC.Types.Name.Cache (NameCache(nsNames), lookupOrigNameCache)
 import GHC.Types.TyThing (TyThing(ATyCon))
@@ -36,13 +36,16 @@ lifecycle mode event = when (mode `elem` ["identity", "decline", "ordinary"]) $
 step :: CommandLineOption -> IORef Int -> TypeEvalCtx -> Type -> IO TypeEvalResult
 step "ordinary" _ _ _ = TypeEvalNoRewrite <$ lifecycle "ordinary" "step"
 step mode used ctx lhs
-  | Just (family, [arg]) <- splitTyConApp_maybe lhs
+  | Just (family, args) <- splitTyConApp_maybe lhs
   , Just origin <- nameModule_maybe (tyConName family)
   , moduleUnit origin == homeUnitAsUnit (hsc_home_unit (tec_hsc_env ctx))
   , moduleNameString (moduleName origin) == "EvalPluginFamilies"
-  = case occNameString (nameOccName (tyConName family)) of
-      "NativeIdentity" -> fail "The built-in family reduced only after plugin dispatch"
-      "ExternalIdentity" -> identityStep origin arg
+  = case (occNameString (nameOccName (tyConName family)), args) of
+      ("NativeIdentity", [_]) -> fail "The built-in family reduced only after plugin dispatch"
+      ("ExternalIdentity", [arg]) -> identityStep origin arg
+      ("DependentIdentity", [_, arg]) | mode == "dependent-identity" ->
+        pure $ TypeEvalRewriteTo
+          (mkUnivCo (PluginProv "EvalPluginFamilies.DependentIdentity") [] Nominal lhs arg) arg
       _ -> pure TypeEvalNoRewrite
   | otherwise = pure TypeEvalNoRewrite
   where
@@ -53,6 +56,7 @@ step mode used ctx lhs
             (mkUnivCo (PluginProv "EvalPluginFamilies.ExternalIdentity") [] Nominal lhs arg) arg
       "same" -> limited 1 $ pure $ TypeEvalRewriteTo (mkNomReflCo lhs) lhs
       "kind" -> pure $ TypeEvalRewriteTo (mkNomReflCo lhs) boolTy
+      "zapped" -> pure $ TypeEvalRewriteTo (mkUnivCo ZappedProv [] Nominal lhs arg) arg
       _ | mode `elem` ["axiom", "cycle", "ordinary-depth-disabled", "role", "endpoint", "scope"] ->
         limited axiomLimit $ do
           -- A variable quantified by the equation is local to that equation.

@@ -3376,10 +3376,13 @@ lintCoercion co@(UnivCo { uco_role = r, uco_prov = prov
        ; lintType ty2
        ; let tk1 = typeKind ty1
              tk2 = typeKind ty2
-             compiler_only = failWithL $
-               text "Compiler-only provenance in type-evaluation plugin evidence:" <+> ppr prov
-       ; plugin_result <- isTypeEvalPluginResult
-       ; when plugin_result $ case prov of
+             check_allowed allowed = do
+               scope <- getInScope
+               unless (any (matchesCompilerUnivCo scope co) allowed) $
+                 failWithL $
+                   text "Compiler-only provenance in type-evaluation plugin evidence:" <+> ppr prov
+       ; mb_allowed <- typeEvalPluginAllowedUnivCos
+       ; for_ mb_allowed $ \allowed -> case prov of
            PhantomProv -> lintL (tk1 `eqType` tk2)
              (text "Mixed-kind phantom coercion in type-evaluation plugin evidence")
            ProofIrrelProv -> do
@@ -3390,9 +3393,9 @@ lintCoercion co@(UnivCo { uco_role = r, uco_prov = prov
                (text "Proof irrelevance requires homogeneous coercions at nominal or representational role")
            PluginProv name -> lintL (not (all isSpace name))
              (text "Unnamed type-evaluation plugin evidence")
-           SubMultProv   -> compiler_only
-           CanonicalProv -> compiler_only
-           ZappedProv    -> compiler_only
+           SubMultProv   -> check_allowed allowed
+           CanonicalProv -> check_allowed allowed
+           ZappedProv    -> check_allowed allowed
 
          -- Runtime representations are not settled until after constraint solving,
          -- so skip those checks when dealing with a 'TcCoercion'.
@@ -3694,6 +3697,7 @@ validateTypeEvalPluginRewrite cfg in_scope lhs co rhs
   = Right ()
   where
     vars = nonDetEltsUniqSet (getInScopeVars in_scope)
+    allowed_univcos = foldr collectCompilerUnivCosType [] (lhs : map varType vars)
     cfg' = tcCoercionLintConfig (cfg { l_vars = vars
                                     , l_flags = (l_flags cfg) { lf_check_linearity = True } })
     (_, errs) = initL cfg' $ with_plugin_result $
@@ -3703,8 +3707,89 @@ validateTypeEvalPluginRewrite cfg in_scope lhs co rhs
         lintCoercion co
         lintType rhs
     with_plugin_result check = LintM $ \ env acc ->
-      unLintM check (env { le_type_eval_plugin_result = True }) acc
+      unLintM check (env { le_type_eval_plugin_result = Just allowed_univcos }) acc
     -- nonDet is fine: 'initL' only builds a 'VarEnv' from these.
+
+-- | Return True for compiler-only 'UnivCoProvenance' values.
+isCompilerOnlyProv :: UnivCoProvenance -> Bool
+isCompilerOnlyProv SubMultProv   = True
+isCompilerOnlyProv CanonicalProv = True
+isCompilerOnlyProv ZappedProv    = True
+isCompilerOnlyProv _             = False
+
+-- | Check whether a returned 'UnivCo' matches compiler evidence in this scope.
+matchesCompilerUnivCo :: InScopeSet -> Coercion -> Coercion -> Bool
+matchesCompilerUnivCo scope
+  (UnivCo { uco_prov = p1, uco_role = r1, uco_lty = l1, uco_rty = t1, uco_deps = d1 })
+  original@(UnivCo { uco_prov = p2, uco_role = r2, uco_lty = l2, uco_rty = t2, uco_deps = d2 })
+  = p1 == p2
+    && r1 == r2
+    && l1 `eqType` l2
+    && t1 `eqType` t2
+    && null (univCoDepsHoles d1)
+    && null (univCoDepsHoles d2)
+    && mkVarSet (univCoDepsCoVars d1) == mkVarSet (univCoDepsCoVars d2)
+    && allVarSet same_binding (tyCoVarsOfCo original)
+  where
+    same_binding v = case lookupInScope scope v of
+      Just b -> isTyVar v == isTyVar b
+                && isCoVar v == isCoVar b
+                && varType v `eqType` varType b
+                && (not (isId v) || idMult v `eqType` idMult b)
+      Nothing -> False
+matchesCompilerUnivCo _ _ _ = False
+
+-- | Collect compiler-only 'UnivCo' sub-coercions already present in a type.
+-- See Note [Validating type-evaluation plugin evidence].
+collectCompilerUnivCosType :: Type -> [Coercion] -> [Coercion]
+collectCompilerUnivCosType = go_ty
+  where
+    go_ty (TyVarTy _) acc   = acc
+    go_ty (TermVarTy _) acc = acc
+    go_ty (TermAppTy _ arg) acc = go_ty arg acc
+    go_ty (ExistsTy _ b body) acc = go_ty (varType b) (go_ty body acc)
+    go_ty (DepDictTy b body) acc = go_ty (varType b) (go_ty body acc)
+    go_ty (ClassAppTy _ insts dict arg kind) acc =
+      foldr go_ty (go_ty dict (go_ty arg (go_ty kind acc))) insts
+    go_ty (DepFunTy _ b body) acc =
+      go_ty (varType b) (go_ty (idMult b) (go_ty body acc))
+    go_ty (AppTy t1 t2) acc = go_ty t1 (go_ty t2 acc)
+    go_ty (TyConApp _ tys) acc = foldr go_ty acc tys
+    go_ty (FunTy { ft_ma = ma, ft_mult = w, ft_arg = arg, ft_res = res }) acc =
+      go_ty ma (go_ty w (go_ty arg (go_ty res acc)))
+    go_ty (ForAllTy ma (Bndr tv _) body) acc =
+      go_ty ma (go_ty (varType tv) (go_ty body acc))
+    go_ty (CastTy ty co) acc = go_ty ty (go_co co acc)
+    go_ty (LitTy _) acc = acc
+    go_ty (CoercionTy co) acc = go_co co acc
+
+    go_mco MRefl acc    = acc
+    go_mco (MCo co) acc = go_co co acc
+
+    go_co (CoVarCo _) acc = acc
+    go_co (Refl ty) acc = go_ty ty acc
+    go_co (GRefl _ ty mco) acc = go_ty ty (go_mco mco acc)
+    go_co (TyConAppCo _ _ cos) acc = foldr go_co acc cos
+    go_co (AppCo c1 c2) acc = go_co c1 (go_co c2 acc)
+    go_co (TermAppCo _ c) acc = go_co c acc
+    go_co (DepFunCo _ _ b dom body) acc =
+      go_ty (varType b) (go_ty (idMult b) (go_mco dom (go_co body acc)))
+    go_co (ForAllCo { fco_tcv = tcv, fco_ma = ma_co, fco_kind = k_co, fco_body = body }) acc =
+      go_ty (varType tcv) (go_co ma_co (go_mco k_co (go_co body acc)))
+    go_co (FunCo { fco_ma = cm, fco_mult = cw, fco_arg = c1, fco_res = c2 }) acc =
+      go_co cm (go_co cw (go_co c1 (go_co c2 acc)))
+    go_co co@(UnivCo { uco_prov = prov, uco_lty = t1, uco_rty = t2 }) acc =
+      let acc' = go_ty t1 (go_ty t2 acc)
+      in if isCompilerOnlyProv prov then co : acc' else acc'
+    go_co (SymCo c) acc = go_co c acc
+    go_co (TransCo c1 c2) acc = go_co c1 (go_co c2 acc)
+    go_co (SelCo _ c) acc = go_co c acc
+    go_co (LRCo _ c) acc = go_co c acc
+    go_co (InstCo c1 c2) acc = go_co c1 (go_co c2 acc)
+    go_co (AxiomCo _ cos) acc = foldr go_co acc cos
+    go_co (KindCo c) acc = go_co c acc
+    go_co (SubCo c) acc = go_co c acc
+    go_co (HoleCo _) acc = acc
 
 {- Note [Validating type-evaluation plugin evidence]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -3714,12 +3799,19 @@ that scope to lint the returned type and coercion. In particular,
 check for variables that escape the redex.
 Coercion holes have no lexical binding site. This hook cannot track a
 solver dependency on a hole. Reject any unfilled hole in the result.
-The hook requires the proof derivation, or a named plugin assertion.
-Reject compiler-only SubMultProv, CanonicalProv and ZappedProv in the
-result, since their derivations are unavailable. A heterogeneous
-PhantomProv or ProofIrrelProv also needs a kind coercion that UnivCo does
-not retain. Require equal operand kinds for both. ProofIrrelProv must
-relate two CoercionTy operands at nominal or representational role.
+The hook requires a proof derivation or a named plugin assertion. The
+compiler may already have erased a proof, for example when it zaps a kind
+coercion during a native family reduction. A plugin can carry that cast
+through a rewrite. A compiler-only UnivCo in the result must match one
+from the original redex or an in-scope variable's type. Compare its
+provenance, role, endpoints and coercion dependencies. Check the bindings
+of its free variables at the result occurrence. The same Unique can bind
+a variable with a different type under an enclosing binder. A change to
+the type of a coercion dependency can invalidate the original proof.
+
+A heterogeneous PhantomProv or ProofIrrelProv needs a kind coercion that
+UnivCo does not retain. Require equal operand kinds for both. ProofIrrelProv
+must relate two CoercionTy operands at nominal or representational role.
 
 Check the proof structure before computing its endpoints. The reduction
 requires nominal evidence from the original redex to the returned type
@@ -3997,8 +4089,10 @@ type LintLevel = Int
 -- See Note [GHC Formalism]
 data LintEnv
   = LE { le_scoped_dictionaries :: !Bool
-       , le_type_eval_plugin_result :: !Bool
-           -- ^ Check the evidence contract of a type-evaluation plugin.
+       , le_type_eval_plugin_result :: !(Maybe [Coercion])
+           -- ^ When 'Just allowed', check the evidence contract of a
+           -- type-evaluation plugin, permitting only compiler-only 'UnivCo'
+           -- coercions already present in @allowed@.
        , le_flags    :: !LintFlags      -- Linting the result of this pass
        , le_loc      :: [LintLocInfo]   -- Locations
        , le_level    :: !LintLevel
@@ -4374,7 +4468,7 @@ initL cfg m
     vars = l_vars cfg
     init_level = 0
     env = LE { le_scoped_dictionaries = False
-             , le_type_eval_plugin_result = False
+             , le_type_eval_plugin_result = Nothing
              , le_flags    = l_flags cfg
              , le_level    = init_level
              , le_vars     = mkVarEnv [ (v,(v, init_level)) | v <- vars ]
@@ -4421,9 +4515,10 @@ allowDeadOccs =
 getLintFlags :: LintM LintFlags
 getLintFlags = LintM $ \ env errs -> fromBoxedLResult (Just (le_flags env), errs)
 
--- | Check whether Lint is validating a type-evaluation plugin result.
-isTypeEvalPluginResult :: LintM Bool
-isTypeEvalPluginResult =
+-- | Return the compiler-only 'UnivCo' coercions already present in the redex
+-- when Lint is validating a type-evaluation plugin result.
+typeEvalPluginAllowedUnivCos :: LintM (Maybe [Coercion])
+typeEvalPluginAllowedUnivCos =
   LintM $ \ env errs -> fromBoxedLResult (Just (le_type_eval_plugin_result env), errs)
 
 updLintFlags :: (LintFlags -> LintFlags) -> LintM a -> LintM a
