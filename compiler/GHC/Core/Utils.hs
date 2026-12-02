@@ -3028,10 +3028,14 @@ dataConInstPat use_orig fss uniqs mult con inst_tys
       = let ev_tele = filter (not . isTyVar . ctb_var) (dataConTeleBndrs con)
         in map unrestricted theta
            ++ interleaveConTele ev_tele (unrestricted . varType . ctb_var) orig_arg_tys
-           ++ map unrestricted (eqSpecPreds eq_spec)
+           ++ map unrestricted result_pred_types
       | use_orig
       = map unrestricted (eqSpecPreds eq_spec ++ theta) ++ orig_arg_tys
       | otherwise = dataConRepArgTys con
+    result_proofs = dataConRetainedResultProofs con
+    result_pred_types
+      | null result_proofs = eqSpecPreds eq_spec
+      | otherwise = map varType result_proofs
     arg_strs
       | use_orig  = repeat NotMarkedStrict
       | otherwise = drop (count isCoVar ex_tvs) (dataConRepStrictness con)
@@ -3077,7 +3081,9 @@ dataConInstPat use_orig fss uniqs mult con inst_tys
       [] -> []
       binders -> [Right Nothing | _ <- dataConOtherTheta con]
                  ++ interleaveConTele tele_bndrs tele_slot (map Right binders)
-                 ++ [Right Nothing | _ <- eq_spec]
+                 ++ (if null result_proofs
+                     then [Right Nothing | _ <- eq_spec]
+                     else map (Right . Just) result_proofs)
       -- See Note [Retained constructor result equality],
       -- Note [Constructor telescope after the fields], and
       -- Note [Unpacked ordinary fields in retained constructors] in GHC.Core.DataCon.
@@ -3101,7 +3107,9 @@ dataConInstPat use_orig fss uniqs mult con inst_tys
       where
         field = mk_id_var subst uniq fs ty str
         Subst in_scope ids tvs cvs = subst
-        subst' = Subst (extendInScopeSet in_scope field) ids' tvs cvs
+        subst'
+          | Just old <- mb, isCoVar old = Type.extendTCvSubstWithClone subst old field
+          | otherwise = Subst (extendInScopeSet in_scope field) ids' tvs cvs
         ids' = case mb of
                  Nothing  -> ids
                  Just old -> extendVarEnv ids old (Var field)
@@ -3112,7 +3120,9 @@ A retained constructor field binds a runtime Id over the types of later fields.
 Freshen fields from left to right. After each retained field, substitute its
 actual pattern Id for the template Id in the remaining field types. Extend the
 in-scope set too, so substitution avoids capture under nested retained binders.
-Do not put these runtime fields among the erased existential binders.
+A named result proof can occur in the types of later proofs. Clone it in
+the coercion substitution, in the same pass that clones the other binders.
+Do not put runtime fields or these proofs among the leading existentials.
 
 Keep the ordinary constructor path unchanged. A retained constructor can
 unpack ordinary fields; use 'dataConRepFieldBinders' and

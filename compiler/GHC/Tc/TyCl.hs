@@ -7383,7 +7383,7 @@ checkValidDataCon dflags existential_ok tc con
                    valid_eq_spec = null eq_spec ||
                      validRetainedResultEqSpec univ_tvs retained_fields late_tvs eq_spec
                    tele = dataConTeleBndrs con
-             -- The late binder stays existential, with homogeneous result equality.
+             -- The late binder and its result proofs stay in the telescope.
              ; unless (disjointVarSet late_tvs (mkVarSet univ_tvs)
                        && (disjointVarSet late_tvs (tyCoVarsOfType orig_res_ty) || valid_eq_spec)) $
                  failWithTc $ TcRnRetainedQuantificationError RetainedConLateResultBinder
@@ -8168,7 +8168,7 @@ checkValidRoles tc
   where
     check_dc_roles datacon
       = do { traceTc "check_dc_roles" (ppr datacon <+> ppr (tyConRoles tc))
-           ; mapM_ (check_ty_roles result_env Representational) (eqSpecPreds eq_spec)
+           ; mapM_ (check_ty_roles result_env Representational) (dataConEqSpecPreds datacon)
            ; mapM_ (check_ty_roles result_env Nominal . tyVarKind) late_tvs
            ; mapM_ (check_ty_roles result_env Representational . varType)
                    [v | ConTeleBndr _ v _ <- tele, not (isTyVar v)]
@@ -8178,7 +8178,7 @@ checkValidRoles tc
              else check_fields local_env field_binders arg_tys }
                     -- See Note [Role-checking data constructor arguments] in GHC.Tc.TyCl.Utils
       where
-        (univ_tvs, ex_tvs, eq_spec, theta, arg_tys, _res_ty)
+        (univ_tvs, ex_tvs, _, theta, arg_tys, _res_ty)
           = dataConFullSig datacon
         univ_roles = zipVarEnv univ_tvs (tyConRoles tc)
               -- zipVarEnv uses zipEqual, but we don't want that for ex_tvs

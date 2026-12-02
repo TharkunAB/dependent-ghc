@@ -35,7 +35,7 @@ import GHC.Core.Coercion.Axiom (CoAxBranch, coAxBranchRHS, coAxiomBranches, from
 import GHC.Core.ConLike (ConLike (..))
 import GHC.Core.DataCon
   ( DataCon, dataConExTyCoVars, dataConFullSig, dataConHasLateEvidence, dataConName
-  , dataConRepArgTys, dataConRepArity, dataConTyCon, eqSpecPair, eqSpecPreds )
+  , dataConRepArgTys, dataConRepArity, dataConTyCon, eqSpecPair, dataConEqSpecPreds )
 import GHC.Core.FamInstEnv (FamInstEnvs, normaliseTypeWithFuel)
 import GHC.Core.FVs (exprFreeIds, exprFreeVars, exprSomeFreeVarsList, exprsFreeVars)
 import GHC.Core.Make (mkWildValBinder)
@@ -2955,8 +2955,8 @@ tyConReaches fam_envs start target = search emptyNameSet [start]
           let next =
                 [ t'
                 | dc <- tyConDataCons t
-                , let (_, _, eq_spec, theta, orig_args, _) = dataConFullSig dc
-                , ty <- eqSpecPreds eq_spec ++ theta ++ map scaledThing orig_args
+                , let (_, _, _, theta, orig_args, _) = dataConFullSig dc
+                , ty <- dataConEqSpecPreds dc ++ theta ++ map scaledThing orig_args
                 , t' <- reachableTyCons fam_envs ty
                 , isAlgTyCon t'
                 , not (isClassTyCon t')
@@ -3161,8 +3161,8 @@ computeDatatypeSccs fam_envs seeds = mkNameEnv
     fieldTyCons t =
       [ t'
       | dc <- tyConDataCons t
-      , let (_, _, eq_spec, theta, orig_args, _) = dataConFullSig dc
-      , ty <- eqSpecPreds eq_spec ++ theta ++ map scaledThing orig_args
+      , let (_, _, _, theta, orig_args, _) = dataConFullSig dc
+      , ty <- dataConEqSpecPreds dc ++ theta ++ map scaledThing orig_args
       , t' <- reachableTyCons fam_envs ty
       ]
 
@@ -3412,8 +3412,8 @@ isStrictlyPositiveDatatype fam_envs scc_names tc =
   where
     strictlyPositiveCon :: DataCon -> Bool
     strictlyPositiveCon dc =
-      let (_, ex_tvs, eq_spec, theta, orig_args, _) = dataConFullSig dc
-          constraints = eqSpecPreds eq_spec ++ theta
+      let (_, ex_tvs, _, theta, orig_args, _) = dataConFullSig dc
+          constraints = dataConEqSpecPreds dc ++ theta
           risky = mkVarSet [ tv | tv <- ex_tvs, kindHoldsTypes (tyVarKind tv) ]
           -- An existential variable that appears alongside a recursive TyCon
           -- inside a non-recursive container field (such as @b :~: S@) can be
@@ -3588,9 +3588,9 @@ strictlyPositiveInSet fam_envs initial_rec_tcs initial_pos_tvs initial_risky_tvs
             | isAlgDataTyCon tc
             , let tc_tvs = tyConTyVars tc
             , equalLength args tc_tvs
-            , all (\dc -> let (univ_tvs, _, eq_spec, _, _, _) = dataConFullSig dc
+            , all (\dc -> let (univ_tvs, _, _, _, _, _) = dataConFullSig dc
                               outer_pos = delVarSetList pos_tvs univ_tvs
-                          in all (no_occ rec_tcs outer_pos . expandTypeSynonyms) (eqSpecPreds eq_spec))
+                          in all (no_occ rec_tcs outer_pos . expandTypeSynonyms) (dataConEqSpecPreds dc))
                   (tyConDataCons tc)
             -> if tyConName tc `elemNameSet` rec_tcs
                  then all (\(tv, arg) ->

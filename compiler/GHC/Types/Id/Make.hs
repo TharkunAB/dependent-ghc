@@ -925,9 +925,12 @@ mkDataConRep platform dc_bang_opts fam_envs wrap_name data_con
 
     tycon        = dataConTyCon data_con       -- The representation TyCon (not family)
     wrap_ty      = dataConWrapperType data_con
-    eq_tys       = case gadt_proof of
-                     Just (_, index_preds) -> index_preds
-                     Nothing -> eqSpecPreds eq_spec
+    -- The named proofs remain binders in the worker type. Project their
+    -- types here only for representation slots and strictness information.
+    eq_tys
+      | proofs@(_ : _) <- dataConRetainedResultProofs data_con = map varType proofs
+      | Just (_, index_preds) <- gadt_proof = index_preds
+      | otherwise = eqSpecPreds eq_spec
     ev_tys       = eq_tys ++ theta
     -- The type binders of the telescope are type arguments, not fields.
     -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.

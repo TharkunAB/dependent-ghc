@@ -178,7 +178,7 @@ An algebraic GADT constructor can interleave universal `forall` binders, existen
 MkT :: forall a -> foreach (n :: Nat) -> Vec a n -> T
 ```
 
-`GHC.Core.DataCon` represents a constructor telescope with five coordinated fields:
+`GHC.Core.DataCon` uses these fields to represent a constructor telescope:
 
 - `dcUnivTyVars`: datatype parameters in datatype declaration order.
 - `dcExTyCoVars`: existential type and coercion variables bound before source fields. Leading `dcExTyCoVars` and prefix `dcOtherTheta` constraints can coexist with late `dcTeleBndrs` on the same constructor.
@@ -189,9 +189,17 @@ MkT :: forall a -> foreach (n :: Nat) -> Vec a n -> T
 A result equality can mention a late erased type binder. For example,
 `Pack :: foreach (n :: Nat) -> forall a. Vec a n -> Sized a` gives the
 worker a fresh universal parameter `r`. The worker binds `a` after
-`n` and takes `r ~# a` after the fields. Both sides of the equality
-must have the same kind. A result refinement that changes the kind of
-another index would require transport across that change.
+`n` and takes `r ~# a` after the fields.
+
+A direct late type variable can also refine an index with a different
+kind. For `At :: foreach (n :: Nat) -> forall (i :: Fin n) -> At n i`,
+the worker takes `c :: m ~# n` followed by
+`d :: (j |> Fin c) ~# i`. Both equalities are homogeneous. The
+`dcRetainedResultProofs` suffix places both proofs after `n` and
+`i`. The first proof needs a named binder because the second proof
+refers to it. The interface reader regenerates the binders from
+the source EqSpecs. The promoted constructor keeps its source binders
+and source result `At n i`.
 
 Each retained field enters scope over subsequent field types, later `dcTeleBndrs`, and `dcEqSpec` equations in source order. At runtime, each retained field stays boxed in one heap slot so its `Id` preserves `DepFunTy` scope, while non-dependent strict ordinary fields can unpack (`dcr_field_counts` and `dataConRepTeleBndrs` remap `ctb_after` from source fields to worker field slots; `Note [Unpacked ordinary fields in retained constructors]`). When the user quantifier order differs from datatype parameter order, GHC generates a wrapper that reorders arguments while the worker quantifies in datatype order. Eligible retained constructors with telescopes also promote into type constructors via `promotedRetainedConTelescope` (`dataConHasPromotedRetainedTele` in `GHC.Core.DataCon`), lifting retained fields and post-field equality constraints into promoted `TyCon` binders and closed-family branch coercion binders (`cab_cvs`).
 

@@ -1,2 +1,2 @@
 GHC-83605
-a result index that uses a later type binder must retain its kind.
+the result index cannot use this later type binder.

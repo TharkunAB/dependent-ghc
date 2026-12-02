@@ -1,11 +1,13 @@
-{-# LANGUAGE DependentTypes #-}
+{-# LANGUAGE DependentTypes, StandaloneKindSignatures #-}
 module LateConstructorResultKindFail where
 
+import Data.Kind (Type)
+
 data Nat = Z | S Nat
-
 data Fin (n :: Nat) where
-  FZ :: Fin (S n)
+  FS :: Fin n -> Fin (S n)
 
--- The retained n would change the kind of the late result index.
-data At (n :: Nat) (i :: Fin n) where
-  At :: foreach (n :: Nat) -> forall (i :: Fin n) -> At n i
+-- Transport is restricted to a late binder as the full result index.
+type At :: forall (n :: Nat) -> Fin n -> Type
+data At n i where
+  At :: foreach (n :: Nat) -> forall (i :: Fin n) -> At (S n) (FS i)

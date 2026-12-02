@@ -241,7 +241,7 @@ buildDataConWithTelescope late_count retained_binders tele_bndrs fam_envs dc_ban
         ; let stupid_ctxt = mkDataConStupidTheta rep_tycon (map scaledThing arg_tys) univ_tvs
               tag = lookupNameEnv_NF tag_map src_name
               -- See Note [Constructor tag allocation], fixes #14657
-              data_con = mkDataConWithTelescope late_count retained_binders tele_bndrs src_name declared_infix prom_info
+              data_con = mkDataConWithTelescope late_count retained_binders tele_bndrs result_proofs src_name declared_infix prom_info
                                    src_bangs impl_bangs str_marks field_lbls
                                    univ_tvs worker_exs
                                    noConcreteTyVars
@@ -257,8 +257,15 @@ buildDataConWithTelescope late_count retained_binders tele_bndrs fam_envs dc_ban
                 = (ex_tvs ++ proofs, rest)
                 | otherwise
                 = (ex_tvs, us)
+              -- Source and interface constructors derive the same worker order.
+              -- See Note [Retained constructor result equality] in GHC.Core.DataCon.
+              (result_proofs, rep_us)
+                | not (null retained_binders)
+                = buildRetainedGadtProofs worker_us eq_spec
+                | otherwise
+                = ([], worker_us)
               (dc_rep, impl_bangs, str_marks)
-                = initUs_ worker_us (mkDataConRep platform dc_bang_opts fam_envs wrap_name data_con)
+                = initUs_ rep_us (mkDataConRep platform dc_bang_opts fam_envs wrap_name data_con)
 
         ; traceIf (text "buildDataCon 2" <+> ppr src_name)
         ; return data_con }

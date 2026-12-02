@@ -878,23 +878,21 @@ cvObtainTerm hsc_env max_depth force old_ty hval = runTR hsc_env $ do
         Right dcname <- liftIO $ constrClosToName hsc_env clos
         (mb_dc, _)   <- tryTc (tcLookupDataCon dcname)
         case mb_dc of
-          Nothing -> do -- This can happen for private constructors compiled -O0
-                        -- where the .hi descriptor does not export them
-                        -- In such case, we return a best approximation:
-                        --  ignore the unpointed args, and recover the pointed ones
-                        -- This preserves laziness, and should be safe.
-                       traceTR (text "Not constructor" <+> ppr dcname)
-                       let dflags = hsc_dflags hsc_env
-                           tag = showPpr dflags dcname
-                       vars     <- mapM (const (newVar liftedTypeKind)) pArgs
-                       subTerms <- sequence $ zipWith (\x tv ->
-                           go (pred max_depth) tv tv x) pArgs vars
-                       return (Term my_ty (Left ('<' : tag ++ ">")) a subTerms)
-          Just dc -> do
+          Just dc | null (dataConRetainedResultProofs dc) -> do
             traceTR (text "Is constructor" <+> (ppr dc $$ ppr my_ty))
             subTtypes <- getDataConArgTys dc my_ty
             subTerms <- extractSubTerms (\ty -> go (pred max_depth) ty ty) pArgs dArgs subTtypes
             return (Term my_ty (Right dc) a subTerms)
+          _ -> do
+            -- A private constructor can be absent from an O0 interface.
+            -- See Note [RTTI and retained result proofs] for the other case.
+            traceTR (text "Inspecting pointer fields without constructor types" <+> ppr dcname)
+            let dflags = hsc_dflags hsc_env
+                tag = showPpr dflags dcname
+            vars     <- mapM (const (newVar liftedTypeKind)) pArgs
+            subTerms <- sequence $ zipWith (\x tv ->
+                go (pred max_depth) tv tv x) pArgs vars
+            return (Term my_ty (Left ('<' : tag ++ ">")) a subTerms)
 
       -- This is to support printing of Integers. It's not a general
       -- mechanism by any means; in particular we lose the size in
@@ -1123,16 +1121,16 @@ cvReconstructType hsc_env max_depth old_ty hval = runTR_maybe hsc_env $ do
         traceTR (text "Constr1" <+> ppr dcname)
         (mb_dc, _) <- tryTc (tcLookupDataCon dcname)
         case mb_dc of
-          Nothing->
-            forM pArgs $ \x -> do
-              tv <- newVar liftedTypeKind
-              return (tv, x)
-
-          Just dc -> do
+          Just dc | null (dataConRetainedResultProofs dc) -> do
             arg_tys <- getDataConArgTys dc my_ty
             (_, itys) <- findPtrTyss 0 arg_tys
             traceTR (text "Constr2" <+> ppr dcname <+> ppr arg_tys)
             return $ zipWith (\(_,ty) x -> (ty, x)) itys pArgs
+          _ ->
+            -- See Note [RTTI and retained result proofs].
+            forM pArgs $ \x -> do
+              tv <- newVar liftedTypeKind
+              return (tv, x)
       _ -> return []
 
 findPtrTys :: Int  -- Current pointer index
@@ -1201,7 +1199,17 @@ getDataConArgTys dc con_app_ty
       = dropList proof_fields (dataConRepArgTys dc)
       | otherwise = dataConRepArgTys dc
 
-{- Note [Constructor arg types]
+{- Note [RTTI and retained result proofs]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A retained constructor can have a result proof whose type mentions an
+earlier runtime field, a late type binder, or an earlier proof. The
+heap stores the runtime field but erases the types and proofs. RTTI
+instantiates a flat list of argument types and cannot reconstruct
+this scope. Use the existing pointer-only approximation for these
+constructors. Keep the known outer type, and inspect each pointer
+field at a fresh lifted type.
+
+Note [Constructor arg types]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 Consider a GADT (cf #7386)
    data family D a b
