@@ -230,7 +230,7 @@ toIfaceTypeX fr (DepFunTy vis var res)
                   (toIfaceTypeX (fr `delVarSet` var) res)
   where
     vis' | isInvisibleDepFunFlag vis, isInferredDepFunFlag vis || isInferredRetainedBinder var
-         = DepFunInferred
+         = setDepFunTermMode (depFunTermMode vis) DepFunInferred
          | otherwise = vis
 toIfaceTypeX fr ty@(AppTy {})  =
   -- Flatten as many argument AppTys as possible, then turn them into an
@@ -909,7 +909,8 @@ mkIfaceApps ty iface (arg : rest)
   , isInvisibleDepFunFlag vis
   , isVacuousRetainedBinder b body
   , Nothing <- retainedArgIndex arg
-  = let co = mkDepFunCoWithVis vis DepFunVisible b MRefl (mkRepReflCo body)
+  = let co = mkDepFunCoWithVis vis (setDepFunTermMode (depFunTermMode vis) DepFunVisible)
+                             b MRefl (mkRepReflCo body)
         apply = IfaceApp (IfaceCast iface (toIfaceCoercion co)) (toIfaceExpr arg)
     in mkIfaceApps body apply rest
 mkIfaceApps ty iface (arg : rest)

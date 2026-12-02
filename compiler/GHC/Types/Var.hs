@@ -72,6 +72,10 @@ module GHC.Types.Var (
         coreTyLamForAllTyFlag, isCoreTyLamForAllTyFlag,
         eqForAllVis, cmpForAllVis, cmpForAllTyFlagExactly,
 
+        -- * Termination modes
+        TerminationMode(..), pprTerminationMode,
+        depFunTermMode, setDepFunTermMode,
+
         -- * Retained function visibility
         DepFunTyFlag(DepFunVisible, DepFunInvisibleSpec, DepFunInvisible, DepFunInferred),
         isInvisibleDepFunFlag, isInferredDepFunFlag,
@@ -592,17 +596,63 @@ pprExistsTy flag binder payload =
     ExplicitExists -> binder <+> vbar
     ImplicitExists -> binder <> dot) <+> payload
 
--- | Source visibility and specificity of a retained runtime binder.
--- Both visible and invisible flags represent value arguments in Core.
+-- | The termination obligation on an argument.
+-- See Note [Termination modes on retained binders].
+data TerminationMode = ProgrammaticMode | LogicalMode
+  deriving (Eq, Ord, Data, Show)
+
+-- | Print a source annotation when a binder requires a logical argument.
+pprTerminationMode :: TerminationMode -> SDoc
+pprTerminationMode ProgrammaticMode = empty
+pprTerminationMode LogicalMode      = text "%L"
+
+-- | Source visibility, specificity and termination mode of a retained binder.
 data DepFunTyFlag
-  = DepFunVisible
-  | DepFunInvisibleSpec !Specificity
+  = VisibleDepFun !TerminationMode
+  | InvisibleDepFun !TerminationMode !Specificity
   deriving (Eq, Ord, Data)
 
+{- Note [Termination modes on retained binders]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A binder's mode states an obligation on its argument. Visibility records
+how the caller supplies the argument. Both visible and invisible retained
+binders consume a value in Core. The visibility patterns below construct
+the programmatic default. When transforming a type, retain the original
+flag or copy its mode if the visibility changes.
+
+Nominal type comparison and TypeMap keys distinguish the modes. A coercion
+can change visibility at representational role but must retain the mode.
+In particular, subsumption of a logical term into programmatic code does
+not supply a symmetric equality of function types.
+-}
+
+pattern DepFunVisible :: DepFunTyFlag
+pattern DepFunVisible <- VisibleDepFun _
+  where DepFunVisible = VisibleDepFun ProgrammaticMode
+
+pattern DepFunInvisibleSpec :: Specificity -> DepFunTyFlag
+pattern DepFunInvisibleSpec spec <- InvisibleDepFun _ spec
+  where DepFunInvisibleSpec spec = InvisibleDepFun ProgrammaticMode spec
+
+-- | Read the obligation for an argument at this binder.
+depFunTermMode :: DepFunTyFlag -> TerminationMode
+depFunTermMode (VisibleDepFun mode)     = mode
+depFunTermMode (InvisibleDepFun mode _) = mode
+
+-- | Replace the termination mode while preserving visibility and specificity.
+setDepFunTermMode :: TerminationMode -> DepFunTyFlag -> DepFunTyFlag
+setDepFunTermMode mode DepFunVisible             = VisibleDepFun mode
+setDepFunTermMode mode (DepFunInvisibleSpec sp)  = InvisibleDepFun mode sp
+
 instance Show DepFunTyFlag where
-  show DepFunVisible                       = "DepFunVisible"
-  show (DepFunInvisibleSpec SpecifiedSpec) = "DepFunInvisible"
-  show (DepFunInvisibleSpec InferredSpec)  = "DepFunInferred"
+  show flag = vis ++ case depFunTermMode flag of
+    ProgrammaticMode -> ""
+    LogicalMode      -> " %L"
+    where
+      vis = case flag of
+        DepFunVisible                       -> "DepFunVisible"
+        DepFunInvisibleSpec SpecifiedSpec   -> "DepFunInvisible"
+        DepFunInvisibleSpec InferredSpec    -> "DepFunInferred"
 
 pattern DepFunInvisible :: DepFunTyFlag
 pattern DepFunInvisible <- DepFunInvisibleSpec _
@@ -625,24 +675,23 @@ isInferredDepFunFlag :: DepFunTyFlag -> Bool
 isInferredDepFunFlag (DepFunInvisibleSpec InferredSpec) = True
 isInferredDepFunFlag _                                  = False
 
--- | Compare 'DepFunTyFlag' visibility, equating 'SpecifiedSpec' and 'InferredSpec'.
--- See Note [Comparing visibility] in GHC.Core.TyCo.Compare.
+-- | Compare visibility and mode, ignoring invisible specificity.
+-- See Note [Termination modes on retained binders].
 eqDepFunVis :: DepFunTyFlag -> DepFunTyFlag -> Bool
-eqDepFunVis DepFunVisible           DepFunVisible           = True
-eqDepFunVis (DepFunInvisibleSpec _) (DepFunInvisibleSpec _) = True
-eqDepFunVis _                       _                       = False
+eqDepFunVis l r = depFunTermMode l == depFunTermMode r
+               && isInvisibleDepFunFlag l == isInvisibleDepFunFlag r
 
--- | Order 'DepFunTyFlag' visibility, equating 'SpecifiedSpec' and 'InferredSpec'.
+-- | Order binders according to the same distinctions as 'eqDepFunVis'.
 cmpDepFunVis :: DepFunTyFlag -> DepFunTyFlag -> Ordering
-cmpDepFunVis DepFunVisible           DepFunVisible           = EQ
-cmpDepFunVis DepFunVisible           (DepFunInvisibleSpec _) = LT
-cmpDepFunVis (DepFunInvisibleSpec _) DepFunVisible           = GT
-cmpDepFunVis (DepFunInvisibleSpec _) (DepFunInvisibleSpec _) = EQ
+cmpDepFunVis l r =
+  case compare (isInvisibleDepFunFlag l) (isInvisibleDepFunFlag r) of
+    EQ -> compare (depFunTermMode l) (depFunTermMode r)
+    ord -> ord
 
 -- | Canonicalize invisible specificity for 'TypeMap' keys.
 normalizeDepFunVis :: DepFunTyFlag -> DepFunTyFlag
-normalizeDepFunVis DepFunVisible           = DepFunVisible
-normalizeDepFunVis (DepFunInvisibleSpec _) = DepFunInvisibleSpec SpecifiedSpec
+normalizeDepFunVis (InvisibleDepFun mode _) = InvisibleDepFun mode SpecifiedSpec
+normalizeDepFunVis flag                    = flag
 
 -- | Print a retained quantifier binder and body using the source delimiter
 -- for its visibility and specificity.
@@ -655,21 +704,27 @@ pprDepFunTy (DepFunInvisibleSpec InferredSpec) binder_inner body =
   sep [text "foreach" <+> braces binder_inner <> dot, body]
 
 instance Binary DepFunTyFlag where
-  put_ bh DepFunVisible                       = putByte bh 0
-  put_ bh (DepFunInvisibleSpec SpecifiedSpec) = putByte bh 1
-  put_ bh (DepFunInvisibleSpec InferredSpec)  = putByte bh 2
+  put_ bh flag = putByte bh $ case flag of
+    VisibleDepFun ProgrammaticMode                    -> 0
+    InvisibleDepFun ProgrammaticMode SpecifiedSpec    -> 1
+    InvisibleDepFun ProgrammaticMode InferredSpec     -> 2
+    VisibleDepFun LogicalMode                         -> 3
+    InvisibleDepFun LogicalMode SpecifiedSpec         -> 4
+    InvisibleDepFun LogicalMode InferredSpec          -> 5
 
   get bh = do
     tag <- getByte bh
     case tag of
       0 -> return DepFunVisible
-      1 -> return (DepFunInvisibleSpec SpecifiedSpec)
-      2 -> return (DepFunInvisibleSpec InferredSpec)
+      1 -> return DepFunInvisible
+      2 -> return DepFunInferred
+      3 -> return (VisibleDepFun LogicalMode)
+      4 -> return (InvisibleDepFun LogicalMode SpecifiedSpec)
+      5 -> return (InvisibleDepFun LogicalMode InferredSpec)
       _ -> fail ("DepFunTyFlag: invalid tag " ++ show tag)
 
 instance NFData DepFunTyFlag where
-  rnf DepFunVisible              = ()
-  rnf (DepFunInvisibleSpec spec) = rnf spec
+  rnf flag = flag `seq` ()
 
 {- *********************************************************************
 *                                                                      *

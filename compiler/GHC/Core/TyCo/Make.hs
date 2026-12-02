@@ -832,7 +832,9 @@ mkDepFunCoWithVis visL visR b domain co
   , MRefl <- domain, Just (ty, role) <- isReflCo_maybe co
   = mkReflCo role (mkDepFunTyWithVis visL b ty)
   | otherwise
-  = assertPpr (coercionRole co /= Nominal || visL `eqDepFunVis` visR)
+  = assertPpr (depFunTermMode visL == depFunTermMode visR)
+      (text "Retained coercion changes the argument termination mode:" <+> ppr b) $
+    assertPpr (coercionRole co /= Nominal || visL `eqDepFunVis` visR)
       (text "Nominal retained coercion has different visibilities:" <+> ppr b) $
     DepFunCo visL visR b domain co
 

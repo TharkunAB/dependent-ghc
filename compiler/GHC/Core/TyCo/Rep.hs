@@ -1087,7 +1087,9 @@ mkDepFunTy = mkDepFunTyWithVis DepFunVisible
 -- See Note [Retained function visibility].
 mkDepFunTyWithVis :: DepFunTyFlag -> Id -> Type -> Type
 mkDepFunTyWithVis vis b body
-  | isInvisibleDepFunFlag vis || b `elemVarSet` tyCoVarsOfType body
+  | depFunTermMode vis == LogicalMode
+  || isInvisibleDepFunFlag vis
+  || b `elemVarSet` tyCoVarsOfType body
   = DepFunTy vis b body
   | otherwise = tcMkVisFunTy unmatchableDataConTy (idMult b) (varType b) body
 
@@ -1095,8 +1097,9 @@ mkDepFunTyWithVis vis b body
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 A retained binder takes a value argument in Core. Its visibility describes
 how the argument is supplied in source. Keep an invisible binder even when
-its Id is absent from the result type. A visible binder with no dependency
-still collapses to an ordinary visible U/Many arrow. An invisible FunTy
+its Id is absent from the result type. Keep a logical binder as well: its
+argument still has a typing obligation when the result ignores the index.
+A visible programmatic binder with no dependency still collapses to an ordinary visible U/Many arrow. An invisible FunTy
 represents a predicate argument and cannot represent this value binder.
 
 Core Lam has a canonical visible type. A DepFunCo can relate it to an

@@ -1524,7 +1524,8 @@ ppr_ty ctxt_prec (IfaceDepFunTy vis (mult, var, arg) res)
         | tc `ifaceTyConHasKey` manyDataConKey -> empty
         | tc `ifaceTyConHasKey` oneDataConKey  -> text "%1"
       _ -> char '%' <> pprPrecIfaceType appPrec mult
-    binder_inner = ppr var <+> mult_doc <+> dcolon <+> ppr_ty_nested arg
+    binder_inner = ppr var <+> mult_doc <+> pprTerminationMode (depFunTermMode vis)
+                   <+> dcolon <+> ppr_ty_nested arg
 ppr_ty ctxt_prec (IfaceTyConApp tc tys) = pprTyTcApp ctxt_prec tc tys
 ppr_ty ctxt_prec (IfaceTupleTy i p tys) = ppr_tuple ctxt_prec i p tys -- always fully saturated
 ppr_ty _         (IfaceLitTy n)         = pprIfaceTyLit n

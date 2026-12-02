@@ -281,13 +281,14 @@ debug_ppr_ty prec (DepFunTy vis var res)
   where
     vis' | isInvisibleDepFunFlag vis
          , isInferredDepFunFlag vis || isInferredRetainedBinder var
-         = DepFunInferred
+         = setDepFunTermMode (depFunTermMode vis) DepFunInferred
          | otherwise = vis
     mult_doc = case idMult var of
       ManyTy -> empty
       OneTy  -> text "%1"
       m      -> char '%' <> debug_ppr_ty appPrec m
-    binder_inner = ppr var <+> mult_doc <+> dcolon <+> debug_ppr_ty topPrec (varType var)
+    binder_inner = ppr var <+> mult_doc <+> pprTerminationMode (depFunTermMode vis)
+                   <+> dcolon <+> debug_ppr_ty topPrec (varType var)
 
 debug_ppr_ty prec (FunTy { ft_af = af, ft_ma = ma, ft_mult = mult, ft_arg = arg, ft_res = res })
   = maybeParen prec funPrec $

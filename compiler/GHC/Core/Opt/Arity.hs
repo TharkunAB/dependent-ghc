@@ -2379,6 +2379,11 @@ mkEtaWW orig_oss ppr_orig_expr in_scope orig_ty
        = (in_scope, EI (tcv' : bs) (mkEtaForAllMCo (Type.substTyUnchecked subst ma) (Bndr tcv' vis) (Type.substTyUnchecked subst' ty') mco))
 
        ----------- Retained dependent functions
+       | DepFunTy vis _ _ <- coreFullView ty
+       , depFunTermMode vis == LogicalMode
+       -- A fresh ordinary lambda binder cannot express this obligation.
+       = (substInScopeSet subst, EI [] MRefl)
+
        | DepFunTy vis b res_ty <- coreFullView ty
        , (subst', eta_id) <- freshEtaId n subst (Scaled (idMult b) (varType b))
        , let eta_id' = eta_id `setIdOneShotInfo` one_shot

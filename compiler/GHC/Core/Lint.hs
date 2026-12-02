@@ -2660,7 +2660,8 @@ lintType ClassAppTy{} = failWithL (text "Class selector application requires a s
 lintType (DepFunTy vis b body)
   = do { lintL (isNativeOpaqueValueId b)
            (text "Invalid retained runtime binder:" <+> ppr b <+> dcolon <+> ppr (varType b))
-       ; lintL (isInvisibleDepFunFlag vis || b `elemVarSet` tyCoVarsOfType body)
+       ; lintL (depFunTermMode vis == LogicalMode || isInvisibleDepFunFlag vis
+                || b `elemVarSet` tyCoVarsOfType body)
            (text "Vacuous visible retained dependent binder:" <+> ppr b)
        ; lintBinder LambdaBind b $
          do { lintType body
@@ -3264,6 +3265,8 @@ lintCoercion co@(DepFunCo visL visR b domain body_co)
                     (text "Unsupported retained domain conversion:" <+> ppr delta) }
        ; lintBinder LambdaBind b $
          do { lintCoercion body_co
+            ; lintL (depFunTermMode visL == depFunTermMode visR)
+                (text "Retained coercion changes the argument termination mode:" <+> ppr co)
             ; lintL (coercionRole body_co /= Nominal || visL `eqDepFunVis` visR)
                 (text "Nominal retained coercion has different visibilities:" <+> ppr co)
                 -- See Note [Retained function visibility coercions] in GHC.Core.TyCo.Make.
