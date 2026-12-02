@@ -43,6 +43,7 @@ mod tty;
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 mod timeout_queue;
 mod top_handler;
+mod vector_quot_rem;
 
 mod hash_api {
     use core::ffi::{c_int, c_void};

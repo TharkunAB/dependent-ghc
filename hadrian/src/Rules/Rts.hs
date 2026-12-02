@@ -84,6 +84,7 @@ rtsRules = priority 3 $ do
                 , "rts/rust/tty.rs"
                 , "rts/rust/timeout_queue.rs"
                 , "rts/rust/top_handler.rs"
+                , "rts/rust/vector_quot_rem.rs"
                 ] rustCfg output
         buildPath -/- "rust-rts-prim-bits.o" %>
             buildRustRts stage "ghc_rts_prim_bits" "rts/rust/prim_bits.rs" [] []
