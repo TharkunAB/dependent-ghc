@@ -138,8 +138,9 @@ import GHC.IfaceToCore
 import GHC.Tc.Solver
 import GHC.Tc.Zonk.Type
 import GHC.Tc.Utils.TcType
-import GHC.Tc.Utils.Instantiate ( tcInstInvisibleTyBinders, tcInstInvisibleTyBindersN,
-                                  tcInstInvisibleTyBinder, tcSkolemiseInvisibleBndrs,
+import GHC.Tc.Utils.Instantiate ( tcInstInvisibleTyBinders, tcInstInvisibleTyCoBindersN,
+                                  tcInstInvisibleTyBinder, tcInstInvisibleCoBinder,
+                                  tcSkolemiseInvisibleBndrs,
                                   tcInstTypeBndrs, tcInstSkolTyVarBndrsX,
                                   tcRuntimeForAllBndrs )
 import GHC.Tc.Zonk.TcType
@@ -6632,9 +6633,17 @@ tcInferTyApps_nosat index_level expected_kind mode0 orig_hs_ty fun orig_hs_args
     -- is apply 'fun' to an argument type.
 
     -- Dispatch on all_args first, for performance reasons
-    go n fun subst fun_ki all_args checked_arg = case (all_args, tcSplitPiTy_maybe fun_ki) of
+    go n fun subst fun_ki all_args checked_arg = case (all_args, splitPiTy_maybe fun_ki) of
 
       ---------------- No user-written args left
+      -- Always instantiate a trailing invisible coercion binder of a promoted
+      -- constructor telescope so its equality is checked (or bound in a family
+      -- pattern) immediately.
+      -- See Note [Promoting constructor telescopes with equalities] in GHC.Core.DataCon.
+      ([], Just (_, Named (Bndr cv Inferred), inner_ki))
+        | isCoVar cv
+        -> instantiate cv Inferred inner_ki
+
       ([], Just (_, Named (Bndr kv flag), inner_ki))
         | isInvisibleForAllTyFlag flag
         , Just expected <- expected_kind
@@ -6685,7 +6694,7 @@ tcInferTyApps_nosat index_level expected_kind mode0 orig_hs_ty fun orig_hs_args
         -- next binder is invisible; need to instantiate it
         | Named (Bndr kv flag) <- ki_binder
         , isInvisibleForAllTyFlag flag   -- ForAllTy with Inferred or Specified
-         -> if not (isEmptyNameEnv (mode_indices mode)) && mentions_index arg
+         -> if not (isCoVar kv) && not (isEmptyNameEnv (mode_indices mode)) && mentions_index arg
             then do { (arg_ty, arg_kind) <- case checked_arg of
                         Just checked -> return checked
                         Nothing ->
@@ -6718,7 +6727,7 @@ tcInferTyApps_nosat index_level expected_kind mode0 orig_hs_ty fun orig_hs_args
                 ; let exp_kind = substTy subst $ piTyBinderType ki_binder
                 ; dependent <- xoptM LangExt.DependentTypes
                 ; exp_kind_z <- liftZonkM (zonkTcType exp_kind)
-                ; case (checked_arg, dropWhile isHsArgPar args, tcSplitPiTy_maybe inner_ki) of
+                ; case (checked_arg, dropWhile isHsArgPar args, splitPiTy_maybe inner_ki) of
                     (Nothing, HsValArg _ arg2 : rest2, Just (_, next_binder, after_next))
                       | dependent
                       , TypeLevel <- mode_tyki mode
@@ -6770,6 +6779,12 @@ tcInferTyApps_nosat index_level expected_kind mode0 orig_hs_ty fun orig_hs_args
           = instantiate_checked kv flag inner_ki checked_arg
 
         instantiate_checked kv flag inner_ki checked
+          | isCoVar kv
+          = do { traceTc "tcInferTyApps (need to instantiate covar)"
+                         (vcat [ ppr kv, ppr subst ])
+               ; (subst', arg') <- tcInstInvisibleCoBinder (isFamPatMode mode) subst kv
+               ; go n (mkAppTy fun arg') subst' inner_ki all_args checked }
+          | otherwise
           = do { traceTc "tcInferTyApps (need to instantiate)"
                          (vcat [ ppr kv, ppr subst])
                ; (subst', arg') <- choose_matchability kv flag inner_ki
@@ -6948,11 +6963,11 @@ tcInferTyApps_nosat index_level expected_kind mode0 orig_hs_ty fun orig_hs_args
 
         returns_lifted_type ty
           | tcIsLiftedTypeKind ty = True
-          | Just (_, _, res) <- tcSplitPiTy_maybe ty = returns_lifted_type res
+          | Just (_, _, res) <- splitPiTy_maybe ty = returns_lifted_type res
           | otherwise = False
 
         quantified_callback tv kind
-          | Just (_, binder, rest) <- tcSplitPiTy_maybe kind
+          | Just (_, binder, rest) <- splitPiTy_maybe kind
           , isInvisiblePiTyBinder binder
           = curried_callback_index tv (piTyBinderType binder) || quantified_callback tv rest
           | otherwise = False
@@ -6972,9 +6987,9 @@ tcInferTyApps_nosat index_level expected_kind mode0 orig_hs_ty fun orig_hs_args
 
         -- See Note [Omitted matchability in higher-order arguments].
         visible_domains kind
-          | Just (_, binder, rest) <- tcSplitPiTy_maybe kind
+          | Just (_, binder, rest) <- splitPiTy_maybe kind
           , isInvisiblePiTyBinder binder = visible_domains rest
-          | Just (_, binder, rest) <- tcSplitPiTy_maybe kind
+          | Just (_, binder, rest) <- splitPiTy_maybe kind
           = piTyBinderType binder : visible_domains rest
           | otherwise = []
 
@@ -7017,7 +7032,7 @@ tcInferTyApps_nosat index_level expected_kind mode0 orig_hs_ty fun orig_hs_args
       , Named (Bndr tv _) <- binder
       , isLiftedTypeKind expected
       , HsValArg{} : _ <- dropWhile isHsArgPar args
-      , Just (_, next, _) <- tcSplitPiTy_maybe inner
+      , Just (_, next, _) <- splitPiTy_maybe inner
       , not (isInvisiblePiTyBinder next)
       , Just kind_var <- getTyVar_maybe (piTyBinderType next)
       , kind_var == tv
@@ -7108,7 +7123,7 @@ tcInferTyApps_nosat index_level expected_kind mode0 orig_hs_ty fun orig_hs_args
       , let (binders, result) = invisible_prefix kind
             tvs = [tv | Named (Bndr tv _) <- binders]
       , not (null tvs), all isTyVar tvs
-      , Just (_ma, visible, _) <- tcSplitPiTy_maybe result
+      , Just (_ma, visible, _) <- splitPiTy_maybe result
       , let formal = substTy subst (piTyBinderType visible)
             bind_outer tv _ | tv `elem` tvs = BindMe
                             | otherwise = DontBindMe
@@ -7151,7 +7166,7 @@ tcInferTyApps_nosat index_level expected_kind mode0 orig_hs_ty fun orig_hs_args
 
     -- Observe the invisible prefix without rebuilding its annotations.
     invisible_prefix kind
-      | Just (_ma, binder@(Named (Bndr _ flag)), inner) <- tcSplitPiTy_maybe kind
+      | Just (_ma, binder@(Named (Bndr _ flag)), inner) <- splitPiTy_maybe kind
       , isInvisibleForAllTyFlag flag
       = let (binders, result) = invisible_prefix inner
         in (binder : binders, result)
@@ -7367,11 +7382,20 @@ saturateFamApp :: TcTyMode -> TcType -> TcKind -> TcM (TcType, TcKind)
 -- invisible arguments, instantiate them.
 -- See Note [saturateFamApp]
 
+-- | True when typechecking a family pattern LHS where invisible coercion
+-- binders of promoted constructors allocate fresh pattern CoVars.
+-- See Note [Promoting constructor telescopes with equalities] in GHC.Core.DataCon.
+isFamPatMode :: TcTyMode -> Bool
+isFamPatMode mode = case mode_holes mode of
+  Just (_, HM_FamPat _) -> True
+  _                     -> False
+
 saturateFamApp mode ty kind
   | Just (tc, args) <- tcSplitTyConApp_maybe ty
   , tyConMustBeSaturated tc
   , let n_to_inst = tyConArity tc - length args
-  = do { (extra_args, ki') <- tcInstInvisibleTyBindersN (matchabilityInstantiationMode mode) n_to_inst kind
+  = do { (extra_args, ki') <- tcInstInvisibleTyCoBindersN (isFamPatMode mode)
+                                (matchabilityInstantiationMode mode) n_to_inst kind
        ; return (ty `mkAppTys` extra_args, ki') }
   | otherwise
   = return (ty, kind)
@@ -7443,7 +7467,8 @@ checkExpectedKind :: HasDebugCallStack
 checkExpectedKind mode hs_ty ty act_kind exp_kind
   = do { traceTc "checkExpectedKind" (ppr ty $$ ppr act_kind)
 
-       ; (new_args, act_kind') <- tcInstInvisibleTyBindersN (matchabilityInstantiationMode mode) n_to_inst act_kind
+       ; (new_args, act_kind') <- tcInstInvisibleTyCoBindersN (isFamPatMode mode)
+                                    (matchabilityInstantiationMode mode) n_to_inst act_kind
 
        ; let origin = TypeEqOrigin { uo_actual    = act_kind'
                                    , uo_expected  = exp_kind
@@ -10232,10 +10257,13 @@ tcTyVar mode name      -- Could be a tyvar, a tycon, or a datacon
         then pure Nothing
         else lookupPendingSynthTyCon nm
     promote_real_data_con dc
-      = do { -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
-             unless (null (dataConTeleBndrs dc)) $
+      = do { -- See Note [Promoting constructor telescopes with equalities] in GHC.Core.DataCon.
+             when (any (\b -> not (isTyVar (ctb_var b)) && not (isCoVar (ctb_var b)))
+                       (dataConTeleBndrs dc)) $
                failWithTc $ TcRnRetainedQuantificationError RetainedPromotedFieldContext
-           ; unless (null (dataConRepArgBinders dc) || dataConHasPromotedRetainedCon dc) $
+           ; unless (null (dataConRepArgBinders dc)
+                     || dataConHasPromotedRetainedCon dc
+                     || dataConHasPromotedRetainedTele dc) $
                failWithTc $ TcRnRetainedQuantificationError RetainedPackagePromotion
            ; when (isDataFamInstTyCon (dataConTyCon dc)) $
                do { enabled <- xoptM LangExt.DependentTypes

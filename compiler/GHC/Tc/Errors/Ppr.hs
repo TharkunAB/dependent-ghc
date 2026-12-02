@@ -3881,8 +3881,8 @@ pprRetainedQuantificationError reason = case reason of
            <+> text "a type variable bound after a field cannot occur in the result type."
          , text "Bind it before the first field." ]
   RetainedPromotedFieldContext ->
-    vcat [ text "A constructor with an equality context after its fields cannot be promoted."
-         , text "A kind cannot contain constraints." ]
+    vcat [ text "A constructor with a class constraint after its fields cannot be promoted."
+         , text "A kind cannot contain class constraints." ]
   RetainedForEachImplicitVariable tv ->
     vcat [ text "Not in scope: type variable" <+> quotes (ppr tv) <> dot
          , text "A signature that starts with an invisible" <+> quotes (text "foreach")

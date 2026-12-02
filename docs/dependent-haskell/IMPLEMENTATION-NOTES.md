@@ -248,12 +248,18 @@ Proposal #378 does not discuss this topic.
   but does not determine the field from the index.
 - **Status:** Implemented.
 
-### C3. Promotion of a constructor with a field equality
+### C3. Promotion of a constructor with a post-field telescope
 
-- **Resolution:** GHC rejects the promotion of a constructor with an
-  equality context after its fields.
-- **Status:** Limitation. See L1 for the sources, the reason and the
-  workaround.
+- **Resolution:** GHC promotes retained constructors with post-field type
+  or nominal equality binders (`dcTeleBndrs`) and retained constructors with
+  a result equality (`dcEqSpec`). Each post-field equality becomes an
+  inferred `CoVar` binder with `Phantom` role in the promoted constructor's
+  kind; type-level applications solve a Wanted nominal equality, and
+  type-family patterns bind a fresh pattern `CoVar`. Constructors with
+  prefix contexts or post-field class constraints remain unpromotable per
+  GHC Proposal #547.
+- **Status:** Implemented. See L1 and `Note [Promoting constructor
+  telescopes with equalities]` in `GHC.Core.DataCon`.
 
 ### C4. Dependent record projections and multi-constructor dependent sums
 
@@ -444,26 +450,31 @@ termination.
 
 ## L. Known limitations
 
-### L1. Promotion of a constructor with an equality after a field
+### L1. Promotion of a constructor with a post-field telescope
 
-- **Limit:** a constructor whose context after a retained field contains
-  an equality, such as
-  `LTNat :: foreach (z :: Nat) -> (n ~ plus m (S z)) => Cmp m n`,
-  cannot be used as a promoted constructor in a type.
-- **Reason:** the kind of the promoted constructor would contain the
-  equality. Accepted GHC Proposal #547 removed constraints from kinds, so
-  such a kind needs a coercion argument to a promoted constructor. GHC has
-  no design for this. We expect that erasing the coercion from the kind is
-  not sound together with the evaluation of functions in types, but this is
-  not shown yet.
-- **Workaround:** use an equality field (`:~:`) instead of the context when
-  the constructor must be promoted.
-- **Related limit:** GHC promotes no constructor that has exactly one
-  retained field. So a constructor with a computed result index, such as
-  `LTNatA :: foreach (z :: Nat) -> CmpA m (plus m (S z))`, cannot be promoted
-  either, although its kind needs no coercion.
-- **Status:** open. A solution needs its own design, with Proposal #547 as
-  a constraint.
+- **Former limit:** a constructor whose context after a retained field
+  contains an equality, such as
+  `LTNat :: foreach (z :: Nat) -> (n ~ plus m (S z)) => Cmp m n`, or a
+  retained constructor with a computed result index, such as
+  `LTNatA :: foreach (z :: Nat) -> CmpA m (plus m (S z))`, could not be
+  used as a promoted constructor in a type.
+- **Resolution:** GHC promotes retained constructors with post-field type
+  or nominal equality binders (`dcTeleBndrs`) and retained constructors with
+  a result equality (`dcEqSpec`). Each retained field becomes a dependent
+  `TyConBinder` whose variable replaces the runtime `Id` in later binder
+  kinds, field types, and the result kind. Each post-field nominal equality
+  becomes an inferred `CoVar` binder (`Phantom` role). Type-level
+  applications emit a Wanted nominal equality via `unifyType` (so ill-typed
+  promotions fail to type-check), and type-family LHS patterns allocate a
+  fresh pattern `CoVar` quantified in `CoAxBranch.cab_cvs` (matching via
+  `GHC.Core.Unify`). No interface format change is required.
+- **Remaining boundary:** constructors with prefix contexts (`dcOtherTheta`)
+  or post-field class constraints (`Show a =>`) remain unpromotable per
+  accepted GHC Proposal #547 (test `RetainedFieldEqPromoteFail`).
+- **Status:** Implemented (tests `DependentPromoteRetainedTele`,
+  `DependentPromoteRetainedTeleFail`, and `RetainedFieldEqPromoteFail`).
+  See `Note [Promoting constructor telescopes with equalities]` in
+  `GHC.Core.DataCon`.
 
 ### L2. A function that calls a function without a table
 

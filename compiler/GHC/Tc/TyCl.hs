@@ -4311,7 +4311,7 @@ tcDefaultAssocDecl fam_tc
        -- at an associated type. But this would be wrong, because an associated
        -- type default LHS can mention *different* type variables than the
        -- enclosing class. So it's treated more as a freestanding beast.
-       ; (qtvs, non_user_tvs, pats, rhs_ty)
+       ; (qtvs, _qcvs, non_user_tvs, pats, rhs_ty)
            <- tcTyFamInstEqnGuts fam_tc NotAssociated
                 outer_bndrs hs_pats hs_rhs_ty
 
@@ -4867,13 +4867,13 @@ tcTyFamInstEqn fam_tc mb_clsinfo
 
        ; checkTyFamInstEqn fam_tc eqn_tc_name hs_pats
 
-       ; (qtvs, non_user_tvs, pats, rhs_ty)
+       ; (qtvs, qcvs, non_user_tvs, pats, rhs_ty)
            <- tcTyFamInstEqnGuts fam_tc mb_clsinfo
                 outer_bndrs hs_pats hs_rhs_ty
        -- Don't print results they may be knot-tied
        -- (tcFamInstEqnGuts zonks to Type)
 
-       ; let ax = mkCoAxBranch qtvs [] [] pats rhs_ty
+       ; let ax = mkCoAxBranch qtvs [] qcvs pats rhs_ty
                     (map (const Nominal) qtvs)
                     (locA loc)
              vi = VI { vi_loc          = locA loc
@@ -5548,8 +5548,8 @@ tcTyFamInstEqnGuts :: TyCon -> AssocInstInfo
                    -> HsOuterFamEqnTyVarBndrs GhcRn     -- Implicit and explicit binders
                    -> HsFamEqnPats GhcRn                -- Patterns
                    -> LHsType GhcRn                     -- RHS
-                   -> TcM ([TyVar], TyVarSet, [TcType], TcType)
-                       -- (tyvars, non_user_tvs, pats, rhs)
+                   -> TcM ([TyVar], [CoVar], TyVarSet, [TcType], TcType)
+                       -- (tyvars, covars, non_user_tvs, pats, rhs)
 -- Used only for type families, not data families
 tcTyFamInstEqnGuts fam_tc mb_clsinfo outer_hs_bndrs hs_pats hs_rhs_ty
   = do { traceTc "tcTyFamInstEqnGuts {" (ppr fam_tc $$ ppr outer_hs_bndrs $$ ppr hs_pats)
@@ -5619,12 +5619,15 @@ tcTyFamInstEqnGuts fam_tc mb_clsinfo outer_hs_bndrs hs_pats hs_rhs_ty
                     ; return (tidy_env2, UninfTyCtx_TyFamRhs rhs_ty) }
        ; doNotQuantifyTyVars dvs_rhs err_ctx
 
-       ; (final_tvs, non_user_tvs, lhs_ty, rhs_ty) <- initZonkEnv NoFlexi $
+       ; lhs_pat_fvs <- liftZonkM $ tyCoVarsOfTypeList <$> zonkTcType lhs_ty
+       ; let pat_cvs = filter isCoVar lhs_pat_fvs
+       ; (final_tvs, final_cvs, non_user_tvs, lhs_ty, rhs_ty) <- initZonkEnv NoFlexi $
          runZonkBndrT (zonkTyBndrsX final_tvs) $ \ final_tvs ->
+         runZonkBndrT (zonkEvBndrsX pat_cvs) $ \ final_cvs ->
            do { lhs_ty       <- zonkTcTypeToTypeX lhs_ty
               ; rhs_ty       <- zonkTcTypeToTypeX rhs_ty
               ; non_user_tvs <- traverse lookupTyVarX qtvs
-              ; return (final_tvs, non_user_tvs, lhs_ty, rhs_ty) }
+              ; return (final_tvs, final_cvs, non_user_tvs, lhs_ty, rhs_ty) }
 
        ; let pats = unravelFamInstPats lhs_ty
              -- Note that we do this after solveEqualities
@@ -5635,7 +5638,7 @@ tcTyFamInstEqnGuts fam_tc mb_clsinfo outer_hs_bndrs hs_pats hs_rhs_ty
                  -- Don't try to print 'pats' here, because lhs_ty involves
                  -- a knot-tied type constructor, so we get a black hole
 
-       ; return (final_tvs, mkVarSet non_user_tvs, pats, rhs_ty) }
+       ; return (final_tvs, final_cvs, mkVarSet non_user_tvs, pats, rhs_ty) }
 
 checkFamTelescope :: TcLevel
                   -> HsOuterFamEqnTyVarBndrs GhcRn
