@@ -1,6 +1,6 @@
 -- Roadmap card visible-class-variables: a class method header binds the class variable visibly (proposal #267, GHC #25352).
 -- Desired: this program compiles and runs.
-{-# LANGUAGE DependentTypes, NoListTuplePuns #-}
+{-# LANGUAGE ClassMethodHeaders, DependentTypes, NoListTuplePuns #-}
 module Main where
 
 import Data.Kind (Type)
