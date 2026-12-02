@@ -9,6 +9,12 @@ intTwo = 2
 emptyList :: forall a. [a]
 emptyList = []
 
+pInt :: intTwo :~: 2
+pInt = Refl
+
+pList :: emptyList @Bool :~: '[]
+pList = Refl
+
 useInt :: foreach (n :: Int) -> (n :~: 2) -> Int
 useInt n Refl = n
 

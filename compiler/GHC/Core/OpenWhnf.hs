@@ -420,6 +420,12 @@ evaluate local_families indexed limit obtain local record resolve_ty unsolved fi
         , Just wrapper <- dataConWrapUnfolding_maybe v
         , sameWrapperType (exprType wrapper) (varType v) ->
             recur (mkSuspension emptyVarEnv wrapper)
+        | Just con <- isDataConWorkId_maybe v
+        , isVanillaDataCon con
+        , isBoxedDataTyCon (dataConTyCon con)
+        , let utvs = dataConUnivTyVars con
+        , not (null utvs) ->
+            recur (mkSuspension emptyVarEnv (foldr Lam (mkApps (Var v) (map (Type . mkTyVarTy) utvs)) utvs))
         | otherwise -> do
             definition <- lift (lift (obtain v first_type))
             case definition of
