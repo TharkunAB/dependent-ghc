@@ -27,7 +27,7 @@ import qualified Data.IntMap.Strict as IntMap
 import Data.Maybe (isJust, isNothing)
 import GHC.Builtin.PrimOps (PrimOp(..))
 import GHC.Builtin.WiredIn.Types
-  (charDataCon, mkPromotedPairTy, pairTyCon, tupleDataCon, unboxedUnitDataCon, unboxedUnitTy, unmatchableDataConTy)
+  (charDataCon, charTy, mkPromotedPairTy, pairTyCon, tupleDataCon, unboxedUnitDataCon, unboxedUnitTy, unmatchableDataConTy)
 import GHC.Core.Coercion (coercionLKind, coercionRKind, coercionType, isReflCo, mkNomReflCo, mkSymCo, mkTransCo)
 import GHC.Core.FamInstEnv (emptyFamInstEnvs, reduceTyFamApp_maybe)
 import GHC.Core.Coercion.Axiom (CoAxiomRule(UnbranchedAxiom), Role(Nominal), coAxiomTyCon)
@@ -54,7 +54,7 @@ import GHC.Core.TyCo.Rep
 import GHC.Core.TyCo.FVs (anyFreeVarsOfType, noFreeVarsOfType, tyCoVarsOfTypeList)
 import GHC.Core.Type
   ( FunTyFlag(FTF_T_T), Kind, Type, isConstraintLikeKind, isLiftedTypeKind, isManyTy, isOneTy
-  , mkAppTy, mkCastTy, mkTyConApp, mkTyVarTy
+  , mkAppTy, mkCastTy, mkCharLitTy, mkTyConApp, mkTyVarTy
   , repGetTyVar_maybe, replaceTermVarInType, splitAppTy_maybe, splitForAllForAllTyBinders
   , splitFunTy_maybe, splitTyConApp_maybe
   , substTyWith, tyCoVarsOfType, typeKind )
@@ -211,6 +211,8 @@ openReadbackM local_families indexed limit obtain local origin visible expected 
           if typeKind ty `eqType` kind
             then pure (ty, used')
             else lift (throwE (ReadbackOpaque whnf))
+        BoxedChar c
+          | charTy `eqType` kind -> pure (mkCharLitTy c, used)
         BoxedPair first@(Suspension _ x _) second@(Suspension _ y _)
           | Just (con, [ka, kb]) <- splitTyConApp_maybe kind, con == pairTyCon
           , exprType x `eqType` ka, exprType y `eqType` kb -> do
