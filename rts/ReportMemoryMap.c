@@ -123,13 +123,15 @@ void reportMemoryMap(void) {
     while (true) {
         char buf[256];
         size_t n = fread(buf, 1, sizeof(buf)-1, f);
-        if (n <= 0) {
-            debugBelch("  Error: %s\n", strerror(errno));
-            break;
+        int read_errno = errno;
+        if (n > 0) {
+            buf[n] = '\0';
+            debugBelch("%s", buf);
         }
-        buf[n] = '\0';
-        debugBelch("%s", buf);
         if (n < sizeof(buf)-1) {
+            if (ferror(f)) {
+                debugBelch("  Error: %s\n", strerror(read_errno));
+            }
             break;
         }
     }
