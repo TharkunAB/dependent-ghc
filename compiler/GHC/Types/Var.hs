@@ -75,7 +75,7 @@ module GHC.Types.Var (
         -- * Retained function visibility
         DepFunTyFlag(DepFunVisible, DepFunInvisibleSpec, DepFunInvisible, DepFunInferred),
         isInvisibleDepFunFlag, isInferredDepFunFlag,
-        eqDepFunVis, cmpDepFunVis, normalizeDepFunVis,
+        eqDepFunVis, cmpDepFunVis, normalizeDepFunVis, pprDepFunTy,
 
         -- * Erased existential visibility
         ExistsTyFlag(..), pprExistsTy,
@@ -643,6 +643,16 @@ cmpDepFunVis (DepFunInvisibleSpec _) (DepFunInvisibleSpec _) = EQ
 normalizeDepFunVis :: DepFunTyFlag -> DepFunTyFlag
 normalizeDepFunVis DepFunVisible           = DepFunVisible
 normalizeDepFunVis (DepFunInvisibleSpec _) = DepFunInvisibleSpec SpecifiedSpec
+
+-- | Print a retained quantifier binder and body using the source delimiter
+-- for its visibility and specificity.
+pprDepFunTy :: DepFunTyFlag -> SDoc -> SDoc -> SDoc
+pprDepFunTy DepFunVisible binder_inner body =
+  sep [text "foreach" <+> parens binder_inner, arrow <+> body]
+pprDepFunTy (DepFunInvisibleSpec SpecifiedSpec) binder_inner body =
+  sep [text "foreach" <+> parens binder_inner <> dot, body]
+pprDepFunTy (DepFunInvisibleSpec InferredSpec) binder_inner body =
+  sep [text "foreach" <+> braces binder_inner <> dot, body]
 
 instance Binary DepFunTyFlag where
   put_ bh DepFunVisible                       = putByte bh 0

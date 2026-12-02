@@ -35,7 +35,7 @@ import {-# SOURCE #-} GHC.CoreToIface
 import {-# SOURCE #-} GHC.Core.DataCon
    ( dataConFullSig , dataConUserTyVarBinders, DataCon )
 
-import GHC.Core.Type ( pickyIsLiftedTypeKind, pattern OneTy, pattern ManyTy )
+import GHC.Core.Type ( pickyIsLiftedTypeKind, isInferredRetainedBinder, pattern OneTy, pattern ManyTy )
 
 import GHC.Core.TyCon
 import GHC.Core.TyCo.Rep
@@ -277,16 +277,17 @@ debug_ppr_ty prec (ExistsTy flag var body)
                      (debug_ppr_ty topPrec body)
 debug_ppr_ty prec (DepFunTy vis var res)
   = maybeParen prec funPrec $
-    case vis of
-      DepFunVisible   -> sep [binder, arrow <+> body]
-      DepFunInvisible -> sep [binder <> dot, body]
+      pprDepFunTy vis' binder_inner (debug_ppr_ty topPrec res)
   where
+    vis' | isInvisibleDepFunFlag vis
+         , isInferredDepFunFlag vis || isInferredRetainedBinder var
+         = DepFunInferred
+         | otherwise = vis
     mult_doc = case idMult var of
       ManyTy -> empty
       OneTy  -> text "%1"
       m      -> char '%' <> debug_ppr_ty appPrec m
-    binder = text "foreach" <+> parens (ppr var <+> mult_doc <+> dcolon <+> debug_ppr_ty topPrec (varType var))
-    body = debug_ppr_ty topPrec res
+    binder_inner = ppr var <+> mult_doc <+> dcolon <+> debug_ppr_ty topPrec (varType var)
 
 debug_ppr_ty prec (FunTy { ft_af = af, ft_ma = ma, ft_mult = mult, ft_arg = arg, ft_res = res })
   = maybeParen prec funPrec $
