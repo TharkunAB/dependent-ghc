@@ -40,6 +40,7 @@ import GHC.Core.TyCon( isForgetfulSynTyCon )
 import GHC.Data.TrieMap
 
 import GHC.Data.FastString
+import GHC.Data.Pair ( Pair(..) )
 import GHC.Types.Name
 import GHC.Types.Name.Env
 import GHC.Types.Var
@@ -96,34 +97,85 @@ instance TrieMap CoercionMap where
    mapMaybeTM f (CoercionMap m) = CoercionMap (mapMaybeTM f m)
 
 type CoercionMapG = GenMap CoercionMapX
-newtype CoercionMapX a = CoercionMapX (TypeMapX a)
+
+-- | Keyed by coercion role, endpoint kinds, and endpoints directly so
+-- heterogeneous internal coercions do not call 'coercionType'.
+type CoercionEndpointsMap a = TypeMapG (TypeMapG (TypeMapG (TypeMapG a)))
+
+data CoercionMapX a
+  = CM { cm_nom   :: CoercionEndpointsMap a
+       , cm_rep   :: CoercionEndpointsMap a
+       , cm_phant :: CoercionEndpointsMap a
+       }
 
 -- TODO(22292): derive
 instance Functor CoercionMapX where
-    fmap f = \ (CoercionMapX core_tm) -> CoercionMapX (fmap f core_tm)
+    fmap f (CM { cm_nom = nom, cm_rep = rep, cm_phant = phant })
+      = CM { cm_nom   = map_endpoints nom
+           , cm_rep   = map_endpoints rep
+           , cm_phant = map_endpoints phant }
+      where
+        map_endpoints = fmap (fmap (fmap (fmap f)))
     {-# INLINE fmap #-}
 
 instance TrieMap CoercionMapX where
   type Key CoercionMapX = DeBruijn Coercion
-  emptyTM = CoercionMapX emptyTM
+  emptyTM  = CM { cm_nom = emptyTM, cm_rep = emptyTM, cm_phant = emptyTM }
   lookupTM = lkC
   alterTM  = xtC
-  foldTM f (CoercionMapX core_tm) = foldTM f core_tm
-  filterTM f (CoercionMapX core_tm) = CoercionMapX (filterTM f core_tm)
-  mapMaybeTM f (CoercionMapX core_tm) = CoercionMapX (mapMaybeTM f core_tm)
+  foldTM f (CM { cm_nom = nom, cm_rep = rep, cm_phant = phant })
+    = fold_endpoints nom . fold_endpoints rep . fold_endpoints phant
+    where
+      fold_endpoints = foldTM (foldTM (foldTM (foldTM f)))
+  filterTM f (CM { cm_nom = nom, cm_rep = rep, cm_phant = phant })
+    = CM { cm_nom   = filter_endpoints nom
+         , cm_rep   = filter_endpoints rep
+         , cm_phant = filter_endpoints phant }
+    where
+      filter_endpoints = fmap (fmap (fmap (filterTM f)))
+  mapMaybeTM f (CM { cm_nom = nom, cm_rep = rep, cm_phant = phant })
+    = CM { cm_nom   = mp_endpoints nom
+         , cm_rep   = mp_endpoints rep
+         , cm_phant = mp_endpoints phant }
+    where
+      mp_endpoints = fmap (fmap (fmap (mapMaybeTM f)))
 
 instance Eq (DeBruijn Coercion) where
   D env1 co1 == D env2 co2
-    = D env1 (coercionType co1) ==
-      D env2 (coercionType co2)
+    = role1 == role2
+      && D env1 (typeKind t1l) == D env2 (typeKind t2l)
+      && D env1 (typeKind t1r) == D env2 (typeKind t2r)
+      && D env1 t1l == D env2 t2l
+      && D env1 t1r == D env2 t2r
+    where
+      (Pair t1l t1r, role1) = coercionKindRole co1
+      (Pair t2l t2r, role2) = coercionKindRole co2
 
 lkC :: DeBruijn Coercion -> CoercionMapX a -> Maybe a
-lkC (D env co) (CoercionMapX core_tm) = lkT (D env $ coercionType co)
-                                        core_tm
+lkC (D env co) m
+  = (sel >.> lkG (D env (typeKind t1))
+         >=> lkG (D env (typeKind t2))
+         >=> lkG (D env t1)
+         >=> lkG (D env t2)) m
+  where
+    (Pair t1 t2, role) = coercionKindRole co
+    sel = case role of
+      Nominal          -> cm_nom
+      Representational -> cm_rep
+      Phantom          -> cm_phant
 
 xtC :: DeBruijn Coercion -> XT a -> CoercionMapX a -> CoercionMapX a
-xtC (D env co) f (CoercionMapX m)
-  = CoercionMapX (xtT (D env $ coercionType co) f m)
+xtC (D env co) f m
+  = case role of
+      Nominal          -> m { cm_nom   = upd (cm_nom m) }
+      Representational -> m { cm_rep   = upd (cm_rep m) }
+      Phantom          -> m { cm_phant = upd (cm_phant m) }
+  where
+    (Pair t1 t2, role) = coercionKindRole co
+    upd em = em |> xtG (D env (typeKind t1))
+                |>> xtG (D env (typeKind t2))
+                |>> xtG (D env t1)
+                |>> xtG (D env t2) f
 
 {-
 ************************************************************************

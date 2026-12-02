@@ -42,8 +42,10 @@ import GHC.Types.Demand
 import GHC.Types.Cpr
 import GHC.Core.DataCon
 import GHC.Core.TyCon
+import GHC.Core.Type ( eqType, typeKind )
 import GHC.Core.TyCo.Ppr
 import GHC.Core.Coercion
+import GHC.Data.Pair ( Pair(..) )
 import GHC.Types.Basic
 import GHC.Utils.Misc
 import GHC.Utils.Outputable
@@ -300,7 +302,15 @@ pprOptCo co = sdocOption sdocSuppressCoercionTypes $ \case
                True  -> pprParendCo co
                False -> parens (sep [pprCo co, dcolon <+> pp_co_type])
   where
-    pp_co_type = ppr (coercionType co)
+    (Pair t1 t2, r) = coercionKindRole co
+    -- A Cast coercion can relate types whose kinds differ (for example via a
+    -- type-family RuntimeRep). Avoid calling coercionType when kinds differ.
+    pp_co_type
+      | typeKind t1 `eqType` typeKind t2 = ppr (coercionType co)
+      | otherwise = sep [pprType t1, ppr_role r, pprType t2]
+    ppr_role Nominal          = text "~#"
+    ppr_role Representational = text "~R#"
+    ppr_role Phantom          = text "~P#"
 
 ppr_id_occ :: (SDoc -> SDoc) -> Id -> SDoc
 ppr_id_occ add_par id

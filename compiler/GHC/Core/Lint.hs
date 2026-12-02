@@ -1226,6 +1226,9 @@ lintCoreExpr (Type ty)
 lintCoreExpr (Coercion co)
   -- See Note [Coercions in terms]
   = do { addLoc (InCo co) $ lintCoercion co
+       ; let Pair lhs rhs = coercionKind co
+       ; lintL (typeKind lhs `eqType` typeKind rhs)
+           (text "Mixed-kind coercion expression:" <+> ppr co)
        ; let ty = coercionType co
        ; return (ty, zeroUE) }
 
@@ -2636,6 +2639,14 @@ lintType ty@(TyConApp tc tys)
 
   | otherwise  -- Data types, data families, primitive types
   = do { checkTyCon tc
+       ; when (tc `hasKey` eqPrimTyConKey
+               || tc `hasKey` eqReprPrimTyConKey
+               || tc `hasKey` eqPhantPrimTyConKey) $
+           case tys of
+             k1 : k2 : _ ->
+               lintL (k1 `eqType` k2)
+                 (text "Mixed-kind primitive equality type:" <+> ppr ty)
+             _ -> return ()
        ; lint_ty_app ty (tyConKind tc) tys }
 
 -- arrows can related *unlifted* kinds, so this has to be separate from
@@ -2685,7 +2696,11 @@ lintType (CastTy ty co)
        ; ensureEqTys ty_kind co_lk (mkCastTyErr ty co ty_kind co_lk) }
 
 lintType (LitTy l)       = lintTyLit l
-lintType (CoercionTy co) = lintCoercion co
+lintType (CoercionTy co)
+  = do { lintCoercion co
+       ; let Pair lhs rhs = coercionKind co
+       ; lintL (typeKind lhs `eqType` typeKind rhs)
+           (text "Mixed-kind coercion type:" <+> ppr co) }
 
 -----------------
 lintForAllBody :: [OutTyCoVar] -> Type -> LintM ()
