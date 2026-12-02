@@ -13,8 +13,7 @@ badBigInt = Refl
 badDouble :: (2.5 :: Double) :~: (2.6 :: Double)
 badDouble = Refl
 
-badPolyNoConstraint :: forall a. Proxy (3 :: a)
-badPolyNoConstraint = Proxy
+badPolyNoConstraint = Proxy :: forall a. Proxy (3 :: a)
 
 badPolyInst :: Proxy (4 :: Int)
 badPolyInst = polyThree @Int

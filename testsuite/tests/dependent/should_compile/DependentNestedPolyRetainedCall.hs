@@ -3,6 +3,8 @@
 -- functions are uncertified (U:f) must infer outer erased type arguments.
 module DependentNestedPolyRetainedCall where
 
+import GHC.Types (List)
+
 data Nat = Z | S Nat
 
 data Vec (n :: Nat) a where

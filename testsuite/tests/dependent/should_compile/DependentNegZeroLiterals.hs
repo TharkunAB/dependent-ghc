@@ -10,14 +10,14 @@ import GHC.Exts (Double (..), Float (..))
 scaleDouble :: foreach (d :: Double) -> Proxy d -> Double
 scaleDouble d Proxy = d
 
-scaleFloat :: foreach (f :: Float) -> Proxy f -> Float
-scaleFloat f Proxy = f
+scaleFloatVal :: foreach (f :: Float) -> Proxy f -> Float
+scaleFloatVal f Proxy = f
 
 useNegZeroDouble :: Double
 useNegZeroDouble = scaleDouble (-0.0) (Proxy :: Proxy (-0.0 :: Double))
 
 useNegZeroFloat :: Float
-useNegZeroFloat = scaleFloat (-0.0) (Proxy :: Proxy (-0.0 :: Float))
+useNegZeroFloat = scaleFloatVal (-0.0) (Proxy :: Proxy (-0.0 :: Float))
 
 negD :: Double -> Double
 negD x = negate x

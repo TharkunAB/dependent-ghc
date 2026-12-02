@@ -1455,7 +1455,7 @@ prepareNativeCaseScrutinee do_lint platform ty scrut
   | Just (con, tys, build, fields) <- nativeConFields_maybe scrut
   , any (not . exprIsTrivial) fields
   , Just index <- exprToNativeCaseIndex scrut
-  , Nothing <- isNumLitTy index
+  , not (isBoxedLiteralIndex index)
   = Just (nameNativeConFields do_lint platform ty con tys build fields)
   | otherwise = Nothing
   where

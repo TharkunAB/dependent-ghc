@@ -83,7 +83,7 @@ import GHC.Builtin.WiredIn.Types
 import GHC.HsToCore.Expr (dsLExpr)
 import GHC.HsToCore.Monad (initDsTc)
 import GHC.Iface.Env (lookupOrig)
-import GHC.Iface.Load (loadInterfaceForName)
+import GHC.Iface.Load (loadInterfaceForName, loadModuleInterface)
 import GHC.Linker.Loader (executableDependenciesAvailable)
 import GHC.Rename.Env (DeprecationWarnings(..), addUsedGREs)
 import GHC.Runtime.Context (extendInteractiveContextWithIds)
@@ -1280,10 +1280,19 @@ closedCallRenderer :: Name -> ClosedCodec -> TcM (Core.CoreExpr -> Core.CoreExpr
 closedCallRenderer name (ClosedCodec shape nodes) = do
   show_class <- lookupOrig (mkGhcInternalModule (fsLit "GHC.Internal.Show"))
                            (mkTcOcc "Show") >>= tcLookupClass
-  inst_env <- tcGetInstEnvs
-  let empty_string = mkListExpr charTy []
+  let float_mod = mkGhcInternalModule (fsLit "GHC.Internal.Float")
+      is_float_scalar ClosedDouble = True
+      is_float_scalar ClosedFloat  = True
+      is_float_scalar _            = False
+      expectedShowMod scalar
+        | is_float_scalar scalar = Just float_mod
+        | otherwise              = nameModule_maybe (className show_class)
+      empty_string = mkListExpr charTy []
       show_s = mkVisFunTyManyU stringTy stringTy
       builtinShow scalar is_list = do
+        when (is_float_scalar scalar) $
+          void (loadModuleInterface (text "closed call in a type") float_mod)
+        inst_env <- tcGetInstEnvs
         let dictionary_kind = closedScalarKind scalar
             method = if is_list then "showList" else "show"
             domain = if is_list then mkListTy dictionary_kind else dictionary_kind
@@ -1292,7 +1301,7 @@ closedCallRenderer name (ClosedCodec shape nodes) = do
               lookupUniqueInstEnv inst_env show_class [dictionary_kind]) of
           (Just show_id, Right (inst, []))
             | let dfun = instanceDFunId inst
-            , nameModule_maybe (idName dfun) == nameModule_maybe (className show_class)
+            , nameModule_maybe (idName dfun) == expectedShowMod scalar
             , idType dfun `tcEqType` mkClassPred show_class [dictionary_kind] -> do
                 let render = mkCoreApps (Core.Var show_id)
                                [Core.Type dictionary_kind, Core.Var dfun]
