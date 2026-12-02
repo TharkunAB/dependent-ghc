@@ -32,7 +32,8 @@ import GHC.Core.Unify( AmIUnifying(..)
                      , tcUnifyTysForInjectivity, typeListsAreApart )
 import GHC.Core.Coercion.Axiom
 
-import GHC.Builtin.WiredIn.TypeLits( tryInteractTopFam, tryInteractInertFam )
+import GHC.Builtin.WiredIn.TypeLits( tryInteractTopFam, tryInteractInertFam
+                                   , isCmpTypeLitTyCon, tryCmpAntisymGiven, tryCmpTransGiven )
 
 import GHC.Types.Var( TyVar, updateVarType, tyVarKind )
 import GHC.Types.Var.Set
@@ -41,7 +42,7 @@ import GHC.Types.Var.Env( mkInScopeSet )
 import GHC.Utils.Outputable
 import GHC.Utils.Panic
 
-import Control.Monad( unless )
+import Control.Monad( unless, when )
 import GHC.Data.Pair
 import Data.Maybe( isJust, mapMaybe )
 
@@ -846,6 +847,39 @@ tryGivenBuiltinFamEqFDs eqs_for_me fam_tc ops work_args
            | (ax, _) <- tryInteractTopFam ops fam_tc work_args work_rhs
            , let new_co = mkAxiomCo ax [work_co] ]
 
+       -- Apply strict-order antisymmetry and transitivity on CmpNat,
+       -- CmpSymbol, and CmpChar.
+       -- See Note [Ordering laws for CmpNat, CmpSymbol, and CmpChar]
+       -- in GHC.Builtin.WiredIn.TypeLits.
+       ; when (isCmpTypeLitTyCon fam_tc) $ do
+           { all_given_eqs <- getInertGivenFamEqs fam_tc
+           ; let already_given args rhs
+                   = (rhs `tcEqType` work_rhs && same_args args work_args)
+                     || any matches all_given_eqs
+                   where
+                     matches (EqCt { eq_lhs = TyFamLHS _ iargs, eq_rhs = irhs })
+                       = irhs `tcEqType` rhs && same_args iargs args
+                     matches _ = False
+                 same_args [a1, b1] [a2, b2] = a1 `tcEqType` a2 && b1 `tcEqType` b2
+                 same_args xs ys = length xs == length ys && and (zipWith tcEqType xs ys)
+
+                 antisym_givens =
+                   [ (Nominal, mkAxiomCo ax [work_co])
+                   | Just (ax, rev_args, rev_rhs) <- [tryCmpAntisymGiven fam_tc work_args work_rhs]
+                   , not (already_given rev_args rev_rhs) ]
+
+                 trans_givens =
+                   [ (Nominal, mkAxiomCo ax cos)
+                   | EqCt { eq_ev = inert_ev, eq_lhs = TyFamLHS _ inert_args, eq_rhs = inert_rhs }
+                       <- all_given_eqs
+                   , (ax, cos, res_args, res_rhs)
+                       <- tryCmpTransGiven fam_tc
+                            (work_args, work_rhs, work_co)
+                            (inert_args, inert_rhs, ctEvCoercion inert_ev)
+                   , not (already_given res_args res_rhs) ]
+
+           ; emitNewGivens (ctEvLoc work_ev) (antisym_givens ++ trans_givens) }
+
        -- All done
        ; continueWith () }
   where
@@ -946,6 +980,17 @@ getInertFamEqsFor fam_tc work_args work_rhs
                                  <- equal_ct_list
                            , NomEq == eq_rel
                            , eqnIsRelevant inert_args inert_rhs work_args work_rhs ] }
+
+-- | Return all inert nominal Given equalities for @fam_tc@, without
+-- filtering out apart RHS values (so @LT@ sees @GT@).
+-- See Note [Ordering laws for CmpNat, CmpSymbol, and CmpChar]
+-- in GHC.Builtin.WiredIn.TypeLits.
+getInertGivenFamEqs :: TyCon -> TcS [EqCt]
+getInertGivenFamEqs fam_tc
+  = do { IC { inert_funeqs = funeqs } <- getInertCans
+       ; return [ funeq_ct | equal_ct_list <- findFunEqsByTyCon funeqs fam_tc
+                           , funeq_ct@(EqCt { eq_eq_rel = NomEq, eq_ev = ev }) <- equal_ct_list
+                           , isGiven ev ] }
 
 eqnIsRelevant :: [TcType] -> TcType
               -> [TcType] -> TcType
