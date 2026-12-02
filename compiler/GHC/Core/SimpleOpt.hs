@@ -1041,8 +1041,8 @@ simple_opt_bind :: SimpleOptEnv -> InBind -> TopLevelFlag
                 -> (SimpleOptEnv, Maybe OutBind)
 simple_opt_bind env (NonRec b (Var rhs)) NotTopLevel
   | soe_native env
-  , isNativeIndexId b || isNativeIndexFunctionId b
-  , isNativeIndexId rhs || isNativeIndexFunctionId rhs
+  , isNativeIndexId b || isNativeIndexFunctionId b || isStrictRetainedRecordId b
+  , isNativeIndexId rhs || isNativeIndexFunctionId rhs || isStrictRetainedRecordId rhs
   , not (isJoinId b), not (isJoinId rhs)
   , not (isExportedId b)
   , not (isStableUnfolding (idUnfolding b))
@@ -1051,7 +1051,7 @@ simple_opt_bind env (NonRec b (Var rhs)) NotTopLevel
   , not (isWeakLoopBreaker (idOccInfo b))
   , idType b `eqType` idType rhs
   , Var actual <- lookupIdSubst subst rhs
-  , isNativeIndexId actual || isNativeIndexFunctionId actual
+  , isNativeIndexId actual || isNativeIndexFunctionId actual || isStrictRetainedRecordId actual
   , not (isJoinId actual)
   , substTyUnchecked subst (idType b) `eqType` idType actual
   -- See Note [Restricted dependent simplification].
