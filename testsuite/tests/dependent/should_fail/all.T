@@ -521,6 +521,14 @@ test('NativePromotedClassHeaderWrong',
      [extra_files(['../should_run/NativePromotedClassHeaderProvider.hs']),
       grep_errmsg(r'(GHC-[0-9]{5})', [1])],
      multimod_compile_fail, ['NativePromotedClassHeaderWrong', '-v0 -dcore-lint -dstg-lint'])
+test('NativeScopedRequiredHeaderAmbiguous',
+     [extra_files(['../should_run/NativeScopedRequiredHeaderProvider.hs']),
+      grep_errmsg(r'(GHC-[0-9]{5})', [1])],
+     multimod_compile_fail, ['NativeScopedRequiredHeaderAmbiguous', '-v0 -dcore-lint -dstg-lint'])
+test('NativeScopedRequiredHeaderWrong',
+     [extra_files(['../should_run/NativePromotedClassHeaderProvider.hs']),
+      grep_errmsg(r'(GHC-[0-9]{5})', [1])],
+     multimod_compile_fail, ['NativeScopedRequiredHeaderWrong', '-v0 -dcore-lint -dstg-lint'])
 test('PatSynVisForAllFailTypeNoExt', [grep_errmsg(r'(\[GHC-47007\])', [1])], compile_fail, [''])
 test('PatSynVisForAllFailTypeTerm', [grep_errmsg(r'(\[GHC-70206\])', [1])], compile_fail, [''])
 test('PatSynVisForAllLateAmbiguous', [grep_errmsg(r'(\[GHC-83607\])', [1])], compile_fail, [''])

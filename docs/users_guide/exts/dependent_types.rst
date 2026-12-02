@@ -112,8 +112,9 @@ Dependent types
     index. A certified ground call with one value operand can also supply
     required class parameters. A header ``pickRequired b @a :: a -> Bool``
     accepts ``pickRequired Label @Key x`` in a type. Write the required
-    parameter without ``@``, as in an ordinary call. Scoped dictionaries
-    still require specified or inferred class parameters.
+    parameter without ``@``, as in an ordinary call. The same spelling works
+    on a retained argument with a unique scoped dictionary or a unique
+    superclass projection. The result then depends on that dictionary.
 
 GHC disables :extension:`DependentTypes` by default. Enabling
 :extension:`DependentTypes` turns on :ghc-flag:`-fwrite-source-equations` by

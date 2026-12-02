@@ -77,6 +77,7 @@ module GHC.Tc.Gen.HsType (
         -- Utils
         tyLitFromOverloadedLit,
         tcTypeRepTarget_maybe,
+        matchClassMethodHeader,
         tcRetainedAmbientIndices,
         isLocalTySynLSig, tcWithLocalTySyns,
         drainForgetMTyCons,
@@ -4271,14 +4272,15 @@ tcTermAppInType mode rn_ty exp_kind
   -- Stage 1a: Scoped dictionary method call on a retained index.
   | not (null (mode_dictionaries mode))
   , (L _ (HsTyVar _ NotPromoted (L loc (WithUserRdr _ method))), hs_args_1a) <- splitHsAppTys rn_ty
-  , Just (exp_ty_args_1a, [arg]) <- splitLeadingTypeArgs hs_args_1a
+  , Just (header_args, arg) <- split_class_call hs_args_1a
   , L _ (HsTyVar _ NotPromoted (L _ (WithUserRdr _ operand))) <- ignoreParens arg
   , Just index <- lookupNameEnv (mode_indices mode) operand
   , isVarName method, isExternalName method
   = do mb_sel <- tcLookupIdMaybe method
        case mb_sel of
-         Just sel | Just cls <- isClassOpId_maybe sel -> setSrcSpanA loc $ do
-           mb_insts <- tcClassMethodInstArgs mode cls sel (map (HsTypeArg noExtField) exp_ty_args_1a) (varType index)
+         Just sel | Just cls <- isClassOpId_maybe sel
+                  , class_arg_count_matches cls sel header_args -> setSrcSpanA loc $ do
+           mb_insts <- tcClassMethodInstArgs mode cls sel header_args (varType index)
            case mb_insts of
              Right insts ->
                case Core.nativeClassSelectorTys sel insts of
@@ -4308,6 +4310,18 @@ tcTermAppInType mode rn_ty exp_kind
     value_args = hsValArgsOnly hs_args
     leading_args = splitLeadingTypeArgs hs_args
     val_args_only = [arg | HsValArg _ arg <- hs_args]
+
+    split_class_call args
+      | HsValArg _ operand : rest <- reverse (filter (not . isHsArgPar) args)
+      = Just (reverse (mapMaybe header_arg rest), operand)
+      | otherwise = Nothing
+    header_arg (HsValArg _ arg) = Just (Left arg)
+    header_arg (HsTypeArg _ arg) = Just (Right arg)
+    header_arg HsArgPar{}       = Nothing
+    required_class_args cls sel = count (isVisibleForAllTyFlag . snd) (classOpHeaderBinders cls sel)
+    class_arg_count_matches cls sel args =
+      length [() | Left{} <- args] == required_class_args cls sel
+
     ordinary_call = isNothing (mode_holes mode) || isJust (mode_complete_type_arg mode)
     ready_partial_call
       | Just (_, RetrySigCalls, _) <- mode_pending_calls mode = True
@@ -4441,11 +4455,10 @@ tcTermAppInType mode rn_ty exp_kind
             -- See Note [Required class method arguments in types].
             (Just fun, _)
               | ordinary_call, Just cls <- isClassOpId_maybe fun
-              , let required = count (isVisibleForAllTyFlag . snd) (classOpHeaderBinders cls fun)
-              , required > 0
-              , HsValArg _ arg : rev_header_args <- reverse (filter (not . isHsArgPar) hs_args)
-              , length [() | HsValArg{} <- rev_header_args] == required
-              -> do mb_plan <- checkedExplicitClassMethod cls fun (reverse rev_header_args) arg
+              , required_class_args cls fun > 0
+              , Just (header, arg) <- split_class_call hs_args
+              , class_arg_count_matches cls fun header
+              -> do mb_plan <- checkedExplicitClassMethod cls fun header arg
                     case mb_plan of
                       Just check -> check
                       Nothing    -> stage4_uninterp fun (unsupported name)
@@ -4569,7 +4582,7 @@ tcTermAppInType mode rn_ty exp_kind
                      else stage4_uninterp fun (unsupported name)
               | not (null exp_ty_args), [arg] <- args
               , ordinary_call, Just cls <- isClassOpId_maybe fun
-              -> do mb_plan <- checkedExplicitClassMethod cls fun (map (HsTypeArg noExtField) exp_ty_args) arg
+              -> do mb_plan <- checkedExplicitClassMethod cls fun (map Right exp_ty_args) arg
                     case mb_plan of
                       Just check -> check
                       Nothing    -> stage4_uninterp fun (unsupported name)
@@ -5013,14 +5026,15 @@ consumes an argument written with '@' or leaves a metavariable.
 
 Pass the resolved selector arguments to the existing class argument
 permutation and instance resolver. Only the value operand goes to the
-certified method table. The scoped selector path still uses invisible
-class binders.
+certified method table. A scoped call uses the same arguments with the
+existing lexical dictionary.
 -}
 
 -- | Resolve the class type arguments of a class method call in a type.
 -- Returns @Right insts@ when all class parameters are resolved, @Left True@ to
 -- fall through to ground instance resolution, and @Left False@ to reject.
-tcClassMethodInstArgs :: TcTyMode -> Class -> Id -> [LHsTypeArg GhcRn] -> Type
+tcClassMethodInstArgs :: TcTyMode -> Class -> Id
+                      -> [Either (LHsType GhcRn) (LHsType GhcRn)] -> Type
                       -> TcM (Either Bool [Type])
 tcClassMethodInstArgs mode cls sel written_args operand_ty
   | lengthIs (classTyVars cls) 1, null written_args
@@ -5030,12 +5044,13 @@ tcClassMethodInstArgs mode cls sel written_args operand_ty
   , Just (FTF_T_T, _, _, dom_tpl, _) <- splitFunTy_maybe method_ty
   = do let tvs = map binderVar bndrs
        (subst0, mvs) <- newMetaTyVars tvs
-       case match_header (zip (map binderFlag bndrs) mvs) written_args of
+       case matchClassMethodHeader (zip (map binderFlag bndrs) mvs) written_args of
          Nothing -> pure (Left False)
          Just args -> do
            ok <- tryTcDiscardingErrs (pure Nothing) $ do
              solveEqualities "tcClassMethodInstArgs" $ do
-               forM_ args $ \(hs_arg, mv) -> do
+               forM_ args $ \(written, mv) -> do
+                 let hs_arg = either id id written
                  k_mv <- liftZonkM (zonkTcType (tyVarKind mv))
                  ty <- setSrcSpanA (getLoc hs_arg) (tc_check_lhs_type mode hs_arg k_mv)
                  discardResult (unifyKind (Just (HsTypeRnThing (unLoc hs_arg))) ty (mkTyVarTy mv))
@@ -5075,14 +5090,19 @@ tcClassMethodInstArgs mode cls sel written_args operand_ty
       (bs, body) <- peel_sel_bndrs (k - 1) rest
       return (bndr : bs, body)
 
-    match_header [] [] = Just []
-    match_header [] _ = Nothing
-    match_header ((flag, mv) : rest) args = case (flag, args) of
-      (Required, HsValArg _ arg : more) -> ((arg, mv) :) <$> match_header rest more
-      (Required, _) -> Nothing
-      (Invisible SpecifiedSpec, HsTypeArg _ arg : more) ->
-        ((arg, mv) :) <$> match_header rest more
-      _ -> match_header rest args
+-- | Match required (left) and specified (right) source arguments to
+-- class binders in selector order. Unwritten invisible binders are inferred.
+-- See Note [Required class method arguments in types].
+matchClassMethodHeader
+  :: [(ForAllTyFlag, binder)] -> [Either required specified]
+  -> Maybe [(Either required specified, binder)]
+matchClassMethodHeader [] [] = Just []
+matchClassMethodHeader [] _ = Nothing
+matchClassMethodHeader ((flag, bndr) : rest) args = case (flag, args) of
+  (Required, arg@Left{} : more) -> ((arg, bndr) :) <$> matchClassMethodHeader rest more
+  (Required, _) -> Nothing
+  (Specified, arg@Right{} : more) -> ((arg, bndr) :) <$> matchClassMethodHeader rest more
+  _ -> matchClassMethodHeader rest args
 
 tc_app_ty_runtime_head :: TcTyMode -> HsType GhcRn -> ExpKind -> Id -> TcM TcType
 tc_app_ty_runtime_head mode rn_ty exp_kind head_id
