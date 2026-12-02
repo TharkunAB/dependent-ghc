@@ -904,9 +904,16 @@ plugins are unaffected.
   missing-body imported constants opaque as `TermVarTy` with matching retained
   arguments), and calls of total functions returning dependent pairs
   (`some` and retained-field datatypes) reduce in types (`DepPairInType`).
-- **Still open / boundaries:** large arbitrary-precision `Integer` literals
-  outside `Int#` range (`IP`/`IN`) and arbitrary uncertified `Num` instances
-  stay outside closed evaluation.
+- **Literal conversion:** A ground integer literal can use the selected
+  `Num.fromInteger` through closed evaluation when no registered conversion
+  applies. A negative literal at an abstract `Num` kind stays in a
+  `NegativeLiteral` application. The solver checks the target platform
+  when it reduces that application at a built-in numeric kind. A standalone
+  overloaded string uses closed readback or the opaque application of the
+  exact selected worker, such as `pack` for `Text`.
+- **Still open / boundaries:** Specializing an abstract negative literal
+  at a user `Num` instance does not evaluate that instance's method.
+  Opaque string applications do not prove equality across different inputs.
 - **Status:** Implemented for closed evaluation, bare and imported 0-ary
   constant unfolding, and dependent-pair calls (tests `NativeClosedCallInt`,
   `NativeListIntLiteral`, `DepPairInType`,
