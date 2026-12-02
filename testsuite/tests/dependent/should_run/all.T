@@ -487,3 +487,5 @@ test('UnpackRetainedRecord', [extra_files(['UnpackRetainedRecordDefs.hs'])], mul
 test('UnpackRetainedRecordO0', [extra_files(['UnpackRetainedRecordDefs.hs', 'UnpackRetainedRecord.hs'])], multimod_compile_and_run, ['UnpackRetainedRecord', '-O0 -dcore-lint -dstg-lint'])
 test('WorkWrapRetainedConstructor', [only_ways(['normal'])], compile_and_run, ['-O2 -dcore-lint -dstg-lint'])
 test('ErasedBinderScope', normal, compile_and_run, ['-dcore-lint'])
+test('ReboundRecordDot', normal, compile_and_run, ['-dcore-lint'])
+test('UpdateWitnessDot', normal, compile_and_run, ['-dcore-lint'])

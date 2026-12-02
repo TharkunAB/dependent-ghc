@@ -20,6 +20,7 @@ module GHC.Tc.Gen.App
        , tcRetainedInferableArg, tcRetainedArg
        , RetainedCoreMode(..), tcExprToRetainedCore
        , tcOptionalLetOperand, tcOptionalLetFunctionOperand
+       , isStandardGetFieldExp
        , expr_to_type, expr_to_type_at_kind, isUnadornedTypeExpr ) where
 
 import {-# SOURCE #-} GHC.Tc.Gen.Expr( tcCheckMonoExpr, tcCheckPolyExpr, tcPolyExpr, tcInferRho )
@@ -545,7 +546,9 @@ tcApp rn_expr rn_fun rn_args exp_res_ty
        ; if pack
          then tcExistsPack rn_expr rn_args exp_res_ty
          else do
-           { mb_dot <- tcRewriteDependentDotApp rn_args
+           { mb_dot <- if isStandardGetFieldHead rn_fun
+                       then tcRewriteDependentDotApp rn_args
+                       else pure Nothing
            ; case mb_dot of
                Just (sel_fun, sel_args) -> tcOrdinaryApp rn_expr sel_fun sel_args exp_res_ty
                Nothing                  -> tcOrdinaryApp rn_expr rn_fun rn_args exp_res_ty } }
@@ -2089,14 +2092,15 @@ tcPrepareNativeQLApp True DoQL exp_ty rn_head fun sigma args
       HsPar _ a -> arg_has_non_ql_anchor a
       HsPragE _ _ a -> arg_has_non_ql_anchor a
       XExpr (ExpandedThingRn (HSE { hse_ctxt = ExprCtxt (HsGetField _ recv (L _ dfo))
-                                  , hse_exp = a })) -> do
-        mb_sel <- tcResolveDependentDot False False recv dfo
-        case mb_sel of
-          Just (_, sel_id)
-            | (_, body) <- tcSplitForAllInvisTyVars (varType sel_id)
-            , DepFunTy DepFunVisible _ _ <- coreFullView body
-            -> return True
-          _ -> arg_has_non_ql_anchor recv `orM` arg_has_non_ql_anchor a
+                                  , hse_exp = a }))
+        | isStandardGetFieldExp a -> do
+          mb_sel <- tcResolveDependentDot False False recv dfo
+          case mb_sel of
+            Just (_, sel_id)
+              | (_, body) <- tcSplitForAllInvisTyVars (varType sel_id)
+              , DepFunTy DepFunVisible _ _ <- coreFullView body
+              -> return True
+            _ -> arg_has_non_ql_anchor recv `orM` arg_has_non_ql_anchor a
       XExpr (ExpandedThingRn (HSE { hse_exp = a })) -> arg_has_non_ql_anchor a
       _ -> return False
 
@@ -6998,8 +7002,9 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
             return (core, L loc (HsPar noExtField inner_tc))
           XExpr (ExpandedThingRn (HSE ctxt inner)) -> do
             mb_dot <- case ctxt of
-              ExprCtxt (HsGetField _ recv (L _ dfo)) ->
-                fmap (recv, dfo,) <$> tcResolveDependentDot True True recv dfo
+              ExprCtxt (HsGetField _ recv (L _ dfo))
+                | isStandardGetFieldExp inner ->
+                  fmap (recv, dfo,) <$> tcResolveDependentDot True True recv dfo
               _ -> pure Nothing
             case mb_dot of
               Just (recv_of_ctxt, dfo_of_ctxt, (_, sel_id)) -> do
@@ -7915,7 +7920,8 @@ tcRetainedInferableArg (L _ expr)
               ; return (True, anchor) }
       HsPar _ arg -> tcRetainedInferableArg arg
       HsPragE _ _ arg -> tcRetainedInferableArg arg
-      XExpr (ExpandedThingRn (HSE { hse_ctxt = ExprCtxt (HsGetField _ recv (L _ dfo)), hse_exp = arg })) ->
+      XExpr (ExpandedThingRn (HSE { hse_ctxt = ExprCtxt (HsGetField _ recv (L _ dfo)), hse_exp = arg }))
+        | isStandardGetFieldExp arg ->
         do { mb_sel <- tcResolveDependentDot False True recv dfo
            ; case mb_sel of
                Just (_, sel_id) ->
@@ -8584,6 +8590,9 @@ expr_to_type earg =
       | otherwise = not_in_scope
       where occ = occName rdr
             not_in_scope = failWith $ TcRnNotInScope NotInScope rdr
+    go in_data (L _ (XExpr (ExpandedThingRn (HSE (ExprCtxt HsGetField{}) expanded))))
+      | not (isStandardGetFieldExp expanded)
+      = go in_data expanded
     go in_data (L l (XExpr (ExpandedThingRn (HSE (ExprCtxt orig) _)))) =
       -- Use the original, user-written expression (before expansion).
       -- Example. Say we have   vfun :: forall a -> blah
@@ -9069,6 +9078,22 @@ mkDependentSelectorExpr fl_loc sel_id
   | otherwise
   = HsVar noExtField (L fl_loc (noUserRdr (idName sel_id)))
 
+-- | Check whether an application head is the built-in 'GHC.Records.getField'
+-- class operation rather than a 'RebindableSyntax' binding.
+isStandardGetFieldHead :: HsExpr GhcRn -> Bool
+isStandardGetFieldHead (HsVar _ (L _ (WithUserRdr _ nm))) = nm `hasKey` getFieldClassOpKey
+isStandardGetFieldHead _                                  = False
+
+-- | Check whether an expanded 'HsGetField' expression heads a call to the
+-- built-in 'GHC.Records.getField' operation.
+isStandardGetFieldExp :: LHsExpr GhcRn -> Bool
+isStandardGetFieldExp e = case unLoc e of
+  HsPar _ inner                         -> isStandardGetFieldExp inner
+  HsApp _ fun _                         -> isStandardGetFieldExp fun
+  HsAppType _ fun _                     -> isStandardGetFieldExp fun
+  XExpr (ExpandedThingRn (HSE _ inner)) -> isStandardGetFieldExp inner
+  other                                 -> isStandardGetFieldHead other
+
 -- | Rewrite a `getField @"field" r` application chain from `OverloadedRecordDot`
 -- to a direct dependent selector application `field r` when `r` has a matching
 -- dependent selector in scope.
@@ -9192,7 +9217,8 @@ tcResolveDependentDot record_use allow_plain_recsel recv dfo = do
         case mb_id of
           Just _  -> peek_var_ty emptyNameSet nm >>= maybe (pure Nothing) tycon_of_type
           Nothing -> probe_infer e
-      XExpr (ExpandedThingRn (HSE (ExprCtxt (HsGetField _ inner_recv (L _ inner_dfo))) _)) -> do
+      XExpr (ExpandedThingRn (HSE (ExprCtxt (HsGetField _ inner_recv (L _ inner_dfo))) expanded))
+        | isStandardGetFieldExp expanded -> do
         mb_inner_sel <- tcResolveDependentDot False True inner_recv inner_dfo
         case mb_inner_sel of
           Just (_, inner_sel) -> do
