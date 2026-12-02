@@ -38,6 +38,7 @@ module GHC.Core.Coercion (
         mkNakedFunCo,
         mkNakedForAllCo, mkForAllCo, mkForAllVisCos, existsCoRule, isExistsCoRule,
         existsCoScope, mkExistsCo,
+        classAppCongRule, mkClassAppCongCo,
         mkHomoForAllCo, mkHomoForAllCos, mkDepFunCo, mkDepFunCoWithDomain, mkDepFunCoWithVis, mkTermAppCo,
         nativeIndexCastCo_maybe, mapNativeIndexCastCo, mapNativeIndexCastCoM,
         mkPhantomCo, mkAxiomCo,
@@ -2010,6 +2011,53 @@ existsCoScope v = mkForAllTy unmatchableDataConTy (Bndr v coreTyLamForAllTyFlag)
 mkExistsCo :: ExistsTyFlag -> Role -> Coercion -> Coercion
 mkExistsCo flag role scoped = AxiomCo (snd (existsCoRule flag role)) [scoped]
 
+{- Note [Congruence for scoped class applications]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A scoped class application @ClassAppTy sel inst (TermVarTy dict) op kind@
+keeps its selector, instance type, dictionary variable, and result kind fixed
+while allowing its value operand to rewrite.
+
+@ClassAppCong@ takes two nominal premises:
+  1. a nominal equality whose left and right sides are @ClassAppTy@ with the
+     same selector, instance type, dictionary variable, and result kind
+     (initially @Refl (ClassAppTy sel inst (TermVarTy dict) op1 kind)@);
+  2. a nominal equality @op1 ~N# op2@ whose kinds agree with the operand
+     domains on the left and right sides of premise 1.
+
+Keeping both endpoints of premise 1 with identical @(sel, inst, dict, kind)@
+keeps the rule sound (it can never equate distinct dictionaries) and closed
+under coercion lifting.
+-}
+
+classAppCongRuleName :: FastString
+classAppCongRuleName = fsLit "ClassAppCong"
+
+-- | Return the wire name and checked rule for operand congruence of 'ClassAppTy'.
+-- See Note [Congruence for scoped class applications].
+classAppCongRule :: (FastString, CoAxiomRule)
+classAppCongRule = (classAppCongRuleName, BuiltInRule classAppCongRuleName Nominal [Nominal, Nominal] proves)
+  where
+    proves [Pair lhs0 rhs0, Pair op1 op2]
+      | ClassAppTy sel1 inst1 (TermVarTy dict1) arg1 kind1 <- lhs0
+      , ClassAppTy sel2 inst2 (TermVarTy dict2) arg2 kind2 <- rhs0
+      , sel1 == sel2
+      , inst1 `eqType` inst2
+      , dict1 == dict2
+      , kind1 `eqType` kind2
+      , arg1 `eqType` op1
+      , typeKind op2 `eqType` typeKind arg2
+      = Just (Pair lhs0 (ClassAppTy sel2 inst2 (TermVarTy dict2) op2 kind2))
+    proves _ = Nothing
+
+-- | Build nominal operand congruence for a 'ClassAppTy' node.
+-- See Note [Congruence for scoped class applications].
+mkClassAppCongCo :: Id -> Type -> Id -> CoercionN -> Type -> CoercionN
+mkClassAppCongCo sel inst dict op_co kind
+  | isReflCo op_co = mkNomReflCo lhs
+  | otherwise      = AxiomCo (snd classAppCongRule) [mkNomReflCo lhs, op_co]
+  where
+    lhs = ClassAppTy sel inst (TermVarTy dict) (coercionLKind op_co) kind
+
 -- | Erase the environments in a lifting context
 zapLiftingContext :: LiftingContext -> LiftingContext
 zapLiftingContext (LC subst _ _) = LC (zapSubst subst) emptyVarEnv emptyVarEnv
@@ -2060,6 +2108,13 @@ ty_co_subst !lc role ty
     go r ty@(DepDictTy {})
       | Just left <- lcOpaqueTypeRefl_maybe lc ty = mkReflCo r left
       | otherwise = pprPanic "ty_co_subst: dependent dictionary changed" (ppr ty)
+    go r ty@(ClassAppTy sel inst (TermVarTy dict) op kind)
+      | Just inst_l <- lcOpaqueTypeRefl_maybe lc inst
+      , Just (TermVarTy dict_l) <- lcOpaqueTypeRefl_maybe lc (TermVarTy dict)
+      , Just kind_l <- lcOpaqueTypeRefl_maybe lc kind
+      = downgradeRole r Nominal (mkClassAppCongCo sel inst_l dict_l (go Nominal op) kind_l)
+      | Just left <- lcOpaqueTypeRefl_maybe lc ty = mkReflCo r left
+      | otherwise = pprPanic "ty_co_subst: class application changed" (ppr ty)
     go r ty@(ClassAppTy {})
       | Just left <- lcOpaqueTypeRefl_maybe lc ty = mkReflCo r left
       | otherwise = pprPanic "ty_co_subst: class application changed" (ppr ty)

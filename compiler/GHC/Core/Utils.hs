@@ -74,12 +74,11 @@ import GHC.Prelude
 import GHC.Platform
 
 import GHC.Core
-import GHC.Core.Dependent (isScopedSelectorReceiver)
 import GHC.Core.Ppr
 import GHC.Core.FVs( exprFreeVars, bindFreeVars )
 import GHC.Core.DataCon
 import GHC.Core.Type as Type
-import GHC.Core.TyCo.Rep ( Type(DepDictTy, DepFunTy, TermVarTy) )
+import GHC.Core.TyCo.Rep ( Type(DepDictTy, DepFunTy) )
 import GHC.Core.Predicate( isEqPred )
 import GHC.Core.Predicate( isUnaryClass )
 import GHC.Core.FamInstEnv
@@ -291,13 +290,10 @@ applyTypeToArgs op_ty args
 
     -- See Notes [Function-valued retained binders] and
     -- [Opaque runtime index values] in GHC.Core.Type.
-    retained_arg b body arg
+    retained_arg b _ arg
       | isNativeIndexFunctionId b
       = case nativeIndexFunctionArgIndex arg of
           Just index -> typeKind index `eqType` varType b
-                        && case index of
-                             TermVarTy{} -> True
-                             _ -> not (isScopedSelectorReceiver b body)
           Nothing -> False
       | isNativeOpaqueValueId b
       , Just index <- retainedArgIndex arg

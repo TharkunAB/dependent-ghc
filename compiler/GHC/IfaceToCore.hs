@@ -2235,16 +2235,23 @@ tcIfaceType = go
           unless (typeKind body' `eqType` liftedTypeKind) $
             failIfM (text "Expected a lifted scoped dictionary result in interface:" <+> ppr name)
           return (DepDictTy dict body')
-    go (IfaceClassAppTy method inst (IfaceTermVar dict) (IfaceTermVar arg))
+    go (IfaceClassAppTy method inst (IfaceTermVar dict) arg)
       = do selector <- tcIfaceExtId method
            inst' <- go inst
            dict' <- tcIfaceLclId dict
-           arg' <- tcIfaceLclId arg
-           case nativeClassSelectorIndex (mkApps (Var selector) [Type inst', Var dict', Var arg']) of
-             Just index -> return index
-             Nothing -> failIfM (text "Invalid scoped class selector in interface:" <+> ppr method)
+           arg' <- go arg
+           case nativeClassSelectorTys selector inst' of
+             Just (predicate, domain, result)
+               | typeKind arg' `eqType` domain
+               , isNativeClassDictionaryId dict'
+               , case projectUniqueClassDict predicate [dict'] of
+                   ScopedDirectDict d       -> d == dict'
+                   ScopedSuperclassDict d _ -> d == dict'
+                   _                        -> False
+               -> return (ClassAppTy selector inst' (TermVarTy dict') arg' result)
+             _ -> failIfM (text "Invalid scoped class selector in interface:" <+> ppr method)
     go IfaceClassAppTy{}
-      = failIfM (text "Scoped class selector in interface requires two lexical references")
+      = failIfM (text "Scoped class selector in interface requires a lexical dictionary reference")
     go (IfaceDepFunTy vis bndr@(mult, name, domain) body)
       -- See Note [Retained binders in interfaces].
       -- See Note [Source retained signatures] in GHC.Tc.Gen.HsType.

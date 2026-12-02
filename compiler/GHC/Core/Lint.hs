@@ -46,7 +46,7 @@ import GHC.Platform
 import GHC.Core
 import GHC.Core.FVs
 import GHC.Core.Utils
-import GHC.Core.Dependent (hasScopedDictionaryExpr, hasScopedDictionaryProgram, isScopedSelectorReceiver)
+import GHC.Core.Dependent (hasScopedDictionaryExpr, hasScopedDictionaryProgram)
 import GHC.Core.Stats ( coreBindsStats )
 import GHC.Core.Class (classMethods)
 import GHC.Core.DataCon
@@ -618,8 +618,9 @@ checkScopedSelectorApp cfg selector inst dictionary operand
        guard (isNothing (lintExpr cfg (scopedSelectorExpr checked)))
        return checked
 
-checkScopedSelectorShape :: InScopeSet -> Id -> Type -> Id -> Id -> Maybe ScopedSelectorApp
-checkScopedSelectorShape scope selector inst dictionary operand
+-- | Check the selector, instance type, and dictionary variable of a 'ClassAppTy'.
+checkScopedSelectorHead :: InScopeSet -> Id -> Type -> Id -> Maybe (Id, CoreExpr, Type, Type)
+checkScopedSelectorHead scope selector inst dictionary
   = do cls <- isClassOpId_maybe selector
        guard (isGlobalId selector
                && any (\method -> method == selector && varType method `eqType` varType selector)
@@ -632,18 +633,25 @@ checkScopedSelectorShape scope selector inst dictionary operand
        (dict_class, [parameter]) <- getClassPredTys_maybe predicate
        guard (dict_class == cls && parameter `eqType` mkTyVarTy tv)
        let instantiate = substTyWith [tv] [inst]
-           checked_occ eligible var = do
-             actual <- lookupInScope scope var
-             guard (eligible var && eligible actual && varType actual `eqType` varType var)
-             return actual
-       dict <- checked_occ isNativeClassDictionaryId dictionary
-       arg <- checked_occ isNativeOpaqueValueId operand
-       dict_expr <- case projectUniqueClassDict (instantiate predicate) [dict] of
-         ScopedDirectDict d | d == dict -> Just (Var dict)
-         ScopedSuperclassDict d sc_expr | d == dict -> Just sc_expr
+       actual <- lookupInScope scope dictionary
+       guard (isNativeClassDictionaryId dictionary
+              && isNativeClassDictionaryId actual
+              && varType actual `eqType` varType dictionary)
+       dict_expr <- case projectUniqueClassDict (instantiate predicate) [actual] of
+         ScopedDirectDict d | d == actual -> Just (Var actual)
+         ScopedSuperclassDict d sc_expr | d == actual -> Just sc_expr
          _ -> Nothing
-       guard (varType arg `eqType` instantiate domain)
-       return (ScopedSelectorApp selector inst dict dict_expr arg (instantiate result))
+       return (actual, dict_expr, instantiate domain, instantiate result)
+
+checkScopedSelectorShape :: InScopeSet -> Id -> Type -> Id -> Id -> Maybe ScopedSelectorApp
+checkScopedSelectorShape scope selector inst dictionary operand
+  = do (dict, dict_expr, domain, result) <- checkScopedSelectorHead scope selector inst dictionary
+       arg <- lookupInScope scope operand
+       guard (isNativeOpaqueValueId operand
+              && isNativeOpaqueValueId arg
+              && varType arg `eqType` varType operand
+              && varType arg `eqType` domain)
+       return (ScopedSelectorApp selector inst dict dict_expr arg result)
 
 scopedSelectorExpr :: ScopedSelectorApp -> CoreExpr
 scopedSelectorExpr (ScopedSelectorApp selector inst _ dict_expr arg _) =
@@ -1829,10 +1837,9 @@ lintRetainedArgument b body arg
        ; ensureEqTys (varType b) (typeKind index) unsupported
        ; case index of
            TermVarTy{} -> return ()
-           _ -> do { lintL (not (isScopedSelectorReceiver b body)) unsupported
-                   ; case (index, collectArgs arg) of
-                       (TyConApp{}, (Var fun, _)) -> lint_source_owner fun
-                       _ -> return () } }
+           _ -> case (index, collectArgs arg) of
+                  (TyConApp{}, (Var fun, _)) -> lint_source_owner fun
+                  _ -> return () }
   | not (isNativeIndexFunctionId b), isNativeOpaqueValueId b
   = do { lintL (isJust (retainedArgIndex arg)) unsupported
        ; lint_source_owners arg }
@@ -2557,19 +2564,23 @@ lintType (DepDictTy b body)
             ; lintL (typeKind body `eqType` liftedTypeKind)
                 (text "Dependent dictionary result must have kind Type") } }
 
-lintType (ClassAppTy selector inst (TermVarTy dict) (TermVarTy arg) kind)
+lintType (ClassAppTy selector inst (TermVarTy dict) arg kind)
   = do { allow_dicts <- lintScopedDictionaryMode
        ; lintL allow_dicts (text "Experimental class selector application")
        ; scope <- getInScope
-       ; case checkScopedSelectorShape scope selector inst dict arg of
-           Just checked
-             -> do { _ <- lintCoreExpr (scopedSelectorExpr checked)
+       ; case checkScopedSelectorHead scope selector inst dict of
+           Just (_, dict_expr, domain, result_kind)
+             -> do { lintType inst
+                   ; _ <- lintCoreExpr dict_expr
+                   ; lintType arg
+                   ; lintL (typeKind arg `eqType` domain)
+                       (text "Wrong operand kind of class selector application")
                    ; lintType kind
-                   ; lintL (kind `eqType` scopedSelectorResultKind checked)
+                   ; lintL (kind `eqType` result_kind)
                        (text "Wrong result kind of class selector application") }
            _ -> failWithL (text "Invalid scoped class selector application") }
 
-lintType ClassAppTy{} = failWithL (text "Class selector application requires scoped variables")
+lintType ClassAppTy{} = failWithL (text "Class selector application requires a scoped dictionary variable")
 
 lintType (DepFunTy vis b body)
   = do { lintL (isNativeOpaqueValueId b)

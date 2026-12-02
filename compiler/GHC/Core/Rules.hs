@@ -47,7 +47,7 @@ import GHC.Driver.Ppr( showSDoc )
 
 import GHC.Core         -- All of it
 import GHC.Core.Subst
-import GHC.Core.Dependent (hasNativeDependentExprRhs, isScopedSelectorReceiver)
+import GHC.Core.Dependent (hasNativeDependentExprRhs)
 import GHC.Core.Predicate (isDictId, tyCoVarsOfTypeWellScoped)
 import GHC.Core.SimpleOpt ( exprIsLambda_maybe )
 import GHC.Core.FVs       ( exprFreeVars, bindFreeVars
@@ -1782,9 +1782,7 @@ match_ty (RV { rv_tmpls = tmpls, rv_lcl = rn_env })
                  domain = Type.substTy s (varType v)
            ; if isNativeIndexFunctionId v
              then do { index <- nativeLocalFunctionArgIndex actual
-                     ; guard (typeKind index `eqType` domain)
-                     ; guard (isJust (termVar_maybe actual)
-                              || not (isScopedSelectorReceiver v ty1)) }
+                     ; guard (typeKind index `eqType` domain) }
              else do { index <- retainedArgIndex actual
                      ; guard (typeKind index `eqType` domain) }
            ; return (extendIdSubst s v actual) }

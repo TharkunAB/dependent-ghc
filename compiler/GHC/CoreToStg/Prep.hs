@@ -286,7 +286,7 @@ corePrepPgmWith scoped logger cp_cfg pgm_cfg this_mod binds =
       else return end_pass_cfg
     let cp_cfg' = cp_cfg { cp_doCoreLinting = cp_doCoreLinting cp_cfg
                                            || isJust (ep_lintPassResult checked_end_pass_cfg) }
-        initialCorePrepEnv = mkInitialCorePrepEnv scoped cp_cfg'
+        initialCorePrepEnv = mkInitialCorePrepEnv cp_cfg'
 
     us <- mkSplitUniqSupply StgTag
     let
@@ -332,7 +332,7 @@ corePrepExpr logger config expr = do
       else rejectNativeDependentExpr "CorePrep" expr
     withTiming logger (text "CorePrep [expr]") (\e -> e `seq` ()) $ do
       us <- mkSplitUniqSupply StgTag
-      let initialCorePrepEnv = mkInitialCorePrepEnv False config
+      let initialCorePrepEnv = mkInitialCorePrepEnv config
       let new_expr = initUs_ us (cpeBody initialCorePrepEnv expr)
       putDumpFileMaybe logger Opt_D_dump_prep "CorePrep" FormatCore (ppr new_expr)
       return new_expr
@@ -693,10 +693,7 @@ cpeBind top_lvl env (NonRec bndr rhs)
                   && idType fun `eqType` idType bndr
           _ -> False
       | isNativeOpaqueValueId bndr
-      = case exprToNativeIndex rhs of
-          Just TermVarTy{} -> True
-          Just _ -> not (cpe_scoped_dicts env)
-          Nothing -> False
+      = isJust (exprToNativeIndex rhs)
       | otherwise = True
 
 cpeBind top_lvl env (Rec pairs)
@@ -1229,9 +1226,6 @@ nameNativeConstructorArgs do_lint platform expr
     build ty app transport wrap (arg : rest)
       | DepDictTy dict _ <- coreFullView ty
       = keep_variable dict
-      | DepFunTy _ binder body <- coreFullView ty
-      , isScopedSelectorReceiver binder body
-      = keep_variable binder
       | DepFunTy _ index body <- coreFullView ty
       , isVacuousRetainedBinder index body
       = apply_argument (varType index) body
@@ -3419,7 +3413,6 @@ data CorePrepEnv
         -- the case where a function we think should bottom
         -- unexpectedly returns.
 
-        , cpe_scoped_dicts :: Bool -- ^ A selector must retain its receiver variable.
         , cpe_subst :: Subst  -- ^ See Note [CorePrepEnv: cpe_subst]
 
         , cpe_rec_ids :: UnVarSet -- Faster OutIdSet; See Note [Speculative evaluation]
@@ -3427,10 +3420,9 @@ data CorePrepEnv
         , cpe_context :: [OccName] -- ^ See Note [Binder context]
     }
 
-mkInitialCorePrepEnv :: Bool -> CorePrepConfig -> CorePrepEnv
-mkInitialCorePrepEnv scoped cfg = CPE
-      { cpe_scoped_dicts  = scoped
-      , cpe_config        = cfg
+mkInitialCorePrepEnv :: CorePrepConfig -> CorePrepEnv
+mkInitialCorePrepEnv cfg = CPE
+      { cpe_config        = cfg
       , cpe_subst         = emptySubst
       , cpe_rec_ids       = emptyUnVarSet
       , cpe_context       = []
