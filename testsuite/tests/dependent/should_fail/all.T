@@ -510,3 +510,7 @@ test('PatSynVisForAllFailTypeTerm', [grep_errmsg(r'(\[GHC-70206\])', [1])], comp
 test('PatSynVisForAllFailParInterleaved', [grep_errmsg(r'(\[GHC-83607\])', [1])], compile_fail, [''])
 test('PatSynVisForAllFailDupAt', [grep_errmsg(r'(\[GHC-10498\])', [1])], compile_fail, [''])
 test('PatSynVisForAllFailAtNoExt', [grep_errmsg(r'(\[GHC-78249\])', [1])], compile_fail, [''])
+test('NativeTHForEachQuoteLinearFail', [req_th, grep_errmsg(r'(\[GHC-65904\])', [1])], compile_fail, [config.ghc_th_way_flags])
+test('NativeTHForEachQuoteInferredFail', [req_th, grep_errmsg(r'(\[GHC-65904\])', [1])], compile_fail, [config.ghc_th_way_flags])
+test('NativeTHForEachReifyLinearFail', [req_th, grep_errmsg(r'(\[GHC-75721\])', [1])], compile_fail, [config.ghc_th_way_flags])
+test('NativeTHForEachReifyInferredFail', [req_th, grep_errmsg(r'(\[GHC-75721\])', [1])], compile_fail, [config.ghc_th_way_flags])

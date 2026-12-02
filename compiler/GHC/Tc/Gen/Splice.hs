@@ -2593,9 +2593,12 @@ reify_retained_args binders bangs fields reify_rest =
         Nothing -> do
           mult' <- reifyTypeInScope scope mult
           pure (TH.GadtValueArg bang mult' field_ty, scope)
-        Just index ->
-          pure (TH.GadtIndexArg (reifyName index) field_ty,
-                extendNameSet scope (getName index))
+        Just index
+          | not (isManyTy mult) || isInvisibleRetainedBinder index
+          -> noTH RetainedFunctionType (mkDepFunTy index ty)
+          | otherwise
+          -> pure (TH.GadtIndexArg (reifyName index) field_ty,
+                   extendNameSet scope (getName index))
       (args, result') <- go rest_scope rest
       pure (arg : args, result')
 
@@ -2644,7 +2647,10 @@ reifyTeleSuffix ma subst = go
       = do { rest <- go scope n (rest_here ++ later) binders fields result
            ; reify_group scope grp rest }
     go scope _ [] [] [] result = reifyTypeInScope scope result
-    go scope n tele (Just index : bs) (Scaled _ ty : fs) result = do
+    go scope n tele (Just index : bs) (Scaled mult ty : fs) result
+      | not (isManyTy mult) || isInvisibleRetainedBinder index
+      = noTH RetainedFunctionType (mkDepFunTy index result)
+      | otherwise = do
       domain <- reifyTypeInScope scope ty
       TH.ForEachT TH.BndrReq (reifyName index) domain
         <$> go (extendNameSet scope (getName index)) (n + 1) tele bs fs result
@@ -3010,7 +3016,12 @@ reifyTypeInScopeWith _ _ ty@ClassAppTy{} = noTH RetainedRuntimeIndex ty
 reifyTypeInScopeWith _ scope ty@(TermVarTy v)
   | getName v `elemNameSet` scope = pure (TH.IndexVarT (reifyName v))
   | otherwise                    = noTH RetainedRuntimeIndex ty
-reifyTypeInScopeWith mode scope (DepFunTy vis v body)
+-- TH.ForEachT has no multiplicity or inferred-specificity fields, so reject
+-- binders that carry a non-Many multiplicity or inferred specificity.
+reifyTypeInScopeWith mode scope ty@(DepFunTy vis v body)
+  | not (isManyTy (idMult v)) || isInferredDepFunFlag vis || isInferredRetainedBinder v
+  = noTH RetainedFunctionType ty
+  | otherwise
   = do { domain' <- reifyTypeInScopeWith (reifyModeArg mode) scope (idType v)
        ; body' <- reifyTypeInScopeWith mode (extendNameSet scope (getName v)) body
        ; pure (TH.ForEachT visibility (reifyName v) domain' body') }

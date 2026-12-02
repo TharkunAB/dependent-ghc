@@ -40,6 +40,7 @@ import GHC.Hs
 import qualified GHC.Hs.Decls as HsDecls
 import GHC.Hs.Type (HsTypeGhcRnExt(HsTypeLetRn, HsTypeCaseAliasRn, HsTypeCaseRn, HsTypeLambdaQuoteRn), isTypeLetPairOcc)
 import GHC.Hs.Decls.Overlap ( OverlapMode(..) )
+import GHC.Rename.HsType ( isInferredForEachBndr, splitForEachBndrModifiers )
 
 import GHC.Tc.Utils.TcType
 import GHC.Tc.Types.Evidence
@@ -1715,16 +1716,20 @@ repTy tyki (HsIParamTy _ n t) = do
 repTy _ ty                      = notHandled (ThExoticFormOfType ty)
 
 -- | The domain of each retained binder can use earlier binders only.
+-- TH 'ForEachT' has no multiplicity or inferred-specificity fields, so reject
+-- binders that carry a multiplicity modifier or inferred braces.
 repRetainedTelescope :: Maybe TypeOrKind -> DepFunTyFlag
                      -> [LHsTyVarBndr () GhcRn] -> LHsType GhcRn
                      -> MetaM (Core (M TH.Type))
 repRetainedTelescope tyki _ [] body = repLTyAt tyki body
 repRetainedTelescope tyki vis
-    (L _ (HsTvb _ () (HsBndrVar _ (L _ name)) (HsBndrKind _ domain)) : rest) body =
-  repRetainedBinder name domain $ \(MkC name') (MkC domain') -> do
-    MkC vis' <- rep2_nw vis_name [] :: MetaM (Core TH.BndrVis)
-    MkC body' <- repRetainedTelescope tyki vis rest body
-    rep2 forEachTName [vis', name', domain', body']
+    (L _ bndr@(HsTvb _ () (HsBndrVar _ (L _ name)) (HsBndrKind _ domain)) : rest) body
+  | null (fst (splitForEachBndrModifiers bndr))
+  , not (isInferredForEachBndr bndr)
+  = repRetainedBinder name domain $ \(MkC name') (MkC domain') -> do
+      MkC vis' <- rep2_nw vis_name [] :: MetaM (Core TH.BndrVis)
+      MkC body' <- repRetainedTelescope tyki vis rest body
+      rep2 forEachTName [vis', name', domain', body']
   where
     vis_name = case vis of
       DepFunVisible   -> bndrReqName
@@ -3358,10 +3363,12 @@ repRetainedGadt names prefix = go (reverse prefix)
       rep2 retainedGadtCOcc [unC names, unC args', unC result']
 
     bind args [] body = go args body
-    bind args (L _ (HsTvb _ () (HsBndrVar _ (L _ name)) (HsBndrKind _ domain)) : rest) body =
-      repRetainedBinder name domain $ \(MkC n) (MkC d) -> do
-        arg <- rep2 gadtIndexArgOcc [n, d]
-        bind (arg : args) rest body
+    bind args (L _ bndr@(HsTvb _ () (HsBndrVar _ (L _ name)) (HsBndrKind _ domain)) : rest) body
+      | null (fst (splitForEachBndrModifiers bndr))
+      , not (isInferredForEachBndr bndr)
+      = repRetainedBinder name domain $ \(MkC n) (MkC d) -> do
+          arg <- rep2 gadtIndexArgOcc [n, d]
+          bind (arg : args) rest body
     bind _ bndrs body =
       notHandled $ ThExoticFormOfType $ HsForEachTy (noAnn, Left noAnn) bndrs body
 
