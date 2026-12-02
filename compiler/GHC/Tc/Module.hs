@@ -827,9 +827,12 @@ installUninterpEquationTables final_exports env = setGblEnv env $ do
     else do
       let tcs    = map snd pairs
           owners = map fst pairs
-          things = map ATyCon tcs
-                   ++ [ACoAxiom ax | tc <- tcs, Just ax <- [closedFamilyTyConCoAxiom_maybe tc]]
-          env1   = env0 { tcg_type_env = extendTypeEnvList (tcg_type_env env0) things }
+          tc_nms = mkNameSet (map tyConName tcs)
+          -- Replace any prior equation-less U:f entry in tcg_tcs before adding
+          -- the equation-bearing TyCon so mg_tcs and the interface stay in sync.
+          env0'  = env0 { tcg_tcs = filter (\tc -> not (tyConName tc `elemNameSet` tc_nms))
+                                           (tcg_tcs env0) }
+      env1 <- setGblEnv env0' (fst <$> addTyConsToGblEnv tcs)
       setGblEnv env1 $ tcExtendGlobalValEnv owners getGblEnv
 
 -- | Publish only checked method aliases that user rules cannot replace.

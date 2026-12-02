@@ -55,7 +55,7 @@ import GHC.Core.Class
 import GHC.Core.Coercion.Axiom
 import GHC.Core.DataCon (classDataCon)
 import GHC.Core.Dependent (hasExistentialExpr, hasNativeDepFunType, hasNativeDependentProgram, hasRetainedRuleHead)
-import GHC.Core.FVs (exprFreeVars)
+import GHC.Core.FVs (exprSomeFreeVars)
 import GHC.Core.InstEnv
 import GHC.Core.FamInstEnv
 import GHC.Core.Ppr
@@ -77,7 +77,7 @@ import GHC.Types.Unique (hasKey)
 import GHC.Types.Unique.Set (nonDetEltsUniqSet)
 import GHC.Types.Var ( VarBndr(..) )
 import GHC.Types.Var.Env ( lookupVarEnv, mkVarEnv )
-import GHC.Types.Var.Set ( VarSet, delVarSetList, emptyVarSet, filterVarSet
+import GHC.Types.Var.Set ( VarSet, delVarSetList, emptyVarSet
                            , intersectsVarSet, isEmptyVarSet, minusVarSet
                            , mkVarSet, unionVarSet, unionVarSets )
 import GHC.Types.Fixity.Env
@@ -964,14 +964,19 @@ mkTypeEvalBodies dflags semantic_mod withheld_set type_env local_iface_occs decl
     top_rhs_env = mkVarEnv (flattenBinds core_prog)
 
     -- Private non-external top-level bindings, kept in CoreProgram order.
+    -- CoreTidy globalises every top-level binder, so private helpers are
+    -- identified by having an internal Name (not isLocalId).
+    is_private_id :: Var -> Bool
+    is_private_id v = isId v && not (isExternalName (idName v))
+
     local_binds :: [(VarSet, CoreBind)]
     local_binds = mapMaybe extract_local core_prog
       where
         extract_local b@(NonRec v _)
-          | isLocalId v = Just (mkVarSet [v], b)
-          | otherwise   = Nothing
+          | is_private_id v = Just (mkVarSet [v], b)
+          | otherwise       = Nothing
         extract_local (Rec prs)
-          = case [(v, r) | (v, r) <- prs, isLocalId v] of
+          = case [(v, r) | (v, r) <- prs, is_private_id v] of
               []        -> Nothing
               local_prs -> Just (mkVarSet (map fst local_prs), Rec local_prs)
 
@@ -1069,13 +1074,13 @@ mkTypeEvalBodies dflags semantic_mod withheld_set type_env local_iface_occs decl
 
     wrap_local_helpers :: CoreExpr -> Maybe CoreExpr
     wrap_local_helpers rhs0 =
-      let init_fvs = filterVarSet isLocalId (exprFreeVars rhs0)
+      let init_fvs = exprSomeFreeVars is_private_id rhs0
           needed   = collect_needed init_fvs emptyVarSet
           binds    = [ strip_bind b
                      | (b_set, b) <- local_binds
                      , intersectsVarSet b_set needed ]
           wrapped  = foldr Let rhs0 binds
-          rem_fvs  = filterVarSet isLocalId (exprFreeVars wrapped)
+          rem_fvs  = exprSomeFreeVars is_private_id wrapped
       in if isEmptyVarSet rem_fvs then Just wrapped else Nothing
       where
         collect_needed frontier seen
@@ -1083,16 +1088,19 @@ mkTypeEvalBodies dflags semantic_mod withheld_set type_env local_iface_occs decl
           | otherwise =
               let seen' = seen `unionVarSet` frontier
                   next  = unionVarSets
-                            [ filterVarSet isLocalId (bind_fvs b)
+                            [ bind_fvs b
                             | u <- nonDetEltsUniqSet frontier
                             , Just b <- [lookupVarEnv local_bind_by_var u] ]
                           `minusVarSet` seen'
               in collect_needed next seen'
-        bind_fvs (NonRec _ r) = exprFreeVars r
-        bind_fvs (Rec prs)    = unionVarSets [exprFreeVars r | (_, r) <- prs]
+        bind_fvs (NonRec _ r) = exprSomeFreeVars is_private_id r
+        bind_fvs (Rec prs)    = unionVarSets [exprSomeFreeVars is_private_id r | (_, r) <- prs]
                                 `delVarSetList` map fst prs
-        strip_bind (NonRec b r) = NonRec (setIdInfo b vanillaIdInfo) r
-        strip_bind (Rec prs)    = Rec [(setIdInfo b vanillaIdInfo, r) | (b, r) <- prs]
+        -- Localise wrapped top-level helpers so Core Lint and interface
+        -- deserialisation see ordinary local Let binders.
+        strip_bndr b = setIdInfo (localiseId b) vanillaIdInfo
+        strip_bind (NonRec b r) = NonRec (strip_bndr b) r
+        strip_bind (Rec prs)    = Rec [(strip_bndr b, r) | (b, r) <- prs]
 
     has_fcall :: CoreExpr -> Bool
     has_fcall (Var u)          = isFCallId u
