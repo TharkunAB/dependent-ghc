@@ -423,6 +423,7 @@ Library
         GHC.Core.SimpleOpt
         GHC.Core.Stats
         GHC.Core.Subst
+        GHC.Core.Termination
         GHC.Core.Tidy
         GHC.CoreToIface
         GHC.CoreToStg

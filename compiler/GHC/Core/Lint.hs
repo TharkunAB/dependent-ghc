@@ -47,6 +47,7 @@ import GHC.Core
 import GHC.Core.FVs
 import GHC.Core.Utils
 import GHC.Core.Dependent (hasScopedDictionaryExpr, hasScopedDictionaryProgram)
+import GHC.Core.Termination (isFiniteLogicalArgument)
 import GHC.Core.Stats ( coreBindsStats )
 import GHC.Core.Class (classMethods)
 import GHC.Core.DataCon
@@ -1807,9 +1808,9 @@ lintTyApp fun_ty arg_ty
 lintValApp :: CoreExpr -> Type -> Type -> UsageEnv -> UsageEnv
            -> LintM (Type, UsageEnv)
 lintValApp arg fun_ty arg_ty fun_ue arg_ue
-  | DepFunTy _ b res_ty <- coreFullView fun_ty
+  | DepFunTy vis b res_ty <- coreFullView fun_ty
   = do { ensureEqTys (varType b) arg_ty (mkAppMsg (varType b) arg_ty arg)
-       ; lintRetainedArgument b res_ty arg
+       ; lintRetainedArgument vis b res_ty arg
        ; in_scope <- getInScope
        ; let subst = Subst in_scope (unitVarEnv b arg) emptyVarEnv emptyVarEnv
        ; return (substTy subst res_ty, addUE fun_ue (scaleUE (idMult b) arg_ue)) }
@@ -1825,8 +1826,15 @@ lintValApp arg fun_ty arg_ty fun_ue arg_ue
 
 -- | Check a retained operand in the current scope.
 -- See Note [Function-valued retained binders] in GHC.Core.Type.
-lintRetainedArgument :: Id -> Type -> CoreExpr -> LintM ()
-lintRetainedArgument b body arg
+lintRetainedArgument :: DepFunTyFlag -> Id -> Type -> CoreExpr -> LintM ()
+lintRetainedArgument vis b body arg = do
+  when (depFunTermMode vis == LogicalMode) $
+    lintL (isFiniteLogicalArgument arg)
+      (text "Logical retained argument requires a finite constructor value:" <+> ppr arg)
+  lintRetainedIndex b body arg
+
+lintRetainedIndex :: Id -> Type -> CoreExpr -> LintM ()
+lintRetainedIndex b body arg
   -- See Note [Vacuous retained applications] in GHC.Core.Utils.
   | isVacuousRetainedBinder b body
   = return ()
@@ -2947,7 +2955,7 @@ lintApp msg lint_forall_arg lint_arrow_arg runtime_arg !orig_fun_ty all_args acc
                             ; go subst' body_ty acc' args }
                           _ -> failWithL (text "Dependent dictionary application requires a variable argument") }
 
-               go subst (DepFunTy _ b body_ty) acc (arg:args)
+               go subst (DepFunTy vis b body_ty) acc (arg:args)
                  = case runtime_arg of
                      Nothing -> failWithL (text "Retained runtime binder in a type application")
                      Just to_core -> do
@@ -2957,7 +2965,7 @@ lintApp msg lint_forall_arg lint_arrow_arg runtime_arg !orig_fun_ty all_args acc
                        ; ensureEqTys (varType b') arg_ty
                            (text "Retained runtime argument has the wrong type:" <+> ppr arg)
                        ; let arg_expr = to_core arg
-                       ; lintRetainedArgument b' body_ty arg_expr
+                       ; lintRetainedArgument vis b' body_ty arg_expr
                        ; let Subst in_scope ids tvs cvs = subst
                              subst' = Subst in_scope (extendVarEnv ids b arg_expr) tvs cvs
                        ; go subst' body_ty acc' args }
