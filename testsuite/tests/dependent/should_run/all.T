@@ -480,3 +480,4 @@ test('DependentConTeleC1Run', [extra_files(['DependentConTeleC1Lib.hs'])], multi
 test('DependentConTeleC1RunO2', [extra_files(['DependentConTeleC1Lib.hs', 'DependentConTeleC1Run.hs'])], multimod_compile_and_run, ['DependentConTeleC1Run', '-O2 -dcore-lint -dstg-lint'])
 test('NativePromoteClassPoly', extra_files(['NativePromoteClassPolyProvider.hs']), multimod_compile_and_run, ['NativePromoteClassPoly', '-O0 -dcore-lint -dstg-lint'])
 test('NativePromoteClassPolyO2', extra_files(['NativePromoteClassPolyProvider.hs', 'NativePromoteClassPoly.hs']), multimod_compile_and_run, ['NativePromoteClassPoly', '-O2 -dcore-lint -dstg-lint'])
+test('DataFamGadtGuards', normal, compile_and_run, ['-O2 -dcore-lint -dstg-lint'])

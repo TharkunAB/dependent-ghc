@@ -4256,10 +4256,13 @@ nativeIndexedCon_maybe domain con binders
   , let constructor = mkPromotedDataConApp con (con_args ++ map TermVarTy fields)
         param_cos = [fromMaybe (mkNomReflCo ty) (lookup tv refinements) | (tv, ty) <- params]
   , Just (expected_dom, kind_co) <- case tyConDataFamInstSig_maybe tc of
-      Just (fam_tc, fam_pats, fam_ax) ->
-        let fam_ty = coercionLKind (mkUnbranchedAxInstCo Representational fam_ax args [])
-            co = liftCoSubstWith Nominal univs param_cos (mkTyConApp fam_tc fam_pats)
-        in Just (fam_ty, co)
+      Just (fam_tc, fam_pats, fam_ax)
+        | let rep_tvs = tyConTyVars tc
+        , rep_tvs `equalLength` param_cos ->
+          let fam_ty = coercionLKind (mkUnbranchedAxInstCo Representational fam_ax args [])
+              co = liftCoSubstWith Nominal rep_tvs param_cos (mkTyConApp fam_tc fam_pats)
+          in Just (fam_ty, co)
+        | otherwise -> Nothing
       Nothing -> Just (domain, mkTyConAppCo Nominal tc param_cos)
   , coercionLKind kind_co `eqType` expected_dom
   , coercionRKind kind_co `eqType` typeKind constructor

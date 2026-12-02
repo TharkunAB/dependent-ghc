@@ -1622,22 +1622,23 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
               ; when (case indexed_fields of Just (_, _ : _) -> True; _ -> False) $
                   tcSubMult (pe_orig penv) ManyTy pat_mult
               -- See Note [Native indexed branch evidence] in GHC.Core.
-              ; let check_body = do
-                      proof <- case indexed_fields of
-                        Just (scrut, names) -> do
-                          fields <- traverse tcLookupId names
-                          actual <- traverse zonk_field fields
-                          rep_tys <- liftZonkM (zonkTcTypes ctxt_res_tys)
-                          let rep_domain = mkTyConApp tycon rep_tys
-                          case nativeIndexedCon_maybe rep_domain data_con (ex_tvs' ++ given ++ actual) of
-                            Just con
-                              | typeKind con `eqType` varType scrut
-                              -> Just <$> newEvVar (mkNomEqPred (TermVarTy scrut) con)
-                            _ -> return Nothing
-                        Nothing -> return Nothing
-                      result <- thing_inside proof
-                      return (proof, result)
-              ; (ew, eb, ob, ap', (extra_proof, r)) <- case source_order of
+              ; let check_body = case indexed_fields of
+                      Just (scrut, names) -> do
+                        fields <- traverse tcLookupId names
+                        actual <- traverse zonk_field fields
+                        rep_tys <- liftZonkM (zonkTcTypes ctxt_res_tys)
+                        let rep_domain = mkTyConApp tycon rep_tys
+                        case nativeIndexedCon_maybe rep_domain data_con (ex_tvs' ++ given ++ actual) of
+                          Just con
+                            | typeKind con `eqType` varType scrut -> do
+                                proof <- newEvVar (mkNomEqPred (TermVarTy scrut) con)
+                                -- Scope proof_binds over the entire branch
+                                -- (where bindings, guards, and RHSs) via cpt_ordered_binds.
+                                (proof_binds, result) <- checkConstraints skol [] [proof] (thing_inside (Just proof))
+                                return (Just (proof, proof_binds), result)
+                          _ -> (Nothing,) <$> thing_inside Nothing
+                      Nothing -> (Nothing,) <$> thing_inside Nothing
+              ; (ew, eb, ob, ap', (extra_proof_info, r)) <- case source_order of
                   OrderedConArgs (_ : groups) -> do
                     { -- See Note [Result equalities of ordered constructors].
                       let (result_givens, context_givens) = splitAt (length eq_spec) given
@@ -1661,7 +1662,10 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
                            tcConTyArgs tenv penv ex_ty_args $
                            check_fields body_pats field_tys check_body
                        ; return (idHsWrapper, binds, [], pats, result) }
-              ; pure (ew, ex_tvs', given ++ maybeToList extra_proof, eb, ob, ap', r) }
+              ; let (extra_proof, extra_ob) = case extra_proof_info of
+                      Just (p, pb) -> ([p], [(dataConSourceArity data_con, pb)])
+                      Nothing      -> ([], [])
+              ; pure (ew, ex_tvs', given ++ extra_proof, eb, ob ++ extra_ob, ap', r) }
 
         ; let res_pat = ConPat
                 { pat_con   = header
