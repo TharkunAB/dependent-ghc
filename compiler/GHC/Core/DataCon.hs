@@ -1547,10 +1547,13 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs name declared_infix p
            -- See Note [Retained constructor field telescopes] and
            -- Note [Unpacked ordinary fields in retained constructors].
         && case rep of
-             NoDataConRep -> null tele_bndrs && not (any isUnpacked impl_bangs)
+             NoDataConRep -> null tele_bndrs
+                             && not (any isUnpacked impl_bangs)
+                             && all isCoreTyLamForAllTyFlag (binderFlags user_tvbs)
              _ -> binderVars user_tvbs /= univ_tvs ++ ex_tvs
                   || not (null tele_bndrs)
                   || any isUnpacked impl_bangs
+                  || any (not . isCoreTyLamForAllTyFlag) (binderFlags user_tvbs)
       | Just (parent, args) <- splitTyConApp_maybe orig_res_ty
       = parent == rep_tycon
         && validRetainedResultEqSpec univ_tvs [b | Just b <- arg_binders] eq_spec

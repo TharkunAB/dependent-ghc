@@ -117,7 +117,8 @@ tidyVarBndr tidy_env@(occ_env, subst) var
       (occ_env', occ') -> ((occ_env', subst'), var')
         where
           subst' = extendVarEnv subst var var'
-          var'   = updateVarType (tidyType tidy_env) (setVarName var name')
+          var'   | isId var  = updateIdTypeAndMult (tidyType tidy_env) (setVarName var name')
+                 | otherwise = updateVarType (tidyType tidy_env) (setVarName var name')
           name'  = tidyNameOcc name occ'
           name   = varName var
 
@@ -191,7 +192,9 @@ tidyFreeTyCoVarX env@(_, subst) tyvar
 tidyTyCoVarOcc :: TidyEnv -> TyCoVar -> TyCoVar
 tidyTyCoVarOcc env@(_, subst) tcv
   = case lookupVarEnv subst tcv of
-        Nothing   -> updateVarType (tidyType env) tcv
+        Nothing
+          | isId tcv  -> updateIdTypeAndMult (tidyType env) tcv
+          | otherwise -> updateVarType (tidyType env) tcv
         Just tcv' -> tcv'
 
 ---------------
