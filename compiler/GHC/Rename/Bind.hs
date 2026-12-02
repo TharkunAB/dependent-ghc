@@ -47,7 +47,7 @@ import GHC.Rename.Utils
 import GHC.Driver.DynFlags
 
 import GHC.Data.BooleanFormula ( bfTraverse )
-import GHC.Data.FastString     ( FastString )
+import GHC.Data.FastString     ( FastString, fsLit )
 import GHC.Data.Graph.Directed ( Node(..), SCC(..), stronglyConnCompFromEdgedVerticesUniq )
 import GHC.Data.Maybe          ( isJust, isNothing, orElse, mapMaybe )
 import GHC.Data.OrdList
@@ -356,7 +356,7 @@ rnValBindsRHSWith rename_type ctxt (ValBinds _ vbinds)
                _                         -> binds_w_dus0
              !(anal_binds, anal_dus) = depAnalBinds binds_w_dus
 
-       ; let patsyn_fvs = foldr (unionNameSet . psb_ext) emptyNameSet $
+       ; let patsyn_fvs = foldr (unionNameSet . psb_fvs . psb_ext) emptyNameSet $
                           getPatSynBinds anal_binds
                 -- The uses in binds_w_dus for PatSynBinds do not include
                 -- variables used in the patsyn builders; see
@@ -1030,27 +1030,36 @@ rnPatSynBind sig_fn bind@(PSB { psb_id = L l name
         ; let (scoped_tvs, (n_vis_univ, n_vis_ex)) = sig_fn name
               has_vis_foralls = n_vis_univ + n_vis_ex > 0
 
-        ; ((pat', details'), fvs1) <-
+        ; ((pat', details', invis_arg_set), fvs1) <-
             -- We check the 'RdrName's instead of the 'Name's
             -- so that the binding locations are reported
             -- from the left-hand side.
-            -- Visible universal parameters do not need to be bound by the RHS
-            -- pattern, so pre-bind them before renaming 'pat'.
+            -- Invisible universal (@a) and visible universal parameters do not
+            -- need to be bound by the RHS pattern, so pre-bind them before
+            -- renaming 'pat'.
             case details of
                PrefixCon x vars ->
-                   do { checkDupRdrNames vars
-                      ; let (univ_vis_vars, rest_vars) = splitAt n_vis_univ vars
-                            (ex_vis_vars, term_vars)   = splitAt n_vis_ex rest_vars
-                      ; univ_pre_names <- mapM newLocalBndrRn univ_vis_vars
+                   do { checkDupRdrNames (filter (not . is_wild_rdr . unLoc) vars)
+                      ; let tagged = tag_prefix_args 0 vars
+                      ; pre_entries <- mapM pre_alloc tagged
+                      ; let pre_bind_names =
+                              [ unLoc n
+                              | (role, lv, Just n) <- pre_entries
+                              , role `elem` [LhsInvisTy, LhsVisUniv]
+                              , not (is_wild_rdr (unLoc lv)) ]
                       ; bindSigTyVarsFV scoped_tvs $
-                        bindLocalNamesFV (map unLoc univ_pre_names) $
-                        rnPat PatSynCtx pat $ \pat' ->
-                          do { univ_names <- mapM lookupPatSynBndr univ_vis_vars
-                             ; ex_names   <- mapM lookupPatSynTyBndr ex_vis_vars
-                             ; term_names <- mapM lookupPatSynBndr term_vars
-                             ; let names = univ_names ++ ex_names ++ term_names
-                             ; return ( (pat', PrefixCon x names)
-                                      , mkFNs (map unLoc names)) } }
+                        do { pre_tvs <- mapM (\(role, lv, _) ->
+                               case role of
+                                 LhsVisUniv | not (is_wild_rdr (unLoc lv)) ->
+                                   lookupLocalOccRn_maybe (setRdrNameSpace (unLoc lv) tvName)
+                                 _ -> return Nothing) pre_entries
+                           ; bindLocalNamesFV pre_bind_names $
+                             rnPat PatSynCtx pat $ \pat' ->
+                               do { resolved <- zipWithM resolve_arg pre_entries pre_tvs
+                                  ; let names     = map fst resolved
+                                        invis_set = mkNameSet [ unLoc n | (n, True) <- resolved ]
+                                  ; return ( (pat', PrefixCon x names, invis_set)
+                                           , mkFNs (map unLoc names)) } } }
                InfixCon x var1 var2 ->
                    do { when has_vis_foralls $
                           addErr (TcRnPatSynVisForAllNonPrefix name False)
@@ -1060,7 +1069,7 @@ rnPatSynBind sig_fn bind@(PSB { psb_id = L l name
                              ; name1 <- if has_vis_foralls then newLocalBndrRn var1 else lookupPatSynBndr var1
                              ; name2 <- if has_vis_foralls then newLocalBndrRn var2 else lookupPatSynBndr var2
                              -- ; checkPrecMatch -- TODO
-                             ; return ( (pat', InfixCon x name1 name2)
+                             ; return ( (pat', InfixCon x name1 name2, emptyNameSet)
                                       , mkFNs (map unLoc [name1, name2])) } }
                RecCon x vars ->
                    do { when has_vis_foralls $
@@ -1080,7 +1089,7 @@ rnPatSynBind sig_fn bind@(PSB { psb_id = L l name
                                           ; return $ RecordPatSynField { recordPatSynField  = visible'
                                                                        , recordPatSynPatVar = hidden' } }
                              ; names <- mapM rnRecordPatSynField vars
-                             ; return ( (pat', RecCon x names)
+                             ; return ( (pat', RecCon x names, emptyNameSet)
                                       , mkFNs (map (unLoc . recordPatSynPatVar) names)) } }
 
         ; (dir', fvs2) <- case dir of
@@ -1102,7 +1111,7 @@ rnPatSynBind sig_fn bind@(PSB { psb_id = L l name
               bind' = bind{ psb_args = details'
                           , psb_def = pat'
                           , psb_dir = dir'
-                          , psb_ext = fvs' }
+                          , psb_ext = PatSynBindExtRn fvs' invis_arg_set }
               selector_names = case details' of
                                  RecCon _ names ->
                                       map (unLoc . foLabel . recordPatSynField) names
@@ -1113,6 +1122,45 @@ rnPatSynBind sig_fn bind@(PSB { psb_id = L l name
           -- Why fvs1?  See Note [Pattern synonym builders don't yield dependencies]
       }
   where
+    is_wild_rdr :: RdrName -> Bool
+    is_wild_rdr r = occNameFS (rdrNameOcc r) == fsLit "_"
+
+    tag_prefix_args :: Int -> [LocatedN RdrName] -> [(PatSynLhsArgRole, LocatedN RdrName)]
+    tag_prefix_args _ [] = []
+    tag_prefix_args vis_i (lv : lvs)
+      | isTvOcc (rdrNameOcc (unLoc lv)) = (LhsInvisTy, lv) : tag_prefix_args vis_i lvs
+      | vis_i < n_vis_univ              = (LhsVisUniv, lv) : tag_prefix_args (vis_i + 1) lvs
+      | vis_i < n_vis_univ + n_vis_ex   = (LhsVisEx,   lv) : tag_prefix_args (vis_i + 1) lvs
+      | otherwise                       = (LhsTerm,    lv) : tag_prefix_args (vis_i + 1) lvs
+
+    pre_alloc :: (PatSynLhsArgRole, LocatedN RdrName)
+              -> RnM (PatSynLhsArgRole, LocatedN RdrName, Maybe (LocatedN Name))
+    pre_alloc (LhsInvisTy, lv) = do { n <- newLocalBndrRn lv; return (LhsInvisTy, lv, Just n) }
+    pre_alloc (LhsVisUniv, lv) = do { n <- newLocalBndrRn lv; return (LhsVisUniv, lv, Just n) }
+    pre_alloc (role,       lv) = return (role, lv, Nothing)
+
+    resolve_arg :: (PatSynLhsArgRole, LocatedN RdrName, Maybe (LocatedN Name))
+                -> Maybe Name
+                -> RnM (LocatedN Name, Bool)
+    resolve_arg (LhsInvisTy, lv, Just pre_n) _
+      | is_wild_rdr (unLoc lv) = return (pre_n, True)
+      | otherwise              = do { n <- lookupPatSynBndr lv; return (n, True) }
+    resolve_arg (LhsVisUniv, lv, Just pre_n) pre_tv
+      | is_wild_rdr (unLoc lv) = return (pre_n, False)
+      | otherwise              = do { n <- lookupPatSynBndr lv
+                                    ; if unLoc n /= unLoc pre_n
+                                        then return (n, False)
+                                        else do { post_tv <- lookupLocalOccRn_maybe (setRdrNameSpace (unLoc lv) tvName)
+                                                ; case post_tv of
+                                                    Just tv_n | post_tv /= pre_tv -> return (L (getLoc lv) tv_n, False)
+                                                    _ -> return (n, False) } }
+    resolve_arg (LhsVisEx, lv, _) _
+      | is_wild_rdr (unLoc lv) = do { n <- newLocalBndrRn lv; return (n, False) }
+      | otherwise              = do { n <- lookupPatSynTyBndr lv; return (n, False) }
+    resolve_arg (LhsTerm, lv, _) _
+      = do { n <- lookupPatSynBndr lv; return (n, False) }
+    resolve_arg _ _ = panic "rnPatSynBind: unexpected pre_entry"
+
     -- See Note [Renaming pattern synonym variables]
     lookupPatSynBndr = wrapLocMA lookupLocalOccRn
 
@@ -1127,6 +1175,9 @@ rnPatSynBind sig_fn bind@(PSB { psb_id = L l name
                            ; case mb_tv of
                                Just n  -> return n
                                Nothing -> lookupLocalOccRn rdr } }
+
+data PatSynLhsArgRole = LhsInvisTy | LhsVisUniv | LhsVisEx | LhsTerm
+  deriving Eq
 
 
 {-

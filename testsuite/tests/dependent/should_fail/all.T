@@ -414,6 +414,7 @@ test('UninterpDepFunFailKind', [grep_errmsg(r'(GHC-[0-9]{5})', [1])], compile_fa
 test('UninterpDepFunFailIndexMismatch', [grep_errmsg(r'(GHC-[0-9]{5})', [1])], compile_fail, [''])
 test('PatSynVisForAllFailArity', [grep_errmsg(r'(GHC-[0-9]{5})', [1])], compile_fail, [''])
 test('PatSynVisForAllFailInterleaved', [grep_errmsg(r'(GHC-[0-9]{5})', [1])], compile_fail, [''])
+test('PatSynVisForAllFailInterleavedInvis', [grep_errmsg(r'(GHC-[0-9]{5})', [1])], compile_fail, [''])
 test('PatSynVisForAllFailNoSig', [grep_errmsg(r'(GHC-[0-9]{5})', [1])], compile_fail, [''])
 test('PatSynVisForAllFailUnboundEx', [grep_errmsg(r'(GHC-[0-9]{5})', [1])], compile_fail, [''])
 test('PatSynVisForAllFailInfix', [grep_errmsg(r'(GHC-[0-9]{5})', [1])], compile_fail, [''])

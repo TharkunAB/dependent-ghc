@@ -1,8 +1,10 @@
 {-# LANGUAGE ExplicitNamespaces #-}
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE PatternSynonyms #-}
+{-# LANGUAGE RankNTypes #-}
 {-# LANGUAGE RequiredTypeArguments #-}
 {-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE TypeAbstractions #-}
 {-# LANGUAGE TypeApplications #-}
 
 module PatSynVisForAll where
@@ -88,18 +90,82 @@ buildPh = PPh Bool 3
 matchPh :: Phantom -> Int
 matchPh (PPh _ n) = n
 
--- Mixed invisible and visible universals.
+-- Mixed invisible and visible universals (with @a, without @a, and with @_).
 data U a b where
   MkU :: forall a. forall b -> (a, b) -> U a b
 
 pattern Q :: forall a. forall b -> (a, b) -> U a b
-pattern Q b p = MkU b p
+pattern Q @a b p = MkU @a b p
+
+pattern QNoAt :: forall a. forall b -> (a, b) -> U a b
+pattern QNoAt b p = MkU b p
+
+pattern QWild :: forall a. forall b -> (a, b) -> U a b
+pattern QWild @_ b p = MkU b p
 
 buildQ :: U Int Bool
 buildQ = Q @Int Bool (1, True)
 
 matchQ :: U Int Bool -> (Int, Bool)
 matchQ (Q @Int Bool p) = p
+
+buildQNoAt :: U Int Bool
+buildQNoAt = QNoAt @Int Bool (2, False)
+
+buildQWild :: U Int Bool
+buildQWild = QWild @Int Bool (3, True)
+
+-- LHS (type a), _, and (type _) binder forms.
+pattern PType :: forall a -> a -> T a
+pattern PType (type a) x = MkT (type a) x
+
+pattern PWild :: forall a -> a -> T a
+pattern PWild _ x = MkT _ x
+
+pattern PWildType :: forall a -> a -> T a
+pattern PWildType (type _) x = MkT _ x
+
+pattern ExWild :: forall. () => forall a -> Show a => a -> Some
+pattern ExWild _ v <- MkSome _ v
+
+buildPType :: Int -> T Int
+buildPType = PType Int
+
+buildPWild :: Int -> T Int
+buildPWild = PWild Int
+
+matchPWild :: T Int -> Int
+matchPWild (PWild Int x) = x
+
+matchExWild :: Some -> String
+matchExWild (ExWild a v) = show (v :: a)
+
+-- Visible universal followed by invisible universal.
+data V a b where
+  MkV :: forall a -> forall b. (a, b) -> V a b
+
+pattern RVisInvis :: forall a -> forall b. (a, b) -> V a b
+pattern RVisInvis a @b p = MkV a @b p
+
+buildRVisInvis :: V Int Bool
+buildRVisInvis = RVisInvis Int @Bool (4, True)
+
+matchRVisInvis :: V Int Bool -> (Int, Bool)
+matchRVisInvis (RVisInvis Int @Bool p) = p
+
+-- Invisible universal with visible existential (without @a on the LHS).
+data MixedBox a where
+  MkMixed :: Show b => (a, b) -> MixedBox a
+
+pattern MixedEx :: forall a. () => forall b -> Show b => (a, b) -> MixedBox a
+pattern MixedEx b p <- MkMixed (p :: (a, b))
+
+useMixedEx :: MixedBox Int -> String
+useMixedEx (MixedEx b (_, y)) = show (y :: b)
+
+-- Parenthesised higher-rank visible-forall result type is allowed.
+pattern HRFun :: (forall a -> a -> a) -> (forall a -> a -> a)
+pattern HRFun f = f
 
 -- Explicitly bidirectional with a separate builder equation.
 pattern ExB :: forall. () => forall a -> Show a => a -> Some
