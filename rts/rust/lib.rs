@@ -64,6 +64,8 @@ mod prim_float;
 mod proddable;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod report_memory_map;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod rts_utils;
 mod stable_name;
 mod stable_ptr;
 mod static_ptr_table;

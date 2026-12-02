@@ -40,6 +40,11 @@ extern char *ctime_r(const time_t *, char *);
 #include <stdarg.h>
 #include <stdio.h>
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+#define GHC_RUST_RTS_UTILS 1
+#endif
+
 #if defined(HAVE_SIGNAL_H)
 #include <signal.h>
 #endif
@@ -111,6 +116,7 @@ stgCallocBytes (size_t count, size_t size, char *msg)
 }
 
 /* borrowed from the MUSL libc project */
+#if !defined(GHC_RUST_RTS_UTILS)
 char *stgStrndup(const char *s, size_t n)
 {
     size_t l = strnlen(s, n);
@@ -120,6 +126,7 @@ char *stgStrndup(const char *s, size_t n)
     d[l] = 0;
     return d;
 }
+#endif
 
 
 /* To simplify changing the underlying allocator used
@@ -259,6 +266,7 @@ time_str(void)
    Print large numbers, with punctuation.
    -------------------------------------------------------------------------- */
 
+#if !defined(GHC_RUST_RTS_UTILS)
 char *
 showStgWord64(StgWord64 x, char *s, bool with_commas)
 {
@@ -330,6 +338,7 @@ showStgWord64(StgWord64 x, char *s, bool with_commas)
     }
     return s;
 }
+#endif
 
 
 // Can be used as a breakpoint to set on every heap check failure.
