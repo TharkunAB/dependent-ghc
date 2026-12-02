@@ -7248,20 +7248,21 @@ certifyLocalInstanceMethods env0 pairs
                   (foldr mkVisFunTyManyU (classMethodInstTy sel inst_pred_args) (map varType cbs))
           cb_worker <- mkSysLocalM (fsLit "cb_worker") manyDataConTy cb_worker_ty
           let cb_map = [ (d, sub_sel, sub_args, cb) | ((d, sub_sel, sub_args, _), cb) <- zip sub_specs cbs ]
-              matches_w_args all_args =
+              resolve_dict d_al v = fromMaybe v (lookup v d_al)
+              matches_w_args d_al all_args =
                 let (t_args, rest1) = splitAt (length w_tvs) all_args
                     (d_args, rest2) = splitAt (length w_dicts) rest1
-                in case (coreTypeArgs t_args, traverse (\case { Core.Var d -> Just d; _ -> Nothing }) d_args) of
+                in case (coreTypeArgs t_args, traverse (\case { Core.Var d -> Just (resolve_dict d_al d); _ -> Nothing }) d_args) of
                      (Just ts, Just ds) | eqTypes ts tv_tys && ds == w_dicts -> Just rest2
                      _ -> Nothing
-              is_self_dict aliases e = case stripTicksTopE isSourceBreakpoint e of
+              is_self_dict aliases d_al e = case stripTicksTopE isSourceBreakpoint e of
                 Core.Var d | d `elem` aliases -> True
-                Core.Cast inner _ -> is_self_dict aliases inner
+                Core.Cast inner _ -> is_self_dict aliases d_al inner
                 e' | (Core.Var hd, as) <- Core.collectArgs e'
                    , hd == dfun || hd == meth_id
-                   , Just [] <- matches_w_args as -> True
+                   , Just [] <- matches_w_args d_al as -> True
                    | otherwise -> False
-              match_sub_call hd all_args = listToMaybe
+              match_sub_call d_al hd all_args = listToMaybe
                 [ (cb, rest)
                 | (d, sub_sel, sub_args, cb) <- cb_map
                 , hd == sub_sel
@@ -7269,38 +7270,50 @@ certifyLocalInstanceMethods env0 pairs
                 , Just ts <- [coreTypeArgs t_args]
                 , eqTypes ts sub_args
                 , Core.Var d' <- [stripTicksTopE isSourceBreakpoint dict_e]
-                , d' == d ]
-              go aliases (Core.Let (Core.NonRec b r) rest)
-                | isId b, is_self_dict aliases r = go (b : aliases) rest
-                | otherwise = Core.Let (Core.NonRec b (go aliases r)) (go (filter (/= b) aliases) rest)
-              go aliases (Core.Let (Core.Rec ps) rest) =
+                , resolve_dict d_al d' == d ]
+              go aliases d_al (Core.Let (Core.NonRec b r) rest)
+                | isId b
+                , Core.Var d <- stripTicksTopE isSourceBreakpoint r
+                , let root = resolve_dict d_al d
+                , root `elem` w_dicts
+                = go aliases ((b, root) : d_al) rest
+                | isId b, is_self_dict aliases d_al r
+                = go (b : aliases) d_al rest
+                | otherwise
+                = Core.Let (Core.NonRec b (go aliases d_al r))
+                           (go (filter (/= b) aliases) (filter ((/= b) . fst) d_al) rest)
+              go aliases d_al (Core.Let (Core.Rec ps) rest) =
                 let bs = map fst ps
                     al' = filter (`notElem` bs) aliases
-                in Core.Let (Core.Rec [(b, go al' r) | (b, r) <- ps]) (go al' rest)
-              go aliases e@(Core.App _ _)
+                    d_al' = filter ((`notElem` bs) . fst) d_al
+                in Core.Let (Core.Rec [(b, go al' d_al' r) | (b, r) <- ps]) (go al' d_al' rest)
+              go aliases d_al e@(Core.App _ _)
                 | (Core.Var hd, all_args) <- Core.collectArgs e
-                , Just (cb, rest) <- match_sub_call hd all_args
-                = Core.mkApps (Core.Var cb) (map (go aliases) rest)
+                , Just (cb, rest) <- match_sub_call d_al hd all_args
+                = Core.mkApps (Core.Var cb) (map (go aliases d_al) rest)
                 | (Core.Var hd, all_args) <- Core.collectArgs e
                 , hd == meth_id
-                , Just rest <- matches_w_args all_args
-                = Core.mkApps (Core.Var cb_worker) (map Core.Type tv_tys ++ map Core.Var cbs ++ map (go aliases) rest)
+                , Just rest <- matches_w_args d_al all_args
+                = Core.mkApps (Core.Var cb_worker) (map Core.Type tv_tys ++ map Core.Var cbs ++ map (go aliases d_al) rest)
                 | (Core.Var hd, all_args) <- Core.collectArgs e
                 , hd == sel
                 , (t_args, dict_e : rest) <- splitAt (length inst_pred_args) all_args
                 , Just ts <- coreTypeArgs t_args
                 , eqTypes ts inst_pred_args
-                , is_self_dict aliases dict_e
-                = Core.mkApps (Core.Var cb_worker) (map Core.Type tv_tys ++ map Core.Var cbs ++ map (go aliases) rest)
-              go aliases (Core.App f a)   = Core.App (go aliases f) (go aliases a)
-              go aliases (Core.Lam b e)   = Core.Lam b (go (filter (/= b) aliases) e)
-              go aliases (Core.Case s b t alts) =
-                Core.Case (go aliases s) b t
-                  [Core.Alt c bs (go (filter (`notElem` (b : bs)) aliases) r) | Core.Alt c bs r <- alts]
-              go aliases (Core.Cast e co) = Core.Cast (go aliases e) co
-              go aliases (Core.Tick t e)  = Core.Tick t (go aliases e)
-              go _ other                  = other
-              rewritten = go [] w_body
+                , is_self_dict aliases d_al dict_e
+                = Core.mkApps (Core.Var cb_worker) (map Core.Type tv_tys ++ map Core.Var cbs ++ map (go aliases d_al) rest)
+              go aliases d_al (Core.App f a)   = Core.App (go aliases d_al f) (go aliases d_al a)
+              go aliases d_al (Core.Lam b e)
+                = Core.Lam b (go (filter (/= b) aliases) (filter ((/= b) . fst) d_al) e)
+              go aliases d_al (Core.Case s b t alts) =
+                Core.Case (go aliases d_al s) b t
+                  [Core.Alt c bs (go (filter (`notElem` (b : bs)) aliases)
+                                     (filter ((`notElem` (b : bs)) . fst) d_al) r)
+                  | Core.Alt c bs r <- alts]
+              go aliases d_al (Core.Cast e co) = Core.Cast (go aliases d_al e) co
+              go aliases d_al (Core.Tick t e)  = Core.Tick t (go aliases d_al e)
+              go _ _ other                     = other
+              rewritten = go [] [] w_body
               cb_rhs = Core.mkLams (w_tvs ++ cbs) rewritten
               fvs = exprsFreeVars [rewritten]
           if any (`elemVarSet` fvs) w_dicts || not (exprType cb_rhs `eqType` varType cb_worker)

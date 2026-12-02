@@ -78,7 +78,7 @@ import GHC.Core.UsageEnv
 import GHC.Core.TyCon
 import GHC.Core ( Expr(Var, App, Type), exprToNativeIndex, isNativeIndexedGadtCon )
 import GHC.Core.Dependent ( hasNativeDependentExpr, hasNativeDepFunType )
-import GHC.Core.TyCo.Rep ( Type(DepFunTy, ExistsTy, ForAllTy, FunTy, ft_af, TermVarTy, TyConApp) )
+import GHC.Core.TyCo.Rep ( Type(DepDictTy, DepFunTy, ExistsTy, ForAllTy, FunTy, ft_af, ft_res, TermVarTy, TyConApp) )
 import GHC.Core.Subst ( extendIdSubstWithClone )
 import qualified GHC.Core.TyCo.Subst as Subst
 import GHC.Core.Type ( coreFullView, expandTypeSynonyms, isFamFreeTy, isManyTy, splitTyConApp_maybe
@@ -1016,20 +1016,42 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
             if not has_dep || not (dependent || isNativeIndexId index || isStrictRetainedRecordId index)
               then pure False
               else do
-                let retained_worker (ATcId { tct_id = w })
-                      | DepFunTy DepFunVisible b body <- coreFullView (varType w)
-                      , varType b `eqType` domain = anyFreeVarsOfType (== b) body
-                    retained_worker _ = False
+                let retained_worker_ty ty = case coreFullView ty of
+                      DepFunTy DepFunVisible b body ->
+                        (varType b `eqType` domain
+                         || (dependent && anyFreeVarsOfType (const True) (varType b)))
+                        && anyFreeVarsOfType (== b) body
+                      ForAllTy _ _ body
+                        | dependent -> retained_worker_ty body
+                      FunTy { ft_af = af, ft_res = res }
+                        | dependent, not (isVisibleFunArg af) -> retained_worker_ty res
+                      DepDictTy _ body
+                        | dependent -> retained_worker_ty body
+                      _ -> False
+                    retained_worker (ATcId { tct_id = w }) = retained_worker_ty (varType w)
+                    retained_worker _                      = False
+                    strip_head (HsPar _ e)       = strip_head (unLoc e)
+                    strip_head (HsAppType _ f _) = strip_head (unLoc f)
+                    strip_head e                 = e
                     known_local_app (HsApp _ fn arg)
-                      | HsVar _ (L _ (WithUserRdr _ w_nm)) <- unLoc (stripParensLHsExpr fn)
+                      | HsVar _ (L _ (WithUserRdr _ w_nm)) <- strip_head (unLoc fn)
                       , HsVar _ (L _ (WithUserRdr _ a_nm)) <- unLoc (stripParensLHsExpr arg) = do
                           mb_a <- tcLookupLcl_maybe a_nm
                           case mb_a of
-                            Just (ATcId { tct_id = av }) | av == index ->
-                              maybe False retained_worker <$> tcLookupLcl_maybe w_nm
+                            Just (ATcId { tct_id = av }) | av == index -> do
+                              mb_lcl <- tcLookupLcl_maybe w_nm
+                              case mb_lcl of
+                                Just thing -> pure (retained_worker thing)
+                                Nothing
+                                  | dependent, isVarName w_nm, isExternalName w_nm -> do
+                                      mb_id <- tcLookupIdMaybe w_nm
+                                      pure (maybe False (retained_worker_ty . varType) mb_id)
+                                  | otherwise -> pure False
                             _ -> pure False
                     known_local_app _ = pure False
-                worker_in_scope <- anyNameEnv retained_worker <$> getLclTypeEnv
+                worker_in_scope <- if dependent
+                                   then pure True
+                                   else anyNameEnv retained_worker <$> getLclTypeEnv
                 if not worker_in_scope
                   then pure False
                   else do

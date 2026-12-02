@@ -819,8 +819,9 @@ tidyCtEvidence :: TidyEnv -> CtEvidence -> CtEvidence
 tidyCtEvidence env ctev
   = case runIdentity (traverseCtEvPred (Identity . tidyOpenType env) ctev) of
       CtWanted wev@(WantedCt { ctev_dest = HoleDest hole })
-        -> CtWanted (wev { ctev_dest = HoleDest (hole { ch_lhs = tidyOpenType env (ch_lhs hole)
-                                                      , ch_rhs = tidyOpenType env (ch_rhs hole) }) })
+        | let (env1, lhs') = tidyOpenTypeX env  (ch_lhs hole)
+              (_,    rhs') = tidyOpenTypeX env1 (ch_rhs hole)
+        -> CtWanted (wev { ctev_dest = HoleDest (hole { ch_lhs = lhs', ch_rhs = rhs' }) })
       ctev' -> ctev'
   -- tidyOpenType: for (beta ~ (forall a. a->a), don't gratuitously
   -- rename the 'forall a' just because of an 'a' in scope somewhere
