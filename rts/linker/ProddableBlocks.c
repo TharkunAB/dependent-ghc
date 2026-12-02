@@ -71,10 +71,12 @@ findLower(const ProddableBlockSet *set, uintptr_t value)
 bool
 containsSpan ( const ProddableBlockSet *set, uintptr_t start, uintptr_t end )
 {
-    size_t i = findLower(set, start+1);
-    return i > 0
-      && set->data[i-1].start <= start
-      && end <= set->data[i-1].end;
+    if (end < start) return false;
+    size_t i = findLower(set, start);
+    if (i < set->size && set->data[i].start == start) {
+        return end <= set->data[i].end;
+    }
+    return i > 0 && end <= set->data[i-1].end;
 }
 
 void
@@ -103,11 +105,15 @@ void
 addProddableBlock ( ProddableBlockSet* set, void* start_ptr, size_t size )
 {
     const uintptr_t start = (uintptr_t) start_ptr;
+    if (size > UINTPTR_MAX - start) {
+        barf("addProddableBlock: address range wraps: %p", start_ptr);
+    }
     const uintptr_t end = (uintptr_t) start + size;
     size_t i = findLower(set, start);
 
     // check previous interval if it is overlapping or adjacent
-    if (i > 0 && start <= set->data[i-1].end + 1) {
+    if (i > 0 && (start <= set->data[i-1].end ||
+                  start == set->data[i-1].end + 1)) {
         // merge with left interval
         i--;
         if (end > set->data[i].end) {
@@ -124,8 +130,12 @@ addProddableBlock ( ProddableBlockSet* set, void* start_ptr, size_t size )
 
     // coalesce overlaps on right
     size_t j = i;
-    while (j < set->size && set->data[j].start <= set->data[i].end + 1) {
-        set->data[i].end = set->data[j].end;
+    while (j < set->size &&
+           (set->data[j].start <= set->data[i].end ||
+            set->data[j].start == set->data[i].end + 1)) {
+        if (set->data[j].end > set->data[i].end) {
+            set->data[i].end = set->data[j].end;
+        }
         j++;
     }
 
