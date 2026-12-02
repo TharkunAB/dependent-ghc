@@ -24,7 +24,7 @@ mkMulti :: Bool -> exists a b. (Show a, Show b) /\ Tuple2 a b
 mkMulti True  = (1 :: Int, True)
 mkMulti False = ("m", 'z')
 
-mkInterleaved :: Bool -> exists a. Show a /\ exists b. Show b /\ Tuple2 a b
+mkInterleaved :: Bool -> exists a. Show a /\ (exists b. Show b /\ Tuple2 a b)
 mkInterleaved True  = (2 :: Int, "two")
 mkInterleaved False = (False, 3 :: Int)
 
@@ -42,7 +42,7 @@ mkExList False = ["x", "y"]
 mkExLamCall :: exists a. Show a /\ (Int -> Tuple2 a String)
 mkExLamCall = \n -> (n + (1 :: Int), show n)
 
-mkInterleavedLam :: exists a. Show a /\ exists b. Show b /\ (Int -> Tuple3 a b String)
+mkInterleavedLam :: exists a. Show a /\ (exists b. Show b /\ (Int -> Tuple3 a b String))
 mkInterleavedLam = \n -> (n :: Int, True, show n)
 
 mkForEachEx :: foreach (b :: Bool) -> exists a. Show a /\ a

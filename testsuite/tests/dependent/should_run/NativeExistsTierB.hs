@@ -1,9 +1,8 @@
-{-# LANGUAGE DependentTypes #-}
+{-# LANGUAGE DependentTypes, LinearTypes, ViewPatterns #-}
 module Main where
 
 import GHC.Exists
 import GHC.Tuple (Tuple2, Unit)
-import GHC.Types (List)
 import NativeExistsTierBProv
 
 -- Nullary checked unpacking (bare variable and parenthesised variable).
@@ -22,61 +21,48 @@ getIntEx p = p
 mkIntEx :: exists a. Show a /\ Int
 mkIntEx = Pack @(exists a. Show a /\ Int) @Bool ((12 :: Int) :: Show Bool /\ Int)
 
-doLetHoist :: (Show a /\ Int) -> a -> IO String
-doLetHoist p x = do
-  let m = p + 1
-  pure (show m ++ ":" ++ show x)
+-- Linear qualified-pair unpacking (must desugar as a single Case for Core Lint).
+linUse :: (Show a /\ Int) %1 -> Int
+linUse p = p
 
--- Expression-level IGiven hoisting across tuples, lists, if, let, and case.
-useInTuple :: (Show a /\ Int) -> a -> Tuple2 Int String
-useInTuple p x = (p + 1, show x)
+linApp :: (Int %1 -> Int) -> (Show a /\ Int) %1 -> Int
+linApp f p = f p
 
+-- Local per-element opening in tuples, conditions, and direct case scrutinees.
 sameInTuple :: (exists a. (Show a, Eq a) /\ a) -> Tuple2 Bool String
 sameInTuple p = (p == p, show p)
 
-useInList :: (Show a /\ Int) -> a -> List String
-useInList p x = [show (p + 1), show x]
-
-useInIf :: (Show a /\ Bool) -> a -> String
-useInIf p x = if p then show x else "no"
-
-useInIfCmp :: (Show a /\ Int) -> a -> String
-useInIfCmp p x = if p > 0 then show x else "nonpos"
-
-useInLet :: (Show a /\ Int) -> a -> String
-useInLet p x = let n = p + 1 in show n ++ ":" ++ show x
-
-useInLetSig :: (Show a /\ Int) -> a -> String
-useInLetSig p x =
-  let n :: Int
-      n = p
-  in show n ++ ":" ++ show x
-
-useLetShowAndReturn :: (exists a. Show a /\ a) -> String
-useLetShowAndReturn p =
-  let r = showAndReturn p
-  in fst r ++ "/" ++ show (snd r)
-
-useLetPatShowAndReturn :: (exists a. Show a /\ a) -> String
-useLetPatShowAndReturn p =
-  let (s, x) = showAndReturn p
-  in s ++ "|" ++ show x
+useIfCond :: (Show a /\ Bool) -> String
+useIfCond p = if p then "yes" else "no"
 
 useCaseLit :: (Show a /\ Int) -> a -> String
 useCaseLit p x = case p of
   0 -> "zero"
   n -> show n ++ ":" ++ show x
 
-useCaseScrutApp :: (Show a /\ Int) -> a -> String
-useCaseScrutApp p x = case p + 1 of
-  0 -> "zero"
-  n -> show n ++ ":" ++ show x
+-- ViewPatterns in a let PatBind must not hoist unpacks above the let.
+letViewPat :: (Show a /\ Int) -> (exists b. Show b /\ b) -> String
+letViewPat q p = let (x, (const (show x) -> s)) = (p, q + (1 :: Int)) in s
 
--- Nested lambda scoping: y must stay inside its lambda while p's Given flows in.
-nestedLambdaScope :: (Show a /\ Int) -> a -> Tuple2 Int ((exists b. Show b /\ b) -> String)
-nestedLambdaScope p x = (p + 1, \y -> show x ++ "+" ++ show y)
+-- Scoping & laziness checks: dead qualified pairs never hijack instances or
+-- force unused subexpressions across let, tuple, list, if, or case.
+boomLet :: (Show Int /\ Int) -> String
+boomLet p = let n = p + (1 :: Int) in show (3 :: Int)
 
--- Laziness checks: lazy NativeExistsQualUnpack never forces unused pairs.
+boomTup :: (Show Int /\ Int) -> String
+boomTup p = fst (show (3 :: Int), p + (1 :: Int))
+
+boomList :: (Show Int /\ Int) -> String
+boomList p = head [show (3 :: Int), show (p + (1 :: Int))]
+
+boomIf :: (Show Int /\ Bool) -> String
+boomIf p = if (False && p) then "y" else show (3 :: Int)
+
+boomCase :: (Show Int /\ Int) -> String
+boomCase p = case const (0 :: Int) (p + (1 :: Int)) of
+  0 -> show (3 :: Int)
+  _ -> ""
+
 lazyShadow :: (Show Int /\ Int) -> String
 lazyShadow _ = show (3 :: Int)
 
@@ -109,32 +95,27 @@ main = do
   putStrLn (unbox (MkBox (99 :: Int)))
   putStrLn (applyShow show (mkForEachEx False))
   putStrLn (showWithExtra (1 :: Int, True))
-  -- Nullary checked unpacking.
+  -- Nullary checked unpacking and linear qualified-pair unpacking.
   putStrLn (getStr ("ok" :: Show Int /\ String))
   putStrLn (getStrPar ("par" :: Show Int /\ String))
   print (getIntBare ((11 :: Int) :: Show Bool /\ Int))
   print (getIntEx mkIntEx)
-  -- Expression-level hoisting across tuples, lists, if, let, case.
-  print (useInTuple ((4 :: Int) :: Show Char /\ Int) 'q')
+  print (linUse ((13 :: Int) :: Show Bool /\ Int))
+  print (linApp (\n -> n) ((14 :: Int) :: Show Bool /\ Int))
+  -- Local opening in tuples, if condition, and direct case scrutinee.
   print (sameInTuple (mkBoth True))
-  print (useInList ((4 :: Int) :: Show Char /\ Int) 'q')
-  putStrLn (useInIf (True :: Show Char /\ Bool) 'a')
-  putStrLn (useInIfCmp ((2 :: Int) :: Show Char /\ Int) 'b')
-  putStrLn (useInLet ((6 :: Int) :: Show Char /\ Int) 'c')
-  putStrLn (useInLetSig ((6 :: Int) :: Show Char /\ Int) 'd')
-  putStrLn (useLetShowAndReturn (mkForEachEx True))
-  putStrLn (useLetPatShowAndReturn (mkForEachEx False))
+  putStrLn (useIfCond (True :: Show Char /\ Bool))
   putStrLn (useCaseLit ((8 :: Int) :: Show Char /\ Int) 'e')
-  putStrLn (useCaseScrutApp ((8 :: Int) :: Show Char /\ Int) 'f')
-  -- Nested lambda scoping.
-  case nestedLambdaScope ((3 :: Int) :: Show Char /\ Int) 'k' of
-    (n, f) -> putStrLn (show n ++ ":" ++ f (mkForEachEx True))
-  -- do-notation bind and let.
+  putStrLn (letViewPat ((2 :: Int) :: Show Char /\ Int) (mkForEachEx True))
+  -- do-notation bind.
   x <- getShowable True
   putStrLn (show x)
-  s <- doLetHoist ((5 :: Int) :: Show Char /\ Int) 'w'
-  putStrLn s
-  -- Laziness preservation.
+  -- Laziness & non-hijacking preservation across let, tuple, list, if, case.
+  putStrLn (boomLet (error "boom-let-given" :: Show Int /\ Int))
+  putStrLn (boomTup (error "boom-tup-given" :: Show Int /\ Int))
+  putStrLn (boomList (error "boom-list-given" :: Show Int /\ Int))
+  putStrLn (boomIf (error "boom-if-given" :: Show Int /\ Bool))
+  putStrLn (boomCase (error "boom-case-given" :: Show Int /\ Int))
   print (fst (1 :: Int, show (error "boom-tup" :: Show Int /\ Int)))
   putStrLn (head ["ok", show (error "boom-list" :: Show Int /\ Int)])
   putStrLn (let n = (error "boom-let" :: Show Int /\ Int) + (1 :: Int) in "lazy-let")

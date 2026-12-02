@@ -8,8 +8,11 @@ showAndReturn :: Show a => a -> Tuple2 String a
 showAndReturn x = (show x, x)
 
 -- Ambiguous forall variable a does not occur in exists b. Show b /\ b.
-ambig :: forall a. Show a => exists b. Show b /\ b
-ambig = (1 :: Int)
+badAmbig :: exists b. Show b /\ b
+badAmbig =
+  let ambig :: forall a. Show a => exists b. Show b /\ b
+      ambig = (1 :: Int)
+  in ambig
 
 -- Existential witness unpacked in a let RHS must not escape through the body.
 badLetEscape :: (exists a. Show a /\ a) -> b
