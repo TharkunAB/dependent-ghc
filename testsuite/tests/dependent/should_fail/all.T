@@ -569,3 +569,8 @@ test('NativePromotedNestedComprehensionDefault',
 test('NativeMillerCapturedEtaOrder',
      [grep_errmsg(r'(\[GHC-25897\]|In the expression: Refl)', [1])],
      compile_fail, [''])
+test('NativeNegativeNumeralWrong',
+     [req_interp, req_rts_linker, only_ways(['normal']),
+      extra_files(['../should_run/SignedNumeral.hs']),
+      grep_errmsg(r"(Couldn.t match type .2. with .3.)", [1])],
+     multimod_compile_fail, ['NativeNegativeNumeralWrong', config.ghc_th_way_flags])

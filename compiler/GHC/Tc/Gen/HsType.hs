@@ -125,7 +125,7 @@ import GHC.Tc.Gen.SourceTable (recordUnfoldedSourceUses, sourceTableFamilyUse, s
                               sourceCaseKindUse, sourceTableOccurrence, sourceTableReferenceUse, indexedProjectionSource, isSourceConstructorCase, monomorphicEnumCaseArity, sourceCaseVisibleArity, sourceTableOwner, sourcePairBuilderField,
                               isFinalCoreIdentity, isFinalCoreReverseWrapper, isFinalStructuralSource,
                               isLargeElimResultKind, toKindMatchableArrows,
-                              SourceMethodPlan(..), lookupSourceClassMethod,
+                              SourceMethodPlan(..), lookupSourceClassMethod, lookupSourceDFunTree,
                               lookupSourceUnaryMethod, lookupSourceBinaryMethod, sourceMapSelector, lookupSourceContainerMethod,
                               lookupSourceGroundDFun, lookupSourceCheckedMapMethod,
                               recordSourceDFunUses, recordSourceMethodUse, recordSourceProofAliasUse,
@@ -160,6 +160,7 @@ import GHC.Core.DataCon
 import GHC.Core.Class
 import GHC.Core.FamInstEnv (familyNameInstances, famInstTyCon, lookupFamInstEnv, fim_instance,
                             mkBranchedCoAxiom, mkCoAxBranch, reduceTyFamApp_maybe)
+import GHC.Core.Make (mkIntegerExpr)
 import GHC.Tc.TyCl.Build (newImplicitBinder)
 import qualified GHC.Core as Core
 import GHC.Core.Dependent ( hasNativeDependentExpr )
@@ -175,9 +176,9 @@ import GHC.Core.Unify ( BindFlag(..), alwaysBindTv, tcMatchTy, tcMatchTyKis,
                         typeListsAreApart, typesAreApart )
 
 import GHC.Builtin( allNameStrings )
-import GHC.Builtin.Modules (gHC_INTERNAL_TYPENATS)
+import GHC.Builtin.Modules (gHC_INTERNAL_TYPENATS, mkGhcInternalModule)
 import GHC.Builtin.KnownKeys
-import GHC.Builtin.KnownOccs (fromStringClassOpOcc, typeRepIdOcc)
+import GHC.Builtin.KnownOccs (fromIntegerClassOpOcc, fromStringClassOpOcc, typeRepIdOcc)
 import GHC.Builtin.Uniques (mkAlphaTyVarUnique)
 import GHC.Builtin.WiredIn.Types
 import GHC.Builtin.WiredIn.Prim
@@ -3157,7 +3158,10 @@ tc_hs_lit_ty :: TcTyMode
 tc_hs_lit_ty mode rn_ty (HsNatural _ lit) exp_kind
   = do let n = il_value lit
        boxed_lit <- tcBoxedNumeral exp_kind n
-       case boxed_lit of
+       number <- case boxed_lit of
+         Nothing | n < 0 -> tcCheckedNegativeNumeral mode exp_kind n
+         _ -> pure boxed_lit
+       case number of
          Just (ty, kind) -> checkExpKind mode rn_ty ty kind exp_kind
          Nothing -> do
            -- Ensure that a type-level integer is nonnegative (#8306, #8412, #26861)
@@ -3287,6 +3291,45 @@ tcBoxedNumeral (Check expected) n = do
            in pure (Just (mkPromotedDataConApp floatDataCon [LitTy (FloatPrimTyLit bits)], floatTy))
     else pure Nothing
 tcBoxedNumeral (Infer _) _ = pure Nothing
+
+-- | Read back a negative literal using the known ground Num instance.
+-- See Note [Negative type numerals].
+tcCheckedNegativeNumeral :: TcTyMode -> ExpKind -> Integer -> TcM (Maybe (Type, Kind))
+tcCheckedNegativeNumeral mode (Check expected) n
+  | Just (_, HM_FamPat{}) <- mode_holes mode = pure Nothing
+  | otherwise = runMaybeT $ do
+      enabled <- lift (xoptM LangExt.DependentTypes)
+      rebindable <- lift (xoptM LangExt.RebindableSyntax)
+      guard (enabled && not rebindable)
+      target <- lift (liftZonkM (zonkTcType expected))
+      (tc, args) <- MaybeT (pure (splitTyConApp_maybe target))
+      guard (tc /= naturalTyCon && isAlgTyCon tc && isLiftedAlgTyCon tc
+             && lengthIs args (tyConArity tc) && noFreeVarsOfType target && isTyFamFree target)
+      selector <- lift (lookupOrig (mkGhcInternalModule (fsLit "GHC.Internal.Num")) fromIntegerClassOpOcc)
+      method <- MaybeT (tcLookupIdMaybe selector)
+      cls <- MaybeT (pure (isClassOpId_maybe method))
+      ground@(ExpectedSourceDFun _ []) <- MaybeT (lookupSourceDFunTree cls [target])
+      lift $ do
+        checkSourceMethodSelection mode ground (mkClassPred cls [target]) selector
+        platform <- targetPlatform <$> getDynFlags
+        apply <- tcPrepareClosedApplication method [integerTy] target []
+        reify <- tcPrepareClosedResult selector target
+        result <- apply [mkIntegerExpr platform n] >>= reify
+        pure (result, target)
+tcCheckedNegativeNumeral _ (Infer _) _ = pure Nothing
+
+{- Note [Negative type numerals]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A negative literal token uses fromInteger on the signed Integer. The
+nonnegative FromNatural conversion cannot supply that result. At a known
+ground kind, use the same dictionary check as a promoted method call. Use
+the closed call path for evaluation, readback, visibility and rule checks.
+The symbolic observer does not reflect the unlifted Integer payload.
+
+An unconstrained numeral keeps the Natural kind and its negative-literal
+error. A lexical Num constraint at an abstract kind gives no method body
+to observe. Keep the existing rules for RebindableSyntax and family patterns.
+-}
 
 {- Note [Int literals in types]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
