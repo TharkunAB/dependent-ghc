@@ -27,6 +27,16 @@
 #include "sm/Storage.h"
 #include "CNF.h"
 
+static inline bdescr *nonmovingObjectBlock(StgClosure *p)
+{
+    bdescr *bd = Bdescr((P_)p);
+    // See Note [Compact region liveness] in GCAux.c.
+    if (block_get_flags(bd) & BF_COMPACT) {
+        bd = Bdescr((P_)objectGetCompact(p));
+    }
+    return bd;
+}
+
 #if defined(THREADED_RTS)
 static void nonmovingResetUpdRemSetQueue (MarkQueue *rset);
 static void nonmovingResetUpdRemSet (UpdRemSet *rset);
@@ -530,7 +540,7 @@ void push_closure (MarkQueue *q,
                    StgClosure **origin)
 {
 #if defined(DEBUG)
-    ASSERT(!HEAP_ALLOCED_GC(p) || (Bdescr((StgPtr) p)->gen == oldest_gen));
+    ASSERT(!HEAP_ALLOCED_GC(p) || (nonmovingObjectBlock(p)->gen == oldest_gen));
     ASSERT(LOOKS_LIKE_CLOSURE_PTR(p));
     // Commenting out: too slow
     // if (RtsFlags.DebugFlags.sanity) {
@@ -608,8 +618,7 @@ void push_fun_srt (MarkQueue *q, const StgInfoTable *info)
 static
 bool check_in_nonmoving_heap(StgClosure *p) {
     if (HEAP_ALLOCED_GC(p)) {
-        // This works for both large and small objects:
-        return block_get_flags(Bdescr((P_)p)) & BF_NONMOVING;
+        return block_get_flags(nonmovingObjectBlock(p)) & BF_NONMOVING;
     } else {
         return true; // a static object
     }
@@ -1901,14 +1910,8 @@ bool nonmovingIsAlive (StgClosure *p)
         return true;
     }
 
-    bdescr *bd = Bdescr((P_)p);
+    bdescr *bd = nonmovingObjectBlock(p);
     uint16_t bd_flags = block_get_flags(bd);
-
-    // See Note [Compact region liveness] in GCAux.c.
-    if (bd_flags & BF_COMPACT) {
-        bd = Bdescr((P_)objectGetCompact(p));
-        bd_flags = block_get_flags(bd);
-    }
 
     // All non-static objects in the non-moving heap should be marked as
     // BF_NONMOVING
@@ -1970,10 +1973,10 @@ static bool nonmovingIsNowAlive (StgClosure *p)
         return true;
     }
 
-    bdescr *bd = Bdescr((P_)p);
+    bdescr *bd = nonmovingObjectBlock(p);
     const uint16_t flags = block_get_flags(bd);
 
-    if (flags & BF_LARGE) {
+    if (flags & (BF_COMPACT | BF_LARGE)) {
         if (flags & BF_PINNED && !(flags & BF_NONMOVING)) {
             // In this case we have a pinned object living in a non-full
             // accumulator block which was not promoted to the nonmoving
@@ -2055,7 +2058,7 @@ bool nonmovingTidyWeaks (struct MarkQueue_ *queue)
         // MarkWeak.c
         bool key_in_nonmoving =
                HEAP_ALLOCED_GC(w->key) &&
-               block_get_flags(Bdescr((StgPtr) w->key)) & BF_NONMOVING;
+               block_get_flags(nonmovingObjectBlock(w->key)) & BF_NONMOVING;
 
         if (!key_in_nonmoving || nonmovingIsNowAlive(w->key)) {
             nonmovingMarkLiveWeak(queue, w);
