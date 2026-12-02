@@ -3289,15 +3289,24 @@ lintCoercion co@(AppCo co1 co2)
 
 ----------
 lintCoercion (TermAppCo f arg_co)
-  = do { (domain, _) <- lintNativeIndexFunction f
-       ; lintCoercion arg_co
+  = do { lintCoercion arg_co
        ; lintL (coercionRole arg_co == Nominal)
            (text "Opaque runtime call congruence requires nominal argument evidence."
             $$ ppr arg_co)
        ; let Pair left right = coercionKind arg_co
-       ; lintL (typeKind left `eqType` domain && typeKind right `eqType` domain)
-           (text "Opaque runtime call congruence has the wrong argument kinds."
-            $$ ppr arg_co) }
+       ; case nativeDependentCallMode_maybe f of
+           Just LogicalMode -> do
+             let lhs = TermAppTy f left
+                 rhs = TermAppTy f right
+             lintType lhs
+             lintType rhs
+             lintL (typeKind lhs `eqType` typeKind rhs)
+               (text "Logical call congruence requires equal result kinds:" <+> ppr f)
+           _ -> do
+             (domain, _) <- lintNativeIndexFunction f
+             lintL (typeKind left `eqType` domain && typeKind right `eqType` domain)
+               (text "Opaque runtime call congruence has the wrong argument kinds."
+                $$ ppr arg_co) }
 
 lintCoercion co@(DepFunCo visL visR b domain body_co)
   = do { lintL (isNativeOpaqueValueId b)

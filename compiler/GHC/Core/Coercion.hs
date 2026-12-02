@@ -1340,7 +1340,9 @@ mkKindCo :: Coercion -> Coercion
 mkKindCo (Refl ty)              = Refl (typeKind ty)
 mkKindCo (GRefl _ ty MRefl)     = Refl (typeKind ty)
 mkKindCo (GRefl _ _ (MCo co))   = co
-mkKindCo (TermAppCo f arg_co)  = mkNomReflCo (typeKind (TermAppTy f (coercionLKind arg_co)))
+mkKindCo (TermAppCo f _)
+  | Just (_, result) <- nativeIndexFunctionTys_maybe f
+  = mkNomReflCo result
 mkKindCo co
   | let Pair ty1 ty2 = coercionKind co
         k1 = typeKind ty1
@@ -1403,7 +1405,7 @@ promoteCoercion co = case co of
             -- the first equation above.  Hence `assert False`
          mkNomReflCo liftedTypeKind
 
-    TermAppCo f arg_co -> mkNomReflCo (typeKind (TermAppTy f (coercionLKind arg_co)))
+    TermAppCo {} -> mkKindCo co
     DepFunCo {} -> mkNomReflCo liftedTypeKind
 
     FunCo {} -> mkKindCo co

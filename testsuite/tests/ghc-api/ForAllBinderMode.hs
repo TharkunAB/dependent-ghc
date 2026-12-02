@@ -109,6 +109,11 @@ main = do
                    (FunTy FTF_Logical unmatchableDataConTy manyDataConTy boolTy boolTy)
       checkCall index = lintExpr (initLintConfig (hsc_dflags env) [callback, unknown])
                                  (Coercion (mkNomReflCo index))
+      left = setVarTermMode LogicalMode a
+      right = setVarTermMode LogicalMode b
+      same = mkCoVar (mkSystemVarName (mkUniqueGrimilyWithTag 'q' 9) (fsLit "same"))
+                     (mkEqPredRole Nominal (TyVarTy left) (TyVarTy right))
+      callCo = mkTermAppCo callback (mkCoVarCo same)
   lint (App logicalLambda (Type promotedTrue))
   check "unused logical argument triggers interface unfolding checks"
     (hasNativeDependentExprRhs logicalLambda)
@@ -117,6 +122,12 @@ main = do
     (isJust (lintExpr (initLintConfig (hsc_dflags env) []) (forward ProgrammaticMode)))
   check "closed logical index call" (isNothing (checkCall (TermAppTy callback promotedTrue)))
   check "unknown logical index call" (isJust (checkCall (TermAppTy callback (TyVarTy unknown))))
+  check "logical callback preserves equality between two logical operands" $
+    isNothing (lintExpr (initLintConfig (hsc_dflags env) [callback]) $
+               Lam left (Lam right (Lam same (Coercion callCo))))
+  check "logical callback result kind" $
+    coercionLKind (mkKindCo callCo) `eqType` boolTy &&
+    coercionRKind (mkKindCo callCo) `eqType` boolTy
   forM_ flags $ \flag -> do
     let mode = forAllTermMode flag
         bound = setVarTermMode mode a
