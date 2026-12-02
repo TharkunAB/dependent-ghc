@@ -4866,17 +4866,12 @@ tcTermAppInType mode rn_ty exp_kind
              Nothing -> pure Nothing
     checkedClassMethod fun [arg]
       | Just cls <- isClassOpId_maybe fun
-      , Just domain <- retainedDomain arg
-      = do actual <- zonkTcTypeIfNeeded domain
-           mb_plan <- if lengthIs (classTyVars cls) 1
-             then lookupSourceClassMethod fun [actual]
-             else pure Nothing
-           case mb_plan of
-             Just plan -> pure (Just (checkMethodPlan fun hs_args plan))
-             Nothing   -> fmap (checkTableMethod fun) <$> lookupSourceUnaryMethod fun actual
-      | Just cls <- isClassOpId_maybe fun
-      , open_mapping_operand arg || isClosedConTypeOperand arg
-      = do mb_dom <- tryTcDiscardingErrs (pure Nothing) (Just . snd <$> tc_infer_lhs_type mode arg)
+      = do mb_dom <- case retainedDomain arg of
+             Just domain -> pure (Just domain)
+             Nothing
+               | open_mapping_operand arg || isClosedConTypeOperand arg ->
+                   tryTcDiscardingErrs (pure Nothing) (Just . snd <$> tc_infer_lhs_type mode arg)
+               | otherwise -> pure Nothing
            case mb_dom of
              Just domain -> do
                actual <- zonkTcTypeIfNeeded domain

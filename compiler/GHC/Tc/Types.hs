@@ -158,6 +158,8 @@ import GHC.Core.Lint   ( lintAxioms )
 import GHC.Core.InstEnv
 import GHC.Core.FamInstEnv
 import GHC.Core.Predicate
+import GHC.Core.Rules ( RuleEnv )
+import GHC.Iface.Syntax ( IfaceTypeEvalBodies )
 
 import GHC.Types.DefaultEnv ( DefaultEnv )
 import GHC.Types.Fixity.Env
@@ -607,10 +609,16 @@ data SourceCheckState = SourceCheckState
     -- ^ Imported functions that a type of this module calls, as the user
     -- wrote them. See Note [Exporting function bodies] in
     -- GHC.Tc.Gen.SourceTable.
-  , scs_closed_eval_cache :: !(Map [Name] (CoreMap String))
+  , scs_closed_eval_cache :: !(Map (Int, Int) (CoreMap (Type, [SourceProofRule], [Name], [Name])))
     -- ^ Per-module memo table of successful ground closed-call evaluations,
-    -- keyed by the same-module local BCO dependency list and the call CoreExpr.
+    -- keyed by @(sizeNameEnv local_open_defs, length tcg_rules)@ and the call
+    -- CoreExpr, storing @(result_ty, proof_deps, reached_names, local_bco_names)@.
     -- See Note [ClosedEval ground-call memoization] in GHC.Tc.Gen.ClosedEval.
+  , scs_visible_rules :: !(Maybe (Int, RuleEnv))
+    -- ^ Cached result of 'visibleSourceMethodRules', keyed by the number of
+    -- loaded external interfaces in 'eps_PIT'.
+  , scs_type_eval_bodies :: !(Map Module (Maybe IfaceTypeEvalBodies))
+    -- ^ Per-module cache of decoded @ghc.type-eval-bodies.v1@ interface fields.
   }
 
 -- | Initial empty 'SourceCheckState'.
@@ -626,6 +634,8 @@ emptySourceCheckState = SourceCheckState
   , scs_unloaded_heads = Nothing
   , scs_type_heads = emptyNameSet
   , scs_closed_eval_cache = M.empty
+  , scs_visible_rules = Nothing
+  , scs_type_eval_bodies = M.empty
   }
 
 -- | 'TcGblEnv' describes the top-level of the module at the

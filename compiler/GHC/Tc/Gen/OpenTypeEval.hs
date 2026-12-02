@@ -46,17 +46,16 @@ import GHC.Core.Unify (tcMatchTys)
 import GHC.Data.FastString (fsLit)
 import GHC.Data.Maybe (MaybeErr(..), isJust, isNothing, listToMaybe)
 import GHC.Driver.DynFlags (HasDynFlags(getDynFlags), ghcMode, isOneShot, reductionDepth)
-import GHC.Driver.Env (HscEnv, hsc_HUG, hsc_NC, hsc_all_home_unit_ids, hsc_dflags)
-import GHC.Iface.Binary (getWithUserData)
+import GHC.Driver.Env (HscEnv, hsc_HUG, hsc_all_home_unit_ids, hsc_dflags)
 import GHC.Iface.Env (lookupOrig)
-import GHC.Iface.Ext.Fields (readFieldWith, typeEvalBodiesField)
 import GHC.Iface.Load (findAndReadIface)
 import GHC.Iface.Syntax (IfaceBindingX(..), IfaceDecl(..), IfaceExpr(..), IfaceIdDetails(..),
                          IfaceInfoItem(..), IfaceMaybeRhs(..), IfaceOneShot(..), IfaceTopBndrInfo(..),
                          IfaceTypeEvalBodies(..), IfaceUnfolding(..))
 import GHC.IfaceToCore (tcIfaceExpr, tcIfaceGlobal)
 import GHC.Rename.Env (DeprecationWarnings(NoDeprecationWarnings), addUsedGREs)
-import GHC.Tc.Gen.SourceTable (groundFirstHead, isImportedTableWithoutEquations, sameTemplateType, sourceTableCoreTemplate)
+import GHC.Tc.Gen.SourceTable (groundFirstHead, isImportedTableWithoutEquations,
+                               readCachedTypeEvalBodies, sameTemplateType, sourceTableCoreTemplate)
 import GHC.Tc.Types (IfL)
 import GHC.Tc.Types.Constraint (ExpectedSourceDFun(..))
 import GHC.Tc.Utils.Env (tcGetInstEnvs, tcLookupGlobal)
@@ -86,7 +85,7 @@ import GHC.Unit.Module (GenWithIsBoot(..), InstalledModule, IsBootInterface(..),
                         getModuleInstantiation, isHoleModule, isInteractiveModule,
                         lookupInstalledModuleEnv, moduleUnit, toUnitId)
 import GHC.Unit.Module.Deps (imp_boot_mods)
-import GHC.Unit.Module.ModIface (ModIface, mi_decls, mi_ext_fields, mi_hsc_src,
+import GHC.Unit.Module.ModIface (ModIface, mi_decls, mi_hsc_src,
                                  mi_sc_extra_decls, mi_semantic_module, mi_simplified_core)
 import GHC.Utils.Misc (equalLength)
 import GHC.Utils.Outputable (text)
@@ -620,7 +619,6 @@ a symbolic input. A case that needs its value remains stuck.
 -- See Note [Observing an imported method worker].
 readOpenMethodWorker :: Id -> Id -> TcM (Either OpenTypeFailure Id)
 readOpenMethodWorker dfun selector = do
-    hscEnv <- getTopEnv
     tcgEnv <- getGblEnv
     info <- readOpenIdInfo dfun
     let this_mod = tcg_semantic_mod tcgEnv
@@ -645,10 +643,9 @@ readOpenMethodWorker dfun selector = do
                            pure (Right worker)
                      _ -> unavailable WrongTemplateType
              _ -> do
-               -- Fall back to the optional ghc.type-eval-bodies.v1 field when
+               -- Fall back to the cached ghc.type-eval-bodies.v1 field when
                -- -O0 omitted IfDFunUnfold from mi_decls.
-               mb_teb <- liftIO $ readFieldWith typeEvalBodiesField
-                                    (getWithUserData (hsc_NC hscEnv)) (mi_ext_fields iface)
+               mb_teb <- readCachedTypeEvalBodies iface
                case mb_teb >>= lookup (getOccName dfun) . iteb_dfuns >>= lookup (idName selector) of
                  Just worker_name -> do
                    thing <- readOpenIfaceExpr mod (tcIfaceGlobal worker_name)
@@ -722,10 +719,9 @@ readOpenDefinition identifier = do
                 then Right body
                 else Left WrongTemplateType
           | otherwise -> do
-              -- Check the optional ghc.type-eval-bodies.v1 field when HsUnfold is
+              -- Check the cached ghc.type-eval-bodies.v1 field when HsUnfold is
               -- absent (for example at -O0 or on NOINLINE / recursive definitions).
-              mb_teb <- liftIO $ readFieldWith typeEvalBodiesField
-                                   (getWithUserData (hsc_NC hscEnv)) (mi_ext_fields iface)
+              mb_teb <- readCachedTypeEvalBodies iface
               case mb_teb >>= lookup (getOccName identifier) . iteb_bodies of
                 Just template -> do
                   body <- readOpenIfaceExpr (mi_semantic_module iface) (tcIfaceExpr template)

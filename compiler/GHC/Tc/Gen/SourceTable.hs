@@ -23,7 +23,7 @@ module GHC.Tc.Gen.SourceTable
   , isNominalStructuralSource, isSimpleNominalTable, isLargeElimTable, isLargeElimResultKind
   , pruneDeadNonRecLets, hasPendingTypedSplice, hasExprHole, toKindMatchableArrows, rebuildSourceFamilyWith, tidySourceAxBranch
   , visibleSourceMethodRules, unloadedSourceRuleHeads, hasSourceMethodRule, hasSourceMethodRuleAt
-  , unfoldingTemplateOrDFun
+  , unfoldingTemplateOrDFun, readCachedTypeEvalBodies
   , sourceEquationDatatypes, publicCaseType, ordinaryImport
   , sourceBinarySelector, sourceMapSelector, lookupSourceUnaryMethod, lookupSourceBinaryMethod, lookupSourceContainerMethod
   , SourceMethodPlan(..), lookupSourceClassMethod, lookupSourceDFunTree
@@ -39,6 +39,7 @@ module GHC.Tc.Gen.SourceTable
   , captureSourceMethodProof, closedSourceProofArgs, checkAndInstallSourceProofs
   ) where
 
+import qualified Data.Map.Strict as M
 import GHC.Prelude
 
 import GHC.Builtin.KnownKeys (eqClassKey, patErrorIdKey)
@@ -178,7 +179,7 @@ import GHC.Unit.Module (Module, getModuleInstantiation, isHoleModule, moduleUnit
 import GHC.Unit.Module.Deps (imp_boot_mods)
 import GHC.Unit.Module.Env (lookupInstalledModuleEnv, moduleSetElts, sizeModuleEnv)
 import GHC.Unit.Module.ModDetails (md_rules)
-import GHC.Unit.Module.ModIface (mi_boot, mi_decls, mi_ext_fields, mi_hash_fn, mi_hsc_src, mi_sc_extra_decls, mi_semantic_module, mi_simplified_core)
+import GHC.Unit.Module.ModIface (ModIface, mi_boot, mi_decls, mi_ext_fields, mi_hash_fn, mi_hsc_src, mi_sc_extra_decls, mi_semantic_module, mi_simplified_core)
 import GHC.Unit.Types (GenWithIsBoot(..), IsBootInterface(IsBoot, NotBoot), ghcInternalUnitId, isInteractiveModule, moduleName, moduleUnitId)
 import GHC.Utils.Misc (equalLength, lengthAtLeast, lengthIs)
 import GHC.Utils.Monad (allM, anyM)
@@ -844,18 +845,43 @@ visibleSourceMethodRules env = do
     hsc <- getTopEnv
     eps <- getEps
     let mod = tcg_mod env
-        visible = tcVisibleOrphanMods env
-        from_import rules m = do
-          info <- lookupHugByModule m (hsc_HUG hsc)
-          case info of
-            Nothing -> pure rules
-            Just hmi -> do
-              below <- hugRulesBelow hsc (moduleUnitId m) (GWIB (moduleName m) NotBoot)
-              pure (extendRuleBaseList (plusUFM_C (++) rules below) (md_rules (hm_details hmi)))
-    home_rules <- liftIO $ if isInteractiveModule mod
-      then foldM from_import emptyRuleBase (moduleSetElts visible)
-      else hugRulesBelow hsc (homeUnitId (hsc_home_unit hsc)) (GWIB (moduleName mod) (hscSourceToIsBoot (tcg_src env)))
-    pure emptyRuleEnv { re_home_rules = home_rules, re_eps_rules = eps_rule_base eps, re_visible_orphs = visible }
+        loaded = sizeModuleEnv (eps_PIT eps)
+    cached <- scs_visible_rules <$> readTcRef (tcg_source_check env)
+    case cached of
+      Just (n, rules) | n == loaded, not (isInteractiveModule mod) -> pure rules
+      _ -> do
+        let visible = tcVisibleOrphanMods env
+            from_import rules m = do
+              info <- lookupHugByModule m (hsc_HUG hsc)
+              case info of
+                Nothing -> pure rules
+                Just hmi -> do
+                  below <- hugRulesBelow hsc (moduleUnitId m) (GWIB (moduleName m) NotBoot)
+                  pure (extendRuleBaseList (plusUFM_C (++) rules below) (md_rules (hm_details hmi)))
+        home_rules <- liftIO $ if isInteractiveModule mod
+          then foldM from_import emptyRuleBase (moduleSetElts visible)
+          else hugRulesBelow hsc (homeUnitId (hsc_home_unit hsc)) (GWIB (moduleName mod) (hscSourceToIsBoot (tcg_src env)))
+        let result = emptyRuleEnv { re_home_rules = home_rules, re_eps_rules = eps_rule_base eps, re_visible_orphs = visible }
+        unless (isInteractiveModule mod) $
+          updTcRef (tcg_source_check env) (\s -> s { scs_visible_rules = Just (loaded, result) })
+        pure result
+
+-- | Read and memoize the optional @ghc.type-eval-bodies.v1@ interface field
+-- per semantic module in 'SourceCheckState'.
+readCachedTypeEvalBodies :: ModIface -> TcM (Maybe IfaceTypeEvalBodies)
+readCachedTypeEvalBodies iface = do
+    env <- getGblEnv
+    let mod = mi_semantic_module iface
+    cached <- M.lookup mod . scs_type_eval_bodies <$> readTcRef (tcg_source_check env)
+    case cached of
+      Just mb_teb -> pure mb_teb
+      Nothing -> do
+        hsc_env <- getTopEnv
+        mb_teb <- liftIO $ readFieldWith typeEvalBodiesField
+                             (getWithUserData (hsc_NC hsc_env)) (mi_ext_fields iface)
+        updTcRef (tcg_source_check env) $ \s ->
+          s { scs_type_eval_bodies = M.insert mod mb_teb (scs_type_eval_bodies s) }
+        pure mb_teb
 
 -- | See Note [Caching unloaded rule heads].
 unloadedSourceRuleHeads :: TcGblEnv -> TcM NameSet
@@ -1510,8 +1536,7 @@ readRuleIfaceUnfolding v
                                   , HsUnfold _ (IfCoreUnfold _ _ _ tmpl) <- items ] of
                     [tmpl] -> pure (Just tmpl)
                     _ -> do
-                      mb_teb <- liftIO $ readFieldWith typeEvalBodiesField
-                                           (getWithUserData (hsc_NC hsc_env)) (mi_ext_fields iface)
+                      mb_teb <- readCachedTypeEvalBodies iface
                       pure (mb_teb >>= lookup (nameOccName (idName v)) . iteb_bodies)
                   case mb_tmpl of
                     Just tmpl -> do
@@ -2564,21 +2589,7 @@ sourceUnarySelectorWithTarget selector = do
     pure (cls, target)
 
 lookupSourceUnaryMethod :: Id -> Type -> TcM (Maybe (Id, Id, TyCon))
-lookupSourceUnaryMethod selector domain
-  | Just (cls, target_tv) <- sourceUnarySelectorWithTarget selector = do
-      env <- getGblEnv
-      selected <- if lengthIs (classTyVars cls) 1
-        then fmap (, [domain]) <$> lookupSourceGroundDFun cls domain
-        else lookupSourceMultiGroundDFun cls target_tv domain
-      case selected of
-        Just (dfun, pred_args) | Just name <- sourceMethodTarget_maybe dfun selector -> do
-          worker <- lookupInstalledOrGlobalId env name
-          pure $ do
-            method <- worker
-            guard (varType method `eqType` classMethodInstTy selector pred_args)
-            (dfun, method,) <$> sourceTableId_maybe method
-        _ -> pure Nothing
-  | otherwise = pure Nothing
+lookupSourceUnaryMethod = lookupSourceSingleMethod sourceUnarySelectorWithTarget
 
 sourceBinarySelectorWithTarget :: Id -> Maybe (Class, TyVar)
 sourceBinarySelectorWithTarget selector = do
@@ -2594,8 +2605,11 @@ sourceBinarySelector :: Id -> Maybe Class
 sourceBinarySelector = fmap fst . sourceBinarySelectorWithTarget
 
 lookupSourceBinaryMethod :: Id -> Type -> TcM (Maybe (Id, Id, TyCon))
-lookupSourceBinaryMethod selector domain
-  | Just (cls, target_tv) <- sourceBinarySelectorWithTarget selector = do
+lookupSourceBinaryMethod = lookupSourceSingleMethod sourceBinarySelectorWithTarget
+
+lookupSourceSingleMethod :: (Id -> Maybe (Class, TyVar)) -> Id -> Type -> TcM (Maybe (Id, Id, TyCon))
+lookupSourceSingleMethod selector_cls selector domain
+  | Just (cls, target_tv) <- selector_cls selector = do
       env <- getGblEnv
       selected <- if lengthIs (classTyVars cls) 1
         then fmap (, [domain]) <$> lookupSourceGroundDFun cls domain
