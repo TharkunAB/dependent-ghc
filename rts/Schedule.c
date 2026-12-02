@@ -41,6 +41,8 @@
 #include "RaiseAsync.h"
 #include "Threads.h"
 #include "Timer.h"
+#include "Ticker.h"
+#include "IdleGC.h"
 #include "ThreadPaused.h"
 #include "ThreadLabels.h"
 #include "Messages.h"
@@ -82,14 +84,6 @@ uint64_t allocated_bytes_at_heapoverflow = 0;
  * thread, if it is still alive.
  */
 bool heap_overflow = false;
-
-/* flag that tracks whether we have done any execution in this time slice.
- * LOCK: currently none, perhaps we should lock (but needs to be
- * updated in the fast path of the scheduler).
- *
- * NB. must be StgWord, we do xchg() on it.
- */
-StgWord recent_activity = ACTIVITY_YES;
 
 /* if this flag is set as well, give up execution
  * LOCK: none (changes monotonically)
@@ -147,7 +141,6 @@ static void acquireAllCapabilities(Capability *cap, Task *task);
 static void startWorkerTasks (uint32_t from USED_IF_THREADS,
                               uint32_t to USED_IF_THREADS);
 #endif
-static void scheduleCheckBlockedThreads (Capability *cap);
 static void scheduleProcessInbox(Capability **cap);
 static void scheduleDetectDeadlock (Capability **pcap, Task *task);
 static void schedulePushWork(Capability *cap, Task *task);
@@ -304,42 +297,26 @@ schedule (Capability *initialCapability, Task *task)
        (pushes threads, wakes up idle capabilities for stealing) */
     schedulePushWork(cap,task);
 
-    scheduleDetectDeadlock(&cap,task);
+    if (emptyRunQueue(cap)) {
+        /* When we have no threads to run, we *might* have a deadlock. */
+        scheduleDetectDeadlock(&cap,task);
+    }
 
-    // Normally, the only way we can get here with no threads to
-    // run is if a keyboard interrupt received during
-    // scheduleCheckBlockedThreads() or scheduleDetectDeadlock().
-    // Additionally, it is not fatal for the
-    // threaded RTS to reach here with no threads to run.
-    //
-    // Since IOPorts have no deadlock avoidance guarantees you may also reach
-    // this point when blocked on an IO Port.  If this is the case the only
-    // thing that could unblock it is an I/O event.
-    //
-    // win32: might be here due to awaitCompletedTimeoutsOrIO() being abandoned
-    // as a result of a console event having been delivered or as a result of
-    // waiting on an async I/O to complete with WinIO.
+#if !defined(THREADED_RTS)
+    /* scheduleFindWork checks for completed I/O but does not block. If there
+     * is nothing to do now, we block and wait for I/O, timeouts or signals.
+     * Importantly, we only block /after/ checking for deadlocks. See #26408.
+     */
+    if (emptyRunQueue(cap)) {
+        awaitCompletedTimeoutsOrIO(cap->iomgr);
+        if (emptyRunQueue(cap)) continue; // look for work again
+    }
+#endif
 
 #if defined(THREADED_RTS)
     scheduleYield(&cap,task);
 
     if (emptyRunQueue(cap)) continue; // look for work again
-#endif
-
-#if !defined(THREADED_RTS)
-    if ( emptyRunQueue(cap) ) {
-#if defined(mingw32_HOST_OS)
-        /* Notify the I/O manager that we have nothing to do.  If there are
-           any outstanding I/O requests we'll block here.  If there are not
-           then this is a user error and we will abort soon.  */
-        /* TODO: see if we can rationalise these two awaitCompletedTimeoutsOrIO
-         *       calls before and after scheduleDetectDeadlock().
-         */
-        awaitCompletedTimeoutsOrIO(cap->iomgr);
-#else
-        ASSERT(getSchedState() >= SCHED_INTERRUPTING);
-#endif
-    }
 #endif
 
     //
@@ -412,13 +389,12 @@ schedule (Capability *initialCapability, Task *task)
     }
 #endif
 
-    /* context switches are initiated by the timer signal, unless
-     * the user specified "context switch as often as possible", with
-     * +RTS -C0
-     */
-    if (RtsFlags.ConcFlags.ctxtSwitchTicks == 0 &&
-        (!emptyRunQueue(cap) ||
-          anyPendingTimeoutsOrIO(cap->iomgr))) {
+    // Context switches are normally initiated by the timer signal. If however
+    // the user specified "context switch as often as possible", with +RTS -C0
+    // then we now arrange for an early context switch. Context switching very
+    // often is expensive, so as an optimisation if there's no other threads
+    // to run then we don't arrange a context switch.
+    if (RtsFlags.ConcFlags.ctxtSwitchTicks == 0 && !emptyRunQueue(cap)) {
         RELAXED_STORE(&cap->context_switch, 1);
     }
 
@@ -454,29 +430,8 @@ run_thread:
     dirty_TSO(cap,t);
     dirty_STACK(cap,t->stackobj);
 
-    switch (getRecentActivity())
-    {
-    case ACTIVITY_DONE_GC: {
-        // ACTIVITY_DONE_GC means we turned off the timer signal to
-        // conserve power (see #1623).  Re-enable it here.
-        uint32_t prev;
-        prev = setRecentActivity(ACTIVITY_YES);
-        if (prev == ACTIVITY_DONE_GC) {
-#if !defined(PROFILING)
-            unpauseTimer();
-#endif
-        }
-        break;
-    }
-    case ACTIVITY_INACTIVE:
-        // If we reached ACTIVITY_INACTIVE, then don't reset it until
-        // we've done the GC.  The thread running here might just be
-        // the IO manager thread that handle_tick() woke up via
-        // wakeUpRts().
-        break;
-    default:
-        setRecentActivity(ACTIVITY_YES);
-    }
+    // Let the idle gc tracker know that we're running a thread again
+    notifyIdleGcActive();
 
     traceEventRunThread(cap, t);
 
@@ -605,6 +560,8 @@ run_thread:
  * scheduleFindWork()
  *
  * Search for work to do, and handle messages from elsewhere.
+ *
+ * This does *not* block/wait, even in the non-threaded case.
  * -------------------------------------------------------------------------- */
 
 static void
@@ -613,16 +570,17 @@ scheduleFindWork (Capability **pcap)
 #if defined(mingw32_HOST_OS) && !defined(THREADED_RTS)
     queueIOThread();
 #endif
-#if defined(RTS_USER_SIGNALS)
-    startPendingSignalHandlers(*pcap);
-#endif
-
     scheduleProcessInbox(pcap);
 
-    scheduleCheckBlockedThreads(*pcap);
+    /* From here on, the cap can't change. */
+    Capability *cap = *pcap;
+
+#if !defined(THREADED_RTS)
+    pollCompletedTimeoutsOrIO(cap->iomgr);
+#endif
 
 #if defined(THREADED_RTS)
-    if (emptyRunQueue(*pcap)) { scheduleActivateSpark(*pcap); }
+    if (emptyRunQueue(cap)) { scheduleActivateSpark(cap); }
 #endif
 }
 
@@ -868,114 +826,38 @@ schedulePushWork(Capability *cap USED_IF_THREADS,
 }
 
 /* ----------------------------------------------------------------------------
- * Check for blocked threads that can be woken up.
- * ------------------------------------------------------------------------- */
-
-static void
-scheduleCheckBlockedThreads(Capability *cap USED_IF_NOT_THREADS)
-{
-#if !defined(THREADED_RTS)
-    /* Check whether there is any completed I/O or expired timers. If so,
-     * process the competions as appropriate, which will typically cause some
-     * waiting threads to be woken up.
-     *
-     * If the run queue is empty, and there are no other threads running, we
-     * can wait indefinitely for something to happen.
-     *
-     * TODO: see if we can rationalise these two awaitCompletedTimeoutsOrIO
-     * calls before and after scheduleDetectDeadlock()
-     *
-     * TODO: this test anyPendingTimeoutsOrIO does not have a proper
-     * implementation the WinIO I/O manager!
-     *
-     * The select() I/O manager uses the sleeping_queue and the blocked_queue,
-     * and the test checks both. The legacy win32 I/O manager only consults
-     * the blocked_queue, but then it puts threads waiting on delay# on the
-     * blocked_queue too, so that's ok.
-     *
-     * The WinIO I/O manager does not use either the sleeping_queue or the
-     * blocked_queue, but it's implementation of anyPendingTimeoutsOrIO still
-     * checks both! Since both queues will _always_ be empty then it will
-     * _always_ return false and so awaitCompletedTimeoutsOrIO will _never_ be
-     * called here for WinIO. This may explain why there is a second call to
-     * awaitCompletedTimeoutsOrIO below for the case of !defined(THREADED_RTS)
-     * && defined(mingw32_HOST_OS).
-     */
-    if (anyPendingTimeoutsOrIO(cap->iomgr))
-    {
-        if (emptyRunQueue(cap)) {
-            // block and wait
-            awaitCompletedTimeoutsOrIO(cap->iomgr);
-        } else {
-            // poll but do not wait
-            pollCompletedTimeoutsOrIO(cap->iomgr);
-        }
-    }
-#endif
-}
-
-/* ----------------------------------------------------------------------------
- * Detect deadlock conditions and attempt to resolve them.
+ * Perform idle GC and deadlock detection.
+ *
+ * We don't make any decisions right here, we just invoke GC with deadlock
+ * detection if the idle GC tracking subsystem has decided that we're in
+ * a state where we should (via isIdleGcPending).
+ *
+ * See Note [Deadlock detection].
+ *
  * ------------------------------------------------------------------------- */
 
 static void
 scheduleDetectDeadlock (Capability **pcap, Task *task)
 {
-    Capability *cap = *pcap;
-    /*
-     * Detect deadlock: when we have no threads to run, there are no
-     * threads blocked, waiting for I/O, or sleeping, and all the
-     * other tasks are waiting for work, we must have a deadlock of
-     * some description.
-     */
-    if ( emptyRunQueue(cap) && !anyPendingTimeoutsOrIO(cap->iomgr) )
-    {
-#if defined(THREADED_RTS)
-        /*
-         * In the threaded RTS, we only check for deadlock if there
-         * has been no activity in a complete timeslice.  This means
-         * we won't eagerly start a full GC just because we don't have
-         * any threads to run currently.
+    if (isIdleGcPending()) {
+
+        debugTrace(DEBUG_sched, "maybe deadlocked, forcing major GC...");
+
+        /* Garbage collection can release some new threads due to
+         * either (a) finalizers or (b) threads resurrected because
+         * they are unreachable and will therefore be sent an
+         * exception.  Any threads thus released will be immediately
+         * runnable.
          */
-        if (getRecentActivity() != ACTIVITY_INACTIVE) return;
-#endif
-
-        debugTrace(DEBUG_sched, "deadlocked, forcing major GC...");
-
-        // Garbage collection can release some new threads due to
-        // either (a) finalizers or (b) threads resurrected because
-        // they are unreachable and will therefore be sent an
-        // exception.  Any threads thus released will be immediately
-        // runnable.
-        scheduleDoGC (pcap, task, true/*force major GC*/, false /* Whether it is an overflow GC */, true/*deadlock detection*/, false/*nonconcurrent*/);
-        cap = *pcap;
-        // when force_major == true. scheduleDoGC sets
-        // recent_activity to ACTIVITY_DONE_GC and turns off the timer
-        // signal.
-
-        if ( !emptyRunQueue(cap) ) return;
-
-#if defined(RTS_USER_SIGNALS) && !defined(THREADED_RTS)
-        /* If we have user-installed signal handlers, then wait
-         * for signals to arrive rather then bombing out with a
-         * deadlock.
+        scheduleDoGC (pcap, task,
+                      true  /* force major GC */,
+                      false /* Whether it is an overflow GC */,
+                      true  /* deadlock detection */,
+                      false /* nonconcurrent */);
+        /* When force_major == true, then when scheduleDoGC completes, it calls
+         * notifyIdleGcDone which set recent activity to ACTIVITY_DONE_GC and
+         * pauses the timer.
          */
-        if ( RtsFlags.MiscFlags.install_signal_handlers && anyUserHandlers() ) {
-            debugTrace(DEBUG_sched,
-                       "still deadlocked, waiting for signals...");
-
-            awaitUserSignals();
-
-            if (signals_pending()) {
-                startSignalHandlers(cap);
-            }
-
-            // either we have threads to run, or we were interrupted:
-            ASSERT(!emptyRunQueue(cap) || getSchedState() >= SCHED_INTERRUPTING);
-
-            return;
-        }
-#endif
     }
 }
 
@@ -1905,35 +1787,7 @@ delete_threads_and_gc:
 
     traceSparkCounters(cap);
 
-    switch (getRecentActivity()) {
-    case ACTIVITY_INACTIVE:
-        if (force_major) {
-            // We are doing a GC because the system has been idle for a
-            // timeslice and we need to check for deadlock.  Record the
-            // fact that we've done a GC and turn off the timer signal;
-            // it will get re-enabled if we run any threads after the GC.
-            setRecentActivity(ACTIVITY_DONE_GC);
-#if !defined(PROFILING)
-            pauseTimer();
-#endif
-            break;
-        }
-        // fall through...
-
-    case ACTIVITY_MAYBE_NO:
-        // the GC might have taken long enough for the timer to set
-        // recent_activity = ACTIVITY_MAYBE_NO or ACTIVITY_INACTIVE,
-        // but we aren't necessarily deadlocked:
-        setRecentActivity(ACTIVITY_YES);
-        break;
-
-    case ACTIVITY_DONE_GC:
-        // If we are actually active, the scheduler will reset the
-        // recent_activity flag and re-enable the timer.
-        break;
-    case ACTIVITY_YES:
-        break;
-    }
+    notifyIdleGcDone(deadlock_detect);
 
 #if defined(THREADED_RTS)
     // Stable point where we can do a global check on our spark counters
@@ -2760,8 +2614,6 @@ void
 initScheduler(void)
 {
   setSchedState(SCHED_RUNNING);
-  setRecentActivity(ACTIVITY_YES);
-
 
   /* Initialise the mutex and condition variables used by
    * the scheduler. */
@@ -2848,7 +2700,7 @@ freeScheduler( void )
    -------------------------------------------------------------------------- */
 
 static void
-performGC_(bool force_major, bool nonconcurrent)
+performGC_(bool force_major, bool deadlock_detect, bool nonconcurrent)
 {
     Task *task;
     Capability *cap = NULL;
@@ -2861,7 +2713,7 @@ performGC_(bool force_major, bool nonconcurrent)
     // TODO: do we need to traceTask*() here?
 
     waitForCapability(&cap,task);
-    scheduleDoGC(&cap,task,force_major,false,false,nonconcurrent);
+    scheduleDoGC(&cap,task,force_major,false,deadlock_detect,nonconcurrent);
     releaseCapability(cap);
     exitMyTask();
 }
@@ -2869,19 +2721,33 @@ performGC_(bool force_major, bool nonconcurrent)
 void
 performGC(void)
 {
-    performGC_(false, false);
+    performGC_(false  /*force_major*/,
+               false  /*deadlock_detect*/,
+               false  /*nonconcurrent*/);
 }
 
 void
 performMajorGC(void)
 {
-    performGC_(true, false);
+    performGC_(true  /*force_major*/,
+               false /*deadlock_detect*/,
+               false /*nonconcurrent*/);
 }
 
 void
 performBlockingMajorGC(void)
 {
-    performGC_(true, true);
+    performGC_(true  /*force_major*/,
+               false /*deadlock_detect*/,
+               true  /*nonconcurrent*/);
+}
+
+void
+performDeadlockDetection(void)
+{
+    performGC_(true  /*force_major*/,
+               true  /*deadlock_detect*/,
+               false /*nonconcurrent*/);
 }
 
 /* ---------------------------------------------------------------------------
@@ -2928,21 +2794,25 @@ interruptStgRts(void)
       and it is time to go back to the scheduler which will invoke idle GC; or
    2. when a ctl-c occurs (posix sigint signal or win32 console event)
 
-   In the single-threaded RTS we don't do anything here; we only have
-   one thread anyway, and the event that caused us to want to wake up
-   will have interrupted any blocking system call in progress anyway.
+   In the single-threaded RTS, the RTS may be blocked waiting on I/O (or be
+   about to block). So we notify the I/O manager (in a non-racy way) that it
+   will need to wake up. If the RTS is not blocked on I/O then this is benign:
+   the I/O manager will (eventually) collect and ignore the notification in
+   pollCompletedTimeoutsOrIO, or return early from awaitCompletedTimeoutsOrIO.
    -------------------------------------------------------------------------- */
 
-#if defined(THREADED_RTS)
 void wakeUpRts(void)
 {
+#if defined(THREADED_RTS)
     /* Our current thread may not have a Task, in particular it will not when
      * called from interruptStgRts or via wakeUpRtsViaTicker. This is ok,
      * prodOneCapability does not require one.
      */
     prodOneCapability();
-}
+#else
+    interruptIOManager(MainCapability.iomgr);
 #endif
+}
 
 /* -----------------------------------------------------------------------------
    Deleting threads

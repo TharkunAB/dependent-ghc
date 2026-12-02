@@ -12,7 +12,7 @@
 #include "rts/PosixSource.h"
 #include "Rts.h"
 
-#include "Signals.h"
+#include "RtsSignals.h"
 #include "Schedule.h"
 #include "Prelude.h"
 #include "RtsUtils.h"
@@ -22,6 +22,7 @@
 #include "Stats.h"
 #include "GetTime.h"
 #include "FdWakeup.h"
+#include "Timeout.h"
 
 # if defined(HAVE_SYS_SELECT_H)
 #  include <sys/select.h>
@@ -73,14 +74,14 @@ void initCapabilityIOManagerSelect(CapIOManager *iomgr)
 #endif
 }
 
-void freeCapabilityIOManagerSelect(CapIOManager *iomgr)
+void freeCapabilityIOManagerSelect(CapIOManager *iomgr USED_IF_PREEMPTION)
 {
 #if defined(HAVE_PREEMPTION)
     closeFdWakeup(iomgr->interrupt_fd_r, iomgr->interrupt_fd_w);
 #endif
 }
 
-void interruptIOManagerSelect(CapIOManager *iomgr)
+void interruptIOManagerSelect(CapIOManager *iomgr USED_IF_PREEMPTION)
 {
 #if defined(HAVE_PREEMPTION)
     sendFdWakeup(iomgr->interrupt_fd_w);
@@ -275,8 +276,16 @@ awaitCompletedTimeoutsOrIOSelect(CapIOManager *iomgr, bool wait)
     do {
 
       now = getLowResTimeOfDay();
-      if (wakeUpSleepingThreads(iomgr, now)) {
-          return true;
+      wakeUpSleepingThreads(iomgr, now);
+#if defined(RTS_USER_SIGNALS)
+      startPendingSignalHandlers(iomgr->cap);
+#endif
+      /* If either of the above (checking for timers or signal) caused threads
+       * to be started (or if the run queue was non-empty in the first place),
+       * then poll for I/O but don't block waiting.
+       */
+      if (!emptyRunQueue(iomgr->cap)) {
+          wait = false;
       }
 
       /*
@@ -337,47 +346,37 @@ awaitCompletedTimeoutsOrIOSelect(CapIOManager *iomgr, bool wait)
         }
       }
 
+      Time timeout;
       if (!wait) {
           // just poll
-          tv.tv_sec  = 0;
-          tv.tv_usec = 0;
-          ptv = &tv;
+          timeout = 0;
       } else if (iomgr->sleeping_queue != END_TSO_QUEUE) {
-          /* SUSv2 allows implementations to have an implementation defined
-           * maximum timeout for select(2). The standard requires
-           * implementations to silently truncate values exceeding this maximum
-           * to the maximum. Unfortunately, OSX and the BSD don't comply with
-           * SUSv2, instead opting to return EINVAL for values exceeding a
-           * timeout of 1e8.
-           *
-           * Select returning an error crashes the runtime in a bad way. To
-           * play it safe we truncate any timeout to 31 days, as SUSv2 requires
-           * any implementations maximum timeout to be larger than this.
-           *
-           * Truncating the timeout is not an issue, because if nothing
-           * interesting happens when the timeout expires, we'll see that the
-           * thread still wants to be blocked longer and simply block on a new
-           * iteration of select(2).
-           */
-          const time_t max_seconds = 2678400; // 31 * 24 * 60 * 60
-
-          Time min = LowResTimeToTime(
-                       iomgr->sleeping_queue->block_info.target - now
-                     );
-          tv.tv_sec  = TimeToSeconds(min);
-          if (tv.tv_sec < max_seconds) {
-              tv.tv_usec = TimeToUS(min) % 1000000;
-          } else {
-              tv.tv_sec = max_seconds;
-              tv.tv_usec = 0;
-          }
-          ptv = &tv;
+          timeout =
+              LowResTimeToTime(iomgr->sleeping_queue->block_info.target - now);
       } else {
-          ptv = NULL;
+          timeout = -1;
       }
+
+      if (RTS_UNLIKELY(timeout == -1 &&
+                       iomgr->blocked_queue_hd == END_TSO_QUEUE)) {
+          /* See Note [Deadlock detection without idle GC] */
+          interrupt = notifyIdleGcDeadlock();
+          if (interrupt) break;
+      }
+
+#if !defined(THREADED_IDLEGC)
+      /* Without threaded idle GC, select() does not get interrupted for an
+       * idle GC. Instead we just limit our wait time to the idle gc delay
+       * time, and if that timeout is reached then we schedule an idle GC
+       * (see handleIdleGcTimeout below).
+       */
+      bool timeout_idlegc_delay;
+      adjustTimeoutForIdleGc(&timeout, &timeout_idlegc_delay);
+#endif
 
       /* Check for any interesting events */
 
+      ptv = timeoutAsTimeval(timeout, &tv);
       while ((numFound = select(maxfd+1, &rfd, &wfd, NULL, ptv)) < 0) {
           if (errno != EINTR) {
             if ( errno == EBADF ) {
@@ -389,16 +388,11 @@ awaitCompletedTimeoutsOrIOSelect(CapIOManager *iomgr, bool wait)
             }
           }
 
-          /* We got a signal; could be one of ours.  If so, we need
-           * to start up the signal handler straight away, otherwise
-           * we could block for a long time before the signal is
-           * serviced.
-           */
 #if defined(RTS_USER_SIGNALS)
-          if (RtsFlags.MiscFlags.install_signal_handlers && signals_pending()) {
-              startSignalHandlers(iomgr->cap);
-              return true; /* still hold the lock */
-          }
+          /* Start any corresponding user signal handlers. If any, the run
+           * queue will become non-empty and we will drop out of the loop.
+           */
+          startPendingSignalHandlers(iomgr->cap);
 #endif
 
           /* we were interrupted, return to the scheduler immediately.
@@ -418,6 +412,10 @@ awaitCompletedTimeoutsOrIOSelect(CapIOManager *iomgr, bool wait)
               return true; /* still hold the lock */
           }
       }
+
+#if !defined(THREADED_IDLEGC)
+      if (numFound == 0) handleIdleGcTimeout(timeout_idlegc_delay, &interrupt);
+#endif
 
 #if defined(HAVE_PREEMPTION)
       /* If the interrupt_fd_r is ready, collect it */

@@ -41,7 +41,7 @@ import GHC.Core.Unfold
 import GHC.Core.Unfold.Make
 import GHC.Core.Utils
 import GHC.Core.Opt.Arity ( ArityType, exprArity, arityTypeBotSigs_maybe
-                          , pushCoTyArg, pushCoValArg, exprIsDeadEnd
+                          , exprIsDeadEnd
                           , typeArity, arityTypeArity, etaExpandAT )
 import GHC.Core.SimpleOpt ( exprIsConAppFor_maybe, joinPointBinding_maybe, joinPointBindings_maybe )
 import qualified GHC.Core.Subst as CoreSubst
@@ -306,8 +306,8 @@ simplRecOrTopPair :: Bool -> SimplEnv
 
 simplRecOrTopPair keep_index env bind_cxt old_bndr new_bndr rhs
   | not keep_index
-  , Just env' <- preInlineUnconditionally env (bindContextLevel bind_cxt)
-                                          old_bndr (UnSimplified env) rhs MRefl
+  , Just env' <- preInlineLetUnconditionally env (bindContextLevel bind_cxt)
+                                             old_bndr rhs env
   = {-#SCC "simplRecOrTopPair-pre-inline-uncond" #-}
     simplTrace "SimplBindr:inline-uncond1" (ppr old_bndr) $
     do { tick (PreInlineUnconditionally old_bndr)
@@ -1325,15 +1325,7 @@ simplExprF1 env (Cast body co) cont
                  if sm_core_mode (seMode env) == RetainedCore
                  then mapNativeIndexCastCoM (simplCoercion env) co
                  else simplCoercion env co
-
-        ; cont1 <- {-#SCC "simplCast-addCoerce" #-}
-                   if isReflCo co1
-                   then return cont  -- See Note [Optimising reflexivity]
-                   else pushCast env co1 cont
-                        -- True <=> co1 is optimised
-
-        ; {-#SCC "simplCast-simplExprF" #-}
-          simplExprF env body cont1 }
+        ; simplExprF env body (pushCast env co1 cont) }
 
 simplExprF1 env (App fun arg) cont
   = {-#SCC "simplExprF1-App" #-} case arg of
@@ -1361,9 +1353,9 @@ simplExprF1 env (App fun arg) cont
           -- observed the quadratic behavior, so this extra entanglement
           -- seems not worthwhile.
         simplExprF env fun $
-        ApplyToVal { sc_arg = arg, sc_env = UnSimplified env
+        ApplyToVal { sc_arg = ContEx env arg MRefl, sc_dup = NoDup
                    , sc_hole_ty = substTy env (exprType fun)
-                   , sc_cast = MRefl, sc_cont = cont }
+                   , sc_cont = cont }
 
 simplExprF1 env expr@(Lam {}) cont
   = {-#SCC "simplExprF1-Lam" #-}
@@ -1409,7 +1401,7 @@ simplExprF1 env (Let (NonRec bndr rhs) body) cont
        ; simplExprF (extendTvSubst env bndr ty') body cont }
 
   | not keep_index
-  , Just env' <- preInlineUnconditionally env NotTopLevel bndr (UnSimplified env) rhs MRefl
+  , Just env' <- preInlineLetUnconditionally env NotTopLevel bndr rhs env
     -- Because of the let-can-float invariant, it's ok to
     -- inline freely, or to drop the binding if it is dead.
   = do { simplTrace "SimplBindr:inline-uncond2" (ppr bndr) $
@@ -1775,9 +1767,8 @@ rebuild_go env expr cont
       ApplyToTy  { sc_arg_ty = ty, sc_cont = cont}
         -> rebuild_go env (App expr (Type ty)) cont
 
-      ApplyToVal { sc_arg = arg, sc_env = arg_se, sc_cast = arg_mco
-                 , sc_cont = cont, sc_hole_ty = fun_ty }
-        -> do { arg' <- simplArg env Nothing fun_ty arg_se arg arg_mco
+      ApplyToVal { sc_arg = arg, sc_cont = cont, sc_hole_ty = fun_ty }
+        -> do { arg' <- simplArg env Nothing fun_ty arg
               ; rebuild_go env (App expr arg') cont }
 
 completeBindX :: SimplEnv
@@ -1791,6 +1782,7 @@ completeBindX env from_what bndr rhs body cont
   | FromBeta arg_levity <- from_what
   , needsCaseBindingL arg_levity rhs -- Enforcing the let-can-float-invariant
   = do { (env1, bndr1)   <- simplNonRecBndr env bndr  -- Lambda binders don't have rules
+                            -- See Note [Core binder IdInfo invariants] in GHC.Core
        ; (floats, expr') <- simplNonRecBody env1 from_what body cont
        -- Do not float floats past the Case binder below
        ; let expr'' = wrapFloats floats expr'
@@ -1824,159 +1816,12 @@ completeBindX env from_what bndr rhs body cont
         ; let all_floats = rhs_floats `addFloats` bind_float `addFloats` body_floats
         ; return ( all_floats, body' ) }
 
-{-
-************************************************************************
+
+{- *********************************************************************
 *                                                                      *
-\subsection{Lambdas}
+                Arguments
 *                                                                      *
-************************************************************************
--}
-
-{- Note [Optimising reflexivity]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-It's important (for compiler performance) to get rid of reflexivity as soon
-as it appears.  See #11735, #14737, and #15019.
-
-In particular, we want to behave well on
-
- *  e |> co1 |> co2
-    where the two happen to cancel out entirely. That is quite common;
-    e.g. a newtype wrapping and unwrapping cancel.
-
-
- * (f |> co) @t1 @t2 ... @tn x1 .. xm
-   Here we will use pushCoTyArg and pushCoValArg successively, which
-   build up SelCo stacks.  Silly to do that if co is reflexive.
-
-However, we don't want to call isReflexiveCo too much, because it uses
-type equality which is expensive on big types (#14737 comment:7).
-
-A good compromise (determined experimentally) seems to be to call
-isReflexiveCo
- * when composing casts, and
- * at the end
-
-In investigating this I saw missed opportunities for on-the-fly
-coercion shrinkage. See #15090.
-
-Note [Avoid re-simplifying coercions]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-In some benchmarks (with deeply nested cases) we successively push
-casts onto the SimplCont.  We don't want to call the coercion optimiser
-on each successive composition -- that's at least quadratic.  So:
-
-* The CastIt constructor in SimplCont has a `sc_opt :: Bool` flag to
-  record whether the coercion optimiser has been applied to the coercion.
-
-* In `simplCast`, when we see (Cast e co), we simplify `co` to get
-  an OutCoercion, and built a CastIt with sc_opt=True.
-
-  Actually not quite: if we are simplifying the result of inlining an
-  unfolding (seInlineDepth > 0), then instead of /optimising/ it again,
-  just /substitute/ which is cheaper.  See `simplCoercion`.
-
-* In `pushCast` if we combine this new coercion with an existing one,
-  we build a CastIt for (co1 ; co2) with sc_opt=False.
-
-* When unpacking a CastIt, in `rebuild`, we optimise the (presumably
-  composed) coercion if sc_opt=False; this is done by `optOutCoercion`.
-
-* When duplicating a continuation in `mkDupableContWithDmds`, before
-  duplicating a CastIt, optimise the coercion. Otherwise we'll end up
-  optimising it separately in the duplicate copies.
-
-* See also Note [The sc_cast field of ApplyToVal].
-
-Note [The sc_cast field of ApplyToVal]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-In the `ApplyToVal` case of `pushCast` we want to push an `OutCoercion` into the
-argument.  But the argument may or may not have been simplified (see Note [StaticEnv])
-so we definitely can't just wrap the cast around the argument. Instead we store it
-in the `sc_cast` field -- this is the whole reason for the `sc_cast` field.
-
-We deal with that pending cast mainly in `simplArg`.
-
-But we /also/ sometimes want to substitute that argument for a lambda-binder, in
-`preInlineUnconditionally`.  So we also have to put that pending cast into
-`ContEx`; hence the MOutCoercion field of `ContEx`.  Then we deal with it
-appropriately when /applying/ the substitution in `simplInId`.
--}
-
-
-optOutCoercion :: SimplEnvIS -> OutCoercion -> Bool -> OutCoercion
--- See Note [Avoid re-simplifying coercions]
-optOutCoercion env co already_optimised
-  | already_optimised = co  -- See Note [Avoid re-simplifying coercions]
-  | otherwise         = optCoercion opts empty_subst co
-  where
-    empty_subst = mkEmptySubst (seInScope env)
-    opts = seOptCoercionOpts env
-
-addCastMCo :: MOutCoercion -> SimplCont -> SimplCont
--- Simpler, non-monadic version of pushCastMCo when we are certain that
--- the cast should be at the top; i.e. cont is Stop or StrictArg
-addCastMCo MRefl    cont = cont
-addCastMCo (MCo co) cont = CastIt { sc_co = co, sc_opt = False, sc_cont = cont }
-
-pushCastMCo :: SimplEnv -> MOutCoercion -> SimplCont -> SimplM SimplCont
-pushCastMCo _env MRefl    cont = return cont
-pushCastMCo env  (MCo co) cont = pushCast env co cont
-
-pushCast :: SimplEnv -> OutCoercion -> SimplCont -> SimplM SimplCont
-pushCast env co cont
-  = go co True cont
-  where
-
-    -- ToDo:   pushCast Refl (ApplylToVal arg1 (ApplyToVal arg2 ...))
-    --         will do lots of unnecessary work.
-    go :: OutCoercion -> Bool -> SimplCont -> SimplM SimplCont
-    go co1 _ (CastIt { sc_co = co2, sc_cont = cont })  -- See Note [Optimising reflexivity]
-      = go (mkTransCo co1 co2) False cont
-                  -- False: (mkTransCo co1 co2) is not fully optimised
-                  -- See Note [Avoid re-simplifying coercions]
-
-    go co co_is_opt (ApplyToTy { sc_arg_ty = arg_ty, sc_cont = tail })
-      | Just (tyL, arg_ty', m_co') <- pushCoTyArg co arg_ty
-      = {-#SCC "addCoerce-pushCoTyArg" #-}
-        do { tail' <- go_mco m_co' co_is_opt tail
-           ; return (ApplyToTy { sc_arg_ty  = arg_ty'
-                               , sc_cont    = tail'
-                               , sc_hole_ty = tyL }) }
-                                    -- NB!  As the cast goes past, the
-                                    -- type of the hole changes (#16312)
-
-    -- (f |> co) arg   ===>   (f (arg |> co1)) |> co2
-    -- where   co :: (s1->s2) ~ (t1->t2)
-    --         co1 :: t1 ~ s1
-    --         co2 :: s2 ~ t2
-    go co co_is_opt cont@(ApplyToVal { sc_arg = arg, sc_env = arg_se
-                                     , sc_cast = arg_mco, sc_cont = tail })
-      | not co_is_opt
-      = -- pushCoValArg duplicates the coercion, so optimise first
-        go (optOutCoercion (zapSubstEnv env) co co_is_opt) True cont
-
-      | Just (tyL, m_co1, m_co2) <- pushCoValArg co
-      = {-#SCC "addCoerce-pushCoValArg" #-}
-        do { tail' <- go_mco m_co2 True tail
-             -- Dealing with m_co1 is the entire reason for the sc_cast field
-             -- of ApplyToVal; see Note [The sc_cast field of ApplyToVal]
-           ; return (ApplyToVal { sc_arg  = arg
-                                , sc_env  = arg_se
-                                , sc_cast = arg_mco `mkTransMCo` m_co1
-                                , sc_cont = tail'
-                                , sc_hole_ty = tyL }) }
-
-    go co co_is_opt cont
-      | isReflCo co = return cont  -- Having this at the end makes a huge
-                                   -- difference in T12227, for some reason
-                                   -- See Note [Optimising reflexivity]
-      | otherwise = return (CastIt { sc_co = co, sc_opt = co_is_opt, sc_cont = cont })
-
-        -- If the first parameter is MRefl, then simplifying revealed a
-        -- reflexive coercion. Omit.
-    go_mco :: MOutCoercion -> Bool -> SimplCont -> SimplM SimplCont
-    go_mco MRefl    _   cont = return cont
-    go_mco (MCo co) opt cont = go co opt cont
+********************************************************************* -}
 
 simplArg :: SimplEnvIS              -- ^ Used only for its InScopeSet
          -> Maybe ArgInfo           -- ^ Just <=> This arg `ai` occurs in an app
@@ -1984,15 +1829,12 @@ simplArg :: SimplEnvIS              -- ^ Used only for its InScopeSet
                                     --   how `f` uses `ai`, affecting the Stop
                                     --   continuation passed to 'simplExprC'
          -> OutType                 -- ^ Type of the function applied to this arg
-         -> StaticEnv -> CoreExpr   -- ^ Expression with its static envt
-         -> MOutCoercion            -- Wrap this around the result
+         -> SimplClo                -- ^ The argument
          -> SimplM OutExpr
-simplArg _ _ _ (Simplified {}) arg mco
-  = -- See Note [Avoid repeated simplification]
-    case mco of
-       MRefl  -> return arg       -- Vastly common case
-       MCo co -> return (mkCast arg co)
-simplArg env mb_arg_info fun_ty (UnSimplified arg_se) arg mco
+-- See Note [The argument of ApplyToVal] in GHC.Core.Opt.Simplify.Utils
+simplArg _ _ _ (DoneEx arg _) = return arg  -- See Note [Avoid repeated simplification]
+simplArg _ _ _ (DoneId v)     = return (Var v)
+simplArg env mb_arg_info fun_ty (ContEx arg_se arg mco)
   | sm_core_mode (seMode env) == RetainedCore
   , keep_retained_operand
   -- See Note [Keep checked source calls in retained arguments].
@@ -2068,13 +1910,12 @@ result's index to `karg` without evidence of its equality to the
 original expression. Only the selected branch can evaluate the argument.
 -}
 
-{-
-************************************************************************
+
+{- *********************************************************************
 *                                                                      *
-\subsection{Lambdas}
+                Lambdas
 *                                                                      *
-************************************************************************
--}
+********************************************************************* -}
 
 simplNonRecBody :: SimplEnv -> FromWhat
                 -> InExpr -> SimplCont
@@ -2112,8 +1953,8 @@ leaving a Lam around a join jump violates the join-point invariant.
 When beta-reduction cannot fire, simplify only the single retained binder
 instead of bundling inner ordinary lambdas with collectBinders.
 -}
-simpl_lam env bndr body cont@(ApplyToVal { sc_arg = arg, sc_env = arg_se
-                                         , sc_cast = arg_mco, sc_cont = next_cont
+simpl_lam env bndr body cont@(ApplyToVal { sc_arg = arg_clo
+                                         , sc_cont = next_cont
                                          , sc_hole_ty = fun_ty })
   | sm_core_mode (seMode env) == RetainedCore
   , isJust (retainedArgBinder fun_ty) || retainedAnnotationUse env bndr body
@@ -2127,26 +1968,28 @@ simpl_lam env bndr body cont@(ApplyToVal { sc_arg = arg, sc_env = arg_se
         rebuild env (Lam bndr' body') cont
   where
     retained_beta_arg
-      | not (isReflMCo arg_mco) = Nothing
       | Just arg' <- resolve_arg
       , range_ok arg'
       , safe_to_subst arg'
       = Just arg'
       | otherwise = Nothing
 
-    resolve_arg = case arg_se of
-      Simplified _ -> Just arg
-      UnSimplified se -> case arg of
-        Var v -> case substId se v of
-          DoneId v' -> Just (Var v')
-          DoneEx e' NotJoinPoint -> Just e'
-          DoneEx _ (JoinPoint {}) -> Nothing
-          ContEx se' e' mco
-            | isReflMCo mco -> Just (CoreSubst.substExpr (getFullSubst (getInScope env) se') e')
-            | otherwise     -> Nothing
-        _ | isJust (retainedArgIndex arg)
+    resolve_arg = case arg_clo of
+      DoneId v'                -> Just (Var v')
+      DoneEx e' NotJoinPoint   -> Just e'
+      DoneEx _ (JoinPoint {})  -> Nothing
+      ContEx se arg arg_mco
+        | not (isReflMCo arg_mco) -> Nothing
+        | Var v <- arg -> case substId se v of
+            DoneId v' -> Just (Var v')
+            DoneEx e' NotJoinPoint -> Just e'
+            DoneEx _ (JoinPoint {}) -> Nothing
+            ContEx se' e' mco
+              | isReflMCo mco -> Just (CoreSubst.substExpr (getFullSubst (getInScope env) se') e')
+              | otherwise     -> Nothing
+        | isJust (retainedArgIndex arg)
           -> Just (CoreSubst.substExpr (getFullSubst (getInScope env) se) arg)
-          | otherwise -> Nothing
+        | otherwise -> Nothing
 
     expected_ty = substTy env (varType bndr)
 
@@ -2239,13 +2082,9 @@ simpl_lam env bndr body cont@(ApplyToVal { sc_arg = arg, sc_env = arg_se
 
 -- Value beta-reduction
 -- This works for /coercion/ lambdas too
-simpl_lam env bndr body (ApplyToVal { sc_arg = arg, sc_env = arg_se
-                                    , sc_cast = arg_mco, sc_cont = cont
+simpl_lam env bndr body (ApplyToVal { sc_arg = arg, sc_cont = cont
                                     , sc_hole_ty = fun_ty})
-  | Just env' <- preInlineUnconditionally env NotTopLevel bndr arg_se arg arg_mco
-  , not (needsCaseBindingL arg_levity arg)
-              -- Ok to test arg::InExpr in needsCaseBinding because
-              -- exprOkForSpeculation is stable under simplification
+  | Just env' <- preInlineBetaUnconditionally env arg_levity bndr arg
   = simplTrace "SimplBindr:inline-uncond3"
          (ppr bndr <+> text ":=" <+> ppr arg) $
     do { tick (BetaReduction bndr)
@@ -2256,14 +2095,14 @@ simpl_lam env bndr body (ApplyToVal { sc_arg = arg, sc_env = arg_se
   = do { tick (BetaReduction bndr)
        ; let from_what = FromBeta arg_levity
 
-       ; case (arg_se, arg_mco) of
-           (UnSimplified arg_env, MRefl)
+       ; case arg of
+           ContEx arg_env arg_expr MRefl
              -- Optimisation: when there is no wrapping coercion use simplNonRecE
              -- so that the clever floating out of let-bindings can take place
              -- in this round of the Simplifier
-             -> simplNonRecE env False from_what bndr (arg, arg_env) body cont
+             -> simplNonRecE env False from_what bndr (arg_expr, arg_env) body cont
 
-           _ -> do { arg' <- simplArg env Nothing fun_ty arg_se arg arg_mco
+           _ -> do { arg' <- simplArg env Nothing fun_ty arg
                    ; completeBindX env from_what bndr arg' body cont }
        }
   where
@@ -2302,7 +2141,7 @@ simplLamBndr :: SimplEnv -> InBndr -> SimplM (SimplEnv, OutBndr)
 -- could have a stable unfolding;
 -- see Historical Note [Case binders and join points]
 -- But now it is much simpler! We now only remove unfoldings.
--- See Note [Never put `OtherCon` unfoldings on lambda binders]
+-- See (CBI1) in Note [Core binder IdInfo invariants]
 simplLamBndr env bndr = simplBinder env (zapIdUnfolding bndr)
 
 simplLamBndrs :: SimplEnv -> [InBndr] -> SimplM (SimplEnv, [OutBndr])
@@ -2395,8 +2234,8 @@ simplNonRecE :: HasDebugCallStack
 -- Otherwise it may or may not satisfy it.
 
 simplNonRecE env keep_index from_what bndr (rhs, rhs_se) body cont
-  | assert (isId bndr && not (isJoinId bndr) ) $
-    is_strict_bind
+  | assertPpr (isId bndr && not (isJoinId bndr)) (ppr bndr) True
+  , useStrictBind env from_what bndr rhs
   , not keep_index
   = -- Evaluate RHS strictly
     simplExprF (rhs_se `setInScopeFromE` env) rhs
@@ -2410,17 +2249,6 @@ simplNonRecE env keep_index from_what bndr (rhs, rhs_se) body cont
                                            (bndr,env) (bndr2,env2) (rhs,rhs_se)
        ; (floats2, expr') <- simplNonRecBody env3 from_what body cont
        ; return (floats1 `addFloats` floats2, expr') }
-
-  where
-    is_strict_bind = case from_what of
-       FromBeta Unlifted -> True
-       -- If we are coming from a beta-reduction (FromBeta) we must
-       -- establish the let-can-float invariant, so go via StrictBind
-       -- If not, the invariant holds already, and it's optional.
-
-       -- (FromBeta Lifted) or FromLet: look at the demand info
-       _ -> seCaseCase env && isStrUsedDmd (idDemandInfo bndr)
-
 
 ------------------
 simplRecE :: SimplEnv
@@ -2449,6 +2277,46 @@ simplRecE env pairs body cont
       , maybe True (\vars -> any ((`elemVarSet` vars) . fst) pairs) (seAnnotationVars env)
       = snd retainedAnnotationVars (Rec pairs) `unionVarSet` fst retainedAnnotationVars body
       | otherwise = emptyVarSet
+
+
+useStrictBind :: SimplEnv -> FromWhat -> InId -> InExpr -> Bool
+-- Can we use a StrictBind continuation for this let-binding?
+-- See (SB3) in Note [StrictBind]
+useStrictBind env from_what bndr rhs
+  -- If we are coming from a beta-reduction (FromBeta) we must
+  -- establish the let-can-float invariant, so we must go via StrictBind
+  -- If not, the invariant holds already, and it's optional.
+  | FromBeta Unlifted <- from_what
+  = True
+
+  -- Not if the demand is non-strict
+  | not (isStrUsedDmd dmd_info)
+  = False
+
+  -- Not if the RHS is ok-for-spec; no benefit. In particular if the RHS is a
+  -- value lambda, we return False: only thunks use StrictBind
+  | exprOkForSpeculation rhs
+  = False
+
+  -- Not if case-of-case is off
+  -- See (SB1) in Note [StrictBind]
+  | not (seCaseCase env)
+  = False
+
+  | FromBeta Lifted <- from_what
+  = True
+
+  -- Not for things with RULES or INLINE or NOINLINE
+  -- See (SB3) in Note [StrictBind]
+  | hasRulesOrInline info
+  = False
+
+  | otherwise
+  = True
+
+  where
+    info     = idInfo bndr
+    dmd_info = demandInfo info
 
 {- Note [Dark corner with representation polymorphism]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -2696,8 +2564,7 @@ simplInId env var cont
   = assertPpr (not (isCoVar var)) (ppr var) $
     case substId env var of
       ContEx se e mco
-        -> do { cont' <- pushCastMCo env mco cont
-              ; simplExprF (se `setInScopeFromE` env) e cont' }
+        -> simplExprF (se `setInScopeFromE` env) e (pushCastMCo env mco cont)
         -- Don't trimJoinCont; haven't already simplified e,
         -- so the cont is not embodied in e
 
@@ -2735,8 +2602,7 @@ simplOutExpr env expr cont
 
   | Cast e co <- expr  -- The inlined expression may be (x |> co)
                        -- and the cast may cancel with `cont`
-  = do { cont' <- pushCast env co cont
-       ; simplOutExpr env e cont' }
+  = simplOutExpr env e (pushCast env co cont)
 
   | (Var v, args) <- collectArgs expr
   , not (isDataConWorkId v)
@@ -2767,11 +2633,14 @@ simplOutId env fun cont
   | fun `hasKey` runRWKey
   , ApplyToTy  { sc_cont = cont1 } <- cont
   , ApplyToTy  { sc_cont = cont2, sc_arg_ty = hole_ty } <- cont1
-  , ApplyToVal { sc_cont = cont3, sc_arg = arg, sc_cast = arg_mco
-               , sc_env = arg_se, sc_hole_ty = fun_ty } <- cont2
+  , ApplyToVal { sc_cont = cont3, sc_arg = arg_clo, sc_hole_ty = fun_ty } <- cont2
   -- Do this even if (contIsStop cont), or if seCaseCase is off.
   -- See Note [No eta-expansion in runRW#]
-  = do { let (_saf,arg_env) = mkAltEnv env arg_se
+  = do { let (arg_env, arg, arg_mco)
+                = case arg_clo of
+                    ContEx se e mco -> (se `setInScopeFromE` env, e, mco)
+                    DoneEx e _      -> (env, e,     MRefl)
+                    DoneId v        -> (env, Var v, MRefl)
 
              overall_res_ty = contResultType cont3
              -- hole_ty is the type of the current runRW# application
@@ -2786,23 +2655,32 @@ simplOutId env fun cont
        --    * If we don't do this we get a beta-redex every time, so the
        --      simplifier keeps doing more iterations.
        --    * Even more important: see Note [No eta-expansion in runRW#]
+       --
+       -- But only if there is no pending cast on the argument (#27962);
+       -- if there is, the general case below deals with it properly
        ; arg' <- case arg of
-           Lam s body -> do { (env', s') <- simplBinder arg_env s
-                            ; body' <- simplExprC env' body inner_cont
-                            ; return (Lam s' body') }
-                            -- Important: do not try to eta-expand this lambda
-                            -- See Note [No eta-expansion in runRW#]
+           Lam s body
+             | MRefl <- arg_mco
+             -> do { (env', s') <- simplBinder arg_env s
+                   ; body' <- simplExprC env' body inner_cont
+                   ; return (Lam s' body') }
+                   -- Important: do not try to eta-expand this lambda
+                   -- See Note [No eta-expansion in runRW#]
 
            _ -> do { s' <- newId (fsLit "s") ManyTy realWorldStatePrimTy
                    ; let (ma,m,_,_) = splitFunTy fun_ty
                          env'  = arg_env `addNewInScopeIds` [s']
                          hole_ty = mkVisFunTy ma m realWorldStatePrimTy new_runrw_res_ty
-                   ; cont' <- pushCastMCo env' arg_mco $
-                              ApplyToVal { sc_arg = Var s', sc_cast = MRefl
-                                         , sc_env = Simplified OkDup
-                                         , sc_cont = inner_cont
-                                         , sc_hole_ty = hole_ty }
-                                -- cont' applies to s', then K
+                         cont' = pushCastMCo env' arg_mco $
+                                 ApplyToVal { sc_arg  = DoneId s'
+                                            , sc_dup  = dup
+                                            , sc_cont = inner_cont
+                                            , sc_hole_ty = hole_ty }
+                                 -- cont' applies to s', then K
+                         -- The argument (Var s') is small, but inner_cont may not be
+                         -- dupable; see (AV2) in Note [The argument of ApplyToVal]
+                         dup | contIsDupable inner_cont = OkDup
+                             | otherwise                = NoDup
                    ; body' <- simplExprC env' arg cont'
                    ; return (Lam s' body') }
 
@@ -2869,14 +2747,13 @@ rebuildCall env info (ApplyToTy { sc_arg_ty = arg_ty, sc_hole_ty = hole_ty, sc_c
 
 ---------- Simplify value arguments --------------------
 rebuildCall env fun_info
-            (ApplyToVal { sc_arg = arg, sc_env = arg_se, sc_cast = arg_mco
-                        , sc_hole_ty = fun_ty, sc_cont = cont })
-  | UnSimplified arg_env <- arg_se
+            (ApplyToVal { sc_arg = arg, sc_hole_ty = fun_ty, sc_cont = cont })
+  | ContEx arg_env arg_expr arg_mco <- arg
   , isStrictArgInfo fun_info  -- Strict arguments
   , not (sm_core_mode (seMode env) == RetainedCore && is_retained_arrow fun_ty)
   , seCaseCase env            -- But only when case-of-case is on.
                               -- See Note [Case-of-case and full laziness]
-  = simplExprF (arg_env `setInScopeFromE` env) arg $
+  = simplExprF (arg_env `setInScopeFromE` env) arg_expr $
     addCastMCo arg_mco $
     StrictArg { sc_fun = fun_info, sc_fun_ty = fun_ty
               , sc_dup = NoDup
@@ -2888,7 +2765,7 @@ rebuildCall env fun_info
   -- There is no benefit (unlike in a let-binding), and we'd
   -- have to be very careful about bogus strictness through
   -- floating a demanded let.
-  = do  { arg' <- simplArg env (Just fun_info) fun_ty arg_se arg arg_mco
+  = do  { arg' <- simplArg env (Just fun_info) fun_ty arg
         ; rebuildCall env (addValArgTo fun_info  arg' fun_ty) cont }
   where
     -- StrictArg moves evaluation contexts across a call argument. Keep a
@@ -3040,11 +2917,11 @@ Then
  * We simplify BIG before trying the rule; but the rule does not fire
    (forcing this simplification is why we have the RULE in this example)
  * We inline f = \x. g x, in `simpl_lam`
- * So if `simpl_lam` did preInlineUnconditionally we get (g BIG)
+ * So if `simpl_lam` did preInlineBetaUnconditionally we get (g BIG)
  * Now if g has a RULE we'll simplify BIG again, and this whole thing can
    iterate.
  * However, if `f` did not have a RULE, so that BIG has /not/ already been
-   simplified, we /want/ to do preInlineUnconditionally in simpl_lam.
+   simplified, we /want/ to do preInlineBetaUnconditionally in simpl_lam.
 
 So we go to some effort to avoid repeatedly simplifying the same thing.
 Suppose we are in the Plan (AFTER) case of rule application, for a rule
@@ -3053,8 +2930,9 @@ and a call
       f (e1,e2)
 Then:
 
-* The (sc_env :: StaticEnv) field of ApplyToVal records if the argument
-  has been evaluated.  See Note [StaticEnv] in GHC.Core.Opt.Simplify.Utils.
+* The (sc_arg :: SimplClo) field of ApplyToVal records if the argument
+  has been simplified: it is a DoneEx if so, and a ContEx if not.
+  See Note [The argument of ApplyToVal] in GHC.Core.Opt.Simplify.Utils.
 
 * The rule fires returning
      RuleMatch { rm_rhs = (\x y. ...x..), rm_args = [ e1, e2 ] }
@@ -3067,17 +2945,17 @@ Then:
   is the reason that `RuleMatch` separates the two.
 
 * `fireRuleAFTER` uses `pushOutArgs` to push [ e1, e2 ] back onto the
-  continuation with sc_env=Simplified NoDup.
+  continuation as (DoneEx e1) and (DoneEx e2).
 
 * Beta-reduction fires (in `simpl_lam`) for the \x.
 
 * Suppose `x` occurs many times.  Then we want to behave like `let x=e1 in ..`,
-  but we use `simplArg`, which in turn uses that `sc_env` flag to avoid
+  but we use `simplArg`, which in turn uses the DoneEx to avoid
   re-simplifying `e1`.
 
 * Suppose `x` occurs just once or not at all; then the call to
-  `preInlineUnconditionally` in `simpl_lam` will fire, and extend the
-  substitution with
+  `preInlineBetaUnconditionally` in `simpl_lam` will fire, and extend the
+  substitution with the very same SimplClo
       x :-> DoneEx e1
 
 * At the /occurrence/ of `x`, the function `simplInId` calls `simplOutExpr`
@@ -3284,8 +3162,7 @@ trySeqRules in_env scrut rhs cont
                  , ValArg { as_arg = no_cast_scrut
                           , as_dmd = seqDmd
                           , as_hole_ty = res3_ty } ]
-    rule_cont = ApplyToVal { sc_env = UnSimplified in_env, sc_arg = rhs
-                           , sc_cast = MRefl
+    rule_cont = ApplyToVal { sc_arg = ContEx in_env rhs MRefl, sc_dup = NoDup
                            , sc_cont = cont, sc_hole_ty = res4_ty }
 
     out_args = [Type rhs_rep, Type scrut_ty, Type rhs_ty, no_cast_scrut]
@@ -3561,7 +3438,7 @@ There have been various earlier versions of this patch:
     case_bndr_evald_next _               = False
 
   This patch was part of fixing #7542. See also
-  Note [Eta reduction soundness], criterion (E) in GHC.Core.Utils.)
+  Note [Eta reduction soundness], criterion (EtaE) in GHC.Core.Opt.Arity.)
 
 
 Further notes about case elimination
@@ -3943,6 +3820,7 @@ simplAlts (saf,env0) scrut case_bndr alts cont'
         ; let case_bndr2 = case_bndr1 `setIdUnfolding` evaldUnfolding
               env2       = modifyInScope env1 case_bndr2
               -- See Note [Case binder evaluated-ness]
+              -- and Note [Evaluated-ness on case binders] in GHC.Core
               fam_envs   = seFamEnvs env0
               alias_proof = sm_core_mode (seMode env0) == RetainedCore
                          && any isNativeIndexAliasAlt alts
@@ -4498,8 +4376,8 @@ knownCon env scrut dc dc_args case_bndr alt_bndrs rhs cont
         return ( emptyFloats env
                , extendIdSubst env case_bndr (DoneEx scrut NotJoinPoint))
 
-      | Just env' <- preInlineUnconditionally env NotTopLevel case_bndr
-                            (UnSimplified env) con_app MRefl
+      | Just env' <- preInlineLetUnconditionally env NotTopLevel case_bndr
+                                                 con_app env
       = return (emptyFloats env', env')
 
       | otherwise
@@ -4662,7 +4540,7 @@ mkDupableContWithDmds env dmds (TickIt t cont)
 mkDupableContWithDmds env _
      cont1@(StrictBind { sc_bndr = bndr, sc_body = body, sc_from = from_what
                        , sc_env = se, sc_cont = cont})
--- See Note [Duplicating StrictBind]
+-- See (SB2) in Note [StrictBind]
 -- K[ let x = <> in b ]  -->   join j x = K[ b ]
 --                             j <>
   = do { let sb_env = case se of
@@ -4671,7 +4549,10 @@ mkDupableContWithDmds env _
                             -- The contIsDupable caught the OkDup case, and
                             -- we never build a StrictBind with a NoDup in it.
 
-       ; (sb_env1, bndr')      <- simplBinder sb_env bndr
+       -- A lambda binder may have only occurrence and demand info;
+       -- see (SB3) in Note [StrictBind]
+       ; let lam_bndr = mkLamBndrFromLetBndr bndr
+       ; (sb_env1, bndr')      <- simplBinder sb_env lam_bndr
        ; (floats1, join_inner) <- simplNonRecBody sb_env1 from_what body cont
           -- No need to use mkDupableCont before simplNonRecBody; we
           -- use cont once here, and then share the result if necessary
@@ -4679,7 +4560,10 @@ mkDupableContWithDmds env _
        ; let join_body = wrapFloats floats1 join_inner
              res_ty    = contResultType cont
 
-       ; mkDupableStrictBind env bndr' join_body res_ty }
+       -- bndr' is about to become a lambda binder, so it must have suitable
+       -- IdInfo; simplNonRecE ensures this.  See Note [Core binder IdInfo invariants]
+       ; assertPpr (lamBndrInfoOK bndr') (ppr bndr' $$ ppr (idInfo bndr')) $
+         mkDupableStrictBind env bndr' join_body res_ty }
 
 mkDupableContWithDmds env _
     (StrictArg { sc_fun = fun, sc_cont = cont
@@ -4730,8 +4614,7 @@ mkDupableContWithDmds env dmds
                                     , sc_arg_ty = arg_ty, sc_hole_ty = hole_ty }) }
 
 mkDupableContWithDmds env dmds
-    (ApplyToVal { sc_arg = arg, sc_env = se, sc_cast = arg_mco
-                , sc_cont = cont, sc_hole_ty = hole_ty })
+    (ApplyToVal { sc_arg = arg, sc_cont = cont, sc_hole_ty = hole_ty })
   =     -- e.g.         [...hole...] (...arg...)
         --      ==>
         --              let a = ...arg...
@@ -4743,7 +4626,7 @@ mkDupableContWithDmds env dmds
                 expectNonEmpty dmds
         ; (floats1, cont') <- mkDupableContWithDmds env cont_dmds cont
         ; let env' = env `setInScopeFromF` floats1
-        ; arg' <- simplArg env' Nothing hole_ty se arg arg_mco
+        ; arg' <- simplArg env' Nothing hole_ty arg
         ; (let_floats2, arg'') <-
             if | sm_core_mode (seMode env) == RetainedCore
                , isJust (retainedArgBinder hole_ty)
@@ -4752,8 +4635,8 @@ mkDupableContWithDmds env dmds
                | otherwise -> makeTrivial env' NotTopLevel dmd (fsLit "karg") arg'
         ; let all_floats = floats1 `addLetFloats` let_floats2
         ; return ( all_floats
-                 , ApplyToVal { sc_arg = arg'', sc_env = Simplified OkDup
-                              , sc_cast = MRefl, sc_cont = cont', sc_hole_ty = hole_ty }) }
+                 , ApplyToVal { sc_arg = DoneEx arg'' NotJoinPoint, sc_dup = OkDup
+                              , sc_cont = cont', sc_hole_ty = hole_ty }) }
 
 mkDupableContWithDmds env _
     (Select { sc_bndr = case_bndr, sc_alts = alts, sc_env = se, sc_cont = cont })
@@ -4877,7 +4760,9 @@ mkDupableAlt _env case_bndr jfloats (Alt con alt_bndrs alt_rhs_in)
                          | otherwise = v
 
               -- No lambda binder has an unfolding, but (currently) case binders can,
-              -- so we must zap them here.
+              -- so we must zap them here.  But case binders never have a pragma,
+              -- stable unfolding or RULES, so there is no need to zap those.
+              -- See Note [Core binder IdInfo invariants] in GHC.Core
               join_rhs   = mkLams (map zapIdUnfolding final_bndrs) rhs_with_seqs
 
         ; join_bndr <- newJoinId filtered_binders rhs_ty'
@@ -4891,9 +4776,8 @@ mkDupableAlt _env case_bndr jfloats (Alt con alt_bndrs alt_rhs_in)
                  , alt') }
                 -- See Note [Duplicated env]
 
-{-
-Note [Do not add unfoldings to join points at birth]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+{- Note [Do not add unfoldings to join points at birth]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 Consider this (#15360)
 
    case (case (case (case ...))) of
@@ -4964,7 +4848,7 @@ The simplifier will find
     (Var v) with continuation
             Select (pn -> rn) (
             Select [I# a -> I# a] (
-            StrictBind body Stop
+            StrictBind body Stop))
 
 So we'll call mkDupableCont on
    Select [I# a -> I# a] (StrictBind body Stop)
@@ -5103,7 +4987,7 @@ hack and bit us in multiple small and not-so-small ways
 
 Consider this
    case (case .. ) of c {
-     I# c# -> ....c....
+     I# c# -> ....c.... }
 
 If we make a join point with c but not c# we get
   $j = \c -> ....c....
@@ -5193,7 +5077,7 @@ There are two ways to make it duplicable.
                   ; False -> jump $j r2 }
 
   Notice that Plan B is very like the way we handle strict bindings;
-  see Note [Duplicating StrictBind].  And Plan B is exactly what we'd
+  see Note [StrictBind].  And Plan B is exactly what we'd
   get if we turned use a case expression to evaluate the strict arg:
 
        case (case x of { True -> r1; False -> r2 }) of
@@ -5266,23 +5150,93 @@ Note [Inline small things to avoid creating a thunk] in
 Simplify.Utils. But if we do inline them, the entire process will
 repeat -- back to exponential behaviour.
 
-So we are careful to keep the demand-info on a2 and a3.  Then they'll
-be /strict/ let-bindings, which will be dealt with by StrictBind.
-That's why contIsDupableWithDmds is careful to propagage demand
-info to the auxiliary bindings it creates.  See the Demand argument
-to makeTrivial.
+So we are careful to keep the demand-info on a2 and a3.  Then they'll be
+/strict/ let-bindings, which will be dealt with by `StrictBind` (see
+Note [StrictBind]).  That's why `contIsDupableWithDmds` is careful to
+propagate demand info to the auxiliary bindings it creates.  See the
+`Demand` argument to `makeTrivial`.
 
-Note [Duplicating StrictBind]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-We make a StrictBind duplicable in a very similar way to
-that for case expressions.  After all,
-   let x* = e in b   is similar to    case e of x -> b
+Note [StrictBind]
+~~~~~~~~~~~~~~~~~
+We use StrictBind when we find
+   let x! = rhs in body
+where the `x` is definitely demanded in body.  When this happens we can
+float out case-expressions etc from inside `rhs`; e.g.
+   let { x! = case a of (p,q) -> rhs } in b
+-->
+   case a of (p,q) -> let x! = rhs in b
 
-So we potentially make a join-point for the body, thus:
-   let x = <> in b   ==>   join j x = b
-                           in j <>
+We simplify `rhs` with a StrictBind continuation that continues with
+`body`
 
-Just like StrictArg in fact -- and indeed they share code.
+(SB1) We only use StrictBind when case-of-case is on:
+   see Note [Case-of-case and full laziness]
+
+(SB2) We make a StrictBind /duplicable/ in a very similar way to
+   that for case expressions.  After all,
+      let x! = e in b   is similar to    case e of x -> b
+
+   So we potentially make a join-point for the body, thus:
+     let x = <> in b   ==>   join j x = b
+                             in j <>
+
+   Just like StrictArg in fact -- and indeed they share code.
+
+(SB3) When we duplicate a StrictBind (SB2), the binder `x` becomes a lambda
+   binder, and so must satisfy `lamBndrInfoOK`; see Note [Core binder IdInfo
+   invariants] in GHC.Core.  But a let-binder `x` usually has IdInfo that a
+   lambda binder may not have (an unfolding, arity, a demand signature...).
+
+   So when we duplicate StrictBind, in `mkDupableContWithDmds`, we use
+   `mkLamBndrFromLetBndr` to zap that info, keeping only the occurrence
+   info and the demand info.
+
+   However, if the let-binder has
+    * RULES
+    * a stable unfolding
+    * a non-default inlining activation
+   we'd permanently lose these things if we lambda-bind it.  For example:
+       let {-# NOINLINE x #-}
+           x! = case y of { ... }
+       in blah
+   If we make a join point j x = blah, we have nowhere convenient to put that
+   NOINLINE.  Ditto INLINE or RULES.  It's unusual. But it happens; one example
+   is the Applicative (ST s) instance in GHC.Internal.Control.Monad.St.Lazy.Imp
+         {-# NOINLINE res1 #-}
+         !res1 = unST fm s
+
+   So in these cases we simply don't use StrictBind -- see `useStrictBind`.  We
+   could imagine instead imposing these conditions only when we /duplicate/ the
+   StrictBind, rather than when we /create/ it, but that would require a bigger
+   refactor.  See (SB5) for why we don't worry if the binder has strictness or
+   CPR information.
+
+(SB4) Shortcoming: not using StrictBind has a cost.  If we have
+        {-# NOINLINE x #-}
+        x! = case y of (a,b) -> a
+   then isnce x is used strictly, we'd usually float that `case y` outwards -- but
+   we do so precisely by using StrictBind.  But since the NOINLINE stops us using
+   StrictBind we won't float out the case.
+
+   Fixing this would require `mkDupableCont` to return a non-duplicable tail of
+   the continuation (declining to duplicate a StrictBind with a NOINLINE, say).
+   But that's a lot of plumbing for a very narrow case. Who writes INLINE or NOINLINE
+   or RULES for a thunk?  So we just accept the shortcoming.
+
+(SB5) What if a thunk has a strictness signature, or CPR information? We
+   could make `useStrictBind` say False in these cases too, but that turns
+   out to be a net loss: keeping a thunk is worse than losing the strictness
+   information. Example, where f1,f2 are both strict:
+         let f* {- Str=<S> -} = case x of { True -> f1; False -> f2 }
+         in  body
+   Keeping it as-is would use CBV for calls of `f` in `body`.  But
+   allowing StrictBind would give us
+         join j f* = body
+         in case x of { True -> j f1; False -> j f2 }
+   which avoids the thunk. It's a trade-off.
+
+   For CPR info, see Note [Thunk splitting] in GHC.Core.Opt.WorkWrap,
+   especially (B) CPR-led thunk splitting.
 
 Note [Join point abstraction]  Historical note
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -5491,7 +5445,7 @@ eta-expand the stable unfolding to arity N too. Simple and consistent.
 
 Wrinkles
 
-* See Historical-note [Eta-expansion in stable unfoldings] in
+* See Note [Eta expansion in stable unfoldings and rules]
   GHC.Core.Opt.Simplify.Utils
 
 * Don't eta-expand a trivial expr, else each pass will eta-reduce it,

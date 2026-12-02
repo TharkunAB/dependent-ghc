@@ -208,11 +208,7 @@ get_link_deps check_artifacts opts pls maybe_normal_osuf mods = runExceptT $ do
             new_file = file_base <.> new_osuf
         requireFile new_file
         pure (DotO new_file ModuleObject)
-      (Just _, DotA fp) -> panic ("adjust_ul DotA " ++ show fp)
-      (Just _, DotDLL fp) -> panic ("adjust_ul DotDLL " ++ show fp)
       (_, DotO file _) | check_artifacts -> requireFile file >> pure part
-      (_, DotA file) | check_artifacts -> requireFile file >> pure part
-      (_, DotDLL file) | check_artifacts -> requireFile file >> pure part
       -- Inspecting DotGBC payloads here can force lazy code generation from
       -- the home table. Serialized bytecode carries its foreign object bytes.
       _ -> pure part

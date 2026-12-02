@@ -61,7 +61,7 @@ module GHC.Core.TyCo.Make (
     , mkAxInstCo
     , mkTransCo, mkTransMCo, mkTransMCoL, mkTransMCoR
     , mkProofIrrelCo
-    , coToMCo, kindCoToMKindCo
+    , coToMCo, kindCoToMKindCo, mCoToCo
     , mkCoherenceLeftCo, mkCoherenceRightCo, mkCoherenceRightMCo
     , toPhantomCo, mkPhantomCo
     , isReflCo, isReflMCo, isReflKindCo, isReflKindMCo, isReflCo_maybe
@@ -985,12 +985,13 @@ mkForAllCo v visL visR ma_co kind_co co
   | Just refl_co <- isReflForAllCo v visL visR ma_co kind_co co
   = refl_co
   | otherwise
-  = mk_forall_co v visL visR ma_co kind_co co
+  = mkForAllCoNonRefl v visL visR ma_co kind_co co
 
--- | Build a non-reflexive forall coercion and check its invariants.
-mk_forall_co :: TyCoVar -> ForAllTyFlag -> ForAllTyFlag
-             -> CoercionN -> KindMCoercion -> Coercion -> Coercion
-mk_forall_co tcv visL visR ma_co kind_co co
+-- | `mkForAllCoNonRefl` builds a non-reflexive 'ForAllCo' and checks its invariants.
+-- Callers should have done any isReflCo short-cutting.
+mkForAllCoNonRefl :: TyCoVar -> ForAllTyFlag -> ForAllTyFlag
+                  -> CoercionN -> KindMCoercion -> Coercion -> Coercion
+mkForAllCoNonRefl tcv visL visR ma_co kind_co co
   = assertGoodForAllCo tcv visL visR ma_co kind_co co $
     assertPpr (not (isReflCo co && isReflCo ma_co && isReflMCo kind_co
                     && visL `eqForAllVis` visR)) (ppr co) $
@@ -1370,6 +1371,10 @@ coToMCo :: Coercion -> MCoercion
 --    See #19815 for a bit of data and discussion on this point
 coToMCo co | isReflCo co = MRefl
            | otherwise   = MCo co
+
+mCoToCo :: Role -> Type -> MCoercion -> Coercion
+mCoToCo role ty MRefl    = mkReflCo role ty
+mCoToCo _    _  (MCo co) = co
 
 kindCoToMKindCo :: KindCoercion -> KindMCoercion
 -- Convert a KindCoercion to a KindMCoercion,

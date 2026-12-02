@@ -52,10 +52,8 @@ HsInt nocldstop = 0;
 #if defined(RTS_USER_SIGNALS)
 
 /* SUP: The type of handlers is a little bit, well, doubtful... */
-StgInt *signal_handlers = NULL; /* Dynamically grown array of signal handlers */
-static StgInt nHandlers = 0;    /* Size of handlers array */
-
-static uint32_t n_haskell_handlers = 0;
+static StgInt *signal_handlers = NULL; /* Dynamically grown array of signal handlers */
+static StgInt nHandlers = 0;           /* Size of handlers array */
 
 static sigset_t userSignals;
 static sigset_t savedSignals;
@@ -83,12 +81,16 @@ freeSignalHandlers(void) {
         stgFree(signal_handlers);
         signal_handlers = NULL;
         nHandlers = 0;
-        n_haskell_handlers = 0;
     }
 #if defined(THREADED_RTS)
     closeMutex(&sig_mutex);
 #endif
 }
+
+void finiUserSignals(void)
+{
+    /* nothing */
+};
 
 /* -----------------------------------------------------------------------------
  * Allocate/resize the table of signal handlers.
@@ -121,8 +123,12 @@ more_handlers(int sig)
 
 #define N_PENDING_HANDLERS 16
 
-siginfo_t pending_handler_buf[N_PENDING_HANDLERS];
-siginfo_t *next_pending_handler = pending_handler_buf;
+static siginfo_t pending_handler_buf[N_PENDING_HANDLERS];
+static siginfo_t *next_pending_handler = pending_handler_buf;
+
+static inline bool signals_pending(void) {
+    return (next_pending_handler != pending_handler_buf);
+}
 
 #endif /* THREADED_RTS */
 
@@ -203,22 +209,6 @@ unblockUserSignals(void)
     sigprocmask(SIG_SETMASK, &savedSignals, NULL);
 }
 
-bool
-anyUserHandlers(void)
-{
-    return n_haskell_handlers != 0;
-}
-
-#if !defined(THREADED_RTS)
-void
-awaitUserSignals(void)
-{
-    while (!signals_pending() && getSchedState() == SCHED_RUNNING) {
-        pause();
-    }
-}
-#endif
-
 /* -----------------------------------------------------------------------------
  * Install a Haskell signal handler.
  *
@@ -295,16 +285,10 @@ stg_sig_install(int sig, int spi, void *mask)
     case STG_SIG_RST:
     case STG_SIG_HAN:
         sigaddset(&userSignals, sig);
-        if (previous_spi != STG_SIG_HAN && previous_spi != STG_SIG_RST) {
-            n_haskell_handlers++;
-        }
         break;
 
     default:
         sigdelset(&userSignals, sig);
-        if (previous_spi == STG_SIG_HAN || previous_spi == STG_SIG_RST) {
-            n_haskell_handlers--;
-        }
         break;
     }
 
@@ -325,10 +309,12 @@ stg_sig_install(int sig, int spi, void *mask)
 
 #if !defined(THREADED_RTS)
 void
-startSignalHandlers(Capability *cap)
+startPendingSignalHandlers(Capability *cap)
 {
   siginfo_t *info;
   int sig;
+
+  if (!signals_pending()) return;
 
   blockUserSignals();
 
@@ -341,9 +327,12 @@ startSignalHandlers(Capability *cap)
         continue; // handler has been changed.
     }
 
-    info = stgMallocBytes(sizeof(siginfo_t), "startSignalHandlers");
+    info = stgMallocBytes(sizeof(siginfo_t), "startPendingSignalHandlers");
            // freed by runHandler
     memcpy(info, next_pending_handler, sizeof(siginfo_t));
+
+    debugTrace(DEBUG_iomanager,
+               "Handling pending signal, no %d", info->si_signo);
 
     StgTSO *t =
         createIOThread(cap,
