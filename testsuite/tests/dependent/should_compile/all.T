@@ -547,3 +547,5 @@ test('CorePrepCallIndexDefaultO2',
      multimod_compile, ['CorePrepCallIndexDefault', '-v0 -O2 -dcore-lint -dstg-lint'])
 
 test('TypeLambdaExpectedDependentKind', normal, compile, ['-dcore-lint -dstg-lint'])
+
+test('OpenRegisteredNumerals', normal, compile, [''])
