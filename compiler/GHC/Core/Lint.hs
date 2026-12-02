@@ -2120,45 +2120,6 @@ lintCoreAlt _ case_bndr scrut_ty _ alt_ty (Alt (LitAlt lit) args rhs)
     lit_ty = literalType lit
 
 lintCoreAlt scrut_index case_bndr scrut_ty _scrut_mult alt_ty alt@(Alt (DataAlt con) args rhs)
-  | isNativeIndexDataAlt con args
-  = addLoc (CaseAlt alt) $ do
-    { index <- case scrut_index of
-        Just index -> return index
-        Nothing -> failWithL (text "Unsupported scrutinee for native index evidence")
-    ; (fields, cv) <- case splitAt (dataConRepArity con) args of
-        (fields, [cv]) -> return (fields, cv)
-        _ -> failWithL (text "Native index alternative must bind its fields followed by one CoVar")
-    ; in_scope <- getInScope
-    ; let field_set = mkVarSet fields
-    ; lintL (all isNativeOpaqueValueId fields
-             && all (\v -> not (v `elemInScopeSet` in_scope)) fields
-             && sizeVarSet field_set == length fields)
-        (text "Native index fields must be fresh unrestricted local identifiers:" <+> ppr fields)
-    ; lintL (isCoVar cv && isLocalId cv && not (cv `elemInScopeSet` in_scope)
-             && not (cv `elemVarSet` field_set))
-        (text "Native index evidence requires a fresh local CoVar:" <+> ppr cv)
-    ; ty_args <- case nativeIndexDataConTyArgs scrut_ty con of
-        Just tys -> return tys
-        Nothing -> failWithL (text "Unsupported native index constructor domain:" <+> ppr scrut_ty)
-    ; let payload_ty = piResultTys (dataConRepType con) ty_args
-          multiplicities
-            | dataConHasPromotedRetained con = map scaledMult (dataConRepArgTys con)
-            | otherwise = map scaledMult (dataConInstArgTys con ty_args)
-    ; lintBinders CasePatBind fields $ do
-      { let indices = map TermVarTy fields
-      ; lintL (nativeIndexArgKinds con ty_args indices)
-          (text "Invalid field kinds in native index evidence:" <+> ppr fields)
-      ; let expected = mkNomEqPred index (mkPromotedDataConApp con (ty_args ++ indices))
-      ; ensureEqTys (varType cv) expected
-          (text "Invalid nominal index branch evidence:" <+> ppr cv <+> dcolon <+> ppr (varType cv))
-      ; lintBinder CasePatBind cv $ do
-        { rhs_ue <- lintAltExpr rhs alt_ty
-        ; rhs_ue' <- allowDeadOccs $ addLoc (CasePat alt) $
-                      lintAltBinders (deleteUE rhs_ue cv) case_bndr scrut_ty payload_ty
-                                     (zipEqual multiplicities fields)
-        ; return (deleteUE rhs_ue' case_bndr) } }
-    }
-    -- See Note [Native algebraic branch evidence].
   | isStrictRetainedRecordDataAlt con args
   = addLoc (CaseAlt alt) $ do
     { index <- case scrut_index of
@@ -2203,6 +2164,45 @@ lintCoreAlt scrut_index case_bndr scrut_ty _scrut_mult alt_ty alt@(Alt (DataAlt 
         ; return (deleteUE rhs_ue' case_bndr) } }
     }
     -- See Note [Unpacked ordinary fields in retained constructors] in GHC.Core.DataCon.
+  | isNativeIndexDataAlt con args
+  = addLoc (CaseAlt alt) $ do
+    { index <- case scrut_index of
+        Just index -> return index
+        Nothing -> failWithL (text "Unsupported scrutinee for native index evidence")
+    ; (fields, cv) <- case splitAt (dataConRepArity con) args of
+        (fields, [cv]) -> return (fields, cv)
+        _ -> failWithL (text "Native index alternative must bind its fields followed by one CoVar")
+    ; in_scope <- getInScope
+    ; let field_set = mkVarSet fields
+    ; lintL (all isNativeOpaqueValueId fields
+             && all (\v -> not (v `elemInScopeSet` in_scope)) fields
+             && sizeVarSet field_set == length fields)
+        (text "Native index fields must be fresh unrestricted local identifiers:" <+> ppr fields)
+    ; lintL (isCoVar cv && isLocalId cv && not (cv `elemInScopeSet` in_scope)
+             && not (cv `elemVarSet` field_set))
+        (text "Native index evidence requires a fresh local CoVar:" <+> ppr cv)
+    ; ty_args <- case nativeIndexDataConTyArgs scrut_ty con of
+        Just tys -> return tys
+        Nothing -> failWithL (text "Unsupported native index constructor domain:" <+> ppr scrut_ty)
+    ; let payload_ty = piResultTys (dataConRepType con) ty_args
+          multiplicities
+            | dataConHasPromotedRetained con = map scaledMult (dataConRepArgTys con)
+            | otherwise = map scaledMult (dataConInstArgTys con ty_args)
+    ; lintBinders CasePatBind fields $ do
+      { let indices = map TermVarTy fields
+      ; lintL (nativeIndexArgKinds con ty_args indices)
+          (text "Invalid field kinds in native index evidence:" <+> ppr fields)
+      ; let expected = mkNomEqPred index (mkPromotedDataConApp con (ty_args ++ indices))
+      ; ensureEqTys (varType cv) expected
+          (text "Invalid nominal index branch evidence:" <+> ppr cv <+> dcolon <+> ppr (varType cv))
+      ; lintBinder CasePatBind cv $ do
+        { rhs_ue <- lintAltExpr rhs alt_ty
+        ; rhs_ue' <- allowDeadOccs $ addLoc (CasePat alt) $
+                      lintAltBinders (deleteUE rhs_ue cv) case_bndr scrut_ty payload_ty
+                                     (zipEqual multiplicities fields)
+        ; return (deleteUE rhs_ue' case_bndr) } }
+    }
+    -- See Note [Native algebraic branch evidence].
   | isNewTyCon (dataConTyCon con)            -- (DALT1) in Note [DataAlt restrictions] in GHC.Core
   = zeroUE <$ addErrL (mkNewTyDataConAltMsg scrut_ty alt)
   | isUnaryClassTyCon (dataConTyCon con)     -- (DALT3) in Note [DataAlt restrictions] in GHC.Core

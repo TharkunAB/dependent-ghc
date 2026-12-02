@@ -72,6 +72,11 @@ data MultiRec
       , mcount :: {-# UNPACK #-} !Int
       , mpair  :: {-# UNPACK #-} !(Int, Bool)
       }
+  | MC
+      { mlen  :: Nat
+      , mvec  :: Vec mlen Char
+      , mlazy :: Int
+      }
 
 -- Dependent record combining a strict equality-bearing field (must stay boxed)
 -- with an unpacked ordinary Int field.
@@ -98,3 +103,9 @@ matchNested (MkRec n v c (p, _) () a) = natToInt n + vlen v + c + p + a
 -- Provider-side helper using the boxed equality field on EqRec.
 useEqRec :: EqRec a b -> a -> (String, b, Int)
 useEqRec (MkEqRec _ v Refl c) x = (vecToList v, x, c)
+
+-- Provider-side dependent match across lazy and unpacked constructors of MultiRec.
+zipMulti :: foreach (r :: MultiRec) -> Vec (mlen r) Char -> String
+zipMulti (MA _ v)     w = show (sameLenZip v w)
+zipMulti (MB _ v c _) w = show (sameLenZip v w) ++ ":" ++ show c
+zipMulti (MC _ v k)   w = show (sameLenZip v w) ++ ":" ++ show k

@@ -63,11 +63,13 @@ main = do
 
   let ma  = MA (S Z) ('m' :> VNil)
       mb  = MB (S (S Z)) ('p' :> 'q' :> VNil) 11 (2, False)
+      mc  = MC (S Z) ('r' :> VNil) 55
       ma1 = ma { mvec = mapVec toUpper ma.mvec }
       mb1 = mb { mvec = mapVec toUpper mb.mvec, mcount = 22 }
       mb2 = mb { mlen = S Z, mvec = 'k' :> VNil }
   print (vecToList ma1.mvec, vecToList mb1.mvec, mb1.mcount, fst mb1.mpair,
          vecToList mb2.mvec, mb2.mcount)
+  putStrLn (zipMulti ma ma.mvec ++ "|" ++ zipMulti mb mb.mvec ++ "|" ++ zipMulti mc mc.mvec)
 
   let er = MkEqRec (S Z) ('e' :> VNil) (Refl :: Int :~: Int) 33
       (s1, n1, k1) = useEqRec er (77 :: Int)

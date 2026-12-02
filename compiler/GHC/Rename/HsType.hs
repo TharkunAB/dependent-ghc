@@ -2721,7 +2721,7 @@ rnRetainedHsRecordFields :: LHsType GhcRn -> HsDocContext -> [FieldLabel] -> [LH
                          -> RnM (Maybe (LHsType GhcRn, [LHsConDeclRecField GhcRn], FreeNames))
 rnRetainedHsRecordFields result ctxt fls
     (L loc (HsConDeclRecField _ fields@[L _ (FieldOcc _ name)] first_field) : rest@(_ : _))
-  | all (plain_field . cdrf_spec . unLoc) rest
+  | all (payload_field . cdrf_spec . unLoc) rest
   , plain_field first_field
   , let witness = mkRdrUnqual (setOccNameSpace tvName (rdrNameOcc (unLoc name)))
   , any (uses_witness witness) rest
@@ -2751,7 +2751,12 @@ rnRetainedHsRecordFields result ctxt fls
                            , cdf_doc = doc }
                          witness_field = L loc (HsConDeclRecField noExtField witness_fields field)
                          display_payloads = substWitnessName local_witness selector_name payloads
-                         body = foldr (nlHsFunTy . cdf_type . cdrf_spec . unLoc) result payloads
+                         wrap_payload fld
+                           | cdf_bang fld == NoSrcStrict && cdf_unpack fld == NoSrcUnpack
+                           = cdf_type fld
+                           | otherwise
+                           = L (getLoc (cdf_type fld)) (XHsType (HsGadtFieldRn fld))
+                         body = foldr (nlHsFunTy . wrap_payload . cdrf_spec . unLoc) result payloads
                          sig = L loc (HsForEachTy (noEpTok, Left noEpUniTok) binders body)
                    ; pure (Just (sig, witness_field : display_payloads, fvs)) }
            else pure Nothing }
@@ -2774,6 +2779,9 @@ rnRetainedHsRecordFields result ctxt fls
     plain_field CDF{cdf_bang = NoSrcStrict, cdf_unpack = NoSrcUnpack,
                     cdf_multiplicity = HsModifiedFunArr _ [] (HsStandardArr _)} = True
     plain_field _ = False
+
+    payload_field CDF{cdf_multiplicity = HsModifiedFunArr _ [] (HsStandardArr _)} = True
+    payload_field _ = False
 
     uses_witness witness (L _ (HsConDeclRecField _ [_] field)) =
       any ((== witness) . unLoc) (extractHsTyRdrTyVars (cdf_type field))
