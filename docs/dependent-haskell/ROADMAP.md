@@ -2,8 +2,9 @@
 
 This page gives the status of this GHC fork against the
 [Dependent Haskell roadmap](https://ghc.serokell.io/dh) of Serokell. The
-roadmap has 56 cards. The status is for 2026-12-02 on the branch
-`dependent-haskell`.
+roadmap has 56 cards. This table records the fork's implementation status
+as of 2026-12-02. Upstream acceptance and release qualification have their
+own criteria.
 
 The fork uses these design sources, in this order:
 
@@ -37,8 +38,8 @@ the known limitations.
   regression suite in `testsuite/tests/dependent/roadmap`. An entry such as
   L3 is in [IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md).
 
-Summary: of the 31 cards that upstream does not mark completed, 18 are
-Implemented, 12 are Partial and 1 are Not implemented. The other 25 cards are
+Summary: of the 31 cards that upstream does not mark completed, 19 are
+Implemented, 12 are Partial and 0 are Not implemented. The other 25 cards are
 Upstream completed.
 
 ## Status
@@ -50,7 +51,7 @@ Upstream completed.
 | [Dependent products](https://ghc.serokell.io/dh#dependent-products) | Pending | Partial | `foreach` arguments, dependent matches (including multi-index GADT branches, `!`/`StrictData` retained constructors, and `UNPACK` on non-coercion ordinary fields of positional retained constructors and dependent records), `foreach` callbacks, and calls of functions without checked equations as retained arguments (`U:f`) work. An ordinary product payload can refer to an earlier retained field if its own fields are independent of that index and there is no post-field telescope. Retained `foreach` fields, payloads with index-dependent product fields, and equality-bearing fields stay boxed. TH `ForEachT` carries multiplicity and specificity for named, annotated function binders. | `NativeAbsurdForEachCoverage`, `NativeLinearForEachAndExtendedLet`, `NativeTHForEach`, `NativeIndexedFin`, `UnpackRetainedCon`, `UnpackRetainedRecord`, `UnpackEqRetained`, `RoadmapDependentProductsBroken`; L3, C1 |
 | [Dependent sums](https://ghc.serokell.io/dh#dependent-sums) | Pending | Implemented | `some` types, `Pair`, refinement on a match, dependent records, `let`-bound dot receivers, nested dot projections (`b.inner.letters`), multi-constructor dependent records, and `UNPACK` on non-coercion ordinary fields of positional retained constructors and dependent records work. Boundary: `let` receivers must be non-cyclic, custom `HasField` instances take precedence, and retained `foreach` fields, payloads with index-dependent product fields, and equality-bearing fields such as `!(a :~: b)` stay boxed (C4). | `NativeScopedSumMatch`, `NativeGadtRetainedSum`, `NativeParamDependentRecordUpdate`, `UnpackRetainedCon`, `UnpackRetainedRecord`, `UnpackEqRetained`, `RoadmapDependentSums`, `RoadmapDependentSumsBrokenLetDot`, `RoadmapDependentSumsBrokenNestedDot`, `RoadmapDependentSumsBrokenMultiCon`; C4 |
 | [Dependent Core language](https://ghc.serokell.io/dh#dependent-core-language) | Pending | Partial | Native dependent Core passes Core Lint, STG Lint and Cmm Lint at `-O2`, with homogeneous Core equality (`~#`, `~R#`, `~P#`). [CORE.md](CORE.md) writes out the typing rules, and the core fragment is mechanized in `dependent-haskell-core`; extensions beyond the mechanized kernel are checked by Core Lint. | `NativeDepFunUnfolding`, `NativeSimplifier`, `NativeHomogeneousGadtBinders`, `RoadmapDependentCoreLanguage` |
-| [Universal promotion](https://ghc.serokell.io/dh#universal-promotion) | Pending | Partial | Aggregate of the six promotion cards (function promotion is implemented; promote literals, promote unboxed types, promote classes, and data family promotion are partial; promote syntactic sugar is not implemented). | See the subtasks |
+| [Universal promotion](https://ghc.serokell.io/dh#universal-promotion) | Pending | Partial | Function promotion and syntactic sugar are implemented. Literals, unboxed types, classes, and data family promotion are partial. | See the subtasks |
 | [Promote literals](https://ghc.serokell.io/dh#promote-literals) | Pending | Partial | `Natural`, `Char`, `Symbol`, `Int`, `Word`, `Integer` (small `'IS` and large `'IP`/`'IN`), `Double`, and `Float` literals promote in types and retained arguments, as do string literals at kind `String`, polymorphic numerals under `Num a`, and numerals at a user type through certified guard or `if` `Num` instances. Open evaluation reads back a `Char` literal at kind `Char`. Checked equations also support a boxed pair of a copied argument and a `Char` literal in either order. A closed call can use an overloaded string at a known argument kind, for example `unpack "λ"` through `IsString Text`. Negative integer literals at a known user kind use the selected ground `Num.fromInteger` through closed evaluation. Boundary: standalone `Text` indices, unavailable conversions, and negative literals at abstract kinds stay open. | `NativeNegativeNumeral`, `NativeNegativeNumeralWrong`, `NativeIntLiterals`, `NativeAutoNumLiterals`, `NativeNumeralGhci`, `NativeStringLiteralKind`, `RoadmapPromoteLiteralsBrokenInteger`, `RoadmapPromoteLiteralsBrokenFractional`, `RoadmapPromoteLiteralsBrokenPoly`, `RoadmapPromoteLiteralsBrokenUserNumIf`, `DependentPromotedLiterals`, `DependentPromotedLiteralsRun`, `NativeOpenCharReadback`, `NativeClosedOverloadedString` |
 | [Promote Char](https://ghc.serokell.io/dh#promote-char) | Completed | Upstream completed |  | `T11342a` |
 | [Promote Natural](https://ghc.serokell.io/dh#promote-natural) | Completed | Upstream completed |  | `T10776` |
@@ -58,7 +59,7 @@ Upstream completed.
 | [Homogeneous equality](https://ghc.serokell.io/dh#homogeneous-equality) | Pending | Implemented | Core primitive equalities `~#`, `~R#`, and `~P#` each bind one shared kind (`forall k. k -> k -> CONSTRAINT ZeroBitRep`). Heterogeneous intermediate solver equalities retain both endpoints during typechecking. | `RoadmapHomogeneousEqualityBroken`, `HomEqUnliftedKindDeferred` |
 | [Promote classes](https://ghc.serokell.io/dh#promote-classes) | Pending | Partial | Certified ground, polymorphic, constrained, and multi-parameter instances reduce in types. Unary ground and scoped method calls can mix required and reordered specified class parameters. Eligible scoped dictionaries use a unique direct Given or superclass projection. Their result remains abstract. | `NativeMultiParamMethodOpenEq`, `NativeTableLocalInstance`, `NativePromotedClassHeader`, `NativeScopedRequiredHeader`, `RoadmapPromoteClasses`, `RoadmapPromoteClassesBrokenDictionary`, `RoadmapPromoteClassesFoldrNil`; L5 |
 | [Function promotion](https://ghc.serokell.io/dh#function-promotion) | Pending | Implemented | Structural functions (including mutual indexed SCCs and sub-pattern recursion), Prelude list functions, lambdas, imported instance methods, bare and imported 0-ary top-level constants (published at `-O0` via `ghc.type-eval-bodies.v1` when `-fwrite-source-equations` is active), functions returning dependent pairs, and closed calls over `Int`, `Word`, and `Integer` reduce in types. Boundary: withheld bodies stay opaque `TermVarTy`, uncertified helpers (`U:f`, L2) and unverified user rewrite rules (L4) stay opaque. | `NativeSourceTable`, `NativeStructuralCountdown`, `NativeMutualLargeElimData`, `DepPairInType`, `BareTopLevelConstant`, `BareTopLevelConstantImported`, `OpenTypeEvalO0`, `RoadmapFunctionPromotionBrokenConstant`, `RoadmapFunctionPromotionBrokenImportedConstant`, `TopLevelConstantTypeMismatch`; L2, L4, L6 |
-| [Promote syntactic sugar](https://ghc.serokell.io/dh#promote-syntactic-sugar) | Pending | Not implemented | Candidate tests cover direct conditionals, sections, lambda-case, finite ranges, and guarded comprehensions. The combined public example awaits native qualification. Nested generators can require `UndecidableInstances`. | `NativePromotedSugar`, `NativePromotedSugarOpen`, `NativePromotedSugarQuote`, `NativePromotedRanges`, `NativePromotedComprehensions`, `RoadmapPromoteSyntacticSugar` |
+| [Promote syntactic sugar](https://ghc.serokell.io/dh#promote-syntactic-sugar) | Pending | Implemented | Direct type-level `if`, left and right sections, `\case` and `\cases`, ranges with an end expression, and list comprehensions with generators and Boolean guards. | `RoadmapPromoteSyntacticSugar`, `NativePromotedSugar`, `NativePromotedSugarOpen`, `NativePromotedSugarQuote`, `NativePromotedRanges`, `NativePromotedComprehensions` |
 | [Data family promotion](https://ghc.serokell.io/dh#data-family-promotion) | Pending | Partial | Lifted instance constructors promote with fixed-representation fields, including `Int#` and `Word#`. A simple GADT-style instance can bind a retained field and expose it in a promoted pattern. Written contexts, and retained constructors with existential or late binders or refined results, remain restricted. | `NativeDataFamilyPromotion`, `NativeDataFamilyPrimitiveFields`, `NativeRetainedFamilyField`, `NativeDataFamilyNewtypeExistential`, `NativeDataFamilyTuplePromotion`, `DataFamilyDepMatch`, `RoadmapDataFamilyPromotion`, `RoadmapDataFamilyPromotionBroken` |
 | [Closed term evaluator](https://ghc.serokell.io/dh#closed-term-evaluator) | Pending | Implemented | The card example works. Closed calls over `Natural`, `Char`, `Bool`, `Int`, `Word`, `Integer` (`'IS`, `'IP`, `'IN`), `Double`, `Float`, `fromIntegral`, numeral-first `List Int` equalities, lists, boxed data, and certified guard or `if` `Num` instances evaluate. Boundary: arbitrary uncertified `Num` instances remain outside closed evaluation (L6). | `NativeClosedLength`, `NativeSameModuleClosedEvalRun`, `NativeClosedLists`, `RoadmapClosedTermEvaluator`, `RoadmapClosedTermEvaluatorBrokenWord`, `RoadmapClosedTermEvaluatorBrokenInteger`, `RoadmapClosedTermEvaluatorBrokenNumeralFirst`, `RoadmapClosedTermEvaluatorBrokenFromIntegral`, `DependentPromotedLiterals`; L6 |
 | [Open term evaluator](https://ghc.serokell.io/dh#open-term-evaluator) | Pending | Implemented | The card example `id a`, open list equations, mutual indexed SCCs, term-only imported callees, imported instance methods (`bimap`/`fmap`/`foldr`), bare and imported 0-ary constants (at `-O0` via `ghc.type-eval-bodies.v1` when `-fwrite-source-equations` is active), and sub-pattern recursion reduce. With rewrite rules on (`-O1`, `-O2`), GHC trusts boot-library rules and equationally verified user rules, and refuses an unverified user rule that can change a call (L4). Boundary: withheld bodies stay opaque `TermVarTy` indices (L6), and non-total or uncertified bindings stay opaque (T1). | `NativeOpenIdentity`, `NativeOpenMap`, `RoadmapOpenTermEvaluator`, `BareTopLevelConstant`, `BareTopLevelConstantImported`, `OpenTypeEvalO0`, `VerifiedUserRulesLocal`, `VerifiedUserRulesImported`; L4, T1 |
@@ -102,6 +103,28 @@ Upstream completed.
 | [Unify type and kind variables](https://ghc.serokell.io/dh#unify-type-and-kind-variables) | Completed | Upstream completed |  | `InferDependency`, `KindLevels` |
 | [Unify types and kinds](https://ghc.serokell.io/dh#unify-types-and-kinds) | Completed | Upstream completed |  | `Dep1`, `KindEqualities` |
 
+### Promoted syntax example
+
+```haskell
+{-# LANGUAGE DependentTypes, NoListTuplePuns #-}
+module RoadmapPromoteSyntacticSugar where
+
+import Data.Type.Equality ((:~:)(Refl))
+
+type Selected = [b | b <- [False .. True], b]
+
+onlyTrue :: Selected :~: [True]
+onlyTrue = Refl
+```
+
+Sections follow the existing restrictions on type lambdas and calls in
+types. Enable `LambdaCase` for `\case` and `\cases`. Each `\cases`
+alternative has the same positive number of patterns. Ranges use the
+available `Enum` operations. A comprehension guard can leave the result
+stuck, and nested generators can require `UndecidableInstances`.
+Release qualification also checks ordinary term syntax, Template Haskell,
+and exact printing.
+
 ## Open work
 
 These entries in [IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md) record
@@ -142,8 +165,8 @@ These gaps have no entry yet:
   numerals, representation-polymorphic kind inference, general primitive
   readback (promote literals, promote unboxed types). Runtime value binders
   require fixed representations.
-- Direct type-level syntactic sugar (`if`, operator sections, `\case`,
-  arithmetic sequences, list comprehensions; promote syntactic sugar).
+- Dependent binder annotations in applied type lambdas need separate
+  qualification (type-level lambdas, promote syntactic sugar).
 - Unified `HsExpr`/`HsType` internal AST (syntactic unification).
 - Interleaved visible `forall` binders after value arrows in pattern synonyms
   (visible forall in pattern synonyms) and Template Haskell `ForEachT`
