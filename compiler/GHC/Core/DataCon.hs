@@ -100,6 +100,7 @@ import GHC.Types.FieldLabel
 import GHC.Types.SourceText
 import GHC.Core.Class
 import GHC.Types.Name
+import GHC.Types.Name.Set ( elemNameSet, extendNameSet, unitNameSet )
 import GHC.Builtin.KnownKeys
 import {-# SOURCE #-} GHC.Builtin.WiredIn.Types (matchabilityTy, unmatchableDataConTy)
 import GHC.Core.Predicate
@@ -1577,7 +1578,7 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs name declared_infix p
     valid_src_bang (Just _, HsSrcBang _ unpack _) = not (isSrcUnpacked unpack)
     valid_src_bang _ = True
     valid_impl_bang (mb, Scaled _ ty, HsUnpack{})
-      = canUnpackRetainedField tele_bndrs fields mb ty
+      = canUnpackRetainedField rep_tycon tele_bndrs fields mb ty
     valid_impl_bang _ = True
 
     valid_fields _ [] [] = True
@@ -2601,13 +2602,36 @@ to worker field slots.
 -}
 
 -- | Can a field of a retained constructor be unpacked in the worker?
+-- Rejects retained fields, dependent records, fields mentioning earlier
+-- retained binders or telescope binders, and types whose unpacked worker
+-- representation introduces equality or coercion fields (such as @(:~:)@ or
+-- @Coercible@), because Core Lint expects ordinary unpacked fields of a
+-- retained constructor to bind non-CoVar Ids.
 -- See Note [Unpacked ordinary fields in retained constructors].
-canUnpackRetainedField :: [ConTeleBndr] -> [FieldLabel] -> Maybe Id -> Type -> Bool
-canUnpackRetainedField tele_bndrs fields mb ty
+canUnpackRetainedField :: TyCon -> [ConTeleBndr] -> [FieldLabel] -> Maybe Id -> Type -> Bool
+canUnpackRetainedField parent_tc tele_bndrs fields mb ty
   = isNothing mb
     && null fields
     && not (anyFreeVarsOfType isId ty)
     && disjointVarSet (tyCoVarsOfType ty) (mkVarSet (map ctb_var tele_bndrs))
+    && not (unpacks_to_covar (unitNameSet (tyConName parent_tc)) ty)
+  where
+    unpacks_to_covar seen t
+      | isEqPrimPred t = True
+      | Just (tc, args) <- splitTyConApp_maybe t
+      , let tc_name = tyConName tc
+      , not (tc_name `elemNameSet` seen)
+      , let seen' = extendNameSet seen tc_name
+      = if isNewTyCon tc
+          then args `lengthAtLeast` tyConArity tc
+               && unpacks_to_covar seen' (newTyConInstRhs tc args)
+          else case tyConDataCons_maybe tc of
+                 Just [con] ->
+                   not (null (dcEqSpec con))
+                   || any isEqPrimPred (dataConOtherTheta con)
+                   || any (unpacks_to_covar seen' . scaledThing) (dataConOrigArgTys con)
+                 _ -> False
+      | otherwise = False
 
 -- | Number of worker representation slots for each source field in
 -- 'dcOrigArgTys'.
