@@ -104,6 +104,14 @@ module GHC.Builtin.WiredIn.Prim(
         eqPhantPrimTyCon,       -- ty1 ~P# ty2  (at role Phantom)
         equalityTyCon,
 
+        -- * Observational equality and XTT interval primitives
+        intervalPrimTyCon,      intervalPrimTy, intervalPrimTyConName,
+        intervalZeroTyCon,      intervalZeroTy, intervalZeroTyConName,
+        intervalOneTyCon,       intervalOneTy,  intervalOneTyConName,
+        pathPrimTyCon,          mkPathPrimTy,   pathPrimTyConName,
+        obsEqPrimTyCon,         mkObsEqPrimTy,  obsEqPrimTyConName,
+        isIntervalTy,           isPathPrimTy,   isObsEqPrimTy,
+
         -- * SIMD
 #include "primop-vector-tys-exports.hs-incl"
   ) where
@@ -127,6 +135,7 @@ import {-# SOURCE #-} GHC.Builtin.WiredIn.Types
   , word32ElemRepDataConTy, word64ElemRepDataConTy, floatElemRepDataConTy
   , doubleElemRepDataConTy
   , multiplicityTy, matchabilityTy
+  , manyDataConTy, unmatchableDataConTy
   , constraintKind )
 
 import {-# SOURCE #-} GHC.Types.TyThing( mkATyCon )
@@ -253,6 +262,13 @@ unexposedPrimTyCons
     , eqReprPrimTyCon  -- (~R#)
     , eqPhantPrimTyCon -- (~P#)
 
+    -- Exploratory OTT / XTT primitives (behind -XObservationalTypes)
+    , intervalPrimTyCon
+    , intervalZeroTyCon
+    , intervalOneTyCon
+    , pathPrimTyCon
+    , obsEqPrimTyCon
+
     -- These arrows are un-exposed for now
     , ctArrowTyCon  -- (=>)
     , ccArrowTyCon  -- (==>)
@@ -315,6 +331,8 @@ charPrimTyConName, intPrimTyConName, int8PrimTyConName, int16PrimTyConName, int3
   stableNamePrimTyConName, compactPrimTyConName, bcoPrimTyConName,
   weakPrimTyConName, threadIdPrimTyConName,
   eqPrimTyConName, eqReprPrimTyConName, eqPhantPrimTyConName,
+  intervalPrimTyConName, intervalZeroTyConName, intervalOneTyConName,
+  pathPrimTyConName, obsEqPrimTyConName,
   stackSnapshotPrimTyConName, promptTagPrimTyConName :: Name
 charPrimTyConName             = mkPrimTc (fsLit "Char#") charPrimTyConKey charPrimTyCon
 intPrimTyConName              = mkPrimTc (fsLit "Int#") intPrimTyConKey  intPrimTyCon
@@ -335,6 +353,11 @@ proxyPrimTyConName            = mkPrimTc (fsLit "Proxy#") proxyPrimTyConKey prox
 eqPrimTyConName               = mkPrimTc (fsLit "~#") eqPrimTyConKey eqPrimTyCon
 eqReprPrimTyConName           = mkBuiltInPrimTc (fsLit "~R#") eqReprPrimTyConKey eqReprPrimTyCon
 eqPhantPrimTyConName          = mkBuiltInPrimTc (fsLit "~P#") eqPhantPrimTyConKey eqPhantPrimTyCon
+intervalPrimTyConName         = mkBuiltInPrimTc (fsLit "Interval#") intervalPrimTyConKey intervalPrimTyCon
+intervalZeroTyConName         = mkBuiltInPrimTc (fsLit "I0#") intervalZeroTyConKey intervalZeroTyCon
+intervalOneTyConName          = mkBuiltInPrimTc (fsLit "I1#") intervalOneTyConKey intervalOneTyCon
+pathPrimTyConName             = mkBuiltInPrimTc (fsLit "PathP#") pathPrimTyConKey pathPrimTyCon
+obsEqPrimTyConName            = mkBuiltInPrimTc (fsLit "ObsEq#") obsEqPrimTyConKey obsEqPrimTyCon
 realWorldTyConName            = mkPrimTc (fsLit "RealWorld") realWorldTyConKey realWorldTyCon
 arrayPrimTyConName            = mkPrimTc (fsLit "Array#") arrayPrimTyConKey arrayPrimTyCon
 byteArrayPrimTyConName        = mkPrimTc (fsLit "ByteArray#") byteArrayPrimTyConKey byteArrayPrimTyCon
@@ -1262,6 +1285,97 @@ equalityTyCon :: Role -> TyCon
 equalityTyCon Nominal          = eqPrimTyCon
 equalityTyCon Representational = eqReprPrimTyCon
 equalityTyCon Phantom          = eqPhantPrimTyCon
+
+{- *********************************************************************
+*                                                                      *
+        Observational equality and XTT interval primitives
+*                                                                      *
+********************************************************************* -}
+
+{- Note [Observational equality and XTT interval primitives]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+These unexposed primitive type constructors reserve the Core representation
+for the exploratory -XObservationalTypes spike (see
+docs/dependent-haskell/specs/ott-xtt-spike.md).
+
+- Interval# has kind TYPE ZeroBitRep so interval binders carry zero runtime
+  bits and have no lifted bottom inhabitant.
+- I0# and I1# are zero-arity primitive type constants of kind Interval#.
+- PathP# and ObsEq# return CONSTRAINT ZeroBitRep, matching eqPrimTyCon (~#)
+  so UIP-preserving proofs erase cleanly before STG.
+
+They remain unexposed in GHC.Prim and have no effect when -XObservationalTypes
+is disabled.
+-}
+
+-- | Unlifted zero-bit interval kind: @Interval# :: TYPE ZeroBitRep@.
+-- See Note [Observational equality and XTT interval primitives].
+intervalPrimTyCon :: TyCon
+intervalPrimTyCon = pcPrimTyCon0 intervalPrimTyConName zeroBitRepTy
+
+-- | The 'Type' representing @Interval#@.
+intervalPrimTy :: Type
+intervalPrimTy = mkTyConTy intervalPrimTyCon
+
+-- | Left endpoint of the interval: @I0# :: Interval#@.
+intervalZeroTyCon :: TyCon
+intervalZeroTyCon = mkPrimTyCon intervalZeroTyConName [] intervalPrimTy []
+
+-- | The 'Type' representing @I0#@.
+intervalZeroTy :: Type
+intervalZeroTy = mkTyConTy intervalZeroTyCon
+
+-- | Right endpoint of the interval: @I1# :: Interval#@.
+intervalOneTyCon :: TyCon
+intervalOneTyCon = mkPrimTyCon intervalOneTyConName [] intervalPrimTy []
+
+-- | The 'Type' representing @I1#@.
+intervalOneTy :: Type
+intervalOneTy = mkTyConTy intervalOneTyCon
+
+-- | Dependent heterogeneous path constraint over the zero-bit interval:
+-- @PathP# :: forall k. (Interval# %U -> k) -> k -> k -> CONSTRAINT ZeroBitRep@.
+-- See Note [Observational equality and XTT interval primitives].
+pathPrimTyCon :: TyCon
+pathPrimTyCon = mkPrimTyCon pathPrimTyConName binders res_kind roles
+  where
+    binders   = mkTemplateTyConBinders [liftedTypeKind] (\[k] -> [line_ty k, k, k])
+    line_ty k = FunTy FTF_T_T unmatchableDataConTy manyDataConTy intervalPrimTy k
+    res_kind  = TyConApp cONSTRAINTTyCon [zeroBitRepTy]
+    roles     = [Nominal, Nominal, Nominal, Nominal]
+
+-- | Build a @PathP#@ constraint application at kind @k@.
+mkPathPrimTy :: Kind -> Type -> Type -> Type -> Type
+mkPathPrimTy k line lhs rhs = TyConApp pathPrimTyCon [k, line, lhs, rhs]
+
+-- | Observational equality constraint in zero-bit representation:
+-- @ObsEq# :: forall k. k -> k -> CONSTRAINT ZeroBitRep@.
+-- See Note [Observational equality and XTT interval primitives].
+obsEqPrimTyCon :: TyCon
+obsEqPrimTyCon = mkPrimTyCon obsEqPrimTyConName binders res_kind roles
+  where
+    binders  = mkTemplateTyConBinders [liftedTypeKind] (\[k] -> [k, k])
+    res_kind = TyConApp cONSTRAINTTyCon [zeroBitRepTy]
+    roles    = [Nominal, Nominal, Nominal]
+
+-- | Build an @ObsEq#@ constraint application at kind @k@.
+mkObsEqPrimTy :: Kind -> Type -> Type -> Type
+mkObsEqPrimTy k lhs rhs = TyConApp obsEqPrimTyCon [k, lhs, rhs]
+
+-- | Return 'True' when the type is the unlifted interval kind @Interval#@.
+isIntervalTy :: Type -> Bool
+isIntervalTy (TyConApp tc []) = tc `hasKey` intervalPrimTyConKey
+isIntervalTy _                = False
+
+-- | Return 'True' when the type is a saturated @PathP#@ application.
+isPathPrimTy :: Type -> Bool
+isPathPrimTy (TyConApp tc [_, _, _, _]) = tc `hasKey` pathPrimTyConKey
+isPathPrimTy _                          = False
+
+-- | Return 'True' when the type is a saturated @ObsEq#@ application.
+isObsEqPrimTy :: Type -> Bool
+isObsEqPrimTy (TyConApp tc [_, _, _]) = tc `hasKey` obsEqPrimTyConKey
+isObsEqPrimTy _                       = False
 
 {- *********************************************************************
 *                                                                      *

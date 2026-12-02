@@ -708,6 +708,16 @@ exceptionContextTyConKey = mkPreludeTyConUnique 420
 charPrimLitTyConKey :: KnownKey
 charPrimLitTyConKey = mkPreludeTyConUnique 421
 
+-- Exploratory OTT / XTT zero-bit primitive TyCons (behind -XObservationalTypes).
+-- See Note [Observational equality and XTT interval primitives] in GHC.Builtin.WiredIn.Prim.
+intervalPrimTyConKey, intervalZeroTyConKey, intervalOneTyConKey,
+  pathPrimTyConKey, obsEqPrimTyConKey :: KnownKey
+intervalPrimTyConKey = mkPreludeTyConUnique 422
+intervalZeroTyConKey = mkPreludeTyConUnique 423
+intervalOneTyConKey  = mkPreludeTyConUnique 424
+pathPrimTyConKey     = mkPreludeTyConUnique 425
+obsEqPrimTyConKey    = mkPreludeTyConUnique 426
+
 unsafeUnpackJSStringUtf8ShShKey  = mkPreludeMiscIdUnique 805
 
 {-

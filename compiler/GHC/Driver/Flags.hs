@@ -209,6 +209,7 @@ extensionName = \case
   LangExt.LinearTypes -> "LinearTypes"
   LangExt.RequiredTypeArguments -> "RequiredTypeArguments"    -- Visible forall (VDQ) in types of terms
   LangExt.DependentTypes -> "DependentTypes"
+  LangExt.ObservationalTypes -> "ObservationalTypes"
   LangExt.StandaloneDeriving -> "StandaloneDeriving"
   LangExt.DeriveDataTypeable -> "DeriveDataTypeable"
   LangExt.AutoDeriveTypeable -> "AutoDeriveTypeable"       -- Automatic derivation of Typeable
@@ -381,6 +382,7 @@ impliedXFlags
     , (LangExt.LinearTypes, On LangExt.Modifiers)
     , (LangExt.DependentTypes, On LangExt.RequiredTypeArguments)
     , (LangExt.ClassMethodHeaders, On LangExt.RequiredTypeArguments)
+    , (LangExt.ObservationalTypes, On LangExt.DependentTypes)
   ]
 
 
