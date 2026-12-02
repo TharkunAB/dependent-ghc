@@ -3166,7 +3166,7 @@ fireRuleAFTER :: SimplEnv -> RuleMatch
 fireRuleAFTER env rule_match arg_specs cont
   | RM { rm_rule = rule, rm_rhs = rhs, rm_args = rhs_args
        , rm_floats = float_bs } <- rule_match
-  = do { let env' = env `addNewInScopeIds` floatsBinders float_bs
+  = do { let env' = zapSubstEnv env `addNewInScopeIds` floatsBinders float_bs
        ; (floats, e') <- simplExprF (setExprAnnotationVars env' rhs) rhs $
                          pushOutArgs (exprType rhs) rhs_args $
                          pushArgSpecs (drop (ruleArity rule) arg_specs) cont
