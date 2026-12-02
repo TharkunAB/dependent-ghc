@@ -434,3 +434,6 @@ test('UninterpDepFunImport',
      [extra_files(['UninterpDepFunProv.hs', 'UninterpDepFunMid.hs'])],
      multimod_compile, ['UninterpDepFunImport', '-v0 -O2 -dcore-lint'])
 test('PatSynVisForAll', normal, compile, ['-O2 -dcore-lint'])
+test('DependentUnliftedKinds',
+     [only_ways(['normal']), extra_files(['DependentUnliftedKindsProvider.hs'])],
+     multimod_compile, ['DependentUnliftedKinds', '-v0 -O2 -dcore-lint'])

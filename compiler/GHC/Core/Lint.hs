@@ -2350,8 +2350,10 @@ lintTyCoBndr tcv thing_inside
        ; lintType (varType tcv)
          -- See (FORALL1) and (FORALL2) in GHC.Core.Type
        ; if (isTyVar tcv)
-         then -- Check that in (forall (a:ki). blah) we have ki:Type
-              lintL (isLiftedTypeKind tcv_kind) $
+         then -- Check that in (forall (a:ki). blah) we have ki : TYPE r or Constraint.
+              -- Erased type binders can have unlifted kinds such as Int#.
+              -- See Note [Unlifted kinds under DependentTypes] in GHC.Tc.Gen.HsType.
+              lintL (isTYPEorCONSTRAINT tcv_kind) $
               hang (text "TyVar whose kind does not have kind Type:")
                  2 (ppr tcv <+> dcolon <+> ppr tcv_type <+> dcolon <+> ppr tcv_kind)
          else do { lintL (isCoVarType tcv_type) $
@@ -2622,6 +2624,15 @@ lintType ty@(TyConApp tc tys)
     -- applications should be represented with the FunTy constructor.
     -- See Note [Linting function types]
   = failWithL (hang (text "Saturated application of" <+> quotes (ppr tc)) 2 (ppr ty))
+
+  | tc == eqPrimTyCon || tc == eqReprPrimTyCon || tc == eqPhantPrimTyCon
+  , [k1, k2, t1, t2] <- tys
+  = do { checkTyCon tc
+       ; mapM_ lintType tys
+       ; checkValueType (typeKind k1) (text "first kind argument of" <+> ppr tc <+> text "in" <+> ppr ty)
+       ; checkValueType (typeKind k2) (text "second kind argument of" <+> ppr tc <+> text "in" <+> ppr ty)
+       ; ensureEqTys (typeKind t1) k1 (hang (text "Ill-kinded first argument of" <+> ppr tc) 2 (ppr ty))
+       ; ensureEqTys (typeKind t2) k2 (hang (text "Ill-kinded second argument of" <+> ppr tc) 2 (ppr ty)) }
 
   | otherwise  -- Data types, data families, primitive types
   = do { checkTyCon tc
@@ -3092,6 +3103,23 @@ lintCoercion co@(TyConAppCo r tc cos)
   | Just {} <- synTyConDefn_maybe tc
   , cos `lengthAtLeast` tyConArity tc
   = failWithL (text "Synonym in TyConAppCo:" <+> ppr co)
+
+  | tc == eqPrimTyCon || tc == eqReprPrimTyCon || tc == eqPhantPrimTyCon
+  , [co_k1, co_k2, co_t1, co_t2] <- cos
+  = do { checkTyCon tc
+       ; mapM_ lintCoercion cos
+       ; let Pair lk1 rk1 = coercionKind co_k1
+             Pair lk2 rk2 = coercionKind co_k2
+             Pair lt1 rt1 = coercionKind co_t1
+             Pair lt2 rt2 = coercionKind co_t2
+       ; mapM_ (\k -> checkValueType (typeKind k)
+                        (text "kind argument of" <+> ppr tc <+> text "in" <+> ppr co))
+               [lk1, rk1, lk2, rk2]
+       ; ensureEqTys (typeKind lt1) lk1 (hang (text "Ill-kinded LHS of" <+> ppr tc) 2 (ppr co))
+       ; ensureEqTys (typeKind rt1) rk1 (hang (text "Ill-kinded RHS of" <+> ppr tc) 2 (ppr co))
+       ; ensureEqTys (typeKind lt2) lk2 (hang (text "Ill-kinded LHS of" <+> ppr tc) 2 (ppr co))
+       ; ensureEqTys (typeKind rt2) rk2 (hang (text "Ill-kinded RHS of" <+> ppr tc) 2 (ppr co))
+       ; zipWithM_ (lintRole co) (tyConRoleListX r tc) (map coercionRole cos) }
 
   | otherwise
   = do { checkTyCon tc

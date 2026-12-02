@@ -73,7 +73,7 @@ test('RoadmapPromoteUnboxedTypes', [only_ways(['normal'])], compile, [''])
 # a promoted constructor with an Integer field and a numeral argument.
 test('RoadmapPromoteUnboxedTypesBrokenIntegerField', [only_ways(['normal'])], compile, [''])
 # a type family over the unlifted kind Int# (GHC #14180).
-test('RoadmapPromoteUnboxedTypesBrokenUnliftedKind', [expect_broken(14180), only_ways(['normal'])], compile, [''])
+test('RoadmapPromoteUnboxedTypesBrokenUnliftedKind', [only_ways(['normal'])], compile, [''])
 
 # --- homogeneous-equality: Homogeneous equality (upstream: pending; this fork: Not implemented)
 # the Core equality (~#) is homogeneous: one kind binder and two types (GHC #17368).

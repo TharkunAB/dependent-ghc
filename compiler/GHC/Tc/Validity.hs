@@ -3318,10 +3318,12 @@ checkTyFamEqnWithSelectors selectors fam_tc typats rhs
   = do { checkValidTypePats (const (pure ())) fam_tc typats
        ; case tyConFlavour fam_tc of
            ClosedTypeFamilyFlavour -> do
-             let raw_binders = filter (\tv -> isTyVar tv && isPrimFamilyPatBinderKind (varType tv))
-                                      (tyCoVarsOfTypesList typats)
-                 invalid = filter (not . isPrimFamilyPatBinder typats rhs) raw_binders
-             unless (null invalid) $ addErrTc (TcRnEscapingPrimFamilyBinder invalid)
+             edt <- xoptM LangExt.DependentTypes
+             unless edt $ do
+               let raw_binders = filter (\tv -> isTyVar tv && isPrimFamilyPatBinderKind (varType tv))
+                                        (tyCoVarsOfTypesList typats)
+                   invalid = filter (not . isPrimFamilyPatBinder typats rhs) raw_binders
+               unless (null invalid) $ addErrTc (TcRnEscapingPrimFamilyBinder invalid)
            _ -> return ()
 
          -- Check for oversaturated visible kind arguments in a type family
