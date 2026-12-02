@@ -182,3 +182,9 @@ ImportedHomeTables:
 	sed -i 's/^flipB True = False$$/flipB True = True/' make/HomeProvider.hs
 	cd make && ! '$(TEST_HC)' $(TEST_HC_OPTS) -v0 --make -no-link HomeClient.hs > err.log 2>&1
 	grep -q 'GHC-83865' make/err.log
+
+O0DepDropUnfoldings:
+	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O0 -fexpose-all-unfoldings -fno-omit-interface-pragmas -dcore-lint -c O0DepDropUnfoldings.hs
+	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface O0DepDropUnfoldings.hi > o0.iface
+	awk '/^  f ::/,/^  g ::/' o0.iface | grep -q 'Unfolding: Core:'
+	awk '/^  g ::/,/^Warnings:/' o0.iface | grep -q 'Unfolding: Core:'

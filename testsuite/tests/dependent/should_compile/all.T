@@ -533,3 +533,4 @@ test('NativePromotedListSugarCallback', [only_ways(['normal'])], compile,
 test('NativePromotedNestedComprehension', [only_ways(['normal'])], compile,
      ['-O0 -dcore-lint'])
 test('NativeMillerCapturedEta', normal, compile, ['-dcore-lint'])
+test('O0DepDropUnfoldings', [only_ways(['normal']), extra_files(['O0DepDropUnfoldings.hs'])], makefile_test, ['O0DepDropUnfoldings'])
