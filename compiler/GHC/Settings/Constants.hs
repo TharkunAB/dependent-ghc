@@ -7,7 +7,7 @@ import GHC.Settings.Config
 
 hiVersion :: Integer
 -- Increment the suffix whenever the binary interface format changes.
-hiVersion = read (cProjectVersionInt ++ cProjectPatchLevel ++ "82") :: Integer
+hiVersion = read (cProjectVersionInt ++ cProjectPatchLevel ++ "83") :: Integer
 
 -- All pretty arbitrary:
 
