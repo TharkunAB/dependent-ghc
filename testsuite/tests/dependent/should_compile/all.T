@@ -497,3 +497,5 @@ test('TidyDepFunMult',
      [only_ways(['normal']), extra_files(['TidyDepFunMultProv.hs'])],
      multimod_compile, ['TidyDepFunMult', '-v0 -O1 -dcore-lint'])
 test('RetainedHieScope', [only_ways(['normal'])], compile, ['-fno-code -fwrite-ide-info -fvalidate-ide-info'])
+test('BareConstantRetainedPoly', [only_ways(['normal'])], compile, ['-O0 -dcore-lint'])
+test('NestedDepFunRetainedCall', [only_ways(['normal'])], compile, ['-O1 -dcore-lint'])

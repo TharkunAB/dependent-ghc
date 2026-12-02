@@ -478,3 +478,23 @@ test('DataFamInstPromotedCoVarFail', [only_ways(['normal']), grep_errmsg(r'(GHC-
 test('TypeableConstraintKindFail', [only_ways(['normal']), grep_errmsg(r'(GHC-39999)', [1])], compile_fail, [''])
 test('NegZeroIfacePprFail', [only_ways(['normal']), grep_errmsg(r'(Expected: Proxy \(-0\.0\))', [1])], compile_fail, [''])
 test('LinearDepCaseDupFail', [grep_errmsg(r'(GHC-18872)', [1])], compile_fail, [''])
+test('HandWrittenEqNoFabricateFail',
+     [only_ways(['normal']), grep_errmsg(r'(GHC-[0-9]{5})', [1])],
+     compile_fail, ['-O0'])
+test('LocalInstWorkerRuleFail',
+     [only_ways(['normal']), grep_errmsg(r'(GHC-[0-9]{5})', [1])],
+     compile_fail, ['-O1'])
+test('LoopingUserRuleFail',
+     [only_ways(['normal']), grep_errmsg(r'(GHC-[0-9]{5})', [1])],
+     compile_fail, ['-O2'])
+test('MutualCycleRuleFail',
+     [only_ways(['normal']), grep_errmsg(r'(GHC-[0-9]{5})', [1])],
+     compile_fail, ['-O2'])
+test('WithheldBodyCallbackFail',
+     [only_ways(['normal']), extra_files(['WithheldBodyCallbackFailDef.hs']),
+      grep_errmsg(r'(GHC-[0-9]{5})', [1])],
+     multimod_compile_fail, ['WithheldBodyCallbackFail', '-v0 -O1'])
+test('ImportedAliasRuleFail',
+     [only_ways(['normal']), extra_files(['ImportedAliasRuleFailProv.hs']),
+      grep_errmsg(r'(GHC-[0-9]{5})', [1])],
+     multimod_compile_fail, ['ImportedAliasRuleFail', '-v0 -O1'])
