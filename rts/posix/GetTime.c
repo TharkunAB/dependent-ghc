@@ -143,9 +143,27 @@ Time getProcessCPUTime(void)
     }
 }
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(HAVE_CLOCK_GETTIME)
+GHC_STATIC_ASSERT(sizeof(clockid_t) == sizeof(int) &&
+                  sizeof(struct timespec) == 16 &&
+                  offsetof(struct timespec, tv_sec) == 0 &&
+                  offsetof(struct timespec, tv_nsec) == 8,
+                  "Rust timespec layout");
+RTS_PRIVATE int ghc_rust_monotonic_time_ns(clockid_t clock, StgWord64 *out);
+#endif
+
 StgWord64 getMonotonicNSec(void)
 {
-#if defined(HAVE_CLOCK_GETTIME)
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(HAVE_CLOCK_GETTIME)
+    StgWord64 nsec;
+    if (ghc_rust_monotonic_time_ns(CLOCK_ID, &nsec) != 0) {
+        sysErrorBelch("clock_gettime");
+        stg_exit(EXIT_FAILURE);
+    }
+    return nsec;
+#elif defined(HAVE_CLOCK_GETTIME)
     return getClockTime(CLOCK_ID);
 
 #elif defined(darwin_HOST_OS)

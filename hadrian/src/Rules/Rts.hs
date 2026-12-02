@@ -73,6 +73,7 @@ rtsRules = priority 3 $ do
                 , "rts/rust/mblock_extents.rs"
                 , "rts/rust/prim_float.rs"
                 , "rts/rust/pool.rs"
+                , "rts/rust/posix_time.rs"
                 , "rts/rust/stable_name.rs"
                 , "rts/rust/stable_ptr.rs"
                 , "rts/rust/static_ptr_table.rs"

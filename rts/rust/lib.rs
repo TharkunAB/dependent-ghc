@@ -23,6 +23,8 @@ mod hash_chain;
 mod hash_insert;
 mod hash_walk;
 mod pool;
+#[cfg(target_os = "linux")]
+mod posix_time;
 mod incall;
 mod liveness;
 mod mark_count;
