@@ -2917,20 +2917,39 @@ constructors of IfaceDecl with the additional point that they probably
 represent a small proportion of all declarations.
 -}
 
+{- Note [Omit duplicate closed-family branches in interfaces]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+IfaceClosedTyFamTyCon stores `(ax_name, branches)` only for pretty-printing
+live TyThings via `tyThingToIfaceDecl` (see Note [Pretty printing via Iface
+syntax] in GHC.Types.TyThing.Ppr). `GHC.IfaceToCore.tc_iface_decl` ignores the
+branch list and loads the axiom from `ax_name`.
+
+The authoritative `IfaceAxiom` declaration in `mi_decls` already serialises
+all branches. Writing the branch list again inside `IfaceFamTyConFlav` doubles
+the size of every closed type family in `.hi` files (and doubles ABI hashing
+work). We therefore strip the redundant branch list on serialisation.
+`GHC.Iface.Load.pprModIface` restores branches from the local `IfaceAxiom`
+declarations when printing an interface.
+-}
+
 instance Binary IfaceFamTyConFlav where
     put_ bh IfaceDataFamilyTyCon             = putByte bh 0
     put_ bh IfaceOpenTypeFamilyTyCon         = putByte bh 1
     put_ bh IfaceConstrainedTypeFamilyTyCon  = putByte bh 5
     put_ bh (IfaceClosedTypeFamilyTyCon ctf) =
       case ctf of
-        IfaceClosedTyFamTyCon mb      -> putByte bh 2 >> put_ bh mb
+        -- See Note [Omit duplicate closed-family branches in interfaces]
+        IfaceClosedTyFamTyCon mb      -> putByte bh 2 >> put_ bh (fmap strip_ax_brs mb)
         IfaceAbstractClosedTyFamTyCon -> putByte bh 3
         IfaceScopedClosedTyFamTyCon owner is_sum ax ->
-          putByte bh 4 >> put_ bh owner >> put_ bh is_sum >> put_ bh ax
+          putByte bh 4 >> put_ bh owner >> put_ bh is_sum >> put_ bh (strip_ax_brs ax)
         IfaceLambdaClosedTyFamTyCon ax ->
-          putByte bh 6 >> put_ bh ax
+          putByte bh 6 >> put_ bh (strip_ax_brs ax)
         IfaceBuiltInClosedTyFamTyCon  ->
           pprPanic "Cannot serialize IfaceBuiltInClosedTyFamTyCon (pretty-printing only)" Outputable.empty
+      where
+        strip_ax_brs :: (IfExtName, [IfaceAxBranch]) -> (IfExtName, [IfaceAxBranch])
+        strip_ax_brs (ax, _) = (ax, [])
 
     get bh = do { h <- getByte bh
                 ; case h of

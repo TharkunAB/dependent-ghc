@@ -1816,7 +1816,7 @@ pprModIface unit_state iface
         , pprDeps unit_state (mi_deps iface)
         , vcat (map pprIfaceAnnotation (mi_anns iface))
         , pprFixities (mi_fixities iface)
-        , vcat [ppr ver $$ nest 2 (ppr decl) | (ver,decl) <- mi_decls iface]
+        , vcat [ppr ver $$ nest 2 (ppr (hydrate_closed_fam decl)) | (ver,decl) <- mi_decls iface]
         , case mi_simplified_core iface of
             Nothing -> empty
             Just (IfaceSimplifiedCore eds mbs fs) ->
@@ -1838,6 +1838,23 @@ pprModIface unit_state iface
         , text "extensible fields:" $$ nest 2 (pprExtensibleFields (mi_ext_fields iface))
         ]
   where
+    -- See Note [Omit duplicate closed-family branches in interfaces]
+    -- in GHC.Iface.Syntax.
+    ax_branch_env = mkNameEnv
+      [ (ifName d, ifAxBranches d)
+      | (_, d@IfaceAxiom{}) <- mi_decls iface ]
+
+    fill_ax (ax, []) | Just brs <- lookupNameEnv ax_branch_env ax = (ax, brs)
+    fill_ax pair = pair
+
+    hydrate_closed_fam d@(IfaceFamily { ifFamFlav = IfaceClosedTypeFamilyTyCon ctf }) =
+      d { ifFamFlav = IfaceClosedTypeFamilyTyCon $ case ctf of
+            IfaceClosedTyFamTyCon mb -> IfaceClosedTyFamTyCon (fmap fill_ax mb)
+            IfaceScopedClosedTyFamTyCon owner is_sum ax ->
+              IfaceScopedClosedTyFamTyCon owner is_sum (fill_ax ax)
+            IfaceLambdaClosedTyFamTyCon ax -> IfaceLambdaClosedTyFamTyCon (fill_ax ax)
+            other -> other }
+    hydrate_closed_fam d = d
 
     pp_hsc_src HsBootFile = text "[boot]"
     pp_hsc_src HsigFile   = text "[hsig]"
