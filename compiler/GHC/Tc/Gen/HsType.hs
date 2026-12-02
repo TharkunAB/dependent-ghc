@@ -3387,7 +3387,7 @@ tc_hs_tuple_ty rn_ty mode HsUnboxedTuple tys exp_kind =
 
 -- | Elaborate @(# t1, ..., tn #)@ as a promoted unboxed tuple value when the
 -- expected kind is @(# k1, ..., kn #)@ or when all inferred elements are
--- promoted values of lifted kinds. Fall back to the unboxed tuple type form
+-- promoted values of type-like kinds. Fall back to the unboxed tuple type form
 -- otherwise. See Note [Unboxed Char# and unboxed tuple promotion].
 tc_promoted_or_unboxed_tuple
   :: HsType GhcRn -> TcTyMode -> [LHsType GhcRn] -> TcKind -> TcM TcType
@@ -3400,24 +3400,19 @@ tc_promoted_or_unboxed_tuple rn_ty mode tys exp_kind = do
       , arity == tup_arity
       -> do { checkTupSize arity
             ; let (rep_tys, elem_kinds) = splitAt tup_arity kind_args
-                  reps = replicate arity liftedRepTy
-            ; zipWithM_ (\hs_ty rep_ty ->
-                discardResult $
-                  unifyKind (Just (HsTypeRnThing (unLoc hs_ty))) rep_ty liftedRepTy)
-                tys rep_tys
             ; tau_tys <- zipWithM (tc_check_lhs_type mode) tys elem_kinds
             ; let prom_tc  = promotedTupleDataCon Unboxed arity
-                  prom_ty  = mkTyConApp prom_tc (reps ++ elem_kinds ++ tau_tys)
-                  act_kind = mkTyConApp tc (reps ++ elem_kinds)
+                  prom_ty  = mkTyConApp prom_tc (rep_tys ++ elem_kinds ++ tau_tys)
+                  act_kind = mkTyConApp tc (rep_tys ++ elem_kinds)
             ; checkExpectedKind mode rn_ty prom_ty act_kind exp_kind }
     _ | Just tv <- getTyVar_maybe exp_kind'
       , isMetaTyVar tv
       , arity > 0
       -> do { (tau_tys, tau_kinds) <- mapAndUnzipM (tc_infer_lhs_type mode) tys
             ; tau_kinds' <- liftZonkM (mapM zonkTcType tau_kinds)
-            ; if all is_promoted_lifted_elem_kind tau_kinds'
+            ; if all is_promoted_elem_kind tau_kinds'
                 then do { checkTupSize arity
-                        ; let reps     = replicate arity liftedRepTy
+                        ; let reps     = map (kindRep . typeKind) tau_kinds'
                               prom_tc  = promotedTupleDataCon Unboxed arity
                               tup_tc   = tupleTyCon Unboxed arity
                               prom_ty  = mkTyConApp prom_tc (reps ++ tau_kinds' ++ tau_tys)
@@ -3427,8 +3422,8 @@ tc_promoted_or_unboxed_tuple rn_ty mode tys exp_kind = do
     _ -> tc_tuple rn_ty mode UnboxedTuple tys exp_kind
   where
     arity = length tys
-    is_promoted_lifted_elem_kind k =
-      isNothing (kindRep_maybe k) && tcIsLiftedTypeKind (typeKind k)
+    is_promoted_elem_kind k =
+      isNothing (kindRep_maybe k) && isTypeLikeKind (typeKind k)
 
 {- Note [Unboxed Char# and unboxed tuple promotion]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -3968,17 +3963,16 @@ tc_fun_type_x check type_level_ma mode mult ty1 ty2 exp_kind = case mode_tyki mo
        ; checkExpKind mode (HsFunTy noExtField mult ty1 ty2)
                       (tcMkVisFunTy ma (fromMaybe manyDataConTy mult') ty1' ty2')
                       liftedTypeKind exp_kind }
-  KindLevel ->  -- no representation polymorphism in kinds. yet.
+  KindLevel ->
     do { edt <- xoptM LangExt.DependentTypes
-       ; ubx <- xoptM LangExt.UnboxedTuples
        ; (ty1', ty2') <-
-           if edt && ubx
-             then do { arg_k <- newOpenTypeKind
-                     ; res_k <- newOpenTypeKind
+           if edt
+             then do { (arg_k, arg_rv) <- newDefaultableOpenKind
+                     ; (res_k, res_rv) <- newDefaultableOpenKind
                      ; t1 <- check ty1 arg_k
                      ; t2 <- check ty2 res_k
-                     ; check_kind_fun_endpoint ty1 t1 arg_k
-                     ; check_kind_fun_endpoint ty2 t2 res_k
+                     ; defaultUnfilledRepVar arg_rv
+                     ; defaultUnfilledRepVar res_rv
                      ; pure (t1, t2) }
              else (,) <$> check ty1 liftedTypeKind
                       <*> check ty2 liftedTypeKind
@@ -3990,21 +3984,6 @@ tc_fun_type_x check type_level_ma mode mult ty1 ty2 exp_kind = case mode_tyki mo
        ; checkExpKind mode (HsFunTy noExtField mult ty1 ty2)
                       (tcMkVisFunTy ma (fromMaybe manyDataConTy mult') ty1' ty2')
                       liftedTypeKind exp_kind }
-  where
-    -- Admit (# a, b #) with lifted element kinds as a kind-arrow endpoint.
-    -- See Note [Unboxed Char# and unboxed tuple promotion].
-    check_kind_fun_endpoint hs_end end_ty end_kind = do
-      end_ty' <- liftZonkM (zonkTcType end_ty)
-      unless (is_lifted_ubx_tuple end_ty') $
-        discardResult $
-          unifyKind (Just (HsTypeRnThing (unLoc hs_end))) end_kind liftedTypeKind
-
-    is_lifted_ubx_tuple ty
-      | Just (tc, args) <- tcSplitTyConApp_maybe ty
-      , isUnboxedTupleTyCon tc
-      , let reps = take (tyConArity tc `div` 2) args
-      = all (`tcEqType` liftedRepTy) reps
-      | otherwise = False
 
 {- Note [Skolem escape and forall-types]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -4056,16 +4035,20 @@ tupKindSort_maybe k
 tc_tuple :: HsType GhcRn -> TcTyMode -> TupleSort -> [LHsType GhcRn] -> TcKind -> TcM TcType
 tc_tuple rn_ty mode tup_sort tys exp_kind
   = do { edt <- xoptM LangExt.DependentTypes
-       ; arg_kinds <- case tup_sort of
-           BoxedTuple      -> return (replicate arity liftedTypeKind)
+       ; (arg_kinds, default_rvs) <- case tup_sort of
+           BoxedTuple      -> return (replicate arity liftedTypeKind, [])
            UnboxedTuple
              | KindLevel <- mode_tyki mode, edt
-             -> return (replicate arity liftedTypeKind)
+             -> unzip <$> replicateM arity newDefaultableOpenKind
              | otherwise
-             -> replicateM arity newOpenTypeKind
-           ConstraintTuple -> return (replicate arity constraintKind)
+             -> (, []) <$> replicateM arity newOpenTypeKind
+           ConstraintTuple -> return (replicate arity constraintKind, [])
        ; tau_tys <- zipWithM (tc_check_lhs_type mode) tys arg_kinds
-       ; finish_tuple mode rn_ty tup_sort tau_tys arg_kinds exp_kind }
+       ; mapM_ defaultUnfilledRepVar default_rvs
+       ; arg_kinds' <- if null default_rvs
+                       then pure arg_kinds
+                       else liftZonkM (mapM zonkTcType arg_kinds)
+       ; finish_tuple mode rn_ty tup_sort tau_tys arg_kinds' exp_kind }
   where
     arity   = length tys
 
@@ -10450,11 +10433,17 @@ tcAnonWildCardOcc is_extra mode@(TcTyMode { mode_holes = Just (hole_lvl, hole_mo
                   ty exp_kind
     -- hole_lvl: see Note [Checking partial type signatures]
     --           esp the bullet on nested forall types
-  = do { kv_details <- newTauTvDetailsAtLevel hole_lvl
+  = do { edt <- xoptM LangExt.DependentTypes
+       ; exp_kind' <- if edt then liftZonkM (zonkTcType exp_kind) else pure exp_kind
+       ; let exp_sort = typeKind exp_kind'
+             kv_sort | edt && isTypeLikeKind exp_sort && not (isLiftedTypeKind exp_sort)
+                     = exp_sort
+                     | otherwise = liftedTypeKind
+       ; kv_details <- newTauTvDetailsAtLevel hole_lvl
        ; kv_name    <- newMetaTyVarName (fsLit "k")
        ; wc_details <- newTauTvDetailsAtLevel hole_lvl
        ; wc_name    <- newMetaTyVarName wc_nm
-       ; let kv      = mkTcTyVar kv_name liftedTypeKind kv_details
+       ; let kv      = mkTcTyVar kv_name kv_sort kv_details
              wc_kind = mkTyVarTy kv
              wc_tv   = mkTcTyVar wc_name wc_kind wc_details
 
@@ -12007,21 +11996,29 @@ bindImplicitTKBndrsX
 bindImplicitTKBndrsX skol_mode@(SM { sm_parent = check_parent, sm_kind = ctxt_kind })
                      tv_names thing_inside
   = do { lcl_env <- getLclTypeEnv
-       ; tkvs <- mapM (new_tv lcl_env) tv_names
+       ; edt <- xoptM LangExt.DependentTypes
+       ; (tkvs, rvs) <- mapAndUnzipM (new_tv edt lcl_env) tv_names
        ; traceTc "bindImplicitTKBndrsX" (ppr tv_names $$ ppr tkvs)
        ; res <- tcExtendNameTyVarEnv (tv_names `zip` tkvs)
                 thing_inside
+       ; mapM_ defaultUnfilledRepVar rvs
        ; return (tkvs, res) }
   where
-    new_tv lcl_env name
+    new_tv edt lcl_env name
       | check_parent
       , Just (ATyVar _ tv) <- lookupNameEnv lcl_env name
-      = return tv
+      = return (tv, Nothing)
       | otherwise
-      = do { kind <- case lookupNameEnv (sm_implicit_kinds skol_mode) name of
-                        Just known_kind -> return known_kind
-                        Nothing -> newExpectedKind ctxt_kind
-           ; newTyVarBndr skol_mode name kind }
+      = do { (kind, mb_rv) <- case lookupNameEnv (sm_implicit_kinds skol_mode) name of
+                                Just known_kind -> return (known_kind, Nothing)
+                                Nothing
+                                  | edt, AnyKind <- ctxt_kind -> do
+                                      (open_sort, mb_rv) <- newDefaultableOpenKind
+                                      k <- newFlexiTyVarTy open_sort
+                                      return (k, mb_rv)
+                                  | otherwise -> (, Nothing) <$> newExpectedKind ctxt_kind
+           ; tv <- newTyVarBndr skol_mode name kind
+           ; return (tv, mb_rv) }
 
 --------------------------------------
 --           SkolemMode
@@ -13202,13 +13199,53 @@ familyKindMetadata = Just (indices, Nothing)
       forM_ owner $ \(_, ref) -> updTcRef ref (vars ++)
       pure (mkTyVarTys vars)
 
+{- Note [Unlifted kinds under DependentTypes]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Under DependentTypes, an erased kind can be an unlifted type such as Int#,
+Word#, Char#, Double#, Float#, ByteArray#, Addr#, or an unboxed tuple with
+unlifted elements (GHC #14180). Kind signatures, kind arrows, and KindLevel
+unboxed tuples check against a fresh open sort TYPE r.
+
+When kind checking leaves that fresh RuntimeRep metavariable r unconstrained,
+default it to LiftedRep. This keeps ordinary polymorphic kind variables such as
+(a :: k) at kind Type instead of turning them into representation-polymorphic
+binders, while concrete unlifted kinds and explicit TYPE r binders keep their
+exact RuntimeRep.
+-}
+
+-- | Allocate an open sort @TYPE r@ and return its fresh 'RuntimeRep'
+-- metavariable so unconstrained kind sites can default to 'LiftedRep'.
+-- See Note [Unlifted kinds under DependentTypes].
+newDefaultableOpenKind :: TcM (TcKind, Maybe TcTyVar)
+newDefaultableOpenKind = do
+  k <- newOpenTypeKind
+  pure (k, kindRep_maybe k >>= getTyVar_maybe)
+
+-- | Default a freshly allocated 'RuntimeRep' metavariable to 'LiftedRep' when
+-- kind checking left it unconstrained.
+-- See Note [Unlifted kinds under DependentTypes].
+defaultUnfilledRepVar :: Maybe TcTyVar -> TcM ()
+defaultUnfilledRepVar Nothing = pure ()
+defaultUnfilledRepVar (Just rv) = do
+  rv_ty <- liftZonkM (zonkTcType (mkTyVarTy rv))
+  case getTyVar_maybe rv_ty of
+    Just rv' | rv' == rv, isMetaTyVar rv' ->
+      liftZonkM (writeMetaTyVar rv' liftedRepTy)
+    _ -> pure ()
+
 tc_lhs_kind_sig :: TcTyMode -> UserTypeCtxt -> LHsKind GhcRn -> TcM Kind
 tc_lhs_kind_sig mode ctxt hs_kind
 -- See  Note [Recipe for checking a signature] in GHC.Tc.Gen.HsType
 -- Result is zonked
-  = do { kind <- addErrCtxt (KindCtxt hs_kind) $
-                 solveEqualities "tcLHsKindSig" $
-                 tc_check_lhs_type mode hs_kind liftedTypeKind
+  = do { edt <- xoptM LangExt.DependentTypes
+       ; (kind, mb_rv) <- addErrCtxt (KindCtxt hs_kind) $
+                          solveEqualities "tcLHsKindSig" $
+                          if edt
+                            then do { (exp_sort, mb_rv) <- newDefaultableOpenKind
+                                    ; k <- tc_check_lhs_type mode hs_kind exp_sort
+                                    ; pure (k, mb_rv) }
+                            else (, Nothing) <$> tc_check_lhs_type mode hs_kind liftedTypeKind
+       ; defaultUnfilledRepVar mb_rv
        ; traceTc "tcLHsKindSig" (ppr hs_kind $$ ppr kind)
        -- No generalization:
        ; kindGeneralizeNone kind

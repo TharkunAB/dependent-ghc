@@ -415,3 +415,6 @@ test('PatSynVisForAllFailUnboundEx', [grep_errmsg(r'(GHC-[0-9]{5})', [1])], comp
 test('PatSynVisForAllFailInfix', [grep_errmsg(r'(GHC-[0-9]{5})', [1])], compile_fail, [''])
 test('PatSynVisForAllFailRecord', [grep_errmsg(r'(GHC-[0-9]{5})', [1])], compile_fail, [''])
 test('PatSynVisForAllFailMismatch', [grep_errmsg(r'(GHC-[0-9]{5})', [1])], compile_fail, [''])
+test('DependentUnliftedKindsMismatch',
+     [only_ways(['normal']), grep_errmsg(r'(GHC-[0-9]{5})', [1])],
+     compile_fail, [''])

@@ -31,7 +31,7 @@ import GHC.Iface.Env( newGlobalBinder )
 
 import GHC.Builtin.Modules( gHC_TYPES, gHC_PRIM )
 import GHC.Builtin.KnownOccs
-import GHC.Builtin.KnownKeys (trTyConTyConKey)
+import GHC.Builtin.KnownKeys (charPrimLitTyConKey, trTyConTyConKey)
 import GHC.Builtin.WiredIn.Prim ( primTyCons )
 import GHC.Builtin.WiredIn.Types
                   ( runtimeRepTyCon
@@ -641,6 +641,7 @@ mkTyConRepBinds stuff todo (TypeableTyCon {..})
 -- families and polytypes.
 tyConIsTypeable :: TyCon -> TcM Bool
 tyConIsTypeable tc
+  | tc `hasKey` charPrimLitTyConKey = return False
   | not (isJust (tyConRepName_maybe tc)) = return False
   | Just dc <- isPromotedDataCon_maybe tc
   , not (null (dataConRepArgBinders dc) || dataConHasPromotedRetainedCon dc)
@@ -900,6 +901,12 @@ mkKindRepRhs stuff@(Stuff {..}) in_scope = new_kind_rep_shortcut
       = return $ nlHsDataCon kindRepTypeLitSDataCon
                  `nlHsApp` nlHsDataCon typeLitCharDataCon
                  `nlHsApp` nlHsLit (mkHsCharPrimLit c)
+
+    new_kind_rep ki@(LitTy IntPrimTyLit{})
+      = pprPanic "mkKindRepRhs: unsupported primitive Int# literal" (ppr ki)
+
+    new_kind_rep ki@(LitTy WordPrimTyLit{})
+      = pprPanic "mkKindRepRhs: unsupported primitive Word# literal" (ppr ki)
 
     -- See Note [Typeable instances for casted types]
     new_kind_rep (CastTy ty co)
