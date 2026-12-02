@@ -1,14 +1,14 @@
 -- Provider module compiled without -fwrite-totality so its instance stays
 -- unchecked in importing modules.
 module TotalityInstancesFailUnchecked
-  ( UncheckedArg (..)
-  , UncheckedCls (..)
+  ( T (..)
+  , C (..)
   ) where
 
-data UncheckedArg = UncheckedArg
+data T = T
 
-class UncheckedCls a where
+class C a where
   uncheckedOp :: a -> a
 
-instance UncheckedCls UncheckedArg where
+instance C T where
   uncheckedOp x = x

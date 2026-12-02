@@ -4,7 +4,7 @@
 -- Non-total and unchecked class instances must still be rejected.
 module TotalityInstancesFail where
 
-import TotalityInstancesFailUnchecked (UncheckedArg, uncheckedOp)
+import TotalityInstancesFailUnchecked (T, C (..))
 
 data Nat = Z | S Nat
 data List a = Nil | Cons a (List a)
@@ -78,5 +78,5 @@ useCircDefault x y = meq x y
 usePolyPartial :: Nat -> Nat
 usePolyPartial x = polyPair x
 
-useUnchecked :: UncheckedArg -> UncheckedArg
+useUnchecked :: T -> T
 useUnchecked x = uncheckedOp x

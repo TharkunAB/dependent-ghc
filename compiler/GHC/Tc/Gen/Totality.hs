@@ -21,12 +21,19 @@ import GHC.Builtin.KnownKeys
   , unsafeCoercePrimIdKey, unsafeEqualityProofIdKey, withDictClassKey
   , cONSTRAINTTyConKey, tYPETyConKey )
 import GHC.Builtin.PrimOps (primOpOkForSpeculation)
-import GHC.Core (Alt (..), AltCon (..), Bind (..), CoreArg, CoreExpr, CoreProgram, Expr (..), bindersOfBinds, collectArgs, flattenBinds, isValArg, mkApps, mkLams)
+import GHC.Builtin.WiredIn.Types
+  ( consDataConName, listTyConName, nilDataConName, tupleDataCon, tupleTyCon )
+import GHC.Core
+  ( Alt (..), AltCon (..), Bind (..), CoreArg, CoreExpr, CoreProgram, Expr (..)
+  , bindersOfBinds, collectArgs, flattenBinds, isNativeIndexDataAlt, isValArg
+  , mkApps, mkLams, splitNativeIndexedDataAlt )
 import GHC.Core.Class (Class, classAllSelIds, classKey, classTyCon)
 import GHC.Core.Coercion (coercionLKind, coercionRKind)
 import GHC.Core.Coercion.Axiom (CoAxBranch, coAxBranchRHS, coAxiomBranches, fromBranches)
 import GHC.Core.ConLike (ConLike (..))
-import GHC.Core.DataCon (DataCon, dataConFullSig, dataConName, dataConRepArgTys, dataConTyCon, eqSpecPair, eqSpecPreds)
+import GHC.Core.DataCon
+  ( DataCon, dataConExTyCoVars, dataConFullSig, dataConHasLateEvidence, dataConName
+  , dataConRepArgTys, dataConRepArity, dataConTyCon, eqSpecPair, eqSpecPreds )
 import GHC.Core.FamInstEnv (FamInstEnvs, normaliseTypeWithFuel)
 import GHC.Core.FVs (exprFreeIds, exprFreeVars, exprSomeFreeVarsList, exprsFreeVars)
 import GHC.Core.Multiplicity (scaledThing)
@@ -137,9 +144,7 @@ import GHC.Types.Name.Set (NameSet, elemNameSet, emptyNameSet, extendNameSet, ex
 import GHC.Types.SrcLoc
   ( GenLocated (..)
   , SrcSpan (..)
-  , getLoc
   , isGeneratedSrcSpan
-  , isSubspanOf
   , leftmost_smallest
   , srcSpanStartCol
   , srcSpanStartLine
@@ -697,10 +702,11 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
             pmc_hsc_env    = hscUpdateFlags enablePmcFlags hsc_env
             pmc_dflags     = hsc_dflags pmc_hsc_env
             opts           = initSimpleOpts pmc_dflags
-            complete_names = completeMatchNames (tcg_complete_match_env tcg_env ++ eps_complete_matches eps)
+            complete_names     = completeMatchNames (tcg_complete_match_env tcg_env ++ eps_complete_matches eps)
+            has_local_complete = not (null (tcg_complete_match_env tcg_env))
         ev_pairs <- desugarEvBinds pmc_hsc_env tcg_env
         let base_top_set   = mkNameSet (map tbName tops ++ map (idName . fst) ev_pairs)
-            shared_ctx     = prepareSharedDesugar dflags pmc_dflags opts base_top_set tops complete_names <$> mb_shared
+            shared_ctx     = prepareSharedDesugar dflags pmc_dflags opts base_top_set has_local_complete complete_names <$> mb_shared
             get_core tb    = case shared_ctx >>= (\f -> f tb) of
               Just bc -> pure bc
               Nothing -> desugarBinding pmc_hsc_env tcg_env tb
@@ -1269,19 +1275,18 @@ prepareSharedDesugar
   -> DynFlags
   -> SimpleOpts
   -> NameSet
-  -> [TopBinding]
+  -> Bool
   -> NameSet
   -> SharedDesugar
   -> TopBinding
   -> Maybe BindingCore
-prepareSharedDesugar dflags pmc_dflags opts top_set tops complete_names sd =
+prepareSharedDesugar dflags pmc_dflags opts top_set has_local_complete complete_names sd =
   \tb -> case tbOuterBind tb of
     Nothing -> Nothing
     Just outer
       | not shared_usable
         || hasSkipPmcMatch outer
         || (rewrite_rules && hasListDesugarRewrite outer)
-        || any (spanInBinding tb) inc_spans
         || usesCompletePragma complete_names outer
       -> Nothing
       | otherwise -> case lookupNameEnv sd_pair_env (tbName tb) of
@@ -1298,24 +1303,21 @@ prepareSharedDesugar dflags pmc_dflags opts top_set tops complete_names sd =
     rewrite_rules = gopt Opt_EnableRewriteRules dflags
     all_ms        = bagToList (getMessages (sd_msgs sd))
     has_err       = any isIntrinsicErrorMessage all_ms
-    inc_spans     = [ errMsgSpan env
-                    | env <- all_ms
-                    , isJust (incompleteReason (errMsgDiagnostic env))
-                    ]
-    unattributed  = any (\sp -> not (any (`spanInBinding` sp) tops)) inc_spans
-    shared_usable = not has_err && not unattributed && not (gopt Opt_Hpc dflags)
+    has_inc       = any (isJust . incompleteReason . errMsgDiagnostic) all_ms
+    -- Disable shared desugar whenever any incomplete-pattern diagnostic exists
+    -- in the module (avoiding LINE-pragma span redirection) or whenever the
+    -- module defines a local COMPLETE pragma.
+    shared_usable =
+      not has_err
+      && not has_inc
+      && not has_local_complete
+      && not (gopt Opt_Hpc dflags)
     sd_pair_env   = mkNameEnv [ (idName b, (b, rhs)) | (b, rhs) <- sd_binds sd ]
     sd_extra_set  = mkNameSet
       [ idName b
       | (b, _) <- sd_binds sd
       , not (idName b `elemNameSet` top_set)
       ]
-
-    spanInBinding tb sp = case sp of
-      RealSrcSpan {} ->
-        maybe False (\outer -> sp `isSubspanOf` locA (getLoc outer)) (tbOuterBind tb)
-          || sp `isSubspanOf` tbSpan tb
-      _ -> False
 
 -- | Does the binding contain a generated match group marked @SkipPmc@ that
 -- must be rewritten by 'enableDepMatchPmc' during private totality desugaring?
@@ -1339,17 +1341,37 @@ completeMatchNames cms = mkNameSet $ concat
   | cm <- cms
   ]
 
--- | Does the binding match any pattern synonym or any constructor whose
--- constructor or TyCon appears in an in-scope @COMPLETE@ pragma?
+-- | Does the binding match any pattern synonym, constructor, list, tuple, sum,
+-- literal, view, or splice pattern that could interact with an in-scope
+-- @COMPLETE@ pragma?
 usesCompletePragma :: NameSet -> LHsBind GhcTc -> Bool
 usesCompletePragma complete_names = go
   where
     go :: Data a => a -> Bool
     go node
-      | Just (ConPat { pat_con = L _ con }) <- cast node :: Maybe (Pat GhcTc) =
-          conUsesComplete con || or (gmapQ go node)
+      | Just pat <- cast node :: Maybe (Pat GhcTc) =
+          patUsesComplete pat || or (gmapQ go node)
       | hasNoExpr node = False
       | otherwise = or (gmapQ go node)
+
+    patUsesComplete :: Pat GhcTc -> Bool
+    patUsesComplete pat = case pat of
+      ConPat { pat_con = L _ con } -> conUsesComplete con
+      ListPat {} ->
+        listTyConName `elemNameSet` complete_names
+          || nilDataConName `elemNameSet` complete_names
+          || consDataConName `elemNameSet` complete_names
+      TuplePat _ pats boxity ->
+        let arity = length pats
+        in tyConName (tupleTyCon boxity arity) `elemNameSet` complete_names
+             || dataConName (tupleDataCon boxity arity) `elemNameSet` complete_names
+      SumPat {}    -> True
+      NPat {}      -> True
+      NPlusKPat {} -> True
+      LitPat {}    -> True
+      ViewPat {}   -> True
+      SplicePat {} -> True
+      _            -> False
 
     conUsesComplete (PatSynCon {})   = True
     conUsesComplete (RealDataCon dc) =
@@ -1773,12 +1795,34 @@ allMatchesChecked dflags bind = not (hasExplicitPatError bind) && go bind
           groupChecked mg && and (gmapQ go node)
       | Just mg <- cast node :: Maybe (MatchGroup GhcTc (LHsCmd GhcTc)) =
           groupChecked mg && and (gmapQ go node)
+      | Just (BindStmt _ pat _) <- cast node :: Maybe (StmtLR GhcTc GhcTc (LHsExpr GhcTc)) =
+          isSimpleIrrefutablePat (unLoc pat) && and (gmapQ go node)
+      | Just (BindStmt _ pat _) <- cast node :: Maybe (StmtLR GhcTc GhcTc (LHsCmd GhcTc)) =
+          isSimpleIrrefutablePat (unLoc pat) && and (gmapQ go node)
+      | Just (ApplicativeArgOne _ pat _ _) <- cast node :: Maybe (ApplicativeArg GhcTc) =
+          isSimpleIrrefutablePat (unLoc pat) && and (gmapQ go node)
       | hasNoExpr node = True
       | otherwise = and (gmapQ go node)
 
     groupChecked :: MatchGroup GhcTc body -> Bool
     groupChecked (MG { mg_ext = MatchGroupTc { mg_origin = origin }, mg_alts = L _ alts }) =
       requiresPMC origin && all (exhaustive dflags . m_ctxt . unLoc) alts
+
+    -- Reject refutable patterns in do/ApplicativeDo bind statements so that
+    -- monadic pattern failure (patError) is never suppressed by we_checked.
+    isSimpleIrrefutablePat :: Pat GhcTc -> Bool
+    isSimpleIrrefutablePat pat = case pat of
+      WildPat {}                       -> True
+      VarPat {}                        -> True
+      LazyPat {}                       -> True
+      ParPat _ p                       -> isSimpleIrrefutablePat (unLoc p)
+      BangPat _ p                      -> isSimpleIrrefutablePat (unLoc p)
+      AsPat _ _ p                      -> isSimpleIrrefutablePat (unLoc p)
+      SigPat _ p _                     -> isSimpleIrrefutablePat (unLoc p)
+      XPat (CoPat _ p _)               -> isSimpleIrrefutablePat p
+      XPat (ExpansionPat _ p)          -> isSimpleIrrefutablePat p
+      XPat (NativeExistsPat _ _ _ _ p) -> isSimpleIrrefutablePat p
+      _                                -> False
 
 -- | Parts of a typechecked binding that contain no source expression. The
 -- generic walks stop there, because types and evidence are large.
@@ -2419,7 +2463,18 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
     walkAlt :: WalkEnv -> CoreExpr -> Id -> Alt Id -> WalkOut
     walkAlt env scrut b (Alt con fields rhs) = posOut `andOut` walkExpr env2 rhs
       where
-        val_fields = filter isId fields
+        -- Strip any trailing native-index alias CoVar from dependent DataAlts
+        -- so constructor pattern arity matches constructor application arity
+        -- in SCT and aligns with dataConRepArgTys.
+        ordinary_fields = case con of
+          DataAlt dc
+            | Just (ordinary, cv) <- splitNativeIndexedDataAlt dc fields
+            , isCoVar cv -> ordinary
+            | isNativeIndexDataAlt dc fields
+            , (ordinary, [cv]) <- splitAt (dataConRepArity dc) fields
+            , isCoVar cv -> ordinary
+          _ -> fields
+        val_fields = filter isId ordinary_fields
         posOut = case con of
           DataAlt dc | non_pos (dataConTyCon dc) -> bad (NonPositiveType (tyConName (dataConTyCon dc)))
           _ -> mempty
@@ -2428,12 +2483,12 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
         env2 = case con of
           DataAlt dc ->
             let mb_root  = hoValRoot env scrut
-                ho_fs    = hoRecFields (cc_fam_envs ctx) non_pos dc val_fields
+                ho_fs    = hoRecFields (cc_fam_envs ctx) non_pos dc ordinary_fields
                 ho_pairs = [ (f, fromMaybe f mb_root) | f <- ho_fs ]
                 fo_pairs = case mb_root of
                   Just root ->
                     [ (x, root)
-                    | x <- firstOrderRecFields (cc_fam_envs ctx) non_pos dc val_fields
+                    | x <- firstOrderRecFields (cc_fam_envs ctx) non_pos dc ordinary_fields
                     ]
                   Nothing -> []
                 env_ho = env1
@@ -2577,15 +2632,29 @@ Both restrictions are necessary for soundness:
     'we_ho_funs' and is never treated as a saturated subterm value.
 -}
 
+-- | Align ordinary constructor alternative binders with 'dataConRepArgTys',
+-- stripping leading existential type and coercion variables
+-- ('dataConExTyCoVars'). Return empty for constructors with late evidence
+-- ('dataConHasLateEvidence').
+repAltFields :: DataCon -> [Var] -> [(Id, Type)]
+repAltFields dc ordinary_fields
+  | dataConHasLateEvidence dc = []
+  | let rep_fields = drop (length (dataConExTyCoVars dc)) ordinary_fields
+        rep_tys    = map scaledThing (dataConRepArgTys dc)
+  , rep_fields `equalLength` rep_tys
+  , all isId rep_fields
+  = zip rep_fields rep_tys
+  | otherwise = []
+
 -- | Pattern-bound fields of @dc@ whose declared type is a strictly positive
 -- recursive higher-order field (for example @f@ in @Acc f@ or @Node f@).
 -- See Note [Higher-order structural subterms and Acc].
-hoRecFields :: FamInstEnvs -> (TyCon -> Bool) -> DataCon -> [Id] -> [Id]
-hoRecFields fam_envs non_pos dc val_fields
+hoRecFields :: FamInstEnvs -> (TyCon -> Bool) -> DataCon -> [Var] -> [Id]
+hoRecFields fam_envs non_pos dc ordinary_fields
   | non_pos tc = []
   | otherwise  =
       [ f
-      | (f, arg_ty) <- zip val_fields (map scaledThing (dataConRepArgTys dc))
+      | (f, arg_ty) <- repAltFields dc ordinary_fields
       , isHoRecField fam_envs non_pos tc arg_ty
       ]
   where
@@ -2595,12 +2664,12 @@ hoRecFields fam_envs non_pos dc val_fields
 -- occurrence of a datatype in the same strictly positive inductive SCC as
 -- @dc@ (with no function arrows).
 -- See Note [Higher-order structural subterms and Acc].
-firstOrderRecFields :: FamInstEnvs -> (TyCon -> Bool) -> DataCon -> [Id] -> [Id]
-firstOrderRecFields fam_envs non_pos dc val_fields
+firstOrderRecFields :: FamInstEnvs -> (TyCon -> Bool) -> DataCon -> [Var] -> [Id]
+firstOrderRecFields fam_envs non_pos dc ordinary_fields
   | non_pos tc = []
   | otherwise  =
       [ f
-      | (f, arg_ty) <- zip val_fields (map scaledThing (dataConRepArgTys dc))
+      | (f, arg_ty) <- repAltFields dc ordinary_fields
       , isFirstOrderRecField fam_envs non_pos tc arg_ty
       ]
   where
