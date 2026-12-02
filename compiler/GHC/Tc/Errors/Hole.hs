@@ -5,6 +5,8 @@
 module GHC.Tc.Errors.Hole
    ( findValidHoleFits
    , tcCheckHoleFit
+   , tcCheckExprHoleFit
+   , tcCheckPsExprHoleFit
    , withoutUnification
    , tcSubsumes
    , isFlexiTyVar
@@ -17,6 +19,7 @@ module GHC.Tc.Errors.Hole
    , HoleFitSortingAlg (..)
    , relevantCtEvidence
    , zonkSubs
+   , tidyHoleFits
 
    , sortHoleFitsByGraph
    , sortHoleFitsBySize
@@ -99,8 +102,10 @@ import GHC.Tc.Utils.Unify
   )
 
 import GHC.HsToCore.Docs ( extractDocs )
-import GHC.Hs ( Match(..), HsMatchContext(..), GRHSs(..), GRHS(..), Pat(InvisPat) )
+import GHC.Hs ( LHsExpr, GhcPs, GhcRn, Match(..), HsMatchContext(..), GRHSs(..), GRHS(..), Pat(InvisPat) )
 import GHC.Hs.Doc
+import GHC.Rename.Expr ( rnLExpr )
+import {-# SOURCE #-} GHC.Tc.Gen.Expr ( tcCheckPolyExpr )
 import Data.List.NonEmpty ( NonEmpty(..) )
 import GHC.Unit.Module.ModIface ( mi_docs )
 import GHC.Iface.Load  ( loadInterfaceForName )
@@ -566,7 +571,8 @@ addHoleFitDocs fits =
             ; Just docs -> do
                 { let doc = lookupUniqMap (docs_decls docs) name
                 ; return $ (mods_without_docs, TcHoleFit (fit {hfDoc = map (tcHsDocString . hsDocString) <$> doc})) }}}
-   upd _ mods_without_docs fit@(RawHoleFit {}) = pure (mods_without_docs, fit)
+   upd _ mods_without_docs fit@(ExprHoleFit {}) = pure (mods_without_docs, fit)
+   upd _ mods_without_docs fit@(RawHoleFit {})  = pure (mods_without_docs, fit)
    nameOrigin name = case nameModule_maybe name of
      Just m  -> Right m
      Nothing ->
@@ -774,14 +780,16 @@ findValidHoleFits tidy_env implics simples h@(Hole { hole_sort = ExprHole _
                   (exact, not_exact) = partition hasExactApp tidy_sorted_rsubs
                   fits :: [HoleFit] = map TcHoleFit (not_exact ++ exact)
             ; plugin_handled_rsubs <- foldM (\fs plug -> plug fs) fits fitPlugins
+            ; (tidy_env, tidied_rsubs) <- liftZonkM $ tidyHoleFits tidy_env plugin_handled_rsubs
             ; let (pRDisc, exact_last_rfits) =
-                    possiblyDiscard maxRSubs $ plugin_handled_rsubs
+                    possiblyDiscard maxRSubs $ tidied_rsubs
                   rDiscards = pRDisc || any fst refDs
             ; rsubs_with_docs <- addHoleFitDocs exact_last_rfits
             ; return (tidy_env, Fits rsubs_with_docs rDiscards) }
        else return (tidy_env, Fits [] False)
      ; plugin_handled_subs <- foldM (\fs plug -> plug fs) (map TcHoleFit tidy_sorted_subs) fitPlugins
-     ; let (pVDisc, limited_subs) = possiblyDiscard maxVSubs plugin_handled_subs
+     ; (tidy_env, tidied_subs) <- liftZonkM $ tidyHoleFits tidy_env plugin_handled_subs
+     ; let (pVDisc, limited_subs) = possiblyDiscard maxVSubs tidied_subs
            vDiscards = pVDisc || searchDiscards
      ; subs_with_docs <- addHoleFitDocs limited_subs
      ; let subs = Fits subs_with_docs vDiscards
@@ -886,6 +894,22 @@ zonkSubs = zonkSubs' []
                 ; (env, wrp') <- zonkTidyTcTypes env wrp
                 ; let zFit = hf {hfType = ty', hfMatches = m', hfWrap = wrp'}
                 ; return (env, zFit ) }
+
+-- | Tidy types in plugin-produced 'ExprHoleFit's against the hole's 'TidyEnv'
+-- so their type variable names align with the surrounding typed-hole report.
+tidyHoleFits :: TidyEnv -> [HoleFit] -> ZonkM (TidyEnv, [HoleFit])
+tidyHoleFits = go []
+  where
+    go acc env [] = pure (env, reverse acc)
+    go acc env (ExprHoleFit ef@(MkExprHoleFit { ehfType = ty, ehfMatches = ms }) : rest) = do
+      (env1, ty') <- zonkTidyTcType env ty
+      (env2, ms') <- mapAccumLM tidy_match env1 ms
+      go (ExprHoleFit ef { ehfType = ty', ehfMatches = ms' } : acc) env2 rest
+    go acc env (hf : rest) = go (hf : acc) env rest
+
+    tidy_match env (occ, mty) = do
+      (env', mty') <- zonkTidyTcType env mty
+      pure (env', (occ, mty'))
 
 -- | Sort by size uses as a measure for relevance the sizes of the different
 -- types needed to instantiate the fit to the type of the hole.
@@ -1260,6 +1284,169 @@ tcCheckHoleFit ds_flag (TypedHole {..}) hole_ty cand_ty = discardErrs $
     setWCAndBinds binds imp wc
       = mkImplicWC $ unitBag $
           imp { ic_wanted = wc, ic_binds = binds, ic_status = IC_Unsolved }
+
+{- Note [Checking expression hole fits]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Plugins such as proof-search hole-fit plugins synthesize compound surface
+expressions (for example, case-expressions, lemma applications, or partial
+expressions containing sub-holes @_@) and check them against a 'TypedHole' via
+'tcCheckExprHoleFit' (on 'LHsExpr GhcRn') or 'tcCheckPsExprHoleFit' (on
+'LHsExpr GhcPs').
+
+Checking is strictly diagnostic:
+  1. Restore the hole's local scope with 'withHoleLclEnv' and set the ambient
+     'TcLevel' to the innermost enclosing implication level.
+  2. Snapshot and unconditionally restore 'tcg_internal_state',
+     'tcg_source_check', 'tcg_used_gres', and 'tcg_keep', discard all linear
+     'UsageEnv' contributions via 'tcCollectingUsage', discard all messages via
+     'tryTc', and restore all flexi metavariables via 'withoutUnification'.
+  3. Extract genuine expression sub-holes ('DE_Hole' with
+     'not . isOutOfScopeHole') from the captured 'WantedConstraints' (including
+     under nested implications) before solving, so partial expressions succeed
+     and report their sub-hole types in 'ehfMatches', while out-of-scope
+     identifiers and other 'DelayedError's remain unsolved and reject the fit.
+  4. Clone 'th_relevant_cts' ('cloneWantedCtEv', avoiding #15370 on
+     'HoleDest's), wrap the remaining wanteds in 'th_implics' with a fresh
+     'EvBindsVar', and solve with 'runTcSEarlyAbort' and 'simplifyTopWanteds'.
+  5. When every non-hole constraint is solved, zonk the hole type and every
+     sub-hole type before 'withoutUnification' resets flexi metavariables.
+     'findValidHoleFits' then tidies 'ExprHoleFit' types against the hole's
+     'TidyEnv' in 'tidyHoleFits'.
+-}
+
+-- | Extract typed expression sub-holes from captured 'WantedConstraints' while
+-- keeping out-of-scope holes and all other delayed errors so they remain
+-- unsolved.
+stripExprSubHoles :: WantedConstraints -> ([(OccName, TcType)], WantedConstraints)
+stripExprSubHoles wc@(WC { wc_errors = errs, wc_impl = impls }) =
+  let (here_holes, kept_errs) = foldr split_err ([], emptyBag) (bagToList errs)
+      (nested_holes, impls')  = foldr split_impl ([], emptyBag) (bagToList impls)
+  in (here_holes ++ nested_holes, wc { wc_errors = kept_errs, wc_impl = impls' })
+  where
+    split_err (DE_Hole h@(Hole { hole_sort = ExprHole _ })) (hs, es)
+      | not (isOutOfScopeHole h)
+      = ((hole_occ h, hole_ty h) : hs, es)
+    split_err err (hs, es) = (hs, consBag err es)
+
+    split_impl imp (hs, is) =
+      let (imp_hs, wanted') = stripExprSubHoles (ic_wanted imp)
+      in (imp_hs ++ hs, consBag (imp { ic_wanted = wanted' }) is)
+
+-- | Check a renamed compound expression against a 'TypedHole' under its local
+-- scope, enclosing implications, and relevant constraints. Strictly diagnostic:
+-- all unifications, usages, messages, and mutable 'TcGblEnv' tracking refs are
+-- rolled back.
+-- See Note [Checking expression hole fits].
+tcCheckExprHoleFit :: TypedHole
+                   -> LHsExpr GhcRn
+                   -> TcM (Maybe ExprHoleFit)
+tcCheckExprHoleFit (TypedHole { th_hole = Just (Hole { hole_sort = ExprHole _
+                                                     , hole_loc  = ct_loc
+                                                     , hole_ty   = hole_ty })
+                              , th_implics      = implics
+                              , th_relevant_cts = rel_cts }) expr = do
+  gbl <- getGblEnv
+  in_st   <- readTcRef (tcg_internal_state gbl)
+  sc_st   <- readTcRef (tcg_source_check gbl)
+  used_st <- readTcRef (tcg_used_gres gbl)
+  keep_st <- readTcRef (tcg_keep gbl)
+  let free_vars = tyCoVarsOfType hole_ty
+                  `unionVarSet` unionVarSets (map tyCoVarsOfCtEv (bagToList rel_cts))
+      hole_term_ids = [ v
+                      | v <- tyCoVarsOfTypeList hole_ty
+                      , isNonCoVarId v
+                      , not (isGlobalId v)
+                      ]
+      restore_gbl = do
+        writeTcRef (tcg_internal_state gbl) in_st
+        writeTcRef (tcg_source_check gbl) sc_st
+        writeTcRef (tcg_used_gres gbl) used_st
+        writeTcRef (tcg_keep gbl) keep_st
+  mb_fit <- withoutUnification free_vars $
+    withHoleLclEnv ct_loc hole_term_ids implics $ do
+      innermost_lvl <- case implics of
+        []      -> getTcLevel
+        (imp:_) -> pure (ic_tclvl imp)
+      mb_tc <- runSpeculative $
+        setTcLevel innermost_lvl $ do
+          (_, (_, wanted)) <- tcCollectingUsage $
+            captureConstraints (tcCheckPolyExpr expr hole_ty)
+          pure wanted
+      case mb_tc of
+        Nothing -> pure Nothing
+        Just raw_wanted -> do
+          let (sub_holes, wanted) = stripExprSubHoles raw_wanted
+          if isEmptyWC wanted && isEmptyBag rel_cts
+            then Just <$> mk_fit sub_holes
+            else do
+              fresh_binds <- newTcEvBinds
+              cloned_relevants <- mapBagM cloneWantedCtEv rel_cts
+              let wrap_in_impls cts = foldl (flip (set_wc_and_binds fresh_binds)) cts implics
+                  final_wc = wrap_in_impls $ addSimples wanted $
+                             mapBag mkNonCanonical cloned_relevants
+              dep_exts <- xoptM LangExt.DependentTypes
+              let cap_depth d
+                    | dep_exts  = d { reductionDepth = min (reductionDepth d) (mkIntWithInf 24) }
+                    | otherwise = d
+              (rem_wc, _) <- tryTc $ updTopFlags cap_depth
+                                   $ runTcSEarlyAbort
+                                   $ simplifyTopWanteds final_wc
+              if any isSolvedWC rem_wc
+                then Just <$> mk_fit sub_holes
+                else pure Nothing
+  restore_gbl
+  pure mb_fit
+  where
+    runSpeculative :: TcM a -> TcM (Maybe a)
+    runSpeculative act = fst <$> tryTc (do { r <- act; failIfErrsM; pure r })
+
+    set_wc_and_binds binds imp wc =
+      mkImplicWC $ unitBag $
+        imp { ic_wanted = wc, ic_binds = binds, ic_status = IC_Unsolved }
+
+    mk_fit sub_holes = do
+      z_ty <- liftZonkM (zonkTcType hole_ty)
+      z_matches <- liftZonkM $ mapM (\(occ, t) -> do { t' <- zonkTcType t; pure (occ, t') }) sub_holes
+      pure $ MkExprHoleFit
+        { ehfExpr    = expr
+        , ehfType    = z_ty
+        , ehfMatches = z_matches
+        , ehfDoc     = Nothing
+        }
+tcCheckExprHoleFit _ _ = pure Nothing
+
+-- | Rename a parsed expression in the hole's local and global reader
+-- environments and check it against the 'TypedHole'. Strictly diagnostic.
+-- See Note [Checking expression hole fits].
+tcCheckPsExprHoleFit :: TypedHole
+                     -> LHsExpr GhcPs
+                     -> TcM (Maybe ExprHoleFit)
+tcCheckPsExprHoleFit hole@(TypedHole { th_hole = Just (Hole { hole_sort = ExprHole _
+                                                            , hole_loc  = ct_loc
+                                                            , hole_ty   = hole_ty })
+                                     , th_implics = implics }) ps_expr = do
+  gbl <- getGblEnv
+  in_st   <- readTcRef (tcg_internal_state gbl)
+  sc_st   <- readTcRef (tcg_source_check gbl)
+  used_st <- readTcRef (tcg_used_gres gbl)
+  keep_st <- readTcRef (tcg_keep gbl)
+  let hole_term_ids = [ v
+                      | v <- tyCoVarsOfTypeList hole_ty
+                      , isNonCoVarId v
+                      , not (isGlobalId v)
+                      ]
+      restore_gbl = do
+        writeTcRef (tcg_internal_state gbl) in_st
+        writeTcRef (tcg_source_check gbl) sc_st
+        writeTcRef (tcg_used_gres gbl) used_st
+        writeTcRef (tcg_keep gbl) keep_st
+  mb_rn <- withHoleLclEnv ct_loc hole_term_ids implics $
+    fst <$> tryTc (do { (rn_expr, _) <- rnLExpr ps_expr; failIfErrsM; pure rn_expr })
+  restore_gbl
+  case mb_rn of
+    Nothing      -> pure Nothing
+    Just rn_expr -> tcCheckExprHoleFit hole rn_expr
+tcCheckPsExprHoleFit _ _ = pure Nothing
 
 {- Note [tcCheckHoleFit: fast insolubility check]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

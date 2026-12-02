@@ -56,6 +56,8 @@ module GHC.Plugins
    , module GHC.Data.FastString
    , module GHC.Tc.Errors.Hole.FitTypes   -- for hole-fit plugins
    , module GHC.Tc.Errors.Hole.Plugin   -- for hole-fit plugins
+   , tcCheckExprHoleFit
+   , tcCheckPsExprHoleFit
    , module GHC.Unit.Module.ModGuts
    , module GHC.Unit.Module.ModSummary
    , module GHC.Unit.Module.ModIface
@@ -148,6 +150,7 @@ import GHC.Types.Name.Cache ( NameCache )
 
 import GHC.Tc.Errors.Hole.FitTypes
 import GHC.Tc.Errors.Hole.Plugin
+import {-# SOURCE #-} GHC.Tc.Errors.Hole ( tcCheckExprHoleFit, tcCheckPsExprHoleFit )
 
 -- For parse result plugins
 import GHC.Parser.Errors.Types ( PsWarning, PsError )

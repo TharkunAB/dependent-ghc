@@ -262,6 +262,20 @@ test('test-hole-plugin',
       req_th
       ],
      compile, ['-fdefer-typed-holes'])
+test('test-expr-hole-plugin',
+     [extra_files(['expr-hole-fit-plugin/']),
+      pre_cmd('$MAKE -s --no-print-directory -C expr-hole-fit-plugin package.expr-hole-fit-plugin TOP={top}'),
+      extra_hc_opts('-package-db expr-hole-fit-plugin/pkg.expr-hole-fit-plugin/local.package.conf ' + config.plugin_way_flags),
+      req_th
+      ],
+     compile, ['-fdefer-typed-holes'])
+test('test-expr-hole-plugin-notype',
+     [extra_files(['expr-hole-fit-plugin/']),
+      pre_cmd('$MAKE -s --no-print-directory -C expr-hole-fit-plugin package.expr-hole-fit-plugin TOP={top}'),
+      extra_hc_opts('-package-db expr-hole-fit-plugin/pkg.expr-hole-fit-plugin/local.package.conf ' + config.plugin_way_flags),
+      req_th
+      ],
+     compile, ['-fdefer-typed-holes'])
 hooks_plugin = [extra_files(['hooks-plugin/']),
                 pre_cmd('$MAKE -s --no-print-directory -C hooks-plugin package.hooks-plugin TOP={top}'),
                 req_th]

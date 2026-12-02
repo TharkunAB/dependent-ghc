@@ -4298,6 +4298,16 @@ pprValidHoleFits hfdc (ValidHoleFits (Fits fits discarded_fits) (Fits refs disca
 -- refinement level.
 pprHoleFit :: HoleFitDispConfig -> HoleFit -> SDoc
 pprHoleFit _ (RawHoleFit sd) = sd
+pprHoleFit (HFDC _ _ sTy _ sMs) (ExprHoleFit (MkExprHoleFit {..})) =
+  display $$ nest 2 (matchesDisp $+$ docs)
+  where
+    exprDisp = ppr ehfExpr
+    tyDisp = ppWhen sTy $ dcolon <+> ppr ehfType
+    display = hang exprDisp 2 tyDisp
+    matchesDisp = ppWhen (not (null ehfMatches) && sMs) $
+      text "where" <+> vcat [ ppr occ <+> dcolon <+> ppr ty
+                            | (occ, ty) <- ehfMatches ]
+    docs = maybe empty pprHsDocStrings ehfDoc
 pprHoleFit (HFDC sWrp sWrpVars sTy sProv sMs) (TcHoleFit (HoleFit {..})) =
  hang display 2 provenance
  where tyApp = sep $ zipWith pprArg vars hfWrap
