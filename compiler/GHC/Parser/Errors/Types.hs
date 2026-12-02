@@ -561,6 +561,7 @@ data PsErrParseDetails
 data PsInvalidTypeSignature
   = PsErrInvalidTypeSig_Qualified
   | PsErrInvalidTypeSig_DataCon
+  | PsErrInvalidTypeSig_ClassMethodHeader
   | PsErrInvalidTypeSig_Other
 
 -- | Is the parsed pattern recursive?

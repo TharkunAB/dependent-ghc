@@ -2765,6 +2765,7 @@ setDependentTypesBundle True  = do
     , LangExt.EmptyCase
     , LangExt.Modifiers
     , LangExt.RequiredTypeArguments
+    , LangExt.ClassMethodHeaders
     , LangExt.ExplicitNamespaces
     ]
   upd $ \dflags ->

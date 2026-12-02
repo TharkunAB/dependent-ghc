@@ -506,8 +506,12 @@ instance Diagnostic PsMessage where
            PsErrInvalidTypeSig_DataCon   -> text "Invalid data constructor" <+> quotes (ppr lhs) <+>
                                             text "in type signature" <> colon $$
                                             text "You can only define data constructors in data type declarations."
-           PsErrInvalidTypeSig_Qualified -> text "Invalid qualified name in type signature."
-           PsErrInvalidTypeSig_Other     -> text "Invalid type signature" <> colon $$
+           PsErrInvalidTypeSig_Qualified         -> text "Invalid qualified name in type signature."
+           PsErrInvalidTypeSig_ClassMethodHeader -> text "Illegal class method header in type signature" <> colon $$
+                                                    text "A type signature should be of form" <+>
+                                                    placeHolder "variables" <+> dcolon <+> placeHolder "type" <>
+                                                    dot
+           PsErrInvalidTypeSig_Other             -> text "Invalid type signature" <> colon $$
                                             text "A type signature should be of form" <+>
                                             placeHolder "variables" <+> dcolon <+> placeHolder "type" <>
                                             dot
@@ -880,6 +884,8 @@ instance Diagnostic PsMessage where
            -> [suggestExtension LangExt.PatternSynonyms]
            | PsErrInvalidTypeSig_Qualified <- reason
            -> [SuggestTypeSignatureRemoveQualifier]
+           | PsErrInvalidTypeSig_ClassMethodHeader <- reason
+           -> [suggestExtension LangExt.ClassMethodHeaders]
            | otherwise
            -> []
       where

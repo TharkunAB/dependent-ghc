@@ -2099,6 +2099,8 @@ instance Diagnostic TcRnMessage where
          text "Retained quantification is not supported in this type position yet."
     TcRnRetainedQuantificationError reason
       -> mkSimpleDecorated $ pprRetainedQuantificationError reason
+    TcRnClassMethodHeaderError reason
+      -> mkSimpleDecorated $ pprClassMethodHeaderError reason
     TcRnInvalidRecordField con field
       -> mkSimpleDecorated $
          hsep [text "Constructor" <+> quotes (ppr con),
@@ -2945,6 +2947,8 @@ instance Diagnostic TcRnMessage where
       -> ErrorWithoutFlag
     TcRnRetainedQuantificationError{}
       -> ErrorWithoutFlag
+    TcRnClassMethodHeaderError{}
+      -> ErrorWithoutFlag
     TcRnInvalidRecordField{}
       -> ErrorWithoutFlag
     TcRnTupleTooLarge{}
@@ -3755,6 +3759,8 @@ instance Diagnostic TcRnMessage where
       -> noHints
     TcRnRetainedQuantificationError{}
       -> noHints
+    TcRnClassMethodHeaderError{}
+      -> noHints
     TcRnInvalidRecordField{}
       -> noHints
     TcRnTupleTooLarge{}
@@ -4099,6 +4105,41 @@ pprRetainedQuantificationError reason = case reason of
                , text "of constructor", quotes (ppr con) ]) 2 $
       fsep [ text "requires replacement", text "for field" <> plural missing
            , pprQuotedList missing <> dot ]
+
+pprClassMethodHeaderError :: ClassMethodHeaderErrReason -> SDoc
+pprClassMethodHeaderError = \case
+  CMHE_NotClassVar meth var ->
+    text "Variable" <+> quotes (ppr var)
+      <+> text "in the method header for" <+> quotes (ppr meth)
+      <+> text "is not a variable of the enclosing class."
+  CMHE_DuplicateVar meth var ->
+    text "Class variable" <+> quotes (ppr var)
+      <+> text "appears more than once in the method header for" <+> quotes (ppr meth) <> dot
+  CMHE_MissingVars meth vars ->
+    text "The method header for" <+> quotes (ppr meth)
+      <+> text "must bind every class variable:"
+      <+> pprQuotedList vars <> dot
+  CMHE_DependencyOrder meth var dep ->
+    text "Class variable" <+> quotes (ppr var)
+      <+> text "appears before" <+> quotes (ppr dep)
+      <+> text "in the method header for" <+> quotes (ppr meth) <> comma
+      $$ text "but the kind of" <+> quotes (ppr var) <+> text "depends on" <+> quotes (ppr dep) <> dot
+  CMHE_DefaultSigMismatch meth ->
+    text "The default signature header for" <+> quotes (ppr meth)
+      <+> text "must match the method header in variable order and visibility."
+  CMHE_MissingVisibleArg meth exp_ty ->
+    text "Missing visible class type argument for method" <+> quotes (ppr meth) <> dot
+      $$ text "Expected type argument:" <+> ppr exp_ty
+  CMHE_WrongVisibleArg meth exp_ty act_ty ->
+    text "Class type argument does not match the instance head for method" <+> quotes (ppr meth) <> dot
+      $$ text "Expected:" <+> ppr exp_ty
+      $$ text "  Actual:" <+> ppr act_ty
+  CMHE_InvisPatForVisibleVar meth ->
+    text "Visible class variable of method" <+> quotes (ppr meth)
+      <+> text "must be written without" <+> quotes (char '@') <> dot
+  CMHE_UnexpectedBind meth var ->
+    text "Unexpected variable" <+> quotes (ppr var)
+      <+> text "in class type argument for method" <+> quotes (ppr meth) <> dot
 
 pprTcRnBadlyLevelled :: LevelCheckReason -> Set.Set ThLevelIndex -> ThLevelIndex -> Maybe ErrorItem -> DecoratedSDoc
 pprTcRnBadlyLevelled reason bind_lvls use_lvl lift_attempt = mkDecorated $

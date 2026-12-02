@@ -2853,6 +2853,7 @@ data ExtBits
   | ViewPatternsBit
   | RequiredTypeArgumentsBit
   | DependentTypesBit
+  | ClassMethodHeadersBit
   | MultilineStringsBit
   | LevelImportsBit
   | QualifiedStringsBit
@@ -2940,6 +2941,7 @@ mkParserOpts extensionFlags diag_opts
       .|. ViewPatternsBit             `xoptBit` LangExt.ViewPatterns
       .|. RequiredTypeArgumentsBit    `xoptBit` LangExt.RequiredTypeArguments
       .|. DependentTypesBit `xoptBit` LangExt.DependentTypes
+      .|. ClassMethodHeadersBit       `xoptBit` LangExt.ClassMethodHeaders
       .|. MultilineStringsBit         `xoptBit` LangExt.MultilineStrings
       .|. LevelImportsBit             `xoptBit` LangExt.ExplicitLevelImports
       .|. QualifiedStringsBit         `xoptBit` LangExt.QualifiedStrings

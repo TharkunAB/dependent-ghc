@@ -2704,14 +2704,14 @@ instance ExactPrint (Sig GhcPs) where
     typ' <- markAnnotated typ
     return (PatSynSig (AnnSig dc' mp' md) lns' typ')
 
-  exact (ClassOpSig (AnnSig dc mp md) is_deflt vars ty)
+  exact (ClassOpSig (ClassOpSigAnn (AnnSig dc mp md) hdr) is_deflt vars ty)
     | is_deflt  = do
         md' <- mapM markEpToken md
         (dc', vars',ty') <- exactVarSig dc vars ty
-        return (ClassOpSig (AnnSig dc' mp md') is_deflt vars' ty')
+        return (ClassOpSig (ClassOpSigAnn (AnnSig dc' mp md') hdr) is_deflt vars' ty')
     | otherwise = do
         (dc', vars',ty') <- exactVarSig dc vars ty
-        return (ClassOpSig (AnnSig dc' mp md) is_deflt vars' ty')
+        return (ClassOpSig (ClassOpSigAnn (AnnSig dc' mp md) hdr) is_deflt vars' ty')
 
   exact (FixSig ((af, ma),src) (FixitySig _ ns names (Fixity v fdir))) = do
     let fixstr = case fdir of

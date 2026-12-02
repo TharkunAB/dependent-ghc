@@ -1849,10 +1849,10 @@ decl_cls  : at_decl_cls                 { $1 }
           -- A 'default' signature used with the generic-programming extension
           | 'default' infixexp '::' sigtype
                     {% runPV (unECP $2) >>= \ $2 ->
-                       do { v <- checkValSigLhs $2
+                       do { (v, mb_hdr) <- checkValSigLhsWithHeader $2
                           ; let err = text "in default signature" <> colon <+>
                                       quotes (ppr $2)
-                          ; amsA' (sLL $1 $> $ SigD noExtField $ ClassOpSig (AnnSig (epUniTok $3) Nothing (Just (epTok $1))) True [v] $4) }}
+                          ; amsA' (sLL $1 $> $ SigD noExtField $ ClassOpSig (ClassOpSigAnn (AnnSig (epUniTok $3) Nothing (Just (epTok $1))) mb_hdr) True [v] $4) }}
 
 decls_cls :: { Located ([EpToken ";"],OrdList (LHsDecl GhcPs)) }  -- Reversed
           : decls_cls ';' decl_cls      {% if isNilOL (snd $ unLoc $1)
@@ -3064,9 +3064,13 @@ sigdecl :: { LHsDecl GhcPs }
         -- See Note [Declaration/signature overlap] for why we need infixexp here
           infixexp     '::' sigtype
                         {% do { $1 <- runPV (unECP $1)
-                              ; v <- checkValSigLhs $1
-                              ; amsA' (sLL $1 $> $ SigD noExtField $
-                                  TypeSig (AnnSig (epUniTok $2) Nothing Nothing) [] [v] (mkHsWildCardBndrs $3))} }
+                              ; (v, mb_hdr) <- checkValSigLhsWithHeader $1
+                              ; let ann = AnnSig (epUniTok $2) Nothing Nothing
+                              ; case mb_hdr of
+                                  Nothing -> amsA' (sLL $1 $> $ SigD noExtField $
+                                    TypeSig ann [] [v] (mkHsWildCardBndrs $3))
+                                  Just hdr -> amsA' (sLL $1 $> $ SigD noExtField $
+                                    ClassOpSig (ClassOpSigAnn ann (Just hdr)) False [v] $3) } }
 
         -- See Note [Type declarations in where clauses] in GHC.Parser.PostProcess.
         | infixexp     '::' sigtype tdecl_block

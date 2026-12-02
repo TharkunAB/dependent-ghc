@@ -61,6 +61,7 @@ module GHC.Parser.PostProcess (
         checkMonadComp,
         checkValDef,          -- (SrcLoc, HsExp, HsRhs, [HsDecl]) -> P HsDecl
         checkValSigLhs,
+        checkValSigLhsWithHeader,
         LRuleTyTmVar, RuleTyTmVar(..),
         mkRuleBndrs,
         ruleBndrsOrDef,
@@ -1693,6 +1694,42 @@ checkValSigLhs lhs@(L l lhs_expr) =
       where occ_n = rdrNameOcc v
     make_err reason = addFatalError $
       mkPlainErrorMsgEnvelope (locA l) (PsErrInvalidTypeSignature reason lhs)
+
+-- | Like 'checkValSigLhs', but also accepts a Proposal #267 class method
+-- header (e.g. @bitSize b@ or @f @@b c @@a@) when -XClassMethodHeaders is
+-- enabled. Without the extension, reports 'PsErrInvalidTypeSig_ClassMethodHeader'.
+checkValSigLhsWithHeader :: LHsExpr GhcPs -> P (LocatedN RdrName, Maybe [HsClassMethodBndr 'Parsed])
+checkValSigLhsWithHeader lhs@(L l lhs_expr) =
+  case lhs_expr of
+    HsVar _ lrdr -> do { v <- checkValSigLhs (L l (HsVar noExtField lrdr))
+                       ; pure (v, Nothing) }
+    _ -> case split_hdr lhs [] of
+      Just (lrdr@(L _ v), bndrs@(_:_))
+        | isUnqual v
+        , not (isDataOcc (rdrNameOcc v))
+        , not (v `elem` reserved_heads) -> do
+            enabled <- getBit ClassMethodHeadersBit
+            if enabled
+              then pure (lrdr, Just bndrs)
+              else addFatalError $
+                mkPlainErrorMsgEnvelope (locA l)
+                  (PsErrInvalidTypeSignature PsErrInvalidTypeSig_ClassMethodHeader lhs)
+      _ -> do { v <- checkValSigLhs lhs; pure (v, Nothing) }
+  where
+    reserved_heads =
+      [ mkUnqual varName (fsLit "foreign")
+      , mkUnqual varName (fsLit "default")
+      , mkUnqual varName (fsLit "pattern") ]
+
+    split_hdr (L _ (HsVar _ lrdr)) acc = Just (lrdr, acc)
+    split_hdr (L _ (HsApp _ fn (L _ (HsVar _ (L bl v))))) acc
+      | isUnqual v && not (isDataOcc (rdrNameOcc v))
+      = let tv = mkRdrUnqual (mkTyVarOccFS (occNameFS (rdrNameOcc v)))
+        in split_hdr fn (HsClassMethodBndr True (L bl tv) : acc)
+    split_hdr (L _ (HsAppType _ fn (HsWC _ (L _ (HsTyVar _ NotPromoted (L bl tv)))))) acc
+      | isRdrTyVar tv
+      = split_hdr fn (HsClassMethodBndr False (L bl tv) : acc)
+    split_hdr _ _ = Nothing
 
 
 checkDoAndIfThenElse
