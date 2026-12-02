@@ -694,6 +694,7 @@ data AppUnpackState = AppUnpackState
   { aus_outer_lvl         :: TcLevel
   , aus_app_lvl           :: TcLevel
   , aus_can_share         :: Bool
+  , aus_under_many        :: Bool
   , aus_in_constrained_ql :: Bool
   , aus_env_ref           :: TcRef AppUnpackEnv
   }
@@ -804,6 +805,7 @@ runAppUnpackScopeIf True exp_res_ty body_action = do
             { aus_outer_lvl         = outer_lvl
             , aus_app_lvl           = app_lvl
             , aus_can_share         = True
+            , aus_under_many        = False
             , aus_in_constrained_ql = False
             , aus_env_ref           = env_ref
             }
@@ -1042,6 +1044,7 @@ unpackImplicitExistsAt cur_st open_qual loc mult mb_key schema checked_pkg = do
       pure final_payload
   where
     payload_mult
+      | aus_under_many cur_st               = ManyTy
       | aus_can_share cur_st, isJust mb_key = ManyTy
       | otherwise                           = mult
 
@@ -4010,7 +4013,7 @@ tcValArg _ pos rn_fun_head
              ; let is_poly_arg = isSigmaTy exp_arg_ty
                    child_st = case mb_st of
                      Just cur_st | demandActive demand, not is_poly_arg ->
-                       Just cur_st
+                       Just cur_st { aus_under_many = aus_under_many cur_st || isManyTy mult }
                      _ -> Nothing
              ; (wrap, arg')
                   <- withAppUnpackState child_st $
@@ -4146,7 +4149,7 @@ tcValArgExpr do_ql pos rn_fun_head lspan sc_arg_ty larg@(L arg_loc arg)
            _ -> do
              { let child_st = case mb_st of
                      Just cur_st | demandActive demand, isPureUnpackSubExpr larg, not (isSigmaTy exp_arg_ty) ->
-                       Just cur_st
+                       Just cur_st { aus_under_many = aus_under_many cur_st || isManyTy mult }
                      _ -> Nothing
              ; withAppUnpackState child_st $ do
                  arg' <- tcScalingUsage mult $
