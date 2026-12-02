@@ -2731,12 +2731,12 @@ dataConTeleBndrs = dcTeleBndrs
 {- Note [Unpacked ordinary fields in retained constructors]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 A retained constructor can unpack a non-retained strict field if the worker
-slots contain no equality or coercion fields. If the source field type
+slots contain ordinary fields or equality evidence. If the source field type
 mentions a retained Id, require an ordinary product and an enclosing
 constructor without a post-field telescope. The product's field types can
 refer to the earlier retained Id. Their multiplicities must be independent
-of it. A newtype can
-wrap that product. Its unpacking coercion must match the source type and
+of it. A newtype can wrap that product. Its unpacking coercion must
+match the source type and
 the product type after newtype reduction. GHC.IfaceToCore reads that
 coercion with the earlier retained fields in scope. The DataConBoxer in
 GHC.Types.Id.Make substitutes the earlier retained pattern Ids into the
@@ -2763,34 +2763,30 @@ from its axiom branches, and interface serialization reuses
 -}
 
 -- | Can a field of a retained constructor be unpacked in the worker?
--- Rejects retained fields, fields mentioning earlier retained binders in
--- a constructor with a post-field telescope, fields mentioning telescope
--- binders, and types whose unpacked worker representation
--- introduces equality or coercion fields (such as @(:~:)@ or @Coercible@),
--- because Core Lint expects ordinary unpacked fields of a retained
--- constructor to bind non-CoVar Ids.
+-- Keep a retained field boxed. Keep an indexed field boxed when its
+-- constructor has post-field binders. Products can expose coercion slots
+-- for equalities. Other dictionary fields keep their boxed representation.
 -- See Note [Unpacked ordinary fields in retained constructors].
 canUnpackRetainedField :: TyCon -> [ConTeleBndr] -> Maybe Id -> Type -> Bool
 canUnpackRetainedField parent_tc tele_bndrs mb ty
   = isNothing mb
     && (null tele_bndrs || not (anyFreeVarsOfType isId ty))
     && disjointVarSet (tyCoVarsOfType ty) (mkVarSet (map ctb_var tele_bndrs))
-    && not (unpacks_to_covar (unitNameSet (tyConName parent_tc)) ty)
+    && not (has_dictionary (unitNameSet (tyConName parent_tc)) ty)
   where
-    unpacks_to_covar seen t
-      | isPredTy t = True
+    has_dictionary seen t
+      | isPredTy t = not (isEqPred t || isEqClassPred t)
       | Just (tc, args) <- splitTyConApp_maybe t
       , let tc_name = tyConName tc
       , not (tc_name `elemNameSet` seen)
       , let seen' = extendNameSet seen tc_name
       = if isNewTyCon tc
           then args `lengthAtLeast` tyConArity tc
-               && unpacks_to_covar seen' (newTyConInstRhs tc args)
+               && has_dictionary seen' (newTyConInstRhs tc args)
           else case tyConDataCons_maybe tc of
                  Just [con] ->
-                   not (null (dcEqSpec con))
-                   || not (null (dataConOtherTheta con))
-                   || any (unpacks_to_covar seen' . scaledThing) (dataConOrigArgTys con)
+                   any (\pred_ty -> not (isEqPred pred_ty || isEqClassPred pred_ty)) (dataConOtherTheta con)
+                   || any (has_dictionary seen' . scaledThing) (dataConOrigArgTys con)
                  _ -> False
       | otherwise = False
 
@@ -3041,10 +3037,10 @@ on the left. All result equalities enter scope together after the fields.
 
 -- | Rebuild a constructor field telescope without erasing runtime binders.
 mkRetainedArgTys :: [Maybe Id] -> [Scaled Type] -> Type -> Type
-mkRetainedArgTys [] args res = mkScaledFunTysU args res
+mkRetainedArgTys [] args res = mkScaledFunctionTysU args res
 mkRetainedArgTys (mb : bs) (arg : args) res
   = case mb of
-      Nothing -> mkScaledFunTysU [arg] body
+      Nothing -> mkScaledFunctionTysU [arg] body
       Just b  -> mkDepFunTyWithVis
                    (if invisibleRetainedIdInfo (idInfo b) then DepFunInvisible else DepFunVisible)
                    b body

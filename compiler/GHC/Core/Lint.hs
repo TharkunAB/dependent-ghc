@@ -2135,9 +2135,10 @@ lintCoreAlt scrut_index case_bndr scrut_ty _scrut_mult alt_ty alt@(Alt (DataAlt 
     ; in_scope <- getInScope
     ; let field_set = mkVarSet fields
     ; lintL (isNativeOpaqueValueId witness
-             && all (\v -> isLocalId v && not (isCoVar v) && not (v `elemInScopeSet` in_scope)) fields
+             && all (\v -> isLocalId v && not (v `elemInScopeSet` in_scope)) fields
+             && map isCoVar fields == map (isCoVarType . scaledThing) (dataConRepArgTys con)
              && sizeVarSet field_set == length fields)
-        (text "Strict retained record fields must be fresh local non-CoVar identifiers:" <+> ppr fields)
+        (text "Strict retained record fields must match the worker and bind fresh local identifiers:" <+> ppr fields)
     ; lintL (isCoVar cv && isLocalId cv && not (cv `elemInScopeSet` in_scope)
              && not (cv `elemVarSet` field_set))
         (text "Strict retained record evidence requires a fresh local CoVar:" <+> ppr cv)
@@ -2227,22 +2228,7 @@ lintCoreAlt scrut_index case_bndr scrut_ty _scrut_mult alt_ty alt@(Alt (DataAlt 
 
     ; unless (null (dataConRepArgBinders con)) $ do
       { in_scope <- getInScope
-      ; let (ex_args, rest_args) = splitAtList (dataConExTyCoVars con) args
-            (theta_args, field_args) = splitAtList (dataConOtherTheta con) rest_args
-            expected_binders
-              -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
-              | dataConHasLateEvidence con
-              = all isTyVar ex_args
-                && all (\v -> isLocalId v && not (isCoVar v)) theta_args
-                && map binder_sort field_args
-                     == (interleaveConTele (dataConRepTeleBndrs con) (binder_sort . ctb_var)
-                           (replicate (length (dataConRepFieldBinders con)) (0 :: Int))
-                         ++ [1 | let (_, _, eq_spec, _, _, _) = dataConFullSig con, _ <- eq_spec])
-              | otherwise = all isTyVar ex_args && all (not . isCoVar) rest_args
-            binder_sort v | isTyVar v = 2 | isCoVar v = 1 | otherwise = 0
-      ; lintL (all (\v -> not (v `elemInScopeSet` in_scope)) args
-               && all (\v -> isTyVar v || isLocalId v) rest_args
-               && expected_binders
+      ; lintL (all (\v -> not (v `elemInScopeSet` in_scope) && (isTyVar v || isLocalId v)) args
                && sizeVarSet (mkVarSet args) == length args)
           (text "Retained constructor fields require fresh local Ids:" <+> ppr args) }
 
@@ -2285,6 +2271,9 @@ Count a retained Pi as one runtime constructor field. Check an alternative's
 fields as sequential applications of the constructor worker. A retained field
 substitutes its actual Id into the remaining telescope. Checking each field
 against a flat list would lose the dependency on the preceding field.
+An unpacked equality field binds a CoVar. lintBinders checks each binder's
+sort against its declared type. lintAltBinders then checks the binder against
+the worker domain, including the endpoints and role of a coercion.
 
 Require fresh local field Ids before extending the alternative's scope. This
 prevents an outer runtime index from being captured by the new field binding.

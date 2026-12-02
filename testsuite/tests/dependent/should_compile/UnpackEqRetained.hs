@@ -1,9 +1,6 @@
 {-# LANGUAGE DependentTypes #-}
-{-# OPTIONS_GHC -Wno-unusable-unpack-pragmas #-}
--- Regression test: strict or UNPACK equality-bearing fields (such as (:~:),
--- Coercion, or a newtype wrapping (:~:)) in a retained constructor must stay
--- boxed so -funbox-small-strict-fields does not introduce CoVar fields into
--- ordinary unpacked slots and fail Core Lint at -O1/-O2.
+{-# OPTIONS_GHC -Werror=unusable-unpack-pragmas #-}
+-- Refl exposes nominal evidence. Coercion exposes a Coercible dictionary.
 module UnpackEqRetained where
 
 import Data.Proxy (Proxy (Proxy))
@@ -21,10 +18,10 @@ data FooExplicit a b where
   MkFooExplicit :: foreach (n :: Nat) -> {-# UNPACK #-} !(a :~: b) -> Proxy n -> FooExplicit a b
 
 data Bar a b where
-  MkBar :: foreach (n :: Nat) -> !(Coercion a b) -> Proxy n -> Bar a b
+  MkBar :: foreach (n :: Nat) -> {-# UNPACK #-} !(Coercion a b) -> Proxy n -> Bar a b
 
 data Baz a b where
-  MkBaz :: foreach (n :: Nat) -> !(EqWrap a b) -> Proxy n -> Baz a b
+  MkBaz :: foreach (n :: Nat) -> {-# UNPACK #-} !(EqWrap a b) -> Proxy n -> Baz a b
 
 f :: Foo a b -> Int
 f (MkFoo Z Refl Proxy)     = 0

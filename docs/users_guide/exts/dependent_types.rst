@@ -575,8 +575,10 @@ shared-type binder groups, and dot or bar delimiters:
   uses its local binder for ``n`` when it reconstructs the payload.
   For example, ``{-# UNPACK #-} !(CountedPayload n)`` can store the ``Int#``
   field of ``data CountedPayload (n :: Nat) = CountedPayload {-# UNPACK #-} !Int``
-  when optimisations are enabled. The retained ``n`` and equality-bearing
-  fields keep boxed storage.
+  when optimisations are enabled. The retained ``n`` stays boxed.
+- A strict field of type ``a :~: b`` can unpack to nominal equality evidence.
+  A field of type ``Coercion a b`` can unpack to its ``Coercible a b`` dictionary.
+  An imported constructor pattern can use the equality to refine its result.
 
 Limits of the draft proposals
 -----------------------------

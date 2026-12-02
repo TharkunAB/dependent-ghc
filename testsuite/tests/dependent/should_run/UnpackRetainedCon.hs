@@ -6,6 +6,7 @@ module Main where
 
 import Control.Exception (ErrorCall, evaluate, try)
 import Data.Proxy (Proxy (..))
+import Data.Type.Equality ((:~:)(Refl))
 import UnpackRetainedConDefs
 
 {-# NOINLINE readCount #-}
@@ -20,6 +21,10 @@ readBoxedCount (BoxedCount n payload) = (natToInt n, payloadCount payload)
 {-# NOINLINE observe #-}
 observe :: IndexedPayload -> Int
 observe (PackedPayload b (Payload field n)) = fieldValue b field + n
+
+{-# NOINLINE readProof #-}
+readProof :: ProofField a b -> b
+readProof (ProofField _ Refl Proxy x) = x
 
 throws :: IO a -> IO Bool
 throws action = do
@@ -61,3 +66,4 @@ main = do
   print (unpackedDemand, boxedDemand)
   print ( observe (PackedPayload True (Payload (WhenTrue 7) 2))
         , observe (PackedPayload False (Payload (WhenFalse 7) 2)) )
+  print (readProof (withProof True))
