@@ -784,6 +784,18 @@ list of its characters, as at the term level::
 At the kind ``Symbol``, and where the kind is not known yet, a string literal
 has kind ``Symbol``, as before.
 
+With :extension:`OverloadedStrings`, a closed call can use a string literal
+at a known argument kind. GHC selects the ordinary ``IsString`` instance
+for that kind and reads back the result of the complete call. For example,
+with ``import Data.Text (unpack (..))``::
+
+    contents :: unpack "λ" :~: ("λ" :: String)
+    contents = Refl
+
+The call uses ``IsString Text`` and produces a result at kind ``String``.
+Standalone ``Text`` indices still need a representation that GHC can read
+back. This support requires the standard string syntax.
+
 When open evaluation returns a ``Char`` literal, GHC reads it back as the
 same type-level literal. For example, a function exported with its body as
 ``mark (..)`` and defined as ``mark _ = 'x'`` at type ``Bool -> Char`` lets

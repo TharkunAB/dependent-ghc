@@ -177,7 +177,7 @@ import GHC.Core.Unify ( BindFlag(..), alwaysBindTv, tcMatchTy, tcMatchTyKis,
 import GHC.Builtin( allNameStrings )
 import GHC.Builtin.Modules (gHC_INTERNAL_TYPENATS)
 import GHC.Builtin.KnownKeys
-import GHC.Builtin.KnownOccs (typeRepIdOcc)
+import GHC.Builtin.KnownOccs (fromStringClassOpOcc, typeRepIdOcc)
 import GHC.Builtin.Uniques (mkAlphaTyVarUnique)
 import GHC.Builtin.WiredIn.Types
 import GHC.Builtin.WiredIn.Prim
@@ -5979,7 +5979,24 @@ tcPlanClosedTree mode ordinary hint root arguments = do
             ch_hint <- child_hint outer_call is_unary raw_dom expected
             c <- collect deferred_ref False fun ch_hint args
             record_child_kind deferred_ref outer_call is_unary name raw_dom arg expected c
-      | otherwise = do
+      -- See Note [Overloaded strings in closed calls].
+      | ordinary, RunClosedFunction{} <- root
+      , L _ (HsTyLit _ HsString{}) <- ignoreParens arg
+      = do
+          overload <- xoptM LangExt.OverloadedStrings
+          rebindable <- xoptM LangExt.RebindableSyntax
+          declared <- liftZonkM (zonkTcType expected)
+          if overload && not rebindable
+             && noFreeVarsOfType declared && isTyFamFree declared
+             && tcIsLiftedTypeKind (typeKind declared)
+             && not (declared `tcEqType` mkListTy charTy || declared `tcEqType` typeSymbolKind)
+            then setSrcSpanA (getLoc arg) $ do
+              selector <- tcLookupKnownOccId fromStringClassOpOcc
+              collect deferred_ref False selector (Just declared) [arg]
+            else collect_literal outer_call is_unary name raw_dom arg expected
+      | otherwise = collect_literal outer_call is_unary name raw_dom arg expected
+
+    collect_literal outer_call is_unary name raw_dom arg expected = do
           call_loc <- getSrcSpanM
           setSrcSpanA (getLoc arg) $ do
             declared_kind <- liftZonkM (zonkTcType expected)
@@ -6692,6 +6709,20 @@ decodes the result via "GHC.Tc.Gen.ClosedEval" (see Note [Closed literal type
 evaluation] in "GHC.Tc.Gen.ClosedEval"). Empty promoted lists default their
 element kind to 'Natural' only when surrounding operands and expected kinds
 leave it unconstrained.
+-}
+
+{- Note [Overloaded strings in closed calls]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+With DependentTypes and OverloadedStrings, an ordinary closed call can use
+a string literal at a known lifted argument kind. Plan the ordinary
+fromString call with that result kind, and pass the literal at kind String.
+The closed evaluator selects the dictionary. It checks and evaluates the
+complete call before it reads back the result. For example, unpack "..."
+reads back a String without reading back the intermediate Text.
+
+Keep the existing interpretation at String and Symbol. Leave inference,
+standalone literals, family calls, and RebindableSyntax on their existing
+paths.
 -}
 
 {- Note [Eta-expanding partial calls in types]
