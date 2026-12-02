@@ -579,3 +579,6 @@ test('NativeOpenCharReadbackO2',
 test('NativeNegativeNumeral',
      [req_interp, req_rts_linker, only_ways(['normal']), extra_files(['SignedNumeral.hs'])],
      multimod_compile_and_run, ['NativeNegativeNumeral', config.ghc_th_way_flags + ' -dcore-lint -dstg-lint'])
+
+test('NativeLocalTypeableMethods', normal, compile_and_run, ['-dcore-lint -dstg-lint'])
+test('NativeLocalTypeableOrdinary', normal, compile_and_run, ['-dcore-lint -dstg-lint'])

@@ -105,7 +105,7 @@ import GHC.Tc.Utils.TcMType
 import GHC.Tc.Utils.TcType
 import GHC.Tc.Solver
 import GHC.Tc.TyCl
-import GHC.Tc.Instance.Typeable ( mkTypeableBinds )
+import GHC.Tc.Instance.Typeable ( earlyTypeableRepIds, mkTypeableBinds )
 import GHC.Tc.Utils.Backpack
 import GHC.Tc.Zonk.TcType
 
@@ -4088,7 +4088,13 @@ opportunisticOpenDefinitions evidence binds = do
             mono_owners (L _ (XHsBindsLR AbsBinds{abs_exports = exports})) =
               [(idName mono, poly) | ABE{abe_mono = mono, abe_poly = poly} <- exports]
             mono_owners _ = []
-        (messages, proposal) <- initDsTc $
+        rep_ids <- earlyTypeableRepIds
+        -- See Note [Typeable identifiers in speculative desugaring].
+        let with_rep_ids action = case rep_ids of
+              [] -> action
+              _  -> updGblEnv (\env -> env
+                      { tcg_type_env = extendTypeEnvWithIds (tcg_type_env env) rep_ids }) action
+        (messages, proposal) <- with_rep_ids $ initDsTc $
           dsHsWrapper (WpLet (EvBinds zonked_ev_binds)) $ \wrap_ev -> do
             core_prs <- dsTopLHsBinds (concatMap single_export zonked)
             let (ev_core_binds, _) = collect_lets (wrap_ev (Core.Var unitDataConId))
@@ -4099,7 +4105,45 @@ opportunisticOpenDefinitions evidence binds = do
               | pairs <- maybeToList proposal, not (errorsFound messages)
               , (owner, rhs) <- pairs
               , exprType rhs `eqType` idType owner ]
-        pure (definitions, owners)
+        case rep_ids of
+          [] -> pure (definitions, owners)
+          _  -> do
+            let rep_names = mkNameSet (map idName rep_ids)
+                relevant v = isId v && (idName v `elemNameSet` rep_names ||
+                                        idName v `elemNameEnv` definitions)
+                dependencies =
+                  [ (idName owner, map idName (exprSomeFreeVarsList relevant rhs))
+                  | (owner, rhs) <- nonDetNameEnvElts definitions ]
+                blocked = [name | (name, deps) <- dependencies,
+                                  any (`elemNameSet` rep_names) deps]
+            if null blocked
+              then pure (definitions, owners)
+              else do
+                let dependents = extendNameEnvList_C unionNameSet emptyNameEnv
+                      [ (dep, unitNameSet name) | (name, deps) <- dependencies, dep <- deps ]
+                    users name = pure (lookupNameEnv dependents name `orElse` emptyNameSet)
+                unavailable <- closeLocalNames users emptyNameSet blocked
+                let ready owner = not (idName owner `elemNameSet` unavailable)
+                pure (filterNameEnv (ready . fst) definitions, filterNameEnv ready owners)
+
+{- Note [Typeable identifiers in speculative desugaring]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The normal Typeable pass runs after typechecking. Before that pass, an
+opportunistic desugaring batch can contain a superclass dictionary that
+needs the representation of a local type. Missing that identifier can
+prevent desugaring of unrelated instance methods in the same batch.
+
+For eligible local data types, use the same identifier as the final
+Typeable pass. Extend only the type environment that initDsTc copies
+into its private lookup knot. The shared typechecker knot and the set
+of actual bindings stay as they are.
+
+These representations have no binding yet. Exclude the definitions that
+refer to them and the transitive users of those definitions before any
+later phase can evaluate them. The reverse dependency map uses only
+references to the batch and the missing representations. Find those
+references once and build the map only if a representation is used.
+-}
 
 -- | Collect resolved term and evidence references from one checked binding.
 localOpenReferences :: Data a => a -> [Name]
