@@ -21,7 +21,7 @@ import GHC.Builtin.KnownKeys
   , unpackCStringIdKey, unpackCStringUtf8IdKey, cstringLengthIdKey
   , unsafeCoercePrimIdKey, unsafeEqualityProofIdKey, withDictClassKey
   , cONSTRAINTTyConKey, tYPETyConKey )
-import GHC.Builtin.Modules (gHC_TYPES)
+import GHC.Builtin.Modules (gHC_INTERNAL_ERR, gHC_TYPES)
 import GHC.Builtin.PrimOps (PrimOp (..), isComparisonPrimOp)
 import GHC.Builtin.WiredIn.Types
   ( boolTyCon, consDataConName, listTyConName, nilDataConName, tupleDataCon, tupleTyCon )
@@ -2424,21 +2424,24 @@ isLargeElim ty = tcIsLiftedTypeKind (resultType ty)
 
 -- | Test whether a Core expression unconditionally evaluates to bottom
 -- without branching on any argument (peeling outer lambdas, casts, ticks,
--- non-recursive let wrappers, and inspecting only the scrutinee of a case).
--- Branch-local bottoms inside multi-branch cases return 'False' so refinement
--- plugins can prove unreachable branches.
+-- non-recursive let wrappers, and inspecting either the scrutinee or all
+-- alternatives of a non-empty case). Branch-local bottoms inside multi-branch
+-- cases return 'False' so refinement plugins can prove unreachable branches.
 isUnconditionalBottomExpr :: Bool -> CoreExpr -> Bool
-isUnconditionalBottomExpr allow_type_error = go
+isUnconditionalBottomExpr allow_type_error = go emptyVarSet
   where
-    go (Lam _ body)          = go body
-    go (Cast inner _)        = go inner
-    go (Tick _ inner)        = go inner
-    go (Let (NonRec _ _) b)  = go b
-    go (Let (Rec _) b)       = go b
-    go (Case scrut _ _ _)    = go scrut
-    go expr                  = case collectArgs expr of
+    go bl (Lam _ body)         = go bl body
+    go bl (Cast inner _)       = go bl inner
+    go bl (Tick _ inner)       = go bl inner
+    go bl (Let (NonRec b r) bdy) =
+      let bl' = if go bl r then extendVarSet bl b else bl
+      in go bl' bdy
+    go bl (Let (Rec _) bdy)    = go bl bdy
+    go bl (Case scrut _ _ alts) =
+      go bl scrut || (not (null alts) && all (\(Alt _ _ rhs) -> go bl rhs) alts)
+    go bl expr                 = case collectArgs expr of
       (f, _) -> case peelHeadVar f of
-        Just v -> isUnconditionalBottomId allow_type_error v
+        Just v -> v `elemVarSet` bl || isUnconditionalBottomId allow_type_error v
         Nothing -> False
 
     peelHeadVar (Var v)      = Just v
@@ -2451,8 +2454,25 @@ isUnconditionalBottomExpr allow_type_error = go
       | v `hasKey` patErrorIdKey
         || v `hasKey` recConErrorIdKey
         || v `hasKey` recSelErrorIdKey = True
+      | isKnownErrBottomName (idName v) = True
+      | isRecordedNotTotal v = True
       | isDeadEndId v && not (hasRecordedTotalVerdict v) = True
       | otherwise = False
+
+    -- Recognise GHC.Internal.Err bottoming functions even at -O0 where
+    -- -fignore-interface-pragmas drops their strictness signatures.
+    isKnownErrBottomName nm =
+      nameModule_maybe nm == Just gHC_INTERNAL_ERR
+      && occNameFS (getOccName nm) `elem`
+           [ fsLit "error"
+           , fsLit "errorWithoutStackTrace"
+           , fsLit "undefined"
+           , fsLit "absentErr"
+           ]
+
+    isRecordedNotTotal v = case totalityInfo (idInfo v) of
+      TotalityFun (VerdictNotTotal _ _) -> True
+      _                                 -> False
 
     hasRecordedTotalVerdict v = case totalityInfo (idInfo v) of
       TotalityFun verdict       -> is_total_verdict verdict

@@ -58,11 +58,11 @@ fi
 grep -Fq 'pluginProof' client-kept.dump
 
 # 4a. Recompiling with identical plugin options reuses the cached interface.
-"${ghc_cmd[@]}" "${base_flags[@]}" -v1 -O1 -fwrite-totality -Werror=non-total \
+"${ghc_cmd[@]}" "${base_flags[@]}" -v2 -O1 -fwrite-totality -Werror=non-total \
   -fplugin=TotalityPlugin -fplugin-opt=TotalityPlugin:certify \
   -fplugin=TotalityPluginSecond \
-  --make TotalityPluginProv.hs > recomp-same.log 2>&1
-if grep -Eq 'Compiling +TotalityPluginProv ' recomp-same.log; then
+  -c TotalityPluginProv.hs > recomp-same.log 2>&1
+if ! grep -Fq 'compilation IS NOT required' recomp-same.log; then
   echo "Expected unchanged plugin options to reuse cached TotalityPluginProv.hi" >&2
   cat recomp-same.log >&2
   exit 1
@@ -70,7 +70,7 @@ fi
 
 # 4b. Recompilation invalidates cached .hi when toggling totalityCheckPlugin off.
 if "${ghc_cmd[@]}" "${base_flags[@]}" -O1 -fwrite-totality -Werror=non-total \
-     --make TotalityPluginProv.hs > recomp-off.log 2>&1; then
+     -c TotalityPluginProv.hs > recomp-off.log 2>&1; then
   echo "Expected recompilation without plugin to invalidate .hi and fail TOTAL" >&2
   exit 1
 fi
