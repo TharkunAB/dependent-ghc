@@ -489,3 +489,4 @@ test('WorkWrapRetainedConstructor', [only_ways(['normal'])], compile_and_run, ['
 test('ErasedBinderScope', normal, compile_and_run, ['-dcore-lint'])
 test('ReboundRecordDot', normal, compile_and_run, ['-dcore-lint'])
 test('UpdateWitnessDot', normal, compile_and_run, ['-dcore-lint'])
+test('CustomHasFieldDot', normal, compile_and_run, ['-dcore-lint'])
