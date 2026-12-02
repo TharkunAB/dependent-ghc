@@ -842,9 +842,21 @@ method on the signed ``Integer``, as for the same literal in a term. The
 dictionary must be uniquely selected and must have no dictionary arguments.
 The method must be available for closed evaluation, and its result
 constructors must be in scope. This requires a target interpreter and follows
-the rules for closed calls in types. Negative ``Natural`` literals and negative
-literals at an abstract kind ``a`` with a ``Num a`` constraint are errors. This
-conversion is disabled with :extension:`RebindableSyntax`.
+the rules for closed calls in types.
+
+A negative literal can also have an abstract kind with a ``Num`` constraint::
+
+    negative :: forall a. Num a => Proxy (-3 :: a)
+    negative = Proxy
+
+    negativeInt :: Proxy (-3 :: Int)
+    negativeInt = negative @Int
+
+This literal reduces after specialization at ``Int``, ``Word``, ``Integer``,
+``Float``, or ``Double``. At a user-defined kind, this specialization does
+not yet evaluate the selected instance. An unconstrained negative numeral
+and a negative literal at kind ``Natural`` are errors. The overloaded
+conversion requires standard numeric syntax.
 
 At a list kind, such as ``String``, a string literal in a type is the promoted
 list of its characters, as at the term level::

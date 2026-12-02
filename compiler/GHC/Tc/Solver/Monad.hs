@@ -167,21 +167,15 @@ import GHC.Tc.Types.Origin
 import GHC.Tc.Types.CtLoc
 import GHC.Tc.Types.Constraint
 
-import GHC.Builtin.CoercionRules ( proveFromNaturalNum )
+import GHC.Builtin.CoercionRules ( knownNumeralArgument, mkBuiltinNumeral, proveFromNaturalNum )
 import GHC.Builtin.KnownKeys ( callStackTyConKey, exceptionContextTyConKey )
 import GHC.Builtin.KnownOccs ( fromIntegerClassOpOcc )
-import GHC.Builtin.Modules ( gHC_INTERNAL_TYPENATS, mkGhcInternalModule )
+import GHC.Builtin.Modules ( mkGhcInternalModule )
 import GHC.Builtin.WiredIn.Prim ( eqPrimTyCon )
-import GHC.Builtin.WiredIn.Types
-  ( doubleDataCon, doubleTy, floatDataCon, floatTy, heqDataCon
-  , intDataCon, intTy, integerIPDataCon, integerISDataCon, integerTy
-  , naturalTy, wordDataCon, wordTy )
-import GHC.Platform ( platformInIntRange )
-import GHC.Types.Literal ( litValue, mkLitIntWrap, mkLitWordWrap )
-import GHC.Float ( castDoubleToWord64, castFloatToWord32 )
+import GHC.Builtin.WiredIn.Types ( heqDataCon )
 
 import GHC.Core ( Expr(Var,Coercion), Alt(..), AltCon(DataAlt), collectArgs, isTypeArg )
-import GHC.Core.DataCon ( mkPromotedDataConApp, promoteDataCon )
+import GHC.Core.DataCon ( promoteDataCon )
 import GHC.Core.Make ( mkWildCase )
 import GHC.Core.Type
 import GHC.Core.TyCo.Rep as Rep
@@ -2641,7 +2635,7 @@ matchFamTcM tycon args
        ; match_fam_result <- case reduceTyFamApp_maybe fam_envs Nominal tycon args of
            Just redn -> do { sourceTableFamilyAppUse tycon args
                            ; return (Just redn) }
-           Nothing   -> matchCertifiedFromNatural tycon args
+           Nothing   -> matchBuiltinNumeral tycon args
        ; TcM.traceTc "matchFamTcM" $
          vcat [ text "Matching:" <+> ppr (mkTyConApp tycon args)
               , ppr_res match_fam_result ]
@@ -2653,43 +2647,20 @@ matchFamTcM tycon args
           2 (vcat [ text "Rewrites to:" <+> ppr ty
                   , text "Coercion:" <+> ppr co ])
 
--- | Reduce FromNatural at a concrete literal using a built-in numeric target
--- or a certified ground Num dictionary when no explicit FromNatural family
--- instance matches.
-matchCertifiedFromNatural :: TyCon -> [Type] -> TcM (Maybe ReductionN)
-matchCertifiedFromNatural tycon args@[target, lit_ty]
-  | nameOccName (tyConName tycon) == mkTcOcc "FromNatural"
-  , nameModule_maybe (tyConName tycon) == Just gHC_INTERNAL_TYPENATS
-  , Just k <- isNumLitTy lit_ty
-  , k >= 0
+-- | Reduce a numeral at a built-in numeric target. For FromNatural, also
+-- try a certified ground Num dictionary when no family instance matches.
+matchBuiltinNumeral :: TyCon -> [Type] -> TcM (Maybe ReductionN)
+matchBuiltinNumeral tycon args@[target, lit_ty]
+  | Just k <- knownNumeralArgument tycon lit_ty
   , noFreeVarsOfType target
   = do { enabled <- TcM.xoptM LangExt.DependentTypes
-       ; if not enabled then return Nothing else
+       ; if not enabled && k >= 0 then return Nothing else
          do { platform <- targetPlatform <$> getDynFlags
             ; let lhs_ty = mkTyConApp tycon args
-                  mb_builtin
-                    | target `tcEqType` naturalTy
-                    = Just (mkNumLitTy k)
-                    | target `tcEqType` intTy
-                    = Just (mkPromotedDataConApp intDataCon
-                              [LitTy (IntPrimTyLit (litValue (mkLitIntWrap platform k)))])
-                    | target `tcEqType` wordTy
-                    = Just (mkPromotedDataConApp wordDataCon
-                              [LitTy (WordPrimTyLit (litValue (mkLitWordWrap platform k)))])
-                    | target `tcEqType` integerTy
-                    = Just $ if platformInIntRange platform k
-                             then mkPromotedDataConApp integerISDataCon [LitTy (IntPrimTyLit k)]
-                             else mkPromotedDataConApp integerIPDataCon [LitTy (BigNatPrimTyLit k)]
-                    | target `tcEqType` doubleTy
-                    = Just (mkPromotedDataConApp doubleDataCon
-                              [LitTy (DoublePrimTyLit (castDoubleToWord64 (fromInteger k)))])
-                    | target `tcEqType` floatTy
-                    = Just (mkPromotedDataConApp floatDataCon
-                              [LitTy (FloatPrimTyLit (castFloatToWord32 (fromInteger k)))])
-                    | otherwise = Nothing
-            ; case mb_builtin of
+            ; case mkBuiltinNumeral platform target k of
                 Just rhs_ty ->
                   return (flip mkReduction rhs_ty <$> proveFromNaturalNum platform lhs_ty rhs_ty)
+                Nothing | k < 0 -> return Nothing
                 Nothing ->
                   do { let num_mod = mkGhcInternalModule (fsLit "GHC.Internal.Num")
                      ; from_int <- lookupOrig num_mod fromIntegerClassOpOcc
@@ -2714,7 +2685,7 @@ matchCertifiedFromNatural tycon args@[target, lit_ty]
                                                 ; return (flip mkReduction rhs_ty <$> proveFromNaturalNum platform lhs_ty rhs_ty) }
                                            Nothing -> return Nothing }
                                   _ -> return Nothing } } } }
-matchCertifiedFromNatural _ _ = return Nothing
+matchBuiltinNumeral _ _ = return Nothing
 
 solverDepthError :: CtLoc -> TcType -> TcM a
 solverDepthError loc ty

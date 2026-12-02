@@ -682,6 +682,7 @@ typeSymbolKindConNameKey,
   , typeNatLogTyFamNameKey
   , typeConsSymbolTyFamNameKey, typeUnconsSymbolTyFamNameKey
   , typeCharToNatTyFamNameKey, typeNatToCharTyFamNameKey
+  , negativeLiteralTyFamNameKey
   , exceptionContextTyConKey, unsafeUnpackJSStringUtf8ShShKey
   :: KnownKey
 typeSymbolKindConNameKey  = mkPreludeTyConUnique 400
@@ -707,6 +708,8 @@ exceptionContextTyConKey = mkPreludeTyConUnique 420
 
 charPrimLitTyConKey :: KnownKey
 charPrimLitTyConKey = mkPreludeTyConUnique 421
+
+negativeLiteralTyFamNameKey = mkPreludeTyConUnique 422
 
 unsafeUnpackJSStringUtf8ShShKey  = mkPreludeMiscIdUnique 805
 

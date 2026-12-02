@@ -183,6 +183,7 @@ import GHC.Builtin.KnownKeys
 import GHC.Builtin.KnownOccs (fromIntegerClassOpOcc, fromStringClassOpOcc, typeRepIdOcc)
 import GHC.Builtin.Uniques (mkAlphaTyVarUnique)
 import GHC.Builtin.WiredIn.Types
+import GHC.Builtin.WiredIn.TypeLits (negativeLiteralTyCon)
 import GHC.Builtin.WiredIn.Prim
 import Language.Haskell.Syntax.Text (unpackHText)
 
@@ -3161,7 +3162,10 @@ tc_hs_lit_ty mode rn_ty (HsNatural _ lit) exp_kind
   = do let n = il_value lit
        boxed_lit <- tcBoxedNumeral exp_kind n
        number <- case boxed_lit of
-         Nothing | n < 0 -> tcCheckedGroundNumeral mode exp_kind n
+         Nothing | n < 0 -> Maybe.firstJustsM
+           [ tcCheckedGroundNumeral mode exp_kind n
+           , tcAbstractNegativeNumeral mode exp_kind n
+           ]
          _ -> pure boxed_lit
        case number of
          Just (ty, kind) -> checkExpKind mode rn_ty ty kind exp_kind
@@ -3394,8 +3398,27 @@ symbolic observer does not reflect the unlifted Integer payload.
 
 An unconstrained numeral keeps the Natural kind and its negative-literal
 error. A lexical Num constraint at an abstract kind gives no method body
-to observe. Keep the existing rules for RebindableSyntax and family patterns.
+to observe. Keep a NegativeLiteral application with the literal's
+positive magnitude until the solver knows the target kind. The solver
+uses the platform-exact numeral axiom for built-in targets. See
+Note [Platform-exact FromNaturalNum axiom] in GHC.Builtin.CoercionRules.
 -}
+
+-- | Represent a negative numeral while its Num kind is abstract.
+tcAbstractNegativeNumeral :: TcTyMode -> ExpKind -> Integer -> TcM (Maybe (Type, Kind))
+tcAbstractNegativeNumeral mode (Check expected) n
+  | Just (_, HM_FamPat{}) <- mode_holes mode = pure Nothing
+  | otherwise = runMaybeT $ do
+      enabled <- lift (xoptM LangExt.DependentTypes)
+      rebindable <- lift (xoptM LangExt.RebindableSyntax)
+      guard (enabled && not rebindable)
+      target <- lift (liftZonkM (zonkTcType expected))
+      guard (not (noFreeVarsOfType target) && tcIsLiftedTypeKind (typeKind target))
+      has_num <- lift (hasNumConstraintInScope mode target)
+      guard has_num
+      lift (checkWiredInTyCon naturalTyCon)
+      pure (mkTyConApp negativeLiteralTyCon [target, mkNumLitTy (negate n)], target)
+tcAbstractNegativeNumeral _ (Infer _) _ = pure Nothing
 
 {- Note [Int literals in types]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

@@ -2359,6 +2359,13 @@ pprTyTcApp ctxt_prec tc tys =
            (IA_Arg (IfaceLitTy lit@IfaceNumTyLit{}) (IfaceForAllTyFlag Required) IA_Nil) <- tys
        -> maybeParen ctxt_prec sigPrec $ pprIfaceTyLit lit <+> dcolon <+> pprIfaceType target
 
+       | userStyle style, not debug, not print_kinds, print_type_abbreviations
+       , ifaceTyConName tc `hasKey` negativeLiteralTyFamNameKey
+       , IA_Arg target (IfaceForAllTyFlag Required)
+           (IA_Arg (IfaceLitTy (IfaceNumTyLit magnitude)) (IfaceForAllTyFlag Required) IA_Nil) <- tys
+       -> maybeParen ctxt_prec sigPrec $
+            integer (negate magnitude) <+> dcolon <+> pprIfaceType target
+
        | tc `ifaceTyConHasKey` charPrimLitTyConKey
        , not debug
        , IA_Arg (IfaceLitTy (IfaceCharTyLit c)) (IfaceForAllTyFlag Required) IA_Nil <- tys

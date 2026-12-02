@@ -620,3 +620,7 @@ test('OpenRegisteredNumeralUnmatched',
      [grep_errmsg(r'(GHC-83865)', [1])], compile_fail, [''])
 test('NativeOverloadedTextWrong', [grep_errmsg(r"Couldn't match type")],
      compile_fail, ['-package text'])
+test('NativePolymorphicNegativeNumeralWrong',
+     [only_ways(['normal']), grep_errmsg(r"Couldn't match type"),
+      extra_files(['../should_compile/NativePolymorphicNegativeNumeralProvider.hs'])],
+     multimod_compile_fail, ['NativePolymorphicNegativeNumeralWrong', '-fno-zap-coercions'])
