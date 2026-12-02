@@ -36,7 +36,7 @@ import GHC.Tc.Gen.Sig ( isCompleteHsSig )
 import GHC.Tc.Errors.Types
 import GHC.Tc.Errors.Ppr
 import GHC.Tc.Utils.Monad
-import GHC.Tc.Solver ( simplifyTopWanteds, tcRewriteFamilyAxioms )
+import GHC.Tc.Solver ( simplifyTopWanteds, solveEqualities, tcRewriteFamilyAxioms )
 import GHC.Tc.Solver.Monad ( bumpReductionDepthTcM, matchFamTcM, runTcS, runTcSEqualities )
 import GHC.Tc.Solver.Rewrite ( rewriteTyConAppArgsNom )
 import GHC.Tc.Solver.Solve ( solveSimpleGivens )
@@ -99,7 +99,7 @@ import GHC.Types.Basic ( RecFlag(NonRecursive), TypeOrKind(TypeLevel), intGtLimi
                        , Origin(Generated), GenReason(OtherExpansion), DoPmc(SkipPmc) )
 import GHC.Types.TypeEnv ( lookupTypeEnv )
 import GHC.Types.Var
-import GHC.Types.Id ( idDetails, idName, idType, isRecordSelector, isWithheldBodyId, mkLocalId, isClassOpId_maybe, isDFunId, realIdUnfolding, recordSelectorTyCon_maybe, setIdDetails, setInlinePragma, sourceTableId_maybe, sourceMethodTarget_maybe, sourceLiteralCons_maybe )
+import GHC.Types.Id ( idDetails, idName, idType, isRecordSelector, isWithheldBodyId, mkLocalId, isClassOpId_maybe, isDFunId, realIdUnfolding, recordSelectorTyCon_maybe, setInlinePragma, sourceTableId_maybe, sourceMethodTarget_maybe, sourceLiteralCons_maybe )
 import GHC.Types.InlinePragma ( neverInlinePragma )
 import GHC.Types.Id.Info ( IdDetails(UninterpTableId, VanillaId, WithheldBodyId), RecSelParent(RecSelData) )
 import GHC.Types.FieldLabel ( FieldLabel(flSelector) )
@@ -897,9 +897,7 @@ hsTypeMayHaveImplicitExists (L _ ty) = case ty of
   HsTupleTy _ _ ts -> anyM hsTypeMayHaveImplicitExists ts
   HsListTy _ t -> hsTypeMayHaveImplicitExists t
   HsKindSig _ t k -> (||) <$> hsTypeMayHaveImplicitExists t <*> hsTypeMayHaveImplicitExists k
-  HsOpTy _ l (L _ (WithUserRdr _ op)) r
-    | occNameFS (nameOccName op) == fsLit "/\\" -> pure True
-    | otherwise -> (||) <$> hsTypeMayHaveImplicitExists l <*> hsTypeMayHaveImplicitExists r
+  HsOpTy _ l op r -> anyM hsTypeMayHaveImplicitExists [l, op, r]
   HsTyVar _ _ (L _ (WithUserRdr _ name))
     | isTcOcc (nameOccName name) ->
         if occNameFS (nameOccName name) == fsLit "/\\"
@@ -1543,7 +1541,7 @@ tcImplicitPkgOperand open_qual formal_domain larg = case unLoc (stripParensLHsEx
 
     written_implicit_exists (L _ (HsParTy _ nested)) = written_implicit_exists nested
     written_implicit_exists (L _ (XHsType (HsTypeExistsRn ImplicitExists _ _))) = pure True
-    written_implicit_exists (L _ (HsOpTy _ _ (L _ (WithUserRdr _ op)) _))
+    written_implicit_exists (L _ (HsOpTy _ _ (L _ (HsTyVar _ _ (L _ (WithUserRdr _ op)))) _))
       | open_qual && occNameFS (nameOccName op) == fsLit "/\\" = pure True
     written_implicit_exists ty
       | Just (L _ (WithUserRdr _ name)) <- hsTyGetAppHead_maybe ty
@@ -6178,7 +6176,7 @@ tcScopedClassOperand result_ty call
                         [ cand
                         | cand <- Core.reachableClassPredArgs cls givens
                         , equalLength insts0 cand
-                        , Just u <- [tcUnifyTys (\tv -> if tv `elem` unsolved then BindMe else Skolem) insts0 cand]
+                        , Just u <- [tcUnifyTys (\tv _ -> if tv `elem` unsolved then BindMe else DontBindMe) insts0 cand]
                         , all (\tv -> isJust (Subst.lookupTyVar u tv)) unsolved
                         , eqTypes (map (Subst.substTy u) insts0) cand
                         , Just (_, dom, _) <- [Core.nativeClassSelectorTys sel cand]
@@ -6300,13 +6298,12 @@ tcRetainedFractional domain from fl = do
     Just cls | cls `hasKey` fractionalClassKey, noFreeVarsOfType domain -> return cls
     _ -> unverified
   dfun <- tcRetainedDFun from sel cls domain >>= maybe unverified return
-  let fl_tc = convertFractionalLit fl
   if domain `tcEqType` doubleTy
     then do
       wantRetainedMethod sel dfun
       let lf    = litFloatingFromFractionalLit LitDouble fl
           d_con = noLocA (XExpr (ConLikeTc (RealDataCon doubleDataCon)))
-          d_lit = noLocA (HsLit noExtField (HsDoublePrim noExtField fl_tc))
+          d_lit = noLocA (HsLit noExtField (convertLit (HsDoublePrim noExtField fl)))
       return (Core.mkConApp doubleDataCon [Core.Lit (LitFloating LitDouble lf)],
               noLocA (HsApp noExtField d_con d_lit))
     else if domain `tcEqType` floatTy
@@ -6314,7 +6311,7 @@ tcRetainedFractional domain from fl = do
       wantRetainedMethod sel dfun
       let lf    = litFloatingFromFractionalLit LitFloat fl
           f_con = noLocA (XExpr (ConLikeTc (RealDataCon floatDataCon)))
-          f_lit = noLocA (HsLit noExtField (HsFloatPrim noExtField fl_tc))
+          f_lit = noLocA (HsLit noExtField (convertLit (HsFloatPrim noExtField fl)))
       return (Core.mkConApp floatDataCon [Core.Lit (LitFloating LitFloat lf)],
               noLocA (HsApp noExtField f_con f_lit))
     else unverified

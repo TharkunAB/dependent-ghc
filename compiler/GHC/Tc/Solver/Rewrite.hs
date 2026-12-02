@@ -54,6 +54,7 @@ import GHC.Driver.Config.Core.Lint( initLintConfig )
 import GHC.Driver.DynFlags
 import GHC.Tc.Utils.Monad (rewriterTcMPlugins)
 import qualified GHC.Tc.Utils.Monad as TcM
+import GHC.Tc.Zonk.TcType (zonkId)
 import GHC.Tc.Gen.SourceTable
   ( SourceMethodPlan(..), isSourceFilterGuard, lookupSourceDFunTree
   , recordSourceMethodUse, sourceTableFamilyAppUse )
@@ -1096,7 +1097,7 @@ rewrite_one ty@ClassAppTy{}
         Nothing -> do
           givens <- getInertGivens
           pairs <- sequence
-            [ do { ev_id <- wrapTcS (TcM.liftZonkM (TcM.zonkId (ctEvEvId ev)))
+            [ do { ev_id <- wrapTcS (TcM.liftZonkM (zonkId (ctEvEvId ev)))
                  ; let is_direct = case ctEvOrigin ev of
                                      GivenOrigin {} -> True
                                      _              -> False
@@ -1126,7 +1127,7 @@ rewrite_one ty@ClassAppTy{}
                   , let rhs_super = ClassAppTy sel insts_l (TermVarTy d_sub) op' kind_l
                   , Just co_super <- proveClassAppSuper lhs_ty rhs_super -> do
                       bindings <- liftTcS (getInScopeEvBindsVars >>= traverse getTcEvBindsMap)
-                      case firstJust (\scope -> lookupEvBind scope dict_l) bindings of
+                      case firstJusts (map (`lookupEvBind` dict_l) bindings) of
                         Just _ -> do
                           matches <- liftTcS (sourceSuperEvidenceMatches bindings dict_l d_sub)
                           if matches

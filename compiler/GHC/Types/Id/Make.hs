@@ -37,7 +37,7 @@ import GHC.Core.Type
 import GHC.Core.Multiplicity
 import GHC.Core.TyCo.Rep
 import GHC.Core.FamInstEnv
-import GHC.Core.Predicate( isEqPrimPred, isUnaryClass )
+import GHC.Core.Predicate( isEqPred, isUnaryClass )
 import GHC.Core.Coercion
 import GHC.Core.Reduction
 import GHC.Core.Make
@@ -988,7 +988,7 @@ mkDataConRep platform dc_bang_opts fam_envs wrap_name data_con
                       | canUnpackRetainedField tycon tele mb (scaledThing arg_ty)
                       = case dataConSrcToImplBang platform bang_opts fam_envs arg_ty src_bang of
                           ibang@(HsUnpack {})
-                            | any (isEqPrimPred . scaledThing . fst)
+                            | any (isEqPred . scaledThing . fst)
                                   (fst (dataConArgRep platform arg_ty ibang))
                             -> dataConSrcToImplBang platform no_unbox_opts fam_envs arg_ty (strip_unpack src_bang)
                           ibang -> ibang

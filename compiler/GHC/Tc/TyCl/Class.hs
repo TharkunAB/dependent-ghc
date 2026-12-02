@@ -60,6 +60,7 @@ import GHC.Driver.DynFlags
 import GHC.Types.Id
 import GHC.Types.Name
 import GHC.Types.Name.Env
+import GHC.Types.Name.Reader ( WithUserRdr(..) )
 import GHC.Types.Name.Set
 import GHC.Types.Var
 import GHC.Types.Var.Env ( lookupVarEnv )
@@ -177,7 +178,7 @@ tcClassSigs clas cls_bndrs sigs def_methods
                { mb_hdr <- tcClassMethodHeader op_name cls_bndrs mb_raw_hdr
                ; case lookupNameEnv gen_dm_env op_name of
                    Just (gdm_loc, gdm_ty, mb_gdm_hdr) -> do
-                     { unless (mb_gdm_hdr == mb_hdr) $
+                     { unless (same_hdr mb_gdm_hdr mb_hdr) $
                          addErrTc (TcRnClassMethodHeaderError (CMHE_DefaultSigMismatch op_name))
                      ; return (op_name, op_ty, Just (GenericDM (gdm_loc, gdm_ty)), mb_hdr) }
                    Nothing
@@ -191,6 +192,12 @@ tcClassSigs clas cls_bndrs sigs def_methods
            ; forM op_names $ \(L loc op_name) -> do
                { mb_hdr <- tcClassMethodHeader op_name cls_bndrs mb_raw_hdr
                ; return (op_name, (locA loc, gen_op_ty, mb_hdr)) } }
+
+    same_hdr :: Maybe ClassOpHeader -> Maybe ClassOpHeader -> Bool
+    same_hdr Nothing   Nothing   = True
+    same_hdr (Just h1) (Just h2) = equalLength h1 h2 &&
+      and (zipWith (\(i1, f1) (i2, f2) -> i1 == i2 && cmpForAllTyFlagExactly f1 f2 == EQ) h1 h2)
+    same_hdr _         _         = False
 
 -- | Validate a Proposal #267 class method header against the class binders.
 -- Inferred kind variables omitted from the user header are prepended with
@@ -210,12 +217,12 @@ tcClassMethodHeader meth_name cls_bndrs (Just raw_bndrs) = do
         [ (idx, Inferred)
         | (idx, b) <- zip [0 :: Int ..] cls_bndrs
         , not (idx `elem` seen)
-        , tyConBndrVisForAllTyFlag (binderFlag b) == Inferred ]
+        , cmpForAllTyFlagExactly (tyConBndrVisForAllTyFlag (binderFlag b)) Inferred == EQ ]
       missing_explicit =
         [ tyVarName (binderVar b)
         | (idx, b) <- zip [0 :: Int ..] cls_bndrs
         , not (idx `elem` seen)
-        , tyConBndrVisForAllTyFlag (binderFlag b) /= Inferred ]
+        , cmpForAllTyFlagExactly (tyConBndrVisForAllTyFlag (binderFlag b)) Inferred /= EQ ]
   unless (null missing_explicit) $
     addErrTc (TcRnClassMethodHeaderError (CMHE_MissingVars meth_name missing_explicit))
   let full_hdr = inferred_prefix ++ user_hdr
@@ -305,7 +312,7 @@ checkClassMethodHeaderBind is_default clas sel_id scope_tvs inst_tys bind
     meth_name = idName sel_id
     user_hdr  = [ (idx, flag)
                 | (idx, flag) <- classOpHeaderBinders clas sel_id
-                , flag /= Inferred ]
+                , cmpForAllTyFlagExactly flag Inferred /= EQ ]
 
     check_match :: LMatch GhcRn (LHsExpr GhcRn)
                 -> TcM ([(Name, TcTyVar)], LMatch GhcRn (LHsExpr GhcRn))
@@ -329,7 +336,7 @@ checkClassMethodHeaderBind is_default clas sel_id scope_tvs inst_tys bind
           (binds2, pats') <- strip_pats mloc rest_hdr rest_pats
           return (binds1 ++ binds2, pats')
     strip_pats mloc ((idx, Specified) : rest_hdr) (pat@(L pat_loc (InvisPat _ tp)) : rest_pats)
-      | any (\(_, f) -> f == Required) rest_hdr || not (looks_like_fresh_method_tv tp)
+      | any (\(_, f) -> isVisibleForAllTyFlag f) rest_hdr || not (looks_like_fresh_method_tv tp)
       = do binds1 <- check_cls_ty_pat (locA pat_loc) (inst_tys !! idx) tp
            (binds2, pats') <- strip_pats mloc rest_hdr rest_pats
            return (binds1 ++ binds2, pats')

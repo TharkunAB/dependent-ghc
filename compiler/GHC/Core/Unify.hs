@@ -1739,7 +1739,7 @@ hasRetainedFunction = getAny . go_ty
       , tcf_termvar = const mempty
       , tcf_termbinder = \_ _ -> Any True
       , tcf_tycobinder = \_ body -> body
-      , tcf_hole = \h -> go_ty (coHoleLhs h) <> go_ty (coHoleRhs h) }
+      , tcf_hole = \h -> go_ty (coHoleLhs h) `mappend` go_ty (coHoleRhs h) }
 
 {- Note [Matching retained function types]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

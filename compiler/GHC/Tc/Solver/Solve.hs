@@ -471,7 +471,7 @@ solveImplication imp@(Implic { ic_tclvl  = tclvl
       Just (guards, proof) -> do
         bindings <- getInScopeEvBindsVars >>= traverse TcS.getTcEvBindsMap
         selected <- and <$> mapM (\(wanted, dfun) ->
-                      sourceMethodEvidenceMatches bindings wanted dfun) guards
+                      sourceMethodEvidenceMatches bindings wanted (mkExpectedSourceDFun dfun)) guards
         traceTcS "select source let equality" (ppr proof <+> ppr selected)
         return (if selected then proof : given_ids else given_ids)
 

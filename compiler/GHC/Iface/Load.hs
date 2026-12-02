@@ -122,7 +122,7 @@ import GHC.Parser.Annotation( noLocA, noAnn )
 import GHC.Types.Annotations
 import GHC.Types.Id
 import GHC.Types.Id.Info ( IdDetails(UninterpTableId, VanillaId, WithheldBodyId) )
-import GHC.Types.Var ( TyVar, VarBndr(..), Specificity(..), ForAllTyFlag(..), DepFunTyFlag(..), mkTyVar, isTyVar, tyVarKind, varType )
+import GHC.Types.Var ( TyVar, VarBndr(..), Specificity(..), ForAllTyFlag(..), DepFunTyFlag(..), mkTyVar, isTyVar, tyVarKind, varType, setIdDetails )
 import GHC.Types.Var.Env ( mkInScopeSet )
 import GHC.Types.Var.Set ( elemVarSet, delVarSet, unionVarSet )
 import GHC.Types.Unique.Supply ( MonadUnique, getUniqueM )
@@ -656,7 +656,7 @@ synthUninterpretedFamilySpec fun_ty = runMaybeT $ do
                 bndr  = case vis of
                           DepFunVisible          -> PeeledVis tv' True
                           DepFunInvisibleSpec sp -> PeeledInvis tv' sp
-            (bs, res) <- peel (Subst.extendInScope subst tv') rest'
+            (bs, res) <- peel (Subst.extendSubstInScope subst tv') rest'
             pure (bndr : bs, res)
         | otherwise -> mzero
 
@@ -668,7 +668,7 @@ synthUninterpretedFamilySpec fun_ty = runMaybeT $ do
           guard (tcIsLiftedTypeKind (typeKind dom'))
           u <- lift getUniqueM
           let tv' = mkTyVar (mkSystemName u (mkTyVarOccFS (fsLit "z"))) dom'
-          (bs, res) <- peel (Subst.extendInScope subst tv') rest
+          (bs, res) <- peel (Subst.extendSubstInScope subst tv') rest
           pure (PeeledVis tv' False : bs, res)
         FTF_T_T -> pure ([], Subst.substTy subst ty)
         _       -> mzero

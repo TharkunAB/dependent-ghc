@@ -980,9 +980,11 @@ tc_iface_decl _ _ (IfacePatSyn{ ifName = name
   = do { traceIf (text "tc_iface_decl" <+> ppr name)
        ; matcher <- tc_pr if_matcher
        ; builder <- traverse tc_pr if_builder
-       ; bindIfaceForAllBndrs univ_bndrs $ \univ_tvs -> do
-       { bindIfaceForAllBndrs ex_bndrs $ \ex_tvs -> do
-       { patsyn <- forkM (mk_doc name) $
+       ; bindIfaceForAllBndrs univ_bndrs $ \if_univ_tvs -> do
+       { bindIfaceForAllBndrs ex_bndrs $ \if_ex_tvs -> do
+       { let univ_tvs = [Bndr tv (ifaceForAllTyFlag vis) | Bndr tv vis <- if_univ_tvs]
+             ex_tvs   = [Bndr tv (ifaceForAllTyFlag vis) | Bndr tv vis <- if_ex_tvs]
+       ; patsyn <- forkM (mk_doc name) $
              do { prov_theta <- tcIfaceCtxt prov_ctxt
                 ; req_theta  <- tcIfaceCtxt req_ctxt
                 ; pat_ty     <- tcIfaceType pat_ty

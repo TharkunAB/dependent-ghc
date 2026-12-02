@@ -1025,8 +1025,8 @@ openExprEqM limit obtain fresh_var = go 2 emptyVarEnv
     eqSusp case_depth rigid s1 s2
       | eqSuspAlpha 16 emptyVarEnv s1 s2 = pure (Right ())
       | otherwise = do
-          w1 <- evaluate True False limit (obtain_rigid rigid) (const (pure ())) (const (pure ())) emptyVarSet Nothing s1
-          w2 <- evaluate True False limit (obtain_rigid rigid) (const (pure ())) (const (pure ())) emptyVarSet Nothing s2
+          w1 <- evaluate True False limit (obtain_rigid rigid) (const (pure ())) (const (pure ())) (\_ ty -> pure ty) emptyVarSet Nothing s1
+          w2 <- evaluate True False limit (obtain_rigid rigid) (const (pure ())) (const (pure ())) (\_ ty -> pure ty) emptyVarSet Nothing s2
           eqWhnf case_depth rigid w1 w2
 
     eqWhnf case_depth rigid w1 w2 = case (w1, w2) of

@@ -1247,7 +1247,8 @@ isHereditarilyInhabitedArgTy poly_tvs = completable emptyUniqSet maxDepth
 
     con_inhabited :: UniqSet TyCon -> Int -> [Type] -> DataCon -> Bool
     con_inhabited no_reenter fuel ty_args dc =
-      null (dataConEqSpec dc)
+      let (_, _, eq_spec, _, _, _) = dataConFullSig dc
+      in null eq_spec
       && null (dataConExTyCoVars dc)
       && null (dataConTheta dc)
       && all isNothing (dataConRepArgBinders dc)
@@ -1288,7 +1289,8 @@ isHereditarilyInhabitedArgTy poly_tvs = completable emptyUniqSet maxDepth
 
     con_completable :: UniqSet TyCon -> Int -> [Type] -> DataCon -> Bool
     con_completable assumed fuel ty_args dc =
-      null (dataConEqSpec dc)
+      let (_, _, eq_spec, _, _, _) = dataConFullSig dc
+      in null eq_spec
       && null (dataConExTyCoVars dc)
       && null (dataConTheta dc)
       && all isNothing (dataConRepArgBinders dc)

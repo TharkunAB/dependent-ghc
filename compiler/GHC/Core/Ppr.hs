@@ -42,7 +42,8 @@ import GHC.Types.Demand
 import GHC.Types.Cpr
 import GHC.Core.DataCon
 import GHC.Core.TyCon
-import GHC.Core.Type ( eqType, typeKind )
+import GHC.Core.Type ( typeKind )
+import GHC.Core.TyCo.Compare ( eqType )
 import GHC.Core.TyCo.Ppr
 import GHC.Core.Coercion
 import GHC.Data.Pair ( Pair(..) )

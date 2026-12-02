@@ -2447,9 +2447,9 @@ eligibleDirectScopeType ty = isJust $ do
     let (tvs, tau) = splitForAllTyVars ty
     (_, Scaled _ cb_ty : Scaled _ op_ty : _, _) <- pure (splitFunTys tau)
     let is_t_ok = case tvs of
-          [g_tv, _, a_tv] -> is_alg0 (varType g_tv) && is_alg0 (varType a_tv)
-          [g_tv, _]       -> is_alg0 (varType g_tv)
-          _               -> False
+          [(_, g_tv), _, (_, a_tv)] -> is_alg0 (varType g_tv) && is_alg0 (varType a_tv)
+          [(_, g_tv), _]            -> is_alg0 (varType g_tv)
+          _                         -> False
     guard is_t_ok
     let arity = if length tvs == 3 then 2 else 1
     (term, t_args) <- splitTyConApp_maybe op_ty

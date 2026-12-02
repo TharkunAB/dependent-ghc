@@ -136,7 +136,7 @@ import GHC.Types.Basic (LeftOrRight(..), Origin(..), SourceTableOrigin(..), Unfo
 import GHC.Types.Error (errorsFound)
 import GHC.Types.Id
   ( globaliseId, idArity, idCbvMarks_maybe, idCoreRules, idInfo, idInlineActivation, idInlinePragma, idJoinArity, idMult, idName
-  , idUnfolding, isClassOpId_maybe, isDataConId_maybe, isDataConWorkId_maybe, isFCallId, isJoinId, isPrimOpId_maybe
+  , idType, idUnfolding, isClassOpId_maybe, isDataConId_maybe, isDataConWorkId_maybe, isFCallId, isJoinId, isPrimOpId_maybe
   , mkLocalId, mkSysLocal, mkSysLocalM, mkVanillaGlobal, realIdUnfolding, setIdExported, setIdInfo, setIdType, setSourceMethodIds
   , sourceLiteralCons_maybe, sourceMethodAliases, sourceMethodDFunClass, sourceMethodTarget_maybe, sourceTableId_maybe
   , splitSourceDFunTy, uninterpTableId_maybe )
@@ -1477,7 +1477,8 @@ readRuleIfaceUnfolding v
           , not (isHoleModule mod)
           , not (isInteractiveModule mod)
           , not (is_boot_import tcg_env installed) -> do
-              mb_iface <- case lookupHugByModule mod (hsc_HUG hsc_env) of
+              mb_hmi <- liftIO (lookupHugByModule mod (hsc_HUG hsc_env))
+              mb_iface <- case mb_hmi of
                 Just hmi -> pure (Just (hm_iface hmi))
                 Nothing
                   | not (isOneShot (ghcMode dflags))
@@ -4301,13 +4302,6 @@ publishCompiledWithGuard owner cct = do
                     pure (if checkValid (concatMap branchesOf [spine, guard_tc]) then Just (spine, [guard_tc]) else Nothing)
               _ -> pure Nothing
   where
-    findProjListTy (RhsTupleProj _ l _)    = Just l
-    findProjListTy (RhsCon _ _ args)       = listToMaybe (mapMaybe findProjListTy args)
-    findProjListTy (RhsCall _ _ args)      = listToMaybe (mapMaybe findProjListTy args)
-    findProjListTy (RhsApply _ args)       = listToMaybe (mapMaybe findProjListTy args)
-    findProjListTy (RhsGuard _ no_r yes_r) = findProjListTy no_r <|> findProjListTy yes_r
-    findProjListTy _                       = Nothing
-
     allocateCallbackGuard term kind_binders instantiate [pred_dom, list_dom] = do
       let pred_k = instantiate pred_dom; list_k = instantiate list_dom
           el_k = case caseDatatype list_k of { Just (_, [e]) -> e; _ -> liftedTypeKind }
@@ -4317,25 +4311,35 @@ publishCompiledWithGuard owner cct = do
       pure (g_name, g_ax, kind_binders ++ mkAnonTyConBinders g_ops)
     allocateCallbackGuard term _ _ _ = pprPanic "allocateCallbackGuard" (ppr term)
 
-    publishPats _ scoped [] = pure ([], scoped)
-    publishPats instantiate scoped (p : ps) = do
-      (t, s') <- publishPat instantiate scoped p
-      (ts, s'') <- publishPats instantiate s' ps
-      pure (t : ts, s'')
+findProjListTy :: CoreRhs -> Maybe Type
+findProjListTy (RhsTupleProj _ l _)    = Just l
+findProjListTy (RhsCon _ _ args)       = listToMaybe (mapMaybe findProjListTy args)
+findProjListTy (RhsCall _ _ args)      = listToMaybe (mapMaybe findProjListTy args)
+findProjListTy (RhsApply _ args)       = listToMaybe (mapMaybe findProjListTy args)
+findProjListTy (RhsGuard _ no_r yes_r) = findProjListTy no_r <|> findProjListTy yes_r
+findProjListTy _                       = Nothing
 
-    publishPat instantiate scoped (PatVar ident) = do
-      let kind = instantiate (varType ident)
-          indices = [(TermVarTy runtime, tv) | (runtime, tv) <- scoped]
-          checked_k
-            | not (anyFreeVarsOfType isId kind) = kind
-            | Just abstracted <- abstractNativeIndices indices kind, not (anyFreeVarsOfType isId abstracted) = abstracted
-            | otherwise = panic "publishCompiledWithGuard: unchecked field kind"
-          occ_str = occNameString (nameOccName (varName ident))
-      field <- flip mkTyVar checked_k <$> newSysName (mkTyVarOcc (if null occ_str then "field" else occ_str))
-      pure (mkTyVarTy field, (ident, field) : scoped)
-    publishPat instantiate scoped (PatCon dc params children) = do
-      (fs, s') <- publishPats instantiate scoped children
-      pure (mkPromotedDataConApp dc (map instantiate params ++ fs), s')
+publishPats :: (Type -> Type) -> [(Id, TyVar)] -> [CorePat] -> TcM ([Type], [(Id, TyVar)])
+publishPats _ scoped [] = pure ([], scoped)
+publishPats instantiate scoped (p : ps) = do
+  (t, s') <- publishPat instantiate scoped p
+  (ts, s'') <- publishPats instantiate s' ps
+  pure (t : ts, s'')
+
+publishPat :: (Type -> Type) -> [(Id, TyVar)] -> CorePat -> TcM (Type, [(Id, TyVar)])
+publishPat instantiate scoped (PatVar ident) = do
+  let kind = instantiate (varType ident)
+      indices = [(TermVarTy runtime, tv) | (runtime, tv) <- scoped]
+      checked_k
+        | not (anyFreeVarsOfType isId kind) = kind
+        | Just abstracted <- abstractNativeIndices indices kind, not (anyFreeVarsOfType isId abstracted) = abstracted
+        | otherwise = panic "publishCompiledWithGuard: unchecked field kind"
+      occ_str = occNameString (nameOccName (varName ident))
+  field <- flip mkTyVar checked_k <$> newSysName (mkTyVarOcc (if null occ_str then "field" else occ_str))
+  pure (mkTyVarTy field, (ident, field) : scoped)
+publishPat instantiate scoped (PatCon dc params children) = do
+  (fs, s') <- publishPats instantiate scoped children
+  pure (mkPromotedDataConApp dc (map instantiate params ++ fs), s')
 
 translateRhs :: TyCon -> (TyCon, TyCon) -> (Type -> Type) -> [(Id, TyVar)] -> CoreRhs -> Type
 translateRhs family (fst_tc, snd_tc) instantiate fields = go

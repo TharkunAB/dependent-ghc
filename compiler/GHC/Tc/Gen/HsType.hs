@@ -186,8 +186,8 @@ import GHC.Types.Literal (litValue, mkLitIntWrap, mkLitWordWrap)
 import GHC.Types.Literal.Floating (LitFloatingType(..), litFloatingToHostDouble, litFloatingToHostFloat)
 import GHC.Platform (platformInIntRange)
 import GHC.Float (castDoubleToWord64, castFloatToWord32)
-import GHC.Types.Id ( idName, isClassOpId_maybe, isRecordSelector, mkLocalId, mkSysLocalM, setInlinePragma, sourceTableId_maybe, sourceTableKeepsExecutable )
-import GHC.Types.Id.Info ( IdDetails(SourceTableId) )
+import GHC.Types.Id ( idName, isClassOpId_maybe, isRecordSelector, isWithheldBodyId, mkLocalId, mkSysLocalM, setInlinePragma, sourceTableId_maybe, sourceTableKeepsExecutable )
+import GHC.Types.Id.Info ( IdDetails(SourceTableId, WithheldBodyId) )
 import GHC.Types.InlinePragma ( InlineSpec(NoInline), neverInlinePragma, setInlinePragmaSpec )
 import GHC.Types.Name.Env
 import GHC.Types.Name.Reader
@@ -4851,19 +4851,6 @@ tcTermAppInType mode rn_ty exp_kind
                actual <- zonkTcTypeIfNeeded domain
                fmap (checkTableMethod fun) <$> lookupSourceBinaryMethod fun actual
              Nothing -> pure Nothing
-    checkedExplicitClassMethod cls fun exp_ty_args arg = do
-      mb_dom <- case retainedDomain arg of
-        Just domain -> pure (Just domain)
-        Nothing -> tryTcDiscardingErrs (pure Nothing) (Just . snd <$> tc_infer_lhs_type mode arg)
-      case mb_dom of
-        Just domain -> do
-          actual <- zonkTcTypeIfNeeded domain
-          mb_insts <- tcScopedClassInstArgs mode cls fun exp_ty_args actual
-          case mb_insts of
-            Right insts -> fmap (checkMethodPlan fun [HsValArg noExtField arg]) <$> lookupSourceClassMethod fun insts
-            Left _ -> pure Nothing
-        Nothing -> pure Nothing
-
     checkedClassMethod fun [arg]
       | Just cls <- isClassOpId_maybe fun
       , Just domain <- retainedDomain arg
@@ -4888,6 +4875,19 @@ tcTermAppInType mode rn_ty exp_kind
                  Nothing   -> fmap (checkTableMethod fun) <$> lookupSourceUnaryMethod fun actual
              Nothing -> pure Nothing
     checkedClassMethod _ _ = pure Nothing
+
+    checkedExplicitClassMethod cls fun exp_ty_args arg = do
+      mb_dom <- case retainedDomain arg of
+        Just domain -> pure (Just domain)
+        Nothing -> tryTcDiscardingErrs (pure Nothing) (Just . snd <$> tc_infer_lhs_type mode arg)
+      case mb_dom of
+        Just domain -> do
+          actual <- zonkTcTypeIfNeeded domain
+          mb_insts <- tcScopedClassInstArgs mode cls fun exp_ty_args actual
+          case mb_insts of
+            Right insts -> fmap (checkMethodPlan fun [HsValArg noExtField arg]) <$> lookupSourceClassMethod fun insts
+            Left _ -> pure Nothing
+        Nothing -> pure Nothing
 
     -- The kind of an inferred receiver without its outer invisible
     -- quantifiers. A bare [] has the kind forall a. List a, so a method
@@ -4979,7 +4979,7 @@ tcScopedClassInstArgs mode cls sel exp_ty_args operand_ty
                          [ cand
                          | cand <- Core.reachableClassPredArgs cls (mode_dictionaries mode)
                          , equalLength insts0 cand
-                         , Just u <- [tcUnifyTys (\tv -> if tv `elem` unsolved then BindMe else Skolem) insts0 cand]
+                         , Just u <- [tcUnifyTys (\tv _ -> if tv `elem` unsolved then BindMe else DontBindMe) insts0 cand]
                          , all (\tv -> isJust (Subst.lookupTyVar u tv)) unsolved
                          , eqTypes (map (Subst.substTy u) insts0) cand
                          , Just (_, dom, _) <- [Core.nativeClassSelectorTys sel cand]
@@ -8420,7 +8420,7 @@ resolveRecTcTypes tenv = go
     go (DepFunTy vis b r) = DepFunTy vis (updateIdTypeAndMult go b) (go r)
     go (ExistsTy vis b r) = ExistsTy vis (setTyVarKind b (go (tyVarKind b))) (go r)
     go (DepDictTy b r)    = DepDictTy (updateIdTypeAndMult go b) (go r)
-    go (ClassAppTy s a d x k) = ClassAppTy (updateIdTypeAndMult go s) (go a) (go d) (go x) (go k)
+    go (ClassAppTy s a d x k) = ClassAppTy (updateIdTypeAndMult go s) (map go a) (go d) (go x) (go k)
     go t                  = t
 
 isSigmaTyConName :: Name -> Bool

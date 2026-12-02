@@ -1496,8 +1496,9 @@ dubiousDataConInstArgTys dc tc_args = arg_tys
 canUnboxRetainedDataCon :: DataCon -> Bool
 canUnboxRetainedDataCon dc
   | null (dataConRepArgBinders dc) = True
-  | otherwise = null (dataConRepTeleBndrs dc)
-                && null (dataConEqSpec dc)
+  | otherwise = let (_, _, eq_spec, _, _, _) = dataConFullSig dc
+                in null (dataConRepTeleBndrs dc)
+                   && null eq_spec
 
 -- | One flag per representation argument of 'dc': 'True' for a retained
 -- 'foreach' field, 'False' for ordinary fields and leading constraints.

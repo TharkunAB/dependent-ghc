@@ -6,6 +6,7 @@ module GHC.Tc.Errors.Types (
   , TcRnMessageOpts(..)
   , RetainedQuantificationError(..)
   , ExistsPackProblem(..)
+  , ClassMethodHeaderErrReason(..)
   , mkTcRnUnknownMessage
   , TcRnMessageDetailed(..), ErrInfo(..)
   , TypeDataForbids(..)
