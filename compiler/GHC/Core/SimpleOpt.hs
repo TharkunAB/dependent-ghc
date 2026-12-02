@@ -749,6 +749,9 @@ simple_app env (Var v) as
     || v `hasKey` leftSectionKey
     || v `hasKey` rightSectionKey
     || v `hasKey` coerceKey
+    || v `hasKey` seqIdKey
+    || v `hasKey` oneShotKey
+    || v `hasKey` runRWKey
     || (v `hasKey` unsafeCoercePrimIdKey && is_ghci_result_box as)
     || maybe False isNewDataCon (isDataConWrapId_maybe v)
   , let unf = idUnfolding v

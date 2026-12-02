@@ -712,6 +712,10 @@ tcRnSrcDecls explicit_mod_hdr export_ies decls
                           , tcg_fords     = fords'     ++ fords_mf
                           , tcg_patsyns   = pat_syns'  ++ patsyns_mf } } ;
 
+        -- Attach deferred UninterpTableId details now that zonked top-level
+        -- value binders are present in tcg_type_env.
+      ; tcg_env' <- installForgetMTyCons tcg_env'
+
         -- The interface also carries the equations of eligible source functions.
         -- See Note [Certifying source equations from Core] in GHC.Tc.Gen.SourceTable.
       ; tcg_env' <- setGblEnv tcg_env' $ do
@@ -4520,28 +4524,23 @@ installForgetMTyCons env = do
   env1 <- if null new_tcs
           then pure env
           else setGblEnv env (fst <$> addTyConsToGblEnv new_tcs)
-  let resolved_uninterp =
-        [ (v, owner_nm, fam_tc)
-        | (owner_nm, fam_tc) <- uninterp_owners
-        , Just (AnId v) <- [lookupTypeEnv (tcg_type_env env1) owner_nm] ]
-      pending_uninterp =
-        [ pair
-        | pair@(owner_nm, _) <- uninterp_owners
-        , case lookupTypeEnv (tcg_type_env env1) owner_nm of
-            Just (AnId _) -> False
-            _             -> True ]
-  -- Local bindings enter tcg_type_env only after final zonking (zonkTcGblEnv);
-  -- keep unresolved owners queued until they appear in tcg_type_env.
-  unless (null pending_uninterp) $ setGblEnv env1 $
-    for_ pending_uninterp $ \(owner_nm, fam_tc) ->
-      recordUninterpRetainedOwner owner_nm fam_tc
-  let upd_uninterp_ids =
+  let (matched_uninterp, pending_uninterp) =
+        partition (\(owner_nm, _) -> case lookupTypeEnv (tcg_type_env env1) owner_nm of
+                                       Just (AnId _) -> True
+                                       _             -> False)
+                  uninterp_owners
+      upd_uninterp_ids =
         [ setIdDetails v (UninterpTableId owner_nm fam_tc' (isWithheldBodyId v))
-        | (v, owner_nm, fam_tc) <- resolved_uninterp
+        | (owner_nm, fam_tc) <- matched_uninterp
+        , Just (AnId v) <- [lookupTypeEnv (tcg_type_env env1) owner_nm]
         , case idDetails v of { VanillaId -> True; WithheldBodyId -> True; _ -> False }
         , let fam_tc' = case lookupTypeEnv (tcg_type_env env1) (tyConName fam_tc) of
                           Just (ATyCon existing) -> existing
                           _                      -> fam_tc ]
+  -- Keep owners whose top-level bindings have not entered tcg_type_env yet so
+  -- the post-zonk installForgetMTyCons call attaches their UninterpTableId.
+  unless (null pending_uninterp) $
+    setGblEnv env1 $ for_ pending_uninterp (uncurry recordUninterpRetainedOwner)
   env1b <- if null upd_uninterp_ids
            then pure env1
            else setGblEnv env1 (tcExtendGlobalValEnv upd_uninterp_ids getGblEnv)
