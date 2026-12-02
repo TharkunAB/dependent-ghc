@@ -461,3 +461,7 @@ test('BareTopLevelConstant', [only_ways(['normal'])], compile, ['-O2 -dcore-lint
 test('BareTopLevelConstantImported',
      [only_ways(['normal']), extra_files(['BareTopLevelConstantImportedDef.hs'])],
      multimod_compile, ['BareTopLevelConstantImported', '-v0 -O2 -dcore-lint'])
+test('VerifiedUserRulesLocal', [only_ways(['normal'])], compile, ['-O2 -dcore-lint'])
+test('VerifiedUserRulesImported',
+     [only_ways(['normal']), extra_files(['VerifiedUserRulesImportedDef.hs'])],
+     multimod_compile, ['VerifiedUserRulesImported', '-v0 -O2 -dcore-lint'])

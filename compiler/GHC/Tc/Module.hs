@@ -90,11 +90,12 @@ import {-# SOURCE #-} GHC.Tc.Gen.ClosedEval (checkClosedCallLocalRules)
 import GHC.Tc.Gen.SourceTable (hasExprHole, hasPendingTypedSplice, sourceTableTyCons, sourceCaseTables, uninterpEquationTables, sourceMapperType, sourceMapperTable, sourceCharacterTables, sourceRetainedWitnessTables, sourceLocalBooleanCases, checkLocalRetainedWitnessExports, isMonomorphicRetainedWitness,
                                isStructuralSourceTable, isNominalStructuralSource, isSimpleNominalTable, isLargeElimTable, pruneDeadNonRecLets, rebuildSourceFamilyWith,
                                isSourceFilterGuard, sourceTableCallees, sourceTableFamilyUse,
-                               sourceRuleOwners, sourceRuleOwnersAt, visibleSourceMethodRules, unloadedSourceRuleHeads,
-                               hasSourceMethodRule, hasSourceMethodRuleAt, sourceLiteralWorkers, checkSourceMethodUses,
+                               sourceRuleOwners, sourceRuleOwnersAt, unverifiedLocalRuleOwners, visibleSourceMethodRules, unloadedSourceRuleHeads,
+                               hasSourceMethodRule, hasSourceMethodRuleAt, hasUnverifiedSourceMethodRule, sourceLiteralWorkers, checkSourceMethodUses,
                                checkOptionalSourceUses, checkAndInstallSourceProofs,
+                               desugarLocalDefsForRuleCheck,
                                addSourceMethods, certifyLocalInstanceMethods,
-                               finalCoreMapperOwner, finalCoreRuleConflict,
+                               finalCoreMapperOwner, finalCoreRuleConflict, finalCoreRuleConflictM,
                                sourceMapSelector, sourceTableDependencies)
 import GHC.Tc.Gen.Foreign
 import GHC.Tc.Deriv (DerivInfo(..))
@@ -212,7 +213,7 @@ import Control.Monad.Trans.Writer.CPS
 import Data.Data (Data, cast, gmapQ)
 import Data.Function (on)
 import Data.Functor.Classes ( liftEq )
-import Data.List (find, partition, sort, sortBy)
+import Data.List (partition, sort, sortBy)
 import Data.List.NonEmpty ( NonEmpty (..) )
 import qualified Data.List.NonEmpty as NE
 import Data.Ord
@@ -888,14 +889,36 @@ installSourceTables tables = do
       visible <- if rewriting then Just <$> visibleSourceMethodRules env else pure Nothing
       unloaded <- if rewriting then unloadedSourceRuleHeads env else pure emptyNameSet
       used <- scs_table_uses <$> readTcRef (tcg_source_check env)
-      let ruled = sourceRuleOwners (tcg_rules env)
+      ruled <- unverifiedLocalRuleOwners env Nothing (tcg_rules env)
+      local_defs_ref <- newTcRef Nothing
+      let get_local_defs = do
+            cached <- readTcRef local_defs_ref
+            case cached of
+              Just defs -> pure defs
+              Nothing   -> do
+                defs <- desugarLocalDefsForRuleCheck env
+                updTcRef local_defs_ref (const (Just defs))
+                pure defs
           changed fun
-            | finalCoreMapperOwner fun =
-                maybe False (\vis -> isJust (finalCoreRuleConflict units vis unloaded ruled fun)) visible
-            | otherwise =
-                idName fun `elemNameSet` ruled
-                || idName fun `elemNameSet` unloaded
-                || maybe False (`hasSourceMethodRule` fun) visible
+            | finalCoreMapperOwner fun = case visible of
+                Nothing  -> pure False
+                Just vis -> case finalCoreRuleConflict units vis unloaded ruled fun of
+                  Nothing -> pure False
+                  Just _  -> do
+                    local_defs <- get_local_defs
+                    isJust <$> finalCoreRuleConflictM units vis unloaded local_defs ruled fun
+            | idName fun `elemNameSet` ruled || idName fun `elemNameSet` unloaded = pure True
+            | otherwise = case visible of
+                Nothing -> pure False
+                Just vis
+                  | not (hasSourceMethodRule vis fun) -> pure False
+                  | otherwise -> do
+                      local_defs <- get_local_defs
+                      hasUnverifiedSourceMethodRule units vis unloaded local_defs ruled fun
+          find_bad [] = pure Nothing
+          find_bad (v : vs) = do
+            bad <- changed v
+            if bad then pure (Just v) else find_bad vs
       ids <- forM (zip prepared dependencies) $ \((fun, table, origin, target_details), callees) -> do
         let name = idName fun
             reject diagnostic = do
@@ -904,18 +927,21 @@ installSourceTables tables = do
               pure fun
         case callees of
           Nothing -> reject (TcRnNoSourceTable name)
-          Just deps | Just bad <- find changed (case origin of
-                        FinalCoreSourceTable -> deps
-                        NominalSourceTable | not rewriting, isStructuralSourceTable table -> deps
-                        _ -> fun : deps)
-            -> reject (TcRnRetainedQuantificationError (RetainedSourceRule (idName bad)))
           Just deps -> do
-            for_ (fun : deps) $ \callee ->
-              when (nameIsLocalOrFrom (tcg_semantic_mod env) (idName callee)) $
-                keepAlive (idName callee)
-            pure $ case idDetails fun of
-              VanillaId -> setIdDetails fun target_details
-              _ -> fun
+            let check_list = case origin of
+                  FinalCoreSourceTable -> deps
+                  NominalSourceTable | not rewriting, isStructuralSourceTable table -> deps
+                  _ -> fun : deps
+            mb_bad <- find_bad check_list
+            case mb_bad of
+              Just bad -> reject (TcRnRetainedQuantificationError (RetainedSourceRule (idName bad)))
+              Nothing -> do
+                for_ (fun : deps) $ \callee ->
+                  when (nameIsLocalOrFrom (tcg_semantic_mod env) (idName callee)) $
+                    keepAlive (idName callee)
+                pure $ case idDetails fun of
+                  VanillaId -> setIdDetails fun target_details
+                  _ -> fun
       let accepted = mkNameSet
             [ tyConName tbl
             | ((_, tbl, _, _), fn') <- zip prepared ids

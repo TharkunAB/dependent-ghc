@@ -39,9 +39,10 @@ import GHC.Tc.Errors.Types
 import GHC.Tc.Gen.Expr (tcCheckMonoExpr)
 import GHC.Tc.Gen.OpenTypeEval (readOpenDefinition, readOpenMethodWorker)
 import GHC.Tc.Gen.SourceTable
-  ( captureSourceMethodProof, closedSourceProofArgs, currentImportedId
-  , isImportedTableWithoutEquations, sourceRuleOwners
-  , unloadedSourceRuleHeads, visibleSourceMethodRules )
+  ( captureSourceMethodProof, closedSourceProofArgs, coreRuleTrustedOrVerified
+  , currentImportedId, desugarLocalDefsForRuleCheck, isImportedTableWithoutEquations
+  , sourceRuleOwners, unloadedSourceRuleHeads, unverifiedLocalRuleOwners
+  , visibleSourceMethodRules )
 import GHC.Tc.Solver (simplifyTopNoDefaulting)
 import GHC.Tc.Types.Constraint (WantedConstraints)
 import GHC.Tc.Types.Evidence (EvBind, TcEvBinds(..))
@@ -1154,11 +1155,30 @@ checkClosedCallRules name loc call = do
              | v <- reached, isExternalName (idName v), not (isDataConWorkId v), not (from_boot v) ]
   when rewriting $ do
     unloaded <- unloadedSourceRuleHeads env
-    let local = sourceRuleOwners (tcg_rules env)
+    local <- unverifiedLocalRuleOwners env Nothing (tcg_rules env)
+    local_defs_ref <- newTcRef Nothing
+    let get_local_defs = do
+          cached <- readTcRef local_defs_ref
+          case cached of
+            Just defs -> pure defs
+            Nothing   -> do
+              defs <- desugarLocalDefsForRuleCheck env
+              updTcRef local_defs_ref (const (Just defs))
+              pure defs
         untrusted = not . trustedClosedRule units
-        changes v = idName v `elemNameSet` local || idName v `elemNameSet` unloaded
-                    || any untrusted (getRules visible (globaliseId v))
-    forM_ (find changes reached) $ \v ->
+        find_bad [] = pure Nothing
+        find_bad (v : vs)
+          | idName v `elemNameSet` local || idName v `elemNameSet` unloaded = pure (Just v)
+          | otherwise = case filter untrusted (getRules visible (globaliseId v)) of
+              [] -> find_bad vs
+              bad_rs -> do
+                local_defs <- get_local_defs
+                all_ok <- go_all (map (coreRuleTrustedOrVerified units visible unloaded local_defs local) bad_rs)
+                if all_ok then find_bad vs else pure (Just v)
+        go_all []       = pure True
+        go_all (m : ms) = do { ok <- m; if ok then go_all ms else pure False }
+    mb_bad <- find_bad reached
+    forM_ mb_bad $ \v ->
       failWithTc (TcRnRetainedQuantificationError (RetainedSourceRule (idName v)))
   -- Record the reached functions as source-proof dependencies.
   in_signature <- recordClosedCallProof name loc deps
@@ -1194,11 +1214,12 @@ checkClosedCallLocalRules :: TcGblEnv -> TcM ()
 checkClosedCallLocalRules env = do
   rewriting <- goptM Opt_EnableRewriteRules
   calls <- scs_closed_reach <$> readTcRef (tcg_source_check env)
-  let local = sourceRuleOwners (tcg_rules env)
-  when (rewriting && not (isEmptyNameSet local)) $
-    forM_ (reverse calls) $ \(loc, reached) ->
-      forM_ (nameSetElemsStable (reached `intersectNameSet` local)) $ \name ->
-        setSrcSpan loc (addErr (TcRnRetainedQuantificationError (RetainedSourceRule name)))
+  when (rewriting && not (isEmptyNameSet (sourceRuleOwners (tcg_rules env)))) $ do
+    local <- unverifiedLocalRuleOwners env Nothing (tcg_rules env)
+    when (not (isEmptyNameSet local)) $
+      forM_ (reverse calls) $ \(loc, reached) ->
+        forM_ (nameSetElemsStable (reached `intersectNameSet` local)) $ \name ->
+          setSrcSpan loc (addErr (TcRnRetainedQuantificationError (RetainedSourceRule name)))
 
 -- | The functions that the code of a closed call can reach, in a stable order:
 -- through the local definitions, the exposed unfoldings and the right-hand

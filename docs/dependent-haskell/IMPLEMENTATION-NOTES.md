@@ -537,19 +537,24 @@ termination.
   return a different value. So the guarantees hold up to divergence, as the
   guarantees of Haskell do. See `Note [Rewrite rules and final-Core tables]`
   in `GHC.Tc.Gen.SourceTable`.
-- **Still refused:** a user rule, that is a rule outside the boot libraries,
-  that can change the call. This is a rule for the function itself, or a rule
-  for a function that the call reaches through an unfolding or through the
-  right-hand side of an active rule. For example, the boot rule "map"
-  rewrites `map` to `build`, so a user rule for `build` makes GHC refuse
-  `l`. The same check applies to a closed call, such as
-  `map not [True, False]`. The diagnostic names the imported rules, or the
-  function that a rule rewrites. A user rule for `map` in one of the checked
-  shapes (identity, cons and composition traversals) is accepted.
-- **Status:** Implemented for the rules of the boot libraries (tests
-  `NativePreludeRulesProof`, `NativePreludeUserRule`, `NativePreludeBuildRule`,
-  `NativePreludeLocalBuildRule`, `NativeClosedCallBuildRule` and
-  `NativeClosedCallBuildRuleImported`).
+- **Still refused:** an unverified user rule, that is a rule outside the boot
+  libraries whose left-hand and right-hand sides do not normalize to
+  equivalent open Core expressions under the checked source definitions (or
+  whose right-hand side reaches a function with an unverified rule). User
+  rules that verify equationally under `GHC.Core.OpenWhnf.openExprEqM` (with
+  exhaustive splitting on small finite nullary-constructor datatypes such as
+  `Bool`) and across their transitive RHS closure are accepted at `-O1`/`-O2`,
+  together with the checked mapper shapes (identity, cons, and composition
+  traversals). Unsound rules such as `map f xs = []`, `build g = []`, or
+  `double n = S (double n)` remain refused (GHC-83605). See
+  `Note [Equational verification of user rewrite rules]` in
+  `GHC.Tc.Gen.SourceTable`.
+- **Status:** Implemented for boot-library rules and equationally verified
+  user rules (tests `NativePreludeRulesProof`, `VerifiedUserRulesLocal`,
+  `VerifiedUserRulesImported`, `UnverifiedUserRuleLocalFail`,
+  `UnverifiedUserRuleTransitiveFail`, `NativePreludeUserRule`,
+  `NativePreludeBuildRule`, `NativePreludeLocalBuildRule`,
+  `NativeClosedCallBuildRule`, and `NativeClosedCallBuildRuleImported`).
 
 ### L5. A class method with a dictionary from a constraint
 
