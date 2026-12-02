@@ -1980,13 +1980,18 @@ cpeApp top_env expr
              _ -> throwGhcException (Sorry
                "CorePrep could not preserve the index of a computed retained argument.")
         where
+          -- Beta-reduce a newtype data-family instance wrapper lambda so
+          -- CoreToStg never sees a Lam at the head of an App.
+          prepare_computation env' (App (Cast (Lam b (Cast (Var b') nt_co)) fun_fam_co) a)
+            | b == b'
+            , isFunTy (coercionLKind fun_fam_co)
+            , isFunTy (coercionRKind fun_fam_co)
+            , let (_, _, arg_co, res_co) = decomposeFunCo fun_fam_co
+            , isReflCo arg_co
+            = Cast (prepare_computation env' a)
+                   (mkTransCo (cpSubstNativeCo env' nt_co) (cpSubstNativeCo env' res_co))
           prepare_computation env' (App f a) =
             App (prepare_computation env' f) (prepare_computation env' a)
-          prepare_computation env' (Lam b body)
-            | isId b, not (isCoVar b)
-            = let b'    = setIdType b (cpSubstTy env' (idType b))
-                  env'' = extendCorePrepEnv env' b b'
-              in Lam b' (prepare_computation env'' body)
           prepare_computation env' (Tick tick@HpcTick{} body) =
             Tick tick (prepare_computation env' body)
           prepare_computation env' (Tick tick body)
