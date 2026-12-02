@@ -6016,8 +6016,9 @@ tcConDecl new_or_data dd_info rep_tycon tc_bndrs _ tag_map
              (retained_zonked, arg_tys, tele_entries, res_ty)
                = splitRetainedConTele retained tele_shape full_ty
              res_tmpl = mkDDHeaderTy dd_info rep_tycon tc_bndrs
+             late_tvs = mkVarSet [tv | Left tv <- tele_entries]
              (univ_tvs, ex_tvs, user_bndrs, eq_preds, arg_subst)
-               = rejigConRes tc_bndrs res_tmpl inf_bndrs tvbs res_ty
+               = rejigConRes tc_bndrs res_tmpl inf_bndrs tvbs late_tvs res_ty
              -- Substitute universal and existential renamings in telescope order
              -- across retained binders, field types, and post-field entries so
              -- retained binder types and TermVarTy references stay consistent.
@@ -6027,7 +6028,10 @@ tcConDecl new_or_data dd_info rep_tycon tc_bndrs _ tag_map
                = mkIdSubst (substInScopeSet tele_subst)
                    (mkVarEnv [ (b, varToCoreExpr b')
                              | (Just b, Just b') <- zip retained_zonked retained' ])
-             eq_preds' = [ mkEqSpec tv (substTy retained_id_subst ty)
+             eq_subst = extendTvSubstList retained_id_subst
+                          [ (tv, mkTyVarTy tv')
+                          | (Left tv, Left tv') <- zip tele_entries tele_entries' ]
+             eq_preds' = [ mkEqSpec tv (substTy eq_subst ty)
                          | spec <- eq_preds
                          , let (tv, ty) = eqSpecPair spec ]
              ctxt' = substTys arg_subst ctxt
@@ -6160,7 +6164,7 @@ tcConDecl new_or_data dd_info rep_tycon tc_bndrs _res_kind tag_map
 
        ; let res_tmpl = mkDDHeaderTy dd_info rep_tycon tc_bndrs
              (univ_tvs, ex_tvs, tvbndrs', eq_preds, arg_subst)
-               = rejigConRes tc_bndrs res_tmpl inf_bndrs tvbs res_ty
+               = rejigConRes tc_bndrs res_tmpl inf_bndrs tvbs emptyVarSet res_ty
              -- See Note [rejigConRes]
 
              ctxt'      = substTys arg_subst ctxt
@@ -6693,6 +6697,7 @@ rejigConRes :: [KnotTied TyConBinder]  -- Template for result type; e.g.
                                        --      gives template ([a,b,c], T [a] b c)
             -> [TyVarBinder]      -- Inferred type variables of the constructor
             -> [TyVarBinder]      -- User-written type variables of the constructor
+            -> VarSet             -- Type variables bound after a field
             -> KnotTied Type      -- res_ty
             -> ([TyVar],          -- Universal
                 [TyVar],          -- Existential (distinct OccNames from univs)
@@ -6703,7 +6708,7 @@ rejigConRes :: [KnotTied TyConBinder]  -- Template for result type; e.g.
         -- We don't check that the TyCon given in the ResTy is
         -- the same as the parent tycon, because checkValidDataCon will do it
 -- NB: All arguments may potentially be knot-tied
-rejigConRes tc_tvbndrs res_tmpl dc_inf_bndrs dc_user_bndrs res_ty
+rejigConRes tc_tvbndrs res_tmpl dc_inf_bndrs dc_user_bndrs late_tvs res_ty
         -- E.g.  data T [a] b c where
         --         MkT :: forall x y z. T [(x,y)] z z
         -- The {a,b,c} are the tc_tvs, and the {x,y,z} are the dc_tvs
@@ -6721,7 +6726,8 @@ rejigConRes tc_tvbndrs res_tmpl dc_inf_bndrs dc_user_bndrs res_ty
         --              , [], [x,y,z]
         --              , [a~(x,y),b~z], <arg-subst> )
   | Just subst <- tcMatchTy res_tmpl res_ty
-  = let (univ_tvs, raw_eqs, kind_subst) = mkGADTVars tc_tvs (binderVars dc_inf_bndrs) (binderVars dc_user_bndrs) subst
+  = let (univ_tvs, raw_eqs, kind_subst) =
+          mkGADTVars tc_tvs (binderVars dc_inf_bndrs) (binderVars dc_user_bndrs) late_tvs subst
         raw_ex_tvs = dc_tvs `minusList` univ_tvs
         (arg_subst, substed_ex_tvs) = substTyVarBndrs kind_subst raw_ex_tvs
 
@@ -6899,6 +6905,7 @@ certainly degrade error messages a bit, though.
 mkGADTVars :: [TyVar]    -- ^ The tycon tyvars
            -> [TyVar]    -- ^ Inferred datacon tyvars
            -> [TyVar]    -- ^ User-written datacon tyvars
+           -> VarSet     -- ^ Type variables bound after a field
            -> Subst   -- ^ The matching between the template result type
                          -- and the actual result type
            -> ( [TyVar]
@@ -6906,7 +6913,7 @@ mkGADTVars :: [TyVar]    -- ^ The tycon tyvars
               , Subst ) -- ^ The univ. variables, the GADT equalities,
                            -- and a subst to apply to the GADT equalities
                            -- and existentials.
-mkGADTVars tmpl_tvs inf_dc_tvs user_dc_tvs subst
+mkGADTVars tmpl_tvs inf_dc_tvs user_dc_tvs late_tvs subst
   = choose [] [] empty_subst empty_subst tmpl_tvs
   where
     inf_tvs = mkVarSet inf_dc_tvs
@@ -6930,6 +6937,8 @@ mkGADTVars tmpl_tvs inf_dc_tvs user_dc_tvs subst
       = case getTyVar_maybe r_ty of
           Just r_tv
             |  not (r_tv `elem` univs)
+            ,  not (r_tv `elemVarSet` late_tvs)
+               -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
             ,  tyVarKind r_tv `eqType` (substTy t_sub (tyVarKind t_tv))
             -> -- simple, well-kinded variable substitution.
                -- the name of the universal comes from the result of the ctor
@@ -7370,13 +7379,13 @@ checkValidDataCon dflags existential_ok tc con
                    user_tvs = binderVars (dataConUserTyVarBinders con)
                    (_, _, eq_spec, theta, _, _) = dataConFullSig con
                    retained_fields = [field | Just field <- dataConRepArgBinders con]
+                   late_tvs = mkVarSet [tv | ConTeleBndr _ tv _ <- tele, isTyVar tv]
                    valid_eq_spec = null eq_spec ||
-                     validRetainedResultEqSpec univ_tvs retained_fields eq_spec
+                     validRetainedResultEqSpec univ_tvs retained_fields late_tvs eq_spec
                    tele = dataConTeleBndrs con
-             -- A type binder after a field is existential.
-             ; let late_tvs = mkVarSet [tv | ConTeleBndr _ tv _ <- tele, isTyVar tv]
-             ; unless (disjointVarSet late_tvs (tyCoVarsOfType (dataConOrigResTy con))
-                       && disjointVarSet late_tvs (mkVarSet univ_tvs)) $
+             -- The late binder stays existential, with homogeneous result equality.
+             ; unless (disjointVarSet late_tvs (mkVarSet univ_tvs)
+                       && (disjointVarSet late_tvs (tyCoVarsOfType orig_res_ty) || valid_eq_spec)) $
                  failWithTc $ TcRnRetainedQuantificationError RetainedConLateResultBinder
              ; unless (null tele || validConTeleBndrs (univ_tvs ++ ex_tvs) (dataConRepArgBinders con) tele) $
                  failWithTc $ TcRnRetainedQuantificationError RetainedPackageDeclaration
@@ -7385,7 +7394,8 @@ checkValidDataCon dflags existential_ok tc con
                        && all isTyVar ex_tvs
                        && validRetainedConTheta theta
                        && ((null theta && null ex_tvs)
-                           || (null eq_spec && (user_tvs == univ_tvs ++ ex_tvs || not (null tele))))
+                           || (not (dataConHasRetainedResult con)
+                               && (user_tvs == univ_tvs ++ ex_tvs || not (null tele))))
                        && valid_eq_spec && checkDataConTyVars con
                        && sizeVarSet (mkVarSet user_tvs) == length user_tvs) $
                  failWithTc $ TcRnRetainedQuantificationError RetainedPackageDeclaration
@@ -8159,10 +8169,13 @@ checkValidRoles tc
     check_dc_roles datacon
       = do { traceTc "check_dc_roles" (ppr datacon <+> ppr (tyConRoles tc))
            ; mapM_ (check_ty_roles result_env Representational) (eqSpecPreds eq_spec)
+           ; mapM_ (check_ty_roles result_env Nominal . tyVarKind) late_tvs
+           ; mapM_ (check_ty_roles result_env Representational . varType)
+                   [v | ConTeleBndr _ v _ <- tele, not (isTyVar v)]
            ; mapM_ (check_ty_roles role_env Representational) theta
            ; if null field_binders
              then mapM_ (check_ty_roles role_env Representational) (map scaledThing arg_tys)
-             else check_fields role_env field_binders arg_tys }
+             else check_fields local_env field_binders arg_tys }
                     -- See Note [Role-checking data constructor arguments] in GHC.Tc.TyCl.Utils
       where
         (univ_tvs, ex_tvs, eq_spec, theta, arg_tys, _res_ty)
@@ -8171,9 +8184,14 @@ checkValidRoles tc
               -- zipVarEnv uses zipEqual, but we don't want that for ex_tvs
         ex_roles   = mkVarEnv (map (, Nominal) ex_tvs)
         role_env   = univ_roles `plusVarEnv` ex_roles
+        tele       = dataConTeleBndrs datacon
+        late_tvs   = [v | ConTeleBndr _ v _ <- tele, isTyVar v]
+        -- Telescope validity checks the lexical positions. Role checking
+        -- treats the late type variables as local, as role inference does.
+        local_env  = foldl' (\env tv -> extendVarEnv env tv Nominal) role_env late_tvs
         field_binders = dataConRepArgBinders datacon
         result_env = foldl' (\env field -> extendVarEnv env field Nominal)
-                            role_env [field | Just field <- field_binders]
+                            local_env [field | Just field <- field_binders]
 
     -- See Note [Roles of retained constructor fields] in GHC.Tc.TyCl.Utils.
     check_fields _ [] [] = return ()

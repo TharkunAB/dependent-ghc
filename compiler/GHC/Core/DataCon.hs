@@ -1522,7 +1522,7 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs name declared_infix p
         && (null tele_bndrs
             || validConTeleBndrs (univ_tvs ++ ex_tvs) arg_binders tele_bndrs)
         && (case source_order of
-              LegacyConOrder 0 -> null eq_spec || (null ex_tvs && null theta)
+              LegacyConOrder 0 -> True
               _ -> False)
         && valid_record && isVanillaAlgTyCon rep_tycon
         && not (isTypeDataTyCon rep_tycon)
@@ -1556,18 +1556,21 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs name declared_infix p
                   || any (not . isCoreTyLamForAllTyFlag) (binderFlags user_tvbs)
       | Just (parent, args) <- splitTyConApp_maybe orig_res_ty
       = parent == rep_tycon
-        && validRetainedResultEqSpec univ_tvs [b | Just b <- arg_binders] eq_spec
+        && validRetainedResultEqSpec univ_tvs [b | Just b <- arg_binders] late_tvs eq_spec
         && eqTypes args (substTyCoVars result_subst univ_tvs)
         && valid_universals
-        && all (not . anyFreeVarsOfType isId . scaledMult) orig_arg_tys
+        && (not (dataConHasRetainedResult con)
+            || all (not . anyFreeVarsOfType isId . scaledMult) orig_arg_tys)
         && case rep of { DCR {} -> True; _ -> False }
       | otherwise = False
       where
         result_subst = mkTvSubstPrs (map eqSpecPair eq_spec)
+        late_tvs = mkVarSet [tv | ConTeleBndr _ tv _ <- tele_bndrs, isTyVar tv]
 
     valid_universals
       = ((null theta && null ex_tvs)
-         || (null eq_spec && (user_tvs == univ_tvs ++ ex_tvs || not (null tele_bndrs))))
+         || (not (dataConHasRetainedResult con)
+             && (user_tvs == univ_tvs ++ ex_tvs || not (null tele_bndrs))))
         && all isTyVar univ_tvs && all isTyVar ex_tvs && all isTyVar user_tvs
         && sizeVarSet univ_set == length univ_tvs
         && sizeVarSet ex_set == length ex_tvs
@@ -2765,7 +2768,8 @@ dataConSourceFieldTelescope con
 -- See Note [Retained constructor result equality].
 dataConHasRetainedResult :: DataCon -> Bool
 dataConHasRetainedResult con
-  = not (null (dcOrigArgBinders con)) && not (null (dcEqSpec con))
+  = not (null (dcOrigArgBinders con))
+    && any (anyFreeVarsOfType isId . eqSpecType) (dcEqSpec con)
 
 -- | The evidence that the worker takes after source fields: the telescope
 -- coercions and class dictionaries by position, then the EqSpec.
@@ -2831,14 +2835,14 @@ validRetainedResultKind (TyConApp tc args)
       | otherwise = False
 validRetainedResultKind _ = False
 
--- | Check that the result uses all retained fields and each refined universal once.
+-- | Check each homogeneous result equality and its use of telescope binders.
 -- See Note [Retained constructor result equality].
-validRetainedResultEqSpec :: [TyVar] -> [Id] -> [EqSpec] -> Bool
-validRetainedResultEqSpec univs fields eq_spec
+validRetainedResultEqSpec :: [TyVar] -> [Id] -> VarSet -> [EqSpec] -> Bool
+validRetainedResultEqSpec univs fields late_tvs eq_spec
   = pairs `equalLength` eq_spec
     && sizeVarSet (mkVarSet result_tvs) == length pairs
     && all (`elemVarSet` universal_set) result_tvs
-    && sizeVarSet result_fields == length fields
+    && (isEmptyVarSet result_fields || sizeVarSet result_fields == length fields)
     && result_fields `subVarSet` mkVarSet fields
   where
     pairs = [(tv, retained) | EqSpec tv result <- eq_spec
@@ -2848,7 +2852,15 @@ validRetainedResultEqSpec univs fields eq_spec
       | Just retained <- retainedResultFields_maybe result
       , validRetainedResultKind result
       = Just retained
-      | otherwise = computedResultFields_maybe result
+      | Just retained <- computedResultFields_maybe result
+      = Just retained
+      | not (isEmptyVarSet late_tvs)
+      , let fvs = tyCoVarsOfType result
+      , fvs `intersectsVarSet` late_tvs
+      , allVarSet isTyVar fvs
+      , isTauTy result, not (hasCoercionHole result)
+      = Just []
+      | otherwise = Nothing
     result_tvs = map fst pairs
     result_fields = mkVarSet (concatMap snd pairs)
     universal_set = mkVarSet univs
@@ -2871,10 +2883,25 @@ fields, then the coercion at the fresh retained field Id. The coercion
 has no runtime representation. Building the constructor or binding its
 fields leaves the fields unevaluated.
 
+A type variable bound after a field also stays in its source position:
+
+  Mk :: foreach (n :: Nat) -> forall a. Vec n a -> T a
+
+The worker quantifies a fresh result index before the fields. It binds a
+after n and takes the equality between the index and a after the fields.
+An erased result equality can also use a monotype that mentions a. The
+index and its refinement must have the same kind after rejigging. A kind
+that changes when a retained index is refined would need transport after
+the fields. The retained telescope does not represent that transport.
+When the result equalities use only erased variables, the other retained
+fields need not occur in the result. Those equalities can coexist with
+leading existentials and constructor contexts.
+
 Do not put this proof in the ordinary EqSpec prefix. The source field Id
 would be out of scope there. Keep the same order when copying alternative
 binders in GHC.Core.Utils and when checking them in GHC.Core.Lint. An
-interface decodes the proof's type in the scope of the decoded field.
+interface decodes the proof's type in the scope of the decoded fields and
+the late type binders.
 
 Each retained field has a closed structural index type, an indexed GADT
 domain, or (when the field occurs directly as a result argument) a lifted

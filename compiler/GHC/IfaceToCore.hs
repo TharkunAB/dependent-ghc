@@ -1401,20 +1401,25 @@ tcIfaceDataCons tycon_name tycon if_cons
                        ; unless valid $
                            failIfM (text "Invalid retained record fields in interface:" <+> ppr dc_name) }
                 ; let retained_fields = [field | Just field <- retained_binders]
-                ; eq_spec <- extendIfaceIdEnv retained_fields $ tcIfaceEqSpec spec
+                      late_tvs = [tv | ConTeleBndr _ tv _ <- tele, isTyVar tv]
+                ; eq_spec <- extendIfaceEnvs late_tvs $
+                             extendIfaceIdEnv retained_fields $ tcIfaceEqSpec spec
                 -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
                 ; unless (null tele || validConTeleBndrs (univ_tvs ++ ex_tvs) retained_binders tele) $
                     failIfM (text "Invalid constructor telescope binders in interface:" <+> ppr dc_name)
                 ; when (not (null arg_binders) && not (null spec)) $
                     do { checkAcyclicIfaceTypes (ppr dc_name)
                            (map varType univ_tvs ++ map varType retained_fields ++ map eqSpecType eq_spec)
-                       ; let valid = validRetainedResultEqSpec univ_tvs retained_fields eq_spec
-                                  && all (\f -> isNativeClosedIndexType (varType f)
-                                             || isNativeIndexedGadtFieldDomain (varType f)
-                                             || (isTyVarTy (varType f)
-                                                 && isNativeOpaqueValueType (varType f)))
-                                         retained_fields
-                                  && all (not . anyFreeVarsOfType isId . scaledMult) arg_tys
+                       ; let has_retained_result = any (anyFreeVarsOfType isId . eqSpecType) eq_spec
+                             valid_retained_domain field
+                               = isNativeClosedIndexType (varType field)
+                                 || isNativeIndexedGadtFieldDomain (varType field)
+                                 || (isTyVarTy (varType field) && isNativeOpaqueValueType (varType field))
+                             valid = validRetainedResultEqSpec univ_tvs retained_fields
+                                       (mkVarSet late_tvs) eq_spec
+                                  && (not has_retained_result
+                                      || (all valid_retained_domain retained_fields
+                                          && all (not . anyFreeVarsOfType isId . scaledMult) arg_tys))
                        ; unless valid $
                            failIfM (text "Invalid retained result field in interface:" <+> ppr dc_name) }
                 ; stricts <- mapM tc_strict if_stricts
@@ -1485,7 +1490,7 @@ tcIfaceDataCons tycon_name tycon if_cons
                 && hasNoDups user_names
                 && valid_result && valid_record
                 && ((null ctxt && null exs)
-                    || (null spec && (not (null tele)
+                    || (null result_fields && (not (null tele)
                                       || ((not wrapper || has_unpack || has_req_forall) && user_names == univ_names ++ ex_names))))
                 && ordinary_data
                 && (null bangs || bangs `equalLength` args)
@@ -1498,6 +1503,7 @@ tcIfaceDataCons tycon_name tycon if_cons
       where
         names = [n | Just n <- binders]
         tele_names = [ifaceBndrName b | (_, Bndr b _) <- tele]
+        late_tv_names = [tv | (_, Bndr (IfaceTvBndr (tv, _)) _) <- tele]
         coercion_bndr (after, _) = after >= 0 && after <= length args
         univ_names = map ifaceBndrName univs
         ex_names = map ifaceBndrName exs
@@ -1517,13 +1523,12 @@ tcIfaceDataCons tycon_name tycon if_cons
         valid_result
           | wrapper
           , not (null spec)
-          = null exs && null ctxt
-            && pairs `equalLength` spec
+          = pairs `equalLength` spec
             && hasNoDups result_names
-            && length names == length (nub result_fields)
+            && (null result_fields || length names == length (nub result_fields))
             && all (`elem` univ_names) result_names
             && all (`elem` names) result_fields
-            && matching_users (filter (`notElem` result_names) univ_names)
+            && matching_users (filter (`notElem` result_names) univ_names ++ ex_names)
           | otherwise
             -- Allow a reordering, telescope, unboxing, or flag-cast wrapper.
             -- See Note [Retained constructor field telescopes],
@@ -1533,11 +1538,10 @@ tcIfaceDataCons tycon_name tycon if_cons
              then user_names /= univ_names ++ ex_names || not (null tele) || has_unpack || has_req_forall
              else null tele && not has_unpack && not has_req_forall)
             && null spec && matching_users (univ_names ++ ex_names)
-          where
-            pairs = [(lhs, retained) | (lhs, rhs) <- spec
-                                     , Just retained <- [fields_in_result rhs]]
-            result_names = map fst pairs
-            result_fields = concatMap snd pairs
+        pairs = [(lhs, retained) | (lhs, rhs) <- spec
+                                 , Just retained <- [fields_in_result rhs]]
+        result_names = map fst pairs
+        result_fields = concatMap snd pairs
         fields_in_result (IfaceTermVar field) = Just [field]
         fields_in_result (IfaceTyConApp tc args)
           | ifaceTyConIsPromoted (ifaceTyConInfo tc) == IsPromoted
@@ -1549,6 +1553,8 @@ tcIfaceDataCons tycon_name tycon if_cons
         fields_in_result ty
           | fields@(_ : _) <- filter (`elem` names) (Set.toList (ifaceLocalNames ty))
           = Just fields
+          | any (`Set.member` ifaceLocalNames ty) late_tv_names
+          = Just []
         fields_in_result _ = Nothing
         field_arg (IfaceTermVar field, Required) = Just [field]
         field_arg (IfaceTermVar _, _)            = Nothing

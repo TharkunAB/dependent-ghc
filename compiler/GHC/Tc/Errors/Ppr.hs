@@ -3878,8 +3878,8 @@ pprRetainedQuantificationError reason = case reason of
          , text "The constraint" <+> quotes (ppr pred) <+> text "is not supported here." ]
   RetainedConLateResultBinder ->
     vcat [ text "In a constructor with a" <+> quotes (text "foreach") <+> text "field,"
-           <+> text "a type variable bound after a field cannot occur in the result type."
-         , text "Bind it before the first field." ]
+           <+> text "a result index that uses a later type binder must retain its kind."
+         , text "The equality between the result index and its refinement must be homogeneous." ]
   RetainedPromotedFieldContext ->
     vcat [ text "A constructor with a class constraint after its fields cannot be promoted."
          , text "A kind cannot contain class constraints." ]
