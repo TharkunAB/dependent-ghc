@@ -29,7 +29,7 @@ import GHC.Types.Var.Set
 import GHC.Core.Type     hiding ( getTvSubstEnv )
 import GHC.Core.Coercion hiding ( getCvSubstEnv )
 import GHC.Core.TyCon
-import GHC.Core.Predicate( CanEqLHS(..), canEqLHS_maybe )
+import GHC.Core.Predicate( CanEqLHS(..), canEqLHS_maybe, getEqPredTys_maybe )
 import GHC.Core.TyCon.Env
 import GHC.Core.TyCo.Rep
 import GHC.Core.TyCo.Compare ( eqType, eqTypeX, tcEqType, tcEqTyConAppArgs
@@ -1905,20 +1905,27 @@ unify_ty env (CoercionTy co1) (CoercionTy co2) kco
            CoVarCo cv
              | Matching <- um_unif env
              , not (cv `elemVarEnv` c_subst)   -- Not forall-bound
-             , let (_match_co, _mult_co, co_l, co_r) = decomposeFunCo kco
-                     -- Because the coercion is used in a type, it should be safe to
-                     -- ignore the multiplicity coercion, _mult_co
-                      -- cv :: t1 ~ t2
-                      -- co2 :: s1 ~ s2
-                      -- co_l :: t1 ~ s1
-                      -- co_r :: t2 ~ s2
-                   rhs_co = co_l `mkTransCo` co2 `mkTransCo` mkSymCo co_r
+             , Just rhs_co <- adjust_co kco co2
              , BindMe <- um_bind_tv_fun env cv (CoercionTy rhs_co)
              -> if mentionsForAllBoundTyVarsR env (tyCoVarsOfCo co2)
                 then surelyApart
                 else extendCvEnv cv rhs_co
 
            _ -> return () }
+  where
+    -- cv :: t1 ~ t2, co2 :: s1 ~ s2, kco :: (t1 ~ t2) ~# (s1 ~ s2)
+    -- co_l :: t1 ~ s1, co_r :: t2 ~ s2
+    -- rhs_co = co_l ; co2 ; sym co_r :: t1 ~ t2
+    adjust_co k co
+      | isReflCo k = Just co
+      | Just (role, _, _) <- getEqPredTys_maybe (coercionLKind k)
+      = let co_l = downgradeRole role Nominal (mkSelCo (SelTyCon 1 Nominal) k)
+            co_r = downgradeRole role Nominal (mkSelCo (SelTyCon 2 Nominal) k)
+        in Just (co_l `mkTransCo` co `mkTransCo` mkSymCo co_r)
+      | Just _ <- splitFunTy_maybe (coercionLKind k)
+      = let (_match_co, _mult_co, co_l, co_r) = decomposeFunCo k
+        in Just (co_l `mkTransCo` co `mkTransCo` mkSymCo co_r)
+      | otherwise = Nothing
 
 -- See Note [Matching retained function types].
 unify_ty env (DepFunTy vis1 b1 body1) (DepFunTy vis2 b2 body2) kco

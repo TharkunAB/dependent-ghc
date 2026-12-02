@@ -22,7 +22,9 @@ module GHC.Tc.Utils.Instantiate (
 
      freshenTyVarBndrs, freshenCoVarBndrsX,
 
-     tcInstInvisibleTyBindersN, tcInstInvisibleTyBinders, tcInstInvisibleTyBinder,
+     tcInstInvisibleTyBindersN, tcInstInvisibleTyCoBindersN,
+     tcInstInvisibleTyBinders, tcInstInvisibleTyBinder,
+     tcInstInvisibleCoBinder,
 
      newOverloadedLit, mkOverLit,
 
@@ -54,10 +56,10 @@ import GHC.Core ( Expr(Coercion, Var), isOrphan )
 import qualified GHC.Core as Core
 import GHC.Core.Subst ( extendIdSubst )
 import GHC.Core.Type
-import GHC.Core.Predicate ( getClassPredTys_maybe )
+import GHC.Core.Predicate ( getClassPredTys_maybe, getEqPredTys_maybe )
 import GHC.Core.TyCo.Rep ( Type(DepFunTy, DepDictTy, TermVarTy, TyVarTy), CoercionN )
 import GHC.Core.Utils ( applyTypeToArgs, isVacuousRetainedBinder )
-import GHC.Core.Coercion ( mkNomReflCo )
+import GHC.Core.Coercion ( mkCoVarCo, mkNomReflCo )
 import GHC.Core.TyCo.Ppr ( debugPprType )
 import GHC.Core.TyCo.Subst ( extendSubstInScopeSetFromSource, emptySubst, lookupTyVar )
 import GHC.Core.Unify ( tcMatchTyX_BM, BindFlag(..) )
@@ -671,22 +673,49 @@ tcInstInvisibleTyBinders mode ty kind
 
 tcInstInvisibleTyBindersN :: Maybe TypeOrKind -> Int -> TcKind -> TcM ([TcType], TcKind)
 -- Called only to instantiate kinds, in user-written type signatures
-tcInstInvisibleTyBindersN _ 0 kind
+tcInstInvisibleTyBindersN = tcInstInvisibleTyCoBindersN False
+
+tcInstInvisibleTyCoBindersN :: Bool -> Maybe TypeOrKind -> Int -> TcKind -> TcM ([TcType], TcKind)
+-- Like 'tcInstInvisibleTyBindersN', also instantiating invisible coercion
+-- binders of promoted constructor telescopes. When 'fam_pat' is True, allocate
+-- a fresh pattern CoVar; otherwise emit a Wanted nominal equality.
+-- See Note [Promoting constructor telescopes with equalities] in GHC.Core.DataCon.
+tcInstInvisibleTyCoBindersN _ _ 0 kind
   = return ([], kind)
-tcInstInvisibleTyBindersN mode n ty
+tcInstInvisibleTyCoBindersN fam_pat mode n ty
   = go n empty_subst ty
   where
     empty_subst = mkEmptySubst (mkInScopeSet (tyCoVarsOfType ty))
 
     go n subst kind
       | n > 0
-      , Just (_ma, bndr, body) <- tcSplitForAllTyVarBinder_maybe kind
+      , Just (_ma, bndr, body) <- splitForAllForAllTyBinder_maybe kind
       , isInvisibleForAllTyFlag (binderFlag bndr)
-      = do { (subst', arg) <- tcInstInvisibleTyBinder mode subst (binderVar bndr)
+      = do { let tv_or_cv = binderVar bndr
+           ; (subst', arg) <- if isCoVar tv_or_cv
+                              then tcInstInvisibleCoBinder fam_pat subst tv_or_cv
+                              else tcInstInvisibleTyBinder mode subst tv_or_cv
            ; (args, inner_ty) <- go (n-1) subst' body
            ; return (arg:args, inner_ty) }
       | otherwise
       = return ([], substTy subst kind)
+
+tcInstInvisibleCoBinder :: Bool -> Subst -> CoVar -> TcM (Subst, TcType)
+-- Instantiate an invisible coercion binder of a promoted constructor telescope.
+-- See Note [Promoting constructor telescopes with equalities] in GHC.Core.DataCon.
+tcInstInvisibleCoBinder fam_pat subst cv
+  | fam_pat
+  = do { cv' <- newEvVar pred_ty
+       ; let co = mkCoVarCo cv'
+       ; return (extendCvSubst (extendSubstInScope subst cv') cv co, mkCoercionTy co) }
+  | Just (Nominal, lhs, rhs) <- getEqPredTys_maybe pred_ty
+  = do { co <- unifyType Nothing lhs rhs
+       ; return (extendCvSubst subst cv co, mkCoercionTy co) }
+  | otherwise
+  = pprPanic "tcInstInvisibleCoBinder: non-nominal coercion binder"
+             (ppr cv <+> dcolon <+> ppr pred_ty)
+  where
+    pred_ty = substTy subst (varType cv)
 
 tcInstInvisibleTyBinder :: Maybe TypeOrKind -> Subst -> TyVar -> TcM (Subst, TcType)
 -- Called only to instantiate kinds, in user-written type signatures

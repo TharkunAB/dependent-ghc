@@ -1,15 +1,11 @@
 {-# LANGUAGE DependentTypes #-}
--- A constructor with an equality context after its fields cannot be
--- promoted, because a kind cannot contain constraints.
+-- A constructor with a class constraint after its fields cannot be promoted,
+-- because a kind cannot contain class constraints (GHC Proposal #547).
 module RetainedFieldEqPromoteFail where
 
 data Nat = Z | S Nat
 
-plus :: Nat -> Nat -> Nat
-plus Z n = n
-plus (S m) n = S (plus m n)
+data C a where
+  MkC :: foreach (n :: Nat) -> Show a => C a
 
-data CmpB (m :: Nat) (n :: Nat) where
-  LTNatB :: foreach (z :: Nat) -> (n ~ plus m (S z)) => CmpB m n
-
-type X = 'LTNatB 'Z
+type X = 'MkC 'Z

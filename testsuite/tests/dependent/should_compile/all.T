@@ -440,3 +440,6 @@ test('DependentUnliftedKinds',
 test('DependentPromotedLiterals',
      [only_ways(['normal']), extra_files(['DependentPromotedLiteralsProvider.hs'])],
      multimod_compile, ['DependentPromotedLiterals', '-v0 -O2 -dcore-lint'])
+test('DependentPromoteRetainedTele',
+     [extra_files(['DependentPromoteRetainedTeleLib.hs'])],
+     multimod_compile, ['DependentPromoteRetainedTele', '-v0 -O2 -dcore-lint'])

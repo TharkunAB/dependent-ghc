@@ -3779,8 +3779,8 @@ lint_family_branch fam_tc br@(CoAxBranch { cab_tvs     = tvs
        ; lintL (all (== Nominal) roles)
                (text "Non-nominal role in family axiom" $$
                 text "roles:" <+> sep (map ppr roles))
-       ; lintL (null cvs)
-               (text "Coercion variables bound in family axiom")
+       ; lintL (all (`elemVarSet` tyCoVarsOfTypes lhs) cvs)
+               (text "Quantified coercion variable in family axiom unused in LHS")
        ; forM_ incomps $ \ br' ->
            lintL (not (compatibleBranches br br')) $
            hang (text "Incorrect incompatible branches:")

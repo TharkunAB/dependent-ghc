@@ -78,6 +78,7 @@ module GHC.Core.DataCon (
         stripPromotedDataConMatchabilityArgs, splitPromotedDataConApp,
         promotedRetainedFields, promotedRetainedConFields, retainedWitnessPayloads,
         instRetainedFieldType, dataConHasPromotedRetained, dataConHasPromotedRetainedCon,
+        dataConHasPromotedRetainedTele,
         dataConHasPromotedRetainedSiblings, validRetainedRecordFields
     ) where
 
@@ -102,7 +103,7 @@ import GHC.Types.Name
 import GHC.Builtin.KnownKeys
 import {-# SOURCE #-} GHC.Builtin.WiredIn.Types (matchabilityTy, unmatchableDataConTy)
 import GHC.Core.Predicate
-import {-# SOURCE #-} GHC.Types.Id.Info ( invisibleRetainedIdInfo )
+import {-# SOURCE #-} GHC.Types.Id.Info ( inferredRetainedIdInfo, invisibleRetainedIdInfo )
 import GHC.Types.Var
 import GHC.Types.Var.Set
 import GHC.Types.Var.Env
@@ -1766,6 +1767,8 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs name declared_infix p
             res_kind' = instRetainedFieldType res_pairs prom_res_kind
       = mkPromotedDataCon con name prom_info
           all_bndrs res_kind' (replicate (length all_bndrs) Nominal) rep_info
+      | Just (bndrs, res_k, rls) <- promotedRetainedConTelescope con
+      = mkPromotedDataCon con name prom_info bndrs res_k rls rep_info
       | otherwise
       = pprPanic "promoteDataCon: retained field telescope" (ppr name)
 
@@ -1905,6 +1908,127 @@ promotedRetainedConFields con
             actual = binderVars user_tvbs
         in null exs && actual `equalLength` expected && all (`elem` expected) actual
            && sizeVarSet (mkVarSet actual) == length actual
+
+{- Note [Promoting constructor telescopes with equalities]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A retained constructor with post-field type or equality binders (dcTeleBndrs)
+or a retained result EqSpec (dcEqSpec) promotes to a PromotedDataCon whose
+TyConBinders mirror the constructor telescope:
+
+  LTNat :: foreach (z :: Nat) -> (n ~ plus m (S z)) => Cmp m n
+  ==>
+  'LTNat :: forall {m :: Nat} {n :: Nat} (z :: Nat) ->
+            forall {cv :: n ~# plus m (S z)}. Cmp m n
+
+  Framed :: foreach (k :: Nat) -> (n ~ S k) => Vec n Char -> Framed n
+  ==>
+  'Framed :: forall {n :: Nat} (k :: Nat) ->
+             forall {cv :: n ~# S k}. Vec n Char -> Framed n
+
+  LTNatA :: foreach (z :: Nat) -> CmpA m (plus m (S z))
+  ==>
+  'LTNatA :: forall {m :: Nat} (z :: Nat) -> CmpA m (plus m (S z))
+
+Each retained field binds a fresh TyVar (Required for visible foreach,
+Specified for invisible foreach, Inferred for inferred foreach) that replaces
+its runtime Id in all later binder kinds, field types, and the result kind.
+Each post-field TyVar binds a fresh TyVar with its substituted kind and source
+visibility. Each post-field nominal equality CoVar binds an Inferred CoVar
+with role Phantom. Core Lint permits vacuous matchable CoVar foralls
+(see Note [Unused coercion variable in ForAllTy] in GHC.Core.TyCo.Rep).
+
+At a type-level application of the promoted constructor, GHC instantiates
+each invisible CoVar binder by emitting a Wanted nominal equality (via
+unifyType), or in a type-family LHS pattern (HM_FamPat) by allocating a fresh
+pattern CoVar quantified in CoAxBranch.cab_cvs. Ill-typed promotions fail to
+solve the Wanted equality. Constructors with prefix contexts (dcOtherTheta)
+or post-field class constraints remain unpromotable per GHC Proposal #547.
+-}
+
+-- | Can this retained constructor be promoted via its general telescope
+-- (post-field type or equality binders, or a retained result EqSpec)?
+-- See Note [Promoting constructor telescopes with equalities].
+dataConHasPromotedRetainedTele :: DataCon -> Bool
+dataConHasPromotedRetainedTele = isJust . promotedRetainedConTelescope
+
+-- | Build promoted TyConBinders, result kind, and roles for a retained
+-- constructor that has post-field type/equality binders or a retained result
+-- EqSpec. Rejects prefix contexts and post-field class constraints.
+-- See Note [Promoting constructor telescopes with equalities].
+promotedRetainedConTelescope :: DataCon -> Maybe ([TyConBinder], Type, [Role])
+promotedRetainedConTelescope con
+  | not (null arg_binders)
+  , not (null tele) || not (null eq_spec)
+  , all (not . isBanged) (dataConImplBangs con)
+  , null theta
+  , null stupid_theta
+  , all isTyVar ex_tvs
+  , all (\b -> isTyVar (ctb_var b) || isCoVar (ctb_var b)) tele
+  , let (bndrs, rls, res_k) = build_tele
+  , not (anyFreeVarsOfType is_runtime_id res_k)
+  , all (not . anyFreeVarsOfType is_runtime_id . varType . binderVar) bndrs
+  = Just (bndrs, res_k, rls)
+  | otherwise = Nothing
+  where
+    (univ_tvs, ex_tvs, eq_spec, theta, orig_arg_tys, orig_res_ty) = dataConFullSig con
+    user_tvbs    = dataConUserTyVarBinders con
+    stupid_theta = dataConStupidTheta con
+    arg_binders  = dataConRepArgBinders con
+    tele         = dataConTeleBndrs con
+
+    is_runtime_id v = isId v && not (isCoVar v)
+
+    prom_tv_bndrs = [mkNamedTyConBinder vis tv | Bndr tv vis <- user_tvbs]
+    prom_tv_roles = map (const Nominal) prom_tv_bndrs
+
+    fresh_names = freshNames (map getName user_tvbs
+                              ++ map getName (univ_tvs ++ ex_tvs)
+                              ++ map (getName . ctb_var) tele)
+
+    build_tele =
+      let init_subst = mkEmptySubst $ mkInScopeSet $
+                         mkVarSet (binderVars user_tvbs ++ univ_tvs ++ ex_tvs)
+          (pairs, tv_subst, body_bndrs, body_rls)
+            = go 0 [] init_subst arg_binders (map scaledThing orig_arg_tys) tele fresh_names
+          res_k = substTy tv_subst (instRetainedFieldType pairs orig_res_ty)
+      in (prom_tv_bndrs ++ body_bndrs, prom_tv_roles ++ body_rls, res_k)
+
+    go :: Int -> [(Id, Type)] -> Subst -> [Maybe Id] -> [Type] -> [ConTeleBndr] -> [Name]
+       -> ([(Id, Type)], Subst, [TyConBinder], [Role])
+    go n pairs tv_subst bs tys (ConTeleBndr after v vis : tl) (nm : nms)
+      | after <= n
+      , isTyVar v
+      = let k' = substTy tv_subst (instRetainedFieldType pairs (tyVarKind v))
+            tv' = mkTyVar nm k'
+            tv_subst' = extendTvSubstAndInScope tv_subst v (mkTyVarTy tv')
+            (pairs', tv_subst'', rest_bs, rest_rls)
+              = go n pairs tv_subst' bs tys tl nms
+        in (pairs', tv_subst'', mkNamedTyConBinder vis tv' : rest_bs, Nominal : rest_rls)
+      | after <= n
+      = let pred' = substTy tv_subst (instRetainedFieldType pairs (varType v))
+            cv' = mkCoVar nm pred'
+            (pairs', tv_subst', rest_bs, rest_rls)
+              = go n pairs tv_subst bs tys tl nms
+        in (pairs', tv_subst', mkNamedTyConBinder Inferred cv' : rest_bs, Phantom : rest_rls)
+    go n pairs tv_subst (mb : bs) (ty : tys) tl (nm : nms)
+      = let ty' = substTy tv_subst (instRetainedFieldType pairs ty)
+            tv  = mkTyVar nm ty'
+        in case mb of
+             Just b ->
+               let vis | inferredRetainedIdInfo (idInfo b)  = Inferred
+                       | invisibleRetainedIdInfo (idInfo b) = Specified
+                       | otherwise                          = Required
+                   pairs' = (b, mkTyVarTy tv) : pairs
+                   tv_subst' = extendSubstInScope tv_subst tv
+                   (pairs'', tv_subst'', rest_bs, rest_rls)
+                     = go (n + 1) pairs' tv_subst' bs tys tl nms
+               in (pairs'', tv_subst'', mkNamedTyConBinder vis tv : rest_bs, Nominal : rest_rls)
+             Nothing ->
+               let (pairs', tv_subst', rest_bs, rest_rls)
+                     = go (n + 1) pairs tv_subst bs tys tl nms
+               in (pairs', tv_subst', mkAnonTyConBinder tv : rest_bs, Nominal : rest_rls)
+    go _ pairs tv_subst [] [] [] _ = (pairs, tv_subst, [], [])
+    go _ _ _ _ _ _ _ = pprPanic "promotedRetainedConTelescope: misaligned telescope" (ppr con)
 
 -- | Does the promoted constructor need the sibling-field interface feature?
 dataConHasPromotedRetainedSiblings :: DataCon -> Bool
@@ -2850,9 +2974,11 @@ constructor takes its user type with the boxed equalities of the source
 (GHC.Tc.TyCl.boxFieldEqualities), because a primitive equality is not a valid
 source constraint. A construction site gets a Wanted constraint for each
 binder. A match gets a Given constraint for each binder, after the field
-patterns. Promotion is not supported: GHC Proposal #547
-removed constraints in kinds. See Note [No constraints in kinds] in
-GHC.Tc.Validity.
+patterns. Constructors whose post-field telescope contains only type and
+equality binders promote via an Inferred CoVar binder (see Note [Promoting
+constructor telescopes with equalities]); post-field class constraints stay
+unpromotable per GHC Proposal #547 (see Note [No constraints in kinds] in
+GHC.Tc.Validity).
 -}
 
 -- | Finds the instantiated types of the arguments required to construct a
