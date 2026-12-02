@@ -3161,7 +3161,7 @@ tc_hs_lit_ty mode rn_ty (HsNatural _ lit) exp_kind
   = do let n = il_value lit
        boxed_lit <- tcBoxedNumeral exp_kind n
        number <- case boxed_lit of
-         Nothing | n < 0 -> tcCheckedNegativeNumeral mode exp_kind n
+         Nothing | n < 0 -> tcCheckedGroundNumeral mode exp_kind n
          _ -> pure boxed_lit
        case number of
          Just (ty, kind) -> checkExpKind mode rn_ty ty kind exp_kind
@@ -3171,7 +3171,10 @@ tc_hs_lit_ty mode rn_ty (HsNatural _ lit) exp_kind
              addErr $ TcRnNegativeNumTypeLiteral lit
            checkWiredInTyCon naturalTyCon
            let raw = mkNumLitTy n
-           converted <- if n < 0 then pure Nothing else tcConvertedNumeral mode exp_kind raw
+           converted <- if n < 0 then pure Nothing else Maybe.firstJustsM
+             [ tcConvertedNumeral mode exp_kind raw
+             , fmap fst <$> tcCheckedGroundNumeral mode exp_kind n
+             ]
            let ty = fromMaybe raw converted
            checkExpKind mode rn_ty ty (typeKind ty) exp_kind
 tc_hs_lit_ty mode rn_ty lit@(HsDouble _ fl) exp_kind
@@ -3294,10 +3297,10 @@ tcBoxedNumeral (Check expected) n = do
     else pure Nothing
 tcBoxedNumeral (Infer _) _ = pure Nothing
 
--- | Read back a negative literal using the known ground Num instance.
--- See Note [Negative type numerals].
-tcCheckedNegativeNumeral :: TcTyMode -> ExpKind -> Integer -> TcM (Maybe (Type, Kind))
-tcCheckedNegativeNumeral mode (Check expected) n
+-- | Read back an integer literal using the known ground Num instance.
+-- See Note [Ground Num type numerals].
+tcCheckedGroundNumeral :: TcTyMode -> ExpKind -> Integer -> TcM (Maybe (Type, Kind))
+tcCheckedGroundNumeral mode (Check expected) n
   | Just (_, HM_FamPat{}) <- mode_holes mode = pure Nothing
   | otherwise = runMaybeT $ do
       enabled <- lift (xoptM LangExt.DependentTypes)
@@ -3318,15 +3321,15 @@ tcCheckedNegativeNumeral mode (Check expected) n
         reify <- tcPrepareClosedResult selector target
         result <- apply [mkIntegerExpr platform n] >>= reify
         pure (result, target)
-tcCheckedNegativeNumeral _ (Infer _) _ = pure Nothing
+tcCheckedGroundNumeral _ (Infer _) _ = pure Nothing
 
-{- Note [Negative type numerals]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-A negative literal token uses fromInteger on the signed Integer. The
-nonnegative FromNatural conversion cannot supply that result. At a known
-ground kind, use the same dictionary check as a promoted method call. Use
-the closed call path for evaluation, readback, visibility and rule checks.
-The symbolic observer does not reflect the unlifted Integer payload.
+{- Note [Ground Num type numerals]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+At a known ground kind, use fromInteger on the signed Integer. A
+nonnegative literal first tries the registered FromNatural conversion.
+Use the same dictionary check as a promoted method call. Use the closed
+call path for evaluation, readback, visibility and rule checks. The
+symbolic observer does not reflect the unlifted Integer payload.
 
 An unconstrained numeral keeps the Natural kind and its negative-literal
 error. A lexical Num constraint at an abstract kind gives no method body
@@ -3440,9 +3443,10 @@ written FromNatural application can be stuck even without a registered
 instance. Do not print that application as a source numeral.
 
 Use the usual Natural literal during inference and when checking family
-patterns. Family applications cannot occur in a family pattern. A missing
-registration leaves the ordinary kind mismatch at the source numeral.
-Do not evaluate the instance RHS when deciding whether the syntax applies.
+patterns. Family applications cannot occur in a family pattern. If no
+registration matches a known ground kind, try the closed conversion from
+Note [Ground Num type numerals]. Do not evaluate the family instance RHS
+when deciding whether the registered conversion applies.
 
 Find the family by its defining Name in the instance environment. This
 also works when boot libraries contain no FromNatural declaration. Limit

@@ -834,15 +834,16 @@ needs this::
 Where the kind is not known yet, as in ``Proxy :: Proxy 3``, the numeral
 has kind ``Natural``. Write ``Proxy (3 :: Int)`` there.
 
-With :extension:`NegativeLiterals` or :extension:`LexicalNegation`, a negative
-integer literal can also use a ``Num`` instance at a known lifted datatype.
-GHC selects the ordinary instance and evaluates its ``fromInteger`` method
-on the signed ``Integer``, as for the same literal in a term. The dictionary
-must be uniquely selected and must have no dictionary arguments. The method
-must be available for closed evaluation, and its result constructors must
-be in scope. This requires a target interpreter and follows the rules for
-closed calls in types. Negative ``Natural`` literals and negative literals
-at an abstract kind ``a`` with a ``Num a`` constraint are errors. This
+When no ``FromNatural`` equation applies, an integer literal at a known lifted
+datatype can use a ``Num`` instance. With :extension:`NegativeLiterals` or
+:extension:`LexicalNegation`, the same conversion also accepts a negative
+literal. GHC selects the ordinary instance and evaluates its ``fromInteger``
+method on the signed ``Integer``, as for the same literal in a term. The
+dictionary must be uniquely selected and must have no dictionary arguments.
+The method must be available for closed evaluation, and its result
+constructors must be in scope. This requires a target interpreter and follows
+the rules for closed calls in types. Negative ``Natural`` literals and negative
+literals at an abstract kind ``a`` with a ``Num a`` constraint are errors. This
 conversion is disabled with :extension:`RebindableSyntax`.
 
 At a list kind, such as ``String``, a string literal in a type is the promoted

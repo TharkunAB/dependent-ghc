@@ -1,6 +1,7 @@
 {-# LANGUAGE DataKinds, DependentTypes #-}
 module NativeAutoNumUncertified where
 import Data.Type.Equality ((:~:)(Refl))
+import GHC.TypeNats.Experimental (FromNatural)
 data Bad = BZero | BSucc Bad
 instance Num Bad where
   (+) _ _ = BZero
@@ -10,5 +11,6 @@ instance Num Bad where
   abs _ = BZero
   signum _ = BZero
   fromInteger _ = BZero
-bad :: (3 :: Bad) :~: 'BZero
+-- The instance supplies no certified FromNatural equation.
+bad :: FromNatural Bad 3 :~: 'BZero
 bad = Refl
