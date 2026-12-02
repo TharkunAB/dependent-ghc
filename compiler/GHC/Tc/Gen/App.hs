@@ -14,6 +14,7 @@ module GHC.Tc.Gen.App
        , tcExprPrag
        , tcQuickLookLambdaMatches
        , tcLexicalPackageOperand
+       , tcCheckUnpackableExpr
        , tcRetainedInferableArg, tcRetainedArg
        , RetainedCoreMode(..), tcExprToRetainedCore
        , tcOptionalLetOperand, tcOptionalLetFunctionOperand
@@ -599,8 +600,21 @@ recordConstrainedMetaTvs theta = do
         updTcRef (aus_env_ref cur_st) $ \env ->
           env { aue_constrained_tvs = aue_constrained_tvs env `unionDVarSet` constrained }
 
+-- | Record type variables constrained by captured Quick Look wanteds into
+-- the active 'AppUnpackState' when replaying them in 'tcValArg'.
+recordWantedConstrainedTvs :: WantedConstraints -> TcM ()
+recordWantedConstrainedTvs w
+  | isEmptyWC w = pure ()
+  | otherwise   = recordConstrainedMetaTvs (collect_preds w)
+  where
+    collect_preds wc =
+      map ctPred (bagToList (wc_simple wc))
+      ++ concatMap (collect_preds . ic_wanted) (bagToList (wc_impl wc))
+
 -- | Test whether an unfilled metavariable is constrained by an instantiated
--- predicate in the current application spine.
+-- predicate in the current application spine, including when an outer
+-- constrained metavariable has been filled with a type containing @tv@ (such
+-- as @Maybe tv@, @(tv, Int)@, or @[tv]@).
 isConstrainedMeta :: AppUnpackState -> TcTyVar -> TcM Bool
 isConstrainedMeta cur_st tv = do
   env <- readTcRef (aus_env_ref cur_st)
@@ -609,13 +623,29 @@ isConstrainedMeta cur_st tv = do
     then pure False
     else if tv `elemDVarSet` ctvs
     then pure True
-    else anyM points_to_tv (dVarSetElems ctvs)
+    else anyM reaches_tv (dVarSetElems ctvs)
   where
-    points_to_tv ctv = do
-      view <- unwrapMetaView (mkTyVarTy ctv)
-      pure $ case view of
-        TyVarTy ctv' -> ctv' == tv
-        _            -> False
+    reaches_tv ctv = do
+      ty <- liftZonkM (zonkTcType (mkTyVarTy ctv))
+      pure (tv `elemVarSet` tyCoVarsOfType ty)
+
+-- | Test whether @ty@ mentions any metavariable constrained in the active
+-- application spine (or we are already traversing inside a constrained Quick
+-- Look argument).
+typeHasConstrainedMeta :: AppUnpackState -> TcType -> TcM Bool
+typeHasConstrainedMeta cur_st ty
+  | aus_in_constrained_ql cur_st = pure True
+  | otherwise = do
+      env <- readTcRef (aus_env_ref cur_st)
+      let ctvs = aue_constrained_tvs env
+      if isEmptyDVarSet ctvs
+        then pure False
+        else do
+          ty' <- liftZonkM (zonkTcType ty)
+          let tvs = [tv | tv <- tyCoVarsOfTypeList ty', isTcTyVar tv && isMetaTyVar tv]
+          if null tvs
+            then pure False
+            else anyM (isConstrainedMeta cur_st) tvs
 
 -- | Test whether a type is an implicit existential package or, when
 -- @open_qual@ is True, a qualified pair @C /\\ t@.
@@ -627,10 +657,11 @@ isImplicitOrQualPkg open_qual ty = case coreFullView ty of
 
 -- | Application-scoped state for @L+1@ implicit existential unpacking.
 data AppUnpackState = AppUnpackState
-  { aus_outer_lvl :: TcLevel
-  , aus_app_lvl   :: TcLevel
-  , aus_can_share :: Bool
-  , aus_env_ref   :: TcRef AppUnpackEnv
+  { aus_outer_lvl         :: TcLevel
+  , aus_app_lvl           :: TcLevel
+  , aus_can_share         :: Bool
+  , aus_in_constrained_ql :: Bool
+  , aus_env_ref           :: TcRef AppUnpackEnv
   }
 
 getAppUnpackState :: TcM (Maybe AppUnpackState)
@@ -736,10 +767,11 @@ runAppUnpackScopeIf True exp_res_ty body_action = do
           pure (Infer ir { ir_lvl = app_lvl, ir_ref = ref })
       env_ref <- newTcRef (AppUnpackEnv [] Map.empty emptyWC emptyDVarSet)
       let root_st = AppUnpackState
-            { aus_outer_lvl = outer_lvl
-            , aus_app_lvl   = app_lvl
-            , aus_can_share = True
-            , aus_env_ref   = env_ref
+            { aus_outer_lvl         = outer_lvl
+            , aus_app_lvl           = app_lvl
+            , aus_can_share         = True
+            , aus_in_constrained_ql = False
+            , aus_env_ref           = env_ref
             }
       expr0 <- withAppUnpackState (Just root_st) $ body_action (Just root_st) inner_exp
       env <- readTcRef env_ref
@@ -896,6 +928,7 @@ rnExprMayHaveImplicitExists (L _ expr) = case expr of
   ExprWithTySig _ e (HsWC { hswc_body = L _ (HsSig { sig_body = body }) }) ->
     (||) <$> rnExprMayHaveImplicitExists e <*> hsTypeMayHaveImplicitExists body
   ExplicitTuple _ args _ -> anyM id [rnExprMayHaveImplicitExists e | Present _ e <- args]
+  ExplicitList _ exprs -> anyM rnExprMayHaveImplicitExists exprs
   HsIf _ _ t f -> (||) <$> rnExprMayHaveImplicitExists t <*> rnExprMayHaveImplicitExists f
   HsMultiIf _ grhss -> anyM (\(L _ (GRHS _ _ b)) -> rnExprMayHaveImplicitExists b) grhss
   HsCase _ scrut (MG { mg_alts = L _ alts }) ->
@@ -3800,7 +3833,9 @@ tcValArg _ pos rn_fun_head
                       withAppUnpackState Nothing $
                       tcScalingUsage mult $ do
                         tcEmitBindingUsage head_ue
-                        let prepare = emitConstraints wanted
+                        let prepare = do
+                              recordWantedConstrainedTvs wanted
+                              emitConstraints wanted
                         may_unpack <- instArgsMayUnpackImplicitExists inst_args
                         runAppUnpackScopeIf may_unpack (mkCheckExpType actual_pkg_ty) $ \_ inner_exp ->
                           finishApp prepare DoQL rn_expr arg_head_loc rn_fun tc_fun
@@ -3835,6 +3870,7 @@ tcValArg _ pos rn_fun_head
                           tcEmitBindingUsage head_ue
                         ; let prepare = do
                                 -- See (QLA4) in Note [Quick Look at value arguments].
+                                recordWantedConstrainedTvs wanted
                                 emitConstraints wanted
                                 unless arg_influences_enclosing_call $
                                   qlUnify app_res_rho exp_arg_rho
@@ -3960,13 +3996,8 @@ tcValArgExpr do_ql pos rn_fun_head lspan sc_arg_ty larg@(L arg_loc arg)
                           ; wrap <- tcSubTypeSigma (exprCtOrigin arg) GenSigCtxt actual_schema exp_arg_ty
                           ; return (fmap (mkHsWrap wrap) checked_pkg) } }
            _ -> do
-             { let is_pure_app = case unLoc (stripParensLHsExpr larg) of
-                     HsApp {}     -> True
-                     HsAppType {} -> True
-                     OpApp {}     -> True
-                     _            -> False
-                   child_st = case mb_st of
-                     Just cur_st | demands_ex, is_pure_app, not (isSigmaTy exp_arg_ty) ->
+             { let child_st = case mb_st of
+                     Just cur_st | demands_ex, isPureUnpackSubExpr larg, not (isSigmaTy exp_arg_ty) ->
                        Just cur_st { aus_can_share = aus_can_share cur_st && isManyTy mult }
                      _ -> Nothing
              ; withAppUnpackState child_st $ do
@@ -3975,6 +4006,61 @@ tcValArgExpr do_ql pos rn_fun_head lspan sc_arg_ty larg@(L arg_loc arg)
                  traceTc "tcValArg" $ vcat [ ppr arg'
                                            , text "}" ]
                  return (L arg_loc arg') } }
+
+-- | Test whether an expression can share an enclosing 'AppUnpackState' without
+-- crossing a local-binder boundary.
+isPureUnpackSubExpr :: LHsExpr GhcRn -> Bool
+isPureUnpackSubExpr larg = case unLoc (stripParensLHsExpr larg) of
+  HsApp {}                 -> True
+  HsAppType {}             -> True
+  OpApp {}                 -> True
+  ExplicitTuple _ as Boxed -> all tupArgPresent as
+  ExplicitList {}          -> True
+  _                        -> False
+
+-- | Check a tuple or list element under the active 'AppUnpackState', unpacking
+-- implicit existentials or qualified pairs when the element type demands a
+-- payload and propagating the unpacking state into nested pure subexpressions.
+tcCheckUnpackableExpr :: TcSigmaType -> LHsExpr GhcRn -> TcM (LHsExpr GhcTc)
+tcCheckUnpackableExpr exp_ty larg@(L arg_loc arg) = do
+  mb_st <- getAppUnpackState
+  case mb_st of
+    Nothing -> tcCheckPolyExpr larg exp_ty
+    Just cur_st -> do
+      exp_ty' <- zonkAppTypeIfNeeded exp_ty
+      (demands_ex, demands_qual) <- demandsPayloadKinds (Just cur_st) exp_ty'
+      mb_pkg_plan <- if demands_ex
+                     then tcImplicitPkgOperand demands_qual exp_ty' larg
+                     else pure Nothing
+      case mb_pkg_plan of
+        Just mb_known_schema -> do
+          ((checked_pkg, actual_ty), pkg_w) <- captureConstraints $
+            withAppUnpackState Nothing $
+            case mb_known_schema of
+              Just schema -> (, schema) <$> tcCheckMonoExpr larg schema
+              Nothing     -> tcInferRho larg
+          actual_schema <- liftZonkM (zonkTcType actual_ty)
+          should_unpack <- isImplicitOrQualPkg demands_qual actual_schema
+          if should_unpack
+            then do
+              recordPkgWanted cur_st pkg_w
+              mb_key <- openingKey demands_qual larg checked_pkg
+              payload_id <- unpackImplicitExistsAt cur_st demands_qual (locA arg_loc) ManyTy
+                              mb_key actual_schema checked_pkg
+              wrap <- tcSubTypeSigma (exprCtOrigin arg) GenSigCtxt
+                        (varType payload_id) exp_ty'
+              pure (L arg_loc (mkHsWrap wrap (mkHsVar (noLocA payload_id))))
+            else do
+              emitConstraints pkg_w
+              wrap <- tcSubTypeSigma (exprCtOrigin arg) GenSigCtxt actual_schema exp_ty'
+              pure (fmap (mkHsWrap wrap) checked_pkg)
+        Nothing ->
+          let child_st
+                | demands_ex, isPureUnpackSubExpr larg, not (isSigmaTy exp_ty')
+                = Just cur_st
+                | otherwise
+                = Nothing
+          in withAppUnpackState child_st $ tcCheckPolyExpr larg exp_ty'
 
 -- | Instantiate arguments in telescope order, with optional immutable choices.
 tcInstFunWithExpected :: Maybe TcRhoType -> RetainedInstPlan -> QLFlag -> Bool
@@ -9936,11 +10022,11 @@ quickLookArg1 pos app_lspan rn_head larg@(L _ arg) sc_arg_ty@(Scaled _ orig_arg_
                  _ -> return False
            Nothing -> return False
 
-       ; let has_pkg_head = case mb_fun_ty of
-               Just (_, sigma)
-                 | any isHsValArg rn_args
-                 , ExistsTy ImplicitExists _ _ <- implicitSpineHead sigma -> True
-               _ -> False
+       ; has_pkg_head <- case mb_fun_ty of
+           Just (_, sigma)
+             | any isHsValArg rn_args
+             -> isImplicitOrQualPkg True (implicitSpineHead sigma)
+           _ -> pure False
        ; case mb_fun_ty of {
            _ | known_result || has_pkg_head -> skipQuickLook app_lspan larg sc_arg_ty ;
            Nothing -> skipQuickLook app_lspan larg sc_arg_ty ;    -- fun is too complicated
@@ -9949,9 +10035,18 @@ quickLookArg1 pos app_lspan rn_head larg@(L _ arg) sc_arg_ty@(Scaled _ orig_arg_
        -- step 2: use |-inst to instantiate the head applied to the arguments
     do { let arg_tc_head = (tc_fun_arg_head, fun_lspan_arg)
        ; do_ql <- wantQuickLook rn_fun_arg
+       ; mb_st_ql <- getAppUnpackState
+       ; orig_constrained <- case mb_st_ql of
+           Nothing     -> pure False
+           Just cur_st -> typeHasConstrainedMeta cur_st orig_arg_rho
+       ; let nested_ql_st = case mb_st_ql of
+               Just cur_st | orig_constrained ->
+                 Just cur_st { aus_in_constrained_ql = True }
+               other -> other
 
        ; ((inst_args, app_res_rho), wanted)
              <- captureConstraints $
+                withAppUnpackState nested_ql_st $
                 tcInstFun do_ql True (rn_fun_arg, fun_lspan_arg) tc_fun_arg_head fun_sigma_arg_head rn_args
                 -- We must capture type-class and equality constraints here, but
                 -- not usage constraints.  See (QLA6) in Note [Quick Look at
@@ -9979,20 +10074,20 @@ quickLookArg1 pos app_lspan rn_head larg@(L _ arg) sc_arg_ty@(Scaled _ orig_arg_
        -- Step 4: do quick-look unification if either (A) or (B) hold
        -- This is part of APP-lightning-bolt (Fig 5 in the paper)
        -- NB: orig_arg_rho may not be zonked, but that's ok
-       ; skip_pkg_ql <- do
-           mb_st <- getAppUnpackState
-           case mb_st of
-             Nothing -> pure False
-             Just cur_st -> do
-               orig_view <- unwrapMetaView orig_arg_rho
-               case orig_view of
-                 TyVarTy tv
-                   | isTcTyVar tv && isMetaTyVar tv -> do
-                       constrained <- isConstrainedMeta cur_st tv
-                       if constrained
-                         then isImplicitOrQualPkg True =<< liftZonkM (zonkTcType app_res_rho)
-                         else pure False
-                 _ -> pure False
+       ; skip_pkg_ql <- case mb_st_ql of
+           Nothing -> pure False
+           Just cur_st -> do
+             orig_view <- unwrapMetaView orig_arg_rho
+             case orig_view of
+               TyVarTy tv
+                 | isTcTyVar tv && isMetaTyVar tv -> do
+                     constrained <- if aus_in_constrained_ql cur_st
+                                    then pure True
+                                    else isConstrainedMeta cur_st tv
+                     if constrained
+                       then isImplicitOrQualPkg True =<< liftZonkM (zonkTcType app_res_rho)
+                       else pure False
+               _ -> pure False
        ; let do_ql_unify = arg_influences_enclosing_call && not skip_pkg_ql
        ; when do_ql_unify $
          qlUnify app_res_rho orig_arg_rho
