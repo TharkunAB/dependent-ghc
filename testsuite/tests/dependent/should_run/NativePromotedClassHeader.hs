@@ -1,4 +1,4 @@
-{-# LANGUAGE DependentTypes, FlexibleContexts, RoleAnnotations #-}
+{-# LANGUAGE DependentTypes, FlexibleContexts, RequiredTypeArguments, RoleAnnotations #-}
 module Main where
 
 import Data.Type.Equality ((:~:)(Refl))
@@ -9,6 +9,15 @@ groundLabel = Refl
 
 groundOther :: pick @Other @Key On :~: False
 groundOther = Refl
+
+requiredFirstLabel :: requiredFirst Label @Key On :~: True
+requiredFirstLabel = Refl
+
+requiredFirstOther :: requiredFirst Other On :~: False
+requiredFirstOther = Refl
+
+requiredLastLabel :: requiredLast @Key Label On :~: True
+requiredLastLabel = Refl
 
 type role Tagged nominal
 data Tagged (b :: Bool) = Tagged Bool
@@ -23,7 +32,7 @@ fromInferredGiven :: forall a. Pick a Label => foreach (x :: a) -> Tagged (pick 
 fromInferredGiven x = tag (pick x)
 
 main :: IO ()
-main = case (groundLabel, groundOther) of
-  (Refl, Refl) ->
+main = case (groundLabel, groundOther, requiredFirstLabel, requiredFirstOther, requiredLastLabel) of
+  (Refl, Refl, Refl, Refl, Refl) ->
     case (fromGiven On, fromInferredGiven Off) of
       (Tagged lhs, Tagged rhs) -> print (lhs, rhs)
