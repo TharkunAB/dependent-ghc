@@ -380,7 +380,7 @@ initTcGblEnv hsc_env hsc_src keep_rn_syntax mod loc =
      ; th_modfinalizers_var <- newIORef []
      ; th_coreplugins_var   <- newIORef []
      ; th_state_var         <- newIORef Map.empty
-     ; internal_state_var   <- newIORef Map.empty
+     ; synth_type_state_var <- newIORef emptySynthTypeState
      ; th_remote_state_var  <- newIORef Nothing
      ; th_docs_var          <- newIORef Map.empty
      ; th_needed_deps_var   <- newIORef ([], emptyUDFM)
@@ -414,7 +414,7 @@ initTcGblEnv hsc_env hsc_src keep_rn_syntax mod loc =
           , tcg_th_modfinalizers   = th_modfinalizers_var
           , tcg_th_coreplugins     = th_coreplugins_var
           , tcg_th_state           = th_state_var
-          , tcg_internal_state     = internal_state_var
+          , tcg_synth_type_state   = synth_type_state_var
           , tcg_th_remote_state    = th_remote_state_var
           , tcg_th_docs            = th_docs_var
 
@@ -526,7 +526,9 @@ initTcWithGbl hsc_env gbl_env loc do_this
                 tcl_usage      = usage_var,
                 tcl_lie        = lie_var,
                 tcl_kind_arrow_defaults = Nothing,
-                tcl_errs       = errs_var
+                tcl_errs       = errs_var,
+                tcl_read_only_final_zonk = False,
+                tcl_app_unpack_state = Nothing
                 }
 
       ; maybe_res <- initTcRnIf TcTag hsc_env gbl_env lcl_env $
@@ -2028,9 +2030,9 @@ tryTcDiscardingErrs' :: (WantedConstraints -> Messages TcRnMessage -> r -> Bool)
 tryTcDiscardingErrs' validate recover_invalid recover_error thing_inside
   -- See Note [Type checker state and Template Haskell state] in GHC.Tc.Types.
   = do { gbl <- getGblEnv
-       ; in_st <- readTcRef (tcg_internal_state gbl)
+       ; syn_st <- readTcRef (tcg_synth_type_state gbl)
        ; sc_st <- readTcRef (tcg_source_check gbl)
-       ; let restore = do { writeTcRef (tcg_internal_state gbl) in_st
+       ; let restore = do { writeTcRef (tcg_synth_type_state gbl) syn_st
                           ; writeTcRef (tcg_source_check gbl) sc_st }
        ; ((mb_res, lie), msgs) <- captureMessagesTcM    $
                                   captureConstraintsTcM $
@@ -2058,7 +2060,7 @@ tryTcDiscardingErrs' validate recover_invalid recover_error thing_inside
 tryTcDiscardingErrsUnless :: (TcRnMessage -> Bool) -> TcM r -> TcM r -> TcM r
 tryTcDiscardingErrsUnless hard recover thing_inside
   = do { gbl <- getGblEnv
-       ; in_st <- readTcRef (tcg_internal_state gbl)
+       ; syn_st <- readTcRef (tcg_synth_type_state gbl)
        ; sc_st <- readTcRef (tcg_source_check gbl)
        ; ((mb_res, lie), msgs) <- captureMessagesTcM    $
                                   captureConstraintsTcM $
@@ -2073,7 +2075,7 @@ tryTcDiscardingErrsUnless hard recover thing_inside
              -> do { addMessages msgs
                    ; failM }
              | otherwise
-             -> do { writeTcRef (tcg_internal_state gbl) in_st
+             -> do { writeTcRef (tcg_synth_type_state gbl) syn_st
                    ; writeTcRef (tcg_source_check gbl) sc_st
                    ; recover } }
 
