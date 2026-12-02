@@ -578,7 +578,8 @@ dsExpr (HsCase ctxt discrim matches)
     indexed_pat (XPat (CoPat _ p _)) = indexed_pat p
     indexed_pat (ConPat { pat_con = L _ (RealDataCon con)
                         , pat_con_ext = ConPatTc { cpt_dicts = dicts } })
-      | Just _ <- splitNativeIndexedPatternEvidence con dicts = True
+      | not (null dicts)
+      , Just _ <- splitNativeIndexedPatternEvidence con dicts = True
     indexed_pat _ = False
 
 -- Pepe: The binds are in scope in the body but NOT in the binding group
