@@ -4660,9 +4660,19 @@ runDepFunCoChecks dflags = do
     forM_ [("erased variable", erased), ("coercion variable", cv), ("unlifted domain", wrongDomain), ("non-multiplicity runtime binder", badMult)] $ \(label, binder) ->
         lintRejects dflags ("retained coercion rejects " ++ label) [] (Coercion (DepFunCo DepFunVisible DepFunVisible binder MRefl (mkNomReflCo intTy)))
     lintRejects dflags "retained coercion rejects unlifted results" [] (Coercion (DepFunCo DepFunVisible DepFunVisible b MRefl (mkNomReflCo intPrimTy)))
-    forM_ [("left", proof 709 intPrimTy intTy), ("right", proof 710 intTy intPrimTy)] $ \(side, evidence) -> do
-        lintAccepts dflags ("ordinary heterogeneous " ++ side ++ " endpoint evidence") [evidence] (Coercion (mkCoVarCo evidence))
-        lintRejects dflags ("retained coercion rejects an unlifted " ++ side ++ " result") [evidence] (Coercion (DepFunCo DepFunVisible DepFunVisible b MRefl (mkCoVarCo evidence)))
+    forM_ [("left", 709, 711, intPrimTy, intTy), ("right", 710, 712, intTy, intPrimTy)] $ \(side, kTag, vTag, lhsTy, rhsTy) -> do
+        -- Under homogeneous (~#), heterogeneous evidence is built from a
+        -- homogeneous kind CoVar plus a cast homogeneous value CoVar and is
+        -- valid inside Cast (while standalone mixed-kind Coercion expressions
+        -- are rejected).
+        let kCv = proof kTag (typeKind lhsTy) (typeKind rhsTy)
+            kCo = mkSymCo (mkCoVarCo kCv)
+            vCv = proof vTag lhsTy (mkCastTy rhsTy kCo)
+            valId = local (vTag + 100) "het_val" lhsTy
+            hetCo = mkTransCo (mkCoVarCo vCv) (mkSymCo (mkGReflRightCo Nominal rhsTy kCo))
+        lintRejects dflags ("mixed-kind " ++ side ++ " Coercion expression is rejected") [kCv, vCv] (Coercion hetCo)
+        lintAccepts dflags ("ordinary heterogeneous " ++ side ++ " endpoint evidence") [kCv, vCv, valId] (Cast (Var valId) (mkSubCo hetCo))
+        lintRejects dflags ("retained coercion rejects an unlifted " ++ side ++ " result") [kCv, vCv] (Coercion (DepFunCo DepFunVisible DepFunVisible b MRefl hetCo))
     lintRejects dflags "retained coercion rejects an out-of-scope runtime dependency" [cv] (Coercion raw)
     lintRejects dflags "valid raw retained coercion cannot escape a let-bound index" [cv] $
         Let (NonRec free (Var (dataConWorkId trueDataCon))) (Coercion raw)
