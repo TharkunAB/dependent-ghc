@@ -1488,12 +1488,17 @@ compileCore simplify fn = do
          if simplify
           then do
              -- If simplify is true: simplify (hscSimplify), then tidy
-             -- (hscTidy).
+             -- (hscTidy) with the module's own flags from modSummary
+             -- (including LANGUAGE and OPTIONS_GHC pragmas), matching
+             -- parseModule, typecheckModule, and desugarModule.
              hsc_env <- getSession
+             let lcl_hsc_env =
+                   hscSetFlags (ms_hspp_opts modSummary) $
+                   hscSetActiveUnitId (toUnitId $ moduleUnit $ ms_mod modSummary) hsc_env
              simpl_guts <- liftIO $ do
                plugins <- readIORef (tcg_th_coreplugins tcg)
-               hscSimplify hsc_env plugins mod_guts
-             tidy_guts <- liftIO $ hscTidy hsc_env simpl_guts
+               hscSimplify lcl_hsc_env plugins mod_guts
+             tidy_guts <- liftIO $ hscTidy lcl_hsc_env simpl_guts
              return $ Left tidy_guts
           else
              return $ Right mod_guts
