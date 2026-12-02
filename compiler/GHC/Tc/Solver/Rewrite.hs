@@ -1643,18 +1643,23 @@ rewriteExactFamAppWithOrigins origins tc tys =
          FamAppReduced redn worth_caching _ ->
            do { -- Zap the reduction (when -fzap-coercions is on).
               ; source_proof <- not . null <$> reductionSourceAxioms redn
-              ; zapped_redn <- if source_proof then return redn else zapRedn deps fam_ty redn
+              ; env <- getRewriteEnv
+              ; let cache_eligible =
+                      worth_caching && not source_proof && not (isMarkedSourceFamily tc)
+                      && not (re_fam_axioms_only env)
+                      && re_eq_rel env == NomEq        -- (FAC_Role)
+                      && not (univCoDepsHasHoles deps) -- (FAC_Holes)
+              ; can_zap <- if (not source_proof && re_zap_coercions env) || cache_eligible
+                           then liftTcS $ canZapInScopeM env deps fam_ty (reductionReducedType redn)
+                           else return False
+              ; zapped_redn <- if source_proof || not can_zap
+                               then return redn
+                               else zapRedn deps fam_ty redn
 
                 -- See Note [The family application cache]
-              ; when (worth_caching && not source_proof && not (isMarkedSourceFamily tc)) $ do
-                  { env <- getRewriteEnv
-                  ; mode <- liftTcS getTcSMode
-                  ; when (  not (re_fam_axioms_only env)
-                         && not (tcsmGivenOnly mode)
-                         && re_eq_rel env == NomEq        -- (FAC_Role)
-                         && not (univCoDepsHasHoles deps) -- (FAC_Holes)
-                         && canZapInScope env deps fam_ty (reductionReducedType zapped_redn)
-                         ) $
+              ; when (cache_eligible && can_zap) $ do
+                  { mode <- liftTcS getTcSMode
+                  ; when (not (tcsmGivenOnly mode)) $
                       -- NB: (FAC_Flag) is checked in 'extendFamAppCache'.
                       liftTcS $ extendFamAppCache tc tys zapped_redn
                   }
@@ -2591,20 +2596,37 @@ significant implementation cost).
 -- No-op under @-fno-zap-coercions@.
 -- | Check whether a family reduction is independent of active local retained
 -- binders and local source-let definitions, so that zapping and caching are
--- safe. See Note [Rewriting retained dependent functions].
-canZapInScope :: RewriteEnv -> UnivCoDeps -> TcType -> TcType -> Bool
-canZapInScope env deps lhs xi
-  = (isEmptyVarSet native_binders
-     || (not (mentions_native lhs)
-         && not (mentions_native xi)
-         && (isEmptyVarSet dep_cvs
-             || (disjointVarSet native_binders dep_cvs
-                 && not (anyVarSet (mentions_native . varType) dep_cvs)))))
-    && (isEmptyVarEnv source_lets
-        || (not (mentions_source_let lhs)
-            && not (mentions_source_let xi)
-            && (isEmptyVarSet dep_cvs
-                || not (any (`elemVarSet` dep_cvs) (nonDetEltsUFM source_lets)))))
+-- safe. Zonk 'lhs', 'xi', and dependency 'CoVar' types when local binders or
+-- source-lets are active so filled metavariables cannot hide a local binder.
+-- See Note [Rewriting retained dependent functions].
+canZapInScopeM :: RewriteEnv -> UnivCoDeps -> TcType -> TcType -> TcS Bool
+canZapInScopeM env deps lhs xi
+  | isEmptyVarSet native_binders && isEmptyVarEnv source_lets
+  = return True
+  | otherwise
+  = do { lhs' <- zonkTcType lhs
+       ; let bad_type ty =
+               (not (isEmptyVarSet native_binders) && mentions_native ty)
+               || (not (isEmptyVarEnv source_lets) && mentions_source_let ty)
+       ; if bad_type lhs'
+           then return False
+           else do
+             { xi' <- zonkTcType xi
+             ; if bad_type xi'
+                 then return False
+                 else if isEmptyVarSet dep_cvs
+                   then return True
+                   else do
+                     { let direct_bad =
+                             (not (isEmptyVarSet native_binders)
+                              && not (disjointVarSet native_binders dep_cvs))
+                             || (not (isEmptyVarEnv source_lets)
+                                 && any (`elemVarSet` dep_cvs) (nonDetEltsUFM source_lets))
+                     ; if direct_bad
+                         then return False
+                         else do
+                           { dep_tys <- mapM (zonkTcType . varType) (nonDetEltsUniqSet dep_cvs)
+                           ; return (not (any bad_type dep_tys)) } } } }
   where
     native_binders      = re_native_binders env
     source_lets         = re_source_lets env
@@ -2618,7 +2640,6 @@ zapRedn :: UnivCoDeps -- ^ dependencies of the coercion being zapped
         -> RewriteM Reduction
 zapRedn deps lhs redn@(Reduction _co xi) = mkRewriteM $ \env ->
   if not (re_zap_coercions env)
-     || not (canZapInScope env deps lhs xi)
   then return redn
   else
   do { let

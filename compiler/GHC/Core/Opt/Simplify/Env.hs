@@ -788,9 +788,11 @@ The set is valid only for InExprs of the current input tree. Hence:
   elsewhere (see Note [zapSubstEnv] in GHC.Core.Opt.Simplify.Iteration).
 * When entering an inlined unfolding, a beta-reduced 'OutExpr' lambda, or a
   fired rule right-hand side, the simplifier sets 'seAnnotationVars' lazily
-  for that new expression ('exprAnnotationVarsWith'). Because 'seAnnotationVars'
-  tracks 'InId's of the current expression rather than cloned or outer 'OutId's,
-  'altKeepsRetainedIndex' stays conservative whenever 'reSimplifying' is True.
+  for that new expression ('exprAnnotationVarsWith'). Whenever 'subst_id_bndr'
+  or 'cloneRetainedCaseBinder' clones an 'InId' that is in 'seAnnotationVars',
+  it adds the cloned 'OutId' to 'seAnnotationVars' so depth-0 checks on
+  'OutId's remain sound. 'altKeepsRetainedIndex' also stays conservative
+  whenever 'reSimplifying' is True.
 * 'simplRules' forgets the set, because the walk does not read rules.
 * 'simplTopBinds' forgets the set when it returns.
 
@@ -1202,8 +1204,12 @@ cloneRetainedCaseBinder env old = do
             cloneBndr (getTCvSubst env) unique binder
         ids | isNonCoVarId old = extendVarEnv (seIdSubst env) old (DoneId fresh)
             | otherwise = seIdSubst env
+        ann_vars = case seAnnotationVars env of
+          Just vars | isNonCoVarId old, old `elemVarSet` vars
+                    -> Just (extendVarSet vars fresh)
+          other     -> other
     return (env { seInScope = scope, seIndexSubst = indices, seTvSubst = tvs,
-                  seCvSubst = cvs, seIdSubst = ids }, fresh)
+                  seCvSubst = cvs, seIdSubst = ids, seAnnotationVars = ann_vars }, fresh)
   where
     -- An indexed GADT alternative starts with erased existential binders.
     -- Clone them before the equality and fields that mention them.
@@ -1284,7 +1290,8 @@ subst_id_bndr env@(SimplEnv { seInScope = in_scope, seIdSubst = id_subst })
   = assertPpr (not (isCoVar old_id)) (ppr old_id)
     (env { seInScope = new_in_scope,
            seIdSubst = new_subst,
-           seIndexSubst = new_index_subst }, new_id)
+           seIndexSubst = new_index_subst,
+           seAnnotationVars = new_ann_vars }, new_id)
     -- It's important that both seInScope and seIdSubst are updated with
     -- the new_id, /after/ applying adjust_type. That's why adjust_type
     -- is done here.  If we did adjust_type in simplJoinBndr (the only
@@ -1305,6 +1312,11 @@ subst_id_bndr env@(SimplEnv { seInScope = in_scope, seIdSubst = id_subst })
               = extendVarEnv id_subst old_id (DoneId new_id)
               | otherwise
               = delVarEnv id_subst old_id
+
+    new_ann_vars = case seAnnotationVars env of
+      Just vars | new_id /= old_id, old_id `elemVarSet` vars
+                -> Just (extendVarSet vars new_id)
+      other     -> other
 
     new_index_subst
       | sm_core_mode (seMode env) == RetainedCore

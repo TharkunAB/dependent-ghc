@@ -2727,13 +2727,30 @@ callToPat env bndr_occs call@(Call fn args con_env)
         ; let bad_covars = filter isCoVar qids
 
         -- Check for a runtime index that the specialisation cannot bind.
-        -- TODO: See Note [SpecConstr and runtime indices in types]
+        -- Reject:
+        -- * an in-scope runtime Id outside fn's type that appears in annotations;
+        -- * a quantified runtime Id that appears in annotations without a value
+        --   pattern binding it (unmatchable rule) or with an unlifted result
+        --   type (DepFunTy requires a lifted body in mkLamType).
         ; let fn_fvs       = tyCoVarsOfType (idType fn)
+              res_ty       = exprType (mkApps (Var fn) pats)
+              ann_fvs      = tyCoVarsOfTypes (res_ty : map varType qvars)
+                             `unionVarSet` foldMap exprAnnotationFreeVars pats
+              pat_val_fvs  = unionVarSets (map val_fvs pats)
+              val_fvs (Var v)    = unitVarSet v
+              val_fvs (App f a)  = val_fvs f `unionVarSet` val_fvs a
+              val_fvs (Cast e _) = val_fvs e
+              val_fvs (Tick _ e) = val_fvs e
+              val_fvs (Lam b e)  = delVarSet (val_fvs e) b
+              val_fvs _          = emptyVarSet
               free_index v = isId v && not (isCoVar v) && is_in_scope v
                              && not (v `elemVarSet` fn_fvs)
-              bad_index    = anyVarSet free_index $
-                             tyCoVarsOfTypes (exprType (mkApps (Var fn) pats) : map varType qvars)
-                             `unionVarSet` foldMap exprAnnotationFreeVars pats
+              bad_qid v    = isId v && not (isCoVar v)
+                             && v `elemVarSet` ann_fvs
+                             && (not (v `elemVarSet` pat_val_fvs)
+                                 || not (tcIsLiftedTypeKind (typeKind res_ty)))
+              bad_index    = anyVarSet free_index ann_fvs
+                             || any bad_qid qids
         ; warnPprTrace (not (null bad_covars))
               "SpecConstr: bad covars"
               (ppr bad_covars $$ ppr call) $
@@ -2862,7 +2879,7 @@ argToPat1 _env in_scope _val_env pat_ty arg@(Coercion co) _arg_occ _arg_str
   where
     pat_ty_fvs = tyCoVarsOfType pat_ty
     bad_var v  = not (v `elemInScopeSet` in_scope)
-                 && (isCoVar v || not (v `elemVarSet` pat_ty_fvs))
+                 && (not (isTyVar v) || not (v `elemVarSet` pat_ty_fvs))
 
 {- Note [SpecConstr and GADT coercion arguments]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -2875,11 +2892,14 @@ fresh wildcard 'CoVar', which then fails the 'bad_covars' check in 'callToPat'
 (Note [SpecConstr and casts]) and blocks specialisation of every GADT pattern.
 
 Preserve 'Coercion co' verbatim when 'pat_ty' matches 'coercionType co' and
-every free variable of 'co' outside 'in_scope' is a non-'CoVar' variable that
-already appears in 'pat_ty':
+every free variable of 'co' outside 'in_scope' is a 'TyVar' that already
+appears in 'pat_ty':
 
 * Rejecting out-of-scope 'CoVar's preserves the invariant that SpecConstr
   never quantifies over a coercion variable (#14270, #23209).
+* Rejecting out-of-scope runtime 'Id's prevents 'TermVarTy' occurrences inside
+  a GADT coercion from entering 'qvars' without a value pattern binder or with
+  an unlifted return type.
 * Requiring every out-of-scope variable of 'co' to appear in 'pat_ty' prevents
   'optCoercion' in 'simplRules' from dropping a quantified type variable that
   occurred only inside a cancelled proof step (#10602).
