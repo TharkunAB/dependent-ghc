@@ -362,6 +362,23 @@ or follow a retained field. A constraint can mention binders to its
 left. Matching the constructor brings its constraints into scope in
 the same order as the declaration.
 
+A constructor of a checked data family instance promotes with the public
+family application as its result kind. For example::
+
+    data family Choice (b :: Bool)
+    data instance Choice b where
+      Choose :: foreach (b :: Bool) -> Choice b
+
+    type Picked = 'Choose 'True  -- kind Choice 'True
+
+Constructors of poly-kinded instances, unlifted instances, and
+representation-polymorphic newtype instances can also promote. In a lifted
+data instance, a retained constructor can have existential type binders,
+erased binders or nominal equalities after a field, and GADT result
+refinements. Proposal #547 excludes constructors with any written context
+from promotion. ``DependentTypes`` permits the post-field nominal equality
+case and rejects written class constraints and prefix contexts.
+
 An erased type binder can appear after a retained field. A late type
 variable can also index the result when the resulting equality preserves
 the kind of that index. For example, the result index here has kind

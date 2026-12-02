@@ -296,9 +296,11 @@ Proposal #378 does not discuss this topic.
   a result equality (`dcEqSpec`). Each post-field equality becomes an
   inferred `CoVar` binder with `Phantom` role in the promoted constructor's
   kind; type-level applications solve a Wanted nominal equality, and
-  type-family patterns bind a fresh pattern `CoVar`. Constructors with
-  prefix contexts or post-field class constraints remain unpromotable per
-  GHC Proposal #547.
+  type-family patterns bind a fresh pattern `CoVar`. GHC Proposal #547
+  disallows promotion of constructors with written constraints, including
+  equalities. `DependentTypes` permits the post-field nominal equalities
+  described here. Promotion still rejects prefix contexts and post-field
+  class constraints.
 - **Status:** Implemented. See L1 and `Note [Promoting constructor
   telescopes with equalities]` in `GHC.Core.DataCon`.
 
@@ -331,6 +333,25 @@ Proposal #378 does not discuss this topic.
 - **Status:** Implemented (tests `RoadmapDependentSums`,
   `RoadmapDependentSumsBrokenLetDot`, `RoadmapDependentSumsBrokenNestedDot`,
   and `RoadmapDependentSumsBrokenMultiCon`).
+
+### C5. Promotion of a data family instance constructor
+
+- **Resolution:** The promoted constructor has the public family application
+  as its result kind. This supports poly-kinded instances, unlifted instances,
+  and representation-polymorphic newtypes. A retained instance constructor
+  can have an existential binder, an erased binder or nominal equality after
+  a field, or a GADT result refinement. The constructor must satisfy the
+  runtime checks for retained fields.
+- **Reason:** The worker returns the representation type. The wrapper casts
+  that result to the family application at the refined arguments. The
+  interface stores the existing constructor telescope and result equalities.
+- **Boundary:** Proposal #547 disallows promotion of constructors with
+  written constraints. The `DependentTypes` exception for post-field nominal
+  equalities also applies to data family constructors. Written class
+  constraints and prefix contexts remain unpromotable.
+- **Status:** Implemented. See `NativeDataFamilyPrimitiveFields`,
+  `NativeRetainedFamilyField`, `NativeRetainedFamilyResult`,
+  `NativeRetainedFamilyBadEquality`, and `NativeRetainedFamilyClassPromotion`.
 
 ## E. Extensions
 
@@ -717,9 +738,9 @@ plugins are unaffected.
   promotions fail to type-check), and type-family LHS patterns allocate a
   fresh pattern `CoVar` quantified in `CoAxBranch.cab_cvs` (matching via
   `GHC.Core.Unify`). No interface format change is required.
-- **Remaining boundary:** constructors with prefix contexts (`dcOtherTheta`)
-  or post-field class constraints (`Show a =>`) remain unpromotable per
-  accepted GHC Proposal #547 (test `RetainedFieldEqPromoteFail`).
+- **Remaining boundary:** promotion rejects constructors with prefix contexts
+  (`dcOtherTheta`) or post-field class constraints (`Show a =>`). See C3
+  for the exception to Proposal #547 for post-field nominal equalities.
 - **Status:** Implemented (tests `DependentPromoteRetainedTele`,
   `DependentPromoteRetainedTeleFail`, and `RetainedFieldEqPromoteFail`).
   See `Note [Promoting constructor telescopes with equalities]` in

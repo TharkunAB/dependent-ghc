@@ -1597,23 +1597,29 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs result_proofs name de
                   || not (null tele_bndrs)
                   || any isUnpacked impl_bangs
                   || any (not . isCoreTyLamForAllTyFlag) (binderFlags user_tvbs)
-      | Just (parent, args) <- splitTyConApp_maybe orig_res_ty
-      = parent == rep_tycon
-        && validRetainedResultEqSpec univ_tvs [b | Just b <- arg_binders] late_tvs eq_spec
-        && eqTypes args (substTyCoVars result_subst univ_tvs)
+      | otherwise
+      = validRetainedResultEqSpec family_inst
+          univ_tvs [b | Just b <- arg_binders] late_tvs eq_spec
+        && valid_result_ty
         && valid_universals
         && (not (dataConHasRetainedResult con)
             || all (not . anyFreeVarsOfType isId . scaledMult) orig_arg_tys)
         && case rep of { DCR {} -> True; _ -> False }
-      | otherwise = False
       where
+        family_inst = isDataFamInstTyCon rep_tycon
         result_subst = mkTvSubstPrs (map eqSpecPair eq_spec)
+        result_args = substTyCoVars result_subst univ_tvs
+        valid_result_ty
+          | family_inst = orig_res_ty `eqType` mkFamilyTyConApp rep_tycon result_args
+          | Just (parent, args) <- splitTyConApp_maybe orig_res_ty
+          = parent == rep_tycon && eqTypes args result_args
+          | otherwise = False
         late_tvs = mkVarSet [tv | ConTeleBndr _ tv _ <- tele_bndrs, isTyVar tv]
 
     valid_universals
       = ((null theta && null ex_tvs)
          || (not (dataConHasRetainedResult con)
-             && (user_tvs == univ_tvs ++ ex_tvs || not (null tele_bndrs))))
+             && (user_tvs == expected_user_tvs || not (null tele_bndrs))))
         && all isTyVar univ_tvs && all isTyVar ex_tvs && all isTyVar user_tvs
         && sizeVarSet univ_set == length univ_tvs
         && sizeVarSet ex_set == length ex_tvs
@@ -1622,6 +1628,7 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs result_proofs name de
         && checkDataConTyVars con
       where
         user_tvs = binderVars user_tvbs
+        expected_user_tvs = filter (`notElem` map eqSpecTyVar eq_spec) univ_tvs ++ ex_tvs
         univ_set = mkVarSet univ_tvs
         ex_set   = mkVarSet ex_tvs
 
@@ -2898,8 +2905,8 @@ validRetainedResultKind _ = False
 
 -- | Check each result equality and its use of telescope binders.
 -- See Note [Retained constructor result equality].
-validRetainedResultEqSpec :: [TyVar] -> [Id] -> VarSet -> [EqSpec] -> Bool
-validRetainedResultEqSpec univs fields late_tvs eq_spec
+validRetainedResultEqSpec :: Bool -> [TyVar] -> [Id] -> VarSet -> [EqSpec] -> Bool
+validRetainedResultEqSpec family_inst univs fields late_tvs eq_spec
   = pairs `equalLength` eq_spec
     && sizeVarSet (mkVarSet result_tvs) == length pairs
     && all (`elemVarSet` universal_set) result_tvs
@@ -2923,9 +2930,8 @@ validRetainedResultEqSpec univs fields late_tvs eq_spec
       = Just retained
       | Just retained <- computedResultFields_maybe result
       = Just retained
-      | not (isEmptyVarSet late_tvs)
-      , let fvs = tyCoVarsOfType result
-      , fvs `intersectsVarSet` late_tvs
+      | let fvs = tyCoVarsOfType result
+      , family_inst || fvs `intersectsVarSet` late_tvs
       , allVarSet isTyVar fvs
       , isTauTy result, not (hasCoercionHole result)
       = Just []
@@ -3016,6 +3022,11 @@ singleton field. A match gives the equality, but no injectivity: it does
 not determine z from n. Code that inspects the shape of a result argument
 (for example addSharedRetainedResultEqs in GHC.HsToCore.Pmc.Solver) matches
 only the structural forms.
+
+A retained data family constructor can also refine an erased index,
+as an ordinary data family constructor can. Check its result by applying
+the public family instance header to the refined representation arguments.
+The wrapper casts the worker result at those arguments.
 
 The EqSpecs follow the result argument order. The fields follow the
 constructor telescope. For example, the telescope can bind columns before
