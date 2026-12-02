@@ -31,7 +31,8 @@ import GHC.Tc.Types.Evidence
 import GHC.Tc.Errors.Types
 import GHC.Core.TyCon
 import GHC.Core.TyCo.Rep   -- performs delicate algorithm on types
-import GHC.Core.TyCo.FVs( univCoDepsDeepCoVars, univCoDepsHasHoles
+import GHC.Core.TyCo.FVs( univCoDepsDeepCoVars, univCoDepsDeepHoles, univCoDepsHasHoles
+                        , coHolesOfCo, coHolesOfTypes
                         , emptyUnivCoDeps, isEmptyUnivCoDeps
                         , addUnivCoDep, addUnivCoDepCoVar, addUnivCoDepHole
                         , unionUnivCoDeps
@@ -2606,12 +2607,16 @@ checkZappedRedn dflags deps r lhs_ty (Reduction co xi)
                       2 $ vcat [ text "expected:" <+> ppr expected
                                , text "  actual:" <+> ppr actual ]
 
-             -- The CoVars of the LHS and RHS types count as declared: they are
-             -- stored in the 'UnivCo' we are about to build.
+             -- The CoVars and CoercionHoles of the LHS and RHS types count as
+             -- declared: they are stored in the 'UnivCo' we are about to build.
              deep_deps =
                 univCoDepsDeepCoVars deps
                   `unionVarSet` coVarsOfTypes [lhs_ty, xi]
              co_cvs = coVarsOfCo co
+             deep_holes =
+                univCoDepsDeepHoles deps
+                  `unionCoHoleSet` coHolesOfTypes [lhs_ty, xi]
+             co_holes = coHolesOfCo co
 
              (_warns, lint_errs) = lintTcCoercion (initLintConfig dflags []) co
 
@@ -2631,6 +2636,15 @@ checkZappedRedn dflags deps r lhs_ty (Reduction co xi)
                         vcat [ text "coercion CoVars:" <+> ppr co_cvs
                              , text "declared deps:" <+> ppr deps
                              , text " missing deps:" <+> ppr (co_cvs `minusVarSet` deep_deps)
+                             ]
+                , if co_holes `subCoHoleSet` deep_holes
+                  then Nothing
+                  else
+                    Just $
+                      hang (text "unrecorded coercion hole dependency") 2 $
+                        vcat [ text "coercion holes:" <+> ppr co_holes
+                             , text "declared deps:" <+> ppr deps
+                             , text "missing holes:" <+> ppr (co_holes `minusCoHoleSet` deep_holes)
                              ]
                 ]
               ++

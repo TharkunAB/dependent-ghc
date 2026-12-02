@@ -441,8 +441,8 @@ coerceId = pcRepPolyId coerceName ty concs info
     info = noCafIdInfo `setInlinePragInfo` alwaysInlinePragma
                        `setUnfoldingInfo`  mkCompulsoryUnfolding rhs
                        `setArityInfo`      2
-    eqRTy     = mkTyConApp coercibleTyCon  [ tYPE_r,         a, b ]
-    eqRPrimTy = mkTyConApp eqReprPrimTyCon [ tYPE_r, tYPE_r, a, b ]
+    eqRTy     = mkTyConApp coercibleTyCon  [ tYPE_r, a, b ]
+    eqRPrimTy = mkTyConApp eqReprPrimTyCon [ tYPE_r, a, b ]
     ty        = mkInvisForAllTys [(unmatchableDataConTy, tv) | tv <- [ Bndr rv InferredSpec
                                  , Bndr av SpecifiedSpec
                                  , Bndr bv SpecifiedSpec ]] $
@@ -810,7 +810,7 @@ voidArgId = mkSysLocal (fsLit "void") voidArgIdKey ManyTy unboxedUnitTy
 coercionTokenId :: Id         -- :: () ~# ()
 coercionTokenId -- See Note [Coercion tokens] in "GHC.CoreToStg"
   = pcMiscPrelId coercionTokenName
-                 (mkTyConApp eqPrimTyCon [liftedTypeKind, liftedTypeKind, unitTy, unitTy])
+                 (mkTyConApp eqPrimTyCon [liftedTypeKind, unitTy, unitTy])
                  noCafIdInfo
 
 pcMiscPrelId :: Name -> Type -> IdInfo -> Id

@@ -1799,7 +1799,7 @@ eqSCSelId, coercibleSCSelId :: Id
                 --      so the class must provide the box.
 
     tvs@[k,a,b] = binderVars binders
-    sc_pred     = mkTyConApp eqPrimTyCon (mkTyVarTys [k,k,a,b])
+    sc_pred     = mkTyConApp eqPrimTyCon (mkTyVarTys [k,a,b])
     sc_sel_id   = mkDictSelId eqSCSelIdName klass
 
 (heqTyCon, heqClass, heqDataCon)
@@ -1822,8 +1822,8 @@ eqSCSelId, coercibleSCSelId :: Id
     tvs       = binderVars binders
     [k_ty,l_ty,a_ty,b_ty] = mkTyVarTys tvs
     ck = mkCoVar (mkSystemVarName (mkAlphaTyVarUnique 4) (fsLit "ck"))
-                 (mkTyConApp eqPrimTyCon [liftedTypeKind, liftedTypeKind, k_ty, l_ty])
-    index_pred = mkTyConApp eqPrimTyCon [l_ty, l_ty, mkCastTy a_ty (TyCoRep.CoVarCo ck), b_ty]
+                 (mkTyConApp eqPrimTyCon [liftedTypeKind, k_ty, l_ty])
+    index_pred = mkTyConApp eqPrimTyCon [l_ty, mkCastTy a_ty (TyCoRep.CoVarCo ck), b_ty]
 
 {- Note [The HEq# evidence telescope]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1855,7 +1855,7 @@ See Note [Projecting HEq# evidence] in GHC.Tc.Solver.Monad.
     rhs       = mkDataTyConRhs [datacon]
 
     tvs@[k,a,b] = binderVars binders
-    sc_pred     = mkTyConApp eqReprPrimTyCon (mkTyVarTys [k, k, a, b])
+    sc_pred     = mkTyConApp eqReprPrimTyCon (mkTyVarTys [k, a, b])
     sc_sel_id   = mkDictSelId coercibleSCSelIdName klass
 
 mk_class :: TyCon -> PredType -> Id -> Class

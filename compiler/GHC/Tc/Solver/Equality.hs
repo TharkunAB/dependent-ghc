@@ -1724,9 +1724,9 @@ can_eq_nc_forall ev eq_rel orig1 orig2
                            = let r = coVarRole skol_tv
                                  h = downgradeRole r Nominal kind_co
                              in mkCoercionTy
-                                  (mkSymCo (mkSelCo (SelTyCon 2 r) h)
+                                  (mkSymCo (mkSelCo (SelTyCon 1 r) h)
                                    `mkTransCo` mkCoVarCo skol_tv
-                                   `mkTransCo` mkSelCo (SelTyCon 3 r) h)
+                                   `mkTransCo` mkSelCo (SelTyCon 2 r) h)
                          extend subst tv arg = extendTCvSubst
                            (extendSubstInScopeSet subst (tyCoVarsOfType arg)) tv arg
                          lsubst1' = extend lsubst1 (binderVar bndr1) left_arg
@@ -4792,7 +4792,7 @@ rewriteEqEvidence old_ev swapped (Reduction lhs_co nlhs) (Reduction rhs_co nrhs)
   | NotSwapped <- swapped
   , isReflCo lhs_co      -- See Note [Rewriting with Refl]
   , isReflCo rhs_co
-  = return (setCtEvPredType old_ev new_pred)
+  = return (setCtEvEqEndpoints old_ev nlhs nrhs)
 
   | CtGiven (GivenCt { ctev_evar = old_evar }) <- old_ev
   = do { let new_tm = evCoercion ( mkSymCo lhs_co

@@ -2629,24 +2629,15 @@ lintType ty@(TyConApp tc tys)
   = failWithL (hang (text "Saturated application of" <+> quotes (ppr tc)) 2 (ppr ty))
 
   | tc == eqPrimTyCon || tc == eqReprPrimTyCon || tc == eqPhantPrimTyCon
-  , [k1, k2, t1, t2] <- tys
+  , [k, t1, t2] <- tys
   = do { checkTyCon tc
        ; mapM_ lintType tys
-       ; checkValueType (typeKind k1) (text "first kind argument of" <+> ppr tc <+> text "in" <+> ppr ty)
-       ; checkValueType (typeKind k2) (text "second kind argument of" <+> ppr tc <+> text "in" <+> ppr ty)
-       ; ensureEqTys (typeKind t1) k1 (hang (text "Ill-kinded first argument of" <+> ppr tc) 2 (ppr ty))
-       ; ensureEqTys (typeKind t2) k2 (hang (text "Ill-kinded second argument of" <+> ppr tc) 2 (ppr ty)) }
+       ; checkValueType (typeKind k) (text "kind argument of" <+> ppr tc <+> text "in" <+> ppr ty)
+       ; ensureEqTys (typeKind t1) k (hang (text "Ill-kinded first argument of" <+> ppr tc) 2 (ppr ty))
+       ; ensureEqTys (typeKind t2) k (hang (text "Ill-kinded second argument of" <+> ppr tc) 2 (ppr ty)) }
 
   | otherwise  -- Data types, data families, primitive types
   = do { checkTyCon tc
-       ; when (tc `hasKey` eqPrimTyConKey
-               || tc `hasKey` eqReprPrimTyConKey
-               || tc `hasKey` eqPhantPrimTyConKey) $
-           case tys of
-             k1 : k2 : _ ->
-               lintL (k1 `eqType` k2)
-                 (text "Mixed-kind primitive equality type:" <+> ppr ty)
-             _ -> return ()
        ; lint_ty_app ty (tyConKind tc) tys }
 
 -- arrows can related *unlifted* kinds, so this has to be separate from
@@ -3125,20 +3116,19 @@ lintCoercion co@(TyConAppCo r tc cos)
   = failWithL (text "Synonym in TyConAppCo:" <+> ppr co)
 
   | tc == eqPrimTyCon || tc == eqReprPrimTyCon || tc == eqPhantPrimTyCon
-  , [co_k1, co_k2, co_t1, co_t2] <- cos
+  , [co_k, co_t1, co_t2] <- cos
   = do { checkTyCon tc
        ; mapM_ lintCoercion cos
-       ; let Pair lk1 rk1 = coercionKind co_k1
-             Pair lk2 rk2 = coercionKind co_k2
+       ; let Pair lk rk = coercionKind co_k
              Pair lt1 rt1 = coercionKind co_t1
              Pair lt2 rt2 = coercionKind co_t2
        ; mapM_ (\k -> checkValueType (typeKind k)
                         (text "kind argument of" <+> ppr tc <+> text "in" <+> ppr co))
-               [lk1, rk1, lk2, rk2]
-       ; ensureEqTys (typeKind lt1) lk1 (hang (text "Ill-kinded LHS of" <+> ppr tc) 2 (ppr co))
-       ; ensureEqTys (typeKind rt1) rk1 (hang (text "Ill-kinded RHS of" <+> ppr tc) 2 (ppr co))
-       ; ensureEqTys (typeKind lt2) lk2 (hang (text "Ill-kinded LHS of" <+> ppr tc) 2 (ppr co))
-       ; ensureEqTys (typeKind rt2) rk2 (hang (text "Ill-kinded RHS of" <+> ppr tc) 2 (ppr co))
+               [lk, rk]
+       ; ensureEqTys (typeKind lt1) lk (hang (text "Ill-kinded LHS of" <+> ppr tc) 2 (ppr co))
+       ; ensureEqTys (typeKind rt1) rk (hang (text "Ill-kinded RHS of" <+> ppr tc) 2 (ppr co))
+       ; ensureEqTys (typeKind lt2) lk (hang (text "Ill-kinded LHS of" <+> ppr tc) 2 (ppr co))
+       ; ensureEqTys (typeKind rt2) rk (hang (text "Ill-kinded RHS of" <+> ppr tc) 2 (ppr co))
        ; zipWithM_ (lintRole co) (tyConRoleListX r tc) (map coercionRole cos) }
 
   | otherwise
@@ -3548,12 +3538,11 @@ lintCoHoleOcc :: CoercionHole -> LintM ()
 lintCoHoleOcc h
   = do { tc_co <- lf_tc_coercion <$> getLintFlags
        ; if tc_co
-           -- When allowing coercion holes, don't try to look up the CoVar from
-           -- the environment: the coercion hole has no binding site.
-         then lintL (isCoVar cv) (mkBadCoVarMsg cv)
+           -- When allowing coercion holes, do not look up the hole in the
+           -- environment: a coercion hole has no binding site.
+         then lintL (coHoleRole h /= Phantom)
+                    (text "Phantom coercion hole:" <+> ppr h)
          else failWithL (text "Unfilled coercion hole:" <+> ppr h) }
-  where
-    cv = coHoleCoVar h
 
 -- | Lint a standalone 'Coercion'.
 lintCoercion_InScope

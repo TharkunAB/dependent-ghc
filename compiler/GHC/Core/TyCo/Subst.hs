@@ -816,7 +816,8 @@ hasRuntimeIdDeps :: UnivCoDeps -> Bool
 hasRuntimeIdDeps NoUnivCoDeps = False
 hasRuntimeIdDeps (UnivCoDeps { ucd_holes = holes })
   | isEmptyUniqDSet holes = False
-  | otherwise = any (hasRuntimeIdTy . varType . coHoleCoVar) (uniqDSetToList holes)
+  | otherwise = any (\h -> hasRuntimeIdTy (coHoleLhs h) || hasRuntimeIdTy (coHoleRhs h))
+                    (uniqDSetToList holes)
 
 hasRuntimeIdCo :: Coercion -> Bool
 hasRuntimeIdCo (Refl ty)                 = hasRuntimeIdTy ty
@@ -832,7 +833,7 @@ hasRuntimeIdCo (FunCo { fco_ma = cm, fco_mult = cw, fco_arg = c1, fco_res = c2 }
                                          = hasRuntimeIdCo cm || hasRuntimeIdCo cw
                                            || hasRuntimeIdCo c1 || hasRuntimeIdCo c2
 hasRuntimeIdCo (CoVarCo _)               = False
-hasRuntimeIdCo (HoleCo h)                = hasRuntimeIdTy (varType (coHoleCoVar h))
+hasRuntimeIdCo (HoleCo h)                = hasRuntimeIdTy (coHoleLhs h) || hasRuntimeIdTy (coHoleRhs h)
 hasRuntimeIdCo (AxiomCo _ cos)           = hasRuntimeIdCos cos
 hasRuntimeIdCo (UnivCo { uco_lty = t1, uco_rty = t2, uco_deps = deps })
                                          = hasRuntimeIdTy t1 || hasRuntimeIdTy t2
@@ -1097,8 +1098,8 @@ substCos subst cos
 
 substCoHole :: Subst -> CoercionHole -> Coercion
 -- See Note [Substituting in a coercion hole]
-substCoHole subst h@(CH { ch_co_var = cv })
-  = HoleCo (h { ch_co_var = updateVarType (subst_ty subst) cv })
+substCoHole subst h@(CH { ch_lhs = lhs, ch_rhs = rhs })
+  = HoleCo (h { ch_lhs = subst_ty subst lhs, ch_rhs = subst_ty subst rhs })
 
 substCoVar :: Subst -> CoVar -> Coercion
 substCoVar (Subst _ _ _ cenv) cv
@@ -1364,5 +1365,5 @@ deepSubstCoVar subst@(Subst _ _ _ cenv) cv
 
 deepSubstCoHole :: Subst -> CoercionHole -> Coercion
 -- See Note [Substituting in a coercion hole]
-deepSubstCoHole subst h@(CH { ch_co_var = cv })
-  = HoleCo (h { ch_co_var = updateVarType (deepSubstTy subst) cv })
+deepSubstCoHole subst h@(CH { ch_lhs = lhs, ch_rhs = rhs })
+  = HoleCo (h { ch_lhs = deepSubstTy subst lhs, ch_rhs = deepSubstTy subst rhs })

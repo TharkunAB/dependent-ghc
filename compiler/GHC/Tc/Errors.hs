@@ -598,6 +598,9 @@ mkErrorItem ct
                 _                                          -> Nothing
 
        ; return $ Just $ EI { ei_pred      = ctPred ct
+                            , ei_eq        = case ctEvEqEndpoints ev of
+                                               CtEqEndpoints rel lhs rhs -> Just (rel, lhs, rhs)
+                                               NoCtEqEndpoints           -> Nothing
                             , ei_evdest    = m_evdest
                             , ei_flavour   = ctFlavour ct
                             , ei_loc       = ctLoc ct
@@ -1265,7 +1268,7 @@ mkGivenErrorReporter ctxt items@(item:|_)
 
   where
     enclosing_implics = cec_encl ctxt
-    (ty1, ty2)        = getEqPredTys (errorItemPred item)
+    (ty1, ty2)        = errorItemEqTys item
 
     -- Report only when -Winaccessible-code is on and no enclosing pattern
     -- match with given equalities is generated code. Code under a generated
@@ -1323,7 +1326,7 @@ mkGroupReporter mk_err ctxt items
 
 eq_lhs_type :: ErrorItem -> ErrorItem -> Bool
 eq_lhs_type item1 item2
-  = case (classifyPredType (errorItemPred item1), classifyPredType (errorItemPred item2)) of
+  = case (classifyErrorItem item1, classifyErrorItem item2) of
        (EqPred eq_rel1 ty1 _, EqPred eq_rel2 ty2 _) ->
          (eq_rel1 == eq_rel2) && (ty1 `eqType` ty2)
        _ -> pprPanic "mkSkolReporter" (ppr item1 $$ ppr item2)
@@ -1430,14 +1433,16 @@ addDeferredBinding ctxt supp hints msg (EI { ei_evdest = Just dest
              -> bind_error evar item_ty
            HoleDest hole
              -> do { -- See Note [Deferred errors for coercion holes]
-                     let old_var = coHoleCoVar hole
-                   ; co_var <- liftZonkM (zonkCoVar old_var)
-                   ; let (lhs, rhs, role) = coVarTypesRole co_var
+                     lhs <- liftZonkM (zonkTcType (coHoleLhs hole))
+                   ; rhs <- liftZonkM (zonkTcType (coHoleRhs hole))
+                   ; let role     = coHoleRole hole
                          lhs_kind = typeKind lhs
                          rhs_kind = typeKind rhs
                    ; co <- if lhs_kind `tcEqType` rhs_kind
-                           then do { bind_error old_var item_ty
-                                   ; return (mkCoVarCo old_var) }
+                           then do { let eq_pred = mkEqPredRole role lhs rhs
+                                   ; co_var <- newEvVar eq_pred
+                                   ; bind_error co_var eq_pred
+                                   ; return (mkCoVarCo co_var) }
                            else do { let kind_pred = mkNomEqPred rhs_kind lhs_kind
                                    ; kind_var <- newEvVar kind_pred
                                    ; let kind_co = mkCoVarCo kind_var
@@ -1507,7 +1512,7 @@ tryReporter ctxt (str, keep_me, reporter) (items, suppress)
   where
     ctxt_w_supp  = ctxt { cec_error_reported = suppress }
     (yeses, nos) = partition keep items
-    keep item = keep_me item (classifyPredType (errorItemPred item))
+    keep item = keep_me item (classifyErrorItem item)
 
 -- | Wrap an input 'TcRnMessage' with additional contextual information,
 -- such as relevant bindings or valid hole fits.
@@ -1989,7 +1994,10 @@ validHoleFits ctxt@(CEC { cec_encl = implics
        ; return (ctxt {cec_tidy = tidy_env}, fits) }
   where
     mk_wanted :: ErrorItem -> Maybe CtEvidence
-    mk_wanted (EI { ei_pred = pred, ei_evdest = m_dest, ei_loc = loc })
+    mk_wanted (EI { ei_pred = pred, ei_eq = mb_eq, ei_evdest = m_dest, ei_loc = loc })
+      | Just (HoleDest hole) <- m_dest
+      , Just (rel, lhs, rhs) <- mb_eq
+      = Just $ mkWantedEqCt loc emptyCoHoleSet (eqRelRole rel) lhs rhs hole
       | Just dest <- m_dest
       = Just $ CtWanted $ mkWantedCt loc emptyCoHoleSet pred dest
       | otherwise
@@ -2035,7 +2043,7 @@ fixedRuntimeRepOrigin_maybe item
   -- A nominal equality involving a concrete type variable,
   -- such as @alpha[conc] ~# rr[sk]@ or @beta[conc] ~# RR@ for a
   -- type family application @RR@.
-  | EqPred NomEq ty1 ty2 <- classifyPredType (errorItemPred item)
+  | EqPred NomEq ty1 ty2 <- classifyErrorItem item
   = if | Just (tv1, ConcreteFRR frr1) <- isConcreteTyVarTy_maybe ty1
        -> Just $ FRR_Info frr1 (Just (tv1, ty2)) (Just orig)
        | Just (tv2, ConcreteFRR frr2) <- isConcreteTyVarTy_maybe ty2
@@ -2122,7 +2130,7 @@ mkEqErr1 ctxt item   -- Wanted only
                   $ important ctxt err_msg
        ; return report }
   where
-    (ty1, ty2) = getEqPredTys (errorItemPred item)
+    (ty1, ty2) = errorItemEqTys item
 
 -- | This function looks at the 'CtExplanations' field of the 'CtLoc' to
 -- see what might have caused a representational equality to remain unsolved.
@@ -2573,10 +2581,11 @@ mkMismatchMsg item ty1 ty2 =
     -- If we defaulted a representational equality to nominal but made no
     -- further progress on it, report the original representational equality
     -- instead of the nominal equality.
-    _ | EqPred NomEq lty rty <- classifyPredType (ei_pred item)
+    _ | EqPred NomEq lty rty <- classifyErrorItem item
       , let repr_origs = defaultReprEqOrigins $ ctLocOrigin (ei_loc item)
       , inner_orig : _ <- mapMaybe same_types_maybe repr_origs
-      -> let item' = item { ei_pred = mkReprEqPred lty rty
+      -> let item' = item { ei_pred = mkWantedEqPred ReprEq lty rty
+                          , ei_eq   = Just (ReprEq, lty, rty)
                           , ei_loc  = setCtLocOrigin (ei_loc item) inner_orig
                           }
          in mkMismatchMsg item' ty1 ty2
@@ -2689,7 +2698,7 @@ mkQCErr ctxt items
 mkDictErr :: HasDebugCallStack => SolverReportErrCtxt -> NonEmpty ErrorItem -> TcM SolverReport
 -- Includes implict parameters
 mkDictErr ctxt orig_items@(item1 :| others)
-  | ClassPred cls _ <- classifyPredType (errorItemPred item1)
+  | ClassPred cls _ <- classifyErrorItem item1
   , isIPClass cls   -- Implicit parameters; no need to look in global instance envts
   = do { (ctxt, binds, item1) <- relevantBindings True ctxt item1
        ; let msg = important ctxt $ UnboundImplicitParams (item1 :| others)

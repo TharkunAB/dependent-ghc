@@ -71,7 +71,7 @@ import GHC.Core.Reduction ( Reduction(..), mkReduction )
 import GHC.Core.Utils ( applyTypeToArgs, exprType, isVacuousRetainedBinder )
 import GHC.Core.FVs ( exprFreeVars, exprFreeVarsList )
 import GHC.Core.InstEnv ( lookupUniqueInstEnv, instanceDFunId )
-import GHC.Core.Predicate ( classMethodInstTy, getClassPredTys_maybe, getEqPredTys_maybe, mkNomEqPred )
+import GHC.Core.Predicate ( classMethodInstTy, getClassPredTys_maybe, getEqPredTys_maybe )
 import GHC.Core.TyCon
 import GHC.Core.TyCo.Rep
 import GHC.Core.TyCo.FVs
@@ -681,7 +681,7 @@ demoteAppMetas outer_lvl app_lvl wanted mb_ty = do
       , tcf_termvar    = \v -> do_ty (varType v) `mappend` do_ty (idMult v)
       , tcf_termbinder = \v _ -> do_ty (varType v) `mappend` do_ty (idMult v)
       , tcf_covar      = mempty
-      , tcf_hole       = \h -> do_ty (coVarKind (coHoleCoVar h))
+      , tcf_hole       = \h -> do_ty (coHoleLhs h) `mappend` do_ty (coHoleRhs h)
       , tcf_tycobinder = const id
       }
 
@@ -5703,7 +5703,7 @@ tcResolveRetainedHoleResult rn_expr NoQL retained_holes inst_args app_res_rho (C
        ; if still_has_hole && not defer_holes && isTauTy expected0
             && compatibleHoleSkeleton hole_set actual1 expected0
          then do { unifyNonHoleSubterms hole_set actual1 expected0
-                 ; co_hole <- newCoercionHole (mkNomEqPred actual1 expected0)
+                 ; co_hole <- newCoercionHole Nominal actual1 expected0
                  ; return (actual1, inst_args1, Just (mkWpCastN (mkHoleCo co_hole))) }
          else return (actual1, inst_args1, Nothing) }
 tcResolveRetainedHoleResult _ _ _ inst_args app_res_rho _

@@ -622,7 +622,7 @@ scanCo (AxiomCo rule args)
     -- optimization. See Note [Lifting under an erased existential] in GHC.Core.Coercion.
     | isExistsCoRule rule = gentleForm (scanList scanCo args)
     | otherwise = scanList scanCo args
-scanCo (HoleCo hole) = scanVarKind (coHoleCoVar hole)
+scanCo (HoleCo hole) = scanType (coHoleLhs hole) <> scanType (coHoleRhs hole)
 scanCo (SymCo co) = scanCo co
 scanCo (TransCo left right) = scanCo left <> scanCo right
 scanCo (SelCo _ co) = scanCo co
@@ -647,4 +647,4 @@ scanDeps :: UnivCoDeps -> NativeScan
 scanDeps NoUnivCoDeps = mempty
 scanDeps (UnivCoDeps{ucd_cvs = cvs, ucd_holes = holes}) =
     scanList scanVarKind (dVarSetElems cvs)
-        <> scanList (scanVarKind . coHoleCoVar) (uniqDSetToList holes)
+        <> scanList (\h -> scanType (coHoleLhs h) <> scanType (coHoleRhs h)) (uniqDSetToList holes)

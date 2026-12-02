@@ -493,8 +493,7 @@ data IfaceTyConSort = IfaceNormalTyCon          -- ^ a regular tycon
                     | IfacePartialSynonym -- ^ A synonym applied below its arity.
 
                     | IfaceEqualityTyCon
-                      -- ^ A heterogeneous equality TyCon
-                      --   (i.e. eqPrimTyCon, eqReprPrimTyCon, heqTyCon)
+                      -- ^ A heterogeneous equality TyCon (i.e. heqTyCon)
                       -- that is actually being applied to two types
                       -- of the same kind.  This affects pretty-printing
                       -- only: see Note [Equality predicates in IfaceType]
@@ -676,7 +675,7 @@ data IfaceCoercion
   | IfaceKindCo       IfaceCoercion
   | IfaceSubCo        IfaceCoercion
   | IfaceFreeCoVar    CoVar    -- ^ See Note [Free TyVars and CoVars in IfaceType]
-  | IfaceHoleCo       CoVar    -- ^ See Note [Holes in IfaceCoercion]
+  | IfaceHoleCo       Name     -- ^ See Note [Holes in IfaceCoercion]
   deriving (Eq, Ord)
   -- Why Ord?  See Note [Ord instance of IfaceType]
 
@@ -692,7 +691,7 @@ data IfaceUnivCoDep
       -- ^ A free coercion variable.
       --
       -- See Note [Free TyVars and CoVars in IfaceType]
-  | IfaceUnivCoDepHole      CoVar
+  | IfaceUnivCoDepHole      Name
       -- ^ A coercion hole.
       --
       -- See Note [Holes in IfaceCoercion]
@@ -2504,7 +2503,7 @@ ppr_equality ctxt_prec tc args
   | otherwise
   = Nothing
   where
-    homogeneous = tc_name `hasKey` eqTyConKey -- (~)
+    homogeneous = hom_eq_tc
                || hetero_tc_used_homogeneously
       where
         hetero_tc_used_homogeneously
@@ -2517,9 +2516,9 @@ ppr_equality ctxt_prec tc args
     tc_name = ifaceTyConName tc
     pp = ppr_ty
     hom_eq_tc = tc_name `hasKey` eqTyConKey            -- (~)
-    hetero_eq_tc = tc_name `hasKey` eqPrimTyConKey     -- (~#)
-                || tc_name `hasKey` eqReprPrimTyConKey -- (~R#)
-                || tc_name `hasKey` heqTyConKey        -- (~~)
+             || tc_name `hasKey` eqPrimTyConKey        -- (~#)
+             || tc_name `hasKey` eqReprPrimTyConKey    -- (~R#)
+    hetero_eq_tc = tc_name `hasKey` heqTyConKey        -- (~~)
     nominal_eq_tc = tc_name `hasKey` heqTyConKey       -- (~~)
                  || tc_name `hasKey` eqPrimTyConKey    -- (~#)
     print_equality args =

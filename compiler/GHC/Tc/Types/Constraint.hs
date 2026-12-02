@@ -71,9 +71,11 @@ module GHC.Tc.Types.Constraint (
         CtLocEnv(..), setCtLocEnvLoc, setCtLocEnvLvl, getCtLocEnvLoc, getCtLocEnvLvl, ctLocEnvInGeneratedCode,
 
         -- CtEvidence
-        CtEvidence(CtGiven, CtWanted), TcEvDest(..),
+        CtEvidence(CtGiven, CtWanted), CtEqEndpoints(..), TcEvDest(..),
         isWanted, isGiven,
-        ctEvPred, wantedCtPredType, classifyCtEvidence, traverseCtEvPred,
+        ctEvPred, wantedCtPredType, ctEvEqEndpoints,
+        classifyCtEvidence, traverseCtEvPred,
+        mkWantedEqPred, mkWantedEqPredRole,
         ctEvLoc, ctEvOrigin, ctEvEqRel,
         ctEvExpr, ctEvTerm,
         ctEvCoercion, wantedCtEvCoercion, givenCtEvCoercion,
@@ -81,7 +83,8 @@ module GHC.Tc.Types.Constraint (
         ctEvRewriters, ctEvCoHoleSet, setWantedCtEvRewriters,
         setCtEvRewriters, setCtEvDest,
         ctEvUnique, tcEvDestUnique,
-        ctEvRewriteRole, ctEvRewriteEqRel, setCtEvPredType, setCtEvLoc,
+        ctEvRewriteRole, ctEvRewriteEqRel,
+        setCtEvPredType, setCtEvEqEndpoints, setCtEvLoc,
         tyCoVarsOfCtEvList, tyCoVarsOfCtEv, tyCoVarsOfCtEvsList,
 
         -- CtEvidence constructors
@@ -131,7 +134,7 @@ import GHC.Tc.Types.ErrCtxt
 import GHC.Tc.Types.CtLoc
 
 import GHC.Builtin.KnownKeys
-import GHC.Builtin.WiredIn.Types (unmatchableDataConTy)
+import GHC.Builtin.WiredIn.Types ( heqTyCon, unmatchableDataConTy )
 
 import GHC.Types.Var.Set
 import GHC.Types.Name.Reader
@@ -734,27 +737,22 @@ ctEvId :: HasDebugCallStack => Ct -> EvVar
 ctEvId ct = ctEvEvId (ctEvidence ct)
 
 -- | Returns the evidence 'Id' for the argument 'Ct'
--- when this 'Ct' is a 'Wanted'.
+-- when this 'Ct' is a 'Wanted' backed by an 'EvVarDest'.
 --
--- Returns 'Nothing' otherwise.
+-- Returns 'Nothing' otherwise (including for coercion holes).
 wantedEvId_maybe :: Ct -> Maybe EvVar
 wantedEvId_maybe ct
   = case ctEvidence ct of
-    ctev@(CtWanted {})
-      | otherwise
-      -> Just $ ctEvEvId ctev
-    CtGiven {}
-      -> Nothing
+    CtWanted (WantedCt { ctev_dest = EvVarDest ev }) -> Just ev
+    _                                                -> Nothing
 
 -- | Makes a new equality predicate with the same role as the given
 -- evidence.
 mkTcEqPredLikeEv :: CtEvidence -> TcType -> TcType -> TcType
 mkTcEqPredLikeEv ev
-  = case predTypeEqRel pred of
+  = case ctEvEqRel ev of
       NomEq  -> mkNomEqPred
       ReprEq -> mkReprEqPred
-  where
-    pred = ctEvPred ev
 
 -- | Get the flavour of the given 'Ct'
 ctFlavour :: Ct -> CtFlavour
@@ -1444,12 +1442,8 @@ userTypeError_maybe look_everywhere = go
       -- (UTE1.d) TypeError msg ~ a is only insoluble if 'a' cannot be a type error
       | not look_everywhere
       , tc `hasKey` eqPrimTyConKey || tc `hasKey` eqReprPrimTyConKey
-      , [ ki1, ki2, ty1, ty2 ] <- tys
-      = if | Just msg <- go ki1
-           , isRigidTy ki2
-           -> Just msg
-           | Just msg <- go ki2
-           , isRigidTy ki1
+      , [ ki, ty1, ty2 ] <- tys
+      = if | Just msg <- go ki
            -> Just msg
            | Just msg <- go ty1
            , isRigidTy ty2
@@ -2290,14 +2284,10 @@ More precisely, during solving:
 
 * For Givens, `ctEvPred` = `varType ctev_evar`
   See Note [Given equality predicates].
-* For Wanteds, `ctEvPred` = `evDestType ctev_dest`
+* For Wanteds, `ctEvPred` agrees with `ctev_dest`:
+  - For `EvVarDest evVar`, `ctEvPred` = `varType evVar`.
+  - For `HoleDest hole`, `ctEvPred` = `mkWantedEqPred rel (coHoleLhs hole) (coHoleRhs hole)`.
   See Note [Wanted equality predicates].
-
-where
-
-  evDestType :: TcEvDest -> TcType
-  evDestType (EvVarDest evVar)       = varType evVar
-  evDestType (HoleDest coercionHole) = varType (coHoleCoVar coercionHole)
 
 During solving, setCtEvPredType updates the predicate and evidence
 together. zonkCtEvidence produces a zonked predicate for reporting
@@ -2478,12 +2468,29 @@ data WantedCtEvidence =
 mkWantedCt :: CtLoc -> CoHoleSet -> TcPredType -> TcEvDest -> WantedCtEvidence
 mkWantedCt loc rewriters pred dest = WantedCt pred dest loc rewriters
 
+-- | Build a well-kinded predicate type for a Wanted equality.
+-- Use the homogeneous primitive equality when both endpoint kinds agree.
+-- Fall back to '(~~)' when endpoint kinds differ (#17368).
+mkWantedEqPred :: EqRel -> TcType -> TcType -> TcPredType
+mkWantedEqPred rel lhs rhs
+  | k1 `eqType` k2 = mkEqPred rel lhs rhs
+  | otherwise      = mkTyConApp heqTyCon [k1, k2, lhs, rhs]
+  where
+    k1 = typeKind lhs
+    k2 = typeKind rhs
+
+-- | Build a well-kinded predicate type for a Wanted equality at the given role.
+mkWantedEqPredRole :: Role -> TcType -> TcType -> TcPredType
+mkWantedEqPredRole Nominal          = mkWantedEqPred NomEq
+mkWantedEqPredRole Representational = mkWantedEqPred ReprEq
+mkWantedEqPredRole Phantom          = panic "mkWantedEqPredRole: phantom role"
+
 -- | Create evidence for a Wanted equality with a matching coercion hole.
 mkWantedEqCt :: CtLoc -> CoHoleSet -> Role -> TcType -> TcType
              -> CoercionHole -> CtEvidence
 mkWantedEqCt loc rewriters role lhs rhs hole =
   CtWantedInternal (CtEqEndpoints rel lhs rhs)
-                   (WantedCt (varType (coHoleCoVar hole)) (HoleDest hole) loc rewriters)
+                   (WantedCt (mkWantedEqPred rel lhs rhs) (HoleDest hole) loc rewriters)
   where
     rel = case role of
       Nominal          -> NomEq
@@ -2514,7 +2521,13 @@ traverseCtEvPred f ev =
     NoCtEqEndpoints -> set_pred NoCtEqEndpoints <$> f (ctEvPred ev)
     CtEqEndpoints rel lhs rhs -> set_eq rel <$> f lhs <*> f rhs
   where
-    set_eq rel lhs rhs = set_pred (CtEqEndpoints rel lhs rhs) (mkEqPred rel lhs rhs)
+    set_eq rel lhs rhs = case ev of
+      CtGiven (GivenCt _ evar loc) ->
+        CtGivenInternal (CtEqEndpoints rel lhs rhs)
+                        (GivenCt (mkEqPred rel lhs rhs) evar loc)
+      CtWanted (WantedCt _ dest loc rwrs) ->
+        CtWantedInternal (CtEqEndpoints rel lhs rhs)
+                         (WantedCt (mkWantedEqPred rel lhs rhs) dest loc rwrs)
 
     set_pred eq pred = case ev of
       CtGiven (GivenCt _ evar loc) ->
@@ -2644,12 +2657,13 @@ ctEvUnique :: CtEvidence -> Unique
 ctEvUnique (CtGiven (GivenCt { ctev_evar = ev }))     = varUnique ev
 ctEvUnique (CtWanted (WantedCt { ctev_dest = dest })) = tcEvDestUnique dest
 
-tcEvDestVar :: TcEvDest -> EvVar
+tcEvDestVar :: HasDebugCallStack => TcEvDest -> EvVar
 tcEvDestVar (EvVarDest ev_var) = ev_var
-tcEvDestVar (HoleDest co_hole) = coHoleCoVar co_hole
+tcEvDestVar (HoleDest co_hole) = pprPanic "tcEvDestVar: HoleDest" (ppr co_hole)
 
 tcEvDestUnique :: TcEvDest -> Unique
-tcEvDestUnique dest = varUnique (tcEvDestVar dest)
+tcEvDestUnique (EvVarDest ev_var) = varUnique ev_var
+tcEvDestUnique (HoleDest co_hole) = getUnique co_hole
 
 
 setCtEvLoc :: CtEvidence -> CtLoc -> CtEvidence
@@ -2657,6 +2671,25 @@ setCtEvLoc (CtGivenInternal eq (GivenCt pred evar _)) loc =
   CtGivenInternal eq (GivenCt pred evar loc)
 setCtEvLoc (CtWantedInternal eq (WantedCt pred dest _ rwrs)) loc =
   CtWantedInternal eq (WantedCt pred dest loc rwrs)
+
+-- | Update the endpoints of an equality 'CtEvidence' without changing its
+-- coercion hole or evidence variable identity.
+setCtEvEqEndpoints :: HasDebugCallStack => CtEvidence -> TcType -> TcType -> CtEvidence
+setCtEvEqEndpoints ev@(CtGivenInternal _ (GivenCt _ evar loc)) nlhs nrhs
+  = CtGivenInternal (CtEqEndpoints rel nlhs nrhs)
+                    (GivenCt new_pred (setVarType evar new_pred) loc)
+  where
+    rel      = ctEvEqRel ev
+    new_pred = mkEqPred rel nlhs nrhs
+setCtEvEqEndpoints ev@(CtWantedInternal _ (WantedCt _ dest loc rwrs)) nlhs nrhs
+  = CtWantedInternal (CtEqEndpoints rel nlhs nrhs)
+                     (WantedCt new_pred new_dest loc rwrs)
+  where
+    rel      = ctEvEqRel ev
+    new_pred = mkWantedEqPred rel nlhs nrhs
+    new_dest = case dest of
+      EvVarDest evar -> EvVarDest (setVarType evar new_pred)
+      HoleDest h     -> HoleDest  (setCoHoleTypes h nlhs nrhs)
 
 -- | Set the type of CtEvidence.
 --
@@ -2681,11 +2714,18 @@ setCtEvPredType (CtWantedInternal old_eq (WantedCt _ dest loc rwrs)) new_pred
       | CtEqEndpoints {} <- old_eq
       , EqPred rel lhs rhs <- classifyPredType new_pred
       = CtEqEndpoints rel lhs rhs
+      | CtEqEndpoints rel _ _ <- old_eq
+      , Just (cls, [_, _, lhs, rhs]) <- getClassPredTys_maybe new_pred
+      , cls `hasKey` heqTyConKey
+      = CtEqEndpoints rel lhs rhs
       | otherwise = NoCtEqEndpoints
 
     new_dest = case dest of
       EvVarDest ev -> EvVarDest (setVarType ev new_pred)
-      HoleDest h   -> HoleDest  (setCoHoleType h new_pred)
+      HoleDest h   -> HoleDest $ case classifyPredType new_pred of
+        EqPred _ lhs rhs -> setCoHoleTypes h lhs rhs
+        ClassPred cls [_, _, lhs, rhs] | cls `hasKey` heqTyConKey -> setCoHoleTypes h lhs rhs
+        _ -> pprPanic "setCtEvPredType: non-equality predicate for HoleDest" (ppr new_pred)
 
 instance Outputable TcEvDest where
   ppr (HoleDest h)   = text "hole" <> ppr h

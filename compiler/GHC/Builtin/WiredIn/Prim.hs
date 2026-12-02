@@ -1018,23 +1018,24 @@ GHC sports a veritable menagerie of equality types.
 
           Result kind    Hetero?  Role      Built in         Defining module
 ---------------------------------------------------------------------------------
-~#        Constraint#    hetero   nominal   eqPrimTyCon      GHC.Prim
+~#        Constraint#    homo     nominal   eqPrimTyCon      GHC.Prim
 ~~        Constraint     hetero   nominal   heqTyCon         GHC.Types
 ~         Constraint     homo     nominal   eqTyCon          GHC.Types
 :~:       Type           homo     nominal   (not built-in)   Data.Type.Equality
 :~~:      Type           hetero   nominal   (not built-in)   Data.Type.Equality
 
-~R#       Constraint#    hetero   repr      eqReprPrimTy     GHC.Prim
+~R#       Constraint#    homo     repr      eqReprPrimTyCon  GHC.Prim
 Coercible Constraint     homo     repr      coercibleTyCon   GHC.Types
 Coercion  Type           homo     repr      (not built-in)   Data.Type.Coercion
-~P#       Constraint#    hetero   phantom   eqPhantPrimTyCon GHC.Prim
+~P#       Constraint#    homo     phantom   eqPhantPrimTyCon GHC.Prim
 
 Here `Constraint#` means `CONSTRAINT (TupleRep [])`, a constraint kind that is
 represented by a zero-width tuple.
 
-Recall that "hetero" means the equality can related types of different
-kinds. Knowing that (t1 ~# t2) or (t1 ~R# t2) or even that (t1 ~P# t2)
-also means that (k1 ~# k2), where (t1 :: k1) and (t2 :: k2).
+Recall that "hetero" means the equality can relate types of different
+kinds. The primitive equalities (~#), (~R#), and (~P#) are homogeneous (#17368):
+both endpoints share a single kind parameter. Only the boxed (~~) class and
+(:~~:) GADT relate types of different kinds at the type level.
 
 
 To produce less confusion for end users, when not dumping and without
@@ -1045,7 +1046,7 @@ error messages, and (~R#) is rendered as Coercible.
 Let's take these one at a time:
 
     --------------------------
-    (~#) :: forall k1 k2. k1 -> k2 -> CONSTRAINT (TupleRep '[])
+    (~#) :: forall k. k -> k -> CONSTRAINT (TupleRep '[])
     --------------------------
 This is The Type Of Equality in GHC. It classifies nominal coercions.
 This type is used in the solver for recording equality constraints.
@@ -1119,7 +1120,7 @@ They are not defined within GHC at all.
 
 
     --------------------------
-    (~R#) :: forall k1 k2. k1 -> k2 -> CONSTRAINT (TupleRep '[])
+    (~R#) :: forall k. k -> k -> CONSTRAINT (TupleRep '[])
     --------------------------
 The is the representational analogue of ~#. This is the type of representational
 equalities that the solver works on. All wanted constraints of this type are
@@ -1154,7 +1155,7 @@ within GHC at all.
 
 
     --------------------------
-    (~P#) :: forall k1 k2. k1 -> k2 -> CONSTRAINT (TupleRep '[])
+    (~P#) :: forall k. k -> k -> CONSTRAINT (TupleRep '[])
     --------------------------
 This is the phantom analogue of ~# and it is barely used at all.
 (The solver has no idea about this one.) Here is the motivation:
@@ -1229,10 +1230,10 @@ eqPrimTyCon :: TyCon  -- The representation type for equality predicates
                       -- See Note [The equality types story]
 eqPrimTyCon  = mkPrimTyCon eqPrimTyConName binders res_kind roles
   where
-    -- Kind :: forall k1 k2. k1 -> k2 -> CONSTRAINT ZeroBitRep
-    binders  = mkTemplateTyConBinders [liftedTypeKind, liftedTypeKind] id
+    -- Kind :: forall k. k -> k -> CONSTRAINT ZeroBitRep
+    binders  = mkTemplateTyConBinders [liftedTypeKind] (\[k] -> [k, k])
     res_kind = TyConApp cONSTRAINTTyCon [zeroBitRepTy]
-    roles    = [Nominal, Nominal, Nominal, Nominal]
+    roles    = [Nominal, Nominal, Nominal]
 
 -- like eqPrimTyCon, but the type for *Representational* coercions
 -- this should only ever appear as the type of a covar. Its role is
@@ -1240,10 +1241,10 @@ eqPrimTyCon  = mkPrimTyCon eqPrimTyConName binders res_kind roles
 eqReprPrimTyCon :: TyCon   -- See Note [The equality types story]
 eqReprPrimTyCon = mkPrimTyCon eqReprPrimTyConName binders res_kind roles
   where
-    -- Kind :: forall k1 k2. k1 -> k2 -> CONSTRAINT ZeroBitRep
-    binders  = mkTemplateTyConBinders [liftedTypeKind, liftedTypeKind] id
+    -- Kind :: forall k. k -> k -> CONSTRAINT ZeroBitRep
+    binders  = mkTemplateTyConBinders [liftedTypeKind] (\[k] -> [k, k])
     res_kind = TyConApp cONSTRAINTTyCon [zeroBitRepTy]
-    roles    = [Nominal, Nominal, Representational, Representational]
+    roles    = [Nominal, Representational, Representational]
 
 -- like eqPrimTyCon, but the type for *Phantom* coercions.
 -- This is only used to make higher-order equalities. Nothing
@@ -1251,10 +1252,10 @@ eqReprPrimTyCon = mkPrimTyCon eqReprPrimTyConName binders res_kind roles
 eqPhantPrimTyCon :: TyCon
 eqPhantPrimTyCon = mkPrimTyCon eqPhantPrimTyConName binders res_kind roles
   where
-    -- Kind :: forall k1 k2. k1 -> k2 -> CONSTRAINT ZeroBitRep
-    binders  = mkTemplateTyConBinders [liftedTypeKind, liftedTypeKind] id
+    -- Kind :: forall k. k -> k -> CONSTRAINT ZeroBitRep
+    binders  = mkTemplateTyConBinders [liftedTypeKind] (\[k] -> [k, k])
     res_kind = TyConApp cONSTRAINTTyCon [zeroBitRepTy]
-    roles    = [Nominal, Nominal, Phantom, Phantom]
+    roles    = [Nominal, Phantom, Phantom]
 
 -- | Given a Role, what TyCon is the type of equality predicates at that role?
 equalityTyCon :: Role -> TyCon

@@ -47,9 +47,9 @@ import GHC.Types.Id
 import GHC.Types.Var ( VarBndr(..) )
 import GHC.Types.Var.Set ( isEmptyVarSet )
 
-import GHC.Core.TyCo.Rep( Type(..), TyLit(..) )
+import GHC.Core.TyCo.Rep( Type(..), TyLit(..), isEmptyCoHoleSet )
 import GHC.Core.Coercion ( coVarsOfCo )
-import GHC.Core.TyCo.FVs ( coVarsOfType )
+import GHC.Core.TyCo.FVs ( coVarsOfType, coHolesOfType, coHolesOfCo )
 import GHC.Core.Reduction ( Reduction(..) )
 import GHC.Core.Type
 import GHC.Core.TyCon
@@ -653,14 +653,16 @@ tyConIsTypeable tc
     (bndrs, body) = splitForAllForAllTyBinders (tyConKind tc)
 
     matchable_bndr (ma, _)
-      | not (isEmptyVarSet (coVarsOfType ma)) = return False
+      | not (isEmptyVarSet (coVarsOfType ma))
+        || not (isEmptyCoHoleSet (coHolesOfType ma)) = return False
       | ma `eqType` matchableDataConTy = return True
       | otherwise
       = do { loc <- getCtLocM (OccurrenceOf (tyConName tc)) Nothing
            ; Reduction co normal_ma <-
                runTcSEqualities (rewriteFamilyAxioms loc ma)
            ; return (normal_ma `eqType` matchableDataConTy
-                     && isEmptyVarSet (coVarsOfCo co)) }
+                     && isEmptyVarSet (coVarsOfCo co)
+                     && isEmptyCoHoleSet (coHolesOfCo co)) }
 
 {- Note [Forall matchability in Typeable kind prefixes]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

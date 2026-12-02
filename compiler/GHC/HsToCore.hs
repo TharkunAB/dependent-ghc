@@ -533,7 +533,7 @@ unfold_coerce bndrs lhs rhs = do
         , tc `hasKey` coercibleTyConKey = do
             u <- newUnique
 
-            let ty' = mkTyConApp eqReprPrimTyCon [k, k, t1, t2]
+            let ty' = mkTyConApp eqReprPrimTyCon [k, t1, t2]
                 v'  = mkLocalCoVar
                         (mkDerivedInternalName mkRepEqOcc u (getName v)) ty'
                 box = Var (dataConWrapId coercibleDataCon) `mkTyApps`

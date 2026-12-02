@@ -43,7 +43,7 @@ module GHC.Tc.Utils.TcMType (
   emitWantedEqs, emitNewExprHole,
   newTcEvBinds, newNoTcEvBinds, addTcEvBind,
 
-  newCoercionHole, fillCoercionHole, isFilledCoercionHole,
+  newCoercionHole, newCoercionHoleFromPred, fillCoercionHole, isFilledCoercionHole,
   checkCoercionHole,
 
   newImplication,
@@ -195,15 +195,15 @@ newEvVar ty = do { name <- newSysName (predTypeOccName ty)
 newWantedWithLoc :: CtLoc -> PredType -> TcM CtEvidence
 newWantedWithLoc loc pty
   = do dst <- case classifyPredType pty of
-                EqPred {} -> HoleDest  <$> newCoercionHole pty
-                _         -> EvVarDest <$> newEvVar pty
+                EqPred rel lhs rhs -> HoleDest <$> newCoercionHole (eqRelRole rel) lhs rhs
+                _                  -> EvVarDest <$> newEvVar pty
        return $ CtWanted $ mkWantedCt loc emptyCoHoleSet pty dst
 
 -- | Create a Wanted equality and its coercion hole.
 newWantedEqWithLoc :: CtLoc -> CoHoleSet -> Role -> TcType -> TcType
                    -> TcM (CtEvidence, CoercionHole)
 newWantedEqWithLoc loc rewriters role lhs rhs =
-  do { hole <- newCoercionHole (mkEqPredRole role lhs rhs)
+  do { hole <- newCoercionHole role lhs rhs
      ; return (mkWantedEqCt loc rewriters role lhs rhs hole, hole) }
 
 -- | Create a new Wanted constraint with the given 'CtOrigin', and
@@ -224,14 +224,9 @@ newWanteds orig = mapM (newWanted orig Nothing)
 ----------------------------------------------
 
 cloneWantedCtEv :: CtEvidence -> TcM CtEvidence
-cloneWantedCtEv ev@(CtWanted ctev@(WantedCt { ctev_dest = HoleDest _ }))
-  | isEqPred pty
-  = do { co_hole <- newCoercionHole pty
+cloneWantedCtEv ev@(CtWanted (WantedCt { ctev_dest = HoleDest hole }))
+  = do { co_hole <- newCoercionHole (coHoleRole hole) (coHoleLhs hole) (coHoleRhs hole)
        ; return $ setCtEvDest ev (HoleDest co_hole) }
-  | otherwise
-  = pprPanic "cloneWantedCtEv" (ppr pty)
-  where
-    pty = wantedCtPredType ctev
 cloneWantedCtEv ctev = return ctev
 
 cloneWanted :: Ct -> TcM Ct
@@ -341,13 +336,24 @@ newImplication
          (implicationPrototype (mkCtLocEnv env))
            { ic_warn_inaccessible = warn_inaccessible && not in_gen_code }
 
-newCoercionHole :: TcPredType -> TcM CoercionHole
--- For the Bool, see (EIK2) in Note [Equalities with heterogeneous kinds]
-newCoercionHole pred_ty
-  = do { co_var <- newEvVar pred_ty
-       ; traceTc "New coercion hole:" (ppr co_var <+> dcolon <+> ppr pred_ty)
+newCoercionHole :: Role -> TcType -> TcType -> TcM CoercionHole
+newCoercionHole role lhs rhs
+  = do { name <- newSysName (mkVarOccFS (fsLit "co"))
+       ; traceTc "New coercion hole:" (ppr name <+> dcolon <+> ppr lhs <+> ppr role <+> ppr rhs)
        ; ref <- newMutVar Nothing
-       ; return $ CH { ch_co_var = co_var, ch_ref = ref } }
+       ; return $ CH { ch_name = name
+                     , ch_role = role
+                     , ch_lhs  = lhs
+                     , ch_rhs  = rhs
+                     , ch_ref  = ref } }
+
+-- | Create a fresh coercion hole from a primitive equality predicate.
+newCoercionHoleFromPred :: TcPredType -> TcM CoercionHole
+newCoercionHoleFromPred pred_ty
+  | Just (role, lhs, rhs) <- getEqPredTys_maybe pred_ty
+  = newCoercionHole role lhs rhs
+  | otherwise
+  = pprPanic "newCoercionHoleFromPred" (ppr pred_ty)
 
 {- **********************************************************************
 *
@@ -1288,23 +1294,30 @@ data CandidatesQTvs
        , dv_cvs :: CoVarSet
          -- These are covars. Included only so that we don't repeatedly
          -- look at covars' kinds in accumulator. Not used by quantifyTyVars.
+       , dv_holes :: CoHoleSet
+         -- Visited coercion holes, to avoid repeated traversal of endpoints.
     }
 
 instance Semi.Semigroup CandidatesQTvs where
-   (DV { dv_kvs = kv1, dv_tvs = tv1, dv_cvs = cv1 })
-     <> (DV { dv_kvs = kv2, dv_tvs = tv2, dv_cvs = cv2 })
-          = DV { dv_kvs = kv1 `unionDVarSet` kv2
-               , dv_tvs = tv1 `unionDVarSet` tv2
-               , dv_cvs = cv1 `unionVarSet` cv2 }
+   (DV { dv_kvs = kv1, dv_tvs = tv1, dv_cvs = cv1, dv_holes = h1 })
+     <> (DV { dv_kvs = kv2, dv_tvs = tv2, dv_cvs = cv2, dv_holes = h2 })
+          = DV { dv_kvs   = kv1 `unionDVarSet` kv2
+               , dv_tvs   = tv1 `unionDVarSet` tv2
+               , dv_cvs   = cv1 `unionVarSet` cv2
+               , dv_holes = h1 `unionCoHoleSet` h2 }
 
 instance Monoid CandidatesQTvs where
-   mempty = DV { dv_kvs = emptyDVarSet, dv_tvs = emptyDVarSet, dv_cvs = emptyVarSet }
+   mempty = DV { dv_kvs   = emptyDVarSet
+               , dv_tvs   = emptyDVarSet
+               , dv_cvs   = emptyVarSet
+               , dv_holes = emptyCoHoleSet }
 
 instance Outputable CandidatesQTvs where
-  ppr (DV {dv_kvs = kvs, dv_tvs = tvs, dv_cvs = cvs })
+  ppr (DV {dv_kvs = kvs, dv_tvs = tvs, dv_cvs = cvs, dv_holes = holes })
     = text "DV" <+> braces (pprWithCommas id [ text "dv_kvs =" <+> ppr kvs
                                              , text "dv_tvs =" <+> ppr tvs
-                                             , text "dv_cvs =" <+> ppr cvs ])
+                                             , text "dv_cvs =" <+> ppr cvs
+                                             , text "dv_holes =" <+> ppr holes ])
 
 weedOutCandidates :: (DTyVarSet -> DTyVarSet) -> CandidatesQTvs -> CandidatesQTvs
 weedOutCandidates weed_out dv@(DV { dv_kvs = kvs, dv_tvs = tvs })
@@ -1338,8 +1351,8 @@ candidateKindVars :: CandidatesQTvs -> TyVarSet
 candidateKindVars dvs = dVarSetToVarSet (dv_kvs dvs)
 
 delCandidates :: CandidatesQTvs -> [Var] -> CandidatesQTvs
-delCandidates (DV { dv_kvs = kvs, dv_tvs = tvs, dv_cvs = cvs }) vars
-  = DV { dv_kvs = kvs `delDVarSetList` vars
+delCandidates dv@(DV { dv_kvs = kvs, dv_tvs = tvs, dv_cvs = cvs }) vars
+  = dv { dv_kvs = kvs `delDVarSetList` vars
        , dv_tvs = tvs `delDVarSetList` vars
        , dv_cvs = cvs `delVarSetList`  vars }
 
@@ -1587,7 +1600,12 @@ collect_cand_qtvs_co orig_ty cur_lvl bound = go_co
       = do m_co <- liftZonkM (unpackCoercionHole_maybe hole)
            case m_co of
              Just (CPH { cph_co = co }) -> go_co dv co
-             Nothing                    -> go_cv dv (coHoleCoVar hole)
+             Nothing
+               | hole `elemCoHoleSet` dv_holes dv -> return dv
+               | otherwise ->
+                 do { let dv0 = dv { dv_holes = dv_holes dv `addRewriter` hole }
+                    ; dv1 <- collect_cand_qtvs orig_ty True cur_lvl bound dv0 (coHoleLhs hole)
+                    ; collect_cand_qtvs orig_ty True cur_lvl bound dv1 (coHoleRhs hole) }
 
     go_cv :: CandidatesQTvs -> CoVar -> TcM CandidatesQTvs
     go_cv dv@(DV { dv_cvs = cvs }) cv
