@@ -5551,11 +5551,14 @@ check_ty_eq_rhs_bvs under_pi bound_ids flags ty
               ; kind_r <- check_ty_eq_rhs_bvs False bound_ids (no_break flags) kind
               ; case (inst_r, dict_r, op_r, kind_r) of
                   (PuOK c1 r1, PuOK c2 r2, PuOK c3 r3, PuOK c4 r4)
-                    | isReflRedn r1, isReflRedn r2, isReflRedn r3, isReflRedn r4 ->
-                    return $ PuOK (c1 S.<> c2 S.<> c3 S.<> c4) $
-                      mkReflRedn Nominal $
-                        ClassAppTy sel (reductionReducedType r1) (reductionReducedType r2)
-                                       (reductionReducedType r3) (reductionReducedType r4)
+                    | isReflRedn r1, isReflRedn r2, isReflRedn r4
+                    , TermVarTy dict' <- reductionReducedType r2 ->
+                    let inst' = reductionReducedType r1
+                        op'   = reductionReducedType r3
+                        kind' = reductionReducedType r4
+                        co    = mkClassAppCongCo sel inst' dict' (reductionCoercion r3) kind'
+                    in return $ PuOK (c1 S.<> c2 S.<> c3 S.<> c4) $
+                         mkReduction co (ClassAppTy sel inst' (TermVarTy dict') op' kind')
                   _ -> return $ ((\_ _ _ _ -> mkReflRedn Nominal ty) <$> inst_r <*> dict_r <*> op_r <*> kind_r)
                          `seq_fail` PuFail (cteProblem cteSkolemEscape) }
         | otherwise

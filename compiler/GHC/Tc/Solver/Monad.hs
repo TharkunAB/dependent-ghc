@@ -57,6 +57,7 @@ module GHC.Tc.Solver.Monad (
     fillCoercionHole,
     newEvVar, newGivenEv, emitNewGivens,
     emitChildEqs, bumpReductionDepth, bumpReductionDepthTcM,
+    emitDelayedErrorTcS, takeDelayedErrorsTcS,
 
     getInstEnvs, getFamInstEnvs,                -- Getting the environments
     getTopEnv, getGblEnv, getLclEnv, setSrcSpan,
@@ -1115,6 +1116,10 @@ data TcSEnv
       -- See Note [CoVar forall touchability].
       tcs_covar_level :: Maybe TcLevel,
 
+      -- | Delayed source-method evidence checks emitted while rewriting Wanteds
+      -- in the current implication.
+      tcs_delayed_errors :: TcRef (Bag DelayedError),
+
       tcs_worklist :: TcRef WorkList
     }
 
@@ -1133,6 +1138,26 @@ mkTcS f = TcS (oneShot f)
 -- | Read the selected definitions in the lexical scope of this solve.
 getSourceLetScope :: TcS (VarEnv CoVar)
 getSourceLetScope = mkTcS $ \env -> return (tcs_source_lets env)
+
+-- | Record a delayed check for the current implication's 'solveWanteds' pass.
+emitDelayedErrorTcS :: DelayedError -> TcS ()
+emitDelayedErrorTcS err = mkTcS $ \env ->
+  TcM.updTcRef (tcs_delayed_errors env) (add_err err)
+  where
+    add_err e@(DE_SourceMethod ev dfun _ _) bag
+      | anyBag (same_source_method ev dfun) bag = bag
+      | otherwise = bag `snocBag` e
+    add_err e bag = bag `snocBag` e
+
+    same_source_method ev dfun (DE_SourceMethod ev' dfun' _ _) = ev == ev' && dfun == dfun'
+    same_source_method _ _ _ = False
+
+-- | Drain the delayed checks emitted while solving the current implication.
+takeDelayedErrorsTcS :: TcS (Bag DelayedError)
+takeDelayedErrorsTcS = mkTcS $ \env ->
+  do { errs <- TcM.readTcRef (tcs_delayed_errors env)
+     ; TcM.writeTcRef (tcs_delayed_errors env) emptyBag
+     ; return errs }
 
 -- | Scope the equality of a checked source definition over its suffix.
 -- The inert set must contain Givens only.
@@ -1390,6 +1415,7 @@ runTcSWithEvBinds' mode ev_binds_var thing_inside
        ; inert_var   <- TcM.newTcRef (emptyInertSet tc_lvl)
 
        ; wl_var      <- TcM.newTcRef emptyWorkList
+       ; errs_var    <- TcM.newTcRef emptyBag
        ; unif_lvl_var <- TcM.newTcRef infiniteTcLevel
        ; term_depth  <- TcM.getTermScopeDepth
        ; id_depths   <- TcM.getIdTermDepths
@@ -1405,6 +1431,7 @@ runTcSWithEvBinds' mode ev_binds_var thing_inside
                           , tcs_id_depths  = id_depths
                           , tcs_pending_implics = False
                           , tcs_covar_level = Nothing
+                          , tcs_delayed_errors = errs_var
                           , tcs_worklist = wl_var }
 
              -- Run the computation
@@ -1489,6 +1516,7 @@ nestImplicTcS skol_info ev_binds_var inner_tclvl (TcS thing_inside)
        ; let nest_inert = mk_nested_inerts old_inerts
        ; new_inert_var <- TcM.newTcRef nest_inert
        ; new_wl_var    <- TcM.newTcRef emptyWorkList
+       ; new_errs_var  <- TcM.newTcRef emptyBag
        ; let nest_env = env { tcs_ev_binds = ev_binds_var
                             , tcs_outer_ev_binds = if isStaticSkolInfo skol_info then []
                                                   else tcs_ev_binds env : tcs_outer_ev_binds env
@@ -1496,6 +1524,7 @@ nestImplicTcS skol_info ev_binds_var inner_tclvl (TcS thing_inside)
                                                 else tcs_source_lets env
                             , tcs_pending_implics = False
                             , tcs_inerts   = new_inert_var
+                            , tcs_delayed_errors = new_errs_var
                             , tcs_worklist = new_wl_var }
        ; res <- TcM.setTcLevel inner_tclvl $
                 thing_inside nest_env
@@ -1531,7 +1560,9 @@ nestFunDepsTcS (TcS thing_inside)
                  -- resetInertCans: like nestImplicTcS
        ; new_inert_var <- TcM.newTcRef nest_inerts
        ; new_wl_var    <- TcM.newTcRef emptyWorkList
+       ; new_errs_var  <- TcM.newTcRef emptyBag
        ; let nest_env = env { tcs_inerts   = new_inert_var
+                            , tcs_delayed_errors = new_errs_var
                             , tcs_worklist = new_wl_var }
 
        ; TcM.traceTc "nestFunDepsTcS {" empty
@@ -1587,11 +1618,13 @@ tryShortCutTcS (TcS thing_inside)
        ; new_inert_var <- TcM.newTcRef new_inerts
 
        ; new_wl_var       <- TcM.newTcRef emptyWorkList
+       ; new_errs_var     <- TcM.newTcRef emptyBag
        ; new_ev_binds_var <- TcM.cloneEvBindsVar old_ev_binds_var
        ; let nest_env = env { tcs_mode     = mode { tcsmSkipOverlappable = True }
                             , tcs_ev_binds = new_ev_binds_var
                             , tcs_source_lets = emptyVarEnv
                             , tcs_inerts   = new_inert_var
+                            , tcs_delayed_errors = new_errs_var
                             , tcs_worklist = new_wl_var }
 
        ; TcM.traceTc "tryShortCutTcS {" $
@@ -1609,6 +1642,10 @@ tryShortCutTcS (TcS thing_inside)
        ; when solved $    -- Successfully solved
          do {  -- Add the new bindings to the existing ones
             ; TcM.combineTcEvBinds old_ev_binds_var new_ev_binds_var
+
+            -- Propagate any delayed checks emitted during the shortcut solve
+            ; new_errs <- TcM.readTcRef new_errs_var
+            ; TcM.updTcRef (tcs_delayed_errors env) (`unionBags` new_errs)
 
             -- We are discarding some implications; we must add their
             -- NeededEvIds to the current bindings, lest we fail to record

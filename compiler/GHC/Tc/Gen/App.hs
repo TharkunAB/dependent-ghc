@@ -63,7 +63,7 @@ import GHC.Core.ConLike ( ConLike(..) )
 import GHC.Core.DataCon ( DataCon, dataConConcreteTyVars, dataConFieldLabels, dataConFullSig, dataConName, isNewDataCon, dataConOrigArgTys, dataConOrigResTy, dataConSourceArity, dataConHasRetainedResult, dataConRepArgBinders, dataConTyCon, dataConUnivTyVars, dataConUserTyVars, dataConWorkId, dataConWrapId, promotedDataConMatchabilityArity )
 import qualified GHC.Core as Core
 import GHC.Core.Dependent ( hasNativeDependentExpr, hasScopedDictionaryType
-                          , isScopedSelectorReceiver, supportsQuickLookType )
+                          , supportsQuickLookType )
 import GHC.Core.FamInstEnv ( reduceTyFamApp_maybe )
 import GHC.Core.Make ( mkCharExpr, mkCoreTup, mkNaturalExpr )
 import GHC.Core.Multiplicity ( mkMultMul )
@@ -5784,7 +5784,7 @@ unifyNonHoleSubterms hole_set actual expected
 -- returning its Core representation, checked syntax, and collected usage.
 -- See Note [Retained argument application].
 tcRetainedOperand :: Id -> Type -> LHsExpr GhcRn -> TcM (Core.CoreExpr, LHsExpr GhcTc, UsageEnv)
-tcRetainedOperand binder body arg = withAppUnpackState Nothing $ do
+tcRetainedOperand binder _ arg = withAppUnpackState Nothing $ do
   loc_ct <- getCtLocM (lexprCtOrigin arg) (Just TypeLevel)
   Reduction dom_co dom_nf <- if isTyFamFree domain
                              then pure (mkReduction (mkNomReflCo domain) domain)
@@ -5792,16 +5792,12 @@ tcRetainedOperand binder body arg = withAppUnpackState Nothing $ do
   (core0, tc0, ue) <- if isNativeIndexFunctionType dom_nf
     then tcRetainedFunctionArg dom_nf arg
     else tcRetainedArgScaled (Scaled (idMult binder) dom_nf) arg
-  let result@(core_arg, _, _)
+  let result
         | isReflCo dom_co = (core0, tc0, ue)
         | otherwise =
             let sym_co = mkSymCo dom_co
             in (Core.Cast core0 (SubCo sym_co), mkLHsWrap (WpCast (SubCo sym_co)) tc0, ue)
-  case core_arg of
-    Core.Var index | isNativeOpaqueValueId index -> return result
-    _ | isScopedSelectorReceiver binder body -> setSrcSpanA (getLoc arg) $
-          failWithTc (TcRnRetainedQuantificationError RetainedSelectorReceiver)
-      | otherwise -> return result
+  return result
   where
     domain = varType binder
     isNativeIndexFunctionType = isJust . nativeIndexFunctionTypeTys_maybe

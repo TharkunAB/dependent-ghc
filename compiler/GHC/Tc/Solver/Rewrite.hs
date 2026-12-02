@@ -17,9 +17,12 @@ module GHC.Tc.Solver.Rewrite(
 import GHC.Prelude
 
 import GHC.Core.TyCo.Ppr ( pprTyVar )
+import GHC.Builtin.CoercionRules ( proveClassAppMethod, proveClassAppSuper )
+import qualified GHC.Core as Core
 import GHC.Tc.Types
 import GHC.Tc.Types.Constraint
 import GHC.Tc.Types.CtLoc( CtLoc, resetCtLocDepth )
+import GHC.Tc.Types.Origin ( CtOrigin(GivenOrigin) )
 import GHC.Core.Predicate
 import GHC.Tc.Utils.TcType
 import GHC.Core.Type
@@ -40,6 +43,7 @@ import GHC.Core.FamInstEnv ( reduceTyFamApp_maybe )
 import GHC.Core.Lint( lintTcCoercion )
 import GHC.Core.Reduction
 import GHC.Types.Name ( Name, SourceProofRule, nameOccName, sourceTableTermOcc )
+import GHC.Types.Id ( idName, idType )
 import GHC.Types.Unique.FM
 import GHC.Types.Var
 import GHC.Types.Var.Set
@@ -48,7 +52,9 @@ import GHC.Driver.Config.Core.Lint( initLintConfig )
 import GHC.Driver.DynFlags
 import GHC.Tc.Utils.Monad (rewriterTcMPlugins)
 import qualified GHC.Tc.Utils.Monad as TcM
-import GHC.Tc.Gen.SourceTable (isSourceFilterGuard, sourceTableFamilyAppUse)
+import GHC.Tc.Gen.SourceTable
+  ( isSourceFilterGuard, lookupSourceGroundDFun, lookupSourceUnaryMethod
+  , recordSourceMethodUse, sourceTableFamilyAppUse )
 import GHC.Utils.Outputable
 import GHC.Utils.Panic
 import GHC.Tc.Solver.Monad as TcS
@@ -1037,16 +1043,88 @@ rewrite_one ty
       = rewriteExactFamAppWithOrigins origins family args
       | otherwise = rewrite_one expanded
 
--- Dictionary and class-method index nodes have no checked rewrite rule; keep
--- them reflexive under the active native lifting context so constraints
--- mentioning them do not abort the solver.
+-- Rewrite the value operand of a scoped class application by congruence, and
+-- reduce Wanted ground or superclass applications when safe.
+-- See Note [Reduction rules for scoped class applications] in GHC.Builtin.CoercionRules.
 rewrite_one ty@ClassAppTy{}
   = do { ty' <- liftTcS $ zonkTcType ty
-       ; role <- getRole
-       ; lc <- getRewriteEnvField re_native_lifting
-       ; case lcOpaqueTypeRefl_maybe lc ty' of
-           Just left -> return $! mkReflRedn role left
-           Nothing   -> liftTcS $ failTcS $ TcRnRetainedQuantificationError (RetainedSolverType ty') }
+       ; case ty' of
+           ClassAppTy sel inst (TermVarTy dict) op kind ->
+             rewrite_class_app sel inst dict op kind
+           _ -> liftTcS $ failTcS $ TcRnRetainedQuantificationError (RetainedSolverType ty') }
+  where
+    rewrite_class_app sel inst dict op kind = do
+      env <- getRewriteEnv
+      role <- getRole
+      let lc = re_native_lifting env
+      case ( lcOpaqueTypeRefl_maybe lc inst
+           , lcOpaqueTypeRefl_maybe lc (TermVarTy dict)
+           , lcOpaqueTypeRefl_maybe lc kind ) of
+        (Just inst_l, Just (TermVarTy dict_l), Just kind_l) -> do
+          Reduction op_co op' <- setEqRel NomEq $ rewrite_one op
+          let co_cong = mkClassAppCongCo sel inst_l dict_l op_co kind_l
+              lhs_ty  = ClassAppTy sel inst_l (TermVarTy dict_l) op' kind_l
+              keep_cong = return $! downgradeRedn role Nominal (mkReduction co_cong lhs_ty)
+          case re_flavour env of
+            Wanted
+              | not (re_fam_axioms_only env)
+              , allowSourceLet env dict_l -> do
+                  mode <- liftTcS getTcSMode
+                  if tcsmGivenOnly mode
+                    then keep_cong
+                    else reduce_class_app env role sel inst_l dict_l op' kind_l co_cong lhs_ty keep_cong
+            _ -> keep_cong
+        _ -> liftTcS $ failTcS $ TcRnRetainedQuantificationError
+               (RetainedSolverType (ClassAppTy sel inst (TermVarTy dict) op kind))
+
+    reduce_class_app env role sel inst_l dict_l op' kind_l co_cong lhs_ty keep_cong = do
+      givens <- liftTcS getInertGivens
+      let zonk_ev_id ev = liftTcS (wrapTcS (TcM.liftZonkM (TcM.zonkId (ctEvEvId ev))))
+      all_given_ids <- sequence
+        [ zonk_ev_id ev | CDictCan (DictCt { di_ev = ev }) <- givens ]
+      direct_given_ids <- sequence
+        [ zonk_ev_id ev
+        | CDictCan (DictCt { di_ev = ev }) <- givens
+        , GivenOrigin{} <- [ctEvOrigin ev] ]
+      case Core.nativeClassSelectorTys sel inst_l of
+        Just (predicate, _domain, _result)
+          | not (dict_l `elem` all_given_ids) ->
+            -- First equate a Wanted direct dictionary with its unique lexical
+            -- superclass Given so polymorphic superclass wrappers unify cleanly.
+            case Core.projectUniqueClassDict predicate direct_given_ids of
+              Core.ScopedSuperclassDict d_sub _
+                | idType dict_l `tcEqType` predicate
+                , d_sub /= dict_l
+                , let rhs_super = ClassAppTy sel inst_l (TermVarTy d_sub) op' kind_l
+                , Just co_super <- proveClassAppSuper lhs_ty rhs_super
+                -> return $! downgradeRedn role Nominal (mkReduction (mkTransCo co_cong co_super) rhs_super)
+              _ | noFreeVarsOfType inst_l && isTyFamFree inst_l
+                , not (any (\g -> varType g `tcEqType` predicate) all_given_ids)
+                , not (any (\g -> varType g `tcEqType` idType dict_l) all_given_ids)
+                -> do
+                    mb_method <- liftTcS (wrapTcS (lookupSourceUnaryMethod sel inst_l))
+                    case mb_method of
+                      Just (dfun, worker, table) -> do
+                        mb_expected_dfun <-
+                          if idType dict_l `tcEqType` predicate
+                            then return (Just dfun)
+                            else case (getClassPredTys_maybe (idType dict_l), Core.projectUniqueClassDict predicate [dict_l]) of
+                              (Just (sub_cls, [sub_inst]), Core.ScopedSuperclassDict d _)
+                                | d == dict_l -> liftTcS (wrapTcS (lookupSourceGroundDFun sub_cls sub_inst))
+                              _ -> return Nothing
+                        case mb_expected_dfun of
+                          Just expected_dfun
+                            | let fam_ty = mkTyConApp table [op']
+                            , Just co_method <- proveClassAppMethod lhs_ty fam_ty -> do
+                                liftTcS (wrapTcS (recordSourceMethodUse dfun sel worker))
+                                liftTcS (emitDelayedErrorTcS (DE_SourceMethod dict_l expected_dfun (idName sel) (re_loc env)))
+                                Reduction fam_co fam_nf <- bumpReductionDepthRM lhs_ty (rewrite_one fam_ty)
+                                let step_co = downgradeRole role Nominal (mkTransCo co_cong co_method)
+                                return $! mkReduction (mkTransCo step_co fam_co) fam_nf
+                          _ -> keep_cong
+                      Nothing -> keep_cong
+                | otherwise -> keep_cong
+        _ -> keep_cong
 rewrite_one ty@DepDictTy{}
   = do { ty' <- liftTcS $ zonkTcType ty
        ; role <- getRole

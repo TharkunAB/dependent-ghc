@@ -79,11 +79,11 @@ test('RoadmapPromoteUnboxedTypesBrokenUnliftedKind', [expect_broken(14180), only
 # the Core equality (~#) is homogeneous: one kind binder and two types (GHC #17368).
 test('RoadmapHomogeneousEqualityBroken', [expect_broken(17368), only_ways(['normal'])], compile_and_run, ['-package ghc'])
 
-# --- promote-classes: Promote classes (upstream: pending; this fork: Partial)
+# --- promote-classes: Promote classes (upstream: pending; this fork: Implemented)
 # a class method at a known instance in an index, also for a retained receiver and a let-bound receiver; (==) at Bool.
 test('RoadmapPromoteClasses', [only_ways(['normal'])], compile_and_run, [''])
 # a class method in a type that gets its dictionary from a constraint (IMPLEMENTATION-NOTES L5).
-test('RoadmapPromoteClassesBrokenDictionary', [expect_fail, only_ways(['normal'])], compile_and_run, [''])
+test('RoadmapPromoteClassesBrokenDictionary', [only_ways(['normal'])], compile_and_run, [''])
 # Prelude foldr with an unannotated [] reduces in a type.
 test('RoadmapPromoteClassesFoldrNil', [only_ways(['normal'])], compile, [''])
 

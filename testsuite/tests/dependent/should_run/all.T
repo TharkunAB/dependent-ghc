@@ -456,3 +456,5 @@ test('UnpackRetainedCon', [extra_files(['UnpackRetainedConDefs.hs'])], multimod_
 test('RetainedNonAtomicListRun', normal, compile_and_run, ['-O1 -dcore-lint -dstg-lint'])
 test('RetainedNonAtomicListRunO2', [extra_files(['RetainedNonAtomicListRun.hs'])], multimod_compile_and_run, ['RetainedNonAtomicListRun', '-O2 -dcore-lint -dstg-lint'])
 test('DataFamilyDepMatch', normal, compile_and_run, ['-O2 -dcore-lint -dstg-lint'])
+test('NativePromoteClassConstraint', extra_files(['NativePromoteClassConstraintProvider.hs']), multimod_compile_and_run, ['NativePromoteClassConstraint', '-dcore-lint'])
+test('NativePromoteClassConstraintO1', extra_files(['NativePromoteClassConstraintProvider.hs', 'NativePromoteClassConstraint.hs']), multimod_compile_and_run, ['NativePromoteClassConstraint', '-O1 -dcore-lint'])

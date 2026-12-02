@@ -188,6 +188,8 @@ zonkEqTypes ev eq_rel ty1 ty2
       | v1 == v2 = return (Right ty1)
     go ty1@TermAppTy{} ty2@TermAppTy{}
       | ty1 `tcEqType` ty2 = return (Right ty1)
+    go ty1@ClassAppTy{} ty2@ClassAppTy{}
+      | ty1 `tcEqType` ty2 = return (Right ty1)
     go ty1@DepFunTy{} ty2@DepFunTy{}
       | ty1 `tcEqType` ty2 = return (Right ty1)
 
@@ -523,6 +525,9 @@ can_eq_nc ces _rdr_env _envs ev eq_rel ty1@(TermVarTy v1) _ (TermVarTy v2) _
   | bothRewritten ces, v1 == v2
   = canEqReflexive ev eq_rel ty1
 can_eq_nc ces _rdr_env _envs ev eq_rel ty1@TermAppTy{} _ ty2@TermAppTy{} _
+  | bothRewritten ces, ty1 `tcEqType` ty2
+  = canEqReflexive ev eq_rel ty1
+can_eq_nc ces _rdr_env _envs ev eq_rel ty1@ClassAppTy{} _ ty2@ClassAppTy{} _
   | bothRewritten ces, ty1 `tcEqType` ty2
   = canEqReflexive ev eq_rel ty1
 can_eq_nc ces _rdr_env _envs ev eq_rel ty1@DepFunTy{} _ ty2@DepFunTy{} _
