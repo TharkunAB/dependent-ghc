@@ -5,6 +5,7 @@ module GHC.Tc.Gen.OpenTypeEval
   , observeOpenType
   , instantiateOpenTypeFunction
   , openTypeFunctionSignature
+  , openTypeConstantSignature
   , instantiateOpenMethod
   , instantiateOpenDictMethod
   , readOpenMethodWorker
@@ -434,7 +435,19 @@ data DefinitionFailure
 
 -- | Recover the polymorphic or monomorphic signature of an open source function.
 openTypeFunctionSignature :: Bool -> Id -> Maybe ([TyVar], [Kind], Kind, CoreExpr -> CoreExpr)
-openTypeFunctionSignature local_families function
+openTypeFunctionSignature = openTypeSignature False
+
+-- | Recover the polymorphic or monomorphic signature of a 0-ary top-level constant.
+-- See Note [Bare top-level constants in source types] in GHC.Rename.Env.
+openTypeConstantSignature :: Bool -> Id -> Maybe ([TyVar], Kind, CoreExpr -> CoreExpr)
+openTypeConstantSignature local_families constant = do
+  (tvs, domains, result, wrap) <- openTypeSignature True local_families constant
+  guard (null domains && isNothing (splitFunTy_maybe result))
+  pure (tvs, result, wrap)
+
+-- | Recover the signature of an open source function or 0-ary constant.
+openTypeSignature :: Bool -> Bool -> Id -> Maybe ([TyVar], [Kind], Kind, CoreExpr -> CoreExpr)
+openTypeSignature allow_nullary local_families function
   | all liftedUniversal binders
   = do (wrap, (domains, result)) <- case termKinds body of
          Just kinds -> Just (id, kinds)
@@ -446,8 +459,7 @@ openTypeFunctionSignature local_families function
                  in mkCast expr (mkSubCo co)
            pure (wrap, kinds)
          _ -> Nothing
-       guard (not (null domains)
-              || (isNothing (splitFunTy_maybe result) && isLiftedFieldDataTy result))
+       guard (allow_nullary || not (null domains))
        pure (tvs, domains, result, wrap)
   | otherwise = Nothing
   where
@@ -455,12 +467,6 @@ openTypeFunctionSignature local_families function
     tvs = [v | (_, Bndr v _) <- binders]
     binder_tys = map mkTyVarTy tvs
     bound ty = any (tcEqType ty) binder_tys
-    isLiftedFieldDataTy ty
-      | Just (con, _) <- splitTyConApp_maybe ty
-      , isLiftedDataOrNewTyCon con
-      = all (all (isLiftedTypeKind . typeKind . scaledThing) . dataConRepArgTys)
-            (tyConDataCons con)
-      | otherwise = False
     domainKind ty
       | bound ty || tcIsLiftedTypeKind ty = Just ty
       | Just (FTF_T_T, ma, mult, a, b) <- splitFunTy_maybe ty

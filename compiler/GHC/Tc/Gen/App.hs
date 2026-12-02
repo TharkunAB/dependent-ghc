@@ -30,7 +30,8 @@ import GHC.Rename.Env ( addUsedGRE, DeprecationWarnings(AllDeprecationWarnings, 
 import GHC.Rename.Utils ( mkExpandedLExpr )
 import GHC.Tc.Gen.Head
 import GHC.Tc.Gen.Match ( tcCloseRuntimeScope )
-import GHC.Tc.Gen.SourceTable ( tcLookupSourceTableId, sourceTableOccurrence, recordSourceMethodUse, recordSourceLiteralUse, lookupBootModuleIdMaybe, currentImportedId )
+import GHC.Tc.Gen.OpenTypeEval ( observeOpenType, openTypeConstantSignature )
+import GHC.Tc.Gen.SourceTable ( tcLookupSourceTableId, sourceTableOccurrence, recordSourceMethodUse, recordSourceLiteralUse, recordUnfoldedSourceUses, lookupBootModuleIdMaybe, currentImportedId )
 import GHC.Tc.Gen.Sig ( isCompleteHsSig )
 import GHC.Tc.Errors.Types
 import GHC.Tc.Errors.Ppr
@@ -42,7 +43,7 @@ import GHC.Tc.Solver.Solve ( solveSimpleGivens )
 import GHC.Tc.Validity ( checkConstrainedSignature )
 import GHC.Tc.Utils.Unify
 import GHC.Tc.Utils.Instantiate
-import GHC.Tc.Utils.Env ( isExistsPackName, tcLookupIdMaybe, tcLookupConLike, tcLookupKnownOccId
+import GHC.Tc.Utils.Env ( isExistsPackName, tcLookupId, tcLookupIdMaybe, tcLookupConLike, tcLookupKnownOccId
                         , tcLookup, tcLookupGlobal, tcLookupLcl_maybe
                         , tcExtendIdEnv, tcExtendIdEnv1, tcExtendGeneratedIdEnv )
 import GHC.Iface.Env ( lookupOrig )
@@ -108,7 +109,7 @@ import GHC.Types.Var.FV
 import GHC.Types.Name
 import GHC.Unit.Types ( isInteractiveModule )
 import GHC.Types.Name.Env
-import GHC.Types.Name.Set ( NameSet, elemNameSet, emptyNameSet, extendNameSet, mkNameSet )
+import GHC.Types.Name.Set ( NameSet, elemNameSet, emptyNameSet, extendNameSet, mkNameSet, unionNameSet )
 import GHC.Types.Unique ( getKey )
 import GHC.Types.Name.Reader
 import GHC.Types.SrcLoc
@@ -7136,8 +7137,13 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
                             unless (isReflCo co') unsupported
                             liftZonkM (zonkId arg_id1)
                       _ -> return arg_id1
-                    if isNativeOpaqueValueId (setIdMult arg_id2 ManyTy)
-                      then do
+                    mb_demoted_const <- if null later
+                      then demoteOpenConstant loc arg_id2 expected
+                      else pure Nothing
+                    case mb_demoted_const of
+                      Just value -> resolve_with_args env m_here expected [] value
+                      Nothing
+                        | isNativeOpaqueValueId (setIdMult arg_id2 ManyTy) -> do
                         arg_id <- if isOneTy m_here
                           then do
                             tcSubMult (OccurrenceOf (getName arg_id2)) m_here (idMult arg_id2)
@@ -7168,11 +7174,10 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
                         tcEmitBindingUsage (singleUsageUE arg_id)
                         core <- tcRetainedArgVar (lexprCtOrigin original) expected arg_id
                         return (core, wrap_var_cast loc core arg_id)
-                      else if isNativeNamedOpaqueValueId arg_id2
-                      then do
+                        | isNativeNamedOpaqueValueId arg_id2 -> do
                         core <- tcRetainedArgVar (lexprCtOrigin original) expected arg_id2
                         return (core, wrap_var_cast loc core arg_id2)
-                      else case nameModule_maybe (getName arg_id2) of
+                        | otherwise -> case nameModule_maybe (getName arg_id2) of
                         Just m | isGlobalId arg_id2, isInteractiveModule m ->
                           failWithTc $ TcRnRetainedQuantificationError
                             (RetainedInteractiveIndex (getName arg_id2))
@@ -8753,17 +8758,10 @@ isUnadornedTypeExpr expr = case expr of
   XExpr (ExpandedThingRn (HSE (ExprCtxt orig) _)) -> isUnadornedTypeExpr orig
   _ -> pure False
 
--- | Demote a parameterless type synonym whose expansion is a closed tree of
--- promoted data constructors to the corresponding renamed expression.
--- See Note [Promoted synonyms as retained arguments].
-demotePromotedSynonym :: SrcSpanAnnA -> Name -> TcM (Maybe (LHsExpr GhcRn))
-demotePromotedSynonym loc name
-  | isTyConName name = do
-      thing <- tcLookup name
-      pure $ case thing of
-        AGlobal (ATyCon tc) | Just ([], rhs) <- synTyConDefn_maybe tc -> demote rhs
-        _ -> Nothing
-  | otherwise = pure Nothing
+-- | Demote a closed tree of promoted data constructors to the corresponding
+-- renamed expression.
+demotePromotedType :: SrcSpanAnnA -> Type -> Maybe (LHsExpr GhcRn)
+demotePromotedType loc = demote
   where
     demote ty
       | Just ty' <- coreView ty = demote ty'
@@ -8774,6 +8772,63 @@ demotePromotedSynonym loc name
             vis = [arg | (bndr, arg) <- zip (tyConBinders tc) args, isVisibleTyConBinder bndr]
         in mkHsApps hd <$> traverse demote vis
       | otherwise = Nothing
+
+-- | Demote a parameterless type synonym whose expansion is a closed tree of
+-- promoted data constructors to the corresponding renamed expression.
+-- See Note [Promoted synonyms as retained arguments].
+demotePromotedSynonym :: SrcSpanAnnA -> Name -> TcM (Maybe (LHsExpr GhcRn))
+demotePromotedSynonym loc name
+  | isTyConName name = do
+      thing <- tcLookup name
+      pure $ case thing of
+        AGlobal (ATyCon tc) | Just ([], rhs) <- synTyConDefn_maybe tc -> demotePromotedType loc rhs
+        _ -> Nothing
+  | otherwise = pure Nothing
+
+-- | Demote a non-withheld 0-ary top-level constant whose checked open unfolding
+-- is a closed constructor tree, so retained arguments match type-level constant
+-- unfolding.
+-- See Note [Bare top-level constants in source types] in GHC.Rename.Env.
+demoteOpenConstant :: SrcSpanAnnA -> Id -> Type -> TcM (Maybe (LHsExpr GhcRn))
+demoteOpenConstant loc arg_id expected = do
+  enabled <- xoptM LangExt.DependentTypes
+  if not enabled
+    then pure Nothing
+    else do
+      gbl_env <- getGblEnv
+      let name = idName arg_id
+          is_local = nameIsLocalOrFrom (tcg_semantic_mod gbl_env) name
+          eligible
+            | is_local  = name `elemNameEnv` tcg_local_open_defs gbl_env
+            | otherwise = isNativeNamedOpaqueValueId arg_id
+                          && isNothing (sourceTableId_maybe arg_id)
+                          && case idDetails arg_id of { WithheldBodyId -> False; _ -> True }
+      case (eligible, openTypeConstantSignature is_local arg_id) of
+        (True, Just ([], res_k, wrap))
+          | res_k `tcEqType` expected || anyFreeVarsOfType isMetaTyVar expected -> do
+              mb_obs <- tryTcDiscardingErrs (pure Nothing) $ do
+                res <- observeOpenType is_local False (wrap (Core.Var arg_id)) res_k []
+                pure $ case res of
+                  Right (ty, used, constructors)
+                    | Just expr <- demotePromotedType loc ty -> Just (expr, used, constructors)
+                  _ -> Nothing
+              case mb_obs of
+                Nothing -> pure Nothing
+                Just (expr, used, constructors) -> do
+                  let locals = tcg_local_open_defs gbl_env
+                      lookup_owner n = case lookupNameEnv locals n of
+                        Just (owner, _) -> pure owner
+                        Nothing -> case lookupTypeEnv (tcg_type_env gbl_env) n of
+                          Just (AnId v) -> pure v
+                          _             -> tcLookupId n
+                  dependencies <- forM used $ \(n, first) -> (, first) <$> lookup_owner n
+                  recordUnfoldedSourceUses dependencies
+                  updTcRef (tcg_source_check gbl_env) $ \s ->
+                    s { scs_evaluated_uses = scs_evaluated_uses s
+                          `unionNameSet` constructors
+                          `unionNameSet` mkNameSet (map fst used) }
+                  pure (Just expr)
+        _ -> pure Nothing
 
 {- Note [Promoted synonyms as retained arguments]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
