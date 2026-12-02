@@ -518,3 +518,7 @@ test('NativeTHForEachQuoteLinearFail', [req_th, grep_errmsg(r'(\[GHC-65904\])', 
 test('NativeTHForEachQuoteInferredFail', [req_th, grep_errmsg(r'(\[GHC-65904\])', [1])], compile_fail, [config.ghc_th_way_flags])
 test('NativeTHForEachReifyLinearFail', [req_th, grep_errmsg(r'(\[GHC-75721\])', [1])], compile_fail, [config.ghc_th_way_flags])
 test('NativeTHForEachReifyInferredFail', [req_th, grep_errmsg(r'(\[GHC-75721\])', [1])], compile_fail, [config.ghc_th_way_flags])
+test('CseListLitFinalCoreRuleFail',
+     [only_ways(['normal']), extra_files(['CseListLitFinalCoreRuleProv.hs']),
+      grep_errmsg(r'(\[GHC-83605\])', [1])],
+     multimod_compile_fail, ['CseListLitFinalCoreRuleFail', '-v0 -O2 -Wno-inline-rule-shadowing'])
