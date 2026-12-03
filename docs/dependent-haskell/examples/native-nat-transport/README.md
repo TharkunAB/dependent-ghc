@@ -12,6 +12,8 @@ Use `--definition` with an ordinary `.hs` module to write the transport and its 
 
 Definition mode records the original `.hs` as the producer source. Export the transport alone and keep the proof private. The compiled object contains the checked transport, and importing modules need only the ordinary interface and native object. The standalone tool checks this whole-binding form. Ordinary GHC compilation still uses its existing rules for `reflectEq` and erased variables.
 
+With the experimental native driver, add `{-# OPTIONS_GHC -fchecked-native-nat-transport #-}` to the whole-binding module. Both `ghc -c` and `ghc --make` can then build the provider and use its ordinary interface and object paths. A `--make` graph can include ordinary source modules without the option. The selected module still requires exactly the one transport and its private proof. This route supports ordinary non-profiling native object compilation. It rejects bytecode, HIE output and compilation that stops before producing the object. The option participates in producer recompilation. [Whole source example](WholeTransport.hs)
+
 Build the tool with an experimental GHC that exposes `GHC.Driver.NativeNatTransport` in the `ghc` package. Keep the tool and object files in a private directory.
 
 ```bash

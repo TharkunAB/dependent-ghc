@@ -35,3 +35,11 @@ test('NatRetainedSourceProof',
      [f'"{config.compiler}" --make -v0 -package ghc -main-is NatTransportFromSource '
       f'NatTransportFromSource.hs -o producer && bash run-example.sh "{config.compiler}" '
       f'"{config.ghc_pkg}" "{config.libdir}" ./producer'])
+
+test('NatNativeDriver',
+     [req_host_target_ghc, req_process, unless(opsys('linux') and have_ncg(), skip),
+      only_ways(['normal']),
+      extra_files(['NatNativeDriver.sh'] +
+                  [nat_example + file for file in ['Rows.hs', 'WholeTransport.hs', 'RowClient.hs']])],
+     run_command,
+     [f'bash NatNativeDriver.sh "{config.compiler}" "{config.libdir}"'])
