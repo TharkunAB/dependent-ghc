@@ -1,5 +1,32 @@
 use core::ffi::{CStr, c_char, c_int};
 
+core::arch::global_asm!(".hidden ghc_rust_select_io_manager");
+core::arch::global_asm!(".hidden ghc_rust_show_io_manager");
+
+// The C caller checks the available manager set and enum values for each way.
+#[unsafe(no_mangle)]
+pub extern "C" fn ghc_rust_select_io_manager(flag: c_int, threaded: bool) -> c_int {
+    match (threaded, flag) {
+        (true, 0 | 4) => 0,  // mio
+        (false, 0 | 3) => 2, // poll
+        (false, 1) => 0,     // select
+        (false, 2) => 1,     // selectbis
+        _ => -1,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ghc_rust_show_io_manager(manager: c_int, threaded: bool) -> *mut c_char {
+    let name = match (threaded, manager) {
+        (true, 0) => c"mio",
+        (false, 0) => c"select",
+        (false, 1) => c"selectbis",
+        (false, 2) => c"poll",
+        _ => return core::ptr::null_mut(),
+    };
+    name.as_ptr().cast_mut()
+}
+
 /// Parse a native I/O manager name and check the available manager mask.
 ///
 /// The C caller checks the flag and result values.
