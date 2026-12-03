@@ -2669,12 +2669,18 @@ lintType ty@(AppTy t1 t2)
        ; case fun_ty of
            TermAppTy{} -> lintL (isJust (nativeCallSpine_maybe ty))
              (text "Invalid curried runtime call:" <+> ppr ty)
+           ClassAppTy{} -> lintL (isJust (foldM apply (typeKind fun_ty) arg_tys))
+             (text "Invalid curried scoped class application:" <+> ppr ty)
            _ -> return ()
        ; let fun_kind = typeKind fun_ty
        ; lint_ty_app ty fun_kind arg_tys }
   where
     collect (AppTy f a) as = collect f (a:as)
     collect fun         as = (fun, as)
+    -- See Note [Curried scoped class applications] in GHC.Core.TyCo.Rep.
+    apply kind arg = do
+      (domain, result) <- nativeTypeCallStep_maybe kind arg
+      result <$ guard (typeKind arg `eqType` domain)
 
 lintType ty@(TyConApp tc tys)
   | isTypeSynonymTyCon tc || isTypeFamilyTyCon tc

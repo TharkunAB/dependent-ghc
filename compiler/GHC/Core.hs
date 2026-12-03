@@ -2980,20 +2980,27 @@ nativeClassSelectorTys selector insts = do
       return (tv : tvs, body)
 
 -- | Recover an opaque application to an explicit local Given (or unique
--- superclass projection from a local Given) and operand.
+-- superclass projection from a local Given).
 -- See Note [Superclass projection for scoped class selectors].
 nativeClassSelectorIndex :: CoreExpr -> Maybe Type
 nativeClassSelectorIndex expr
   | (Var selector, all_args) <- collectArgs expr
-  , (ty_args@(_ : _), [dict_arg, arg_expr]) <- span isTypeArg all_args
+  , (ty_args@(_ : _), dict_arg : arg_expr : rest) <- span isTypeArg all_args
   , Just insts <- traverse (\case { Type ty -> Just ty; _ -> Nothing }) ty_args
   , Just (predicate, domain, result) <- nativeClassSelectorTys selector insts
   , Just arg_idx <- retainedArgIndex arg_expr
   , typeKind arg_idx `eqType` domain
   , Just dict <- selector_dict predicate dict_arg
-  = Just (ClassAppTy selector insts (TermVarTy dict) arg_idx result)
+  = foldM apply (ClassAppTy selector insts (TermVarTy dict) arg_idx result) rest
   | otherwise = Nothing
   where
+    -- See Note [Curried scoped class applications] in GHC.Core.TyCo.Rep.
+    apply fun arg = do
+      index <- retainedArgIndex arg
+      (domain, _) <- nativeTypeCallStep_maybe (typeKind fun) index
+      guard (typeKind index `eqType` domain)
+      return (mkAppTy fun index)
+
     selector_dict predicate (Var dict)
       | isNativeClassDictionaryId dict
       = case projectUniqueClassDict predicate [dict] of

@@ -2413,7 +2413,7 @@ tcIfaceType = go
                              <+> ppr f) }
     app True fun arg
       = do { checkAcyclicIfaceTypes (ppr fun) [fun, arg]
-           ; case nativeIndexFunctionTypeTys_maybe (typeKind fun) of
+           ; case nativeTypeCallStep_maybe (typeKind fun) arg of
                Just (domain, _) | typeKind arg `eqType` domain ->
                  return (mkAppTy fun arg)
                _ -> failIfM (text "A retained call result cannot be applied to this argument in an interface:"
@@ -2433,6 +2433,7 @@ tcIfaceType = go
     -- A call can also be encoded by applying a lexical or named term variable.
     -- Inspect its serialized head without forcing ordinary decoded types.
     call_operand _ IfaceTermAppTy{} = True
+    call_operand applied IfaceClassAppTy{} = applied
     call_operand applied IfaceTermVar{} = applied
     call_operand applied IfaceNamedTermVar{} = applied
     call_operand applied (IfaceCastTy ty _) = call_operand applied ty
