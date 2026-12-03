@@ -10,14 +10,14 @@ provider=SystemDELogicalCallbacksProvider
 client=SystemDELogicalCallbacksClient
 
 reject() {
-    local variant=$1 message=$2 status=0
-    shift 2
+    local variant=$1 code=$2 message=$3 status=0
+    shift 3
     "$ghc" "${flags[@]}" -i -i../interfaces -fno-code -c -D"$variant" "$@" "$client.hs" >"$variant.log" 2>&1 ||
         status=$?
-    if [[ $status != 1 ]] || ! grep -Fq '[GHC-43987]' "$variant.log" ||
+    if [[ $status != 1 ]] || ! grep -Fq "[$code]" "$variant.log" ||
        ! grep -Fq "$message" "$variant.log"; then
         cat "$variant.log" >&2
-        printf 'Expected GHC-43987 for %s with exit 1, got %s\n' "$variant" "$status" >&2
+        printf 'Expected %s for %s with exit 1, got %s\n' "$code" "$variant" "$status" >&2
         return 1
     fi
 }
@@ -43,12 +43,15 @@ for opt in O0 O2; do
 
         operand='A logical type argument must be a finite tree'
         context='This context cannot apply an erased logical forall.'
-        reject PROGRAMMATIC_OPERAND "$operand"
-        reject WILDCARD_OPERAND "$operand"
-        reject IMPLICIT_OPERAND 'must be supplied with explicit type application'
-        reject PROGRAMMATIC_CALLBACK "$context"
-        reject POLYMORPHIC_CALLBACK "$context" -XImpredicativeTypes
-        reject DEEP_CALLBACK_TO_P "$context" -XDeepSubsumption
-        reject DEEP_CALLBACK_TO_L "$context" -XDeepSubsumption
+        reject PROGRAMMATIC_OPERAND GHC-43987 "$operand"
+        reject WILDCARD_OPERAND GHC-43987 "$operand"
+        reject IMPLICIT_OPERAND GHC-43987 'must be supplied with explicit type application'
+        reject PROGRAMMATIC_CALLBACK GHC-43987 "$context"
+        reject POLYMORPHIC_CALLBACK GHC-43987 "$context" -XImpredicativeTypes
+        reject DEEP_CALLBACK_TO_P GHC-43987 "$context" -XDeepSubsumption
+        reject DEEP_CALLBACK_TO_L GHC-43987 "$context" -XDeepSubsumption
+        reject INLINE_WILDCARD GHC-43987 "$context"
+        reject INLINE_PROGRAMMATIC GHC-43987 "$operand"
+        reject INLINE_WRONG_RESULT GHC-25897 'match type'
     )
 done
