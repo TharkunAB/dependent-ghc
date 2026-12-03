@@ -55,13 +55,34 @@ void initializeTimer(void)
 #endif
 }
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH) && \
+    defined(HAVE_CLOCK_GETTIME)
+#define GHC_RUST_POSIX_CLOCK 1
+GHC_STATIC_ASSERT(sizeof(clockid_t) == sizeof(int) &&
+                  sizeof(struct timespec) == 16 &&
+                  offsetof(struct timespec, tv_sec) == 0 &&
+                  offsetof(struct timespec, tv_nsec) == 8,
+                  "Rust timespec layout");
+RTS_PRIVATE int ghc_rust_clock_time_ns(clockid_t clock, StgWord64 *out);
+#endif
+
 #if defined(HAVE_CLOCK_GETTIME)
 static Time getClockTime(clockid_t clock)
 {
+#if defined(GHC_RUST_POSIX_CLOCK)
+    StgWord64 nsec;
+    int res = ghc_rust_clock_time_ns(clock, &nsec);
+#else
     struct timespec ts;
     int res = clock_gettime(clock, &ts);
+#endif
     if (res == 0) {
+#if defined(GHC_RUST_POSIX_CLOCK)
+        return (Time)nsec;
+#else
         return SecondsToTime(ts.tv_sec) + NSToTime(ts.tv_nsec);
+#endif
     } else {
         sysErrorBelch("clock_gettime");
         stg_exit(EXIT_FAILURE);
@@ -143,22 +164,11 @@ Time getProcessCPUTime(void)
     }
 }
 
-#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
-    defined(linux_HOST_OS) && defined(HAVE_CLOCK_GETTIME)
-GHC_STATIC_ASSERT(sizeof(clockid_t) == sizeof(int) &&
-                  sizeof(struct timespec) == 16 &&
-                  offsetof(struct timespec, tv_sec) == 0 &&
-                  offsetof(struct timespec, tv_nsec) == 8,
-                  "Rust timespec layout");
-RTS_PRIVATE int ghc_rust_monotonic_time_ns(clockid_t clock, StgWord64 *out);
-#endif
-
 StgWord64 getMonotonicNSec(void)
 {
-#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
-    defined(linux_HOST_OS) && defined(HAVE_CLOCK_GETTIME)
+#if defined(GHC_RUST_POSIX_CLOCK)
     StgWord64 nsec;
-    if (ghc_rust_monotonic_time_ns(CLOCK_ID, &nsec) != 0) {
+    if (ghc_rust_clock_time_ns(CLOCK_ID, &nsec) != 0) {
         sysErrorBelch("clock_gettime");
         stg_exit(EXIT_FAILURE);
     }

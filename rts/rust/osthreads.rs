@@ -1,4 +1,58 @@
+use core::ffi::{c_int, c_void};
 use core::mem::{offset_of, size_of};
+
+unsafe extern "C" {
+    fn pthread_cond_destroy(cond: *mut c_void) -> c_int;
+    fn pthread_cond_broadcast(cond: *mut c_void) -> c_int;
+    fn pthread_cond_signal(cond: *mut c_void) -> c_int;
+    fn pthread_mutex_destroy(mutex: *mut c_void) -> c_int;
+    fn pthread_self() -> usize;
+    fn sched_yield() -> c_int;
+}
+
+core::arch::global_asm!(".hidden ghc_rust_condition_close");
+core::arch::global_asm!(".hidden ghc_rust_condition_broadcast");
+core::arch::global_asm!(".hidden ghc_rust_condition_signal");
+core::arch::global_asm!(".hidden ghc_rust_yield_thread");
+core::arch::global_asm!(".hidden ghc_rust_os_thread_id");
+core::arch::global_asm!(".hidden ghc_rust_os_thread_is_alive");
+core::arch::global_asm!(".hidden ghc_rust_mutex_close");
+
+/// Close a condition variable after its waiters have left.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_condition_close(cond: *mut c_void) -> c_int {
+    unsafe { pthread_cond_destroy(cond) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_condition_broadcast(cond: *mut c_void) -> c_int {
+    unsafe { pthread_cond_broadcast(cond) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_condition_signal(cond: *mut c_void) -> c_int {
+    unsafe { pthread_cond_signal(cond) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_yield_thread() {
+    unsafe { sched_yield() };
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_os_thread_id() -> usize {
+    unsafe { pthread_self() }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn ghc_rust_os_thread_is_alive() -> bool {
+    true
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_mutex_close(mutex: *mut c_void) {
+    unsafe { pthread_mutex_destroy(mutex) };
+}
 
 const NANOSECONDS_PER_SECOND: i64 = 1_000_000_000;
 

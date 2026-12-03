@@ -13,10 +13,10 @@ unsafe extern "C" {
     fn clock_gettime(clock: c_int, time: *mut Timespec) -> c_int;
 }
 
-core::arch::global_asm!(".hidden ghc_rust_monotonic_time_ns");
+core::arch::global_asm!(".hidden ghc_rust_clock_time_ns");
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn ghc_rust_monotonic_time_ns(clock: c_int, out: *mut u64) -> c_int {
+unsafe extern "C" fn ghc_rust_clock_time_ns(clock: c_int, out: *mut u64) -> c_int {
     unsafe {
         let mut time = Timespec { sec: 0, nsec: 0 };
         let status = clock_gettime(clock, &raw mut time);

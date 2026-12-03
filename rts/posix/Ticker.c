@@ -111,6 +111,16 @@ RTS_PRIVATE unsigned int ghc_rust_ticker_load_requests(void);
 RTS_PRIVATE void ghc_rust_ticker_set_paused(bool paused);
 RTS_PRIVATE bool ghc_rust_ticker_exit_requested(void);
 RTS_PRIVATE void ghc_rust_ticker_request_exit(void);
+#if defined(HAVE_DECL_PPOLL) && HAVE_DECL_PPOLL == 1
+GHC_STATIC_ASSERT(sizeof(struct timespec) == 2 * sizeof(int64_t) &&
+                  offsetof(struct timespec, tv_nsec) == sizeof(int64_t),
+                  "ticker timespec layout");
+GHC_STATIC_ASSERT(sizeof(struct pollfd) == 8 &&
+                  offsetof(struct pollfd, events) == 4,
+                  "ticker pollfd layout");
+RTS_PRIVATE void ghc_rust_ticker_init_timeout(struct timespec *timeout, Time interval);
+RTS_PRIVATE void ghc_rust_ticker_init_pollfd(struct pollfd *pollfd, int fd, short events);
+#endif
 #endif
 
 // Forward declarations of local types and helper functions to hide the
@@ -342,14 +352,22 @@ void exitTicker(void)
 #if defined(HAVE_DECL_PPOLL) && HAVE_DECL_PPOLL == 1
 static void poll_init_timeout(timeout *tv, Time t)
 {
+#if defined(GHC_RUST_TICKER_STATE)
+    ghc_rust_ticker_init_timeout(tv, t);
+#else
     tv->tv_sec  = TimeToSeconds(t);
     tv->tv_nsec = TimeToNS(t) % 1000000000;
+#endif
 }
 
 static void poll_init_fdset(fdset *fds, int fd)
 {
+#if defined(GHC_RUST_TICKER_STATE)
+    ghc_rust_ticker_init_pollfd(&fds->pollfds[0], fd, POLLIN);
+#else
     fds->pollfds[0].fd = fd;
     fds->pollfds[0].events = POLLIN;
+#endif
 }
 
 static int poll_no_timeout(fdset *fds)
