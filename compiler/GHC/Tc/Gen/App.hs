@@ -83,7 +83,7 @@ import GHC.Core.Termination ( isFiniteLogicalArgument )
 import GHC.Core.Utils ( applyTypeToArgs, exprType, isVacuousRetainedBinder )
 import GHC.Core.FVs ( exprFreeVars, exprFreeVarsList )
 import GHC.Core.InstEnv ( ClsInst(is_tys), classNameInstances, lookupUniqueInstEnv, instanceDFunId )
-import GHC.Core.Predicate ( classMethodInstTy, getClassPredTys_maybe, getEqPredTys_maybe )
+import GHC.Core.Predicate ( classMethodInstTy, getClassPredTys_maybe, getEqPredTys_maybe, isCoVarType )
 import GHC.Core.TyCon
 import GHC.Core.TyCo.Rep
 import GHC.Core.TyCo.FVs
@@ -4393,6 +4393,24 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
     consumed_value ERetainedArg{ ea_retained_vis = VisibleDepFun{} } = True
     consumed_value _ = False
 
+    -- The diagnostic count above tracks visible arguments. A direct logical
+    -- application instead requires a head with no prior runtime application.
+    earlierRuntimeArg EValArg{} = True
+    earlierRuntimeArg EValArgQL{} = True
+    earlierRuntimeArg ERetainedArg{} = True
+    earlierRuntimeArg (EWrap (EHsWrap wrap)) = runtime_app_wrap wrap
+    earlierRuntimeArg _ = False
+
+    runtime_app_wrap (WpCompose left right) = runtime_app_wrap left || runtime_app_wrap right
+    runtime_app_wrap (WpSubType wrap) = runtime_app_wrap wrap
+    runtime_app_wrap (WpEvApp (EvExpr e)) = not (isCoVarType (exprType e))
+    runtime_app_wrap WpEvApp{} = True
+    runtime_app_wrap WpFun{} = True
+    runtime_app_wrap WpRetainedFun{} = True
+    runtime_app_wrap WpExistsPack{} = True
+    runtime_app_wrap WpQualifiedPack{} = True
+    runtime_app_wrap _ = False
+
     peel_ql_body cur_schema
       | ExistsTy ImplicitExists binder body <- coreFullView cur_schema = do
           w <- newMetaTyVarTyAtLevel QLInstVar (tyVarKind binder)
@@ -4691,7 +4709,7 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
                                              , ea_ty_source = source }
                                   : rest_args )
       = do { let direct = not (isGeneratedSrcSpan (locA ctxt))
-                           && not (any consumed_value acc)
+                           && not (any earlierRuntimeArg acc)
            ; (term_mode, written, original) <-
                tcVTAWithMode (if direct then Just tc_fun else Nothing) fun_conc_tvs fun_ty source hs_ty
            ; choice <- case term_mode of

@@ -4,10 +4,11 @@ import Prelude
 import Control.Monad (unless)
 import Data.Maybe (isNothing)
 import GHC (getSession, getSessionDynFlags, runGhc, setSessionDynFlags)
-import GHC.Builtin.WiredIn.Types (boolTy, intTy, manyDataConTy, trueDataCon, unmatchableDataConTy)
-import GHC.Core.DataCon (dataConName)
+import GHC.Builtin.WiredIn.Types (boolTy, eqTyCon, intTy, manyDataConTy, trueDataCon, unmatchableDataConTy)
+import GHC.Core.DataCon (dataConName, promoteDataCon)
 import GHC.Core.TyCo.Compare (eqType)
-import GHC.Core.TyCo.Rep (mkForAllTy)
+import GHC.Core.TyCo.Rep (mkForAllTy, mkFunTy)
+import GHC.Core.Type (mkTyConApp)
 import GHC.Data.FastString (fsLit)
 import GHC.Hs
 import GHC.Parser.Annotation (noAnn, noLocA)
@@ -20,6 +21,7 @@ import GHC.Tc.Utils.Env (tcExtendIdEnv, tcExtendNameTyVarEnv)
 import GHC.Tc.Utils.Instantiate (tcInstSkolTyVars)
 import GHC.Tc.Utils.Monad (TcMPluginHandling(NoTcMPlugins))
 import GHC.Tc.Utils.TcMType (runInferRho)
+import GHC.Tc.Utils.TcType (mkPhiTy)
 import GHC.Types.Error (Diagnostic(diagnosticCode), DiagnosticCode(..), errMsgDiagnostic, getMessages, isEmptyMessages)
 import GHC.Types.Id (mkSysLocal)
 import GHC.Types.Name (Name, getOccName, mkSysTvName)
@@ -45,15 +47,15 @@ main = do
       occurrence n = noLocA (WithUserRdr (mkRdrUnqual (getOccName n)) n)
       typeName :: PromotionFlag -> Name -> LHsType GhcRn
       typeName p n = noLocA (HsTyVar noAnn p (occurrence n))
-      apply :: LHsType GhcRn -> LHsExpr GhcRn
-      apply arg = noLocA (HsAppType Nothing (noLocA (mkHsVar (noLocA (varName f))))
-                                             (mkEmptyWildCardBndrs arg))
-      infer arg = runInferRho $ \expected -> do
-        let expr = unLoc (apply arg)
+      apply :: LHsExpr GhcRn -> LHsType GhcRn -> LHsExpr GhcRn
+      apply fn arg = noLocA (HsAppType Nothing fn (mkEmptyWildCardBndrs arg))
+      varExpr n = noLocA (mkHsVar (noLocA n) :: HsExpr GhcRn)
+      infer source = runInferRho $ \expected -> do
+        let expr = unLoc source
         (headExpr, args) <- splitHsApps expr
         tcApp expr headExpr args expected
       run arg = runTcInteractive NoTcMPlugins env $
-        tcExtendIdEnv [f] (infer arg)
+        tcExtendIdEnv [f] (infer (apply (varExpr (varName f)) arg))
       forward mode = runTcInteractive NoTcMPlugins env $ do
         info <- mkSkolemInfo (ForAllSkol (HsTyVarBndrsRn ([] :: [HsTyVarBndr Specificity GhcRn])))
         (_, [skolem]) <- tcInstSkolTyVars info
@@ -61,7 +63,15 @@ main = do
         let writtenName = name 4 "written"
         tcExtendIdEnv [f] $
           tcExtendNameTyVarEnv [(writtenName, skolem)] $
-            infer (typeName NotPromoted writtenName)
+            infer (apply (varExpr (varName f)) (typeName NotPromoted writtenName))
+      g = mkSysLocal (fsLit "g") (mkUniqueGrimilyWithTag 'q' 5) manyDataConTy
+            (mkFunTy FTF_T_T unmatchableDataConTy manyDataConTy boolTy sig)
+      trueTy = mkTyConApp (promoteDataCon trueDataCon) []
+      predicate = mkTyConApp eqTyCon [boolTy, trueTy, trueTy]
+      h = mkSysLocal (fsLit "h") (mkUniqueGrimilyWithTag 'q' 6) manyDataConTy
+            (mkPhiTy [predicate] sig)
+      trueName = dataConName trueDataCon
+      saturated = noLocA (HsApp noExtField (varExpr (varName g)) (varExpr trueName))
       accepted label (msgs, result) =
         unless (isEmptyMessages msgs && maybe False ((`eqType` intTy) . snd) result) $
           fail label
@@ -70,7 +80,13 @@ main = do
           fail label
       unavailable envelope =
         diagnosticCode (errMsgDiagnostic envelope) == Just (DiagnosticCode "GHC" 43987)
-  run (typeName IsPromoted (dataConName trueDataCon)) >>= accepted "explicit constructor"
+  run (typeName IsPromoted trueName) >>= accepted "explicit constructor"
   forward LogicalMode >>= accepted "explicit lexical logical skolem"
   forward ProgrammaticMode >>= rejected "explicit programmatic skolem"
   run (noLocA (HsWildCardTy (HoleVar (noLocA unnamedHoleRdrName)))) >>= rejected "explicit wildcard"
+  (runTcInteractive NoTcMPlugins env $
+    tcExtendIdEnv [g] (infer (apply saturated (typeName IsPromoted trueName))))
+      >>= rejected "explicit argument after runtime application"
+  (runTcInteractive NoTcMPlugins env $
+    tcExtendIdEnv [h] (infer (apply (varExpr (varName h)) (typeName IsPromoted trueName))))
+      >>= rejected "explicit argument after runtime dictionary"
