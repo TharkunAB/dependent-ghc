@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ghc=$1
+libdir=$2
+scratch=$PWD
+flags=(-B"$libdir" -v0 -fforce-recomp -package-env - -no-user-package-db
+       -fdiagnostics-color=never)
+lint_flags=(-dcore-lint -dstg-lint -fno-zap-coercions)
+for opt in O0 O2; do
+    here=$scratch/$opt
+    mkdir -p "$here/provider" "$here/client" "$here/interfaces"
+    cp SystemDECheckedReflectProvider.hs "$here/provider"
+    cp SystemDECheckedReflectEq.hs "$here/client"
+    (
+        cd "$here/provider"
+        "$ghc" "${flags[@]}" "${lint_flags[@]}" -"$opt" -ddump-stg-final \
+            -hidir "$here/interfaces" -odir "$here/interfaces" -c SystemDECheckedReflectProvider.hs
+    ) > "$here/provider-stg.log"
+    if grep -F 'GHC.TerminationMode.reflectEq' "$here/provider-stg.log"; then
+        exit 1
+    fi
+    (
+        cd "$here/client"
+        "$ghc" "${flags[@]}" "${lint_flags[@]}" -"$opt" -i"$here/interfaces" \
+            -c SystemDECheckedReflectEq.hs
+        "$ghc" "${flags[@]}" "$here/interfaces/SystemDECheckedReflectProvider.o" SystemDECheckedReflectEq.o -o control
+        ./control
+    )
+done
+
+mkdir diagnostics
+cd diagnostics
+header() {
+    printf '{-# LANGUAGE %s, AllowAmbiguousTypes, DataKinds, GADTs, ScopedTypeVariables, TypeFamilies, TypeOperators #-}\nmodule Check where\n' "$1"
+    printf 'import Data.Type.Equality ((:~:)(Refl))\nimport qualified SystemDECheckedReflectProvider as Mode\n'
+    cat
+}
+reject() {
+    local name=$1 message=$2 extensions=$3 status=0
+    shift 3
+    header "$extensions" > Check.hs
+    "$ghc" "${flags[@]}" -i"$scratch/O0/interfaces" -fno-code "$@" -c Check.hs > "$name.log" 2>&1 || status=$?
+    if [[ $status != 1 ]] || ! grep -Fq '[GHC-93017]' "$name.log" || ! grep -Fq "$message" "$name.log"; then
+        cat "$name.log" >&2
+        printf 'Unexpected result for %s (exit %s)\n' "$name" "$status" >&2
+        return 1
+    fi
+}
+
+header DependentTypes > Check.hs <<'HASKELL'
+good :: Bool
+good = Mode.reflectEq (Refl :: Bool :~: Bool) True
+HASKELL
+"$ghc" "${flags[@]}" -i"$scratch/O0/interfaces" -fno-code -c Check.hs
+
+reject off 'reflectEq requires DependentTypes' NoDependentTypes <<'HASKELL'
+bad :: Bool
+bad = Mode.reflectEq (Refl :: Bool :~: Bool) True
+HASKELL
+reject partial 'Use reflectEq with exactly two arguments' DependentTypes <<'HASKELL'
+bad = Mode.reflectEq (Refl :: Bool :~: Bool)
+HASKELL
+reject bare 'Use reflectEq with exactly two arguments' DependentTypes <<'HASKELL'
+bad = Mode.reflectEq
+HASKELL
+reject boxed 'The first argument of reflectEq must be Refl' DependentTypes <<'HASKELL'
+bad :: (Bool :~: Bool) -> Bool
+bad proof = Mode.reflectEq proof True
+HASKELL
+reject wrong 'reflectEq requires convertible endpoints' DependentTypes <<'HASKELL'
+bad :: Bool
+bad = Mode.reflectEq (Refl :: Bool :~: Int) True
+HASKELL
+reject stuck 'reflectEq requires convertible endpoints' DependentTypes <<'HASKELL'
+bad :: forall n. Bool
+bad = Mode.reflectEq (Refl :: Mode.Plus n 'Mode.Z :~: n) True
+HASKELL
+reject outer-given 'reflectEq requires convertible endpoints' DependentTypes <<'HASKELL'
+bad :: forall n. (Mode.Plus n 'Mode.Z ~ n) => Bool
+bad = Mode.reflectEq (Refl :: Mode.Plus n 'Mode.Z :~: n) True
+HASKELL
+reject boxed-branch-given 'reflectEq requires convertible endpoints' DependentTypes <<'HASKELL'
+data Assumption (n :: Mode.Nat) where
+  Assume :: (Mode.Plus n 'Mode.Z ~ n) => Assumption n
+
+bad :: forall n. Assumption n -> Bool
+bad Assume = Mode.reflectEq (Refl :: Mode.Plus n 'Mode.Z :~: n) True
+HASKELL
+reject representational-given 'reflectEq requires convertible endpoints' DependentTypes <<'HASKELL'
+import Data.Type.Coercion (Coercion(..))
+
+newtype Wrapped = Wrapped Bool
+
+bad :: Coercion Bool Wrapped -> Bool
+bad Coercion = Mode.reflectEq (Refl :: Bool :~: Wrapped) True
+HASKELL
+reject typed-quote 'reflectEq requires the ordinary compilation stage' 'DependentTypes, TemplateHaskellQuotes' <<'HASKELL'
+import Language.Haskell.TH.Syntax (Code, Q)
+
+bad :: Code Q Bool
+bad = [|| Mode.reflectEq (Refl :: Bool :~: Bool) True ||]
+HASKELL
+reject deferred 'reflectEq requires immediate type errors' DependentTypes -fdefer-type-errors <<'HASKELL'
+bad :: Bool
+bad = Mode.reflectEq (Refl :: Bool :~: Bool) True
+HASKELL

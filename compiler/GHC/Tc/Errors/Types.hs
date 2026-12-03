@@ -6,6 +6,7 @@ module GHC.Tc.Errors.Types (
   , TcRnMessageOpts(..)
   , RetainedQuantificationError(..)
   , LogicalArrowRestriction(..)
+  , ReflectEqProblem(..)
   , ExistsPackProblem(..)
   , ClassMethodHeaderErrReason(..)
   , mkTcRnUnknownMessage
@@ -4694,6 +4695,9 @@ data TcRnMessage where
   -- | A source expression is outside the checked logical arrow fragment.
   TcRnLogicalArrowRestriction :: LogicalArrowRestriction -> TcRnMessage
 
+  -- | A use of the checked source reflection entry is outside its fragment.
+  TcRnReflectEq :: ReflectEqProblem -> TcRnMessage
+
   -- | A type lambda appears with DependentTypes disabled.
   TcRnTypeLambdaDisabled :: TcRnMessage
 
@@ -5511,6 +5515,15 @@ data LogicalArrowRestriction
   | LogicalArrowImplicitApplication
   | LogicalArrowWrapper
   | LogicalArrowDeferredErrors
+
+-- | The premise that prevented a checked source reflection.
+data ReflectEqProblem
+  = ReflectEqExtension
+  | ReflectEqStaging
+  | ReflectEqSaturation
+  | ReflectEqDeferredErrors
+  | ReflectEqWitness
+  | ReflectEqEndpoints !Type !Type
 
 data RetainedQuantificationError
   = RetainedBinderCount

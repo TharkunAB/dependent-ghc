@@ -39,24 +39,22 @@ for opt in O0 O2; do
         cp "$root/SystemDEErasedLogicalProvider.hs" provider/
         (
             cd provider
-            "$ghc" "${flags[@]}" -hidir ../interfaces -odir ../interfaces \
-                -c SystemDEErasedLogicalProvider.hs
+            "$ghc" "${flags[@]}" -fomit-interface-pragmas -fno-write-source-equations \
+                -hidir ../interfaces -odir ../interfaces -c SystemDEErasedLogicalProvider.hs
         )
         "$ghc" -B"$libdir" --show-iface interfaces/SystemDEErasedLogicalProvider.hi > provider.iface
         grep -Fq 'forall (c %L :: Colour).' provider.iface
         (
             cd client
-            cat > Client.hs <<'HASKELL'
-{-# LANGUAGE DataKinds, TypeApplications #-}
-module Client (red) where
+            cp "$root/SystemDEErasedLogicalClient.hs" .
+            "$ghc" "${flags[@]}" -i../interfaces -c SystemDEErasedLogicalClient.hs
+            "$ghc" "${flags[@]}" SystemDEErasedLogicalClient.o \
+                ../interfaces/SystemDEErasedLogicalProvider.o -o logical
+            ./logical
 
-import Data.Proxy (Proxy)
-import SystemDEErasedLogicalProvider (Colour(..), checked)
-
-red :: Proxy 'Red
-red = checked @'Red
-HASKELL
-            reject GHC-43987 -i../interfaces Client.hs
+            for variant in PROGRAMMATIC NO_ARGUMENT WILDCARD; do
+                reject GHC-43987 -i../interfaces -D"$variant" SystemDEErasedLogicalClient.hs
+            done
         )
     )
 done

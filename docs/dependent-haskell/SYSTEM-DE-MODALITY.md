@@ -67,6 +67,22 @@ alternative even when the condition is a constant. A conditional that
 uses a user-defined `ifThenElse` requires a separate derivation for that
 function call.
 
+A caller can also use an exhaustive case on a logical variable with a
+closed monomorphic structural type. Write one constructor pattern per
+constructor. Each pattern can bind a field or use a wildcard for it.
+For example, if `n` is logical:
+
+```haskell
+case n of
+  Zero -> Zero
+  Succ k -> k
+```
+
+The whole scrutinee must be finite. This supplies a logical premise for
+each bound field in its alternative. The checker verifies every alternative.
+This rule does not force any field at runtime. It does not admit lazy or
+nested field patterns, guards, or local bindings in the alternatives.
+
 A complete function signature can specify an erased logical argument in its
 outer telescope. The binder must be named and have a closed monomorphic
 lifted enumeration kind. For example:
@@ -89,16 +105,20 @@ red :: Proxy 'Red
 red = checked @'Red
 ```
 
-Supply the argument with a written `@` to a directly named function in
-the same module. The checker accepts a promoted constructor of the declared
-enumeration or the exact lexical variable bound by a logical forall. It
-rejects programmatic variables, wildcard arguments, implicit instantiation,
-derived arguments, and applications after a runtime argument or dictionary.
-Template Haskell formation and deferred checking remain disabled for this
-form. The interface preserves the binder mode. The checker still requires
-callers to stay in the defining module when they supply this argument.
+Supply the argument with a written `@` to a directly named function. A
+caller can use a local or imported function. For an imported function, the
+checker reads the binder mode and kind from its interface. It accepts a
+promoted constructor of the declared enumeration or the exact lexical
+variable bound by a logical forall. It rejects programmatic variables,
+wildcard arguments, implicit instantiation, derived arguments, and
+applications after a runtime argument or dictionary. Template Haskell
+formation and deferred checking remain disabled for this form.
 
 ## Typing and evidence
+
+With `DependentTypes`, `GHC.TerminationMode.reflectEq (Refl :: A :~: B) body` checks a literal `Refl` with a complete type signature. The checker uses existing nominal conversion or an exact primitive nominal coercion already bound in the outer context. It checks the proof before it adds the equality to the body’s context. The inner context is empty. The resulting cast uses ordinary Core coercions and emits no proof expression. The checked form requires the ordinary compilation stage and immediate type errors.
+
+A match on a GADT can bind a primitive coercion for its branch. The enclosing match still evaluates its scrutinee. A boxed equality dictionary, a representational equality, and an abstract `:~:` operand cannot supply this premise. A new induction theorem at a neutral index still needs a checked derivation.
 
 A logical term can be used programmatically at the same type. This subsumption rule has a direction. An FC coercion is symmetric, so binder congruence must require the same termination mode at both ends at every role. Distinguish the termination mode of a binder from its relevance at runtime and its visibility in source. Resurrecting a context for an erased argument makes its variables relevant and preserves their termination modes. [Typing and resurrection](https://github.com/yiyunliu/LogicProgram/blob/ad37a65ffac3822040ea8a6094b86f16e62bf2c7/coq/lp.ott#L687) · [Subsumption](https://github.com/yiyunliu/LogicProgram/blob/ad37a65ffac3822040ea8a6094b86f16e62bf2c7/coq/subsumption.v#L47)
 

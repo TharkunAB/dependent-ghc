@@ -28,7 +28,7 @@ import {-# SOURCE #-} GHC.Tc.Gen.Expr( tcCheckMonoExpr, tcCheckPolyExpr, tcPolyE
 import GHC.Hs
 
 import GHC.Rename.Env ( addUsedGRE, DeprecationWarnings(AllDeprecationWarnings, NoDeprecationWarnings) )
-import GHC.Rename.Utils ( mkExpandedLExpr )
+import GHC.Rename.Utils ( mkExpandedExprTc, mkExpandedLExpr )
 import GHC.Tc.Gen.Head
 import GHC.Tc.Gen.Match ( tcCloseRuntimeScope )
 import {-# SOURCE #-} GHC.Tc.Gen.ClosedEval
@@ -76,14 +76,14 @@ import qualified GHC.Core as Core
 import GHC.Core.Dependent ( hasNativeDependentExpr, hasScopedDictionaryType
                           , supportsQuickLookType )
 import GHC.Core.FamInstEnv ( reduceTyFamApp_maybe )
-import GHC.Core.Make ( mkCharExpr, mkCoreTup, mkIfThenElse, mkIntegerExpr, mkNaturalExpr )
+import GHC.Core.Make ( mkCharExpr, mkCoreTup, mkIfThenElse, mkIntegerExpr, mkNaturalExpr, mkWildCase )
 import GHC.Core.Multiplicity ( mkMultMul )
 import GHC.Core.Reduction ( Reduction(..), mkReduction )
 import GHC.Core.Termination ( isFiniteLogicalArgument )
 import GHC.Core.Utils ( applyTypeToArgs, exprType, isVacuousRetainedBinder )
 import GHC.Core.FVs ( exprFreeVars, exprFreeVarsList )
 import GHC.Core.InstEnv ( ClsInst(is_tys), classNameInstances, lookupUniqueInstEnv, instanceDFunId )
-import GHC.Core.Predicate ( classMethodInstTy, getClassPredTys_maybe, getEqPredTys_maybe, isCoVarType )
+import GHC.Core.Predicate ( classMethodInstTy, getClassPredTys_maybe, getEqPredTys_maybe, isCoVarType, mkNomEqPred )
 import GHC.Core.TyCon
 import GHC.Core.TyCo.Rep
 import GHC.Core.TyCo.FVs
@@ -99,7 +99,7 @@ import GHC.Builtin.WiredIn.Types ( boolTy, charTy, doubleDataCon, doubleTy, eqCl
 import GHC.Builtin.PrimOps( tagToEnumKey )
 import GHC.Builtin.KnownKeys
 import GHC.Builtin.KnownOccs ( composeIdOcc, fromIntegerClassOpOcc, negateClassOpOcc )
-import GHC.Builtin.Modules ( gHC_INTERNAL_BASE )
+import GHC.Builtin.Modules ( gHC_INTERNAL_BASE, gHC_INTERNAL_DATA_TYPE_EQUALITY )
 
 import GHC.Driver.DynFlags ( GeneralFlag(Opt_DeferTypeErrors, Opt_DeferTypedHoles, Opt_DeferOutOfScopeVariables), DynFlags(reductionDepth), HasDynFlags(getDynFlags) )
 import GHC.Types.TyThing ( TyThing(AnId, AConLike, ATyCon) )
@@ -128,7 +128,7 @@ import GHC.Types.Literal.Floating ( LitFloatingType(..), doubleToLitFloating, fl
 import GHC.Types.Var.Env  ( emptyTidyEnv, mkInScopeSet )
 
 import GHC.Data.Maybe
-import GHC.Data.Bag ( bagToList, unitBag )
+import GHC.Data.Bag ( bagToList, unitBag, unionBags )
 import GHC.Data.FastString
 import Language.Haskell.Syntax.Text ( unpackHText )
 
@@ -142,7 +142,7 @@ import Control.Applicative ( (<|>) )
 import Control.Monad
 import Data.Data ( Data, cast, gmapQ )
 import Data.Function
-import Data.List ( find, sortOn )
+import Data.List ( find, sortBy, sortOn )
 import qualified Data.List.NonEmpty as NE
 import Data.Functor.Identity (Identity(..))
 import qualified Data.Map.Strict as Map
@@ -549,11 +549,13 @@ tcApp :: HsExpr GhcRn        -- ^ The whole application (For error messages)
 -- See Note [tcApp: typechecking applications]
 -- See Note [splitHsApps] in GHC.Tc.Head
 tcApp rn_expr rn_fun rn_args exp_res_ty
-  = do { pack <- case rn_fun of
-                   HsVar _ (L _ (WithUserRdr _ name)) -> isExistsPackName name
-                   _ -> return False
+  = do { (pack, reflect) <- case rn_fun of
+           HsVar _ (L _ (WithUserRdr _ name)) -> (,) <$> isExistsPackName name <*> isReflectEqName name
+           _ -> return (False, False)
        ; if pack
          then tcExistsPack rn_expr rn_args exp_res_ty
+         else if reflect
+         then tcReflectEq rn_expr rn_args exp_res_ty
          else do
            { mb_dot <- if isStandardGetFieldHead rn_fun
                        then tcRewriteDependentDotApp rn_args
@@ -561,6 +563,107 @@ tcApp rn_expr rn_fun rn_args exp_res_ty
            ; case mb_dot of
                Just (sel_fun, sel_args) -> tcOrdinaryApp rn_expr sel_fun sel_args exp_res_ty
                Nothing                  -> tcOrdinaryApp rn_expr rn_fun rn_args exp_res_ty } }
+
+-- | Check a source reflection before introducing the equality for its body.
+-- See Note [Reflection of convertible endpoints].
+tcReflectEq :: HsExpr GhcRn -> [HsExprArg 'TcpRn] -> ExpRhoType -> TcM (HsExpr GhcTc)
+tcReflectEq original args result_ty = do
+  enabled <- xoptM LangExt.DependentTypes
+  unless enabled $ reject ReflectEqExtension
+  level <- getThLevel
+  case level of
+    Comp -> return ()
+    _ -> reject ReflectEqStaging
+  deferred <- anyDeferHoleFlags
+  when deferred $ reject ReflectEqDeferredErrors
+  (witness, body) <- case filter (not . paren) args of
+    [EValArg { ea_arg = w }, EValArg { ea_arg = b }] -> return (w, b)
+    _ -> reject ReflectEqSaturation
+  outer <- getLclEnv
+  (lhs, rhs, co) <- setLclEnv outer $ setSrcSpanA (getLoc witness) $
+    check_witness witness
+  given <- newEvVar (mkNomEqPred lhs rhs)
+  (ev_binds, checked) <- checkConstraints (SigTypeSkol GenSigCtxt) [] [given] $
+    setSrcSpanA (getLoc body) $ tcPolyExpr (unLoc body) result_ty
+  let binding = mkGivenEvBind given (evCoercion co)
+  binds <- case ev_binds of
+    TcEvBinds scope -> do
+      addTcEvBind scope binding
+      addNeededEvIds scope (unitVarSet given)
+      return ev_binds
+    EvBinds scope -> return (EvBinds (unitBag binding `unionBags` scope))
+  return (mkExpandedExprTc original (mkHsWrap (mkWpLet binds) checked))
+  where
+    reject :: ReflectEqProblem -> TcM a
+    reject = failWithTc . TcRnReflectEq
+
+    paren (EWrap EPar{}) = True
+    paren _ = False
+
+    check_witness witness
+      | L _ (ExprWithTySig _ literal sig) <- stripParensLHsExpr witness
+      , L _ (HsVar _ (L _ (WithUserRdr _ name))) <- stripParensLHsExpr literal
+      , nameModule_maybe name == Just gHC_INTERNAL_DATA_TYPE_EQUALITY
+      , nameOccName name == mkDataOcc "Refl"
+      , isCompleteHsSig sig = do
+          thing <- tcLookupGlobal name
+          con <- case thing of
+            AConLike (RealDataCon c) -> return c
+            _ -> reject ReflectEqWitness
+          proof_ty <- tcHsSigWcType True (ExprSigCtxt NoRRC) sig >>= liftZonkM . zonkTcType
+          case tcSplitTyConApp_maybe proof_ty of
+            Just (tc, [_, lhs, rhs]) | tc == dataConTyCon con -> check_endpoints witness lhs rhs
+            _ -> reject ReflectEqWitness
+      | otherwise = reject ReflectEqWitness
+
+    check_endpoints witness lhs rhs = do
+      let problem = ReflectEqEndpoints lhs rhs
+      unless (typeKind lhs `tcEqType` typeKind rhs && all rigid [lhs, rhs]) $
+        reject problem
+      loc <- getCtLocM (lexprCtOrigin witness) (Just TypeLevel)
+      Reduction left lhs' <- tcRewriteFamilyAxioms loc lhs
+      Reduction right rhs' <- tcRewriteFamilyAxioms loc rhs
+      let co = left `mkTransCo` mkSymCo right
+      proof <- if lhs' `tcEqType` rhs' && rigid (mkCoercionTy co)
+        then return co
+        else do
+          givens <- filter isCoVar <$> getLexicalGivens
+          zonked <- traverse (liftZonkM . zonkId) givens
+          case mapMaybe (match_given lhs rhs) zonked of
+            outer_co : _ -> return outer_co
+            [] -> reject problem
+      return (lhs, rhs, proof)
+
+    match_given lhs rhs cv
+      | Just (Nominal, a, b) <- getEqPredTys_maybe (varType cv)
+      , all rigid [a, b]
+      = if lhs `tcEqType` a && rhs `tcEqType` b
+        then Just (mkCoVarCo cv)
+        else if lhs `tcEqType` b && rhs `tcEqType` a
+        then Just (mkSymCo (mkCoVarCo cv))
+        else Nothing
+      | otherwise = Nothing
+
+    rigid ty = not (hasCoercionHole ty || anyFreeVarsOfType non_rigid ty)
+    non_rigid v = not (isTyVar v) || isTcTyVar v && isMetaTyVar v
+
+{- Note [Reflection of convertible endpoints]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A literal Refl at a checked equality type gives a proof in the outer
+context. Check this premise before introducing its equality. The source
+entry has an empty congruence context. A future caller under congruence
+must keep the outer context separate from its added binders.
+
+First try the family-only rewriter. It uses no ambient Given or plugin
+equality. Alternatively, use an exact, primitive nominal CoVar that is
+already in the saved outer context. For example, an enclosing GADT match
+can bind such a coercion. That match remains responsible for evaluating
+its scrutinee. A boxed dictionary does not supply a CoVar by this rule.
+
+Do not evaluate a term to find Refl. The resulting evidence uses ordinary
+FC coercions and the body sees one new Given. The checked call emits no
+witness expression.
+-}
 
 recordPkgWanted :: AppUnpackState -> WantedConstraints -> TcM ()
 recordPkgWanted cur_st w
@@ -5914,29 +6017,60 @@ checkLogicalSourceArgument dom arg = setSrcSpanA (getLoc arg) $ do
   deferred <- anyDeferHoleFlags
   when deferred $ failWithTc (TcRnLogicalArrowRestriction LogicalArrowDeferredErrors)
   lcl <- getLclEnvTypeEnv <$> getLclEnv
-  let witness expected args (L _ e) = case e of
-        HsPar _ inner -> witness expected args inner
-        HsApp _ fun operand -> witness expected (operand : args) fun
+  let lexical locals name =
+        lookupNameEnv locals name <|> case lookupNameEnv lcl name of
+          Just ATcId { tct_id = v } -> Just v
+          _ -> Nothing
+
+      witness locals expected args (L _ e) = case e of
+        HsPar _ inner -> witness locals expected args inner
+        HsApp _ fun operand -> witness locals expected (operand : args) fun
         HsIf _ condition yes no | null args ->
-          mkIfThenElse <$> witness boolTy [] condition
-                       <*> witness expected [] yes <*> witness expected [] no
+          mkIfThenElse <$> witness locals boolTy [] condition
+                       <*> witness locals expected [] yes <*> witness locals expected [] no
+        HsCase _ scrut (MG { mg_alts = L _ alts })
+          | null args
+          , HsVar _ (L _ (WithUserRdr _ name)) <- unLoc (stripParensLHsExpr scrut)
+          , Just v <- lexical locals name
+          , Just (tc, []) <- tcSplitTyConApp_maybe (idType v)
+          -> do branches <- traverse (branch locals tc expected) alts
+                return (mkWildCase (Core.Var v) (Scaled ManyTy (idType v)) expected
+                                   (sortBy Core.cmpAlt branches))
         HsVar _ (L _ (WithUserRdr _ name))
           | isDataConName name -> do
               AConLike (RealDataCon con) <- MaybeT (Just <$> tcLookupGlobal name)
               let fields = dataConOrigArgTys con
               guard (null (dataConUnivTyVars con) && equalLength fields args
                      && dataConOrigResTy con `tcEqType` expected)
-              operands <- zipWithM (\field -> witness (scaledThing field) []) fields args
+              operands <- zipWithM (\field -> witness locals (scaledThing field) []) fields args
               return (Core.mkApps (Core.Var (dataConWorkId con)) operands)
           | null args
-          , Just (ATcId { tct_id = v }) <- lookupNameEnv lcl name
+          , Just v <- lexical locals name
           , idType v `tcEqType` expected -> return (Core.Var v)
         _ -> mzero
+
+      branch locals tc expected (L _ Match
+        { m_pats = L _ [L _ ConPat { pat_con = L _ name, pat_args = PrefixCon _ pats }]
+        , m_grhss = GRHSs _ (L _ (GRHS _ [] rhs) NE.:| []) (L _ EmptyLocalBinds{})
+        }) = do
+          RealDataCon con <- liftMaybeT (tcLookupConLike name)
+          let fields = dataConOrigArgTys con
+          guard (dataConTyCon con == tc && null (dataConUnivTyVars con) && equalLength pats fields)
+          binders <- zipWithM fieldBinder pats fields
+          rhs' <- witness (extendNameEnvList locals [(idName v, v) | v <- binders]) expected [] rhs
+          return (Core.Alt (Core.DataAlt con) binders rhs')
+      branch _ _ _ _ = mzero
+
+      fieldBinder (L _ (ParPat _ pat)) field = fieldBinder pat field
+      fieldBinder (L _ (VarPat _ (L _ name))) (Scaled mult ty) = pure (mkLocalId name mult ty)
+      fieldBinder (L _ WildPat{}) (Scaled mult ty) =
+        liftMaybeT (newSysLocalId (fsLit "logical_field") mult ty)
+      fieldBinder _ _ = mzero
       reason
         | dom `tcEqType` boolTy = LogicalArrowOperand
         | isJust (logicalEnumerationTyCon_maybe dom) = LogicalArrowEnumOperand
         | otherwise = LogicalArrowStructuralOperand
-  core <- runMaybeT (witness dom [] arg)
+  core <- runMaybeT (witness emptyNameEnv dom [] arg)
   let valid = maybe False (isFiniteLogicalArgument ((== LogicalMode) . varTermMode)) core
   unless valid $
     failWithTc (TcRnLogicalArrowRestriction reason)
@@ -5954,6 +6088,12 @@ Checking it supplies no evidence about the result or the function body.
 For an ordinary if-expression, construct the same Boolean case as the
 desugarer. Check the guard and both branches. A rebindable conditional
 renames to an application of the selected function. It uses the call rule.
+
+For a case on a lexical variable, build one alternative per explicit
+constructor pattern. The field Ids have the constructor's field types.
+Resolve a branch occurrence to its renamed field binder. The Core check
+establishes coverage and validates each branch. It grants the fields a
+logical premise only after checking the whole scrutinee.
 
 Use the mode of the exposed arrow for each explicit value application.
 This includes aliases and the results of earlier applications. Existing
@@ -8659,17 +8799,16 @@ tcVTAWithMode fun conc_tvs fun_ty source hs_ty
 tcLogicalErasedTypeApp :: Maybe (HsExpr GhcTc) -> Maybe HsAppTypeSource
                        -> LHsWcType GhcRn -> TcType -> TcM TcType
 tcLogicalErasedTypeApp fun source arg domain
-  | Just (HsVar _ (L _ owner)) <- fun
+  | Just HsVar{} <- fun
   , Just expected <- logicalEnumerationTyCon_maybe domain
   , HsWC { hswc_ext = [], hswc_body = written } <- arg
   , HsTyVar _ _ name <- unLoc (ignoreParens written)
-  = do { env <- getGblEnv
-       ; deferred <- anyDeferHoleFlags
+  = do { deferred <- anyDeferHoleFlags
        ; th_lvl <- getThLevel
-       ; let allowed = case th_lvl of
-               TypedBrack {} -> False
-               _ -> not deferred && nameIsLocalOrFrom (tcg_semantic_mod env) (idName owner)
-       ; unless allowed $ failWithTc TcRnErasedLogicalModifierUnavailable
+       ; let in_quote = case th_lvl of
+               TypedBrack {} -> True
+               _ -> False
+       ; when (deferred || in_quote) $ failWithTc TcRnErasedLogicalModifierUnavailable
        ; checked <- tcHsTypeAppWithSource source False arg domain
        ; let written_name = unLocWithUserRdr name
        ; finite <- case checked of
@@ -8698,10 +8837,14 @@ the source, from the exact enumeration. For a variable, use the renamed
 occurrence to look up the skolem. The local environment can index a fresh
 skolem with its old source name. Check mode and identity on that binding.
 
-This pass checks applications to direct local callees. Reject imports until
-the full source check has passed through separate compilation. Also reject
-generated applications and deferred errors. Other instantiation paths still
-reject logical binders.
+This pass checks applications to directly named functions. For an imported
+function, tcInferId obtains the signature from its interface. The flag
+establishes the mode of the specified binder, and its kind identifies the
+enumeration. The same operand checks apply to imported and local functions.
+They require no information about the function body.
+
+Reject generated applications and deferred errors. Other instantiation
+paths still reject logical binders.
 -}
 
 -- See Note [Visible type application and abstraction]

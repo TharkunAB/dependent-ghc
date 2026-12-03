@@ -2336,6 +2336,16 @@ instance Diagnostic TcRnMessage where
       LogicalArrowDeferredErrors ->
         text "Logical arrows require immediate type errors, unbound variable errors, and typed hole errors."
 
+    TcRnReflectEq problem -> mkSimpleDecorated $ case problem of
+      ReflectEqExtension -> text "reflectEq requires DependentTypes."
+      ReflectEqStaging -> text "reflectEq requires the ordinary compilation stage."
+      ReflectEqSaturation -> text "Use reflectEq with exactly two arguments and no visible type applications."
+      ReflectEqDeferredErrors -> text "reflectEq requires immediate type errors, unbound variable errors, and typed hole errors."
+      ReflectEqWitness -> text "The first argument of reflectEq must be Refl with a complete equality type signature."
+      ReflectEqEndpoints lhs rhs ->
+        hang (text "reflectEq requires convertible endpoints or a matching primitive nominal equality in scope.") 2 $
+          vcat [ppr lhs, ppr rhs]
+
   diagnosticReason :: TcRnMessage -> DiagnosticReason
   diagnosticReason = \case
     TcRnUnknownMessage m
@@ -3073,6 +3083,8 @@ instance Diagnostic TcRnMessage where
     TcRnUnexpectedErasedBinderModifier{}
       -> ErrorWithoutFlag
     TcRnLogicalArrowRestriction{}
+      -> ErrorWithoutFlag
+    TcRnReflectEq{}
       -> ErrorWithoutFlag
 
   diagnosticHints = \case
@@ -3907,6 +3919,8 @@ instance Diagnostic TcRnMessage where
     TcRnUnexpectedErasedBinderModifier{}
       -> noHints
     TcRnLogicalArrowRestriction{}
+      -> noHints
+    TcRnReflectEq{}
       -> noHints
 
   diagnosticCode = constructorCode @GHC

@@ -764,6 +764,7 @@ type family GhcDiagnosticCode c = n | n -> c where
   GhcDiagnosticCode "TcRnUnexpectedErasedBinderModifier"            = 43988
   GhcDiagnosticCode "TcRnTerminationModifierRequiresDependentTypes" = 57429
   GhcDiagnosticCode "TcRnLogicalArrowRestriction"                   = 89317
+  GhcDiagnosticCode "TcRnReflectEq"                                = 93017
 
   -- TcRnIllegalInvisibleTypePattern
   GhcDiagnosticCode "InvisPatWithoutFlag"                           = 78249

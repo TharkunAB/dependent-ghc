@@ -1232,13 +1232,14 @@ tcCheckRetainedType allow_function witness_skol = go
                 mark_id  = if inferred then markInferredRetainedBinder else id
                 (bndr_mods, raw_kind) = splitForEachBndrModifiers bndr
                 tc_bndr_modifiers = case bndr_mods of
-                  [] -> pure (ManyTy, ProgrammaticMode)
+                  [] -> pure (ManyTy, noLocA ProgrammaticMode)
                   _  -> do { (mb_mult, mb_term) <- tc_foreach_modifiers mode bndr_mods
                            ; mult <- maybe (pure ManyTy) (liftZonkM . zonkTcType) mb_mult
-                           ; return (mult, fromMaybe ProgrammaticMode mb_term) }
+                           ; return (mult, fromMaybe (noLocA ProgrammaticMode) mb_term) }
                 tc_bndr_mult = do
-                  (mult, term) <- tc_bndr_modifiers
-                  when (term == LogicalMode) $ failWithTc TcRnLogicalModifierUnavailable
+                  (mult, L loc term) <- tc_bndr_modifiers
+                  when (term == LogicalMode) $ setSrcSpanA loc $
+                    failWithTc TcRnLogicalModifierUnavailable
                   return mult
                 check_not_fun domain_ty =
                   when (not allow_function && isFunTy domain_ty) $
@@ -1259,10 +1260,10 @@ tcCheckRetainedType allow_function witness_skol = go
                      ; return (mkInfForAllTy unmatchableDataConTy tv fun_ty) }
             in case (tvb_var bndr, raw_kind) of
               (HsBndrVar _ (L _ name), HsBndrKind _ domain) ->
-                do { (bndr_mult, term) <- tc_bndr_modifiers
+                do { (bndr_mult, L term_loc term) <- tc_bndr_modifiers
                    ; domain_ty <- tcRetainedBinderDomain valid_domain mode domain
                    -- See Note [Visible logical retained arguments].
-                   ; when (term == LogicalMode) $ do
+                   ; when (term == LogicalMode) $ setSrcSpanA term_loc $ do
                        unless (visible && bndr_mult `tcEqType` ManyTy &&
                                isStructuralLogicalDomain domain_ty) $
                          failWithTc TcRnLogicalModifierUnavailable
@@ -1281,7 +1282,7 @@ tcCheckRetainedType allow_function witness_skol = go
                                   mode' = mode { mode_indices = extendNameEnv (mode_indices mode) name index }
                             ; body_ty <- tcExtendTermScopeBinders [index] (check_bndrs mode' rest)
                             ; when (term == LogicalMode && not (index `elemVarSet` tyCoVarsOfType body_ty)) $
-                                failWithTc TcRnLogicalModifierUnavailable
+                                setSrcSpanA term_loc $ failWithTc TcRnLogicalModifierUnavailable
                             ; return (mkDepFunTyWithVis vis index body_ty) } }
               (HsBndrWildCard _, HsBndrKind _ domain)
                 | visible ->
@@ -3761,12 +3762,12 @@ tc_arrow_modifiers context mode ann@(HsModifiedFunArr _ mods arr) = do
 
 -- | Check the annotations on a retained binder.
 tc_foreach_modifiers :: TcTyMode -> [LHsModifier GhcRn]
-                     -> TcM (Maybe Mult, Maybe TerminationMode)
+                     -> TcM (Maybe Mult, Maybe (LocatedA TerminationMode))
 tc_foreach_modifiers mode mods = do
   modifiers <- xoptM LangExt.Modifiers
   if not modifiers then (, Nothing) <$> tc_modifiers_mult mode mods else do
     (mult, _, term_mode) <- tc_pi_modifiers RetainedBinder mode mods
-    pure (mult, unLoc <$> term_mode)
+    pure (mult, term_mode)
 
 {- Note [Visible logical retained arguments]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

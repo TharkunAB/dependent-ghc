@@ -629,11 +629,22 @@ test('LogicalEnumerationArguments',
                    'LogicalEnumerationProvider.hs'])],
      run_command, ['bash LogicalEnumerationArguments.sh "{compiler}" "{libdir}"'])
 
+test('SystemDELogicalStructuralCase',
+     [only_ways(['normal']),
+      extra_files(['SystemDELogicalStructuralCase.sh', 'SystemDELogicalStructuralCase.hs'])],
+     run_command, ['bash SystemDELogicalStructuralCase.sh "{compiler}" "{libdir}"'])
+
 test('SystemDEErasedLogical',
      [only_ways(['normal']),
       extra_files(['SystemDEErasedLogical.sh', 'SystemDEErasedLogical.hs',
-                   'SystemDEErasedLogicalProvider.hs'])],
+                   'SystemDEErasedLogicalProvider.hs', 'SystemDEErasedLogicalClient.hs'])],
      run_command, ['bash SystemDEErasedLogical.sh "{compiler}" "{libdir}"'])
+
+test('SystemDECheckedReflectEq',
+     [only_ways(['normal']),
+      extra_files(['SystemDECheckedReflectEq.sh', 'SystemDECheckedReflectEq.hs',
+                   'SystemDECheckedReflectProvider.hs'])],
+     run_command, ['bash SystemDECheckedReflectEq.sh "{compiler}" "{libdir}"'])
 
 test('SystemDELogicalTidyResult',
      [only_ways(['normal']), extra_files(['SystemDELogicalTidyResultProvider.hs'])],
