@@ -76,6 +76,8 @@ test ! -e "$work/collision"
 refuse 'checked native transport does not support -fno-code with -fwrite-interface' \
     "$flag" -fno-code -fwrite-interface
 refuse 'unsupported checked native transport compilation mode' "$flag" -fwrite-ide-info
+refuse 'unsupported checked native transport compilation mode' "$flag" -fbyte-code-and-object-code
+refuse 'unsupported checked native transport compilation mode' "$flag" -fwrite-byte-code
 printf 'PASS unsupported modes and artifact collisions are refused\n'
 
 sha256sum "$iface" "$obj" > before-check-only.sha
@@ -136,6 +138,7 @@ printf 'PASS mixed check-only graph writes no interface or object and then build
 for opt in 0 2; do
     "${ghc[@]}" --make -i"$work/src" -outputdir "$work/make-$opt" \
         "-O$opt" -dcore-lint -dstg-lint "$work/src/Client.hs" -o "$work/client-$opt"
+    test ! -e "$work/make-$opt/Sample/WholeTransport.gbc"
     nm -u "$work/make-$opt/Main.o" > symbols.txt
     grep -Eq 'SampleziWholeTransport_transport_(info|closure)$' symbols.txt
     result=$("$work/client-$opt")
