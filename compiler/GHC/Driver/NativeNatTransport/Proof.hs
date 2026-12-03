@@ -2,19 +2,23 @@
 {-# LANGUAGE TypeFamilies #-}
 
 -- | Check the two-equation retained proof accepted by the standalone producer.
-module GHC.Driver.NativeNatTransport.Proof (checkRetainedProof, checkReflectedProof) where
+module GHC.Driver.NativeNatTransport.Proof
+  ( InductionShape(..), inductionShape, checkRetainedProof, checkReflectedProof ) where
 
 import GHC.Prelude
 
 import Control.Monad (unless)
+import Data.List (unsnoc)
 import qualified Data.List.NonEmpty as NE
 import GHC.Builtin.Modules (gHC_INTERNAL_DATA_TYPE_EQUALITY)
-import GHC.Core.DataCon (DataCon, dataConName, dataConOrigArgTys)
+import GHC.Builtin.WiredIn.Types (nilDataCon)
+import GHC.Core.DataCon (DataCon, dataConFullSig, dataConInstOrigArgTys, dataConName,
+                         dataConRepArgBinders, promoteDataCon)
 import GHC.Core.TyCo.Compare (eqType)
-import GHC.Core.TyCo.Rep (Type (..))
+import GHC.Core.TyCo.Rep (Type (..), scaledThing)
 import GHC.Core.TyCo.Subst (substTyWith)
-import GHC.Core.TyCon (isAlgTyCon, tyConDataCons, tyConName)
-import GHC.Core.Type (coreFullView, splitFunTy_maybe)
+import GHC.Core.TyCon (tyConArity, tyConDataCons, tyConName)
+import GHC.Core.Type (coreFullView, isNativeClosedIndexType, splitFunTy_maybe)
 import GHC.Hs
 import GHC.Tc.Types (TcGblEnv(tcg_mod, tcg_rn_decls, tcg_type_env))
 import GHC.Types.Id (Id, idType)
@@ -26,6 +30,34 @@ import GHC.Types.TyThing (TyThing(AnId))
 import GHC.Types.TypeEnv (lookupTypeEnv)
 import GHC.Types.Var (DepFunTyFlag (..), TyVar, TerminationMode (..), VarBndr (..),
                       isTyVar, varTermMode, varType)
+
+-- | Constructor parameters, nullary base, step, and the fields before its tail.
+data InductionShape = InductionShape [Type] DataCon DataCon [Type]
+
+-- | Decode a closed two-constructor index. The step ends in one recursive field.
+inductionShape :: Type -> Maybe InductionShape
+inductionShape domain
+  | TyConApp parent args <- coreFullView domain
+  , isNativeClosedIndexType domain
+  , [first, second] <- tyConDataCons parent
+  , Just constructors <- traverse (fields args) [first, second]
+  , [(base, [])] <- filter (null . snd) constructors
+  , [(step, Just (prefix, tail_ty))] <- [(con, unsnoc fs) | (con, fs) <- constructors, con /= base]
+  , tail_ty `eqType` domain
+  , all (not . (`eqType` domain)) prefix
+  , null args || not (null prefix)
+  = Just (InductionShape args base step prefix)
+  | otherwise = Nothing
+  where
+    fields args con
+      | (univs, [], [], [], _, result) <- dataConFullSig con
+      , length univs == length args
+      , substTyWith univs args result `eqType` domain
+      , null (dataConRepArgBinders con)
+      , let fs = map scaledThing (dataConInstOrigArgTys con args)
+      , tyConArity (promoteDataCon con) == length args + length fs
+      = Just (con, fs)
+      | otherwise = Nothing
 
 -- | Compare the actual scope and ordered endpoints before examining the body.
 checkRetainedProof :: Id -> String -> TcGblEnv -> Either String ()
@@ -65,14 +97,8 @@ checkProofUse bidirectional transport selects tc = do
         endpoints l r = lhs `eqType` retain l && rhs `eqType` retain r
     require "proof equality must match the transport's ordered indices"
         (endpoints left right || (bidirectional && endpoints right left))
-    (zero, successor) <- case coreFullView (varType index) of
-        TyConApp nat [] | isAlgTyCon nat -> case tyConDataCons nat of
-            cs@[_, _]
-                | [z] <- filter (null . dataConOrigArgTys) cs
-                , [s] <- filter ((== 1) . length . dataConOrigArgTys) cs -> Right (z, s)
-            _ -> Left "expected the declared unary Nat constructors"
-        _ -> Left "expected a closed unary Nat kind"
-    checkEquations zero successor refl owner matches
+    shape <- maybe (Left "expected a closed Nat or list spine kind") Right (inductionShape (varType index))
+    checkEquations shape refl owner matches
 
 -- The native checker validates the actual fiber and roles independently.
 -- Find the differing index position so either supported argument order works.
@@ -92,17 +118,20 @@ transportIndices ty = case coreFullView ty of
   where
     bad = Left "expected one distinct erased logical index in the declared transport"
 
-checkEquations :: DataCon -> DataCon -> DataCon -> Name -> MatchGroup GhcRn (LHsExpr GhcRn) -> Either String ()
-checkEquations zero succCon refl owner (MG{mg_alts = L _ alternatives}) = do
+checkEquations :: InductionShape -> DataCon -> Name -> MatchGroup GhcRn (LHsExpr GhcRn) -> Either String ()
+checkEquations (InductionShape _ zero succCon prefix) refl owner (MG{mg_alts = L _ alternatives}) = do
     clauses <- traverse simpleClause alternatives
     (base, predecessor, step) <- case clauses of
         [([z], base), ([s], step)]
             | Just (zName, []) <- conPattern z
             , zName == dataConName zero
-            , Just (sName, [L _ (VarPat _ (L _ predecessor))]) <- conPattern s
-            , sName == dataConName succCon ->
+            , Just (sName, fields) <- conPattern s
+            , sName == dataConName succCon
+            , Just (heads, predecessor) <- traverse variablePattern fields >>= unsnoc
+            , length heads == length prefix ->
                 Right (base, predecessor, step)
-        _ -> Left "expected exhaustive Zero and Succ predecessor alternatives"
+        _ | null prefix -> Left "expected exhaustive Zero and Succ predecessor alternatives"
+          | otherwise -> Left "expected a base pattern and a constructor binding each field and its tail"
     require "base must return Refl" (varExpr base == Just (dataConName refl))
     case unLoc (stripParensLHsExpr step) of
         HsCase _ scrutinee (MG{mg_alts = L _ [alt]}) -> do
@@ -123,6 +152,9 @@ checkEquations zero succCon refl owner (MG{mg_alts = L _ alternatives}) = do
         Just (name, []) -> Just name
         _ -> Nothing
 
+    variablePattern (L _ (VarPat _ (L _ n))) = Just n
+    variablePattern _ = Nothing
+
 simpleClause :: LMatch GhcRn (LHsExpr GhcRn) -> Either String ([LPat GhcRn], LHsExpr GhcRn)
 simpleClause (L _ Match{m_pats = L _ pats, m_grhss = GRHSs _ grhss (L _ EmptyLocalBinds{})}) =
     case grhss of
@@ -133,6 +165,8 @@ simpleClause _ = Left "local bindings are outside the fragment"
 conPattern :: LPat GhcRn -> Maybe (Name, [LPat GhcRn])
 conPattern (L _ (ParPat _ pat)) = conPattern pat
 conPattern (L _ ConPat{pat_con = L _ (WithUserRdr _ con), pat_args = PrefixCon _ fields}) = Just (con, fields)
+conPattern (L _ ConPat{pat_con = L _ (WithUserRdr _ con), pat_args = InfixCon _ l r}) = Just (con, [l, r])
+conPattern (L _ (ListPat _ [])) = Just (dataConName nilDataCon, [])
 conPattern _ = Nothing
 
 varExpr :: LHsExpr GhcRn -> Maybe Name

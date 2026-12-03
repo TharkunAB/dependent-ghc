@@ -1,4 +1,4 @@
-{-# LANGUAGE DataKinds, GADTs, TypeFamilies, UndecidableInstances #-}
+{-# LANGUAGE DataKinds, GADTs, TypeFamilies, TypeOperators, UndecidableInstances #-}
 module NativeNatSchema where
 
 import Data.Kind (Type)
@@ -83,3 +83,21 @@ type family StuckCount (n :: Count) :: Count where
 type family StuckCopy (n :: Count) :: Count where
   StuckCopy 'Empty = StuckCount 'Empty
   StuckCopy ('More n) = 'More (StuckCopy n)
+
+type family AppendBits (xs :: [Bool]) (ys :: [Bool]) :: [Bool] where
+  AppendBits '[] ys = ys
+  AppendBits (bit ': xs) ys = bit ': AppendBits xs ys
+
+type family DiscardBit (xs :: [Bool]) :: [Bool] where
+  DiscardBit '[] = '[]
+  DiscardBit (bit ': xs) = DiscardBit xs
+
+type family WrongListTail (xs :: [Bool]) :: [Bool] where
+  WrongListTail '[] = '[]
+  WrongListTail (bit ': xs) = bit ': WrongListTail '[]
+
+data PairSpine = PairEnd | PairStep Bool Bool PairSpine
+
+type family SwapFields (xs :: PairSpine) :: PairSpine where
+  SwapFields 'PairEnd = 'PairEnd
+  SwapFields ('PairStep a b xs) = 'PairStep b a (SwapFields xs)

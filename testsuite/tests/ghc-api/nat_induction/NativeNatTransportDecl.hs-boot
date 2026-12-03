@@ -2,7 +2,8 @@
 module NativeNatTransportDecl
   (transport, transportCopy, transportElements, transportNumeral, alienZero,
    overlappingZero, programmatic, wrongStep, nonfinite, transportFiber, otherFiber,
-   transportUnmatchable, transportDouble, transportReset, wrongPredecessor, hiddenStep, differentBase) where
+   transportUnmatchable, transportDouble, transportReset, wrongPredecessor, hiddenStep, differentBase,
+   transportList, discardedHead, wrongListTail, swappedFields) where
 
 import Data.Kind (Type)
 import GHC.Matchability (U)
@@ -29,3 +30,7 @@ hiddenStep :: forall (n %L :: Count) a. Cells (DoubleCount n) a -> Cells (Hidden
 differentBase :: forall (n %L :: Count) a. Cells (DoubleCount n) a -> Cells (OffsetDouble n) a
 
 transportUnmatchable :: forall (n %L :: Count) (p :: Count %U -> Type). p (Append n 'Empty) -> p n
+transportList :: forall (xs %L :: [Bool]) (p :: [Bool] -> Type). p (AppendBits xs '[]) -> p xs
+discardedHead :: forall (xs %L :: [Bool]) (p :: [Bool] -> Type). p (DiscardBit xs) -> p xs
+wrongListTail :: forall (xs %L :: [Bool]) (p :: [Bool] -> Type). p (WrongListTail xs) -> p xs
+swappedFields :: forall (xs %L :: PairSpine) (p :: PairSpine -> Type). p (SwapFields xs) -> p xs
