@@ -89,7 +89,7 @@ import GHC.Core.TyCo.Rep
 import GHC.Core.TyCo.FVs
 import GHC.Core.TyCo.Ppr
 import qualified GHC.Core.TyCo.Subst as Subst
-import GHC.Core.Unify ( tcMatchTy, tcMatchTys, tcMatchTyX_BM, tcMatchRetainedTyX_BM, tcUnifyTys, BindFlag(..), BindTvFun )
+import GHC.Core.Unify ( tcMatchTy, tcMatchTys, tcMatchTyKis, tcMatchTyX_BM, tcMatchRetainedTyX_BM, tcUnifyTys, BindFlag(..), BindTvFun )
 import GHC.Core.Type
 import GHC.Core.UsageEnv ( UsageEnv, popUE, singleUsageUE, zeroUE )
 import GHC.Core.Coercion
@@ -6234,13 +6234,11 @@ checkLogicalSourceArgument ordinary_arrow dom arg = setSrcSpanA (getLoc arg) $ d
         HsIf _ condition yes no | null args ->
           mkIfThenElse <$> witness locals boolTy [] condition
                        <*> witness locals expected [] yes <*> witness locals expected [] no
-        HsCase _ scrut (MG { mg_alts = L _ alts })
-          | null args
-          , HsVar _ (L _ (WithUserRdr _ name)) <- unLoc (stripParensLHsExpr scrut)
-          , Just v <- lexical locals name
-          -> do branches <- traverse (branch locals (idType v) expected) alts
-                return (mkWildCase (Core.Var v) (Scaled ManyTy (idType v)) expected
-                                   (sortBy Core.cmpAlt branches))
+        HsCase _ scrut (MG { mg_alts = L _ alts }) | null args -> do
+          domain <- caseDomain locals [] scrut
+          value <- witness locals domain [] scrut
+          branches <- caseBranches locals domain expected alts
+          return (mkWildCase value (Scaled ManyTy domain) expected (sortBy Core.cmpAlt branches))
         HsVar _ (L _ (WithUserRdr _ name))
           | isDataConName name -> do
               AConLike (RealDataCon con) <- MaybeT (Just <$> tcLookupGlobal name)
@@ -6273,6 +6271,28 @@ checkLogicalSourceArgument ordinary_arrow dom arg = setSrcSpanA (getLoc arg) $ d
           | otherwise -> MaybeT (pure (idType <$> lexical locals name))
         _ -> mzero
 
+      caseDomain locals args expr = case unLoc (stripParensLHsExpr expr) of
+        HsApp _ fun arg | ordinary_arrow -> caseDomain locals (arg : args) fun
+        HsIf _ _ yes no | ordinary_arrow, null args ->
+          caseDomain locals [] yes <|> caseDomain locals [] no
+        HsVar _ (L _ ident@(WithUserRdr _ name))
+          | ordinary_arrow, isDataConName name -> do
+              RealDataCon con <- liftMaybeT (tcLookupConLike ident)
+              let (univs, exs, eqs, theta, fields, result) = dataConFullSig con
+              guard (null exs && null eqs && null theta && null (dataConRepArgBinders con)
+                     && equalLength fields args)
+              domain <- if null univs then return result else do
+                actuals <- traverse (caseDomain locals []) args
+                subst <- MaybeT (pure (tcMatchTyKis (map scaledThing fields) actuals))
+                return (Subst.substTy subst result)
+              guard (isNativeClosedIndexType domain)
+              return domain
+          | null args -> do
+              v <- MaybeT (pure (lexical locals name))
+              guard (isNativeClosedIndexType (idType v))
+              return (idType v)
+        _ -> mzero
+
       constructorFields domain con = do
         (tc, actuals) <- tcSplitTyConApp_maybe domain
         let (univs, exs, eqs, theta, fields, result) = dataConFullSig con
@@ -6283,10 +6303,17 @@ checkLogicalSourceArgument ordinary_arrow dom arg = setSrcSpanA (getLoc arg) $ d
         guard (result' `tcEqType` domain)
         return (actuals, if null univs then fields else dataConInstOrigArgTys con actuals)
 
-      branch locals domain expected (L _ Match
-        { m_pats = L _ [L _ ConPat { pat_con = L _ name, pat_args = details }]
+      caseBranches _ _ _ [] = pure []
+      caseBranches locals domain expected (alt : alts) =
+        (:) <$> branch locals domain expected (null alts) alt
+            <*> caseBranches locals domain expected alts
+
+      branch locals domain expected final (L _ Match
+        { m_pats = L _ [L _ pat]
         , m_grhss = GRHSs _ (L _ (GRHS _ [] rhs) NE.:| []) (L _ EmptyLocalBinds{})
-        }) = do
+        }) = case pat of
+        WildPat{} | ordinary_arrow, final -> Core.Alt Core.DEFAULT [] <$> witness locals expected [] rhs
+        ConPat { pat_con = L _ name, pat_args = details } -> do
           RealDataCon con <- liftMaybeT (tcLookupConLike name)
           (_, fields) <- MaybeT (pure (constructorFields domain con))
           pats <- case details of
@@ -6297,7 +6324,8 @@ checkLogicalSourceArgument ordinary_arrow dom arg = setSrcSpanA (getLoc arg) $ d
           binders <- zipWithM fieldBinder pats fields
           rhs' <- witness (extendNameEnvList locals [(idName v, v) | v <- binders]) expected [] rhs
           return (Core.Alt (Core.DataAlt con) binders rhs')
-      branch _ _ _ _ = mzero
+        _ -> mzero
+      branch _ _ _ _ _ = mzero
 
       fieldBinder (L _ (ParPat _ pat)) field = fieldBinder pat field
       fieldBinder (L _ (VarPat _ (L _ name))) (Scaled mult ty) = pure (mkLocalId name mult ty)
@@ -6349,11 +6377,20 @@ For a direct application of a one-variable lambda, read the argument
 domain by the same rule. Check the operand in the outer scope and the
 body under its renamed binder. Retain the source lambda for desugaring.
 
-For a case on a lexical variable, build one alternative per explicit
-constructor pattern. The field Ids have the constructor's field types.
-Resolve a branch occurrence to its renamed field binder. The Core check
-establishes coverage and validates each branch. It grants the fields a
-logical premise only after checking the whole scrutinee.
+For a case, read the scrutinee type from a lexical variable. For ordinary
+logical arrows also read it from a saturated constructor application or
+an ordinary conditional. Match the known field types to the constructor
+signature to find its type arguments. This creates no metavariables.
+Then check the whole scrutinee at that closed type, including every field
+and both arms of a conditional. The original expression still determines
+the scrutinee type and demand during ordinary type checking and desugaring.
+
+Build an alternative for each explicit constructor. For ordinary logical
+arrows allow an unguarded final wildcard, which becomes Core DEFAULT.
+Resolve each field occurrence to its lexical branch binder. The Core
+check requires coverage, distinct alternatives, and finite branch
+results. It grants the fields a logical premise only after checking the
+whole scrutinee.
 
 Use the mode of the exposed arrow for each explicit value application.
 This includes aliases and the results of earlier applications. Existing

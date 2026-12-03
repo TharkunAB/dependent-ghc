@@ -38,6 +38,26 @@ for opt in O0 O2; do
                 fi
             done
         done
+
+        mkdir provider-internal client
+        "$ghc" "${flags[@]}" -c SystemDELogicalStructuralCase.hs -outputdir provider-internal
+        cp "$root/SystemDELogicalComputedCase.hs" client/Main.hs
+        (
+            cd client
+            "$ghc" "${flags[@]}" -i -i../provider-internal -c Main.hs
+            "$ghc" "${flags[@]}" Main.o ../provider-internal/SystemDELogicalStructuralCase.o -o computed
+            ./computed
+            for variant in PROGRAMMATIC BOTTOM MISSING DUPLICATE EARLY_DEFAULT FALLBACK GUARD; do
+                status=0
+                "$ghc" "${flags[@]}" -i -i../provider-internal -c -fno-code -D"CASE_$variant" Main.hs \
+                    >"$variant.log" 2>&1 || status=$?
+                if [[ $status != 1 ]] || ! grep -Fq '[GHC-89317]' "$variant.log"; then
+                    cat "$variant.log" >&2
+                    printf 'Expected GHC-89317 for CASE_%s with exit 1, got exit %s\n' "$variant" "$status" >&2
+                    exit 1
+                fi
+            done
+        )
         if [[ $opt == O2 ]]; then
             grep -Fm1 '[GHC-89317]' MISSING.log
         fi

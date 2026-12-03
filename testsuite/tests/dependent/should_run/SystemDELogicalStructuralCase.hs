@@ -1,5 +1,5 @@
 {-# LANGUAGE CPP, DependentTypes #-}
-module SystemDELogicalStructuralCase (main, Nat(..), isZero) where
+module SystemDELogicalStructuralCase (main, Nat(..), isZero, accept) where
 
 import GHC.TerminationMode (L)
 
@@ -71,3 +71,7 @@ main = do
               ignore (case undefined of Zero -> Zero; Succ k -> k))
   print (shared Zero, differentDomain Zero, scoped (Succ Zero))
   print (applyCase Zero, applyCase (Succ Zero))
+
+{-# NOINLINE accept #-}
+accept :: Bool %L -> Bool
+accept b = b

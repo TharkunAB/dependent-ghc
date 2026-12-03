@@ -84,11 +84,15 @@ uses a user-defined `ifThenElse` requires a separate derivation for that
 function call.
 
 A caller can also use an exhaustive case on a logical variable with a
-closed structural type. For ordinary value arguments this includes closed
-instantiations such as `Maybe Bool` and `[Bool]`. A constructor field has
-its type from the scrutinee, so `Just b` binds a logical `Bool` in that
-alternative. Write one constructor pattern per constructor. Each pattern
-can bind a field or use a wildcard for it.
+closed structural type. In an ordinary value argument, the scrutinee can
+also be a saturated constructor application or an ordinary conditional
+with a closed type determined by its operands. For example, `case Just True of
+{ Nothing -> False; Just b -> b }` supplies a logical `Bool`. The field `b`
+has the type given by `Maybe Bool`.
+
+Write each constructor pattern once. Each pattern can bind a field or use
+a wildcard for it. In an ordinary value argument, an unguarded final `_`
+can cover the remaining constructors.
 For example, if `n` is logical:
 
 ```haskell

@@ -632,7 +632,7 @@ test('LogicalEnumerationArguments',
 test('SystemDELogicalStructuralCase',
      [only_ways(['normal']),
       extra_files(['SystemDELogicalStructuralCase.sh', 'SystemDELogicalStructuralCase.hs',
-                   'SystemDELogicalLetClient.hs'])],
+                   'SystemDELogicalLetClient.hs', 'SystemDELogicalComputedCase.hs'])],
      run_command, ['bash SystemDELogicalStructuralCase.sh "{compiler}" "{libdir}"'])
 
 test('SystemDEErasedLogical',

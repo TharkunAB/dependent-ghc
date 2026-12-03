@@ -3,7 +3,7 @@ module GHC.Core.Termination (isFiniteLogicalArgument, isFiniteLogicalArgumentIn,
 
 import GHC.Prelude
 
-import GHC.Core (Alt(..), AltCon(..), Bind(..), CoreExpr, Expr(..), collectArgsTicks, isTypeArg)
+import GHC.Core (Alt(..), AltCon(..), Bind(..), CoreExpr, Expr(..), collectArgsTicks, isTypeArg, ltAlt)
 import GHC.Core.Coercion (isReflCo)
 import GHC.Core.DataCon (dataConInstArgTys, dataConOrigArgTys, dataConOrigResTy, dataConRepArgTys, dataConTyCon, dataConUnivTyVars)
 import GHC.Core.TyCo.Compare (eqType)
@@ -54,13 +54,14 @@ isFiniteLogicalArgument in_scope expr =
         | isNonCoVarId v, not (isJoinId v)
         -> let finite = check locals rhs
            in check (extendVarEnv locals v finite) body
-      (Case scrut b _ alts, [], _)
-        | isNonCoVarId b
+      (Case scrut b result alts, [], _)
+        | isNonCoVarId b, not (isJoinId b)
         , Just (tc, actuals) <- splitTyConApp_maybe (varType b)
         , isNativeClosedIndexType (varType b)
         , exhaustive tc alts
         -> check locals scrut
-           && all (checkAlt tc actuals (extendVarEnv locals b True)) alts
+           && exprType scrut `eqType` varType b
+           && all (checkAlt tc actuals (extendVarEnv locals b True) result) alts
       (Cast body co, [], _) | isReflCo co -> check locals body
       _ -> False
 
@@ -68,20 +69,23 @@ isFiniteLogicalArgument in_scope expr =
 
     -- See Note [Finite constructor arguments].
     exhaustive _ [] = False
-    exhaustive _ (Alt DEFAULT [] _ : alts) = all (isJust . alternative) alts
+    exhaustive _ (Alt DEFAULT [] _ : alts) =
+      all (isJust . alternative) alts && and (zipWith ltAlt alts (drop 1 alts))
     exhaustive tc alts = Just (tyConDataCons tc) == traverse alternative alts
     alternative (Alt (DataAlt con) _ _) = Just con
     alternative _ = Nothing
 
-    checkAlt tc actuals locals (Alt con fields rhs) = case con of
-      DEFAULT | null fields -> check locals rhs
+    checkAlt tc actuals locals result (Alt con fields rhs) = case con of
+      DEFAULT | null fields -> checkRhs locals
       DataAlt dc
         | dataConTyCon dc == tc
         , dataConUnivTyVars dc `equalLength` actuals
         , let types = if null actuals then dataConRepArgTys dc else dataConInstArgTys dc actuals
         , equalLength fields types && and (zipWith validField fields types)
-        -> check (extendVarEnvList locals [(v, True) | v <- fields]) rhs
+        -> checkRhs (extendVarEnvList locals [(v, True) | v <- fields])
       _ -> False
+      where
+        checkRhs env = check env rhs && exprType rhs `eqType` result
 
     validField v field =
       isNonCoVarId v && not (isJoinId v) && varType v `eqType` scaledThing field
@@ -140,13 +144,15 @@ For a directly applied value lambda, establish finiteness of the argument
 before checking the body with its binder in scope. This rule does not
 inspect an unfolding or give a logical judgment to a function variable.
 
-An exhaustive case on a closed monomorphic structural type preserves
+An exhaustive case on a closed structural type preserves
 finiteness if the scrutinee and each branch have finite values. The finite
 scrutinee supplies a premise for the case binder and for the fields of its
 matched constructor. Match these field binders against the constructor's
 representation types. Keep their premises in that branch only. The
-alternatives must cover all constructors or include a default. An empty
-case supplies no value. This check introduces no strictness in Core.
+alternatives must cover all constructors or start with a default. The
+constructor alternatives must be distinct and in tag order. Compare
+the scrutinee and branch types with the case binder and result types.
+An empty case supplies no value. This check introduces no strictness in Core.
 
 At the type level, the input must have a promoted constructor at each
 node or a logical variable from the context. Compare each constructor

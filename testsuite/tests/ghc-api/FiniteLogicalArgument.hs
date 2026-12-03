@@ -67,6 +67,10 @@ main = do
                [flagCase (Var (flag 5)) full, flagCase known [], flagCase known (drop 1 full),
                 flagCase known [arm falseDataCon cyclic, arm trueDataCon z]]) $
         fail "uncertified scrutinee, missing alternative or partial branch"
+      unless (all (not . finite)
+               [flagCase known (fallback ++ [arm trueDataCon z]),
+                flagCase z fallback, Case known binder boolTy full]) $
+        fail "duplicate alternative or mismatched case type"
     _ -> fail "missing source constructors or binding"
   case (lookup "Z" constructors, lookup "S" constructors, lookup "Pair" constructors) of
     (Just z, Just s, Just pair) -> do
