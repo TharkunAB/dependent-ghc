@@ -1,6 +1,6 @@
 # Rust RTS handoff · 3 December 2026
 
-The latest runtime change is `5bc1d37d39` on `rust-rts` after a rebase onto upstream GHC `56abdcf4b1`. It targets x86-64 GNU/Linux with Rust 1.100.0. Enable the mixed RTS with `./configure --enable-rust-rts`. [Pull request #2](https://github.com/TharkunAB/dependent-ghc/pull/2) · [Port roadmap](docs/rts/rust-port-roadmap.md)
+The latest runtime change is `8fb62be003` on `rust-rts` after a rebase onto upstream GHC `56abdcf4b1`. It targets x86-64 GNU/Linux with Rust 1.100.0. Enable the mixed RTS with `./configure --enable-rust-rts`. [Pull request #2](https://github.com/TharkunAB/dependent-ghc/pull/2) · [Port roadmap](docs/rts/rust-port-roadmap.md)
 
 ## Verified work
 
@@ -9,9 +9,11 @@ The latest runtime change is `5bc1d37d39` on `rust-rts` after a rebase onto upst
 - At `015c081f4e`, all four installed static RTS archives contained the corrected C and Rust objects. The four shared RTS libraries were relinked from existing objects and retained their prior dynamic symbols.
 - At `015c081f4e`, the original live interior-key check passed in normal, threaded copying, threaded nonmoving, and debug nonmoving static programs, and in all four shared RTS ways. A C-inspected witness at that revision confirmed that an unreachable interior key lost its weak pointer and ran its finalizer in copying and nonmoving threaded debug programs with static and shared RTS libraries.
 
-Rust covers at least one operation in 97 of the 181 C files at the rebased upstream revision. The original source baseline has 180; the rebase added `rts/IdleGC.c`. Complete C files by static build are 37 threaded release, 35 vanilla, 35 threaded debug, and 32 nonthreaded debug. Cmm has one partial file and no complete file out of 17. Assembly has no complete file out of five. The other 84 C files have no Rust operation. All 13 POSIX C files now have a Rust operation.
+Rust covers at least one operation in 99 of the 181 C files at the rebased upstream revision. The original source baseline has 180; the rebase added `rts/IdleGC.c`. Complete C files by static build are 37 threaded release, 35 vanilla, 35 threaded debug, and 32 nonthreaded debug. Cmm has one partial file and no complete file out of 17. Assembly has no complete file out of five. The other 82 C files have no Rust operation. All 13 POSIX C files now have a Rust operation.
 
 ## Latest C qualification
+
+`53e773f47e` makes `getRTSStats` use its locked copy of the statistics after it releases the lock. The old code read three fields from the global record after that point, so a concurrent GC could mix two samples. The corrected C compiled in vanilla, threaded, debug, threaded debug, and ThreadSanitizer configurations. The `rtsStatsSnapshot` regression checks the derived-time equations while another thread runs GC.
 
 `27352bc3e2` clamps the poll timeout before adding the rounding increment. UBSan reported signed overflow in the old C path for `INT64_MAX - 999998` nanoseconds. Corrected C passed 1,000,012 independent edge and generated cases under UBSan. The correction is a separate commit before the Rust port.
 
@@ -24,6 +26,8 @@ Direct builds replaced the three changed C objects in all four static archives a
 `18a69516ce` fixes proddable interval coalescing and address-limit checks in C before its Rust port. An interval from 110 to 140 previously merged with a right interval ending at 130 and lost its tail. A controlled run reproduced the loss. The corrected C set preserved the tail and matched a 256-point independent model across one million deterministic queries. It also accepted a range at `UINTPTR_MAX`, rejected a wrapping range, and compiled in all four RTS configurations.
 
 ## Latest Rust coverage
+
+`8fb62be003` moves the derived statistics times and the heap-profile and ticky-sample countdowns to Rust. A direct check matched 200,000 statistics snapshots and conditional timer transitions against corrected C. A targeted Hadrian `quick` RTS build installed four static archives and four shared libraries. The installed archives and shared libraries matched their build products; the new helpers remain hidden in the shared libraries. A Haskell statistics and timer program passed in all eight linked ways. GDB reached the statistics helper from `getRTSStats` and both countdowns from `handleProfTick`. A debug heap-profile run wrote seven samples. The new testsuite regression passed in two threaded ways. C-only syntax checks covered the four native ways, the ThreadSanitizer fallback, and profiling and ticky configurations. `Stats.c` and `Proftimer.c` remain partial. This batch has no performance measurement or full compiler build.
 
 `5bc1d37d39` moves POSIX signal-table growth and selectbis descriptor bounds into Rust. Direct comparisons matched 10,014 signal-table transitions and 1,000,028 descriptor checks. A Haskell program installed and received SIGUSR1, then waited for data on a pipe in all eight linked ways. The nonthreaded ways used selectbis; threaded ways used mio. GDB reached Rust from `stg_sig_install` and `asyncIOWaitReadySelectBis`. The selectbis helper is a separate Rust object included only in nonthreaded selectbis ways. Four shared libraries retained their defined and undefined dynamic symbols and load metadata. C-only and ThreadSanitizer fallback syntax checks passed in four ways. Both C files remain partial; this batch has no performance measurement.
 
@@ -115,13 +119,11 @@ Direct builds installed the changed C and Rust objects in all four static archiv
 
 Compile changed RTS C and Rust objects directly for each affected way. Replace the object in each static archive or relink the shared RTS from the existing objects. Check archive members, shared symbols, loaded library paths, and Haskell behavior. Use Hadrian's `quick` flavour for upstream rebases and integration milestones. Defer full `-O0` and `-O2` comparisons until the C files are covered and the RTS is pure Rust.
 
-## Pause checkpoint
+## Current checkpoint
 
-The runtime source is paused after the POSIX batch at `5bc1d37d39`. The stage1 compiler in this worktree reports `10.1.20261202`. Its four installed static RTS archives and four shared RTS libraries contain the directly rebuilt POSIX objects. `rts/rust/selectbis.rs` builds as `rust-rts-selectbis.o` only for nonthreaded selectbis ways; `rts/rust/posix_signals.rs` is part of the shared Rust object. The way selection and Rust compiler arguments are in `hadrian/src/Rules/Rts.hs`.
+The stage1 compiler in this worktree reports `10.1.20261202`. Its four installed static RTS archives and four shared RTS libraries contain the RTS-root observability batch at `8fb62be003`. The next first-touch area is the 29 untouched RTS-root files; choose native-active files within one subsystem. The POSIX files still have C operations after first-touch coverage. Keep each batch's build products in one task-owned `/tmp` directory and remove that directory after verification.
 
-On resume, check `git status --short --branch`, the configured RTS way flags, and the installed libraries before editing. The next first-touch area is the 31 untouched RTS-root files; choose native-active files within one subsystem. The POSIX files still have C operations after first-touch coverage. Keep each batch's build products in one task-owned `/tmp` directory and remove that directory after verification. Use the persistent worker for the next full Hadrian `quick` build.
-
-The full Hadrian build at the current tip remains pending. Its earlier RTS-only retry hit a 12 GiB job limit during library linking. The direct RTS builds and installed-library checks above passed. The generated stage1 compiler, libraries, and RTS outputs are in this worktree's `_build` directory.
+The full compiler build at the current tip remains pending. The targeted `stage1:lib:rts` build passed with a 36 GiB job limit after an earlier 12 GiB retry failed during library linking. Use the persistent worker for the next full Hadrian `quick` build. The generated stage1 compiler, libraries, and RTS outputs are in this worktree's `_build` directory.
 
 ## Open correctness work
 

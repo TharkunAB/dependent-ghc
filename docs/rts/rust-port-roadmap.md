@@ -10,11 +10,11 @@ The original source baseline was upstream GHC `56bb91d95f89509cb351a5eb4a7406825
 
 For RTS-only changes, compile changed C and Rust objects directly for the affected ways. Replace their static archive members or relink the shared RTS from existing objects. Check installed libraries and run Haskell programs through the public entry points. Use Hadrian's `quick` flavour for upstream rebases and integration milestones. Defer full `-O0` and `-O2` comparisons until the C files are covered and the RTS is pure Rust.
 
-At `5bc1d37d39`, 84 of the 181 current RTS C files have no Rust operation. This inventory uses the rebased upstream source list and the current Rust guards; four covered callers use shared headers instead of a guard in their C file. Directory counts include code for other targets and build options.
+At `8fb62be003`, 82 of the 181 current RTS C files have no Rust operation. This inventory uses the rebased upstream source list and the current Rust guards; four covered callers use shared headers instead of a guard in their C file. Directory counts include code for other targets and build options.
 
 | Source area | Files without a Rust operation | Examples |
 | --- | ---: | --- |
-| RTS root | 31 | `Interpreter.c`, `Stats.c`, `RtsStartup.c`, `Proftimer.c` |
+| RTS root | 29 | `Interpreter.c`, `RtsStartup.c`, `RtsAPI.c` |
 | Storage and GC (`sm`) | 11 | `Storage.c`, `Evac.c`, `Scav.c` |
 | Linker | 15 | `Elf.c`, `MMap.c`, Mach-O and PE loaders |
 | POSIX | 0 | All 13 POSIX files have at least one Rust operation. |
@@ -24,9 +24,9 @@ At `5bc1d37d39`, 84 of the 181 current RTS C files have no Rust operation. This 
 | Primitive operations | 1 | `longlong.c`, used on 32-bit targets |
 | Wasm | 6 | OS memory, threads, and JavaScript FFI |
 | Windows | 13 | I/O managers, OS memory, threads, and signals |
-| **Total** | **84** | |
+| **Total** | **82** | |
 
-Complete the native x86-64 paths first. Then use target builds and running programs for the Windows, Wasm, 32-bit, and architecture-specific linker files. The 97 touched files also need their remaining C operations triaged before the RTS is pure Rust.
+Complete the native x86-64 paths first. Then use target builds and running programs for the Windows, Wasm, 32-bit, and architecture-specific linker files. The 99 touched files also need their remaining C operations triaged before the RTS is pure Rust.
 
 At `c3bc290292`, C resolves the owner of an interior compact closure before its liveness check. At `40e224cf7e`, the Rust liveness path does the same. At `015c081f4e`, C uses owner metadata for nonmoving weak keys and debug checks. The registered static and shared RTS libraries passed the live interior-key regression and the dead-key finalizer witness under copying and nonmoving GC. The direct shared libraries retained their dynamic symbol sets.
 
@@ -118,6 +118,10 @@ At `6cd257b190`, **91/181 C units** have at least one Rust operation. Rust print
 At `6154b3adcb`, **95/181 C units** have at least one Rust operation. Rust reads and writes trace flags, parses native I/O-manager names, multiplies the physical page count by the page size, and decodes RTS size suffixes. `Trace.c`, `IOManager.c`, `posix/OSMem.c`, and `RtsFlags.c` remain partial. The complete-file counts above are unchanged.
 
 At `5bc1d37d39`, **97/181 C units** have at least one Rust operation. Rust grows the POSIX user-signal handler table and checks selectbis descriptor bounds. `posix/Signals.c` and `posix/SelectBis.c` remain partial. Every file in `rts/posix/` now has a Rust operation; the complete-file counts above are unchanged.
+
+At `8fb62be003`, **99/181 C units** have at least one Rust operation. Rust calculates the four derived time fields in `Stats.c` from one copied statistics record and owns the heap-profile and ticky-sample countdowns in `Proftimer.c`. The C fix at `53e773f47e` uses that record after the statistics lock is released. C keeps the statistics lock, clock read, profiling flags, and timer actions. Both files remain partial; the complete-file counts above are unchanged.
+
+The targeted Hadrian `quick` RTS build installed all four static archives and four shared libraries. A direct check matched 200,000 statistics snapshots and conditional timer transitions against C. Linked Haskell programs checked the snapshot equations in all eight ways. GDB reached the Rust statistics helper from `getRTSStats` and both Rust countdowns from the ticker. A debug heap-profile run wrote seven samples. The new `rtsStatsSnapshot` test passed in both threaded testsuite ways. The Rust helpers remain private to the shared libraries. C syntax checks covered the four native ways, the ThreadSanitizer fallback, and profiling and ticky configurations. No performance measurement or full compiler build was made for this batch.
 
 At `27352bc3e2`, C clamps positive poll waits before adding the rounding increment. UBSan reproduced signed overflow for a wait near `INT64_MAX`; corrected C matched a safe division-and-remainder oracle on 1,000,012 values. Corrected C and Rust then matched a separate oracle on 1,000,012 direct cases per conversion, including zero, indefinite waits, saturation, and unchanged output structs for indefinite waits. Nine paired process-CPU measurements of 20 million calls to each conversion gave median Rust/C ratios of 1.072 for short waits, 1.019 for capped waits, and 1.189 for zero or indefinite waits. These direct-call timings do not measure event-loop time.
 
