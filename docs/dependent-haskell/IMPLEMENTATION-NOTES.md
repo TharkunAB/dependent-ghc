@@ -368,7 +368,11 @@ Proposal #378 does not discuss this topic.
 - **Boundary:** Proposal #547 disallows promotion of constructors with
   written constraints. The `DependentTypes` exception for post-field nominal
   equalities also applies to data family constructors. Written class
-  constraints and prefix contexts remain unpromotable.
+  constraints and prefix contexts remain unpromotable. The promoted
+  positional telescope requires lazy fields. The runtime constructor can
+  still unpack a strict indexed product before or after a post-field
+  binder. `NativeRetainedFamilyField` checks both runtime layouts and
+  promotes a constructor with the same telescope and a lazy payload.
 - **Status:** Implemented. See `NativeDataFamilyPrimitiveFields`,
   `NativeRetainedFamilyField`, `NativeRetainedFamilyResult`,
   `NativeRetainedFamilyBadEquality`, and `NativeRetainedFamilyClassPromotion`.

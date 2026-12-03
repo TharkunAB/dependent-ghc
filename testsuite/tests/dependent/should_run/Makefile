@@ -675,3 +675,18 @@ DepHoleFitsPackageDb:
 	  grep -Fq 'GHC-88464' make.log && ! grep -Fq 'panic' make.log && \
 	  printf ':load Client.hs\n:quit\n' | '$(TEST_HC)' $(TEST_HC_OPTS_INTERACTIVE) -package-env - $$flags > ghci.log 2>&1; \
 	  grep -Fq 'GHC-88464' ghci.log && ! grep -Fq 'panic' ghci.log )
+
+# The client compiles with only the provider interface on its import path.
+.PHONY: NativeRetainedFamilyField
+NativeRetainedFamilyField:
+	@set -e; \
+	for opt in 0 2; do \
+	  opts="-v0 -XGHC2024 -O$$opt -dcore-lint -dstg-lint -Werror=unusable-unpack-pragmas -fomit-interface-pragmas -fno-write-if-simplified-core"; \
+	  mkdir -p "O$$opt/provider" "O$$opt/client"; \
+	  ( cd "O$$opt/provider"; $(HC_BASE) $$opts -outputdir . -c ../../NativeRetainedFamilyProvider.hs ); \
+	  cp "O$$opt/provider/NativeRetainedFamilyProvider.hi" "O$$opt/client/"; \
+	  ( cd "O$$opt/client"; \
+	    $(HC_BASE) $$opts -outputdir . -i -i. -c ../../NativeRetainedFamilyField.hs; \
+	    $(HC_BASE) -v0 -o client Main.o ../provider/NativeRetainedFamilyProvider.o; \
+	    ./client ); \
+	done

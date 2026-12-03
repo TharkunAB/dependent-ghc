@@ -103,6 +103,9 @@ There are only a couple of exceptions to this rule:
      type family Unwrap (x :: Envelope Bool) :: Bool where
        Unwrap ('Wrap b) = b
 
+   A promoted positional telescope with a retained field requires lazy fields.
+   The runtime constructor can still unpack a strict indexed product payload.
+
 -  Data constructors with class contexts cannot be promoted. For example::
 
      data Foo :: Type -> Type where

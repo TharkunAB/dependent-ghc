@@ -45,9 +45,24 @@ reveal (Required b a _) = b
 fromEvidence :: Evidence n -> Bool
 fromEvidence (Equal b) = b
 
+type family FromPacked (x :: Packed Bool) :: Bool where
+  FromPacked ('Lazy b _ @Int _) = b
+
+packed :: FromPacked ('Lazy True ('Wrapped ('Payload 'Proxy 'Proxy 20)) @Int 22) :~: True
+packed = Refl
+
+unpack :: Packed Bool -> Int
+unpack (Before _ payload @a x) = observe payload + x
+unpack (After _ @a payload) = observe payload
+unpack (Lazy _ payload @a x) = observe payload + x
+
 main :: IO ()
-main = case (both, early, late, required, proof) of
-  ((Refl, Refl), Refl, Refl, Refl, Refl) -> do
+main = case (both, early, late, required, proof, packed) of
+  ((Refl, Refl), Refl, Refl, Refl, Refl, Refl) -> do
     print (map (value . hold) [False, True], discard (hold (error "forced Bool")))
     print (reveal (Early @Int True Proxy), reveal (Late False @Int Proxy),
            reveal (Required True Int Proxy), fromEvidence (Equal False :: Evidence False))
+    let b :: Bool
+        b = error "retained witness forced"
+    print (unpack (Before True (Wrapped (Payload Proxy Proxy 20)) @Int 22),
+           unpack (After b @Int (Wrapped (Payload Proxy Proxy 43))))
