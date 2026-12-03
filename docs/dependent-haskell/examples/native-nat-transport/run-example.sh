@@ -53,6 +53,8 @@ compile_proof() {
 compile_proof rightIdentity "$work/transport" > paths.txt
 printf '%s\n' "$work/transport/Sample/Transport.hi" "$work/transport/Sample/Transport.o" > expected.txt
 diff -u expected.txt paths.txt
+"${ghc[@]}" --show-iface "$work/transport/Sample/Transport.hi" \
+    | grep -F 'addDependentFile' | grep -Fq "$example/RetainedProof.hs"
 printf 'PASS retained source proof produced a normal transport\n'
 ar rcs "$work/transport/libHSsample-transport-1.a" "$work/transport/Sample/Transport.o"
 register sample-transport Sample.Transport "$work/transport" "$base_id sample-rows-1"
