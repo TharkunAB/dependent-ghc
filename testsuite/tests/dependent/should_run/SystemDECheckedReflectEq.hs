@@ -1,9 +1,9 @@
 {-# LANGUAGE DataKinds, NoDependentTypes, TypeApplications #-}
 module Main (main) where
 
-import Control.Exception (ErrorCall, evaluate, try)
+import Control.Exception (ErrorCall(..), evaluate, try)
 import Data.Type.Equality ((:~:)(Refl))
-import SystemDECheckedReflectProvider (Nat(..), Vec(..), first, fromMatch, step, composed, liftApplication)
+import SystemDECheckedReflectProvider (Nat(..), Vec(..), first, fromMatch, step, composed, liftApplication, retainedExample, retainedDemand)
 
 reflectEq :: Bool -> Bool
 reflectEq = not
@@ -21,6 +21,11 @@ main = do
   badHead <- try (evaluate (present (liftApplication (error "head" :: Maybe :~: Maybe) Refl payload)))
   badArg <- try (evaluate (present (liftApplication Refl (error "argument" :: Int :~: Int) payload)))
   print (present (liftApplication Refl Refl payload), isError badHead, isError badArg)
+  retainedWitness <- try (evaluate (first retainedDemand))
+  let demanded = case retainedWitness of
+        Left (ErrorCall message) -> message == "retained proof"
+        Right _ -> False
+  print (retainedExample, demanded)
   where
     isError :: Either ErrorCall a -> Bool
     isError (Left _) = True

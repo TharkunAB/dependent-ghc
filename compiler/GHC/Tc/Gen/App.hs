@@ -655,7 +655,9 @@ tcReflectEq original args result_ty = do
       _ -> False
 
     check_endpoints witness lhs rhs = do
+      scope <- getLclEnvTypeEnv <$> getLclEnv
       let problem = ReflectEqEndpoints lhs rhs
+          rigid ty = not (hasCoercionHole ty || anyFreeVarsOfType (not . rigid_var scope) ty)
       unless (typeKind lhs `tcEqType` typeKind rhs && all rigid [lhs, rhs]) $
         reject problem
       loc <- getCtLocM (lexprCtOrigin witness) (Just TypeLevel)
@@ -667,11 +669,11 @@ tcReflectEq original args result_ty = do
         else do
           givens <- filter isCoVar <$> getLexicalGivens
           zonked <- traverse (liftZonkM . zonkId) givens
-          case mapMaybe (match_given lhs rhs) zonked of
+          case mapMaybe (match_given rigid lhs rhs) zonked of
             outer_co : _ -> return outer_co
             [] -> reject problem
 
-    match_given lhs rhs cv
+    match_given rigid lhs rhs cv
       | Just (Nominal, a, b) <- getEqPredTys_maybe (varType cv)
       , all rigid [a, b]
       = if lhs `tcEqType` a && rhs `tcEqType` b
@@ -681,15 +683,28 @@ tcReflectEq original args result_ty = do
         else Nothing
       | otherwise = Nothing
 
-    rigid ty = not (hasCoercionHole ty || anyFreeVarsOfType non_rigid ty)
-    non_rigid v = not (isTyVar v) || isTcTyVar v && isMetaTyVar v
+    rigid_var scope v
+      | isTyVar v = not (isTcTyVar v && isMetaTyVar v)
+      | isNonCoVarId v, isLocalId v
+      , not (isExternalName (idName v))
+      , varTermMode v == LogicalMode
+      , Just ATcId { tct_id = binder } <- lookupNameEnv scope (idName v)
+      , binder == v, varTermMode binder == LogicalMode
+      , let domain = varType binder
+      , not (hasCoercionHole domain || hasCoercionHole (varType v))
+      , varType v `tcEqType` domain
+      = isNativeClosedIndexType domain
+      | otherwise = False
 
 {- Note [Reflection of convertible endpoints]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 A literal Refl at a checked equality type gives a proof in the outer
 context. Check this premise before introducing its equality. The source
 entry has an empty congruence context. A future caller under congruence
-must keep the outer context separate from its added binders.
+must keep the outer context separate from its added binders. An endpoint can
+mention a retained logical variable whose Id agrees with its lexical binding.
+Its closed structural domain must also agree. Check the occurrence and the
+binder so that a type occurrence alone cannot supply logical scope.
 
 First try the family-only rewriter. It uses no ambient Given or plugin
 equality. Alternatively, use an exact, primitive nominal CoVar that is

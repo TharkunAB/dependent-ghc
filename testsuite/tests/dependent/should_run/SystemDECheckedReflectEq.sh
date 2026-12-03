@@ -149,3 +149,21 @@ apply :: x -> y -> Int :~: Int
 apply _ _ = error "ordinary function"
 bad = Mode.reflectEq (apply (Refl :: Maybe :~: Maybe) (Refl :: Int :~: Int)) True
 HASKELL
+reject retained-wrong-given 'reflectEq requires convertible endpoints' DependentTypes <<'HASKELL'
+import GHC.TerminationMode (L)
+bad :: foreach (n %L :: Mode.Nat) -> (Mode.Plus n 'Mode.Z :~: n) -> Bool
+bad n Refl = Mode.reflectEq (Refl :: Mode.Plus n ('Mode.S 'Mode.Z) :~: n) True
+HASKELL
+reject retained-programmatic 'reflectEq requires convertible endpoints' DependentTypes <<'HASKELL'
+import GHC.TerminationMode (P)
+bad :: foreach (n %P :: Mode.Nat) -> (Mode.Plus n 'Mode.Z :~: n) -> Bool
+bad n Refl = Mode.reflectEq (Refl :: Mode.Plus n 'Mode.Z :~: n) True
+HASKELL
+reject retained-shadowing 'reflectEq requires convertible endpoints' DependentTypes <<'HASKELL'
+import GHC.TerminationMode (L)
+bad :: foreach (n %L :: Mode.Nat) -> (Mode.Plus n 'Mode.Z :~: n) -> Bool
+bad n Refl =
+  let shadow :: Mode.Nat %L -> Bool
+      shadow n = Mode.reflectEq (Refl :: Mode.Plus n 'Mode.Z :~: n) True
+  in shadow Mode.Z
+HASKELL
