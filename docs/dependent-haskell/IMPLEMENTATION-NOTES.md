@@ -425,8 +425,9 @@ Proposal #378 does not discuss this topic.
   - `exists` and `some` remain ordinary identifiers in term syntax (so
     `Control.Applicative.some` keeps working) and require the `type` herald
     there.
-  - An unguarded declaration RHS or untyped expression quote can contain an
-    unparenthesized function type. With `DependentTypes`, a signature such as
+  - Declaration bodies, including guarded right-hand sides, and untyped
+    expression quotes can contain an unparenthesized function type. With
+    `DependentTypes`, a signature such as
     `r :: TypeRep (Int -> Bool)` lets GHC check `r = Int -> Bool`.
     `RequiredTypeArguments` alone still rejects an arrow used as an ordinary
     value. A case alternative keeps its own arrow delimiter. The internal

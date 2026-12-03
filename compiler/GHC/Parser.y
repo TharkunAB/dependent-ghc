@@ -3156,7 +3156,7 @@ gdrhs :: { Located (NonEmpty (LGRHS GhcPs (LHsExpr GhcPs))) }
         | gdrh                  { sL1 $1 (NE.singleton $1) }
 
 gdrh :: { LGRHS GhcPs (LHsExpr GhcPs) }
-        : '|' guardquals '=' exp  {% runPV (unECP $4) >>= \ $4 ->
+        : '|' guardquals '=' exp2  {% runPV (unECP $4) >>= \ $4 ->
                                      acsA (comb2 $1 $>) (\loc cs -> L loc $ GRHS (EpAnn (glEE $1 $>) (GrhsAnn (Just $ epTok $1) (Left $ epTok $3)) cs) (unLoc $2) $4) }
 
 sigdecl :: { LHsDecl GhcPs }

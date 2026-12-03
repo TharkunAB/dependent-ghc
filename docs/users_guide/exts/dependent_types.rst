@@ -192,8 +192,9 @@ Telescope binders in ``foreach`` follow the same syntactic rules as ``forall``:
   variables in term syntax, so write ``f (type (exists n. Vec Int n))`` or
   ``f @(exists n. Vec Int n)``.
 
-An unguarded declaration can use a function type directly on its
-right-hand side when its signature specifies the expected representation:
+A declaration can use a function type directly on its right-hand side
+when its signature specifies the expected representation. This also
+applies to the right-hand side of a guarded equation.
 
 .. code-block:: haskell
 
