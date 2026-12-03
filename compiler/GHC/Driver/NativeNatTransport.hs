@@ -10,6 +10,7 @@ module GHC.Driver.NativeNatTransport
 import GHC.Prelude
 
 import GHC.Builtin.Modules (gHC_INTERNAL_TYPENATS)
+import GHC.Builtin.WiredIn.TypeLits (typeNatSubTyCon)
 import GHC.Builtin.WiredIn.Types (liftedTypeKind, manyDataConTy, unmatchableDataConTy)
 import GHC.Core (bindersOfBinds)
 import GHC.Core.Coercion (Role(..), Coercion, coercionKind, coercionRole,
@@ -107,8 +108,11 @@ import System.IO.Error (catchIOError, isDoesNotExistError, tryIOError)
 -- | A decoded unary Nat domain and its two promoted constructors.
 data NatShape = NatShape Type TyCon TyCon
 
--- | A saturated endomorphism with one structural index argument hole.
-data IndexEndo = IndexIdentity | IndexFamily TyCon [Reduction] [Reduction]
+-- | A checked endomorphism with one structural index argument.
+data IndexEndo
+  = IndexIdentity
+  | NatSuccessor TyCon IndexEndo
+  | IndexFamily TyCon [Reduction] [Reduction]
 
 -- | The implementation types of a validated opaque declaration.
 data NatEntry = NatEntry Id Type Type
@@ -496,7 +500,7 @@ checkEntry lint families flags modl uniques decl = do
   case shape of
     InductionShape _ zero successor [] -> do
       let nat = NatShape domain (promoteDataCon zero) (promoteDataCon successor)
-          endo = checkEndo (checkFixedNat lint families nat) n
+          endo = checkEndo (Just (promoteDataCon successor)) (checkFixedNat lint families nat) n
       f <- endo left
       g <- endo right
       checkPremises lint nat n f g
@@ -505,7 +509,7 @@ checkEntry lint families flags modl uniques decl = do
           fixed arg
             | finite arg = Right (Reduction (mkNomReflCo arg) arg)
             | otherwise = Left "expected a fixed finite list argument"
-          endo = checkEndo fixed n
+          endo = checkEndo Nothing fixed n
           fields = zipWith (\u -> mkTyVar (mkSysTvName u (fsLit "head"))) uniques prefix
       f <- endo left
       g <- endo right
@@ -555,10 +559,12 @@ This yields a boxed equality at the checked indices without adding a rule
 to the Core coercion language.
 -}
 
-checkEndo :: (Type -> Either String Reduction) -> TyVar -> Type -> Either String IndexEndo
-checkEndo fixed n kinded =
+checkEndo :: Maybe TyCon -> (Type -> Either String Reduction) -> TyVar -> Type -> Either String IndexEndo
+checkEndo natSuccessor fixed n kinded =
   case coreFullView kinded of
     TyVarTy v | v == n -> Right IndexIdentity
+    TyConApp con [child] | Just con == natSuccessor ->
+      NatSuccessor con <$> checkEndo natSuccessor fixed n child
     TyConApp family args
       | tyConArity family == length args
       , Just (CTF (Just _)) <- closedTypeFamily_maybe family
@@ -577,21 +583,23 @@ the synonym `NaturalLiteral Nat 0`. Keep the actual closed family and lift
 the nominal argument reductions into its application. The original source
 and result types remain the entry's types.
 
-For a literal zero, accept only the standard `FromNatural`, with one
+For a bounded literal, accept only the standard `FromNatural`, with one
 matching nominal family axiom in the module that defines this Nat. The
-axiom can return a finite tree directly or by one equation of a closed
-family from that same module. This covers the Peano conversion of zero.
-It does not run the solver, use dictionaries or normalize an open
-endomorphism. Recheck the endpoints and lint the composed coercion.
+normalizer follows promoted successors and saturated closed families owned
+by that same module. Reduce the wired-in type-level subtraction only at a
+pair of bounded natural literals in a family argument. This covers the
+successor and zero equations of Peano numeral conversion. Use a fixed fuel
+bound for all family and constructor steps. Recheck the complete nominal
+coercion at the original endpoints with empty lexical scope.
 -}
 
 -- | Prove a fixed Nat argument finite. See Note [Fixed numeral arguments in native Nat transport].
 checkFixedNat :: LintConfig -> FamInstEnvs -> NatShape -> Type -> Either String Reduction
-checkFixedNat lint families shape@(NatShape domain _ _) input
+checkFixedNat lint families shape@(NatShape domain _ successor) input
   | finiteNat shape input = Right (Reduction (mkNomReflCo input) input)
   | TyConApp nat [] <- domain
   , Just owner <- nameModule_maybe (tyConName nat)
-  , TyConApp family args@[target, LitTy (NumTyLit 0)] <- coreFullView input
+  , TyConApp family args@[target, LitTy (NumTyLit numeral)] <- coreFullView input
   , let familyName = tyConName family
   , nameModule_maybe familyName == Just gHC_INTERNAL_TYPENATS
   , nameOccName familyName == mkTcOcc "FromNatural"
@@ -601,22 +609,45 @@ checkFixedNat lint families shape@(NatShape domain _ _) input
                     fim_tys = tys, fim_cos = [] }] <- lookupFamInstEnv families family args
   , let ax = fi_axiom inst
   , coAxiomRole ax == Nominal, nameModule_maybe (coAxiomName ax) == Just owner = do
+      require "fixed Nat numeral exceeds the native literal bound" (numeral <= literalBound)
       let co = mkUnbranchedAxInstCo Nominal ax tys []
           Pair _ rhs = coercionKind co
-          finished = case rhs of
-            TyConApp tc ts
-              | nameModule_maybe (tyConName tc) == Just owner
-              , Just (CTF (Just _)) <- closedTypeFamily_maybe tc
-              , length ts == tyConArity tc
-              , Just (Reduction step result) <- reduceTyFamApp_maybe emptyFamInstEnvs Nominal tc ts
-              -> Reduction (mkTransCo co step) result
-            _ -> Reduction co rhs
-      case finished of
-        Reduction proof result | finiteNat shape result -> do
-          verifyNatCo lint [] input result proof
-          pure finished
-        _ -> Left "fixed Nat numeral did not reduce to a finite constructor tree"
-  | otherwise = Left "expected a fixed finite Nat argument or a unique owned FromNatural zero equation"
+      Reduction reduction result <- normalize owner (2 * fromInteger literalBound + 2) rhs
+      let proof = mkTransCo co reduction
+      verifyNatCo lint [] input result proof
+      pure (Reduction proof result)
+  | otherwise = Left "expected a fixed finite Nat argument or a unique owned FromNatural equation"
+  where
+    literalBound = 32
+
+    normalize :: Module -> Int -> Type -> Either String Reduction
+    normalize owner fuel ty
+      | finiteNat shape ty = Right (Reduction (mkNomReflCo ty) ty)
+      | fuel == 0 = Left "fixed Nat numeral exhausted bounded Peano reductions"
+      | TyConApp con [child] <- coreFullView ty, con == successor =
+          liftNatSuccessor successor <$> normalize owner (fuel - 1) child
+      | TyConApp family args <- coreFullView ty
+      , nameModule_maybe (tyConName family) == Just owner
+      , Just (CTF (Just _)) <- closedTypeFamily_maybe family
+      , length args == tyConArity family = do
+          normalized <- traverse normalizeSubtraction args
+          let argument_co = mkTyConAppCo Nominal family (map reductionCoercion normalized)
+          case reduceTyFamApp_maybe emptyFamInstEnvs Nominal family (map reductionReducedType normalized) of
+            Just (Reduction step rhs) -> do
+              Reduction rest result <- normalize owner (fuel - 1) rhs
+              pure (Reduction (mkTransCo argument_co (mkTransCo step rest)) result)
+            Nothing -> notFinite
+      | otherwise = notFinite
+
+    normalizeSubtraction arg
+      | TyConApp sub args@[LitTy (NumTyLit a), LitTy (NumTyLit b)] <- coreFullView arg
+      , sub == typeNatSubTyCon = do
+          require "fixed Nat subtraction operands exceed the native literal bound"
+            (a <= literalBound && b <= literalBound)
+          maybe notFinite Right (reduceTyFamApp_maybe emptyFamInstEnvs Nominal sub args)
+      | otherwise = Right (Reduction (mkNomReflCo arg) arg)
+
+    notFinite = Left "fixed Nat numeral did not reduce to a finite constructor tree"
 
 finiteNat :: NatShape -> Type -> Bool
 finiteNat (NatShape _ z _) (TyConApp con []) = con == z
@@ -626,10 +657,15 @@ finiteNat _ _ = False
 -- | Lift the fixed argument reductions through an endomorphism at this index.
 applyEndo :: IndexEndo -> Type -> Reduction
 applyEndo IndexIdentity n = Reduction (mkNomReflCo n) n
+applyEndo (NatSuccessor successor child) n = liftNatSuccessor successor (applyEndo child n)
 applyEndo (IndexFamily family before after) n =
   let args = before ++ (Reduction (mkNomReflCo n) n : after)
   in Reduction (mkTyConAppCo Nominal family (map reductionCoercion args))
                (mkTyConApp family (map reductionReducedType args))
+
+liftNatSuccessor :: TyCon -> Reduction -> Reduction
+liftNatSuccessor successor (Reduction co result) =
+  Reduction (mkTyConAppCo Nominal successor [co]) (mkTyConApp successor [result])
 
 -- | Check the finite base and common successor context of both endomorphisms.
 -- See Note [Common Nat induction step].
@@ -640,7 +676,7 @@ checkPremises lint shape@(NatShape _ z s) n f g = do
       step family = do
         let predecessor = mkTyVarTy n
             next = succOf predecessor
-            nextCall@(Reduction nextArgs _) = applyEndo family next
+            Reduction nextArgs _ = applyEndo family next
             Reduction predArgs normalPred = applyEndo family predecessor
             Pair originalNext _ = coercionKind nextArgs
             Pair originalPred _ = coercionKind predArgs
@@ -651,7 +687,7 @@ checkPremises lint shape@(NatShape _ z s) n f g = do
                   (count, Reduction close target) <- close_step (depth + 1) child
                   pure (count, Reduction (mkTyConAppCo Nominal s [close]) (succOf target))
               | otherwise = Left "invalid nominal Nat induction premise"
-        Reduction proof rhs <- reduceEndo nextCall
+        Reduction proof rhs <- reduceEndo family next
         (depth, Reduction close target) <- close_step (0 :: Int) rhs
         verifyNatCo lint [n] originalNext target (mkTransCo proof close)
         pure depth
@@ -673,12 +709,13 @@ checkListPremises lint finite args nil cons fields n f g = do
     consOf x = mkTyConApp cons (prefix ++ [x])
     step family = do
       let predecessor = mkTyVarTy n
-          nextCall@(Reduction nextArgs _) = applyEndo family (consOf predecessor)
+          next = consOf predecessor
+          Reduction nextArgs _ = applyEndo family next
           Reduction predArgs normalPred = applyEndo family predecessor
           Pair originalNext _ = coercionKind nextArgs
           Pair originalPred _ = coercionKind predArgs
           close = mkTyConAppCo Nominal cons (map mkNomReflCo prefix ++ [mkSymCo predArgs])
-      Reduction proof rhs <- reduceEndo nextCall
+      Reduction proof rhs <- reduceEndo family next
       require "list induction step must preserve the data fields and recurse on the tail"
         (rhs `eqType` consOf normalPred)
       verifyNatCo lint (n : fields) originalNext (consOf originalPred) (mkTransCo proof close)
@@ -686,24 +723,25 @@ checkListPremises lint finite args nil cons fields n f g = do
 -- | Check both base reductions at the exact nullary constructor application.
 checkBase :: LintConfig -> (Type -> Bool) -> Type -> IndexEndo -> IndexEndo -> Either String ()
 checkBase lint finite zero f g = do
-  let leftCall@(Reduction leftArgs _) = applyEndo f zero
-      rightCall@(Reduction rightArgs _) = applyEndo g zero
+  let Reduction leftArgs _ = applyEndo f zero
+      Reduction rightArgs _ = applyEndo g zero
       Pair originalLeft _ = coercionKind leftArgs
       Pair originalRight _ = coercionKind rightArgs
-  Reduction left leftBase <- reduceEndo leftCall
-  Reduction right rightBase <- reduceEndo rightCall
+  Reduction left leftBase <- reduceEndo f zero
+  Reduction right rightBase <- reduceEndo g zero
   require "expected a common finite base reduct"
     (finite leftBase && finite rightBase && leftBase `eqType` rightBase)
   verifyNatCo lint [] originalLeft originalRight (mkTransCo left (mkSymCo right))
 
 -- | Take one nominal family step at the supplied constructor.
-reduceEndo :: Reduction -> Either String Reduction
-reduceEndo call@(Reduction argsCo ty) = case ty of
-  TyConApp family args | Just (CTF (Just _)) <- closedTypeFamily_maybe family ->
+reduceEndo :: IndexEndo -> Type -> Either String Reduction
+reduceEndo (NatSuccessor successor child) index = liftNatSuccessor successor <$> reduceEndo child index
+reduceEndo endo index = case applyEndo endo index of
+  Reduction argsCo (TyConApp family args) | Just (CTF (Just _)) <- closedTypeFamily_maybe family ->
     case reduceTyFamApp_maybe emptyFamInstEnvs Nominal family args of
       Just (Reduction co rhs) -> Right (Reduction (mkTransCo argsCo co) rhs)
       Nothing -> Left "closed family has no applicable constructor equation"
-  _ -> Right call
+  call -> Right call
 
 {- Note [Native list induction step]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -717,8 +755,8 @@ They do not become part of the declaration or its native entry.
 
 {- Note [Common Nat induction step]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-Suppose f and g share a finite base. A single nominal reduction of each
-successor application must expose the same number of successor constructors
+Suppose f and g share a finite base. A single nominal family reduction
+under any outer successors must expose the same number of successor constructors
 around its own application at the lexical predecessor. The common context
 can be empty. It preserves the induction hypothesis by congruence.
 

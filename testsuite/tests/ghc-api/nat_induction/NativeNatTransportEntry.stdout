@@ -2,14 +2,17 @@ PASS native entry transport.s | transport_info
 PASS native entry copy.s | transportCopy_info
 PASS native entry elements.s | transportElements_info
 PASS native entry numeral.s | transportNumeral_info
+PASS native entry successor.s | transportSuccessor_info
+PASS native entry nested.s | transportNested_info
 PASS native entry fiber.s | transportFiber_info
 PASS native entry double.s | transportDouble_info
 PASS native entry reset.s | transportReset_info
 PASS native entry unmatchable.s | transportUnmatchable_info
 PASS native entry list.s | transportList_info
 REJECT otherFiber.s | expected both payloads to use the same indexed type constructor
-REJECT alienZero.s | expected a fixed finite Nat argument or a unique owned FromNatural zero equation
-REJECT overlappingZero.s | expected a fixed finite Nat argument or a unique owned FromNatural zero equation
+REJECT tooLargeNumeral.s | fixed Nat numeral exceeds the native literal bound
+REJECT alienZero.s | expected a fixed finite Nat argument or a unique owned FromNatural equation
+REJECT overlappingZero.s | expected a fixed finite Nat argument or a unique owned FromNatural equation
 REJECT programmatic.s | expected a specified logical Nat binder and a specified programmatic binder
 REJECT wrongStep.s | invalid nominal Nat induction premise: steps use different successor contexts
 REJECT wrongPredecessor.s | invalid nominal Nat induction premise
