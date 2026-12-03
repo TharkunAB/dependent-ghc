@@ -1,6 +1,6 @@
 # Rust RTS handoff · 3 December 2026
 
-The latest runtime changes are `044b99c012` and `94847117ad` on `rust-rts` after a rebase onto upstream GHC `56abdcf4b1`. It targets x86-64 GNU/Linux with Rust 1.100.0. Enable the mixed RTS with `./configure --enable-rust-rts`. [Pull request #2](https://github.com/TharkunAB/dependent-ghc/pull/2) · [Port roadmap](docs/rts/rust-port-roadmap.md)
+The latest runtime changes are `9d06ba02d1` through `488fdea15e` on `rust-rts` after a rebase onto upstream GHC `56abdcf4b1`. It targets x86-64 GNU/Linux with Rust 1.100.0. Enable the mixed RTS with `./configure --enable-rust-rts`. [Pull request #2](https://github.com/TharkunAB/dependent-ghc/pull/2) · [Port roadmap](docs/rts/rust-port-roadmap.md)
 
 ## Verified work
 
@@ -9,7 +9,7 @@ The latest runtime changes are `044b99c012` and `94847117ad` on `rust-rts` after
 - All four installed static RTS archives contain the corrected C and Rust objects. The four installed shared RTS libraries were relinked from existing objects. Each shared library has the same defined and undefined dynamic symbols as its preceding build.
 - At `015c081f4e`, the original live interior-key check passed in normal, threaded copying, threaded nonmoving, and debug nonmoving static programs, and in all four shared RTS ways. A C-inspected witness at that revision confirmed that an unreachable interior key lost its weak pointer and ran its finalizer in copying and nonmoving threaded debug programs with static and shared RTS libraries.
 
-Rust covers at least one operation in 83 of the 180 baseline C files. Complete C files by static build are 33 threaded release, 31 vanilla, 31 threaded debug, and 28 nonthreaded debug. Cmm has one partial file and no complete file out of 17.
+Rust covers at least one operation in 87 of the 180 baseline C files. Complete C files by static build are 33 threaded release, 31 vanilla, 31 threaded debug, and 28 nonthreaded debug. Cmm has one partial file and no complete file out of 17. Assembly has no complete file out of five.
 
 ## Latest C qualification
 
@@ -24,6 +24,14 @@ Direct builds replaced the three changed C objects in all four static archives a
 `18a69516ce` fixes proddable interval coalescing and address-limit checks in C before its Rust port. An interval from 110 to 140 previously merged with a right interval ending at 130 and lost its tail. A controlled run reproduced the loss. The corrected C set preserved the tail and matched a 256-point independent model across one million deterministic queries. It also accepted a range at `UINTPTR_MAX`, rejected a wrapping range, and compiled in all four RTS configurations.
 
 ## Latest Rust coverage
+
+`9d06ba02d1` moves the select delay-target calculation to Rust. Direct comparisons matched 200,024 cases under UBSan. Select-mode Haskell delays passed in vanilla and nonthreaded debug, static and shared. GDB reached Rust in the vanilla static path. The threaded RTS does not offer the select I/O manager.
+
+`12be74b7ae` moves decimal HPC token parsing to Rust; `488fdea15e` keeps the previous libc `getc` dependency. Direct checks matched 10,008 values and stream positions. A `-fhpc` Haskell program wrote and then read a `.tix` file in all eight linked ways. GDB reached the Rust parser in the vanilla static read.
+
+`2a1ea9125e` routes numeric IPE closure descriptions through the existing Rust formatter. A C shim matched `snprintf` for 100,010 values in all eight linked ways.
+
+`be53530824` moves the large M32 allocation decision to Rust. Direct C/Rust checks matched 343,388 cases. A Haskell C shim allocated and freed both sizes in all four static ways; GDB reached Rust during a vanilla static allocation. A GHCi native object load returned 42 using the installed threaded shared RTS, but did not hit the Rust helper. GHCi's M32 path remains unqualified. Four shared libraries retained their dynamic symbol sets and load metadata. All four C files passed C-only and ThreadSanitizer fallback syntax checks in four ways. This batch has no performance measurement.
 
 `044b99c012` moves the idle-GC activity state to Rust. Its sequentially consistent exchange and relaxed load matched a C atomic reference for 100,000 transitions. All eight linked RTS ways passed an idle-timer Haskell workload. GDB stopped in the Rust exchange during the vanilla static run.
 
@@ -99,7 +107,7 @@ Direct builds installed the changed C and Rust objects in all four static archiv
 
 Compile changed RTS C and Rust objects directly for each affected way. Replace the object in each static archive or relink the shared RTS from the existing objects. Check archive members, shared symbols, loaded library paths, and Haskell behavior. Use Hadrian's `quick` flavour for upstream rebases and integration milestones. Defer full `-O0` and `-O2` comparisons until the C files are covered and the RTS is pure Rust.
 
-The full Hadrian build at `94847117ad` remains pending. Its earlier RTS-only retry hit a 12 GiB job limit during library linking. The direct RTS builds and installed-library checks above passed. The generated stage1 compiler, libraries, and RTS outputs are in this worktree's `_build` directory.
+The full Hadrian build at the current tip remains pending. Its earlier RTS-only retry hit a 12 GiB job limit during library linking. The direct RTS builds and installed-library checks above passed. The generated stage1 compiler, libraries, and RTS outputs are in this worktree's `_build` directory.
 
 ## Open correctness work
 
