@@ -56,9 +56,29 @@ The branch includes compiler revision `0272657781f984bb90a88becc228eb45e87de903`
 
 The native Stage 2 build and all 11 selected source and API tests passed. The source-hidden client and explicit erased-binder checks passed at `-O0` and `-O2`. Programming Language Foundations in Haskell passed all 43 compiler checks with its library revision `3b3d6e63e9`. The new retained-index example printed `(GT,Proxy)`.
 
+### Retained induction on naturals
+
+Compiler `fa7e9dae2c` handles a natural bound by `foreach (n %L :: Nat)`.
+A constructor match on that argument makes its predecessor available as a
+logical argument in the successor branch. The current Showcase proves
+right identity for the ordinary addition function from the library:
+
+```haskell
+plusZeroLogical :: foreach (n %L :: DepBase.Nat) -> DepBase.plus n 0 :~: n
+plusZeroLogical DepBase.Zero = Refl
+plusZeroLogical (DepBase.Succ k) = case plusZeroLogical k of Refl -> Refl
+```
+
+A client with only its provider's interface and object ran the proof at
+`-O0` and `-O2` with Core and STG lint. The same recursive call on a
+predecessor from a programmatic argument gives GHC-89317. An irrefutable
+pattern and a shadowed predecessor also fail the source checks. This proof
+inspects a runtime natural. Equality reflection for induction at an erased
+index remains open. [Runnable example](docs/dependent-haskell/Showcase.hs) · [Compiler checks](testsuite/tests/dependent/should_run/LogicalRetainedEnum.sh)
+
 ### Where to resume
 
-The Showcase driver passed all 643 expected output lines, generated interface checks, and source-hidden client checks with this compiler. Its family-prefix example reads unannotated `ForallVisT` and `ArrowT` as matchable in a reified kind. Template Haskell reports consumed family parameters as explicitly unmatchable. Both the earlier compiler at `ca43ec5038` and this compiler returned these shapes.
+The Showcase driver passed all 644 expected output lines, generated interface checks, and source-hidden client checks on `fa7e9dae2c`. Its family-prefix example reads unannotated `ForallVisT` and `ArrowT` as matchable in a reified kind. Template Haskell reports consumed family parameters as explicitly unmatchable. Both the earlier compiler at `ca43ec5038` and this compiler returned these shapes.
 
 Showcase needs the library revision that exports `minSize` and `Data.Char.Dependent`. Set `DEPENDENT_BASE_DIR` to the `dependent-base` subdirectory of that checkout. Then run the driver from the compiler checkout. [Compatible library revision](https://github.com/TharkunAB/dependent-libraries/tree/e75265894f5ad2f65646b7d2ac77fb0031dcdc64)
 
@@ -66,7 +86,7 @@ Showcase needs the library revision that exports `minSize` and `Data.Char.Depend
 bash docs/dependent-haskell/check-showcase.sh "$ghc" "$("$ghc" --print-libdir)"
 ```
 
-The whole ordinary GHC testsuite and the next step for checked equality reflection remain open.
+The earlier `0272657781` compiler completed the ordinary suite with 11,553 expected passes, 100 expected failures, and 18 unexpected diagnostic, output, or build-location differences. A replay with a separate temporary directory resolved the build-location difference. Ordinary-suite qualification of the retained-induction revision and checked equality reflection remains open.
 
 ## Run the compiler checks
 
