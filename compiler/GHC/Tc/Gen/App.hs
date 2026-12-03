@@ -4690,8 +4690,13 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
     go1 plan fun_orig pos acc fun_ty ( ETypeArg { ea_loc_span = ctxt, ea_hs_ty = hs_ty
                                              , ea_ty_source = source }
                                   : rest_args )
-      = do { (written, original) <- tcVTA fun_conc_tvs fun_ty source hs_ty
-           ; choice <- refineScopedChoices fun_orig fun_ty (Identity written)
+      = do { let direct = not (isGeneratedSrcSpan (locA ctxt))
+                           && not (any consumed_value acc)
+           ; (term_mode, written, original) <-
+               tcVTAWithMode (if direct then Just tc_fun else Nothing) fun_conc_tvs fun_ty source hs_ty
+           ; choice <- case term_mode of
+               ProgrammaticMode -> refineScopedChoices fun_orig fun_ty (Identity written)
+               LogicalMode -> pure Nothing
            ; let (ty_arg, inst_ty) = case choice of
                    Just (Identity ty) -> (ty, piResultTy fun_ty ty)
                    Nothing -> (written, original)
@@ -8607,16 +8612,79 @@ tcVTA :: ConcreteTyVars
       -> Maybe HsAppTypeSource  -- ^ Written argument, if lifted
       -> LHsWcType GhcRn   -- ^ Argument type
       -> TcM (TcType, TcType)
--- Deal with a visible type application
--- The function type has already had its Inferred binders instantiated
-tcVTA conc_tvs fun_ty source hs_ty
+tcVTA conc_tvs fun_ty source hs_ty = do
+  (_, arg, result) <- tcVTAWithMode Nothing conc_tvs fun_ty source hs_ty
+  pure (arg, result)
+
+-- | Deal with a written type application after instantiating inferred binders.
+-- Only the main source application path supplies a direct callee.
+tcVTAWithMode :: Maybe (HsExpr GhcTc) -> ConcreteTyVars -> TcType
+              -> Maybe HsAppTypeSource -> LHsWcType GhcRn
+              -> TcM (TerminationMode, TcType, TcType)
+tcVTAWithMode fun conc_tvs fun_ty source hs_ty
   | Just (ma, tvb, inner_ty) <- tcSplitForAllTyVarBinder_maybe fun_ty
   , isSpecifiedForAllTyFlag (binderFlag tvb)
-  = do { tc_inst_forall_arg conc_tvs (ma, tvb, inner_ty) source hs_ty }
+  = case forAllTermMode (binderFlag tvb) of
+      ProgrammaticMode -> do
+        (arg, result) <- tc_inst_forall_arg conc_tvs (ma, tvb, inner_ty) source hs_ty
+        pure (ProgrammaticMode, arg, result)
+      LogicalMode -> do
+        arg <- tcLogicalErasedTypeApp fun source hs_ty (tyVarKind (binderVar tvb))
+        pure (LogicalMode, arg, piResultTy fun_ty arg)
 
   | otherwise
   = do { (_, fun_ty) <- liftZonkM $ zonkTidyTcType emptyTidyEnv fun_ty
        ; failWith $ TcRnInvalidTypeApplication fun_ty hs_ty }
+
+-- | Check a written argument before instantiating a specified logical forall.
+-- See Note [Explicit erased logical arguments].
+tcLogicalErasedTypeApp :: Maybe (HsExpr GhcTc) -> Maybe HsAppTypeSource
+                       -> LHsWcType GhcRn -> TcType -> TcM TcType
+tcLogicalErasedTypeApp fun source arg domain
+  | Just (HsVar _ (L _ owner)) <- fun
+  , Just expected <- logicalEnumerationTyCon_maybe domain
+  , HsWC { hswc_ext = [], hswc_body = written } <- arg
+  , HsTyVar _ _ name <- unLoc (ignoreParens written)
+  = do { env <- getGblEnv
+       ; deferred <- anyDeferHoleFlags
+       ; th_lvl <- getThLevel
+       ; let allowed = case th_lvl of
+               TypedBrack {} -> False
+               _ -> not deferred && nameIsLocalOrFrom (tcg_semantic_mod env) (idName owner)
+       ; unless allowed $ failWithTc TcRnErasedLogicalModifierUnavailable
+       ; checked <- tcHsTypeAppWithSource source False arg domain
+       ; let written_name = unLocWithUserRdr name
+       ; finite <- case checked of
+           TyConApp tc []
+             | Just con <- isPromotedDataCon_maybe tc ->
+                 pure (dataConTyCon con == expected && dataConName con == written_name)
+           TyVarTy v -> do
+             binding <- tcLookupLcl_maybe written_name
+             pure $ case binding of
+               Just (ATyVar _ actual) ->
+                    isTcTyVar actual && isSkolemTyVar actual
+                 && varTermMode actual == LogicalMode && actual == v
+               _ -> False
+           _ -> pure False
+       ; unless finite $ failWithTc TcRnErasedLogicalModifierUnavailable
+       ; return checked }
+  | otherwise
+  = failWithTc TcRnErasedLogicalModifierUnavailable
+
+{- Note [Explicit erased logical arguments]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A type checker metavariable is not a logical premise. Check the written
+argument before substituting it into the result or refining it from scoped
+dictionary constraints. The checked constructor must be the one named by
+the source, from the exact enumeration. For a variable, use the renamed
+occurrence to look up the skolem. The local environment can index a fresh
+skolem with its old source name. Check mode and identity on that binding.
+
+This pass checks applications to direct local callees. Until source
+formation and separate compilation are qualified, reject imports, generated
+applications, and deferred errors. Other instantiation paths still reject
+logical binders. This check does not enable logical forall declarations.
+-}
 
 -- See Note [Visible type application and abstraction]
 tcVDQ :: ConcreteTyVars              -- See Note [Representation-polymorphism checking built-ins]

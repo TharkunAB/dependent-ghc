@@ -51,12 +51,14 @@ alternative even when the condition is a constant. A conditional that
 uses a user-defined `ifThenElse` requires a separate derivation for that
 function call.
 
-Logical erased foralls remain unavailable in source. The visible type
-application checker and the main implicit term and kind instantiators reject
-these binders before substituting an argument. An erased logical source
-binder needs a checked explicit argument and a lexical premise for any
-forwarded logical type variable. Inferred arguments need their own rule.
-Type erasure alone does not establish that premise.
+Logical erased forall declarations remain unavailable in source. The
+ordinary explicit type application checker handles internally supplied
+specified logical foralls for direct local calls. It checks a promoted
+nullary constructor of the declared enumeration or the exact lexical
+logical skolem. It checks the argument before substituting it into the
+result. Implicit term and kind instantiation lack a logical premise
+and remain restricted. Imported logical foralls need a source and
+interface round trip before the direct-call check can admit them.
 
 ## Typing and evidence
 
