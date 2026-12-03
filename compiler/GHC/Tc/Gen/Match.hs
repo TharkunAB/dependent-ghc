@@ -704,9 +704,9 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
 
     tc_retained_dispatched gadt_cols matches
       | arity == 1
-      , DepFunTy DepFunVisible binder _ <- coreFullView ty
-      , not (isNativeIndexId binder || isStrictRetainedRecordId binder)
-      , 0 `elem` gadt_cols
+      , DepFunTy (VisibleDepFun mode) binder _ <- coreFullView ty
+      , mode == LogicalMode ||
+        (not (isNativeIndexId binder || isStrictRetainedRecordId binder) && 0 `elem` gadt_cols)
       = do { (_, constructors) <- lookupMatchDataCons (varType binder)
            ; let names = mkNameSet (map dataConName constructors)
            ; case mg_alts matches of
@@ -716,12 +716,16 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
                      let pat = L loc (VarPat noExtField (noLocA name))
                          scrutinee = L loc (HsVar noExtField (noLocA (noUserRdr name)))
                          outer = mkSimpleMatch (LamAlt LamSingle) (L loc [pat]) scrutinee
-                         check_case _ result = do
-                           index <- tcLookupId name
-                           tcEmitBindingUsage (singleUsageUE index)
-                           cases <- tcIndexedCaseMatches index CaseAlt (Scaled (idMult index) (varType index))
-                                      (matches { mg_alts = L loc alternatives }) result
-                           return (L loc (HsCase CaseAlt (nlHsVar index) cases))
+                         case_group = matches { mg_alts = L loc alternatives }
+                         check_case _ result
+                           | mode == LogicalMode
+                           = tcBody (L loc (HsCase CaseAlt scrutinee case_group)) result
+                           | otherwise = do
+                               index <- tcLookupId name
+                               tcEmitBindingUsage (singleUsageUE index)
+                               cases <- tcIndexedCaseMatches index CaseAlt
+                                          (Scaled (idMult index) (varType index)) case_group result
+                               return (L loc (HsCase CaseAlt (nlHsVar index) cases))
                      tcRetainedVarMatches herald ctxt ty [pat] $ \pat_tys rhs_ty _ _ ->
                        tcMatches mctxt check_case (invis_pat_tys ++ pat_tys) rhs_ty
                          (matches { mg_alts = L loc [outer] })
@@ -1388,7 +1392,8 @@ constructor alternative each field of that tree is finite. Make this
 premise available at occurrences of the actual pattern binders while
 checking the branch. A case on a programmatic argument supplies no such
 premise. The generated motive takes its scrutinee at the original mode,
-so Core Lint can derive the field facts from the enclosing case.
+so Core Lint can derive the field facts from the enclosing case. For a
+single logical argument, constructor equations use the same case checker.
 -}
 
 {- Note [Kind-dependent variables of a dependent case]
