@@ -10,7 +10,7 @@ NativeNestedRetainedCaseReject.hs:12:34: error: [GHC-05617]
       In the first argument of ‘Just’, namely ‘(MkArrow b a x)’
       In the expression: Just (MkArrow b a x)
     • Relevant bindings include
-        x_a4rA :: Term g (Arr a2 b1) (bound at <no location info>)
+        x :: Term g (Arr a2 b1) (bound at <no location info>)
 
 NativeNestedRetainedCaseReject.hs:19:34: error: [GHC-83865]
     • Couldn't match type ‘_’ with ‘Arr a1 b’
@@ -24,7 +24,7 @@ NativeNestedRetainedCaseReject.hs:19:34: error: [GHC-83865]
 
 NativeNestedRetainedCaseReject.hs:28:5: error: [GHC-18872]
     • Couldn't match type ‘Many’ with ‘One’
-        arising from multiplicity of ‘x_a4qP’
+        arising from multiplicity of ‘x’
     • In the expression:
         case t of
           Nat -> Nothing

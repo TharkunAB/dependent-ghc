@@ -7,9 +7,8 @@ NativeOpenMatchabilityWrongCong.hs:16:32: error: [GHC-05617]
       Expected: add (add m n) p1 :~: add m (add n p1)
         Actual: add (add n m) p1 :~: add n (add m p1)
       Note: GHC cannot determine the arguments of the function ‘add’ from its result.
-    • In the second argument of ‘cong’, namely
-        ‘(wrongAssoc n_aHe m p_aHf)’
-      In the expression: cong S (wrongAssoc n_aHe m p_aHf)
+    • In the second argument of ‘cong’, namely ‘(wrongAssoc n m p)’
+      In the expression: cong S (wrongAssoc n m p)
       In an equation for ‘wrongAssoc’:
           wrongAssoc (S m) n p = cong S (wrongAssoc n m p)
 
