@@ -18,13 +18,13 @@ After the RTS C API is covered, move GHC callers to Rust entries in small groups
 
 ## Current coverage
 
-For RTS-only changes, compile changed C and Rust objects directly for the affected ways. Replace their static archive members or relink the shared RTS from existing objects. Check installed libraries and run Haskell programs through the public entry points. Use Hadrian's `quick` flavour for upstream rebases and integration milestones. Defer full `-O0` and `-O2` comparisons until the C files are covered and the RTS is pure Rust.
+For RTS-only changes, compile changed C and Rust objects directly for the affected ways. Replace their static archive members or relink the shared RTS from existing objects. Check installed libraries and run Haskell programs through the public entry points. Reserve the next Hadrian build for final integration after C API coverage. Defer full `-O0` and `-O2` comparisons until the C files are covered and the RTS is pure Rust.
 
-At `58eb0b5ec5`, 81 of the 181 current RTS C files have no Rust operation. This inventory uses the rebased upstream source list and the current Rust guards; four covered callers use shared headers instead of a guard in their C file. Directory counts include code for other targets and build options.
+At `121b2ce8cc`, 79 of the 181 current RTS C files have no Rust operation. This inventory uses the rebased upstream source list and the current Rust guards; four covered callers use shared headers instead of a guard in their C file. Directory counts include code for other targets and build options.
 
 | Source area | Files without a Rust operation | Examples |
 | --- | ---: | --- |
-| RTS root | 28 | `Interpreter.c`, `RtsStartup.c`, `Threads.c` |
+| RTS root | 26 | `Interpreter.c`, `Threads.c` |
 | Storage and GC (`sm`) | 11 | `Storage.c`, `Evac.c`, `Scav.c` |
 | Linker | 15 | `Elf.c`, `MMap.c`, Mach-O and PE loaders |
 | POSIX | 0 | All 13 POSIX files have at least one Rust operation. |
@@ -34,9 +34,9 @@ At `58eb0b5ec5`, 81 of the 181 current RTS C files have no Rust operation. This 
 | Primitive operations | 1 | `longlong.c`, used on 32-bit targets |
 | Wasm | 6 | OS memory, threads, and JavaScript FFI |
 | Windows | 13 | I/O managers, OS memory, threads, and signals |
-| **Total** | **81** | |
+| **Total** | **79** | |
 
-Complete the native x86-64 paths first. Then use target builds and running programs for the Windows, Wasm, 32-bit, and architecture-specific linker files. The 100 touched files also need their remaining C operations triaged before the RTS is pure Rust.
+Complete the native x86-64 paths first. Then use target builds and running programs for the Windows, Wasm, 32-bit, and architecture-specific linker files. The 102 touched files also need their remaining C operations triaged before the RTS is pure Rust.
 
 At `c3bc290292`, C resolves the owner of an interior compact closure before its liveness check. At `40e224cf7e`, the Rust liveness path does the same. At `015c081f4e`, C uses owner metadata for nonmoving weak keys and debug checks. The registered static and shared RTS libraries passed the live interior-key regression and the dead-key finalizer witness under copying and nonmoving GC. The direct shared libraries retained their dynamic symbol sets.
 
@@ -144,6 +144,10 @@ The saved C and rebuilt Rust paths returned identical pointer identities and tag
 At `b7bd94fe78`, Rust writes the payloads of 16 scalar and pointer `rts_mk*` constructors, selects the tagged Boolean closure, and writes both `rts_apply` arguments. C keeps allocation, headers, cached `Char` and `Int` selection, and the `rts_mkString` call sequence. The evaluation and task-control entries remain in C. At `26fccfa74b`, Rust selects and names the native I/O manager when the compiled manager set matches the checked Linux enum values. C keeps the public entries, global assignment, error reporting, and other configurations. At `58eb0b5ec5`, Rust removes a matching path extension; C retains the public `dropExtension` entry. These changes do not increase the **100/181** first-touch count or the complete-file counts.
 
 One targeted Hadrian `quick` RTS build installed four static archives and four shared libraries for this six-file batch. A public C program matched the saved constructor output in all eight linked ways. The inputs included integer limits, signed zero, subnormals, NaN payloads, pointer identities, Boolean tags, and `rts_apply` slots. All 24 available I/O manager selections matched the C `--info` output and completed a live timer wait in the eight ways. A static caller matched eight C path-extension cases. The four shared libraries kept their exported symbol sets and load metadata. GDB reached Rust from a static and a shared `rts_mkInt8` call and from RTS startup. C syntax checks covered the four native ways, ThreadSanitizer fallback, and profiling. The actual profiling use of `dropExtension`, other targets, a full compiler build, and performance remain unqualified.
+
+At `121b2ce8cc`, **102/181 C files** have a Rust operation. `RtsStartup.c` and `MarkSlop.c` are the two new files. C still calls the exit hook, manages RTS startup and shutdown, and implements the inline slop marker. Rust calls `exit` after the hook and writes the out-of-line slop marker with the same relaxed and release stores as C. Rust also calls `freeMyTask` from `rts_done`; C still owns task cleanup. These files remain partial.
+
+The same batch extends eight already touched files. Rust handles idle-GC pending and deadlock decisions, trace-cache initialization, sleep retries, POSIX clock reads, seven OS-thread operations, terminal restoration, and two ticker setup writes. C keeps the surrounding state and error paths. A targeted Hadrian `quick` RTS build completed in 2m58s. Direct programs matched the saved C outputs in the four static and four shared ways where the entries were available. They checked slop markers, exit hooks and status, task cleanup, trace flags, timer waits, OS threads, terminal reset, CPU clocks, idle-GC states, and array-shrink sanity under copying and nonmoving GC. The four shared libraries retained their dynamic symbol sets and load metadata. This batch has no full compiler build, profiling or ThreadSanitizer check, cross-target result, or performance measurement.
 
 At `27352bc3e2`, C clamps positive poll waits before adding the rounding increment. UBSan reproduced signed overflow for a wait near `INT64_MAX`; corrected C matched a safe division-and-remainder oracle on 1,000,012 values. Corrected C and Rust then matched a separate oracle on 1,000,012 direct cases per conversion, including zero, indefinite waits, saturation, and unchanged output structs for indefinite waits. Nine paired process-CPU measurements of 20 million calls to each conversion gave median Rust/C ratios of 1.072 for short waits, 1.019 for capped waits, and 1.189 for zero or indefinite waits. These direct-call timings do not measure event-loop time.
 
