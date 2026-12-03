@@ -17,7 +17,7 @@ test('NatNativeInterface',
       extra_files(['NatNativeInterface.sh', 'NatNativeModule.hs',
                    'NativeNatSchema.hs', 'NativeNatProvider.hs',
                    'NativeNatProvider.hs-boot', 'NativeNatProviderGraph.hs',
-                   'NatNativeDemand.hs', 'NatNativeRebind.hs'])],
+                   'NatNativeDemand.hs', 'NatNativeRebind.hs', 'NatNativeModeClient.hs'])],
      run_command,
      [f'"{config.compiler}" --make -v0 -package ghc NatNativeModule.hs -o producer '
       f'&& bash NatNativeInterface.sh "{config.compiler}" "{config.ghc_pkg}" "{config.libdir}" ./producer'])

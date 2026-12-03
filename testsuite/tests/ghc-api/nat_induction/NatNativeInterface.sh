@@ -16,7 +16,7 @@ db="$work/packages"
 base_id=$("${pkg[@]}" field base id --simple-output)
 mkdir "$work/schema" "$work/decl" "$work/client"
 cp NativeNatProvider.hs NativeNatProvider.hs-boot NativeNatProviderGraph.hs "$work/decl"
-cp NatNativeDemand.hs NatNativeRebind.hs "$work/client"
+cp NatNativeDemand.hs NatNativeRebind.hs NatNativeModeClient.hs "$work/client"
 
 register() {
     local package=$1 module=$2 library=$3 dependencies=$4
@@ -87,6 +87,24 @@ test ! -e "$work/assembly-failed"
 printf 'REJECT assembler failure without publishing output\n'
 ar rcs "$work/artifacts/libHSnat-native-1.a" "$work/artifacts/NativeNatProvider.o"
 register nat-native NativeNatProvider "$work/artifacts" "$base_id nat-schema-1"
+
+(
+    cd "$work/client"
+    check=("${ghc[@]}" -c -fno-code -fforce-recomp -i -package-db "$db"
+           -package-id nat-schema-1 -package-id nat-native-1 NatNativeModeClient.hs)
+    "${check[@]}"
+    for mode in PROGRAMMATIC OPEN_FAMILY WILDCARD OMITTED; do
+        if "${check[@]}" -D"$mode" > "$mode.log" 2>&1; then
+            echo "unexpected logical argument accepted: $mode" >&2
+            exit 1
+        fi
+        reason='A logical type argument must be a finite tree'
+        if [[ $mode == OMITTED ]]; then reason='A logical forall argument must be supplied'; fi
+        grep -Fq '[GHC-43987]' "$mode.log" && grep -Fq "$reason" "$mode.log" \
+            || { cat "$mode.log" >&2; exit 1; }
+    done
+)
+printf 'PASS imported logical forall checks closed, programmatic, open, wildcard and omitted arguments\n'
 
 for opt in 0 2; do
     run_client NatNativeDemand "$opt" '(17,42,True,True)'
