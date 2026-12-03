@@ -635,6 +635,12 @@ test('SystemDEErasedLogical',
                    'SystemDEErasedLogicalProvider.hs'])],
      run_command, ['bash SystemDEErasedLogical.sh "{compiler}" "{libdir}"'])
 
+test('SystemDECheckedReflectEq',
+     [only_ways(['normal']),
+      extra_files(['SystemDECheckedReflectEq.sh', 'SystemDECheckedReflectEq.hs',
+                   'SystemDECheckedReflectProvider.hs'])],
+     run_command, ['bash SystemDECheckedReflectEq.sh "{compiler}" "{libdir}"'])
+
 test('SystemDELogicalTidyResult',
      [only_ways(['normal']), extra_files(['SystemDELogicalTidyResultProvider.hs'])],
      multimod_compile_and_run, ['SystemDELogicalTidyResult', '-O0 -dcore-lint -dstg-lint'])

@@ -28,7 +28,7 @@ import {-# SOURCE #-} GHC.Tc.Gen.Expr( tcCheckMonoExpr, tcCheckPolyExpr, tcPolyE
 import GHC.Hs
 
 import GHC.Rename.Env ( addUsedGRE, DeprecationWarnings(AllDeprecationWarnings, NoDeprecationWarnings) )
-import GHC.Rename.Utils ( mkExpandedLExpr )
+import GHC.Rename.Utils ( mkExpandedExprTc, mkExpandedLExpr )
 import GHC.Tc.Gen.Head
 import GHC.Tc.Gen.Match ( tcCloseRuntimeScope )
 import {-# SOURCE #-} GHC.Tc.Gen.ClosedEval
@@ -83,7 +83,7 @@ import GHC.Core.Termination ( isFiniteLogicalArgument )
 import GHC.Core.Utils ( applyTypeToArgs, exprType, isVacuousRetainedBinder )
 import GHC.Core.FVs ( exprFreeVars, exprFreeVarsList )
 import GHC.Core.InstEnv ( ClsInst(is_tys), classNameInstances, lookupUniqueInstEnv, instanceDFunId )
-import GHC.Core.Predicate ( classMethodInstTy, getClassPredTys_maybe, getEqPredTys_maybe, isCoVarType )
+import GHC.Core.Predicate ( classMethodInstTy, getClassPredTys_maybe, getEqPredTys_maybe, isCoVarType, mkNomEqPred )
 import GHC.Core.TyCon
 import GHC.Core.TyCo.Rep
 import GHC.Core.TyCo.FVs
@@ -99,7 +99,7 @@ import GHC.Builtin.WiredIn.Types ( boolTy, charTy, doubleDataCon, doubleTy, eqCl
 import GHC.Builtin.PrimOps( tagToEnumKey )
 import GHC.Builtin.KnownKeys
 import GHC.Builtin.KnownOccs ( composeIdOcc, fromIntegerClassOpOcc, negateClassOpOcc )
-import GHC.Builtin.Modules ( gHC_INTERNAL_BASE )
+import GHC.Builtin.Modules ( gHC_INTERNAL_BASE, gHC_INTERNAL_DATA_TYPE_EQUALITY )
 
 import GHC.Driver.DynFlags ( GeneralFlag(Opt_DeferTypeErrors, Opt_DeferTypedHoles, Opt_DeferOutOfScopeVariables), DynFlags(reductionDepth), HasDynFlags(getDynFlags) )
 import GHC.Types.TyThing ( TyThing(AnId, AConLike, ATyCon) )
@@ -128,7 +128,7 @@ import GHC.Types.Literal.Floating ( LitFloatingType(..), doubleToLitFloating, fl
 import GHC.Types.Var.Env  ( emptyTidyEnv, mkInScopeSet )
 
 import GHC.Data.Maybe
-import GHC.Data.Bag ( bagToList, unitBag )
+import GHC.Data.Bag ( bagToList, unitBag, unionBags )
 import GHC.Data.FastString
 import Language.Haskell.Syntax.Text ( unpackHText )
 
@@ -549,11 +549,13 @@ tcApp :: HsExpr GhcRn        -- ^ The whole application (For error messages)
 -- See Note [tcApp: typechecking applications]
 -- See Note [splitHsApps] in GHC.Tc.Head
 tcApp rn_expr rn_fun rn_args exp_res_ty
-  = do { pack <- case rn_fun of
-                   HsVar _ (L _ (WithUserRdr _ name)) -> isExistsPackName name
-                   _ -> return False
+  = do { (pack, reflect) <- case rn_fun of
+           HsVar _ (L _ (WithUserRdr _ name)) -> (,) <$> isExistsPackName name <*> isReflectEqName name
+           _ -> return (False, False)
        ; if pack
          then tcExistsPack rn_expr rn_args exp_res_ty
+         else if reflect
+         then tcReflectEq rn_expr rn_args exp_res_ty
          else do
            { mb_dot <- if isStandardGetFieldHead rn_fun
                        then tcRewriteDependentDotApp rn_args
@@ -561,6 +563,84 @@ tcApp rn_expr rn_fun rn_args exp_res_ty
            ; case mb_dot of
                Just (sel_fun, sel_args) -> tcOrdinaryApp rn_expr sel_fun sel_args exp_res_ty
                Nothing                  -> tcOrdinaryApp rn_expr rn_fun rn_args exp_res_ty } }
+
+-- | Check a source reflection before introducing the equality for its body.
+-- See Note [Reflection of convertible endpoints].
+tcReflectEq :: HsExpr GhcRn -> [HsExprArg 'TcpRn] -> ExpRhoType -> TcM (HsExpr GhcTc)
+tcReflectEq original args result_ty = do
+  enabled <- xoptM LangExt.DependentTypes
+  unless enabled $ reject ReflectEqExtension
+  level <- getThLevel
+  case level of
+    Comp -> return ()
+    _ -> reject ReflectEqStaging
+  deferred <- anyDeferHoleFlags
+  when deferred $ reject ReflectEqDeferredErrors
+  (witness, body) <- case filter (not . paren) args of
+    [EValArg { ea_arg = w }, EValArg { ea_arg = b }] -> return (w, b)
+    _ -> reject ReflectEqSaturation
+  outer <- getLclEnv
+  (lhs, rhs, co) <- setLclEnv outer $ setSrcSpanA (getLoc witness) $
+    check_witness witness
+  given <- newEvVar (mkNomEqPred lhs rhs)
+  (ev_binds, checked) <- checkConstraints (SigTypeSkol GenSigCtxt) [] [given] $
+    setSrcSpanA (getLoc body) $ tcPolyExpr (unLoc body) result_ty
+  let binding = mkGivenEvBind given (evCoercion co)
+  binds <- case ev_binds of
+    TcEvBinds scope -> do
+      addTcEvBind scope binding
+      addNeededEvIds scope (unitVarSet given)
+      return ev_binds
+    EvBinds scope -> return (EvBinds (unitBag binding `unionBags` scope))
+  return (mkExpandedExprTc original (mkHsWrap (mkWpLet binds) checked))
+  where
+    reject :: ReflectEqProblem -> TcM a
+    reject = failWithTc . TcRnReflectEq
+
+    paren (EWrap EPar{}) = True
+    paren _ = False
+
+    check_witness witness
+      | L _ (ExprWithTySig _ literal sig) <- stripParensLHsExpr witness
+      , L _ (HsVar _ (L _ (WithUserRdr _ name))) <- stripParensLHsExpr literal
+      , nameModule_maybe name == Just gHC_INTERNAL_DATA_TYPE_EQUALITY
+      , nameOccName name == mkDataOcc "Refl"
+      , isCompleteHsSig sig = do
+          thing <- tcLookupGlobal name
+          con <- case thing of
+            AConLike (RealDataCon c) -> return c
+            _ -> reject ReflectEqWitness
+          proof_ty <- tcHsSigWcType True (ExprSigCtxt NoRRC) sig >>= liftZonkM . zonkTcType
+          case tcSplitTyConApp_maybe proof_ty of
+            Just (tc, [_, lhs, rhs]) | tc == dataConTyCon con -> check_endpoints witness lhs rhs
+            _ -> reject ReflectEqWitness
+      | otherwise = reject ReflectEqWitness
+
+    check_endpoints witness lhs rhs = do
+      let err = reject (ReflectEqEndpoints lhs rhs)
+      unless (typeKind lhs `tcEqType` typeKind rhs && all rigid [lhs, rhs]) err
+      loc <- getCtLocM (lexprCtOrigin witness) (Just TypeLevel)
+      Reduction left lhs' <- tcRewriteFamilyAxioms loc lhs
+      Reduction right rhs' <- tcRewriteFamilyAxioms loc rhs
+      let co = left `mkTransCo` mkSymCo right
+      unless (lhs' `tcEqType` rhs' && rigid (mkCoercionTy co)) err
+      return (lhs, rhs, co)
+
+    rigid ty = not (hasCoercionHole ty || anyFreeVarsOfType non_rigid ty)
+    non_rigid v = not (isTyVar v) || isTcTyVar v && isMetaTyVar v
+
+{- Note [Reflection of convertible endpoints]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A literal Refl at a checked equality type gives a proof in the outer
+context. Check this premise before introducing its equality. The source
+entry has an empty congruence context. A future caller under congruence
+must keep the outer context separate from its added binders.
+
+Only nominal conversion by the existing family rewriter supplies evidence.
+That rewriter uses no ambient Given or plugin equality. Do not evaluate a
+term to find Refl. The resulting evidence uses ordinary FC coercions and
+the body sees one new Given. The checked call emits no witness expression.
+-}
 
 recordPkgWanted :: AppUnpackState -> WantedConstraints -> TcM ()
 recordPkgWanted cur_st w

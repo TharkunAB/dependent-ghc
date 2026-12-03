@@ -1,13 +1,19 @@
+{-# LANGUAGE GADTs #-}
+{-# LANGUAGE PolyKinds #-}
+{-# LANGUAGE RankNTypes #-}
 {-# LANGUAGE Safe #-}
+{-# LANGUAGE TypeOperators #-}
 
--- | Type-level termination modes. Use 'L' for the logical mode and 'P' for
--- the programmatic mode.
+-- | Termination modes and checked equality reflection. Use 'L' for the
+-- logical mode and 'P' for the programmatic mode.
 module GHC.TerminationMode
   ( TerminationMode (..)
   , L
   , P
+  , reflectEq
   ) where
 
+import GHC.Internal.Data.Type.Equality ((:~:)(Refl))
 import GHC.Internal.Types (TerminationMode(..))
 
 -- | The logical mode.
@@ -15,3 +21,11 @@ type L = Logical
 
 -- | The programmatic mode.
 type P = Programmatic
+
+-- | Use a checked @Refl@ witness with convertible endpoints.
+-- With @DependentTypes@, write a saturated call with an explicitly typed
+-- @Refl@ as the first argument. The compiler checks the witness before it
+-- checks the body under the equality. The compiler uses a nominal coercion
+-- for the equality, so the checked call has no runtime witness.
+reflectEq :: forall {k} (a :: k) (b :: k) r. (a :~: b) -> ((a ~ b) => r) -> r
+reflectEq Refl body = body
