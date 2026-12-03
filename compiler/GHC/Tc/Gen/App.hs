@@ -6319,8 +6319,7 @@ checkLogicalSourceArgument ordinary_arrow dom arg = setSrcSpanA (getLoc arg) $ d
         (tc, actuals) <- tcSplitTyConApp_maybe domain
         let (univs, exs, eqs, theta, fields, result) = dataConFullSig con
         guard (dataConTyCon con == tc && null exs && null eqs && null theta
-               && null (dataConRepArgBinders con) && univs `equalLength` actuals
-               && (ordinary_arrow || null actuals))
+               && null (dataConRepArgBinders con) && univs `equalLength` actuals)
         let result' = if null univs then result else Subst.substTyWith univs actuals result
         guard (result' `tcEqType` domain)
         return (actuals, if null univs then fields else dataConInstOrigArgTys con actuals)

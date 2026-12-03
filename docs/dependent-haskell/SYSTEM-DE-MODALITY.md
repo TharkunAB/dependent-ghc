@@ -31,6 +31,8 @@ Passing `Succ n` requires a logical binding for its tail `n`. At each call the c
 argument before substituting it for `c`. A variable bound by an ordinary
 `foreach (c :: Colour)` supplies no logical evidence.
 
+A retained logical binder can use a closed parameterized domain such as `Maybe Bool`. At a call with `Just b`, the checker verifies the field at `Bool` before using the promoted constructor in the result. A programmatic `b` supplies no logical evidence.
+
 A constructor alternative on a retained logical natural exposes a finite
 predecessor. An ordinary recursive function can use it in a call that
 requires a logical argument:

@@ -43,6 +43,18 @@ HASKELL
 reject 89317 <<'HASKELL'
 bad = tag (id Red)
 HASKELL
+reject 89317 <<'HASKELL'
+bad :: Bool -> ()
+bad b = case tagMaybe (Just b) of Proxy -> ()
+HASKELL
+reject 89317 <<'HASKELL'
+bad :: foreach (m :: Maybe Bool) -> Proxy m
+bad m = tagMaybe m
+HASKELL
+reject 83865 <<'HASKELL'
+bad :: Proxy ('Just 'False)
+bad = tagMaybe (Just True)
+HASKELL
 reject 83865 <<'HASKELL'
 bad :: Proxy Red
 bad = tag Green

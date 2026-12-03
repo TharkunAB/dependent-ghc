@@ -1327,7 +1327,7 @@ tcCheckRetainedType allow_function witness_skol = go
                    -- See Note [Visible logical retained arguments].
                    ; when (term == LogicalMode) $ setSrcSpanA term_loc $ do
                        unless (visible && bndr_mult `tcEqType` ManyTy &&
-                               isStructuralLogicalDomain domain_ty) $
+                               isNativeClosedIndexType domain_ty) $
                          failWithTc TcRnLogicalModifierUnavailable
                        deferred <- or <$> mapM goptM
                          [Opt_DeferTypeErrors, Opt_DeferTypedHoles, Opt_DeferOutOfScopeVariables]
@@ -4412,12 +4412,6 @@ tcLogicalArrow arg res mult ma = do
   deferred <- or <$> mapM goptM [Opt_DeferTypeErrors, Opt_DeferTypedHoles, Opt_DeferOutOfScopeVariables]
   when deferred $ failWithTc (TcRnLogicalArrowRestriction LogicalArrowDeferredErrors)
   return (FunTy FTF_Logical unmatchableDataConTy manyDataConTy arg' res')
-
--- | A closed structural domain for a monomorphic logical argument.
-isStructuralLogicalDomain :: TcType -> Bool
-isStructuralLogicalDomain ty
-  | Just (_, []) <- tcSplitTyConApp_maybe ty = isNativeClosedIndexType ty
-  | otherwise = False
 
 -- | A closed lifted enumeration supported by ordinary source logical arrows.
 -- Check the constructor shape and the closed runtime type.
