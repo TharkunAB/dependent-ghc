@@ -64,9 +64,20 @@ GHC_STATIC_ASSERT(sizeof(clockid_t) == sizeof(int) &&
                   offsetof(struct timespec, tv_sec) == 0 &&
                   offsetof(struct timespec, tv_nsec) == 8,
                   "Rust timespec layout");
+GHC_STATIC_ASSERT(sizeof(struct timeval) == 16 &&
+                  offsetof(struct timeval, tv_sec) == 0 &&
+                  offsetof(struct timeval, tv_usec) == 8 &&
+                  sizeof(struct rusage) == 144 &&
+                  offsetof(struct rusage, ru_utime) == 0 &&
+                  offsetof(struct rusage, ru_stime) == 16 &&
+                  offsetof(struct rusage, ru_majflt) == 72,
+                  "Rust resource usage layout");
 RTS_PRIVATE int ghc_rust_clock_time_ns(clockid_t clock, StgWord64 *out);
 RTS_PRIVATE bool ghc_rust_thread_cpu_clock_usable(void);
 RTS_PRIVATE bool ghc_rust_process_cpu_clock_usable(int sc_cputime);
+RTS_PRIVATE Time ghc_rust_process_cpu_time_fallback(int who);
+RTS_PRIVATE void ghc_rust_unix_epoch_time(StgWord64 *sec, StgWord32 *nsec);
+RTS_PRIVATE W_ ghc_rust_page_faults(int who);
 #endif
 
 #if defined(HAVE_CLOCK_GETTIME)
@@ -180,12 +191,16 @@ Time getProcessCPUTime(void)
 #endif
 
     // fallback to getrusage
+#if defined(GHC_RUST_POSIX_CLOCK)
+    return ghc_rust_process_cpu_time_fallback(RUSAGE_SELF);
+#else
     {
         struct rusage t;
         getrusage(RUSAGE_SELF, &t);
         return SecondsToTime(t.ru_utime.tv_sec + t.ru_stime.tv_sec)
                 + USToTime(t.ru_utime.tv_usec + t.ru_stime.tv_usec);
     }
+#endif
 }
 
 StgWord64 getMonotonicNSec(void)
@@ -282,7 +297,9 @@ void getProcessTimes(Time *user, Time *elapsed)
 
 void getUnixEpochTime(StgWord64 *sec, StgWord32 *nsec)
 {
-#if defined(HAVE_GETTIMEOFDAY)
+#if defined(GHC_RUST_POSIX_CLOCK)
+    ghc_rust_unix_epoch_time(sec, nsec);
+#elif defined(HAVE_GETTIMEOFDAY)
     struct timeval tv;
     gettimeofday(&tv, (struct timezone *) NULL);
     *sec  = tv.tv_sec;
@@ -301,6 +318,8 @@ getPageFaults(void)
 {
 #if !defined(HAVE_GETRUSAGE) || defined(haiku_HOST_OS)
     return 0;
+#elif defined(GHC_RUST_POSIX_CLOCK)
+    return ghc_rust_page_faults(RUSAGE_SELF);
 #else
     struct rusage t;
     getrusage(RUSAGE_SELF, &t);
