@@ -3,11 +3,16 @@ PASS native entry copy.s | transportCopy_info
 PASS native entry elements.s | transportElements_info
 PASS native entry numeral.s | transportNumeral_info
 PASS native entry fiber.s | transportFiber_info
+PASS native entry double.s | transportDouble_info
+PASS native entry reset.s | transportReset_info
 REJECT otherFiber.s | expected both payloads to use the same indexed type constructor
 REJECT alienZero.s | expected a fixed finite Nat argument or a unique owned FromNatural zero equation
 REJECT overlappingZero.s | expected a fixed finite Nat argument or a unique owned FromNatural zero equation
 REJECT programmatic.s | expected a specified logical Nat binder and a specified programmatic binder
-REJECT wrongStep.s | invalid nominal Nat induction premise
+REJECT wrongStep.s | Nat induction steps use different successor contexts
+REJECT wrongPredecessor.s | invalid nominal Nat induction premise
+REJECT hiddenStep.s | invalid nominal Nat induction premise
+REJECT differentBase.s | expected a common finite base reduct
 REJECT nonfinite.s | expected a common finite base reduct
 REJECT no-code.s | unsupported producer mode
 REJECT llvm.s | unsupported producer mode

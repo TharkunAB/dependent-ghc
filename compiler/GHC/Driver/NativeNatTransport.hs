@@ -555,6 +555,8 @@ applyEndo (NatFamily family before after) n =
   in Reduction (mkTyConAppCo Nominal family (map reductionCoercion args))
                (mkTyConApp family (map reductionReducedType args))
 
+-- | Check the finite base and common successor context of both endomorphisms.
+-- See Note [Common Nat induction step].
 checkPremises :: LintConfig -> NatShape -> TyVar -> NatEndo -> NatEndo -> Either String ()
 checkPremises lint shape@(NatShape _ z s) n f g = do
   let zero = mkTyConTy z
@@ -566,10 +568,17 @@ checkPremises lint shape@(NatShape _ z s) n f g = do
             Reduction predArgs normalPred = applyEndo family predecessor
             Pair originalNext _ = coercionKind nextArgs
             Pair originalPred _ = coercionKind predArgs
-            close = mkTyConAppCo Nominal s [mkSymCo predArgs]
+            close_step !depth rhs
+              | rhs `eqType` normalPred =
+                  Right (depth, Reduction (mkSymCo predArgs) originalPred)
+              | TyConApp con [child] <- coreFullView rhs, con == s = do
+                  (count, Reduction close target) <- close_step (depth + 1) child
+                  pure (count, Reduction (mkTyConAppCo Nominal s [close]) (succOf target))
+              | otherwise = Left "invalid nominal Nat induction premise"
         Reduction proof rhs <- reduce nextCall
-        require "invalid nominal Nat induction premise" (rhs `eqType` succOf normalPred)
-        verifyNatCo lint [n] originalNext (succOf originalPred) (mkTransCo proof close)
+        (depth, Reduction close target) <- close_step (0 :: Int) rhs
+        verifyNatCo lint [n] originalNext target (mkTransCo proof close)
+        pure depth
   let leftCall@(Reduction leftArgs _) = applyEndo f zero
       rightCall@(Reduction rightArgs _) = applyEndo g zero
       Pair originalLeft _ = coercionKind leftArgs
@@ -579,8 +588,9 @@ checkPremises lint shape@(NatShape _ z s) n f g = do
   require "expected a common finite base reduct"
     (finiteNat shape leftBase && finiteNat shape rightBase && leftBase `eqType` rightBase)
   verifyNatCo lint [] originalLeft originalRight (mkTransCo left (mkSymCo right))
-  step f
-  step g
+  leftDepth <- step f
+  rightDepth <- step g
+  require "Nat induction steps use different successor contexts" (leftDepth == rightDepth)
   where
     reduce call@(Reduction argsCo ty) = case ty of
       TyConApp family args | Just (CTF (Just _)) <- closedTypeFamily_maybe family ->
@@ -588,6 +598,19 @@ checkPremises lint shape@(NatShape _ z s) n f g = do
           Just (Reduction co rhs) -> Right (Reduction (mkTransCo argsCo co) rhs)
           Nothing -> Left "closed family has no applicable constructor equation"
       _ -> Right call
+
+{- Note [Common Nat induction step]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Suppose f and g share a finite base. A single nominal reduction of each
+successor application must expose the same number of successor constructors
+around its own application at the lexical predecessor. The common context
+can be empty. It preserves the induction hypothesis by congruence.
+
+Lift each fixed-argument coercion back through its successor context. Check
+the complete step at the original endpoints, in the scope of the predecessor
+alone. Inspect synonyms with coreFullView. Do not reduce another family in
+the step result or accept a different recursive argument.
+-}
 
 -- | Check exact nominal endpoints and the permitted lexical scope.
 verifyNatCo :: LintConfig -> [TyVar] -> Type -> Type -> Coercion -> Either String ()
