@@ -5,8 +5,8 @@ import GHC.Prelude
 
 import GHC.Core (Alt(..), AltCon(..), Bind(..), CoreExpr, Expr(..), collectArgsTicks, isTypeArg)
 import GHC.Core.Coercion (isReflCo)
-import GHC.Core.DataCon (dataConInstArgTys, dataConOrigArgTys, dataConOrigResTy, dataConRepArgTys, dataConTyCon, dataConUnivTyVars)
-import GHC.Core.TyCo.Compare (eqType)
+import GHC.Core.DataCon (dataConInstArgTys, dataConInstOrigArgTys, dataConOrigArgTys, dataConOrigResTy, dataConRepArgTys, dataConTyCon, dataConUnivTyVars)
+import GHC.Core.TyCo.Compare (eqType, eqTypes)
 import GHC.Core.TyCo.Rep (Type(TyConApp, TyVarTy, TermVarTy), scaledThing)
 import GHC.Core.TyCon (isPromotedDataCon_maybe, tyConDataCons)
 import GHC.Core.Type (coreView, isNativeClosedIndexType, splitTyConApp_maybe, substTyWith)
@@ -15,7 +15,7 @@ import GHC.Types.Id (Id, isDataConWorkId_maybe, isJoinId)
 import GHC.Types.Tickish (tickishCounts)
 import GHC.Types.Var (Var, isLocalId, isNonCoVarId, isTyVar, varType)
 import GHC.Types.Var.Env (VarEnv, emptyVarEnv, extendVarEnv, extendVarEnvList, lookupVarEnv)
-import GHC.Utils.Misc (equalLength)
+import GHC.Utils.Misc (equalLength, splitAtList)
 
 import Data.Maybe (fromMaybe, isJust)
 
@@ -100,11 +100,15 @@ isFiniteLogicalIndex in_scope domain index =
     check expected arg | Just expanded <- coreView arg = check expected expanded
     check expected (TyVarTy v) = isTyVar v && variable expected v
     check expected (TermVarTy v) = isLocalId v && variable expected v
-    check expected (TyConApp tc fields)
+    check expected (TyConApp tc args)
       | Just con <- isPromotedDataCon_maybe tc
-      , null (dataConUnivTyVars con)
-      , dataConOrigResTy con `eqType` expected
-      = checkFields (dataConOrigArgTys con) fields
+      , Just (parent, actuals) <- splitTyConApp_maybe expected
+      , dataConTyCon con == parent
+      , let univs = dataConUnivTyVars con
+            (parameters, fields) = splitAtList univs args
+      , equalLength univs actuals, eqTypes parameters actuals
+      = checkFields (if null univs then dataConOrigArgTys con
+                                   else dataConInstOrigArgTys con actuals) fields
     check _ _ = False
 
     variable expected v = in_scope v && varType v `eqType` expected

@@ -52,8 +52,10 @@ for opt in O0 O2; do
         reject GHC-43987 -DNO_ARGUMENT SystemDEErasedLogical.hs
         expect_text "$implicit_message"
         reject GHC-43987 -DBAD_DOMAIN SystemDEErasedLogical.hs
-        expect_text 'An erased logical binder requires a closed lifted structural kind with no type parameters.'
+        expect_text 'An erased logical binder requires a closed lifted structural kind.'
         expect_source SystemDEErasedLogical.hs 'wrong :: forall (c %L :: Bool -> Bool). Proxy c'
+        reject GHC-43987 -DOPEN_DOMAIN SystemDEErasedLogical.hs
+        expect_text 'An erased logical binder requires a closed lifted structural kind.'
         if [[ $opt == O0 ]]; then
             grep -Fm1 '[GHC-43987]' reject.log
         fi
@@ -85,7 +87,7 @@ for opt in O0 O2; do
                 ../interfaces/SystemDEErasedLogicalProvider.o -o logical
             ./logical
 
-            for variant in PROGRAMMATIC WILDCARD WILDCARD_TAIL FAMILY_TAIL; do
+            for variant in PROGRAMMATIC WILDCARD WILDCARD_TAIL FAMILY_TAIL PROGRAMMATIC_PARAMETER FAMILY_PARAMETER; do
                 reject GHC-43987 -i../interfaces -D"$variant" SystemDEErasedLogicalClient.hs
                 expect_text "$operand_message"
             done

@@ -42,6 +42,10 @@ wrong = Proxy
 wrong :: (forall a. a -> a) -> (forall (c %L :: Colour). Proxy c)
 wrong _ = Proxy
 #endif
+#ifdef OPEN_DOMAIN
+wrong :: forall a (tag %L :: Maybe a). Proxy tag
+wrong = Proxy
+#endif
 #ifdef AMBIGUOUS
 wrong :: forall a (c %L :: Colour). Num a => Proxy c
 wrong = Proxy
