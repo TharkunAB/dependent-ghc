@@ -115,6 +115,9 @@ Dependent types
     parameter without ``@``, as in an ordinary call. The same spelling works
     on a retained argument with a unique scoped dictionary or a unique
     superclass projection. The result then depends on that dictionary.
+    A scoped method can take several retained arguments. For example, with
+    ``Eq a`` in scope and retained ``x`` and ``y`` of type ``a``, the type
+    can use ``x == y`` as an abstract index of kind ``Bool``.
     For example, if the selected instance defines ``convert True = 7`` at
     result type ``Int``, a call with that instance can refine the index to
     ``(7 :: Int)``. This works through a superclass constraint as well.

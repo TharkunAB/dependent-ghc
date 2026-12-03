@@ -6138,13 +6138,13 @@ tcRetainedValueOperand
 tcRetainedValueOperand resolve resolve_scoped_arg domain arg@(L loc original) = do
   scoped <- tcScopedClassOperand domain arg
   case scoped of
-    Just (selector, insts, operand_ty, dict_expr, index, operand) -> do
-      (_, checked_operand) <- tcScalingUsage ManyTy (resolve_scoped_arg operand_ty operand)
+    Just (selector, insts, dict_expr, operands, core) -> do
+      checked_operands <- forM operands $ \(index, operand) ->
+        snd <$> tcScalingUsage ManyTy (resolve_scoped_arg (varType index) operand)
       let wrapper = mkWpEvApps [EvExpr dict_expr] <.> mkWpTyApps insts
           method  = noLocA (mkHsWrap wrapper (mkHsVar (noLocA selector)))
-          call_tc = mkHsApps method [checked_operand]
-      pure (Core.mkApps (Core.Var selector) (map Core.Type insts ++ [dict_expr, Core.Var index]),
-            L loc (unLoc call_tc))
+          call_tc = mkHsApps method checked_operands
+      pure (core, L loc (unLoc call_tc))
     Nothing -> ground_or_ordinary
   where
     ground_or_ordinary
@@ -6236,44 +6236,49 @@ newScopedDictWanted orig pred_ty = do
 -- See Note [Scoped Given indices] and
 -- Note [Superclass projection for scoped class selectors] in "GHC.Core".
 tcScopedClassOperand :: Type -> LHsExpr GhcRn
-                     -> TcM (Maybe (Id, [Type], Type, Core.CoreExpr, Id, LHsExpr GhcRn))
+                     -> TcM (Maybe (Id, [Type], Core.CoreExpr, [(Id, LHsExpr GhcRn)], Core.CoreExpr))
 tcScopedClassOperand result_ty call
-  | HsApp _ method operand <- unLoc (stripParensLHsExpr call)
-  , let (head_expr, header_args) = split_header method []
+  | let (head_expr, args) = split_header call []
+  , not (null args)
   , HsVar _ method_name <- unLoc head_expr
   , let name = unLocWithUserRdr method_name
   , isExternalName name, isVarOcc (nameOccName name)
-  , HsVar _ operand_name <- unLoc (stripParensLHsExpr operand)
   = do { enabled <- xoptM LangExt.DependentTypes
        ; if not enabled then return Nothing else do
        { selector <- tcLookupIdMaybe name
-       ; actual <- tcLookupLcl_maybe (unLocWithUserRdr operand_name)
-       ; index_id <- case actual of
-           Just ATcId{tct_id = index} -> Just <$> liftZonkM (zonkId index)
-           _ -> return Nothing
-       ; givens <- liftZonkM . mapM zonkId =<< getLexicalGivens
-       ; case (selector, index_id) of
-           (Just sel, Just index)
+       ; case selector of
+           Just sel
              | Just cls <- isClassOpId_maybe sel
-             , isNativeOpaqueValueId index -> do
-               mb_insts <- resolve_insts cls sel header_args (varType index) givens
-               case mb_insts of
-                 Just insts
-                   | Just (predicate, domain, result) <- Core.nativeClassSelectorTys sel insts
-                   , varType index `tcEqType` domain && result `tcEqType` result_ty ->
-                     case Core.projectUniqueClassDict predicate givens of
-                       Core.ScopedDirectDict dict ->
-                         check_core sel insts domain (Core.Var dict) index operand
-                       Core.ScopedSuperclassDict _ sc_expr ->
-                         check_core sel insts domain sc_expr index operand
-                       _ -> return Nothing
-                 _ -> return Nothing
+             , Just (header_args, operands) <- splitClassMethodArguments cls sel args -> runMaybeT $ do
+               indices <- traverse (MaybeT . lookup_index) operands
+               givens <- liftMaybeT (liftZonkM . mapM zonkId =<< getLexicalGivens)
+               insts <- MaybeT (resolve_insts cls sel header_args (map varType indices) givens)
+               (predicate, _, _) <- MaybeT (pure (Core.nativeClassSelectorTys sel insts))
+               dict_expr <- MaybeT . pure $ case Core.projectUniqueClassDict predicate givens of
+                 Core.ScopedDirectDict dict -> Just (Core.Var dict)
+                 Core.ScopedSuperclassDict _ sc_expr -> Just sc_expr
+                 _ -> Nothing
+               let core = Core.mkApps (Core.Var sel) (map Core.Type insts ++ dict_expr : map Core.Var indices)
+               index <- MaybeT (pure (Core.nativeClassSelectorIndex core))
+               guard (typeKind index `tcEqType` result_ty)
+               return (sel, insts, dict_expr, zip indices operands, core)
            _ -> return Nothing } }
   where
     split_header expr args = case unLoc (stripParensLHsExpr expr) of
       HsAppType _ f ty -> split_header f (Right ty : args)
       HsApp _ f arg -> split_header f (Left arg : args)
+      OpApp _ a op b -> split_header op (Left a : Left b : args)
       _ -> (stripParensLHsExpr expr, args)
+
+    lookup_index operand
+      | HsVar _ operand_name <- unLoc (stripParensLHsExpr operand)
+      = do actual <- tcLookupLcl_maybe (unLocWithUserRdr operand_name)
+           case actual of
+             Just ATcId{tct_id = index} -> do
+               index' <- liftZonkM (zonkId index)
+               return (index' <$ guard (isNativeOpaqueValueId index'))
+             _ -> return Nothing
+      | otherwise = return Nothing
 
     peel_sel_bndrs 0 ty = Just ([], ty)
     peel_sel_bndrs k ty = do
@@ -6282,13 +6287,14 @@ tcScopedClassOperand result_ty call
       (bs, body) <- peel_sel_bndrs (k - 1) rest
       return (bndr : bs, body)
 
-    resolve_insts cls sel header_args operand_ty givens
+    resolve_insts cls sel header_args operand_tys givens
       | lengthIs (classTyVars cls) 1, null header_args
+      , [operand_ty] <- operand_tys
       , Just (_, Bndr _ (Invisible _), _) <- splitForAllForAllTyBinder_maybe (varType sel)
       = pure (Just [operand_ty])
       | Just (bndrs, body) <- peel_sel_bndrs (length (classTyVars cls)) (varType sel)
       , Just (FTF_C_T, _, _, _, method_ty) <- splitFunTy_maybe body
-      , Just (FTF_T_T, _, _, dom_tpl, _) <- splitFunTy_maybe method_ty
+      , Just doms <- classMethodValueDomains operand_tys method_ty
       = tryTcDiscardingErrs (pure Nothing) $ do
           let tvs = map binderVar bndrs
           (subst0, mvs) <- newMetaTyVars tvs
@@ -6301,7 +6307,8 @@ tcScopedClassOperand result_ty call
                   k_mv <- liftZonkM (zonkTcType (tyVarKind mv))
                   ty <- tcHsTypeApp hs_wc k_mv
                   discardResult (unifyType Nothing ty (mkTyVarTy mv))
-                discardResult (unifyType Nothing (Subst.substTy subst0 dom_tpl) operand_ty)
+                zipWithM_ (\dom actual -> discardResult (unifyType Nothing (Subst.substTy subst0 dom) actual))
+                  doms operand_tys
               insts0 <- liftZonkM (zonkTcTypes (mkTyVarTys mvs))
               let unsolved = [ mv | mv <- mvs, mv `elemVarSet` tyCoVarsOfTypes insts0 ]
               if null unsolved
@@ -6315,19 +6322,13 @@ tcScopedClassOperand result_ty call
                         , Just u <- [tcUnifyTys (\tv _ -> if tv `elem` unsolved then BindMe else DontBindMe) insts0 cand]
                         , all (\tv -> isJust (Subst.lookupTyVar u tv)) unsolved
                         , eqTypes (map (Subst.substTy u) insts0) cand
-                        , Just (_, dom, _) <- [Core.nativeClassSelectorTys sel cand]
-                        , dom `tcEqType` operand_ty ]
+                        , eqTypes (map (Subst.substTyWith tvs cand) doms) operand_tys ]
                       uniq_cands = nubBy eqTypes cands
                   pure $ case uniq_cands of
                     [chosen] -> Just chosen
                     _        -> Nothing
       | otherwise = pure Nothing
 
-    check_core sel insts domain dict_expr index op =
-      let core = Core.mkApps (Core.Var sel) (map Core.Type insts ++ [dict_expr, Core.Var index])
-      in pure $ case Core.nativeClassSelectorIndex core of
-           Just _  -> Just (sel, insts, domain, dict_expr, index, op)
-           Nothing -> Nothing
 tcScopedClassOperand _ _ = return Nothing
 
 {- Note [Scoped Given indices]

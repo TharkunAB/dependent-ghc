@@ -877,6 +877,10 @@ plugins are unaffected.
   eligible rigid dictionary stays in the index as an opaque method
   application. The `NativePromotedClassHeader` and
   `NativeScopedRequiredHeader` tests check both ground and scoped calls.
+- **Curried scoped calls:** `ClassAppTy` holds the selected dictionary and
+  the first operand. Ordinary applications check each following operand
+  against the next unrestricted argument type. The result remains abstract.
+  `NativeScopedBinary` checks `(==)`, `max`, and `(<>)` across interfaces.
 - **Status:** Implemented.
 
 ### L6. Computation over numeric types and constants in types

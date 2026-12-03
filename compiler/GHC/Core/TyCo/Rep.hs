@@ -283,6 +283,16 @@ application prototype] in GHC.Core.Lint. DepFunInvisible describes a
 retained value with different source application rules.
 -}
 
+{- Note [Curried scoped class applications]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ClassAppTy checks the selector, its lexical dictionary, and the first value
+argument. The stored result kind can be an arrow. Apply each later argument
+with AppTy and check it against the next unrestricted value domain. For
+example, a binary call keeps the dictionary in the ClassAppTy head of the
+AppTy. AppCo lifts forward equality at the later argument. The arrow remains
+unmatchable.
+-}
+
 {- Note [Lifted erased existentials]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 ExistsTy flag a body binds a in body. The binder kind can be Type or an index
