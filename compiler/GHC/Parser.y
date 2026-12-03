@@ -3140,7 +3140,7 @@ decl    :: { LHsDecl GhcPs }
         | splice_exp            { mkSpliceDecl $1 }
 
 rhs     :: { Located (GRHSs GhcPs (LHsExpr GhcPs)) }
-        : '=' exp wherebinds    {% runPV (unECP $2) >>= \ $2 ->
+        : '=' exp2 wherebinds    {% runPV (unECP $2) >>= \ $2 ->
                                   do { let bs = adaptWhereBinds $3
                                      ; let loc = (comb3 $1 $2 bs)
                                      ; let locg = (comb2 $1 $2)
