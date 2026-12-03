@@ -280,7 +280,7 @@ checkEntry lint families flags modl decl = do
     ForAllTy mn (Bndr n nf) (ForAllTy ma (Bndr a af) body)
       | mn `eqType` unmatchableDataConTy, ma `eqType` unmatchableDataConTy
       , binderIs LogicalMode n nf, binderIs ProgrammaticMode a af
-      , n /= a, varType a `eqType` liftedTypeKind -> Right (n, a, body)
+      , n /= a -> Right (n, a, body)
     _ -> Left "expected specified logical Nat and programmatic element binders"
   shape <- checkShape (varType n)
   (source, target) <- case splitFunTy_maybe arrow of
@@ -302,12 +302,19 @@ checkEntry lint families flags modl decl = do
     binderIs mode v flag = isTyVar v && varTermMode v == mode
       && cmpForAllTyFlagExactly flag (InvisibleForAll mode SpecifiedSpec) == EQ
 
--- | Find the index slot in two applications of the same data type. The other
--- slot must contain the same lexical element binder in both applications.
+-- | Find the two indices in applications of the same lifted type constructor.
+-- See Note [Fiber-polymorphic Nat transport].
 checkFiber :: Type -> TyVar -> Type -> Type -> Either String (Type, Type)
-checkFiber domain element source target = case (source, target) of
+checkFiber domain element source target = case (coreFullView source, coreFullView target) of
+  (AppTy (TyVarTy f) left, AppTy (TyVarTy g) right)
+    | f == element, g == element
+    , let expected = mkVisFunTyManyM domain liftedTypeKind
+    , all (\v -> varType v `eqType` expected) [element, f, g]
+    , typeKind left `eqType` domain, typeKind right `eqType` domain
+    -> Right (left, right)
   (TyConApp f [firstL, secondL], TyConApp g [firstR, secondR])
-    | f == g, isAlgTyCon f, not (isNewTyCon f), tyConArity f == 2
+    | varType element `eqType` liftedTypeKind
+    , f == g, isAlgTyCon f, not (isNewTyCon f), tyConArity f == 2
     , let usesElement (TyVarTy v) = v == element
           usesElement _ = False
           hasKind a b = eqType (tyConKind f) (mkVisFunTyManyM a (mkVisFunTyManyM b liftedTypeKind))
@@ -318,6 +325,17 @@ checkFiber domain element source target = case (source, target) of
           | usesElement firstL && usesElement firstR && hasKind liftedTypeKind domain -> Right (secondL, secondR)
         _ -> Left "expected a lifted data fiber with nominal index and representational element roles"
   _ -> Left "expected two applications of the same data fiber"
+
+{- Note [Fiber-polymorphic Nat transport]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The induction premises establish nominal equality of the indices. Applying
+one lexical type constructor p :: Nat -> Type to those indices preserves
+that equality. Check the same binder on both sides and require lifted
+results so the native function can return its payload unchanged.
+An ordinary client can instantiate p with ((:~:) left) and pass Refl.
+This yields a boxed equality at the checked indices without adding a rule
+to the Core coercion language.
+-}
 
 checkShape :: Type -> Either String NatShape
 checkShape domain@(TyConApp nat [])

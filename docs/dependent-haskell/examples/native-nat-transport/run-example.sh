@@ -98,9 +98,10 @@ compile_definition() {
         -package-env - -no-user-package-db -package-db "$db" -package-id sample-rows-1 \
         -this-unit-id "$3-1" -O2
 }
-for direction in Whole Reverse; do
+for direction in Whole Reverse Fiber; do
     source="$whole"
     if [[ $direction == Reverse ]]; then source="$PWD/ReverseTransport.hs"; fi
+    if [[ $direction == Fiber ]]; then source="$example/FiberTransport.hs"; fi
     unit="sample-${direction,,}"
     library="$work/$unit"
     name="${direction}Transport"
@@ -160,3 +161,23 @@ for opt in 0 2; do
     test "$result" = '(17,27,True,True)'
     printf 'PASS source-hidden whole derivation -O%s %s\n' "$opt" "$result"
 done
+
+cp "$example/FiberClient.hs" "$work/client/FiberClient.hs"
+cd "$work/client"
+for opt in 0 2; do
+    mkdir "fiber-$opt"
+    "${ghc[@]}" --make "-O$opt" -dcore-lint -dstg-lint -i -package-db "$db" \
+        -package-id sample-rows-1 -package-id sample-fiber-1 -outputdir "fiber-$opt" \
+        FiberClient.hs -o "fiber-$opt/client"
+    nm -u "fiber-$opt/Main.o" | grep -Eq 'FiberTransport_transport_(info|closure)$'
+    test "$("fiber-$opt/client")" = 42
+    printf 'PASS source-hidden boxed equality and row transport at an open index -O%s\n' "$opt"
+done
+if "${ghc[@]}" -c -fforce-recomp -fno-code -i -package-db "$db" -package-id sample-rows-1 \
+    -package-id sample-fiber-1 -DUNJUSTIFIED FiberClient.hs > direct.log 2>&1; then
+    echo 'neutral right identity accepted without its evidence' >&2
+    exit 1
+fi
+grep -Fq 'Join' direct.log
+grep -Fq "match type" direct.log
+printf 'REJECT direct Refl at the open family index\n'

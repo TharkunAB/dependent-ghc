@@ -78,14 +78,19 @@ checkProofUse bidirectional transport selects checked = do
 -- Find the differing index position so either supported argument order works.
 transportIndices :: Type -> Either String (TyVar, Type, Type)
 transportIndices ty = case coreFullView ty of
-    ForAllTy _ (Bndr n _) (ForAllTy _ _ arrow)
+    ForAllTy _ (Bndr n _) (ForAllTy _ (Bndr p _) arrow)
         | isTyVar n, varTermMode n == LogicalMode
-        , Just (_, _, _, source, result) <- splitFunTy_maybe arrow
-        , TyConApp f xs <- coreFullView source
-        , TyConApp g ys <- coreFullView result
-        , f == g, length xs == length ys
-        , [(l, r)] <- filter (not . uncurry eqType) (zip xs ys) -> Right (n, l, r)
-    _ -> Left "expected one distinct erased logical index in the declared transport"
+        , Just (_, _, _, source, result) <- splitFunTy_maybe arrow ->
+            case (coreFullView source, coreFullView result) of
+                (AppTy (TyVarTy f) l, AppTy (TyVarTy g) r)
+                    | f == p, g == p -> Right (n, l, r)
+                (TyConApp f xs, TyConApp g ys)
+                    | f == g, length xs == length ys
+                    , [(l, r)] <- filter (not . uncurry eqType) (zip xs ys) -> Right (n, l, r)
+                _ -> bad
+    _ -> bad
+  where
+    bad = Left "expected one distinct erased logical index in the declared transport"
 
 checkEquations :: DataCon -> DataCon -> DataCon -> Name -> MatchGroup GhcRn (LHsExpr GhcRn) -> Either String ()
 checkEquations zero succCon refl owner (MG{mg_alts = L _ alternatives}) = do

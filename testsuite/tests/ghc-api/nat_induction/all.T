@@ -31,6 +31,7 @@ test('NatRetainedSourceProof',
       extra_files([nat_example + file for file in
                    ['NatTransportFromSource.hs', 'NatTransportDefinition.hs', 'NatTransportProof.hs', 'RetainedProof.hs',
                     'Rows.hs', 'retag-declaration.hs-boot', 'RowClient.hs', 'WholeTransport.hs',
+                    'FiberTransport.hs', 'FiberClient.hs',
                     'run-example.sh']])],
      run_command,
      [f'"{config.compiler}" --make -v0 -package ghc -main-is NatTransportFromSource '
