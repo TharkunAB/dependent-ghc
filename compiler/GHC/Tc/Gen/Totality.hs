@@ -189,6 +189,7 @@ import GHC.Types.Var.Set
   , extendVarSetList
   , intersectVarSet
   , isEmptyVarSet
+  , minusVarSet
   , mkVarSet
   , sizeVarSet
   , unionVarSet
@@ -3632,6 +3633,21 @@ constructor. A syntactic search is not enough:
     check sees the parameters that the container's arguments carry, also for
     an imported container. The constructor's existential variables stay.
 
+  * A higher-order container such as @FieldStep lit red ord es es'@ can take
+    a partially applied recursive TyCon (such as @RStep@ or
+    @PrimFieldReduction sig@) as a parameter. The supplied prefix arguments
+    must satisfy the recursive occurrence rules, and the container parameter
+    becomes an active recursive variable. Inside the container's constructors,
+    any application headed by an active recursive variable requires all
+    arguments to carry no recursive or risky variables.
+
+  * Container arguments that carry only a bare first-order risky existential
+    variable (not tied to a recursive TyCon, constraint, or higher-kinded
+    existential) stay in the risky set inside the container instead of being
+    promoted to recursive variables. That keeps negative positions and
+    compound arguments rejected while allowing strictly positive indexed
+    fields such as @red x x'@ in non-recursive polymorphic GADTs.
+
 The normalisation uses a fuel bound, so that a looping family cannot make
 the check loop.
 -}
@@ -3757,6 +3773,17 @@ mentionsTyCons fam_envs rec_tcs ty =
   any (\tc -> tyConName tc `elemNameSet` rec_tcs || isOpaqueFamily tc)
       (reachableTyCons fam_envs ty)
 
+-- | Does a kind contain a function or quantifier arrow?
+hasHigherKinded :: Kind -> Bool
+hasHigherKinded k = case coreFullView k of
+  FunTy {}        -> True
+  ForAllTy {}     -> True
+  DepFunTy {}     -> True
+  TyConApp _ args -> any hasHigherKinded args
+  AppTy f a       -> hasHigherKinded f || hasHigherKinded a
+  CastTy t _      -> hasHigherKinded t
+  _               -> False
+
 -- | Check that every constructor of a data or newtype declaration is strictly
 -- positive with respect to its mutually recursive SCC.
 isStrictlyPositiveDatatype :: FamInstEnvs -> NameSet -> TyCon -> Bool
@@ -3768,19 +3795,26 @@ isStrictlyPositiveDatatype fam_envs scc_names tc =
       let (_, ex_tvs, _, theta, orig_args, _) = dataConFullSig dc
           constraints = dataConEqSpecPreds dc ++ theta
           risky = mkVarSet [ tv | tv <- ex_tvs, kindHoldsTypes (tyVarKind tv) ]
+          hk_risky = [ tv | tv <- ex_tvs, tv `elemVarSet` risky, hasHigherKinded (tyVarKind tv) ]
           -- An existential variable that appears alongside a recursive TyCon
-          -- inside a non-recursive container field (such as @b :~: S@) can be
-          -- equated to the recursive datatype itself, so treat it as carrying
-          -- a recursive occurrence across all fields of the constructor.
+          -- inside a non-recursive container field (such as @b :~: S@), in a
+          -- constructor constraint @theta@ (such as @Typeable xs@ or an
+          -- equality), or alongside a higher-kinded risky variable in a field
+          -- can be equated to a recursive or higher-kinded type, so treat it
+          -- as carrying a recursive occurrence across all fields.
           eq_risky = mkVarSet
             [ tv
-            | arg <- orig_args
-            , let ty = normaliseField fam_envs (scaledThing arg)
-            , not (isDirectRecApp ty)
-            , mentionsTyCons fam_envs scc_names ty
-            , tv <- ex_tvs
+            | tv <- ex_tvs
             , tv `elemVarSet` risky
-            , tv `elemVarSet` tyCoVarsOfType ty
+            , any (elemVarSet tv . tyCoVarsOfType) theta
+              || any (\arg ->
+                   let ty = normaliseField fam_envs (scaledThing arg)
+                       fvs = tyCoVarsOfType ty
+                   in tv `elemVarSet` fvs
+                      && ((not (isDirectRecApp ty) && mentionsTyCons fam_envs scc_names ty)
+                          || (not (hasHigherKinded (tyVarKind tv))
+                              && any (`elemVarSet` fvs) hk_risky)))
+                     orig_args
             ]
       in not (any (mentionsTyCons fam_envs scc_names) constraints)
            && all (strictlyPositiveInSet fam_envs scc_names eq_risky risky . scaledThing) orig_args
@@ -3893,17 +3927,11 @@ strictlyPositiveInSet fam_envs initial_rec_tcs initial_pos_tvs initial_risky_tvs
       no_occ rec_tcs pos_tvs ty
         && isEmptyVarSet (tyCoVarsOfType ty `intersectVarSet` risky_tvs)
 
-    isHigherKinded k = case coreFullView k of
-      FunTy {}    -> True
-      ForAllTy {} -> True
-      DepFunTy {} -> True
-      _           -> False
-
     safeAppArg rec_tcs pos_tvs risky_tvs arg
       | no_risk rec_tcs pos_tvs risky_tvs arg = True
       | no_occ rec_tcs pos_tvs arg
       , Just tv <- getTyVar_maybe (coreFullView arg)
-      , not (isHigherKinded (tyVarKind tv))
+      , not (hasHigherKinded (tyVarKind tv))
       = True
       | otherwise = False
 
@@ -3932,40 +3960,67 @@ strictlyPositiveInSet fam_envs initial_rec_tcs initial_pos_tvs initial_risky_tvs
           CastTy t _ -> go rec_tcs pos_tvs risky_tvs t
           app@(AppTy {})
             -- An application of a variable in a strictly positive position
-            -- is fine only when its arguments carry no recursive occurrence
-            -- and no compound or higher-kinded risky variable.
+            -- is fine when its arguments carry no recursive occurrence and no
+            -- compound or higher-kinded risky variable. When the head itself
+            -- carries a recursive TyCon (from a higher-order container), no
+            -- argument may carry a risky variable either.
             | (fun, args) <- splitAppTys app
             , Just _ <- getTyVar_maybe fun
-            -> all (safeAppArg rec_tcs pos_tvs risky_tvs) args
+            -> if no_occ rec_tcs pos_tvs fun
+                 then all (safeAppArg rec_tcs pos_tvs risky_tvs) args
+                 else all (no_risk rec_tcs pos_tvs risky_tvs) args
           TyConApp tc args
             | isAlgDataTyCon tc
             , let tc_tvs = tyConTyVars tc
-            , equalLength args tc_tvs
             , all (\dc -> let (univ_tvs, _, _, _, _, _) = dataConFullSig dc
                               outer_pos = delVarSetList pos_tvs univ_tvs
                           in all (no_occ rec_tcs outer_pos . expandTypeSynonyms) (dataConEqSpecPreds dc))
                   (tyConDataCons tc)
             -> if tyConName tc `elemNameSet` rec_tcs
-                 then all (\(tv, arg) ->
+                 then length args <= length tc_tvs &&
+                      all (\(tv, arg) ->
                         no_risk rec_tcs pos_tvs risky_tvs arg
                           || arg `eqType` mkTyVarTy tv
                           || (no_occ rec_tcs pos_tvs arg
                               && paramPositiveInTyCon fam_envs rec_tcs tc tv))
                           (zip tc_tvs args)
-                 else all (go rec_tcs pos_tvs risky_tvs) args &&
-                      let active_tvs = mkVarSet [ tv | (tv, arg) <- zip tc_tvs args
-                                                     , not (no_risk rec_tcs pos_tvs risky_tvs arg) ]
-                          rec_tcs'   = extendNameSet rec_tcs (tyConName tc)
+                 else equalLength args tc_tvs &&
+                      all (go rec_tcs pos_tvs risky_tvs) args &&
+                      let active_pos = mkVarSet
+                            [ tv | (tv, arg) <- zip tc_tvs args
+                                 , not (safeAppArg rec_tcs pos_tvs risky_tvs arg) ]
+                          active_risky = mkVarSet
+                            [ tv | (tv, arg) <- zip tc_tvs args
+                                 , safeAppArg rec_tcs pos_tvs risky_tvs arg
+                                 , not (no_risk rec_tcs pos_tvs risky_tvs arg) ]
+                          rec_tcs' = extendNameSet rec_tcs (tyConName tc)
                           check_dc dc =
-                            let (univ_tvs, _, eq_spec, theta, orig_args, _) = dataConFullSig dc
+                            let (univ_tvs, ex_tvs, eq_spec, theta, orig_args, _) = dataConFullSig dc
                                 inst = substTyWithUnchecked univ_tvs (mkTyVarTys tc_tvs)
                                 eqs = [ (inst (mkTyVarTy lhs), inst rhs)
                                       | spec <- eq_spec, let (lhs, rhs) = eqSpecPair spec ]
-                                dc_active = closeEqActive active_tvs eqs
+                                dc_pos0 = closeEqActive active_pos eqs
+                                dc_risky0 = closeEqActive active_risky eqs `minusVarSet` dc_pos0
                                 dc_theta = map (normaliseField fam_envs . inst) theta
                                 fields = map (normaliseField fam_envs . inst . scaledThing) orig_args
-                            in all (no_occ rec_tcs' dc_active) dc_theta
-                                 && all (go rec_tcs' dc_active emptyVarSet) fields
-                      in isEmptyVarSet active_tvs ||
+                                ex_risky = mkVarSet
+                                  [ tv | tv <- ex_tvs, kindHoldsTypes (inst (tyVarKind tv)) ]
+                                is_container_eq_field ty = case coreFullView ty of
+                                  TyConApp hd _ -> not (tyConName hd `elemNameSet` rec_tcs')
+                                  _             -> False
+                                dc_ex_pos = mkVarSet
+                                  [ tv
+                                  | field <- fields
+                                  , is_container_eq_field field
+                                  , not (no_occ rec_tcs' dc_pos0 field)
+                                  , tv <- ex_tvs
+                                  , tv `elemVarSet` ex_risky
+                                  , tv `elemVarSet` tyCoVarsOfType field
+                                  ]
+                                dc_pos = dc_pos0 `unionVarSet` dc_ex_pos
+                                dc_risky = dc_risky0 `minusVarSet` dc_pos
+                            in all (no_risk rec_tcs' dc_pos dc_risky) dc_theta
+                                 && all (go rec_tcs' dc_pos dc_risky) fields
+                      in (isEmptyVarSet active_pos && isEmptyVarSet active_risky) ||
                          all check_dc (tyConDataCons tc)
           _ -> False

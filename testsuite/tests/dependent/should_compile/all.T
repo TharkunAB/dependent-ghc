@@ -353,6 +353,7 @@ test('CoerceToVDQUnmatchable', normal, compile, ['-dlint'])
 test('SimplifierFloatRetainedArgLint', normal, compile, ['-O2 -dcore-lint'])
 test('FloatOutBottomCoercionOrderLint', normal, compile, ['-O2 -dcore-lint'])
 test('TotalityListIndexNonPositive', normal, compile, ['-Werror=non-positive-datatypes'])
+test('TotalityHigherOrderContainerPositivity', normal, compile, ['-Werror=non-positive-datatypes'])
 test('WriteTotalityUnexported', normal, compile, ['-fwrite-interface -fwrite-totality'])
 test('PromotedRetainedGadtTypeable', normal, compile, ['-O0 -dcore-lint'])
 test('ClosedEvalRetainedCtor',
