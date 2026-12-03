@@ -85,7 +85,9 @@ module GHC.Core.DataCon (
         instRetainedFieldType, dataConCanPromote,
         dataConHasPromotedRetained, dataConHasPromotedRetainedCon,
         dataConHasPromotedRetainedTele,
-        dataConHasPromotedRetainedSiblings, validRetainedRecordFields
+        dataConHasPromotedRetainedSiblings, validRetainedRecordFields,
+        dataConNativeIndexedGadtSpecs, isNativeOpaqueOrdinaryCon,
+        isNativeIndexedDiagonalCon
     ) where
 
 import GHC.Prelude
@@ -607,8 +609,12 @@ data DataCon
                                 -- Used for Template Haskell and 'deriving' only
                                 -- The actual fixity is stored elsewhere
 
-        dcPromoted :: TyCon    -- The promoted TyCon
+        dcPromoted :: TyCon,   -- The promoted TyCon
                                -- See Note [Promoted data constructors] in GHC.Core.TyCon
+
+        dcNativeIndexedGadtSpecs :: Maybe [EqSpec]
+                               -- Lazy cache of 'dataConNativeIndexedGadtSpecs'.
+                               -- See Note [Native indexed branch evidence] in "GHC.Core".
   }
 
 
@@ -1721,7 +1727,8 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs result_proofs name de
                   dcRep = rep,
                   dcSourceArity = length orig_arg_tys,
                   dcRepArity = length rep_arg_tys + count isCoVar ex_tvs,
-                  dcPromoted = promoted }
+                  dcPromoted = promoted,
+                  dcNativeIndexedGadtSpecs = nativeIndexedGadtSpecsUncached con }
 
         -- The 'arg_stricts' passed to mkDataCon are simply those for the
         -- source-language arguments.  We add extra ones for the
@@ -3857,3 +3864,67 @@ splitDataProductType_maybe ty
   = Just (tycon, ty_args, con, dataConInstArgTys con ty_args)
   | otherwise
   = Nothing
+
+-- | Cached 'EqSpec' list for constructors eligible for indexed branch evidence.
+-- See Note [Native indexed branch evidence] in "GHC.Core".
+dataConNativeIndexedGadtSpecs :: DataCon -> Maybe [EqSpec]
+dataConNativeIndexedGadtSpecs = dcNativeIndexedGadtSpecs
+
+-- | Check whether an ordinary constructor needs opaque branch evidence.
+-- See Note [Native indexed branch evidence] in "GHC.Core".
+isNativeOpaqueOrdinaryCon :: DataCon -> Bool
+isNativeOpaqueOrdinaryCon con
+  = isVanillaAlgTyCon tc && isBoxedDataTyCon tc && not (isTypeDataTyCon tc)
+    && all plain (tyConDataCons tc)
+    && not (isNativeIndexGenericTyCon tc)
+  where
+    tc = dataConTyCon con
+    plain dc = isVanillaDataCon dc && null (dataConRepArgBinders dc)
+               && isNothing (dataConWrapId_maybe dc)
+
+-- | Identify a nullary branch whose result equalities mention universal variables.
+-- See Note [Native indexed branch evidence] in "GHC.Core".
+isNativeIndexedDiagonalCon :: DataCon -> Bool
+isNativeIndexedDiagonalCon con
+  | (universals, [], specs@(_ : _), [], [], _) <- dataConFullSig con
+  , let eq_tvs = map eqSpecTyVar specs
+        non_eq_univs = [tv | tv <- universals, tv `notElem` eq_tvs]
+        mentions_univ spec
+          = not (noFreeVarsOfType (eqSpecType spec))
+            && not (anyFreeVarsOfType (`notElem` non_eq_univs) (eqSpecType spec))
+  = any mentions_univ specs
+    && all (\spec -> noFreeVarsOfType (eqSpecType spec) || mentions_univ spec) specs
+  | otherwise = False
+
+-- | Uncached constructor check that populates 'dcNativeIndexedGadtSpecs'.
+-- Calls 'eligible' recursively without reading 'dcNativeIndexedGadtSpecs' on
+-- sibling constructors so lazy field evaluation cannot blackhole.
+nativeIndexedGadtSpecsUncached :: DataCon -> Maybe [EqSpec]
+nativeIndexedGadtSpecsUncached = eligible True
+  where
+    eligible allow_ordinary con
+      | let tc = dataConTyCon con
+            is_df = isDataFamInstTyCon tc && isJust (tyConDataFamCoercion_maybe tc)
+      , isVanillaAlgTyCon tc || is_df, isBoxedDataTyCon tc, not (isTypeDataTyCon tc)
+      , null (dataConRepArgBinders con)
+      , (univs, exs, specs, [], fields, _) <- dataConFullSig con
+      , all isTyVar exs, null (dataConStupidTheta con)
+      , dataConRepArity con == length specs + length fields
+      , all (\(Scaled mult ty) -> (isOneTy mult || isManyTy mult) && isNativeOpaqueValueType ty) fields
+      , all (not . isBanged) (dataConImplBangs con)
+      , all (\spec -> tyVarKind (eqSpecTyVar spec) `eqType` typeKind (eqSpecType spec)) specs
+      , all (\tv -> all (not . anyFreeVarsOfType (== tv) . varType) (univs ++ exs))
+            (map eqSpecTyVar specs)
+      , case specs of
+          [] -> is_df
+                || not (null exs)
+                || (allow_ordinary &&
+                    (any supports_ordinary_sibling (tyConDataCons tc) ||
+                     isNativeOpaqueOrdinaryCon con))
+          _  -> not (null fields) || not (null exs)
+                || all (noFreeVarsOfType . eqSpecType) specs
+                || isNativeIndexedDiagonalCon con
+      = Just specs
+      | otherwise = Nothing
+
+    supports_ordinary_sibling = isJust . eligible False
