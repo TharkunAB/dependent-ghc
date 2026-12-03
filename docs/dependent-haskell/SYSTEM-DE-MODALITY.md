@@ -55,7 +55,7 @@ forall (n %L :: Nat). Vec a n
 
 Omitting a mode or writing `%P` selects the programmatic mode. Multiplicity, termination and matchability are independent. For example, `a %1 %L -> b` requires a logical argument and uses it linearly. Preserve the existing meaning of a required erased binder, an invisible retained binder, and an ordinary lazy application. Print an explicit `%L` where needed for the user to recover the type.
 
-The checked ordinary source form supports `A %L -> R`. The argument type `A` and result type `R` must be closed, lifted, and structural. Both types have no type parameters. This form uses multiplicity `Many` and matchability `U`.
+The checked ordinary source form supports `A %L -> R`. The argument type `A` and result type `R` must be closed, lifted, and structural. Both types can have closed type parameters. For example, a function of type `Bool %L -> Maybe Bool` can return `Just` with a partial field. The checked argument does not give the result a logical judgment. This form uses multiplicity `Many` and matchability `U`.
 
 A logical parameter binds a variable. Parentheses and a bang on that
 variable are permitted. An explicit bang or a bang from `Strict` has

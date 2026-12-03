@@ -5,6 +5,7 @@ nat result
 forced partial packet field
 (True,False)
 forced partial packet field
+(Just True,"forced optional field")
 ([True,False,False],[True,False,False],[True,False,False],(Green,Blue,Ready,Blocked),[False,True],[True,False])
 nat result
 [True,False,False,True,True]
@@ -12,3 +13,4 @@ nat result
 forced partial packet field
 (True,False)
 forced partial packet field
+(Just True,"forced optional field")
