@@ -601,3 +601,5 @@ test('SystemDEProgrammatic',
                   'SystemDEProgrammaticOff.hs']),
      multimod_compile_and_run,
      ['SystemDEProgrammatic', '-Werror=unrecognised-modifiers -dcore-lint -dstg-lint'])
+test('SystemDELogicalBool', extra_files(['SystemDELogicalBoolProvider.hs']),
+     multimod_compile_and_run, ['SystemDELogicalBool', '-O1 -dcore-lint -dstg-lint'])

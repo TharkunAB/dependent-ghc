@@ -4,6 +4,26 @@ A termination mode on a binder specifies what its caller must supply. An argumen
 
 ## Source contract
 
+The current source checker admits a logical argument for the ordinary type
+`Bool %L -> Bool`. A caller can pass `True`, `False`, or a variable bound by
+another logical Boolean arrow. The function can forward that variable:
+
+```haskell
+{-# LANGUAGE DependentTypes #-}
+
+truth :: Bool %L -> Bool
+truth x = if x then True else False
+
+forward :: Bool %L -> Bool
+forward x = truth x
+```
+
+A client can import `truth` and write `truth False` with its ordinary language
+settings. If `f` has the type `Bool -> Bool`, its definition `f x = truth x`
+uses a programmatic binder as a logical argument. The type checker rejects
+that call. The grade constrains the argument supplied at the call. A logical result,
+equality reflection and proof erasure each need further typing rules.
+
 The intended surface forms under `DependentTypes` are:
 
 ```haskell
