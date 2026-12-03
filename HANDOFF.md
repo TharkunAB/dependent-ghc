@@ -91,8 +91,7 @@ A client with only its provider's interface and object ran the proof at
 `-O0` and `-O2` with Core and STG lint. The same recursive call on a
 predecessor from a programmatic argument gives GHC-89317. An irrefutable
 pattern and a shadowed predecessor also fail the source checks. This proof
-inspects a runtime natural. Equality reflection for induction at an erased
-index remains open. [Runnable example](docs/dependent-haskell/Showcase.hs) · [Compiler checks](testsuite/tests/dependent/should_run/LogicalRetainedEnum.sh)
+inspects a runtime natural. A later compiler supports the erased-index transport described below. [Runnable example](docs/dependent-haskell/Showcase.hs) · [Compiler checks](testsuite/tests/dependent/should_run/LogicalRetainedEnum.sh)
 
 ### Closed logical inputs and ordinary arguments
 
@@ -158,6 +157,54 @@ modal baseline. The largest was `QuickLookOrdinaryChain`, from 148,278,352
 to 49,790,896 bytes. The performance expectation in this commit covers only
 allocation decreases for those eleven tests in the normal way.
 
+### Transport at an erased natural index
+
+A source module can declare the usual induction proof on a retained natural,
+then use the proof at an erased index:
+
+```haskell
+plusZeroLogical :: foreach (n %L :: DepBase.Nat) -> DepBase.plus n 0 :~: n
+plusZeroLogical DepBase.Zero = Refl
+plusZeroLogical (DepBase.Succ k) =
+  case plusZeroLogical k of Refl -> Refl
+
+transport :: forall (n %L :: DepBase.Nat) a.
+             Vec a (DepBase.plus n 0) -> Vec a n
+transport xs = reflectEq (plusZeroLogical n) xs
+```
+
+At compiler revision `5e7746a7d4`, build this provider with the standalone
+`NatTransportFromSource --definition` tool. Its source checker checks both
+proof equations, the identity of the predecessor and the use of the payload.
+The native checker verifies the family reductions at zero and successor.
+It emits an ordinary opaque interface and an object that returns the original
+vector. An ordinary GHC client can import `transport` using those files.
+The index and recursive proof have no runtime representation in the provider.
+The public example includes a complete producer, an importing client and
+the build commands. [Runnable example](docs/dependent-haskell/examples/native-nat-transport/README.md)
+
+Separate clients exercised both directions of the real library equality at
+`-O0` and `-O2`. Each client returned the expected head and observed the
+expected exceptions for the payload and tail. A same-byte edit left the
+producer fresh. Replacing the proof's zero branch with a same-typed bottom
+made the producer stale and it refused to regenerate the pair.
+
+The same compiler supports logical cases on computed finite values, lexical
+proof bindings, and retained and erased logical arguments at closed types
+such as `Maybe Bool`. The expanded Showcase matched 650 expected output
+lines and passed its interface and source-hidden client checks. The downstream
+book passed all 43 checks. All 28 selected GHC tests passed on this compiler,
+including a repeat of the interface test after fixing its temporary
+package directory quoting.
+
+The full normal-way suite on this compiler recorded 11,573 expected passes,
+100 expected failures and 20 fragile tests. There were zero unexpected
+functional results and zero framework failures. The testsuite flagged eleven
+allocation decreases against the older baseline. All eleven passed a separate
+run against the measurements for the preceding published compiler. The
+largest absolute change in those eleven whole-suite measurements relative
+to the preceding compiler was 0.059%.
+
 ### Earlier verification and downstream setup
 
 The unfrozen two-stage build of `b3d990ae56` took 23m35s on three cores. All 15 selected modal and GHC API tests passed. The HIE test, diagnostic inventory, both export snapshots, parser dependency count and temporary-directory regression also passed. Programming Language Foundations in Haskell passed all 43 checks with library revision `3b3d6e63e9`. The Showcase examples at `b1cbf662b0` matched all 646 expected output lines and passed the remaining HIE and source-hidden client checks on that compiler.
@@ -187,6 +234,6 @@ hadrian/build -j3 --flavour=quick --docs=none 'stage1.ghc.ghc.hs.opts += -O1' te
 
 ## Next steps
 
-The largest gap is induction at an erased logical variable. The GHC API test reconstructs the base and successor equations from real closed-family axioms. It can specialize them to a finite constructor index. At a neutral index such as `n`, the equation `Add n 'Z ~ n` can remain stuck. A transport there needs an induction rule that preserves the logical context through substitution, optimization and interface loading. A general logical typing judgment and the erasure argument for lazy Haskell also remain open. [Finite induction test](testsuite/tests/ghc-api/nat_induction/NatInductionCertificate.hs)
+The standalone producer supports one checked unary induction with a neutral erased index. Ordinary GHC source compilation of the provider, motives over other datatypes, and an induction hypothesis in a general logical context remain open at this revision. The paper's logical typing judgment and the erasure argument for lazy Haskell also remain open. [Induction rules and scope](docs/dependent-haskell/SYSTEM-DE-MODALITY.md)
 
 Before merging into the base compiler, run the full ordinary GHC testsuite, the dependent tests, and the downstream source suites on the same revision. Measure the cost on ordinary Haskell. Reconcile any subsequent base commits by fast-forwarding the public branch through a merge.
