@@ -742,11 +742,14 @@ evaluate local_families indexed limit obtain local record resolve_ty unsolved fi
       ((v, Suspension e ex (Just n)) :) <$> memoizeRetainedBindings rest
     memoizeRetainedBindings (b : rest) = (b :) <$> memoizeRetainedBindings rest
     selectData step con fields binder suspended alts
-      | Just (Alt key binders body) <- findAlt (DataAlt con) alts
-      , Just (bindings, has_dep_co) <- altBindings key con binders fields = do
-          lift (lift (record (step key)))
-          bindings' <- if has_dep_co then memoizeRetainedBindings bindings else pure bindings
-          recur (mkSuspension (extendVarEnvList env ((binder, suspended) : bindings')) body)
+      | Just (Alt key binders body) <- findAlt (DataAlt con) alts =
+          case altBindings key con binders fields of
+            Just (bindings, has_dep_co) -> do
+              lift (lift (record (step key)))
+              bindings' <- if has_dep_co then memoizeRetainedBindings bindings else pure bindings
+              recur (mkSuspension (extendVarEnvList env ((binder, suspended) : bindings')) body)
+            -- See Note [Observing indexed constructor cases].
+            Nothing -> lift (throwE UnsupportedCore)
       | otherwise = lift (throwE MissingAlternative)
 
     altBindings (DataAlt chosen) con binders fields
@@ -995,6 +998,11 @@ A neutral scrutinee cannot choose a branch. For example, a substitution
 worker can apply its callback to a known bound variable, but it cannot
 inspect an unknown term (Weirich et al., ICFP 2017; Cockx and Abel, ICFP 2018;
 GHC Proposal #378, §4.6 and #509).
+
+A boxed constructor can select an alternative with retained refinement
+coercions. If the observer cannot bind the alternative's fields, report
+'UnsupportedCore' so a checked closed call can use the interpreter.
+In 'selectData', 'MissingAlternative' means there is no matching branch.
 
 When a worker builds a GADT constructor through its wrapper, use the
 wrapper unfolding reconstructed from the constructor interface. It is

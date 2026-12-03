@@ -387,6 +387,10 @@ test('TotalityTerminatingAssume',
      [extra_files(['TotalityTerminatingAssumeProv.hs'])],
      multimod_compile, ['TotalityTerminatingAssume', '-v0 -fwrite-interface -fwrite-totality -Werror=non-total-bindings -Werror=non-positive-datatypes'])
 test('TotalityWellFoundedAcc', normal, compile, ['-Werror=non-total'])
+test('TotalityWellFoundedClosed',
+     [req_interp, req_rts_linker, only_ways(['normal']),
+      extra_files(['TotalityWellFoundedClosed.hs', 'TotalityWellFoundedClosedProofs.hs'])],
+     makefile_test, ['TotalityWellFoundedClosed ghcThWayFlags="' + config.ghc_th_way_flags + '"'])
 test('TotalityDeadEndImport',
      [extra_files(['TotalityDeadEndImportProv.hs'])],
      multimod_compile, ['TotalityDeadEndImport', '-v0 -O1 -fwrite-interface -fwrite-totality -Werror=non-total'])
