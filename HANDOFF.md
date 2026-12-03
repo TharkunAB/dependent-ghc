@@ -1,6 +1,6 @@
 # Rust RTS handoff · 3 December 2026
 
-The latest runtime change is `8e99a8e313` on `rust-rts` after a rebase onto upstream GHC `56abdcf4b1`. It targets x86-64 GNU/Linux with Rust 1.100.0. Enable the mixed RTS with `./configure --enable-rust-rts`. [Pull request #2](https://github.com/TharkunAB/dependent-ghc/pull/2) · [Port roadmap](docs/rts/rust-port-roadmap.md)
+The latest runtime change is `94f765d170` on `rust-rts` after a rebase onto upstream GHC `56abdcf4b1`. It targets x86-64 GNU/Linux with Rust 1.100.0. Enable the mixed RTS with `./configure --enable-rust-rts`. [Pull request #2](https://github.com/TharkunAB/dependent-ghc/pull/2) · [Port roadmap](docs/rts/rust-port-roadmap.md)
 
 ## Verified work
 
@@ -26,6 +26,8 @@ Direct builds replaced the three changed C objects in all four static archives a
 `18a69516ce` fixes proddable interval coalescing and address-limit checks in C before its Rust port. An interval from 110 to 140 previously merged with a right interval ending at 130 and lost its tail. A controlled run reproduced the loss. The corrected C set preserved the tail and matched a 256-point independent model across one million deterministic queries. It also accepted a range at `UINTPTR_MAX`, rejected a wrapping range, and compiled in all four RTS configurations.
 
 ## Latest Rust coverage
+
+`94f765d170` moves the remaining pointer and Boolean `rts_get*` operations to Rust. All 17 public getters now use Rust for their value read or decision in the native mixed RTS. C retains closure payload location and tag inspection. A public C embedding program preserved three pointer identities and both tagged and untagged Boolean results in all eight linked ways, with byte-identical output against the saved C baseline. GDB reached Rust from the untagged Boolean call. The targeted Hadrian `quick` RTS build installed matching static and shared products; public getter symbols remain available and the new Rust helpers stay private. C syntax checks covered four native ways, the ThreadSanitizer fallback, and profiling. The previous scalar batch passed `pause_and_use_rts_api` in two threaded ways; it was not rerun here. `RtsAPI.c` remains partial because its constructors, evaluation entries, and other operations remain in C. No performance measurement or full compiler build was made.
 
 `8e99a8e313` moves the scalar payload read in 13 of the 17 public `rts_get*` entries to Rust. C retains pointer untagging and way-specific payload location. A C embedding program called the public constructors and getters with boundary values, 1,000 generated values per fixed-width integer type, and six Float and Double bit patterns. Its output matched the saved C baseline byte for byte in all eight linked RTS ways. The targeted Hadrian `quick` RTS build installed matching static and shared products; public getter symbols remain available and the Rust helpers stay private in shared libraries. GDB reached Rust from `rts_getInt8`. A matching persistent worker passed cold and warm compilation against ordinary GHC, and `pause_and_use_rts_api` passed in two threaded testsuite ways. C-only syntax checks covered the four native ways, the ThreadSanitizer fallback, and profiling. The other four getters and the constructors and evaluation entries remain in C. There is no performance measurement or full compiler build for this batch.
 
@@ -123,7 +125,7 @@ Compile changed RTS C and Rust objects directly for each affected way. Replace t
 
 ## Current checkpoint
 
-The stage1 compiler in this worktree reports `10.1.20261202`. Its four installed static RTS archives and four shared RTS libraries contain the scalar API batch at `8e99a8e313`. The next first-touch area is the 28 untouched RTS-root files; choose native-active files within one subsystem. The POSIX files still have C operations after first-touch coverage. Keep each batch's build products in one task-owned `/tmp` directory and remove that directory after verification.
+The stage1 compiler in this worktree reports `10.1.20261202`. Its four installed static RTS archives and four shared RTS libraries contain all 17 native getter paths at `94f765d170`. The next first-touch area is the 28 untouched RTS-root files. Collect independent changes across several files before the next queued build; larger batches can cross source areas when their checks do not conflict. The POSIX files still have C operations after first-touch coverage. Keep each batch's build products in one task-owned `/tmp` directory and remove that directory after verification.
 
 The full compiler build at the current tip remains pending. The targeted `stage1:lib:rts` build passed with a 36 GiB job limit after an earlier 12 GiB retry failed during library linking. The matching stage1 compiler worker for tests is `_build/worker/ghc`. Build a separate worker if Hadrian uses a different compiler for the next full `quick` build. The generated stage1 compiler, libraries, and RTS outputs are in this worktree's `_build` directory. The [C bug ledger](docs/rts/c-bug-ledger.md) records triggers and reproduction limits for fixes found during the port.
 
