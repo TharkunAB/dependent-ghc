@@ -1,5 +1,6 @@
 module Main (main) where
 
+import Prelude
 import Control.Monad (forM_, unless)
 import Data.Maybe (isJust, isNothing)
 import GHC (getSession, getSessionDynFlags, runGhc, setSessionDynFlags)
@@ -26,14 +27,16 @@ import GHC.Iface.Syntax (IfaceExpr (..))
 import GHC.Iface.Type (IfaceForAllTyFlag (..))
 import GHC.IfaceToCore (tcIfaceExpr)
 import GHC.Tc.Errors.Ppr ()
+import GHC.Tc.Gen.SourceTable (sameTemplateType)
 import GHC.Tc.Module (runTcInteractive)
+import GHC.Tc.Types.ErrCtxt (ReportRedundantConstraints(NoRRC), UserTypeCtxt(ExprSigCtxt))
 import GHC.Tc.Types.Origin (CtOrigin(OccurrenceOf))
 import GHC.Tc.Utils.Instantiate (tcInstInvisibleTyBindersN, topInstantiate)
 import GHC.Tc.Utils.Monad (TcMPluginHandling(NoTcMPlugins), initIfaceLcl, initIfaceLoad)
 import GHC.Tc.Utils.TcMType (newInferExpType)
 import GHC.Tc.Utils.TcType (ExpPatType(ExpForAllPatTy), ExpType(Infer),
                            InferInstFlag(IIF_DeepRho), mkInvisExpPatType)
-import GHC.Tc.Utils.Unify (DeepSubsumptionDepth(TopSub), DeepSubsumptionFlag(Deep), fillInferResult)
+import GHC.Tc.Utils.Unify (DeepSubsumptionDepth(TopSub), DeepSubsumptionFlag(Deep), fillInferResult, tcSubTypeAmbiguity)
 import GHC.Types.Error (Diagnostic(diagnosticCode), DiagnosticCode(..), errMsgDiagnostic, getMessages, isEmptyMessages)
 import GHC.Types.Id (mkSysLocal)
 import GHC.Types.Name (mkSysTvName, mkSystemVarName)
@@ -171,6 +174,10 @@ main = do
       (termErrors, termResult) <- runTcInteractive NoTcMPlugins env $
         topInstantiate (OccurrenceOf (varName a)) (ty a flag)
       checkInstantiation "implicit erased term instantiation" mode termErrors termResult
+      (ambiguityErrors, ambiguityResult) <- runTcInteractive NoTcMPlugins env $
+        tcSubTypeAmbiguity (ExprSigCtxt NoRRC) (ty a flag)
+      check "ambiguity analysis pairs the signature's own logical skolems"
+        (isJust ambiguityResult && isEmptyMessages ambiguityErrors)
       (kindErrors, kindResult) <- runTcInteractive NoTcMPlugins env $
         tcInstInvisibleTyBindersN Nothing 1 (forallTy flag a liftedTypeKind)
       checkInstantiation "implicit erased kind instantiation" mode kindErrors kindResult
@@ -194,6 +201,10 @@ main = do
     check "synthetic family preserves argument obligations"
       (isJust spec == (mode == ProgrammaticMode))
     check "alpha-equivalent map lookup" (lookupTypeMap table (ty b flag) == Just (key flag))
+    check "source template comparison preserves termination mode"
+      (sameTemplateType lhs (ty b flag)
+        && not (sameTemplateType lhs (ty b (setForAllTermMode
+          (case mode of ProgrammaticMode -> LogicalMode; LogicalMode -> ProgrammaticMode) flag))))
     forM_ flags $ \other -> do
       check "alpha-equivalent type comparison" (eqType lhs (ty b other) == (key flag == key other))
       check "unification preserves mode" (isJust (tcUnifyTy lhs (ty b other)) == (mode == forAllTermMode other))

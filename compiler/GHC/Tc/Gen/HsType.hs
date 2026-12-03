@@ -584,6 +584,14 @@ tc_lhs_sig_type retained_sig skol_info full_hs_ty@(L loc (HsSig { sig_bndrs = hs
                     ; let binder_mode = smVanilla
                             { sm_clone = False
                             , sm_tvtv = SMDSkolemTv skol_info
+                            , sm_logical_erased = case (getSkolemInfo skol_info, hs_outer_bndrs) of
+                                (SigTypeSkol FunSigCtxt{}, HsOuterExplicit {hso_bndrs = bndrs})
+                                  | maybe True (`tcEqType` unmatchableDataConTy) outer_ma ->
+                                    mkNameSet [ name | L _ (HsTvb { tvb_flag = SpecifiedSpec
+                                                                    , tvb_var = HsBndrVar _ (L _ name)
+                                                                    , tvb_ext = ann }) <- bndrs
+                                                       , not (null (atv_modifiers ann)) ]
+                                _ -> emptyNameSet
                             , sm_sig_kind_arrows = True }
                     ; stuff <- tcOuterTKBndrsX binder_mode skol_info hs_outer_bndrs $
                                (case retained_sig of
@@ -3733,7 +3741,7 @@ tc_mult mode (HsModifiedFunArr _ mods arr) = do
 -- | The modifier kinds that can annotate an arrow or binder.
 data ArrowModifier = ArrowMultiplicity | ArrowMatchability | ArrowTermination
 
-data PiModifierContext = FunctionArrow | ConstructorFieldArrow | RetainedBinder | ErasedBinder
+data PiModifierContext = FunctionArrow | ConstructorFieldArrow | RetainedBinder | ErasedBinder Bool
 
 -- | Check the arrow annotations. See Note [Arrow matchability modifiers].
 tc_arrow_modifiers :: PiModifierContext -> TcTyMode -> HsModifiedFunArr GhcRn
@@ -3782,12 +3790,12 @@ tc_pi_modifiers context mode mods = do
   dep_types <- xoptM LangExt.DependentTypes
   let suggest_kind = case context of
         RetainedBinder -> Just multiplicityTyConName
-        ErasedBinder -> Nothing
+        ErasedBinder{} -> Nothing
         _ | linear_types && not dep_types -> Just multiplicityTyConName
           | otherwise                     -> Nothing
       classify k
         | dep_types, isTerminationModeTyCon "TerminationMode" k = Right ArrowTermination
-        | ErasedBinder <- context = Left DontSuggestLinear
+        | ErasedBinder{} <- context = Left DontSuggestLinear
         | RetainedBinder <- context, tcEqType k matchabilityTy = Left DontSuggestLinear
         | tcEqType k matchabilityTy = Right ArrowMatchability
         | isMultiplicityTy k && linear_types = Right ArrowMultiplicity
@@ -3799,14 +3807,15 @@ tc_pi_modifiers context mode mods = do
     Just (L loc LogicalMode) -> setSrcSpanA loc $ case (context, mode_tyki mode) of
       (FunctionArrow, TypeLevel) -> pure ()
       (RetainedBinder, TypeLevel) -> pure ()
-      (ErasedBinder, _) -> failWithTc TcRnErasedLogicalModifierUnavailable
+      (ErasedBinder True, _) -> pure ()
+      (ErasedBinder False, _) -> failWithTc TcRnErasedLogicalModifierUnavailable
       _ -> failWithTc TcRnLogicalModifierUnavailable
     _ -> pure ()
   pure (mult, ma, term_mode)
   where
     addModifier suggest_kind classify (mult, ma, term_mode) modifier = do
       found <- case context of
-        ErasedBinder -> setSrcSpanA (getLoc modifier) $
+        ErasedBinder{} -> setSrcSpanA (getLoc modifier) $
           tc_modifier_with mode modifier suggest_kind classify $
             Just . TcRnUnexpectedErasedBinderModifier (unLoc modifier)
         _ -> tc_modifier_with mode modifier suggest_kind classify (const Nothing)
@@ -12888,9 +12897,25 @@ bindExplicitTKBndrsX skol_mode@(SM { sm_parent = check_parent, sm_kind = ctxt_ki
                ; return ([], res) }
     go (L _ hs_tv : hs_tvs)
        = do { let mods = atv_modifiers (tvb_ext hs_tv)
-            ; unless (null mods) $ discardResult (tc_pi_modifiers ErasedBinder tc_ki_mode mods)
+            ; term_mode <- if null mods
+                then pure Nothing
+                else do { let allowed = case tvb_var hs_tv of
+                                HsBndrVar _ (L _ name) ->
+                                  name `elemNameSet` sm_logical_erased skol_mode && all written_modifier mods
+                                _ -> False
+                        ; (_, _, mode) <- tc_pi_modifiers (ErasedBinder allowed) tc_ki_mode mods
+                        ; pure mode }
             ; lcl_env <- getLclTypeEnv
-            ; tv <- tc_hs_bndr lcl_env hs_tv
+            ; tv0 <- tc_hs_bndr lcl_env hs_tv
+            ; tv <- case term_mode of
+                Just (L loc LogicalMode) -> setSrcSpanA loc $ do
+                  { domain <- liftZonkM (zonkTcType (tyVarKind tv0))
+                  ; deferred <- or <$> mapM goptM [Opt_DeferTypeErrors, Opt_DeferTypedHoles,
+                                                  Opt_DeferOutOfScopeVariables]
+                  ; unless (not deferred && isJust (logicalEnumerationTyCon_maybe domain)) $
+                      failWithTc TcRnErasedLogicalModifierUnavailable
+                  ; pure (setVarTermMode LogicalMode tv0) }
+                _ -> pure tv0
             -- Extend the environment as we go, in case a binder
             -- is mentioned in the kind of a later binder
             --   e.g. forall k (a::k). blah
@@ -12899,6 +12924,9 @@ bindExplicitTKBndrsX skol_mode@(SM { sm_parent = check_parent, sm_kind = ctxt_ki
             ; (tvs,res) <- tcExtendNameTyVarEnv (mk_tvb_pairs hs_tv tv) $
                            go hs_tvs
             ; return (Bndr tv (hsTyVarBndrFlag hs_tv):tvs, res) }
+
+    written_modifier (L _ (HsModifier ModifierPrintsAsGenerated _)) = False
+    written_modifier _ = True
 
     tc_hs_bndr :: TcTypeEnv -> HsTyVarBndr flag GhcRn -> TcM TcTyVar
     tc_hs_bndr lcl_env (HsTvb { tvb_var = bvar, tvb_kind = kind })
@@ -13096,6 +13124,7 @@ data SkolemMode
 
        , sm_family_metadata :: Bool
        , sm_sig_kind_arrows :: Bool -- Defer bare binder arrows until the signature is checked.
+       , sm_logical_erased :: NameSet -- Named, specified binders of a complete function signature.
        , sm_indices :: NameEnv Id  -- Runtime indices in binder kinds
        , sm_holes  :: HoleInfo     -- What to do for wildcards in the kind
        }
@@ -13113,6 +13142,7 @@ smVanilla = SM { sm_clone  = panic "sm_clone"  -- We always override this
                , sm_implicit_kinds = emptyNameEnv
                , sm_family_metadata = False
                , sm_sig_kind_arrows = False
+               , sm_logical_erased = emptyNameSet
                , sm_indices = emptyNameEnv
                , sm_holes  = Nothing }
 
