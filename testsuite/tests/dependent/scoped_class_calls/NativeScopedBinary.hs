@@ -19,6 +19,10 @@ observeAppend :: Semigroup a => a -> a -> a
 observeAppend x y = case appendTagged x y of
     Tagged result -> result
 
+observeSelect :: Select3 a => Bool -> Bool -> a -> a
+observeSelect x y z = case selectTagged x y z of
+    Tagged result -> result
+
 data Asymmetric = First | Second
 
 instance Eq Asymmetric where
@@ -26,4 +30,5 @@ instance Eq Asymmetric where
     _     == _      = False
 
 main :: IO ()
-main = print (observeEq First Second, observeMax True False, observeAppend "left" "right")
+main = print (observeEq First Second, observeMax True False, observeAppend "left" "right",
+              observeSelect True True False)
