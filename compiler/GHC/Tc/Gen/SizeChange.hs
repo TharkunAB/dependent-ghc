@@ -57,10 +57,11 @@ Lee, Jones, and Ben-Amram (POPL 2001, Theorem 4):
      closure cap.
   3. If Stage-0 does not conclude, compute the transitive closure of the call
      graphs under edge composition (retaining the stronger `SctStrict` bound
-     when two paths connect `(i, k)`), bounded at `maxSctGraphs` graphs so
-     pathological specifications fail closed cleanly.
+     when two paths connect `(i, k)`), bounded at `maxSctGraphs` graphs.
   4. Accept iff every idempotent self-loop graph `G` (`G ; G == G`) in the
      closure contains at least one strict diagonal edge `(i, i) -> SctStrict`.
+  5. If the closure exceeds the bound, try the thread preserver test on the
+     original graphs. See Note [Thread preservers after closure overflow].
 
 The closure uses a worklist: it composes each new graph only with the
 generators, that is the graphs of step 1. Composition is associative, so
@@ -261,12 +262,14 @@ data SctVerdict
     -- ^ An idempotent self-loop without a strict diagonal edge, and the
     -- indices of the generators whose composition gives it
   | SctTooLarge
-    -- ^ The closure exceeded 'maxSctGraphs' graphs
+    -- ^ The closure exceeded 'maxSctGraphs' graphs and the fallback did not
+    -- prove termination
 
 -- | The size-change termination test. Runs a fast Stage-0 structural and
 -- lexicographic measure check before falling back to full matrix closure, so
 -- large mutually recursive SCCs that decrease structurally on one parameter
 -- (or a lexicographic tuple of parameters) do not hit 'maxSctGraphs'.
+-- If closure exceeds its bound, try a polynomial thread preserver test.
 -- A witness names generators by their index in the argument list.
 -- See Note [Size-change termination].
 sizeChange :: [SctGraph] -> SctVerdict
@@ -279,7 +282,9 @@ sizeChange initial
     uniqueGens = [ (i, g) | (g, i : _) <- Map.toList closure0 ]
 
     go closure _
-      | Map.size closure > maxSctGraphs = SctTooLarge
+      | Map.size closure > maxSctGraphs
+      = if threadPreserverTerminates (map snd uniqueGens)
+        then SctTerminates else SctTooLarge
     go closure [] = check closure
     go closure ((g, path) : todo) =
       let step (m, acc) (i, h)
@@ -298,6 +303,82 @@ sizeChange initial
     noDecrease g@(SctGraph f h _ _ es) =
       f == h && composeSct g g == Just g &&
       not (any (\((i, j), r) -> i == j && r == SctStrict) es)
+
+{- Note [Thread preservers after closure overflow]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Use the minimum ranking of Ben-Amram and Lee, Ranking Functions for
+Size-Change Termination II (LMCS, 2009), Lemma 3.5.
+
+In a cyclic SCC, select a nonempty set of parameters at each function.
+For every call, each selected source parameter must have a size-change
+edge to a selected target parameter. The minimum size of the selected
+parameters cannot increase. A call strictly decreases this minimum if
+every selected source parameter has a strict edge to a selected target
+parameter. This includes whichever source parameter attains the minimum.
+Keep call sites separate. An edge on one site does not justify a bound
+on another call to the same function.
+
+Compute the largest such selection by removing unsupported parameters
+until the sets stop changing. Remove calls that strictly decrease the
+minimum. An infinite execution can take only finitely many of them, so
+its tail would stay in a cyclic SCC of the remaining calls. Apply the
+same test there with a new selection. If no call can be removed, the
+test gives no verdict. It ignores constructor contexts, which only adds
+possible paths to check.
+
+There are at most P + 1 pruning passes per component, where P is the
+number of source parameter positions in its input graphs. Each pass
+examines the input arcs. There are at most C + 1 levels of SCC checks,
+where C is the number of input calls. Every recursive step removes a
+call, and the components at each level are disjoint.
+-}
+
+-- | Prove termination using a minimum ranking in each cyclic component.
+-- See Note [Thread preservers after closure overflow].
+threadPreserverTerminates :: [SctGraph] -> Bool
+threadPreserverTerminates = all check . cyclicSccEdgeGroups
+  where
+    check calls =
+      let selected = prune initial
+          initial = Map.fromListWith Set.union
+            [ (src, Set.fromList [i | ((i, _), _) <- arcs])
+            | SctGraph src _ _ _ arcs <- calls ]
+          prune current =
+            let next = foldl' (pruneCall current) current calls
+            in if next == current then current else prune next
+          remaining = filter (not . decreases selected) calls
+      in all (not . Set.null) (Map.elems selected) &&
+         length remaining < length calls &&
+         threadPreserverTerminates remaining
+
+    pruneCall selected acc (SctGraph src dst _ _ arcs) =
+      let sources = supported (const True) (selectedAt selected dst) arcs
+      in Map.adjust (Set.intersection sources) src acc
+
+    decreases selected (SctGraph src dst _ _ arcs) =
+      selectedAt selected src `Set.isSubsetOf`
+        supported (== SctStrict) (selectedAt selected dst) arcs
+
+    selectedAt selected f = Map.findWithDefault Set.empty f selected
+
+    supported rel targets arcs =
+      Set.fromList [i | ((i, j), r) <- arcs, rel r, j `Set.member` targets]
+
+-- | Partition calls into cyclic SCCs and discard calls outside cycles.
+cyclicSccEdgeGroups :: [SctGraph] -> [[SctGraph]]
+cyclicSccEdgeGroups gs =
+  let adj = foldl' (\m (SctGraph s d _ _ _) ->
+                      Map.insertWith (++) d []
+                        (Map.insertWith (++) s [d] m))
+                   Map.empty gs
+      nodes = [ DigraphNode u u (Set.toAscList (Set.fromList ds))
+              | (u, ds) <- Map.toAscList adj ]
+      sccs = stronglyConnCompFromEdgedVerticesOrd nodes
+      cyclicSets = [ Set.fromList vs | CyclicSCC vs <- sccs ]
+      edgesIn s = [ g | g@(SctGraph src dst _ _ _) <- gs
+                      , src `Set.member` s
+                      , dst `Set.member` s ]
+  in filter (not . null) (map edgesIn cyclicSets)
 
 -- | Fast Stage-0 structural termination check. Repeatedly finds a per-function
 -- parameter index @p(f)@ such that every call edge @f -> g@ in a cyclic SCC
@@ -328,23 +409,6 @@ structuralMeasureTerminates initial = all (go maxLexRounds) (cyclicSccEdgeGroups
             let nonStrict = filter (not . isStrictUnder p) gs
                 remGroups = cyclicSccEdgeGroups nonStrict
             in length nonStrict < length gs && all (go (rounds - 1)) remGroups
-
-    -- Partition @gs@ into one non-empty edge list per cyclic SCC of the call
-    -- graph, discarding edges that do not lie inside any cycle.
-    cyclicSccEdgeGroups :: [SctGraph] -> [[SctGraph]]
-    cyclicSccEdgeGroups gs =
-      let adj = foldl' (\m (SctGraph s d _ _ _) ->
-                          Map.insertWith (++) d []
-                            (Map.insertWith (++) s [d] m))
-                       Map.empty gs
-          nodes = [ DigraphNode u u (Set.toAscList (Set.fromList ds))
-                  | (u, ds) <- Map.toAscList adj ]
-          sccs = stronglyConnCompFromEdgedVerticesOrd nodes
-          cyclicSets = [ Set.fromList vs | CyclicSCC vs <- sccs ]
-          edgesIn s = [ g | g@(SctGraph src dst _ _ _) <- gs
-                          , src `Set.member` s
-                          , dst `Set.member` s ]
-      in filter (not . null) (map edgesIn cyclicSets)
 
     isStrictUnder p (SctGraph s d _ _ es) =
       case (Map.lookup s p, Map.lookup d p) of
