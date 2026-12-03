@@ -37,12 +37,16 @@ mod hs_ffi;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod hs_iface;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod runtime_options;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod hpc_word;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod idle_gc;
 mod pool;
 #[cfg(target_os = "linux")]
 mod posix_time;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod physical_memory;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod posix_timeout;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -94,6 +98,8 @@ mod sweep;
 mod thread_label;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod timer;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod trace_flags;
 #[cfg(unix)]
 mod tty;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

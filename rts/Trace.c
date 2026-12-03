@@ -26,6 +26,7 @@
 #include "ThreadLabels.h"
 
 #include <limits.h>
+#include <stddef.h>
 
 #if defined(HAVE_UNISTD_H)
 #include <unistd.h>
@@ -33,7 +34,27 @@
 
 RUNTIME_TRACE_FLAG_CACHE RuntimeTraceFlagCache = {0};
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+#define GHC_RUST_TRACE_FLAGS 1
+GHC_STATIC_ASSERT(sizeof(RUNTIME_TRACE_FLAG_CACHE) == 8, "trace flag cache size");
+GHC_STATIC_ASSERT(offsetof(RUNTIME_TRACE_FLAG_CACHE, scheduler) == TRACE_SCHEDULER &&
+                  offsetof(RUNTIME_TRACE_FLAG_CACHE, gc) == TRACE_GC &&
+                  offsetof(RUNTIME_TRACE_FLAG_CACHE, nonmoving_gc) == TRACE_NONMOVING_GC &&
+                  offsetof(RUNTIME_TRACE_FLAG_CACHE, spark_sampled) == TRACE_SPARK_SAMPLED &&
+                  offsetof(RUNTIME_TRACE_FLAG_CACHE, spark_full) == TRACE_SPARK_FULL &&
+                  offsetof(RUNTIME_TRACE_FLAG_CACHE, user) == TRACE_USER &&
+                  offsetof(RUNTIME_TRACE_FLAG_CACHE, cap) == TRACE_CAP &&
+                  offsetof(RUNTIME_TRACE_FLAG_CACHE, ipe) == TRACE_IPE,
+                  "trace flag cache layout");
+RTS_PRIVATE bool ghc_rust_get_trace_flag(const RUNTIME_TRACE_FLAG_CACHE *cache, int flag);
+RTS_PRIVATE void ghc_rust_set_trace_flag(RUNTIME_TRACE_FLAG_CACHE *cache, int flag, bool value);
+#endif
+
 bool getTraceFlag(RUNTIME_TRACE_FLAG flag) {
+#if defined(GHC_RUST_TRACE_FLAGS)
+  return ghc_rust_get_trace_flag(&RuntimeTraceFlagCache, flag);
+#else
   switch (flag) {
   case TRACE_SCHEDULER:
     return RuntimeTraceFlagCache.scheduler;
@@ -54,9 +75,13 @@ bool getTraceFlag(RUNTIME_TRACE_FLAG flag) {
   default:
     return false;
   }
+#endif
 }
 
 void setTraceFlag(RUNTIME_TRACE_FLAG flag, bool value) {
+#if defined(GHC_RUST_TRACE_FLAGS)
+  ghc_rust_set_trace_flag(&RuntimeTraceFlagCache, flag, value);
+#else
   switch (flag) {
   case TRACE_SCHEDULER:
     RuntimeTraceFlagCache.scheduler = value;
@@ -83,6 +108,7 @@ void setTraceFlag(RUNTIME_TRACE_FLAG flag, bool value) {
     RuntimeTraceFlagCache.ipe = value;
     break;
   }
+#endif
 }
 
 #if defined(THREADED_RTS)

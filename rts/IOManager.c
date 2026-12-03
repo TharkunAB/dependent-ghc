@@ -104,6 +104,20 @@ GHC_STATIC_ASSERT(sizeof(StgAsyncIOOp)
 /* Global var to tell us which I/O manager impl we are using */
 IOManagerType iomgr_type;
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+#define GHC_RUST_IO_MANAGER_NAMES 1
+GHC_STATIC_ASSERT(sizeof(IO_MANAGER_FLAG) == sizeof(int), "I/O manager flag size");
+GHC_STATIC_ASSERT(IO_MNGR_FLAG_AUTO == 0 && IO_MNGR_FLAG_SELECT == 1 &&
+                  IO_MNGR_FLAG_SELECTBIS == 2 && IO_MNGR_FLAG_POLL == 3 &&
+                  IO_MNGR_FLAG_MIO == 4 && IO_MNGR_FLAG_WINIO == 5 &&
+                  IO_MNGR_FLAG_WIN32_LEGACY == 6, "I/O manager flag values");
+GHC_STATIC_ASSERT(IOManagerAvailable == 0 && IOManagerUnavailable == 1 &&
+                  IOManagerUnrecognised == 2, "I/O manager parse results");
+RTS_PRIVATE int ghc_rust_parse_io_manager_flag(const char *name, int *flag,
+                                                uint32_t available);
+#endif
+
 #if defined(mingw32_HOST_OS)
 /* Global var (only on Windows) that is exported to be shared with the I/O code
  * in the base library to tell us which style of I/O manager we are using: one
@@ -115,6 +129,23 @@ bool rts_IOManagerIsWin32Native = false;
 enum IOManagerAvailability
 parseIOManagerFlag(const char *iomgrstr, IO_MANAGER_FLAG *flag)
 {
+#if defined(GHC_RUST_IO_MANAGER_NAMES)
+    uint32_t available = 0;
+#if defined(IOMGR_ENABLED_SELECT)
+    available |= 1U << IO_MNGR_FLAG_SELECT;
+#endif
+#if defined(IOMGR_ENABLED_SELECTBIS)
+    available |= 1U << IO_MNGR_FLAG_SELECTBIS;
+#endif
+#if defined(IOMGR_ENABLED_POLL)
+    available |= 1U << IO_MNGR_FLAG_POLL;
+#endif
+#if defined(IOMGR_ENABLED_MIO_POSIX)
+    available |= 1U << IO_MNGR_FLAG_MIO;
+#endif
+    return (enum IOManagerAvailability)
+        ghc_rust_parse_io_manager_flag(iomgrstr, (int *)flag, available);
+#else
     if (strcmp("select", iomgrstr) == 0) {
 #if defined(IOMGR_ENABLED_SELECT)
         *flag = IO_MNGR_FLAG_SELECT;
@@ -209,6 +240,7 @@ parseIOManagerFlag(const char *iomgrstr, IO_MANAGER_FLAG *flag)
     else {
         return IOManagerUnrecognised;
     }
+#endif
 }
 
 /* Based on the I/O manager RTS flag, select an I/O manager to use.

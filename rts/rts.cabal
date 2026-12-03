@@ -55,7 +55,10 @@ extra-source-files:
     rust/posix_getenv.rs
     rust/pathdir.rs
     rust/prim_float.rs
+    rust/physical_memory.rs
+    rust/runtime_options.rs
     rust/rts_messages.rs
+    rust/trace_flags.rs
     rust/profiler_json.rs
     rust/spark_retain.rs
     rust/stable_name.rs
