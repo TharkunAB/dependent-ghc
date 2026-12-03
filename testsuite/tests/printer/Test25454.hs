@@ -16,7 +16,8 @@ import Data.Kind (Type, Constraint)
 class C1 (_ :: k) _   -- no SAKS
   where f1 :: k -> Unit
 
-f1' :: C1 @k a b => k -> Unit
+f1' :: C1 {- Before the visible kind application. -}
+          @( {- Inside the kind argument. -} k) a b => k -> Unit
 f1' @_ @a @b = f1 @_ @a @b
 
 type C2 :: k1 -> k2 -> Constraint

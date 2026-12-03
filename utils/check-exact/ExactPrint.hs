@@ -1003,6 +1003,25 @@ markEpToken (EpTok aa) = do
   aa' <- printStringAtAA aa (symbolVal (Proxy @tok))
   return (EpTok aa')
 
+-- | Mark the head, the `@` token, then the argument of a visible application.
+markVisibleApplication :: (Monad m, Monoid w, ExactPrint h, ExactPrint a)
+  => (EpToken "@" -> h -> a -> r) -> EpToken "@" -> h -> a -> EP w m r
+markVisibleApplication build at fun arg = do
+  fun' <- markAnnotated fun
+  at' <- markEpToken at
+  arg' <- markAnnotated arg
+  return (build at' fun' arg')
+
+-- | Mark the contents between the opening and closing parentheses.
+markParenthesized :: (Monad m, Monoid w)
+  => ((EpToken "(", EpToken ")") -> a -> r)
+  -> (EpToken "(", EpToken ")") -> EP w m a -> EP w m r
+markParenthesized build (open, close) body = do
+  open' <- markEpToken open
+  body' <- body
+  close' <- markEpToken close
+  return (build (open', close') body')
+
 markEpToken1 :: forall m w tok . (Monad m, Monoid w, KnownSymbol tok)
   => [EpToken tok] -> EP w m [EpToken tok]
 markEpToken1 [] = return []
@@ -2997,11 +3016,7 @@ instance ExactPrint (HsExpr GhcPs) where
     e1' <- markAnnotated e1
     e2' <- markAnnotated e2
     return (HsApp an e1' e2')
-  exact (HsAppType at fun arg) = do
-    fun' <- markAnnotated fun
-    at' <- markEpToken at
-    arg' <- markAnnotated arg
-    return (HsAppType at' fun' arg')
+  exact (HsAppType at fun arg) = markVisibleApplication HsAppType at fun arg
   exact (OpApp x e1 e2 e3) = do
     e1' <- markAnnotated e1
     e2' <- markAnnotated e2
@@ -3013,13 +3028,9 @@ instance ExactPrint (HsExpr GhcPs) where
     e' <- markAnnotated e
     return (NegApp an0 e' s)
 
-  exact (HsPar (lpar, rpar) e) = do
-    lpar' <- markEpToken lpar
-    e' <- markAnnotated e
-    debugM $ "HsPar closing paren"
-    rpar' <- markEpToken rpar
-    debugM $ "HsPar done"
-    return (HsPar (lpar', rpar') e')
+  exact (HsPar parens e) =
+    markParenthesized HsPar parens (markAnnotated e <* debugM "HsPar closing paren")
+      <* debugM "HsPar done"
 
   exact (SectionL an expr op) = do
     expr' <- markAnnotated expr
@@ -3532,11 +3543,7 @@ instance ExactPrint (HsCmd GhcPs) where
     matches' <- markAnnotated matches
     return (HsCmdLam an1 lam_variant matches')
 
-  exact (HsCmdPar (lpar, rpar) e) = do
-    lpar' <- markEpToken lpar
-    e' <- markAnnotated e
-    rpar' <- markEpToken rpar
-    return (HsCmdPar (lpar', rpar') e')
+  exact (HsCmdPar parens e) = markParenthesized HsCmdPar parens (markAnnotated e)
 
   exact (HsCmdCase an e alts) = do
     an0 <- markLensFun an lhsCaseAnnCase markEpToken
@@ -4044,11 +4051,7 @@ instance ExactPrint (HsType GhcPs) where
     t1' <- markAnnotated t1
     t2' <- markAnnotated t2
     return (HsAppTy an t1' t2')
-  exact (HsAppKindTy at ty ki) = do
-    ty' <- markAnnotated ty
-    at' <- markEpToken at
-    ki' <- markAnnotated ki
-    return (HsAppKindTy at' ty' ki')
+  exact (HsAppKindTy at ty ki) = markVisibleApplication HsAppKindTy at ty ki
   exact (HsFunTy an mult ty1 ty2) = do
     (mult', ty1') <- markModifiedFunArrOf mult (markAnnotated ty1)
     ty2' <- markAnnotated ty2
@@ -4073,11 +4076,7 @@ instance ExactPrint (HsType GhcPs) where
     lo' <- markAnnotated lo
     t2' <- markAnnotated t2
     return (HsOpTy x t1' lo' t2')
-  exact (HsParTy (o,c) ty) = do
-    o' <- markEpToken o
-    ty' <- markAnnotated ty
-    c' <- markEpToken c
-    return (HsParTy (o',c') ty')
+  exact (HsParTy parens ty) = markParenthesized HsParTy parens (markAnnotated ty)
   exact (HsIParamTy an n t) = do
     n' <- markAnnotated n
     an0 <- markEpUniToken an
@@ -5068,11 +5067,7 @@ instance ExactPrint (Pat GhcPs) where
     at' <- markEpToken at
     pat' <- markAnnotated pat
     return (AsPat at' n' pat')
-  exact (ParPat (lpar, rpar) pat) = do
-    lpar' <- markEpToken lpar
-    pat' <- markAnnotated pat
-    rpar' <- markEpToken rpar
-    return (ParPat (lpar', rpar') pat')
+  exact (ParPat parens pat) = markParenthesized ParPat parens (markAnnotated pat)
 
   exact (BangPat an pat) = do
     an0 <- markEpToken an
