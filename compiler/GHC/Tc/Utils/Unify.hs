@@ -3072,7 +3072,8 @@ deeplySkolemise skol_info ty
            ; (subst', bndrs1) <- tcInstSkolTyVarBndrsX skol_info subst bndrs
            ; ev_vars1         <- newEvVars (substTheta subst' theta)
            ; (forall_wrap, prefix_implics) <- tcRuntimeForAllBndrs skol_info prefix_tvs prefix_given
-               [(ma, Bndr tv (Invisible spec)) | (ma, Bndr tv spec) <- bndrs1]
+               [(ma, Bndr tv (InvisibleForAll (varTermMode tv) spec))
+               | (ma, Bndr tv spec) <- bndrs1]
                (mkPhiTy (substTheta subst' theta) (substTy subst' ty'))
            ; (wrap, tvs_prs2, ev_vars2, rho, pending_inner) <- go
                (prefix_tvs ++ map (binderVar . snd) bndrs1)
@@ -3109,6 +3110,7 @@ deeplyInstantiate orig ty
                  input_args = substScaledTys subst arg_tys
               -- As per Note [Multiplicity in deep subsumption],
               -- we treat (a %1 -> b) as if it were forall m. a %m -> b.
+           ; mapM_ checkProgrammaticForAllInstantiation tvs
            ; arg_tys <- traverse oneToMeta arg_tys
            ; (subst', tvs') <- newMetaTyVarsX subst tvs
            ; let arg_tys' = substScaledTys subst' arg_tys

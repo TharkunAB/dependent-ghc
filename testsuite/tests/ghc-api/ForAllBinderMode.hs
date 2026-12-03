@@ -13,7 +13,7 @@ import GHC.Core.Lint (lintExpr)
 import GHC.Core.Map.Type (emptyTypeMap, extendTypeMap, lookupTypeMap)
 import GHC.Core.Predicate (mkEqPredRole)
 import GHC.Core.TyCo.Compare (eqType)
-import GHC.Core.TyCo.Rep (Type (..), mkForAllTy, mkTyCoForAllTy)
+import GHC.Core.TyCo.Rep (Type (..), mkForAllTy, mkFunTy, mkTyCoForAllTy)
 import GHC.Core.Unify (tcUnifyTy)
 import GHC.Core.Utils (exprType)
 import GHC.CoreToIface (toIfaceExpr, toIfaceType)
@@ -30,6 +30,10 @@ import GHC.Tc.Module (runTcInteractive)
 import GHC.Tc.Types.Origin (CtOrigin(OccurrenceOf))
 import GHC.Tc.Utils.Instantiate (tcInstInvisibleTyBindersN, topInstantiate)
 import GHC.Tc.Utils.Monad (TcMPluginHandling(NoTcMPlugins), initIfaceLcl, initIfaceLoad)
+import GHC.Tc.Utils.TcMType (newInferExpType)
+import GHC.Tc.Utils.TcType (ExpPatType(ExpForAllPatTy), ExpType(Infer),
+                           InferInstFlag(IIF_DeepRho), mkInvisExpPatType)
+import GHC.Tc.Utils.Unify (DeepSubsumptionDepth(TopSub), DeepSubsumptionFlag(Deep), fillInferResult)
 import GHC.Types.Error (Diagnostic(diagnosticCode), DiagnosticCode(..), errMsgDiagnostic, getMessages, isEmptyMessages)
 import GHC.Types.Id (mkSysLocal)
 import GHC.Types.Name (mkSysTvName, mkSystemVarName)
@@ -151,8 +155,19 @@ main = do
       unavailable message =
         diagnosticCode (errMsgDiagnostic message) == Just (DiagnosticCode "GHC" 43987)
   forM_ [ProgrammaticMode, LogicalMode] $ \mode ->
-    forM_ [Specified, Inferred] $ \visibility -> do
-      let flag = setForAllTermMode mode visibility
+    forM_ [SpecifiedSpec, InferredSpec] $ \visibility -> do
+      let flag = InvisibleForAll mode visibility
+          argTy = mkFunTy FTF_T_T unmatchableDataConTy manyDataConTy boolTy (ty a flag)
+          premise = setVarTermMode mode a
+      case mkInvisExpPatType (unmatchableDataConTy, Bndr premise visibility) of
+        ExpForAllPatTy _ (Bndr bound actual) ->
+          check "invisible pattern retains mode and specificity"
+            (cmpForAllTyFlagExactly actual flag == EQ && varTermMode bound == mode)
+        _ -> fail "expected an erased binder pattern"
+      (deepErrors, deepResult) <- runTcInteractive NoTcMPlugins env $ do
+        Infer result <- newInferExpType IIF_DeepRho
+        fillInferResult (Deep TopSub) (OccurrenceOf (varName a)) argTy result
+      checkInstantiation "implicit erased deep instantiation" mode deepErrors deepResult
       (termErrors, termResult) <- runTcInteractive NoTcMPlugins env $
         topInstantiate (OccurrenceOf (varName a)) (ty a flag)
       checkInstantiation "implicit erased term instantiation" mode termErrors termResult

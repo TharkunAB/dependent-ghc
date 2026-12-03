@@ -250,7 +250,8 @@ topSkolemiseWith purpose skolem_info ty
            ; (forall_wrap, prefix_implics) <- case purpose of
                RuntimeSkolemisation -> tcRuntimeForAllBndrs skolem_info
                  (map (binderVar . snd . snd) tv_prs) ev_vars
-                 [(ma, Bndr tv (Invisible spec)) | (ma, Bndr tv spec) <- bndrs1]
+                 [(ma, Bndr tv (InvisibleForAll (varTermMode tv) spec))
+                 | (ma, Bndr tv spec) <- bndrs1]
                  (mkPhiTy (substTheta subst' theta) (substTy subst' inner_ty))
                AmbiguitySkolemisation -> pure (idHsWrapper, emptyBag)
            ; let tvs1 = map (binderVar . snd) bndrs1
