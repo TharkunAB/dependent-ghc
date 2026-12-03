@@ -46,6 +46,8 @@ mod pool;
 #[cfg(target_os = "linux")]
 mod posix_time;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod posix_signals;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod physical_memory;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod posix_timeout;

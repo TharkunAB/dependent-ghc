@@ -53,6 +53,7 @@ extra-source-files:
     rust/poll_slots.rs
     rust/pool.rs
     rust/posix_getenv.rs
+    rust/posix_signals.rs
     rust/pathdir.rs
     rust/prim_float.rs
     rust/physical_memory.rs
@@ -61,6 +62,7 @@ extra-source-files:
     rust/trace_flags.rs
     rust/profiler_json.rs
     rust/spark_retain.rs
+    rust/selectbis.rs
     rust/stable_name.rs
     rust/stable_ptr.rs
     rust/static_ptr_table.rs

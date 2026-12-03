@@ -83,6 +83,7 @@ rtsRules = priority 3 $ do
                 , "rts/rust/rts_messages.rs"
                 , "rts/rust/pool.rs"
                 , "rts/rust/posix_time.rs"
+                , "rts/rust/posix_signals.rs"
                 , "rts/rust/physical_memory.rs"
                 , "rts/rust/spin_lock.rs"
                 , "rts/rust/stable_name.rs"
@@ -113,6 +114,8 @@ rtsRules = priority 3 $ do
             buildRustRts stage "ghc_rts_profiler_json" "rts/rust/profiler_json.rs" [] []
         buildPath -/- "rust-rts-poll-slots.o" %>
             buildRustRts stage "ghc_rts_poll_slots" "rts/rust/poll_slots.rs" [] []
+        buildPath -/- "rust-rts-selectbis.o" %>
+            buildRustRts stage "ghc_rts_selectbis" "rts/rust/selectbis.rs" [] []
         buildPath -/- "rust-rts-spark-retain.o" %>
             buildRustRts stage "ghc_rts_spark_retain" "rts/rust/spark_retain.rs" [] []
         buildPath -/- "rust-rts-wsdeque.o" %>
@@ -129,6 +132,9 @@ rtsRustObjects stage way = do
         poll <- if Threaded `wayUnit` way
             then pure False
             else rtsConfigDefines path "IOMGR_BUILD_POLL"
+        selectbis <- if Threaded `wayUnit` way
+            then pure False
+            else rtsConfigDefines path "IOMGR_BUILD_SELECTBIS"
         let flags = target (rtsContext stage) (Cabal Flags stage) [] []
         trackArgsHash flags
         rustTsanSafe <- notElem "thread-sanitizer" <$> interpret flags getArgs
@@ -141,6 +147,7 @@ rtsRustObjects stage way = do
             ++ [path -/- "rust-rts-posix-getenv.o" | rustTsanSafe]
             ++ [path -/- "rust-rts-profiler-json.o" | Profiling `wayUnit` way]
             ++ [path -/- "rust-rts-poll-slots.o" | poll]
+            ++ [path -/- "rust-rts-selectbis.o" | selectbis && rustTsanSafe]
             ++ [path -/- "rust-rts-spark-retain.o" | Threaded `wayUnit` way]
             ++ [path -/- "rust-rts-wsdeque.o" | rustDeque]
 
