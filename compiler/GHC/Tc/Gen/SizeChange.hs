@@ -78,7 +78,10 @@ Two options make the test stronger (`extendedSct`). The source tables use
   takes the size of a value, not its height (Agda, `compareConArgs` in
   Agda.Termination.TermCheck). An application `f a` of a variable `f` has
   the relation of `f` itself (Abel and Altenkirch, JFP 2002, axiom (2) and
-  rule (Rapp)).
+  rule (Rapp)). A container element `ArgElemOf a` is strictly smaller than
+  any pattern that is greater than or equal to `a`. Parametric higher-order
+  combinators emit `ArgElemOf` for elements of strictly positive algebraic
+  data containers.
 
 * Call contexts. A graph also records the constructor shape of each
   parameter in the calling row, and the shape of each argument when it is
@@ -172,6 +175,7 @@ data SizeArg
   = ArgVar !Id
   | ArgCon !DataCon ![Type] ![SizeArg]
   | ArgApp !Id         -- ^ A variable applied to arguments
+  | ArgElemOf !SizeArg -- ^ A strict structural subterm of a container argument
   | ArgOther
 
 -- | How to compare arguments with patterns, and whether to record call
@@ -219,6 +223,9 @@ sizeRel opts pat arg
   where
     extended = case (arg, pat) of
       (ArgApp f, _) -> sizeRel opts pat (ArgVar f)
+      (ArgElemOf inner, _) -> case sizeRel opts pat inner of
+        Just _  -> Just SctStrict
+        Nothing -> Nothing
       (ArgCon dc ts as, SizeCon dc' ts' ps)
         | dc == dc', equalLength ts ts', eqTypes ts ts', equalLength as ps
         , Just rels <- sequence (zipWith (sizeRel opts) ps as)

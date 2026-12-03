@@ -177,7 +177,7 @@ import GHC.Types.TypeEnv (TypeEnv, extendTypeEnv, lookupTypeEnv)
 import GHC.Types.Unique (hasKey)
 import GHC.Types.Unique.DSet (uniqDSetToList)
 import GHC.Types.Unique.Set (nonDetEltsUniqSet)
-import GHC.Types.Var (Var, binderType, binderVar, isCoVar, isId, isInvisibleFunArg, isNonCoVarId, isTyVar, tyVarKind, varType)
+import GHC.Types.Var (TyVar, Var, binderType, binderVar, isCoVar, isId, isInvisibleFunArg, isNonCoVarId, isTyVar, tyVarKind, varType)
 import GHC.Types.Var.Env (VarEnv, delVarEnv, delVarEnvList, emptyVarEnv, extendVarEnv, extendVarEnvList, lookupVarEnv, mkInScopeSet, mkVarEnv)
 import GHC.Types.Var.Set
   ( VarSet
@@ -1111,6 +1111,7 @@ dfunTotalityInfo ctx status_env local_dfuns dfun status =
                       , we_known      = emptyVarEnv
                       , we_ho_funs    = emptyVarEnv
                       , we_ho_vals    = emptyVarEnv
+                      , we_subterms   = emptyVarEnv
                       , we_nodes      = emptyVarEnv
                       , we_checked    = True
                       , we_allow_type_error = False
@@ -2358,6 +2359,10 @@ data WalkEnv = WalkEnv
     -- inductive field from a 'we_ho_vals' value. Never consulted as a
     -- function head.
     -- See Note [Higher-order structural subterms and Acc].
+  , we_subterms   :: !(VarEnv SizeArg)
+    -- ^ Non-function callback parameters and fields projected from them,
+    -- mapped to their structural size bound (such as 'ArgElemOf').
+    -- See Note [Parametric higher-order callback subterms].
   , we_nodes            :: !(VarEnv NodeShape)
   , we_checked          :: Bool
   , we_allow_type_error :: !Bool
@@ -2560,6 +2565,7 @@ analyseUnit ctx status_env members =
               , we_known      = emptyVarEnv
               , we_ho_funs    = emptyVarEnv
               , we_ho_vals    = emptyVarEnv
+              , we_subterms   = emptyVarEnv
               , we_nodes      = emptyVarEnv
               , we_checked    = bc_checked bc
               , we_allow_type_error = isLargeElim (idType b) && cc_certified ctx (idName b)
@@ -2836,6 +2842,15 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
           `andOut` foldMap (walkExpr env) fields
           `andOut` foldMap (walkExpr env) rest
 
+      -- Parametric higher-order combinator applied to callbacks: derive
+      -- subterm bounds for callback parameters from strictly positive
+      -- algebraic data containers.
+      -- See Note [Parametric higher-order callback subterms].
+      | isNothing (nodeShape env v)
+      , Just comb_out <- verifiedTotalCombinatorOut env v
+      , Just plan <- parametricCallbackPlan non_pos (idType v) (length val_args)
+      = comb_out `andOut` walkParametricCombinator env plan val_args
+
       | otherwise = headOut `andOut` foldMap (walkExpr env) args
       where
         val_args = filter isValArg args
@@ -2851,6 +2866,122 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
                        , wo_refs = [node] }
             | otherwise -> mempty { wo_refs = [node], wo_vals = [node] }
           Nothing -> idOut env v
+
+    verifiedTotalCombinatorOut :: WalkEnv -> Id -> Maybe WalkOut
+    verifiedTotalCombinatorOut _ v
+      | v `hasKey` patErrorIdKey
+        || v `hasKey` typeErrorIdKey
+        || v `hasKey` recConErrorIdKey
+        || v `hasKey` recSelErrorIdKey
+        || v `hasKey` unsafeEqualityProofIdKey
+        || v `hasKey` unsafeCoercePrimIdKey = Nothing
+      | hasUntrustedRule v = Nothing
+      | isDeadEndId v && not (hasTotalVerdict v) = Nothing
+      | isJust (dataConOf v) || isFCallId v || isJust (isPrimOpId_maybe v) || isJust (isClassOpId_maybe v) = Nothing
+      | isLargeElim (idType v) = Nothing
+      | Just status <- lookupNameEnv status_env (idName v) = case status of
+          Total p          -> Just (provOut p)
+          TotalAssuming ns -> Just (assumed ns)
+          _                -> Nothing
+      | isExternalName (idName v)
+      , nameModule_maybe (idName v) /= Just this_mod
+      , TotalityFun verdict <- totalityInfo (idInfo v) = case verdict of
+          VerdictTotal p          -> Just (provOut p)
+          VerdictTotalAssuming [] -> Just (assumed [idName v])
+          VerdictTotalAssuming ns -> Just (assumed ns)
+          _                       -> Nothing
+      | otherwise = Nothing
+
+    walkParametricCombinator :: WalkEnv -> CallbackPlan -> [CoreExpr] -> WalkOut
+    walkParametricCombinator env plan val_args =
+      foldMap walkOne (zip [0 :: Int ..] val_args)
+      where
+        evalSource (CbSrcStrict i) = ArgElemOf (sizeArgOf env (val_args !! i))
+        evalSource (CbSrcWeak i)   = sizeArgOf env (val_args !! i)
+
+        walkOne (i, arg) = case lookup i plan of
+          Just raw_specs ->
+            let slot_specs = map (fmap (map evalSource)) raw_specs
+            in walkCallbackArg env slot_specs arg
+          Nothing -> walkExpr env arg
+
+    walkCallbackArg :: WalkEnv -> [Maybe [SizeArg]] -> CoreExpr -> WalkOut
+    walkCallbackArg env slot_specs cb_expr =
+      let (cb_cos, cb_tvs, core_cb) = peelCb cb_expr
+          env0    = forget cb_tvs env
+          cos_out = foldMap castOut cb_cos
+      in case peelValLams (length slot_specs) core_cb of
+           (val_bndrs@(_ : _), lam_body)
+             | let (bound_specs, rem_specs) = splitAt (length val_bndrs) slot_specs
+             , Just bound_combos <- combosOf bound_specs ->
+                 cos_out `andOut` foldMap (walkLamCombo env0 val_bndrs bound_specs rem_specs lam_body) bound_combos
+           ([], _)
+             | (head_e, cb_args) <- collectArgs core_cb
+             , (head_cos, Var f) <- peelHead head_e
+             , Just (node, shape) <- nodeShape env0 f
+             , let val_prefix = filter isValArg cb_args
+             , length val_prefix + length slot_specs >= ns_arity shape
+             , Just cb_combos <- combosOf slot_specs ->
+                 cos_out
+                   `andOut` foldMap castOut head_cos
+                   `andOut` foldMap (walkExpr env0) cb_args
+                   `andOut` mempty
+                     { wo_calls =
+                         [ CallSite
+                             { cs_caller = we_self env0
+                             , cs_callee = node
+                             , cs_pats   = we_pats env0
+                             , cs_args   = map patArg (take (ns_prefix shape) (we_pats env0))
+                                           ++ take (ns_arity shape)
+                                                (map (sizeArgOf env0) val_prefix ++ assigned)
+                             }
+                         | assigned <- cb_combos
+                         ]
+                     , wo_refs = [node]
+                     }
+           _ -> walkExpr env cb_expr
+      where
+        maxCallbackCombos :: Int
+        maxCallbackCombos = 16
+
+        combosOf :: [Maybe [SizeArg]] -> Maybe [[SizeArg]]
+        combosOf = go 1
+          where
+            go _ [] = Just [[]]
+            go !n (ms : rest) =
+              let choices = fromMaybe [ArgOther] ms
+                  k       = length choices
+                  n'      = n * k
+              in if k == 0 || n' > maxCallbackCombos
+                   then Nothing
+                   else do
+                     rest_combos <- go n' rest
+                     pure [ c : ts | c <- choices, ts <- rest_combos ]
+
+        peelCb e = case e of
+          Cast inner co           -> let (cs, tvs, h) = peelCb inner in (co : cs, tvs, h)
+          Tick _ inner            -> peelCb inner
+          Lam b inner | isTyVar b -> let (cs, tvs, h) = peelCb inner in (cs, b : tvs, h)
+          _                       -> ([], [], e)
+
+        peelValLams :: Int -> CoreExpr -> ([Id], CoreExpr)
+        peelValLams 0 e = ([], e)
+        peelValLams n (Lam b inner)
+          | isId b = let (bs, bdy) = peelValLams (n - 1) inner in (b : bs, bdy)
+        peelValLams _ e = ([], e)
+
+        walkLamCombo env0 val_bndrs bound_specs rem_specs lam_body assigned =
+          let env_f = forget val_bndrs env0
+              sub_pairs =
+                [ (b, sa)
+                | (b, spec, sa) <- zip3 val_bndrs bound_specs assigned
+                , isJust spec
+                , not (isFunLikeType (cc_fam_envs ctx) (idType b))
+                ]
+              env1 = env_f { we_subterms = extendVarEnvList (we_subterms env_f) sub_pairs }
+          in if null rem_specs
+               then walkExpr env1 lam_body
+               else walkCallbackArg env1 rem_specs lam_body
 
     nodeShape env v = case lookupVarEnv (we_nodes env) v of
       Just s  -> Just (v, s)
@@ -3072,9 +3203,18 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
                     | x <- firstOrderRecFields (cc_fam_envs ctx) non_pos dc ordinary_fields
                     ]
                   Nothing -> []
+                sub_pairs = case scrutVar env scrut >>= lookupVarEnv (we_subterms env) of
+                  Just sa | not (non_pos (dataConTyCon dc)) ->
+                    let fld_sa = if isNewTyCon (dataConTyCon dc) then sa else ArgElemOf sa
+                    in [ (x, fld_sa)
+                       | x <- val_fields
+                       , not (isFunLikeType (cc_fam_envs ctx) (idType x))
+                       ]
+                  _ -> []
                 env_ho = env1
-                  { we_ho_funs = extendVarEnvList (we_ho_funs env1) ho_pairs
-                  , we_ho_vals = extendVarEnvList (we_ho_vals env1) fo_pairs
+                  { we_ho_funs  = extendVarEnvList (we_ho_funs env1) ho_pairs
+                  , we_ho_vals  = extendVarEnvList (we_ho_vals env1) fo_pairs
+                  , we_subterms = extendVarEnvList (we_subterms env1) sub_pairs
                   }
             in case scrutVar env scrut of
                  Just v  -> refine dc val_fields v env_ho
@@ -3114,6 +3254,7 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
       , we_known      = delVarEnvList (we_known env) vs
       , we_ho_funs    = delVarEnvList (we_ho_funs env) vs
       , we_ho_vals    = delVarEnvList (we_ho_vals env) vs
+      , we_subterms   = delVarEnvList (we_subterms env) vs
       , we_nodes      = delVarEnvList (we_nodes env) vs }
 
     -- Look up a local higher-order recursive field (or partial application
@@ -3157,11 +3298,13 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
         -> ArgCon dc [] (map (sizeArgOf env) (filter isValArg args))
       (Var x, []) ->
         let x' = resolve env x
-        in case lookupVarEnv (we_ho_vals env) x' of
-             Just root -> ArgApp root
-             Nothing   -> case lookupVarEnv (we_known env) x' of
-               Just (dc, fs) -> ArgCon dc [] (map (sizeArgOf env . Var) fs)
-               Nothing       -> ArgVar x'
+        in case lookupVarEnv (we_subterms env) x' of
+             Just sa -> sa
+             Nothing -> case lookupVarEnv (we_ho_vals env) x' of
+               Just root -> ArgApp root
+               Nothing   -> case lookupVarEnv (we_known env) x' of
+                 Just (dc, fs) -> ArgCon dc [] (map (sizeArgOf env . Var) fs)
+                 Nothing       -> ArgVar x'
       (Var f, args)
         | any isValArg args
         , Just root <- hoFunRoot env f
@@ -3336,6 +3479,308 @@ tyConReaches fam_envs start target = search emptyNameSet [start]
                 , fmap moduleUnit (nameModule_maybe (tyConName t')) == start_unit
                 ]
           in search (extendNameSet seen (tyConName t)) (next ++ ts)
+
+{- Note [Parametric higher-order callback subterms]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Recursive functions frequently traverse recursive values through verified-total
+higher-order combinators, such as @map@, @foldr@, @zipWith@, @bimap@, or an
+indexed relation eliminator such as
+
+  fieldStepUnique
+    :: (forall l x r. red (lit l) x -> r)
+    -> (forall x a b. red x a -> red x b -> a :~: b)
+    -> FieldStep lit red ord xs ys
+    -> FieldStep lit red ord xs zs
+    -> ys :~: zs
+
+Without callback analysis, passing an SCC member @f@ as a callback causes
+'walkHead' to record @f@ in 'wo_vals', rejecting the SCC with
+'EscapingRecursion'.
+
+When a call @comb args@ applies a verified-total, rule-free, non-SCC binding
+@comb@, parametricity bounds every value of a universally quantified type
+variable @alpha@ that @comb@ can pass to a callback, provided all of the
+following conditions hold:
+
+  1. @alpha@ does not occur free in any class or equality constraint of @comb@,
+     nor in the kind of any other outer type parameter of @comb@.
+  2. Every value parameter of @comb@ that mentions @alpha@ is one of:
+       * a bare @alpha u1 ... uk@ (with @alpha@ absent from @u1 ... uk@) or a
+         parametric strictly-positive newtype over @alpha@ (supplying a weak
+         bound 'CbSrcWeak', @<=@);
+       * a strictly positive algebraic @data@ container (not a @newtype@)
+         whose constructors keep @alpha@ strictly positive and absent from
+         'dataConEqSpecPreds', constructor @theta@, existential kinds, and type
+         families (supplying a strict bound 'CbSrcStrict', emitting 'ArgElemOf');
+       * a callback function whose value arguments are either unrelated to
+         @alpha@ or bare @alpha u1 ... uk@, whose constraints and return type
+         do not mention @alpha@.
+     Any other parameter mentioning @alpha@ (such as a producer @Int -> alpha@,
+     an endomorphism @alpha -> alpha@, a callback returning @Maybe (F alpha)@,
+     or a GADT equating @alpha ~ T@) disqualifies @alpha@.
+  3. At least one @alpha@-supplying argument is present, and the remaining
+     result type of @comb@ does not place @alpha@ in any contravariant or
+     function-argument position (rejecting partial applications of @comb@ that
+     still expect another @alpha@ input).
+
+Under these conditions, every @alpha@ value supplied to a callback originates
+either from a strict structural subterm of one of the 'CbSrcStrict' algebraic
+data arguments ('ArgElemOf') or from one of the 'CbSrcWeak' arguments.
+Because 'ArgElemOf' only certifies a strict decrease against patterns greater
+than or equal to the container argument, newly constructed wrappers such as
+@map f [n]@ do not produce a decrease against @n@.
+-}
+
+-- | A value argument of a parametric combinator that supplies elements of a
+-- universally quantified type variable.
+-- See Note [Parametric higher-order callback subterms].
+data ParamSource
+  = CbSrcStrict !Int
+    -- ^ Strictly positive algebraic data container at value-argument index (@<@).
+  | CbSrcWeak !Int
+    -- ^ Bare @alpha@ or parametric newtype at value-argument index (@<=@).
+
+-- | Map from callback value-argument index to per-parameter source lists.
+-- 'Just srcs' constrains a callback parameter to originate from @srcs@;
+-- 'Nothing' marks a callback parameter unrelated to any tracked type variable.
+type CallbackPlan = [(Int, [Maybe [ParamSource]])]
+
+-- | Role of one value parameter of a combinator with respect to a candidate
+-- universally quantified type variable @alpha@.
+data ParamAlphaRole
+  = ParamUnrelated
+  | ParamBareAlpha
+  | ParamStrictContainer
+  | ParamCallback ![Bool]
+  | ParamUnsupported
+
+-- | Compute parametric callback subterm bounds for a saturated or partially
+-- applied call to a verified-total combinator with @n_val_args@ value arguments.
+-- Returns 'Nothing' when no callback parameter receives parametric bounds.
+-- See Note [Parametric higher-order callback subterms].
+parametricCallbackPlan :: (TyCon -> Bool) -> Type -> Int -> Maybe CallbackPlan
+parametricCallbackPlan non_pos comb_ty n_val_args
+  | n_val_args <= 0 = Nothing
+  | null merged     = Nothing
+  | otherwise       = Just merged
+  where
+    (outer_tvs, outer_preds, val_params, res_ty) = peelCombType n_val_args comb_ty
+
+    merged = foldl' mergePlan [] (mapMaybe planForAlpha outer_tvs)
+
+    planForAlpha :: TyVar -> Maybe CallbackPlan
+    planForAlpha alpha
+      | any (\p -> not (disjointVS alpha_set (tyCoVarsOfType p))) outer_preds = Nothing
+      | any (\tv -> tv /= alpha && not (disjointVS alpha_set (tyCoVarsOfType (tyVarKind tv)))) outer_tvs = Nothing
+      | not (safeResultType non_pos alpha_set res_ty) = Nothing
+      | otherwise =
+          let classified = [ (idx, classifyParam non_pos alpha ty) | (idx, ty) <- val_params ]
+          in if any (isUnsupported . snd) classified
+               then Nothing
+               else
+                 let sources =
+                       [ CbSrcStrict idx | (idx, ParamStrictContainer) <- classified ]
+                       ++ [ CbSrcWeak idx | (idx, ParamBareAlpha) <- classified ]
+                     callbacks =
+                       [ (idx, [ if b then Just sources else Nothing | b <- mask ])
+                       | (idx, ParamCallback mask) <- classified
+                       ]
+                 in if null sources || null callbacks
+                      then Nothing
+                      else Just callbacks
+      where
+        alpha_set = unitVarSet alpha
+        isUnsupported ParamUnsupported = True
+        isUnsupported _                = False
+
+    mergePlan :: CallbackPlan -> CallbackPlan -> CallbackPlan
+    mergePlan = foldl' insertOne
+      where
+        insertOne [] entry = [entry]
+        insertOne ((k, slots) : rest) entry@(k', slots')
+          | k == k', equalLength slots slots' =
+              (k, zipWith mergeSlot slots slots') : rest
+          | otherwise = (k, slots) : insertOne rest entry
+
+        mergeSlot Nothing   y         = y
+        mergeSlot x         Nothing   = x
+        mergeSlot (Just xs) (Just ys) = Just (xs ++ ys)
+
+-- | Peel up to @max_vals@ value binders (including invisible dictionaries and
+-- coercions) from a combinator's polymorphic type.
+peelCombType :: Int -> Type -> ([TyVar], [Type], [(Int, Type)], Type)
+peelCombType max_vals = go 0 [] [] []
+  where
+    go !idx tvs preds params ty = case coreFullView ty of
+      ForAllTy _ bndr res ->
+        go idx (binderVar bndr : tvs) preds params res
+      FunTy { ft_af = af, ft_arg = arg, ft_res = res }
+        | idx < max_vals ->
+            if isInvisibleFunArg af
+              then go (idx + 1) tvs (arg : preds) params res
+              else go (idx + 1) tvs preds ((idx, arg) : params) res
+      DepFunTy _ bndr res
+        | idx < max_vals ->
+            go (idx + 1) tvs preds ((idx, varType bndr) : params) res
+      DepDictTy d res
+        | idx < max_vals ->
+            go (idx + 1) tvs (varType d : preds) params res
+      other -> (reverse tvs, reverse preds, reverse params, other)
+
+-- | Check whether @alpha_set@ is safe in the remaining result type of a
+-- combinator: no remaining arrows or contravariant positions may accept
+-- @alpha_set@ inputs.
+safeResultType :: (TyCon -> Bool) -> VarSet -> Type -> Bool
+safeResultType non_pos alpha_set ty
+  | disjointVS alpha_set (tyCoVarsOfType ty) = True
+  | otherwise = case coreFullView ty of
+      FunTy {}    -> False
+      DepFunTy {} -> False
+      DepDictTy {} -> False
+      ForAllTy _ bndr res ->
+        disjointVS alpha_set (tyCoVarsOfType (binderType bndr))
+          && safeResultType non_pos (delVarSet alpha_set (binderVar bndr)) res
+      _ -> checkParamFieldPos non_pos [] alpha_set ty
+
+-- | Classify one value parameter of a combinator with respect to @alpha@.
+classifyParam :: (TyCon -> Bool) -> TyVar -> Type -> ParamAlphaRole
+classifyParam non_pos alpha ty0
+  | disjointVS alpha_set (tyCoVarsOfType ty) = ParamUnrelated
+  | isHeadInVarSet alpha_set ty              = ParamBareAlpha
+  | Just mask <- classifyCallback alpha ty   = ParamCallback mask
+  | TyConApp tc tc_args <- ty
+  , isAlgDataTyCon tc
+  , not (non_pos tc)
+  , equalLength tc_args (tyConTyVars tc)
+  , let sub_idxs =
+          [ i
+          | (i, a) <- zip [0 :: Int ..] tc_args
+          , not (disjointVS alpha_set (tyCoVarsOfType a))
+          ]
+  , not (null sub_idxs)
+  , checkTyConParametric non_pos [] tc sub_idxs
+  , all (\i -> checkParamFieldPos non_pos [] alpha_set (tc_args !! i)) sub_idxs
+  = if isNewTyCon tc then ParamBareAlpha else ParamStrictContainer
+  | otherwise = ParamUnsupported
+  where
+    alpha_set = unitVarSet alpha
+    ty        = coreFullView ty0
+
+-- | Recognise a callback function type whose value arguments are either
+-- unrelated to @alpha@ or bare @alpha u1 ... uk@, and whose constraints and
+-- return type do not mention @alpha@.
+classifyCallback :: TyVar -> Type -> Maybe [Bool]
+classifyCallback alpha = go False []
+  where
+    alpha_set = unitVarSet alpha
+    go seen_arg acc ty = case coreFullView ty of
+      ForAllTy _ bndr res
+        | disjointVS alpha_set (tyCoVarsOfType (binderType bndr))
+        , binderVar bndr /= alpha ->
+            go seen_arg acc res
+      FunTy { ft_af = af, ft_arg = arg, ft_res = res }
+        | isInvisibleFunArg af ->
+            if disjointVS alpha_set (tyCoVarsOfType arg)
+              then go True (False : acc) res
+              else Nothing
+        | disjointVS alpha_set (tyCoVarsOfType arg) ->
+            go True (False : acc) res
+        | isHeadInVarSet alpha_set arg ->
+            go True (True : acc) res
+        | otherwise -> Nothing
+      DepFunTy _ bndr res
+        | let arg = varType bndr
+        , disjointVS alpha_set (tyCoVarsOfType arg) ->
+            go True (False : acc) res
+        | isHeadInVarSet alpha_set (varType bndr) ->
+            go True (True : acc) res
+        | otherwise -> Nothing
+      DepDictTy d res
+        | disjointVS alpha_set (tyCoVarsOfType (varType d)) ->
+            go True (False : acc) res
+        | otherwise -> Nothing
+      res
+        | seen_arg
+        , disjointVS alpha_set (tyCoVarsOfType res)
+        , let mask = reverse acc
+        , or mask ->
+            Just mask
+        | otherwise -> Nothing
+
+-- | Check whether @ty@ is @tv u1 ... uk@ for some @tv@ in @tvs@, with @tvs@
+-- absent from every argument @u1 ... uk@.
+isHeadInVarSet :: VarSet -> Type -> Bool
+isHeadInVarSet tvs ty = case coreFullView ty of
+  TyVarTy tv   -> tv `elemVarSet` tvs
+  AppTy fn arg -> disjointVS tvs (tyCoVarsOfType arg) && isHeadInVarSet tvs fn
+  _            -> False
+
+-- | Check whether algebraic datatype @tc@ is purely parametric and strictly
+-- positive in the parameter positions @idxs@ across all of its constructors
+-- (absent from GADT equalities, constructor theta, existential kinds, type
+-- families, and negative arrow positions).
+checkTyConParametric :: (TyCon -> Bool) -> [(Name, [Int])] -> TyCon -> [Int] -> Bool
+checkTyConParametric non_pos visited tc idxs
+  | not (isAlgDataTyCon tc) || non_pos tc = False
+  | key `elem` visited                    = True
+  | otherwise = all checkCon (tyConDataCons tc)
+  where
+    key     = (tyConName tc, idxs)
+    visited' = key : visited
+    tc_tvs  = tyConTyVars tc
+
+    checkCon dc =
+      let (univ_tvs, ex_tvs, eq_spec, theta, orig_args, _) = dataConFullSig dc
+          dc_pos_tvs = mkVarSet [ tv | (i, tv) <- zip [0 :: Int ..] univ_tvs, i `elem` idxs ]
+          eq_ok =
+            all (\eq -> let (tv, rhs) = eqSpecPair eq
+                        in not (tv `elemVarSet` dc_pos_tvs)
+                           && disjointVS dc_pos_tvs (tyCoVarsOfType rhs)) eq_spec
+            && all (\p -> disjointVS dc_pos_tvs (tyCoVarsOfType p)) (dataConEqSpecPreds dc)
+          theta_ok = all (\p -> disjointVS dc_pos_tvs (tyCoVarsOfType p)) theta
+          ex_ok    = all (\tv -> disjointVS dc_pos_tvs (tyCoVarsOfType (tyVarKind tv))) ex_tvs
+      in equalLength univ_tvs tc_tvs
+         && eq_ok && theta_ok && ex_ok
+         && all (checkParamFieldPos non_pos visited' dc_pos_tvs . scaledThing) orig_args
+
+-- | Check that every occurrence of @pos_tvs@ inside @ty@ is strictly positive
+-- and purely parametric (never under a type family, cast, or left of an arrow).
+checkParamFieldPos :: (TyCon -> Bool) -> [(Name, [Int])] -> VarSet -> Type -> Bool
+checkParamFieldPos non_pos visited pos_tvs ty0
+  | disjointVS pos_tvs (tyCoVarsOfType ty) = True
+  | otherwise = case ty of
+      TyVarTy tv -> tv `elemVarSet` pos_tvs
+      AppTy fn arg ->
+        disjointVS pos_tvs (tyCoVarsOfType arg) && isHeadInVarSet pos_tvs fn
+      FunTy { ft_arg = arg, ft_res = res } ->
+        disjointVS pos_tvs (tyCoVarsOfType arg)
+          && checkParamFieldPos non_pos visited pos_tvs res
+      DepFunTy _ bndr res ->
+        disjointVS pos_tvs (tyCoVarsOfType (varType bndr))
+          && checkParamFieldPos non_pos visited pos_tvs res
+      ForAllTy _ bndr res ->
+        disjointVS pos_tvs (tyCoVarsOfType (binderType bndr))
+          && checkParamFieldPos non_pos visited (delVarSet pos_tvs (binderVar bndr)) res
+      DepDictTy d res ->
+        disjointVS pos_tvs (tyCoVarsOfType (varType d))
+          && checkParamFieldPos non_pos visited pos_tvs res
+      TyConApp tc args
+        | isAlgDataTyCon tc
+        , not (non_pos tc)
+        , equalLength args (tyConTyVars tc)
+        , let sub_idxs =
+                [ i
+                | (i, a) <- zip [0 :: Int ..] args
+                , not (disjointVS pos_tvs (tyCoVarsOfType a))
+                ] ->
+            checkTyConParametric non_pos visited tc sub_idxs
+              && all (\i -> checkParamFieldPos non_pos visited pos_tvs (args !! i)) sub_idxs
+      _ -> False
+  where
+    ty = coreFullView ty0
+
+disjointVS :: VarSet -> VarSet -> Bool
+disjointVS a b = isEmptyVarSet (intersectVarSet a b)
 
 -- | The lambdas of a node, also under casts and ticks: the casts, the
 -- binders and the body. A call of the node passes its arguments to the

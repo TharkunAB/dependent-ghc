@@ -542,6 +542,9 @@ test('TotalityMutualEqCycleFail',
 test('TotalityAbsBindsJoinFail',
      [grep_errmsg(r'(Binding .(?:badSelfRecEscape|badTopEscape|badPolyNonDec|badRefutableDo|badNestedRefutableDo). has a TOTAL pragma, but could not be verified as total)', [1])],
      compile_fail, ['-O0 -Werror=non-total'])
+test('TotalityParametricCallbacksFail',
+     [grep_errmsg(r'(Binding .(?:badEndo|badProducer|badNewtypeLoop|badFreshList|badGadtSneaky|badTypeable|badPartialComb|badTrulyPartialComb|badScanLike|badNonTotalComb|badUnderAppliedCb). has a TOTAL pragma, but could not be verified as total)', [1])],
+     compile_fail, ['-O0 -Werror=non-total'])
 test('VisibleClassVarsWildcardsFail', [grep_errmsg(r'(\[GHC-86267\])', [1])], compile_fail, [''])
 test('NativePromotedClassHeaderWrong',
      [extra_files(['../should_run/NativePromotedClassHeaderProvider.hs']),
