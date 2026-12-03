@@ -231,11 +231,12 @@ data IfaceType
 {- Note [Scoped class selectors in interfaces]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 An IfaceDepDictTy binds its Id only in the result type, like IfaceDepFunTy.
-An IfaceClassAppTy stores a global class method, its class type arguments, a
-lexical dictionary reference, and its value operand index. The reader derives
-the result kind from the method and checks the types of both references. The
-method is part of the declaration's ABI dependencies. Free references can occur
-in diagnostic types only.
+An IfaceClassAppTy stores a global class method, its class and method type
+arguments, a lexical dictionary reference, and its first value operand index.
+The reader derives the result kind from the selector and checks the types of
+both references. See Note [Curried scoped class applications] in
+GHC.Core.TyCo.Rep. The method is part of the declaration's ABI dependencies.
+Free references can occur in diagnostic types only.
 -}
 
 {- Note [Forall interface metadata]

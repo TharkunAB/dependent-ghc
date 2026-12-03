@@ -263,7 +263,7 @@ data Type
   | DepDictTy Id Type
       -- ^ Private dependent dictionary binder. See Note [Scoped selector applications].
   | ClassAppTy Id [Type] Type Type Type
-      -- ^ Selector, class type arguments, dictionary index, operand index, checked kind.
+      -- ^ Selector, class and method type arguments, dictionary index, operand index, checked kind.
 
   deriving Data.Data
 
@@ -277,10 +277,10 @@ recomputes it from the selector and validates the metadata of the
 dictionary and operand.
 
 A dictionary application passes ordinary evidence at runtime. The scoped
-interface format records the selector and the names of its two local
-arguments. CorePrep erases the type dependency. See Note [Scoped selector
-application prototype] in GHC.Core.Lint. DepFunInvisible describes a
-retained value with different source application rules.
+interface stores the selector, its type arguments, the dictionary reference,
+and the operand index. CorePrep erases the type dependency. See
+Note [Scoped selector application prototype] in GHC.Core.Lint. DepFunInvisible
+describes a retained value with different source application rules.
 -}
 
 {- Note [Curried scoped class applications]
@@ -291,6 +291,10 @@ with AppTy and check it against the next unrestricted value domain. For
 example, a binary call keeps the dictionary in the ClassAppTy head of the
 AppTy. AppCo lifts forward equality at the later argument. The arrow remains
 unmatchable.
+
+The selector type determines where the class type arguments end and the
+method type arguments start. ClassAppTy stores both in one list in that order.
+The Core expression passes the dictionary between the two groups.
 -}
 
 {- Note [Lifted erased existentials]

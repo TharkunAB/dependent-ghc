@@ -40,7 +40,7 @@ module GHC.Core (
         isNativeIndexedCaseScrutinee,
         termVar_maybe, nativeIndexFunctionVar_maybe, nativeIndexFunctionArgIndex,
         nativeLocalFunctionArgIndex, nativeIndexArgKinds,
-        nativeClassSelectorTys, nativeClassSelectorIndex,
+        nativeClassSelectorBinders, nativeClassSelectorTys, nativeClassSelectorIndex,
         ScopedDictResolution(..), projectUniqueClassDict, reachableClassPredArgs,
         nativeIndexedConArgs,
         nativeIndexedOperandSignature_maybe,
@@ -2955,29 +2955,36 @@ retainedArgIndex expr = case exprToNativeIndex expr of
     Just index -> Just index
     Nothing -> nativeClassSelectorIndex expr
 
--- | Get the instantiated predicate, domain and result of a class selector.
--- Core supplies a type argument for every class binder, including required binders.
+-- | Get the class binders, method binders, predicate, and value arrows.
+-- See Note [Curried scoped class applications] in GHC.Core.TyCo.Rep.
+nativeClassSelectorBinders :: Id -> Maybe ([TyVarBinder], [TyVarBinder], Type, Type)
+nativeClassSelectorBinders selector = do
+  let (class_foralls, body) = splitForAllForAllTyBinders (varType selector)
+  (FTF_C_T, _, dict_mult, predicate, method) <- splitFunTy_maybe body
+  (dict_class, params) <- getClassPredTys_maybe predicate
+  let (method_foralls, value_arrows) = splitForAllForAllTyBinders method
+      class_bndrs = map snd class_foralls
+      method_bndrs = map snd method_foralls
+  guard (isGlobalId selector
+         && isManyTy dict_mult
+         && not (null class_bndrs)
+         && equalLength class_bndrs params
+         && all (isTyVar . binderVar) (class_bndrs ++ method_bndrs)
+         && eqTypes params (classOpPredicateArgs dict_class selector (mkTyVarTys (map binderVar class_bndrs)))
+         && any (\m -> m == selector && varType m `eqType` varType selector) (classMethods dict_class))
+  return (class_bndrs, method_bndrs, predicate, value_arrows)
+
+-- | Get the instantiated predicate, first domain, and result of a class selector.
 nativeClassSelectorTys :: Id -> [Type] -> Maybe (Type, Type, Type)
 nativeClassSelectorTys selector insts = do
-  guard (not (null insts))
-  (tvs, body) <- peel_tvs (length insts) (varType selector)
+  (class_bndrs, method_bndrs, predicate, method) <- nativeClassSelectorBinders selector
+  let tvs = map binderVar (class_bndrs ++ method_bndrs)
+  guard (equalLength tvs insts)
   let subst = TyCoSubst.zipTvSubst tvs insts
   guard (and (zipWith (\tv ty -> TyCoSubst.substTy subst (tyVarKind tv) `eqType` typeKind ty) tvs insts))
-  (FTF_C_T, _, dict_mult, predicate, method) <- splitFunTy_maybe body
   (FTF_T_T, ma, mult, domain, result) <- splitFunTy_maybe method
-  guard (isManyTy dict_mult && isManyTy mult && ma `eqType` unmatchableDataConTy)
-  (dict_class, params) <- getClassPredTys_maybe predicate
-  guard (isGlobalId selector
-         && eqTypes params (classOpPredicateArgs dict_class selector (mkTyVarTys tvs))
-         && any (\m -> m == selector && varType m `eqType` varType selector) (classMethods dict_class))
+  guard (isManyTy mult && ma `eqType` unmatchableDataConTy)
   return (TyCoSubst.substTy subst predicate, TyCoSubst.substTy subst domain, TyCoSubst.substTy subst result)
-  where
-    peel_tvs 0 ty = Just ([], ty)
-    peel_tvs k ty = do
-      (_, Bndr tv _, rest) <- splitForAllForAllTyBinder_maybe ty
-      guard (isTyVar tv)
-      (tvs, body) <- peel_tvs (k - 1) rest
-      return (tv : tvs, body)
 
 -- | Recover an opaque application to an explicit local Given (or unique
 -- superclass projection from a local Given).
@@ -2985,8 +2992,11 @@ nativeClassSelectorTys selector insts = do
 nativeClassSelectorIndex :: CoreExpr -> Maybe Type
 nativeClassSelectorIndex expr
   | (Var selector, all_args) <- collectArgs expr
-  , (ty_args@(_ : _), dict_arg : arg_expr : rest) <- span isTypeArg all_args
-  , Just insts <- traverse (\case { Type ty -> Just ty; _ -> Nothing }) ty_args
+  , (class_args@(_ : _), dict_arg : method_call) <- span isTypeArg all_args
+  , (method_args, arg_expr : rest) <- span isTypeArg method_call
+  , Just (class_bndrs, _, _, _) <- nativeClassSelectorBinders selector
+  , equalLength class_args class_bndrs
+  , Just insts <- traverse (\case { Type ty -> Just ty; _ -> Nothing }) (class_args ++ method_args)
   , Just (predicate, domain, result) <- nativeClassSelectorTys selector insts
   , Just arg_idx <- retainedArgIndex arg_expr
   , typeKind arg_idx `eqType` domain

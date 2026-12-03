@@ -885,6 +885,11 @@ plugins are unaffected.
   the first operand. Ordinary applications check each following operand
   against the next unrestricted argument type. The result remains abstract.
   `NativeScopedBinary` checks `(==)`, `max`, and `(<>)` across interfaces.
+- **Polymorphic scoped methods:** The selector telescope identifies the
+  arguments for the class and the method. Core passes the dictionary between
+  these arguments. The interface stores both groups in the existing argument
+  list. `NativeScopedHigher` checks `fmap` and a method with a polymorphic
+  kind across interfaces.
 - **Status:** Implemented.
 
 ### L6. Computation over numeric types and constants in types

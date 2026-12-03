@@ -23,7 +23,7 @@ import GHC.Builtin.WiredIn.Types
 import GHC.Float ( castDoubleToWord64, castFloatToWord32 )
 import GHC.Platform ( Platform, platformInIntRange )
 import GHC.Types.Literal ( litValue, mkLitIntWrap, mkLitWordWrap )
-import GHC.Core (ScopedDictResolution(..), nativeClassSelectorTys, projectUniqueClassDict)
+import GHC.Core (ScopedDictResolution(..), nativeClassSelectorBinders, nativeClassSelectorTys, projectUniqueClassDict)
 import GHC.Core.Coercion (classAppCongRule, existsCoRule, matchableAppProjectionRule, mkNomReflCo, mkSymCo)
 import GHC.Core.Coercion.Axiom
 import GHC.Core.DataCon
@@ -132,6 +132,7 @@ validClassAppMethodStep lhs rhs
   , Just (prefix_args, op') <- snocView args
   , op `eqType` op'
   , all (\t -> noFreeVarsOfType t && isFamFreeTy t) insts
+  , Just (_, [], _, _) <- nativeClassSelectorBinders sel
   , Just (predicate, domain, result_kind) <- nativeClassSelectorTys sel insts
   , typeKind op `eqType` domain
   , kind `eqType` result_kind

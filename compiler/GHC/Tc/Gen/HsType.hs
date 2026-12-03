@@ -77,7 +77,7 @@ module GHC.Tc.Gen.HsType (
         -- Utils
         tyLitFromOverloadedLit,
         tcTypeRepTarget_maybe,
-        splitClassMethodArguments, classMethodValueDomains, matchClassMethodHeader,
+        splitClassMethodArguments, tcScopedClassMethodInsts,
         tcRetainedAmbientIndices,
         isLocalTySynLSig, tcWithLocalTySyns,
         drainForgetMTyCons,
@@ -4376,16 +4376,17 @@ tcTermAppInType mode rn_ty exp_kind
   = do mb_sel <- tcLookupIdMaybe method
        case mb_sel of
          Just sel | Just cls <- isClassOpId_maybe sel
-                  , Just (header_args, operands) <- splitClassMethodArguments cls sel (mapMaybe header_arg hs_args_1a)
+                  , Just (header_args, operands) <- splitClassMethodArguments sel (mapMaybe header_arg hs_args_1a)
                   , Just indices <- traverse scoped_index operands -> setSrcSpanA loc $ do
            mb_insts <- tcClassMethodInstArgs mode cls sel header_args (map varType indices)
            case mb_insts of
              Right insts ->
                case Core.nativeClassSelectorTys sel insts of
-                 Just (predicate, _, _) ->
-                     case Core.projectUniqueClassDict predicate (mode_dictionaries mode) of
-                       Core.ScopedDirectDict d -> check_scoped sel insts (Core.Var d) indices
-                       Core.ScopedSuperclassDict _ projection -> check_scoped sel insts projection indices
+                 Just (predicate, _, _) -> do
+                     dictionaries <- mapM zonkIdIfNeeded (mode_dictionaries mode)
+                     case Core.projectUniqueClassDict predicate dictionaries of
+                       Core.ScopedDirectDict d -> check_scoped cls sel insts (Core.Var d) indices
+                       Core.ScopedSuperclassDict _ projection -> check_scoped cls sel insts projection indices
                        Core.ScopedNoDict
                          | all (\t -> noFreeVarsOfType t && isTyFamFree t) insts
                          -> stage1_runtime_or_external
@@ -4407,8 +4408,10 @@ tcTermAppInType mode rn_ty exp_kind
       = lookupNameEnv (mode_indices mode) operand
       | otherwise = Nothing
 
-    check_scoped sel insts dict indices
-      | let call = Core.mkApps (Core.Var sel) (map Core.Type insts ++ dict : map Core.Var indices)
+    check_scoped cls sel insts dict indices
+      | let (class_args, method_args) = splitAt (length (classTyVars cls)) insts
+            call = Core.mkApps (Core.Var sel)
+              (map Core.Type class_args ++ [dict] ++ map Core.Type method_args ++ map Core.Var indices)
       , Just ty <- Core.nativeClassSelectorIndex call
       = checkExpKind mode rn_ty ty (typeKind ty) exp_kind
       | otherwise = failWithTc (TcRnRetainedQuantificationError RetainedCallIndex)
@@ -5084,9 +5087,10 @@ tcTermAppInType mode rn_ty exp_kind
           actual <- zonkTcTypeIfNeeded domain
           mb_insts <- tcClassMethodInstArgs mode cls fun header_args [actual]
           case mb_insts of
-            Right insts -> fmap (checkMethodPlan fun [HsValArg noExtField arg])
-                          <$> lookupSourceClassMethod fun (classOpPredicateArgs cls fun insts)
-            Left _ -> pure Nothing
+            Right insts | equalLength insts (classTyVars cls)
+              -> fmap (checkMethodPlan fun [HsValArg noExtField arg])
+                 <$> lookupSourceClassMethod fun (classOpPredicateArgs cls fun insts)
+            _ -> pure Nothing
         Nothing -> pure Nothing
 
     -- The kind of an inferred receiver without its outer invisible
@@ -5165,12 +5169,24 @@ tcClassMethodInstArgs :: TcTyMode -> Class -> Id
                       -> [Either (LHsType GhcRn) (LHsType GhcRn)] -> [Type]
                       -> TcM (Either Bool [Type])
 tcClassMethodInstArgs mode cls sel written_args operand_tys
-  | lengthIs (classTyVars cls) 1, null written_args
-  , [operand_ty] <- operand_tys
-  = pure (Right [operand_ty])
-  | Just (bndrs, body) <- peel_sel_bndrs (length (classTyVars cls)) (varType sel)
-  , Just (FTF_C_T, _, _, _, method_ty) <- splitFunTy_maybe body
+  = tcScopedClassMethodInsts cls sel (mode_dictionaries mode) check_written written_args operand_tys
+  where
+    check_written written mv = do
+      let hs_arg = either id id written
+      k_mv <- liftZonkM (zonkTcType (tyVarKind mv))
+      ty <- setSrcSpanA (getLoc hs_arg) (tc_check_lhs_type mode hs_arg k_mv)
+      discardResult (unifyKind (Just (HsTypeRnThing (unLoc hs_arg))) ty (mkTyVarTy mv))
+
+-- | Infer the class and method type arguments from the written arguments,
+-- retained value domains, and lexical dictionaries.
+tcScopedClassMethodInsts :: Class -> Id -> [Id]
+                         -> (Either required specified -> TyVar -> TcM ())
+                         -> [Either required specified] -> [Type]
+                         -> TcM (Either Bool [Type])
+tcScopedClassMethodInsts cls sel givens check_written written_args operand_tys
+  | Just (class_bndrs, method_bndrs, _, method_ty) <- Core.nativeClassSelectorBinders sel
   , Just doms <- classMethodValueDomains operand_tys method_ty
+  , let bndrs = class_bndrs ++ method_bndrs
   = do let tvs = map binderVar bndrs
        (subst0, mvs) <- newMetaTyVars tvs
        case matchClassMethodHeader (zip (map binderFlag bndrs) mvs) written_args of
@@ -5178,11 +5194,7 @@ tcClassMethodInstArgs mode cls sel written_args operand_tys
          Just args -> do
            ok <- tryTcDiscardingErrs (pure Nothing) $ do
              solveEqualities "tcClassMethodInstArgs" $ do
-               forM_ args $ \(written, mv) -> do
-                 let hs_arg = either id id written
-                 k_mv <- liftZonkM (zonkTcType (tyVarKind mv))
-                 ty <- setSrcSpanA (getLoc hs_arg) (tc_check_lhs_type mode hs_arg k_mv)
-                 discardResult (unifyKind (Just (HsTypeRnThing (unLoc hs_arg))) ty (mkTyVarTy mv))
+               mapM_ (uncurry check_written) args
                zipWithM_ (\dom actual -> discardResult (unifyKind Nothing (Subst.substTy subst0 dom) actual))
                  doms operand_tys
              Just <$> liftZonkM (zonkTcTypes (mkTyVarTys mvs))
@@ -5194,16 +5206,18 @@ tcClassMethodInstArgs mode cls sel written_args operand_tys
                  then pure (Right insts0)
                  else do
                    operand_tys' <- liftZonkM (zonkTcTypes operand_tys)
-                   cand_args <- liftZonkM (mapM zonkTcTypes (Core.reachableClassPredArgs cls (mode_dictionaries mode)))
-                   let cands =
-                         [ cand
+                   cand_args <- liftZonkM (mapM zonkTcTypes (Core.reachableClassPredArgs cls givens))
+                   let class_insts = take (length class_bndrs) insts0
+                       cands =
+                         [ insts
                          | predicate_args <- cand_args
                          , let cand = classOpSelectorArgs cls sel predicate_args
-                         , equalLength insts0 cand
-                         , Just u <- [tcUnifyTys (\tv _ -> if tv `elem` unsolved then BindMe else DontBindMe) insts0 cand]
+                         , equalLength class_insts cand
+                         , Just u <- [tcUnifyTys (\tv _ -> if tv `elem` unsolved then BindMe else DontBindMe) class_insts cand]
                          , all (\tv -> isJust (Subst.lookupTyVar u tv)) unsolved
-                         , eqTypes (map (Subst.substTy u) insts0) cand
-                         , eqTypes (map (Subst.substTyWith tvs cand) doms) operand_tys' ]
+                         , eqTypes (map (Subst.substTy u) class_insts) cand
+                         , let insts = map (Subst.substTy u) insts0
+                         , eqTypes (map (Subst.substTyWith tvs insts) doms) operand_tys' ]
                        uniq_cands = nubBy eqTypes cands
                    pure $ case uniq_cands of
                      [chosen] -> Right chosen
@@ -5212,21 +5226,16 @@ tcClassMethodInstArgs mode cls sel written_args operand_tys
                         -> Left True
                      _  -> Left False
   | otherwise = pure (Left False)
-  where
-    peel_sel_bndrs 0 ty = Just ([], ty)
-    peel_sel_bndrs k ty = do
-      (_, bndr@(Bndr tv _), rest) <- splitForAllForAllTyBinder_maybe ty
-      guard (isTyVar tv)
-      (bs, body) <- peel_sel_bndrs (k - 1) rest
-      return (bndr : bs, body)
 
--- | Split the selector header from its value operands. Each required class
--- parameter consumes a value argument in source syntax.
-splitClassMethodArguments :: Class -> Id -> [Either value specified]
+-- | Split the selector header from its value operands. A required type
+-- argument uses the same application syntax as a value argument.
+splitClassMethodArguments :: Id -> [Either value specified]
                           -> Maybe ([Either value specified], [value])
-splitClassMethodArguments cls sel = go required []
+splitClassMethodArguments sel args = do
+  (class_bndrs, method_bndrs, _, _) <- Core.nativeClassSelectorBinders sel
+  let required = count isVisibleForAllTyBinder (class_bndrs ++ method_bndrs)
+  go required [] args
   where
-    required = count (isVisibleForAllTyFlag . snd) (classOpHeaderBinders cls sel)
     go 0 header args@(Left{} : _) = (reverse header,) <$> traverse (either Just (const Nothing)) args
     go n header (arg : args) = go (either (const (n - 1)) (const n) arg) (arg : header) args
     go _ _ [] = Nothing
