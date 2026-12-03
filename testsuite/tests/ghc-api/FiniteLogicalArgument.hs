@@ -2,8 +2,8 @@ module Main (main) where
 
 import Control.Monad (unless)
 import GHC (CoreModule(..), compileToCoreModule, getSessionDynFlags, runGhc, setSessionDynFlags)
-import GHC.Builtin.WiredIn.Types (manyDataConTy)
-import GHC.Core (Expr(..), flattenBinds)
+import GHC.Builtin.WiredIn.Types (boolTy, falseDataCon, manyDataConTy, trueDataCon)
+import GHC.Core (Alt(..), AltCon(..), Expr(..), flattenBinds)
 import GHC.Core.DataCon (dataConWorkId, promoteDataCon)
 import GHC.Core.Termination (isFiniteLogicalArgument, isFiniteLogicalIndex)
 import GHC.Core.TyCo.Rep (Type(..))
@@ -42,6 +42,21 @@ main = do
         fail "closed constructor tree"
       unless (all (not . isFiniteLogicalArgument (const False)) [s, App pair z, cyclic, openPair]) $
         fail "incomplete constructor tree"
+      let flag n = mkSysLocal (fsLit "flag") (mkUniqueGrimilyWithTag 'i' n) manyDataConTy boolTy
+          known = Var (dataConWorkId trueDataCon)
+          binder = flag 3
+          flagCase scrut = Case scrut binder (exprType z)
+          arm con rhs = Alt (DataAlt con) [] rhs
+          full = [arm falseDataCon z, arm trueDataCon two]
+          fallback = [Alt DEFAULT [] two, arm trueDataCon z]
+          lexical = Case known binder boolTy [Alt DEFAULT [] (Var binder)]
+          finite = isFiniteLogicalArgument (== flag 4)
+      unless (all finite [flagCase known full, flagCase (Var (flag 4)) fallback, lexical]) $
+        fail "exhaustive finite enumeration case"
+      unless (all (not . finite)
+               [flagCase (Var (flag 5)) full, flagCase known [], flagCase known (drop 1 full),
+                flagCase known [arm falseDataCon cyclic, arm trueDataCon z]]) $
+        fail "uncertified scrutinee, missing alternative or partial branch"
     _ -> fail "missing source constructors or binding"
   case (lookup "Z" constructors, lookup "S" constructors, lookup "Pair" constructors) of
     (Just z, Just s, Just pair) -> do
