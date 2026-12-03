@@ -14,7 +14,7 @@ NativeTotalityRejected.hs:30:1: error: [GHC-92842] [-Wnon-total-bindings (in -Wn
     Binding ‘loopB’ could not be verified as total: recursion does not decrease: ‘loopB’ -> ‘loopB’.
 
 NativeTotalityRejected.hs:40:1: error: [GHC-92842] [-Wnon-total-bindings (in -Wnon-total), Werror=non-total-bindings]
-    Binding ‘size’ could not be verified as total: recursive function ‘size’ is used as a value at 40:42.
+    Binding ‘size’ could not be verified as total: recursive function ‘size’ is used as a value at 40:47.
 
 NativeTotalityRejected.hs:44:1: error: [GHC-92842] [-Wnon-total-bindings (in -Wnon-total), Werror=non-total-bindings]
     Binding ‘deferred’ could not be verified as total: deferred type error.
