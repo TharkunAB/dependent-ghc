@@ -113,6 +113,7 @@ import GHC.HsToCore.Monad (initDs)
 import GHC.HsToCore.Pmc.Ppr (pprUncovered)
 import GHC.HsToCore.Pmc.Utils (exhaustive)
 import GHC.HsToCore.Types (DsGblEnv (..))
+import GHC.Tc.Gen.CallbackSubterms (callbackSubtermSummary)
 import GHC.Tc.Gen.SourceTable (sourceRuleOwners)
 import GHC.Tc.Gen.SizeChange
   ( SctVerdict (..), SizeArg (..), SizePat (..), callGraph, extendedNoContextSct, extendedSct, maxSctGraphs, sizeChange )
@@ -165,12 +166,15 @@ import GHC.Types.SrcLoc
   , unLoc
   )
 import GHC.Types.Totality
-  ( ReasonKind (..)
+  ( CallbackSubtermSummary (..)
+  , ReasonKind (..)
   , TotalityInfo (..)
   , TotalityProvenance (..)
   , TotalityVerdict (..)
   , mergeTotalityProv
   , mkPluginTotalityProv
+  , totalityCallbackSummary
+  , totalityFunWithCallbackSummary
   )
 import GHC.Types.TyThing (TyThing (..))
 import GHC.Types.TypeEnv (TypeEnv, extendTypeEnv, lookupTypeEnv)
@@ -208,6 +212,7 @@ import GHC.Utils.Misc (equalLength)
 import GHC.Utils.Panic (GhcException)
 import GHC.Utils.Outputable
 
+import Control.Applicative ((<|>))
 import Control.DeepSeq (rnf)
 import Control.Exception (bracket, catch, evaluate)
 import Control.Monad (foldM, mfilter)
@@ -781,6 +786,14 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
             raw_universe = concatMap (\(_, bc) -> concatMap (coreTyCons . snd) (bc_pairs bc)) raw_entries
             raw_non_pos  = nonPositiveTyCon fam_envs this_mod
                              (mkNameSet (map tyConName local_non_pos)) raw_universe
+            -- The callback proof inspects the body before dictionary and
+            -- method substitutions. See Note [Callback subterms in interfaces].
+            callback_summaries = mkNameEnv
+              [ (idName b, callbackSubtermSummary raw_non_pos b rhs)
+              | (tb, bc) <- raw_entries, tbUser tb
+              , (b, rhs) <- bc_pairs bc, idName b == tbName tb
+              , not (is_rule_head b)
+              ]
             is_bad_co co = any raw_non_pos (coercionTyCons fam_envs co)
             raw_dfuns   = mkNameEnv
               [ (idName b, ldf)
@@ -839,6 +852,8 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
                   _                                               -> False
               , cc_ev_env      = ev_env
               , cc_local_dfuns = local_dfuns
+              , cc_callback_summary = \name -> fromMaybe Nothing
+                  (lookupNameEnv callback_summaries name)
               }
             nodes    = [ DigraphNode e (tbName tb) (bindingCallees top_set bc)
                        | e@(tb, bc) <- entries ]
@@ -1066,6 +1081,9 @@ totalityInfoForBind ctx status_env local_dfuns dm_rhss v status
   | isDefaultMethodOcc (getOccName (idName v)) =
       let sels = lookupNameEnv dm_rhss (idName v) >>= defaultMethodSelections
       in TotalityDefault (verdictOf status) sels
+  | Total CoreTotalityProv <- status
+  , Just summary <- cc_callback_summary ctx (idName v)
+  = totalityFunWithCallbackSummary (verdictOf status) summary
   | otherwise = TotalityFun (verdictOf status)
 
 -- | Compute per-field verdicts for a dictionary function.
@@ -2047,6 +2065,8 @@ occurrenceSpan nm bind = case sortBy leftmost_smallest (go bind) of
 -- | Context for the classification of the units of a module.
 data ClassifyCtx = ClassifyCtx
   { cc_this_mod :: !Module
+  , cc_callback_summary :: Name -> Maybe CallbackSubtermSummary
+    -- ^ Locally checked callback flow, independent of the totality verdict.
   , cc_fam_envs :: !FamInstEnvs
   , cc_non_pos  :: !(TyCon -> Bool)
   , cc_rule_heads :: !NameSet
@@ -2842,14 +2862,14 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
           `andOut` foldMap (walkExpr env) fields
           `andOut` foldMap (walkExpr env) rest
 
-      -- Parametric higher-order combinator applied to callbacks: derive
-      -- subterm bounds for callback parameters from strictly positive
-      -- algebraic data containers.
-      -- See Note [Parametric higher-order callback subterms].
+      -- See Note [Parametric higher-order callback subterms] and
+      -- Note [Callback subterms in interfaces].
       | isNothing (nodeShape env v)
       , Just comb_out <- verifiedTotalCombinatorOut env v
-      , Just plan <- parametricCallbackPlan non_pos (idType v) (length val_args)
-      = comb_out `andOut` walkParametricCombinator env plan val_args
+      , let arity = length val_args
+      , Just plan <- parametricCallbackPlan non_pos (idType v) arity
+                     <|> recordedCallbackPlan v arity
+      = comb_out `andOut` walkCallbackPlan env plan val_args
 
       | otherwise = headOut `andOut` foldMap (walkExpr env) args
       where
@@ -2892,8 +2912,23 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
           _                       -> Nothing
       | otherwise = Nothing
 
-    walkParametricCombinator :: WalkEnv -> CallbackPlan -> [CoreExpr] -> WalkOut
-    walkParametricCombinator env plan val_args =
+    recordedCallbackPlan :: Id -> Int -> Maybe CallbackPlan
+    recordedCallbackPlan v arity = do
+      let name = idName v
+      summary <- case lookupNameEnv status_env name of
+        Just (Total CoreTotalityProv) -> cc_callback_summary ctx name
+        Nothing | isExternalName name, nameModule_maybe name /= Just this_mod
+                , not (cc_source_import ctx name)
+                , let info = totalityInfo (idInfo v)
+                , TotalityFun (VerdictTotal CoreTotalityProv) <- info
+                -> totalityCallbackSummary info
+        _ -> Nothing
+      if callbackProviderArity summary == arity
+        then Just [(callbackValueSlot summary, [Just [CbSrcStrict (callbackRootSlot summary)]])]
+        else Nothing
+
+    walkCallbackPlan :: WalkEnv -> CallbackPlan -> [CoreExpr] -> WalkOut
+    walkCallbackPlan env plan val_args =
       foldMap walkOne (zip [0 :: Int ..] val_args)
       where
         evalSource (CbSrcStrict i) = ArgElemOf (sizeArgOf env (val_args !! i))
@@ -3479,6 +3514,29 @@ tyConReaches fam_envs start target = search emptyNameSet [start]
                 , fmap moduleUnit (nameModule_maybe (tyConName t')) == start_unit
                 ]
           in search (extendNameSet seen (tyConName t)) (next ++ ts)
+
+{- Note [Callback subterms in interfaces]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A total higher-order function can invoke its callback with a smaller input,
+with its original input, or with a value that the callback returned. Its
+totality verdict alone does not distinguish these cases.
+
+The provider can establish one additional fact from its desugared body:
+every invocation of a particular unary callback supplies a proper
+constructor subterm of a particular input. Record the two value-argument
+positions and the provider arity. Use the same positions as the size-change
+call graph, including dictionary and coercion arguments. The ordinary
+totality check must independently establish an unconditional built-in
+verdict before the fact can be used or exported.
+
+For a local provider, check the verdict from an already classified SCC.
+For an imported provider, read its recorded verdict and callback summary.
+The usual rule-head eligibility and saturation checks still apply. The plan
+adds a bound on the callback argument; the size-change graph still has to
+relate the provider's actual input to the caller's parameters. For example,
+calling a scanner on a newly built singleton does not establish a decrease
+from its element. See Note [Parametric higher-order callback subterms].
+-}
 
 {- Note [Parametric higher-order callback subterms]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
