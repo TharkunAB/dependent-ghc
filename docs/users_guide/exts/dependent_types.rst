@@ -567,15 +567,20 @@ shared-type binder groups, and dot or bar delimiters:
   referenced selectors are in scope. You can also bind a named intermediate
   receiver, as in ``let i = b.inner in i.letters``. Dependent record update
   checks interrelated fields together.
-- A retained constructor with no post-field telescope can unpack a strict
-  product payload whose type refers to an earlier retained field. The
-  product's own field types can also refer to the index. For example,
+- A retained constructor can unpack a strict product payload whose type
+  refers to an earlier retained field. The product's own field types can
+  also refer to the index. For example,
   unpacking ``Payload n`` from ``data Payload n = Payload (Field n) Int``
   gives the worker a field of type ``Field n``. An imported pattern match
   uses its local binder for ``n`` when it reconstructs the payload.
   For example, ``{-# UNPACK #-} !(CountedPayload n)`` can store the ``Int#``
   field of ``data CountedPayload (n :: Nat) = CountedPayload {-# UNPACK #-} !Int``
-  when optimisations are enabled. The retained ``n`` stays boxed.
+  when optimisations are enabled. In a positional constructor, an unpacked
+  payload may precede an erased binder and equality, or use a type variable
+  bound by an earlier ``forall``. The retained ``n`` stays boxed.
+  Writing ``!`` or ``UNPACK`` in a ``foreach`` binder domain gives
+  ``GHC-18932``. :extension:`StrictData` can make the boxed retained field
+  strict.
 - A strict field of type ``a :~: b`` can unpack to nominal equality evidence.
   A field of type ``Coercion a b`` can unpack to its ``Coercible a b`` dictionary.
   An imported constructor pattern can use the equality to refine its result.
