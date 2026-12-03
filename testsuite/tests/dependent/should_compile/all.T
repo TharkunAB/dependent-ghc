@@ -545,6 +545,16 @@ test('NativePromotedNestedComprehension', [only_ways(['normal'])], compile,
      ['-O0 -dcore-lint'])
 test('NativeMillerCapturedEta', normal, compile, ['-dcore-lint'])
 test('O0DepDropUnfoldings', [only_ways(['normal']), extra_files(['O0DepDropUnfoldings.hs'])], makefile_test, ['O0DepDropUnfoldings'])
+optimized_equations_files = ['OptimizedSourceEqProvider.hs', 'OptimizedSourceEquations.hs']
+test('OptimizedSourceEquationsO0',
+     [only_ways(['normal']), extra_files(optimized_equations_files)],
+     makefile_test, ['OptimizedSourceEquationsO0'])
+test('OptimizedSourceEquationsO2',
+     [only_ways(['normal']), extra_files(optimized_equations_files)],
+     makefile_test, ['OptimizedSourceEquationsO2'])
+test('OptimizedSourceEquationsRule',
+     [only_ways(['normal']), extra_files(optimized_equations_files)],
+     makefile_test, ['OptimizedSourceEquationsRule'])
 test('CorePrepCallIndexDefaultO0',
      [only_ways(['normal']), extra_files(['CorePrepCallIndexDefaultLib.hs', 'CorePrepCallIndexDefault.hs'])],
      multimod_compile, ['CorePrepCallIndexDefault', '-v0 -O0 -dcore-lint'])
