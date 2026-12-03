@@ -1081,17 +1081,20 @@ rnMaybeContext doc (Just theta)
 rnLHsTyKi  :: RnTyKiEnv -> LHsType GhcPs -> RnM (LHsType GhcRn, FreeNames)
 rnLHsTyKi env (L loc ty)
   = setSrcSpanA loc $
-    do { (ty', fvs) <- rnHsTyKi env' ty
+    do { (ty', fvs) <- rnHsTyKi (enterLocatedType env ty) ty
        ; return (L loc ty', fvs) }
-  where
-    env' | RnGadtSuffix <- rtke_what env = case ty of
-             HsForAllTy{}  -> env
-             HsForEachTy{} -> env
-             HsQualTy{}    -> env
-             HsFunTy{}     -> env
-             HsParTy{}     -> env
-             _             -> env { rtke_what = RnTypeBody }
-         | otherwise = env
+
+-- | Keep the ordered GADT suffix context only along its telescope.
+enterLocatedType :: RnTyKiEnv -> HsType GhcPs -> RnTyKiEnv
+enterLocatedType env ty
+  | RnGadtSuffix <- rtke_what env = case ty of
+      HsForAllTy{}  -> env
+      HsForEachTy{} -> env
+      HsQualTy{}    -> env
+      HsFunTy{}     -> env
+      HsParTy{}     -> env
+      _             -> env { rtke_what = RnTypeBody }
+  | otherwise = env
 
 rnHsTyKi :: RnTyKiEnv -> HsType GhcPs -> RnM (HsType GhcRn, FreeNames)
 
@@ -1130,14 +1133,9 @@ rnHsTyKi env tv@(HsTyVar ann ip name)
   | isDataHeraldTyVar ann = rnHsDataHeraldTyVar DataHeraldBare env tv name
   | otherwise             = rnHsTyVar lookupTypeOccRn env tv ip name
 
-rnHsTyKi env ty@(HsOpTy _ ty1 tyop ty2)
-  = setSrcSpan (getLocA tyop) $
-    do  { (tyop', fvs1) <- rnHsTyOp env ty tyop
-        ; (fix, fix_fvs) <- lookupTypeFixityWithUsesRn tyop'
-        ; (ty1', fvs2) <- rnLHsTyKi env ty1
-        ; (ty2', fvs3) <- rnLHsTyKi env ty2
-        ; res_ty <- mkHsOpTyRn tyop' fix ty1' ty2'
-        ; return (res_ty, plusFNs [fvs1, fvs2, fvs3, fix_fvs]) }
+rnHsTyKi env ty@(HsOpTy _ lhs op rhs) = do
+  (result, fvs) <- rnHsOpTy env False ty lhs op rhs
+  return (finishOpTy result, fvs)
 
 rnHsTyKi env (HsParTy _ ty)
   = do { (ty', fvs) <- rnLHsTyKi env ty
@@ -3104,6 +3102,89 @@ In the past, mkHsOpTyRn used to handle (->), but this was unnecessary. In the
 syntax tree produced by the parser, the arrow already has the least possible
 precedence and does not require rearrangement.
 -}
+
+{- Note [Left-associative infix type chains]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A right-associated parse of a chain with n equally binding left-associative
+operators needs n*(n-1)/2 rotations with mkHsOpTyRn. Each rotation descends
+along the left side of the already-renamed right operand.
+
+rnHsOpTy delays building a chain until its parent needs the tree. Each
+element keeps its original renamed operator and right argument. A chain can
+grow only when the parent has the same left fixity and its left operand is
+not itself a bare operator application. In this case the old algorithm
+rotates past every operator in the chain, stops at the first operand, and
+gives each new left child noLocA. finishOpTy builds that tree directly.
+
+A parsed node's operator and left operand are renamed under their usual
+source spans and in the usual order. Keep the fixity lookup and its free
+names, including the term behind a source family. Enter a raw right operand
+at its original location and with its usual context. A different fixity or
+an unsupported shape uses mkHsOpTyRn with the finished operand at that
+location. This keeps the original diagnostic and recovery path.
+-}
+
+-- | A renamed type operator or a delayed chain at one left precedence.
+data RnOpTy
+  = RnOpTy (HsType GhcRn)
+  | RnLeftOpChain !Int (LHsType GhcRn) (NE.NonEmpty (LHsType GhcRn, LHsType GhcRn))
+
+-- | Rename the operands and operator. Keep a singleton chain only when a
+-- compatible parent might extend it. See Note [Left-associative infix type chains].
+rnHsOpTy :: RnTyKiEnv -> Bool -> HsType GhcPs
+         -> LHsType GhcPs -> LHsType GhcPs -> LHsType GhcPs
+         -> RnM (RnOpTy, FreeNames)
+rnHsOpTy env keep_chain ty lhs op rhs = setSrcSpan (getLocA op) $ do
+  (op', op_fvs) <- rnHsTyOp env ty op
+  (fix, fix_fvs) <- lookupTypeFixityWithUsesRn op'
+  (lhs', lhs_fvs) <- rnLHsTyKi env lhs
+  let precedence = leftOpPrecedence fix op' lhs' rhs
+      normal rhs' = RnOpTy <$> mkHsOpTyRn op' fix lhs' rhs'
+  (result, rhs_fvs) <- case rhs of
+    L loc rhs_ty@(HsOpTy _ rhs_lhs rhs_op rhs_rhs)
+      | Just prec <- precedence -> do
+          (rhs_result, fvs) <- setSrcSpanA loc $
+            rnHsOpTy (enterLocatedType env rhs_ty) True rhs_ty rhs_lhs rhs_op rhs_rhs
+          result <- case rhs_result of
+            RnLeftOpChain rhs_prec rhs_first rhs_tail
+              | prec == rhs_prec ->
+                  pure (RnLeftOpChain prec lhs' ((op', rhs_first) NE.<| rhs_tail))
+            _ -> normal (L loc (finishOpTy rhs_result))
+          pure (result, fvs)
+    _ -> do
+      (rhs', fvs) <- rnLHsTyKi env rhs
+      result <- if keep_chain
+        then case precedence of
+          Just prec | not (isBareOpTy rhs') ->
+            pure (RnLeftOpChain prec lhs' ((op', rhs') NE.:| []))
+          _ -> normal rhs'
+        else normal rhs'
+      pure (result, fvs)
+  return (result, plusFNs [op_fvs, lhs_fvs, rhs_fvs, fix_fvs])
+
+-- | Return the precedence of a known left-associative source operator.
+leftOpPrecedence :: Fixity -> LHsType GhcRn -> LHsType GhcRn -> LHsType GhcPs -> Maybe Int
+leftOpPrecedence (Fixity prec InfixL) (L loc (HsTyVar _ _ name)) lhs rhs
+  | isGoodSrcSpan (locA loc)
+  , isGoodSrcSpan (getLocA lhs)
+  , isGoodSrcSpan (getLocA rhs)
+  , not (isUnboundName (unLocWithUserRdr name))
+  , not (isBareOpTy lhs)
+  = Just prec
+leftOpPrecedence _ _ _ _ = Nothing
+
+-- | A bare operator application can take part in the legacy reassociation.
+isBareOpTy :: LHsType GhcRn -> Bool
+isBareOpTy (L _ HsOpTy{}) = True
+isBareOpTy _ = False
+
+-- | Build the public renamed tree from a delayed chain.
+finishOpTy :: RnOpTy -> HsType GhcRn
+finishOpTy (RnOpTy ty) = ty
+finishOpTy (RnLeftOpChain _ first ((op, arg) NE.:| rest)) =
+  foldl' step (HsOpTy noExtField first op arg) rest
+  where
+    step lhs (op', arg') = HsOpTy noExtField (noLocA lhs) op' arg'
 
 ---------------
 -- Building (ty1 `op1` (ty2a `op2` ty2b))

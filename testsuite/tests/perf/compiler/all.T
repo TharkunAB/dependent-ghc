@@ -861,6 +861,14 @@ test('QuickLookOrdinaryChain',
        req_interp ],
      compile, ['-fno-code'])
 
+# The renamer must reassociate a long, right-parsed chain of infixl type operators.
+test('LeftAssociativeTypeChain',
+     [ collect_compiler_stats('bytes allocated', 5),
+       pre_cmd('$PYTHON genLeftAssociativeTypeChain.py > LeftAssociativeTypeChain.hs'),
+       extra_files(['genLeftAssociativeTypeChain.py']),
+       only_ways(['normal']) ],
+     compile, ['-O0 -fno-code'])
+
 test ('T24984',
       [ collect_compiler_stats('bytes allocated',5) ],
       compile,
