@@ -41,6 +41,8 @@ test('NatNativeDriver',
       only_ways(['normal']),
       extra_files(['NatNativeDriver.sh', 'NativeNatSchema.hs',
                    'NatNativeDoubleTransport.hs', 'NatNativeDoubleClient.hs',
+                   'NatNativeBoxedTheorem.hs', 'NatNativeBoxedClient.hs',
+                   'NatNativeBoxedList.hs', 'NatNativeBoxedListClient.hs',
                    'NatNativeListTransport.hs', 'NatNativeListClient.hs',
                    'NatNativeCallbackProvider.hs', 'NatNativeCallbackClient.hs'] +
                   [nat_example + file for file in ['Rows.hs', 'WholeTransport.hs', 'RowClient.hs',

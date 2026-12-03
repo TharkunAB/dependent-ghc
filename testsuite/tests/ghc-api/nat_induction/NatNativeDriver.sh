@@ -217,3 +217,71 @@ check_example() {
 }
 check_example Double doubling '(17,19)'
 check_example List list '([False,True],[False])'
+
+boxed="$work/boxed"
+mkdir -p "$boxed/provider/Sample" "$boxed/client" "$boxed/build"
+cp "$fixtures/Rows.hs" "$boxed/provider/Sample"
+cp "$fixtures/NatNativeBoxedTheorem.hs" "$boxed/provider/Sample/BoxedTheorem.hs"
+cp "$fixtures/NatNativeBoxedClient.hs" "$boxed/client/Client.hs"
+(
+    cd "$boxed/provider"
+    outputs=(-odir ../build -hidir ../build)
+    "${ghc[@]}" "${outputs[@]}" -c Sample/Rows.hs
+    "${ghc[@]}" "${outputs[@]}" -i../build "$flag" -O2 -dcore-lint -dstg-lint -c Sample/BoxedTheorem.hs
+    "${ghc[@]}" --show-iface ../build/Sample/BoxedTheorem.hi > theorem.iface
+    grep -Fq 'interface Sample.BoxedTheorem [self-recomp]' theorem.iface
+    grep -Fq 'n %L' theorem.iface
+    grep -Fq 'WithheldBody' theorem.iface
+    nm -a ../build/Sample/BoxedTheorem.o > theorem.symbols
+    grep -Fq 'SampleziBoxedTheorem_rightIdentity_closure' theorem.symbols
+    grep -Fq 'Equality_Refl_con_info' theorem.symbols
+    if grep -Fq 'retainedRightIdentity' theorem.symbols; then exit 1; fi
+
+    sed 's/retainedRightIdentity Start = Refl/retainedRightIdentity Start = error "bottom"/' \
+        Sample/BoxedTheorem.hs > Bottom.hs
+    if "${ghc[@]}" "${outputs[@]}" -i../build "$flag" -c Bottom.hs > refused.log 2>&1; then
+        exit 1
+    fi
+    grep -Fq 'base must return Refl' refused.log
+    printf 'REJECT same-typed bottom witness for boxed reflection\n'
+)
+(
+    cd "$boxed/client"
+    for opt in 0 2; do
+        "${ghc[@]}" "-O$opt" -fforce-recomp -dcore-lint -dstg-lint -i -i../build -c Client.hs
+        nm -u Client.o | grep -Fq 'SampleziBoxedTheorem_rightIdentity_closure'
+        "${ghc[@]}" Client.o ../build/Sample/Rows.o ../build/Sample/BoxedTheorem.o -o run
+        test "$(./run cold)" = cold
+        test "$(./run)" = Refl
+        printf 'PASS source-hidden boxed equality -O%s cold and seq/case Refl\n' "$opt"
+    done
+)
+
+boxed_list="$work/boxed-list"
+mkdir -p "$boxed_list"/{provider,client,build}
+cp "$fixtures/NativeNatSchema.hs" "$fixtures/NatNativeBoxedList.hs" "$boxed_list/provider"
+cp "$fixtures/NatNativeBoxedListClient.hs" "$boxed_list/client/Client.hs"
+(
+    cd "$boxed_list/provider"
+    outputs=(-odir ../build -hidir ../build)
+    "${ghc[@]}" "${outputs[@]}" -c NativeNatSchema.hs
+    "${ghc[@]}" "${outputs[@]}" -i../build "$flag" -O2 -dcore-lint -dstg-lint -c NatNativeBoxedList.hs
+    sed -e 's/(AppendBits)/(DiscardBit, DropBits)/' \
+        -e "s/AppendBits xs '\[\] :~: xs/DiscardBit xs :~: DropBits xs/" \
+        NatNativeBoxedList.hs > Drop.hs
+    if "${ghc[@]}" "${outputs[@]}" -i../build "$flag" -c Drop.hs > refused.log 2>&1; then
+        exit 1
+    fi
+    grep -Fq 'list induction step must preserve the data fields and recurse on the tail' refused.log
+    printf 'REJECT boxed list theorem whose step drops the head\n'
+)
+(
+    cd "$boxed_list/client"
+    for opt in 0 2; do
+        "${ghc[@]}" "-O$opt" -fforce-recomp -dcore-lint -dstg-lint -i -i../build -c Client.hs
+        nm -u Client.o | grep -Fq 'NatNativeBoxedList_appendRight_closure'
+        "${ghc[@]}" Client.o ../build/NativeNatSchema.o ../build/NatNativeBoxedList.o -o run
+        test "$(./run)" = Refl
+        printf 'PASS source-hidden boxed list equality -O%s\n' "$opt"
+    done
+)

@@ -15,6 +15,7 @@ import Control.Monad.IO.Class (liftIO)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import qualified Data.List.NonEmpty as NE
 import Data.Maybe (mapMaybe)
+import GHC.Core.DataCon (DataCon)
 import GHC.Data.Bag (emptyBag)
 import GHC.Driver.Config.Diagnostic (initDiagOpts, initPrintConfig)
 import GHC.Driver.Env (HscEnv(hsc_logger, hsc_plugins), hscSetActiveUnitId, hscSetFlags)
@@ -46,15 +47,17 @@ import GHC.Unit.Module.ModSummary (ModSummary, ms_hsc_src, ms_hs_hash, ms_hspp_o
 import GHC.Utils.Fingerprint (getFileHash)
 import GHC.Utils.Panic (GhcException(ProgramError), throwGhcExceptionIO)
 
-data CheckedBinding = CheckedBinding Id Name
+data CheckedBinding = CheckedBinding Id Name (Maybe Name)
 
 -- | A source module whose proof and whole transport binding were checked.
 -- The optional pair names the opaque transport and its exported retained proof.
-data CheckedNativeDefinition = CheckedNativeDefinition ModSummary TcGblEnv (Maybe (Id, Name))
+-- The optional constructor is the resolved Refl of a boxed theorem.
+data CheckedNativeDefinition = CheckedNativeDefinition ModSummary TcGblEnv (Maybe (Id, Name)) (Maybe DataCon)
 
 -- | The summary and checked environment for the native producer.
-checkedNativeSource :: CheckedNativeDefinition -> (ModSummary, TcGblEnv, Maybe (Id, Name))
-checkedNativeSource (CheckedNativeDefinition summary tc exported_proof) = (summary, tc, exported_proof)
+checkedNativeSource :: CheckedNativeDefinition -> (ModSummary, TcGblEnv, Maybe (Id, Name), Maybe DataCon)
+checkedNativeSource (CheckedNativeDefinition summary tc exported_proof boxed) =
+  (summary, tc, exported_proof, boxed)
 
 -- | Certify one ordinary source module without building a transport body in FC.
 checkNativeDefinition :: HscEnv -> ModSummary -> IO CheckedNativeDefinition
@@ -89,20 +92,20 @@ checkNativeDefinition env summary = do
   printOrThrowDiagnostics (hsc_logger source_env) (initPrintConfig flags) (initDiagOpts flags) warnings
   result <- readIORef binding
   case result of
-    Just (CheckedBinding transport proof) -> do
+    Just (CheckedBinding transport proof boxed_result) -> do
       let exports = concatMap availNames (tcg_exports tc)
           transport_name = idName transport
           both = length exports == 2 && transport_name `elem` exports && proof `elem` exports
       unless (exports == [transport_name] || both) $
         reject "export only the transport or the transport and its retained proof"
-      either reject pure (checkReflectedProof transport proof tc)
+      boxed <- either reject pure (checkReflectedProof transport proof boxed_result tc)
       current <- getFileHash source
       unless (current == ms_hs_hash summary) $ reject "source changed during checking"
       -- The transport has no reference to the proof or its evidence. Keep
       -- the ordinary proof bindings only when the module exports the proof.
       pure $ if both
-        then CheckedNativeDefinition summary tc (Just (transport, proof))
-        else CheckedNativeDefinition summary (tc { tcg_binds = [], tcg_ev_binds = emptyBag }) Nothing
+        then CheckedNativeDefinition summary tc (Just (transport, proof)) boxed
+        else CheckedNativeDefinition summary (tc { tcg_binds = [], tcg_ev_binds = emptyBag }) Nothing boxed
     Nothing -> reject "expected a checked source definition"
   where
     allowed (L _ (SigD _ TypeSig{})) = True
@@ -118,19 +121,23 @@ checkBinding slot tc group = case hs_valds group of
     , [sig] <- signatureOf owner signatures
     , [_] <- signatureOf proofName signatures
     , Just index <- firstBinder sig
-    , Just (marker, witness, operand, actualPayload, boundPayload) <- transportUse transport -> do
+    , Just (marker, witness, operand, result, payload) <- transportUse transport -> do
         baseMarker <- isReflectEqName marker
         unless baseMarker $ liftIO (reject "expected the resolved base reflectEq marker")
         unless (witness == proofName) $ liftIO (reject "expected the exact local proof binding")
         unless (index == operand) $ liftIO (reject "proof argument must name the lexical erased index")
-        unless (actualPayload == boundPayload) $ liftIO (reject "reflection must return the bound payload")
+        boxed <- case payload of
+          Just bound -> do
+            unless (result == bound) $ liftIO (reject "reflection must return the bound payload")
+            pure Nothing
+          Nothing -> pure (Just result)
         ty <- setGblEnv tc (tcHsSigType (FunSigCtxt owner NoRRC) sig)
         let transportId = mkVanillaGlobal owner ty
             keepProof (flag, binds) = case filter (hasOwner proofName) binds of
               [] -> Nothing
               keep -> Just (flag, keep)
             rest = filter (not . signatureNamed owner) signatures
-        liftIO (writeIORef slot (Just (CheckedBinding transportId proofName)))
+        liftIO (writeIORef slot (Just (CheckedBinding transportId proofName boxed)))
         pure (tc { tcg_type_env = extendTypeEnv (tcg_type_env tc) (AnId transportId) },
               group { hs_valds = XValBindsLR (HsVBG (mapMaybe keepProof groups) rest) })
   _ -> liftIO (reject "expected a whole reflectEq binding with a complete signature")
@@ -154,9 +161,13 @@ checkBinding slot tc group = case hs_valds group of
       L _ HsTvb{tvb_var = HsBndrVar _ (L _ n)} : _} _)) = Just n
     firstBinder _ = Nothing
 
-transportUse :: MatchGroup GhcRn (LHsExpr GhcRn) -> Maybe (Name, Name, Name, Name, Name)
-transportUse (MG{mg_alts = L _ [L _ Match{m_pats = L _ [L _ (VarPat _ (L _ payload))],
+transportUse :: MatchGroup GhcRn (LHsExpr GhcRn) -> Maybe (Name, Name, Name, Name, Maybe Name)
+transportUse (MG{mg_alts = L _ [L _ Match{m_pats = L _ pats,
                         m_grhss = GRHSs _ (L _ (GRHS _ [] body) NE.:| []) (L _ EmptyLocalBinds{})}]}) = do
+  payload <- case pats of
+    [L _ (VarPat _ (L _ name))] -> Just (Just name)
+    [] -> Just Nothing
+    _ -> Nothing
   HsApp _ application result <- pure (unLoc (stripParensLHsExpr body))
   HsApp _ reflector proof <- pure (unLoc (stripParensLHsExpr application))
   HsApp _ function arg <- pure (unLoc (stripParensLHsExpr proof))
@@ -165,8 +176,8 @@ transportUse (MG{mg_alts = L _ [L _ Match{m_pats = L _ [L _ (VarPat _ (L _ paylo
   operand <- case unLoc (stripParensLHsExpr arg) of
     HsEmbTy _ (HsWC _ (L _ (HsTyVar _ NotPromoted (L _ (WithUserRdr _ n))))) -> Just n
     _ -> variable arg
-  actualPayload <- variable result
-  pure (marker, witness, operand, actualPayload, payload)
+  actualResult <- variable result
+  pure (marker, witness, operand, actualResult, payload)
   where
     variable expr = case unLoc (stripParensLHsExpr expr) of
       HsVar _ (L _ (WithUserRdr _ name)) -> Just name

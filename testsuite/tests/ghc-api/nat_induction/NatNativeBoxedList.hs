@@ -1,0 +1,14 @@
+{-# LANGUAGE DependentTypes #-}
+module NatNativeBoxedList (appendRight) where
+
+import Data.Type.Equality ((:~:)(Refl))
+import GHC.TerminationMode (L, reflectEq)
+import NativeNatSchema (AppendBits)
+
+retainedAppendRight :: foreach (xs %L :: [Bool]) -> AppendBits xs '[] :~: xs
+retainedAppendRight [] = Refl
+retainedAppendRight (bit : rest) =
+  case retainedAppendRight rest of Refl -> Refl
+
+appendRight :: forall (xs %L :: [Bool]). AppendBits xs '[] :~: xs
+appendRight = reflectEq (retainedAppendRight xs) Refl

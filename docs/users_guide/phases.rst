@@ -735,7 +735,7 @@ Options affecting code generation
     extension. Clients can use imported type aliases in ordinary signatures.
 
 .. ghc-flag:: -fchecked-native-nat-transport
-    :shortdesc: Compile one checked native Nat transport from its source binding.
+    :shortdesc: Compile a checked native Nat transport or boxed equality.
     :type: dynamic
     :reverse: -fno-checked-native-nat-transport
     :default: off
@@ -749,6 +749,14 @@ Options affecting code generation
     The spelling ``proof (type n)`` is also accepted. GHC checks the actual
     signature, proof and family premises before writing the interface and
     object. A change to this option forces the producer to be checked again.
+
+    To export the boxed equality itself, give the binding a signature with
+    one specified erased logical index over a supported Nat or list spine
+    and a result of type
+    ``left :~: right`` from ``Data.Type.Equality``. Define its body as
+    ``theorem = reflectEq (proof n) Refl``. GHC checks the same induction
+    premises and emits the resolved ``Refl`` constructor. The result remains
+    a boxed value that a client can evaluate or match.
 
     The module can also export the retained proof. In that case GHC compiles
     the proof as an ordinary function with a retained logical argument. A

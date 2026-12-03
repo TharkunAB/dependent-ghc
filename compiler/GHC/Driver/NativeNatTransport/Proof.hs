@@ -3,7 +3,9 @@
 
 -- | Check the two-equation retained proof accepted by the standalone producer.
 module GHC.Driver.NativeNatTransport.Proof
-  ( InductionShape(..), inductionShape, checkRetainedProof, checkReflectedProof ) where
+  ( InductionShape(..), inductionShape, checkRetainedProof, checkReflectedProof
+  , boxedTheorem
+  ) where
 
 import GHC.Prelude
 
@@ -11,7 +13,7 @@ import Control.Monad (unless)
 import Data.List (unsnoc)
 import qualified Data.List.NonEmpty as NE
 import GHC.Builtin.Modules (gHC_INTERNAL_DATA_TYPE_EQUALITY)
-import GHC.Builtin.WiredIn.Types (nilDataCon)
+import GHC.Builtin.WiredIn.Types (nilDataCon, unmatchableDataConTy)
 import GHC.Core.DataCon (DataCon, dataConFullSig, dataConInstOrigArgTys, dataConName,
                          dataConRepArgBinders, promoteDataCon)
 import GHC.Core.TyCo.Compare (eqType)
@@ -29,6 +31,7 @@ import GHC.Types.SrcLoc (GenLocated (..), unLoc)
 import GHC.Types.TyThing (TyThing(AnId))
 import GHC.Types.TypeEnv (lookupTypeEnv)
 import GHC.Types.Var (DepFunTyFlag (..), TyVar, TerminationMode (..), VarBndr (..),
+                      ForAllTyFlag(..), Specificity(..), cmpForAllTyFlagExactly,
                       isTyVar, varTermMode, varType)
 
 -- | Constructor parameters, nullary base, step, and the fields before its tail.
@@ -61,15 +64,18 @@ inductionShape domain
 
 -- | Compare the actual scope and ordered endpoints before examining the body.
 checkRetainedProof :: Id -> String -> TcGblEnv -> Either String ()
-checkRetainedProof transport requested = checkProofUse False transport ((== requested) . getOccString)
+checkRetainedProof transport requested tc =
+    () <$ checkProofUse False transport ((== requested) . getOccString) Nothing tc
 
 -- | Check the exact resolved proof introduced by a source reflection.
 -- Nominal equality can convert the same payload in either direction.
-checkReflectedProof :: Id -> Name -> TcGblEnv -> Either String ()
+-- A boxed result must name the actual reflexivity constructor.
+checkReflectedProof :: Id -> Name -> Maybe Name -> TcGblEnv -> Either String (Maybe DataCon)
 checkReflectedProof transport requested = checkProofUse True transport (== requested)
 
-checkProofUse :: Bool -> Id -> (Name -> Bool) -> TcGblEnv -> Either String ()
-checkProofUse bidirectional transport selects tc = do
+checkProofUse :: Bool -> Id -> (Name -> Bool) -> Maybe Name -> TcGblEnv
+              -> Either String (Maybe DataCon)
+checkProofUse bidirectional transport selects boxed tc = do
     group <- maybe (Left "expected the renamed proof equations") Right (tcg_rn_decls tc)
     let top = case hs_valds group of
             XValBindsLR (HsVBG groups _) -> concatMap snd groups
@@ -81,24 +87,47 @@ checkProofUse bidirectional transport selects tc = do
     proof <- case lookupTypeEnv (tcg_type_env tc) owner of
         Just (AnId i) -> Right i
         _ -> Left "expected the checked Id of the proof definition"
-    (index, left, right) <- transportIndices (idType transport)
+    (index, left, right, boxed_con) <- case boxed of
+        Nothing -> do
+            (n, l, r) <- transportIndices (idType transport)
+            pure (n, l, r, Nothing)
+        Just actual -> do
+            (n, con, l, r, _) <- boxedTheorem (idType transport)
+            require "boxed reflection must return the resolved Refl constructor"
+                (actual == dataConName con)
+            pure (n, l, r, Just con)
     (retained, result) <- case coreFullView (idType proof) of
         DepFunTy (VisibleDepFun LogicalMode) n ty
             | varTermMode n == LogicalMode, varType n `eqType` varType index -> Right (n, ty)
         _ -> Left "proof must bind a retained logical variable of the declared Nat kind"
-    (refl, lhs, rhs) <- case coreFullView result of
-        TyConApp eqTC [kind, l, r]
-            | kind `eqType` varType index
-            , nameModule_maybe (tyConName eqTC) == Just gHC_INTERNAL_DATA_TYPE_EQUALITY
-            , nameOccName (tyConName eqTC) == mkTcOcc ":~:"
-            , [con] <- tyConDataCons eqTC -> Right (con, l, r)
-        _ -> Left "proof must return Data.Type.Equality.:~: at the declared Nat kind"
+    (refl, lhs, rhs) <- maybe (Left "proof must return Data.Type.Equality.:~: at the declared Nat kind")
+        Right (equalityIndices (varType index) result)
     let retain = substTyWith [index] [TermVarTy retained]
         endpoints l r = lhs `eqType` retain l && rhs `eqType` retain r
     require "proof equality must match the transport's ordered indices"
         (endpoints left right || (bidirectional && endpoints right left))
     shape <- maybe (Left "expected a closed Nat or list spine kind") Right (inductionShape (varType index))
     checkEquations shape refl owner matches
+    pure boxed_con
+
+-- | Decode one erased logical index and a genuine homogeneous boxed equality.
+boxedTheorem :: Type -> Either String (TyVar, DataCon, Type, Type, Type)
+boxedTheorem ty = case coreFullView ty of
+    ForAllTy match (Bndr n flag) result
+      | match `eqType` unmatchableDataConTy
+      , isTyVar n, varTermMode n == LogicalMode
+      , cmpForAllTyFlagExactly flag (InvisibleForAll LogicalMode SpecifiedSpec) == EQ
+      , Just (con, l, r) <- equalityIndices (varType n) result -> Right (n, con, l, r, result)
+    _ -> Left "expected a boxed equality with one specified logical index binder"
+
+equalityIndices :: Type -> Type -> Maybe (DataCon, Type, Type)
+equalityIndices domain result
+    | TyConApp eqTC [kind, l, r] <- coreFullView result
+    , kind `eqType` domain
+    , nameModule_maybe (tyConName eqTC) == Just gHC_INTERNAL_DATA_TYPE_EQUALITY
+    , nameOccName (tyConName eqTC) == mkTcOcc ":~:"
+    , [con] <- tyConDataCons eqTC = Just (con, l, r)
+    | otherwise = Nothing
 
 -- The native checker validates the actual fiber and roles independently.
 -- Find the differing index position so either supported argument order works.

@@ -18,3 +18,9 @@ PASS source-hidden list transport -O0 ([False,True],[False])
 REJECT programmatic tail, punned type constructor and partial list field
 PASS source-hidden list transport NoListTuplePuns ([False,True],[False])
 PASS source-hidden list transport -O2 ([False,True],[False])
+REJECT same-typed bottom witness for boxed reflection
+PASS source-hidden boxed equality -O0 cold and seq/case Refl
+PASS source-hidden boxed equality -O2 cold and seq/case Refl
+REJECT boxed list theorem whose step drops the head
+PASS source-hidden boxed list equality -O0
+PASS source-hidden boxed list equality -O2
