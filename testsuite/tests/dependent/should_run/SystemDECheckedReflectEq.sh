@@ -132,6 +132,13 @@ reject apply-nonfunction 'The first argument of reflectEq must be Refl' Dependen
 import qualified Data.Type.Equality as E
 bad = Mode.reflectEq (E.apply (Refl :: Bool :~: Bool) (Refl :: Int :~: Int)) True
 HASKELL
+reject apply-unmatchable 'must relate matchable type functions' DependentTypes <<'HASKELL'
+import Data.Kind (Type)
+import qualified Data.Type.Equality as E
+import GHC.Matchability (U)
+bad :: forall (f :: Type %U -> Type). Bool
+bad = Mode.reflectEq (E.apply (Refl :: f :~: f) (Refl :: Int :~: Int)) True
+HASKELL
 reject apply-boxed 'The first argument of reflectEq must be Refl' DependentTypes <<'HASKELL'
 import qualified Data.Type.Equality as E
 bad :: (Int :~: Int) -> Bool
