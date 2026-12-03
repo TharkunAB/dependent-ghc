@@ -12,7 +12,7 @@ module GHC.Core.OpenWhnf
   , checkedMultiplicityCast
   , openFamilyReduction
   , openDataConFieldTypes, openIndexedDataCon, openRetainedDataCon, openReadbackM, OpenReadbackFailure(..)
-  , isOpenPrimitiveResultKind
+  , isOpenPrimitiveResultKind, boxedFloatingLiteralType
   , openExprEqM
   , neutralRigidVar
   ) where
@@ -227,11 +227,7 @@ openReadbackM local_families indexed limit obtain local origin visible expected 
         BoxedChar c
           | charTy `eqType` kind -> pure (mkCharLitTy c, used)
         BoxedData con [] [Suspension _ (Lit lit) _]
-          | Just prim_ty <- boxedFloatingFieldType con
-          , mkTyConApp (dataConTyCon con) [] `eqType` kind
-          , Just value <- openPrimitiveLiteralType lit
-          , typeKind value `eqType` prim_ty ->
-              pure (mkPromotedDataConApp con [value], used)
+          | Just value <- boxedFloatingLiteralType kind con lit -> pure (value, used)
         BoxedPair first@(Suspension _ x _) second@(Suspension _ y _)
           | Just (con, [ka, kb]) <- splitTyConApp_maybe kind, con == pairTyCon
           , exprType x `eqType` ka, exprType y `eqType` kb -> do
@@ -324,6 +320,16 @@ openPrimitiveLiteralType (LitFloating LitDouble d) =
   Just (LitTy (DoublePrimTyLit (castDoubleToWord64 (litFloatingToHostDouble d))))
 openPrimitiveLiteralType _ = Nothing
 
+-- | Convert a boxed floating-point literal to its source literal type.
+-- See Note [Open primitive literal results].
+boxedFloatingLiteralType :: Type -> DataCon -> Literal -> Maybe Type
+boxedFloatingLiteralType kind con lit = do
+  prim_ty <- boxedFloatingFieldType con
+  guard (mkTyConApp (dataConTyCon con) [] `eqType` kind)
+  value <- openPrimitiveLiteralType lit
+  guard (typeKind value `eqType` prim_ty)
+  pure (mkPromotedDataConApp con [value])
+
 -- | Give the primitive field type of a boxed floating-point literal.
 -- See Note [Open primitive literal results].
 boxedFloatingFieldType :: DataCon -> Maybe Type
@@ -346,6 +352,9 @@ before returning BoxedData so that an unknown payload blocks the entire
 observation. Read back the known value as the corresponding boxed source
 literal. This uses the wired-in constructor and needs no source import of
 that constructor, just like a boxed source literal.
+
+GHC.Tc.Gen.SourceTable uses the same conversion when a copied-argument
+pair contains a boxed floating-point literal in its other field.
 -}
 
 {- Note [Readback of a rigid callback application]

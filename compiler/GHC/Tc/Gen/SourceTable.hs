@@ -70,7 +70,7 @@ import GHC.Core.InstEnv
   ( ClsInst(is_tcs, is_tvs, is_tys), classInstances, instanceCantMatch, instanceDFunId
   , isIncoherent, lookupUniqueInstEnv, roughMatchTcs )
 import GHC.Core.Multiplicity (scaledThing)
-import GHC.Core.OpenWhnf (openDataConFieldTypes, openExprEqM)
+import GHC.Core.OpenWhnf (boxedFloatingLiteralType, openDataConFieldTypes, openExprEqM)
 import GHC.Core.Predicate
   (classMethodInstTy, classOpPredicateArgs, classOpSelectorArgs, getClassPredTys_maybe,
    isPredTy, isUnaryClass, mkClassPred)
@@ -5637,7 +5637,7 @@ pairBuilderType ty = do
     (\bs -> (bs, domains, result, left, right)) <$> traverse liftedSourceBinder telescope
 
 checkedPairBuilder :: Bool -> Id -> Core.CoreExpr -> Maybe (TcM (Maybe (Id, TyCon), [TyCon]))
-checkedPairBuilder char_tables owner rhs = do
+checkedPairBuilder dependent_types owner rhs = do
     guard (exprType rhs `eqType` varType owner)
     (tvs, domains, result, left, right) <- pairBuilderType (exprType rhs)
     (signature, _, _, _, _) <- pairBuilderType (varType owner)
@@ -5653,6 +5653,10 @@ checkedPairBuilder char_tables owner rhs = do
           , let (ty_as, val_as) = splitAt (length (dataConUnivTyVars dc)) args
           , Just inst_tys <- coreTypeArgs ty_as, isJust (openDataConFieldTypes dc inst_tys) = all purePairField val_as
           | otherwise = False
+        floatingField kind (Core.App (Core.Var work_id) (Core.Lit lit))
+          | Just con <- isDataConWorkId_maybe work_id =
+              boxedFloatingLiteralType kind con lit
+        floatingField _ _ = Nothing
         complete_poly other = not (null tvs) && all (polySourceType types) (result : domains) && purePairField other
         parameters = zipWith (\v (Bndr _ vis) -> Bndr v (NamedTCB vis)) types signature
         name = idName owner
@@ -5660,8 +5664,8 @@ checkedPairBuilder char_tables owner rhs = do
           args <- forM domains (freshSysTyVar "arg")
           let binders = parameters ++ mkAnonTyConBinders args; vars = types ++ args; lhs = mkTyVarTys vars
               selected = maybe (panic "checkedPairBuilder") mkTyVarTy (lookup known (zip terms args))
-          (other_ty, fields) <- case boxedCharResult other_kind other of
-            Just literal | char_tables -> pure (literal, [])
+          (other_ty, fields) <- case boxedCharResult other_kind other <|> floatingField other_kind other of
+            Just literal | dependent_types -> pure (literal, [])
             _ -> do
               field_nm <- newImplicitBinder name occ
               let field = mkFamilyTyCon field_nm (mkTyConKindWithMatchability unmatchableDataConTy binders other_kind)

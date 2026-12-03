@@ -943,4 +943,5 @@ plugins are unaffected.
   kind-polymorphic identity family. `NativeOpenPrimitiveReadback` checks
   open results at `Int#`, `Word#`, `Char#`, `Float#`, and `Double#`. It
   also checks boxed `Float` and `Double` results, including the sign of
-  zero returned through a primitive helper.
+  zero returned through a primitive helper, and copied-argument pairs with
+  an explicitly boxed floating-point literal in either field.
