@@ -16,7 +16,7 @@ import GHC.Core (bindersOfBinds)
 import GHC.Core.Coercion (Role(..), Coercion, coercionKind, coercionRole,
                           mkNomReflCo, mkSymCo, mkTransCo, mkTyConAppCo, mkUnbranchedAxInstCo)
 import GHC.Core.Coercion.Axiom (ClosedTyFam(..), coAxiomName, coAxiomRole)
-import GHC.Core.DataCon (promoteDataCon)
+import GHC.Core.DataCon (DataCon, promoteDataCon)
 import GHC.Core.FamInstEnv (FamInstEnvs, FamInstMatch(..), fi_axiom,
                            emptyFamInstEnv, emptyFamInstEnvs, extendFamInstEnvList,
                            lookupFamInstEnv, reduceTyFamApp_maybe)
@@ -40,7 +40,7 @@ import GHC.Driver.Env
 import GHC.Driver.Hooks (stgToCmmHook, cmmToRawCmmHook, hscFrontendHook, runPhaseHook)
 import GHC.Driver.Main.Compile (hscGenHardCode, hscGenHardCodeWithNativeBinding, hscMaybeWriteIface)
 import GHC.Driver.Main.Passes (hscDesugar, hscDesugarAndSimplifyWithOpaqueBinding, hscTidy)
-import GHC.Driver.NativeNatTransport.Proof (InductionShape(..), checkRetainedProof, inductionShape)
+import GHC.Driver.NativeNatTransport.Proof (InductionShape(..), boxedTheorem, checkRetainedProof, inductionShape)
 import GHC.Driver.NativeNatTransport.Source (checkNativeDefinition, checkedNativeSource)
 import GHC.Driver.Phases (Phase(As), StopPhase(NoStop))
 import GHC.Driver.Pipeline.Execute (runAsPhase)
@@ -67,7 +67,7 @@ import GHC.Types.Name (Name, mkSysTvName, mkSystemVarName, nameModule_maybe, nam
 import GHC.Types.Name.Env (delFromNameEnv)
 import GHC.Types.Name.Occurrence (mkTcOcc)
 import GHC.Types.Name.Set (NonCaffySet(..), delFromNameSet)
-import GHC.Types.RepType (PrimRep(BoxedRep), typePrimRep_maybe)
+import GHC.Types.RepType (PrimRep(BoxedRep), dataConRuntimeRepStrictness, typePrimRep_maybe)
 import GHC.Types.SourceFile (HscSource(HsBootFile, HsSrcFile))
 import GHC.Types.TyThing (TyThing(AnId))
 import GHC.Types.TypeEnv (extendTypeEnv, lookupTypeEnv)
@@ -115,7 +115,9 @@ data IndexEndo
   | IndexFamily TyCon [Reduction] [Reduction]
 
 -- | The implementation types of a validated opaque declaration.
-data NatEntry = NatEntry Id Type Type
+data NatEntry = NatEntry Id NatRhs
+
+data NatRhs = TransportPayload Type Type | BoxedTheorem DataCon Type
 
 -- | Checked code generation inputs and the opaque interface before writing.
 data PreparedNatModule = PreparedNatModule NatEntry CgGuts PartialModIface (Maybe Name)
@@ -158,7 +160,7 @@ hscGenNativeNatTransportHardCode
   :: HscEnv -> CgGuts -> ModLocation -> FilePath -> Id
   -> IO FilePath
 hscGenNativeNatTransportHardCode env guts location output declaration = do
-  entry <- checkNativeEntry env guts declaration
+  entry <- checkNativeEntry env guts Nothing declaration
   emitNativeEntry env guts location output entry
 
 -- | Publish the normal interface and native object for one checked declaration.
@@ -167,7 +169,7 @@ hscGenNativeNatTransportHardCode env guts location output declaration = do
 -- interface path followed by the object path.
 hscCompileNativeNatTransport
   :: HscEnv -> ModSummary -> TcGblEnv -> FilePath -> IO (FilePath, FilePath)
-hscCompileNativeNatTransport = compileNativeNatTransport HsBootFile
+hscCompileNativeNatTransport = compileNativeNatTransport HsBootFile Nothing
 
 -- | Check a whole source definition and publish its normal native pair.
 -- Use the actual source module and keep its ordinary dependency information.
@@ -175,10 +177,10 @@ hscCompileNativeNatDefinition
   :: HscEnv -> ModSummary -> FilePath -> IO (FilePath, FilePath)
 hscCompileNativeNatDefinition env summary output = do
   checked <- checkNativeDefinition env summary
-  let (original, tc, exported_proof) = checkedNativeSource checked
+  let (original, tc, exported_proof, boxed) = checkedNativeSource checked
   unless (isNothing exported_proof) $
     throwGhcExceptionIO (ProgramError "invalid native reflection definition: the transport must be the sole export")
-  compileNativeNatTransport HsSrcFile (hscSetFlags (ms_hspp_opts original) env) original tc output
+  compileNativeNatTransport HsSrcFile boxed (hscSetFlags (ms_hspp_opts original) env) original tc output
 
 -- Validate the ordinary driver's mode before reusing or producing a pair.
 checkNativeNatModuleMode :: PipeEnv -> HscEnv -> ModSummary -> IO ()
@@ -226,10 +228,10 @@ compileNativeNatModuleFiles
   :: HscEnv -> ModSummary -> FilePath -> FilePath -> FilePath -> IO (ModIface, Fingerprint)
 compileNativeNatModuleFiles env summary source hi_path object_path = do
   checked <- checkNativeDefinition env summary
-  let (original, tc, exported_proof) = checkedNativeSource checked
+  let (original, tc, exported_proof, boxed) = checkedNativeSource checked
   prepared <- case exported_proof of
-    Nothing -> prepareNativeNatTransport HsSrcFile env original tc
-    Just (transport, proof) -> prepareCoexistingNativeNatTransport env original tc transport proof
+    Nothing -> prepareNativeNatTransport HsSrcFile boxed env original tc
+    Just (transport, proof) -> prepareCoexistingNativeNatTransport env original tc boxed transport proof
   withTempDirectory (takeDirectory hi_path) ".ghc-nat-iface." $ \hi_dir ->
     withTempDirectory (takeDirectory object_path) ".ghc-nat-object." $ \obj_dir -> do
       let staged_hi = hi_dir </> "module.hi"
@@ -284,15 +286,15 @@ publishNativeNatPair iface object staged_iface staged_object old_iface = mask_ $
   renameFile staged_iface iface
 
 compileNativeNatTransport
-  :: HscSource -> HscEnv -> ModSummary -> TcGblEnv -> FilePath -> IO (FilePath, FilePath)
-compileNativeNatTransport expected_source env summary tc requested = do
+  :: HscSource -> Maybe DataCon -> HscEnv -> ModSummary -> TcGblEnv -> FilePath -> IO (FilePath, FilePath)
+compileNativeNatTransport expected_source boxed env summary tc requested = do
   let output = dropTrailingPathSeparator requested
       lock = output <.> "lock"
       base = moduleNameSlashes (moduleName (ms_mod summary))
   runCheck "destination must be unused" . not =<< doesPathExist output
   bracket_ (createDirectory lock) (void (tryIOError (removeDirectory lock))) $ do
     runCheck "destination must be unused" . not =<< doesPathExist output
-    prepared <- prepareNativeNatTransport expected_source env summary tc
+    prepared <- prepareNativeNatTransport expected_source boxed env summary tc
     mask $ \restore -> withTempDirectory (takeDirectory output) ".ghc-nat-module." $ \dir -> do
       let iface = dir </> base <.> "hi"
           object = dir </> base <.> "o"
@@ -325,8 +327,8 @@ writeNativeNatPair env original (PreparedNatModule checked cg partial retained_p
   pure full
 
 prepareNativeNatTransport
-  :: HscSource -> HscEnv -> ModSummary -> TcGblEnv -> IO PreparedNatModule
-prepareNativeNatTransport expected_source env summary tc = do
+  :: HscSource -> Maybe DataCon -> HscEnv -> ModSummary -> TcGblEnv -> IO PreparedNatModule
+prepareNativeNatTransport expected_source boxed env summary tc = do
   let modl = ms_mod summary
       source_flags = ms_hspp_opts summary
   used_th <- readIORef (tcg_th_used tc)
@@ -346,7 +348,7 @@ prepareNativeNatTransport expected_source env summary tc = do
   -- The desugarer groups even an empty value program as Rec [].
   let normal_guts = guts { mg_hsc_src = HsSrcFile, mg_binds = [] }
   (cg, details) <- hscTidy env normal_guts
-  checked@(NatEntry entry _ _) <- checkNativeEntry env cg decl
+  checked@(NatEntry entry _) <- checkNativeEntry env cg boxed decl
   runCheck "duplicate native declaration after Tidy" $
     isNothing (lookupTypeEnv (md_types details) (idName entry))
   let opaque = mkGlobalId WithheldBodyId (idName entry) (idType entry) vanillaIdInfo
@@ -366,9 +368,9 @@ backend information. An interface for the proof alone has the same proof
 declaration and metadata.
 -}
 prepareCoexistingNativeNatTransport
-  :: HscEnv -> ModSummary -> TcGblEnv -> Id -> Name -> IO PreparedNatModule
-prepareCoexistingNativeNatTransport env summary tc transport proof = do
-  checked@(NatEntry entry _ _) <- checkTypedNativeEntry env (ms_mod summary) transport
+  :: HscEnv -> ModSummary -> TcGblEnv -> Maybe DataCon -> Id -> Name -> IO PreparedNatModule
+prepareCoexistingNativeNatTransport env summary tc boxed transport proof = do
+  checked@(NatEntry entry _) <- checkTypedNativeEntry env (ms_mod summary) boxed transport
   let opaque = mkGlobalId WithheldBodyId (idName entry) (idType entry) vanillaIdInfo
   result <- runHsc env $
     hscDesugarAndSimplifyWithOpaqueBinding opaque summary (FrontendTypecheck tc) emptyMessages Nothing
@@ -377,8 +379,8 @@ prepareCoexistingNativeNatTransport env summary tc transport proof = do
       pure (PreparedNatModule checked cg partial (Just proof))
     _ -> failNat "expected ordinary native code for the retained proof"
 
-checkNativeEntry :: HscEnv -> CgGuts -> Id -> IO NatEntry
-checkNativeEntry env guts declaration = do
+checkNativeEntry :: HscEnv -> CgGuts -> Maybe DataCon -> Id -> IO NatEntry
+checkNativeEntry env guts boxed declaration = do
   let dflags = hsc_dflags env
       modl = cg_module guts
       empty_source = null (cg_binds guts) && null (cg_tycons guts)
@@ -392,10 +394,10 @@ checkNativeEntry env guts declaration = do
           in isEmpty context h && isEmpty context c
         _ -> False
   runCheck "unexpected ordinary native module contents" (empty_source && empty_stubs)
-  checkTypedNativeEntry env modl declaration
+  checkTypedNativeEntry env modl boxed declaration
 
-checkTypedNativeEntry :: HscEnv -> Module -> Id -> IO NatEntry
-checkTypedNativeEntry env modl declaration = do
+checkTypedNativeEntry :: HscEnv -> Module -> Maybe DataCon -> Id -> IO NatEntry
+checkTypedNativeEntry env modl boxed declaration = do
   runCheck "unsupported producer mode" (nativeNatBackendSupported env)
   eps <- hscEPS env
   (_, home) <- allInstances (hsc_HUG env)
@@ -403,7 +405,7 @@ checkTypedNativeEntry env modl declaration = do
       families = (eps_fam_inst_env eps, extendFamInstEnvList emptyFamInstEnv home)
   supply <- mkSplitUniqSupply TcTag
   either failNat pure (checkEntry (initLintConfig dflags []) families dflags modl
-                       (uniqsFromSupply supply) declaration)
+    (uniqsFromSupply supply) boxed declaration)
 
 nativeNatBackendSupported :: HscEnv -> Bool
 nativeNatBackendSupported env =
@@ -453,7 +455,7 @@ emitNativeEntry env guts location output entry = do
 -- checked transport has a body-free interface with no backend metadata.
 emitCoexistingNativeEntry :: HscEnv -> CgGuts -> ModLocation -> FilePath -> NatEntry -> Name
                           -> IO (Maybe StgCgInfos, Maybe CmmCgInfos)
-emitCoexistingNativeEntry env guts location output entry@(NatEntry i _ _) proof = do
+emitCoexistingNativeEntry env guts location output entry@(NatEntry i _) proof = do
   let flags = gopt_set (gopt_set (hsc_dflags env) Opt_DoStgLinting) Opt_DoCmmLinting
       transport = idName i
   binding <- prepareEntry env flags (cg_module guts) entry
@@ -475,11 +477,21 @@ runCheck message ok = unless ok (failNat message)
 failNat :: String -> IO a
 failNat = throwGhcExceptionIO . ProgramError . ("Invalid native Nat declaration: " ++)
 
-checkEntry :: LintConfig -> FamInstEnvs -> DynFlags -> Module -> [Unique] -> Id -> Either String NatEntry
-checkEntry lint families flags modl uniques decl = do
+checkEntry :: LintConfig -> FamInstEnvs -> DynFlags -> Module -> [Unique] -> Maybe DataCon -> Id
+           -> Either String NatEntry
+checkEntry lint families flags modl uniques boxed decl = do
   require "expected an external declaration in this module"
     (isNonCoVarId decl && nameModule_maybe (idName decl) == Just modl)
-  (n, a, arrow) <- case idType decl of
+  let ty = idType decl
+  rhs <- case boxed of
+    Nothing -> checkTransportEntry lint families flags uniques ty
+    Just expected -> checkBoxedEntry lint families expected ty
+  pure (NatEntry (mkExportedVanillaId (idName decl) ty) rhs)
+
+checkTransportEntry :: LintConfig -> FamInstEnvs -> DynFlags -> [Unique] -> Type
+                    -> Either String NatRhs
+checkTransportEntry lint families flags uniques ty = do
+  (n, a, arrow) <- case ty of
     ForAllTy mn (Bndr n nf) (ForAllTy ma (Bndr a af) body)
       | mn `eqType` unmatchableDataConTy, ma `eqType` unmatchableDataConTy
       , binderIs LogicalMode n nf, binderIs ProgrammaticMode a af
@@ -498,12 +510,8 @@ checkEntry lint families flags modl uniques decl = do
         primRepsCompatible (targetPlatform flags) before after
       _ -> False
   case shape of
-    InductionShape _ zero successor [] -> do
-      let nat = NatShape domain (promoteDataCon zero) (promoteDataCon successor)
-          endo = checkEndo (Just (promoteDataCon successor)) (checkFixedNat lint families nat) n
-      f <- endo left
-      g <- endo right
-      checkPremises lint nat n f g
+    InductionShape _ zero successor [] ->
+      checkNatIndices lint families zero successor n left right
     InductionShape args nil cons prefix -> do
       let finite = isFiniteLogicalIndex (const False) domain
           fixed arg
@@ -514,11 +522,35 @@ checkEntry lint families flags modl uniques decl = do
       f <- endo left
       g <- endo right
       checkListPremises lint finite args (promoteDataCon nil) (promoteDataCon cons) fields n f g
-  let clean = mkExportedVanillaId (idName decl) (idType decl)
-  pure (NatEntry clean source target)
+  pure (TransportPayload source target)
   where
     binderIs mode v flag = isTyVar v && varTermMode v == mode
       && cmpForAllTyFlagExactly flag (InvisibleForAll mode SpecifiedSpec) == EQ
+
+-- The source checker certifies the retained proof body and resolves Refl.
+-- Recheck the declared endpoints independently before installing a static
+-- constructor. A boxed theorem has no runtime index or witness argument.
+checkBoxedEntry :: LintConfig -> FamInstEnvs -> DataCon -> Type -> Either String NatRhs
+checkBoxedEntry lint families expected ty = do
+  (n, con, left, right, result) <- boxedTheorem ty
+  case inductionShape (varType n) of
+    Just (InductionShape [] zero successor []) ->
+      checkNatIndices lint families zero successor n left right
+    _ -> Left "expected a closed unary Nat kind for boxed reflection"
+  require "expected the certified zero-payload lifted Refl constructor" $
+    con == expected && null (dataConRuntimeRepStrictness con)
+      && typePrimRep_maybe result == Just [BoxedRep (Just Lifted)]
+  pure (BoxedTheorem con result)
+
+checkNatIndices :: LintConfig -> FamInstEnvs -> DataCon -> DataCon -> TyVar -> Type -> Type
+                -> Either String ()
+checkNatIndices lint families zero successor n left right = do
+  let succ_tc = promoteDataCon successor
+      nat = NatShape (varType n) (promoteDataCon zero) succ_tc
+      endo = checkEndo (Just succ_tc) (checkFixedNat lint families nat) n
+  f <- endo left
+  g <- endo right
+  checkPremises lint nat n f g
 
 -- | Find the two indices in applications of the same lifted type constructor.
 -- See Note [Fiber-polymorphic Nat transport].
@@ -777,7 +809,7 @@ verifyNatCo lint binders lhs rhs co = do
       && isEmptyBag (snd (lintCoercion_InScope lint (mkInScopeSet vars) co)))
 
 prepareEntry :: HscEnv -> DynFlags -> Module -> NatEntry -> IO CgStgTopBinding
-prepareEntry env flags modl (NatEntry entry source target) = do
+prepareEntry env flags modl (NatEntry entry (TransportPayload source target)) = do
   unique <- uniqFromTag StgTag
   let arg = mkLocalId (mkSystemVarName unique (fsLit "payload")) manyDataConTy source
       rhs = StgRhsClosure noExtFieldSilent dontCareCCS ReEntrant [arg] (StgApp arg []) target
@@ -790,7 +822,16 @@ prepareEntry env flags modl (NatEntry entry source target) = do
       , isEmptyDVarSet free
       , idType b `eqType` idType entry, idType payload `eqType` source
       , idType occurrence `eqType` source, result `eqType` target -> pure binding
-    _ -> throwGhcExceptionIO (ProgramError "Invalid native Nat declaration: expected one checked STG binding")
+    _ -> failNat "expected one checked STG binding"
+prepareEntry env flags modl (NatEntry entry (BoxedTheorem con result)) = do
+  let rhs = StgRhsCon dontCareCCS con NoNumber [] [] result
+  (bindings, _) <- stg2stg (hsc_logger env) [] (initStgPipelineOpts flags False) modl
+    [StgTopLifted (StgNonRec entry rhs)]
+  case bindings of
+    [(binding@(StgTopLifted (StgNonRec b (StgRhsCon _ actual NoNumber [] [] ty))), _)]
+      | b == entry, actual == con, idType b `eqType` idType entry, ty `eqType` result ->
+          pure binding
+    _ -> failNat "expected one checked boxed STG binding"
 
 require :: String -> Bool -> Either String ()
 require message ok = unless ok (Left message)
