@@ -28,7 +28,7 @@ for opt in O0 O2; do
         done
         for strict in -XStrict -XNoStrict; do
             "$ghc" "${flags[@]}" "$strict" -i. -c -fno-code SystemDELogicalLetClient.hs
-            for variant in UNUSED_PROGRAMMATIC SHADOWED_LET RECURSIVE_LET PARTIAL_FIELD_LET; do
+            for variant in UNUSED_PROGRAMMATIC SHADOWED_LET RECURSIVE_LET PARTIAL_FIELD_LET LAMBDA_ARGUMENT LAMBDA_BODY UNKNOWN_FUNCTION; do
                 status=0
                 "$ghc" "${flags[@]}" "$strict" -i. -c -fno-code -D"$variant" SystemDELogicalLetClient.hs \
                     >"$variant.log" 2>&1 || status=$?

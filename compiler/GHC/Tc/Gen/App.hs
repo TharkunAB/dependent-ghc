@@ -6206,7 +6206,7 @@ logicalListConstructorTree arg@(L loc _)
 -- | Check a source operand at a closed logical domain.
 -- See Note [Ordinary source logical arrows].
 checkLogicalSourceArgument :: Bool -> TcType -> LHsExpr GhcRn -> TcM ()
-checkLogicalSourceArgument allow_type_args dom arg = setSrcSpanA (getLoc arg) $ do
+checkLogicalSourceArgument ordinary_arrow dom arg = setSrcSpanA (getLoc arg) $ do
   deferred <- anyDeferHoleFlags
   when deferred $ failWithTc (TcRnLogicalArrowRestriction LogicalArrowDeferredErrors)
   lcl <- getLclEnvTypeEnv <$> getLclEnv
@@ -6218,6 +6218,17 @@ checkLogicalSourceArgument allow_type_args dom arg = setSrcSpanA (getLoc arg) $ 
       witness locals expected args (L _ e) = case e of
         HsPar _ inner -> witness locals expected args inner
         HsApp _ fun operand -> witness locals expected (operand : args) fun
+        HsLam _ LamSingle MG{ mg_alts = L _ [L _ Match
+            { m_pats = L _ [L _ (VarPat _ (L _ name))]
+            , m_grhss = GRHSs _ (L _ (GRHS _ [] body) NE.:| []) (L _ EmptyLocalBinds{})
+            }] }
+          | [operand] <- args, ordinary_arrow -> do
+              ty <- bindingDomain locals operand
+              guard (isNativeClosedIndexType ty)
+              value <- witness locals ty [] operand
+              let binder = mkLocalId name ManyTy ty
+              result <- witness (extendNameEnv locals name binder) expected [] body
+              return (Core.App (Core.Lam binder result) value)
         HsLet _ (L _ (HsValBinds _ (XValBindsLR (HsVBG groups [])))) body
           | null args -> bindings locals expected groups body
         HsIf _ condition yes no | null args ->
@@ -6267,7 +6278,7 @@ checkLogicalSourceArgument allow_type_args dom arg = setSrcSpanA (getLoc arg) $ 
         let (univs, exs, eqs, theta, fields, result) = dataConFullSig con
         guard (dataConTyCon con == tc && null exs && null eqs && null theta
                && null (dataConRepArgBinders con) && univs `equalLength` actuals
-               && (allow_type_args || null actuals))
+               && (ordinary_arrow || null actuals))
         let result' = if null univs then result else Subst.substTyWith univs actuals result
         guard (result' `tcEqType` domain)
         return (actuals, if null univs then fields else dataConInstOrigArgTys con actuals)
@@ -6333,6 +6344,10 @@ variable at the head. Extend the scope only after checking that RHS.
 Use a case in the proof witness to check both the RHS and the body, even
 if the body ignores the binder. This also covers modules with Strict.
 The desugarer still receives the original let.
+
+For a direct application of a one-variable lambda, read the argument
+domain by the same rule. Check the operand in the outer scope and the
+body under its renamed binder. Retain the source lambda for desugaring.
 
 For a case on a lexical variable, build one alternative per explicit
 constructor pattern. The field Ids have the constructor's field types.

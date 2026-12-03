@@ -70,6 +70,11 @@ a logical binding. Each simple binding must have a constructor or lexical
 variable at the head of its right-hand side. Every right-hand side must
 check, including an unused one. This rule also applies under `Strict`.
 
+A caller can apply a one-variable lambda directly inside an ordinary
+logical argument. In `(\x -> Succ x) n`, the checker verifies `n` before
+it checks `Succ x` under the new binder. The compiler checks the argument
+even if the lambda ignores it. A named function requires its own proof.
+
 The body can return any ordinary Haskell expression of type `R`. A call result is programmatic even when the argument is logical. It can contain a partial field. Observing the outer constructor does not force its lazy fields.
 
 A caller can also supply `if b then Red else Green` when `b` is logical

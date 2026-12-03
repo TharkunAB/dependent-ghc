@@ -61,9 +61,13 @@ scoped n = isZero (case n of
   Zero -> Zero
   Succ k -> let outer = k in let k = Succ outer in k)
 
+applyCase :: Nat %L -> Bool
+applyCase n = isZero ((\x -> case x of Zero -> Succ Zero; Succ k -> k) n)
+
 main :: IO ()
 main = do
   print (predIsZero Zero, predIsZero (Succ Zero), predIsZero (Succ (Succ Zero)),
               shadowedField undefined (Succ Zero),
               ignore (case undefined of Zero -> Zero; Succ k -> k))
   print (shared Zero, differentDomain Zero, scoped (Succ Zero))
+  print (applyCase Zero, applyCase (Succ Zero))

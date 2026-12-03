@@ -42,6 +42,12 @@ main = do
       unless (isFiniteLogicalArgument inScope (group (local 2) (App s (Var (local 1))))
               && not (isFiniteLogicalArgument inScope (group (local 1) (App s (Var (local 1))))))
         (fail "a strict binding must establish its RHS without its own binder")
+      let identity = Lam (local 1) (Var (local 1))
+          ignoreArg = Lam (local 1) z
+      unless (isFiniteLogicalArgument inScope (App identity z)
+              && not (isFiniteLogicalArgument inScope (App identity (Var (dataConWorkId trueDataCon))))
+              && not (isFiniteLogicalArgument inScope (App ignoreArg (Var (local 2)))))
+        (fail "a lambda argument must have the declared type and an outer logical value")
       unless (all (isFiniteLogicalArgument (const False)) [z, two, goodPair]) $
         fail "closed constructor tree"
       unless (all (not . isFiniteLogicalArgument (const False)) [s, App pair z, cyclic, openPair]) $

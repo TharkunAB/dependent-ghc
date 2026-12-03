@@ -45,6 +45,11 @@ isFiniteLogicalArgument in_scope expr =
       (Let (Rec [(v, rhs)]) (Var result), [], _)
         | isNonCoVarId v, not (isJoinId v), result == v
         -> check (extendVarEnv locals v False) rhs
+      (Lam v body, [arg], _)
+        | isNonCoVarId v, not (isJoinId v)
+        , isNativeClosedIndexType (varType v)
+        -> check locals arg && exprType arg `eqType` varType v
+           && check (extendVarEnv locals v True) body
       (Let (NonRec v rhs) body, [], _)
         | isNonCoVarId v, not (isJoinId v)
         -> let finite = check locals rhs
@@ -130,6 +135,10 @@ representation changes. The desugarer can wrap a strict source binding
 as `letrec v = rhs in v` even when the RHS has no recursive occurrence.
 For that shape, check the RHS with the recursive binder unavailable. An
 occurrence of the binder cannot establish finiteness of its own value.
+
+For a directly applied value lambda, establish finiteness of the argument
+before checking the body with its binder in scope. This rule does not
+inspect an unfolding or give a logical judgment to a function variable.
 
 An exhaustive case on a closed monomorphic structural type preserves
 finiteness if the scrutinee and each branch have finite values. The finite
