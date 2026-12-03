@@ -2309,8 +2309,10 @@ instance Diagnostic TcRnMessage where
     TcRnNonConcreteTerminationModifier ty -> mkSimpleDecorated $
       hang (text "A termination modifier must be Logical or Programmatic.") 2 $
         text "The given modifier has type" <+> quotes (ppr ty)
+    TcRnTerminationModifierRequiresDependentTypes -> mkSimpleDecorated $
+      text "Termination modifiers require DependentTypes."
     TcRnLogicalModifierUnavailable -> mkSimpleDecorated $
-      text "This binder does not support a logical termination modifier."
+      text "This binder does not support that termination modifier."
     TcRnLogicalArrowRestriction reason -> mkSimpleDecorated $ case reason of
       LogicalArrowShape ->
         text "The supported logical arrow has type Bool %L -> Bool, with multiplicity Many and unmatchable matching."
@@ -3052,6 +3054,8 @@ instance Diagnostic TcRnMessage where
     TcRnTooManyTerminationModifiers{}
       -> ErrorWithoutFlag
     TcRnNonConcreteTerminationModifier{}
+      -> ErrorWithoutFlag
+    TcRnTerminationModifierRequiresDependentTypes{}
       -> ErrorWithoutFlag
     TcRnLogicalModifierUnavailable{}
       -> ErrorWithoutFlag
@@ -3881,6 +3885,8 @@ instance Diagnostic TcRnMessage where
       -> noHints
     TcRnNonConcreteTerminationModifier{}
       -> noHints
+    TcRnTerminationModifierRequiresDependentTypes{}
+      -> [suggestExtension LangExt.DependentTypes]
     TcRnLogicalModifierUnavailable{}
       -> noHints
     TcRnLogicalArrowRestriction{}

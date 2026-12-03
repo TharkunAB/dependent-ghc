@@ -4679,6 +4679,9 @@ data TcRnMessage where
   -- | A termination modifier does not reduce to a concrete mode.
   TcRnNonConcreteTerminationModifier :: TcType -> TcRnMessage
 
+  -- | A recognized termination modifier needs DependentTypes.
+  TcRnTerminationModifierRequiresDependentTypes :: TcRnMessage
+
   -- | A logical modifier requires the logical argument checking rules.
   TcRnLogicalModifierUnavailable :: TcRnMessage
 

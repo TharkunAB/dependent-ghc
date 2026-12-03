@@ -3705,6 +3705,17 @@ tc_pi_modifiers context mode mods = do
                 Just tm -> pure (mult, ma, Just (L (getLoc modifier) tm))
                 Nothing -> failWithTc (TcRnNonConcreteTerminationModifier ty)
 
+{- Note [Termination modifiers after quotation]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A raw Template Haskell quotation can carry a modifier in MulArrowT.
+Splicing that type reconstructs the modifier. The splice can have
+different language extensions from the quotation. If a context rejects
+the exact TerminationMode kind, report an error before the general
+warning in tc_modifier_with. Even without Modifiers, a type splice
+can reach this inference path. Discarding the modifier would change a
+logical arrow into an ordinary arrow.
+-}
+
 -- | Test the original identity of a termination-mode kind or index.
 isTerminationModeTyCon :: String -> Type -> Bool
 isTerminationModeTyCon occ ty
@@ -3811,14 +3822,21 @@ tc_modifier_with mode (L _ mod@(HsModifier modPrintsAs ty)) mSuggestKind check_e
     ForAllTy {} -> failWithTc $ TcRnPolymorphicModifierKind mod inf_kind'
     _ -> case check_expected_kind inf_kind' of
       Right tag -> return $ Just (tag, inf_ty)
-      Left suggestLinear -> do
-        linearTypes <- xoptM LangExt.LinearTypes
-        warn_unrecognised <- woptM Opt_WarnUnrecognisedModifiers
-        let suggestLinear' = case modPrintsAs of
-              ModifierPrintsAs1 | not linearTypes -> SuggestLinear
-              _ -> suggestLinear
-        diagnosticTc warn_unrecognised $ TcRnUnrecognisedModifier mod suggestLinear'
-        pure Nothing
+      Left suggestLinear
+        | isTerminationModeTyCon "TerminationMode" inf_kind' -> do
+            -- See Note [Termination modifiers after quotation].
+            dependent <- xoptM LangExt.DependentTypes
+            failWithTc $ if dependent
+              then TcRnLogicalModifierUnavailable
+              else TcRnTerminationModifierRequiresDependentTypes
+        | otherwise -> do
+            linearTypes <- xoptM LangExt.LinearTypes
+            warn_unrecognised <- woptM Opt_WarnUnrecognisedModifiers
+            let suggestLinear' = case modPrintsAs of
+                  ModifierPrintsAs1 | not linearTypes -> SuggestLinear
+                  _ -> suggestLinear
+            diagnosticTc warn_unrecognised $ TcRnUnrecognisedModifier mod suggestLinear'
+            pure Nothing
 
 tc_modifiers :: TcTyMode
              -> [LHsModifier GhcRn]
