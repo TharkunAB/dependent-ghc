@@ -3552,9 +3552,10 @@ lintCoercion the_co@(SelCo cs co)
             -> return ()
 
             -- function
-            | isFunTy s
-            , isFunTy t
-            , SelFun {} <- cs
+            | SelFun {} <- cs
+            , Just (afL, _, _, _, _) <- splitFunTy_maybe s
+            , Just (afR, _, _, _, _) <- splitFunTy_maybe t
+            , funTyTermMode afL == funTyTermMode afR
             -> return ()
 
             -- TyCon

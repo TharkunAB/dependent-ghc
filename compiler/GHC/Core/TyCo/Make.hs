@@ -828,15 +828,15 @@ mkDepFunCoWithDomain b = mkDepFunCoWithVis vis vis b
 mkDepFunCoWithVis :: DepFunTyFlag -> DepFunTyFlag -> Id
                   -> MCoercionN -> Coercion -> Coercion
 mkDepFunCoWithVis visL visR b domain co
+  | depFunTermMode visL /= depFunTermMode visR
+  = pprPanic "mkDepFunCoWithVis: incompatible termination modes" (ppr b)
   | MCo delta <- domain, isReflCo delta
   = mkDepFunCoWithVis visL visR b MRefl co
   | visL `eqDepFunVis` visR
   , MRefl <- domain, Just (ty, role) <- isReflCo_maybe co
   = mkReflCo role (mkDepFunTyWithVis visL b ty)
   | otherwise
-  = assertPpr (depFunTermMode visL == depFunTermMode visR)
-      (text "Retained coercion changes the argument termination mode:" <+> ppr b) $
-    assertPpr (coercionRole co /= Nominal || visL `eqDepFunVis` visR)
+  = assertPpr (coercionRole co /= Nominal || visL `eqDepFunVis` visR)
       (text "Nominal retained coercion has different visibilities:" <+> ppr b) $
     DepFunCo visL visR (setVarTermMode (depFunTermMode visL) b) domain co
 
@@ -1001,6 +1001,9 @@ mkForAllCo v visL visR ma_co kind_co co
 mkForAllCoNonRefl :: TyCoVar -> ForAllTyFlag -> ForAllTyFlag
                   -> CoercionN -> KindMCoercion -> Coercion -> Coercion
 mkForAllCoNonRefl tcv visL visR ma_co kind_co co
+  | forAllTermMode visL /= forAllTermMode visR
+  = pprPanic "mkForAllCoNonRefl: incompatible termination modes" (ppr tcv <+> ppr visL <+> ppr visR)
+  | otherwise
   = assertGoodForAllCo tcv visL visR ma_co kind_co co $
     assertPpr (not (isReflCo co && isReflCo ma_co && isReflMCo kind_co
                     && visL `eqForAllVis` visR)) (ppr co) $
@@ -1012,11 +1015,12 @@ mkForAllCoNonRefl tcv visL visR ma_co kind_co co
 mkNakedForAllCo :: TyCoVar -> ForAllTyFlag -> ForAllTyFlag
                 -> CoercionN -> CoercionN -> Coercion -> Coercion
 mkNakedForAllCo tv visL visR ma_co kind_co co
+  | forAllTermMode visL /= forAllTermMode visR
+  = pprPanic "mkNakedForAllCo: incompatible termination modes" (ppr tv <+> ppr visL <+> ppr visR)
   | Just refl_co <- isReflForAllCo tv visL visR ma_co mco co
   = refl_co
   | otherwise
-  = assertPpr (forAllTermMode visL == forAllTermMode visR) (ppr tv) $
-    ForAllCo { fco_tcv = setVarTermMode (forAllTermMode visL) tv
+  = ForAllCo { fco_tcv = setVarTermMode (forAllTermMode visL) tv
                , fco_visL = visL, fco_visR = visR
              , fco_ma = ma_co, fco_kind = mco, fco_body = co }
   where
