@@ -21,6 +21,7 @@ import GHC.Core.FamInstEnv (FamInstEnvs, FamInstMatch(..), fi_axiom,
                            emptyFamInstEnv, emptyFamInstEnvs, extendFamInstEnvList,
                            lookupFamInstEnv, reduceTyFamApp_maybe)
 import GHC.Core.Lint (LintConfig, lintCoercion_InScope)
+import GHC.Core.Lint.Induction (checkStructuralInduction)
 import GHC.Core.Reduction (Reduction(..))
 import GHC.Core.TyCo.Compare (eqType)
 import GHC.Core.TyCo.FVs (tyCoVarsOfCo)
@@ -42,8 +43,9 @@ import GHC.Driver.Hooks (stgToCmmHook, cmmToRawCmmHook, hscFrontendHook, runPhas
 import GHC.Driver.Main.Compile (hscGenHardCode, hscGenHardCodeWithNativeBinding, hscMaybeWriteIface)
 import GHC.Driver.Main.Hsc (hscSimpleIface)
 import GHC.Driver.Main.Passes (hscDesugar, hscDesugarAndSimplifyWithOpaqueBinding, hscTidy)
-import GHC.Driver.NativeNatTransport.Proof (InductionShape(..), boxedTheorem, checkRetainedProof,
-                                           inductionShape, splitLogicalIndices)
+import GHC.Driver.NativeNatTransport.Proof (CheckedBoxedProof(..), InductionShape(..), boxedTheorem,
+                                           branchingInductionShape, checkRetainedProof, inductionShape,
+                                           retainedMotive, splitLogicalIndices)
 import GHC.Driver.NativeNatTransport.Source (checkNativeDefinition, checkedNativeSource)
 import GHC.Driver.Phases (Phase(As), StopPhase(NoStop))
 import GHC.Driver.Pipeline.Execute (runAsPhase)
@@ -98,7 +100,7 @@ import GHC.Utils.Outputable (PprStyle(PprCode), isEmpty)
 import GHC.Utils.TmpFs (TempDir(TempDir), initTmpFs, withTempDirectory)
 
 import Control.Exception (bracket_, mask, mask_, onException)
-import Control.Monad (unless, void, when)
+import Control.Monad (foldM, unless, void, when)
 import Control.Monad.IO.Class (liftIO)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Maybe (isNothing)
@@ -330,7 +332,7 @@ publishNativeNatPair iface object staged_iface staged_object old_iface = mask_ $
   renameFile staged_iface iface
 
 compileNativeNatTransport
-  :: HscSource -> Maybe DataCon -> HscEnv -> ModSummary -> TcGblEnv -> FilePath -> IO (FilePath, FilePath)
+  :: HscSource -> Maybe CheckedBoxedProof -> HscEnv -> ModSummary -> TcGblEnv -> FilePath -> IO (FilePath, FilePath)
 compileNativeNatTransport expected_source boxed env summary tc requested = do
   let output = dropTrailingPathSeparator requested
       lock = output <.> "lock"
@@ -371,7 +373,7 @@ writeNativeNatPair env original (PreparedNatModule checked cg partial ordinary_e
   pure full
 
 prepareNativeNatTransport
-  :: HscSource -> Maybe DataCon -> HscEnv -> ModSummary -> TcGblEnv -> IO PreparedNatModule
+  :: HscSource -> Maybe CheckedBoxedProof -> HscEnv -> ModSummary -> TcGblEnv -> IO PreparedNatModule
 prepareNativeNatTransport expected_source boxed env summary tc = do
   let modl = ms_mod summary
       source_flags = ms_hspp_opts summary
@@ -414,7 +416,7 @@ The checked binding has no reference to the proof or helper. The interface
 writer excludes only the checked binding's backend information.
 -}
 prepareCoexistingNativeNatTransport
-  :: HscEnv -> ModSummary -> TcGblEnv -> Maybe DataCon -> Id -> Name -> IO PreparedNatModule
+  :: HscEnv -> ModSummary -> TcGblEnv -> Maybe CheckedBoxedProof -> Id -> Name -> IO PreparedNatModule
 prepareCoexistingNativeNatTransport env summary tc boxed transport ordinary_export = do
   checked@(NatEntry entry _) <- checkTypedNativeEntry env (ms_mod summary) boxed transport
   let opaque = mkGlobalId WithheldBodyId (idName entry) (idType entry) vanillaIdInfo
@@ -425,7 +427,7 @@ prepareCoexistingNativeNatTransport env summary tc boxed transport ordinary_expo
       pure (PreparedNatModule checked cg partial (Just ordinary_export))
     _ -> failNat "expected ordinary native code for the marked module"
 
-checkNativeEntry :: HscEnv -> CgGuts -> Maybe DataCon -> Id -> IO NatEntry
+checkNativeEntry :: HscEnv -> CgGuts -> Maybe CheckedBoxedProof -> Id -> IO NatEntry
 checkNativeEntry env guts boxed declaration = do
   let dflags = hsc_dflags env
       modl = cg_module guts
@@ -442,12 +444,12 @@ checkNativeEntry env guts boxed declaration = do
   runCheck "unexpected ordinary native module contents" (empty_source && empty_stubs)
   checkTypedNativeEntry env modl boxed declaration
 
-checkTypedNativeEntry :: HscEnv -> Module -> Maybe DataCon -> Id -> IO NatEntry
+checkTypedNativeEntry :: HscEnv -> Module -> Maybe CheckedBoxedProof -> Id -> IO NatEntry
 checkTypedNativeEntry env modl boxed declaration = do
   runCheck "unsupported producer mode" (nativeNatBackendSupported env)
   validateNativeEntry env modl boxed declaration
 
-validateNativeEntry :: HscEnv -> Module -> Maybe DataCon -> Id -> IO NatEntry
+validateNativeEntry :: HscEnv -> Module -> Maybe CheckedBoxedProof -> Id -> IO NatEntry
 validateNativeEntry env modl boxed declaration = do
   eps <- hscEPS env
   (_, home) <- allInstances (hsc_HUG env)
@@ -531,7 +533,7 @@ runCheck message ok = unless ok (failNat message)
 failNat :: String -> IO a
 failNat = throwGhcExceptionIO . ProgramError . ("Invalid native Nat declaration: " ++)
 
-checkEntry :: LintConfig -> FamInstEnvs -> DynFlags -> Module -> [Unique] -> Maybe DataCon -> Id
+checkEntry :: LintConfig -> FamInstEnvs -> DynFlags -> Module -> [Unique] -> Maybe CheckedBoxedProof -> Id
            -> Either String NatEntry
 checkEntry lint families flags modl uniques boxed decl = do
   require "expected an external declaration in this module"
@@ -568,14 +570,24 @@ checkTransportEntry lint families flags uniques ty = do
 -- The source checker certifies the retained proof body and resolves Refl.
 -- Recheck the declared endpoints independently before installing a static
 -- constructor. A boxed theorem has no runtime index or witness argument.
-checkBoxedEntry :: LintConfig -> FamInstEnvs -> [Unique] -> DataCon -> Type -> Either String NatRhs
-checkBoxedEntry lint families uniques expected ty = do
+checkBoxedEntry :: LintConfig -> FamInstEnvs -> [Unique] -> CheckedBoxedProof -> Type -> Either String NatRhs
+checkBoxedEntry lint families uniques (CheckedBoxedProof expected helpers) ty = do
   (n, params, con, left, right, result) <- boxedTheorem ty
   require "expected the certified zero-payload lifted Refl constructor" $
     con == expected && null (dataConRuntimeRepStrictness con)
       && typePrimRep_maybe result == Just [BoxedRep (Just Lifted)]
-  checkIndexPremises lint families uniques n params left right
+  case branchingInductionShape (varType n) of
+    Just _ -> do
+      require "branching induction accepts one erased logical index" (null params)
+      lemmas <- foldM checkLemma [] helpers
+      void (checkStructuralInduction lint uniques lemmas n [] left right)
+    Nothing -> checkIndexPremises lint families uniques n params left right
   pure (BoxedTheorem con result)
+  where
+    checkLemma previous helper = do
+      (n, params, left, right) <- retainedMotive helper
+      checked <- checkStructuralInduction lint uniques previous n params left right
+      pure (checked : previous)
 
 -- | Validate the same nominal induction premises for transport and boxed equality.
 checkIndexPremises :: LintConfig -> FamInstEnvs -> [Unique] -> TyVar -> [TyVar] -> Type -> Type

@@ -742,7 +742,8 @@ Options affecting code generation
     :category: codegen
 
     Select the experimental native transport producer for a module that uses
-    :extension:`DependentTypes`. The option does not enable that extension.
+    :extension:`DependentTypes` and :extension:`LogicalEquality`. Enable both
+    extensions in the producer.
     The producer requires a complete transport signature with an erased
     logical Nat index, an exported transport function, and a retained
     induction proof. Write the body as ``transport xs = reflectEq (proof n) xs``.
@@ -757,6 +758,16 @@ Options affecting code generation
     ``theorem = reflectEq (proof n) Refl``. GHC checks the same induction
     premises and emits the resolved ``Refl`` constructor. The result remains
     a boxed value that a client can evaluate or match.
+
+    A branching algebraic datatype can also supply the erased index. Define
+    the datatype and its operations in an ordinary module. In the proof
+    module, give one clause for each constructor and use the proof for each
+    immediate recursive field. A local arithmetic lemma can supply evidence
+    for the constructor step. The producer checks that lemma and the
+    finiteness of its operands before emitting the boxed equality.
+    For example, a theorem at an unknown tree of kind ``Tree Bool`` can show
+    that mirroring the tree preserves its size. The native producer checks
+    the library's constructor and function definitions through their interface.
 
     The module can also export the retained proof. In that case GHC compiles
     the proof as an ordinary function with a retained logical argument. A

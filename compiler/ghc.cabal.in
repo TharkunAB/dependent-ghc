@@ -367,6 +367,7 @@ Library
         GHC.Core.FVs
         GHC.Core.InstEnv
         GHC.Core.Lint
+        GHC.Core.Lint.Induction
         GHC.Core.Lint.Interactive
         GHC.Core.Lint.SubstTypeLets
         GHC.Core.LateCC

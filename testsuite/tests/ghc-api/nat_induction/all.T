@@ -60,3 +60,16 @@ test('NatNativeRetained',
                    nat_example + 'Rows.hs', nat_example + 'WholeTransport.hs'])],
      run_command,
      [f'bash NatNativeRetained.sh "{config.compiler}" "{config.ghc_pkg}" "{config.libdir}"'])
+
+test('TreeInduction',
+     [req_host_target_ghc, req_process, unless(opsys('linux') and have_ncg(), skip),
+      only_ways(['normal']),
+      extra_files(['TreeInduction.sh', 'InductionTree.hs', 'TreeMirrorSize.hs',
+                   'TreeMirrorTwice.hs', 'TreeProofClient.hs'])],
+     run_command, ['bash TreeInduction.sh "{compiler}" "{libdir}"'])
+
+test('StructuralInductionLint',
+     [req_host_target_ghc, only_ways(['normal']),
+      extra_run_opts(f'"{config.libdir}"'),
+      extra_files(['StructuralInductionLintFixture.hs'])],
+     compile_and_run, ['-package ghc'])
