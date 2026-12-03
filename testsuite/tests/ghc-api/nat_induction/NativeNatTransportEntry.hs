@@ -86,6 +86,8 @@ run = do
     positive (generate ncg "double.s" double) "double.s" "transportDouble_info"
     reset <- lookupDecl "transportReset"
     positive (generate ncg "reset.s" reset) "reset.s" "transportReset_info"
+    unmatchable <- lookupDecl "transportUnmatchable"
+    positive (generate ncg "unmatchable.s" unmatchable) "unmatchable.s" "transportUnmatchable_info"
     rejectDecl lookupDecl (generate ncg) "otherFiber" "expected both payloads to use the same indexed type constructor"
     rejectDecl lookupDecl (generate ncg) "alienZero" "expected a fixed finite Nat argument or a unique owned FromNatural zero equation"
     rejectDecl lookupDecl (generate ncg) "overlappingZero" "expected a fixed finite Nat argument or a unique owned FromNatural zero equation"

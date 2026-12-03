@@ -504,8 +504,10 @@ checkFiber :: Type -> TyVar -> Type -> Type -> Either String (Type, Type)
 checkFiber domain parameter source target = case (coreFullView source, coreFullView target) of
   (AppTy (TyVarTy f) left, AppTy (TyVarTy g) right)
     | f == parameter, g == parameter
-    , let expected = mkVisFunTyManyM domain liftedTypeKind
-    , all (\v -> varType v `eqType` expected) [parameter, f, g]
+    , let kind = varType parameter
+    , kind `eqType` mkVisFunTyManyM domain liftedTypeKind
+      || kind `eqType` mkVisFunTyManyU domain liftedTypeKind
+    , varType f `eqType` kind, varType g `eqType` kind
     , typeKind left `eqType` domain, typeKind right `eqType` domain
     -> Right (left, right)
   (TyConApp f [firstL, secondL], TyConApp g [firstR, secondR])
@@ -526,8 +528,10 @@ checkFiber domain parameter source target = case (coreFullView source, coreFullV
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 The induction premises establish nominal equality of the indices. Applying
 one lexical type constructor p :: Nat -> Type to those indices preserves
-that equality. Check the same binder on both sides and require lifted
-results so the native function can return its payload unchanged.
+that equality. Forward congruence also holds for an unmatchable predicate.
+The argument equality comes from induction on the index. Check the same
+binder on both sides and require lifted results so the native function
+can return its payload unchanged.
 An ordinary client can instantiate p with ((:~:) left) and pass Refl.
 This yields a boxed equality at the checked indices without adding a rule
 to the Core coercion language.

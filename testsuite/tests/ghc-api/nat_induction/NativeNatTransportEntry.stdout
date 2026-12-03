@@ -5,6 +5,7 @@ PASS native entry numeral.s | transportNumeral_info
 PASS native entry fiber.s | transportFiber_info
 PASS native entry double.s | transportDouble_info
 PASS native entry reset.s | transportReset_info
+PASS native entry unmatchable.s | transportUnmatchable_info
 REJECT otherFiber.s | expected both payloads to use the same indexed type constructor
 REJECT alienZero.s | expected a fixed finite Nat argument or a unique owned FromNatural zero equation
 REJECT overlappingZero.s | expected a fixed finite Nat argument or a unique owned FromNatural zero equation

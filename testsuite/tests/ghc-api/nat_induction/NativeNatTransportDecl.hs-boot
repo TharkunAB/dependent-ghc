@@ -2,9 +2,10 @@
 module NativeNatTransportDecl
   (transport, transportCopy, transportElements, transportNumeral, alienZero,
    overlappingZero, programmatic, wrongStep, nonfinite, transportFiber, otherFiber,
-   transportDouble, transportReset, wrongPredecessor, hiddenStep, differentBase) where
+   transportUnmatchable, transportDouble, transportReset, wrongPredecessor, hiddenStep, differentBase) where
 
 import Data.Kind (Type)
+import GHC.Matchability (U)
 import GHC.TerminationMode (L)
 import NativeNatSchema
 
@@ -26,3 +27,5 @@ transportReset :: forall (n %L :: Count) a. Cells (Reset n) a -> Cells (ResetCop
 wrongPredecessor :: forall (n %L :: Count) a. Cells (DoubleCount n) a -> Cells (WrongPredecessor n) a
 hiddenStep :: forall (n %L :: Count) a. Cells (DoubleCount n) a -> Cells (HiddenStep n) a
 differentBase :: forall (n %L :: Count) a. Cells (DoubleCount n) a -> Cells (OffsetDouble n) a
+
+transportUnmatchable :: forall (n %L :: Count) (p :: Count %U -> Type). p (Append n 'Empty) -> p n
