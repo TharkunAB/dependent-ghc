@@ -1,6 +1,7 @@
 {-# LANGUAGE DependentTypes, ExplicitNamespaces, GADTs #-}
 module ReflectedRhsProvider
-    (Choice(..), T(..), bare, guarded, herald, scoped, punnedType) where
+    (Choice(..), T(..), bare, guarded, herald, scoped, punnedType,
+     reflectThen, reflectElse) where
 
 import Data.Kind (Type)
 import Type.Reflection (TypeRep)
@@ -25,3 +26,7 @@ data T = T
 
 punnedType :: TypeRep T
 punnedType = type T
+
+reflectThen, reflectElse :: Bool -> TypeRep (Int -> Bool) -> TypeRep (Int -> Bool)
+reflectThen b rep = if b then (Int -> Bool) else rep
+reflectElse b rep = if b then rep else (Int -> Bool)

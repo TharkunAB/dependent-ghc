@@ -338,12 +338,8 @@ tcPolyExprCheck expr res_ty
                                           then tcTypeRepTarget_maybe rho_ty'
                                           else pure Nothing
                               ; case mb_rep of
-                                  Just (rep_kind, _) -> do
-                                    { as_ty <- isUnadornedTypeExpr e
-                                    ; if as_ty
-                                      then do { wc_ty <- expr_to_type_at_kind rep_kind (noLocA e)
-                                              ; tcExpr (HsEmbTy noExtField wc_ty) (mkCheckExpType rho_ty') }
-                                      else tcExpr e (mkCheckExpType rho_ty') }
+                                  Just (kind, _) ->
+                                    tcExprAtTypeRep kind (mkCheckExpType rho_ty') e
                                   Nothing
                                     | dep -> do
                                         { rho_z <- liftZonkM (zonkTcType rho_ty')
@@ -1178,8 +1174,22 @@ tcExpr (HsIf x pred b1 b2) res_ty
   = withAppUnpackState Nothing $ do
       pred' <- tcCheckMonoExpr pred boolTy
       let res_ty' = adjustExpTypeForCaseBranches res_ty [b1, b2]
-      (u1, b1') <- tcCollectingUsage $ tcMonoLExpr b1 res_ty'
-      (u2, b2') <- tcCollectingUsage $ tcMonoLExpr b2 res_ty'
+          check_mono branch = tcMonoLExpr branch res_ty'
+          check_rep kind (L loc branch) = setSrcSpanA loc $
+            addExprCtxt branch $
+              L loc <$> tcExprAtTypeRep kind res_ty' branch
+      -- A checked TypeRep result allows type operands in either branch.
+      -- Select the checker before either branch can fill a metavariable.
+      check_branch <- case res_ty' of
+        Check ty -> do
+          dep <- xoptM LangExt.DependentTypes
+          mb_rep <- if dep then tcTypeRepTarget_maybe ty else pure Nothing
+          pure $ case mb_rep of
+            Just (kind, _) -> check_rep kind
+            Nothing -> check_mono
+        Infer {} -> pure check_mono
+      (u1, b1') <- tcCollectingUsage $ check_branch b1
+      (u2, b2') <- tcCollectingUsage $ check_branch b2
       tcEmitBindingUsage (supUE u1 u2)
       return (HsIf x pred' b1' b2')
 
@@ -1544,6 +1554,20 @@ tcExpr e res_ty
        ; case mb_hse of
            Just hse -> tcHsExpansion hse res_ty
            Nothing  -> pprPanic "tcExpr: unhandled case:" (ppr e) }
+
+-- | Check a type operand at the kind from the expected TypeRep.
+-- Keep the source parentheses and check ordinary expressions directly.
+tcExprAtTypeRep :: TcKind -> ExpRhoType -> HsExpr GhcRn -> TcM (HsExpr GhcTc)
+tcExprAtTypeRep kind expected (HsPar ann (L loc expr)) =
+  setSrcSpanA loc $
+    HsPar ann . L loc <$> tcExprAtTypeRep kind expected expr
+tcExprAtTypeRep kind expected expr = do
+  as_ty <- isUnadornedTypeExpr expr
+  if as_ty
+    then do
+      written <- expr_to_type_at_kind kind (noLocA expr)
+      tcExpr (HsEmbTy noExtField written) expected
+    else tcExpr expr expected
 
 {- Note [Runtime Type case refinement via eqTypeRep]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

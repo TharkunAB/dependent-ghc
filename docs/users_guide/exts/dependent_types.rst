@@ -207,6 +207,15 @@ Here ``rep`` holds the same runtime value as ``typeRep @(Int -> Bool)``.
 The written operands use the term namespace first. Use
 ``type (Int -> Bool)`` to select the type namespace explicitly.
 
+When an ``if`` expression has an expected ``TypeRep`` result, either
+branch can supply a type. Put a function type in parentheses.
+
+.. code-block:: haskell
+
+   pick :: Bool -> TypeRep (Int -> Bool) -> TypeRep (Int -> Bool)
+   pick useDefault existing =
+     if useDefault then (Int -> Bool) else existing
+
 A signature that starts with an invisible ``foreach .`` obeys the
 forall-or-nothing rule, as one that starts with an invisible ``forall .``:
 GHC quantifies no type variable implicitly there. So write
