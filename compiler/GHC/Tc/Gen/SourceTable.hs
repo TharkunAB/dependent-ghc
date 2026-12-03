@@ -3704,6 +3704,19 @@ ordinaryArrows ty
   | Just (arg, rest) <- caseArrow ty = ordinaryDataType arg *> ((\(as, r) -> (arg : as, r)) <$> ordinaryArrows rest)
   | otherwise = ([], ty) <$ ordinaryDataType ty
 
+{- Note [Short-circuiting polySourceArgTypeWith]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+'polySourceArgTypeWith' accepts a type when 'strictlyPositiveSourceField' holds
+and either the type is a lifted, type-family-free tau type over @allowed_tvs@
+or 'polySourceTypeWith' accepts it.
+
+Evaluate 'strictlyPositiveSourceField' once and test the local tau-type check
+before 'polySourceTypeWith'. Testing 'polySourceTypeWith' first walks every
+path through mutually recursive datatype definitions on every argument type,
+even when the local check already accepts the type in time proportional to the
+type itself.
+-}
+
 polySourceType :: [TyVar] -> Type -> Bool
 polySourceType = polySourceTypeWith emptyNameSet
 
@@ -3719,7 +3732,7 @@ polySourceTypeWith seen allowed_tvs ty
       in strictlyPositiveTyCon tc &&
          all (\con -> isVanillaDataCon con && dataConUserTyVars con == dataConUnivTyVars con &&
                       maybe False (all (\f -> strictlyPositiveSourceField seen' emptyVarSet f &&
-                                              polySourceArgTypeWith seen' tc_tvs f))
+                                              polySourceArgShape seen' tc_tvs f))
                             (openDataConFieldTypes con formal))
              (tyConDataCons tc)
   | otherwise = False
@@ -3727,12 +3740,19 @@ polySourceTypeWith seen allowed_tvs ty
 polySourceArgType :: [TyVar] -> Type -> Bool
 polySourceArgType = polySourceArgTypeWith emptyNameSet
 
+-- | See Note [Short-circuiting polySourceArgTypeWith].
 polySourceArgTypeWith :: NameSet -> [TyVar] -> Type -> Bool
 polySourceArgTypeWith seen allowed_tvs ty =
-    (strictlyPositiveSourceField seen emptyVarSet ty && polySourceTypeWith seen allowed_tvs ty) ||
+    strictlyPositiveSourceField seen emptyVarSet ty
+    && polySourceArgShape seen allowed_tvs ty
+
+-- | Local shape check for 'polySourceArgTypeWith' after strict positivity holds.
+-- See Note [Short-circuiting polySourceArgTypeWith].
+polySourceArgShape :: NameSet -> [TyVar] -> Type -> Bool
+polySourceArgShape seen allowed_tvs ty =
     (tcIsLiftedTypeKind (typeKind ty) && isTyFamFree ty && isTauTy ty &&
-     strictlyPositiveSourceField seen emptyVarSet ty &&
      all (\tv -> tv `elem` allowed_tvs && tcIsLiftedTypeKind (tyVarKind tv)) (tyCoVarsOfTypeList ty))
+    || polySourceTypeWith seen allowed_tvs ty
 
 strictlyPositiveTyCon :: TyCon -> Bool
 strictlyPositiveTyCon tc
