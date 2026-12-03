@@ -48,13 +48,14 @@ for opt in O0 O2; do
             "$ghc" "${flags[@]}" -Wno-overlapping-patterns -i -i../provider-internal -c Main.hs
             "$ghc" "${flags[@]}" Main.o ../provider-internal/SystemDELogicalStructuralCase.o -o computed
             ./computed
-            for variant in PROGRAMMATIC BOTTOM MISSING DUPLICATE EARLY_DEFAULT FALLBACK GUARD; do
+            for variant in CASE_{PROGRAMMATIC,BOTTOM,MISSING,DUPLICATE,EARLY_DEFAULT,FALLBACK,GUARD} \
+                           ABSTRACTION_{ARGUMENT,BODY,NAMED}; do
                 status=0
-                "$ghc" "${flags[@]}" -i -i../provider-internal -c -fno-code -D"CASE_$variant" Main.hs \
+                "$ghc" "${flags[@]}" -i -i../provider-internal -c -fno-code -D"$variant" Main.hs \
                     >"$variant.log" 2>&1 || status=$?
                 if [[ $status != 1 ]] || ! grep -Fq '[GHC-89317]' "$variant.log"; then
                     cat "$variant.log" >&2
-                    printf 'Expected GHC-89317 for CASE_%s with exit 1, got exit %s\n' "$variant" "$status" >&2
+                    printf 'Expected GHC-89317 for %s with exit 1, got exit %s\n' "$variant" "$status" >&2
                     exit 1
                 fi
             done

@@ -6313,16 +6313,13 @@ checkLogicalSourceArgument ordinary_arrow dom arg = setSrcSpanA (getLoc arg) $ d
         HsPar _ inner -> witness locals expected args inner
         HsApp _ fun operand -> witness locals expected (operand : args) fun
         HsLam _ LamSingle MG{ mg_alts = L _ [L _ Match
-            { m_pats = L _ [L _ (VarPat _ (L _ name))]
+            { m_pats = L _ pats
             , m_grhss = GRHSs _ (L _ (GRHS _ [] body) NE.:| []) (L _ EmptyLocalBinds{})
             }] }
-          | [operand] <- args, ordinary_arrow -> do
-              ty <- bindingDomain locals operand
-              guard (isNativeClosedIndexType ty)
-              value <- witness locals ty [] operand
-              let binder = mkLocalId name ManyTy ty
-              result <- witness (extendNameEnv locals name binder) expected [] body
-              return (Core.App (Core.Lam binder result) value)
+          | ordinary_arrow, not (null args), equalLength pats args -> do
+              (binders, values) <- mapAndUnzipM (lambdaOperand locals) (zip pats args)
+              result <- witness (extendNameEnvList locals [(idName v, v) | v <- binders]) expected [] body
+              return (Core.mkApps (Core.mkLams binders result) values)
         HsLet _ (L _ (HsValBinds _ (XValBindsLR (HsVBG groups [])))) body
           | null args -> bindings locals expected groups body
         HsIf _ condition yes no | null args ->
@@ -6344,6 +6341,13 @@ checkLogicalSourceArgument ordinary_arrow dom arg = setSrcSpanA (getLoc arg) $ d
           , Just v <- lexical locals name
           , idType v `tcEqType` expected -> return (Core.Var v)
         _ -> mzero
+
+      lambdaOperand locals (L _ (VarPat _ (L _ name)), operand) = do
+        ty <- bindingDomain locals operand
+        guard (isNativeClosedIndexType ty)
+        value <- witness locals ty [] operand
+        return (mkLocalId name ManyTy ty, value)
+      lambdaOperand _ _ = mzero
 
       bindings locals expected [] body = witness locals expected [] body
       bindings locals expected ((NonRecursive, [L _ FunBind{ fun_id = L _ name, fun_matches = matches }]) : rest) body
@@ -6466,9 +6470,10 @@ Use a case in the proof witness to check both the RHS and the body, even
 if the body ignores the binder. This also covers modules with Strict.
 The desugarer still receives the original let.
 
-For a direct application of a one-variable lambda, read the argument
-domain by the same rule. Check the operand in the outer scope and the
-body under its renamed binder. Retain the source lambda for desugaring.
+For a fully applied lambda with variable patterns, read each argument
+domain by the same rule. Check every operand in the outer scope. Then
+check the body under its renamed binders. Retain the source lambda for
+desugaring.
 
 For a case, read the scrutinee type from a lexical variable. For ordinary
 logical arrows also read it from a saturated constructor application or

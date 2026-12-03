@@ -1,8 +1,9 @@
 {-# LANGUAGE CPP, DependentTypes #-}
 module Main (main) where
 
+import Control.Exception (ErrorCall, evaluate, try)
 import GHC.TerminationMode (L)
-import SystemDELogicalStructuralCase (accept)
+import SystemDELogicalStructuralCase (Nat(..), accept, isZero)
 
 constructorCase :: Bool
 constructorCase = accept (case Just True of Nothing -> False; Just b -> b)
@@ -19,6 +20,28 @@ fieldCase flag = accept (case if flag then Just flag else Just True of
 
 wildcardCase :: Bool
 wildcardCase = accept (case Just True of _ -> False)
+
+appliedAbstraction :: Nat %L -> Bool %L -> Bool
+appliedAbstraction n flag = isZero ((\n same -> if same then n else Succ n) n flag)
+
+partialResult :: Nat
+partialResult = (\_x _y -> Succ (error "lazy field")) Zero True
+
+named :: Nat %L -> Nat
+named n = n
+
+#ifdef ABSTRACTION_ARGUMENT
+bad :: Bool -> Bool
+bad flag = isZero ((\n _flag -> n) Zero flag)
+#endif
+#ifdef ABSTRACTION_BODY
+bad :: Bool
+bad = isZero ((\_x _y -> Succ (error "lazy field")) Zero True)
+#endif
+#ifdef ABSTRACTION_NAMED
+bad :: Bool
+bad = isZero (named Zero)
+#endif
 
 #ifdef CASE_PROGRAMMATIC
 bad :: Bool -> Bool
@@ -50,6 +73,12 @@ bad = accept (case Just True of Just b | True -> b; _ -> False)
 #endif
 
 main :: IO ()
-main = print (constructorCase, conditionalCase True, conditionalCase False,
-              fieldCase False, wildcardCase,
-              case (undefined :: Maybe Bool) of _ -> True)
+main = do
+  print (constructorCase, conditionalCase True, conditionalCase False,
+         fieldCase False, wildcardCase,
+         case (undefined :: Maybe Bool) of _ -> True)
+  field <- try (evaluate (case partialResult of Succ n -> n; Zero -> Zero))
+             :: IO (Either ErrorCall Nat)
+  print (appliedAbstraction Zero True, appliedAbstraction Zero False,
+         case partialResult of Succ _ -> True; Zero -> False,
+         either (const True) (const False) field)

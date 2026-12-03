@@ -4,7 +4,8 @@ module GHC.Core.Termination (isFiniteLogicalArgument, isFiniteLogicalArgumentIn,
 import GHC.Prelude
 
 import GHC.Builtin.WiredIn.Types (unboxedUnitDataCon, unboxedUnitTy)
-import GHC.Core (Alt(..), AltCon(..), Bind(..), CoreExpr, Expr(..), collectArgsTicks, isTypeArg, ltAlt)
+import GHC.Core (Alt(..), AltCon(..), Bind(..), CoreExpr, Expr(..), collectArgsTicks,
+                 collectBinders, isTypeArg, ltAlt)
 import GHC.Core.Coercion (isReflCo)
 import GHC.Core.DataCon (dataConInstArgTys, dataConInstOrigArgTys, dataConOrigArgTys,
                          dataConOrigResTy, dataConRepArgTys, dataConTyCon, dataConUnivTyVars,
@@ -55,11 +56,11 @@ isFiniteLogicalArgument in_scope expr =
       (Let (Rec [(v, rhs)]) (Var result), [], _)
         | isNonCoVarId v, not (isJoinId v), result == v
         -> check (extendVarEnv locals v UncheckedValue) rhs
-      (Lam v body, [arg], _)
-        | isNonCoVarId v, not (isJoinId v)
-        , isNativeClosedIndexType (varType v)
-        -> check locals arg && exprType arg `eqType` varType v
-           && check (extendVarEnv locals v FiniteValue) body
+      (lam@Lam{}, args@(_:_), _)
+        | let (binders, body) = collectBinders lam
+        , equalLength binders args
+        -> and (zipWith (checkLambdaArg locals) binders args)
+           && check (extendVarEnvList locals [(v, FiniteValue) | v <- binders]) body
       (Let (NonRec v rhs) body, [], _)
         | isNonCoVarId v, not (isJoinId v)
         -> check (extendVarEnv locals v (bindingFact locals v rhs)) body
@@ -90,6 +91,11 @@ isFiniteLogicalArgument in_scope expr =
       | otherwise = UncheckedValue
 
     fieldType expr ty = exprType expr `eqType` scaledThing ty
+
+    checkLambdaArg locals v arg =
+      isNonCoVarId v && not (isJoinId v)
+      && isNativeClosedIndexType (varType v)
+      && check locals arg && exprType arg `eqType` varType v
 
     -- See Note [Finite constructor arguments].
     exhaustive _ [] = False
@@ -168,9 +174,10 @@ as `letrec v = rhs in v` even when the RHS has no recursive occurrence.
 For that shape, check the RHS with the recursive binder unavailable. An
 occurrence of the binder cannot establish finiteness of its own value.
 
-For a directly applied value lambda, establish finiteness of the argument
-before checking the body with its binder in scope. This rule does not
-inspect an unfolding or give a logical judgment to a function variable.
+For a fully applied value lambda, check every argument in the outer scope.
+Then check the body with its binders in scope. No binder supplies a premise
+for any argument. This rule does not inspect an unfolding or give a logical
+judgment to a function variable.
 
 An exhaustive case on a closed structural type preserves
 finiteness if the scrutinee and each branch have finite values. The finite
