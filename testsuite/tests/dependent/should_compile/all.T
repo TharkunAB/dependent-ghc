@@ -558,3 +558,4 @@ test('CorePrepCallIndexDefaultO2',
 test('TypeLambdaExpectedDependentKind', normal, compile, ['-dcore-lint -dstg-lint'])
 
 test('OpenRegisteredNumerals', normal, compile, [''])
+test('LocalOrdDefaults', normal, compile, ['-dcore-lint -dstg-lint'])

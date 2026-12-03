@@ -49,7 +49,7 @@ import GHC.Core.Opt.Arity (etaExpand)
 import GHC.Core.Subst (Subst, extendCvSubst, extendTvSubst, mkEmptySubst, substExpr, substTy)
 import GHC.Core.TyCo.Compare (eqType, eqTypeIgnoringMultiplicity, eqTypes)
 import GHC.Core.TyCon
-  ( closedFamilyTyConCoAxiom_maybe, isBoxedDataTyCon
+  ( closedFamilyTyConCoAxiom_maybe, isBoxedDataTyCon, isClassTyCon
   , isNewTyCon, isUnaryClassTyCon, newTyConCo_maybe, tyConDataCons, tyConResKind, tyConSingleDataCon_maybe )
 import GHC.Core.TyCo.Rep
   ( Coercion(..), MCoercion(MRefl), Type(LitTy, TermVarTy)
@@ -844,7 +844,7 @@ constructorApplication expr
   , Just con <- isDataConWorkId_maybe worker
   , let (types, fields) = span isTyCoArg args
   , Just parameters <- traverse typeArgument types
-  , Just expected <- openDataConFieldTypes con parameters
+  , Just expected <- checkedConFieldTypes (isClassTyCon (dataConTyCon con)) con parameters
   , let missing = length expected - length fields
   , missing >= 0
   , all (not . isTyCoArg) fields
@@ -1013,24 +1013,40 @@ function uses its argument. The callback still runs the same code.
 -- | Recognize lifted, lazy constructor fields with the ordinary representation.
 -- Both the source operand decoder and the Core observer use this check.
 openDataConFieldTypes :: DataCon -> [Type] -> Maybe [Type]
-openDataConFieldTypes con parameters
+openDataConFieldTypes = checkedConFieldTypes False
+
+-- | Check the field telescope for the source constructor or its Core worker.
+-- See Note [Observing superclass fields].
+checkedConFieldTypes :: Bool -> DataCon -> [Type] -> Maybe [Type]
+checkedConFieldTypes include_superclasses con parameters
   | let tc = dataConTyCon con
   , (isBoxedDataTyCon tc && isNothing (dataConWrapId_maybe con))
     || ((isNewTyCon tc || isUnaryClassTyCon tc) && isLiftedOrConstraintKind (tyConResKind tc))
   , not (isTypeDataCon con)
   , null (dataConRepArgBinders con), null (dataConStupidTheta con)
   , all (not . isBanged) (dataConImplBangs con)
-  , (vars, [], [], [], fields, result) <- dataConFullSig con
+  , (vars, [], [], theta, fields, result) <- dataConFullSig con
+  , null theta || include_superclasses
   , length vars == length parameters
-  , length fields == dataConRepArity con
   , let instantiate = substTyWith vars parameters
-        field_types = map (instantiate . scaledThing) fields
+        field_types = map instantiate (theta ++ map scaledThing fields)
+  , length field_types == dataConRepArity con
   -- The kind of a parameter may refer to earlier constructor parameters.
   , and (zipWith eqType (map (instantiate . varType) vars) (map typeKind parameters))
   , isLiftedOrConstraintKind (typeKind (instantiate result))
   , all (isLiftedOrConstraintKind . typeKind) field_types
   = Just field_types
   | otherwise = Nothing
+
+{- Note [Observing superclass fields]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The constructor for an Ord dictionary stores its Eq superclass before its
+methods. dataConFullSig places the superclass in the constructor context.
+The Core worker takes it as its first value argument. A case that selects
+an Ord method must therefore count the superclass when binding the fields.
+Only constructorApplication inspects this worker layout. Source operand
+checking and readback still require an empty constructor context.
+-}
 
 isLiftedOrConstraintKind :: Kind -> Bool
 isLiftedOrConstraintKind k = isLiftedTypeKind k || isConstraintLikeKind k

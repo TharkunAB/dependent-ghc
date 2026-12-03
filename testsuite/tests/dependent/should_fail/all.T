@@ -478,6 +478,9 @@ test('BareTopLevelConstantNonTotalFail',
 test('UnverifiedUserRuleLocalFail',
      [only_ways(['normal']), grep_errmsg(r'(GHC-[0-9]{5})', [1])],
      compile_fail, ['-O2'])
+test('LocalOrdDefaultRule',
+     [only_ways(['normal']), grep_errmsg(r'(GHC-[0-9]{5})', [1])],
+     compile_fail, ['-O2'])
 test('UnverifiedUserRuleTransitiveFail',
      [only_ways(['normal']), grep_errmsg(r'(GHC-[0-9]{5})', [1])],
      compile_fail, ['-O2'])

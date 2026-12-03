@@ -871,6 +871,10 @@ plugins are unaffected.
   return the boxed machine integer from an `I#` literal. Its interface
   preserves the integer and the selected instance method. A rigid caller-supplied
   dictionary stays abstract until evidence selects an instance.
+- **Same-module instances:** A closed call can inspect a checked class
+  dictionary with superclass fields. `LocalOrdDefaults` checks stock
+  `compare`, inherited `min`, and an overridden `max`.
+  `LocalOrdDefaultRule` checks the rewrite rule restriction.
 - **Method headers:** A unary method can use reordered specified and
   required class arguments in a type. Source equations use the checked
   selector telescope to recover the class predicate and its instance. An
