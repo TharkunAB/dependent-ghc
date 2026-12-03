@@ -2,7 +2,8 @@
 module GHC.Driver.NativeNatTransport
   ( hscGenNativeNatTransportHardCode
   , hscCompileNativeNatTransport
-  , hscCompileVerifiedNativeNatDefinition
+  , hscCompileNativeNatDefinition
+  , checkRetainedProof
   ) where
 
 import GHC.Prelude
@@ -36,6 +37,8 @@ import GHC.Driver.Env
 import GHC.Driver.Hooks (stgToCmmHook, cmmToRawCmmHook)
 import GHC.Driver.Main.Compile (hscGenHardCode, hscMaybeWriteIface)
 import GHC.Driver.Main.Passes (hscDesugar, hscTidy)
+import GHC.Driver.NativeNatTransport.Proof (checkRetainedProof)
+import GHC.Driver.NativeNatTransport.Source (checkNativeDefinition, checkedNativeSource)
 import GHC.Driver.Phases (Phase(As), StopPhase(NoStop))
 import GHC.Driver.Pipeline.Execute (runAsPhase)
 import GHC.Driver.Pipeline.Monad (PipeEnv(..), PipelineOutput(SpecificFile))
@@ -69,6 +72,7 @@ import GHC.Unit.Home.Graph (allInstances)
 import GHC.Unit.Home (mkHomeModule)
 import GHC.Unit.Module (Module, moduleName, moduleNameSlashes)
 import GHC.Unit.Module.Location (ModLocation(ml_hi_file_ospath, ml_obj_file_ospath))
+import GHC.Unit.Module.ModIface (PartialModIface)
 import GHC.Unit.Module.ModDetails (ModDetails(..))
 import GHC.Unit.Module.ModGuts (CgGuts(..), ModGuts(mg_binds, mg_hsc_src, mg_rules))
 import GHC.Unit.Module.ModSummary (ModSummary(..), ms_hsc_src)
@@ -95,6 +99,9 @@ data NatEndo = NatIdentity | NatFamily TyCon [Reduction] [Reduction]
 -- | The implementation types of a validated opaque declaration.
 data NatEntry = NatEntry Id Type Type
 
+-- | Checked code generation inputs and the opaque interface before writing.
+data PreparedNatModule = PreparedNatModule NatEntry CgGuts PartialModIface
+
 {- Note [Body-free native Nat transport]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 The public Id fixes the source and result types at the same lexical Nat
@@ -115,8 +122,10 @@ and backend temporary files beside the destination. Publish the assembly
 with one rename after code generation has returned and all checks pass.
 This also permits concurrent calls to stage separate files.
 
-The paired API accepts one checked, signature-only module. Use its normal
-dependency data with the exact checked Id and native implementation.
+The paired API accepts one checked signature-only module or one whole source
+definition. The latter must come from the compiler-owned source check. This
+check inspects the resolved body and the ordinary checked private proof. Use
+the module's normal dependency data with the exact checked Id.
 Add the Id after Core Tidy, so no fictitious Core body can contribute
 optimizer metadata. Assemble before writing the normal interface. Publish
 both files with one directory rename. This path does not change ordinary
@@ -140,47 +149,26 @@ hscCompileNativeNatTransport
   :: HscEnv -> ModSummary -> TcGblEnv -> FilePath -> IO (FilePath, FilePath)
 hscCompileNativeNatTransport = compileNativeNatTransport HsBootFile
 
--- | Publish the actual source module after a checked frontend has verified
--- its transport definition and removed its private proof from the runtime
--- bindings. The environment and summary retain the original source usage.
-hscCompileVerifiedNativeNatDefinition
-  :: HscEnv -> ModSummary -> TcGblEnv -> FilePath -> IO (FilePath, FilePath)
-hscCompileVerifiedNativeNatDefinition = compileNativeNatTransport HsSrcFile
+-- | Check a whole source definition and publish its normal native pair.
+-- Use the actual source module and keep its ordinary dependency information.
+hscCompileNativeNatDefinition
+  :: HscEnv -> ModSummary -> FilePath -> IO (FilePath, FilePath)
+hscCompileNativeNatDefinition env summary output = do
+  checked <- checkNativeDefinition env summary
+  let (original, tc) = checkedNativeSource checked
+  compileNativeNatTransport HsSrcFile (hscSetFlags (ms_hspp_opts original) env) original tc output
 
 compileNativeNatTransport
   :: HscSource -> HscEnv -> ModSummary -> TcGblEnv -> FilePath -> IO (FilePath, FilePath)
 compileNativeNatTransport expected_source env summary tc requested = do
-  let modl = ms_mod summary
-      source_flags = ms_hspp_opts summary
-      dflags = hsc_dflags env
-  used_th <- readIORef (tcg_th_used tc)
-  runCheck "expected a checked module with no runtime bindings" $
-    ms_hsc_src summary == expected_source && tcg_src tc == expected_source && tcg_mod tc == modl
-      && maybe False (\home -> mkHomeModule home (moduleName modl) == modl) (hsc_home_unit_maybe env)
-      && not used_th && not (any (`gopt` source_flags) deferredFlags)
-      && null (tcg_binds tc) && null (tcg_tcs tc) && null (tcg_insts tc)
-      && null (tcg_fam_insts tc) && null (tcg_rules tc) && null (tcg_fords tc)
-      && not (hasNonHoleFitPlugins (hscSetFlags source_flags env))
-  decl <- case concatMap availNames (tcg_exports tc) of
-    [name] | Just (AnId i) <- lookupTypeEnv (tcg_type_env tc) name -> pure i
-    _ -> failNat "expected exactly one exported value declaration"
-  let output = dropTrailingPathSeparator requested
+  let dflags = hsc_dflags env
+      output = dropTrailingPathSeparator requested
       lock = output <.> "lock"
-      base = moduleNameSlashes (moduleName modl)
+      base = moduleNameSlashes (moduleName (ms_mod summary))
   runCheck "destination must be unused" . not =<< doesPathExist output
   bracket_ (createDirectory lock) (void (tryIOError (removeDirectory lock))) $ do
     runCheck "destination must be unused" . not =<< doesPathExist output
-    guts <- hscDesugar (hscSetFlags source_flags env) summary tc
-    runCheck "unexpected bindings or rules in native module" $
-      null (bindersOfBinds (mg_binds guts)) && null (mg_rules guts)
-    -- The desugarer groups even an empty value program as Rec [].
-    let normal_guts = guts { mg_hsc_src = HsSrcFile, mg_binds = [] }
-    (cg, details) <- hscTidy env normal_guts
-    checked@(NatEntry entry _ _) <- checkNativeEntry env cg decl
-    runCheck "duplicate native declaration after Tidy" $
-      isNothing (lookupTypeEnv (md_types details) (idName entry))
-    let opaque = mkGlobalId WithheldBodyId (idName entry) (idType entry) vanillaIdInfo
-        public = details { md_types = extendTypeEnv (md_types details) (AnId opaque) }
+    PreparedNatModule checked cg partial <- prepareNativeNatTransport expected_source env summary tc
     mask $ \restore -> withTempDirectory (takeDirectory output) ".ghc-nat-module." $ \dir -> do
       let assembly = dir </> base <.> "s"
           iface = dir </> base <.> "hi"
@@ -195,7 +183,6 @@ compileNativeNatTransport expected_source env summary tc requested = do
                        (Just location) assembly
         runCheck "expected the staged native object" (assembled == object)
         removeFile assembly
-        partial <- mkPartialIface env [] public summary (tcg_import_decls tc) normal_guts
         full <- mkFullIface env partial Nothing Nothing NoStubs []
         hscMaybeWriteIface (hsc_logger env) dflags False full Nothing location
         complete <- traverse doesFileExist [object, iface]
@@ -203,6 +190,36 @@ compileNativeNatTransport expected_source env summary tc requested = do
       runCheck "destination must be unused" . not =<< doesPathExist output
       renameDirectory dir output
       pure (output </> base <.> "hi", output </> base <.> "o")
+
+prepareNativeNatTransport
+  :: HscSource -> HscEnv -> ModSummary -> TcGblEnv -> IO PreparedNatModule
+prepareNativeNatTransport expected_source env summary tc = do
+  let modl = ms_mod summary
+      source_flags = ms_hspp_opts summary
+  used_th <- readIORef (tcg_th_used tc)
+  runCheck "expected a checked module with no runtime bindings" $
+    ms_hsc_src summary == expected_source && tcg_src tc == expected_source && tcg_mod tc == modl
+      && maybe False (\home -> mkHomeModule home (moduleName modl) == modl) (hsc_home_unit_maybe env)
+      && not used_th && not (any (`gopt` source_flags) deferredFlags)
+      && null (tcg_binds tc) && null (tcg_tcs tc) && null (tcg_insts tc)
+      && null (tcg_fam_insts tc) && null (tcg_rules tc) && null (tcg_fords tc)
+      && not (hasNonHoleFitPlugins (hscSetFlags source_flags env))
+  decl <- case concatMap availNames (tcg_exports tc) of
+    [name] | Just (AnId i) <- lookupTypeEnv (tcg_type_env tc) name -> pure i
+    _ -> failNat "expected exactly one exported value declaration"
+  guts <- hscDesugar (hscSetFlags source_flags env) summary tc
+  runCheck "unexpected bindings or rules in native module" $
+    null (bindersOfBinds (mg_binds guts)) && null (mg_rules guts)
+  -- The desugarer groups even an empty value program as Rec [].
+  let normal_guts = guts { mg_hsc_src = HsSrcFile, mg_binds = [] }
+  (cg, details) <- hscTidy env normal_guts
+  checked@(NatEntry entry _ _) <- checkNativeEntry env cg decl
+  runCheck "duplicate native declaration after Tidy" $
+    isNothing (lookupTypeEnv (md_types details) (idName entry))
+  let opaque = mkGlobalId WithheldBodyId (idName entry) (idType entry) vanillaIdInfo
+      public = details { md_types = extendTypeEnv (md_types details) (AnId opaque) }
+  partial <- mkPartialIface env [] public summary (tcg_import_decls tc) normal_guts
+  pure (PreparedNatModule checked cg partial)
 
 checkNativeEntry :: HscEnv -> CgGuts -> Id -> IO NatEntry
 checkNativeEntry env guts declaration = do

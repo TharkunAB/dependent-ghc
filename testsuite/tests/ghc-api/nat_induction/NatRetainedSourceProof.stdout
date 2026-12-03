@@ -14,6 +14,7 @@ REJECT BottomProof | base must return Refl
 REJECT ShadowedIndex | proof argument must name the lexical erased index
 REJECT OtherPayload | expected a whole reflectEq binding
 REJECT ExtraExport | the transport must be the sole export
+REJECT DuplicateBinder | Multiple declarations of
 REJECT RuntimeIndex | GHC-89317
 PASS source-hidden whole derivation -O0 (17,27,True,True)
 PASS source-hidden whole derivation -O2 (17,27,True,True)

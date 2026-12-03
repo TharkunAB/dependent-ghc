@@ -2,11 +2,10 @@
 {-# LANGUAGE TypeFamilies #-}
 
 -- | Check the two-equation retained proof accepted by the standalone producer.
-module NatTransportProof (checkRetainedProof, checkReflectedProof) where
+module GHC.Driver.NativeNatTransport.Proof (checkRetainedProof, checkReflectedProof) where
 
 import Control.Monad (unless)
 import qualified Data.List.NonEmpty as NE
-import qualified GHC
 import GHC.Builtin.Modules (gHC_INTERNAL_DATA_TYPE_EQUALITY)
 import GHC.Core.DataCon (DataCon, dataConName, dataConOrigArgTys)
 import GHC.Core.TyCo.Compare (eqType)
@@ -15,31 +14,30 @@ import GHC.Core.TyCo.Subst (substTyWith)
 import GHC.Core.TyCon (isAlgTyCon, tyConDataCons, tyConName)
 import GHC.Core.Type (coreFullView, splitFunTy_maybe)
 import GHC.Hs
-import GHC.Tc.Types (tcg_mod, tcg_type_env)
-import GHC.Types.Id (idType)
+import GHC.Tc.Types (TcGblEnv(tcg_mod, tcg_rn_decls, tcg_type_env))
+import GHC.Types.Id (Id, idType)
 import GHC.Types.Name (Name, getOccString, nameModule_maybe, nameOccName)
 import GHC.Types.Name.Occurrence (mkTcOcc)
 import GHC.Types.Name.Reader (WithUserRdr (..))
 import GHC.Types.SrcLoc (GenLocated (..), unLoc)
+import GHC.Types.TyThing (TyThing(AnId))
 import GHC.Types.TypeEnv (lookupTypeEnv)
 import GHC.Types.Var (DepFunTyFlag (..), TyVar, TerminationMode (..), VarBndr (..),
                       isTyVar, varTermMode, varType)
 
 -- | Compare the actual scope and ordered endpoints before examining the body.
-checkRetainedProof :: GHC.Id -> String -> GHC.TypecheckedModule -> Either String ()
+checkRetainedProof :: Id -> String -> TcGblEnv -> Either String ()
 checkRetainedProof transport requested = checkProofUse False transport ((== requested) . getOccString)
 
 -- | Check the exact resolved proof introduced by a source reflection.
 -- Nominal equality can convert the same payload in either direction.
-checkReflectedProof :: GHC.Id -> Name -> GHC.TypecheckedModule -> Either String ()
+checkReflectedProof :: Id -> Name -> TcGblEnv -> Either String ()
 checkReflectedProof transport requested = checkProofUse True transport (== requested)
 
-checkProofUse :: Bool -> GHC.Id -> (Name -> Bool) -> GHC.TypecheckedModule -> Either String ()
-checkProofUse bidirectional transport selects checked = do
-    (group, _, _, _, _) <- maybe (Left "expected the renamed proof equations") Right
-        (GHC.tm_renamed_source checked)
-    let (tc, _) = GHC.tm_internals_ checked
-        top = case hs_valds group of
+checkProofUse :: Bool -> Id -> (Name -> Bool) -> TcGblEnv -> Either String ()
+checkProofUse bidirectional transport selects tc = do
+    group <- maybe (Left "expected the renamed proof equations") Right (tcg_rn_decls tc)
+    let top = case hs_valds group of
             XValBindsLR (HsVBG groups _) -> concatMap snd groups
             _ -> []
     (owner, matches) <- case [(n, body) | L _ FunBind{fun_id = L _ n, fun_matches = body} <- top,
@@ -47,7 +45,7 @@ checkProofUse bidirectional transport selects checked = do
         [(n, body)] | nameModule_maybe n == Just (tcg_mod tc) -> Right (n, body)
         _ -> Left "expected one local proof definition with that name"
     proof <- case lookupTypeEnv (tcg_type_env tc) owner of
-        Just (GHC.AnId i) -> Right i
+        Just (AnId i) -> Right i
         _ -> Left "expected the checked Id of the proof definition"
     (index, left, right) <- transportIndices (idType transport)
     (retained, result) <- case coreFullView (idType proof) of
