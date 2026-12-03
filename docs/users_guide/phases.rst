@@ -756,7 +756,8 @@ Options affecting code generation
 
     The producer requires GHC's non-profiling native code generator and
     persistent interface and object files. It does not support bytecode,
-    typecheck-only builds, or HIE output. Separate ``-hidir`` and ``-odir``
+    typecheck-only builds, or HIE output. Use an ordinary ``.hs`` source file
+    without CPP or a custom preprocessor. Separate ``-hidir`` and ``-odir``
     paths are supported. Each output path must have one writer during the
     build, as in ordinary GHC compilation.
 

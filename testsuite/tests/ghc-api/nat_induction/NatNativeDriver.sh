@@ -77,6 +77,20 @@ refuse 'unsupported checked native transport compilation mode' "$flag" -fno-code
 refuse 'unsupported checked native transport compilation mode' "$flag" -fwrite-ide-info
 printf 'PASS unsupported modes and artifact collisions are refused\n'
 
+sha256sum "$iface" "$obj" > before-preprocessing.sha
+touch empty.h
+refuse 'checked native transport requires an unpreprocessed source file' \
+    "$flag" -XCPP -optP-include "-optP$work/empty.h"
+sed '1i{-# LANGUAGE CPP #-}' "$fixtures/WholeTransport.hs" > "$source"
+refuse 'checked native transport requires an unpreprocessed source file' "$flag"
+cp "$fixtures/WholeTransport.hs" "$source"
+printf '#!/bin/sh\ncp "$2" "$3"\n' > pass-through
+chmod +x pass-through
+refuse 'checked native transport requires an unpreprocessed source file' \
+    "$flag" -F -pgmF "$work/pass-through"
+sha256sum --quiet -c before-preprocessing.sha
+printf 'PASS rejected preprocessing preserves the existing native pair\n'
+
 sed "1i{-# OPTIONS_GHC $flag #-}" "$fixtures/WholeTransport.hs" > "$source"
 sed -e 's/import Sample.Transport (retag)/import Sample.WholeTransport (transport)/' \
     -e 's/relay = retag /relay = transport /' "$fixtures/RowClient.hs" > "$work/src/Client.hs"

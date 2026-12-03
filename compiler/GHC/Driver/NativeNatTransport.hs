@@ -46,6 +46,7 @@ import GHC.Driver.Pipeline.Monad (PipeEnv(..), PipelineOutput(Persistent, Specif
 import GHC.Driver.Plugins (hasActiveLatePlugins, hasNonHoleFitPlugins)
 import GHC.Driver.Session
 import GHC.Iface.Make (mkFullIface, mkPartialIface)
+import qualified GHC.LanguageExtensions as LangExt
 import GHC.Stg.Pipeline (stg2stg)
 import GHC.Stg.Syntax
 import qualified GHC.StgToCmm as Native
@@ -191,6 +192,12 @@ hscCompileNativeNatModule pipe env summary status = do
       object = ml_obj_file location
   source <- maybe (failNat "expected the original source path") pure (ml_hs_file location)
   canonical_source <- canonicalizePath source
+  preprocessed_source <- canonicalizePath (ms_hspp_file summary)
+  let dflags = hsc_dflags env
+  -- The preprocessor can remove the pragma that enabled it. Check the
+  -- parser input path as well as the module's effective flags.
+  runCheck "checked native transport requires an unpreprocessed source file" $
+    canonical_source == preprocessed_source && not (xopt LangExt.Cpp dflags || gopt Opt_Pp dflags)
   hi_path <- nativeDestination hi
   object_path <- nativeDestination object
   runCheck "expected distinct source, interface and object paths" $
