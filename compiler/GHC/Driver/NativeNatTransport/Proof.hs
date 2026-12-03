@@ -4,6 +4,8 @@
 -- | Check the two-equation retained proof accepted by the standalone producer.
 module GHC.Driver.NativeNatTransport.Proof (checkRetainedProof, checkReflectedProof) where
 
+import GHC.Prelude
+
 import Control.Monad (unless)
 import qualified Data.List.NonEmpty as NE
 import GHC.Builtin.Modules (gHC_INTERNAL_DATA_TYPE_EQUALITY)

@@ -30,7 +30,7 @@ module GHC.Driver.Main.Passes
     , makeSimpleDetails
     , hscSimplify
     , hscSimplify'
-    , hscDesugarAndSimplify
+    , hscDesugarAndSimplify, hscDesugarAndSimplifyWithOpaqueBinding
     , hscTidy, hscTidyScopedDictionary
 
     ) where
@@ -177,7 +177,7 @@ import GHC.Types.SourceError
 import GHC.Types.SafeHaskell
 import GHC.Types.SourceFile
 import GHC.Types.SrcLoc
-import GHC.Types.TypeEnv (TypeEnv, lookupTypeEnv, plusTypeEnv, typeEnvFromEntities, typeEnvIds)
+import GHC.Types.TypeEnv (TypeEnv, extendTypeEnv, lookupTypeEnv, plusTypeEnv, typeEnvFromEntities, typeEnvIds)
 import GHC.Types.TyThing (TyThing(..), implicitTyConThings)
 import GHC.Types.Unique.Supply ( UniqSupply, mkSplitUniqSupply, splitUniqSupply, uniqFromTag, UniqueTag(BcoTag, HscTag) )
 import GHC.Types.Unique.Set
@@ -931,7 +931,19 @@ hscDesugarAndSimplify :: ModSummary
        -> Messages GhcMessage
        -> Maybe Fingerprint
        -> Hsc HscBackendAction
-hscDesugarAndSimplify summary (FrontendTypecheck tc_result) tc_warnings mb_old_hash = do
+hscDesugarAndSimplify = hscDesugarAndSimplifyInternal Nothing
+
+-- | Compile the ordinary bindings and include the separately checked native Id
+-- in the interface. The caller must supply its implementation to the backend.
+hscDesugarAndSimplifyWithOpaqueBinding :: Id -> ModSummary -> FrontendResult
+                                      -> Messages GhcMessage -> Maybe Fingerprint
+                                      -> Hsc HscBackendAction
+hscDesugarAndSimplifyWithOpaqueBinding = hscDesugarAndSimplifyInternal . Just
+
+hscDesugarAndSimplifyInternal :: Maybe Id -> ModSummary -> FrontendResult
+                              -> Messages GhcMessage -> Maybe Fingerprint
+                              -> Hsc HscBackendAction
+hscDesugarAndSimplifyInternal opaque summary (FrontendTypecheck tc_result) tc_warnings mb_old_hash = do
   hsc_env <- getHscEnv
   dflags <- getDynFlags
   logger <- getLogger
@@ -1027,11 +1039,17 @@ hscDesugarAndSimplify summary (FrontendTypecheck tc_result) tc_warnings mb_old_h
                   method_details { md_types = md_types method_details `plusTypeEnv` typeEnvFromEntities ids fams [] [] }
                 _ -> method_details
 
+          public_details <- case opaque of
+            Nothing -> pure details
+            Just i -> do
+              when (isJust (lookupTypeEnv (md_types details) (idName i))) $
+                liftIO $ throwGhcExceptionIO (ProgramError "duplicate checked native binding after Tidy")
+              pure details { md_types = extendTypeEnv (md_types details) (AnId i) }
           !partial_iface <- liftIO $
                 {-# SCC "GHC.Driver.Main.mkPartialIface" #-}
                 -- This `force` saves 2M residency in test T10370
                 -- See Note [Avoiding space leaks in toIface*] for details.
-                fmap force (mkPartialIfaceWithRuleHeads hsc_env (cg_binds cg_guts) details summary
+                fmap force (mkPartialIfaceWithRuleHeads hsc_env (cg_binds cg_guts) public_details summary
                               (tcg_import_decls tc_result) simplified_guts
                               (sourceRuleOwners (tcg_rules tc_result))
                               (tcg_withheld_bodies tc_result))

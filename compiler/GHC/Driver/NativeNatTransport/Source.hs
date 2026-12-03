@@ -8,6 +8,8 @@ module GHC.Driver.NativeNatTransport.Source
   , checkedNativeSource
   ) where
 
+import GHC.Prelude
+
 import Control.Monad (unless)
 import Control.Monad.IO.Class (liftIO)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
@@ -46,12 +48,13 @@ import GHC.Utils.Panic (GhcException(ProgramError), throwGhcExceptionIO)
 
 data CheckedBinding = CheckedBinding Id Name
 
--- | A source module whose private proof and whole transport binding were checked.
-data CheckedNativeDefinition = CheckedNativeDefinition ModSummary TcGblEnv
+-- | A source module whose proof and whole transport binding were checked.
+-- The optional pair names the opaque transport and its exported retained proof.
+data CheckedNativeDefinition = CheckedNativeDefinition ModSummary TcGblEnv (Maybe (Id, Name))
 
--- | The summary and body-free environment for the checked native producer.
-checkedNativeSource :: CheckedNativeDefinition -> (ModSummary, TcGblEnv)
-checkedNativeSource (CheckedNativeDefinition summary tc) = (summary, tc)
+-- | The summary and checked environment for the native producer.
+checkedNativeSource :: CheckedNativeDefinition -> (ModSummary, TcGblEnv, Maybe (Id, Name))
+checkedNativeSource (CheckedNativeDefinition summary tc exported_proof) = (summary, tc, exported_proof)
 
 -- | Certify one ordinary source module without building a transport body in FC.
 checkNativeDefinition :: HscEnv -> ModSummary -> IO CheckedNativeDefinition
@@ -73,7 +76,7 @@ checkNativeDefinition env summary = do
   case unLoc (hpm_module parsed) of
     HsModule _ (Just _) (Just _) _ decls
       | all allowed decls -> pure ()
-    _ -> reject "expected a named module with one transport and one private proof"
+    _ -> reject "expected a named module with one transport and one retained proof"
   binding <- newIORef Nothing
   -- The renamer checks duplicate declarations before invoking this hook.
   -- Keep the hook local to this invocation so no ordinary entry can drop
@@ -87,14 +90,19 @@ checkNativeDefinition env summary = do
   result <- readIORef binding
   case result of
     Just (CheckedBinding transport proof) -> do
-      unless (concatMap availNames (tcg_exports tc) == [idName transport]) $
-        reject "the transport must be the sole export"
+      let exports = concatMap availNames (tcg_exports tc)
+          transport_name = idName transport
+          both = length exports == 2 && transport_name `elem` exports && proof `elem` exports
+      unless (exports == [transport_name] || both) $
+        reject "export only the transport or the transport and its retained proof"
       either reject pure (checkReflectedProof transport proof tc)
       current <- getFileHash source
       unless (current == ms_hs_hash summary) $ reject "source changed during checking"
-      -- The only other source binding is the checked private proof. The
-      -- compiled transport has no reference to that binding or its evidence.
-      pure (CheckedNativeDefinition summary (tc { tcg_binds = [], tcg_ev_binds = emptyBag }))
+      -- The transport has no reference to the proof or its evidence. Keep
+      -- the ordinary proof bindings only when the module exports the proof.
+      pure $ if both
+        then CheckedNativeDefinition summary tc (Just (transport, proof))
+        else CheckedNativeDefinition summary (tc { tcg_binds = [], tcg_ev_binds = emptyBag }) Nothing
     Nothing -> reject "expected a checked source definition"
   where
     allowed (L _ (SigD _ TypeSig{})) = True

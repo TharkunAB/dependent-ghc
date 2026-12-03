@@ -744,11 +744,16 @@ Options affecting code generation
     Select the experimental native transport producer for a module that uses
     :extension:`DependentTypes`. The option does not enable that extension.
     The producer requires a complete transport signature with an erased
-    logical Nat index, one exported function, and one private retained
+    logical Nat index, an exported transport function, and a retained
     induction proof. Write the body as ``transport xs = reflectEq (proof n) xs``.
     The spelling ``proof (type n)`` is also accepted. GHC checks the actual
     signature, proof and family premises before writing the interface and
     object. A change to this option forces the producer to be checked again.
+
+    The module can also export the retained proof. In that case GHC compiles
+    the proof as an ordinary function with a retained logical argument. A
+    client can apply the proof to a finite constructor expression. The
+    erased transport has no runtime dependency on the proof.
 
     Use a module pragma to select the producer in a mixed ``--make`` build::
 
