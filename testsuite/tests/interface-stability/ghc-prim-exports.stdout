@@ -5458,6 +5458,8 @@ module GHC.Types where
   type role TYPE nominal
   type TYPE :: RuntimeRep -> *
   data TYPE a
+  type TerminationMode :: *
+  type data TerminationMode = Logical | Programmatic
   type TrName :: *
   data TrName = TrNameS GHC.Internal.Prim.Addr# | TrNameD [Char]
   type Tuple0# :: ZeroBitType
