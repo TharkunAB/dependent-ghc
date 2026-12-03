@@ -785,14 +785,13 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
             raw_universe = concatMap (\(_, bc) -> concatMap (coreTyCons . snd) (bc_pairs bc)) raw_entries
             raw_non_pos  = nonPositiveTyCon fam_envs this_mod
                              (mkNameSet (map tyConName local_non_pos)) raw_universe
-            -- The callback proof inspects the body before dictionary and
-            -- method substitutions. See Note [Callback subterms in interfaces].
-            callback_summaries = mkNameEnv
-              [ (idName b, callbackSubtermSummary raw_non_pos b rhs)
+            raw_rhss = mkNameEnv
+              [ (idName b, (b, rhs))
               | (tb, bc) <- raw_entries, tbUser tb
               , (b, rhs) <- bc_pairs bc, idName b == tbName tb
               , not (is_rule_head b)
               ]
+            is_source_imp = sourceImported tcg_env
             is_bad_co co = any raw_non_pos (coercionTyCons fam_envs co)
             raw_dfuns   = mkNameEnv
               [ (idName b, ldf)
@@ -837,13 +836,39 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
               , Just ldf <- [extractLocalDFun is_bad_co' b rhs]
               ]
             top_set  = mkNameSet (map (tbName . fst) entries)
+            nodes    = [ DigraphNode e (tbName tb) (bindingCallees top_set bc)
+                       | e@(tb, bc) <- entries ]
+            sccs     = stronglyConnCompFromEdgedVerticesUniq nodes
+            -- Compute callback summaries in topological SCC order (before
+            -- dictionary/method substitutions) so wrappers can forward a
+            -- callback to an imported or strictly earlier local provider.
+            -- See Note [Callback subterms in interfaces].
+            callback_summaries = foldl' addSccSummaries emptyNameEnv sccs
+              where
+                addSccSummaries acc scc =
+                  let lookup_helper v
+                        | is_rule_head v = Nothing
+                        | Just m_sum <- lookupNameEnv acc (idName v) = m_sum
+                        | isExternalName (idName v)
+                        , nameModule_maybe (idName v) /= Just this_mod
+                        , not (is_source_imp (idName v))
+                        , let info = totalityInfo (idInfo v)
+                        , TotalityFun (VerdictTotal CoreTotalityProv) <- info
+                        = totalityCallbackSummary info
+                        | otherwise = Nothing
+                      new_entries =
+                        [ (tbName tb, callbackSubtermSummary raw_non_pos lookup_helper b rhs)
+                        | (tb, _) <- flattenSCC scc
+                        , Just (b, rhs) <- [lookupNameEnv raw_rhss (tbName tb)]
+                        ]
+                  in extendNameEnvList acc new_entries
             ctx      = ClassifyCtx
               { cc_this_mod  = this_mod
               , cc_fam_envs  = fam_envs
               , cc_non_pos   = non_pos_fn
               , cc_rule_heads = rule_heads
               , cc_rewritten  = is_rewritten
-              , cc_source_import = sourceImported tcg_env
+              , cc_source_import = is_source_imp
               , cc_asserted   = asserted
               , cc_declared_partial = declared_partial
               , cc_certified  = \n -> case lookupTypeEnv (tcg_type_env tcg_env) n of
@@ -854,9 +879,6 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
               , cc_callback_summary = \name -> fromMaybe Nothing
                   (lookupNameEnv callback_summaries name)
               }
-            nodes    = [ DigraphNode e (tbName tb) (bindingCallees top_set bc)
-                       | e@(tb, bc) <- entries ]
-            sccs     = stronglyConnCompFromEdgedVerticesUniq nodes
             raw_plugins = catMaybes (mapPlugins (hsc_plugins hsc_env) totalityCheckPlugin)
         status_env <-
           if null raw_plugins

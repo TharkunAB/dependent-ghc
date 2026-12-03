@@ -79,7 +79,7 @@ for opt in 0 2; do
     "$1" --show-iface "$provider/CallbackProvider.hi" > "$provider/provider.iface"
     "$1" --show-iface "$provider/VisitProvider.hi" > "$provider/visit.iface"
     "$1" --show-iface "$no_record/CallbackProvider.hi" > "$no_record/provider.iface"
-    check_provider "$provider/provider.iface" scanFields scanRefed
+    check_provider "$provider/provider.iface" scanFields scanWrap scanBadWrap scanRefed
     check_provider "$provider/visit.iface" visit scan localStep
     check_provider "$no_record/provider.iface" scanFields
     if grep -E '^  (Totality|CallbackSubterm):' "$no_record/provider.iface"; then
@@ -87,7 +87,7 @@ for opt in 0 2; do
         exit 1
     fi
 
-    for binding in scanFields scanRefed visit scan; do
+    for binding in scanFields scanWrap scanBadWrap scanRefed visit scan; do
         grep -Fxq '  Totality: total' "$provider/$binding.decl" || {
             cat "$provider/$binding.decl"
             exit 1
@@ -97,6 +97,14 @@ for opt in 0 2; do
         cat "$provider/scanFields.decl"
         exit 1
     }
+    grep -Fxq '  CallbackSubterm: {arity = 3, callback = 0, root = 2}' "$provider/scanWrap.decl" || {
+        cat "$provider/scanWrap.decl"
+        exit 1
+    }
+    if grep -Fq '  CallbackSubterm:' "$provider/scanBadWrap.decl"; then
+        cat "$provider/scanBadWrap.decl"
+        exit 1
+    fi
     grep -Fxq '  CallbackSubterm: {arity = 2, callback = 0, root = 1}' "$provider/visit.decl" || {
         cat "$provider/visit.decl"
         exit 1
