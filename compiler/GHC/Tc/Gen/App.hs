@@ -5879,7 +5879,7 @@ Interactive proof development places typed holes inside retained applications:
      preserving the known native endpoints from the expected result.
 -}
 
--- | Check a source operand at an ordinary logical arrow.
+-- | Check a source operand at a logical enumeration domain.
 -- See Note [Ordinary source logical arrows].
 checkLogicalEnumArgument :: TcType -> LHsExpr GhcRn -> TcM ()
 checkLogicalEnumArgument dom arg = setSrcSpanA (getLoc arg) $ do
@@ -7757,7 +7757,9 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
     apply_ordinary :: NameEnv Id -> Mult -> SrcSpanAnnA -> Core.CoreExpr -> LHsExpr GhcTc -> LHsExpr GhcRn
                    -> TcM (Core.CoreExpr, LHsExpr GhcTc)
     apply_ordinary env m_here app_loc core_fun fun_tc arg = case splitFunTy_maybe (exprType core_fun) of
-      Just (_, _, f_mult, arg_ty, _) -> do
+      Just (af, _, f_mult, arg_ty, _) -> do
+        when (funTyTermMode af == LogicalMode) $
+          checkLogicalEnumArgument arg_ty arg
         (core_arg, arg_tc) <- tcScalingUsage f_mult $ case Core.collectArgs core_fun of
           (Core.Var owner, _)
             | Just _ <- sourceTableId_maybe owner

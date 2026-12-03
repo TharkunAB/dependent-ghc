@@ -4,7 +4,8 @@ set -euo pipefail
 ghc=$1
 libdir=$2
 flags=(-B"$libdir" -v0 -fforce-recomp -package-env - -no-user-package-db
-       -fdiagnostics-color=never -dcore-lint -dstg-lint)
+       -fdiagnostics-color=never)
+lint_flags=(-dcore-lint -dstg-lint)
 scratch=$PWD
 for opt in O0 O2; do
     here=$scratch/$opt
@@ -13,13 +14,13 @@ for opt in O0 O2; do
     cp LogicalEnumerationArguments.hs "$here/client/"
     (
         cd "$here/provider"
-        "$ghc" "${flags[@]}" -"$opt" -fno-write-source-equations \
+        "$ghc" "${flags[@]}" "${lint_flags[@]}" -"$opt" -fno-write-source-equations \
             -hidir "$here/interfaces" -odir "$here/interfaces" -c LogicalEnumerationProvider.hs
     )
     (
         cd "$here/client"
-        "$ghc" "${flags[@]}" -"$opt" -i"$here/interfaces" -c LogicalEnumerationArguments.hs
-        "$ghc" "${flags[@]}" "$here/interfaces/LogicalEnumerationProvider.o" LogicalEnumerationArguments.o -o control
+        "$ghc" "${flags[@]}" "${lint_flags[@]}" -"$opt" -i"$here/interfaces" -c LogicalEnumerationArguments.hs
+        "$ghc" "${flags[@]}" "${lint_flags[@]}" "$here/interfaces/LogicalEnumerationProvider.o" LogicalEnumerationArguments.o -o control
         ./control
     )
 done
@@ -71,4 +72,13 @@ HASKELL
 reject non-enumeration-result 'A logical arrow requires closed lifted enumerations with no type parameters' <<'HASKELL'
 bad :: Paint.Colour %L -> Maybe Paint.Colour
 bad colour = Just colour
+HASKELL
+reject nested-retained-argument 'A logical argument must be True, False' <<'HASKELL'
+import Data.Proxy (Proxy(..))
+
+witness :: foreach (b :: Bool) -> Proxy b
+witness _ = Proxy
+
+bad :: (Bool -> Bool %L -> Bool) -> Bool -> ()
+bad f x = case witness (f True x) of Proxy -> ()
 HASKELL
