@@ -783,6 +783,11 @@ test('TimeoutQueue',
      [c_src, only_ways(['normal', 'debug'])], compile_and_run,
      ['-debug -optc-Wall -optc-DDEBUG -I{top}/../rts'])
 
+test('getProcessCPUTimeRace',
+     [c_src, multi_cpu_race, unless(in_tree_compiler() and opsys('linux'), skip),
+      only_ways(['normal', 'threaded1'])],
+     compile_and_run, ['-I{top}/../rts -optc-pthread -optl-pthread'])
+
 test('ClosureTable',
      [req_c, only_ways(['normal', 'debug']), extra_files(['ClosureTable_c.c'])], compile_and_run,
      ['-debug -O0 ClosureTable_c.c -I{top}/../rts -I{top}/../rts/include'])

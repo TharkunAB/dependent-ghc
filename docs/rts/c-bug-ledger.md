@@ -31,3 +31,7 @@ An extended interior-root case still aborted in five of five threaded-debug nonm
 ## Nonmoving census uses the wrong block size
 
 [`print_alloc_census`](../../rts/sm/NonMovingCensus.c) derived block sizes from allocator indices. The reported occupancy could be 3.1% for a full 16-byte allocator. Run the [`census_block_sizes`](../../testsuite/tests/rts/census_block_sizes.hs) debug test with nonmoving GC and inspect its allocator lines. The C fix `8357ecd004` reads the configured allocator block sizes.
+
+## CPU clock support caches race during concurrent calls
+
+[`getCurrentThreadCPUTime` and `getProcessCPUTime`](../../rts/posix/GetTime.c) cached the results of their support checks in static variables. Concurrent first calls read and wrote those variables without synchronization. Build the original `GetTime.c` and [`getProcessCPUTimeRace`](../../testsuite/tests/rts/getProcessCPUTimeRace.c) with `-fsanitize=thread`, link the test with the in-tree RTS, and run it on Linux. ThreadSanitizer reports races on `have_checked_usability` and `checked_sysconf`. The test passed without a report after both caches used relaxed atomic loads and stores. The test synchronizes two callers at a barrier; an ordinary build can pass even with the races.

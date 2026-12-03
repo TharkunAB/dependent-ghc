@@ -118,7 +118,7 @@ Time getCurrentThreadCPUTime(void)
     static bool have_checked_usability = false;
     // The RELAXED operation is fine here as it's okay if we do the check below
     // more than once.
-    if (!RELAXED_LOAD(&have_checked_usability)) {
+    if (!RELAXED_LOAD_ALWAYS(&have_checked_usability)) {
         // The Linux clock_getres(2) manpage claims that some early versions of
         // Linux will return values which are uninterpretable in the presence
         // of migration across CPUs. They claim that clock_getcpuclockid(0)
@@ -128,7 +128,7 @@ Time getCurrentThreadCPUTime(void)
             sysErrorBelch("getCurrentThreadCPUTime: no supported");
             stg_exit(EXIT_FAILURE);
         }
-        RELAXED_STORE(&have_checked_usability, true);
+        RELAXED_STORE_ALWAYS(&have_checked_usability, true);
     }
     return getClockTime(CLOCK_THREAD_CPUTIME_ID);
 #else
@@ -143,14 +143,23 @@ Time getProcessCPUTime(void)
        defined(_SC_CPUTIME)              &&  \
        defined(CLOCK_PROCESS_CPUTIME_ID) &&  \
        defined(HAVE_SYSCONF)
-    static int checked_sysconf = 0;
-    static int sysconf_result = 0;
+    /*
+     * Note [Process CPU clock support cache]
+     * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+     * sysconf(_SC_CPUTIME) returns -1 or a positive version. Its result does
+     * not change during the process lifetime. The value -2 means unchecked.
+     * Several OS threads can run this check at the same time. Use atomic
+     * access in every RTS way. Relaxed order is sufficient because this value
+     * does not publish other data.
+     */
+    static int sysconf_result = -2;
+    int result = RELAXED_LOAD_ALWAYS(&sysconf_result);
 
-    if (!checked_sysconf) {
-        sysconf_result = sysconf(_SC_CPUTIME);
-        checked_sysconf = 1;
+    if (result == -2) {
+        result = sysconf(_SC_CPUTIME);
+        RELAXED_STORE_ALWAYS(&sysconf_result, result);
     }
-    if (sysconf_result != -1) {
+    if (result != -1) {
         return getClockTime(CLOCK_PROCESS_CPUTIME_ID);
     }
 #endif
