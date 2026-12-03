@@ -240,10 +240,14 @@ compileOne' mHscMessage
 
    debugTraceMsg logger 2 (text "compile: input file" <+> text input_fnpp)
 
-   unless (gopt Opt_KeepHiFiles lcl_dflags) $
+   -- The checked native route requires persistent outputs. Its mode check
+   -- can refuse the flags below. Do not schedule an existing pair for
+   -- deletion before that check runs.
+   unless (gopt Opt_CheckedNativeNatTransport lcl_dflags) $ do
+     unless (gopt Opt_KeepHiFiles lcl_dflags) $
              addFilesToClean tmpfs TFL_CurrentModule $
                  [ml_hi_file $ ms_location summary]
-   unless (gopt Opt_KeepOFiles lcl_dflags) $
+     unless (gopt Opt_KeepOFiles lcl_dflags) $
              addFilesToClean tmpfs TFL_GhcSession $
                  [ml_obj_file $ ms_location summary]
 

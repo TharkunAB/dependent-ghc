@@ -110,3 +110,17 @@ fi
 grep -Fq 'Join' direct.log
 grep -Fq 'match type' direct.log
 printf 'REJECT direct Refl at the open family index\n'
+
+sha256sum "$work/make-0/Sample/WholeTransport.hi" \
+          "$work/make-0/Sample/WholeTransport.o" > make-old.sha
+sed '1i{-# OPTIONS_GHC -no-keep-hi-files -no-keep-o-files #-}' "$source" > no-keep.hs
+cp no-keep.hs "$source"
+if "${ghc[@]}" --make -i"$work/src" -outputdir "$work/make-0" -O0 -dcore-lint -dstg-lint \
+    "$work/src/Client.hs" -o "$work/client-0" > refused.log 2>&1; then
+    echo 'unexpected checked native driver success with temporary outputs' >&2
+    exit 1
+fi
+grep -Fq 'unsupported checked native transport compilation mode' refused.log \
+    || { cat refused.log >&2; exit 1; }
+sha256sum --quiet -c make-old.sha
+printf 'PASS rejected temporary outputs preserve the existing --make pair\n'
