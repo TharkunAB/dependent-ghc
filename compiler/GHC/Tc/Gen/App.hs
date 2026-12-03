@@ -104,7 +104,7 @@ import GHC.Builtin.Modules ( gHC_INTERNAL_BASE, gHC_INTERNAL_DATA_TYPE_EQUALITY 
 
 import GHC.Driver.DynFlags ( GeneralFlag(Opt_DeferTypeErrors, Opt_DeferTypedHoles, Opt_DeferOutOfScopeVariables), DynFlags(reductionDepth), HasDynFlags(getDynFlags) )
 import GHC.Types.TyThing ( TyThing(AnId, AConLike, ATyCon) )
-import GHC.Types.Basic ( RecFlag(NonRecursive), TypeOrKind(TypeLevel), intGtLimit
+import GHC.Types.Basic ( LeftOrRight(..), pickLR, RecFlag(NonRecursive), TypeOrKind(TypeLevel), intGtLimit
                        , Origin(Generated), GenReason(OtherExpansion), DoPmc(SkipPmc) )
 import GHC.Types.TypeEnv ( lookupTypeEnv )
 import GHC.Types.Var
@@ -634,6 +634,16 @@ tcReflectEq original args result_ty = do
               , typeKind a `tcEqType` typeKind b
               -> return (mkAppTy f a, mkAppTy g b, mkAppCo heads args)
             _ -> reject ReflectEqWitness
+      | L _ (HsApp _ fun arg) <- stripParensLHsExpr witness
+      , Just direction <- projection fun = do
+          (lhs, rhs, co) <- check_operand arg
+          case (splitAppTy_maybe lhs, splitAppTy_maybe rhs) of
+            (Just l@(f, x), Just r@(g, y))
+              | let arrow = mkVisFunTyManyM (typeKind x) (typeKind lhs)
+              , typeKind x `tcEqType` typeKind y
+              , typeKind f `tcEqType` arrow, typeKind g `tcEqType` arrow
+              -> return (pickLR direction l, pickLR direction r, mkLRCo direction co)
+            _ -> reject ReflectEqWitness
       | L _ (ExprWithTySig _ literal sig) <- stripParensLHsExpr witness
       , L _ (HsVar _ (L _ (WithUserRdr _ name))) <- stripParensLHsExpr literal
       , nameModule_maybe name == Just gHC_INTERNAL_DATA_TYPE_EQUALITY
@@ -652,6 +662,10 @@ tcReflectEq original args result_ty = do
       | otherwise = reject ReflectEqWitness
       where
         check_operand = check_in proofs
+        projection fun
+          | equality_function "inner" fun = Just CRight
+          | equality_function "outer" fun = Just CLeft
+          | otherwise = Nothing
 
     check_in proofs w = setSrcSpanA (getLoc w) (check_witness proofs w)
 

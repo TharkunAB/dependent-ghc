@@ -2356,7 +2356,8 @@ instance Diagnostic TcRnMessage where
       ReflectEqSaturation -> text "Use reflectEq with exactly two arguments and no visible type applications."
       ReflectEqDeferredErrors -> text "reflectEq requires immediate type errors, unbound variable errors, and typed hole errors."
       ReflectEqWitness -> vcat
-        [ text "The first argument of reflectEq must be Refl with a complete equality type signature or a composition with Data.Type.Equality.sym, trans, or apply."
+        [ text "The first argument of reflectEq must be Refl with a complete equality type signature or a composition with Data.Type.Equality.sym, trans, apply, inner, or outer."
+        , text "For inner and outer, both applications must have matchable heads of the same kind."
         , text "A nonrecursive let can bind a checked witness."
         , text "For apply, the first equality must relate matchable type functions of the argument's kind." ]
       ReflectEqEndpoints lhs rhs ->

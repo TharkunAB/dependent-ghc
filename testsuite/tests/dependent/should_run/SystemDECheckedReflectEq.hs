@@ -5,6 +5,7 @@ import Control.Exception (ErrorCall(..), evaluate, try)
 import Data.Type.Equality ((:~:)(Refl))
 import SystemDECheckedReflectProvider
   ( Nat(..), Vec(..), first, fromMatch, step, composed, liftApplication
+  , projectedArgument, projectedHead
   , shared, retainedExample, retainedDemand, programRefl
   , HeaderAt(..), ReverseHeaderAt(..), checkedFrame, checkedReverseFrame
   )
@@ -27,6 +28,10 @@ main = do
   badHead <- try (evaluate (present (liftApplication (error "head" :: Maybe :~: Maybe) Refl payload)))
   badArg <- try (evaluate (present (liftApplication Refl (error "argument" :: Int :~: Int) payload)))
   print (present (liftApplication Refl Refl payload), isError badHead, isError badArg)
+  let app = Refl :: Maybe Bool :~: Maybe Bool
+      missingApp = error "application proof" :: Maybe Bool :~: Maybe Bool
+  badProjection <- try (evaluate (projectedArgument missingApp True))
+  print (projectedArgument app True, present (projectedHead app payload), failsWith "application proof" badProjection)
   retainedWitness <- try (evaluate (first retainedDemand))
   let demanded = case retainedWitness of
         Left (ErrorCall message) -> message == "retained proof"

@@ -2,6 +2,7 @@
 {-# LANGUAGE ScopedTypeVariables, TypeFamilies, TypeOperators #-}
 module SystemDECheckedReflectProvider
   ( Nat(..), Plus, Vec(..), first, step, fromMatch, composed, liftApplication
+  , projectedArgument, projectedHead
   , shared, retainedExample, retainedDemand, programRefl, reflectEq
   , HeaderAt(..), ReverseHeaderAt(..), checkedFrame, checkedReverseFrame
   ) where
@@ -103,3 +104,13 @@ checkedReverseFrame :: forall seen. ReverseHeaderAt seen -> Int
 checkedReverseFrame (ReverseFrame _) = reflectEq
   (Equality.Refl :: ('Frame True :: HeaderAt seen) Equality.:~: ('Frame True :: HeaderAt seen))
   48
+
+{-# NOINLINE projectedArgument #-}
+projectedArgument :: forall f g a b. (f a Equality.:~: g b) -> a -> b
+projectedArgument eq x = case eq of
+  Equality.Refl -> reflectEq (Equality.inner (Equality.Refl :: f a Equality.:~: g b)) x
+
+{-# NOINLINE projectedHead #-}
+projectedHead :: forall f g a b c. (f a Equality.:~: g b) -> f c -> g c
+projectedHead eq xs = case eq of
+  Equality.Refl -> reflectEq (Equality.outer (Equality.Refl :: f a Equality.:~: g b)) xs

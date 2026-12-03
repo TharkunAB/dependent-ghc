@@ -17,7 +17,7 @@ for opt in O0 O2; do
         "$ghc" "${flags[@]}" "${lint_flags[@]}" -"$opt" -ddump-stg-final \
             -hidir "$here/interfaces" -odir "$here/interfaces" -c SystemDECheckedReflectProvider.hs
     ) > "$here/provider-stg.log"
-    if grep -E 'GHC\.TerminationMode\.reflectEq|GHC\.Internal\.Data\.Type\.Equality\.(sym|trans|apply)\b' "$here/provider-stg.log"; then
+    if grep -E 'GHC\.TerminationMode\.reflectEq|GHC\.Internal\.Data\.Type\.Equality\.(sym|trans|apply|inner|outer)\b' "$here/provider-stg.log"; then
         exit 1
     fi
     (
@@ -150,6 +150,22 @@ import qualified Data.Type.Equality as E
 import GHC.Matchability (U)
 bad :: forall (f :: Type %U -> Type). Bool
 bad = Mode.reflectEq (E.apply (Refl :: f :~: f) (Refl :: Int :~: Int)) True
+HASKELL
+reject inner-unmatchable 'both applications must have matchable heads' DependentTypes <<'HASKELL'
+import qualified Data.Type.Equality as E
+import Data.Kind (Type)
+import GHC.Matchability (U)
+bad :: forall (f :: Type %U -> Type) a. Bool
+bad = Mode.reflectEq (E.inner (Refl :: f a :~: f a)) True
+HASKELL
+reject outer-nonapplication 'both applications must have matchable heads' DependentTypes <<'HASKELL'
+import qualified Data.Type.Equality as E
+bad = Mode.reflectEq (E.outer (Refl :: Bool :~: Bool)) True
+HASKELL
+reject inner-boxed 'The first argument of reflectEq must be Refl' DependentTypes <<'HASKELL'
+import qualified Data.Type.Equality as E
+bad :: (Maybe Int :~: Maybe Int) -> Bool
+bad proof = Mode.reflectEq (E.inner proof) True
 HASKELL
 reject apply-boxed 'The first argument of reflectEq must be Refl' DependentTypes <<'HASKELL'
 import qualified Data.Type.Equality as E
