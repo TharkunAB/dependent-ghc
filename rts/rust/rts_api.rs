@@ -1,5 +1,9 @@
 use core::ffi::c_void;
 
+unsafe extern "C" {
+    fn freeMyTask();
+}
+
 /*
 Note [RTS API scalar payloads]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -30,6 +34,12 @@ core::arch::global_asm!(".hidden ghc_rust_rts_write_double");
 core::arch::global_asm!(".hidden ghc_rust_rts_write_pointer");
 core::arch::global_asm!(".hidden ghc_rust_rts_write_application");
 core::arch::global_asm!(".hidden ghc_rust_rts_mk_bool");
+core::arch::global_asm!(".hidden ghc_rust_rts_done");
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_rts_done() {
+    unsafe { freeMyTask() };
+}
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ghc_rust_rts_write_u8(payload: *mut c_void, value: u8) {

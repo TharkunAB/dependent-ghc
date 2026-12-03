@@ -38,6 +38,7 @@ RTS_PRIVATE void ghc_rust_rts_write_pointer(void *payload, void *value);
 RTS_PRIVATE void ghc_rust_rts_write_application(void *payload, HaskellObj f, HaskellObj arg);
 RTS_PRIVATE HaskellObj ghc_rust_rts_mk_bool(HsBool value, HaskellObj false_closure,
                                            HaskellObj true_closure);
+RTS_PRIVATE void ghc_rust_rts_done(void);
 RTS_PRIVATE HsChar ghc_rust_rts_get_char(const void *payload);
 RTS_PRIVATE HsInt ghc_rust_rts_get_int(const void *payload);
 RTS_PRIVATE HsInt8 ghc_rust_rts_get_int8(const void *payload);
@@ -1102,7 +1103,11 @@ void rts_listMiscRoots (ListRootsCb cb STG_UNUSED, void *user STG_UNUSED)
 
 void rts_done (void)
 {
+#if defined(GHC_RUST_RTS_API_NATIVE)
+    ghc_rust_rts_done();
+#else
     freeMyTask();
+#endif
 }
 
 /* -----------------------------------------------------------------------------

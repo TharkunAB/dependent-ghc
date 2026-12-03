@@ -60,6 +60,8 @@ mod incall;
 mod init_fini;
 mod liveness;
 mod mark_count;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod mark_slop;
 mod mark_weak;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod mio;
@@ -84,6 +86,8 @@ mod report_memory_map;
 mod select_delay;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod rts_main;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod rts_startup;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod rts_api;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
