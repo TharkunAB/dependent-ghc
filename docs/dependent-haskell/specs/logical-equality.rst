@@ -1,0 +1,453 @@
+Logical equality for Haskell
+============================
+
+.. highlight:: haskell
+.. header:: Local proposal draft for the experimental dependent Haskell compiler.
+.. sectnum::
+.. contents::
+
+Introduce ``-XLogicalEquality``. A library can require a *logical* argument,
+one for which the caller supplies a logical typing derivation. For a
+structural value such as a natural or tree, the derivation establishes
+finiteness.
+An explicit operation, ``reflectEq``, lets a checked proof justify a nominal
+equality in the type of an expression. A client can use the library through
+its normal interface. `Liu and Weirich's System DE`_ is the target calculus
+for this extension. The current GHC implementation covers a fragment. The
+full target, the Haskell-specific obligations, and the acceptance criteria
+for later stages are specified below.
+
+Motivation
+----------
+
+Consider a library that exports ``mirror :: Tree a -> Tree a`` and
+``size :: Tree a -> Nat``. A client has a value indexed by
+``size (mirror t)`` and needs one indexed by ``size t``. The programmer
+can prove these indices equal by induction. At an abstract ``t``, reducing
+the two expressions gets stuck. If ``t`` is erased, running the induction
+to produce an equality witness would require a tree the caller does not have.
+
+Haskell already has an equality witness and an eliminator::
+
+    use :: (a :~: b) -> a -> b
+    use Refl x = x
+
+This definition evaluates the witness. That evaluation is observable even
+when the endpoints coincide. Evaluating ``use undefined True :: Bool`` raises
+an exception.
+The proposed operation gives the programmer a way to ask for a different
+evaluation behavior, at a site where GHC can justify it.
+
+Proposed Change Specification
+-----------------------------
+
+Target calculus
+~~~~~~~~~~~~~~~
+
+The formal specification of the target is System DE, Figures 1–6 and
+Appendices A–B of the paper. For each well-typed term in that calculus,
+the objective is a type- and mode-preserving representation in GHC and
+execution consistent with the paper's erasure. Compiler constructs admitted
+in this logical fragment must in turn have a checked derivation or a
+separately justified extension to the calculus. Haskell has additional
+observations, including exceptions, ``seq``, and sharing. The GHC
+correspondence must state its scope for these observations.
+
+The following obligations define the full target.
+
+* **Contexts and modes (Figs. 1–3).** Track relevance (relevant or
+  irrelevant) independently of termination (logical or programmatic).
+  A logical term can be used programmatically. A programmatic derivation
+  alone does not justify logical use. Check context formation, weakening,
+  narrowing, context adjustment for irrelevant uses, and substitution at the
+  declared mode. The paper admits its self-typed sort at programmatic mode.
+  GHC's ``Type :: Type`` cannot establish a logical universe. The paper
+  obtains nontermination through its programmatic self-typed sort. GHC
+  also admits ordinary general recursion; its interaction with logical
+  evaluation requires a separate argument.
+* **Terms and types (Fig. 3).** Give mode-indexed judgments for variables,
+  dependent function formation, abstraction and application, equality
+  types, cast, and reification. An equality records the mode of its
+  endpoints independently of the mode of its witness. A function body has
+  its own judgment. Conversion and reification require evidence checked
+  with an empty inner congruence context. Conversion uses explicit
+  evidence. The target decision procedure checks this explicit representation;
+  inferring types for arbitrary Haskell programs is a different problem.
+* **Equality (Fig. 4 and Appendix A.2.4).** Check a coercion at a mode and
+  at its actual endpoints. Track the outer context and the inner context
+  introduced while proving congruence under binders. Reflection checks the
+  logical witness in the outer context alone. The target includes
+  reflexivity, symmetry, transitivity, reduction evidence, congruence for
+  casts, equality, reification, function types, lambdas and applications,
+  function-type projections, and congruence for successors and induction.
+  Relevant application needs equality of the operands. Irrelevant
+  application still needs the typing premises and agreement of the
+  instantiated result types.
+* **Induction (Fig. 6).** Implement the natural-number eliminator at a
+  dependent motive. Check the motive, scrutinee, base, and successor arm
+  in the logical fragment. Give the successor arm a relevant logical
+  induction hypothesis. The result can be used at either termination
+  mode. Check the zero and successor computation rules
+  and the conversions needed when the motive depends on the scrutinee. The target includes computations
+  that return data as well as equality proofs. User-defined trees with two
+  recursive children are a GHC generalization of the paper's natural
+  numbers. Passing the tree example does not complete the eliminator.
+* **Execution and metatheory (Fig. 5, §§3.4–4, Appendices A–B).** Account
+  for computational reductions and administrative coercion reductions,
+  including casts at function boundaries. Establish substitution,
+  preservation, consistency of equality, weak normalization of closed
+  logical terms, and progress for closed well-typed terms. An administrative
+  step must preserve erasure; a computational step must be simulated in
+  the erased language (Lemmas 3.8–3.9). Coercions, reified evidence, and
+  irrelevant arguments need their specified erasures. The proof of equality
+  joinability uses mode-aware parallel reduction (§4.2 and Appendix C);
+  GHC need not evaluate programs with that relation. The paper's Coq artifact establishes results about System DE.
+  Tests of GHC, and the finite-motive proof in this repository, answer
+  narrower questions.
+
+Totality checking
+~~~~~~~~~~~~~~~~~
+
+System DE gives a checked *use* for totality information. Its logical
+judgment also gives the compiler a way to *produce* totality information.
+Neither direction requires all Haskell modules to terminate.
+
+**Current use.** GHC's existing `totality checker`_ examines pattern
+coverage, desugared Core, and size change across recursive calls. A total
+function maps finite total inputs to a total result under its declared
+assumptions. For a branching induction proof that uses auxiliary lemmas,
+the native producer asks this checker to verify the retained proof and
+its helpers. It accepts a built-in, unconditional verdict. For example,
+replacing ``plusZero Z = Refl`` with ``plusZero Z = undefined`` prevents
+the producer from emitting the theorem. A ``TERMINATING`` assertion,
+plugin verdict, unknown result, or declared signature cannot supply this
+premise. A library can use ``-ddump-totality`` to inspect the verdicts,
+``{-# TOTAL f #-}`` to require verification of a binding, and
+``-fwrite-totality`` to publish the verdict and its provenance in its
+interface. A verdict accepted by the general ``TOTAL`` checker can have
+different provenance from the stricter built-in evidence required here.
+The separate branch checker proves the equality and verifies
+that operands such as ``size l`` are finite. Termination of a function
+alone says nothing about which two indices are equal.
+
+**Next use.** A named logical computation must carry evidence for its
+result. Consider these functions with the same argument contract::
+
+    copy :: Bool %L -> Maybe Bool
+    copy b = Just b
+
+    partial :: Bool %L -> Maybe Bool
+    partial b = if b then Just undefined else Nothing
+
+Both definitions are ordinary Haskell functions. The proposed logical
+result checker can verify ``copy`` by checking its constructor and field
+under the logical premise for ``b``. It must reject a logical result
+claim for ``partial``: evaluating ``Just undefined`` to its outer
+constructor is insufficient. A client with a verified logical ``b``
+can then use ``copy b`` where a logical ``Maybe Bool`` is required.
+For separate compilation the evidence must identify the checked definition
+and its dependencies. Changing the body or a relevant rule must invalidate
+the evidence even when the ordinary function type is unchanged.
+
+**Returning evidence to the checker.** A checked logical derivation can
+support a positive totality result under its recorded input assumptions.
+Reflection is checked during typechecking, while the existing totality
+analysis normally inspects desugared Core later. Producers must publish
+checked evidence, or check a candidate body in a separate phase, before
+consumers can rely on it. The implementation must check that these assumptions and the result
+obligation match the requested totality claim. It cannot certify every
+function of type ``A %L -> B`` from its type. Conversely the totality
+checker can supply termination premises, while the logical checker still
+checks typing, scope, finite operands and the exact equality. An unknown
+verdict leaves ordinary Haskell available; it cannot authorize reflection.
+The paper illustrates the distinction with reflexivity at programmatic
+endpoints: a logical proof that a looping expression equals itself need
+not evaluate that expression.
+
+Source syntax and scope
+~~~~~~~~~~~~~~~~~~~~~~~
+
+1. ``LogicalEquality`` implies ``Modifiers``. It is independent of
+   ``DependentTypes``, ``LinearTypes``, and ``UnsaturatedTypeFamilies``.
+   Existing requirements on ``forall``, ``foreach``, type applications, and
+   the syntax of a type continue to apply.
+2. An arrow or supported binder has one termination mode. The default is
+   programmatic. Write ``%P`` for the programmatic mode and ``%L`` for the
+   logical mode. A second termination modifier on the same binder is an error.
+   Modes follow the renaming rules for modifiers. A locally defined type
+   named ``L`` still denotes that type. In modifier position GHC supplies the
+   short mode names when they are otherwise out of scope.
+3. An explicit modifier of kind ``TerminationMode`` requires the extension,
+   including ``%P``, qualified names, and type synonyms for the modes. This
+   requirement also applies when typechecking a spliced type. Disabling
+   warnings about unrecognised modifiers cannot discard a recognized mode.
+   The prototype recognizes concrete modes after synonym expansion. General
+   family reduction for mode expressions remains an open interaction with
+   the type equality principle in `modifiers (#370)`_.
+4. Writing a call to ``reflectEq`` requires the extension. A module can still
+   import, forward, or call a function whose interface has a logical binder
+   with the extension off. The signature imposes the same obligation at
+   every call site.
+
+Typing and evaluation
+~~~~~~~~~~~~~~~~~~~~~
+
+A programmatic argument uses ordinary Haskell typing. A logical argument
+also needs a derivation at its declared type. In the initial fragment the
+value domain is a closed lifted structural datatype. A logical variable
+can be forwarded at its declared type. A fully applied constructor is
+admissible when every field is admissible at its instantiated type. This
+checks the entire finite value, including lazy fields. A programmatic
+variable, ``undefined``, or a cyclic binding supplies no such derivation.
+The `source contract`_ specifies the admitted conditionals, finite cases,
+nonrecursive bindings, and applications of an explicit lambda. The
+restriction applies even when the function ignores its argument.
+
+The mode qualifies the *argument*. The body of a function taking a logical
+argument may diverge. For a retained logical binder the callee can inspect
+the supplied value. For a specified erased logical binder the caller writes
+a type application. A constructor tree or a lexically bound logical index
+can supply it. The caller passes no runtime index. A wildcard or an
+inference variable cannot stand in for the proof obligation.
+
+For ``reflectEq proof body``, GHC first checks ``proof`` in the surrounding
+context. The witness must establish nominal equality between two endpoints
+of the same kind. GHC then checks ``body`` with the equality available and
+erases the checked use of the witness. The new equality is out of scope
+while GHC checks its own justification.
+
+The initial evidence rules admit explicitly ascribed ``Refl`` when the
+endpoints are already convertible or when the outer context supplies the
+required primitive nominal evidence. Composition with checked ``sym``,
+``trans``, and congruence uses the corresponding nominal coercion rules.
+Decomposing an application requires a matchable head. A boxed witness
+variable or a ``Coercible`` constraint alone cannot justify erasure.
+An enclosing GADT match continues to evaluate its scrutinee. Reflection
+requires a saturated call, the ordinary compilation stage, and immediate
+type errors. A deferred error cannot become a proof.
+
+Structural induction
+~~~~~~~~~~~~~~~~~~~~
+
+A retained proof can justify a theorem at an erased logical index. For a
+datatype with several recursive children, check an exhaustive clause for
+each constructor. In a clause, each induction hypothesis has the motive
+instantiated at one immediate recursive field and the same fixed parameters.
+GHC checks the nominal equality for the constructor from these hypotheses.
+A previously checked theorem can be instantiated in a branch when its
+arguments are finite. In particular, applying commutativity to subtree
+sizes needs evidence that ``size`` maps finite trees to finite naturals.
+
+The initial native implementation checks a boxed theorem at one erased
+index of closed structural kind. It checks the source equations, the calls
+to the children, and the totality of auxiliary proofs. Core Lint separately
+checks coverage, scope, each nominal coercion, and the operands of each
+auxiliary theorem. It consumes this evidence before emitting a boxed
+``Refl``. A caller that demands the exported witness gets the constructor.
+
+Proposed Library Change Specification
+-------------------------------------
+
+The prototype exports the following interface from ``GHC.TerminationMode``
+in ``base``::
+
+    type data TerminationMode = Logical | Programmatic
+    type L = Logical
+    type P = Programmatic
+
+    reflectEq :: forall {k} (a :: k) (b :: k) r.
+                 (a :~: b) -> ((a ~ b) => r) -> r
+
+The type describes the equality available to the body. The compiler checks
+the extra evidence and saturation conditions at uses of the recognized
+name, including re-exports. The ordinary library definition alone cannot
+implement the erasure rule. For an upstream experiment we propose exposing
+the interface through ``ghc-experimental``. Moving that API into upstream
+``base`` would require a Core Libraries Committee proposal.
+
+Examples
+--------
+
+A provider uses only the new extension::
+
+    {-# LANGUAGE LogicalEquality #-}
+    module Truth (truth) where
+
+    truth :: Bool %L -> Bool
+    truth b = if b then True else False
+
+An ordinary client can write ``truth False``. It cannot write
+``f :: Bool -> Bool; f b = truth b``: the premise for ``b`` is missing.
+A provider can write ``f :: Bool %L -> Bool`` and forward ``b``.
+A different function of type ``Bool %L -> Maybe Bool`` may return
+``Just undefined``. Its result has no logical guarantee.
+
+Here is the library theorem. The definitions of ``size`` and ``mirror``
+work for every element type. The erased binder uses the closed kind
+``Tree Bool``. This example also enables ``DependentTypes``::
+
+    retained :: foreach (t %L :: Tree Bool) -> size (mirror t) :~: size t
+    retained (Leaf _) = Refl
+    retained (Fork l r) = case retained l of
+      Refl -> case retained r of
+        Refl -> case plusComm (size r) (size l) of Refl -> Refl
+
+    mirrorSize :: forall (t %L :: Tree Bool). size (mirror t) :~: size t
+    mirrorSize = reflectEq (retained t) Refl
+
+``mirror`` exchanges the children of a fork. Both recursive equalities and
+commutativity of addition are necessary to justify this proof. A client
+can now convert an index while leaving the payload lazy::
+
+    data Tagged (n :: Nat) a = Tagged a
+
+    retag :: forall (t %L :: Tree Bool) a.
+             Tagged (size (mirror t)) a -> Tagged (size t) a
+    retag xs = case mirrorSize @t of Refl -> xs
+
+See the `library definitions`_, the `complete proof`_ including the
+arithmetic lemmas, and the `separately compiled client`_.
+
+Effect and Interactions
+-----------------------
+
+* **Relevance and multiplicity.** Retention determines whether a value is
+  available at runtime. Multiplicity constrains its use. A termination mode
+  specifies what the caller must establish. The ordinary logical arrow in
+  the initial implementation has multiplicity ``Many`` and is unmatchable.
+  The orthogonality of these properties does not implement every combination.
+  See `Linear Types (#111)`_, `matchability (#242)`_, and `modifiers (#370)`_.
+* **General recursion and laziness.** Existing Haskell functions may still
+  diverge or throw. Ordinary ``case``, ``seq``, and equality eliminators
+  retain their demand behavior. A declaration's type alone does not make
+  an arbitrary call admissible as a logical result.
+* **Separate compilation.** Modes are part of the type recorded in an
+  interface. A client can check a call with the provider's source hidden.
+  Turning off an extension in the client cannot weaken an imported contract.
+* **Relation to System DE.** The paper's logical and programmatic judgments,
+  scoped equality reflection (Fig. 4, ``E-Reflect``), and induction (Fig. 6)
+  specify the corresponding rules. The authors prove weak normalization for closed
+  logical terms and study erasure under call-by-name evaluation with
+  strict naturals. Their
+  mechanization does not establish a correspondence with GHC's lazy Core,
+  STG, exceptions, or ``seq``. The `implementation comparison`_ records the
+  rules supported by this compiler.
+
+Costs and Drawbacks
+-------------------
+
+Interfaces and compiler tooling must preserve the mode. Explicit source
+reflection adds a proof-checking step. An extension user can encounter a
+rejected logical argument even when they know the expression terminates.
+For example, the checker accepts a written constructor tree in a visible
+type application; a named expression requires its own admission rule.
+Library authors must decide which callers can reasonably satisfy a logical
+signature.
+
+Backward Compatibility
+----------------------
+
+The default arrow remains programmatic. Existing ``%1`` and matchability
+annotations keep their meanings. The extension adds no Haskell-wide
+termination check. Early users of the fork who wrote a mode or invoked
+``reflectEq`` under ``DependentTypes`` must add ``LogicalEquality``. A module
+that only consumes an exported theorem can keep its language settings.
+A compiler upgrading the modal Core/interface representation must rebuild
+libraries whose interfaces use that representation.
+
+Alternatives
+------------
+
+* **Demand the witness at runtime.** Ordinary equality elimination already
+  does this and is appropriate for a proof supplied by an arbitrary caller.
+  It cannot run structural recursion on an erased index.
+* **Pass a singleton for the index.** A ``Sing t`` gives the callee a
+  runtime value on which to perform induction. This fits an API whose
+  caller already has that witness. Requiring it here would change the
+  calling convention of ``retag`` and exclude callers that have only an
+  erased ``t``. See Eisenberg and Weirich's `singleton encoding`_.
+* **Infer reflection for every equality match.** Erasing a match on
+  ``undefined :: Bool :~: Bool`` changes evaluation. An explicit operation
+  lets the program state where a static justification is required.
+* **Imply the feature from DependentTypes.** This makes proof reflection
+  available whenever a user wants an indexed datatype. Independent
+  extensions also let a library use logical ordinary arrows on their own.
+* **Require whole-module totality.** This excludes useful programs that
+  combine a logical argument with an ordinary, potentially partial result.
+  The binder contract expresses the smaller obligation at the API boundary.
+
+Unresolved Questions
+--------------------
+
+Which additional evidence forms can GHC validate compositionally for
+imported logical functions, open payload kinds, and genuinely dependent
+motives? What correspondence theorem connects the checked evidence to
+call-by-need evaluation and observable sharing? Which combinations of mode,
+multiplicity, and matchability have a checked calling convention? These
+questions affect expansion beyond the initial fragment.
+
+Implementation Plan
+-------------------
+
+The stages below have separate acceptance criteria. The rule-by-rule
+`implementation comparison`_ records the current evidence and outstanding
+premises. Each stage keeps ordinary calls, including calls from a source-hidden
+client, compatible with the imported mode.
+
+1. **Modes, explicit reflection, and a first erased theorem.** Preserve
+   binder modes in Core, Lint, and interfaces. Require the extension at
+   source introduction and preserve demand at ordinary equality matches.
+   For the branching fragment, check ``size (mirror t) :~: size t`` in a
+   user library and force the exported witness in a separate native client
+   at ``-O0`` and ``-O2``. Test missing hypotheses, partial proof helpers,
+   and partial or cyclic lemma operands. This is the current milestone.
+2. **Logical results and relative totality.** Start with a separately
+   compiled ``copy`` as specified above. Check its body and inputs; reject
+   its partial counterpart; verify recompilation after a body-only change.
+   Extend to higher-order and dependent results only when the corresponding
+   abstraction, application, and substitution judgments are checked.
+3. **Full modal formation and evidence.** Implement the sort and context
+   judgments, the mode on equality itself, general reification, reflection,
+   and the remaining congruence and projection rules. Check negative
+   examples where evidence captures a binder local to congruence or tries
+   to derive logical typing from a programmatic term. Cover the full
+   natural-number eliminator and its two computation rules.
+4. **Correspondence and backend qualification.** Require the ordinary
+   compilation path to verify evidence before erasure, even with
+   ``-dcore-lint`` off. Relate the accepted Core evidence to the formal
+   rules. Validate substitution and reduction,
+   then connect erasure to GHC evaluation. Compare a term before and
+   after erasure, including cases with a demanded exception, ignored
+   bottom, lazy constructor fields, and a shared argument. Check every
+   claimed backend. Record the proof obligations for Haskell-specific
+   features separately from the paper's formal calculus.
+
+The native producer currently requires
+``-fchecked-native-nat-transport``. The portable language contract requires
+consistent semantics across supported backends. Full System DE conformance
+requires the later stages and a documented correspondence argument.
+
+References
+----------
+
+* Yiyun Liu and Stephanie Weirich, `Dependently-Typed Programming with
+  Logical Equality Reflection <https://doi.org/10.1145/3607852>`_, ICFP 2023.
+  See also the `authors' mechanization`_.
+* Richard Eisenberg, `Dependent Types in Haskell: Theory and Practice
+  <https://arxiv.org/abs/1610.07978>`_, 2016, and the `dependent type
+  design principles (#378)`_. Proposal #378 separates dependent types
+  from a requirement to demonstrate termination for ordinary programs.
+
+.. _Liu and Weirich's System DE: https://electriclam.com/papers/systemde.pdf
+.. _authors' mechanization: https://github.com/yiyunliu/LogicProgram/tree/ad37a65ffac3822040ea8a6094b86f16e62bf2c7/coq
+.. _dependent type design principles (#378): https://ghc-proposals.readthedocs.io/en/latest/proposals/0378-dependent-type-design.html
+.. _Linear Types (#111): https://ghc-proposals.readthedocs.io/en/latest/proposals/0111-linear-types.html
+.. _matchability (#242): https://ghc-proposals.readthedocs.io/en/latest/proposals/0242-unsaturated-type-families.html
+.. _modifiers (#370): https://ghc-proposals.readthedocs.io/en/latest/proposals/0370-modifiers.html
+.. _source contract: ../SYSTEM-DE-MODALITY.md#source-contract
+.. _implementation comparison: ../SYSTEM-DE-MODALITY.md#correspondence-with-the-paper
+.. _library definitions: ../../../testsuite/tests/ghc-api/nat_induction/InductionTree.hs
+.. _complete proof: ../../../testsuite/tests/ghc-api/nat_induction/TreeMirrorSize.hs
+.. _separately compiled client: ../../../testsuite/tests/ghc-api/nat_induction/TreeProofClient.hs
+.. _singleton encoding: https://repository.brynmawr.edu/compsci_pubs/10/
+.. _totality checker: ../../../compiler/GHC/Tc/Gen/Totality.hs

@@ -1,13 +1,20 @@
 # System DE compiler handoff
 
-The `system-de` branch includes the dependent Haskell compiler at `85da58eb0a`. The verified compiler revision is `06f1bc6830`. It can check induction on a retained natural or list, erase the use of that proof at an unknown logical index, and export the result through ordinary GHC interfaces. A client can observe an exported boxed equality by matching on `Refl`. The implementation covers a fragment of Liu and Weirich’s System DE. [Paper correspondence and open rules](docs/dependent-haskell/SYSTEM-DE-MODALITY.md)
+The `system-de` branch includes the dependent Haskell compiler at `85da58eb0a`.
+The compiler checkpoint at `a79fd4beba` introduces `LogicalEquality` and checks
+multiple recursive hypotheses on user-defined datatypes. A provider can export
+a boxed equality at an erased index. A client can demand the witness and use
+it with the provider source hidden. This implements part of Liu and Weirich’s
+System DE. [Paper correspondence and open rules](docs/dependent-haskell/SYSTEM-DE-MODALITY.md)
+
+The [LogicalEquality proposal draft](docs/dependent-haskell/specs/logical-equality.rst) specifies the full System DE target, the current language fragment, and the planned use of totality evidence. [Implementation notes](docs/dependent-haskell/IMPLEMENTATION-NOTES.md#e5-logical-equality-and-dependent-binders) record the extension and interface rules.
 
 ## What runs from source
 
 This provider uses the ordinary `Nat` and `plus` from `dependent-base`. The build flag selects the checked native path for this module. The first function proves the law by induction on a natural that exists at runtime. The second uses that induction at an erased index. GHC checks the two source equations, the lexical predecessor, the fixed parameter, and the nominal family reductions before it emits the boxed result.
 
 ```haskell
-{-# LANGUAGE DependentTypes, ScopedTypeVariables, TypeApplications, TypeOperators #-}
+{-# LANGUAGE DependentTypes, LogicalEquality, ScopedTypeVariables, TypeApplications, TypeOperators #-}
 {-# OPTIONS_GHC -fchecked-native-nat-transport #-}
 module NativePlusSuccessor (plusSucc) where
 
@@ -35,6 +42,14 @@ forward xs = rewrite (plusSucc @n @m) xs
 
 Other checked examples include right identity and associativity of addition, right identity of append on `[Bool]`, and forward transport through an unmatchable type function. Logical type arguments can flow through a named or explicitly bound higher-rank callback. Logical value arguments can contain finite constructor cases, nonrecursive lets, and fully applied variable lambdas whose operands and result body check. An ordinary function with a logical parameter can still return a partial value. [Boxed associativity](testsuite/tests/ghc-api/nat_induction/NatNativeBoxedAssoc.hs) · [Boxed list proof](testsuite/tests/ghc-api/nat_induction/NatNativeBoxedList.hs) · [Callback tests](testsuite/tests/dependent/should_run/SystemDELogicalCallbacks.sh) · [Finite source expressions](testsuite/tests/dependent/should_run/SystemDELogicalComputedCase.hs)
 
+The tree regression has three parts. The [library](testsuite/tests/ghc-api/nat_induction/InductionTree.hs)
+defines polymorphic operations on `Tree a`. The [proof module](testsuite/tests/ghc-api/nat_induction/TreeMirrorSize.hs)
+proves `size (mirror t) :~: size t` at a logical index of kind `Tree Bool`.
+A [source-hidden client](testsuite/tests/ghc-api/nat_induction/TreeProofClient.hs)
+transports a tagged payload and observes its first field. The independent
+[Core Lint test](testsuite/tests/ghc-api/nat_induction/StructuralInductionLint.hs)
+checks nominal branch evidence and rejects partial or cyclic lemma operands.
+
 ## Build and replay
 
 Start with a Linux x86-64 checkout. The recorded build used GHC 9.14.1, Alex 3.5.4.0, Happy 2.1.7, Autoconf, Automake and GCC. The `binary` override supplies pinned commit `4cc3fe29c8` from its GitHub mirror. The branch uses interface suffix 85. Build its libraries together with its compiler.
@@ -57,7 +72,7 @@ From the same directory, run the registrations that cover default `-c`, mixed `-
 ```sh
 hadrian/build -j6 --flavour=quick --docs=none 'stage1.ghc.ghc.hs.opts += -O1' test \
   --test-compiler="$ghc" --test-have-intree-files --test-way=normal \
-  --only='NatNativeDriver NatNativeRetained NativeNatTransportEntry NatNativeInterface SystemDECheckedReflectEq SystemDELogicalCallbacks SystemDELogicalStructuralCase FiniteLogicalArgument'
+  --only='SystemDELogicalEqualityGate TreeInduction StructuralInductionLint NatNativeDriver NatNativeRetained NativeNatTransportEntry NatNativeInterface SystemDECheckedReflectEq SystemDELogicalCallbacks SystemDELogicalStructuralCase FiniteLogicalArgument'
 ```
 
 The downstream book, *Programming Language Foundations in Haskell*, and the Showcase use distinct library inputs. The 45 book inputs match book revision `13f35935f4acdc172b93b7160ae02dcf6c6702ff`. Its verification script documents the compiler, library directory and source-path settings. Use `3b3d6e63e9799c550cb864eb2fdaf1b4f0d30b76` of `dependent-libraries` for that run. Use the earlier revision below for the Showcase, which uses `minSize`. [Book library sources](https://github.com/TharkunAB/dependent-libraries/tree/3b3d6e63e9799c550cb864eb2fdaf1b4f0d30b76) · [Showcase](docs/dependent-haskell/Showcase.hs)
@@ -72,6 +87,22 @@ DEPENDENT_BASE_DIR="$inputs/libraries/dependent-base" \
 
 ## Verification
 
+At `a79fd4beba`, the Stage 1 bootstrap compiler passed the extension and
+source-hidden interface matrix. The checks include inline logical callbacks,
+explicit programmatic mode, rejection of a partial logical argument, and
+ordinary demand for a boxed equality. With that same compiler, the tree
+client returned `37` at both `-O0` and `-O2`. The native producer rejected
+a missing extension, a partial arithmetic helper, and a repeated recursive
+child. The arithmetic helper and child checks ran with the debug lint flags
+off. The standalone induction checks also distinguish total, partial, and
+cyclic lemma operands and finite and uninhabited base fields.
+
+The Stage 2 bootstrap, registered suite, downstream book, Showcase, and
+whole normal-way run are pending for this checkpoint. The commands above
+replay the focused tests. To run the complete GHC suite, omit the
+`--only` argument and keep `--test-way=normal`. The following results
+belong to the preceding checkpoint.
+
 The unfrozen two-stage build of `06f1bc6830` completed in 9m35s on six cores. All 31 focused GHC tests passed on its dynamically linked Stage 2 compiler. The book passed 43/43, the Showcase matched all 650 lines, and the interface and source-hidden client checks passed. The native driver covered 38 cases. Real downstream clients exercised the vector transport in both directions, the library’s Leibniz equality conversion, and the successor law at two erased indices. The successor clients returned `(17,23,42,True,True)` at both optimization levels. Removing the proof, swapping the indices and passing a programmatic fixed argument each failed at compile time.
 
 The complete Linux x86-64 normal-way GHC run took 32m02s. It recorded 11,586 expected passes, 100 expected failures, 20 fragile tests, zero framework failures and zero unexpected performance results. One RTS test, `linker_unload`, timed out during its second unload loop in the 12-worker run. The same registration passed alone in 53.85s with the same compiler, test input and default timeout. The RTS and this test have identical source on the base and candidate branches.
@@ -81,9 +112,9 @@ For eleven compiler allocation tests with measurements from the preceding public
 ## Where to resume
 
 1. **Check a named logical result across an interface.** A verified immediate lambda can supply a finite argument today. An ordinary imported `f :: A %L -> R` promises a finite input and can return bottom. Start with one saturated, explicitly published, nonrecursive constructor function. An O0 provider exporting `copy(..)` can supply a typed body with `readOpenDefinition`. Recheck its actual binders and fields, record the body dependency, and account for local and imported rewrite rules before using that result. Check that editing only the body recompiles an importing client. Preserve ordinary demand at both optimization levels. [Source evaluator](compiler/GHC/Tc/Gen/ClosedEval.hs) · [Core finite-argument checker](compiler/GHC/Core/Termination.hs)
-2. **Generalize induction and proof composition.** The current producer checks a restricted family equation grammar for naturals and for a list with one recursive tail. Proofs name the original predecessor and forward their fixed logical parameters in order. Other positive datatypes, multiple recursive children, dependent motives and independent induction hypotheses each need typing and reduction rules. For the library spelling `cong Succ (proof k)`, establish the imported combinator’s proof evidence. Its current interface withholds the body. `Data.Type.Equality.apply Refl` is a smaller next case with a visible implementation. [Source proof checker](compiler/GHC/Driver/NativeNatTransport/Proof.hs) · [Native premise checker](compiler/GHC/Driver/NativeNatTransport.hs)
+2. **Generalize induction and proof composition.** The native producer checks Nat and list proofs and boxed theorems over branching algebraic datatypes. A constructor step can use a separate hypothesis for each recursive child and checked earlier theorems at finite operands. The tree example uses a closed index kind. Open payload kinds and genuinely dependent motives still need typing and reduction rules. For the library spelling `cong Succ (proof k)`, establish the imported combinator’s proof evidence. Its current interface withholds the body. `Data.Type.Equality.apply Refl` is a smaller next case with a visible implementation. [Source proof checker](compiler/GHC/Driver/NativeNatTransport/Proof.hs) · [Native premise checker](compiler/GHC/Driver/NativeNatTransport.hs)
 3. **Complete the modal typing and equality rules.** Logical universes, general abstraction judgments and mode-preserving substitution remain open. Equality reflection must type the witness in the outer context. Congruence introduces a separate inner context. Irrelevant application also requires established irrelevance of the argument slot and agreement of the instantiated result types. Primitive coercion arguments cover selected cases. Runtime erasure of a Haskell argument alone cannot justify identifying two distinct indices. [Rule-by-rule comparison](docs/dependent-haskell/SYSTEM-DE-MODALITY.md)
-4. **Broaden source and backend support.** The opt-in producer accepts a single checked transport or boxed theorem, its proof, and one independent nonrecursive ordinary helper. It relies on GHC’s native object backend. Default `-fno-code` supports ordinary importers through an in-memory interface. Check-only interface writes, explicit bytecode production, HIE, profiling and arbitrary mixed declaration groups need separate designs. Keep testing freshness, failure without replacing an old pair, and source-hidden imports. [Native driver suite](testsuite/tests/ghc-api/nat_induction/NatNativeDriver.sh)
+4. **Broaden source and backend support.** The opt-in producer accepts a single checked transport or boxed theorem and its retained proof. The branching path can use local checked auxiliary theorems. Existing transport examples can also include one independent nonrecursive ordinary helper. It relies on GHC’s native object backend. Default `-fno-code` supports ordinary importers through an in-memory interface. Check-only interface writes, explicit bytecode production, HIE, profiling and arbitrary mixed declaration groups need separate designs. Keep testing freshness, failure without replacing an old pair, and source-hidden imports. [Native driver suite](testsuite/tests/ghc-api/nat_induction/NatNativeDriver.sh)
 5. **Establish the correspondence with lazy execution.** The standalone Lean model proves substitution and a common finite result for Nat motives that satisfy its zero and successor premises, under any valuation of the fixed parameters. The bridge from GHC’s coercion checks to those premises remains to be proved. Run `lean -DwarningAsError=true` on the linked file with Lean 4.36.0. The separate research model also covers shared reads of finite heap values. General GHC Core and STG can also observe divergence, exceptions, `seq` and sharing. Connect checked source and Core evidence to those semantics before extending automatic erasure. [Runnable motive proof](docs/dependent-haskell/examples/native-nat-transport/FixedParameters.lean) · [Logical data and erasure](docs/dependent-haskell/SYSTEM-DE-MODALITY.md#logical-data-in-a-lazy-implementation)
 
 ## Merge assessment
