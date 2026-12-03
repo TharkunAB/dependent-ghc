@@ -189,3 +189,28 @@ O0DepDropUnfoldings:
 	awk '/^  f ::/,/^  g ::/' o0.iface | grep -q 'Unfolding: Core:'
 	awk '/^  g ::/,/^Warnings:/' o0.iface | grep -q 'Unfolding: Core:'
 	awk '/^  \$$fEqT_\$$c\/= ::/,/^[[:xdigit:]]+$$/' o0.iface | grep -q 'Unfolding: Core: StableUser'
+
+optimized_equations_hc = '$(TEST_HC)' $(TEST_HC_OPTS) -v0 -dcore-lint -dstg-lint
+
+# Give the client only the compiled provider.
+OptimizedSourceEquationsO0 OptimizedSourceEquationsO2: OptimizedSourceEquations%:
+	mkdir -p provider client
+	$(optimized_equations_hc) -$* -outputdir provider -c OptimizedSourceEqProvider.hs
+	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface provider/OptimizedSourceEqProvider.hi > provider.iface
+	grep -Fq 'axiom D:T:tag ::' provider.iface
+	grep -Fq 'axiom D:T:singleton ::' provider.iface
+	cp OptimizedSourceEquations.hs client/
+	cd client && $(optimized_equations_hc) -O0 -i -i../provider -c OptimizedSourceEquations.hs
+	sed 's/\[tag f\]/[f]/' OptimizedSourceEquations.hs > client/OptimizedSourceEquations.hs
+	cd client && ! $(optimized_equations_hc) -O0 -i -i../provider -fforce-recomp -c OptimizedSourceEquations.hs > wrong.stderr 2>&1
+	grep -q 'GHC-83865' client/wrong.stderr
+
+OptimizedSourceEquationsRule:
+	mkdir -p provider client
+	$(optimized_equations_hc) -O2 -DCHANGE_TAG -ddump-rule-firings -outputdir provider -c OptimizedSourceEqProvider.hs > provider.rules
+	grep -Fq 'Rule fired: tag/changed' provider.rules
+	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface provider/OptimizedSourceEqProvider.hi > provider.iface
+	! grep -Fq 'axiom D:T:singleton ::' provider.iface
+	cp OptimizedSourceEquations.hs client/
+	cd client && ! $(optimized_equations_hc) -O0 -i -i../provider -c OptimizedSourceEquations.hs > changed.stderr 2>&1
+	grep -q 'GHC-83605' client/changed.stderr
