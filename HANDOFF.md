@@ -1,6 +1,6 @@
 # Rust RTS handoff · 3 December 2026
 
-The latest runtime change is `121b2ce8cc` on `rust-rts` after a rebase onto upstream GHC `56abdcf4b1`. It targets x86-64 GNU/Linux with Rust 1.100.0. Enable the mixed RTS with `./configure --enable-rust-rts`. [Pull request #2](https://github.com/TharkunAB/dependent-ghc/pull/2) · [Port roadmap](docs/rts/rust-port-roadmap.md)
+The latest runtime change is `91bf36c13d` on `rust-rts` after a rebase onto upstream GHC `56abdcf4b1`. It targets x86-64 GNU/Linux with Rust 1.100.0. Enable the mixed RTS with `./configure --enable-rust-rts`. [Pull request #2](https://github.com/TharkunAB/dependent-ghc/pull/2) · [Port roadmap](docs/rts/rust-port-roadmap.md)
 
 ## Verified work
 
@@ -9,7 +9,7 @@ The latest runtime change is `121b2ce8cc` on `rust-rts` after a rebase onto upst
 - At `015c081f4e`, all four installed static RTS archives contained the corrected C and Rust objects. The four shared RTS libraries were relinked from existing objects and retained their prior dynamic symbols.
 - At `015c081f4e`, the original live interior-key check passed in normal, threaded copying, threaded nonmoving, and debug nonmoving static programs, and in all four shared RTS ways. A C-inspected witness at that revision confirmed that an unreachable interior key lost its weak pointer and ran its finalizer in copying and nonmoving threaded debug programs with static and shared RTS libraries.
 
-Rust covers at least one operation in 102 of the 181 C files at the rebased upstream revision. The original source baseline has 180; the rebase added `rts/IdleGC.c`. Complete C files by static build are 37 threaded release, 35 vanilla, 35 threaded debug, and 32 nonthreaded debug. Cmm has one partial file and no complete file out of 17. Assembly has no complete file out of five. The other 79 C files have no Rust operation. All 13 POSIX C files now have a Rust operation. The first-touch count does not measure complete C API coverage; the [roadmap](docs/rts/rust-port-roadmap.md) records that as the goal.
+Rust covers at least one operation in 103 of the 181 C files at the rebased upstream revision. The original source baseline has 180; the rebase added `rts/IdleGC.c`. Complete C files by static build are 38 threaded release, 36 vanilla, 36 threaded debug, and 33 nonthreaded debug. Cmm has one partial file and no complete file out of 17. Assembly has no complete file out of five. The other 78 C files have no Rust operation. All 13 POSIX C files now have a Rust operation. The first-touch count does not measure complete C API coverage; the [roadmap](docs/rts/rust-port-roadmap.md) records that as the goal.
 
 ## Latest C qualification
 
@@ -125,13 +125,15 @@ Direct builds installed the changed C and Rust objects in all four static archiv
 
 `a1b3db9662`, `82a8c448b2`, and `121b2ce8cc` add native Rust operations to ten C files. Two files, `RtsStartup.c` and `MarkSlop.c`, receive their first Rust operation. The first-touch count is now **102/181**. A targeted Hadrian `quick` RTS build completed in 2m58s before the final integration point. Four static and four shared ways matched saved C results for exit hooks, task cleanup, slop markers, tracing, timer waits, OS threads, and array-shrink sanity. Static probes also matched sleep retries, terminal reset, CPU clocks, and idle GC states in four ways. The four shared libraries retained their dynamic symbol sets and load metadata. There is no full compiler build, profiling or ThreadSanitizer check, cross-target result, or performance measurement for this batch.
 
+`91bf36c13d` moves the one `Adjustor.c` operation to Rust in four native RTS ways. A direct C/Rust build matched 4,097 type strings through the public entry in all four installed static archives and all four shared RTS libraries. The static link maps identified the new C and Rust objects. The shared libraries retained their dynamic symbol sets and load metadata. C-only and ThreadSanitizer fallback syntax checks passed in four ways. Native AMD64 adjustor callbacks do not call this entry; other targets and performance remain unqualified. No Hadrian build ran for this change.
+
 Compile changed RTS C and Rust objects directly for each affected way. Replace the object in each static archive or relink the shared RTS from the existing objects. Check archive members, shared symbols, loaded library paths, and Haskell behavior. Reserve the next Hadrian build for final integration after C API coverage. Defer full `-O0` and `-O2` comparisons until the C files are covered and the RTS is pure Rust.
 
 ## Current checkpoint
 
-The stage1 compiler in this worktree reports `10.1.20261202`. Its four installed static RTS archives and four shared RTS libraries contain the changes through `121b2ce8cc`. The next first-touch area is the 26 untouched RTS-root files. Continue in batches of independent operations before each direct object build. The POSIX files still have C operations after first-touch coverage. Keep each batch's build products in one task-owned `/tmp` directory and remove that directory after verification.
+The stage1 compiler in this worktree reports `10.1.20261202`. Its four installed static RTS archives and four shared RTS libraries contain the changes through `91bf36c13d`. The next first-touch area is the 25 untouched RTS-root files. Continue in batches of independent operations before each direct object build. The POSIX files still have C operations after first-touch coverage. Keep each batch's build products in one task-owned `/tmp` directory and remove that directory after verification.
 
-The full compiler build at the current tip remains pending. A targeted `stage1:lib:rts` build passed with a 36 GiB job limit at `121b2ce8cc`; this build preceded the final integration point. Do not run another Hadrian build until that point. The matching stage1 compiler worker for tests is `_build/worker/ghc`. Build a separate worker if Hadrian uses a different compiler for the final full build. The generated stage1 compiler, libraries, and RTS outputs are in this worktree's `_build` directory. The [C bug ledger](docs/rts/c-bug-ledger.md) records triggers and reproduction limits for fixes found during the port.
+The full compiler build at the current tip remains pending. The `Adjustor.c` objects and all eight installed RTS libraries were updated directly at `91bf36c13d`. A targeted `stage1:lib:rts` build passed with a 36 GiB job limit at `121b2ce8cc`; this build preceded the final integration point. Do not run another Hadrian build until that point. The matching stage1 compiler worker for tests is `_build/worker/ghc`. Build a separate worker if Hadrian uses a different compiler for the final full build. The generated stage1 compiler, libraries, and RTS outputs are in this worktree's `_build` directory. The [C bug ledger](docs/rts/c-bug-ledger.md) records triggers and reproduction limits for fixes found during the port.
 
 ## Open correctness work
 
