@@ -4,4 +4,8 @@ NativeSameModClosedBoom.hs:8:7: error: [GHC-83865]
         Actual: 0 :~: 0
     • In the expression: Refl
       In an equation for ‘bad’: bad = Refl
+    Suggested fix:
+      No checked equations are available for this call to ‘explode’.
+      If the arguments are already closed where the call is written,
+      try importing its definition from another module.
 

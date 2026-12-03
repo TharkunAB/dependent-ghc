@@ -4,4 +4,8 @@ NativePartialRetainedOpaque.hs:15:9: error: [GHC-83865]
         Actual: Zero :~: Zero
     • In the expression: Refl
       In an equation for ‘claim’: claim = Refl
+    Suggested fix:
+      No checked equations are available for this call to ‘pick’.
+      If the arguments are already closed where the call is written,
+      try importing its definition from another module.
 

@@ -19,6 +19,7 @@ import GHC.Driver.DynFlags
 import GHC.Driver.Ppr
 import GHC.Driver.Config.Diagnostic
 
+import GHC.Iface.Env (lookupOrig)
 import GHC.Rename.Unbound
 
 import GHC.Tc.Instance.Typeable (kindIsTypeable)
@@ -30,7 +31,7 @@ import GHC.Tc.Errors.Ppr
 import GHC.Tc.Types.Constraint
 import GHC.Tc.Types.CtLoc
 import GHC.Tc.Utils.TcMType
-import GHC.Tc.Utils.Env (tcLookupId, tcLookupDataCon)
+import GHC.Tc.Utils.Env (TyThing (AnId), tcLookupId, tcLookupDataCon)
 import GHC.Tc.Zonk.Type
 import GHC.Tc.Utils.TcType
 import GHC.Tc.Zonk.TcType
@@ -49,6 +50,7 @@ import GHC.Types.Var
 import GHC.Types.Var.Set
 import GHC.Types.Var.Env
 import GHC.Types.Name.Env
+import GHC.Types.TypeEnv (lookupTypeEnv)
 import GHC.Types.SrcLoc
 import GHC.Types.Basic
 import GHC.Types.Error
@@ -63,7 +65,7 @@ import GHC.Core.PatSyn (PatSyn)
 import GHC.Core.Predicate
 import GHC.Core.Type
 import GHC.Core.TyCo.Rep ( Type (..) )
-import GHC.Core.Coercion.Axiom ( coAxiomBranches, fromBranches, cab_lhs )
+import GHC.Core.Coercion.Axiom ( ClosedTyFam (CTF), coAxiomBranches, fromBranches, cab_lhs )
 import GHC.Core.Class (className)
 import GHC.Core.ConLike (isExistentialRecordField, ConLike (..))
 import GHC.Core.Coercion
@@ -2140,10 +2142,15 @@ mkEqErr1 ctxt item   -- Wanted only
                = (ctxt, ty1_raw, ty2_raw)
        ; traceTc "mkEqErr1" (ppr item $$ pprCtOrigin (errorItemOrigin item))
        ; err_msg <- mkEqErr_help ctxt' item ty1 ty2
+       ; hints <- case err_msg of
+           Mismatch { mismatchMsg = TypeEqMismatch{} }
+             | EqPred NomEq _ _ <- classifyErrorItem item
+             -> localClosedEvalHints ty1 ty2
+           _ -> pure noHints
        ; let
            report = add_relevant_bindings binds
                   $ important ctxt' err_msg
-       ; return report }
+       ; return report { sr_hints = hints } }
   where
     has_class_app (ClassAppTy {})      = True
     has_class_app (TyConApp _ args)    = any has_class_app args
@@ -2156,6 +2163,34 @@ mkEqErr1 ctxt item   -- Wanted only
     has_class_app (TermAppTy _ arg)    = has_class_app arg
     has_class_app (CastTy ty _)        = has_class_app ty
     has_class_app _                    = False
+
+-- | Suggest an import when an equality is blocked by an opaque local call.
+-- Inspect only the heads of the failed equality. A call in a surrounding
+-- type need not be the cause of the mismatch.
+localClosedEvalHints :: Type -> Type -> TcM [GhcHint]
+localClosedEvalHints ty1 ty2 = do
+  env <- getGblEnv
+  find_local_call env [ty1, ty2]
+  where
+    find_local_call _ [] = pure noHints
+    find_local_call env (ty:tys)
+      | Just (tc, args) <- tcSplitTyConApp_maybe ty
+      , let nm = tyConName tc
+      , nameModule_maybe nm == Just (tcg_mod env)
+      , Just fun <- uninterpretedTermOcc (nameOccName nm)
+      , Just (CTF Nothing) <- closedTypeFamily_maybe tc
+      , args `lengthAtLeast` tyConArity tc
+      , not (isLiftedTypeKind (typeKind ty))
+      , all noFreeVarsOfType args
+      = do
+          owner <- lookupOrig (tcg_semantic_mod env) fun
+          case lookupTypeEnv (tcg_type_env env) owner of
+            Just (AnId def) | isJust (sourceTableId_maybe def) -> find_local_call env tys
+            _ -> pure [UnknownHint $
+                   text "No checked equations are available for this call to" <+> quotes (ppr owner) <> dot
+                   $$ text "If the arguments are already closed where the call is written,"
+                   $$ text "try importing its definition from another module."]
+      | otherwise = find_local_call env tys
 
 -- | This function looks at the 'CtExplanations' field of the 'CtLoc' to
 -- see what might have caused a representational equality to remain unsolved.
