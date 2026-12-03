@@ -15,7 +15,7 @@ import GHC.Builtin.WiredIn.Types (liftedTypeKind, manyDataConTy, unmatchableData
 import GHC.Core (bindersOfBinds)
 import GHC.Core.Coercion (Role(..), Coercion, coercionKind, coercionRole,
                           mkNomReflCo, mkSymCo, mkTransCo, mkTyConAppCo, mkUnbranchedAxInstCo)
-import GHC.Core.Coercion.Axiom (ClosedTyFam(..), coAxiomName, coAxiomRole)
+import GHC.Core.Coercion.Axiom (ClosedTyFam(..), coAxiomBranches, coAxiomName, coAxiomRole, numBranches)
 import GHC.Core.DataCon (DataCon, promoteDataCon)
 import GHC.Core.FamInstEnv (FamInstEnvs, FamInstMatch(..), fi_axiom,
                            emptyFamInstEnv, emptyFamInstEnvs, extendFamInstEnvList,
@@ -26,6 +26,7 @@ import GHC.Core.TyCo.Compare (eqType)
 import GHC.Core.TyCo.FVs (tyCoVarsOfCo)
 import GHC.Core.Termination (isFiniteLogicalIndex)
 import GHC.Core.TyCo.Rep (Type(..), TyLit(NumTyLit))
+import GHC.Core.TyCo.Subst (substTyWith)
 import GHC.Core.TyCon
 import GHC.Core.Type (coreFullView, mkTyConApp, mkTyConTy,
                       mkTyVarTy, mkVisFunTyManyM, mkVisFunTyManyU, splitFunTy_maybe, typeKind)
@@ -40,7 +41,8 @@ import GHC.Driver.Env
 import GHC.Driver.Hooks (stgToCmmHook, cmmToRawCmmHook, hscFrontendHook, runPhaseHook)
 import GHC.Driver.Main.Compile (hscGenHardCode, hscGenHardCodeWithNativeBinding, hscMaybeWriteIface)
 import GHC.Driver.Main.Passes (hscDesugar, hscDesugarAndSimplifyWithOpaqueBinding, hscTidy)
-import GHC.Driver.NativeNatTransport.Proof (InductionShape(..), boxedTheorem, checkRetainedProof, inductionShape)
+import GHC.Driver.NativeNatTransport.Proof (InductionShape(..), boxedTheorem, checkRetainedProof,
+                                           inductionShape, splitLogicalIndices)
 import GHC.Driver.NativeNatTransport.Source (checkNativeDefinition, checkedNativeSource)
 import GHC.Driver.Phases (Phase(As), StopPhase(NoStop))
 import GHC.Driver.Pipeline.Execute (runAsPhase)
@@ -491,11 +493,11 @@ checkEntry lint families flags modl uniques boxed decl = do
 checkTransportEntry :: LintConfig -> FamInstEnvs -> DynFlags -> [Unique] -> Type
                     -> Either String NatRhs
 checkTransportEntry lint families flags uniques ty = do
-  (n, a, arrow) <- case ty of
-    ForAllTy mn (Bndr n nf) (ForAllTy ma (Bndr a af) body)
-      | mn `eqType` unmatchableDataConTy, ma `eqType` unmatchableDataConTy
-      , binderIs LogicalMode n nf, binderIs ProgrammaticMode a af
-      , n /= a -> Right (n, a, body)
+  (n, params, a, arrow) <- case splitLogicalIndices ty of
+    Just (n, params, ForAllTy ma (Bndr a af) body)
+      | ma `eqType` unmatchableDataConTy, isTyVar a, varTermMode a == ProgrammaticMode
+      , cmpForAllTyFlagExactly af (InvisibleForAll ProgrammaticMode SpecifiedSpec) == EQ
+      , a `notElem` (n : params) -> Right (n, params, a, body)
     _ -> Left "expected a specified logical Nat binder and a specified programmatic binder"
   let domain = varType n
   (source, target) <- case splitFunTy_maybe arrow of
@@ -508,11 +510,11 @@ checkTransportEntry lint families flags uniques ty = do
       (Just before@[BoxedRep (Just Lifted)], Just after@[BoxedRep (Just Lifted)]) ->
         primRepsCompatible (targetPlatform flags) before after
       _ -> False
-  checkIndexPremises lint families uniques n left right
+  case params of
+    [] -> checkIndexPremises lint families uniques n left right
+    m : k : [] -> checkRigidNatPremises lint n m k left right
+    _ -> Left "expected zero or two logical Nat parameters"
   pure (TransportPayload source target)
-  where
-    binderIs mode v flag = isTyVar v && varTermMode v == mode
-      && cmpForAllTyFlagExactly flag (InvisibleForAll mode SpecifiedSpec) == EQ
 
 -- The source checker certifies the retained proof body and resolves Refl.
 -- Recheck the declared endpoints independently before installing a static
@@ -551,6 +553,96 @@ checkIndexPremises lint families uniques n left right =
     Nothing -> Left "expected a closed Nat or list spine kind"
   where
     domain = varType n
+
+-- | Check a common successor context with two rigid logical Nat parameters.
+-- See Note [Native induction with rigid Nat parameters].
+checkRigidNatPremises :: LintConfig -> TyVar -> TyVar -> TyVar -> Type -> Type -> Either String ()
+checkRigidNatPremises lint n m k lhs rhs = do
+  (zero, successor) <- case inductionShape (varType n) of
+    Just (InductionShape [] z s []) -> pure (promoteDataCon z, promoteDataCon s)
+    _ -> Left "logical parameters require a unary Nat domain"
+  family <- case coreFullView lhs of
+    TyConApp f [_, _]
+      | tyConArity f == 2, Just (CTF (Just ax)) <- closedTypeFamily_maybe f
+      , numBranches (coAxiomBranches ax) == 2 -> pure f
+    _ -> Left "parameterized Nat induction requires one binary closed family with two equations"
+  let z = mkTyConTy zero
+      s t = mkTyConApp successor [t]
+      f a b = mkTyConApp family [a, b]
+      nv = mkTyVarTy n
+      mv = mkTyVarTy m
+      scope = [n, m, k]
+      bound = 8 :: Int
+      finite vars depth t =
+        depth > 0 && case coreFullView t of
+          TyVarTy v -> v `elem` vars && varType v `eqType` varType n
+          TyConApp tc [] -> tc == zero
+          TyConApp tc [a] | tc == successor -> finite vars (depth - 1) a
+          TyConApp tc [a, b] | tc == family -> all (finite vars (depth - 1)) [a, b]
+          _ -> False
+      familyStep a b = case reduceTyFamApp_maybe emptyFamInstEnvs Nominal family [a, b] of
+        Just result -> Right result
+        Nothing -> Left "binary Nat family does not reduce at a constructor with a rigid parameter"
+      reduceHead t =
+        case coreFullView t of
+          TyConApp tc [a, b] | tc == family -> do
+            Reduction before a' <- reduceHead a
+            let argument = mkTyConAppCo Nominal family [before, mkNomReflCo b]
+            case coreFullView a' of
+              TyConApp c [] | c == zero -> select argument a' b
+              TyConApp c [_] | c == successor -> select argument a' b
+              _ -> pure (Reduction argument (f a' b))
+          _ -> pure (Reduction (mkNomReflCo t) t)
+      select argument a b = do
+        Reduction co t <- familyStep a b
+        pure (Reduction (mkTransCo argument co) t)
+      instantiate t = substTyWith [n] [t]
+      step t = do
+        let source = instantiate (s nv) t
+        Reduction co target <- reduceHead source
+        let count !depth node
+              | node `eqType` t = Right depth
+              | TyConApp tc [child] <- coreFullView node, tc == successor =
+                  count (depth + 1) child
+              | otherwise = Left "parameterized step must preserve the lexical recursive endpoint"
+        depth <- count (0 :: Int) target
+        verifyNatCo lint scope source target co
+        pure depth
+  require "expected bounded Nat motives with the original logical parameters"
+    (all (finite scope bound) [lhs, rhs])
+  Reduction baseCo base <- familyStep z mv
+  Reduction stepCo successorResult <- familyStep (s nv) mv
+  require "binary Nat family has a nonstructural base or successor equation" $
+    base `eqType` mv && successorResult `eqType` s (f nv mv)
+  verifyNatCo lint [m] (f z mv) mv baseCo
+  verifyNatCo lint [n, m] (f (s nv) mv) (s (f nv mv)) stepCo
+  let baseL = instantiate z lhs
+      baseR = instantiate z rhs
+  Reduction leftCo leftBase <- reduceHead baseL
+  Reduction rightCo rightBase <- reduceHead baseR
+  require "expected a common finite base over the rigid parameters" $
+    finite [m, k] bound leftBase && leftBase `eqType` rightBase
+  verifyNatCo lint [m, k] baseL baseR (mkTransCo leftCo (mkSymCo rightCo))
+  leftDepth <- step lhs
+  rightDepth <- step rhs
+  require "parameterized steps use different successor contexts" (leftDepth == rightDepth)
+
+{- Note [Native induction with rigid Nat parameters]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Check both equations of a binary Peano family at rigid variables. For
+finite x and y, these equations make f x y finite by induction on x.
+This also makes every checked motive finite under a finite substitution
+for its lexical variables. A common base such as f m k can stay neutral.
+Its two nominal reductions still finish at the same checked motive.
+
+Inspect only a bounded motive tree. Walk the first argument of each
+family application and perform one nominal step if its head is a
+constructor. Keep the second argument and the recursive result intact.
+This exposes the step of f (f n m) k without reducing a stuck family
+or rewriting under a successor. Check the original recursive endpoint
+inside the same successor context on both sides. The base evidence
+can mention only m and k. The step can also mention the predecessor.
+-}
 
 -- | Find the two indices in applications of the same lifted type constructor.
 -- See Note [Fiber-polymorphic Nat transport].

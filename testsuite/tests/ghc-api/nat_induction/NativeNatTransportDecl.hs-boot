@@ -4,7 +4,8 @@ module NativeNatTransportDecl
    transportNested, tooLargeNumeral, alienZero,
    overlappingZero, programmatic, wrongStep, nonfinite, transportFiber, otherFiber,
    transportUnmatchable, transportDouble, transportReset, wrongPredecessor, hiddenStep, differentBase,
-   transportList, discardedHead, wrongListTail, swappedFields) where
+   transportList, discardedHead, wrongListTail, swappedFields,
+   transportAssoc, blockedAssoc, refinedAssoc, partialAssoc) where
 
 import Data.Kind (Type)
 import GHC.Matchability (U)
@@ -38,3 +39,15 @@ transportList :: forall (xs %L :: [Bool]) (p :: [Bool] -> Type). p (AppendBits x
 discardedHead :: forall (xs %L :: [Bool]) (p :: [Bool] -> Type). p (DiscardBit xs) -> p xs
 wrongListTail :: forall (xs %L :: [Bool]) (p :: [Bool] -> Type). p (WrongListTail xs) -> p xs
 swappedFields :: forall (xs %L :: PairSpine) (p :: PairSpine -> Type). p (SwapFields xs) -> p xs
+
+transportAssoc :: forall (n %L :: Count) (m %L :: Count) (k %L :: Count) a.
+  Cells (Append (Append n m) k) a -> Cells (Append n (Append m k)) a
+
+blockedAssoc :: forall (n %L :: Count) (m %L :: Count) (k %L :: Count) a.
+  Cells (BlockedSum (BlockedSum n m) k) a -> Cells (BlockedSum n (BlockedSum m k)) a
+
+refinedAssoc :: forall (n %L :: Count) (m %L :: Count) (k %L :: Count) a.
+  Cells (RefinedSum (RefinedSum n m) k) a -> Cells (RefinedSum n (RefinedSum m k)) a
+
+partialAssoc :: forall (n %L :: Count) (m %L :: Count) (k %L :: Count) a.
+  Cells (PartialSum (PartialSum n m) k) a -> Cells (PartialSum n (PartialSum m k)) a

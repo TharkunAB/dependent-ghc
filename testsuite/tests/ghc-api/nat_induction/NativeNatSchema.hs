@@ -19,6 +19,15 @@ type family Append (n :: Count) (m :: Count) :: Count where
   Append 'Empty m = m
   Append ('More n) m = 'More (Append n m)
 
+type family BlockedSum (n :: Count) (m :: Count) :: Count
+
+type family RefinedSum (n :: Count) (m :: Count) :: Count where
+  RefinedSum 'Empty m = m
+  RefinedSum ('More n) 'Empty = 'More (RefinedSum n 'Empty)
+
+type family PartialSum (n :: Count) (m :: Count) :: Count where
+  PartialSum 'Empty m = m
+
 type family FromCount (n :: Nat) :: Count where
   FromCount 0 = 'Empty
   FromCount 1 = 'More 'Empty

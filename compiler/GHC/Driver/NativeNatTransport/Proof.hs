@@ -4,7 +4,7 @@
 -- | Check the two-equation retained proof accepted by the standalone producer.
 module GHC.Driver.NativeNatTransport.Proof
   ( InductionShape(..), inductionShape, checkRetainedProof, checkReflectedProof
-  , boxedTheorem
+  , boxedTheorem, splitLogicalIndices, explicitBinderNames, proofApplication
   ) where
 
 import GHC.Prelude
@@ -77,9 +77,9 @@ checkProofUse :: Bool -> Id -> (Name -> Bool) -> Maybe Name -> TcGblEnv
               -> Either String (Maybe DataCon)
 checkProofUse bidirectional transport selects boxed tc = do
     group <- maybe (Left "expected the renamed proof equations") Right (tcg_rn_decls tc)
-    let top = case hs_valds group of
-            XValBindsLR (HsVBG groups _) -> concatMap snd groups
-            _ -> []
+    let (top, signatures) = case hs_valds group of
+            XValBindsLR (HsVBG groups sigs) -> (concatMap snd groups, sigs)
+            _ -> ([], [])
     (owner, matches) <- case [(n, body) | L _ FunBind{fun_id = L _ n, fun_matches = body} <- top,
                                        selects n] of
         [(n, body)] | nameModule_maybe n == Just (tcg_mod tc) -> Right (n, body)
@@ -87,27 +87,35 @@ checkProofUse bidirectional transport selects boxed tc = do
     proof <- case lookupTypeEnv (tcg_type_env tc) owner of
         Just (AnId i) -> Right i
         _ -> Left "expected the checked Id of the proof definition"
-    (index, left, right, boxed_con) <- case boxed of
+    (index, params, left, right, boxed_con) <- case boxed of
         Nothing -> do
-            (n, l, r) <- transportIndices (idType transport)
-            pure (n, l, r, Nothing)
+            (n, ps, l, r) <- transportIndices (idType transport)
+            pure (n, ps, l, r, Nothing)
         Just actual -> do
             (n, con, l, r, _) <- boxedTheorem (idType transport)
             require "boxed reflection must return the resolved Refl constructor"
                 (actual == dataConName con)
-            pure (n, l, r, Just con)
-    (retained, result) <- case coreFullView (idType proof) of
+            pure (n, [], l, r, Just con)
+    (proof_params, proof_body) <- splitProofParams params (idType proof)
+    written_params <- case params of
+        [] -> pure []
+        _ -> case [names | L _ (TypeSig _ [] [L _ name] (HsWC _ sig)) <- signatures
+                         , name == owner, Just names <- [explicitBinderNames sig]
+                         , length names == length params] of
+            [names] -> pure names
+            _ -> Left "proof must name the logical parameters in its explicit signature"
+    (retained, result) <- case coreFullView proof_body of
         DepFunTy (VisibleDepFun LogicalMode) n ty
             | varTermMode n == LogicalMode, varType n `eqType` varType index -> Right (n, ty)
         _ -> Left "proof must bind a retained logical variable of the declared Nat kind"
     (refl, lhs, rhs) <- maybe (Left "proof must return Data.Type.Equality.:~: at the declared Nat kind")
         Right (equalityIndices (varType index) result)
-    let retain = substTyWith [index] [TermVarTy retained]
+    let retain = substTyWith (index : params) (TermVarTy retained : map TyVarTy proof_params)
         endpoints l r = lhs `eqType` retain l && rhs `eqType` retain r
     require "proof equality must match the transport's ordered indices"
         (endpoints left right || (bidirectional && endpoints right left))
     shape <- maybe (Left "expected a closed Nat or list spine kind") Right (inductionShape (varType index))
-    checkEquations shape refl owner matches
+    checkEquations shape refl owner written_params matches
     pure boxed_con
 
 -- | Decode one erased logical index and a genuine homogeneous boxed equality.
@@ -129,26 +137,56 @@ equalityIndices domain result
     , [con] <- tyConDataCons eqTC = Just (con, l, r)
     | otherwise = Nothing
 
+-- | Separate the induction index and optional explicit logical parameters.
+splitLogicalIndices :: Type -> Maybe (TyVar, [TyVar], Type)
+splitLogicalIndices ty = do
+    (n, rest) <- splitLogical ty
+    case splitLogical rest of
+        Nothing -> pure (n, [], rest)
+        Just (m, body) -> do
+            (k, result) <- splitLogical body
+            let kind v = varType v `eqType` varType n
+            if n /= m && n /= k && m /= k && kind m && kind k
+                then pure (n, [m, k], result)
+                else Nothing
+
+splitLogical :: Type -> Maybe (TyVar, Type)
+splitLogical (ForAllTy match (Bndr v flag) body)
+    | match `eqType` unmatchableDataConTy
+    , isTyVar v, varTermMode v == LogicalMode
+    , cmpForAllTyFlagExactly flag (InvisibleForAll LogicalMode SpecifiedSpec) == EQ =
+        Just (v, body)
+splitLogical _ = Nothing
+
+splitProofParams :: [TyVar] -> Type -> Either String ([TyVar], Type)
+splitProofParams [] body = Right ([], body)
+splitProofParams (parameter : rest) ty
+    | Just (v, body) <- splitLogical ty
+    , varType v `eqType` varType parameter = do
+        (vs, result) <- splitProofParams rest body
+        pure (v : vs, result)
+splitProofParams _ _ = Left "proof must bind the same logical parameters before its retained index"
+
 -- The native checker validates the actual fiber and roles independently.
 -- Find the differing index position so either supported argument order works.
-transportIndices :: Type -> Either String (TyVar, Type, Type)
-transportIndices ty = case coreFullView ty of
-    ForAllTy _ (Bndr n _) (ForAllTy _ (Bndr p _) arrow)
-        | isTyVar n, varTermMode n == LogicalMode
-        , Just (_, _, _, source, result) <- splitFunTy_maybe arrow ->
+transportIndices :: Type -> Either String (TyVar, [TyVar], Type, Type)
+transportIndices ty = case splitLogicalIndices ty of
+    Just (n, params, ForAllTy _ (Bndr p _) arrow)
+        | Just (_, _, _, source, result) <- splitFunTy_maybe arrow ->
             case (coreFullView source, coreFullView result) of
                 (AppTy (TyVarTy f) l, AppTy (TyVarTy g) r)
-                    | f == p, g == p -> Right (n, l, r)
+                    | f == p, g == p -> Right (n, params, l, r)
                 (TyConApp f xs, TyConApp g ys)
                     | f == g, length xs == length ys
-                    , [(l, r)] <- filter (not . uncurry eqType) (zip xs ys) -> Right (n, l, r)
+                    , [(l, r)] <- filter (not . uncurry eqType) (zip xs ys) -> Right (n, params, l, r)
                 _ -> bad
     _ -> bad
   where
     bad = Left "expected one distinct erased logical index in the declared transport"
 
-checkEquations :: InductionShape -> DataCon -> Name -> MatchGroup GhcRn (LHsExpr GhcRn) -> Either String ()
-checkEquations (InductionShape _ zero succCon prefix) refl owner (MG{mg_alts = L _ alternatives}) = do
+checkEquations :: InductionShape -> DataCon -> Name -> [Name]
+               -> MatchGroup GhcRn (LHsExpr GhcRn) -> Either String ()
+checkEquations (InductionShape _ zero succCon prefix) refl owner params (MG{mg_alts = L _ alternatives}) = do
     clauses <- traverse simpleClause alternatives
     (base, predecessor, step) <- case clauses of
         [([z], base), ([s], step)]
@@ -164,10 +202,10 @@ checkEquations (InductionShape _ zero succCon prefix) refl owner (MG{mg_alts = L
     require "base must return Refl" (varExpr base == Just (dataConName refl))
     case unLoc (stripParensLHsExpr step) of
         HsCase _ scrutinee (MG{mg_alts = L _ [alt]}) -> do
-            (fun, operand) <- case unLoc (stripParensLHsExpr scrutinee) of
-                HsApp _ f arg -> Right (f, arg)
-                _ -> Left "expected the recursive proof call"
-            require "recursive call does not name this declaration" (varExpr fun == Just owner)
+            (fun, actualParams, operand) <- maybe (Left "expected the recursive proof call") Right
+                (proofApplication scrutinee)
+            require "recursive call does not name this declaration" (fun == owner)
+            require "recursive proof must forward the lexical logical parameters in order" (actualParams == params)
             require "recursive argument is not the lexical predecessor" (varExpr operand == Just predecessor)
             (pats, rhs) <- simpleClause alt
             case pats of
@@ -197,6 +235,27 @@ conPattern (L _ ConPat{pat_con = L _ (WithUserRdr _ con), pat_args = PrefixCon _
 conPattern (L _ ConPat{pat_con = L _ (WithUserRdr _ con), pat_args = InfixCon _ l r}) = Just (con, [l, r])
 conPattern (L _ (ListPat _ [])) = Just (dataConName nilDataCon, [])
 conPattern _ = Nothing
+
+-- | The resolved names of the written outer binders, in source order.
+explicitBinderNames :: LHsSigType GhcRn -> Maybe [Name]
+explicitBinderNames (L _ (HsSig _ HsOuterExplicit{hso_bndrs = binders} _)) =
+    traverse written binders
+  where
+    written (L _ HsTvb{tvb_var = HsBndrVar _ (L _ n)}) = Just n
+    written _ = Nothing
+explicitBinderNames _ = Nothing
+
+-- | A named proof, optional explicit lexical type arguments, and one operand.
+proofApplication :: LHsExpr GhcRn -> Maybe (Name, [Name], LHsExpr GhcRn)
+proofApplication expression = do
+    HsApp _ fun operand <- pure (unLoc (stripParensLHsExpr expression))
+    (name, args) <- go [] fun
+    pure (name, args, operand)
+  where
+    go args e = case unLoc (stripParensLHsExpr e) of
+        HsAppType _ f (HsWC [] (L _ (HsTyVar _ NotPromoted (L _ (WithUserRdr _ n))))) ->
+            go (n : args) f
+        _ -> (, args) <$> varExpr e
 
 varExpr :: LHsExpr GhcRn -> Maybe Name
 varExpr e = case unLoc (stripParensLHsExpr e) of

@@ -21,7 +21,8 @@ import GHC.Driver.Config.Diagnostic (initDiagOpts, initPrintConfig)
 import GHC.Driver.Env (HscEnv(hsc_logger, hsc_plugins), hscSetActiveUnitId, hscSetFlags)
 import GHC.Driver.Errors (printOrThrowDiagnostics)
 import GHC.Driver.Main.Passes (hscParse, hscTypecheckRenameWithDiagnostics)
-import GHC.Driver.NativeNatTransport.Proof (checkReflectedProof)
+import GHC.Driver.NativeNatTransport.Proof (checkReflectedProof, explicitBinderNames, proofApplication,
+                                           splitLogicalIndices)
 import GHC.Driver.Plugins (Plugin(..), PluginWithArgs(..), Plugins(..), StaticPlugin(..),
                            defaultPlugin, hasNonHoleFitPlugins)
 import GHC.Driver.Session (GeneralFlag(..), gopt, xopt)
@@ -120,18 +121,24 @@ checkBinding slot tc group = case hs_valds group of
     , [(owner, transport), (proofName, _)] <- findTransport (concatMap snd groups)
     , [sig] <- signatureOf owner signatures
     , [_] <- signatureOf proofName signatures
-    , Just index <- firstBinder sig
-    , Just (marker, witness, operand, result, payload) <- transportUse transport -> do
+    , Just (index : binders) <- explicitBinderNames sig
+    , Just (marker, witness, operand, params, result, payload) <- transportUse transport -> do
         baseMarker <- isReflectEqName marker
         unless baseMarker $ liftIO (reject "expected the resolved base reflectEq marker")
         unless (witness == proofName) $ liftIO (reject "expected the exact local proof binding")
         unless (index == operand) $ liftIO (reject "proof argument must name the lexical erased index")
+        unless (params == take (length params) binders) $
+          liftIO (reject "proof must forward the lexical erased parameters in order")
         boxed <- case payload of
           Just bound -> do
             unless (result == bound) $ liftIO (reject "reflection must return the bound payload")
             pure Nothing
           Nothing -> pure (Just result)
         ty <- setGblEnv tc (tcHsSigType (FunSigCtxt owner NoRRC) sig)
+        case splitLogicalIndices ty of
+          Just (_, logicalParams, _) | length params /= length logicalParams ->
+            liftIO (reject "proof must explicitly forward every logical parameter")
+          _ -> pure ()
         let transportId = mkVanillaGlobal owner ty
             keepProof (flag, binds) = case filter (hasOwner proofName) binds of
               [] -> Nothing
@@ -157,11 +164,7 @@ checkBinding slot tc group = case hs_valds group of
     signatureOf n signatures =
       [ sig | L _ (TypeSig _ [] [L _ m] wc@(HsWC _ sig)) <- signatures, n == m, isCompleteHsSig wc ]
 
-    firstBinder (L _ (HsSig _ HsOuterExplicit{hso_bndrs =
-      L _ HsTvb{tvb_var = HsBndrVar _ (L _ n)} : _} _)) = Just n
-    firstBinder _ = Nothing
-
-transportUse :: MatchGroup GhcRn (LHsExpr GhcRn) -> Maybe (Name, Name, Name, Name, Maybe Name)
+transportUse :: MatchGroup GhcRn (LHsExpr GhcRn) -> Maybe (Name, Name, Name, [Name], Name, Maybe Name)
 transportUse (MG{mg_alts = L _ [L _ Match{m_pats = L _ pats,
                         m_grhss = GRHSs _ (L _ (GRHS _ [] body) NE.:| []) (L _ EmptyLocalBinds{})}]}) = do
   payload <- case pats of
@@ -170,14 +173,13 @@ transportUse (MG{mg_alts = L _ [L _ Match{m_pats = L _ pats,
     _ -> Nothing
   HsApp _ application result <- pure (unLoc (stripParensLHsExpr body))
   HsApp _ reflector proof <- pure (unLoc (stripParensLHsExpr application))
-  HsApp _ function arg <- pure (unLoc (stripParensLHsExpr proof))
+  (witness, params, arg) <- proofApplication proof
   marker <- variable reflector
-  witness <- variable function
   operand <- case unLoc (stripParensLHsExpr arg) of
     HsEmbTy _ (HsWC _ (L _ (HsTyVar _ NotPromoted (L _ (WithUserRdr _ n))))) -> Just n
     _ -> variable arg
   actualResult <- variable result
-  pure (marker, witness, operand, actualResult, payload)
+  pure (marker, witness, operand, params, actualResult, payload)
   where
     variable expr = case unLoc (stripParensLHsExpr expr) of
       HsVar _ (L _ (WithUserRdr _ name)) -> Just name
