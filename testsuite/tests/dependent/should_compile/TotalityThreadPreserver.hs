@@ -1,5 +1,8 @@
 module TotalityThreadPreserver
-  ( Nat(..), growTag, peel, permute, badPeel, badPermute, castLike, checkKind ) where
+  ( Nat(..), growTag
+  , peel, permute, rankedPeel, rankedAgain
+  , badPeel, badPermute, castLike, checkKind
+  ) where
 
 data Nat = Z | S Nat
 
@@ -18,6 +21,24 @@ peel _ _ _ _ _ _ _ _ = Z
 
 permute :: Bool -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat
 permute tag a b c d e f g = peel tag a b c d e f g
+
+nextMode :: Nat -> Maybe Bool
+nextMode Z = Nothing
+nextMode (S a) = Just (growTag a)
+
+-- The unchanged anchor prevents the largest weak selection from decreasing.
+-- The Nothing branch discards six inputs. A maximum ranking can still
+-- decrease because every output is smaller than the first input.
+rankedPeel :: Bool -> Maybe Bool -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat
+rankedPeel anchor (Just False) (S a) (S b) (S c) (S d) (S e) (S f) (S g) =
+  rankedAgain anchor (nextMode a) b c d e f g a
+rankedPeel anchor (Just True) (S a) (S b) (S c) (S d) (S e) (S f) (S g) =
+  rankedAgain anchor (nextMode a) b a c d e f g
+rankedPeel anchor Nothing (S a) _ _ _ _ _ _ = rankedAgain anchor (nextMode a) a a a a a a a
+rankedPeel anchor _ _ _ _ _ _ _ _ = if anchor then Z else S Z
+
+rankedAgain :: Bool -> Maybe Bool -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat
+rankedAgain anchor mode a b c d e f g = rankedPeel anchor mode a b c d e f g
 
 badPeel :: Bool -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat
 badPeel False (S a) (S b) (S c) (S d) (S e) (S f) (S g) =
