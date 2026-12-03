@@ -95,7 +95,7 @@ import GHC.Tc.Gen.SourceTable (hasExprHole, hasPendingTypedSplice, sourceTableTy
                                desugarLocalDefsForRuleCheck, initDsTcNoPmCheck,
                                addSourceMethods, certifyLocalInstanceMethods,
                                finalCoreMapperOwner, finalCoreRuleConflict, finalCoreRuleConflictM,
-                               sourceMapSelector, sourceTableDependencies)
+                               sourceMapSelector, sourceTableDependencies, clearCheckedSourceUseCache)
 import GHC.Tc.Gen.Foreign
 import GHC.Tc.Deriv (DerivInfo(..))
 import GHC.Tc.TyCl.Instance
@@ -998,6 +998,7 @@ installSourceTables tables = do
             , not (tyConName g `elemNameSet` existing_new_set)
             , isNothing (lookupTypeEnv (tcg_type_env env) (tyConName g)) ]
           accepted_new_tables = [tc | tc <- new_tables, tyConName tc `elemNameSet` accepted] ++ accepted_guards
+      clearCheckedSourceUseCache env
       tcExtendGlobalValEnv ids $
         if null accepted_new_tables then getGblEnv else fst <$> addTyConsToGblEnv accepted_new_tables
 
