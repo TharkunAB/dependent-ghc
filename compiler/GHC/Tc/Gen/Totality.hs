@@ -1990,6 +1990,8 @@ allMatchesChecked dflags bind = not (hasExplicitPatError bind) && go bind
 
     -- Reject refutable patterns in do/ApplicativeDo bind statements so that
     -- monadic pattern failure (patError) is never suppressed by we_checked.
+    -- Single-constructor algebraic data constructors and tuples whose
+    -- subpatterns are irrefutable cannot fail.
     isSimpleIrrefutablePat :: Pat GhcTc -> Bool
     isSimpleIrrefutablePat pat = case pat of
       WildPat {}                       -> True
@@ -1999,6 +2001,11 @@ allMatchesChecked dflags bind = not (hasExplicitPatError bind) && go bind
       BangPat _ p                      -> isSimpleIrrefutablePat (unLoc p)
       AsPat _ _ p                      -> isSimpleIrrefutablePat (unLoc p)
       SigPat _ p _                     -> isSimpleIrrefutablePat (unLoc p)
+      ModifiedPat _ _ p                -> isSimpleIrrefutablePat (unLoc p)
+      TuplePat _ ps _                  -> all (isSimpleIrrefutablePat . unLoc) ps
+      ConPat { pat_con = L _ (RealDataCon dc), pat_args = details }
+        | Just dc' <- tyConSingleDataCon_maybe (dataConTyCon dc)
+        , dc' == dc -> all (isSimpleIrrefutablePat . unLoc) (hsConPatArgs details)
       XPat (CoPat _ p _)               -> isSimpleIrrefutablePat p
       XPat (ExpansionPat _ p)          -> isSimpleIrrefutablePat p
       XPat (NativeExistsPat _ _ _ _ p) -> isSimpleIrrefutablePat p
@@ -2989,6 +2996,13 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
 
     walkLet :: WalkEnv -> Bind Id -> CoreExpr -> WalkOut
     walkLet env (NonRec b rhs) body
+      -- Inline trivial identity wrappers @let b = rhs in b@ (including those
+      -- emitted by AbsBinds for non-recursive polymorphic local helpers and
+      -- dependent nested-match join points) instead of creating a node that
+      -- immediately escapes as a bare value.
+      | (body_cos, Var b') <- peelHead body
+      , b == b' =
+          foldMap castOut body_cos `andOut` walkExpr env rhs
       | isNodeRhs b rhs =
           let (shape, d) = localNode env env b rhs
               env' = env { we_nodes = extendVarEnv (we_nodes env) b shape }
@@ -2999,6 +3013,9 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
                        { we_dict_exprs = extendVarEnv (we_dict_exprs env) b rhs }
           in walkExpr env' body
       | otherwise = walkExpr env rhs `andOut` walkExpr (aliasTo env b rhs (forget [b] env)) body
+    walkLet env (Rec [(b, rhs)]) body
+      | not (b `elemVarSet` exprFreeVars rhs) =
+          walkLet env (NonRec b rhs) body
     walkLet env (Rec pairs) body =
       let shapes = [ (b, NodeShape (length (we_pats env)) (ownArity b rhs)) | (b, rhs) <- pairs ]
           env'   = env { we_nodes = foldl' (\m (b, s) -> extendVarEnv m b s) (we_nodes env) shapes }
