@@ -1,9 +1,9 @@
 {-# LANGUAGE AllowAmbiguousTypes, DataKinds, DependentTypes, GADTs #-}
 {-# LANGUAGE ScopedTypeVariables, TypeFamilies, TypeOperators #-}
-module SystemDECheckedReflectProvider (Nat(..), Plus, Vec(..), first, step, fromMatch, composed, liftApplication, retainedExample, retainedDemand, reflectEq) where
+module SystemDECheckedReflectProvider (Nat(..), Plus, Vec(..), first, step, fromMatch, composed, liftApplication, retainedExample, retainedDemand, programRefl, reflectEq) where
 
 import qualified Data.Type.Equality as Equality
-import GHC.TerminationMode (L, reflectEq)
+import GHC.TerminationMode (L, P, reflectEq)
 
 data Nat = Z | S Nat
 
@@ -66,3 +66,7 @@ retainedExample = first (retainedStep Z (retainedMatch (S Z) (rightZero (S Z)) (
 
 retainedDemand :: Vec ('S 'Z) Int
 retainedDemand = retainedMatch (S Z) (error "retained proof") (42 :> VNil)
+
+{-# NOINLINE programRefl #-}
+programRefl :: foreach (n %P :: Nat) -> Int -> Int
+programRefl n value = reflectEq (Equality.Refl :: n Equality.:~: n) value

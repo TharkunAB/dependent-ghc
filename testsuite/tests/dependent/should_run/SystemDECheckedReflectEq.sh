@@ -159,6 +159,16 @@ import GHC.TerminationMode (P)
 bad :: foreach (n %P :: Mode.Nat) -> (Mode.Plus n 'Mode.Z :~: n) -> Bool
 bad n Refl = Mode.reflectEq (Refl :: Mode.Plus n 'Mode.Z :~: n) True
 HASKELL
+reject different-programmatic 'reflectEq requires convertible endpoints' DependentTypes <<'HASKELL'
+import GHC.TerminationMode (P)
+bad :: foreach (n %P :: Mode.Nat) -> foreach (m %P :: Mode.Nat) -> Bool
+bad n m = Mode.reflectEq (Refl :: n :~: m) True
+HASKELL
+reject boxed-programmatic 'The first argument of reflectEq must be Refl' DependentTypes <<'HASKELL'
+import GHC.TerminationMode (P)
+bad :: foreach (n %P :: Mode.Nat) -> (n :~: n) -> Bool
+bad _ proof = Mode.reflectEq proof True
+HASKELL
 reject retained-shadowing 'reflectEq requires convertible endpoints' DependentTypes <<'HASKELL'
 import GHC.TerminationMode (L)
 bad :: foreach (n %L :: Mode.Nat) -> (Mode.Plus n 'Mode.Z :~: n) -> Bool

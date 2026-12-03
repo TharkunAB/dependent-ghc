@@ -2,8 +2,10 @@
 (41,True,True)
 (True,True,True)
 (42,True)
+43
 (42,False,42,True)
 (41,True,True)
 (True,True,True)
 (42,True)
+43
 Check.hs:6:7: error: [GHC-93017]

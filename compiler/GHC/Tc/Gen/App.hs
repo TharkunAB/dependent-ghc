@@ -657,21 +657,25 @@ tcReflectEq original args result_ty = do
     check_endpoints witness lhs rhs = do
       scope <- getLclEnvTypeEnv <$> getLclEnv
       let problem = ReflectEqEndpoints lhs rhs
-          rigid ty = not (hasCoercionHole ty || anyFreeVarsOfType (not . rigid_var scope) ty)
+          reflexive = lhs `tcEqType` rhs
+          rigid ty = not (hasCoercionHole ty || anyFreeVarsOfType (not . rigid_var scope reflexive) ty)
       unless (typeKind lhs `tcEqType` typeKind rhs && all rigid [lhs, rhs]) $
         reject problem
-      loc <- getCtLocM (lexprCtOrigin witness) (Just TypeLevel)
-      Reduction left lhs' <- tcRewriteFamilyAxioms loc lhs
-      Reduction right rhs' <- tcRewriteFamilyAxioms loc rhs
-      let co = left `mkTransCo` mkSymCo right
-      if lhs' `tcEqType` rhs' && rigid (mkCoercionTy co)
-        then return co
+      if reflexive
+        then return (mkNomReflCo lhs)
         else do
-          givens <- filter isCoVar <$> getLexicalGivens
-          zonked <- traverse (liftZonkM . zonkId) givens
-          case mapMaybe (match_given rigid lhs rhs) zonked of
-            outer_co : _ -> return outer_co
-            [] -> reject problem
+          loc <- getCtLocM (lexprCtOrigin witness) (Just TypeLevel)
+          Reduction left lhs' <- tcRewriteFamilyAxioms loc lhs
+          Reduction right rhs' <- tcRewriteFamilyAxioms loc rhs
+          let co = left `mkTransCo` mkSymCo right
+          if lhs' `tcEqType` rhs' && rigid (mkCoercionTy co)
+            then return co
+            else do
+              givens <- filter isCoVar <$> getLexicalGivens
+              zonked <- traverse (liftZonkM . zonkId) givens
+              case mapMaybe (match_given rigid lhs rhs) zonked of
+                outer_co : _ -> return outer_co
+                [] -> reject problem
 
     match_given rigid lhs rhs cv
       | Just (Nominal, a, b) <- getEqPredTys_maybe (varType cv)
@@ -683,13 +687,13 @@ tcReflectEq original args result_ty = do
         else Nothing
       | otherwise = Nothing
 
-    rigid_var scope v
+    rigid_var scope reflexive v
       | isTyVar v = not (isTcTyVar v && isMetaTyVar v)
       | isNonCoVarId v, isLocalId v
       , not (isExternalName (idName v))
-      , varTermMode v == LogicalMode
       , Just ATcId { tct_id = binder } <- lookupNameEnv scope (idName v)
-      , binder == v, varTermMode binder == LogicalMode
+      , binder == v, varTermMode binder == varTermMode v
+      , reflexive || varTermMode binder == LogicalMode
       , let domain = varType binder
       , not (hasCoercionHole domain || hasCoercionHole (varType v))
       , varType v `tcEqType` domain
@@ -703,6 +707,8 @@ context. Check this premise before introducing its equality. The source
 entry has an empty congruence context. A future caller under congruence
 must keep the outer context separate from its added binders. An endpoint can
 mention a retained logical variable whose Id agrees with its lexical binding.
+Reflexivity can mention a lexical programmatic index as well. A nominal
+reflexive coercion uses the index only in its type and leaves it unevaluated.
 Its closed structural domain must also agree. Check the occurrence and the
 binder so that a type occurrence alone cannot supply logical scope.
 
