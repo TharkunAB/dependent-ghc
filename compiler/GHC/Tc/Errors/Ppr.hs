@@ -4355,12 +4355,12 @@ pprHoleFit (HFDC sWrp sWrpVars sTy sProv sMs) (TcHoleFit (HoleFit {..})) =
  hang display 2 provenance
  where tyApp = sep $ zipWith pprArg vars hfWrap
          where pprArg b arg = case binderFlag b of
-                                Specified -> text "@" <> pprParendType arg
+                                InvisibleForAll _ SpecifiedSpec -> text "@" <> pprParendType arg
                                   -- Do not print type application for inferred
                                   -- variables (#16456)
-                                Inferred  -> empty
-                                Required  -> pprPanic "pprHoleFit: bad Required"
-                                                         (ppr b <+> ppr arg)
+                                InvisibleForAll _ InferredSpec -> empty
+                                RequiredForAll _ -> pprPanic "pprHoleFit: bad Required"
+                                                             (ppr b <+> ppr arg)
        tyAppVars = sep $ punctuate comma $
            zipWith (\v t -> ppr (binderVar v) <+> text "~" <+> pprParendType t)
            vars hfWrap
@@ -8989,9 +8989,17 @@ pprHsCtxt = \case
                 <+> text "or import a matchable synonym." ]
     where
       (binder, annotation) = case forall_vis of
-        Nothing        -> (text "arrow", text "'%M ->'")
-        Just Required  -> (text "visible forall", text "'forall ... -> @M'")
-        Just Invisible{} -> (text "invisible forall", text "'forall ... . @M'")
+        Nothing -> (text "arrow", text "'%M ->'")
+        Just (RequiredForAll ProgrammaticMode) ->
+          (text "visible forall", text "'forall ... -> @M'")
+        Just (InvisibleForAll ProgrammaticMode _) ->
+          (text "invisible forall", text "'forall ... . @M'")
+        Just (RequiredForAll LogicalMode) ->
+          (text "visible logical forall", text "'forall (a %L) -> @M'")
+        Just (InvisibleForAll LogicalMode spec) ->
+          (text "invisible logical forall", text $ case spec of
+              SpecifiedSpec -> "'forall (a %L). @M'"
+              InferredSpec  -> "'forall {a %L}. @M'")
   TySynErrCtxt tc ->
     text "In the expansion of type synonym" <+> quotes (ppr tc)
   RoleAnnotErrCtxt name ->
