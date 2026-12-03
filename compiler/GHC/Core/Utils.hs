@@ -44,7 +44,7 @@ module GHC.Core.Utils (
 
         -- * Manipulating data constructors and types
         exprToType,
-        applyTypeToArgs, isVacuousRetainedBinder,
+        applyTypeToArgs, applyTypeToArgHoles, isVacuousRetainedBinder,
         dataConRepInstPat, dataConRepFSInstPat, dataConOrigInstPat,
         isEmptyTy, normSplitTyConApp_maybe,
 
@@ -76,10 +76,11 @@ import GHC.Platform
 
 import GHC.Core
 import GHC.Core.Ppr
-import GHC.Core.FVs( exprFreeVars, bindFreeVars )
+import GHC.Core.FVs( exprFreeVars, exprsFreeVars, bindFreeVars )
 import GHC.Core.DataCon
 import GHC.Core.Type as Type
-import GHC.Core.TyCo.Rep ( Type(DepDictTy, DepFunTy) )
+import GHC.Core.TyCo.Rep ( Type(DepDictTy, DepFunTy, FunTy, ft_af, ft_ma, ft_mult, ft_arg, ft_res) )
+import GHC.Core.TyCo.Subst ( hasRuntimeIdTy, substNativeIndexBndr )
 import GHC.Core.Predicate( isEqPred )
 import GHC.Core.Predicate( isUnaryClass )
 import GHC.Core.FamInstEnv
@@ -255,63 +256,184 @@ Various possibilities suggest themselves:
 Note that there might be existentially quantified coercion variables, too.
 -}
 
+{- Note [Single-pass application spine hole types]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In RetainedCore mode, the simplifier inspects 'sc_hole_ty' on every value
+argument in an application spine (in 'rebuildCall' and 'simplArg'). Computing
+@exprType fun@ separately at each 'App' node walks the prefix of the spine
+again for every argument. When 'applyTypeToArgs' also substitutes each
+'DepFunTy' binder one by one, a spine of @k@ retained arguments takes O(k^3)
+work.
+
+Two changes keep both operations linear in the spine length:
+
+1. 'applyTypeToArgs' accumulates consecutive 'DepFunTy' and 'DepDictTy' value
+   arguments in a single 'IdSubstEnv' and flushes it once at the end of the
+   value-argument run (or before a 'Type'/'Coercion' argument).
+
+2. 'applyTypeToArgHoles' walks a spine @(hd, args)@ once from @exprType hd@
+   and produces the list of 'OutType' hole types for @args@. At each 'FunTy',
+   'DepFunTy', and 'DepDictTy' step, it builds the outer constructor directly
+   with a lazy result-type thunk. Callers that only check the outer arrow form
+   or the argument domain type never force the substitution of the remaining
+   result telescope.
+-}
+
+-- | Check whether a Core argument expression matches a retained binder's domain.
+-- See Notes [Function-valued retained binders] and
+-- [Opaque runtime index values] in GHC.Core.Type.
+retainedAppArgMatches :: Id -> CoreExpr -> Bool
+retainedAppArgMatches b arg
+  | isNativeIndexFunctionId b
+  = case nativeIndexFunctionArgIndex arg of
+      Just index -> typeKind index `eqType` varType b
+      Nothing    -> False
+  | isNativeOpaqueValueId b
+  , Just index <- retainedArgIndex arg
+  = typeKind index `eqType` varType b
+  | otherwise = False
+
 applyTypeToArgs :: HasDebugCallStack => Type -> [CoreExpr] -> Type
 -- ^ Determines the type resulting from applying an expression with given type
---- to given argument expressions.
+-- to given argument expressions.
+-- See Note [Single-pass application spine hole types].
 applyTypeToArgs op_ty args
-  = go op_ty args
+  = go_val emptyVarEnv [] op_ty args
   where
-    go op_ty []                   = op_ty
-    go op_ty (Type ty : args)     = go_ty_args op_ty [ty] args
-    go op_ty (Coercion co : args) = go_ty_args op_ty [mkCoercionTy co] args
-    go op_ty (arg : args)
-      | DepDictTy b res_ty <- coreFullView op_ty
-      = case arg of
-          Var dict
-            | isNativeClassDictionaryId b
-            , isNativeClassDictionaryId dict
-            , varType b `eqType` varType dict
-            -> let in_scope = mkInScopeSet (tyCoVarsOfType res_ty `unionVarSet` exprFreeVars arg)
-               in go (substTy (Subst in_scope (unitVarEnv b arg) emptyVarEnv emptyVarEnv) res_ty) args
-          _ -> panic "applyTypeToArgs: invalid dependent dictionary argument"
-    go op_ty (arg : args)
-      | DepFunTy _ b res_ty <- coreFullView op_ty
-      , isNativeOpaqueValueId b
-      , retained_arg b res_ty arg
-      = let in_scope = mkInScopeSet (tyCoVarsOfType res_ty `unionVarSet` exprFreeVars arg)
-        in go (substTy (Subst in_scope (unitVarEnv b arg) emptyVarEnv emptyVarEnv) res_ty) args
-    -- See Note [Vacuous retained applications].
-    go op_ty (_ : args)
-      | DepFunTy _ b res_ty <- coreFullView op_ty
-      , isVacuousRetainedBinder b res_ty
-      = go res_ty args
-    go op_ty (_ : args)           | Just (_, _, _, _, res_ty) <- splitFunTy_maybe op_ty
-                                  = go res_ty args
-    go _ args = pprPanic "applyTypeToArgs" (panic_msg args)
+    flush id_env rev_args ty
+      | isEmptyVarEnv id_env || not (hasRuntimeIdTy ty) = ty
+      | otherwise
+      = let in_scope = mkInScopeSet (tyCoVarsOfType ty `unionVarSet` exprsFreeVars rev_args)
+        in substTy (Subst in_scope id_env emptyVarEnv emptyVarEnv) ty
 
-    -- See Notes [Function-valued retained binders] and
-    -- [Opaque runtime index values] in GHC.Core.Type.
-    retained_arg b _ arg
-      | isNativeIndexFunctionId b
-      = case nativeIndexFunctionArgIndex arg of
-          Just index -> typeKind index `eqType` varType b
-          Nothing -> False
-      | isNativeOpaqueValueId b
-      , Just index <- retainedArgIndex arg
-      = typeKind index `eqType` varType b
-      | otherwise = False
+    go_val id_env rev_args ty [] = flush id_env rev_args ty
+    go_val id_env rev_args ty (Type t : rest)
+      = go_ty_args (flush id_env rev_args ty) [t] rest
+    go_val id_env rev_args ty (Coercion co : rest)
+      = go_ty_args (flush id_env rev_args ty) [mkCoercionTy co] rest
+    go_val id_env rev_args ty (arg : rest)
+      | DepDictTy b res_ty <- coreFullView ty
+      = let b_ty = flush id_env rev_args (varType b)
+        in case arg of
+             Var dict
+               | isNativeClassDictionaryId b
+               , isNativeClassDictionaryId dict
+               , b_ty `eqType` varType dict
+               -> go_val (extendVarEnv id_env b arg) (arg : rev_args) res_ty rest
+             _ -> panic "applyTypeToArgs: invalid dependent dictionary argument"
+    go_val id_env rev_args ty (arg : rest)
+      | DepFunTy _ b res_ty <- coreFullView ty
+      = let b' | isEmptyVarEnv id_env || not (hasRuntimeIdTy (varType b)) = b
+               | otherwise = setVarType b (flush id_env rev_args (varType b))
+        in if isNativeOpaqueValueId b' && retainedAppArgMatches b' arg
+             then go_val (extendVarEnv id_env b arg) (arg : rev_args) res_ty rest
+             -- See Note [Vacuous retained applications].
+             else if isVacuousRetainedBinder b res_ty
+               then go_val (delVarEnv id_env b) rev_args res_ty rest
+               else pprPanic "applyTypeToArgs" (panic_msg (arg : rest))
+    go_val id_env rev_args ty (_ : rest)
+      | Just (_, _, _, _, res_ty) <- splitFunTy_maybe ty
+      = go_val id_env rev_args res_ty rest
+    go_val _ _ _ rest = pprPanic "applyTypeToArgs" (panic_msg rest)
 
     -- go_ty_args: accumulate type arguments so we can
     -- instantiate all at once with piResultTys
-    go_ty_args op_ty rev_tys (Type ty : args)
-       = go_ty_args op_ty (ty:rev_tys) args
-    go_ty_args op_ty rev_tys (Coercion co : args)
-       = go_ty_args op_ty (mkCoercionTy co : rev_tys) args
-    go_ty_args op_ty rev_tys args
-       = go (piResultTys op_ty (reverse rev_tys)) args
+    go_ty_args ty rev_tys (Type t : rest)
+       = go_ty_args ty (t : rev_tys) rest
+    go_ty_args ty rev_tys (Coercion co : rest)
+       = go_ty_args ty (mkCoercionTy co : rev_tys) rest
+    go_ty_args ty rev_tys rest
+       = go_val emptyVarEnv [] (piResultTys ty (reverse rev_tys)) rest
 
     panic_msg as = vcat [ text "Type:" <+> ppr op_ty
                         , text "Args:" <+> ppr args
+                        , text "Args':" <+> ppr as ]
+
+-- | Compute the substituted hole type before each argument in an application
+-- spine in one left-to-right pass over the head type.
+-- See Note [Single-pass application spine hole types].
+applyTypeToArgHoles :: HasDebugCallStack => Subst -> Type -> [CoreExpr] -> [Type]
+applyTypeToArgHoles env_subst hd_ty args0
+  = go_val emptyVarEnv (mkInScopeSet (tyCoVarsOfType hd_ty)) hd_ty args0
+  where
+    env_empty = isEmptySubst env_subst
+
+    subst_in id_env in_scope ty
+      | isEmptyVarEnv id_env || not (hasRuntimeIdTy ty) = ty
+      | otherwise = substTy (Subst in_scope id_env emptyVarEnv emptyVarEnv) ty
+
+    subst_out_raw ty
+      | env_empty = ty
+      | otherwise = substTy env_subst ty
+
+    subst_out id_env in_scope ty = subst_out_raw (subst_in id_env in_scope ty)
+
+    step_in_bndr id_env in_scope b
+      | isEmptyVarEnv id_env = (emptySubst, b)
+      | otherwise            = substNativeIndexBndr (Subst in_scope id_env emptyVarEnv emptyVarEnv) b
+
+    step_out_bndr b_in
+      | env_empty = (env_subst, b_in)
+      | otherwise = substNativeIndexBndr env_subst b_in
+
+    subst_under in_subst1 env_subst1 res_ty =
+      let res_in = if isEmptySubst in_subst1 then res_ty else substTy in_subst1 res_ty
+      in if env_empty then res_in else substTy env_subst1 res_in
+
+    go_val _ _ _ [] = []
+    go_val id_env in_scope ty args@(Type {} : _)
+      = go_ty_args (subst_in id_env in_scope ty) [] args
+    go_val id_env in_scope ty args@(Coercion {} : _)
+      = go_ty_args (subst_in id_env in_scope ty) [] args
+    go_val id_env in_scope ty (arg : rest)
+      | DepDictTy b res_ty <- coreFullView ty
+      = let !(in_subst1, b_in)   = step_in_bndr id_env in_scope b
+            !(env_subst1, b_out) = step_out_bndr b_in
+            res_out = subst_under in_subst1 env_subst1 res_ty
+            hole_ty = DepDictTy b_out res_out
+        in case arg of
+             Var dict
+               | isNativeClassDictionaryId b_in
+               , isNativeClassDictionaryId dict
+               , varType b_in `eqType` varType dict
+               -> let in_scope' = extendInScopeSet in_scope b `extendInScopeSetSet` exprFreeVars arg
+                  in hole_ty : go_val (extendVarEnv id_env b arg) in_scope' res_ty rest
+             _ -> panic "applyTypeToArgHoles: invalid dependent dictionary argument"
+    go_val id_env in_scope ty (arg : rest)
+      | DepFunTy vis b res_ty <- coreFullView ty
+      = let !(in_subst1, b_in)   = step_in_bndr id_env in_scope b
+            !(env_subst1, b_out) = step_out_bndr b_in
+            res_out = subst_under in_subst1 env_subst1 res_ty
+            hole_ty = DepFunTy vis b_out res_out
+        in if isNativeOpaqueValueId b_in && retainedAppArgMatches b_in arg
+             then let in_scope' = extendInScopeSet in_scope b `extendInScopeSetSet` exprFreeVars arg
+                  in hole_ty : go_val (extendVarEnv id_env b arg) in_scope' res_ty rest
+             else if isVacuousRetainedBinder b res_ty
+               then hole_ty : go_val (delVarEnv id_env b) (extendInScopeSet in_scope b) res_ty rest
+               else pprPanic "applyTypeToArgHoles" (panic_msg (arg : rest))
+    go_val id_env in_scope ty (_ : rest)
+      | Just (af, ma, mult, arg_ty, res_ty) <- splitFunTy_maybe ty
+      = let hole_ty = FunTy { ft_af   = af
+                            , ft_ma   = subst_out id_env in_scope ma
+                            , ft_mult = subst_out id_env in_scope mult
+                            , ft_arg  = subst_out id_env in_scope arg_ty
+                            , ft_res  = subst_out id_env in_scope res_ty }
+        in hole_ty : go_val id_env in_scope res_ty rest
+    go_val _ _ _ rest = pprPanic "applyTypeToArgHoles" (panic_msg rest)
+
+    go_ty_args _ _ [] = []
+    go_ty_args base_ty rev_tys (Type t : rest)
+      = let hole_ty = subst_out_raw (if null rev_tys then base_ty else piResultTys base_ty (reverse rev_tys))
+        in hole_ty : go_ty_args base_ty (t : rev_tys) rest
+    go_ty_args base_ty rev_tys (Coercion co : rest)
+      = let hole_ty = subst_out_raw (if null rev_tys then base_ty else piResultTys base_ty (reverse rev_tys))
+        in hole_ty : go_ty_args base_ty (mkCoercionTy co : rev_tys) rest
+    go_ty_args base_ty rev_tys rest
+      = let ty' = piResultTys base_ty (reverse rev_tys)
+        in go_val emptyVarEnv (mkInScopeSet (tyCoVarsOfType ty')) ty' rest
+
+    panic_msg as = vcat [ text "Type:" <+> ppr hd_ty
+                        , text "Args:" <+> ppr args0
                         , text "Args':" <+> ppr as ]
 
 mkCastMCo :: CoreExpr -> MCoercionR -> CoreExpr
