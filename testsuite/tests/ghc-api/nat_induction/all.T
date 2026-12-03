@@ -44,6 +44,7 @@ test('NatNativeDriver',
                    'NatNativeBoxedTheorem.hs', 'NatNativeBoxedClient.hs',
                    'NatNativeBoxedList.hs', 'NatNativeBoxedListClient.hs',
                    'NatNativeBoxedAssoc.hs', 'NatNativeBoxedAssocClient.hs', 'NatNativeSuccRight.hs',
+                   'NatNativeOrdinaryHelper.hs', 'NatNativeOrdinaryHelperClient.hs',
                    'NatNativeListTransport.hs', 'NatNativeListClient.hs',
                    'NatNativeAssocTransport.hs', 'NatNativeAssocClient.hs',
                    'NatNativeCallbackProvider.hs', 'NatNativeCallbackClient.hs'] +

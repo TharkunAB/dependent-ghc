@@ -763,6 +763,10 @@ Options affecting code generation
     client can apply the proof to a finite constructor expression. The
     erased transport has no runtime dependency on the proof.
 
+    The module may also define one ordinary nonrecursive value or function.
+    Its body must be independent of the checked binding and the retained
+    proof. An exported helper uses the ordinary Haskell compilation path.
+
     Use a module pragma to select the producer in a mixed ``--make`` build::
 
         {-# OPTIONS_GHC -fchecked-native-nat-transport #-}

@@ -385,3 +385,44 @@ cp "$fixtures/NatNativeBoxedAssocClient.hs" "$boxed_assoc/client/Client.hs"
         printf 'PASS source-hidden boxed associativity and successor -O%s case Refl\n' "$opt"
     done
 )
+
+helper_case="$work/ordinary-helper"
+mkdir -p "$helper_case/provider/Sample" "$helper_case/client"
+cp "$fixtures/Rows.hs" "$helper_case/provider/Sample"
+cp "$fixtures/NatNativeOrdinaryHelper.hs" "$helper_case/provider/Sample/OrdinaryHelper.hs"
+cp "$fixtures/NatNativeOrdinaryHelperClient.hs" "$helper_case/client/Client.hs"
+for opt in 0 2; do
+    out="$helper_case/out-$opt"
+    (
+        cd "$helper_case/provider"
+        flags=("-O$opt" -dcore-lint -dstg-lint -hidir "$out" -odir "$out")
+        "${ghc[@]}" "${flags[@]}" -c Sample/Rows.hs
+        "${ghc[@]}" "${flags[@]}" -i"$out" "$flag" -c Sample/OrdinaryHelper.hs
+        nm -a "$out/Sample/OrdinaryHelper.o" > provider.symbols
+        grep -Fq 'SampleziOrdinaryHelper_helper_closure' provider.symbols
+        grep -Fq 'SampleziOrdinaryHelper_transport_closure' provider.symbols
+        if [[ $opt == 0 ]]; then
+            sha256sum "$out"/Sample/OrdinaryHelper.{hi,o} > provider.sha
+            sed 's/^helper force = .*/helper force = helper force/' Sample/OrdinaryHelper.hs > Rejected.hs
+            if "${ghc[@]}" "${flags[@]}" -i"$out" "$flag" -c Rejected.hs > refused.log 2>&1; then
+                exit 1
+            fi
+            grep -Fq 'expected at most one independent nonrecursive ordinary helper' refused.log
+            sed 's/reflectEq (rightIdentity n)/reflectEq (id n)/' Sample/OrdinaryHelper.hs > Rejected.hs
+            if "${ghc[@]}" "${flags[@]}" -i"$out" "$flag" -c Rejected.hs > refused.log 2>&1; then
+                exit 1
+            fi
+            grep -Fq 'expected the exact local proof binding' refused.log
+            sha256sum --quiet -c provider.sha
+            printf 'REJECT recursive helper and nonlocal witness and preserve checked native pair\n'
+        fi
+    )
+    (
+        cd "$helper_case/client"
+        "${ghc[@]}" "-O$opt" -fforce-recomp -dcore-lint -dstg-lint -i -i"$out" -c Client.hs
+        nm -u Client.o | grep -Eq 'SampleziOrdinaryHelper_transport_(info|closure)$'
+        "${ghc[@]}" Client.o "$out"/Sample/{Rows,OrdinaryHelper}.o -o run
+        test "$(./run)" = '(9,23,True,True)'
+        printf 'PASS source-hidden ordinary helper with checked transport -O%s\n' "$opt"
+    )
+done
