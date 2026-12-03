@@ -8982,24 +8982,22 @@ pprHsCtxt = \case
     vcat [ text "The kind synonym" <+> quotes (ppr name)
            <+> text "supplies an unmatchable (U)" <+> binder <> dot
          , text "This declaration requires a matchable (M)" <+> binder <> dot
-         , if local
-           then text "Use" <+> annotation
-                <+> text "in the synonym's definition, or use a separate matchable synonym here."
-           else text "Use a kind with a matchable" <+> binder
-                <+> text "or import a matchable synonym." ]
+         , case annotation of
+             Just spelling | local -> text "Use" <+> spelling
+                 <+> text "in the synonym's definition, or use a separate matchable synonym here."
+             _ -> text "Use a kind with a matchable" <+> binder
+                 <+> text "or import a matchable synonym." ]
     where
       (binder, annotation) = case forall_vis of
-        Nothing -> (text "arrow", text "'%M ->'")
+        Nothing -> (text "arrow", Just (text "'%M ->'"))
         Just (RequiredForAll ProgrammaticMode) ->
-          (text "visible forall", text "'forall ... -> @M'")
+          (text "visible forall", Just (text "'forall ... -> @M'"))
         Just (InvisibleForAll ProgrammaticMode _) ->
-          (text "invisible forall", text "'forall ... . @M'")
+          (text "invisible forall", Just (text "'forall ... . @M'"))
         Just (RequiredForAll LogicalMode) ->
-          (text "visible logical forall", text "'forall (a %L) -> @M'")
-        Just (InvisibleForAll LogicalMode spec) ->
-          (text "invisible logical forall", text $ case spec of
-              SpecifiedSpec -> "'forall (a %L). @M'"
-              InferredSpec  -> "'forall {a %L}. @M'")
+          (text "visible logical forall", Nothing)
+        Just (InvisibleForAll LogicalMode _) ->
+          (text "invisible logical forall", Nothing)
   TySynErrCtxt tc ->
     text "In the expansion of type synonym" <+> quotes (ppr tc)
   RoleAnnotErrCtxt name ->
