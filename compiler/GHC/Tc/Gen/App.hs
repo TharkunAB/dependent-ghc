@@ -8698,10 +8698,10 @@ the source, from the exact enumeration. For a variable, use the renamed
 occurrence to look up the skolem. The local environment can index a fresh
 skolem with its old source name. Check mode and identity on that binding.
 
-This pass checks applications to direct local callees. Until source
-formation and separate compilation are qualified, reject imports, generated
-applications, and deferred errors. Other instantiation paths still reject
-logical binders. This check does not enable logical forall declarations.
+This pass checks applications to direct local callees. Reject imports until
+the full source check has passed through separate compilation. Also reject
+generated applications and deferred errors. Other instantiation paths still
+reject logical binders.
 -}
 
 -- See Note [Visible type application and abstraction]

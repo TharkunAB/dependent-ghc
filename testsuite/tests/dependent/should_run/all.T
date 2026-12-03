@@ -629,6 +629,12 @@ test('LogicalEnumerationArguments',
                    'LogicalEnumerationProvider.hs'])],
      run_command, ['bash LogicalEnumerationArguments.sh "{compiler}" "{libdir}"'])
 
+test('SystemDEErasedLogical',
+     [only_ways(['normal']),
+      extra_files(['SystemDEErasedLogical.sh', 'SystemDEErasedLogical.hs',
+                   'SystemDEErasedLogicalProvider.hs'])],
+     run_command, ['bash SystemDEErasedLogical.sh "{compiler}" "{libdir}"'])
+
 test('SystemDELogicalTidyResult',
      [only_ways(['normal']), extra_files(['SystemDELogicalTidyResultProvider.hs'])],
      multimod_compile_and_run, ['SystemDELogicalTidyResult', '-O0 -dcore-lint -dstg-lint'])

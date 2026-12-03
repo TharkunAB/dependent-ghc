@@ -51,14 +51,36 @@ alternative even when the condition is a constant. A conditional that
 uses a user-defined `ifThenElse` requires a separate derivation for that
 function call.
 
-Logical erased forall declarations remain unavailable in source. The
-ordinary explicit type application checker handles internally supplied
-specified logical foralls for direct local calls. It checks a promoted
-nullary constructor of the declared enumeration or the exact lexical
-logical skolem. It checks the argument before substituting it into the
-result. Implicit term and kind instantiation lack a logical premise
-and remain restricted. Imported logical foralls need a source and
-interface round trip before the direct-call check can admit them.
+A complete function signature can specify an erased logical argument in its
+outer telescope. The binder must be named and have a closed monomorphic
+lifted enumeration kind. For example:
+
+```haskell
+{-# LANGUAGE DataKinds, DependentTypes, ScopedTypeVariables, TypeApplications #-}
+
+import Data.Proxy (Proxy(..))
+import GHC.TerminationMode (L)
+
+data Colour = Red | Green
+
+checked :: forall (c %L :: Colour). Proxy c
+checked = Proxy
+
+forward :: forall (c %L :: Colour). Proxy c
+forward = checked @c
+
+red :: Proxy 'Red
+red = checked @'Red
+```
+
+Supply the argument with a written `@` to a directly named function in
+the same module. The checker accepts a promoted constructor of the declared
+enumeration or the exact lexical variable bound by a logical forall. It
+rejects programmatic variables, wildcard arguments, implicit instantiation,
+derived arguments, and applications after a runtime argument or dictionary.
+Template Haskell formation and deferred checking remain disabled for this
+form. The interface preserves the binder mode. The checker still requires
+callers to stay in the defining module when they supply this argument.
 
 ## Typing and evidence
 
@@ -74,7 +96,7 @@ System DE proves weak normalization of closed logical terms. Its natural success
 
 A Haskell case expression can observe the head of a constructor while its fields remain suspended. Start by admitting closed finite logical data and variables with a logical derivation. Track the fields required by the interpretation of each constructor. This check is static. Ordinary Haskell data must retain its lazy behavior. Strict fields force only weak head normal form.
 
-The initial logical fragment accepts finite constructor trees and locally bound logical arguments. An open family application, a stuck or diverging closed family application, or a source equation admitted by a termination assumption supplies no derivation under these rules. An erased logical index will need the same check at instantiation. Keep the distinctions in the elaborator, interface reader and optional Core Lint.
+The initial logical fragment accepts finite constructor trees and locally bound logical arguments. An open family application, a stuck or diverging closed family application, or a source equation admitted by a termination assumption supplies no derivation under these rules. Explicit erased logical arguments use this check before substitution. Keep the distinctions in the elaborator, interface reader and optional Core Lint.
 
 For general positive datatypes, define the interpretation of admissible values. Prove the constructor, recursor, substitution and conversion cases. For recursive source definitions and closed type families, check coverage over the reachable pattern vectors and justify termination across the recursive group. A totality verdict can select candidates to check. A checked logical derivation must survive substitution, separate compilation and optimization.
 
