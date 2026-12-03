@@ -29,7 +29,7 @@ loopA = loopB
 loopB :: Nat
 loopB = loopA
 
--- The recursive function escapes as an argument.
+-- The recursive function escapes as a value.
 data Rose = Rose (List Rose)
 
 mapR :: (a -> b) -> List a -> List b
@@ -37,7 +37,7 @@ mapR _ []       = []
 mapR f (x : xs) = f x : mapR f xs
 
 size :: Rose -> List Nat
-size (Rose ts) = mapR (\_ -> Zero) (mapR size ts)
+size (Rose ts) = const (mapR (\_ -> Zero) ts) size
 
 -- A deferred type error.
 deferred :: Nat -> Nat
