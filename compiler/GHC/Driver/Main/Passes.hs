@@ -119,7 +119,9 @@ import GHC.Core.Utils          ( exprType )
 import GHC.Core.Opt.Pipeline
 import GHC.Core.Opt.Simplify (simplifyPgm)
 import GHC.Core.Opt.Simplify.Env (SimplMode(..))
-import GHC.Core.Opt.OccurAnal (SimplCoreMode(..))
+import GHC.Core.Opt.Simplify.Inline (activeUnfolding)
+import GHC.Core.Opt.Simplify.Utils (activeRule)
+import GHC.Core.Opt.OccurAnal (OccurAnalOpts(..), SimplCoreMode(..), occurAnalysePgm)
 import GHC.Driver.Config.Core.Opt.Simplify (initSimplifyOpts, initGentleSimplMode)
 import GHC.Core.Opt.Pipeline.Types      ( CoreToDo (..))
 import GHC.Core.InstEnv
@@ -162,12 +164,12 @@ import GHC.Types.Avail (availsToNameSet)
 import GHC.Types.Error
 import GHC.Types.ForeignStubs
 import GHC.Types.Id
-import GHC.Types.Id.Info (IdDetails(DFunId, VanillaId))
+import GHC.Types.Id.Info (IdDetails(DFunId, VanillaId), isStrongLoopBreaker)
 import GHC.Types.Var (setIdDetails)
 import GHC.Types.Name.Cache (NameCache)
 import GHC.Types.Name.Env (elemNameEnv, filterNameEnv, lookupNameEnv, mapNameEnv, mkNameEnv)
 import GHC.Types.Name.Reader (ImpItemSpec(..), ImportSpec(..), gre_imp, lookupGRE_Name)
-import GHC.Types.InlinePragma (isNeverActive)
+import GHC.Types.InlinePragma (isInlinePragma, isNeverActive)
 import GHC.Types.Name.Set (NameSet, emptyNameSet, mkNameSet, elemNameSet, extendNameSet, extendNameSetList, isEmptyNameSet, nameSetElemsStable, unionNameSet)
 import GHC.Types.IPE
 import GHC.Types.Name
@@ -2250,7 +2252,23 @@ simplifyRetainedGentle env result = do
   (_, optimized) <- withTiming (hsc_logger env) (text "Simplifier" <+> brackets (ppr (mg_module result)))
                                (const ()) $
                     simplifyPgm (hsc_logger env) (hsc_unit_env env) alwaysQualify opts result
-  pure (optimized { mg_binds = simpleOptNativeProgram (mg_binds optimized) })
+  let simplified = simpleOptNativeProgram (mg_binds optimized)
+      final_binds
+        | not (gopt Opt_OmitInterfacePragmas df)
+        , any inline_loop_breaker (bindersOfBinds simplified)
+        = occurAnalysePgm (mg_module optimized) occ_opts (mg_rules optimized) simplified
+        | otherwise = simplified
+      inline_loop_breaker b = isId b
+        && isStrongLoopBreaker (idOccInfo b)
+        && isInlinePragma (idInlinePragma b)
+        && isStableUnfolding (realIdUnfolding b)
+      occ_opts = OccurAnalOpts
+        { oa_core_mode = RetainedCore
+        , oa_active_unf = activeUnfolding mode
+        , oa_active_rule = activeRule mode
+        , oa_can_drop = const True
+        }
+  pure (optimized { mg_binds = final_binds })
 
 {- Note [Private dictionary programs]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -2288,6 +2306,13 @@ binders, their proofs, and nominal conversions between eligible endpoints.
 See Note [Nominal domains in retained Gentle] in GHC.Core.Dependent.
 The standard -O1 and -O2 schedules also check any local user rules.
 See Note [Compiling native dependent modules].
+
+Gentle can remove the dictionary call that made an INLINE instance method
+a loop breaker. See Note [Checking for INLINE loop breakers] in GHC.Core.Lint.
+Gentle runs occurrence analysis before simplification. If interface pragmas
+are kept and a strong loop breaker still has a stable INLINE unfolding,
+run occurrence analysis on the result. This removes stale markers before
+CoreTidy exposes the unfoldings.
 
 A local Id can occur only in a type or coercion. Occurrence analysis must
 keep this Id in scope without adding runtime demand. A type or multiplicity
