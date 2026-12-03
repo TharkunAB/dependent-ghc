@@ -7,7 +7,9 @@ PASS rejected preprocessing preserves the existing native pair
 PASS mixed --make graph -O0 (17,27,True,True)
 PASS mixed --make graph -O2 (17,27,True,True)
 PASS mixed --make open-index equality -O0
+PASS source-hidden logical callback proof and lazy row demand -O0
 PASS mixed --make open-index equality -O2
+PASS source-hidden logical callback proof and lazy row demand -O2
 REJECT direct Refl at the open family index
 PASS rejected temporary outputs preserve the existing --make pair
 PASS source-hidden doubling transport -O0 (17,19)
