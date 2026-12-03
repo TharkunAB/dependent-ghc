@@ -1,0 +1,9 @@
+PASS retained source proof produced a normal transport
+REJECT bottomProof | base must return Refl
+REJECT unrelatedProof | recursive call does not name this declaration
+REJECT wrongPredecessor | recursive argument is not the lexical predecessor
+REJECT reversedProof | proof equality must match the transport's ordered indices
+REJECT otherFamily | proof equality must match the transport's ordered indices
+REJECT programmaticProof | proof must bind a retained logical variable of the declared Nat kind
+PASS source-hidden client -O0 (17,27,True,True)
+PASS source-hidden client -O2 (17,27,True,True)
