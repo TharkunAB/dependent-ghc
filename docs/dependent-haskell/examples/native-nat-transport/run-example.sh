@@ -134,6 +134,8 @@ sed 's/rightIdentity n) xs/rightIdentity n) (id xs)/' "$whole" > OtherPayload.hs
 reject_definition OtherPayload 'expected a whole reflectEq binding'
 sed 's/(transport) where/(transport, rightIdentity) where/' "$whole" > ExtraExport.hs
 reject_definition ExtraExport 'the transport must be the sole export'
+sed '/^rightIdentity ::/i transport extra = extra' "$whole" > DuplicateBinder.hs
+reject_definition DuplicateBinder 'Multiple declarations of'
 
 sed -e 's/reflectEq (rightIdentity n) xs/rightIdentity (type n)/' \
     -e "s/Row (Join n 'Start) a -> Row n a/Join n 'Start :~: n/" \

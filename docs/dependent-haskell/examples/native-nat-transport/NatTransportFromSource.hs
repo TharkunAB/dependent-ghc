@@ -12,7 +12,8 @@ import GHC.Driver.Env (HscEnv, hscSetFlags, hsc_dflags, hsc_home_unit, hsc_logge
 import GHC.Driver.Errors (printOrThrowDiagnostics)
 import GHC.Driver.Errors.Types (GhcMessage(GhcDriverMessage))
 import GHC.Driver.Monad (reflectGhc, reifyGhc)
-import GHC.Driver.NativeNatTransport (hscCompileNativeNatTransport)
+import GHC.Driver.NativeNatTransport
+  (checkRetainedProof, hscCompileNativeNatDefinition, hscCompileNativeNatTransport)
 import GHC.Driver.Plugins (hasNonHoleFitPlugins)
 import GHC.Driver.Session (defaultFatalMessager, defaultFlushOut)
 import GHC.Tc.Types (tcg_dependent_files, tcg_exports, tcg_rules, tcg_th_used, tcg_type_env)
@@ -23,8 +24,6 @@ import GHC.Types.TypeEnv (lookupTypeEnv)
 import GHC.Unit.Module.ModSummary (ModSummary, ms_hs_hash, ms_hsc_src, ms_hspp_opts)
 import GHC.Utils.Fingerprint (getFileHash)
 import GHC.Utils.TmpFs (TempDir(TempDir), initTmpFs, withTempDirectory)
-import NatTransportDefinition (compileDefinition)
-import NatTransportProof (checkRetainedProof)
 import System.Directory (makeAbsolute)
 import System.Environment (getArgs)
 import System.Exit (die, exitFailure)
@@ -66,7 +65,7 @@ compileRequested request source output options = do
   env <- GHC.getSession
   summary <- sourceSummary env source
   case request of
-    Definition -> compileDefinition env summary output
+    Definition -> liftIO (hscCompileNativeNatDefinition env summary output)
     Signature proof_request -> compileSignature env summary output proof_request
 
 compileSignature :: HscEnv -> ModSummary -> FilePath -> Maybe (FilePath, String)
@@ -125,7 +124,7 @@ checkProof env decl path binding = reifyGhc $ \session ->
         used_th <- readIORef (tcg_th_used tc)
         unless (not used_th && null (tcg_rules tc)) $
           die "the proof cannot use Template Haskell or rewrite rules"
-        either (die . ("invalid retained proof: " ++)) pure (checkRetainedProof decl binding checked)
+        either (die . ("invalid retained proof: " ++)) pure (checkRetainedProof decl binding tc)
         current <- getFileHash source
         unless (current == ms_hs_hash summary) (die "proof source changed during checking")
         extra <- readIORef (tcg_dependent_files tc)
