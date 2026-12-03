@@ -75,6 +75,25 @@ hadrian/build -j6 --flavour=quick --docs=none 'stage1.ghc.ghc.hs.opts += -O1' te
   --only='SystemDELogicalEqualityGate TreeInduction StructuralInductionLint NatNativeDriver NatNativeRetained NativeNatTransportEntry NatNativeInterface SystemDECheckedReflectEq SystemDELogicalCallbacks SystemDELogicalStructuralCase FiniteLogicalArgument'
 ```
 
+Two package-database tests build libraries from separate repositories. Their Makefile
+needs the package roots (the directories containing `src/`). The
+[package-database test script](docs/dependent-haskell/check-package-dbs.sh)
+checks the source paths and exports them as absolute paths before Hadrian starts.
+The following revisions match the package trees used in the preceding qualification.
+
+```sh
+sources=$(mktemp -d)
+git clone https://github.com/TharkunAB/dependent-libraries.git "$sources/libraries"
+git -C "$sources/libraries" checkout --detach 1033c7be83f71895a85eed33a621146570ae298c
+git clone https://github.com/TharkunAB/dependent-plugins.git "$sources/plugins"
+git -C "$sources/plugins" checkout --detach 0a81a0913714703f9d44f8ee91df10c98f3d2160
+docs/dependent-haskell/check-package-dbs.sh \
+  "$sources/libraries/dependent-base" "$sources/plugins/dependent-obs-eq"
+```
+
+Pass `--whole` before the two paths to run the full normal-way suite with
+the same package roots.
+
 The downstream book, *Programming Language Foundations in Haskell*, and the Showcase use distinct library inputs. The 45 book inputs match book revision `13f35935f4acdc172b93b7160ae02dcf6c6702ff`. Its verification script documents the compiler, library directory and source-path settings. Use `3b3d6e63e9799c550cb864eb2fdaf1b4f0d30b76` of `dependent-libraries` for that run. Use the earlier revision below for the Showcase, which uses `minSize`. [Book library sources](https://github.com/TharkunAB/dependent-libraries/tree/3b3d6e63e9799c550cb864eb2fdaf1b4f0d30b76) · [Showcase](docs/dependent-haskell/Showcase.hs)
 
 ```sh
@@ -97,11 +116,24 @@ child. The arithmetic helper and child checks ran with the debug lint flags
 off. The standalone induction checks also distinguish total, partial, and
 cyclic lemma operands and finite and uninhabited base fields.
 
-The Stage 2 bootstrap, registered suite, downstream book, Showcase, and
-whole normal-way run are pending for this checkpoint. The commands above
-replay the focused tests. To run the complete GHC suite, omit the
-`--only` argument and keep `--test-way=normal`. The following results
-belong to the preceding checkpoint.
+Stage 2 built from the same compiler sources. All 29 registered qualification
+tests passed in the normal way, including the native tree client and the Core
+induction checks. *Programming Language Foundations in Haskell* passed 43/43.
+The Showcase output matched all 650 expected lines.
+
+The whole normal-way GHC suite stopped at the project pause. The last progress
+report was 8,000 of 13,142, with two unexpected failures. Both
+`DepPluginsPackageDb` and `DepObsEqPackageDb` stopped before compiling their
+external package sources. The launch omitted `DEPENDENT_BASE_DIR` and
+`DEPENDENT_OBS_EQ_DIR`. The Makefile's sibling-directory lookup returned
+empty paths in the temporary checkout, so GHC looked under `/src` and reported
+GHC-49196. All four missing source paths exist in the pinned package trees
+above. Neither failure was rerun. The package-database script was checked with
+a command stub for both selections, including paths with spaces and missing
+inputs. Its test commands have not been run at this checkpoint.
+
+**Previous checkpoint.** The following whole-suite and allocation results
+apply to the earlier compiler.
 
 The unfrozen two-stage build of `06f1bc6830` completed in 9m35s on six cores. All 31 focused GHC tests passed on its dynamically linked Stage 2 compiler. The book passed 43/43, the Showcase matched all 650 lines, and the interface and source-hidden client checks passed. The native driver covered 38 cases. Real downstream clients exercised the vector transport in both directions, the library’s Leibniz equality conversion, and the successor law at two erased indices. The successor clients returned `(17,23,42,True,True)` at both optimization levels. Removing the proof, swapping the indices and passing a programmatic fixed argument each failed at compile time.
 
@@ -111,16 +143,27 @@ For eleven compiler allocation tests with measurements from the preceding public
 
 ## Where to resume
 
-1. **Check a named logical result across an interface.** A verified immediate lambda can supply a finite argument today. An ordinary imported `f :: A %L -> R` promises a finite input and can return bottom. Start with one saturated, explicitly published, nonrecursive constructor function. An O0 provider exporting `copy(..)` can supply a typed body with `readOpenDefinition`. Recheck its actual binders and fields, record the body dependency, and account for local and imported rewrite rules before using that result. Check that editing only the body recompiles an importing client. Preserve ordinary demand at both optimization levels. [Source evaluator](compiler/GHC/Tc/Gen/ClosedEval.hs) · [Core finite-argument checker](compiler/GHC/Core/Termination.hs)
-2. **Generalize induction and proof composition.** The native producer checks Nat and list proofs and boxed theorems over branching algebraic datatypes. A constructor step can use a separate hypothesis for each recursive child and checked earlier theorems at finite operands. The tree example uses a closed index kind. Open payload kinds and genuinely dependent motives still need typing and reduction rules. For the library spelling `cong Succ (proof k)`, establish the imported combinator’s proof evidence. Its current interface withholds the body. `Data.Type.Equality.apply Refl` is a smaller next case with a visible implementation. [Source proof checker](compiler/GHC/Driver/NativeNatTransport/Proof.hs) · [Native premise checker](compiler/GHC/Driver/NativeNatTransport.hs)
-3. **Complete the modal typing and equality rules.** Logical universes, general abstraction judgments and mode-preserving substitution remain open. Equality reflection must type the witness in the outer context. Congruence introduces a separate inner context. Irrelevant application also requires established irrelevance of the argument slot and agreement of the instantiated result types. Primitive coercion arguments cover selected cases. Runtime erasure of a Haskell argument alone cannot justify identifying two distinct indices. [Rule-by-rule comparison](docs/dependent-haskell/SYSTEM-DE-MODALITY.md)
-4. **Broaden source and backend support.** The opt-in producer accepts a single checked transport or boxed theorem and its retained proof. The branching path can use local checked auxiliary theorems. Existing transport examples can also include one independent nonrecursive ordinary helper. It relies on GHC’s native object backend. Default `-fno-code` supports ordinary importers through an in-memory interface. Check-only interface writes, explicit bytecode production, HIE, profiling and arbitrary mixed declaration groups need separate designs. Keep testing freshness, failure without replacing an old pair, and source-hidden imports. [Native driver suite](testsuite/tests/ghc-api/nat_induction/NatNativeDriver.sh)
-5. **Establish the correspondence with lazy execution.** The standalone Lean model proves substitution and a common finite result for Nat motives that satisfy its zero and successor premises, under any valuation of the fixed parameters. The bridge from GHC’s coercion checks to those premises remains to be proved. Run `lean -DwarningAsError=true` on the linked file with Lean 4.36.0. The separate research model also covers shared reads of finite heap values. General GHC Core and STG can also observe divergence, exceptions, `seq` and sharing. Connect checked source and Core evidence to those semantics before extending automatic erasure. [Runnable motive proof](docs/dependent-haskell/examples/native-nat-transport/FixedParameters.lean) · [Logical data and erasure](docs/dependent-haskell/SYSTEM-DE-MODALITY.md#logical-data-in-a-lazy-implementation)
+1. **Rebase onto the current integration branch first.** Fetch the current
+   `dependent-haskell` and confirm that the selected integration revision
+   contains the incoming interface-format change. Reapply the outstanding
+   System DE changes on a fresh integration branch so the published
+   `system-de` history stays intact. Before building, use the current interface
+   version on that base plus one (86 if 85 is the latest assigned suffix). This checkpoint already uses 85 for ordinary
+   `.hi` files. Check [hiVersion](compiler/GHC/Settings/Constants.hs) and
+   the separate [HIE version and header variants](compiler/GHC/Iface/Ext/Types.hs)
+   against the actual base. Keep distinct wire formats distinguishable.
+   Rebuild the compiler and libraries together, then qualify the rebased
+   compiler with the explicit package roots above.
+2. **Check a named logical result across an interface.** A verified immediate lambda can supply a finite argument today. An ordinary imported `f :: A %L -> R` promises a finite input and can return bottom. Start with one saturated, explicitly published, nonrecursive constructor function. An O0 provider exporting `copy(..)` can supply a typed body with `readOpenDefinition`. Recheck its actual binders and fields, record the body dependency, and account for local and imported rewrite rules before using that result. Check that editing only the body recompiles an importing client. Preserve ordinary demand at both optimization levels. [Source evaluator](compiler/GHC/Tc/Gen/ClosedEval.hs) · [Core finite-argument checker](compiler/GHC/Core/Termination.hs)
+3. **Generalize induction and proof composition.** The native producer checks Nat and list proofs and boxed theorems over branching algebraic datatypes. A constructor step can use a separate hypothesis for each recursive child and checked earlier theorems at finite operands. The tree example uses a closed index kind. Open payload kinds and genuinely dependent motives still need typing and reduction rules. For the library spelling `cong Succ (proof k)`, establish the imported combinator’s proof evidence. Its current interface withholds the body. `Data.Type.Equality.apply Refl` is a smaller next case with a visible implementation. [Source proof checker](compiler/GHC/Driver/NativeNatTransport/Proof.hs) · [Native premise checker](compiler/GHC/Driver/NativeNatTransport.hs)
+4. **Complete the modal typing and equality rules.** Logical universes, general abstraction judgments and mode-preserving substitution remain open. Equality reflection must type the witness in the outer context. Congruence introduces a separate inner context. Irrelevant application also requires established irrelevance of the argument slot and agreement of the instantiated result types. Primitive coercion arguments cover selected cases. Runtime erasure of a Haskell argument alone cannot justify identifying two distinct indices. [Rule-by-rule comparison](docs/dependent-haskell/SYSTEM-DE-MODALITY.md)
+5. **Broaden source and backend support.** The opt-in producer accepts a single checked transport or boxed theorem and its retained proof. The branching path can use local checked auxiliary theorems. Existing transport examples can also include one independent nonrecursive ordinary helper. It relies on GHC’s native object backend. Default `-fno-code` supports ordinary importers through an in-memory interface. Check-only interface writes, explicit bytecode production, HIE, profiling and arbitrary mixed declaration groups need separate designs. Keep testing freshness, failure without replacing an old pair, and source-hidden imports. [Native driver suite](testsuite/tests/ghc-api/nat_induction/NatNativeDriver.sh)
+6. **Establish the correspondence with lazy execution.** The standalone Lean model proves substitution and a common finite result for Nat motives that satisfy its zero and successor premises, under any valuation of the fixed parameters. The bridge from GHC’s coercion checks to those premises remains to be proved. Run `lean -DwarningAsError=true` on the linked file with Lean 4.36.0. The separate research model also covers shared reads of finite heap values. General GHC Core and STG can also observe divergence, exceptions, `seq` and sharing. Connect checked source and Core evidence to those semantics before extending automatic erasure. [Runnable motive proof](docs/dependent-haskell/examples/native-nat-transport/FixedParameters.lean) · [Logical data and erasure](docs/dependent-haskell/SYSTEM-DE-MODALITY.md#logical-data-in-a-lazy-implementation)
 
 ## Merge assessment
 
-Start the integration review against `dependent-haskell` at `85da58eb0a`. That revision is already an ancestor of the candidate. At the handoff the public archive and public base have identical source trees. Review the modal Core representation, interface reader and writer, recompilation, and Core Lint as one change. Review the source rules and the opt-in native producer as separate concerns. Any intermediate commit selected for landing needs its own buildable tests.
+The results above apply to the candidate based on `85da58eb0a`. Review the rebased candidate against the new integration revision. Review the modal Core representation, interface reader and writer, recompilation, and Core Lint as one change. Review the source rules and the opt-in native producer as separate concerns. Any intermediate commit selected for landing needs its own buildable tests.
 
-The native producer is off by default. The branch also changes shared Core, typechecking, the interface format and the boot libraries. Moving the main branch to suffix 85 requires rebuilding dependent packages. Before promoting a release compiler, run a clean bootstrap or bindist install, rebuild downstream packages with it, and compare ordinary compile cost with an identified current-base compiler. The measurements above use an earlier System DE compiler. Keep the native path experimental through integration. Completion of the full logical calculus is a separate milestone.
+The native producer is off by default. The branch also changes shared Core, typechecking, the interface format and the boot libraries. Changing the interface version requires rebuilding dependent packages. Before promoting a release compiler, run a clean bootstrap or bindist install, rebuild downstream packages with it, and compare ordinary compile cost with an identified current-base compiler. The measurements above use an earlier System DE compiler. Keep the native path experimental through integration. Completion of the full logical calculus is a separate milestone.
 
 The broader fork roadmap has 56 cards. The table counts 25 completed upstream, 26 implemented on the fork, and five partial. The five are **Dependent Haskell**, **Dependent Core language**, **Clean up the language**, **Syntactic unification**, and **Visible forall**. Those counts describe the roadmap’s examples. Full System DE and upstream acceptance have separate criteria. [Roadmap and evidence per card](docs/dependent-haskell/ROADMAP.md)
