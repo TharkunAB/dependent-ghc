@@ -94,7 +94,7 @@ import GHC.Core.UsageEnv ( UsageEnv, popUE, singleUsageUE, zeroUE )
 import GHC.Core.Coercion
 import GHC.Core.Coercion.Axiom (coAxiomBranches, coAxBranchLHS, coAxBranchRHS, coAxBranchCoVars, fromBranches)
 
-import GHC.Builtin.WiredIn.Types ( boolTy, charTy, falseDataConName, trueDataConName, doubleDataCon, doubleTy, eqClass, floatDataCon, floatTy, heqClass, intDataCon, integerTy, intTy, matchabilityTy, multiplicityTy, runtimeRepTy, nilDataCon, consDataCon, mkListTy, tupleDataCon, unitDataCon, unmatchableDataConTy, wordDataCon, wordTy )
+import GHC.Builtin.WiredIn.Types ( boolTy, charTy, doubleDataCon, doubleTy, eqClass, floatDataCon, floatTy, heqClass, intDataCon, integerTy, intTy, matchabilityTy, multiplicityTy, runtimeRepTy, nilDataCon, consDataCon, mkListTy, tupleDataCon, unitDataCon, unmatchableDataConTy, wordDataCon, wordTy )
 import GHC.Builtin.PrimOps( tagToEnumKey )
 import GHC.Builtin.KnownKeys
 import GHC.Builtin.KnownOccs ( composeIdOcc, fromIntegerClassOpOcc, negateClassOpOcc )
@@ -4716,7 +4716,7 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
                   (Just $ HsExprTcThing tc_fun)
                   (n_val_args, fun_sigma) fun_ty
            ; when (term_mode == LogicalMode) $
-               checkLogicalBoolArgument (scaledThing arg_ty) arg
+               checkLogicalEnumArgument (scaledThing arg_ty) arg
            ; let arg_pos = pos + count written_prefix_arg acc
            ; selected <- case do_ql of
                DoQL | classHasUnmatchableReceiver tc_fun
@@ -5822,30 +5822,32 @@ Interactive proof development places typed holes inside retained applications:
      preserving the known native endpoints from the expected result.
 -}
 
--- | Check a source value against the first logical operand judgment.
+-- | Check a source operand at an ordinary logical arrow.
 -- See Note [Ordinary source logical arrows].
-checkLogicalBoolArgument :: TcType -> LHsExpr GhcRn -> TcM ()
-checkLogicalBoolArgument dom arg = setSrcSpanA (getLoc arg) $ do
+checkLogicalEnumArgument :: TcType -> LHsExpr GhcRn -> TcM ()
+checkLogicalEnumArgument dom arg = setSrcSpanA (getLoc arg) $ do
   deferred <- anyDeferHoleFlags
   when deferred $ failWithTc (TcRnLogicalArrowRestriction LogicalArrowDeferredErrors)
   lcl <- getLclEnvTypeEnv <$> getLclEnv
-  let finite (L _ (HsPar _ inner)) = finite inner
-      finite (L _ (HsVar _ (L _ (WithUserRdr _ name))))
-        | name == trueDataConName || name == falseDataConName = True
+  let finite tc (L _ (HsPar _ inner)) = finite tc inner
+      finite tc (L _ (HsVar _ (L _ (WithUserRdr _ name))))
+        | isDataConName name = any ((== name) . dataConName) (tyConDataCons tc)
         | Just (ATcId { tct_id = v }) <- lookupNameEnv lcl name
-        = varTermMode v == LogicalMode && idType v `tcEqType` boolTy
-      finite _ = False
-  unless (dom `tcEqType` boolTy && finite arg) $
+        = varTermMode v == LogicalMode && idType v `tcEqType` dom
+      finite _ _ = False
+  unless (maybe False (`finite` arg) (logicalEnumerationTyCon_maybe dom)) $
     failWithTc (TcRnLogicalArrowRestriction LogicalArrowOperand)
 
 {- Note [Ordinary source logical arrows]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-The known source domain is Bool. The constructors True and False have
-no fields. Check their Name identity after renaming. A checked logical
-variable pattern supplies the other premise. Use the lexical TcId and
-its Bool type. Imported definitions and programmatic variables supply
-no premise. Ordinary type checking still checks the expression against
-the expected argument type.
+The source domain is a closed monomorphic lifted enumeration. Check a
+nullary constructor by its renamed Name in the expected datatype's
+constructor list. A checked logical variable pattern supplies the other
+premise. Use the lexical TcId and check its type against the domain.
+Ordinary type checking checks the expression against that same type.
+Imported value definitions, programmatic variables, and call results
+supply no premise. The arrow still has a Bool result. Checking the
+operand does not make the result or the function body logical.
 
 Use the mode of the exposed arrow for each explicit value application.
 This includes aliases and the results of earlier applications. Existing

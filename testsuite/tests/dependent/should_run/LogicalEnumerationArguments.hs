@@ -1,0 +1,22 @@
+{-# LANGUAGE DependentTypes #-}
+module Main (main) where
+
+import GHC.TerminationMode (L)
+import qualified LogicalEnumerationProvider as Paint
+
+passColour :: Paint.Colour %L -> Bool
+passColour colour = Paint.isRed (colour)
+
+passOrder :: Ordering %L -> Bool
+passOrder ordering = Paint.isLess ordering
+
+ordinary :: Paint.Colour -> Bool
+ordinary Paint.Red = True
+ordinary _ = False
+
+main :: IO ()
+main = print
+  ( [Paint.isRed (Paint.Red), passColour Paint.Green, Paint.isRed Paint.Blue]
+  , [passOrder LT, Paint.isLess EQ, passOrder GT]
+  , map ordinary [Paint.Red, Paint.Green, Paint.Blue]
+  )

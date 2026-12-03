@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ghc=$1
+libdir=$2
+flags=(-B"$libdir" -v0 -fforce-recomp -package-env - -no-user-package-db
+       -fdiagnostics-color=never -dcore-lint -dstg-lint)
+scratch=$PWD
+for opt in O0 O2; do
+    here=$scratch/$opt
+    mkdir -p "$here/provider" "$here/client" "$here/interfaces"
+    cp LogicalEnumerationProvider.hs "$here/provider/"
+    cp LogicalEnumerationArguments.hs "$here/client/"
+    (
+        cd "$here/provider"
+        "$ghc" "${flags[@]}" -"$opt" -fno-write-source-equations \
+            -hidir "$here/interfaces" -odir "$here/interfaces" -c LogicalEnumerationProvider.hs
+    )
+    (
+        cd "$here/client"
+        "$ghc" "${flags[@]}" -"$opt" -i"$here/interfaces" -c LogicalEnumerationArguments.hs
+        "$ghc" "${flags[@]}" "$here/interfaces/LogicalEnumerationProvider.o" LogicalEnumerationArguments.o -o control
+        ./control
+    )
+done
+
+mkdir diagnostics
+cd diagnostics
+reject() {
+    local name=$1 message=$2 status=0
+    {
+        printf '{-# LANGUAGE DependentTypes #-}\nmodule Reject where\n'
+        printf 'import GHC.TerminationMode (L)\nimport qualified LogicalEnumerationProvider as Paint\n'
+        cat
+    } > Reject.hs
+    "$ghc" "${flags[@]}" -i"$scratch/O0/interfaces" -fno-code -c Reject.hs > "$name.log" 2>&1 || status=$?
+    if [[ $status != 1 ]] || ! grep -Fq '[GHC-89317]' "$name.log" || ! grep -Fq "$message" "$name.log"; then
+        cat "$name.log" >&2
+        printf 'Unexpected result for %s (exit %s)\n' "$name" "$status" >&2
+        return 1
+    fi
+}
+
+reject ordinary-binder 'A logical argument must be a nullary constructor' <<'HASKELL'
+bad :: Paint.Colour -> Bool
+bad colour = Paint.isRed colour
+HASKELL
+reject other-constructor 'A logical argument must be a nullary constructor' <<'HASKELL'
+data Other = Red
+bad :: Bool
+bad = Paint.isRed Red
+HASKELL
+reject computed-operand 'A logical argument must be a nullary constructor' <<'HASKELL'
+bad :: Bool
+bad = Paint.acceptsBool (Paint.isRed Paint.Red)
+HASKELL
+reject parameterized-enumeration 'A logical arrow requires a closed monomorphic lifted enumeration argument' <<'HASKELL'
+data Option a = This | That
+bad :: Option Bool %L -> Bool
+bad _ = True
+HASKELL
+reject non-bool-result 'A logical arrow requires a closed monomorphic lifted enumeration argument' <<'HASKELL'
+bad :: Paint.Colour %L -> Paint.Colour
+bad colour = colour
+HASKELL

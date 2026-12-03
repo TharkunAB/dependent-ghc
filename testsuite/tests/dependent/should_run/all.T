@@ -603,3 +603,9 @@ test('SystemDEProgrammatic',
      ['SystemDEProgrammatic', '-Werror=unrecognised-modifiers -dcore-lint -dstg-lint'])
 test('SystemDELogicalBool', extra_files(['SystemDELogicalBoolProvider.hs']),
      multimod_compile_and_run, ['SystemDELogicalBool', '-O1 -dcore-lint -dstg-lint'])
+
+test('LogicalEnumerationArguments',
+     [only_ways(['normal']),
+      extra_files(['LogicalEnumerationArguments.sh', 'LogicalEnumerationArguments.hs',
+                   'LogicalEnumerationProvider.hs'])],
+     run_command, ['bash LogicalEnumerationArguments.sh "{compiler}" "{libdir}"'])

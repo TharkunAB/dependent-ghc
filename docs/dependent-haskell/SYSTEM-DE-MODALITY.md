@@ -34,6 +34,8 @@ forall (n %L :: Nat). Vec a n
 
 Omitting a mode or writing `%P` selects the programmatic mode. Multiplicity, termination and matchability are independent. For example, `a %1 %L -> b` requires a logical argument and uses it linearly. Preserve the existing meaning of a required erased binder, an invisible retained binder, and an ordinary lazy application. Print an explicit `%L` where needed for the user to recover the type.
 
+The checked ordinary source form supports `E %L -> Bool`. The domain `E` must be a closed lifted enumeration with no type parameters. Examples include `Bool`, `Ordering`, and `data Colour = Red | Green | Blue`. This form uses multiplicity `Many` and matchability `U`. Pass a nullary constructor of the domain or a variable bound by a logical arrow with that domain. A result from a call supplies no logical evidence for another call. The `Bool` result and the function body remain programmatic. An ordinary arrow such as `E -> Bool` accepts ordinary expressions as before.
+
 ## Typing and evidence
 
 A logical term can be used programmatically at the same type. This subsumption rule has a direction. An FC coercion is symmetric, so binder congruence must require the same termination mode at both ends at every role. Distinguish the termination mode of a binder from its relevance at runtime and its visibility in source. Resurrecting a context for an erased argument makes its variables relevant and preserves their termination modes. [Typing and resurrection](https://github.com/yiyunliu/LogicProgram/blob/ad37a65ffac3822040ea8a6094b86f16e62bf2c7/coq/lp.ott#L687) · [Subsumption](https://github.com/yiyunliu/LogicProgram/blob/ad37a65ffac3822040ea8a6094b86f16e62bf2c7/coq/subsumption.v#L47)

@@ -69,6 +69,7 @@ module GHC.Tc.Gen.HsType (
 
         -- Modifiers
         tcModifiersAndWarn, tcMult, tcConArrowMult, tcModifiersMult,
+        logicalEnumerationTyCon_maybe,
 
         -- Pattern type signatures
         tcHsPatSigType, tcHsTyPat, tcRuleBndrSig,
@@ -4151,7 +4152,7 @@ tc_fun_type_x check type_level_ma mode mult ty1 ty2 exp_kind = case mode_tyki mo
        ; let arg_mult = fromMaybe manyDataConTy mult'
        ; arrow <- case term_mode of
            Just (L loc LogicalMode) -> setSrcSpanA loc $
-             tcLogicalBoolArrow ty1' ty2' arg_mult (fromMaybe unmatchableDataConTy explicit_ma)
+             tcLogicalEnumArrow ty1' ty2' arg_mult (fromMaybe unmatchableDataConTy explicit_ma)
            _ -> do { ma <- maybe (type_level_ma ty2') pure explicit_ma
                    ; return (tcMkVisFunTy ma arg_mult ty1' ty2') }
        ; checkExpKind mode (HsFunTy noExtField mult ty1 ty2) arrow liftedTypeKind exp_kind }
@@ -4177,17 +4178,27 @@ tc_fun_type_x check type_level_ma mode mult ty1 ty2 exp_kind = case mode_tyki mo
                       (tcMkVisFunTy ma (fromMaybe manyDataConTy mult') ty1' ty2')
                       liftedTypeKind exp_kind }
 
--- | Construct the first checked ordinary source logical arrow.
-tcLogicalBoolArrow :: TcType -> TcType -> Mult -> Matchability -> TcM TcType
-tcLogicalBoolArrow arg res mult ma = do
+-- | Construct an ordinary source arrow with a logical enumeration argument.
+tcLogicalEnumArrow :: TcType -> TcType -> Mult -> Matchability -> TcM TcType
+tcLogicalEnumArrow arg res mult ma = do
   (arg', res', mult', ma') <- liftZonkM $
     (,,,) <$> zonkTcType arg <*> zonkTcType res <*> zonkTcType mult <*> zonkTcType ma
-  unless (arg' `tcEqType` boolTy && res' `tcEqType` boolTy
+  unless (isJust (logicalEnumerationTyCon_maybe arg') && res' `tcEqType` boolTy
           && mult' `tcEqType` manyDataConTy && ma' `tcEqType` unmatchableDataConTy) $
     failWithTc (TcRnLogicalArrowRestriction LogicalArrowShape)
   deferred <- or <$> mapM goptM [Opt_DeferTypeErrors, Opt_DeferTypedHoles, Opt_DeferOutOfScopeVariables]
   when deferred $ failWithTc (TcRnLogicalArrowRestriction LogicalArrowDeferredErrors)
   return (FunTy FTF_Logical unmatchableDataConTy manyDataConTy arg' res')
+
+-- | The finite enumeration domain supported by ordinary source logical arrows.
+-- Check the constructor shape and the closed runtime domain required by Core.
+logicalEnumerationTyCon_maybe :: TcType -> Maybe TyCon
+logicalEnumerationTyCon_maybe ty
+  | Just (tc, []) <- tcSplitTyConApp_maybe ty
+  , isEnumerationTyCon tc
+  , isNativeClosedIndexType ty
+  = Just tc
+  | otherwise = Nothing
 
 {- Note [Skolem escape and forall-types]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
