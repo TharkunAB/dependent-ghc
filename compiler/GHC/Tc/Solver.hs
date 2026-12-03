@@ -53,7 +53,7 @@ import GHC.Tc.Utils.TcType
 
 import GHC.Builtin.WiredIn.Types (matchabilityTy, matchableDataConTy, unmatchableDataConTy)
 import GHC.Core.Predicate
-import GHC.Core.Reduction ( Reduction )
+import GHC.Core.Reduction ( Reduction, reductionReducedType )
 import GHC.Core.TyCo.FVs ( coHolesOfTypes, tyCoVarsOfCoHoles )
 import GHC.Core.Type
 import GHC.Core.Ppr
@@ -1338,7 +1338,12 @@ retryTypeCalls lvl binds calls wanteds = TcM.setTcLevel lvl (go calls wanteds)
 
     findReady _ [] = pure Nothing
     findReady skipped (call@(TcPendingTypeCall location fun input _) : rest) = do
-      checked <- TcM.liftZonkM (TcM.zonkTcType input)
+      checked0 <- TcM.liftZonkM (TcM.zonkTcType input)
+      checked <- if noFreeVarsOfType checked0 && not (isTyFamFree checked0)
+        then TcM.setSrcSpan location $ do
+          norm_loc <- getCtLocM AnnOrigin Nothing
+          reductionReducedType <$> tcRewriteFamilyAxioms norm_loc checked0
+        else pure checked0
       argument <- TcM.setSrcSpan location (tcDecodeClosedCallOperand (idName fun) checked)
       case argument of
         Just value -> pure (Just (call, value, reverse skipped ++ rest))
