@@ -47,3 +47,15 @@ reject 83865 <<'HASKELL'
 bad :: Proxy Red
 bad = tag Green
 HASKELL
+
+reject 89317 <<'HASKELL'
+bad :: foreach (n :: Nat) -> Proxy ('Succ n)
+bad n = tagNat (Succ n)
+HASKELL
+reject 89317 <<'HASKELL'
+bad = tagNat (Succ undefined)
+HASKELL
+reject 83865 <<'HASKELL'
+bad :: Proxy 'Zero
+bad = tagNat (Succ Zero)
+HASKELL
