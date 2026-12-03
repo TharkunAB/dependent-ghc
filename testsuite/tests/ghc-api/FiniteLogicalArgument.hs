@@ -3,7 +3,7 @@ module Main (main) where
 import Control.Monad (unless)
 import GHC (CoreModule(..), compileToCoreModule, getSessionDynFlags, runGhc, setSessionDynFlags)
 import GHC.Builtin.WiredIn.Types (boolTy, falseDataCon, manyDataConTy, trueDataCon)
-import GHC.Core (Alt(..), AltCon(..), Expr(..), flattenBinds)
+import GHC.Core (Alt(..), AltCon(..), Bind(..), Expr(..), flattenBinds)
 import GHC.Core.DataCon (dataConWorkId, promoteDataCon)
 import GHC.Core.Termination (isFiniteLogicalArgument, isFiniteLogicalIndex)
 import GHC.Core.TyCo.Rep (Type(..))
@@ -38,6 +38,10 @@ main = do
       unless (isFiniteLogicalArgument inScope (App s (Var (local 1)))
               && not (isFiniteLogicalArgument inScope (App s (Var (local 2))))) $
         fail "logical variable must be in lexical scope"
+      let group v rhs = Let (Rec [(v, rhs)]) (Var v)
+      unless (isFiniteLogicalArgument inScope (group (local 2) (App s (Var (local 1))))
+              && not (isFiniteLogicalArgument inScope (group (local 1) (App s (Var (local 1))))))
+        (fail "a strict binding must establish its RHS without its own binder")
       unless (all (isFiniteLogicalArgument (const False)) [z, two, goodPair]) $
         fail "closed constructor tree"
       unless (all (not . isFiniteLogicalArgument (const False)) [s, App pair z, cyclic, openPair]) $

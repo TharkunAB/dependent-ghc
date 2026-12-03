@@ -36,6 +36,9 @@ isFiniteLogicalArgument in_scope expr =
         , Just seen' <- checkDomain seen (dataConOrigResTy con)
         , fields `equalLength` dataConRepArgTys con
         -> checkFields seen' locals fields
+      (Let (Rec [(v, rhs)]) (Var result), [], _)
+        | isNonCoVarId v, not (isJoinId v), result == v
+        -> check seen (extendVarEnv locals v False) rhs
       (Let (NonRec v rhs) body, [], _)
         | isNonCoVarId v, not (isJoinId v)
         -> let finite = isJust (check seen locals rhs)
@@ -132,7 +135,10 @@ scope and use the result only if the body refers to the binder. This
 preserves sharing and replaces any outer fact for a shadowed name.
 Look through non-counting ticks and syntactically reflexive casts. This
 does not remove ticks or coercions from Core. Do not look through
-representation changes or derive facts for recursive bindings.
+representation changes. The desugarer can wrap a strict source binding
+as `letrec v = rhs in v` even when the RHS has no recursive occurrence.
+For that shape, check the RHS with the recursive binder unavailable. An
+occurrence of the binder cannot establish finiteness of its own value.
 
 An exhaustive case on a closed monomorphic structural type preserves
 finiteness if the scrutinee and each branch have finite values. The finite
