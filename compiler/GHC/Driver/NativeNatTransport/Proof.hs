@@ -118,7 +118,7 @@ boxedTheorem ty = case coreFullView ty of
       , isTyVar n, varTermMode n == LogicalMode
       , cmpForAllTyFlagExactly flag (InvisibleForAll LogicalMode SpecifiedSpec) == EQ
       , Just (con, l, r) <- equalityIndices (varType n) result -> Right (n, con, l, r, result)
-    _ -> Left "expected a boxed equality with one specified logical Nat binder"
+    _ -> Left "expected a boxed equality with one specified logical index binder"
 
 equalityIndices :: Type -> Type -> Maybe (DataCon, Type, Type)
 equalityIndices domain result

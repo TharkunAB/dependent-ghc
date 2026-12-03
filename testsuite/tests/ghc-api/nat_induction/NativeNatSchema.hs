@@ -93,6 +93,10 @@ type family DiscardBit (xs :: [Bool]) :: [Bool] where
   DiscardBit '[] = '[]
   DiscardBit (bit ': xs) = DiscardBit xs
 
+type family DropBits (xs :: [Bool]) :: [Bool] where
+  DropBits '[] = '[]
+  DropBits (bit ': xs) = DropBits xs
+
 type family WrongListTail (xs :: [Bool]) :: [Bool] where
   WrongListTail '[] = '[]
   WrongListTail (bit ': xs) = bit ': WrongListTail '[]

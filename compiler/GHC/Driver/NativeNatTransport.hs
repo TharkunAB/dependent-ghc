@@ -485,7 +485,7 @@ checkEntry lint families flags modl uniques boxed decl = do
   let ty = idType decl
   rhs <- case boxed of
     Nothing -> checkTransportEntry lint families flags uniques ty
-    Just expected -> checkBoxedEntry lint families expected ty
+    Just expected -> checkBoxedEntry lint families uniques expected ty
   pure (NatEntry (mkExportedVanillaId (idName decl) ty) rhs)
 
 checkTransportEntry :: LintConfig -> FamInstEnvs -> DynFlags -> [Unique] -> Type
@@ -498,7 +498,6 @@ checkTransportEntry lint families flags uniques ty = do
       , n /= a -> Right (n, a, body)
     _ -> Left "expected a specified logical Nat binder and a specified programmatic binder"
   let domain = varType n
-  shape <- maybe (Left "expected a closed Nat or list spine kind") Right (inductionShape domain)
   (source, target) <- case splitFunTy_maybe arrow of
     Just (_, _, _, source, target) | arrow `eqType` mkVisFunTyManyU source target -> Right (source, target)
     _ -> Left "expected one ordinary programmatic payload argument"
@@ -509,10 +508,37 @@ checkTransportEntry lint families flags uniques ty = do
       (Just before@[BoxedRep (Just Lifted)], Just after@[BoxedRep (Just Lifted)]) ->
         primRepsCompatible (targetPlatform flags) before after
       _ -> False
-  case shape of
-    InductionShape _ zero successor [] ->
-      checkNatIndices lint families zero successor n left right
-    InductionShape args nil cons prefix -> do
+  checkIndexPremises lint families uniques n left right
+  pure (TransportPayload source target)
+  where
+    binderIs mode v flag = isTyVar v && varTermMode v == mode
+      && cmpForAllTyFlagExactly flag (InvisibleForAll mode SpecifiedSpec) == EQ
+
+-- The source checker certifies the retained proof body and resolves Refl.
+-- Recheck the declared endpoints independently before installing a static
+-- constructor. A boxed theorem has no runtime index or witness argument.
+checkBoxedEntry :: LintConfig -> FamInstEnvs -> [Unique] -> DataCon -> Type -> Either String NatRhs
+checkBoxedEntry lint families uniques expected ty = do
+  (n, con, left, right, result) <- boxedTheorem ty
+  require "expected the certified zero-payload lifted Refl constructor" $
+    con == expected && null (dataConRuntimeRepStrictness con)
+      && typePrimRep_maybe result == Just [BoxedRep (Just Lifted)]
+  checkIndexPremises lint families uniques n left right
+  pure (BoxedTheorem con result)
+
+-- | Validate the same nominal induction premises for transport and boxed equality.
+checkIndexPremises :: LintConfig -> FamInstEnvs -> [Unique] -> TyVar -> Type -> Type
+                   -> Either String ()
+checkIndexPremises lint families uniques n left right =
+  case inductionShape domain of
+    Just (InductionShape _ zero successor []) -> do
+      let succ_tc = promoteDataCon successor
+          nat = NatShape domain (promoteDataCon zero) succ_tc
+          endo = checkEndo (Just succ_tc) (checkFixedNat lint families nat) n
+      f <- endo left
+      g <- endo right
+      checkPremises lint nat n f g
+    Just (InductionShape args nil cons prefix) -> do
       let finite = isFiniteLogicalIndex (const False) domain
           fixed arg
             | finite arg = Right (Reduction (mkNomReflCo arg) arg)
@@ -522,35 +548,9 @@ checkTransportEntry lint families flags uniques ty = do
       f <- endo left
       g <- endo right
       checkListPremises lint finite args (promoteDataCon nil) (promoteDataCon cons) fields n f g
-  pure (TransportPayload source target)
+    Nothing -> Left "expected a closed Nat or list spine kind"
   where
-    binderIs mode v flag = isTyVar v && varTermMode v == mode
-      && cmpForAllTyFlagExactly flag (InvisibleForAll mode SpecifiedSpec) == EQ
-
--- The source checker certifies the retained proof body and resolves Refl.
--- Recheck the declared endpoints independently before installing a static
--- constructor. A boxed theorem has no runtime index or witness argument.
-checkBoxedEntry :: LintConfig -> FamInstEnvs -> DataCon -> Type -> Either String NatRhs
-checkBoxedEntry lint families expected ty = do
-  (n, con, left, right, result) <- boxedTheorem ty
-  case inductionShape (varType n) of
-    Just (InductionShape [] zero successor []) ->
-      checkNatIndices lint families zero successor n left right
-    _ -> Left "expected a closed unary Nat kind for boxed reflection"
-  require "expected the certified zero-payload lifted Refl constructor" $
-    con == expected && null (dataConRuntimeRepStrictness con)
-      && typePrimRep_maybe result == Just [BoxedRep (Just Lifted)]
-  pure (BoxedTheorem con result)
-
-checkNatIndices :: LintConfig -> FamInstEnvs -> DataCon -> DataCon -> TyVar -> Type -> Type
-                -> Either String ()
-checkNatIndices lint families zero successor n left right = do
-  let succ_tc = promoteDataCon successor
-      nat = NatShape (varType n) (promoteDataCon zero) succ_tc
-      endo = checkEndo (Just succ_tc) (checkFixedNat lint families nat) n
-  f <- endo left
-  g <- endo right
-  checkPremises lint nat n f g
+    domain = varType n
 
 -- | Find the two indices in applications of the same lifted type constructor.
 -- See Note [Fiber-polymorphic Nat transport].

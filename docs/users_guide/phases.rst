@@ -751,7 +751,8 @@ Options affecting code generation
     object. A change to this option forces the producer to be checked again.
 
     To export the boxed equality itself, give the binding a signature with
-    one specified erased logical Nat index and a result of type
+    one specified erased logical index over a supported Nat or list spine
+    and a result of type
     ``left :~: right`` from ``Data.Type.Equality``. Define its body as
     ``theorem = reflectEq (proof n) Refl``. GHC checks the same induction
     premises and emits the resolved ``Refl`` constructor. The result remains

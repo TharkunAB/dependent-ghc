@@ -248,11 +248,40 @@ cp "$fixtures/NatNativeBoxedClient.hs" "$boxed/client/Client.hs"
 (
     cd "$boxed/client"
     for opt in 0 2; do
-        "${ghc[@]}" "-O$opt" -dcore-lint -dstg-lint -i -i../build -c Client.hs
+        "${ghc[@]}" "-O$opt" -fforce-recomp -dcore-lint -dstg-lint -i -i../build -c Client.hs
         nm -u Client.o | grep -Fq 'SampleziBoxedTheorem_rightIdentity_closure'
         "${ghc[@]}" Client.o ../build/Sample/Rows.o ../build/Sample/BoxedTheorem.o -o run
         test "$(./run cold)" = cold
         test "$(./run)" = Refl
         printf 'PASS source-hidden boxed equality -O%s cold and seq/case Refl\n' "$opt"
+    done
+)
+
+boxed_list="$work/boxed-list"
+mkdir -p "$boxed_list"/{provider,client,build}
+cp "$fixtures/NativeNatSchema.hs" "$fixtures/NatNativeBoxedList.hs" "$boxed_list/provider"
+cp "$fixtures/NatNativeBoxedListClient.hs" "$boxed_list/client/Client.hs"
+(
+    cd "$boxed_list/provider"
+    outputs=(-odir ../build -hidir ../build)
+    "${ghc[@]}" "${outputs[@]}" -c NativeNatSchema.hs
+    "${ghc[@]}" "${outputs[@]}" -i../build "$flag" -O2 -dcore-lint -dstg-lint -c NatNativeBoxedList.hs
+    sed -e 's/(AppendBits)/(DiscardBit, DropBits)/' \
+        -e "s/AppendBits xs '\[\] :~: xs/DiscardBit xs :~: DropBits xs/" \
+        NatNativeBoxedList.hs > Drop.hs
+    if "${ghc[@]}" "${outputs[@]}" -i../build "$flag" -c Drop.hs > refused.log 2>&1; then
+        exit 1
+    fi
+    grep -Fq 'list induction step must preserve the data fields and recurse on the tail' refused.log
+    printf 'REJECT boxed list theorem whose step drops the head\n'
+)
+(
+    cd "$boxed_list/client"
+    for opt in 0 2; do
+        "${ghc[@]}" "-O$opt" -fforce-recomp -dcore-lint -dstg-lint -i -i../build -c Client.hs
+        nm -u Client.o | grep -Fq 'NatNativeBoxedList_appendRight_closure'
+        "${ghc[@]}" Client.o ../build/NativeNatSchema.o ../build/NatNativeBoxedList.o -o run
+        test "$(./run)" = Refl
+        printf 'PASS source-hidden boxed list equality -O%s\n' "$opt"
     done
 )
