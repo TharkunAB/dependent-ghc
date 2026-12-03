@@ -1365,6 +1365,20 @@ logicalNatIndex = Proxy
 logicalSuccessor :: forall (n %L :: Nat). Proxy ('S n)
 logicalSuccessor = logicalNatIndex @('S n)
 
+-- | Record a finite optional flag in the result type.
+retainedOptional :: foreach (flag %L :: Maybe Bool) -> Proxy flag
+retainedOptional _ = Proxy
+
+-- | Supply the optional flag entirely through type application.
+erasedOptional :: forall (flag %L :: Maybe Bool). Proxy flag
+erasedOptional = Proxy
+
+-- | Check the field selected by a case on a computed optional flag.
+selectedOptional :: Bool %L -> Bool
+selectedOptional flag = optionalFlag (case if flag then Just flag else Just False of
+    Just value -> Just value
+    _ -> Nothing)
+
 -- | Pass a finite value of the closed type Maybe Bool as a logical argument.
 optionalFlag :: Maybe Bool %L -> Bool
 optionalFlag flag = case flag of
@@ -1387,6 +1401,10 @@ main = do
         (logicalSuccessor @('S 'Z) :: Proxy ('S ('S 'Z)))
     observe "pass a closed parameterized logical argument with a checked let"
         (optionalFlag (let enabled = True in Just enabled), optionalFlag Nothing)
+    observe "retain or erase the same optional flag index"
+        (retainedOptional (Just True) :: Proxy ('Just 'True), erasedOptional @('Just 'True))
+    observe "select a logical field from a computed optional flag"
+        (selectedOptional True, selectedOptional False)
     observe "check an erased logical index after an unused ordinary argument"
         (logicalIndexAfterFlag (error "unused flag") @('S 'Z) :: Proxy ('S 'Z))
     observe "select the second field of a promoted data family pair" secondFlag

@@ -3,6 +3,8 @@ prove right identity of addition on a logical natural: Refl
 reflect the equality checked in a GADT branch: [True]
 supply a structural natural as an erased logical argument: Proxy
 pass a closed parameterized logical argument with a checked let: (True,False)
+retain or erase the same optional flag index: (Proxy,Proxy)
+select a logical field from a computed optional flag: (True,False)
 check an erased logical index after an unused ordinary argument: Proxy
 select the second field of a promoted data family pair: Refl
 retain a data family pair and read its fields: (Refl,(True,False))
