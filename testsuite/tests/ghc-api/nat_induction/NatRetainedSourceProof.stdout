@@ -7,3 +7,12 @@ REJECT otherFamily | proof equality must match the transport's ordered indices
 REJECT programmaticProof | proof must bind a retained logical variable of the declared Nat kind
 PASS source-hidden client -O0 (17,27,True,True)
 PASS source-hidden client -O2 (17,27,True,True)
+PASS whole source whole transport
+PASS whole source reverse transport
+REJECT BottomProof | base must return Refl
+REJECT ShadowedIndex | proof argument must name the lexical erased index
+REJECT OtherPayload | expected a whole reflectEq binding
+REJECT ExtraExport | the transport must be the sole export
+REJECT RuntimeIndex | GHC-89317
+PASS source-hidden whole derivation -O0 (17,27,True,True)
+PASS source-hidden whole derivation -O2 (17,27,True,True)

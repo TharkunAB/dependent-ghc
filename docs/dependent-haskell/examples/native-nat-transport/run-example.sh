@@ -86,3 +86,77 @@ for opt in 0 2; do
     test "$result" = '(17,27,True,True)'
     printf 'PASS source-hidden client -O%s %s\n' "$opt" "$result"
 done
+
+cd "$work/elsewhere"
+whole="$example/WholeTransport.hs"
+sed -e 's/Sample\.WholeTransport/Sample.ReverseTransport/' \
+    -e "s/Row (Join n 'Start) a -> Row n a/Row n a -> Row (Join n 'Start) a/" \
+    -e 's/rightIdentity n) xs/rightIdentity (type n)) xs/' "$whole" > ReverseTransport.hs
+
+compile_definition() {
+    "$transport" "$libdir" "$1" "$2" --definition \
+        -package-env - -no-user-package-db -package-db "$db" -package-id sample-rows-1 \
+        -this-unit-id "$3-1" -O2
+}
+for direction in Whole Reverse; do
+    source="$whole"
+    if [[ $direction == Reverse ]]; then source="$PWD/ReverseTransport.hs"; fi
+    unit="sample-${direction,,}"
+    library="$work/$unit"
+    name="${direction}Transport"
+    compile_definition "$source" "$library" "$unit" > paths.txt
+    printf '%s\n' "$library/Sample/$name.hi" "$library/Sample/$name.o" > expected.txt
+    diff -u expected.txt paths.txt
+    "${ghc[@]}" --show-iface "$library/Sample/$name.hi" > iface.txt
+    grep -Fq 'module dependencies:' iface.txt
+    grep -Fq 'Sample.Rows' iface.txt
+    if grep -Fq 'rightIdentity' iface.txt; then exit 1; fi
+    ar rcs "$library/libHS$unit-1.a" "$library/Sample/$name.o"
+    register "$unit" "Sample.$name" "$library" "$base_id sample-rows-1"
+    printf 'PASS whole source %s transport\n' "${direction,,}"
+done
+
+reject_definition() {
+    if compile_definition "$PWD/$1.hs" "$work/$1" sample-rejected > refused.log 2>&1; then
+        echo "unexpected definition success: $1" >&2
+        exit 1
+    fi
+    grep -Fq "$2" refused.log || { cat refused.log >&2; exit 1; }
+    test ! -e "$work/$1"
+    printf 'REJECT %s | %s\n' "$1" "$2"
+}
+sed 's/rightIdentity Start = Refl/rightIdentity Start = error "bottom"/' "$whole" > BottomProof.hs
+reject_definition BottomProof 'base must return Refl'
+sed 's/transport xs = reflectEq (rightIdentity n) xs/transport n = reflectEq (rightIdentity n) n/' \
+    "$whole" > ShadowedIndex.hs
+reject_definition ShadowedIndex 'proof argument must name the lexical erased index'
+sed 's/rightIdentity n) xs/rightIdentity n) (id xs)/' "$whole" > OtherPayload.hs
+reject_definition OtherPayload 'expected a whole reflectEq binding'
+sed 's/(transport) where/(transport, rightIdentity) where/' "$whole" > ExtraExport.hs
+reject_definition ExtraExport 'the transport must be the sole export'
+
+sed -e 's/reflectEq (rightIdentity n) xs/rightIdentity (type n)/' \
+    -e "s/Row (Join n 'Start) a -> Row n a/Join n 'Start :~: n/" \
+    -e 's/transport xs =/transport =/' "$whole" > RuntimeIndex.hs
+if "${ghc[@]}" -fno-code -i -package-db "$db" -package-id sample-rows-1 RuntimeIndex.hs > refused.log 2>&1; then
+    echo 'ordinary GHC accepted a runtime use of an erased index' >&2
+    exit 1
+fi
+grep -Fq '[GHC-89317]' refused.log || { cat refused.log >&2; exit 1; }
+printf 'REJECT RuntimeIndex | GHC-89317\n'
+
+sed -e 's/import Sample.Transport (retag)/import Sample.WholeTransport (transport)\nimport qualified Sample.ReverseTransport as Reverse/' \
+    -e 's/relay = retag @n @a/relay xs = transport @n @a (Reverse.transport @n @a (transport @n @a xs))/' \
+    "$example/RowClient.hs" > "$work/client/WholeClient.hs"
+cd "$work/client"
+for opt in 0 2; do
+    "${ghc[@]}" --make -i "-O$opt" -dcore-lint -dstg-lint \
+        -package-db "$db" -package-id sample-rows-1 -package-id sample-whole-1 -package-id sample-reverse-1 \
+        -outputdir "whole-build-$opt" WholeClient.hs -o "whole-client-$opt"
+    nm -u "whole-build-$opt/Main.o" > symbols.txt
+    grep -Eq 'SampleziWholeTransport_transport_(info|closure)$' symbols.txt
+    grep -Eq 'SampleziReverseTransport_transport_(info|closure)$' symbols.txt
+    result=$("./whole-client-$opt")
+    test "$result" = '(17,27,True,True)'
+    printf 'PASS source-hidden whole derivation -O%s %s\n' "$opt" "$result"
+done

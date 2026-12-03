@@ -2,7 +2,7 @@
 {-# LANGUAGE TypeFamilies #-}
 
 -- | Check the two-equation retained proof accepted by the standalone producer.
-module NatTransportProof (checkRetainedProof) where
+module NatTransportProof (checkRetainedProof, checkReflectedProof) where
 
 import Control.Monad (unless)
 import qualified Data.List.NonEmpty as NE
@@ -27,7 +27,15 @@ import GHC.Types.Var (DepFunTyFlag (..), TyVar, TerminationMode (..), VarBndr (.
 
 -- | Compare the actual scope and ordered endpoints before examining the body.
 checkRetainedProof :: GHC.Id -> String -> GHC.TypecheckedModule -> Either String ()
-checkRetainedProof transport requested checked = do
+checkRetainedProof transport requested = checkProofUse False transport ((== requested) . getOccString)
+
+-- | Check the exact resolved proof introduced by a source reflection.
+-- Nominal equality can convert the same payload in either direction.
+checkReflectedProof :: GHC.Id -> Name -> GHC.TypecheckedModule -> Either String ()
+checkReflectedProof transport requested = checkProofUse True transport (== requested)
+
+checkProofUse :: Bool -> GHC.Id -> (Name -> Bool) -> GHC.TypecheckedModule -> Either String ()
+checkProofUse bidirectional transport selects checked = do
     (group, _, _, _, _) <- maybe (Left "expected the renamed proof equations") Right
         (GHC.tm_renamed_source checked)
     let (tc, _) = GHC.tm_internals_ checked
@@ -35,7 +43,7 @@ checkRetainedProof transport requested checked = do
             XValBindsLR (HsVBG groups _) -> concatMap snd groups
             _ -> []
     (owner, matches) <- case [(n, body) | L _ FunBind{fun_id = L _ n, fun_matches = body} <- top,
-                                       getOccString n == requested] of
+                                       selects n] of
         [(n, body)] | nameModule_maybe n == Just (tcg_mod tc) -> Right (n, body)
         _ -> Left "expected one local proof definition with that name"
     proof <- case lookupTypeEnv (tcg_type_env tc) owner of
@@ -54,8 +62,9 @@ checkRetainedProof transport requested checked = do
             , [con] <- tyConDataCons eqTC -> Right (con, l, r)
         _ -> Left "proof must return Data.Type.Equality.:~: at the declared Nat kind"
     let retain = substTyWith [index] [TermVarTy retained]
+        endpoints l r = lhs `eqType` retain l && rhs `eqType` retain r
     require "proof equality must match the transport's ordered indices"
-        (lhs `eqType` retain left && rhs `eqType` retain right)
+        (endpoints left right || (bidirectional && endpoints right left))
     (zero, successor) <- case coreFullView (varType index) of
         TyConApp nat [] | isAlgTyCon nat -> case tyConDataCons nat of
             cs@[_, _]
