@@ -127,11 +127,11 @@ checkBinding slot tc group = case hs_valds group of
     marked <- filterM (\(_, (marker, _, _, _, _, _)) -> isReflectEqName marker) candidates
     case marked of
       [(owner, (_, proofName, operand, params, result, payload))]
+        | owner == proofName || not (any (\(_, n, _, _) -> n == proofName) values) ->
+            liftIO (reject "expected the exact local proof binding")
         | [sig] <- signatureOf owner signatures
         , [_] <- signatureOf proofName signatures
         , Just (index : binders) <- explicitBinderNames sig -> do
-          unless (owner /= proofName && any (\(_, n, _, _) -> n == proofName) values) $
-            liftIO (reject "expected the exact local proof binding")
           -- The ordinary helper must be a nonrecursive binding that does
           -- not use either special binding. Retain its own normal type and body.
           helpers <- case [ (flag, n, fvs) | (flag, n, fvs, _) <- values

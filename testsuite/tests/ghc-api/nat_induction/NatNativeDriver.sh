@@ -385,8 +385,13 @@ for opt in 0 2; do
                 exit 1
             fi
             grep -Fq 'expected at most one independent nonrecursive ordinary helper' refused.log
+            sed 's/reflectEq (rightIdentity n)/reflectEq (id n)/' Sample/OrdinaryHelper.hs > Rejected.hs
+            if "${ghc[@]}" "${flags[@]}" -i"$out" "$flag" -c Rejected.hs > refused.log 2>&1; then
+                exit 1
+            fi
+            grep -Fq 'expected the exact local proof binding' refused.log
             sha256sum --quiet -c provider.sha
-            printf 'REJECT recursive ordinary helper and preserve checked native pair\n'
+            printf 'REJECT recursive helper and nonlocal witness and preserve checked native pair\n'
         fi
     )
     (
