@@ -3,7 +3,11 @@ module Main (main) where
 
 import Control.Exception (ErrorCall(..), evaluate, try)
 import Data.Type.Equality ((:~:)(Refl))
-import SystemDECheckedReflectProvider (Nat(..), Vec(..), first, fromMatch, step, composed, liftApplication, shared, retainedExample, retainedDemand, programRefl)
+import SystemDECheckedReflectProvider
+  ( Nat(..), Vec(..), first, fromMatch, step, composed, liftApplication
+  , shared, retainedExample, retainedDemand, programRefl
+  , HeaderAt(..), ReverseHeaderAt(..), checkedFrame, checkedReverseFrame
+  )
 
 reflectEq :: Bool -> Bool
 reflectEq = not
@@ -29,7 +33,16 @@ main = do
         Right _ -> False
   print (retainedExample, demanded)
   print (programRefl (error "unused programmatic index") 43)
+  let packet = Frame True :: HeaderAt 'False
+  leftPacket <- try (evaluate (checkedFrame (error "first header") packet))
+  rightPacket <- try (evaluate (checkedFrame packet (error "second header")))
+  print (checkedFrame packet packet, checkedReverseFrame (ReverseFrame True :: ReverseHeaderAt 'False),
+         failsWith "first header" leftPacket, failsWith "second header" rightPacket)
   where
     isError :: Either ErrorCall a -> Bool
     isError (Left _) = True
     isError (Right _) = False
+
+    failsWith :: String -> Either ErrorCall a -> Bool
+    failsWith expected (Left (ErrorCall actual)) = expected == actual
+    failsWith _ (Right _) = False

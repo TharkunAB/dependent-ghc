@@ -59,8 +59,9 @@ import GHC.Tc.Gen.HsType
 import GHC.Tc.Utils.Concrete  ( unifyConcrete, idConcreteTvs )
 import GHC.Tc.Utils.TcMType
 import GHC.Tc.Types.Evidence
-import GHC.Tc.Types.Constraint (WantedConstraints(wc_simple, wc_impl), emptyWC, andWC, isEmptyWC, CtEvidence(CtWanted), TcEvDest(EvVarDest),
-                                ctPred, ctEvLoc, ctEvEvId, mkGivens, mkWantedCt,
+import GHC.Tc.Types.Constraint (WantedConstraints(wc_simple, wc_impl), emptyWC, andWC, isEmptyWC,
+                                CtEvidence(CtWanted), TcEvDest(EvVarDest, HoleDest), WantedCtEvidence(ctev_dest),
+                                ctEvidence, ctHasNoRewriters, ctPred, ctEvLoc, ctEvEvId, mkGivens, mkWantedCt,
                                 mkNonCanonical, DelayedError(DE_SourceMethod), mkExpectedSourceDFun, Implication(..))
 import GHC.Tc.Types.CtLoc ( CtLoc, ctLocEnv, ctLocLevel, mkGivenLoc )
 import GHC.Tc.Types.ErrCtxt ( FunAppCtxtFunArg(..), ReportRedundantConstraints(NoRRC) )
@@ -111,7 +112,7 @@ import GHC.Types.Id ( idDetails, idName, idType, isRecordSelector, isWithheldBod
 import GHC.Types.InlinePragma ( neverInlinePragma )
 import GHC.Types.Id.Info ( IdDetails(UninterpTableId, VanillaId, WithheldBodyId), RecSelParent(RecSelData) )
 import GHC.Types.FieldLabel ( FieldLabel(flSelector) )
-import GHC.Types.Var.Set ( VarSet, IdSet, elemVarSet, emptyVarSet, extendVarSet, isEmptyVarSet, mkVarSet, sizeVarSet, unionVarSet, unitVarSet
+import GHC.Types.Var.Set ( VarSet, IdSet, elemVarSet, emptyVarSet, extendVarSet, isEmptyVarSet, lookupVarSet, mkVarSet, sizeVarSet, unionVarSet, unitVarSet
                          , emptyDVarSet, isEmptyDVarSet, elemDVarSet, unionDVarSet, dVarSetElems )
 import GHC.Types.Var.FV
 import GHC.Types.Name
@@ -128,7 +129,7 @@ import GHC.Types.Literal.Floating ( LitFloatingType(..), doubleToLitFloating, fl
 import GHC.Types.Var.Env  ( emptyTidyEnv, mkInScopeSet )
 
 import GHC.Data.Maybe
-import GHC.Data.Bag ( bagToList, unitBag, unionBags )
+import GHC.Data.Bag ( bagToList, filterBagM, unitBag, unionBags )
 import GHC.Data.FastString
 import Language.Haskell.Syntax.Text ( unpackHText )
 
@@ -642,7 +643,7 @@ tcReflectEq original args result_ty = do
           con <- case thing of
             AConLike (RealDataCon c) -> return c
             _ -> reject ReflectEqWitness
-          proof_ty <- tcHsSigWcType True (ExprSigCtxt NoRRC) sig >>= liftZonkM . zonkTcType
+          proof_ty <- check_ascription sig
           case tcSplitTyConApp_maybe proof_ty of
             Just (tc, [_, lhs, rhs]) | tc == dataConTyCon con -> do
               co <- check_endpoints witness lhs rhs
@@ -667,11 +668,54 @@ tcReflectEq original args result_ty = do
         && nameOccName name == mkVarOcc occ
       _ -> False
 
-    check_endpoints witness lhs rhs = do
+    check_ascription sig = do
+      (ty, wanted) <- captureConstraints $ tcHsSigWcType True (ExprSigCtxt NoRRC) sig
+      checked <- liftZonkM (zonkTcType ty)
+      let holes = coHolesOfType checked
+      if isEmptyCoHoleSet holes
+        then emitConstraints wanted >> return checked
+        else do
+          (scope, givens) <- reflection_scope
+          remaining <- filterBagM (keep_ascription_wanted scope givens holes) (wc_simple wanted)
+          emitConstraints wanted { wc_simple = remaining }
+          liftZonkM (zonkTcType checked)
+
+    keep_ascription_wanted scope givens holes ct
+      | CtWanted ev <- ctEvidence ct
+      , HoleDest hole <- ctev_dest ev
+      , coHoleRole hole == Nominal
+      , hole `elemCoHoleSet` holes
+      , ctHasNoRewriters ct
+      , not (null givens) = do
+          filled <- liftZonkM (isFilledCoercionHole hole)
+          if filled then return False else do
+            lhs <- liftZonkM (zonkTcType (coHoleLhs hole))
+            rhs <- liftZonkM (zonkTcType (coHoleRhs hole))
+            let rigid = rigid_type scope emptyVarSet False
+            if typeKind lhs `tcEqType` typeKind rhs && all rigid [lhs, rhs]
+              then case mapMaybe (match_given rigid lhs rhs) givens of
+                co : _ -> do
+                  fillCoercionHole hole (CPH co emptyCoHoleSet)
+                  return False
+                [] -> return True
+              else return True
+      | otherwise = return True
+
+    reflection_scope = do
       scope <- getLclEnvTypeEnv <$> getLclEnv
+      givens <- filter isCoVar <$> getLexicalGivens
+      zonked <- liftZonkM (traverse zonkCoVar givens)
+      let nominal cv
+            | Just (Nominal, _, _) <- getEqPredTys_maybe (varType cv)
+            = rigid_type scope emptyVarSet False (varType cv)
+            | otherwise = False
+      return (scope, filter nominal zonked)
+
+    check_endpoints witness lhs rhs = do
+      (scope, givens) <- reflection_scope
       let problem = ReflectEqEndpoints lhs rhs
           reflexive = lhs `tcEqType` rhs
-          rigid ty = not (hasCoercionHole ty || anyFreeVarsOfType (not . rigid_var scope reflexive) ty)
+          rigid = rigid_type scope (mkVarSet givens) reflexive
       unless (typeKind lhs `tcEqType` typeKind rhs && all rigid [lhs, rhs]) $
         reject problem
       if reflexive
@@ -683,12 +727,9 @@ tcReflectEq original args result_ty = do
           let co = left `mkTransCo` mkSymCo right
           if lhs' `tcEqType` rhs' && rigid (mkCoercionTy co)
             then return co
-            else do
-              givens <- filter isCoVar <$> getLexicalGivens
-              zonked <- traverse (liftZonkM . zonkId) givens
-              case mapMaybe (match_given rigid lhs rhs) zonked of
-                outer_co : _ -> return outer_co
-                [] -> reject problem
+            else case mapMaybe (match_given rigid lhs rhs) givens of
+              outer_co : _ -> return outer_co
+              [] -> reject problem
 
     match_given rigid lhs rhs cv
       | Just (Nominal, a, b) <- getEqPredTys_maybe (varType cv)
@@ -700,8 +741,15 @@ tcReflectEq original args result_ty = do
         else Nothing
       | otherwise = Nothing
 
-    rigid_var scope reflexive v
+    rigid_type scope givens reflexive ty =
+      isEmptyCoHoleSet (coHolesOfType ty)
+        && not (anyFreeVarsOfType (not . rigid_var scope givens reflexive) ty)
+
+    rigid_var scope givens reflexive v
       | isTyVar v = not (isTcTyVar v && isMetaTyVar v)
+      | isCoVar v
+      , Just cv <- lookupVarSet givens v
+      = varType v `tcEqType` varType cv
       | isNonCoVarId v, isLocalId v
       , not (isExternalName (idName v))
       , Just ATcId { tct_id = binder } <- lookupNameEnv scope (idName v)
@@ -724,6 +772,16 @@ Reflexivity can mention a lexical programmatic index as well. A nominal
 reflexive coercion uses the index only in its type and leaves it unevaluated.
 Its closed structural domain must also agree. Check the occurrence and the
 binder so that a type occurrence alone cannot supply logical scope.
+
+An ascription may need an equality for a promoted constructor's result kind.
+Capture the constraints from this signature. For a flat nominal Wanted whose
+hole occurs in the signature, use an exact primitive Given in the outer
+lexical scope. Keep other constraints and nested implications for the
+ordinary solver. The reflected body is checked after the witness. Zonk the
+signature after filling holes and check each proof variable by identity and
+predicate against the same outer scope. An unresolved hole still prevents
+reflection. See Note [Promoting constructor telescopes with equalities] in
+GHC.Core.DataCon.
 
 First try the family-only rewriter. It uses no ambient Given or plugin
 equality. Alternatively, use an exact, primitive nominal CoVar that is

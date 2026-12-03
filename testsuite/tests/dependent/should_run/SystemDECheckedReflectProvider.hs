@@ -1,6 +1,10 @@
 {-# LANGUAGE AllowAmbiguousTypes, DataKinds, DependentTypes, GADTs #-}
 {-# LANGUAGE ScopedTypeVariables, TypeFamilies, TypeOperators #-}
-module SystemDECheckedReflectProvider (Nat(..), Plus, Vec(..), first, step, fromMatch, composed, liftApplication, shared, retainedExample, retainedDemand, programRefl, reflectEq) where
+module SystemDECheckedReflectProvider
+  ( Nat(..), Plus, Vec(..), first, step, fromMatch, composed, liftApplication
+  , shared, retainedExample, retainedDemand, programRefl, reflectEq
+  , HeaderAt(..), ReverseHeaderAt(..), checkedFrame, checkedReverseFrame
+  ) where
 
 import qualified Data.Type.Equality as Equality
 import GHC.TerminationMode (L, P, reflectEq)
@@ -78,3 +82,24 @@ retainedDemand = retainedMatch (S Z) (error "retained proof") (42 :> VNil)
 {-# NOINLINE programRefl #-}
 programRefl :: foreach (n %P :: Nat) -> Int -> Int
 programRefl n value = reflectEq (Equality.Refl :: n Equality.:~: n) value
+
+data HeaderAt (seen :: Bool) where
+  Frame :: foreach (tag :: Bool) -> (seen ~ 'False) => HeaderAt seen
+
+data ReverseHeaderAt (seen :: Bool) where
+  ReverseFrame :: foreach (tag :: Bool) -> ('False ~ seen) => ReverseHeaderAt seen
+
+-- Both constructor matches supply the same primitive equality.
+{-# NOINLINE checkedFrame #-}
+checkedFrame :: forall seen. HeaderAt seen -> HeaderAt seen -> Int
+checkedFrame firstHeader secondHeader = case firstHeader of
+  Frame _ -> case secondHeader of
+    Frame _ -> reflectEq
+      (Equality.Refl :: ('Frame True :: HeaderAt seen) Equality.:~: ('Frame True :: HeaderAt seen))
+      47
+
+{-# NOINLINE checkedReverseFrame #-}
+checkedReverseFrame :: forall seen. ReverseHeaderAt seen -> Int
+checkedReverseFrame (ReverseFrame _) = reflectEq
+  (Equality.Refl :: ('Frame True :: HeaderAt seen) Equality.:~: ('Frame True :: HeaderAt seen))
+  48

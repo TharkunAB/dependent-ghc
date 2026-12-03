@@ -189,3 +189,22 @@ bad n Refl =
       shadow n = Mode.reflectEq (Refl :: Mode.Plus n 'Mode.Z :~: n) True
   in shadow Mode.Z
 HASKELL
+
+reject scoped-ascription-wrong-index 'reflectEq requires convertible endpoints' DependentTypes <<'HASKELL'
+bad :: forall seen other. Mode.HeaderAt seen -> Mode.HeaderAt other -> Bool
+bad (Mode.Frame _) _ = Mode.reflectEq
+  (Refl :: ('Mode.Frame True :: Mode.HeaderAt other) :~: ('Mode.Frame True :: Mode.HeaderAt other)) True
+HASKELL
+reject scoped-ascription-wrong-kind 'reflectEq requires convertible endpoints' DependentTypes <<'HASKELL'
+data OrderedAt (order :: Ordering) where
+  Ordered :: foreach (tag :: Bool) -> (order ~ 'LT) => OrderedAt order
+
+bad :: forall seen order. Mode.HeaderAt seen -> OrderedAt order -> Bool
+bad (Mode.Frame _) _ = Mode.reflectEq
+  (Refl :: ('Ordered True :: OrderedAt order) :~: ('Ordered True :: OrderedAt order)) True
+HASKELL
+reject scoped-ascription-boxed 'reflectEq requires convertible endpoints' DependentTypes <<'HASKELL'
+bad :: forall seen. (seen ~ 'False) => Mode.HeaderAt seen -> Bool
+bad _ = Mode.reflectEq
+  (Refl :: ('Mode.Frame True :: Mode.HeaderAt seen) :~: ('Mode.Frame True :: Mode.HeaderAt seen)) True
+HASKELL
