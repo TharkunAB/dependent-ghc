@@ -13,7 +13,7 @@ mkdir -p "$work/src/Sample" "$work/interfaces" "$work/objects"
 source="$work/src/Sample/WholeTransport.hs"
 cp "$fixtures/Rows.hs" "$work/src/Sample/Rows.hs"
 cp "$fixtures/WholeTransport.hs" "$source"
-dirs=(-i"$work/src" -hidir "$work/interfaces" -odir "$work/objects")
+dirs=(-i"$work/src" -i"$work/interfaces" -hidir "$work/interfaces" -odir "$work/objects")
 iface="$work/interfaces/Sample/WholeTransport.hi"
 obj="$work/objects/Sample/WholeTransport.o"
 cd "$work"
@@ -89,3 +89,24 @@ for opt in 0 2; do
     test "$result" = '(17,27,True,True)'
     printf 'PASS mixed --make graph -O%s %s\n' "$opt" "$result"
 done
+
+sed "1i{-# OPTIONS_GHC $flag #-}" "$fixtures/FiberTransport.hs" > "$work/src/Sample/FiberTransport.hs"
+cp "$fixtures/FiberClient.hs" "$work/src/FiberClient.hs"
+for opt in 0 2; do
+    out="$work/fiber-$opt"
+    "${ghc[@]}" --make -i"$work/src" -outputdir "$out" "-O$opt" \
+        -dcore-lint -dstg-lint "$work/src/FiberClient.hs" -o "$out-client"
+    nm -u "$out/Main.o" > symbols.txt
+    grep -Eq 'SampleziFiberTransport_transport_(info|closure)$' symbols.txt
+    test "$("$out-client")" = 42
+    printf 'PASS mixed --make open-index equality -O%s\n' "$opt"
+done
+
+if "${ghc[@]}" -c -i"$work/fiber-0" -DUNJUSTIFIED -fforce-recomp -fno-code \
+    "$work/src/FiberClient.hs" > direct.log 2>&1; then
+    echo 'neutral right identity accepted without its evidence' >&2
+    exit 1
+fi
+grep -Fq 'Join' direct.log
+grep -Fq 'match type' direct.log
+printf 'REJECT direct Refl at the open family index\n'

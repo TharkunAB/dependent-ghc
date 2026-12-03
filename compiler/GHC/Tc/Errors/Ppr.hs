@@ -2357,6 +2357,7 @@ instance Diagnostic TcRnMessage where
       ReflectEqDeferredErrors -> text "reflectEq requires immediate type errors, unbound variable errors, and typed hole errors."
       ReflectEqWitness -> vcat
         [ text "The first argument of reflectEq must be Refl with a complete equality type signature or a composition with Data.Type.Equality.sym, trans, or apply."
+        , text "A nonrecursive let can bind a checked witness."
         , text "For apply, the first equality must relate matchable type functions of the argument's kind." ]
       ReflectEqEndpoints lhs rhs ->
         hang (text "reflectEq requires convertible endpoints or a matching primitive nominal equality in scope.") 2 $

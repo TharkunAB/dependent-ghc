@@ -5,3 +5,6 @@ PASS missing interface forces recovery with an existing object
 PASS unsupported modes and artifact collisions are refused
 PASS mixed --make graph -O0 (17,27,True,True)
 PASS mixed --make graph -O2 (17,27,True,True)
+PASS mixed --make open-index equality -O0
+PASS mixed --make open-index equality -O2
+REJECT direct Refl at the open family index

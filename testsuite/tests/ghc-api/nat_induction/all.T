@@ -40,6 +40,7 @@ test('NatNativeDriver',
      [req_host_target_ghc, req_process, unless(opsys('linux') and have_ncg(), skip),
       only_ways(['normal']),
       extra_files(['NatNativeDriver.sh'] +
-                  [nat_example + file for file in ['Rows.hs', 'WholeTransport.hs', 'RowClient.hs']])],
+                  [nat_example + file for file in ['Rows.hs', 'WholeTransport.hs', 'RowClient.hs',
+                                                   'FiberTransport.hs', 'FiberClient.hs']])],
      run_command,
      [f'bash NatNativeDriver.sh "{config.compiler}" "{config.libdir}"'])
