@@ -1,15 +1,15 @@
 # Rust RTS handoff · 3 December 2026
 
-The latest runtime changes are `9d06ba02d1` through `488fdea15e` on `rust-rts` after a rebase onto upstream GHC `56abdcf4b1`. It targets x86-64 GNU/Linux with Rust 1.100.0. Enable the mixed RTS with `./configure --enable-rust-rts`. [Pull request #2](https://github.com/TharkunAB/dependent-ghc/pull/2) · [Port roadmap](docs/rts/rust-port-roadmap.md)
+The latest runtime changes are `c2543c3269` and `6cd257b190` on `rust-rts` after a rebase onto upstream GHC `56abdcf4b1`. It targets x86-64 GNU/Linux with Rust 1.100.0. Enable the mixed RTS with `./configure --enable-rust-rts`. [Pull request #2](https://github.com/TharkunAB/dependent-ghc/pull/2) · [Port roadmap](docs/rts/rust-port-roadmap.md)
 
 ## Verified work
 
 - The rebased baseline at `c12fddbdea` built with Hadrian `quick`. The stage2 compiler reports version `10.1.20261202`. The build used the persistent worker after the stage1 libraries and compiler API were rebuilt for the new version.
 - `c3bc290292` fixes compact-region liveness in C and adds a Haskell regression. `40e224cf7e` applies the matching Rust and FFI change. `015c081f4e` makes nonmoving weak-key processing and debug checks use the compact owner's descriptor.
-- All four installed static RTS archives contain the corrected C and Rust objects. The four installed shared RTS libraries were relinked from existing objects. Each shared library has the same defined and undefined dynamic symbols as its preceding build.
+- At `015c081f4e`, all four installed static RTS archives contained the corrected C and Rust objects. The four shared RTS libraries were relinked from existing objects and retained their prior dynamic symbols.
 - At `015c081f4e`, the original live interior-key check passed in normal, threaded copying, threaded nonmoving, and debug nonmoving static programs, and in all four shared RTS ways. A C-inspected witness at that revision confirmed that an unreachable interior key lost its weak pointer and ran its finalizer in copying and nonmoving threaded debug programs with static and shared RTS libraries.
 
-Rust covers at least one operation in 87 of the 180 baseline C files. Complete C files by static build are 33 threaded release, 31 vanilla, 31 threaded debug, and 28 nonthreaded debug. Cmm has one partial file and no complete file out of 17. Assembly has no complete file out of five.
+Rust covers at least one operation in 91 of the 180 baseline C files. Complete C files by static build are 37 threaded release, 35 vanilla, 35 threaded debug, and 32 nonthreaded debug. Cmm has one partial file and no complete file out of 17. Assembly has no complete file out of five.
 
 ## Latest C qualification
 
@@ -24,6 +24,10 @@ Direct builds replaced the three changed C objects in all four static archives a
 `18a69516ce` fixes proddable interval coalescing and address-limit checks in C before its Rust port. An interval from 110 to 140 previously merged with a right interval ending at 130 and lost its tail. A controlled run reproduced the loss. The corrected C set preserved the tail and matched a 256-point independent model across one million deterministic queries. It also accepted a range at `UINTPTR_MAX`, rejected a wrapping range, and compiled in all four RTS configurations.
 
 ## Latest Rust coverage
+
+`c2543c3269` moves both native word-to-float conversions to Rust. Direct C/Rust checks matched binary32 and binary64 bits for 1,000,012 words. Haskell FFI programs passed in all eight linked ways. The mixed ThreadSanitizer C object defines neither symbol, so Rust owns them in that build too.
+
+`6cd257b190` moves the three default malloc, stack-overflow, and out-of-heap diagnostics to Rust behind their public C hook entries. A direct comparison matched 36 calls byte-for-byte. The existing eight `T9579` goldens passed in vanilla static, and stack and heap exhaustion returned the expected messages and exit codes in all eight linked ways. A Haskell C shim called the malloc hook in four static ways; GDB reached the Rust stack hook from an actual overflow. The four shared libraries retain their defined dynamic symbols and load metadata; they add libc `fprintf` as an undefined import. The three hook files passed C-only and ThreadSanitizer fallback syntax checks in four ways. There is no performance measurement for this batch.
 
 `9d06ba02d1` moves the select delay-target calculation to Rust. Direct comparisons matched 200,024 cases under UBSan. Select-mode Haskell delays passed in vanilla and nonthreaded debug, static and shared. GDB reached Rust in the vanilla static path. The threaded RTS does not offer the select I/O manager.
 
