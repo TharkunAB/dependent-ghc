@@ -306,8 +306,8 @@ sizeChange initial
 
 {- Note [Thread preservers after closure overflow]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-Use the minimum ranking of Ben-Amram and Lee, Ranking Functions for
-Size-Change Termination II (LMCS, 2009), Lemma 3.5.
+Use the minimum and maximum rankings of Ben-Amram and Lee, Ranking
+Functions for Size-Change Termination II (LMCS, 2009), Lemmas 3.5 and 3.9.
 
 In a cyclic SCC, select a nonempty set of parameters at each function.
 For every call, each selected source parameter must have a size-change
@@ -315,49 +315,67 @@ edge to a selected target parameter. The minimum size of the selected
 parameters cannot increase. A call strictly decreases this minimum if
 every selected source parameter has a strict edge to a selected target
 parameter. This includes whichever source parameter attains the minimum.
+The same test on transposed arcs ranks by maximum. Each selected target
+parameter has a selected predecessor at least as large. On a strict
+call each selected target has a strictly larger predecessor.
+
+Compute each selection by pruning unsupported parameters to a fixed
+point. For each call, try requiring strict support on that call and
+weak support everywhere else. This can exclude a parameter that stays
+equal and would prevent a strict decrease in the largest selection.
 Keep call sites separate. An edge on one site does not justify a bound
 on another call to the same function.
 
-Compute the largest such selection by removing unsupported parameters
-until the sets stop changing. Remove calls that strictly decrease the
-minimum. An infinite execution can take only finitely many of them, so
-its tail would stay in a cyclic SCC of the remaining calls. Apply the
-same test there with a new selection. If no call can be removed, the
-test gives no verdict. It ignores constructor contexts, which only adds
-possible paths to check.
+Remove all calls for which either orientation proves a strict decrease.
+Each may have a different ranking, but every ranking is non-increasing
+on all calls in the component. An infinite execution can take each
+removed call only finitely many times, so its tail would stay in a cyclic
+SCC of the remaining calls. Apply the same test there. If no call can
+be removed, the test gives no verdict. It ignores constructor contexts,
+which only adds possible paths to check.
 
 There are at most P + 1 pruning passes per component, where P is the
-number of source parameter positions in its input graphs. Each pass
-examines the input arcs. There are at most C + 1 levels of SCC checks,
-where C is the number of input calls. Every recursive step removes a
-call, and the components at each level are disjoint.
+number of source parameter positions in the chosen orientation. Each
+pass examines the input arcs. For C calls, try at most C + 1 selections
+in each orientation. There are at most C + 1 levels of SCC checks.
+Every recursive step removes a call, and the components at each level
+are disjoint.
 -}
 
--- | Prove termination using a minimum ranking in each cyclic component.
+-- | Prove termination using minimum and maximum rankings in each cyclic component.
 -- See Note [Thread preservers after closure overflow].
 threadPreserverTerminates :: [SctGraph] -> Bool
 threadPreserverTerminates = all check . cyclicSccEdgeGroups
   where
     check calls =
-      let selected = prune initial
-          initial = Map.fromListWith Set.union
+      let indexed = zip [0 :: Int ..] calls
+          strict = strictCalls indexed `Set.union` strictCalls (map transposeCall indexed)
+          remaining = [g | (i, g) <- indexed, i `Set.notMember` strict]
+      in not (Set.null strict) && threadPreserverTerminates remaining
+
+    transposeCall (i, SctGraph src dst _ _ arcs) =
+      (i, mkSctGraph dst [] src [] [((j, k), r) | ((k, j), r) <- arcs])
+
+    strictCalls calls =
+      let initial = Map.fromListWith Set.union
             [ (src, Set.fromList [i | ((i, _), _) <- arcs])
-            | SctGraph src _ _ _ arcs <- calls ]
-          prune current =
-            let next = foldl' (pruneCall current) current calls
-            in if next == current then current else prune next
-          remaining = filter (not . decreases selected) calls
-      in all (not . Set.null) (Map.elems selected) &&
-         length remaining < length calls &&
-         threadPreserverTerminates remaining
+            | (_, SctGraph src _ _ _ arcs) <- calls ]
+          prune forced current =
+            let next = foldl' (pruneCall forced current) current calls
+            in if next == current || not (nonempty next) then next else prune forced next
+          weak = prune Nothing initial
+      in if nonempty weak
+         then Set.fromList [i | (i, SctGraph src dst _ _ arcs) <- calls
+                              , let strict = supported (== SctStrict) (selectedAt weak dst) arcs
+                              , not (Set.disjoint (selectedAt weak src) strict)
+                              , nonempty (prune (Just i) weak)]
+         else Set.empty
 
-    pruneCall selected acc (SctGraph src dst _ _ arcs) =
-      let sources = supported (const True) (selectedAt selected dst) arcs
+    nonempty = all (not . Set.null) . Map.elems
+
+    pruneCall forced selected acc (i, SctGraph src dst _ _ arcs) =
+      let sources = supported (\r -> Just i /= forced || r == SctStrict) (selectedAt selected dst) arcs
       in Map.adjust (Set.intersection sources) src acc
-
-    decreases selected (SctGraph src dst _ _ arcs) =
-      selectedAt selected src `Set.isSubsetOf`
-        supported (== SctStrict) (selectedAt selected dst) arcs
 
     selectedAt selected f = Map.findWithDefault Set.empty f selected
 
