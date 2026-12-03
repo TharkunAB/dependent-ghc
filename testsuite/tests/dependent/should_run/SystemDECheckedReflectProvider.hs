@@ -1,9 +1,9 @@
 {-# LANGUAGE AllowAmbiguousTypes, DataKinds, DependentTypes, GADTs #-}
 {-# LANGUAGE ScopedTypeVariables, TypeFamilies, TypeOperators #-}
-module SystemDECheckedReflectProvider (Nat(..), Plus, Vec(..), first, step, fromMatch, composed, liftApplication, reflectEq) where
+module SystemDECheckedReflectProvider (Nat(..), Plus, Vec(..), first, step, fromMatch, composed, liftApplication, retainedExample, retainedDemand, reflectEq) where
 
 import qualified Data.Type.Equality as Equality
-import GHC.TerminationMode (reflectEq)
+import GHC.TerminationMode (L, reflectEq)
 
 data Nat = Z | S Nat
 
@@ -44,3 +44,25 @@ liftApplication fg ab xs = case fg of
     Equality.Refl -> reflectEq
       (Equality.apply (Equality.Refl :: f Equality.:~: g)
                       (Equality.Refl :: a Equality.:~: b)) xs
+
+rightZero :: foreach (n %L :: Nat) -> Plus n 'Z Equality.:~: n
+rightZero Z = Equality.Refl
+rightZero (S k) = case rightZero k of Equality.Refl -> Equality.Refl
+
+-- The nominal family conversion can mention the retained variable.
+retainedStep :: forall a. foreach (n %L :: Nat)
+             -> Vec ('S (Plus n 'Z)) a -> Vec (Plus ('S n) 'Z) a
+retainedStep n xs = reflectEq (Equality.Refl :: Plus ('S n) 'Z Equality.:~: 'S (Plus n 'Z)) xs
+
+-- The match must still evaluate the boxed witness to obtain its nominal Given.
+{-# NOINLINE retainedMatch #-}
+retainedMatch :: forall a. foreach (n %L :: Nat)
+              -> (Plus n 'Z Equality.:~: n) -> Vec n a -> Vec (Plus n 'Z) a
+retainedMatch n proof xs = case proof of
+  Equality.Refl -> reflectEq (Equality.Refl :: Plus n 'Z Equality.:~: n) xs
+
+retainedExample :: Int
+retainedExample = first (retainedStep Z (retainedMatch (S Z) (rightZero (S Z)) (42 :> VNil)))
+
+retainedDemand :: Vec ('S 'Z) Int
+retainedDemand = retainedMatch (S Z) (error "retained proof") (42 :> VNil)
