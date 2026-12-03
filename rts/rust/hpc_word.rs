@@ -1,7 +1,7 @@
 use core::ffi::{c_int, c_void};
 
 unsafe extern "C" {
-    fn fgetc(file: *mut c_void) -> c_int;
+    fn getc(file: *mut c_void) -> c_int;
 }
 
 // Note [HPC numeric stream]
@@ -18,7 +18,7 @@ unsafe extern "C" fn ghc_rust_hpc_expect_word64(file: *mut c_void, current: *mut
             value = value
                 .wrapping_mul(10)
                 .wrapping_add((*current - b'0' as c_int) as u64);
-            *current = fgetc(file);
+            *current = getc(file);
         }
     }
     value
