@@ -14,6 +14,7 @@ pkg=("$pkg_tool" "--global-package-db=$libdir/package.conf.d" --no-user-package-
 db="$work/packages"
 "${pkg[@]}" init "$db"
 base_id=$("${pkg[@]}" field base id --simple-output)
+experimental_id=$("${pkg[@]}" field ghc-experimental id --simple-output)
 mkdir "$work/schema" "$work/decl" "$work/client"
 cp NativeNatProvider.hs-boot "$work/decl"
 cp NatNativeDemand.hs NatNativeRebind.hs NatNativeModeClient.hs "$work/client"
@@ -28,8 +29,8 @@ id: $package-1
 key: $package-1
 exposed: True
 exposed-modules: $module
-import-dirs: $library
-library-dirs: $library
+import-dirs: "$library"
+library-dirs: "$library"
 hs-libraries: HS$package-1
 depends: $dependencies
 DATA
@@ -77,7 +78,7 @@ run_client() {
 }
 
 build_schema "$fixtures/NativeNatSchema.hs"
-register nat-schema NativeNatSchema "$work/schema" "$base_id"
+register nat-schema NativeNatSchema "$work/schema" "$base_id $experimental_id"
 compile_provider 0 "$work/artifacts" > "$work/original.log"
 test "$(ls -1 "$work/artifacts")" = $'NativeNatProvider.hi\nNativeNatProvider.o'
 nm "$work/artifacts/NativeNatProvider.o" | grep -Eq 'NativeNatProvider_transport_info$'
