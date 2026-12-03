@@ -2,7 +2,7 @@
 
 Start with `__decodeFloat_Int` to prove that Hadrian can put a Rust object into a working RTS. Then port the in-process file-lock registry to prove that Rust can own an entire subsystem. Each step should leave a compiler that can build and run ordinary Haskell programs. When the port reveals a bug in the existing C implementation, fix it in a separate C commit first. Add a regression for the failing behavior and compare Rust with the corrected C implementation.
 
-Prioritize the current 181 C translation units. For each subsystem, compare the Rust implementation with the native C code through the same public entry. Keep Cmm entry points that implement the STG calling convention. Change a Cmm caller when it needs a Rust operation shared with a C subsystem, or when generated code must call that operation to exercise the port. The array-copy barrier in `PrimOps.cmm` is an example. Track whole-file Cmm coverage separately.
+Prioritize the current 181 C translation units. For each subsystem, compare the Rust implementation with the native C code through the same public entry. Keep Cmm entry points that implement the STG calling convention. Finish C API coverage before considering more Cmm ports. Track whole-file Cmm coverage separately.
 
 The original source baseline was upstream GHC `56bb91d95f89509cb351a5eb4a7406825675866c`, with 180 RTS C files. The branch is now rebased onto upstream `56abdcf4b1134ff1017a6d6248c0d72a2cf1ed5e`, which added `rts/IdleGC.c` and raised the current count to 181. The two C layout probes under `rts/rust/` are build inputs, not RTS translation units. The first target is native `x86_64-unknown-linux-gnu` with Rust 1.100.0. The mixed build is opt-in with `./configure --enable-rust-rts`. GHC normalizes the platform triple to `x86_64-unknown-linux` during configure. The probe uses Autoconf’s `target_cpu` and `target_os` to distinguish the GNU ABI. [Configure](../../configure.ac) · [Rust release history](https://blog.rust-lang.org/releases/)
 
@@ -20,11 +20,11 @@ After the RTS C API is covered, move GHC callers to Rust entries in small groups
 
 For RTS-only changes, compile changed C and Rust objects directly for the affected ways. Replace their static archive members or relink the shared RTS from existing objects. Check installed libraries and run Haskell programs through the public entry points. Reserve the next Hadrian build for final integration after C API coverage. Defer full `-O0` and `-O2` comparisons until the C files are covered and the RTS is pure Rust.
 
-At `3c406cec65`, 78 of the 181 current RTS C files have no Rust operation. This inventory uses the rebased upstream source list and the current Rust guards; four covered callers use shared headers instead of a guard in their C file. Directory counts include code for other targets and build options.
+At `b383d531cd`, 77 of the 181 current RTS C files have no Rust operation. This inventory uses the rebased upstream source list and the current Rust guards; four covered callers use shared headers instead of a guard in their C file. Directory counts include code for other targets and build options.
 
 | Source area | Files without a Rust operation | Examples |
 | --- | ---: | --- |
-| RTS root | 25 | `Interpreter.c`, `Threads.c` |
+| RTS root | 24 | `Interpreter.c`, `ThreadPaused.c` |
 | Storage and GC (`sm`) | 11 | `Storage.c`, `Evac.c`, `Scav.c` |
 | Linker | 15 | `Elf.c`, `MMap.c`, Mach-O and PE loaders |
 | POSIX | 0 | All 13 POSIX files have at least one Rust operation. |
@@ -34,9 +34,9 @@ At `3c406cec65`, 78 of the 181 current RTS C files have no Rust operation. This 
 | Primitive operations | 1 | `longlong.c`, used on 32-bit targets |
 | Wasm | 6 | OS memory, threads, and JavaScript FFI |
 | Windows | 13 | I/O managers, OS memory, threads, and signals |
-| **Total** | **78** | |
+| **Total** | **77** | |
 
-Complete the native x86-64 paths first. Then use target builds and running programs for the Windows, Wasm, 32-bit, and architecture-specific linker files. The 103 touched files also need their remaining C operations triaged before the RTS is pure Rust.
+Complete the native x86-64 paths first. Then use target builds and running programs for the Windows, Wasm, 32-bit, and architecture-specific linker files. The 104 touched files also need their remaining C operations triaged before the RTS is pure Rust.
 
 At `c3bc290292`, C resolves the owner of an interior compact closure before its liveness check. At `40e224cf7e`, the Rust liveness path does the same. At `015c081f4e`, C uses owner metadata for nonmoving weak keys and debug checks. The registered static and shared RTS libraries passed the live interior-key regression and the dead-key finalizer witness under copying and nonmoving GC. The direct shared libraries retained their dynamic symbol sets.
 
@@ -156,6 +156,12 @@ A direct build replaced the C and Rust objects in four static archives and relin
 At `9bdac28af1`, C uses relaxed atomic caches for the POSIX thread and process CPU-clock support checks. ThreadSanitizer reported races on both original caches when two callers started together; the corrected C passed the same direct test without a report. At `3c406cec65`, Rust owns both support checks and cache state on native x86-64 Linux. The existing Rust `clock_gettime` helper reads the selected clock. C keeps the public entries, error reporting, the `getrusage` fallback, and other-target and ThreadSanitizer paths. `posix/GetTime.c` remains partial, and first-touch coverage stays at **103/181**.
 
 Four static RTS ways matched saved C output for fixed process, thread, and elapsed clocks. All four also returned the same fixed `getrusage` fallback time when `sysconf(_SC_CPUTIME)` returned `-1`. The concurrent regression passed in normal and threaded-debug direct runs. Four dynamic Haskell programs loaded the new shared RTS libraries, ran GC, and read statistics; GDB reached each new Rust helper from the installed vanilla shared RTS. The four shared libraries kept their dynamic symbol sets and load metadata. C syntax checks covered four native ways, the ThreadSanitizer fallback, and profiling. There was no Hadrian build, full compiler build, other-target run, or performance measurement for this change. The direct shared runs did not force the `getrusage` fallback.
+
+At `b383d531cd`, `Threads.c` delegates pointer equality, numeric thread-ID ordering, and the thread-ID read to Rust on native x86-64 Linux. C keeps the public entries, the TSO field address, and the debug assertion that distinct threads have distinct numeric IDs. It still owns thread creation, queue operations, allocation-limit flags, and stack growth. `Threads.c` remains partial. First-touch coverage rises to **104/181**.
+
+Before porting the allocation-limit entries, check concurrent calls to `enableAllocationLimitFor` and `disableAllocationLimitFor` on another running thread. Both C entries write `tso->flags` directly, and the scheduler reads that field. Record a reproduction and correct C first if concurrent calls race.
+
+Eight static and shared C programs matched saved C output for 10,000 thread-ID pairs in each way. Eight Haskell programs checked Eq, Ord, and Show after GC. The four shared libraries retained their dynamic symbol sets and load metadata. C syntax checks covered four native ways, the ThreadSanitizer fallback, and profiling. The installed threaded shared RTS reached the Rust ID reader during a Haskell Show call; the linker folded that reader with an identical existing Rust word getter. There was no Hadrian build, full compiler build, other-target run, or performance measurement for this change.
 
 At `27352bc3e2`, C clamps positive poll waits before adding the rounding increment. UBSan reproduced signed overflow for a wait near `INT64_MAX`; corrected C matched a safe division-and-remainder oracle on 1,000,012 values. Corrected C and Rust then matched a separate oracle on 1,000,012 direct cases per conversion, including zero, indefinite waits, saturation, and unchanged output structs for indefinite waits. Nine paired process-CPU measurements of 20 million calls to each conversion gave median Rust/C ratios of 1.072 for short waits, 1.019 for capped waits, and 1.189 for zero or indefinite waits. These direct-call timings do not measure event-loop time.
 
