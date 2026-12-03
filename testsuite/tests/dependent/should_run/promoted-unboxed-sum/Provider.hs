@@ -1,7 +1,7 @@
 {-# LANGUAGE DependentTypes, GADTs, TemplateHaskell, UnboxedSums #-}
 {-# LANGUAGE UnliftedDatatypes, UnliftedNewtypes #-}
 module Provider
-  ( LeftTrue, RightTrue
+  ( LeftTrue, RightTrue, SourceLeft, SourceRight
   , SumData(WrapData), LeftData, RightData
   , SumNewtype(WrapNewtype), LeftNewtype, RightNewtype
   ) where
@@ -16,6 +16,12 @@ type LeftTrue = $(pure (AppT (PromotedT (mkNameG_d "ghc-internal" "GHC.Internal.
 
 type RightTrue :: (# Bool | Bool #)
 type RightTrue = $(pure (AppT (PromotedT (mkNameG_d "ghc-internal" "GHC.Internal.Types" "(# |_ #)")) (PromotedT 'True)))
+
+type SourceLeft :: (# Bool | Bool #)
+type SourceLeft = (# True | #)
+
+type SourceRight :: (# Bool | Bool #)
+type SourceRight = (# | True #)
 
 data SumData :: UnliftedType where
   WrapData :: (# Bool | Bool #) -> SumData
