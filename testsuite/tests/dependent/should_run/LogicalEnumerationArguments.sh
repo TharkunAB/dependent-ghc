@@ -14,7 +14,7 @@ for opt in O0 O2; do
     cp LogicalEnumerationArguments.hs "$here/client/"
     (
         cd "$here/provider"
-        "$ghc" "${flags[@]}" "${lint_flags[@]}" -"$opt" -fno-write-source-equations \
+        "$ghc" "${flags[@]}" "${lint_flags[@]}" -"$opt" -fno-write-source-equations -fomit-interface-pragmas \
             -hidir "$here/interfaces" -odir "$here/interfaces" -c LogicalEnumerationProvider.hs
     )
     (
@@ -85,9 +85,17 @@ ifThenElse _ _ _ = error "custom conditional"
 bad :: Bool
 bad = Paint.isRed (if True then Paint.Red else Paint.Green)
 HASKELL
-reject non-enumeration-result 'A logical arrow requires a closed structural argument, a closed enumeration result' <<'HASKELL'
+reject parameterized-result 'A logical arrow requires closed structural argument and result types' <<'HASKELL'
 bad :: Paint.Colour %L -> Maybe Paint.Colour
 bad colour = Just colour
+HASKELL
+reject polymorphic-result 'A logical arrow requires closed structural argument and result types' -XRankNTypes <<'HASKELL'
+bad :: Paint.Colour %L -> (forall a. a -> a)
+bad _ = id
+HASKELL
+reject programmatic-structural-result 'A logical argument must be a finite constructor tree' <<'HASKELL'
+bad :: Bool
+bad = Paint.acceptsPacket (Paint.partialPacket True)
 HASKELL
 reject nested-retained-argument 'A logical argument must be True, False' <<'HASKELL'
 import Data.Proxy (Proxy(..))

@@ -2,6 +2,7 @@
 module LogicalEnumerationProvider
   ( Colour(..), Status(..), isRed, isLess, acceptsBool, paint, roundTrip
   , fromOrdinary, forward, Flags(..), Packet(..), acceptsPacket, fromBit
+  , Nat(..), makeNat, partialPacket
   ) where
 
 import GHC.TerminationMode (L)
@@ -51,3 +52,11 @@ acceptsPacket packet = case packet of
 
 fromBit :: Bool %L -> Bool
 fromBit bit = acceptsPacket (Packet (Flags True bit) False)
+
+data Nat = Zero | Succ Nat
+
+makeNat :: Bool %L -> Nat
+makeNat b = if b then Succ Zero else Zero
+
+partialPacket :: Bool %L -> Packet
+partialPacket b = Packet (Flags b (error "partial packet field")) False

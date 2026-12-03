@@ -1,2 +1,8 @@
 ([True,False,False],[True,False,False],[True,False,False],(Green,Blue,Ready,Blocked),[False,True],[True,False])
+nat result
+(True,False)
+forced partial packet field
 ([True,False,False],[True,False,False],[True,False,False],(Green,Blue,Ready,Blocked),[False,True],[True,False])
+nat result
+(True,False)
+forced partial packet field

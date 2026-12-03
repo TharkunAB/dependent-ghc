@@ -2333,7 +2333,7 @@ instance Diagnostic TcRnMessage where
         text "Modifier" <+> pprHsModifier mod <+> text "has kind" <+> quotes (ppr kind)
     TcRnLogicalArrowRestriction reason -> mkSimpleDecorated $ case reason of
       LogicalArrowShape ->
-        text "A logical arrow requires a closed structural argument, a closed enumeration result, multiplicity Many and unmatchable matching. The argument and result types must be lifted types with no type parameters."
+        text "A logical arrow requires closed structural argument and result types, multiplicity Many and unmatchable matching. The argument and result types must be lifted types with no type parameters."
       LogicalArrowBinder ->
         text "A logical arrow requires a variable parameter."
       LogicalArrowOperand ->

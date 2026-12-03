@@ -55,11 +55,11 @@ forall (n %L :: Nat). Vec a n
 
 Omitting a mode or writing `%P` selects the programmatic mode. Multiplicity, termination and matchability are independent. For example, `a %1 %L -> b` requires a logical argument and uses it linearly. Preserve the existing meaning of a required erased binder, an invisible retained binder, and an ordinary lazy application. Print an explicit `%L` where needed for the user to recover the type.
 
-The checked ordinary source form supports `A %L -> R`. The argument type `A` must be closed, lifted, and structural. The result type `R` must be a closed lifted enumeration. Both types have no type parameters. This form uses multiplicity `Many` and matchability `U`.
+The checked ordinary source form supports `A %L -> R`. The argument type `A` and result type `R` must be closed, lifted, and structural. Both types have no type parameters. This form uses multiplicity `Many` and matchability `U`.
 
 A caller can supply a saturated constructor with no type arguments or a variable bound by a logical arrow at the expected type. Each constructor field must meet the same rule, including fields that Haskell evaluates lazily. For `data Flags = Flags Bool Bool`, the checker accepts `Flags True False`. It rejects `Flags True x` if `x` has an ordinary programmatic binding. This check is static and leaves field evaluation unchanged.
 
-The body can return any ordinary Haskell expression of type `R`. A call result is programmatic even when the argument is logical.
+The body can return any ordinary Haskell expression of type `R`. A call result is programmatic even when the argument is logical. It can contain a partial field. Observing the outer constructor does not force its lazy fields.
 
 A caller can also supply `if b then Red else Green` when `b` is logical
 and both alternatives have logical values. The checker verifies each

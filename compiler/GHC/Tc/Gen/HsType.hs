@@ -4316,7 +4316,7 @@ tcLogicalArrow arg res mult ma = do
   (arg', res', mult', ma') <- liftZonkM $
     (,,,) <$> zonkTcType arg <*> zonkTcType res <*> zonkTcType mult <*> zonkTcType ma
   -- The result check limits the source types. It provides no logical evidence.
-  unless (isStructuralLogicalDomain arg' && isJust (logicalEnumerationTyCon_maybe res')
+  unless (isStructuralLogicalDomain arg' && isStructuralLogicalDomain res'
           && mult' `tcEqType` manyDataConTy && ma' `tcEqType` unmatchableDataConTy) $
     failWithTc (TcRnLogicalArrowRestriction LogicalArrowShape)
   deferred <- or <$> mapM goptM [Opt_DeferTypeErrors, Opt_DeferTypedHoles, Opt_DeferOutOfScopeVariables]
