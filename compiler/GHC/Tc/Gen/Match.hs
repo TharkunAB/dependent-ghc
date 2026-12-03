@@ -94,7 +94,7 @@ import GHC.Core.Coercion ( CoercionR, MCoercion(MRefl, MCo), mkCoVarCo, mkCoCast
 import GHC.Core.DataCon ( DataCon, dataConCannotMatch, dataConFieldLabels, dataConInStrictRetainedRecord
                         , dataConName, dataConSourceArity, dataConTyCon, dataConUnivTyVars, dataConWorkId )
 import GHC.Types.FieldLabel ( flSelector )
-import GHC.Types.Var ( TerminationMode(..), setVarName, setVarTermMode, tyVarKind )
+import GHC.Types.Var ( TerminationMode(..), setVarName, setVarTermMode, tyVarKind, varTermMode )
 import GHC.Core.ConLike ( ConLike(RealDataCon) )
 import GHC.Core.Predicate ( getEqPredTys_maybe, mkNomEqPred )
 import GHC.Core.Reduction ( Reduction(..) )
@@ -1137,7 +1137,8 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
           -- See Note [Nested retained constructor patterns].
           resolved_nms <- if dependent then pure resolved_nms0 else lookup_case_names
           constructors <- resolve_case_rows (Scaled idx_mult domain) (not application) True
-          motive_idx   <- newSysLocalId (occNameFS (getOccName index)) idx_mult domain
+          motive_idx   <- setVarTermMode (varTermMode index) <$>
+                          newSysLocalId (occNameFS (getOccName index)) idx_mult domain
           let in_scope = mkInScopeSetList
                 (motive_idx : tyCoVarsOfTypesList (result_ty : map varType (index : givens ++ captures)))
               subst0   = Subst.mkIdSubst in_scope (unitVarEnv index (Var motive_idx))
@@ -1379,6 +1380,16 @@ mentionsKindDependentTyVar :: Id -> Type -> Bool
 mentionsKindDependentTyVar index ty
   = any (\tv -> isTyVar tv && anyFreeVarsOfType (== index) (tyVarKind tv))
         (tyCoVarsOfTypeList ty)
+
+{- Note [Logical fields of a retained case]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A retained logical argument denotes a finite constructor tree. In a
+constructor alternative each field of that tree is finite. Make this
+premise available at occurrences of the actual pattern binders while
+checking the branch. A case on a programmatic argument supplies no such
+premise. The generated motive takes its scrutinee at the original mode,
+so Core Lint can derive the field facts from the enclosing case.
+-}
 
 {- Note [Kind-dependent variables of a dependent case]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -2610,7 +2621,14 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
                          | dataConInStrictRetainedRecord dc = inner_act
                          | otherwise = do
                              actual_fs <- mapM (\f -> lookup_lcl (idName f) f) fields
-                             tcWithSourceLetView idx_id (retainedConIndex (varType idx_id) dc actual_fs) inner_act
+                             -- See Note [Logical fields of a retained case].
+                             let with_fields
+                                   | varTermMode idx_id == LogicalMode
+                                   = tcExtendIdEnv2 [(idName f, setVarTermMode LogicalMode v)
+                                                    | (f,v) <- zip fields actual_fs]
+                                   | otherwise = id
+                             tcWithSourceLetView idx_id (retainedConIndex (varType idx_id) dc actual_fs) $
+                               with_fields inner_act
                    cap_prs <- fmap concat $ forM capture_aliases $ \(orig_nms, sh_nm) -> do
                      bndr <- tcLookupId sh_nm
                      pure [(nm, bndr) | nm <- orig_nms]
