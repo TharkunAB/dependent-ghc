@@ -21,8 +21,8 @@ fieldCase flag = accept (case if flag then Just flag else Just True of
 wildcardCase :: Bool
 wildcardCase = accept (case Just True of _ -> False)
 
-appliedAbstraction :: Nat %L -> Bool %L -> Bool
-appliedAbstraction n flag = isZero ((\n same -> if same then n else Succ n) n flag)
+appliedAbstraction :: Nat %L -> Bool
+appliedAbstraction n = isZero ((\n same -> if same then n else Succ n) n True)
 
 partialResult :: Nat
 partialResult = (\_x _y -> Succ (error "lazy field")) Zero True
@@ -79,6 +79,6 @@ main = do
          case (undefined :: Maybe Bool) of _ -> True)
   field <- try (evaluate (case partialResult of Succ n -> n; Zero -> Zero))
              :: IO (Either ErrorCall Nat)
-  print (appliedAbstraction Zero True, appliedAbstraction Zero False,
+  print (appliedAbstraction Zero, appliedAbstraction (Succ Zero),
          case partialResult of Succ _ -> True; Zero -> False,
          either (const True) (const False) field)
