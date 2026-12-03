@@ -898,7 +898,7 @@ has kind ``Symbol``, as before.
 With :extension:`OverloadedStrings`, a closed call can use a string literal
 at a known argument kind. GHC selects the ordinary ``IsString`` instance
 for that kind and reads back the result of the complete call. For example,
-with ``import Data.Text (unpack (..))``::
+with ``import Data.Text (Text, pack, unpack (..))``::
 
     contents :: unpack "λ" :~: ("λ" :: String)
     contents = Refl
@@ -956,8 +956,10 @@ with :extension:`UnboxedTuples`::
 The parameter accepts unboxed tuple types. Each component representation
 defaults to lifted when the equations leave it unconstrained.
 
-With :extension:`UnboxedSums`, types also accept the expression syntax for
-an unboxed sum with one selected arm. For example::
+With both :extension:`DependentTypes` and :extension:`UnboxedSums`, types also
+accept the expression syntax for an unboxed sum with one selected arm (GHC
+Proposals #378 and #475 do not specify a selected-arm spelling in types). For
+example::
 
     type family IsLeft (value :: (# Bool | Bool #)) :: Bool where
       IsLeft (# b | #) = b
