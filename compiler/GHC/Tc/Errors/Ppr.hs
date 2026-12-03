@@ -2324,11 +2324,11 @@ instance Diagnostic TcRnMessage where
       LogicalArrowBinder ->
         text "A logical arrow requires a variable parameter."
       LogicalArrowOperand ->
-        text "A logical argument must be True, False, or a variable bound by a logical arrow."
+        text "A logical argument must be True, False, a variable bound by a logical arrow, or a conditional with a logical guard and branches."
       LogicalArrowEnumOperand ->
-        text "A logical argument must be a nullary constructor of the expected enumeration type or a variable bound by a logical arrow."
+        text "A logical argument must be a nullary constructor of the expected enumeration type, a variable bound by a logical arrow, or a conditional with a logical guard and branches."
       LogicalArrowStructuralOperand ->
-        text "A logical argument must be a finite constructor tree of the expected type or a variable bound by a logical arrow. The same rule applies to every constructor field."
+        text "A logical argument must be a finite constructor tree of the expected type, a variable bound by a logical arrow, or a conditional with a logical guard and branches. The same rule applies to every constructor field."
       LogicalArrowImplicitApplication ->
         text "This implicit application cannot consume an argument of a logical arrow."
       LogicalArrowWrapper ->

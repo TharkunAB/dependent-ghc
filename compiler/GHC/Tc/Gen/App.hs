@@ -76,7 +76,7 @@ import qualified GHC.Core as Core
 import GHC.Core.Dependent ( hasNativeDependentExpr, hasScopedDictionaryType
                           , supportsQuickLookType )
 import GHC.Core.FamInstEnv ( reduceTyFamApp_maybe )
-import GHC.Core.Make ( mkCharExpr, mkCoreTup, mkIntegerExpr, mkNaturalExpr )
+import GHC.Core.Make ( mkCharExpr, mkCoreTup, mkIfThenElse, mkIntegerExpr, mkNaturalExpr )
 import GHC.Core.Multiplicity ( mkMultMul )
 import GHC.Core.Reduction ( Reduction(..), mkReduction )
 import GHC.Core.Termination ( isFiniteLogicalArgument )
@@ -5894,6 +5894,9 @@ checkLogicalSourceArgument dom arg = setSrcSpanA (getLoc arg) $ do
   let witness expected args (L _ e) = case e of
         HsPar _ inner -> witness expected args inner
         HsApp _ fun operand -> witness expected (operand : args) fun
+        HsIf _ condition yes no | null args ->
+          mkIfThenElse <$> witness boolTy [] condition
+                       <*> witness expected [] yes <*> witness expected [] no
         HsVar _ (L _ (WithUserRdr _ name))
           | isDataConName name -> do
               AConLike (RealDataCon con) <- MaybeT (Just <$> tcLookupGlobal name)
@@ -5924,6 +5927,10 @@ and each lexical Id. This witness has no casts, source expansions, or
 calls to value bindings. Ordinary type checking still checks the original
 expression against the same type. The witness does not change evaluation.
 Checking it supplies no evidence about the result or the function body.
+
+For an ordinary if-expression, construct the same Boolean case as the
+desugarer. Check the guard and both branches. A rebindable conditional
+renames to an application of the selected function. It uses the call rule.
 
 Use the mode of the exposed arrow for each explicit value application.
 This includes aliases and the results of earlier applications. Existing

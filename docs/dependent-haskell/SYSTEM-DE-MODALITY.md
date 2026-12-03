@@ -45,6 +45,12 @@ A caller can supply a saturated constructor with no type arguments or a variable
 
 The body can return any ordinary Haskell expression of type `R`. A call result is programmatic even when the argument is logical.
 
+A caller can also supply `if b then Red else Green` when `b` is logical
+and both alternatives have logical values. The checker verifies each
+alternative even when the condition is a constant. A conditional that
+uses a user-defined `ifThenElse` requires a separate derivation for that
+function call.
+
 Logical erased foralls remain unavailable in source. The visible type
 application checker and the main implicit term and kind instantiators reject
 these binders before substituting an argument. An erased logical source

@@ -41,7 +41,7 @@ bad :: foreach (c :: Colour) -> Proxy c
 bad c = tag c
 HASKELL
 reject 89317 <<'HASKELL'
-bad = tag (if True then Red else Green)
+bad = tag (id Red)
 HASKELL
 reject 83865 <<'HASKELL'
 bad :: Proxy Red

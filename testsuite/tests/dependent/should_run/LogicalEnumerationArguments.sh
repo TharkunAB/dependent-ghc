@@ -29,12 +29,13 @@ mkdir diagnostics
 cd diagnostics
 reject() {
     local name=$1 message=$2 status=0
+    shift 2
     {
         printf '{-# LANGUAGE DependentTypes, PatternSynonyms #-}\nmodule Reject where\n'
         printf 'import GHC.TerminationMode (L)\nimport qualified LogicalEnumerationProvider as Paint\n'
         cat
     } > Reject.hs
-    "$ghc" "${flags[@]}" -i"$scratch/O0/interfaces" -fno-code -c Reject.hs > "$name.log" 2>&1 || status=$?
+    "$ghc" "${flags[@]}" "$@" -i"$scratch/O0/interfaces" -fno-code -c Reject.hs > "$name.log" 2>&1 || status=$?
     if [[ $status != 1 ]] || ! grep -Fq '[GHC-89317]' "$name.log" || ! grep -Fq "$message" "$name.log"; then
         cat "$name.log" >&2
         printf 'Unexpected result for %s (exit %s)\n' "$name" "$status" >&2
@@ -68,6 +69,21 @@ HASKELL
 reject computed-enumeration-operand 'A logical argument must be a nullary constructor' <<'HASKELL'
 bad :: Bool
 bad = Paint.isRed (Paint.paint True)
+HASKELL
+reject ordinary-guard 'A logical argument must be a nullary constructor' <<'HASKELL'
+bad :: Bool -> Bool
+bad b = Paint.isRed (if b then Paint.Red else Paint.Green)
+HASKELL
+reject partial-alternative 'A logical argument must be a nullary constructor' <<'HASKELL'
+bad :: Bool
+bad = Paint.isRed (if True then Paint.Red else error "partial branch")
+HASKELL
+reject rebound-conditional 'A logical argument must be a nullary constructor' -XRebindableSyntax <<'HASKELL'
+import Prelude
+ifThenElse :: Bool -> a -> a -> a
+ifThenElse _ _ _ = error "custom conditional"
+bad :: Bool
+bad = Paint.isRed (if True then Paint.Red else Paint.Green)
 HASKELL
 reject non-enumeration-result 'A logical arrow requires a closed structural argument, a closed enumeration result' <<'HASKELL'
 bad :: Paint.Colour %L -> Maybe Paint.Colour
