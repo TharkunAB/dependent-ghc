@@ -7,3 +7,7 @@ PASS mixed --make graph -O0 (17,27,True,True)
 PASS mixed --make graph -O2 (17,27,True,True)
 PASS source-hidden doubling transport -O0 (17,19)
 PASS source-hidden doubling transport -O2 (17,19)
+PASS source-hidden list transport -O0 ([False,True],[False])
+REJECT programmatic tail, punned type constructor and partial list field
+PASS source-hidden list transport NoListTuplePuns ([False,True],[False])
+PASS source-hidden list transport -O2 ([False,True],[False])

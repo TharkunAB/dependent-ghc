@@ -67,3 +67,33 @@ equality = transport @n @((:~:) (Join n 'Start)) Refl
 
 Matching the boxed proof lets the client's usual GADT checker reindex
 its own data. [Complete producer](FiberTransport.hs) · [Client and direct reflexivity control](FiberClient.hs)
+
+## Transport along list append right identity
+
+The producer also checks an erased logical index over a closed list spine,
+such as `[Bool]`. The type must have a nullary base constructor and one
+step constructor. The step has ordinary finite data fields followed by
+one recursive field of the same type. Each family must reduce at the base
+to the same finite value. At the step it must preserve the data fields
+in order and place its own recursive application on the lexical tail.
+The source proof binds every step field and matches on its own proof
+at that tail.
+
+```haskell
+type family AppendBits (xs :: [Bool]) (ys :: [Bool]) :: [Bool] where
+  AppendBits '[] ys = ys
+  AppendBits (bit ': tail) ys = bit ': AppendBits tail ys
+
+rightIdentity :: foreach (xs %L :: [Bool]) -> AppendBits xs '[] :~: xs
+rightIdentity [] = Refl
+rightIdentity (bit : tail) = case rightIdentity tail of Refl -> Refl
+
+transport :: forall (xs %L :: [Bool]) (p :: [Bool] -> Type). p (AppendBits xs '[]) -> p xs
+transport payload = reflectEq (rightIdentity xs) payload
+```
+
+A client can pass a finite written list, such as `@'[False, True]`,
+or use a lexical logical variable as a field, such as `@'[b]`.
+With `NoListTuplePuns`, the tick is optional. Programmatic fields, stuck
+family calls, and incomplete constructor applications are outside this
+operand rule.

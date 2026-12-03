@@ -90,24 +90,46 @@ for opt in 0 2; do
     printf 'PASS mixed --make graph -O%s %s\n' "$opt" "$result"
 done
 
-for opt in 0 2; do
-    here="$work/double-$opt"
-    mkdir -p "$here"/{provider,client,interfaces}
-    cp "$fixtures/NativeNatSchema.hs" "$fixtures/NatNativeDoubleTransport.hs" "$here/provider/"
-    cp "$fixtures/NatNativeDoubleClient.hs" "$here/client/"
-    (
-        cd "$here/provider"
-        flags=("-O$opt" -dcore-lint -dstg-lint -odir ../interfaces -hidir ../interfaces)
-        "${ghc[@]}" "${flags[@]}" -c NativeNatSchema.hs
-        "${ghc[@]}" "${flags[@]}" -i../interfaces "$flag" -c NatNativeDoubleTransport.hs
-    )
-    (
-        cd "$here/client"
-        "${ghc[@]}" "-O$opt" -dcore-lint -dstg-lint -i -i../interfaces -c NatNativeDoubleClient.hs
-        nm -u NatNativeDoubleClient.o | grep -Eq 'NatNativeDoubleTransport_transport_(info|closure)$'
-        "${ghc[@]}" NatNativeDoubleClient.o ../interfaces/{NativeNatSchema,NatNativeDoubleTransport}.o -o run
-        result=$(./run)
-        test "$result" = '(17,19)'
-        printf 'PASS source-hidden doubling transport -O%s %s\n' "$opt" "$result"
-    )
-done
+check_example() {
+    local case_name=$1 label=$2 expected=$3 provider="NatNative${1}Transport" client="NatNative${1}Client"
+    local opt here result variant status
+    for opt in 0 2; do
+        here="$work/$case_name-$opt"
+        mkdir -p "$here"/{provider,client,interfaces}
+        cp "$fixtures/NativeNatSchema.hs" "$fixtures/$provider.hs" "$here/provider/"
+        cp "$fixtures/$client.hs" "$here/client/"
+        (
+            cd "$here/provider"
+            flags=("-O$opt" -dcore-lint -dstg-lint -odir ../interfaces -hidir ../interfaces)
+            "${ghc[@]}" "${flags[@]}" -c NativeNatSchema.hs
+            "${ghc[@]}" "${flags[@]}" -i../interfaces "$flag" -c "$provider.hs"
+        )
+        (
+            cd "$here/client"
+            "${ghc[@]}" "-O$opt" -dcore-lint -dstg-lint -i -i../interfaces -c "$client.hs"
+            nm -u "$client.o" | grep -Eq "${provider}_transport_(info|closure)$"
+            "${ghc[@]}" "$client.o" ../interfaces/NativeNatSchema.o "../interfaces/$provider.o" -o run
+            result=$(./run)
+            test "$result" = "$expected"
+            printf 'PASS source-hidden %s transport -O%s %s\n' "$label" "$opt" "$result"
+            if [[ "$case_name" == List && "$opt" == 0 ]]; then
+                for variant in PROGRAMMATIC_TAIL PUNNED_NIL PARTIAL_BIT; do
+                    status=0
+                    "${ghc[@]}" -fforce-recomp -fno-code -i -i../interfaces -D"$variant" \
+                        -c "$client.hs" > rejected.log 2>&1 || status=$?
+                    [[ "$status" == 1 ]] && grep -Fq '[GHC-43987]' rejected.log || {
+                        cat rejected.log >&2
+                        exit 1
+                    }
+                done
+                printf 'REJECT programmatic tail, punned type constructor and partial list field\n'
+                "${ghc[@]}" -fforce-recomp -dcore-lint -dstg-lint -i -i../interfaces -DNO_PUNS -c "$client.hs"
+                "${ghc[@]}" "$client.o" ../interfaces/NativeNatSchema.o "../interfaces/$provider.o" -o run-no-puns
+                test "$(./run-no-puns)" = "$expected"
+                printf 'PASS source-hidden list transport NoListTuplePuns %s\n' "$expected"
+            fi
+        )
+    done
+}
+check_example Double doubling '(17,19)'
+check_example List list '([False,True],[False])'

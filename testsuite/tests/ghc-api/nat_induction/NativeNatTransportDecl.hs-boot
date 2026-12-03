@@ -2,7 +2,8 @@
 module NativeNatTransportDecl
   (transport, transportCopy, transportElements, transportNumeral, alienZero,
    overlappingZero, programmatic, wrongStep, nonfinite, transportFiber, otherFiber,
-   transportDouble, transportReset, wrongPredecessor, hiddenStep, differentBase) where
+   transportDouble, transportReset, wrongPredecessor, hiddenStep, differentBase,
+   transportList, discardedHead, wrongListTail, swappedFields) where
 
 import Data.Kind (Type)
 import GHC.TerminationMode (L)
@@ -26,3 +27,8 @@ transportReset :: forall (n %L :: Count) a. Cells (Reset n) a -> Cells (ResetCop
 wrongPredecessor :: forall (n %L :: Count) a. Cells (DoubleCount n) a -> Cells (WrongPredecessor n) a
 hiddenStep :: forall (n %L :: Count) a. Cells (DoubleCount n) a -> Cells (HiddenStep n) a
 differentBase :: forall (n %L :: Count) a. Cells (DoubleCount n) a -> Cells (OffsetDouble n) a
+
+transportList :: forall (xs %L :: [Bool]) (p :: [Bool] -> Type). p (AppendBits xs '[]) -> p xs
+discardedHead :: forall (xs %L :: [Bool]) (p :: [Bool] -> Type). p (DiscardBit xs) -> p xs
+wrongListTail :: forall (xs %L :: [Bool]) (p :: [Bool] -> Type). p (WrongListTail xs) -> p xs
+swappedFields :: forall (xs %L :: PairSpine) (p :: PairSpine -> Type). p (SwapFields xs) -> p xs

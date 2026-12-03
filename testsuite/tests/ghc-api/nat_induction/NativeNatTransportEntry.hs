@@ -86,6 +86,8 @@ run = do
     positive (generate ncg "double.s" double) "double.s" "transportDouble_info"
     reset <- lookupDecl "transportReset"
     positive (generate ncg "reset.s" reset) "reset.s" "transportReset_info"
+    list <- lookupDecl "transportList"
+    positive (generate ncg "list.s" list) "list.s" "transportList_info"
     rejectDecl lookupDecl (generate ncg) "otherFiber" "expected both payloads to use the same indexed type constructor"
     rejectDecl lookupDecl (generate ncg) "alienZero" "expected a fixed finite Nat argument or a unique owned FromNatural zero equation"
     rejectDecl lookupDecl (generate ncg) "overlappingZero" "expected a fixed finite Nat argument or a unique owned FromNatural zero equation"
@@ -94,6 +96,10 @@ run = do
     rejectDecl lookupDecl (generate ncg) "wrongPredecessor" "invalid nominal Nat induction premise"
     rejectDecl lookupDecl (generate ncg) "hiddenStep" "invalid nominal Nat induction premise"
     rejectDecl lookupDecl (generate ncg) "differentBase" "expected a common finite base reduct"
+    let badListStep = "list induction step must preserve the data fields and recurse on the tail"
+    rejectDecl lookupDecl (generate ncg) "discardedHead" badListStep
+    rejectDecl lookupDecl (generate ncg) "wrongListTail" badListStep
+    rejectDecl lookupDecl (generate ncg) "swappedFields" badListStep
     rejectDecl lookupDecl (generate ncg) "nonfinite" "expected a common finite base reduct"
     reject (generate env "no-code.s" transport) "no-code.s" "unsupported producer mode"
     let llvm = hscSetFlags (effective { backend = llvmBackend }) env

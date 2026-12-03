@@ -15,7 +15,7 @@ import GHC.Core (bindersOfBinds)
 import GHC.Core.Coercion (Role(..), Coercion, coercionKind, coercionRole,
                           mkNomReflCo, mkSymCo, mkTransCo, mkTyConAppCo, mkUnbranchedAxInstCo)
 import GHC.Core.Coercion.Axiom (ClosedTyFam(..), coAxiomName, coAxiomRole)
-import GHC.Core.DataCon (dataConFullSig, promoteDataCon)
+import GHC.Core.DataCon (promoteDataCon)
 import GHC.Core.FamInstEnv (FamInstEnvs, FamInstMatch(..), fi_axiom,
                            emptyFamInstEnv, emptyFamInstEnvs, extendFamInstEnvList,
                            lookupFamInstEnv, reduceTyFamApp_maybe)
@@ -23,9 +23,10 @@ import GHC.Core.Lint (LintConfig, lintCoercion_InScope)
 import GHC.Core.Reduction (Reduction(..))
 import GHC.Core.TyCo.Compare (eqType)
 import GHC.Core.TyCo.FVs (tyCoVarsOfCo)
-import GHC.Core.TyCo.Rep (Type(..), TyLit(NumTyLit), scaledThing)
+import GHC.Core.Termination (isFiniteLogicalIndex)
+import GHC.Core.TyCo.Rep (Type(..), TyLit(NumTyLit))
 import GHC.Core.TyCon
-import GHC.Core.Type (coreFullView, isNativeClosedIndexType, mkTyConApp, mkTyConTy,
+import GHC.Core.Type (coreFullView, mkTyConApp, mkTyConTy,
                       mkTyVarTy, mkVisFunTyManyM, mkVisFunTyManyU, splitFunTy_maybe, typeKind)
 import GHC.Data.Bag (isEmptyBag)
 import GHC.Data.FastString (fsLit)
@@ -38,7 +39,7 @@ import GHC.Driver.Env
 import GHC.Driver.Hooks (stgToCmmHook, cmmToRawCmmHook, hscFrontendHook, runPhaseHook)
 import GHC.Driver.Main.Compile (hscGenHardCode, hscMaybeWriteIface)
 import GHC.Driver.Main.Passes (hscDesugar, hscTidy)
-import GHC.Driver.NativeNatTransport.Proof (checkRetainedProof)
+import GHC.Driver.NativeNatTransport.Proof (InductionShape(..), checkRetainedProof, inductionShape)
 import GHC.Driver.NativeNatTransport.Source (checkNativeDefinition, checkedNativeSource)
 import GHC.Driver.Phases (Phase(As), StopPhase(NoStop))
 import GHC.Driver.Pipeline.Execute (runAsPhase)
@@ -57,14 +58,14 @@ import GHC.Types.CostCentre (dontCareCCS)
 import GHC.Types.ForeignStubs (CHeader(..), CStub(..), ForeignStubs(..))
 import GHC.Types.Id (idName, idType, mkExportedVanillaId, mkGlobalId, mkLocalId)
 import GHC.Types.Id.Info (IdDetails(WithheldBodyId), vanillaIdInfo)
-import GHC.Types.Name (mkSystemVarName, nameModule_maybe, nameOccName)
+import GHC.Types.Name (mkSysTvName, mkSystemVarName, nameModule_maybe, nameOccName)
 import GHC.Types.Name.Occurrence (mkTcOcc)
 import GHC.Types.RepType (PrimRep(BoxedRep), typePrimRep_maybe)
 import GHC.Types.SourceFile (HscSource(HsBootFile, HsSrcFile))
 import GHC.Types.TyThing (TyThing(AnId))
 import GHC.Types.TypeEnv (extendTypeEnv, lookupTypeEnv)
-import GHC.Types.Unique (UniqueTag(StgTag))
-import GHC.Types.Unique.Supply (uniqFromTag)
+import GHC.Types.Unique (Unique, UniqueTag(StgTag, TcTag))
+import GHC.Types.Unique.Supply (mkSplitUniqSupply, uniqFromTag, uniqsFromSupply)
 import GHC.Types.Var
 import GHC.Types.Var.Env (mkInScopeSet)
 import GHC.Types.Var.Set (isEmptyDVarSet, mkVarSet, subVarSet)
@@ -100,8 +101,8 @@ import System.IO.Error (catchIOError, isDoesNotExistError, tryIOError)
 -- | A decoded unary Nat domain and its two promoted constructors.
 data NatShape = NatShape Type TyCon TyCon
 
--- | A saturated endomorphism with one Nat argument hole.
-data NatEndo = NatIdentity | NatFamily TyCon [Reduction] [Reduction]
+-- | A saturated endomorphism with one structural index argument hole.
+data IndexEndo = IndexIdentity | IndexFamily TyCon [Reduction] [Reduction]
 
 -- | The implementation types of a validated opaque declaration.
 data NatEntry = NatEntry Id Type Type
@@ -347,7 +348,9 @@ checkNativeEntry env guts declaration = do
   eps <- hscEPS env
   (_, home) <- allInstances (hsc_HUG env)
   let families = (eps_fam_inst_env eps, extendFamInstEnvList emptyFamInstEnv home)
-  either failNat pure (checkEntry (initLintConfig dflags []) families dflags modl declaration)
+  supply <- mkSplitUniqSupply TcTag
+  either failNat pure (checkEntry (initLintConfig dflags []) families dflags modl
+                       (uniqsFromSupply supply) declaration)
 
 nativeNatBackendSupported :: HscEnv -> Bool
 nativeNatBackendSupported env =
@@ -399,8 +402,8 @@ runCheck message ok = unless ok (failNat message)
 failNat :: String -> IO a
 failNat = throwGhcExceptionIO . ProgramError . ("Invalid native Nat declaration: " ++)
 
-checkEntry :: LintConfig -> FamInstEnvs -> DynFlags -> Module -> Id -> Either String NatEntry
-checkEntry lint families flags modl decl = do
+checkEntry :: LintConfig -> FamInstEnvs -> DynFlags -> Module -> [Unique] -> Id -> Either String NatEntry
+checkEntry lint families flags modl uniques decl = do
   require "expected an external declaration in this module"
     (isNonCoVarId decl && nameModule_maybe (idName decl) == Just modl)
   (n, a, arrow) <- case idType decl of
@@ -409,20 +412,35 @@ checkEntry lint families flags modl decl = do
       , binderIs LogicalMode n nf, binderIs ProgrammaticMode a af
       , n /= a -> Right (n, a, body)
     _ -> Left "expected a specified logical Nat binder and a specified programmatic binder"
-  shape <- checkShape (varType n)
+  let domain = varType n
+  shape <- maybe (Left "expected a closed Nat or list spine kind") Right (inductionShape domain)
   (source, target) <- case splitFunTy_maybe arrow of
     Just (_, _, _, source, target) | arrow `eqType` mkVisFunTyManyU source target -> Right (source, target)
     _ -> Left "expected one ordinary programmatic payload argument"
-  (left, right) <- checkFiber (varType n) a source target
+  (left, right) <- checkFiber domain a source target
   require "expected distinct neutral fiber types" (not (source `eqType` target))
   require "expected one lifted boxed runtime payload in both fibers" $
     case (typePrimRep_maybe source, typePrimRep_maybe target) of
       (Just before@[BoxedRep (Just Lifted)], Just after@[BoxedRep (Just Lifted)]) ->
         primRepsCompatible (targetPlatform flags) before after
       _ -> False
-  f <- checkEndo lint families shape n left
-  g <- checkEndo lint families shape n right
-  checkPremises lint shape n f g
+  case shape of
+    InductionShape _ zero successor [] -> do
+      let nat = NatShape domain (promoteDataCon zero) (promoteDataCon successor)
+          endo = checkEndo (checkFixedNat lint families nat) n
+      f <- endo left
+      g <- endo right
+      checkPremises lint nat n f g
+    InductionShape args nil cons prefix -> do
+      let finite = isFiniteLogicalIndex (const False) domain
+          fixed arg
+            | finite arg = Right (Reduction (mkNomReflCo arg) arg)
+            | otherwise = Left "expected a fixed finite list argument"
+          endo = checkEndo fixed n
+          fields = zipWith (\u -> mkTyVar (mkSysTvName u (fsLit "head"))) uniques prefix
+      f <- endo left
+      g <- endo right
+      checkListPremises lint finite args (promoteDataCon nil) (promoteDataCon cons) fields n f g
   let clean = mkExportedVanillaId (idName decl) (idType decl)
   pure (NatEntry clean source target)
   where
@@ -464,35 +482,20 @@ This yields a boxed equality at the checked indices without adding a rule
 to the Core coercion language.
 -}
 
-checkShape :: Type -> Either String NatShape
-checkShape domain@(TyConApp nat [])
-  | isNativeClosedIndexType domain =
-      let signature con = case dataConFullSig con of
-            ([], [], [], [], fields, result) | eqType result domain -> Just (map scaledThing fields)
-            _ -> Nothing
-          constructors = [(promoteDataCon con, signature con) | con <- tyConDataCons nat]
-      in case ([z | (z, Just []) <- constructors],
-               [s | (s, Just [child]) <- constructors, child `eqType` domain]) of
-           ([z], [s]) | length constructors == 2 && tyConArity z == 0 && tyConArity s == 1 ->
-             Right (NatShape domain z s)
-           _ -> Left "expected exactly one nullary and one unary recursive Nat constructor"
-checkShape _ = Left "expected a closed structural Nat kind"
-
-checkEndo :: LintConfig -> FamInstEnvs -> NatShape -> TyVar -> Type -> Either String NatEndo
-checkEndo lint families shape@(NatShape domain _ _) n kinded =
+checkEndo :: (Type -> Either String Reduction) -> TyVar -> Type -> Either String IndexEndo
+checkEndo fixed n kinded =
   case coreFullView kinded of
-    TyVarTy v | v == n -> Right NatIdentity
+    TyVarTy v | v == n -> Right IndexIdentity
     TyConApp family args
       | tyConArity family == length args
       , Just (CTF (Just _)) <- closedTypeFamily_maybe family
       , (before, _ : after) <- break isIndex args
-      , typeKind kinded `eqType` domain ->
-        NatFamily family <$> traverse fixed before <*> traverse fixed after
+      , typeKind kinded `eqType` varType n ->
+        IndexFamily family <$> traverse fixed before <*> traverse fixed after
     _ -> Left "expected a saturated closed Nat endomorphism with one lexical argument"
   where
     isIndex (TyVarTy v) = v == n
     isIndex _ = False
-    fixed = checkFixedNat lint families shape
 
 {- Note [Fixed numeral arguments in native Nat transport]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -548,16 +551,16 @@ finiteNat shape@(NatShape _ _ s) (TyConApp con [n]) = con == s && finiteNat shap
 finiteNat _ _ = False
 
 -- | Lift the fixed argument reductions through an endomorphism at this index.
-applyEndo :: NatEndo -> Type -> Reduction
-applyEndo NatIdentity n = Reduction (mkNomReflCo n) n
-applyEndo (NatFamily family before after) n =
+applyEndo :: IndexEndo -> Type -> Reduction
+applyEndo IndexIdentity n = Reduction (mkNomReflCo n) n
+applyEndo (IndexFamily family before after) n =
   let args = before ++ (Reduction (mkNomReflCo n) n : after)
   in Reduction (mkTyConAppCo Nominal family (map reductionCoercion args))
                (mkTyConApp family (map reductionReducedType args))
 
 -- | Check the finite base and common successor context of both endomorphisms.
 -- See Note [Common Nat induction step].
-checkPremises :: LintConfig -> NatShape -> TyVar -> NatEndo -> NatEndo -> Either String ()
+checkPremises :: LintConfig -> NatShape -> TyVar -> IndexEndo -> IndexEndo -> Either String ()
 checkPremises lint shape@(NatShape _ z s) n f g = do
   let zero = mkTyConTy z
       succOf x = mkTyConApp s [x]
@@ -575,29 +578,69 @@ checkPremises lint shape@(NatShape _ z s) n f g = do
                   (count, Reduction close target) <- close_step (depth + 1) child
                   pure (count, Reduction (mkTyConAppCo Nominal s [close]) (succOf target))
               | otherwise = Left "invalid nominal Nat induction premise"
-        Reduction proof rhs <- reduce nextCall
+        Reduction proof rhs <- reduceEndo nextCall
         (depth, Reduction close target) <- close_step (0 :: Int) rhs
         verifyNatCo lint [n] originalNext target (mkTransCo proof close)
         pure depth
+  checkBase lint (finiteNat shape) zero f g
+  leftDepth <- step f
+  rightDepth <- step g
+  require "invalid nominal Nat induction premise: steps use different successor contexts" (leftDepth == rightDepth)
+
+-- | Check the step with rigid data fields and the lexical predecessor.
+-- See Note [Native list induction step].
+checkListPremises :: LintConfig -> (Type -> Bool) -> [Type] -> TyCon -> TyCon
+                  -> [TyVar] -> TyVar -> IndexEndo -> IndexEndo -> Either String ()
+checkListPremises lint finite args nil cons fields n f g = do
+  checkBase lint finite (mkTyConApp nil args) f g
+  step f
+  step g
+  where
+    prefix = args ++ map mkTyVarTy fields
+    consOf x = mkTyConApp cons (prefix ++ [x])
+    step family = do
+      let predecessor = mkTyVarTy n
+          nextCall@(Reduction nextArgs _) = applyEndo family (consOf predecessor)
+          Reduction predArgs normalPred = applyEndo family predecessor
+          Pair originalNext _ = coercionKind nextArgs
+          Pair originalPred _ = coercionKind predArgs
+          close = mkTyConAppCo Nominal cons (map mkNomReflCo prefix ++ [mkSymCo predArgs])
+      Reduction proof rhs <- reduceEndo nextCall
+      require "list induction step must preserve the data fields and recurse on the tail"
+        (rhs `eqType` consOf normalPred)
+      verifyNatCo lint (n : fields) originalNext (consOf originalPred) (mkTransCo proof close)
+
+-- | Check both base reductions at the exact nullary constructor application.
+checkBase :: LintConfig -> (Type -> Bool) -> Type -> IndexEndo -> IndexEndo -> Either String ()
+checkBase lint finite zero f g = do
   let leftCall@(Reduction leftArgs _) = applyEndo f zero
       rightCall@(Reduction rightArgs _) = applyEndo g zero
       Pair originalLeft _ = coercionKind leftArgs
       Pair originalRight _ = coercionKind rightArgs
-  Reduction left leftBase <- reduce leftCall
-  Reduction right rightBase <- reduce rightCall
+  Reduction left leftBase <- reduceEndo leftCall
+  Reduction right rightBase <- reduceEndo rightCall
   require "expected a common finite base reduct"
-    (finiteNat shape leftBase && finiteNat shape rightBase && leftBase `eqType` rightBase)
+    (finite leftBase && finite rightBase && leftBase `eqType` rightBase)
   verifyNatCo lint [] originalLeft originalRight (mkTransCo left (mkSymCo right))
-  leftDepth <- step f
-  rightDepth <- step g
-  require "invalid nominal Nat induction premise: steps use different successor contexts" (leftDepth == rightDepth)
-  where
-    reduce call@(Reduction argsCo ty) = case ty of
-      TyConApp family args | Just (CTF (Just _)) <- closedTypeFamily_maybe family ->
-        case reduceTyFamApp_maybe emptyFamInstEnvs Nominal family args of
-          Just (Reduction co rhs) -> Right (Reduction (mkTransCo argsCo co) rhs)
-          Nothing -> Left "closed family has no applicable constructor equation"
-      _ -> Right call
+
+-- | Take one nominal family step at the supplied constructor.
+reduceEndo :: Reduction -> Either String Reduction
+reduceEndo call@(Reduction argsCo ty) = case ty of
+  TyConApp family args | Just (CTF (Just _)) <- closedTypeFamily_maybe family ->
+    case reduceTyFamApp_maybe emptyFamInstEnvs Nominal family args of
+      Just (Reduction co rhs) -> Right (Reduction (mkTransCo argsCo co) rhs)
+      Nothing -> Left "closed family has no applicable constructor equation"
+  _ -> Right call
+
+{- Note [Native list induction step]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Both families take one step at the same constructor with fresh rigid fields
+and the lexical tail. Each step must preserve the fields in their declared
+order and put the recursive application at the tail position. Equality at
+the tail then gives equality of the whole constructor by nominal congruence.
+The field variables are available to Core Lint only for checking the step.
+They do not become part of the declaration or its native entry.
+-}
 
 {- Note [Common Nat induction step]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
