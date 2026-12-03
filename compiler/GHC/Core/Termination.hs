@@ -54,11 +54,11 @@ isFiniteLogicalArgument in_scope expr =
            in check seen (extendVarEnv locals v finite) body
       (Case scrut b _ alts, [], _)
         | isNonCoVarId b
-        , Just (tc, []) <- splitTyConApp_maybe (varType b)
+        , Just (tc, actuals) <- splitTyConApp_maybe (varType b)
         , Just seen' <- checkDomain seen (varType b)
         , exhaustive tc alts
         -> do seen'' <- check seen' locals scrut
-              checkAlts tc seen'' (extendVarEnv locals b True) alts
+              checkAlts tc actuals seen'' (extendVarEnv locals b True) alts
       (Cast body co, [], _) | isReflCo co -> check seen locals body
       _ -> Nothing
 
@@ -76,18 +76,19 @@ isFiniteLogicalArgument in_scope expr =
     alternative (Alt (DataAlt con) _ _) = Just con
     alternative _ = Nothing
 
-    checkAlts _ seen _ [] = Just seen
-    checkAlts tc seen locals (Alt con fields rhs : alts) = do
+    checkAlts _ _ seen _ [] = Just seen
+    checkAlts tc actuals seen locals (Alt con fields rhs : alts) = do
       branch_locals <- case con of
         DEFAULT | null fields -> Just locals
         DataAlt dc
           | dataConTyCon dc == tc
-          , let types = dataConRepArgTys dc
+          , dataConUnivTyVars dc `equalLength` actuals
+          , let types = if null actuals then dataConRepArgTys dc else dataConInstArgTys dc actuals
           , equalLength fields types && and (zipWith validField fields types)
           -> Just (extendVarEnvList locals [(v, True) | v <- fields])
         _ -> Nothing
       seen' <- check seen branch_locals rhs
-      checkAlts tc seen' locals alts
+      checkAlts tc actuals seen' locals alts
 
     validField v field =
       isNonCoVarId v && not (isJoinId v) && varType v `eqType` scaledThing field

@@ -25,6 +25,15 @@ forwardList xs = Paint.listFlag xs
 listFromFlag :: Bool %L -> Bool
 listFromFlag b = forwardList ((:) b ((:) False []))
 
+fromMaybeCase :: Maybe Bool %L -> Bool
+fromMaybeCase flag = Paint.acceptsBool (case flag of Nothing -> False; Just b -> b)
+
+fromListCase :: [Bool] %L -> Bool
+fromListCase xs = Paint.acceptsBool (case xs of [] -> False; b : _ -> b)
+
+tailCase :: [Bool] %L -> Bool
+tailCase xs = Paint.listFlag (case xs of [] -> []; _ : rest -> rest)
+
 main :: IO ()
 main = do
   print
@@ -40,6 +49,8 @@ main = do
     _ -> error "unexpected Nat result"
   print [Paint.maybeFlag (Just True), Paint.maybeFlag Nothing,
          Paint.listFlag [], forwardList ((:) True []), listFromFlag True]
+  print (fromMaybeCase (Just True), fromMaybeCase Nothing, fromListCase ((:) True []),
+         fromListCase [], tailCase ((:) False ((:) True [])))
   forM_ [Paint.partialPacket True, Paint.partialFromMaybe (Just True)] $ \packet -> do
     case packet of
       Paint.Packet (Paint.Flags first _) lastField -> print (first, lastField)

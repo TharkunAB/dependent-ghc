@@ -1,6 +1,7 @@
 ([True,False,False],[True,False,False],[True,False,False],(Green,Blue,Ready,Blocked),[False,True],[True,False])
 nat result
 [True,False,False,True,True]
+(True,False,True,False,True)
 (True,False)
 forced partial packet field
 (True,False)
@@ -8,6 +9,7 @@ forced partial packet field
 ([True,False,False],[True,False,False],[True,False,False],(Green,Blue,Ready,Blocked),[False,True],[True,False])
 nat result
 [True,False,False,True,True]
+(True,False,True,False,True)
 (True,False)
 forced partial packet field
 (True,False)

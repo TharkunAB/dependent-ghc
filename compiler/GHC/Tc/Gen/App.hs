@@ -6196,21 +6196,14 @@ checkLogicalSourceArgument allow_type_args dom arg = setSrcSpanA (getLoc arg) $ 
           | null args
           , HsVar _ (L _ (WithUserRdr _ name)) <- unLoc (stripParensLHsExpr scrut)
           , Just v <- lexical locals name
-          , Just (tc, []) <- tcSplitTyConApp_maybe (idType v)
-          -> do branches <- traverse (branch locals tc expected) alts
+          -> do branches <- traverse (branch locals (idType v) expected) alts
                 return (mkWildCase (Core.Var v) (Scaled ManyTy (idType v)) expected
                                    (sortBy Core.cmpAlt branches))
         HsVar _ (L _ (WithUserRdr _ name))
           | isDataConName name -> do
               AConLike (RealDataCon con) <- MaybeT (Just <$> tcLookupGlobal name)
-              (tc, actuals) <- MaybeT (pure (tcSplitTyConApp_maybe expected))
-              let (univs, exs, eqs, theta, fields, result) = dataConFullSig con
-              guard (dataConTyCon con == tc && null exs && null eqs && null theta
-                     && null (dataConRepArgBinders con) && univs `equalLength` actuals
-                     && (allow_type_args || null actuals) && equalLength fields args)
-              let instantiate ty = if null univs then ty else Subst.substTyWith univs actuals ty
-              guard (instantiate result `tcEqType` expected)
-              let field_tys = if null univs then fields else dataConInstOrigArgTys con actuals
+              (actuals, field_tys) <- MaybeT (pure (constructorFields expected con))
+              guard (equalLength field_tys args)
               operands <- zipWithM (\field -> witness locals (scaledThing field) []) field_tys args
               return (Core.mkApps (Core.mkTyApps (Core.Var (dataConWorkId con)) actuals) operands)
           | null args
@@ -6238,13 +6231,27 @@ checkLogicalSourceArgument allow_type_args dom arg = setSrcSpanA (getLoc arg) $ 
           | otherwise -> MaybeT (pure (idType <$> lexical locals name))
         _ -> mzero
 
-      branch locals tc expected (L _ Match
-        { m_pats = L _ [L _ ConPat { pat_con = L _ name, pat_args = PrefixCon _ pats }]
+      constructorFields domain con = do
+        (tc, actuals) <- tcSplitTyConApp_maybe domain
+        let (univs, exs, eqs, theta, fields, result) = dataConFullSig con
+        guard (dataConTyCon con == tc && null exs && null eqs && null theta
+               && null (dataConRepArgBinders con) && univs `equalLength` actuals
+               && (allow_type_args || null actuals))
+        let result' = if null univs then result else Subst.substTyWith univs actuals result
+        guard (result' `tcEqType` domain)
+        return (actuals, if null univs then fields else dataConInstOrigArgTys con actuals)
+
+      branch locals domain expected (L _ Match
+        { m_pats = L _ [L _ ConPat { pat_con = L _ name, pat_args = details }]
         , m_grhss = GRHSs _ (L _ (GRHS _ [] rhs) NE.:| []) (L _ EmptyLocalBinds{})
         }) = do
           RealDataCon con <- liftMaybeT (tcLookupConLike name)
-          let fields = dataConOrigArgTys con
-          guard (dataConTyCon con == tc && null (dataConUnivTyVars con) && equalLength pats fields)
+          (_, fields) <- MaybeT (pure (constructorFields domain con))
+          pats <- case details of
+            PrefixCon _ ps -> pure ps
+            InfixCon _ l r -> pure [l, r]
+            _ -> mzero
+          guard (equalLength pats fields)
           binders <- zipWithM fieldBinder pats fields
           rhs' <- witness (extendNameEnvList locals [(idName v, v) | v <- binders]) expected [] rhs
           return (Core.Alt (Core.DataAlt con) binders rhs')

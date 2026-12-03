@@ -130,6 +130,18 @@ reject bottom-in-list-tail 'A logical argument must be a finite constructor tree
 bad :: Bool
 bad = Paint.listFlag ((:) True (error "unused tail"))
 HASKELL
+reject case-programmatic-list 'A logical argument must be True, False' <<'HASKELL'
+bad :: [Bool] -> Bool
+bad xs = Paint.acceptsBool (case xs of [] -> False; x : _ -> x)
+HASKELL
+reject case-missing-maybe 'A logical argument must be True, False' <<'HASKELL'
+bad :: Maybe Bool %L -> Bool
+bad x = Paint.acceptsBool (case x of Just b -> b)
+HASKELL
+reject case-partial-arm 'A logical argument must be True, False' <<'HASKELL'
+bad :: Bool -> Maybe Bool %L -> Bool
+bad p x = Paint.acceptsBool (case x of Nothing -> p; Just b -> b)
+HASKELL
 reject retained-parameter-field 'A logical argument must be a finite constructor tree' <<'HASKELL'
 import Data.Proxy (Proxy(..))
 

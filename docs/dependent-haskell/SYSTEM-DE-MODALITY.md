@@ -79,8 +79,11 @@ uses a user-defined `ifThenElse` requires a separate derivation for that
 function call.
 
 A caller can also use an exhaustive case on a logical variable with a
-closed monomorphic structural type. Write one constructor pattern per
-constructor. Each pattern can bind a field or use a wildcard for it.
+closed structural type. For ordinary value arguments this includes closed
+instantiations such as `Maybe Bool` and `[Bool]`. A constructor field has
+its type from the scrutinee, so `Just b` binds a logical `Bool` in that
+alternative. Write one constructor pattern per constructor. Each pattern
+can bind a field or use a wildcard for it.
 For example, if `n` is logical:
 
 ```haskell
@@ -92,7 +95,7 @@ case n of
 The whole scrutinee must be finite. This supplies a logical premise for
 each bound field in its alternative. The checker verifies every alternative.
 This rule does not force any field at runtime. It does not admit lazy or
-nested field patterns, guards, or local bindings in the alternatives.
+nested field patterns, guards, or `where` declarations in the alternatives.
 
 A complete function signature can specify an erased logical argument in its
 outer telescope. The binder must be named and have a closed monomorphic
