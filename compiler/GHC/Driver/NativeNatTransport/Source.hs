@@ -8,6 +8,8 @@ module GHC.Driver.NativeNatTransport.Source
   , checkedNativeSource
   ) where
 
+import GHC.Prelude
+
 import Control.Monad (unless)
 import Control.Monad.IO.Class (liftIO)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
