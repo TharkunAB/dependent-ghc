@@ -117,7 +117,7 @@ deferred checking remain disabled for this form.
 
 ## Typing and evidence
 
-With `DependentTypes`, `GHC.TerminationMode.reflectEq (Refl :: A :~: B) body` checks a literal `Refl` with a complete type signature. The checker uses existing nominal conversion or an exact primitive nominal coercion already bound in the outer context. It checks the proof before it adds the equality to the body’s context. The inner context is empty. The resulting cast uses ordinary Core coercions and emits no proof expression. The checked form requires the ordinary compilation stage and immediate type errors.
+With `DependentTypes`, `GHC.TerminationMode.reflectEq (Refl :: A :~: B) body` checks a literal `Refl` with a complete type signature. The checker uses existing nominal conversion or an exact primitive nominal coercion already bound in the outer context. It checks the proof before it adds the equality to the body’s context. The inner context is empty. The witness may compose checked proofs with `Data.Type.Equality.sym` and `trans`. Both operands are checked in the outer context. Transitivity requires nominal evidence connecting the middle endpoints. The resulting cast uses ordinary Core coercions and emits no proof expression. The checked form requires the ordinary compilation stage and immediate type errors.
 
 A match on a GADT can bind a primitive coercion for its branch. The enclosing match still evaluates its scrutinee. A boxed equality dictionary, a representational equality, and an abstract `:~:` operand cannot supply this premise. A new induction theorem at a neutral index still needs a checked derivation.
 

@@ -2354,7 +2354,7 @@ instance Diagnostic TcRnMessage where
       ReflectEqStaging -> text "reflectEq requires the ordinary compilation stage."
       ReflectEqSaturation -> text "Use reflectEq with exactly two arguments and no visible type applications."
       ReflectEqDeferredErrors -> text "reflectEq requires immediate type errors, unbound variable errors, and typed hole errors."
-      ReflectEqWitness -> text "The first argument of reflectEq must be Refl with a complete equality type signature."
+      ReflectEqWitness -> text "The first argument of reflectEq must be Refl with a complete equality type signature or a composition of such proofs with Data.Type.Equality.sym or trans."
       ReflectEqEndpoints lhs rhs ->
         hang (text "reflectEq requires convertible endpoints or a matching primitive nominal equality in scope.") 2 $
           vcat [ppr lhs, ppr rhs]

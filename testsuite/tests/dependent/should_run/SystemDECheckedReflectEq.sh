@@ -17,7 +17,7 @@ for opt in O0 O2; do
         "$ghc" "${flags[@]}" "${lint_flags[@]}" -"$opt" -ddump-stg-final \
             -hidir "$here/interfaces" -odir "$here/interfaces" -c SystemDECheckedReflectProvider.hs
     ) > "$here/provider-stg.log"
-    if grep -F 'GHC.TerminationMode.reflectEq' "$here/provider-stg.log"; then
+    if grep -E 'GHC\.TerminationMode\.reflectEq|GHC\.Internal\.Data\.Type\.Equality\.(sym|trans)\b' "$here/provider-stg.log"; then
         exit 1
     fi
     (
@@ -104,4 +104,22 @@ HASKELL
 reject deferred 'reflectEq requires immediate type errors' DependentTypes -fdefer-type-errors <<'HASKELL'
 bad :: Bool
 bad = Mode.reflectEq (Refl :: Bool :~: Bool) True
+HASKELL
+
+reject wrong-middle 'reflectEq requires convertible endpoints' DependentTypes <<'HASKELL'
+import qualified Data.Type.Equality as E
+
+bad = Mode.reflectEq (E.trans (Refl :: Bool :~: Bool) (Refl :: Int :~: Int)) True
+HASKELL
+reject boxed-sym 'The first argument of reflectEq must be Refl' DependentTypes <<'HASKELL'
+import qualified Data.Type.Equality as E
+
+bad :: (Bool :~: Bool) -> Bool
+bad p = Mode.reflectEq (E.sym p) True
+HASKELL
+reject shadowed-trans 'The first argument of reflectEq must be Refl' DependentTypes <<'HASKELL'
+trans :: x -> y -> Bool :~: Bool
+trans _ _ = error "ordinary function"
+
+bad = Mode.reflectEq (trans (Refl :: Bool :~: Bool) (Refl :: Bool :~: Bool)) True
 HASKELL

@@ -602,6 +602,19 @@ tcReflectEq original args result_ty = do
     paren _ = False
 
     check_witness witness
+      | L _ (HsApp _ fun arg) <- stripParensLHsExpr witness
+      , equality_function "sym" fun = do
+          (lhs, rhs, co) <- check_operand arg
+          return (rhs, lhs, mkSymCo co)
+      | L _ (HsApp _ applied right) <- stripParensLHsExpr witness
+      , L _ (HsApp _ fun left) <- stripParensLHsExpr applied
+      , equality_function "trans" fun = do
+          (lhs, mid1, co1) <- check_operand left
+          (mid2, rhs, co2) <- check_operand right
+          bridge <- if mid1 `tcEqType` mid2
+                    then pure (mkNomReflCo mid1)
+                    else setSrcSpanA (getLoc right) $ check_endpoints right mid1 mid2
+          return (lhs, rhs, co1 `mkTransCo` bridge `mkTransCo` co2)
       | L _ (ExprWithTySig _ literal sig) <- stripParensLHsExpr witness
       , L _ (HsVar _ (L _ (WithUserRdr _ name))) <- stripParensLHsExpr literal
       , nameModule_maybe name == Just gHC_INTERNAL_DATA_TYPE_EQUALITY
@@ -613,9 +626,20 @@ tcReflectEq original args result_ty = do
             _ -> reject ReflectEqWitness
           proof_ty <- tcHsSigWcType True (ExprSigCtxt NoRRC) sig >>= liftZonkM . zonkTcType
           case tcSplitTyConApp_maybe proof_ty of
-            Just (tc, [_, lhs, rhs]) | tc == dataConTyCon con -> check_endpoints witness lhs rhs
+            Just (tc, [_, lhs, rhs]) | tc == dataConTyCon con -> do
+              co <- check_endpoints witness lhs rhs
+              return (lhs, rhs, co)
             _ -> reject ReflectEqWitness
       | otherwise = reject ReflectEqWitness
+
+    check_operand w = setSrcSpanA (getLoc w) (check_witness w)
+
+    equality_function :: String -> LHsExpr GhcRn -> Bool
+    equality_function occ expr = case unLoc (stripParensLHsExpr expr) of
+      HsVar _ (L _ (WithUserRdr _ name)) ->
+           nameModule_maybe name == Just gHC_INTERNAL_DATA_TYPE_EQUALITY
+        && nameOccName name == mkVarOcc occ
+      _ -> False
 
     check_endpoints witness lhs rhs = do
       let problem = ReflectEqEndpoints lhs rhs
@@ -625,7 +649,7 @@ tcReflectEq original args result_ty = do
       Reduction left lhs' <- tcRewriteFamilyAxioms loc lhs
       Reduction right rhs' <- tcRewriteFamilyAxioms loc rhs
       let co = left `mkTransCo` mkSymCo right
-      proof <- if lhs' `tcEqType` rhs' && rigid (mkCoercionTy co)
+      if lhs' `tcEqType` rhs' && rigid (mkCoercionTy co)
         then return co
         else do
           givens <- filter isCoVar <$> getLexicalGivens
@@ -633,7 +657,6 @@ tcReflectEq original args result_ty = do
           case mapMaybe (match_given lhs rhs) zonked of
             outer_co : _ -> return outer_co
             [] -> reject problem
-      return (lhs, rhs, proof)
 
     match_given lhs rhs cv
       | Just (Nominal, a, b) <- getEqPredTys_maybe (varType cv)
@@ -660,6 +683,11 @@ equality. Alternatively, use an exact, primitive nominal CoVar that is
 already in the saved outer context. For example, an enclosing GADT match
 can bind such a coercion. That match remains responsible for evaluating
 its scrutinee. A boxed dictionary does not supply a CoVar by this rule.
+
+Recognize sym and trans from Data.Type.Equality by their defining names.
+Check every operand in the same outer context. For trans, connect its
+middle endpoints by the same nominal conversion as a literal Refl.
+No evidence produced by one operand enters the context for the other.
 
 Do not evaluate a term to find Refl. The resulting evidence uses ordinary
 FC coercions and the body sees one new Given. The checked call emits no
