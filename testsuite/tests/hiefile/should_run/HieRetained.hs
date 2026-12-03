@@ -17,6 +17,7 @@ import GHC.Types.Name.Cache (newNameCache)
 import GHC.Types.Unique (mkUniqueGrimilyWithTag)
 import GHC.Types.Var (DepFunTyFlag(..), ForAllTyFlag(..), FunTyFlag(..), TerminationMode(..),
                       VarBndr(..), mkTyVar, setDepFunTermMode, setForAllTermMode)
+import HieLogicalBoolFixture ()
 import HieRetainedFixture ()
 import TestUtils
 
@@ -31,6 +32,16 @@ main = do
     (rendered df original == rendered df' decoded)
   checkPreviousVersion
   checkLogicalBinders df original
+  cache <- newNameCache
+  fromSource <- readHieFile cache "HieLogicalBoolFixture.hie"
+  let actual = hie_file_result fromSource
+      ordinary = typeIndex actual "ordinary"
+      logical = typeIndex actual "logical"
+      renderedAt i = renderHieType df (recoverFullType i (hie_types actual))
+  check "source HIE header" (hie_file_result_version fromSource == hieLogicalBinderVersion)
+  check "source arrows share a type index" (ordinary /= logical)
+  check "source HIE lost the logical arrow" ("%L" `isInfixOf` renderedAt logical)
+  check "source HIE marked the ordinary arrow logical" (not ("%L" `isInfixOf` renderedAt ordinary))
   putStrLn "retained HIE types, binding identity, rendering and roundtrip preserved"
   putStrLn "previous HIE version rejected by both readers"
 
