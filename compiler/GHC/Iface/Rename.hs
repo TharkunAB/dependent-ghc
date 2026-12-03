@@ -1056,6 +1056,8 @@ rnIfaceIdDetails details
 rnTotalityInfo :: Rename TotalityInfo
 rnTotalityInfo = \case
   TotalityUnchecked       -> pure TotalityUnchecked
+  -- This verdict and its optional callback summary have no Names.
+  info@(TotalityFun (VerdictTotal _)) -> pure info
   TotalityFun v           -> TotalityFun <$> rnVerdict v
   TotalityDFun vs         -> TotalityDFun <$> traverse rnVerdict vs
   TotalityDefault v sel   -> (\v' -> TotalityDefault v' sel) <$> rnVerdict v
