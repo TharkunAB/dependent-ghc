@@ -1887,12 +1887,14 @@ tcSubTypeAmbiguity ctxt ty
       (DepDictTy _ body, _) -> align_receivers body expected
       (FunTy af _ _ _ body, _) | isInvisibleFunArg af -> align_receivers body expected
       (DepFunTy DepFunVisible a as, DepFunTy DepFunVisible e es) -> do
-        when (isJust (getTyVar_maybe (varType a)) && isJust (getTyVar_maybe (varType e))) $
+        when (all alignable_domain [varType a, varType e]) $
           void $ unifyType Nothing (varType a) (varType e)
         align_receivers as es
       (FunTy af _ _ _ as, FunTy ef _ _ _ es)
         | isVisibleFunArg af && isVisibleFunArg ef -> align_receivers as es
       _ -> pure ()
+
+    alignable_domain ty = isTyFamFree ty && not (anyFreeVarsOfType isId ty)
 
     open_dictionaries orig given actual
       | DepDictTy binder _ <- coreFullView actual
@@ -2016,12 +2018,13 @@ its implication. Check equality under the binder. Keep the ordinary
 shallow subsumption path for types without a visible retained telescope.
 
 For a scoped class method, the receiver also selects its dictionary.
-Compare the bare type variables in corresponding visible retained domains
-before opening the actual dictionary binder. This is the same domain
-equality that compare_rho checks below. Open the binder with the unique
-Given at its instantiated predicate. Both copies of the method index now
-refer to the same evidence. The ordinary ambiguity check still compares
-the rest of the signature and solves any other class constraints.
+Compare corresponding visible retained domains before opening the actual
+dictionary binder. This first check uses domains with no type families or
+references to earlier runtime binders. It can determine the type constructor
+in a domain such as f Bool. Then open the dictionary binder with the unique
+Given at its instantiated predicate. Both copies of the method index refer
+to the same evidence. The ordinary ambiguity check still compares the rest
+of the signature and solves any other class constraints.
 
 The fresh runtime Ids scope over their body constraints and remain
 available during ambiguity solving. The check discards all evidence and

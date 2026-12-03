@@ -48,7 +48,7 @@ import GHC.Core.FVs
 import GHC.Core.Utils
 import GHC.Core.Dependent (hasScopedDictionaryExpr, hasScopedDictionaryProgram)
 import GHC.Core.Stats ( coreBindsStats )
-import GHC.Core.Class (classMethods)
+import GHC.Core.Class (classMethods, classTyVars)
 import GHC.Core.DataCon
 import GHC.Core.Lint.SubstTypeLets( substTypeLets )
 import GHC.Core.Ppr
@@ -617,7 +617,8 @@ data ScopedSelectorApp = ScopedSelectorApp Id [Type] Id CoreExpr Id Type
 checkScopedSelectorApp :: LintConfig -> Id -> [Type] -> Id -> Id -> Maybe ScopedSelectorApp
 checkScopedSelectorApp cfg selector insts dictionary operand
   = do checked <- checkScopedSelectorShape (mkInScopeSetList (l_vars cfg)) selector insts dictionary operand
-       guard (isNothing (lintExpr cfg (scopedSelectorExpr checked)))
+       expr <- scopedSelectorExpr checked
+       guard (isNothing (lintExpr cfg expr))
        return checked
 
 -- | Check the selector, class type arguments, and dictionary variable of a 'ClassAppTy'.
@@ -648,9 +649,11 @@ checkScopedSelectorShape scope selector insts dictionary operand
               && varType arg `eqType` domain)
        return (ScopedSelectorApp selector insts dict dict_expr arg result)
 
-scopedSelectorExpr :: ScopedSelectorApp -> CoreExpr
-scopedSelectorExpr (ScopedSelectorApp selector insts _ dict_expr arg _) =
-  mkApps (Var selector) (map Type insts ++ [dict_expr, Var arg])
+scopedSelectorExpr :: ScopedSelectorApp -> Maybe CoreExpr
+scopedSelectorExpr (ScopedSelectorApp selector insts _ dict_expr arg _) = do
+  cls <- isClassOpId_maybe selector
+  let (class_args, method_args) = splitAt (length (classTyVars cls)) insts
+  return (mkApps (Var selector) (map Type class_args ++ [dict_expr] ++ map Type method_args ++ [Var arg]))
 
 -- | Compare two neutral selector applications under a binder renaming.
 eqScopedSelectorApp :: RnEnv2 -> ScopedSelectorApp -> ScopedSelectorApp -> Bool
