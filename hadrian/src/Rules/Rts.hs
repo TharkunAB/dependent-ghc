@@ -45,7 +45,8 @@ rtsRules = priority 3 $ do
             largeAddressSpace <- rtsConfigDefines buildPath "USE_LARGE_ADDRESS_SPACE"
             let rustCfg = if largeAddressSpace then ["--cfg", "ghc_use_large_address_space"] else []
             buildRustRts stage "ghc_rts" "rts/rust/lib.rs"
-                [ "rts/rust/adjustor_slots.rs"
+                [ "rts/rust/adjustor.rs"
+                , "rts/rust/adjustor_slots.rs"
                 , "rts/rust/alloc_array.rs"
                 , "rts/rust/atomic_access.rs"
                 , "rts/rust/archive_member.rs"

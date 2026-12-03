@@ -1,5 +1,7 @@
 #![no_std]
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod adjustor;
 mod adjustor_slots;
 mod alloc_array;
 mod atomic_access;
