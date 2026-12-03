@@ -114,6 +114,41 @@ for opt in 0 2; do
     grep -Eq 'SampleziFiberTransport_transport_(info|closure)$' symbols.txt
     test "$("$out-client")" = 42
     printf 'PASS mixed --make open-index equality -O%s\n' "$opt"
+
+    # The client sees only the ordinary callback provider's interface and objects.
+    callback="$work/callback-$opt"
+    imports=(-i -i"$out" -i"$callback/interfaces")
+    lints=("-O$opt" -dcore-lint -dstg-lint -dcmm-lint)
+    mkdir -p "$callback"/{provider,client,interfaces/Sample}
+    (
+        cd "$callback/provider"
+        cp "$fixtures/NatNativeCallbackProvider.hs" .
+        "${ghc[@]}" "${lints[@]}" "${imports[@]}" -c \
+            -fomit-interface-pragmas -fno-write-source-equations \
+            -ohi ../interfaces/Sample/CallbackProof.hi -o ../interfaces/Sample/CallbackProof.o \
+            NatNativeCallbackProvider.hs
+        "${ghc[@]}" --show-iface ../interfaces/Sample/CallbackProof.hi > callback.iface
+        grep -FA8 '  withProof ::' callback.iface | grep -Fq 'forall (m %L ::'
+        grep -FA8 '  withProof ::' callback.iface | grep -Fq 'WithheldBody'
+    )
+    (
+        cd "$callback/client"
+        cp "$fixtures/NatNativeCallbackClient.hs" .
+        "${ghc[@]}" "${lints[@]}" "${imports[@]}" -c NatNativeCallbackClient.hs
+        "${ghc[@]}" "${lints[@]}" NatNativeCallbackClient.o \
+            ../interfaces/Sample/CallbackProof.o "$out"/Sample/{Rows,FiberTransport}.o -o callback-client
+        test "$(./callback-client)" = '(42,True)'
+        status=0
+        "${ghc[@]}" "${imports[@]}" -fno-code -fforce-recomp -DPROGRAMMATIC_CALLBACK \
+            -c NatNativeCallbackClient.hs > programmatic.log 2>&1 || status=$?
+        if [[ $status != 1 ]] || ! grep -Fq '[GHC-43987]' programmatic.log ||
+           ! grep -Fq 'This context cannot apply an erased logical forall.' programmatic.log; then
+            cat programmatic.log >&2
+            printf 'Expected refusal of a programmatic callback, got exit %s\n' "$status" >&2
+            exit 1
+        fi
+    )
+    printf 'PASS source-hidden logical callback proof and lazy row demand -O%s\n' "$opt"
 done
 
 if "${ghc[@]}" -c -i"$work/fiber-0" -DUNJUSTIFIED -fforce-recomp -fno-code \
