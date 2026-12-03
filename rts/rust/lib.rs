@@ -109,6 +109,8 @@ mod suspended_calls;
 mod sweep;
 mod thread_label;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod thread_id;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod timer;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod trace_flags;

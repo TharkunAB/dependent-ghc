@@ -99,6 +99,7 @@ rtsRules = priority 3 $ do
                 , "rts/rust/suspended_calls.rs"
                 , "rts/rust/sweep.rs"
                 , "rts/rust/thread_label.rs"
+                , "rts/rust/thread_id.rs"
                 , "rts/rust/timer.rs"
                 , "rts/rust/trace_flags.rs"
                 , "rts/rust/tty.rs"
