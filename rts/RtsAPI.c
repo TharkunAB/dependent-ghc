@@ -25,6 +25,7 @@
 #if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
     defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
 #define GHC_RUST_RTS_API_GETTERS 1
+GHC_STATIC_ASSERT(sizeof(HsFunPtr) == sizeof(void *), "HsFunPtr size");
 RTS_PRIVATE HsChar ghc_rust_rts_get_char(const void *payload);
 RTS_PRIVATE HsInt ghc_rust_rts_get_int(const void *payload);
 RTS_PRIVATE HsInt8 ghc_rust_rts_get_int8(const void *payload);
@@ -38,6 +39,8 @@ RTS_PRIVATE HsWord32 ghc_rust_rts_get_word32(const void *payload);
 RTS_PRIVATE HsWord64 ghc_rust_rts_get_word64(const void *payload);
 RTS_PRIVATE HsFloat ghc_rust_rts_get_float(const void *payload);
 RTS_PRIVATE HsDouble ghc_rust_rts_get_double(const void *payload);
+RTS_PRIVATE void *ghc_rust_rts_get_pointer(const void *payload);
+RTS_PRIVATE HsBool ghc_rust_rts_get_bool(StgWord tag, StgWord constructor_tag);
 #endif
 
 /* ----------------------------------------------------------------------------
@@ -415,7 +418,11 @@ rts_getStablePtr (HaskellObj p)
     // See comment above:
     // ASSERT(p->header.info == StablePtr_con_info ||
     //        p->header.info == StablePtr_static_info);
+#if defined(GHC_RUST_RTS_API_GETTERS)
+    return ghc_rust_rts_get_pointer(UNTAG_CLOSURE(p)->payload);
+#else
     return (StgStablePtr)(UNTAG_CLOSURE(p)->payload[0]);
+#endif
 }
 
 HsPtr
@@ -424,7 +431,11 @@ rts_getPtr (HaskellObj p)
     // See comment above:
     // ASSERT(p->header.info == Ptr_con_info ||
     //        p->header.info == Ptr_static_info);
+#if defined(GHC_RUST_RTS_API_GETTERS)
+    return ghc_rust_rts_get_pointer(UNTAG_CLOSURE(p)->payload);
+#else
     return (Capability *)(UNTAG_CLOSURE(p)->payload[0]);
+#endif
 }
 
 HsFunPtr
@@ -433,13 +444,24 @@ rts_getFunPtr (HaskellObj p)
     // See comment above:
     // ASSERT(p->header.info == FunPtr_con_info ||
     //        p->header.info == FunPtr_static_info);
+#if defined(GHC_RUST_RTS_API_GETTERS)
+    return ghc_rust_rts_get_pointer(UNTAG_CLOSURE(p)->payload);
+#else
     return (void *)(UNTAG_CLOSURE(p)->payload[0]);
+#endif
 }
 
 HsBool
 rts_getBool (HaskellObj p)
 {
     const StgWord tag = GET_CLOSURE_TAG(p);
+#if defined(GHC_RUST_RTS_API_GETTERS)
+    if (tag > 0) {
+        return ghc_rust_rts_get_bool(tag, 0);
+    }
+    const StgInfoTable *info = get_itbl((const StgClosure *)UNTAG_CONST_CLOSURE(p));
+    return ghc_rust_rts_get_bool(0, info->srt);
+#else
     if (tag > 0) {
         return tag - 1;
     }
@@ -452,6 +474,7 @@ rts_getBool (HaskellObj p)
     } else {
         return 1;
     }
+#endif
 }
 
 /* -----------------------------------------------------------------------------

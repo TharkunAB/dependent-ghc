@@ -23,6 +23,8 @@ core::arch::global_asm!(".hidden ghc_rust_rts_get_word32");
 core::arch::global_asm!(".hidden ghc_rust_rts_get_word64");
 core::arch::global_asm!(".hidden ghc_rust_rts_get_float");
 core::arch::global_asm!(".hidden ghc_rust_rts_get_double");
+core::arch::global_asm!(".hidden ghc_rust_rts_get_pointer");
+core::arch::global_asm!(".hidden ghc_rust_rts_get_bool");
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ghc_rust_rts_get_char(payload: *const c_void) -> u32 {
@@ -87,4 +89,20 @@ pub unsafe extern "C" fn ghc_rust_rts_get_float(payload: *const c_void) -> f32 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ghc_rust_rts_get_double(payload: *const c_void) -> f64 {
     unsafe { read_scalar(payload) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ghc_rust_rts_get_pointer(payload: *const c_void) -> *mut c_void {
+    unsafe { read_scalar(payload) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ghc_rust_rts_get_bool(tag: usize, constructor_tag: usize) -> i64 {
+    if tag != 0 {
+        (tag - 1) as i64
+    } else if constructor_tag == 0 {
+        0
+    } else {
+        1
+    }
 }
