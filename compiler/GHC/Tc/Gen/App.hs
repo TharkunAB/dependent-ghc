@@ -79,6 +79,7 @@ import GHC.Core.FamInstEnv ( reduceTyFamApp_maybe )
 import GHC.Core.Make ( mkCharExpr, mkCoreTup, mkIntegerExpr, mkNaturalExpr )
 import GHC.Core.Multiplicity ( mkMultMul )
 import GHC.Core.Reduction ( Reduction(..), mkReduction )
+import GHC.Core.Termination ( isFiniteLogicalArgument )
 import GHC.Core.Utils ( applyTypeToArgs, exprType, isVacuousRetainedBinder )
 import GHC.Core.FVs ( exprFreeVars, exprFreeVarsList )
 import GHC.Core.InstEnv ( ClsInst(is_tys), classNameInstances, lookupUniqueInstEnv, instanceDFunId )
@@ -4642,7 +4643,7 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
         all_args@(EValArg { ea_arg = arg, ea_loc_span = ctxt } : rest_args)
       | DepFunTy vis@(VisibleDepFun mode) b0 body0 <- coreFullView fun_ty0
       = do { when (mode == LogicalMode) $
-               checkLogicalEnumArgument (varType b0) arg
+               checkLogicalSourceArgument (varType b0) arg
            ; mb_motive <- case (do_ql, prefix_only, retained_holes_ref) of
                (NoQL, False, Just state_ref) ->
                  tcResolvePrecedingMotiveArgs state_ref rn_head fun_orig acc fun_ty0 b0 body0
@@ -4773,7 +4774,7 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
                   (Just $ HsExprTcThing tc_fun)
                   (n_val_args, fun_sigma) fun_ty
            ; when (term_mode == LogicalMode) $
-               checkLogicalEnumArgument (scaledThing arg_ty) arg
+               checkLogicalSourceArgument (scaledThing arg_ty) arg
            ; let arg_pos = pos + count written_prefix_arg acc
            ; selected <- case do_ql of
                DoQL | classHasUnmatchableReceiver tc_fun
@@ -5883,39 +5884,46 @@ Interactive proof development places typed holes inside retained applications:
      preserving the known native endpoints from the expected result.
 -}
 
--- | Check a source operand at a logical enumeration domain.
+-- | Check a source operand at a closed logical domain.
 -- See Note [Ordinary source logical arrows].
-checkLogicalEnumArgument :: TcType -> LHsExpr GhcRn -> TcM ()
-checkLogicalEnumArgument dom arg = setSrcSpanA (getLoc arg) $ do
+checkLogicalSourceArgument :: TcType -> LHsExpr GhcRn -> TcM ()
+checkLogicalSourceArgument dom arg = setSrcSpanA (getLoc arg) $ do
   deferred <- anyDeferHoleFlags
   when deferred $ failWithTc (TcRnLogicalArrowRestriction LogicalArrowDeferredErrors)
   lcl <- getLclEnvTypeEnv <$> getLclEnv
-  let finite tc (L _ (HsPar _ inner)) = finite tc inner
-      finite tc (L _ (HsVar _ (L _ (WithUserRdr _ name))))
-        | isDataConName name = do
-            thing <- tcLookupGlobal name
-            case thing of
-              AConLike (RealDataCon con) -> pure (dataConTyCon con == tc)
-              _ -> pure False
-        | Just (ATcId { tct_id = v }) <- lookupNameEnv lcl name
-        = pure (varTermMode v == LogicalMode && idType v `tcEqType` dom)
-      finite _ _ = pure False
-  valid <- maybe (pure False) (\tc -> finite tc arg) (logicalEnumerationTyCon_maybe dom)
+  let witness expected args (L _ e) = case e of
+        HsPar _ inner -> witness expected args inner
+        HsApp _ fun operand -> witness expected (operand : args) fun
+        HsVar _ (L _ (WithUserRdr _ name))
+          | isDataConName name -> do
+              AConLike (RealDataCon con) <- MaybeT (Just <$> tcLookupGlobal name)
+              let fields = dataConOrigArgTys con
+              guard (null (dataConUnivTyVars con) && equalLength fields args
+                     && dataConOrigResTy con `tcEqType` expected)
+              operands <- zipWithM (\field -> witness (scaledThing field) []) fields args
+              return (Core.mkApps (Core.Var (dataConWorkId con)) operands)
+          | null args
+          , Just (ATcId { tct_id = v }) <- lookupNameEnv lcl name
+          , idType v `tcEqType` expected -> return (Core.Var v)
+        _ -> mzero
+      reason
+        | dom `tcEqType` boolTy = LogicalArrowOperand
+        | isJust (logicalEnumerationTyCon_maybe dom) = LogicalArrowEnumOperand
+        | otherwise = LogicalArrowStructuralOperand
+  core <- runMaybeT (witness dom [] arg)
+  let valid = maybe False (isFiniteLogicalArgument ((== LogicalMode) . varTermMode)) core
   unless valid $
-    failWithTc (TcRnLogicalArrowRestriction
-      (if dom `tcEqType` boolTy then LogicalArrowOperand else LogicalArrowEnumOperand))
+    failWithTc (TcRnLogicalArrowRestriction reason)
 
 {- Note [Ordinary source logical arrows]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-The source domain is a closed monomorphic lifted enumeration. Resolve an
-already renamed constructor name and compare the actual data constructor's
-parent with the domain. A pattern synonym does not supply a constructor
-value by this rule. A checked logical variable pattern supplies the other
-premise. Use the lexical TcId and check its type against the domain.
-Ordinary type checking checks the expression against that same type.
-Imported value definitions, programmatic variables, and call results
-supply no premise. The arrow result type is also a closed lifted enumeration.
-The function body and the call result retain the programmatic judgment.
+Build a typed Core witness from a saturated real constructor or a lexical
+Id. Compare the declared field types and constructor result with the types
+at the call. Use 'isFiniteLogicalArgument' to check each constructor field
+and each lexical Id. This witness has no casts, source expansions, or
+calls to value bindings. Ordinary type checking still checks the original
+expression against the same type. The witness does not change evaluation.
+Checking it supplies no evidence about the result or the function body.
 
 Use the mode of the exposed arrow for each explicit value application.
 This includes aliases and the results of earlier applications. Existing
@@ -7763,7 +7771,7 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
     apply_ordinary env m_here app_loc core_fun fun_tc arg = case splitFunTy_maybe (exprType core_fun) of
       Just (af, _, f_mult, arg_ty, _) -> do
         when (funTyTermMode af == LogicalMode) $
-          checkLogicalEnumArgument arg_ty arg
+          checkLogicalSourceArgument arg_ty arg
         (core_arg, arg_tc) <- tcScalingUsage f_mult $ case Core.collectArgs core_fun of
           (Core.Var owner, _)
             | Just _ <- sourceTableId_maybe owner

@@ -60,7 +60,7 @@ reject computed-operand 'A logical argument must be True, False' <<'HASKELL'
 bad :: Bool
 bad = Paint.acceptsBool (Paint.isRed Paint.Red)
 HASKELL
-reject parameterized-enumeration 'A logical arrow requires closed lifted enumerations with no type parameters' <<'HASKELL'
+reject parameterized-enumeration 'The argument and result types must be lifted types with no type parameters' <<'HASKELL'
 data Option a = This | That
 bad :: Option Bool %L -> Bool
 bad _ = True
@@ -69,7 +69,7 @@ reject computed-enumeration-operand 'A logical argument must be a nullary constr
 bad :: Bool
 bad = Paint.isRed (Paint.paint True)
 HASKELL
-reject non-enumeration-result 'A logical arrow requires closed lifted enumerations with no type parameters' <<'HASKELL'
+reject non-enumeration-result 'A logical arrow requires a closed structural argument, a closed enumeration result' <<'HASKELL'
 bad :: Paint.Colour %L -> Maybe Paint.Colour
 bad colour = Just colour
 HASKELL
@@ -81,4 +81,12 @@ witness _ = Proxy
 
 bad :: (Bool -> Bool %L -> Bool) -> Bool -> ()
 bad f x = case witness (f True x) of Proxy -> ()
+HASKELL
+reject bottom-in-field 'A logical argument must be a finite constructor tree' <<'HASKELL'
+bad :: Bool
+bad = Paint.acceptsPacket (Paint.Packet (Paint.Flags True (error "unused field")) True)
+HASKELL
+reject programmatic-field 'A logical argument must be a finite constructor tree' <<'HASKELL'
+bad :: Bool -> Bool
+bad x = Paint.acceptsPacket (Paint.Packet (Paint.Flags True x) True)
 HASKELL

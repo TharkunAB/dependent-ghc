@@ -5507,6 +5507,7 @@ data LogicalArrowRestriction
   | LogicalArrowBinder
   | LogicalArrowOperand
   | LogicalArrowEnumOperand
+  | LogicalArrowStructuralOperand
   | LogicalArrowImplicitApplication
   | LogicalArrowWrapper
   | LogicalArrowDeferredErrors

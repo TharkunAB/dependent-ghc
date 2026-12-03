@@ -2320,13 +2320,15 @@ instance Diagnostic TcRnMessage where
         text "Modifier" <+> pprHsModifier mod <+> text "has kind" <+> quotes (ppr kind)
     TcRnLogicalArrowRestriction reason -> mkSimpleDecorated $ case reason of
       LogicalArrowShape ->
-        text "A logical arrow requires closed lifted enumerations with no type parameters for its argument and result, multiplicity Many and unmatchable matching."
+        text "A logical arrow requires a closed structural argument, a closed enumeration result, multiplicity Many and unmatchable matching. The argument and result types must be lifted types with no type parameters."
       LogicalArrowBinder ->
         text "A logical arrow requires a variable parameter."
       LogicalArrowOperand ->
         text "A logical argument must be True, False, or a variable bound by a logical arrow."
       LogicalArrowEnumOperand ->
         text "A logical argument must be a nullary constructor of the expected enumeration type or a variable bound by a logical arrow."
+      LogicalArrowStructuralOperand ->
+        text "A logical argument must be a finite constructor tree of the expected type or a variable bound by a logical arrow. The same rule applies to every constructor field."
       LogicalArrowImplicitApplication ->
         text "This implicit application cannot consume an argument of a logical arrow."
       LogicalArrowWrapper ->

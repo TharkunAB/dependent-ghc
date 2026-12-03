@@ -4273,7 +4273,7 @@ tc_fun_type_x check type_level_ma mode mult ty1 ty2 exp_kind = case mode_tyki mo
        ; let arg_mult = fromMaybe manyDataConTy mult'
        ; arrow <- case term_mode of
            Just (L loc LogicalMode) -> setSrcSpanA loc $
-             tcLogicalEnumArrow ty1' ty2' arg_mult (fromMaybe unmatchableDataConTy explicit_ma)
+             tcLogicalArrow ty1' ty2' arg_mult (fromMaybe unmatchableDataConTy explicit_ma)
            _ -> do { ma <- maybe (type_level_ma ty2') pure explicit_ma
                    ; return (tcMkVisFunTy ma arg_mult ty1' ty2') }
        ; checkExpKind mode (HsFunTy noExtField mult ty1 ty2) arrow liftedTypeKind exp_kind }
@@ -4299,18 +4299,22 @@ tc_fun_type_x check type_level_ma mode mult ty1 ty2 exp_kind = case mode_tyki mo
                       (tcMkVisFunTy ma (fromMaybe manyDataConTy mult') ty1' ty2')
                       liftedTypeKind exp_kind }
 
--- | Construct a source arrow between enumerations with a logical argument.
-tcLogicalEnumArrow :: TcType -> TcType -> Mult -> Matchability -> TcM TcType
-tcLogicalEnumArrow arg res mult ma = do
+-- | Construct an ordinary source arrow with a closed logical argument.
+tcLogicalArrow :: TcType -> TcType -> Mult -> Matchability -> TcM TcType
+tcLogicalArrow arg res mult ma = do
   (arg', res', mult', ma') <- liftZonkM $
     (,,,) <$> zonkTcType arg <*> zonkTcType res <*> zonkTcType mult <*> zonkTcType ma
   -- The result check limits the source types. It provides no logical evidence.
-  unless (isJust (logicalEnumerationTyCon_maybe arg') && isJust (logicalEnumerationTyCon_maybe res')
+  unless (structural_domain arg' && isJust (logicalEnumerationTyCon_maybe res')
           && mult' `tcEqType` manyDataConTy && ma' `tcEqType` unmatchableDataConTy) $
     failWithTc (TcRnLogicalArrowRestriction LogicalArrowShape)
   deferred <- or <$> mapM goptM [Opt_DeferTypeErrors, Opt_DeferTypedHoles, Opt_DeferOutOfScopeVariables]
   when deferred $ failWithTc (TcRnLogicalArrowRestriction LogicalArrowDeferredErrors)
   return (FunTy FTF_Logical unmatchableDataConTy manyDataConTy arg' res')
+  where
+    structural_domain ty
+      | Just (_, []) <- tcSplitTyConApp_maybe ty = isNativeClosedIndexType ty
+      | otherwise = False
 
 -- | A closed lifted enumeration supported by ordinary source logical arrows.
 -- Check the constructor shape and the closed runtime type.

@@ -4,9 +4,8 @@ A termination mode on a binder specifies what its caller must supply. An argumen
 
 ## Source contract
 
-The current source checker admits a logical argument for the ordinary type
-`Bool %L -> Bool`. A caller can pass `True`, `False`, or a variable bound by
-another logical Boolean arrow. The function can forward that variable:
+For `Bool %L -> Bool`, a caller can pass `True`, `False`, or a variable bound
+by another logical Boolean arrow. The function can forward that variable:
 
 ```haskell
 {-# LANGUAGE DependentTypes #-}
@@ -40,7 +39,11 @@ forall (n %L :: Nat). Vec a n
 
 Omitting a mode or writing `%P` selects the programmatic mode. Multiplicity, termination and matchability are independent. For example, `a %1 %L -> b` requires a logical argument and uses it linearly. Preserve the existing meaning of a required erased binder, an invisible retained binder, and an ordinary lazy application. Print an explicit `%L` where needed for the user to recover the type.
 
-The checked ordinary source form supports `E %L -> R`. Both `E` and `R` must be closed lifted enumerations with no type parameters. Examples include `Bool`, `Ordering`, and `data Colour = Red | Green | Blue`. This form uses multiplicity `Many` and matchability `U`. Pass a nullary constructor of `E` or a variable bound by a logical arrow with that type. The body can return any ordinary Haskell expression of type `R`. The result of a call supplying a logical argument is still programmatic. To pass an enumeration to another logical arrow, supply a constructor or a variable already bound by a logical arrow.
+The checked ordinary source form supports `A %L -> R`. The argument type `A` must be closed, lifted, and structural. The result type `R` must be a closed lifted enumeration. Both types have no type parameters. This form uses multiplicity `Many` and matchability `U`.
+
+A caller can supply a saturated constructor with no type arguments or a variable bound by a logical arrow at the expected type. Each constructor field must meet the same rule, including fields that Haskell evaluates lazily. For `data Flags = Flags Bool Bool`, the checker accepts `Flags True False`. It rejects `Flags True x` if `x` has an ordinary programmatic binding. This check is static and leaves field evaluation unchanged.
+
+The body can return any ordinary Haskell expression of type `R`. A call result is programmatic even when the argument is logical.
 
 Logical erased foralls remain unavailable in source. The visible type
 application checker and the main implicit term and kind instantiators reject
