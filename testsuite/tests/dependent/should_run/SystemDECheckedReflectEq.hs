@@ -3,7 +3,7 @@ module Main (main) where
 
 import Control.Exception (ErrorCall(..), evaluate, try)
 import Data.Type.Equality ((:~:)(Refl))
-import SystemDECheckedReflectProvider (Nat(..), Vec(..), first, fromMatch, step, composed, liftApplication, retainedExample, retainedDemand)
+import SystemDECheckedReflectProvider (Nat(..), Vec(..), first, fromMatch, step, composed, liftApplication, retainedExample, retainedDemand, programRefl)
 
 reflectEq :: Bool -> Bool
 reflectEq = not
@@ -26,6 +26,7 @@ main = do
         Left (ErrorCall message) -> message == "retained proof"
         Right _ -> False
   print (retainedExample, demanded)
+  print (programRefl (error "unused programmatic index") 43)
   where
     isError :: Either ErrorCall a -> Bool
     isError (Left _) = True
