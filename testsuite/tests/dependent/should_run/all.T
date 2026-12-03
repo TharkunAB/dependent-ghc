@@ -656,6 +656,11 @@ test('SystemDELogicalTidyResultO2',
       use_specs({'stdout': 'SystemDELogicalTidyResult.stdout'})],
      multimod_compile_and_run, ['SystemDELogicalTidyResult', '-O2 -dcore-lint -dstg-lint'])
 
+test('SystemDEStrictLogical',
+     [only_ways(['normal']),
+      extra_files(['SystemDEStrictLogical.sh', 'SystemDEStrictLogicalProvider.hs'])],
+     run_command, ['bash SystemDEStrictLogical.sh "{compiler}" "{libdir}"'])
+
 test('SystemDEModifierProvenance',
      [only_ways(['normal']), req_interp, req_rts_linker,
       extra_files(['SystemDEModifierProvenance.sh', 'SystemDEProgrammaticOff.hs',

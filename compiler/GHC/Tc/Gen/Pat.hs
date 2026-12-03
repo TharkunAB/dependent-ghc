@@ -250,10 +250,6 @@ tcMatchPatsWithColHook match_ctxt col_hook pats pat_tys thing_inside
                = do { let check_pat = case mode of
                             ProgrammaticMode -> tc_lpat pat_ty penv
                             LogicalMode      -> tcLogicalPat pat_ty penv
-                    ; when (mode == LogicalMode) $
-                        do { strict <- xoptM LangExt.Strict
-                           ; when strict $ setSrcSpanA (getLoc pat) $
-                               failWithTc (TcRnLogicalArrowRestriction LogicalArrowWrapper) }
                     ; (p, (ps, res)) <- check_pat pat $
                                         col_hook col (loop (col + 1) pats pat_tys)
                     ; return (p : ps, res) }
@@ -270,6 +266,8 @@ tcMatchPatsWithColHook match_ctxt col_hook pats pat_tys thing_inside
 
 -- | A source logical lambda supplies one checked lexical value.
 -- A variable pattern lets the desugarer reuse the marked Id as its binder.
+-- An explicit or implicit bang preserves that Id and keeps its usual demand.
+-- See Note [decideBangHood] in GHC.HsToCore.Utils.
 tcLogicalPat :: Scaled ExpSigmaTypeFRR -> PatEnv -> LPat GhcRn
              -> TcM a -> TcM (LPat GhcTc, a)
 tcLogicalPat pat_ty penv (L loc pat) inside = setSrcSpanA loc $ case pat of
@@ -279,6 +277,9 @@ tcLogicalPat pat_ty penv (L loc pat) inside = setSrcSpanA loc $ case pat of
   ParPat x inner -> do
     (inner', result) <- tcLogicalPat pat_ty penv inner inside
     return (L loc (ParPat x inner'), result)
+  BangPat x inner -> do
+    (inner', result) <- tcLogicalPat pat_ty penv inner inside
+    return (L loc (BangPat x inner'), result)
   _ -> failWithTc (TcRnLogicalArrowRestriction LogicalArrowBinder)
 
 -- | Check an indexed constructor row and pass its proof to the body checker.

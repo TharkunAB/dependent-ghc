@@ -1769,6 +1769,15 @@ tcRetainedVarMatches herald ctxt initial_ty source_pats = go [] initial_ty initi
                Just (Right (nm, extras)) -> pure (nm, extras)
                Just (Left ())            -> (, []) <$> newSysName (getOccName binder)
                Nothing -> failWithTc (TcRnRetainedQuantificationError RetainedVariablePattern)
+           -- Keep the retained index checks here. 'tcLogicalPat' also
+           -- checks ordinary logical parameters, which can use a bang.
+           ; when (mode == LogicalMode) $
+               do { strict <- xoptM LangExt.Strict
+                  ; when strict $
+                      failWithTc (TcRnLogicalArrowRestriction LogicalArrowWrapper)
+                  ; case stripParPat pat of
+                      L _ BangPat{} -> failWithTc (TcRnLogicalArrowRestriction LogicalArrowBinder)
+                      _ -> pure () }
            ; let index = setVarTermMode mode (mkLocalId name (idMult binder) (varType binder))
                  pat_ty = ExpFunPatTy mode (Scaled (idMult binder) (mkCheckExpType (varType binder)))
                  extend_tv act = foldr (\al m ->

@@ -57,6 +57,11 @@ Omitting a mode or writing `%P` selects the programmatic mode. Multiplicity, ter
 
 The checked ordinary source form supports `A %L -> R`. The argument type `A` and result type `R` must be closed, lifted, and structural. Both types have no type parameters. This form uses multiplicity `Many` and matchability `U`.
 
+A logical parameter binds a variable. Parentheses and a bang on that
+variable are permitted. An explicit bang or a bang from `Strict` has
+the usual demand on the argument. An explicit lazy pattern is outside
+this form.
+
 A caller can supply a saturated constructor with no type arguments or a variable bound by a logical arrow at the expected type. Each constructor field must meet the same rule, including fields that Haskell evaluates lazily. For `data Flags = Flags Bool Bool`, the checker accepts `Flags True False`. It rejects `Flags True x` if `x` has an ordinary programmatic binding. This check is static and leaves field evaluation unchanged.
 
 A logical value argument can share a checked value with a nonrecursive
