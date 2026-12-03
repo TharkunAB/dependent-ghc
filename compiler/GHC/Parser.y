@@ -3684,7 +3684,7 @@ aexp2   :: { ECP }
         | TH_TY_QUOTE gtycon    {% fmap ecpFromExp $ amsA' (sLL $1 $> $ HsUntypedBracket noExtField (VarBr (glR $1) False $2)) }
         -- See Note [%shift: aexp2 -> TH_TY_QUOTE]
         | TH_TY_QUOTE %shift    {% reportEmptyDoubleQuotes (getLoc $1) }
-        | '[|' exp '|]'       {% runPV (unECP $2) >>= \ $2 ->
+        | '[|' exp2 '|]'       {% runPV (unECP $2) >>= \ $2 ->
                                  fmap ecpFromExp $
                                  amsA' (sLL $1 $> $ HsUntypedBracket noExtField (ExpBr (if (hasE $1) then (BracketHasE (epTok $1),   epUniTok $3)
                                                                                                      else (BracketNoE (epUniTok $1), epUniTok $3)) $2)) }
