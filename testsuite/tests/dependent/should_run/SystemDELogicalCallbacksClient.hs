@@ -1,5 +1,10 @@
-{-# LANGUAGE CPP, DataKinds, DependentTypes, PolyKinds, RankNTypes #-}
-{-# LANGUAGE ScopedTypeVariables, TypeApplications #-}
+{-# LANGUAGE CPP, DataKinds, PolyKinds, RankNTypes #-}
+{-# LANGUAGE ScopedTypeVariables, TypeAbstractions, TypeApplications #-}
+#if defined(INLINE_EXTENSION_OFF)
+{-# LANGUAGE NoDependentTypes #-}
+#else
+{-# LANGUAGE DependentTypes #-}
+#endif
 module Main (main) where
 
 import Control.Exception (ErrorCall, displayException, evaluate, try)
@@ -7,14 +12,24 @@ import Data.Proxy (Proxy(..))
 import GHC.TerminationMode (L, P)
 import SystemDELogicalCallbacksProvider
 
+#if defined(INLINE_EXTENSION_OFF)
+main :: IO ()
+main = case (atProgrammatic (\ @m -> Proxy @m), atZero (\ @m -> Proxy @m)) of
+  (Proxy, Proxy) -> pure ()
+#else
 ordinaryCallback :: forall (n %P :: Nat). Proxy n
 ordinaryCallback = Proxy
+
+shadow :: forall (n :: Bool). Proxy n -> Proxy 'Z
+shadow _ = atZero (\ @n -> callback @n)
 
 main :: IO ()
 main = do
   case ( atZero callback, atLexical @'Z callback
-       , atSuccessor @('S 'Z) True callback, atProgrammatic ordinaryCallback ) of
-    (Proxy, Proxy, Proxy, Proxy) -> print (ignoreCallback partial)
+       , atSuccessor @('S 'Z) True callback, atProgrammatic ordinaryCallback
+       , atZero (\ @m -> callback @m), shadow (Proxy @'True) ) of
+    (Proxy, Proxy, Proxy, Proxy, Proxy, Proxy) ->
+      print (ignoreCallback partial && ignoreCallback (\ @m -> error "unused inline callback"))
   demanded <- try (evaluate (atZero partial)) :: IO (Either ErrorCall (Proxy 'Z))
   case demanded of
     Left err | takeWhile (/= '\n') (displayException err) == "callback demanded" ->
@@ -46,4 +61,14 @@ ordinary :: (forall (n %P :: Nat). Proxy n) -> Proxy 'Z
 ordinary call = call @'Z
 bad :: (forall (n %L :: Nat). Proxy n) -> Proxy 'Z
 bad = ordinary
+#elif defined(INLINE_WILDCARD)
+bad :: Proxy 'Z
+bad = atZero (\ @_ -> Proxy)
+#elif defined(INLINE_PROGRAMMATIC)
+bad :: forall (n %P :: Nat). Proxy n -> Proxy 'Z
+bad _ = atZero (\ @m -> callback @n)
+#elif defined(INLINE_WRONG_RESULT)
+bad :: Proxy 'Z
+bad = atZero (\ @m -> Proxy @'Z)
+#endif
 #endif

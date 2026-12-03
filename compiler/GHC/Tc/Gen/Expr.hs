@@ -48,6 +48,7 @@ import GHC.Tc.Gen.Match( tcBody, tcScopedRuntimeBody, tcLambdaMatches, tcExprCas
                        , tcOpenImplicitPackageWith
                        , matchImplicitPayloadPatM
                        , tcGRHSNE, tcDoStmts )
+import GHC.Tc.Gen.Pat ( plainTypePatBinder )
 import GHC.Tc.Instance.Family ( tcGetFamInstEnvs )
 import GHC.Tc.Zonk.TcType
 import GHC.Tc.Utils.TcMType
@@ -82,7 +83,8 @@ import GHC.Types.Basic
 import GHC.Types.Unique.FM
 import GHC.Types.Unique.Map
 import GHC.Types.Unique.Set
-import GHC.Types.Var ( ExistsTyFlag(ImplicitExists), TerminationMode(LogicalMode), forAllTermMode, mkTyVar )
+import GHC.Types.Var ( ExistsTyFlag(ImplicitExists), TerminationMode(LogicalMode), VarBndr(Bndr)
+                     , forAllTermMode, mkTyVar )
 import GHC.Types.Var.Set (TyCoVarSet, elemVarSet, mkVarSet, sizeVarSet, unionVarSet)
 import GHC.Types.Id
 import GHC.Types.Id.Info
@@ -274,8 +276,13 @@ tcPolyExprCheck :: HsExpr GhcRn
 -- See Note [Skolemisation overview] in GHC.Tc.Utils.Unify
 
 tcPolyExprCheck expr res_ty
+  | logical_callback, bare_variable expr
+  = tc_existing_value expr
   | logical_callback
-  = if bare_variable expr then tc_existing_value expr else reject_callback
+  = do { enabled <- xoptM LangExt.DependentTypes
+       ; if enabled && written_logical_lambda expr
+         then tc_skolemise expr
+         else reject_callback }
   | any (\(ma, _) -> not (ma `tcEqType` unmatchableDataConTy)) expected_bndrs
   , case res_ty of
       Left{}  -> True
@@ -287,7 +294,7 @@ tcPolyExprCheck expr res_ty
     expected_ty = case res_ty of
       Left ty   -> ty
       Right sig -> idType (sig_bndr sig)
-    (expected_bndrs, _) = splitForAllForAllTyBinders expected_ty
+    (expected_bndrs, expected_body) = splitForAllForAllTyBinders expected_ty
 
     -- See Note [Passing erased logical callbacks].
     logical_callback = case res_ty of
@@ -295,6 +302,19 @@ tcPolyExprCheck expr res_ty
       Right{} -> False
 
     reject_callback = failWithTc (TcRnErasedLogicalModifierUnavailable ErasedLogicalContext)
+
+    written_logical_lambda :: HsExpr GhcRn -> Bool
+    written_logical_lambda (HsPar _ (L _ e)) = written_logical_lambda e
+    written_logical_lambda (HsLam _ LamSingle
+      (MG { mg_ext = (FromSource, _)
+          , mg_alts = L _ [L loc Match { m_pats = L _ [L _ (InvisPat SpecifiedSpec pat)] }] }))
+      | [(ma, Bndr tv (InvisibleForAll LogicalMode SpecifiedSpec))] <- expected_bndrs
+      = not (isGeneratedSrcSpan (locA loc))
+        && isJust (plainTypePatBinder pat)
+        && ma `tcEqType` unmatchableDataConTy
+        && isNativeClosedIndexType (tyVarKind tv)
+        && isTauTy expected_body
+    written_logical_lambda _ = False
 
     -- See Note [Checking existing values at non-U foralls].
     bare_variable (HsPar _ (L _ e)) = bare_variable e
@@ -415,10 +435,12 @@ keeps the existing value and creates no wrapper. In particular, do not
 instantiate an ordinary or more polymorphic callback at a logical skolem
 and then abstract it again. The caller must supply the declared type.
 
-A complete function signature can still introduce a logical abstraction.
-The rule here applies when an expression is checked against its caller's
-callback type. The callback body can diverge. At use, the ordinary
-application path requires a written, checked type operand.
+A written lambda `\ @n -> e` can introduce the single specified logical
+binder of a known callback type. Check the named pattern against the
+logical skolem introduced by tcSkolemiseExpectedType, and check e against
+the expected result. The ordinary lambda checker builds the wrapper.
+Only the erased index is logical. The callback body can diverge. At use,
+the application still requires a written, checked type operand.
 -}
 
 {- Note [Checking existing values at non-U foralls]
