@@ -425,10 +425,12 @@ Proposal #378 does not discuss this topic.
   - `exists` and `some` remain ordinary identifiers in term syntax (so
     `Control.Applicative.some` keeps working) and require the `type` herald
     there.
-  - A type written outside an argument position (such as `f x = Int -> Int`)
-    remains a parse error per upstream grammar design (#24159), and `HsExpr`
-    and `HsType` remain separate internal ASTs (#25121). Both are deferred to
-    upstream GHC merges to avoid ecosystem and merge-conflict breakage (see L9).
+  - An unguarded declaration RHS or untyped expression quote can contain an
+    unparenthesized function type. With `DependentTypes`, a signature such as
+    `r :: TypeRep (Int -> Bool)` lets GHC check `r = Int -> Bool`.
+    `RequiredTypeArguments` alone still rejects an arrow used as an ordinary
+    value. A case alternative keeps its own arrow delimiter. The internal
+    `HsExpr` and `HsType` trees remain separate (#25121).
   - The solver leaves repeated and non-variable pattern arguments
     unresolved by the Miller step. It has no general flex–flex procedure
     for different metavariable applications. Call reduction uses the
@@ -1014,10 +1016,10 @@ plugins are unaffected.
 
 ### L9. Items deferred to upstream GHC or separate work
 
-- **Internal AST unification and non-argument type syntax (`#25121`,
-  `#24159`):** Merging `HsExpr` and `HsType` into one AST and allowing
-  bare type syntax outside argument positions remain deferred to upstream
-  GHC merges to avoid broad ecosystem and merge-conflict breakage (see E3).
+- **Internal AST unification (`#25121`):** The term and type trees share
+  their telescope, context and arrow modifier structures. A complete
+  merger must preserve name resolution, source annotations and the
+  distinctions between compiler passes. See E3 for the surface syntax.
 - **Invisible `@a` binders in pattern synonyms (`#27642`):** Tracked
   upstream in GHC.
 - **Fixed-width sized primitive type literals (`Int8#` through `Word64#`):**

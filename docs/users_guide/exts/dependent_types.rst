@@ -192,6 +192,20 @@ Telescope binders in ``foreach`` follow the same syntactic rules as ``forall``:
   variables in term syntax, so write ``f (type (exists n. Vec Int n))`` or
   ``f @(exists n. Vec Int n)``.
 
+An unguarded declaration can use a function type directly on its
+right-hand side when its signature specifies the expected representation:
+
+.. code-block:: haskell
+
+   import Type.Reflection (TypeRep)
+
+   rep :: TypeRep (Int -> Bool)
+   rep = Int -> Bool
+
+Here ``rep`` holds the same runtime value as ``typeRep @(Int -> Bool)``.
+The written operands use the term namespace first. Use
+``type (Int -> Bool)`` to select the type namespace explicitly.
+
 A signature that starts with an invisible ``foreach .`` obeys the
 forall-or-nothing rule, as one that starts with an invisible ``forall .``:
 GHC quantifies no type variable implicitly there. So write
