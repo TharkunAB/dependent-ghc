@@ -23,7 +23,10 @@ forwardList :: [Bool] %L -> Bool
 forwardList xs = Paint.listFlag xs
 
 listFromFlag :: Bool %L -> Bool
-listFromFlag b = forwardList ((:) b ((:) False []))
+listFromFlag b = forwardList ([b, False])
+
+ordinaryList :: Bool -> Bool
+ordinaryList b = foldr (&&) True [b, error "ordinary list element"]
 
 fromMaybeCase :: Maybe Bool %L -> Bool
 fromMaybeCase flag = Paint.acceptsBool (case flag of Nothing -> False; Just b -> b)
@@ -48,7 +51,9 @@ main = do
     Paint.Succ Paint.Zero -> putStrLn "nat result"
     _ -> error "unexpected Nat result"
   print [Paint.maybeFlag (Just True), Paint.maybeFlag Nothing,
-         Paint.listFlag [], forwardList ((:) True []), listFromFlag True]
+         Paint.listFlag [], forwardList ((:) True []), listFromFlag True,
+         Paint.listFlag [False, True], Paint.nestedListFlag [[True], [False]]]
+  print (ordinaryList False)
   print (fromMaybeCase (Just True), fromMaybeCase Nothing, fromListCase ((:) True []),
          fromListCase [], tailCase ((:) False ((:) True [])))
   forM_ [Paint.partialPacket True, Paint.partialFromMaybe (Just True)] $ \packet -> do
