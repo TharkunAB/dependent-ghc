@@ -9,7 +9,7 @@ The latest runtime changes are `c2543c3269` and `6cd257b190` on `rust-rts` after
 - At `015c081f4e`, all four installed static RTS archives contained the corrected C and Rust objects. The four shared RTS libraries were relinked from existing objects and retained their prior dynamic symbols.
 - At `015c081f4e`, the original live interior-key check passed in normal, threaded copying, threaded nonmoving, and debug nonmoving static programs, and in all four shared RTS ways. A C-inspected witness at that revision confirmed that an unreachable interior key lost its weak pointer and ran its finalizer in copying and nonmoving threaded debug programs with static and shared RTS libraries.
 
-Rust covers at least one operation in 91 of the 180 baseline C files. Complete C files by static build are 37 threaded release, 35 vanilla, 35 threaded debug, and 32 nonthreaded debug. Cmm has one partial file and no complete file out of 17. Assembly has no complete file out of five.
+Rust covers at least one operation in 91 of the 181 C files at the rebased upstream revision. The original source baseline has 180; the rebase added `rts/IdleGC.c`. Complete C files by static build are 37 threaded release, 35 vanilla, 35 threaded debug, and 32 nonthreaded debug. Cmm has one partial file and no complete file out of 17. Assembly has no complete file out of five.
 
 ## Latest C qualification
 
