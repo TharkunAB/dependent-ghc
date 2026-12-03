@@ -314,6 +314,7 @@ test('NativeNewtypeRetainedFieldIface',
 test('NativeNewtypeRetainedSig', normal, compile_fail, [''])
 test('NativeNewtypeNestedRetained', normal, compile_fail, [''])
 test('NativeOpaqueUncertifiedCallsFail', normal, compile_fail, [''])
+test('LocalClosedEvalHint', normal, compile_fail, ['-O0'])
 test('NativeOpenTypeOperandsStuck', normal, compile_fail, [''])
 test('NativeClosedCallRuleOperand',
      [req_interp, req_rts_linker, only_ways(['normal']), extra_files(closed_rule_files)],

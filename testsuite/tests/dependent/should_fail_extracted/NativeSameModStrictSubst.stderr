@@ -10,4 +10,8 @@ NativeSameModStrictSubst.hs:280:13: error: [GHC-83865]
                   (substSingle (Lam (Var (S Z))) (Lam (Var (S Z))))
     • In the expression: BetaLam VLam
       In an equation for ‘betaShift’: betaShift = BetaLam VLam
+    Suggested fix:
+      No checked equations are available for this call to ‘substSingle’.
+      If the arguments are already closed where the call is written,
+      try importing its definition from another module.
 
