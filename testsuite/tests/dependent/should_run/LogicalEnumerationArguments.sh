@@ -130,7 +130,7 @@ reject bottom-in-list-tail 'A logical argument must be a finite constructor tree
 bad :: Bool
 bad = Paint.listFlag ((:) True (error "unused tail"))
 HASKELL
-reject retained-parameter-field 'A logical argument must be a finite constructor tree' <<'HASKELL'
+reject retained-partial-parameter-field 'A logical argument must be a finite constructor tree' <<'HASKELL'
 import Data.Proxy (Proxy(..))
 
 data Wrapped = Wrapped (Maybe Bool)
@@ -139,5 +139,5 @@ tag :: foreach (w %L :: Wrapped) -> Proxy w
 tag _ = Proxy
 
 bad :: ()
-bad = case tag (Wrapped (Just True)) of Proxy -> ()
+bad = case tag (Wrapped (Just (error "partial field"))) of Proxy -> ()
 HASKELL

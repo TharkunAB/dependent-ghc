@@ -1327,7 +1327,7 @@ tcCheckRetainedType allow_function witness_skol = go
                    -- See Note [Visible logical retained arguments].
                    ; when (term == LogicalMode) $ setSrcSpanA term_loc $ do
                        unless (visible && bndr_mult `tcEqType` ManyTy &&
-                               isStructuralLogicalDomain domain_ty) $
+                               isNativeClosedIndexType domain_ty) $
                          failWithTc TcRnLogicalModifierUnavailable
                        deferred <- or <$> mapM goptM
                          [Opt_DeferTypeErrors, Opt_DeferTypedHoles, Opt_DeferOutOfScopeVariables]

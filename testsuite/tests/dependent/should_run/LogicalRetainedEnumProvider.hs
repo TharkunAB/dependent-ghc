@@ -1,6 +1,7 @@
 {-# LANGUAGE DataKinds, DependentTypes, GADTs, TypeFamilies, TypeOperators #-}
 module LogicalRetainedEnumProvider
-  ( Colour(..), tag, forward, Nat(..), tagNat, forwardSucc, Plus, plusZero, plusZeroRows
+  ( Colour(..), tag, forward, Nat(..), tagNat, forwardSucc, Plus, plusZero, plusZeroRows,
+    tagMaybe, present
   ) where
 
 import Data.Proxy (Proxy(..))
@@ -14,6 +15,13 @@ tag c = Proxy
 
 forward :: foreach (c %L :: Colour) -> Proxy c
 forward c = tag c
+
+{-# NOINLINE tagMaybe #-}
+tagMaybe :: foreach (flag %L :: Maybe Bool) -> Proxy flag
+tagMaybe _ = Proxy
+
+present :: foreach (b %L :: Bool) -> Proxy ('Just b)
+present b = tagMaybe (Just b)
 
 data Nat = Zero | Succ Nat
 
