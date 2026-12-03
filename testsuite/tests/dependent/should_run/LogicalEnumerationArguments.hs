@@ -69,3 +69,11 @@ main = do
       Left err | takeWhile (/= '\n') (displayException err) == "partial packet field" ->
         putStrLn "forced partial packet field"
       _ -> error "expected the packet field to fail when forced"
+  case Paint.partialOptional False of
+    Nothing -> error "expected Just"
+    Just lazyField -> do
+      failed <- try (evaluate lazyField) :: IO (Either ErrorCall Bool)
+      case failed of
+        Left err | takeWhile (/= '\n') (displayException err) == "partial optional field" ->
+          print (Paint.partialOptional True, "forced optional field")
+        _ -> error "expected the optional field to fail when forced"

@@ -89,9 +89,13 @@ ifThenElse _ _ _ = error "custom conditional"
 bad :: Bool
 bad = Paint.isRed (if True then Paint.Red else Paint.Green)
 HASKELL
-reject parameterized-result 'A logical arrow requires closed structural argument and result types' <<'HASKELL'
-bad :: Paint.Colour %L -> Maybe Paint.Colour
-bad colour = Just colour
+reject open-parameter-result 'A logical arrow requires closed structural argument and result types' <<'HASKELL'
+bad :: Paint.Colour %L -> Maybe a
+bad _ = Nothing
+HASKELL
+reject computed-parameterized-result 'A logical argument must be a finite constructor tree' <<'HASKELL'
+bad :: Bool
+bad = Paint.maybeFlag (Paint.partialOptional False)
 HASKELL
 reject polymorphic-result 'A logical arrow requires closed structural argument and result types' -XRankNTypes <<'HASKELL'
 bad :: Paint.Colour %L -> (forall a. a -> a)

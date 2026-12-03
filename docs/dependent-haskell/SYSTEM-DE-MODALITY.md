@@ -55,7 +55,7 @@ forall (n %L :: Nat). Vec a n
 
 Omitting a mode or writing `%P` selects the programmatic mode. Multiplicity, termination and matchability are independent. The notation `a %1 %L -> b` would require a logical argument and use it linearly. The current checked ordinary logical arrow requires `Many`. Preserve the existing meaning of a required erased binder, an invisible retained binder, and an ordinary lazy application. Print an explicit `%L` where needed for the user to recover the type.
 
-The checked ordinary source form supports `A %L -> R`. The argument type `A` and result type `R` must be closed, lifted, and structural. The published form requires both types to have no type parameters. The 9925 candidate also admits closed applied argument types such as `Maybe Bool`. The result restriction remains monomorphic. This form uses multiplicity `Many` and matchability `U`.
+The checked ordinary source form supports `A %L -> R`. The argument and result must be closed, lifted structural types. Compiler `9925c54916` accepts closed applied arguments such as `Maybe Bool`. The current extension also accepts closed applied results. A function of type `Bool %L -> Maybe Bool` can return `Just` with a partial field. Checking the argument supplies no logical evidence for the result. This arrow uses multiplicity `Many` and matchability `U`.
 
 A logical parameter binds a variable. Parentheses on that variable are
 permitted. The 944 candidate also admits a bang. An explicit bang or a bang

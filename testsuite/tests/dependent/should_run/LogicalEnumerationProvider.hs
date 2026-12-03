@@ -3,10 +3,14 @@ module LogicalEnumerationProvider
   ( Colour(..), Status(..), isRed, isLess, acceptsBool, paint, roundTrip
   , fromOrdinary, forward, Flags(..), Packet(..), acceptsPacket, fromBit
   , Nat(..), makeNat, partialPacket
-  , maybeFlag, listFlag, nestedListFlag, partialFromMaybe
+  , maybeFlag, listFlag, nestedListFlag, partialFromMaybe, partialOptional
   ) where
 
 import GHC.TerminationMode (L)
+
+{-# NOINLINE partialOptional #-}
+partialOptional :: Bool %L -> Maybe Bool
+partialOptional value = Just (if value then True else error "partial optional field")
 
 data Colour = Red | Green | Blue deriving Show
 data Status = Ready | Blocked deriving Show
