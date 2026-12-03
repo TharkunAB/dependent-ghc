@@ -58,21 +58,15 @@ The native Stage 2 build and all 11 selected source and API tests passed. The so
 
 ### Where to resume
 
-The existing Showcase examples import `minSize` and `Data.Char.Dependent`. Both are absent from the library revision used by the book. Running Showcase with [the library revision that provides those exports](https://github.com/TharkunAB/dependent-libraries/tree/e75265894f5ad2f65646b7d2ac77fb0031dcdc64) produced one runtime output difference:
+The Showcase driver passed all 643 expected output lines, generated interface checks, and source-hidden client checks with this compiler. Its family-prefix example reads unannotated `ForallVisT` and `ArrowT` as matchable in a reified kind. Template Haskell reports consumed family parameters as explicitly unmatchable. Both the earlier compiler at `ca43ec5038` and this compiler returned these shapes.
 
-```text
-family prefix matchability (M is True)
-expected  [[True,True],[False,True],[False,False]]
-observed  [[False,False],[False,False],[False,False]]
-```
-
-All other lines matched. The output comparison stopped the script before its later interface checks. First run the same example on the earlier enumeration compiler `f043a36545` with that library revision and the same optimization flags. This establishes whether the difference predates the candidate. The existing expected line is unchanged in the candidate. The whole ordinary GHC testsuite also remains open on the candidate.
-
-To reproduce the Showcase run, set `DEPENDENT_BASE_DIR` to the `dependent-base` subdirectory of the pinned library checkout. From the compiler checkout, run:
+Showcase needs the library revision that exports `minSize` and `Data.Char.Dependent`. Set `DEPENDENT_BASE_DIR` to the `dependent-base` subdirectory of that checkout. Then run the driver from the compiler checkout. [Compatible library revision](https://github.com/TharkunAB/dependent-libraries/tree/e75265894f5ad2f65646b7d2ac77fb0031dcdc64)
 
 ```sh
 bash docs/dependent-haskell/check-showcase.sh "$ghc" "$("$ghc" --print-libdir)"
 ```
+
+The whole ordinary GHC testsuite and the next step for checked equality reflection remain open.
 
 ## Run the compiler checks
 
