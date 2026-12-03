@@ -10,3 +10,14 @@ test('NativeNatTransportEntry',
       extra_files(['NativeNatSchema.hs', 'NativeNatTransportDecl.hs',
                    'NativeNatTransportDecl.hs-boot', 'NativeNatTransportGraph.hs'])],
      compile_and_run, ['-package ghc'])
+
+test('NatNativeInterface',
+     [req_host_target_ghc, req_process, unless(opsys('linux') and have_ncg(), skip),
+      only_ways(['normal']),
+      extra_files(['NatNativeInterface.sh', 'NatNativeModule.hs',
+                   'NativeNatSchema.hs', 'NativeNatProvider.hs',
+                   'NativeNatProvider.hs-boot', 'NativeNatProviderGraph.hs',
+                   'NatNativeDemand.hs', 'NatNativeRebind.hs'])],
+     run_command,
+     [f'"{config.compiler}" --make -v0 -package ghc NatNativeModule.hs -o producer '
+      f'&& bash NatNativeInterface.sh "{config.compiler}" "{config.ghc_pkg}" "{config.libdir}" ./producer'])
