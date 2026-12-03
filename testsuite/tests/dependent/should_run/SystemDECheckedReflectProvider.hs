@@ -1,11 +1,19 @@
 {-# LANGUAGE AllowAmbiguousTypes, DataKinds, DependentTypes, GADTs #-}
 {-# LANGUAGE ScopedTypeVariables, TypeFamilies, TypeOperators #-}
-module SystemDECheckedReflectProvider (Nat(..), Plus, Vec(..), first, step, fromMatch, composed, liftApplication, reflectEq) where
+module SystemDECheckedReflectProvider (Nat(..), Plus, Vec(..), first, step, fromMatch, composed, liftApplication, shared, reflectEq) where
 
 import qualified Data.Type.Equality as Equality
 import GHC.TerminationMode (reflectEq)
 
 data Nat = Z | S Nat
+
+{-# NOINLINE shared #-}
+shared :: forall a b. (a Equality.:~: b) -> a -> b
+shared proof value = case proof of
+  Equality.Refl -> reflectEq
+    (let forward = (Equality.Refl :: a Equality.:~: b)
+         back = Equality.sym forward
+     in Equality.trans (Equality.trans forward back) forward) value
 
 type family Plus (n :: Nat) (m :: Nat) :: Nat where
   Plus 'Z m = m

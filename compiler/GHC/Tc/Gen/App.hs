@@ -581,8 +581,7 @@ tcReflectEq original args result_ty = do
     [EValArg { ea_arg = w }, EValArg { ea_arg = b }] -> return (w, b)
     _ -> reject ReflectEqSaturation
   outer <- getLclEnv
-  (lhs, rhs, co) <- setLclEnv outer $ setSrcSpanA (getLoc witness) $
-    check_witness witness
+  (lhs, rhs, co) <- setLclEnv outer $ check_in emptyNameEnv witness
   given <- newEvVar (mkNomEqPred lhs rhs)
   (ev_binds, checked) <- checkConstraints (SigTypeSkol GenSigCtxt) [] [given] $
     setSrcSpanA (getLoc body) $ tcPolyExpr (unLoc body) result_ty
@@ -601,7 +600,13 @@ tcReflectEq original args result_ty = do
     paren (EWrap EPar{}) = True
     paren _ = False
 
-    check_witness witness
+    check_witness proofs witness
+      | L _ (HsLet _ (L _ (HsValBinds _ (XValBindsLR (HsVBG groups [])))) body)
+          <- stripParensLHsExpr witness = do
+          extended <- foldM bind_proof proofs groups
+          check_in extended body
+      | L _ (HsVar _ (L _ (WithUserRdr _ name))) <- stripParensLHsExpr witness
+      , Just checked <- lookupNameEnv proofs name = return checked
       | L _ (HsApp _ fun arg) <- stripParensLHsExpr witness
       , equality_function "sym" fun = do
           (lhs, rhs, co) <- check_operand arg
@@ -644,8 +649,16 @@ tcReflectEq original args result_ty = do
               return (lhs, rhs, co)
             _ -> reject ReflectEqWitness
       | otherwise = reject ReflectEqWitness
+      where
+        check_operand = check_in proofs
 
-    check_operand w = setSrcSpanA (getLoc w) (check_witness w)
+    check_in proofs w = setSrcSpanA (getLoc w) (check_witness proofs w)
+
+    bind_proof proofs (NonRecursive, [L _ FunBind{ fun_id = L _ name, fun_matches = matches }])
+      | Just rhs <- lazyLetRhs matches = do
+          checked <- check_in proofs rhs
+          return (extendNameEnv proofs name checked)
+    bind_proof _ _ = reject ReflectEqWitness
 
     equality_function :: String -> LHsExpr GhcRn -> Bool
     equality_function occ expr = case unLoc (stripParensLHsExpr expr) of
@@ -701,6 +714,9 @@ Recognize sym, trans and apply from Data.Type.Equality by their defining names.
 Check every operand in the same outer context. For trans, connect its
 middle endpoints by the same nominal conversion as a literal Refl.
 No evidence produced by one operand enters the context for the other.
+A nonrecursive proof let shares an already checked witness. Check each
+right-hand side before binding its renamed Name. The binding is available
+only while checking the remaining witness. It introduces no solver Given.
 For apply, check the ordinary matchable function kind from its library
 signature. Use nominal application congruence on the two checked proofs.
 

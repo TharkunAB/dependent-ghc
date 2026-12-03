@@ -69,6 +69,18 @@ reject boxed 'The first argument of reflectEq must be Refl' DependentTypes <<'HA
 bad :: (Bool :~: Bool) -> Bool
 bad proof = Mode.reflectEq proof True
 HASKELL
+reject unused-partial-let 'The first argument of reflectEq must be Refl' DependentTypes <<'HASKELL'
+bad :: Bool
+bad = Mode.reflectEq (let ignored = error "partial" in (Refl :: Bool :~: Bool)) True
+HASKELL
+reject recursive-let 'The first argument of reflectEq must be Refl' DependentTypes <<'HASKELL'
+bad :: Bool
+bad = Mode.reflectEq (let self = self in self) True
+HASKELL
+reject let-captured-box 'The first argument of reflectEq must be Refl' DependentTypes <<'HASKELL'
+bad :: (Bool :~: Bool) -> Bool
+bad external = Mode.reflectEq (let held = external in held) True
+HASKELL
 reject wrong 'reflectEq requires convertible endpoints' DependentTypes <<'HASKELL'
 bad :: Bool
 bad = Mode.reflectEq (Refl :: Bool :~: Int) True
