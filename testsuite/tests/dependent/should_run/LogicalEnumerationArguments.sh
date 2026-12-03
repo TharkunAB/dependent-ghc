@@ -130,6 +130,27 @@ reject bottom-in-list-tail 'A logical argument must be a finite constructor tree
 bad :: Bool
 bad = Paint.listFlag ((:) True (error "unused tail"))
 HASKELL
+reject bottom-in-list-literal 'A logical argument must be a finite constructor tree' <<'HASKELL'
+bad :: Bool
+bad = Paint.listFlag [True, error "unused element"]
+HASKELL
+reject programmatic-list-element 'A logical argument must be a finite constructor tree' <<'HASKELL'
+bad :: Bool -> Bool
+bad b = Paint.listFlag [b, False]
+HASKELL
+reject overloaded-list-literal 'A logical argument must be a finite constructor tree' -XOverloadedLists <<'HASKELL'
+bad :: Bool
+bad = Paint.listFlag [True, False]
+HASKELL
+reject rebound-list-literal 'A logical argument must be a finite constructor tree' -XOverloadedLists -XRebindableSyntax <<'HASKELL'
+import Prelude
+
+fromListN :: Int -> [Bool] -> [Bool]
+fromListN _ _ = error "custom fromListN"
+
+bad :: Bool
+bad = Paint.listFlag [True, False]
+HASKELL
 reject retained-parameter-field 'A logical argument must be a finite constructor tree' <<'HASKELL'
 import Data.Proxy (Proxy(..))
 

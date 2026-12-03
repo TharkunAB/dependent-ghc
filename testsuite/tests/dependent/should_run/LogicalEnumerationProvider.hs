@@ -3,7 +3,7 @@ module LogicalEnumerationProvider
   ( Colour(..), Status(..), isRed, isLess, acceptsBool, paint, roundTrip
   , fromOrdinary, forward, Flags(..), Packet(..), acceptsPacket, fromBit
   , Nat(..), makeNat, partialPacket
-  , maybeFlag, listFlag, partialFromMaybe
+  , maybeFlag, listFlag, nestedListFlag, partialFromMaybe
   ) where
 
 import GHC.TerminationMode (L)
@@ -71,6 +71,12 @@ listFlag :: [Bool] %L -> Bool
 listFlag flags = case flags of
   b : _ -> b
   [] -> False
+
+{-# NOINLINE nestedListFlag #-}
+nestedListFlag :: [[Bool]] %L -> Bool
+nestedListFlag lists = case lists of
+  (b : _) : _ -> b
+  _ -> False
 
 {-# NOINLINE partialFromMaybe #-}
 partialFromMaybe :: Maybe Bool %L -> Packet

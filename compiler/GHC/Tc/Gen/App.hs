@@ -28,7 +28,7 @@ import {-# SOURCE #-} GHC.Tc.Gen.Expr( tcCheckMonoExpr, tcCheckPolyExpr, tcPolyE
 import GHC.Hs
 
 import GHC.Rename.Env ( addUsedGRE, DeprecationWarnings(AllDeprecationWarnings, NoDeprecationWarnings) )
-import GHC.Rename.Utils ( mkExpandedExprTc, mkExpandedLExpr )
+import GHC.Rename.Utils ( genHsApps, genLHsVar, mkExpandedExprTc, mkExpandedLExpr, wrapGenSpan )
 import GHC.Tc.Gen.Head
 import GHC.Tc.Gen.Match ( tcCloseRuntimeScope )
 import {-# SOURCE #-} GHC.Tc.Gen.ClosedEval
@@ -5054,8 +5054,12 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
                 matchActualFunTyWithMode herald
                   (Just $ HsExprTcThing tc_fun)
                   (n_val_args, fun_sigma) fun_ty
-           ; when (term_mode == LogicalMode) $
-                checkLogicalSourceArgument True (scaledThing arg_ty) arg
+           ; checked_arg <- case term_mode of
+               ProgrammaticMode -> pure arg
+               LogicalMode -> do
+                 let tree = logicalListConstructorTree arg
+                 checkLogicalSourceArgument True (scaledThing arg_ty) (fromMaybe arg tree)
+                 pure (maybe arg (L (getLoc arg) . mkExpandedLExpr (unLoc arg)) tree)
            ; let arg_pos = pos + count written_prefix_arg acc
            ; selected <- case do_ql of
                DoQL | classHasUnmatchableReceiver tc_fun
@@ -5066,7 +5070,7 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
                _ -> return False
            ; arg_ty <- if selected then liftZonkM (zonkScaledTcType arg_ty) else return arg_ty
            ; (arg_prepared, arg_ty', res_ty') <-
-               prepareTypeWitnessArg arg arg_ty res_ty
+               prepareTypeWitnessArg checked_arg arg_ty res_ty
            ; arg' <- look_arg do_ql arg_pos ctxt rn_head arg_prepared arg_ty'
            ; let acc' = arg' : addArgWrap (mkWpCastN fun_co) acc
            ; go plan fun_orig (pos+1) acc' res_ty' rest_args }
@@ -6172,6 +6176,18 @@ Interactive proof development places typed holes inside retained applications:
      preserving the known native endpoints from the expected result.
 -}
 
+-- | Expand a plain list operand to the constructor tree used for its check.
+-- See Note [Ordinary source logical arrows].
+logicalListConstructorTree :: LHsExpr GhcRn -> Maybe (LHsExpr GhcRn)
+logicalListConstructorTree arg@(L loc _)
+  | ExplicitList _ elements <- unLoc (stripParensLHsExpr arg)
+  = Just (L loc (unLoc (foldr prepend (genLHsVar (dataConName nilDataCon)) elements)))
+  | otherwise = Nothing
+  where
+    prepend element rest =
+      wrapGenSpan (genHsApps (dataConName consDataCon)
+        [fromMaybe element (logicalListConstructorTree element), rest])
+
 -- | Check a source operand at a closed logical domain.
 -- See Note [Ordinary source logical arrows].
 checkLogicalSourceArgument :: Bool -> TcType -> LHsExpr GhcRn -> TcM ()
@@ -6277,6 +6293,14 @@ and each lexical Id. This witness has no casts, source expansions, or
 calls to value bindings. Ordinary type checking still checks the original
 expression against the same type. The witness does not change evaluation.
 Checking it supplies no evidence about the result or the function body.
+
+For a plain list literal used as the operand, check the wired cons and nil
+tree and pass that same tree to ordinary type checking. Keep the written
+list for diagnostic context. A build application does not supply finite
+constructor evidence. This change only applies to ordinary logical value
+arguments. Overloaded lists rename to an application of fromListN and do
+not enter this expansion. Other lists keep their normal desugaring and
+fusion.
 
 For an ordinary if-expression, construct the same Boolean case as the
 desugarer. Check the guard and both branches. A rebindable conditional
