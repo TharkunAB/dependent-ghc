@@ -101,6 +101,8 @@ showAstData bs ba a0 = blankLine $$ showAstData' a0
               `extQ` (annTyVarBndr :: AnnTyVarBndr 'Renamed -> SDoc)
               `extQ` (annTyVarBndr :: AnnTyVarBndr 'Typechecked -> SDoc)
               `extQ` annClsInstDecl
+              `extQ` (\case ModifierPrintsAsGenerated -> generic ModifierPrintsAsSelf
+                            m -> generic m)
               `extQ` lit `extQ` litr `extQ` litt
               `extQ` sourceText
               `extQ` deltaPos

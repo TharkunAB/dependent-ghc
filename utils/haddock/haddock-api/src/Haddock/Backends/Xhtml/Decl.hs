@@ -1995,5 +1995,5 @@ ppr_modifiers :: [LHsModifier DocNameI] -> Unicode -> Qualification -> HideEmpty
 ppr_modifiers mods unicode qual emptyCtxts = foldr ((<+>) . ppr_modifier) mempty mods
   where
     ppr_modifier (L _ (HsModifier ModifierPrintsAs1 _)) = multAnnotation <> char '1'
-    ppr_modifier (L _ (HsModifier ModifierPrintsAsSelf ty)) =
+    ppr_modifier (L _ (HsModifier _ ty)) =
       multAnnotation <> ppr_mono_lty ty unicode qual emptyCtxts

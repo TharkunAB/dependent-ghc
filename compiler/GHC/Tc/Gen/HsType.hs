@@ -3716,12 +3716,13 @@ tc_pi_modifiers context mode mods = do
 {- Note [Termination modifiers after quotation]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 A raw Template Haskell quotation can carry a modifier in MulArrowT.
-Splicing that type reconstructs the modifier. The splice can have
-different language extensions from the quotation. If a context rejects
-the exact TerminationMode kind, report an error before the general
-warning in tc_modifier_with. Even without Modifiers, a type splice
-can reach this inference path. Discarding the modifier would change a
-logical arrow into an ordinary arrow.
+Splicing that type reconstructs the modifier without a percent token.
+The renamer records that provenance in ModifierPrintsAsGenerated. The
+splice can have different language extensions from the quotation. If a
+context rejects a generated modifier of the exact TerminationMode kind,
+report an error. Discarding it could change a logical arrow into an
+ordinary arrow. For a modifier with a source percent token, keep the
+existing warning policy when the context does not recognise its kind.
 -}
 
 -- | Test the original identity of a termination-mode kind or index.
@@ -3832,7 +3833,8 @@ tc_modifier_with mode (L _ mod@(HsModifier modPrintsAs ty)) mSuggestKind check_e
     _ -> case check_expected_kind inf_kind' of
       Right tag -> return $ Just (tag, inf_ty)
       Left suggestLinear
-        | isTerminationModeTyCon "TerminationMode" inf_kind' -> do
+        | ModifierPrintsAsGenerated <- modPrintsAs
+        , isTerminationModeTyCon "TerminationMode" inf_kind' -> do
             -- See Note [Termination modifiers after quotation].
             dependent <- xoptM LangExt.DependentTypes
             failWithTc $ if dependent

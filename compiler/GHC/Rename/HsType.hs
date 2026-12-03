@@ -10,7 +10,7 @@
 module GHC.Rename.HsType (
         -- Type related stuff
         rnHsType, rnLHsType, rnLHsTypes, rnLHsGadtSuffix, rnContext, rnMaybeContext,
-        rnModifier, rnModifierWith,
+        rnModifier, rnModifierWith, rnModifierPrintsAs,
         rnModifierContext, rnModifiersContext, rnModifiersContextAndWarn,
         rnLHsKind, rnLHsTypeArgs,
         rnHsSigType, rnHsWcType, rnHsTypeApp, rnHsModifiedFunArrWith,
@@ -957,7 +957,7 @@ rnModifierWith :: (mPs -> Maybe mRn)
                -> (mPs -> RnM (mRn, FreeNames))
                -> LHsModifierOf mPs GhcPs
                -> RnM (LHsModifierOf mRn GhcRn, FreeNames)
-rnModifierWith acceptLiteral1 rn (L l (HsModifier _ ty)) = do
+rnModifierWith acceptLiteral1 rn (L l (HsModifier tok ty)) = do
   -- If we see a %1 modifier, and have LinearTypes enabled, treat it the same as
   -- %One. Only %1 counts, not e.g. %01. See #18888. With NoLinearTypes, it's
   -- not special and means the same as %(1 :: Nat), but we still mark it
@@ -971,7 +971,13 @@ rnModifierWith acceptLiteral1 rn (L l (HsModifier _ ty)) = do
           return (L l (HsModifier ModifierPrintsAs1 ty'), fns)
     Nothing -> do
       (ty', fns) <- rn ty
-      return (L l (HsModifier ModifierPrintsAsSelf ty'), fns)
+      return (L l (HsModifier (rnModifierPrintsAs tok) ty'), fns)
+
+-- | Preserve whether the parser supplied a percent token.
+-- See Note [Termination modifiers after quotation] in GHC.Tc.Gen.HsType.
+rnModifierPrintsAs :: EpToken "%" -> ModifierPrintsAs
+rnModifierPrintsAs (EpTok (EpaSpan UnhelpfulSpan{})) = ModifierPrintsAsGenerated
+rnModifierPrintsAs _ = ModifierPrintsAsSelf
 
 rnModifier :: RnTyKiEnv -> LHsModifier GhcPs -> RnM (LHsModifier GhcRn, FreeNames)
 rnModifier env =
@@ -988,7 +994,7 @@ rnModifier env =
 -- | In an arrow or binder, try the default mode names after scope
 -- lookup. See Note [Unqualified termination modifiers].
 rnPiModifier :: RnTyKiEnv -> LHsModifier GhcPs -> RnM (LHsModifier GhcRn, FreeNames)
-rnPiModifier env mod@(L loc (HsModifier _ (L ty_loc (HsTyVar _ NotPromoted (L name_loc rdr)))))
+rnPiModifier env mod@(L loc (HsModifier tok (L ty_loc (HsTyVar _ NotPromoted (L name_loc rdr)))))
   | Unqual occ <- rdr
   , Just mode_occ <- case unpackFS (occNameFS occ) of
       "L" -> Just (mkTcOcc "Logical")
@@ -1006,7 +1012,7 @@ rnPiModifier env mod@(L loc (HsModifier _ (L ty_loc (HsTyVar _ NotPromoted (L na
          then rnModifier env mod
          else do { name <- lookupOrig gHC_TYPES mode_occ
                  ; let ty = L ty_loc (HsTyVar noAnn NotPromoted (L name_loc (WithUserRdr rdr name)))
-                 ; pure (L loc (HsModifier ModifierPrintsAsSelf ty), unitFN name) } } }
+                 ; pure (L loc (HsModifier (rnModifierPrintsAs tok) ty), unitFN name) } } }
 rnPiModifier env mod = rnModifier env mod
 
 {- Note [Unqualified termination modifiers]
@@ -1026,7 +1032,7 @@ rnModifierAndWarn env mod = do
   let (L _ mod''@(HsModifier modPrintsAs _)) = mod'
       suggestLinear = case modPrintsAs of
         ModifierPrintsAs1 -> SuggestLinear
-        ModifierPrintsAsSelf -> DontSuggestLinear
+        _ -> DontSuggestLinear
   diagnosticTc warn_unrecognised $ TcRnUnrecognisedModifier mod'' suggestLinear
   return (mod', fns)
 

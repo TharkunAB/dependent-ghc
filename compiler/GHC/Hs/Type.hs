@@ -505,7 +505,10 @@ except the `forall _.` example is rejected by checkForAllTelescopeWildcardBndrs.
 
 -- | The modifier %1 is (with -XLinearTypes) renamed to %One, but we still want
 -- it to print as %1 if that's what it was written as.
-data ModifierPrintsAs = ModifierPrintsAs1 | ModifierPrintsAsSelf
+data ModifierPrintsAs = ModifierPrintsAs1
+                      | ModifierPrintsAsSelf
+                      | ModifierPrintsAsGenerated
+                        -- ^ No source percent token. Print as written by the generator.
 
 type instance XModifier GhcPs = EpToken "%"
 type instance XModifier GhcRn = ModifierPrintsAs
@@ -1861,7 +1864,7 @@ pprHsModifier (HsModifier x ty) = char '%' <> case ghcPass @p of
   GhcTc -> maybe_as_1 x ty
   where
     maybe_as_1 ModifierPrintsAs1 _ = char '1'
-    maybe_as_1 ModifierPrintsAsSelf ty = ppr ty
+    maybe_as_1 _ ty = ppr ty
 
 pprLHsModifiers :: (OutputableBndrId p, Outputable ty) => [LHsModifierOf ty (GhcPass p)] -> SDoc
 pprLHsModifiers mods = hsep $ pprHsModifier <$> fmap unLoc mods
