@@ -65,6 +65,8 @@ GHC_STATIC_ASSERT(sizeof(clockid_t) == sizeof(int) &&
                   offsetof(struct timespec, tv_nsec) == 8,
                   "Rust timespec layout");
 RTS_PRIVATE int ghc_rust_clock_time_ns(clockid_t clock, StgWord64 *out);
+RTS_PRIVATE bool ghc_rust_thread_cpu_clock_usable(void);
+RTS_PRIVATE bool ghc_rust_process_cpu_clock_usable(int sc_cputime);
 #endif
 
 #if defined(HAVE_CLOCK_GETTIME)
@@ -115,6 +117,12 @@ Time getCurrentThreadCPUTime(void)
 #elif defined(HAVE_CLOCK_GETTIME)        &&  \
        defined(CLOCK_PROCESS_CPUTIME_ID) &&  \
        defined(HAVE_SYSCONF)
+#if defined(GHC_RUST_POSIX_CLOCK)
+    if (!ghc_rust_thread_cpu_clock_usable()) {
+        sysErrorBelch("getCurrentThreadCPUTime: no supported");
+        stg_exit(EXIT_FAILURE);
+    }
+#else
     static bool have_checked_usability = false;
     // The RELAXED operation is fine here as it's okay if we do the check below
     // more than once.
@@ -130,6 +138,7 @@ Time getCurrentThreadCPUTime(void)
         }
         RELAXED_STORE_ALWAYS(&have_checked_usability, true);
     }
+#endif
     return getClockTime(CLOCK_THREAD_CPUTIME_ID);
 #else
 #error I know of no means to find the CPU time of current thread on this platform.
@@ -143,6 +152,11 @@ Time getProcessCPUTime(void)
        defined(_SC_CPUTIME)              &&  \
        defined(CLOCK_PROCESS_CPUTIME_ID) &&  \
        defined(HAVE_SYSCONF)
+#if defined(GHC_RUST_POSIX_CLOCK)
+    if (ghc_rust_process_cpu_clock_usable(_SC_CPUTIME)) {
+        return getClockTime(CLOCK_PROCESS_CPUTIME_ID);
+    }
+#else
     /*
      * Note [Process CPU clock support cache]
      * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -162,6 +176,7 @@ Time getProcessCPUTime(void)
     if (result != -1) {
         return getClockTime(CLOCK_PROCESS_CPUTIME_ID);
     }
+#endif
 #endif
 
     // fallback to getrusage
