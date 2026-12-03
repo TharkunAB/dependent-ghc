@@ -138,6 +138,12 @@ main = do
     (isNothing (lintCallback (project LogicalMode)))
   check "ordinary case analysis supplies no finite-field evidence"
     (isJust (lintCallback (project ProgrammaticMode)))
+  forM_ [Let (NonRec field actual) (callAt field), project LogicalMode] $ \body -> do
+    let closed = Lam callback body
+    decoded <- decode (toIfaceExpr closed)
+    lint decoded
+    check "unfolding preserves the type of a shared or projected logical index"
+      (exprType closed `eqType` exprType decoded)
   check "logical callback preserves equality between two logical operands" $
     isNothing (lintExpr (initLintConfig (hsc_dflags env) [callback]) $
                Lam left (Lam right (Lam same (Coercion callCo))))

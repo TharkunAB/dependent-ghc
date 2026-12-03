@@ -52,7 +52,7 @@ import GHC.Tc.Utils.TcType
 import GHC.Tc.Utils.Env
 
 import GHC.Core.Type
-import GHC.Core.Termination (isFiniteLogicalIndex)
+import GHC.Core.Termination (isFiniteLogicalArgumentIn, isFiniteLogicalIndex)
 import GHC.Core.Coercion
 import GHC.Core.Coercion.Axiom
 import GHC.Core.FVs
@@ -121,6 +121,7 @@ import GHC.Types.Unique.Supply
 import GHC.Types.Demand( isDeadEndSig )
 import GHC.Types.Literal
 import GHC.Types.Var as Var
+import GHC.Types.Var.Env (extendVarEnv, lookupVarEnv)
 import GHC.Types.Var.Set
 import GHC.Types.Name
 import GHC.Types.Name.Set
@@ -2428,8 +2429,9 @@ tcIfaceType = go
         lcl <- getLclEnv
         let bound v = case lookupFsEnv (if isTyVar v then if_tv_env lcl else if_id_env lcl)
                                        (occNameFS (getOccName v)) of
-              Just actual -> actual == v && varTermMode actual == LogicalMode
-                                    && varType actual `eqType` varType v
+              Just actual -> actual == v && varType actual `eqType` varType v
+                && (if isTyVar actual then varTermMode actual == LogicalMode
+                    else fromMaybe False (lookupVarEnv (if_logical_values lcl) actual))
               Nothing -> False
         unless (isFiniteLogicalIndex bound domain arg) $
           failIfM (text "Logical call in interface requires a finite constructor index:" <+> ppr arg)
@@ -3043,7 +3045,10 @@ tcIfaceExpr (IfaceCase scrut case_bndr alts)  = do
                 --     look through non-rec newtypes to find the tycon that
                 --     corresponds to the datacon in this case alternative
 
-    extendIfaceIdEnv [case_bndr'] $ do
+    lcl <- getLclEnv
+    let finite = isFiniteLogicalArgumentIn (if_logical_values lcl) scrut'
+              && isNativeClosedIndexType (idType case_bndr')
+    withIfaceLogicalValue case_bndr' finite $ extendIfaceIdEnv [case_bndr'] $ do
      alts' <- mapM (tcIfaceAlt scrut' scrut_index case_bndr' tc_app) resolved
      result_ty <- if native
        then do
@@ -3066,7 +3071,9 @@ tcIfaceExpr (IfaceLet (IfaceNonRec (IfLetBndr fs ty info ji) rhs) body)
         ; let id = mkLocalIdWithInfo name ManyTy ty' id_info
                      `asJoinId_maybe` ji
         ; rhs' <- tcIfaceExpr rhs
-        ; body' <- extendIfaceIdEnv [id] (tcIfaceExpr body)
+        ; lcl <- getLclEnv
+        ; let finite = isFiniteLogicalArgumentIn (if_logical_values lcl) rhs'
+        ; body' <- withIfaceLogicalValue id finite $ extendIfaceIdEnv [id] (tcIfaceExpr body)
         ; return (Let (NonRec id rhs') body') }
 
 tcIfaceExpr (IfaceLet (IfaceRec pairs) body)
@@ -3196,7 +3203,7 @@ tcIfaceAlt scrut scrut_index case_bndr (tycon, inst_tys) (DataAlt con, names, rh
                  do { fresh <- newIfaceName (mkVarOccFS (ifLclNameFS proof_name))
                     ; let cv = mkCoVar fresh (mkNomEqPred index constructor)
                     ; rhs' <- extendIfaceEnvs exs $
-                              extendIfaceIdEnv (fields ++ [cv]) (tcIfaceExpr rhs)
+                              extendIfaceIdEnv (fields ++ [cv]) (decode_fields fields)
                     ; return (Alt (DataAlt con) (ordinary ++ [cv]) rhs') }
            _ -> failIfM (text "Invalid indexed constructor proof endpoint:"
                          <+> ppr con <+> ppr (exprType scrut)) }
@@ -3229,7 +3236,7 @@ tcIfaceAlt scrut scrut_index case_bndr (tycon, inst_tys) (DataAlt con, names, rh
        ; fresh <- newIfaceName (mkVarOccFS (ifLclNameFS proof_name))
        ; let cv = mkCoVar fresh (mkNomEqPred (mkTyConApp fam (tys ++ [index])) (TermVarTy witness))
              binders = fields ++ [cv]
-       ; rhs' <- extendIfaceIdEnv binders (tcIfaceExpr rhs)
+       ; rhs' <- extendIfaceIdEnv binders (decode_fields fields)
        ; return (Alt (DataAlt con) binders rhs') }
   | isNativeIndexDataAlt con names
   = do { (field_names, proof_name) <- case splitAt (dataConRepArity con) names of
@@ -3250,7 +3257,7 @@ tcIfaceAlt scrut scrut_index case_bndr (tycon, inst_tys) (DataAlt con, names, rh
        ; fresh <- newIfaceName (mkVarOccFS (ifLclNameFS proof_name))
        ; let cv = mkCoVar fresh (mkNomEqPred index (mkPromotedDataConApp con (tys ++ indices)))
              binders = fields ++ [cv]
-       ; rhs' <- extendIfaceIdEnv binders (tcIfaceExpr rhs)
+       ; rhs' <- extendIfaceIdEnv binders (decode_fields fields)
        ; return (Alt (DataAlt con) binders rhs') }
   | otherwise
   = do { when (debugIsOn && not (con `elem` tyConDataCons tycon))
@@ -3261,10 +3268,17 @@ tcIfaceAlt scrut scrut_index case_bndr (tycon, inst_tys) (DataAlt con, names, rh
        -- A telescope type binder is among the field binders.
        -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
        ; let (late_tvs, ids) = partition isTyVar arg_ids
-       ; rhs' <- extendIfaceEnvs (ex_tvs ++ late_tvs) $ extendIfaceIdEnv ids $ tcIfaceExpr rhs
+       ; rhs' <- extendIfaceEnvs (ex_tvs ++ late_tvs) $ extendIfaceIdEnv ids $ decode_fields ids
        ; return (Alt (DataAlt con) (ex_tvs ++ arg_ids) rhs') }
   where
     mult = idMult case_bndr
+    decode_fields fields = do
+      lcl <- getLclEnv
+      let finite_parent = fromMaybe False (lookupVarEnv (if_logical_values lcl) case_bndr)
+                       && dataConTyCon con == tycon
+          add field = withIfaceLogicalValue field
+                        (finite_parent && isNativeClosedIndexType (varType field))
+      foldr add (tcIfaceExpr rhs) fields
 
 -- | Check the payload against the capabilities advertised by its wire tag.
 matchesIndexedConShape :: IfaceIndexedConShape -> CoreExpr -> Bool
@@ -3822,7 +3836,17 @@ bindIfaceIdWith prepare (w, fs, ty) thing_inside
             unless (isNonCoVarId id && isNativeClosedIndexType ty') $
               failIfM (text "Logical binder requires a closed structural value domain:" <+> ppr id)
           -- We should not have "OrCoVar" here, this is a bug (#17545)
-        ; extendIfaceIdEnv [id] (thing_inside id) }
+        ; let inside = extendIfaceIdEnv [id] (thing_inside id)
+        ; if varTermMode id == LogicalMode then withIfaceLogicalValue id True inside else inside }
+
+-- | Keep lexical value evidence while decoding an unfolding. Case fields
+-- derive it from a finite parent. A nonrecursive RHS uses the outer scope.
+-- See Note [Finite values in Core Lint] in GHC.Core.Lint.
+withIfaceLogicalValue :: Id -> Bool -> IfL a -> IfL a
+withIfaceLogicalValue v finite inside
+  | isNonCoVarId v, not (isJoinId v) = updLclEnv (\lcl -> lcl
+      { if_logical_values = extendVarEnv (if_logical_values lcl) v finite }) inside
+  | otherwise = inside
 
 bindIfaceIds :: [IfaceIdBndr] -> ([Id] -> IfL a) -> IfL a
 bindIfaceIds [] thing_inside = thing_inside []

@@ -1,5 +1,5 @@
 -- | Checks for arguments at logical Core binders.
-module GHC.Core.Termination (isFiniteLogicalArgument, isFiniteLogicalIndex) where
+module GHC.Core.Termination (isFiniteLogicalArgument, isFiniteLogicalArgumentIn, isFiniteLogicalIndex) where
 
 import GHC.Prelude
 
@@ -14,7 +14,7 @@ import GHC.Types.Id (Id, isDataConWorkId_maybe, isJoinId)
 import GHC.Types.Tickish (tickishCounts)
 import GHC.Types.Unique.Set (addOneToUniqSet, elementOfUniqSet, emptyUniqSet)
 import GHC.Types.Var (Var, isLocalId, isNonCoVarId, isTyVar, varType)
-import GHC.Types.Var.Env (emptyVarEnv, extendVarEnv, lookupVarEnv)
+import GHC.Types.Var.Env (VarEnv, emptyVarEnv, extendVarEnv, lookupVarEnv)
 import GHC.Utils.Misc (equalLength)
 
 import Data.Maybe (fromMaybe, isJust)
@@ -56,6 +56,10 @@ isFiniteLogicalArgument in_scope expr =
     checkDomain seen ty
       | isNativeClosedIndexType ty = Just seen
       | otherwise = Nothing
+
+-- | Consult the finite values established by enclosing Core binders.
+isFiniteLogicalArgumentIn :: VarEnv Bool -> CoreExpr -> Bool
+isFiniteLogicalArgumentIn env = isFiniteLogicalArgument (fromMaybe False . lookupVarEnv env)
 
 -- | Check a type-level operand at its expected closed structural kind.
 -- The scope predicate identifies variables introduced with logical evidence.

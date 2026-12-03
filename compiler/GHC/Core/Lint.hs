@@ -47,7 +47,7 @@ import GHC.Core
 import GHC.Core.FVs
 import GHC.Core.Utils
 import GHC.Core.Dependent (hasScopedDictionaryExpr, hasScopedDictionaryProgram)
-import GHC.Core.Termination (isFiniteLogicalArgument, isFiniteLogicalIndex)
+import GHC.Core.Termination (isFiniteLogicalArgumentIn, isFiniteLogicalIndex)
 import GHC.Core.Stats ( coreBindsStats )
 import GHC.Core.Class (classMethods)
 import GHC.Core.DataCon
@@ -4501,10 +4501,7 @@ withLogicalValue v finite body
 -- | The finite-argument check is evaluated only if its result is needed.
 logicalArgumentFact :: CoreExpr -> LintM Bool
 logicalArgumentFact arg = LintM $ \env errs ->
-  fromBoxedLResult (Just (finiteIn (le_logical_values env) arg), errs)
-
-finiteIn :: VarEnv Bool -> CoreExpr -> Bool
-finiteIn env = isFiniteLogicalArgument (fromMaybe False . lookupVarEnv env)
+  fromBoxedLResult (Just (isFiniteLogicalArgumentIn (le_logical_values env) arg), errs)
 
 -- | Use the original binding groups before the top-level lint scope gloms them.
 withLogicalTopLevelBinds :: [CoreBind] -> LintM a -> LintM a
@@ -4513,7 +4510,7 @@ withLogicalTopLevelBinds binds body = LintM $ \env errs ->
   unLintM body (env { le_logical_values = foldl' add (le_logical_values env) binds }) errs
   where
     add values (NonRec v rhs)
-      | isNonCoVarId v, not (isJoinId v) = extendVarEnv values v (finiteIn values rhs)
+      | isNonCoVarId v, not (isJoinId v) = extendVarEnv values v (isFiniteLogicalArgumentIn values rhs)
     add values _ = values
 
 {- Note [Finite values in Core Lint]
