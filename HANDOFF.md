@@ -1,6 +1,6 @@
 # Rust RTS handoff · 3 December 2026
 
-The latest runtime change is `e9beb270d7` on `rust-rts` after a rebase onto upstream GHC `56abdcf4b1`. It targets x86-64 GNU/Linux with Rust 1.100.0. Enable the mixed RTS with `./configure --enable-rust-rts`. [Pull request #2](https://github.com/TharkunAB/dependent-ghc/pull/2) · [Port roadmap](docs/rts/rust-port-roadmap.md)
+The latest runtime change is `5b8386d778` on `rust-rts` after a rebase onto upstream GHC `56abdcf4b1`. It targets x86-64 GNU/Linux with Rust 1.100.0. Enable the mixed RTS with `./configure --enable-rust-rts`. [Pull request #2](https://github.com/TharkunAB/dependent-ghc/pull/2) · [Port roadmap](docs/rts/rust-port-roadmap.md)
 
 ## Verified work
 
@@ -28,6 +28,8 @@ Direct builds replaced the three changed C objects in all four static archives a
 `18a69516ce` fixes proddable interval coalescing and address-limit checks in C before its Rust port. An interval from 110 to 140 previously merged with a right interval ending at 130 and lost its tail. A controlled run reproduced the loss. The corrected C set preserved the tail and matched a 256-point independent model across one million deterministic queries. It also accepted a range at `UINTPTR_MAX`, rejected a wrapping range, and compiled in all four RTS configurations.
 
 ## Latest Rust coverage
+
+`5b8386d778` moves the native x86-64 Linux process CPU fallback, Unix-epoch read, and major-page-fault read from `posix/GetTime.c` to Rust. The Rust `rusage` and `timeval` layouts have matching C compile-time checks. Controlled public calls matched saved C output in all four static RTS ways, and a direct Rust helper probe passed. A dynamic Haskell program ran GC, read RTS statistics, and wrote an eventlog through the installed threaded shared RTS. Four static archives and four shared libraries matched the changed objects and retained the shared interface. C-only and ThreadSanitizer fallback syntax passed in four ways; profiling syntax passed. The dynamic process-CPU fallback, other targets, a Hadrian build, and performance remain unqualified. First-touch coverage stays at **105/181**.
 
 `e9beb270d7` moves threaded message inbox publication from `Messages.c` to Rust. The helper links a message to the old head and stores the new head with relaxed atomic order while C holds the capability lock. A direct C/Rust check matched 4,096 pushes. Four Haskell programs matched the saved 100-round cross-capability output in threaded static and shared release and debug ways. GDB reached Rust from thread scheduling and MVar wakeup through the installed threaded shared RTS. Four shared libraries retained their dynamic symbol sets and load metadata. C syntax checks covered four native ways, ThreadSanitizer fallback, and profiling. C still owns the lock, GC record, wakeup, and message handlers. There was no Hadrian or full compiler build, other-target run, or performance measurement.
 
@@ -139,9 +141,9 @@ Compile changed RTS C and Rust objects directly for each affected way. Replace t
 
 ## Current checkpoint
 
-The stage1 compiler in this worktree reports `10.1.20261202`. Its four installed static RTS archives and four shared RTS libraries contain the changes through `e9beb270d7`. The next first-touch area is the 23 untouched RTS-root files. Continue in batches of independent operations before each direct object build. The POSIX files still have C operations after first-touch coverage. Keep each batch's build products in one task-owned `/tmp` directory and remove that directory after verification. Finish the C API before considering more Cmm ports.
+The stage1 compiler in this worktree reports `10.1.20261202`. Its four installed static RTS archives and four shared RTS libraries contain the changes through `5b8386d778`. The next first-touch area is the 23 untouched RTS-root files. Continue in batches of independent operations before each direct object build. The POSIX files still have C operations after first-touch coverage. Keep each batch's build products in one task-owned `/tmp` directory and remove that directory after verification. Finish the C API before considering more Cmm ports.
 
-The full compiler build at the current tip remains pending. The `Messages.c` and Rust objects and all eight installed RTS libraries were updated directly at `e9beb270d7`. A targeted `stage1:lib:rts` build passed with a 36 GiB job limit at `121b2ce8cc`; this build preceded the final integration point. Do not run another Hadrian build until that point. The matching stage1 compiler worker for tests is `_build/worker/ghc`. Build a separate worker if Hadrian uses a different compiler for the final full build. The generated stage1 compiler, libraries, and RTS outputs are in this worktree's `_build` directory. The [C bug ledger](docs/rts/c-bug-ledger.md) records triggers and reproduction limits for fixes found during the port.
+The full compiler build at the current tip remains pending. The `GetTime.c` and Rust objects and all eight installed RTS libraries were updated directly at `5b8386d778`. A targeted `stage1:lib:rts` build passed with a 36 GiB job limit at `121b2ce8cc`; this build preceded the final integration point. Do not run another Hadrian build until that point. The matching stage1 compiler worker for tests is `_build/worker/ghc`. Build a separate worker if Hadrian uses a different compiler for the final full build. The generated stage1 compiler, libraries, and RTS outputs are in this worktree's `_build` directory. The [C bug ledger](docs/rts/c-bug-ledger.md) records triggers and reproduction limits for fixes found during the port.
 
 ## Open correctness work
 
