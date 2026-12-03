@@ -1,6 +1,6 @@
 {-# LANGUAGE AllowAmbiguousTypes, DataKinds, DependentTypes, GADTs #-}
 {-# LANGUAGE ScopedTypeVariables, TypeFamilies, TypeOperators #-}
-module SystemDECheckedReflectProvider (Nat(..), Plus, Vec(..), first, step, fromMatch, composed, reflectEq) where
+module SystemDECheckedReflectProvider (Nat(..), Plus, Vec(..), first, step, fromMatch, composed, liftApplication, reflectEq) where
 
 import qualified Data.Type.Equality as Equality
 import GHC.TerminationMode (reflectEq)
@@ -36,3 +36,11 @@ composed ab bc x = case ab of
     Equality.Refl -> reflectEq
       (Equality.trans (Equality.sym (Equality.Refl :: b Equality.:~: a))
                       (Equality.Refl :: b Equality.:~: c)) x
+
+{-# NOINLINE liftApplication #-}
+liftApplication :: forall f g a b. (f Equality.:~: g) -> (a Equality.:~: b) -> f a -> g b
+liftApplication fg ab xs = case fg of
+  Equality.Refl -> case ab of
+    Equality.Refl -> reflectEq
+      (Equality.apply (Equality.Refl :: f Equality.:~: g)
+                      (Equality.Refl :: a Equality.:~: b)) xs

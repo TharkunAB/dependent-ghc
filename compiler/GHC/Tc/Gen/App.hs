@@ -615,6 +615,19 @@ tcReflectEq original args result_ty = do
                     then pure (mkNomReflCo mid1)
                     else setSrcSpanA (getLoc right) $ check_endpoints right mid1 mid2
           return (lhs, rhs, co1 `mkTransCo` bridge `mkTransCo` co2)
+      | L _ (HsApp _ applied arg) <- stripParensLHsExpr witness
+      , L _ (HsApp _ fun head_proof) <- stripParensLHsExpr applied
+      , equality_function "apply" fun = do
+          (f, g, heads) <- check_operand head_proof
+          (a, b, args) <- check_operand arg
+          -- Match the library signature before constructing the Core applications.
+          case splitFunTy_maybe (typeKind f) of
+            Just (_, _, _, _, result_kind)
+              | let arrow = mkVisFunTyManyM (typeKind a) result_kind
+              , typeKind f `tcEqType` arrow, typeKind g `tcEqType` arrow
+              , typeKind a `tcEqType` typeKind b
+              -> return (mkAppTy f a, mkAppTy g b, mkAppCo heads args)
+            _ -> reject ReflectEqWitness
       | L _ (ExprWithTySig _ literal sig) <- stripParensLHsExpr witness
       , L _ (HsVar _ (L _ (WithUserRdr _ name))) <- stripParensLHsExpr literal
       , nameModule_maybe name == Just gHC_INTERNAL_DATA_TYPE_EQUALITY
@@ -684,10 +697,12 @@ already in the saved outer context. For example, an enclosing GADT match
 can bind such a coercion. That match remains responsible for evaluating
 its scrutinee. A boxed dictionary does not supply a CoVar by this rule.
 
-Recognize sym and trans from Data.Type.Equality by their defining names.
+Recognize sym, trans and apply from Data.Type.Equality by their defining names.
 Check every operand in the same outer context. For trans, connect its
 middle endpoints by the same nominal conversion as a literal Refl.
 No evidence produced by one operand enters the context for the other.
+For apply, check the ordinary matchable function kind from its library
+signature. Use nominal application congruence on the two checked proofs.
 
 Do not evaluate a term to find Refl. The resulting evidence uses ordinary
 FC coercions and the body sees one new Given. The checked call emits no

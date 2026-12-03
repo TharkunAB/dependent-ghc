@@ -24,7 +24,7 @@ type P = Programmatic
 
 -- | Use a checked proof of nominal equality in the body.
 -- With @DependentTypes@, supply both arguments. Write the witness as an
--- explicitly typed @Refl@ or compose such witnesses with @sym@ and @trans@
+-- explicitly typed @Refl@ or compose such witnesses with @sym@, @trans@ or @apply@
 -- from @Data.Type.Equality@. The compiler checks the witness before it
 -- checks the body under the equality. The checked call uses a nominal
 -- coercion and has no runtime witness.
