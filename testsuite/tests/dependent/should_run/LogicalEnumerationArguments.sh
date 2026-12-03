@@ -59,12 +59,16 @@ reject computed-operand 'A logical argument must be True, False' <<'HASKELL'
 bad :: Bool
 bad = Paint.acceptsBool (Paint.isRed Paint.Red)
 HASKELL
-reject parameterized-enumeration 'A logical arrow requires a closed lifted enumeration with no type parameters' <<'HASKELL'
+reject parameterized-enumeration 'A logical arrow requires closed lifted enumerations with no type parameters' <<'HASKELL'
 data Option a = This | That
 bad :: Option Bool %L -> Bool
 bad _ = True
 HASKELL
-reject non-bool-result 'A logical arrow requires a closed lifted enumeration with no type parameters' <<'HASKELL'
-bad :: Paint.Colour %L -> Paint.Colour
-bad colour = colour
+reject computed-enumeration-operand 'A logical argument must be a nullary constructor' <<'HASKELL'
+bad :: Bool
+bad = Paint.isRed (Paint.paint True)
+HASKELL
+reject non-enumeration-result 'A logical arrow requires closed lifted enumerations with no type parameters' <<'HASKELL'
+bad :: Paint.Colour %L -> Maybe Paint.Colour
+bad colour = Just colour
 HASKELL

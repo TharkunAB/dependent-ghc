@@ -19,4 +19,5 @@ main = print
   ( [Paint.isRed (Paint.Red), passColour Paint.Green, Paint.isRed Paint.Blue]
   , [passOrder LT, Paint.isLess EQ, passOrder GT]
   , map ordinary [Paint.Red, Paint.Green, Paint.Blue]
+  , (Paint.paint True, Paint.roundTrip Paint.Blue, Paint.fromOrdinary Paint.Green, Paint.forward Paint.Red)
   )
