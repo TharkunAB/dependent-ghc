@@ -8762,17 +8762,16 @@ tcVTAWithMode fun conc_tvs fun_ty source hs_ty
 tcLogicalErasedTypeApp :: Maybe (HsExpr GhcTc) -> Maybe HsAppTypeSource
                        -> LHsWcType GhcRn -> TcType -> TcM TcType
 tcLogicalErasedTypeApp fun source arg domain
-  | Just (HsVar _ (L _ owner)) <- fun
+  | Just HsVar{} <- fun
   , Just expected <- logicalEnumerationTyCon_maybe domain
   , HsWC { hswc_ext = [], hswc_body = written } <- arg
   , HsTyVar _ _ name <- unLoc (ignoreParens written)
-  = do { env <- getGblEnv
-       ; deferred <- anyDeferHoleFlags
+  = do { deferred <- anyDeferHoleFlags
        ; th_lvl <- getThLevel
-       ; let allowed = case th_lvl of
-               TypedBrack {} -> False
-               _ -> not deferred && nameIsLocalOrFrom (tcg_semantic_mod env) (idName owner)
-       ; unless allowed $ failWithTc TcRnErasedLogicalModifierUnavailable
+       ; let in_quote = case th_lvl of
+               TypedBrack {} -> True
+               _ -> False
+       ; when (deferred || in_quote) $ failWithTc TcRnErasedLogicalModifierUnavailable
        ; checked <- tcHsTypeAppWithSource source False arg domain
        ; let written_name = unLocWithUserRdr name
        ; finite <- case checked of
@@ -8801,10 +8800,14 @@ the source, from the exact enumeration. For a variable, use the renamed
 occurrence to look up the skolem. The local environment can index a fresh
 skolem with its old source name. Check mode and identity on that binding.
 
-This pass checks applications to direct local callees. Reject imports until
-the full source check has passed through separate compilation. Also reject
-generated applications and deferred errors. Other instantiation paths still
-reject logical binders.
+This pass checks applications to directly named functions. For an imported
+function, tcInferId obtains the signature from its interface. The flag
+establishes the mode of the specified binder, and its kind identifies the
+enumeration. The same operand checks apply to imported and local functions.
+They require no information about the function body.
+
+Reject generated applications and deferred errors. Other instantiation
+paths still reject logical binders.
 -}
 
 -- See Note [Visible type application and abstraction]

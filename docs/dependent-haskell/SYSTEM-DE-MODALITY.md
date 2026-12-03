@@ -73,14 +73,14 @@ red :: Proxy 'Red
 red = checked @'Red
 ```
 
-Supply the argument with a written `@` to a directly named function in
-the same module. The checker accepts a promoted constructor of the declared
-enumeration or the exact lexical variable bound by a logical forall. It
-rejects programmatic variables, wildcard arguments, implicit instantiation,
-derived arguments, and applications after a runtime argument or dictionary.
-Template Haskell formation and deferred checking remain disabled for this
-form. The interface preserves the binder mode. The checker still requires
-callers to stay in the defining module when they supply this argument.
+Supply the argument with a written `@` to a directly named function. A
+caller can use a local or imported function. For an imported function, the
+checker reads the binder mode and kind from its interface. It accepts a
+promoted constructor of the declared enumeration or the exact lexical
+variable bound by a logical forall. It rejects programmatic variables,
+wildcard arguments, implicit instantiation, derived arguments, and
+applications after a runtime argument or dictionary. Template Haskell
+formation and deferred checking remain disabled for this form.
 
 ## Typing and evidence
 

@@ -632,7 +632,7 @@ test('LogicalEnumerationArguments',
 test('SystemDEErasedLogical',
      [only_ways(['normal']),
       extra_files(['SystemDEErasedLogical.sh', 'SystemDEErasedLogical.hs',
-                   'SystemDEErasedLogicalProvider.hs'])],
+                   'SystemDEErasedLogicalProvider.hs', 'SystemDEErasedLogicalClient.hs'])],
      run_command, ['bash SystemDEErasedLogical.sh "{compiler}" "{libdir}"'])
 
 test('SystemDECheckedReflectEq',
