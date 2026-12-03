@@ -22,10 +22,11 @@ type L = Logical
 -- | The programmatic mode.
 type P = Programmatic
 
--- | Use a checked @Refl@ witness at an existing nominal equality.
--- With @DependentTypes@, write a saturated call with an explicitly typed
--- @Refl@ as the first argument. The compiler checks the witness before it
--- checks the body under the equality. The compiler uses a nominal coercion
--- for the equality, so the checked call has no runtime witness.
+-- | Use a checked proof of nominal equality in the body.
+-- With @DependentTypes@, supply both arguments. Write the witness as an
+-- explicitly typed @Refl@ or compose such witnesses with @sym@ and @trans@
+-- from @Data.Type.Equality@. The compiler checks the witness before it
+-- checks the body under the equality. The checked call uses a nominal
+-- coercion and has no runtime witness.
 reflectEq :: forall {k} (a :: k) (b :: k) r. (a :~: b) -> ((a ~ b) => r) -> r
 reflectEq Refl body = body
