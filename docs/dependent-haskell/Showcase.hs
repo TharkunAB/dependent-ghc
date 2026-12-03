@@ -1365,6 +1365,16 @@ logicalNatIndex = Proxy
 logicalSuccessor :: forall (n %L :: Nat). Proxy ('S n)
 logicalSuccessor = logicalNatIndex @('S n)
 
+-- | Pass a finite value of the closed type Maybe Bool as a logical argument.
+optionalFlag :: Maybe Bool %L -> Bool
+optionalFlag flag = case flag of
+    Nothing -> False
+    Just value -> value
+
+-- | Take an ordinary argument before checking an explicit erased index.
+logicalIndexAfterFlag :: Bool -> forall (n %L :: Nat). Proxy n
+logicalIndexAfterFlag _ = Proxy
+
 main :: IO ()
 main = do
     observe "pass a logical ordering and retain its index"
@@ -1375,6 +1385,10 @@ main = do
         (toList (reflectLength (rightZero (S Z)) (VCons True VNil)))
     observe "supply a structural natural as an erased logical argument"
         (logicalSuccessor @('S 'Z) :: Proxy ('S ('S 'Z)))
+    observe "pass a closed parameterized logical argument with a checked let"
+        (optionalFlag (let enabled = True in Just enabled), optionalFlag Nothing)
+    observe "check an erased logical index after an unused ordinary argument"
+        (logicalIndexAfterFlag (error "unused flag") @('S 'Z) :: Proxy ('S 'Z))
     observe "select the second field of a promoted data family pair" secondFlag
     observe "retain a data family pair and read its fields" retainedPair
     observe "pass a refined data family constructor from an ordinary client"
