@@ -94,7 +94,7 @@ import GHC.Core.UsageEnv ( UsageEnv, popUE, singleUsageUE, zeroUE )
 import GHC.Core.Coercion
 import GHC.Core.Coercion.Axiom (coAxiomBranches, coAxBranchLHS, coAxBranchRHS, coAxBranchCoVars, fromBranches)
 
-import GHC.Builtin.WiredIn.Types ( charTy, doubleDataCon, doubleTy, eqClass, floatDataCon, floatTy, heqClass, intDataCon, integerTy, intTy, matchabilityTy, multiplicityTy, runtimeRepTy, nilDataCon, consDataCon, mkListTy, tupleDataCon, unitDataCon, unmatchableDataConTy, wordDataCon, wordTy )
+import GHC.Builtin.WiredIn.Types ( boolTy, charTy, falseDataConName, trueDataConName, doubleDataCon, doubleTy, eqClass, floatDataCon, floatTy, heqClass, intDataCon, integerTy, intTy, matchabilityTy, multiplicityTy, runtimeRepTy, nilDataCon, consDataCon, mkListTy, tupleDataCon, unitDataCon, unmatchableDataConTy, wordDataCon, wordTy )
 import GHC.Builtin.PrimOps( tagToEnumKey )
 import GHC.Builtin.KnownKeys
 import GHC.Builtin.KnownOccs ( composeIdOcc, fromIntegerClassOpOcc, negateClassOpOcc )
@@ -4699,7 +4699,7 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
 
     step_val_arg plan fun_orig pos acc fun_ty arg ctxt rest_args
       = do { let herald = mk_herald fun_orig tc_fun (unLoc arg)
-           ; (fun_co, _ma, arg_ty, res_ty) <-
+           ; (fun_co, term_mode, _ma, arg_ty, res_ty) <-
                 -- NB: matchActualFunTy does the rep-poly check.
                 -- For example, suppose we have f :: forall r (a::TYPE r). a -> Int
                 -- In an application (f x), we need 'x' to have a fixed runtime
@@ -4707,9 +4707,11 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
                 -- taking apart the arrow type (a -> Int).
                 --
                 -- TODO: example from T26072
-                matchActualFunTy herald
+                matchActualFunTyWithMode herald
                   (Just $ HsExprTcThing tc_fun)
                   (n_val_args, fun_sigma) fun_ty
+           ; when (term_mode == LogicalMode) $
+               checkLogicalBoolArgument (scaledThing arg_ty) arg
            ; let arg_pos = pos + count written_prefix_arg acc
            ; selected <- case do_ql of
                DoQL | classHasUnmatchableReceiver tc_fun
@@ -5813,6 +5815,39 @@ Interactive proof development places typed holes inside retained applications:
      fresh meta-variables for undetermined parameters whose substituted kind is
      any native-free tau kind (such as `Nat` in `trans _ _` or `trans _ (cong Succ _)`),
      preserving the known native endpoints from the expected result.
+-}
+
+-- | Check a source value against the first logical operand judgment.
+-- See Note [Ordinary source logical arrows].
+checkLogicalBoolArgument :: TcType -> LHsExpr GhcRn -> TcM ()
+checkLogicalBoolArgument dom arg = setSrcSpanA (getLoc arg) $ do
+  deferred <- anyDeferHoleFlags
+  when deferred $ failWithTc (TcRnLogicalArrowRestriction LogicalArrowDeferredErrors)
+  lcl <- getLclEnvTypeEnv <$> getLclEnv
+  let finite (L _ (HsPar _ inner)) = finite inner
+      finite (L _ (HsVar _ (L _ name)))
+        | name == trueDataConName || name == falseDataConName = True
+        | Just (ATcId { tct_id = v }) <- lookupNameEnv lcl name
+        = varTermMode v == LogicalMode && idType v `tcEqType` boolTy
+      finite _ = False
+  unless (dom `tcEqType` boolTy && finite arg) $
+    failWithTc (TcRnLogicalArrowRestriction LogicalArrowOperand)
+
+{- Note [Ordinary source logical arrows]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The known source domain is Bool. The constructors True and False have
+no fields. Check their Name identity after renaming. A checked logical
+variable pattern supplies the other premise. Use the lexical TcId and
+its Bool type. Imported definitions and programmatic variables supply
+no premise. Ordinary type checking still checks the expression against
+the expected argument type.
+
+Use the mode of the exposed arrow for each explicit value application.
+This includes aliases and the results of earlier applications. Existing
+type unification cannot identify an ordinary programmatic arrow with a
+logical one. Implicit application and eta wrappers that do not check
+the operand judgment refuse logical arrows. See
+GHC.Tc.Utils.Unify.matchActualFunTy and GHC.Tc.Gen.Expr.tcSynArgE.
 -}
 
 -- | Test whether any flag that defers typed holes or unbound variables to

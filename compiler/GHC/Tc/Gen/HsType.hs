@@ -2519,7 +2519,7 @@ concern things that the renamer can't handle.
 -- | Check the multiplicity and the matchability of a constructor field arrow.
 tcConArrowMult :: HsModifiedFunArr GhcRn -> TcM (Maybe Mult)
 tcConArrowMult ann = do
-  (mult, ma, _) <- tc_arrow_modifiers typeLevelMode ann
+  (mult, ma, _) <- tc_arrow_modifiers ConstructorFieldArrow typeLevelMode ann
   forM_ ma $ \actual -> void (unifyType Nothing actual matchableDataConTy)
   pure mult
 
@@ -3617,19 +3617,19 @@ tc_mult mode (HsModifiedFunArr _ mods arr) = do
 -- | The modifier kinds that can annotate a function arrow.
 data ArrowModifier = ArrowMultiplicity | ArrowMatchability | ArrowTermination
 
-data PiModifierContext = FunctionArrow | RetainedBinder
+data PiModifierContext = FunctionArrow | ConstructorFieldArrow | RetainedBinder
 
 -- | Check the arrow annotations. See Note [Arrow matchability modifiers].
-tc_arrow_modifiers :: TcTyMode -> HsModifiedFunArr GhcRn
-                   -> TcM (Maybe Mult, Maybe Matchability, Maybe TerminationMode)
-tc_arrow_modifiers _ (HsModifiedFunArr _ [] arr) =
+tc_arrow_modifiers :: PiModifierContext -> TcTyMode -> HsModifiedFunArr GhcRn
+                   -> TcM (Maybe Mult, Maybe Matchability, Maybe (LocatedA TerminationMode))
+tc_arrow_modifiers _ _ (HsModifiedFunArr _ [] arr) =
   case arr of
     HsStandardArr _ -> pure (Nothing, Nothing, Nothing)
     HsLinearArr _   -> pure (Just oneDataConTy, Nothing, Nothing)
-tc_arrow_modifiers mode ann@(HsModifiedFunArr _ mods arr) = do
+tc_arrow_modifiers context mode ann@(HsModifiedFunArr _ mods arr) = do
   modifiers <- xoptM LangExt.Modifiers
   if not modifiers then (, Nothing, Nothing) <$> tc_mult mode ann else do
-    result@(mult, ma, term_mode) <- tc_pi_modifiers FunctionArrow mode mods
+    result@(mult, ma, term_mode) <- tc_pi_modifiers context mode mods
     case (arr, mult) of
       (HsLinearArr _, Nothing) -> pure (Just oneDataConTy, ma, term_mode)
       (HsLinearArr _, Just _) -> failWithTc TcRnTooManyMultiplicities
@@ -3642,30 +3642,33 @@ tc_foreach_modifiers mode mods = do
   modifiers <- xoptM LangExt.Modifiers
   if not modifiers then (, Nothing) <$> tc_modifiers_mult mode mods else do
     (mult, _, term_mode) <- tc_pi_modifiers RetainedBinder mode mods
-    pure (mult, term_mode)
+    pure (mult, unLoc <$> term_mode)
 
 -- | Check each modifier once and collect the annotations by kind.
 tc_pi_modifiers :: PiModifierContext -> TcTyMode -> [LHsModifier GhcRn]
-                -> TcM (Maybe Mult, Maybe Matchability, Maybe TerminationMode)
+                -> TcM (Maybe Mult, Maybe Matchability, Maybe (LocatedA TerminationMode))
 tc_pi_modifiers context mode mods = do
   linear_types <- xoptM LangExt.LinearTypes
   dep_types <- xoptM LangExt.DependentTypes
   let suggest_kind = case context of
         RetainedBinder -> Just multiplicityTyConName
-        FunctionArrow
-          | linear_types && not dep_types -> Just multiplicityTyConName
+        _ | linear_types && not dep_types -> Just multiplicityTyConName
           | otherwise                     -> Nothing
       classify k
-        | FunctionArrow <- context, tcEqType k matchabilityTy = Right ArrowMatchability
+        | RetainedBinder <- context, tcEqType k matchabilityTy = Left DontSuggestLinear
+        | tcEqType k matchabilityTy = Right ArrowMatchability
         | isMultiplicityTy k && linear_types = Right ArrowMultiplicity
         | isMultiplicityTy k = Left SuggestLinear
         | dep_types, isTerminationModeTyCon "TerminationMode" k = Right ArrowTermination
         | otherwise = Left DontSuggestLinear
   (mult, ma, term_mode) <- foldM (addModifier suggest_kind classify)
                                (Nothing, Nothing, Nothing) mods
-  forM_ term_mode $ \(L loc tm) -> setSrcSpanA loc $
-    when (tm == LogicalMode) $ failWithTc TcRnLogicalModifierUnavailable
-  pure (mult, ma, unLoc <$> term_mode)
+  case term_mode of
+    Just (L loc LogicalMode) -> setSrcSpanA loc $ case (context, mode_tyki mode) of
+      (FunctionArrow, TypeLevel) -> pure ()
+      _ -> failWithTc TcRnLogicalModifierUnavailable
+    _ -> pure ()
+  pure (mult, ma, term_mode)
   where
     addModifier suggest_kind classify (mult, ma, term_mode) modifier = do
       found <- tc_modifier_with mode modifier suggest_kind classify
@@ -4106,11 +4109,14 @@ tc_fun_type_x check type_level_ma mode mult ty1 ty2 exp_kind = case mode_tyki mo
        ; res_k <- newOpenTypeKind
        ; ty1'  <- check ty1 arg_k
        ; ty2'  <- check ty2 res_k
-       ; (mult', explicit_ma, _) <- tc_arrow_modifiers mode mult
-       ; ma <- maybe (type_level_ma ty2') pure explicit_ma
-       ; checkExpKind mode (HsFunTy noExtField mult ty1 ty2)
-                      (tcMkVisFunTy ma (fromMaybe manyDataConTy mult') ty1' ty2')
-                      liftedTypeKind exp_kind }
+       ; (mult', explicit_ma, term_mode) <- tc_arrow_modifiers FunctionArrow mode mult
+       ; let arg_mult = fromMaybe manyDataConTy mult'
+       ; arrow <- case term_mode of
+           Just (L loc LogicalMode) -> setSrcSpanA loc $
+             tcLogicalBoolArrow ty1' ty2' arg_mult (fromMaybe unmatchableDataConTy explicit_ma)
+           _ -> do { ma <- maybe (type_level_ma ty2') pure explicit_ma
+                   ; return (tcMkVisFunTy ma arg_mult ty1' ty2') }
+       ; checkExpKind mode (HsFunTy noExtField mult ty1 ty2) arrow liftedTypeKind exp_kind }
   KindLevel ->
     do { edt <- xoptM LangExt.DependentTypes
        ; (ty1', ty2') <-
@@ -4124,7 +4130,7 @@ tc_fun_type_x check type_level_ma mode mult ty1 ty2 exp_kind = case mode_tyki mo
                      ; pure (t1, t2) }
              else (,) <$> check ty1 liftedTypeKind
                       <*> check ty2 liftedTypeKind
-       ; (mult', explicit_ma, _) <- tc_arrow_modifiers mode mult
+       ; (mult', explicit_ma, _) <- tc_arrow_modifiers FunctionArrow mode mult
        ; ma <- case explicit_ma of
                  Just ma -> pure ma
                  Nothing | mode_declaration mode -> newFlexiTyVarTy matchabilityTy
@@ -4132,6 +4138,18 @@ tc_fun_type_x check type_level_ma mode mult ty1 ty2 exp_kind = case mode_tyki mo
        ; checkExpKind mode (HsFunTy noExtField mult ty1 ty2)
                       (tcMkVisFunTy ma (fromMaybe manyDataConTy mult') ty1' ty2')
                       liftedTypeKind exp_kind }
+
+-- | Construct the first checked ordinary source logical arrow.
+tcLogicalBoolArrow :: TcType -> TcType -> Mult -> Matchability -> TcM TcType
+tcLogicalBoolArrow arg res mult ma = do
+  (arg', res', mult', ma') <- liftZonkM $
+    (,,,) <$> zonkTcType arg <*> zonkTcType res <*> zonkTcType mult <*> zonkTcType ma
+  unless (arg' `tcEqType` boolTy && res' `tcEqType` boolTy
+          && mult' `tcEqType` manyDataConTy && ma' `tcEqType` unmatchableDataConTy) $
+    failWithTc (TcRnLogicalArrowRestriction LogicalArrowShape)
+  deferred <- or <$> mapM goptM [Opt_DeferTypeErrors, Opt_DeferTypedHoles, Opt_DeferOutOfScopeVariables]
+  when deferred $ failWithTc (TcRnLogicalArrowRestriction LogicalArrowDeferredErrors)
+  return (FunTy FTF_Logical unmatchableDataConTy manyDataConTy arg' res')
 
 {- Note [Skolem escape and forall-types]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

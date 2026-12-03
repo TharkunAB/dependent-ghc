@@ -517,11 +517,11 @@ checkingExpType et@(Infer {}) = pprPanic "checkingExpType" (ppr et)
 
 -- Expected type of a pattern in a lambda or a function left-hand side.
 data ExpPatType =
-    ExpFunPatTy    (Scaled ExpSigmaTypeFRR)   -- the type A of a function A -> B
+    ExpFunPatTy    TerminationMode (Scaled ExpSigmaTypeFRR) -- an ordinary value pattern
   | ExpForAllPatTy Matchability ForAllTyBinder -- Annotation and binder of a forall.
 
 mkCheckExpFunPatTy :: Scaled TcType -> ExpPatType
-mkCheckExpFunPatTy (Scaled mult ty) = ExpFunPatTy (Scaled mult (mkCheckExpType ty))
+mkCheckExpFunPatTy (Scaled mult ty) = ExpFunPatTy ProgrammaticMode (Scaled mult (mkCheckExpType ty))
 
 mkInvisExpPatType :: (Matchability, InvisTyBinder) -> ExpPatType
 mkInvisExpPatType (ma, Bndr tv spec) = ExpForAllPatTy ma (Bndr tv (Invisible spec))
@@ -535,7 +535,8 @@ isExpFunPatType ExpFunPatTy{}    = True
 isExpFunPatType ExpForAllPatTy{} = False
 
 instance Outputable ExpPatType where
-  ppr (ExpFunPatTy t) = ppr t
+  ppr (ExpFunPatTy ProgrammaticMode t) = ppr t
+  ppr (ExpFunPatTy LogicalMode t) = text "%L" <+> ppr t
   ppr (ExpForAllPatTy ma tv) = text "forall" <+> (char '@' <> ppr ma) <+> ppr tv
 
 {- *********************************************************************

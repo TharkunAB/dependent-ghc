@@ -42,7 +42,7 @@ module GHC.Tc.Utils.Unify (
   matchExpectedAppTy,
   matchExpectedFunTys,
   matchExpectedFunKind,
-  matchActualFunTy, matchActualFunTys,
+  matchActualFunTy, matchActualFunTyWithMode, matchActualFunTys,
 
   checkTyEqRhs, recurseIntoTyConApp, recurseIntoFamTyConApp,
   PuResult(..), okCheckRefl, mapCheck,
@@ -74,7 +74,9 @@ import GHC.Prelude
 import {-# SOURCE #-} GHC.Tc.Solver ( tcRewriteFamilyAxioms )
 
 import GHC.Hs
-import GHC.Tc.Errors.Types ( HsCtxt(..), TcRnMessage(TcRnRetainedQuantificationError)
+import GHC.Tc.Errors.Types ( HsCtxt(..)
+                           , TcRnMessage(TcRnLogicalArrowRestriction, TcRnRetainedQuantificationError)
+                           , LogicalArrowRestriction(LogicalArrowImplicitApplication, LogicalArrowWrapper)
                            , RetainedQuantificationError(RetainedPatternType, RetainedQuickLook, RetainedSolverType) )
 import GHC.Tc.Instance.Family ( tcGetFamInstEnvs )
 import GHC.Tc.Utils.Concrete
@@ -186,6 +188,18 @@ matchActualFunTy
 -- and NB: res_ty is an (uninstantiated) SigmaType
 
 matchActualFunTy herald mb_thing err_info fun_ty
+  = do { (co, term_mode, ma, arg_ty, res_ty) <-
+           matchActualFunTyWithMode herald mb_thing err_info fun_ty
+       ; when (term_mode == LogicalMode) $
+           failWithTc (TcRnLogicalArrowRestriction LogicalArrowImplicitApplication)
+       ; return (co, ma, arg_ty, res_ty) }
+
+-- | Take an arrow apart while retaining the argument judgment for explicit
+-- applications. Callers must check the actual operand when the mode is logical.
+matchActualFunTyWithMode
+  :: ExpectedFunTyCtxt -> Maybe TypedThing -> (Arity, TcType) -> TcRhoType
+  -> TcM (TcCoercion, TerminationMode, Type, Scaled TcSigmaTypeFRR, TcSigmaType)
+matchActualFunTyWithMode herald mb_thing err_info fun_ty
   = assertPpr (isRhoTy fun_ty) (ppr fun_ty) $
     go 64 fun_ty
   where
@@ -198,7 +212,7 @@ matchActualFunTy herald mb_thing err_info fun_ty
     go :: Int
        -> TcRhoType   -- The type we're processing, perhaps after
                       -- expanding type synonyms
-       -> TcM (TcCoercion, Type, Scaled TcSigmaTypeFRR, TcSigmaType)
+       -> TcM (TcCoercion, TerminationMode, Type, Scaled TcSigmaTypeFRR, TcSigmaType)
     go fuel ty | Just ty' <- coreView ty = go fuel ty'
 
     go _ (FunTy { ft_af = af, ft_ma = ma, ft_mult = w, ft_arg = arg_ty, ft_res = res_ty })
@@ -209,7 +223,7 @@ matchActualFunTy herald mb_thing err_info fun_ty
                           (mkReflCo Nominal w)
                           arg_co
                           (mkReflCo Nominal res_ty)
-         ; return (fun_co, ma, Scaled w arg_ty, res_ty) }
+         ; return (fun_co, funTyTermMode af, ma, Scaled w arg_ty, res_ty) }
 
     go fuel ty@(TyVarTy tv)
       | isMetaTyVar tv
@@ -222,8 +236,8 @@ matchActualFunTy herald mb_thing err_info fun_ty
       = do { mb_red <- reduceNativeFunFamily_maybe fuel tc args
            ; case mb_red of
                Just (fam_co, rhs) | isRhoTy rhs ->
-                 do { (inner_co, ma, arg_ty, res_ty) <- go (fuel - 1) rhs
-                    ; return (fam_co `mkTransCo` inner_co, ma, arg_ty, res_ty) }
+                 do { (inner_co, mode, ma, arg_ty, res_ty) <- go (fuel - 1) rhs
+                    ; return (fam_co `mkTransCo` inner_co, mode, ma, arg_ty, res_ty) }
                _ -> addErrCtxt (mk_ctxt ty) (defer ty) }
 
        -- In all other cases we bale out into ordinary unification
@@ -249,7 +263,7 @@ matchActualFunTy herald mb_thing err_info fun_ty
            ; res_ty <- newOpenFlexiTyVarTy
            ; let unif_fun_ty = mkScaledFunTysU [arg_ty] res_ty
            ; co <- unifyType mb_thing fun_ty unif_fun_ty
-           ; return (co, unmatchableDataConTy, arg_ty, res_ty) }
+           ; return (co, ProgrammaticMode, unmatchableDataConTy, arg_ty, res_ty) }
 
     ------------
     mk_ctxt :: TcType -> HsCtxt
@@ -929,7 +943,7 @@ matchExpectedFunTys :: forall a.
 matchExpectedFunTys herald _ctxt arity (Infer inf_res) thing_inside
   = do { arg_tys <- mapM (new_infer_arg_ty herald) [1 .. arity]
        ; res_ty  <- newInferExpType (ir_inst inf_res)
-       ; result  <- thing_inside (map ExpFunPatTy arg_tys) res_ty
+       ; result  <- thing_inside (map (ExpFunPatTy ProgrammaticMode) arg_tys) res_ty
        ; arg_tys <- mapM (\(Scaled m t) -> Scaled m <$> readExpType t) arg_tys
        ; res_ty  <- readExpType res_ty
          -- Remarks:
@@ -1004,10 +1018,11 @@ matchExpectedFunTys herald ctx arity (Check top_ty) thing_inside
         do { ma_co <- unifyUnmatchableRight ma
            ; let arg_pos = arity - n_req + 1   -- 1 for the first argument etc
            ; (arg_co, arg_ty_frr) <- hasFixedRuntimeRep (FRRExpectedFunTy herald arg_pos) arg_ty
-           ; let scaled_arg_ty_frr = Scaled mult arg_ty_frr
-           ; (res_wrap, result) <- check fuel (n_req - 1)
-                                         (mkCheckExpFunPatTy scaled_arg_ty_frr : rev_pat_tys)
-                                         res_ty
+           ; let term_mode = funTyTermMode af
+                 pat_ty = ExpFunPatTy term_mode (Scaled mult (mkCheckExpType arg_ty_frr))
+           ; (res_wrap, result) <- check fuel (n_req - 1) (pat_ty : rev_pat_tys) res_ty
+           ; when (term_mode == LogicalMode && not (isIdHsWrapper res_wrap)) $
+               failWithTc (TcRnLogicalArrowRestriction LogicalArrowWrapper)
 
             -- arg_co :: arg_ty ~ arg_ty_frr
             -- res_wrap :: act_res_ty ~~> res_ty
@@ -2764,6 +2779,11 @@ tc_sub_type_deep fun_pos@(tc_fun, pos) ds_depth unify inst_orig ctxt ty_actual t
                Just pack_wrap -> return pack_wrap
                Nothing        -> just_unify ty_a ty_e }
 
+    -- See Note [Logical source wrappers].
+    go1 ty_a ty_e
+      | is_logical_arrow ty_a || is_logical_arrow ty_e
+      = just_unify ty_a ty_e
+
     -- Main case: FunTy vs FunTy. go_fun does the work.
     go1 (FunTy { ft_af = af1, ft_ma = act_ma, ft_mult = act_mult, ft_arg = act_arg, ft_res = act_res })
         (FunTy { ft_af = af2, ft_ma = exp_ma, ft_mult = exp_mult, ft_arg = exp_arg, ft_res = exp_res })
@@ -2829,6 +2849,9 @@ tc_sub_type_deep fun_pos@(tc_fun, pos) ds_depth unify inst_orig ctxt ty_actual t
 
     -- Otherwise, revert to unification.
     go1 ty_a ty_e = just_unify ty_a ty_e
+
+    is_logical_arrow (FunTy { ft_af = af }) = funTyTermMode af == LogicalMode
+    is_logical_arrow _ = False
 
     just_unify ty_a ty_e = do { cow <- unify ty_a ty_e
                               ; return (mkWpCastN cow) }
@@ -2918,6 +2941,20 @@ recurInArgumentDSFlag :: DeepSubsumptionDepth -> DeepSubsumptionFlag
 recurInArgumentDSFlag = \case
   DeepSub -> Deep DeepSub
   TopSub -> Shallow
+
+{- Note [Logical source wrappers]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+WpFun applies a function to a generated programmatic binder. To consume a
+logical argument, use a checked source application or a logical value premise.
+Deep subsumption therefore uses equality at either logical endpoint.
+Deep skolemisation stops at that arrow. Checking a source lambda preserves
+its expected mode in ExpFunPatTy and refuses any nonidentity result wrapper
+at a logical arrow. A pure cast can preserve the mode.
+
+The implicit application matchers and their syntax-operator callers also
+refuse a logical arrow. See Note [Ordinary source logical arrows] in
+GHC.Tc.Gen.App.
+-}
 
 -- | Like 'mkWpFun', except that:
 --
@@ -3114,7 +3151,9 @@ tcDeepSplitSigmaTy_maybe ty
   where
   -- As per Note [Multiplicity in deep subsumption],
   -- we treat (a %1 -> b) as if it were forall m. a %m -> b.
-  go ty | Just (ma, arg_ty@(Scaled OneTy _), res_ty) <- tcSplitFunTy_maybe ty
+  go ty | FunTy { ft_af = FTF_Logical } <- coreFullView ty
+        = Nothing
+        | Just (ma, arg_ty@(Scaled OneTy _), res_ty) <- tcSplitFunTy_maybe ty
         = case go res_ty of
             Nothing ->
               Just ([ma], [arg_ty], [], [], res_ty)

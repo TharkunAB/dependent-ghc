@@ -64,6 +64,7 @@ import GHC.Types.Id
 import GHC.Types.Name
 import GHC.Types.Name.Reader
 import GHC.Types.SrcLoc
+import GHC.Types.Var (TerminationMode(LogicalMode), funTyTermMode)
 import GHC.Types.Var.Env (mkInScopeSet)
 
 import GHC.Builtin.KnownKeys
@@ -305,8 +306,10 @@ tcFImport (L dloc fo@(ForeignImport { fd_name = L nloc nm, fd_sig_ty = hs_ty
                                     , fd_fi = imp_decl, fd_modifiers = mods }))
   = setSrcSpanA dloc $ addErrCtxt (ForeignDeclCtxt fo)  $
     do { sig_ty <- tcHsSigType (ForSigCtxt nm) hs_ty
+       ; checkForeignArrowModes sig_ty
        ; (ffi_redn, gres) <- normaliseFfiType sig_ty
        ; Reduction norm_co norm_sig_ty <- tcCheckForeignForAlls nm ffi_redn
+       ; checkForeignArrowModes norm_sig_ty
        ; let
              -- Drop the foralls before inspecting the
              -- structure of the foreign type.
@@ -482,10 +485,12 @@ tcFExport fo@(ForeignExport { fd_name = L loc nm, fd_sig_ty = hs_ty, fd_fe = spe
   = addErrCtxt (ForeignDeclCtxt fo) $ do
 
     sig_ty <- tcHsSigType (ForSigCtxt nm) hs_ty
+    checkForeignArrowModes sig_ty
     rhs <- tcCheckPolyExpr (nlHsVar nm) sig_ty
 
     (ffi_redn, gres) <- normaliseFfiType sig_ty
     Reduction norm_co norm_sig_ty <- tcCheckForeignForAlls nm ffi_redn
+    checkForeignArrowModes norm_sig_ty
 
     spec' <- tcCheckFEType norm_sig_ty spec
 
@@ -766,18 +771,31 @@ checkNoNativeForeignTy ty
   | hasNativeForeignTy ty = NotValid (TypeCannotBeMarshaled ty NotADataType)
   | otherwise             = IsValid
 
+-- | FFI wrappers have no rule for an ordinary logical arrow.
+-- Check before splitting the signature into its argument and result types.
+checkForeignArrowModes :: Type -> TcM ()
+checkForeignArrowModes ty =
+  when (hasForeignTypeForm False ty) $
+    failWithTc (TcRnLogicalArrowRestriction LogicalArrowWrapper)
+
 hasNativeForeignTy :: Type -> Bool
-hasNativeForeignTy = go
+hasNativeForeignTy = hasForeignTypeForm True
+
+-- | Detect logical arrows and, for the primitive FFI, other native types.
+hasForeignTypeForm :: Bool -> Type -> Bool
+hasForeignTypeForm other_native = go
   where
     go ty | Just ty' <- coreView ty = go ty'
-    go (DepFunTy {})              = True
-    go (DepDictTy {})             = True
-    go (ExistsTy {})              = True
-    go (TermVarTy {})             = True
-    go (TermAppTy {})             = True
-    go (ClassAppTy {})            = True
+    go (DepFunTy _ b body)        = other_native || go (varType b) || go body
+    go (DepDictTy b body)         = other_native || go (varType b) || go body
+    go (ExistsTy _ b body)        = other_native || go (varType b) || go body
+    go (TermVarTy {})             = other_native
+    go (TermAppTy _ arg)          = other_native || go arg
+    go (ClassAppTy f args dict operand kind)
+                                 = other_native || any go (varType f : dict : operand : kind : args)
     go (ForAllTy ma b body)       = go ma || go (varType (binderVar b)) || go body
-    go (FunTy _ ma mult arg res)  = go ma || go mult || go arg || go res
+    go (FunTy af ma mult arg res) = funTyTermMode af == LogicalMode
+                                   || go ma || go mult || go arg || go res
     go (AppTy f a)                = go f || go a
     go (TyConApp _ args)          = any go args
     go (CastTy t _)               = go t

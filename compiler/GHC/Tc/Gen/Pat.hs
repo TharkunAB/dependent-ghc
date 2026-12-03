@@ -246,8 +246,15 @@ tcMatchPatsWithColHook match_ctxt col_hook pats pat_tys thing_inside
 
              -- ExpFunPatTy: expecting a value pattern
              -- tc_lpat will error if it sees a @t type pattern
-             loop col (pat : pats) (ExpFunPatTy pat_ty : pat_tys)
-               = do { (p, (ps, res)) <- tc_lpat pat_ty penv pat $
+             loop col (pat : pats) (ExpFunPatTy mode pat_ty : pat_tys)
+               = do { let check_pat = case mode of
+                            ProgrammaticMode -> tc_lpat pat_ty penv
+                            LogicalMode      -> tcLogicalPat pat_ty penv
+                    ; when (mode == LogicalMode) $
+                        do { strict <- xoptM LangExt.Strict
+                           ; when strict $ setSrcSpanA (getLoc pat) $
+                               failWithTc (TcRnLogicalArrowRestriction LogicalArrowWrapper) }
+                    ; (p, (ps, res)) <- check_pat pat $
                                         col_hook col (loop (col + 1) pats pat_tys)
                     ; return (p : ps, res) }
                     -- This VisPat is Retained.
@@ -261,14 +268,27 @@ tcMatchPatsWithColHook match_ctxt col_hook pats pat_tys thing_inside
     penv = PE { pe_lazy = False, pe_ctxt = LamPat match_ctxt, pe_orig = PatOrigin }
 
 
+-- | A source logical lambda supplies one checked lexical value.
+-- A variable pattern lets the desugarer reuse the marked Id as its binder.
+tcLogicalPat :: Scaled ExpSigmaTypeFRR -> PatEnv -> LPat GhcRn
+             -> TcM a -> TcM (LPat GhcTc, a)
+tcLogicalPat pat_ty penv (L loc pat) inside = setSrcSpanA loc $ case pat of
+  VarPat _ name -> do
+    (pat', result) <- tcVarPat LogicalMode pat_ty penv name inside
+    return (L loc pat', result)
+  ParPat x inner -> do
+    (inner', result) <- tcLogicalPat pat_ty penv inner inside
+    return (L loc (ParPat x inner'), result)
+  _ -> failWithTc (TcRnLogicalArrowRestriction LogicalArrowBinder)
+
 -- | Check an indexed constructor row and pass its proof to the body checker.
 tcMatchPatsWithIndex :: Id -> HsMatchContextRn -> [LPat GhcRn] -> [ExpPatType]
                      -> (Maybe EvVar -> TcM a) -> TcM ([LPat GhcTc], a)
-tcMatchPatsWithIndex index ctxt [p0] [ExpFunPatTy pat_ty] inside
+tcMatchPatsWithIndex index ctxt [p0] [ExpFunPatTy ProgrammaticMode pat_ty] inside
   = go_pat p0 pat_ty
   where
     penv = PE { pe_lazy = False, pe_ctxt = LamPat ctxt, pe_orig = PatOrigin }
-    ordinary p ty = tcMatchPats ctxt [p] [ExpFunPatTy ty] (inside Nothing)
+    ordinary p ty = tcMatchPats ctxt [p] [ExpFunPatTy ProgrammaticMode ty] (inside Nothing)
 
     go_pat (L loc (ParPat x inner)) ty = do
       (ps, r) <- go_pat inner ty
@@ -759,18 +779,16 @@ tc_ty_pat tp tv thing_inside
                    thing_inside
        ; return (arg_ty, result) }
 
-tc_pat  :: Scaled ExpSigmaTypeFRR
-        -- ^ fully refined result type (FRR because of Note [Patterns & FixedRuntimeRep]))
-        -> Checker (Pat GhcRn) (Pat GhcTc)
-        -- ^ Translated pattern
-
-tc_pat scaled_exp_pat_ty@(Scaled w_pat exp_pat_ty) penv ps_pat thing_inside =
-
-  case ps_pat of
-
-    VarPat x (L l name) -> do
-      { (wrap, id) <- tcPatBndr penv name scaled_exp_pat_ty
-      ; let name_span = nameSrcSpan name
+-- | Check a variable pattern and preserve its mode in the lexical context.
+tcVarPat :: TerminationMode -> Scaled ExpSigmaTypeFRR -> PatEnv
+         -> LocatedA Name -> TcM a -> TcM (Pat GhcTc, a)
+tcVarPat mode scaled_exp_pat_ty@(Scaled w_pat exp_pat_ty) penv (L l name) thing_inside =
+  do
+      { (wrap, ungraded_id) <- tcPatBndr penv name scaled_exp_pat_ty
+      ; let id = case mode of
+                   ProgrammaticMode -> ungraded_id
+                   LogicalMode -> setVarTermMode LogicalMode ungraded_id
+            name_span = nameSrcSpan name
             extend | isSystemName name, isUnderscore (nameOccName name)
                    = tcExtendIdEnv1 name id
                    | isGeneratedSrcSpan name_span ||
@@ -783,7 +801,18 @@ tc_pat scaled_exp_pat_ty@(Scaled w_pat exp_pat_ty) penv ps_pat thing_inside =
             -- Name at the splice location. That binder is source code.
       ; res <- tcCheckUsage name w_pat (extend thing_inside)
       ; pat_ty <- readExpType exp_pat_ty
-      ; return (mkHsWrapPat wrap (VarPat x (L l id)) pat_ty, res) }
+      ; return (mkHsWrapPat wrap (VarPat noExtField (L l id)) pat_ty, res) }
+
+tc_pat  :: Scaled ExpSigmaTypeFRR
+        -- ^ fully refined result type (FRR because of Note [Patterns & FixedRuntimeRep]))
+        -> Checker (Pat GhcRn) (Pat GhcTc)
+        -- ^ Translated pattern
+
+tc_pat scaled_exp_pat_ty@(Scaled w_pat exp_pat_ty) penv ps_pat thing_inside =
+
+  case ps_pat of
+
+    VarPat _ name -> tcVarPat ProgrammaticMode scaled_exp_pat_ty penv name thing_inside
 
     ParPat x pat -> do
       { (pat', res) <- tc_lpat scaled_exp_pat_ty penv pat thing_inside

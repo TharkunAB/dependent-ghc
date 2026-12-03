@@ -1715,6 +1715,10 @@ Roughly:
 
   (WpFun w_arg w_res)[ e ] = \x. w_res[ e w_arg[x] ]
 
+This new binder is programmatic. The type checker does not use a WpFun
+to adapt a logical arrow. See Note [Logical source wrappers] in
+GHC.Tc.Utils.Unify.
+
 This eta-expansion risk duplicating work, if `e` is not in HNF.
 At one stage I thought we could avoid that by desugaring to
       let f = e in \x. w_res[ f w_arg[x] ]
