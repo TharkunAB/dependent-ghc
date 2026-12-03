@@ -121,6 +121,9 @@ Dependent types
     For example, if the selected instance defines ``convert True = 7`` at
     result type ``Int``, a call with that instance can refine the index to
     ``(7 :: Int)``. This works through a superclass constraint as well.
+    Closed calls can also use a stock or overridden method from the same
+    module. For instance, if ``Colour`` derives ``Ord`` and declares
+    ``Red`` before ``Blue``, GHC can prove ``compare Red Blue :~: LT``.
 
 GHC disables :extension:`DependentTypes` by default. Enabling
 :extension:`DependentTypes` turns on :ghc-flag:`-fwrite-source-equations` by
