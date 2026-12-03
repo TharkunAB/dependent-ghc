@@ -1517,7 +1517,7 @@ tcIfaceDataCons tycon_name tycon parent if_cons
                 && (null src_bangs || src_bangs `equalLength` args)
                 && valid_src_bangs) $
           failIfM (text "Invalid retained constructor fields in interface:" <+> ppr name
-                   $$ text "Expected aligned distinct field names and valid unpacked ordinary fields."
+                   $$ text "Expected aligned distinct field names and valid unpacked fields."
                    $$ text "User type binders must match the universal and existential binders outside the result equalities.")
       where
         names = [n | Just n <- binders]
@@ -1585,7 +1585,12 @@ tcIfaceDataCons tycon_name tycon parent if_cons
         valid_bangs
           | null bangs = True
           | otherwise  = all valid_bang (zip binders bangs)
-        valid_bang (mb, bang) = isNothing mb || not (is_unpack_bang bang)
+        valid_bang (Just b, bang)
+          | is_unpack_bang bang
+          = null fields && null spec && null tele
+            && all (\(w, ty) -> not (b `Set.member` ifaceLocalNames w
+                                   || b `Set.member` ifaceLocalNames ty)) args
+        valid_bang _ = True
         valid_src_bangs
           | null src_bangs = True
           | otherwise = all valid_src_bang (zip binders src_bangs)

@@ -53,7 +53,7 @@ DEPENDENT_OBS_EQ_DIR ?= $(firstword $(wildcard $(abspath $(TOP)/../../dependent-
         DepInstalledBootIfaceDb DepPackageFacadeDb \
         DepPluginsPackageDb DepObsEqPackageDb DepHoleFitsPackageDb \
         NativeClosedCallNoCodeObjects HasochismOrderedMerge LateConstructorResult \
-        RetainedResultTransport UnpackRetainedTelescope
+        RetainedResultTransport UnpackRetainedTelescope UnpackRetainedWitness
 
 # Give each client only the provider's interface and object on its import path.
 HasochismOrderedMerge: provider = HasochismOrderedList
@@ -69,6 +69,22 @@ HasochismOrderedMerge LateConstructorResult RetainedResultTransport UnpackRetain
 	    $(HC_BASE) -v0 -O$$opt -dcore-lint -dstg-lint $(provider_flags) -outputdir . -c ../$(provider).hs; \
 	    $(HC_BASE) -v0 -O$$opt -dcore-lint -dstg-lint -outputdir . -i -i. -c ../$@.hs; \
 	    $(HC_BASE) -v0 -o client Main.o $(provider).o; \
+	    ./client ); \
+	done
+
+UnpackRetainedWitness:
+	@set -e; \
+	for opt in 0 2; do \
+	  mkdir "O$$opt"; \
+	  ( cd "O$$opt"; \
+	    $(HC_BASE) -v0 -O$$opt -funbox-strict-fields -dcore-lint -dstg-lint \
+	      -outputdir . -c ../UnpackRetainedWitnessProvider.hs; \
+	    $(HC_BASE) -v0 -O$$opt -funbox-strict-fields -dcore-lint -dstg-lint \
+	      -outputdir . -c ../UnpackRetainedWitnessLazy.hs; \
+	    $(HC_BASE) -v0 -O$$opt -dcore-lint -dstg-lint -package ghc-heap \
+	      -outputdir . -i -i. -c ../UnpackRetainedWitness.hs; \
+	    $(HC_BASE) -v0 -package ghc-heap -o client Main.o \
+	      UnpackRetainedWitnessProvider.o UnpackRetainedWitnessLazy.o; \
 	    ./client ); \
 	done
 

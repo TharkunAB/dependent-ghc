@@ -490,6 +490,10 @@ test('UnpackRetainedNewtype', extra_files(['UnpackRetainedNewtypeProvider.hs']),
 test('UnpackRetainedTelescope',
      [only_ways(['normal']), extra_files(['UnpackRetainedTelescopeProvider.hs'])],
      makefile_test, ['UnpackRetainedTelescope'])
+test('UnpackRetainedWitness',
+     [only_ways(['normal']), extra_files(['UnpackRetainedWitnessProvider.hs',
+                                        'UnpackRetainedWitnessLazy.hs'])],
+     makefile_test, ['UnpackRetainedWitness'])
 test('RetainedNonAtomicListRun', normal, compile_and_run, ['-O1 -dcore-lint -dstg-lint'])
 test('RetainedNonAtomicListRunO2', [extra_files(['RetainedNonAtomicListRun.hs'])], multimod_compile_and_run, ['RetainedNonAtomicListRun', '-O2 -dcore-lint -dstg-lint'])
 test('DataFamilyDepMatch', normal, compile_and_run, ['-O2 -dcore-lint -dstg-lint'])

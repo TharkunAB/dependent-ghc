@@ -991,7 +991,7 @@ mkDataConRep platform dc_bang_opts fam_envs wrap_name data_con
                     boxed arg_ty src_bang =
                       dataConSrcToImplBang platform no_unbox_opts fam_envs arg_ty (strip_unpack src_bang)
                     field_bang mb arg_ty src_bang
-                      | canUnpackRetainedField tycon mb (scaledThing arg_ty)
+                      | canUnpackRetainedField data_con mb (scaledThing arg_ty)
                       = case dataConSrcToImplBang platform bang_opts fam_envs arg_ty src_bang of
                           ibang@HsUnpack{}
                             | not (canUnpackRetainedIndexedProduct (tyConName tycon) arg_ty ibang)
@@ -1042,7 +1042,7 @@ mkDataConRep platform dc_bang_opts fam_envs wrap_name data_con
       | late_evidence = True
       | not (null (dataConRepArgBinders data_con))
       -- A retained constructor without late evidence uses a wrapper when
-      -- an ordinary field is unpacked, the user quantifier order differs
+      -- a field is unpacked, the user quantifier order differs
       -- from the worker order, or a user forall requires a flag cast.
       -- See Note [Retained constructor field telescopes],
       -- Note [Unpacked ordinary fields in retained constructors], and
@@ -1117,7 +1117,8 @@ mkDataConRep platform dc_bang_opts fam_envs wrap_name data_con
                             Just old -> extendIdSubstWithClone subst old src_var
            ; (rep_ids2, binds) <- go subst' bs boxers src_vars
            ; return (src_var : rep_ids2, binds) }
-    go subst (Nothing : bs) (Boxer boxer : boxers) (src_var : src_vars)
+    go subst (mb : bs) (Boxer boxer : boxers) (src_var : src_vars)
+      | maybe True (canUnpackRetainedBinder data_con) mb
       = do { (rep_ids1, arg)  <- boxer subst
            ; (rep_ids2, binds) <- go subst bs boxers src_vars
            ; return (rep_ids1 ++ rep_ids2, NonRec src_var arg : binds) }
