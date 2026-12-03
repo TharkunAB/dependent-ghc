@@ -767,12 +767,17 @@ Options affecting code generation
 
         {-# OPTIONS_GHC -fchecked-native-nat-transport #-}
 
-    The producer requires GHC's non-profiling native code generator and
-    persistent interface and object files. It does not support bytecode,
-    typecheck-only builds, or HIE output. Use an ordinary ``.hs`` source file
-    without CPP or a custom preprocessor. Separate ``-hidir`` and ``-odir``
-    paths are supported. Each output path must have one writer during the
-    build, as in ordinary GHC compilation.
+    Generating code requires GHC's non-profiling native code generator and
+    persistent interface and object files. The producer also supports
+    :ghc-flag:`-fno-code`. GHC checks the same source and induction premises
+    in that mode. Modules in a ``--make`` build can import the checked type
+    from an in-memory interface. Check-only compilation leaves existing
+    interfaces and objects in place and refuses ``-fwrite-interface``.
+
+    The producer does not support bytecode or HIE output. Use an ordinary
+    ``.hs`` source file without CPP or a custom preprocessor. Separate
+    ``-hidir`` and ``-odir`` paths are supported. Each output path must have
+    one writer during the build, as in ordinary GHC compilation.
 
 .. ghc-flag:: -fwrite-totality
     :shortdesc: Write the totality verdict of each binding to the interface.
