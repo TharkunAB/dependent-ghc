@@ -4390,7 +4390,7 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
     n_val_args = prefix_values + count isHsValArg rn_args
     prefix_values = count consumed_value prefix
     consumed_value EValArg{} = True
-    consumed_value ERetainedArg{ ea_retained_vis = DepFunVisible } = True
+    consumed_value ERetainedArg{ ea_retained_vis = VisibleDepFun{} } = True
     consumed_value _ = False
 
     peel_ql_body cur_schema
