@@ -8,7 +8,7 @@ Dependent Core extends GHC's System FC intermediate language with retained depen
 
 The design follows these sources in priority order:
 
-1. GHC Proposal #378 (*Design for Dependent Types*) and accepted GHC proposals: #242 (Matchability), #281 (Required Type Arguments), #473 (First-Class Existentials), and #17368 (Homogeneous Equality).
+1. GHC Proposal #378 (*Design for Dependent Types*), accepted GHC proposals #242 (Matchability) and #281 (Required Type Arguments), draft GHC Proposal #473 (First-Class Existentials), and GHC issue #17368 (Homogeneous Equality).
 2. Richard Eisenberg's PhD thesis (2016, Chapter 5 — Pico) and the ICFP 2017 specification paper (*System DC*), extended with role-aware dependent coercions (*System DR*, ICFP 2019) and graded multiplicities (*GraD*, POPL 2021).
 3. Standard dependent type theory conventions (telescopic contexts, canonical index forms, and call-by-need ANF transport).
 4. Direct verification against the compiler implementation (`compiler/GHC/Core/Lint.hs`, `GHC.Core.TyCo.Rep`, `GHC.Core.Coercion`, `GHC.Core.DataCon`, `GHC.Core.Dependent`, `GHC.Builtin.CoercionRules`) and the mechanized soundness formalization at `https://github.com/TharkunAB/dependent-haskell-core`.
@@ -789,5 +789,5 @@ The Core binder representation builds on Richard Eisenberg's 2014 `nokinds-pi` p
 - Pritam Choudhury, Harley Eades III, Richard A. Eisenberg, and Stephanie Weirich, *A Graded Dependent Type System with a Usage-Aware Semantics*, Proc. ACM Program. Lang. 5 (POPL), Article 50, 2021.
 - Richard A. Eisenberg, Guillaume Duboc, Stephanie Weirich, and Daniel Lee, *An Existential Crisis Resolved: Type Inference for First-Class Existential Types*, Proc. ACM Program. Lang. 5 (ICFP), Article 64, 2021.
 - Paulette Koronkevich, Ramon Rakow, Amal Ahmed, and William J. Bowman, *ANF Preserves Dependent Types up to Extensional Equality*, JFP 32, e12, 2022.
-- GHC Proposals #242 (*Matchability*), #281 (*Visible forall in types of terms*), #378 (*Design for Dependent Types*), #473 (*First-Class Existentials*), and GHC #17368 (*Homogeneous Equality*).
+- GHC Proposals #242 (*Matchability*), #281 (*Visible forall in types of terms*), #378 (*Design for Dependent Types*), draft GHC Proposal #473 (*First-Class Existentials*), and GHC issue #17368 (*Homogeneous Equality*).
 - Mechanized Dependent Core soundness formalization: `https://github.com/TharkunAB/dependent-haskell-core`.

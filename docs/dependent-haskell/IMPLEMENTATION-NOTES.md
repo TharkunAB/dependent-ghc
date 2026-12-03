@@ -427,7 +427,8 @@ Proposal #378 does not discuss this topic.
     there.
   - A type written outside an argument position (such as `f x = Int -> Int`)
     remains a parse error per upstream grammar design (#24159), and `HsExpr`
-    and `HsType` remain separate internal ASTs (#25121).
+    and `HsType` remain separate internal ASTs (#25121). Both are deferred to
+    upstream GHC merges to avoid ecosystem and merge-conflict breakage (see L9).
   - The solver leaves repeated and non-variable pattern arguments
     unresolved by the Miller step. It has no general flex–flex procedure
     for different metavariable applications. Call reduction uses the
@@ -880,8 +881,10 @@ plugins are unaffected.
   reducing class methods in types through certified instances and
   verified superclass dictionary projections. A checked method equation can
   return the boxed machine integer from an `I#` literal. Its interface
-  preserves the integer and the selected instance method. A rigid caller-supplied
-  dictionary stays abstract until evidence selects an instance.
+  preserves the integer and the selected instance method. A checked unary
+  call reduces when exact known instance evidence is available. A
+  caller-supplied rigid dictionary stays abstract, and curried and
+  method-polymorphic indices remain abstract.
 - **Same-module instances:** A closed call can inspect a checked class
   dictionary with superclass fields. `LocalOrdDefaults` checks stock
   `compare`, inherited `min`, and an overridden `max`.
@@ -1008,3 +1011,19 @@ plugins are unaffected.
   `Word64#`, still report GHC-51819. Their kinds are available in closed
   families. Adding values at these kinds requires a type representation
   and interface encoding decision.
+
+### L9. Items deferred to upstream GHC or separate work
+
+- **Internal AST unification and non-argument type syntax (`#25121`,
+  `#24159`):** Merging `HsExpr` and `HsType` into one AST and allowing
+  bare type syntax outside argument positions remain deferred to upstream
+  GHC merges to avoid broad ecosystem and merge-conflict breakage (see E3).
+- **Invisible `@a` binders in pattern synonyms (`#27642`):** Tracked
+  upstream in GHC.
+- **Fixed-width sized primitive type literals (`Int8#` through `Word64#`):**
+  Still rejected with GHC-51819 (see L8) pending an upstream type
+  representation and interface encoding decision.
+- **Dependent Core formalization and termination modalities:** The
+  mechanized soundness proof in `dependent-haskell-core` covers the core
+  fragment; extending mechanization and termination-modality work beyond
+  that kernel is tracked separately while Core Lint checks the compiler IR.

@@ -14,12 +14,12 @@
 # the card example `index :: foreach (xs :: List a) -> Fin (length xs) -> a`, with a static and a run-time list.
 test('RoadmapDependentHaskell', [only_ways(['normal'])], compile_and_run, [''])
 
-# --- dependent-retained-quantifiers: Dependent retained quantifiers (upstream: pending; this fork: Partial)
-# Aggregate card: see dependent-products and dependent-sums for the gaps.
+# --- dependent-retained-quantifiers: Dependent retained quantifiers (upstream: pending; this fork: Implemented)
+# Aggregate card: both dependent-products and dependent-sums are implemented.
 # a retained foreach argument and a retained some package in one program.
 test('RoadmapDependentRetainedQuantifiers', [only_ways(['normal'])], compile_and_run, [''])
 
-# --- dependent-products: Dependent products (upstream: pending; this fork: Partial)
+# --- dependent-products: Dependent products (upstream: pending; this fork: Implemented)
 # foreach with a run-time argument, a dependent match, foreach callbacks, and a certified call as the argument.
 test('RoadmapDependentProducts', [only_ways(['normal'])], compile_and_run, [''])
 # a call of a function without checked equations as a retained argument (IMPLEMENTATION-NOTES L3). GHC Proposal #378 allows `f (reverse xs)`.
@@ -40,12 +40,12 @@ test('RoadmapDependentSumsBrokenMultiCon', [only_ways(['normal'])], compile_and_
 # native dependent Core passes Core, STG and Cmm Lint at -O2 and runs.
 test('RoadmapDependentCoreLanguage', [only_ways(['normal'])], compile_and_run, ['-O2 -dcore-lint -dstg-lint -dcmm-lint'])
 
-# --- universal-promotion: Universal promotion (upstream: pending; this fork: Partial)
-# Aggregate card: see the promotion cards for the gaps.
+# --- universal-promotion: Universal promotion (upstream: pending; this fork: Implemented)
+# Aggregate card: function promotion, syntactic sugar, data family promotion, literals, unboxed types, and classes are implemented.
 # term-level definitions in types: a constructor with an Int field, a structural function, and a method at a known instance.
 test('RoadmapUniversalPromotion', [only_ways(['normal'])], compile, [''])
 
-# --- promote-literals: Promote literals (upstream: pending; this fork: Partial)
+# --- promote-literals: Promote literals (upstream: pending; this fork: Implemented)
 # Int numerals (also negative) at kind Int, Char and Symbol literals, and numerals at a user Peano type through its Num instance.
 test('RoadmapPromoteLiterals', [only_ways(['normal'])], compile_and_run, [''])
 # a string literal at kind String is the list of its characters (GHC #10776).
@@ -67,7 +67,7 @@ test('RoadmapPromoteChar', [only_ways(['normal'])], compile_and_run, [''])
 # Natural and Nat are the same kind.
 test('RoadmapPromoteNatural', [only_ways(['normal'])], compile_and_run, [''])
 
-# --- promote-unboxed-types: Promote unboxed types (upstream: pending; this fork: Partial)
+# --- promote-unboxed-types: Promote unboxed types (upstream: pending; this fork: Implemented)
 # a promoted constructor with an Int field, and a closed family that matches I# 3#.
 test('RoadmapPromoteUnboxedTypes', [only_ways(['normal'])], compile, [''])
 # a promoted constructor with an Integer field and a numeral argument.
@@ -80,7 +80,7 @@ test('RoadmapInferPromotedUnboxedKinds', [only_ways(['normal'])], compile, ['-dc
 # the Core equality (~#) is homogeneous: one kind binder and two types (GHC #17368).
 test('RoadmapHomogeneousEqualityBroken', [only_ways(['normal'])], compile_and_run, ['-package ghc'])
 
-# --- promote-classes: Promote classes (upstream: pending; this fork: Partial)
+# --- promote-classes: Promote classes (upstream: pending; this fork: Implemented)
 # a class method at a known instance in an index, also for a retained receiver and a let-bound receiver; (==) at Bool.
 test('RoadmapPromoteClasses', [only_ways(['normal'])], compile_and_run, [''])
 # a class method in a type that gets its dictionary from a constraint (IMPLEMENTATION-NOTES L5); rigid dictionaries stay abstract until evidence selects an instance.
@@ -102,7 +102,7 @@ test('RoadmapFunctionPromotionBrokenImportedConstant', [only_ways(['normal']), e
 # a direct finite range in a guarded list comprehension
 test('RoadmapPromoteSyntacticSugar', [only_ways(['normal'])], compile, [''])
 
-# --- data-family-promotion: Data family promotion (upstream: pending; this fork: Partial)
+# --- data-family-promotion: Data family promotion (upstream: pending; this fork: Implemented)
 # a data-instance constructor is promoted and matched by a closed type family.
 test('RoadmapDataFamilyPromotion', [only_ways(['normal'])], compile, [''])
 # a dependent match on a retained value of a boxed data-family type refines the types; unlifted fields, class contexts and retained representation binders remain restricted.
