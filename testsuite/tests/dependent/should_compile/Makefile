@@ -185,6 +185,18 @@ ImportedSourceTablesIface:
 	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O0 -c imported_tables/ImportedLemmaClient.hs -iimported_tables
 	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface imported_tables/ImportedLemma.hi | grep -q 'GHC.Internal.Classes.T:&&'
 
+well_founded_hc = '$(TEST_HC)' $(TEST_HC_OPTS) $(ghcThWayFlags) -v0 -fforce-recomp -fwrite-totality -ferase-total-proofs -Werror=non-total
+
+TotalityWellFoundedClosed:
+	mkdir -p library wrong
+	sed 's/ :~: Succ (Succ Zero)$$/ :~: Succ (Succ (Succ Zero))/' TotalityWellFoundedClosed.hs > wrong/TotalityWellFoundedClosed.hs
+	set -e; for opt in 0 2; do \
+	  $(well_founded_hc) -O$$opt -outputdir library -c TotalityWellFoundedClosedProofs.hs; \
+	  $(well_founded_hc) -O$$opt -i -ilibrary -c TotalityWellFoundedClosed.hs; \
+	  (cd wrong && ! $(well_founded_hc) -O$$opt -i -i../library -c TotalityWellFoundedClosed.hs 2> wrong.stderr); \
+	  grep -q 'GHC-83865' wrong/wrong.stderr; \
+	done
+
 # A dependent module builds the table of a function of a home module from its
 # unfolding, in --make mode and in one-shot mode. A change to the body
 # recompiles the client.
