@@ -53,16 +53,16 @@ foreach (n %L :: Nat) -> Vec a n
 forall (n %L :: Nat). Vec a n
 ```
 
-Omitting a mode or writing `%P` selects the programmatic mode. Multiplicity, termination and matchability are independent. For example, `a %1 %L -> b` requires a logical argument and uses it linearly. Preserve the existing meaning of a required erased binder, an invisible retained binder, and an ordinary lazy application. Print an explicit `%L` where needed for the user to recover the type.
+Omitting a mode or writing `%P` selects the programmatic mode. Multiplicity, termination and matchability are independent. The notation `a %1 %L -> b` would combine a linear use with a logical argument. The current checked ordinary arrow requires `Many`. Preserve the existing meaning of a required erased binder, an invisible retained binder, and an ordinary lazy application. Print an explicit `%L` where needed for the user to recover the type.
 
-The checked ordinary source form supports `A %L -> R`. The argument type `A` and result type `R` must be closed, lifted, and structural. Both types have no type parameters. This form uses multiplicity `Many` and matchability `U`.
+The checked ordinary source form supports `A %L -> R`. The argument type `A` and result type `R` must be closed, lifted, and structural. The argument can be a closed application such as `Maybe Bool`. The current result type has no type parameters. This form uses multiplicity `Many` and matchability `U`.
 
 A logical parameter binds a variable. Parentheses and a bang on that
 variable are permitted. An explicit bang or a bang from `Strict` has
 the usual demand on the argument. An explicit lazy pattern is outside
 this form.
 
-A caller can supply a saturated constructor with no type arguments or a variable bound by a logical arrow at the expected type. Each constructor field must meet the same rule, including fields that Haskell evaluates lazily. For `data Flags = Flags Bool Bool`, the checker accepts `Flags True False`. It rejects `Flags True x` if `x` has an ordinary programmatic binding. This check is static and leaves field evaluation unchanged.
+A caller can supply a saturated constructor or a variable bound by a logical arrow at the expected type. For a closed application, the checker uses the type arguments of the expected domain to instantiate the constructor fields. Each constructor field must meet the same rule, including fields that Haskell evaluates lazily. For `data Flags = Flags Bool Bool`, the checker accepts `Flags True False`. It rejects `Flags True x` if `x` has an ordinary programmatic binding. This check is static and leaves field evaluation unchanged.
 
 A logical value argument can share a checked value with a nonrecursive
 `let`. For example, `let x = Succ n; y = x in Succ y` checks if `n` has

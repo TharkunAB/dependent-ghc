@@ -4,7 +4,7 @@ The `system-de` branch adds a checked fragment of Liu and Weirich's System DE to
 
 ## Get the compiler
 
-Start from the public branch. Its history includes the base compiler at `72a72fbbf7` through merge `ca43ec5038`. Use the libraries built in this checkout. The modal compiler writes interface suffix 85. The base compiler uses suffix 84. The Linux build used GHC 9.14.1, Alex 3.5.4.0, Happy 2.1.7, Autoconf, Automake and GCC. Make these tools available on `PATH` before running `./boot`.
+Start from the public branch. The System DE merge `cb9ab6b206` includes the base compiler at `85da58eb0a`. Use the libraries built in this checkout. The modal compiler writes interface suffix 85. The base compiler uses suffix 84. The Linux build used GHC 9.14.1, Alex 3.5.4.0, Happy 2.1.7, Autoconf, Automake and GCC. Make these tools available on `PATH` before running `./boot`.
 
 ```sh
 git clone --branch system-de --single-branch https://github.com/TharkunAB/dependent-ghc.git
@@ -125,6 +125,39 @@ failures, zero unexpected results, and zero framework failures. The harness
 tracked 20 fragile tests. All 43 downstream book checks passed. The Showcase
 at `3d2b7f1082` matched all 648 expected output lines.
 
+### Checked function application and longer argument lists
+
+Compiler `94420a0f9b` checks `Data.Type.Equality.apply` in a reflection
+witness. A proof relating two matchable type functions and a proof relating
+their arguments supply nominal evidence for the two applications. The two
+ordinary case expressions in this example still evaluate their boxed proofs.
+
+```haskell
+liftApplication :: forall f g a b. (f :~: g) -> (a :~: b) -> f a -> g b
+liftApplication fg ab xs = case fg of
+  Refl -> case ab of
+    Refl -> reflectEq
+      (apply (Refl :: f :~: g) (Refl :: a :~: b)) xs
+```
+
+A complete function signature can also put a specified logical `forall`
+after several plain monomorphic arguments. A strict logical value parameter
+still has the ordinary demand of its bang pattern. The unfrozen build took
+58m32s. All eleven selected modal tests passed, including separate clients at
+`-O0` and `-O2`. Both GHC API application tests, the interface binder test,
+the diagnostic checks and the seven snapshot checks passed. Programming
+Language Foundations in Haskell passed all 43 checks. The expanded Showcase
+matched all 648 expected lines on this compiler.
+[Application and demand checks](testsuite/tests/dependent/should_run/SystemDECheckedReflectEq.sh)
+
+The full normal-way suite on this build recorded 11,570 expected passes,
+100 expected failures, zero unexpected functional or framework results, and
+20 fragile tests. Eleven compiler allocation measurements fell below their
+expected ranges. The decreases ranged from 1.1% to 66.4% against the previous
+modal baseline. The largest was `QuickLookOrdinaryChain`, from 148,278,352
+to 49,790,896 bytes. The performance expectation in this commit covers only
+allocation decreases for those eleven tests in the normal way.
+
 ### Earlier verification and downstream setup
 
 The unfrozen two-stage build of `b3d990ae56` took 23m35s on three cores. All 15 selected modal and GHC API tests passed. The HIE test, diagnostic inventory, both export snapshots, parser dependency count and temporary-directory regression also passed. Programming Language Foundations in Haskell passed all 43 checks with library revision `3b3d6e63e9`. The Showcase examples at `b1cbf662b0` matched all 646 expected output lines and passed the remaining HIE and source-hidden client checks on that compiler.
@@ -145,7 +178,7 @@ From the configured checkout, use the Stage 2 driver built above:
 hadrian/build -j3 --flavour=quick --docs=none 'stage1.ghc.ghc.hs.opts += -O1' test \
   --test-compiler="$ghc" --test-have-intree-files --test-way=normal \
   --test-root-dirs=testsuite/tests/dependent/should_run \
-  --only='SystemDELogicalBool LogicalEnumerationArguments SystemDELogicalTidyResult SystemDELogicalTidyResultO2 SystemDEModifierProvenance SystemDEProgrammatic LogicalRetainedEnum SystemDEErasedLogical SystemDECheckedReflectEq SystemDELogicalStructuralCase'
+  --only='SystemDELogicalBool LogicalEnumerationArguments SystemDELogicalTidyResult SystemDELogicalTidyResultO2 SystemDEModifierProvenance SystemDEProgrammatic LogicalRetainedEnum SystemDEErasedLogical SystemDECheckedReflectEq SystemDELogicalStructuralCase SystemDEStrictLogical'
 hadrian/build -j3 --flavour=quick --docs=none 'stage1.ghc.ghc.hs.opts += -O1' test \
   --test-compiler="$ghc" --test-have-intree-files --test-way=normal \
   --test-root-dirs=testsuite/tests/ghc-api \
