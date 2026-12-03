@@ -44,7 +44,8 @@ for opt in O0 O2; do
         cp "$root/SystemDELogicalComputedCase.hs" client/Main.hs
         (
             cd client
-            "$ghc" "${flags[@]}" -i -i../provider-internal -c Main.hs
+            # The known constructor makes one alternative redundant at runtime.
+            "$ghc" "${flags[@]}" -Wno-overlapping-patterns -i -i../provider-internal -c Main.hs
             "$ghc" "${flags[@]}" Main.o ../provider-internal/SystemDELogicalStructuralCase.o -o computed
             ./computed
             for variant in PROGRAMMATIC BOTTOM MISSING DUPLICATE EARLY_DEFAULT FALLBACK GUARD; do
