@@ -20,11 +20,11 @@ After the RTS C API is covered, move GHC callers to Rust entries in small groups
 
 For RTS-only changes, compile changed C and Rust objects directly for the affected ways. Replace their static archive members or relink the shared RTS from existing objects. Check installed libraries and run Haskell programs through the public entry points. Reserve the next Hadrian build for final integration after C API coverage. Defer full `-O0` and `-O2` comparisons until the C files are covered and the RTS is pure Rust.
 
-At `b383d531cd`, 77 of the 181 current RTS C files have no Rust operation. This inventory uses the rebased upstream source list and the current Rust guards; four covered callers use shared headers instead of a guard in their C file. Directory counts include code for other targets and build options.
+At `e9beb270d7`, 76 of the 181 current RTS C files have no Rust operation. This inventory uses the rebased upstream source list and the current Rust guards; four covered callers use shared headers instead of a guard in their C file. Directory counts include code for other targets and build options.
 
 | Source area | Files without a Rust operation | Examples |
 | --- | ---: | --- |
-| RTS root | 24 | `Interpreter.c`, `ThreadPaused.c` |
+| RTS root | 23 | `Interpreter.c`, `ThreadPaused.c` |
 | Storage and GC (`sm`) | 11 | `Storage.c`, `Evac.c`, `Scav.c` |
 | Linker | 15 | `Elf.c`, `MMap.c`, Mach-O and PE loaders |
 | POSIX | 0 | All 13 POSIX files have at least one Rust operation. |
@@ -34,9 +34,9 @@ At `b383d531cd`, 77 of the 181 current RTS C files have no Rust operation. This 
 | Primitive operations | 1 | `longlong.c`, used on 32-bit targets |
 | Wasm | 6 | OS memory, threads, and JavaScript FFI |
 | Windows | 13 | I/O managers, OS memory, threads, and signals |
-| **Total** | **77** | |
+| **Total** | **76** | |
 
-Complete the native x86-64 paths first. Then use target builds and running programs for the Windows, Wasm, 32-bit, and architecture-specific linker files. The 104 touched files also need their remaining C operations triaged before the RTS is pure Rust.
+Complete the native x86-64 paths first. Then use target builds and running programs for the Windows, Wasm, 32-bit, and architecture-specific linker files. The 105 touched files also need their remaining C operations triaged before the RTS is pure Rust.
 
 At `c3bc290292`, C resolves the owner of an interior compact closure before its liveness check. At `40e224cf7e`, the Rust liveness path does the same. At `015c081f4e`, C uses owner metadata for nonmoving weak keys and debug checks. The registered static and shared RTS libraries passed the live interior-key regression and the dead-key finalizer witness under copying and nonmoving GC. The direct shared libraries retained their dynamic symbol sets.
 
@@ -162,6 +162,10 @@ At `b383d531cd`, `Threads.c` delegates pointer equality, numeric thread-ID order
 Two Haskell workers pinned to separate capabilities reproduced a ThreadSanitizer race in the C allocation-limit entries while they updated another thread. An owner-message candidate removed the race report but changed the final flag state because the capability inbox processes queued updates in reverse order. It was discarded. Preserve call ordering in the C correction before porting these entries. Review scheduler and Cmm flag accesses, and keep Cmm changes for the later phase.
 
 Eight static and shared C programs matched saved C output for 10,000 thread-ID pairs in each way. Eight Haskell programs checked Eq, Ord, and Show after GC. The four shared libraries retained their dynamic symbol sets and load metadata. C syntax checks covered four native ways, the ThreadSanitizer fallback, and profiling. The installed threaded shared RTS reached the Rust ID reader during a Haskell Show call; the linker folded that reader with an identical existing Rust word getter. There was no Hadrian build, full compiler build, other-target run, or performance measurement for this change.
+
+At `e9beb270d7`, the threaded `sendMessage` path in `Messages.c` asks Rust to link a message to the current inbox head and publish the new head with a relaxed atomic store. C keeps the capability lock, debug validation, GC mutation record, and wakeup decision. The message handlers remain in C. `Messages.c` is partial; first-touch coverage rises to **105/181**.
+
+A direct comparison matched 4,096 sequential inbox pushes against C. Four threaded static and shared Haskell programs matched the saved output for 100 cross-capability `throwTo` rounds. GDB reached the Rust helper from installed shared RTS paths for thread scheduling and MVar wakeup. All four shared libraries retained their dynamic symbol sets and load metadata. C syntax checks covered four native ways, the ThreadSanitizer fallback, and profiling. There was no Hadrian build, full compiler build, other-target run, or performance measurement for this change.
 
 At `27352bc3e2`, C clamps positive poll waits before adding the rounding increment. UBSan reproduced signed overflow for a wait near `INT64_MAX`; corrected C matched a safe division-and-remainder oracle on 1,000,012 values. Corrected C and Rust then matched a separate oracle on 1,000,012 direct cases per conversion, including zero, indefinite waits, saturation, and unchanged output structs for indefinite waits. Nine paired process-CPU measurements of 20 million calls to each conversion gave median Rust/C ratios of 1.072 for short waits, 1.019 for capped waits, and 1.189 for zero or indefinite waits. These direct-call timings do not measure event-loop time.
 
