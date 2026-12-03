@@ -946,3 +946,8 @@ plugins are unaffected.
   zero returned through a primitive helper. The pair tests cover an ordinary
   decimal that desugars to a boxed literal and explicitly boxed negative
   zero. The checked pair equation leaves a `negate` call opaque.
+  `NativePromotedUnboxedSumIface` uses Template Haskell to name both sum
+  alternatives. It checks matching through an interface, also with a sum
+  field in an unlifted datatype or newtype. It checks ordinary sum syntax
+  with `DependentTypes` disabled and keeps the diagnostics for
+  representation-polymorphic runtime binders.
