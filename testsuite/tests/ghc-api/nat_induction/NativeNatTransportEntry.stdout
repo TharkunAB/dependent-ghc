@@ -9,6 +9,10 @@ PASS native entry double.s | transportDouble_info
 PASS native entry reset.s | transportReset_info
 PASS native entry unmatchable.s | transportUnmatchable_info
 PASS native entry list.s | transportList_info
+PASS native entry assoc.s | transportAssoc_info
+REJECT blockedAssoc.s | parameterized Nat induction requires one binary closed family with two equations
+REJECT refinedAssoc.s | binary Nat family does not reduce at a constructor with a rigid parameter
+REJECT partialAssoc.s | parameterized Nat induction requires one binary closed family with two equations
 REJECT otherFiber.s | expected both payloads to use the same indexed type constructor
 REJECT tooLargeNumeral.s | fixed Nat numeral exceeds the native literal bound
 REJECT alienZero.s | expected a fixed finite Nat argument or a unique owned FromNatural equation

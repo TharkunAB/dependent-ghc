@@ -94,6 +94,13 @@ run = do
     positive (generate ncg "unmatchable.s" unmatchable) "unmatchable.s" "transportUnmatchable_info"
     list <- lookupDecl "transportList"
     positive (generate ncg "list.s" list) "list.s" "transportList_info"
+    assoc <- lookupDecl "transportAssoc"
+    positive (generate ncg "assoc.s" assoc) "assoc.s" "transportAssoc_info"
+    let badFamily = "parameterized Nat induction requires one binary closed family with two equations"
+    rejectDecl lookupDecl (generate ncg) "blockedAssoc" badFamily
+    rejectDecl lookupDecl (generate ncg) "refinedAssoc"
+      "binary Nat family does not reduce at a constructor with a rigid parameter"
+    rejectDecl lookupDecl (generate ncg) "partialAssoc" badFamily
     rejectDecl lookupDecl (generate ncg) "otherFiber" "expected both payloads to use the same indexed type constructor"
     rejectDecl lookupDecl (generate ncg) "tooLargeNumeral" "fixed Nat numeral exceeds the native literal bound"
     rejectDecl lookupDecl (generate ncg) "alienZero" "expected a fixed finite Nat argument or a unique owned FromNatural equation"

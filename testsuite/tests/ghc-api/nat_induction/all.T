@@ -44,6 +44,7 @@ test('NatNativeDriver',
                    'NatNativeBoxedTheorem.hs', 'NatNativeBoxedClient.hs',
                    'NatNativeBoxedList.hs', 'NatNativeBoxedListClient.hs',
                    'NatNativeListTransport.hs', 'NatNativeListClient.hs',
+                   'NatNativeAssocTransport.hs', 'NatNativeAssocClient.hs',
                    'NatNativeCallbackProvider.hs', 'NatNativeCallbackClient.hs'] +
                   [nat_example + file for file in ['Rows.hs', 'WholeTransport.hs', 'RowClient.hs',
                                                    'FiberTransport.hs', 'FiberClient.hs']])],

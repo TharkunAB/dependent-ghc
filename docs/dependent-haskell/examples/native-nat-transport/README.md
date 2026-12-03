@@ -118,3 +118,32 @@ Induction proves equality of the indices before the transport applies the
 predicate. This works for a constant predicate as well as an injective one.
 The client's `rewrite` is the ordinary library function. It pattern matches
 on the boxed equality.
+
+## Transport along associativity
+
+A Nat transport can bind two additional specified logical parameters.
+Put the induction index first in the transport signature. Put the two
+parameters first in the retained proof, and forward them explicitly
+when you apply the proof and when the proof calls itself.
+
+```haskell
+associate ::
+  forall (m %L :: Length) (k %L :: Length). foreach (n %L :: Length) ->
+  Join (Join n m) k :~: Join n (Join m k)
+associate Start = Refl
+associate (Next n) = case associate @m @k n of Refl -> Refl
+
+transport ::
+  forall (n %L :: Length) (m %L :: Length) (k %L :: Length) (p :: Length -> Type).
+  p (Join (Join n m) k) -> p (Join n (Join m k))
+transport payload = reflectEq (associate @m @k n) payload
+```
+
+This form checks a bounded motive over one binary Peano family.
+The family must have the ordinary zero and successor equations for
+every second argument. The producer uses these equations to check
+finiteness under logical substitutions. The common base can stay
+open in the parameters, as `Join m k` does here. At each step the
+two reductions must put their own recursive endpoints under the
+same successor context. The parameters stay erased in the native
+entry, and the entry returns the original payload.

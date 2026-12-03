@@ -187,6 +187,20 @@ check_example() {
             flags=("-O$opt" -dcore-lint -dstg-lint -odir ../interfaces -hidir ../interfaces)
             "${ghc[@]}" "${flags[@]}" -c NativeNatSchema.hs
             "${ghc[@]}" "${flags[@]}" -i../interfaces "$flag" -c "$provider.hs"
+            if [[ "$case_name" == Assoc && "$opt" == 0 ]]; then
+                mkdir wrong-parameters
+                sed 's/reflectEq (associate @m @k n)/reflectEq (associate @k @m n)/' \
+                    "$provider.hs" > "wrong-parameters/$provider.hs"
+                status=0
+                "${ghc[@]}" -fforce-recomp -i../interfaces "$flag" \
+                    -c "wrong-parameters/$provider.hs" > rejected.log 2>&1 || status=$?
+                [[ "$status" == 1 ]] && grep -Fq 'proof must forward the lexical erased parameters in order' rejected.log || {
+                    cat rejected.log >&2
+                    exit 1
+                }
+                test ! -e "wrong-parameters/$provider.o"
+                printf 'REJECT reordered logical association parameters\n'
+            fi
         )
         (
             cd "$here/client"
@@ -217,6 +231,7 @@ check_example() {
 }
 check_example Double doubling '(17,19)'
 check_example List list '([False,True],[False])'
+check_example Assoc associativity '[7,8]'
 
 boxed="$work/boxed"
 mkdir -p "$boxed/provider/Sample" "$boxed/client" "$boxed/build"
