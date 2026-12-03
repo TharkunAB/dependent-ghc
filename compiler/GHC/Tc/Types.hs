@@ -668,6 +668,16 @@ data SourceCheckState = SourceCheckState
     -- loaded external interfaces in 'eps_PIT'.
   , scs_type_eval_bodies :: !(Map Module (Maybe IfaceTypeEvalBodies))
     -- ^ Per-module cache of decoded @ghc.type-eval-bodies.v1@ interface fields.
+  , scs_checked_source_uses :: !((Int, Int), NameEnv (Maybe Id, NameEnv Id))
+    -- ^ Per-module cache of verified 'tcLookupSourceTableIdAt' results, keyed
+    -- by @(sizeModuleEnv (eps_PIT eps), length (tcg_rules env))@ and
+    -- @(idName actual, first)@. Cleared by 'installSourceTables'.
+    -- See Note [Caching verified source table uses] in GHC.Tc.Gen.SourceTable.
+  , scs_checked_family_uses :: !((Int, Int), NameEnv (Bool, NameSet))
+    -- ^ Per-module cache of verified 'sourceTableFamilyUseAt' calls, keyed by
+    -- @(sizeModuleEnv (eps_PIT eps), length (tcg_rules env))@ and
+    -- @(tyConName table, first)@. Cleared by 'installSourceTables'.
+    -- See Note [Caching verified source table uses] in GHC.Tc.Gen.SourceTable.
   }
 
 -- | Initial empty 'SourceCheckState'.
@@ -685,6 +695,8 @@ emptySourceCheckState = SourceCheckState
   , scs_closed_eval_cache = M.empty
   , scs_visible_rules = Nothing
   , scs_type_eval_bodies = M.empty
+  , scs_checked_source_uses = ((0, 0), emptyNameEnv)
+  , scs_checked_family_uses = ((0, 0), emptyNameEnv)
   }
 
 -- | 'TcGblEnv' describes the top-level of the module at the

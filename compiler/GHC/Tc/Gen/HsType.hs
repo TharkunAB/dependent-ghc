@@ -3234,13 +3234,14 @@ tc_hs_lit_ty :: TcTyMode
              -> TcM TcType
 tc_hs_lit_ty mode rn_ty (HsNatural _ lit) exp_kind
   = do let n = il_value lit
-       boxed_lit <- tcBoxedNumeral exp_kind n
-       number <- case boxed_lit of
-         Nothing | n < 0 -> Maybe.firstJustsM
-           [ tcCheckedGroundNumeral mode exp_kind n
-           , tcAbstractNegativeNumeral mode exp_kind n
-           ]
-         _ -> pure boxed_lit
+       number <- if n < 0
+                 then Maybe.firstJustsM
+                   [ tcScopedNegativeNumeral mode exp_kind n
+                   , tcBoxedNumeral exp_kind n
+                   , tcCheckedGroundNumeral mode exp_kind n
+                   , tcAbstractNegativeNumeral mode exp_kind n
+                   ]
+                 else tcBoxedNumeral exp_kind n
        case number of
          Just (ty, kind) -> checkExpKind mode rn_ty ty kind exp_kind
          Nothing -> do
@@ -3436,6 +3437,29 @@ tcBoxedNumeral (Check expected) n = do
     else pure Nothing
 tcBoxedNumeral (Infer _) _ = pure Nothing
 
+-- | Represent a negative numeral with a dictionary bound in its signature.
+-- See Note [Ground Num type numerals].
+tcScopedNegativeNumeral :: TcTyMode -> ExpKind -> Integer -> TcM (Maybe (Type, Kind))
+tcScopedNegativeNumeral mode (Check expected) n
+  | not (null (mode_dictionaries mode)) = runMaybeT $ do
+      rebindable <- lift (xoptM LangExt.RebindableSyntax)
+      guard (not rebindable)
+      target <- lift (liftZonkM (zonkTcType expected))
+      selector <- lift (lookupOrig (mkGhcInternalModule (fsLit "GHC.Internal.Num")) fromIntegerClassOpOcc)
+      method <- MaybeT (tcLookupIdMaybe selector)
+      (predicate, domain, result) <- MaybeT (pure (Core.nativeClassSelectorTys method [target]))
+      guard (domain `tcEqType` integerTy && result `tcEqType` target)
+      dict <- case Core.projectUniqueClassDict predicate (mode_dictionaries mode) of
+        Core.ScopedDirectDict d -> pure d
+        Core.ScopedSuperclassDict d _ -> pure d
+        Core.ScopedNoDict -> MaybeT (pure Nothing)
+        Core.ScopedAmbiguousDict -> lift $
+          failWithTc (TcRnRetainedQuantificationError RetainedCallIndex)
+      guard (isNativeClassDictionaryId dict)
+      (operand, _) <- MaybeT (tcBoxedNumeral (Check integerTy) n)
+      pure (ClassAppTy method [target] (TermVarTy dict) operand result, result)
+tcScopedNegativeNumeral _ _ _ = pure Nothing
+
 -- | Read back an integer literal using the known ground Num instance.
 -- See Note [Ground Num type numerals].
 tcCheckedGroundNumeral :: TcTyMode -> ExpKind -> Integer -> TcM (Maybe (Type, Kind))
@@ -3469,6 +3493,10 @@ nonnegative literal first tries the registered FromNatural conversion.
 Use the same dictionary check as a promoted method call. Use the closed
 call path for evaluation, readback, visibility and rule checks. The
 symbolic observer does not reflect the unlifted Integer payload.
+
+When a retained signature binds the Num evidence, keep the exact local
+dictionary in ClassAppTy. The operand is the signed boxed Integer.
+Select this dictionary before trying the built-in representation.
 
 An unconstrained numeral keeps the Natural kind and its negative-literal
 error. A lexical Num constraint at an abstract kind gives no method body
@@ -6141,8 +6169,13 @@ prepareClosedCallResult _ (ClosedFamilyValue _ action) = return action
 closedCallRuntimeOperand :: Name -> ClosedCallValue -> TcM Core.CoreExpr
 closedCallRuntimeOperand _ (OrdinaryClosedCall _ _ expression) = expression
 closedCallRuntimeOperand name (ClosedFamilyValue loc action) = do
-  checked <- action
+  checked0 <- action
   setSrcSpan loc $ do
+    checked <- if noFreeVarsOfType checked0 && not (isTyFamFree checked0)
+      then do
+        norm_loc <- getCtLocM AnnOrigin Nothing
+        reductionReducedType <$> tcRewriteFamilyAxioms norm_loc checked0
+      else return checked0
     value <- tcDecodeClosedCallOperand name checked
     case value of
       Just argument -> return argument
@@ -6191,7 +6224,13 @@ tcTypeLambdaValue owner callback = runMaybeT $ do
     reflect env ty
       | Just tv <- getTyVar_maybe ty, Just v <- lookupVarEnv env tv =
           pure (Core.Var v)
-      | noFreeVarsOfType ty = MaybeT (tcDecodeClosedCallOperand owner ty)
+      | noFreeVarsOfType ty = MaybeT $ do
+          ty' <- if isTyFamFree ty
+            then pure ty
+            else do
+              norm_loc <- getCtLocM AnnOrigin Nothing
+              reductionReducedType <$> tcRewriteFamilyAxioms norm_loc ty
+          tcDecodeClosedCallOperand owner ty'
       | Just (con, args) <- splitPromotedDataConApp ty
       , Just (parent, parameters) <- splitTyConApp_maybe (typeKind ty)
       , parent == dataConTyCon con, isBoxedDataTyCon parent
@@ -6558,10 +6597,17 @@ tcPlanClosedTree mode ordinary hint root arguments = do
     default_empty _ = return ()
 
     verify _ (ClosedLiteral name arg literal) = do
-      checked <- liftZonkM (zonkTcType literal)
-      unless (noFreeVarsOfType checked) $ setSrcSpanA (getLoc arg) $
+      checked0 <- liftZonkM (zonkTcType literal)
+      unless (noFreeVarsOfType checked0) $ setSrcSpanA (getLoc arg) $
         failWithTc (TcRnClosedTypeEval name
           "The constructor literal does not determine a closed operand kind.")
+      -- Normalize ground type-family applications inside constructor literals
+      -- (for example nested FromNatural conversions) before closed decoding.
+      checked <- if isTyFamFree checked0
+        then return checked0
+        else setSrcSpanA (getLoc arg) $ do
+          norm_loc <- getCtLocM AnnOrigin Nothing
+          reductionReducedType <$> tcRewriteFamilyAxioms norm_loc checked0
       return (ClosedLiteral name arg checked)
     verify _ (ClosedCallback loc fun ty) = setSrcSpan loc $ do
       checked <- liftZonkM (zonkTcType ty)

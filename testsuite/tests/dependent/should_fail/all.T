@@ -631,3 +631,7 @@ test('NativePolymorphicNegativeNumeralWrong',
      [only_ways(['normal']), grep_errmsg(r"(Couldn't match type)", [1]),
       extra_files(['../should_compile/NativePolymorphicNegativeNumeralProvider.hs'])],
      multimod_compile_fail, ['NativePolymorphicNegativeNumeralWrong', '-v0 -fno-zap-coercions'])
+test('ClosedEvalNestedNumeralWrong',
+     [only_ways(['normal']), grep_errmsg(r'(GHC-83865)', [1]),
+      extra_files(['../should_compile/ClosedEvalNestedNumeralProvider.hs'])],
+     multimod_compile_fail, ['ClosedEvalNestedNumeralWrong', '-v0'])

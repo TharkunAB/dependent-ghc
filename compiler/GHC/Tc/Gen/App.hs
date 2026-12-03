@@ -952,40 +952,78 @@ runAppUnpackScopeIf True exp_res_ty body_action = do
             = XExpr (NativeExistsQualUnpack ev p s result_ty e (noLocA acc))
       pure $ foldr wrap_opened inner_body pkgs
 
--- | Test whether a type mentions an implicit existential quantifier within a
--- bounded synonym/closed-family expansion depth.
-typeHasImplicitExists :: Int -> Type -> Bool
-typeHasImplicitExists depth0 = go depth0 []
+{- Note [O(V+E) implicit-existential pre-scan]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+'spineMayUnpackImplicitExists' and 'rnExprMayHaveImplicitExists' check whether
+an application spine or expression can mention an implicit existential or
+qualified pair (@C /\\ t@), so 'tcOrdinaryApp' can skip creating an inner
+unpack level when none can appear.
+
+Closed type families and type synonyms can form large mutually recursive call
+graphs (for example, certified source-table families). Threading a shared
+visited 'NameSet' through 'typeHasImplicitExistsWith' and
+'checkTyConHasImplicitExistsWith' expands each reachable synonym or closed
+family at most once per pre-scan instead of exploring exponential paths,
+because a 'TyCon'\'s synonym RHS or closed-family branch RHSs do not depend on
+its call-site arguments. Threading a visited 'Id' 'NameSet' through
+'rnExprMayHaveImplicitExistsWith' likewise checks each referenced identifier at
+most once per spine pre-scan.
+-}
+
+-- | Test whether a type transitively mentions an implicit existential
+-- quantifier or qualified pair (@C /\\ t@), threading the set of already
+-- expanded synonym and closed-family 'TyCon' names.
+-- See Note [O(V+E) implicit-existential pre-scan].
+typeHasImplicitExistsWith :: NameSet -> Type -> (Bool, NameSet)
+typeHasImplicitExistsWith seen0 = go seen0
   where
-    go !depth !seen ty
-      | depth <= 0 = False
-      | Just ty' <- coreView ty = go (depth - 1) seen ty'
+    go !seen ty
+      | Just ty' <- coreView ty = go seen ty'
       | otherwise = case ty of
-          ExistsTy ImplicitExists _ _ -> True
-          ExistsTy ExplicitExists b r ->
-            go (depth - 1) seen (tyVarKind b) || go (depth - 1) seen r
-          ForAllTy _ b r ->
-            go (depth - 1) seen (varType (binderVar b)) || go (depth - 1) seen r
+          ExistsTy ImplicitExists _ _ -> (True, seen)
+          ExistsTy ExplicitExists b r -> go2 seen (tyVarKind b) r
+          ForAllTy _ b r              -> go2 seen (varType (binderVar b)) r
           FunTy { ft_ma = ma, ft_mult = mult, ft_arg = a, ft_res = r } ->
-            go (depth - 1) seen ma
-            || go (depth - 1) seen mult
-            || go (depth - 1) seen a
-            || go (depth - 1) seen r
-          AppTy f a ->
-            go (depth - 1) seen f || go (depth - 1) seen a
-          CastTy t _ -> go (depth - 1) seen t
-          TyConApp tc tys ->
-            (case tys of
-               [_, _] -> occNameFS (nameOccName (tyConName tc)) == fsLit "/\\"
-               _      -> False)
-            || any (go (depth - 1) seen) tys
-            || (let u = getUnique tc
-                in not (u `elem` seen)
-                   && let seen' = u : seen
-                      in maybe False (go (depth - 1) seen') (synTyConRhs_maybe tc)
-                         || maybe False (any (go (depth - 1) seen' . coAxBranchRHS) . fromBranches . coAxiomBranches)
-                                        (closedFamilyTyConCoAxiom_maybe tc))
-          _ -> False
+            go4 seen ma mult a r
+          AppTy f a                   -> go2 seen f a
+          CastTy t _                  -> go seen t
+          TyConApp tc tys
+            | [_, _] <- tys
+            , occNameFS (nameOccName (tyConName tc)) == fsLit "/\\" -> (True, seen)
+            | otherwise ->
+                case goList seen tys of
+                  hit@(True, _)  -> hit
+                  (False, seen1) -> checkTyConHasImplicitExistsWith seen1 tc
+          _ -> (False, seen)
+
+    go2 !seen a b = case go seen a of
+      hit@(True, _)  -> hit
+      (False, seen1) -> go seen1 b
+
+    go4 !seen a b c d = case go2 seen a b of
+      hit@(True, _)  -> hit
+      (False, seen1) -> go2 seen1 c d
+
+    goList !seen [] = (False, seen)
+    goList !seen (t : ts) = case go seen t of
+      hit@(True, _)  -> hit
+      (False, seen1) -> goList seen1 ts
+
+checkTyConHasImplicitExistsWith :: NameSet -> TyCon -> (Bool, NameSet)
+checkTyConHasImplicitExistsWith !seen tc
+  | Just rhs <- synTyConRhs_maybe tc = visit_tc [rhs]
+  | Just ax  <- closedFamilyTyConCoAxiom_maybe tc =
+      visit_tc (map coAxBranchRHS (fromBranches (coAxiomBranches ax)))
+  | otherwise = (False, seen)
+  where
+    nm = tyConName tc
+    visit_tc rhs_tys
+      | nm `elemNameSet` seen = (False, seen)
+      | otherwise             = go_rhss (extendNameSet seen nm) rhs_tys
+    go_rhss !s [] = (False, s)
+    go_rhss !s (r : rs) = case typeHasImplicitExistsWith s r of
+      hit@(True, _) -> hit
+      (False, s')   -> go_rhss s' rs
 
 lookupDeclaredIdMaybe :: Name -> TcM (Maybe Id)
 lookupDeclaredIdMaybe name = do
@@ -1015,91 +1053,135 @@ lookupDeclaredTyConMaybe name = do
               _         -> Nothing
       | otherwise -> pure Nothing
 
-hsTypeMayHaveImplicitExists :: LHsType GhcRn -> TcM Bool
-hsTypeMayHaveImplicitExists (L _ ty) = case ty of
-  HsParTy _ t -> hsTypeMayHaveImplicitExists t
-  XHsType (HsTypeExistsRn ImplicitExists _ _) -> pure True
-  XHsType (HsTypeExistsRn ExplicitExists _ b) -> hsTypeMayHaveImplicitExists b
-  HsAppTy _ f a -> (||) <$> hsTypeMayHaveImplicitExists f <*> hsTypeMayHaveImplicitExists a
-  HsAppKindTy _ f k -> (||) <$> hsTypeMayHaveImplicitExists f <*> hsTypeMayHaveImplicitExists k
-  HsFunTy _ _ a r -> (||) <$> hsTypeMayHaveImplicitExists a <*> hsTypeMayHaveImplicitExists r
-  HsForAllTy { hst_body = b } -> hsTypeMayHaveImplicitExists b
-  HsQualTy { hst_body = b } -> hsTypeMayHaveImplicitExists b
-  HsTupleTy _ _ ts -> anyM hsTypeMayHaveImplicitExists ts
-  HsListTy _ t -> hsTypeMayHaveImplicitExists t
-  HsKindSig _ t k -> (||) <$> hsTypeMayHaveImplicitExists t <*> hsTypeMayHaveImplicitExists k
-  HsOpTy _ l op r -> anyM hsTypeMayHaveImplicitExists [l, op, r]
+data ImplicitExistsScan = ImplicitExistsScan
+  { ies_seen_ids :: !NameSet
+  , ies_seen_tcs :: !NameSet
+  }
+
+emptyImplicitExistsScan :: ImplicitExistsScan
+emptyImplicitExistsScan = ImplicitExistsScan emptyNameSet emptyNameSet
+
+scanAnyM :: Foldable t
+         => (ImplicitExistsScan -> a -> TcM (Bool, ImplicitExistsScan))
+         -> ImplicitExistsScan -> t a -> TcM (Bool, ImplicitExistsScan)
+scanAnyM f = go
+  where
+    go !st xs = go_list st (foldr (:) [] xs)
+    go_list !st [] = pure (False, st)
+    go_list !st (x : xs) = do
+      (hit, st') <- f st x
+      if hit then pure (True, st') else go_list st' xs
+
+scanOrM :: (ImplicitExistsScan -> TcM (Bool, ImplicitExistsScan))
+        -> (ImplicitExistsScan -> TcM (Bool, ImplicitExistsScan))
+        -> ImplicitExistsScan -> TcM (Bool, ImplicitExistsScan)
+scanOrM f g !st = do
+  (hit, st') <- f st
+  if hit then pure (True, st') else g st'
+
+hsTypeMayHaveImplicitExistsWith :: ImplicitExistsScan -> LHsType GhcRn -> TcM (Bool, ImplicitExistsScan)
+hsTypeMayHaveImplicitExistsWith !st (L _ ty) = case ty of
+  HsParTy _ t -> hsTypeMayHaveImplicitExistsWith st t
+  XHsType (HsTypeExistsRn ImplicitExists _ _) -> pure (True, st)
+  XHsType (HsTypeExistsRn ExplicitExists _ b) -> hsTypeMayHaveImplicitExistsWith st b
+  HsAppTy _ f a -> scanOrM (`hsTypeMayHaveImplicitExistsWith` f) (`hsTypeMayHaveImplicitExistsWith` a) st
+  HsAppKindTy _ f k -> scanOrM (`hsTypeMayHaveImplicitExistsWith` f) (`hsTypeMayHaveImplicitExistsWith` k) st
+  HsFunTy _ _ a r -> scanOrM (`hsTypeMayHaveImplicitExistsWith` a) (`hsTypeMayHaveImplicitExistsWith` r) st
+  HsForAllTy { hst_body = b } -> hsTypeMayHaveImplicitExistsWith st b
+  HsQualTy { hst_body = b } -> hsTypeMayHaveImplicitExistsWith st b
+  HsTupleTy _ _ ts -> scanAnyM hsTypeMayHaveImplicitExistsWith st ts
+  HsListTy _ t -> hsTypeMayHaveImplicitExistsWith st t
+  HsKindSig _ t k -> scanOrM (`hsTypeMayHaveImplicitExistsWith` t) (`hsTypeMayHaveImplicitExistsWith` k) st
+  HsOpTy _ l op r -> scanAnyM hsTypeMayHaveImplicitExistsWith st [l, op, r]
   HsTyVar _ _ (L _ (WithUserRdr _ name))
     | isTcOcc (nameOccName name) ->
         if occNameFS (nameOccName name) == fsLit "/\\"
-        then pure True
+        then pure (True, st)
+        else if name `elemNameSet` ies_seen_tcs st
+        then pure (False, st)
         else do
           mb_tc <- lookupDeclaredTyConMaybe name
-          let check_tc tc =
-                maybe False (typeHasImplicitExists 16) (synTyConRhs_maybe tc)
-                || maybe False (any (typeHasImplicitExists 16 . coAxBranchRHS) . fromBranches . coAxiomBranches)
-                               (closedFamilyTyConCoAxiom_maybe tc)
-          pure (maybe False check_tc mb_tc)
-  _ -> pure False
+          case mb_tc of
+            Nothing -> pure (False, st { ies_seen_tcs = extendNameSet (ies_seen_tcs st) name })
+            Just tc ->
+              let (hit, tcs') = checkTyConHasImplicitExistsWith (ies_seen_tcs st) tc
+              in pure (hit, st { ies_seen_tcs = extendNameSet tcs' name })
+  _ -> pure (False, st)
 
 rnExprMayHaveImplicitExists :: LHsExpr GhcRn -> TcM Bool
-rnExprMayHaveImplicitExists (L _ expr) = case expr of
-  HsPar _ e -> rnExprMayHaveImplicitExists e
+rnExprMayHaveImplicitExists expr = fst <$> rnExprMayHaveImplicitExistsWith emptyImplicitExistsScan expr
+
+rnExprMayHaveImplicitExistsWith :: ImplicitExistsScan -> LHsExpr GhcRn -> TcM (Bool, ImplicitExistsScan)
+rnExprMayHaveImplicitExistsWith !st (L _ expr) = case expr of
+  HsPar _ e -> rnExprMayHaveImplicitExistsWith st e
   HsVar _ lname
     | let name = unLocWithUserRdr lname
-    , not (isDataOcc (nameOccName name)) -> do
-        mb_id <- lookupDeclaredIdMaybe name
-        case mb_id of
-          Nothing -> pure False
-          Just ident -> typeHasImplicitExists 16 <$> liftZonkM (zonkTcType (varType ident))
-  HsApp _ f a -> (||) <$> rnExprMayHaveImplicitExists f <*> rnExprMayHaveImplicitExists a
-  HsAppType _ f hswc -> (||) <$> rnExprMayHaveImplicitExists f <*> hsTypeMayHaveImplicitExists (hswc_body hswc)
-  OpApp _ l op r -> anyM rnExprMayHaveImplicitExists [l, op, r]
-  SectionL _ e op -> (||) <$> rnExprMayHaveImplicitExists e <*> rnExprMayHaveImplicitExists op
-  SectionR _ op e -> (||) <$> rnExprMayHaveImplicitExists op <*> rnExprMayHaveImplicitExists e
+    , not (isDataOcc (nameOccName name)) ->
+        if name `elemNameSet` ies_seen_ids st
+        then pure (False, st)
+        else do
+          mb_id <- lookupDeclaredIdMaybe name
+          case mb_id of
+            Nothing -> pure (False, st { ies_seen_ids = extendNameSet (ies_seen_ids st) name })
+            Just ident -> do
+              ty <- zonkAppTypeIfNeeded (varType ident)
+              let (hit, tcs') = typeHasImplicitExistsWith (ies_seen_tcs st) ty
+              pure (hit, ImplicitExistsScan (extendNameSet (ies_seen_ids st) name) tcs')
+  HsApp _ f a -> scanOrM (`rnExprMayHaveImplicitExistsWith` f) (`rnExprMayHaveImplicitExistsWith` a) st
+  HsAppType _ f hswc -> scanOrM (`rnExprMayHaveImplicitExistsWith` f) (`hsTypeMayHaveImplicitExistsWith` hswc_body hswc) st
+  OpApp _ l op r -> scanAnyM rnExprMayHaveImplicitExistsWith st [l, op, r]
+  SectionL _ e op -> scanOrM (`rnExprMayHaveImplicitExistsWith` e) (`rnExprMayHaveImplicitExistsWith` op) st
+  SectionR _ op e -> scanOrM (`rnExprMayHaveImplicitExistsWith` op) (`rnExprMayHaveImplicitExistsWith` e) st
   ExprWithTySig _ e (HsWC { hswc_body = L _ (HsSig { sig_body = body }) }) ->
-    (||) <$> rnExprMayHaveImplicitExists e <*> hsTypeMayHaveImplicitExists body
-  ExplicitTuple _ args _ -> anyM id [rnExprMayHaveImplicitExists e | Present _ e <- args]
-  ExplicitList _ exprs -> anyM rnExprMayHaveImplicitExists exprs
-  HsIf _ p t f -> anyM rnExprMayHaveImplicitExists [p, t, f]
-  HsMultiIf _ grhss -> anyM (\(L _ (GRHS _ _ b)) -> rnExprMayHaveImplicitExists b) grhss
+    scanOrM (`rnExprMayHaveImplicitExistsWith` e) (`hsTypeMayHaveImplicitExistsWith` body) st
+  ExplicitTuple _ args _ -> scanAnyM rnExprMayHaveImplicitExistsWith st [e | Present _ e <- args]
+  ExplicitList _ exprs -> scanAnyM rnExprMayHaveImplicitExistsWith st exprs
+  HsIf _ p t f -> scanAnyM rnExprMayHaveImplicitExistsWith st [p, t, f]
+  HsMultiIf _ grhss -> scanAnyM (\s (L _ (GRHS _ _ b)) -> rnExprMayHaveImplicitExistsWith s b) st grhss
   HsCase _ scrut (MG { mg_alts = L _ alts }) ->
-    (||) <$> rnExprMayHaveImplicitExists scrut <*> anyM match_may alts
-  HsLet _ binds body -> (||) <$> binds_may binds <*> rnExprMayHaveImplicitExists body
-  _ -> pure False
+    scanOrM (`rnExprMayHaveImplicitExistsWith` scrut) (\s -> scanAnyM match_may s alts) st
+  HsLet _ binds body -> scanOrM (`binds_may` binds) (`rnExprMayHaveImplicitExistsWith` body) st
+  _ -> pure (False, st)
   where
-    match_may (L _ Match { m_grhss = GRHSs _ grhss lbinds }) =
-      (||) <$> binds_may lbinds <*> anyM (\(L _ (GRHS _ _ b)) -> rnExprMayHaveImplicitExists b) grhss
+    match_may s (L _ Match { m_grhss = GRHSs _ grhss lbinds }) =
+      scanOrM (`binds_may` lbinds)
+              (\s1 -> scanAnyM (\s2 (L _ (GRHS _ _ b)) -> rnExprMayHaveImplicitExistsWith s2 b) s1 grhss)
+              s
 
-    binds_may (L _ (HsValBinds _ (XValBindsLR (HsVBG groups sigs)))) = do
-      sig_hit <- anyM sig_may sigs
-      if sig_hit then pure True else anyM bind_may [b | (_, bs) <- groups, L _ b <- bs]
-    binds_may _ = pure False
+    binds_may s (L _ (HsValBinds _ (XValBindsLR (HsVBG groups sigs)))) =
+      scanOrM (\s1 -> scanAnyM sig_may s1 sigs)
+              (\s1 -> scanAnyM bind_may s1 [b | (_, bs) <- groups, L _ b <- bs])
+              s
+    binds_may s _ = pure (False, s)
 
-    sig_may (L _ (TypeSig _ _ _ (HsWC { hswc_body = L _ (HsSig { sig_body = body }) }))) =
-      hsTypeMayHaveImplicitExists body
-    sig_may _ = pure False
+    sig_may s (L _ (TypeSig _ _ _ (HsWC { hswc_body = L _ (HsSig { sig_body = body }) }))) =
+      hsTypeMayHaveImplicitExistsWith s body
+    sig_may s _ = pure (False, s)
 
-    bind_may (FunBind { fun_matches = MG { mg_alts = L _ alts } }) = anyM match_may alts
-    bind_may (PatBind { pat_rhs = GRHSs _ grhss lbinds }) =
-      (||) <$> binds_may lbinds <*> anyM (\(L _ (GRHS _ _ b)) -> rnExprMayHaveImplicitExists b) grhss
-    bind_may _ = pure False
+    bind_may s (FunBind { fun_matches = MG { mg_alts = L _ alts } }) = scanAnyM match_may s alts
+    bind_may s (PatBind { pat_rhs = GRHSs _ grhss lbinds }) =
+      scanOrM (`binds_may` lbinds)
+              (\s1 -> scanAnyM (\s2 (L _ (GRHS _ _ b)) -> rnExprMayHaveImplicitExistsWith s2 b) s1 grhss)
+              s
+    bind_may s _ = pure (False, s)
 
 spineMayUnpackImplicitExists :: TcSigmaType -> [HsExprArg 'TcpRn] -> TcM Bool
 spineMayUnpackImplicitExists fun_sigma rn_args = do
   head_opens <- opensImplicitHeadM (count isHsValArg rn_args) (implicitSpineHead fun_sigma)
-  if head_opens then pure True else anyM arg_may rn_args
+  if head_opens then pure True else fst <$> scanAnyM arg_may emptyImplicitExistsScan rn_args
   where
-    arg_may (EValArg { ea_arg = larg }) = rnExprMayHaveImplicitExists larg
-    arg_may _                           = pure False
+    arg_may st (EValArg { ea_arg = larg }) = rnExprMayHaveImplicitExistsWith st larg
+    arg_may st _                           = pure (False, st)
 
 instArgsMayUnpackImplicitExists :: [HsExprArg 'TcpInst] -> TcM Bool
-instArgsMayUnpackImplicitExists = anyM arg_may
+instArgsMayUnpackImplicitExists = fmap fst . scanAnyM arg_may emptyImplicitExistsScan
   where
-    arg_may (EValArg { ea_arg = larg }) = rnExprMayHaveImplicitExists larg
-    arg_may (EValArgQL { eaql_larg = larg, eaql_res_rho = rho }) =
-      if typeHasImplicitExists 16 rho then pure True else rnExprMayHaveImplicitExists larg
-    arg_may _ = pure False
+    arg_may st (EValArg { ea_arg = larg }) = rnExprMayHaveImplicitExistsWith st larg
+    arg_may st (EValArgQL { eaql_larg = larg, eaql_res_rho = rho }) =
+      case typeHasImplicitExistsWith (ies_seen_tcs st) rho of
+        (True, tcs')  -> pure (True, st { ies_seen_tcs = tcs' })
+        (False, tcs') -> rnExprMayHaveImplicitExistsWith (st { ies_seen_tcs = tcs' }) larg
+    arg_may st _ = pure (False, st)
 
 -- | Unpack consecutive implicit existential binders (and, when @open_qual@ is
 -- True, qualified pairs @C /\\ t@) at @aus_app_lvl@, sharing an existing
@@ -4751,14 +4833,16 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
     -- See Note [Applying a scoped dictionary].
     go1 plan fun_orig pos acc fun_ty args
       | DepDictTy binder _ <- coreFullView fun_ty
-      , not (null args), inst_fun args Inferred
+      , inst_fun args Inferred
       = do { givens <- mapM zonkAppIdIfNeeded =<< getLexicalGivens
            ; predicate <- zonkAppTypeIfNeeded (varType binder)
+           ; let can_want = not (null args) ||
+                            maybe False (not . canZonkChangeAppType) expected_rho
            ; dict <- case Core.projectUniqueClassDict predicate givens of
                Core.ScopedDirectDict dict -> return dict
-               Core.ScopedSuperclassDict _ _ ->
+               Core.ScopedSuperclassDict _ _ | can_want ->
                  newScopedDictWanted fun_orig predicate
-               Core.ScopedNoDict | noFreeVarsOfType predicate ->
+               Core.ScopedNoDict | can_want, noFreeVarsOfType predicate ->
                  do { defer <- goptM Opt_DeferTypeErrors
                     ; when defer $
                         failWithTc $ TcRnRetainedQuantificationError (RetainedSolverType fun_ty)
@@ -4767,7 +4851,7 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
            ; let evidence = Core.Var dict
                  wrap = mkWpEvApps [EvExpr evidence]
            ; go plan fun_orig pos (addArgWrap wrap acc) (applyTypeToArgs fun_ty [evidence]) args }
-    go1 _ _ _ _ fun_ty _
+    go1 _ _ _ _ fun_ty (_ : _)
       | DepDictTy{} <- coreFullView fun_ty
       = failWithTc $ TcRnRetainedQuantificationError (RetainedSolverType fun_ty)
 
@@ -5993,6 +6077,13 @@ dependency a -> b to determine b.
 At the call, prefer the unique lexical Given with the exact predicate.
 A Wanted for the same predicate can produce a fresh let-bound alias.
 That alias would change the index and could escape its binder.
+
+A partial application can end immediately after a written type argument.
+When final instantiation is required, apply the dictionary at that point.
+Otherwise IRESULT keeps the evidence binder in the returned type.
+If there are no remaining arguments, a fresh Wanted needs a fixed
+expected result. In an inferred result its evidence variable could
+escape. For example, GHCi discards the evidence bindings in :type +d.
 
 The Core index currently represents a selector on a variable operand.
 Reject a constructor or other non-variable before substituting it.

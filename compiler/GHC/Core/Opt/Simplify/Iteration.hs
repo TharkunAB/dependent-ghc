@@ -16,7 +16,7 @@ import GHC.Driver.Flags
 
 import GHC.Core
 import GHC.Core.Opt.OccurAnal (SimplCoreMode(..))
-import GHC.Core.TyCo.Rep (Type(DepDictTy, DepFunTy, TyConApp))
+import GHC.Core.TyCo.Rep (Type(DepDictTy, DepFunTy, FunTy, TyConApp, ft_af))
 import GHC.Core.TyCon (tyConClass_maybe)
 import GHC.Core.Opt.Simplify.Monad
 import GHC.Core.Opt.ConstantFold
@@ -33,7 +33,7 @@ import GHC.Core.Reduction
 import GHC.Core.Coercion.Opt    ( optCoercion )
 import GHC.Core.Type hiding ( substCo, substTy, substTyVar, extendTvSubst, extendCvSubst )
 import GHC.Core.TyCo.Compare( eqType )
-import GHC.Core.TyCo.Subst( isEmptyTvSubst )
+import GHC.Core.TyCo.Subst( emptySubst, isEmptyTvSubst )
 import GHC.Core.FamInstEnv      ( FamInstEnv, topNormaliseType_maybe )
 import GHC.Core.DataCon
 import GHC.Core.Ppr     ( pprCoreExpr )
@@ -867,6 +867,25 @@ prepareRhs env top_lvl occ rhs0
     anfise (Cast rhs co)
         = do { (floats, rhs') <- anfise rhs
              ; return (floats, Cast rhs' co) }
+    anfise e@(App (App _ _) _)
+        | sm_core_mode (seMode env) == RetainedCore
+        = do { -- See Note [Single-pass application spine hole types] in GHC.Core.Utils.
+               let (hd, args) = collectArgs e
+                   holes      = applyTypeToArgHoles emptySubst (exprType hd) args
+             ; (floats0, hd') <- anfise hd
+             ; go_anf floats0 hd' args holes }
+      where
+        go_anf floats acc [] _ = return (floats, acc)
+        go_anf floats acc (arg : rest_args) (hole : rest_holes)
+          | Type _ <- arg
+          = go_anf floats (App acc arg) rest_args rest_holes
+          | isJust (retainedArgBinder hole)
+          -- See Note [Keep retained arguments in prepareRhs].
+          = go_anf floats (App acc arg) rest_args rest_holes
+          | otherwise
+          = do { (floats2, arg') <- makeTrivial env top_lvl topDmd occ arg
+               ; go_anf (floats `addLetFlts` floats2) (App acc arg') rest_args rest_holes }
+        go_anf _ _ _ _ = pprPanic "anfise" (ppr e)
     anfise (App fun (Type ty))
         = do { (floats, rhs') <- anfise fun
              ; return (floats, App rhs' (Type ty)) }
@@ -1327,7 +1346,16 @@ simplExprF1 env (Cast body co) cont
                  else simplCoercion env co
         ; simplExprF env body (pushCast env co1 cont) }
 
-simplExprF1 env (App fun arg) cont
+simplExprF1 env e@(App fun arg) cont
+  | sm_core_mode (seMode env) == RetainedCore
+  , App {} <- fun
+  -- See Note [Single-pass application spine hole types] in GHC.Core.Utils.
+  = {-#SCC "simplExprF1-App" #-} do
+      let (hd, args) = collectArgs e
+          holes      = applyTypeToArgHoles (getTCvSubst env) (exprType hd) args
+      cont' <- push_args args holes cont
+      simplExprF env hd cont'
+  | otherwise
   = {-#SCC "simplExprF1-App" #-} case arg of
       Type ty -> do { -- The argument type will (almost) certainly be used
                       -- in the output program, so just force it now.
@@ -1356,6 +1384,22 @@ simplExprF1 env (App fun arg) cont
         ApplyToVal { sc_arg = ContEx env arg MRefl, sc_dup = NoDup
                    , sc_hole_ty = substTy env (exprType fun)
                    , sc_cont = cont }
+  where
+    push_args [] _ k = return k
+    push_args (a : rest_args) (hole : rest_holes) k = do
+      k' <- push_args rest_args rest_holes k
+      case a of
+        Type ty -> do
+          arg' <- simplType env ty
+          return $ ApplyToTy { sc_arg_ty  = arg'
+                             , sc_hole_ty = hole
+                             , sc_cont    = k' }
+        _ ->
+          return $ ApplyToVal { sc_arg     = ContEx env a MRefl
+                              , sc_dup     = NoDup
+                              , sc_hole_ty = hole
+                              , sc_cont    = k' }
+    push_args _ _ _ = pprPanic "simplExprF1-App" (ppr e)
 
 simplExprF1 env expr@(Lam {}) cont
   = {-#SCC "simplExprF1-Lam" #-}
@@ -1854,16 +1898,18 @@ simplArg env mb_arg_info fun_ty (ContEx arg_se arg mco)
     keep_retained_operand = case coreFullView fun_ty of
       DepDictTy{} -> True
       DepFunTy _ binder body
+        -- Check argument shape before 'isVacuousRetainedBinder' so lazy
+        -- result-type thunks from 'applyTypeToArgHoles' stay unforced.
         | isNativeIndexFunctionId binder
-        , not (isVacuousRetainedBinder binder body)
         , (Var fun, _) <- collectArgs arg
         , isExternalName (idName fun)
         , isJust (nativeIndexFunctionArgIndex arg)
+        , not (isVacuousRetainedBinder binder body)
         -> True
         | otherwise
         -> isJust (nativeComputedIndex arg)
            || isJust (nativeClassSelectorIndex arg)
-           || (not (isVacuousRetainedBinder binder body) && hasNamedOpaqueValue arg)
+           || (hasNamedOpaqueValue arg && not (isVacuousRetainedBinder binder body))
       _ -> False
 
 -- | Test whether an expression mentions an imported opaque global value
@@ -1993,9 +2039,18 @@ simpl_lam env bndr body cont@(ApplyToVal { sc_arg = arg_clo
 
     expected_ty = substTy env (varType bndr)
 
-    is_dict_bndr = case coreFullView (varType bndr) of
+    is_dict_ty ty = case coreFullView ty of
       TyConApp tc _ -> isJust (tyConClass_maybe tc)
       _             -> False
+
+    is_dict_bndr = is_dict_ty (varType bndr) || is_dict_ty expected_ty
+
+    is_fn_bndr
+      = isNativeIndexFunctionId bndr || isNativeDepFunctionId bndr
+        || case coreFullView expected_ty of
+             FunTy { ft_af = FTF_T_T }  -> True
+             DepFunTy DepFunVisible _ _ -> True
+             _                          -> False
 
     range_ok arg'
       | is_dict_bndr
@@ -2003,7 +2058,7 @@ simpl_lam env bndr body cont@(ApplyToVal { sc_arg = arg_clo
           Just target -> isLocalId target && not (isJoinId target)
                          && varType target `eqType` expected_ty
           Nothing     -> False
-      | isNativeIndexFunctionId bndr || isNativeDepFunctionId bndr
+      | is_fn_bndr
       = case nativeIndexFunctionVar_maybe arg' of
           Just f  -> varType f `eqType` expected_ty
           Nothing -> False

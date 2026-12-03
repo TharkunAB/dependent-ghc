@@ -3618,7 +3618,7 @@ nativeIndexedOperandSignature_maybe con
          || any (\dc -> case dataConFullSig dc of
                           (_, d_exs, d_eqs, _, _, _) -> not (null d_eqs) || not (null d_exs))
                 (tyConDataCons tc))
-        && not (isNativeIndexType (mkTyConApp tc (mkTyVarTys (tyConTyVars tc)))))
+        && not (isNativeIndexGenericTyCon tc))
   , null (dataConStupidTheta con)
   , isVanillaAlgTyCon tc, isBoxedDataTyCon tc
   , not (isTypeDataCon con), null (dataConRepArgBinders con)
@@ -4405,18 +4405,6 @@ isNativeIndexedOrdinaryCon con
   | (_, [], [], [], _, _) <- dataConFullSig con = isNativeIndexedGadtCon con
   | otherwise = False
 
--- | Check whether an ordinary constructor needs opaque branch evidence.
--- See Note [Native indexed branch evidence].
-isNativeOpaqueOrdinaryCon :: DataCon -> Bool
-isNativeOpaqueOrdinaryCon con
-  = isVanillaAlgTyCon tc && isBoxedDataTyCon tc && not (isTypeDataTyCon tc)
-    && all plain (tyConDataCons tc)
-    && not (isNativeIndexType (mkTyConApp tc (mkTyVarTys (tyConTyVars tc))))
-  where
-    tc = dataConTyCon con
-    plain dc = isVanillaDataCon dc && null (dataConRepArgBinders dc)
-               && isNothing (dataConWrapId_maybe dc)
-
 -- | Separate the ordinary GADT equalities from the virtual branch proof.
 -- Reject empty evidence lists and lists whose shape or CoVar binders cannot
 -- hold the trailing proof before inspecting the constructor family.
@@ -4487,48 +4475,7 @@ nativeIndexedCon_maybe domain con binders
       | otherwise = Nothing
 
 nativeIndexedGadtSpecs_maybe :: DataCon -> Maybe [EqSpec]
-nativeIndexedGadtSpecs_maybe = eligible True
-  where
-    eligible allow_ordinary con
-      | let tc = dataConTyCon con
-            is_df = isDataFamInstTyCon tc && isJust (tyConDataFamCoercion_maybe tc)
-      , isVanillaAlgTyCon tc || is_df, isBoxedDataTyCon tc, not (isTypeDataTyCon tc)
-      , null (dataConRepArgBinders con)
-      , (univs, exs, specs, [], fields, _) <- dataConFullSig con
-      , all isTyVar exs, null (dataConStupidTheta con)
-      , dataConRepArity con == length specs + length fields
-      , all (\(Scaled mult ty) -> (isOneTy mult || isManyTy mult) && isNativeOpaqueValueType ty) fields
-      , all (not . isBanged) (dataConImplBangs con)
-      , all (\spec -> tyVarKind (eqSpecTyVar spec) `eqType` typeKind (eqSpecType spec)) specs
-      , all (\tv -> all (not . anyFreeVarsOfType (== tv) . varType) (univs ++ exs))
-            (map eqSpecTyVar specs)
-      , case specs of
-          [] -> is_df
-                || not (null exs)
-                || (allow_ordinary &&
-                    (any supports_ordinary_sibling (tyConDataCons tc) ||
-                     isNativeOpaqueOrdinaryCon con))
-          _  -> not (null fields) || not (null exs)
-                || all (noFreeVarsOfType . eqSpecType) specs
-                || isNativeIndexedDiagonalCon con
-      = Just specs
-      | otherwise = Nothing
-
-    supports_ordinary_sibling = isJust . eligible False
-
--- | Identify a nullary branch whose result equalities mention universal variables.
--- See Note [Native indexed branch evidence].
-isNativeIndexedDiagonalCon :: DataCon -> Bool
-isNativeIndexedDiagonalCon con
-  | (universals, [], specs@(_ : _), [], [], _) <- dataConFullSig con
-  , let eq_tvs = map eqSpecTyVar specs
-        non_eq_univs = [tv | tv <- universals, tv `notElem` eq_tvs]
-        mentions_univ spec
-          = not (noFreeVarsOfType (eqSpecType spec))
-            && not (anyFreeVarsOfType (`notElem` non_eq_univs) (eqSpecType spec))
-  = any mentions_univ specs
-    && all (\spec -> noFreeVarsOfType (eqSpecType spec) || mentions_univ spec) specs
-  | otherwise = False
+nativeIndexedGadtSpecs_maybe = dataConNativeIndexedGadtSpecs
 
 {- Note [Native indexed branch evidence]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

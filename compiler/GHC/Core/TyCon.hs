@@ -58,6 +58,9 @@ module GHC.Core.TyCon(
 
         isBoxedDataTyCon,
         isTypeDataTyCon,
+        tyConNativeIndex_maybe,
+        tyConNativeClosedIndex_maybe,
+        tyConNativeIndexGeneric_maybe,
         isEnumerationTyCon,
         isNewTyCon, isAbstractTyCon,
         isFamilyTyCon, isOpenFamilyTyCon, famTyConHasInjectivity,
@@ -159,7 +162,9 @@ import {-# SOURCE #-} GHC.Core.DataCon
    , dataConTyCon, dataConFullSig
    , isUnboxedSumDataCon, isTypeDataCon )
 import {-# SOURCE #-} GHC.Core.Type
-   ( isLiftedTypeKind, hasConstraintPremise )
+   ( isLiftedTypeKind, hasConstraintPremise
+   , isNativeIndexTyConUncached, isNativeClosedIndexTyConUncached
+   , isNativeIndexGenericTyConUncached )
 import GHC.Builtin.Uniques
   ( tyConRepNameUnique
   , dataConTyRepNameUnique )
@@ -926,10 +931,16 @@ data TyConDetails =
         algTcFields :: FieldLabelEnv, -- ^ Maps a label to information
                                       -- about the field
 
-        algTcFlavour :: AlgTyConFlav   -- ^ The flavour of this algebraic tycon.
+        algTcFlavour :: AlgTyConFlav,  -- ^ The flavour of this algebraic tycon.
                                        -- Gives the class or family declaration
                                        -- 'TyCon' for derived 'TyCon's representing
                                        -- class or family instances, respectively.
+
+        -- Lazy caches for algebraic index-domain predicates.
+        -- See Note [Cached native index domain checks] in "GHC.Core.Type".
+        algTcNativeIndex :: Bool,
+        algTcNativeClosedIndex :: Bool,
+        algTcNativeIndexGeneric :: Bool
 
     }
 
@@ -2199,14 +2210,19 @@ mkAlgTyCon :: Name
            -> Bool                -- ^ Was the 'TyCon' declared with GADT syntax?
            -> TyCon
 mkAlgTyCon name kind binders nb_eta_bndrs res_kind roles cType stupid rhs parent gadt_syn
-  = mkTyCon name kind binders nb_eta_bndrs res_kind roles $
-    AlgTyCon { tyConCType       = cType
-             , algTcStupidTheta = stupid
-             , algTcRhs         = rhs
-             , algTcFields      = fieldsOfAlgTcRhs rhs
-             , algTcFlavour     = assertPpr (okParent name parent)
-                                            (ppr name $$ ppr parent) parent
-             , algTcGadtSyntax  = gadt_syn }
+  = tc
+  where
+    tc = mkTyCon name kind binders nb_eta_bndrs res_kind roles $
+         AlgTyCon { tyConCType              = cType
+                  , algTcStupidTheta        = stupid
+                  , algTcRhs                = rhs
+                  , algTcFields             = fieldsOfAlgTcRhs rhs
+                  , algTcFlavour            = assertPpr (okParent name parent)
+                                                        (ppr name $$ ppr parent) parent
+                  , algTcGadtSyntax         = gadt_syn
+                  , algTcNativeIndex        = null binders && isNativeIndexTyConUncached tc
+                  , algTcNativeClosedIndex  = null binders && isNativeClosedIndexTyConUncached tc
+                  , algTcNativeIndexGeneric = isNativeIndexGenericTyConUncached tc }
 
 -- | Simpler specialization of 'mkAlgTyCon' for classes
 mkClassTyCon :: Name
@@ -2229,15 +2245,20 @@ mkTupleTyCon :: Name
              -> AlgTyConFlav
              -> TyCon
 mkTupleTyCon name binders res_kind con sort parent
-  = mkTyCon name (mkTyConKind binders res_kind) binders 0 res_kind
-            (constRoles binders Representational) $
-    AlgTyCon { tyConCType       = Nothing
-             , algTcGadtSyntax  = False
-             , algTcStupidTheta = []
-             , algTcRhs         = TupleTyCon { data_con = con
-                                             , tup_sort = sort }
-             , algTcFields      = M.empty
-             , algTcFlavour     = parent }
+  = tc
+  where
+    tc = mkTyCon name (mkTyConKind binders res_kind) binders 0 res_kind
+                 (constRoles binders Representational) $
+         AlgTyCon { tyConCType              = Nothing
+                  , algTcGadtSyntax         = False
+                  , algTcStupidTheta        = []
+                  , algTcRhs                = TupleTyCon { data_con = con
+                                                         , tup_sort = sort }
+                  , algTcFields             = M.empty
+                  , algTcFlavour            = parent
+                  , algTcNativeIndex        = null binders && isNativeIndexTyConUncached tc
+                  , algTcNativeClosedIndex  = null binders && isNativeClosedIndexTyConUncached tc
+                  , algTcNativeIndexGeneric = isNativeIndexGenericTyConUncached tc }
 
 constRoles :: [TyConBinder] -> Role -> [Role]
 constRoles bndrs role = [role | _ <- bndrs]
@@ -2251,12 +2272,15 @@ mkSumTyCon :: Name
 mkSumTyCon name binders res_kind cons parent
   = mkTyCon name (mkTyConKind binders res_kind) binders 0 res_kind
             (constRoles binders Representational) $
-    AlgTyCon { tyConCType       = Nothing
-             , algTcGadtSyntax  = False
-             , algTcStupidTheta = []
-             , algTcRhs         = mkSumTyConRhs cons
-             , algTcFields      = M.empty
-             , algTcFlavour     = parent }
+    AlgTyCon { tyConCType              = Nothing
+             , algTcGadtSyntax         = False
+             , algTcStupidTheta        = []
+             , algTcRhs                = mkSumTyConRhs cons
+             , algTcFields             = M.empty
+             , algTcFlavour            = parent
+             , algTcNativeIndex        = False
+             , algTcNativeClosedIndex  = False
+             , algTcNativeIndexGeneric = False }
 
 -- | Makes a tycon suitable for use during type-checking. It stores
 -- a variety of details about the definition of the TyCon, but no
@@ -2446,6 +2470,25 @@ isTypeDataTyCon (TyCon { tyConDetails = details })
   | AlgTyCon {algTcRhs = DataTyCon {is_type_data = type_data }} <- details
               = type_data
   | otherwise = False
+
+-- | Return the cached structural index eligibility of a nullary algebraic 'TyCon'.
+-- See Note [Cached native index domain checks] in "GHC.Core.Type".
+tyConNativeIndex_maybe :: TyCon -> Maybe Bool
+tyConNativeIndex_maybe (TyCon { tyConDetails = AlgTyCon { algTcNativeIndex = r } }) = Just r
+tyConNativeIndex_maybe _ = Nothing
+
+-- | Return the cached closed index eligibility of a nullary algebraic 'TyCon'.
+-- See Note [Cached native index domain checks] in "GHC.Core.Type".
+tyConNativeClosedIndex_maybe :: TyCon -> Maybe Bool
+tyConNativeClosedIndex_maybe (TyCon { tyConDetails = AlgTyCon { algTcNativeClosedIndex = r } }) = Just r
+tyConNativeClosedIndex_maybe _ = Nothing
+
+-- | Return the cached structural index eligibility of an algebraic 'TyCon'
+-- applied to its own universal type variables.
+-- See Note [Cached native index domain checks] in "GHC.Core.Type".
+tyConNativeIndexGeneric_maybe :: TyCon -> Maybe Bool
+tyConNativeIndexGeneric_maybe (TyCon { tyConDetails = AlgTyCon { algTcNativeIndexGeneric = r } }) = Just r
+tyConNativeIndexGeneric_maybe _ = Nothing
 
 -- | 'isInjectiveTyCon' is true of 'TyCon's for which this property holds
 -- (where r is the role passed in):

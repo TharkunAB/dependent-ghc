@@ -165,6 +165,9 @@ liftGhc = RnM . lift . lift
 data RnMEnv = RnMEnv
   { rnLinkEnv :: LinkEnv
   -- ^ The linking environment (map from names to modules)
+  , rnTermLinkEnv :: Map.Map (Module, OccName) (Name, Module)
+  -- ^ Secondary index of external value-namespace names keyed by defining
+  -- module and occurrence name. See Note [Linking promoted term names in Haddock].
   , rnExportInfo :: Maybe ExportInfo
   -- ^ Information about exported names and modules, only if
   -- redact-type-synonyms is enabled
@@ -189,11 +192,25 @@ runRnM mdl linkEnv mbExpInfo warnName hoogleOutput rn =
     rnEnv =
       RnMEnv
         { rnLinkEnv = linkEnv
+        , rnTermLinkEnv = buildTermLinkEnv linkEnv
         , rnExportInfo = mbExpInfo
         , rnWarnName = warnName
         , rnModuleString = moduleString mdl
         , rnHoogleOutput = hoogleOutput
         }
+
+-- | Build a lazy secondary index of external value-namespace names in 'LinkEnv'
+-- keyed by @(defining Module, OccName)@.
+-- See Note [Linking promoted term names in Haddock].
+buildTermLinkEnv :: LinkEnv -> Map.Map (Module, OccName) (Name, Module)
+buildTermLinkEnv = Map.foldrWithKey insert Map.empty
+  where
+    insert n destMod !acc
+      | isExternalName n
+      , let occ = nameOccName n
+      , isVarOcc occ =
+          Map.insert (nameModule n, occ) (n, destMod) acc
+      | otherwise = acc
 
 --------------------------------------------------------------------------------
 -- Renaming
@@ -216,13 +233,64 @@ renameInterfaceRn iface = do
       , ifaceOrphanInstances = []
       }
 
+{- Note [Linking promoted term names in Haddock]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Under -XDependentTypes, a type signature can reference a promoted term through
+its source-equation or uninterpreted-head family TyCon (for example @T:id@ or
+@U:id@). During interface conversion, 'unmangleSourceTyConName' strips the
+@T:@ or @U:@ prefix into a value-namespace 'OccName' for display while keeping
+the family TyCon's 'Unique'. A renamed source signature can also keep the raw
+@T:@ or @U:@ 'TyCon' 'Name'.
+
+Because 'LinkEnv' keys on 'Name' (which compares by 'Unique'), an exact
+@Map.lookup name linkEnv@ misses even when the defining or re-exporting module
+exports the underlying term. Only after that exact lookup fails, look up the
+same defining 'Module' and value-namespace 'OccName' in the lazy secondary
+index 'rnTermLinkEnv'. Return the exported term 'Name' inside 'Documented' so
+Haddock links to the term anchor and emits no missing-link warning. Never guess
+across modules or shadow an exact 'LinkEnv' entry.
+-}
+
 -- | Lookup a 'Name' in the renaming environment.
 lookupRn :: Name -> RnM DocName
 lookupRn name = RnM $ do
   linkEnv <- asks rnLinkEnv
   case Map.lookup name linkEnv of
-    Nothing -> return $ Undocumented name
     Just mdl -> return $ Documented name mdl
+    Nothing -> do
+      termLinkEnv <- asks rnTermLinkEnv
+      case promotedTermLinkKey name >>= (`Map.lookup` termLinkEnv) of
+        Just (target, mdl) -> return $ Documented target mdl
+        Nothing -> return $ Undocumented name
+
+-- | Recover the defining @(Module, varName OccName)@ key for an external
+-- promoted term name whose exact 'Name' lookup missed 'LinkEnv'.
+-- See Note [Linking promoted term names in Haddock].
+promotedTermLinkKey :: Name -> Maybe (Module, OccName)
+promotedTermLinkKey name
+  | not (isExternalName name) = Nothing
+  | Just termOcc <- sourceTableTermOcc occ
+  , isUserTermOcc termOcc =
+      Just (nameModule name, termOcc)
+  | isTcOcc occ
+  , 'U' : ':' : rest <- occNameString occ
+  , not (null rest)
+  , case rest of { '@' : _ -> False; _ -> True } =
+      let termOcc = mkVarOcc rest
+       in if isUserTermOcc termOcc
+            then Just (nameModule name, termOcc)
+            else Nothing
+  | isVarOcc occ
+  , isUserTermOcc occ =
+      Just (nameModule name, occ)
+  | otherwise = Nothing
+  where
+    occ = nameOccName name
+    isUserTermOcc o = case occNameString o of
+      ""      -> False
+      '#' : _ -> False
+      '$' : _ -> False
+      _       -> True
 
 -- | Rename a 'Name' in the renaming environment. This is very similar to
 -- 'lookupRn', but tracks any names not found in the renaming environment if the

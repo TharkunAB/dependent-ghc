@@ -7,4 +7,4 @@ data Evidence a b where
   Evidence :: Convert a b => Evidence a b
 
 wrong :: Evidence Bool Int -> Marked (7 :: Int)
-wrong Evidence = direct @Bool @Int True
+wrong Evidence = alias @Bool @Int True

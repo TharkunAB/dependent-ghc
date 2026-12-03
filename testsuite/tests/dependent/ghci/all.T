@@ -15,3 +15,6 @@ test('NativeBodyExportGhci',
 test('NativePartialRetainedOpaqueGhci', [extra_files(['../should_fail_extracted/NativePartialRetainedOpaque.hs'])], ghci_script, ['NativePartialRetainedOpaqueGhci.script'])
 test('RetainedConInfo', extra_files(['RetainedConInfoDefs.hs']), ghci_script, ['RetainedConInfo.script'])
 test('InferredRetainedPrint', extra_files(['InferredRetainedPrintDefs.hs']), ghci_script, ['InferredRetainedPrint.script'])
+test('ScopedAliasType',
+     extra_files(['../should_run/NativeScopedRigidHeaderProvider.hs']),
+     ghci_script, ['ScopedAliasType.script'])

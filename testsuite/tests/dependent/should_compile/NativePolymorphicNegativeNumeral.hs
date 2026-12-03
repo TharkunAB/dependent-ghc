@@ -1,4 +1,4 @@
-{-# LANGUAGE DependentTypes, NegativeLiterals #-}
+{-# LANGUAGE AllowAmbiguousTypes, DependentTypes, NegativeLiterals #-}
 module NativePolymorphicNegativeNumeral where
 
 import Data.Proxy (Proxy)
@@ -19,3 +19,6 @@ largeInteger = negativeLarge @Integer
 
 proof :: (-3 :: Int) :~: (-3 :: Int)
 proof = reflexive @Int
+
+scopedRelay :: forall a. Num a => foreach (_x :: Bool) -> Proxy (-3 :: a)
+scopedRelay x = scopedNegative @a x

@@ -64,6 +64,9 @@ module GHC.Core.Type (
         mkPiTy, mkPiTys, DepFunTyFlag(..), mkDepFunTy, mkDepFunTyWithVis, isBoolIndexId,
         mkPiTysM, mkPiTysU,
         isNativeIndexId, isNativeIndexType, isNativeClosedIndexType, nativeIndexDataConTyArgs,
+        isNativeIndexGenericTyCon,
+        isNativeIndexTyConUncached, isNativeClosedIndexTyConUncached,
+        isNativeIndexGenericTyConUncached,
         isStrictRetainedRecordType, strictRetainedRecordDataConTyArgs, isStrictRetainedRecordId,
         isLiftedDataOrNewTyCon,
         primFamilyPatFieldKind, isPrimFamilyPatBinderKind, isPrimFamilyPatBinder,
@@ -272,6 +275,7 @@ import {-# SOURCE #-} GHC.Types.Id.Info
    , invisibleRetainedIdInfo, setInvisibleRetainedIdInfo )
 import GHC.Types.Var.Env
 import GHC.Types.Var.Set
+import GHC.Types.Unique.Set ( UniqSet, emptyUniqSet, addOneToUniqSet, elementOfUniqSet )
 
 import GHC.Builtin.WiredIn.Prim
 
@@ -2521,13 +2525,45 @@ See #14939.
 
 -----------------------------
 -- | Test whether a lifted algebraic type has a supported index schema.
--- See Note [Algebraic runtime index domains].
+-- See Note [Algebraic runtime index domains] and
+-- Note [Cached native index domain checks].
 isNativeIndexType :: Type -> Bool
-isNativeIndexType = nativeIndexType True
+isNativeIndexType ty = case coreFullView ty of
+  TyConApp tc []
+    | Just r <- tyConNativeIndex_maybe tc -> r
+  _ -> nativeIndexTypeWith True True ty
 
 -- | Check a closed structural domain without opaque or retained fields.
+-- See Note [Cached native index domain checks].
 isNativeClosedIndexType :: Type -> Bool
-isNativeClosedIndexType = nativeIndexType False
+isNativeClosedIndexType ty = case coreFullView ty of
+  TyConApp tc []
+    | Just r <- tyConNativeClosedIndex_maybe tc -> r
+  _ -> nativeIndexTypeWith True False ty
+
+-- | Test whether an algebraic 'TyCon' applied to its own universal type
+-- variables has a supported index schema.
+-- See Note [Cached native index domain checks].
+isNativeIndexGenericTyCon :: TyCon -> Bool
+isNativeIndexGenericTyCon tc = case tyConNativeIndexGeneric_maybe tc of
+  Just r  -> r
+  Nothing -> isNativeIndexType (mkTyConApp tc (mkTyVarTys (tyConTyVars tc)))
+
+-- | Uncached structural index check for a nullary algebraic 'TyCon'.
+-- See Note [Cached native index domain checks].
+isNativeIndexTyConUncached :: TyCon -> Bool
+isNativeIndexTyConUncached tc = nativeIndexTypeWith False True (mkTyConTy tc)
+
+-- | Uncached closed index check for a nullary algebraic 'TyCon'.
+-- See Note [Cached native index domain checks].
+isNativeClosedIndexTyConUncached :: TyCon -> Bool
+isNativeClosedIndexTyConUncached tc = nativeIndexTypeWith False False (mkTyConTy tc)
+
+-- | Uncached generic structural index check for an algebraic 'TyCon'.
+-- See Note [Cached native index domain checks].
+isNativeIndexGenericTyConUncached :: TyCon -> Bool
+isNativeIndexGenericTyConUncached tc
+  = nativeIndexTypeWith False True (mkTyConApp tc (mkTyVarTys (tyConTyVars tc)))
 
 -- | Test whether a type constructor is a lifted boxed data or newtype constructor
 -- whose underlying representation never unwraps to a @type data@ constructor.
@@ -2546,16 +2582,70 @@ isLiftedDataOrNewTyCon = go []
             _ -> True
       | otherwise                = False
 
+{- Note [Cached native index domain checks]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Mutually recursive algebraic datatypes (such as expression, type, and coercion
+ASTs) form dense graphs with many repeated fields. Walking every constructor
+field while tracking only the active DFS stack revisits every permutation of
+the clique and takes exponential time per call.
+
+We prevent that blowup in two layers:
+
+1. Within a single walk ('nativeIndexTypeWith'), split the path into
+   @param_path@ (active ancestors with non-empty type arguments) and @seen@
+   (a 'UniqSet' of nullary 'TyCon's already entered under the current
+   @param_path@). Because 'nativeIndexTypeWith' conjoins all field checks with
+   a strict conjunction, revisiting a nullary 'TyCon' under the same
+   @param_path@ can never change the final result: either it is on the current
+   stack (regular recursion) or it already succeeded under the exact same
+   parameterized ancestors. When entering a parameterized 'TyCon', non-parameter
+   fields start a fresh inner @seen@ set for the extended @param_path@, while
+   closed-mode parameter fields reset to the outer @param_path@ and thread the
+   outer @seen@ set.
+
+2. Across calls, 'AlgTyCon' holds three lazy 'Bool' fields: 'algTcNativeIndex'
+   and 'algTcNativeClosedIndex' (for nullary 'TyCon's) and
+   'algTcNativeIndexGeneric' (at the 'TyCon'\'s own universal type variables).
+   These fields are lazy so knot-tying in typechecking and interface loading
+   never forces them. To prevent mutual-recursion blackholes, the three
+   '*Uncached' helpers call @nativeIndexTypeWith False@, which never reads any
+   'AlgTyCon' cache field. Public callers pass @use_cache = True@ so nullary
+   subtypes (both at the root and under an empty @param_path@) read the cached
+   'Bool' in O(1). In structural mode, a non-root package 'TyCon' still falls
+   through to the uncached check because @package_root@ applies only at the
+   root.
+-}
+
 -- | Check a structural schema or a closed function-free endpoint.
--- See Note [Function fields in native index domains] and
--- Note [Parameter fields in closed index domains].
-nativeIndexType :: Bool -> Type -> Bool
-nativeIndexType structural_fields = go []
+-- See Note [Function fields in native index domains],
+-- Note [Parameter fields in closed index domains], and
+-- Note [Cached native index domain checks].
+nativeIndexTypeWith :: Bool -> Bool -> Type -> Bool
+nativeIndexTypeWith use_cache structural_fields root_ty =
+  fst (go True [] emptyUniqSet root_ty)
   where
-    go path ty
-      | TyConApp tc args <- coreFullView ty
-      , Just previous <- lookup tc path
-      = eqTypes args previous
+    go :: Bool -> [(TyCon, [Type])] -> UniqSet TyCon -> Type -> (Bool, UniqSet TyCon)
+    go is_root param_path !seen ty
+      | TyConApp tc [] <- coreFullView ty
+      , not is_root
+      , tc `elementOfUniqSet` seen
+      = (True, seen)
+      | use_cache
+      , TyConApp tc [] <- coreFullView ty
+      , null param_path
+      , not structural_fields
+      , Just r <- tyConNativeClosedIndex_maybe tc
+      = (r, if r then addOneToUniqSet seen tc else seen)
+      | use_cache
+      , TyConApp tc [] <- coreFullView ty
+      , null param_path
+      , structural_fields
+      , is_root || not (is_package_tc tc)
+      , Just r <- tyConNativeIndex_maybe tc
+      = (r, if r then addOneToUniqSet seen tc else seen)
+      | TyConApp tc args@(_ : _) <- coreFullView ty
+      , Just previous <- lookup tc param_path
+      = (eqTypes args previous, seen)
       | TyConApp tc args <- coreFullView ty
       -- See Note [No newtype domains for retained binders] in GHC.Core.
       , isVanillaAlgTyCon tc, isLiftedDataOrNewTyCon tc, not (isNewTyCon tc)
@@ -2563,28 +2653,53 @@ nativeIndexType structural_fields = go []
       , tcIsLiftedTypeKind (typeKind ty)
       , null (tyConStupidTheta tc)
       , let cons = tyConDataCons tc
-            package_root = structural_fields && null path
+            package_root = structural_fields && is_root
                            && not (null cons) && all dataConHasPromotedRetained cons
       , (all (tcIsLiftedTypeKind . tyVarKind) (tyConTyVars tc) && all argument args)
          || (package_root
              && and (zipWith (package_argument (tyConTyVars tc) args) (tyConTyVars tc) args))
       , Just fields <- concat <$> traverse (con_fields package_root ty args) cons
-      = all (field path ((tc, args) : path)) fields
-      | otherwise = False
+      = case args of
+          [] ->
+            let !seen1 = addOneToUniqSet seen tc
+            in check_fields True param_path seen1 param_path seen1 fields
+          _ ->
+            check_fields False param_path seen ((tc, args) : param_path) emptyUniqSet fields
+      | otherwise = (False, seen)
+
+    is_package_tc tc =
+      isVanillaAlgTyCon tc && isLiftedDataOrNewTyCon tc && not (isNewTyCon tc)
+      && let cons = tyConDataCons tc
+         in not (null cons) && all dataConHasPromotedRetained cons
 
     -- A closed walk leaves the datatype at a parameter field.
     -- See Note [Parameter fields in closed index domains].
-    field outer path (parameter, ty)
+    check_fields :: Bool
+                 -> [(TyCon, [Type])] -> UniqSet TyCon
+                 -> [(TyCon, [Type])] -> UniqSet TyCon
+                 -> [(Bool, Type)] -> (Bool, UniqSet TyCon)
+    check_fields _ _ outer_seen _ _ [] = (True, outer_seen)
+    check_fields same_pp outer_pp !outer_seen inner_pp !inner_seen ((parameter, fty) : rest)
       | structural_fields
       , parameter
-      = isNativeOpaqueValueType ty
+      = if isNativeOpaqueValueType fty
+          then check_fields same_pp outer_pp outer_seen inner_pp inner_seen rest
+          else (False, outer_seen)
       | structural_fields
-      , isNativeStructuralFunctionType ty
-      = True
+      , isNativeStructuralFunctionTypeWith use_cache fty
+      = check_fields same_pp outer_pp outer_seen inner_pp inner_seen rest
       | parameter
-      = go outer ty
+      = case go False outer_pp outer_seen fty of
+          (True, outer_seen') ->
+            let !inner_seen' = if same_pp then outer_seen' else inner_seen
+            in check_fields same_pp outer_pp outer_seen' inner_pp inner_seen' rest
+          (False, outer_seen') -> (False, outer_seen')
       | otherwise
-      = go path ty
+      = case go False inner_pp inner_seen fty of
+          (True, inner_seen') ->
+            let !outer_seen' = if same_pp then inner_seen' else outer_seen
+            in check_fields same_pp outer_pp outer_seen' inner_pp inner_seen' rest
+          (False, _) -> (False, outer_seen)
 
     argument arg
       | structural_fields = isNativeOpaqueValueType arg
@@ -2597,7 +2712,8 @@ nativeIndexType structural_fields = go []
       | tcIsLiftedTypeKind (tyVarKind tv) = argument arg
       | Just (_, _, _, domain, range) <- splitFunTy_maybe (tyVarKind tv)
       , range `eqType` liftedTypeKind
-      , isNativeClosedIndexType domain || maybe False (`elem` parameters) (getTyVar_maybe domain)
+      , nativeIndexTypeWith use_cache False domain
+          || maybe False (`elem` parameters) (getTyVar_maybe domain)
       = typeKind arg `eqType` substTyWith parameters actuals (tyVarKind tv)
       | otherwise = False
 
@@ -2859,10 +2975,14 @@ nativeCallSpine_maybe ty = do
 -- | Check a function field in a structural index schema.
 -- See Note [Function fields in native index domains].
 isNativeStructuralFunctionType :: Type -> Bool
-isNativeStructuralFunctionType ty
+isNativeStructuralFunctionType = isNativeStructuralFunctionTypeWith True
+
+isNativeStructuralFunctionTypeWith :: Bool -> Type -> Bool
+isNativeStructuralFunctionTypeWith use_cache ty
   = noFreeVarsOfType ty
     && case nativeIndexFunctionTypeTys_maybe ty of
-         Just (arg, res) -> isNativeClosedIndexType arg && isNativeClosedIndexType res
+         Just (arg, res) -> nativeIndexTypeWith use_cache False arg
+                            && nativeIndexTypeWith use_cache False res
          Nothing -> False
 
 {- Note [Primitive family pattern binders]
