@@ -1173,36 +1173,50 @@ tcCheckRetainedSigType allow_function allow_result_forall skol_info hs_ty kind
                _ -> Nothing
        ; let mode = typeLevelMode { mode_indices = indices, mode_source_proof_owner = proof_owner }
              check = tcCheckRetainedType allow_function (Just skol_info) mode
-       ; case (allow_result_forall, ignoreParens hs_ty) of
-           (True, L loc ty@(HsFunTy _ (HsModifiedFunArr _ [] HsStandardArr{}) arg res))
-             | L res_loc (HsForAllTy { hst_tele = tele@HsForAllInvis{hsf_invis_bndrs = bndrs@[_]}
-                                     , hst_body = body }) <- ignoreParens res
-             , let names = logicalErasedBinderNames bndrs
-             , not (isGeneratedSrcSpan (locA res_loc) || isEmptyNameSet names)
-             -> do { level <- getThLevel
-                   ; case level of
-                       Comp -> setSrcSpanA loc $
-                         do { arg_k <- newOpenTypeKind
-                            ; arg_ty <- check arg arg_k
-                            ; res_k <- newOpenTypeKind
-                            ; (binders, body_ty) <- setSrcSpanA res_loc $
-                                tcTKTelescopeWith names mode tele $
-                                  tcCheckRetainedType allow_function (Just skol_info)
-                                    (mode { mode_under_forall = True }) body res_k
-                            ; let logical_binders =
-                                    [ (ma, Bndr tv (setForAllTermMode (varTermMode tv) vis))
-                                    | (ma, Bndr tv vis) <- binders ]
-                            ; let arrow = tcMkVisFunTy unmatchableDataConTy manyDataConTy
-                                            arg_ty (mkForAllTys logical_binders body_ty)
-                            ; checkExpKind mode ty arrow liftedTypeKind (Check kind) }
-                       _ -> check hs_ty kind }
+       ; dep_types <- xoptM LangExt.DependentTypes
+       ; case (dep_types && allow_result_forall, checkPrefix mode False hs_ty) of
+           (True, Just check_prefix) ->
+             do { level <- getThLevel
+                ; case level of
+                    Comp -> check_prefix kind
+                    _    -> check hs_ty kind }
            _ -> check hs_ty kind }
+  where
+    checkPrefix :: TcTyMode -> Bool -> LHsType GhcRn -> Maybe (TcKind -> TcM TcType)
+    checkPrefix mode after_arrow hs_prefix = case ignoreParens hs_prefix of
+      L loc ty@(HsFunTy _ (HsModifiedFunArr _ [] HsStandardArr{}) arg res)
+        | not (isGeneratedSrcSpan (locA loc))
+        , Just check_res <- checkPrefix mode True res
+        -> Just $ \kind -> setSrcSpanA loc $
+          do { arg_k <- newOpenTypeKind
+             ; arg_ty <- tcCheckRetainedType allow_function (Just skol_info) mode arg arg_k
+             ; unless (isTauTy arg_ty) $ setSrcSpanA (getLoc arg) $
+                 failWithTc (TcRnErasedLogicalModifierUnavailable ErasedLogicalBinder)
+             ; res_k <- newOpenTypeKind
+             ; res_ty <- check_res res_k
+             ; let arrow = tcMkVisFunTy unmatchableDataConTy manyDataConTy arg_ty res_ty
+             ; checkExpKind mode ty arrow liftedTypeKind (Check kind) }
+      L loc (HsForAllTy { hst_tele = tele@HsForAllInvis{hsf_invis_bndrs = bndrs@[_]}
+                        , hst_body = body })
+        | after_arrow
+        , let names = logicalErasedBinderNames bndrs
+        , not (isGeneratedSrcSpan (locA loc) || isEmptyNameSet names)
+        -> Just $ \kind -> setSrcSpanA loc $
+          do { (binders, body_ty) <- tcTKTelescopeWith names mode tele $
+                 tcCheckRetainedType allow_function (Just skol_info)
+                   (mode { mode_under_forall = True }) body kind
+             ; let logical_binders =
+                     [ (ma, Bndr tv (setForAllTermMode (varTermMode tv) vis))
+                     | (ma, Bndr tv vis) <- binders ]
+             ; return (mkForAllTys logical_binders body_ty) }
+      _ -> Nothing
 
 {- Note [Logical foralls after a plain arrow]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 A complete signature can put one specified logical binder after a
-plain arrow. Check only the immediate result of that arrow. The input
-value binds no index. Other nested foralls use the ordinary checker.
+prefix of plain arrows. Check the written prefix before admitting the
+binder. Each argument must have a monomorphic type. Input values bind
+no indices. Other nested foralls use the ordinary checker.
 
 The telescope checker records the mode on the checked variable.
 The ordinary conversion from Specificity supplies a programmatic

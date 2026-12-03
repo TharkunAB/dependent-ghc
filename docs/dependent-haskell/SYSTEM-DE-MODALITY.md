@@ -120,22 +120,23 @@ the same rule at its declared kind. The checker rejects programmatic variables,
 wildcard arguments, implicit instantiation, and type families.
 
 A complete function signature with no outer type parameters can put one
-erased logical binder directly after one plain arrow. At the call, write
-one ordinary value argument before the logical type argument.
+erased logical binder after a prefix of plain arrows. Each input must
+have a monomorphic type. At the call, provide the positional value
+arguments before the logical type argument.
 
 ```haskell
-checkedAfter :: Bool -> (forall (n %L :: Nat). (Proxy n, Bool))
-checkedAfter value = (Proxy, value)
+checkedAfter :: Bool -> Char -> (forall (n %L :: Nat). (Proxy n, (Bool, Char)))
+checkedAfter value tag = (Proxy, (value, tag))
 
-example :: (Proxy ('Succ 'Zero), Bool)
-example = checkedAfter True @('Succ 'Zero)
+example :: (Proxy ('Succ 'Zero), (Bool, Char))
+example = (checkedAfter True 'x') @('Succ 'Zero)
 ```
 
-The value argument supplies no logical evidence. The checker matches the
-resulting function type against the named function's signature. This form
-requires a direct call with no wrappers. More than one earlier value
-argument, earlier dictionaries and retained arguments are outside this form.
-Template Haskell formation and deferred checking remain disabled.
+The value arguments supply no logical evidence. The checker matches
+each input and the resulting function type against the named function's
+signature. Parentheses are permitted. Runtime wrappers, implicit evidence
+arguments, retained arguments, and Quick Look instantiation are outside
+this form. Template Haskell formation and deferred checking remain disabled.
 
 ## Typing and evidence
 

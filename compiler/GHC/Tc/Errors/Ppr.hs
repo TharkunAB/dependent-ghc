@@ -2316,7 +2316,7 @@ instance Diagnostic TcRnMessage where
     TcRnErasedLogicalModifierUnavailable problem -> mkSimpleDecorated $ case problem of
       ErasedLogicalBinder ->
         vcat [ text "An erased logical binder must be written, named and specified in a complete function signature."
-             , text "Write it in the outer forall or in the result after one plain arrow." ]
+             , text "Write it in the outer forall or after plain arrows with monomorphic arguments." ]
       ErasedLogicalDomain ->
         text "An erased logical binder requires a closed lifted structural kind with no type parameters."
       ErasedLogicalOperand ->

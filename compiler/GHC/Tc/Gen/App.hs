@@ -4616,16 +4616,30 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
     earlierRuntimeArg _ = False
 
     -- See Note [Explicit erased logical arguments].
-    checkedResultForAll [EValArg{}] residual
+    checkedResultForAll :: [HsExprArg 'TcpInst] -> TcType -> Bool
+    checkedResultForAll args residual
       | NoQL <- do_ql, not prefix_only
       , HsVar _ (L _ fun_id) <- tc_fun
-      , FunTy af ma mult _ declared <- coreFullView (idType fun_id)
-      , isVisibleFunArg af, funTyTermMode af == ProgrammaticMode
-      , tcEqType ma unmatchableDataConTy, isManyTy mult
-      , Just (_, binder, _) <- tcSplitForAllTyVarBinder_maybe declared
+      , let declared = idType fun_id
+      , not (anyFreeVarsOfType meta_var declared || anyFreeVarsOfType meta_var residual)
+      , Just result <- consume (reverse args) declared
+      , Just (_, binder, _) <- tcSplitForAllTyVarBinder_maybe result
       , isSpecifiedForAllTyFlag (binderFlag binder)
       , forAllTermMode (binderFlag binder) == LogicalMode
-      = tcEqType declared residual
+      = tcEqType result residual
+      where
+        meta_var v = isTcTyVar v && isMetaTyVar v
+
+        consume :: [HsExprArg 'TcpInst] -> TcType -> Maybe TcType
+        consume [] ty = Just ty
+        consume (EWrap (EPar _) : rest) ty = consume rest ty
+        consume (EValArg{ea_arg_ty = Scaled checked_mult checked_arg} : rest) ty
+          | FunTy af ma mult arg result <- coreFullView ty
+          , isVisibleFunArg af, funTyTermMode af == ProgrammaticMode
+          , tcEqType ma unmatchableDataConTy, isManyTy mult, isManyTy checked_mult
+          , isTauTy arg, tcEqType arg checked_arg
+          = consume rest result
+        consume _ _ = Nothing
     checkedResultForAll _ _ = False
 
     runtime_app_wrap (WpCompose left right) = runtime_app_wrap left || runtime_app_wrap right
@@ -9028,12 +9042,13 @@ The local environment can index a fresh skolem with its old source name.
 Check mode and identity on that binding. Give only these variables to
 'isFiniteLogicalIndex', which checks the domain and all field kinds.
 
-This pass checks applications to directly named functions. After one
-ordinary value argument, check that the declared arrow result contains
-the specified logical binder and matches the residual checked type.
-Require the application to have no wrappers. The value argument provides
-no logical premise. See Note [Logical foralls after a plain arrow] in
-GHC.Tc.Gen.HsType.
+This pass checks applications to directly named functions. Walk the
+preceding value arguments with the declared arrows. Skip source
+parentheses. Each argument must match its declared monomorphic domain.
+The declared result must contain the specified logical binder and match
+the residual checked type without metavariables. Reject Quick Look and
+other wrappers on this path. The earlier values supply no logical premise.
+See Note [Logical foralls after a plain arrow] in GHC.Tc.Gen.HsType.
 
 For an imported function, tcInferId obtains the signature from its
 interface. The flag

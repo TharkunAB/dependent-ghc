@@ -39,8 +39,8 @@ wrong :: forall (c %L :: Bool -> Bool). Proxy c
 wrong = Proxy
 #endif
 #ifdef BAD_FORMATION
-wrong :: Bool -> Bool -> (forall (c %L :: Colour). Proxy c)
-wrong _ _ = Proxy
+wrong :: (forall a. a -> a) -> (forall (c %L :: Colour). Proxy c)
+wrong _ = Proxy
 #endif
 #ifdef AMBIGUOUS
 wrong :: forall a (c %L :: Colour). Num a => Proxy c

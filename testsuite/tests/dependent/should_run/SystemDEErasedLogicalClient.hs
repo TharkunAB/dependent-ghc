@@ -32,6 +32,12 @@ afterConstructor = Paint.checkedAfter True @('Paint.Succ 'Paint.Zero)
 afterLexical :: forall (n %L :: Paint.Nat). Bool -> (Proxy ('Paint.Succ n), Bool)
 afterLexical value = Paint.checkedAfter value @('Paint.Succ n)
 
+afterTwoConstructed :: (Proxy ('Paint.Succ 'Paint.Zero), (Bool, Char))
+afterTwoConstructed = (Paint.checkedAfterTwo True 'x') @('Paint.Succ 'Paint.Zero)
+
+afterTwoLexical :: forall (n %L :: Paint.Nat). Bool -> Char -> (Proxy ('Paint.Succ n), (Bool, Char))
+afterTwoLexical value tag = (Paint.checkedAfterTwo value) tag @('Paint.Succ n)
+
 #ifdef PROGRAMMATIC
 wrong :: forall (c :: Paint.Colour). Proxy c
 wrong = Paint.checked @c
@@ -93,6 +99,26 @@ wrongAfter :: (Proxy 'Paint.Zero, Bool)
 wrongAfter = Paint.checkedAfter True @'False
 #endif
 
+#ifdef PROGRAMMATIC_AFTER_TWO
+wrongTwo :: forall (n :: Paint.Nat). Bool -> Char -> (Proxy ('Paint.Succ n), (Bool, Char))
+wrongTwo value tag = Paint.checkedAfterTwo value tag @('Paint.Succ n)
+#endif
+#ifdef WILDCARD_AFTER_TWO
+wrongTwo :: (Proxy 'Paint.Zero, (Bool, Char))
+wrongTwo = Paint.checkedAfterTwo True 'x' @_
+#endif
+#ifdef OMITTED_AFTER_TWO
+wrongTwo :: (Proxy 'Paint.Zero, (Bool, Char))
+wrongTwo = Paint.checkedAfterTwo True 'x'
+#endif
+#ifdef PARTIAL_AFTER_TWO
+observeZeroTwo :: (Proxy 'Paint.Zero, (Bool, Char)) -> (Bool, Char)
+observeZeroTwo = snd
+
+wrongTwo :: (Bool, Char)
+wrongTwo = observeZeroTwo (Paint.checkedAfterTwo False 'y')
+#endif
+
 main :: IO ()
 main = case (red, green, one, two, forwarded) of
   (Proxy, Proxy, Proxy, Proxy, Proxy) ->
@@ -100,3 +126,5 @@ main = case (red, green, one, two, forwarded) of
       Proxy -> do
         putStrLn "imported red,green and Nat"
         print (snd afterConstructor, snd (afterLexical @'Paint.Zero False))
+        case fst (Paint.checkedAfterTwo (error "unused value") (error "unused tag") @'Paint.Zero) of
+          Proxy -> print (snd afterTwoConstructed, snd (afterTwoLexical @'Paint.Zero False 'y'))

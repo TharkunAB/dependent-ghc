@@ -1,6 +1,6 @@
 {-# LANGUAGE DataKinds, DependentTypes, ScopedTypeVariables, TypeApplications #-}
 module SystemDEErasedLogicalProvider
-  (Colour(..), checked, forward, Nat(..), checkedNat, successor, checkedAfter) where
+  (Colour(..), checked, forward, Nat(..), checkedNat, successor, checkedAfter, checkedAfterTwo) where
 
 import Data.Proxy (Proxy(..))
 import GHC.TerminationMode (L)
@@ -23,3 +23,6 @@ successor = checkedNat @('Succ n)
 
 checkedAfter :: Bool -> (forall (n %L :: Nat). (Proxy n, Bool))
 checkedAfter value = (Proxy, value)
+
+checkedAfterTwo :: Bool -> (Char -> (forall (index %L :: Nat). (Proxy index, (Bool, Char))))
+checkedAfterTwo value tag = (Proxy, (value, tag))
