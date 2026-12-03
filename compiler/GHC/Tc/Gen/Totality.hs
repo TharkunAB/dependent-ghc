@@ -212,7 +212,6 @@ import GHC.Utils.Misc (equalLength)
 import GHC.Utils.Panic (GhcException)
 import GHC.Utils.Outputable
 
-import Control.Applicative ((<|>))
 import Control.DeepSeq (rnf)
 import Control.Exception (bracket, catch, evaluate)
 import Control.Monad (foldM, mfilter)
@@ -2867,8 +2866,8 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
       | isNothing (nodeShape env v)
       , Just comb_out <- verifiedTotalCombinatorOut env v
       , let arity = length val_args
-      , Just plan <- parametricCallbackPlan non_pos (idType v) arity
-                     <|> recordedCallbackPlan v arity
+      , Just plan <- refineCallbackPlan (parametricCallbackPlan non_pos (idType v) arity)
+                                       (recordedCallbackPlan v arity)
       = comb_out `andOut` walkCallbackPlan env plan val_args
 
       | otherwise = headOut `andOut` foldMap (walkExpr env) args
@@ -2912,7 +2911,7 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
           _                       -> Nothing
       | otherwise = Nothing
 
-    recordedCallbackPlan :: Id -> Int -> Maybe CallbackPlan
+    recordedCallbackPlan :: Id -> Int -> Maybe (Int, Int)
     recordedCallbackPlan v arity = do
       let name = idName v
       summary <- case lookupNameEnv status_env name of
@@ -2924,7 +2923,7 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
                 -> totalityCallbackSummary info
         _ -> Nothing
       if callbackProviderArity summary == arity
-        then Just [(callbackValueSlot summary, [Just [CbSrcStrict (callbackRootSlot summary)]])]
+        then Just (callbackValueSlot summary, callbackRootSlot summary)
         else Nothing
 
     walkCallbackPlan :: WalkEnv -> CallbackPlan -> [CoreExpr] -> WalkOut
@@ -3536,6 +3535,12 @@ adds a bound on the callback argument; the size-change graph still has to
 relate the provider's actual input to the caller's parameters. For example,
 calling a scanner on a newly built singleton does not establish a decrease
 from its element. See Note [Parametric higher-order callback subterms].
+
+A combinator of type @(a -> Bool) -> a -> [a] -> Bool@ can take the
+callback argument from either of its last two inputs. If the body only
+uses list elements, keep that single source for the callback. Otherwise
+the unused scalar input can add a non-decreasing edge. Preserve any
+independently inferred bounds on the other callbacks.
 -}
 
 {- Note [Parametric higher-order callback subterms]
@@ -3602,6 +3607,24 @@ data ParamSource
 -- 'Just srcs' constrains a callback parameter to originate from @srcs@;
 -- 'Nothing' marks a callback parameter unrelated to any tracked type variable.
 type CallbackPlan = [(Int, [Maybe [ParamSource]])]
+
+-- | Use a verified body bound to refine a unary callback's existing bounds.
+-- Keep bounds for other callbacks and any bound with no matching root.
+refineCallbackPlan :: Maybe CallbackPlan -> Maybe (Int, Int) -> Maybe CallbackPlan
+refineCallbackPlan inferred Nothing = inferred
+refineCallbackPlan inferred (Just (slot, root)) = Just (refine (fromMaybe [] inferred))
+  where
+    precise = (slot, [Just [CbSrcStrict root]])
+
+    refine [] = [precise]
+    refine (entry@(slot', specs) : rest)
+      | slot' /= slot = entry : refine rest
+      | [Nothing] <- specs = precise : rest
+      | [Just sources] <- specs, any sameRoot sources = precise : rest
+      | otherwise = entry : rest
+
+    sameRoot (CbSrcStrict i) = i == root
+    sameRoot (CbSrcWeak i)   = i == root
 
 -- | Role of one value parameter of a combinator with respect to a candidate
 -- universally quantified type variable @alpha@.
