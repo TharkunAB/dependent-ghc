@@ -72,7 +72,9 @@ DEPENDENT_BASE_DIR="$inputs/libraries/dependent-base" \
 
 ## Verification
 
-Qualification of `06f1bc6830` is in progress. The previous fully qualified source producer is `5e7746a7d4`. Its complete normal-way GHC suite recorded 11,573 expected passes, 100 expected failures and zero unexpected functional or framework results. Its book passed 43/43 and its expanded Showcase matched all 650 lines. [Previous handoff and measurements](https://github.com/TharkunAB/dependent-ghc/blob/a2797ed080ad7f4a44eabda043a8538035fbf1f8/HANDOFF.md)
+The unfrozen two-stage build of `06f1bc6830` completed in 9m35s on six cores. All 31 focused GHC tests passed on its dynamically linked Stage 2 compiler. The book passed 43/43, the Showcase matched all 650 lines, and the interface and source-hidden client checks passed. The native driver covered 38 cases. Real downstream clients exercised the vector transport in both directions, the library’s Leibniz equality conversion, and the successor law at two erased indices. The successor clients returned `(17,23,42,True,True)` at both optimization levels. Removing the proof, swapping the indices and passing a programmatic fixed argument each failed at compile time.
+
+The full normal-way GHC testsuite for this compiler is running. Its result has not yet been recorded here. The previous fully qualified source producer is `5e7746a7d4`. Its complete normal-way GHC suite recorded 11,573 expected passes, 100 expected failures and zero unexpected functional or framework results. Its book passed 43/43 and its expanded Showcase matched all 650 lines. [Previous handoff and measurements](https://github.com/TharkunAB/dependent-ghc/blob/a2797ed080ad7f4a44eabda043a8538035fbf1f8/HANDOFF.md)
 
 ## Where to resume
 
