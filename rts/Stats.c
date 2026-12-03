@@ -1720,10 +1720,10 @@ void getRTSStats( RTSStats *s )
     s->cpu_ns = current_cpu - end_init_cpu;
     s->elapsed_ns = current_elapsed - end_init_elapsed;
 
-    s->mutator_cpu_ns = current_cpu - end_init_cpu - stats.gc_cpu_ns -
-        stats.nonmoving_gc_cpu_ns;
+    s->mutator_cpu_ns = current_cpu - end_init_cpu - s->gc_cpu_ns -
+        s->nonmoving_gc_cpu_ns;
     s->mutator_elapsed_ns = current_elapsed - end_init_elapsed -
-        stats.gc_elapsed_ns;
+        s->gc_elapsed_ns;
 }
 
 /* -----------------------------------------------------------------------------
