@@ -526,6 +526,7 @@ test('TotalityIntEqOrd', [only_ways(['normal'])], compile, ['-O0 -fno-code -Werr
 test('TotalityMutualStructuralFastPath', [only_ways(['normal'])], compile, ['-O0 -fno-code -Werror=non-total'])
 test('TotalityMutualEqDagFastPath', [only_ways(['normal'])], compile, ['-O0 -fno-code -Werror=non-total'])
 test('TotalityAbsBindsJoin', [only_ways(['normal'])], compile, ['-O0 -fno-code -Werror=non-total'])
+test('TotalityParametricCallbacks', [only_ways(['normal'])], compile, ['-O0 -fno-code -Werror=non-total'])
 test('LooseTypeMapCastKey', [only_ways(['normal'])], compile, ['-O0 -dcore-lint -fno-zap-coercions'])
 test('CseListLitFinalCore', [only_ways(['normal'])], compile, ['-O2'])
 
