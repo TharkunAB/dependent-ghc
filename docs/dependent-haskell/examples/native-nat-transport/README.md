@@ -1,0 +1,31 @@
+# Native transport from a signature-only file
+
+This standalone example compiles a checked transport declaration for an erased logical Nat index. The input is a Haskell `.hs-boot` source file with one exported signature and no definition. GHC gets the module name from the header and applies the usual package and source flags. The example uses a file named `retag-declaration.hs-boot` to declare the module `Sample.Transport`. [Declaration](retag-declaration.hs-boot) · [Indexed data and family](Rows.hs)
+
+The compiler checks the two indexed types at their actual common logical binder. The family cases must supply a common finite base and uniform successor steps. For this example, `Join n 'Start` and `n` meet those premises. The resulting native function returns its payload with the usual lazy evaluation behavior. The output is a normal opaque `.hi` and a matching `.o` for the declared function. An importing module can call it at an open logical index. [Client](RowClient.hs)
+
+Build the tool with an experimental GHC that exposes `GHC.Driver.NativeNatTransport` in the `ghc` package. Keep the tool and object files in a private directory.
+
+```bash
+example=$PWD/docs/dependent-haskell/examples/native-nat-transport
+build=$(mktemp -d)
+ghc --make -package ghc -outputdir "$build" -main-is NatTransportFromSource \
+  "$example/NatTransportFromSource.hs" -o "$build/nat-transport"
+
+bash "$example/run-example.sh" "$(command -v ghc)" "$(command -v ghc-pkg)" \
+  "$(ghc --print-libdir)" "$build/nat-transport"
+```
+
+The runner creates a private package database, builds and registers `Sample.Rows`, and calls the tool from a directory containing neither source module. It registers the resulting package and compiles the independent `RowClient.hs`. The client prints `27`.
+
+For your own declaration, pass the source path, a fresh output directory and the required GHC configuration flags. Use `-this-unit-id` to select the unit identity you will register. The argument after the declaration is the module output directory. The tool names the files from the declared module, including any module subdirectories. It prints the interface path followed by the object path.
+
+```bash
+"$build/nat-transport" "$(ghc --print-libdir)" /path/to/transport.hs-boot /path/to/new-output \
+  -package-env - -no-user-package-db -package-db /path/to/package.conf.d \
+  -package-id my-schema-1 -this-unit-id my-transport-1 -O2
+```
+
+This path requires imports to be available through the selected package environment. A normal GHC boot compile emits boot artifacts. The standalone tool uses GHC's existing summary and typechecking operations for the `.hs-boot` input and asks the checked native producer for the implementation and normal interface. The supplied source needs no companion `.hs` or `SOURCE` import. The ordinary compiler has no new source syntax or build mode.
+
+The current producer is limited to one checked transport under a non-profiling native NCG configuration. Build a fresh producer if its dependency snapshot changes. The example does not add a general induction reflection rule or a new form of FC evidence.
