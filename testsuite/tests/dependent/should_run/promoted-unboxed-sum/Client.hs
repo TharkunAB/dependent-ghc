@@ -2,14 +2,13 @@
 module Client where
 
 import Data.Type.Equality ((:~:)(Refl))
-import GHC.Exts (Int#, Sum2#, Sum3#)
 import Provider
 
-type family IsLeft (value :: Sum2# Bool Bool) :: Bool where
+type family IsLeft (value :: Binary) :: Bool where
   IsLeft (# value | #) = value
   IsLeft (# | value #) = False
 
-type family IsSeven (value :: Sum3# Bool Int# Bool) :: Bool where
+type family IsSeven (value :: Ternary) :: Bool where
   IsSeven (# | 7# | #) = True
 
 type family IsLeftData (value :: SumData) :: Bool where

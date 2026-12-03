@@ -1,14 +1,17 @@
-{-# LANGUAGE DependentTypes, GADTs, TemplateHaskell, UnboxedSums #-}
+{-# LANGUAGE DependentTypes, GADTs, MagicHash, TemplateHaskell, UnboxedSums #-}
 {-# LANGUAGE UnliftedDatatypes, UnliftedNewtypes #-}
 module Provider
-  ( LeftTrue, RightTrue, SourceLeft, SourceRight
+  ( Binary, Ternary, LeftTrue, RightTrue, SourceLeft, SourceRight
   , SumData(WrapData), LeftData, RightData
   , SumNewtype(WrapNewtype), LeftNewtype, RightNewtype
   ) where
 
-import GHC.Exts (UnliftedType)
+import GHC.Exts (Int#, UnliftedType)
 import Language.Haskell.TH (Type(AppT, PromotedT))
 import Language.Haskell.TH.Syntax (mkNameG_d)
+
+type Binary = (# Bool | Bool #)
+type Ternary = (# Bool | Int# | Bool #)
 
 -- Template Haskell supplies the exact names of the wired-in sum constructors.
 type LeftTrue :: (# Bool | Bool #)
