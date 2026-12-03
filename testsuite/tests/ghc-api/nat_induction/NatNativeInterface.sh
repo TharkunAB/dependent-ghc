@@ -29,8 +29,8 @@ id: $package-1
 key: $package-1
 exposed: True
 exposed-modules: $module
-import-dirs: $library
-library-dirs: $library
+import-dirs: "$library"
+library-dirs: "$library"
 hs-libraries: HS$package-1
 depends: $dependencies
 DATA
