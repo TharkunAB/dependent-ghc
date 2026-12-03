@@ -3016,6 +3016,8 @@ reifyTypeInScopeWith _ _ ty@ClassAppTy{} = noTH RetainedRuntimeIndex ty
 reifyTypeInScopeWith _ scope ty@(TermVarTy v)
   | getName v `elemNameSet` scope = pure (TH.IndexVarT (reifyName v))
   | otherwise                    = noTH RetainedRuntimeIndex ty
+reifyTypeInScopeWith _ _ ty@(DepFunTy vis _ _)
+  | depFunTermMode vis == LogicalMode = noTH LogicalBinder ty
 reifyTypeInScopeWith mode scope (DepFunTy vis v body)
   = do { mult'   <- reifyKindInScope scope (idMult v)
        ; domain' <- reifyTypeInScopeWith (reifyModeArg mode) scope (idType v)
@@ -3029,7 +3031,7 @@ reifyTypeInScopeWith mode scope (DepFunTy vis v body)
 reifyTypeInScopeWith _ _ ty@ExistsTy{} = noTH FirstClassExistential ty
 reifyTypeInScopeWith mode scope ty0@(ForAllTy ma (Bndr tv argf) body)
   | forAllTermMode argf == LogicalMode
-  = noTH LogicalForAll ty0
+  = noTH LogicalBinder ty0
   | not (reifyModePreservesExplicit mode)
   , ma `eqType` reifyModeDefaultMa mode
   = case argf of
@@ -3084,6 +3086,7 @@ reifyTypeInScopeWith mode scope ty@AppTy{}     = do
       filterByList (map isVisibleForAllTyFlag $ appTyForAllTyFlags ty_head ty_args)
                    ty_args
 -- Explicit metadata preserves non-default arrows while standard arrows reify to ArrowT/MulArrowT.
+reifyTypeInScopeWith _ _ ty@(FunTy { ft_af = FTF_Logical }) = noTH LogicalBinder ty
 reifyTypeInScopeWith mode scope (FunTy { ft_af = FTF_T_T, ft_ma = ma, ft_mult = mult, ft_arg = arg, ft_res = res })
   | not (reifyModePreservesExplicit mode)
   , ma `eqType` reifyModeDefaultMa mode
@@ -3253,7 +3256,7 @@ instance ReifyFlag TyConBndrVis (Maybe TH.BndrVis) where
 -- See Note [Reifying invisible type variable binders] and #22828.
 reifyTyConBinders :: TyCon -> TcM [TH.TyVarBndr TH.BndrVis]
 reifyTyConBinders tc
-  | any logical bndrs = noTH LogicalForAll (tyConKind tc)
+  | any logical bndrs = noTH LogicalBinder (tyConKind tc)
   | otherwise = fmap (mapMaybe get_bndr) (reifyTyVarBndrs bndrs)
   where
     bndrs = tyConBinders tc
@@ -3313,6 +3316,7 @@ reifyTyVarsToMaybe tys = Just <$> reifyTyVars tys
 
 reify_tc_app_with :: ReifyMode -> NameSet -> TyCon -> [Type.Type] -> TcM TH.Type
 reify_tc_app_with mode scope tc tys
+  | tc `hasKey` logicalFunTyConKey = noTH LogicalBinder (TyCoRep.TyConApp tc tys)
   | tc `hasKey` fUNTyConKey
   , ma : _ <- tys
   = do { ma' <- reifyTypeInScope scope ma

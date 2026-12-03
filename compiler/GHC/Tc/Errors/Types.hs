@@ -7537,7 +7537,7 @@ data UnrepresentableTypeDescr
   | RetainedRuntimeIndex
   | StrictFieldAfterTelescope
   | NamedRetainedRecordCon
-  | LogicalForAll
+  | LogicalBinder
 
 -- FFI error types
 data IllegalForeignTypeReason

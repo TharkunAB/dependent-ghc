@@ -8492,7 +8492,7 @@ pprTHReifyError = \case
            MachineIntTypeLiteral   -> (False, text "machine integer type literal")
            StrictFieldAfterTelescope -> (False, text "constructor with a strict field after a telescope binder")
            NamedRetainedRecordCon  -> (False, text "a named retained record constructor")
-           LogicalForAll           -> (False, text "a logical forall binder")
+           LogicalBinder           -> (False, text "a logical argument binder")
 
 pprTypedTHError :: TypedTHError -> DecoratedSDoc
 pprTypedTHError = \case
