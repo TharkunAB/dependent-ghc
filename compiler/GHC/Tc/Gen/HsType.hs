@@ -13035,7 +13035,7 @@ bindExplicitTKBndrsX skol_mode@(SM { sm_parent = check_parent, sm_kind = ctxt_ki
                                                   Opt_DeferOutOfScopeVariables]
                   ; when deferred $
                       failWithTc (TcRnErasedLogicalModifierUnavailable ErasedLogicalDeferredErrors)
-                  ; unless (isStructuralLogicalDomain domain) $
+                  ; unless (isNativeClosedIndexType domain) $
                       failWithTc (TcRnErasedLogicalModifierUnavailable ErasedLogicalDomain)
                   ; pure (setVarTermMode LogicalMode tv0) }
                 _ -> pure tv0

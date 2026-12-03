@@ -9069,9 +9069,7 @@ tcLogicalErasedTypeApp fun source arg@(HsWC { hswc_ext = wildcards, hswc_body = 
       case fun of
         Just HsVar{} -> pure ()
         _ -> reject ErasedLogicalContext
-      case tcSplitTyConApp_maybe domain of
-        Just (_, []) -> pure ()
-        _ -> reject ErasedLogicalDomain
+      unless (isNativeClosedIndexType domain) $ reject ErasedLogicalDomain
       tree <- case (wildcards, writtenTree written []) of
         ([], Just tree) -> pure tree
         _ -> reject ErasedLogicalOperand
@@ -9107,9 +9105,10 @@ tcLogicalErasedTypeApp fun source arg@(HsWC { hswc_ext = wildcards, hswc_body = 
       , isTcTyVar actual, isSkolemTyVar actual
       , varTermMode actual == LogicalMode, actual == v
       = Just (extendVarSet bound actual)
-    align env bound (Node name written) (TyConApp tc checked)
+    align env bound (Node name written) (TyConApp tc args)
       | Just con <- isPromotedDataCon_maybe tc
       , dataConName con == name
+      , let checked = dropList (dataConUnivTyVars con) args
       , equalLength written checked
       = foldM (\scope (w, c) -> align env scope w c) bound (zip written checked)
     align _ _ _ _ = Nothing
@@ -9123,6 +9122,9 @@ written at that node. For a variable, look up the renamed occurrence.
 The local environment can index a fresh skolem with its old source name.
 Check mode and identity on that binding. Give only these variables to
 'isFiniteLogicalIndex', which checks the domain and all field kinds.
+For a promoted constructor such as 'Just, the inferred type parameters
+precede the written fields. Compare the parameters with the expected
+domain before checking the fields at their instantiated kinds.
 
 This pass checks applications to directly named functions. Walk the
 preceding value arguments with the declared arrows. Skip source

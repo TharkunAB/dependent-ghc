@@ -2318,7 +2318,7 @@ instance Diagnostic TcRnMessage where
         vcat [ text "An erased logical binder must be written, named and specified in a complete function signature."
              , text "Write it in the outer forall or after plain arrows with monomorphic arguments." ]
       ErasedLogicalDomain ->
-        text "An erased logical binder requires a closed lifted structural kind with no type parameters."
+        text "An erased logical binder requires a closed lifted structural kind."
       ErasedLogicalOperand ->
         text "A logical type argument must be a finite tree of promoted constructors and variables bound by a logical forall."
       ErasedLogicalImplicit ->

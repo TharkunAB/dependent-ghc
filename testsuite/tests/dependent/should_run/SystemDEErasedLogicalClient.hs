@@ -8,6 +8,22 @@ import qualified SystemDEErasedLogicalProvider as Paint
 red :: Proxy 'Paint.Red
 red = Paint.checked @'Paint.Red
 
+present :: forall (b %L :: Bool). Proxy ('Just b)
+present = Paint.checkedMaybe @('Just b)
+
+nested :: forall (b %L :: Bool). Proxy ('Right ('Just b) :: Either Bool (Maybe Bool))
+nested = Paint.checkedEither @('Right ('Just b))
+
+#ifdef PROGRAMMATIC_PARAMETER
+wrongMaybe :: forall (b :: Bool). Proxy ('Just b)
+wrongMaybe = Paint.checkedMaybe @('Just b)
+#endif
+#ifdef FAMILY_PARAMETER
+type family Flag :: Bool
+wrongMaybe :: Proxy ('Just Flag)
+wrongMaybe = Paint.checkedMaybe @('Just Flag)
+#endif
+
 forward :: forall (c %L :: Paint.Colour). Proxy c
 forward = Paint.checked @c
 
@@ -125,6 +141,7 @@ main = case (red, green, one, two, forwarded) of
     case fst (Paint.checkedAfter (error "unused input") @'Paint.Zero) of
       Proxy -> do
         putStrLn "imported red,green and Nat"
+        print (Paint.checkedMaybe @'Nothing, present @'False, nested @'True)
         print (snd afterConstructor, snd (afterLexical @'Paint.Zero False))
         case fst (Paint.checkedAfterTwo (error "unused value") (error "unused tag") @'Paint.Zero) of
           Proxy -> print (snd afterTwoConstructed, snd (afterTwoLexical @'Paint.Zero False 'y'))

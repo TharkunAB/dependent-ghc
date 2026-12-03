@@ -127,9 +127,12 @@ one = checked @('Succ 'Zero)
 Supply the argument with a written `@` to a directly named function. A
 caller can use a local or imported function. For an imported function, the
 checker reads the binder mode and kind from its interface. A written
-argument can use a saturated monomorphic promoted constructor or the exact
-lexical variable bound by a logical forall. Each constructor field must meet
-the same rule at its declared kind. The checker rejects programmatic variables,
+argument can use a saturated promoted constructor or the exact lexical
+variable bound by a logical forall. The structural kind can have closed
+type parameters. For example, at `Maybe Bool`, `'Just b` checks if `b`
+is a logical variable of kind `Bool`. The promoted constructor's inferred
+type parameters must agree with the domain. Each field must satisfy the
+same rule at its instantiated kind. The checker rejects programmatic variables,
 wildcard arguments, implicit instantiation, and type families.
 
 A complete function signature with no outer type parameters can put one

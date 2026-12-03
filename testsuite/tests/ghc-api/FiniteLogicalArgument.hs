@@ -2,7 +2,7 @@ module Main (main) where
 
 import Control.Monad (unless)
 import GHC (CoreModule(..), compileToCoreModule, getSessionDynFlags, runGhc, setSessionDynFlags)
-import GHC.Builtin.WiredIn.Types (boolTy, falseDataCon, manyDataConTy, trueDataCon)
+import GHC.Builtin.WiredIn.Types (boolTy, falseDataCon, justDataCon, manyDataConTy, maybeTyCon, nothingDataCon, trueDataCon)
 import GHC.Core (Alt(..), AltCon(..), Bind(..), Expr(..), flattenBinds)
 import GHC.Core.DataCon (dataConWorkId, promoteDataCon)
 import GHC.Core.Termination (isFiniteLogicalArgument, isFiniteLogicalIndex)
@@ -81,6 +81,13 @@ main = do
       unless (all (not . finite) [node s [], node s [zero,zero], TyVarTy (tv 2),
                                   node s [node pair [zero,zero]], nat]) $
         fail "arity, scope, field kind or non-constructor head"
+      let flag = node trueDataCon []
+          optional = isFiniteLogicalIndex (== tv 1) (TyConApp maybeTyCon [nat])
+      unless (all optional [node nothingDataCon [nat], node justDataCon [nat, TyVarTy (tv 1)]]
+              && all (not . optional) [node nothingDataCon [], node nothingDataCon [boolTy],
+                                       node justDataCon [nat, flag], node justDataCon [boolTy, zero],
+                                       node justDataCon [nat, zero, zero]]) $
+        fail "promoted constructor parameters must match the domain and instantiate every field"
       case (lookup "One" tycons, lookup "Unknown" tycons) of
         (Just one, Just unknown) ->
           unless (finite (node s [TyConApp one []]) && not (finite (TyConApp unknown []))) $
