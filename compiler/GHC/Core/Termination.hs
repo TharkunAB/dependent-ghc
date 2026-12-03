@@ -13,12 +13,10 @@ import GHC.Core.Type (coreView, isNativeClosedIndexType, splitTyConApp_maybe, su
 import GHC.Core.Utils (exprType)
 import GHC.Types.Id (Id, isDataConWorkId_maybe, isJoinId)
 import GHC.Types.Tickish (tickishCounts)
-import GHC.Types.Unique.Set (addOneToUniqSet, elementOfUniqSet, emptyUniqSet)
 import GHC.Types.Var (Var, isLocalId, isNonCoVarId, isTyVar, varType)
 import GHC.Types.Var.Env (VarEnv, emptyVarEnv, extendVarEnv, extendVarEnvList, lookupVarEnv)
 import GHC.Utils.Misc (equalLength)
 
-import Control.Monad (guard)
 import Data.Maybe (fromMaybe, isJust)
 
 -- | Recognize a tree of fully applied constructors of closed types and
@@ -27,11 +25,11 @@ import Data.Maybe (fromMaybe, isJust)
 -- See Note [Finite constructor arguments].
 isFiniteLogicalArgument :: (Id -> Bool) -> CoreExpr -> Bool
 isFiniteLogicalArgument in_scope expr =
-    isJust (check emptyUniqSet emptyVarEnv expr)
+    check emptyVarEnv expr
   where
-    check seen locals value = case collectArgsTicks (not . tickishCounts) value of
+    check locals value = case collectArgsTicks (not . tickishCounts) value of
       (Var v, [], _)
-        | fromMaybe (in_scope v) (lookupVarEnv locals v) -> Just seen
+        | fromMaybe (in_scope v) (lookupVarEnv locals v) -> True
       (Var worker, args, _)
         | Just con <- isDataConWorkId_maybe worker
         , let (type_args, fields) = span isTypeArg args
@@ -39,33 +37,27 @@ isFiniteLogicalArgument in_scope expr =
               univs = dataConUnivTyVars con
               res = dataConOrigResTy con
         , univs `equalLength` actuals
-        , Just seen' <- checkDomain seen
+        , isNativeClosedIndexType
             (if null univs then res else substTyWith univs actuals res)
         , fields `equalLength` dataConRepArgTys con
-        -> do seen'' <- checkFields seen' locals fields
-              guard (null univs || and (zipWith fieldType fields (dataConInstArgTys con actuals)))
-              return seen''
+        -> all (check locals) fields
+           && (null univs || and (zipWith fieldType fields (dataConInstArgTys con actuals)))
       (Let (Rec [(v, rhs)]) (Var result), [], _)
         | isNonCoVarId v, not (isJoinId v), result == v
-        -> check seen (extendVarEnv locals v False) rhs
+        -> check (extendVarEnv locals v False) rhs
       (Let (NonRec v rhs) body, [], _)
         | isNonCoVarId v, not (isJoinId v)
-        -> let finite = isJust (check seen locals rhs)
-           in check seen (extendVarEnv locals v finite) body
+        -> let finite = check locals rhs
+           in check (extendVarEnv locals v finite) body
       (Case scrut b _ alts, [], _)
         | isNonCoVarId b
         , Just (tc, actuals) <- splitTyConApp_maybe (varType b)
-        , Just seen' <- checkDomain seen (varType b)
+        , isNativeClosedIndexType (varType b)
         , exhaustive tc alts
-        -> do seen'' <- check seen' locals scrut
-              checkAlts tc actuals seen'' (extendVarEnv locals b True) alts
-      (Cast body co, [], _) | isReflCo co -> check seen locals body
-      _ -> Nothing
-
-    checkFields seen _ [] = Just seen
-    checkFields seen locals (field : fields) = case check seen locals field of
-      Nothing    -> Nothing
-      Just seen' -> checkFields seen' locals fields
+        -> check locals scrut
+           && all (checkAlt tc actuals (extendVarEnv locals b True)) alts
+      (Cast body co, [], _) | isReflCo co -> check locals body
+      _ -> False
 
     fieldType expr ty = exprType expr `eqType` scaledThing ty
 
@@ -76,31 +68,18 @@ isFiniteLogicalArgument in_scope expr =
     alternative (Alt (DataAlt con) _ _) = Just con
     alternative _ = Nothing
 
-    checkAlts _ _ seen _ [] = Just seen
-    checkAlts tc actuals seen locals (Alt con fields rhs : alts) = do
-      branch_locals <- case con of
-        DEFAULT | null fields -> Just locals
-        DataAlt dc
-          | dataConTyCon dc == tc
-          , dataConUnivTyVars dc `equalLength` actuals
-          , let types = if null actuals then dataConRepArgTys dc else dataConInstArgTys dc actuals
-          , equalLength fields types && and (zipWith validField fields types)
-          -> Just (extendVarEnvList locals [(v, True) | v <- fields])
-        _ -> Nothing
-      seen' <- check seen branch_locals rhs
-      checkAlts tc actuals seen' locals alts
+    checkAlt tc actuals locals (Alt con fields rhs) = case con of
+      DEFAULT | null fields -> check locals rhs
+      DataAlt dc
+        | dataConTyCon dc == tc
+        , dataConUnivTyVars dc `equalLength` actuals
+        , let types = if null actuals then dataConRepArgTys dc else dataConInstArgTys dc actuals
+        , equalLength fields types && and (zipWith validField fields types)
+        -> check (extendVarEnvList locals [(v, True) | v <- fields]) rhs
+      _ -> False
 
     validField v field =
       isNonCoVarId v && not (isJoinId v) && varType v `eqType` scaledThing field
-
-    checkDomain seen ty@(TyConApp tc [])
-      | tc `elementOfUniqSet` seen = Just seen
-      | isNativeClosedIndexType ty = let seen' = addOneToUniqSet seen tc
-                                     in seen' `seq` Just seen'
-      | otherwise = Nothing
-    checkDomain seen ty
-      | isNativeClosedIndexType ty = Just seen
-      | otherwise = Nothing
 
 -- | Consult the finite values established by enclosing Core binders.
 isFiniteLogicalArgumentIn :: VarEnv Bool -> CoreExpr -> Bool
@@ -171,13 +150,12 @@ A worker at an ordinary closed instantiation takes one type argument per
 universal parameter, then all its representation fields. Check the
 instantiated result type and compare the payload types with the instantiated
 representation fields. The closed domain check excludes representation-changing
-wrappers, function fields and existential constructors. Type-level operands
-and case evidence still use monomorphic constructors. This rule does not
-evaluate a Haskell expression or change its strictness.
+wrappers, function fields and existential constructors. In case alternatives,
+instantiate the field types with the same arguments as the scrutinee.
+Type-level operands still use monomorphic constructors. This rule does
+not evaluate a Haskell expression or change its strictness.
 
-The structural domain check walks the datatype schema. Cache successful
-checks of bare, unapplied type constructors for one argument traversal.
-A type constructor identifies the complete input to the check in this
-case. For other types, check the exact result type each time. Check the
-constructor worker, arity, fields, and lexical scope at every occurrence.
+The type constructor caches the closed domain check for nullary types.
+For other types, check the exact result type each time. Check the constructor
+worker, arity, fields, and lexical scope at every occurrence.
 -}
