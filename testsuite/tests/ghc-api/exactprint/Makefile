@@ -186,3 +186,7 @@ TypePromotedSugarPrint:
 .PHONY: TypePromotedListSugarPrint
 TypePromotedListSugarPrint:
 	$(CHECK_EXACT) $(LIBDIR) TypePromotedListSugarPrint.hs
+
+.PHONY: TypePromotedUnboxedSumPrint
+TypePromotedUnboxedSumPrint:
+	$(CHECK_EXACT) $(LIBDIR) TypePromotedUnboxedSumPrint.hs
