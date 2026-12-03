@@ -1,12 +1,16 @@
-{-# LANGUAGE DependentTypes, TypeFamilies, UnboxedSums #-}
+{-# LANGUAGE DependentTypes, MagicHash, NoListTuplePuns, TypeFamilies, UnboxedSums #-}
 module Client where
 
 import Data.Type.Equality ((:~:)(Refl))
+import GHC.Exts (Int#, Sum2#, Sum3#)
 import Provider
 
-type family IsLeft (value :: (# Bool | Bool #)) :: Bool where
-  IsLeft LeftTrue = True
-  IsLeft RightTrue = False
+type family IsLeft (value :: Sum2# Bool Bool) :: Bool where
+  IsLeft (# value | #) = value
+  IsLeft (# | value #) = False
+
+type family IsSeven (value :: Sum3# Bool Int# Bool) :: Bool where
+  IsSeven (# | 7# | #) = True
 
 type family IsLeftData (value :: SumData) :: Bool where
   IsLeftData ('WrapData value) = IsLeft value
@@ -19,6 +23,15 @@ left = Refl
 
 right :: IsLeft RightTrue :~: False
 right = Refl
+
+sourceLeft :: IsLeft SourceLeft :~: True
+sourceLeft = Refl
+
+sourceRight :: IsLeft SourceRight :~: False
+sourceRight = Refl
+
+middle :: IsSeven (# | 7# | #) :~: True
+middle = Refl
 
 leftData :: IsLeftData LeftData :~: True
 leftData = Refl

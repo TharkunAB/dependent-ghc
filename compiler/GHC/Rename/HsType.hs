@@ -93,7 +93,8 @@ import GHC.Builtin.KnownKeys
 import GHC.Builtin.Modules (mkGhcInternalModule)
 import GHC.Builtin.KnownOccs
 import GHC.Builtin.WiredIn.Types
-  ( falseDataConName, listTyConName, oneDataConName, trueDataConName )
+  ( falseDataConName, listTyConName, oneDataConName, trueDataConName
+  , unboxedSumDataConName )
 
 import GHC.Unit.Module ( getModule, mkModule, mkModuleName )
 import GHC.Unit.Types  ( GenUnit(RealUnit), Definite(Definite) )
@@ -1280,6 +1281,16 @@ rnHsTyKi env (XHsType (HsTypeIf ((EpTok if_loc, _, _), _) cond yes no)) = do
       rnTypeCase env case_ty (getEpTokenSrcSpan (EpTok if_loc)) cond rows
         (rnLHsTyKi env) rnGeneratedBoolPattern
 
+rnHsTyKi env (XHsType (HsTypeSumArm _ before payload after)) = do
+  unlessXOptM LangExt.DependentTypes $
+    failWithTc (typeSugarError "Promoted unboxed sums require -XDependentTypes.")
+  unlessXOptM LangExt.UnboxedSums $
+    failWithTc (typeSugarError "Promoted unboxed sums require -XUnboxedSums.")
+  let tag = length before + 1
+      arity = tag + length after
+      con = exactTypeVar IsPromoted (unboxedSumDataConName tag arity)
+  rnHsTyKi env (unLoc (mkHsAppTy con payload))
+
 rnHsTyKi env (XHsType (HsTypeRange _ first next end)) = do
   unlessXOptM LangExt.DependentTypes $
     failWithTc (typeSugarError "Type-level ranges require -XDependentTypes.")
@@ -1919,6 +1930,7 @@ collectFreeCaseRdrs root = go [] (noLocA root)
       XHsType (HsTypeIf _ cond yes no) -> concatMap (go bound) [cond, yes, no]
       XHsType (HsTypeSectionL _ operand op) -> go bound operand ++ go bound op
       XHsType (HsTypeSectionR _ op operand) -> go bound op ++ go bound operand
+      XHsType (HsTypeSumArm _ _ payload _) -> go bound payload
       XHsType (HsTypeLamCase _ _ alts) -> concat
           [ let pvs = concatMap (map unLoc . extractHsTyRdrTyVars) pats
                 row_bound = pvs ++ bound
@@ -3935,6 +3947,7 @@ extract_lty (L _ ty) acc
                                   -> extract_lty domain (extract_body [unLoc binder] body acc)
       XHsType (HsTypeCase _ _ scrutinee alts)
                                   -> extract_lty scrutinee (foldr extract_alt acc alts)
+      XHsType (HsTypeSumArm _ _ payload _) -> extract_lty payload acc
       XHsType (HsTypeRange _ first next end) ->
         extract_ltys (first : maybe [] (pure . snd) next ++ [end]) acc
       XHsType (HsTypeListComp _ body qs) ->

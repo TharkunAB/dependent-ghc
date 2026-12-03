@@ -891,6 +891,8 @@ record a literal such as ``1.5`` alongside a copied argument when
 desugaring produces ``F# 1.5#`` or ``D# 1.5##``. When desugaring produces a
 call to ``negate`` for ``-0.0``, the checked pair equation leaves that field
 opaque. Use ``D# (-0.0##)`` to record the negative zero as a literal.
+Fixed-width primitive types such as ``Int8#`` and ``Word64#`` can occur as
+kinds. Their sized literal syntax remains available only in terms.
 
 With :extension:`DependentTypes`, closed type families can infer unlifted
 kinds for their parameters and results from their equations. For example,
@@ -901,6 +903,17 @@ with :extension:`UnboxedTuples`::
 
 The parameter accepts unboxed tuple types. Each component representation
 defaults to lifted when the equations leave it unconstrained.
+
+With :extension:`UnboxedSums`, types also accept the expression syntax for
+an unboxed sum with one selected arm. For example::
+
+    type family IsLeft (value :: (# Bool | Bool #)) :: Bool where
+      IsLeft (# b | #) = b
+      IsLeft (# | b #) = False
+
+The two patterns have the kind ``(# Bool | Bool #)``. Add more bars to
+select an arm of a larger sum, as in ``(# | True | #)`` for the middle
+arm of a three-arm sum.
 
 GHC also evaluates closed ground calls to ordinary functions at compile time
 during type checking::

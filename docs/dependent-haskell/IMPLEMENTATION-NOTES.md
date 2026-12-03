@@ -425,6 +425,19 @@ Proposal #378 does not discuss this topic.
   `NativeMillerCapturedEta`, `NativeMillerCapturedEtaOrder`, and
   `NativeMillerInvalidPatterns`.
 
+### E4. Promoted unboxed-sum arm syntax
+
+- **Sources:** GHC Proposals #378 and #475 do not specify a selected-arm
+  spelling in types.
+- **Resolution:** With `DependentTypes` and `UnboxedSums`, use the
+  expression spelling `(# x | #)` or `(# | y #)` in types. The arity is
+  one more than the number of bars. The position of the payload gives the arm.
+  The renamer builds an application of the corresponding promoted
+  built-in constructor. This uses the existing interface representation.
+- **Coverage:** `NativePromotedUnboxedSumIface` checks source and Template
+  Haskell constructors through an interface. The extension-off control
+  accepts the ordinary sum type `(# a | b #)` and term injections.
+
 ## T. Termination of functions in types
 
 GHC uses the equations of a function in types only when its certifier accepts
@@ -946,8 +959,12 @@ plugins are unaffected.
   zero returned through a primitive helper. The pair tests cover an ordinary
   decimal that desugars to a boxed literal and explicitly boxed negative
   zero. The checked pair equation leaves a `negate` call opaque.
-  `NativePromotedUnboxedSumIface` uses Template Haskell to name both sum
-  alternatives. It checks matching through an interface, also with a sum
-  field in an unlifted datatype or newtype. It checks ordinary sum syntax
-  with `DependentTypes` disabled and keeps the diagnostics for
-  representation-polymorphic runtime binders.
+  `NativePromotedUnboxedSumIface` checks matching through an interface,
+  also with a sum field in an unlifted datatype or newtype. It checks
+  source and Template Haskell spellings, ordinary sum syntax with
+  `DependentTypes` disabled, and representation-polymorphic runtime
+  binder diagnostics.
+- **Boundary:** Fixed-width primitive type literals, from `Int8#` through
+  `Word64#`, still report GHC-51819. Their kinds are available in closed
+  families. Adding values at these kinds requires a type representation
+  and interface encoding decision.

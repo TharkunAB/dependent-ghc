@@ -14,10 +14,14 @@ NativePromotedUnboxedSumIface:
 	  mkdir -p "$$provider" "$$client"; \
 	  cp promoted-unboxed-sum/Provider.hs "$$provider/"; \
 	  ( cd "$$provider" && $(HC_BASE) $(ghcThWayFlags) $$opts --make -no-link Provider.hs ); \
-	  cp "$$provider/Provider.hi" promoted-unboxed-sum/{Client,Ordinary,OrdinaryRepPoly,RepPoly,Reversed}.hs "$$client/"; \
+	  cp "$$provider/Provider.hi" promoted-unboxed-sum/{Client,Disabled,Ordinary,OrdinaryRepPoly,RepPoly,Reversed}.hs "$$client/"; \
 	  ( cd "$$client"; \
 	    $(HC_BASE) $(ghcThWayFlags) $$opts -i -i. -c Client.hs; \
 	    $(HC_BASE) $(ghcThWayFlags) $$opts -i -i. -c Ordinary.hs; \
+	    if $(HC_BASE) $(ghcThWayFlags) $$opts -i -i. -fno-code -c Disabled.hs > fail.log 2>&1 || \
+	       ! grep -Fq 'Promoted unboxed sums require -XDependentTypes.' fail.log; then \
+	      cat fail.log; exit 1; \
+	    fi; \
 	    for spec in Reversed:83865:3 OrdinaryRepPoly:55287:1 RepPoly:25897:1; do \
 	      IFS=: read -r name code count <<< "$$spec"; \
 	      if $(HC_BASE) $(ghcThWayFlags) $$opts -i -i. -fno-code -c "$$name.hs" > fail.log 2>&1 || \

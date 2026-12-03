@@ -51,7 +51,7 @@ import GHC.Hs.Decls.Overlap (OverlapMode(..))
 import GHC.Hs.Type
   ( HsTypeGhcPsExt(HsTypeRange, HsTypeListComp, HsTypeLambda, HsTypeLet, HsTypeCase, HsTypeCaseAlias, HsTypeCaseHead,
                    HsTypeExists, HsTypeSome, HsTypeLetProductCheck, HsTypeLambdaCheck,
-                   HsTypeIf, HsTypeSectionL, HsTypeSectionR, HsTypeLamCase)
+                   HsTypeIf, HsTypeSectionL, HsTypeSectionR, HsTypeLamCase, HsTypeSumArm)
   , HsTypeQualifier(..), HsTypeCaseAlt(..), HsTypeLamCaseAlt(..), HsTypeLetBind(..), HsTypeLetPair(..), HsTypeLetPat(..)
   )
 import GHC.TypeLits
@@ -4105,6 +4105,13 @@ instance ExactPrint (HsType GhcPs) where
     end' <- markAnnotated end
     close' <- markEpToken close
     return (XHsType (HsTypeRange (open', dots', close') first' next' end'))
+  exact (XHsType (HsTypeSumArm parens before payload after)) = do
+    parens' <- markOpeningParen parens
+    before' <- mapM markEpToken before
+    payload' <- markAnnotated payload
+    after' <- mapM markEpToken after
+    parens'' <- markClosingParen parens'
+    return (XHsType (HsTypeSumArm parens'' before' payload' after'))
   exact (XHsType (HsTypeListComp (open, bar, close) body quals)) = do
     open' <- markEpToken open
     body' <- markAnnotated body
