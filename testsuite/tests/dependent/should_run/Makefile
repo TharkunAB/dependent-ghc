@@ -5,6 +5,28 @@ SHELL = /bin/bash
 
 HC_BASE = '$(TEST_HC)' $(TEST_HC_OPTS) -package-env -
 
+.PHONY: NativePromotedUnboxedSumIface
+NativePromotedUnboxedSumIface:
+	@set -euo pipefail; \
+	for opt in 0 2; do \
+	  opts="-v0 -XGHC2024 -O$$opt -dcore-lint -dstg-lint -fomit-interface-pragmas -fno-write-if-simplified-core"; \
+	  provider="sum-$$opt/provider"; client="sum-$$opt/client"; \
+	  mkdir -p "$$provider" "$$client"; \
+	  cp promoted-unboxed-sum/Provider.hs "$$provider/"; \
+	  ( cd "$$provider" && $(HC_BASE) $(ghcThWayFlags) $$opts --make -no-link Provider.hs ); \
+	  cp "$$provider/Provider.hi" promoted-unboxed-sum/{Client,Ordinary,OrdinaryRepPoly,RepPoly,Reversed}.hs "$$client/"; \
+	  ( cd "$$client"; \
+	    $(HC_BASE) $(ghcThWayFlags) $$opts -i -i. -c Client.hs; \
+	    $(HC_BASE) $(ghcThWayFlags) $$opts -i -i. -c Ordinary.hs; \
+	    for spec in Reversed:83865:3 OrdinaryRepPoly:55287:1 RepPoly:25897:1; do \
+	      IFS=: read -r name code count <<< "$$spec"; \
+	      if $(HC_BASE) $(ghcThWayFlags) $$opts -i -i. -fno-code -c "$$name.hs" > fail.log 2>&1 || \
+	         [ "$$(grep -c "\[GHC-$$code\]" fail.log)" -ne "$$count" ]; then \
+	        cat fail.log; exit 1; \
+	      fi; \
+	    done ); \
+	done
+
 .PHONY: PatSynInterleaved
 PatSynInterleaved:
 	@$(HC_BASE) -v0 -O2 -dcore-lint -dstg-lint -c PatSynInterleavedLib.hs

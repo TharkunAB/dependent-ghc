@@ -365,6 +365,10 @@ test('NativeParamDependentRecordUpdate', extra_files(['NativeParamDependentRecor
 test('NativeDepFunUnfolding', extra_files(['NativeDepFunUnfoldingProvider.hs', 'NativeDepFunUnfoldingDepClient.hs']), multimod_compile_and_run, ['NativeDepFunUnfolding', '-funfolding-use-threshold=1500'])
 test('NativeHomogeneousGadtBinders', [req_host_target_ghc, extra_run_opts(f'"{config.libdir}"'), only_ways(['normal']), extra_files(['NativeHomogeneousGadtBindersTarget.hs'])], multimod_compile_and_run, ['NativeHomogeneousGadtBinders', '-package ghc'])
 test('NativeUnboxedTupleAndCharPrim', extra_files(['NativeUnboxedTupleAndCharPrimProvider.hs', 'NativeUnboxedTupleNoPuns.hs']), multimod_compile_and_run, ['NativeUnboxedTupleAndCharPrim', '-fomit-interface-pragmas -fno-write-if-simplified-core'])
+test('NativePromotedUnboxedSumIface',
+     [req_host_target_ghc, req_th, req_interp, req_rts_linker, only_ways(['normal']),
+      extra_files(['promoted-unboxed-sum'])],
+     makefile_test, ['NativePromotedUnboxedSumIface'])
 test('NativeDataFamilyNewtypeExistential', extra_files(['NativeDataFamilyNewtypeExistentialProvider.hs']), multimod_compile_and_run, ['NativeDataFamilyNewtypeExistential', '-fomit-interface-pragmas -fno-write-if-simplified-core'])
 test('NativeStandaloneConstrainedFamily', extra_files(['NativeStandaloneConstrainedFamilyProvider.hs']), multimod_compile_and_run, ['NativeStandaloneConstrainedFamily', '-fomit-interface-pragmas -fno-write-if-simplified-core'])
 test('NativeTypeCaseDotSections', extra_files(['NativeTypeCaseDotSectionsProvider.hs']), multimod_compile_and_run, ['NativeTypeCaseDotSections', '-fomit-interface-pragmas -fno-write-if-simplified-core'])
