@@ -741,14 +741,24 @@ Options affecting code generation
     :default: off
     :category: codegen
 
-    Select the experimental native transport producer for this module. The
-    module must export one whole binding of the form ``transport xs =
-    reflectEq (proof n) xs`` with an erased logical Nat index and a private
-    checked retained induction proof. GHC checks the transport signature,
-    the proof and both type-level family premises before writing a normal
-    interface and object. This option requires non-profiling native object
-    compilation. Use a module's ``OPTIONS_GHC`` pragma to select the producer
-    for just that module in a ``--make`` build.
+    Select the experimental native transport producer for a module that uses
+    :extension:`DependentTypes`. The option does not enable that extension.
+    The producer requires a complete transport signature with an erased
+    logical Nat index, one exported function, and one private retained
+    induction proof. Write the body as ``transport xs = reflectEq (proof n) xs``.
+    The spelling ``proof (type n)`` is also accepted. GHC checks the actual
+    signature, proof and family premises before writing the interface and
+    object. A change to this option forces the producer to be checked again.
+
+    Use a module pragma to select the producer in a mixed ``--make`` build::
+
+        {-# OPTIONS_GHC -fchecked-native-nat-transport #-}
+
+    The producer requires GHC's non-profiling native code generator and
+    persistent interface and object files. It does not support bytecode,
+    typecheck-only builds, or HIE output. Separate ``-hidir`` and ``-odir``
+    paths are supported. Each output path must have one writer during the
+    build, as in ordinary GHC compilation.
 
 .. ghc-flag:: -fwrite-totality
     :shortdesc: Write the totality verdict of each binding to the interface.
