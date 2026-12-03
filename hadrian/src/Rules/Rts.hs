@@ -77,6 +77,7 @@ rtsRules = priority 3 $ do
                 , "rts/rust/mark_count.rs"
                 , "rts/rust/mark_slop.rs"
                 , "rts/rust/mark_weak.rs"
+                , "rts/rust/message_inbox.rs"
                 , "rts/rust/mblock_extents.rs"
                 , "rts/rust/mio.rs"
                 , "rts/rust/prim_float.rs"

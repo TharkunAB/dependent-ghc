@@ -66,6 +66,8 @@ mod mark_count;
 mod mark_slop;
 mod mark_weak;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod message_inbox;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod mio;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod native_code_ranges;
