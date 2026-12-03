@@ -8,13 +8,13 @@ import GHC.Core.Coercion (isReflCo)
 import GHC.Core.DataCon (dataConOrigArgTys, dataConOrigResTy, dataConRepArgTys, dataConTyCon, dataConUnivTyVars)
 import GHC.Core.TyCo.Compare (eqType)
 import GHC.Core.TyCo.Rep (Type(TyConApp, TyVarTy, TermVarTy), scaledThing)
-import GHC.Core.TyCon (isEnumerationTyCon, isPromotedDataCon_maybe, tyConDataCons)
+import GHC.Core.TyCon (isPromotedDataCon_maybe, tyConDataCons)
 import GHC.Core.Type (coreView, isNativeClosedIndexType, splitTyConApp_maybe)
 import GHC.Types.Id (Id, isDataConWorkId_maybe, isJoinId)
 import GHC.Types.Tickish (tickishCounts)
 import GHC.Types.Unique.Set (addOneToUniqSet, elementOfUniqSet, emptyUniqSet)
 import GHC.Types.Var (Var, isLocalId, isNonCoVarId, isTyVar, varType)
-import GHC.Types.Var.Env (VarEnv, emptyVarEnv, extendVarEnv, lookupVarEnv)
+import GHC.Types.Var.Env (VarEnv, emptyVarEnv, extendVarEnv, extendVarEnvList, lookupVarEnv)
 import GHC.Utils.Misc (equalLength)
 
 import Data.Maybe (fromMaybe, isJust)
@@ -43,10 +43,10 @@ isFiniteLogicalArgument in_scope expr =
       (Case scrut b _ alts, [], _)
         | isNonCoVarId b
         , Just (tc, []) <- splitTyConApp_maybe (varType b)
-        , isEnumerationTyCon tc
+        , Just seen' <- checkDomain seen (varType b)
         , exhaustive tc alts
-        -> do seen' <- check seen locals scrut
-              checkFields seen' (extendVarEnv locals b True) [rhs | Alt _ _ rhs <- alts]
+        -> do seen'' <- check seen' locals scrut
+              checkAlts tc seen'' (extendVarEnv locals b True) alts
       (Cast body co, [], _) | isReflCo co -> check seen locals body
       _ -> Nothing
 
@@ -57,11 +57,26 @@ isFiniteLogicalArgument in_scope expr =
 
     -- See Note [Finite constructor arguments].
     exhaustive _ [] = False
-    exhaustive tc (Alt DEFAULT [] _ : alts) = all (belongs tc) alts
+    exhaustive _ (Alt DEFAULT [] _ : alts) = all (isJust . alternative) alts
     exhaustive tc alts = Just (tyConDataCons tc) == traverse alternative alts
-    alternative (Alt (DataAlt con) [] _) = Just con
+    alternative (Alt (DataAlt con) _ _) = Just con
     alternative _ = Nothing
-    belongs tc alt = maybe False ((== tc) . dataConTyCon) (alternative alt)
+
+    checkAlts _ seen _ [] = Just seen
+    checkAlts tc seen locals (Alt con fields rhs : alts) = do
+      branch_locals <- case con of
+        DEFAULT | null fields -> Just locals
+        DataAlt dc
+          | dataConTyCon dc == tc
+          , let types = dataConRepArgTys dc
+          , equalLength fields types && and (zipWith validField fields types)
+          -> Just (extendVarEnvList locals [(v, True) | v <- fields])
+        _ -> Nothing
+      seen' <- check seen branch_locals rhs
+      checkAlts tc seen' locals alts
+
+    validField v field =
+      isNonCoVarId v && not (isJoinId v) && varType v `eqType` scaledThing field
 
     checkDomain seen ty@(TyConApp tc [])
       | tc `elementOfUniqSet` seen = Just seen
@@ -119,12 +134,13 @@ Look through non-counting ticks and syntactically reflexive casts. This
 does not remove ticks or coercions from Core. Do not look through
 representation changes or derive facts for recursive bindings.
 
-An exhaustive case on a closed enumeration preserves finiteness if the
-scrutinee and each branch have finite values. Check the scrutinee in the
-outer scope. The case binder denotes its finite value in each alternative.
-The alternatives must cover all constructors or include a default. In
-particular, an empty case supplies no value. This check introduces no
-strictness in the generated program.
+An exhaustive case on a closed monomorphic structural type preserves
+finiteness if the scrutinee and each branch have finite values. The finite
+scrutinee supplies a premise for the case binder and for the fields of its
+matched constructor. Match these field binders against the constructor's
+representation types. Keep their premises in that branch only. The
+alternatives must cover all constructors or include a default. An empty
+case supplies no value. This check introduces no strictness in Core.
 
 At the type level, the input must have a promoted constructor at each
 node or a logical variable from the context. Compare each constructor

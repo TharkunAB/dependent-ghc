@@ -76,7 +76,7 @@ import qualified GHC.Core as Core
 import GHC.Core.Dependent ( hasNativeDependentExpr, hasScopedDictionaryType
                           , supportsQuickLookType )
 import GHC.Core.FamInstEnv ( reduceTyFamApp_maybe )
-import GHC.Core.Make ( mkCharExpr, mkCoreTup, mkIfThenElse, mkIntegerExpr, mkNaturalExpr )
+import GHC.Core.Make ( mkCharExpr, mkCoreTup, mkIfThenElse, mkIntegerExpr, mkNaturalExpr, mkWildCase )
 import GHC.Core.Multiplicity ( mkMultMul )
 import GHC.Core.Reduction ( Reduction(..), mkReduction )
 import GHC.Core.Termination ( isFiniteLogicalArgument )
@@ -142,7 +142,7 @@ import Control.Applicative ( (<|>) )
 import Control.Monad
 import Data.Data ( Data, cast, gmapQ )
 import Data.Function
-import Data.List ( find, sortOn )
+import Data.List ( find, sortBy, sortOn )
 import qualified Data.List.NonEmpty as NE
 import Data.Functor.Identity (Identity(..))
 import qualified Data.Map.Strict as Map
@@ -6017,29 +6017,60 @@ checkLogicalSourceArgument dom arg = setSrcSpanA (getLoc arg) $ do
   deferred <- anyDeferHoleFlags
   when deferred $ failWithTc (TcRnLogicalArrowRestriction LogicalArrowDeferredErrors)
   lcl <- getLclEnvTypeEnv <$> getLclEnv
-  let witness expected args (L _ e) = case e of
-        HsPar _ inner -> witness expected args inner
-        HsApp _ fun operand -> witness expected (operand : args) fun
+  let lexical locals name =
+        lookupNameEnv locals name <|> case lookupNameEnv lcl name of
+          Just ATcId { tct_id = v } -> Just v
+          _ -> Nothing
+
+      witness locals expected args (L _ e) = case e of
+        HsPar _ inner -> witness locals expected args inner
+        HsApp _ fun operand -> witness locals expected (operand : args) fun
         HsIf _ condition yes no | null args ->
-          mkIfThenElse <$> witness boolTy [] condition
-                       <*> witness expected [] yes <*> witness expected [] no
+          mkIfThenElse <$> witness locals boolTy [] condition
+                       <*> witness locals expected [] yes <*> witness locals expected [] no
+        HsCase _ scrut (MG { mg_alts = L _ alts })
+          | null args
+          , HsVar _ (L _ (WithUserRdr _ name)) <- unLoc (stripParensLHsExpr scrut)
+          , Just v <- lexical locals name
+          , Just (tc, []) <- tcSplitTyConApp_maybe (idType v)
+          -> do branches <- traverse (branch locals tc expected) alts
+                return (mkWildCase (Core.Var v) (Scaled ManyTy (idType v)) expected
+                                   (sortBy Core.cmpAlt branches))
         HsVar _ (L _ (WithUserRdr _ name))
           | isDataConName name -> do
               AConLike (RealDataCon con) <- MaybeT (Just <$> tcLookupGlobal name)
               let fields = dataConOrigArgTys con
               guard (null (dataConUnivTyVars con) && equalLength fields args
                      && dataConOrigResTy con `tcEqType` expected)
-              operands <- zipWithM (\field -> witness (scaledThing field) []) fields args
+              operands <- zipWithM (\field -> witness locals (scaledThing field) []) fields args
               return (Core.mkApps (Core.Var (dataConWorkId con)) operands)
           | null args
-          , Just (ATcId { tct_id = v }) <- lookupNameEnv lcl name
+          , Just v <- lexical locals name
           , idType v `tcEqType` expected -> return (Core.Var v)
         _ -> mzero
+
+      branch locals tc expected (L _ Match
+        { m_pats = L _ [L _ ConPat { pat_con = L _ name, pat_args = PrefixCon _ pats }]
+        , m_grhss = GRHSs _ (L _ (GRHS _ [] rhs) NE.:| []) (L _ EmptyLocalBinds{})
+        }) = do
+          RealDataCon con <- liftMaybeT (tcLookupConLike name)
+          let fields = dataConOrigArgTys con
+          guard (dataConTyCon con == tc && null (dataConUnivTyVars con) && equalLength pats fields)
+          binders <- zipWithM fieldBinder pats fields
+          rhs' <- witness (extendNameEnvList locals [(idName v, v) | v <- binders]) expected [] rhs
+          return (Core.Alt (Core.DataAlt con) binders rhs')
+      branch _ _ _ _ = mzero
+
+      fieldBinder (L _ (ParPat _ pat)) field = fieldBinder pat field
+      fieldBinder (L _ (VarPat _ (L _ name))) (Scaled mult ty) = pure (mkLocalId name mult ty)
+      fieldBinder (L _ WildPat{}) (Scaled mult ty) =
+        liftMaybeT (newSysLocalId (fsLit "logical_field") mult ty)
+      fieldBinder _ _ = mzero
       reason
         | dom `tcEqType` boolTy = LogicalArrowOperand
         | isJust (logicalEnumerationTyCon_maybe dom) = LogicalArrowEnumOperand
         | otherwise = LogicalArrowStructuralOperand
-  core <- runMaybeT (witness dom [] arg)
+  core <- runMaybeT (witness emptyNameEnv dom [] arg)
   let valid = maybe False (isFiniteLogicalArgument ((== LogicalMode) . varTermMode)) core
   unless valid $
     failWithTc (TcRnLogicalArrowRestriction reason)
@@ -6057,6 +6088,12 @@ Checking it supplies no evidence about the result or the function body.
 For an ordinary if-expression, construct the same Boolean case as the
 desugarer. Check the guard and both branches. A rebindable conditional
 renames to an application of the selected function. It uses the call rule.
+
+For a case on a lexical variable, build one alternative per explicit
+constructor pattern. The field Ids have the constructor's field types.
+Resolve a branch occurrence to its renamed field binder. The Core check
+establishes coverage and validates each branch. It grants the fields a
+logical premise only after checking the whole scrutinee.
 
 Use the mode of the exposed arrow for each explicit value application.
 This includes aliases and the results of earlier applications. Existing

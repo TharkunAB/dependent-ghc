@@ -53,6 +53,22 @@ alternative even when the condition is a constant. A conditional that
 uses a user-defined `ifThenElse` requires a separate derivation for that
 function call.
 
+A caller can also use an exhaustive case on a logical variable with a
+closed monomorphic structural type. Write one constructor pattern per
+constructor. Each pattern can bind a field or use a wildcard for it.
+For example, if `n` is logical:
+
+```haskell
+case n of
+  Zero -> Zero
+  Succ k -> k
+```
+
+The whole scrutinee must be finite. This supplies a logical premise for
+each bound field in its alternative. The checker verifies every alternative.
+This rule does not force any field at runtime. It does not admit lazy or
+nested field patterns, guards, or local bindings in the alternatives.
+
 A complete function signature can specify an erased logical argument in its
 outer telescope. The binder must be named and have a closed monomorphic
 lifted enumeration kind. For example:

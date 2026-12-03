@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ghc=$1
+libdir=$2
+root=$PWD
+flags=(-B"$libdir" -v0 -fforce-recomp -package-env - -no-user-package-db
+       -fdiagnostics-color=never -dcore-lint -dstg-lint)
+
+for opt in O0 O2; do
+    mkdir "$opt"
+    (
+        cd "$opt"
+        cp "$root/SystemDELogicalStructuralCase.hs" .
+        flags+=(-"$opt")
+        "$ghc" "${flags[@]}" SystemDELogicalStructuralCase.hs -o logical
+        ./logical
+
+        for variant in MISSING PROGRAMMATIC_SCRUTINEE PROGRAMMATIC_FIELD BOTTOM_FIELD LAZY_PATTERN NESTED_PATTERN; do
+            status=0
+            "$ghc" "${flags[@]}" -fno-code -D"$variant" SystemDELogicalStructuralCase.hs \
+                >"$variant.log" 2>&1 || status=$?
+            if [[ $status != 1 ]] || ! grep -Fq '[GHC-89317]' "$variant.log"; then
+                cat "$variant.log" >&2
+                printf 'Expected GHC-89317 for %s with exit 1, got exit %s\n' "$variant" "$status" >&2
+                exit 1
+            fi
+        done
+    )
+done
