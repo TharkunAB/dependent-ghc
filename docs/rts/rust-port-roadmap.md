@@ -10,23 +10,23 @@ The original source baseline was upstream GHC `56bb91d95f89509cb351a5eb4a7406825
 
 For RTS-only changes, compile changed C and Rust objects directly for the affected ways. Replace their static archive members or relink the shared RTS from existing objects. Check installed libraries and run Haskell programs through the public entry points. Use Hadrian's `quick` flavour for upstream rebases and integration milestones. Defer full `-O0` and `-O2` comparisons until the C files are covered and the RTS is pure Rust.
 
-At `ef6445cd9e`, 90 of the 181 current RTS C files have no Rust operation. This inventory uses the rebased upstream source list and the current Rust guards; four covered callers use shared headers instead of a guard in their C file. Directory counts include code for other targets and build options.
+At `6154b3adcb`, 86 of the 181 current RTS C files have no Rust operation. This inventory uses the rebased upstream source list and the current Rust guards; four covered callers use shared headers instead of a guard in their C file. Directory counts include code for other targets and build options.
 
 | Source area | Files without a Rust operation | Examples |
 | --- | ---: | --- |
-| RTS root | 34 | `IOManager.c`, `RtsFlags.c`, `Interpreter.c`, `Stats.c` |
+| RTS root | 31 | `Interpreter.c`, `Stats.c`, `RtsStartup.c`, `Proftimer.c` |
 | Storage and GC (`sm`) | 11 | `Storage.c`, `Evac.c`, `Scav.c` |
 | Linker | 15 | `Elf.c`, `MMap.c`, Mach-O and PE loaders |
-| POSIX | 3 | `OSMem.c`, `SelectBis.c`, `Signals.c` |
+| POSIX | 2 | `SelectBis.c`, `Signals.c` |
 | Hooks | 3 | `FlagDefaults.c`, `LongGCSync.c`, `OnExit.c` |
 | Eventlog | 1 | `EventLog.c` |
 | Adjustors | 3 | libffi, Windows AMD64, and i386 paths |
 | Primitive operations | 1 | `longlong.c`, used on 32-bit targets |
 | Wasm | 6 | OS memory, threads, and JavaScript FFI |
 | Windows | 13 | I/O managers, OS memory, threads, and signals |
-| **Total** | **90** | |
+| **Total** | **86** | |
 
-Complete the native x86-64 paths first. Then use target builds and running programs for the Windows, Wasm, 32-bit, and architecture-specific linker files. The 91 touched files also need their remaining C operations triaged before the RTS is pure Rust.
+Complete the native x86-64 paths first. Then use target builds and running programs for the Windows, Wasm, 32-bit, and architecture-specific linker files. The 95 touched files also need their remaining C operations triaged before the RTS is pure Rust.
 
 At `c3bc290292`, C resolves the owner of an interior compact closure before its liveness check. At `40e224cf7e`, the Rust liveness path does the same. At `015c081f4e`, C uses owner metadata for nonmoving weak keys and debug checks. The registered static and shared RTS libraries passed the live interior-key regression and the dead-key finalizer witness under copying and nonmoving GC. The direct shared libraries retained their dynamic symbol sets.
 
@@ -115,6 +115,8 @@ At `c2543c3269`, **88/181 C units** have at least one Rust operation. Rust defin
 
 At `6cd257b190`, **91/181 C units** have at least one Rust operation. Rust prints the three default malloc, stack-overflow, and out-of-heap hook diagnostics. C keeps each public hook entry, reads its RTS configuration or stream, and passes those values to Rust. Count all three hook files as complete in the four native static ways. C retains the C-only, ThreadSanitizer, and other-target bodies.
 
+At `6154b3adcb`, **95/181 C units** have at least one Rust operation. Rust reads and writes trace flags, parses native I/O-manager names, multiplies the physical page count by the page size, and decodes RTS size suffixes. `Trace.c`, `IOManager.c`, `posix/OSMem.c`, and `RtsFlags.c` remain partial. The complete-file counts above are unchanged.
+
 At `27352bc3e2`, C clamps positive poll waits before adding the rounding increment. UBSan reproduced signed overflow for a wait near `INT64_MAX`; corrected C matched a safe division-and-remainder oracle on 1,000,012 values. Corrected C and Rust then matched a separate oracle on 1,000,012 direct cases per conversion, including zero, indefinite waits, saturation, and unchanged output structs for indefinite waits. Nine paired process-CPU measurements of 20 million calls to each conversion gave median Rust/C ratios of 1.072 for short waits, 1.019 for capped waits, and 1.189 for zero or indefinite waits. These direct-call timings do not measure event-loop time.
 
 At `287a524c47`, Rust selects the next weak-collection stage and calls the Rust traversal directly. At `e7d838936b`, stable-name lookup calls Rust for indirections and blackholes. Ordinary closures stay on the existing fast path. Four registered static RTS libraries and the shared RTS contain the new stable-name code. A threaded program preserved the identity and hash of 4,096 names across minor and major collections under copying, compacting and nonmoving GC. A second program created names concurrently with major GC. Both changes extend files already counted above. The full stage2 builds at `86f4936fe5`, `d71832b7b7`, `619e876a55`, `10aa98ab3c`, `6b157b4d27`, `d28b8b1f68` and `190e84a609` each routed 169 Haskell compilations through the persistent worker. In each build, all eight registered RTS products matched their build outputs. Each compiler built and ran Tiny and Fibonacci in vanilla static, threaded static and dynamic builds. [Weak stages](../../rts/rust/mark_weak.rs) · [Stable names](../../rts/StableName.c)
@@ -158,6 +160,10 @@ At `287a524c47`, Rust selects the next weak-collection stage and calls the Rust 
 | Complete HPC file handling | Rust parses decimal `Word64` tokens from a `FILE` stream. C retains token expectations, `.tix` structure, allocation, and file lifetime. Move one parser operation at a time and preserve stream position and overflow behavior. |
 | Complete IPE handling | Rust formats numeric closure descriptions through `showStgWord64`. C retains IPE registration, storage, and lookup. Qualify those operations through public IPE entries before moving storage. |
 | Complete M32 allocation | Rust decides whether a request needs a large mapping. C retains mapped-page ownership, protection, and release. Qualify the live GHCi linker path in a compiler that uses the rebuilt RTS before moving these operations. |
+| Complete I/O manager control | Rust parses native manager names and checks the compiled availability mask. C retains manager selection, capability state, startup, shutdown, and waits. Move those operations with the existing scheduler checks. |
+| Complete trace handling | Rust reads and writes the trace-flag cache. C still initializes the cache and emits trace events. Preserve the documented same-flag race boundary while moving cache initialization and event delivery. |
+| Complete POSIX memory handling | Rust multiplies the physical page count by the page size. C retains OS queries, mapping, reservation, release, and NUMA handling. Move mapped-region ownership with its error paths. |
+| Complete RTS flag parsing | Rust selects the size-suffix multiplier. C retains `strtod`, range checks, diagnostics, and other option parsing. Check the conversion and error paths before moving the rest. |
 | Qualify other targets | AArch64, Windows, 32-bit and Wasm each need a target build and a running program. The native x86-64 results cover only the ways recorded here. |
 
 | Behavior | Evidence on x86-64 GNU/Linux | Branch integration or next check |
@@ -439,6 +445,8 @@ At `be53530824`, Rust selects large M32 allocations while C retains the mapping 
 At `c2543c3269`, Rust defines both native word-to-float entries. C and Rust returned identical binary32 and binary64 bits for 1,000,012 boundary and generated words. Haskell FFI programs reached both entries and checked their values in all eight linked RTS ways. The mixed ThreadSanitizer C object defines neither entry, so it links with the Rust definitions without duplicates. C-only and other targets keep the C definitions. [C conversions](../../rts/prim/word2float.c) · [Rust conversions](../../rts/rust/prim_float.rs)
 
 At `6cd257b190`, Rust prints the three default allocation-failure, stack-overflow, and heap-exhaustion diagnostics. C keeps the public hook entries and supplies the stream or RTS option settings. Direct C/Rust calls produced byte-identical output for 36 hook invocations, including zero and `UINT64_MAX` sizes and all suggestion settings. The existing eight `T9579` stack and heap goldens passed in vanilla static. Stack and heap exhaustion returned the expected exit codes and messages in all eight installed RTS ways. A Haskell C shim called the malloc hook in all four static ways; each executable contained the Rust helper. GDB stopped in the Rust stack hook during a Haskell overflow. Four shared libraries retained their defined dynamic symbols and load metadata; they add the stable libc `fprintf` import. The three hook files passed C-only and ThreadSanitizer fallback syntax checks in four ways. Hadrian now tracks the changed Rust message module. The full Hadrian build and a performance measurement at this tip remain pending. [C hooks](../../rts/hooks/StackOverflow.c) · [Rust diagnostics](../../rts/rust/rts_messages.rs)
+
+At `6154b3adcb`, Rust selects trace-flag bytes, parses native I/O-manager names with the C availability mask, multiplies the physical page count by the page size, and decodes RTS size units. Direct comparisons matched 102,816 trace transitions against the original C functions, 10,013 manager names in each of the vanilla and threaded configurations, 1,000,005 memory products, and 768 size units. A Haskell probe passed with `--io-manager=poll` or `mio` and `-M256m` in all eight linked RTS ways. Unavailable and unknown manager names returned the expected diagnostics. GDB stopped in all five Rust helpers during a vanilla static run. Four shared libraries retained their defined and undefined dynamic symbols and load metadata. C-only and ThreadSanitizer fallback syntax checks passed in four ways. The full Hadrian build and performance measurement at this tip remain pending. [I/O parser](../../rts/IOManager.c) · [Trace flags](../../rts/Trace.c) · [Memory size](../../rts/posix/OSMem.c) · [RTS size units](../../rts/RtsFlags.c)
 
 At `9347e5252c`, Rust maps the five scheduler status values to exit codes and rejects other values. A direct C reference matched 11 valid and invalid inputs. An ordinary Haskell program took the Rust success path in all eight linked ways. A Haskell `error` in `main` exits through the top-level handler with status 1, so it does not qualify the RTS `Killed` branch. C keeps the main evaluation, diagnostic text, and shutdown. [C entry](../../rts/RtsMain.c) · [Rust mapping](../../rts/rust/rts_main.rs)
 

@@ -1,6 +1,6 @@
 # Rust RTS handoff · 3 December 2026
 
-The latest runtime changes are `c2543c3269` and `6cd257b190` on `rust-rts` after a rebase onto upstream GHC `56abdcf4b1`. It targets x86-64 GNU/Linux with Rust 1.100.0. Enable the mixed RTS with `./configure --enable-rust-rts`. [Pull request #2](https://github.com/TharkunAB/dependent-ghc/pull/2) · [Port roadmap](docs/rts/rust-port-roadmap.md)
+The latest runtime change is `6154b3adcb` on `rust-rts` after a rebase onto upstream GHC `56abdcf4b1`. It targets x86-64 GNU/Linux with Rust 1.100.0. Enable the mixed RTS with `./configure --enable-rust-rts`. [Pull request #2](https://github.com/TharkunAB/dependent-ghc/pull/2) · [Port roadmap](docs/rts/rust-port-roadmap.md)
 
 ## Verified work
 
@@ -9,7 +9,7 @@ The latest runtime changes are `c2543c3269` and `6cd257b190` on `rust-rts` after
 - At `015c081f4e`, all four installed static RTS archives contained the corrected C and Rust objects. The four shared RTS libraries were relinked from existing objects and retained their prior dynamic symbols.
 - At `015c081f4e`, the original live interior-key check passed in normal, threaded copying, threaded nonmoving, and debug nonmoving static programs, and in all four shared RTS ways. A C-inspected witness at that revision confirmed that an unreachable interior key lost its weak pointer and ran its finalizer in copying and nonmoving threaded debug programs with static and shared RTS libraries.
 
-Rust covers at least one operation in 91 of the 181 C files at the rebased upstream revision. The original source baseline has 180; the rebase added `rts/IdleGC.c`. Complete C files by static build are 37 threaded release, 35 vanilla, 35 threaded debug, and 32 nonthreaded debug. Cmm has one partial file and no complete file out of 17. Assembly has no complete file out of five.
+Rust covers at least one operation in 95 of the 181 C files at the rebased upstream revision. The original source baseline has 180; the rebase added `rts/IdleGC.c`. Complete C files by static build are 37 threaded release, 35 vanilla, 35 threaded debug, and 32 nonthreaded debug. Cmm has one partial file and no complete file out of 17. Assembly has no complete file out of five. The other 86 C files have no Rust operation.
 
 ## Latest C qualification
 
@@ -24,6 +24,8 @@ Direct builds replaced the three changed C objects in all four static archives a
 `18a69516ce` fixes proddable interval coalescing and address-limit checks in C before its Rust port. An interval from 110 to 140 previously merged with a right interval ending at 130 and lost its tail. A controlled run reproduced the loss. The corrected C set preserved the tail and matched a 256-point independent model across one million deterministic queries. It also accepted a range at `UINTPTR_MAX`, rejected a wrapping range, and compiled in all four RTS configurations.
 
 ## Latest Rust coverage
+
+`6154b3adcb` adds Rust operations to `IOManager.c`, `Trace.c`, `posix/OSMem.c`, and `RtsFlags.c`. Direct C/Rust comparisons matched 10,013 manager names in each of two RTS configurations, 102,816 trace transitions, 1,000,005 physical-memory products, and 768 size units. A Haskell probe passed in all eight linked ways with an explicit I/O manager and `-M256m`. GDB reached all five Rust helpers in a vanilla static run. Four shared libraries retained their defined and undefined dynamic symbols and load metadata. C-only and ThreadSanitizer fallback syntax checks passed in four ways. All four C files remain partial; this batch has no performance measurement.
 
 `c2543c3269` moves both native word-to-float conversions to Rust. Direct C/Rust checks matched binary32 and binary64 bits for 1,000,012 words. Haskell FFI programs passed in all eight linked ways. The mixed ThreadSanitizer C object defines neither symbol, so Rust owns them in that build too.
 
