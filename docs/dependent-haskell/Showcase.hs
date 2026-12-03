@@ -85,6 +85,7 @@ import qualified FunctionSignatureLibrary as FunctionSignatures
 import qualified GroundApplicationClient as Ground
 import GHC.Exts (FUN, Int (I#), Multiplicity (Many, One))
 import GHC.Matchability (M, U, Matchability(..))
+import GHC.TerminationMode (L, reflectEq)
 import qualified GHC.TypeNats as TypeNats
 import GHC.TypeLits (charVal)
 import qualified IndexBetaClient as IndexBeta
@@ -1351,12 +1352,29 @@ plusZeroLogical :: foreach (n %L :: DepBase.Nat) -> DepBase.plus n 0 :~: n
 plusZeroLogical DepBase.Zero = Refl
 plusZeroLogical (DepBase.Succ k) = case plusZeroLogical k of Refl -> Refl
 
+-- | Match the proof to bring its nominal equality into scope for reflectEq.
+reflectLength :: forall a n. (Add n 'Z :~: n) -> Vec a n -> Vec a (Add n 'Z)
+reflectLength proof values = case proof of
+    Refl -> reflectEq (Refl :: Add n 'Z :~: n) values
+
+-- | Require a finite natural supplied by explicit type application.
+logicalNatIndex :: forall (n %L :: Nat). Proxy n
+logicalNatIndex = Proxy
+
+-- | Use the logical variable as the predecessor of a promoted successor.
+logicalSuccessor :: forall (n %L :: Nat). Proxy ('S n)
+logicalSuccessor = logicalNatIndex @('S n)
+
 main :: IO ()
 main = do
     observe "pass a logical ordering and retain its index"
         (reverseOrder LT, orderIndex GT :: Proxy 'GT)
     observe "prove right identity of addition on a logical natural"
         (plusZeroLogical (DepBase.Succ (DepBase.Succ DepBase.Zero)))
+    observe "reflect the equality checked in a GADT branch"
+        (toList (reflectLength (rightZero (S Z)) (VCons True VNil)))
+    observe "supply a structural natural as an erased logical argument"
+        (logicalSuccessor @('S 'Z) :: Proxy ('S ('S 'Z)))
     observe "select the second field of a promoted data family pair" secondFlag
     observe "retain a data family pair and read its fields" retainedPair
     observe "pass a refined data family constructor from an ordinary client"
