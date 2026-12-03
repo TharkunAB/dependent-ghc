@@ -121,9 +121,9 @@ on the boxed equality.
 
 ## Transport along associativity
 
-A Nat transport can bind two additional specified logical parameters.
-Put the induction index first in the transport signature. Put the two
-parameters first in the retained proof, and forward them explicitly
+A Nat transport can bind additional specified logical parameters of the
+same kind. Put the induction index first in the transport signature.
+Put the fixed parameters first in the retained proof, and forward them explicitly
 when you apply the proof and when the proof calls itself.
 
 ```haskell

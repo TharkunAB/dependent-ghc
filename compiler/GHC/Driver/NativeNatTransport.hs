@@ -581,7 +581,7 @@ checkBoxedEntry lint families uniques expected ty = do
 -- | Validate the same nominal induction premises for transport and boxed equality.
 checkIndexPremises :: LintConfig -> FamInstEnvs -> [Unique] -> TyVar -> [TyVar] -> Type -> Type
                    -> Either String ()
-checkIndexPremises lint _ _ n [m, k] left right = checkRigidNatPremises lint n m k left right
+checkIndexPremises lint _ _ n (m : rest) left right = checkRigidNatPremises lint n m rest left right
 checkIndexPremises lint families uniques n [] left right =
   case inductionShape domain of
     Just (InductionShape _ zero successor []) -> do
@@ -604,12 +604,11 @@ checkIndexPremises lint families uniques n [] left right =
     Nothing -> Left "expected a closed Nat or list spine kind"
   where
     domain = varType n
-checkIndexPremises _ _ _ _ _ _ _ = Left "expected zero or two logical Nat parameters"
 
--- | Check a common successor context with two rigid logical Nat parameters.
+-- | Check a common successor context with rigid logical Nat parameters.
 -- See Note [Native induction with rigid Nat parameters].
-checkRigidNatPremises :: LintConfig -> TyVar -> TyVar -> TyVar -> Type -> Type -> Either String ()
-checkRigidNatPremises lint n m k lhs rhs = do
+checkRigidNatPremises :: LintConfig -> TyVar -> TyVar -> [TyVar] -> Type -> Type -> Either String ()
+checkRigidNatPremises lint n m rest lhs rhs = do
   (zero, successor) <- case inductionShape (varType n) of
     Just (InductionShape [] z s []) -> pure (promoteDataCon z, promoteDataCon s)
     _ -> Left "logical parameters require a unary Nat domain"
@@ -623,7 +622,8 @@ checkRigidNatPremises lint n m k lhs rhs = do
       f a b = mkTyConApp family [a, b]
       nv = mkTyVarTy n
       mv = mkTyVarTy m
-      scope = [n, m, k]
+      parameters = m : rest
+      scope = n : parameters
       bound = 8 :: Int
       finite vars depth t =
         depth > 0 && case coreFullView t of
@@ -644,6 +644,7 @@ checkRigidNatPremises lint n m k lhs rhs = do
               TyConApp c [] | c == zero -> select argument a' b
               TyConApp c [_] | c == successor -> select argument a' b
               _ -> pure (Reduction argument (f a' b))
+          TyConApp tc [a] | tc == successor -> liftNatSuccessor successor <$> reduceHead a
           _ -> pure (Reduction (mkNomReflCo t) t)
       select argument a b = do
         Reduction co t <- familyStep a b
@@ -673,8 +674,8 @@ checkRigidNatPremises lint n m k lhs rhs = do
   Reduction leftCo leftBase <- reduceHead baseL
   Reduction rightCo rightBase <- reduceHead baseR
   require "expected a common finite base over the rigid parameters" $
-    finite [m, k] bound leftBase && leftBase `eqType` rightBase
-  verifyNatCo lint [m, k] baseL baseR (mkTransCo leftCo (mkSymCo rightCo))
+    finite parameters bound leftBase && leftBase `eqType` rightBase
+  verifyNatCo lint parameters baseL baseR (mkTransCo leftCo (mkSymCo rightCo))
   leftDepth <- step lhs
   rightDepth <- step rhs
   require "parameterized steps use different successor contexts" (leftDepth == rightDepth)
@@ -687,13 +688,14 @@ This also makes every checked motive finite under a finite substitution
 for its lexical variables. A common base such as f m k can stay neutral.
 Its two nominal reductions still finish at the same checked motive.
 
-Inspect only a bounded motive tree. Walk the first argument of each
-family application and perform one nominal step if its head is a
-constructor. Keep the second argument and the recursive result intact.
-This exposes the step of f (f n m) k without reducing a stuck family
-or rewriting under a successor. Check the original recursive endpoint
-inside the same successor context on both sides. The base evidence
-can mention only m and k. The step can also mention the predecessor.
+Inspect only a bounded motive tree. Walk through its successors and the
+first argument of each family application. Perform one nominal step if
+the first argument reduces to a constructor. Leave the second argument
+and each newly produced family result intact. This exposes the step of
+both f (f n m) k and S (f n m). Check the original recursive endpoint
+inside the same successor context on both sides. Only the fixed logical
+parameters can occur in the base evidence. The step can also mention
+the predecessor.
 -}
 
 -- | Find the two indices in applications of the same lifted type constructor.

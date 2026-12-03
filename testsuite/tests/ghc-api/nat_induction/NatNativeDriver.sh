@@ -333,13 +333,15 @@ cp "$fixtures/NatNativeBoxedListClient.hs" "$boxed_list/client/Client.hs"
 
 boxed_assoc="$work/boxed-assoc"
 mkdir -p "$boxed_assoc"/{provider,client,build}
-cp "$fixtures/NativeNatSchema.hs" "$fixtures/NatNativeBoxedAssoc.hs" "$boxed_assoc/provider"
+cp "$fixtures/NativeNatSchema.hs" "$fixtures/NatNativeBoxedAssoc.hs" \
+    "$fixtures/NatNativeSuccRight.hs" "$boxed_assoc/provider"
 cp "$fixtures/NatNativeBoxedAssocClient.hs" "$boxed_assoc/client/Client.hs"
 (
     cd "$boxed_assoc/provider"
     outputs=(-odir ../build -hidir ../build)
     "${ghc[@]}" "${outputs[@]}" -c NativeNatSchema.hs
     "${ghc[@]}" "${outputs[@]}" -i../build "$flag" -O2 -dcore-lint -dstg-lint -c NatNativeBoxedAssoc.hs
+    "${ghc[@]}" "${outputs[@]}" -i../build "$flag" -O2 -dcore-lint -dstg-lint -c NatNativeSuccRight.hs
     nm -a ../build/NatNativeBoxedAssoc.o > assoc.symbols
     grep -Fq 'NatNativeBoxedAssoc_assoc_closure' assoc.symbols
     grep -Fq 'Equality_Refl_con_info' assoc.symbols
@@ -357,8 +359,10 @@ cp "$fixtures/NatNativeBoxedAssocClient.hs" "$boxed_assoc/client/Client.hs"
     for opt in 0 2; do
         "${ghc[@]}" "-O$opt" -fforce-recomp -dcore-lint -dstg-lint -i -i../build -c Client.hs
         nm -u Client.o | grep -Fq 'NatNativeBoxedAssoc_assoc_closure'
-        "${ghc[@]}" Client.o ../build/NativeNatSchema.o ../build/NatNativeBoxedAssoc.o -o run
+        nm -u Client.o | grep -Fq 'NatNativeSuccRight_succRight_closure'
+        "${ghc[@]}" Client.o ../build/NativeNatSchema.o ../build/NatNativeBoxedAssoc.o \
+            ../build/NatNativeSuccRight.o -o run
         test "$(./run)" = Refl
-        printf 'PASS source-hidden boxed associativity -O%s seq/case Refl\n' "$opt"
+        printf 'PASS source-hidden boxed associativity and successor -O%s case Refl\n' "$opt"
     done
 )

@@ -5,7 +5,7 @@ module NativeNatTransportDecl
    overlappingZero, programmatic, wrongStep, nonfinite, transportFiber, otherFiber,
    transportUnmatchable, transportDouble, transportReset, wrongPredecessor, hiddenStep, differentBase,
    transportList, discardedHead, wrongListTail, swappedFields,
-   transportAssoc, blockedAssoc, refinedAssoc, partialAssoc) where
+   transportAssoc, blockedAssoc, refinedAssoc, partialAssoc, wrongParameterBase) where
 
 import Data.Kind (Type)
 import GHC.Matchability (U)
@@ -51,3 +51,6 @@ refinedAssoc :: forall (n %L :: Count) (m %L :: Count) (k %L :: Count) a.
 
 partialAssoc :: forall (n %L :: Count) (m %L :: Count) (k %L :: Count) a.
   Cells (PartialSum (PartialSum n m) k) a -> Cells (PartialSum n (PartialSum m k)) a
+
+wrongParameterBase :: forall (n %L :: Count) (m %L :: Count) a.
+  Cells (Append n ('More m)) a -> Cells ('More (Append n n)) a

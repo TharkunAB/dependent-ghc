@@ -33,6 +33,7 @@ import GHC.Types.TypeEnv (lookupTypeEnv)
 import GHC.Types.Var (DepFunTyFlag (..), TyVar, TerminationMode (..), VarBndr (..),
                       ForAllTyFlag(..), Specificity(..), cmpForAllTyFlagExactly,
                       isTyVar, varTermMode, varType)
+import GHC.Types.Var.Set (elemVarSet, extendVarSet, unitVarSet)
 
 -- | Constructor parameters, nullary base, step, and the fields before its tail.
 data InductionShape = InductionShape [Type] DataCon DataCon [Type]
@@ -139,14 +140,13 @@ equalityIndices domain result
 splitLogicalIndices :: Type -> Maybe (TyVar, [TyVar], Type)
 splitLogicalIndices ty = do
     (n, rest) <- splitLogical ty
-    case splitLogical rest of
-        Nothing -> pure (n, [], rest)
-        Just (m, body) -> do
-            (k, result) <- splitLogical body
-            let kind v = varType v `eqType` varType n
-            if n /= m && n /= k && m /= k && kind m && kind k
-                then pure (n, [m, k], result)
-                else Nothing
+    let collect seen params body = case splitLogical body of
+            Nothing -> Just (n, reverse params, body)
+            Just (v, result)
+                | not (v `elemVarSet` seen), varType v `eqType` varType n ->
+                    collect (extendVarSet seen v) (v : params) result
+                | otherwise -> Nothing
+    collect (unitVarSet n) [] rest
 
 splitLogical :: Type -> Maybe (TyVar, Type)
 splitLogical (ForAllTy match (Bndr v flag) body)

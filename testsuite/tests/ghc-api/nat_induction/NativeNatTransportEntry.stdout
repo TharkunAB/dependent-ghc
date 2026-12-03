@@ -10,6 +10,7 @@ PASS native entry reset.s | transportReset_info
 PASS native entry unmatchable.s | transportUnmatchable_info
 PASS native entry list.s | transportList_info
 PASS native entry assoc.s | transportAssoc_info
+REJECT wrongParameterBase.s | expected a common finite base over the rigid parameters
 REJECT blockedAssoc.s | parameterized Nat induction requires one binary closed family with two equations
 REJECT refinedAssoc.s | binary Nat family does not reduce at a constructor with a rigid parameter
 REJECT partialAssoc.s | parameterized Nat induction requires one binary closed family with two equations

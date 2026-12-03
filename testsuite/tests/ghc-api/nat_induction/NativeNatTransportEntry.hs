@@ -97,6 +97,7 @@ run = do
     assoc <- lookupDecl "transportAssoc"
     positive (generate ncg "assoc.s" assoc) "assoc.s" "transportAssoc_info"
     let badFamily = "parameterized Nat induction requires one binary closed family with two equations"
+    rejectDecl lookupDecl (generate ncg) "wrongParameterBase" "expected a common finite base over the rigid parameters"
     rejectDecl lookupDecl (generate ncg) "blockedAssoc" badFamily
     rejectDecl lookupDecl (generate ncg) "refinedAssoc"
       "binary Nat family does not reduce at a constructor with a rigid parameter"
