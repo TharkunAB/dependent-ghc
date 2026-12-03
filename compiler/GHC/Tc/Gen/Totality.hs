@@ -26,9 +26,9 @@ import GHC.Builtin.PrimOps (PrimOp (..), isComparisonPrimOp)
 import GHC.Builtin.WiredIn.Types
   ( boolTyCon, consDataConName, listTyConName, nilDataConName, tupleDataCon, tupleTyCon )
 import GHC.Core
-  ( Alt (..), AltCon (..), Bind (..), CoreArg, CoreExpr, CoreProgram, Expr (..)
+  ( Alt (..), AltCon (..), Bind (..), CoreArg, CoreExpr, CoreProgram, CoreRule (..), Expr (..)
   , bindersOfBinds, collectArgs, flattenBinds, isNativeIndexDataAlt, isValArg
-  , mkApps, mkLams, splitNativeIndexedDataAlt )
+  , maybeUnfoldingTemplate, mkApps, mkLams, notOrphan, splitNativeIndexedDataAlt )
 import GHC.Core.Class (Class, classAllSelIds, classKey, classTyCon)
 import GHC.Core.Coercion (coercionLKind, coercionRKind)
 import GHC.Core.Coercion.Axiom (CoAxBranch, coAxBranchRHS, coAxiomBranches, fromBranches)
@@ -42,8 +42,8 @@ import GHC.Core.Make (mkWildValBinder)
 import GHC.Core.Multiplicity (pattern ManyTy, scaledThing)
 import GHC.Core.Predicate (Pred (..), classifyPredType, getClassPredTys_maybe, isDictTy, isEqualityClass)
 import GHC.Core.Reduction (reductionReducedType)
-import GHC.Core.Rules (RuleEnv (..), emptyRuleEnv, getRules)
-import GHC.Core.Rules.Trust (bootRuleUnit, trustedClosedRule)
+import GHC.Core.Rules (RuleBase, RuleEnv (..), emptyRuleEnv, getRules)
+import GHC.Core.Rules.Trust (bootRuleUnit, ruleReach, trustedClosedRule)
 import GHC.Core.SimpleOpt (SimpleOpts(so_eta_red), simpleOptExpr)
 import GHC.Core.Subst (extendSubstList, mkEmptySubst, substCo, substExprSC)
 import GHC.Core.Utils (exprType)
@@ -139,8 +139,10 @@ import GHC.Types.Error
   , mkMessages
   )
 import GHC.Types.Id
-  ( Id, idDetails, idInfo, idMult, idName, idType, modifyIdInfo, isClassOpId_maybe, isDFunId, isDataConWorkId_maybe
-  , isDataConWrapId_maybe, isDeadEndId, isFCallId, isJoinId, isPrimOpId_maybe )
+  ( Id, globaliseId, idCoreRules, idDetails, idInfo, idMult, idName, idType, modifyIdInfo
+  , isClassOpId_maybe, isDFunId, isDataConId_maybe, isDataConWorkId_maybe
+  , isDataConWrapId_maybe, isDeadEndId, isFCallId, isJoinId, isPrimOpId_maybe, realIdUnfolding )
+import GHC.Types.InlinePragma (isNeverActive)
 import GHC.Types.Literal (Literal (LitString))
 import GHC.Types.Name
   ( Name
@@ -180,6 +182,7 @@ import GHC.Types.TyThing (TyThing (..))
 import GHC.Types.TypeEnv (TypeEnv, extendTypeEnv, lookupTypeEnv)
 import GHC.Types.Unique (hasKey)
 import GHC.Types.Unique.DSet (uniqDSetToList)
+import GHC.Types.Unique.FM (nonDetEltsUFM)
 import GHC.Types.Unique.Set (nonDetEltsUniqSet)
 import GHC.Types.Var (TyVar, Var, binderType, binderVar, isCoVar, isId, isInvisibleFunArg, isNonCoVarId, isTyVar, tyVarKind, varType)
 import GHC.Types.Var.Env (VarEnv, delVarEnv, delVarEnvList, emptyVarEnv, extendVarEnv, extendVarEnvList, lookupVarEnv, mkInScopeSet, mkVarEnv)
@@ -203,7 +206,8 @@ import GHC.Unit.External (ExternalPackageState (..))
 import GHC.Unit.Home (homeUnitId)
 import GHC.Unit.Module (Module, mkModule, moduleName, moduleUnit, moduleUnitId)
 import GHC.Unit.Module.Deps (ImportAvails (..))
-import GHC.Unit.Module.Env (lookupInstalledModuleEnv)
+import GHC.Unit.Module.Env (ModuleSet, elemModuleSet, lookupInstalledModuleEnv)
+import GHC.Unit.State (UnitState)
 import GHC.Unit.Types (GenWithIsBoot (..), IsBootInterface (..))
 import GHC.Utils.Error (mkMsgEnvelope)
 import GHC.Utils.Logger (DumpFormat (FormatText), logHasDumpFlag, putDumpFileMaybe')
@@ -738,11 +742,8 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
   let want_total_pragmas = not (isEmptyNameSet required_total)
   home_rules <- hugRulesBelow hsc_env (homeUnitId (hsc_home_unit hsc_env))
                   (GWIB (moduleName (tcg_mod tcg_env)) NotBoot)
-  let units    = hsc_units hsc_env
-      rule_env = emptyRuleEnv { re_home_rules    = home_rules
-                              , re_eps_rules     = eps_rule_base eps
-                              , re_visible_orphs = tcVisibleOrphanMods tcg_env }
-  let fam_envs      = (eps_fam_inst_env eps, tcg_fam_inst_env tcg_env)
+  let units         = hsc_units hsc_env
+      fam_envs      = (eps_fam_inst_env eps, tcg_fam_inst_env tcg_env)
       local_non_pos = findNonPositiveDatatypes fam_envs this_mod (tcg_tcs tcg_env)
       non_pos_tcs   = filter isUserTyCon local_non_pos
 
@@ -762,7 +763,13 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
               Just bc -> pure bc
               Nothing -> desugarBinding pmc_hsc_env tcg_env tb
         cores <- mapM get_core tops
-        let ev_entries =
+        eps_now <- hscEPS hsc_env
+        let rule_env = emptyRuleEnv
+              { re_home_rules    = home_rules
+              , re_eps_rules     = eps_rule_base eps_now
+              , re_visible_orphs = tcVisibleOrphanMods tcg_env
+              }
+            ev_entries =
               [ ( TopBinding
                     { tbPolyId    = b
                     , tbName      = idName b
@@ -778,9 +785,9 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
                 )
               | (b, rhs) <- ev_pairs
               ]
-            raw_entries = zip tops cores ++ ev_entries
-            rule_heads  = untrustedRuleHeads hsc_env tcg_env
-            is_rewritten v = any (not . trustedClosedRule units) (getRules rule_env v)
+            raw_entries  = zip tops cores ++ ev_entries
+            rule_heads   = untrustedRuleHeads hsc_env tcg_env
+            is_rewritten = mkUntrustedRulePredicate units this_mod rule_heads rule_env raw_entries
             is_rule_head v = idName v `elemNameSet` rule_heads || is_rewritten v
             raw_universe = concatMap (\(_, bc) -> concatMap (coreTyCons . snd) (bc_pairs bc)) raw_entries
             raw_non_pos  = nonPositiveTyCon fam_envs this_mod
@@ -2125,6 +2132,115 @@ untrustedRuleHeads hsc_env tcg_env
   | bootRuleUnit (hsc_units hsc_env) (moduleUnitId (tcg_mod tcg_env)) = emptyNameSet
   | otherwise = sourceRuleOwners (tcg_rules tcg_env)
 
+-- | Build a predicate telling whether a call of an identifier can be replaced
+-- by an untrusted rewrite rule, directly or after inlining exposed unfoldings
+-- and active rule right-hand sides ('ruleReach').
+-- See Note [Totality and rewrite rules].
+mkUntrustedRulePredicate
+  :: UnitState
+  -> Module
+  -> NameSet
+  -> RuleEnv
+  -> [(TopBinding, BindingCore)]
+  -> (Id -> Bool)
+mkUntrustedRulePredicate units this_mod rule_heads rule_env entries
+  | not has_env_rule = direct_core_rule
+  | otherwise        = \v ->
+      let nm = idName v
+      in if is_ext_imported v
+           then if nm `elemNameSet` reach_visited
+                  then nm `elemNameSet` reach_tainted
+                  else any direct_untrusted (ruleReach rule_env ext_unfolding ext_non_con [v])
+           else direct_untrusted v
+  where
+    vis_orphs = re_visible_orphs rule_env
+    has_env_rule =
+      not (isEmptyNameSet rule_heads)
+      || hasUntrustedVisibleRule units vis_orphs (re_home_rules rule_env)
+      || hasUntrustedVisibleRule units vis_orphs (re_eps_rules rule_env)
+
+    direct_core_rule v =
+      any (not . trustedClosedRule units) (idCoreRules v)
+
+    direct_untrusted v =
+      idName v `elemNameSet` rule_heads
+      || any (not . trustedClosedRule units) (getRules rule_env (globaliseId v))
+
+    is_ext_imported v =
+      isExternalName (idName v)
+      && nameModule_maybe (idName v) /= Just this_mod
+
+    ext_non_con u =
+      isId u && isExternalName (idName u) && isNothing (isDataConId_maybe u)
+
+    ext_unfolding u
+      | is_ext_imported u = maybeUnfoldingTemplate (realIdUnfolding u)
+      | otherwise         = Nothing
+
+    seeds =
+      [ u
+      | (_, bc) <- entries
+      , (_, rhs) <- bc_pairs bc
+      , u <- exprSomeFreeVarsList (\x -> ext_non_con x && is_ext_imported x) rhs
+      ]
+
+    (reach_visited, reach_tainted) =
+      untrustedRuleReachSets rule_env ext_unfolding ext_non_con direct_untrusted seeds
+
+-- | Does a rule base contain at least one visible rewrite rule that GHC does
+-- not trust? See Note [Totality and rewrite rules].
+hasUntrustedVisibleRule :: UnitState -> ModuleSet -> RuleBase -> Bool
+hasUntrustedVisibleRule units vis_orphs rb =
+  any (any is_bad) (nonDetEltsUFM rb)
+  where
+    is_bad r@Rule{ru_orphan = orph, ru_origin = origin} =
+      (notOrphan orph || origin `elemModuleSet` vis_orphs)
+      && not (trustedClosedRule units r)
+    is_bad BuiltinRule{} = False
+
+-- | Precompute which external identifiers reachable through exposed unfoldings
+-- and active rule right-hand sides can trigger an untrusted rewrite rule.
+-- Returns @(visited, tainted)@.
+-- See Note [Totality and rewrite rules].
+untrustedRuleReachSets
+  :: RuleEnv
+  -> (Id -> Maybe CoreExpr)
+  -> (Var -> Bool)
+  -> (Id -> Bool)
+  -> [Id]
+  -> (NameSet, NameSet)
+untrustedRuleReachSets env unfolding_of follow is_bad seeds = (visited, tainted)
+  where
+    callees v =
+      maybe [] (exprSomeFreeVarsList follow) (unfolding_of v)
+      ++ [ u
+         | Rule{ru_bndrs = bndrs, ru_rhs = rhs, ru_act = act} <- getRules env (globaliseId v)
+         , not (isNeverActive act)
+         , let bound = mkVarSet bndrs
+         , u <- exprSomeFreeVarsList follow rhs
+         , not (u `elemVarSet` bound)
+         ]
+
+    (visited, edges) = go emptyNameSet [] seeds
+    go !vis acc [] = (vis, acc)
+    go !vis acc (v : vs)
+      | nm `elemNameSet` vis = go vis acc vs
+      | is_bad v             = go (extendNameSet vis nm) ((nm, True, []) : acc) vs
+      | otherwise            =
+          let nexts = callees v
+          in go (extendNameSet vis nm) ((nm, False, map idName nexts) : acc) (nexts ++ vs)
+      where
+        nm = idName v
+
+    nodes = [ DigraphNode e nm deps | e@(nm, _, deps) <- edges ]
+    sccs  = stronglyConnCompFromEdgedVerticesUniq nodes
+    tainted = foldl' step emptyNameSet sccs
+    step acc scc =
+      let ms = flattenSCC scc
+      in if any (\(_, bad_here, deps) -> bad_here || any (`elemNameSet` acc) deps) ms
+           then extendNameSetList acc [ nm | (nm, _, _) <- ms ]
+           else acc
+
 {- Note [Totality and rewrite rules]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 A rewrite rule replaces a call of its head by its right-hand side when GHC
@@ -2141,6 +2257,14 @@ Note [Rewrite rules and closed calls] in GHC.Tc.Gen.ClosedEval). A rule of
 the module can also have an imported head, and an imported module can have
 a rule on an imported function. A call of such a function is not total
 either ('cc_rewritten').
+
+An imported wrapper with an exposed unfolding (for example from INLINE or
+optimised compilation) can also inline in the client and expose a call to an
+underlying helper that a visible orphan or local rule rewrites. Therefore
+'mkUntrustedRulePredicate' follows exposed external unfoldings and active
+rule right-hand sides ('ruleReach' in GHC.Core.Rules.Trust) whenever the
+current module has a local or visible untrusted rule. An OPAQUE wrapper with
+no exposed unfolding cannot inline into the client and remains unaffected.
 -}
 
 {- Note [Totality of imported functions]
