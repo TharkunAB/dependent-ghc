@@ -886,7 +886,9 @@ its body as ``mark# (..)`` and defined as ``mark# _ = 'x'#`` at type
 matches on ``'x'#``. Readback keeps the sign bit of floating-point zero,
 so ``-0.0##`` and ``0.0##`` are distinct type literals. Open evaluation
 can also observe a boxed ``Float`` or ``Double`` when its primitive field
-evaluates to a literal.
+evaluates to a literal. The checked equation for a boxed pair can also
+record an explicitly boxed literal such as ``F# 1.5#`` alongside a copied
+argument.
 
 With :extension:`DependentTypes`, closed type families can infer unlifted
 kinds for their parameters and results from their equations. For example,
