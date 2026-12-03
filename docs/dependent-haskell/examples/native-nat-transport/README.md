@@ -1,4 +1,4 @@
-# Native transport from a signature-only file
+# Native transport from Haskell source
 
 This standalone example compiles a checked transport declaration for an erased logical Nat index. The input is a Haskell `.hs-boot` source file with one exported signature and no definition. GHC gets the module name from the header and applies the usual package and source flags. The example uses a file named `retag-declaration.hs-boot` to declare the module `Sample.Transport`. [Declaration](retag-declaration.hs-boot) · [Indexed data and family](Rows.hs)
 
@@ -7,6 +7,10 @@ The compiler checks the two indexed types at their actual common logical binder.
 Use `--proof SOURCE BINDING` to require a matching retained induction definition. GHC checks the named definition in ordinary Haskell source. Its retained logical Nat binder and its ordered `:~:` endpoints must agree with the transport's erased binder and indices. The accepted proof has two unguarded equations. The base returns `Refl`. The successor matches on the same proof at the lexical predecessor and returns `Refl` in that branch. The native producer independently checks the family equations before generating any code. The proof file is checked only at compile time. [Retained proof](RetainedProof.hs)
 
 Proof mode requires GHC's normal `-fwrite-if-self-recomp` setting. The interface records the proof file and the extra source files GHC reports, including CPP includes. The normal producer freshness check compares their contents. A proof edit requires a fresh check and may leave the exported ABI unchanged. Run the standalone producer again to certify the changed source.
+
+Use `--definition` with an ordinary `.hs` module to write the transport and its private proof together. The module has two complete signatures, two function bindings and one export. GHC renames the entire module, checks both signatures and typechecks the private retained proof. The tool checks the transport body directly after renaming. It accepts one unguarded equation of the form `transport xs = reflectEq (proof n) xs`, with `type n` also allowed in place of `n`. It checks the resolved identities of `reflectEq`, the local proof, the lexical erased index and the bound payload. The declared input and result types select the direction of nominal equality. [Whole source example](WholeTransport.hs)
+
+Definition mode records the original `.hs` as the producer source. Export the transport alone and keep the proof private. The compiled object contains the checked transport, and importing modules need only the ordinary interface and native object. The standalone tool checks this whole-binding form. Ordinary GHC compilation still uses its existing rules for `reflectEq` and erased variables.
 
 Build the tool with an experimental GHC that exposes `GHC.Driver.NativeNatTransport` in the `ghc` package. Keep the tool and object files in a private directory.
 
@@ -20,7 +24,7 @@ bash "$example/run-example.sh" "$(command -v ghc)" "$(command -v ghc-pkg)" \
   "$(ghc --print-libdir)" "$build/nat-transport"
 ```
 
-The runner creates a private package database and calls the tool from a separate directory. It checks the retained proof, rejects six mismatched proofs, and compiles the source-hidden client at `-O0` and `-O2`. The client prints `(17,27,True,True)` in both builds. It reads the row head without forcing its tail and observes the original exceptions when it demands the payload or tail.
+The runner creates a private package database and calls the tool from a separate directory. It checks the retained proof and both directions of the whole definition, including rejected definitions, and compiles source-hidden clients at `-O0` and `-O2`. The clients print `(17,27,True,True)`. They read the row head without forcing its tail and observe the original exceptions when they demand the payload or tail.
 
 For your own declaration, pass the source path, a fresh output directory and the required GHC configuration flags. Use `-this-unit-id` to select the unit identity you will register. The argument after the declaration is the module output directory. The tool names the files from the declared module, including any module subdirectories. It prints the interface path followed by the object path.
 
@@ -28,6 +32,10 @@ For your own declaration, pass the source path, a fresh output directory and the
 "$build/nat-transport" "$(ghc --print-libdir)" /path/to/transport.hs-boot /path/to/new-output \
   --proof /path/to/Induction.hs rightIdentity \
   -package-env - -no-user-package-db -package-db /path/to/package.conf.d \
+  -package-id my-schema-1 -this-unit-id my-transport-1 -O2
+
+"$build/nat-transport" "$(ghc --print-libdir)" /path/to/Transport.hs /path/to/new-definition-output \
+  --definition -package-env - -no-user-package-db -package-db /path/to/package.conf.d \
   -package-id my-schema-1 -this-unit-id my-transport-1 -O2
 ```
 

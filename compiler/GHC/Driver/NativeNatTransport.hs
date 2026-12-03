@@ -2,6 +2,7 @@
 module GHC.Driver.NativeNatTransport
   ( hscGenNativeNatTransportHardCode
   , hscCompileNativeNatTransport
+  , hscCompileVerifiedNativeNatDefinition
   ) where
 
 import GHC.Prelude
@@ -137,13 +138,24 @@ hscGenNativeNatTransportHardCode env guts location output declaration = do
 -- interface path followed by the object path.
 hscCompileNativeNatTransport
   :: HscEnv -> ModSummary -> TcGblEnv -> FilePath -> IO (FilePath, FilePath)
-hscCompileNativeNatTransport env summary tc requested = do
+hscCompileNativeNatTransport = compileNativeNatTransport HsBootFile
+
+-- | Publish the actual source module after a checked frontend has verified
+-- its transport definition and removed its private proof from the runtime
+-- bindings. The environment and summary retain the original source usage.
+hscCompileVerifiedNativeNatDefinition
+  :: HscEnv -> ModSummary -> TcGblEnv -> FilePath -> IO (FilePath, FilePath)
+hscCompileVerifiedNativeNatDefinition = compileNativeNatTransport HsSrcFile
+
+compileNativeNatTransport
+  :: HscSource -> HscEnv -> ModSummary -> TcGblEnv -> FilePath -> IO (FilePath, FilePath)
+compileNativeNatTransport expected_source env summary tc requested = do
   let modl = ms_mod summary
       source_flags = ms_hspp_opts summary
       dflags = hsc_dflags env
   used_th <- readIORef (tcg_th_used tc)
-  runCheck "expected a checked, signature-only module" $
-    ms_hsc_src summary == HsBootFile && tcg_src tc == HsBootFile && tcg_mod tc == modl
+  runCheck "expected a checked module with no runtime bindings" $
+    ms_hsc_src summary == expected_source && tcg_src tc == expected_source && tcg_mod tc == modl
       && maybe False (\home -> mkHomeModule home (moduleName modl) == modl) (hsc_home_unit_maybe env)
       && not used_th && not (any (`gopt` source_flags) deferredFlags)
       && null (tcg_binds tc) && null (tcg_tcs tc) && null (tcg_insts tc)
@@ -159,7 +171,7 @@ hscCompileNativeNatTransport env summary tc requested = do
   bracket_ (createDirectory lock) (void (tryIOError (removeDirectory lock))) $ do
     runCheck "destination must be unused" . not =<< doesPathExist output
     guts <- hscDesugar (hscSetFlags source_flags env) summary tc
-    runCheck "unexpected bindings or rules on a signature-only module" $
+    runCheck "unexpected bindings or rules in native module" $
       null (bindersOfBinds (mg_binds guts)) && null (mg_rules guts)
     -- The desugarer groups even an empty value program as Rec [].
     let normal_guts = guts { mg_hsc_src = HsSrcFile, mg_binds = [] }

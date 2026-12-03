@@ -23,6 +23,7 @@ import GHC.Types.TypeEnv (lookupTypeEnv)
 import GHC.Unit.Module.ModSummary (ModSummary, ms_hs_hash, ms_hsc_src, ms_hspp_opts)
 import GHC.Utils.Fingerprint (getFileHash)
 import GHC.Utils.TmpFs (TempDir(TempDir), initTmpFs, withTempDirectory)
+import NatTransportDefinition (compileDefinition)
 import NatTransportProof (checkRetainedProof)
 import System.Directory (makeAbsolute)
 import System.Environment (getArgs)
@@ -33,9 +34,11 @@ main = GHC.defaultErrorHandler defaultFatalMessager defaultFlushOut $ do
   args <- getArgs
   case args of
     libdir : source : output : "--proof" : proof : binding : options ->
-      run libdir (compileRequested (Just (proof, binding)) source output options)
+      run libdir (compileRequested (Signature (Just (proof, binding))) source output options)
+    libdir : source : output : "--definition" : options ->
+      run libdir (compileRequested Definition source output options)
     libdir : source : output : options -> run libdir (compileDeclaration source output options)
-    _ -> die "usage: nat-transport LIBDIR DECLARATION.hs-boot OUTPUT_DIR [--proof SOURCE BINDING] [GHC_FLAGS...]"
+    _ -> die "usage: nat-transport LIBDIR SOURCE OUTPUT_DIR [--definition | --proof SOURCE BINDING] [GHC_FLAGS...]"
   where
     run libdir compile = GHC.runGhc (Just libdir) $
       GHC.handleSourceError report $ do
@@ -46,11 +49,13 @@ main = GHC.defaultErrorHandler defaultFatalMessager defaultFlushOut $ do
 -- | Check just this signature-only file with normal package flags and publish
 -- its opaque interface and native object to a fresh directory.
 compileDeclaration :: FilePath -> FilePath -> [String] -> GHC.Ghc (FilePath, FilePath)
-compileDeclaration = compileRequested Nothing
+compileDeclaration = compileRequested (Signature Nothing)
 
-compileRequested :: Maybe (FilePath, String) -> FilePath -> FilePath -> [String]
+data Request = Definition | Signature (Maybe (FilePath, String))
+
+compileRequested :: Request -> FilePath -> FilePath -> [String]
                  -> GHC.Ghc (FilePath, FilePath)
-compileRequested proof_request source output options = do
+compileRequested request source output options = do
   initial <- GHC.getSession
   let logger = hsc_logger initial
   (flags, extra, warnings) <- GHC.parseDynamicFlags logger (hsc_dflags initial) (map GHC.noLoc options)
@@ -60,6 +65,13 @@ compileRequested proof_request source output options = do
   GHC.setSessionDynFlags (flags { GHC.ghcMode = GHC.OneShot, GHC.ghcLink = GHC.NoLink })
   env <- GHC.getSession
   summary <- sourceSummary env source
+  case request of
+    Definition -> compileDefinition env summary output
+    Signature proof_request -> compileSignature env summary output proof_request
+
+compileSignature :: HscEnv -> ModSummary -> FilePath -> Maybe (FilePath, String)
+                 -> GHC.Ghc (FilePath, FilePath)
+compileSignature env summary output proof_request = do
   unless (ms_hsc_src summary == HsBootFile) $ liftIO (die "expected a signature-only .hs-boot input")
   parsed <- GHC.parseModule summary
   checked <- GHC.typecheckModule GHC.StartAndKeepRunningTcMPlugins parsed
