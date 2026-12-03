@@ -21,6 +21,7 @@ type family Append (n :: Count) (m :: Count) :: Count where
 
 type family FromCount (n :: Nat) :: Count where
   FromCount 0 = 'Empty
+  FromCount 1 = 'More 'Empty
 
 type instance N.FromNatural Count n = FromCount n
 

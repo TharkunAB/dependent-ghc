@@ -1,6 +1,7 @@
 {-# LANGUAGE DataKinds, DependentTypes #-}
 module NativeNatTransportDecl
-  (transport, transportCopy, transportElements, transportNumeral, alienZero,
+  (transport, transportCopy, transportElements, transportNumeral, transportSuccessor,
+   transportNested, tooLargeNumeral, alienZero,
    overlappingZero, programmatic, wrongStep, nonfinite, transportFiber, otherFiber,
    transportDouble, transportReset, wrongPredecessor, hiddenStep, differentBase) where
 
@@ -12,6 +13,9 @@ transport :: forall (n %L :: Count) a. Cells (Append n 'Empty) a -> Cells n a
 transportCopy :: forall (n %L :: Count) a. Cells (Append n 'Empty) a -> Cells (CopyCount n) a
 transportElements :: forall (n %L :: Count) a. Elements a (Append n 'Empty) -> Elements a n
 transportNumeral :: forall (n %L :: Count) a. Cells (Append n 0) a -> Cells n a
+transportSuccessor :: forall (n %L :: Count) a. Cells (Append n 1) a -> Cells ('More n) a
+transportNested :: forall (n %L :: Count) a. Cells ('More (Append n 1)) a -> Cells ('More ('More n)) a
+tooLargeNumeral :: forall (n %L :: Count) a. Cells (Append n 33) a -> Cells n a
 alienZero :: forall (n %L :: Count) a. Cells (Append n (FromNatural Count 0)) a -> Cells n a
 overlappingZero :: forall (n %L :: OtherCount) a. OtherCells (AppendOther n 0) a -> OtherCells n a
 programmatic :: forall (n :: Count) a. Cells (Append n 'Empty) a -> Cells n a
