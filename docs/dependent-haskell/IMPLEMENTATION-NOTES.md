@@ -882,6 +882,10 @@ plugins are unaffected.
   dictionary with superclass fields. `LocalOrdDefaults` checks stock
   `compare`, inherited `min`, and an overridden `max`.
   `LocalOrdDefaultRule` checks the rewrite rule restriction.
+- **GADT branches:** An equality-only branch can fix a rigid type argument
+  before dictionary selection. Written and inferred arguments use the same
+  equality solver. A lexical class dictionary keeps its identity.
+  `NativeScopedRigidHeader` exercises both paths.
 - **Method headers:** A unary method can use reordered specified and
   required class arguments in a type. Source equations use the checked
   selector telescope to recover the class predicate and its instance. An

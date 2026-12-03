@@ -127,6 +127,10 @@ Dependent types
     Closed calls can also use a stock or overridden method from the same
     module. For instance, if ``Colour`` derives ``Ord`` and declares
     ``Red`` before ``Blue``, GHC can prove ``compare Red Blue :~: LT``.
+    A GADT pattern can also fix a type argument before GHC selects an
+    instance. For example, a branch with only the equality ``a ~ Bool``
+    can use the ``Size Bool`` instance for a retained call at ``a``.
+    A pattern that supplies a ``Size Bool`` dictionary uses its methods.
 
 GHC disables :extension:`DependentTypes` by default. Enabling
 :extension:`DependentTypes` turns on :ghc-flag:`-fwrite-source-equations` by
