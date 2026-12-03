@@ -3,6 +3,7 @@ module GHC.Driver.NativeNatTransport
   ( hscGenNativeNatTransportHardCode
   , hscCompileNativeNatTransport
   , hscCompileNativeNatDefinition
+  , hscCompileNativeNatModule
   , checkRetainedProof
   ) where
 
@@ -34,14 +35,14 @@ import GHC.Driver.Backend (DefunctionalizedCodeOutput(NcgCodeOutput), backendCod
 import GHC.Driver.Config.Core.Lint (initLintConfig)
 import GHC.Driver.Config.Stg.Pipeline (initStgPipelineOpts)
 import GHC.Driver.Env
-import GHC.Driver.Hooks (stgToCmmHook, cmmToRawCmmHook)
+import GHC.Driver.Hooks (stgToCmmHook, cmmToRawCmmHook, hscFrontendHook, runPhaseHook)
 import GHC.Driver.Main.Compile (hscGenHardCode, hscMaybeWriteIface)
 import GHC.Driver.Main.Passes (hscDesugar, hscTidy)
 import GHC.Driver.NativeNatTransport.Proof (checkRetainedProof)
 import GHC.Driver.NativeNatTransport.Source (checkNativeDefinition, checkedNativeSource)
 import GHC.Driver.Phases (Phase(As), StopPhase(NoStop))
 import GHC.Driver.Pipeline.Execute (runAsPhase)
-import GHC.Driver.Pipeline.Monad (PipeEnv(..), PipelineOutput(SpecificFile))
+import GHC.Driver.Pipeline.Monad (PipeEnv(..), PipelineOutput(Persistent, SpecificFile))
 import GHC.Driver.Plugins (hasActiveLatePlugins, hasNonHoleFitPlugins)
 import GHC.Driver.Session
 import GHC.Iface.Make (mkFullIface, mkPartialIface)
@@ -68,27 +69,33 @@ import GHC.Types.Var
 import GHC.Types.Var.Env (mkInScopeSet)
 import GHC.Types.Var.Set (isEmptyDVarSet, mkVarSet, subVarSet)
 import GHC.Unit.External (eps_fam_inst_env)
+import GHC.Unit.Finder (mkObjectLinkable)
 import GHC.Unit.Home.Graph (allInstances)
 import GHC.Unit.Home (mkHomeModule)
 import GHC.Unit.Module (Module, moduleName, moduleNameSlashes)
-import GHC.Unit.Module.Location (ModLocation(ml_hi_file_ospath, ml_obj_file_ospath))
-import GHC.Unit.Module.ModIface (PartialModIface)
+import GHC.Unit.Module.Location (ModLocation(ml_hi_file_ospath, ml_obj_file_ospath),
+                                 ml_hi_file, ml_hs_file, ml_obj_file)
+import GHC.Unit.Module.ModIface (ModIface, PartialModIface)
 import GHC.Unit.Module.ModDetails (ModDetails(..))
 import GHC.Unit.Module.ModGuts (CgGuts(..), ModGuts(mg_binds, mg_hsc_src, mg_rules))
 import GHC.Unit.Module.ModSummary (ModSummary(..), ms_hsc_src)
+import GHC.Unit.Module.Status (HscRecompStatus(..), RecompLinkables, justObjects)
 import GHC.Utils.Panic (GhcException(ProgramError), throwGhcExceptionIO)
+import GHC.Utils.Fingerprint (Fingerprint, getFileHash)
 import GHC.Utils.Outputable (PprStyle(PprCode), isEmpty)
 import GHC.Utils.TmpFs (TempDir(TempDir), initTmpFs, withTempDirectory)
 
-import Control.Exception (bracket_, mask)
-import Control.Monad (unless, void)
+import Control.Exception (bracket_, mask, mask_, onException)
+import Control.Monad (unless, void, when)
 import Control.Monad.IO.Class (liftIO)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Maybe (isNothing)
-import System.Directory (createDirectory, createDirectoryIfMissing, doesFileExist,
-                         doesPathExist, removeDirectory, removeFile, renameDirectory, renameFile)
-import System.FilePath ((</>), (<.>), dropTrailingPathSeparator, takeDirectory, takeFileName)
-import System.IO.Error (tryIOError)
+import System.Directory (canonicalizePath, createDirectory, createDirectoryIfMissing,
+                         doesFileExist, doesPathExist, getModificationTime, pathIsSymbolicLink,
+                         removeDirectory, removeFile, renameDirectory, renameFile, setModificationTime)
+import System.FilePath ((</>), (<.>), (-<.>), dropExtension, dropTrailingPathSeparator,
+                        takeDirectory, takeFileName)
+import System.IO.Error (catchIOError, isDoesNotExistError, tryIOError)
 
 -- | A decoded unary Nat domain and its two promoted constructors.
 data NatShape = NatShape Type TyCon TyCon
@@ -158,38 +165,137 @@ hscCompileNativeNatDefinition env summary output = do
   let (original, tc) = checkedNativeSource checked
   compileNativeNatTransport HsSrcFile (hscSetFlags (ms_hspp_opts original) env) original tc output
 
+-- Validate the ordinary driver's mode before reusing or producing a pair.
+checkNativeNatModuleMode :: PipeEnv -> HscEnv -> ModSummary -> IO ()
+checkNativeNatModuleMode pipe env summary = do
+  let dflags = hsc_dflags env
+      hooks = hsc_hooks env
+      persistent = case (stop_phase pipe, output_spec pipe) of
+        (NoStop, Persistent) -> True
+        (NoStop, SpecificFile) -> True
+        _ -> False
+  runCheck "unsupported checked native transport compilation mode" $
+    persistent && ms_hsc_src summary == HsSrcFile && nativeNatBackendSupported env
+      && all (`gopt` dflags) [Opt_KeepHiFiles, Opt_KeepOFiles, Opt_WriteSelfRecompInfo]
+      && not (any (`gopt` dflags) [Opt_WriteHie, Opt_KeepSFiles, Opt_WriteByteCode])
+      && not (hasNonHoleFitPlugins env)
+      && isNothing (hscFrontendHook hooks) && isNothing (runPhaseHook hooks)
+
+-- | Reuse or compile a source-selected module at the normal artifact paths.
+hscCompileNativeNatModule
+  :: PipeEnv -> HscEnv -> ModSummary -> HscRecompStatus -> IO (ModIface, RecompLinkables)
+hscCompileNativeNatModule pipe env summary status = do
+  checkNativeNatModuleMode pipe env summary
+  let location = ms_location summary
+      hi = ml_hi_file location
+      object = ml_obj_file location
+  source <- maybe (failNat "expected the original source path") pure (ml_hs_file location)
+  canonical_source <- canonicalizePath source
+  hi_path <- nativeDestination hi
+  object_path <- nativeDestination object
+  runCheck "expected distinct source, interface and object paths" $
+    hi_path /= object_path && hi_path /= canonical_source && object_path /= canonical_source
+  case status of
+    HscUpToDate iface linkable -> pure (iface, linkable)
+    HscRecompNeeded _ -> do
+      (iface, obj_hash) <- compileNativeNatModuleFiles env summary source hi_path object_path
+      pure (iface, justObjects (mkObjectLinkable (ms_mod summary) object obj_hash))
+
+compileNativeNatModuleFiles
+  :: HscEnv -> ModSummary -> FilePath -> FilePath -> FilePath -> IO (ModIface, Fingerprint)
+compileNativeNatModuleFiles env summary source hi_path object_path = do
+  checked <- checkNativeDefinition env summary
+  let (original, tc) = checkedNativeSource checked
+  prepared <- prepareNativeNatTransport HsSrcFile env original tc
+  withTempDirectory (takeDirectory hi_path) ".ghc-nat-iface." $ \hi_dir ->
+    withTempDirectory (takeDirectory object_path) ".ghc-nat-object." $ \obj_dir -> do
+      let staged_hi = hi_dir </> "module.hi"
+          staged_obj = obj_dir </> "module.o"
+          old_hi = hi_dir </> "previous.hi"
+      iface <- writeNativeNatPair env (ms_location summary) prepared staged_hi staged_obj
+      setModificationTime staged_hi =<< getModificationTime staged_obj
+      hi_time <- getModificationTime staged_hi
+      obj_time <- getModificationTime staged_obj
+      runCheck "native object's time precedes the staged interface" (obj_time >= hi_time)
+      obj_hash <- getFileHash staged_obj
+      current <- getFileHash source
+      runCheck "source changed during native compilation" (current == ms_hs_hash summary)
+      publishNativeNatPair hi_path object_path staged_hi staged_obj old_hi
+      pure (iface, obj_hash)
+
+-- Resolve directory aliases but refuse existing symbolic-link destinations.
+-- Ordinary GHC compilation requires exclusive access to its output paths.
+nativeDestination :: FilePath -> IO FilePath
+nativeDestination path = do
+  createDirectoryIfMissing True (takeDirectory path)
+  parent <- canonicalizePath (takeDirectory path)
+  let destination = parent </> takeFileName path
+  symlink <- catchIOError (pathIsSymbolicLink destination) $ \err ->
+    if isDoesNotExistError err then pure False else ioError err
+  exists <- doesPathExist destination
+  file <- doesFileExist destination
+  runCheck "expected a native file destination or an unused path" $
+    not symlink && (not exists || file)
+  pure destination
+
+{- Note [Publishing a normal native Nat pair]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Build and validate both files before changing the final paths. The two paths
+can be on different filesystems. Each rename stays within one filesystem.
+Remove the old interface name before replacing the object. Install the new
+interface name last. After an interruption before that last rename the next
+GHC invocation sees a missing interface and rebuilds. Restore the old
+interface only if the object rename failed. If the interface rename fails
+after a successful object rename, keep the interface absent.
+
+The normal native recompilation check requires the object timestamp to be
+at least the interface timestamp. Set and check that order before publication.
+Like the ordinary GHC driver, this path requires one writer for each output
+path. It does not provide synchronization between independent invocations.
+-}
+publishNativeNatPair :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+publishNativeNatPair iface object staged_iface staged_object old_iface = mask_ $ do
+  has_iface <- doesFileExist iface
+  when has_iface (renameFile iface old_iface)
+  renameFile staged_object object `onException` when has_iface (renameFile old_iface iface)
+  renameFile staged_iface iface
+
 compileNativeNatTransport
   :: HscSource -> HscEnv -> ModSummary -> TcGblEnv -> FilePath -> IO (FilePath, FilePath)
 compileNativeNatTransport expected_source env summary tc requested = do
-  let dflags = hsc_dflags env
-      output = dropTrailingPathSeparator requested
+  let output = dropTrailingPathSeparator requested
       lock = output <.> "lock"
       base = moduleNameSlashes (moduleName (ms_mod summary))
   runCheck "destination must be unused" . not =<< doesPathExist output
   bracket_ (createDirectory lock) (void (tryIOError (removeDirectory lock))) $ do
     runCheck "destination must be unused" . not =<< doesPathExist output
-    PreparedNatModule checked cg partial <- prepareNativeNatTransport expected_source env summary tc
+    prepared <- prepareNativeNatTransport expected_source env summary tc
     mask $ \restore -> withTempDirectory (takeDirectory output) ".ghc-nat-module." $ \dir -> do
-      let assembly = dir </> base <.> "s"
-          iface = dir </> base <.> "hi"
+      let iface = dir </> base <.> "hi"
           object = dir </> base <.> "o"
-          location = (ms_location summary) { ml_hi_file_ospath = unsafeEncodeUtf iface
-                                          , ml_obj_file_ospath = unsafeEncodeUtf object }
-          pipe = PipeEnv NoStop assembly (dir </> base) "s" (As False) SpecificFile
-      restore $ do
-        createDirectoryIfMissing True (takeDirectory assembly)
-        _ <- emitNativeEntry env cg location assembly checked
-        assembled <- runAsPhase False pipe (hscSetFlags (dflags { outputFile_ = Just object }) env)
-                       (Just location) assembly
-        runCheck "expected the staged native object" (assembled == object)
-        removeFile assembly
-        full <- mkFullIface env partial Nothing Nothing NoStubs []
-        hscMaybeWriteIface (hsc_logger env) dflags False full Nothing location
-        complete <- traverse doesFileExist [object, iface]
-        runCheck "incomplete native object and interface" (and complete)
+      _ <- restore (writeNativeNatPair env (ms_location summary) prepared iface object)
       runCheck "destination must be unused" . not =<< doesPathExist output
       renameDirectory dir output
       pure (output </> base <.> "hi", output </> base <.> "o")
+
+writeNativeNatPair :: HscEnv -> ModLocation -> PreparedNatModule -> FilePath -> FilePath -> IO ModIface
+writeNativeNatPair env original (PreparedNatModule checked cg partial) iface object = do
+  let dflags = hsc_dflags env
+      assembly = object -<.> "s"
+      location = original { ml_hi_file_ospath = unsafeEncodeUtf iface
+                          , ml_obj_file_ospath = unsafeEncodeUtf object }
+      pipe = PipeEnv NoStop assembly (dropExtension object) "s" (As False) SpecificFile
+  createDirectoryIfMissing True (takeDirectory assembly)
+  _ <- emitNativeEntry env cg location assembly checked
+  assembled <- runAsPhase False pipe (hscSetFlags (dflags { outputFile_ = Just object }) env)
+                 (Just location) assembly
+  runCheck "expected the staged native object" (assembled == object)
+  removeFile assembly
+  full <- mkFullIface env partial Nothing Nothing NoStubs []
+  hscMaybeWriteIface (hsc_logger env) dflags False full Nothing location
+  complete <- traverse doesFileExist [object, iface]
+  runCheck "incomplete native object and interface" (and complete)
+  pure full
 
 prepareNativeNatTransport
   :: HscSource -> HscEnv -> ModSummary -> TcGblEnv -> IO PreparedNatModule
@@ -225,7 +331,6 @@ checkNativeEntry :: HscEnv -> CgGuts -> Id -> IO NatEntry
 checkNativeEntry env guts declaration = do
   let dflags = hsc_dflags env
       modl = cg_module guts
-      hooks = hsc_hooks env
       empty_source = null (cg_binds guts) && null (cg_tycons guts)
         && null (cg_ccs guts) && null (cg_foreign_files guts)
         && null (cg_spt_entries guts) && isNothing (cg_modBreaks guts)
@@ -236,22 +341,27 @@ checkNativeEntry env guts declaration = do
           let context = initSDocContext dflags PprCode
           in isEmpty context h && isEmpty context c
         _ -> False
-      using_ncg = case backendCodeOutput (backend dflags) of
-        Just NcgCodeOutput -> True
-        _ -> False
-      safe_flags = using_ncg
-        && ways dflags == mempty
-        && not (any (`gopt` dflags)
-             (deferredFlags ++ [ Opt_Hpc, Opt_InfoTableMap, Opt_WriteIfSimplifiedCore
-                               , Opt_ByteCode, Opt_ByteCodeAndObjectCode, Opt_BuildDynamicToo ]))
   runCheck "unsupported producer mode" $
-    safe_flags && not (hasActiveLatePlugins env)
-      && isNothing (stgToCmmHook hooks) && isNothing (cmmToRawCmmHook hooks)
+    nativeNatBackendSupported env
   runCheck "unexpected ordinary native module contents" (empty_source && empty_stubs)
   eps <- hscEPS env
   (_, home) <- allInstances (hsc_HUG env)
   let families = (eps_fam_inst_env eps, extendFamInstEnvList emptyFamInstEnv home)
   either failNat pure (checkEntry (initLintConfig dflags []) families dflags modl declaration)
+
+nativeNatBackendSupported :: HscEnv -> Bool
+nativeNatBackendSupported env =
+  using_ncg && ways dflags == mempty && not (hasActiveLatePlugins env)
+    && isNothing (stgToCmmHook hooks) && isNothing (cmmToRawCmmHook hooks)
+    && not (any (`gopt` dflags)
+         (deferredFlags ++ [ Opt_Hpc, Opt_InfoTableMap, Opt_WriteIfSimplifiedCore
+                           , Opt_ByteCode, Opt_ByteCodeAndObjectCode, Opt_BuildDynamicToo ]))
+  where
+    hooks = hsc_hooks env
+    dflags = hsc_dflags env
+    using_ncg = case backendCodeOutput (backend dflags) of
+      Just NcgCodeOutput -> True
+      _ -> False
 
 deferredFlags :: [GeneralFlag]
 deferredFlags = [Opt_DeferTypeErrors, Opt_DeferTypedHoles, Opt_DeferOutOfScopeVariables]

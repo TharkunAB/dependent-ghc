@@ -137,9 +137,16 @@ fingerprintDynFlags hsc_env this_mod nameio =
         -- The flag changes the interface, so it changes the hash. The hash
         -- without it stays the same.
         -- See Note [Totality verdicts in interfaces] in GHC.Tc.Gen.Totality.
-        fp | gopt Opt_WriteTotality dflags =
-               computeFingerprint nameio (unsat_fp, "write-totality-v1" :: String)
-           | otherwise = unsat_fp
+        totality_fp
+          | gopt Opt_WriteTotality dflags =
+              computeFingerprint nameio (unsat_fp, "write-totality-v1" :: String)
+          | otherwise = unsat_fp
+
+        -- The native entry has an opaque interface and no ordinary Core body.
+        -- Force a producer recheck when the user changes compilation routes.
+        fp | gopt Opt_CheckedNativeNatTransport dflags =
+               computeFingerprint nameio (totality_fp, "checked-native-nat-transport-v1" :: String)
+           | otherwise = totality_fp
     in (fp, f)
 
 {- Note [Fingerprinting UnsaturatedTypeFamilies]

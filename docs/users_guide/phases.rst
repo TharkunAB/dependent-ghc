@@ -734,6 +734,22 @@ Options affecting code generation
     interface. A client that names the term in a type still needs the
     extension. Clients can use imported type aliases in ordinary signatures.
 
+.. ghc-flag:: -fchecked-native-nat-transport
+    :shortdesc: Compile one checked native Nat transport from its source binding.
+    :type: dynamic
+    :reverse: -fno-checked-native-nat-transport
+    :default: off
+    :category: codegen
+
+    Select the experimental native transport producer for this module. The
+    module must export one whole binding of the form ``transport xs =
+    reflectEq (proof n) xs`` with an erased logical Nat index and a private
+    checked retained induction proof. GHC checks the transport signature,
+    the proof and both type-level family premises before writing a normal
+    interface and object. This option requires non-profiling native object
+    compilation. Use a module's ``OPTIONS_GHC`` pragma to select the producer
+    for just that module in a ``--make`` build.
+
 .. ghc-flag:: -fwrite-totality
     :shortdesc: Write the totality verdict of each binding to the interface.
     :type: dynamic

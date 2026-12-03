@@ -907,6 +907,7 @@ data GeneralFlag
    | Opt_SuppressSourceEquations
    | Opt_WriteTotality
    | Opt_EraseTotalProofs
+   | Opt_CheckedNativeNatTransport
    deriving (Eq, Show, Enum)
 
 -- | The set of flags which affect optimisation for the purposes of
