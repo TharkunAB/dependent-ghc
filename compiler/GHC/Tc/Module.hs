@@ -5608,7 +5608,7 @@ getGhciStepIO = do
         stepTy = mkEmptyWildCardBndrs step_ty
 
     ghciStepIoMName <- idName <$> tcLookupKnownOccId ghciStepIoMOcc
-    return (noLocA $ ExprWithTySig noExtField (nlHsVar ghciStepIoMName) stepTy)
+    return (noLocA $ ExprWithTySig noAnn (nlHsVar ghciStepIoMName) stepTy)
 
 getGHCiMonad :: TcRn Name
 getGHCiMonad = do { hsc <- getTopEnv

@@ -469,7 +469,7 @@ tcInferAppHead_maybe fun = case fun of
       HsVar _ nm@(L _ (WithUserRdr _ name)) ->
         do { pack <- isExistsPackName name
            ; if pack then return Nothing else Just <$> tcInferId nm }
-      ExprWithTySig _ e hs_ty -> Just <$> tcExprWithSig e hs_ty
+      ExprWithTySig colon e hs_ty -> Just <$> tcExprWithSig colon e hs_ty
       HsOverLit _ lit         -> Just <$> tcInferOverLit lit
       XExpr (HsRecSelRn f)    -> Just <$> tcInferRecSelId f
       _                       -> return Nothing
@@ -543,13 +543,13 @@ tyConOfET fam_inst_envs ty0 = tyConOf fam_inst_envs =<< checkingExpType_maybe ty
 *                                                                      *
 ********************************************************************* -}
 
-tcExprWithSig :: LHsExpr GhcRn -> LHsSigWcType (NoGhcTc GhcRn)
+tcExprWithSig :: TokDcolon -> LHsExpr GhcRn -> LHsSigWcType (NoGhcTc GhcRn)
               -> TcM (HsExpr GhcTc, TcSigmaType)
-tcExprWithSig expr hs_ty
+tcExprWithSig colon expr hs_ty
   = do { sig_info <- checkNoErrs $  -- Avoid error cascade
                      tcUserTypeSig loc hs_ty Nothing
        ; (expr', poly_ty) <- tcExprSig expr sig_info
-       ; return (ExprWithTySig noExtField expr' hs_ty, poly_ty) }
+       ; return (ExprWithTySig colon expr' hs_ty, poly_ty) }
   where
     loc = getLocA (dropWildCards hs_ty)
 

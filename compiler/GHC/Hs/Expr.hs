@@ -358,9 +358,7 @@ type instance XProjection     GhcTc = DataConCantHappen
 -- HsProjection is eliminated by the renamer. See [Handling overloaded
 -- and rebindable constructs].
 
-type instance XExprWithTySig GhcPs = TokDcolon
-type instance XExprWithTySig GhcRn = NoExtField
-type instance XExprWithTySig GhcTc = NoExtField
+type instance XExprWithTySig (GhcPass _) = TokDcolon
 
 type instance XArithSeq      GhcPs = AnnArithSeq
 type instance XArithSeq      GhcRn = NoExtField

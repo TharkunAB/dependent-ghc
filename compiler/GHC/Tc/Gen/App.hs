@@ -8814,10 +8814,10 @@ expr_to_type earg =
       do { ts <- traverse (go in_data) es
          ; let prom = if in_data then IsPromoted else NotPromoted
          ; return (L l (HsExplicitListTy noExtField prom ts)) }
-    go in_data (L l (ExprWithTySig _ e sig_ty)) =
+    go in_data (L l (ExprWithTySig colon e sig_ty)) =
       do { t <- go in_data e
          ; sig_ki <- (unwrap_sig <=< unwrap_wc) sig_ty
-         ; return (L l (HsKindSig noAnn t sig_ki)) }
+         ; return (L l (HsKindSig colon t sig_ki)) }
       where
         unwrap_sig :: LHsSigType GhcRn -> TcM (LHsType GhcRn)
         unwrap_sig (L _ (HsSig _ HsOuterImplicit{hso_ximplicit=bndrs} body))

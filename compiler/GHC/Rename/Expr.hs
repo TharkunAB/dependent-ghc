@@ -578,7 +578,7 @@ rnExpr (RecordUpd { rupd_expr = L l expr, rupd_flds = rbinds })
                         , plusFNs [fv_getField, fv_setField, fv_e, fv_us] ) }
 
 
-rnExpr (ExprWithTySig _ expr pty)
+rnExpr (ExprWithTySig colon expr pty)
   = do  { retained <- xoptM LangExt.DependentTypes
         ; (pty', fvTy) <- if retained
                           then rnLocalHsSigWcType emptyNameSet ExprWithTySigCtx pty
@@ -588,7 +588,7 @@ rnExpr (ExprWithTySig _ expr pty)
         ; (expr', fvExpr) <- bindSigTyVarsFV scoped $
                              withWrittenSignatureKinds (signatureWrittenKinds scoped (hswc_body pty')) $
                              rnLExprWithInvisSlots mb_invis_slots expr
-        ; return (ExprWithTySig noExtField expr' pty', fvExpr `plusFN` fvTy) }
+        ; return (ExprWithTySig colon expr' pty', fvExpr `plusFN` fvTy) }
 
 -- HsIf: see Note [Handling overloaded and rebindable constructs]
 -- Because of the coverage checker it is most convenient /not/ to

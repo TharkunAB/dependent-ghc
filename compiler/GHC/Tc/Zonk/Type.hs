@@ -1100,9 +1100,9 @@ zonkExpr expr@(RecordCon { rcon_ext = con_expr, rcon_flds = rbinds })
         ; return (expr { rcon_ext  = new_con_expr
                        , rcon_flds = new_rbinds }) }
 
-zonkExpr (ExprWithTySig _ e ty)
+zonkExpr (ExprWithTySig colon e ty)
   = do { e' <- zonkLExpr e
-       ; return (ExprWithTySig noExtField e' ty) }
+       ; return (ExprWithTySig colon e' ty) }
 
 zonkExpr (ArithSeq expr wit info)
   = do { new_expr <- zonkExpr expr
