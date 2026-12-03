@@ -33,18 +33,19 @@ import GHC.Data.Bag (isEmptyBag)
 import GHC.Data.FastString (fsLit)
 import GHC.Data.OsPath (unsafeEncodeUtf)
 import GHC.Data.Pair (Pair(..))
-import GHC.Driver.Backend (DefunctionalizedCodeOutput(NcgCodeOutput), backendCodeOutput)
+import GHC.Driver.Backend (DefunctionalizedCodeOutput(NcgCodeOutput), backendCodeOutput, backendGeneratesCode)
 import GHC.Driver.Config.Core.Lint (initLintConfig)
 import GHC.Driver.Config.Stg.Pipeline (initStgPipelineOpts)
 import GHC.Driver.Env
 import GHC.Driver.Hooks (stgToCmmHook, cmmToRawCmmHook, hscFrontendHook, runPhaseHook)
 import GHC.Driver.Main.Compile (hscGenHardCode, hscGenHardCodeWithNativeBinding, hscMaybeWriteIface)
+import GHC.Driver.Main.Hsc (hscSimpleIface)
 import GHC.Driver.Main.Passes (hscDesugar, hscDesugarAndSimplifyWithOpaqueBinding, hscTidy)
 import GHC.Driver.NativeNatTransport.Proof (InductionShape(..), boxedTheorem, checkRetainedProof, inductionShape)
 import GHC.Driver.NativeNatTransport.Source (checkNativeDefinition, checkedNativeSource)
 import GHC.Driver.Phases (Phase(As), StopPhase(NoStop))
 import GHC.Driver.Pipeline.Execute (runAsPhase)
-import GHC.Driver.Pipeline.Monad (PipeEnv(..), PipelineOutput(Persistent, SpecificFile))
+import GHC.Driver.Pipeline.Monad (PipeEnv(..), PipelineOutput(NoOutputFile, Persistent, SpecificFile))
 import GHC.Driver.Plugins (hasActiveLatePlugins, hasNonHoleFitPlugins)
 import GHC.Driver.Session
 import GHC.Iface.Make (mkFullIface, mkPartialIface)
@@ -87,7 +88,8 @@ import GHC.Unit.Module.ModIface (ModIface, PartialModIface)
 import GHC.Unit.Module.ModDetails (ModDetails(..))
 import GHC.Unit.Module.ModGuts (CgGuts(..), ModGuts(mg_binds, mg_hsc_src, mg_rules))
 import GHC.Unit.Module.ModSummary (ModSummary(..), ms_hsc_src)
-import GHC.Unit.Module.Status (HscBackendAction(..), HscRecompStatus(..), RecompLinkables, justObjects)
+import GHC.Unit.Module.Status (HscBackendAction(..), HscRecompStatus(..), RecompLinkables,
+                               emptyRecompLinkables, justObjects)
 import GHC.Utils.Panic (GhcException(ProgramError), throwGhcExceptionIO)
 import GHC.Utils.Fingerprint (Fingerprint, getFileHash)
 import GHC.Utils.Outputable (PprStyle(PprCode), isEmpty)
@@ -182,7 +184,7 @@ hscCompileNativeNatDefinition env summary output = do
     throwGhcExceptionIO (ProgramError "invalid native reflection definition: the transport must be the sole export")
   compileNativeNatTransport HsSrcFile boxed (hscSetFlags (ms_hspp_opts original) env) original tc output
 
--- Validate the ordinary driver's mode before reusing or producing a pair.
+-- Validate the ordinary driver's mode before using a cached result.
 checkNativeNatModuleMode :: PipeEnv -> HscEnv -> ModSummary -> IO ()
 checkNativeNatModuleMode pipe env summary = do
   let dflags = hsc_dflags env
@@ -191,14 +193,22 @@ checkNativeNatModuleMode pipe env summary = do
         (NoStop, Persistent) -> True
         (NoStop, SpecificFile) -> True
         _ -> False
+      check_only = case (stop_phase pipe, output_spec pipe) of
+        (NoStop, NoOutputFile) -> not (backendGeneratesCode (backend dflags))
+                                 && nativeNatValidationSupported env
+        _ -> False
+      writes_pair = persistent && nativeNatBackendSupported env
+        && all (`gopt` dflags) [Opt_KeepHiFiles, Opt_KeepOFiles]
   runCheck "unsupported checked native transport compilation mode" $
-    persistent && ms_hsc_src summary == HsSrcFile && nativeNatBackendSupported env
-      && all (`gopt` dflags) [Opt_KeepHiFiles, Opt_KeepOFiles, Opt_WriteSelfRecompInfo]
+    (check_only || writes_pair) && ms_hsc_src summary == HsSrcFile
+      && gopt Opt_WriteSelfRecompInfo dflags
       && not (any (`gopt` dflags) [Opt_WriteHie, Opt_KeepSFiles, Opt_WriteByteCode])
       && not (hasNonHoleFitPlugins env)
       && isNothing (hscFrontendHook hooks) && isNothing (runPhaseHook hooks)
+  runCheck "checked native transport does not support -fno-code with -fwrite-interface" $
+    not (check_only && gopt Opt_WriteInterface dflags)
 
--- | Reuse or compile a source-selected module at the normal artifact paths.
+-- | Check or compile a marked module after the ordinary freshness check.
 hscCompileNativeNatModule
   :: PipeEnv -> HscEnv -> ModSummary -> HscRecompStatus -> IO (ModIface, RecompLinkables)
 hscCompileNativeNatModule pipe env summary status = do
@@ -214,15 +224,47 @@ hscCompileNativeNatModule pipe env summary status = do
   -- parser input path as well as the module's effective flags.
   runCheck "checked native transport requires an unpreprocessed source file" $
     canonical_source == preprocessed_source && not (xopt LangExt.Cpp dflags || gopt Opt_Pp dflags)
-  hi_path <- nativeDestination hi
-  object_path <- nativeDestination object
-  runCheck "expected distinct source, interface and object paths" $
-    hi_path /= object_path && hi_path /= canonical_source && object_path /= canonical_source
-  case status of
-    HscUpToDate iface linkable -> pure (iface, linkable)
-    HscRecompNeeded _ -> do
-      (iface, obj_hash) <- compileNativeNatModuleFiles env summary source hi_path object_path
-      pure (iface, justObjects (mkObjectLinkable (ms_mod summary) object obj_hash))
+  if not (backendGeneratesCode (backend dflags))
+    then do
+      iface <- case status of
+        HscUpToDate iface _ -> pure iface
+        HscRecompNeeded _ -> checkNativeNatModule env summary
+      pure (iface, emptyRecompLinkables)
+    else do
+      hi_path <- nativeDestination hi
+      object_path <- nativeDestination object
+      runCheck "expected distinct source, interface and object paths" $
+        hi_path /= object_path && hi_path /= canonical_source && object_path /= canonical_source
+      case status of
+        HscUpToDate iface linkable -> pure (iface, linkable)
+        HscRecompNeeded _ -> do
+          (iface, obj_hash) <- compileNativeNatModuleFiles env summary source hi_path object_path
+          pure (iface, justObjects (mkObjectLinkable (ms_mod summary) object obj_hash))
+
+{- Note [Checking native declarations without code generation]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Use the ordinary freshness check and the same sealed source and nominal
+premise checks as the native producer. Build a simple interface containing
+the opaque Id. GHC can install this interface in the home package table
+for an ordinary importing module. There is no linkable or output path.
+
+Keep the checked interface in memory even if there is an old native pair.
+Writing a simple interface over the native interface can leave it beside
+an object for an earlier declaration. Refuse -fwrite-interface until the
+write path can distinguish a check-only interface from a native pair.
+-}
+
+checkNativeNatModule :: HscEnv -> ModSummary -> IO ModIface
+checkNativeNatModule env summary = do
+  checked <- checkNativeDefinition env summary
+  let (original, tc, exported_proof, boxed) = checkedNativeSource checked
+  decl <- case exported_proof of
+    Nothing -> singleNativeDeclaration tc
+    Just (transport, _) -> pure transport
+  NatEntry entry _ <- validateNativeEntry env (ms_mod original) boxed decl
+  let opaque = mkGlobalId WithheldBodyId (idName entry) (idType entry) vanillaIdInfo
+      checked_tc = tc { tcg_type_env = extendTypeEnv (tcg_type_env tc) (AnId opaque) }
+  fst <$> hscSimpleIface env Nothing Nothing checked_tc original
 
 compileNativeNatModuleFiles
   :: HscEnv -> ModSummary -> FilePath -> FilePath -> FilePath -> IO (ModIface, Fingerprint)
@@ -339,9 +381,7 @@ prepareNativeNatTransport expected_source boxed env summary tc = do
       && null (tcg_binds tc) && null (tcg_tcs tc) && null (tcg_insts tc)
       && null (tcg_fam_insts tc) && null (tcg_rules tc) && null (tcg_fords tc)
       && not (hasNonHoleFitPlugins (hscSetFlags source_flags env))
-  decl <- case concatMap availNames (tcg_exports tc) of
-    [name] | Just (AnId i) <- lookupTypeEnv (tcg_type_env tc) name -> pure i
-    _ -> failNat "expected exactly one exported value declaration"
+  decl <- singleNativeDeclaration tc
   guts <- hscDesugar (hscSetFlags source_flags env) summary tc
   runCheck "unexpected bindings or rules in native module" $
     null (bindersOfBinds (mg_binds guts)) && null (mg_rules guts)
@@ -355,6 +395,11 @@ prepareNativeNatTransport expected_source boxed env summary tc = do
       public = details { md_types = extendTypeEnv (md_types details) (AnId opaque) }
   partial <- mkPartialIface env [] public summary (tcg_import_decls tc) normal_guts
   pure (PreparedNatModule checked cg partial Nothing)
+
+singleNativeDeclaration :: TcGblEnv -> IO Id
+singleNativeDeclaration tc = case concatMap availNames (tcg_exports tc) of
+  [name] | Just (AnId i) <- lookupTypeEnv (tcg_type_env tc) name -> pure i
+  _ -> failNat "expected exactly one exported value declaration"
 
 {- Note [Exporting a retained native transport proof]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -399,6 +444,10 @@ checkNativeEntry env guts boxed declaration = do
 checkTypedNativeEntry :: HscEnv -> Module -> Maybe DataCon -> Id -> IO NatEntry
 checkTypedNativeEntry env modl boxed declaration = do
   runCheck "unsupported producer mode" (nativeNatBackendSupported env)
+  validateNativeEntry env modl boxed declaration
+
+validateNativeEntry :: HscEnv -> Module -> Maybe DataCon -> Id -> IO NatEntry
+validateNativeEntry env modl boxed declaration = do
   eps <- hscEPS env
   (_, home) <- allInstances (hsc_HUG env)
   let dflags = hsc_dflags env
@@ -409,7 +458,14 @@ checkTypedNativeEntry env modl boxed declaration = do
 
 nativeNatBackendSupported :: HscEnv -> Bool
 nativeNatBackendSupported env =
-  using_ncg && ways dflags == mempty && not (hasActiveLatePlugins env)
+  nativeNatValidationSupported env &&
+    case backendCodeOutput (backend (hsc_dflags env)) of
+      Just NcgCodeOutput -> True
+      _ -> False
+
+nativeNatValidationSupported :: HscEnv -> Bool
+nativeNatValidationSupported env =
+  ways dflags == mempty && not (hasActiveLatePlugins env)
     && isNothing (stgToCmmHook hooks) && isNothing (cmmToRawCmmHook hooks)
     && not (any (`gopt` dflags)
          (deferredFlags ++ [ Opt_Hpc, Opt_InfoTableMap, Opt_WriteIfSimplifiedCore
@@ -417,9 +473,6 @@ nativeNatBackendSupported env =
   where
     hooks = hsc_hooks env
     dflags = hsc_dflags env
-    using_ncg = case backendCodeOutput (backend dflags) of
-      Just NcgCodeOutput -> True
-      _ -> False
 
 deferredFlags :: [GeneralFlag]
 deferredFlags = [Opt_DeferTypeErrors, Opt_DeferTypedHoles, Opt_DeferOutOfScopeVariables]

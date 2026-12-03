@@ -73,9 +73,19 @@ printf 'PASS missing interface forces recovery with an existing object\n'
 refuse 'expected distinct source, interface and object paths' \
     "$flag" -fforce-recomp -o "$work/collision" -ohi "$work/collision"
 test ! -e "$work/collision"
-refuse 'unsupported checked native transport compilation mode' "$flag" -fno-code
+refuse 'checked native transport does not support -fno-code with -fwrite-interface' \
+    "$flag" -fno-code -fwrite-interface
 refuse 'unsupported checked native transport compilation mode' "$flag" -fwrite-ide-info
 printf 'PASS unsupported modes and artifact collisions are refused\n'
+
+sha256sum "$iface" "$obj" > before-check-only.sha
+compile "$flag" -fno-code -fforce-recomp
+sha256sum --quiet -c before-check-only.sha
+cp bottom.hs "$source"
+refuse 'base must return Refl' "$flag" -fno-code
+sha256sum --quiet -c before-check-only.sha
+cp "$fixtures/WholeTransport.hs" "$source"
+printf 'PASS one-shot check-only revalidates a stale proof and preserves the native pair\n'
 
 sha256sum "$iface" "$obj" > before-preprocessing.sha
 touch empty.h
@@ -94,6 +104,19 @@ printf 'PASS rejected preprocessing preserves the existing native pair\n'
 sed "1i{-# OPTIONS_GHC $flag #-}" "$fixtures/WholeTransport.hs" > "$source"
 sed -e 's/import Sample.Transport (retag)/import Sample.WholeTransport (transport)/' \
     -e 's/relay = retag /relay = transport /' "$fixtures/RowClient.hs" > "$work/src/Client.hs"
+check_dir="$work/check-only"
+"${ghc[@]}" --make -fno-code -i"$work/src" -hidir "$check_dir/hi" -odir "$check_dir/obj" \
+    "$work/src/Client.hs"
+test ! -e "$check_dir/hi/Sample/WholeTransport.hi"
+test ! -e "$check_dir/hi/Main.hi"
+test ! -e "$check_dir/obj/Sample/WholeTransport.o"
+test ! -e "$check_dir/obj/Main.o"
+mkdir -p "$check_dir"
+"${ghc[@]}" --make -i"$work/src" -hidir "$check_dir/hi" -odir "$check_dir/obj" \
+    "$work/src/Client.hs" -o "$check_dir/client"
+test "$("$check_dir/client")" = '(17,27,True,True)'
+printf 'PASS mixed check-only graph writes no interface or object and then builds native code\n'
+
 for opt in 0 2; do
     "${ghc[@]}" --make -i"$work/src" -outputdir "$work/make-$opt" \
         "-O$opt" -dcore-lint -dstg-lint "$work/src/Client.hs" -o "$work/client-$opt"
@@ -227,6 +250,9 @@ cp "$fixtures/NatNativeBoxedClient.hs" "$boxed/client/Client.hs"
     cd "$boxed/provider"
     outputs=(-odir ../build -hidir ../build)
     "${ghc[@]}" "${outputs[@]}" -c Sample/Rows.hs
+    "${ghc[@]}" "${outputs[@]}" -i../build "$flag" -fno-code -c Sample/BoxedTheorem.hs
+    test ! -e ../build/Sample/BoxedTheorem.hi
+    test ! -e ../build/Sample/BoxedTheorem.o
     "${ghc[@]}" "${outputs[@]}" -i../build "$flag" -O2 -dcore-lint -dstg-lint -c Sample/BoxedTheorem.hs
     "${ghc[@]}" --show-iface ../build/Sample/BoxedTheorem.hi > theorem.iface
     grep -Fq 'interface Sample.BoxedTheorem [self-recomp]' theorem.iface
@@ -270,6 +296,10 @@ cp "$fixtures/NatNativeBoxedListClient.hs" "$boxed_list/client/Client.hs"
         -e "s/AppendBits xs '\[\] :~: xs/DiscardBit xs :~: DropBits xs/" \
         NatNativeBoxedList.hs > Drop.hs
     if "${ghc[@]}" "${outputs[@]}" -i../build "$flag" -c Drop.hs > refused.log 2>&1; then
+        exit 1
+    fi
+    grep -Fq 'list induction step must preserve the data fields and recurse on the tail' refused.log
+    if "${ghc[@]}" "${outputs[@]}" -i../build "$flag" -fno-code -c Drop.hs > refused.log 2>&1; then
         exit 1
     fi
     grep -Fq 'list induction step must preserve the data fields and recurse on the tail' refused.log
