@@ -5825,7 +5825,7 @@ checkLogicalBoolArgument dom arg = setSrcSpanA (getLoc arg) $ do
   when deferred $ failWithTc (TcRnLogicalArrowRestriction LogicalArrowDeferredErrors)
   lcl <- getLclEnvTypeEnv <$> getLclEnv
   let finite (L _ (HsPar _ inner)) = finite inner
-      finite (L _ (HsVar _ (L _ name)))
+      finite (L _ (HsVar _ (L _ (WithUserRdr _ name))))
         | name == trueDataConName || name == falseDataConName = True
         | Just (ATcId { tct_id = v }) <- lookupNameEnv lcl name
         = varTermMode v == LogicalMode && idType v `tcEqType` boolTy
