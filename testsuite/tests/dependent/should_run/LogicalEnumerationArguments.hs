@@ -1,4 +1,4 @@
-{-# LANGUAGE DependentTypes #-}
+{-# LANGUAGE DependentTypes, LogicalEquality #-}
 module Main (main) where
 
 import Control.Exception (ErrorCall, displayException, evaluate, try)

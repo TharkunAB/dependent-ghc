@@ -1,4 +1,4 @@
-{-# LANGUAGE DataKinds, DependentTypes, ScopedTypeVariables #-}
+{-# LANGUAGE DataKinds, DependentTypes, LogicalEquality, ScopedTypeVariables #-}
 module Sample.FiberTransport (transport) where
 
 import Data.Kind (Type)

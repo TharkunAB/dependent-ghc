@@ -1,4 +1,4 @@
-{-# LANGUAGE DataKinds, DependentTypes, GADTs, TypeFamilies, TypeOperators #-}
+{-# LANGUAGE DataKinds, DependentTypes, LogicalEquality, GADTs, TypeFamilies, TypeOperators #-}
 module LogicalRetainedEnumProvider
   ( Colour(..), tag, forward, Nat(..), tagNat, forwardSucc, Plus, plusZero, plusZeroRows,
     tagMaybe, present

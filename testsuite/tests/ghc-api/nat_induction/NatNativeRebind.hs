@@ -1,4 +1,4 @@
-{-# LANGUAGE DataKinds, DependentTypes, GADTs, ScopedTypeVariables, TypeApplications #-}
+{-# LANGUAGE DataKinds, DependentTypes, LogicalEquality, GADTs, ScopedTypeVariables, TypeApplications #-}
 module Main (main) where
 
 import GHC.TerminationMode (L)

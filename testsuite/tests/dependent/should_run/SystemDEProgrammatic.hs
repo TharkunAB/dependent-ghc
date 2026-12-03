@@ -1,4 +1,4 @@
-{-# LANGUAGE DependentTypes #-}
+{-# LANGUAGE DependentTypes, LogicalEquality #-}
 {-# LANGUAGE LinearTypes #-}
 
 module Main (main) where

@@ -1,4 +1,4 @@
-{-# LANGUAGE AllowAmbiguousTypes, DataKinds, DependentTypes, GADTs #-}
+{-# LANGUAGE AllowAmbiguousTypes, DataKinds, DependentTypes, LogicalEquality, GADTs #-}
 {-# LANGUAGE ScopedTypeVariables, TypeFamilies, TypeOperators #-}
 module SystemDECheckedReflectProvider
   ( Nat(..), Plus, Vec(..), first, step, fromMatch, composed, liftApplication

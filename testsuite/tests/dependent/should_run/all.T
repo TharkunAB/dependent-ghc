@@ -672,3 +672,9 @@ test('SystemDEModifierProvenance',
       extra_files(['SystemDEModifierProvenance.sh', 'SystemDEProgrammaticOff.hs',
                    'SystemDEModifierQuotes.hs', 'SystemDEModifierSpliceOff.hs'])],
      run_command, ['bash SystemDEModifierProvenance.sh "{compiler}" ' + config.ghc_th_way_flags])
+
+test('SystemDELogicalEqualityGate',
+     [only_ways(['normal']),
+      extra_files(['SystemDELogicalEqualityGate.sh', 'SystemDELogicalEqualityGate.hs',
+                   'SystemDELogicalEqualityGateProvider.hs'])],
+     run_command, ['bash SystemDELogicalEqualityGate.sh "{compiler}" "{libdir}"'])

@@ -1,4 +1,4 @@
-{-# LANGUAGE DependentTypes #-}
+{-# LANGUAGE DependentTypes, LogicalEquality #-}
 module NatNativeAssocTransport (transport) where
 
 import Data.Type.Equality ((:~:)(Refl))

@@ -1,4 +1,4 @@
-{-# LANGUAGE DataKinds, DependentTypes #-}
+{-# LANGUAGE DataKinds, DependentTypes, LogicalEquality #-}
 module Sample.Induction where
 
 import Data.Type.Equality ((:~:)(Refl))

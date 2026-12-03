@@ -1,4 +1,4 @@
-{-# LANGUAGE DataKinds, DependentTypes, GADTs, ScopedTypeVariables #-}
+{-# LANGUAGE DataKinds, DependentTypes, LogicalEquality, GADTs, ScopedTypeVariables #-}
 {-# LANGUAGE TypeApplications #-}
 module Main (main) where
 

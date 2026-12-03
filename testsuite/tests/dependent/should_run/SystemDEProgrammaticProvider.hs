@@ -1,4 +1,4 @@
-{-# LANGUAGE DependentTypes #-}
+{-# LANGUAGE DependentTypes, LogicalEquality #-}
 
 module SystemDEProgrammaticProvider
   ( Tag (..)

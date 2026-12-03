@@ -1,4 +1,4 @@
-{-# LANGUAGE DependentTypes #-}
+{-# LANGUAGE DependentTypes, LogicalEquality #-}
 module LogicalEnumerationProvider
   ( Colour(..), Status(..), isRed, isLess, acceptsBool, paint, roundTrip
   , fromOrdinary, forward, Flags(..), Packet(..), acceptsPacket, fromBit

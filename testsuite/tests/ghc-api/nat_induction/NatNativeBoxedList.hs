@@ -1,4 +1,4 @@
-{-# LANGUAGE DependentTypes #-}
+{-# LANGUAGE DependentTypes, LogicalEquality #-}
 module NatNativeBoxedList (appendRight) where
 
 import Data.Type.Equality ((:~:)(Refl))

@@ -279,7 +279,7 @@ tcPolyExprCheck expr res_ty
   | logical_callback, bare_variable expr
   = tc_existing_value expr
   | logical_callback
-  = do { enabled <- xoptM LangExt.DependentTypes
+  = do { enabled <- xoptM LangExt.LogicalEquality
        ; if enabled && written_logical_lambda expr
          then tc_skolemise expr
          else reject_callback }
@@ -435,12 +435,12 @@ keeps the existing value and creates no wrapper. In particular, do not
 instantiate an ordinary or more polymorphic callback at a logical skolem
 and then abstract it again. The caller must supply the declared type.
 
-A written lambda `\ @n -> e` can introduce the single specified logical
-binder of a known callback type. Check the named pattern against the
-logical skolem introduced by tcSkolemiseExpectedType, and check e against
-the expected result. The ordinary lambda checker builds the wrapper.
-Only the erased index is logical. The callback body can diverge. At use,
-the application still requires a written, checked type operand.
+With LogicalEquality, a written lambda `\ @n -> e` can introduce the
+single specified logical binder of a known callback type. Check the named
+pattern against the logical skolem introduced by tcSkolemiseExpectedType.
+Check e against the expected result. The ordinary lambda checker builds
+the wrapper. Only the erased index is logical. The callback body can
+diverge. At use, the application requires a written, checked type operand.
 -}
 
 {- Note [Checking existing values at non-U foralls]

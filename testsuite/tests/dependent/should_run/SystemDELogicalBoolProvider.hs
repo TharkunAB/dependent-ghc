@@ -1,4 +1,4 @@
-{-# LANGUAGE DependentTypes #-}
+{-# LANGUAGE LogicalEquality #-}
 
 module SystemDELogicalBoolProvider (LogicalBool, forward, select, truth) where
 

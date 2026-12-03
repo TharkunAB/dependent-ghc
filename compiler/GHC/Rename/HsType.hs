@@ -1001,9 +1001,9 @@ rnPiModifier env mod@(L loc (HsModifier tok (L ty_loc (HsTyVar _ NotPromoted (L 
       "L" -> Just (mkTcOcc "Logical")
       "P" -> Just (mkTcOcc "Programmatic")
       _   -> Nothing
-  = do { dep_types <- xoptM LangExt.DependentTypes
+  = do { mode_names <- xoptM LangExt.LogicalEquality <||> xoptM LangExt.DependentTypes
        ; modifiers <- xoptM LangExt.Modifiers
-       ; if not (dep_types && modifiers) then rnModifier env mod else do
+       ; if not (mode_names && modifiers) then rnModifier env mod else do
        { local <- getLocalRdrEnv
        ; global <- getGlobalRdrEnv
        ; this_mod <- getModule
@@ -1024,6 +1024,9 @@ recording a use or handling ambiguity here. Ordinary renaming does both.
 Resolve the index in the wired-in ghc-internal unit. Skip the fallback
 when compiling its defining module. The public aliases in base can also
 be used with an ordinary explicit import.
+
+The fallback also resolves these annotations under DependentTypes alone.
+This lets the typechecker diagnose the missing LogicalEquality extension.
 -}
 
 rnModifierAndWarn :: RnTyKiEnv -> LHsModifier GhcPs -> RnM (LHsModifier GhcRn, FreeNames)
@@ -2876,14 +2879,8 @@ bindLHsTyVarBndr :: HsDocContext
                  -> (LHsTyVarBndr flag GhcRn -> RnM (b, FreeNames))
                  -> RnM (b, FreeNames)
 bindLHsTyVarBndr doc mb_assoc (L loc (HsTvb ann fl bvar kind)) thing_inside
-  = do { let mods = atv_modifiers ann
-       ; case mods of
-           [] -> pure ()
-           L mod_loc _ : _ -> do
-             enabled <- xoptM LangExt.DependentTypes
-             unless enabled $ setSrcSpanA mod_loc $
-               failWithTc TcRnTerminationModifierRequiresDependentTypes
-       ; (mods', mod_fvs) <- mapFvRn (rnPiModifier (mkTyKiEnv doc KindLevel RnTypeBody)) mods
+  = do { (mods', mod_fvs) <-
+           mapFvRn (rnPiModifier (mkTyKiEnv doc KindLevel RnTypeBody)) (atv_modifiers ann)
        ; (kind', kind_fvs) <- rnHsBndrKind doc kind
        ; (b, body_fvs) <- bindHsBndrVar mb_assoc bvar $ \bvar' ->
             thing_inside (L loc (HsTvb (ann { atv_modifiers = mods' }) fl bvar' kind'))

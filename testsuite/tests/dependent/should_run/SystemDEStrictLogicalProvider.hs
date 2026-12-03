@@ -1,4 +1,4 @@
-{-# LANGUAGE BangPatterns, CPP, DependentTypes #-}
+{-# LANGUAGE BangPatterns, CPP, DependentTypes, LogicalEquality #-}
 module SystemDEStrictLogicalProvider
   (logicalForward, programmaticForced, programmaticLazy, ordinaryForced, ordinaryLazy) where
 

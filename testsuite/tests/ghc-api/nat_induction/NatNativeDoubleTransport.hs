@@ -1,4 +1,4 @@
-{-# LANGUAGE DataKinds, DependentTypes #-}
+{-# LANGUAGE DataKinds, DependentTypes, LogicalEquality #-}
 module NatNativeDoubleTransport (transport) where
 
 import Data.Type.Equality ((:~:)(Refl))

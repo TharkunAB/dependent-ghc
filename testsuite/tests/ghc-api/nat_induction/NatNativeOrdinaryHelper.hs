@@ -1,4 +1,4 @@
-{-# LANGUAGE DependentTypes #-}
+{-# LANGUAGE DependentTypes, LogicalEquality #-}
 module Sample.OrdinaryHelper (transport, helper) where
 
 import Data.Type.Equality ((:~:)(Refl))

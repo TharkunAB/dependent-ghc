@@ -20,6 +20,23 @@ Dependent types
     extensions. Enabling this extension also enables
     :ghc-flag:`-fwrite-source-equations` by default.
 
+.. extension:: LogicalEquality
+    :shortdesc: Enable logical argument modes and checked equality reflection.
+    :implies: :extension:`Modifiers`
+    :status: Experimental
+
+    Write ``Bool %L -> Bool`` to require a logical Boolean argument.
+    For example, a caller can pass ``True`` or forward another logical Boolean.
+    The default mode is programmatic. Write ``%P`` to select it explicitly.
+    The result of either function can diverge.
+
+    Use ``GHC.TerminationMode.reflectEq proof body`` to check a proof before
+    using its equality in the body. An ordinary case on ``Refl`` still
+    evaluates the witness. A client can call an imported logical function
+    with either extension disabled. Its argument must satisfy the mode in
+    the interface. Add :extension:`DependentTypes` to write a ``foreach``
+    binder with a logical argument.
+
 .. _GHC Proposal #267: https://github.com/ghc-proposals/ghc-proposals/pull/267
 .. _GHC Proposal #378: https://github.com/ghc-proposals/ghc-proposals/blob/master/proposals/0378-dependent-type-design.rst
 .. _GHC Proposal #473: https://github.com/ghc-proposals/ghc-proposals/pull/473

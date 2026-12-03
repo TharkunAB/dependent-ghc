@@ -1,4 +1,4 @@
-{-# LANGUAGE DataKinds, DependentTypes #-}
+{-# LANGUAGE DataKinds, DependentTypes, LogicalEquality #-}
 module NativeNatProvider (transport) where
 
 import GHC.TerminationMode (L)

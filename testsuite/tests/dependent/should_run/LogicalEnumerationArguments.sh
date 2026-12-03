@@ -31,7 +31,7 @@ reject() {
     local name=$1 message=$2 status=0
     shift 2
     {
-        printf '{-# LANGUAGE DependentTypes, PatternSynonyms #-}\nmodule Reject where\n'
+        printf '{-# LANGUAGE DependentTypes, LogicalEquality, PatternSynonyms #-}\nmodule Reject where\n'
         printf 'import GHC.TerminationMode (L)\nimport qualified LogicalEnumerationProvider as Paint\n'
         cat
     } > Reject.hs

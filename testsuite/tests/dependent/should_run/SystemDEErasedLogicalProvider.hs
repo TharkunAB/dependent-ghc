@@ -1,4 +1,4 @@
-{-# LANGUAGE DataKinds, DependentTypes, ScopedTypeVariables, TypeApplications #-}
+{-# LANGUAGE DataKinds, DependentTypes, LogicalEquality, ScopedTypeVariables, TypeApplications #-}
 module SystemDEErasedLogicalProvider
   (Colour(..), checked, forward, Nat(..), checkedNat, successor, checkedAfter, checkedAfterTwo,
    checkedMaybe, checkedEither) where

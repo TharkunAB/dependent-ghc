@@ -25,7 +25,7 @@ cd rejects
 reject() {
     local code=$1 status=0
     {
-        printf '{-# LANGUAGE DependentTypes, GADTs, TypeOperators #-}\nmodule Reject where\n'
+        printf '{-# LANGUAGE DependentTypes, LogicalEquality, GADTs, TypeOperators #-}\nmodule Reject where\n'
         printf 'import Data.Proxy (Proxy(..))\nimport LogicalRetainedEnumProvider\n'
         cat
     } > Reject.hs

@@ -1,4 +1,4 @@
-{-# LANGUAGE DependentTypes #-}
+{-# LANGUAGE DependentTypes, LogicalEquality #-}
 module NatNativeSuccRight (succRight) where
 
 import Data.Type.Equality ((:~:)(Refl))

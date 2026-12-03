@@ -1,4 +1,4 @@
-{-# LANGUAGE DependentTypes #-}
+{-# LANGUAGE LogicalEquality #-}
 
 module HieLogicalBoolFixture where
 

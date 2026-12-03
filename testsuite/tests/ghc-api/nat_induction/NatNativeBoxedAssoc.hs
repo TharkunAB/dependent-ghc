@@ -1,4 +1,4 @@
-{-# LANGUAGE DependentTypes #-}
+{-# LANGUAGE DependentTypes, LogicalEquality #-}
 module NatNativeBoxedAssoc (assoc) where
 
 import Data.Type.Equality ((:~:)(Refl))

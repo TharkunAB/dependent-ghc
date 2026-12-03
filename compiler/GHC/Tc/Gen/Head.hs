@@ -71,6 +71,7 @@ import GHC.Builtin.KnownOccs
 import GHC.Builtin.KnownKeys
 
 import GHC.Driver.DynFlags
+import qualified GHC.LanguageExtensions as LangExt
 import GHC.Utils.Misc
 import GHC.Utils.Outputable as Outputable
 
@@ -708,7 +709,10 @@ tc_infer_id (L loc (WithUserRdr rdr id_name))
  = do { pack <- isExistsPackName id_name
       ; when pack $ failWithTc (TcRnExistsPack ExistsPackInvalidContext)
       ; reflect <- isReflectEqName id_name
-      ; when reflect $ failWithTc (TcRnReflectEq ReflectEqSaturation)
+      ; when reflect $
+          do { enabled <- xoptM LangExt.LogicalEquality
+             ; failWithTc $ TcRnReflectEq $
+                 if enabled then ReflectEqSaturation else ReflectEqExtension }
       ; thing <- tcLookup id_name
       ; (expr,ty) <- case thing of
              ATcId { tct_id = id }

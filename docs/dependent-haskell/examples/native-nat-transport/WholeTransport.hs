@@ -1,4 +1,4 @@
-{-# LANGUAGE DataKinds, DependentTypes, ScopedTypeVariables #-}
+{-# LANGUAGE DataKinds, DependentTypes, LogicalEquality, ScopedTypeVariables #-}
 module Sample.WholeTransport (transport) where
 
 import Data.Type.Equality ((:~:)(Refl))

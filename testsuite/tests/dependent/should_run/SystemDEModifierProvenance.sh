@@ -6,13 +6,14 @@ shift
 flags=(-v0 -fforce-recomp -package-env - -fdiagnostics-color=never "$@")
 
 "$compiler" "${flags[@]}" -c SystemDEProgrammaticOff.hs
-sed '/OPTIONS_GHC/d' SystemDEProgrammaticOff.hs > SystemDEProgrammaticWarn.hs
-if "$compiler" "${flags[@]}" -Werror=unrecognised-modifiers -fno-code \
-    SystemDEProgrammaticWarn.hs > direct.log 2>&1; then
-  echo 'Expected a direct modifier warning promoted to an error' >&2
+# Explicit programmatic mode needs the extension even if warnings are disabled.
+sed '/^import GHC.Matchability/a import qualified GHC.TerminationMode as Mode' \
+    SystemDEProgrammaticOff.hs | sed 's/Int %U ->/Int %Mode.P %U ->/' > ModeOff.hs
+if "$compiler" "${flags[@]}" -fno-code ModeOff.hs > direct.log 2>&1; then
+  echo 'Accepted an explicit programmatic mode with LogicalEquality disabled' >&2
   exit 1
 fi
-grep -Fq 'Unrecognised modifier' direct.log
+grep -Fq '[GHC-57429]' direct.log
 
 "$compiler" "${flags[@]}" --make -no-link -DLINEAR SystemDEModifierSpliceOff.hs
 for mode in LOGICAL PROGRAMMATIC; do

@@ -1,4 +1,4 @@
-{-# LANGUAGE DataKinds, DependentTypes #-}
+{-# LANGUAGE DataKinds, DependentTypes, LogicalEquality #-}
 module Sample.Transport (retag) where
 
 import GHC.TerminationMode (L)

@@ -3,7 +3,7 @@
 #if defined(INLINE_EXTENSION_OFF)
 {-# LANGUAGE NoDependentTypes #-}
 #else
-{-# LANGUAGE DependentTypes #-}
+{-# LANGUAGE DependentTypes, LogicalEquality #-}
 #endif
 module Main (main) where
 

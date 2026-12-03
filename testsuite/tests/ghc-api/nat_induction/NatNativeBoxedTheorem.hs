@@ -1,4 +1,4 @@
-{-# LANGUAGE DependentTypes #-}
+{-# LANGUAGE DependentTypes, LogicalEquality #-}
 module Sample.BoxedTheorem (rightIdentity) where
 
 import Data.Type.Equality ((:~:)(Refl))

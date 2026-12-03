@@ -1,4 +1,4 @@
-{-# LANGUAGE DependentTypes, GADTs #-}
+{-# LANGUAGE DependentTypes, LogicalEquality, GADTs #-}
 module Main (main) where
 
 import GHC.TerminationMode (L)
