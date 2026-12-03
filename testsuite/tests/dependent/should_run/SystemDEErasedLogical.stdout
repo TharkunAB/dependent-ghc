@@ -1,5 +1,7 @@
 red,green
 SystemDEErasedLogical.hs:38:20: error: [GHC-43987]
 imported red,green and Nat
+(True,False)
 red,green
 imported red,green and Nat
+(True,False)

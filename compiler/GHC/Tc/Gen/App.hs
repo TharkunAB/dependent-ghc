@@ -4525,13 +4525,26 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
     consumed_value ERetainedArg{ ea_retained_vis = VisibleDepFun{} } = True
     consumed_value _ = False
 
-    -- The diagnostic count above tracks visible arguments. A direct logical
-    -- application instead requires a head with no prior runtime application.
+    -- The diagnostic count above tracks visible arguments. The logical
+    -- application check also tracks invisible runtime arguments.
     earlierRuntimeArg EValArg{} = True
     earlierRuntimeArg EValArgQL{} = True
     earlierRuntimeArg ERetainedArg{} = True
     earlierRuntimeArg (EWrap (EHsWrap wrap)) = runtime_app_wrap wrap
     earlierRuntimeArg _ = False
+
+    -- See Note [Explicit erased logical arguments].
+    checkedResultForAll [EValArg{}] residual
+      | NoQL <- do_ql, not prefix_only
+      , HsVar _ (L _ fun_id) <- tc_fun
+      , FunTy af ma mult _ declared <- coreFullView (idType fun_id)
+      , isVisibleFunArg af, funTyTermMode af == ProgrammaticMode
+      , tcEqType ma unmatchableDataConTy, isManyTy mult
+      , Just (_, binder, _) <- tcSplitForAllTyVarBinder_maybe declared
+      , isSpecifiedForAllTyFlag (binderFlag binder)
+      , forAllTermMode (binderFlag binder) == LogicalMode
+      = tcEqType declared residual
+    checkedResultForAll _ _ = False
 
     runtime_app_wrap (WpCompose left right) = runtime_app_wrap left || runtime_app_wrap right
     runtime_app_wrap (WpSubType wrap) = runtime_app_wrap wrap
@@ -4841,7 +4854,7 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
                                              , ea_ty_source = source }
                                   : rest_args )
       = do { let direct = not (isGeneratedSrcSpan (locA ctxt))
-                           && not (any earlierRuntimeArg acc)
+                           && (not (any earlierRuntimeArg acc) || checkedResultForAll acc fun_ty)
            ; (term_mode, written, original) <-
                tcVTAWithMode (if direct then Just tc_fun else Nothing) fun_conc_tvs fun_ty source hs_ty
            ; choice <- case term_mode of
@@ -8915,8 +8928,15 @@ The local environment can index a fresh skolem with its old source name.
 Check mode and identity on that binding. Give only these variables to
 'isFiniteLogicalIndex', which checks the domain and all field kinds.
 
-This pass checks applications to directly named functions. For an imported
-function, tcInferId obtains the signature from its interface. The flag
+This pass checks applications to directly named functions. After one
+ordinary value argument, check that the declared arrow result contains
+the specified logical binder and matches the residual checked type.
+Require the application to have no wrappers. The value argument provides
+no logical premise. See Note [Logical foralls after a plain arrow] in
+GHC.Tc.Gen.HsType.
+
+For an imported function, tcInferId obtains the signature from its
+interface. The flag
 establishes the mode of the specified binder, and its kind identifies the
 structural domain. The same operand checks apply to imported and local
 functions. They require no information about the function body.

@@ -117,9 +117,25 @@ checker reads the binder mode and kind from its interface. A written
 argument can use a saturated monomorphic promoted constructor or the exact
 lexical variable bound by a logical forall. Each constructor field must meet
 the same rule at its declared kind. The checker rejects programmatic variables,
-wildcard arguments, implicit instantiation, type families, and applications
-after a runtime argument or dictionary. Template Haskell formation and
-deferred checking remain disabled for this form.
+wildcard arguments, implicit instantiation, and type families.
+
+A complete function signature with no outer type parameters can put one
+erased logical binder directly after one plain arrow. At the call, write
+one ordinary value argument before the logical type argument.
+
+```haskell
+checkedAfter :: Bool -> (forall (n %L :: Nat). (Proxy n, Bool))
+checkedAfter value = (Proxy, value)
+
+example :: (Proxy ('Succ 'Zero), Bool)
+example = checkedAfter True @('Succ 'Zero)
+```
+
+The value argument supplies no logical evidence. The checker matches the
+resulting function type against the named function's signature. This form
+requires a direct call with no wrappers. More than one earlier value
+argument, earlier dictionaries and retained arguments are outside this form.
+Template Haskell formation and deferred checking remain disabled.
 
 ## Typing and evidence
 

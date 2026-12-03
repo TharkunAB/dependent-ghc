@@ -587,15 +587,15 @@ tc_lhs_sig_type retained_sig skol_info full_hs_ty@(L loc (HsSig { sig_bndrs = hs
                             , sm_logical_erased = case (getSkolemInfo skol_info, hs_outer_bndrs) of
                                 (SigTypeSkol FunSigCtxt{}, HsOuterExplicit {hso_bndrs = bndrs})
                                   | maybe True (`tcEqType` unmatchableDataConTy) outer_ma ->
-                                    mkNameSet [ name | L _ (HsTvb { tvb_flag = SpecifiedSpec
-                                                                    , tvb_var = HsBndrVar _ (L _ name)
-                                                                    , tvb_ext = ann }) <- bndrs
-                                                       , not (null (atv_modifiers ann)) ]
+                                    logicalErasedBinderNames bndrs
                                 _ -> emptyNameSet
                             , sm_sig_kind_arrows = True }
                     ; stuff <- tcOuterTKBndrsX binder_mode skol_info hs_outer_bndrs $
                                (case retained_sig of
-                                  Just allow_function -> tcCheckRetainedSigType allow_function skol_info
+                                  Just allow_function -> tcCheckRetainedSigType allow_function
+                                    (case hs_outer_bndrs of
+                                       HsOuterImplicit {hso_ximplicit = []} -> True
+                                       _ -> False) skol_info
                                   Nothing | SigTypeSkol ExprSigCtxt{} <- getSkolemInfo skol_info
                                           -> tcCheckExprSigType
                                   Nothing -> tcCheckLHsType) hs_ty exp_kind
@@ -1164,14 +1164,62 @@ term variable.
 
 -- | Check retained telescopes in function positions of a complete signature.
 -- See Note [Retained Pi type formation] in GHC.Rename.HsType.
-tcCheckRetainedSigType :: Bool -> SkolemInfo -> LHsType GhcRn -> TcKind -> TcM TcType
-tcCheckRetainedSigType allow_function skol_info hs_ty kind
+-- See also Note [Logical foralls after a plain arrow].
+tcCheckRetainedSigType :: Bool -> Bool -> SkolemInfo -> LHsType GhcRn -> TcKind -> TcM TcType
+tcCheckRetainedSigType allow_function allow_result_forall skol_info hs_ty kind
   = do { indices <- tcRetainedAmbientIndices RetainedLocalSignatureIndex hs_ty
        ; let proof_owner = case getSkolemInfo skol_info of
                SigTypeSkol (FunSigCtxt name _) | isExternalName name -> Just name
                _ -> Nothing
-       ; tcCheckRetainedType allow_function (Just skol_info)
-           (typeLevelMode { mode_indices = indices, mode_source_proof_owner = proof_owner }) hs_ty kind }
+       ; let mode = typeLevelMode { mode_indices = indices, mode_source_proof_owner = proof_owner }
+             check = tcCheckRetainedType allow_function (Just skol_info) mode
+       ; case (allow_result_forall, ignoreParens hs_ty) of
+           (True, L loc ty@(HsFunTy _ (HsModifiedFunArr _ [] HsStandardArr{}) arg res))
+             | L res_loc (HsForAllTy { hst_tele = tele@HsForAllInvis{hsf_invis_bndrs = bndrs@[_]}
+                                     , hst_body = body }) <- ignoreParens res
+             , let names = logicalErasedBinderNames bndrs
+             , not (isGeneratedSrcSpan (locA res_loc) || isEmptyNameSet names)
+             -> do { level <- getThLevel
+                   ; case level of
+                       Comp -> setSrcSpanA loc $
+                         do { arg_k <- newOpenTypeKind
+                            ; arg_ty <- check arg arg_k
+                            ; res_k <- newOpenTypeKind
+                            ; (binders, body_ty) <- setSrcSpanA res_loc $
+                                tcTKTelescopeWith names mode tele $
+                                  tcCheckRetainedType allow_function (Just skol_info)
+                                    (mode { mode_under_forall = True }) body res_k
+                            ; let logical_binders =
+                                    [ (ma, Bndr tv (setForAllTermMode (varTermMode tv) vis))
+                                    | (ma, Bndr tv vis) <- binders ]
+                            ; let arrow = tcMkVisFunTy unmatchableDataConTy manyDataConTy
+                                            arg_ty (mkForAllTys logical_binders body_ty)
+                            ; checkExpKind mode ty arrow liftedTypeKind (Check kind) }
+                       _ -> check hs_ty kind }
+           _ -> check hs_ty kind }
+
+{- Note [Logical foralls after a plain arrow]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A complete signature can put one specified logical binder after a
+plain arrow. Check only the immediate result of that arrow. The input
+value binds no index. Other nested foralls use the ordinary checker.
+
+The telescope checker records the mode on the checked variable.
+The ordinary conversion from Specificity supplies a programmatic
+binder flag. Copy the checked mode to the flag before constructing
+the result type. The interface and the application checker read
+that flag.
+
+See Note [Explicit erased logical arguments] in GHC.Tc.Gen.App.
+-}
+
+-- | Find named, specified binders with a modifier.
+logicalErasedBinderNames :: [LHsTyVarBndr Specificity GhcRn] -> NameSet
+logicalErasedBinderNames bndrs =
+  mkNameSet [ name | L _ (HsTvb { tvb_flag = SpecifiedSpec
+                                , tvb_var = HsBndrVar _ (L _ name)
+                                , tvb_ext = ann }) <- bndrs
+                   , not (null (atv_modifiers ann)) ]
 
 -- | Check a retained type without changing the caller's index environment.
 -- See Note [Retained Pi type formation] in GHC.Rename.HsType.
@@ -12549,7 +12597,12 @@ tcTKTelescope :: TcTyMode
               -> TcM ([(Matchability, TcTyVarBinder)], a)
 -- A HsForAllTelescope comes only from a HsForAllTy,
 -- an explicit, user-written forall type
-tcTKTelescope mode tele thing_inside =
+tcTKTelescope = tcTKTelescopeWith emptyNameSet
+
+-- Check a telescope in an ordinary type or in the result of a plain arrow.
+tcTKTelescopeWith :: NameSet -> TcTyMode -> HsForAllTelescope GhcRn
+                  -> TcM a -> TcM ([(Matchability, TcTyVarBinder)], a)
+tcTKTelescopeWith logical_result_binders mode tele thing_inside =
  do { explicit_ma <- tcForAllMatchability (hsf_matchability tele)
     ; case tele of
       HsForAllVis { hsf_vis_bndrs = bndrs }
@@ -12567,6 +12620,10 @@ tcTKTelescope mode tele thing_inside =
         -> do { skol_info <- mkSkolemInfo (ForAllSkol (HsTyVarBndrsRn (unLoc <$> bndrs)))
               ; let skol_mode = smVanilla { sm_clone = False, sm_holes = mode_holes mode
                                           , sm_indices = mode_indices mode
+                                          , sm_logical_erased =
+                                              if maybe True (`tcEqType` unmatchableDataConTy) explicit_ma
+                                              then logical_result_binders
+                                              else emptyNameSet
                                           , sm_tvtv = SMDSkolemTv skol_info }
               ; (inv_tv_bndrs, thing) <- tcExplicitTKBndrsX skol_mode bndrs thing_inside
                 -- inv_tv_bndrs :: [VarBndr TyVar Specificity],
