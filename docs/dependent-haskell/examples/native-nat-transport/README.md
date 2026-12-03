@@ -97,3 +97,24 @@ or use a lexical logical variable as a field, such as `@'[b]`.
 With `NoListTuplePuns`, the tick is optional. Programmatic fields, stuck
 family calls, and incomplete constructor applications are outside this
 operand rule.
+
+### Using the library equality conversion
+
+For a transport with `p :: DepBase.Nat %U -> Type`, the result of
+`transport @n` has the type `Leibniz (n DepBase.+ 0) n` from
+`Data.Relation.Dependent`. The client can use the library's
+`leibnizToEq` and `rewrite` directly.
+
+```haskell
+rightIdentity :: forall (n %L :: DepBase.Nat). (n DepBase.+ 0) :~: n
+rightIdentity = leibnizToEq @(n DepBase.+ 0) @n (transport @n)
+
+forward :: forall (n %L :: DepBase.Nat) a.
+           Vec a (n DepBase.+ 0) -> Vec a n
+forward xs = rewrite (rightIdentity @n) xs
+```
+
+Induction proves equality of the indices before the transport applies the
+predicate. This works for a constant predicate as well as an injective one.
+The client's `rewrite` is the ordinary library function. It pattern matches
+on the boxed equality.
