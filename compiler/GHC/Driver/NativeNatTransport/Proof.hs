@@ -156,11 +156,11 @@ checkEquations (InductionShape _ zero succCon prefix) refl owner (MG{mg_alts = L
             , zName == dataConName zero
             , Just (sName, fields) <- conPattern s
             , sName == dataConName succCon
-            , Just (heads, predecessor) <- traverse variablePattern fields >>= unsnoc
-            , length heads == length prefix ->
+            , Just (heads, L _ (VarPat _ (L _ predecessor))) <- unsnoc fields
+            , length heads == length prefix, all fieldPattern heads ->
                 Right (base, predecessor, step)
         _ | null prefix -> Left "expected exhaustive Zero and Succ predecessor alternatives"
-          | otherwise -> Left "expected a base pattern and a constructor binding each field and its tail"
+          | otherwise -> Left "expected a base pattern and a constructor with plain fields and a named recursive tail"
     require "base must return Refl" (varExpr base == Just (dataConName refl))
     case unLoc (stripParensLHsExpr step) of
         HsCase _ scrutinee (MG{mg_alts = L _ [alt]}) -> do
@@ -181,8 +181,11 @@ checkEquations (InductionShape _ zero succCon prefix) refl owner (MG{mg_alts = L
         Just (name, []) -> Just name
         _ -> Nothing
 
-    variablePattern (L _ (VarPat _ (L _ n))) = Just n
-    variablePattern _ = Nothing
+    -- Only the recursive tail must be named by the source proof.
+    -- The family equations still have to preserve every data field.
+    fieldPattern (L _ VarPat{}) = True
+    fieldPattern (L _ WildPat{}) = True
+    fieldPattern _ = False
 
 simpleClause :: LMatch GhcRn (LHsExpr GhcRn) -> Either String ([LPat GhcRn], LHsExpr GhcRn)
 simpleClause (L _ Match{m_pats = L _ pats, m_grhss = GRHSs _ grhss (L _ EmptyLocalBinds{})}) =

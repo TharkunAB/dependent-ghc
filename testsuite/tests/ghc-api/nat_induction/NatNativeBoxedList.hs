@@ -7,7 +7,7 @@ import NativeNatSchema (AppendBits)
 
 retainedAppendRight :: foreach (xs %L :: [Bool]) -> AppendBits xs '[] :~: xs
 retainedAppendRight [] = Refl
-retainedAppendRight (bit : rest) =
+retainedAppendRight (_ : rest) =
   case retainedAppendRight rest of Refl -> Refl
 
 appendRight :: forall (xs %L :: [Bool]). AppendBits xs '[] :~: xs
