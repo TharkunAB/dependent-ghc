@@ -87,6 +87,22 @@ sha256sum --quiet -c before-check-only.sha
 cp "$fixtures/WholeTransport.hs" "$source"
 printf 'PASS one-shot check-only revalidates a stale proof and preserves the native pair\n'
 
+check_hi="$work/check-only.hi"
+check_obj="$work/check-only.o"
+printf 'existing output\n' > "$check_obj"
+sha256sum "$check_obj" > check-output.sha
+compile "$flag" -fno-code -o "$check_obj" -ohi "$check_hi"
+test ! -e "$check_hi"
+sha256sum --quiet -c check-output.sha
+sed '1i{-# OPTIONS_GHC -fno-code #-}' "$fixtures/WholeTransport.hs" > "$source"
+compile "$flag"
+compile "$flag" -o "$check_obj" -ohi "$check_hi"
+test ! -e "$check_hi"
+sha256sum --quiet -c check-output.sha
+sha256sum --quiet -c before-check-only.sha
+cp "$fixtures/WholeTransport.hs" "$source"
+printf 'PASS command-line and module-local check-only preserve explicit output paths\n'
+
 sha256sum "$iface" "$obj" > before-preprocessing.sha
 touch empty.h
 refuse 'checked native transport requires an unpreprocessed source file' \

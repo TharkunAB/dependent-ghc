@@ -769,8 +769,9 @@ Options affecting code generation
 
     Generating code requires GHC's non-profiling native code generator and
     persistent interface and object files. The producer also supports
-    :ghc-flag:`-fno-code`. GHC checks the same source and induction premises
-    in that mode. Modules in a ``--make`` build can import the checked type
+    :ghc-flag:`-fno-code` on the command line or in an ``OPTIONS_GHC`` pragma.
+    GHC checks the same source and induction premises in that mode. Modules
+    in a ``--make`` build can import the checked type
     from an in-memory interface. Check-only compilation leaves existing
     interfaces and objects in place and refuses ``-fwrite-interface``.
 
