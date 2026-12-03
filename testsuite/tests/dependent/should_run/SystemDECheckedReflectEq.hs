@@ -3,7 +3,7 @@ module Main (main) where
 
 import Control.Exception (ErrorCall(..), evaluate, try)
 import Data.Type.Equality ((:~:)(Refl))
-import SystemDECheckedReflectProvider (Nat(..), Vec(..), first, fromMatch, step, composed, liftApplication, retainedExample, retainedDemand, programRefl)
+import SystemDECheckedReflectProvider (Nat(..), Vec(..), first, fromMatch, step, composed, liftApplication, shared, retainedExample, retainedDemand, programRefl)
 
 reflectEq :: Bool -> Bool
 reflectEq = not
@@ -16,6 +16,8 @@ main = do
   firstWitness <- try (evaluate (composed (error "first witness" :: Int :~: Int) Refl (41 :: Int)))
   secondWitness <- try (evaluate (composed Refl (error "second witness" :: Int :~: Int) (41 :: Int)))
   print (composed Refl Refl (41 :: Int), isError firstWitness, isError secondWitness)
+  missing <- try (evaluate (shared (error "outer witness" :: Int :~: Int) 7))
+  print (shared Refl (7 :: Int), isError missing)
   let present y = case y of Just _ -> True; Nothing -> False
       payload = Just (error "unused element" :: Int)
   badHead <- try (evaluate (present (liftApplication (error "head" :: Maybe :~: Maybe) Refl payload)))

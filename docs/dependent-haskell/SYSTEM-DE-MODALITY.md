@@ -163,6 +163,8 @@ this form. Template Haskell formation and deferred checking remain disabled.
 
 With `DependentTypes`, `GHC.TerminationMode.reflectEq (Refl :: A :~: B) body` checks a literal `Refl` with a complete type signature. The checker uses existing nominal conversion or an exact primitive nominal coercion already bound in the outer context. It checks the proof before it adds the equality to the body’s context. The inner context is empty. The published witness may compose checked proofs with `Data.Type.Equality.sym` and `trans`. The 944 candidate also checks `apply`. Each operand checks in the outer context. Transitivity requires nominal evidence connecting the middle endpoints. For `apply`, the first proof relates two matchable type functions and the second proof relates arguments of their domain kind. The compiler constructs their nominal application coercion. The resulting cast uses ordinary Core coercions and emits no proof expression. The checked form requires the ordinary compilation stage and immediate type errors.
 
+Within the witness, a nonrecursive let can name a checked equality and reuse it in `sym`, `trans` or `apply`. Each binding must have a simple right-hand side that checks even if the body does not use it. A recursive binding or a boxed proof variable fails this check.
+
 A match on a GADT can bind a primitive coercion for its branch. The enclosing match still evaluates its scrutinee. A boxed equality dictionary, a representational equality, and an abstract `:~:` operand cannot supply this premise. A new induction theorem at a neutral index still needs a checked derivation.
 
 The [standalone native transport example](examples/native-nat-transport/README.md)
