@@ -2842,7 +2842,8 @@ mkIfLclEnv mod loc boot
                                 if_nsubst  = Nothing,
                                 if_implicits_env = Nothing,
                                 if_tv_env  = emptyFsEnv,
-                                if_id_env  = emptyFsEnv }
+                                if_id_env  = emptyFsEnv,
+                                if_logical_values = emptyVarEnv }
 
 -- | Run an 'IfG' (top-level interface monad) computation inside an existing
 -- 'TcRn' (typecheck-renaming monad) computation by initializing an 'IfGblEnv'

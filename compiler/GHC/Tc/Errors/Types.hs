@@ -5,6 +5,7 @@ module GHC.Tc.Errors.Types (
     TcRnMessage(..)
   , TcRnMessageOpts(..)
   , RetainedQuantificationError(..)
+  , LogicalArrowRestriction(..)
   , ExistsPackProblem(..)
   , ClassMethodHeaderErrReason(..)
   , mkTcRnUnknownMessage
@@ -4681,6 +4682,9 @@ data TcRnMessage where
   -- | A logical modifier requires the logical argument checking rules.
   TcRnLogicalModifierUnavailable :: TcRnMessage
 
+  -- | A source expression is outside the checked logical arrow fragment.
+  TcRnLogicalArrowRestriction :: LogicalArrowRestriction -> TcRnMessage
+
   -- | A type lambda appears with DependentTypes disabled.
   TcRnTypeLambdaDisabled :: TcRnMessage
 
@@ -5487,6 +5491,15 @@ data ExistsPackProblem
   | ExistsPackInvalidSchema !TcType
   | ExistsPackInvalidKind !Kind !Kind
   | ExistsPackInvalidContext
+
+-- | The restriction that prevented ordinary logical arrow checking.
+data LogicalArrowRestriction
+  = LogicalArrowShape
+  | LogicalArrowBinder
+  | LogicalArrowOperand
+  | LogicalArrowImplicitApplication
+  | LogicalArrowWrapper
+  | LogicalArrowDeferredErrors
 
 data RetainedQuantificationError
   = RetainedBinderCount
@@ -7537,7 +7550,7 @@ data UnrepresentableTypeDescr
   | RetainedRuntimeIndex
   | StrictFieldAfterTelescope
   | NamedRetainedRecordCon
-  | LogicalForAll
+  | LogicalBinder
 
 -- FFI error types
 data IllegalForeignTypeReason

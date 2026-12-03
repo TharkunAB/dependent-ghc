@@ -32,7 +32,7 @@ import GHC.Iface.Env( newGlobalBinder )
 
 import GHC.Builtin.Modules( gHC_TYPES, gHC_PRIM )
 import GHC.Builtin.KnownOccs
-import GHC.Builtin.KnownKeys (charPrimLitTyConKey, hasKey, trTyConTyConKey)
+import GHC.Builtin.KnownKeys (charPrimLitTyConKey, hasKey, logicalFunTyConKey, trTyConTyConKey)
 import GHC.Builtin.WiredIn.Prim ( primTyCons )
 import GHC.Builtin.WiredIn.Types
                   ( runtimeRepTyCon
@@ -48,7 +48,7 @@ import GHC.Types.Name.Reader (isLocalGRE, lookupGRE_Name)
 import GHC.Types.SourceFile (HscSource(HsSrcFile))
 import GHC.Types.TypeEnv (lookupTypeEnv)
 import GHC.Types.Id
-import GHC.Types.Var ( VarBndr(..), TerminationMode(..), funTyTermMode )
+import GHC.Types.Var ( VarBndr(..), TerminationMode(..), forAllTermMode, funTyTermMode )
 import GHC.Types.Var.Set ( isEmptyVarSet )
 
 import GHC.Core.TyCo.Rep( Type(..), TyLit(..), isEmptyCoHoleSet )
@@ -677,6 +677,7 @@ mkTyConRepBinds stuff todo (TypeableTyCon {..})
 tyConIsTypeable :: TyCon -> TcM Bool
 tyConIsTypeable tc
   | tc `hasKey` charPrimLitTyConKey = return False
+  | tc `hasKey` logicalFunTyConKey = return False
   | not (isJust (tyConRepName_maybe tc)) = return False
   | Just dc <- isPromotedDataCon_maybe tc
   , not (dataConCanPromote dc)
@@ -688,7 +689,8 @@ tyConIsTypeable tc
   where
     (bndrs, body) = splitForAllForAllTyBinders (tyConKind tc)
 
-    matchable_bndr (ma, _)
+    matchable_bndr (ma, Bndr _ vis)
+      | forAllTermMode vis == LogicalMode = return False
       | not (isEmptyVarSet (coVarsOfType ma))
         || not (isEmptyCoHoleSet (coHolesOfType ma)) = return False
       | ma `eqType` matchableDataConTy = return True

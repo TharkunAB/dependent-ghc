@@ -1340,7 +1340,9 @@ mkKindCo :: Coercion -> Coercion
 mkKindCo (Refl ty)              = Refl (typeKind ty)
 mkKindCo (GRefl _ ty MRefl)     = Refl (typeKind ty)
 mkKindCo (GRefl _ _ (MCo co))   = co
-mkKindCo (TermAppCo f arg_co)  = mkNomReflCo (typeKind (TermAppTy f (coercionLKind arg_co)))
+mkKindCo (TermAppCo f _)
+  | Just (_, result) <- nativeIndexFunctionTys_maybe f
+  = mkNomReflCo result
 mkKindCo co
   | let Pair ty1 ty2 = coercionKind co
         k1 = typeKind ty1
@@ -1403,7 +1405,7 @@ promoteCoercion co = case co of
             -- the first equation above.  Hence `assert False`
          mkNomReflCo liftedTypeKind
 
-    TermAppCo f arg_co -> mkNomReflCo (typeKind (TermAppTy f (coercionLKind arg_co)))
+    TermAppCo {} -> mkKindCo co
     DepFunCo {} -> mkNomReflCo liftedTypeKind
 
     FunCo {} -> mkKindCo co
@@ -1558,7 +1560,7 @@ mkPiCo r ma v co
 mkFunResCo :: Role -> Matchability -> Id -> Coercion -> Coercion
 mkFunResCo role ma id res_co
   | isNonCoVarId id
-  , varTermMode id == LogicalMode || id `elemVarSet` tyCoVarsOfCo res_co
+  , id `elemVarSet` tyCoVarsOfCo res_co
   = if isNativeOpaqueValueId id && ma `eqType` unmatchableDataConTy
     then mkDepFunCo id res_co
     else if isNativeClassDictionaryId id
@@ -1567,9 +1569,12 @@ mkFunResCo role ma id res_co
          && typeKind (coercionLKind res_co) `eqType` liftedTypeKind
          then mkReflCo role (DepDictTy id (coercionLKind res_co))
          else pprPanic "mkFunResCo: unsupported dependent runtime binder" (ppr id)
+  | varTermMode id == LogicalMode
+  = mkFunCo role FTF_Logical match_co mult arg_co res_co
   | otherwise
-  = mkFunCoNoFTF role (mkReflCo (funRole role SelMatch) ma) mult arg_co res_co
+  = mkFunCoNoFTF role match_co mult arg_co res_co
   where
+    match_co = mkReflCo (funRole role SelMatch) ma
     arg_co = mkReflCo role (varType id)
     mult   = mkReflCo (funRole role SelMult) (idMult id)
 

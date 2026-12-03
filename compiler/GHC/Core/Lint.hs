@@ -47,7 +47,7 @@ import GHC.Core
 import GHC.Core.FVs
 import GHC.Core.Utils
 import GHC.Core.Dependent (hasScopedDictionaryExpr, hasScopedDictionaryProgram)
-import GHC.Core.Termination (isFiniteLogicalArgument, isFiniteLogicalIndex)
+import GHC.Core.Termination (isFiniteLogicalArgumentIn, isFiniteLogicalIndex)
 import GHC.Core.Stats ( coreBindsStats )
 import GHC.Core.Class (classMethods)
 import GHC.Core.DataCon
@@ -1318,7 +1318,6 @@ lintLambda var lintBody =
     addLoc (LambdaBodyOf var) $
     lintBinder LambdaBind var $
     withLogicalLambda var $
-    withLogicalIndexBinder (varTermMode var) var $
     do { (body_ty, ue) <- lintBody
        ; when (isNonCoVarId var && anyFreeVarsOfType (== var) body_ty
                               && not (isNativeOpaqueValueId var)) $
@@ -1762,8 +1761,8 @@ lintAltBinders pat_loc scrut_finite case_bndr scrut_ty con_ty fields lint_rhs
       = lintBinder CasePatBind bndr $
         case () of
           _ | isTyVar bndr
-            -> do { body <- in_pat (lintTyApp ty (mkTyVarTy bndr))
-                  ; go body bndrs check_usage }
+            -> do { (body, mode) <- in_pat (lintCaseTyBinder ty bndr)
+                  ; withLogicalIndexBinder mode bndr (go body bndrs check_usage) }
             | isCoVar bndr
             , Just (_, cv, body) <- splitForAllCoVar_maybe ty
             -> do { in_pat (ensureEqTys (varType cv) (varType bndr)
@@ -1805,18 +1804,25 @@ checkCaseLinearity ue case_bndr var_w bndr = do
 
 
 -----------------
-lintTyApp :: Type -> Type -> LintM Type
-lintTyApp fun_ty arg_ty
-  | Just (_ma,tv,body_ty) <- splitForAllTyVar_maybe fun_ty
+-- | Read an existential pattern variable's premise from the constructor.
+lintCaseTyBinder :: Type -> TyVar -> LintM (Type, TerminationMode)
+lintCaseTyBinder fun_ty bound
+  | Just (_, Bndr tv vis, body_ty) <- splitForAllForAllTyBinder_maybe fun_ty
+  , isTyVar tv
   = do  { lintTyKind tv arg_ty
+        ; let mode = forAllTermMode vis
+        ; when (mode == LogicalMode) $
+            lintL (isNativeClosedIndexType (tyVarKind bound))
+              (text "Logical case binder requires a closed structural kind:" <+> ppr bound)
         ; in_scope <- getInScope
         -- substTy needs the set of tyvars in scope to avoid generating
         -- uniques that are already in scope.
         -- See Note [The substitution invariant] in GHC.Core.TyCo.Subst
-        ; return (substTyWithInScope in_scope [tv] [arg_ty] body_ty) }
+        ; return (substTyWithInScope in_scope [tv] [arg_ty] body_ty, mode) }
 
   | otherwise
   = failWithL (mkTyAppMsg fun_ty arg_ty)
+  where arg_ty = mkTyVarTy bound
 
 -----------------
 
@@ -3289,15 +3295,24 @@ lintCoercion co@(AppCo co1 co2)
 
 ----------
 lintCoercion (TermAppCo f arg_co)
-  = do { (domain, _) <- lintNativeIndexFunction f
-       ; lintCoercion arg_co
+  = do { lintCoercion arg_co
        ; lintL (coercionRole arg_co == Nominal)
            (text "Opaque runtime call congruence requires nominal argument evidence."
             $$ ppr arg_co)
        ; let Pair left right = coercionKind arg_co
-       ; lintL (typeKind left `eqType` domain && typeKind right `eqType` domain)
-           (text "Opaque runtime call congruence has the wrong argument kinds."
-            $$ ppr arg_co) }
+       ; case nativeDependentCallMode_maybe f of
+           Just LogicalMode -> do
+             let lhs = TermAppTy f left
+                 rhs = TermAppTy f right
+             lintType lhs
+             lintType rhs
+             lintL (typeKind lhs `eqType` typeKind rhs)
+               (text "Logical call congruence requires equal result kinds:" <+> ppr f)
+           _ -> do
+             (domain, _) <- lintNativeIndexFunction f
+             lintL (typeKind left `eqType` domain && typeKind right `eqType` domain)
+               (text "Opaque runtime call congruence has the wrong argument kinds."
+                $$ ppr arg_co) }
 
 lintCoercion co@(DepFunCo visL visR b domain body_co)
   = do { lintL (isNativeOpaqueValueId b)
@@ -3546,9 +3561,10 @@ lintCoercion the_co@(SelCo cs co)
             -> return ()
 
             -- function
-            | isFunTy s
-            , isFunTy t
-            , SelFun {} <- cs
+            | SelFun {} <- cs
+            , Just (afL, _, _, _, _) <- splitFunTy_maybe s
+            , Just (afR, _, _, _, _) <- splitFunTy_maybe t
+            , funTyTermMode afL == funTyTermMode afR
             -> return ()
 
             -- TyCon
@@ -4181,7 +4197,7 @@ data LintEnv
            -- See Note [Join points]
 
        , le_logical_values :: VarEnv Bool -- See Note [Finite values in Core Lint].
-       , le_logical_indices :: !VarSet -- Validated retained or erased logical binders.
+       , le_logical_tyvars :: !TyVarSet -- Erased logical binders in scope.
        , le_let_vars :: !VarSet
            -- ^ Non-top-level let-bound Ids in scope (must be Many if used in TermVarTy)
 
@@ -4548,7 +4564,7 @@ initL cfg m
              , le_in_scope = mkInScopeSetList vars
              , le_joins    = emptyUniqMap
              , le_logical_values = emptyVarEnv
-             , le_logical_indices = emptyVarSet
+             , le_logical_tyvars = emptyVarSet
              , le_let_vars = emptyVarSet
              , le_loc      = []
              , le_ue_aliases = emptyNameEnv
@@ -4563,7 +4579,7 @@ withLogicalLambda v body
   | isTyVar v = do
       lintL (isNativeClosedIndexType (tyVarKind v))
         (text "Logical type lambda requires a closed structural kind:" <+> ppr v)
-      body
+      withLogicalIndexBinder LogicalMode v body
   | otherwise = do
       lintL (isNonCoVarId v && isNativeClosedIndexType (varType v))
         (text "Logical lambda requires a closed structural value domain:" <+> ppr v)
@@ -4579,10 +4595,7 @@ withLogicalValue v finite body
 -- | The finite-argument check is evaluated only if its result is needed.
 logicalArgumentFact :: CoreExpr -> LintM Bool
 logicalArgumentFact arg = LintM $ \env errs ->
-  fromBoxedLResult (Just (finiteIn (le_logical_values env) arg), errs)
-
-finiteIn :: VarEnv Bool -> CoreExpr -> Bool
-finiteIn env = isFiniteLogicalArgument (fromMaybe False . lookupVarEnv env)
+  fromBoxedLResult (Just (isFiniteLogicalArgumentIn (le_logical_values env) arg), errs)
 
 -- | Use the original binding groups before the top-level lint scope gloms them.
 withLogicalTopLevelBinds :: [CoreBind] -> LintM a -> LintM a
@@ -4591,7 +4604,7 @@ withLogicalTopLevelBinds binds body = LintM $ \env errs ->
   unLintM body (env { le_logical_values = foldl' add (le_logical_values env) binds }) errs
   where
     add values (NonRec v rhs)
-      | isNonCoVarId v, not (isJoinId v) = extendVarEnv values v (finiteIn values rhs)
+      | isNonCoVarId v, not (isJoinId v) = extendVarEnv values v (isFiniteLogicalArgumentIn values rhs)
     add values _ = values
 
 {- Note [Finite values in Core Lint]
@@ -4618,18 +4631,21 @@ result at each occurrence. This judgment does not change Core.
 -- | The caller has checked the binder against its enclosing type or lambda.
 withLogicalIndexBinder :: TerminationMode -> Var -> LintM a -> LintM a
 withLogicalIndexBinder ProgrammaticMode _ body = body
-withLogicalIndexBinder LogicalMode v body = LintM $ \env errs ->
-  unLintM body (env { le_logical_indices = extendVarSet (le_logical_indices env) v }) errs
+withLogicalIndexBinder LogicalMode v body
+  | isTyVar v = LintM $ \env errs ->
+      unLintM body (env { le_logical_tyvars = extendVarSet (le_logical_tyvars env) v }) errs
+  | otherwise = withLogicalValue v True body
 
 -- | Check a type argument against the original logical binding in this scope.
 lintLogicalIndex :: Type -> Type -> LintM ()
-lintLogicalIndex domain arg = do
-  scope <- LintM $ \env errs -> fromBoxedLResult (Just (le_logical_indices env), errs)
-  let bound v = case lookupVarSet scope v of
-        Just actual -> isTyVar actual == isTyVar v && varType actual `eqType` varType v
-        Nothing -> False
-  lintL (isFiniteLogicalIndex bound domain arg)
-    (text "Logical type argument requires a finite constructor index:" <+> ppr arg)
+lintLogicalIndex domain arg = LintM $ \env errs ->
+  let bound v = case lookupInScope (le_in_scope env) v of
+        Just actual | isTyVar actual == isTyVar v, varType actual `eqType` varType v ->
+          if isTyVar actual then actual `elemVarSet` le_logical_tyvars env
+                            else fromMaybe False (lookupVarEnv (le_logical_values env) actual)
+        _ -> False
+  in unLintM (lintL (isFiniteLogicalIndex bound domain arg)
+                (text "Logical type argument requires a finite constructor index:" <+> ppr arg)) env errs
 
 markLetVars :: [Id] -> LintM a -> LintM a
 markLetVars ids m = LintM $ \env errs ->
@@ -4741,7 +4757,7 @@ addInScopeId id thing_inside
       = env { le_level = level1, le_vars = in_vars'
             , le_in_scope = in_scope `extendInScopeSet` id
             , le_logical_values = delVarEnv (le_logical_values env) id
-            , le_logical_indices = delVarSet (le_logical_indices env) id
+            , le_logical_tyvars = delVarSet (le_logical_tyvars env) id
             , le_joins = valid_joins', le_ue_aliases = aliases' }
       where
         !level1 = level + 1
@@ -4766,7 +4782,7 @@ addInScopeTyCoVar tcv thing_inside
         env' = env { le_level = level'
                    , le_in_scope = in_scope `extendInScopeSet` tcv
                    , le_logical_values = delVarEnv (le_logical_values env) tcv
-                   , le_logical_indices = delVarSet (le_logical_indices env) tcv
+                   , le_logical_tyvars = delVarSet (le_logical_tyvars env) tcv
                    , le_vars = extendVarEnv in_vars tcv (tcv, level') }
     in unLintM thing_inside env' errs
 

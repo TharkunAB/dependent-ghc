@@ -82,7 +82,7 @@ import GHC.Types.Basic
 import GHC.Types.Unique.FM
 import GHC.Types.Unique.Map
 import GHC.Types.Unique.Set
-import GHC.Types.Var ( ExistsTyFlag(ImplicitExists), mkTyVar )
+import GHC.Types.Var ( ExistsTyFlag(ImplicitExists), TerminationMode(LogicalMode), mkTyVar )
 import GHC.Types.Var.Set (TyCoVarSet, elemVarSet, mkVarSet, sizeVarSet, unionVarSet)
 import GHC.Types.Id
 import GHC.Types.Id.Info
@@ -2567,8 +2567,10 @@ tcSynArgE orig op sigma_ty syn_ty thing_inside
                  , res_wrapper )                     -- :: res_ty_out ~~> res_ty
                , arg_wrapper1, [], arg_wrapper2 ) )  -- :: arg_ty ~~> arg_ty_out
                <- matchExpectedFunTys herald GenSigCtxt 1 (mkCheckExpType rho_ty) $
-                  \ [ExpFunPatTy arg_ty] res_ty ->
-                  do { arg_tc_ty <- expTypeToType (scaledThing arg_ty)
+                  \ [ExpFunPatTy mode arg_ty] res_ty ->
+                  do { when (mode == LogicalMode) $
+                         failWithTc (TcRnLogicalArrowRestriction LogicalArrowImplicitApplication)
+                     ; arg_tc_ty <- expTypeToType (scaledThing arg_ty)
                      ; res_tc_ty <- expTypeToType res_ty
 
                          -- another nested arrow is too much for now,

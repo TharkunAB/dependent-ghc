@@ -1702,9 +1702,12 @@ can_eq_nc_forall ev eq_rel orig1 orig2
  = do { let (bndrs1, phi1, bndrs2, phi2) = split_foralls s1 s2
             flags1 = binderFlags (map snd bndrs1)
             flags2 = binderFlags (map snd bndrs2)
+            compatible l r = case eq_rel of
+              NomEq  -> eqForAllVis l r
+              ReprEq -> forAllTermMode l == forAllTermMode r
 
-      ; if eq_rel == NomEq && not (all2 eqForAllVis flags1 flags2) -- Note [ForAllTy and type equality]
-        then do { traceTcS "Forall failure: visibility-mismatch" $
+      ; if not (all2 compatible flags1 flags2) -- Note [ForAllTy and type equality]
+        then do { traceTcS "Forall failure: incompatible binder flags" $
                      vcat [ ppr s1, ppr s2, ppr bndrs1, ppr bndrs2
                           , ppr flags1, ppr flags2 ]
                 ; canEqHardFailure ev s1 s2 }

@@ -400,7 +400,10 @@ the domain of the next unrestricted arrow. AppCo lifts forward equality
 at that argument. The unmatchable arrow supplies no inverse projection.
 
 TermAppCo f co lifts a nominal argument proof through the same checked head.
-Both child endpoints have kind A. Both result endpoints have kind B. There
+Both child endpoints have kind A. For a logical binder, check each endpoint
+as a finite index in the current scope. An ordinary arrow fixes the result
+kind B. A dependent arrow instantiates its result kind at each endpoint.
+Core Lint requires these two kinds to agree for this congruence. There
 is no inverse projection or extensional function equality rule. The head is a
 free occurrence. Substitution can use a nominal cast on a lexical callback.
 See Note [Function-valued retained binders] in GHC.Core.Type. Runtime

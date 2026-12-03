@@ -545,7 +545,8 @@ data IfLclEnv
         if_implicits_env :: Maybe TypeEnv,
 
         if_tv_env  :: FastStringEnv TyVar,     -- Nested tyvar bindings
-        if_id_env  :: FastStringEnv Id         -- Nested id binding
+        if_id_env  :: FastStringEnv Id,        -- Nested id binding
+        if_logical_values :: VarEnv Bool       -- Finite values in the current lexical scope
     }
 
 {-

@@ -23,8 +23,9 @@ main = do
   core <- runGhc (Just libdir) $ do
     getSessionDynFlags >>= setSessionDynFlags
     compileToCoreModule "FiniteLogicalArgumentData.hs"
-  let constructors = [(getOccString con, con)
-                | tc <- typeEnvTyCons (cm_types core), con <- tyConDataCons tc]
+  let tycons = [(getOccString tc, tc) | tc <- typeEnvTyCons (cm_types core)]
+      constructors = [(getOccString con, con)
+                     | (_, tc) <- tycons, con <- tyConDataCons tc]
       workers = [(name, Var (dataConWorkId con)) | (name, con) <- constructors]
       bindings = [(getOccString v, Var v) | (v, _) <- flattenBinds (cm_binds core)]
   case (lookup "Z" workers, lookup "S" workers, lookup "Pair" workers, lookup "cycleNat" bindings) of
@@ -55,4 +56,9 @@ main = do
       unless (all (not . finite) [node s [], node s [zero,zero], TyVarTy (tv 2),
                                   node s [node pair [zero,zero]], nat]) $
         fail "arity, scope, field kind or non-constructor head"
+      case (lookup "One" tycons, lookup "Unknown" tycons) of
+        (Just one, Just unknown) ->
+          unless (finite (node s [TyConApp one []]) && not (finite (TyConApp unknown []))) $
+            fail "finite type synonym or stuck family"
+        _ -> fail "missing source synonym or type family"
     _ -> fail "missing promoted constructors"

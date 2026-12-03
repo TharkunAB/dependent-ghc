@@ -2310,7 +2310,20 @@ instance Diagnostic TcRnMessage where
       hang (text "A termination modifier must be Logical or Programmatic.") 2 $
         text "The given modifier has type" <+> quotes (ppr ty)
     TcRnLogicalModifierUnavailable -> mkSimpleDecorated $
-      text "Logical termination modifiers are not yet supported."
+      text "This binder does not support a logical termination modifier."
+    TcRnLogicalArrowRestriction reason -> mkSimpleDecorated $ case reason of
+      LogicalArrowShape ->
+        text "The supported logical arrow has type Bool %L -> Bool, with multiplicity Many and unmatchable matching."
+      LogicalArrowBinder ->
+        text "A logical arrow requires a variable parameter."
+      LogicalArrowOperand ->
+        text "A logical argument must be True, False, or a variable bound by a logical arrow."
+      LogicalArrowImplicitApplication ->
+        text "This implicit application cannot consume an argument of a logical arrow."
+      LogicalArrowWrapper ->
+        text "This use of a logical arrow requires an unsupported function wrapper."
+      LogicalArrowDeferredErrors ->
+        text "Logical arrows require immediate type errors, unbound variable errors, and typed hole errors."
 
   diagnosticReason :: TcRnMessage -> DiagnosticReason
   diagnosticReason = \case
@@ -3041,6 +3054,8 @@ instance Diagnostic TcRnMessage where
     TcRnNonConcreteTerminationModifier{}
       -> ErrorWithoutFlag
     TcRnLogicalModifierUnavailable{}
+      -> ErrorWithoutFlag
+    TcRnLogicalArrowRestriction{}
       -> ErrorWithoutFlag
 
   diagnosticHints = \case
@@ -3867,6 +3882,8 @@ instance Diagnostic TcRnMessage where
     TcRnNonConcreteTerminationModifier{}
       -> noHints
     TcRnLogicalModifierUnavailable{}
+      -> noHints
+    TcRnLogicalArrowRestriction{}
       -> noHints
 
   diagnosticCode = constructorCode @GHC
@@ -8492,7 +8509,7 @@ pprTHReifyError = \case
            MachineIntTypeLiteral   -> (False, text "machine integer type literal")
            StrictFieldAfterTelescope -> (False, text "constructor with a strict field after a telescope binder")
            NamedRetainedRecordCon  -> (False, text "a named retained record constructor")
-           LogicalForAll           -> (False, text "a logical forall binder")
+           LogicalBinder           -> (False, text "a logical argument binder")
 
 pprTypedTHError :: TypedTHError -> DecoratedSDoc
 pprTypedTHError = \case
