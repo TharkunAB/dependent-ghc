@@ -879,6 +879,12 @@ test('T26169',
       extra_run_opts('+RTS -T -qn2 -RTS')],
      compile_and_run, [''])
 
+test('rtsStatsSnapshot',
+     [only_ways(['threaded1', 'threaded2']),
+      req_target_smp,
+      extra_run_opts('+RTS -T -RTS')],
+     compile_and_run, [''])
+
 test('nonmoving_large_sweep_yield',
      [c_src, unless(in_tree_compiler() and opsys('linux'), skip),
       only_ways(['threaded1'])],

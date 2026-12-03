@@ -88,6 +88,8 @@ mod rts_main;
 mod rts_messages;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod rts_utils;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod stats;
 mod stable_name;
 mod stable_ptr;
 mod static_ptr_table;
