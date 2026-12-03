@@ -1264,7 +1264,7 @@ tcCheckRetainedType allow_function witness_skol = go
                    -- See Note [Visible logical retained arguments].
                    ; when (term == LogicalMode) $ do
                        unless (visible && bndr_mult `tcEqType` ManyTy &&
-                               isJust (logicalEnumerationTyCon_maybe domain_ty)) $
+                               isStructuralLogicalDomain domain_ty) $
                          failWithTc TcRnLogicalModifierUnavailable
                        deferred <- or <$> mapM goptM
                          [Opt_DeferTypeErrors, Opt_DeferTypedHoles, Opt_DeferOutOfScopeVariables]
@@ -3772,9 +3772,10 @@ tc_foreach_modifiers mode mods = do
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 A visible retained binder supplies a runtime value and an index for its
 result. Admit logical mode for a named, unrestricted binder over a closed
-enumeration. Require the result to mention the index. A vacuous retained
-binder would become an ordinary logical arrow with a different formation
-rule. Preserve the mode on the index throughout the result telescope.
+structural datatype. Check every constructor field with the same finite-value
+rule as an ordinary logical argument. Require the result to mention the
+index. A vacuous retained binder would become an ordinary logical arrow
+with a different formation rule. Preserve the mode on the index throughout the result telescope.
 
 GHC.Tc.Gen.Match marks the pattern variable as logical. GHC.Tc.Gen.App
 checks the caller's operand before substituting its index into the result.
@@ -4314,16 +4315,18 @@ tcLogicalArrow arg res mult ma = do
   (arg', res', mult', ma') <- liftZonkM $
     (,,,) <$> zonkTcType arg <*> zonkTcType res <*> zonkTcType mult <*> zonkTcType ma
   -- The result check limits the source types. It provides no logical evidence.
-  unless (structural_domain arg' && isJust (logicalEnumerationTyCon_maybe res')
+  unless (isStructuralLogicalDomain arg' && isJust (logicalEnumerationTyCon_maybe res')
           && mult' `tcEqType` manyDataConTy && ma' `tcEqType` unmatchableDataConTy) $
     failWithTc (TcRnLogicalArrowRestriction LogicalArrowShape)
   deferred <- or <$> mapM goptM [Opt_DeferTypeErrors, Opt_DeferTypedHoles, Opt_DeferOutOfScopeVariables]
   when deferred $ failWithTc (TcRnLogicalArrowRestriction LogicalArrowDeferredErrors)
   return (FunTy FTF_Logical unmatchableDataConTy manyDataConTy arg' res')
-  where
-    structural_domain ty
-      | Just (_, []) <- tcSplitTyConApp_maybe ty = isNativeClosedIndexType ty
-      | otherwise = False
+
+-- | A closed structural domain for a monomorphic logical value argument.
+isStructuralLogicalDomain :: TcType -> Bool
+isStructuralLogicalDomain ty
+  | Just (_, []) <- tcSplitTyConApp_maybe ty = isNativeClosedIndexType ty
+  | otherwise = False
 
 -- | A closed lifted enumeration supported by ordinary source logical arrows.
 -- Check the constructor shape and the closed runtime type.
