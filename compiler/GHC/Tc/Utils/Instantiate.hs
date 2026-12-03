@@ -387,7 +387,7 @@ topInstantiate orig sigma
 checkProgrammaticForAllInstantiation :: TyVar -> TcM ()
 checkProgrammaticForAllInstantiation tv =
   when (varTermMode tv == LogicalMode) $
-    failWithTc TcRnErasedLogicalModifierUnavailable
+    failWithTc (TcRnErasedLogicalModifierUnavailable ErasedLogicalImplicit)
 
 instTyVarsWith :: CtOrigin -> [TyVar] -> [TcType] -> TcM Subst
 -- Use this when you want to instantiate (forall a b c. ty) with
@@ -734,7 +734,7 @@ tcInstInvisibleTyBinder :: Maybe TypeOrKind -> Subst -> TyVar -> TcM (Subst, TcT
 
 tcInstInvisibleTyBinder mode subst tv
   | varTermMode tv == LogicalMode
-  = failWithTc TcRnErasedLogicalModifierUnavailable
+  = failWithTc (TcRnErasedLogicalModifierUnavailable ErasedLogicalContext)
   -- See Note [Implicit ordinary-arrow matchability] in GHC.Tc.Gen.HsType.
   -- Nothing defers the default for a checked declaration kind.
   | tcEqType (substTy subst (tyVarKind tv)) matchabilityTy

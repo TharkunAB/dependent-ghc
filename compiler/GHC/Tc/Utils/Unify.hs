@@ -76,6 +76,7 @@ import {-# SOURCE #-} GHC.Tc.Solver ( tcRewriteFamilyAxioms )
 import GHC.Hs
 import GHC.Tc.Errors.Types ( HsCtxt(..)
                            , TcRnMessage(TcRnErasedLogicalModifierUnavailable, TcRnLogicalArrowRestriction, TcRnRetainedQuantificationError)
+                           , ErasedLogicalProblem(ErasedLogicalContext)
                            , LogicalArrowRestriction(LogicalArrowImplicitApplication, LogicalArrowWrapper)
                            , RetainedQuantificationError(RetainedPatternType, RetainedQuickLook, RetainedSolverType) )
 import GHC.Tc.Instance.Family ( tcGetFamInstEnvs )
@@ -1915,7 +1916,7 @@ tcSubTypeAmbiguity ctxt ty
           LogicalMode -> case lookupNameEnv logical (getName tv) of
             Just skolem | tyVarKind tv `tcEqType` tyVarKind skolem ->
               pair_logical_skolems logical (substTyWith [tv] [mkTyVarTy skolem] body)
-            _ -> failWithTc TcRnErasedLogicalModifierUnavailable
+            _ -> failWithTc (TcRnErasedLogicalModifierUnavailable ErasedLogicalContext)
       | FunTy af ma w arg res <- actual, isInvisibleFunArg af
       = mkFunTy af ma w arg <$> pair_logical_skolems logical res
       | DepDictTy dict body <- actual

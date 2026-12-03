@@ -6,6 +6,7 @@ module GHC.Tc.Errors.Types (
   , TcRnMessageOpts(..)
   , RetainedQuantificationError(..)
   , LogicalArrowRestriction(..)
+  , ErasedLogicalProblem(..)
   , ReflectEqProblem(..)
   , ExistsPackProblem(..)
   , ClassMethodHeaderErrReason(..)
@@ -4686,8 +4687,8 @@ data TcRnMessage where
   -- | A logical modifier requires the logical argument checking rules.
   TcRnLogicalModifierUnavailable :: TcRnMessage
 
-  -- | Logical mode is unavailable on an erased forall binder.
-  TcRnErasedLogicalModifierUnavailable :: TcRnMessage
+  -- | Formation or application of an erased logical forall needs a premise.
+  TcRnErasedLogicalModifierUnavailable :: ErasedLogicalProblem -> TcRnMessage
 
   -- | A modifier on an erased forall binder has a different kind.
   TcRnUnexpectedErasedBinderModifier :: HsModifier GhcRn -> !Kind -> TcRnMessage
@@ -5515,6 +5516,16 @@ data LogicalArrowRestriction
   | LogicalArrowImplicitApplication
   | LogicalArrowWrapper
   | LogicalArrowDeferredErrors
+
+-- | The restriction that prevented erased logical forall checking.
+data ErasedLogicalProblem
+  = ErasedLogicalBinder
+  | ErasedLogicalDomain
+  | ErasedLogicalOperand
+  | ErasedLogicalImplicit
+  | ErasedLogicalContext
+  | ErasedLogicalQuotation
+  | ErasedLogicalDeferredErrors
 
 -- | The premise that prevented a checked source reflection.
 data ReflectEqProblem

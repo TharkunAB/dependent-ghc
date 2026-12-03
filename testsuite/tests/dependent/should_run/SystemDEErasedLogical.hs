@@ -38,6 +38,10 @@ wrong = checked @'True
 wrong :: forall (c %L :: Bool -> Bool). Proxy c
 wrong = Proxy
 #endif
+#ifdef BAD_FORMATION
+wrong :: Bool -> (forall (c %L :: Colour). Proxy c)
+wrong _ = Proxy
+#endif
 #ifdef AMBIGUOUS
 wrong :: forall a (c %L :: Colour). Num a => Proxy c
 wrong = Proxy

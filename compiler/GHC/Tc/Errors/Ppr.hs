@@ -2313,8 +2313,21 @@ instance Diagnostic TcRnMessage where
       text "Termination modifiers require DependentTypes."
     TcRnLogicalModifierUnavailable -> mkSimpleDecorated $
       text "This binder does not support that termination modifier."
-    TcRnErasedLogicalModifierUnavailable -> mkSimpleDecorated $
-      text "Logical mode is unavailable on erased forall binders."
+    TcRnErasedLogicalModifierUnavailable problem -> mkSimpleDecorated $ case problem of
+      ErasedLogicalBinder ->
+        text "An erased logical binder must be written, named and specified in the outer forall of a complete function signature."
+      ErasedLogicalDomain ->
+        text "An erased logical binder requires a closed lifted structural kind with no type parameters."
+      ErasedLogicalOperand ->
+        text "A logical type argument must be a finite tree of promoted constructors and variables bound by a logical forall."
+      ErasedLogicalImplicit ->
+        text "A logical forall argument must be supplied with explicit type application (@)."
+      ErasedLogicalContext ->
+        text "This context cannot apply an erased logical forall."
+      ErasedLogicalQuotation ->
+        text "An explicit logical type argument cannot be checked in a typed quotation."
+      ErasedLogicalDeferredErrors ->
+        text "Erased logical binders require immediate type errors, unbound variable errors, and typed hole errors."
     TcRnUnexpectedErasedBinderModifier mod kind -> mkSimpleDecorated $
       hang (text "An erased forall binder accepts only a termination modifier.") 2 $
         text "Modifier" <+> pprHsModifier mod <+> text "has kind" <+> quotes (ppr kind)

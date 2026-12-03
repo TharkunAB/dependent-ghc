@@ -5,7 +5,7 @@ ghc=$1
 libdir=$2
 root=$PWD
 flags=(-B"$libdir" -v0 -fforce-recomp -package-env - -no-user-package-db
-       -fdiagnostics-color=never -dcore-lint -dstg-lint)
+       -fdiagnostics-color=never -fdiagnostics-show-caret -dcore-lint -dstg-lint)
 
 reject() {
     local diagnostic=$1 status=0
@@ -18,6 +18,24 @@ reject() {
     fi
 }
 
+expect_text() {
+    if ! grep -Fq "$1" reject.log; then
+        cat reject.log >&2
+        printf 'Expected diagnostic excerpt: %s\n' "$1" >&2
+        return 1
+    fi
+}
+
+expect_source() {
+    local file=$1 excerpt=$2 row
+    row=$(grep -nFx "$excerpt" "$file" | cut -d: -f1)
+    expect_text "$file:$row:"
+    expect_text "$excerpt"
+}
+
+operand_message='A logical type argument must be a finite tree of promoted constructors and variables bound by a logical forall.'
+implicit_message='A logical forall argument must be supplied with explicit type application (@).'
+
 for opt in O0 O2; do
     mkdir "$opt"
     (
@@ -27,9 +45,18 @@ for opt in O0 O2; do
         "$ghc" "${flags[@]}" SystemDEErasedLogical.hs -o logical
         ./logical
 
-        for variant in PROGRAMMATIC NO_ARGUMENT WILDCARD BAD_DOMAIN; do
+        for variant in PROGRAMMATIC WILDCARD; do
             reject GHC-43987 -D"$variant" SystemDEErasedLogical.hs
+            expect_text "$operand_message"
         done
+        reject GHC-43987 -DNO_ARGUMENT SystemDEErasedLogical.hs
+        expect_text "$implicit_message"
+        reject GHC-43987 -DBAD_DOMAIN SystemDEErasedLogical.hs
+        expect_text 'An erased logical binder requires a closed lifted structural kind with no type parameters.'
+        expect_source SystemDEErasedLogical.hs 'wrong :: forall (c %L :: Bool -> Bool). Proxy c'
+        reject GHC-43987 -DBAD_FORMATION -XRankNTypes SystemDEErasedLogical.hs
+        expect_text 'An erased logical binder must be written, named and specified in the outer forall of a complete function signature.'
+        expect_source SystemDEErasedLogical.hs 'wrong :: Bool -> (forall (c %L :: Colour). Proxy c)'
         reject GHC-83865 -DWRONG_KIND SystemDEErasedLogical.hs
         reject GHC-39999 -DAMBIGUOUS SystemDEErasedLogical.hs
         grep -Eiq 'ambiguous|ambiguity' reject.log
@@ -53,10 +80,18 @@ for opt in O0 O2; do
                 ../interfaces/SystemDEErasedLogicalProvider.o -o logical
             ./logical
 
-            for variant in PROGRAMMATIC NO_ARGUMENT WILDCARD PROGRAMMATIC_TAIL \
-                           NO_NAT_ARGUMENT WILDCARD_TAIL FAMILY_TAIL; do
+            for variant in PROGRAMMATIC WILDCARD WILDCARD_TAIL FAMILY_TAIL; do
                 reject GHC-43987 -i../interfaces -D"$variant" SystemDEErasedLogicalClient.hs
+                expect_text "$operand_message"
             done
+            reject GHC-43987 -i../interfaces -DPROGRAMMATIC_TAIL SystemDEErasedLogicalClient.hs
+            expect_text "$operand_message"
+            expect_source SystemDEErasedLogicalClient.hs "wrongNat = Paint.checkedNat @('Paint.Succ n)"
+            for variant in NO_ARGUMENT NO_NAT_ARGUMENT; do
+                reject GHC-43987 -i../interfaces -D"$variant" SystemDEErasedLogicalClient.hs
+                expect_text "$implicit_message"
+            done
+            expect_source SystemDEErasedLogicalClient.hs 'wrongNat = Paint.checkedNat'
             reject GHC-83865 -i../interfaces -DWRONG_TAIL_KIND SystemDEErasedLogicalClient.hs
 
             cat > Deferred.hs <<'HASKELL'
@@ -68,6 +103,21 @@ result :: Proxy ('Nat.Succ 'Nat.Zero)
 result = Nat.checkedNat @('Nat.Succ 'Nat.Zero)
 HASKELL
             reject GHC-43987 -i../interfaces -fdefer-type-errors Deferred.hs
+            expect_text 'Erased logical binders require immediate type errors, unbound variable errors, and typed hole errors.'
+            expect_source Deferred.hs "result = Nat.checkedNat @('Nat.Succ 'Nat.Zero)"
+
+            cat > Quoted.hs <<'HASKELL'
+{-# LANGUAGE DataKinds, TemplateHaskellQuotes, TypeApplications #-}
+module Quoted (result) where
+import Data.Proxy (Proxy)
+import Language.Haskell.TH.Syntax (Code, Q)
+import qualified SystemDEErasedLogicalProvider as Nat
+result :: Code Q (Proxy ('Nat.Succ 'Nat.Zero))
+result = [|| Nat.checkedNat @('Nat.Succ 'Nat.Zero) ||]
+HASKELL
+            reject GHC-43987 -i../interfaces Quoted.hs
+            expect_text 'An explicit logical type argument cannot be checked in a typed quotation.'
+            expect_source Quoted.hs "result = [|| Nat.checkedNat @('Nat.Succ 'Nat.Zero) ||]"
         )
     )
 done

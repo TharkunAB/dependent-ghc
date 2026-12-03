@@ -3810,7 +3810,7 @@ tc_pi_modifiers context mode mods = do
       (FunctionArrow, TypeLevel) -> pure ()
       (RetainedBinder, TypeLevel) -> pure ()
       (ErasedBinder True, _) -> pure ()
-      (ErasedBinder False, _) -> failWithTc TcRnErasedLogicalModifierUnavailable
+      (ErasedBinder False, _) -> failWithTc (TcRnErasedLogicalModifierUnavailable ErasedLogicalBinder)
       _ -> failWithTc TcRnLogicalModifierUnavailable
     _ -> pure ()
   pure (mult, ma, term_mode)
@@ -7963,7 +7963,7 @@ mkAppTyM :: Subst
 -- required for the (PKTI).
 mkAppTyM _ _ (Named (Bndr _ flag)) _
   | forAllTermMode flag == LogicalMode
-  = failWithTc TcRnErasedLogicalModifierUnavailable
+  = failWithTc (TcRnErasedLogicalModifierUnavailable ErasedLogicalContext)
 mkAppTyM subst fun ki_binder arg
   | -- See Note [mkAppTyM]: Nasty case 2
     TyConApp tc args <- fun
@@ -12916,8 +12916,10 @@ bindExplicitTKBndrsX skol_mode@(SM { sm_parent = check_parent, sm_kind = ctxt_ki
                   { domain <- liftZonkM (zonkTcType (tyVarKind tv0))
                   ; deferred <- or <$> mapM goptM [Opt_DeferTypeErrors, Opt_DeferTypedHoles,
                                                   Opt_DeferOutOfScopeVariables]
-                  ; unless (not deferred && isStructuralLogicalDomain domain) $
-                      failWithTc TcRnErasedLogicalModifierUnavailable
+                  ; when deferred $
+                      failWithTc (TcRnErasedLogicalModifierUnavailable ErasedLogicalDeferredErrors)
+                  ; unless (isStructuralLogicalDomain domain) $
+                      failWithTc (TcRnErasedLogicalModifierUnavailable ErasedLogicalDomain)
                   ; pure (setVarTermMode LogicalMode tv0) }
                 _ -> pure tv0
             -- Extend the environment as we go, in case a binder

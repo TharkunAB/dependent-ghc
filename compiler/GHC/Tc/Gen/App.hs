@@ -8799,27 +8799,34 @@ tcVTAWithMode fun conc_tvs fun_ty source hs_ty
 -- See Note [Explicit erased logical arguments].
 tcLogicalErasedTypeApp :: Maybe (HsExpr GhcTc) -> Maybe HsAppTypeSource
                        -> LHsWcType GhcRn -> TcType -> TcM TcType
-tcLogicalErasedTypeApp fun source arg domain
-  | Just HsVar{} <- fun
-  , Just (_, []) <- tcSplitTyConApp_maybe domain
-  , HsWC { hswc_ext = [], hswc_body = written } <- arg
-  , Just tree <- writtenTree written []
-  = do { deferred <- anyDeferHoleFlags
-       ; th_lvl <- getThLevel
-       ; let in_quote = case th_lvl of
-               TypedBrack {} -> True
-               _ -> False
-       ; when (deferred || in_quote) $ failWithTc TcRnErasedLogicalModifierUnavailable
-       ; checked <- tcHsTypeAppWithSource source False arg domain
-       ; env <- getLclEnvTypeEnv <$> getLclEnv
-       ; let finite = case align env emptyVarSet tree checked of
-               Just bound -> isFiniteLogicalIndex (`elemVarSet` bound) domain checked
-               Nothing -> False
-       ; unless finite $ failWithTc TcRnErasedLogicalModifierUnavailable
-       ; return checked }
-  | otherwise
-  = failWithTc TcRnErasedLogicalModifierUnavailable
+tcLogicalErasedTypeApp fun source arg@(HsWC { hswc_ext = wildcards, hswc_body = written }) domain
+  = setSrcSpanA (getLoc written) $ do
+      case fun of
+        Just HsVar{} -> pure ()
+        _ -> reject ErasedLogicalContext
+      case tcSplitTyConApp_maybe domain of
+        Just (_, []) -> pure ()
+        _ -> reject ErasedLogicalDomain
+      tree <- case (wildcards, writtenTree written []) of
+        ([], Just tree) -> pure tree
+        _ -> reject ErasedLogicalOperand
+      deferred <- anyDeferHoleFlags
+      when deferred $ reject ErasedLogicalDeferredErrors
+      th_lvl <- getThLevel
+      case th_lvl of
+        TypedBrack{} -> reject ErasedLogicalQuotation
+        _ -> pure ()
+      checked <- tcHsTypeAppWithSource source False arg domain
+      env <- getLclEnvTypeEnv <$> getLclEnv
+      let finite = case align env emptyVarSet tree checked of
+            Just bound -> isFiniteLogicalIndex (`elemVarSet` bound) domain checked
+            Nothing -> False
+      unless finite $ reject ErasedLogicalOperand
+      return checked
   where
+    reject :: ErasedLogicalProblem -> TcM a
+    reject = failWithTc . TcRnErasedLogicalModifierUnavailable
+
     writtenTree :: LHsType GhcRn -> [LHsType GhcRn] -> Maybe (Tree Name)
     writtenTree ty fields = case unLoc (ignoreParens ty) of
       HsAppTy _ head_ty field -> writtenTree head_ty (field : fields)
@@ -10074,7 +10081,8 @@ tc_inst_forall_arg conc_tvs (ma, tvb, inner_ty) source hs_ty
              mb_conc = lookupNameEnv conc_tvs tv_nm
              is_kind_arg = any (elemVarSet tv . tyCoVarsOfType . tyVarKind . binderVar . snd)
                                (fst (splitForAllForAllTyBinders inner_ty))
-       ; checkProgrammaticForAllInstantiation tv
+       ; when (varTermMode tv == LogicalMode) $
+           failWithTc (TcRnErasedLogicalModifierUnavailable ErasedLogicalContext)
        ; ty_arg0 <- tcHsTypeAppWithSource source is_kind_arg hs_ty kind
 
        -- Is this type variable required to be instantiated to a concrete type?
