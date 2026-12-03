@@ -643,6 +643,8 @@ synthUninterpretedFamilySpec fun_ty = runMaybeT $ do
                     (bs, res) <- peel (Subst.extendTvSubstAndInScope subst tv0 (mkTyVarTy tv')) rest
                     pure (PeeledVis tv' True : bs, res)
                 | otherwise -> mzero
+              -- The synthetic family telescope has no logical argument check.
+              _ -> mzero
         | otherwise -> mzero
 
       DepFunTy vis b rest

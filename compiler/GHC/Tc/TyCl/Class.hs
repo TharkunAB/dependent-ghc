@@ -347,6 +347,8 @@ checkClassMethodHeaderBind is_default clas sel_id scope_tvs inst_tys bind
       strip_pats mloc rest_hdr rest_pats
     strip_pats mloc ((_, Inferred) : rest_hdr) rest_pats =
       strip_pats mloc rest_hdr rest_pats
+    strip_pats mloc (_ : _) _ =
+      setSrcSpan mloc $ failWithTc TcRnErasedLogicalModifierUnavailable
 
     -- If an optional trailing @tv binds a fresh variable not among the
     -- class/instance tyvars, leave it for the method's own leading forall.

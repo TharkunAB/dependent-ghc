@@ -21,6 +21,7 @@ import GHC.Data.FastString (fsLit)
 import GHC.Data.Pair (Pair (..))
 import GHC.Driver.Config.Core.Lint (initLintConfig)
 import GHC.Driver.Env (hsc_dflags)
+import GHC.Iface.Load (synthUninterpretedFamilySpec)
 import GHC.Iface.Syntax (IfaceExpr (..))
 import GHC.Iface.Type (IfaceForAllTyFlag (..))
 import GHC.IfaceToCore (tcIfaceExpr)
@@ -154,6 +155,9 @@ main = do
     let mode = forAllTermMode flag
         bound = setVarTermMode mode a
         lhs = ty a flag
+    spec <- initIfaceLoad env (synthUninterpretedFamilySpec lhs)
+    check "synthetic family preserves argument obligations"
+      (isJust spec == (mode == ProgrammaticMode))
     check "alpha-equivalent map lookup" (lookupTypeMap table (ty b flag) == Just (key flag))
     forM_ flags $ \other -> do
       check "alpha-equivalent type comparison" (eqType lhs (ty b other) == (key flag == key other))

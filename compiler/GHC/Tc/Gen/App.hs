@@ -3984,17 +3984,22 @@ tcValArg _ _ _ (ETypeArg l hty source ty) = return (ETypeArg l hty source ty)
 tcValArg _ _ _ (EWrap (EHsWrap w)) = return (EWrap (EHsWrap w))
 tcValArg _ _ _ (EWrap ew)          = return (EWrap ew)
 
+-- A cached operand has an ordinary typing derivation. A logical retained
+-- application also needs a logical argument check.
+tcValArg _ _ _ (ERetainedArg vis _ _ arg _ _ _)
+  | depFunTermMode vis == LogicalMode
+  = setSrcSpanA (getLoc arg) $ failWithTc TcRnLogicalModifierUnavailable
 tcValArg _ _ _ (ERetainedArg vis loc (Scaled mult _) _ res_ty co (Just (checked, arg_ue)))
   = do { tcScalingUsage mult (tcEmitBindingUsage arg_ue)
        ; return (ERetainedArg vis loc noExtField
                    (maybe checked (`mkLHsWrapCo` checked) co) res_ty noExtField noExtField) }
-tcValArg do_ql pos rn_head (ERetainedArg DepFunVisible loc (Scaled mult ty) arg res_ty co Nothing)
+tcValArg do_ql pos rn_head (ERetainedArg vis@VisibleDepFun{} loc (Scaled mult ty) arg res_ty co Nothing)
   = withAppUnpackState Nothing $
     do { let checked_ty = maybe ty coercionLKind co
        ; checked <- tcValArgExpr do_ql pos rn_head loc (Scaled mult checked_ty) arg
-       ; return (ERetainedArg DepFunVisible loc noExtField
+       ; return (ERetainedArg vis loc noExtField
                    (maybe checked (`mkLHsWrapCo` checked) co) res_ty noExtField noExtField) }
-tcValArg _ pos rn_head (ERetainedArg DepFunInvisible loc (Scaled mult ty) arg res_ty co Nothing)
+tcValArg _ pos rn_head (ERetainedArg vis@InvisibleDepFun{} loc (Scaled mult ty) arg res_ty co Nothing)
   = withAppUnpackState Nothing $
     addArgCtxt pos rn_head arg $
     do { let checked_ty = maybe ty coercionLKind co
@@ -4002,7 +4007,7 @@ tcValArg _ pos rn_head (ERetainedArg DepFunInvisible loc (Scaled mult ty) arg re
                       tcWithRetainedHoleScope arg $
                       setSrcSpanA (getLoc arg) $
                       L (getLoc arg) <$> tcPolyExpr (unLoc arg) (mkCheckExpType checked_ty)
-       ; return (ERetainedArg DepFunInvisible loc noExtField
+       ; return (ERetainedArg vis loc noExtField
                    (maybe checked (`mkLHsWrapCo` checked) co) res_ty noExtField noExtField) }
 
 tcValArg do_ql pos rn_head (EValArg loc ty arg)

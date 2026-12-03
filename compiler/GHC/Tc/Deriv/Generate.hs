@@ -1915,7 +1915,7 @@ gen_Newtype_binds loc' cls inst_tvs inst_tys rhs_ty
         cls_hdr = classOpHeaderBinders cls meth_id
         cls_hdr_pats =
           [ noLocA (WildPat noExtField)
-          | (_, Required) <- cls_hdr ]
+          | (_, RequiredForAll _) <- cls_hdr ]
 
         mk_ty_pat :: VarBndr TyVar Specificity -> LPat GhcPs
         mk_ty_pat (Bndr tv spec) = noLocA $ InvisPat (noAnn, spec) $ mkHsTyPat $
@@ -1937,9 +1937,10 @@ gen_Newtype_binds loc' cls inst_tvs inst_tys rhs_ty
         -- 2. All of `to_tvbs`
         --
         -- See Note [GND and ambiguity].
-        apply_cls_arg e (idx, Required)  = nlHsApp e (noLocA (HsEmbTy noAnn (mkHsWildCardBndrs (noLocA (XHsType (HsCoreTy (underlying_inst_tys !! idx)))))))
-        apply_cls_arg e (idx, Specified) = nlHsAppType e (underlying_inst_tys !! idx)
-        apply_cls_arg e (_,   Inferred)  = e
+        apply_cls_arg e (idx, RequiredForAll _) =
+          nlHsApp e (noLocA (HsEmbTy noAnn (mkHsWildCardBndrs (noLocA (XHsType (HsCoreTy (underlying_inst_tys !! idx)))))))
+        apply_cls_arg e (idx, InvisibleForAll _ SpecifiedSpec) = nlHsAppType e (underlying_inst_tys !! idx)
+        apply_cls_arg e (_,   InvisibleForAll _ InferredSpec)  = e
 
         meth_app = foldl' nlHsAppType (foldl' apply_cls_arg (nlHsVar meth_RDR) cls_hdr) $
                    [mkTyVarTy tv | (_, Bndr tv spec) <- to_tvbs, spec /= InferredSpec]

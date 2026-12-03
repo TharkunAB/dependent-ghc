@@ -4786,7 +4786,8 @@ simpleUnifyCheckWithDepths id_depths caller given_eq_lvl lhs_tv rhs
         || rhs_is_bad False bound_ids (varType b)
         || rhs_is_bad True (extendVarSet bound_ids b) body
       | otherwise = True
-    rhs_is_bad _ _ (DepFunTy DepFunInvisible _ _) = True
+    -- Defer invisible binders and logical binders to the full unifier.
+    rhs_is_bad _ _ DepFunTy{} = True
     rhs_is_bad _ bound_ids (ClassAppTy sel insts dict operand kind)
       | lhs_tv_is_concrete || lhs_tv_is_tyvartv || forall_ok = True
       | not (isExternalName (getName sel)) = True
