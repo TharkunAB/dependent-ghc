@@ -151,6 +151,7 @@ test('NativeTotalityIface',
      extra_files(['NativeTotalityIface.hs', 'NativeTotalityIfaceClient.hs',
                   'NativeTotalityIfacePlain.hs']),
      makefile_test, ['NativeTotalityIface'])
+test('TotalityThreadPreserver', normal, makefile_test, ['TotalityThreadPreserver'])
 test('NativeTotalityRecomp',
      extra_files(['NativeTotalityRecomp.hs', 'NativeTotalityRecompProvA.hs',
                   'NativeTotalityRecompProvB.hs']),

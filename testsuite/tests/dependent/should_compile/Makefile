@@ -107,6 +107,22 @@ NativeTotalityIface:
 	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface plainf/NativeTotalityIfacePlain.hi > plainf.iface
 	grep -Fq 'Totality: total' plainf.iface
 
+TotalityThreadPreserver:
+	set -e; for opt in O0 O2; do \
+	  mkdir -p $$opt; \
+	  $(totality_iface_hc) -$$opt -fwrite-totality -dcore-lint -dstg-lint \
+	    -outputdir $$opt -c TotalityThreadPreserver.hs; \
+	  '$(TEST_HC)' $(TEST_HC_OPTS) --show-iface $$opt/TotalityThreadPreserver.hi > $$opt/iface; \
+	  awk '/^  [^ ]+ ::/{name=$$1} /^  Totality:/{print name, substr($$0, 13)}' \
+	    $$opt/iface > $$opt/verdicts; \
+	  grep -Fxq 'peel total' $$opt/verdicts || { cat $$opt/verdicts; exit 1; }; \
+	  grep -Fxq 'permute total' $$opt/verdicts; \
+	  grep -Fxq 'badPeel unknown (too-many-graphs)' $$opt/verdicts; \
+	  grep -Fxq 'badPermute unknown (too-many-graphs)' $$opt/verdicts; \
+	  grep -Eq '^castLike unknown \(no-decrease ' $$opt/verdicts; \
+	  grep -Eq '^checkKind unknown \(no-decrease ' $$opt/verdicts; \
+	done
+
 # A client recompiles when the verdict of an imported function changes.
 # See Note [Totality verdicts in interfaces] in GHC.Tc.Gen.Totality.
 NativeTotalityRecomp:
