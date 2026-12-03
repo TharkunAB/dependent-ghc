@@ -937,6 +937,13 @@ test('DepPatternMatrix',
      compile,
      ['-v0 -O -Werror=incomplete-patterns -ddump-totality'])
 
+test('DepMutualAstProof',
+     [ only_ways(['normal'])
+     , collect_compiler_residency(15)
+     , collect_compiler_stats('bytes allocated', 3) ],
+     compile,
+     ['-v0 -O2 -Werror=incomplete-patterns'])
+
 test('NoDepBaseline',
      [ only_ways(['normal'])
      , collect_compiler_residency(10)
