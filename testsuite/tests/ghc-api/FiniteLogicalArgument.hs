@@ -63,6 +63,11 @@ main = do
           fallback = [Alt DEFAULT [] two, arm trueDataCon z]
           lexical = Case known binder boolTy [Alt DEFAULT [] (Var binder)]
           finite = isFiniteLogicalArgument (== flag 4)
+          abstraction body second = App (App (Lam (local 1) (Lam (flag 6) body)) two) second
+      unless (finite (abstraction (Var (local 1)) known)
+              && not (finite (abstraction (Var (local 1)) (Var (flag 5))))
+              && not (finite (abstraction (App s cyclic) known))) $
+        fail "all operands and the result of a fully applied lambda must be finite"
       unless (all finite [flagCase known full, flagCase (Var (flag 4)) fallback, lexical]) $
         fail "exhaustive finite enumeration case"
       unless (all (not . finite)
