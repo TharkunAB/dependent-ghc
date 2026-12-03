@@ -45,7 +45,8 @@ module GHC.Core.DataCon (
         dataConOtherTheta, validRetainedConTheta, validRetainedFamilyConTheta,
         dataConInstArgTys, dataConOrigArgTys, dataConOrigResTy,
         dataConInstOrigArgTys, dataConRepArgTys, dataConRepArgBinders, dataConTeleBndrs,
-        canUnpackRetainedField, dataConRepFieldCounts, dataConRepFieldBinders,
+        canUnpackRetainedField, canUnpackRetainedBinder,
+        dataConRepFieldCounts, dataConRepFieldBinders,
         dataConRepTeleBndrs, dataConSourceFieldTelescope,
         dataConInstArgTys_maybe, dataConInstOrigArgTys_maybe,
         dataConResRepTyArgs,
@@ -1638,7 +1639,7 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs result_proofs name de
     valid_src_bang (Just _, HsSrcBang _ unpack _) = not (isSrcUnpacked unpack)
     valid_src_bang _ = True
     valid_impl_bang (mb, Scaled _ ty, HsUnpack{})
-      = canUnpackRetainedField rep_tycon mb ty
+      = canUnpackRetainedField con mb ty
     valid_impl_bang _ = True
 
     valid_fields _ [] [] = True
@@ -2730,7 +2731,7 @@ dataConTeleBndrs = dcTeleBndrs
 
 {- Note [Unpacked ordinary fields in retained constructors]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-A retained constructor can unpack a non-retained strict field if the worker
+A retained constructor can unpack a strict field if the worker
 slots contain ordinary fields or equality evidence. If the source field type
 mentions a retained Id, require an ordinary product. The product's field
 types can refer to an earlier retained Id. Their multiplicities must be
@@ -2740,7 +2741,12 @@ GHC.IfaceToCore reads the coercion in the source field's lexical scope.
 The DataConBoxer in GHC.Types.Id.Make substitutes earlier retained and
 telescope binders with binders from the alternative. The substitution
 applies to worker field types, product arguments, and newtype casts.
-Retained fields stay boxed so their runtime Ids preserve DepFunTy scope.
+Retained fields that scope later types stay boxed. In a positional
+constructor with no result equalities or post-field telescope, a strict
+retained field can unpack if no field type or multiplicity mentions its Id.
+The source telescope still binds that Id. The worker takes ordinary
+representation fields. The boxer reconstructs the source Id in the
+alternative body, where source expressions can use it in dependent calls.
 
 Unpacking can turn one source field into 0, 1, or more worker fields.
 'DCR' stores 'dcr_field_counts' (one count per source field in
@@ -2759,14 +2765,24 @@ from its axiom branches, and interface serialization reuses
 'IfaceDataAltWithProof' without changing the interface format.
 -}
 
+-- | Can an unpacked worker field omit its retained binder?
+-- See Note [Unpacked ordinary fields in retained constructors].
+canUnpackRetainedBinder :: DataCon -> Id -> Bool
+canUnpackRetainedBinder con b
+  = null (dcFields con) && null (dcEqSpec con) && null (dcTeleBndrs con)
+    && not (any mentions (dcOrigArgTys con))
+  where
+    mentions (Scaled mult ty) = anyFreeVarsOfType (== b) mult
+                            || anyFreeVarsOfType (== b) ty
+
 -- | Can a field of a retained constructor be unpacked in the worker?
--- Keep a retained field boxed. Products can expose coercion slots
+-- Keep a binder that the worker needs boxed. Products can expose coercion slots
 -- for equalities. Other dictionary fields keep their boxed representation.
 -- See Note [Unpacked ordinary fields in retained constructors].
-canUnpackRetainedField :: TyCon -> Maybe Id -> Type -> Bool
-canUnpackRetainedField parent_tc mb ty
-  = isNothing mb
-    && not (has_dictionary (unitNameSet (tyConName parent_tc)) ty)
+canUnpackRetainedField :: DataCon -> Maybe Id -> Type -> Bool
+canUnpackRetainedField con mb ty
+  = maybe True (canUnpackRetainedBinder con) mb
+    && not (has_dictionary (unitNameSet (tyConName (dcRepTyCon con))) ty)
   where
     has_dictionary seen t
       | isPredTy t = not (isEqPred t || isEqClassPred t)
@@ -2796,12 +2812,11 @@ dataConRepFieldCounts con = case dcRep con of
 dataConRepFieldBinders :: DataCon -> [Maybe Id]
 dataConRepFieldBinders con = case dcOrigArgBinders con of
   [] -> []
-  binders -> concat (zipWith expand binders (dataConRepFieldCounts con))
+  binders -> concat (zipWith3 expand binders (dataConImplBangs con) (dataConRepFieldCounts con))
   where
-    expand (Just b) 1 = [Just b]
-    expand (Just b) n = pprPanic "dataConRepFieldBinders: unpacked retained field"
-                          (ppr con <+> ppr b <+> ppr n)
-    expand Nothing  n = replicate n Nothing
+    expand (Just b) bang n
+      | not (isUnpacked bang) = assert (n == 1) [Just b]
+    expand _ _ n = replicate n Nothing
 
 -- | Telescope binders with 'ctb_after' remapped to worker field slots.
 -- See Note [Unpacked ordinary fields in retained constructors].

@@ -590,9 +590,14 @@ shared-type binder groups, and dot or bar delimiters:
   when optimisations are enabled. In a positional constructor, an unpacked
   payload may precede an erased binder and equality, or use a type variable
   bound by an earlier ``forall``. The retained ``n`` stays boxed.
-  Writing ``!`` or ``UNPACK`` in a ``foreach`` binder domain gives
-  ``GHC-18932``. :extension:`StrictData` can make the boxed retained field
-  strict.
+  :extension:`StrictData` makes a retained field strict where strict fields
+  are supported. With optimisation and :ghc-flag:`-funbox-strict-fields`,
+  GHC can unpack an independent witness such as
+  ``Pack :: foreach (n :: Int) -> Pack``. This requires a positional
+  constructor with no result equalities or post-field telescope and no field
+  type or multiplicity that mentions the witness. A pattern match rebuilds the
+  boxed witness when its body uses it. Writing ``!`` or ``UNPACK`` in a
+  ``foreach`` binder domain gives ``GHC-18932``.
 - A strict field of type ``a :~: b`` can unpack to nominal equality evidence.
   A field of type ``Coercion a b`` can unpack to its ``Coercible a b`` dictionary.
   An imported constructor pattern can use the equality to refine its result.

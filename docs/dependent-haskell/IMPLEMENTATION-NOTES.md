@@ -261,8 +261,15 @@ Proposal #378 does not discuss this topic.
   and `DependentConTeleC1RunO2`). Retained constructors also support
   multi-index GADT branches and in-scope retained indices in kind signatures.
   Their ordinary fields support `!`, `UNPACK`, and
-  `-funbox-small-strict-fields` (`UnpackRetainedCon`). `-XStrictData`
-  can make a boxed retained field strict. A late type variable can index the
+  `-funbox-small-strict-fields` (`UnpackRetainedCon`). With `-XStrictData`
+  and `-funbox-strict-fields`, an independent retained witness can unpack
+  in an optimised positional constructor. `UnpackRetainedWitness` checks
+  the heap layout and calls a dependent function with the rebuilt witness in
+  an imported pattern match. It also checks that a witness used in a later
+  field's type stays boxed and that the flags preserve strictness. Retained
+  record witnesses and constructors with result equalities or post-field
+  telescopes keep their retained fields boxed. Bangs on a `foreach` binder
+  domain remain unsupported. A late type variable can index the
   result when the result equality preserves the index's kind. `LateConstructorResult`
   checks required and invisible binders in separate modules at `-O0`
   and `-O2`. `LateConstructorResultKindFail` checks a refinement that
