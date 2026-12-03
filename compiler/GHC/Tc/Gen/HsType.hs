@@ -4268,20 +4268,21 @@ tc_fun_type_x check type_level_ma mode mult ty1 ty2 exp_kind = case mode_tyki mo
                       (tcMkVisFunTy ma (fromMaybe manyDataConTy mult') ty1' ty2')
                       liftedTypeKind exp_kind }
 
--- | Construct an ordinary source arrow with a logical enumeration argument.
+-- | Construct a source arrow between enumerations with a logical argument.
 tcLogicalEnumArrow :: TcType -> TcType -> Mult -> Matchability -> TcM TcType
 tcLogicalEnumArrow arg res mult ma = do
   (arg', res', mult', ma') <- liftZonkM $
     (,,,) <$> zonkTcType arg <*> zonkTcType res <*> zonkTcType mult <*> zonkTcType ma
-  unless (isJust (logicalEnumerationTyCon_maybe arg') && res' `tcEqType` boolTy
+  -- The result check limits the source types. It provides no logical evidence.
+  unless (isJust (logicalEnumerationTyCon_maybe arg') && isJust (logicalEnumerationTyCon_maybe res')
           && mult' `tcEqType` manyDataConTy && ma' `tcEqType` unmatchableDataConTy) $
     failWithTc (TcRnLogicalArrowRestriction LogicalArrowShape)
   deferred <- or <$> mapM goptM [Opt_DeferTypeErrors, Opt_DeferTypedHoles, Opt_DeferOutOfScopeVariables]
   when deferred $ failWithTc (TcRnLogicalArrowRestriction LogicalArrowDeferredErrors)
   return (FunTy FTF_Logical unmatchableDataConTy manyDataConTy arg' res')
 
--- | The finite enumeration domain supported by ordinary source logical arrows.
--- Check the constructor shape and the closed runtime domain required by Core.
+-- | A closed lifted enumeration supported by ordinary source logical arrows.
+-- Check the constructor shape and the closed runtime type.
 logicalEnumerationTyCon_maybe :: TcType -> Maybe TyCon
 logicalEnumerationTyCon_maybe ty
   | Just (tc, []) <- tcSplitTyConApp_maybe ty

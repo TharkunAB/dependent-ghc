@@ -1,11 +1,16 @@
 {-# LANGUAGE DependentTypes #-}
-module LogicalEnumerationProvider (Colour(..), isRed, isLess, acceptsBool) where
+module LogicalEnumerationProvider
+  ( Colour(..), Status(..), isRed, isLess, acceptsBool, paint, roundTrip
+  , fromOrdinary, forward
+  ) where
 
 import GHC.TerminationMode (L)
 
-data Colour = Red | Green | Blue
+data Colour = Red | Green | Blue deriving Show
+data Status = Ready | Blocked deriving Show
 
 type Shade = Colour
+type Outcome = Status
 
 isRed :: Shade %L -> Bool
 isRed colour = case colour of
@@ -19,3 +24,20 @@ isLess ordering = case ordering of
 
 acceptsBool :: Bool %L -> Bool
 acceptsBool b = b
+
+paint :: Bool %L -> Colour
+paint b = if b then Green else Red
+
+roundTrip :: Colour %L -> Colour
+roundTrip c = c
+
+{-# NOINLINE ordinaryResult #-}
+ordinaryResult :: Colour -> Outcome
+ordinaryResult Green = Ready
+ordinaryResult _ = Blocked
+
+fromOrdinary :: Colour %L -> Outcome
+fromOrdinary c = ordinaryResult c
+
+forward :: Colour %L -> Status
+forward c = fromOrdinary c

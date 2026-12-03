@@ -34,7 +34,7 @@ forall (n %L :: Nat). Vec a n
 
 Omitting a mode or writing `%P` selects the programmatic mode. Multiplicity, termination and matchability are independent. For example, `a %1 %L -> b` requires a logical argument and uses it linearly. Preserve the existing meaning of a required erased binder, an invisible retained binder, and an ordinary lazy application. Print an explicit `%L` where needed for the user to recover the type.
 
-The checked ordinary source form supports `E %L -> Bool`. The domain `E` must be a closed lifted enumeration with no type parameters. Examples include `Bool`, `Ordering`, and `data Colour = Red | Green | Blue`. This form uses multiplicity `Many` and matchability `U`. Pass a nullary constructor of the domain or a variable bound by a logical arrow with that domain. A result from a call supplies no logical evidence for another call. The `Bool` result and the function body remain programmatic. An ordinary arrow such as `E -> Bool` accepts ordinary expressions as before.
+The checked ordinary source form supports `E %L -> R`. Both `E` and `R` must be closed lifted enumerations with no type parameters. Examples include `Bool`, `Ordering`, and `data Colour = Red | Green | Blue`. This form uses multiplicity `Many` and matchability `U`. Pass a nullary constructor of `E` or a variable bound by a logical arrow with that type. The body can return any ordinary Haskell expression of type `R`. The result of a call supplying a logical argument is still programmatic. To pass an enumeration to another logical arrow, supply a constructor or a variable already bound by a logical arrow.
 
 ## Typing and evidence
 

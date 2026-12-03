@@ -5910,8 +5910,8 @@ value by this rule. A checked logical variable pattern supplies the other
 premise. Use the lexical TcId and check its type against the domain.
 Ordinary type checking checks the expression against that same type.
 Imported value definitions, programmatic variables, and call results
-supply no premise. The arrow still has a Bool result. Checking the
-operand does not make the result or the function body logical.
+supply no premise. The arrow result type is also a closed lifted enumeration.
+The function body and the call result retain the programmatic judgment.
 
 Use the mode of the exposed arrow for each explicit value application.
 This includes aliases and the results of earlier applications. Existing

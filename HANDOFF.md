@@ -29,12 +29,17 @@ The driver in `_build/stage1/bin` is the Stage 2 compiler. Compare the project G
 {-# LANGUAGE DependentTypes #-}
 module Colours where
 
+import GHC.TerminationMode (L)
+
 data Colour = Red | Green | Blue
 
 isRed :: Colour %L -> Bool
 isRed c = case c of
   Red -> True
   _   -> False
+
+paint :: Bool %L -> Colour
+paint b = if b then Green else Red
 ```
 
 A client can call `isRed Red`. A client defining `f :: Colour -> Bool` cannot pass its ordinary parameter in `f x = isRed x`. GHC checks this when it compiles the client, using the provider's interface. [Maintained source and rejection tests](testsuite/tests/dependent/should_run/LogicalEnumerationArguments.sh)
@@ -43,9 +48,11 @@ A client can call `isRed Red`. A client defining `f :: Colour -> Bool` cannot pa
 
 The two-stage build of merge `ca43ec5038` took 46m13s on three cores. All 30 selected registered tests passed. The selection covered the modal compiler, the features brought in from the base branch, and exact printing of promoted unboxed sums. Fifteen additional finite-value and Core lint checks passed. A separately compiled client exercised the negative-literal and logical-arrow interface keys together at `-O0` and `-O2`. The downstream book passed all 43 checks on this same compiler.
 
+The Stage 2 compiler at `f043a36545` also accepts an ordinary enumeration result, as in `paint` above. All seven selected registered tests passed on this revision. A separate client compiled and ran at both `-O0` and `-O2` with its provider source hidden. The client also exercised the diagnostic for a computed logical operand.
+
 ## Work in qualification
 
-The first candidate, `f043a36545`, permits ordinary enumeration results. The combined candidate, `0272657781`, checks finite constructor trees, ordinary conditionals, a named retained enumeration index, and a specified erased enumeration binder. In a source replay with the changed modules, `tag :: foreach (c %L :: Colour) -> Proxy c` compiled across a module boundary at `-O0` and `-O2`. Asking for `Proxy Red` from `tag Green` produced GHC-83865. A separate replay accepted local `checked @'Red` for `checked :: forall (c %L :: Colour). Proxy c`. An imported logical erased function still rejects explicit instantiation. These candidate hashes refer to work in the development checkout until the native builds pass and the branch advances.
+The combined candidate, `0272657781`, checks finite constructor trees, ordinary conditionals, a named retained enumeration index, and a specified erased enumeration binder. In a source replay with the changed modules, `tag :: foreach (c %L :: Colour) -> Proxy c` compiled across a module boundary at `-O0` and `-O2`. Asking for `Proxy Red` from `tag Green` produced GHC-83865. A separate replay accepted local `checked @'Red` for `checked :: forall (c %L :: Colour). Proxy c`. An imported logical erased function still rejects explicit instantiation. The combined candidate is in the development checkout pending its native compiler checks.
 
 ## Run the compiler checks
 
