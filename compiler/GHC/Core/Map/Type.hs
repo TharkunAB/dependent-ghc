@@ -3,7 +3,7 @@
 (c) The GRASP/AQUA Project, Glasgow University, 1992-1998
 -}
 
-{-# LANGUAGE TypeFamilies #-}
+{-# LANGUAGE DeriveFoldable, DeriveFunctor, TypeFamilies #-}
 
 module GHC.Core.Map.Type (
      -- * Re-export generic interface
@@ -220,9 +220,9 @@ data TypeMapX a
        , tm_exists :: Map.Map ExistsTyFlag (TypeMapG (TypeMapG a))
        , tm_app    :: TypeMapG (TypeMapG a)  -- Note [Equality on AppTys] in GHC.Core.Type
        , tm_tycon  :: DNameEnv a
-       , tm_forall :: Map.Map (Bool, TerminationMode) (TypeMapG (TypeMapG (BndrMap a)))
+       , tm_forall :: ForAllMap (TypeMapG (TypeMapG (BndrMap a)))
              -- Visibility and mode, matchability, body, binder.
-             -- See Note [TypeMapG key equality] and Note [Binders] in GHC.Core.Map.Expr.
+             -- See Note [Forall trie partitions] and Note [Binders] in GHC.Core.Map.Expr.
        , tm_tylit  :: TyLitMap a
        , tm_coerce :: Maybe a
        , tm_depdict :: TypeMapG (TypeMapG a)
@@ -230,9 +230,35 @@ data TypeMapX a
        }
     -- Note that there is no tyconapp case; see Note [Equality on AppTys] in GHC.Core.Type
 
--- Keep the previous fold order of invisible then visible programmatic binders.
-forallKey :: ForAllTyFlag -> (Bool, TerminationMode)
-forallKey flag = (isVisibleForAllTyFlag flag, forAllTermMode flag)
+{- Note [Forall trie partitions]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Visibility and termination mode select one of four fields. Inferred and
+specified binders share the invisible field for their mode. This agrees with
+eqForAllVis and with singleton comparison. See Note [TypeMapG key equality].
+
+Each lookup and update can select a field directly. Type compression for
+HIE files visits many large quantified types, so a separate tree lookup and
+update for each quantifier adds allocation.
+
+The field order is invisible programmatic, invisible logical, required
+programmatic, then required logical. The Foldable instance preserves the
+previous order of the (visibility, termination mode) map keys.
+-}
+data ForAllMap a = ForAllMap a a a a deriving (Foldable, Functor)
+
+lookupForAll :: ForAllTyFlag -> ForAllMap a -> a
+lookupForAll flag (ForAllMap invisP invisL reqP reqL) = case flag of
+  InvisibleForAll ProgrammaticMode _ -> invisP
+  InvisibleForAll LogicalMode _      -> invisL
+  RequiredForAll ProgrammaticMode    -> reqP
+  RequiredForAll LogicalMode         -> reqL
+
+alterForAll :: ForAllTyFlag -> (a -> a) -> ForAllMap a -> ForAllMap a
+alterForAll flag f (ForAllMap invisP invisL reqP reqL) = case flag of
+  InvisibleForAll ProgrammaticMode _ -> ForAllMap (f invisP) invisL reqP reqL
+  InvisibleForAll LogicalMode _      -> ForAllMap invisP (f invisL) reqP reqL
+  RequiredForAll ProgrammaticMode    -> ForAllMap invisP invisL (f reqP) reqL
+  RequiredForAll LogicalMode         -> ForAllMap invisP invisL reqP (f reqL)
 
 {- Note [TypeMapG key equality]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -485,7 +511,7 @@ emptyT = TM { tm_var  = emptyTM
             , tm_exists = Map.empty
             , tm_app  = emptyTM
             , tm_tycon  = emptyDNameEnv
-            , tm_forall = emptyTM
+            , tm_forall = ForAllMap emptyTM emptyTM emptyTM emptyTM
             , tm_tylit  = emptyTyLitMap
             , tm_coerce = Nothing
             , tm_depdict = emptyTM
@@ -515,10 +541,10 @@ lkT (TMK (D env ty)) m = go ty m
                                                >=> lkTypeG (D env t2)
     go (TyConApp tc [])            = tm_tycon  >.> lkDNamed tc
     go (LitTy l)                   = tm_tylit  >.> lkTyLit l
-    go (ForAllTy ma (Bndr tv vis) ty) = tm_forall >.> Map.lookup (forallKey vis)
-                                                 >=> lkTypeG (D env ma)
-                                                 >=> lkTypeG (D (extendCME env tv) ty)
-                                                 >=> lkBndr env tv
+    go (ForAllTy ma (Bndr tv vis) ty)
+      = (lookupForAll vis . tm_forall) >.> lkTypeG (D env ma)
+                                       >=> lkTypeG (D (extendCME env tv) ty)
+                                       >=> lkBndr env tv
     go (CastTy t _)                = go t
     go (CoercionTy {})             = tm_coerce
 
@@ -558,10 +584,11 @@ xtT (TMK (D _   (LitTy l)))         f m = m { tm_tylit  = tm_tylit m |> xtTyLit 
 xtT (TMK (D env (CastTy t _)))      f m = xtT (TMK (D env t)) f m
 xtT (TMK (D _   (CoercionTy {})))   f m = m { tm_coerce = tm_coerce m |> f }
 xtT (TMK (D env (ForAllTy ma (Bndr tv vis) ty))) f m
-  = m { tm_forall = tm_forall m |> alterTM (forallKey vis)
-                               |>> xtTypeG (D env ma)
-                               |>> xtTypeG (D (extendCME env tv) ty)
-                               |>> xtBndr env tv f }
+  = m { tm_forall = alterForAll vis update (tm_forall m) }
+  where
+    update tm = tm |> xtTypeG (D env ma)
+                   |>> xtTypeG (D (extendCME env tv) ty)
+                   |>> xtBndr env tv f
 
 -- trieMapView has eliminated non-nullary TyConApp
 -- and FunTy into an AppTy chain
@@ -576,7 +603,7 @@ fdT k m = foldTM k (tm_var m)
         . foldTM (foldTM (foldTM k)) (tm_exists m)
         . foldTM (foldTM k) (tm_app m)
         . foldTM k (tm_tycon m)
-        . foldTM (foldTM (foldTM (foldTM k))) (tm_forall m)
+        . (\acc -> foldr (foldTM (foldTM (foldTM k))) acc (tm_forall m))
         . foldTyLit k (tm_tylit m)
         . foldMaybe k (tm_coerce m)
         . foldTM (foldTM k) (tm_depdict m)

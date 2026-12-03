@@ -4,9 +4,10 @@ import Control.Exception (SomeException, displayException, try)
 import Control.Monad (forM_, unless)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BSC
-import Data.List (isInfixOf)
+import Data.List (foldl', isInfixOf)
 import qualified Data.Map as M
 import GHC.Builtin.WiredIn.Types (boolTy, liftedTypeKind, manyDataConTy, unmatchableDataConTy)
+import GHC.Core.Map.Type (emptyTypeMap, extendTypeMap, foldTypeMap, lookupTypeMap)
 import GHC.Core.TyCo.Rep (Type(..), mkDepFunTyWithVis, mkForAllTy, mkFunTy)
 import GHC.Data.FastString (fsLit)
 import GHC.Iface.Ext.Binary
@@ -15,7 +16,7 @@ import GHC.Types.Id (mkSysLocal)
 import GHC.Types.Name (getOccString, mkSysTvName)
 import GHC.Types.Name.Cache (newNameCache)
 import GHC.Types.Unique (mkUniqueGrimilyWithTag)
-import GHC.Types.Var (DepFunTyFlag(..), ForAllTyFlag(..), FunTyFlag(..), TerminationMode(..),
+import GHC.Types.Var (DepFunTyFlag(..), ForAllTyFlag(..), FunTyFlag(..), Specificity(..), TerminationMode(..),
                       VarBndr(..), mkTyVar, setDepFunTermMode, setForAllTermMode)
 import HieLogicalBoolFixture ()
 import HieRetainedFixture ()
@@ -32,6 +33,7 @@ main = do
     (rendered df original == rendered df' decoded)
   checkPreviousVersion
   checkLogicalBinders df original
+  checkForAllPartitions
   cache <- newNameCache
   fromSource <- readHieFile cache "HieLogicalBoolFixture.hie"
   let actual = hie_file_result fromSource
@@ -68,6 +70,26 @@ checkLogicalBinders df original = do
           decoded = recoverFullType (typeIndex hf "visible") (hie_types hf)
       check (label ++ " binder lost in HIE rendering")
         (("%L" `isInfixOf` renderHieType df decoded) == (version == hieLogicalBinderVersion))
+
+-- | Check the type map used to share quantified types in HIE tables.
+checkForAllPartitions :: IO ()
+checkForAllPartitions = do
+  let a = mkTyVar (mkSysTvName (mkUniqueGrimilyWithTag 'h' 3) (fsLit "b")) boolTy
+      quantified flag = mkForAllTy unmatchableDataConTy (Bndr a flag) boolTy
+      flags = [ InvisibleForAll ProgrammaticMode SpecifiedSpec
+              , InvisibleForAll LogicalMode SpecifiedSpec
+              , RequiredForAll ProgrammaticMode
+              , RequiredForAll LogicalMode ]
+      labels = ["invisible P", "invisible L", "required P", "required L"]
+      entries = zip (map quantified flags) labels
+      insert types (ty, label) = extendTypeMap types ty label
+      types = foldl' insert emptyTypeMap (reverse entries)
+  check "forall partitions share type-map entries"
+    (map (lookupTypeMap types . fst) entries == map Just labels)
+  check "forall partitions changed traversal order" (foldTypeMap (:) [] types == labels)
+  forM_ [(ProgrammaticMode, "invisible P"), (LogicalMode, "invisible L")] $ \(mode, label) ->
+    check "forall type-map keys distinguish inferred and specified binders"
+      (lookupTypeMap types (quantified (InvisibleForAll mode InferredSpec)) == Just label)
 
 -- | Check decoded constructors without depending on source binder spelling.
 checkTypes :: DynFlags -> HieFile -> IO ()
