@@ -1625,6 +1625,15 @@ enableCodeGenWhen logger tmpfs staticLife dynLife unit_env mod_graph = do
       let !deps = queryReachable need_closed_set
       in \k -> deps (expectJust $ lookup_node k)
 
+    -- Only a checked native provider needs to distinguish this from
+    -- query_bc. Keep the extra reachability query lazy.
+    query_th_bc = queryReachable
+      [ (mkNodeKey m, RunStage)
+      | m@(ModuleNode _deps (ModuleNodeCompile ms)) <- nodes
+      , isTemplateHaskellOrQQNonBoot ms
+      , gopt Opt_UseBytecodeRatherThanObjects (ms_hspp_opts ms)
+      ]
+
     -- The direct dependencies of modules which require object code
     need_obj_set =
 
@@ -1674,7 +1683,11 @@ enableCodeGenWhen logger tmpfs staticLife dynLife unit_env mod_graph = do
       in case (needs_obj_set nk, needs_bc_set nk) of
         (True, True)   -> Just EnableByteCodeAndObject
         (True, False)  -> Just EnableObject
-        (False, True)  -> Just EnableByteCode
+        (False, True)
+          | gopt Opt_CheckedNativeNatTransport (ms_hspp_opts ms)
+          , not (query_th_bc (expectJust $ lookup_node (NodeKey_Module nk)))
+          -> Nothing
+          | otherwise -> Just EnableByteCode
         (False, False) -> Nothing
 
     -- FIXME: Duplicated from makeDynFlagsConsistent
@@ -1755,6 +1768,15 @@ not sound, because the driver decides before type checking. It cannot
 see which calls in types run code. A called function need not have a
 source table (accPlus at -O1 has none), and its code can call other home
 modules.
+
+A checked native transport provider is an exception to the automatic
+closed-call bytecode request. The native path emits an ordinary object
+and interface for its single checked declaration. It has no Core body
+from which to produce bytecode. The speculative request must not stop
+an ordinary import or runtime call. Keep the provider's original flags
+in this case. An explicit provider flag or a Template Haskell or
+quasiquote dependency still uses the normal mode checks. The provider
+does not supply a new way to execute the transport during compilation.
 
 A cheaper alternative is byte code made lazily from the Core in the
 interface (-fwrite-if-simplified-core). This costs code only for a module

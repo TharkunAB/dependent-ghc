@@ -75,6 +75,8 @@ refuse 'expected distinct source, interface and object paths' \
 test ! -e "$work/collision"
 refuse 'unsupported checked native transport compilation mode' "$flag" -fno-code
 refuse 'unsupported checked native transport compilation mode' "$flag" -fwrite-ide-info
+refuse 'unsupported checked native transport compilation mode' "$flag" -fbyte-code-and-object-code
+refuse 'unsupported checked native transport compilation mode' "$flag" -fwrite-byte-code
 printf 'PASS unsupported modes and artifact collisions are refused\n'
 
 sha256sum "$iface" "$obj" > before-preprocessing.sha
@@ -97,6 +99,7 @@ sed -e 's/import Sample.Transport (retag)/import Sample.WholeTransport (transpor
 for opt in 0 2; do
     "${ghc[@]}" --make -i"$work/src" -outputdir "$work/make-$opt" \
         "-O$opt" -dcore-lint -dstg-lint "$work/src/Client.hs" -o "$work/client-$opt"
+    test ! -e "$work/make-$opt/Sample/WholeTransport.gbc"
     nm -u "$work/make-$opt/Main.o" > symbols.txt
     grep -Eq 'SampleziWholeTransport_transport_(info|closure)$' symbols.txt
     result=$("$work/client-$opt")
