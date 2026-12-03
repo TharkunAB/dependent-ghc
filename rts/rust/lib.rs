@@ -60,6 +60,8 @@ mod mio;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod native_code_ranges;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod m32_size;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod native_adjustor;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod osthreads;
