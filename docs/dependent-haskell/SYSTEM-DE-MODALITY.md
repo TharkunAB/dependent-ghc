@@ -121,6 +121,11 @@ With `DependentTypes`, `GHC.TerminationMode.reflectEq (Refl :: A :~: B) body` ch
 
 A match on a GADT can bind a primitive coercion for its branch. The enclosing match still evaluates its scrutinee. A boxed equality dictionary, a representational equality, and an abstract `:~:` operand cannot supply this premise. A new induction theorem at a neutral index still needs a checked derivation.
 
+The [standalone native transport example](examples/native-nat-transport/README.md)
+checks one restricted unary Nat induction from a signature-only Haskell file.
+It emits an opaque ordinary interface and native object for the
+checked transport. The general reflection rule is outside that example.
+
 A logical term can be used programmatically at the same type. This subsumption rule has a direction. An FC coercion is symmetric, so binder congruence must require the same termination mode at both ends at every role. Distinguish the termination mode of a binder from its relevance at runtime and its visibility in source. Resurrecting a context for an erased argument makes its variables relevant and preserves their termination modes. [Typing and resurrection](https://github.com/yiyunliu/LogicProgram/blob/ad37a65ffac3822040ea8a6094b86f16e62bf2c7/coq/lp.ott#L687) · [Subsumption](https://github.com/yiyunliu/LogicProgram/blob/ad37a65ffac3822040ea8a6094b86f16e62bf2c7/coq/subsumption.v#L47)
 
 Reflection takes a logical equality witness at mode θ₀ from the outer context. Check θ₀ ≤ θ and type both endpoints at the same type in the outer context at θ. A congruence may extend the inner context. It may not use those additional variables to construct the witness or type the endpoints. Both contexts together must be well formed. [E-Reflect](https://github.com/yiyunliu/LogicProgram/blob/ad37a65ffac3822040ea8a6094b86f16e62bf2c7/coq/lp.ott#L553)

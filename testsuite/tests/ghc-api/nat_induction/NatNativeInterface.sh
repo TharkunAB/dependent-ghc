@@ -15,7 +15,7 @@ db="$work/packages"
 "${pkg[@]}" init "$db"
 base_id=$("${pkg[@]}" field base id --simple-output)
 mkdir "$work/schema" "$work/decl" "$work/client"
-cp NativeNatProvider.hs NativeNatProvider.hs-boot NativeNatProviderGraph.hs "$work/decl"
+cp NativeNatProvider.hs-boot "$work/decl"
 cp NatNativeDemand.hs NatNativeRebind.hs "$work/client"
 
 register() {
@@ -44,7 +44,7 @@ build_schema() {
 }
 
 compile_provider() {
-    "$producer" "$libdir" "$db" "$work/decl" "$1" "$2"
+    "$producer" "$libdir" "$db" "$work/decl/NativeNatProvider.hs-boot" "$1" "$2"
 }
 
 reject_provider() {
