@@ -45,5 +45,8 @@ instance SubConvert Bool Int
 direct :: forall a b. Convert a b => foreach (x :: a) -> Marked (convert @a @b x)
 direct x = Marked (convert @a @b x)
 
+alias :: forall a b. Convert a b => foreach (x :: a) -> Marked (convert @a @b x)
+alias = direct @a @b
+
 inherited :: forall a b. SubConvert a b => foreach (x :: a) -> Marked (convert @a @b x)
 inherited x = Marked (convert @a @b x)
