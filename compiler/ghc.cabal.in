@@ -547,6 +547,7 @@ Library
         GHC.Driver.MakeSem
         GHC.Driver.Main
         GHC.Driver.Main.Compile
+        GHC.Driver.NativeNatTransport
         GHC.Driver.Main.Hsc
         GHC.Driver.Main.Interactive
         GHC.Driver.Main.Passes

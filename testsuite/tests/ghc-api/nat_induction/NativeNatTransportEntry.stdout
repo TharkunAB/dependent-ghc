@@ -1,0 +1,7 @@
+PASS native entry transport_info
+PASS native entry transportCopy_info
+REJECT programmatic.s | expected specified logical Nat and programmatic element binders
+REJECT wrongStep.s | invalid nominal Nat induction premise
+REJECT nonfinite.s | expected a common finite base reduct
+REJECT no-code.s | unsupported producer mode
+REJECT optimized.s | unsupported producer mode
