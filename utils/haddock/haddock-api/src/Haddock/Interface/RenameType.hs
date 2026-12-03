@@ -19,6 +19,7 @@ import Data.Set (Set)
 import qualified Data.Set as Set
 import GHC
 import GHC.Data.FastString
+import qualified GHC.Hs.Type as HsType
 import GHC.Types.Name
 
 import Haddock.Types
@@ -104,7 +105,8 @@ renameType (HsTyVar x ip name) = HsTyVar x ip <$> renameLNameOcc name
 renameType t@(HsStarTy _) = pure t
 renameType (HsAppTy x lf la) = HsAppTy x <$> renameLType lf <*> renameLType la
 renameType (HsAppKindTy x lt lk) = HsAppKindTy x <$> renameLType lt <*> renameLKind lk
-renameType (HsFunTy x w la lr) = HsFunTy x <$> renameHsModifiedFunArr w <*> renameLType la <*> renameLType lr
+renameType (HsFunTy x w la lr) =
+  HsFunTy x <$> HsType.traverseHsArrowModifiers renameLType w <*> renameLType la <*> renameLType lr
 renameType (HsListTy x lt) = HsListTy x <$> renameLType lt
 renameType (HsTupleTy x srt lt) = HsTupleTy x srt <$> mapM renameLType lt
 renameType (HsSumTy x lt) = HsSumTy x <$> mapM renameLType lt
@@ -124,18 +126,6 @@ renameType (HsExplicitTupleTy x ip ltys) =
   HsExplicitTupleTy x ip <$> renameLTypes ltys
 renameType t@(HsTyLit _ _) = pure t
 renameType (HsWildCardTy wc) = pure (HsWildCardTy wc)
-
-renameModifier :: LHsModifier GhcRn -> Rename (IdP GhcRn) (LHsModifier GhcRn)
-renameModifier (L l (HsModifier x ty)) = L l <$> HsModifier x <$> renameLType ty
-
-renameModifiers :: [LHsModifier GhcRn] -> Rename (IdP GhcRn) [LHsModifier GhcRn]
-renameModifiers = mapM renameModifier
-
-renameHsModifiedFunArr :: HsModifiedFunArr GhcRn
-                       -> Rename (IdP GhcRn) (HsModifiedFunArr GhcRn)
-renameHsModifiedFunArr (HsModifiedFunArr _ mods arr) = do
-  mods' <- renameModifiers mods
-  pure $ HsModifiedFunArr noExtField mods' arr
 
 renameLType :: LHsType GhcRn -> Rename (IdP GhcRn) (LHsType GhcRn)
 renameLType = located renameType

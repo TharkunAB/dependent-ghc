@@ -26,6 +26,7 @@ module GHC.Tc.Gen.App
 import {-# SOURCE #-} GHC.Tc.Gen.Expr( tcCheckMonoExpr, tcCheckPolyExpr, tcPolyExpr, tcInferRho )
 
 import GHC.Hs
+import qualified GHC.Hs.Type as HsType
 
 import GHC.Rename.Env ( addUsedGRE, DeprecationWarnings(AllDeprecationWarnings, NoDeprecationWarnings) )
 import GHC.Rename.Utils ( mkExpandedLExpr )
@@ -8690,15 +8691,9 @@ expr_to_type earg =
       unwrap_wc t
     go in_data (L l (HsFunArr _ mult arg res)) =
       do { arg' <- go in_data arg
-         ; mult' <- go_arrow
+         ; mult' <- HsType.traverseHsArrowModifiers (go in_data) mult
          ; res' <- go in_data res
          ; return (L l (HsFunTy noExtField mult' arg' res'))}
-         where
-          go_arrow = do
-            let HsModifiedFunArr _ mods arr = mult
-            mods' <- mapM go_modifier mods
-            pure $ HsModifiedFunArr noExtField mods' arr
-          go_modifier (L lm (HsModifier x ty)) = L lm . HsModifier x <$> go in_data ty
     go in_data (L l (HsForAll _ tele expr)) =
       do { ty <- go in_data expr
          ; return (L l (HsForAllTy noExtField tele ty))}

@@ -16,6 +16,7 @@ GHC.Hs.Type: Abstract syntax: user-defined types
 module GHC.Hs.Type (
         Mult,
         HsFunArr(..), HsModifiedFunArr, HsModifiedFunArrOf(..),
+        traverseHsArrowModifiers,
         EpArrowOrColon(..),
         pprHsModifiedFunArr, pprHsModifier, pprLHsModifiers,
 
@@ -915,6 +916,18 @@ type instance XHsStandardArr GhcTc = NoExtField
 type instance XHsLinearArr GhcPs = EpToken "⊸"
 type instance XHsLinearArr GhcRn = NoExtField
 type instance XHsLinearArr GhcTc = NoExtField
+
+-- | Traverse the modifier payloads from left to right. Preserve the arrow,
+-- the modifier locations, and their print flags.
+traverseHsArrowModifiers
+  :: Applicative f
+  => (a -> f b)
+  -> HsModifiedFunArrOf a GhcRn
+  -> f (HsModifiedFunArrOf b GhcRn)
+traverseHsArrowModifiers f (HsModifiedFunArr x mods arr) =
+  (\mods' -> HsModifiedFunArr x mods' arr) <$> traverse go mods
+  where
+    go (L l (HsModifier ann payload)) = L l . HsModifier ann <$> f payload
 
 pprHsModifiedFunArr :: (Outputable mult, OutputableBndrId pass)
                     => HsModifiedFunArrOf mult (GhcPass pass)
