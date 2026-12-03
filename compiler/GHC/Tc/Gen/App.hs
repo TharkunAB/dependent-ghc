@@ -4583,11 +4583,13 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
       , inst_fun args Inferred
       = do { givens <- mapM zonkAppIdIfNeeded =<< getLexicalGivens
            ; predicate <- zonkAppTypeIfNeeded (varType binder)
+           ; let can_want = not (null args) ||
+                            maybe False (not . canZonkChangeAppType) expected_rho
            ; dict <- case Core.projectUniqueClassDict predicate givens of
                Core.ScopedDirectDict dict -> return dict
-               Core.ScopedSuperclassDict _ _ ->
+               Core.ScopedSuperclassDict _ _ | can_want ->
                  newScopedDictWanted fun_orig predicate
-               Core.ScopedNoDict | noFreeVarsOfType predicate ->
+               Core.ScopedNoDict | can_want, noFreeVarsOfType predicate ->
                  do { defer <- goptM Opt_DeferTypeErrors
                     ; when defer $
                         failWithTc $ TcRnRetainedQuantificationError (RetainedSolverType fun_ty)
@@ -5817,6 +5819,9 @@ That alias would change the index and could escape its binder.
 A partial application can end immediately after a written type argument.
 When final instantiation is required, apply the dictionary at that point.
 Otherwise IRESULT keeps the evidence binder in the returned type.
+If there are no remaining arguments, a fresh Wanted needs a fixed
+expected result. In an inferred result its evidence variable could
+escape. For example, GHCi discards the evidence bindings in :type +d.
 
 The Core index currently represents a selector on a variable operand.
 Reject a constructor or other non-variable before substituting it.
