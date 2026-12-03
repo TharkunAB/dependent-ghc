@@ -155,7 +155,7 @@ reject inner-unmatchable 'both applications must have matchable heads' Dependent
 import qualified Data.Type.Equality as E
 import Data.Kind (Type)
 import GHC.Matchability (U)
-bad :: forall (f :: Type %U -> Type) a. Bool
+bad :: forall (f :: Type %U -> Type) (a :: Type). Bool
 bad = Mode.reflectEq (E.inner (Refl :: f a :~: f a)) True
 HASKELL
 reject outer-nonapplication 'both applications must have matchable heads' DependentTypes <<'HASKELL'

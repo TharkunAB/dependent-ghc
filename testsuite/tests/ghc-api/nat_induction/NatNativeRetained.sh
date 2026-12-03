@@ -60,8 +60,8 @@ id: $unit
 key: $unit
 exposed: True
 exposed-modules: Sample.Rows Sample.WholeTransport
-import-dirs: $dir
-library-dirs: $dir
+import-dirs: "$dir"
+library-dirs: "$dir"
 hs-libraries: HS$unit
 depends: $base_id
 DATA
