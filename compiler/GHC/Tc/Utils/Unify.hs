@@ -2123,6 +2123,11 @@ tc_sub_type_ds pos ds_flag unify inst_orig ctxt ty_actual ty_expected
   , not (any isCallStackPredTy theta_actual)
   = pure idHsWrapper
 
+  -- See Note [Passing erased logical callbacks] in GHC.Tc.Gen.Expr.
+  | Argument{} <- snd pos
+  , logical_callback ty_actual || logical_callback ty_expected
+  = failWithTc (TcRnErasedLogicalModifierUnavailable ErasedLogicalContext)
+
   | definitely_poly ty_expected   -- See Note [Don't skolemise unnecessarily]
   , isRhoTyDS ds_flag ty_actual
   = do { traceTc "tc_sub_type (drop to equality)" $
@@ -2151,6 +2156,9 @@ tc_sub_type_ds pos ds_flag unify inst_orig ctxt ty_actual ty_expected
        ; return (sk_wrap <.> inner_wrap) }
   where
     (_, theta_actual, _) = tcSplitNestedSigmaTys ty_actual
+    logical_callback ty = case coreFullView ty of
+      ForAllTy _ (Bndr _ vis) _ -> forAllTermMode vis == LogicalMode
+      _ -> False
 
 {- Note [Identity subsumption and runtime foralls]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
