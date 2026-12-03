@@ -76,7 +76,6 @@ import GHC.Tc.Gen.Default
 import GHC.Tc.Utils.Env
 import GHC.Tc.Gen.Sig( TcSigInfo(..), completeSigPolyId_maybe, isCompleteHsSig, tcUserTypeSig, tcRules )
 import {-# SOURCE #-} GHC.HsToCore.Binds (dsHsWrapper, dsTopLHsBinds)
-import GHC.HsToCore.Monad (initDsTc)
 import GHC.Core (CoreExpr, flattenBinds)
 import qualified GHC.Core as Core
 import GHC.Core.FVs (exprSomeFreeVarsList)
@@ -93,7 +92,7 @@ import GHC.Tc.Gen.SourceTable (hasExprHole, hasPendingTypedSplice, sourceTableTy
                                sourceRuleOwners, sourceRuleOwnersAt, unverifiedLocalRuleOwners, visibleSourceMethodRules, unloadedSourceRuleHeads,
                                hasSourceMethodRule, hasSourceMethodRuleAt, hasUnverifiedSourceMethodRule, sourceLiteralWorkers, checkSourceMethodUses,
                                checkOptionalSourceUses, checkAndInstallSourceProofs,
-                               desugarLocalDefsForRuleCheck,
+                               desugarLocalDefsForRuleCheck, initDsTcNoPmCheck,
                                addSourceMethods, certifyLocalInstanceMethods,
                                finalCoreMapperOwner, finalCoreRuleConflict, finalCoreRuleConflictM,
                                sourceMapSelector, sourceTableDependencies)
@@ -799,8 +798,9 @@ tcRnSrcDecls explicit_mod_hdr export_ies decls
                 if defer_on
                   then pure env_u
                   else do
+                    let inst_binds = instanceRelevantBinds (tcg_insts env_u) (tcg_binds env_u)
                     (def_map, _) <- tryTcDiscardingErrs (pure (emptyNameEnv, emptyNameEnv))
-                                      (opportunisticOpenDefinitions (tcg_ev_binds env_u) (tcg_binds env_u))
+                                      (opportunisticOpenDefinitions (tcg_ev_binds env_u) inst_binds)
                     (m_binds, m_tables, m_dfuns) <- certifyLocalInstanceMethods env_u (nonDetNameEnvElts def_map)
                     if null m_dfuns
                       then pure env_u
@@ -4023,7 +4023,8 @@ localOpenDefinitions demands evidence binds = do
     (_, zonked_ev_binds, zonked, _, _, _, _) <- withReadOnlyFinalZonk $ zonkTopDecls evidence relevant [] [] [] []
     let collect_lets (Core.Let b e) = let (bs, body) = collect_lets e in (b : bs, body)
         collect_lets e              = ([], e)
-    (messages, proposal) <- initDsTc $
+    -- See Note [No pattern-match checks in certification] in GHC.Tc.Gen.SourceTable.
+    (messages, proposal) <- initDsTcNoPmCheck $
       dsHsWrapper (WpLet (EvBinds zonked_ev_binds)) $ \wrap_ev -> do
         core_prs <- dsTopLHsBinds (concatMap singleExport zonked)
         let (ev_core_binds, _) = collect_lets (wrap_ev (Core.Var unitDataConId))
@@ -4068,6 +4069,31 @@ closeLocalNames dependencies = foldM visit
           uses <- dependencies name
           foldM visit (extendNameSet checked name) (nameSetElemsStable uses)
 
+-- | Select bindings transitively reachable from local dictionary functions
+-- so 'certifyLocalInstanceMethods' does not zonk or desugar unrelated module
+-- bindings.
+instanceRelevantBinds :: [ClsInst] -> LHsBinds GhcTc -> LHsBinds GhcTc
+instanceRelevantBinds insts binds =
+  let named_binds =
+        [ (mkNameSet (map idName owners), bind, [idName b | b <- owners, isDFunId b])
+        | bind <- binds
+        , let owners = collectHsBindBinders CollNoDictBinders (unLoc bind)
+        , not (null owners) ]
+      roots = map (idName . is_dfun) insts ++ concatMap (\(_, _, ds) -> ds) named_binds
+  in if null roots
+       then []
+       else
+         let local_names = unionNameSets [os | (os, _, _) <- named_binds]
+             by_owner = mkNameEnv
+               [ (owner, bind) | (os, bind, _) <- named_binds, owner <- nameSetElemsStable os ]
+             deps name = case lookupNameEnv by_owner name of
+               Just bind -> Right (mkNameSet (localOpenReferences bind) `intersectNameSet` local_names)
+               Nothing   -> Right emptyNameSet
+         in case closeLocalNames deps emptyNameSet roots of
+              Right reachable ->
+                [ bind | (os, bind, _) <- named_binds, intersectsNameSet os reachable ]
+              Left () -> binds
+
 -- | Opportunistically desugar solved bindings (such as early source-table
 -- candidates, derived instances, and independent class instances) without
 -- failing when an unrelated binding cannot be observed.
@@ -4094,7 +4120,8 @@ opportunisticOpenDefinitions evidence binds = do
               [] -> action
               _  -> updGblEnv (\env -> env
                       { tcg_type_env = extendTypeEnvWithIds (tcg_type_env env) rep_ids }) action
-        (messages, proposal) <- with_rep_ids $ initDsTc $
+        -- See Note [No pattern-match checks in certification] in GHC.Tc.Gen.SourceTable.
+        (messages, proposal) <- with_rep_ids $ initDsTcNoPmCheck $
           dsHsWrapper (WpLet (EvBinds zonked_ev_binds)) $ \wrap_ev -> do
             core_prs <- dsTopLHsBinds (concatMap single_export zonked)
             let (ev_core_binds, _) = collect_lets (wrap_ev (Core.Var unitDataConId))

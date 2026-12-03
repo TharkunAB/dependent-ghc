@@ -13,7 +13,7 @@ module GHC.Tc.Gen.SourceTable
   , isFinalCoreIdentity, indexedProjectionSource, isFinalCoreReverseWrapper
   , sourcePairBuilderField, sourceRuleOwners, sourceTableOccurrence, tcLookupSourceTableId
   , sameTemplateType, sourceTableCoreTemplate
-  , desugarLocalDefsForRuleCheck, unverifiedLocalRuleOwners, unverifiedLocalRuleOwnersAtTc
+  , desugarLocalDefsForRuleCheck, initDsTcNoPmCheck, unverifiedLocalRuleOwners, unverifiedLocalRuleOwnersAtTc
   , hasUnverifiedSourceMethodRule, hasUnverifiedSourceMethodRuleAt, coreRuleTrustedOrVerified
   , withholdSourceBodies, withheldBodyUses, coreFamilyReductions, sourceEquationOwnerOcc, isImportedTableWithoutEquations
   , sourceTableCallees, sourceTableDependencies, sourceTableTypeUses, sourceTableFamilyUse
@@ -108,7 +108,8 @@ import GHC.Hs
 import {-# SOURCE #-} GHC.HsToCore.Binds (dsHsWrapper, dsTopLHsBinds)
 import {-# SOURCE #-} GHC.HsToCore.Expr (dsLExpr)
 import GHC.HsToCore.Errors.Ppr ()
-import GHC.HsToCore.Monad (initDsTc)
+import GHC.HsToCore.Errors.Types (DsMessage)
+import GHC.HsToCore.Monad (DsM, initDsTc)
 import GHC.HsToCore.Pmc.Utils (allPmCheckWarnings)
 import GHC.Iface.Binary (getWithUserData)
 import GHC.Iface.Env (lookupOrig)
@@ -144,7 +145,7 @@ import GHC.Tc.Zonk.Type (withReadOnlyFinalZonk, zonkTopDecls)
 import GHC.Types.Literal (Literal(LitNumber), LitNumType(LitNumInt))
 import GHC.Types.Avail (availsToNameSet)
 import GHC.Types.Basic (LeftOrRight(..), Origin(..), SourceTableOrigin(..), UnfoldingSource(VanillaSrc), isMarkedCbv, mkIntWithInf, pickLR)
-import GHC.Types.Error (errorsFound)
+import GHC.Types.Error (Messages, errorsFound)
 import GHC.Types.Id
   ( globaliseId, idArity, idCbvMarks_maybe, idCoreRules, idInfo, idInlineActivation, idInlinePragma, idJoinArity, idMult, idName
   , idType, idUnfolding, isClassOpId_maybe, isDataConId_maybe, isDataConWorkId_maybe, isFCallId, isJoinId, isPrimOpId_maybe
@@ -1506,7 +1507,8 @@ desugarLocalDefsForRuleCheck env = do
           single_export (L loc (XHsBindsLR (ab@AbsBinds{abs_exports = exports@(_ : _ : _)}))) =
             [L loc (XHsBindsLR (ab { abs_exports = [owner] })) | owner <- exports]
           single_export bind = [bind]
-      (msgs, mb_pairs) <- initDsTc $
+      -- See Note [No pattern-match checks in certification]
+      (msgs, mb_pairs) <- initDsTcNoPmCheck $
         dsHsWrapper (WpLet (EvBinds zonked_ev)) $ \wrap_ev -> do
           core_prs <- dsTopLHsBinds (concatMap single_export zonked_binds)
           let (ev_core_binds, _) = collect_lets (wrap_ev (Core.Var unitDataConId))
@@ -1757,7 +1759,8 @@ verifyLocalHsRuleEquational local_defs rule
       case zonked_rules of
         [L _ HsRule{ rd_bndrs = RuleBndrs{ rb_ext = bndrs }, rd_lhs = lhs_hs, rd_rhs = rhs_hs }]
           | all validEquationalRuleBinder bndrs -> do
-              (msgs, mb_pair) <- initDsTc $ (,) <$> dsLExpr lhs_hs <*> dsLExpr rhs_hs
+              -- See Note [No pattern-match checks in certification]
+              (msgs, mb_pair) <- initDsTcNoPmCheck $ (,) <$> dsLExpr lhs_hs <*> dsLExpr rhs_hs
               case mb_pair of
                 Just (lhs_core, rhs_core)
                   | not (errorsFound msgs)
@@ -6757,6 +6760,12 @@ On modules with many proof matches, this change reduces the allocation of
 the compiler by 5-8%.
 -}
 
+-- | Desugar inside 'TcM' with pattern-match exhaustiveness and overlap
+-- warnings disabled. See Note [No pattern-match checks in certification].
+initDsTcNoPmCheck :: DsM a -> TcM (Messages DsMessage, Maybe a)
+initDsTcNoPmCheck action =
+  updTopFlags (\df -> foldl' wopt_unset df allPmCheckWarnings) (initDsTc action)
+
 bindingCore :: LHsBind GhcTc -> Id -> TcM (Maybe Core.CoreExpr)
 bindingCore bind owner = do
     let mono_to_poly = case unLoc bind of
@@ -6764,8 +6773,7 @@ bindingCore bind owner = do
             [(abe_mono, Core.Var abe_poly) | ABE{abe_poly = abe_poly, abe_mono = abe_mono, abe_wrap = WpHole} <- exports]
           _ -> []
     -- See Note [No pattern-match checks in certification]
-    (messages, bindings) <- updTopFlags (\df -> foldl' wopt_unset df allPmCheckWarnings) $
-                              initDsTc (dsTopLHsBinds [bind])
+    (messages, bindings) <- initDsTcNoPmCheck (dsTopLHsBinds [bind])
     pure $ case bindings of
       Just core | not (errorsFound messages), [raw_rhs] <- [e | (i, e) <- fromOL core, idName i == idName owner] ->
         Just (unwrapMutualRec mono_to_poly raw_rhs)
