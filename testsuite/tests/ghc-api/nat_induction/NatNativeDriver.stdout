@@ -10,3 +10,5 @@ PASS mixed --make open-index equality -O0
 PASS mixed --make open-index equality -O2
 REJECT direct Refl at the open family index
 PASS rejected temporary outputs preserve the existing --make pair
+PASS source-hidden doubling transport -O0 (17,19)
+PASS source-hidden doubling transport -O2 (17,19)

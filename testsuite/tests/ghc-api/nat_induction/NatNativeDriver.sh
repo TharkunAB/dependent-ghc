@@ -138,3 +138,25 @@ grep -Fq 'unsupported checked native transport compilation mode' refused.log \
     || { cat refused.log >&2; exit 1; }
 sha256sum --quiet -c make-old.sha
 printf 'PASS rejected temporary outputs preserve the existing --make pair\n'
+
+for opt in 0 2; do
+    here="$work/double-$opt"
+    mkdir -p "$here"/{provider,client,interfaces}
+    cp "$fixtures/NativeNatSchema.hs" "$fixtures/NatNativeDoubleTransport.hs" "$here/provider/"
+    cp "$fixtures/NatNativeDoubleClient.hs" "$here/client/"
+    (
+        cd "$here/provider"
+        flags=("-O$opt" -dcore-lint -dstg-lint -odir ../interfaces -hidir ../interfaces)
+        "${ghc[@]}" "${flags[@]}" -c NativeNatSchema.hs
+        "${ghc[@]}" "${flags[@]}" -i../interfaces "$flag" -c NatNativeDoubleTransport.hs
+    )
+    (
+        cd "$here/client"
+        "${ghc[@]}" "-O$opt" -dcore-lint -dstg-lint -i -i../interfaces -c NatNativeDoubleClient.hs
+        nm -u NatNativeDoubleClient.o | grep -Eq 'NatNativeDoubleTransport_transport_(info|closure)$'
+        "${ghc[@]}" NatNativeDoubleClient.o ../interfaces/{NativeNatSchema,NatNativeDoubleTransport}.o -o run
+        result=$(./run)
+        test "$result" = '(17,19)'
+        printf 'PASS source-hidden doubling transport -O%s %s\n' "$opt" "$result"
+    )
+done

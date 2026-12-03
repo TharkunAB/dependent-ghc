@@ -1,7 +1,8 @@
 {-# LANGUAGE DataKinds, DependentTypes #-}
 module NativeNatTransportDecl
   (transport, transportCopy, transportElements, transportNumeral, alienZero,
-   overlappingZero, programmatic, wrongStep, nonfinite, transportFiber, otherFiber) where
+   overlappingZero, programmatic, wrongStep, nonfinite, transportFiber, otherFiber,
+   transportDouble, transportReset, wrongPredecessor, hiddenStep, differentBase) where
 
 import Data.Kind (Type)
 import GHC.TerminationMode (L)
@@ -19,3 +20,9 @@ nonfinite :: forall (n %L :: Count) a. Cells (StuckCount n) a -> Cells (StuckCop
 
 transportFiber :: forall (n %L :: Count) (p :: Count -> Type). p (Append n 'Empty) -> p n
 otherFiber :: forall (n %L :: Count) (p :: Count -> Type). p (Append n 'Empty) -> Cells n Bool
+
+transportDouble :: forall (n %L :: Count) a. Cells (DoubleCount n) a -> Cells (DoubleCopy n) a
+transportReset :: forall (n %L :: Count) a. Cells (Reset n) a -> Cells (ResetCopy n) a
+wrongPredecessor :: forall (n %L :: Count) a. Cells (DoubleCount n) a -> Cells (WrongPredecessor n) a
+hiddenStep :: forall (n %L :: Count) a. Cells (DoubleCount n) a -> Cells (HiddenStep n) a
+differentBase :: forall (n %L :: Count) a. Cells (DoubleCount n) a -> Cells (OffsetDouble n) a

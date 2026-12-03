@@ -49,6 +49,33 @@ type family DoubleCount (n :: Count) :: Count where
   DoubleCount 'Empty = 'Empty
   DoubleCount ('More n) = 'More ('More (DoubleCount n))
 
+type family DoubleCopy (n :: Count) :: Count where
+  DoubleCopy 'Empty = 'Empty
+  DoubleCopy ('More n) = 'More ('More (DoubleCopy n))
+
+type family Reset (n :: Count) :: Count where
+  Reset 'Empty = 'Empty
+  Reset ('More n) = Reset n
+
+type family ResetCopy (n :: Count) :: Count where
+  ResetCopy 'Empty = 'Empty
+  ResetCopy ('More n) = ResetCopy n
+
+type family WrongPredecessor (n :: Count) :: Count where
+  WrongPredecessor 'Empty = 'Empty
+  WrongPredecessor ('More n) = 'More ('More (WrongPredecessor 'Empty))
+
+type family DelayCount (n :: Count) :: Count where
+  DelayCount n = n
+
+type family HiddenStep (n :: Count) :: Count where
+  HiddenStep 'Empty = 'Empty
+  HiddenStep ('More n) = 'More ('More (DelayCount (HiddenStep n)))
+
+type family OffsetDouble (n :: Count) :: Count where
+  OffsetDouble 'Empty = 'More 'Empty
+  OffsetDouble ('More n) = 'More ('More (OffsetDouble n))
+
 type family StuckCount (n :: Count) :: Count where
   StuckCount 'Empty = StuckCount 'Empty
   StuckCount ('More n) = 'More (StuckCount n)
