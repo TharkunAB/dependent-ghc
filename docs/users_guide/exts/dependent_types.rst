@@ -887,8 +887,10 @@ matches on ``'x'#``. Readback keeps the sign bit of floating-point zero,
 so ``-0.0##`` and ``0.0##`` are distinct type literals. Open evaluation
 can also observe a boxed ``Float`` or ``Double`` when its primitive field
 evaluates to a literal. The checked equation for a boxed pair can also
-record an explicitly boxed literal such as ``F# 1.5#`` alongside a copied
-argument.
+record a literal such as ``1.5`` alongside a copied argument when
+desugaring produces ``F# 1.5#`` or ``D# 1.5##``. When desugaring produces a
+call to ``negate`` for ``-0.0``, the checked pair equation leaves that field
+opaque. Use ``D# (-0.0##)`` to record the negative zero as a literal.
 
 With :extension:`DependentTypes`, closed type families can infer unlifted
 kinds for their parameters and results from their equations. For example,

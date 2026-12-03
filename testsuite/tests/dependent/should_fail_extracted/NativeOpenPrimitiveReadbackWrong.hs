@@ -5,7 +5,7 @@ import Data.Proxy (Proxy)
 import Data.Type.Equality ((:~:)(Refl))
 import GHC.Exts (Double#, Int#, Word#)
 import NativeOpenPrimitiveReadbackProvider
-  (signed (..), unsigned (..), negativeZero (..), boxedNegativeZero (..))
+  (signed (..), unsigned (..), negativeZero (..), boxedNegativeZero (..), boxedNegativeZeroPair (..))
 
 type family IsWrongSigned (i :: Int#) :: Bool where
   IsWrongSigned 7# = True
@@ -30,3 +30,6 @@ doubleProof _ = Refl
 
 boxedDoubleProof :: forall (b :: Bool). Proxy b -> boxedNegativeZero b :~: (0.0 :: Double)
 boxedDoubleProof _ = Refl
+
+boxedDoublePairProof :: forall (b :: Bool). Proxy b -> boxedNegativeZeroPair b :~: '((0.0 :: Double), b)
+boxedDoublePairProof _ = Refl
