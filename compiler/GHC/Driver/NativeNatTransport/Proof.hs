@@ -92,10 +92,10 @@ checkProofUse bidirectional transport selects boxed tc = do
             (n, ps, l, r) <- transportIndices (idType transport)
             pure (n, ps, l, r, Nothing)
         Just actual -> do
-            (n, con, l, r, _) <- boxedTheorem (idType transport)
+            (n, ps, con, l, r, _) <- boxedTheorem (idType transport)
             require "boxed reflection must return the resolved Refl constructor"
                 (actual == dataConName con)
-            pure (n, [], l, r, Just con)
+            pure (n, ps, l, r, Just con)
     (proof_params, proof_body) <- splitProofParams params (idType proof)
     written_params <- case params of
         [] -> pure []
@@ -118,15 +118,13 @@ checkProofUse bidirectional transport selects boxed tc = do
     checkEquations shape refl owner written_params matches
     pure boxed_con
 
--- | Decode one erased logical index and a genuine homogeneous boxed equality.
-boxedTheorem :: Type -> Either String (TyVar, DataCon, Type, Type, Type)
-boxedTheorem ty = case coreFullView ty of
-    ForAllTy match (Bndr n flag) result
-      | match `eqType` unmatchableDataConTy
-      , isTyVar n, varTermMode n == LogicalMode
-      , cmpForAllTyFlagExactly flag (InvisibleForAll LogicalMode SpecifiedSpec) == EQ
-      , Just (con, l, r) <- equalityIndices (varType n) result -> Right (n, con, l, r, result)
-    _ -> Left "expected a boxed equality with one specified logical index binder"
+-- | Decode the logical telescope and a genuine homogeneous boxed equality.
+boxedTheorem :: Type -> Either String (TyVar, [TyVar], DataCon, Type, Type, Type)
+boxedTheorem ty = case splitLogicalIndices (coreFullView ty) of
+    Just (n, params, result)
+      | Just (con, l, r) <- equalityIndices (varType n) result ->
+          Right (n, params, con, l, r, result)
+    _ -> Left "expected a boxed equality at a specified logical index with optional logical parameters"
 
 equalityIndices :: Type -> Type -> Maybe (DataCon, Type, Type)
 equalityIndices domain result

@@ -147,3 +147,17 @@ open in the parameters, as `Join m k` does here. At each step the
 two reductions must put their own recursive endpoints under the
 same successor context. The parameters stay erased in the native
 entry, and the entry returns the original payload.
+
+A module can expose the boxed equality directly with the same checked
+premises and parameter order. Use the actual `Refl` constructor as
+the result of the marker.
+
+```haskell
+assoc ::
+  forall (n %L :: Length) (m %L :: Length) (k %L :: Length).
+  Join (Join n m) k :~: Join n (Join m k)
+assoc = reflectEq (associate @m @k n) Refl
+```
+
+The native entry contains the ordinary `Refl` value. An importing
+module can observe it with `seq` or match on it to use the equality.

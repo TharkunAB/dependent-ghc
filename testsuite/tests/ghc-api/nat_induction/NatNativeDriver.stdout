@@ -27,3 +27,6 @@ PASS source-hidden boxed equality -O2 cold and seq/case Refl
 REJECT boxed list theorem whose step drops the head
 PASS source-hidden boxed list equality -O0
 PASS source-hidden boxed list equality -O2
+REJECT reordered logical parameters for boxed associativity
+PASS source-hidden boxed associativity -O0 seq/case Refl
+PASS source-hidden boxed associativity -O2 seq/case Refl

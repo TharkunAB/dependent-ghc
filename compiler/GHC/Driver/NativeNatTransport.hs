@@ -510,10 +510,7 @@ checkTransportEntry lint families flags uniques ty = do
       (Just before@[BoxedRep (Just Lifted)], Just after@[BoxedRep (Just Lifted)]) ->
         primRepsCompatible (targetPlatform flags) before after
       _ -> False
-  case params of
-    [] -> checkIndexPremises lint families uniques n left right
-    m : k : [] -> checkRigidNatPremises lint n m k left right
-    _ -> Left "expected zero or two logical Nat parameters"
+  checkIndexPremises lint families uniques n params left right
   pure (TransportPayload source target)
 
 -- The source checker certifies the retained proof body and resolves Refl.
@@ -521,17 +518,18 @@ checkTransportEntry lint families flags uniques ty = do
 -- constructor. A boxed theorem has no runtime index or witness argument.
 checkBoxedEntry :: LintConfig -> FamInstEnvs -> [Unique] -> DataCon -> Type -> Either String NatRhs
 checkBoxedEntry lint families uniques expected ty = do
-  (n, con, left, right, result) <- boxedTheorem ty
+  (n, params, con, left, right, result) <- boxedTheorem ty
   require "expected the certified zero-payload lifted Refl constructor" $
     con == expected && null (dataConRuntimeRepStrictness con)
       && typePrimRep_maybe result == Just [BoxedRep (Just Lifted)]
-  checkIndexPremises lint families uniques n left right
+  checkIndexPremises lint families uniques n params left right
   pure (BoxedTheorem con result)
 
 -- | Validate the same nominal induction premises for transport and boxed equality.
-checkIndexPremises :: LintConfig -> FamInstEnvs -> [Unique] -> TyVar -> Type -> Type
+checkIndexPremises :: LintConfig -> FamInstEnvs -> [Unique] -> TyVar -> [TyVar] -> Type -> Type
                    -> Either String ()
-checkIndexPremises lint families uniques n left right =
+checkIndexPremises lint _ _ n [m, k] left right = checkRigidNatPremises lint n m k left right
+checkIndexPremises lint families uniques n [] left right =
   case inductionShape domain of
     Just (InductionShape _ zero successor []) -> do
       let succ_tc = promoteDataCon successor
@@ -553,6 +551,7 @@ checkIndexPremises lint families uniques n left right =
     Nothing -> Left "expected a closed Nat or list spine kind"
   where
     domain = varType n
+checkIndexPremises _ _ _ _ _ _ _ = Left "expected zero or two logical Nat parameters"
 
 -- | Check a common successor context with two rigid logical Nat parameters.
 -- See Note [Native induction with rigid Nat parameters].
