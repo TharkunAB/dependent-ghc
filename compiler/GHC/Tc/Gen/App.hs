@@ -79,7 +79,7 @@ import GHC.Core.FamInstEnv ( reduceTyFamApp_maybe )
 import GHC.Core.Make ( mkCharExpr, mkCoreTup, mkIfThenElse, mkIntegerExpr, mkNaturalExpr, mkWildCase )
 import GHC.Core.Multiplicity ( mkMultMul )
 import GHC.Core.Reduction ( Reduction(..), mkReduction )
-import GHC.Core.Termination ( isFiniteLogicalArgument )
+import GHC.Core.Termination ( isFiniteLogicalArgument, isFiniteLogicalIndex )
 import GHC.Core.Utils ( applyTypeToArgs, exprType, isVacuousRetainedBinder )
 import GHC.Core.FVs ( exprFreeVars, exprFreeVarsList )
 import GHC.Core.InstEnv ( ClsInst(is_tys), classNameInstances, lookupUniqueInstEnv, instanceDFunId )
@@ -147,6 +147,7 @@ import qualified Data.List.NonEmpty as NE
 import Data.Functor.Identity (Identity(..))
 import qualified Data.Map.Strict as Map
 import Data.Semigroup
+import Data.Tree ( Tree(Node) )
 
 import GHC.Prelude
 
@@ -8800,9 +8801,9 @@ tcLogicalErasedTypeApp :: Maybe (HsExpr GhcTc) -> Maybe HsAppTypeSource
                        -> LHsWcType GhcRn -> TcType -> TcM TcType
 tcLogicalErasedTypeApp fun source arg domain
   | Just HsVar{} <- fun
-  , Just expected <- logicalEnumerationTyCon_maybe domain
+  , Just (_, []) <- tcSplitTyConApp_maybe domain
   , HsWC { hswc_ext = [], hswc_body = written } <- arg
-  , HsTyVar _ _ name <- unLoc (ignoreParens written)
+  , Just tree <- writtenTree written []
   = do { deferred <- anyDeferHoleFlags
        ; th_lvl <- getThLevel
        ; let in_quote = case th_lvl of
@@ -8810,38 +8811,52 @@ tcLogicalErasedTypeApp fun source arg domain
                _ -> False
        ; when (deferred || in_quote) $ failWithTc TcRnErasedLogicalModifierUnavailable
        ; checked <- tcHsTypeAppWithSource source False arg domain
-       ; let written_name = unLocWithUserRdr name
-       ; finite <- case checked of
-           TyConApp tc []
-             | Just con <- isPromotedDataCon_maybe tc ->
-                 pure (dataConTyCon con == expected && dataConName con == written_name)
-           TyVarTy v -> do
-             binding <- tcLookupLcl_maybe written_name
-             pure $ case binding of
-               Just (ATyVar _ actual) ->
-                    isTcTyVar actual && isSkolemTyVar actual
-                 && varTermMode actual == LogicalMode && actual == v
-               _ -> False
-           _ -> pure False
+       ; env <- getLclEnvTypeEnv <$> getLclEnv
+       ; let finite = case align env emptyVarSet tree checked of
+               Just bound -> isFiniteLogicalIndex (`elemVarSet` bound) domain checked
+               Nothing -> False
        ; unless finite $ failWithTc TcRnErasedLogicalModifierUnavailable
        ; return checked }
   | otherwise
   = failWithTc TcRnErasedLogicalModifierUnavailable
+  where
+    writtenTree :: LHsType GhcRn -> [LHsType GhcRn] -> Maybe (Tree Name)
+    writtenTree ty fields = case unLoc (ignoreParens ty) of
+      HsAppTy _ head_ty field -> writtenTree head_ty (field : fields)
+      HsOpTy _ left op right | null fields -> writtenTree op [left, right]
+      HsTyVar _ _ rdr
+        | let name = unLocWithUserRdr rdr
+        , isDataConName name || (isTyVarName name && null fields)
+        -> Node name <$> traverse (\field -> writtenTree field []) fields
+      _ -> Nothing
+
+    align env bound (Node name []) (TyVarTy v)
+      | Just (ATyVar _ actual) <- lookupNameEnv env name
+      , isTcTyVar actual, isSkolemTyVar actual
+      , varTermMode actual == LogicalMode, actual == v
+      = Just (extendVarSet bound actual)
+    align env bound (Node name written) (TyConApp tc checked)
+      | Just con <- isPromotedDataCon_maybe tc
+      , dataConName con == name
+      , equalLength written checked
+      = foldM (\scope (w, c) -> align env scope w c) bound (zip written checked)
+    align _ _ _ _ = Nothing
 
 {- Note [Explicit erased logical arguments]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 A type checker metavariable is not a logical premise. Check the written
 argument before substituting it into the result or refining it from scoped
-dictionary constraints. The checked constructor must be the one named by
-the source, from the exact enumeration. For a variable, use the renamed
-occurrence to look up the skolem. The local environment can index a fresh
-skolem with its old source name. Check mode and identity on that binding.
+dictionary constraints. Compare each checked constructor with the name
+written at that node. For a variable, look up the renamed occurrence.
+The local environment can index a fresh skolem with its old source name.
+Check mode and identity on that binding. Give only these variables to
+'isFiniteLogicalIndex', which checks the domain and all field kinds.
 
 This pass checks applications to directly named functions. For an imported
 function, tcInferId obtains the signature from its interface. The flag
 establishes the mode of the specified binder, and its kind identifies the
-enumeration. The same operand checks apply to imported and local functions.
-They require no information about the function body.
+structural domain. The same operand checks apply to imported and local
+functions. They require no information about the function body.
 
 Reject generated applications and deferred errors. Other instantiation
 paths still reject logical binders.

@@ -85,7 +85,7 @@ nested field patterns, guards, or local bindings in the alternatives.
 
 A complete function signature can specify an erased logical argument in its
 outer telescope. The binder must be named and have a closed monomorphic
-lifted enumeration kind. For example:
+lifted structural kind. For example:
 
 ```haskell
 {-# LANGUAGE DataKinds, DependentTypes, ScopedTypeVariables, TypeApplications #-}
@@ -93,26 +93,27 @@ lifted enumeration kind. For example:
 import Data.Proxy (Proxy(..))
 import GHC.TerminationMode (L)
 
-data Colour = Red | Green
+data Nat = Zero | Succ Nat
 
-checked :: forall (c %L :: Colour). Proxy c
+checked :: forall (n %L :: Nat). Proxy n
 checked = Proxy
 
-forward :: forall (c %L :: Colour). Proxy c
-forward = checked @c
+forward :: forall (n %L :: Nat). Proxy ('Succ n)
+forward = checked @('Succ n)
 
-red :: Proxy 'Red
-red = checked @'Red
+one :: Proxy ('Succ 'Zero)
+one = checked @('Succ 'Zero)
 ```
 
 Supply the argument with a written `@` to a directly named function. A
 caller can use a local or imported function. For an imported function, the
-checker reads the binder mode and kind from its interface. It accepts a
-promoted constructor of the declared enumeration or the exact lexical
-variable bound by a logical forall. It rejects programmatic variables,
-wildcard arguments, implicit instantiation, derived arguments, and
-applications after a runtime argument or dictionary. Template Haskell
-formation and deferred checking remain disabled for this form.
+checker reads the binder mode and kind from its interface. A written
+argument can use a saturated monomorphic promoted constructor or the exact
+lexical variable bound by a logical forall. Each constructor field must meet
+the same rule at its declared kind. The checker rejects programmatic variables,
+wildcard arguments, implicit instantiation, type families, and applications
+after a runtime argument or dictionary. Template Haskell formation and
+deferred checking remain disabled for this form.
 
 ## Typing and evidence
 

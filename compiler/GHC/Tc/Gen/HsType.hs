@@ -4323,7 +4323,7 @@ tcLogicalArrow arg res mult ma = do
   when deferred $ failWithTc (TcRnLogicalArrowRestriction LogicalArrowDeferredErrors)
   return (FunTy FTF_Logical unmatchableDataConTy manyDataConTy arg' res')
 
--- | A closed structural domain for a monomorphic logical value argument.
+-- | A closed structural domain for a monomorphic logical argument.
 isStructuralLogicalDomain :: TcType -> Bool
 isStructuralLogicalDomain ty
   | Just (_, []) <- tcSplitTyConApp_maybe ty = isNativeClosedIndexType ty
@@ -12916,7 +12916,7 @@ bindExplicitTKBndrsX skol_mode@(SM { sm_parent = check_parent, sm_kind = ctxt_ki
                   { domain <- liftZonkM (zonkTcType (tyVarKind tv0))
                   ; deferred <- or <$> mapM goptM [Opt_DeferTypeErrors, Opt_DeferTypedHoles,
                                                   Opt_DeferOutOfScopeVariables]
-                  ; unless (not deferred && isJust (logicalEnumerationTyCon_maybe domain)) $
+                  ; unless (not deferred && isStructuralLogicalDomain domain) $
                       failWithTc TcRnErasedLogicalModifierUnavailable
                   ; pure (setVarTermMode LogicalMode tv0) }
                 _ -> pure tv0

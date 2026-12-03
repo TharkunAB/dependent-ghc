@@ -44,6 +44,7 @@ for opt in O0 O2; do
         )
         "$ghc" -B"$libdir" --show-iface interfaces/SystemDEErasedLogicalProvider.hi > provider.iface
         grep -Fq 'forall (c %L :: Colour).' provider.iface
+        grep -Fq 'forall (n %L :: Nat).' provider.iface
         (
             cd client
             cp "$root/SystemDEErasedLogicalClient.hs" .
@@ -52,9 +53,21 @@ for opt in O0 O2; do
                 ../interfaces/SystemDEErasedLogicalProvider.o -o logical
             ./logical
 
-            for variant in PROGRAMMATIC NO_ARGUMENT WILDCARD; do
+            for variant in PROGRAMMATIC NO_ARGUMENT WILDCARD PROGRAMMATIC_TAIL \
+                           NO_NAT_ARGUMENT WILDCARD_TAIL FAMILY_TAIL; do
                 reject GHC-43987 -i../interfaces -D"$variant" SystemDEErasedLogicalClient.hs
             done
+            reject GHC-83865 -i../interfaces -DWRONG_TAIL_KIND SystemDEErasedLogicalClient.hs
+
+            cat > Deferred.hs <<'HASKELL'
+{-# LANGUAGE DataKinds, TypeApplications #-}
+module Deferred (result) where
+import Data.Proxy (Proxy)
+import qualified SystemDEErasedLogicalProvider as Nat
+result :: Proxy ('Nat.Succ 'Nat.Zero)
+result = Nat.checkedNat @('Nat.Succ 'Nat.Zero)
+HASKELL
+            reject GHC-43987 -i../interfaces -fdefer-type-errors Deferred.hs
         )
     )
 done
