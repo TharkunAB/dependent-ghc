@@ -5831,18 +5831,25 @@ checkLogicalEnumArgument dom arg = setSrcSpanA (getLoc arg) $ do
   lcl <- getLclEnvTypeEnv <$> getLclEnv
   let finite tc (L _ (HsPar _ inner)) = finite tc inner
       finite tc (L _ (HsVar _ (L _ (WithUserRdr _ name))))
-        | isDataConName name = any ((== name) . dataConName) (tyConDataCons tc)
+        | isDataConName name = do
+            thing <- tcLookupGlobal name
+            case thing of
+              AConLike (RealDataCon con) -> pure (dataConTyCon con == tc)
+              _ -> pure False
         | Just (ATcId { tct_id = v }) <- lookupNameEnv lcl name
-        = varTermMode v == LogicalMode && idType v `tcEqType` dom
-      finite _ _ = False
-  unless (maybe False (`finite` arg) (logicalEnumerationTyCon_maybe dom)) $
-    failWithTc (TcRnLogicalArrowRestriction LogicalArrowOperand)
+        = pure (varTermMode v == LogicalMode && idType v `tcEqType` dom)
+      finite _ _ = pure False
+  valid <- maybe (pure False) (\tc -> finite tc arg) (logicalEnumerationTyCon_maybe dom)
+  unless valid $
+    failWithTc (TcRnLogicalArrowRestriction
+      (if dom `tcEqType` boolTy then LogicalArrowOperand else LogicalArrowEnumOperand))
 
 {- Note [Ordinary source logical arrows]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-The source domain is a closed monomorphic lifted enumeration. Check a
-nullary constructor by its renamed Name in the expected datatype's
-constructor list. A checked logical variable pattern supplies the other
+The source domain is a closed monomorphic lifted enumeration. Resolve an
+already renamed constructor name and compare the actual data constructor's
+parent with the domain. A pattern synonym does not supply a constructor
+value by this rule. A checked logical variable pattern supplies the other
 premise. Use the lexical TcId and check its type against the domain.
 Ordinary type checking checks the expression against that same type.
 Imported value definitions, programmatic variables, and call results

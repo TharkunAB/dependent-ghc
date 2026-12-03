@@ -2320,10 +2320,12 @@ instance Diagnostic TcRnMessage where
         text "Modifier" <+> pprHsModifier mod <+> text "has kind" <+> quotes (ppr kind)
     TcRnLogicalArrowRestriction reason -> mkSimpleDecorated $ case reason of
       LogicalArrowShape ->
-        text "A logical arrow requires a closed monomorphic lifted enumeration argument, a Bool result, multiplicity Many and unmatchable matching."
+        text "A logical arrow requires a closed lifted enumeration with no type parameters, a Bool result, multiplicity Many and unmatchable matching."
       LogicalArrowBinder ->
         text "A logical arrow requires a variable parameter."
       LogicalArrowOperand ->
+        text "A logical argument must be True, False, or a variable bound by a logical arrow."
+      LogicalArrowEnumOperand ->
         text "A logical argument must be a nullary constructor of the expected enumeration type or a variable bound by a logical arrow."
       LogicalArrowImplicitApplication ->
         text "This implicit application cannot consume an argument of a logical arrow."

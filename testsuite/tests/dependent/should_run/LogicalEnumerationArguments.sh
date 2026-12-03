@@ -29,7 +29,7 @@ cd diagnostics
 reject() {
     local name=$1 message=$2 status=0
     {
-        printf '{-# LANGUAGE DependentTypes #-}\nmodule Reject where\n'
+        printf '{-# LANGUAGE DependentTypes, PatternSynonyms #-}\nmodule Reject where\n'
         printf 'import GHC.TerminationMode (L)\nimport qualified LogicalEnumerationProvider as Paint\n'
         cat
     } > Reject.hs
@@ -50,16 +50,21 @@ data Other = Red
 bad :: Bool
 bad = Paint.isRed Red
 HASKELL
-reject computed-operand 'A logical argument must be a nullary constructor' <<'HASKELL'
+reject pattern-synonym 'A logical argument must be a nullary constructor' <<'HASKELL'
+pattern Crimson = Paint.Red
+bad :: Bool
+bad = Paint.isRed Crimson
+HASKELL
+reject computed-operand 'A logical argument must be True, False' <<'HASKELL'
 bad :: Bool
 bad = Paint.acceptsBool (Paint.isRed Paint.Red)
 HASKELL
-reject parameterized-enumeration 'A logical arrow requires a closed monomorphic lifted enumeration argument' <<'HASKELL'
+reject parameterized-enumeration 'A logical arrow requires a closed lifted enumeration with no type parameters' <<'HASKELL'
 data Option a = This | That
 bad :: Option Bool %L -> Bool
 bad _ = True
 HASKELL
-reject non-bool-result 'A logical arrow requires a closed monomorphic lifted enumeration argument' <<'HASKELL'
+reject non-bool-result 'A logical arrow requires a closed lifted enumeration with no type parameters' <<'HASKELL'
 bad :: Paint.Colour %L -> Paint.Colour
 bad colour = colour
 HASKELL

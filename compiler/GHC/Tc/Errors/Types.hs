@@ -5506,6 +5506,7 @@ data LogicalArrowRestriction
   = LogicalArrowShape
   | LogicalArrowBinder
   | LogicalArrowOperand
+  | LogicalArrowEnumOperand
   | LogicalArrowImplicitApplication
   | LogicalArrowWrapper
   | LogicalArrowDeferredErrors
