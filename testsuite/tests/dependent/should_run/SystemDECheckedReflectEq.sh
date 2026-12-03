@@ -58,6 +58,7 @@ reject off 'reflectEq requires DependentTypes' NoDependentTypes <<'HASKELL'
 bad :: Bool
 bad = Mode.reflectEq (Refl :: Bool :~: Bool) True
 HASKELL
+grep -Fm1 '[GHC-93017]' off.log
 reject partial 'Use reflectEq with exactly two arguments' DependentTypes <<'HASKELL'
 bad = Mode.reflectEq (Refl :: Bool :~: Bool)
 HASKELL

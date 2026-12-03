@@ -54,6 +54,9 @@ for opt in O0 O2; do
         reject GHC-43987 -DBAD_DOMAIN SystemDEErasedLogical.hs
         expect_text 'An erased logical binder requires a closed lifted structural kind with no type parameters.'
         expect_source SystemDEErasedLogical.hs 'wrong :: forall (c %L :: Bool -> Bool). Proxy c'
+        if [[ $opt == O0 ]]; then
+            grep -Fm1 '[GHC-43987]' reject.log
+        fi
         reject GHC-43987 -DBAD_FORMATION -XRankNTypes SystemDEErasedLogical.hs
         expect_text 'An erased logical binder must be written, named and specified in the outer forall of a complete function signature.'
         expect_source SystemDEErasedLogical.hs 'wrong :: Bool -> (forall (c %L :: Colour). Proxy c)'

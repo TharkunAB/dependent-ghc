@@ -3,7 +3,7 @@ set -euo pipefail
 
 compiler=$1
 shift
-flags=(-v0 -fforce-recomp -package-env - "$@")
+flags=(-v0 -fforce-recomp -package-env - -fdiagnostics-color=never "$@")
 
 "$compiler" "${flags[@]}" -c SystemDEProgrammaticOff.hs
 sed '/OPTIONS_GHC/d' SystemDEProgrammaticOff.hs > SystemDEProgrammaticWarn.hs
@@ -22,3 +22,4 @@ for mode in LOGICAL PROGRAMMATIC; do
   fi
   grep -Fq '[GHC-57429]' "$mode.log"
 done
+grep -Fm1 '[GHC-57429]' LOGICAL.log

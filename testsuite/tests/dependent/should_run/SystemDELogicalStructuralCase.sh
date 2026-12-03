@@ -26,5 +26,8 @@ for opt in O0 O2; do
                 exit 1
             fi
         done
+        if [[ $opt == O2 ]]; then
+            grep -Fm1 '[GHC-89317]' MISSING.log
+        fi
     )
 done
