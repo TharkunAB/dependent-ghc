@@ -117,6 +117,8 @@ TotalityThreadPreserver:
 	    $$opt/iface > $$opt/verdicts; \
 	  grep -Fxq 'peel total' $$opt/verdicts || { cat $$opt/verdicts; exit 1; }; \
 	  grep -Fxq 'permute total' $$opt/verdicts; \
+	  grep -Fxq 'rankedPeel total' $$opt/verdicts || { cat $$opt/verdicts; exit 1; }; \
+	  grep -Fxq 'rankedAgain total' $$opt/verdicts; \
 	  grep -Fxq 'badPeel unknown (too-many-graphs)' $$opt/verdicts; \
 	  grep -Fxq 'badPermute unknown (too-many-graphs)' $$opt/verdicts; \
 	  grep -Eq '^castLike unknown \(no-decrease ' $$opt/verdicts; \
