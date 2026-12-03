@@ -709,7 +709,7 @@ charPrimLitTyConKey :: KnownKey
 charPrimLitTyConKey = mkPreludeTyConUnique 421
 
 logicalFunTyConKey :: KnownKey
-logicalFunTyConKey = mkPreludeTyConUnique 422
+logicalFunTyConKey = mkPreludeTyConUnique 423
 
 unsafeUnpackJSStringUtf8ShShKey  = mkPreludeMiscIdUnique 805
 
