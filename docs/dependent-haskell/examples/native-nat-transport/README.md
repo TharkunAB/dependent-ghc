@@ -6,6 +6,8 @@ The compiler checks the two indexed types at their actual common logical binder.
 
 Use `--proof SOURCE BINDING` to require a matching retained induction definition. GHC checks the named definition in ordinary Haskell source. Its retained logical Nat binder and its ordered `:~:` endpoints must agree with the transport's erased binder and indices. The accepted proof has two unguarded equations. The base returns `Refl`. The successor matches on the same proof at the lexical predecessor and returns `Refl` in that branch. The native producer independently checks the family equations before generating any code. The proof file is checked only at compile time. [Retained proof](RetainedProof.hs)
 
+Proof mode requires GHC's normal `-fwrite-if-self-recomp` setting. The interface records the proof file and the extra source files GHC reports, including CPP includes. The normal producer freshness check compares their contents. A proof edit requires a fresh check and may leave the exported ABI unchanged. Run the standalone producer again to certify the changed source.
+
 Build the tool with an experimental GHC that exposes `GHC.Driver.NativeNatTransport` in the `ghc` package. Keep the tool and object files in a private directory.
 
 ```bash
