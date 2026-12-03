@@ -7944,6 +7944,9 @@ mkAppTyM :: Subst
 --    typeKind arg = tyVarKind (binderVar bndr)
 -- This must be true after zonking (precondition 1), but it's not
 -- required for the (PKTI).
+mkAppTyM _ _ (Named (Bndr _ flag)) _
+  | forAllTermMode flag == LogicalMode
+  = failWithTc TcRnErasedLogicalModifierUnavailable
 mkAppTyM subst fun ki_binder arg
   | -- See Note [mkAppTyM]: Nasty case 2
     TyConApp tc args <- fun

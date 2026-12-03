@@ -42,6 +42,13 @@ Omitting a mode or writing `%P` selects the programmatic mode. Multiplicity, ter
 
 The checked ordinary source form supports `E %L -> R`. Both `E` and `R` must be closed lifted enumerations with no type parameters. Examples include `Bool`, `Ordering`, and `data Colour = Red | Green | Blue`. This form uses multiplicity `Many` and matchability `U`. Pass a nullary constructor of `E` or a variable bound by a logical arrow with that type. The body can return any ordinary Haskell expression of type `R`. The result of a call supplying a logical argument is still programmatic. To pass an enumeration to another logical arrow, supply a constructor or a variable already bound by a logical arrow.
 
+Logical erased foralls remain unavailable in source. The visible type
+application checker and the main implicit term and kind instantiators reject
+these binders before substituting an argument. An erased logical source
+binder needs a checked explicit argument and a lexical premise for any
+forwarded logical type variable. Inferred arguments need their own rule.
+Type erasure alone does not establish that premise.
+
 ## Typing and evidence
 
 A logical term can be used programmatically at the same type. This subsumption rule has a direction. An FC coercion is symmetric, so binder congruence must require the same termination mode at both ends at every role. Distinguish the termination mode of a binder from its relevance at runtime and its visibility in source. Resurrecting a context for an erased argument makes its variables relevant and preserves their termination modes. [Typing and resurrection](https://github.com/yiyunliu/LogicProgram/blob/ad37a65ffac3822040ea8a6094b86f16e62bf2c7/coq/lp.ott#L687) · [Subsumption](https://github.com/yiyunliu/LogicProgram/blob/ad37a65ffac3822040ea8a6094b86f16e62bf2c7/coq/subsumption.v#L47)

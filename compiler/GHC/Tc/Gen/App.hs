@@ -4464,7 +4464,8 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
       , let no_tvs   = null tvs
             no_theta = null theta
       , not (no_tvs && no_theta)
-      = do { selected <- case plan of
+      = do { mapM_ (checkProgrammaticForAllInstantiation . snd) tvs
+           ; selected <- case plan of
                 Just (_ : _) -> return plan
                 _ | not prefix_only, not no_tvs
                   , DepDictTy{} <- coreFullView body2
@@ -9814,6 +9815,7 @@ tc_inst_forall_arg conc_tvs (ma, tvb, inner_ty) source hs_ty
              mb_conc = lookupNameEnv conc_tvs tv_nm
              is_kind_arg = any (elemVarSet tv . tyCoVarsOfType . tyVarKind . binderVar . snd)
                                (fst (splitForAllForAllTyBinders inner_ty))
+       ; checkProgrammaticForAllInstantiation tv
        ; ty_arg0 <- tcHsTypeAppWithSource source is_kind_arg hs_ty kind
 
        -- Is this type variable required to be instantiated to a concrete type?

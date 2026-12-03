@@ -25,7 +25,12 @@ import GHC.Iface.Load (synthUninterpretedFamilySpec)
 import GHC.Iface.Syntax (IfaceExpr (..))
 import GHC.Iface.Type (IfaceForAllTyFlag (..))
 import GHC.IfaceToCore (tcIfaceExpr)
-import GHC.Tc.Utils.Monad (initIfaceLcl, initIfaceLoad)
+import GHC.Tc.Errors.Ppr ()
+import GHC.Tc.Module (runTcInteractive)
+import GHC.Tc.Types.Origin (CtOrigin(OccurrenceOf))
+import GHC.Tc.Utils.Instantiate (tcInstInvisibleTyBindersN, topInstantiate)
+import GHC.Tc.Utils.Monad (TcMPluginHandling(NoTcMPlugins), initIfaceLcl, initIfaceLoad)
+import GHC.Types.Error (Diagnostic(diagnosticCode), DiagnosticCode(..), errMsgDiagnostic, getMessages, isEmptyMessages)
 import GHC.Types.Id (mkSysLocal)
 import GHC.Types.Name (mkSysTvName, mkSystemVarName)
 import GHC.Types.Unique (mkUniqueGrimilyWithTag)
@@ -139,6 +144,21 @@ main = do
     (isNothing (lintCallback (project LogicalMode)))
   check "ordinary case analysis supplies no finite-field evidence"
     (isJust (lintCallback (project ProgrammaticMode)))
+  let checkInstantiation label mode errors result =
+        check label $ case mode of
+          ProgrammaticMode -> isJust result && isEmptyMessages errors
+          LogicalMode -> isNothing result && any unavailable (getMessages errors)
+      unavailable message =
+        diagnosticCode (errMsgDiagnostic message) == Just (DiagnosticCode "GHC" 43987)
+  forM_ [ProgrammaticMode, LogicalMode] $ \mode ->
+    forM_ [Specified, Inferred] $ \visibility -> do
+      let flag = setForAllTermMode mode visibility
+      (termErrors, termResult) <- runTcInteractive NoTcMPlugins env $
+        topInstantiate (OccurrenceOf (varName a)) (ty a flag)
+      checkInstantiation "implicit erased term instantiation" mode termErrors termResult
+      (kindErrors, kindResult) <- runTcInteractive NoTcMPlugins env $
+        tcInstInvisibleTyBindersN Nothing 1 (forallTy flag a liftedTypeKind)
+      checkInstantiation "implicit erased kind instantiation" mode kindErrors kindResult
   forM_ [Let (NonRec field actual) (callAt field), project LogicalMode] $ \body -> do
     let closed = Lam callback body
     decoded <- decode (toIfaceExpr closed)

@@ -12,6 +12,7 @@ module GHC.Tc.Utils.Instantiate (
      topSkolemise, topSkolemiseWith, SkolemisePurpose(..),
      skolemiseRequired, tcRuntimeForAllBndrs,
      topInstantiate, tcInstInvisibleTypeWitness,
+     checkProgrammaticForAllInstantiation,
      instCall, instDFunType, instStupidTheta, instTyVarsWith,
      newWanted, newWanteds,
 
@@ -347,7 +348,8 @@ topInstantiate orig sigma
   | (tvs,   phi_ty)  <- tcSplitSomeForAllTyVars isInvisibleForAllTyFlag sigma
   , (theta, body_ty) <- tcSplitPhiTy phi_ty
   , not (null tvs && null theta)
-  = do { (subst, inst_tvs) <- newMetaTyVarsX empty_subst (map snd tvs)
+  = do { mapM_ (checkProgrammaticForAllInstantiation . snd) tvs
+       ; (subst, inst_tvs) <- newMetaTyVarsX empty_subst (map snd tvs)
            -- No need to worry about concrete tyvars here (c.f. instantiateSigmaQL)
            -- See Note [Representation-polymorphism checking built-ins]
            -- in GHC.Tc.Utils.Concrete.
@@ -377,6 +379,14 @@ topInstantiate orig sigma
   where
     empty_subst = mkEmptySubst (mkInScopeSet (tyCoVarsOfType sigma))
 
+
+-- | Reject instantiation until the caller can check a logical type argument.
+-- Splitting a forall can discard the flag. 'mkForAllTy' copies the mode to
+-- the bound variable so an instantiator can still check it.
+checkProgrammaticForAllInstantiation :: TyVar -> TcM ()
+checkProgrammaticForAllInstantiation tv =
+  when (varTermMode tv == LogicalMode) $
+    failWithTc TcRnErasedLogicalModifierUnavailable
 
 instTyVarsWith :: CtOrigin -> [TyVar] -> [TcType] -> TcM Subst
 -- Use this when you want to instantiate (forall a b c. ty) with
@@ -722,6 +732,8 @@ tcInstInvisibleTyBinder :: Maybe TypeOrKind -> Subst -> TyVar -> TcM (Subst, TcT
 -- Called only to instantiate kinds, in user-written type signatures
 
 tcInstInvisibleTyBinder mode subst tv
+  | varTermMode tv == LogicalMode
+  = failWithTc TcRnErasedLogicalModifierUnavailable
   -- See Note [Implicit ordinary-arrow matchability] in GHC.Tc.Gen.HsType.
   -- Nothing defers the default for a checked declaration kind.
   | tcEqType (substTy subst (tyVarKind tv)) matchabilityTy
