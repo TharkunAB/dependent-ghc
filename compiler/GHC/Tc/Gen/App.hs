@@ -4580,7 +4580,7 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
     -- See Note [Applying a scoped dictionary].
     go1 plan fun_orig pos acc fun_ty args
       | DepDictTy binder _ <- coreFullView fun_ty
-      , not (null args), inst_fun args Inferred
+      , inst_fun args Inferred
       = do { givens <- mapM zonkAppIdIfNeeded =<< getLexicalGivens
            ; predicate <- zonkAppTypeIfNeeded (varType binder)
            ; dict <- case Core.projectUniqueClassDict predicate givens of
@@ -4596,7 +4596,7 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
            ; let evidence = Core.Var dict
                  wrap = mkWpEvApps [EvExpr evidence]
            ; go plan fun_orig pos (addArgWrap wrap acc) (applyTypeToArgs fun_ty [evidence]) args }
-    go1 _ _ _ _ fun_ty _
+    go1 _ _ _ _ fun_ty (_ : _)
       | DepDictTy{} <- coreFullView fun_ty
       = failWithTc $ TcRnRetainedQuantificationError (RetainedSolverType fun_ty)
 
@@ -5813,6 +5813,10 @@ dependency a -> b to determine b.
 At the call, prefer the unique lexical Given with the exact predicate.
 A Wanted for the same predicate can produce a fresh let-bound alias.
 That alias would change the index and could escape its binder.
+
+A partial application can end immediately after a written type argument.
+When final instantiation is required, apply the dictionary at that point.
+Otherwise IRESULT keeps the evidence binder in the returned type.
 
 The Core index currently represents a selector on a variable operand.
 Reject a constructor or other non-variable before substituting it.

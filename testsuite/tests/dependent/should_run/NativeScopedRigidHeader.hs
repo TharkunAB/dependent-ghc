@@ -40,7 +40,7 @@ refined :: forall a b. Known a b -> Marked (7 :: Int)
 refined BoolInt = direct @a @b True
 
 observe :: forall a b. Known a b -> Evidence a b -> a -> b
-observe BoolInt Evidence x = case direct @a @b x of Marked y -> y
+observe BoolInt Evidence x = case alias @a @b x of Marked y -> y
 {-# NOINLINE observe #-}
 
 main :: IO ()
