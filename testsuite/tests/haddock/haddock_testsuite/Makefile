@@ -105,6 +105,15 @@ HaddockDependentSignatures:
 	grep -Fxq 'acceptsOpen :: forall (f :: Type %U -> Type). Proxy f -> Proxy f' pages/signatures.txt
 	grep -Fq 'Type %U -&gt; Type' pages/HaddockDependentSignatures.html
 
+.PHONY: HaddockPromotedTermLinks
+HaddockPromotedTermLinks:
+	'$(HADDOCK)' -B "$$('$(TEST_HC)' --print-libdir)" --html \
+	     --odir pages --package-name=promoted-links --package-version=1 \
+	     HaddockPromotedTermLinksPrim.hs HaddockPromotedTermLinks.hs > haddock.out 2>&1
+	! grep -Fq 'could not find link destinations for:' haddock.out
+	grep -Eq 'href="[^"]*#v:myId"' pages/HaddockPromotedTermLinks.html
+	grep -Eq 'href="[^"]*#v:-46--61--61-"' pages/HaddockPromotedTermLinks.html
+
 # Check that `haddock --incremental` looks for the module in the
 # unit given by `-this-unit-id`.
 .PHONY: haddockIncrementalUnitId
