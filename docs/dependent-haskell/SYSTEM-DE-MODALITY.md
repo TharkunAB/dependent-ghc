@@ -59,6 +59,12 @@ The checked ordinary source form supports `A %L -> R`. The argument type `A` and
 
 A caller can supply a saturated constructor with no type arguments or a variable bound by a logical arrow at the expected type. Each constructor field must meet the same rule, including fields that Haskell evaluates lazily. For `data Flags = Flags Bool Bool`, the checker accepts `Flags True False`. It rejects `Flags True x` if `x` has an ordinary programmatic binding. This check is static and leaves field evaluation unchanged.
 
+A logical value argument can share a checked value with a nonrecursive
+`let`. For example, `let x = Succ n; y = x in Succ y` checks if `n` has
+a logical binding. Each simple binding must have a constructor or lexical
+variable at the head of its right-hand side. Every right-hand side must
+check, including an unused one. This rule also applies under `Strict`.
+
 The body can return any ordinary Haskell expression of type `R`. A call result is programmatic even when the argument is logical. It can contain a partial field. Observing the outer constructor does not force its lazy fields.
 
 A caller can also supply `if b then Red else Green` when `b` is logical

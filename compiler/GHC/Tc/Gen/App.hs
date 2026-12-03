@@ -6054,6 +6054,8 @@ checkLogicalSourceArgument dom arg = setSrcSpanA (getLoc arg) $ do
       witness locals expected args (L _ e) = case e of
         HsPar _ inner -> witness locals expected args inner
         HsApp _ fun operand -> witness locals expected (operand : args) fun
+        HsLet _ (L _ (HsValBinds _ (XValBindsLR (HsVBG groups [])))) body
+          | null args -> bindings locals expected groups body
         HsIf _ condition yes no | null args ->
           mkIfThenElse <$> witness locals boolTy [] condition
                        <*> witness locals expected [] yes <*> witness locals expected [] no
@@ -6076,6 +6078,26 @@ checkLogicalSourceArgument dom arg = setSrcSpanA (getLoc arg) $ do
           | null args
           , Just v <- lexical locals name
           , idType v `tcEqType` expected -> return (Core.Var v)
+        _ -> mzero
+
+      bindings locals expected [] body = witness locals expected [] body
+      bindings locals expected ((NonRecursive, [L _ FunBind{ fun_id = L _ name, fun_matches = matches }]) : rest) body
+        | Just rhs <- lazyLetRhs matches = do
+            ty <- bindingDomain locals rhs
+            value <- witness locals ty [] rhs
+            let binder = mkLocalId name ManyTy ty
+            result <- bindings (extendNameEnv locals name binder) expected rest body
+            -- Check even an unused RHS. See Note [Ordinary source logical arrows].
+            return (Core.Case value binder expected [Core.Alt Core.DEFAULT [] result])
+      bindings _ _ _ _ = mzero
+
+      bindingDomain locals expr = case unLoc (stripParensLHsExpr expr) of
+        HsApp _ fun _ -> bindingDomain locals fun
+        HsVar _ (L _ ident@(WithUserRdr _ name))
+          | isDataConName name -> do
+              RealDataCon con <- liftMaybeT (tcLookupConLike ident)
+              return (dataConOrigResTy con)
+          | otherwise -> MaybeT (pure (idType <$> lexical locals name))
         _ -> mzero
 
       branch locals tc expected (L _ Match
@@ -6117,6 +6139,12 @@ Checking it supplies no evidence about the result or the function body.
 For an ordinary if-expression, construct the same Boolean case as the
 desugarer. Check the guard and both branches. A rebindable conditional
 renames to an application of the selected function. It uses the call rule.
+
+For a nonrecursive let, read the RHS domain from a constructor or lexical
+variable at the head. Extend the scope only after checking that RHS.
+Use a case in the proof witness to check both the RHS and the body, even
+if the body ignores the binder. This also covers modules with Strict.
+The desugarer still receives the original let.
 
 For a case on a lexical variable, build one alternative per explicit
 constructor pattern. The field Ids have the constructor's field types.

@@ -26,6 +26,18 @@ for opt in O0 O2; do
                 exit 1
             fi
         done
+        for strict in -XStrict -XNoStrict; do
+            "$ghc" "${flags[@]}" "$strict" -fno-code SystemDELogicalStructuralCase.hs
+            for variant in UNUSED_PROGRAMMATIC SHADOWED_LET RECURSIVE_LET PARTIAL_FIELD_LET; do
+                status=0
+                "$ghc" "${flags[@]}" "$strict" -fno-code -D"$variant" SystemDELogicalStructuralCase.hs \
+                    >"$variant.log" 2>&1 || status=$?
+                if [[ $status != 1 ]] || ! grep -Fq '[GHC-89317]' "$variant.log"; then
+                    cat "$variant.log" >&2
+                    exit 1
+                fi
+            done
+        done
         if [[ $opt == O2 ]]; then
             grep -Fm1 '[GHC-89317]' MISSING.log
         fi
