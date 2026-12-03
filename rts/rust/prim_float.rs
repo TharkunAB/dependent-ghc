@@ -1,3 +1,17 @@
+/// Convert an RTS word to a binary32 value.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn hs_word2float32(value: usize) -> f32 {
+    value as f32
+}
+
+/// Convert an RTS word to a binary64 value.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn hs_word2float64(value: usize) -> f64 {
+    value as f64
+}
+
 /// Decode an IEEE binary32 value into GHC's signed mantissa and exponent.
 ///
 /// # Safety
