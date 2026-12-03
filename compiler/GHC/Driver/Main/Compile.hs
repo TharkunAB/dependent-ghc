@@ -553,9 +553,9 @@ hscGenHardCode = hscGenHardCodeInternal Nothing
 -- Add it after Core and STG optimization of the ordinary module.
 hscGenHardCodeWithNativeBinding :: Name -> CgStgTopBinding -> HscEnv -> CgGuts -> ModLocation -> FilePath
                                -> IO (FilePath, Maybe FilePath, [(ForeignSrcLang, FilePath)], Maybe StgCgInfos, Maybe CmmCgInfos)
-hscGenHardCodeWithNativeBinding proof binding env guts location output =
+hscGenHardCodeWithNativeBinding ordinary_export binding env guts location output =
   case backendCodeOutput (backend (hsc_dflags env)) of
-    Just NcgCodeOutput -> hscGenHardCodeInternal (Just (proof, binding)) env guts location output
+    Just NcgCodeOutput -> hscGenHardCodeInternal (Just (ordinary_export, binding)) env guts location output
     _ -> throwGhcExceptionIO (ProgramError "checked native binding requires the native code generator")
 
 hscGenHardCodeInternal :: Maybe (Name, CgStgTopBinding) -> HscEnv -> CgGuts -> ModLocation -> FilePath
@@ -729,12 +729,12 @@ hscGenHardCodeInternal native_binding hsc_env cgguts mod_loc output_filename = d
               do
               native_stg <- case native_binding of
                 Nothing -> pure stg_binds
-                Just (proof, binding) -> do
-                  let is_proof (StgTopLifted (StgNonRec b _)) = idName b == proof
-                      is_proof (StgTopLifted (StgRec bs)) = any ((== proof) . idName . fst) bs
-                      is_proof StgTopStringLit{} = False
-                  unless (any is_proof stg_binds) $
-                    throwGhcExceptionIO (ProgramError "checked retained proof is missing from native STG")
+                Just (ordinary_export, binding) -> do
+                  let is_export (StgTopLifted (StgNonRec b _)) = idName b == ordinary_export
+                      is_export (StgTopLifted (StgRec bs)) = any ((== ordinary_export) . idName . fst) bs
+                      is_export (StgTopStringLit b _) = idName b == ordinary_export
+                  unless (any is_export stg_binds) $
+                    throwGhcExceptionIO (ProgramError "ordinary export is missing from checked native STG")
                   pure (stg_binds ++ [binding])
               cmms <- {-# SCC "StgToCmm" #-}
                 doCodeGen hsc_env this_mod mod_loc denv tycons

@@ -10,7 +10,7 @@ module GHC.Driver.NativeNatTransport.Source
 
 import GHC.Prelude
 
-import Control.Monad (unless)
+import Control.Monad (filterM, unless)
 import Control.Monad.IO.Class (liftIO)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import qualified Data.List.NonEmpty as NE
@@ -35,9 +35,12 @@ import GHC.Tc.Types (TcGblEnv(..), TcM)
 import GHC.Tc.Types.ErrCtxt (ReportRedundantConstraints(NoRRC))
 import GHC.Tc.Utils.Monad (TcMPluginHandling(NoTcMPlugins), setGblEnv)
 import GHC.Types.Avail (availNames)
-import GHC.Types.Id (Id, idName, mkVanillaGlobal)
+import GHC.Types.Basic (RecFlag(NonRecursive))
+import GHC.Types.Id (Id, idName, mkGlobalId)
+import GHC.Types.Id.Info (IdDetails(WithheldBodyId), vanillaIdInfo)
 import GHC.Types.Name (Name)
 import GHC.Types.Name.Reader (WithUserRdr(..))
+import GHC.Types.Name.Set (elemNameSet)
 import GHC.Types.SourceFile (HscSource(HsSrcFile))
 import GHC.Types.SrcLoc (GenLocated(..), unLoc)
 import GHC.Types.TyThing (TyThing(AnId))
@@ -48,17 +51,17 @@ import GHC.Unit.Module.ModSummary (ModSummary, ms_hsc_src, ms_hs_hash, ms_hspp_o
 import GHC.Utils.Fingerprint (getFileHash)
 import GHC.Utils.Panic (GhcException(ProgramError), throwGhcExceptionIO)
 
-data CheckedBinding = CheckedBinding Id Name (Maybe Name)
+data CheckedBinding = CheckedBinding Id Name [Name] (Maybe Name)
 
 -- | A source module whose proof and whole transport binding were checked.
--- The optional pair names the opaque transport and its exported retained proof.
+-- The optional pair identifies the opaque transport and an ordinary export.
 -- The optional constructor is the resolved Refl of a boxed theorem.
 data CheckedNativeDefinition = CheckedNativeDefinition ModSummary TcGblEnv (Maybe (Id, Name)) (Maybe DataCon)
 
 -- | The summary and checked environment for the native producer.
 checkedNativeSource :: CheckedNativeDefinition -> (ModSummary, TcGblEnv, Maybe (Id, Name), Maybe DataCon)
-checkedNativeSource (CheckedNativeDefinition summary tc exported_proof boxed) =
-  (summary, tc, exported_proof, boxed)
+checkedNativeSource (CheckedNativeDefinition summary tc ordinary_export boxed) =
+  (summary, tc, ordinary_export, boxed)
 
 -- | Certify one ordinary source module without building a transport body in FC.
 checkNativeDefinition :: HscEnv -> ModSummary -> IO CheckedNativeDefinition
@@ -93,20 +96,20 @@ checkNativeDefinition env summary = do
   printOrThrowDiagnostics (hsc_logger source_env) (initPrintConfig flags) (initDiagOpts flags) warnings
   result <- readIORef binding
   case result of
-    Just (CheckedBinding transport proof boxed_result) -> do
+    Just (CheckedBinding transport proof helpers boxed_result) -> do
       let exports = concatMap availNames (tcg_exports tc)
           transport_name = idName transport
-          both = length exports == 2 && transport_name `elem` exports && proof `elem` exports
-      unless (exports == [transport_name] || both) $
-        reject "export only the transport or the transport and its retained proof"
+          ordinary = filter (/= transport_name) exports
+      unless (transport_name `elem` exports && all (`elem` (proof : helpers)) ordinary) $
+        reject "export the transport and only its local proof or helper"
       boxed <- either reject pure (checkReflectedProof transport proof boxed_result tc)
       current <- getFileHash source
       unless (current == ms_hs_hash summary) $ reject "source changed during checking"
-      -- The transport has no reference to the proof or its evidence. Keep
-      -- the ordinary proof bindings only when the module exports the proof.
-      pure $ if both
-        then CheckedNativeDefinition summary tc (Just (transport, proof)) boxed
-        else CheckedNativeDefinition summary (tc { tcg_binds = [], tcg_ev_binds = emptyBag }) Nothing boxed
+      -- The checked binding captures no other top-level values. Compile
+      -- the ordinary bindings when the module has an ordinary export.
+      pure $ case ordinary of
+        exported : _ -> CheckedNativeDefinition summary tc (Just (transport, exported)) boxed
+        [] -> CheckedNativeDefinition summary (tc { tcg_binds = [], tcg_ev_binds = emptyBag }) Nothing boxed
     Nothing -> reject "expected a checked source definition"
   where
     allowed (L _ (SigD _ TypeSig{})) = True
@@ -116,44 +119,53 @@ checkNativeDefinition env summary = do
 checkBinding :: IORef (Maybe CheckedBinding) -> TcGblEnv -> HsGroup GhcRn
              -> TcM (TcGblEnv, HsGroup GhcRn)
 checkBinding slot tc group = case hs_valds group of
-  XValBindsLR (HsVBG groups signatures)
-    | length signatures == 2
-    , [(owner, transport), (proofName, _)] <- findTransport (concatMap snd groups)
-    , [sig] <- signatureOf owner signatures
-    , [_] <- signatureOf proofName signatures
-    , Just (index : binders) <- explicitBinderNames sig
-    , Just (marker, witness, operand, params, result, payload) <- transportUse transport -> do
-        baseMarker <- isReflectEqName marker
-        unless baseMarker $ liftIO (reject "expected the resolved base reflectEq marker")
-        unless (witness == proofName) $ liftIO (reject "expected the exact local proof binding")
-        unless (index == operand) $ liftIO (reject "proof argument must name the lexical erased index")
-        unless (params == take (length params) binders) $
-          liftIO (reject "proof must forward the lexical erased parameters in order")
-        boxed <- case payload of
-          Just bound -> do
-            unless (result == bound) $ liftIO (reject "reflection must return the bound payload")
-            pure Nothing
-          Nothing -> pure (Just result)
-        ty <- setGblEnv tc (tcHsSigType (FunSigCtxt owner NoRRC) sig)
-        case splitLogicalIndices ty of
-          Just (_, logicalParams, _) | length params /= length logicalParams ->
-            liftIO (reject "proof must explicitly forward every logical parameter")
-          _ -> pure ()
-        let transportId = mkVanillaGlobal owner ty
-            keepProof (flag, binds) = case filter (hasOwner proofName) binds of
-              [] -> Nothing
-              keep -> Just (flag, keep)
-            rest = filter (not . signatureNamed owner) signatures
-        liftIO (writeIORef slot (Just (CheckedBinding transportId proofName boxed)))
-        pure (tc { tcg_type_env = extendTypeEnv (tcg_type_env tc) (AnId transportId) },
-              group { hs_valds = XValBindsLR (HsVBG (mapMaybe keepProof groups) rest) })
-  _ -> liftIO (reject "expected a whole reflectEq binding with a complete signature")
+  XValBindsLR (HsVBG groups signatures) -> do
+    let values = [ (flag, n, fvs, body)
+                 | (flag, binds) <- groups
+                 , L _ FunBind{fun_id = L _ n, fun_ext = fvs, fun_matches = body} <- binds ]
+        candidates = [ (n, use) | (_, n, _, body) <- values, Just use <- [transportUse body] ]
+    marked <- filterM (\(_, (marker, _, _, _, _, _)) -> isReflectEqName marker) candidates
+    case marked of
+      [(owner, (_, proofName, operand, params, result, payload))]
+        | [sig] <- signatureOf owner signatures
+        , [_] <- signatureOf proofName signatures
+        , Just (index : binders) <- explicitBinderNames sig -> do
+          unless (owner /= proofName && any (\(_, n, _, _) -> n == proofName) values) $
+            liftIO (reject "expected the exact local proof binding")
+          -- The ordinary helper must be a nonrecursive binding that does
+          -- not use either special binding. Retain its own normal type and body.
+          helpers <- case [ (flag, n, fvs) | (flag, n, fvs, _) <- values
+                                         , n /= owner, n /= proofName ] of
+            [] -> pure []
+            [(NonRecursive, n, fvs)]
+              | not (owner `elemNameSet` fvs || proofName `elemNameSet` fvs) -> pure [n]
+            _ -> liftIO (reject "expected at most one independent nonrecursive ordinary helper")
+          unless (index == operand) $ liftIO (reject "proof argument must name the lexical erased index")
+          unless (params == take (length params) binders) $
+            liftIO (reject "proof must forward the lexical erased parameters in order")
+          boxed <- case payload of
+            Just bound -> do
+              unless (result == bound) $ liftIO (reject "reflection must return the bound payload")
+              pure Nothing
+            Nothing -> pure (Just result)
+          ty <- setGblEnv tc (tcHsSigType (FunSigCtxt owner NoRRC) sig)
+          case splitLogicalIndices ty of
+            Just (_, logicalParams, _) | length params /= length logicalParams ->
+              liftIO (reject "proof must explicitly forward every logical parameter")
+            _ -> pure ()
+          let transportId = mkGlobalId WithheldBodyId owner ty vanillaIdInfo
+              keepOrdinary (flag, binds) = case filter (not . hasOwner owner) binds of
+                [] -> Nothing
+                keep -> Just (flag, keep)
+              rest = filter (not . signatureNamed owner) signatures
+          liftIO (writeIORef slot (Just (CheckedBinding transportId proofName helpers boxed)))
+          pure (tc { tcg_type_env = extendTypeEnv (tcg_type_env tc) (AnId transportId) },
+                group { hs_valds = XValBindsLR (HsVBG (mapMaybe keepOrdinary groups) rest) })
+      [] | not (null candidates) -> liftIO (reject "expected the resolved base reflectEq marker")
+      _ -> noBinding
+  _ -> noBinding
   where
-    findTransport [L _ FunBind{fun_id = L _ n, fun_matches = nBody},
-                   L _ FunBind{fun_id = L _ m, fun_matches = mBody}]
-      | Just _ <- transportUse nBody = [(n, nBody), (m, mBody)]
-      | Just _ <- transportUse mBody = [(m, mBody), (n, nBody)]
-    findTransport _ = []
+    noBinding = liftIO (reject "expected a whole reflectEq binding with a complete signature")
 
     hasOwner n (L _ FunBind{fun_id = L _ m}) = n == m
     hasOwner _ _ = False
