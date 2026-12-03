@@ -25,6 +25,10 @@ forwardList xs = Paint.listFlag xs
 listFromFlag :: Bool %L -> Bool
 listFromFlag b = forwardList ([b, False])
 
+{-# NOINLINE closedListFlag #-}
+closedListFlag :: Bool
+closedListFlag = Paint.listFlag [False, True]
+
 ordinaryList :: Bool -> Bool
 ordinaryList b = foldr (&&) True [b, error "ordinary list element"]
 
@@ -52,7 +56,7 @@ main = do
     _ -> error "unexpected Nat result"
   print [Paint.maybeFlag (Just True), Paint.maybeFlag Nothing,
          Paint.listFlag [], forwardList ((:) True []), listFromFlag True,
-         Paint.listFlag [False, True], Paint.nestedListFlag [[True], [False]]]
+         closedListFlag, Paint.nestedListFlag [[True], [False]]]
   print (ordinaryList False)
   print (fromMaybeCase (Just True), fromMaybeCase Nothing, fromListCase ((:) True []),
          fromListCase [], tailCase ((:) False ((:) True [])))
