@@ -394,6 +394,9 @@ erased binders or nominal equalities after a field, and GADT result
 refinements. Proposal #547 excludes constructors with any written context
 from promotion. ``DependentTypes`` permits the post-field nominal equality
 case and rejects written class constraints and prefix contexts.
+Promotion of a positional retained telescope also requires lazy fields.
+A runtime constructor can unpack a strict indexed product payload before
+or after a post-field binder.
 
 An erased type binder can appear after a retained field. A late type
 variable can also index the result when the resulting equality preserves

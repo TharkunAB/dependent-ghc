@@ -329,8 +329,9 @@ test('NativeExistentialSource', [req_th, req_interp, req_rts_linker, only_ways([
 test('NativeDataFamilyPromotion', extra_files(['data-family-promotion/TupleProvider.hs', 'data-family-promotion/RetainedTuple.hs', 'data-family-promotion/RetainedConstructor.hs', 'NativeDataFamilyTuplePromotion.hs', 'NativeDataFamilyStrictCheck.hs']), multimod_compile_and_run, ['NativeDataFamilyPromotion', '-fomit-interface-pragmas -fno-write-if-simplified-core'])
 test('NativeDataFamilyPrimitiveFields', extra_files(['NativeDataFamilyPrimitiveProvider.hs']),
      multimod_compile_and_run, ['NativeDataFamilyPrimitiveFields', '-dcore-lint -dstg-lint'])
-test('NativeRetainedFamilyField', extra_files(['NativeRetainedFamilyProvider.hs']),
-     multimod_compile_and_run, ['NativeRetainedFamilyField', '-dcore-lint -dstg-lint'])
+test('NativeRetainedFamilyField',
+     [only_ways(['normal']), extra_files(['NativeRetainedFamilyProvider.hs'])],
+     makefile_test, ['NativeRetainedFamilyField'])
 test('NativeRetainedFamilyResult', extra_files(['NativeRetainedFamilyResultProvider.hs']),
      multimod_compile_and_run, ['NativeRetainedFamilyResult', '-dcore-lint -dstg-lint'])
 test('NativeRetainedFamilyClass', extra_files(['NativeRetainedFamilyClassProvider.hs']),
