@@ -43,6 +43,7 @@ extern char *ctime_r(const time_t *, char *);
 #if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
     defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
 #define GHC_RUST_RTS_UTILS 1
+RTS_PRIVATE void ghc_rust_drop_extension(char *path, const char *extension);
 #endif
 
 #if defined(HAVE_SIGNAL_H)
@@ -481,6 +482,9 @@ void checkFPUStack(void)
 
 // Drop the given extension from a filepath.
 void dropExtension(char *path, const char *extension) {
+#if defined(GHC_RUST_RTS_UTILS)
+    ghc_rust_drop_extension(path, extension);
+#else
     int ext_len = strlen(extension);
     int path_len = strlen(path);
     if (ext_len < path_len) {
@@ -489,4 +493,5 @@ void dropExtension(char *path, const char *extension) {
             *s = '\0';
         }
     }
+#endif
 }

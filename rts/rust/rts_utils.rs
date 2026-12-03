@@ -1,4 +1,4 @@
-use core::ffi::{c_char, c_void};
+use core::ffi::{CStr, c_char, c_void};
 use core::ptr::{copy_nonoverlapping, null_mut};
 
 unsafe extern "C" {
@@ -8,6 +8,25 @@ unsafe extern "C" {
 
 core::arch::global_asm!(".hidden stgStrndup");
 core::arch::global_asm!(".hidden showStgWord64");
+core::arch::global_asm!(".hidden ghc_rust_drop_extension");
+
+/// Remove a matching suffix from a mutable path.
+///
+/// The suffix must be shorter than the path, as in the C entry.
+///
+/// # Safety
+///
+/// Both pointers must reference terminated strings. `path` must be writable.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_drop_extension(path: *mut c_char, extension: *const c_char) {
+    unsafe {
+        let path_bytes = CStr::from_ptr(path).to_bytes();
+        let suffix = CStr::from_ptr(extension).to_bytes();
+        if suffix.len() < path_bytes.len() && path_bytes.ends_with(suffix) {
+            path.add(path_bytes.len() - suffix.len()).write(0);
+        }
+    }
+}
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn stgStrndup(s: *const c_char, limit: usize) -> *mut c_char {
