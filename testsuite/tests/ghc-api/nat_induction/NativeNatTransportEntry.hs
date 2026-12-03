@@ -90,7 +90,7 @@ run = do
     rejectDecl lookupDecl (generate ncg) "alienZero" "expected a fixed finite Nat argument or a unique owned FromNatural zero equation"
     rejectDecl lookupDecl (generate ncg) "overlappingZero" "expected a fixed finite Nat argument or a unique owned FromNatural zero equation"
     rejectDecl lookupDecl (generate ncg) "programmatic" "expected a specified logical Nat binder and a specified programmatic binder"
-    rejectDecl lookupDecl (generate ncg) "wrongStep" "Nat induction steps use different successor contexts"
+    rejectDecl lookupDecl (generate ncg) "wrongStep" "invalid nominal Nat induction premise: steps use different successor contexts"
     rejectDecl lookupDecl (generate ncg) "wrongPredecessor" "invalid nominal Nat induction premise"
     rejectDecl lookupDecl (generate ncg) "hiddenStep" "invalid nominal Nat induction premise"
     rejectDecl lookupDecl (generate ncg) "differentBase" "expected a common finite base reduct"

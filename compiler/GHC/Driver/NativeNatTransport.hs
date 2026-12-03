@@ -590,7 +590,7 @@ checkPremises lint shape@(NatShape _ z s) n f g = do
   verifyNatCo lint [] originalLeft originalRight (mkTransCo left (mkSymCo right))
   leftDepth <- step f
   rightDepth <- step g
-  require "Nat induction steps use different successor contexts" (leftDepth == rightDepth)
+  require "invalid nominal Nat induction premise: steps use different successor contexts" (leftDepth == rightDepth)
   where
     reduce call@(Reduction argsCo ty) = case ty of
       TyConApp family args | Just (CTF (Just _)) <- closedTypeFamily_maybe family ->

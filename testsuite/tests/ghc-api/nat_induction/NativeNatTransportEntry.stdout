@@ -9,7 +9,7 @@ REJECT otherFiber.s | expected both payloads to use the same indexed type constr
 REJECT alienZero.s | expected a fixed finite Nat argument or a unique owned FromNatural zero equation
 REJECT overlappingZero.s | expected a fixed finite Nat argument or a unique owned FromNatural zero equation
 REJECT programmatic.s | expected a specified logical Nat binder and a specified programmatic binder
-REJECT wrongStep.s | Nat induction steps use different successor contexts
+REJECT wrongStep.s | invalid nominal Nat induction premise: steps use different successor contexts
 REJECT wrongPredecessor.s | invalid nominal Nat induction premise
 REJECT hiddenStep.s | invalid nominal Nat induction premise
 REJECT differentBase.s | expected a common finite base reduct
