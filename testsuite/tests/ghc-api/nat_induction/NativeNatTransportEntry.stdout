@@ -1,5 +1,9 @@
 PASS native entry transport.s | transport_info
 PASS native entry copy.s | transportCopy_info
+PASS native entry elements.s | transportElements_info
+PASS native entry numeral.s | transportNumeral_info
+REJECT alienZero.s | expected a fixed finite Nat argument or a unique owned FromNatural zero equation
+REJECT overlappingZero.s | expected a fixed finite Nat argument or a unique owned FromNatural zero equation
 REJECT programmatic.s | expected specified logical Nat and programmatic element binders
 REJECT wrongStep.s | invalid nominal Nat induction premise
 REJECT nonfinite.s | expected a common finite base reduct
