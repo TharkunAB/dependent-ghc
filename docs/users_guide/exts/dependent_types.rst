@@ -831,18 +831,20 @@ kind directly without requiring a separate ``FromNatural`` instance::
     oneMore :: foreach (n :: Nat) -> Vec Bool (n + 1)
     oneMore n = replicateNative (n + 1) True
 
-When no certified ``Num`` instance is in scope, a library can define an
-explicit ``FromNatural`` instance from ``GHC.TypeNats.Experimental`` in
-``ghc-experimental``.
+A library can define equations for the ``FromNatural`` type family from
+``GHC.TypeNats.Experimental`` in ``ghc-experimental``. For a nonnegative
+numeral at a known user-defined kind, GHC uses a matching equation before it
+tries to evaluate the ``Num`` method. The integer token ``-0`` has value zero
+and follows this rule.
 
-At the expected kind ``Int``, a numeral in a type is the promoted ``'I# n#``,
-and a negative numeral is allowed (with :extension:`NegativeLiterals`). A
-retained argument at an ``Int`` domain can be a numeral, also a negated one,
-and its index is the same type. Bounded ``Int`` and ``Word`` literals convert
-to the target platform's word width (wrapping modulo ``2^width``), so distinct
-source numerals that wrap to the same target value denote the same promoted
-index, while distinct target values are apart. GHC Proposal #378 (section 4.9)
-needs this::
+At the expected kind ``Int``, a numeral in a type is the promoted ``'I# n#``.
+A retained argument at an ``Int`` domain can be a numeral with the same
+index. Both can use negative integer literal tokens with
+:extension:`NegativeLiterals` or :extension:`LexicalNegation`. Bounded
+``Int`` and ``Word`` literals convert to the target platform's word width
+(wrapping modulo ``2^width``). Source numerals that wrap to the same target
+value denote the same promoted index. Distinct target values are apart.
+GHC Proposal #378 (section 4.9) needs this::
 
     data X (a :: Int) (b :: Int) = X
 
@@ -858,18 +860,31 @@ needs this::
 Where the kind is not known yet, as in ``Proxy :: Proxy 3``, the numeral
 has kind ``Natural``. Write ``Proxy (3 :: Int)`` there.
 
-At a known lifted datatype, a nonnegative literal first uses an applicable
-``FromNatural`` equation. It can otherwise use a ``Num`` instance.
-With :extension:`NegativeLiterals` or :extension:`LexicalNegation`, a
-negative literal selects the ``Num`` instance directly. GHC evaluates the
-selected ``fromInteger`` method on the signed ``Integer``, as for the same
-literal in a term. The selected dictionary must be known to the compiler
-and have no dictionary arguments.
-The method must be available for closed evaluation, and its result
-constructors must be in scope. This requires a target interpreter and follows
-the rules for closed calls in types.
+When :extension:`RebindableSyntax` is off, a literal whose integer value is
+less than zero can use ``fromInteger`` on the signed ``Integer``. To
+evaluate the call at a known user-defined kind, GHC needs a uniquely
+selected ground ``Num`` instance with no dictionary arguments. The method
+must be available for closed evaluation, and its result constructors must
+be in scope. This requires a target interpreter and follows the rules for
+closed calls in types.
 
-A negative literal can also have an abstract kind with a ``Num`` constraint::
+A retained signature can use its bound ``Num`` dictionary to form a negative
+literal index. The result index of ``scopedNegative`` uses the same
+dictionary and signed operand as the call in its definition::
+
+    {-# LANGUAGE AllowAmbiguousTypes, DependentTypes, NegativeLiterals #-}
+    import Data.Proxy (Proxy(..))
+
+    scopedNegative :: forall a. Num a
+                   => foreach (_x :: Bool) -> Proxy (-3 :: a)
+    scopedNegative _ = scopedFromInteger @a (-3 :: Integer)
+
+    scopedFromInteger :: forall a. Num a
+                      => foreach (n :: Integer) -> Proxy (fromInteger @a n)
+    scopedFromInteger _ = Proxy
+
+An ordinary signature can also use a negative literal at an abstract kind
+with a ``Num`` constraint::
 
     negative :: forall a. Num a => Proxy (-3 :: a)
     negative = Proxy
@@ -877,11 +892,11 @@ A negative literal can also have an abstract kind with a ``Num`` constraint::
     negativeInt :: Proxy (-3 :: Int)
     negativeInt = negative @Int
 
-This literal reduces after specialization at ``Int``, ``Word``, ``Integer``,
-``Float``, or ``Double``. Specialization at ``Natural`` or a user-defined
-kind leaves the literal unreduced. An unconstrained negative numeral and
-a negative literal written at kind ``Natural`` are errors. The overloaded
-conversion requires standard numeric syntax.
+In this ordinary signature, specialization at ``Int``, ``Word``, ``Integer``,
+``Float``, or ``Double`` reduces the literal. Specialization at ``Natural``
+or a user-defined kind leaves the literal unreduced. An unconstrained
+negative numeral and a negative literal written at kind ``Natural`` are
+errors.
 
 At a list kind, such as ``String``, a string literal in a type is the promoted
 list of its characters, as at the term level::
