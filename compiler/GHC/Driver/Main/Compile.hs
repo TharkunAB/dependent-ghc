@@ -23,6 +23,7 @@ module GHC.Driver.Main.Compile
     , hscMaybeWriteIface
     , hscCompileCmmFile
     , hscGenHardCode, hscGenScopedDictionaryHardCode
+    , hscGenHardCodeWithNativeBinding
 
     , hscInteractive
     , mkCgInteractiveGuts
@@ -113,6 +114,7 @@ import GHC.Unit.Home.ModInfo
 import GHC.Types.HpcInfo (HpcInfo (..))
 import GHC.Types.Id
 import GHC.Types.ForeignStubs
+import GHC.Types.Name          ( Name )
 import GHC.Types.Name.Env      ( mkNameEnv )
 import GHC.Types.Var.Set
 import GHC.Types.Error
@@ -545,7 +547,20 @@ hscGenScopedDictionaryHardCode = hscGenHardCode
 hscGenHardCode :: HscEnv -> CgGuts -> ModLocation -> FilePath
                -> IO (FilePath, Maybe FilePath, [(ForeignSrcLang, FilePath)], Maybe StgCgInfos, Maybe CmmCgInfos )
                 -- ^ @Just f@ <=> _stub.c is f
-hscGenHardCode hsc_env cgguts mod_loc output_filename = do
+hscGenHardCode = hscGenHardCodeInternal Nothing
+
+-- | Compile an ordinary native module with one separately checked STG bind.
+-- Add it after Core and STG optimization of the ordinary module.
+hscGenHardCodeWithNativeBinding :: Name -> CgStgTopBinding -> HscEnv -> CgGuts -> ModLocation -> FilePath
+                               -> IO (FilePath, Maybe FilePath, [(ForeignSrcLang, FilePath)], Maybe StgCgInfos, Maybe CmmCgInfos)
+hscGenHardCodeWithNativeBinding proof binding env guts location output =
+  case backendCodeOutput (backend (hsc_dflags env)) of
+    Just NcgCodeOutput -> hscGenHardCodeInternal (Just (proof, binding)) env guts location output
+    _ -> throwGhcExceptionIO (ProgramError "checked native binding requires the native code generator")
+
+hscGenHardCodeInternal :: Maybe (Name, CgStgTopBinding) -> HscEnv -> CgGuts -> ModLocation -> FilePath
+                       -> IO (FilePath, Maybe FilePath, [(ForeignSrcLang, FilePath)], Maybe StgCgInfos, Maybe CmmCgInfos)
+hscGenHardCodeInternal native_binding hsc_env cgguts mod_loc output_filename = do
         let CgGuts{ cg_module   = this_mod,
                     cg_binds    = core_binds,
                     cg_ccs      = local_ccs
@@ -712,10 +727,19 @@ hscGenHardCode hsc_env cgguts mod_loc output_filename = do
 
             Just _          ->
               do
+              native_stg <- case native_binding of
+                Nothing -> pure stg_binds
+                Just (proof, binding) -> do
+                  let is_proof (StgTopLifted (StgNonRec b _)) = idName b == proof
+                      is_proof (StgTopLifted (StgRec bs)) = any ((== proof) . idName . fst) bs
+                      is_proof StgTopStringLit{} = False
+                  unless (any is_proof stg_binds) $
+                    throwGhcExceptionIO (ProgramError "checked retained proof is missing from native STG")
+                  pure (stg_binds ++ [binding])
               cmms <- {-# SCC "StgToCmm" #-}
                 doCodeGen hsc_env this_mod mod_loc denv tycons
                 cost_centre_info
-                stg_binds
+                native_stg
 
               ------------------  Code output -----------------------
               rawcmms0 <- {-# SCC "cmmToRawCmm" #-}

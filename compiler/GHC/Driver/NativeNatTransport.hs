@@ -36,8 +36,8 @@ import GHC.Driver.Config.Core.Lint (initLintConfig)
 import GHC.Driver.Config.Stg.Pipeline (initStgPipelineOpts)
 import GHC.Driver.Env
 import GHC.Driver.Hooks (stgToCmmHook, cmmToRawCmmHook, hscFrontendHook, runPhaseHook)
-import GHC.Driver.Main.Compile (hscGenHardCode, hscMaybeWriteIface)
-import GHC.Driver.Main.Passes (hscDesugar, hscTidy)
+import GHC.Driver.Main.Compile (hscGenHardCode, hscGenHardCodeWithNativeBinding, hscMaybeWriteIface)
+import GHC.Driver.Main.Passes (hscDesugar, hscDesugarAndSimplifyWithOpaqueBinding, hscTidy)
 import GHC.Driver.NativeNatTransport.Proof (checkRetainedProof)
 import GHC.Driver.NativeNatTransport.Source (checkNativeDefinition, checkedNativeSource)
 import GHC.Driver.Phases (Phase(As), StopPhase(NoStop))
@@ -47,19 +47,24 @@ import GHC.Driver.Plugins (hasActiveLatePlugins, hasNonHoleFitPlugins)
 import GHC.Driver.Session
 import GHC.Iface.Make (mkFullIface, mkPartialIface)
 import qualified GHC.LanguageExtensions as LangExt
+import GHC.Stg.EnforceEpt.TagSig (StgCgInfos)
 import GHC.Stg.Pipeline (stg2stg)
 import GHC.Stg.Syntax
 import qualified GHC.StgToCmm as Native
 import GHC.StgToCmm.Config (stgToCmmThisModule)
-import GHC.Tc.Types (TcGblEnv(..))
+import GHC.StgToCmm.Types (CmmCgInfos(..))
+import GHC.Tc.Types (FrontendResult(FrontendTypecheck), TcGblEnv(..))
 import GHC.Types.Avail (availNames)
 import GHC.Types.Basic (Levity(Lifted))
 import GHC.Types.CostCentre (dontCareCCS)
+import GHC.Types.Error (emptyMessages)
 import GHC.Types.ForeignStubs (CHeader(..), CStub(..), ForeignStubs(..))
 import GHC.Types.Id (idName, idType, mkExportedVanillaId, mkGlobalId, mkLocalId)
 import GHC.Types.Id.Info (IdDetails(WithheldBodyId), vanillaIdInfo)
-import GHC.Types.Name (mkSystemVarName, nameModule_maybe, nameOccName)
+import GHC.Types.Name (Name, mkSystemVarName, nameModule_maybe, nameOccName)
+import GHC.Types.Name.Env (delFromNameEnv)
 import GHC.Types.Name.Occurrence (mkTcOcc)
+import GHC.Types.Name.Set (NonCaffySet(..), delFromNameSet)
 import GHC.Types.RepType (PrimRep(BoxedRep), typePrimRep_maybe)
 import GHC.Types.SourceFile (HscSource(HsBootFile, HsSrcFile))
 import GHC.Types.TyThing (TyThing(AnId))
@@ -80,7 +85,7 @@ import GHC.Unit.Module.ModIface (ModIface, PartialModIface)
 import GHC.Unit.Module.ModDetails (ModDetails(..))
 import GHC.Unit.Module.ModGuts (CgGuts(..), ModGuts(mg_binds, mg_hsc_src, mg_rules))
 import GHC.Unit.Module.ModSummary (ModSummary(..), ms_hsc_src)
-import GHC.Unit.Module.Status (HscRecompStatus(..), RecompLinkables, justObjects)
+import GHC.Unit.Module.Status (HscBackendAction(..), HscRecompStatus(..), RecompLinkables, justObjects)
 import GHC.Utils.Panic (GhcException(ProgramError), throwGhcExceptionIO)
 import GHC.Utils.Fingerprint (Fingerprint, getFileHash)
 import GHC.Utils.Outputable (PprStyle(PprCode), isEmpty)
@@ -108,7 +113,7 @@ data NatEndo = NatIdentity | NatFamily TyCon [Reduction] [Reduction]
 data NatEntry = NatEntry Id Type Type
 
 -- | Checked code generation inputs and the opaque interface before writing.
-data PreparedNatModule = PreparedNatModule NatEntry CgGuts PartialModIface
+data PreparedNatModule = PreparedNatModule NatEntry CgGuts PartialModIface (Maybe Name)
 
 {- Note [Body-free native Nat transport]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -138,6 +143,8 @@ Add the Id after Core Tidy, so no fictitious Core body can contribute
 optimizer metadata. Assemble before writing the normal interface. Publish
 both files with one directory rename. This path does not change ordinary
 compilation and cannot replace an existing destination directory.
+
+See Note [Exporting a retained native transport proof] for the normal driver.
 -}
 
 -- | Generate native assembly for one verified body-free declaration.
@@ -163,7 +170,9 @@ hscCompileNativeNatDefinition
   :: HscEnv -> ModSummary -> FilePath -> IO (FilePath, FilePath)
 hscCompileNativeNatDefinition env summary output = do
   checked <- checkNativeDefinition env summary
-  let (original, tc) = checkedNativeSource checked
+  let (original, tc, exported_proof) = checkedNativeSource checked
+  unless (isNothing exported_proof) $
+    throwGhcExceptionIO (ProgramError "invalid native reflection definition: the transport must be the sole export")
   compileNativeNatTransport HsSrcFile (hscSetFlags (ms_hspp_opts original) env) original tc output
 
 -- Validate the ordinary driver's mode before reusing or producing a pair.
@@ -212,8 +221,10 @@ compileNativeNatModuleFiles
   :: HscEnv -> ModSummary -> FilePath -> FilePath -> FilePath -> IO (ModIface, Fingerprint)
 compileNativeNatModuleFiles env summary source hi_path object_path = do
   checked <- checkNativeDefinition env summary
-  let (original, tc) = checkedNativeSource checked
-  prepared <- prepareNativeNatTransport HsSrcFile env original tc
+  let (original, tc, exported_proof) = checkedNativeSource checked
+  prepared <- case exported_proof of
+    Nothing -> prepareNativeNatTransport HsSrcFile env original tc
+    Just (transport, proof) -> prepareCoexistingNativeNatTransport env original tc transport proof
   withTempDirectory (takeDirectory hi_path) ".ghc-nat-iface." $ \hi_dir ->
     withTempDirectory (takeDirectory object_path) ".ghc-nat-object." $ \obj_dir -> do
       let staged_hi = hi_dir </> "module.hi"
@@ -286,19 +297,23 @@ compileNativeNatTransport expected_source env summary tc requested = do
       pure (output </> base <.> "hi", output </> base <.> "o")
 
 writeNativeNatPair :: HscEnv -> ModLocation -> PreparedNatModule -> FilePath -> FilePath -> IO ModIface
-writeNativeNatPair env original (PreparedNatModule checked cg partial) iface object = do
+writeNativeNatPair env original (PreparedNatModule checked cg partial retained_proof) iface object = do
   let dflags = hsc_dflags env
       assembly = object -<.> "s"
       location = original { ml_hi_file_ospath = unsafeEncodeUtf iface
                           , ml_obj_file_ospath = unsafeEncodeUtf object }
       pipe = PipeEnv NoStop assembly (dropExtension object) "s" (As False) SpecificFile
   createDirectoryIfMissing True (takeDirectory assembly)
-  _ <- emitNativeEntry env cg location assembly checked
+  (stg_infos, cmm_infos) <- case retained_proof of
+    Nothing -> do
+      _ <- emitNativeEntry env cg location assembly checked
+      pure (Nothing, Nothing)
+    Just proof -> emitCoexistingNativeEntry env cg location assembly checked proof
   assembled <- runAsPhase False pipe (hscSetFlags (dflags { outputFile_ = Just object }) env)
                  (Just location) assembly
   runCheck "expected the staged native object" (assembled == object)
   removeFile assembly
-  full <- mkFullIface env partial Nothing Nothing NoStubs []
+  full <- mkFullIface env partial stg_infos cmm_infos NoStubs []
   hscMaybeWriteIface (hsc_logger env) dflags False full Nothing location
   complete <- traverse doesFileExist [object, iface]
   runCheck "incomplete native object and interface" (and complete)
@@ -332,7 +347,30 @@ prepareNativeNatTransport expected_source env summary tc = do
   let opaque = mkGlobalId WithheldBodyId (idName entry) (idType entry) vanillaIdInfo
       public = details { md_types = extendTypeEnv (md_types details) (AnId opaque) }
   partial <- mkPartialIface env [] public summary (tcg_import_decls tc) normal_guts
-  pure (PreparedNatModule checked cg partial)
+  pure (PreparedNatModule checked cg partial Nothing)
+
+{- Note [Exporting a retained native transport proof]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+When the normal driver exports the proof, run its normal Haskell frontend
+and backend. Add only the checked opaque transport Id after Core Tidy.
+The proof keeps its ordinary Core, STG, and interface information. Codegen
+checks the actual retained STG binder before adding the capture-free
+transport binding. This last binding has no references to the proof or its
+ordinary module bindings. The interface writer excludes only the transport's
+backend information. An interface for the proof alone has the same proof
+declaration and metadata.
+-}
+prepareCoexistingNativeNatTransport
+  :: HscEnv -> ModSummary -> TcGblEnv -> Id -> Name -> IO PreparedNatModule
+prepareCoexistingNativeNatTransport env summary tc transport proof = do
+  checked@(NatEntry entry _ _) <- checkTypedNativeEntry env (ms_mod summary) transport
+  let opaque = mkGlobalId WithheldBodyId (idName entry) (idType entry) vanillaIdInfo
+  result <- runHsc env $
+    hscDesugarAndSimplifyWithOpaqueBinding opaque summary (FrontendTypecheck tc) emptyMessages Nothing
+  case result of
+    HscRecomp {hscs_guts = cg, hscs_partial_iface = partial} ->
+      pure (PreparedNatModule checked cg partial (Just proof))
+    _ -> failNat "expected ordinary native code for the retained proof"
 
 checkNativeEntry :: HscEnv -> CgGuts -> Id -> IO NatEntry
 checkNativeEntry env guts declaration = do
@@ -348,12 +386,16 @@ checkNativeEntry env guts declaration = do
           let context = initSDocContext dflags PprCode
           in isEmpty context h && isEmpty context c
         _ -> False
-  runCheck "unsupported producer mode" $
-    nativeNatBackendSupported env
   runCheck "unexpected ordinary native module contents" (empty_source && empty_stubs)
+  checkTypedNativeEntry env modl declaration
+
+checkTypedNativeEntry :: HscEnv -> Module -> Id -> IO NatEntry
+checkTypedNativeEntry env modl declaration = do
+  runCheck "unsupported producer mode" (nativeNatBackendSupported env)
   eps <- hscEPS env
   (_, home) <- allInstances (hsc_HUG env)
-  let families = (eps_fam_inst_env eps, extendFamInstEnvList emptyFamInstEnv home)
+  let dflags = hsc_dflags env
+      families = (eps_fam_inst_env eps, extendFamInstEnvList emptyFamInstEnv home)
   either failNat pure (checkEntry (initLintConfig dflags []) families dflags modl declaration)
 
 nativeNatBackendSupported :: HscEnv -> Bool
@@ -399,6 +441,26 @@ emitNativeEntry env guts location output entry = do
       runCheck "unexpected native output" (generated == staged && isNothing stubs && null foreign_files)
     renameFile staged output
     pure output
+
+-- Keep the ordinary STG/Cmm information for the retained proof. The separate
+-- checked transport has a body-free interface with no backend metadata.
+emitCoexistingNativeEntry :: HscEnv -> CgGuts -> ModLocation -> FilePath -> NatEntry -> Name
+                          -> IO (Maybe StgCgInfos, Maybe CmmCgInfos)
+emitCoexistingNativeEntry env guts location output entry@(NatEntry i _ _) proof = do
+  let flags = gopt_set (gopt_set (hsc_dflags env) Opt_DoStgLinting) Opt_DoCmmLinting
+      transport = idName i
+  binding <- prepareEntry env flags (cg_module guts) entry
+  withTempDirectory (takeDirectory output) ".ghc-nat-coexist." $ \tmp -> do
+    tmpfs <- initTmpFs
+    let configured = (hscSetFlags (flags { tmpDir = TempDir tmp, stubDir = Just tmp }) env)
+          { hsc_tmpfs = tmpfs }
+    (generated, stubs, foreign_files, stg_infos, cmm_infos) <-
+      hscGenHardCodeWithNativeBinding proof binding configured guts location output
+    runCheck "unexpected ordinary native output" (generated == output && isNothing stubs && null foreign_files)
+    let without_transport infos = infos
+          { cgNonCafs = NonCaffySet (ncs_nameSet (cgNonCafs infos) `delFromNameSet` transport)
+          , cgLFInfos = cgLFInfos infos `delFromNameEnv` transport }
+    pure (fmap (`delFromNameEnv` transport) stg_infos, fmap without_transport cmm_infos)
 
 runCheck :: String -> Bool -> IO ()
 runCheck message ok = unless ok (failNat message)
