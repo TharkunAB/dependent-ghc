@@ -2,15 +2,17 @@ module Main (main) where
 
 import Control.Monad (unless)
 import GHC (CoreModule(..), compileToCoreModule, getSessionDynFlags, runGhc, setSessionDynFlags)
-import GHC.Builtin.WiredIn.Types (boolTy, falseDataCon, manyDataConTy, trueDataCon)
+import GHC.Builtin.WiredIn.Types (boolTy, falseDataCon, manyDataConTy, trueDataCon,
+                                 unboxedUnitDataCon, unboxedUnitTy)
 import GHC.Core (Alt(..), AltCon(..), Bind(..), Expr(..), flattenBinds)
 import GHC.Core.DataCon (dataConWorkId, promoteDataCon)
 import GHC.Core.Termination (isFiniteLogicalArgument, isFiniteLogicalIndex)
 import GHC.Core.TyCo.Rep (Type(..))
 import GHC.Core.TyCon (tyConDataCons)
+import GHC.Core.Type (mkVisFunTyManyU)
 import GHC.Core.Utils (exprType)
 import GHC.Data.FastString (fsLit)
-import GHC.Types.Id (mkSysLocal)
+import GHC.Types.Id (mkSysLocal, setOneShotLambda)
 import GHC.Types.Name (getOccString, mkSysTvName)
 import GHC.Types.Unique (mkUniqueGrimilyWithTag)
 import GHC.Types.TypeEnv (typeEnvTyCons)
@@ -71,6 +73,16 @@ main = do
                [flagCase known (fallback ++ [arm trueDataCon z]),
                 flagCase z fallback, Case known binder boolTy full]) $
         fail "duplicate alternative or mismatched case type"
+      let generated name key ty = mkSysLocal (fsLit name) (mkUniqueGrimilyWithTag 'i' key) manyDataConTy ty
+          token = setOneShotLambda (generated "token" 6 unboxedUnitTy)
+          handler = generated "fallback" 7 (mkVisFunTyManyU unboxedUnitTy (exprType z))
+          unit = Var (dataConWorkId unboxedUnitDataCon)
+          withFallback rhs body = Let (NonRec handler (Lam token rhs)) body
+          invoke = App (Var handler) unit
+      unless (finite (withFallback z invoke)
+              && not (finite (withFallback cyclic invoke))
+              && not (finite (withFallback z (Var handler)))) $
+        fail "only a saturated continuation with a finite body supplies a finite value"
     _ -> fail "missing source constructors or binding"
   case (lookup "Z" constructors, lookup "S" constructors, lookup "Pair" constructors) of
     (Just z, Just s, Just pair) -> do

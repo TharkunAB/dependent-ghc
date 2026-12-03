@@ -3,21 +3,26 @@ module GHC.Core.Termination (isFiniteLogicalArgument, isFiniteLogicalArgumentIn,
 
 import GHC.Prelude
 
+import GHC.Builtin.WiredIn.Types (unboxedUnitDataCon, unboxedUnitTy)
 import GHC.Core (Alt(..), AltCon(..), Bind(..), CoreExpr, Expr(..), collectArgsTicks, isTypeArg, ltAlt)
 import GHC.Core.Coercion (isReflCo)
-import GHC.Core.DataCon (dataConInstArgTys, dataConOrigArgTys, dataConOrigResTy, dataConRepArgTys, dataConTyCon, dataConUnivTyVars)
+import GHC.Core.DataCon (dataConInstArgTys, dataConOrigArgTys, dataConOrigResTy, dataConRepArgTys, dataConTyCon, dataConUnivTyVars, dataConWorkId)
 import GHC.Core.TyCo.Compare (eqType)
 import GHC.Core.TyCo.Rep (Type(TyConApp, TyVarTy, TermVarTy), scaledThing)
 import GHC.Core.TyCon (isPromotedDataCon_maybe, tyConDataCons)
-import GHC.Core.Type (coreView, isNativeClosedIndexType, splitTyConApp_maybe, substTyWith)
+import GHC.Core.Type (coreView, isNativeClosedIndexType, mkVisFunTyManyU, splitTyConApp_maybe, substTyWith)
 import GHC.Core.Utils (exprType)
-import GHC.Types.Id (Id, isDataConWorkId_maybe, isJoinId)
+import GHC.Types.Basic (isOneShotInfo)
+import GHC.Types.Id (Id, idOneShotInfo, isDataConWorkId_maybe, isJoinId)
 import GHC.Types.Tickish (tickishCounts)
 import GHC.Types.Var (Var, isLocalId, isNonCoVarId, isTyVar, varType)
 import GHC.Types.Var.Env (VarEnv, emptyVarEnv, extendVarEnv, extendVarEnvList, lookupVarEnv)
 import GHC.Utils.Misc (equalLength)
 
 import Data.Maybe (fromMaybe, isJust)
+
+-- | Finite values and the validated continuation used by match compilation.
+data LogicalFact = FiniteValue | FiniteFallback | UncheckedValue
 
 -- | Recognize a tree of fully applied constructors of closed types and
 -- variables whose lexical binders establish the logical judgment.
@@ -29,7 +34,10 @@ isFiniteLogicalArgument in_scope expr =
   where
     check locals value = case collectArgsTicks (not . tickishCounts) value of
       (Var v, [], _)
-        | fromMaybe (in_scope v) (lookupVarEnv locals v) -> True
+        | finiteValue locals v -> True
+      (Var v, [Var unit], _)
+        | Just FiniteFallback <- lookupVarEnv locals v
+        , unit == dataConWorkId unboxedUnitDataCon -> True
       (Var worker, args, _)
         | Just con <- isDataConWorkId_maybe worker
         , let (type_args, fields) = span isTypeArg args
@@ -44,16 +52,15 @@ isFiniteLogicalArgument in_scope expr =
            && (null univs || and (zipWith fieldType fields (dataConInstArgTys con actuals)))
       (Let (Rec [(v, rhs)]) (Var result), [], _)
         | isNonCoVarId v, not (isJoinId v), result == v
-        -> check (extendVarEnv locals v False) rhs
+        -> check (extendVarEnv locals v UncheckedValue) rhs
       (Lam v body, [arg], _)
         | isNonCoVarId v, not (isJoinId v)
         , isNativeClosedIndexType (varType v)
         -> check locals arg && exprType arg `eqType` varType v
-           && check (extendVarEnv locals v True) body
+           && check (extendVarEnv locals v FiniteValue) body
       (Let (NonRec v rhs) body, [], _)
         | isNonCoVarId v, not (isJoinId v)
-        -> let finite = check locals rhs
-           in check (extendVarEnv locals v finite) body
+        -> check (extendVarEnv locals v (bindingFact locals v rhs)) body
       (Case scrut b result alts, [], _)
         | isNonCoVarId b, not (isJoinId b)
         , Just (tc, actuals) <- splitTyConApp_maybe (varType b)
@@ -61,9 +68,24 @@ isFiniteLogicalArgument in_scope expr =
         , exhaustive tc alts
         -> check locals scrut
            && exprType scrut `eqType` varType b
-           && all (checkAlt tc actuals (extendVarEnv locals b True) result) alts
+           && all (checkAlt tc actuals (extendVarEnv locals b FiniteValue) result) alts
       (Cast body co, [], _) | isReflCo co -> check locals body
       _ -> False
+
+    finiteValue locals v = case lookupVarEnv locals v of
+      Just FiniteValue -> True
+      Just _ -> False
+      Nothing -> in_scope v
+
+    bindingFact locals fn (Lam token body)
+      | isNonCoVarId token, isOneShotInfo (idOneShotInfo token)
+      , varType token `eqType` unboxedUnitTy
+      , check (extendVarEnv locals token UncheckedValue) body
+      , varType fn `eqType` mkVisFunTyManyU unboxedUnitTy (exprType body)
+      = FiniteFallback
+    bindingFact locals _ rhs
+      | check locals rhs = FiniteValue
+      | otherwise = UncheckedValue
 
     fieldType expr ty = exprType expr `eqType` scaledThing ty
 
@@ -82,7 +104,7 @@ isFiniteLogicalArgument in_scope expr =
         , dataConUnivTyVars dc `equalLength` actuals
         , let types = if null actuals then dataConRepArgTys dc else dataConInstArgTys dc actuals
         , equalLength fields types && and (zipWith validField fields types)
-        -> checkRhs (extendVarEnvList locals [(v, True) | v <- fields])
+        -> checkRhs (extendVarEnvList locals [(v, FiniteValue) | v <- fields])
       _ -> False
       where
         checkRhs env = check env rhs && exprType rhs `eqType` result
@@ -153,6 +175,13 @@ alternatives must cover all constructors or start with a default. The
 constructor alternatives must be distinct and in tag order. Compare
 the scrutinee and branch types with the case binder and result types.
 An empty case supplies no value. This check introduces no strictness in Core.
+
+The match compiler can put a default branch in a local continuation.
+See 'GHC.HsToCore.Utils.mkFailurePair'. Check its one-shot unboxed unit
+lambda in its defining scope with the token unavailable. Its sole
+argument must be the wired unit constructor. This also distinguishes
+the checked default from a failure continuation that calls patError.
+An unused failure continuation needs no finiteness proof.
 
 At the type level, the input must have a promoted constructor at each
 node or a logical variable from the context. Compare each constructor
