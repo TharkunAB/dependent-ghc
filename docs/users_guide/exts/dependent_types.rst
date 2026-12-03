@@ -834,12 +834,13 @@ needs this::
 Where the kind is not known yet, as in ``Proxy :: Proxy 3``, the numeral
 has kind ``Natural``. Write ``Proxy (3 :: Int)`` there.
 
-When no ``FromNatural`` equation applies, an integer literal at a known lifted
-datatype can use a ``Num`` instance. With :extension:`NegativeLiterals` or
-:extension:`LexicalNegation`, the same conversion also accepts a negative
-literal. GHC selects the ordinary instance and evaluates its ``fromInteger``
-method on the signed ``Integer``, as for the same literal in a term. The
-dictionary must be uniquely selected and must have no dictionary arguments.
+At a known lifted datatype, a nonnegative literal first uses an applicable
+``FromNatural`` equation. It can otherwise use a ``Num`` instance.
+With :extension:`NegativeLiterals` or :extension:`LexicalNegation`, a
+negative literal selects the ``Num`` instance directly. GHC evaluates the
+selected ``fromInteger`` method on the signed ``Integer``, as for the same
+literal in a term. The selected dictionary must be known to the compiler
+and have no dictionary arguments.
 The method must be available for closed evaluation, and its result
 constructors must be in scope. This requires a target interpreter and follows
 the rules for closed calls in types.
@@ -853,9 +854,9 @@ A negative literal can also have an abstract kind with a ``Num`` constraint::
     negativeInt = negative @Int
 
 This literal reduces after specialization at ``Int``, ``Word``, ``Integer``,
-``Float``, or ``Double``. At a user-defined kind, this specialization does
-not yet evaluate the selected instance. An unconstrained negative numeral
-and a negative literal at kind ``Natural`` are errors. The overloaded
+``Float``, or ``Double``. Specialization at ``Natural`` or a user-defined
+kind leaves the literal unreduced. An unconstrained negative numeral and
+a negative literal written at kind ``Natural`` are errors. The overloaded
 conversion requires standard numeric syntax.
 
 At a list kind, such as ``String``, a string literal in a type is the promoted
