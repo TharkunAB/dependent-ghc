@@ -24,6 +24,12 @@ uses a programmatic binder as a logical argument. The type checker rejects
 that call. The grade constrains the argument supplied at the call. A logical result,
 equality reflection and proof erasure each need further typing rules.
 
+A named, visible retained binder can use a logical enumeration value as an
+index in its result. For example, `tag :: foreach (c %L :: Colour) -> Proxy c`
+allows `tag Red :: Proxy Red`. At each call the compiler checks the logical
+argument before substituting it for `c`. A variable bound by an ordinary
+`foreach (c :: Colour)` supplies no logical evidence.
+
 The intended surface forms under `DependentTypes` are:
 
 ```haskell
