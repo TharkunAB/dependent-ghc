@@ -618,3 +618,9 @@ test('SystemDELogicalTidyResultO2',
       extra_files(['SystemDELogicalTidyResult.hs', 'SystemDELogicalTidyResultProvider.hs']),
       use_specs({'stdout': 'SystemDELogicalTidyResult.stdout'})],
      multimod_compile_and_run, ['SystemDELogicalTidyResult', '-O2 -dcore-lint -dstg-lint'])
+
+test('SystemDEModifierProvenance',
+     [only_ways(['normal']), req_interp, req_rts_linker,
+      extra_files(['SystemDEModifierProvenance.sh', 'SystemDEProgrammaticOff.hs',
+                   'SystemDEModifierQuotes.hs', 'SystemDEModifierSpliceOff.hs'])],
+     run_command, ['bash SystemDEModifierProvenance.sh "{compiler}" ' + config.ghc_th_way_flags])
