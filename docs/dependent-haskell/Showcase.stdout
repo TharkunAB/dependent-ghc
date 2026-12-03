@@ -1,4 +1,5 @@
 pass a logical ordering and retain its index: (GT,Proxy)
+prove right identity of addition on a logical natural: Refl
 select the second field of a promoted data family pair: Refl
 retain a data family pair and read its fields: (Refl,(True,False))
 pass a refined data family constructor from an ordinary client: (Refl,True)

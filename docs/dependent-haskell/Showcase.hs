@@ -172,7 +172,7 @@ import qualified Data.List.Dependent.Properties as DepBase
     , lengthZipMap
     , lengthZipWith
     )
-import qualified Data.Nat.Dependent as DepBase (Nat (..), Size, eqSize)
+import qualified Data.Nat.Dependent as DepBase (Nat (..), Size, eqSize, plus)
 import qualified Data.Nat.Dependent.Properties as DepBase (eqSizeRefl)
 import qualified Data.Type.Equality.Dependent as DepBase (rewrite)
 import qualified Data.Vec.Dependent as DepBase (Vec (..), toListVec)
@@ -1346,10 +1346,17 @@ reverseOrder order = case order of
 orderIndex :: foreach (order %L :: Ordering) -> Proxy order
 orderIndex _order = Proxy
 
+-- | Prove right identity of ordinary addition by induction on a retained natural.
+plusZeroLogical :: foreach (n %L :: DepBase.Nat) -> DepBase.plus n 0 :~: n
+plusZeroLogical DepBase.Zero = Refl
+plusZeroLogical (DepBase.Succ k) = case plusZeroLogical k of Refl -> Refl
+
 main :: IO ()
 main = do
     observe "pass a logical ordering and retain its index"
         (reverseOrder LT, orderIndex GT :: Proxy 'GT)
+    observe "prove right identity of addition on a logical natural"
+        (plusZeroLogical (DepBase.Succ (DepBase.Succ DepBase.Zero)))
     observe "select the second field of a promoted data family pair" secondFlag
     observe "retain a data family pair and read its fields" retainedPair
     observe "pass a refined data family constructor from an ordinary client"

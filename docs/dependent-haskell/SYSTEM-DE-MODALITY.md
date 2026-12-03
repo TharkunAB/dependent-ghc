@@ -31,6 +31,20 @@ Passing `Succ n` requires a logical binding for its tail `n`. At each call the c
 argument before substituting it for `c`. A variable bound by an ordinary
 `foreach (c :: Colour)` supplies no logical evidence.
 
+A constructor alternative on a retained logical natural exposes a finite
+predecessor. An ordinary recursive function can use it in a call that
+requires a logical argument:
+
+```haskell
+plusZero :: foreach (n %L :: Nat) -> Plus n 'Zero :~: n
+plusZero Zero = Refl
+plusZero (Succ k) = case plusZero k of Refl -> Refl
+```
+
+Here `Plus 'Zero m = m` and `Plus ('Succ n) m = 'Succ (Plus n m)`.
+The function inspects the natural and its induction hypothesis at runtime.
+Its result has the ordinary Haskell equality type. [Example using ordinary addition](Showcase.hs)
+
 The intended surface forms under `DependentTypes` are:
 
 ```haskell
