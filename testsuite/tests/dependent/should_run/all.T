@@ -609,3 +609,12 @@ test('LogicalEnumerationArguments',
       extra_files(['LogicalEnumerationArguments.sh', 'LogicalEnumerationArguments.hs',
                    'LogicalEnumerationProvider.hs'])],
      run_command, ['bash LogicalEnumerationArguments.sh "{compiler}" "{libdir}"'])
+
+test('SystemDELogicalTidyResult',
+     [only_ways(['normal']), extra_files(['SystemDELogicalTidyResultProvider.hs'])],
+     multimod_compile_and_run, ['SystemDELogicalTidyResult', '-O0 -dcore-lint -dstg-lint'])
+test('SystemDELogicalTidyResultO2',
+     [only_ways(['normal']),
+      extra_files(['SystemDELogicalTidyResult.hs', 'SystemDELogicalTidyResultProvider.hs']),
+      use_specs({'stdout': 'SystemDELogicalTidyResult.stdout'})],
+     multimod_compile_and_run, ['SystemDELogicalTidyResult', '-O2 -dcore-lint -dstg-lint'])
