@@ -1,11 +1,13 @@
 -- | A body-free native entry for the checked unary Nat transport fragment.
--- The caller supplies an Id from a checked declaration. This entry does not
--- write an interface or introduce a Core binding for the neutral transport.
-module GHC.Driver.NativeNatTransport (hscGenNativeNatTransportHardCode) where
+module GHC.Driver.NativeNatTransport
+  ( hscGenNativeNatTransportHardCode
+  , hscCompileNativeNatTransport
+  ) where
 
 import GHC.Prelude
 
 import GHC.Builtin.WiredIn.Types (liftedTypeKind, manyDataConTy, unmatchableDataConTy)
+import GHC.Core (bindersOfBinds)
 import GHC.Core.Coercion (Role(..), coercionKind, coercionRole, mkNomReflCo, mkSymCo, mkTransCo)
 import GHC.Core.Coercion.Axiom (ClosedTyFam(..))
 import GHC.Core.DataCon (dataConFullSig, promoteDataCon)
@@ -20,43 +22,61 @@ import GHC.Core.Type (isNativeClosedIndexType, mkTyConApp, mkTyConTy,
                       mkTyVarTy, mkVisFunTyManyM, mkVisFunTyManyU, splitFunTy_maybe, typeKind)
 import GHC.Data.Bag (isEmptyBag)
 import GHC.Data.FastString (fsLit)
+import GHC.Data.OsPath (unsafeEncodeUtf)
 import GHC.Data.Pair (Pair(..))
 import GHC.Driver.Backend (DefunctionalizedCodeOutput(NcgCodeOutput), backendCodeOutput)
 import GHC.Driver.Config.Core.Lint (initLintConfig)
 import GHC.Driver.Config.Stg.Pipeline (initStgPipelineOpts)
 import GHC.Driver.Env
 import GHC.Driver.Hooks (stgToCmmHook, cmmToRawCmmHook)
-import GHC.Driver.Main.Compile (hscGenHardCode)
-import GHC.Driver.Plugins (hasActiveLatePlugins)
+import GHC.Driver.Main.Compile (hscGenHardCode, hscMaybeWriteIface)
+import GHC.Driver.Main.Passes (hscDesugar, hscTidy)
+import GHC.Driver.Phases (Phase(As), StopPhase(NoStop))
+import GHC.Driver.Pipeline.Execute (runAsPhase)
+import GHC.Driver.Pipeline.Monad (PipeEnv(..), PipelineOutput(SpecificFile))
+import GHC.Driver.Plugins (hasActiveLatePlugins, hasNonHoleFitPlugins)
 import GHC.Driver.Session
+import GHC.Iface.Make (mkFullIface, mkPartialIface)
 import GHC.Stg.Pipeline (stg2stg)
 import GHC.Stg.Syntax
 import qualified GHC.StgToCmm as Native
 import GHC.StgToCmm.Config (stgToCmmThisModule)
+import GHC.Tc.Types (TcGblEnv(..))
+import GHC.Types.Avail (availNames)
 import GHC.Types.Basic (Levity(Lifted))
 import GHC.Types.CostCentre (dontCareCCS)
-import GHC.Types.ForeignStubs (ForeignStubs(NoStubs))
-import GHC.Types.Id (idName, idType, mkExportedVanillaId, mkLocalId)
+import GHC.Types.ForeignStubs (CHeader(..), CStub(..), ForeignStubs(..))
+import GHC.Types.Id (idName, idType, mkExportedVanillaId, mkGlobalId, mkLocalId)
+import GHC.Types.Id.Info (IdDetails(WithheldBodyId), vanillaIdInfo)
 import GHC.Types.Name (mkSystemVarName, nameModule_maybe)
 import GHC.Types.RepType (PrimRep(BoxedRep), typePrimRep_maybe)
+import GHC.Types.SourceFile (HscSource(HsBootFile, HsSrcFile))
+import GHC.Types.TyThing (TyThing(AnId))
+import GHC.Types.TypeEnv (extendTypeEnv, lookupTypeEnv)
 import GHC.Types.Unique (UniqueTag(StgTag))
 import GHC.Types.Unique.Supply (uniqFromTag)
 import GHC.Types.Var
 import GHC.Types.Var.Env (mkInScopeSet)
 import GHC.Types.Var.Set (isEmptyDVarSet, mkVarSet, subVarSet)
-import GHC.Unit.Module (Module)
-import GHC.Unit.Module.Location (ModLocation)
-import GHC.Unit.Module.ModGuts (CgGuts(..))
+import GHC.Unit.Home (mkHomeModule)
+import GHC.Unit.Module (Module, moduleName, moduleNameSlashes)
+import GHC.Unit.Module.Location (ModLocation(ml_hi_file_ospath, ml_obj_file_ospath))
+import GHC.Unit.Module.ModDetails (ModDetails(..))
+import GHC.Unit.Module.ModGuts (CgGuts(..), ModGuts(mg_binds, mg_hsc_src, mg_rules))
+import GHC.Unit.Module.ModSummary (ModSummary(..), ms_hsc_src)
 import GHC.Utils.Panic (GhcException(ProgramError), throwGhcExceptionIO)
+import GHC.Utils.Outputable (PprStyle(PprCode), isEmpty)
 import GHC.Utils.TmpFs (TempDir(TempDir), initTmpFs, withTempDirectory)
 
-import Control.Exception (mask)
-import Control.Monad (unless)
+import Control.Exception (bracket_, mask)
+import Control.Monad (unless, void)
 import Control.Monad.IO.Class (liftIO)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Maybe (isNothing)
-import System.Directory (renameFile)
-import System.FilePath ((</>), takeDirectory, takeFileName)
+import System.Directory (createDirectory, createDirectoryIfMissing, doesFileExist,
+                         doesPathExist, removeDirectory, removeFile, renameDirectory, renameFile)
+import System.FilePath ((</>), (<.>), dropTrailingPathSeparator, takeDirectory, takeFileName)
+import System.IO.Error (tryIOError)
 
 -- | A decoded unary Nat domain and its two promoted constructors.
 data NatShape = NatShape Type TyCon TyCon
@@ -87,8 +107,12 @@ and backend temporary files beside the destination. Publish the assembly
 with one rename after code generation has returned and all checks pass.
 This also permits concurrent calls to stage separate files.
 
-This API generates assembly only. A future source entry must connect the
-same checked Name to Tidy and interface publication separately.
+The paired API accepts one checked, signature-only module. Use its normal
+dependency data with the exact checked Id and native implementation.
+Add the Id after Core Tidy, so no fictitious Core body can contribute
+optimizer metadata. Assemble before writing the normal interface. Publish
+both files with one directory rename. This path does not change ordinary
+compilation and cannot replace an existing destination directory.
 -}
 
 -- | Generate native assembly for one verified body-free declaration.
@@ -97,13 +121,84 @@ hscGenNativeNatTransportHardCode
   :: HscEnv -> CgGuts -> ModLocation -> FilePath -> Id
   -> IO FilePath
 hscGenNativeNatTransportHardCode env guts location output declaration = do
+  entry <- checkNativeEntry env guts declaration
+  emitNativeEntry env guts location output entry
+
+-- | Publish the normal interface and native object for one checked declaration.
+-- The summary, typechecked module and home environment must have the same
+-- dependency snapshot. The destination directory must be unused. Return the
+-- interface path followed by the object path.
+hscCompileNativeNatTransport
+  :: HscEnv -> ModSummary -> TcGblEnv -> FilePath -> IO (FilePath, FilePath)
+hscCompileNativeNatTransport env summary tc requested = do
+  let modl = ms_mod summary
+      source_flags = ms_hspp_opts summary
+      dflags = hsc_dflags env
+  used_th <- readIORef (tcg_th_used tc)
+  runCheck "expected a checked, signature-only module" $
+    ms_hsc_src summary == HsBootFile && tcg_src tc == HsBootFile && tcg_mod tc == modl
+      && maybe False (\home -> mkHomeModule home (moduleName modl) == modl) (hsc_home_unit_maybe env)
+      && not used_th && not (any (`gopt` source_flags) deferredFlags)
+      && null (tcg_binds tc) && null (tcg_tcs tc) && null (tcg_insts tc)
+      && null (tcg_fam_insts tc) && null (tcg_rules tc) && null (tcg_fords tc)
+      && not (hasNonHoleFitPlugins (hscSetFlags source_flags env))
+  decl <- case concatMap availNames (tcg_exports tc) of
+    [name] | Just (AnId i) <- lookupTypeEnv (tcg_type_env tc) name -> pure i
+    _ -> failNat "expected exactly one exported value declaration"
+  let output = dropTrailingPathSeparator requested
+      lock = output <.> "lock"
+      base = moduleNameSlashes (moduleName modl)
+  runCheck "destination must be unused" . not =<< doesPathExist output
+  bracket_ (createDirectory lock) (void (tryIOError (removeDirectory lock))) $ do
+    runCheck "destination must be unused" . not =<< doesPathExist output
+    guts <- hscDesugar (hscSetFlags source_flags env) summary tc
+    runCheck "unexpected bindings or rules on a signature-only module" $
+      null (bindersOfBinds (mg_binds guts)) && null (mg_rules guts)
+    -- The desugarer groups even an empty value program as Rec [].
+    let normal_guts = guts { mg_hsc_src = HsSrcFile, mg_binds = [] }
+    (cg, details) <- hscTidy env normal_guts
+    checked@(NatEntry entry _ _) <- checkNativeEntry env cg decl
+    runCheck "duplicate native declaration after Tidy" $
+      isNothing (lookupTypeEnv (md_types details) (idName entry))
+    let opaque = mkGlobalId WithheldBodyId (idName entry) (idType entry) vanillaIdInfo
+        public = details { md_types = extendTypeEnv (md_types details) (AnId opaque) }
+    mask $ \restore -> withTempDirectory (takeDirectory output) ".ghc-nat-module." $ \dir -> do
+      let assembly = dir </> base <.> "s"
+          iface = dir </> base <.> "hi"
+          object = dir </> base <.> "o"
+          location = (ms_location summary) { ml_hi_file_ospath = unsafeEncodeUtf iface
+                                          , ml_obj_file_ospath = unsafeEncodeUtf object }
+          pipe = PipeEnv NoStop assembly (dir </> base) "s" (As False) SpecificFile
+      restore $ do
+        createDirectoryIfMissing True (takeDirectory assembly)
+        _ <- emitNativeEntry env cg location assembly checked
+        assembled <- runAsPhase False pipe (hscSetFlags (dflags { outputFile_ = Just object }) env)
+                       (Just location) assembly
+        runCheck "expected the staged native object" (assembled == object)
+        removeFile assembly
+        partial <- mkPartialIface env [] public summary (tcg_import_decls tc) normal_guts
+        full <- mkFullIface env partial Nothing Nothing NoStubs []
+        hscMaybeWriteIface (hsc_logger env) dflags False full Nothing location
+        complete <- traverse doesFileExist [object, iface]
+        runCheck "incomplete native object and interface" (and complete)
+      runCheck "destination must be unused" . not =<< doesPathExist output
+      renameDirectory dir output
+      pure (output </> base <.> "hi", output </> base <.> "o")
+
+checkNativeEntry :: HscEnv -> CgGuts -> Id -> IO NatEntry
+checkNativeEntry env guts declaration = do
   let dflags = hsc_dflags env
       modl = cg_module guts
       hooks = hsc_hooks env
-      empty_source = case cg_foreign guts of
-        NoStubs -> null (cg_binds guts) && null (cg_tycons guts)
-          && null (cg_ccs guts) && null (cg_foreign_files guts)
-          && null (cg_spt_entries guts) && isNothing (cg_modBreaks guts)
+      empty_source = null (cg_binds guts) && null (cg_tycons guts)
+        && null (cg_ccs guts) && null (cg_foreign_files guts)
+        && null (cg_spt_entries guts) && isNothing (cg_modBreaks guts)
+      empty_stubs = case cg_foreign guts of
+        NoStubs -> True
+        -- Desugaring a module can append an empty initialization stub.
+        ForeignStubs (CHeader h) (CStub c [] []) ->
+          let context = initSDocContext dflags PprCode
+          in isEmpty context h && isEmpty context c
         _ -> False
       using_ncg = case backendCodeOutput (backend dflags) of
         Just NcgCodeOutput -> True
@@ -111,15 +206,22 @@ hscGenNativeNatTransportHardCode env guts location output declaration = do
       safe_flags = using_ncg
         && ways dflags == mempty
         && not (any (`gopt` dflags)
-             [ Opt_DeferTypeErrors, Opt_DeferTypedHoles, Opt_DeferOutOfScopeVariables
-             , Opt_Hpc, Opt_InfoTableMap, Opt_WriteIfSimplifiedCore
-             , Opt_ByteCode, Opt_ByteCodeAndObjectCode ])
-  runCheck "unsupported producer mode or mixed ordinary bindings" $
-    safe_flags && empty_source && not (hasActiveLatePlugins env)
+             (deferredFlags ++ [ Opt_Hpc, Opt_InfoTableMap, Opt_WriteIfSimplifiedCore
+                               , Opt_ByteCode, Opt_ByteCodeAndObjectCode, Opt_BuildDynamicToo ]))
+  runCheck "unsupported producer mode" $
+    safe_flags && not (hasActiveLatePlugins env)
       && isNothing (stgToCmmHook hooks) && isNothing (cmmToRawCmmHook hooks)
-  let flags = gopt_set (gopt_set dflags Opt_DoStgLinting) Opt_DoCmmLinting
-      lint = initLintConfig flags []
-  entry <- either failNat pure (checkEntry lint flags modl declaration)
+  runCheck "unexpected ordinary native module contents" (empty_source && empty_stubs)
+  either failNat pure (checkEntry (initLintConfig dflags []) dflags modl declaration)
+
+deferredFlags :: [GeneralFlag]
+deferredFlags = [Opt_DeferTypeErrors, Opt_DeferTypedHoles, Opt_DeferOutOfScopeVariables]
+
+emitNativeEntry :: HscEnv -> CgGuts -> ModLocation -> FilePath -> NatEntry -> IO FilePath
+emitNativeEntry env guts location output entry = do
+  let modl = cg_module guts
+      hooks = hsc_hooks env
+      flags = gopt_set (gopt_set (hsc_dflags env) Opt_DoStgLinting) Opt_DoCmmLinting
   stg <- prepareEntry env flags modl entry
   mask $ \restore -> withTempDirectory (takeDirectory output) ".ghc-nat-transport." $ \dir -> do
     let staged = dir </> takeFileName output
@@ -141,9 +243,12 @@ hscGenNativeNatTransportHardCode env guts location output declaration = do
       runCheck "unexpected native output" (generated == staged && isNothing stubs && null foreign_files)
     renameFile staged output
     pure output
-  where
-    runCheck message ok = unless ok (failNat message)
-    failNat = throwGhcExceptionIO . ProgramError . ("Invalid native Nat declaration: " ++)
+
+runCheck :: String -> Bool -> IO ()
+runCheck message ok = unless ok (failNat message)
+
+failNat :: String -> IO a
+failNat = throwGhcExceptionIO . ProgramError . ("Invalid native Nat declaration: " ++)
 
 checkEntry :: LintConfig -> DynFlags -> Module -> Id -> Either String NatEntry
 checkEntry lint flags modl decl = do
