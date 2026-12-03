@@ -105,6 +105,7 @@ import qualified Data.Set as Set
 import GHC.Data.Maybe
 import GHC.Data.FastString
 import GHC.Data.FastString.Env (lookupFsEnv)
+import GHC.Data.Pair (Pair(..))
 
 import GHC.Types.Annotations
 import GHC.Types.SourceFile
