@@ -1678,7 +1678,7 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs result_proofs name de
                        (tyConDataCons tc)
                 || (all (\c -> isVanillaDataCon c && null (dataConRepArgBinders c)
                                && isNothing (dataConWrapId_maybe c)) (tyConDataCons tc)
-                    && not (isNativeIndexType (mkTyConApp tc (mkTyVarTys (tyConTyVars tc)))))
+                    && not (isNativeIndexGenericTyCon tc))
           _  -> not (null fields) || not (null exs)
                 || all (noFreeVarsOfType . eqSpecType) specs
                 || is_diagonal dc

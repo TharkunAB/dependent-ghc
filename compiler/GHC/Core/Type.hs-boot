@@ -35,3 +35,8 @@ mkFunctionType :: HasDebugCallStack => Type -> Type -> Type -> Type -> Type
 
 -- | Test whether a kind has a constraint premise along its Pi spine.
 hasConstraintPremise :: Type -> Bool
+
+-- | Uncached index-domain checks used to populate lazy 'AlgTyCon' fields.
+isNativeIndexTyConUncached :: TyCon -> Bool
+isNativeClosedIndexTyConUncached :: TyCon -> Bool
+isNativeIndexGenericTyConUncached :: TyCon -> Bool

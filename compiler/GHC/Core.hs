@@ -3618,7 +3618,7 @@ nativeIndexedOperandSignature_maybe con
          || any (\dc -> case dataConFullSig dc of
                           (_, d_exs, d_eqs, _, _, _) -> not (null d_eqs) || not (null d_exs))
                 (tyConDataCons tc))
-        && not (isNativeIndexType (mkTyConApp tc (mkTyVarTys (tyConTyVars tc)))))
+        && not (isNativeIndexGenericTyCon tc))
   , null (dataConStupidTheta con)
   , isVanillaAlgTyCon tc, isBoxedDataTyCon tc
   , not (isTypeDataCon con), null (dataConRepArgBinders con)
@@ -4411,7 +4411,7 @@ isNativeOpaqueOrdinaryCon :: DataCon -> Bool
 isNativeOpaqueOrdinaryCon con
   = isVanillaAlgTyCon tc && isBoxedDataTyCon tc && not (isTypeDataTyCon tc)
     && all plain (tyConDataCons tc)
-    && not (isNativeIndexType (mkTyConApp tc (mkTyVarTys (tyConTyVars tc))))
+    && not (isNativeIndexGenericTyCon tc)
   where
     tc = dataConTyCon con
     plain dc = isVanillaDataCon dc && null (dataConRepArgBinders dc)
