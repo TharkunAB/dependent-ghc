@@ -3,13 +3,14 @@ module GHC.Core.Termination (isFiniteLogicalArgument, isFiniteLogicalArgumentIn,
 
 import GHC.Prelude
 
-import GHC.Core (Alt(..), AltCon(..), Bind(..), CoreExpr, Expr(..), collectArgsTicks)
+import GHC.Core (Alt(..), AltCon(..), Bind(..), CoreExpr, Expr(..), collectArgsTicks, isTypeArg)
 import GHC.Core.Coercion (isReflCo)
-import GHC.Core.DataCon (dataConOrigArgTys, dataConOrigResTy, dataConRepArgTys, dataConTyCon, dataConUnivTyVars)
+import GHC.Core.DataCon (dataConInstArgTys, dataConOrigArgTys, dataConOrigResTy, dataConRepArgTys, dataConTyCon, dataConUnivTyVars)
 import GHC.Core.TyCo.Compare (eqType)
 import GHC.Core.TyCo.Rep (Type(TyConApp, TyVarTy, TermVarTy), scaledThing)
 import GHC.Core.TyCon (isPromotedDataCon_maybe, tyConDataCons)
-import GHC.Core.Type (coreView, isNativeClosedIndexType, splitTyConApp_maybe)
+import GHC.Core.Type (coreView, isNativeClosedIndexType, splitTyConApp_maybe, substTyWith)
+import GHC.Core.Utils (exprType)
 import GHC.Types.Id (Id, isDataConWorkId_maybe, isJoinId)
 import GHC.Types.Tickish (tickishCounts)
 import GHC.Types.Unique.Set (addOneToUniqSet, elementOfUniqSet, emptyUniqSet)
@@ -17,9 +18,10 @@ import GHC.Types.Var (Var, isLocalId, isNonCoVarId, isTyVar, varType)
 import GHC.Types.Var.Env (VarEnv, emptyVarEnv, extendVarEnv, extendVarEnvList, lookupVarEnv)
 import GHC.Utils.Misc (equalLength)
 
+import Control.Monad (guard)
 import Data.Maybe (fromMaybe, isJust)
 
--- | Recognize a tree of fully applied monomorphic constructors and
+-- | Recognize a tree of fully applied constructors of closed types and
 -- variables whose lexical binders establish the logical judgment.
 -- The caller checks the ordinary Core type of the expression.
 -- See Note [Finite constructor arguments].
@@ -30,12 +32,19 @@ isFiniteLogicalArgument in_scope expr =
     check seen locals value = case collectArgsTicks (not . tickishCounts) value of
       (Var v, [], _)
         | fromMaybe (in_scope v) (lookupVarEnv locals v) -> Just seen
-      (Var worker, fields, _)
+      (Var worker, args, _)
         | Just con <- isDataConWorkId_maybe worker
-        , null (dataConUnivTyVars con)
-        , Just seen' <- checkDomain seen (dataConOrigResTy con)
+        , let (type_args, fields) = span isTypeArg args
+              actuals = [ty | Type ty <- type_args]
+              univs = dataConUnivTyVars con
+              res = dataConOrigResTy con
+        , univs `equalLength` actuals
+        , Just seen' <- checkDomain seen
+            (if null univs then res else substTyWith univs actuals res)
         , fields `equalLength` dataConRepArgTys con
-        -> checkFields seen' locals fields
+        -> do seen'' <- checkFields seen' locals fields
+              guard (null univs || and (zipWith fieldType fields (dataConInstArgTys con actuals)))
+              return seen''
       (Let (Rec [(v, rhs)]) (Var result), [], _)
         | isNonCoVarId v, not (isJoinId v), result == v
         -> check seen (extendVarEnv locals v False) rhs
@@ -57,6 +66,8 @@ isFiniteLogicalArgument in_scope expr =
     checkFields seen locals (field : fields) = case check seen locals field of
       Nothing    -> Nothing
       Just seen' -> checkFields seen' locals fields
+
+    fieldType expr ty = exprType expr `eqType` scaledThing ty
 
     -- See Note [Finite constructor arguments].
     exhaustive _ [] = False
@@ -155,11 +166,13 @@ reading an interface. Expand type synonyms so that a finite value can
 have a name. The check never reduces a type family or reads a source
 termination annotation.
 
-Restrict this first rule to monomorphic constructors. Then every argument
-to the worker represents a field and the recursive check visits all of
-them. The closed domain check excludes representation-changing wrappers,
-function fields and existential constructors. This rule does not evaluate
-a Haskell expression or change its strictness.
+A worker at an ordinary closed instantiation takes one type argument per
+universal parameter, then all its representation fields. Check the
+instantiated result type and compare the payload types with the instantiated
+representation fields. The closed domain check excludes representation-changing
+wrappers, function fields and existential constructors. Type-level operands
+and case evidence still use monomorphic constructors. This rule does not
+evaluate a Haskell expression or change its strictness.
 
 The structural domain check walks the datatype schema. Cache successful
 checks of bare, unapplied type constructors for one argument traversal.
