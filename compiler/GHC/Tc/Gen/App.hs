@@ -617,14 +617,32 @@ tcReflectEq original args result_ty = do
       | otherwise = reject ReflectEqWitness
 
     check_endpoints witness lhs rhs = do
-      let err = reject (ReflectEqEndpoints lhs rhs)
-      unless (typeKind lhs `tcEqType` typeKind rhs && all rigid [lhs, rhs]) err
+      let problem = ReflectEqEndpoints lhs rhs
+      unless (typeKind lhs `tcEqType` typeKind rhs && all rigid [lhs, rhs]) $
+        reject problem
       loc <- getCtLocM (lexprCtOrigin witness) (Just TypeLevel)
       Reduction left lhs' <- tcRewriteFamilyAxioms loc lhs
       Reduction right rhs' <- tcRewriteFamilyAxioms loc rhs
       let co = left `mkTransCo` mkSymCo right
-      unless (lhs' `tcEqType` rhs' && rigid (mkCoercionTy co)) err
-      return (lhs, rhs, co)
+      proof <- if lhs' `tcEqType` rhs' && rigid (mkCoercionTy co)
+        then return co
+        else do
+          givens <- filter isCoVar <$> getLexicalGivens
+          zonked <- traverse (liftZonkM . zonkId) givens
+          case mapMaybe (match_given lhs rhs) zonked of
+            outer_co : _ -> return outer_co
+            [] -> reject problem
+      return (lhs, rhs, proof)
+
+    match_given lhs rhs cv
+      | Just (Nominal, a, b) <- getEqPredTys_maybe (varType cv)
+      , all rigid [a, b]
+      = if lhs `tcEqType` a && rhs `tcEqType` b
+        then Just (mkCoVarCo cv)
+        else if lhs `tcEqType` b && rhs `tcEqType` a
+        then Just (mkSymCo (mkCoVarCo cv))
+        else Nothing
+      | otherwise = Nothing
 
     rigid ty = not (hasCoercionHole ty || anyFreeVarsOfType non_rigid ty)
     non_rigid v = not (isTyVar v) || isTcTyVar v && isMetaTyVar v
@@ -636,10 +654,15 @@ context. Check this premise before introducing its equality. The source
 entry has an empty congruence context. A future caller under congruence
 must keep the outer context separate from its added binders.
 
-Only nominal conversion by the existing family rewriter supplies evidence.
-That rewriter uses no ambient Given or plugin equality. Do not evaluate a
-term to find Refl. The resulting evidence uses ordinary FC coercions and
-the body sees one new Given. The checked call emits no witness expression.
+First try the family-only rewriter. It uses no ambient Given or plugin
+equality. Alternatively, use an exact, primitive nominal CoVar that is
+already in the saved outer context. For example, an enclosing GADT match
+can bind such a coercion. That match remains responsible for evaluating
+its scrutinee. A boxed dictionary does not supply a CoVar by this rule.
+
+Do not evaluate a term to find Refl. The resulting evidence uses ordinary
+FC coercions and the body sees one new Given. The checked call emits no
+witness expression.
 -}
 
 recordPkgWanted :: AppUnpackState -> WantedConstraints -> TcM ()

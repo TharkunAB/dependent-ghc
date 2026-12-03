@@ -22,7 +22,7 @@ type L = Logical
 -- | The programmatic mode.
 type P = Programmatic
 
--- | Use a checked @Refl@ witness with convertible endpoints.
+-- | Use a checked @Refl@ witness at an existing nominal equality.
 -- With @DependentTypes@, write a saturated call with an explicitly typed
 -- @Refl@ as the first argument. The compiler checks the witness before it
 -- checks the body under the equality. The compiler uses a nominal coercion

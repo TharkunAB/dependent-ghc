@@ -2343,7 +2343,7 @@ instance Diagnostic TcRnMessage where
       ReflectEqDeferredErrors -> text "reflectEq requires immediate type errors, unbound variable errors, and typed hole errors."
       ReflectEqWitness -> text "The first argument of reflectEq must be Refl with a complete equality type signature."
       ReflectEqEndpoints lhs rhs ->
-        hang (text "reflectEq requires convertible endpoints without a local equality premise.") 2 $
+        hang (text "reflectEq requires convertible endpoints or a matching primitive nominal equality in scope.") 2 $
           vcat [ppr lhs, ppr rhs]
 
   diagnosticReason :: TcRnMessage -> DiagnosticReason

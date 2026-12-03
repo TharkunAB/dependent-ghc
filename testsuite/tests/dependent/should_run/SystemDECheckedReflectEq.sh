@@ -80,6 +80,21 @@ reject outer-given 'reflectEq requires convertible endpoints' DependentTypes <<'
 bad :: forall n. (Mode.Plus n 'Mode.Z ~ n) => Bool
 bad = Mode.reflectEq (Refl :: Mode.Plus n 'Mode.Z :~: n) True
 HASKELL
+reject boxed-branch-given 'reflectEq requires convertible endpoints' DependentTypes <<'HASKELL'
+data Assumption (n :: Mode.Nat) where
+  Assume :: (Mode.Plus n 'Mode.Z ~ n) => Assumption n
+
+bad :: forall n. Assumption n -> Bool
+bad Assume = Mode.reflectEq (Refl :: Mode.Plus n 'Mode.Z :~: n) True
+HASKELL
+reject representational-given 'reflectEq requires convertible endpoints' DependentTypes <<'HASKELL'
+import Data.Type.Coercion (Coercion(..))
+
+newtype Wrapped = Wrapped Bool
+
+bad :: Coercion Bool Wrapped -> Bool
+bad Coercion = Mode.reflectEq (Refl :: Bool :~: Wrapped) True
+HASKELL
 reject typed-quote 'reflectEq requires the ordinary compilation stage' 'DependentTypes, TemplateHaskellQuotes' <<'HASKELL'
 import Language.Haskell.TH.Syntax (Code, Q)
 
