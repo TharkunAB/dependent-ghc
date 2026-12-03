@@ -27,7 +27,7 @@ import GHC.Iface.Binary           ( putAllTables )
 import GHC.Types.Name
 import GHC.Types.Name.Cache
 import GHC.Types.SrcLoc as SrcLoc
-import GHC.Types.Var (ExistsTyFlag(..))
+import GHC.Types.Var (ExistsTyFlag(..), TerminationMode(..), depFunTermMode, forAllTermMode)
 import GHC.Types.Unique.FM
 import qualified GHC.Utils.Binary as Binary
 import GHC.Utils.Panic
@@ -35,6 +35,7 @@ import GHC.Utils.Panic
 import qualified Data.Array        as A
 import qualified Data.Array.IO     as A
 import qualified Data.Array.Unsafe as A
+import qualified Data.Foldable as Foldable
 import Data.IORef
 import Data.ByteString            ( ByteString )
 import qualified Data.ByteString  as BS
@@ -76,11 +77,12 @@ writeHieFile hie_file_path hiefile = do
   -- Write the header: hieHeader followed by the
   -- hieVersion and the GHC version used to generate this file
   mapM_ (putByte bh0) hieMagic
-  let version
-        | any usesDot (hie_types hiefile) = hieImplicitExistsVersion
-        | otherwise = hieVersion
-      usesDot (HExistsTy ImplicitExists _ _) = True
-      usesDot _ = False
+  let version = Foldable.foldl' requiredVersion hieVersion (hie_types hiefile)
+      requiredVersion _ HLogicalFunTy{} = hieLogicalBinderVersion
+      requiredVersion _ (HForAllTy _ (_, vis) _) | forAllTermMode vis == LogicalMode = hieLogicalBinderVersion
+      requiredVersion _ (HDepFunTy vis _ _) | depFunTermMode vis == LogicalMode = hieLogicalBinderVersion
+      requiredVersion v (HExistsTy ImplicitExists _ _) = max v hieImplicitExistsVersion
+      requiredVersion v _ = v
   putBinLine bh0 $ BSC.pack $ show version
   putBinLine bh0 $ ghcVersion
 
@@ -182,9 +184,9 @@ readHieFile name_cache file = do
   hieFile <- readHieFileContents bh0 name_cache
   return $ HieFileResult readHieVersion ghcVersion hieFile
 
--- | Both type-table versions share the rest of the HIE format.
+-- | The supported type-table versions share the rest of the HIE format.
 supportedHieVersion :: Integer -> Bool
-supportedHieVersion v = v == hieVersion || v == hieImplicitExistsVersion
+supportedHieVersion v = v == hieVersion || v == hieImplicitExistsVersion || v == hieLogicalBinderVersion
 
 readBinLine :: ReadBinHandle -> IO ByteString
 readBinLine bh = BS.pack . reverse <$> loop []

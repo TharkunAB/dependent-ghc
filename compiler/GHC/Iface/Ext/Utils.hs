@@ -157,7 +157,11 @@ getEvidenceTree refmap var = go emptyNameSet var
                 else pure Nothing
 
 hieTypeToIface :: HieTypeFix -> IfaceType
-hieTypeToIface = foldType go
+hieTypeToIface = foldType hieTypeNodeToIface
+
+-- | Recover one type node after its children have been converted.
+hieTypeNodeToIface :: HieType IfaceType -> IfaceType
+hieTypeNodeToIface = go
   where
     go (HTyVarTy n) = IfaceTyVar $ (mkIfLclName (occNameFS $ getOccName n))
     go (HTermVarTy n) = IfaceTermVar (mkIfLclName (occNameFS $ getOccName n))
@@ -171,6 +175,7 @@ hieTypeToIface = foldType go
     go (HForAllTy ma ((n,k),af) t) = let b = (mkIfLclName (occNameFS $ getOccName n), k)
                                      in IfaceForAllTy ma (Bndr (IfaceTvBndr b) (IfaceForAllTyFlag af)) t
     go (HFunTy ma w a b) = IfaceFunTy visArgTypeLike ma w a b
+    go (HLogicalFunTy ma w a b) = IfaceFunTy FTF_Logical ma w a b
     go (HQualTy pred b) = IfaceFunTy invisArgTypeLike ifaceUnmatchable many_ty pred b
     go (HCastTy a) = a
     go HCoercionTy = IfaceTyVar (mkIfLclName "<coercion type>")
@@ -266,9 +271,11 @@ getTypeIndex t
       bi <- getTypeIndex b
       wi <- getTypeIndex w
       mai <- getTypeIndex ma
-      return $ if isInvisibleFunArg af
-               then assert (isManyTy w && eqType ma unmatchableDataConTy) $ HQualTy ai bi
-               else                       HFunTy mai wi ai bi
+      return $ case af of
+        FTF_Logical -> HLogicalFunTy mai wi ai bi
+        _ | isInvisibleFunArg af ->
+            assert (isManyTy w && eqType ma unmatchableDataConTy) $ HQualTy ai bi
+          | otherwise -> HFunTy mai wi ai bi
     go (LitTy a) = return $ HLitTy $ toIfaceTyLit a
     go (CastTy t _) = do
       i <- getTypeIndex t
