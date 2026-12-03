@@ -1685,7 +1685,7 @@ enableCodeGenWhen logger tmpfs staticLife dynLife unit_env mod_graph = do
         (True, False)  -> Just EnableObject
         (False, True)
           | gopt Opt_CheckedNativeNatTransport (ms_hspp_opts ms)
-          , not (query_th_bc (expectJust $ lookup_node (NodeKey_Module nk)))
+          , not (query_th_bc (expectJust $ lookup_node (NodeKey_Module nk, CompileStage)))
           -> Nothing
           | otherwise -> Just EnableByteCode
         (False, False) -> Nothing
