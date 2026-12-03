@@ -4,24 +4,27 @@ This standalone example compiles a checked transport declaration for an erased l
 
 The compiler checks the two indexed types at their actual common logical binder. The family cases must supply a common finite base and uniform successor steps. For this example, `Join n 'Start` and `n` meet those premises. The resulting native function returns its payload with the usual lazy evaluation behavior. The output is a normal opaque `.hi` and a matching `.o` for the declared function. An importing module can call it at an open logical index. [Client](RowClient.hs)
 
+Use `--proof SOURCE BINDING` to require a matching retained induction definition. GHC checks the named definition in ordinary Haskell source. Its retained logical Nat binder and its ordered `:~:` endpoints must agree with the transport's erased binder and indices. The accepted proof has two unguarded equations. The base returns `Refl`. The successor matches on the same proof at the lexical predecessor and returns `Refl` in that branch. The native producer independently checks the family equations before generating any code. The proof file is checked only at compile time. [Retained proof](RetainedProof.hs)
+
 Build the tool with an experimental GHC that exposes `GHC.Driver.NativeNatTransport` in the `ghc` package. Keep the tool and object files in a private directory.
 
 ```bash
 example=$PWD/docs/dependent-haskell/examples/native-nat-transport
 build=$(mktemp -d)
-ghc --make -package ghc -outputdir "$build" -main-is NatTransportFromSource \
+ghc --make -package ghc -i"$example" -outputdir "$build" -main-is NatTransportFromSource \
   "$example/NatTransportFromSource.hs" -o "$build/nat-transport"
 
 bash "$example/run-example.sh" "$(command -v ghc)" "$(command -v ghc-pkg)" \
   "$(ghc --print-libdir)" "$build/nat-transport"
 ```
 
-The runner creates a private package database, builds and registers `Sample.Rows`, and calls the tool from a directory containing neither source module. It registers the resulting package and compiles the independent `RowClient.hs`. The client prints `27`.
+The runner creates a private package database and calls the tool from a separate directory. It checks the retained proof, rejects six mismatched proofs, and compiles the source-hidden client at `-O0` and `-O2`. The client prints `(17,27,True,True)` in both builds. It reads the row head without forcing its tail and observes the original exceptions when it demands the payload or tail.
 
 For your own declaration, pass the source path, a fresh output directory and the required GHC configuration flags. Use `-this-unit-id` to select the unit identity you will register. The argument after the declaration is the module output directory. The tool names the files from the declared module, including any module subdirectories. It prints the interface path followed by the object path.
 
 ```bash
 "$build/nat-transport" "$(ghc --print-libdir)" /path/to/transport.hs-boot /path/to/new-output \
+  --proof /path/to/Induction.hs rightIdentity \
   -package-env - -no-user-package-db -package-db /path/to/package.conf.d \
   -package-id my-schema-1 -this-unit-id my-transport-1 -O2
 ```

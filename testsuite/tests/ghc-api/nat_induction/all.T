@@ -17,7 +17,20 @@ test('NatNativeInterface',
       extra_files(['NatNativeInterface.sh', 'NatNativeModule.hs',
                    'NativeNatSchema.hs', 'NativeNatProvider.hs-boot',
                    '../../../../docs/dependent-haskell/examples/native-nat-transport/NatTransportFromSource.hs',
+                   '../../../../docs/dependent-haskell/examples/native-nat-transport/NatTransportProof.hs',
                    'NatNativeDemand.hs', 'NatNativeRebind.hs', 'NatNativeModeClient.hs'])],
      run_command,
      [f'"{config.compiler}" --make -v0 -package ghc NatNativeModule.hs -o producer '
       f'&& bash NatNativeInterface.sh "{config.compiler}" "{config.ghc_pkg}" "{config.libdir}" ./producer'])
+
+nat_example = '../../../../docs/dependent-haskell/examples/native-nat-transport/'
+test('NatRetainedSourceProof',
+     [req_host_target_ghc, req_process, unless(opsys('linux') and have_ncg(), skip),
+      only_ways(['normal']),
+      extra_files([nat_example + file for file in
+                   ['NatTransportFromSource.hs', 'NatTransportProof.hs', 'RetainedProof.hs',
+                    'Rows.hs', 'retag-declaration.hs-boot', 'RowClient.hs', 'run-example.sh']])],
+     run_command,
+     [f'"{config.compiler}" --make -v0 -package ghc -main-is NatTransportFromSource '
+      f'NatTransportFromSource.hs -o producer && bash run-example.sh "{config.compiler}" '
+      f'"{config.ghc_pkg}" "{config.libdir}" ./producer'])

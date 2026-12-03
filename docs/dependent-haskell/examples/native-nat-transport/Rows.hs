@@ -1,5 +1,5 @@
 {-# LANGUAGE DataKinds, GADTs, TypeFamilies #-}
-module Sample.Rows (Length(..), Row(..), Join) where
+module Sample.Rows (Length(..), Row(..), Join, OtherLength) where
 
 data Length = Start | Next Length
 
@@ -10,3 +10,7 @@ data Row (n :: Length) a where
 type family Join (n :: Length) (m :: Length) :: Length where
   Join 'Start m = m
   Join ('Next n) m = 'Next (Join n m)
+
+type family OtherLength (n :: Length) :: Length where
+  OtherLength 'Start = 'Start
+  OtherLength ('Next n) = 'Next (OtherLength n)
