@@ -4027,10 +4027,11 @@ tcValArg _ _ _ (ETypeArg l hty source ty) = return (ETypeArg l hty source ty)
 tcValArg _ _ _ (EWrap (EHsWrap w)) = return (EWrap (EHsWrap w))
 tcValArg _ _ _ (EWrap ew)          = return (EWrap ew)
 
--- A cached operand has an ordinary typing derivation. A logical retained
--- application also needs a logical argument check.
-tcValArg _ _ _ (ERetainedArg vis _ _ arg _ _ _)
-  | depFunTermMode vis == LogicalMode
+-- Source logical retained arguments are checked before their result index is
+-- substituted. Keep the checked expression for desugaring.
+tcValArg _ _ _ (ERetainedArg (InvisibleDepFun LogicalMode _) _ _ arg _ _ _)
+  = setSrcSpanA (getLoc arg) $ failWithTc TcRnLogicalModifierUnavailable
+tcValArg _ _ _ (ERetainedArg (VisibleDepFun LogicalMode) _ _ arg _ _ Nothing)
   = setSrcSpanA (getLoc arg) $ failWithTc TcRnLogicalModifierUnavailable
 tcValArg _ _ _ (ERetainedArg vis loc (Scaled mult _) _ res_ty co (Just (checked, arg_ue)))
   = do { tcScalingUsage mult (tcEmitBindingUsage arg_ue)
@@ -4638,8 +4639,10 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
     -- Note [Typed holes in retained applications].
     go1 plan fun_orig pos acc fun_ty0
         all_args@(EValArg { ea_arg = arg, ea_loc_span = ctxt } : rest_args)
-      | DepFunTy DepFunVisible b0 body0 <- coreFullView fun_ty0
-      = do { mb_motive <- case (do_ql, prefix_only, retained_holes_ref) of
+      | DepFunTy vis@(VisibleDepFun mode) b0 body0 <- coreFullView fun_ty0
+      = do { when (mode == LogicalMode) $
+               checkLogicalEnumArgument (varType b0) arg
+           ; mb_motive <- case (do_ql, prefix_only, retained_holes_ref) of
                (NoQL, False, Just state_ref) ->
                  tcResolvePrecedingMotiveArgs state_ref rn_head fun_orig acc fun_ty0 b0 body0
                _ -> return Nothing
@@ -4649,7 +4652,7 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
                Nothing -> do
                  { fun_ty <- pre_unify_retained_spine fun_orig fun_ty0 all_args
                  ; let (binder, body) = case coreFullView fun_ty of
-                         DepFunTy DepFunVisible b r -> (b, r)
+                         DepFunTy vis' b r | vis == vis' -> (b, r)
                          _ -> pprPanic "tcInstFun: expected DepFunVisible" (ppr fun_ty)
                  ; (runtime_arg, body_ty, arg_co, mb_tc) <-
                      if exprContainsHole arg
@@ -4660,7 +4663,7 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
                              ; return (arg, b_ty, Nothing, Just (checked_tc, arg_ue)) }
                  ; bndr_ty' <- zonkRetainedBinderDomain binder
                  ; bndr_mult' <- zonkAppTypeIfNeeded (idMult binder)
-                 ; let arg' = ERetainedArg DepFunVisible ctxt (Scaled bndr_mult' bndr_ty') runtime_arg body_ty
+                 ; let arg' = ERetainedArg vis ctxt (Scaled bndr_mult' bndr_ty') runtime_arg body_ty
                                                arg_co mb_tc
                  ; go plan fun_orig (pos + 1) (arg' : acc) body_ty rest_args } }
 

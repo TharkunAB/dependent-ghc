@@ -94,7 +94,7 @@ import GHC.Core.Coercion ( CoercionR, MCoercion(MRefl, MCo), mkCoVarCo, mkCoCast
 import GHC.Core.DataCon ( DataCon, dataConCannotMatch, dataConFieldLabels, dataConInStrictRetainedRecord
                         , dataConName, dataConSourceArity, dataConTyCon, dataConUnivTyVars, dataConWorkId )
 import GHC.Types.FieldLabel ( flSelector )
-import GHC.Types.Var ( TerminationMode(..), setVarName, tyVarKind )
+import GHC.Types.Var ( TerminationMode(..), setVarName, setVarTermMode, tyVarKind )
 import GHC.Core.ConLike ( ConLike(RealDataCon) )
 import GHC.Core.Predicate ( getEqPredTys_maybe, mkNomEqPred )
 import GHC.Core.Reduction ( Reduction(..) )
@@ -981,7 +981,7 @@ McBride & McKinna 2006):
 -- | Find a retained binder after ordinary arrows and erased foralls.
 hasRetainedFunTy :: Type -> Bool
 hasRetainedFunTy ty = case coreFullView ty of
-  DepFunTy DepFunVisible _ _ -> True
+  DepFunTy VisibleDepFun{} _ _ -> True
   ForAllTy _ binder result
     | isInferredForAllTyFlag (binderFlag binder)
     , DepFunTy DepFunInvisible _ _ <- coreFullView result -> True
@@ -1737,7 +1737,7 @@ tcRetainedVarMatches herald ctxt initial_ty source_pats = go [] initial_ty initi
       = split_suffix acc ty pats RetainedResultWrapper thing_inside
     go acc ty [] thing_inside = finish acc (mkCheckExpType ty) Nothing thing_inside
     go acc ty (pat : pats) thing_inside
-      | DepFunTy DepFunVisible binder _ <- coreFullView ty
+      | DepFunTy (VisibleDepFun mode) binder _ <- coreFullView ty
       = setSrcSpanA (getLoc pat) $
         do { let extract_var (L _ (ParPat _ p))   = extract_var p
                  extract_var (L _ (BangPat _ p))  = extract_var p
@@ -1753,8 +1753,8 @@ tcRetainedVarMatches herald ctxt initial_ty source_pats = go [] initial_ty initi
                Just (Right (nm, extras)) -> pure (nm, extras)
                Just (Left ())            -> (, []) <$> newSysName (getOccName binder)
                Nothing -> failWithTc (TcRnRetainedQuantificationError RetainedVariablePattern)
-           ; let index = mkLocalId name (idMult binder) (varType binder)
-                 pat_ty = mkCheckExpFunPatTy (Scaled (idMult binder) (varType binder))
+           ; let index = setVarTermMode mode (mkLocalId name (idMult binder) (varType binder))
+                 pat_ty = ExpFunPatTy mode (Scaled (idMult binder) (mkCheckExpType (varType binder)))
                  extend_tv act = foldr (\al m ->
                    tcExtendIdEnv1 al index $
                    if isTyVarName al

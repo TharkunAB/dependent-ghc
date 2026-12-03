@@ -1223,10 +1223,15 @@ tcCheckRetainedType allow_function witness_skol = go
             let inferred = not visible && isInferredForEachBndr bndr
                 mark_id  = if inferred then markInferredRetainedBinder else id
                 (bndr_mods, raw_kind) = splitForEachBndrModifiers bndr
-                tc_bndr_mult = case bndr_mods of
-                  [] -> pure ManyTy
-                  _  -> do { (mb_mult, _) <- tc_foreach_modifiers mode bndr_mods
-                           ; maybe (pure ManyTy) (liftZonkM . zonkTcType) mb_mult }
+                tc_bndr_modifiers = case bndr_mods of
+                  [] -> pure (ManyTy, ProgrammaticMode)
+                  _  -> do { (mb_mult, mb_term) <- tc_foreach_modifiers mode bndr_mods
+                           ; mult <- maybe (pure ManyTy) (liftZonkM . zonkTcType) mb_mult
+                           ; return (mult, fromMaybe ProgrammaticMode mb_term) }
+                tc_bndr_mult = do
+                  (mult, term) <- tc_bndr_modifiers
+                  when (term == LogicalMode) $ failWithTc TcRnLogicalModifierUnavailable
+                  return mult
                 check_not_fun domain_ty =
                   when (not allow_function && isFunTy domain_ty) $
                     failWithTc $ TcRnRetainedQuantificationError $
@@ -1246,8 +1251,16 @@ tcCheckRetainedType allow_function witness_skol = go
                      ; return (mkInfForAllTy unmatchableDataConTy tv fun_ty) }
             in case (tvb_var bndr, raw_kind) of
               (HsBndrVar _ (L _ name), HsBndrKind _ domain) ->
-                do { bndr_mult <- tc_bndr_mult
+                do { (bndr_mult, term) <- tc_bndr_modifiers
                    ; domain_ty <- tcRetainedBinderDomain valid_domain mode domain
+                   -- See Note [Visible logical retained arguments].
+                   ; when (term == LogicalMode) $ do
+                       unless (visible && bndr_mult `tcEqType` ManyTy &&
+                               isJust (logicalEnumerationTyCon_maybe domain_ty)) $
+                         failWithTc TcRnLogicalModifierUnavailable
+                       deferred <- or <$> mapM goptM
+                         [Opt_DeferTypeErrors, Opt_DeferTypedHoles, Opt_DeferOutOfScopeVariables]
+                       when deferred $ failWithTc (TcRnLogicalArrowRestriction LogicalArrowDeferredErrors)
                    ; case witness_skol of
                        Just skol | isLiftedTypeKind domain_ty ->
                          -- See Note [Retained Pi type formation] in GHC.Rename.HsType.
@@ -1255,10 +1268,13 @@ tcCheckRetainedType allow_function witness_skol = go
                            tcExtendNameTyVarEnv [(name, tv)] (check_bndrs mode rest)
                        _ ->
                          do { check_not_fun domain_ty
-                            ; let index = mark_id (mkLocalId name bndr_mult domain_ty)
+                            ; let index = setVarTermMode term (mark_id (mkLocalId name bndr_mult domain_ty))
+                                  vis = setDepFunTermMode term (hsForEachVisibility ann)
                                   mode' = mode { mode_indices = extendNameEnv (mode_indices mode) name index }
                             ; body_ty <- tcExtendTermScopeBinders [index] (check_bndrs mode' rest)
-                            ; return (mkDepFunTyWithVis (hsForEachVisibility ann) index body_ty) } }
+                            ; when (term == LogicalMode && not (index `elemVarSet` tyCoVarsOfType body_ty)) $
+                                failWithTc TcRnLogicalModifierUnavailable
+                            ; return (mkDepFunTyWithVis vis index body_ty) } }
               (HsBndrWildCard _, HsBndrKind _ domain)
                 | visible ->
                     do { bndr_mult <- tc_bndr_mult
@@ -3744,6 +3760,20 @@ tc_foreach_modifiers mode mods = do
     (mult, _, term_mode) <- tc_pi_modifiers RetainedBinder mode mods
     pure (mult, unLoc <$> term_mode)
 
+{- Note [Visible logical retained arguments]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A visible retained binder supplies a runtime value and an index for its
+result. Admit logical mode for a named, unrestricted binder over a closed
+enumeration. Require the result to mention the index. A vacuous retained
+binder would become an ordinary logical arrow with a different formation
+rule. Preserve the mode on the index throughout the result telescope.
+
+GHC.Tc.Gen.Match marks the pattern variable as logical. GHC.Tc.Gen.App
+checks the caller's operand before substituting its index into the result.
+The elaborator reuses the checked operand in the runtime application.
+The result has its ordinary programmatic meaning.
+-}
+
 -- | Check each modifier once and collect the annotations by kind.
 tc_pi_modifiers :: PiModifierContext -> TcTyMode -> [LHsModifier GhcRn]
                 -> TcM (Maybe Mult, Maybe Matchability, Maybe (LocatedA TerminationMode))
@@ -3768,6 +3798,7 @@ tc_pi_modifiers context mode mods = do
   case term_mode of
     Just (L loc LogicalMode) -> setSrcSpanA loc $ case (context, mode_tyki mode) of
       (FunctionArrow, TypeLevel) -> pure ()
+      (RetainedBinder, TypeLevel) -> pure ()
       (ErasedBinder, _) -> failWithTc TcRnErasedLogicalModifierUnavailable
       _ -> failWithTc TcRnLogicalModifierUnavailable
     _ -> pure ()
