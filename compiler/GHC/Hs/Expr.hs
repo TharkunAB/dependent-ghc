@@ -1109,13 +1109,7 @@ ppr_expr (HsStar _)
   = starLit
 
 ppr_expr (HsQual _ (L _ ctxt) ty)
-  = sep [ppr_context (hsc_ctxt ctxt), ppr_lexpr ty]
-  where
-    ppr_context ctxt =
-      case ctxt of
-        []       -> parens empty             <+> darrow
-        [L _ ty] -> ppr_expr ty              <+> darrow
-        _        -> parens (interpp'SP ctxt) <+> darrow
+  = sep [pprHsContextWith ppr_lexpr ctxt, ppr_lexpr ty]
 
 ppr_expr (HsForAll _ tele ty)
   = sep [pprHsForAll tele Nothing, ppr_lexpr ty]

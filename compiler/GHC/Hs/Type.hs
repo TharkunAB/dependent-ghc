@@ -94,7 +94,7 @@ module GHC.Hs.Type (
         -- Printing
         pprHsType, pprHsForAll, pprHsForAllTelescope,
         pprHsOuterFamEqnTyVarBndrs, pprHsOuterSigTyVarBndrs,
-        pprLHsContext,
+        pprLHsContext, pprHsContextWith,
         hsTypeNeedsParens, parenthesizeHsType, parenthesizeHsContext
     ) where
 
@@ -2063,11 +2063,17 @@ pprLHsContext = sep . map pprLHsContextAlways . toList
 -- For use in a HsQualTy, which always gets printed if it exists.
 pprLHsContextAlways :: (OutputableBndrId p)
                     => LHsContext (GhcPass p) -> SDoc
-pprLHsContextAlways (L _ ctxt)
-  = case hsc_ctxt ctxt of
-      []       -> parens empty            <+> darrow
-      [L _ ty] -> ppr_mono_ty ty          <+> darrow
-      cs        -> parens (interpp'SP cs) <+> darrow
+pprLHsContextAlways = pprHsContextWith ppr_mono_lty . unLoc
+
+-- | Print a written context and its constraint arrow.
+pprHsContextWith :: Outputable arg
+                 => (arg -> SDoc) -> HsContextDetails (GhcPass p) arg -> SDoc
+pprHsContextWith pprSingle ctxt = context <+> darrow
+  where
+    context = case hsc_ctxt ctxt of
+      []   -> parens empty
+      [c]  -> pprSingle c
+      cs   -> parens (interpp'SP cs)
 
 pprHsConDeclRecFields :: forall p. OutputableBndrId p
                  => [LHsConDeclRecField (GhcPass p)] -> SDoc
