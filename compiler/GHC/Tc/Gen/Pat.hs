@@ -781,7 +781,7 @@ tc_ty_pat tp tv thing_inside
 
 -- | Check a variable pattern and preserve its mode in the lexical context.
 tcVarPat :: TerminationMode -> Scaled ExpSigmaTypeFRR -> PatEnv
-         -> LocatedA Name -> TcM a -> TcM (Pat GhcTc, a)
+         -> LIdP GhcRn -> TcM a -> TcM (Pat GhcTc, a)
 tcVarPat mode scaled_exp_pat_ty@(Scaled w_pat exp_pat_ty) penv (L l name) thing_inside =
   do
       { (wrap, ungraded_id) <- tcPatBndr penv name scaled_exp_pat_ty
