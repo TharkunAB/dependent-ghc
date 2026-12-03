@@ -50,6 +50,7 @@ module GHC.Core.TyCo.Subst
         substTyCoBndr,
         substVarBndrUsing,
         checkValidSubst, isValidTCvSubst,
+        hasRuntimeIdTy,
 
         deepSubstTy, deepSubstCo
   ) where
