@@ -303,6 +303,8 @@ GHC_STATIC_ASSERT(ACTIVITY_YES == 0 && ACTIVITY_MAYBE_NO == 1 &&
                   ACTIVITY_DONE_GC == 4, "RecentActivity values");
 RTS_PRIVATE StgWord ghc_rust_idle_gc_swap(StgWord value);
 RTS_PRIVATE StgWord ghc_rust_idle_gc_load(void);
+RTS_PRIVATE bool ghc_rust_idle_gc_pending(void);
+RTS_PRIVATE bool ghc_rust_idle_gc_deadlock(void);
 #else
 static StgWord recent_activity = ACTIVITY_YES;
 #endif
@@ -330,7 +332,11 @@ getRecentActivity(void)
 
 bool isIdleGcPending(void)
 {
+#if defined(GHC_RUST_IDLE_ACTIVITY)
+    return ghc_rust_idle_gc_pending();
+#else
     return (getRecentActivity() == ACTIVITY_INACTIVE);
+#endif
 }
 
 #if defined(THREADED_IDLEGC)
@@ -427,6 +433,9 @@ void notifyIdleGcIdle(void)
  */
 bool notifyIdleGcDeadlock(void)
 {
+#if defined(GHC_RUST_IDLE_ACTIVITY)
+    return ghc_rust_idle_gc_deadlock();
+#else
     /* We do this even if RtsFlags.GcFlags.doIdleGC is turned off.
      *
      * But if we've already done a GC and didn't detect anything,
@@ -444,6 +453,7 @@ bool notifyIdleGcDeadlock(void)
         /* Instruct not to interrupt, to continue and block on signals. */
         return false;
     }
+#endif
 }
 
 void notifyIdleGcActive(void)

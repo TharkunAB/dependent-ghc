@@ -49,6 +49,11 @@ GHC_STATIC_ASSERT(offsetof(RUNTIME_TRACE_FLAG_CACHE, scheduler) == TRACE_SCHEDUL
                   "trace flag cache layout");
 RTS_PRIVATE bool ghc_rust_get_trace_flag(const RUNTIME_TRACE_FLAG_CACHE *cache, int flag);
 RTS_PRIVATE void ghc_rust_set_trace_flag(RUNTIME_TRACE_FLAG_CACHE *cache, int flag, bool value);
+RTS_PRIVATE void ghc_rust_update_trace_flag_cache(RUNTIME_TRACE_FLAG_CACHE *cache,
+    bool trace_scheduler, bool trace_gc, bool trace_nonmoving_gc,
+    bool trace_spark_sampled, bool trace_spark_full, bool trace_user,
+    bool trace_ipe, bool debug_scheduler, bool debug_gc,
+    bool debug_sparks, bool debug_ipe);
 #endif
 
 bool getTraceFlag(RUNTIME_TRACE_FLAG flag) {
@@ -127,6 +132,15 @@ static void traceCap_stderr(Capability *cap, char *msg, ...);
  * Initialise the runtime trace flags from RtsFlags.TraceFlags.
  */
 static void updateTraceFlagCache(void) {
+#if defined(GHC_RUST_TRACE_FLAGS)
+  ghc_rust_update_trace_flag_cache(&RuntimeTraceFlagCache,
+      RtsFlags.TraceFlags.scheduler, RtsFlags.TraceFlags.gc,
+      RtsFlags.TraceFlags.nonmoving_gc, RtsFlags.TraceFlags.sparks_sampled,
+      RtsFlags.TraceFlags.sparks_full, RtsFlags.TraceFlags.user,
+      RtsFlags.TraceFlags.ipe, RtsFlags.DebugFlags.scheduler,
+      RtsFlags.DebugFlags.gc, RtsFlags.DebugFlags.sparks,
+      RtsFlags.DebugFlags.ipe);
+#else
   // -Ds turns on scheduler tracing too
   RuntimeTraceFlagCache.scheduler =
     RtsFlags.TraceFlags.scheduler ||
@@ -165,6 +179,7 @@ static void updateTraceFlagCache(void) {
     TRACE_spark_full ||
     TRACE_user ||
     TRACE_ipe;
+#endif
 }
 
 void initTracing (void)

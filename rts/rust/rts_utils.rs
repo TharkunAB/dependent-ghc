@@ -1,14 +1,40 @@
-use core::ffi::{CStr, c_char, c_void};
+use core::ffi::{CStr, c_char, c_int, c_void};
 use core::ptr::{copy_nonoverlapping, null_mut};
 
 unsafe extern "C" {
     fn strnlen(s: *const c_char, maxlen: usize) -> usize;
     fn stgMallocBytes(size: usize, label: *const c_char) -> *mut c_void;
+    fn nanosleep(request: *const Timespec, remaining: *mut Timespec) -> c_int;
+    fn __errno_location() -> *mut c_int;
+}
+
+#[repr(C)]
+struct Timespec {
+    seconds: i64,
+    nanoseconds: i64,
 }
 
 core::arch::global_asm!(".hidden stgStrndup");
 core::arch::global_asm!(".hidden showStgWord64");
 core::arch::global_asm!(".hidden ghc_rust_drop_extension");
+core::arch::global_asm!(".hidden ghc_rust_rts_sleep");
+
+/// Sleep for a duration in nanoseconds. Retry after an interrupt.
+///
+/// C checks the native `timespec` layout and supplies the interrupt code.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_rts_sleep(delay: i64, interrupted: c_int) -> c_int {
+    let mut request = Timespec {
+        seconds: delay / 1_000_000_000,
+        nanoseconds: delay % 1_000_000_000,
+    };
+    loop {
+        let result = unsafe { nanosleep(&raw const request, &raw mut request) };
+        if result != -1 || unsafe { *__errno_location() } != interrupted {
+            return result;
+        }
+    }
+}
 
 /// Remove a matching suffix from a mutable path.
 ///

@@ -44,6 +44,12 @@ extern char *ctime_r(const time_t *, char *);
     defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
 #define GHC_RUST_RTS_UTILS 1
 RTS_PRIVATE void ghc_rust_drop_extension(char *path, const char *extension);
+GHC_STATIC_ASSERT(sizeof(Time) == sizeof(int64_t) && TIME_RESOLUTION == 1000000000,
+                  "RTS time representation");
+GHC_STATIC_ASSERT(sizeof(struct timespec) == 2 * sizeof(int64_t) &&
+                  offsetof(struct timespec, tv_nsec) == sizeof(int64_t),
+                  "native timespec layout");
+RTS_PRIVATE int ghc_rust_rts_sleep(Time delay, int interrupted);
 #endif
 
 #if defined(HAVE_SIGNAL_H)
@@ -223,7 +229,9 @@ exitHeapOverflow(void)
  * only have millisecond precision. */
 int rtsSleep(Time t)
 {
-#if defined(_WIN32)
+#if defined(GHC_RUST_RTS_UTILS)
+    return ghc_rust_rts_sleep(t, EINTR);
+#elif defined(_WIN32)
     // N.B. we can't use nanosleep on Windows as it would incur a pthreads
     // dependency. See #18272.
     Sleep(TimeToMS(t));
