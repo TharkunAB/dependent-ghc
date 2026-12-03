@@ -9208,6 +9208,9 @@ tcLogicalErasedTypeApp fun source arg@(HsWC { hswc_ext = wildcards, hswc_body = 
         | let name = unLocWithUserRdr rdr
         , isDataConName name || (isTyVarName name && null fields)
         -> Node name <$> traverse (\field -> writtenTree field []) fields
+      HsExplicitListTy _ _ elements | null fields ->
+        foldr (\element rest -> Node (dataConName consDataCon) [element, rest])
+              (Node (dataConName nilDataCon) []) <$> traverse (\element -> writtenTree element []) elements
       _ -> Nothing
 
     align env bound (Node name []) (TyVarTy v)
@@ -9235,6 +9238,9 @@ Check mode and identity on that binding. Give only these variables to
 For a promoted constructor such as 'Just, the inferred type parameters
 precede the written fields. Compare the parameters with the expected
 domain before checking the fields at their instantiated kinds.
+For a written promoted list, record the wired nil and cons Names before
+matching against the checked type. The element checks use the same lexical
+scope as an explicit constructor tree.
 
 This pass checks applications to directly named functions. Walk the
 preceding value arguments with the declared arrows. Skip source
