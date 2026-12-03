@@ -559,3 +559,9 @@ test('TypeLambdaExpectedDependentKind', normal, compile, ['-dcore-lint -dstg-lin
 
 test('OpenRegisteredNumerals', normal, compile, [''])
 test('LocalOrdDefaults', normal, compile, ['-dcore-lint -dstg-lint'])
+test('PolyForEachFunctionInst',
+     [only_ways(['normal']), extra_files(['PolyForEachFunctionInstLib.hs'])],
+     multimod_compile, ['PolyForEachFunctionInst', '-v0 -O0 -dcore-lint -dstg-lint'])
+test('PolyForEachFunctionInstO2',
+     [only_ways(['normal']), extra_files(['PolyForEachFunctionInstLib.hs', 'PolyForEachFunctionInst.hs'])],
+     multimod_compile, ['PolyForEachFunctionInst', '-v0 -O2 -dcore-lint -dstg-lint'])

@@ -16,7 +16,7 @@ import GHC.Driver.Flags
 
 import GHC.Core
 import GHC.Core.Opt.OccurAnal (SimplCoreMode(..))
-import GHC.Core.TyCo.Rep (Type(DepDictTy, DepFunTy, TyConApp))
+import GHC.Core.TyCo.Rep (Type(DepDictTy, DepFunTy, FunTy, TyConApp, ft_af))
 import GHC.Core.TyCon (tyConClass_maybe)
 import GHC.Core.Opt.Simplify.Monad
 import GHC.Core.Opt.ConstantFold
@@ -1993,9 +1993,18 @@ simpl_lam env bndr body cont@(ApplyToVal { sc_arg = arg_clo
 
     expected_ty = substTy env (varType bndr)
 
-    is_dict_bndr = case coreFullView (varType bndr) of
+    is_dict_ty ty = case coreFullView ty of
       TyConApp tc _ -> isJust (tyConClass_maybe tc)
       _             -> False
+
+    is_dict_bndr = is_dict_ty (varType bndr) || is_dict_ty expected_ty
+
+    is_fn_bndr
+      = isNativeIndexFunctionId bndr || isNativeDepFunctionId bndr
+        || case coreFullView expected_ty of
+             FunTy { ft_af = FTF_T_T }  -> True
+             DepFunTy DepFunVisible _ _ -> True
+             _                          -> False
 
     range_ok arg'
       | is_dict_bndr
@@ -2003,7 +2012,7 @@ simpl_lam env bndr body cont@(ApplyToVal { sc_arg = arg_clo
           Just target -> isLocalId target && not (isJoinId target)
                          && varType target `eqType` expected_ty
           Nothing     -> False
-      | isNativeIndexFunctionId bndr || isNativeDepFunctionId bndr
+      | is_fn_bndr
       = case nativeIndexFunctionVar_maybe arg' of
           Just f  -> varType f `eqType` expected_ty
           Nothing -> False

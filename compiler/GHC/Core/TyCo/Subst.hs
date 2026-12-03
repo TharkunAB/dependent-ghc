@@ -55,7 +55,8 @@ module GHC.Core.TyCo.Subst
   ) where
 
 import GHC.Prelude
-import GHC.Data.Maybe ( orElse )
+import GHC.Data.Maybe ( isJust, orElse )
+import {-# SOURCE #-} GHC.Types.Id.Info ( isJoinIdDetails )
 
 
 import {-# SOURCE #-} GHC.Core.Coercion ( mkCoercionType, coVarTypesRole, mkTyConAppCo )
@@ -272,6 +273,8 @@ composeTCvSubst subst1@(Subst is1 ids1 tenv1 cenv1) (Subst is2 ids2 tenv2 cenv2)
       -- Note [Source calls in retained arguments] in GHC.Core.
       | Just (normal, _) <- normaliseNativeIndexExpr rhs = substExpr extended_subst1 normal
       | Just _ <- nativeComputedIndex rhs = substExpr extended_subst1 rhs
+      | Just target <- termVar_maybe rhs
+      , isUnzonkedLocalIndexBndr target = substExpr extended_subst1 rhs
       | otherwise = rhs
 
 emptySubst :: Subst
@@ -340,7 +343,10 @@ getSubstRangeTyCoFVs (Subst _ ids tenv cenv)
     cenvFVs = tyCoVarsOfCoVarEnv cenv
     indexFVs = tyCoVarsOfTypes
       [ index | rhs <- nonDetEltsUFM ids
-              , Just index <- [nativeIndexFunctionArgIndex rhs <|> retainedArgIndex rhs] ]
+              , Just index <- [nativeIndexFunctionArgIndex rhs
+                               <|> retainedArgIndex rhs
+                               <|> (TermVarTy <$> (termVar_maybe rhs >>= \v ->
+                                     if isUnzonkedLocalIndexBndr v then Just v else Nothing))] ]
 
 isInScope :: Var -> Subst -> Bool
 isInScope v (Subst in_scope _ _ _) = v `elemInScopeSet` in_scope
@@ -961,6 +967,26 @@ substTyCoMapper
            -- Sadly unchecked because subst_ty is used from substTyUnchecked
        in runStrictReaderT (k tcv') subst'
 
+-- | Recognize a local runtime binder whose kind still mentions a 'TcTyVar'
+-- during typechecking (before zonking resolves kind metavariables). Always
+-- 'False' on zonked Core binders.
+isUnzonkedLocalIndexBndr :: Id -> Bool
+isUnzonkedLocalIndexBndr target
+  = isLocalId target && not (isCoVar target)
+    && not (isJoinIdDetails (idDetails target))
+    && has_tc_kind (varType target)
+  where
+    has_tc_kind ty
+      = anyFreeVarsOfType isTcTyVar (typeKind ty)
+        || case coreFullView ty of
+             FunTy { ft_af = FTF_T_T, ft_arg = arg, ft_res = res } ->
+               anyFreeVarsOfType isTcTyVar (typeKind arg)
+               || anyFreeVarsOfType isTcTyVar (typeKind res)
+             DepFunTy DepFunVisible b body ->
+               anyFreeVarsOfType isTcTyVar (typeKind (varType b))
+               || anyFreeVarsOfType isTcTyVar (typeKind body)
+             _ -> False
+
 -- | Substitute a source index occurrence and return its target only once.
 -- See Note [Substituting runtime Id metadata].
 substNativeIndexUsing :: (Subst -> Type -> Type) -> Subst -> Id -> Type
@@ -968,45 +994,64 @@ substNativeIndexUsing subst_ty subst@(Subst in_scope ids _ _) v
   -- A named imported head has a closed type and no lexical substitution.
   | isGlobalId v
   = TermVarTy v
-  | TyConApp tc _ <- coreFullView (varType v)
-  , Just _ <- tyConClass_maybe tc
+  | is_dict_ty (varType v) || is_dict_ty expected
   = TermVarTy $!
       case lookupVarEnv ids v of
         Just range
           | Just target <- termVar_maybe range
-          , varType target `eqType` subst_ty subst (varType v) -> target
-        Nothing -> lookupInScope in_scope v `orElse` v
+          , varType target `eqType` expected -> target
+        Nothing -> actual
         _ -> pprPanic "substTy: unsupported experimental dictionary substitution" (ppr v)
   | isNativeIndexFunctionId v || isNativeDepFunctionId v
   = case lookupVarEnv ids v of
       Nothing -> case lookupInScope in_scope v of
         Just b
-          | isNativeIndexFunctionId b || isNativeDepFunctionId b -> check_function (TermVarTy b)
+          | isNativeIndexFunctionId b || isNativeDepFunctionId b || isUnzonkedLocalIndexBndr b
+          -> check_function (TermVarTy b)
           | otherwise -> invalid_head (ppr b)
         Nothing ->
           -- A free function-valued retained field outside in_scope (for example
           -- when dubiousDataConInstArgTys instantiates dataConRepArgTys without
           -- scoping field binders) updates its type under the substitution.
           let v' = updateIdTypeAndMult (subst_ty subst) v
-          in if isNativeIndexFunctionId v' || isNativeDepFunctionId v'
+          in if isNativeIndexFunctionId v' || isNativeDepFunctionId v' || isUnzonkedLocalIndexBndr v'
                then TermVarTy v'
                else invalid_head (ppr v')
-      Just rhs | Just index <- case nativeIndexFunctionArgIndex rhs of
-                                 Just i  -> Just i
-                                 Nothing -> retainedArgIndex rhs
-               -> check_function index
-               | otherwise -> pprPanic "substTy: unsupported native function range"
-                                 (ppr v <+> text ":=" <+> ppr rhs)
+      Just rhs
+        | Just index <- nativeIndexFunctionArgIndex rhs <|> retainedArgIndex rhs
+        -> check_function index
+        | Just target <- termVar_maybe rhs
+        , isUnzonkedLocalIndexBndr target
+        -> check_function (TermVarTy target)
+        | otherwise -> pprPanic "substTy: unsupported native function range"
+                          (ppr v <+> text ":=" <+> ppr rhs)
   | otherwise
   = case lookupVarEnv ids v of
       Nothing -> TermVarTy actual
-      Just rhs -> case retainedArgIndex rhs of
-        Just index | typeKind index `eqType` expected -> index
-        _ -> pprPanic "substTy: unsupported runtime index or changed domain"
-                     (ppr v <+> text ":=" <+> ppr rhs)
+      Just rhs
+        | is_fn_expected
+        , Just index <- nativeIndexFunctionArgIndex rhs <|> retainedArgIndex rhs
+        , typeKind index `eqType` expected
+        -> index
+        | Just index <- retainedArgIndex rhs
+        , typeKind index `eqType` expected
+        -> index
+        | Just target <- termVar_maybe rhs
+        , isUnzonkedLocalIndexBndr target
+        , varType target `eqType` expected
+        -> TermVarTy target
+        | otherwise -> pprPanic "substTy: unsupported runtime index or changed domain"
+                         (ppr v <+> text ":=" <+> ppr rhs)
   where
     actual = lookupInScope in_scope v `orElse` v
     expected = subst_ty subst (varType v)
+    is_dict_ty ty
+      | TyConApp tc _ <- coreFullView ty = isJust (tyConClass_maybe tc)
+      | otherwise = False
+    is_fn_expected = case coreFullView expected of
+      FunTy { ft_af = FTF_T_T }  -> True
+      DepFunTy DepFunVisible _ _ -> True
+      _                          -> False
     check_function index | typeKind index `eqType` expected = index
                          | otherwise = invalid_head (ppr index)
     invalid_head target = pprPanic "substTy: invalid native function head" (ppr v <+> target)
