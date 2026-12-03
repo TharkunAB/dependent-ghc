@@ -584,6 +584,14 @@ tc_lhs_sig_type retained_sig skol_info full_hs_ty@(L loc (HsSig { sig_bndrs = hs
                     ; let binder_mode = smVanilla
                             { sm_clone = False
                             , sm_tvtv = SMDSkolemTv skol_info
+                            , sm_logical_erased = case (getSkolemInfo skol_info, hs_outer_bndrs) of
+                                (SigTypeSkol FunSigCtxt{}, HsOuterExplicit {hso_bndrs = bndrs})
+                                  | maybe True (`tcEqType` unmatchableDataConTy) outer_ma ->
+                                    mkNameSet [ name | L _ (HsTvb { tvb_flag = SpecifiedSpec
+                                                                    , tvb_var = HsBndrVar _ (L _ name)
+                                                                    , tvb_ext = ann }) <- bndrs
+                                                       , not (null (atv_modifiers ann)) ]
+                                _ -> emptyNameSet
                             , sm_sig_kind_arrows = True }
                     ; stuff <- tcOuterTKBndrsX binder_mode skol_info hs_outer_bndrs $
                                (case retained_sig of
@@ -1223,10 +1231,15 @@ tcCheckRetainedType allow_function witness_skol = go
             let inferred = not visible && isInferredForEachBndr bndr
                 mark_id  = if inferred then markInferredRetainedBinder else id
                 (bndr_mods, raw_kind) = splitForEachBndrModifiers bndr
-                tc_bndr_mult = case bndr_mods of
-                  [] -> pure ManyTy
-                  _  -> do { (mb_mult, _) <- tc_foreach_modifiers mode bndr_mods
-                           ; maybe (pure ManyTy) (liftZonkM . zonkTcType) mb_mult }
+                tc_bndr_modifiers = case bndr_mods of
+                  [] -> pure (ManyTy, ProgrammaticMode)
+                  _  -> do { (mb_mult, mb_term) <- tc_foreach_modifiers mode bndr_mods
+                           ; mult <- maybe (pure ManyTy) (liftZonkM . zonkTcType) mb_mult
+                           ; return (mult, fromMaybe ProgrammaticMode mb_term) }
+                tc_bndr_mult = do
+                  (mult, term) <- tc_bndr_modifiers
+                  when (term == LogicalMode) $ failWithTc TcRnLogicalModifierUnavailable
+                  return mult
                 check_not_fun domain_ty =
                   when (not allow_function && isFunTy domain_ty) $
                     failWithTc $ TcRnRetainedQuantificationError $
@@ -1246,8 +1259,16 @@ tcCheckRetainedType allow_function witness_skol = go
                      ; return (mkInfForAllTy unmatchableDataConTy tv fun_ty) }
             in case (tvb_var bndr, raw_kind) of
               (HsBndrVar _ (L _ name), HsBndrKind _ domain) ->
-                do { bndr_mult <- tc_bndr_mult
+                do { (bndr_mult, term) <- tc_bndr_modifiers
                    ; domain_ty <- tcRetainedBinderDomain valid_domain mode domain
+                   -- See Note [Visible logical retained arguments].
+                   ; when (term == LogicalMode) $ do
+                       unless (visible && bndr_mult `tcEqType` ManyTy &&
+                               isJust (logicalEnumerationTyCon_maybe domain_ty)) $
+                         failWithTc TcRnLogicalModifierUnavailable
+                       deferred <- or <$> mapM goptM
+                         [Opt_DeferTypeErrors, Opt_DeferTypedHoles, Opt_DeferOutOfScopeVariables]
+                       when deferred $ failWithTc (TcRnLogicalArrowRestriction LogicalArrowDeferredErrors)
                    ; case witness_skol of
                        Just skol | isLiftedTypeKind domain_ty ->
                          -- See Note [Retained Pi type formation] in GHC.Rename.HsType.
@@ -1255,10 +1276,13 @@ tcCheckRetainedType allow_function witness_skol = go
                            tcExtendNameTyVarEnv [(name, tv)] (check_bndrs mode rest)
                        _ ->
                          do { check_not_fun domain_ty
-                            ; let index = mark_id (mkLocalId name bndr_mult domain_ty)
+                            ; let index = setVarTermMode term (mark_id (mkLocalId name bndr_mult domain_ty))
+                                  vis = setDepFunTermMode term (hsForEachVisibility ann)
                                   mode' = mode { mode_indices = extendNameEnv (mode_indices mode) name index }
                             ; body_ty <- tcExtendTermScopeBinders [index] (check_bndrs mode' rest)
-                            ; return (mkDepFunTyWithVis (hsForEachVisibility ann) index body_ty) } }
+                            ; when (term == LogicalMode && not (index `elemVarSet` tyCoVarsOfType body_ty)) $
+                                failWithTc TcRnLogicalModifierUnavailable
+                            ; return (mkDepFunTyWithVis vis index body_ty) } }
               (HsBndrWildCard _, HsBndrKind _ domain)
                 | visible ->
                     do { bndr_mult <- tc_bndr_mult
@@ -3717,7 +3741,7 @@ tc_mult mode (HsModifiedFunArr _ mods arr) = do
 -- | The modifier kinds that can annotate an arrow or binder.
 data ArrowModifier = ArrowMultiplicity | ArrowMatchability | ArrowTermination
 
-data PiModifierContext = FunctionArrow | ConstructorFieldArrow | RetainedBinder | ErasedBinder
+data PiModifierContext = FunctionArrow | ConstructorFieldArrow | RetainedBinder | ErasedBinder Bool
 
 -- | Check the arrow annotations. See Note [Arrow matchability modifiers].
 tc_arrow_modifiers :: PiModifierContext -> TcTyMode -> HsModifiedFunArr GhcRn
@@ -3744,6 +3768,20 @@ tc_foreach_modifiers mode mods = do
     (mult, _, term_mode) <- tc_pi_modifiers RetainedBinder mode mods
     pure (mult, unLoc <$> term_mode)
 
+{- Note [Visible logical retained arguments]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A visible retained binder supplies a runtime value and an index for its
+result. Admit logical mode for a named, unrestricted binder over a closed
+enumeration. Require the result to mention the index. A vacuous retained
+binder would become an ordinary logical arrow with a different formation
+rule. Preserve the mode on the index throughout the result telescope.
+
+GHC.Tc.Gen.Match marks the pattern variable as logical. GHC.Tc.Gen.App
+checks the caller's operand before substituting its index into the result.
+The elaborator reuses the checked operand in the runtime application.
+The result has its ordinary programmatic meaning.
+-}
+
 -- | Check each modifier once and collect the annotations by kind.
 tc_pi_modifiers :: PiModifierContext -> TcTyMode -> [LHsModifier GhcRn]
                 -> TcM (Maybe Mult, Maybe Matchability, Maybe (LocatedA TerminationMode))
@@ -3752,12 +3790,12 @@ tc_pi_modifiers context mode mods = do
   dep_types <- xoptM LangExt.DependentTypes
   let suggest_kind = case context of
         RetainedBinder -> Just multiplicityTyConName
-        ErasedBinder -> Nothing
+        ErasedBinder{} -> Nothing
         _ | linear_types && not dep_types -> Just multiplicityTyConName
           | otherwise                     -> Nothing
       classify k
         | dep_types, isTerminationModeTyCon "TerminationMode" k = Right ArrowTermination
-        | ErasedBinder <- context = Left DontSuggestLinear
+        | ErasedBinder{} <- context = Left DontSuggestLinear
         | RetainedBinder <- context, tcEqType k matchabilityTy = Left DontSuggestLinear
         | tcEqType k matchabilityTy = Right ArrowMatchability
         | isMultiplicityTy k && linear_types = Right ArrowMultiplicity
@@ -3768,14 +3806,16 @@ tc_pi_modifiers context mode mods = do
   case term_mode of
     Just (L loc LogicalMode) -> setSrcSpanA loc $ case (context, mode_tyki mode) of
       (FunctionArrow, TypeLevel) -> pure ()
-      (ErasedBinder, _) -> failWithTc TcRnErasedLogicalModifierUnavailable
+      (RetainedBinder, TypeLevel) -> pure ()
+      (ErasedBinder True, _) -> pure ()
+      (ErasedBinder False, _) -> failWithTc TcRnErasedLogicalModifierUnavailable
       _ -> failWithTc TcRnLogicalModifierUnavailable
     _ -> pure ()
   pure (mult, ma, term_mode)
   where
     addModifier suggest_kind classify (mult, ma, term_mode) modifier = do
       found <- case context of
-        ErasedBinder -> setSrcSpanA (getLoc modifier) $
+        ErasedBinder{} -> setSrcSpanA (getLoc modifier) $
           tc_modifier_with mode modifier suggest_kind classify $
             Just . TcRnUnexpectedErasedBinderModifier (unLoc modifier)
         _ -> tc_modifier_with mode modifier suggest_kind classify (const Nothing)
@@ -4242,7 +4282,7 @@ tc_fun_type_x check type_level_ma mode mult ty1 ty2 exp_kind = case mode_tyki mo
        ; let arg_mult = fromMaybe manyDataConTy mult'
        ; arrow <- case term_mode of
            Just (L loc LogicalMode) -> setSrcSpanA loc $
-             tcLogicalEnumArrow ty1' ty2' arg_mult (fromMaybe unmatchableDataConTy explicit_ma)
+             tcLogicalArrow ty1' ty2' arg_mult (fromMaybe unmatchableDataConTy explicit_ma)
            _ -> do { ma <- maybe (type_level_ma ty2') pure explicit_ma
                    ; return (tcMkVisFunTy ma arg_mult ty1' ty2') }
        ; checkExpKind mode (HsFunTy noExtField mult ty1 ty2) arrow liftedTypeKind exp_kind }
@@ -4268,18 +4308,22 @@ tc_fun_type_x check type_level_ma mode mult ty1 ty2 exp_kind = case mode_tyki mo
                       (tcMkVisFunTy ma (fromMaybe manyDataConTy mult') ty1' ty2')
                       liftedTypeKind exp_kind }
 
--- | Construct a source arrow between enumerations with a logical argument.
-tcLogicalEnumArrow :: TcType -> TcType -> Mult -> Matchability -> TcM TcType
-tcLogicalEnumArrow arg res mult ma = do
+-- | Construct an ordinary source arrow with a closed logical argument.
+tcLogicalArrow :: TcType -> TcType -> Mult -> Matchability -> TcM TcType
+tcLogicalArrow arg res mult ma = do
   (arg', res', mult', ma') <- liftZonkM $
     (,,,) <$> zonkTcType arg <*> zonkTcType res <*> zonkTcType mult <*> zonkTcType ma
   -- The result check limits the source types. It provides no logical evidence.
-  unless (isJust (logicalEnumerationTyCon_maybe arg') && isJust (logicalEnumerationTyCon_maybe res')
+  unless (structural_domain arg' && isJust (logicalEnumerationTyCon_maybe res')
           && mult' `tcEqType` manyDataConTy && ma' `tcEqType` unmatchableDataConTy) $
     failWithTc (TcRnLogicalArrowRestriction LogicalArrowShape)
   deferred <- or <$> mapM goptM [Opt_DeferTypeErrors, Opt_DeferTypedHoles, Opt_DeferOutOfScopeVariables]
   when deferred $ failWithTc (TcRnLogicalArrowRestriction LogicalArrowDeferredErrors)
   return (FunTy FTF_Logical unmatchableDataConTy manyDataConTy arg' res')
+  where
+    structural_domain ty
+      | Just (_, []) <- tcSplitTyConApp_maybe ty = isNativeClosedIndexType ty
+      | otherwise = False
 
 -- | A closed lifted enumeration supported by ordinary source logical arrows.
 -- Check the constructor shape and the closed runtime type.
@@ -7913,6 +7957,9 @@ mkAppTyM :: Subst
 --    typeKind arg = tyVarKind (binderVar bndr)
 -- This must be true after zonking (precondition 1), but it's not
 -- required for the (PKTI).
+mkAppTyM _ _ (Named (Bndr _ flag)) _
+  | forAllTermMode flag == LogicalMode
+  = failWithTc TcRnErasedLogicalModifierUnavailable
 mkAppTyM subst fun ki_binder arg
   | -- See Note [mkAppTyM]: Nasty case 2
     TyConApp tc args <- fun
@@ -12850,9 +12897,25 @@ bindExplicitTKBndrsX skol_mode@(SM { sm_parent = check_parent, sm_kind = ctxt_ki
                ; return ([], res) }
     go (L _ hs_tv : hs_tvs)
        = do { let mods = atv_modifiers (tvb_ext hs_tv)
-            ; unless (null mods) $ discardResult (tc_pi_modifiers ErasedBinder tc_ki_mode mods)
+            ; term_mode <- if null mods
+                then pure Nothing
+                else do { let allowed = case tvb_var hs_tv of
+                                HsBndrVar _ (L _ name) ->
+                                  name `elemNameSet` sm_logical_erased skol_mode && all written_modifier mods
+                                _ -> False
+                        ; (_, _, mode) <- tc_pi_modifiers (ErasedBinder allowed) tc_ki_mode mods
+                        ; pure mode }
             ; lcl_env <- getLclTypeEnv
-            ; tv <- tc_hs_bndr lcl_env hs_tv
+            ; tv0 <- tc_hs_bndr lcl_env hs_tv
+            ; tv <- case term_mode of
+                Just (L loc LogicalMode) -> setSrcSpanA loc $ do
+                  { domain <- liftZonkM (zonkTcType (tyVarKind tv0))
+                  ; deferred <- or <$> mapM goptM [Opt_DeferTypeErrors, Opt_DeferTypedHoles,
+                                                  Opt_DeferOutOfScopeVariables]
+                  ; unless (not deferred && isJust (logicalEnumerationTyCon_maybe domain)) $
+                      failWithTc TcRnErasedLogicalModifierUnavailable
+                  ; pure (setVarTermMode LogicalMode tv0) }
+                _ -> pure tv0
             -- Extend the environment as we go, in case a binder
             -- is mentioned in the kind of a later binder
             --   e.g. forall k (a::k). blah
@@ -12861,6 +12924,9 @@ bindExplicitTKBndrsX skol_mode@(SM { sm_parent = check_parent, sm_kind = ctxt_ki
             ; (tvs,res) <- tcExtendNameTyVarEnv (mk_tvb_pairs hs_tv tv) $
                            go hs_tvs
             ; return (Bndr tv (hsTyVarBndrFlag hs_tv):tvs, res) }
+
+    written_modifier (L _ (HsModifier ModifierPrintsAsGenerated _)) = False
+    written_modifier _ = True
 
     tc_hs_bndr :: TcTypeEnv -> HsTyVarBndr flag GhcRn -> TcM TcTyVar
     tc_hs_bndr lcl_env (HsTvb { tvb_var = bvar, tvb_kind = kind })
@@ -13058,6 +13124,7 @@ data SkolemMode
 
        , sm_family_metadata :: Bool
        , sm_sig_kind_arrows :: Bool -- Defer bare binder arrows until the signature is checked.
+       , sm_logical_erased :: NameSet -- Named, specified binders of a complete function signature.
        , sm_indices :: NameEnv Id  -- Runtime indices in binder kinds
        , sm_holes  :: HoleInfo     -- What to do for wildcards in the kind
        }
@@ -13075,6 +13142,7 @@ smVanilla = SM { sm_clone  = panic "sm_clone"  -- We always override this
                , sm_implicit_kinds = emptyNameEnv
                , sm_family_metadata = False
                , sm_sig_kind_arrows = False
+               , sm_logical_erased = emptyNameSet
                , sm_indices = emptyNameEnv
                , sm_holes  = Nothing }
 

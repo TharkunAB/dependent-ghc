@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ghc=$1
+flags=(-B"$2" -v0 -fforce-recomp -package-env - -no-user-package-db)
+for opt in O0 O2; do
+    mkdir -p "$opt"/{iface,provider,client}
+    cp LogicalRetainedEnumProvider.hs "$opt/provider/"
+    cp LogicalRetainedEnum.hs "$opt/client/"
+    (
+        cd "$opt/provider"
+        "$ghc" "${flags[@]}" -"$opt" -dcore-lint -dstg-lint -fno-write-source-equations \
+            -odir ../iface -hidir ../iface -c LogicalRetainedEnumProvider.hs
+    )
+    (
+        cd "$opt/client"
+        "$ghc" "${flags[@]}" -"$opt" -dcore-lint -dstg-lint -i -i../iface -c LogicalRetainedEnum.hs
+        "$ghc" "${flags[@]}" LogicalRetainedEnum.o ../iface/LogicalRetainedEnumProvider.o -o client
+        ./client
+    )
+done
+
+mkdir rejects
+cd rejects
+reject() {
+    local code=$1 status=0
+    {
+        printf '{-# LANGUAGE DependentTypes #-}\nmodule Reject where\n'
+        printf 'import Data.Proxy (Proxy(..))\nimport LogicalRetainedEnumProvider\n'
+        cat
+    } > Reject.hs
+    "$ghc" "${flags[@]}" -i -i../O0/iface -fno-code -c Reject.hs >diagnostic 2>&1 || status=$?
+    if [[ $status != 1 ]] || ! grep -Fq "[GHC-$code]" diagnostic; then
+        cat diagnostic >&2
+        return 1
+    fi
+}
+
+reject 89317 <<'HASKELL'
+bad :: foreach (c :: Colour) -> Proxy c
+bad c = tag c
+HASKELL
+reject 89317 <<'HASKELL'
+bad = tag (id Red)
+HASKELL
+reject 83865 <<'HASKELL'
+bad :: Proxy Red
+bad = tag Green
+HASKELL

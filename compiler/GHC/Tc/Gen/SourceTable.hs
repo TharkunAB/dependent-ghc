@@ -173,7 +173,7 @@ import GHC.Types.Unique (hasKey, minLocalUnique)
 import GHC.Types.Unique.FM (plusUFM_C)
 import GHC.Types.Unique.Set (addOneToUniqSet, elementOfUniqSet, emptyUniqSet, mkUniqSet, nonDetEltsUniqSet, sizeUniqSet)
 import GHC.Types.Unique.Supply (UniqSupply)
-import GHC.Types.Var (CoVar, ForAllTyFlag(Invisible), Id, VarBndr(..), idDetails, isCoVar, isGlobalId, isId, mkTyVar, setIdDetails, varName)
+import GHC.Types.Var (CoVar, ForAllTyFlag(Invisible), Id, VarBndr(..), forAllTermMode, idDetails, isCoVar, isGlobalId, isId, mkTyVar, setIdDetails, varName)
 import GHC.Types.Var.Env (InScopeSet, VarEnv, emptyVarEnv, extendInScopeSet, extendVarEnv, extendVarEnvList, lookupVarEnv, mkInScopeSet, uniqAway)
 import GHC.Types.Var.Set (TyCoVarSet, VarSet, delVarSet, elemVarSet, emptyVarSet, extendVarSet, extendVarSetList, intersectVarSet, isEmptyVarSet, mkVarSet, unionVarSets)
 import GHC.Unit.External (eps_PIT, eps_PTE, eps_rule_base)
@@ -1401,11 +1401,14 @@ sameTemplateType t1 t2
   | (b1, r1) <- splitForAllForAllTyBinders t1
   , (b2, r2) <- splitForAllForAllTyBinders t2
   , not (null b1), equalLength b1 b2
+  , and (zipWith same_mode b1 b2)
   , let vs1 = [v | (_, Bndr v _) <- b1]
         vs2 = [v | (_, Bndr v _) <- b2]
   , and (zipWith (\v1 v2 -> eqTypeIgnoringMultiplicity (tyVarKind v1) (tyVarKind v2)) vs1 vs2)
   = sameTemplateType (substTyWith vs1 (map mkTyVarTy vs2) r1) r2
   | otherwise = False
+  where
+    same_mode (_, Bndr _ f1) (_, Bndr _ f2) = forAllTermMode f1 == forAllTermMode f2
 
 -- | Reconstruct a pure Core template from a single-column certified 'SourceTable'
 -- when an imported function omits its 'IfCoreUnfold' due to phase pragmas (e.g. 'map', '++').

@@ -4,9 +4,8 @@ A termination mode on a binder specifies what its caller must supply. An argumen
 
 ## Source contract
 
-The current source checker admits a logical argument for the ordinary type
-`Bool %L -> Bool`. A caller can pass `True`, `False`, or a variable bound by
-another logical Boolean arrow. The function can forward that variable:
+For `Bool %L -> Bool`, a caller can pass `True`, `False`, or a variable bound
+by another logical Boolean arrow. The function can forward that variable:
 
 ```haskell
 {-# LANGUAGE DependentTypes #-}
@@ -24,6 +23,12 @@ uses a programmatic binder as a logical argument. The type checker rejects
 that call. The grade constrains the argument supplied at the call. A logical result,
 equality reflection and proof erasure each need further typing rules.
 
+A named, visible retained binder can use a logical enumeration value as an
+index in its result. For example, `tag :: foreach (c %L :: Colour) -> Proxy c`
+allows `tag Red :: Proxy Red`. At each call the compiler checks the logical
+argument before substituting it for `c`. A variable bound by an ordinary
+`foreach (c :: Colour)` supplies no logical evidence.
+
 The intended surface forms under `DependentTypes` are:
 
 ```haskell
@@ -34,7 +39,48 @@ forall (n %L :: Nat). Vec a n
 
 Omitting a mode or writing `%P` selects the programmatic mode. Multiplicity, termination and matchability are independent. For example, `a %1 %L -> b` requires a logical argument and uses it linearly. Preserve the existing meaning of a required erased binder, an invisible retained binder, and an ordinary lazy application. Print an explicit `%L` where needed for the user to recover the type.
 
-The checked ordinary source form supports `E %L -> R`. Both `E` and `R` must be closed lifted enumerations with no type parameters. Examples include `Bool`, `Ordering`, and `data Colour = Red | Green | Blue`. This form uses multiplicity `Many` and matchability `U`. Pass a nullary constructor of `E` or a variable bound by a logical arrow with that type. The body can return any ordinary Haskell expression of type `R`. The result of a call supplying a logical argument is still programmatic. To pass an enumeration to another logical arrow, supply a constructor or a variable already bound by a logical arrow.
+The checked ordinary source form supports `A %L -> R`. The argument type `A` must be closed, lifted, and structural. The result type `R` must be a closed lifted enumeration. Both types have no type parameters. This form uses multiplicity `Many` and matchability `U`.
+
+A caller can supply a saturated constructor with no type arguments or a variable bound by a logical arrow at the expected type. Each constructor field must meet the same rule, including fields that Haskell evaluates lazily. For `data Flags = Flags Bool Bool`, the checker accepts `Flags True False`. It rejects `Flags True x` if `x` has an ordinary programmatic binding. This check is static and leaves field evaluation unchanged.
+
+The body can return any ordinary Haskell expression of type `R`. A call result is programmatic even when the argument is logical.
+
+A caller can also supply `if b then Red else Green` when `b` is logical
+and both alternatives have logical values. The checker verifies each
+alternative even when the condition is a constant. A conditional that
+uses a user-defined `ifThenElse` requires a separate derivation for that
+function call.
+
+A complete function signature can specify an erased logical argument in its
+outer telescope. The binder must be named and have a closed monomorphic
+lifted enumeration kind. For example:
+
+```haskell
+{-# LANGUAGE DataKinds, DependentTypes, ScopedTypeVariables, TypeApplications #-}
+
+import Data.Proxy (Proxy(..))
+import GHC.TerminationMode (L)
+
+data Colour = Red | Green
+
+checked :: forall (c %L :: Colour). Proxy c
+checked = Proxy
+
+forward :: forall (c %L :: Colour). Proxy c
+forward = checked @c
+
+red :: Proxy 'Red
+red = checked @'Red
+```
+
+Supply the argument with a written `@` to a directly named function in
+the same module. The checker accepts a promoted constructor of the declared
+enumeration or the exact lexical variable bound by a logical forall. It
+rejects programmatic variables, wildcard arguments, implicit instantiation,
+derived arguments, and applications after a runtime argument or dictionary.
+Template Haskell formation and deferred checking remain disabled for this
+form. The interface preserves the binder mode. The checker still requires
+callers to stay in the defining module when they supply this argument.
 
 ## Typing and evidence
 
@@ -50,7 +96,7 @@ System DE proves weak normalization of closed logical terms. Its natural success
 
 A Haskell case expression can observe the head of a constructor while its fields remain suspended. Start by admitting closed finite logical data and variables with a logical derivation. Track the fields required by the interpretation of each constructor. This check is static. Ordinary Haskell data must retain its lazy behavior. Strict fields force only weak head normal form.
 
-The initial logical fragment accepts finite constructor trees and locally bound logical arguments. An open family application, a stuck or diverging closed family application, or a source equation admitted by a termination assumption supplies no derivation under these rules. An erased logical index will need the same check at instantiation. Keep the distinctions in the elaborator, interface reader and optional Core Lint.
+The initial logical fragment accepts finite constructor trees and locally bound logical arguments. An open family application, a stuck or diverging closed family application, or a source equation admitted by a termination assumption supplies no derivation under these rules. Explicit erased logical arguments use this check before substitution. Keep the distinctions in the elaborator, interface reader and optional Core Lint.
 
 For general positive datatypes, define the interpretation of admissible values. Prove the constructor, recursor, substitution and conversion cases. For recursive source definitions and closed type families, check coverage over the reachable pattern vectors and justify termination across the recursive group. A totality verdict can select candidates to check. A checked logical derivation must survive substitution, separate compilation and optimization.
 

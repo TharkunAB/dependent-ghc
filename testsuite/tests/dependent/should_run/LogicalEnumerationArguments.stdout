@@ -1,2 +1,2 @@
-([True,False,False],[True,False,False],[True,False,False],(Green,Blue,Ready,Blocked))
-([True,False,False],[True,False,False],[True,False,False],(Green,Blue,Ready,Blocked))
+([True,False,False],[True,False,False],[True,False,False],(Green,Blue,Ready,Blocked),[False,True],[True,False])
+([True,False,False],[True,False,False],[True,False,False],(Green,Blue,Ready,Blocked),[False,True],[True,False])

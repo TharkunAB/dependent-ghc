@@ -1334,8 +1334,21 @@ type Vec2 x y = 'IndexedVec.VCons x ('IndexedVec.VCons y 'IndexedVec.VNil)
 -- | A three-element vector used in the table proofs.
 type Vec3 x y z = 'IndexedVec.VCons x (Vec2 y z)
 
+-- | Reverse an ordering supplied as a logical argument.
+reverseOrder :: Ordering %L -> Ordering
+reverseOrder order = case order of
+    LT -> GT
+    EQ -> EQ
+    GT -> LT
+
+-- | The result type records the ordering passed by the caller.
+orderIndex :: foreach (order %L :: Ordering) -> Proxy order
+orderIndex _order = Proxy
+
 main :: IO ()
 main = do
+    observe "pass a logical ordering and retain its index"
+        (reverseOrder LT, orderIndex GT :: Proxy 'GT)
     observe "select the second field of a promoted data family pair" secondFlag
     observe "retain a data family pair and read its fields" retainedPair
     observe "pass a refined data family constructor from an ordinary client"

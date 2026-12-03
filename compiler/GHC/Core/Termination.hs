@@ -3,13 +3,13 @@ module GHC.Core.Termination (isFiniteLogicalArgument, isFiniteLogicalArgumentIn,
 
 import GHC.Prelude
 
-import GHC.Core (Bind(..), CoreExpr, Expr(..), collectArgsTicks)
+import GHC.Core (Alt(..), AltCon(..), Bind(..), CoreExpr, Expr(..), collectArgsTicks)
 import GHC.Core.Coercion (isReflCo)
-import GHC.Core.DataCon (dataConOrigArgTys, dataConOrigResTy, dataConRepArgTys, dataConUnivTyVars)
+import GHC.Core.DataCon (dataConOrigArgTys, dataConOrigResTy, dataConRepArgTys, dataConTyCon, dataConUnivTyVars)
 import GHC.Core.TyCo.Compare (eqType)
 import GHC.Core.TyCo.Rep (Type(TyConApp, TyVarTy, TermVarTy), scaledThing)
-import GHC.Core.TyCon (isPromotedDataCon_maybe)
-import GHC.Core.Type (coreView, isNativeClosedIndexType)
+import GHC.Core.TyCon (isEnumerationTyCon, isPromotedDataCon_maybe, tyConDataCons)
+import GHC.Core.Type (coreView, isNativeClosedIndexType, splitTyConApp_maybe)
 import GHC.Types.Id (Id, isDataConWorkId_maybe, isJoinId)
 import GHC.Types.Tickish (tickishCounts)
 import GHC.Types.Unique.Set (addOneToUniqSet, elementOfUniqSet, emptyUniqSet)
@@ -40,6 +40,13 @@ isFiniteLogicalArgument in_scope expr =
         | isNonCoVarId v, not (isJoinId v)
         -> let finite = isJust (check seen locals rhs)
            in check seen (extendVarEnv locals v finite) body
+      (Case scrut b _ alts, [], _)
+        | isNonCoVarId b
+        , Just (tc, []) <- splitTyConApp_maybe (varType b)
+        , isEnumerationTyCon tc
+        , exhaustive tc alts
+        -> do seen' <- check seen locals scrut
+              checkFields seen' (extendVarEnv locals b True) [rhs | Alt _ _ rhs <- alts]
       (Cast body co, [], _) | isReflCo co -> check seen locals body
       _ -> Nothing
 
@@ -47,6 +54,14 @@ isFiniteLogicalArgument in_scope expr =
     checkFields seen locals (field : fields) = case check seen locals field of
       Nothing    -> Nothing
       Just seen' -> checkFields seen' locals fields
+
+    -- See Note [Finite constructor arguments].
+    exhaustive _ [] = False
+    exhaustive tc (Alt DEFAULT [] _ : alts) = all (belongs tc) alts
+    exhaustive tc alts = Just (tyConDataCons tc) == traverse alternative alts
+    alternative (Alt (DataAlt con) [] _) = Just con
+    alternative _ = Nothing
+    belongs tc alt = maybe False ((== tc) . dataConTyCon) (alternative alt)
 
     checkDomain seen ty@(TyConApp tc [])
       | tc `elementOfUniqSet` seen = Just seen
@@ -103,6 +118,13 @@ preserves sharing and replaces any outer fact for a shadowed name.
 Look through non-counting ticks and syntactically reflexive casts. This
 does not remove ticks or coercions from Core. Do not look through
 representation changes or derive facts for recursive bindings.
+
+An exhaustive case on a closed enumeration preserves finiteness if the
+scrutinee and each branch have finite values. Check the scrutinee in the
+outer scope. The case binder denotes its finite value in each alternative.
+The alternatives must cover all constructors or include a default. In
+particular, an empty case supplies no value. This check introduces no
+strictness in the generated program.
 
 At the type level, the input must have a promoted constructor at each
 node or a logical variable from the context. Compare each constructor

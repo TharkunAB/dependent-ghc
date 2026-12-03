@@ -524,7 +524,9 @@ mkCheckExpFunPatTy :: Scaled TcType -> ExpPatType
 mkCheckExpFunPatTy (Scaled mult ty) = ExpFunPatTy ProgrammaticMode (Scaled mult (mkCheckExpType ty))
 
 mkInvisExpPatType :: (Matchability, InvisTyBinder) -> ExpPatType
-mkInvisExpPatType (ma, Bndr tv spec) = ExpForAllPatTy ma (Bndr tv (Invisible spec))
+mkInvisExpPatType (ma, Bndr tv spec) =
+  -- The invisible binder carries its termination mode on the variable.
+  ExpForAllPatTy ma (Bndr tv (InvisibleForAll (varTermMode tv) spec))
 
 isVisibleExpPatType :: ExpPatType -> Bool
 isVisibleExpPatType (ExpForAllPatTy _ (Bndr _ vis)) = isVisibleForAllTyFlag vis

@@ -75,7 +75,7 @@ import {-# SOURCE #-} GHC.Tc.Solver ( tcRewriteFamilyAxioms )
 
 import GHC.Hs
 import GHC.Tc.Errors.Types ( HsCtxt(..)
-                           , TcRnMessage(TcRnLogicalArrowRestriction, TcRnRetainedQuantificationError)
+                           , TcRnMessage(TcRnErasedLogicalModifierUnavailable, TcRnLogicalArrowRestriction, TcRnRetainedQuantificationError)
                            , LogicalArrowRestriction(LogicalArrowImplicitApplication, LogicalArrowWrapper)
                            , RetainedQuantificationError(RetainedPatternType, RetainedQuickLook, RetainedSolverType) )
 import GHC.Tc.Instance.Family ( tcGetFamInstEnvs )
@@ -122,6 +122,7 @@ import qualified GHC.LanguageExtensions as LangExt
 
 import GHC.Builtin.WiredIn.Types
 import GHC.Types.Name
+import GHC.Types.Name.Env (lookupNameEnv, mkNameEnv)
 import GHC.Unit.Module ( moduleName, mkModuleName )
 import GHC.Types.Name.Set ( extendNameSet )
 import GHC.Types.Id( idType, idInlineActivation )
@@ -1884,19 +1885,44 @@ tcSubTypeAmbiguity ctxt ty
              ; skol_info <- mkSkolemInfo sig_skol }
        ; let skol_tvs = map (binderVar . snd . snd) tv_prs
              orig = AmbiguityCheckOrigin ctxt
+             logical = [(name, tv) | (name, (_, Bndr tv _)) <- tv_prs
+                                   , varTermMode tv == LogicalMode]
+       ; actual_ty <- if null logical
+                      then pure ty
+                      else pair_logical_skolems (mkNameEnv logical) ty
        ; snd <$> checkConstraints sig_skol skol_tvs given
            (do { ret <- has_retained rho_ty
                ; if ret
-                 then do { (_, actual) <- topInstantiate orig ty
+                 then do { (_, actual) <- topInstantiate orig actual_ty
                          ; case coreFullView actual of
                              DepDictTy{} -> do
                                align_receivers actual rho_ty
                                opened <- open_dictionaries orig given actual
                                tcExtendIdEnv given (compare_rho opened rho_ty)
                              _ -> compare_rho actual rho_ty }
-                 else do { _ <- tc_sub_type_shallow (unifyType Nothing) orig ty rho_ty
+                 else do { _ <- tc_sub_type_shallow (unifyType Nothing) orig actual_ty rho_ty
                          ; pure [] } }) }
   where
+    -- Pair the two copies of a logical binder in this analysis. Ordinary
+    -- quantified arguments still go through the normal ambiguity check.
+    -- No application wrapper leaves tcSubTypeAmbiguity.
+    pair_logical_skolems logical actual
+      | Just inner <- coreView actual
+      = pair_logical_skolems logical inner
+      | ForAllTy ma bndr@(Bndr tv (InvisibleForAll mode _)) body <- actual
+      = case mode of
+          ProgrammaticMode -> mkForAllTy ma bndr <$> pair_logical_skolems logical body
+          LogicalMode -> case lookupNameEnv logical (getName tv) of
+            Just skolem | tyVarKind tv `tcEqType` tyVarKind skolem ->
+              pair_logical_skolems logical (substTyWith [tv] [mkTyVarTy skolem] body)
+            _ -> failWithTc TcRnErasedLogicalModifierUnavailable
+      | FunTy af ma w arg res <- actual, isInvisibleFunArg af
+      = mkFunTy af ma w arg <$> pair_logical_skolems logical res
+      | DepDictTy dict body <- actual
+      = DepDictTy dict <$> pair_logical_skolems logical body
+      | otherwise
+      = pure actual
+
     -- See Note [Ambiguity checking retained signatures].
     align_receivers actual expected = case (coreFullView actual, coreFullView expected) of
       (DepDictTy _ body, _) -> align_receivers body expected
@@ -3072,7 +3098,8 @@ deeplySkolemise skol_info ty
            ; (subst', bndrs1) <- tcInstSkolTyVarBndrsX skol_info subst bndrs
            ; ev_vars1         <- newEvVars (substTheta subst' theta)
            ; (forall_wrap, prefix_implics) <- tcRuntimeForAllBndrs skol_info prefix_tvs prefix_given
-               [(ma, Bndr tv (Invisible spec)) | (ma, Bndr tv spec) <- bndrs1]
+               [(ma, Bndr tv (InvisibleForAll (varTermMode tv) spec))
+               | (ma, Bndr tv spec) <- bndrs1]
                (mkPhiTy (substTheta subst' theta) (substTy subst' ty'))
            ; (wrap, tvs_prs2, ev_vars2, rho, pending_inner) <- go
                (prefix_tvs ++ map (binderVar . snd) bndrs1)
@@ -3109,6 +3136,7 @@ deeplyInstantiate orig ty
                  input_args = substScaledTys subst arg_tys
               -- As per Note [Multiplicity in deep subsumption],
               -- we treat (a %1 -> b) as if it were forall m. a %m -> b.
+           ; mapM_ checkProgrammaticForAllInstantiation tvs
            ; arg_tys <- traverse oneToMeta arg_tys
            ; (subst', tvs') <- newMetaTyVarsX subst tvs
            ; let arg_tys' = substScaledTys subst' arg_tys

@@ -1,7 +1,7 @@
 {-# LANGUAGE DependentTypes #-}
 module LogicalEnumerationProvider
   ( Colour(..), Status(..), isRed, isLess, acceptsBool, paint, roundTrip
-  , fromOrdinary, forward
+  , fromOrdinary, forward, Flags(..), Packet(..), acceptsPacket, fromBit
   ) where
 
 import GHC.TerminationMode (L)
@@ -41,3 +41,13 @@ fromOrdinary c = ordinaryResult c
 
 forward :: Colour %L -> Status
 forward c = fromOrdinary c
+
+data Flags = Flags Bool Bool
+data Packet = Packet Flags Bool
+
+acceptsPacket :: Packet %L -> Bool
+acceptsPacket packet = case packet of
+  Packet (Flags a b) c -> a && b && not c
+
+fromBit :: Bool %L -> Bool
+fromBit bit = acceptsPacket (Packet (Flags True bit) False)

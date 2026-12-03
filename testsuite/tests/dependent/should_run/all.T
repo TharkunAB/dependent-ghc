@@ -618,11 +618,22 @@ test('SystemDEProgrammatic',
 test('SystemDELogicalBool', extra_files(['SystemDELogicalBoolProvider.hs']),
      multimod_compile_and_run, ['SystemDELogicalBool', '-O1 -dcore-lint -dstg-lint'])
 
+test('LogicalRetainedEnum',
+     [only_ways(['normal']),
+      extra_files(['LogicalRetainedEnum.sh', 'LogicalRetainedEnum.hs', 'LogicalRetainedEnumProvider.hs'])],
+     run_command, ['bash LogicalRetainedEnum.sh "{compiler}" "{libdir}"'])
+
 test('LogicalEnumerationArguments',
      [only_ways(['normal']),
       extra_files(['LogicalEnumerationArguments.sh', 'LogicalEnumerationArguments.hs',
                    'LogicalEnumerationProvider.hs'])],
      run_command, ['bash LogicalEnumerationArguments.sh "{compiler}" "{libdir}"'])
+
+test('SystemDEErasedLogical',
+     [only_ways(['normal']),
+      extra_files(['SystemDEErasedLogical.sh', 'SystemDEErasedLogical.hs',
+                   'SystemDEErasedLogicalProvider.hs'])],
+     run_command, ['bash SystemDEErasedLogical.sh "{compiler}" "{libdir}"'])
 
 test('SystemDELogicalTidyResult',
      [only_ways(['normal']), extra_files(['SystemDELogicalTidyResultProvider.hs'])],
