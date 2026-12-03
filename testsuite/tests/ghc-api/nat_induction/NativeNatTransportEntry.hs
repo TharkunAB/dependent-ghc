@@ -1,13 +1,14 @@
 module Main (main) where
 
-import Control.Exception (try)
+import Control.Exception (throwIO, try)
 import Control.Monad (unless)
 import Control.Monad.IO.Class (liftIO)
-import Data.List (isInfixOf)
+import Data.List (isInfixOf, isPrefixOf)
+import Data.IORef (newIORef, readIORef, writeIORef)
 import qualified Data.Set as Set
 import qualified GHC
-import GHC.Driver.Backend (ncgBackend)
-import GHC.Driver.Env (hscSetFlags, hsc_logger)
+import GHC.Driver.Backend (llvmBackend, ncgBackend)
+import GHC.Driver.Env (HscEnv(hsc_logger), hscSetFlags)
 import GHC.Driver.NativeNatTransport (hscGenNativeNatTransportHardCode)
 import GHC.Driver.Session (DynFlags(..), updOptLevel)
 import GHC.Tc.Types (TcGblEnv(tcg_type_env))
@@ -19,9 +20,13 @@ import GHC.Unit.Module.ModGuts (CgGuts(..))
 import GHC.Unit.Module.ModSummary (ms_hsc_src, ms_location, ms_mod)
 import GHC.Types.SourceFile (HscSource(HsBootFile))
 import GHC.Utils.Panic (GhcException(ProgramError))
-import System.Directory (doesFileExist)
+import GHC.Utils.Logger (LogFlags(log_default_user_context), pushLogHook)
+import GHC.Utils.Outputable (showSDocOneLine)
+import System.Directory (doesFileExist, listDirectory)
 import System.Environment (getArgs)
 import System.Exit (die)
+import System.FilePath ((</>))
+import System.IO (readFile')
 
 main :: IO ()
 main = getArgs >>= \args -> case args of
@@ -75,16 +80,50 @@ run = do
     rejectDecl lookupDecl (generate ncg) "wrongStep" "invalid nominal Nat induction premise"
     rejectDecl lookupDecl (generate ncg) "nonfinite" "expected a common finite base reduct"
     reject (generate env "no-code.s" transport) "no-code.s" "unsupported producer mode"
-    let optimized = hscSetFlags (updOptLevel 2 (effective { backend = ncgBackend })) env
-    reject (generate optimized "optimized.s" transport) "optimized.s" "unsupported producer mode"
+    let llvm = hscSetFlags (effective { backend = llvmBackend }) env
+    reject (generate llvm "llvm.s" transport) "llvm.s" "unsupported producer mode"
+    let optimized n = hscSetFlags (updOptLevel n (effective { backend = ncgBackend })) env
+    positive (generate (optimized 1) "transport-o1.s" transport) "transport-o1.s" "transport_info"
+    positive (generate (optimized 2) "transport-o2.s" transport) "transport-o2.s" "transport_info"
+    let verbose = hscSetFlags (effective { backend = ncgBackend, verbosity = 2 }) env
+    writeFile "existing.s" "existing destination\n"
+    rejectLate (\with path -> generate with path transport) verbose "existing.s" True
+    rejectLate (\with path -> generate with path transport) verbose "absent.s" False
 
-positive :: IO a -> FilePath -> String -> IO ()
+positive :: IO FilePath -> FilePath -> String -> IO ()
 positive compile path symbol = do
-  _ <- compile
+  output <- compile
   asm <- readFile path
-  unless (symbol `isInfixOf` asm && not ("error_closure" `isInfixOf` asm)) $
+  unless (output == path && symbol `isInfixOf` asm && not ("error_closure" `isInfixOf` asm)) $
     die "missing the body-free native entry"
-  putStrLn ("PASS native entry " ++ symbol)
+  putStrLn ("PASS native entry " ++ path ++ " | " ++ symbol)
+
+rejectLate :: (HscEnv -> FilePath -> IO FilePath) -> HscEnv -> FilePath -> Bool -> IO ()
+rejectLate emit env output existing = do
+  reached <- newIORef False
+  let tempOutputs = filter (".ghc-nat-transport." `isPrefixOf`) <$> listDirectory "."
+      inject _ flags _ _ doc
+        | "!!! CodeGen" `isPrefixOf` showSDocOneLine (log_default_user_context flags) doc = do
+            dirs <- tempOutputs
+            case dirs of
+              [dir] -> do
+                assembly <- readFile' (dir </> output)
+                unless ("transport_info" `isInfixOf` assembly) $
+                  die "post-emission failure hook did not find the native entry"
+              _ -> die "expected one staged native output directory"
+            writeIORef reached True
+            throwIO (userError "injected after native emission")
+        | otherwise = pure ()
+      injected = env { hsc_logger = pushLogHook inject (hsc_logger env) }
+  result <- try (emit injected output)
+  ran <- readIORef reached
+  leftover <- tempOutputs
+  intact <- if existing then (== "existing destination\n") <$> readFile output
+                        else not <$> doesFileExist output
+  case result of
+    Left err | err == userError "injected after native emission"
+             , ran && intact && null leftover -> putStrLn ("REJECT after native emission | " ++ output)
+    _ -> die ("post-emission failure changed the destination or left temporary files for " ++ output)
 
 rejectDecl :: (String -> IO a) -> (FilePath -> a -> IO b) -> String -> String -> IO ()
 rejectDecl lookupDecl emit label message = do

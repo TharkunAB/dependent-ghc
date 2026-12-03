@@ -24,7 +24,6 @@ import GHC.Data.Pair (Pair(..))
 import GHC.Driver.Backend (DefunctionalizedCodeOutput(NcgCodeOutput), backendCodeOutput)
 import GHC.Driver.Config.Core.Lint (initLintConfig)
 import GHC.Driver.Config.Stg.Pipeline (initStgPipelineOpts)
-import GHC.Driver.DynFlags (optLevelFlags)
 import GHC.Driver.Env
 import GHC.Driver.Hooks (stgToCmmHook, cmmToRawCmmHook)
 import GHC.Driver.Main.Compile (hscGenHardCode)
@@ -44,16 +43,20 @@ import GHC.Types.Unique (UniqueTag(StgTag))
 import GHC.Types.Unique.Supply (uniqFromTag)
 import GHC.Types.Var
 import GHC.Types.Var.Env (mkInScopeSet)
-import GHC.Types.Var.Set (mkVarSet, subVarSet)
+import GHC.Types.Var.Set (isEmptyDVarSet, mkVarSet, subVarSet)
 import GHC.Unit.Module (Module)
 import GHC.Unit.Module.Location (ModLocation)
 import GHC.Unit.Module.ModGuts (CgGuts(..))
 import GHC.Utils.Panic (GhcException(ProgramError), throwGhcExceptionIO)
+import GHC.Utils.TmpFs (TempDir(TempDir), initTmpFs, withTempDirectory)
 
+import Control.Exception (mask)
 import Control.Monad (unless)
 import Control.Monad.IO.Class (liftIO)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Maybe (isNothing)
+import System.Directory (renameFile)
+import System.FilePath ((</>), takeDirectory, takeFileName)
 
 -- | A decoded unary Nat domain and its two promoted constructors.
 data NatShape = NatShape Type TyCon TyCon
@@ -75,6 +78,15 @@ distinct in FC.
 The explicit native entry handles a single declaration with no ordinary
 bindings. It installs the checked STG binding after ordinary CoreToStg.
 The lexical Nat index and the premise coercions occupy no runtime slots.
+The STG passes can use the producer's optimization settings. Recheck the
+exact one-argument, capture-free entry before passing it to the native
+backend.
+
+The native driver writes directly to its output path. Stage the assembly
+and backend temporary files beside the destination. Publish the assembly
+with one rename after code generation has returned and all checks pass.
+This also permits concurrent calls to stage separate files.
+
 This API generates assembly only. A future source entry must connect the
 same checked Name to Tidy and interface publication separately.
 -}
@@ -90,16 +102,13 @@ hscGenNativeNatTransportHardCode env guts location output declaration = do
       hooks = hsc_hooks env
       empty_source = case cg_foreign guts of
         NoStubs -> null (cg_binds guts) && null (cg_tycons guts)
-          && null (cg_foreign_files guts) && null (cg_spt_entries guts)
-          && isNothing (cg_modBreaks guts)
+          && null (cg_ccs guts) && null (cg_foreign_files guts)
+          && null (cg_spt_entries guts) && isNothing (cg_modBreaks guts)
         _ -> False
-      normal_flags = updOptLevel 0 dflags
-      ordinary_opt = llvmOptLevel dflags == llvmOptLevel normal_flags
-        && all (\(_, flag) -> gopt flag dflags == gopt flag normal_flags) optLevelFlags
       using_ncg = case backendCodeOutput (backend dflags) of
         Just NcgCodeOutput -> True
         _ -> False
-      safe_flags = using_ncg && ordinary_opt
+      safe_flags = using_ncg
         && ways dflags == mempty
         && not (any (`gopt` dflags)
              [ Opt_DeferTypeErrors, Opt_DeferTypedHoles, Opt_DeferOutOfScopeVariables
@@ -112,19 +121,26 @@ hscGenNativeNatTransportHardCode env guts location output declaration = do
       lint = initLintConfig flags []
   entry <- either failNat pure (checkEntry lint flags modl declaration)
   stg <- prepareEntry env flags modl entry
-  consumed <- newIORef False
-  let emit cfg provenance tycons ccs bindings = do
-        liftIO $ do
-          used <- readIORef consumed
-          runCheck "native emitter received unexpected bindings or module"
-            (not used && stgToCmmThisModule cfg == modl && null bindings && null tycons)
-          writeIORef consumed True
-        fst <$> Native.codeGen (hsc_logger env) (hsc_tmpfs env) cfg provenance tycons ccs [stg]
-      configured = (hscSetFlags flags env) { hsc_hooks = hooks { stgToCmmHook = Just emit } }
-  (generated, stubs, foreign_files, _, _) <- hscGenHardCode configured guts location output
-  readIORef consumed >>= runCheck "checked native emitter did not run"
-  runCheck "unexpected auxiliary native files" (isNothing stubs && null foreign_files)
-  pure generated
+  mask $ \restore -> withTempDirectory (takeDirectory output) ".ghc-nat-transport." $ \dir -> do
+    let staged = dir </> takeFileName output
+    restore $ do
+      consumed <- newIORef False
+      tmpfs <- initTmpFs
+      let emit cfg provenance tycons ccs bindings = do
+            liftIO $ do
+              used <- readIORef consumed
+              runCheck "native emitter received unexpected bindings or module"
+                (not used && stgToCmmThisModule cfg == modl && null bindings && null tycons)
+              writeIORef consumed True
+            fst <$> Native.codeGen (hsc_logger env) tmpfs cfg provenance tycons ccs [stg]
+          staged_flags = flags { tmpDir = TempDir dir, stubDir = Just dir }
+          configured = (hscSetFlags staged_flags env)
+            { hsc_hooks = hooks { stgToCmmHook = Just emit }, hsc_tmpfs = tmpfs }
+      (generated, stubs, foreign_files, _, _) <- hscGenHardCode configured guts location staged
+      readIORef consumed >>= runCheck "checked native emitter did not run"
+      runCheck "unexpected native output" (generated == staged && isNothing stubs && null foreign_files)
+    renameFile staged output
+    pure output
   where
     runCheck message ok = unless ok (failNat message)
     failNat = throwGhcExceptionIO . ProgramError . ("Invalid native Nat declaration: " ++)
@@ -243,8 +259,9 @@ prepareEntry env flags modl (NatEntry entry source target) = do
     [StgTopLifted (StgNonRec entry rhs)]
   case bindings of
     [(binding@(StgTopLifted (StgNonRec b
-         (StgRhsClosure _ _ _ [payload] (StgApp occurrence []) result))), _)]
+         (StgRhsClosure free _ ReEntrant [payload] (StgApp occurrence []) result))), _)]
       | b == entry, payload == arg, occurrence == arg
+      , isEmptyDVarSet free
       , idType b `eqType` idType entry, idType payload `eqType` source
       , idType occurrence `eqType` source, result `eqType` target -> pure binding
     _ -> throwGhcExceptionIO (ProgramError "Invalid native Nat declaration: expected one checked STG binding")
