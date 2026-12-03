@@ -5,6 +5,7 @@
 -- See Note [Certifying source equations from Core].
 module GHC.Tc.Gen.SourceTable
   ( recordSourceUses, recordUnfoldedSourceUses, sourceTableTyCons, sourceCaseTables, uninterpEquationTables
+  , clearCheckedSourceUseCache
   , CaseTableScope(..), caseTablesFromCore
   , sourceMapperType, sourceMapperTable, sourceCharacterTables, sourceRetainedWitnessTables
   , publishRetainedRecordWitness, publishPlainRecordFieldSelector
@@ -391,34 +392,106 @@ freshSysTyVar occ kind = flip mkTyVar kind <$> newSysName (mkTyVarOcc occ)
 coreTypeArgs :: [Core.CoreExpr] -> Maybe [Type]
 coreTypeArgs = traverse (\case Core.Type ty -> Just ty; _ -> Nothing)
 
+{- Note [Caching verified source table uses]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Each mention of a source family in a type ('tcTyVar'), each solver reduction
+('sourceTableFamilyAppUse'), and each retained argument call in 'GHC.Tc.Gen.App'
+calls 'sourceTableFamilyUseAt' or 'tcLookupSourceTableIdAt'. For a function
+with many transitive callees, walking 'sourceTableDependencies' and checking
+every callee in 'changedSourceUse' allocates several megabytes on every call.
+
+When a lookup succeeds outside an interactive module and its transitive callees
+do not contain the @GHC.Internal.Base.(++)@ final-Core mapper (whose recording
+depends on 'enclosingSpineStrictAppendProof'), its side effects on
+'scs_table_uses', 'sourceRuleTypes', and 'tcg_keep' are idempotent under a
+fixed set of loaded external interfaces ('eps_PIT'), local rewrite rules
+('tcg_rules'), and local installed source tables. 'scs_checked_source_uses'
+and 'scs_checked_family_uses' memoize positive results by
+@(sizeModuleEnv (eps_PIT eps), length (tcg_rules env))@ and @(name, first)@.
+'installSourceTables' clears both caches via 'clearCheckedSourceUseCache'
+whenever it updates local source tables, and 'withSourceProofSignature'
+restores both caches when it rolls back 'scs_rule_uses'.
+-}
+
+-- | Clear per-module caches of verified source-table uses after local tables change.
+-- See Note [Caching verified source table uses].
+clearCheckedSourceUseCache :: TcGblEnv -> TcM ()
+clearCheckedSourceUseCache env =
+    updTcRef (tcg_source_check env) $ \s ->
+      s { scs_checked_source_uses = ((0, 0), emptyNameEnv)
+        , scs_checked_family_uses = ((0, 0), emptyNameEnv) }
+
+-- | True for the @GHC.Internal.Base.(++)@ final-Core mapper, whose use
+-- recording depends on whether the call sits inside a spine-strict append proof.
+-- See Note [Spine-strict accumulator proofs over list append].
+isSpineStrictAppendMapper :: Id -> Bool
+isSpineStrictAppendMapper v =
+    finalCoreMapperOwner v
+    && nameModule_maybe (idName v) == Just gHC_INTERNAL_BASE
+    && nameOccName (idName v) == mkVarOcc "++"
+
 tcLookupSourceTableIdAt :: Maybe Name -> Id -> TcM (Maybe Id)
-tcLookupSourceTableIdAt first actual0 = do
+tcLookupSourceTableIdAt first actual0 = fmap fst <$> tcLookupSourceTableIdAt' first actual0
+
+tcLookupSourceTableIdAt' :: Maybe Name -> Id -> TcM (Maybe (Id, Bool))
+tcLookupSourceTableIdAt' first actual0 = do
     env <- getGblEnv
-    actual <- currentImportedId env actual0
-    case sourceTableOccurrence env actual of
-      Just fun | Just table <- sourceTableId_maybe fun -> do
-        dependencies <- sourceTableDependencies table
-        case dependencies of
-          Nothing -> pure Nothing
-          Just callees -> do
-            build_use <- if finalCoreMapperOwner fun && isFinalSourceListTable table
-              then fmap (\b -> [(b, Nothing)]) <$> lookupBootModuleIdMaybe gHC_INTERNAL_BASE (mkVarOcc "build")
-              else pure Nothing
-            let is_early_closure = maybe False (isJust . stripPrefix "D:early:" . occNameString . nameOccName . coAxiomName)
-                                         (closedFamilyTyConCoAxiom_maybe table)
-                direct_aliases = case idDetails fun of
-                  CheckedClosureSourceTableId _ _ hs | not is_early_closure -> mkNameSet hs
-                  _ -> emptyNameSet
-                callee_first v
-                  | idName v `elemNameSet` direct_aliases
-                  , varType v `eqType` varType fun = first
-                  | otherwise = Nothing
-            recordSourceUses ((fun, first) : [(v, callee_first v) | v <- callees] ++ fromMaybe [] build_use)
-            forM_ (fun : callees) $ \owner ->
-              when (nameModule_maybe (idName owner) == Just (tcg_semantic_mod env)) (keepAlive (idName owner))
-            recordSourceTableUse env (tyConName table)
-            pure (Just fun)
-      _ -> pure Nothing
+    loaded <- sizeModuleEnv . eps_PIT <$> getEps
+    sc <- readTcRef (tcg_source_check env)
+    let gen = (loaded, length (tcg_rules env))
+        can_cache = not (isInteractiveModule (tcg_mod env))
+        cached
+          | can_cache
+          , let (cgen, cmap) = scs_checked_source_uses sc
+          , cgen == gen
+          , Just (mb_any, by_first) <- lookupNameEnv cmap (idName actual0)
+          = case first of
+              Nothing -> mb_any
+              Just fn -> lookupNameEnv by_first fn
+          | otherwise = Nothing
+    case cached of
+      Just fun -> pure (Just (fun, True))
+      Nothing  -> do
+        actual <- currentImportedId env actual0
+        case sourceTableOccurrence env actual of
+          Just fun | Just table <- sourceTableId_maybe fun -> do
+            dependencies <- sourceTableDependencies table
+            case dependencies of
+              Nothing -> pure Nothing
+              Just callees -> do
+                build_use <- if finalCoreMapperOwner fun && isFinalSourceListTable table
+                  then fmap (\b -> [(b, Nothing)]) <$> lookupBootModuleIdMaybe gHC_INTERNAL_BASE (mkVarOcc "build")
+                  else pure Nothing
+                let is_early_closure = maybe False (isJust . stripPrefix "D:early:" . occNameString . nameOccName . coAxiomName)
+                                             (closedFamilyTyConCoAxiom_maybe table)
+                    direct_aliases = case idDetails fun of
+                      CheckedClosureSourceTableId _ _ hs | not is_early_closure -> mkNameSet hs
+                      _ -> emptyNameSet
+                    callee_first v
+                      | idName v `elemNameSet` direct_aliases
+                      , varType v `eqType` varType fun = first
+                      | otherwise = Nothing
+                    cacheable = can_cache && not (any isSpineStrictAppendMapper (fun : callees))
+                recordSourceUses ((fun, first) : [(v, callee_first v) | v <- callees] ++ fromMaybe [] build_use)
+                forM_ (fun : callees) $ \owner ->
+                  when (nameModule_maybe (idName owner) == Just (tcg_semantic_mod env)) (keepAlive (idName owner))
+                recordSourceTableUse env (tyConName table)
+                when cacheable $ do
+                  loaded' <- sizeModuleEnv . eps_PIT <$> getEps
+                  let gen' = (loaded', length (tcg_rules env))
+                      insert_entry m =
+                        let (mb_any, by_first) = fromMaybe (Nothing, emptyNameEnv) (lookupNameEnv m (idName actual0))
+                            entry' = case first of
+                              Nothing -> (Just fun, by_first)
+                              Just fn -> (mb_any, extendNameEnv by_first fn fun)
+                        in extendNameEnv m (idName actual0) entry'
+                  updTcRef (tcg_source_check env) $ \s ->
+                    let (old_gen, old_map) = scs_checked_source_uses s
+                        base = if old_gen == gen' then old_map else emptyNameEnv
+                        !new_map = insert_entry base
+                    in s { scs_checked_source_uses = (gen', new_map) }
+                pure (Just (fun, cacheable))
+          _ -> pure Nothing
 
 sourceTableOwner :: TyCon -> TcM (Maybe Id)
 sourceTableOwner table
@@ -837,23 +910,53 @@ sourceTableFamilyUseAt table first
       case lookupNameEnv lcl (tyConName table) of
         Just (ATcTyCon _) -> pure ()
         _ -> do
-          owner <- sourceTableOwner table
-          checked <- maybe (pure Nothing) (tcLookupSourceTableIdAt first) owner
-          when (isNothing checked) $ do
-            absent <- importedSourceOwnerAbsent table
-            env <- getGblEnv
-            let local_synth = nameModule_maybe (tyConName table) == Just (tcg_semantic_mod env)
-            case sourceTableCallees table of
-              Just [] | absent, not (isSourceFilterGuard table) -> recordSourceTableUse env (tyConName table)
-              Just callees
-                | absent || local_synth
-                , Just _ <- stripPrefix "T:$depfun$" (occNameString (nameOccName (tyConName table))) -> do
-                    mapM_ (`sourceTableFamilyUseAt` Nothing) callees
-                    recordSourceTableUse env (tyConName table)
-              _ | local_synth, isJust (closedFamilyTyConCoAxiom_maybe table) ->
-                    recordSourceTableUse env (tyConName table)
-              _ -> failWithTc (TcRnRetainedQuantificationError
-                               (RetainedUncheckedSourceCall (maybe (tyConName table) idName owner)))
+          env <- getGblEnv
+          loaded <- sizeModuleEnv . eps_PIT <$> getEps
+          sc <- readTcRef (tcg_source_check env)
+          let gen = (loaded, length (tcg_rules env))
+              can_cache = not (isInteractiveModule (tcg_mod env))
+              already_checked
+                | can_cache
+                , let (cgen, cmap) = scs_checked_family_uses sc
+                , cgen == gen
+                , Just (has_any, by_first) <- lookupNameEnv cmap (tyConName table)
+                = case first of
+                    Nothing -> has_any
+                    Just fn -> fn `elemNameSet` by_first
+                | otherwise = False
+          unless already_checked $ do
+            owner <- sourceTableOwner table
+            checked <- maybe (pure Nothing) (tcLookupSourceTableIdAt' first) owner
+            case checked of
+              Just (_, True) -> when can_cache $ do
+                loaded' <- sizeModuleEnv . eps_PIT <$> getEps
+                let gen' = (loaded', length (tcg_rules env))
+                    insert_entry m =
+                      let (has_any, by_first) = fromMaybe (False, emptyNameSet) (lookupNameEnv m (tyConName table))
+                          entry' = case first of
+                            Nothing -> (True, by_first)
+                            Just fn -> (has_any, extendNameSet by_first fn)
+                      in extendNameEnv m (tyConName table) entry'
+                updTcRef (tcg_source_check env) $ \s ->
+                  let (old_gen, old_map) = scs_checked_family_uses s
+                      base = if old_gen == gen' then old_map else emptyNameEnv
+                      !new_map = insert_entry base
+                  in s { scs_checked_family_uses = (gen', new_map) }
+              Just (_, False) -> pure ()
+              Nothing -> do
+                absent <- importedSourceOwnerAbsent table
+                let local_synth = nameModule_maybe (tyConName table) == Just (tcg_semantic_mod env)
+                case sourceTableCallees table of
+                  Just [] | absent, not (isSourceFilterGuard table) -> recordSourceTableUse env (tyConName table)
+                  Just callees
+                    | absent || local_synth
+                    , Just _ <- stripPrefix "T:$depfun$" (occNameString (nameOccName (tyConName table))) -> do
+                        mapM_ (`sourceTableFamilyUseAt` Nothing) callees
+                        recordSourceTableUse env (tyConName table)
+                  _ | local_synth, isJust (closedFamilyTyConCoAxiom_maybe table) ->
+                        recordSourceTableUse env (tyConName table)
+                  _ -> failWithTc (TcRnRetainedQuantificationError
+                                   (RetainedUncheckedSourceCall (maybe (tyConName table) idName owner)))
 
 visibleSourceMethodRules :: TcGblEnv -> TcM RuleEnv
 visibleSourceMethodRules env = do
@@ -2016,7 +2119,8 @@ withSourceProofSignature (Just owner) action | isExternalName owner = do
     if not enabled then action else do
       env <- getGblEnv
       let check_ref = tcg_source_check env
-      before <- scs_rule_uses <$> readTcRef check_ref
+      before_sc <- readTcRef check_ref
+      let before = scs_rule_uses before_sc
       updTcRef check_ref $ \s ->
         s { scs_rule_uses = (scs_rule_uses s) { sourceProofSignature = Just owner } }
       mb_res <- attemptM action
@@ -2026,7 +2130,10 @@ withSourceProofSignature (Just owner) action | isExternalName owner = do
             s { scs_rule_uses = (scs_rule_uses s) { sourceProofSignature = sourceProofSignature before } }
           pure result
         Nothing -> do
-          updTcRef check_ref (\s -> s { scs_rule_uses = before })
+          updTcRef check_ref $ \s ->
+            s { scs_rule_uses = before
+              , scs_checked_source_uses = scs_checked_source_uses before_sc
+              , scs_checked_family_uses = scs_checked_family_uses before_sc }
           failM
 withSourceProofSignature _ action = action
 
@@ -3145,11 +3252,9 @@ Inform. 2006), provided `(++)` and its fusion helpers carry only stock
 -}
 
 enclosingSpineStrictAppendProof :: Id -> TcM (Maybe (Name, Id))
-enclosingSpineStrictAppendProof append_owner = do
-    append_name <- lookupOrig gHC_INTERNAL_BASE (mkVarOcc "++")
-    if idName append_owner /= append_name || not (finalCoreMapperOwner append_owner)
-      then pure Nothing
-      else case sourceTableId_maybe append_owner of
+enclosingSpineStrictAppendProof append_owner
+  | not (isSpineStrictAppendMapper append_owner) = pure Nothing
+  | otherwise = case sourceTableId_maybe append_owner of
         Nothing -> pure Nothing
         Just append_tc -> do
           lcl_env <- getLclEnv
@@ -3259,7 +3364,7 @@ changedSourceUse ops = do
               sourceRuleOwners <$> unverifiedLocalRules units visible unloaded local_defs (tcg_rules env)
         check [] = pure Nothing
         check ((v, arg) : rest)
-          | isNominalStructuralSource v, not rewriting = check rest
+          | not rewriting, isNominalStructuralSource v = check rest
           | finalCoreMapperOwner v =
               if not rewriting then check rest else do
                 mb_shunt <- enclosingSpineStrictAppendProof v
@@ -3975,8 +4080,8 @@ checkedBranchPredicate callee = do
 
 booleanSelector :: TyCon -> Maybe TyCon
 booleanSelector table = do
-    _ <- partialConstructorCaseType (tyConKind table)
     select <- sourceTableCallees table >>= find (isFilterGuardFor table)
+    _ <- partialConstructorCaseType (tyConKind table)
     let result = tyConResKind table
     (domains, selected) <- ordinaryArrows (tyConKind select)
     select <$ guard (eqTypes domains [boolTy, result, result] && selected `eqType` result)
