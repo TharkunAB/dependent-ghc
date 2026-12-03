@@ -883,8 +883,8 @@ patToHsTypePs (L l pat) = case pat of
     L l . HsListTy noAnn <$> patToHsTypePs elem_pat
   TuplePat _ ps Boxed ->
     L l . HsTupleTy noAnn HsBoxedOrConstraintTuple <$> traverse patToHsTypePs ps
-  SigPat _ inner (HsPS _ ki) ->
-    (\t -> L l (HsKindSig noAnn t ki)) <$> patToHsTypePs inner
+  SigPat dcolon inner (HsPS _ ki) ->
+    (\t -> L l (HsKindSig dcolon t ki)) <$> patToHsTypePs inner
   _ -> Nothing
 
 {- Note [Left and right sections]

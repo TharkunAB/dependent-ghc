@@ -8,7 +8,7 @@ import Data.List (sort)
 import qualified GHC
 import GHC.Driver.Backend (noBackend)
 import GHC.Driver.Session (DynFlags(backend))
-import GHC.Hs (GhcPs, GhcRn, GhcTc, HsExpr(ExprWithTySig), HsType(HsKindSig))
+import GHC.Hs (GhcPs, GhcRn, GhcTc, HsExpr(ExprWithTySig), HsType(HsKindSig), Pat(SigPat))
 import GHC.Parser.Annotation (EpUniToken(EpUniTok), EpaLocation'(EpaSpan),
                               IsUnicodeSyntax(..), TokDcolon, noEpUniTok)
 import GHC.Types.SrcLoc (SrcSpan(RealSrcSpan), srcSpanStartLine, srcSpanStartCol,
@@ -47,6 +47,10 @@ checkedExpr :: HsExpr GhcTc -> [Mark]
 checkedExpr (ExprWithTySig tok _ _) = [mark tok]
 checkedExpr _ = []
 
+parsedPattern :: Pat GhcPs -> [Mark]
+parsedPattern (SigPat tok _ _) = [mark tok]
+parsedPattern _ = []
+
 renamedKind :: HsType GhcRn -> [Mark]
 renamedKind (HsKindSig tok _ _) = [mark tok]
 renamedKind _ = []
@@ -72,8 +76,11 @@ main = do
   -- The kind signatures intentionally use the opposite spelling.
   let exprTokens = [Written NormalSyntax (7,32,7,34), Written UnicodeSyntax (8,35,8,36)]
       kindTokens = [Unwritten, Written UnicodeSyntax (7,41,7,42), Written NormalSyntax (8,43,8,45)]
+      patternTokens = [Written NormalSyntax (13,16,13,18), Written UnicodeSyntax (14,18,14,19)]
+      explicitPatternTokens = [Written NormalSyntax (15,22,15,24), Written UnicodeSyntax (16,27,16,28)]
+  expect "parsed pattern signatures" patternTokens (tokens parsedPattern parsed)
   expect "parsed expression signatures" exprTokens (tokens parsedExpr parsed)
   expect "renamed expression signatures" (Unwritten : exprTokens) (tokens renamedExpr renamed)
   expect "typechecked expression signatures" (Unwritten : exprTokens) (tokens checkedExpr checked)
-  expect "renamed kind signatures" kindTokens (tokens renamedKind renamed)
+  expect "renamed kind signatures" (kindTokens ++ patternTokens ++ explicitPatternTokens) (tokens renamedKind renamed)
   expect "kind signatures retained after typechecking" kindTokens (tokens renamedKind checked)
