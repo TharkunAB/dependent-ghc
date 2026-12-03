@@ -4,6 +4,7 @@ PASS assembler and proof failure preserve the existing pair
 PASS missing interface forces recovery with an existing object
 PASS unsupported modes and artifact collisions are refused
 PASS one-shot check-only revalidates a stale proof and preserves the native pair
+PASS command-line and module-local check-only preserve explicit output paths
 PASS rejected preprocessing preserves the existing native pair
 PASS mixed check-only graph writes no interface or object and then builds native code
 PASS mixed --make graph -O0 (17,27,True,True)

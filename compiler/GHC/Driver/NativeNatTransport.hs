@@ -45,7 +45,7 @@ import GHC.Driver.NativeNatTransport.Proof (InductionShape(..), boxedTheorem, ch
 import GHC.Driver.NativeNatTransport.Source (checkNativeDefinition, checkedNativeSource)
 import GHC.Driver.Phases (Phase(As), StopPhase(NoStop))
 import GHC.Driver.Pipeline.Execute (runAsPhase)
-import GHC.Driver.Pipeline.Monad (PipeEnv(..), PipelineOutput(NoOutputFile, Persistent, SpecificFile))
+import GHC.Driver.Pipeline.Monad (PipeEnv(..), PipelineOutput(Persistent, SpecificFile))
 import GHC.Driver.Plugins (hasActiveLatePlugins, hasNonHoleFitPlugins)
 import GHC.Driver.Session
 import GHC.Iface.Make (mkFullIface, mkPartialIface)
@@ -193,9 +193,9 @@ checkNativeNatModuleMode pipe env summary = do
         (NoStop, Persistent) -> True
         (NoStop, SpecificFile) -> True
         _ -> False
-      check_only = case (stop_phase pipe, output_spec pipe) of
-        (NoStop, NoOutputFile) -> not (backendGeneratesCode (backend dflags))
-                                 && nativeNatValidationSupported env
+      -- One-shot mode selects the output before reading module options.
+      check_only = case stop_phase pipe of
+        NoStop -> not (backendGeneratesCode (backend dflags)) && nativeNatValidationSupported env
         _ -> False
       writes_pair = persistent && nativeNatBackendSupported env
         && all (`gopt` dflags) [Opt_KeepHiFiles, Opt_KeepOFiles]
