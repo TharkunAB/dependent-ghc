@@ -97,6 +97,9 @@ showAstData bs ba a0 = blankLine $$ showAstData' a0
               `extQ` annSynDecl
               `extQ` annDataDefn
               `extQ` annFamilyDecl
+              `extQ` (annTyVarBndr :: AnnTyVarBndr 'Parsed -> SDoc)
+              `extQ` (annTyVarBndr :: AnnTyVarBndr 'Renamed -> SDoc)
+              `extQ` (annTyVarBndr :: AnnTyVarBndr 'Typechecked -> SDoc)
               `extQ` annClsInstDecl
               `extQ` lit `extQ` litr `extQ` litt
               `extQ` sourceText
@@ -277,6 +280,14 @@ showAstData bs ba a0 = blankLine $$ showAstData' a0
                                  showAstData' d, showAstData' e, showAstData' f,
                                  showAstData' g, showAstData' h, showAstData' i,
                                  showAstData' j]
+
+            -- Show written modifiers while preserving dumps of ordinary binders.
+            annTyVarBndr :: Data (LHsModifier (GhcPass p)) => AnnTyVarBndr p -> SDoc
+            annTyVarBndr (AnnTyVarBndr opens closes tick colon mods) =
+              parens $ text "AnnTyVarBndr"
+                        $$ vcat [showAstData' opens, showAstData' closes,
+                                 showAstData' tick, showAstData' colon]
+                        $$ if null mods then empty else showAstData' mods
 
             annClsInstDecl :: AnnClsInstDecl -> SDoc
             annClsInstDecl (AnnClsInstDecl a b c) = case ba of
