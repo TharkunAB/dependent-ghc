@@ -25,7 +25,7 @@ cd rejects
 reject() {
     local code=$1 status=0
     {
-        printf '{-# LANGUAGE DependentTypes #-}\nmodule Reject where\n'
+        printf '{-# LANGUAGE DependentTypes, GADTs, TypeOperators #-}\nmodule Reject where\n'
         printf 'import Data.Proxy (Proxy(..))\nimport LogicalRetainedEnumProvider\n'
         cat
     } > Reject.hs
@@ -58,4 +58,29 @@ HASKELL
 reject 83865 <<'HASKELL'
 bad :: Proxy 'Zero
 bad = tagNat (Succ Zero)
+HASKELL
+
+reject 89317 <<'HASKELL'
+import Data.Type.Equality ((:~:)(Refl))
+
+bad :: foreach (n :: Nat) -> Plus n 'Zero :~: n
+bad n = case n of
+  Zero -> Refl
+  Succ k -> case plusZero k of Refl -> Refl
+HASKELL
+
+reject 83605 <<'HASKELL'
+import Data.Type.Equality ((:~:)(Refl))
+
+bad :: foreach (n %L :: Nat) -> Proxy n
+bad n = case n of
+  ~(Succ k) -> case plusZero k of Refl -> Proxy
+HASKELL
+reject 89317 <<'HASKELL'
+import Data.Type.Equality ((:~:)(Refl))
+
+bad :: foreach (n %L :: Nat) -> Proxy n
+bad n = case n of
+  Zero -> Proxy
+  Succ k -> (\k -> case plusZero k of Refl -> Proxy) (error "shadowed")
 HASKELL
