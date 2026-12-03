@@ -61,7 +61,4 @@ wrongCoercion = Coercion
 #ifdef UNSUPPORTED_CONSTRUCTORS
 context :: At ('MkC 'True)
 context = At
-
-newtypeCon :: At ('MkN 3#)
-newtypeCon = At
 #endif

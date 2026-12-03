@@ -7375,10 +7375,11 @@ checkValidDataCon dflags existential_ok tc con
                    ex_tvs   = dataConExTyCoVars con
                    user_tvs = binderVars (dataConUserTyVarBinders con)
                    (_, _, eq_spec, theta, _, _) = dataConFullSig con
+                   expected_user_tvs = filter (`notElem` map eqSpecTyVar eq_spec) univ_tvs ++ ex_tvs
                    retained_fields = [field | Just field <- dataConRepArgBinders con]
                    late_tvs = mkVarSet [tv | ConTeleBndr _ tv _ <- tele, isTyVar tv]
                    valid_eq_spec = null eq_spec ||
-                     validRetainedResultEqSpec univ_tvs retained_fields late_tvs eq_spec
+                     validRetainedResultEqSpec family_inst univ_tvs retained_fields late_tvs eq_spec
                    tele = dataConTeleBndrs con
                    family_inst = isDataFamInstTyCon tc
                    valid_theta = if family_inst then validRetainedFamilyConTheta theta
@@ -7391,14 +7392,13 @@ checkValidDataCon dflags existential_ok tc con
                  failWithTc $ TcRnRetainedQuantificationError RetainedPackageDeclaration
              ; unless (isBoxedDataTyCon tc && isLiftedAlgTyCon tc
                        && (isVanillaAlgTyCon tc ||
-                           (family_inst && null ex_tvs
-                            && null eq_spec && null tele && null (dataConFieldLabels con)))
+                           (family_inst && null (dataConFieldLabels con)))
                        && not (isTypeDataTyCon tc)
                        && all isTyVar ex_tvs
                        && valid_theta
                        && ((null theta && null ex_tvs)
                            || (not (dataConHasRetainedResult con)
-                               && (user_tvs == univ_tvs ++ ex_tvs || not (null tele))))
+                               && (user_tvs == expected_user_tvs || not (null tele))))
                        && valid_eq_spec && checkDataConTyVars con
                        && sizeVarSet (mkVarSet user_tvs) == length user_tvs) $
                  failWithTc $ TcRnRetainedQuantificationError RetainedPackageDeclaration

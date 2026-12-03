@@ -78,12 +78,12 @@ data MultiRec
       , mlazy :: Int
       }
 
--- Dependent record combining a strict equality-bearing field (must stay boxed)
+-- Dependent record combining an unpacked nominal equality field
 -- with an unpacked ordinary Int field.
 data EqRec (a :: Type) (b :: Type) = MkEqRec
   { eqLen   :: Nat
   , eqVec   :: Vec eqLen Char
-  , eqProof :: !(a :~: b)
+  , eqProof :: {-# UNPACK #-} !(a :~: b)
   , eqCount :: {-# UNPACK #-} !Int
   }
 
@@ -100,7 +100,7 @@ caseRec r w = case r of
 matchNested :: Rec -> Int
 matchNested (MkRec n v c (p, _) () a) = natToInt n + vlen v + c + p + a
 
--- Provider-side helper using the boxed equality field on EqRec.
+-- Provider-side helper using the equality field on EqRec.
 useEqRec :: EqRec a b -> a -> (String, b, Int)
 useEqRec (MkEqRec _ v Refl c) x = (vecToList v, x, c)
 

@@ -5,6 +5,32 @@ SHELL = /bin/bash
 
 HC_BASE = '$(TEST_HC)' $(TEST_HC_OPTS) -package-env -
 
+.PHONY: NativePromotedUnboxedSumIface
+NativePromotedUnboxedSumIface:
+	@set -euo pipefail; \
+	for opt in 0 2; do \
+	  opts="-v0 -XGHC2024 -O$$opt -dcore-lint -dstg-lint -fomit-interface-pragmas -fno-write-if-simplified-core"; \
+	  provider="sum-$$opt/provider"; client="sum-$$opt/client"; \
+	  mkdir -p "$$provider" "$$client"; \
+	  cp promoted-unboxed-sum/Provider.hs "$$provider/"; \
+	  ( cd "$$provider" && $(HC_BASE) $(ghcThWayFlags) $$opts --make -no-link Provider.hs ); \
+	  cp "$$provider/Provider.hi" promoted-unboxed-sum/{Client,Disabled,Ordinary,OrdinaryRepPoly,RepPoly,Reversed}.hs "$$client/"; \
+	  ( cd "$$client"; \
+	    $(HC_BASE) $(ghcThWayFlags) $$opts -i -i. -c Client.hs; \
+	    $(HC_BASE) $(ghcThWayFlags) $$opts -i -i. -c Ordinary.hs; \
+	    if $(HC_BASE) $(ghcThWayFlags) $$opts -i -i. -fno-code -c Disabled.hs > fail.log 2>&1 || \
+	       ! grep -Fq 'Promoted unboxed sums require -XDependentTypes.' fail.log; then \
+	      cat fail.log; exit 1; \
+	    fi; \
+	    for spec in Reversed:83865:3 OrdinaryRepPoly:55287:1 RepPoly:25897:1; do \
+	      IFS=: read -r name code count <<< "$$spec"; \
+	      if $(HC_BASE) $(ghcThWayFlags) $$opts -i -i. -fno-code -c "$$name.hs" > fail.log 2>&1 || \
+	         [ "$$(grep -c "\[GHC-$$code\]" fail.log)" -ne "$$count" ]; then \
+	        cat fail.log; exit 1; \
+	      fi; \
+	    done ); \
+	done
+
 .PHONY: PatSynInterleaved
 PatSynInterleaved:
 	@$(HC_BASE) -v0 -O2 -dcore-lint -dstg-lint -c PatSynInterleavedLib.hs
@@ -27,20 +53,38 @@ DEPENDENT_OBS_EQ_DIR ?= $(firstword $(wildcard $(abspath $(TOP)/../../dependent-
         DepInstalledBootIfaceDb DepPackageFacadeDb \
         DepPluginsPackageDb DepObsEqPackageDb DepHoleFitsPackageDb \
         NativeClosedCallNoCodeObjects HasochismOrderedMerge LateConstructorResult \
-        RetainedResultTransport
+        RetainedResultTransport UnpackRetainedTelescope UnpackRetainedWitness
 
 # Give each client only the provider's interface and object on its import path.
 HasochismOrderedMerge: provider = HasochismOrderedList
 LateConstructorResult: provider = LateConstructorResultTypes
 RetainedResultTransport: provider = RetainedResultTransportTypes
-HasochismOrderedMerge LateConstructorResult RetainedResultTransport:
+UnpackRetainedTelescope: provider = UnpackRetainedTelescopeProvider
+UnpackRetainedTelescope: provider_flags = -Werror=unusable-unpack-pragmas
+HasochismOrderedMerge LateConstructorResult RetainedResultTransport UnpackRetainedTelescope:
 	@set -e; \
 	for opt in 0 2; do \
 	  mkdir "O$$opt"; \
 	  ( cd "O$$opt"; \
-	    $(HC_BASE) -v0 -O$$opt -dcore-lint -dstg-lint -outputdir . -c ../$(provider).hs; \
+	    $(HC_BASE) -v0 -O$$opt -dcore-lint -dstg-lint $(provider_flags) -outputdir . -c ../$(provider).hs; \
 	    $(HC_BASE) -v0 -O$$opt -dcore-lint -dstg-lint -outputdir . -i -i. -c ../$@.hs; \
 	    $(HC_BASE) -v0 -o client Main.o $(provider).o; \
+	    ./client ); \
+	done
+
+UnpackRetainedWitness:
+	@set -e; \
+	for opt in 0 2; do \
+	  mkdir "O$$opt"; \
+	  ( cd "O$$opt"; \
+	    $(HC_BASE) -v0 -O$$opt -funbox-strict-fields -dcore-lint -dstg-lint \
+	      -outputdir . -c ../UnpackRetainedWitnessProvider.hs; \
+	    $(HC_BASE) -v0 -O$$opt -funbox-strict-fields -dcore-lint -dstg-lint \
+	      -outputdir . -c ../UnpackRetainedWitnessLazy.hs; \
+	    $(HC_BASE) -v0 -O$$opt -dcore-lint -dstg-lint -package ghc-heap \
+	      -outputdir . -i -i. -c ../UnpackRetainedWitness.hs; \
+	    $(HC_BASE) -v0 -package ghc-heap -o client Main.o \
+	      UnpackRetainedWitnessProvider.o UnpackRetainedWitnessLazy.o; \
 	    ./client ); \
 	done
 
@@ -631,3 +675,18 @@ DepHoleFitsPackageDb:
 	  grep -Fq 'GHC-88464' make.log && ! grep -Fq 'panic' make.log && \
 	  printf ':load Client.hs\n:quit\n' | '$(TEST_HC)' $(TEST_HC_OPTS_INTERACTIVE) -package-env - $$flags > ghci.log 2>&1; \
 	  grep -Fq 'GHC-88464' ghci.log && ! grep -Fq 'panic' ghci.log )
+
+# The client compiles with only the provider interface on its import path.
+.PHONY: NativeRetainedFamilyField
+NativeRetainedFamilyField:
+	@set -e; \
+	for opt in 0 2; do \
+	  opts="-v0 -XGHC2024 -O$$opt -dcore-lint -dstg-lint -Werror=unusable-unpack-pragmas -fomit-interface-pragmas -fno-write-if-simplified-core"; \
+	  mkdir -p "O$$opt/provider" "O$$opt/client"; \
+	  ( cd "O$$opt/provider"; $(HC_BASE) $$opts -outputdir . -c ../../NativeRetainedFamilyProvider.hs ); \
+	  cp "O$$opt/provider/NativeRetainedFamilyProvider.hi" "O$$opt/client/"; \
+	  ( cd "O$$opt/client"; \
+	    $(HC_BASE) $$opts -outputdir . -i -i. -c ../../NativeRetainedFamilyField.hs; \
+	    $(HC_BASE) -v0 -o client Main.o ../provider/NativeRetainedFamilyProvider.o; \
+	    ./client ); \
+	done

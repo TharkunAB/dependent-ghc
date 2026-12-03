@@ -78,7 +78,7 @@ module GHC.Tc.Gen.HsType (
         -- Utils
         tyLitFromOverloadedLit,
         tcTypeRepTarget_maybe,
-        matchClassMethodHeader,
+        splitClassMethodArguments, tcScopedClassMethodInsts,
         tcRetainedAmbientIndices,
         isLocalTySynLSig, tcWithLocalTySyns,
         drainForgetMTyCons,
@@ -122,12 +122,12 @@ import GHC.Core.OpenWhnf (EvalFailure(Exhausted, UnsupportedCore), openDataConFi
 import GHC.Tc.Gen.OpenTypeEval (OpenTypeFailure(CannotReduce, HiddenConstructor, InvalidInput, UnavailableDefinition, UnexpectedNeutral),
                                DefinitionFailure(MissingTemplate), instantiateOpenDictMethod, instantiateOpenMethod,
                                openTypeConstantSignature, openTypeFunctionSignature, observeOpenTypeWith,
-                               openTypeFailureReason, readOpenMethodWorker)
+                               openTypeFailureReason, readOpenDefinition, readOpenMethodWorker)
 import GHC.Tc.Gen.SourceTable (recordUnfoldedSourceUses, sourceTableFamilyUse, sourceTableTypeUses, isImportedTableWithoutEquations,
                               sourceCaseKindUse, sourceTableOccurrence, sourceTableReferenceUse, indexedProjectionSource, isSourceConstructorCase, monomorphicEnumCaseArity, sourceCaseVisibleArity, sourceTableOwner, sourcePairBuilderField,
                               isFinalCoreIdentity, isFinalCoreReverseWrapper, isFinalStructuralSource,
                               isLargeElimResultKind, toKindMatchableArrows,
-                              SourceMethodPlan(..), lookupSourceClassMethod, lookupSourceDFunTree,
+                              SourceMethodPlan(..), lookupSourceClassMethod, lookupSourceDFunTree, dictionarySlotsMulti,
                               lookupSourceUnaryMethod, lookupSourceBinaryMethod, sourceMapSelector, lookupSourceContainerMethod,
                               lookupSourceGroundDFun, lookupSourceCheckedMapMethod,
                               recordSourceDFunUses, recordSourceMethodUse, recordSourceProofAliasUse,
@@ -162,7 +162,7 @@ import GHC.Core.DataCon
 import GHC.Core.Class
 import GHC.Core.FamInstEnv (familyNameInstances, famInstTyCon, lookupFamInstEnv, fim_instance,
                             mkBranchedCoAxiom, mkCoAxBranch, reduceTyFamApp_maybe)
-import GHC.Core.Make (mkIntegerExpr)
+import GHC.Core.Make (mkCharExpr, mkIntegerExpr, mkListExpr)
 import GHC.Tc.TyCl.Build (newImplicitBinder)
 import qualified GHC.Core as Core
 import GHC.Core.Dependent ( hasNativeDependentExpr )
@@ -184,6 +184,7 @@ import GHC.Builtin.KnownKeys
 import GHC.Builtin.KnownOccs (fromIntegerClassOpOcc, fromStringClassOpOcc, typeRepIdOcc)
 import GHC.Builtin.Uniques (mkAlphaTyVarUnique)
 import GHC.Builtin.WiredIn.Types
+import GHC.Builtin.WiredIn.TypeLits (negativeLiteralTyCon)
 import GHC.Builtin.WiredIn.Prim
 import Language.Haskell.Syntax.Text (unpackHText)
 
@@ -3162,7 +3163,10 @@ tc_hs_lit_ty mode rn_ty (HsNatural _ lit) exp_kind
   = do let n = il_value lit
        boxed_lit <- tcBoxedNumeral exp_kind n
        number <- case boxed_lit of
-         Nothing | n < 0 -> tcCheckedNegativeNumeral mode exp_kind n
+         Nothing | n < 0 -> Maybe.firstJustsM
+           [ tcCheckedGroundNumeral mode exp_kind n
+           , tcAbstractNegativeNumeral mode exp_kind n
+           ]
          _ -> pure boxed_lit
        case number of
          Just (ty, kind) -> checkExpKind mode rn_ty ty kind exp_kind
@@ -3172,7 +3176,10 @@ tc_hs_lit_ty mode rn_ty (HsNatural _ lit) exp_kind
              addErr $ TcRnNegativeNumTypeLiteral lit
            checkWiredInTyCon naturalTyCon
            let raw = mkNumLitTy n
-           converted <- if n < 0 then pure Nothing else tcConvertedNumeral mode exp_kind raw
+           converted <- if n < 0 then pure Nothing else Maybe.firstJustsM
+             [ tcConvertedNumeral mode exp_kind raw
+             , fmap fst <$> tcCheckedGroundNumeral mode exp_kind n
+             ]
            let ty = fromMaybe raw converted
            checkExpKind mode rn_ty ty (typeKind ty) exp_kind
 tc_hs_lit_ty mode rn_ty lit@(HsDouble _ fl) exp_kind
@@ -3182,12 +3189,18 @@ tc_hs_lit_ty mode rn_ty lit@(HsDouble _ fl) exp_kind
            else do { (ty, kind) <- tcBoxedFractional exp_kind fl
                    ; checkExpKind mode rn_ty ty kind exp_kind } }
 tc_hs_lit_ty mode rn_ty (HsString _ s) exp_kind
-  = do list <- tcStringListLiteral exp_kind
+  = do let chars = unpackHText s
+       list <- tcStringListLiteral exp_kind
        if list
-         then checkExpKind mode rn_ty (mkPromotedListTy charTy (map mkCharLitTy (unpackHText s)))
+         then checkExpKind mode rn_ty (mkPromotedListTy charTy (map mkCharLitTy chars))
                            (mkListTy charTy) exp_kind
-         else do checkWiredInTyCon typeSymbolKindCon
-                 checkExpKind mode rn_ty (mkStrLitTy $ mkFastStringShortText s) typeSymbolKind exp_kind
+         else do
+           converted <- tcGroundStringLiteral mode exp_kind chars
+           case converted of
+             Just ty -> checkExpKind mode rn_ty ty (typeKind ty) exp_kind
+             Nothing -> do
+               checkWiredInTyCon typeSymbolKindCon
+               checkExpKind mode rn_ty (mkStrLitTy $ mkFastStringShortText s) typeSymbolKind exp_kind
 tc_hs_lit_ty mode rn_ty (HsChar _ c) exp_kind
   = do checkWiredInTyCon charTyCon
        checkExpKind mode rn_ty (mkCharLitTy c) charTy exp_kind
@@ -3243,6 +3256,61 @@ tcStringListLiteral (Check expected) = do
     _ -> False
 tcStringListLiteral (Infer _) = pure False
 
+-- | Convert a string at a known ground IsString kind.
+-- See Note [Overloaded string literals at a ground kind].
+tcGroundStringLiteral :: TcTyMode -> ExpKind -> String -> TcM (Maybe Type)
+tcGroundStringLiteral mode (Check expected) chars
+  | Just (_, HM_FamPat{}) <- mode_holes mode = pure Nothing
+  | otherwise = runMaybeT $ do
+      enabled <- lift (xoptM LangExt.DependentTypes)
+      overload <- lift (xoptM LangExt.OverloadedStrings)
+      rebindable <- lift (xoptM LangExt.RebindableSyntax)
+      guard (enabled && overload && not rebindable)
+      target <- lift (liftZonkM (zonkTcType expected))
+      guard (not (target `tcEqType` typeSymbolKind) && noFreeVarsOfType target &&
+             isTyFamFree target && tcIsLiftedTypeKind (typeKind target))
+      selector <- lift (tcLookupKnownOccId fromStringClassOpOcc)
+      cls <- MaybeT (pure (isClassOpId_maybe selector))
+      ground@(ExpectedSourceDFun dfun []) <- MaybeT (lookupSourceDFunTree cls [target])
+      closed <- lift (tcHasClosedValueShape (idName selector) target)
+      let check_selection = checkSourceMethodSelection mode ground (mkClassPred cls [target]) (idName selector)
+      if closed
+        then lift $ do
+          check_selection
+          apply <- tcPrepareClosedApplication selector [stringTy] target []
+          reify <- tcPrepareClosedResult (idName selector) target
+          apply [mkListExpr charTy (map mkCharExpr chars)] >>= reify
+        else do
+          body <- MaybeT (either (const Nothing) Just <$> readOpenDefinition dfun)
+          fields <- MaybeT (pure (dictionarySlotsMulti cls [target] body))
+          Core.Var worker <- MaybeT (pure (lookup selector fields))
+          guard (isExternalName (idName worker) && not (isWithheldBodyId worker) &&
+                 varType worker `tcEqType` mkVisFunTyManyU stringTy target)
+          family <- MaybeT (getOrCreateUninterpretedTyCon worker 1)
+          guard (tyConArity family == 1)
+          let ty = mkTyConApp family [mkPromotedListTy charTy (map mkCharLitTy chars)]
+          guard (typeKind ty `tcEqType` target)
+          lift $ do
+            tcCheckClosedCallContext (idName selector)
+            check_selection
+            recordSourceMethodUse dfun selector worker
+          pure ty
+tcGroundStringLiteral _ (Infer _) _ = pure Nothing
+
+{- Note [Overloaded string literals at a ground kind]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Check the selected IsString dictionary in the written and lexical
+constraint scope. If the result has a closed value shape, evaluate
+fromString and read back its result.
+
+Otherwise use the ordinary opaque application of the exact worker in
+the dictionary. For example, the Text dictionary contains pack, so
+the literal and an explicit call to pack at the same characters have
+the same type. This does not expose the Text representation. Two
+opaque calls with distinct inputs supply no proof of equality even
+when the worker maps those inputs to the same value.
+-}
+
 {- Note [String literals at a list kind]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 A string literal in a type has kind Symbol. Under DependentTypes, a string
@@ -3295,10 +3363,10 @@ tcBoxedNumeral (Check expected) n = do
     else pure Nothing
 tcBoxedNumeral (Infer _) _ = pure Nothing
 
--- | Read back a negative literal using the known ground Num instance.
--- See Note [Negative type numerals].
-tcCheckedNegativeNumeral :: TcTyMode -> ExpKind -> Integer -> TcM (Maybe (Type, Kind))
-tcCheckedNegativeNumeral mode (Check expected) n
+-- | Read back an integer literal using the known ground Num instance.
+-- See Note [Ground Num type numerals].
+tcCheckedGroundNumeral :: TcTyMode -> ExpKind -> Integer -> TcM (Maybe (Type, Kind))
+tcCheckedGroundNumeral mode (Check expected) n
   | Just (_, HM_FamPat{}) <- mode_holes mode = pure Nothing
   | otherwise = runMaybeT $ do
       enabled <- lift (xoptM LangExt.DependentTypes)
@@ -3319,20 +3387,39 @@ tcCheckedNegativeNumeral mode (Check expected) n
         reify <- tcPrepareClosedResult selector target
         result <- apply [mkIntegerExpr platform n] >>= reify
         pure (result, target)
-tcCheckedNegativeNumeral _ (Infer _) _ = pure Nothing
+tcCheckedGroundNumeral _ (Infer _) _ = pure Nothing
 
-{- Note [Negative type numerals]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-A negative literal token uses fromInteger on the signed Integer. The
-nonnegative FromNatural conversion cannot supply that result. At a known
-ground kind, use the same dictionary check as a promoted method call. Use
-the closed call path for evaluation, readback, visibility and rule checks.
-The symbolic observer does not reflect the unlifted Integer payload.
+{- Note [Ground Num type numerals]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+At a known ground kind, use fromInteger on the signed Integer. A
+nonnegative literal first tries the registered FromNatural conversion.
+Use the same dictionary check as a promoted method call. Use the closed
+call path for evaluation, readback, visibility and rule checks. The
+symbolic observer does not reflect the unlifted Integer payload.
 
 An unconstrained numeral keeps the Natural kind and its negative-literal
 error. A lexical Num constraint at an abstract kind gives no method body
-to observe. Keep the existing rules for RebindableSyntax and family patterns.
+to observe. Keep a NegativeLiteral application with the literal's
+positive magnitude until the solver knows the target kind. The solver
+uses the platform-exact numeral axiom for built-in targets. See
+Note [Platform-exact FromNaturalNum axiom] in GHC.Builtin.CoercionRules.
 -}
+
+-- | Represent a negative numeral while its Num kind is abstract.
+tcAbstractNegativeNumeral :: TcTyMode -> ExpKind -> Integer -> TcM (Maybe (Type, Kind))
+tcAbstractNegativeNumeral mode (Check expected) n
+  | Just (_, HM_FamPat{}) <- mode_holes mode = pure Nothing
+  | otherwise = runMaybeT $ do
+      enabled <- lift (xoptM LangExt.DependentTypes)
+      rebindable <- lift (xoptM LangExt.RebindableSyntax)
+      guard (enabled && not rebindable)
+      target <- lift (liftZonkM (zonkTcType expected))
+      guard (not (noFreeVarsOfType target) && tcIsLiftedTypeKind (typeKind target))
+      has_num <- lift (hasNumConstraintInScope mode target)
+      guard has_num
+      lift (checkWiredInTyCon naturalTyCon)
+      pure (mkTyConApp negativeLiteralTyCon [target, mkNumLitTy (negate n)], target)
+tcAbstractNegativeNumeral _ (Infer _) _ = pure Nothing
 
 {- Note [Int literals in types]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -3441,9 +3528,10 @@ written FromNatural application can be stuck even without a registered
 instance. Do not print that application as a source numeral.
 
 Use the usual Natural literal during inference and when checking family
-patterns. Family applications cannot occur in a family pattern. A missing
-registration leaves the ordinary kind mismatch at the source numeral.
-Do not evaluate the instance RHS when deciding whether the syntax applies.
+patterns. Family applications cannot occur in a family pattern. If no
+registration matches a known ground kind, try the closed conversion from
+Note [Ground Num type numerals]. Do not evaluate the family instance RHS
+when deciding whether the registered conversion applies.
 
 Find the family by its defining Name in the instance environment. This
 also works when boot libraries contain no FromNatural declaration. Limit
@@ -4390,29 +4478,22 @@ tcTermAppInType mode rn_ty exp_kind
   -- Stage 1a: Scoped dictionary method call on a retained index.
   | not (null (mode_dictionaries mode))
   , (L _ (HsTyVar _ NotPromoted (L loc (WithUserRdr _ method))), hs_args_1a) <- splitHsAppTys rn_ty
-  , Just (header_args, arg) <- split_class_call hs_args_1a
-  , L _ (HsTyVar _ NotPromoted (L _ (WithUserRdr _ operand))) <- ignoreParens arg
-  , Just index <- lookupNameEnv (mode_indices mode) operand
+  , any (isJust . scoped_index) val_args_only
   , isVarName method, isExternalName method
   = do mb_sel <- tcLookupIdMaybe method
        case mb_sel of
          Just sel | Just cls <- isClassOpId_maybe sel
-                  , class_arg_count_matches cls sel header_args -> setSrcSpanA loc $ do
-           mb_insts <- tcClassMethodInstArgs mode cls sel header_args (varType index)
+                  , Just (header_args, operands) <- splitClassMethodArguments sel (mapMaybe header_arg hs_args_1a)
+                  , Just indices <- traverse scoped_index operands -> setSrcSpanA loc $ do
+           mb_insts <- tcClassMethodInstArgs mode cls sel header_args (map varType indices)
            case mb_insts of
              Right insts ->
                case Core.nativeClassSelectorTys sel insts of
-                 Just (predicate, domain, result)
-                   | domain `tcEqType` varType index ->
-                     case Core.projectUniqueClassDict predicate (mode_dictionaries mode) of
-                       Core.ScopedDirectDict d
-                         | isNativeClassDictionaryId d
-                         -> checkExpKind mode rn_ty
-                              (ClassAppTy sel insts (TermVarTy d) (TermVarTy index) result) result exp_kind
-                       Core.ScopedSuperclassDict d _
-                         | isNativeClassDictionaryId d
-                         -> checkExpKind mode rn_ty
-                              (ClassAppTy sel insts (TermVarTy d) (TermVarTy index) result) result exp_kind
+                 Just (predicate, _, _) -> do
+                     dictionaries <- mapM zonkIdIfNeeded (mode_dictionaries mode)
+                     case Core.projectUniqueClassDict predicate dictionaries of
+                       Core.ScopedDirectDict d -> check_scoped cls sel insts (Core.Var d) indices
+                       Core.ScopedSuperclassDict _ projection -> check_scoped cls sel insts projection indices
                        Core.ScopedNoDict
                          | all (\t -> noFreeVarsOfType t && isTyFamFree t) insts
                          -> stage1_runtime_or_external
@@ -4428,6 +4509,19 @@ tcTermAppInType mode rn_ty exp_kind
     value_args = hsValArgsOnly hs_args
     leading_args = splitLeadingTypeArgs hs_args
     val_args_only = [arg | HsValArg _ arg <- hs_args]
+
+    scoped_index arg
+      | L _ (HsTyVar _ NotPromoted (L _ (WithUserRdr _ operand))) <- ignoreParens arg
+      = lookupNameEnv (mode_indices mode) operand
+      | otherwise = Nothing
+
+    check_scoped cls sel insts dict indices
+      | let (class_args, method_args) = splitAt (length (classTyVars cls)) insts
+            call = Core.mkApps (Core.Var sel)
+              (map Core.Type class_args ++ [dict] ++ map Core.Type method_args ++ map Core.Var indices)
+      , Just ty <- Core.nativeClassSelectorIndex call
+      = checkExpKind mode rn_ty ty (typeKind ty) exp_kind
+      | otherwise = failWithTc (TcRnRetainedQuantificationError RetainedCallIndex)
 
     split_class_call args
       | HsValArg _ operand : rest <- reverse (filter (not . isHsArgPar) args)
@@ -5098,11 +5192,12 @@ tcTermAppInType mode rn_ty exp_kind
       case mb_dom of
         Just domain -> do
           actual <- zonkTcTypeIfNeeded domain
-          mb_insts <- tcClassMethodInstArgs mode cls fun header_args actual
+          mb_insts <- tcClassMethodInstArgs mode cls fun header_args [actual]
           case mb_insts of
-            Right insts -> fmap (checkMethodPlan fun [HsValArg noExtField arg])
-                          <$> lookupSourceClassMethod fun (classOpPredicateArgs cls fun insts)
-            Left _ -> pure Nothing
+            Right insts | equalLength insts (classTyVars cls)
+              -> fmap (checkMethodPlan fun [HsValArg noExtField arg])
+                 <$> lookupSourceClassMethod fun (classOpPredicateArgs cls fun insts)
+            _ -> pure Nothing
         Nothing -> pure Nothing
 
     -- The kind of an inferred receiver without its outer invisible
@@ -5178,14 +5273,27 @@ existing lexical dictionary.
 -- Returns @Right insts@ when all class parameters are resolved, @Left True@ to
 -- fall through to ground instance resolution, and @Left False@ to reject.
 tcClassMethodInstArgs :: TcTyMode -> Class -> Id
-                      -> [Either (LHsType GhcRn) (LHsType GhcRn)] -> Type
+                      -> [Either (LHsType GhcRn) (LHsType GhcRn)] -> [Type]
                       -> TcM (Either Bool [Type])
-tcClassMethodInstArgs mode cls sel written_args operand_ty
-  | lengthIs (classTyVars cls) 1, null written_args
-  = pure (Right [operand_ty])
-  | Just (bndrs, body) <- peel_sel_bndrs (length (classTyVars cls)) (varType sel)
-  , Just (FTF_C_T, _, _, _, method_ty) <- splitFunTy_maybe body
-  , Just (FTF_T_T, _, _, dom_tpl, _) <- splitFunTy_maybe method_ty
+tcClassMethodInstArgs mode cls sel written_args operand_tys
+  = tcScopedClassMethodInsts cls sel (mode_dictionaries mode) check_written written_args operand_tys
+  where
+    check_written written mv = do
+      let hs_arg = either id id written
+      k_mv <- liftZonkM (zonkTcType (tyVarKind mv))
+      ty <- setSrcSpanA (getLoc hs_arg) (tc_check_lhs_type mode hs_arg k_mv)
+      discardResult (unifyKind (Just (HsTypeRnThing (unLoc hs_arg))) ty (mkTyVarTy mv))
+
+-- | Infer the class and method type arguments from the written arguments,
+-- retained value domains, and lexical dictionaries.
+tcScopedClassMethodInsts :: Class -> Id -> [Id]
+                         -> (Either required specified -> TyVar -> TcM ())
+                         -> [Either required specified] -> [Type]
+                         -> TcM (Either Bool [Type])
+tcScopedClassMethodInsts cls sel givens check_written written_args operand_tys
+  | Just (class_bndrs, method_bndrs, _, method_ty) <- Core.nativeClassSelectorBinders sel
+  , Just doms <- classMethodValueDomains operand_tys method_ty
+  , let bndrs = class_bndrs ++ method_bndrs
   = do let tvs = map binderVar bndrs
        (subst0, mvs) <- newMetaTyVars tvs
        case matchClassMethodHeader (zip (map binderFlag bndrs) mvs) written_args of
@@ -5193,12 +5301,9 @@ tcClassMethodInstArgs mode cls sel written_args operand_ty
          Just args -> do
            ok <- tryTcDiscardingErrs (pure Nothing) $ do
              solveEqualities "tcClassMethodInstArgs" $ do
-               forM_ args $ \(written, mv) -> do
-                 let hs_arg = either id id written
-                 k_mv <- liftZonkM (zonkTcType (tyVarKind mv))
-                 ty <- setSrcSpanA (getLoc hs_arg) (tc_check_lhs_type mode hs_arg k_mv)
-                 discardResult (unifyKind (Just (HsTypeRnThing (unLoc hs_arg))) ty (mkTyVarTy mv))
-               discardResult (unifyKind Nothing (Subst.substTy subst0 dom_tpl) operand_ty)
+               mapM_ (uncurry check_written) args
+               zipWithM_ (\dom actual -> discardResult (unifyKind Nothing (Subst.substTy subst0 dom) actual))
+                 doms operand_tys
              Just <$> liftZonkM (zonkTcTypes (mkTyVarTys mvs))
            case ok of
              Nothing -> pure (Left False)
@@ -5207,32 +5312,47 @@ tcClassMethodInstArgs mode cls sel written_args operand_ty
                if null unsolved
                  then pure (Right insts0)
                  else do
-                   operand_ty' <- liftZonkM (zonkTcType operand_ty)
-                   cand_args <- liftZonkM (mapM zonkTcTypes (Core.reachableClassPredArgs cls (mode_dictionaries mode)))
-                   let cands =
-                         [ cand
+                   operand_tys' <- liftZonkM (zonkTcTypes operand_tys)
+                   cand_args <- liftZonkM (mapM zonkTcTypes (Core.reachableClassPredArgs cls givens))
+                   let class_insts = take (length class_bndrs) insts0
+                       cands =
+                         [ insts
                          | predicate_args <- cand_args
                          , let cand = classOpSelectorArgs cls sel predicate_args
-                         , equalLength insts0 cand
-                         , Just u <- [tcUnifyTys (\tv _ -> if tv `elem` unsolved then BindMe else DontBindMe) insts0 cand]
+                         , equalLength class_insts cand
+                         , Just u <- [tcUnifyTys (\tv _ -> if tv `elem` unsolved then BindMe else DontBindMe) class_insts cand]
                          , all (\tv -> isJust (Subst.lookupTyVar u tv)) unsolved
-                         , eqTypes (map (Subst.substTy u) insts0) cand
-                         , Just (_, dom, _) <- [Core.nativeClassSelectorTys sel cand]
-                         , dom `tcEqType` operand_ty' ]
+                         , eqTypes (map (Subst.substTy u) class_insts) cand
+                         , let insts = map (Subst.substTy u) insts0
+                         , eqTypes (map (Subst.substTyWith tvs insts) doms) operand_tys' ]
                        uniq_cands = nubBy eqTypes cands
                    pure $ case uniq_cands of
                      [chosen] -> Right chosen
-                     [] | null written_args, noFreeVarsOfType operand_ty', isTyFamFree operand_ty'
+                     [] | null written_args
+                        , all (\ty -> noFreeVarsOfType ty && isTyFamFree ty) operand_tys'
                         -> Left True
                      _  -> Left False
   | otherwise = pure (Left False)
+
+-- | Split the selector header from its value operands. A required type
+-- argument uses the same application syntax as a value argument.
+splitClassMethodArguments :: Id -> [Either value specified]
+                          -> Maybe ([Either value specified], [value])
+splitClassMethodArguments sel args = do
+  (class_bndrs, method_bndrs, _, _) <- Core.nativeClassSelectorBinders sel
+  let required = count isVisibleForAllTyBinder (class_bndrs ++ method_bndrs)
+  go required [] args
   where
-    peel_sel_bndrs 0 ty = Just ([], ty)
-    peel_sel_bndrs k ty = do
-      (_, bndr@(Bndr tv _), rest) <- splitForAllForAllTyBinder_maybe ty
-      guard (isTyVar tv)
-      (bs, body) <- peel_sel_bndrs (k - 1) rest
-      return (bndr : bs, body)
+    go 0 header args@(Left{} : _) = (reverse header,) <$> traverse (either Just (const Nothing)) args
+    go n header (arg : args) = go (either (const (n - 1)) (const n) arg) (arg : header) args
+    go _ _ [] = Nothing
+
+-- | Take one visible value domain for each source operand.
+classMethodValueDomains :: [operand] -> Type -> Maybe [Type]
+classMethodValueDomains [] _ = Just []
+classMethodValueDomains (_ : operands) method = do
+  (FTF_T_T, _, _, domain, rest) <- splitFunTy_maybe method
+  (domain :) <$> classMethodValueDomains operands rest
 
 -- | Match required (left) and specified (right) source arguments to
 -- class binders in selector order. Unwritten invisible binders are inferred.
@@ -6965,8 +7085,8 @@ complete call before it reads back the result. For example, unpack "..."
 reads back a String without reading back the intermediate Text.
 
 Keep the existing interpretation at String and Symbol. Leave inference,
-standalone literals, family calls, and RebindableSyntax on their existing
-paths.
+family calls, and RebindableSyntax on their existing paths. See
+Note [Overloaded string literals at a ground kind] for standalone literals.
 -}
 
 {- Note [Eta-expanding partial calls in types]
@@ -11071,17 +11191,14 @@ tcTyVar mode name      -- Could be a tyvar, a tycon, or a datacon
         family_con = isDataFamInstTyCon (dataConTyCon dc)
         (_, _, _, theta, _, _) = dataConFullSig dc
 
--- | Check the field and result representations of a family constructor
--- after checking its context.
+-- | Check the binders and datatype context of a family constructor.
 -- See Note [Promoting a simple data family instance constructor].
 canPromoteDataFamilyCon :: DataCon -> Bool
 canPromoteDataFamilyCon dc =
   all isTyVar exs
   && null (dataConStupidTheta dc)
-  && isLiftedTypeKind (typeKind (dataConOrigResTy dc))
-  && all (typeHasFixedRuntimeRep . scaledThing) fields
   where
-    (_, exs, _, _, fields, _) = dataConFullSig dc
+    (_, exs, _, _, _, _) = dataConFullSig dc
 
 {- Note [Promoting a simple data family instance constructor]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -11093,9 +11210,10 @@ The promoted constructor already uses dataConOrigResTy as its result
 kind. For a data family constructor this is the public family
 application. An equality refinement in EqSpec already appears in this
 result kind, as it does for an ordinary promoted GADT constructor.
-Each source field contributes its type to the promoted signature. A
-field with a fixed unlifted representation, such as Int#, can occur
-there just as it can in an ordinary promoted constructor.
+Each source field contributes its type to the promoted signature. This
+signature can use unlifted types and quantify over RuntimeRep, just as
+an ordinary promoted constructor can. The runtime representation checks
+apply to the data or newtype declaration.
 For a retained field the common retained-constructor check supplies the
 promoted telescope. Its result also uses the public family application.
 See Note [Promoted data constructors] in GHC.Core.TyCon.
@@ -11609,6 +11727,19 @@ kcInferDeclHeader is_sum name flav
   -- See Note [Required, Specified, and Inferred for types] in GHC.Tc.TyCl
   = addErrCtxt (TyConDeclCtxt name flav) $
     do { rejectInvisibleBinders name hs_bndrs
+       ; dependent <- xoptM LangExt.DependentTypes
+       ; let open_family_kinds = case flav of
+               ClosedTypeFamilyFlavour -> dependent && not is_sum
+               _ -> False
+             ctxt_kind
+               | tcFlavourIsOpen flav = TheKind liftedTypeKind
+               | open_family_kinds    = AnyValueKind
+               | otherwise            = AnyKind
+             result_kind = do
+               result <- kc_res_ki
+               case result of
+                 AnyKind | open_family_kinds -> newExpectedKind AnyValueKind
+                 _                           -> newExpectedKind result
        ; (scoped_kvs, (tc_bndrs, res_kind))
            -- Why bindImplicitTKBndrs_Q_Tv which uses newTyVarTyVar?
            -- See Note [Inferring kinds for type declarations] in GHC.Tc.TyCl
@@ -11616,7 +11747,7 @@ kcInferDeclHeader is_sum name flav
               bindExplicitTKBndrsX (smVanilla { sm_clone = False, sm_parent = True
                                               , sm_tvtv = SMDTyVarTv, sm_kind = ctxt_kind
                                               , sm_family_metadata = tcFlavourIsOpen flav }) hs_bndrs $
-              newExpectedKind =<< kc_res_ki
+              result_kind
               -- Why "_Tv" not "_Skol"? See third wrinkle in
               -- Note [Inferring kinds for type declarations] in GHC.Tc.TyCl,
 
@@ -11667,10 +11798,6 @@ kcInferDeclHeader is_sum name flav
               , text "res_kind:" <+> ppr res_kind
               ]
        ; return tycon }
-  where
-    ctxt_kind | tcFlavourIsOpen flav = TheKind liftedTypeKind
-              | otherwise            = AnyKind
-
 -- rejectInvisibleBinders is called on on the inference code path; there is
 -- no standalone kind signature, nor CUSK.
 -- See Note [No inference for invisible binders in type decls] in GHC.Tc.TyCl
@@ -12117,11 +12244,13 @@ these first.
 data ContextKind = TheKind TcKind   -- ^ a specific kind
                  | AnyKind        -- ^ any kind will do
                  | OpenKind       -- ^ something of the form @TYPE _@
+                 | AnyValueKind   -- ^ a kind whose sort is @TYPE _@
 
 -- debug only
 instance Outputable ContextKind where
   ppr AnyKind = text "AnyKind"
   ppr OpenKind = text "OpenKind"
+  ppr AnyValueKind = text "AnyValueKind"
   ppr (TheKind k) = text "TheKind" <+> ppr k
 
 -----------------------
@@ -12129,6 +12258,7 @@ newExpectedKind :: ContextKind -> TcM TcKind
 newExpectedKind (TheKind k)   = return k
 newExpectedKind AnyKind       = newMetaKindVar
 newExpectedKind OpenKind      = newOpenTypeKind
+newExpectedKind AnyValueKind  = newOpenFlexiTyVarTy
 
 -----------------------
 expectedKindInCtxt :: UserTypeCtxt -> ContextKind
@@ -14094,6 +14224,11 @@ default it to LiftedRep. This keeps ordinary polymorphic kind variables such as
 (a :: k) at kind Type instead of turning them into representation-polymorphic
 binders, while concrete unlifted kinds and explicit TYPE r binders keep their
 exact RuntimeRep.
+
+An inferred closed family header also permits a kind metavariable k :: TYPE r
+for each unannotated parameter and result. The equations can determine r from
+a pattern or its right-hand side. Defaulting during generalisation still sets
+an unconstrained r to LiftedRep.
 -}
 
 -- | Allocate an open sort @TYPE r@ and return its fresh 'RuntimeRep'

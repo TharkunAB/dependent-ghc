@@ -7,6 +7,7 @@ module GHC.Builtin.CoercionRules
   , proveScopedCaseTree
   , fromNaturalNumName, proveFromNaturalNum
   , validFromNaturalNumStepWithPlatform
+  , knownNumeralArgument, mkBuiltinNumeral
   , proveClassAppMethod
   , proveClassAppSuper
   ) where
@@ -14,27 +15,27 @@ module GHC.Builtin.CoercionRules
 import GHC.Prelude
 
 import GHC.Builtin.Modules (gHC_INTERNAL_TYPENATS)
-import GHC.Builtin.WiredIn.TypeLits (typeNatCoAxiomRules)
+import GHC.Builtin.WiredIn.TypeLits (negativeLiteralTyCon, typeNatCoAxiomRules)
 import GHC.Builtin.WiredIn.Types
   ( doubleDataCon, doubleTy, floatDataCon, floatTy, intDataCon, intTy
-  , integerIPDataCon, integerISDataCon, integerTy, naturalTy
+  , integerINDataCon, integerIPDataCon, integerISDataCon, integerTy, naturalTy
   , promotedTupleDataCon, tupleTyCon, wordDataCon, wordTy )
 import GHC.Float ( castDoubleToWord64, castFloatToWord32 )
 import GHC.Platform ( Platform, platformInIntRange )
 import GHC.Types.Literal ( litValue, mkLitIntWrap, mkLitWordWrap )
-import GHC.Core (ScopedDictResolution(..), nativeClassSelectorTys, projectUniqueClassDict)
+import GHC.Core (ScopedDictResolution(..), nativeClassSelectorBinders, nativeClassSelectorTys, projectUniqueClassDict)
 import GHC.Core.Coercion (classAppCongRule, existsCoRule, matchableAppProjectionRule, mkNomReflCo, mkSymCo)
 import GHC.Core.Coercion.Axiom
 import GHC.Core.DataCon
   ( DataCon, HsImplBang(..), dataConImplBangs, dataConName, dataConOrigArgTys, dataConTyCon
   , dataConUnivTyVars, dataConInstOrigArgTys
-  , dataConRepArgBinders, isVanillaDataCon )
+  , dataConRepArgBinders, isVanillaDataCon, mkPromotedDataConApp )
 import GHC.Core.Predicate ( getClassPredTys_maybe )
 import GHC.Core.Reduction (Reduction(..))
 import GHC.Core.TyCo.Rep (Coercion(AxiomCo), Scaled(..), Type(AppTy, ClassAppTy, LitTy, TermVarTy, TyVarTy, TyConApp), TyLit(..), scaledThing)
 import GHC.Core.TyCo.Compare
   ( eqType, eqTypeX, eqTypes, eqVarBndrs, eqScopedSigmaClosures, eqScopedLambdaClosures
-  , eqInstantiatedScopedClosures )
+  , eqInstantiatedScopedClosures, tcEqType )
 import GHC.Core.TyCon
 import GHC.Core.Type
 import GHC.Data.FastString
@@ -131,6 +132,7 @@ validClassAppMethodStep lhs rhs
   , Just (prefix_args, op') <- snocView args
   , op `eqType` op'
   , all (\t -> noFreeVarsOfType t && isFamFreeTy t) insts
+  , Just (_, [], _, _) <- nativeClassSelectorBinders sel
   , Just (predicate, domain, result_kind) <- nativeClassSelectorTys sel insts
   , typeKind op `eqType` domain
   , kind `eqType` result_kind
@@ -213,7 +215,9 @@ validClassAppSuperStep lhs rhs
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 The built-in nominal rule @FromNaturalNum@ proves one reduction step of
 @GHC.Internal.TypeNats.FromNatural target k@ to a promoted literal or
-certified Peano constructor.
+certified Peano constructor. It also checks @NegativeLiteral target k@
+for the built-in numeric types. The negative family takes a positive
+Natural magnitude and denotes conversion from the signed Integer.
 
 For target-word-size-dependent types (@Int@, @Word@, and @Integer@), the
 mapping from @k@ to its promoted representation depends on the target
@@ -221,7 +225,7 @@ platform word size:
 - @Int@ wraps @k@ via @mkLitIntWrap platform k@.
 - @Word@ wraps @k@ via @mkLitWordWrap platform k@.
 - @Integer@ selects @'IS k#@ when @platformInIntRange platform k@ holds
-  and @'IP k#bn@ otherwise.
+  and @'IP k#bn@ or @'IN (-k)#bn@ otherwise.
 
 A platform-independent predicate that accepts both 32-bit and 64-bit
 encodings simultaneously is non-functional and unsound (it could equate
@@ -241,8 +245,8 @@ Therefore:
 fromNaturalNumName :: FastString
 fromNaturalNumName = fsLit "FromNaturalNum"
 
--- | Built-in nominal reduction step for FromNatural on built-in numeric types
--- and certified Peano types. See Note [Platform-exact FromNaturalNum axiom].
+-- | Built-in nominal reduction step for FromNatural and NegativeLiteral.
+-- See Note [Platform-exact FromNaturalNum axiom].
 fromNaturalNumRule :: CoAxiomRule
 fromNaturalNumRule = BuiltInEqRule fromNaturalNumName proves
   where
@@ -250,7 +254,7 @@ fromNaturalNumRule = BuiltInEqRule fromNaturalNumName proves
       | validFromNaturalNumStepShape lhs rhs = Just (Pair lhs result)
     proves _ = Nothing
 
--- | Produce nominal evidence for one FromNatural step for the target platform.
+-- | Produce nominal evidence for one numeral reduction on the target platform.
 -- See Note [Platform-exact FromNaturalNum axiom].
 proveFromNaturalNum :: Platform -> Type -> Type -> Maybe Coercion
 proveFromNaturalNum platform lhs rhs
@@ -269,19 +273,50 @@ validFromNaturalNumStepWithPlatform platform = validFromNaturalNumStep (Just pla
 validFromNaturalNumStepShape :: Type -> Type -> Bool
 validFromNaturalNumStepShape = validFromNaturalNumStep Nothing
 
+-- | Read the signed integer argument from a supported numeral family.
+knownNumeralArgument :: TyCon -> Type -> Maybe Integer
+knownNumeralArgument fam_tc lit_ty
+  | Just k <- isNumLitTy lit_ty
+  , k >= 0
+  , nameOccName (tyConName fam_tc) == mkTcOcc "FromNatural"
+  , nameModule_maybe (tyConName fam_tc) == Just gHC_INTERNAL_TYPENATS
+  = Just k
+  | fam_tc == negativeLiteralTyCon
+  , Just k <- isNumLitTy lit_ty
+  , k > 0
+  = Just (negate k)
+  | otherwise = Nothing
+
+-- | Convert a signed integer to its promoted representation at a built-in kind.
+mkBuiltinNumeral :: Platform -> Type -> Integer -> Maybe Type
+mkBuiltinNumeral platform target k
+  | target `tcEqType` naturalTy, k >= 0 = Just (mkNumLitTy k)
+  | target `tcEqType` intTy
+  = boxed intDataCon (IntPrimTyLit (litValue (mkLitIntWrap platform k)))
+  | target `tcEqType` wordTy
+  = boxed wordDataCon (WordPrimTyLit (litValue (mkLitWordWrap platform k)))
+  | target `tcEqType` integerTy
+  = if platformInIntRange platform k then boxed integerISDataCon (IntPrimTyLit k)
+    else if k < 0 then boxed integerINDataCon (BigNatPrimTyLit (negate k))
+    else boxed integerIPDataCon (BigNatPrimTyLit k)
+  | target `tcEqType` doubleTy
+  = boxed doubleDataCon (DoublePrimTyLit (castDoubleToWord64 (fromInteger k)))
+  | target `tcEqType` floatTy
+  = boxed floatDataCon (FloatPrimTyLit (castFloatToWord32 (fromInteger k)))
+  | otherwise = Nothing
+  where
+    boxed con lit = Just (mkPromotedDataConApp con [LitTy lit])
+
 validFromNaturalNumStep :: Maybe Platform -> Type -> Type -> Bool
 validFromNaturalNumStep mb_platform lhs rhs
   | Just (fam_tc, [target, lit_ty]) <- splitTyConApp_maybe lhs
-  , nameOccName (tyConName fam_tc) == mkTcOcc "FromNatural"
-  , nameModule_maybe (tyConName fam_tc) == Just gHC_INTERNAL_TYPENATS
-  , Just k <- isNumLitTy lit_ty
-  , k >= 0
-  = valid_builtin target k rhs || valid_peano fam_tc target k rhs
+  , Just k <- knownNumeralArgument fam_tc lit_ty
+  = valid_builtin target k rhs || (k >= 0 && valid_peano fam_tc target k rhs)
   | otherwise = False
   where
     valid_builtin target k rhs_ty
       | target `eqType` naturalTy
-      = rhs_ty `eqType` mkNumLitTy k
+      = k >= 0 && rhs_ty `eqType` mkNumLitTy k
       | target `eqType` intTy
       , Just (con_tc, [LitTy (IntPrimTyLit n)]) <- splitTyConApp_maybe rhs_ty
       , isPromotedDataCon_maybe con_tc == Just intDataCon
@@ -301,7 +336,9 @@ validFromNaturalNumStep mb_platform lhs rhs
             -> n == k && maybe True (`platformInIntRange` k) mb_platform
           Just (con_tc, [LitTy (BigNatPrimTyLit n)])
             | isPromotedDataCon_maybe con_tc == Just integerIPDataCon
-            -> n == k && maybe True (not . (`platformInIntRange` k)) mb_platform
+            -> k >= 0 && n == k && maybe True (not . (`platformInIntRange` k)) mb_platform
+            | isPromotedDataCon_maybe con_tc == Just integerINDataCon
+            -> k < 0 && n == negate k && maybe True (not . (`platformInIntRange` k)) mb_platform
           _ -> False
       | target `eqType` doubleTy
       , Just (con_tc, [LitTy (DoublePrimTyLit w)]) <- splitTyConApp_maybe rhs_ty

@@ -478,6 +478,13 @@ test('BareTopLevelConstantNonTotalFail',
 test('UnverifiedUserRuleLocalFail',
      [only_ways(['normal']), grep_errmsg(r'(GHC-[0-9]{5})', [1])],
      compile_fail, ['-O2'])
+test('LocalOrdDefaultRule',
+     [only_ways(['normal']), grep_errmsg(r'(GHC-[0-9]{5})', [1])],
+     compile_fail, ['-O2'])
+test('ScopedGadtWrongEvidence',
+     [extra_files(['../should_run/NativeScopedRigidHeaderProvider.hs']),
+      grep_errmsg(r'(GHC-[0-9]{5})', [1])],
+     multimod_compile_fail, ['ScopedGadtWrongEvidence', '-v0'])
 test('UnverifiedUserRuleTransitiveFail',
      [only_ways(['normal']), grep_errmsg(r'(GHC-[0-9]{5})', [1])],
      compile_fail, ['-O2'])
@@ -618,3 +625,9 @@ test('OpenRegisteredNumeralOutOfBounds',
      multimod_compile_fail, ['OpenRegisteredNumeralOutOfBounds', '-v0'])
 test('OpenRegisteredNumeralUnmatched',
      [grep_errmsg(r'(GHC-83865)', [1])], compile_fail, [''])
+test('NativeOverloadedTextWrong', [grep_errmsg(r"(Couldn't match type)", [1])],
+     compile_fail, ['-package text'])
+test('NativePolymorphicNegativeNumeralWrong',
+     [only_ways(['normal']), grep_errmsg(r"(Couldn't match type)", [1]),
+      extra_files(['../should_compile/NativePolymorphicNegativeNumeralProvider.hs'])],
+     multimod_compile_fail, ['NativePolymorphicNegativeNumeralWrong', '-v0 -fno-zap-coercions'])

@@ -1,5 +1,5 @@
 {-# LANGUAGE DependentTypes, TypeFamilies #-}
-module SignedNumeral (Signed(..), fromSigned (..), toSigned) where
+module SignedNumeral (Signed(..), fromSigned (..), toSigned, Parity(..)) where
 
 import GHC.TypeNats.Experimental (FromNatural)
 import Numeric.Natural (Natural)
@@ -26,3 +26,14 @@ instance Num Signed where
   abs x = fromSigned (abs (toSigned x))
   signum x = fromSigned (signum (toSigned x))
   fromInteger = fromSigned
+
+data Parity = Parity Bool
+
+instance Num Parity where
+  Parity x + Parity y = Parity (x /= y)
+  x - y = x + y
+  Parity x * Parity y = Parity (x && y)
+  negate = id
+  abs = id
+  signum = id
+  fromInteger n = Parity (odd n)

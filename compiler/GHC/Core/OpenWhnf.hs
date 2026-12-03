@@ -12,6 +12,7 @@ module GHC.Core.OpenWhnf
   , checkedMultiplicityCast
   , openFamilyReduction
   , openDataConFieldTypes, openIndexedDataCon, openRetainedDataCon, openReadbackM, OpenReadbackFailure(..)
+  , isOpenPrimitiveResultKind, boxedFloatingLiteralType
   , openExprEqM
   , neutralRigidVar
   ) where
@@ -26,9 +27,10 @@ import Data.IntMap.Strict (IntMap)
 import qualified Data.IntMap.Strict as IntMap
 import Data.Maybe (isJust, isNothing)
 import GHC.Builtin.PrimOps (PrimOp(..))
-import GHC.Builtin.WiredIn.Prim (intPrimTy, wordPrimTy)
+import GHC.Builtin.WiredIn.Prim (charPrimTy, doublePrimTy, floatPrimTy, intPrimTy, wordPrimTy)
 import GHC.Builtin.WiredIn.Types
-  (charDataCon, charTy, mkPromotedPairTy, pairTyCon, tupleDataCon, unboxedUnitDataCon, unboxedUnitTy, unmatchableDataConTy)
+  (charDataCon, charTy, doubleDataCon, floatDataCon, mkCharPrimLitTy, mkPromotedPairTy,
+   pairTyCon, tupleDataCon, unboxedUnitDataCon, unboxedUnitTy, unmatchableDataConTy)
 import GHC.Core.Coercion (coercionLKind, coercionRKind, coercionType, isReflCo, mkNomReflCo, mkSymCo, mkTransCo)
 import GHC.Core.FamInstEnv (emptyFamInstEnvs, reduceTyFamApp_maybe)
 import GHC.Core.Coercion.Axiom (CoAxiomRule(UnbranchedAxiom), Role(Nominal), coAxiomTyCon)
@@ -47,10 +49,11 @@ import GHC.Core.Opt.Arity (etaExpand)
 import GHC.Core.Subst (Subst, extendCvSubst, extendTvSubst, mkEmptySubst, substExpr, substTy)
 import GHC.Core.TyCo.Compare (eqType, eqTypeIgnoringMultiplicity, eqTypes)
 import GHC.Core.TyCon
-  ( closedFamilyTyConCoAxiom_maybe, isBoxedDataTyCon
+  ( closedFamilyTyConCoAxiom_maybe, isBoxedDataTyCon, isClassTyCon
   , isNewTyCon, isUnaryClassTyCon, newTyConCo_maybe, tyConDataCons, tyConResKind, tyConSingleDataCon_maybe )
 import GHC.Core.TyCo.Rep
-  ( Coercion(..), MCoercion(MRefl), Type(LitTy, TermVarTy), TyLit(IntPrimTyLit, WordPrimTyLit)
+  ( Coercion(..), MCoercion(MRefl), Type(LitTy, TermVarTy)
+  , TyLit(DoublePrimTyLit, FloatPrimTyLit, IntPrimTyLit, WordPrimTyLit)
   , UnivCoProvenance(SubMultProv)
   , UnivCoDeps(NoUnivCoDeps), scaledThing )
 import GHC.Core.TyCo.FVs (anyFreeVarsOfType, noFreeVarsOfType, tyCoVarsOfTypeList)
@@ -61,9 +64,13 @@ import GHC.Core.Type
   , splitFunTy_maybe, splitTyConApp_maybe
   , substTyWith, tyCoVarsOfType, typeKind )
 import GHC.Core.Utils (exprType, findAlt)
+import GHC.Float (castDoubleToWord64, castFloatToWord32)
 import GHC.Types.Basic (Boxity(Boxed), IntWithInf, intGtLimit)
 import GHC.Types.Id (dataConWrapUnfolding_maybe, isDataConWorkId_maybe, isDataConWrapId_maybe, isJoinId, isPrimOpId_maybe)
-import GHC.Types.Literal (LitNumType(LitNumInt, LitNumWord), Literal(LitChar, LitNumber), mkLitIntUnchecked)
+import GHC.Types.Literal
+  ( LitFloatingType(LitDouble, LitFloat), LitNumType(LitNumInt, LitNumWord)
+  , Literal(LitChar, LitFloating, LitNumber), literalType, mkLitIntUnchecked )
+import GHC.Types.Literal.Floating (litFloatingToHostDouble, litFloatingToHostFloat)
 import GHC.Types.Var (Id, Var, VarBndr(..), eqForAllVis, isCoVar, isId, isTyVar, varType)
 import GHC.Types.Var.Env (VarEnv, delVarEnv, emptyVarEnv, extendVarEnv, extendVarEnvList, lookupVarEnv,
                           mkInScopeSet)
@@ -207,10 +214,9 @@ openReadbackM local_families indexed limit obtain local origin visible expected 
       whnf <- observe suspension
       case whnf of
         -- See Note [Open primitive literal results].
-        Literal (LitNumber LitNumInt n)
-          | intPrimTy `eqType` kind -> pure (LitTy (IntPrimTyLit n), used)
-        Literal (LitNumber LitNumWord n)
-          | wordPrimTy `eqType` kind -> pure (LitTy (WordPrimTyLit n), used)
+        Literal lit
+          | Just ty <- openPrimitiveLiteralType lit
+          , typeKind ty `eqType` kind -> pure (ty, used)
         Neutral (Rigid v)
           | Just ty <- origin v, typeKind ty `eqType` kind -> pure (ty, used)
         Neutral app@Applied{} -> do
@@ -220,6 +226,8 @@ openReadbackM local_families indexed limit obtain local origin visible expected 
             else lift (throwE (ReadbackOpaque whnf))
         BoxedChar c
           | charTy `eqType` kind -> pure (mkCharLitTy c, used)
+        BoxedData con [] [Suspension _ (Lit lit) _]
+          | Just value <- boxedFloatingLiteralType kind con lit -> pure (value, used)
         BoxedPair first@(Suspension _ x _) second@(Suspension _ y _)
           | Just (con, [ka, kb]) <- splitTyConApp_maybe kind, con == pairTyCon
           , exprType x `eqType` ka, exprType y `eqType` kb -> do
@@ -294,13 +302,59 @@ openReadbackM local_families indexed limit obtain local origin visible expected 
       (ty, used') <- readback used kind field
       pure (ty : rev_tys, used')
 
+-- | Check whether open evaluation can read back a literal of this primitive kind.
+-- See Note [Open primitive literal results].
+isOpenPrimitiveResultKind :: Kind -> Bool
+isOpenPrimitiveResultKind kind =
+  any (eqType kind) [intPrimTy, wordPrimTy, charPrimTy, floatPrimTy, doublePrimTy]
+
+-- | Convert an observed primitive literal to the type of the corresponding source literal.
+-- See Note [Open primitive literal results].
+openPrimitiveLiteralType :: Literal -> Maybe Type
+openPrimitiveLiteralType (LitNumber LitNumInt n) = Just (LitTy (IntPrimTyLit n))
+openPrimitiveLiteralType (LitNumber LitNumWord n) = Just (LitTy (WordPrimTyLit n))
+openPrimitiveLiteralType (LitChar c) = Just (mkCharPrimLitTy c)
+openPrimitiveLiteralType (LitFloating LitFloat f) =
+  Just (LitTy (FloatPrimTyLit (castFloatToWord32 (litFloatingToHostFloat f))))
+openPrimitiveLiteralType (LitFloating LitDouble d) =
+  Just (LitTy (DoublePrimTyLit (castDoubleToWord64 (litFloatingToHostDouble d))))
+openPrimitiveLiteralType _ = Nothing
+
+-- | Convert a boxed floating-point literal to its source literal type.
+-- See Note [Open primitive literal results].
+boxedFloatingLiteralType :: Type -> DataCon -> Literal -> Maybe Type
+boxedFloatingLiteralType kind con lit = do
+  prim_ty <- boxedFloatingFieldType con
+  guard (mkTyConApp (dataConTyCon con) [] `eqType` kind)
+  value <- openPrimitiveLiteralType lit
+  guard (typeKind value `eqType` prim_ty)
+  pure (mkPromotedDataConApp con [value])
+
+-- | Give the primitive field type of a boxed floating-point literal.
+-- See Note [Open primitive literal results].
+boxedFloatingFieldType :: DataCon -> Maybe Type
+boxedFloatingFieldType con
+  | con == floatDataCon  = Just floatPrimTy
+  | con == doubleDataCon = Just doublePrimTy
+  | otherwise            = Nothing
+
 {- Note [Open primitive literal results]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-GHC.Tc.Gen.OpenTypeEval accepts Int# and Word# as the result of an open
-source function. When evaluation produces the matching Core literal, use
-the same type literal node as an explicit n# or n## in source. The Core
-literal already has the target machine width. Require the exact primitive
-kind, since a boxed result has a different representation.
+GHC.Tc.Gen.OpenTypeEval accepts the primitive result kinds for which
+'openPrimitiveLiteralType' has a source representation. Require the
+observed type literal to have the expected kind. A boxed result has a
+different representation. Integer literals already have the target
+machine width. Store floating-point literals by their bits to preserve
+the sign of zero, as for explicit source literals.
+
+A boxed Float or Double has a strict primitive field. Observe the field
+before returning BoxedData so that an unknown payload blocks the entire
+observation. Read back the known value as the corresponding boxed source
+literal. This uses the wired-in constructor and needs no source import of
+that constructor, just like a boxed source literal.
+
+GHC.Tc.Gen.SourceTable uses the same conversion when a copied-argument
+pair contains a boxed floating-point literal in its other field.
 -}
 
 {- Note [Readback of a rigid callback application]
@@ -505,6 +559,14 @@ evaluate local_families indexed limit obtain local record resolve_ty unsolved fi
             payload <- recur (mkSuspension env arg)
             case payload of
               Literal (LitChar c) -> pure (BoxedChar c)
+              _ -> lift (throwE UnsupportedCore)
+        | Just con <- isDataConWorkId_maybe worker
+        , Just prim_ty <- boxedFloatingFieldType con
+        , exprType arg `eqType` prim_ty -> do
+            payload <- recur (mkSuspension env arg)
+            case payload of
+              Literal lit | literalType lit `eqType` prim_ty ->
+                pure (BoxedData con [] [mkSuspension emptyVarEnv (Lit lit)])
               _ -> lift (throwE UnsupportedCore)
       App (App (Var prim_fn) (Type res_ty)) arg
         | Just TagToEnumOp <- isPrimOpId_maybe prim_fn
@@ -782,7 +844,7 @@ constructorApplication expr
   , Just con <- isDataConWorkId_maybe worker
   , let (types, fields) = span isTyCoArg args
   , Just parameters <- traverse typeArgument types
-  , Just expected <- openDataConFieldTypes con parameters
+  , Just expected <- checkedConFieldTypes (isClassTyCon (dataConTyCon con)) con parameters
   , let missing = length expected - length fields
   , missing >= 0
   , all (not . isTyCoArg) fields
@@ -951,24 +1013,40 @@ function uses its argument. The callback still runs the same code.
 -- | Recognize lifted, lazy constructor fields with the ordinary representation.
 -- Both the source operand decoder and the Core observer use this check.
 openDataConFieldTypes :: DataCon -> [Type] -> Maybe [Type]
-openDataConFieldTypes con parameters
+openDataConFieldTypes = checkedConFieldTypes False
+
+-- | Check the field telescope for the source constructor or its Core worker.
+-- See Note [Observing superclass fields].
+checkedConFieldTypes :: Bool -> DataCon -> [Type] -> Maybe [Type]
+checkedConFieldTypes include_superclasses con parameters
   | let tc = dataConTyCon con
   , (isBoxedDataTyCon tc && isNothing (dataConWrapId_maybe con))
     || ((isNewTyCon tc || isUnaryClassTyCon tc) && isLiftedOrConstraintKind (tyConResKind tc))
   , not (isTypeDataCon con)
   , null (dataConRepArgBinders con), null (dataConStupidTheta con)
   , all (not . isBanged) (dataConImplBangs con)
-  , (vars, [], [], [], fields, result) <- dataConFullSig con
+  , (vars, [], [], theta, fields, result) <- dataConFullSig con
+  , null theta || include_superclasses
   , length vars == length parameters
-  , length fields == dataConRepArity con
   , let instantiate = substTyWith vars parameters
-        field_types = map (instantiate . scaledThing) fields
+        field_types = map instantiate (theta ++ map scaledThing fields)
+  , length field_types == dataConRepArity con
   -- The kind of a parameter may refer to earlier constructor parameters.
   , and (zipWith eqType (map (instantiate . varType) vars) (map typeKind parameters))
   , isLiftedOrConstraintKind (typeKind (instantiate result))
   , all (isLiftedOrConstraintKind . typeKind) field_types
   = Just field_types
   | otherwise = Nothing
+
+{- Note [Observing superclass fields]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The constructor for an Ord dictionary stores its Eq superclass before its
+methods. dataConFullSig places the superclass in the constructor context.
+The Core worker takes it as its first value argument. A case that selects
+an Ord method must therefore count the superclass when binding the fields.
+Only constructorApplication inspects this worker layout. Source operand
+checking and readback still require an empty constructor context.
+-}
 
 isLiftedOrConstraintKind :: Kind -> Bool
 isLiftedOrConstraintKind k = isLiftedTypeKind k || isConstraintLikeKind k

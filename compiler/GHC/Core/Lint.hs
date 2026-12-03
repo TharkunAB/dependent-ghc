@@ -49,7 +49,7 @@ import GHC.Core.Utils
 import GHC.Core.Dependent (hasScopedDictionaryExpr, hasScopedDictionaryProgram)
 import GHC.Core.Termination (isFiniteLogicalArgumentIn, isFiniteLogicalIndex)
 import GHC.Core.Stats ( coreBindsStats )
-import GHC.Core.Class (classMethods)
+import GHC.Core.Class (classMethods, classTyVars)
 import GHC.Core.DataCon
 import GHC.Core.Lint.SubstTypeLets( substTypeLets )
 import GHC.Core.Ppr
@@ -618,7 +618,8 @@ data ScopedSelectorApp = ScopedSelectorApp Id [Type] Id CoreExpr Id Type
 checkScopedSelectorApp :: LintConfig -> Id -> [Type] -> Id -> Id -> Maybe ScopedSelectorApp
 checkScopedSelectorApp cfg selector insts dictionary operand
   = do checked <- checkScopedSelectorShape (mkInScopeSetList (l_vars cfg)) selector insts dictionary operand
-       guard (isNothing (lintExpr cfg (scopedSelectorExpr checked)))
+       expr <- scopedSelectorExpr checked
+       guard (isNothing (lintExpr cfg expr))
        return checked
 
 -- | Check the selector, class type arguments, and dictionary variable of a 'ClassAppTy'.
@@ -649,9 +650,11 @@ checkScopedSelectorShape scope selector insts dictionary operand
               && varType arg `eqType` domain)
        return (ScopedSelectorApp selector insts dict dict_expr arg result)
 
-scopedSelectorExpr :: ScopedSelectorApp -> CoreExpr
-scopedSelectorExpr (ScopedSelectorApp selector insts _ dict_expr arg _) =
-  mkApps (Var selector) (map Type insts ++ [dict_expr, Var arg])
+scopedSelectorExpr :: ScopedSelectorApp -> Maybe CoreExpr
+scopedSelectorExpr (ScopedSelectorApp selector insts _ dict_expr arg _) = do
+  cls <- isClassOpId_maybe selector
+  let (class_args, method_args) = splitAt (length (classTyVars cls)) insts
+  return (mkApps (Var selector) (map Type class_args ++ [dict_expr] ++ map Type method_args ++ [Var arg]))
 
 -- | Compare two neutral selector applications under a binder renaming.
 eqScopedSelectorApp :: RnEnv2 -> ScopedSelectorApp -> ScopedSelectorApp -> Bool
@@ -2173,9 +2176,10 @@ lintCoreAlt scrut_index scrut_finite case_bndr scrut_ty _scrut_mult alt_ty alt@(
     ; in_scope <- getInScope
     ; let field_set = mkVarSet fields
     ; lintL (isNativeOpaqueValueId witness
-             && all (\v -> isLocalId v && not (isCoVar v) && not (v `elemInScopeSet` in_scope)) fields
+             && all (\v -> isLocalId v && not (v `elemInScopeSet` in_scope)) fields
+             && map isCoVar fields == map (isCoVarType . scaledThing) (dataConRepArgTys con)
              && sizeVarSet field_set == length fields)
-        (text "Strict retained record fields must be fresh local non-CoVar identifiers:" <+> ppr fields)
+        (text "Strict retained record fields must match the worker and bind fresh local identifiers:" <+> ppr fields)
     ; lintL (isCoVar cv && isLocalId cv && not (cv `elemInScopeSet` in_scope)
              && not (cv `elemVarSet` field_set))
         (text "Strict retained record evidence requires a fresh local CoVar:" <+> ppr cv)
@@ -2259,22 +2263,7 @@ lintCoreAlt scrut_index scrut_finite case_bndr scrut_ty _scrut_mult alt_ty alt@(
 
     ; unless (null (dataConRepArgBinders con)) $ do
       { in_scope <- getInScope
-      ; let (ex_args, rest_args) = splitAtList (dataConExTyCoVars con) args
-            (theta_args, field_args) = splitAtList (dataConOtherTheta con) rest_args
-            expected_binders
-              -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
-              | dataConHasLateEvidence con
-              = all isTyVar ex_args
-                && all (\v -> isLocalId v && not (isCoVar v)) theta_args
-                && map binder_sort field_args
-                     == (interleaveConTele (dataConRepTeleBndrs con) (binder_sort . ctb_var)
-                           (replicate (length (dataConRepFieldBinders con)) (0 :: Int))
-                         ++ [1 | let (_, _, eq_spec, _, _, _) = dataConFullSig con, _ <- eq_spec])
-              | otherwise = all isTyVar ex_args && all (not . isCoVar) rest_args
-            binder_sort v | isTyVar v = 2 | isCoVar v = 1 | otherwise = 0
-      ; lintL (all (\v -> not (v `elemInScopeSet` in_scope)) args
-               && all (\v -> isTyVar v || isLocalId v) rest_args
-               && expected_binders
+      ; lintL (all (\v -> not (v `elemInScopeSet` in_scope) && (isTyVar v || isLocalId v)) args
                && sizeVarSet (mkVarSet args) == length args)
           (text "Retained constructor fields require fresh local Ids:" <+> ppr args) }
 
@@ -2312,6 +2301,9 @@ lintCoreAlt scrut_index scrut_finite case_bndr scrut_ty _scrut_mult alt_ty alt@(
 Match the alternative's binders against the constructor telescope in order.
 A retained Pi binds one runtime field. Substitute the field Id into the
 remaining telescope to preserve dependencies on earlier fields.
+An unpacked equality field binds a CoVar. lintBinder checks its sort.
+lintAltBinders checks its type, including the endpoints and role,
+against the constructor worker's domain.
 
 Checking a pattern binder differs from checking an application argument.
 After matching the field type, the declared logical mode establishes a
@@ -2723,12 +2715,18 @@ lintType ty@(AppTy t1 t2)
        ; case fun_ty of
            TermAppTy{} -> lintL (isJust (nativeCallSpine_maybe ty))
              (text "Invalid curried runtime call:" <+> ppr ty)
+           ClassAppTy{} -> lintL (isJust (foldM apply (typeKind fun_ty) arg_tys))
+             (text "Invalid curried scoped class application:" <+> ppr ty)
            _ -> return ()
        ; let fun_kind = typeKind fun_ty
        ; lint_ty_app ty fun_kind arg_tys }
   where
     collect (AppTy f a) as = collect f (a:as)
     collect fun         as = (fun, as)
+    -- See Note [Curried scoped class applications] in GHC.Core.TyCo.Rep.
+    apply kind arg = do
+      (domain, result) <- nativeTypeCallStep_maybe kind arg
+      result <$ guard (typeKind arg `eqType` domain)
 
 lintType ty@(TyConApp tc tys)
   | isTypeSynonymTyCon tc || isTypeFamilyTyCon tc

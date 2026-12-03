@@ -258,24 +258,42 @@ Proposal #378 does not discuss this topic.
   mentions a field: `MkIx n @(t :: Tag n) q`. Passing a constructed index
   such as `S Z` to a field whose later type binder has a kind that mentions
   it works through CorePrep at `-O0` and `-O2` (tests `DependentConTeleC1Run`
-  and `DependentConTeleC1RunO2`). Retained constructor fields also support
-  strictness annotations (`!`), `-XStrictData`, multi-index GADT branches,
-  in-scope retained indices in kind signatures, and `UNPACK` /
-  `-funbox-small-strict-fields` on ordinary strict fields
-  (`UnpackRetainedCon`). A late type variable can index the result when
-  the result equality preserves the index's kind. `LateConstructorResult`
+  and `DependentConTeleC1RunO2`). Retained constructors also support
+  multi-index GADT branches and in-scope retained indices in kind signatures.
+  Their ordinary fields support `!`, `UNPACK`, and
+  `-funbox-small-strict-fields` (`UnpackRetainedCon`). With `-XStrictData`
+  and `-funbox-strict-fields`, an independent retained witness can unpack
+  in an optimised positional constructor. `UnpackRetainedWitness` checks
+  the heap layout and calls a dependent function with the rebuilt witness in
+  an imported pattern match. It also checks that a witness used in a later
+  field's type stays boxed and that the flags preserve strictness. Retained
+  record witnesses and constructors with result equalities or post-field
+  telescopes keep their retained fields boxed. Bangs on a `foreach` binder
+  domain remain unsupported. A late type variable can index the
+  result when the result equality preserves the index's kind. `LateConstructorResult`
   checks required and invisible binders in separate modules at `-O0`
   and `-O2`. `LateConstructorResultKindFail` checks a refinement that
   would change the index's kind.
   `HasochismOrderedMerge` uses the ordering dictionaries from both
   branches of the paper's generic merge. [Hasochism, §4](https://personal.cis.strath.ac.uk/conor.mcbride/pub/hasochism.pdf#page=5)
 
-  Implicit parameters and non-class constraint variables are rejected in post-field
-  contexts (test `RetainedFieldTelePredFail`), and `UNPACK` on retained
-  `foreach` fields is not supported yet. Template Haskell reifies these
+  Post-field contexts reject implicit parameters and non-class constraint
+  variables (test `RetainedFieldTelePredFail`). Template Haskell reifies these
   constructors in the form of a quote of the same declaration; a strict or
   unpacked field after a
   telescope binder is not reified yet.
+
+  [Proposal #378 §4.4](https://ghc-proposals.readthedocs.io/en/latest/proposals/0378-dependent-type-design.html#quantifiers)
+  defines retained quantification. [Proposal #402](https://ghc-proposals.readthedocs.io/en/latest/proposals/0402-gadt-syntax.html#proposed-non-terminals)
+  specifies strictness and unpack pragmas for constructor arrow and record
+  field types. The fork checks `foreach (x :: t)` with
+  `tcRetainedBinderDomain`. An annotation such as `!t` or
+  `{-# UNPACK #-} !t` in that domain gives `GHC-18932`.
+  The worker keeps one boxed slot for each retained Id. In a case alternative
+  this slot binds the Id before later binder kinds can refer to it.
+  Reconstructing the value in the alternative body would put the Id outside
+  their scope. See `Note [Unpacked ordinary fields in retained constructors]`
+  in `GHC.Core.DataCon`.
 
 ### C2. A result index computed from a retained field
 
@@ -296,9 +314,11 @@ Proposal #378 does not discuss this topic.
   a result equality (`dcEqSpec`). Each post-field equality becomes an
   inferred `CoVar` binder with `Phantom` role in the promoted constructor's
   kind; type-level applications solve a Wanted nominal equality, and
-  type-family patterns bind a fresh pattern `CoVar`. Constructors with
-  prefix contexts or post-field class constraints remain unpromotable per
-  GHC Proposal #547.
+  type-family patterns bind a fresh pattern `CoVar`. GHC Proposal #547
+  disallows promotion of constructors with written constraints, including
+  equalities. `DependentTypes` permits the post-field nominal equalities
+  described here. Promotion still rejects prefix contexts and post-field
+  class constraints.
 - **Status:** Implemented. See L1 and `Note [Promoting constructor
   telescopes with equalities]` in `GHC.Core.DataCon`.
 
@@ -317,20 +337,45 @@ Proposal #378 does not discuss this topic.
     rewriting.
   - `UNPACK` pragmas and `-funbox-small-strict-fields` work on ordinary
     strict fields of both positional retained constructors and dependent
-    records when the unpacked worker representation contains no equality or
-    coercion fields (`UnpackRetainedCon`, `UnpackRetainedRecord`,
-    `UnpackEqRetained`). A payload type can refer to an earlier retained
-    field if it is an ordinary product with index-independent fields and
-    the outer constructor has no post-field telescope. For example,
+    records. This includes a primitive nominal coercion for `(:~:)` and the
+    `Coercible` dictionary for `Coercion` (`UnpackRetainedCon`,
+    `UnpackRetainedRecord`, `UnpackEqRetained`). An ordinary product
+    payload can refer to an earlier retained field. For example,
     `CountedPayload n` can store an `Int#` in the worker at `-O2`. The
-    pattern match uses the earlier retained binder to reconstruct the
-    `CountedPayload n` value (`UnpackRetainedCon`). Retained `foreach`
-    fields, payloads with index-dependent product fields, payloads that
-    refer to post-field binders, and equality-bearing strict fields such as
-    `!(a :~: b)` stay boxed.
+    pattern match substitutes the earlier retained binder into the unpacked
+    field types, including `Field b` in `Payload (Field b) Int`
+    (`UnpackRetainedCon`). A positional constructor can also unpack a
+    newtype payload indexed by an earlier retained field before a later
+    `forall` and equality. A payload after that `forall` can use its
+    type variable. Interface decoding uses the bindings in scope at the
+    source field. The unpacked fields preserve the original retained
+    witness's laziness (`UnpackRetainedTelescope`).
 - **Status:** Implemented (tests `RoadmapDependentSums`,
   `RoadmapDependentSumsBrokenLetDot`, `RoadmapDependentSumsBrokenNestedDot`,
   and `RoadmapDependentSumsBrokenMultiCon`).
+
+### C5. Promotion of a data family instance constructor
+
+- **Resolution:** The promoted constructor has the public family application
+  as its result kind. This supports poly-kinded instances, unlifted instances,
+  and representation-polymorphic newtypes. A retained instance constructor
+  can have an existential binder, an erased binder or nominal equality after
+  a field, or a GADT result refinement. The constructor must satisfy the
+  runtime checks for retained fields.
+- **Reason:** The worker returns the representation type. The wrapper casts
+  that result to the family application at the refined arguments. The
+  interface stores the existing constructor telescope and result equalities.
+- **Boundary:** Proposal #547 disallows promotion of constructors with
+  written constraints. The `DependentTypes` exception for post-field nominal
+  equalities also applies to data family constructors. Written class
+  constraints and prefix contexts remain unpromotable. The promoted
+  positional telescope requires lazy fields. The runtime constructor can
+  still unpack a strict indexed product before or after a post-field
+  binder. `NativeRetainedFamilyField` checks both runtime layouts and
+  promotes a constructor with the same telescope and a lazy payload.
+- **Status:** Implemented. See `NativeDataFamilyPrimitiveFields`,
+  `NativeRetainedFamilyField`, `NativeRetainedFamilyResult`,
+  `NativeRetainedFamilyBadEquality`, and `NativeRetainedFamilyClassPromotion`.
 
 ## E. Extensions
 
@@ -382,7 +427,8 @@ Proposal #378 does not discuss this topic.
     there.
   - A type written outside an argument position (such as `f x = Int -> Int`)
     remains a parse error per upstream grammar design (#24159), and `HsExpr`
-    and `HsType` remain separate internal ASTs (#25121).
+    and `HsType` remain separate internal ASTs (#25121). Both are deferred to
+    upstream GHC merges to avoid ecosystem and merge-conflict breakage (see L9).
   - The solver leaves repeated and non-variable pattern arguments
     unresolved by the Miller step. It has no general flex–flex procedure
     for different metavariable applications. Call reduction uses the
@@ -390,6 +436,19 @@ Proposal #378 does not discuss this topic.
 - **Status:** Partial. See `NativeDependentCompose`,
   `NativeMillerCapturedEta`, `NativeMillerCapturedEtaOrder`, and
   `NativeMillerInvalidPatterns`.
+
+### E4. Promoted unboxed-sum arm syntax
+
+- **Sources:** GHC Proposals #378 and #475 do not specify a selected-arm
+  spelling in types.
+- **Resolution:** With `DependentTypes` and `UnboxedSums`, use the
+  expression spelling `(# x | #)` or `(# | y #)` in types. The arity is
+  one more than the number of bars. The position of the payload gives the arm.
+  The renamer builds an application of the corresponding promoted
+  built-in constructor. This uses the existing interface representation.
+- **Coverage:** `NativePromotedUnboxedSumIface` checks source and Template
+  Haskell constructors through an interface. The extension-off control
+  accepts the ordinary sum type `(# a | b #)` and term injections.
 
 ## T. Termination of functions in types
 
@@ -717,9 +776,9 @@ plugins are unaffected.
   promotions fail to type-check), and type-family LHS patterns allocate a
   fresh pattern `CoVar` quantified in `CoAxBranch.cab_cvs` (matching via
   `GHC.Core.Unify`). No interface format change is required.
-- **Remaining boundary:** constructors with prefix contexts (`dcOtherTheta`)
-  or post-field class constraints (`Show a =>`) remain unpromotable per
-  accepted GHC Proposal #547 (test `RetainedFieldEqPromoteFail`).
+- **Remaining boundary:** promotion rejects constructors with prefix contexts
+  (`dcOtherTheta`) or post-field class constraints (`Show a =>`). See C3
+  for the exception to Proposal #547 for post-field nominal equalities.
 - **Status:** Implemented (tests `DependentPromoteRetainedTele`,
   `DependentPromoteRetainedTeleFail`, and `RetainedFieldEqPromoteFail`).
   See `Note [Promoting constructor telescopes with equalities]` in
@@ -820,14 +879,35 @@ plugins are unaffected.
 - **Resolution:** `ClassAppTy` and `IfaceClassAppTy` support ground,
   polymorphic, constrained, and multi-parameter class instances,
   reducing class methods in types through certified instances and
-  verified superclass dictionary projections. A rigid caller-supplied
-  dictionary stays abstract until evidence selects an instance.
+  verified superclass dictionary projections. A checked method equation can
+  return the boxed machine integer from an `I#` literal. Its interface
+  preserves the integer and the selected instance method. A checked unary
+  call reduces when exact known instance evidence is available. A
+  caller-supplied rigid dictionary stays abstract, and curried and
+  method-polymorphic indices remain abstract.
+- **Same-module instances:** A closed call can inspect a checked class
+  dictionary with superclass fields. `LocalOrdDefaults` checks stock
+  `compare`, inherited `min`, and an overridden `max`.
+  `LocalOrdDefaultRule` checks the rewrite rule restriction.
+- **GADT branches:** An equality-only branch can fix a rigid type argument
+  before dictionary selection. Written and inferred arguments use the same
+  equality solver. A lexical class dictionary keeps its identity.
+  `NativeScopedRigidHeader` exercises both paths.
 - **Method headers:** A unary method can use reordered specified and
   required class arguments in a type. Source equations use the checked
   selector telescope to recover the class predicate and its instance. An
   eligible rigid dictionary stays in the index as an opaque method
   application. The `NativePromotedClassHeader` and
   `NativeScopedRequiredHeader` tests check both ground and scoped calls.
+- **Curried scoped calls:** `ClassAppTy` holds the selected dictionary and
+  the first operand. Ordinary applications check each following operand
+  against the next unrestricted argument type. The result remains abstract.
+  `NativeScopedBinary` checks `(==)`, `max`, and `(<>)` across interfaces.
+- **Polymorphic scoped methods:** The selector telescope identifies the
+  arguments for the class and the method. Core passes the dictionary between
+  these arguments. The interface stores both groups in the existing argument
+  list. `NativeScopedHigher` checks `fmap` and a method with a polymorphic
+  kind across interfaces.
 - **Status:** Implemented.
 
 ### L6. Computation over numeric types and constants in types
@@ -857,9 +937,19 @@ plugins are unaffected.
   missing-body imported constants opaque as `TermVarTy` with matching retained
   arguments), and calls of total functions returning dependent pairs
   (`some` and retained-field datatypes) reduce in types (`DepPairInType`).
-- **Still open / boundaries:** large arbitrary-precision `Integer` literals
-  outside `Int#` range (`IP`/`IN`) and arbitrary uncertified `Num` instances
-  stay outside closed evaluation.
+- **Literal conversion:** A ground integer literal can use the selected
+  `Num.fromInteger` through closed evaluation when no registered conversion
+  applies. A negative literal at an abstract `Num` kind stays in a
+  `NegativeLiteral` application. The solver reduces it at `Int`, `Word`,
+  `Integer`, `Float`, or `Double` and checks the target platform. A
+  standalone overloaded string uses closed readback or the opaque
+  application of the exact selected worker, such as `pack` for `Text`.
+- **Still open / boundaries:** A specialization at `Natural` or at a user
+  `Num` instance stays unreduced. `NegativeLiteral` stores its target kind
+  and magnitude. A user instance reduction would also need evidence for
+  the selected dictionary and its method result. Equal inputs to the
+  same opaque string worker give equal indices. Different inputs require
+  separate evidence.
 - **Status:** Implemented for closed evaluation, bare and imported 0-ary
   constant unfolding, and dependent-pair calls (tests `NativeClosedCallInt`,
   `NativeListIntLiteral`, `DepPairInType`,
@@ -890,3 +980,50 @@ plugins are unaffected.
   coercion before Core output (see [CORE.md](CORE.md), section 5.1).
 - **Status:** Implemented (tests `RoadmapHomogeneousEqualityBroken`,
   `HomEqUnliftedKindDeferred`).
+
+### L8. Unlifted kinds and primitive results
+
+- **Former limit:** inferred kinds of closed family parameters and results
+  had sort `Type`. An equation could use a promoted constructor of an
+  unlifted datatype when the declaration supplied its kind explicitly.
+- **Resolution:** under `DependentTypes`, inference starts with a kind
+  metavariable of sort `TYPE r` at each unannotated parameter and result.
+  The equations constrain `r`. Kind generalisation defaults an
+  unconstrained `r` to `LiftedRep`. See `Note [Unlifted kinds under
+  DependentTypes]` in `GHC.Tc.Gen.HsType`. Open evaluation reads back
+  supported primitive literals in the same form that the type checker
+  uses for source literals. See `Note [Open primitive literal results]`
+  in `GHC.Core.OpenWhnf`.
+- **Coverage:** `RoadmapInferPromotedUnboxedKinds` checks unboxed tuple and
+  sum type patterns, promoted unlifted datatypes and newtypes, and a
+  kind-polymorphic identity family. `NativeOpenPrimitiveReadback` checks
+  open results at `Int#`, `Word#`, `Char#`, `Float#`, and `Double#`. It
+  also checks boxed `Float` and `Double` results, including the sign of
+  zero returned through a primitive helper. The pair tests cover an ordinary
+  decimal that desugars to a boxed literal and explicitly boxed negative
+  zero. The checked pair equation leaves a `negate` call opaque.
+  `NativePromotedUnboxedSumIface` checks matching through an interface,
+  also with a sum field in an unlifted datatype or newtype. It checks
+  source and Template Haskell spellings, ordinary sum syntax with
+  `DependentTypes` disabled, and representation-polymorphic runtime
+  binder diagnostics.
+- **Boundary:** Fixed-width primitive type literals, from `Int8#` through
+  `Word64#`, still report GHC-51819. Their kinds are available in closed
+  families. Adding values at these kinds requires a type representation
+  and interface encoding decision.
+
+### L9. Items deferred to upstream GHC or separate work
+
+- **Internal AST unification and non-argument type syntax (`#25121`,
+  `#24159`):** Merging `HsExpr` and `HsType` into one AST and allowing
+  bare type syntax outside argument positions remain deferred to upstream
+  GHC merges to avoid broad ecosystem and merge-conflict breakage (see E3).
+- **Invisible `@a` binders in pattern synonyms (`#27642`):** Tracked
+  upstream in GHC.
+- **Fixed-width sized primitive type literals (`Int8#` through `Word64#`):**
+  Still rejected with GHC-51819 (see L8) pending an upstream type
+  representation and interface encoding decision.
+- **Dependent Core formalization and termination modalities:** The
+  mechanized soundness proof in `dependent-haskell-core` covers the core
+  fragment; extending mechanization and termination-modality work beyond
+  that kernel is tracked separately while Core Lint checks the compiler IR.

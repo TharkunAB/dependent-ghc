@@ -166,7 +166,7 @@ test('NativeClosedOverloadedString',
      [req_interp, req_rts_linker, only_ways(['normal']),
       extra_files(['NativeClosedOverloadedStringLib.hs'])],
      multimod_compile_and_run,
-     ['NativeClosedOverloadedString', '-package text -Werror=missing-body-imports ' + config.ghc_th_way_flags])
+     ['NativeClosedOverloadedString', '-package text -Werror=missing-body-imports -dcore-lint -dstg-lint ' + config.ghc_th_way_flags])
 test('NativeClosedLists',
      [req_interp, req_rts_linker, only_ways(['normal']), extra_files(['NativeClosedListsLib.hs'])],
      multimod_compile_and_run,
@@ -329,8 +329,11 @@ test('NativeExistentialSource', [req_th, req_interp, req_rts_linker, only_ways([
 test('NativeDataFamilyPromotion', extra_files(['data-family-promotion/TupleProvider.hs', 'data-family-promotion/RetainedTuple.hs', 'data-family-promotion/RetainedConstructor.hs', 'NativeDataFamilyTuplePromotion.hs', 'NativeDataFamilyStrictCheck.hs']), multimod_compile_and_run, ['NativeDataFamilyPromotion', '-fomit-interface-pragmas -fno-write-if-simplified-core'])
 test('NativeDataFamilyPrimitiveFields', extra_files(['NativeDataFamilyPrimitiveProvider.hs']),
      multimod_compile_and_run, ['NativeDataFamilyPrimitiveFields', '-dcore-lint -dstg-lint'])
-test('NativeRetainedFamilyField', extra_files(['NativeRetainedFamilyProvider.hs']),
-     multimod_compile_and_run, ['NativeRetainedFamilyField', '-dcore-lint -dstg-lint'])
+test('NativeRetainedFamilyField',
+     [only_ways(['normal']), extra_files(['NativeRetainedFamilyProvider.hs'])],
+     makefile_test, ['NativeRetainedFamilyField'])
+test('NativeRetainedFamilyResult', extra_files(['NativeRetainedFamilyResultProvider.hs']),
+     multimod_compile_and_run, ['NativeRetainedFamilyResult', '-dcore-lint -dstg-lint'])
 test('NativeRetainedFamilyClass', extra_files(['NativeRetainedFamilyClassProvider.hs']),
      multimod_compile_and_run, ['NativeRetainedFamilyClass', '-dcore-lint -dstg-lint'])
 test('NativeScopedDictionaryWire', extra_files(['promoted-class/ScopedFamilyMethodProvider.hs', 'NativeScopedDictExportProvider.hs', 'NativeScopedDictImportCheck.hs', 'NativeScopedDictAmbigOk.hs']), multimod_compile_and_run, ['NativeScopedDictionaryWire', '-fomit-interface-pragmas -fno-write-if-simplified-core'])
@@ -363,6 +366,10 @@ test('NativeParamDependentRecordUpdate', extra_files(['NativeParamDependentRecor
 test('NativeDepFunUnfolding', extra_files(['NativeDepFunUnfoldingProvider.hs', 'NativeDepFunUnfoldingDepClient.hs']), multimod_compile_and_run, ['NativeDepFunUnfolding', '-funfolding-use-threshold=1500'])
 test('NativeHomogeneousGadtBinders', [req_host_target_ghc, extra_run_opts(f'"{config.libdir}"'), only_ways(['normal']), extra_files(['NativeHomogeneousGadtBindersTarget.hs'])], multimod_compile_and_run, ['NativeHomogeneousGadtBinders', '-package ghc'])
 test('NativeUnboxedTupleAndCharPrim', extra_files(['NativeUnboxedTupleAndCharPrimProvider.hs', 'NativeUnboxedTupleNoPuns.hs']), multimod_compile_and_run, ['NativeUnboxedTupleAndCharPrim', '-fomit-interface-pragmas -fno-write-if-simplified-core'])
+test('NativePromotedUnboxedSumIface',
+     [req_host_target_ghc, req_th, req_interp, req_rts_linker, only_ways(['normal']),
+      extra_files(['promoted-unboxed-sum'])],
+     makefile_test, ['NativePromotedUnboxedSumIface'])
 test('NativeDataFamilyNewtypeExistential', extra_files(['NativeDataFamilyNewtypeExistentialProvider.hs']), multimod_compile_and_run, ['NativeDataFamilyNewtypeExistential', '-fomit-interface-pragmas -fno-write-if-simplified-core'])
 test('NativeStandaloneConstrainedFamily', extra_files(['NativeStandaloneConstrainedFamilyProvider.hs']), multimod_compile_and_run, ['NativeStandaloneConstrainedFamily', '-fomit-interface-pragmas -fno-write-if-simplified-core'])
 test('NativeTypeCaseDotSections', extra_files(['NativeTypeCaseDotSectionsProvider.hs']), multimod_compile_and_run, ['NativeTypeCaseDotSections', '-fomit-interface-pragmas -fno-write-if-simplified-core'])
@@ -481,6 +488,13 @@ test('UnpackRetainedCon', [extra_files(['UnpackRetainedConDefs.hs'])], multimod_
 test('UnpackRetainedNewtype', extra_files(['UnpackRetainedNewtypeProvider.hs']),
      multimod_compile_and_run,
      ['UnpackRetainedNewtype', '-O2 -dcore-lint -dstg-lint -Werror=unusable-unpack-pragmas'])
+test('UnpackRetainedTelescope',
+     [only_ways(['normal']), extra_files(['UnpackRetainedTelescopeProvider.hs'])],
+     makefile_test, ['UnpackRetainedTelescope'])
+test('UnpackRetainedWitness',
+     [only_ways(['normal']), extra_files(['UnpackRetainedWitnessProvider.hs',
+                                        'UnpackRetainedWitnessLazy.hs'])],
+     makefile_test, ['UnpackRetainedWitness'])
 test('RetainedNonAtomicListRun', normal, compile_and_run, ['-O1 -dcore-lint -dstg-lint'])
 test('RetainedNonAtomicListRunO2', [extra_files(['RetainedNonAtomicListRun.hs'])], multimod_compile_and_run, ['RetainedNonAtomicListRun', '-O2 -dcore-lint -dstg-lint'])
 test('DataFamilyDepMatch', normal, compile_and_run, ['-O2 -dcore-lint -dstg-lint'])

@@ -90,10 +90,11 @@ Virtually all data constructors, even those with rich kinds, can be promoted.
 There are only a couple of exceptions to this rule:
 
 -  Data family instance constructors require :extension:`DependentTypes` for
-   promotion. After GHC has checked the instance, it can promote a lifted
-   instance constructor with fixed-representation fields and no written
-   context. Fields can have types such as ``Int#`` and ``Word#``. A
-   retained field can also appear in a simple GADT-style data instance::
+   promotion. After GHC has checked the instance, it can promote an
+   instance constructor with no written context. This includes unlifted
+   data and newtype instances and representation-polymorphic newtype
+   instances. Fields can have types such as ``Int#`` and ``Word#``. A
+   retained field can also appear in a GADT-style data instance::
 
      data family Envelope a
      data instance Envelope Bool where
@@ -102,10 +103,17 @@ There are only a couple of exceptions to this rule:
      type family Unwrap (x :: Envelope Bool) :: Bool where
        Unwrap ('Wrap b) = b
 
--  Data constructors with contexts cannot be promoted. For example::
+   A promoted positional telescope with a retained field requires lazy fields.
+   The runtime constructor can still unpack a strict indexed product payload.
+
+-  Data constructors with class contexts cannot be promoted. For example::
 
      data Foo :: Type -> Type where
        MkFoo :: Show a => Foo a    -- not promotable
+
+   Promotion with ``DataKinds`` alone also rejects written equality contexts.
+   :extension:`DependentTypes` permits nominal equalities after a retained
+   field.
 
 The following kinds and promoted data constructors can be used even when
 :extension:`DataKinds` is not enabled:

@@ -141,6 +141,9 @@ test('PromotedConKindArrowMatchability', normal, compile, ['-O1 -dcore-lint'])
 test('NativeSourceTypeApp',
      [extra_files(['NativeSourceTypeAppProv.hs'])],
      multimod_compile, ['NativeSourceTypeApp', '-v0 -dcore-lint'])
+test('NativePolymorphicNegativeNumeral',
+     [only_ways(['normal']), extra_files(['NativePolymorphicNegativeNumeralProvider.hs'])],
+     multimod_compile, ['NativePolymorphicNegativeNumeral', '-v0 -fno-zap-coercions -dcore-lint -dstg-lint'])
 test('NativeTotalityWarnings', normal, compile, ['-Wnon-total'])
 test('NativeTotalityAccepted', normal, compile, ['-Werror=non-total'])
 test('NativeTotalityLargeElim', normal, compile, ['-Werror=non-total'])
@@ -555,3 +558,4 @@ test('CorePrepCallIndexDefaultO2',
 test('TypeLambdaExpectedDependentKind', normal, compile, ['-dcore-lint -dstg-lint'])
 
 test('OpenRegisteredNumerals', normal, compile, [''])
+test('LocalOrdDefaults', normal, compile, ['-dcore-lint -dstg-lint'])

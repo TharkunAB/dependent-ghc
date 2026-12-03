@@ -1423,7 +1423,7 @@ tcIfaceDataCons tycon_name tycon parent if_cons
                                = isNativeClosedIndexType (varType field)
                                  || isNativeIndexedGadtFieldDomain (varType field)
                                  || (isTyVarTy (varType field) && isNativeOpaqueValueType (varType field))
-                             valid = validRetainedResultEqSpec univ_tvs retained_fields
+                             valid = validRetainedResultEqSpec family_inst univ_tvs retained_fields
                                        (mkVarSet late_tvs) eq_spec
                                   && (not has_retained_result
                                       || (all valid_retained_domain retained_fields
@@ -1432,7 +1432,9 @@ tcIfaceDataCons tycon_name tycon parent if_cons
                            failIfM (text "Invalid retained result field in interface:" <+> ppr dc_name) }
                 ; stricts <- if null arg_binders
                              then mapM tc_strict if_stricts
-                             else tc_retained_stricts [] (zip3 retained_binders arg_tys if_stricts)
+                             else tc_retained_stricts $
+                                    interleaveConTele tele (Left . ctb_var)
+                                      (map Right (zip retained_binders if_stricts))
                         -- The IfBang field can mention
                         -- the type itself; hence inside forkM
                 ; unless (null arg_binders) $
@@ -1473,6 +1475,10 @@ tcIfaceDataCons tycon_name tycon parent if_cons
                       IfDataTyCon False _ -> True
                       _                   -> False
 
+    family_inst = case parent of
+                    IfDataInstance{} -> True
+                    _                -> False
+
     type_data = case if_cons of
                   IfDataTyCon True _ -> True
                   _                  -> False
@@ -1508,26 +1514,22 @@ tcIfaceDataCons tycon_name tycon parent if_cons
                 && ((null ctxt && null exs)
                     || (null result_fields && (not (null tele)
                                       || ((family_inst || not wrapper || has_unpack || has_req_forall)
-                                          && user_names == univ_names ++ ex_names))))
+                                          && user_names == expected_users))))
                 && ordinary_data
                 && (null bangs || bangs `equalLength` args)
                 && valid_bangs
                 && (null src_bangs || src_bangs `equalLength` args)
                 && valid_src_bangs) $
           failIfM (text "Invalid retained constructor fields in interface:" <+> ppr name
-                   $$ text "Expected aligned distinct field names and valid unpacked ordinary fields."
+                   $$ text "Expected aligned distinct field names and valid unpacked fields."
                    $$ text "User type binders must match the universal and existential binders outside the result equalities.")
       where
         names = [n | Just n <- binders]
-        tele_names = [ifaceBndrName b | (_, Bndr b _) <- tele]
         late_tv_names = [tv | (_, Bndr (IfaceTvBndr (tv, _)) _) <- tele]
         coercion_bndr (after, _) = after >= 0 && after <= length args
         univ_names = map ifaceBndrName univs
         ex_names = map ifaceBndrName exs
         user_names = [ifaceBndrName b | Bndr b _ <- users]
-        family_inst = case parent of
-          IfDataInstance{} -> True
-          _                -> False
         has_unpack = any is_unpack_bang bangs
         has_req_forall = any (\(Bndr _ vis) -> isVisibleForAllTyFlag (ifaceForAllTyFlag vis)) users
         is_unpack_bang IfUnpack     = True
@@ -1541,9 +1543,7 @@ tcIfaceDataCons tycon_name tycon parent if_cons
             && null exs && null ctxt && null spec && fields `equalLength` args && hasNoDups fields
           | otherwise = False
         valid_result
-          | family_inst
-          = wrapper && null spec && null exs && null tele && null fields
-            && matching_users univ_names
+          | family_inst, not wrapper || not (null fields) = False
           | wrapper
           , not (null spec)
           = pairs `equalLength` spec
@@ -1551,19 +1551,21 @@ tcIfaceDataCons tycon_name tycon parent if_cons
             && (null result_fields || length names == length (nub result_fields))
             && all (`elem` univ_names) result_names
             && all (`elem` names) result_fields
-            && matching_users (filter (`notElem` result_names) univ_names ++ ex_names)
+            && matching_users expected_users
           | otherwise
             -- Allow a reordering, telescope, unboxing, or flag-cast wrapper.
             -- See Note [Retained constructor field telescopes],
             -- Note [Unpacked ordinary fields in retained constructors], and
             -- Note [Flag cast in data con wrappers] in GHC.Core.DataCon.
           = (if wrapper
-             then user_names /= univ_names ++ ex_names || not (null tele) || has_unpack || has_req_forall
+             then family_inst || user_names /= univ_names ++ ex_names
+                  || not (null tele) || has_unpack || has_req_forall
              else null tele && not has_unpack && not has_req_forall)
             && null spec && matching_users (univ_names ++ ex_names)
         pairs = [(lhs, retained) | (lhs, rhs) <- spec
                                  , Just retained <- [fields_in_result rhs]]
         result_names = map fst pairs
+        expected_users = filter (`notElem` result_names) univ_names ++ ex_names
         result_fields = concatMap snd pairs
         fields_in_result (IfaceTermVar field) = Just [field]
         fields_in_result (IfaceTyConApp tc args)
@@ -1576,7 +1578,7 @@ tcIfaceDataCons tycon_name tycon parent if_cons
         fields_in_result ty
           | fields@(_ : _) <- filter (`elem` names) (Set.toList (ifaceLocalNames ty))
           = Just fields
-          | any (`Set.member` ifaceLocalNames ty) late_tv_names
+          | family_inst || any (`Set.member` ifaceLocalNames ty) late_tv_names
           = Just []
         fields_in_result _ = Nothing
         field_arg (IfaceTermVar field, Required) = Just [field]
@@ -1586,15 +1588,13 @@ tcIfaceDataCons tycon_name tycon parent if_cons
         matching_users expected = expected `equalLength` user_names && all (`elem` expected) user_names
         valid_bangs
           | null bangs = True
-          | otherwise  = all valid_bang (zip3 binders args bangs)
-        valid_bang (mb, (_, ty), bang)
+          | otherwise  = all valid_bang (zip binders bangs)
+        valid_bang (Just b, bang)
           | is_unpack_bang bang
-          = isNothing mb && (not (mentions_retained_or_tele ty)
-                             || null tele)
-          | otherwise = True
-        mentions_retained_or_tele ty
-          = let lns = ifaceLocalNames ty
-            in any (`Set.member` lns) (names ++ tele_names)
+          = null fields && null spec && null tele
+            && all (\(w, ty) -> not (b `Set.member` ifaceLocalNames w
+                                   || b `Set.member` ifaceLocalNames ty)) args
+        valid_bang _ = True
         valid_src_bangs
           | null src_bangs = True
           | otherwise = all valid_src_bang (zip binders src_bangs)
@@ -1658,13 +1658,12 @@ tcIfaceDataCons tycon_name tycon parent if_cons
     mk_doc con_name = text "Constructor" <+> ppr con_name
 
     -- See Note [Unpacked ordinary fields in retained constructors] in GHC.Core.DataCon.
-    tc_retained_stricts _ [] = return []
-    tc_retained_stricts earlier ((mb, ty, bang) : rest) = do
-      strict <- case bang of
-        IfUnpackCo{} | anyFreeVarsOfType isId (scaledThing ty) ->
-          extendIfaceIdEnv earlier (tc_strict bang)
-        _ -> tc_strict bang
-      stricts <- tc_retained_stricts (maybe earlier (: earlier) mb) rest
+    tc_retained_stricts [] = return []
+    tc_retained_stricts (Left b : rest)
+      = extendIfaceEnvs [b] (tc_retained_stricts rest)
+    tc_retained_stricts (Right (mb, bang) : rest) = do
+      strict <- tc_strict bang
+      stricts <- maybe id (extendIfaceIdEnv . (: [])) mb (tc_retained_stricts rest)
       return (strict : stricts)
 
     tc_strict :: IfaceBang -> IfL HsImplBang
@@ -2449,7 +2448,7 @@ tcIfaceType = go
                              <+> ppr f) }
     app True fun arg
       = do { checkAcyclicIfaceTypes (ppr fun) [fun, arg]
-           ; case nativeIndexFunctionTypeTys_maybe (typeKind fun) of
+           ; case nativeTypeCallStep_maybe (typeKind fun) arg of
                Just (domain, _) | typeKind arg `eqType` domain ->
                  return (mkAppTy fun arg)
                _ -> failIfM (text "A retained call result cannot be applied to this argument in an interface:"
@@ -2471,6 +2470,7 @@ tcIfaceType = go
     -- A call can also be encoded by applying a lexical or named term variable.
     -- Inspect its serialized head without forcing ordinary decoded types.
     call_operand _ IfaceTermAppTy{} = True
+    call_operand applied IfaceClassAppTy{} = applied
     call_operand applied IfaceTermVar{} = applied
     call_operand applied IfaceNamedTermVar{} = applied
     call_operand applied (IfaceCastTy ty _) = call_operand applied ty

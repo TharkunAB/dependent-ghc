@@ -115,6 +115,22 @@ Dependent types
     parameter without ``@``, as in an ordinary call. The same spelling works
     on a retained argument with a unique scoped dictionary or a unique
     superclass projection. The result then depends on that dictionary.
+    A scoped method can take several retained arguments. For example, with
+    ``Eq a`` in scope and retained ``x`` and ``y`` of type ``a``, the type
+    can use ``x == y`` as an abstract index of kind ``Bool``.
+    The selector can also have its own type parameters. With ``Functor f``
+    in scope, a retained ``g :: Bool -> Bool`` and a retained ``xs :: f Bool``,
+    the type can use ``fmap g xs`` as an abstract index of kind ``f Bool``.
+    For example, if the selected instance defines ``convert True = 7`` at
+    result type ``Int``, a call with that instance can refine the index to
+    ``(7 :: Int)``. This works through a superclass constraint as well.
+    Closed calls can also use a stock or overridden method from the same
+    module. For instance, if ``Colour`` derives ``Ord`` and declares
+    ``Red`` before ``Blue``, GHC can prove ``compare Red Blue :~: LT``.
+    A GADT pattern can also fix a type argument before GHC selects an
+    instance. For example, a branch with only the equality ``a ~ Bool``
+    can use the ``Size Bool`` instance for a retained call at ``a``.
+    A pattern that supplies a ``Size Bool`` dictionary uses its methods.
 
 GHC disables :extension:`DependentTypes` by default. Enabling
 :extension:`DependentTypes` turns on :ghc-flag:`-fwrite-source-equations` by
@@ -362,6 +378,26 @@ or follow a retained field. A constraint can mention binders to its
 left. Matching the constructor brings its constraints into scope in
 the same order as the declaration.
 
+A constructor of a checked data family instance promotes with the public
+family application as its result kind. For example::
+
+    data family Choice (b :: Bool)
+    data instance Choice b where
+      Choose :: foreach (b :: Bool) -> Choice b
+
+    type Picked = 'Choose 'True  -- kind Choice 'True
+
+Constructors of poly-kinded instances, unlifted instances, and
+representation-polymorphic newtype instances can also promote. In a lifted
+data instance, a retained constructor can have existential type binders,
+erased binders or nominal equalities after a field, and GADT result
+refinements. Proposal #547 excludes constructors with any written context
+from promotion. ``DependentTypes`` permits the post-field nominal equality
+case and rejects written class constraints and prefix contexts.
+Promotion of a positional retained telescope also requires lazy fields.
+A runtime constructor can unpack a strict indexed product payload before
+or after a post-field binder.
+
 An erased type binder can appear after a retained field. A late type
 variable can also index the result when the resulting equality preserves
 the kind of that index. For example, the result index here has kind
@@ -550,13 +586,28 @@ shared-type binder groups, and dot or bar delimiters:
   referenced selectors are in scope. You can also bind a named intermediate
   receiver, as in ``let i = b.inner in i.letters``. Dependent record update
   checks interrelated fields together.
-- A retained constructor with no post-field telescope can unpack a strict
-  product payload whose type refers to an earlier retained field. The
-  product's own field types must be independent of that retained field.
+- A retained constructor can unpack a strict product payload whose type
+  refers to an earlier retained field. The product's own field types can
+  also refer to the index. For example,
+  unpacking ``Payload n`` from ``data Payload n = Payload (Field n) Int``
+  gives the worker a field of type ``Field n``. An imported pattern match
+  uses its local binder for ``n`` when it reconstructs the payload.
   For example, ``{-# UNPACK #-} !(CountedPayload n)`` can store the ``Int#``
   field of ``data CountedPayload (n :: Nat) = CountedPayload {-# UNPACK #-} !Int``
-  when optimisations are enabled. The retained ``n`` and equality-bearing
-  fields keep boxed storage.
+  when optimisations are enabled. In a positional constructor, an unpacked
+  payload may precede an erased binder and equality, or use a type variable
+  bound by an earlier ``forall``. The retained ``n`` stays boxed.
+  :extension:`StrictData` makes a retained field strict where strict fields
+  are supported. With optimisation and :ghc-flag:`-funbox-strict-fields`,
+  GHC can unpack an independent witness such as
+  ``Pack :: foreach (n :: Int) -> Pack``. This requires a positional
+  constructor with no result equalities or post-field telescope and no field
+  type or multiplicity that mentions the witness. A pattern match rebuilds the
+  boxed witness when its body uses it. Writing ``!`` or ``UNPACK`` in a
+  ``foreach`` binder domain gives ``GHC-18932``.
+- A strict field of type ``a :~: b`` can unpack to nominal equality evidence.
+  A field of type ``Coercion a b`` can unpack to its ``Coercible a b`` dictionary.
+  An imported constructor pattern can use the equality to refine its result.
 
 Limits of the draft proposals
 -----------------------------
@@ -807,16 +858,30 @@ needs this::
 Where the kind is not known yet, as in ``Proxy :: Proxy 3``, the numeral
 has kind ``Natural``. Write ``Proxy (3 :: Int)`` there.
 
-With :extension:`NegativeLiterals` or :extension:`LexicalNegation`, a negative
-integer literal can also use a ``Num`` instance at a known lifted datatype.
-GHC selects the ordinary instance and evaluates its ``fromInteger`` method
-on the signed ``Integer``, as for the same literal in a term. The dictionary
-must be uniquely selected and must have no dictionary arguments. The method
-must be available for closed evaluation, and its result constructors must
-be in scope. This requires a target interpreter and follows the rules for
-closed calls in types. Negative ``Natural`` literals and negative literals
-at an abstract kind ``a`` with a ``Num a`` constraint are errors. This
-conversion is disabled with :extension:`RebindableSyntax`.
+At a known lifted datatype, a nonnegative literal first uses an applicable
+``FromNatural`` equation. It can otherwise use a ``Num`` instance.
+With :extension:`NegativeLiterals` or :extension:`LexicalNegation`, a
+negative literal selects the ``Num`` instance directly. GHC evaluates the
+selected ``fromInteger`` method on the signed ``Integer``, as for the same
+literal in a term. The selected dictionary must be known to the compiler
+and have no dictionary arguments.
+The method must be available for closed evaluation, and its result
+constructors must be in scope. This requires a target interpreter and follows
+the rules for closed calls in types.
+
+A negative literal can also have an abstract kind with a ``Num`` constraint::
+
+    negative :: forall a. Num a => Proxy (-3 :: a)
+    negative = Proxy
+
+    negativeInt :: Proxy (-3 :: Int)
+    negativeInt = negative @Int
+
+This literal reduces after specialization at ``Int``, ``Word``, ``Integer``,
+``Float``, or ``Double``. Specialization at ``Natural`` or a user-defined
+kind leaves the literal unreduced. An unconstrained negative numeral and
+a negative literal written at kind ``Natural`` are errors. The overloaded
+conversion requires standard numeric syntax.
 
 At a list kind, such as ``String``, a string literal in a type is the promoted
 list of its characters, as at the term level::
@@ -833,14 +898,28 @@ has kind ``Symbol``, as before.
 With :extension:`OverloadedStrings`, a closed call can use a string literal
 at a known argument kind. GHC selects the ordinary ``IsString`` instance
 for that kind and reads back the result of the complete call. For example,
-with ``import Data.Text (unpack (..))``::
+with ``import Data.Text (Text, pack, unpack (..))``::
 
     contents :: unpack "λ" :~: ("λ" :: String)
     contents = Refl
 
 The call uses ``IsString Text`` and produces a result at kind ``String``.
-Standalone ``Text`` indices still need a representation that GHC can read
-back. This support requires the standard string syntax.
+GHC can also use a ground ``IsString`` instance for a standalone literal.
+When the result has a supported representation, GHC evaluates
+``fromString`` and reads back the result. Otherwise GHC can use an opaque
+application of the worker identified by the imported dictionary.
+For example, the ``Text`` instance uses ``pack``::
+
+    textIndex :: Proxy ("hello" :: Text)
+    textIndex = Proxy
+
+    matchesPack :: pack "hello" :~: ("hello" :: Text)
+    matchesPack = Refl
+
+An opaque application keeps the representation of ``Text`` abstract.
+If two different inputs produce the same text, opaque applications alone
+give no proof of that equality. These conversions require the standard
+string syntax.
 
 When open evaluation returns a ``Char`` literal, GHC reads it back as the
 same type-level literal. For example, a function exported with its body as
@@ -851,6 +930,44 @@ equation for a boxed pair that returns a copied argument and a ``Char``
 literal in either order. For example, export ``tag (..)`` and define
 ``tag b = (b, 'x')`` at type ``Bool -> (Bool, Char)``. A client that imports
 ``tag (..)`` can prove ``tag b :~: '(b, 'x')`` without an interface unfolding.
+
+Open calls can also return primitive literals at kinds ``Int#``, ``Word#``,
+``Char#``, ``Float#``, and ``Double#``. For example, a function exported with
+its body as ``mark# (..)`` and defined as ``mark# _ = 'x'#`` at type
+``Bool -> Char#`` lets a client pass ``mark# b`` to a type family that
+matches on ``'x'#``. Readback keeps the sign bit of floating-point zero,
+so ``-0.0##`` and ``0.0##`` are distinct type literals. Open evaluation
+can also observe a boxed ``Float`` or ``Double`` when its primitive field
+evaluates to a literal. The checked equation for a boxed pair can also
+record a literal such as ``1.5`` alongside a copied argument when
+desugaring produces ``F# 1.5#`` or ``D# 1.5##``. When desugaring produces a
+call to ``negate`` for ``-0.0``, the checked pair equation leaves that field
+opaque. Use ``D# (-0.0##)`` to record the negative zero as a literal.
+Fixed-width primitive types such as ``Int8#`` and ``Word64#`` can occur as
+kinds. Their sized literal syntax remains available only in terms.
+
+With :extension:`DependentTypes`, closed type families can infer unlifted
+kinds for their parameters and results from their equations. For example,
+with :extension:`UnboxedTuples`::
+
+    type family First x where
+      First (# a, b #) = a
+
+The parameter accepts unboxed tuple types. Each component representation
+defaults to lifted when the equations leave it unconstrained.
+
+With both :extension:`DependentTypes` and :extension:`UnboxedSums`, types also
+accept the expression syntax for an unboxed sum with one selected arm (GHC
+Proposals #378 and #475 do not specify a selected-arm spelling in types). For
+example::
+
+    type family IsLeft (value :: (# Bool | Bool #)) :: Bool where
+      IsLeft (# b | #) = b
+      IsLeft (# | b #) = False
+
+The two patterns have the kind ``(# Bool | Bool #)``. Add more bars to
+select an arm of a larger sum, as in ``(# | True | #)`` for the middle
+arm of a three-arm sum.
 
 GHC also evaluates closed ground calls to ordinary functions at compile time
 during type checking::

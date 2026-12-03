@@ -633,6 +633,8 @@ data HsTypeGhcPsExt
                (LocatedN RdrName) (LHsType GhcPs) (LHsType GhcPs)
   | HsTypeLetProductCheck (LocatedN RdrName) !Int (LHsType GhcPs)
 
+  | HsTypeSumArm AnnParen [EpToken "|"] (LHsType GhcPs) [EpToken "|"]
+
 -- | One abbreviation in a source type let.
 data HsTypeLetBind
   = HsTypeLetBind
@@ -2204,6 +2206,9 @@ ppr_mono_ty (XHsType t) = case ghcPass @p of
       brackets (ppr first <> maybe empty (\(_, n) -> comma <> ppr n) next <+> text ".." <+> ppr end)
     HsTypeListComp _ body qs ->
       brackets (ppr body <+> vbar <+> pprWithCommas ppr (NE.toList qs))
+    HsTypeSumArm _ before payload after ->
+      text "(#" <+> hsep (map (const vbar) before ++ [ppr_mono_lty payload]
+                           ++ map (const vbar) after) <+> text "#)"
     HsTypeCaseHead name -> ppr name
     HsTypeSome _ binder domain body ->
       text "some" <+> parens (ppr binder <+> dcolon <+> ppr_mono_lty domain)
@@ -2327,6 +2332,7 @@ hsTypeNeedsParens p = go_hs_ty
         HsTypeLambdaCheck{} -> p >= topPrec
         HsTypeRange{} -> False
         HsTypeListComp{} -> False
+        HsTypeSumArm{} -> False
         HsTypeCaseHead{} -> False
         HsTypeSome{} -> p >= topPrec
         HsTypeCaseAlias{} -> p >= topPrec

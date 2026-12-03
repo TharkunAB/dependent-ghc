@@ -5,6 +5,7 @@
 module UnpackRetainedConDefs where
 
 import Data.Proxy (Proxy (..))
+import Data.Type.Equality ((:~:)(Refl))
 
 data Nat = Z | S Nat
 
@@ -52,6 +53,26 @@ data ExCtxUnpack where
   MkExCtxUnpack :: forall a. Show a => foreach (n :: Nat) -> {-# UNPACK #-} !Int -> a -> ExCtxUnpack
 
 data CountedPayload (n :: Nat) = CountedPayload {-# UNPACK #-} !Int
+
+data Field (b :: Bool) where
+  WhenTrue :: Int -> Field True
+  WhenFalse :: Int -> Field False
+
+data Payload (b :: Bool) = Payload (Field b) Int
+
+data IndexedPayload where
+  PackedPayload :: foreach (b :: Bool) -> {-# UNPACK #-} !(Payload b) -> IndexedPayload
+
+data ProofField a b where
+  ProofField :: foreach (n :: Nat) -> {-# UNPACK #-} !(a :~: b) -> Proxy n -> a -> ProofField a b
+
+{-# NOINLINE withProof #-}
+withProof :: a -> ProofField a a
+withProof x = ProofField Z Refl Proxy x
+
+fieldValue :: foreach (b :: Bool) -> Field b -> Int
+fieldValue True (WhenTrue n) = n
+fieldValue False (WhenFalse n) = -n
 
 data OptionalCount where
   WithCount :: foreach (n :: Nat) -> {-# UNPACK #-} !(CountedPayload n) -> OptionalCount

@@ -27,6 +27,7 @@ module GHC.Builtin.WiredIn.TypeLits
   , typeCharToNatTyCon
   , typeNatToCharTyCon
   , listIndexTyCon
+  , negativeLiteralTyCon
   ) where
 
 import GHC.Prelude
@@ -36,6 +37,7 @@ import GHC.Core.Unify      ( tcMatchTys )
 import GHC.Data.Pair
 import GHC.Core.TyCon    ( TyCon, FamTyConFlav(..), mkFamilyTyCon, tyConArity
                          , Injectivity(..), builtInClosedTyFamTyCon_maybe
+                         , mkAnonTyConBinder, mkNamedTyConBinder
                          , mkTyConKindWithMatchability )
 import GHC.Core.Coercion.Axiom
 import GHC.Core.TyCo.Compare   ( tcEqType )
@@ -64,6 +66,7 @@ import GHC.Builtin.KnownKeys
                   , typeUnconsSymbolTyFamNameKey
                   , typeCharToNatTyFamNameKey
                   , typeNatToCharTyFamNameKey
+                  , negativeLiteralTyFamNameKey
                   )
 import GHC.Data.FastString
 import GHC.Utils.Panic
@@ -389,8 +392,23 @@ typeNatTyCons =
   , typeNatToCharTyCon
   , listIndexTyCon -- See [Boxing TupleRep and SumRep] in GHC.Builtin.WiredIn.Types.Box
   , boxTFTyCon     -- See Note [Boxing constructors] in GHC.Builtin.WiredIn.Types.Box
+  , negativeLiteralTyCon
   ]
 
+-- | Represent a negative literal at an abstract Num kind. The solver
+-- reduces the application once it knows the target kind and platform.
+-- There is no source declaration for this family.
+negativeLiteralTyCon :: TyCon
+negativeLiteralTyCon =
+  mkFamilyTyCon name kind binders 0 result Nothing
+    (ClosedTypeFamilyTyCon CTF_Abstract) Nothing NotInjective
+  where
+    name = mkWiredInTyConName BuiltInSyntax gHC_INTERNAL_TYPENATS (fsLit "NegativeLiteral")
+             negativeLiteralTyFamNameKey negativeLiteralTyCon
+    [target, magnitude] = mkTemplateTyVars [liftedTypeKind, naturalTy]
+    binders = [mkNamedTyConBinder Required target, mkAnonTyConBinder magnitude]
+    result = mkTyVarTy target
+    kind = mkTyConKindWithMatchability unmatchableDataConTy binders result
 
 -- The list of built-in type family axioms that GHC uses.
 -- If you define new axioms, make sure to include them in this list.

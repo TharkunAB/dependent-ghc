@@ -27,6 +27,7 @@ module GHC.Tc.Gen.SourceTable
   , sourceEquationDatatypes, publicCaseType, ordinaryImport
   , sourceBinarySelector, sourceMapSelector, lookupSourceUnaryMethod, lookupSourceBinaryMethod, lookupSourceContainerMethod
   , SourceMethodPlan(..), lookupSourceClassMethod, lookupSourceDFunTree
+  , dictionarySlotsMulti
   , lookupSourceSubDFunTreeForSuper
   , lookupSourceGroundDFun, lookupSourceCheckedMapMethod, publishListFoldMethods, publishListFoldMethodsWith
   , keepCheckedMapWorkers, publishCheckedMapMethods, publishCheckedMapMethodsWith, addSourceMethods, certifyLocalInstanceMethods, sourceRuleOwnersAt
@@ -47,7 +48,7 @@ import GHC.Builtin.KnownOccs (eqClassOpOcc, minusClassOpOcc)
 import GHC.Builtin.Modules (gHC_CLASSES, gHC_INTERNAL_BASE, gHC_INTERNAL_NUM_INTEGER, gHC_TYPES, mkGhcInternalModule)
 import GHC.Builtin.PrimOps (PrimOp(DataToTagLargeOp, DataToTagSmallOp))
 import GHC.Builtin.WiredIn.Types
-  ( nilDataCon, consDataCon, boolTy, falseDataCon, trueDataCon, charTy, integerTy, integerTyConName
+  ( nilDataCon, consDataCon, boolTy, falseDataCon, trueDataCon, charTy, intDataCon, integerTy, integerTyConName
   , listTyCon, manyDataConTy, matchableDataConTy, mkListTy, mkTupleTy, promotedTupleDataCon, tupleDataCon, tupleTyCon
   , unboxedUnitTy, unitDataConId, unmatchableDataConTy )
 import GHC.Core (CoreRule(..), isAutoRule, maybeUnfoldingTemplate, ruleActivation)
@@ -70,7 +71,7 @@ import GHC.Core.InstEnv
   ( ClsInst(is_tcs, is_tvs, is_tys), classInstances, instanceCantMatch, instanceDFunId
   , isIncoherent, lookupUniqueInstEnv, roughMatchTcs )
 import GHC.Core.Multiplicity (scaledThing)
-import GHC.Core.OpenWhnf (openDataConFieldTypes, openExprEqM)
+import GHC.Core.OpenWhnf (boxedFloatingLiteralType, openDataConFieldTypes, openExprEqM)
 import GHC.Core.Predicate
   (classMethodInstTy, classOpPredicateArgs, classOpSelectorArgs, getClassPredTys_maybe,
    isPredTy, isUnaryClass, mkClassPred)
@@ -84,7 +85,7 @@ import qualified GHC.Core.Subst as CoreSubst
 import GHC.Core.Tidy (tidyCbvInfoTop)
 import GHC.Core.TyCo.Compare (eqType, eqTypeIgnoringMultiplicity, eqTypes)
 import GHC.Core.TyCo.FVs (tyCoVarsOfTypeList, tyConsOfTypes)
-import GHC.Core.TyCo.Rep (Coercion(..), MCoercion(..), Type(TyConApp, AppTy, FunTy, TyVarTy, TermVarTy, DepFunTy, DepDictTy, ForAllTy, ExistsTy, CastTy))
+import GHC.Core.TyCo.Rep (Coercion(..), MCoercion(..), TyLit(IntPrimTyLit), Type(LitTy, TyConApp, AppTy, FunTy, TyVarTy, TermVarTy, DepFunTy, DepDictTy, ForAllTy, ExistsTy, CastTy))
 import GHC.Core.TyCon
 import GHC.Core.Type
 import GHC.Core.Unify (alwaysBindTv, tcMatchTys, tcUnifyTys)
@@ -140,6 +141,7 @@ import GHC.Tc.Utils.Monad
 import GHC.Tc.Utils.TcType (isMetaTyVar, isTyFamFree, tcEqType)
 import GHC.Tc.Zonk.TcType (zonkTcType, zonkTcTypes)
 import GHC.Tc.Zonk.Type (withReadOnlyFinalZonk, zonkTopDecls)
+import GHC.Types.Literal (Literal(LitNumber), LitNumType(LitNumInt))
 import GHC.Types.Avail (availsToNameSet)
 import GHC.Types.Basic (LeftOrRight(..), Origin(..), SourceTableOrigin(..), UnfoldingSource(VanillaSrc), isMarkedCbv, mkIntWithInf, pickLR)
 import GHC.Types.Error (errorsFound)
@@ -2828,6 +2830,7 @@ sourceMapSelectorWithTarget selector = do
 sourceMapSelector :: Id -> Bool
 sourceMapSelector = isJust . sourceMapSelectorWithTarget
 
+-- | Read the fields of a checked dictionary at its class predicate.
 dictionarySlotsMulti :: Class -> [Type] -> Core.CoreExpr -> Maybe [(Id, Core.CoreExpr)]
 dictionarySlotsMulti cls pred_args expr
   | equalLength pred_args (classTyVars cls)
@@ -4132,12 +4135,19 @@ data GuardSpec = CallbackGuard Id Id Id | PredicateGuard CoreRhs
 
 data CoreRhs
   = RhsVar Id
+  | RhsInt Integer
   | RhsCon DataCon [Type] [CoreRhs]
   | RhsCall TyCon [Type] [CoreRhs]
   | RhsSelf [Type] [CoreRhs]
   | RhsApply Id [CoreRhs]
   | RhsGuard GuardSpec CoreRhs CoreRhs
   | RhsTupleProj LeftOrRight Type CoreRhs
+
+-- | Recognize the boxed machine integer that appears in desugared equations.
+boxedIntRhs :: Core.CoreExpr -> Maybe CoreRhs
+boxedIntRhs (Core.App (Core.Var worker) (Core.Lit (LitNumber LitNumInt n)))
+  | worker == dataConWorkId intDataCon = Just (RhsInt n)
+boxedIntRhs _ = Nothing
 
 data CompiledCoreRow = CompiledCoreRow [CorePat] CoreRhs
 
@@ -4510,6 +4520,7 @@ compileCoreEquations spec owner original_rhs = do
               pure (res, True)
             _ -> checkNonBuild seen under_con scoped expr
           where
+            checkNonBuild _ _ _ expr | Just lit <- boxedIntRhs expr = Just (lit, False)
             checkNonBuild seen_vs under_c scoped expr =
               (do Core.Cast inner_expr sym_co <- pure expr
                   (tc, args) <- caseDatatype expected
@@ -4610,6 +4621,7 @@ compileCoreEquations spec owner original_rhs = do
           let expr = stripTicksE isSourceBreakpoint raw_expr
           guard (exprType expr `eqType` expected)
           case expr of
+            _ | Just lit <- boxedIntRhs expr -> Just lit
             Core.Let (Core.NonRec b r) body ->
               checkClosedConTree seen_vs ((b, r) : closed_lets) expected body
             Core.Cast inner_expr sym_co -> do
@@ -4974,6 +4986,7 @@ translateRhs family (fst_tc, snd_tc) instantiate fields = go
   where
     fieldTy sel = maybe (panic "translateRhs: unbound field") mkTyVarTy (lookup sel fields)
     go (RhsVar sel)               = fieldTy sel
+    go (RhsInt n)                 = mkPromotedDataConApp intDataCon [LitTy (IntPrimTyLit n)]
     go (RhsCon dc args children)  = mkPromotedDataConApp dc (map instantiate args ++ map go children)
     go (RhsCall tc args children) = mkTyConApp tc (map instantiate args ++ map go children)
     go (RhsSelf args children)    = mkTyConApp family (map instantiate args ++ map go children)
@@ -5637,7 +5650,7 @@ pairBuilderType ty = do
     (\bs -> (bs, domains, result, left, right)) <$> traverse liftedSourceBinder telescope
 
 checkedPairBuilder :: Bool -> Id -> Core.CoreExpr -> Maybe (TcM (Maybe (Id, TyCon), [TyCon]))
-checkedPairBuilder char_tables owner rhs = do
+checkedPairBuilder dependent_types owner rhs = do
     guard (exprType rhs `eqType` varType owner)
     (tvs, domains, result, left, right) <- pairBuilderType (exprType rhs)
     (signature, _, _, _, _) <- pairBuilderType (varType owner)
@@ -5653,6 +5666,10 @@ checkedPairBuilder char_tables owner rhs = do
           , let (ty_as, val_as) = splitAt (length (dataConUnivTyVars dc)) args
           , Just inst_tys <- coreTypeArgs ty_as, isJust (openDataConFieldTypes dc inst_tys) = all purePairField val_as
           | otherwise = False
+        floatingField kind (Core.App (Core.Var work_id) (Core.Lit lit))
+          | Just con <- isDataConWorkId_maybe work_id =
+              boxedFloatingLiteralType kind con lit
+        floatingField _ _ = Nothing
         complete_poly other = not (null tvs) && all (polySourceType types) (result : domains) && purePairField other
         parameters = zipWith (\v (Bndr _ vis) -> Bndr v (NamedTCB vis)) types signature
         name = idName owner
@@ -5660,8 +5677,8 @@ checkedPairBuilder char_tables owner rhs = do
           args <- forM domains (freshSysTyVar "arg")
           let binders = parameters ++ mkAnonTyConBinders args; vars = types ++ args; lhs = mkTyVarTys vars
               selected = maybe (panic "checkedPairBuilder") mkTyVarTy (lookup known (zip terms args))
-          (other_ty, fields) <- case boxedCharResult other_kind other of
-            Just literal | char_tables -> pure (literal, [])
+          (other_ty, fields) <- case boxedCharResult other_kind other <|> floatingField other_kind other of
+            Just literal | dependent_types -> pure (literal, [])
             _ -> do
               field_nm <- newImplicitBinder name occ
               let field = mkFamilyTyCon field_nm (mkTyConKindWithMatchability unmatchableDataConTy binders other_kind)
@@ -7317,6 +7334,7 @@ checkSingleSizeChangeTermination cct =
         RhsGuard _ n y                   -> collectSelfCalls n ++ collectSelfCalls y
         RhsTupleProj _ _ inner           -> collectSelfCalls inner
         RhsVar _                         -> []
+        RhsInt _                         -> []
 
 checkMutualSizeChangeTermination :: [(TyCon, CompiledCoreTable)] -> Bool
 checkMutualSizeChangeTermination members =
@@ -7340,6 +7358,7 @@ checkMutualSizeChangeTermination members =
         RhsGuard _ n y                   -> collectPeerCalls self_idx n ++ collectPeerCalls self_idx y
         RhsTupleProj _ _ inner           -> collectPeerCalls self_idx inner
         RhsVar _                         -> []
+        RhsInt _                         -> []
 
 checkNominalCoreShapeWithSct :: Bool -> Bool -> CompiledCoreTable -> Maybe CompiledCoreTable
 checkNominalCoreShapeWithSct strict run_sct = checkNominalCoreShapeWithOpts strict run_sct False

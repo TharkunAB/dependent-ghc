@@ -45,7 +45,8 @@ module GHC.Core.DataCon (
         dataConOtherTheta, validRetainedConTheta, validRetainedFamilyConTheta,
         dataConInstArgTys, dataConOrigArgTys, dataConOrigResTy,
         dataConInstOrigArgTys, dataConRepArgTys, dataConRepArgBinders, dataConTeleBndrs,
-        canUnpackRetainedField, dataConRepFieldCounts, dataConRepFieldBinders,
+        canUnpackRetainedField, canUnpackRetainedBinder,
+        dataConRepFieldCounts, dataConRepFieldBinders,
         dataConRepTeleBndrs, dataConSourceFieldTelescope,
         dataConInstArgTys_maybe, dataConInstOrigArgTys_maybe,
         dataConResRepTyArgs,
@@ -1597,23 +1598,29 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs result_proofs name de
                   || not (null tele_bndrs)
                   || any isUnpacked impl_bangs
                   || any (not . isCoreTyLamForAllTyFlag) (binderFlags user_tvbs)
-      | Just (parent, args) <- splitTyConApp_maybe orig_res_ty
-      = parent == rep_tycon
-        && validRetainedResultEqSpec univ_tvs [b | Just b <- arg_binders] late_tvs eq_spec
-        && eqTypes args (substTyCoVars result_subst univ_tvs)
+      | otherwise
+      = validRetainedResultEqSpec family_inst
+          univ_tvs [b | Just b <- arg_binders] late_tvs eq_spec
+        && valid_result_ty
         && valid_universals
         && (not (dataConHasRetainedResult con)
             || all (not . anyFreeVarsOfType isId . scaledMult) orig_arg_tys)
         && case rep of { DCR {} -> True; _ -> False }
-      | otherwise = False
       where
+        family_inst = isDataFamInstTyCon rep_tycon
         result_subst = mkTvSubstPrs (map eqSpecPair eq_spec)
+        result_args = substTyCoVars result_subst univ_tvs
+        valid_result_ty
+          | family_inst = orig_res_ty `eqType` mkFamilyTyConApp rep_tycon result_args
+          | Just (parent, args) <- splitTyConApp_maybe orig_res_ty
+          = parent == rep_tycon && eqTypes args result_args
+          | otherwise = False
         late_tvs = mkVarSet [tv | ConTeleBndr _ tv _ <- tele_bndrs, isTyVar tv]
 
     valid_universals
       = ((null theta && null ex_tvs)
          || (not (dataConHasRetainedResult con)
-             && (user_tvs == univ_tvs ++ ex_tvs || not (null tele_bndrs))))
+             && (user_tvs == expected_user_tvs || not (null tele_bndrs))))
         && all isTyVar univ_tvs && all isTyVar ex_tvs && all isTyVar user_tvs
         && sizeVarSet univ_set == length univ_tvs
         && sizeVarSet ex_set == length ex_tvs
@@ -1622,6 +1629,7 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs result_proofs name de
         && checkDataConTyVars con
       where
         user_tvs = binderVars user_tvbs
+        expected_user_tvs = filter (`notElem` map eqSpecTyVar eq_spec) univ_tvs ++ ex_tvs
         univ_set = mkVarSet univ_tvs
         ex_set   = mkVarSet ex_tvs
 
@@ -1631,7 +1639,7 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs result_proofs name de
     valid_src_bang (Just _, HsSrcBang _ unpack _) = not (isSrcUnpacked unpack)
     valid_src_bang _ = True
     valid_impl_bang (mb, Scaled _ ty, HsUnpack{})
-      = canUnpackRetainedField rep_tycon tele_bndrs mb ty
+      = canUnpackRetainedField con mb ty
     valid_impl_bang _ = True
 
     valid_fields _ [] [] = True
@@ -2723,17 +2731,22 @@ dataConTeleBndrs = dcTeleBndrs
 
 {- Note [Unpacked ordinary fields in retained constructors]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-A retained constructor can unpack a non-retained strict field if the worker
-slots contain no equality or coercion fields. If the source field type
-mentions a retained Id, require an ordinary product with index-independent
-fields and a constructor without a post-field telescope. A newtype can
-wrap that product. Its unpacking coercion must match the source type and
-the product type after newtype reduction. GHC.IfaceToCore reads that
-coercion with the earlier retained fields in scope. The DataConBoxer in
-GHC.Types.Id.Make uses the earlier retained pattern Ids to rebuild the
-source field, including its newtype cast. It does not substitute post-field
-type binders.
-Retained fields stay boxed so their runtime Ids preserve DepFunTy scope.
+A retained constructor can unpack a strict field if the worker
+slots contain ordinary fields or equality evidence. If the source field type
+mentions a retained Id, require an ordinary product. The product's field
+types can refer to an earlier retained Id. Their multiplicities must be
+independent of it. A newtype can wrap that product. Its unpacking coercion
+must match the source type and the product type after newtype reduction.
+GHC.IfaceToCore reads the coercion in the source field's lexical scope.
+The DataConBoxer in GHC.Types.Id.Make substitutes earlier retained and
+telescope binders with binders from the alternative. The substitution
+applies to worker field types, product arguments, and newtype casts.
+Retained fields that scope later types stay boxed. In a positional
+constructor with no result equalities or post-field telescope, a strict
+retained field can unpack if no field type or multiplicity mentions its Id.
+The source telescope still binds that Id. The worker takes ordinary
+representation fields. The boxer reconstructs the source Id in the
+alternative body, where source expressions can use it in dependent calls.
 
 Unpacking can turn one source field into 0, 1, or more worker fields.
 'DCR' stores 'dcr_field_counts' (one count per source field in
@@ -2752,35 +2765,38 @@ from its axiom branches, and interface serialization reuses
 'IfaceDataAltWithProof' without changing the interface format.
 -}
 
--- | Can a field of a retained constructor be unpacked in the worker?
--- Rejects retained fields, fields mentioning earlier retained binders in
--- a constructor with a post-field telescope, fields mentioning telescope
--- binders, and types whose unpacked worker representation
--- introduces equality or coercion fields (such as @(:~:)@ or @Coercible@),
--- because Core Lint expects ordinary unpacked fields of a retained
--- constructor to bind non-CoVar Ids.
+-- | Can an unpacked worker field omit its retained binder?
 -- See Note [Unpacked ordinary fields in retained constructors].
-canUnpackRetainedField :: TyCon -> [ConTeleBndr] -> Maybe Id -> Type -> Bool
-canUnpackRetainedField parent_tc tele_bndrs mb ty
-  = isNothing mb
-    && (null tele_bndrs || not (anyFreeVarsOfType isId ty))
-    && disjointVarSet (tyCoVarsOfType ty) (mkVarSet (map ctb_var tele_bndrs))
-    && not (unpacks_to_covar (unitNameSet (tyConName parent_tc)) ty)
+canUnpackRetainedBinder :: DataCon -> Id -> Bool
+canUnpackRetainedBinder con b
+  = null (dcFields con) && null (dcEqSpec con) && null (dcTeleBndrs con)
+    && not (any mentions (dcOrigArgTys con))
   where
-    unpacks_to_covar seen t
-      | isPredTy t = True
+    mentions (Scaled mult ty) = anyFreeVarsOfType (== b) mult
+                            || anyFreeVarsOfType (== b) ty
+
+-- | Can a field of a retained constructor be unpacked in the worker?
+-- Keep a binder that the worker needs boxed. Products can expose coercion slots
+-- for equalities. Other dictionary fields keep their boxed representation.
+-- See Note [Unpacked ordinary fields in retained constructors].
+canUnpackRetainedField :: DataCon -> Maybe Id -> Type -> Bool
+canUnpackRetainedField con mb ty
+  = maybe True (canUnpackRetainedBinder con) mb
+    && not (has_dictionary (unitNameSet (tyConName (dcRepTyCon con))) ty)
+  where
+    has_dictionary seen t
+      | isPredTy t = not (isEqPred t || isEqClassPred t)
       | Just (tc, args) <- splitTyConApp_maybe t
       , let tc_name = tyConName tc
       , not (tc_name `elemNameSet` seen)
       , let seen' = extendNameSet seen tc_name
       = if isNewTyCon tc
           then args `lengthAtLeast` tyConArity tc
-               && unpacks_to_covar seen' (newTyConInstRhs tc args)
+               && has_dictionary seen' (newTyConInstRhs tc args)
           else case tyConDataCons_maybe tc of
                  Just [con] ->
-                   not (null (dcEqSpec con))
-                   || not (null (dataConOtherTheta con))
-                   || any (unpacks_to_covar seen' . scaledThing) (dataConOrigArgTys con)
+                   any (\pred_ty -> not (isEqPred pred_ty || isEqClassPred pred_ty)) (dataConOtherTheta con)
+                   || any (has_dictionary seen' . scaledThing) (dataConOrigArgTys con)
                  _ -> False
       | otherwise = False
 
@@ -2796,12 +2812,11 @@ dataConRepFieldCounts con = case dcRep con of
 dataConRepFieldBinders :: DataCon -> [Maybe Id]
 dataConRepFieldBinders con = case dcOrigArgBinders con of
   [] -> []
-  binders -> concat (zipWith expand binders (dataConRepFieldCounts con))
+  binders -> concat (zipWith3 expand binders (dataConImplBangs con) (dataConRepFieldCounts con))
   where
-    expand (Just b) 1 = [Just b]
-    expand (Just b) n = pprPanic "dataConRepFieldBinders: unpacked retained field"
-                          (ppr con <+> ppr b <+> ppr n)
-    expand Nothing  n = replicate n Nothing
+    expand (Just b) bang n
+      | not (isUnpacked bang) = assert (n == 1) [Just b]
+    expand _ _ n = replicate n Nothing
 
 -- | Telescope binders with 'ctb_after' remapped to worker field slots.
 -- See Note [Unpacked ordinary fields in retained constructors].
@@ -2898,8 +2913,8 @@ validRetainedResultKind _ = False
 
 -- | Check each result equality and its use of telescope binders.
 -- See Note [Retained constructor result equality].
-validRetainedResultEqSpec :: [TyVar] -> [Id] -> VarSet -> [EqSpec] -> Bool
-validRetainedResultEqSpec univs fields late_tvs eq_spec
+validRetainedResultEqSpec :: Bool -> [TyVar] -> [Id] -> VarSet -> [EqSpec] -> Bool
+validRetainedResultEqSpec family_inst univs fields late_tvs eq_spec
   = pairs `equalLength` eq_spec
     && sizeVarSet (mkVarSet result_tvs) == length pairs
     && all (`elemVarSet` universal_set) result_tvs
@@ -2923,9 +2938,8 @@ validRetainedResultEqSpec univs fields late_tvs eq_spec
       = Just retained
       | Just retained <- computedResultFields_maybe result
       = Just retained
-      | not (isEmptyVarSet late_tvs)
-      , let fvs = tyCoVarsOfType result
-      , fvs `intersectsVarSet` late_tvs
+      | let fvs = tyCoVarsOfType result
+      , family_inst || fvs `intersectsVarSet` late_tvs
       , allVarSet isTyVar fvs
       , isTauTy result, not (hasCoercionHole result)
       = Just []
@@ -3017,6 +3031,11 @@ not determine z from n. Code that inspects the shape of a result argument
 (for example addSharedRetainedResultEqs in GHC.HsToCore.Pmc.Solver) matches
 only the structural forms.
 
+A retained data family constructor can also refine an erased index,
+as an ordinary data family constructor can. Check its result by applying
+the public family instance header to the refined representation arguments.
+The wrapper casts the worker result at those arguments.
+
 The EqSpecs follow the result argument order. The fields follow the
 constructor telescope. For example, the telescope can bind columns before
 rows and return Matrix a rows columns. Validate the association by field Id.
@@ -3027,10 +3046,10 @@ on the left. All result equalities enter scope together after the fields.
 
 -- | Rebuild a constructor field telescope without erasing runtime binders.
 mkRetainedArgTys :: [Maybe Id] -> [Scaled Type] -> Type -> Type
-mkRetainedArgTys [] args res = mkScaledFunTysU args res
+mkRetainedArgTys [] args res = mkScaledFunctionTysU args res
 mkRetainedArgTys (mb : bs) (arg : args) res
   = case mb of
-      Nothing -> mkScaledFunTysU [arg] body
+      Nothing -> mkScaledFunctionTysU [arg] body
       Just b  -> mkDepFunTyWithVis
                    (setDepFunTermMode (varTermMode b) $
                       if invisibleRetainedIdInfo (idInfo b) then DepFunInvisible else DepFunVisible)

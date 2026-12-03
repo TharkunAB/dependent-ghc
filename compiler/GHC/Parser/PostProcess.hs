@@ -126,7 +126,6 @@ module GHC.Parser.PostProcess (
         addUnpackednessP,
         dataConBuilderCon,
         dataConBuilderDetails,
-        mkUnboxedSumCon,
 
         -- ListTuplePuns related parsers
         mkTupleSyntaxTy,
@@ -139,7 +138,7 @@ module GHC.Parser.PostProcess (
 
 import GHC.Prelude
 import GHC.Hs           -- Lots of it
-import GHC.Hs.Type ( HsTypeGhcPsExt(HsTypeLet), HsTypeLetBind )
+import GHC.Hs.Type ( HsTypeGhcPsExt(HsTypeLet, HsTypeSumArm), HsTypeLetBind )
 import GHC.Core.TyCon          ( TyCon, isTupleTyCon, tyConSingleDataCon_maybe )
 import GHC.Core.DataCon        ( DataCon, dataConTyCon, dataConName )
 import GHC.Core.ConLike        ( ConLike(..) )
@@ -823,6 +822,10 @@ context, so (C t1 t2) is a constraint and 'C' is a type constructor.
 As the result, in order to determine whether (C t1 t2) declares a data
 constructor, a type, or a context, we would need unlimited lookahead which
 'happy' is not so happy with.
+
+The built-in SumN# declarations and promoted sum arms share the syntax
+(# x | #). Parse both as an HsTypeSumArm in atype. tyToDataConBuilder
+then builds the data constructor declaration in the H98 context.
 -}
 
 -- | Reinterpret a type constructor, including type operators, as a data
@@ -2680,6 +2683,11 @@ tyToDataConBuilder (L l (HsTupleTy _ HsBoxedOrConstraintTuple ts)) = do
 tyToDataConBuilder (L l (HsTupleTy _ HsUnboxedTuple ts)) = do
   let data_con = L (l2l l) (getRdrName (tupleDataCon Unboxed (length ts)))
   return $ L l (PrefixDataConBuilder (toOL ts) data_con)
+tyToDataConBuilder (L l (XHsType (HsTypeSumArm _ before payload after))) = do
+  let tag = length before + 1
+      arity = tag + length after
+      data_con = noLocA (getRdrName (sumDataCon tag arity))
+  return $ L l (PrefixDataConBuilder (unitOL payload) data_con)
 tyToDataConBuilder t =
   addFatalError $ mkPlainErrorMsgEnvelope (getLocA t) $
                     (PsErrInvalidDataCon (unLoc t))
@@ -2694,10 +2702,6 @@ checkNotPromotedDataCon _   NotPromoted _ = return ()
 checkNotPromotedDataCon loc IsPromoted (L _ name) =
   addError $ mkPlainErrorMsgEnvelope loc $
     PsErrIllegalPromotionQuoteDataCon name
-
-mkUnboxedSumCon :: LHsType GhcPs -> ConTag -> Arity -> (LocatedN RdrName, HsConDeclH98Details GhcPs)
-mkUnboxedSumCon t tag arity =
-  (noLocA (getRdrName (sumDataCon tag arity)), PrefixCon noExtField [hsPlainTypeField t])
 
 {- Note [Ambiguous syntactic categories]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

@@ -44,7 +44,7 @@ import qualified Prelude -- for happy-generated code
 
 import GHC.Hs
 import GHC.Hs.Type (HsTypeGhcPsExt(HsTypeRange, HsTypeListComp, HsTypeLambda, HsTypeLet, HsTypeCase, HsTypeExists, HsTypeSome,
-                                  HsTypeIf, HsTypeSectionL, HsTypeSectionR, HsTypeLamCase),
+                                  HsTypeIf, HsTypeSectionL, HsTypeSectionR, HsTypeLamCase, HsTypeSumArm),
                     HsTypeQualifier(..), HsTypeCaseAlt(..), HsTypeLamCaseAlt(..),
                     HsTypeLetBind(..), HsTypeLetPair(..), HsTypeLetPat(..))
 import GHC.Hs.Decls.Overlap ( OverlapMode(..) )
@@ -2630,6 +2630,9 @@ atype :: { LHsType GhcPs }
                                             ; amsA' (sLL $1 $> $ HsTupleTy (AnnParensHash (epTok $1) (epTok $3)) HsUnboxedTuple $2) } }
         | '(#' bar_types2 '#)'        {% do { requireLTPuns PEP_SumSyntaxType $1 $>
                                       ; amsA' (sLL $1 $> $ HsSumTy (AnnParensHash (epTok $1) (epTok $3)) $2) } }
+        | '(#' unboxed_sum_arm '#)'  {% let (before, payload, after) = $2
+                                       in amsA' (sLL $1 $> $ XHsType $ HsTypeSumArm
+                                            (AnnParensHash (epTok $1) (epTok $3)) before payload after) }
         | '[' ktype '..' ktype ']'
                 {% amsA' (sLL $1 $> (XHsType (HsTypeRange (epTok $1, epTok $3, epTok $5)
                                                $2 Nothing $4))) }
@@ -2713,6 +2716,11 @@ bar_types2    :: { [LHsType GhcPs] }  -- Two or more:  ty|ty|ty
                                              ; return [h,$3] }}
         | ktype  '|' bar_types2        {% do { h <- addTrailingVbarA $1 (epTok $2)
                                              ; return (h : $3) }}
+
+-- See Note [Parsing data constructors is hard] in GHC.Parser.PostProcess.
+unboxed_sum_arm :: { ([EpToken "|"], LHsType GhcPs, [EpToken "|"]) }
+        : ktype bars                  { ([], $1, fst $2) }
+        | bars ktype bars0            { (fst $1, $2, fst $3) }
 
 forall_bndrs :: { [LHsTyVarBndr Specificity GhcPs] }
          : tv_bndr_group forall_bndrs { $1 ++ $2 }
@@ -3044,11 +3052,6 @@ forall :: { Located [LHsGadtTelescope GhcPs] }
 constr_stuff :: { Located (LocatedN RdrName, HsConDeclH98Details GhcPs) }
         : infixtype       {% do { b <- runPV $1
                                 ; return (sL1 b (dataConBuilderCon b, dataConBuilderDetails b)) }}
-        | '(#' usum_constr '#)' {% let (t, tag, arity) = $2 in pure (sLL $1 $3 $ mkUnboxedSumCon t tag arity)}
-
-usum_constr :: { (LHsType GhcPs, Int, Int) } -- constructor for the data decls SumN#
-         : ktype bars { ($1, 1, (snd $2 + 1)) }
-         | bars ktype bars0 { ($2, snd $1 + 1, snd $1 + snd $3 + 1) }
 
 fielddecls :: { Located [LHsConDeclRecField GhcPs] }
         : {- empty -}     { noLoc [] }
