@@ -1428,7 +1428,9 @@ tcIfaceDataCons tycon_name tycon parent if_cons
                            failIfM (text "Invalid retained result field in interface:" <+> ppr dc_name) }
                 ; stricts <- if null arg_binders
                              then mapM tc_strict if_stricts
-                             else tc_retained_stricts [] (zip3 retained_binders arg_tys if_stricts)
+                             else tc_retained_stricts $
+                                    interleaveConTele tele (Left . ctb_var)
+                                      (map Right (zip retained_binders if_stricts))
                         -- The IfBang field can mention
                         -- the type itself; hence inside forkM
                 ; unless (null arg_binders) $
@@ -1519,7 +1521,6 @@ tcIfaceDataCons tycon_name tycon parent if_cons
                    $$ text "User type binders must match the universal and existential binders outside the result equalities.")
       where
         names = [n | Just n <- binders]
-        tele_names = [ifaceBndrName b | (_, Bndr b _) <- tele]
         late_tv_names = [tv | (_, Bndr (IfaceTvBndr (tv, _)) _) <- tele]
         coercion_bndr (after, _) = after >= 0 && after <= length args
         univ_names = map ifaceBndrName univs
@@ -1583,15 +1584,8 @@ tcIfaceDataCons tycon_name tycon parent if_cons
         matching_users expected = expected `equalLength` user_names && all (`elem` expected) user_names
         valid_bangs
           | null bangs = True
-          | otherwise  = all valid_bang (zip3 binders args bangs)
-        valid_bang (mb, (_, ty), bang)
-          | is_unpack_bang bang
-          = isNothing mb && (not (mentions_retained_or_tele ty)
-                             || null tele)
-          | otherwise = True
-        mentions_retained_or_tele ty
-          = let lns = ifaceLocalNames ty
-            in any (`Set.member` lns) (names ++ tele_names)
+          | otherwise  = all valid_bang (zip binders bangs)
+        valid_bang (mb, bang) = isNothing mb || not (is_unpack_bang bang)
         valid_src_bangs
           | null src_bangs = True
           | otherwise = all valid_src_bang (zip binders src_bangs)
@@ -1655,13 +1649,12 @@ tcIfaceDataCons tycon_name tycon parent if_cons
     mk_doc con_name = text "Constructor" <+> ppr con_name
 
     -- See Note [Unpacked ordinary fields in retained constructors] in GHC.Core.DataCon.
-    tc_retained_stricts _ [] = return []
-    tc_retained_stricts earlier ((mb, ty, bang) : rest) = do
-      strict <- case bang of
-        IfUnpackCo{} | anyFreeVarsOfType isId (scaledThing ty) ->
-          extendIfaceIdEnv earlier (tc_strict bang)
-        _ -> tc_strict bang
-      stricts <- tc_retained_stricts (maybe earlier (: earlier) mb) rest
+    tc_retained_stricts [] = return []
+    tc_retained_stricts (Left b : rest)
+      = extendIfaceEnvs [b] (tc_retained_stricts rest)
+    tc_retained_stricts (Right (mb, bang) : rest) = do
+      strict <- tc_strict bang
+      stricts <- maybe id (extendIfaceIdEnv . (: [])) mb (tc_retained_stricts rest)
       return (strict : stricts)
 
     tc_strict :: IfaceBang -> IfL HsImplBang

@@ -27,18 +27,20 @@ DEPENDENT_OBS_EQ_DIR ?= $(firstword $(wildcard $(abspath $(TOP)/../../dependent-
         DepInstalledBootIfaceDb DepPackageFacadeDb \
         DepPluginsPackageDb DepObsEqPackageDb DepHoleFitsPackageDb \
         NativeClosedCallNoCodeObjects HasochismOrderedMerge LateConstructorResult \
-        RetainedResultTransport
+        RetainedResultTransport UnpackRetainedTelescope
 
 # Give each client only the provider's interface and object on its import path.
 HasochismOrderedMerge: provider = HasochismOrderedList
 LateConstructorResult: provider = LateConstructorResultTypes
 RetainedResultTransport: provider = RetainedResultTransportTypes
-HasochismOrderedMerge LateConstructorResult RetainedResultTransport:
+UnpackRetainedTelescope: provider = UnpackRetainedTelescopeProvider
+UnpackRetainedTelescope: provider_flags = -Werror=unusable-unpack-pragmas
+HasochismOrderedMerge LateConstructorResult RetainedResultTransport UnpackRetainedTelescope:
 	@set -e; \
 	for opt in 0 2; do \
 	  mkdir "O$$opt"; \
 	  ( cd "O$$opt"; \
-	    $(HC_BASE) -v0 -O$$opt -dcore-lint -dstg-lint -outputdir . -c ../$(provider).hs; \
+	    $(HC_BASE) -v0 -O$$opt -dcore-lint -dstg-lint $(provider_flags) -outputdir . -c ../$(provider).hs; \
 	    $(HC_BASE) -v0 -O$$opt -dcore-lint -dstg-lint -outputdir . -i -i. -c ../$@.hs; \
 	    $(HC_BASE) -v0 -o client Main.o $(provider).o; \
 	    ./client ); \

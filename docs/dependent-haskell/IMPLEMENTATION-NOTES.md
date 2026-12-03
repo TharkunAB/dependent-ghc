@@ -258,24 +258,35 @@ Proposal #378 does not discuss this topic.
   mentions a field: `MkIx n @(t :: Tag n) q`. Passing a constructed index
   such as `S Z` to a field whose later type binder has a kind that mentions
   it works through CorePrep at `-O0` and `-O2` (tests `DependentConTeleC1Run`
-  and `DependentConTeleC1RunO2`). Retained constructor fields also support
-  strictness annotations (`!`), `-XStrictData`, multi-index GADT branches,
-  in-scope retained indices in kind signatures, and `UNPACK` /
-  `-funbox-small-strict-fields` on ordinary strict fields
-  (`UnpackRetainedCon`). A late type variable can index the result when
-  the result equality preserves the index's kind. `LateConstructorResult`
+  and `DependentConTeleC1RunO2`). Retained constructors also support
+  multi-index GADT branches and in-scope retained indices in kind signatures.
+  Their ordinary fields support `!`, `UNPACK`, and
+  `-funbox-small-strict-fields` (`UnpackRetainedCon`). `-XStrictData`
+  can make a boxed retained field strict. A late type variable can index the
+  result when the result equality preserves the index's kind. `LateConstructorResult`
   checks required and invisible binders in separate modules at `-O0`
   and `-O2`. `LateConstructorResultKindFail` checks a refinement that
   would change the index's kind.
   `HasochismOrderedMerge` uses the ordering dictionaries from both
   branches of the paper's generic merge. [Hasochism, §4](https://personal.cis.strath.ac.uk/conor.mcbride/pub/hasochism.pdf#page=5)
 
-  Implicit parameters and non-class constraint variables are rejected in post-field
-  contexts (test `RetainedFieldTelePredFail`), and `UNPACK` on retained
-  `foreach` fields is not supported yet. Template Haskell reifies these
+  Post-field contexts reject implicit parameters and non-class constraint
+  variables (test `RetainedFieldTelePredFail`). Template Haskell reifies these
   constructors in the form of a quote of the same declaration; a strict or
   unpacked field after a
   telescope binder is not reified yet.
+
+  [Proposal #378 §4.4](https://ghc-proposals.readthedocs.io/en/latest/proposals/0378-dependent-type-design.html#quantifiers)
+  defines retained quantification. [Proposal #402](https://ghc-proposals.readthedocs.io/en/latest/proposals/0402-gadt-syntax.html#proposed-non-terminals)
+  specifies strictness and unpack pragmas for constructor arrow and record
+  field types. The fork checks `foreach (x :: t)` with
+  `tcRetainedBinderDomain`. An annotation such as `!t` or
+  `{-# UNPACK #-} !t` in that domain gives `GHC-18932`.
+  The worker keeps one boxed slot for each retained Id. In a case alternative
+  this slot binds the Id before later binder kinds can refer to it.
+  Reconstructing the value in the alternative body would put the Id outside
+  their scope. See `Note [Unpacked ordinary fields in retained constructors]`
+  in `GHC.Core.DataCon`.
 
 ### C2. A result index computed from a retained field
 
@@ -320,15 +331,18 @@ Proposal #378 does not discuss this topic.
   - `UNPACK` pragmas and `-funbox-small-strict-fields` work on ordinary
     strict fields of both positional retained constructors and dependent
     records. This includes a primitive nominal coercion for `(:~:)` and the
-    `Coercible` dictionary for `Coercion` (`UnpackRetainedCon`, `UnpackRetainedRecord`,
-    `UnpackEqRetained`). A payload type can refer to an earlier retained
-    field if it is an ordinary product and
-    the outer constructor has no post-field telescope. For example,
+    `Coercible` dictionary for `Coercion` (`UnpackRetainedCon`,
+    `UnpackRetainedRecord`, `UnpackEqRetained`). An ordinary product
+    payload can refer to an earlier retained field. For example,
     `CountedPayload n` can store an `Int#` in the worker at `-O2`. The
     pattern match substitutes the earlier retained binder into the unpacked
     field types, including `Field b` in `Payload (Field b) Int`
-    (`UnpackRetainedCon`). Retained `foreach` fields and indexed payloads in
-    constructors with post-field binders stay boxed.
+    (`UnpackRetainedCon`). A positional constructor can also unpack a
+    newtype payload indexed by an earlier retained field before a later
+    `forall` and equality. A payload after that `forall` can use its
+    type variable. Interface decoding uses the bindings in scope at the
+    source field. The unpacked fields preserve the original retained
+    witness's laziness (`UnpackRetainedTelescope`).
 - **Status:** Implemented (tests `RoadmapDependentSums`,
   `RoadmapDependentSumsBrokenLetDot`, `RoadmapDependentSumsBrokenNestedDot`,
   and `RoadmapDependentSumsBrokenMultiCon`).

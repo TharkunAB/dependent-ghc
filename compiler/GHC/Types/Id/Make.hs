@@ -991,7 +991,7 @@ mkDataConRep platform dc_bang_opts fam_envs wrap_name data_con
                     boxed arg_ty src_bang =
                       dataConSrcToImplBang platform no_unbox_opts fam_envs arg_ty (strip_unpack src_bang)
                     field_bang mb arg_ty src_bang
-                      | canUnpackRetainedField tycon tele mb (scaledThing arg_ty)
+                      | canUnpackRetainedField tycon mb (scaledThing arg_ty)
                       = case dataConSrcToImplBang platform bang_opts fam_envs arg_ty src_bang of
                           ibang@HsUnpack{}
                             | not (canUnpackRetainedIndexedProduct (tyConName tycon) arg_ty ibang)
@@ -1086,35 +1086,42 @@ mkDataConRep platform dc_bang_opts fam_envs wrap_name data_con
                       do { let (ex_vars, term_vars) = splitAtList ex_tvs src_vars
                                subst1 = zipTvSubst univ_tvs ty_args
                                subst2 = foldl2 extendTCvSubstWithClone subst1 ex_tvs ex_vars
-                         ; (rep_ids, binds) <- go subst2 (zip boxer_binders boxers) term_vars
+                         ; (rep_ids, binds) <- go subst2 boxer_binders boxers term_vars
                          ; return (ex_vars ++ rep_ids, binds) } )
 
-    -- For a field whose type refers to an earlier retained field, reconstruct
-    -- it with the Id from this alternative. Evidence slots bind no such Id.
+    -- Align with alt_bndrs in matchOneConLike (GHC.HsToCore.Match.Constructor).
+    -- Track each named binder so later boxers can use its alternative binder.
     -- See Note [Unpacked ordinary fields in retained constructors] in GHC.Core.DataCon.
     boxer_binders
-      | null (dataConRepArgBinders data_con) || not (null tele) = repeat Nothing
-      | otherwise = map (const Nothing) (if late_evidence then theta else ev_tys)
-                    ++ dataConRepArgBinders data_con ++ repeat Nothing
+      | late_evidence
+      = map (const Nothing) theta
+        ++ interleaveConTele tele (Just . ctb_var) field_binders
+        ++ map (const Nothing) eq_tys
+      | otherwise = map (const Nothing) ev_tys ++ field_binders
+    field_binders = case dataConRepArgBinders data_con of
+      [] -> map (const Nothing) orig_arg_tys
+      bs -> bs
 
     -- A telescope type binder is among the field binders. It has no boxer.
     -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
-    go subst boxers (src_var : src_vars)
-      | isTyVar src_var
-      = do { (rep_ids, binds) <- go subst boxers src_vars
+    go subst (Just old : bs) boxers (src_var : src_vars)
+      | isTyVar old
+      = do { let subst' = extendTCvSubstWithClone subst old src_var
+           ; (rep_ids, binds) <- go subst' bs boxers src_vars
            ; return (src_var : rep_ids, binds) }
-    go _ [] src_vars = assertPpr (null src_vars) (ppr data_con) $ return ([], [])
-    go subst ((mb, UnitBox) : boxers) (src_var : src_vars)
+    go _ [] [] [] = return ([], [])
+    go subst (mb : bs) (UnitBox : boxers) (src_var : src_vars)
       = do { let subst' = case mb of
                             Nothing -> subst
+                            Just old | isCoVar old -> extendTCvSubstWithClone subst old src_var
                             Just old -> extendIdSubstWithClone subst old src_var
-           ; (rep_ids2, binds) <- go subst' boxers src_vars
+           ; (rep_ids2, binds) <- go subst' bs boxers src_vars
            ; return (src_var : rep_ids2, binds) }
-    go subst ((_, Boxer boxer) : boxers) (src_var : src_vars)
+    go subst (Nothing : bs) (Boxer boxer : boxers) (src_var : src_vars)
       = do { (rep_ids1, arg)  <- boxer subst
-           ; (rep_ids2, binds) <- go subst boxers src_vars
+           ; (rep_ids2, binds) <- go subst bs boxers src_vars
            ; return (rep_ids1 ++ rep_ids2, NonRec src_var arg : binds) }
-    go _ (_:_) [] = pprPanic "mk_boxer" (ppr data_con)
+    go _ bs _ src_vars = pprPanic "mk_boxer" (ppr data_con $$ ppr bs $$ ppr src_vars)
 
     mk_rep_app :: [(Id,Unboxer)] -> CoreExpr -> UniqSM CoreExpr
     mk_rep_app = mk_rep_app_with id

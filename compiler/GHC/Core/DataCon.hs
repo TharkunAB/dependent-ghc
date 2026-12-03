@@ -1638,7 +1638,7 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs result_proofs name de
     valid_src_bang (Just _, HsSrcBang _ unpack _) = not (isSrcUnpacked unpack)
     valid_src_bang _ = True
     valid_impl_bang (mb, Scaled _ ty, HsUnpack{})
-      = canUnpackRetainedField rep_tycon tele_bndrs mb ty
+      = canUnpackRetainedField rep_tycon mb ty
     valid_impl_bang _ = True
 
     valid_fields _ [] [] = True
@@ -2732,17 +2732,14 @@ dataConTeleBndrs = dcTeleBndrs
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 A retained constructor can unpack a non-retained strict field if the worker
 slots contain ordinary fields or equality evidence. If the source field type
-mentions a retained Id, require an ordinary product and an enclosing
-constructor without a post-field telescope. The product's field types can
-refer to the earlier retained Id. Their multiplicities must be independent
-of it. A newtype can wrap that product. Its unpacking coercion must
-match the source type and
-the product type after newtype reduction. GHC.IfaceToCore reads that
-coercion with the earlier retained fields in scope. The DataConBoxer in
-GHC.Types.Id.Make substitutes the earlier retained pattern Ids into the
-worker field types, the product arguments, and any newtype cast when it
-rebuilds the source field. It does not substitute post-field
-type binders.
+mentions a retained Id, require an ordinary product. The product's field
+types can refer to an earlier retained Id. Their multiplicities must be
+independent of it. A newtype can wrap that product. Its unpacking coercion
+must match the source type and the product type after newtype reduction.
+GHC.IfaceToCore reads the coercion in the source field's lexical scope.
+The DataConBoxer in GHC.Types.Id.Make substitutes earlier retained and
+telescope binders with binders from the alternative. The substitution
+applies to worker field types, product arguments, and newtype casts.
 Retained fields stay boxed so their runtime Ids preserve DepFunTy scope.
 
 Unpacking can turn one source field into 0, 1, or more worker fields.
@@ -2763,15 +2760,12 @@ from its axiom branches, and interface serialization reuses
 -}
 
 -- | Can a field of a retained constructor be unpacked in the worker?
--- Keep a retained field boxed. Keep an indexed field boxed when its
--- constructor has post-field binders. Products can expose coercion slots
+-- Keep a retained field boxed. Products can expose coercion slots
 -- for equalities. Other dictionary fields keep their boxed representation.
 -- See Note [Unpacked ordinary fields in retained constructors].
-canUnpackRetainedField :: TyCon -> [ConTeleBndr] -> Maybe Id -> Type -> Bool
-canUnpackRetainedField parent_tc tele_bndrs mb ty
+canUnpackRetainedField :: TyCon -> Maybe Id -> Type -> Bool
+canUnpackRetainedField parent_tc mb ty
   = isNothing mb
-    && (null tele_bndrs || not (anyFreeVarsOfType isId ty))
-    && disjointVarSet (tyCoVarsOfType ty) (mkVarSet (map ctb_var tele_bndrs))
     && not (has_dictionary (unitNameSet (tyConName parent_tc)) ty)
   where
     has_dictionary seen t
