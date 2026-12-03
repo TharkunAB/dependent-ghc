@@ -85,6 +85,8 @@ mod select_delay;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod rts_main;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod rts_api;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod rts_messages;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod rts_utils;

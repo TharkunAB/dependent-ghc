@@ -80,6 +80,7 @@ rtsRules = priority 3 $ do
                 , "rts/rust/prim_float.rs"
                 , "rts/rust/proddable.rs"
                 , "rts/rust/report_memory_map.rs"
+                , "rts/rust/rts_api.rs"
                 , "rts/rust/rts_messages.rs"
                 , "rts/rust/pool.rs"
                 , "rts/rust/posix_time.rs"
