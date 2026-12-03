@@ -2305,7 +2305,7 @@ instance Diagnostic TcRnMessage where
     TcRnTooManyMultiplicities -> mkSimpleDecorated $
       text "Too many Multiplicity modifiers"
     TcRnTooManyTerminationModifiers -> mkSimpleDecorated $
-      text "An arrow or retained binder can have only one termination modifier."
+      text "An arrow or binder can have only one termination modifier."
     TcRnNonConcreteTerminationModifier ty -> mkSimpleDecorated $
       hang (text "A termination modifier must be Logical or Programmatic.") 2 $
         text "The given modifier has type" <+> quotes (ppr ty)
@@ -2313,6 +2313,11 @@ instance Diagnostic TcRnMessage where
       text "Termination modifiers require DependentTypes."
     TcRnLogicalModifierUnavailable -> mkSimpleDecorated $
       text "This binder does not support that termination modifier."
+    TcRnErasedLogicalModifierUnavailable -> mkSimpleDecorated $
+      text "Logical mode is unavailable on erased forall binders."
+    TcRnUnexpectedErasedBinderModifier mod kind -> mkSimpleDecorated $
+      hang (text "An erased forall binder accepts only a termination modifier.") 2 $
+        text "Modifier" <+> pprHsModifier mod <+> text "has kind" <+> quotes (ppr kind)
     TcRnLogicalArrowRestriction reason -> mkSimpleDecorated $ case reason of
       LogicalArrowShape ->
         text "The supported logical arrow has type Bool %L -> Bool, with multiplicity Many and unmatchable matching."
@@ -3058,6 +3063,10 @@ instance Diagnostic TcRnMessage where
     TcRnTerminationModifierRequiresDependentTypes{}
       -> ErrorWithoutFlag
     TcRnLogicalModifierUnavailable{}
+      -> ErrorWithoutFlag
+    TcRnErasedLogicalModifierUnavailable{}
+      -> ErrorWithoutFlag
+    TcRnUnexpectedErasedBinderModifier{}
       -> ErrorWithoutFlag
     TcRnLogicalArrowRestriction{}
       -> ErrorWithoutFlag
@@ -3888,6 +3897,10 @@ instance Diagnostic TcRnMessage where
     TcRnTerminationModifierRequiresDependentTypes{}
       -> [suggestExtension LangExt.DependentTypes]
     TcRnLogicalModifierUnavailable{}
+      -> noHints
+    TcRnErasedLogicalModifierUnavailable{}
+      -> noHints
+    TcRnUnexpectedErasedBinderModifier{}
       -> noHints
     TcRnLogicalArrowRestriction{}
       -> noHints

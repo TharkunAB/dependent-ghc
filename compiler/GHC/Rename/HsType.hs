@@ -503,7 +503,7 @@ rnRetainedTelescope env rn_body bndrs body
       = Nothing
 
 -- | Test whether an invisible @foreach@ binder annotation was written in braces @{...}@.
-isInferredForEachAnn :: AnnTyVarBndr -> Bool
+isInferredForEachAnn :: AnnTyVarBndr p -> Bool
 isInferredForEachAnn xb = case atv_tv xb of
   EpTok (EpaDelta _ (SameLine n) _) -> n == 1 || n == 3 || n == 5
   _                                 -> False
@@ -530,12 +530,12 @@ splitForEachBndrModifiers b = case atv_tv (tvb_ext b) of
 -- | Rebuild a @foreach@ binder with optional renamed multiplicity modifiers.
 rebuildForEachBndr
   :: SrcSpanAnnA
-  -> AnnTyVarBndr
+  -> AnnTyVarBndr 'Parsed
   -> HsBndrVar GhcRn
   -> [LHsModifier GhcRn]
   -> HsBndrKind GhcRn
   -> HsTyVarBndr () GhcRn
-rebuildForEachBndr lb xb = mkHsForEachBndr noExtField lb xb spec
+rebuildForEachBndr lb xb = mkHsForEachBndr noExtField lb (xb { atv_modifiers = [] }) spec
   where
     spec | isInferredForEachAnn xb = InferredSpec
          | otherwise               = SpecifiedSpec
@@ -985,7 +985,7 @@ rnModifier env =
       _ -> False
     oneType = noLocA $ HsTyVar noAnn NotPromoted $ noLocA $ noUserRdr oneDataConName
 
--- | In an arrow or retained binder, try the default mode names after scope
+-- | In an arrow or binder, try the default mode names after scope
 -- lookup. See Note [Unqualified termination modifiers].
 rnPiModifier :: RnTyKiEnv -> LHsModifier GhcPs -> RnM (LHsModifier GhcRn, FreeNames)
 rnPiModifier env mod@(L loc (HsModifier _ (L ty_loc (HsTyVar _ NotPromoted (L name_loc rdr)))))
@@ -1910,6 +1910,7 @@ freeLocalTyVarsInOrder bound0 root = dedup emptyNameSet (go bound0 root)
 
     go_tvbs bound [] body = go bound body
     go_tvbs bound (L _ b : bs) body =
+      concat [ go bound ty | L _ (HsModifier _ ty) <- atv_modifiers (tvb_ext b) ] ++
       go_bkind bound (tvb_kind b) ++
       go_tvbs (maybe bound (extendNameSet bound) (hsTyVarName b)) bs body
 
@@ -1977,6 +1978,7 @@ collectFreeCaseRdrs root = go [] (noLocA root)
 
     go_tvbs bound [] body = go bound body
     go_tvbs bound (L _ b : bs) body =
+      concat [ go bound ty | L _ (HsModifier _ ty) <- atv_modifiers (tvb_ext b) ] ++
       (case tvb_kind b of { HsBndrKind _ k -> go bound k; _ -> [] }) ++
       go_tvbs (maybe bound (: bound) (hsTyVarName b)) bs body
 
@@ -2855,11 +2857,19 @@ bindLHsTyVarBndr :: HsDocContext
                  -> LHsTyVarBndr flag GhcPs
                  -> (LHsTyVarBndr flag GhcRn -> RnM (b, FreeNames))
                  -> RnM (b, FreeNames)
-bindLHsTyVarBndr doc mb_assoc (L loc (HsTvb x fl bvar kind)) thing_inside
-  = do { (kind', fvs1) <- rnHsBndrKind doc kind
-       ; (b, fvs2) <- bindHsBndrVar mb_assoc bvar $ \bvar' ->
-            thing_inside (L loc (HsTvb x fl bvar' kind'))
-       ; return (b, fvs1 `plusFN` fvs2) }
+bindLHsTyVarBndr doc mb_assoc (L loc (HsTvb ann fl bvar kind)) thing_inside
+  = do { let mods = atv_modifiers ann
+       ; case mods of
+           [] -> pure ()
+           L mod_loc _ : _ -> do
+             enabled <- xoptM LangExt.DependentTypes
+             unless enabled $ setSrcSpanA mod_loc $
+               failWithTc TcRnTerminationModifierRequiresDependentTypes
+       ; (mods', mod_fvs) <- mapFvRn (rnPiModifier (mkTyKiEnv doc KindLevel RnTypeBody)) mods
+       ; (kind', kind_fvs) <- rnHsBndrKind doc kind
+       ; (b, body_fvs) <- bindHsBndrVar mb_assoc bvar $ \bvar' ->
+            thing_inside (L loc (HsTvb (ann { atv_modifiers = mods' }) fl bvar' kind'))
+       ; return (b, plusFNs [mod_fvs, kind_fvs, body_fvs]) }
 
 bindHsBndrVar :: Maybe a   -- associated class
               -> HsBndrVar GhcPs
@@ -3863,8 +3873,8 @@ extractHsTyRdrTyVarsKindVars (L _ ty) =
 extractHsTysRdrTyVars :: [LHsType GhcPs] -> FreeKiTyVars -> FreeKiTyVars
 extractHsTysRdrTyVars tys = extract_ltys tys
 
--- Returns the free kind variables of any explicitly-kinded binders, returning
--- variable occurrences in left-to-right order.
+-- Returns free variables from binder modifiers and kind annotations in
+-- left-to-right order.
 -- See Note [Ordering of implicit variables].
 -- NB: Does /not/ delete the binders themselves.
 --     E.g. given  [k1, a:k1, b:k2]
@@ -4071,15 +4081,18 @@ extract_hs_tv_bndrs tv_bndrs acc_vars body_vars = new_vars ++ acc_vars
     tv_bndr_rdrs = mapMaybe hsLTyVarLocName tv_bndrs
 
 extract_hs_tv_bndrs_kvs :: [LHsTyVarBndr flag GhcPs] -> FreeKiTyVars
--- Returns the free kind variables of any explicitly-kinded binders, returning
--- variable occurrences in left-to-right order.
+-- Returns free variables from binder modifiers and kind annotations in
+-- left-to-right order.
 -- See Note [Ordering of implicit variables].
 -- NB: Does /not/ delete the binders themselves.
 --     E.g. given  [k1, a:k1, b:k2]
 --          the function returns [k1,k2], even though k1 is bound here
-extract_hs_tv_bndrs_kvs tv_bndrs =
-    foldr extract_lty []
-          [k | L _ (HsTvb { tvb_kind = HsBndrKind _ k }) <- tv_bndrs]
+extract_hs_tv_bndrs_kvs = foldr extract_bndr []
+  where
+    extract_bndr (L _ (HsTvb ann _ _ bkind)) acc =
+      extract_hs_modifiers (atv_modifiers ann) $ case bkind of
+        HsBndrKind _ k -> extract_lty k acc
+        HsBndrNoKind _ -> acc
 
 extract_tv :: LocatedN RdrName -> FreeKiTyVars -> FreeKiTyVars
 extract_tv tv acc =

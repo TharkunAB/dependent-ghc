@@ -1074,8 +1074,8 @@ type instance XCRuleBndrs   GhcRn = NoExtField
 type instance XCRuleBndrs   GhcTc = [Var]   -- Binders of the rule, not
                                             -- necessarily in dependency order
 
-type instance XRuleBndrSig  (GhcPass _) = AnnTyVarBndr
-type instance XCRuleBndr    (GhcPass _) = AnnTyVarBndr
+type instance XRuleBndrSig  (GhcPass p) = AnnTyVarBndr p
+type instance XCRuleBndr    (GhcPass p) = AnnTyVarBndr p
 type instance XXRuleBndr    (GhcPass _) = DataConCantHappen
 
 instance (OutputableBndrId p) => Outputable (RuleBndrs (GhcPass p)) where

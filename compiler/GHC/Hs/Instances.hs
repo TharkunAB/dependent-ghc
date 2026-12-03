@@ -571,11 +571,16 @@ deriving instance (Data body) => Data (HsRecFields GhcTc body)
 -- ---------------------------------------------------------------------
 -- Data derivations from GHC.Hs.Type ----------------------------------
 
+deriving instance Data (AnnTyVarBndr 'Parsed)
+deriving instance Data (AnnTyVarBndr 'Renamed)
+deriving instance Data (AnnTyVarBndr 'Typechecked)
+
 -- deriving instance Data (HsModifierOf ty p)
 deriving instance Data ModifierPrintsAs
 deriving instance Data (HsModifierOf (LocatedA (HsType GhcPs)) GhcPs)
 deriving instance Data (HsModifierOf (LocatedA (HsType GhcRn)) GhcRn)
 deriving instance Data (HsModifierOf (LocatedA (HsType GhcRn)) GhcTc)
+deriving instance Data (HsModifierOf (LocatedA (HsType GhcTc)) GhcTc)
 deriving instance Data (HsModifierOf (LocatedA (HsExpr GhcPs)) GhcPs)
 deriving instance Data (HsModifierOf (LocatedA (HsExpr GhcRn)) GhcRn)
 deriving instance Data (HsModifierOf (LocatedA (HsExpr GhcTc)) GhcTc)

@@ -1464,6 +1464,9 @@ addTyVarBinds fresh_or_reuse exp_tvs imp_tvs thing_inside
 -- | Represent a type variable binder
 repTyVarBndr :: RepTV flag flag'
              => LHsTyVarBndr flag GhcRn -> MetaM (Core (M (TH.TyVarBndr flag')))
+repTyVarBndr (L _ (HsTvb ann _ _ _))
+  | L loc _ : _ <- atv_modifiers ann =
+      notHandledL (locA loc) ThErasedBinderModifier
 repTyVarBndr (L _ (HsTvb _ fl bvar bkind)) = do
   nm' <- repHsBndrVar bvar
   case bkind of

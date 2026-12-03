@@ -2248,13 +2248,13 @@ instance ExactPrint (RuleBndr GhcPs) where
   exact (RuleBndr x ln) = do
     ln' <- markAnnotated ln
     return (RuleBndr x ln')
-  exact (RuleBndrSig (AnnTyVarBndr os cs ap dc) ln (HsPS x ty)) = do
+  exact (RuleBndrSig an@(AnnTyVarBndr os cs _ dc _) ln (HsPS x ty)) = do
     os' <- markEpaLocationAll os "("
     ln' <- markAnnotated ln
     dc' <- markEpUniToken dc
     ty' <- markAnnotated ty
     cs' <- markEpaLocationAll cs ")"
-    return (RuleBndrSig (AnnTyVarBndr os' cs' ap dc') ln' (HsPS x ty'))
+    return (RuleBndrSig (an { atv_opens = os', atv_closes = cs', atv_dcolon = dc' }) ln' (HsPS x ty'))
 
 -- ---------------------------------------------------------------------
 
@@ -3942,37 +3942,37 @@ instance ExactPrint (InjectivityAnn GhcPs) where
 
 class Typeable flag => ExactPrintTVFlag flag where
   exactTVDelimiters :: (Monad m, Monoid w)
-    => AnnTyVarBndr -> flag
+    => AnnTyVarBndr 'Parsed -> flag
     -> EP w m (HsTyVarBndr flag GhcPs)
-    -> EP w m (AnnTyVarBndr, flag, HsTyVarBndr flag GhcPs)
+    -> EP w m (AnnTyVarBndr 'Parsed, flag, HsTyVarBndr flag GhcPs)
 
 instance ExactPrintTVFlag () where
-  exactTVDelimiters (AnnTyVarBndr os cs ap dc) flag thing_inside = do
+  exactTVDelimiters an@(AnnTyVarBndr os cs _ _ _) flag thing_inside = do
     os' <- markEpaLocationAll os "("
     r <- thing_inside
     cs' <- markEpaLocationAll cs ")"
-    return (AnnTyVarBndr os' cs' ap dc, flag, r)
+    return (an { atv_opens = os', atv_closes = cs' }, flag, r)
 
 instance ExactPrintTVFlag Specificity where
-  exactTVDelimiters (AnnTyVarBndr os cs ap dc) s thing_inside = do
+  exactTVDelimiters an@(AnnTyVarBndr os cs _ _ _) s thing_inside = do
     os' <- markEpaLocationAll os open
     r <- thing_inside
     cs' <- markEpaLocationAll cs close
-    return (AnnTyVarBndr os' cs' ap dc, s, r)
+    return (an { atv_opens = os', atv_closes = cs' }, s, r)
     where
       (open, close) = case s of
         SpecifiedSpec -> ("(", ")")
         InferredSpec  -> ("{", "}")
 
 instance ExactPrintTVFlag (HsBndrVis GhcPs) where
-  exactTVDelimiters (AnnTyVarBndr os cs ap dc) bvis thing_inside = do
+  exactTVDelimiters an@(AnnTyVarBndr os cs _ _ _) bvis thing_inside = do
     bvis' <- case bvis of
       HsBndrRequired _ -> return bvis
       HsBndrInvisible at -> HsBndrInvisible <$> markEpToken at
     os' <- markEpaLocationAll os "("
     r <- thing_inside
     cs' <- markEpaLocationAll cs ")"
-    return (AnnTyVarBndr os' cs' ap dc, bvis', r)
+    return (an { atv_opens = os', atv_closes = cs' }, bvis', r)
 
 instance ExactPrintTVFlag flag => ExactPrint (HsTyVarBndr flag GhcPs) where
   getAnnotationEntry _ = NoEntryVal
@@ -3985,15 +3985,18 @@ instance ExactPrintTVFlag flag => ExactPrint (HsTyVarBndr flag GhcPs) where
     case r of
       (an', flag', HsTvb _ _ n'' k'') -> return (HsTvb an' flag' n'' k'')
 
-  exact (HsTvb an@(AnnTyVarBndr os cs ap dc) flag n (HsBndrKind _ k)) = do
+  exact (HsTvb an@(AnnTyVarBndr _ _ _ dc mods) flag n (HsBndrKind _ k)) = do
     r <- exactTVDelimiters an flag $ do
           n' <- markAnnotated n
+          mods' <- mapM markAnnotated mods
           dc' <- markEpUniToken dc
           k' <- markAnnotated k
-          let an0 = AnnTyVarBndr os cs ap dc'
+          let an0 = an { atv_dcolon = dc', atv_modifiers = mods' }
           return (HsTvb an0 flag n' (HsBndrKind noExtField k'))
     case r of
-      (an',flag', HsTvb an1 _ n'' k'') -> return (HsTvb (an'{ atv_dcolon = atv_dcolon an1 }) flag' n'' k'')
+      (an', flag', HsTvb an1 _ n'' k'') ->
+        return (HsTvb (an' { atv_dcolon = atv_dcolon an1
+                           , atv_modifiers = atv_modifiers an1 }) flag' n'' k'')
 
 instance ExactPrint (HsBndrVar GhcPs) where
   getAnnotationEntry _ = NoEntryVal

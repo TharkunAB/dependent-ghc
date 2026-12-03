@@ -4673,7 +4673,7 @@ data TcRnMessage where
   -- | More than one matchability modifier on the same arrow.
   TcRnTooManyMatchabilities :: TcRnMessage
 
-  -- | More than one termination modifier on an arrow or retained binder.
+  -- | More than one termination modifier on an arrow or binder.
   TcRnTooManyTerminationModifiers :: TcRnMessage
 
   -- | A termination modifier does not reduce to a concrete mode.
@@ -4684,6 +4684,12 @@ data TcRnMessage where
 
   -- | A logical modifier requires the logical argument checking rules.
   TcRnLogicalModifierUnavailable :: TcRnMessage
+
+  -- | Logical mode is unavailable on an erased forall binder.
+  TcRnErasedLogicalModifierUnavailable :: TcRnMessage
+
+  -- | A modifier on an erased forall binder has a different kind.
+  TcRnUnexpectedErasedBinderModifier :: HsModifier GhcRn -> !Kind -> TcRnMessage
 
   -- | A source expression is outside the checked logical arrow fragment.
   TcRnLogicalArrowRestriction :: LogicalArrowRestriction -> TcRnMessage

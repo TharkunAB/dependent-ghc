@@ -2103,8 +2103,9 @@ instance (ToHie tm, ToHie ty) => ToHie (HsArg (GhcPass p) tm ty) where
 
 instance Data flag => ToHie (TVScoped (LocatedA (HsTyVarBndr flag GhcRn))) where
   toHie (TVS tsc sc (L span bndr)) =
-    concatM $ makeNodeA bndr span : (name' ++ kind')
+    concatM $ makeNodeA bndr span : (name' ++ mods' ++ kind')
     where
+      mods' = map toHie (atv_modifiers (tvb_ext bndr))
       name' = case hsBndrVar bndr of
         HsBndrWildCard _ -> []
         HsBndrVar _ tv   -> [toHie $ C (TyVarBind sc tsc) tv]

@@ -3625,10 +3625,10 @@ tc_mult mode (HsModifiedFunArr _ mods arr) = do
     (HsLinearArr _, Nothing) -> pure $ Just oneDataConTy
     (HsLinearArr _, Just _) -> failWithTc TcRnTooManyMultiplicities
 
--- | The modifier kinds that can annotate a function arrow.
+-- | The modifier kinds that can annotate an arrow or binder.
 data ArrowModifier = ArrowMultiplicity | ArrowMatchability | ArrowTermination
 
-data PiModifierContext = FunctionArrow | ConstructorFieldArrow | RetainedBinder
+data PiModifierContext = FunctionArrow | ConstructorFieldArrow | RetainedBinder | ErasedBinder
 
 -- | Check the arrow annotations. See Note [Arrow matchability modifiers].
 tc_arrow_modifiers :: PiModifierContext -> TcTyMode -> HsModifiedFunArr GhcRn
@@ -3663,26 +3663,33 @@ tc_pi_modifiers context mode mods = do
   dep_types <- xoptM LangExt.DependentTypes
   let suggest_kind = case context of
         RetainedBinder -> Just multiplicityTyConName
+        ErasedBinder -> Nothing
         _ | linear_types && not dep_types -> Just multiplicityTyConName
           | otherwise                     -> Nothing
       classify k
+        | dep_types, isTerminationModeTyCon "TerminationMode" k = Right ArrowTermination
+        | ErasedBinder <- context = Left DontSuggestLinear
         | RetainedBinder <- context, tcEqType k matchabilityTy = Left DontSuggestLinear
         | tcEqType k matchabilityTy = Right ArrowMatchability
         | isMultiplicityTy k && linear_types = Right ArrowMultiplicity
         | isMultiplicityTy k = Left SuggestLinear
-        | dep_types, isTerminationModeTyCon "TerminationMode" k = Right ArrowTermination
         | otherwise = Left DontSuggestLinear
   (mult, ma, term_mode) <- foldM (addModifier suggest_kind classify)
                                (Nothing, Nothing, Nothing) mods
   case term_mode of
     Just (L loc LogicalMode) -> setSrcSpanA loc $ case (context, mode_tyki mode) of
       (FunctionArrow, TypeLevel) -> pure ()
+      (ErasedBinder, _) -> failWithTc TcRnErasedLogicalModifierUnavailable
       _ -> failWithTc TcRnLogicalModifierUnavailable
     _ -> pure ()
   pure (mult, ma, term_mode)
   where
     addModifier suggest_kind classify (mult, ma, term_mode) modifier = do
-      found <- tc_modifier_with mode modifier suggest_kind classify
+      found <- case context of
+        ErasedBinder -> setSrcSpanA (getLoc modifier) $
+          tc_modifier_with mode modifier suggest_kind classify $
+            Just . TcRnUnexpectedErasedBinderModifier (unLoc modifier)
+        _ -> tc_modifier_with mode modifier suggest_kind classify (const Nothing)
       setSrcSpanA (getLoc modifier) $ case found of
         Nothing -> pure (mult, ma, term_mode)
         Just (ArrowMultiplicity, m)
@@ -3801,11 +3808,12 @@ tc_modifier :: TcTyMode
                -- ^ Given the Kind of a modifier, is the modifier expected?
             -> TcM (Maybe TcType)
 tc_modifier mode modifier mSuggestKind check_expected_kind =
-  fmap (fmap snd) $ tc_modifier_with mode modifier mSuggestKind check_expected_kind
+  fmap (fmap snd) $ tc_modifier_with mode modifier mSuggestKind check_expected_kind (const Nothing)
 
 tc_modifier_with :: TcTyMode -> LHsModifier GhcRn -> Maybe Name
-                 -> (TcKind -> Either SuggestLinear a) -> TcM (Maybe (a, TcType))
-tc_modifier_with mode (L _ mod@(HsModifier modPrintsAs ty)) mSuggestKind check_expected_kind = do
+                 -> (TcKind -> Either SuggestLinear a) -> (TcKind -> Maybe TcRnMessage)
+                 -> TcM (Maybe (a, TcType))
+tc_modifier_with mode (L _ mod@(HsModifier modPrintsAs ty)) mSuggestKind check_expected_kind invalid_kind = do
   (inf_ty, inf_kind) <- tc_infer_lhs_type mode ty
   -- bug: zonking here means that (1) is rejected, but (2) is accepted.
   --     (1): Int %(m :: Multiplicity) -> Int %m -> Int
@@ -3829,6 +3837,7 @@ tc_modifier_with mode (L _ mod@(HsModifier modPrintsAs ty)) mSuggestKind check_e
             failWithTc $ if dependent
               then TcRnLogicalModifierUnavailable
               else TcRnTerminationModifierRequiresDependentTypes
+        | Just err <- invalid_kind inf_kind' -> failWithTc err
         | otherwise -> do
             linearTypes <- xoptM LangExt.LinearTypes
             warn_unrecognised <- woptM Opt_WarnUnrecognisedModifiers
@@ -9210,10 +9219,15 @@ substHsTypeRn = go
 
     go_bndr :: NameEnv (LHsType GhcRn) -> LHsTyVarBndr flg GhcRn
             -> (NameSet, LHsTyVarBndr flg GhcRn)
-    go_bndr sub (L lb (HsTvb x flg bv (HsBndrKind xk k))) =
+    go_bndr sub (L lb (HsTvb ann flg bv (HsBndrKind xk k))) =
       let (u, k') = go sub k
-      in (u, L lb (HsTvb x flg bv (HsBndrKind xk k')))
+          (us, mods') = unzip (map (go_mod sub) (atv_modifiers ann))
+      in (unionNameSets (u : us), L lb (HsTvb (ann { atv_modifiers = mods' }) flg bv (HsBndrKind xk k')))
     go_bndr _ bndr = (emptyNameSet, bndr)
+
+    go_mod sub (L lm (HsModifier xm m)) =
+      let (u, m') = go sub m
+      in (u, L lm (HsModifier xm m'))
 
     go_bndrs :: NameEnv (LHsType GhcRn) -> [LHsTyVarBndr flg GhcRn]
              -> (NameSet, [LHsTyVarBndr flg GhcRn])
@@ -9237,8 +9251,7 @@ substHsTypeRn = go
       in (u1 `unionNameSet` u2, HsForAllInvis x mb_ma' bs')
 
     go_arr sub (HsModifiedFunArr x mods arr) =
-      let go_mod (L lm (HsModifier xm m)) = let (u, m') = go sub m in (u, L lm (HsModifier xm m'))
-          (us, mods') = unzip (map go_mod mods)
+      let (us, mods') = unzip (map (go_mod sub) mods)
       in (unionNameSets us, HsModifiedFunArr x mods' arr)
 
     go sub lt@(L l ty)
@@ -12692,7 +12705,9 @@ bindExplicitTKBndrsX skol_mode@(SM { sm_parent = check_parent, sm_kind = ctxt_ki
     go [] = do { res <- thing_inside
                ; return ([], res) }
     go (L _ hs_tv : hs_tvs)
-       = do { lcl_env <- getLclTypeEnv
+       = do { let mods = atv_modifiers (tvb_ext hs_tv)
+            ; unless (null mods) $ discardResult (tc_pi_modifiers ErasedBinder tc_ki_mode mods)
+            ; lcl_env <- getLclTypeEnv
             ; tv <- tc_hs_bndr lcl_env hs_tv
             -- Extend the environment as we go, in case a binder
             -- is mentioned in the kind of a later binder

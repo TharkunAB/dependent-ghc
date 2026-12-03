@@ -760,6 +760,8 @@ type family GhcDiagnosticCode c = n | n -> c where
   GhcDiagnosticCode "TcRnTooManyTerminationModifiers"               = 94386
   GhcDiagnosticCode "TcRnNonConcreteTerminationModifier"            = 76832
   GhcDiagnosticCode "TcRnLogicalModifierUnavailable"                = 43986
+  GhcDiagnosticCode "TcRnErasedLogicalModifierUnavailable"          = 43987
+  GhcDiagnosticCode "TcRnUnexpectedErasedBinderModifier"            = 43988
   GhcDiagnosticCode "TcRnTerminationModifierRequiresDependentTypes" = 57429
   GhcDiagnosticCode "TcRnLogicalArrowRestriction"                   = 89317
 
