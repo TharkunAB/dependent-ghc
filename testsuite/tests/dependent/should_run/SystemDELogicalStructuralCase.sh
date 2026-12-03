@@ -11,7 +11,7 @@ for opt in O0 O2; do
     mkdir "$opt"
     (
         cd "$opt"
-        cp "$root/SystemDELogicalStructuralCase.hs" .
+        cp "$root/"{SystemDELogicalStructuralCase,SystemDELogicalLetClient}.hs .
         flags+=(-"$opt")
         "$ghc" "${flags[@]}" SystemDELogicalStructuralCase.hs -o logical
         ./logical
@@ -27,10 +27,10 @@ for opt in O0 O2; do
             fi
         done
         for strict in -XStrict -XNoStrict; do
-            "$ghc" "${flags[@]}" "$strict" -fno-code SystemDELogicalStructuralCase.hs
+            "$ghc" "${flags[@]}" "$strict" -i. -c -fno-code SystemDELogicalLetClient.hs
             for variant in UNUSED_PROGRAMMATIC SHADOWED_LET RECURSIVE_LET PARTIAL_FIELD_LET; do
                 status=0
-                "$ghc" "${flags[@]}" "$strict" -fno-code -D"$variant" SystemDELogicalStructuralCase.hs \
+                "$ghc" "${flags[@]}" "$strict" -i. -c -fno-code -D"$variant" SystemDELogicalLetClient.hs \
                     >"$variant.log" 2>&1 || status=$?
                 if [[ $status != 1 ]] || ! grep -Fq '[GHC-89317]' "$variant.log"; then
                     cat "$variant.log" >&2

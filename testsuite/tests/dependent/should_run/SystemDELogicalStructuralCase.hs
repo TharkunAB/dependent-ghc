@@ -1,5 +1,5 @@
 {-# LANGUAGE CPP, DependentTypes #-}
-module Main (main) where
+module Main (main, Nat(..), isZero) where
 
 import GHC.TerminationMode (L)
 
@@ -60,23 +60,6 @@ scoped :: Nat %L -> Bool
 scoped n = isZero (case n of
   Zero -> Zero
   Succ k -> let outer = k in let k = Succ outer in k)
-
-#ifdef UNUSED_PROGRAMMATIC
-bad :: Nat -> Bool
-bad p = isZero (let unused = p in Zero)
-#endif
-#ifdef SHADOWED_LET
-bad :: Nat -> Nat %L -> Bool
-bad p n = isZero (let n = p in n)
-#endif
-#ifdef RECURSIVE_LET
-bad :: Nat %L -> Bool
-bad n = isZero (let infinite = Succ infinite in infinite)
-#endif
-#ifdef PARTIAL_FIELD_LET
-bad :: Nat -> Bool
-bad p = isZero (let partial = Succ p in partial)
-#endif
 
 main :: IO ()
 main = do
