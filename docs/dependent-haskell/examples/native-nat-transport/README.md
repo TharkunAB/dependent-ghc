@@ -42,3 +42,26 @@ For your own declaration, pass the source path, a fresh output directory and the
 This path requires imports to be available through the selected package environment. A normal GHC boot compile emits boot artifacts. The standalone tool uses GHC's existing summary and typechecking operations for the `.hs-boot` input and asks the checked native producer for the implementation and normal interface. The supplied source needs no companion `.hs` or `SOURCE` import. The ordinary compiler has no new source syntax or build mode.
 
 The current producer is limited to one checked transport under a non-profiling native NCG configuration. Build a fresh producer if its dependency snapshot changes. The example does not add a general induction reflection rule or a new form of FC evidence.
+
+## Reuse the equality in a client
+
+The transport can quantify over a lifted type constructor instead of naming a
+particular vector type. The producer checks the same Nat equations and the
+same type constructor on both sides:
+
+```haskell
+transport :: forall (n %L :: Length) (p :: Length -> Type). p (Join n 'Start) -> p n
+transport xs = reflectEq (rightIdentity n) xs
+```
+
+An ordinary client can instantiate `p` with equality at the left endpoint.
+The input `Refl` then proves reflexivity. The returned boxed proof relates
+the two original endpoints, even when `n` is abstract.
+
+```haskell
+equality :: forall (n %L :: Length). Join n 'Start :~: n
+equality = transport @n @((:~:) (Join n 'Start)) Refl
+```
+
+Matching the boxed proof lets the client's usual GADT checker reindex
+its own data. [Complete producer](FiberTransport.hs) · [Client and direct reflexivity control](FiberClient.hs)

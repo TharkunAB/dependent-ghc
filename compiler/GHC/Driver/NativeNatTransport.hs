@@ -298,7 +298,7 @@ checkEntry lint families flags modl decl = do
       | mn `eqType` unmatchableDataConTy, ma `eqType` unmatchableDataConTy
       , binderIs LogicalMode n nf, binderIs ProgrammaticMode a af
       , n /= a -> Right (n, a, body)
-    _ -> Left "expected specified logical Nat and programmatic element binders"
+    _ -> Left "expected a specified logical Nat binder and a specified programmatic binder"
   shape <- checkShape (varType n)
   (source, target) <- case splitFunTy_maybe arrow of
     Just (_, _, _, source, target) | arrow `eqType` mkVisFunTyManyU source target -> Right (source, target)
@@ -322,17 +322,17 @@ checkEntry lint families flags modl decl = do
 -- | Find the two indices in applications of the same lifted type constructor.
 -- See Note [Fiber-polymorphic Nat transport].
 checkFiber :: Type -> TyVar -> Type -> Type -> Either String (Type, Type)
-checkFiber domain element source target = case (coreFullView source, coreFullView target) of
+checkFiber domain parameter source target = case (coreFullView source, coreFullView target) of
   (AppTy (TyVarTy f) left, AppTy (TyVarTy g) right)
-    | f == element, g == element
+    | f == parameter, g == parameter
     , let expected = mkVisFunTyManyM domain liftedTypeKind
-    , all (\v -> varType v `eqType` expected) [element, f, g]
+    , all (\v -> varType v `eqType` expected) [parameter, f, g]
     , typeKind left `eqType` domain, typeKind right `eqType` domain
     -> Right (left, right)
   (TyConApp f [firstL, secondL], TyConApp g [firstR, secondR])
-    | varType element `eqType` liftedTypeKind
+    | varType parameter `eqType` liftedTypeKind
     , f == g, isAlgTyCon f, not (isNewTyCon f), tyConArity f == 2
-    , let usesElement (TyVarTy v) = v == element
+    , let usesElement (TyVarTy v) = v == parameter
           usesElement _ = False
           hasKind a b = eqType (tyConKind f) (mkVisFunTyManyM a (mkVisFunTyManyM b liftedTypeKind))
     -> case tyConRoles f of
@@ -341,7 +341,7 @@ checkFiber domain element source target = case (coreFullView source, coreFullVie
         [Representational, Nominal]
           | usesElement firstL && usesElement firstR && hasKind liftedTypeKind domain -> Right (secondL, secondR)
         _ -> Left "expected a lifted data fiber with nominal index and representational element roles"
-  _ -> Left "expected two applications of the same data fiber"
+  _ -> Left "expected both payloads to use the same indexed type constructor"
 
 {- Note [Fiber-polymorphic Nat transport]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
