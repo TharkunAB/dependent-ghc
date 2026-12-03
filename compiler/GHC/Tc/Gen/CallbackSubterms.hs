@@ -27,6 +27,7 @@ import GHC.Types.Var.Set
 import Control.Monad (guard)
 import Control.Monad.Trans.State.Strict (StateT, execStateT, modify')
 import qualified Data.IntSet as IntSet
+import Data.Maybe (listToMaybe)
 
 -- | An exact value argument or a proper constructor projection of it.
 data Origin = Origin !Int !Bool
@@ -44,10 +45,16 @@ data Flow = Flow !(Maybe Int) !(Maybe IntSet.IntSet)
 type Check = StateT Flow Maybe
 
 -- | Find a unary callback that is only called on a proper subterm of a
--- specified provider argument. The caller must separately check totality
--- and rules before publishing the summary. See Note [Callback subterms].
-callbackSubtermSummary :: (TyCon -> Bool) -> Id -> CoreExpr -> Maybe CallbackSubtermSummary
-callbackSubtermSummary non_pos self rhs = do
+-- specified provider argument, directly or by forwarding to a verified helper
+-- returned by @lookupHelper@. The caller must separately check totality and
+-- rules before publishing the summary. See Note [Callback subterms].
+callbackSubtermSummary
+  :: (TyCon -> Bool)
+  -> (Id -> Maybe CallbackSubtermSummary)
+  -> Id
+  -> CoreExpr
+  -> Maybe CallbackSubtermSummary
+callbackSubtermSummary non_pos lookupHelper self rhs = do
   let (params, body) = collectParams rhs
       slots = zip [0..] params
       arity = length params
@@ -104,6 +111,18 @@ callbackSubtermSummary non_pos self rhs = do
                             , i == j ]
                   modify' (recordForward passing)
                 _ -> fail "callback forwarding"
+          | Var v <- stripTicks fun
+          , Just (CallbackSubtermSummary h_arity h_cb h_root) <- lookupHelper v
+          , let actuals = filter isValArg args
+          , length actuals == h_arity
+          , Just cb_arg <- listToMaybe (drop h_cb actuals)
+          , isCallback env cb_arg ->
+              case listToMaybe (drop h_root actuals) of
+                Just root_arg | Just (Origin j _) <- getOrigin env root_arg -> do
+                  mapM_ (walk arity callbackSlot env)
+                    [ a | (k, a) <- zip [0 :: Int ..] actuals, k /= h_cb ]
+                  modify' (recordRoot j)
+                _ -> fail "helper callback forwarding"
           | Lam b body <- stripTicks fun
           , arg : rest <- args ->
               bindArg arity callbackSlot env b arg (mkApps body rest)
@@ -229,11 +248,14 @@ a recursive callback on behalf of a client. The client must still check
 size change for that call and check the other arguments.
 
 The direct calls select one provider parameter. Each call passes a proper
-constructor subterm of that parameter. Each self call forwards the same
+constructor subterm of that parameter, or forwards the callback to a verified
+helper whose summary guarantees proper subterms of its own root argument when
+passed that parameter or one of its subterms. Each self call forwards the same
 callback and passes that parameter unchanged or passes one of its subterms.
 By induction on forwarding, every direct callback call is proper relative
 to the original parameter. The provider's ordinary termination check
-remains necessary. A provider with no direct call has no summary.
+remains necessary. A provider with no direct or helper-forwarded call has no
+summary.
 
 We track aliases through non-recursive lets, case binders, and immediate
 beta redexes. We accept calls under lazy constructor fields and let
