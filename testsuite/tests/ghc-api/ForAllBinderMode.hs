@@ -4,8 +4,8 @@ import Control.Monad (forM_, unless)
 import Data.Maybe (isJust, isNothing)
 import GHC (getSession, getSessionDynFlags, runGhc, setSessionDynFlags)
 import GHC.Builtin.WiredIn.Prim (proxyPrimTyCon)
-import GHC.Builtin.WiredIn.Types (boolTy, intTy, liftedTypeKind, manyDataConTy, trueDataCon, unmatchableDataConTy)
-import GHC.Core (Expr (..))
+import GHC.Builtin.WiredIn.Types (boolTy, intTy, justDataCon, liftedTypeKind, manyDataConTy, maybeTyCon, trueDataCon, unmatchableDataConTy)
+import GHC.Core (Alt(..), AltCon(..), Bind(..), Expr (..))
 import GHC.Core.Coercion
 import GHC.Core.DataCon (dataConWorkId, promoteDataCon)
 import GHC.Core.Dependent (hasNativeDependentExprRhs)
@@ -114,6 +114,16 @@ main = do
       same = mkCoVar (mkSystemVarName (mkUniqueGrimilyWithTag 'q' 9) (fsLit "same"))
                      (mkEqPredRole Nominal (TyVarTy left) (TyVarTy right))
       callCo = mkTermAppCo callback (mkCoVarCo same)
+      local tag name = mkSysLocal (fsLit name) (mkUniqueGrimilyWithTag 'q' tag) manyDataConTy
+      actual = Var (dataConWorkId trueDataCon)
+      field = local 11 "field" boolTy
+      callAt operand = App (Lam a actual) (Type (TermAppTy callback (TermVarTy operand)))
+      lintCallback = lintExpr (initLintConfig (hsc_dflags env) [callback])
+      project mode =
+        let parentTy = TyConApp maybeTyCon [boolTy]
+            input = setVarTermMode mode (local 12 "input" parentTy)
+        in Lam input (Case (Var input) (local 13 "scrut" parentTy) boolTy
+                     [Alt DEFAULT [] actual, Alt (DataAlt justDataCon) [field] (callAt field)])
   lint (App logicalLambda (Type promotedTrue))
   check "unused logical argument triggers interface unfolding checks"
     (hasNativeDependentExprRhs logicalLambda)
@@ -122,6 +132,12 @@ main = do
     (isJust (lintExpr (initLintConfig (hsc_dflags env) []) (forward ProgrammaticMode)))
   check "closed logical index call" (isNothing (checkCall (TermAppTy callback promotedTrue)))
   check "unknown logical index call" (isJust (checkCall (TermAppTy callback (TyVarTy unknown))))
+  check "nonrecursive finite value at a type-level call"
+    (isNothing (lintCallback (Let (NonRec field actual) (callAt field))))
+  check "finite constructor field at a type-level call"
+    (isNothing (lintCallback (project LogicalMode)))
+  check "ordinary case analysis supplies no finite-field evidence"
+    (isJust (lintCallback (project ProgrammaticMode)))
   check "logical callback preserves equality between two logical operands" $
     isNothing (lintExpr (initLintConfig (hsc_dflags env) [callback]) $
                Lam left (Lam right (Lam same (Coercion callCo))))
