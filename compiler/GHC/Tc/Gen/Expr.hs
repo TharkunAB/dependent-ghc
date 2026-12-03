@@ -82,7 +82,7 @@ import GHC.Types.Basic
 import GHC.Types.Unique.FM
 import GHC.Types.Unique.Map
 import GHC.Types.Unique.Set
-import GHC.Types.Var ( ExistsTyFlag(ImplicitExists), TerminationMode(LogicalMode), mkTyVar )
+import GHC.Types.Var ( ExistsTyFlag(ImplicitExists), TerminationMode(LogicalMode), forAllTermMode, mkTyVar )
 import GHC.Types.Var.Set (TyCoVarSet, elemVarSet, mkVarSet, sizeVarSet, unionVarSet)
 import GHC.Types.Id
 import GHC.Types.Id.Info
@@ -274,6 +274,8 @@ tcPolyExprCheck :: HsExpr GhcRn
 -- See Note [Skolemisation overview] in GHC.Tc.Utils.Unify
 
 tcPolyExprCheck expr res_ty
+  | logical_callback
+  = if bare_variable expr then tc_existing_value expr else reject_callback
   | any (\(ma, _) -> not (ma `tcEqType` unmatchableDataConTy)) expected_bndrs
   , case res_ty of
       Left{}  -> True
@@ -286,6 +288,13 @@ tcPolyExprCheck expr res_ty
       Left ty   -> ty
       Right sig -> idType (sig_bndr sig)
     (expected_bndrs, _) = splitForAllForAllTyBinders expected_ty
+
+    -- See Note [Passing erased logical callbacks].
+    logical_callback = case res_ty of
+      Left{} -> any ((== LogicalMode) . forAllTermMode . binderFlag . snd) expected_bndrs
+      Right{} -> False
+
+    reject_callback = failWithTc (TcRnErasedLogicalModifierUnavailable ErasedLogicalContext)
 
     -- See Note [Checking existing values at non-U foralls].
     bare_variable (HsPar _ (L _ e)) = bare_variable e
@@ -302,13 +311,18 @@ tcPolyExprCheck expr res_ty
     tc_existing_value e
       = do { inferred <- tcInferAppHead_maybe e
            ; case inferred of
-               Just (e', actual_ty) ->
-                 do { wrap <- case res_ty of
-                        Left{} -> tcSubTypeSigma (exprCtOrigin e) ctxt actual_ty expected_ty
-                        Right sig -> setSrcSpan (sig_loc sig) $
-                          tcSubTypeSigma (exprCtOrigin e) ctxt actual_ty expected_ty
-                    ; return (mkHsWrap wrap e') }
-               Nothing -> tc_skolemise e }
+               Just (e', actual_ty)
+                 | logical_callback ->
+                     if actual_ty `tcEqType` expected_ty then pure e' else reject_callback
+                 | otherwise ->
+                     do { wrap <- case res_ty of
+                            Left{} -> tcSubTypeSigma (exprCtOrigin e) ctxt actual_ty expected_ty
+                            Right sig -> setSrcSpan (sig_loc sig) $
+                              tcSubTypeSigma (exprCtOrigin e) ctxt actual_ty expected_ty
+                        ; return (mkHsWrap wrap e') }
+               Nothing
+                 | logical_callback -> reject_callback
+                 | otherwise -> tc_skolemise e }
 
     tc_skolemise expr
       = outer_skolemise res_ty $ \pat_tys rho_ty ->
@@ -392,6 +406,20 @@ tcPolyExprCheck expr res_ty
              Left {}   -> GenSigCtxt
              Right sig -> sig_ctxt sig
 
+
+{- Note [Passing erased logical callbacks]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A directly named callback already has a type with a checked erased logical
+binder. Compare the whole sigma type before skolemising. The application
+keeps the existing value and creates no wrapper. In particular, do not
+instantiate an ordinary or more polymorphic callback at a logical skolem
+and then abstract it again. The caller must supply the declared type.
+
+A complete function signature can still introduce a logical abstraction.
+The rule here applies when an expression is checked against its caller's
+callback type. The callback body can diverge. At use, the ordinary
+application path requires a written, checked type operand.
+-}
 
 {- Note [Checking existing values at non-U foralls]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

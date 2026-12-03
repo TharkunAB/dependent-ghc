@@ -1174,32 +1174,49 @@ tcCheckRetainedSigType allow_function allow_result_forall skol_info hs_ty kind
        ; let mode = typeLevelMode { mode_indices = indices, mode_source_proof_owner = proof_owner }
              check = tcCheckRetainedType allow_function (Just skol_info) mode
        ; dep_types <- xoptM LangExt.DependentTypes
-       ; case (dep_types && allow_result_forall, checkPrefix mode False hs_ty) of
-           (True, Just check_prefix) ->
-             do { level <- getThLevel
-                ; case level of
-                    Comp -> check_prefix kind
-                    _    -> check hs_ty kind }
-           _ -> check hs_ty kind }
+       ; rank_n <- xoptM LangExt.RankNTypes
+       ; let allow_callback = rank_n && isEmptyNameEnv indices
+       ; case if dep_types && (allow_result_forall || allow_callback)
+              then checkPrefix mode allow_callback False hs_ty
+              else Nothing of
+           Just check_prefix -> do { level <- getThLevel
+                                   ; case level of
+                                       Comp -> check_prefix kind
+                                       _    -> check hs_ty kind }
+           Nothing -> check hs_ty kind }
   where
-    checkPrefix :: TcTyMode -> Bool -> LHsType GhcRn -> Maybe (TcKind -> TcM TcType)
-    checkPrefix mode after_arrow hs_prefix = case ignoreParens hs_prefix of
+    checkPrefix :: TcTyMode -> Bool -> Bool -> LHsType GhcRn -> Maybe (TcKind -> TcM TcType)
+    checkPrefix mode allow_callback after_arrow hs_prefix = case ignoreParens hs_prefix of
       L loc ty@(HsFunTy _ (HsModifiedFunArr _ [] HsStandardArr{}) arg res)
         | not (isGeneratedSrcSpan (locA loc))
-        , Just check_res <- checkPrefix mode True res
-        -> Just $ \kind -> setSrcSpanA loc $
-          do { arg_k <- newOpenTypeKind
-             ; arg_ty <- tcCheckRetainedType allow_function (Just skol_info) mode arg arg_k
-             ; unless (isTauTy arg_ty) $ setSrcSpanA (getLoc arg) $
-                 failWithTc (TcRnErasedLogicalModifierUnavailable ErasedLogicalBinder)
-             ; res_k <- newOpenTypeKind
-             ; res_ty <- check_res res_k
-             ; let arrow = tcMkVisFunTy unmatchableDataConTy manyDataConTy arg_ty res_ty
-             ; checkExpKind mode ty arrow liftedTypeKind (Check kind) }
+        -> do { (check_arg, check_res) <- case check_callback arg of
+                  Just check_arg -> Just (check_arg, check_type res)
+                  Nothing -> (check_mono_arg arg,) <$> checkPrefix mode allow_callback True res
+              ; return $ \kind -> setSrcSpanA loc $
+                do { arg_k <- newOpenTypeKind
+                   ; arg_ty <- check_arg arg_k
+                   ; res_k <- newOpenTypeKind
+                   ; res_ty <- check_res res_k
+                   ; let arrow = tcMkVisFunTy unmatchableDataConTy manyDataConTy arg_ty res_ty
+                   ; checkExpKind mode ty arrow liftedTypeKind (Check kind) } }
+      _ | allow_result_forall && after_arrow -> check_erased_forall mode False hs_prefix
+        | otherwise -> Nothing
+      where
+        check_type = tcCheckRetainedType allow_function (Just skol_info) mode
+        check_callback arg
+          | allow_callback = check_erased_forall mode True arg
+          | otherwise = Nothing
+        check_mono_arg arg kind = do
+          arg_ty <- check_type arg kind
+          unless (isTauTy arg_ty) $ setSrcSpanA (getLoc arg) $
+            failWithTc (TcRnErasedLogicalModifierUnavailable ErasedLogicalBinder)
+          return arg_ty
+
+    check_erased_forall :: TcTyMode -> Bool -> LHsType GhcRn -> Maybe (TcKind -> TcM TcType)
+    check_erased_forall mode callback hs_ty = case ignoreParens hs_ty of
       L loc (HsForAllTy { hst_tele = tele@HsForAllInvis{hsf_invis_bndrs = bndrs@[_]}
                         , hst_body = body })
-        | after_arrow
-        , let names = logicalErasedBinderNames bndrs
+        | let names = logicalErasedBinderNames bndrs
         , not (isGeneratedSrcSpan (locA loc) || isEmptyNameSet names)
         -> Just $ \kind -> setSrcSpanA loc $
           do { (binders, body_ty) <- tcTKTelescopeWith names mode tele $
@@ -1208,6 +1225,9 @@ tcCheckRetainedSigType allow_function allow_result_forall skol_info hs_ty kind
              ; let logical_binders =
                      [ (ma, Bndr tv (setForAllTermMode (varTermMode tv) vis))
                      | (ma, Bndr tv vis) <- binders ]
+                   logical = any ((== LogicalMode) . varTermMode . binderVar . snd) binders
+             ; when (callback && logical && (not (isTauTy body_ty) || hsHasForEachTy (unLoc body))) $
+                 failWithTc (TcRnErasedLogicalModifierUnavailable ErasedLogicalContext)
              ; return (mkForAllTys logical_binders body_ty) }
       _ -> Nothing
 
@@ -1223,6 +1243,13 @@ The ordinary conversion from Specificity supplies a programmatic
 binder flag. Copy the checked mode to the flag before constructing
 the result type. The interface and the application checker read
 that flag.
+
+A complete RankNTypes signature also permits this forall as one argument
+of a plain arrow. The callback has one specified binder and an ordinary
+monotype body. The caller must pass an existing value at the same sigma
+type. See Note [Passing erased logical callbacks] in GHC.Tc.Gen.Expr.
+The mode restricts arguments to the callback. Its result has ordinary
+programmatic semantics.
 
 See Note [Explicit erased logical arguments] in GHC.Tc.Gen.App.
 -}

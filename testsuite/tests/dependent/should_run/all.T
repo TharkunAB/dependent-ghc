@@ -641,6 +641,12 @@ test('SystemDEErasedLogical',
                    'SystemDEErasedLogicalProvider.hs', 'SystemDEErasedLogicalClient.hs'])],
      run_command, ['bash SystemDEErasedLogical.sh "{compiler}" "{libdir}"'])
 
+test('SystemDELogicalCallbacks',
+     [only_ways(['normal']),
+      extra_files(['SystemDELogicalCallbacks.sh', 'SystemDELogicalCallbacksProvider.hs',
+                   'SystemDELogicalCallbacksClient.hs'])],
+     run_command, ['bash SystemDELogicalCallbacks.sh "{compiler}" "{libdir}"'])
+
 test('SystemDECheckedReflectEq',
      [only_ways(['normal']),
       extra_files(['SystemDECheckedReflectEq.sh', 'SystemDECheckedReflectEq.hs',
