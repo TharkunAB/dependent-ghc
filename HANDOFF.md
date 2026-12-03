@@ -94,7 +94,38 @@ pattern and a shadowed predecessor also fail the source checks. This proof
 inspects a runtime natural. Equality reflection for induction at an erased
 index remains open. [Runnable example](docs/dependent-haskell/Showcase.hs) · [Compiler checks](testsuite/tests/dependent/should_run/LogicalRetainedEnum.sh)
 
-### Where to resume
+### Closed logical inputs and ordinary arguments
+
+Compiler `9925c54916` accepts a constructor of a closed parameterized type
+at a logical argument. A non-recursive let can supply a checked field.
+An ordinary argument can also precede an explicit erased logical index.
+These two calls appear in the runnable Showcase.
+
+```haskell
+optionalFlag :: Maybe Bool %L -> Bool
+optionalFlag Nothing = False
+optionalFlag (Just value) = value
+
+logicalIndexAfterFlag :: Bool -> forall (n %L :: Nat). Proxy n
+logicalIndexAfterFlag _ = Proxy
+
+-- These expressions evaluate to True and Proxy, respectively.
+optionalExample = optionalFlag (let enabled = True in Just enabled)
+indexExample = logicalIndexAfterFlag (error "unused flag") @('S 'Z)
+```
+
+The client must supply the erased index explicitly. The ordinary argument
+keeps its usual demand behavior. A programmatic type variable still fails
+the logical operand check when the client imports the provider.
+[Source and interface tests](testsuite/tests/dependent/should_run/SystemDEErasedLogical.sh)
+
+The complete normal-way GHC testsuite passed on this compiler with test
+revision `9d96f52d64`. It recorded 11,574 expected passes, 100 expected
+failures, zero unexpected results, and zero framework failures. The harness
+tracked 20 fragile tests. All 43 downstream book checks passed. The Showcase
+at `3d2b7f1082` matched all 648 expected output lines.
+
+### Earlier verification and downstream setup
 
 The unfrozen two-stage build of `b3d990ae56` took 23m35s on three cores. All 15 selected modal and GHC API tests passed. The HIE test, diagnostic inventory, both export snapshots, parser dependency count and temporary-directory regression also passed. Programming Language Foundations in Haskell passed all 43 checks with library revision `3b3d6e63e9`. The Showcase examples at `b1cbf662b0` matched all 646 expected output lines and passed the remaining HIE and source-hidden client checks on that compiler.
 
