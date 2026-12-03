@@ -1,7 +1,7 @@
 {-# LANGUAGE CPP, DependentTypes #-}
 module SystemDELogicalLetClient where
 
-import Main (Nat(..), isZero)
+import SystemDELogicalStructuralCase (Nat(..), isZero)
 
 accepted :: Bool
 accepted = isZero (let one = Succ Zero; alias = one in alias)

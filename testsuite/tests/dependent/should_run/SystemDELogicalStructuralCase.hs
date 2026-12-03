@@ -1,5 +1,5 @@
 {-# LANGUAGE CPP, DependentTypes #-}
-module Main (main, Nat(..), isZero) where
+module SystemDELogicalStructuralCase (main, Nat(..), isZero) where
 
 import GHC.TerminationMode (L)
 

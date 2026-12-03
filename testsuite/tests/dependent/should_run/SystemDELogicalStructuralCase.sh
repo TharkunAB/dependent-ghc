@@ -13,7 +13,7 @@ for opt in O0 O2; do
         cd "$opt"
         cp "$root/"{SystemDELogicalStructuralCase,SystemDELogicalLetClient}.hs .
         flags+=(-"$opt")
-        "$ghc" "${flags[@]}" SystemDELogicalStructuralCase.hs -o logical
+        "$ghc" "${flags[@]}" -main-is SystemDELogicalStructuralCase SystemDELogicalStructuralCase.hs -o logical
         ./logical
 
         for variant in MISSING PROGRAMMATIC_SCRUTINEE PROGRAMMATIC_FIELD BOTTOM_FIELD LAZY_PATTERN NESTED_PATTERN; do
