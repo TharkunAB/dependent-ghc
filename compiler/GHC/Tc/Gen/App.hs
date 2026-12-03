@@ -2342,6 +2342,9 @@ type to a mutable metavariable. See Note [Retained application evidence].
 tcPrepareNativeQLApp :: Bool -> QLFlag -> ExpRhoType -> (HsExpr GhcRn, SrcSpan)
                      -> HsExpr GhcTc -> TcSigmaType -> [HsExprArg 'TcpRn]
                      -> TcM ([HsExprArg 'TcpInst], QLFlag, TcSigmaType, [HsExprArg 'TcpRn])
+tcPrepareNativeQLApp _ DoQL _ _ HsVar{} sigma args
+  | isKnownLogicalCallbackCall args sigma
+  = return ([], NoQL, sigma, args)
 tcPrepareNativeQLApp True DoQL exp_ty rn_head fun sigma args
   = do { impred <- xoptM LangExt.ImpredicativeTypes
        ; if not impred
@@ -11236,6 +11239,16 @@ when its declared telescope supplies that argument type and its result is an
 ordinary monotype. Restrict this classifier to written value arguments and
 parentheses so the ordinary check never replays an untyped Template Haskell
 expansion.
+
+A named call may also take a specified erased logical callback. Walk the
+declared telescope and written arguments together. Require explicit leading
+type arguments, a known ordinary result, and no free metavariables anywhere
+in the signature. Leave the operand checks to ordinary instantiation and
+the callback check to tcPolyExprCheck. Do this for direct calls and for
+calls seen while looking at arguments. This also reports a bad callback
+at the callback expression instead of reporting an unsupported head type.
+The declared type is sufficient for this choice even when the importer's
+DependentTypes extension is disabled. The choice does not enable syntax.
 -}
 
 -- | Leave checked native arguments in plain named calls to the ordinary checker.
@@ -11244,12 +11257,42 @@ tcQuickLookNeedsOrdinaryArgs :: HsExpr GhcRn -> [HsExprArg 'TcpRn] -> TcM Bool
 tcQuickLookNeedsOrdinaryArgs (HsVar _ lname) args
   | let name = unLocWithUserRdr lname
   , not (isDataOcc (nameOccName name))
-  , any isHsValArg args, all isPlainQuickLookArg args
+  , any isHsValArg args
+  , all (\arg -> isPlainQuickLookArg arg || isETypeArg arg) args
   = do { ident <- tcLookupIdMaybe name
        ; return $ case ident of
-           Just var -> isGroundRankedRetainedCall (count isHsValArg args) (varType var)
+           Just var -> (all isPlainQuickLookArg args
+                         && isGroundRankedRetainedCall (count isHsValArg args) (varType var))
+                       || isKnownLogicalCallbackCall args (varType var)
            Nothing  -> False }
 tcQuickLookNeedsOrdinaryArgs _ _ = return False
+
+-- | Use the declared signature for a named call with an erased logical callback.
+-- See Note [Quick Look and ordinary argument checking].
+isKnownLogicalCallbackCall :: [HsExprArg 'TcpRn] -> TcSigmaType -> Bool
+isKnownLogicalCallbackCall args sigma = type_args sigma args && not (anyFreeVarsOfType meta_var sigma)
+  where
+    type_args ty (EWrap EPar{} : rest) = type_args ty rest
+    type_args ty (ETypeArg { ea_loc_span = loc } : rest)
+      | not (isGeneratedSrcSpan (locA loc))
+      , ForAllTy _ (Bndr tv (InvisibleForAll _ SpecifiedSpec)) body <- coreFullView ty
+      , isTyVar tv
+      = type_args body rest
+    type_args ty rest = value_args False ty rest
+
+    value_args has_callback ty (EWrap EPar{} : rest) = value_args has_callback ty rest
+    value_args has_callback ty (EValArg{} : rest)
+      | Just (FTF_T_T, _, _, arg, res) <- splitFunTy_maybe ty
+      = case coreFullView arg of
+          ForAllTy ma (Bndr tv (InvisibleForAll LogicalMode SpecifiedSpec)) body
+            | ma `tcEqType` unmatchableDataConTy
+            , isNativeClosedIndexType (tyVarKind tv)
+            , isTauTy body -> value_args True res rest
+          _ -> value_args has_callback res rest && isTauTy arg
+    value_args has_callback ty [] = has_callback && isTauTy ty
+    value_args _ _ _ = False
+
+    meta_var v = isTcTyVar v && isMetaTyVar v
 
 -- | These arguments can be left for ordinary checking without replaying an expansion.
 isPlainQuickLookArg :: HsExprArg 'TcpRn -> Bool

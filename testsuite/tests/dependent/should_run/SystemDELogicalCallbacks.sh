@@ -41,6 +41,19 @@ for opt in O0 O2; do
         "$ghc" "${flags[@]}" "$client.o" "../interfaces/$provider.o" -o main
         ./main
 
+        "$ghc" "${flags[@]}" -XImpredicativeTypes -i -i../interfaces -fno-code -c "$client.hs"
+        cat > ImportedCallback.hs <<'HS'
+{-# LANGUAGE DataKinds, ImpredicativeTypes, NoDependentTypes #-}
+module ImportedCallback where
+
+import Data.Proxy (Proxy)
+import SystemDELogicalCallbacksProvider (Nat(Z), atZero, callback)
+
+imported :: Maybe (Proxy 'Z)
+imported = Just (atZero callback)
+HS
+        "$ghc" "${flags[@]}" -i -i../interfaces -fno-code -c ImportedCallback.hs
+
         operand='A logical type argument must be a finite tree'
         context='This context cannot apply an erased logical forall.'
         reject PROGRAMMATIC_OPERAND GHC-43987 "$operand"
