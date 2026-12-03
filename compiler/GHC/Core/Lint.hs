@@ -4599,11 +4599,17 @@ logicalArgumentFact arg = LintM $ \env errs ->
 withLogicalTopLevelBinds :: [CoreBind] -> LintM a -> LintM a
 withLogicalTopLevelBinds [] body = body
 withLogicalTopLevelBinds binds body = LintM $ \env errs ->
-  unLintM body (env { le_logical_values = foldl' add (le_logical_values env) binds }) errs
+  let values = foldl' (add (lf_after_core_prep (le_flags env))) (le_logical_values env) binds
+  in unLintM body (env { le_logical_values = values }) errs
   where
-    add values (NonRec v rhs)
+    add _ values (NonRec v rhs) = add_binding values (v, rhs)
+    add True values (Rec pairs) =
+      foldl' add_binding (delVarEnvList values (map fst pairs)) pairs
+    add False values (Rec _) = values
+
+    add_binding values (v, rhs)
       | isNonCoVarId v, not (isJoinId v) = extendVarEnv values v (isFiniteLogicalArgumentIn values rhs)
-    add values _ = values
+      | otherwise = values
 
 {- Note [Finite values in Core Lint]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -4611,9 +4617,15 @@ The judgment follows value bindings. An occurrence annotation supplies no
 evidence. A logical value lambda introduces a checked premise. A checked
 nonrecursive binding can reuse the judgment for its RHS in the outer scope.
 Entering another binder of the same Unique removes the outer fact.
-Recursive bindings do not introduce facts. At top level the ordinary lint
-scope contains all binders for rule lookup. The finite judgment uses the
-original ordered nonrecursive groups instead.
+At top level the ordinary lint scope contains all binders for rule lookup.
+The finite judgment uses the original ordered binding groups. Recursive
+bindings normally do not introduce facts.
+
+CorePrep may put ordered constructor floats into a top-level Rec group.
+For that pass, clear all facts for the group and check each RHS using facts
+from earlier bindings. A self-reference or forward reference supplies no
+finite premise. This admits an ordered constructor chain without relying
+on any recursive hypothesis.
 
 CorePrep can name a constructor tree or its fields in a let or case.
 Certify a case alias only if the scrutinee is already finite and its type
