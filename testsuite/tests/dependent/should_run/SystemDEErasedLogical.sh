@@ -58,8 +58,8 @@ for opt in O0 O2; do
             grep -Fm1 '[GHC-43987]' reject.log
         fi
         reject GHC-43987 -DBAD_FORMATION -XRankNTypes SystemDEErasedLogical.hs
-        expect_text 'An erased logical binder must be written, named and specified in the outer forall of a complete function signature.'
-        expect_source SystemDEErasedLogical.hs 'wrong :: Bool -> (forall (c %L :: Colour). Proxy c)'
+        expect_text 'Write it in the outer forall or in the result after one plain arrow.'
+        expect_source SystemDEErasedLogical.hs 'wrong :: Bool -> Bool -> (forall (c %L :: Colour). Proxy c)'
         reject GHC-83865 -DWRONG_KIND SystemDEErasedLogical.hs
         reject GHC-39999 -DAMBIGUOUS SystemDEErasedLogical.hs
         grep -Eiq 'ambiguous|ambiguity' reject.log
@@ -75,6 +75,7 @@ for opt in O0 O2; do
         "$ghc" -B"$libdir" --show-iface interfaces/SystemDEErasedLogicalProvider.hi > provider.iface
         grep -Fq 'forall (c %L :: Colour).' provider.iface
         grep -Fq 'forall (n %L :: Nat).' provider.iface
+        grep -FA4 '  checkedAfter ::' provider.iface | grep -Fq 'forall (n %L :: Nat).'
         (
             cd client
             cp "$root/SystemDEErasedLogicalClient.hs" .
@@ -96,6 +97,15 @@ for opt in O0 O2; do
             done
             expect_source SystemDEErasedLogicalClient.hs 'wrongNat = Paint.checkedNat'
             reject GHC-83865 -i../interfaces -DWRONG_TAIL_KIND SystemDEErasedLogicalClient.hs
+            for variant in PROGRAMMATIC_AFTER WILDCARD_AFTER; do
+                reject GHC-43987 -i../interfaces -D"$variant" SystemDEErasedLogicalClient.hs
+                expect_text "$operand_message"
+            done
+            for variant in OMITTED_AFTER PARTIAL_AFTER; do
+                reject GHC-43987 -i../interfaces -D"$variant" SystemDEErasedLogicalClient.hs
+                expect_text "$implicit_message"
+            done
+            reject GHC-83865 -i../interfaces -DWRONG_AFTER_KIND SystemDEErasedLogicalClient.hs
 
             cat > Deferred.hs <<'HASKELL'
 {-# LANGUAGE DataKinds, TypeApplications #-}

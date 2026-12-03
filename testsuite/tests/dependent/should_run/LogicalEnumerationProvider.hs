@@ -3,6 +3,7 @@ module LogicalEnumerationProvider
   ( Colour(..), Status(..), isRed, isLess, acceptsBool, paint, roundTrip
   , fromOrdinary, forward, Flags(..), Packet(..), acceptsPacket, fromBit
   , Nat(..), makeNat, partialPacket
+  , maybeFlag, listFlag, partialFromMaybe
   ) where
 
 import GHC.TerminationMode (L)
@@ -60,3 +61,18 @@ makeNat b = if b then Succ Zero else Zero
 
 partialPacket :: Bool %L -> Packet
 partialPacket b = Packet (Flags b (error "partial packet field")) False
+
+{-# NOINLINE maybeFlag #-}
+maybeFlag :: Maybe Bool %L -> Bool
+maybeFlag flag = maybe False id flag
+
+{-# NOINLINE listFlag #-}
+listFlag :: [Bool] %L -> Bool
+listFlag flags = case flags of
+  b : _ -> b
+  [] -> False
+
+{-# NOINLINE partialFromMaybe #-}
+partialFromMaybe :: Maybe Bool %L -> Packet
+partialFromMaybe flag =
+  Packet (Flags (maybe False id flag) (error "partial packet field")) False

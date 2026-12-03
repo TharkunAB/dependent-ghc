@@ -59,6 +59,12 @@ The checked ordinary source form supports `A %L -> R`. The argument type `A` and
 
 A caller can supply a saturated constructor with no type arguments or a variable bound by a logical arrow at the expected type. Each constructor field must meet the same rule, including fields that Haskell evaluates lazily. For `data Flags = Flags Bool Bool`, the checker accepts `Flags True False`. It rejects `Flags True x` if `x` has an ordinary programmatic binding. This check is static and leaves field evaluation unchanged.
 
+A logical value argument can share a checked value with a nonrecursive
+`let`. For example, `let x = Succ n; y = x in Succ y` checks if `n` has
+a logical binding. Each simple binding must have a constructor or lexical
+variable at the head of its right-hand side. Every right-hand side must
+check, including an unused one. This rule also applies under `Strict`.
+
 The body can return any ordinary Haskell expression of type `R`. A call result is programmatic even when the argument is logical. It can contain a partial field. Observing the outer constructor does not force its lazy fields.
 
 A caller can also supply `if b then Red else Green` when `b` is logical
@@ -111,9 +117,25 @@ checker reads the binder mode and kind from its interface. A written
 argument can use a saturated monomorphic promoted constructor or the exact
 lexical variable bound by a logical forall. Each constructor field must meet
 the same rule at its declared kind. The checker rejects programmatic variables,
-wildcard arguments, implicit instantiation, type families, and applications
-after a runtime argument or dictionary. Template Haskell formation and
-deferred checking remain disabled for this form.
+wildcard arguments, implicit instantiation, and type families.
+
+A complete function signature with no outer type parameters can put one
+erased logical binder directly after one plain arrow. At the call, write
+one ordinary value argument before the logical type argument.
+
+```haskell
+checkedAfter :: Bool -> (forall (n %L :: Nat). (Proxy n, Bool))
+checkedAfter value = (Proxy, value)
+
+example :: (Proxy ('Succ 'Zero), Bool)
+example = checkedAfter True @('Succ 'Zero)
+```
+
+The value argument supplies no logical evidence. The checker matches the
+resulting function type against the named function's signature. This form
+requires a direct call with no wrappers. More than one earlier value
+argument, earlier dictionaries and retained arguments are outside this form.
+Template Haskell formation and deferred checking remain disabled.
 
 ## Typing and evidence
 

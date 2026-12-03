@@ -2,6 +2,7 @@ module Main (main) where
 
 import Prelude
 import Control.Monad (forM_, unless)
+import Data.Either (isRight)
 import Data.Maybe (isJust, isNothing)
 import GHC (getSession, getSessionDynFlags, runGhc, setSessionDynFlags)
 import GHC.Builtin.WiredIn.Prim (proxyPrimTyCon)
@@ -14,11 +15,12 @@ import GHC.Core.Lint (lintExpr)
 import GHC.Core.Map.Type (emptyTypeMap, extendTypeMap, lookupTypeMap)
 import GHC.Core.Predicate (mkEqPredRole)
 import GHC.Core.TyCo.Compare (eqType)
-import GHC.Core.TyCo.Rep (Type (..), mkForAllTy, mkFunTy, mkTyCoForAllTy)
+import GHC.Core.TyCo.Rep (Coercion (GRefl, InstCo, Refl), Type (..), mkForAllTy, mkFunTy, mkTyCoForAllTy)
 import GHC.Core.Unify (tcUnifyTy)
 import GHC.Core.Utils (exprType)
 import GHC.CoreToIface (toIfaceExpr, toIfaceType)
 import GHC.Data.FastString (fsLit)
+import GHC.Data.IOEnv (tryM)
 import GHC.Data.Pair (Pair (..))
 import GHC.Driver.Config.Core.Lint (initLintConfig)
 import GHC.Driver.Env (hsc_dflags)
@@ -29,6 +31,7 @@ import GHC.IfaceToCore (tcIfaceExpr)
 import GHC.Tc.Errors.Ppr ()
 import GHC.Tc.Gen.SourceTable (sameTemplateType)
 import GHC.Tc.Module (runTcInteractive)
+import GHC.Tc.Types (IfL)
 import GHC.Tc.Types.ErrCtxt (ReportRedundantConstraints(NoRRC), UserTypeCtxt(ExprSigCtxt))
 import GHC.Tc.Types.Origin (CtOrigin(OccurrenceOf))
 import GHC.Tc.Utils.Instantiate (tcInstInvisibleTyBindersN, topInstantiate)
@@ -105,9 +108,11 @@ main = do
       table = foldl (\m flag -> extendTypeMap m (ty a flag) (key flag)) emptyTypeMap flags
       lint expr = check "Core Lint" (isNothing (lintExpr (initLintConfig (hsc_dflags env) []) expr))
       testModule = mkModule mainUnit (mkModuleName "ForAllBinderMode")
-      decode iface =
+      decodeInTest :: IfL a -> IO a
+      decodeInTest action =
         initIfaceLoad env $
-          initIfaceLcl testModule (text "ForAllBinderMode") NotBoot (tcIfaceExpr iface)
+          initIfaceLcl testModule (text "ForAllBinderMode") NotBoot action
+      decode = decodeInTest . tcIfaceExpr
       cv tag role =
         mkCoVar
           (mkSystemVarName (mkUniqueGrimilyWithTag 'q' tag) (fsLit "proof"))
@@ -138,6 +143,43 @@ main = do
         in Lam input (Case (Var input) (local 13 "scrut" parentTy) boolTy
                      [Alt DEFAULT [] actual, Alt (DataAlt justDataCon) [field] (callAt field)])
   lint (App logicalLambda (Type promotedTrue))
+  let instantiate mode proof =
+        Coercion (InstCo (Refl (forallTy (InvisibleForAll mode SpecifiedSpec) a intTy)) proof)
+      atIndex mode binder = Lam binder (instantiate mode (Refl (TyVarTy binder)))
+      atPair mode_l mode_r =
+        let index tag name mode = setVarTermMode mode $
+              mkTyVar (mkSysTvName (mkUniqueGrimilyWithTag 'q' tag) (fsLit name)) boolTy
+            l = index 13 "leftIndex" mode_l
+            r = index 14 "rightIndex" mode_r
+            equality = mkCoVar
+              (mkSystemVarName (mkUniqueGrimilyWithTag 'q' 15) (fsLit "indexEquality"))
+              (mkEqPredRole Nominal (TyVarTy l) (TyVarTy r))
+        in Lam l (Lam r (Lam equality (instantiate LogicalMode (mkCoVarCo equality))))
+      nested binder =
+        let poly = forallTy Specified (tv 16) $
+                     forallTy (InvisibleForAll LogicalMode SpecifiedSpec) a intTy
+            operand = Refl (TyVarTy binder)
+        in Lam binder (Coercion (InstCo (InstCo (Refl poly) operand) operand))
+      checkDecode (label, accepted, expr) = do
+        result <- decodeInTest (tryM (tcIfaceExpr (toIfaceExpr expr)))
+        check label (isRight result == accepted)
+        case result of
+          Right decoded -> lint decoded
+          Left _ -> pure ()
+  mapM_ checkDecode
+    [ ("closed logical coercion operand", True, instantiate LogicalMode (Refl promotedTrue))
+    , ("logical coercion forwards an index", True, atIndex LogicalMode (setVarTermMode LogicalMode b))
+    , ("ordinary coercion forwards an index", True, atIndex ProgrammaticMode b)
+    , ("logical coercion rejects an ordinary index", False, atIndex LogicalMode b)
+    , ("logical coercion accepts two logical indices", True, atPair LogicalMode LogicalMode)
+    , ("logical coercion rejects an ordinary left index", False, atPair ProgrammaticMode LogicalMode)
+    , ("logical coercion rejects an ordinary right index", False, atPair LogicalMode ProgrammaticMode)
+    , ("nested coercion forwards a logical index", True, nested (setVarTermMode LogicalMode b))
+    , ("nested coercion rejects an ordinary index", False, nested b)
+    , ("logical coercion requires a nominal operand", False,
+        instantiate LogicalMode (GRefl Representational promotedTrue MRefl))
+    , ("logical coercion checks operand kind", False, instantiate LogicalMode (Refl intTy))
+    ]
   check "unused logical argument triggers interface unfolding checks"
     (hasNativeDependentExprRhs logicalLambda)
   lint (forward LogicalMode)

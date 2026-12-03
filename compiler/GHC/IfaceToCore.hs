@@ -2425,16 +2425,8 @@ tcIfaceType = go
     check_logical_arrow partial = return partial
 
     check_call_index_mode f domain arg =
-      when (nativeDependentCallMode_maybe f == Just LogicalMode) $ do
-        lcl <- getLclEnv
-        let bound v = case lookupFsEnv (if isTyVar v then if_tv_env lcl else if_id_env lcl)
-                                       (occNameFS (getOccName v)) of
-              Just actual -> actual == v && varType actual `eqType` varType v
-                && (if isTyVar actual then varTermMode actual == LogicalMode
-                    else fromMaybe False (lookupVarEnv (if_logical_values lcl) actual))
-              Nothing -> False
-        unless (isFiniteLogicalIndex bound domain arg) $
-          failIfM (text "Logical call in interface requires a finite constructor index:" <+> ppr arg)
+      when (nativeDependentCallMode_maybe f == Just LogicalMode) $
+        checkIfaceLogicalIndex (text "Logical call in interface") domain arg
 
     -- A raw ordinary application can expose a native function-value head.
     -- Check its argument before the smart maker forms TermAppTy.
@@ -2566,6 +2558,19 @@ checkAcyclicIfaceTypes :: SDoc -> [Type] -> IfL ()
 checkAcyclicIfaceTypes name tys =
     when (any hasCyclicSynonym tys) $
       failIfM (text "Cyclic type synonym in interface:" <+> name)
+
+-- | Consult the binding in scope and its finite-value evidence.
+checkIfaceLogicalIndex :: SDoc -> Type -> Type -> IfL ()
+checkIfaceLogicalIndex context domain arg = do
+    lcl <- getLclEnv
+    let bound v = case lookupFsEnv (if isTyVar v then if_tv_env lcl else if_id_env lcl)
+                                   (occNameFS (getOccName v)) of
+          Just actual -> actual == v && varType actual `eqType` varType v
+            && (if isTyVar actual then varTermMode actual == LogicalMode
+                else fromMaybe False (lookupVarEnv (if_logical_values lcl) actual))
+          Nothing -> False
+    unless (isFiniteLogicalIndex bound domain arg) $
+      failIfM (context <+> text "requires a finite constructor index:" <+> ppr arg)
 
 -- | Detect cyclic type synonym expansions using a visited 'NameSet'.
 hasCyclicSynonym :: Type -> Bool
@@ -2791,8 +2796,11 @@ tcIfaceCo = go
     go (IfaceSymCo c)            = SymCo    <$> go c
     go (IfaceTransCo c1 c2)      = TransCo  <$> go c1
                                             <*> go c2
-    go (IfaceInstCo c1 t2)       = InstCo   <$> go c1
-                                            <*> go t2
+    go (IfaceInstCo c1 c2) = do
+      fun <- go c1
+      arg <- go c2
+      checkIfaceLogicalInstCo fun arg
+      return (InstCo fun arg)
     go (IfaceSelCo d c)          = do { c' <- go c
                                       ; return $ mkSelCo d c' }
     go (IfaceLRCo lr c)          = mkLRCo lr <$> go c
@@ -2819,6 +2827,45 @@ tcIfaceCo = go
 
     go_var :: IfLclName -> IfL CoVar
     go_var = tcIfaceLclId
+
+-- | Validate an imported application of a logical forall coercion.
+checkIfaceLogicalInstCo :: Coercion -> Coercion -> IfL ()
+checkIfaceLogicalInstCo ForAllCo { fco_visL = left, fco_visR = right } _
+  | forAllTermMode left == ProgrammaticMode
+  , forAllTermMode right == ProgrammaticMode
+  = pure ()
+checkIfaceLogicalInstCo fun arg
+  | logical left || logical right
+  = case (left, right) of
+      (Just (_, Bndr l _, _), Just (_, Bndr r _, _))
+        | isTyVar l, isTyVar r, coercionRole arg == Nominal -> do
+            let Pair arg_l arg_r = coercionKind arg
+                kind_l = varType l
+                kind_r = varType r
+            checkAcyclicIfaceTypes context [kind_l, kind_r, arg_l, arg_r]
+            unless (typeKind arg_l `eqType` kind_l && typeKind arg_r `eqType` kind_r) $
+              failIfM (text "Kind mismatch in" <+> context)
+            when (logical left) (checkIfaceLogicalIndex context kind_l arg_l)
+            when (logical right) (checkIfaceLogicalIndex context kind_r arg_r)
+      _ -> failIfM (text "Expected two forall type-variable endpoints and a nominal argument in" <+> context)
+  | otherwise = pure ()
+  where
+    Pair lhs rhs = coercionKind fun
+    left = splitForAllForAllTyBinder_maybe lhs
+    right = splitForAllForAllTyBinder_maybe rhs
+    context = text "Logical InstCo in interface"
+    logical (Just (_, Bndr _ vis, _)) = forAllTermMode vis == LogicalMode
+    logical Nothing = False
+
+{- Note [Logical interface coercion arguments]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A logical forall ranges over finite indices. Its coercion application needs
+one check for each logical endpoint. The argument can relate different types
+and the two domain kinds can differ. Check the original lexical binding for
+each index, as for a type application to a logical callback. Run these checks
+when reading the interface, even when Core Lint is off. Leave ordinary
+forall applications on the existing path.
+-}
 
 {-
 ************************************************************************

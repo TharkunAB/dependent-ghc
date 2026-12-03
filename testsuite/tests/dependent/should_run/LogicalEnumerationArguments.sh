@@ -61,9 +61,13 @@ reject computed-operand 'A logical argument must be True, False' <<'HASKELL'
 bad :: Bool
 bad = Paint.acceptsBool (Paint.isRed Paint.Red)
 HASKELL
-reject parameterized-enumeration 'The argument and result types must be lifted types with no type parameters' <<'HASKELL'
-data Option a = This | That
-bad :: Option Bool %L -> Bool
+reject opaque-parameter-field 'A logical arrow requires closed structural argument and result types' <<'HASKELL'
+bad :: Maybe (Bool -> Bool) %L -> Bool
+bad _ = True
+HASKELL
+reject nonuniform-recursion 'A logical arrow requires closed structural argument and result types' <<'HASKELL'
+data Swap a b = Stop | Next (Swap b a)
+bad :: Swap Bool [Bool] %L -> Bool
 bad _ = True
 HASKELL
 reject computed-enumeration-operand 'A logical argument must be a nullary constructor' <<'HASKELL'
@@ -113,4 +117,27 @@ HASKELL
 reject programmatic-field 'A logical argument must be a finite constructor tree' <<'HASKELL'
 bad :: Bool -> Bool
 bad x = Paint.acceptsPacket (Paint.Packet (Paint.Flags True x) True)
+HASKELL
+reject bottom-in-parameter-field 'A logical argument must be a finite constructor tree' <<'HASKELL'
+bad :: Bool
+bad = Paint.maybeFlag (Just (error "unused payload"))
+HASKELL
+reject programmatic-parameter-field 'A logical argument must be a finite constructor tree' <<'HASKELL'
+bad :: Bool -> Bool
+bad b = Paint.maybeFlag (Just b)
+HASKELL
+reject bottom-in-list-tail 'A logical argument must be a finite constructor tree' <<'HASKELL'
+bad :: Bool
+bad = Paint.listFlag ((:) True (error "unused tail"))
+HASKELL
+reject retained-parameter-field 'A logical argument must be a finite constructor tree' <<'HASKELL'
+import Data.Proxy (Proxy(..))
+
+data Wrapped = Wrapped (Maybe Bool)
+
+tag :: foreach (w %L :: Wrapped) -> Proxy w
+tag _ = Proxy
+
+bad :: ()
+bad = case tag (Wrapped (Just True)) of Proxy -> ()
 HASKELL

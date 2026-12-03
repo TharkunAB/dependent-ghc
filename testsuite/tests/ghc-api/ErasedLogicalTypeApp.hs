@@ -56,14 +56,14 @@ main = do
         tcApp expr headExpr args expected
       run arg = runTcInteractive NoTcMPlugins env $
         tcExtendIdEnv [f] (infer (apply (varExpr (varName f)) arg))
-      forward mode = runTcInteractive NoTcMPlugins env $ do
+      forward callee headExpr mode = runTcInteractive NoTcMPlugins env $ do
         info <- mkSkolemInfo (ForAllSkol (HsTyVarBndrsRn ([] :: [HsTyVarBndr Specificity GhcRn])))
         (_, [skolem]) <- tcInstSkolTyVars info
           [setVarTermMode mode (variable 3 "freshSkolem")]
         let writtenName = name 4 "written"
-        tcExtendIdEnv [f] $
+        tcExtendIdEnv [callee] $
           tcExtendNameTyVarEnv [(writtenName, skolem)] $
-            infer (apply (varExpr (varName f)) (typeName NotPromoted writtenName))
+            infer (apply headExpr (typeName NotPromoted writtenName))
       g = mkSysLocal (fsLit "g") (mkUniqueGrimilyWithTag 'q' 5) manyDataConTy
             (mkFunTy FTF_T_T unmatchableDataConTy manyDataConTy boolTy sig)
       trueTy = mkTyConApp (promoteDataCon trueDataCon) []
@@ -81,12 +81,14 @@ main = do
       unavailable envelope =
         diagnosticCode (errMsgDiagnostic envelope) == Just (DiagnosticCode "GHC" 43987)
   run (typeName IsPromoted trueName) >>= accepted "explicit constructor"
-  forward LogicalMode >>= accepted "explicit lexical logical skolem"
-  forward ProgrammaticMode >>= rejected "explicit programmatic skolem"
+  forward f (varExpr (varName f)) LogicalMode >>= accepted "explicit lexical logical skolem"
+  forward f (varExpr (varName f)) ProgrammaticMode >>= rejected "explicit programmatic skolem"
   run (noLocA (HsWildCardTy (HoleVar (noLocA unnamedHoleRdrName)))) >>= rejected "explicit wildcard"
   (runTcInteractive NoTcMPlugins env $
     tcExtendIdEnv [g] (infer (apply saturated (typeName IsPromoted trueName))))
-      >>= rejected "explicit argument after runtime application"
+      >>= accepted "explicit constructor after a plain value argument"
+  forward g saturated LogicalMode >>= accepted "logical index after a plain value argument"
+  forward g saturated ProgrammaticMode >>= rejected "programmatic index after a plain value argument"
   (runTcInteractive NoTcMPlugins env $
     tcExtendIdEnv [h] (infer (apply (varExpr (varName h)) (typeName IsPromoted trueName))))
       >>= rejected "explicit argument after runtime dictionary"

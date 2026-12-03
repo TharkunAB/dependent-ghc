@@ -11,9 +11,9 @@ for opt in O0 O2; do
     mkdir "$opt"
     (
         cd "$opt"
-        cp "$root/SystemDELogicalStructuralCase.hs" .
+        cp "$root/"{SystemDELogicalStructuralCase,SystemDELogicalLetClient}.hs .
         flags+=(-"$opt")
-        "$ghc" "${flags[@]}" SystemDELogicalStructuralCase.hs -o logical
+        "$ghc" "${flags[@]}" -main-is SystemDELogicalStructuralCase SystemDELogicalStructuralCase.hs -o logical
         ./logical
 
         for variant in MISSING PROGRAMMATIC_SCRUTINEE PROGRAMMATIC_FIELD BOTTOM_FIELD LAZY_PATTERN NESTED_PATTERN; do
@@ -25,6 +25,18 @@ for opt in O0 O2; do
                 printf 'Expected GHC-89317 for %s with exit 1, got exit %s\n' "$variant" "$status" >&2
                 exit 1
             fi
+        done
+        for strict in -XStrict -XNoStrict; do
+            "$ghc" "${flags[@]}" "$strict" -i. -c -fno-code SystemDELogicalLetClient.hs
+            for variant in UNUSED_PROGRAMMATIC SHADOWED_LET RECURSIVE_LET PARTIAL_FIELD_LET; do
+                status=0
+                "$ghc" "${flags[@]}" "$strict" -i. -c -fno-code -D"$variant" SystemDELogicalLetClient.hs \
+                    >"$variant.log" 2>&1 || status=$?
+                if [[ $status != 1 ]] || ! grep -Fq '[GHC-89317]' "$variant.log"; then
+                    cat "$variant.log" >&2
+                    exit 1
+                fi
+            done
         done
         if [[ $opt == O2 ]]; then
             grep -Fm1 '[GHC-89317]' MISSING.log

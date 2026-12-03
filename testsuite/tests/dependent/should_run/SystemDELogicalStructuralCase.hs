@@ -1,5 +1,5 @@
 {-# LANGUAGE CPP, DependentTypes #-}
-module Main (main) where
+module SystemDELogicalStructuralCase (main, Nat(..), isZero) where
 
 import GHC.TerminationMode (L)
 
@@ -50,7 +50,20 @@ bad :: Nat %L -> Bool
 bad n = isZero (case n of Zero -> Zero; Succ Zero -> Zero; Succ (Succ k) -> k)
 #endif
 
+shared :: Nat %L -> Bool
+shared n = isZero (let one = Succ n; alias = one in alias)
+
+differentDomain :: Nat %L -> Bool
+differentDomain n = isZero (let choose = True in if choose then n else Succ n)
+
+scoped :: Nat %L -> Bool
+scoped n = isZero (case n of
+  Zero -> Zero
+  Succ k -> let outer = k in let k = Succ outer in k)
+
 main :: IO ()
-main = print (predIsZero Zero, predIsZero (Succ Zero), predIsZero (Succ (Succ Zero)),
+main = do
+  print (predIsZero Zero, predIsZero (Succ Zero), predIsZero (Succ (Succ Zero)),
               shadowedField undefined (Succ Zero),
               ignore (case undefined of Zero -> Zero; Succ k -> k))
+  print (shared Zero, differentDomain Zero, scoped (Succ Zero))

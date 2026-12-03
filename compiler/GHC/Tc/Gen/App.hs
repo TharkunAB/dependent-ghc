@@ -71,7 +71,7 @@ import GHC.Tc.Zonk.TcType
 
 import GHC.Core.Class ( Class, classTyVars )
 import GHC.Core.ConLike ( ConLike(..) )
-import GHC.Core.DataCon ( DataCon, dataConConcreteTyVars, dataConFieldLabels, dataConFullSig, dataConName, isNewDataCon, dataConOrigArgTys, dataConOrigResTy, dataConSourceArity, dataConHasRetainedResult, dataConRepArgBinders, dataConTyCon, dataConUnivTyVars, dataConUserTyVarBinders, dataConUserTyVars, dataConWorkId, dataConWrapId, promotedDataConMatchabilityArity )
+import GHC.Core.DataCon ( DataCon, dataConConcreteTyVars, dataConFieldLabels, dataConFullSig, dataConInstOrigArgTys, dataConName, isNewDataCon, dataConOrigArgTys, dataConOrigResTy, dataConSourceArity, dataConHasRetainedResult, dataConRepArgBinders, dataConTyCon, dataConUnivTyVars, dataConUserTyVarBinders, dataConUserTyVars, dataConWorkId, dataConWrapId, promotedDataConMatchabilityArity )
 import qualified GHC.Core as Core
 import GHC.Core.Dependent ( hasNativeDependentExpr, hasScopedDictionaryType
                           , supportsQuickLookType )
@@ -4525,13 +4525,26 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
     consumed_value ERetainedArg{ ea_retained_vis = VisibleDepFun{} } = True
     consumed_value _ = False
 
-    -- The diagnostic count above tracks visible arguments. A direct logical
-    -- application instead requires a head with no prior runtime application.
+    -- The diagnostic count above tracks visible arguments. The logical
+    -- application check also tracks invisible runtime arguments.
     earlierRuntimeArg EValArg{} = True
     earlierRuntimeArg EValArgQL{} = True
     earlierRuntimeArg ERetainedArg{} = True
     earlierRuntimeArg (EWrap (EHsWrap wrap)) = runtime_app_wrap wrap
     earlierRuntimeArg _ = False
+
+    -- See Note [Explicit erased logical arguments].
+    checkedResultForAll [EValArg{}] residual
+      | NoQL <- do_ql, not prefix_only
+      , HsVar _ (L _ fun_id) <- tc_fun
+      , FunTy af ma mult _ declared <- coreFullView (idType fun_id)
+      , isVisibleFunArg af, funTyTermMode af == ProgrammaticMode
+      , tcEqType ma unmatchableDataConTy, isManyTy mult
+      , Just (_, binder, _) <- tcSplitForAllTyVarBinder_maybe declared
+      , isSpecifiedForAllTyFlag (binderFlag binder)
+      , forAllTermMode (binderFlag binder) == LogicalMode
+      = tcEqType declared residual
+    checkedResultForAll _ _ = False
 
     runtime_app_wrap (WpCompose left right) = runtime_app_wrap left || runtime_app_wrap right
     runtime_app_wrap (WpSubType wrap) = runtime_app_wrap wrap
@@ -4793,7 +4806,7 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
         all_args@(EValArg { ea_arg = arg, ea_loc_span = ctxt } : rest_args)
       | DepFunTy vis@(VisibleDepFun mode) b0 body0 <- coreFullView fun_ty0
       = do { when (mode == LogicalMode) $
-               checkLogicalSourceArgument (varType b0) arg
+               checkLogicalSourceArgument False (varType b0) arg
            ; mb_motive <- case (do_ql, prefix_only, retained_holes_ref) of
                (NoQL, False, Just state_ref) ->
                  tcResolvePrecedingMotiveArgs state_ref rn_head fun_orig acc fun_ty0 b0 body0
@@ -4841,7 +4854,7 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
                                              , ea_ty_source = source }
                                   : rest_args )
       = do { let direct = not (isGeneratedSrcSpan (locA ctxt))
-                           && not (any earlierRuntimeArg acc)
+                           && (not (any earlierRuntimeArg acc) || checkedResultForAll acc fun_ty)
            ; (term_mode, written, original) <-
                tcVTAWithMode (if direct then Just tc_fun else Nothing) fun_conc_tvs fun_ty source hs_ty
            ; choice <- case term_mode of
@@ -4929,7 +4942,7 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
                   (Just $ HsExprTcThing tc_fun)
                   (n_val_args, fun_sigma) fun_ty
            ; when (term_mode == LogicalMode) $
-               checkLogicalSourceArgument (scaledThing arg_ty) arg
+                checkLogicalSourceArgument True (scaledThing arg_ty) arg
            ; let arg_pos = pos + count written_prefix_arg acc
            ; selected <- case do_ql of
                DoQL | classHasUnmatchableReceiver tc_fun
@@ -6041,8 +6054,8 @@ Interactive proof development places typed holes inside retained applications:
 
 -- | Check a source operand at a closed logical domain.
 -- See Note [Ordinary source logical arrows].
-checkLogicalSourceArgument :: TcType -> LHsExpr GhcRn -> TcM ()
-checkLogicalSourceArgument dom arg = setSrcSpanA (getLoc arg) $ do
+checkLogicalSourceArgument :: Bool -> TcType -> LHsExpr GhcRn -> TcM ()
+checkLogicalSourceArgument allow_type_args dom arg = setSrcSpanA (getLoc arg) $ do
   deferred <- anyDeferHoleFlags
   when deferred $ failWithTc (TcRnLogicalArrowRestriction LogicalArrowDeferredErrors)
   lcl <- getLclEnvTypeEnv <$> getLclEnv
@@ -6054,6 +6067,8 @@ checkLogicalSourceArgument dom arg = setSrcSpanA (getLoc arg) $ do
       witness locals expected args (L _ e) = case e of
         HsPar _ inner -> witness locals expected args inner
         HsApp _ fun operand -> witness locals expected (operand : args) fun
+        HsLet _ (L _ (HsValBinds _ (XValBindsLR (HsVBG groups [])))) body
+          | null args -> bindings locals expected groups body
         HsIf _ condition yes no | null args ->
           mkIfThenElse <$> witness locals boolTy [] condition
                        <*> witness locals expected [] yes <*> witness locals expected [] no
@@ -6068,14 +6083,39 @@ checkLogicalSourceArgument dom arg = setSrcSpanA (getLoc arg) $ do
         HsVar _ (L _ (WithUserRdr _ name))
           | isDataConName name -> do
               AConLike (RealDataCon con) <- MaybeT (Just <$> tcLookupGlobal name)
-              let fields = dataConOrigArgTys con
-              guard (null (dataConUnivTyVars con) && equalLength fields args
-                     && dataConOrigResTy con `tcEqType` expected)
-              operands <- zipWithM (\field -> witness locals (scaledThing field) []) fields args
-              return (Core.mkApps (Core.Var (dataConWorkId con)) operands)
+              (tc, actuals) <- MaybeT (pure (tcSplitTyConApp_maybe expected))
+              let (univs, exs, eqs, theta, fields, result) = dataConFullSig con
+              guard (dataConTyCon con == tc && null exs && null eqs && null theta
+                     && null (dataConRepArgBinders con) && univs `equalLength` actuals
+                     && (allow_type_args || null actuals) && equalLength fields args)
+              let instantiate ty = if null univs then ty else Subst.substTyWith univs actuals ty
+              guard (instantiate result `tcEqType` expected)
+              let field_tys = if null univs then fields else dataConInstOrigArgTys con actuals
+              operands <- zipWithM (\field -> witness locals (scaledThing field) []) field_tys args
+              return (Core.mkApps (Core.mkTyApps (Core.Var (dataConWorkId con)) actuals) operands)
           | null args
           , Just v <- lexical locals name
           , idType v `tcEqType` expected -> return (Core.Var v)
+        _ -> mzero
+
+      bindings locals expected [] body = witness locals expected [] body
+      bindings locals expected ((NonRecursive, [L _ FunBind{ fun_id = L _ name, fun_matches = matches }]) : rest) body
+        | Just rhs <- lazyLetRhs matches = do
+            ty <- bindingDomain locals rhs
+            value <- witness locals ty [] rhs
+            let binder = mkLocalId name ManyTy ty
+            result <- bindings (extendNameEnv locals name binder) expected rest body
+            -- Check even an unused RHS. See Note [Ordinary source logical arrows].
+            return (Core.Case value binder expected [Core.Alt Core.DEFAULT [] result])
+      bindings _ _ _ _ = mzero
+
+      bindingDomain locals expr = case unLoc (stripParensLHsExpr expr) of
+        HsApp _ fun _ -> bindingDomain locals fun
+        HsVar _ (L _ ident@(WithUserRdr _ name))
+          | isDataConName name -> do
+              RealDataCon con <- liftMaybeT (tcLookupConLike ident)
+              return (dataConOrigResTy con)
+          | otherwise -> MaybeT (pure (idType <$> lexical locals name))
         _ -> mzero
 
       branch locals tc expected (L _ Match
@@ -6107,8 +6147,12 @@ checkLogicalSourceArgument dom arg = setSrcSpanA (getLoc arg) $ do
 {- Note [Ordinary source logical arrows]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 Build a typed Core witness from a saturated real constructor or a lexical
-Id. Compare the declared field types and constructor result with the types
-at the call. Use 'isFiniteLogicalArgument' to check each constructor field
+Id. Use the expected closed type's arguments to instantiate the constructor.
+Check the result and use the instantiated field types for the operands.
+Only ordinary value applications allow constructor type arguments in this
+witness. Retained operands and runtime indices still use monomorphic
+constructor witnesses.
+Use 'isFiniteLogicalArgument' to check each constructor field
 and each lexical Id. This witness has no casts, source expansions, or
 calls to value bindings. Ordinary type checking still checks the original
 expression against the same type. The witness does not change evaluation.
@@ -6117,6 +6161,12 @@ Checking it supplies no evidence about the result or the function body.
 For an ordinary if-expression, construct the same Boolean case as the
 desugarer. Check the guard and both branches. A rebindable conditional
 renames to an application of the selected function. It uses the call rule.
+
+For a nonrecursive let, read the RHS domain from a constructor or lexical
+variable at the head. Extend the scope only after checking that RHS.
+Use a case in the proof witness to check both the RHS and the body, even
+if the body ignores the binder. This also covers modules with Strict.
+The desugarer still receives the original let.
 
 For a case on a lexical variable, build one alternative per explicit
 constructor pattern. The field Ids have the constructor's field types.
@@ -7970,7 +8020,7 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
     apply_ordinary env m_here app_loc core_fun fun_tc arg = case splitFunTy_maybe (exprType core_fun) of
       Just (af, _, f_mult, arg_ty, _) -> do
         when (funTyTermMode af == LogicalMode) $
-          checkLogicalSourceArgument arg_ty arg
+          checkLogicalSourceArgument False arg_ty arg
         (core_arg, arg_tc) <- tcScalingUsage f_mult $ case Core.collectArgs core_fun of
           (Core.Var owner, _)
             | Just _ <- sourceTableId_maybe owner
@@ -8887,8 +8937,15 @@ The local environment can index a fresh skolem with its old source name.
 Check mode and identity on that binding. Give only these variables to
 'isFiniteLogicalIndex', which checks the domain and all field kinds.
 
-This pass checks applications to directly named functions. For an imported
-function, tcInferId obtains the signature from its interface. The flag
+This pass checks applications to directly named functions. After one
+ordinary value argument, check that the declared arrow result contains
+the specified logical binder and matches the residual checked type.
+Require the application to have no wrappers. The value argument provides
+no logical premise. See Note [Logical foralls after a plain arrow] in
+GHC.Tc.Gen.HsType.
+
+For an imported function, tcInferId obtains the signature from its
+interface. The flag
 establishes the mode of the specified binder, and its kind identifies the
 structural domain. The same operand checks apply to imported and local
 functions. They require no information about the function body.

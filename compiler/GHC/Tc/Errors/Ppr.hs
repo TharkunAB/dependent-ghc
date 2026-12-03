@@ -2315,7 +2315,8 @@ instance Diagnostic TcRnMessage where
       text "This binder does not support that termination modifier."
     TcRnErasedLogicalModifierUnavailable problem -> mkSimpleDecorated $ case problem of
       ErasedLogicalBinder ->
-        text "An erased logical binder must be written, named and specified in the outer forall of a complete function signature."
+        vcat [ text "An erased logical binder must be written, named and specified in a complete function signature."
+             , text "Write it in the outer forall or in the result after one plain arrow." ]
       ErasedLogicalDomain ->
         text "An erased logical binder requires a closed lifted structural kind with no type parameters."
       ErasedLogicalOperand ->
@@ -2333,7 +2334,7 @@ instance Diagnostic TcRnMessage where
         text "Modifier" <+> pprHsModifier mod <+> text "has kind" <+> quotes (ppr kind)
     TcRnLogicalArrowRestriction reason -> mkSimpleDecorated $ case reason of
       LogicalArrowShape ->
-        text "A logical arrow requires closed structural argument and result types, multiplicity Many and unmatchable matching. The argument and result types must be lifted types with no type parameters."
+        text "A logical arrow requires closed structural argument and result types, multiplicity Many and unmatchable matching. The result type must be a lifted type with no type parameters."
       LogicalArrowBinder ->
         text "A logical arrow requires a variable parameter."
       LogicalArrowOperand ->

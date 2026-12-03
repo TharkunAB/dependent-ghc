@@ -26,6 +26,12 @@ forwardNat = Paint.checkedNat @('Paint.Succ n)
 forwarded :: Proxy ('Paint.Succ 'Paint.Zero)
 forwarded = forwardNat @'Paint.Zero
 
+afterConstructor :: (Proxy ('Paint.Succ 'Paint.Zero), Bool)
+afterConstructor = Paint.checkedAfter True @('Paint.Succ 'Paint.Zero)
+
+afterLexical :: forall (n %L :: Paint.Nat). Bool -> (Proxy ('Paint.Succ n), Bool)
+afterLexical value = Paint.checkedAfter value @('Paint.Succ n)
+
 #ifdef PROGRAMMATIC
 wrong :: forall (c :: Paint.Colour). Proxy c
 wrong = Paint.checked @c
@@ -63,6 +69,34 @@ wrongNat :: Proxy ('Paint.Succ 'Paint.Zero)
 wrongNat = Paint.checkedNat @('Paint.Succ 'Paint.Red)
 #endif
 
+#ifdef PROGRAMMATIC_AFTER
+wrongAfter :: forall (n :: Paint.Nat). Bool -> (Proxy ('Paint.Succ n), Bool)
+wrongAfter value = Paint.checkedAfter value @('Paint.Succ n)
+#endif
+#ifdef WILDCARD_AFTER
+wrongAfter :: (Proxy 'Paint.Zero, Bool)
+wrongAfter = Paint.checkedAfter True @_
+#endif
+#ifdef OMITTED_AFTER
+wrongAfter :: (Proxy 'Paint.Zero, Bool)
+wrongAfter = Paint.checkedAfter True
+#endif
+#ifdef PARTIAL_AFTER
+observeZero :: (Proxy 'Paint.Zero, Bool) -> Bool
+observeZero = snd
+
+wrongAfter :: Bool
+wrongAfter = observeZero (Paint.checkedAfter False)
+#endif
+#ifdef WRONG_AFTER_KIND
+wrongAfter :: (Proxy 'Paint.Zero, Bool)
+wrongAfter = Paint.checkedAfter True @'False
+#endif
+
 main :: IO ()
 main = case (red, green, one, two, forwarded) of
-  (Proxy, Proxy, Proxy, Proxy, Proxy) -> putStrLn "imported red,green and Nat"
+  (Proxy, Proxy, Proxy, Proxy, Proxy) ->
+    case fst (Paint.checkedAfter (error "unused input") @'Paint.Zero) of
+      Proxy -> do
+        putStrLn "imported red,green and Nat"
+        print (snd afterConstructor, snd (afterLexical @'Paint.Zero False))

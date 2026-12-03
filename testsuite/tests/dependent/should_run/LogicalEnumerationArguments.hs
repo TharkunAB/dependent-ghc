@@ -2,6 +2,7 @@
 module Main (main) where
 
 import Control.Exception (ErrorCall, displayException, evaluate, try)
+import Control.Monad (forM_)
 import GHC.TerminationMode (L)
 import qualified LogicalEnumerationProvider as Paint
 
@@ -18,6 +19,12 @@ ordinary _ = False
 conditional :: Bool %L -> Bool
 conditional b = Paint.isRed (if b then Paint.Red else Paint.Green)
 
+forwardList :: [Bool] %L -> Bool
+forwardList xs = Paint.listFlag xs
+
+listFromFlag :: Bool %L -> Bool
+listFromFlag b = forwardList ((:) b ((:) False []))
+
 main :: IO ()
 main = do
   print
@@ -31,12 +38,14 @@ main = do
   case Paint.makeNat True of
     Paint.Succ Paint.Zero -> putStrLn "nat result"
     _ -> error "unexpected Nat result"
-  let packet = Paint.partialPacket True
-  case packet of
-    Paint.Packet (Paint.Flags first _) lastField -> print (first, lastField)
-  let field = case packet of Paint.Packet (Paint.Flags _ second) _ -> second
-  forced <- try (evaluate field) :: IO (Either ErrorCall Bool)
-  case forced of
-    Left err | takeWhile (/= '\n') (displayException err) == "partial packet field" ->
-      putStrLn "forced partial packet field"
-    _ -> error "expected the packet field to fail when forced"
+  print [Paint.maybeFlag (Just True), Paint.maybeFlag Nothing,
+         Paint.listFlag [], forwardList ((:) True []), listFromFlag True]
+  forM_ [Paint.partialPacket True, Paint.partialFromMaybe (Just True)] $ \packet -> do
+    case packet of
+      Paint.Packet (Paint.Flags first _) lastField -> print (first, lastField)
+    let field = case packet of Paint.Packet (Paint.Flags _ second) _ -> second
+    forced <- try (evaluate field) :: IO (Either ErrorCall Bool)
+    case forced of
+      Left err | takeWhile (/= '\n') (displayException err) == "partial packet field" ->
+        putStrLn "forced partial packet field"
+      _ -> error "expected the packet field to fail when forced"
