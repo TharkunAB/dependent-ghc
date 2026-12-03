@@ -50,9 +50,29 @@ The two-stage build of merge `ca43ec5038` took 46m13s on three cores. All 30 sel
 
 The Stage 2 compiler at `f043a36545` also accepts an ordinary enumeration result, as in `paint` above. All seven selected registered tests passed on this revision. A separate client compiled and ran at both `-O0` and `-O2` with its provider source hidden. The client also exercised the diagnostic for a computed logical operand.
 
-## Work in qualification
+## Unpublished compiler candidate
 
-The combined candidate, `0272657781`, checks finite constructor trees, ordinary conditionals, a named retained enumeration index, and a specified erased enumeration binder. In a source replay with the changed modules, `tag :: foreach (c %L :: Colour) -> Proxy c` compiled across a module boundary at `-O0` and `-O2`. Asking for `Proxy Red` from `tag Green` produced GHC-83865. A separate replay accepted local `checked @'Red` for `checked :: forall (c %L :: Colour). Proxy c`. An imported logical erased function still rejects explicit instantiation. The combined candidate is in the development checkout pending its native compiler checks.
+The next compiler revision, `0272657781f984bb90a88becc228eb45e87de903`, is committed in the development checkout. It checks finite constructor trees and conditionals at logical value arguments. It adds a retained index such as `orderIndex :: foreach (order %L :: Ordering) -> Proxy order` and direct same-module calls such as `checked @'Red` for `checked :: forall (c %L :: Colour). Proxy c`. Explicit instantiation of an imported erased logical function still gives GHC-43987.
+
+The native Stage 2 build and all 11 selected source and API tests passed. The source-hidden client and explicit erased-binder checks passed at `-O0` and `-O2`. Programming Language Foundations in Haskell passed all 43 compiler checks with its library revision `3b3d6e63e9`. The new retained-index example printed `(GT,Proxy)`.
+
+### Where to resume
+
+The existing Showcase examples import `minSize` and `Data.Char.Dependent`. Both are absent from the library revision used by the book. Running Showcase with [the library revision that provides those exports](https://github.com/TharkunAB/dependent-libraries/tree/e75265894f5ad2f65646b7d2ac77fb0031dcdc64) produced one runtime output difference:
+
+```text
+family prefix matchability (M is True)
+expected  [[True,True],[False,True],[False,False]]
+observed  [[False,False],[False,False],[False,False]]
+```
+
+All other lines matched. The output comparison stopped the script before its later interface checks. First run the same example on the published enumeration compiler `f043a36545` with that library revision and the same optimization flags. This establishes whether the difference predates the candidate. The existing expected line is unchanged in the candidate. The whole ordinary GHC testsuite also remains open on the candidate.
+
+To reproduce the Showcase run, set `DEPENDENT_BASE_DIR` to the `dependent-base` subdirectory of the pinned library checkout. From the compiler checkout, run:
+
+```sh
+bash docs/dependent-haskell/check-showcase.sh "$ghc" "$("$ghc" --print-libdir)"
+```
 
 ## Run the compiler checks
 
