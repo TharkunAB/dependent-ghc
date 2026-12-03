@@ -53,5 +53,6 @@ for opt in O0 O2; do
         reject INLINE_WILDCARD GHC-43987 "$context"
         reject INLINE_PROGRAMMATIC GHC-43987 "$operand"
         reject INLINE_WRONG_RESULT GHC-25897 'match type'
+        reject INLINE_EXTENSION_OFF GHC-43987 "$context"
     )
 done

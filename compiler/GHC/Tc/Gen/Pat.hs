@@ -778,15 +778,20 @@ tc_ty_pat tp tv thing_inside
   , isTcTyVar tv, isSkolemTyVar tv
   , Just name <- plainTypePatBinder tp
   -- Checked type applications require this exact skolem in lexical scope.
-  = do { result <- tcExtendNameTyVarEnv [(name, tv)] thing_inside
-       ; return (mkTyVarTy tv, result) }
-  | otherwise
-  = do { (sig_wcs, sig_ibs, arg_ty) <- tcHsTyPat tp (varType tv)
-       ; _ <- unifyType Nothing arg_ty (mkTyVarTy tv)
-       ; result <- tcExtendNameTyVarEnv sig_wcs $
-                   tcExtendNameTyVarEnv sig_ibs $
-                   thing_inside
-       ; return (arg_ty, result) }
+  = do { enabled <- xoptM LangExt.DependentTypes
+       ; if enabled
+         then do { result <- tcExtendNameTyVarEnv [(name, tv)] thing_inside
+                 ; return (mkTyVarTy tv, result) }
+         else check_type_pattern }
+  | otherwise = check_type_pattern
+  where
+    check_type_pattern
+      = do { (sig_wcs, sig_ibs, arg_ty) <- tcHsTyPat tp (varType tv)
+           ; _ <- unifyType Nothing arg_ty (mkTyVarTy tv)
+           ; result <- tcExtendNameTyVarEnv sig_wcs $
+                       tcExtendNameTyVarEnv sig_ibs $
+                       thing_inside
+           ; return (arg_ty, result) }
 
 -- | Find the fresh name in an unannotated type-variable pattern.
 plainTypePatBinder :: HsTyPat GhcRn -> Maybe Name

@@ -1,5 +1,10 @@
-{-# LANGUAGE CPP, DataKinds, DependentTypes, PolyKinds, RankNTypes #-}
+{-# LANGUAGE CPP, DataKinds, PolyKinds, RankNTypes #-}
 {-# LANGUAGE ScopedTypeVariables, TypeAbstractions, TypeApplications #-}
+#if defined(INLINE_EXTENSION_OFF)
+{-# LANGUAGE NoDependentTypes #-}
+#else
+{-# LANGUAGE DependentTypes #-}
+#endif
 module Main (main) where
 
 import Control.Exception (ErrorCall, displayException, evaluate, try)
@@ -7,6 +12,11 @@ import Data.Proxy (Proxy(..))
 import GHC.TerminationMode (L, P)
 import SystemDELogicalCallbacksProvider
 
+#if defined(INLINE_EXTENSION_OFF)
+main :: IO ()
+main = case (atProgrammatic (\ @m -> Proxy @m), atZero (\ @m -> Proxy @m)) of
+  (Proxy, Proxy) -> pure ()
+#else
 ordinaryCallback :: forall (n %P :: Nat). Proxy n
 ordinaryCallback = Proxy
 
@@ -60,4 +70,5 @@ bad _ = atZero (\ @m -> callback @n)
 #elif defined(INLINE_WRONG_RESULT)
 bad :: Proxy 'Z
 bad = atZero (\ @m -> Proxy @'Z)
+#endif
 #endif
