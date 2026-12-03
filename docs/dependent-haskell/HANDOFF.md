@@ -1,0 +1,102 @@
+# Syntactic unification handoff
+
+**Paused on 2026-12-03.** The branch is `syntactic-unification` in
+`TharkunAB/dependent-ghc`. Its base is `85da58eb0a`.
+Start the next run by building the branch tip and testing the public GHC
+API. The last three code commits are work in progress. This branch has
+not passed the complete GHC testsuite.
+
+## What works from source
+
+With `DependentTypes`, a checked `TypeRep` result can reflect a function
+type written directly in a declaration body or a grouped conditional arm.
+The conditional can return an ordinary representation value in its other arm.
+
+```haskell
+{-# LANGUAGE DependentTypes #-}
+import Type.Reflection (TypeRep)
+
+example :: TypeRep (Int -> Bool)
+example = Int -> Bool
+
+pick :: Bool -> TypeRep (Int -> Bool) -> TypeRep (Int -> Bool)
+pick useDefault existing =
+  if useDefault then (Int -> Bool) else existing
+```
+
+The source-hidden client also checks guarded equations, both directions
+of the conditional, and laziness of the unused branch. Writing
+`(Bool -> Int)` where `TypeRep (Int -> Bool)` is expected fails with
+GHC-83865. Keep the parentheses in conditional arms. Allowing an
+unparenthesized arrow in both arms steals the view arrow from the valid
+pattern `f p (if p then not else id -> x) = x`.
+
+| Commit | Change and evidence |
+| --- | --- |
+| `10e9c2c07d`, `f3638c4cdd`, `6336fbdcd5` | Bare type syntax in ordinary and guarded declaration bodies and untyped expression quotes. Happy reported 1,055 rules, 1,848 states and no conflicts. All 31 selected grammar regressions passed. |
+| `cff5f1b1d1`, `bd4b4db4d5`, `c203baadac` | Shared arrow-modifier traversal, guide updates and shared ExactPrint traversal. Seven printer inputs preserved their source bytes and annotated trees. |
+| `d880eea19e` | The renamer builds an equal-precedence left-associative source type chain once. At 1,024 operators, renaming and typechecking allocated 182,466,448 bytes before and 53,106,480 after. Whole-process allocation fell 35.2%. The right-associative control allocated 0.26% more during renaming and typechecking. The registered performance test needs a matching performance baseline to enforce its tolerance. |
+| `bc5b307cac` | Checked conditional operands. Five registered cases passed. The source-hidden client passed at `-O0` and `-O2` with Core and STG lint. Ordinary hole diagnostics and a custom `ifThenElse` were checked separately. |
+| `2e8ba5b0fb` | Renamed and typechecked `ExprWithTySig` carry the written `::` or `∷` token, as `HsKindSig` does. Clients constructing this node must supply a `TokDcolon`. Use `noAnn` for generated syntax. The bootstrap compiled and linked the first compiler with this API. Stage 2 and its API clients still need verification. |
+| `828f2d23fe` | Preserve the colon in an unadorned retained type pattern. The old compiler lost both source spellings. An isolated fix recovered both spans and preserved runtime and warning output. The extended `ExprSigToken` test awaits the combined compiler. |
+| `f94c63ff8e` | Share rendering of an empty, singleton or multiple-constraint context between `HsQual` and `HsQualTy`. The isolated compile stopped because three compiler dependency interfaces were missing. The patch still needs compilation and output comparison. |
+
+## Build and verify
+
+Use the [GHC build prerequisites](../../README.md#building--installing).
+The bootstrap here used GHC 9.14.1 and Happy 2.1.7. The fork of
+`binary` publishes the required gitlink
+`4cc3fe29c8b7a0db036b1fa8aea9b3f7ec7e0238`.
+
+```sh
+git clone --branch syntactic-unification --single-branch https://github.com/TharkunAB/dependent-ghc.git
+cd dependent-ghc
+git config submodule.libraries/binary.url https://github.com/tritlo/binary.git
+git submodule update --init --recursive
+./boot
+GHC=ghc-9.14.1 ./configure
+hadrian/build -j6 --flavour=quick --docs=none \
+  'stage1.ghc.ghc.hs.opts += -O1' \
+  stage1:lib:ghc stage2:exe:ghc-bin stage2:exe:haddock
+```
+
+Build all GHC API consumers against this compiler. Retain the same
+optimization setting on subsequent builds. Run the focused suite first.
+
+```sh
+hadrian/build -j2 --flavour=quick --docs=none \
+  'stage1.ghc.ghc.hs.opts += -O1' test --test-way=normal \
+  --only='ExprSigToken T25121_status ReflectedRhs ReflectedIfWrong RtaStandaloneArrowWrong ArrowCaseArmAmbiguity PunnedArrowOperandWrong QuotedRequiredArrow LeftAssociativeTypeChain'
+```
+
+Then compare the normal-way renamer suite, required-type-argument tests
+and printer fixtures with the base. The recorded comparison set has 584
+baseline cases. Its candidate run was paused. Compare Haddock output for
+an ordinary module with a GADT and a symbolic constructor; check local
+links and both signature spellings. For the shared context renderer,
+compare expression and type output for `() =>`, one constraint, and
+multiple constraints in ASCII and Unicode, in normal and debug modes.
+Finally exchange source-hidden interfaces in both directions at `-O0`
+and `-O2` and run the whole GHC testsuite before proposing integration.
+The interface format for user programs is still 84.
+
+Two earlier tooling differences reproduced on the base as well. In
+`T24159_type_syntax_th_fail`, GHCi printed `42` where the golden expected
+GHC-31244. In `HaddockPromotedTermLinks`, missing boot-library docs and
+the spelling of an operator anchor affected the golden. Compare actual
+outputs on both compilers if either appears again.
+
+## Roadmap gap
+
+Proposal #281 defines how a term in a required type-argument position is
+read as a type. The fork also uses a known `TypeRep` result to check a
+type operand. Contexts that must infer an ordinary value still have
+their own rules. A punned name can require an explicit `type` herald.
+The parser still has distinct term and type productions. The syntax card
+remains partial. [Proposal #281](https://ghc-proposals.readthedocs.io/en/latest/proposals/0281-visible-forall.html) · [Roadmap](ROADMAP.md)
+
+For #25121, `HsExpr` and `HsType` remain distinct. The base census has
+34 matching and 26 mismatching field comparisons. The new golden expects
+36 and 24. Confirm those counts on the rebuilt GHC API. Promotion
+spelling, wildcard scope, and delimiter locations in type patterns are
+observable. Preserve them in any further representation change.
