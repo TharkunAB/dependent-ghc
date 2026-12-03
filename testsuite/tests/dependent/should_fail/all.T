@@ -481,6 +481,10 @@ test('UnverifiedUserRuleLocalFail',
 test('LocalOrdDefaultRule',
      [only_ways(['normal']), grep_errmsg(r'(GHC-[0-9]{5})', [1])],
      compile_fail, ['-O2'])
+test('ScopedGadtWrongEvidence',
+     [extra_files(['../should_run/NativeScopedRigidHeaderProvider.hs']),
+      grep_errmsg(r'(GHC-[0-9]{5})', [1])],
+     multimod_compile_fail, ['ScopedGadtWrongEvidence', '-v0'])
 test('UnverifiedUserRuleTransitiveFail',
      [only_ways(['normal']), grep_errmsg(r'(GHC-[0-9]{5})', [1])],
      compile_fail, ['-O2'])

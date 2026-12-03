@@ -45,7 +45,7 @@ import GHC.Tc.Errors.Ppr
 import GHC.Tc.Utils.Monad
 import GHC.Tc.Solver ( simplifyTopWanteds, solveEqualities, tcRewriteFamilyAxioms )
 import GHC.Tc.Solver.Monad ( bumpReductionDepthTcM, matchFamTcM, runTcS, runTcSEqualities )
-import GHC.Tc.Solver.Rewrite ( rewriteTyConAppArgsNom )
+import GHC.Tc.Solver.Rewrite ( rewriteType, rewriteTyConAppArgsNom )
 import GHC.Tc.Solver.Solve ( solveSimpleGivens )
 import GHC.Tc.Validity ( checkConstrainedSignature )
 import GHC.Tc.Utils.Unify
@@ -143,6 +143,7 @@ import Data.Data ( Data, cast, gmapQ )
 import Data.Function
 import Data.List ( find, sortOn )
 import qualified Data.List.NonEmpty as NE
+import Data.Functor.Identity (Identity(..))
 import qualified Data.Map.Strict as Map
 import Data.Semigroup
 
@@ -3110,6 +3111,48 @@ tcRetainedListElementType declared (field@(L _ HsVar{}) : fields)
 tcRetainedListElementType declared (_ : fields)
   = tcRetainedListElementType declared fields
 
+-- | Use a type fixed by branch evidence before selecting a dictionary.
+-- See Note [GADT refinement before dictionary selection].
+refineScopedChoices :: Traversable f => CtOrigin -> Type -> f Type -> TcM (Maybe (f Type))
+refineScopedChoices origin sigma choices
+  | any rigid choices = do
+      givens <- getLexicalGivens
+      if null givens || any (not . nominalBranchEquality . varType) givens
+                     || not (hasScopedDictionaryPrefix sigma)
+        then pure Nothing
+        else do
+          loc <- getCtLocM origin (Just TypeLevel)
+          let given_loc = mkGivenLoc (ctLocLevel loc) (getSkolemInfo unkSkol) (ctLocEnv loc)
+              refine ty | rigid ty = do
+                           target <- rewriteType loc ty
+                           pure $ if noFreeVarsOfType target && typeKind ty `tcEqType` typeKind target
+                                    then target else ty
+                        | otherwise = pure ty
+          Just . fst <$> runTcS (solveSimpleGivens (mkGivens given_loc givens) >> traverse refine choices)
+  | otherwise = pure Nothing
+  where
+    rigid ty = case getTyVar_maybe ty of
+      Just tv -> isTcTyVar tv && isSkolemTyVar tv
+      Nothing -> False
+
+-- | Select family-free nominal Givens when observing a branch equality.
+nominalBranchEquality :: PredType -> Bool
+nominalBranchEquality p
+  | not (isFamFreeTy p) = False
+  | Just (Nominal, _, _) <- getEqPredTys_maybe p = True
+  | Just (cls, _) <- getClassPredTys_maybe p = cls == eqClass || cls == heqClass
+  | otherwise = False
+
+{- Note [GADT refinement before dictionary selection]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Suppose a constructor pattern gives a ~ Bool. The call sized @a False
+can instantiate sized at Bool before selecting its Size dictionary.
+Use only the branch's nominal equalities. The argument and its replacement
+must have the same kind. Keep the written or inferred choice when a class
+Given is in scope. Such a Given can supply a different implementation
+for the same ground class predicate.
+-}
+
 -- | Refine a declared argument type with actual lexical constructor Givens.
 -- Keep the argument Id and its stored type unchanged.
 -- See Note [Declared retained argument refinement].
@@ -4453,8 +4496,14 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
                                     _ -> pure ()
                                 ; return (wrap, rho, plan) }
                   Just choices -> do
-                    { let (inst_tys, rest) = splitAt (length tvs) choices
-                          subst = Subst.zipTvSubst (map snd tvs) inst_tys
+                    { let (supplied, rest) = splitAt (length tvs) choices
+                    ; mb_refined <- refineScopedChoices fun_orig body2 supplied
+                    ; let vars = map snd tvs
+                          (inst_tys, subst) = case mb_refined of
+                            Just refined
+                              | let new_subst = Subst.zipTvSubst vars refined
+                              , and (zipWith (substKindAgrees new_subst) vars refined) -> (refined, new_subst)
+                            _ -> (supplied, Subst.zipTvSubst vars supplied)
                     ; unless (tvs `equalLength` inst_tys
                               && and (zipWith (substKindAgrees subst) (map snd tvs) inst_tys)) $
                         pprPanic "tcInstFun: invalid retained instantiations"
@@ -4631,8 +4680,12 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
     go1 plan fun_orig pos acc fun_ty ( ETypeArg { ea_loc_span = ctxt, ea_hs_ty = hs_ty
                                              , ea_ty_source = source }
                                   : rest_args )
-      = do { (ty_arg, inst_ty) <- tcVTA fun_conc_tvs fun_ty source hs_ty
-           ; let arg' = ETypeArg { ea_loc_span = ctxt, ea_hs_ty = hs_ty
+      = do { (written, original) <- tcVTA fun_conc_tvs fun_ty source hs_ty
+           ; choice <- refineScopedChoices fun_orig fun_ty (Identity written)
+           ; let (ty_arg, inst_ty) = case choice of
+                   Just (Identity ty) -> (ty, piResultTy fun_ty ty)
+                   Nothing -> (written, original)
+                 arg' = ETypeArg { ea_loc_span = ctxt, ea_hs_ty = hs_ty
                                  , ea_ty_source = source, ea_ty_arg = ty_arg }
            ; go plan fun_orig pos (arg' : acc) inst_ty rest_args }
 
@@ -7414,7 +7467,7 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
         refine_lexical_givens dom
           | Just (tc, args) <- tcSplitTyConApp_maybe dom
           , all (\a -> isFamFreeTy a && isFamFreeTy (typeKind a)) args = do
-              givens <- filter (nominal_eq_pred . varType) <$> getLexicalGivens
+              givens <- filter (nominalBranchEquality . varType) <$> getLexicalGivens
               if null givens then pure dom else do
                 loc_ct <- getCtLocM (OccurrenceOf (dataConName dc)) (Just TypeLevel)
                 let given_loc = mkGivenLoc (ctLocLevel loc_ct) (getSkolemInfo unkSkol) (ctLocEnv loc_ct)
@@ -7423,12 +7476,6 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
                   rewriteTyConAppArgsNom loc_ct tc args
                 pure dom'
           | otherwise = pure dom
-
-        nominal_eq_pred p
-          | not (isFamFreeTy p) = False
-          | Just (Nominal, _, _) <- getEqPredTys_maybe p = True
-          | Just (cls, _) <- getClassPredTys_maybe p = cls == eqClass || cls == heqClass
-          | otherwise = False
 
         indexed domain = do
           let tvs = dataConUserTyVars dc
