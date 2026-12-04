@@ -23,14 +23,8 @@ NativeUnsaturatedPatternRejects.hs:19:3: error: [GHC-83865]
 NativeUnsaturatedPatternRejects.hs:22:74: error: [GHC-25897]
     • Couldn't match expected kind ‘GHC.Internal.Types.Matchable’
                   with actual kind ‘m’
-      ‘m’ is a (rigid, skolem) type variable
-        of unknown origin
-        bound at NativeUnsaturatedPatternRejects.hs:22:18
-      No skolem info - we could not find the origin of the following variables [(UnkSkol (please report this as a bug)
-                                                                                 Call stack:,
-                                                                                 [m])]
-      This should not happen, please report it as a bug following the instructions at:
-      https://gitlab.haskell.org/ghc/ghc/wikis/report-a-bug
-      Call stack:
+      ‘m’ is a rigid type variable bound by
+        the instance declaration
+        at NativeUnsaturatedPatternRejects.hs:22:74-85
     • In the instance declaration for ‘CRigid (f x)’
 

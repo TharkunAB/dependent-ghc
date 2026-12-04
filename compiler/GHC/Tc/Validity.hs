@@ -19,14 +19,15 @@ module GHC.Tc.Validity (
   ) where
 
 import GHC.Prelude
+import GHC.Data.Bag ( unitBag )
 import GHC.Data.FastString
 
 import GHC.Data.Maybe
 
 -- friends:
-import GHC.Tc.Utils.Unify    ( checkConstraints, tcSubTypeAmbiguity, unifyTypeAndEmit )
+import GHC.Tc.Utils.Unify    ( buildTvImplication, checkConstraints, tcSubTypeAmbiguity, unifyTypeAndEmit )
 import GHC.Tc.Utils.Instantiate ( tcInstSkolTyVarsX )
-import GHC.Tc.Solver         ( simplifyAmbiguityCheck, pushLevelAndSolveEqualities )
+import GHC.Tc.Solver         ( simplifyAmbiguityCheck, pushLevelAndSolveEqualitiesX )
 import GHC.Tc.Solver.Monad   ( runTcS, setTcSMode, TcSMode(..), vanillaTcSMode )
 import GHC.Tc.Solver.Solve   ( solveWanteds )
 import GHC.Tc.Instance.Class ( matchGlobalInst, ClsInstResult(..), AssocInstInfo(..) )
@@ -37,7 +38,7 @@ import GHC.Tc.Types.ErrCtxt
 import GHC.Tc.Types.Rank
 import GHC.Tc.Errors ( reportAllUnsolved )
 import GHC.Tc.Errors.Types
-import GHC.Tc.Types.Constraint ( userTypeError_maybe, mkNonCanonical, wc_simple, wc_impl, ic_wanted, ctPred )
+import GHC.Tc.Types.Constraint ( userTypeError_maybe, mkNonCanonical, wc_simple, wc_impl, ic_wanted, ctPred, isEmptyWC, mkImplicWC )
 import GHC.Tc.Utils.TcMType (newEvVars, newWanted, newMetaTyVarsX)
 import GHC.Tc.Utils.Env (tcLookupId, tcLookupLcl_maybe, tcExtendIdEnv)
 import GHC.Tc.Utils.TcType
@@ -3925,9 +3926,25 @@ checkPatternMatchability mb_qtvs skol_info record head_ty
   = pure ()
   | Just (ma, _, _) <- splitPiTy_maybe (typeKind head_ty)
   , not (ma `eqType` matchableDataConTy)
-  = do { co <- pushLevelAndSolveEqualities skol_info [] $
-                 unifyTypeAndEmit KindLevel (origin ma) ma matchableDataConTy
-       ; record co }
+  = do { -- Skolemise free rigid variables in ma at the pushed level so
+         -- unsolved matchability errors report their instance origin
+         -- instead of UnkSkol.
+         let free_tvs = scopedSort [ tv | tv <- tyCoVarsOfTypeList ma, isTyVar tv ]
+             in_scope = mkInScopeSet (tyCoVarsOfType ma)
+       ; (tclvl, wanted, (skol_tvs, co_skol)) <-
+           pushLevelAndSolveEqualitiesX "checkPatternMatchability" $ do
+             { info <- mkSkolemInfo skol_info
+             ; (to_skol, skol_tvs) <- tcInstSkolTyVarsX info (mkEmptySubst in_scope) free_tvs
+             ; let ma_skol = substTy to_skol ma
+             ; co <- unifyTypeAndEmit KindLevel (origin ma_skol) ma_skol matchableDataConTy
+             ; pure (skol_tvs, co) }
+       ; if isEmptyWC wanted
+         then do { co_zonked <- liftZonkM $ zonkCo co_skol
+                 ; let back_subst = mkTvSubst in_scope (mkVarEnv (zip skol_tvs (mkTyVarTys free_tvs)))
+                 ; record (substCo back_subst co_zonked) }
+         else checkNoErrs $ do
+                { implic <- buildTvImplication skol_info skol_tvs tclvl wanted
+                ; reportAllUnsolved (mkImplicWC (unitBag implic)) } }
   | otherwise = pure ()
   where
     origin ma = TypeEqOrigin { uo_actual = ma, uo_expected = matchableDataConTy
