@@ -591,3 +591,4 @@ test('ClosedEvalNestedNumeralO2',
      multimod_compile, ['ClosedEvalNestedNumeral', '-v0 -O2 -dcore-lint -dstg-lint'])
 test('NativeRetainedFullLaziness', normal, compile, ['-O2 -dcore-lint -dstg-lint'])
 test('UninterpTablePreInline', normal, compile, ['-O2 -dcore-lint -dstg-lint'])
+test('SpecConstrDepRuleMatch', normal, compile, ['-O2 -dcore-lint -dstg-lint'])

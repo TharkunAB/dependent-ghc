@@ -47,19 +47,20 @@ import GHC.Driver.Ppr( showSDoc )
 
 import GHC.Core         -- All of it
 import GHC.Core.Subst
-import GHC.Core.Dependent (hasNativeDependentExprRhs)
+import GHC.Core.Dependent (hasNativeDependentExprRhs, mayHaveNativeDepFunType)
 import GHC.Core.Predicate (isDictId, tyCoVarsOfTypeWellScoped)
 import GHC.Core.SimpleOpt ( exprIsLambda_maybe )
 import GHC.Core.FVs       ( exprFreeVars, bindFreeVars
                           , rulesFreeVarsDSet, orphNamesOfExprs )
-import GHC.Core.Utils     ( exprType, stripTicksTopT, stripTicksTopE
+import GHC.Core.Utils     ( exprType, applyTypeToArgs_maybe
+                          , stripTicksTopT, stripTicksTopE
                           , isJoinBind, mkCastMCo )
 import GHC.Core.Ppr       ( pprRules )
 import GHC.Core.Unify as Unify ( ruleMatchTyKiX )
 import GHC.Core.Type as Type
    ( Type, extendTvSubst, extendCvSubst
    , substTy, getTyVar_maybe, anyFreeVarsOfType, typeKind, isNativeIndexFunctionId )
-import GHC.Core.TyCo.Compare (eqType)
+import GHC.Core.TyCo.Compare (eqType, eqTypeIgnoringMultiplicity)
 import GHC.Core.TyCo.Ppr( pprParendType )
 import GHC.Core.Coercion as Coercion
 import GHC.Core.Tidy     ( tidyRules )
@@ -782,7 +783,7 @@ matchRule opts rule_env _is_active fn args _rough_args
   = do { guard (roBuiltinRules opts)
        ; match_fn opts rule_env fn args }
 
-matchRule _opts rule_env is_active _fn target_es rough_args
+matchRule _opts rule_env is_active fn target_es rough_args
           rule@(Rule { ru_act = act, ru_rough = tpl_tops
                      , ru_bndrs = tpl_vars, ru_args = tpl_args, ru_rhs = rhs })
   | not (is_active act)
@@ -791,10 +792,61 @@ matchRule _opts rule_env is_active _fn target_es rough_args
   = Nothing
   | otherwise
   = do { (matched_es, float_bs) <- matchExprs rule_env tpl_vars tpl_args target_es
-        ; return (RM { rm_rule  = rule
-                     , rm_rhs   = mkLams tpl_vars rhs
-                     , rm_args  = matched_es
-                     , rm_floats = float_bs }) }
+       ; let rhs_lam = mkLams tpl_vars rhs
+       -- See Note [Dependent type preservation in RULE matching].
+       ; guard (ruleMatchPreservesType fn tpl_args target_es rhs_lam matched_es)
+       ; return (RM { rm_rule  = rule
+                    , rm_rhs   = rhs_lam
+                    , rm_args  = matched_es
+                    , rm_floats = float_bs }) }
+
+{- Note [Dependent type preservation in RULE matching]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Under DependentTypes, the type of an application can depend on a retained
+value or dictionary argument. For example:
+
+    fieldTarget :: forall (sub :: Bool).
+                   foreach (es :: List Bool) -> Field es sub -> Is sub
+    RULE "SC:fieldTarget0" forall (sub :: Bool).
+      fieldTarget @sub [] = $sfieldTarget @sub
+
+The rule itself is well typed because both sides have type
+@Field '[] sub -> Is sub@. Now consider a call inside an unrefined case branch:
+
+    case es of
+      [] -> ... fieldTarget @sub es rest ...
+
+Here @es@ unfolds to @[]@ in the simplifier environment, so 'matchExprs'
+expands @es@ via Note [Expanding variables] and matches the template @[]@.
+However, the call prefix @fieldTarget @sub es@ has type
+@Field es sub -> Is sub@, whereas @$sfieldTarget @sub@ has type
+@Field '[] sub -> Is sub@. Without a nominal coercion between @es@ and @'[]@,
+rewriting the call prefix makes the application to @rest :: Field es sub@
+ill typed.
+
+Similarly, if the rule RHS binds a retained 'DepFunTy' or 'DepDictTy' binder,
+the matched argument in 'matched_es' must satisfy that binder's domain check.
+
+When either @idType fn@ or @exprType rhs_lam@ may contain a 'DepFunTy' or
+'DepDictTy' on its function spine, 'ruleMatchPreservesType' checks that both
+the matched LHS prefix and the instantiated RHS apply cleanly and produce the
+same type (ignoring multiplicities, matching 'lintCoreRule'). Ordinary
+non-dependent rules fail the fast spine check immediately.
+-}
+
+ruleMatchPreservesType :: Id -> [CoreExpr] -> [CoreExpr] -> CoreExpr -> [CoreExpr] -> Bool
+ruleMatchPreservesType fn tpl_args target_es rhs_lam matched_es
+  | not (mayHaveNativeDepFunType fn_ty)
+  , not (mayHaveNativeDepFunType rhs_ty)
+  = True
+  | Just lhs_res_ty <- applyTypeToArgs_maybe fn_ty (take (length tpl_args) target_es)
+  , Just rhs_res_ty <- applyTypeToArgs_maybe rhs_ty matched_es
+  = lhs_res_ty `eqTypeIgnoringMultiplicity` rhs_res_ty
+  | otherwise
+  = False
+  where
+    fn_ty  = idType fn
+    rhs_ty = exprType rhs_lam
 
 matchExprs :: HasDebugCallStack
            => InScopeEnv -> [Var] -> [CoreExpr] -> [CoreExpr]
