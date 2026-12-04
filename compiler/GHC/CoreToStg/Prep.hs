@@ -49,7 +49,7 @@ import GHC.Core.Coercion
 import GHC.Core.Predicate ( mkNomEqPred )
 import GHC.Core.TyCon
 import GHC.Core.DataCon
-import GHC.Core.Opt.OccurAnal ( occurAnalyseExpr_Prep )
+import GHC.Core.Opt.OccurAnal ( occurAnalyseExpr_Prep, occurAnalyseNativeExpr )
 import GHC.Core.SimpleOpt ( joinPointBinding_maybe, joinPointBindings_maybe )
 
 import GHC.Data.Maybe
@@ -313,11 +313,12 @@ lets first. See Note [Native Core Lint is opt-in] in GHC.Driver.Main.Passes.
 deFloatTop must also preserve bindings that occur only in native type
 indices. Ordinary occurrence analysis does not count these runtime Ids.
 It can delete their bindings and leave an index out of scope. The native
-path therefore skips occurAnalyseExpr_Prep. corePrepExpr does not call
-deFloatTop and needs no corresponding change. When a retained trivial
-alias floats to top level, reset its demand to topDmd in mkNonRecFloat.
-Top-level static indirections have no entry info table and cannot use a
-local SingleEntry demand.
+path therefore uses occurAnalyseNativeExpr instead of occurAnalyseExpr_Prep,
+removing dead local bindings while preserving every annotation dependency.
+corePrepExpr does not call deFloatTop and needs no corresponding change. When
+a retained trivial alias floats to top level, reset its demand to topDmd in
+mkNonRecFloat. Top-level static indirections have no entry info table and
+cannot use a local SingleEntry demand.
 
 This restriction preserves lazy bindings. Agda's application and runtime
 irrelevance rules do not justify forcing a Haskell runtime index; see
@@ -3371,7 +3372,8 @@ deFloatTop native floats
 
     -- See Note [Dead code in CorePrep]
     -- See Note [CorePrep for retained dependent programs].
-    get_bind bind | native = bind
+    get_bind (NonRec x e) | native = NonRec x (occurAnalyseNativeExpr e)
+    get_bind (Rec xes)    | native = Rec [(x, occurAnalyseNativeExpr e) | (x, e) <- xes]
     get_bind (NonRec x e) = NonRec x (occurAnalyseExpr_Prep e)
     get_bind (Rec xes)    = Rec [(x, occurAnalyseExpr_Prep e) | (x, e) <- xes]
 
