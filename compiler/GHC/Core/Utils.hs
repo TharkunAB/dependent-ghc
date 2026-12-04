@@ -44,7 +44,7 @@ module GHC.Core.Utils (
 
         -- * Manipulating data constructors and types
         exprToType,
-        applyTypeToArgs, applyTypeToArgHoles, isVacuousRetainedBinder,
+        applyTypeToArgs, applyTypeToArgs_maybe, applyTypeToArgHoles, isVacuousRetainedBinder,
         dataConRepInstPat, dataConRepFSInstPat, dataConOrigInstPat,
         isEmptyTy, normSplitTyConApp_maybe,
 
@@ -79,7 +79,7 @@ import GHC.Core.Ppr
 import GHC.Core.FVs( exprFreeVars, exprsFreeVars, bindFreeVars )
 import GHC.Core.DataCon
 import GHC.Core.Type as Type
-import GHC.Core.TyCo.Rep ( Type(DepDictTy, DepFunTy, FunTy, ft_af, ft_ma, ft_mult, ft_arg, ft_res) )
+import GHC.Core.TyCo.Rep ( Type(DepDictTy, DepFunTy, ForAllTy, FunTy, ft_af, ft_ma, ft_mult, ft_arg, ft_res) )
 import GHC.Core.TyCo.Subst ( hasRuntimeIdTy, substNativeIndexBndr )
 import GHC.Core.Predicate( isEqPred )
 import GHC.Core.Predicate( isUnaryClass )
@@ -120,7 +120,7 @@ import GHC.Utils.Outputable
 import GHC.Utils.Panic
 import GHC.Utils.Misc
 
-import Control.Monad       ( guard )
+import Control.Monad       ( foldM, guard )
 import Data.ByteString     ( ByteString )
 import Data.Function       ( on )
 import Data.List           ( sort, sortBy, partition, zipWith4, mapAccumL )
@@ -348,6 +348,62 @@ applyTypeToArgs op_ty args
     panic_msg as = vcat [ text "Type:" <+> ppr op_ty
                         , text "Args:" <+> ppr args
                         , text "Args':" <+> ppr as ]
+
+-- | Total version of 'applyTypeToArgs' that returns 'Nothing' when an argument
+-- does not satisfy a 'DepFunTy', 'DepDictTy', 'ForAllTy', or 'FunTy' arrow.
+applyTypeToArgs_maybe :: Type -> [CoreExpr] -> Maybe Type
+applyTypeToArgs_maybe op_ty args
+  = go_val emptyVarEnv [] op_ty args
+  where
+    flush id_env rev_args ty
+      | isEmptyVarEnv id_env || not (hasRuntimeIdTy ty) = ty
+      | otherwise
+      = let in_scope = mkInScopeSet (tyCoVarsOfType ty `unionVarSet` exprsFreeVars rev_args)
+        in substTy (Subst in_scope id_env emptyVarEnv emptyVarEnv) ty
+
+    go_val id_env rev_args ty [] = Just (flush id_env rev_args ty)
+    go_val id_env rev_args ty (Type t : rest)
+      = go_ty_args (flush id_env rev_args ty) [t] rest
+    go_val id_env rev_args ty (Coercion co : rest)
+      = go_ty_args (flush id_env rev_args ty) [mkCoercionTy co] rest
+    go_val id_env rev_args ty (arg : rest)
+      | DepDictTy b res_ty <- coreFullView ty
+      = let b_ty = flush id_env rev_args (varType b)
+        in case arg of
+             Var dict
+               | isNativeClassDictionaryId b
+               , isNativeClassDictionaryId dict
+               , b_ty `eqType` varType dict
+               -> go_val (extendVarEnv id_env b arg) (arg : rev_args) res_ty rest
+             _ -> Nothing
+    go_val id_env rev_args ty (arg : rest)
+      | DepFunTy _ b res_ty <- coreFullView ty
+      = let b' | isEmptyVarEnv id_env || not (hasRuntimeIdTy (varType b)) = b
+               | otherwise = setVarType b (flush id_env rev_args (varType b))
+        in if isNativeOpaqueValueId b' && retainedAppArgMatches b' arg
+             then go_val (extendVarEnv id_env b arg) (arg : rev_args) res_ty rest
+             else if isVacuousRetainedBinder b res_ty
+               then go_val (delVarEnv id_env b) rev_args res_ty rest
+               else Nothing
+    go_val id_env rev_args ty (_ : rest)
+      | Just (_, _, _, _, res_ty) <- splitFunTy_maybe ty
+      = go_val id_env rev_args res_ty rest
+    go_val _ _ _ _ = Nothing
+
+    go_ty_args ty rev_tys (Type t : rest)
+      = go_ty_args ty (t : rev_tys) rest
+    go_ty_args ty rev_tys (Coercion co : rest)
+      = go_ty_args ty (mkCoercionTy co : rev_tys) rest
+    go_ty_args ty rev_tys rest
+      = do { ty' <- foldM pi_res_maybe ty (reverse rev_tys)
+           ; go_val emptyVarEnv [] ty' rest }
+
+    pi_res_maybe ty arg = case coreFullView ty of
+      FunTy { ft_res = res } -> Just res
+      ForAllTy _ (Bndr tv _) res ->
+        let in_scope = mkInScopeSet (tyCoVarsOfType arg `unionVarSet` tyCoVarsOfType ty)
+        in Just (substTy (extendTCvSubst (mkEmptySubst in_scope) tv arg) res)
+      _ -> Nothing
 
 -- | Compute the substituted hole type before each argument in an application
 -- spine in one left-to-right pass over the head type.
