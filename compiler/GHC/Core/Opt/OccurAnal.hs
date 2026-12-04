@@ -29,7 +29,7 @@ module GHC.Core.Opt.OccurAnal (
     OccurAnalOpts(..), SimplCoreMode(..),
     occurAnalysePgm,
     occurAnalyseExpr, occurAnalyseExprWithMode, occurAnalyseBndrsAndExpr,
-    occurAnalyseNativeExpr, canDropNativeLocalBinding,
+    occurAnalyseNativeExpr, occurAnalyseNativeExprExcept, canDropNativeLocalBinding,
     occurAnalyseExpr_Prep,
     zapLambdaBndrs
   ) where
@@ -103,36 +103,71 @@ occurAnalyseExprWithMode mode expr = expr'
 -- | Remove unused lazy local bindings without rewriting dependent scope.
 -- See Note [Native dead local bindings].
 occurAnalyseNativeExpr :: CoreExpr -> CoreExpr
-occurAnalyseNativeExpr expr
+occurAnalyseNativeExpr = occurAnalyseNativeExprExcept emptyVarSet
+
+-- | Like 'occurAnalyseNativeExpr', but keep every binding in the excluded set.
+occurAnalyseNativeExprExcept :: VarSet -> CoreExpr -> CoreExpr
+occurAnalyseNativeExprExcept protected expr
   | hasExistentialExpr expr = expr  -- See Note [Native dead local bindings].
-  | otherwise = go (freeVars expr)
+  | otherwise = loop expr
   where
-    opts = (occ_opts initOccEnv) { oa_can_drop = canDropNativeLocalBinding }
+    opts = (occ_opts initOccEnv)
+             { oa_can_drop = \b -> canDropNativeLocalBinding b
+                                   && not (b `elemVarSet` protected) }
+
+    -- Repeat only when a pass dropped at least one binding, so chains of dead
+    -- local lets (such as nested pattern-match failure handlers) are removed.
+    loop e = case go (freeVars e) of
+      (True,  e') -> loop e'
+      (False, e') -> e'
 
     -- | Rebuild the tree and remove eligible dead local bindings.
-    go :: CoreExprWithFVs -> CoreExpr
+    go :: CoreExprWithFVs -> (Bool, CoreExpr)
     go (_, AnnLet (AnnNonRec b _) body)
       | oa_can_drop opts b
       , not (b `elemDVarSet` freeVarsOf body)
-      = go body
-    go (_, AnnLet bind body) = Let (go_bind bind) (go body)
-    go (_, AnnVar v) = Var v
-    go (_, AnnLit lit) = Lit lit
-    go (_, AnnLam b body) = Lam b (go body)
-    go (_, AnnApp fun arg) = App (go fun) (go arg)
+      = let (_, body') = go body
+        in (True, body')
+    go (_, AnnLet bind body)
+      = let (d1, bind') = go_bind bind
+            (d2, body') = go body
+        in (d1 || d2, Let bind' body')
+    go (_, AnnVar v) = (False, Var v)
+    go (_, AnnLit lit) = (False, Lit lit)
+    go (_, AnnLam b body)
+      = let (d, body') = go body in (d, Lam b body')
+    go (_, AnnApp fun arg)
+      = let (d1, fun') = go fun
+            (d2, arg') = go arg
+        in (d1 || d2, App fun' arg')
     go (_, AnnCase scrut b ty alts)
-      = Case (go scrut) b ty [Alt con bs (go rhs) | AnnAlt con bs rhs <- alts]
-    go (_, AnnCast expr (_, co)) = Cast (go expr) co
-    go (_, AnnTick tick expr) = Tick tick (go expr)
-    go (_, AnnType ty) = Type ty
-    go (_, AnnCoercion co) = Coercion co
-    go e@(_, AnnPack{}) = deAnnotate e
-    go e@(_, AnnUnpack{}) = deAnnotate e
+      = let (ds, scrut') = go scrut
+            (da, alts')  = mapAccumL go_alt False alts
+        in (ds || da, Case scrut' b ty alts')
+      where
+        go_alt acc (AnnAlt con bs rhs)
+          = let (d, rhs') = go rhs
+            in (acc || d, Alt con bs rhs')
+    go (_, AnnCast expr (_, co))
+      = let (d, expr') = go expr in (d, Cast expr' co)
+    go (_, AnnTick tick expr)
+      = let (d, expr') = go expr in (d, Tick tick expr')
+    go (_, AnnType ty) = (False, Type ty)
+    go (_, AnnCoercion co) = (False, Coercion co)
+    go e@(_, AnnPack{}) = (False, deAnnotate e)
+    go e@(_, AnnUnpack{}) = (False, deAnnotate e)
 
     -- | Keep binding group order and visit each retained RHS.
-    go_bind :: CoreBindWithFVs -> CoreBind
-    go_bind (AnnNonRec b rhs) = NonRec b (go rhs)
-    go_bind (AnnRec pairs) = Rec [(b, go rhs) | (b, rhs) <- pairs]
+    go_bind :: CoreBindWithFVs -> (Bool, CoreBind)
+    go_bind (AnnNonRec b rhs)
+      = let (d, rhs') = go rhs in (d, NonRec b rhs')
+    go_bind (AnnRec pairs)
+      = let (d, pairs') = mapAccumL go_pair False pairs
+        in (d, Rec pairs')
+      where
+        go_pair acc (b, rhs)
+          = let (d, rhs') = go rhs
+            in (acc || d, (b, rhs'))
 
 -- | Check whether removing a lazy local binding preserves protected metadata.
 canDropNativeLocalBinding :: Var -> Bool
@@ -165,9 +200,11 @@ checks witness scope before it removes an adjacent pair of operations.
 
 Reconstruct every other node with its original binders and annotations.
 Do not infer occurrence counts, swap case binders, create joins or split
-recursive groups. Keep the original annotations after removing an inner
-binding. They can retain extra outer bindings; they cannot omit a surviving
-dependency. This is one conservative pass, not a fixed-point analysis.
+recursive groups. If a pass drops at least one binding, run the pass again on
+the smaller expression so chained dead bindings (such as nested pattern-match
+failure handlers) are also removed. Each pass keeps the original annotations
+until the next pass recomputes freeVars, so it can never omit a surviving
+dependency.
 
 Agda separates complete free-variable queries from runtime usage analysis; see
 Choudhury et al. (POPL 2021) and Note [The binder-swap substitution].
@@ -2777,14 +2814,18 @@ occAnal env (Tick tickish body)
 
 -- Pack carries the representation of its payload. Treat the payload as
 -- non-tail until join-point lowering can see through the erased package.
+-- Neither Pack nor Unpack duplicates evaluation, so markAllNonTail suffices
+-- while static type/witness references stay Many via addManyOccs.
 occAnal env (Pack schema witness payload)
-  = WUD (addManyOccs (markAllManyNonTail usage) static) (Pack schema witness payload')
+  = WUD (addManyOccs (markAllNonTail usage) static) (Pack schema witness payload')
   where
     WUD usage payload' = occAnal (setNonTailCtxt OccVanilla env) payload
     static = occTypeUses env schema `unionVarSet` occTypeUses env witness
 
 -- The package is a lazy binding for the body. Only the body sees the
 -- witness and payload binders, and only the body is in tail position.
+-- Mark package occurrences Many and non-tail so strict let-bound packages
+-- stay outside Unpack for CorePrep demand lowering and never become join points.
 occAnal env (Unpack witness payload package body)
   = WUD (markAllManyNonTail package_usage `andUDs` body_usage)
         (Unpack witness payload' package' body')
