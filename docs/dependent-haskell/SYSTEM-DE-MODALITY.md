@@ -204,6 +204,8 @@ The initial logical fragment accepts finite constructor trees and locally bound 
 
 For general positive datatypes, define the interpretation of admissible values. Prove the constructor, recursor, substitution and conversion cases. For recursive source definitions and closed type families, check coverage over the reachable pattern vectors and justify termination across the recursive group. A totality verdict can select candidates to check. A checked logical derivation must survive substitution, separate compilation and optimization.
 
+Logical consistency (`Void` uninhabited in the logical fragment) requires more than type safety, erasure, and termination alone. Every logical datatype must be strictly positive, and unguarded recursive `newtype` declarations must be rejected in `%L`. Logical sorts also require universe stratification because an impredicative `Type :: Type` admits Hurkens' paradox even without general recursion and with strict positivity. Once termination, strict positivity, and universe stratification hold together, a normalization proof (for example, Normalization by Evaluation) for the logical fragment yields consistency from progress and canonical forms, respecting Gödel's second incompleteness constraint on metatheory universe strength. [Logical soundness obligations](specs/logical-equality.rst)
+
 ## Correspondence with the paper
 
 The paper writes `Γ₀` for the inner congruence context, denoted `Δ` here. A rule below is supported only for the listed checked operation. The paper's proofs concern its own calculus. The GHC tests exercise particular elaborations and runtime observations. [Paper §§3–4, Figures 3, 4 and 6 on pp. 10, 12 and 16](https://doi.org/10.1145/3607852)

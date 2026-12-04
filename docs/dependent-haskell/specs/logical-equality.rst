@@ -105,6 +105,38 @@ The following obligations define the full target.
   Tests of GHC, and the finite-motive proof in this repository, answer
   narrower questions.
 
+Logical soundness obligations
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Type safety and erasure simulation do not by themselves establish logical
+consistency (that ``Void`` has no closed inhabitant in the logical fragment).
+Bridging that gap requires four conditions together:
+
+1. **Termination modality and mode separation.** Ban general recursion,
+   partial matches (``patError``), exceptions, ``IO``, and ``unsafeCoerce``
+   from the logical fragment (``%L``). Admit only structural or well-founded
+   recursion. Prove mode separation so programmatic (``%P``) terms cannot
+   enter logical positions, including erased arguments and equality witnesses.
+2. **Strict positivity and guarded recursive newtypes.** Require every
+   logical datatype to be strictly positive (a non-strictly-positive type such
+   as ``data Bad = Bad (Bad -> Void)`` inhabits ``Void`` without general
+   recursion) and reject unguarded recursive ``newtype`` declarations in the
+   logical fragment.
+3. **Universe stratification.** GHC currently inherits ``Type :: Type``. Even
+   without general recursion and with strict positivity, an impredicative
+   self-typed universe admits Hurkens' paradox and produces a closed logical
+   inhabitant of ``Void``. Logical consistency therefore requires universe
+   stratification (such as predicative levels ``Type 0 : Type 1 : ...``) for
+   logical sorts, rather than relying on termination and positivity alone.
+4. **Normalization to consistency.** Once the logical fragment enforces
+   conditions (1)–(3), prove normalization (for example, Normalization by
+   Evaluation or a semantic logical-relations model) for the logical fragment.
+   Normalization together with progress and canonical forms yields
+   uninhabitedness of ``Void``, subject to Gödel's second incompleteness
+   theorem: proving consistency for logical universe levels below ``n``
+   requires a metatheory of at least level ``n`` (for example, ``n + 1``
+   universes or an external universe-stratified prover).
+
 Totality checking
 ~~~~~~~~~~~~~~~~~
 
@@ -188,6 +220,37 @@ Source syntax and scope
    import, forward, or call a function whose interface has a logical binder
    with the extension off. The signature imposes the same obligation at
    every call site.
+
+Module-local default extensions (future stage)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Once the logical-mode surface extension stabilizes, a follow-up stage can add
+a pair of module-local default extensions mirroring ``-XStrict`` and
+``-XStrictData``: tentatively ``-XLogical`` and ``-XLogicalData``. Both
+extensions require or imply the logical-mode extension, and ``-XLogical``
+implies ``-XLogicalData`` just as ``-XStrict`` implies ``-XStrictData``.
+
+* **``-XLogicalData``.** Every ``data`` and ``newtype`` declaration in the
+  module defaults to the logical fragment (strict positivity, guarded
+  recursion, logical constructor arrows, and universe checking once
+  stratified). An explicit programmatic opt-out (for example, ``data %P`` or a
+  pragma) selects a programmatic, negative, or coinductive datatype.
+* **``-XLogical``.** Every arrow (``->``), ``foreach``, and ``forall`` binder
+  written in the module defaults to ``%L`` instead of ``%P``. Explicit ``%P``
+  (``a %P -> b``, ``foreach (x %P :: a) ->``, ``forall (a %P :: k).``) acts as
+  the escape hatch, mirroring ``~`` under ``-XStrict``.
+
+Implementing these defaults requires specifying three boundaries:
+
+1. **Module locality.** Keep the changed default strictly module-local so
+   imported programmatic modules retain ``%P`` signatures and cannot cross
+   silently into ``%L``.
+2. **Generated and inferred syntax.** Specify how the default applies to
+   unannotated local bindings and lambdas, type-class instances, ``deriving``
+   clauses, and Template Haskell quotes and splices.
+3. **Evaluation strategy.** Keep termination mode orthogonal to evaluation
+   order: ``%L`` enforces termination and finiteness, not strict evaluation,
+   so ``-XLogical`` must remain distinct from ``-XStrict``.
 
 Typing and evaluation
 ~~~~~~~~~~~~~~~~~~~~~
@@ -421,6 +484,16 @@ client, compatible with the imported mode.
    bottom, lazy constructor fields, and a shared argument. Check every
    claimed backend. Record the proof obligations for Haskell-specific
    features separately from the paper's formal calculus.
+5. **Logical consistency and default-mode ergonomics.** Enforce strict
+   positivity and guarded recursive ``newtype`` rules for logical datatypes,
+   add universe stratification for logical sorts to prevent Hurkens' paradox
+   from ``Type :: Type``, and establish normalization (for example, via
+   Normalization by Evaluation) for the logical fragment so consistency of
+   ``Void`` follows from progress and canonical forms. Once the core
+   logical-mode syntax stabilizes, add module-local ``-XLogical`` and
+   ``-XLogicalData`` default extensions with explicit ``%P``
+   opt-outs and defined rules for inference, ``deriving``, and Template
+   Haskell.
 
 The native producer currently requires
 ``-fchecked-native-nat-transport``. The portable language contract requires
