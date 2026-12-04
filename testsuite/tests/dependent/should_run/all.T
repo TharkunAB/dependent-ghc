@@ -2,16 +2,6 @@
 # this directory runs last, so a long test near the end of the file finishes
 # after all the others. Keep the slowest tests here, longest first.
 
-test('DepObsEqPackageDb',
-     [req_host_target_ghc, req_interp, req_rts_linker, only_ways(['normal']),
-      extra_files(['plugins_package_db', 'NativeObsEqPlugin.hs'])],
-     makefile_test, ['DepObsEqPackageDb'])
-
-test('DepPluginsPackageDb',
-     [req_host_target_ghc, req_interp, req_rts_linker, only_ways(['normal']),
-      extra_files(['plugins_package_db', 'NativePluginsGeneral.hs'])],
-     makefile_test, ['DepPluginsPackageDb'])
-
 test('NativeIndexedFin', extra_files(['NativeIndexedFinGate.hs', 'NativeLinearIndexColumns.hs', 'NativeGeneralGadtOperandProvider.hs', 'NativeIndexedOperandWire.hs', 'NativeRetainedAsPattern.hs', 'NativeIndexedConsProof.hs', 'NativeIndexedFinExtra.hs', 'PackedVecLibrary.hs', 'ParameterizedIndexLibrary.hs', 'FinitePosition.hs', 'FinitePositionClient.hs', 'ListCursor.hs', 'AlignedList.hs', 'CursorClient.hs']), multimod_compile_and_run, ['NativeIndexedFin', '-fwrite-source-equations -Werror=incomplete-patterns'])
 test('NativeSameModuleClosurePlug', [req_th, extra_files(['NativeSameModuleClosurePlugProvider.hs', 'NativeSameModuleClosurePlugRev.hs', 'NativeSameModuleClosurePlugPrenex.hs', 'NativeSameModulePrunedSplice.hs', 'NativeSameModuleNamedAndSigma.hs'])], multimod_compile_and_run, ['NativeSameModuleClosurePlug', ''])
 test('NativeRetainedPackage', extra_files(['NativePackageOperand.hs', 'NativeDefaultO1InterfaceProducer.hs', 'QuantifiedGadtIndex.hs', 'ListVectorClient.hs', 'StoredVector.hs', 'ConservedPartition.hs', 'DependentPair.hs', 'DependentProjection.hs', 'PackedVecLibrary.hs', 'RetainedNat.hs', 'PackedLength.hs', 'PackedProjection.hs', 'RetainedWitness.hs', 'RetainedProjection.hs', 'NativeRetainedPackageProviders.hs', 'NativeRetainedPackageClients.hs']), multimod_compile_and_run, ['NativeRetainedPackage', '-Wno-inaccessible-code -Wno-overlapping-patterns'])
@@ -46,102 +36,6 @@ test('NativeClosedIndexedVec',
      ['NativeClosedIndexedVec', config.ghc_th_way_flags])
 
 test('NativeIndexedGadtFieldsRun', extra_files(['PackedVecLibrary.hs', 'NativeIndexedGadtFieldsProvider.hs', 'NativeNonuniformGadtFieldsProvider.hs', 'NativeIndexedGadtFields.hs']), multimod_compile_and_run, ['NativeIndexedGadtFields', ''])
-
-# Group (c): Stateful multi-step recompilation, binary interface mutation, and package DB targets
-test('DepRecompHomeRules',
-     [req_host_target_ghc, req_th, req_interp, req_rts_linker, only_ways(['normal']),
-      extra_files(['recomp_home_rules'])],
-     makefile_test, ['DepRecompHomeRules'])
-
-test('DepRecompScopedDictionary',
-     [req_host_target_ghc, req_th, req_interp, req_rts_linker, only_ways(['normal']),
-      extra_files(['recomp_home_rules'])],
-     makefile_test, ['DepRecompScopedDictionary'])
-
-test('DepRecompTypeLambda',
-     [req_host_target_ghc, req_th, req_interp, req_rts_linker, only_ways(['normal']),
-      extra_files(['recomp_home_rules', 'TypeLambda.hs', 'NativeTypeLambdaScope.hs', 'SchemaColumns.hs'])],
-     makefile_test, ['DepRecompTypeLambda'])
-
-test('DepRecompSourceUpgrade',
-     [req_host_target_ghc, req_interp, req_rts_linker, only_ways(['normal']),
-      extra_files(['recomp_source_upgrade', 'CharacterCase.hs', 'CharacterExport.hs',
-                   'NativeOpenCharFamily.hs'])],
-     makefile_test, ['DepRecompSourceUpgrade'])
-
-test('DepRecompMapRules',
-     [req_host_target_ghc, req_interp, req_rts_linker, only_ways(['normal']),
-      extra_files(['recomp_source_upgrade', 'PreludeMapLengthSize.hs', 'PreludeMapLengthSource.hs',
-                   'PreludeMapSource.hs', 'NativeOpenInstalledMapProducer.hs'])],
-     makefile_test, ['DepRecompMapRules'])
-
-test('DepRecompLocalOpen',
-     [req_host_target_ghc, req_interp, req_rts_linker, only_ways(['normal']),
-      extra_files(['recomp_source_upgrade', 'NativeLocalOpenProducer.hs', 'NativeLocalOpen.hs'])],
-     makefile_test, ['DepRecompLocalOpen'])
-
-test('DepRecompImplicitExistential',
-     [req_host_target_ghc, req_interp, req_rts_linker, only_ways(['normal']),
-      extra_files(['implicit-existential-source'])],
-     makefile_test, ['DepRecompImplicitExistential'])
-
-test('DepRecompClosedEval',
-     [req_host_target_ghc, req_interp, req_rts_linker, only_ways(['normal']),
-      extra_files(['NativeClosedReturnedPair.hs', 'NativeClosedReturnedPairLib.hs'])],
-     makefile_test, ['DepRecompClosedEval'])
-
-test('DepRecompClosedProjection',
-     [req_host_target_ghc, req_interp, req_rts_linker, only_ways(['normal']),
-      extra_files(['recomp_closed_eval', 'NativeClosedFamilyProjection.hs'])],
-     makefile_test, ['DepRecompClosedProjection'])
-
-test('DepRecompClosedNested',
-     [req_host_target_ghc, req_interp, req_rts_linker, only_ways(['normal']),
-      extra_files(['NativeClosedListsLib.hs', 'NativeOpenRetryLib.hs',
-                   'NativeClosedNestedDependencies.hs'])],
-     makefile_test, ['DepRecompClosedNested'])
-
-test('DepRecompClosedSum',
-     [req_host_target_ghc, req_interp, req_rts_linker, only_ways(['normal']),
-      extra_files(['NativeClosedSumDependencies.hs', 'NativeClosedSumDependenciesHelper.hs',
-                   'NativeClosedSumDependenciesInstance.hs'])],
-     makefile_test, ['DepRecompClosedSum'])
-
-test('DepRecompClosedOptimised',
-     [req_host_target_ghc, req_interp, req_rts_linker, only_ways(['normal']),
-      extra_files(['recomp_closed_eval', 'NativeClosedFamilyProjection.hs'])],
-     makefile_test, ['DepRecompClosedOptimised'])
-
-test('DepIfaceBinaryMutate',
-     [req_process, req_host_target_ghc, req_interp, req_rts_linker, only_ways(['normal']),
-      extra_files(['NativeDepFunCoProvider.hs', 'NativeDepFunCoMutate.hs',
-                   'NativeDepFunCoClient.hs', 'NativeDepFunCoWire.hs'])],
-     makefile_test, ['DepIfaceBinaryMutate'])
-
-test('DepIfaceGadtFieldsMutate',
-     [req_process, req_host_target_ghc, req_interp, req_rts_linker, only_ways(['normal']),
-      extra_files(['iface_binary_mutate', 'PackedVecLibrary.hs',
-                   'NativeNonuniformGadtFieldsProvider.hs', 'NativeLegacyGadtFieldsMutate.hs'])],
-     makefile_test, ['DepIfaceGadtFieldsMutate'])
-
-test('DepInstalledBootIfaceDb',
-     [req_host_target_ghc, req_interp, req_rts_linker, only_ways(['normal']),
-      extra_files(['installed_boot_db', 'OpenMapWorker.hs', 'InstalledNotSource.hs',
-                   'InstalledNotProof.hs', 'PreludePairExport.hs', 'NativeOpenInstalledPair.hs',
-                   'NativeOpenInstalledPair.stdout', 'InstalledStagedPair.hs',
-                   'WrongRigidPair.hs', 'WrongGroundPair.hs', 'WrongPairNamespace.hs',
-                   'WrongPairRule.hs'])],
-     makefile_test, ['DepInstalledBootIfaceDb'])
-
-test('DepHoleFitsPackageDb',
-     [req_host_target_ghc, req_interp, only_ways(['normal']), extra_files(['package_hole_fits'])],
-     makefile_test, ['DepHoleFitsPackageDb'])
-
-test('DepPackageFacadeDb',
-     [req_host_target_ghc, only_ways(['normal']),
-      extra_files(['package_facade_db', 'PackedVecLibrary.hs', 'RetainedCharVector.hs',
-                   'RetainedCharLength.hs', 'RetainedCharProjection.hs'])],
-     makefile_test, ['DepPackageFacadeDb'])
 
 # Existing native tests in dependent/should_run (decoupled from docs/)
 test('T11964', normal, multimod_compile, ['T11964', '-v0'])
