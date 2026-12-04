@@ -61,6 +61,7 @@ import GHC.Core.FVs
 import GHC.Core.Utils
 import GHC.Core.Make( mkWildValBinder )
 import GHC.Core.Opt.Arity
+import GHC.Core.Opt.OccurAnal ( SimplCoreMode(..) )
 import GHC.Core.Unfold
 import GHC.Core.Unfold.Make
 import GHC.Core.Opt.Simplify.Monad
@@ -1811,6 +1812,26 @@ Note [Do not inline CoVars unconditionally]
 Coercion variables appear inside coercions, and the RHS of a let-binding
 is a term (not a coercion) so we can't necessarily inline the latter in
 the former.
+
+Note [Do not unconditionally inline table-owning Ids]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In RetainedCore mode, a local binding that owns a source table
+('sourceTableId_maybe') or an uninterpreted table ('uninterpTableId_maybe')
+can appear inside a retained argument whose result type refers to that table
+by TyCon name (for example, @T:f arg@ or @U:f arg@) rather than by @Id@.
+
+Because the type annotation names the family TyCon instead of the Id, the
+annotation-variable scan does not pin the Id. If a single-use binding enters
+'seIdSubst' through 'preInlineLetUnconditionally' or
+'postInlineUnconditionally', then 'simplArg' substitutes the RHS directly
+into the protected retained operand (see Note [Keep checked source calls in
+retained arguments] in GHC.Core.Opt.Simplify.Iteration). Replacing @f arg@
+with @(\x -> ...) arg@ invalidates the retained operand and breaks Core Lint.
+
+Keep live table-owning bindings out of unconditional inlining in
+RetainedCore mode. Truly dead bindings ('isDeadOcc') still drop normally,
+and ordinary non-retained call sites still inline through the binding's
+unfolding.
 -}
 
 preInlineLetUnconditionally
@@ -1828,6 +1849,10 @@ preInlineLetUnconditionally env top_lvl bndr rhs rhs_env
   | isCoVar bndr                             = Nothing -- Note [Do not inline CoVars unconditionally]
   | isExitJoinId bndr                        = Nothing -- Note [Do not inline exit join points]
                                                        -- in module Exitify
+  | sm_core_mode (seMode env) == RetainedCore
+  , not (isDeadOcc (idOccInfo bndr))
+  , isJust (sourceTableId_maybe bndr) || isJust (uninterpTableId_maybe bndr)
+                                             = Nothing -- Note [Do not unconditionally inline table-owning Ids]
   | not (one_occ (idOccInfo bndr))           = Nothing
   | not (isStableUnfolding unf)              = Just $! (extend_subst_with rhs)
 
@@ -2032,6 +2057,10 @@ postInlineUnconditionally env bind_cxt old_bndr bndr rhs
   | isWeakLoopBreaker occ_info  = False -- If it's a loop-breaker of any kind, don't inline
                                         -- because it might be referred to "earlier"
   | isStableUnfolding unfolding = False -- Note [Stable unfoldings and postInlineUnconditionally]
+  | sm_core_mode (seMode env) == RetainedCore
+  , not (isDeadOcc occ_info)
+  , isJust (sourceTableId_maybe old_bndr) || isJust (uninterpTableId_maybe old_bndr)
+                                = False -- Note [Do not unconditionally inline table-owning Ids]
   | isTopLevel (bindContextLevel bind_cxt)
                                 = False -- Note [Top level and postInlineUnconditionally]
   | exprIsTrivial rhs           = True
