@@ -27,7 +27,7 @@ import GHC.Core.DataCon ( DataCon, dataConTyCon, dataConTag
                        , dataConHasLateEvidence, dataConSourceArity
                        , dataConSourceFieldTelescope
                        , dataConTeleBndrs, ConTeleBndr(..), interleaveAt
-                       , dataConExTyCoVars, dataConOtherTheta
+                       , dataConExTyCoVars, dataConOtherTheta, dataConTheta
                        , dataConUnivTyVars )
 import GHC.Core.Type ( coreFullView, isManyTy, isNativeIndexType
                      , isStrictRetainedRecordType, piResultTy, mkTyVarTy )
@@ -47,6 +47,7 @@ import GHC.Core.Utils ( applyTypeToArgs )
 import GHC.Core.Make ( mkCoreLets )
 import GHC.Utils.Misc
 import GHC.Types.Id
+import GHC.Types.Id.Info ( hasRulesOrInline )
 import GHC.Types.Var ( isCoVar, isTyVar, updateVarType, varType, isInvisibleFunArg )
 import GHC.Types.Var.Env ( mkInScopeSetList )
 import GHC.Types.Var.Set ( mapVarSet, nonDetStrictFoldVarSet )
@@ -148,7 +149,37 @@ matchConFamily (var :| vars) ty groups@(group1 :| other_groups)
     needs_separate_rows group@(first :| rest)
       | null rest = False
       | any has_native_proof group = isNothing (native_row_substs group)
-      | otherwise = has_retained_fields first && not (linear_retained_group group)
+      | otherwise = has_retained_fields first
+                    && not (linear_retained_group group)
+                    && not (unrestricted_retained_group group)
+
+    -- Unrestricted retained-field prefix constructors with no existentials,
+    -- dictionaries, wrappers, or late evidence can share their outer case
+    -- fields through 'shareRowFields'.
+    unrestricted_retained_group rows
+      | isManyTy (matchIdMult var)
+      , not (matchInLinearPackage var)
+      = all row_ok rows
+      | otherwise = False
+      where
+        row_ok row
+          | ConPat { pat_con = L _ (RealDataCon con)
+                   , pat_args = PrefixCon _ pats
+                   , pat_con_ext = ConPatTc { cpt_tvs = []
+                                            , cpt_dicts = []
+                                            , cpt_wrap = wrap } } <- firstPat row
+          , isIdHsWrapper wrap
+          , null (dataConExTyCoVars con)
+          , null (dataConTheta con)
+          , not (dataConHasLateEvidence con)
+          , isNothing (dataConContextFieldCount con)
+          , let rep_bndrs = dataConRepArgBinders con
+          , rep_bndrs `equalLength` pats
+          = all retained_pat_ok (zip rep_bndrs pats)
+          | otherwise = False
+
+        retained_pat_ok (Just _, pat)  = isJust (retainedFieldBinder pat)
+        retained_pat_ok (Nothing, _)   = True
 
     -- See Note [Sharing linear package fields].
     linear_retained_group rows
@@ -643,18 +674,31 @@ For example, two S rows have proofs n ~# 'S k1 and n ~# 'S k2. The case binds
 one runtime predecessor. Check that replacing k2 with k1 makes the checked
 field and proof types agree. Substitute in the typed row with the same map.
 The usual evidence aliases can then use the first proof for both rows. Keep
-both rows' evidence bindings in the constructor alternative. Source field
-patterns are bare variables, so sharing a binder does not force that field.
+both rows' evidence bindings in the constructor alternative. The outer case
+binds the shared fields lazily, and the inner match compiler compiles any
+nested field patterns (for example, AsPat or BangPat) in source order.
 
 Check this condition when the ordinary matcher reaches the index column. The
 whole-index Id has already been shared by the outer package case. Earlier
 constructor alternatives have also shared their fields and scoped their proofs.
-Only admit a prefix constructor with one virtual proof and no existentials or
-result wrapper. In a linear package, the checked index constructor may have
-its own retained witness. Include that witness and its dependent payload in
-the same field substitution. Check both field types before sharing the proof.
-The index schema check admits only the supported promoted telescope.
+Only admit a prefix or infix constructor with one virtual proof and no
+existentials or result wrapper. In a linear package, the checked index
+constructor may have its own retained witness. Include that witness and its
+dependent payload in the same field substitution. Check both field types before
+sharing the proof. The index schema check admits only the supported promoted
+telescope.
 -}
+
+-- | Match the exact variable that 'selectMatchVar' selects for a field.
+retainedFieldBinder :: LPat GhcTc -> Maybe Id
+retainedFieldBinder (L _ (ParPat _ pat))  = retainedFieldBinder pat
+retainedFieldBinder (L _ (BangPat _ pat)) = retainedFieldBinder pat
+retainedFieldBinder (L _ (LazyPat _ pat)) = retainedFieldBinder pat
+retainedFieldBinder (L _ (VarPat _ (L _ v)))
+  | not (hasRulesOrInline (idInfo v)) = Just v
+retainedFieldBinder (L _ (AsPat _ (L _ v) _))
+  | not (hasRulesOrInline (idInfo v)) = Just v
+retainedFieldBinder _ = Nothing
 
 -- | Check the predicate and field types after renaming each later row's fields.
 indexPatternSubsts :: NonEmpty (Pat GhcTc) -> Maybe [Subst.Subst]
@@ -663,19 +707,21 @@ indexPatternSubsts patterns = do
   traverse (align first) later
   where
     fields_and_proof ConPat
-        { pat_con = L _ (RealDataCon con), pat_args = PrefixCon _ pats
+        { pat_con = L _ (RealDataCon con), pat_args = args
         , pat_con_ext = ConPatTc { cpt_tvs = [], cpt_dicts = [cv]
                                 , cpt_arg_tys = tys, cpt_wrap = wrapper } }
-      | isCoVar cv, isIdHsWrapper wrapper
+      | Just pats <- con_arg_pats args
+      , isCoVar cv, isIdHsWrapper wrapper
       , let dom = mkTyConApp (dataConTyCon con) tys
       , (length pats == dataConRepArity con && isNativeIndexType dom)
         || (length pats == dataConSourceArity con && isStrictRetainedRecordType dom)
-      = do fields <- traverse bare_field pats
+      = do fields <- traverse retainedFieldBinder pats
            return (con, fields, varType cv)
     fields_and_proof _ = Nothing
 
-    bare_field (L _ (VarPat _ (L _ v))) = Just v
-    bare_field _ = Nothing
+    con_arg_pats (PrefixCon _ pats)   = Just pats
+    con_arg_pats (InfixCon _ p1 p2)   = Just [p1, p2]
+    con_arg_pats (RecCon {})          = Nothing
 
     align (first_con, fields, proof) (row_con, row_fields, row_proof)
       | first_con == row_con, fields `equalLength` row_fields

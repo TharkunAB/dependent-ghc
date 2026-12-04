@@ -1139,7 +1139,9 @@ nativeIndexCastEndpoints source target
 -- See Note [Nominal native index casts] in GHC.Core.
 mapNativeIndexCastCo :: (Coercion -> Coercion) -> CoercionR -> CoercionR
 mapNativeIndexCastCo rewrite co
-  | Just delta <- nativeIndexCastCo_maybe co = SubCo (rewrite delta)
+  | Just delta <- nativeIndexCastCo_maybe co
+  = let delta' = rewrite delta
+    in if isReflCo delta' then mkSubCo delta' else SubCo delta'
   | otherwise = rewrite co
 
 -- | Rewrite a value cast before checking its scalar domains. The callback
