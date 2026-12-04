@@ -355,8 +355,13 @@ lvlExpr env (_, AnnTick tickish expr) = do
     return (Tick tickish' expr')
 
 -- See Note [Floating bindings across erased packages].
-lvlExpr env expr@(_, AnnPack{})   = return (keepBindingsInPlace env (deAnnotate expr))
-lvlExpr env expr@(_, AnnUnpack{}) = return (keepBindingsInPlace env (deAnnotate expr))
+lvlExpr env expr@(_, AnnPack{}) = return (keepBindingsInPlace env (deAnnotate expr))
+lvlExpr env (_, AnnUnpack w p pkg body)
+  = do { pkg' <- lvlNonTailMFE env False pkg
+       ; let (body_env, [w', p']) = substBndrsSL NonRecursive env [w, p]
+             lvl                  = le_ctxt_lvl env
+       ; return (Unpack (stayPut lvl w') (stayPut lvl p') pkg'
+                        (keepBindingsInPlace body_env (deAnnotate body))) }
 
 lvlExpr env expr@(_, AnnApp _ _) = lvlApp env expr (collectAnnArgs expr)
 
@@ -424,8 +429,10 @@ lvlApp :: LevelEnv
 lvlApp env _ (fun, args)
   | floatCoreMode (le_switches env) == RetainedCore
   , not (isRunRW fun)
+  , let fun_ty = exprType (deAnnotate fun)
+  , mayHaveNativeDepFunType fun_ty
   = do { fun' <- lvlExpr env fun
-       ; args' <- retainedArgs (exprType (deAnnotate fun)) args
+       ; args' <- retainedArgs fun_ty args
        ; return (foldl' App fun' args') }
   where
     isRunRW (_, AnnVar fn) = fn `hasKey` runRWKey
@@ -483,11 +490,13 @@ lvlApp env _ (fun, args)
 {- Note [Floating bindings across erased packages]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 Unpack introduces a type witness and a lazy payload binder. Floating a
-binding across the witness can take its type out of scope. Floating a
-strict case across the payload can change when the package is evaluated.
-Apply the outer substitution and keep the bindings inside each operation
-in place. FloatOut removes their level tags. Retained index arguments use
-the same traversal to preserve the expression checked as an index.
+binding from the body across the witness can take its type out of scope.
+Floating a strict case from the body across the payload can change when the
+package is evaluated. Keep the bindings inside Pack and inside the Unpack
+body in place, and float freely out of the Unpack package operand because it
+lies outside the scope of the witness and payload binders. FloatOut removes
+their level tags. Retained index arguments use the same traversal to preserve
+the expression checked as an index.
 -}
 
 -- | Apply the level environment's substitution and pin each binder at this level.
