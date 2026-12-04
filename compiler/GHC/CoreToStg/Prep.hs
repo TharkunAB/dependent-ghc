@@ -687,6 +687,16 @@ cpeBind top_lvl env (NonRec bndr rhs)
       = case rhs of
           Var actual -> isNativeClassDictionaryId actual && idType actual `eqType` idType bndr
           _ -> False
+      | Just fam <- sourceTableId_maybe bndr
+      = case rhs of
+          Var fun -> sourceTableId_maybe fun == Just fam
+                  && idType fun `eqType` idType bndr
+          _ -> False
+      | Just fam <- uninterpTableId_maybe bndr
+      = case rhs of
+          Var fun -> uninterpTableId_maybe fun == Just fam
+                  && idType fun `eqType` idType bndr
+          _ -> False
       | isNativeIndexFunctionId bndr
       = case rhs of
           Var fun -> isNativeIndexFunctionId fun
@@ -1645,9 +1655,13 @@ This bridge belongs to an already strict case. Do not admit opaque calls as
 retained arguments through exprToNativeIndex: a strict alias for such a call
 could change the demand of a retained function that ignores its argument.
 Keep a local function head in its lazy binding unless its RHS is another
-eligible local variable of the same type. In particular, do not substitute a
-GlobalId or lambda into TermAppTy. Core Tidy supplies lazy aliases for free
-top-level heads; see Note [Local indices across Core Tidy] in GHC.Iface.Tidy.
+eligible local variable of the same type. Keep a source-table or
+uninterpreted-table function head in its binding unless its RHS carries the
+same table family and type; otherwise eta-wrapping a floated binding would
+drop the table metadata from calls to that head. In particular, do not
+substitute a GlobalId or lambda into TermAppTy. Core Tidy supplies lazy
+aliases for free top-level heads; see Note [Local indices across Core Tidy]
+in GHC.Iface.Tidy.
 
 TermAppCo supplies forward argument congruence only. It neither evaluates the
 head nor decomposes an equality between call results; see Weirich et al.
