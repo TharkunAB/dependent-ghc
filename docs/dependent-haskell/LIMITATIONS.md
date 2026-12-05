@@ -515,6 +515,29 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   retained argument. A function-valued retained argument must be an
   unrestricted local function or a named unary function with checked
   equations.
+  A constructor application is rejected as a retained argument when the
+  result type mentions the argument (GHC-83605, "GHC cannot use this
+  expression as a retained index"). The constructor can have a retained
+  field or be an ordinary constructor of an unindexed type. For example:
+
+  ```haskell
+  data R where
+    Leaf :: R
+    Node :: foreach (k :: Nat) -> R -> R
+
+  law :: foreach (t :: R) -> isLeaf t :~: isLeaf t
+  law _ = Refl
+
+  bad  :: isLeaf (Node Z Leaf) :~: isLeaf (Node Z Leaf)
+  bad  = law (Node Z Leaf)      -- rejected
+  bad2 :: isLeaf Leaf :~: isLeaf Leaf
+  bad2 = law (Leaf :: R)        -- rejected
+  ```
+
+  The call `ignore (Node Z Leaf)` is accepted when the result type does not
+  mention the argument. An ordinary constructor of a type with an index,
+  such as `law2 Leaf2` with `Leaf2 :: R2 n`, is accepted.
+
   A call of an ordinary function is rejected as a retained argument in the
   step function of a typed lambda calculus. The beta clause `Stepped (substE LZ e2 body) Refl` fails
   (GHC-83605, "GHC cannot use this expression as a retained index"). With
