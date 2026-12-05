@@ -24,6 +24,7 @@ module GHC.Core.Lint (
     substScopedSelectorApp, scopedSelectorResultKind,
     lintAxioms,
     lintTcCoercion, lintCoercion_InScope, validateTypeEvalPluginRewrite,
+    lintEqType,
 
     -- ** Debug output
     EndPassConfig (..),
@@ -4760,13 +4761,14 @@ ensureEqTys :: Type -> Type -> SDoc -> LintM ()
 {-# INLINE ensureEqTys #-} -- See Note [INLINE ensureEqTys]
 ensureEqTys ty1 ty2 msg
   = do { flags <- getLintFlags
-       ; lintL (eq_type flags ty1 ty2) msg }
+       ; lintL (lintEqType flags ty1 ty2) msg }
 
-eq_type :: LintFlags -> Type -> Type -> Bool
+-- | Compare two types as Core Lint does.
 -- When `-dlinear-core-lint` is off, then consider `a -> b` and `a %1 -> b` to
 -- be equal. See Note [Linting linearity].
-eq_type flags ty1 ty2 | lf_check_linearity flags = eqType                     ty1 ty2
-                      | otherwise                = eqTypeIgnoringMultiplicity ty1 ty2
+lintEqType :: LintFlags -> Type -> Type -> Bool
+lintEqType flags ty1 ty2 | lf_check_linearity flags = eqType                     ty1 ty2
+                         | otherwise                = eqTypeIgnoringMultiplicity ty1 ty2
 
 {- Note [INLINE ensureEqTys]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
