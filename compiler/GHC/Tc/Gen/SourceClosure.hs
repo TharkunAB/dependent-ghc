@@ -3309,9 +3309,14 @@ pruneUnusedIndexedLookups env = do
     direct_used <- scs_table_uses <$> readTcRef (tcg_source_check env)
     let entries = earlySourceClosureEntries env
         table_map = mkNameEnv [(tyConName table, table) | (_, table, _, _) <- entries]
+        -- A used table of any kind keeps the tables that it calls.
+        -- See Note [Ordinary callers of indexed tables] in GHC.Tc.Module.
+        local_table nm = case lookupTypeEnv (tcg_type_env env) nm of
+          Just (ATyCon tc) -> Just tc
+          _                -> Nothing
         close_uses seen [] = seen
         close_uses seen (nm : rest)
-          | Just tc <- lookupNameEnv table_map nm, Just callees <- sourceTableCallees tc
+          | Just tc <- lookupNameEnv table_map nm <|> local_table nm, Just callees <- sourceTableCallees tc
           , let next = [tyConName c | c <- callees, not (tyConName c `elemNameSet` seen)]
           = close_uses (extendNameSetList seen next) (next ++ rest)
           | otherwise = close_uses seen rest

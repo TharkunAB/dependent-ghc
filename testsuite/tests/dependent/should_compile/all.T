@@ -638,3 +638,12 @@ test('ForeachResultIndexTableO1',
 test('ForeachResultIndexTableO2',
      [only_ways(['normal']), extra_files(['ForeachResultIndexTableLib.hs', 'ForeachResultIndexTable.hs'])],
      multimod_compile, ['ForeachResultIndexTable', '-v0 -O2 -dcore-lint'])
+test('OrdinaryCallerTable',
+     [extra_files(['OrdinaryCallerTableLib.hs'])],
+     multimod_compile, ['OrdinaryCallerTable', '-v0 -O0 -dcore-lint'])
+test('OrdinaryCallerTableO1',
+     [only_ways(['normal']), extra_files(['OrdinaryCallerTableLib.hs', 'OrdinaryCallerTable.hs'])],
+     multimod_compile, ['OrdinaryCallerTable', '-v0 -O1 -dcore-lint'])
+test('OrdinaryCallerTableO2',
+     [only_ways(['normal']), extra_files(['OrdinaryCallerTableLib.hs', 'OrdinaryCallerTable.hs'])],
+     multimod_compile, ['OrdinaryCallerTable', '-v0 -O2 -dcore-lint'])
