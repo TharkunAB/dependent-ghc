@@ -4027,9 +4027,9 @@ runPackageSourceRejectChecks = do
         , ("TypeData", 83605, "retained constructor", ["TypeData"], [], ["type data PackedVec a where", "  PackVec :: foreach (n :: Nat) -> Vec a n -> PackedVec a"])
         , ("WrongConstructorEquality", 18872, "PackVec", [], [], equalityPackage ++
             ["bad :: PackedVec Bool", "bad = PackVec @Bool (S Z) (VCons True VNil)"])
-        , ("RefinedUniversal", 83605, "equality specifications", [], [], declaration "foreach (n :: Nat) -> Vec Int n -> PackedVec Int")
+        , ("RefinedUniversal", 83605, "cannot fix a datatype parameter", [], [], declaration "foreach (n :: Nat) -> Vec Int n -> PackedVec Int")
         , ("Promotion", 83605, "no supported promoted field telescope", [], [],
-            declaration "foreach (n :: Nat) -> foreach (m :: Nat) -> Vec a m -> PackedVec a" ++ ["type Bad = 'PackVec"])
+            declaration "foreach (n :: Nat) -> !(Vec a n) -> PackedVec a" ++ ["type Bad = 'PackVec"])
         , ("PatternWrongPredecessor", 5617, "rest", [], [], package ++ ["bad :: PackedVec Int -> PackedVec Int", "bad (PackVec (S k) (VCons x rest)) = PackVec (S k) rest"])
         , ("IndependentWildcards", 83865, "bad _ _ xs = xs", [], [], package ++ ["bad :: foreach (n :: Nat) -> foreach (m :: Nat) -> Vec Int n -> Vec Int m", "bad _ _ xs = xs"])
         , ("PatternIndependent", 5617, "rest", [], [], package ++ ["bad :: foreach (m :: Nat) -> PackedVec Int -> PackedVec Int", "bad m (PackVec (S k) (VCons x rest)) = PackVec m rest"])
@@ -4248,6 +4248,8 @@ runPackageSourceRejectChecks = do
         , ("OrdinaryArrowGiven", ["TypeFamilies", "FlexibleContexts"], [], ["ordinaryArrow :: forall value. value ~ (Int -> Int) => value -> Int -> Int", "ordinaryArrow f = f"])
         , ("LaterOrdinaryPattern", [], [], package ++ ["good :: foreach (n :: Nat) -> foreach (m :: Nat) -> Vec Int n -> Vec Int m -> Vec Int m", "good Z right VNil ys = ys", "good (S k) later xs ys = ys"])
         , ("ExistentialConstructor", [], [], declaration "forall a hidden. foreach (n :: Nat) -> Vec a n -> hidden -> PackedVec a")
+        , ("TwoRetainedPromotion", [], [], declaration "foreach (n :: Nat) -> foreach (m :: Nat) -> Vec a m -> PackedVec a" ++
+            ["type Good = ('PackVec 'Z 'Z 'VNil :: PackedVec Bool)"])
         , ("PatternNestedField", [], [], package ++ ["good :: PackedVec Int -> Int", "good (PackVec (S (S k)) xs) = 0", "good (PackVec _ _) = 1"])
         , ("MatrixNestedComplete", [], equalityImports, ["good :: foreach (n :: Nat) -> foreach (m :: Nat) -> Maybe (n :~: m)", "good Z Z = Just Refl", "good Z (S Z) = Nothing", "good Z (S (S right)) = Nothing", "good (S left) Z = Nothing", "good (S left) (S right) = Nothing"])
         , ("LocalSignatureAliasIndex", [], [], localSignatures ++ ["good :: Nat -> PackedVec Int", "good n = let m = n in let { xs :: Vec Int n; xs = localVector m } in PackVec n xs"])
