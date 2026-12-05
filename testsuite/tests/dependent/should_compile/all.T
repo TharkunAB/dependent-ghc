@@ -798,3 +798,4 @@ test('NamedOpaqueIndexBeta',
      [only_ways(['normal']),
       extra_files(['NamedOpaqueIndexAliasLib.hs', 'NamedOpaqueIndexBeta.hs'])],
      multimod_compile, ['NamedOpaqueIndexBeta', '-v0 -O1 -dcore-lint'])
+test('PromotedConFieldPolyFam', normal, compile, ['-dcore-lint'])
