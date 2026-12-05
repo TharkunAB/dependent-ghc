@@ -19,6 +19,7 @@ module GHC.Core.PatSyn (
         patSynMatcher, patSynBuilder,
         patSynUnivTyVarBinders, patSynExTyVars, patSynExTyVarBinders,
         patSynSig, patSynSigBndr,
+        splitPatSynUniversals, mkPatSynArgType, foldPatSynArgs,
         patSynInstArgTys, patSynInstResTy, patSynFieldLabels,
         patSynFieldType,
 
@@ -26,6 +27,8 @@ module GHC.Core.PatSyn (
     ) where
 
 import GHC.Prelude
+
+import {-# SOURCE #-} GHC.Builtin.WiredIn.Types ( unmatchableDataConTy )
 
 import GHC.Core.Type
 import GHC.Core.TyCo.Ppr
@@ -72,13 +75,14 @@ data PatSyn
                                        -- psArgs
 
         -- Universally-quantified type variables
-        psUnivTyVars  :: [InvisTVBinder],
+        psUnivTyVars  :: [TyVarBinder],
+        psLateBndrGroups :: [(Int, Int)], -- Value arguments, then universal binders
 
         -- Required dictionaries (may mention psUnivTyVars)
         psReqTheta    :: ThetaType,
 
         -- Existentially-quantified type vars
-        psExTyVars    :: [InvisTVBinder],
+        psExTyVars    :: [TyVarBinder],
 
         -- Provided dictionaries (may mention psUnivTyVars or psExTyVars)
         psProvTheta   :: ThetaType,
@@ -379,10 +383,11 @@ instance Data.Data PatSyn where
 -- | Build a new pattern synonym
 mkPatSyn :: Name
          -> Bool                 -- ^ Is the pattern synonym declared infix?
-         -> ([InvisTVBinder], ThetaType) -- ^ Universally-quantified type
-                                         -- variables and required dicts
-         -> ([InvisTVBinder], ThetaType) -- ^ Existentially-quantified type
-                                         -- variables and provided dicts
+         -> [(Int, Int)]         -- ^ Value and universal binder counts per suffix group
+         -> ([TyVarBinder], ThetaType) -- ^ Universally-quantified type
+                                       -- variables and required dicts
+         -> ([TyVarBinder], ThetaType) -- ^ Existentially-quantified type
+                                       -- variables and provided dicts
          -> [FRRType]            -- ^ Original arguments
          -> Type                 -- ^ Original result type
          -> PatSynMatcher        -- ^ Matcher
@@ -392,7 +397,7 @@ mkPatSyn :: Name
          -> PatSyn
  -- NB: The univ and ex vars are both in PiTyVarBinder form and TyVar form for
  -- convenience. All the TyBinders should be Named!
-mkPatSyn name declared_infix
+mkPatSyn name declared_infix late_groups
          (univ_tvs, req_theta)
          (ex_tvs, prov_theta)
          orig_args
@@ -400,6 +405,7 @@ mkPatSyn name declared_infix
          matcher builder field_labels
     = MkPatSyn {psName = name, psUnique = getUnique name,
                 psUnivTyVars = univ_tvs,
+                psLateBndrGroups = late_groups,
                 psExTyVars = ex_tvs,
                 psProvTheta = prov_theta, psReqTheta = req_theta,
                 psInfix = declared_infix,
@@ -428,7 +434,8 @@ patSynVisArity :: PatSyn -> VisArity
 patSynVisArity ps = n_of_required_ty_args + n_of_val_args
   where
     n_of_val_args = psArity ps
-    n_of_required_ty_args = 0   -- no visible forall in pattern synonyms yet (#23704)
+    n_of_required_ty_args = count (isVisibleForAllTyFlag . binderFlag)
+                                  (psUnivTyVars ps ++ psExTyVars ps)
 
 -- | Is this a \'vanilla\' pattern synonym (no existentials, no provided constraints)?
 isVanillaPatSyn :: PatSyn -> Bool
@@ -447,16 +454,16 @@ patSynFieldType ps label
       Just (_, ty) -> ty
       Nothing -> pprPanic "dataConFieldType" (ppr ps <+> ppr label)
 
-patSynUnivTyVarBinders :: PatSyn -> [InvisTVBinder]
+patSynUnivTyVarBinders :: PatSyn -> [TyVarBinder]
 patSynUnivTyVarBinders = psUnivTyVars
 
 patSynExTyVars :: PatSyn -> [TyVar]
 patSynExTyVars ps = binderVars (psExTyVars ps)
 
-patSynExTyVarBinders :: PatSyn -> [InvisTVBinder]
+patSynExTyVarBinders :: PatSyn -> [TyVarBinder]
 patSynExTyVarBinders = psExTyVars
 
-patSynSigBndr :: PatSyn -> ([InvisTVBinder], ThetaType, [InvisTVBinder], ThetaType, [Scaled Type], Type)
+patSynSigBndr :: PatSyn -> ([TyVarBinder], ThetaType, [TyVarBinder], ThetaType, [Scaled Type], Type)
 patSynSigBndr (MkPatSyn { psUnivTyVars = univ_tvs, psExTyVars = ex_tvs
                         , psProvTheta = prov, psReqTheta = req
                         , psArgs = arg_tys, psResultTy = res_ty })
@@ -465,6 +472,27 @@ patSynSigBndr (MkPatSyn { psUnivTyVars = univ_tvs, psExTyVars = ex_tvs
 patSynSig :: PatSyn -> ([TyVar], ThetaType, [TyVar], ThetaType, [Scaled Type], Type)
 patSynSig ps = let (u_tvs, req, e_tvs, prov, arg_tys, res_ty) = patSynSigBndr ps
                in (binderVars u_tvs, req, binderVars e_tvs, prov, arg_tys, res_ty)
+
+-- | Split matcher universals into the prefix and interleaved suffix.
+splitPatSynUniversals :: [(Int, Int)] -> [bndr] -> ([bndr], [bndr])
+splitPatSynUniversals groups tvs = splitAt (length tvs - sum (map snd groups)) tvs
+
+-- | Fold the value and type groups of an ordered pattern synonym signature.
+foldPatSynArgs :: ([arg] -> a -> a) -> ([bndr] -> a -> a)
+               -> [(Int, Int)] -> [arg] -> [bndr] -> a -> a
+foldPatSynArgs val ty = go
+  where
+    go [] args [] res = val args res
+    go ((n, m) : groups) args bndrs res =
+      let (before, after) = splitAt n args
+          (group, later) = splitAt m bndrs
+      in val before $ ty group $ go groups after later res
+    go [] _ _ _ = panic "foldPatSynArgs: unplaced type binders"
+
+-- | Rebuild the public signature between its leading contexts and result.
+mkPatSynArgType :: [(Int, Int)] -> [Type] -> [TyVarBinder] -> Type -> Type
+mkPatSynArgType = foldPatSynArgs mkVisFunTysManyU
+  (mkForAllTys . map (unmatchableDataConTy,))
 
 patSynMatcher :: PatSyn -> PatSynMatcher
 patSynMatcher = psMatcher
@@ -508,14 +536,16 @@ patSynInstResTy (MkPatSyn { psName = name, psUnivTyVars = univ_tvs
 -- | Print the type of a pattern synonym. The foralls are printed explicitly
 pprPatSynType :: PatSyn -> SDoc
 pprPatSynType (MkPatSyn { psUnivTyVars = univ_tvs,  psReqTheta  = req_theta
+                        , psLateBndrGroups = late_groups
                         , psExTyVars   = ex_tvs,    psProvTheta = prov_theta
                         , psArgs       = orig_args, psResultTy = orig_res_ty })
-  = sep [ pprForAll $ tyVarSpecToBinders univ_tvs
+  = sep [ pprForAll early_tvs
         , pprThetaArrowTy req_theta
         , ppWhen insert_empty_ctxt $ parens empty <+> darrow
         , pprType sigma_ty ]
   where
-    sigma_ty = mkInvisForAllTys ex_tvs $
+    (early_tvs, late_tvs) = splitPatSynUniversals late_groups univ_tvs
+    sigma_ty = mkForAllTys [(unmatchableDataConTy, tv) | tv <- ex_tvs] $
                mkInvisFunTys prov_theta $
-               mkVisFunTysMany orig_args orig_res_ty
+               mkPatSynArgType late_groups orig_args late_tvs orig_res_ty
     insert_empty_ctxt = null req_theta && not (null prov_theta && null ex_tvs)

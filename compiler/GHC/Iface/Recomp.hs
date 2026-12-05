@@ -26,7 +26,10 @@ import GHC.Driver.Ppr
 import GHC.Driver.Plugins
 
 
+
 import GHC.Iface.Syntax
+import GHC.Iface.Binary (getWithUserData, sourceTableLocations)
+import GHC.Iface.Ext.Fields (readFieldWith, typeEvalBodiesField)
 import GHC.Iface.Recomp.Binary
 import GHC.Iface.Recomp.Types
 import GHC.Iface.Load
@@ -73,7 +76,7 @@ import GHC.Unit.Module.Deps
 
 import Control.Monad
 import Control.Monad.Trans.State
-import Data.List (sortBy, sort, sortOn)
+import Data.List (sortBy, sort, sortOn, stripPrefix)
 import qualified Data.Map as Map
 import qualified Data.Set as Set
 import Data.Word (Word64)
@@ -404,7 +407,7 @@ checkVersions hsc_env mod_summary iface self_recomp
             then return $ outOfDateItemBecause SourceFileChanged Nothing else do {
        ; if not (isHomeModule home_unit (mi_module iface))
             then return $ outOfDateItemBecause ThisUnitIdChanged Nothing else do {
-       ; recomp <- liftIO $ checkFlagHash hsc_env (mi_module iface) self_recomp
+       ; recomp <- liftIO $ checkFlagHash hsc_env iface self_recomp
                              `recompThen` checkOptimHash hsc_env self_recomp
                              `recompThen` checkHpcHash hsc_env self_recomp
                              `recompThen` checkMergedSignatures hsc_env mod_summary self_recomp
@@ -450,7 +453,45 @@ checkPlugins plugins self_recomp = liftIO $ do
   return $ pluginRecompileToRecompileRequired old_fingerprint new_fingerprint recomp
 
 recompPlugins :: Plugins -> IO PluginRecompile
-recompPlugins plugins = mconcat <$> mapM pluginRecompile' (pluginsWithArgs plugins)
+recompPlugins plugins = mconcat <$> sequence
+  (map recomp_loaded (loadedPlugins plugins)
+    ++ map (recomp_one ForceRecompile ForceRecompile . epPlugin) (externalPlugins plugins)
+    ++ map (recomp_one ForceRecompile ForceRecompile . spPlugin) (staticPlugins plugins))
+  where
+    recomp_loaded (LoadedPlugin p iface) =
+      let plugin_mod = mi_module iface
+          mk_fp tag = fingerprintStrings
+            (tag : unitString (moduleUnit plugin_mod)
+                 : moduleNameString (moduleName plugin_mod) : paArguments p)
+      in recomp_one (MaybeRecompile (mk_fp "type-eval-plugin-v1"))
+                    (MaybeRecompile (mk_fp "totality-check-plugin-v1"))
+                    p
+
+    recomp_one type_eval_recomp totality_recomp p = do
+      recomp <- pluginRecompile' p
+      let r1 = case typeEvalPlugin (paPlugin p) (paArguments p) of
+                 Nothing -> recomp
+                 Just _  -> recomp Data.Semigroup.<> type_eval_recomp
+      pure $ case totalityCheckPlugin (paPlugin p) (paArguments p) of
+        Nothing -> r1
+        Just _  -> r1 Data.Semigroup.<> totality_recomp
+
+{- Note [Recompiling with type-evaluation plugins]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Type-evaluation plugins can affect types and the evidence in an interface.
+The plugin's own recompilation policy still applies. Also fingerprint
+each active type-evaluation plugin's resolved module identity and ordered
+arguments. In particular, purePlugin ignores arguments and flagRecompile
+sorts them. The effective order matters to the callback. Keep the
+sequence of active hooks in the fingerprint because the first accepted
+rewrite wins.
+
+The loader's existing usage records track the loaded objects. External
+and static plugins lack this information, so force recompilation when
+their type-evaluation hooks are active. A plugin that supplies no hook
+keeps its existing fingerprint. See Note [Plugin dependencies] in
+GHC.HsToCore.Usage.
+-}
 
 fingerprintPlugins :: Plugins -> IO Fingerprint
 fingerprintPlugins plugins = fingerprintPluginRecompile <$> recompPlugins plugins
@@ -535,20 +576,19 @@ checkHie dflags mod_summary =
              _ -> UpToDate
 
 -- | Check the flags haven't changed
-checkFlagHash :: HscEnv -> Module -> IfaceSelfRecomp -> IO RecompileRequired
-checkFlagHash hsc_env iface_mod self_recomp = do
+checkFlagHash :: HscEnv -> ModIface -> IfaceSelfRecomp -> IO RecompileRequired
+checkFlagHash hsc_env iface self_recomp = do
     let logger   = hsc_logger hsc_env
     let FingerprintWithValue old_fp old_flags = mi_sr_flag_hash self_recomp
-    let (new_fp, new_flags) = fingerprintDynFlags hsc_env iface_mod putNameLiterally
+    let !(new_fp, new_flags) = fingerprintDynFlags hsc_env (mi_module iface) putNameLiterally
     if old_fp == new_fp
       then up_to_date logger (text "Module flags unchanged")
       else do
         -- Do not perform this computation unless -ddump-hi-diffs is on
         let diffs = case old_flags of
                       Nothing -> pure [missingExtraFlagInfo]
-                      Just old_flags -> checkIfaceFlags old_flags new_flags
+                      Just old -> checkIfaceFlags old new_flags
         out_of_date logger FlagsChanged (fmap vcat diffs)
-
 
 checkIfaceFlags :: IfaceDynFlags -> IfaceDynFlags -> IO [SDoc]
 checkIfaceFlags (IfaceDynFlags a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14)
@@ -790,6 +830,11 @@ checkModUsage _ UsageMergedRequirement{ usg_mod = mod, usg_mod_hash = old_mod_ha
   needInterface mod $ \iface -> do
     let reason = ModuleChangedRaw (moduleName mod)
     checkModuleFingerprint logger reason old_mod_hash (mi_mod_hash iface)
+checkModUsage _ UsageHomeModuleInterface{ usg_mod = mod, usg_iface_hash = old_iface_hash } = do
+  logger <- getLogger
+  needInterface mod $ \iface -> do
+    let reason = ModuleChangedRaw (moduleName mod)
+    checkModuleFingerprint logger reason old_iface_hash (mi_iface_hash iface)
 checkModUsage _  UsageHomeModuleBytecode{ usg_mod_name = mod_name
                                                  , usg_unit_id = uid
                                                  , usg_bytecode_hash = old_bytecode_hash } = do
@@ -811,7 +856,7 @@ checkModUsage _ UsageHomeModule{
     needInterface mod $ \iface -> do
      let
          new_mod_hash    = mi_mod_hash iface
-         new_decl_hash   = mi_hash_fn  iface
+         new_decl_hash   = lookupUsageFingerprint iface
          reason = ModuleChanged (moduleName mod)
 
      liftIO $ do
@@ -833,7 +878,7 @@ checkModUsage fc UsageFile{ usg_file_path = file,
                             usg_file_label = mlabel } =
   liftIO $
     handleIO handler $ do
-      new_hash <- lookupFileCache fc $ unpackFS file
+      new_hash <- lookupFileCache fc file
       if (old_hash /= new_hash)
          then return recomp
          else return UpToDate
@@ -849,7 +894,7 @@ checkModUsage fc UsageDirectory{ usg_dir_path = dir,
                                  usg_dir_label = mlabel } =
   liftIO $
     handleIO handler $ do
-      new_hash <- lookupDirCache fc $ unpackFS dir
+      new_hash <- lookupDirCache fc dir
       if (old_hash /= new_hash)
          then return recomp
          else return UpToDate
@@ -1203,21 +1248,18 @@ mkSelfRecomp :: HscEnv -> Module -> Fingerprint -> [Usage] -> IO IfaceSelfRecomp
 mkSelfRecomp hsc_env this_mod src_hash usages = do
       let dflags = hsc_dflags hsc_env
 
-      let dyn_flags_info = fingerprintDynFlags hsc_env this_mod putNameLiterally
-
+      let (flag_hash, flags) = fingerprintDynFlags hsc_env this_mod putNameLiterally
       let opt_hash = fingerprintOptFlags dflags putNameLiterally
-
       let hpc_hash = fingerprintHpcFlags dflags putNameLiterally
-
       plugin_hash <- fingerprintPlugins (hsc_plugins hsc_env)
 
-      let include_detailed_flags (flag_hash, flags) =
+      let include_detailed_flags (fp, flgs) =
             if gopt Opt_WriteSelfRecompFlags dflags
-              then FingerprintWithValue flag_hash (Just flags)
-              else FingerprintWithValue flag_hash Nothing
+              then FingerprintWithValue fp (Just flgs)
+              else FingerprintWithValue fp Nothing
 
       return (IfaceSelfRecomp
-                { mi_sr_flag_hash = include_detailed_flags dyn_flags_info
+                { mi_sr_flag_hash = include_detailed_flags (flag_hash, flags)
                 , mi_sr_hpc_hash = hpc_hash
                 , mi_sr_opt_hash = opt_hash
                 , mi_sr_plugin_hash = plugin_hash
@@ -1232,7 +1274,8 @@ addFingerprints
         -> PartialModIface
         -> IO ModIface
 addFingerprints hsc_env iface0 = do
-  (abiHashes, caches, decls_w_hashes) <- addAbiHashes hsc_env (mi_mod_info iface0) (mi_public iface0) (mi_deps iface0)
+  mb_teb <- readFieldWith typeEvalBodiesField (getWithUserData (hsc_NC hsc_env)) (mi_ext_fields iface0)
+  (abiHashes, caches, decls_w_hashes) <- addAbiHashes hsc_env (mi_mod_info iface0) (mi_public iface0) (mi_deps iface0) mb_teb
 
    -- put the declarations in a canonical order, sorted by OccName
   let sorted_decls :: [(Fingerprint, IfaceDecl)]
@@ -1259,14 +1302,15 @@ addFingerprints hsc_env iface0 = do
   --   - the things which can affect whether a module is recompiled
   --   - the module level annotations,
   --   - deps (home and external packages, dependent files)
-  let !iface_hash = computeFingerprint putNameLiterally
+  let base_hash = computeFingerprint putNameLiterally
                         (mi_abi_mod_hash abiHashes,
                          mi_self_recomp_info iface0,
                          mi_deps iface0)
-
-  let final_iface = completePartialModIface iface0 iface_hash
+      !iface_hash = case sourceTableLocations sorted_decls of
+        []   -> base_hash
+        locs -> computeFingerprint putNameLiterally (base_hash, locs)
+      final_iface = completePartialModIface iface0 iface_hash
                      sorted_decls sorted_extra_decls abiHashes caches
-   --
   return final_iface
 
 
@@ -1279,10 +1323,11 @@ addFingerprints hsc_env iface0 = do
 -- Why the convoluted way? Hashing individual declarations allows us to do fine-grained
 -- recompilation checking for home package modules, which record precisely what they use
 -- from each module.
-addAbiHashes :: HscEnv -> IfaceModInfo -> PartialIfacePublic -> Dependencies -> IO (IfaceAbiHashes, IfaceCache, [(Fingerprint, IfaceDecl)])
+addAbiHashes :: HscEnv -> IfaceModInfo -> PartialIfacePublic -> Dependencies -> Maybe IfaceTypeEvalBodies -> IO (IfaceAbiHashes, IfaceCache, [(Fingerprint, IfaceDecl)])
 addAbiHashes hsc_env info
   iface_public
-  deps = do
+  deps
+  mb_teb = do
   eps <- hscEPS hsc_env
   let
       -- If you have arrived here by accident then congratulations,
@@ -1310,6 +1355,15 @@ addAbiHashes hsc_env info
       (non_orph_fis,   orph_fis)   = mkOrphMap ifFamInstOrph fam_insts
       complete_matches = mkIfaceCompleteMap complete
       ann_fn = mkIfaceAnnCache anns
+      teb_env = case mb_teb of
+        Nothing -> emptyOccEnv
+        Just (IfaceTypeEvalBodies bodies dfuns) ->
+          let body_env = mkOccEnv [ (occ, IfaceTypeEvalBody expr) | (occ, expr) <- bodies ]
+              add_dfun acc (occ, ops) = extendOccEnv acc occ $
+                case lookupOccEnv acc occ of
+                  Just (IfaceTypeEvalBody expr) -> IfaceTypeEvalBodyAndDFun expr ops
+                  _                             -> IfaceTypeEvalDFun ops
+          in foldl' add_dfun body_env dfuns
 
         -- The ABI of a declaration represents everything that is made
         -- visible about the declaration that a client can depend on.
@@ -1319,7 +1373,7 @@ addAbiHashes hsc_env info
        -- See also Note [Identity versus semantic module]
       declABI decl = (this_mod, decl, extras)
         where extras = declExtras fix_fn ann_fn non_orph_rules non_orph_insts
-                                  non_orph_fis top_lvl_name_env complete_matches decl
+                                  non_orph_fis top_lvl_name_env complete_matches teb_env decl
 
        -- This is used for looking up the Name of a default method
        -- from its OccName. See Note [default method Name]
@@ -1686,12 +1740,20 @@ data IfaceDeclExtras
 
   | IfaceOtherDeclExtras
 
+data IfaceTypeEvalExtra
+  = IfaceTypeEvalBody IfaceExpr
+  | IfaceTypeEvalDFun [(IfExtName, IfExtName)]
+  | IfaceTypeEvalBodyAndDFun IfaceExpr [(IfExtName, IfExtName)]
+
 data IfaceIdExtras
   = IdExtras
        (Maybe Fixity)           -- Fixity of the Id (if it exists)
        [IfaceRule]              -- Rules for the Id
        [AnnPayload]             -- Annotations for the Id
        [IfaceCompleteMatchABI]  -- See Note [Fingerprinting complete matches] for why this is in IdExtras
+       (Maybe IfaceTypeEvalExtra)
+         -- ^ Optional type-eval body and/or ground DFun worker map from
+         --   @ghc.type-eval-bodies.v1@.
 
 -- When hashing a class or family instance, we hash only the
 -- DFunId or CoAxiom, because that depends on all the
@@ -1731,8 +1793,15 @@ freeNamesDeclExtras IfaceOtherDeclExtras
   = emptyNameSet
 
 freeNamesIdExtras :: IfaceIdExtras -> NameSet
-freeNamesIdExtras (IdExtras _ rules _ complete) =
-  unionNameSets (map freeNamesIfRule rules ++ map freeNamesIfaceCompleteABI complete)
+freeNamesIdExtras (IdExtras _ rules _ complete mb_teb) =
+  unionNameSets (teb_fvs : map freeNamesIfRule rules ++ map freeNamesIfaceCompleteABI complete)
+  where
+    ops_fvs ops = mkNameSet [ n | (s, w) <- ops, n <- [s, w] ]
+    teb_fvs = case mb_teb of
+      Nothing                              -> emptyNameSet
+      Just (IfaceTypeEvalBody expr)        -> freeNamesIfExpr expr
+      Just (IfaceTypeEvalDFun ops)         -> ops_fvs ops
+      Just (IfaceTypeEvalBodyAndDFun e os) -> freeNamesIfExpr e `unionNameSet` ops_fvs os
 
 -- | Extract free names from a COMPLETE pragma ABI
 freeNamesIfaceCompleteABI :: IfaceCompleteMatchABI -> NameSet
@@ -1761,7 +1830,13 @@ ppr_id_extras_s :: [IfaceIdExtras] -> SDoc
 ppr_id_extras_s stuff = vcat (map ppr_id_extras stuff)
 
 ppr_id_extras :: IfaceIdExtras -> SDoc
-ppr_id_extras (IdExtras fix rules anns complete) = ppr fix $$ vcat (map ppr rules) $$ vcat (map ppr anns) $$ vcat (map ppr complete)
+ppr_id_extras (IdExtras fix rules anns complete mb_teb) =
+  ppr fix $$ vcat (map ppr rules) $$ vcat (map ppr anns) $$ vcat (map ppr complete)
+  $$ case mb_teb of
+       Nothing                              -> Outputable.empty
+       Just (IfaceTypeEvalBody expr)        -> ppr expr
+       Just (IfaceTypeEvalDFun ops)         -> ppr ops
+       Just (IfaceTypeEvalBodyAndDFun e os) -> ppr e $$ ppr os
 
 -- This instance is used only to compute fingerprints
 instance Binary IfaceDeclExtras where
@@ -1785,9 +1860,17 @@ instance Binary IfaceDeclExtras where
    putByte bh 6; put_ bh fix; put_ bh complete
   put_ bh IfaceOtherDeclExtras = putByte bh 7
 
+instance Binary IfaceTypeEvalExtra where
+  get _bh = panic "no get for IfaceTypeEvalExtra"
+  put_ bh (IfaceTypeEvalBody expr)            = putByte bh 0 >> put_ bh expr
+  put_ bh (IfaceTypeEvalDFun ops)             = putByte bh 1 >> put_ bh ops
+  put_ bh (IfaceTypeEvalBodyAndDFun expr ops) = putByte bh 2 >> put_ bh expr >> put_ bh ops
+
 instance Binary IfaceIdExtras where
   get _bh = panic "no get for IfaceIdExtras"
-  put_ bh (IdExtras fix rules anns complete) = do { put_ bh fix; put_ bh rules; put_ bh anns; put_ bh complete }
+  put_ bh (IdExtras fix rules anns complete mb_teb) = do
+    put_ bh fix; put_ bh rules; put_ bh anns; put_ bh complete
+    maybe (pure ()) (put_ bh) mb_teb
 
 declExtras :: (OccName -> Maybe Fixity)
            -> (AnnCacheKey -> [AnnPayload])
@@ -1796,10 +1879,11 @@ declExtras :: (OccName -> Maybe Fixity)
            -> OccEnv [IfaceFamInst]
            -> OccEnv IfExtName          -- lookup default method names
            -> OccEnv [IfaceCompleteMatchABI]          -- lookup complete matches
+           -> OccEnv IfaceTypeEvalExtra
            -> IfaceDecl
            -> IfaceDeclExtras
 
-declExtras fix_fn ann_fn rule_env inst_env fi_env dm_env complete_env decl
+declExtras fix_fn ann_fn rule_env inst_env fi_env dm_env complete_env teb_env decl
   = case decl of
       IfaceId{} -> IfaceIdExtras (id_extras n)
       IfaceData{ifCons=cons} ->
@@ -1817,10 +1901,10 @@ declExtras fix_fn ann_fn rule_env inst_env fi_env dm_env complete_env decl
                  ++ (ifDFun <$> lookupOccEnvL inst_env n)
                            -- Include instances and axioms of the associated types
                            -- as well as instances of the class (#5147) (#26183)
-            meths = [id_extras (getOccName op) | IfaceClassOp op _ _ <- sigs]
+            meths = [id_extras (getOccName op) | IfaceClassOp op _ _ _ <- sigs]
             -- Names of all the default methods (see Note [default method Name])
             defms = [ dmName
-                    | IfaceClassOp bndr _ (Just _) <- sigs
+                    | IfaceClassOp bndr _ (Just _) _ <- sigs
                     , let dmOcc = mkDefaultMethodOcc (nameOccName bndr)
                     , Just dmName <- [lookupOccEnv dm_env dmOcc] ]
       IfaceSynonym{} -> IfaceSynonymExtras (fix_fn n)
@@ -1834,7 +1918,8 @@ declExtras fix_fn ann_fn rule_env inst_env fi_env dm_env complete_env decl
       _other -> IfaceOtherDeclExtras
   where
         n = getOccName decl
-        id_extras occ = IdExtras (fix_fn occ) (lookupOccEnvL rule_env occ) (ann_fn (AnnOccName occ)) (lookup_complete_match occ)
+        id_extras occ = IdExtras (fix_fn occ) (lookupOccEnvL rule_env occ) (ann_fn (AnnOccName occ))
+                                 (lookup_complete_match occ) (lookupOccEnv teb_env occ)
         at_extras (IfaceAT decl _) =
           ( lookupOccEnvL fi_env (getOccName decl) -- Axioms
           , lookupOccEnvL inst_env (getOccName decl) -- Class instances
@@ -1954,7 +2039,22 @@ mkHashFun hsc_env eps name
                             -- implementation.
                           $ loadInterface (text "lookupVers2") mod ImportBySystem
         return $ snd (mi_hash_fn iface occ `orElse`
-                  pprPanic "lookupVers1" (ppr mod <+> ppr occ))
+                  (do { guard (isTcClsNameSpace (occNameSpace occ))
+                      ; term_str <- stripPrefix "U:" (occNameString occ)
+                      ; guard (not (null term_str))
+                      ; mi_hash_fn iface (mkVarOcc term_str) }
+                   `orElse` importedTableOwnerHash iface occ
+                   `orElse`
+                  pprPanic "lookupVers1" (ppr mod <+> ppr occ)))
+
+-- | The fingerprint of the function that owns a source table, its axiom or a
+-- companion family that GHC built on the importer side, because the interface
+-- of the defining module does not declare them.
+-- See Note [Source tables of imported functions] in GHC.Tc.Gen.ImportedTable.
+importedTableOwnerHash :: ModIface -> OccName -> Maybe (OccName, Fingerprint)
+importedTableOwnerHash iface occ = do
+    term <- sourceTableTermOcc (maybe occ mkTcOcc (stripPrefix "D:" (occNameString occ)))
+    mi_hash_fn iface (maybe term mkVarOcc (stripPrefix "#guard:" (occNameString term)))
 
 {- Note [Fingerprinting complete matches]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

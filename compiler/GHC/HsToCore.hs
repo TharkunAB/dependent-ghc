@@ -46,13 +46,21 @@ import GHC.Tc.Utils.Monad
   , getGblEnv, setEnvs
   )
 import GHC.Tc.Module ( runTcInteractive )
+import GHC.Tc.Gen.Totality
+  ( SharedDesugar (..)
+  , checkModuleTotality
+  , enableSharedPmcFlags
+  , filterUserDsMessages
+  , setTotalityVerdicts
+  )
 
 import GHC.Core.Type
 import GHC.Core.TyCo.Compare( eqType )
 import GHC.Core.TyCon       ( tyConDataCons )
 import GHC.Core
+import GHC.Core.Dependent ( hasExistentialExpr, hasNativeDependentExpr )
 import GHC.Core.FVs       ( exprsSomeFreeVarsList, exprFreeVars )
-import GHC.Core.SimpleOpt ( simpleOptExpr )
+import GHC.Core.SimpleOpt ( simpleOptExpr, simpleOptNativeExpr )
 import GHC.Core.Utils
 import GHC.Core.Unfold.Make
 import GHC.Core.Coercion
@@ -70,6 +78,7 @@ import GHC.Builtin.WiredIn.Ids ( mkRepPolyIdConcreteTyVars )
 
 import GHC.Data.Maybe    ( expectJust, MaybeErr (..) )
 import GHC.Data.OrdList
+import qualified GHC.LanguageExtensions as LangExt
 import GHC.Data.SizedSeq ( sizeSS )
 import GHC.Data.FastString (mkFastStringShortText)
 
@@ -99,6 +108,7 @@ import GHC.Types.SourceFile
 import GHC.Types.TypeEnv
 import GHC.Types.Name
 import GHC.Types.Name.Set
+import GHC.Types.Name.Env (emptyNameEnv)
 import GHC.Types.Name.Ppr
 import GHC.Types.HpcInfo
 import GHC.Types.Unique.FM
@@ -191,7 +201,22 @@ deSugar hsc_env
               pure $ HpcInfo (fromIntegral $ sizeSS hpcTicks) hashNo
             _ -> pure $ emptyHpcInfo
 
-        ; (msgs, mb_res) <- initDs hsc_env tcg_env $
+        ; total_pragmas <- readIORef (tcg_total tcg_env)
+        ; let want_binding_totality =
+                not (isHsBootOrSig hsc_src)
+                && (logHasDumpFlag logger Opt_D_dump_totality
+                    || wopt Opt_WarnNonTotalBindings dflags
+                    || wopt Opt_WarnTerminatingPragmas dflags
+                    || gopt Opt_WriteTotality dflags
+                    || not (isEmptyNameSet total_pragmas))
+              want_totality =
+                want_binding_totality
+                || (not (isHsBootOrSig hsc_src) && wopt Opt_WarnNonPositiveDatatypes dflags)
+              ds_hsc_env
+                | want_binding_totality = hscUpdateFlags enableSharedPmcFlags hsc_env
+                | otherwise             = hsc_env
+
+        ; (raw_msgs, mb_res) <- initDs ds_hsc_env tcg_env $
                        do { dsEvBinds ev_binds $ \ ds_ev_binds -> do
                           { core_prs <- dsTopLHsBinds binds_cvr
                           ; core_prs <- patchMagicDefns core_prs
@@ -203,6 +228,7 @@ deSugar hsc_env
                                   | gopt Opt_Hpc dflags = hpcInitCode (targetPlatform $ hsc_dflags hsc_env) mod ds_hpc_info
                                   | otherwise = mempty
                           ; return ( ds_ev_binds
+                                   , core_prs
                                    , static_prs
                                      `appOL` foreign_prs
                                      `appOL` core_prs
@@ -210,15 +236,19 @@ deSugar hsc_env
                                    , spec_rules ++ ds_rules
                                    , ds_fords `appendStubC` hpc_init) } }
 
+        ; let msgs
+                | want_binding_totality = filterUserDsMessages dflags raw_msgs
+                | otherwise             = raw_msgs
+
         ; case mb_res of {
            Nothing -> return (msgs, Nothing) ;
-           Just (ds_ev_binds, all_prs, all_rules, ds_fords) ->
+           Just (ds_ev_binds, core_prs, all_prs, all_rules, ds_fords) ->
 
      do {       -- Add export flags to bindings
           keep_alive <- readIORef keep_var
         ; let (rules_for_locals, ds_rules_for_imps) = partition isLocalRule all_rules
               final_prs = addExportFlagsAndRules bcknd export_set keep_alive
-                                                 rules_for_locals (fromOL all_prs)
+                              rules_for_locals (mapFst (restoreSourceTableId type_env) (fromOL all_prs))
 
               ds_binds = combineEvBinds ds_ev_binds final_prs
         -- Notice that we put the whole lot in a big Rec, even the foreign binds
@@ -228,6 +258,17 @@ deSugar hsc_env
         -- things into the in-scope set before simplifying; so we get no unfolding for F#!
 
         ; endPassHscEnvIO hsc_env name_ppr_ctx CoreDesugar ds_binds ds_rules_for_imps
+
+        ; (totality_msgs, verdicts) <-
+            if want_totality
+              then let shared
+                         | want_binding_totality = Just SharedDesugar
+                             { sd_binds = mapFst (restoreSourceTableId type_env) (fromOL core_prs)
+                             , sd_msgs  = raw_msgs
+                             }
+                         | otherwise = Nothing
+                   in checkModuleTotality hsc_env tcg_env shared
+              else return (emptyMessages, emptyNameEnv)
 
         ; let pluginModules = map lpModule (loadedPlugins (hsc_plugins hsc_env))
               home_unit     = hsc_home_unit hsc_env
@@ -247,6 +288,7 @@ deSugar hsc_env
         ; massert (id_mod == mod)
 
         ; foreign_files <- readIORef th_foreign_files_var
+        ; has_dep_imports <- readIORef (tcg_has_dep_imports tcg_env)
 
         ; docs <- extractDocs dflags tcg_env
 
@@ -270,7 +312,7 @@ deSugar hsc_env
                 mg_boot_exports = bootExports self_boot,
                 mg_patsyns      = patsyns,
                 mg_rules        = ds_rules_for_imps,
-                mg_binds        = ds_binds,
+                mg_binds        = setTotalityVerdicts verdicts ds_binds,
                 mg_foreign      = ds_fords,
                 mg_foreign_files = foreign_files,
                 mg_hpc_info     = ds_hpc_info,
@@ -278,9 +320,13 @@ deSugar hsc_env
                 mg_safe_haskell = safe_mode,
                 mg_trust_pkg    = imp_trust_own_pkg imports,
                 mg_complete_matches = complete_matches,
-                mg_docs         = docs
+                mg_docs         = docs,
+                mg_has_dep_constructs = xopt LangExt.DependentTypes dflags || has_dep_imports
               }
-        ; return (msgs, Just mod_guts)
+        ; let all_msgs = msgs `unionMessages` totality_msgs
+        ; if errorsFound all_msgs
+            then return (all_msgs, Nothing)
+            else return (all_msgs, Just mod_guts)
         }}}}
 
 combineEvBinds :: [CoreBind] -> [(Id,CoreExpr)] -> [CoreBind]
@@ -459,7 +505,13 @@ dsRule (L loc (HsRule { rd_name = name
                 -- because they don't show up in the bindings until just before code gen
               fn_name   = idName fn_id
               simpl_opts = initSimpleOpts dflags
-              final_rhs = simpleOptExpr simpl_opts rhs''    -- De-crap it
+              final_rhs
+                -- See Note [Pattern-match checking on native dependent expressions]
+                -- in GHC.HsToCore.Pmc.Solver.
+                | hasNativeDependentExpr rhs'' || hasExistentialExpr rhs''
+                = simpleOptNativeExpr rhs''
+                | otherwise
+                = simpleOptExpr simpl_opts rhs''    -- De-crap it
               rule_name = mkFastStringShortText (unLoc name)
               rule = mkRule this_mod False is_local rule_name rule_act
                             fn_name final_bndrs args final_rhs
@@ -512,7 +564,7 @@ unfold_coerce bndrs lhs rhs = do
         , tc `hasKey` coercibleTyConKey = do
             u <- newUnique
 
-            let ty' = mkTyConApp eqReprPrimTyCon [k, k, t1, t2]
+            let ty' = mkTyConApp eqReprPrimTyCon [k, t1, t2]
                 v'  = mkLocalCoVar
                         (mkDerivedInternalName mkRepEqOcc u (getName v)) ty'
                 box = Var (dataConWrapId coercibleDataCon) `mkTyApps`
@@ -801,9 +853,10 @@ mkUnsafeCoercePrimPair _old_id old_expr
                                 `setUnfoldingInfo` mkCompulsoryUnfolding rhs
                                 `setArityInfo`     arity
 
-             ty = mkSpecForAllTys [ runtimeRep1TyVar, runtimeRep2TyVar
-                                  , openAlphaTyVar, openBetaTyVar ] $
-                  mkVisFunTyMany openAlphaTy openBetaTy
+             ty = mkSpecForAllTys [(unmatchableDataConTy, tv)
+                                  | tv <- [runtimeRep1TyVar, runtimeRep2TyVar
+                                          , openAlphaTyVar, openBetaTyVar]] $
+                  mkVisFunTyManyU openAlphaTy openBetaTy
 
              arity = 1
 

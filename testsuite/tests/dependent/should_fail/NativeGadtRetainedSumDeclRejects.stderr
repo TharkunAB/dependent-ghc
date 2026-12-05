@@ -1,0 +1,34 @@
+NativeGadtRetainedSumDeclRejects.hs:8:49: error: [GHC-83605]
+    • Each retained field must appear in a result argument.
+      The fields and the result arguments that mention them must have closed structural index types.
+      Other result arguments must be unchanged erased parameters.
+      The result type is ‘RepeatedMatrix a rows rows’.
+      For other results, use an ordinary datatype parameter in the result type.
+      Relate it to the retained fields with an equality context after the fields, for example ‘(n ~ plus m z) =>’.
+    • In the definition of data constructor ‘RepeatedMatrix’
+      In the data type declaration for ‘RepeatedMatrix’
+
+NativeGadtRetainedSumDeclRejects.hs:12:50: error: [GHC-83605]
+    • Each retained field must appear in a result argument.
+      The fields and the result arguments that mention them must have closed structural index types.
+      Other result arguments must be unchanged erased parameters.
+      The result type is ‘RepeatedBlock a (Block width mark width)’.
+      For other results, use an ordinary datatype parameter in the result type.
+      Relate it to the retained fields with an equality context after the fields, for example ‘(n ~ plus m z) =>’.
+    • In the definition of data constructor ‘RepeatedBlock’
+      In the data type declaration for ‘RepeatedBlock’
+
+NativeGadtRetainedSumDeclRejects.hs:16:46: error: [GHC-83605]
+    • GHC cannot check a retained dependent sum in this position.
+      A top-level type synonym can name the sum and take its outer indices as parameters.
+    • In the definition of data constructor ‘HiddenKind’
+      In the data type declaration for ‘HiddenKind’
+
+NativeGadtRetainedSumDeclRejects.hs:20:3: error: [GHC-83605]
+    • A retained constructor requires a lazy ordinary data declaration with a lifted result kind.
+      Records, existential binders, equality specifications, and StrictData are not supported.
+      Its erased quantifiers must name exactly the datatype parameters.
+      A context may contain only homogeneous (~) constraints and requires datatype parameter order.
+    • In the definition of data constructor ‘UnmatchedErased’
+      In the data type declaration for ‘UnmatchedErased’
+

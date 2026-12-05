@@ -53,11 +53,13 @@ import GHC.Tc.Zonk.Type
 import GHC.Tc.Validity
 
 import GHC.Core.DataCon
+import GHC.Core.Multiplicity ( scaledThing )
 import GHC.Core.FamInstEnv
 import GHC.Core.TyCon
 import GHC.Core.Coercion.Axiom ( coAxiomSingleBranch )
 import GHC.Core.Type
 import GHC.Core.Class
+import GHC.Core.Predicate ( classOpHeaderBinders )
 
 import GHC.Types.Name.Reader
 import GHC.Types.Basic
@@ -1462,7 +1464,7 @@ gen_Data_binds loc (DerivInstTys{dit_rep_tc = rep_tc})
 
 kind1, kind2 :: Kind
 kind1 = typeToTypeKind
-kind2 = liftedTypeKind `mkVisFunTyMany` kind1
+kind2 = liftedTypeKind `mkVisFunTyManyM` kind1
 
 {-
 ************************************************************************
@@ -1898,7 +1900,7 @@ gen_Newtype_binds loc' cls inst_tvs inst_tys rhs_ty
         --                  op
         mkRdrFunBind loc_meth_RDR [mkSimpleMatch
                                       (mkPrefixFunRhs loc_meth_RDR noAnn)
-                                      (noLocA (map mk_ty_pat to_tvbs)) rhs_expr]
+                                      (noLocA (cls_hdr_pats ++ map (mk_ty_pat . snd) to_tvbs)) rhs_expr]
 
       where
         Pair from_ty to_ty = mkCoerceClassMethEqn cls inst_tvs inst_tys rhs_ty meth_id
@@ -1909,6 +1911,11 @@ gen_Newtype_binds loc' cls inst_tvs inst_tys rhs_ty
         -- hence in `to_tau`. So we bring `to_tvbs` into scope via the
         -- `mkSimpleMatch` above, so that their use in `to_tau` in `rhs_expr`
         -- is well-scoped.
+
+        cls_hdr = classOpHeaderBinders cls meth_id
+        cls_hdr_pats =
+          [ noLocA (WildPat noExtField)
+          | (_, Required) <- cls_hdr ]
 
         mk_ty_pat :: VarBndr TyVar Specificity -> LPat GhcPs
         mk_ty_pat (Bndr tv spec) = noLocA $ InvisPat (noAnn, spec) $ mkHsTyPat $
@@ -1925,13 +1932,17 @@ gen_Newtype_binds loc' cls inst_tvs inst_tys rhs_ty
         -- The class method, applied to the following types to avoid potential
         -- ambiguity:
         --
-        -- 1. All of the class instance types (including the representation type)
+        -- 1. All of the class instance types (including the representation type),
+        --    following the method header's order and visibility.
         -- 2. All of `to_tvbs`
         --
         -- See Note [GND and ambiguity].
-        meth_app = foldl' nlHsAppType (nlHsVar meth_RDR) $
-                   filterOutInferredTypes (classTyCon cls) underlying_inst_tys ++ -- (1)
-                   [mkTyVarTy tv | Bndr tv spec <- to_tvbs, spec /= InferredSpec] -- (2)
+        apply_cls_arg e (idx, Required)  = nlHsApp e (noLocA (HsEmbTy noAnn (mkHsWildCardBndrs (noLocA (XHsType (HsCoreTy (underlying_inst_tys !! idx)))))))
+        apply_cls_arg e (idx, Specified) = nlHsAppType e (underlying_inst_tys !! idx)
+        apply_cls_arg e (_,   Inferred)  = e
+
+        meth_app = foldl' nlHsAppType (foldl' apply_cls_arg (nlHsVar meth_RDR) cls_hdr) $
+                   [mkTyVarTy tv | (_, Bndr tv spec) <- to_tvbs, spec /= InferredSpec]
                      -- Filter out any inferred arguments, since they can't be
                      -- applied with visible type application.
 
@@ -2110,8 +2121,8 @@ genAuxBindSpecSig :: SrcSpan -> AuxBindSpec -> LHsSigWcType GhcPs
 genAuxBindSpecSig loc spec = case spec of
   DerivTag2Con tycon _
     -> mk_sig $ L (noAnnSrcSpan loc) $
-       XHsType $ HsCoreTy $ mkSpecForAllTys (tyConTyVars tycon) $
-       intTy `mkVisFunTyMany` mkParentType tycon
+       XHsType $ HsCoreTy $ mkSpecForAllTys [(unmatchableDataConTy,tv) | tv <- tyConTyVars tycon] $
+       intTy `mkVisFunTyManyU` mkParentType tycon
   DerivMaxTag _ _
     -> mk_sig (L (noAnnSrcSpan loc) (XHsType (HsCoreTy intTy)))
   DerivDataDataType _ _ _
@@ -2892,8 +2903,14 @@ buildDataConInstArgEnv :: TyCon -> [Type] -> DataConEnv [Type]
 buildDataConInstArgEnv rep_tc rep_tc_args =
   listToUFM [ (dc, inst_arg_tys)
             | dc <- tyConDataCons rep_tc
-            , let (_, _, inst_arg_tys) =
-                    dataConInstSig dc $ dataConInstUnivs dc rep_tc_args
+            , let univ_tys = dataConInstUnivs dc rep_tc_args
+                  inst_arg_tys
+                    | not (null (dataConRepArgBinders dc))
+                    = substTys (zipTvSubst (dataConUnivTyVars dc) univ_tys)
+                               (map scaledThing (dataConOrigArgTys dc))
+                    | otherwise
+                    = let (_, _, args) = dataConInstSig dc univ_tys
+                      in args
             ]
 
 -- | Apply a substitution to all of the 'Type's contained in a 'DerivInstTys'.

@@ -385,6 +385,10 @@ $unigraphic / { isSmartQuote } { smart_quote_error }
   "{-#" $whitechar* $pragmachar+ / { known_pragma oneWordPrags }
                                  { dispatch_pragmas oneWordPrags }
 
+  -- See Note [Pragmas of DependentTypes].
+  "{-#" $whitechar* $pragmachar+ / { known_dependent_pragma dependentPrags }
+                                 { dispatch_pragmas dependentPrags }
+
   -- We ignore all these pragmas, but don't generate a warning for them
   "{-#" $whitechar* $pragmachar+ / { known_pragma ignoredPrags }
                                  { dispatch_pragmas ignoredPrags }
@@ -810,6 +814,8 @@ data Token
   | ITwhere
 
   | ITforall            IsUnicodeSyntax -- GHC extension keywords
+  | ITforeach
+  | ITexists
   | ITexport
   | ITlabel
   | ITdynamic
@@ -851,6 +857,9 @@ data Token
   | ITline_prag         SourceText  -- not usually produced, see 'UsePosPragsBit'
   | ITcolumn_prag       SourceText  -- not usually produced, see 'UsePosPragsBit'
   | ITscc_prag          SourceText
+  | ITterminating_prag  SourceText
+  | ITtotal_prag        SourceText
+  | ITpartial_prag      SourceText
   | ITunpack_prag       SourceText
   | ITnounpack_prag     SourceText
   | ITann_prag          SourceText
@@ -986,6 +995,7 @@ data Token
   | ITdocOptions   String              PsSpan -- ^ doc options (prune, ignore-exports, etc)
   | ITlineComment  String              PsSpan -- ^ comment starting by "--"
   | ITblockComment String              PsSpan -- ^ comment in {- -}
+  | ITsome
 
   deriving Show
 
@@ -1073,6 +1083,9 @@ reservedWordsFM = listToUFM $
          ( "where",          ITwhere,         0 ),
 
          ( "forall",         ITforall NormalSyntax, 0),
+         ( "foreach",        ITforeach,        xbit DependentTypesBit),
+         ( "exists",         ITexists,         xbit DependentTypesBit),
+         ( "some",           ITsome,           xbit DependentTypesBit),
          ( "mdo",            ITmdo Nothing,   xbit RecursiveDoBit),
              -- See Note [Lexing type pseudo-keywords]
          ( "family",         ITfamily,        0 ),
@@ -1153,6 +1166,7 @@ reservedSymsFM = listToUFM $
        ,("∷",   ITdcolon UnicodeSyntax,     UnicodeSyntax, 0 )
        ,("⇒",   ITdarrow UnicodeSyntax,     UnicodeSyntax, 0 )
        ,("∀",   ITforall UnicodeSyntax,     UnicodeSyntax, 0 )
+       ,("∏",   ITforeach,                  UnicodeSyntax, xbit DependentTypesBit )
        ,("→",   ITrarrow UnicodeSyntax,     UnicodeSyntax, 0 )
        ,("←",   ITlarrow UnicodeSyntax,     UnicodeSyntax, 0 )
 
@@ -1799,7 +1813,7 @@ varsym opws@OpWsPrefix = sym $ \span exts s ->
            ; return (ITvarsym s) }
   in
   if | s == fsLit "@" ->
-         return ITtypeApp  -- regardless of TypeApplications for better error messages
+         return ITtypeApp
      | s == fsLit "%" ->
          if xtest ModifiersBit exts || xtest LinearTypesBit exts
          then return ITpercent
@@ -2838,6 +2852,8 @@ data ExtBits
   | ListTuplePunsBit
   | ViewPatternsBit
   | RequiredTypeArgumentsBit
+  | DependentTypesBit
+  | ClassMethodHeadersBit
   | MultilineStringsBit
   | LevelImportsBit
   | QualifiedStringsBit
@@ -2924,6 +2940,8 @@ mkParserOpts extensionFlags diag_opts
       .|. ListTuplePunsBit            `xoptBit` LangExt.ListTuplePuns
       .|. ViewPatternsBit             `xoptBit` LangExt.ViewPatterns
       .|. RequiredTypeArgumentsBit    `xoptBit` LangExt.RequiredTypeArguments
+      .|. DependentTypesBit `xoptBit` LangExt.DependentTypes
+      .|. ClassMethodHeadersBit       `xoptBit` LangExt.ClassMethodHeaders
       .|. MultilineStringsBit         `xoptBit` LangExt.MultilineStrings
       .|. LevelImportsBit             `xoptBit` LangExt.ExplicitLevelImports
       .|. QualifiedStringsBit         `xoptBit` LangExt.QualifiedStrings
@@ -3545,6 +3563,24 @@ oneWordPrags = Map.fromList [
      ("column", columnPrag)
      ]
 
+-- | Pragmas that the lexer knows only under DependentTypes.
+-- See Note [Pragmas of DependentTypes].
+dependentPrags :: Map String Action
+dependentPrags = Map.fromList [
+     ("terminating", fstrtoken (\s -> ITterminating_prag (SourceText s))),
+     ("total",       fstrtoken (\s -> ITtotal_prag (SourceText s))),
+     ("partial",     fstrtoken (\s -> ITpartial_prag (SourceText s)))
+     ]
+
+{- Note [Pragmas of DependentTypes]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The pragmas {-# TERMINATING f #-}, {-# TOTAL f #-}, and {-# PARTIAL f #-}
+belong to DependentTypes. The lexer knows them only when DependentTypesBit is
+set. Without DependentTypes, these pragmas are unknown, as in stock GHC:
+warn_unknown_prag warns about them under -Wunrecognised-pragmas, and GHC
+ignores them.
+-}
+
 twoWordPrags = Map.fromList [
      ("inline conlike",
          fstrtoken (\s -> (ITinline_prag (SourceText s) Inline ConLike))),
@@ -3561,6 +3597,12 @@ dispatch_pragmas prags span buf len buf2 =
   case Map.lookup (clean_pragma (lexemeToString buf len)) prags of
     Just found -> found span buf len buf2
     Nothing -> lexError LexUnknownPragma
+
+-- | A pragma of 'dependentPrags', when DependentTypes is on.
+-- See Note [Pragmas of DependentTypes].
+known_dependent_pragma :: Map String Action -> AlexAccPred ExtsBitmap
+known_dependent_pragma prags bits a b c
+ = xtest DependentTypesBit bits && known_pragma prags bits a b c
 
 known_pragma :: Map String Action -> AlexAccPred ExtsBitmap
 known_pragma prags _ (AI _ startbuf) _ (AI _ curbuf)

@@ -8,6 +8,12 @@ clean:
 	rm -f *.o *.hi *.ppr.hs
 	rm Ppr003 Ppr004
 
+.PHONY: RetainedPrint
+RetainedPrint:
+	$(CHECK_PPR)   $(LIBDIR) RetainedPrint.hs
+	$(CHECK_EXACT) $(LIBDIR) RetainedPrint.hs
+	$(CHECK_EXACT) $(LIBDIR) RetainedPrintUnicode.hs
+
 .PHONY: ppr001
 ppr001:
 	$(CHECK_PPR)   $(LIBDIR) Ppr001.hs
@@ -947,3 +953,8 @@ T27423c:
 T27424c:
 	$(CHECK_PPR)   $(LIBDIR) T27424c.hs
 	$(CHECK_EXACT) $(LIBDIR) T27424c.hs
+
+.PHONY: Layout
+Layout:
+	$(CHECK_PPR)   $(LIBDIR) Layout.hs
+	$(CHECK_EXACT) $(LIBDIR) Layout.hs

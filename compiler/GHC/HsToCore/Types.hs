@@ -17,7 +17,7 @@ import Data.IORef
 
 import GHC.Types.CostCentre.State
 import GHC.Types.Error
-import GHC.Types.Name( KnownKeyNameMaps )
+import GHC.Types.Name( Name, KnownKeyNameMaps )
 import GHC.Types.Name.Env
 import GHC.Types.TypeEnv( TypeEnv )
 import GHC.Types.SrcLoc
@@ -27,7 +27,7 @@ import GHC.Types.Name.Reader (GlobalRdrEnv)
 
 import GHC.Hs (LForeignDecl, HsExpr, GhcTc)
 
-import GHC.Tc.Types (TcRnIf, IfGblEnv, IfLclEnv, TcMPluginsRun)
+import GHC.Tc.Types (TcGblEnv, TcRnIf, IfGblEnv, IfLclEnv, TcMPluginsRun)
 
 import GHC.HsToCore.Pmc.Types (Nablas)
 import GHC.HsToCore.Errors.Types
@@ -96,6 +96,13 @@ data DsGblEnv
     -- ^ Cache of the looked-up 'KnownKeyNameMaps'.
     --
     -- See also 'GHC.Tc.Types.tcg_known_key_maps'.
+
+  , ds_has_dep_constructs :: !Bool
+    -- ^ True when @-XDependentTypes@ is enabled or an imported interface
+    -- carries dependent constructs, so PMC checks for native dependent Core.
+
+  , ds_solver_gbl_env :: IORef (Maybe TcGblEnv)
+    -- ^ Cached read-only 'TcGblEnv' reused across 'initTcDsForSolver' calls.
   }
 
 instance ContainsModule DsGblEnv where
@@ -121,6 +128,10 @@ data DsLclEnv
   -- The set of reaching values Nablas is augmented as we walk inwards, refined
   -- through each pattern match in turn
 
+  , dsl_runtime_indices :: VarSet
+  -- ^ Free runtime Ids in types in the surrounding scopes.
+  -- See Note [Forcing a runtime index] in GHC.HsToCore.Utils.
+
   , dsl_unspecables :: Maybe VarSet
   -- ^ See Note [Desugaring non-canonical evidence]
   -- This field collects all un-specialisable evidence variables in scope.
@@ -133,9 +144,15 @@ data DsLclEnv
 type DsMetaEnv = NameEnv DsMetaVal
 
 data DsMetaVal
-  = DsBound Id         -- Bound by a pattern inside the [| |].
-                       -- Will be dynamically alpha renamed.
-                       -- The Id has type THSyntax.Var
+  = DsBound Id (Maybe Name)
+    -- Bound inside a quotation and renamed when the quotation runs.
+    -- The Id has type THSyntax.Var. A type binder can have a written
+    -- kind name, which classifies an arrow modifier in a raw quotation.
+
+  | DsRetained Id
+    -- A retained (foreach) binder bound inside a quotation. The Id has
+    -- type THSyntax.Var. See Note [Quoting term variables in types] in
+    -- GHC.HsToCore.Quote.
 
   | DsSplice (HsExpr GhcTc) -- These bindings are introduced by
                             -- the PendingSplices on a Hs*Bracket

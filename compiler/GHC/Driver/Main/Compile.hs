@@ -22,7 +22,7 @@ module GHC.Driver.Main.Compile
     , loadIfaceByteCodeLazy
     , hscMaybeWriteIface
     , hscCompileCmmFile
-    , hscGenHardCode
+    , hscGenHardCode, hscGenScopedDictionaryHardCode
 
     , hscInteractive
     , mkCgInteractiveGuts
@@ -37,7 +37,7 @@ module GHC.Driver.Main.Compile
 import GHC.Prelude
 
 import GHC.Driver.Main.Hsc
-    ( add_iface_to_hpt, iface_core_bindings, ioMsgMaybe )
+    ( add_iface_to_hpt, iface_core_bindings, ioMsgMaybe, checkNativeDependentModule )
 
 
 import GHC.Driver.Plugins
@@ -46,6 +46,7 @@ import GHC.Driver.Backend
 import GHC.Driver.Env
 import GHC.Driver.ByteCode
 import GHC.Driver.Env.KnotVars
+import GHC.Runtime.Context (emptyInteractiveContext)
 import GHC.Driver.Errors.Types
 import GHC.Driver.CodeOutput
 import GHC.Driver.Config.Cmm.Parser (initCmmParserConfig)
@@ -75,12 +76,14 @@ import GHC.Iface.Load   ( writeIface, flagsToIfCompression )
 import qualified GHC.ByteCode.Serialize as ByteCode
 
 import GHC.Core
+import GHC.Core.Dependent ( hasScopedDictionaryProgram, supportsScopedDictionaryCore
+                          , rejectNativeDependentProgram )
 import GHC.Core.Lint.Interactive ( interactiveInScope )
 import GHC.Core.TyCon
 import GHC.Core.LateCC
 import GHC.Core.LateCC.Types
 
-import GHC.CoreToStg.Prep( CorePrepPgmConfig, corePrepPgm )
+import GHC.CoreToStg.Prep( CorePrepPgmConfig, corePrepPgm, corePrepScopedDictionaryPgm )
 import GHC.CoreToStg.AddImplicitBinds( addImplicitBinds )
 import GHC.CoreToStg    ( coreToStg )
 
@@ -131,7 +134,6 @@ import GHC.Data.OsPath (unsafeEncodeUtf)
 import qualified GHC.Data.Stream as Stream
 
 
-import Data.Traversable (for)
 import Control.Monad
 import Data.IORef
 import System.Directory
@@ -140,7 +142,6 @@ import Data.Map (Map)
 import qualified Data.Set as S
 import GHC.Unit.Module.WholeCoreBindings
 import GHC.Types.TypeEnv
-import Data.Time
 
 import System.IO.Unsafe ( unsafeInterleaveIO )
 import GHC.Iface.Env ( trace_if )
@@ -217,12 +218,7 @@ loadIfaceByteCode hsc_env iface location type_env =
   where
     compile decls = do
       bco <- compileWholeCoreBindings hsc_env type_env decls
-      linkable $ pure $ DotGBC bco
-
-    linkable parts = do
-      if_time <- modificationTimeIfExists (ml_hi_file_ospath location)
-      time <- maybe getCurrentTime pure if_time
-      return $! Linkable time (mi_module iface) parts
+      return $! Linkable (gbc_hash bco) (mi_module iface) (pure (DotGBC bco))
 
 loadIfaceByteCodeLazy ::
   HscEnv ->
@@ -239,12 +235,7 @@ loadIfaceByteCodeLazy hsc_env iface location type_env =
     compile decls = do
       bco <- unsafeInterleaveIO $ do
           compileWholeCoreBindings hsc_env type_env decls
-      linkable bco
-
-    linkable parts = do
-      if_time <- modificationTimeIfExists (ml_hi_file_ospath location)
-      time <- maybe getCurrentTime pure if_time
-      return $!Linkable time (mi_module iface) parts
+      return $! Linkable (gbc_hash bco) (mi_module iface) bco
 
 -- | If the 'Linkable' contains Core bindings loaded from an interface, replace
 -- them with a lazy IO thunk that compiles them to bytecode and foreign objects,
@@ -282,12 +273,13 @@ initWholeCoreBindings hsc_env iface details (RecompLinkables bc o) = do
 
     go :: RecompBytecodeLinkable -> IO (Maybe (LinkableWith ModuleByteCode))
     go (NormalLinkable l) = pure l
-    go (WholeCoreBindingsLinkable wcbl) =
-      fmap Just $ for wcbl $ \wcb -> do
-        add_iface_to_hpt iface details hsc_env
-        bco <- unsafeInterleaveIO $ do
-            compileWholeCoreBindings hsc_env type_env wcb
-        pure bco
+    go (WholeCoreBindingsLinkable wcbl) = do
+      add_iface_to_hpt iface details hsc_env
+      bco <- unsafeInterleaveIO $ do
+          compileWholeCoreBindings hsc_env type_env (linkableParts wcbl)
+      -- We need to fill in the hash over here, replacing the panic
+      -- because WholeCoreBindingsLinkable doesn't have a hash.
+      pure $ Just $ Linkable (gbc_hash bco) (linkableModule wcbl) bco
 
 -- | Hydrate interface Core bindings and compile them to bytecode.
 --
@@ -310,6 +302,8 @@ compileWholeCoreBindings ::
   IO ModuleByteCode
 compileWholeCoreBindings hsc_env type_env wcb = do
   core_binds <- typecheck
+  when (hasScopedDictionaryProgram core_binds && not (supportsScopedDictionaryCore core_binds)) $
+    throwGhcExceptionIO (Sorry "Unsupported retained forms in a scoped dictionary Core interface.")
   (stubs, foreign_files) <- decode_foreign
   gen_bytecode core_binds stubs foreign_files
   where
@@ -332,7 +326,10 @@ compileWholeCoreBindings hsc_env type_env wcb = do
                       (typeEnvTyCons type_env) stubs foreign_files
                       wcb_modBreaks [] NoHpcInfo
       trace_if logger (text "Generating ByteCode for" <+> ppr wcb_module)
-      mkModuleByteCode hsc_env wcb_module wcb_mod_location cgi_guts
+      -- Interface bindings are closed over the provider module. The
+      -- one-shot interface loader has discarded its interactive context.
+      let module_env = hsc_env { hsc_IC = emptyInteractiveContext (hsc_dflags hsc_env) }
+      mkModuleByteCode module_env wcb_module wcb_mod_location cgi_guts
 
     WholeCoreBindings {wcb_module, wcb_mod_location, wcb_foreign, wcb_modBreaks} = wcb
 
@@ -538,6 +535,12 @@ hscMaybeWriteIface logger dflags is_simple iface old_iface mod_location = do
 -- BackEnd combinators
 --------------------------------------------------------------
 
+-- | Generate object code for checked dictionary Core supplied through the GHC API.
+hscGenScopedDictionaryHardCode
+    :: HscEnv -> CgGuts -> ModLocation -> FilePath
+    -> IO (FilePath, Maybe FilePath, [(ForeignSrcLang, FilePath)], Maybe StgCgInfos, Maybe CmmCgInfos)
+hscGenScopedDictionaryHardCode = hscGenHardCode
+
 -- | Compile to hard-code.
 hscGenHardCode :: HscEnv -> CgGuts -> ModLocation -> FilePath
                -> IO (FilePath, Maybe FilePath, [(ForeignSrcLang, FilePath)], Maybe StgCgInfos, Maybe CmmCgInfos )
@@ -547,15 +550,23 @@ hscGenHardCode hsc_env cgguts mod_loc output_filename = do
                     cg_binds    = core_binds,
                     cg_ccs      = local_ccs
                     } = cgguts
-            dflags = hsc_dflags hsc_env
             logger = hsc_logger hsc_env
+
+        -- See Note [Compiling native dependent modules] in GHC.Driver.Main.Passes.
+        native <- if cg_has_dep_constructs cgguts || hasActiveLatePlugins hsc_env
+                  then checkNativeDependentModule hsc_env core_binds [] (cg_tycons cgguts)
+                  else pure False
+        let dflags = hsc_dflags hsc_env
+            scoped = native && hasScopedDictionaryProgram core_binds
+        when (native && not (backendWritesFiles (backend dflags))) $
+          throwGhcExceptionIO (Sorry "Native dependent Core requires an object backend at hscGenHardCode.")
 
         -------------------
         -- ADD IMPLICIT BINDINGS
         -- NB: we must feed mkImplicitBinds through corePrep too
         -- so that they are suitably cloned and eta-expanded
         let cp_pgm_cfg :: CorePrepPgmConfig
-            cp_pgm_cfg = initCorePrepPgmConfig (hsc_dflags hsc_env)
+            cp_pgm_cfg = initCorePrepPgmConfig dflags
                                                (interactiveInScope $ hsc_IC hsc_env)
         binds_with_implicits <- addImplicitBinds cp_pgm_cfg mod_loc (cg_tycons cgguts) core_binds
 
@@ -633,9 +644,12 @@ hscGenHardCode hsc_env cgguts mod_loc output_filename = do
         -------------------
         -- PREPARE FOR CODE GENERATION
         -- Do saturation and convert to A-normal form
-        cp_cfg <- initCorePrepConfig hsc_env
-        (prepd_binds) <- {-# SCC "CorePrep" #-}
-                         corePrepPgm
+        when (not native && (cg_has_dep_constructs cgguts || hasActiveLatePlugins hsc_env)) $
+          rejectNativeDependentProgram "unchecked late-plugin or implicit-binding output" binds_to_prep []
+        cp_cfg <- initCorePrepConfigFor native hsc_env
+        let prepare = if scoped then corePrepScopedDictionaryPgm else corePrepPgm
+        prepd_binds <- {-# SCC "CorePrep" #-}
+                         prepare
                            (hsc_logger hsc_env) cp_cfg cp_pgm_cfg
                            this_mod binds_to_prep
 
@@ -762,9 +776,7 @@ hscInteractive hsc_env cgguts location = do
 -- | Generate 'CompiledByteCode' (only) for a given module.
 hscGenerateByteCode :: HscEnv -> CgInteractiveGuts -> ModLocation -> IO CompiledByteCode
 hscGenerateByteCode hsc_env cgguts location = do
-    let dflags = hsc_dflags hsc_env
     let logger = hsc_logger hsc_env
-    let platform = targetPlatform dflags
     let CgInteractiveGuts{ -- This is the last use of the ModGuts in a compilation.
                 -- From now on, we just use the bits we need.
                cgi_module   = this_mod,
@@ -774,20 +786,28 @@ hscGenerateByteCode hsc_env cgguts location = do
                cgi_spt_entries = spt_entries,
                cgi_hpc_info = hpc_info } = cgguts
 
+    -- See Note [Compiling native dependent modules] in GHC.Driver.Main.Passes.
+    native <- checkNativeDependentModule hsc_env core_binds [] tycons
+    let scoped = native && hasScopedDictionaryProgram core_binds
+        dflags = hsc_dflags hsc_env
+        platform = targetPlatform dflags
 
     -------------------
     -- ADD IMPLICIT BINDINGS
     let cp_pgm_cfg :: CorePrepPgmConfig
-        cp_pgm_cfg = initCorePrepPgmConfig (hsc_dflags hsc_env)
+        cp_pgm_cfg = initCorePrepPgmConfig dflags
                                            (interactiveInScope $ hsc_IC hsc_env)
     binds_to_prep <- addImplicitBinds cp_pgm_cfg location tycons core_binds
 
     -------------------
     -- PREPARE FOR CODE GENERATION
     -- Do saturation and convert to A-normal form
-    cp_cfg <- initCorePrepConfig hsc_env
+    unless native $
+      rejectNativeDependentProgram "unchecked implicit-binding output" binds_to_prep []
+    cp_cfg <- initCorePrepConfigFor native hsc_env
+    let prepare = if scoped then corePrepScopedDictionaryPgm else corePrepPgm
     prepd_binds <- {-# SCC "CorePrep" #-}
-                   corePrepPgm (hsc_logger hsc_env) cp_cfg cp_pgm_cfg
+                   prepare (hsc_logger hsc_env) cp_cfg cp_pgm_cfg
                                this_mod binds_to_prep
 
     -- The stg cg info only provides a runtime benfit, but is not requires so we just
@@ -842,11 +862,7 @@ make user's opt into writing the files.
 generateAndWriteByteCodeLinkable :: HscEnv -> CgInteractiveGuts -> ModLocation -> IO (LinkableWith ModuleByteCode)
 generateAndWriteByteCodeLinkable hsc_env cgguts mod_location = do
   bco_object <- generateAndWriteByteCode hsc_env cgguts mod_location
-  -- Either, get the same time as the .gbc file if it exists, or just the current time.
-  -- It's important the time of the linkable matches the time of the .gbc file for recompilation
-  -- checking.
-  bco_time <- maybe getCurrentTime pure =<< modificationTimeIfExists (ml_bytecode_file_ospath mod_location)
-  return $ mkOnlyModuleByteCodeLinkable bco_time bco_object
+  return $ mkOnlyModuleByteCodeLinkable bco_object
 
 mkModuleByteCode :: HscEnv -> Module -> ModLocation -> CgInteractiveGuts -> IO ModuleByteCode
 mkModuleByteCode hsc_env mod mod_location cgguts = do
@@ -861,9 +877,8 @@ generateFreshByteCodeLinkable :: HscEnv
   -> ModLocation
   -> IO Linkable
 generateFreshByteCodeLinkable hsc_env mod_name cgguts mod_location = do
-  bco_time <- getCurrentTime
   bco_object <- mkModuleByteCode hsc_env (mkHomeModule (hsc_home_unit hsc_env) mod_name) mod_location cgguts
-  return $ mkModuleByteCodeLinkable bco_time bco_object
+  return $ mkModuleByteCodeLinkable bco_object
 ------------------------------
 
 hscCompileCmmFile :: HscEnv -> FilePath -> FilePath -> FilePath -> IO (Maybe FilePath)

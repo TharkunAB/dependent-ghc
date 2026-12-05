@@ -12,11 +12,12 @@ import GHC.Driver.Flags
 import GHC.Core
 import GHC.Core.Rules
 import GHC.Core.Ppr     ( pprCoreBindings, pprCoreExpr )
-import GHC.Core.Opt.OccurAnal ( OccurAnalOpts(..), occurAnalysePgm, occurAnalyseExpr )
+import GHC.Core.Opt.OccurAnal ( OccurAnalOpts(..), SimplCoreMode(RetainedCore), occurAnalysePgm, occurAnalyseExpr )
 import GHC.Core.Stats   ( coreBindsSize, coreBindsStats, exprSize )
 import GHC.Core.FVs     ( exprFreeVars )
 import GHC.Core.Utils   ( mkTicks, stripTicksTop )
-import GHC.Core.Lint    ( LintPassResultConfig, dumpPassResult, lintPassResult )
+import GHC.Core.Lint    ( LintPassResultConfig, dumpPassResult, lintPassResult
+                        , lintDetectedScopesPassResult )
 import GHC.Core.Opt.Simplify.Iteration ( simplTopBinds, simplExpr, simplImpRules )
 import GHC.Core.Opt.Simplify.Utils  ( activeRule )
 import GHC.Core.Opt.Simplify.Inline ( activeUnfolding )
@@ -255,7 +256,8 @@ simplifyPgm logger unit_env name_ppr_ctx opts
                      occurAnalysePgm
                        this_mod
                        OccurAnalOpts
-                         { oa_active_unf = active_unf
+                         { oa_core_mode = sm_core_mode mode
+                         , oa_active_unf = active_unf
                          , oa_active_rule = active_rule
                          , oa_can_drop = const True
                          }
@@ -326,7 +328,10 @@ simplifyPgm logger unit_env name_ppr_ctx opts
            dump_end_iteration logger dump_core_sizes name_ppr_ctx iteration_no counts1 binds2 rules1 ;
 
            for_ (so_pass_result_cfg opts) $ \pass_result_cfg ->
-             lintPassResult logger pass_result_cfg binds2 ;
+             -- See Note [Deferred scoped dictionary Lint] in GHC.Core.Lint
+             let lint | sm_core_mode mode == RetainedCore = lintDetectedScopesPassResult
+                      | otherwise = lintPassResult
+             in lint logger pass_result_cfg binds2 ;
 
                 -- Loop
            do_iteration (iteration_no + 1) (counts1:counts_so_far) binds2 rules1

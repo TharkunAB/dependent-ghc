@@ -53,6 +53,7 @@ import GHC.Core
 import GHC.Core.FVs
 import GHC.Core.Utils
 import GHC.Core.DataCon
+import GHC.Core.Dependent ( hasScopedDictionaryExpr )
 import GHC.Core.TyCon     ( TyCon, tyConArity, isInjectiveTyCon )
 import GHC.Core.TyCon.RecWalk     ( initRecTc, checkRecTc )
 import GHC.Core.Predicate ( isDictTy, isEvId, isCallStackPredTy, isCallStackTy )
@@ -65,6 +66,7 @@ import GHC.Core.Subst    as Core
 import GHC.Core.Type     as Type
 import GHC.Core.Coercion as Type
 import GHC.Core.TyCo.Compare( eqType, eqTypeIgnoringMultiplicity )
+import GHC.Core.TyCo.Rep ( Type(DepFunTy, DepDictTy, TermVarTy), Coercion(..) )
 
 import GHC.Types.Demand
 import GHC.Types.Cpr( CprSig, mkCprSig, botCpr )
@@ -75,6 +77,7 @@ import GHC.Types.Var.Set
 import GHC.Types.Basic
 import GHC.Types.Tickish
 
+import GHC.Builtin.WiredIn.Types ( unmatchableDataConTy )
 import GHC.Builtin.WiredIn.Prim
 import GHC.Builtin.Uniques
 
@@ -185,6 +188,25 @@ When we come to an application we check that the arg is trivial.
 ********************************************************************* -}
 
 
+{- Note [Ordinary arrow metadata and eta]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+An ordinary runtime lambda has U matchability. Eta expansion can introduce
+that lambda only when the consumed arrow has U. typeOneShots and mkEtaWW use
+the same condition so that typeArity does not promise unsupported expansion.
+Join-point eta expansion and eta reduction use this condition as well.
+Runtime type and coercion lambdas also have U matchability. Their forall
+arrows use the same condition. A cast can pass through a forall lambda
+only when its metadata proof is reflexive. Application still consumes
+an M or unknown forall without this eta premise.
+
+Pushing a cast through a lambda must retain its U result classification.
+Both lambda-pushing paths require reflexive matchability evidence before
+they remove an outer arrow coercion. Applying a function consumes the arrow
+instead, so pushCoValArg can project argument and result evidence at any
+matchability. This uses structural arrow decomposition, not inverse
+application equality.
+-}
+
 typeArity :: Type -> Arity
 -- ^ (typeArity ty) says how many arrows GHC can expose in 'ty', after
 -- looking through newtypes.  More generally, (typeOneShots ty) returns
@@ -200,13 +222,21 @@ typeOneShots ty
   = go initRecTc ty
   where
     go rec_nts ty
-      | Just (tcv, ty')  <- splitForAllTyCoVar_maybe ty
+      | Just (ma, tcv, ty') <- splitForAllTyCoVar_maybe ty
+      , ma `eqType` unmatchableDataConTy
       = if isCoVar tcv
         then idOneShotInfo tcv : go rec_nts ty'
         else go rec_nts ty'
 
-      | Just (_,_,arg,res) <- splitFunTy_maybe ty
+      | Just (_,ma,_,arg,res) <- splitFunTy_maybe ty
+      , ma `eqType` unmatchableDataConTy
       = typeOneShot arg : go rec_nts res
+
+      | DepFunTy _ _ res <- coreFullView ty
+      = NoOneShotInfo : go rec_nts res
+
+      | DepDictTy _ res <- coreFullView ty
+      = NoOneShotInfo : go rec_nts res
 
       | Just (tc,tys) <- splitTyConApp_maybe ty
       , Just (ty', _) <- instNewTyCon_maybe tc tys
@@ -886,8 +916,14 @@ findRhsArity :: ArityOpts -> RecFlag -> Id -> CoreExpr
 -- This implements the fixpoint loop for arity analysis
 -- See Note [Arity analysis]
 --
--- The Bool is True if the returned arity is greater than (exprArity rhs)
---     so the caller should do eta-expansion
+-- The Bool is True if
+--            the returned arity is greater than (exprArity rhs)
+-- so the caller should do eta-expansion
+-- NB: `exprArity`, not `manifestArity`:
+--     a PAP such as (\x. f x), where f has arity 3, has exprArity 3,
+--     so we do not eta-expand it to (\x y z. f x y z)
+--     See Note [Do not eta-expand PAPs] in GHC.Core.Opt.Simplify.Utils
+--
 -- That Bool is never True for join points, which are never eta-expanded
 --
 -- Returns an SafeArityType that is guaranteed trimmed to typeArity of 'bndr'
@@ -903,10 +939,11 @@ findRhsArity opts is_rec bndr rhs
 
   | otherwise
   = (arity_increased, non_join_arity_type)
-    -- arity_increased: eta-expand if we'll get more lambdas
-    -- to the top of the RHS
+    -- arity_increased: eta-expand if the analysis finds a greater arity
+    -- than exprArity, which already takes account of PAPs
   where
-    old_arity = exprArity rhs
+    old_arity = exprArity rhs   -- See Note [Do not eta-expand PAPs]
+                                -- in GHC.Core.Opt.Simplify.Utils
 
     init_env :: ArityEnv
     init_env = findRhsArityEnv opts (isJoinId bndr)
@@ -1748,6 +1785,9 @@ exprIsDeadEnd e
     go n (Tick _ e)              = go n e
     go n (Cast e _)              = go n e
     go n (Let _ e)               = go n e
+    -- Pack has the demand of its payload. Unpack binds its payload lazily.
+    go _ (Pack _ _ payload)      = go 0 payload
+    go n (Unpack _ _ _ body)     = go n body
     go n (Lam v e) | isTyVar v   = go n e
                    | otherwise   = False
 
@@ -2063,10 +2103,17 @@ eta_expand in_scope one_shots orig_expr
       | otherwise = go (in_scope `extendInScopeSet` v) oss1 (v:vs) body
 
     go in_scope oss rev_vs expr
-      = -- pprTrace "ee" (
-        --    vcat [ text "top_bndrs:" <+> ppr top_bndrs
-        --         , text "top-eis:" <+> ppr top_eis
-        --         , text "eis:" <+> ppr eis]) $
+      | MCo co <- mco
+      , let co_vars = tyCoVarsOfCo co
+            bad b   = b `elemVarSet` co_vars
+                      && (isCoVar b || (isNonCoVarId b && not (isNativeOpaqueValueId b)))
+      , any bad top_bndrs
+      = mkLams top_bndrs $
+        retick $
+        etaInfoAbs eis $
+        etaInfoApp in_scope' sexpr eis
+      | otherwise
+      = -- pprTrace "ee" (vcat [ppr in_scope', ppr top_bndrs, ppr eis]) $
         retick $
         etaInfoAbs top_eis $
         etaInfoApp in_scope' sexpr eis
@@ -2074,7 +2121,7 @@ eta_expand in_scope one_shots orig_expr
           (in_scope', eis@(EI eta_bndrs mco))
                     = mkEtaWW oss (ppr orig_expr) in_scope (exprType expr)
           top_bndrs = reverse rev_vs
-          top_eis   = EI (top_bndrs ++ eta_bndrs) (mkPiMCos top_bndrs mco)
+          top_eis   = EI (top_bndrs ++ eta_bndrs) (mkPiMCos [(unmatchableDataConTy,b) | b <- top_bndrs] mco)
 
           -- Find ticks behind type apps.
           -- See Note [Eta expansion and source notes]
@@ -2313,7 +2360,7 @@ mkEtaWW orig_oss ppr_orig_expr in_scope orig_ty
        -> Subst -> Type   -- We are really looking at subst(ty)
        -> (InScopeSet, EtaInfo)
     -- (go [o1,..,on] subst ty) = (in_scope, EI [b1,..,bn] co)
-    --    co :: subst(ty) ~ b1_ty -> ... -> bn_ty -> tr
+    --    co :: subst(ty) ~ mkLamTypes [b1,..,bn] tr
 
     go _ [] subst _
        ----------- Done!  No more expansion needed
@@ -2321,17 +2368,48 @@ mkEtaWW orig_oss ppr_orig_expr in_scope orig_ty
 
     go n oss@(one_shot:oss1) subst ty
        ----------- Forall types  (forall a. ty)
-       | Just (Bndr tcv vis, ty') <- splitForAllForAllTyBinder_maybe ty
+       | Just (ma, Bndr tcv vis, ty') <- splitForAllForAllTyBinder_maybe ty
+       , Type.substTyUnchecked subst ma `eqType` unmatchableDataConTy
        , (subst', tcv') <- Type.substVarBndr subst tcv
        , let oss' | isTyVar tcv = oss
                   | otherwise   = oss1
          -- A forall can bind a CoVar, in which case
          -- we consume one of the [OneShotInfo]
        , (in_scope, EI bs mco) <- go n oss' subst' ty'
-       = (in_scope, EI (tcv' : bs) (mkEtaForAllMCo (Bndr tcv' vis) ty' mco))
+       = (in_scope, EI (tcv' : bs) (mkEtaForAllMCo (Type.substTyUnchecked subst ma) (Bndr tcv' vis) (Type.substTyUnchecked subst' ty') mco))
+
+       ----------- Retained dependent functions
+       | DepFunTy vis b res_ty <- coreFullView ty
+       , (subst', eta_id) <- freshEtaId n subst (Scaled (idMult b) (varType b))
+       , let eta_id' = eta_id `setIdOneShotInfo` one_shot
+             subst'' = Core.extendIdSubst subst' b (Var eta_id')
+       , (in_scope, EI bs mco) <- go (n+1) oss1 subst'' res_ty
+       = let binders = eta_id' : bs
+             -- This cast goes from the original type to the canonical visible
+             -- lambda type. Scope the body proof with the fresh eta Id.
+             -- See Note [The EtaInfo mechanism].
+             lift_body co = MCo (mkDepFunCoWithVis vis DepFunVisible eta_id' MRefl co)
+         in case checkReflexiveMCo mco of
+           MRefl | vis == DepFunVisible -> (in_scope, EI binders MRefl)
+                 | otherwise ->
+                     (in_scope, EI binders (lift_body
+                        (mkRepReflCo (Type.substTyUnchecked subst'' res_ty))))
+           MCo co -> (in_scope, EI binders (lift_body co))
+
+       ----------- Scoped dependent dictionaries
+       | DepDictTy b res_ty <- coreFullView ty
+       , (subst', eta_id) <- freshEtaId n subst (Scaled (idMult b) (varType b))
+       , let eta_id' = eta_id `setIdOneShotInfo` one_shot
+             subst'' = Core.extendIdSubst subst' b (Var eta_id')
+       , (in_scope, EI bs mco) <- go (n+1) oss1 subst'' res_ty
+       = case checkReflexiveMCo mco of
+           MRefl -> (in_scope, EI (eta_id' : bs) MRefl)
+           MCo _ -> (substInScopeSet subst, EI [] MRefl)
 
        ----------- Function types  (t1 -> t2)
-       | Just (_af, mult, arg_ty, res_ty) <- splitFunTy_maybe ty
+       -- See Note [Ordinary arrow metadata and eta].
+       | Just (_af, ma, mult, arg_ty, res_ty) <- splitFunTy_maybe ty
+       , Type.substTyUnchecked subst ma `eqType` unmatchableDataConTy
        , typeHasFixedRuntimeRep arg_ty
           -- See Note [Representation polymorphism invariants] in GHC.Core
           -- See also test case typecheck/should_run/EtaExpandLevPoly
@@ -2341,7 +2419,7 @@ mkEtaWW orig_oss ppr_orig_expr in_scope orig_ty
 
        , let eta_id' = eta_id `setIdOneShotInfo` one_shot
        , (in_scope, EI bs mco) <- go (n+1) oss1 subst' res_ty
-       = (in_scope, EI (eta_id' : bs) (mkFunResMCo eta_id' mco))
+       = (in_scope, EI (eta_id' : bs) (mkFunResMCo unmatchableDataConTy eta_id' mco))
 
        ----------- Newtypes
        -- Given this:
@@ -2371,22 +2449,19 @@ mkEtaWW orig_oss ppr_orig_expr in_scope orig_ty
         -- So we simply decline to eta-expand.  Otherwise we'd end up
         -- with an explicit lambda having a non-function type
 
-mkEtaForAllMCo :: ForAllTyBinder -> Type -> MCoercion -> MCoercion
-mkEtaForAllMCo (Bndr tcv vis) ty mco
+mkEtaForAllMCo :: Matchability -> ForAllTyBinder -> Type -> MCoercion -> MCoercion
+mkEtaForAllMCo ma (Bndr tcv vis) ty mco
   = case mco of
       MRefl | isCoreTyLamForAllTyFlag vis -> MRefl
             | otherwise                   -> mk_fco (mkRepReflCo ty)
       MCo co                              -> mk_fco co
   where
-    mk_fco co = MCo (mkForAllCo tcv vis coreTyLamForAllTyFlag MRefl co)
-    -- coreTyLamForAllTyFlag: See Note [The EtaInfo mechanism], particularly
-    -- the (EtaInfo Invariant).  (sym co) wraps a lambda that always has
-    -- a ForAllTyFlag of coreTyLamForAllTyFlag; see Note [Required foralls in Core]
-    -- in GHC.Core.TyCo.Rep
-    --
-    -- Orientation: remember, the output of mkEtaForAllCo goes into an `EI bs mco`,
-    -- and is SymCo'd in `etaInfoAbs`.  Hence the orientation of the visibility
-    -- flags.  A bit of a brain-strain (#27557).
+    mk_fco co = MCo (mkForAllCo tcv vis coreTyLamForAllTyFlag (mkNomReflCo ma) MRefl co)
+    -- etaInfoApp casts the original function to the type of the new lambdas.
+    -- etaInfoAbs casts those lambdas back with the symmetric coercion.
+    -- See Note [The EtaInfo mechanism] and Note [Required foralls in Core]
+    -- in GHC.Core.TyCo.Rep (#27557).
+
 
 {-
 ************************************************************************
@@ -2452,16 +2527,20 @@ perform eta reduction on an expression with n leading lambdas `\xs. e xs`
 (checked in 'is_eta_reduction_sound' in 'tryEtaReduce', which focuses on the
 case where `e` is trivial):
 
-(A) It is sound to eta-reduce n arguments as long as n does not exceed the
-    `exprArity` of `e`. (Needs Arity analysis.)
-    This criterion exploits information about how `e` is *defined*.
+(EtaA) It is sound to eta-reduce n arguments as long as n does not exceed the
+    `exprArity` of `e`. (Needs Arity analysis.) This criterion exploits information
+    about how `e` is *defined*.  For example:
+      f = \xy. g x y   ===>    f = g
+    This eta-reduction is good only if `g` has arity at least 2, otherwise
+    f's arity will decrease from 2 to 1.
+    c.f. Note [Arity robustness] in GHC.Core.Opt.Simplify.Env.
 
-    Example: If `e = \x. bot` then we know it won't diverge until it is called
-    with one argument. Hence it is safe to eta-reduce `\x. e x` to `e`.
+    Another example: If `e = \x. bot` then we know it won't diverge until it
+    is called with one argument. Hence it is safe to eta-reduce `\x. e x` to `e`.
     By contrast, it would be *unsound* to eta-reduce 2 args, `\x y. e x y` to `e`:
     `e 42` diverges when `(\x y. e x y) 42` does not.
 
-(S) It is sound to eta-reduce n arguments in an evaluation context in which all
+(EtaS) It is sound to eta-reduce n arguments in an evaluation context in which all
     calls happen with at least n arguments. (Needs Strictness analysis.)
     NB: This treats evaluations like a call with 0 args.
     NB: This criterion exploits information about how `e` is *used*.
@@ -2483,35 +2562,31 @@ case where `e` is trivial):
     But it is unsound to eta-reduce the arg in `g2 (\x y. e x y)` to `g2 e`
     when `e = \x. if x then bot else id`, because the latter will diverge when
     the former would not. Fortunately, the strictness analyser will report
-    "Not always called with two arguments" for `g2` and we won't eta-expand.
+    "Not always called with two arguments" for `g2` and we won't eta-reduce.
 
     See Note [Eta reduction based on evaluation context] for the implementation
     details. This criterion is tested extensively in T21261.
 
-(R) Note [Eta reduction in recursive RHSs] tells us that we should not
+(EtaR) Note [Eta reduction in recursive RHSs] tells us that we should not
     eta-reduce `f` in its own RHS and describes our fix.
     There we have `f = \x. f x` and we should not eta-reduce to `f=f`. Which
     might change a terminating program (think @f `seq` e@) to a non-terminating
     one.
 
-(E) (See fun_arity in tryEtaReduce.) As a perhaps special case on the
-    boundary of (A) and (S), when we know that a fun binder `f` is in
-    WHNF, we simply assume it has arity 1 and apply (A).  Example:
+(EtaE) (See fun_arity in tryEtaReduce.) As a perhaps special case on the
+    boundary of (EtaA) and (EtaS), when we know that a fun binder `f` is in
+    WHNF, we simply assume it has arity 1 and apply (EtaA).  Example:
        g f = f `seq` \x. f x
     Here it's sound eta-reduce `\x. f x` to `f`, because `f` can't be bottom
     after the `seq`. This turned up in #7542.
 
- T. If the binders are all type arguments, it's always safe to eta-reduce,
-    regardless of the arity of f.
-       /\a b. f @a @b  --> f
-
-2. Type and dictionary abstraction. Regardless of whether 'f' is a value, it
+(EtaT) Type and dictionary abstraction. Regardless of whether 'f' is a value, it
    is always sound to reduce /type lambdas/, thus:
-        (/\a -> f a)  -->   f
+        (/\a -> f @a)  -->   f
    Moreover, we always want to, because it makes RULEs apply more often:
-      This RULE:    `forall g. foldr (build (/\a -> g a))`
+      This RULE:    `forall g. foldr (build (/\a -> g @a))`
       should match  `foldr (build (/\b -> ...something complex...))`
-   and the simplest way to do so is eta-reduce `/\a -> g a` in the RULE to `g`.
+   and the simplest way to do so is eta-reduce `/\a -> g @a` in the RULE to `g`.
 
    More debatably, we extend this to dictionary arguments too, because the type
    checker can insert these eta-expanded versions, with both type and dictionary
@@ -2523,18 +2598,25 @@ case where `e` is trivial):
 And here are a few more technical criteria for when it is *not* sound to
 eta-reduce that are specific to Core and GHC:
 
-(J) We may not undersaturate join points.
+(EtaJ) We may not undersaturate join points.
     See Note [Invariants on join points] in GHC.Core, and #20599.
 
-(B) We may not undersaturate functions with no binding.
+(EtaB) We may not undersaturate functions with no binding.
     See Note [Eta expanding primops].
 
-(W) We may not undersaturate StrictWorkerIds.
+(EtaW) We may not undersaturate StrictWorkerIds.
     See Note [CBV Function Ids: overview] in GHC.Types.Id.Info.
 
-Here is a list of historic accidents surrounding unsound eta-reduction:
 
-* Consider
+Here is a list of historic notes surrounding unsound eta-reduction:
+
+(EtaMult) We used to disable eta-reduction if performing it would change multiplicity.
+  For example:
+      (\x. K x) :: Int -> T    but    K :: Int %1 -> T
+  But that (a) inhibits beneficial eta-reduction (b) costs extra work to check, and
+  now we don't even try. See Note [Linting linearity] in GHC.Core.Lint, esp EXAMPLE 4
+
+(EtaBot) Consider
         f = \x.f x
         h y = case (case y of { True -> f `seq` True; False -> False }) of
                 True -> ...; False -> ...
@@ -2547,16 +2629,6 @@ Here is a list of historic accidents surrounding unsound eta-reduction:
   terminate after all.
   Result: seg-fault because the boolean case actually gets a function value.
   See #1947.
-
-* Never *reduce* arity. For example
-      f = \xy. g x y
-  Then if h has arity 1 we don't want to eta-reduce because then
-  f's arity would decrease, and that is bad
-  [SG in 2022: I don't understand this point. There is no `h`, perhaps that
-   should have been `g`. Even then, this proposed eta-reduction is invalid by
-   criterion (A), which might actually be the point this anecdote is trying to
-   make. Perhaps the "no arity decrease" idea is also related to
-   Note [Arity robustness]?]
 
 Note [Do not eta reduce PAPs]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -2598,11 +2670,14 @@ This should be eta-reduced to
 
 So we need to accumulate a coercion, pushing it inward (past
 variable arguments only) thus:
-   f (x |> co_arg) |> co  -->  (f |> (sym co_arg -> co)) x
-   f (x:t)         |> co  -->  (f |> (t -> co)) x
-   f @ a           |> co  -->  (f |> (forall a.co)) @ a
-   f @ (g:t1~t2)   |> co  -->  (f |> (t1~t2 => co)) @ (g:t1~t2)
-These are the equations for ok_arg.
+(ECA1)   \x. f (x |> co_arg) |> co  -->  (f |> (sym co_arg -> co))
+(ECA2)   \x. f (x:t)         |> co  -->  (f |> (t -> co))
+(ECA3)   \x. f (x:t1~#t2)    |> co  -->  (f |> (t1~#t2 => co))
+(ECA4)   \x. f @ a           |> co  -->  (f |> (forall a.co))
+
+(ECA1,2,4) are implemented by the `go` equations in `tryEtaReduce`.
+However (ECA3) is not implemented -- it could be, perhaps by spotting
+an argument that is (Coercion (CoVar x)), but it seems like a rare case.
 
 Note [Eta reduction with casted function]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -2620,7 +2695,7 @@ eta-expansion may be turned off (by sm_eta_expand).
 
 Note [Eta reduction based on evaluation context]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-Note [Eta reduction soundness], criterion (S) allows us to eta-reduce
+Note [Eta reduction soundness], criterion (EtaS) allows us to eta-reduce
 `g (\x y. e x y)` to `g e` when we know that `g` always calls its parameter with
 at least 2 arguments. So how do we read that off `g`'s demand signature?
 
@@ -2713,13 +2788,13 @@ tryEtaReduce :: UnVarSet -> [Var] -> CoreExpr -> SubDemand -> Maybe CoreExpr
 -- and Note [Eta reduction makes sense] when that is the case.
 -- and Note [Eta reduction based on evaluation context] for the `eval_sd` arg
 tryEtaReduce rec_ids bndrs body eval_sd
-  = go (reverse bndrs) body (mkRepReflCo (exprType body))
+  = go (reverse bndrs) body MRefl
   where
-    incoming_arity = count isId bndrs -- See Note [Eta reduction makes sense], point (2)
+    incoming_arity = count isId bndrs -- See (EtaA) in Note [Eta reduction soundness]
 
     go :: [Var]            -- Binders, innermost first, types [a3,a2,a1]
        -> CoreExpr         -- Of type tr
-       -> Coercion         -- Of type tr ~ ts
+       -> MCoercion        -- Of type tr ~ ts
        -> Maybe CoreExpr   -- Of type a1 -> a2 -> a3 -> ts
     -- See Note [Eta reduction with casted arguments]
     -- for why we have an accumulating coercion
@@ -2729,19 +2804,39 @@ tryEtaReduce rec_ids bndrs body eval_sd
 
     -- See Note [Eta reduction with casted function]
     go bs (Cast e co1) co2
-      = go bs e (co1 `mkTransCo` co2)
+      = go bs e (co1 `mkTransMCoR` co2)
 
     go bs (Tick t e) co
       | tickishFloatable t
       = fmap (Tick t) $ go bs e co
       -- Float app ticks: \x -> Tick t (e x) ==> Tick t e
 
-    go (b : bs) (App fun arg) co
-      | Just (co', ticks) <- ok_arg b arg co (exprType fun)
-      = fmap (flip (foldr mkTick) ticks) $ go bs fun co'
-            -- Float arg ticks: \x -> e (Tick t x) ==> Tick t e
+    -- Implements (ECA4)
+    -- See Note [Ordinary arrow metadata and eta].
+    go all_bs@(b : bs) all_e@(App fun (Type arg_ty)) mco
+      | Just tv <- getTyVar_maybe arg_ty
+      , b == tv
+      , Just (ma, bndr, body_ty) <- splitForAllForAllTyBinder_maybe (exprType fun)
+      , ma `eqType` unmatchableDataConTy
+      = go bs fun (mkEtaReduceForAllMCo ma bndr body_ty tv mco)
 
-    go remaining_bndrs fun co
+      | otherwise
+      = go_finish all_bs all_e mco
+        -- Want to go to the finish case; see the call
+        -- to (all isTyVar remaining_bndrs) there
+
+    -- Implements (ECA1,2)
+    go (b : bs) (App fun val_arg) mco
+      | Just (v, arg_mco, arg_ticks) <- getTrivialHead_maybe val_arg
+      , b == v
+      , Just co' <- mkEtaReduceFunCo b (exprType fun) arg_mco mco
+      = fmap (flip (foldr mkTick) arg_ticks) $
+        go bs fun co'
+        -- Float arg ticks: \x -> e (Tick t x) ==> Tick t e
+
+    go bs fun co = go_finish bs fun co
+
+    go_finish remaining_bndrs fun co
       | all isTyVar remaining_bndrs
             -- If all the remaining_bnrs are tyvars, then the etad_exp
             --    will be trivial, which is what we want.
@@ -2752,7 +2847,7 @@ tryEtaReduce rec_ids bndrs body eval_sd
       , remaining_bndrs `ltLength` bndrs
             -- Only reply Just if /something/ has happened
       , ok_fun fun
-      , let used_vars     = exprFreeVars fun `unionVarSet` tyCoVarsOfCo co
+      , let used_vars     = exprFreeVars fun `unionVarSet` tyCoVarsOfMCo co
             reduced_bndrs = mkVarSet (dropList remaining_bndrs bndrs)
             -- reduced_bndrs are the ones we are eta-reducing away
       , used_vars `disjointVarSet` reduced_bndrs
@@ -2761,10 +2856,10 @@ tryEtaReduce rec_ids bndrs body eval_sd
           -- See Note [Eta reduction makes sense], intro and point (1)
           -- NB: don't compute used_vars from exprFreeVars (mkCast fun co)
           --     because the latter may be ill formed if the guard fails (#21801)
-      = Just (mkLams (reverse remaining_bndrs) (mkCast fun co))
+      = Just (mkLams (reverse remaining_bndrs) (mkCastMCo fun co))
 
-    go _remaining_bndrs _fun  _  = -- pprTrace "tER fail" (ppr _fun $$ ppr _remaining_bndrs) $
-                                   Nothing
+      | otherwise
+      = Nothing
 
     ---------------
     -- See Note [Eta reduction makes sense], point (1)
@@ -2777,18 +2872,18 @@ tryEtaReduce rec_ids bndrs body eval_sd
     ---------------
     -- See Note [Eta reduction soundness], this is THE place to check soundness!
     is_eta_reduction_sound fun
-      | fun `elemUnVarSet` rec_ids          -- Criterion (R)
+      | fun `elemUnVarSet` rec_ids          -- Criterion (EtaR)
       = False -- Don't eta-reduce in fun in its own recursive RHSs
 
-      | cantEtaReduceFun fun                -- Criteria (J), (W), (B)
+      | cantEtaReduceFun fun                -- Criteria (EtaJ), (EtaW), (EtaB)
       = False -- Function can't be eta reduced to arity 0
               -- without violating invariants of Core and GHC
 
       | otherwise
       = -- Check that eta-reduction won't make the program stricter...
-        fun_arity fun >= incoming_arity          -- Criterion (A) and (E)
-        || all_calls_with_arity incoming_arity   -- Criterion (S)
-        || all ok_lam bndrs                      -- Criterion (T)
+        fun_arity fun >= incoming_arity          -- Criterion (EtaA) and (EtaE)
+        || all_calls_with_arity incoming_arity   -- Criterion (EtaS)
+        || all ok_lam bndrs                      -- Criterion (EtaT)
 
     all_calls_with_arity n = isStrict (fst $ peelManyCalls n eval_sd)
        -- See Note [Eta reduction based on evaluation context]
@@ -2797,57 +2892,81 @@ tryEtaReduce rec_ids bndrs body eval_sd
     fun_arity fun
        | arity > 0                           = arity
        | isEvaldUnfolding (idUnfolding fun)  = 1
-           -- See Note [Eta reduction soundness], criterion (E)
+           -- See Note [Eta reduction soundness], criterion (EtaE)
        | otherwise                           = 0
        where
          arity = idArity fun
 
     ---------------
     ok_lam v = isTyVar v || isEvId v
-    -- See Note [Eta reduction makes sense], point (2)
+    -- See Note [Eta reduction soundness], point (EtaT)
 
-    ---------------
-    ok_arg :: Var              -- Of type bndr_t
-           -> CoreExpr         -- Of type arg_t
-           -> Coercion         -- Of kind (t1~t2)
-           -> Type             -- Type (arg_t -> t1) of the function
-                               --      to which the argument is supplied
-           -> Maybe (Coercion  -- Of type (arg_t -> t1 ~  bndr_t -> t2)
-                               --   (and similarly for tyvars, coercion args)
-                    , [CoreTickish])
-    -- See Note [Eta reduction with casted arguments]
-    ok_arg bndr (Type arg_ty) co fun_ty
-       | Just tv <- getTyVar_maybe arg_ty
-       , bndr == tv  = case splitForAllForAllTyBinder_maybe fun_ty of
-           Just (Bndr _ vis, _) -> Just (fco, [])
-             where !fco = mkForAllCo tv vis coreTyLamForAllTyFlag MRefl co
-                   -- The lambda we are eta-reducing always has visibility
-                   -- 'coreTyLamForAllTyFlag' which may or may not match
-                   -- the visibility on the inner function (#24014)
-           Nothing -> pprPanic "tryEtaReduce: type arg to non-forall type"
-                               (text "fun:" <+> ppr bndr
-                                $$ text "arg:" <+> ppr arg_ty
-                                $$ text "fun_ty:" <+> ppr fun_ty)
-    ok_arg bndr (Var v) co fun_ty
-       | bndr == v
-       , let mult = idMult bndr
-       , Just (_af, fun_mult, _, _) <- splitFunTy_maybe fun_ty
-       , mult `eqType` fun_mult -- There is no change in multiplicity, otherwise we must abort
-       = Just (mkFunResCo Representational bndr co, [])
-    ok_arg bndr (Cast e co_arg) co fun_ty
-       | (ticks, Var v) <- stripTicksTop tickishFloatable e
-       , Just (_, fun_mult, _, _) <- splitFunTy_maybe fun_ty
-       , bndr == v
-       , fun_mult `eqType` idMult bndr
-       = Just (mkFunCoNoFTF Representational (multToCo fun_mult) (mkSymCo co_arg) co, ticks)
-       -- The simplifier combines multiple casts into one,
-       -- so we can have a simple-minded pattern match here
-    ok_arg bndr (Tick t arg) co fun_ty
-       | tickishFloatable t, Just (co', ticks) <- ok_arg bndr arg co fun_ty
-       = Just (co', t:ticks)
 
-    ok_arg _ _ _ _ = Nothing
+-----------------
+getTrivialHead_maybe :: CoreExpr -> Maybe (Id, MCoercion, [CoreTickish])
+-- (getTrivialHead_maybe e) returns (Just (fn, co,ts))
+-- if `e` looks like (Tick ts (fn |> co)) and ts are floatable
+-- So  co :: fn_ty ~ arg_ty
 
+getTrivialHead_maybe (Var v)
+   = Just (v, MRefl, [])
+
+getTrivialHead_maybe (Cast e co_outer)
+   = do { (v, mco_inner, ticks) <- getTrivialHead_maybe e
+        ; return (v, mco_inner `mkTransMCoL` co_outer, ticks) }
+
+getTrivialHead_maybe (Tick t arg)
+   | tickishFloatable t
+   = do { (v, co, ticks) <- getTrivialHead_maybe arg
+        ; return (v, co, t:ticks) }
+
+getTrivialHead_maybe _ = Nothing
+
+-----------------
+-- See Note [Ordinary arrow metadata and eta] and (EtaMult) in
+-- Note [Eta reduction soundness].
+mkEtaReduceFunCo :: Var -> Type -> MCoercion -> MCoercion -> Maybe MCoercion
+mkEtaReduceFunCo bndr fun_ty arg_mco res_mco
+  | Just (ftf, ma, mult, arg_ty, res_ty) <- splitFunTy_maybe fun_ty
+  , ma `eqType` unmatchableDataConTy
+  , not (bndr `elemVarSet` tyCoVarsOfMCo res_mco)
+  = case (arg_mco, res_mco) of
+      (MRefl, MRefl) -> Just MRefl    -- Very common case
+      _ ->
+        --   fun_ty = arg_ty -> res_ty
+        --   sym arg_mco : arg_ty ~ inner_arg_ty
+        --       res_mco : res_ty ~ outer_res_ty
+        let arg_co  = mCoToCo Representational arg_ty arg_mco
+            res_co  = mCoToCo Representational res_ty res_mco
+            mult_co = multToCo mult
+            ftf'    = chooseFunTyFlag (coercionLKind arg_co) (coercionRKind res_co)
+        in Just (MCo (mkFunCo2 Representational ftf ftf' (mkNomReflCo ma) mult_co (mkSymCo arg_co) res_co))
+           -- (arg_ty -> res_ty) ~ (inner_arg_ty -> outer_res_ty)
+  | otherwise
+  = Nothing
+
+-----------------
+mkEtaReduceForAllMCo :: Type -> ForAllTyBinder -> Type -> TyVar -> MCoercion -> MCoercion
+-- Very similar to mkEtaForAllMCo, but with
+-- the visibilities the other way around.  Tiresome.
+--   mkEtaReduceForAllMCo ma (forall a[vis]. body_ty) b (co :: ty1 ~ ty2)
+--     (where `b` may be free in `ty1` and `ty2`)
+--   = ForAllCo b[vis]~[spec]. (co :: ty1 ~ ty2)
+-- where `coreTyLamForAllTyFlag` is  [spec]
+mkEtaReduceForAllMCo ma (Bndr fun_tv vis) body_ty tv mco
+  = case mco of
+      MRefl  | isCoreTyLamForAllTyFlag vis
+                -- The lambda we are eta-reducing always has visibility
+                -- 'coreTyLamForAllTyFlag' which may or may not match the
+                -- visibility on the inner function (#24014)
+             -> MRefl
+             | otherwise
+             -> MCo $ mkForAllCo fun_tv vis coreTyLamForAllTyFlag (mkNomReflCo ma) MRefl refl_co
+      MCo co -> MCo $ mkForAllCo tv     vis coreTyLamForAllTyFlag (mkNomReflCo ma) MRefl co
+                -- Tricky: `fun_tv` scopes over `body_ty` and hence over `refl_co`
+                --    but: `tv` scopes over `mco` and hence over `co`
+  where
+    refl_co = mkRepReflCo body_ty
 
 {- *********************************************************************
 *                                                                      *
@@ -2893,6 +3012,8 @@ pushCoArg co arg
   | Type ty <- arg
   = do { (_, ty', m_co') <- pushCoTyArg co ty
        ; return (Type ty', m_co') }
+  | Just result <- pushCoRetainedArg co arg
+  = Just result
   | otherwise
   = do { (_, arg_mco, m_co') <- pushCoValArg co
        ; let arg_mco' = checkReflexiveMCo arg_mco
@@ -2900,6 +3021,70 @@ pushCoArg co arg
              -- The coercion is very often (arg_co -> res_co), but without
              -- the argument coercion actually being ReflCo
        ; return (arg `mkCastMCo` arg_mco', m_co') }
+
+-- | Push explicit retained congruence through one checked runtime argument.
+-- See Note [Retained dependent function coercions] in GHC.Core.TyCo.Rep.
+pushCoRetainedArg :: Coercion -> CoreArg -> Maybe (CoreArg, MCoercion)
+pushCoRetainedArg = go
+  where
+    go (DepFunCo _ _ b domain body) arg = instantiate False b domain body arg
+    go (SymCo (DepFunCo _ _ b domain body)) arg = instantiate True b domain body arg
+    go (SymCo (SymCo co)) arg = go co arg
+    go (SymCo (TransCo first second)) arg
+      = go (TransCo (mkSymCo second) (mkSymCo first)) arg
+    go (SymCo (SubCo co)) arg = go (SubCo (mkSymCo co)) arg
+    go (TransCo first second) arg
+      = do { (middle, result_second) <- go second arg
+           ; (source, result_first) <- go first middle
+           ; return (source, compose result_first result_second) }
+    go (SubCo co) arg
+      = do { (source, result) <- go co arg
+           ; return (source, case result of
+                       MRefl -> MRefl
+                       MCo proof -> MCo (mkSubCo proof)) }
+    go co arg | Just {} <- isReflCo_maybe co = Just (arg, MRefl)
+    go _ _ = Nothing
+
+    instantiate symmetric b domain body arg
+      = do { delta <- case domain of
+               MRefl -> Just (mkNomReflCo (varType b))
+               MCo proof
+                 | coercionRole proof == Nominal
+                 , coercionLKind proof `eqType` varType b
+                 , isNativeOpaqueValueId b
+                 , isNativeIndexDomainConversion (varType b) (coercionRKind proof)
+                 -> Just proof
+               _ -> Nothing
+           ; let source_domain = if symmetric then coercionLKind delta
+                                              else coercionRKind delta
+           ; if exprType arg `eqType` source_domain then pure () else Nothing
+           ; let converted = case domain of
+                   MRefl -> arg
+                   MCo _ -> Cast arg (SubCo (if symmetric then delta else mkSymCo delta))
+                 replacement = if symmetric then arg else converted
+           ; if valid_argument b body replacement then pure () else Nothing
+           ; let scope = mkInScopeSet (exprFreeVars replacement `unionVarSet` tyCoVarsOfCo body)
+                 subst = Core.extendIdSubst (Core.mkEmptySubst scope) b replacement
+                 proof = Core.substCo subst body
+           ; return (converted, MCo (if symmetric then mkSymCo proof else proof)) }
+
+    valid_argument b body arg
+      | isNativeIndexFunctionId b
+      = case nativeLocalFunctionArgIndex arg of
+          Just index -> typeKind index `eqType` varType b
+                        && case index of
+                             TermVarTy{} -> True
+                             _ -> not (hasScopedDictionaryExpr (Coercion body))
+          Nothing -> False
+      | isNativeOpaqueValueId b
+      = case exprToNativeIndex arg of
+          Just index -> typeKind index `eqType` varType b
+          Nothing -> False
+      | otherwise = False
+
+    compose MRefl second = second
+    compose first MRefl = first
+    compose (MCo first) (MCo second) = MCo (mkTransCo first second)
 
 pushCoTyArg :: CoercionR -> Type -> Maybe (Type, Type, MCoercionR)
 -- We have (fun |> co) @ty
@@ -2930,7 +3115,7 @@ pushCoTyArg co arg_ty
     tyL = coercionLKind co
     tyR = coercionRKind co -- Used only in asssertions and debug messages
 
-    co1 = mkSymCo (mkSelCo SelForAll co)
+    co1 = mkSymCo (mkSelCo (SelForAll SelKind) co)
        -- co1 :: k2 ~N k1
        -- Note that SelCo extracts a Nominal equality between the
        -- kinds of the types related by a coercion between forall-types.
@@ -2963,8 +3148,10 @@ pushCoValArg co
   | Just (ty, _) <- isReflCo_maybe co
   = Just (ty, MRefl, MRefl)
 
-  | isFunTy tyL
-  , (_, co1, co2) <- decomposeFunCo co
+  | isFunTy tyL, isFunTy tyR
+  -- A retained coercion can have only one ordinary function endpoint.
+  -- Keep that cast intact; SelFun does not project retained functions.
+  , (_, _, co1, co2) <- decomposeFunCo co
       -- If   co  :: (tyL1 -> tyL2) ~ (tyR1 -> tyR2)
       -- then co1 :: tyL1 ~ tyR1
       --      co2 :: tyL2 ~ tyR2
@@ -3002,12 +3189,16 @@ pushCoercionIntoLambda
 --    (\x. e) |> co
 -- ===>
 --    (\x'. e |> co')
+-- See Note [Ordinary arrow metadata and eta].
 pushCoercionIntoLambda in_scope x e co
     | assert (not (isTyVar x) && not (isCoVar x)) True
     , Pair s1s2 t1t2 <- coercionKind co
-    , Just {}              <- splitFunTy_maybe s1s2
-    , Just (_, w1, t1,_t2) <- splitFunTy_maybe t1t2
-    , (_, co1, co2)  <- decomposeFunCo co
+    , Just (_, maL, _, _, _) <- splitFunTy_maybe s1s2
+    , Just (_, maR, w1, t1,_t2) <- splitFunTy_maybe t1t2
+    , maL `eqType` unmatchableDataConTy
+    , maR `eqType` unmatchableDataConTy
+    , (co_ma, _, co1, co2) <- decomposeFunCo co
+    , isReflCo co_ma
     , typeHasFixedRuntimeRep t1
       -- We can't push the coercion into the lambda if it would create
       -- a representation-polymorphic binder.
@@ -3039,7 +3230,23 @@ pushCoDataCon :: DataCon -> [CoreExpr] -> MCoercionR
 -- The left-hand one must be a T, because exprIsConApp returned True
 -- but the right-hand one might not be.  (Though it usually will.)
 pushCoDataCon dc dc_args MRefl    = Just $! (push_dc_refl dc dc_args)
-pushCoDataCon dc dc_args (MCo co) = push_dc_gen  dc dc_args co (coercionKind co)
+pushCoDataCon dc dc_args (MCo co)
+  | not (null (dataConRepArgBinders dc))
+  , not (isReflCo co)
+  -- See Note [Retained constructor casts].
+  = Nothing
+  | otherwise
+  = push_dc_gen dc dc_args co (coercionKind co)
+
+{- Note [Retained constructor casts]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The ordinary KPush substitution binds erased variables only. A retained field
+also scopes over later field types. Pushing a nonreflexive result cast requires
+a scoped substitution through those fields. The flat zip in push_data_con does
+not provide it. Decline this transformation for retained constructors until a
+scoped rule is available. Reflexive casts preserve the existing field scope.
+See Note [Retained constructor field telescopes] in GHC.Core.DataCon.
+-}
 
 push_dc_refl :: DataCon -> [CoreExpr] -> (DataCon, [Type], [CoreExpr])
 push_dc_refl dc dc_args
@@ -3095,13 +3302,21 @@ push_data_con to_tc to_tc_arg_tys dc dc_args co role
       = liftCoSubstWithEx dc_univ_tyvars
                           omegas
                           dc_ex_tcvars
-                          (map exprToType ex_args)
+                          (map ex_arg_type ex_args)
+
+    -- An existential coercion can scope over a following field, as in HEq#.
+    -- The lifting context represents it as a CoercionTy.
+    ex_arg_type (Coercion ex_co) = mkCoercionTy ex_co
+    ex_arg_type arg              = exprToType arg
 
       -- Cast the value arguments (which include dictionaries)
     new_val_args = zipWith cast_arg (map scaledThing arg_tys) val_args
     cast_arg arg_ty arg = mkCast arg (psi_subst arg_ty)
 
-    to_ex_args = map Type to_ex_arg_tys
+    to_ex_args = map to_ex_arg to_ex_arg_tys
+    to_ex_arg ty
+      | Just ex_co <- isCoercionTy_maybe ty = Coercion ex_co
+      | otherwise                         = Type ty
 
     dump_doc = vcat [ppr dc, ppr dc_univ_tyvars, ppr dc_ex_tcvars
                     , ppr arg_tys, ppr dc_args
@@ -3142,21 +3357,24 @@ collectBindersPushingCo e
       , let Pair tyL tyR = coercionKind co
       , assert (isForAllTy_ty tyL) $
         isForAllTy_ty tyR
-      , isReflCo (mkSelCo SelForAll co)  -- See Note [collectBindersPushingCo]
+      , isReflCo (mkSelCo (SelForAll SelFAMatch) co)
+      , isReflCo (mkSelCo (SelForAll SelKind) co)  -- See Note [collectBindersPushingCo]
       = go_c (b:bs) e (mkInstCo co (mkNomReflCo (mkTyVarTy b)))
 
       | isCoVar b
       , let Pair tyL tyR = coercionKind co
-      , assert (isForAllTy_co tyL) $
-        isForAllTy_co tyR
-      , isReflCo (mkSelCo SelForAll co)  -- See Note [collectBindersPushingCo]
+      , isForAllTy_co tyL, isForAllTy_co tyR
+      , isReflCo (mkSelCo (SelForAll SelFAMatch) co)
+      , isReflCo (mkSelCo (SelForAll SelKind) co)  -- See Note [collectBindersPushingCo]
       , let cov = mkCoVarCo b
       = go_c (b:bs) e (mkInstCo co (mkNomReflCo (mkCoercionTy cov)))
 
       | isId b
       , let Pair tyL tyR = coercionKind co
-      , assert (isFunTy tyL) $ isFunTy tyR
-      , (co_mult, co_arg, co_res) <- decomposeFunCo co
+      , isFunTy tyL, isFunTy tyR
+      -- Retained function casts must keep their scoped runtime binder.
+      , (co_ma, co_mult, co_arg, co_res) <- decomposeFunCo co
+      , isReflCo co_ma   -- See Note [Ordinary arrow metadata and eta].
       , isReflCo co_mult -- See Note [collectBindersPushingCo]
       , isReflCo co_arg  -- See Note [collectBindersPushingCo]
       = go_c (b:bs) e co_res
@@ -3217,18 +3435,30 @@ etaExpandToJoinPointRule join_arity rule@(Rule { ru_bndrs = bndrs, ru_rhs = rhs
 
 -- Adds as many binders as asked for; assumes expr is not a lambda
 etaBodyForJoinPoint :: Int -> CoreExpr -> ([CoreBndr], CoreExpr)
+-- See Note [Ordinary arrow metadata and eta].
 etaBodyForJoinPoint need_args body
   = go need_args body_ty (mkEmptySubst in_scope) [] body
   where
     go 0 _  _     rev_bs e
       = (reverse rev_bs, e)
     go n ty subst rev_bs e
-      | Just (tv, res_ty) <- splitForAllTyCoVar_maybe ty
+      | Just (ma, tv, res_ty) <- splitForAllTyCoVar_maybe ty
+      , Type.substTyUnchecked subst ma `eqType` unmatchableDataConTy
       , let (subst', tv') = substVarBndr subst tv
       = go (n-1) res_ty subst' (tv' : rev_bs) (e `App` varToCoreExpr tv')
         -- The varToCoreExpr is important: `tv` might be a coercion variable
 
-      | Just (_, mult, arg_ty, res_ty) <- splitFunTy_maybe ty
+      -- See Note [Retained arguments of join points] in GHC.Core.Type.
+      | DepFunTy _ index res_ty <- coreFullView ty
+      , let (subst', index') = substBndr subst index
+      = go (n-1) res_ty subst' (index' : rev_bs) (e `App` Var index')
+
+      | DepDictTy dict res_ty <- coreFullView ty
+      , let (subst', dict') = substBndr subst dict
+      = go (n-1) res_ty subst' (dict' : rev_bs) (e `App` Var dict')
+
+      | Just (_, ma, mult, arg_ty, res_ty) <- splitFunTy_maybe ty
+      , Type.substTyUnchecked subst ma `eqType` unmatchableDataConTy
       , let (subst', b) = freshEtaId n subst (Scaled mult arg_ty)
       = go (n-1) res_ty subst' (b : rev_bs) (e `App` varToCoreExpr b)
         -- The varToCoreExpr is important: `b` might be a coercion variable

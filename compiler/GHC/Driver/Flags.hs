@@ -26,6 +26,7 @@ module GHC.Driver.Flags
    , minusWeverythingOpts
    , minusWcompatOpts
    , unusedBindsFlags
+   , nonTotalFlags
 
    , OnOff(..)
    , TurnOnFlag
@@ -120,6 +121,8 @@ extensionDeprecation = \case
                                                  "It has never been fully implemented or adequately documented."
   LangExt.AutoDeriveTypeable                -> ExtensionFlagDeprecatedCond turnOn
                                                  "Typeable instances are created automatically for all types since GHC 8.2."
+  LangExt.CUSKs                             -> ExtensionFlagDeprecatedCond turnOn
+                                                 "Use -XStandaloneKindSignatures instead."
   LangExt.DatatypeContexts                  -> ExtensionFlagDeprecatedCond turnOn
                                                  "It was widely considered a misfeature, and has been removed from the Haskell language."
   LangExt.NullaryTypeClasses                -> ExtensionDeprecatedFor [LangExt.MultiParamTypeClasses]
@@ -178,6 +181,8 @@ extensionName = \case
   LangExt.UnliftedDatatypes -> "UnliftedDatatypes"
   LangExt.BangPatterns -> "BangPatterns"
   LangExt.TypeFamilies -> "TypeFamilies"
+  LangExt.UnsaturatedTypeFamilies -> "UnsaturatedTypeFamilies"
+  LangExt.ClassMethodHeaders -> "ClassMethodHeaders"
   LangExt.TypeFamilyDependencies -> "TypeFamilyDependencies"
   LangExt.TypeInType -> "TypeInType"               -- Deprecated
   LangExt.OverloadedStrings -> "OverloadedStrings"
@@ -203,6 +208,7 @@ extensionName = \case
   LangExt.Modifiers -> "Modifiers"
   LangExt.LinearTypes -> "LinearTypes"
   LangExt.RequiredTypeArguments -> "RequiredTypeArguments"    -- Visible forall (VDQ) in types of terms
+  LangExt.DependentTypes -> "DependentTypes"
   LangExt.StandaloneDeriving -> "StandaloneDeriving"
   LangExt.DeriveDataTypeable -> "DeriveDataTypeable"
   LangExt.AutoDeriveTypeable -> "AutoDeriveTypeable"       -- Automatic derivation of Typeable
@@ -285,10 +291,13 @@ extensionName = \case
   LangExt.LazyFieldAnnotations -> "LazyFieldAnnotations"
 
 -- | Is this extension known by any other names? For example
--- -XGeneralizedNewtypeDeriving is accepted
+-- -XGeneralizedNewtypeDeriving is accepted.
+-- -XExistentialTypes and -XExtendedLet are aliases of -XDependentTypes so that
+-- they share its state bit and run the same companion-extension bundle.
 extensionAlternateNames :: LangExt.Extension -> [String]
 extensionAlternateNames = \case
   LangExt.GeneralizedNewtypeDeriving -> ["GeneralisedNewtypeDeriving"]
+  LangExt.DependentTypes             -> ["ExistentialTypes", "ExtendedLet"]
   _ -> []
 
 -- | All the names by which an extension is known.
@@ -309,6 +318,7 @@ impliedXFlags
     , (LangExt.FunctionalDependencies,    On LangExt.MultiParamTypeClasses)
     , (LangExt.MultiParamTypeClasses,     On LangExt.ConstrainedClassMethods)  -- c.f. #7854
     , (LangExt.TypeFamilyDependencies,    On LangExt.TypeFamilies)
+    , (LangExt.UnsaturatedTypeFamilies,   On LangExt.TypeFamilies)
 
     , (LangExt.RebindableSyntax, Off LangExt.ImplicitPrelude)      -- NB: turn off!
 
@@ -372,6 +382,8 @@ impliedXFlags
 
     , (LangExt.ExplicitLevelImports, Off LangExt.ImplicitStagePersistence)
     , (LangExt.LinearTypes, On LangExt.Modifiers)
+    , (LangExt.DependentTypes, On LangExt.RequiredTypeArguments)
+    , (LangExt.ClassMethodHeaders, On LangExt.RequiredTypeArguments)
   ]
 
 
@@ -395,12 +407,16 @@ impliedGFlags = [(Opt_DeferTypeErrors, turnOn, Opt_DeferTypedHoles)
                 ,(Opt_InfoTableMap, turnOn, Opt_InfoTableMapWithStack)
                 ,(Opt_InfoTableMap, turnOn, Opt_InfoTableMapWithFallback)
                 ,(Opt_InfoTableMap, turnOn, Opt_Ticky_AP)
+                ,(Opt_WriteSourceEquations, turnOn, Opt_ExplicitWriteSourceEquations)
+                ,(Opt_WriteSourceEquations, turnOff, Opt_SuppressSourceEquations)
                 ] ++ validHoleFitsImpliedGFlags
 
 -- | General flags that are switched on/off when other general flags are switched
 -- off
 impliedOffGFlags :: [(GeneralFlag, TurnOnFlag, GeneralFlag)]
-impliedOffGFlags = [(Opt_Strictness, turnOff, Opt_WorkerWrapper)]
+impliedOffGFlags = [(Opt_Strictness, turnOff, Opt_WorkerWrapper)
+                   ,(Opt_WriteSourceEquations, turnOn, Opt_SuppressSourceEquations)
+                   ,(Opt_WriteSourceEquations, turnOff, Opt_ExplicitWriteSourceEquations)]
 
 -- | Debugging flags
 data DumpFlag
@@ -445,6 +461,7 @@ data DumpFlag
    | Opt_D_dump_deriv
    | Opt_D_dump_ds
    | Opt_D_dump_ds_preopt
+   | Opt_D_dump_totality
    | Opt_D_dump_foreign
    | Opt_D_dump_inlinings
    | Opt_D_dump_verbose_inlinings
@@ -883,6 +900,13 @@ data GeneralFlag
    -- Known names; see Note [Overview of known entities] in GHC.Builtin.
    | Opt_DefinesKnownKeyNames
    | Opt_RebindableKnownNames
+   | Opt_PrintExplicitMatchabilities
+
+   | Opt_WriteSourceEquations
+   | Opt_ExplicitWriteSourceEquations
+   | Opt_SuppressSourceEquations
+   | Opt_WriteTotality
+   | Opt_EraseTotalProofs
    deriving (Eq, Show, Enum)
 
 -- | The set of flags which affect optimisation for the purposes of
@@ -913,6 +937,7 @@ optimisationFlags = EnumSet.fromList
    , Opt_SpecConstrKeen
    , Opt_DoLambdaEtaExpansion
    , Opt_IgnoreAsserts
+   , Opt_EraseTotalProofs
    , Opt_DoEtaReduction
    , Opt_CaseMerge
    , Opt_CaseFolding
@@ -1112,6 +1137,15 @@ data WarningFlag =
    | Opt_WarnImplicitFieldStrictness                 -- ^ @since 10.2
    | Opt_WarnRedundantCanonicalMethods               -- ^ @since 10.2
    --search codebase for Opt_WarnRedundantCanonicalMethods for cleanup
+   | Opt_WarnPunBindings
+   | Opt_WarnPunUses
+   | Opt_WarnCusks                                  -- ^ @since 10.2
+   | Opt_WarnNonPositiveDatatypes                   -- ^ @since 10.2
+   | Opt_WarnNonTotalBindings                       -- ^ @since 10.2
+   | Opt_WarnTerminatingPragmas                     -- ^ @since 10.2
+   | Opt_WarnExportedBodyUsesWithheld               -- ^ @since 10.2
+   | Opt_WarnMissingBodyImports                     -- ^ @since 10.2
+   | Opt_WarnImplicitFunctionQuantification         -- ^ @since 10.2
    deriving (Eq, Ord, Show, Enum, Bounded)
 
 -- | Return the names of a WarningFlag
@@ -1235,9 +1269,18 @@ warnFlagNames wflag = case wflag of
   Opt_WarnRuleLhsEqualities                       -> "rule-lhs-equalities" :| []
   Opt_WarnUnusableUnpackPragmas                   -> "unusable-unpack-pragmas" :| []
   Opt_WarnPatternNamespaceSpecifier               -> "pattern-namespace-specifier" :| []
-  Opt_WarnUnrecognisedModifiers                   -> "unrecognised-modifiers" :| []
+  Opt_WarnUnrecognisedModifiers                   -> "unrecognised-modifiers" :| ["unrecognized-modifiers"]
   Opt_WarnSemaphoreOpenFailure                   -> "semaphore-open-failure" :| []
   Opt_WarnDefaultedCallStack                      -> "defaulted-callstack" :| []
+  Opt_WarnPunBindings                             -> "pun-bindings" :| []
+  Opt_WarnPunUses                                 -> "pun-uses" :| []
+  Opt_WarnCusks                                   -> "cusks" :| []
+  Opt_WarnNonPositiveDatatypes                    -> "non-positive-datatypes" :| []
+  Opt_WarnNonTotalBindings                        -> "non-total-bindings" :| []
+  Opt_WarnTerminatingPragmas                      -> "terminating-pragmas" :| []
+  Opt_WarnExportedBodyUsesWithheld                -> "exported-body-uses-withheld" :| []
+  Opt_WarnMissingBodyImports                      -> "missing-body-imports" :| []
+  Opt_WarnImplicitFunctionQuantification          -> "implicit-function-quantification" :| []
 
 -- -----------------------------------------------------------------------------
 -- Standard sets of warning options
@@ -1255,6 +1298,7 @@ warnFlagNames wflag = case wflag of
 -- e.g. using @-Wcompat@ to enable all warnings in the 'W_compat' group.
 data WarningGroup = W_compat
                   | W_unused_binds
+                  | W_non_total
                   | W_extended_warnings
                   | W_default
                   | W_extra
@@ -1265,6 +1309,7 @@ data WarningGroup = W_compat
 warningGroupName :: WarningGroup -> String
 warningGroupName W_compat            = "compat"
 warningGroupName W_unused_binds      = "unused-binds"
+warningGroupName W_non_total         = "non-total"
 warningGroupName W_extended_warnings = "extended-warnings"
 warningGroupName W_default           = "default"
 warningGroupName W_extra             = "extra"
@@ -1274,6 +1319,7 @@ warningGroupName W_everything        = "everything"
 warningGroupFlags :: WarningGroup -> [WarningFlag]
 warningGroupFlags W_compat            = minusWcompatOpts
 warningGroupFlags W_unused_binds      = unusedBindsFlags
+warningGroupFlags W_non_total         = nonTotalFlags
 warningGroupFlags W_extended_warnings = []
 warningGroupFlags W_default           = standardWarnings
 warningGroupFlags W_extra             = minusWOpts
@@ -1289,6 +1335,7 @@ warningGroupFlags W_everything        = minusWeverythingOpts
 warningGroupIncludesExtendedWarnings :: WarningGroup -> Bool
 warningGroupIncludesExtendedWarnings W_compat            = False
 warningGroupIncludesExtendedWarnings W_unused_binds      = False
+warningGroupIncludesExtendedWarnings W_non_total         = False
 warningGroupIncludesExtendedWarnings W_extended_warnings = True
 warningGroupIncludesExtendedWarnings W_default           = True
 warningGroupIncludesExtendedWarnings W_extra             = True
@@ -1385,7 +1432,10 @@ standardWarnings -- see Note [Documenting warning flags]
         Opt_WarnRuleLhsEqualities,
         Opt_WarnUnusableUnpackPragmas,
         Opt_WarnUnrecognisedModifiers,
-        Opt_WarnSemaphoreOpenFailure
+        Opt_WarnSemaphoreOpenFailure,
+        Opt_WarnExportedBodyUsesWithheld,
+        Opt_WarnMissingBodyImports,
+        Opt_WarnImplicitFunctionQuantification
       ]
 
 -- | Things you get with @-W@.
@@ -1437,6 +1487,7 @@ minusWeverythingOpts = [ toEnum 0 .. ]
 minusWcompatOpts :: [WarningFlag]
 minusWcompatOpts
     = [ Opt_WarnPatternNamespaceSpecifier
+      , Opt_WarnCusks
       ]
 
 -- | Things you get with @-Wunused-binds@.
@@ -1445,3 +1496,11 @@ unusedBindsFlags = [ Opt_WarnUnusedTopBinds
                    , Opt_WarnUnusedLocalBinds
                    , Opt_WarnUnusedPatternBinds
                    ]
+
+-- | Things you get with @-Wnon-total@.
+-- @-Wterminating-pragmas@ is a standalone opt-in audit flag and is not part
+-- of this group.
+nonTotalFlags :: [WarningFlag]
+nonTotalFlags = [ Opt_WarnNonPositiveDatatypes
+                , Opt_WarnNonTotalBindings
+                ]

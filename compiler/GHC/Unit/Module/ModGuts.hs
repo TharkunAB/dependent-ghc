@@ -98,7 +98,11 @@ data ModGuts
                                                 -- See Note [Trust Own Package]
                                                 -- in "GHC.Rename.Names"
 
-        mg_docs         :: !(Maybe Docs)       -- ^ Documentation.
+        mg_docs         :: !(Maybe Docs),       -- ^ Documentation.
+
+        mg_has_dep_constructs :: !Bool          -- ^ True when @-XDependentTypes@
+                                                -- is enabled or an imported interface
+                                                -- carries dependent constructs.
     }
 
 mg_mnwib :: ModGuts -> ModuleNameWithIsBoot
@@ -145,5 +149,6 @@ data CgGuts
                 -- ^ Static pointer table entries for static forms defined in
                 -- the module.
                 -- See Note [Grand plan for static forms] in "GHC.Iface.Tidy.StaticPtrTable"
-        cg_hpc_info :: HpcInfo
+        cg_hpc_info :: HpcInfo,
+        cg_has_dep_constructs :: !Bool
     }

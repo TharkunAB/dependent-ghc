@@ -1,0 +1,53 @@
+CheckZappedRednFail.hs:41:47: error: [GHC-83865]
+    • Couldn't match type: a -> a0 :~: a0
+                     with: foreach (x :: a)
+                           -> CheckZappedRednFail.runHask (compHask (MkHask id) (MkHask id)) x
+                              :~: CheckZappedRednFail.runHask (MkHask id) x
+      Expected: MorEq
+                  Hask
+                  a
+                  a
+                  (CompMor Hask a a a (MkHask id) (MkHask id))
+                  (IdMor Hask a)
+        Actual: a -> a0 :~: a0
+    • The lambda expression ‘\ _ -> ...’ has one visible argument,
+        but its type ‘MorEq
+                        Hask
+                        a
+                        a
+                        (CompMor Hask a a a (MkHask id) (MkHask id))
+                        (IdMor Hask a)’
+        has none
+      In the first argument of ‘MkIsCatIso’, namely ‘(\ _ -> Refl)’
+      In the third argument of ‘MkHaskCatIso’, namely
+        ‘(MkIsCatIso (\ _ -> Refl) (\ _ -> Refl))’
+    • Relevant bindings include
+        haskIsoRefl :: HaskCatIso a a
+          (bound at CheckZappedRednFail.hs:41:1)
+
+CheckZappedRednFail.hs:41:60: error: [GHC-83865]
+    • Couldn't match type: a -> a2 :~: a2
+                     with: foreach (x :: a)
+                           -> CheckZappedRednFail.runHask (compHask (MkHask id) (MkHask id)) x
+                              :~: CheckZappedRednFail.runHask (MkHask id) x
+      Expected: MorEq
+                  Hask
+                  a
+                  a
+                  (CompMor Hask a a a (MkHask id) (MkHask id))
+                  (IdMor Hask a)
+        Actual: a -> a2 :~: a2
+    • The lambda expression ‘\ _ -> ...’ has one visible argument,
+        but its type ‘MorEq
+                        Hask
+                        a
+                        a
+                        (CompMor Hask a a a (MkHask id) (MkHask id))
+                        (IdMor Hask a)’
+        has none
+      In the second argument of ‘MkIsCatIso’, namely ‘(\ _ -> Refl)’
+      In the third argument of ‘MkHaskCatIso’, namely
+        ‘(MkIsCatIso (\ _ -> Refl) (\ _ -> Refl))’
+    • Relevant bindings include
+        haskIsoRefl :: HaskCatIso a a
+          (bound at CheckZappedRednFail.hs:41:1)

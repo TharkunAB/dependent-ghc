@@ -8,7 +8,7 @@ A library for the ``worker\/wrapper'' back-end to the strictness analyser
 {-# LANGUAGE ViewPatterns #-}
 
 module GHC.Core.Opt.WorkWrap.Utils
-   ( WwOpts(..), mkWwBodies, mkWWstr, mkWWstr_one
+   ( WwOpts(..), mkWwBodies, mkWWstr, mkWWstr_one, mkWWcpr_one
    , needsVoidWorkerArg
    , DataConPatContext(..)
    , UnboxingDecision(..), canUnboxArg
@@ -37,12 +37,15 @@ import GHC.Core.TyCon
 import GHC.Core.TyCon.Set
 import GHC.Core.TyCon.RecWalk
 import GHC.Core.SimpleOpt( SimpleOpts )
+import GHC.Core.Opt.OccurAnal (SimplCoreMode(..))
 
 import GHC.Types.Id
 import GHC.Types.Id.Info
 import GHC.Types.Demand
 import GHC.Types.Cpr
+import GHC.Types.Var ( varMultMaybe )
 import GHC.Types.Var.Env
+import GHC.Types.Var.Set
 import GHC.Types.Basic
 import GHC.Types.Unique.Supply
 import GHC.Types.Name ( getOccFS )
@@ -61,10 +64,12 @@ import GHC.Utils.Panic
 import Control.Applicative ( (<|>) )
 import Control.Monad ( zipWithM )
 import Data.List ( unzip4 )
+import Data.Maybe ( isJust )
 
 import GHC.Types.RepType
 import GHC.Unit.Types
 import GHC.Core.TyCo.Rep
+import GHC.Core.TyCo.Compare (eqType)
 
 {-
 ************************************************************************
@@ -139,16 +144,23 @@ data WwOpts
   = MkWwOpts
   { -- | Environment of type/data family instances
     wo_fam_envs          :: !FamInstEnvs
+
   , -- | Options for the "Simple optimiser"
     wo_simple_opts       :: !SimpleOpts
+
   , -- | Whether to enable "Constructed Product Result" analysis.
     -- (Originally from DOI: 10.1017/S0956796803004751)
+    --  See (CPR1) in Note [Phase ordering] on GHC.Opt.CprAnal
     wo_cpr_anal          :: !Bool
+
   , -- | Used for absent argument error message
     wo_module            :: !Module
+
   , -- | Generate workers even if the only effect is some args get passed
     -- unlifted. See Note [WW for calling convention]
-    wo_unlift_strict     :: !Bool }
+    wo_unlift_strict     :: !Bool
+  , wo_core_mode         :: !SimplCoreMode
+  , wo_index_uses        :: VarSet }
 
 type WwResult
   = ([Demand],              -- Demands for worker (value) args
@@ -164,6 +176,7 @@ mkWwBodies :: WwOpts
            -> Id             -- ^ The original function
            -> Arity          -- ^ Worker/wrapper arity
            -> [Var]          -- ^ Manifest args of original function
+           -> VarSet         -- ^ Arguments whose identity must stay in scope
            -> Type           -- ^ Result type of the original function,
                              --   after being stripped of args
            -> [Demand]       -- ^ Strictness of original function
@@ -209,7 +222,7 @@ mkWwBodies :: WwOpts
 -- and beta-redexes]), which allows us to apply the same split to function body
 -- and its unfolding(s) alike.
 --
-mkWwBodies opts fun_id ww_arity arg_vars res_ty demands res_cpr
+mkWwBodies opts fun_id ww_arity arg_vars kept_args res_ty demands res_cpr
   = do  { massertPpr arity_ok
                      (text "wrong wrapper arity" $$ ppr fun_id $$ ppr arg_vars $$ ppr res_ty $$ ppr demands)
 
@@ -222,19 +235,22 @@ mkWwBodies opts fun_id ww_arity arg_vars res_ty demands res_cpr
         ; (subst, cloned_arg_vars) <- cloneBndrsM empty_subst zapped_arg_vars
         ; let res_ty' = substTyUnchecked subst res_ty
               init_str_marks = map (const NotMarkedStrict) cloned_arg_vars
+              keep_indices = mkVarSet [new | (old, new) <- zip arg_vars cloned_arg_vars
+                                          , old `elemVarSet` kept_args]
 
         ; (useful1, work_args_str, wrap_fn_str, fn_args)
              <- -- pprTrace "mkWWbodies" (ppr fun_id $$ ppr (arg_vars `zip` cloned_arg_vars) $$ ppr demands) $
-                mkWWstr opts cloned_arg_vars init_str_marks
+                mkWWstrKeeping keep_indices opts cloned_arg_vars init_str_marks
 
         ; let (work_args, work_marks) = unzip work_args_str
 
         -- Do CPR w/w.  See Note [Always do CPR w/w]
-        ; (useful2, wrap_fn_cpr, work_fn_cpr)
-              <- mkWWcpr_entry opts res_ty' res_cpr
+        ; (useful2, work_res_ty, wrap_fn_cpr, work_fn_cpr) <- mkWWcpr_entry opts res_ty' res_cpr
 
         ; let (work_lam_args, work_call_args, work_call_str)
                 | needsVoidWorkerArg fun_id arg_vars work_args
+                  || (wo_core_mode opts == RetainedCore &&
+                      needs_result_arg (reverse work_args) work_res_ty)
                 = addVoidWorkerArg work_args work_marks
                 | otherwise
                 = (work_args, work_args, work_marks)
@@ -261,6 +277,13 @@ mkWwBodies opts fun_id ww_arity arg_vars res_ty demands res_cpr
         -- f's RHS is now trivial (size 1) we still want the __inline__ to prevent
         -- fw from being inlined into f's RHS
   where
+    -- See Note [Unboxed worker results under retained binders].
+    needs_result_arg _ ty | typeKind ty `eqType` liftedTypeKind = False
+    needs_result_arg [] _ = False
+    needs_result_arg (v:vs) ty
+      | isTyVar v || isCoVar v = needs_result_arg vs (mkLamType v ty)
+      | otherwise              = anyFreeVarsOfType (== v) ty
+
     zap_var v | isTyVar v = v
               | otherwise = modifyIdInfo zap_info v
     zap_info info -- See Note [Zap IdInfo on worker args]
@@ -412,6 +435,22 @@ addVoidWorkerArg work_args str_marks
     , str_marks ++ [NotMarkedStrict] )
 
 {-
+Note [Unboxed worker results under retained binders]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Consider a function whose result is a pair indexed by its last argument:
+
+  f :: foreach (xs :: Vec a n) -> (Mark xs, Mark xs)
+
+CPR can return the two fields in an unboxed tuple. But the result of a
+retained binder must have kind Type. Give the worker the following type:
+
+  $wf :: foreach (xs :: Vec a n) -> Void# -> (# Mark xs, Mark xs #)
+
+The wrapper passes void# with the existing worker calling convention.
+Only the innermost value binder can need the extra argument. Every outer
+value binder returns a function of lifted type. Traverse any intervening
+type and coercion binders as mkLamType does when it types the worker.
+
 Note [Protecting the last value argument]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 If the user writes (\_ -> E), they might be intentionally disallowing
@@ -628,6 +667,10 @@ canUnboxArg fam_envs ty (n :* sd)
   -- From here we are strict and not absent
   | Just (tc, tc_args, co) <- normSplitTyConApp_maybe fam_envs ty
   , Just [dc] <- canUnboxTyCon tc  -- tc is never a newtype
+  , canUnboxRetainedDataCon dc
+    -- See Note [Partial worker/wrapper for retained constructors].
+  , not (any isCoVar (dataConExTyCoVars dc))
+    -- The field demands do not describe existential coercion binders.
   , let arity = dataConRepArity dc
   , Just (Unboxed, dmds) <- viewProd arity sd -- See Note [Boxity analysis]
   , dmds `lengthIs` dataConRepArity dc
@@ -649,6 +692,7 @@ canUnboxResult fam_envs ty cpr
   , dcs `lengthAtLeast` con_tag -- This might not be true if we import the
                                 -- type constructor via a .hs-boot file (#8743)
   , let dc = dcs `getNth` (con_tag - fIRST_TAG)
+  , null (dataConRepArgBinders dc) -- Flat worker fields cannot retain scope.
   , null (dataConExTyCoVars dc) -- no existentials;
                                 -- See (CPR1) in Note [Which types are unboxed?]
                                 -- and GHC.Core.Opt.CprAnal.argCprType
@@ -662,8 +706,10 @@ canUnboxResult fam_envs ty cpr
   = DontUnbox
 
   where
-    -- See Note [non-algebraic or open body type warning]
-    open_body_ty_warning = warnPprTrace True "canUnboxResult: non-algebraic or open body type" (ppr ty) Nothing
+    -- See Note [Non-algebraic or open body type warning]
+    open_body_ty_warning
+      = warnPprTrace True "canUnboxResult: non-algebraic or open body type"
+                     (ppr ty) Nothing
 
 
 
@@ -808,7 +854,7 @@ match the number of constructor arguments; this happened in #8037.
 If so, the worker/wrapper split doesn't work right and we get a Core Lint
 bug.  The fix here is simply to decline to do w/w if that happens.
 
-Note [non-algebraic or open body type warning]
+Note [Non-algebraic or open body type warning]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 There are a few cases where the W/W transformation is told that something
 returns a constructor, but the type at hand doesn't really match this. One
@@ -828,73 +874,6 @@ other cases where something went avoidably wrong.
 This warning also triggers for the stream fusion library within `text`.
 We can't easily W/W constructed results like `Stream` because we have no simple
 way to express existential types in the worker's type signature.
-
-Note [WW for calling convention]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-If we know a function f will always evaluate a particular argument
-we might decide that it should rather get evaluated by the caller.
-We call this "unlifting" the argument.
-Sometimes the caller knows that the argument is already evaluated,
-so we won't generate any code to enter/evaluate the argument.
-This evaluation avoidance can be quite beneficial.
-Especially for recursive functions who pass the same lifted argument
-along on each iteration or walk over strict data structures.
-
-One way to achieve this is to do a W/W split, where the wrapper does
-the evaluation, and the worker can treat its arguments as unlifted.
-The wrapper is small and will be inlined at almost all call sites and
-the evaluation code in the wrapper can then cancel out with evaluation
-done by the calling context if the argument is evaluated there.
-Same idea as W/W to avoid allocation really, just for a different kind
-of work.
-
-Performing W/W might not always be a win. In particular it's easy to break
-(badly written, but common) rule frameworks by doing additional W/W splits.
-See #20364 for a more detailed explanation.
-
-Hence we have the following strategies with different trade-offs:
-
-A) Never do W/W *just* for unlifting of arguments.
-  + Very conservative - doesn't break any rules
-  - Lot's of performance left on the table
-
-B) Do W/W on just about anything where it might be
-  beneficial.
-  + Exploits pretty much every opportunity for unlifting.
-  - A bit of compile time/code size cost for all the wrappers.
-  - Can break rules which would otherwise fire. See #20364.
-
-C) Unlift *any* (non-boot exported) functions arguments if they are strict.
-  That is instead of creating a Worker with the new calling convention we
-  change the calling convention of the binding itself.
-  + Exploits every opportunity for unlifting.
-  + Maybe less bad interactions with rules.
-  - Requires tracking of boot-exported definitions.
-  - Requires either:
-    ~ Eta-expansion at *all* call sites in order to generate
-      an impedance matcher function. Leading to massive code bloat.
-      Essentially we end up creating a impromptu wrapper function
-      wherever we wouldn't inline the wrapper with a W/W approach.
-    ~ There is the option of achieving this without eta-expansion if we instead
-      expand the partial application code to check for demands on the calling
-      convention and for it to evaluate the arguments. The main downsides there
-      would be the complexity of the implementation and that it carries a
-      certain overhead even for functions who don't take advantage of this
-      functionality. I haven't tried this approach because it's not trivial to
-      implement and doing W/W splits seems to work well enough.
-
-Currently we use the first approach A) by default, with a flag that allows users
-to fall back to the more aggressive approach B).
-
-I also tried the third approach C) using eta-expansion at call sites to avoid
-modifying the PAP-handling code which wasn't fruitful. See
-https://gitlab.haskell.org/ghc/ghc/-/merge_requests/5614#note_389903.  We could
-still try to do C) in the future by having PAP calls which will evaluate the
-required arguments before calling the partially applied function. But this would
-be neither a small nor simple change so we stick with A) and a flag for B) for
-now.
-
-See also Note [EPT enforcement] and Note [CBV Function Ids: overview]
 
 Note [Worker/wrapper for strict arguments]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -923,7 +902,7 @@ in GHC.Types.Id.Info) and the code generator guarantees that every
 call to `$wf` has a properly tagged argument (see `GHC.Stg.EnforceEpt.Rewrite`).
 
 Is this a win?  Not always:
-* It can cause slight codesize increases. This is since we push evals to every
+* It can cause slight code size increases. This is since we push evals to every
   call sites which there might be many. And the evals will only disappear at
   call sites where we already known that the argument is evaluated.
 
@@ -932,16 +911,87 @@ Is this a win?  Not always:
   if you depend on rules firing on functions marked as NOINLINE
   without marking use sites of these functions as INLINE or INLINEABLE
   then things will break.
-  But if you want a function to match in a RULE, it is /in any case/ good practice to
-  have a `INLINE[1]` or `NOINLNE[1]` pragma, to ensure that it doesn't inline until
-  the rule has had a chance to fire.
+
+  But if you want a function to match in a RULE, it is /in any case/ good
+  practice to have a `INLINE[1]` or `NOINLNE[1]` pragma, to ensure that it
+  doesn't inline until the rule has had a chance to fire.
 
 So there is a flag, `-fworker-wrapper-cbv`, to control whether we do
 w/w on strict arguments (internally `Opt_WorkerWrapperUnlift`).  The
 flag is off by default.  The choice is made in
-GHC.Core.Opt.WorkWrape.Utils.wwUseForUnlifting
+GHC.Core.Opt.WorkWrap.Utils.wwUseForUnlifting
 
-See also `Note [WW for calling convention]` in GHC.Core.Opt.WorkWrap.Utils
+See also `Note [WW for calling convention]`
+
+Note [WW for calling convention]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+   NB: This Note is more of a discussion.
+       Read Note [Worker/wrapper for strict arguments] first,
+       which covers the same ground with more precision
+
+If we know a function f will always evaluate a particular argument
+we might decide that it should rather get evaluated by the caller.
+We call this "unlifting" the argument.
+Sometimes the caller knows that the argument is already evaluated,
+so we won't generate any code to enter/evaluate the argument.
+This evaluation avoidance can be quite beneficial.
+Especially for recursive functions who pass the same lifted argument
+along on each iteration or walk over strict data structures.
+
+One way to achieve this is to do a W/W split, where the wrapper does
+the evaluation, and the worker can treat its arguments as unlifted.
+The wrapper is small and will be inlined at almost all call sites and
+the evaluation code in the wrapper can then cancel out with evaluation
+done by the calling context if the argument is evaluated there.
+Same idea as W/W to avoid allocation really, just for a different kind
+of work.
+
+Performing W/W might not always be a win. In particular it's easy to break
+(badly written, but common) rule frameworks by doing additional W/W splits.
+See #20364 for a more detailed explanation.
+
+Hence we have the following strategies with different trade-offs:
+
+A) Never do W/W *just* for unlifting of arguments.
+  + Very conservative - doesn't break any rules
+  - Lots of performance left on the table
+
+B) Do W/W on just about anything where it might be beneficial.
+  + Exploits pretty much every opportunity for unlifting.
+  - A bit of compile time/code size cost for all the wrappers.
+  - Can break rules which would otherwise fire. See #20364.
+
+C) Unlift *any* (non-boot exported) functions arguments if they are strict.
+  That is instead of creating a Worker with the new calling convention we
+  change the calling convention of the binding itself.
+  + Exploits every opportunity for unlifting.
+  + Maybe less bad interactions with rules.
+  - Requires tracking of boot-exported definitions.
+  - Requires either:
+    ~ Eta-expansion at *all* call sites in order to generate
+      an impedance matcher function. Leading to massive code bloat.
+      Essentially we end up creating a impromptu wrapper function
+      wherever we wouldn't inline the wrapper with a W/W approach.
+    ~ There is the option of achieving this without eta-expansion if we instead
+      expand the partial application code to check for demands on the calling
+      convention and for it to evaluate the arguments. The main downsides there
+      would be the complexity of the implementation and that it carries a
+      certain overhead even for functions who don't take advantage of this
+      functionality. I haven't tried this approach because it's not trivial to
+      implement and doing W/W splits seems to work well enough.
+
+Currently we use the first approach (A) by default, with a flag `-fworker-wrapper-cbv`
+that allows users to fall back to the more aggressive approach (B).
+
+I also tried the third approach (C) using eta-expansion at call sites to avoid
+modifying the PAP-handling code which wasn't fruitful. See
+https://gitlab.haskell.org/ghc/ghc/-/merge_requests/5614#note_389903.  We could
+still try to do C) in the future by having PAP calls which will evaluate the
+required arguments before calling the partially applied function. But this would
+be neither a small nor simple change so we stick with A) and a flag for B) for
+now.
+
+See also Note [EPT enforcement] and Note [CBV Function Ids: overview]
 -}
 
 {-
@@ -964,13 +1014,20 @@ mkWWstr :: WwOpts
                    [CoreExpr])           -- Reboxed args for the call to the
                                          -- original RHS. Corresponds one-to-one
                                          -- with the wrapper arg vars
-mkWWstr opts args str_marks
+mkWWstr = mkWWstrKeeping emptyVarSet
+
+mkWWstrKeeping :: VarSet -> WwOpts -> [Var] -> [StrictnessMark]
+               -> UniqSM (WwUse, [(Var, StrictnessMark)], CoreExpr -> CoreExpr, [CoreExpr])
+mkWWstrKeeping keep_indices opts args str_marks
   = -- pprTrace "mkWWstr" (ppr args) $
     go args str_marks
   where
     go [] _ = return (boringSplit, [], nop_fn, [])
     go (arg : args) (str:strs)
-      = do { (useful1, args1, wrap_fn1, wrap_arg)  <- mkWWstr_one opts arg str
+      = do { (useful1, args1, wrap_fn1, wrap_arg) <-
+             if arg `elemVarSet` keep_indices
+             then return (boringSplit, [(arg,str)], nop_fn, varToCoreExpr arg)
+             else mkWWstr_one opts arg str
            ; (useful2, args2, wrap_fn2, wrap_args) <- go args strs
            ; return ( useful1 || useful2
                     , args1 ++ args2
@@ -985,6 +1042,12 @@ mkWWstr opts args str_marks
 --   * wrap_arg assumes work_args are in scope, and builds a ConApp that
 --        reconstructs the RHS of wrap_var that we pass to the original RHS
 -- See Note [Worker/wrapper for Strictness and Absence]
+--
+-- E.g. mkWWstr_one (x :: (Int,Int) with strictess saying to unbox the pair and second Int
+--        = ( True                                             -- useful
+--          , [p,q#],                                          -- work_args
+--          , \e -> case x of (p,q) -> case q of I# q# -> e    -- wrap_fn
+--          , (p, I# q) )                                      -- wrap_arg
 mkWWstr_one :: WwOpts
             -> Var
             -> StrictnessMark
@@ -1003,12 +1066,16 @@ mkWWstr_one opts arg str_mark =
       -> return (usefulSplit, [], nop_fn, absent_filler)
       | otherwise -> do_nothing
 
-    DoUnbox dcpc -> -- pprTrace "mkWWstr_one:1" (ppr (dcpc_dc dcpc) <+> ppr (dcpc_tc_args dcpc) $$ ppr (dcpc_args dcpc)) $
-                    unbox_one_arg opts arg dcpc
+    DoUnbox dcpc
+      | wo_core_mode opts == RetainedCore
+        || not (or (dataConKeptFieldFlags (dcpc_dc dcpc)))
+      -- See Note [Partial worker/wrapper for retained constructors].
+      -> unbox_one_arg opts arg dcpc
+      | otherwise -> do_nothing
 
     DontUnbox
       | isStrictDmd arg_dmd || isMarkedStrict str_mark
-      , wwUseForUnlifting opts  -- See Note [WW for calling convention]
+      , wwUseForUnlifting opts  -- See Note [Worker/wrapper for strict arguments]
       , not (isFunTy arg_ty)
       , not (isUnliftedType arg_ty) -- Already unlifted!
         -- NB: function arguments have a fixed RuntimeRep,
@@ -1041,7 +1108,7 @@ unbox_one_arg opts arg_var
 
              -- Apply str info to new args. Also remove OtherCon unfoldings so they
              -- don't end up in lambda binders of the worker.
-             -- See Note [Never put `OtherCon` unfoldings on lambda binders]
+             -- See (CBI1) in Note [Core binder IdInfo invariants]
              arg_ids' = map zapIdUnfolding $
                         zipWithEqual setIdDemandInfo arg_ids ds
 
@@ -1052,8 +1119,23 @@ unbox_one_arg opts arg_var
              -- See Note [Call-by-value for worker args]
              all_str_marks = (map (const NotMarkedStrict) ex_tvs') ++ con_str_marks
 
+             -- Keep retained fields, dependent dictionaries, and any field
+             -- referenced in a later field's type or multiplicity intact while
+             -- unboxing or dropping independent fields.
+             -- See Note [Partial worker/wrapper for retained constructors].
+             field_ann_fvs = unionVarSets
+               [ tyCoVarsOfType (varType v) `unionVarSet`
+                 maybe emptyVarSet tyCoVarsOfType (varMultMaybe v)
+               | v <- arg_ids' ]
+             field_keep_indices
+               | wo_core_mode opts /= RetainedCore = emptyVarSet
+               | otherwise = mkVarSet
+                   [ v
+                   | (v, is_kept) <- zip arg_ids' (dataConKeptFieldFlags dc ++ repeat False)
+                   , is_kept || v `elemVarSet` field_ann_fvs ]
+
        ; (nested_useful, worker_args, wrap_fn, wrap_args)
-             <- mkWWstr opts (ex_tvs' ++ arg_ids') all_str_marks
+             <- mkWWstrKeeping field_keep_indices opts (ex_tvs' ++ arg_ids') all_str_marks
 
        ; let wrap_arg = mkConApp dc (map Type tc_args ++ wrap_args) `mkCast` mkSymCo co
        -- See Note [Unboxing through unboxed tuples]
@@ -1163,7 +1245,7 @@ function is worthy for splitting:
 2b But if e.g. a large tuple or product type is always demanded we might
    decide to "unlift" it. That is tighten the calling convention for that
    argument to require it to be passed as a pointer to the value itself.
-   See Note [WW for calling convention].
+   See Note [Worker/wrapper for strict arguments]
 
 3. In all other cases (e.g., lazy, used demand and not eval'd),
    'finaliseArgBoxities' will have cleared the Boxity flag to 'Boxed'
@@ -1430,6 +1512,83 @@ dubiousDataConInstArgTys dc tc_args = arg_tys
     -- Then dubiousDataConInstArgTys MkT [Type, Foo] should return
     --        [Foo (ix::Type)], not [Foo (ix::k)]!
 
+-- | True when a constructor's argument telescope can be unpacked in
+-- worker/wrapper while keeping its retained fields intact.
+-- See Note [Partial worker/wrapper for retained constructors].
+canUnboxRetainedDataCon :: DataCon -> Bool
+canUnboxRetainedDataCon dc
+  | null (dataConRepArgBinders dc) = True
+  | otherwise = let (_, _, eq_spec, _, _, _) = dataConFullSig dc
+                in null (dataConRepTeleBndrs dc)
+                   && null eq_spec
+
+-- | One flag per representation argument of 'dc': 'True' for a retained
+-- 'foreach' field or a dictionary slot referenced by a later field's type
+-- or multiplicity, and 'False' for independent fields.
+-- See Note [Partial worker/wrapper for retained constructors].
+dataConKeptFieldFlags :: DataCon -> [Bool]
+dataConKeptFieldFlags dc
+  | null (dataConRepArgBinders dc) && null (dataConOtherTheta dc)
+  = replicate (dataConRepArity dc) False
+  | otherwise
+  = zipWith (||) retained_flags dep_dict_flags
+  where
+    rep_arg_tys = dataConRepArgTys dc
+    retained_flags = case dataConRepFieldBinders dc of
+      []      -> replicate (dataConRepArity dc) False
+      binders -> replicate (length (dataConOtherTheta dc)) False ++ map isJust binders
+
+    rep_ty_flags = go_rep_ty (dataConRepType dc)
+    go_rep_ty ty = case coreFullView ty of
+      ForAllTy _ _ res   -> go_rep_ty res
+      DepDictTy d res    -> (d `elemVarSet` tyCoVarsOfType res) : go_rep_ty res
+      DepFunTy _ _ res   -> True : go_rep_ty res
+      FunTy { ft_res = res } -> False : go_rep_ty res
+      _                  -> []
+
+    -- A dictionary slot can appear in a later field's type or multiplicity
+    -- (for example via 'ClassAppTy'). Mark predicate slots as kept when any
+    -- representation argument type or multiplicity mentions a local
+    -- predicate-typed Id.
+    all_field_fvs = unionVarSets
+      [ tyCoVarsOfType m `unionVarSet` tyCoVarsOfType ty
+      | Scaled m ty <- rep_arg_tys ]
+    has_dict_ref = anyVarSet (\v -> isId v && isPredTy (varType v)) all_field_fvs
+    pred_ref_flags = [ has_dict_ref && isPredTy ty | Scaled _ ty <- rep_arg_tys ]
+
+    dep_dict_flags
+      | rep_ty_flags `lengthIs` dataConRepArity dc
+      = zipWith (||) rep_ty_flags pred_ref_flags
+      | otherwise
+      = pred_ref_flags
+
+{- Note [Partial worker/wrapper for retained constructors]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A single-constructor datatype with retained 'foreach' fields (such as 'Sigma'
+or an indexed container node) or dependent dictionaries ('DepDictTy' /
+'ClassAppTy') can still be unboxed in worker/wrapper as long as it has no
+post-field telescope binders ('dataConRepTeleBndrs') and no GADT equality
+specifications ('dataConEqSpec').
+
+'dataConRepFSInstPat' instantiates the retained field telescope from left to
+right so each later field's type references the fresh Id of every earlier
+retained field. In 'unbox_one_arg', whenever 'wo_core_mode' is 'RetainedCore'
+(even when 'dataConRepArgBinders' is empty, such as a non-'foreach' constructor
+whose dictionary is referenced by a later field's 'ClassAppTy' type), pass the
+kept fields and any field referenced in a later field's type or multiplicity
+('varMultMaybe') as 'keep_indices' to 'mkWWstrKeeping'. Retained fields and
+referenced dictionaries stay boxed and in scope as leading worker parameters
+(forming a valid 'DepFunTy'/'DepDictTy' worker telescope), while independent
+fields (such as strict 'Int' counters or unused payload fields) are unboxed or
+dropped normally.
+
+In 'findTypeShape', map each kept field or referenced dictionary slot
+('dataConKeptFieldFlags') to 'TsUnk' so demand analysis keeps them boxed while
+discovering boxity for independent fields. Gate unboxing of any constructor
+with kept fields in 'mkWWstr_one' on 'RetainedCore' so an ordinary module
+cannot introduce a 'DepFunTy' or 'DepDictTy' worker.
+-}
+
 findTypeShape :: FamInstEnvs -> Type -> TypeShape
 -- Uncover the arrow and product shape of a type
 -- The data type TypeShape is defined in GHC.Types.Demand
@@ -1442,14 +1601,20 @@ findTypeShape fam_envs ty
        -- to look deep into such products -- see #18034
   where
     go rec_tc ty
-       | Just (_, _, _, res) <- splitFunTy_maybe ty
+       | Just (_, _, _, _, res) <- splitFunTy_maybe ty
        = TsFun (go rec_tc res)
 
        | Just (tc, tc_args)  <- splitTyConApp_maybe ty
        = go_tc rec_tc tc tc_args
 
-       | Just (_, ty') <- splitForAllTyCoVar_maybe ty
+       | Just (_ma, _, ty') <- splitForAllTyCoVar_maybe ty
        = go rec_tc ty'
+
+       | DepFunTy _ _ res <- coreFullView ty
+       = TsFun (go rec_tc res)
+
+       | DepDictTy _ res <- coreFullView ty
+       = TsFun (go rec_tc res)
 
        | otherwise
        = TsUnk
@@ -1460,6 +1625,9 @@ findTypeShape fam_envs ty
 
        | not (isNewTyCon tc)
        , Just con <- tyConSingleDataCon_maybe tc
+       , canUnboxRetainedDataCon con
+         -- See Note [Partial worker/wrapper for retained constructors].
+       , not (any isCoVar (dataConExTyCoVars con))
        , Just rec_tc <- if isTupleTyCon tc
                         then Just rec_tc
                         else checkRecTc rec_tc tc
@@ -1470,7 +1638,10 @@ findTypeShape fam_envs ty
          -- don't matter.
          -- We really do encounter existentials here, see
          -- Note [Which types are unboxed?] for an example.
-       = TsProd (map (go rec_tc) (dubiousDataConInstArgTys con tc_args))
+       = let go_field True  _      = TsUnk
+             go_field False arg_ty = go rec_tc arg_ty
+         in TsProd (zipWith go_field (dataConKeptFieldFlags con)
+                                     (dubiousDataConInstArgTys con tc_args))
 
        | Just (ty', _) <- instNewTyCon_maybe tc tc_args
        , Just rec_tc <- checkRecTc rec_tc tc
@@ -1539,7 +1710,7 @@ isRecDataCon fam_envs fuel orig_dc
         TyConApp tc tc_args -> go_tc_app fuel visited_tcs tc tc_args
           -- See Note [Detecting recursive data constructors], points (B) and (C)
 
-        ForAllTy _ ty' -> go_arg_ty fuel visited_tcs ty'
+        ForAllTy _ _ ty' -> go_arg_ty fuel visited_tcs ty'
           -- See Note [Detecting recursive data constructors], point (A)
 
         CastTy ty' _ -> go_arg_ty fuel visited_tcs ty'
@@ -1600,11 +1771,13 @@ mkWWcpr_entry
   -> Type                              -- function body
   -> Cpr                               -- CPR analysis results
   -> UniqSM (WwUse,                    -- Is w/w'ing useful?
+             Type,                     -- Result type of the worker body
              CoreExpr -> CoreExpr,     -- New wrapper. 'nop_fn' if not useful
              CoreExpr -> CoreExpr)     -- New worker.  'nop_fn' if not useful
 -- ^ Entrypoint to CPR W/W. See Note [Worker/wrapper for CPR] for an overview.
 mkWWcpr_entry opts body_ty body_cpr
-  | not (wo_cpr_anal opts) = return (boringSplit, nop_fn, nop_fn)
+  | not (wo_cpr_anal opts) --  See (CPR1) in Note [Phase ordering] on GHC.Opt.CprAnal
+  = return (boringSplit, body_ty, nop_fn, nop_fn)
   | otherwise = do
     -- Part (1)
     res_bndr <- mk_res_bndr body_ty
@@ -1621,8 +1794,8 @@ mkWWcpr_entry opts body_ty body_cpr
     let wrap_fn      = unbox_transit_tup rebuilt_result                 -- 3 2
         work_fn body = bind_res_bndr body (work_unpack_res transit_tup) -- 1 2 3
     return $ if not useful
-                then (boringSplit, nop_fn, nop_fn)
-                else (usefulSplit, wrap_fn, work_fn)
+                then (boringSplit, body_ty, nop_fn, nop_fn)
+                else (usefulSplit, exprType transit_tup, wrap_fn, work_fn)
 
 -- | Part (1) of Note [Worker/wrapper for CPR].
 mk_res_bndr :: Type -> UniqSM Id
@@ -1637,7 +1810,9 @@ mk_res_bndr body_ty = do
 --   1. A 'WwUse' capturing whether the split does anything useful.
 --   2. The list of transit variables (see the Note).
 --   3. The result builder expression for the wrapper.  The original case binder if not useful.
---   4. The result unpacking expression for the worker. 'nop_fn' if not useful.
+--      Assumes that the transit vars are in scope
+--   4. The result unpacking expression for the worker. 'nop_fn' if not useful
+--      Brings the transit vars into scope
 type CprWwResultOne  = (WwUse, OrdList Var,  CoreExpr , CoreExpr -> CoreExpr)
 type CprWwResultMany = (WwUse, OrdList Var, [CoreExpr], CoreExpr -> CoreExpr)
 
@@ -1711,8 +1886,7 @@ unbox_one_result opts res_bndr
 move_transit_vars :: [Id] -> (CoreExpr -> CoreExpr -> CoreExpr, CoreExpr)
 move_transit_vars vars
   | [var] <- vars
-  , let var_ty = idType var
-  , isUnliftedType var_ty || exprIsHNF (Var var)
+  , varIsHNF var  -- NB: True of variables of unlifted type
   -- See Note [No unboxed tuple for single, unlifted transit var]
   --   * Wrapper: `unbox scrut alt = (case <scrut> of a -> <alt>)`
   --   * Worker:  `tup = a`
@@ -1769,7 +1943,7 @@ To achieve said transformation, 'mkWWcpr_entry'
      what belongs in the case scrutinee of the unpacker through the communicated
      Id `r`: The unpacking expression will be free in that variable.
      (This is a similar contract as that of 'mkWWstr_one' for strict args.)
-  3. 'mkWWstr_one' produces a bunch of *transit vars*: Those result variables
+  3. 'mkWWcpr_one' produces a bunch of *transit vars*: Those result variables
      that have to be transferred from the worker to the wrapper, where the
      constructed result can be rebuilt, `a` and `b` above. Part (3) is
      responsible for tupling them up in the worker and taking the tuple apart
@@ -1816,7 +1990,7 @@ return unboxed instead of in an unboxed singleton tuple:
     We want  `$wh :: Int# -> [Int]`.
     We'd get `$wh :: Int# -> (# [Int] #)`.
 
-By considering vars as unlifted that satisfy 'exprIsHNF', we catch (3).
+By considering vars as unlifted that satisfy 'varIsHNF', we catch (3).
 Why not check for 'exprOkForSpeculation'? Quite perplexingly, evaluated vars
 are not ok-for-spec, see Note [exprOkForSpeculation and evaluated variables].
 For (1) and (2) we would have to look at the term. WW only looks at the

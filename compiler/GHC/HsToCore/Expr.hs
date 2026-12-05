@@ -29,7 +29,7 @@ import GHC.HsToCore.Utils
 import GHC.HsToCore.Arrows
 import GHC.HsToCore.Monad
 import GHC.HsToCore.Pmc
-import GHC.HsToCore.Types( LdiNablas(..) )
+import GHC.HsToCore.Types( LdiNablas(..), ds_type_env )
 import GHC.HsToCore.Pmc.Utils
 import GHC.HsToCore.Errors.Types
 import GHC.HsToCore.Quote
@@ -45,11 +45,15 @@ import GHC.Tc.Utils.Monad
 import GHC.Tc.Instance.Class (lookupHasFieldLabel)
 
 import GHC.Core
-import GHC.Core.FVs( exprFreeVarsList, exprsFreeVarsList )
+import GHC.Core.Coercion ( coVarLType, coVarRType, coVarRole, mkNomReflCo )
+import GHC.Core.Dependent ( hasNativeDependentExprRhs )
+import GHC.Core.FVs( exprFreeVars, exprFreeVarsList, exprsFreeVarsList )
 import GHC.Core.FamInstEnv( topNormaliseType )
 import GHC.Core.Type
+import GHC.Core.TyCon ( tyConSingleDataCon_maybe )
 import GHC.Core.TyCo.Rep
 import GHC.Core.Utils
+import qualified GHC.Core.Subst as CoreSubst
 import GHC.Core.Make
 import GHC.Core.Make.Box ( mkBox, mkUnbox )
 import GHC.Core.Make.BigTuple ( mkBigCoreTupTy )
@@ -61,11 +65,13 @@ import GHC.Types.Name hiding (varName)
 import GHC.Types.CostCentre
 import GHC.Types.Id
 import GHC.Types.Id.Info
-import GHC.Types.Var( isInvisibleAnonPiTyBinder )
-import GHC.Types.Var.Set( isEmptyVarSet, elemVarSet )
+import GHC.Types.Var( isCoVar, isInvisibleAnonPiTyBinder )
+import GHC.Types.Var.Set( isEmptyVarSet, elemVarSet, extendVarSet, anyVarSet )
+import GHC.Types.Var.Env( mkInScopeSet )
 import GHC.Types.Basic
 import GHC.Types.SrcLoc
 import GHC.Types.Tickish
+import GHC.Types.TypeEnv (restoreSourceTableId)
 
 import GHC.Unit.Module
 import GHC.Core.ConLike
@@ -208,8 +214,10 @@ ds_val_bind _ (is_rec, binds) body
 
         ; case prs of
             [] -> return body
-            _  -> return (mkLets (mk_binds is_rec prs) $
-                          foldr seqVar body force_vars )
+            _  -> do { indices <- withRuntimeIndexTypes (exprType body : map (idType . fst) prs)
+                                  getRuntimeIndices
+                     ; return (mkLets (mk_binds is_rec prs) $
+                               foldr (seqVar indices) body force_vars) }
             -- We can make a non-recursive let because we make sure to return
             -- the bindings in dependency order in dsLHsBinds,
             -- see Note [Return non-recursive bindings in dependency order] in
@@ -260,8 +268,8 @@ dsUnliftedBind (PatBind { pat_lhs = pat, pat_rhs = grhss
        ; rhs          <- dsGuarded grhss (patBindGRHSType ext) match_nablas
        ; let eqn = EqnMatch { eqn_pat = pat, eqn_rest = EqnDone (cantFailMatchResult body) }
        ; var    <- selectMatchVar ManyTy (unLoc pat)
-                    -- `var` will end up in a let binder, so the multiplicity
-                    -- doesn't matter.
+                    -- `var` will end up as a let binder,
+                    -- so the multiplicity doesn't matter.
        ; result <- matchEquations PatBindRhs [var] [eqn] (exprType body)
        ; return (bindNonRec var rhs result) }
 
@@ -305,11 +313,121 @@ dsExpr (HsQualLit _ lit)
 
 dsExpr e@(XExpr ext_expr_tc)
   = case ext_expr_tc of
-      HsRecSelTc {} -> dsApp e
-      WrapExpr {}   -> dsApp e
-      ConLikeTc {}  -> dsApp e
+      HsRecSelTc {}    -> dsApp e
+      WrapExpr {}      -> dsApp e
+      ConLikeTc {}     -> dsApp e
+      RetainedAppTc {} -> dsApp e
 
       ExpandedThingTc (HSE _ e) -> dsLExpr e
+
+      NativeExistsPack schema witness payload
+        -> Pack schema witness <$> dsLExpr payload
+
+      NativeExistsUnpack witness payload _ package body
+        -> Unpack witness payload <$> dsLExpr package <*> dsLExpr body
+
+      -- See Note [Lazy qualified pair unpacking].
+      NativeExistsQualUnpack ev_var payload schema result_ty pair_expr body
+        | Just (tc, _) <- splitTyConApp_maybe schema
+        , Just dc <- tyConSingleDataCon_maybe tc
+        -> do { pair' <- dsLExpr pair_expr
+              ; body' <- dsLExpr body
+              ; let pair_has_linear =
+                      anyVarSet (\v -> isLocalId v && not (isManyTy (idMult v)))
+                                (exprFreeVars pair')
+              ; if not (isCoVar ev_var)
+                   && not (isUnliftedType (idType ev_var))
+                   && not (isUnliftedType (idType payload))
+                   && isManyTy (idMult payload)
+                   && not pair_has_linear
+                then do
+                  { pair_id <- newSysLocalDs (Scaled ManyTy (exprType pair'))
+                  ; wild1   <- newSysLocalDs (Scaled ManyTy (exprType pair'))
+                  ; wild2   <- newSysLocalDs (Scaled ManyTy (exprType pair'))
+                  ; ev_tmp  <- newSysLocalDs (Scaled ManyTy (idType ev_var))
+                  ; val_tmp <- newSysLocalDs (Scaled ManyTy (idType payload))
+                  ; dead1   <- newSysLocalDs (Scaled ManyTy (idType payload))
+                  ; dead2   <- newSysLocalDs (Scaled ManyTy (idType ev_var))
+                  ; let ev_rhs  = Case (Var pair_id) wild1 (idType ev_var)
+                                    [Alt (DataAlt dc) [ev_tmp, dead1] (Var ev_tmp)]
+                        val_rhs = Case (Var pair_id) wild2 (idType payload)
+                                    [Alt (DataAlt dc) [dead2, val_tmp] (Var val_tmp)]
+                  ; return $
+                      Let (NonRec pair_id pair') $
+                      Let (NonRec ev_var ev_rhs) $
+                      Let (NonRec payload val_rhs) body' }
+                else do
+                  -- Use OneTy on the dead case binder so Core Lint scales
+                  -- pair' usage by One (preserving linear/polymorphic pairs)
+                  -- while MkCPair's Many field multiplicity still matches
+                  -- payload's ManyTy binder annotation.
+                  { wild <- newSysLocalDs (Scaled OneTy (exprType pair'))
+                  ; return (Case pair' wild result_ty [Alt (DataAlt dc) [ev_var, payload] body']) } }
+        | otherwise
+        -> pprPanic "dsExpr: qualified pair unpack" (ppr schema)
+
+{- Note [Lazy qualified pair unpacking]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A qualified pair C /\ a carries a lifted dictionary (Constraint = CONSTRAINT
+LiftedRep) and a lifted value (Type = TYPE LiftedRep). Desugar
+NativeExistsQualUnpack into lazy projections from a shared let-bound pair when
+both binders are lifted, ev_var is not a CoVar, the payload multiplicity is
+Many, and pair' contains no linear or multiplicity-polymorphic local Ids:
+
+  let pair_id = pair'
+      ev_var  = case pair_id of MkCPair d _ -> d
+      payload = case pair_id of MkCPair _ x -> x
+  in body'
+
+This keeps opening lazy inside an enclosing application so unused arguments
+never force a pair eagerly. It remains type-sound for boxed equality
+constraints (~), because unboxing Eq# to extract the underlying (~#) coercion
+still forces ev_var and therefore pair_id. When payload or any free local Id of
+pair' is non-Many, desugar into a single strict Case so LinearTypes Core Lint
+sees exactly one use of pair'. At -O1 and -O2, demand analysis restores a
+single strict case when body' demands pair_id strictly.
+-}
+
+      -- See Note [Checked opaque case alias] in GHC.Hs.Expr.
+      NativeCaseAlias scrut value proof result_ty body
+        -> do { scrut' <- dsLExpr scrut
+              ; body' <- dsLExpr body
+              ; return (Case scrut' value result_ty [Alt DEFAULT [proof] body']) }
+
+      -- See Note [Checked optional let alias] in GHC.Hs.Expr.
+      NativeLetAlias rhs canonical_rhs value proof result_ty body
+        -> do { body' <- dsLExpr body
+              ; if proof `elemVarSet` exprFreeVars body'
+                then do
+                  { env <- getGblEnv
+                  ; let restore (Var v) = Var (restoreSourceTableId (ds_type_env env) v)
+                        restore (App f x) = App (restore f) (restore x)
+                        restore (Cast e co) = Cast (restore e) co
+                        restore arg = arg
+                  ; canonical <- case canonical_rhs of
+                      CheckedSourceLetRhs (Just operand) -> return (restore operand)
+                      UnavailableSourceLetRhs -> failDs
+                      _ -> pprPanic "NativeLetAlias: unrecorded proof" (ppr value $$ ppr proof)
+                  ; let mb_index
+                          | isNativeIndexFunctionId value = nativeIndexFunctionArgIndex canonical
+                          | otherwise                     = retainedArgIndex canonical
+                  ; case mb_index of
+                      Just index
+                        | isNativeOpaqueValueId value
+                        , coVarRole proof == Nominal
+                        , coVarLType proof `eqType` TermVarTy value
+                        , coVarRType proof `eqType` index
+                        , exprType canonical `eqType` idType value
+                        , typeKind index `eqType` idType value
+                        -> let result = mkApps (mkLams [value, proof] body')
+                                              [canonical, Coercion (mkNomReflCo index)]
+                           in if exprType result `eqType` result_ty
+                              then return result
+                              else pprPanic "NativeLetAlias result type" (ppr result_ty $$ ppr result)
+                      _ -> pprPanic "NativeLetAlias canonical index"
+                             (ppr canonical $$ ppr value $$ ppr (idType proof)) }
+                else do { rhs' <- dsLExpr rhs
+                        ; return (Let (NonRec value rhs') body') } }
 
       -- Hpc Support
       HsTick tickish e -> do
@@ -347,8 +465,25 @@ dsExpr (NegApp _ expr neg_expr)
   = do { expr' <- dsLExpr expr
        ; dsSyntaxExpr neg_expr [expr'] }
 
-dsExpr (HsLam _ variant a_Match)
-  = uncurry mkCoreLams <$> matchWrapper (LamAlt variant) Nothing a_Match
+dsExpr (HsLam _ variant group)
+  = eta_reduce . uncurry mkCoreLams <$> matchWrapper ctxt Nothing group
+  where
+    -- See Note [Eta-expanding Type-valued definitions] in GHC.Tc.Gen.Expr.
+    eta_reduce core
+      | Generated LargeElimEtaExpansion _ <- mg_origin (mg_ext group)
+      , (bndrs, body) <- collectBinders core
+      , (fun, args) <- collectArgs body
+      , map Var bndrs `eq_args` args
+      , not (any (`elemVarSet` exprFreeVars fun) bndrs)
+      , exprType fun `eqType` exprType core
+      = fun
+      | otherwise
+      = core
+    eq_args xs ys = length xs == length ys && and (zipWith cheapEqExpr xs ys)
+    -- See Note [Implicit existential function patterns] in GHC.Tc.Gen.Match.
+    ctxt | LamCases <- variant
+         , L _ (L _ Match{m_ctxt = fun_ctxt@FunRhs{}} : _) <- mg_alts group = fun_ctxt
+         | otherwise = LamAlt variant
 
 
 {-
@@ -425,11 +560,33 @@ dsExpr (HsPragE _ (HsPragSCC _ cc) expr)
 dsExpr (HsCase ctxt discrim matches)
   = do { core_discrim <- dsLExpr discrim
        ; ([discrim_var], matching_code) <- matchWrapper ctxt (Just [core_discrim]) matches
-       ; return (bindNonRec discrim_var core_discrim matching_code) }
+       ; return $ case core_discrim of
+           Var index | any indexed_row (unLoc (mg_alts matches)) ->
+             -- Keep the actual scrutinee named in the branch proof. The
+             -- checked operand is already a variable, so it stays shared.
+             let scope = mkInScopeSet (extendVarSet (exprFreeVars matching_code) index)
+                 subst = CoreSubst.extendIdSubstWithClone (CoreSubst.mkEmptySubst scope)
+                                                        discrim_var index
+             in CoreSubst.substExpr subst matching_code
+           _ -> bindNonRec discrim_var core_discrim matching_code }
+  where
+    indexed_row match =
+      case hsLMatchPats match of
+        [pat] -> indexed_pat (unLoc pat)
+        _     -> False
+    indexed_pat (ParPat _ p)         = indexed_pat (unLoc p)
+    indexed_pat (BangPat _ p)        = indexed_pat (unLoc p)
+    indexed_pat (XPat (CoPat _ p _)) = indexed_pat p
+    indexed_pat (ConPat { pat_con = L _ (RealDataCon con)
+                        , pat_con_ext = ConPatTc { cpt_dicts = dicts } })
+      | not (null dicts)
+      , Just _ <- splitNativeIndexedPatternEvidence con dicts = True
+    indexed_pat _ = False
 
 -- Pepe: The binds are in scope in the body but NOT in the binding group
 --       This is to avoid silliness in breakpoints
-dsExpr (HsLet _ binds body) = do
+dsExpr (HsLet _ binds body) =
+  withRuntimeIndexTypes (map idType (collectLocalBinders CollWithDictBinders (unLoc binds))) $ do
     body' <- dsLExpr body
     dsLocalBinds binds body'
 
@@ -507,7 +664,8 @@ dsExpr (HsStatic (static_ptr_ty, from_static_fun) expr@(L loc _))
              static_rhs = mkLams static_fvs $
                           mkCoreApps (Var make_static_id) [ Type ty, srcLoc, expr_ds ]
 
-       ; static_id <- newStaticId (mkSpecForAllTys static_fvs static_ptr_ty)
+       ; static_id <- newStaticId
+           (mkSpecForAllTys [(unmatchableDataConTy, tv) | tv <- static_fvs] static_ptr_ty)
 
        -- Emit the static bindings to top level, but NOT when we are in
        -- the auxiliary desugaring for the pattern-match checking
@@ -545,7 +703,7 @@ dsExpr (RecordCon { rcon_con  = L _ con_like
 -- See Note [Desugaring record construction]
   = do { con_expr' <- dsExpr con_expr
        ; let
-             (arg_tys, _) = tcSplitFunTys (exprType con_expr')
+             (_, arg_tys, _) = tcSplitFunTys (exprType con_expr')
              -- A newtype in the corner should be opaque;
              -- hence TcType.tcSplitFunTys
 
@@ -619,7 +777,7 @@ Note [Desugaring seq]
 There are a few subtleties in the desugaring of `seq`, all
 implemented in the `seqId` case of `ds_app_var`:
 
- 1. (as described in #1031)
+(SEQ1) (as described in #1031)
 
     Consider,
        f x y = x `seq` (y `seq` (# x,y #))
@@ -634,32 +792,32 @@ implemented in the `seqId` case of `ds_app_var`:
     Seq is very, very special!  So we recognise it right here, and desugar to
             case x of _ -> case y of _ -> (# x,y #)
 
- 2. (as described in #2273)
+(SEQ2) (as described in #2273)
 
     Consider
        let chp = case b of { True -> fst x; False -> 0 }
        in chp `seq` ...chp...
-    Here the seq is designed to plug the space leak of retaining (snd x)
+    Here the `seq` is designed to plug the space leak of retaining (snd x)
     for too long.
 
-    If we rely on the ordinary inlining of seq, we'll get
+    If we rely on the ordinary inlining of `seq`, we'll get
        let chp = case b of { True -> fst x; False -> 0 }
        case chp of _ { I# -> ...chp... }
 
-    But since chp is cheap, and the case is an alluring context, we'll
-    inline chp into the case scrutinee.  Now there is only one use of chp,
+    But since `chp` is cheap, and the case is an alluring context, we'll
+    inline `chp` into the case scrutinee.  Now there is only one use of `chp`,
     so we'll inline a second copy.  Alas, we've now ruined the purpose of
-    the seq, by re-introducing the space leak:
+    the `seq`, by re-introducing the space leak:
         case (case b of {True -> fst x; False -> 0}) of
           I# _ -> ...case b of {True -> fst x; False -> 0}...
 
-    We can try to avoid doing this by ensuring that the binder-swap in the
-    case happens, so we get this at an early stage:
+    In fact, the binder-swap transformation will probably stop this happening,
+    because we'll get this instead:
+       let chp = case b of { True -> fst x; False -> 0 }
        case chp of chp2 { I# -> ...chp2... }
-    But this is fragile.  The real culprit is the source program.  Perhaps we
-    should have said explicitly
+    But I'm a little anxious that this is fragile.  The real culprit is the source
+    program.  Perhaps we should have said explicitly
        let !chp2 = chp in ...chp2...
-
     But that's painful.  So the code here does a little hack to make seq
     more robust: a saturated application of 'seq' is turned *directly* into
     the case expression, thus:
@@ -672,9 +830,24 @@ implemented in the `seqId` case of `ds_app_var`:
     And now all is well.
 
     The reason it's a hack is because if you define mySeq=seq, the hack
-    won't work on mySeq.
+    won't work on `mySeq`.  But it'll probably be fine anyway.
 
- 3. (as described in #2409)
+(SEQ3) (as described in #2409)
+
+(SEQ4) A native index must keep its outer identity when the second operand
+    contains native syntax. For example, suppose ys :: Vec Int ('S k).
+    Reusing k as the case binder for k `seq` vecList @('S k) ys introduces
+    a shadowing binder. Capture-avoiding substitution then clones this binder
+    and changes the explicit type argument. The captured ys still has its
+    original type, which mentions the outer k. These types no longer match.
+
+    Use an unused case binder on this path. Keep references to the outer k
+    in both the explicit type argument and the captured value's type.
+    Apply the same restriction to an opaque call head f in a type f n.
+    This changes neither evaluation of the first operand nor its order.
+    The scanner checks the expression. It does not inspect unfolding or
+    rule metadata.
+    See Note [Source opaque call refinement] in GHC.Tc.Gen.Match.
 
     The isInternalName ensures that we don't turn
             True `seq` e
@@ -705,6 +878,10 @@ ds_app (HsApp _ fun arg) hs_args core_args
 
 ds_app (HsAppType arg_ty fun _) hs_args core_args
   = ds_lapp fun hs_args (Type arg_ty : core_args)
+ds_app (XExpr (RetainedAppTc _ _ fun arg)) hs_args core_args
+  = do { core_arg <- unsetGOptM Opt_EnableRewriteRules (dsLExpr arg)
+         -- See Note [Desugaring retained operands]
+       ; ds_lapp fun (arg : hs_args) (core_arg : core_args) }
 
 ds_app (XExpr (WrapExpr hs_wrap fun)) hs_args core_args
   = do { (fun_wrap, all_args) <- splitHsWrapperArgs hs_wrap core_args
@@ -807,15 +984,18 @@ ds_app_var (L loc fun_id) hs_args core_args
 
   -----------------------
   -- Deal with `seq`
-  -- See Note [Desugaring seq], points (1) and (2)
+  -- See Note [Desugaring seq]
   | fun_id `hasKey` seqIdKey
-  , Type _r : Type ty1 : Type ty2 : arg1 : arg2 : rest_args <- core_args
+  , Type _r : Type ty1 : Type _ty2 : arg1 : arg2 : rest_args <- core_args
   , let case_bndr = case arg1 of
-            Var v1 | isInternalName (idName v1)
-                  -> v1        -- Note [Desugaring seq], points (2) and (3)
-            _     -> mkWildValBinder ManyTy ty1
-  = return (Case arg1 case_bndr ty2 [Alt DEFAULT [] arg2]
-            `mkCoreApps` rest_args)
+          Var v1  -- Special case for Var: (SEQ2)
+            | isInternalName (idName v1) -- Extra test for isInternalName: (SEQ3)
+            , not ((isNativeIndexId v1 || isNativeIndexFunctionId v1)
+                   && hasNativeDependentExprRhs arg2) -- (SEQ4)
+            -> mkCaseBndrFromLetBndr v1
+               -- mkCaseBndrFromLetBndr: see Note [Core binder IdInfo invariants]
+          _ -> mkWildValBinder ManyTy ty1
+  = return (mkDefaultCase arg1 case_bndr arg2 `mkCoreApps` rest_args)
 
   -----------------------
   -- Desugar away the magic 'box'/'unbox' Ids.
@@ -861,11 +1041,14 @@ ds_app_finish :: Id -> [CoreExpr] -> DsM CoreExpr
 --     nospec f dict
 -- See Note [nospecId magic] in GHC.Types.Id.Make for what `nospec` does.
 -- See Note [Desugaring non-canonical evidence]
-ds_app_finish fun_id core_args
+ds_app_finish original_id core_args
   = do { mb_unspecables <- getUnspecables
-       ; let fun_ty = idType fun_id
+       ; env <- getGblEnv
+       ; let fun_id = restoreSourceTableId (ds_type_env env) original_id
+             fun_ty = idType fun_id
+             (_, pi_bndrs, _) = splitPiTys fun_ty
              free_dicts = exprsFreeVarsList
-                            [ e | (e,pi_bndr) <- core_args `zip` fst (splitPiTys fun_ty)
+                            [ e | (e,pi_bndr) <- core_args `zip` pi_bndrs
                                 , isInvisibleAnonPiTyBinder pi_bndr ]
 
              fun | Just unspecables <- mb_unspecables
@@ -1083,6 +1266,18 @@ liberally on "moderately" sized lists should rarely hurt and will often it can
 only expose further optimization opportunities; if no fusion is possible it will
 eventually get rule-rewritten back to a list). We do, however, pay in compile
 time.
+-}
+{- Note [Desugaring retained operands]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The typechecker can use the constructors of a list literal in a result
+index. For example, sourceVector [True, False] returns a vector of length
+two. With rewrite rules enabled, dsExplicitList normally generates a
+call to build. That call has no constructor index in Core.
+
+Desugar the retained operand with rewrite rules disabled. This also
+preserves list constructors inside a larger operand. Ordinary arguments
+in the same application still use the module's rewrite settings.
+See Note [Desugaring RULE left hand sides] in GHC.HsToCore.
 -}
 maxBuildLength :: Int
 maxBuildLength = 32

@@ -1,5 +1,6 @@
 Found GHC.Parser module dependencies
 GHC.Builtin
+GHC.Builtin.CoercionRules
 GHC.Builtin.KnownKeys
 GHC.Builtin.KnownOccs
 GHC.Builtin.Modules
@@ -24,6 +25,7 @@ GHC.Core.Coercion.Axiom
 GHC.Core.Coercion.Opt
 GHC.Core.ConLike
 GHC.Core.DataCon
+GHC.Core.Dependent
 GHC.Core.FVs
 GHC.Core.FamInstEnv
 GHC.Core.InstEnv
@@ -58,6 +60,7 @@ GHC.Core.TyCo.Tidy
 GHC.Core.TyCon
 GHC.Core.TyCon.Env
 GHC.Core.TyCon.RecWalk
+GHC.Core.TyCon.Set
 GHC.Core.Type
 GHC.Core.Unfold
 GHC.Core.Unfold.Make
@@ -221,6 +224,7 @@ GHC.Types.SrcLoc
 GHC.Types.Target
 GHC.Types.ThLevelIndex
 GHC.Types.Tickish
+GHC.Types.Totality
 GHC.Types.TyThing
 GHC.Types.Unique
 GHC.Types.Unique.DFM

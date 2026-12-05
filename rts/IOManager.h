@@ -15,6 +15,11 @@
  * subsystem implementations are centralised here. Not all implementations use
  * all hooks.
  *
+ * I/O manager are responsible for:
+ * - threads waiting on I/O
+ * - threads waiting on timeouts
+ * - signals (unix, and win32 console) starting handlers
+ *
  * -------------------------------------------------------------------------*/
 
 #pragma once
@@ -408,26 +413,21 @@ void syncDelayCancel(CapIOManager *iomgr, StgTSO *tso);
 void appendToIOBlockedQueue(CapIOManager *iomgr, StgTSO *tso);
 #endif
 
-/* Check to see if there are any pending timeouts or I/O operations
- * in progress with the I/O manager.
+/* Poll for any completed I/O operations, expired timers or pending signals.
+ * If there are any, process the completions as appropriate (which will
+ * typically unblock some waiting threads).
  *
- * This is used by the scheduler as part of deadlock-detection, and the
- * "context switch as often as possible" test.
- */
-bool anyPendingTimeoutsOrIO(CapIOManager *iomgr);
-
-/* If there are any completed I/O operations or expired timers, process the
- * completions as appropriate (which will typically unblock some waiting
- * threads, but no guarantee). If there are none, return without waiting.
+ * This polls, but does not block.
  *
- * Called from schedule() both *before* and *after* scheduleDetectDeadlock().
+ * No post-condition. It does not guarantee anything such as there being
+ * runnable threads, since this does not wait.
+ *
+ * Called from schedule() before scheduleDetectDeadlock().
  */
 void pollCompletedTimeoutsOrIO(CapIOManager *iomgr);
 
-/* If there are any completed I/O operations or expired timers, process the
- * completions as appropriate. If there are none, wait until I/O or a timer
- * does complete (or we get a signal with a handler) and process the
- * completions as appropriate.
+/* Wait for completed I/O operations, expired timers or signals and process
+ * the completions as appropriate.
  *
  * This should _only_ be called when there are no runnable threads and it is
  * thus accepable to block and wait for I/O or timeouts. Notably this means it
@@ -441,10 +441,7 @@ void pollCompletedTimeoutsOrIO(CapIOManager *iomgr);
  * A false result means the wait was interrupted by interruptIOManager, and
  * there is no post-condition in this case.
  *
- * This is only expected to be called if anyPendingTimeoutsOrIO() returns true,
- * i.e. there actually is something to wait for.
- *
- * Called from schedule() both *before* and *after* scheduleDetectDeadlock().
+ * Called from schedule() after scheduleDetectDeadlock().
  */
 bool awaitCompletedTimeoutsOrIO(CapIOManager *iomgr);
 

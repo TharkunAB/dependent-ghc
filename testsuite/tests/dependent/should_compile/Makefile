@@ -6,3 +6,241 @@ T13938:
 	$(RM) T13938a.hi T13938a.o T13938.hi T13938.o
 	'$(TEST_HC)' $(TEST_HC_OPTS) -O -c T13938a.hs
 	'$(TEST_HC)' $(TEST_HC_OPTS) -O -c T13938.hs
+
+source_call_hc = '$(TEST_HC)' $(TEST_HC_OPTS) -v0 -fno-force-recomp -fomit-interface-pragmas -fno-write-if-simplified-core -i -iinterfaces -outputdir interfaces
+
+NativeSourceCallIface:
+	mkdir -p interfaces changed
+	$(source_call_hc) -fno-code -fwrite-interface -c ClosedTableLibrary.hs
+	$(source_call_hc) -c NativeSourceCallIface.hs
+	sed 's/flipBit False = True/flipBit False = False/' ClosedTableLibrary.hs > changed/ClosedTableLibrary.hs
+	$(source_call_hc) -fno-code -fwrite-interface -fforce-recomp -c changed/ClosedTableLibrary.hs
+	! $(source_call_hc) -c NativeSourceCallIface.hs 2>changed.stderr
+	grep -q 'GHC-83865' changed.stderr
+	$(source_call_hc) -fno-code -fwrite-interface -c NativeMethodAliases.hs
+	$(source_call_hc) -c NativeMethodAliasClient.hs
+	sed 's/forward = turn/forward = stay/' NativeMethodAliases.hs > changed/NativeMethodAliases.hs
+	$(source_call_hc) -fno-code -fwrite-interface -fforce-recomp -c changed/NativeMethodAliases.hs
+	! $(source_call_hc) -c NativeMethodAliasClient.hs 2>changed-method.stderr
+	grep -q 'GHC-83865' changed-method.stderr
+	grep -q 'forwardProof' changed-method.stderr
+	$(source_call_hc) -fno-code -fwrite-interface -c PackedVecLibrary.hs
+	$(source_call_hc) -c NativeLiteralClient.hs
+	$(source_call_hc) -c RetainedSumOperator.hs
+	sed 's/foreach (y :: Nat) -> Vec Bool (x P.+ y)/foreach (y :: Bool) -> Vec Bool (x P.+ y)/' RetainedSumOperator.hs > changed/RetainedSumOperator.hs
+	! $(source_call_hc) -fforce-recomp -c changed/RetainedSumOperator.hs 2>wrong-source-operator.stderr
+	grep -q 'GHC-83865' wrong-source-operator.stderr
+	sed 's/(2 :: Nat)/(2 :: Integer)/' NativeLiteralClient.hs > changed/NativeLiteralClient.hs
+	! $(source_call_hc) -fforce-recomp -c changed/NativeLiteralClient.hs 2>wrong-annotation.stderr
+	grep -q 'cannot use the cast required for this argument as a retained index' wrong-annotation.stderr
+	sed 's/fromInteger 3/fromInteger 2/' NativeLiteralClient.hs > changed/NativeLiteralClient.hs
+	! $(source_call_hc) -fforce-recomp -c changed/NativeLiteralClient.hs 2>wrong-conversion.stderr
+	grep -q 'GHC-83865' wrong-conversion.stderr
+	grep -q 'threeConverted' wrong-conversion.stderr
+	sed 's/n == 0 = Z/n == 0 = S Z/' PackedVecLibrary.hs > changed/PackedVecLibrary.hs
+	$(source_call_hc) -fno-code -fwrite-interface -fforce-recomp -c changed/PackedVecLibrary.hs
+	! $(source_call_hc) -c NativeLiteralClient.hs 2>changed-literal.stderr
+	grep -q 'has no checked zero and successor equations' changed-literal.stderr
+	grep -q 'twoAnnotated' changed-literal.stderr
+
+dep_iface_hc = '$(TEST_HC)' $(TEST_HC_OPTS) -v0 -fomit-interface-pragmas -fno-write-if-simplified-core
+
+DepIfaceSerialization:
+	mkdir -p with_eqns no_closures without_eqns
+	$(dep_iface_hc) -XDependentTypes -fwrite-source-equations -fexpose-all-unfoldings -outputdir with_eqns -c DepIfaceSerialization.hs
+	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface with_eqns/DepIfaceSerialization.hi > with_eqns.iface
+	grep -Fq 'SourceTable T:flipBit' with_eqns.iface
+	grep -Fq 'FinalCoreSourceTable T:monus' with_eqns.iface
+	grep -Fq 'CheckedClosureSourceTable T:renameExpr [extendName]' with_eqns.iface
+	grep -Fq 'CheckedClosureSourceTable T:replace' with_eqns.iface
+	$(dep_iface_hc) -i -iwith_eqns -outputdir with_eqns -fno-code -c DepIfaceSerializationClient.hs
+	$(dep_iface_hc) -XDependentTypes -fno-write-source-equations -fexpose-all-unfoldings -outputdir no_closures -c DepIfaceSerialization.hs
+	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface no_closures/DepIfaceSerialization.hi > no_closures.iface
+	! grep -Fq 'CheckedClosureSourceTable' no_closures.iface
+	sed '4,8s/ (\.\.)//g' DepIfaceSerialization.hs > without_eqns/DepIfaceSerialization.hs
+	$(dep_iface_hc) -XNoDependentTypes -fno-write-source-equations -outputdir without_eqns -c without_eqns/DepIfaceSerialization.hs
+	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface without_eqns/DepIfaceSerialization.hi > without_eqns.iface
+	! grep -Eq '  SourceTable |CheckedClosureSourceTable' without_eqns.iface
+	! $(dep_iface_hc) -i -iwithout_eqns -outputdir without_eqns -fno-code -c DepIfaceSerializationClient.hs 2>without_eqns.stderr
+	grep -q 'GHC-83865' without_eqns.stderr
+	mkdir -p nocode_eqns
+	$(dep_iface_hc) -XDependentTypes -fwrite-source-equations -fno-code -fwrite-interface -outputdir nocode_eqns -c DepIfaceSerialization.hs
+	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface nocode_eqns/DepIfaceSerialization.hi > nocode_eqns.iface
+	grep -Fq 'SourceTable T:flipBit' nocode_eqns.iface
+	grep -Fq 'FinalCoreSourceTable T:monus' nocode_eqns.iface
+	grep -Fq 'CheckedClosureSourceTable T:renameExpr [extendName]' nocode_eqns.iface
+	grep -Fq 'CheckedClosureSourceTable T:replace' nocode_eqns.iface
+	$(dep_iface_hc) -i -inocode_eqns -outputdir nocode_eqns -fno-code -c DepIfaceSerializationClient.hs
+
+totality_iface_hc = '$(TEST_HC)' $(TEST_HC_OPTS) -v0 -fforce-recomp
+
+# See Note [Totality verdicts in interfaces] in GHC.Tc.Gen.Totality.
+NativeTotalityIface:
+	mkdir -p dt nodt nocode rev plain plainf
+	$(totality_iface_hc) -fwrite-totality -outputdir dt -c NativeTotalityIface.hs
+	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface dt/NativeTotalityIface.hi > dt.iface
+	grep -Fq 'Totality: total' dt.iface
+	grep -Fq 'Totality: unknown (no-decrease' dt.iface
+	grep -Fq 'Totality: unknown (missing-cases)' dt.iface
+	$(totality_iface_hc) -i -idt -outputdir dt -c NativeTotalityIfaceClient.hs
+	$(totality_iface_hc) -outputdir nodt -c NativeTotalityIface.hs
+	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface nodt/NativeTotalityIface.hi > nodt.iface
+	! grep -Fq 'Totality:' nodt.iface
+	$(totality_iface_hc) -fwrite-totality -fno-write-totality -outputdir nodt -c NativeTotalityIface.hs
+	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface nodt/NativeTotalityIface.hi > nodt2.iface
+	! grep -Fq 'Totality:' nodt2.iface
+	$(totality_iface_hc) -fwrite-totality -fno-code -fwrite-interface -outputdir nocode -c NativeTotalityIface.hs
+	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface nocode/NativeTotalityIface.hi > nocode.iface
+	grep -Fq 'Totality: unknown (missing-cases)' nocode.iface
+	$(totality_iface_hc) -fwrite-totality -dinitial-unique=16777215 -dunique-increment=-1 -outputdir rev -c NativeTotalityIface.hs
+	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface rev/NativeTotalityIface.hi > rev.iface
+	grep -F 'Totality:' dt.iface > dt.totality
+	grep -F 'Totality:' rev.iface > rev.totality
+	cmp dt.totality rev.totality
+	$(totality_iface_hc) -outputdir plain -c NativeTotalityIfacePlain.hs
+	cp plain/NativeTotalityIfacePlain.hi plain.hi
+	$(totality_iface_hc) -Wnon-total -outputdir plain -c NativeTotalityIfacePlain.hs 2>/dev/null
+	cmp plain.hi plain/NativeTotalityIfacePlain.hi
+	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface plain/NativeTotalityIfacePlain.hi > plain.iface
+	! grep -Fq 'Totality:' plain.iface
+	$(totality_iface_hc) -fwrite-totality -outputdir plainf -c NativeTotalityIfacePlain.hs
+	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface plainf/NativeTotalityIfacePlain.hi > plainf.iface
+	grep -Fq 'Totality: total' plainf.iface
+
+TotalityThreadPreserver:
+	set -e; for opt in O0 O2; do \
+	  mkdir -p $$opt; \
+	  $(totality_iface_hc) -$$opt -fwrite-totality -dcore-lint -dstg-lint \
+	    -outputdir $$opt -c TotalityThreadPreserver.hs; \
+	  '$(TEST_HC)' $(TEST_HC_OPTS) --show-iface $$opt/TotalityThreadPreserver.hi > $$opt/iface; \
+	  awk '/^  [^ ]+ ::/{name=$$1} /^  Totality:/{print name, substr($$0, 13)}' \
+	    $$opt/iface > $$opt/verdicts; \
+	  grep -Fxq 'peel total' $$opt/verdicts || { cat $$opt/verdicts; exit 1; }; \
+	  grep -Fxq 'permute total' $$opt/verdicts; \
+	  grep -Fxq 'rankedPeel total' $$opt/verdicts || { cat $$opt/verdicts; exit 1; }; \
+	  grep -Fxq 'rankedAgain total' $$opt/verdicts; \
+	  grep -Fxq 'badPeel unknown (too-many-graphs)' $$opt/verdicts; \
+	  grep -Fxq 'badPermute unknown (too-many-graphs)' $$opt/verdicts; \
+	  grep -Eq '^castLike unknown \(no-decrease ' $$opt/verdicts; \
+	  grep -Eq '^checkKind unknown \(no-decrease ' $$opt/verdicts; \
+	done
+
+# A client recompiles when the verdict of an imported function changes.
+# See Note [Totality verdicts in interfaces] in GHC.Tc.Gen.Totality.
+NativeTotalityRecomp:
+	mkdir -p recomp_tot
+	cp NativeTotalityRecomp.hs recomp_tot/NativeTotalityRecomp.hs
+	cp NativeTotalityRecompProvA.hs recomp_tot/NativeTotalityRecompProv.hs
+	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 --make -i -irecomp_tot -outputdir recomp_tot recomp_tot/NativeTotalityRecomp.hs 2> first.stderr
+	! grep -Fq 'GHC-92842' first.stderr
+	cp NativeTotalityRecompProvB.hs recomp_tot/NativeTotalityRecompProv.hs
+	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 --make -i -irecomp_tot -outputdir recomp_tot recomp_tot/NativeTotalityRecomp.hs 2> second.stderr
+	grep -Fq 'which is not total (missing cases)' second.stderr
+
+body_recomp_hc = '$(TEST_HC)' $(TEST_HC_OPTS) -v0 -fno-force-recomp --make -i -irecomp -outputdir recomp
+
+# See Note [Exporting function bodies] in GHC.Tc.Gen.SourceTable.
+NativeBodyExportRecomp:
+	mkdir -p recomp
+	cp NativeBodyExportReexport.hs NativeBodyExportRecompClient.hs recomp/
+	sed 's/pr (..), half, notB/pr (..), half (..), notB/' NativeBodyExportProv.hs > recomp/NativeBodyExportProv.hs
+	$(body_recomp_hc) recomp/NativeBodyExportRecompClient.hs
+	cp NativeBodyExportProv.hs recomp/NativeBodyExportProv.hs
+	! $(body_recomp_hc) recomp/NativeBodyExportRecompClient.hs 2>recomp.stderr
+	grep -q 'GHC-83865' recomp.stderr
+	sed 's/pr (..), half, notB/pr (..), half (..), notB/' NativeBodyExportProv.hs > recomp/NativeBodyExportProv.hs
+	$(body_recomp_hc) recomp/NativeBodyExportRecompClient.hs
+
+# -ddump-minimal-imports keeps (..) on a function whose body a type uses.
+# See Note [Exporting function bodies] in GHC.Tc.Gen.SourceTable.
+NativeBodyImportMinimal:
+	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 --make -Wno-missing-body-imports -ddump-minimal-imports NativeBodyImportWarn.hs
+	grep -qE 'pr ?[(][.][.][)]' NativeBodyImportWarn.imports
+
+# A module without -XDependentTypes writes no source tables, unless
+# -fwrite-source-equations is given. A body edit at -O0 keeps the ABI hash.
+# See Note [Exporting function bodies] in GHC.Tc.Gen.SourceTable.
+nondt_iface_hc = '$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O0 -fno-write-if-simplified-core
+
+NonDTInterfaceTables:
+	mkdir -p plain opted edited
+	$(nondt_iface_hc) -outputdir plain -c NonDTInterfaceTables.hs
+	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface plain/NonDTInterfaceTables.hi > plain.iface
+	! grep -E 'family T:|axiom D:T:|SourceTable|source-table-locations' plain.iface
+	$(nondt_iface_hc) -fwrite-source-equations -outputdir opted -c NonDTInterfaceTables.hs
+	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface opted/NonDTInterfaceTables.hi > opted.iface
+	grep -q 'family T:swapP' opted.iface
+	grep -q 'source-table-locations' opted.iface
+	sed -e 's/^notP True = False$$/notP True = True/' -e 's/^appL (x : xs) ys = x : appL xs ys$$/appL (x : xs) ys = appL xs (x : ys)/' NonDTInterfaceTables.hs > edited/NonDTInterfaceTables.hs
+	! cmp -s NonDTInterfaceTables.hs edited/NonDTInterfaceTables.hs
+	$(nondt_iface_hc) -outputdir edited -c edited/NonDTInterfaceTables.hs
+	grep 'ABI hash' plain.iface > plain.abi
+	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface edited/NonDTInterfaceTables.hi | grep 'ABI hash' > edited.abi
+	cmp plain.abi edited.abi
+
+# A dependent module whose interface refers to the table of (&&). A later
+# session reads that interface: the interface of GHC.Internal.Classes does not
+# declare the table, so GHC builds it again from the Core of (&&).
+# See Note [Source tables of imported functions] in GHC.Tc.Gen.ImportedTable.
+ImportedSourceTablesIface:
+	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O0 -c imported_tables/ImportedLemma.hs -iimported_tables
+	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O0 -c imported_tables/ImportedLemmaClient.hs -iimported_tables
+	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface imported_tables/ImportedLemma.hi | grep -q 'GHC.Internal.Classes.T:&&'
+
+well_founded_hc = '$(TEST_HC)' $(TEST_HC_OPTS) $(ghcThWayFlags) -v0 -fforce-recomp -fwrite-totality -ferase-total-proofs -Werror=non-total
+
+TotalityWellFoundedClosed:
+	mkdir -p library wrong
+	sed 's/ :~: Succ (Succ Zero)$$/ :~: Succ (Succ (Succ Zero))/' TotalityWellFoundedClosed.hs > wrong/TotalityWellFoundedClosed.hs
+	set -e; for opt in 0 2; do \
+	  $(well_founded_hc) -O$$opt -outputdir library -c TotalityWellFoundedClosedProofs.hs; \
+	  $(well_founded_hc) -O$$opt -i -ilibrary -c TotalityWellFoundedClosed.hs; \
+	  (cd wrong && ! $(well_founded_hc) -O$$opt -i -i../library -c TotalityWellFoundedClosed.hs 2> wrong.stderr); \
+	  grep -q 'GHC-83865' wrong/wrong.stderr; \
+	done
+
+# A dependent module builds the table of a function of a home module from its
+# unfolding, in --make mode and in one-shot mode. A change to the body
+# recompiles the client.
+# See Note [Source tables of imported functions] in GHC.Tc.Gen.ImportedTable.
+ImportedHomeTables:
+	mkdir -p make oneshot
+	cp imported_home/*.hs make/
+	cp imported_home/*.hs oneshot/
+	cd make && '$(TEST_HC)' $(TEST_HC_OPTS) -v0 --make -no-link HomeClient.hs
+	cd oneshot && '$(TEST_HC)' $(TEST_HC_OPTS) -v0 -c HomeProvider.hs && '$(TEST_HC)' $(TEST_HC_OPTS) -v0 -c HomeClient.hs
+	sed -i 's/^flipB True = False$$/flipB True = True/' make/HomeProvider.hs
+	cd make && ! '$(TEST_HC)' $(TEST_HC_OPTS) -v0 --make -no-link HomeClient.hs > err.log 2>&1
+	grep -q 'GHC-83865' make/err.log
+
+O0DepDropUnfoldings:
+	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O0 -fexpose-all-unfoldings -fno-ignore-interface-pragmas -fno-omit-interface-pragmas -dcore-lint -ddebug-output -c O0DepDropUnfoldings.hs
+	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface O0DepDropUnfoldings.hi > o0.iface
+	awk '/^  f ::/,/^  g ::/' o0.iface | grep -q 'Unfolding: Core:'
+	awk '/^  g ::/,/^Warnings:/' o0.iface | grep -q 'Unfolding: Core:'
+	awk '/^  \$$fEqT_\$$c\/= ::/,/^[[:xdigit:]]+$$/' o0.iface | grep -q 'Unfolding: Core: StableUser'
+
+optimized_equations_hc = '$(TEST_HC)' $(TEST_HC_OPTS) -v0 -dcore-lint -dstg-lint
+
+# Give the client only the compiled provider.
+OptimizedSourceEquationsO0 OptimizedSourceEquationsO2: OptimizedSourceEquations%:
+	mkdir -p provider client
+	$(optimized_equations_hc) -$* -outputdir provider -c OptimizedSourceEqProvider.hs
+	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface provider/OptimizedSourceEqProvider.hi > provider.iface
+	grep -Fq 'axiom D:T:tag ::' provider.iface
+	grep -Fq 'axiom D:T:singleton ::' provider.iface
+	cp OptimizedSourceEquations.hs client/
+	cd client && $(optimized_equations_hc) -O0 -i -i../provider -c OptimizedSourceEquations.hs
+	sed 's/\[tag f\]/[f]/' OptimizedSourceEquations.hs > client/OptimizedSourceEquations.hs
+	cd client && ! $(optimized_equations_hc) -O0 -i -i../provider -fforce-recomp -c OptimizedSourceEquations.hs > wrong.stderr 2>&1
+	grep -q 'GHC-83865' client/wrong.stderr
+
+OptimizedSourceEquationsRule:
+	mkdir -p provider client
+	$(optimized_equations_hc) -O2 -DCHANGE_TAG -ddump-rule-firings -outputdir provider -c OptimizedSourceEqProvider.hs > provider.rules
+	grep -Fq 'Rule fired: tag/changed' provider.rules
+	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface provider/OptimizedSourceEqProvider.hi > provider.iface
+	! grep -Fq 'axiom D:T:singleton ::' provider.iface
+	cp OptimizedSourceEquations.hs client/
+	cd client && ! $(optimized_equations_hc) -O0 -i -i../provider -c OptimizedSourceEquations.hs > changed.stderr 2>&1
+	grep -q 'GHC-83605' client/changed.stderr

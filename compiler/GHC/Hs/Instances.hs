@@ -117,6 +117,12 @@ deriving instance Data (IPBind GhcRn)
 deriving instance Data (IPBind GhcTc)
 
 -- deriving instance (DataIdLR p p)   => Data (Sig p)
+deriving instance Data (HsClassMethodBndr 'Parsed)
+deriving instance Data (HsClassMethodBndr 'Renamed)
+deriving instance Data (HsClassMethodBndr 'Typechecked)
+deriving instance Data (ClassOpSigAnn 'Parsed)
+deriving instance Data (ClassOpSigAnn 'Renamed)
+deriving instance Data (ClassOpSigAnn 'Typechecked)
 deriving instance Data (Sig GhcPs)
 deriving instance Data (Sig GhcRn)
 deriving instance Data (Sig GhcTc)
@@ -649,6 +655,13 @@ deriving instance Data (HsType GhcRn)
 deriving instance Data (HsType GhcTc)
 
 deriving instance Data HsTypeGhcPsExt
+deriving instance Data HsTypeLetBind
+deriving instance Data HsTypeLetPair
+deriving instance Data HsTypeLetPat
+deriving instance Data HsTypeQualifier
+deriving instance Data HsTypeCaseAlt
+deriving instance Data HsTypeLamCaseAlt
+deriving instance Data HsTypeGhcRnExt
 
 -- deriving instance (DataIdLR p p) => Data (HsFunArr p)
 deriving instance Data (HsFunArr GhcPs)
@@ -734,6 +747,7 @@ deriving instance Data a => Data (WithUserRdr a)
 
 -- -------------------------------
 --------------------------------------
+deriving instance Data SourceLetRhs
 deriving instance Data XXExprGhcTc
 deriving instance Data XXPatGhcTc
 

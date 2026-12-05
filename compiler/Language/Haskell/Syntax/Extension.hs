@@ -246,6 +246,9 @@ type family XSpecSigE         x
 type family XSpecInstSig      x
 type family XMinimalSig       x
 type family XSCCFunSig        x
+type family XTerminatingSig   x
+type family XTotalSig         x
+type family XPartialSig       x
 type family XCompleteMatchSig x
 type family XXSig             x
 
@@ -748,6 +751,7 @@ type family XXHsTyPat x
 -- -------------------------------------
 -- HsType type families
 type family XForAllTy        x
+type family XForEachTy       x
 type family XQualTy          x
 type family XTyVar           x
 type family XAppTy           x

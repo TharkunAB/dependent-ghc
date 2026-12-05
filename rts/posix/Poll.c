@@ -243,13 +243,6 @@ void asyncIOCancelPoll(CapIOManager *iomgr, StgAsyncIOOp *aiop)
 }
 
 
-bool anyPendingTimeoutsOrIOPoll(CapIOManager *iomgr)
-{
-    return !isEmptyTimeoutQueue(iomgr->timeout_queue)
-        || !isEmptyClosureTable(&iomgr->aiop_table);
-}
-
-
 static void notifyIOCompletion(CapIOManager *iomgr, StgAsyncIOOp *aiop)
 {
     ASSERT(aiop->outcome != IOOpOutcomeInFlight);
@@ -376,13 +369,14 @@ void pollCompletedTimeoutsOrIOPoll(CapIOManager *iomgr)
 
     if (!isEmptyClosureTable(&iomgr->aiop_table)) {
 
+        int n_aiops = sizeClosureTable(&iomgr->aiop_table);
 #if defined(HAVE_PREEMPTION)
         /* the full_poll_table includes interrupt_fd_r */
-        nfds_t nfds = sizeClosureTable(&iomgr->aiop_table) + 1;
+        nfds_t nfds = n_aiops + 1;
         struct pollfd *poll_table = iomgr->full_poll_table;
 #else
         /* the aiop_poll_table does not include interrupt_fd_r */
-        nfds_t nfds = sizeClosureTable(&iomgr->aiop_table) + 0;
+        nfds_t nfds = n_aiops + 0;
         struct pollfd *poll_table = iomgr->aiop_poll_table;
 #endif
 
@@ -394,13 +388,13 @@ void pollCompletedTimeoutsOrIOPoll(CapIOManager *iomgr)
         int res = ppoll(poll_table, nfds, &tv, NULL);
 
         debugTrace(DEBUG_iomanager,
-                   "ppoll(nfds = %lu, timeout.sec = 0, timeout.nsec = 0) = %d",
+                   "ppoll(nfds = %lu, timeout = 0) = %d",
                    (unsigned long) nfds, res);
 #else
         int res = poll(poll_table, nfds, 0);
 
         debugTrace(DEBUG_iomanager,
-                   "poll(nfds = %lu, timeout_ms = 0) = %d",
+                   "poll(nfds = %lu, timeout = 0) = %d",
                    (unsigned long) nfds, res);
 #endif
         if (res == 0) {
@@ -420,6 +414,10 @@ void pollCompletedTimeoutsOrIOPoll(CapIOManager *iomgr)
             reportPollError(res, nfds);
         }
     }
+
+#if defined(RTS_USER_SIGNALS)
+    startPendingSignalHandlers(iomgr->cap);
+#endif
 }
 
 
@@ -436,12 +434,21 @@ bool awaitCompletedTimeoutsOrIOPoll(CapIOManager *iomgr)
      * that select() supports.
      */
     do {
-        /* There is either pending I/O or pending timers. */
-        ASSERT(!isEmptyTimeoutQueue(iomgr->timeout_queue) ||
-               !isEmptyClosureTable(&iomgr->aiop_table));
+        /* We do /not/ require that there be pending I/O or pending timers.
+         * If there is neither, it's because the scheduler wants us to wait
+         * on signals only.
+         */
 
         Time now = getProcessElapsedTime();
         processTimeoutCompletions(iomgr, now);
+
+#if defined(RTS_USER_SIGNALS)
+        /* Final check for pending signals before calling poll. There is
+         * Still a window between here and calling poll when signals could
+         * be delivered and not noticed. See issue #27540.
+         */
+        startPendingSignalHandlers(iomgr->cap);
+#endif
 
         /* If we didn't wake any threads due to expiring timeouts, then we need
          * to wait on I/O. Or to put it another way, even if we did wake some
@@ -450,43 +457,53 @@ bool awaitCompletedTimeoutsOrIOPoll(CapIOManager *iomgr)
          */
         bool wait = emptyRunQueue(iomgr->cap);
 
+        int n_aiops = sizeClosureTable(&iomgr->aiop_table);
 #if defined(HAVE_PREEMPTION)
         /* the full_poll_table includes interrupt_fd_r */
-        nfds_t nfds = sizeClosureTable(&iomgr->aiop_table) + 1;
+        nfds_t nfds = n_aiops + 1;
         struct pollfd *poll_table = iomgr->full_poll_table;
 #else
         /* the aiop_poll_table does not include interrupt_fd_r */
-        nfds_t nfds = sizeClosureTable(&iomgr->aiop_table) + 0;
+        nfds_t nfds = n_aiops + 0;
         struct pollfd *poll_table = iomgr->aiop_poll_table;
 #endif
 
         /* Decide if we are going to wait if no I/O is ready, either:
          * poll only, wait indefinitely, or wait until a timeout.
          */
-#if defined(HAVE_DECL_PPOLL) && HAVE_DECL_PPOLL == 1
-        struct timespec ts, *timeout_ns;
-        timeout_ns = timeoutInNanoseconds(iomgr, wait, now, &ts);
-#else
-        int timeout_ms = timeoutInMilliseconds(iomgr, wait, now);
+        Time timeout = timeoutWaitTime(iomgr, wait, now);
+
+        if (RTS_UNLIKELY(timeout == -1 && n_aiops == 0)) {
+            /* See Note [Deadlock detection without idle GC] */
+            interrupt = notifyIdleGcDeadlock();
+            if (interrupt) break;
+        }
+
+#if !defined(THREADED_IDLEGC)
+        /* Without threaded idle GC, poll() does not get interrupted for an
+         * idle GC. Instead we just limit our wait time to the idle gc delay
+         * time, and if that timeout is reached then we schedule an idle GC
+         * (see handleIdleGcTimeout below).
+         */
+        bool timeout_idlegc_delay;
+        adjustTimeoutForIdleGc(&timeout, &timeout_idlegc_delay);
 #endif
 
         /* Check for I/O readiness, possibly waiting. */
 #if defined(HAVE_DECL_PPOLL) && HAVE_DECL_PPOLL == 1
+        struct timespec ts, *timeout_ns = timeoutAsTimespec(timeout, &ts);
         int res = ppoll(poll_table, nfds, timeout_ns, NULL);
 
         debugTrace(DEBUG_iomanager,
-                   "ppoll(nfds = %lu, timeout.sec = %lld, timeout.nsec = %lld)"
-                   " = %d",
-                   (unsigned long) nfds,
-                   (long long) (timeout_ns == NULL ? -1 : timeout_ns->tv_sec),
-                   (long long) (timeout_ns == NULL ?  0 : timeout_ns->tv_nsec),
-                   res);
+                   "ppoll(nfds = %lu, timeout = %" FMT_Int64 " ns) = %d",
+                   (unsigned long) nfds, timeout, res);
 #else
+        int timeout_ms = timeoutAsPollTimeout(timeout);
         int res = poll(poll_table, nfds, timeout_ms);
 
         debugTrace(DEBUG_iomanager,
-                   "poll(nfds = %lu, timeout_ms = %d) = %d",
-                   nfds, timeout_ms, res);
+                   "poll(nfds = %lu, timeout = %d ms) = %d",
+                   (unsigned long) nfds, timeout_ms, res);
 #endif
 
         if (res == 0) {
@@ -495,10 +512,9 @@ bool awaitCompletedTimeoutsOrIOPoll(CapIOManager *iomgr)
              * occurred before any I/O became ready. Either way, the do-while
              * loop condition will handle it.
              */
-#if defined(HAVE_DECL_PPOLL) && HAVE_DECL_PPOLL == 1
-            ASSERT(timeout_ns != NULL);
-#else
-            ASSERT(timeout_ms != -1);
+            ASSERT(timeout != -1);
+#if !defined(THREADED_IDLEGC)
+            handleIdleGcTimeout(timeout_idlegc_delay, &interrupt);
 #endif
 
         } else if (res > 0) {
@@ -513,14 +529,13 @@ bool awaitCompletedTimeoutsOrIOPoll(CapIOManager *iomgr)
              */
 
         } else if (errno == EINTR) {
-            /* We got interrupted by a signal. In the non-threaded RTS, if the
-             * signal is one of ours we need to return to the scheduler to let
-             * it handle it. Otherwise we would loop and keep waiting for I/O
-             * or timeouts, meaning we would block for a long time before the
-             * signal is serviced.
-             */
+            /* We got interrupted by a signal. */
+
 #if defined(RTS_USER_SIGNALS)
-            if (startPendingSignalHandlers(iomgr->cap)) break;
+            /* Start any corresponding user signal handlers. If any, the run
+             * queue will become non-empty and we will drop out of the loop.
+             */
+            startPendingSignalHandlers(iomgr->cap);
 #endif
 
             /* We can also be interrupted by the shutdown signal handler, which
@@ -557,7 +572,7 @@ static void reportPollError(int res, nfds_t nfds)
 }
 
 
-void interruptIOManagerPoll(CapIOManager *iomgr)
+void interruptIOManagerPoll(CapIOManager *iomgr USED_IF_PREEMPTION)
 {
 #if defined(HAVE_PREEMPTION)
     sendFdWakeup(iomgr->interrupt_fd_w);

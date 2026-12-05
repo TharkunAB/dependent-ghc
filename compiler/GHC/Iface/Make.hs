@@ -11,6 +11,7 @@
 -- recompilation is required.
 module GHC.Iface.Make
    ( mkPartialIface
+   , mkPartialIfaceWithRuleHeads
    , mkFullIface
    , mkIfaceTc
    , mkRecompUsageInfo
@@ -21,12 +22,24 @@ where
 import GHC.Prelude
 
 import GHC.Hs
+import qualified GHC.LanguageExtensions as LangExt
 
 import GHC.Stg.EnforceEpt.TagSig (StgCgInfos)
 import GHC.StgToCmm.Types (CmmCgInfos (..))
 
 import GHC.Tc.Utils.TcType
 import GHC.Tc.Utils.Monad
+import GHC.Tc.Gen.OpenTypeEval (openTypeConstantSignature, openTypeFunctionSignature)
+import GHC.Tc.Gen.SourceTable (isImportedTableWithoutEquations, sourceEquationOwnerOcc, sourceRuleOwners, withheldBodyUses, withholdSourceBodies)
+import GHC.Tc.Errors.Types ( TcRnMessage(TcRnExportedBodyUsesWithheld) )
+import GHC.Driver.Errors ( printOrThrowDiagnostics )
+import GHC.Driver.Errors.Types ( GhcMessage(GhcTcRnMessage) )
+import GHC.Driver.Config.Diagnostic ( initDiagOpts, initPrintConfig )
+import GHC.Iface.Env ( lookupNameCache )
+import GHC.Core.TyCon ( tyConName, isAlgTyCon, isClassTyCon, isNewTyCon, tyConDataCons )
+import GHC.Utils.Error ( mkMsgEnvelope )
+import GHC.Types.Error ( mkMessages )
+import GHC.Data.Bag ( listToBag )
 
 import GHC.Iface.Warnings
 import GHC.Iface.Decl
@@ -40,20 +53,42 @@ import GHC.CoreToIface
 
 import GHC.Core
 import GHC.Core.Class
+import GHC.Core.Coercion (coercionSize)
 import GHC.Core.Coercion.Axiom
+import GHC.Core.DataCon (classDataCon, dataConRepArgTys, dataConExTyCoVars)
+import GHC.Core.Dependent (hasExistentialExpr, hasNativeDepFunType, hasNativeDependentProgram, hasRetainedRuleHead)
+import GHC.Core.FVs (exprSomeFreeVars)
 import GHC.Core.InstEnv
 import GHC.Core.FamInstEnv
 import GHC.Core.Ppr
+import GHC.Core.Predicate (classMethodInstTy, getClassPredTys_maybe, isCoVarType)
 import GHC.Core.RoughMap ( RoughMatchTc(..) )
+import GHC.Core.TyCo.Rep (Type(ForAllTy, FunTy, DepFunTy, DepDictTy), scaledThing)
+import GHC.Core.Type (splitTyConApp_maybe)
+import GHC.Core.Utils (exprWeightExceeds)
+
+import GHC.Builtin.KnownKeys (ioTyConKey, trTyConTyConKey)
+import GHC.Builtin.KnownOccs (kindRepTyConOcc, trModuleTyConOcc)
+import GHC.Builtin.Modules (gHC_TYPES)
 
 import GHC.Driver.Config.HsToCore.Usage
 import GHC.Driver.Env
 import GHC.Driver.DynFlags
 import GHC.Driver.Plugins
 
+import GHC.Types.Basic (isStableUserSource)
 import GHC.Types.Id
+import GHC.Types.Id.Info (IdDetails(UninterpTableId, WithheldBodyId), vanillaIdInfo)
+import GHC.Types.Unique (hasKey)
+import GHC.Types.Unique.Set (nonDetEltsUniqSet)
+import GHC.Types.Var ( VarBndr(..), isCoVar )
+import GHC.Types.Var.Env ( lookupVarEnv, mkVarEnv )
+import GHC.Types.Var.Set ( elemVarSet, emptyVarSet
+                           , isEmptyVarSet, minusVarSet
+                           , unionVarSet, unionVarSets )
 import GHC.Types.Fixity.Env
 import GHC.Types.ForeignStubs (ForeignStubs (NoStubs))
+import GHC.Types.InlinePragma (isNeverActive)
 import GHC.Types.SafeHaskell
 import GHC.Types.Annotations
 import GHC.Types.Name
@@ -62,6 +97,7 @@ import GHC.Types.Name.Reader
 import GHC.Types.Name.Env
 import GHC.Types.Name.Set
 import GHC.Types.DefaultEnv ( ClassDefaults (..), DefaultEnv, defaultList )
+import GHC.Types.Totality ( TotalityInfo(..), TotalityVerdict(..) )
 import GHC.Types.Unique.DSet
 import GHC.Types.TypeEnv
 import GHC.Types.SourceFile
@@ -90,11 +126,15 @@ import GHC.Unit.Module.ModSummary
 import GHC.Unit.Module.Deps
 import GHC.Unit.Module.WholeCoreBindings (encodeIfaceForeign, emptyIfaceForeign)
 
+import qualified Data.Bits as Bits
 import Data.Function
 import Data.List ( sortBy )
 import Data.Ord
 import Data.IORef
+import qualified Data.Set as Set
 import Data.Traversable
+import Data.Foldable ( for_ )
+import Data.Word ( Word8 )
 
 {-
 ************************************************************************
@@ -111,7 +151,24 @@ mkPartialIface :: HscEnv
                -> [ImportUserSpec]
                -> ModGuts
                -> IO PartialModIface
-mkPartialIface hsc_env core_prog mod_details mod_summary import_decls
+mkPartialIface hsc_env core_prog mod_details mod_summary import_decls guts =
+  mkPartialIfaceWithRuleHeads hsc_env core_prog mod_details mod_summary import_decls guts emptyNameSet Nothing
+
+-- | Variant of 'mkPartialIface' preserving typechecked source-rule heads even
+-- when interface pragmas are omitted. The last argument contains the
+-- functions whose bodies the export list withholds ('tcg_withheld_bodies').
+-- See Note [Exporting function bodies] in "GHC.Tc.Gen.SourceTable".
+mkPartialIfaceWithRuleHeads
+  :: HscEnv
+  -> CoreProgram
+  -> ModDetails
+  -> ModSummary
+  -> [ImportUserSpec]
+  -> ModGuts
+  -> NameSet
+  -> Maybe NameSet
+  -> IO PartialModIface
+mkPartialIfaceWithRuleHeads hsc_env core_prog mod_details mod_summary import_decls
   ModGuts{ mg_module       = this_mod
          , mg_hsc_src      = hsc_src
          , mg_usages       = usages
@@ -124,10 +181,48 @@ mkPartialIface hsc_env core_prog mod_details mod_summary import_decls
          , mg_docs         = docs
          , mg_modBreaks    = modBreaks
          }
+  source_rule_owners withheld_bodies
   = do
       self_recomp <- traverse (mkSelfRecomp hsc_env this_mod (ms_hs_hash mod_summary)) usages
-      return $ mkIface_ hsc_env this_mod core_prog hsc_src deps rdr_env import_decls fix_env warns self_trust
-                safe_mode self_recomp docs mod_details modBreaks
+      mkIface_ hsc_env this_mod core_prog hsc_src deps rdr_env import_decls fix_env warns self_trust
+                safe_mode self_recomp docs mod_details modBreaks source_rule_owners withheld_bodies
+
+-- | Warn about each published body that calls a function whose body the
+-- interface withholds: -Wexported-body-uses-withheld.
+-- See Note [Exporting function bodies] in "GHC.Tc.Gen.SourceTable".
+warnWithheldBodyUses :: HscEnv -> Module -> NameSet -> TypeEnv -> IO ()
+warnWithheldBodyUses hsc_env this_mod withheld type_env = do
+    let uses = withheldBodyUses this_mod withheld type_env
+        local_owners = mkNameEnv [ (tyConName t, idName v) | AnId v <- typeEnvElts type_env
+                                                           , Just t <- [sourceTableId_maybe v] ]
+        callee c = case lookupNameEnv local_owners (tyConName c) of
+          Just g -> pure g
+          Nothing | Just occ <- sourceEquationOwnerOcc (nameOccName (tyConName c))
+                  -> lookupNameCache (hsc_NC hsc_env) (nameModule (tyConName c)) occ
+          Nothing -> pure (tyConName c)
+    table_uses <- for uses $ \(f, c) -> do
+      g <- callee c
+      pure (nameSrcSpan f, f, g)
+    -- An instance method that reduces through the table of another function
+    -- publishes that table. See Note [Checked dictionary methods] in
+    -- GHC.Types.Id.
+    alias_uses <- fmap concat $ for [ d | AnId d <- typeEnvElts type_env ] $ \d ->
+      fmap concat $ for (sourceMethodAliases d) $ \(sel, target) -> do
+        hidden <- withheld_target target
+        pure [ (nameSrcSpan (idName d), sel, target) | hidden ]
+    let msgs = [ mkMsgEnvelope diag_opts loc neverQualify
+                   (GhcTcRnMessage (TcRnExportedBodyUsesWithheld f g))
+               | (loc, f, g) <- table_uses ++ alias_uses ]
+    printOrThrowDiagnostics (hsc_logger hsc_env) (initPrintConfig dflags) diag_opts
+      (mkMessages (listToBag msgs))
+  where
+    dflags = hsc_dflags hsc_env
+    diag_opts = initDiagOpts dflags
+    withheld_target target
+      | nameIsLocalOrFrom this_mod target = pure (target `elemNameSet` withheld)
+      | otherwise = lookupType hsc_env target >>= \case
+          Just (AnId v) | Just t <- sourceTableId_maybe v -> pure (isImportedTableWithoutEquations this_mod t)
+          _ -> pure False
 
 -- | Fully instantiate an interface. Adds fingerprints and potentially code
 -- generator produced information.
@@ -201,19 +296,19 @@ updateDecl decls m_stg_infos m_cmm_infos
                                 m_cmm_infos
     tag_sigs = fromMaybe mempty m_stg_infos
 
-    update_decl (IfaceId nm ty details infos)
+    update_decl decl@(IfaceId { ifName = nm, ifIdInfo = infos })
       | let not_caffy = elemNameSet nm non_cafs
       , let mb_lf_info = lookupNameEnv lf_infos nm
       , let sig = lookupNameEnv tag_sigs nm
       , warnPprTrace (isNothing mb_lf_info) "updateDecl" (text "Name without LFInfo:" <+> ppr nm) True
         -- Only allocate a new IfaceId if we're going to update the infos
       , isJust mb_lf_info || not_caffy || isJust sig
-      = IfaceId nm ty details $
+      = decl { ifIdInfo =
           (if not_caffy then (HsNoCafRefs :) else id) $
           (if isJust sig then (HsTagSig (fromJust sig):) else id) $
           (case mb_lf_info of
              Nothing -> infos -- LFInfos not available when building .cmm files
-             Just lf_info -> HsLFInfo (toIfaceLFInfo nm lf_info) : infos)
+             Just lf_info -> HsLFInfo (toIfaceLFInfo nm lf_info) : infos) }
 
     update_decl decl
       = decl
@@ -253,7 +348,7 @@ mkIfaceTc hsc_env safe_mode mod_details mod_summary mb_program mb_modBreaks
           docs  <- extractDocs dflags tc_result
           self_recomp <- traverse (mkSelfRecomp hsc_env this_mod (ms_hs_hash mod_summary)) usage
 
-          let partial_iface = mkIface_ hsc_env
+          partial_iface <- mkIface_ hsc_env
                    this_mod (fromMaybe [] mb_program) hsc_src
                    deps rdr_env import_decls
                    fix_env warns
@@ -261,6 +356,8 @@ mkIfaceTc hsc_env safe_mode mod_details mod_summary mb_program mb_modBreaks
                    docs
                    mod_details
                    mb_modBreaks
+                   (sourceRuleOwners (tcg_rules tc_result))
+                   (tcg_withheld_bodies tc_result)
 
           mkFullIface hsc_env partial_iface Nothing Nothing NoStubs []
 
@@ -270,7 +367,11 @@ mkRecompUsageInfo hsc_env tc_result = do
   if not (gopt Opt_WriteSelfRecompInfo dflags)
     then return Nothing
     else do
-     let used_names = mkUsedNames tc_result
+     scs <- readIORef (tcg_source_check tc_result)
+     let tables = scs_table_uses scs
+         evaluated_terms = scs_evaluated_uses scs
+         home_rule_deps = scs_home_rule_deps scs
+     let used_names = mkUsedNames tc_result `unionNameSet` tables `unionNameSet` evaluated_terms
      dep_files <- (readIORef (tcg_dependent_files tc_result))
      dep_dirs  <- (readIORef (tcg_dependent_dirs tc_result))
      (needed_links, needed_pkgs) <- readIORef (tcg_th_needed_deps tc_result)
@@ -297,7 +398,7 @@ mkRecompUsageInfo hsc_env tc_result = do
           (tcg_merged tc_result)
           needed_links
           needed_pkgs
-     return (Just usages)
+     return (Just (addHomeRuleUsageInfo home_rule_deps usages))
 
 mkIface_ :: HscEnv -> Module -> CoreProgram -> HscSource
          -> Dependencies -> GlobalRdrEnv -> [ImportUserSpec]
@@ -308,7 +409,9 @@ mkIface_ :: HscEnv -> Module -> CoreProgram -> HscSource
          -> Maybe Docs
          -> ModDetails
          -> Maybe ModBreaks
-         -> PartialModIface
+         -> NameSet
+         -> Maybe NameSet
+         -> IO PartialModIface
 mkIface_ hsc_env
          this_mod core_prog hsc_src deps rdr_env import_decls fix_env src_warns
          pkg_trust_req safe_mode self_recomp
@@ -326,28 +429,38 @@ mkIface_ hsc_env
 --      put exactly the info into the TypeEnv that we want
 --      to expose in the interface
         modBreaks
+        source_rule_owners
+        withheld_bodies
   = do
+    iface_rules <- traverse (coreRuleToIfaceRule hsc_env type_env) rules
+    for_ withheld_bodies $ \withheld -> warnWithheldBodyUses hsc_env this_mod withheld type_env
     let home_unit    = hsc_home_unit hsc_env
         semantic_mod = homeModuleNameInstantiation home_unit (moduleName this_mod)
-        entities = typeEnvElts type_env
+        entities = typeEnvElts (withholdSourceBodies (fromMaybe emptyNameSet withheld_bodies) type_env)
 
         simplified_core =
           if gopt Opt_WriteIfSimplifiedCore dflags
           then Just (IfaceSimplifiedCore [ toIfaceTopBind b | b <- core_prog ] modBreaks emptyIfaceForeign)
           else Nothing
-        decls  = [ tyThingToIfaceDecl entity
-                 | entity <- entities,
-                   let name = getName entity,
-                   not (isImplicitTyThing entity),
-                      -- No implicit Ids and class tycons in the interface file
-                   not (isWiredInName name),
-                      -- Nor wired-in things; the compiler knows about them anyhow
-                   nameIsLocalOrFrom semantic_mod name  ]
-                      -- Sigh: see Note [Root-main Id] in GHC.Tc.Module
-                      -- NB: ABSOLUTELY need to check against semantic_mod,
-                      -- because all of the names in an hsig p[H=<H>]:H
-                      -- are going to be for <H>, not the former id!
-                      -- See Note [Identity versus semantic module]
+        raw_decls = [ tyThingToIfaceDecl entity
+                    | entity <- entities,
+                      let name = getName entity,
+                      not (isImplicitTyThing entity),
+                         -- No implicit Ids and class tycons in the interface file
+                      not (isWiredInName name),
+                         -- Nor wired-in things; the compiler knows about them anyhow
+                      nameIsLocalOrFrom semantic_mod name ]
+                         -- Sigh: see Note [Root-main Id] in GHC.Tc.Module
+                         -- NB: ABSOLUTELY need to check against semantic_mod,
+                         -- because all of the names in an hsig p[H=<H>]:H
+                         -- are going to be for <H>, not the former id!
+                         -- See Note [Identity versus semantic module]
+        local_iface_occs = mkOccSet
+          [ occ
+          | d <- raw_decls
+          , occ <- getOccName d : ifaceDeclImplicitBndrs d ]
+        decls = map (sanitizeIfaceDeclTotality (gopt Opt_WriteTotality dflags)
+                                               semantic_mod local_iface_occs) raw_decls
 
         fixities    = sortBy (comparing fst)
           [(occ,fix) | FixItem occ fix <- nonDetNameEnvElts fix_env]
@@ -355,7 +468,6 @@ mkIface_ hsc_env
           -- deterministic, so we sort by OccName to canonicalize it.
           -- See Note [Deterministic UniqFM] in GHC.Types.Unique.DFM for more details.
         warns       = toIfaceWarnings src_warns
-        iface_rules = map coreRuleToIfaceRule rules
         iface_insts = map instanceToIfaceInst $ fixSafeInstances safe_mode (instEnvElts insts)
         iface_fam_insts = map famInstToIfaceFamInst fam_insts
         trust_info  = setSafeMode safe_mode
@@ -363,13 +475,56 @@ mkIface_ hsc_env
         icomplete_matches = map mkIfaceCompleteMatch complete_matches
         !rdrs = mkIfaceTopEnv rdr_env
 
-    emptyPartialModIface this_mod
+    let iface_rule_heads = mkNameSet
+          [ ifRuleHead rule
+          | rule <- iface_rules
+          , not (ifRuleAuto rule)
+          , not (isNeverActive (ifActivation rule)) ]
+        all_rule_heads = nameSetElemsStable $ filterNameSet isExternalName $
+          source_rule_owners `unionNameSet` iface_rule_heads
+        stripped_rule_heads = nameSetElemsStable $ filterNameSet isExternalName $
+          source_rule_owners `minusNameSet` iface_rule_heads
+    let withheld_set = fromMaybe emptyNameSet withheld_bodies
+        type_eval_bodies = mkTypeEvalBodies dflags semantic_mod withheld_set
+                                            type_env local_iface_occs decls core_prog
+    fields0 <- if null all_rule_heads
+      then pure emptyExtensibleFields
+      else writeFieldWith sourceRuleHeadsField
+             (\bh -> putWithUserData QuietBinIFace NormalCompression bh
+                       (all_rule_heads, stripped_rule_heads))
+             emptyExtensibleFields
+    fields <- case type_eval_bodies of
+      Nothing  -> pure fields0
+      Just teb -> writeFieldWith typeEvalBodiesField
+                    (\bh -> putWithUserData QuietBinIFace NormalCompression bh teb)
+                    fields0
+    direct_dep_has_dep <- fmap or $ forM (Set.toList (dep_direct_mods deps)) $ \(_, uid, gwib) -> do
+      let mod = mkModule (RealUnit (Definite uid)) (gwib_mod gwib)
+      maybe False mi_has_dep_constructs <$> lookupIfaceByModuleHsc hsc_env mod
+    let has_existential = any decl_has_existential decls || any rule_has_existential iface_rules
+        has_depfun_unfold = any has_special_depfun_unfold decls
+        -- Ordinary user RULES (all_rule_heads / sourceRuleHeadsField) do not
+        -- make a module dependently typed; gating mi_has_dep_constructs on
+        -- them would set the flag on base/Prelude and defeat ordinary-Haskell
+        -- fast paths in every downstream module.
+        has_dep_constructs = has_existential
+                          || has_depfun_unfold
+                          || any decl_has_dep decls
+                          || any rule_has_dep iface_rules
+                          || direct_dep_has_dep
+        dep_flags :: Word8
+        !dep_flags = (if has_dep_constructs then Bits.bit ifaceHasDepConstructsBit else 0)
+                 .|. (if has_existential then Bits.bit ifaceHasExistentialBit else 0)
+                 .|. (if has_depfun_unfold then Bits.bit ifaceHasDepFunUnfoldingBit else 0)
+
+    pure $ emptyPartialModIface this_mod
           -- Need to record this because it depends on the -instantiated-with flag
           -- which could change
           & set_mi_sig_of           (if semantic_mod == this_mod
                                       then Nothing
                                       else Just semantic_mod)
           & set_mi_hsc_src          hsc_src
+          & set_mi_dep_flags        dep_flags
           & set_mi_self_recomp      self_recomp
           & set_mi_deps             deps
           & set_mi_exports          (mkIfaceExports exports)
@@ -393,7 +548,7 @@ mkIface_ hsc_env
           & set_mi_complete_matches (icomplete_matches)
           & set_mi_docs             docs
           & set_mi_abi_hashes       ()
-          & set_mi_ext_fields       emptyExtensibleFields
+          & set_mi_ext_fields       fields
           & set_mi_hi_bytes         PartialIfaceBinHandle
 
   where
@@ -418,6 +573,213 @@ mkIface_ hsc_env
            in IfaceTopEnv exports imports
 
      ifFamInstTcName = ifFamInstFam
+
+     has_special_depfun_unfold (IfaceId { ifType = ty, ifIdInfo = infos })
+       | hasIfaceDepFunType ty = any is_special infos
+       where
+         is_special (HsUnfold _ (IfCoreUnfold src _ _ rhs))
+           = isStableUserSource src
+             && (hasIfacePackageExpr rhs
+                 || hasIfaceScopedDictType ty
+                 || has_iface_scoped_dict_expr rhs)
+         is_special _ = False
+     has_special_depfun_unfold _ = False
+
+     has_iface_scoped_dict_expr = go_expr
+       where
+         go_expr IfaceDictApp{} = True
+         go_expr (IfaceType ty) = hasIfaceScopedDictType ty
+         go_expr (IfaceCo co) = hasIfaceScopedDictCo co
+         go_expr (IfaceTuple _ args) = any go_expr args
+         go_expr (IfaceLam (bndr, _) rhs) = go_bndr bndr || go_expr rhs
+         go_expr (IfaceApp fun arg) = go_expr fun || go_expr arg
+         go_expr (IfaceIndexedConArg _ arg) = go_expr arg
+         go_expr (IfaceRetainedCharArg arg) = go_expr arg
+         go_expr (IfaceRetainedNaturalArg arg) = go_expr arg
+         go_expr (IfaceCase scrut _ alts) =
+           go_expr scrut || any (\(IfaceAlt _ _ rhs) -> go_expr rhs) alts
+         go_expr (IfaceECase scrut ty) = go_expr scrut || hasIfaceScopedDictType ty
+         go_expr (IfaceLet binding rhs) = go_bind binding || go_expr rhs
+         go_expr (IfaceCast rhs co) = go_expr rhs || hasIfaceScopedDictCo co
+         go_expr (IfaceLitRubbish _ ty) = hasIfaceScopedDictType ty
+         go_expr (IfaceFCall _ ty) = hasIfaceScopedDictType ty
+         go_expr (IfaceTick (IfaceBreakpoint _ args) rhs) =
+           any go_expr args || go_expr rhs
+         go_expr (IfaceTick _ rhs) = go_expr rhs
+         go_expr (IfacePack s w rhs) =
+           hasIfaceScopedDictType s || hasIfaceScopedDictType w || go_expr rhs
+         go_expr (IfaceUnpack (_, k) (w, _, ty) pkg body) =
+           hasIfaceScopedDictType k || hasIfaceScopedDictType w
+             || hasIfaceScopedDictType ty || go_expr pkg || go_expr body
+         go_expr _ = False
+
+         go_bndr (IfaceTvBndr (_, k)) = hasIfaceScopedDictType k
+         go_bndr (IfaceIdBndr (w, _, ty)) =
+           hasIfaceScopedDictType w || hasIfaceScopedDictType ty
+
+         go_bind (IfaceNonRec binder rhs) = go_pair (binder, rhs)
+         go_bind (IfaceRec pairs) = any go_pair pairs
+
+         go_pair (IfLetBndr _ ty info _, rhs) =
+           hasIfaceScopedDictType ty || go_expr rhs || any go_info info
+
+         go_info (HsUnfold _ (IfCoreUnfold _ _ _ rhs)) = go_expr rhs
+         go_info (HsUnfold _ (IfDFunUnfold bs args)) =
+           any go_bndr bs || any go_expr args
+         go_info _ = False
+
+     type_has_exists (IfaceExistsTy {}) = True
+     type_has_exists (IfaceDepFunTy _ (w, _, dom) res) =
+       type_has_exists w || type_has_exists dom || type_has_exists res
+     type_has_exists (IfaceDepDictTy (w, _, dom) res) =
+       type_has_exists w || type_has_exists dom || type_has_exists res
+     type_has_exists (IfaceForAllTy ma (Bndr b _) body) =
+       type_has_exists ma || bndr_has_exists b || type_has_exists body
+     type_has_exists (IfaceFunTy _ ma w arg res) =
+       type_has_exists ma || type_has_exists w || type_has_exists arg || type_has_exists res
+     type_has_exists (IfaceAppTy f args) =
+       type_has_exists f || any type_has_exists (appArgsIfaceTypes args)
+     type_has_exists (IfaceTyConApp _ args) =
+       any type_has_exists (appArgsIfaceTypes args)
+     type_has_exists (IfaceTupleTy _ _ args) =
+       any type_has_exists (appArgsIfaceTypes args)
+     type_has_exists (IfaceCastTy ty _) = type_has_exists ty
+     type_has_exists _ = False
+
+     bndr_has_exists (IfaceTvBndr (_, k)) = type_has_exists k
+     bndr_has_exists (IfaceIdBndr (w, _, t)) = type_has_exists w || type_has_exists t
+
+     decl_has_existential (IfaceId { ifType = ty, ifIdInfo = infos }) =
+       type_has_exists ty || any info_has_pkg infos
+       where
+         info_has_pkg (HsUnfold _ (IfCoreUnfold _ _ _ rhs)) = hasIfacePackageExpr rhs
+         info_has_pkg _ = False
+     decl_has_existential (IfaceSynonym { ifSynRhs = rhs }) = type_has_exists rhs
+     decl_has_existential (IfaceData { ifCons = cons }) =
+       any (any (type_has_exists . snd) . ifConArgTys) (visibleIfConDecls cons)
+     decl_has_existential (IfaceAxiom { ifAxBranches = bs }) =
+       any (type_has_exists . ifaxbRHS) bs
+     decl_has_existential _ = False
+
+     rule_has_existential r =
+       isLexicalPackageRule r || any expr_has_exists (ifRuleRhs r : ifRuleArgs r)
+       where
+         expr_has_exists (IfaceType t) = type_has_exists t
+         expr_has_exists e = hasIfacePackageExpr e
+
+     type_has_dep (IfaceDepFunTy {}) = True
+     type_has_dep (IfaceDepDictTy {}) = True
+     type_has_dep (IfaceExistsTy {}) = True
+     type_has_dep (IfaceTermVar {}) = True
+     type_has_dep (IfaceNamedTermVar {}) = True
+     type_has_dep (IfaceTermAppTy {}) = True
+     type_has_dep (IfaceClassAppTy {}) = True
+     type_has_dep (IfaceForAllTy ma (Bndr b _) body) =
+       type_has_dep ma || bndr_has_dep b || type_has_dep body
+     type_has_dep (IfaceFunTy _ ma w arg res) =
+       type_has_dep ma || type_has_dep w || type_has_dep arg || type_has_dep res
+     type_has_dep (IfaceAppTy f args) =
+       type_has_dep f || any type_has_dep (appArgsIfaceTypes args)
+     type_has_dep (IfaceTyConApp tc args) =
+       isJust (sourceTableTermOcc (nameOccName (ifaceTyConName tc)))
+       || any type_has_dep (appArgsIfaceTypes args)
+     type_has_dep (IfaceTupleTy _ _ args) =
+       any type_has_dep (appArgsIfaceTypes args)
+     type_has_dep (IfaceCastTy ty _) = type_has_dep ty
+     type_has_dep _ = False
+
+     bndr_has_dep (IfaceTvBndr (_, k)) = type_has_dep k
+     bndr_has_dep (IfaceIdBndr (w, _, t)) = type_has_dep w || type_has_dep t
+
+     vbndr_has_dep (Bndr b _) = bndr_has_dep b
+
+     decl_has_dep (IfaceId { ifType = ty, ifIdDetails = dets, ifIdSourceProofRules = prfs }) =
+       not (null prfs) || dets_has_dep dets || type_has_dep ty
+       where
+         dets_has_dep (IfCheckedClosureSourceTableId {}) = True
+         dets_has_dep (IfRecSelId { ifRecSelSourceTable = Just _ }) = True
+         dets_has_dep _ = False
+     decl_has_dep (IfaceData { ifKind = k, ifBinders = bs, ifResKind = rk, ifCtxt = ctxt, ifCons = cons }) =
+       type_has_dep k || any vbndr_has_dep bs || type_has_dep rk
+       || any type_has_dep ctxt || any con_has_dep (visibleIfConDecls cons)
+       where
+         con_has_dep c = not (null (ifConArgBinders c))
+                      || any (type_has_dep . snd) (ifConArgTys c)
+                      || any (type_has_dep . snd) (ifConEqSpec c)
+                      || any type_has_dep (ifConCtxt c)
+     decl_has_dep (IfaceSynonym { ifKind = k, ifBinders = bs, ifResKind = rk, ifSynRhs = rhs, ifSynSourceProofRules = prfs }) =
+       not (null prfs) || type_has_dep k || any vbndr_has_dep bs || type_has_dep rk || type_has_dep rhs
+     decl_has_dep (IfaceFamily { ifKind = k, ifBinders = bs, ifResKind = rk, ifFamFlav = flav }) =
+       flav_has_dep flav || type_has_dep k || any vbndr_has_dep bs || type_has_dep rk
+       where
+         flav_has_dep IfaceConstrainedTypeFamilyTyCon = True
+         flav_has_dep (IfaceClosedTypeFamilyTyCon IfaceScopedClosedTyFamTyCon{}) = True
+         flav_has_dep (IfaceClosedTypeFamilyTyCon IfaceLambdaClosedTyFamTyCon{}) = True
+         flav_has_dep _ = False
+     decl_has_dep (IfaceAxiom { ifTyCon = tc, ifAxBranches = bs, ifAxSourceProofRules = prfs }) =
+       not (null prfs)
+       || (isNothing (sourceTableTermOcc (nameOccName (ifaceTyConName tc)))
+           && any (\b -> any type_has_dep (appArgsIfaceTypes (ifaxbLHS b)) || type_has_dep (ifaxbRHS b)) bs)
+     decl_has_dep (IfaceClass { ifKind = k, ifBinders = bs, ifBody = body }) =
+       type_has_dep k || any vbndr_has_dep bs || body_has_dep body
+       where
+         body_has_dep IfAbstractClass = False
+         body_has_dep (IfConcreteClass { ifClassCtxt = ctxt, ifATs = ats, ifSigs = sigs }) =
+           any type_has_dep ctxt
+           || any (\(IfaceAT d defs) -> decl_has_dep d || any type_has_dep defs) ats
+           || any (\(IfaceClassOp _ ty _ _) -> type_has_dep ty) sigs
+     decl_has_dep (IfacePatSyn { ifPatArgs = args, ifPatTy = pat_ty }) =
+       any type_has_dep (pat_ty : args)
+
+     rule_has_dep r =
+       ifRuleKind r `notElem` [IfaceUserRule, IfaceAutoRule]
+       || hasIfacePackageExpr (ifRuleRhs r)
+
+{- Note [Sanitising totality culprits in interfaces]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+An exported binding's totality verdict can name a local binding or datatype
+from the same module, such as an unexported helper, an unexported TERMINATING
+binding, or a non-positive datatype that does not appear in the interface
+declarations. Interface fingerprinting looks up every local name in the
+declaration table and panics if the name is absent.
+
+Strip any local name whose OccName is not declared by the interface
+(including implicit binders) and any internal name. Keep wired-in names and
+external names from other modules. When all assumed TERMINATING names are
+stripped, keep VerdictTotalAssuming [] so importers still know that the
+binding relies on a TERMINATING assumption.
+-}
+
+-- | Drop local names in 'ifIdTotality' that are absent from the interface
+-- declarations, and clear 'ifIdTotality' when '-fwrite-totality' is off.
+-- See Note [Sanitising totality culprits in interfaces].
+sanitizeIfaceDeclTotality :: Bool -> Module -> OccSet -> IfaceDecl -> IfaceDecl
+sanitizeIfaceDeclTotality write_totality semantic_mod local_occs decl@(IfaceId { ifIdTotality = tot })
+  | not write_totality = decl { ifIdTotality = TotalityUnchecked }
+  | otherwise          = decl { ifIdTotality = sanitize_info tot }
+  where
+    sanitize_info TotalityUnchecked       = TotalityUnchecked
+    -- This verdict has no Names. Keep its callback summary, if present.
+    sanitize_info info@(TotalityFun (VerdictTotal _)) = info
+    sanitize_info (TotalityFun v)         = TotalityFun (sanitize_verdict v)
+    sanitize_info (TotalityDFun vs)       = TotalityDFun (map sanitize_verdict vs)
+    sanitize_info (TotalityDefault v sel) = TotalityDefault (sanitize_verdict v) sel
+
+    sanitize_verdict (VerdictTotal p) = VerdictTotal p
+    sanitize_verdict (VerdictTotalAssuming ns) =
+      VerdictTotalAssuming (filter (not . drop_name) ns)
+    sanitize_verdict (VerdictNotTotal k (Just n))
+      | drop_name n = VerdictNotTotal k Nothing
+    sanitize_verdict (VerdictUnknown k (Just n))
+      | drop_name n = VerdictUnknown k Nothing
+    sanitize_verdict v = v
+
+    drop_name n =
+      not (isWiredInName n)
+      && (not (isExternalName n)
+          || (nameModule n == semantic_mod
+              && not (getOccName n `elemOccSet` local_occs)))
+sanitizeIfaceDeclTotality _ _ _ decl = decl
 
 --------------------------
 defaultsToIfaceDefaults :: DefaultEnv -> [IfaceDefault]
@@ -465,27 +827,43 @@ ifaceRoughMatchTcs tcs = map do_rough tcs
     do_rough (RM_KnownTc n) = Just (toIfaceTyCon_name n)
 
 --------------------------
-coreRuleToIfaceRule :: CoreRule -> IfaceRule
+coreRuleToIfaceRule :: HscEnv -> TypeEnv -> CoreRule -> IO IfaceRule
 -- A plugin that installs a BuiltinRule in a CoreDoPluginPass should
 -- ensure that there's another CoreDoPluginPass that removes the rule.
 -- Otherwise a module using the plugin and compiled with -fno-omit-interface-pragmas
 -- would cause panic when the rule is attempted to be written to the interface file.
-coreRuleToIfaceRule rule@(BuiltinRule {})
+coreRuleToIfaceRule _ _ rule@(BuiltinRule {})
   = pprPanic "toHsRule:" (pprRule rule)
 
-coreRuleToIfaceRule (Rule { ru_name = name, ru_fn = fn,
+coreRuleToIfaceRule hsc_env type_env rule@(Rule { ru_name = name, ru_fn = fn,
                             ru_act = act, ru_bndrs = bndrs,
                             ru_args = args, ru_rhs = rhs,
-                            ru_orphan = orph, ru_auto = auto })
-  = IfaceRule { ifRuleName   = name,
+                            ru_orphan = orph, ru_auto = auto, ru_origin = origin })
+  = do
+    head_thing <- if not auto && imported
+                  then GHC.Driver.Env.lookupType hsc_env fn
+                  else pure (lookupTypeEnv type_env fn)
+    pure IfaceRule { ifRuleName   = name,
                 ifActivation = act,
                 ifRuleBndrs  = map toIfaceBndr bndrs,
                 ifRuleHead   = fn,
                 ifRuleArgs   = map do_arg args,
                 ifRuleRhs    = toIfaceExpr rhs,
-                ifRuleAuto   = auto,
+                ifRuleKind   = kind head_thing,
                 ifRuleOrph   = orph }
   where
+    imported = maybe False (/= origin) (nameModule_maybe fn)
+    kind head_thing
+         | not auto, Just (AnId fun) <- head_thing, hasRetainedRuleHead fun =
+             if imported then IfaceImportedRetainedRule else IfaceRetainedUserRule
+         | hasNativeDependentProgram [] [rule] =
+             if auto then IfaceRetainedAutoRule
+             else case nameModule_maybe fn of
+               Just owner | owner /= origin, NotOrphan{} <- orph -> IfaceAnchoredErasedRule
+               _ -> IfaceErasedUserRule
+         | auto = IfaceAutoRule
+         | otherwise = IfaceUserRule
+
         -- For type args we must remove synonyms from the outermost
         -- level.  Reason: so that when we read it back in we'll
         -- construct the same ru_rough field as we have right now;
@@ -540,6 +918,304 @@ mkIfaceImports = map go
 
 mkIfaceExports :: [AvailInfo] -> [IfaceExport] -- Sort to make canonical
 mkIfaceExports as = case sortAvails as of DefinitelyDeterministicAvails sas -> sas
+
+{- Note [Type-level evaluation bodies in interfaces]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Cross-module open-type evaluation (`GHC.Tc.Gen.OpenTypeEval`), imported 0-ary
+constants, ground dictionary method-worker lookups, and equational rewrite-rule
+verification (`GHC.Tc.Gen.SourceTable.readRuleIfaceUnfolding`) previously read
+`HsUnfold (IfCoreUnfold ...)` / `IfDFunUnfold` from `mi_decls`. At `-O0`,
+`Opt_OmitInterfacePragmas` strips all non-compulsory unfoldings, forcing
+provider modules to compile at `-O1` (which also exposes large runtime
+unfoldings to the Simplifier).
+
+To decouple type-level availability from `-O1` runtime inlining, `mkIface_`
+writes an optional `ExtensibleFields` entry (`typeEvalBodiesField` =
+`"ghc.type-eval-bodies.v1"`) gated on `Opt_WriteSourceEquations` (set by
+`-XDependentTypes`):
+
+* It contains `iteb_bodies` (Core bodies for non-withheld 0-ary constants,
+  uncertified open-eval functions, ground dictionary workers not already
+  carrying a `SourceTable` or `HsUnfold`, and subclass `DFunId`s without an
+  interface `DFunUnfolding`) and `iteb_dfuns` (compact `(selector, worker)`
+  maps for ground `DFunId`s).
+* Private non-external top-level helpers referenced by an eligible binding are
+  wrapped as local `Let` bindings before `toIfaceExpr`, keeping `mi_decls` and
+  `GHC.Iface.Tidy.chooseExternalIds` untouched.
+* `GHC.IfaceToCore.tcIdInfo` never reads this field, so runtime-only clients
+  pay zero deserialisation cost and the Simplifier never inlines from it.
+* `GHC.Iface.Recomp.addAbiHashes` folds each entry into its owner's
+  `IfaceIdExtras` so clients that depend on an exported body recompile soundly
+  even at `-O0`.
+-}
+
+-- | Build the optional @ghc.type-eval-bodies.v1@ payload for a module compiled
+-- with @-fwrite-source-equations@ / @-XDependentTypes@.
+-- See Note [Type-level evaluation bodies in interfaces].
+mkTypeEvalBodies :: DynFlags
+                 -> Module
+                 -> NameSet
+                 -> TypeEnv
+                 -> OccSet
+                 -> [IfaceDecl]
+                 -> CoreProgram
+                 -> Maybe IfaceTypeEvalBodies
+mkTypeEvalBodies dflags semantic_mod withheld_set type_env local_iface_occs decls core_prog
+  | not (xopt LangExt.DependentTypes dflags && gopt Opt_WriteSourceEquations dflags) = Nothing
+  | null sorted_bodies && null sorted_dfuns    = Nothing
+  | otherwise = Just (IfaceTypeEvalBodies sorted_bodies sorted_dfuns)
+  where
+    has_iface_unfold :: OccSet
+    has_iface_unfold = mkOccSet
+      [ nameOccName nm
+      | IfaceId { ifName = nm, ifIdInfo = infos } <- decls
+      , any is_unfold infos ]
+      where
+        is_unfold (HsUnfold _ IfCoreUnfold{}) = True
+        is_unfold (HsUnfold _ IfDFunUnfold{}) = True
+        is_unfold _                           = False
+
+    top_rhs_env = mkVarEnv (flattenBinds core_prog)
+
+    -- Private non-external top-level bindings, kept in CoreProgram order.
+    -- CoreTidy globalises every top-level binder, so private helpers are
+    -- identified by having an internal Name (not isLocalId).
+    is_private_id :: Var -> Bool
+    is_private_id v = isId v && not (isExternalName (idName v))
+
+    local_binds :: [CoreBind]
+    local_binds = mapMaybe extract_local core_prog
+      where
+        extract_local b@(NonRec v _)
+          | is_private_id v = Just b
+          | otherwise       = Nothing
+        extract_local (Rec prs)
+          = case [(v, r) | (v, r) <- prs, is_private_id v] of
+              []        -> Nothing
+              local_prs -> Just (Rec local_prs)
+
+    -- Map each private helper to its own RHS so a monolithic top-level Rec
+    -- group at -O0 does not pull unrelated helpers into the wrapped closure.
+    local_rhs_by_var = mkVarEnv
+      [ (v, r)
+      | b <- local_binds
+      , (v, r) <- case b of
+                    NonRec v r -> [(v, r)]
+                    Rec prs    -> prs ]
+
+    is_withheld v =
+      idName v `elemNameSet` withheld_set
+      || case idDetails v of
+           WithheldBodyId           -> True
+           UninterpTableId _ _ True -> True
+           _                        -> False
+
+    local_ext_ok n =
+      nameModule_maybe n /= Just semantic_mod
+      || getOccName n `elemOccSet` local_iface_occs
+
+    -- Ground DFun (selectorName, workerName) maps.
+    dfun_entries :: [(OccName, [(IfExtName, IfExtName)], [Id])]
+    dfun_entries =
+      [ (getOccName v, pairs, workers)
+      | AnId v <- typeEnvElts type_env
+      , isDFunId v
+      , isExternalName (idName v)
+      , nameIsLocalOrFrom semantic_mod (idName v)
+      , getOccName v `elemOccSet` local_iface_occs
+      , not (getOccName v `elemOccSet` has_iface_unfold)
+      , Just (cls, [domain]) <- [getClassPredTys_maybe (idType v)]
+      , Just rhs <- [lookupVarEnv top_rhs_env v]
+      , let raw_workers = extract_dfun_workers cls rhs
+            valid = [ (idName sel, w)
+                    | (sel, w) <- raw_workers
+                    , isGlobalId w
+                    , isExternalName (idName w)
+                    , local_ext_ok (idName w)
+                    , not (is_withheld w)
+                    , not (is_proof_only_res_ty (idType w))
+                    , idType w `tcEqType` classMethodInstTy sel [domain] ]
+            pairs   = [(s, idName w) | (s, w) <- valid]
+            workers = map snd valid
+      , not (null pairs) ]
+
+    extract_dfun_workers cls rhs = case rhs of
+      Cast (Var w) _ | [sel] <- classAllSelIds cls -> [(sel, w)]
+      _ | (Var con, args) <- collectArgs rhs
+        , isDataConId_maybe con == Just (classDataCon cls)
+        , let val_args = [a | a <- args, not (isTypeArg a)]
+              sels     = classAllSelIds cls
+        , length sels == length val_args
+        -> [ (sel, w) | (sel, Var w) <- zip sels val_args ]
+      _ -> []
+
+    dfun_worker_names :: NameSet
+    dfun_worker_names = mkNameSet [ idName w | (_, _, ws) <- dfun_entries, w <- ws ]
+
+    sorted_dfuns :: [(OccName, [(IfExtName, IfExtName)])]
+    sorted_dfuns = sortBy (comparing fst) [(occ, ps) | (occ, ps, _) <- dfun_entries]
+
+    is_io_ty :: Type -> Bool
+    is_io_ty ty = case splitTyConApp_maybe res of
+      Just (tc, _) -> tc `hasKey` ioTyConKey
+      Nothing      -> False
+      where
+        (_, _, rho) = tcSplitSigmaTy ty
+        (_, _, res) = tcSplitFunTys rho
+
+    -- Compiler-generated Typeable descriptors ($tc*, $trModule, $krep*) are
+    -- never evaluated in source types.
+    is_typeable_ty :: Type -> Bool
+    is_typeable_ty ty = case splitTyConApp_maybe res of
+      Just (tc, _) ->
+        tc `hasKey` trTyConTyConKey
+        || (nameModule_maybe (tyConName tc) == Just gHC_TYPES
+            && (getOccName tc == trModuleTyConOcc
+                || getOccName tc == kindRepTyConOcc))
+      Nothing -> False
+      where
+        (_, _, rho) = tcSplitSigmaTy ty
+        (_, _, res) = tcSplitFunTys rho
+
+    -- Proof-only equality witnesses such as (:~:), (:~~:), or Eq# carry only
+    -- coercion fields and are not useful for type-level evaluation.
+    is_proof_only_res_ty :: Type -> Bool
+    is_proof_only_res_ty ty = case splitTyConApp_maybe (peel_res ty) of
+      Just (tc, _)
+        | isAlgTyCon tc, not (isClassTyCon tc), not (isNewTyCon tc)
+        , [dc] <- tyConDataCons tc
+        , let rep_args = dataConRepArgTys dc
+        -> all (isCoVarType . scaledThing) rep_args
+           && (any isCoVar (dataConExTyCoVars dc) || not (null rep_args))
+      _ -> False
+      where
+        peel_res t = case coreView t of
+          Just t' -> peel_res t'
+          Nothing -> case t of
+            ForAllTy _ _ res  -> peel_res res
+            FunTy _ _ _ _ res -> peel_res res
+            DepFunTy _ _ res  -> peel_res res
+            DepDictTy _ res   -> peel_res res
+            _                 -> t
+
+    -- Short-circuit check for coercion-heavy proof bodies, mirroring the
+    -- auto-unfolding cap in GHC.Iface.Tidy.
+    expr_coercion_size_exceeds :: Int -> CoreExpr -> Bool
+    expr_coercion_size_exceeds limit expr0 = go 0 expr0 > limit
+      where
+        go !acc _ | acc > limit = acc
+        go !acc e = case e of
+          Var _          -> acc
+          Lit _          -> acc
+          Type _         -> acc
+          Coercion co    -> acc + coercionSize co
+          App f a        -> go (go acc f) a
+          Lam _ b        -> go acc b
+          Cast x co      -> go (acc + coercionSize co) x
+          Tick _ x       -> go acc x
+          Pack _ _ x     -> go acc x
+          Unpack _ _ s b -> go (go acc s) b
+          Let (NonRec _ r) b -> go (go acc r) b
+          Let (Rec prs) b    -> go (foldl' (\a (_, r) -> go a r) acc prs) b
+          Case s _ _ as      -> foldl' (\a (Alt _ _ r) -> go a r) (go acc s) as
+
+    dfun_entry_occs :: OccSet
+    dfun_entry_occs = mkOccSet [occ | (occ, _, _) <- dfun_entries]
+
+    is_eval_dfun :: Id -> Bool
+    is_eval_dfun v =
+      isDFunId v && case splitSourceDFunTy (idType v) of
+        Just (_, _, cls, _) ->
+          not (null (classSCSelIds cls))
+          || not (getOccName v `elemOccSet` dfun_entry_occs)
+        Nothing -> False
+
+    body_entries :: [(OccName, IfaceExpr)]
+    body_entries =
+      [ (getOccName v, if_expr)
+      | AnId v <- typeEnvElts type_env
+      , isExternalName (idName v)
+      , nameIsLocalOrFrom semantic_mod (idName v)
+      , getOccName v `elemOccSet` local_iface_occs
+      , not (is_withheld v)
+      , not (isImplicitId v)
+      , let eval_dfun = is_eval_dfun v
+      , not (isDFunId v) || eval_dfun
+      , not (getOccName v `elemOccSet` has_iface_unfold)
+      , isNothing (sourceTableId_maybe v)
+      , not (hasNativeDepFunType (idType v))
+      , not (is_io_ty (idType v))
+      , not (is_typeable_ty (idType v))
+      , not (is_proof_only_res_ty (idType v))
+      , let is_const = not eval_dfun && isJust (openTypeConstantSignature False v)
+            eligible = eval_dfun
+                       || is_const
+                       || idName v `elemNameSet` dfun_worker_names
+                       || isJust (openTypeFunctionSignature False v)
+      , eligible
+      , Just rhs0 <- [lookupVarEnv top_rhs_env v]
+      , Just wrapped <- [wrap_local_helpers rhs0]
+      , not (hasExistentialExpr wrapped)
+      , not (has_fcall wrapped)
+      , not (expr_coercion_size_exceeds 128 wrapped)
+      , expr_nodes_le (if is_const then 4000 else 2000) wrapped
+      , let if_expr = toIfaceExpr wrapped
+            free_nms = nameSetElemsStable (freeNamesIfExpr if_expr)
+      , all local_ext_ok free_nms
+      , not (eval_dfun && any (`elemNameSet` withheld_set) free_nms) ]
+
+    sorted_bodies :: [(OccName, IfaceExpr)]
+    sorted_bodies = sortBy (comparing fst) body_entries
+
+    wrap_local_helpers :: CoreExpr -> Maybe CoreExpr
+    wrap_local_helpers rhs0 =
+      let init_fvs = exprSomeFreeVars is_private_id rhs0
+          needed   = collect_needed init_fvs emptyVarSet
+          binds    = mapMaybe (select_needed needed) local_binds
+          wrapped  = foldr Let rhs0 binds
+          rem_fvs  = exprSomeFreeVars is_private_id wrapped
+      in if isEmptyVarSet rem_fvs then Just wrapped else Nothing
+      where
+        collect_needed frontier seen
+          | isEmptyVarSet frontier = seen
+          | otherwise =
+              let seen' = seen `unionVarSet` frontier
+                  next  = unionVarSets
+                            [ exprSomeFreeVars is_private_id r
+                            | u <- nonDetEltsUniqSet frontier
+                            , Just r <- [lookupVarEnv local_rhs_by_var u] ]
+                          `minusVarSet` seen'
+              in collect_needed next seen'
+        select_needed needed (NonRec b r)
+          | b `elemVarSet` needed = Just (NonRec (strip_bndr b) r)
+          | otherwise             = Nothing
+        select_needed needed (Rec prs) =
+          case [(strip_bndr b, r) | (b, r) <- prs, b `elemVarSet` needed] of
+            []       -> Nothing
+            [(b, r)] | not (b `elemVarSet` exprSomeFreeVars is_private_id r)
+                     -> Just (NonRec b r)
+            kept     -> Just (Rec kept)
+        -- Localise wrapped top-level helpers so Core Lint and interface
+        -- deserialisation see ordinary local Let binders.
+        strip_bndr b = setIdInfo (localiseId b) vanillaIdInfo
+
+    has_fcall :: CoreExpr -> Bool
+    has_fcall (Var u)          = isFCallId u
+    has_fcall (Lit _)          = False
+    has_fcall (Type _)         = False
+    has_fcall (Coercion _)     = False
+    has_fcall (App f a)        = has_fcall f || has_fcall a
+    has_fcall (Lam _ b)        = has_fcall b
+    has_fcall (Cast e _)       = has_fcall e
+    has_fcall (Tick _ e)       = has_fcall e
+    has_fcall (Pack _ _ e)     = has_fcall e
+    has_fcall (Unpack _ _ s b) = has_fcall s || has_fcall b
+    has_fcall (Let (NonRec _ r) b) = has_fcall r || has_fcall b
+    has_fcall (Let (Rec prs) b)    = any (has_fcall . snd) prs || has_fcall b
+    has_fcall (Case s _ _ as)      = has_fcall s || any (\(Alt _ _ r) -> has_fcall r) as
+
+    expr_nodes_le :: Int -> CoreExpr -> Bool
+    expr_nodes_le limit = not . exprWeightExceeds limit (const 1)
 
 {-
 Note [Original module]

@@ -1308,6 +1308,7 @@ optLevelFlags -- see Note [Documenting optimisation flags]
     , ([1,2],   Opt_FloatIn)
     , ([1,2],   Opt_FullLaziness)
     , ([1,2],   Opt_IgnoreAsserts)
+    , ([1,2],   Opt_EraseTotalProofs)
     , ([1,2],   Opt_Loopification)
     , ([1,2],   Opt_CfgBlocklayout)      -- Experimental
 
@@ -1561,6 +1562,7 @@ initSDocContext dflags style = SDC
   , sdocPrintExplicitKinds          = gopt Opt_PrintExplicitKinds dflags
   , sdocPrintExplicitCoercions      = gopt Opt_PrintExplicitCoercions dflags
   , sdocPrintExplicitRuntimeReps    = gopt Opt_PrintExplicitRuntimeReps dflags
+  , sdocPrintExplicitMatchabilities = gopt Opt_PrintExplicitMatchabilities dflags
   , sdocPrintExplicitForalls        = gopt Opt_PrintExplicitForalls dflags
   , sdocPrintPotentialInstances     = gopt Opt_PrintPotentialInstances dflags
   , sdocPrintEqualityRelations      = gopt Opt_PrintEqualityRelations dflags
@@ -1580,6 +1582,7 @@ initSDocContext dflags style = SDC
   , sdocErrorSpans                  = gopt Opt_ErrorSpans dflags
   , sdocStarIsType                  = xopt LangExt.StarIsType dflags
   , sdocLinearTypes                 = xopt LangExt.LinearTypes dflags
+  , sdocModifiers                   = xopt LangExt.Modifiers dflags
   , sdocListTuplePuns               = xopt LangExt.ListTuplePuns dflags
   , sdocPrintTypeAbbreviations      = True
   , sdocUnitIdForUser               = ftext

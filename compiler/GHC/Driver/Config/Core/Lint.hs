@@ -42,8 +42,9 @@ endPass pass binds rules
 endPassHscEnvIO :: HscEnv -> NamePprCtx
           -> CoreToDo -> CoreProgram -> [CoreRule] -> IO ()
 endPassHscEnvIO hsc_env name_ppr_ctx pass binds rules
-  = do { let dflags  = hsc_dflags hsc_env
-       ; endPassIO
+  = do { let dflags = hsc_dflags hsc_env
+       -- See Note [Deferred scoped dictionary Lint] in GHC.Core.Lint
+       ; endDetectedScopesPassIO
            (hsc_logger hsc_env)
            (initEndPassConfig dflags (interactiveInScope $ hsc_IC hsc_env) name_ppr_ctx pass)
            binds rules
@@ -180,5 +181,6 @@ defaultLintFlags dflags = LF { lf_check_global_ids = False
                              , lf_allow_weak_joins = False
                              , lf_allow_beta_joins = False
                              , lf_allow_dead_occs  = False
+                             , lf_after_core_prep  = False
                              , lf_tc_coercion      = False
                              }

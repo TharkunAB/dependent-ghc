@@ -4,6 +4,9 @@ module GHC.Tc.Errors.Types (
   -- * Main types
     TcRnMessage(..)
   , TcRnMessageOpts(..)
+  , RetainedQuantificationError(..)
+  , ExistsPackProblem(..)
+  , ClassMethodHeaderErrReason(..)
   , mkTcRnUnknownMessage
   , TcRnMessageDetailed(..), ErrInfo(..)
   , TypeDataForbids(..)
@@ -49,6 +52,7 @@ module GHC.Tc.Errors.Types (
   , TcRnNoDerivStratSpecifiedInfo(..)
 
   , ErrorItem(..), errorItemOrigin, errorItemEqRel, errorItemPred, errorItemCtLoc
+  , classifyErrorItem, errorItemEqTys
 
   , SolverReport(..), SupplementaryInfo(..)
   , SolverReportWithCtxt(..)
@@ -67,7 +71,7 @@ module GHC.Tc.Errors.Types (
   , FitsMbSuppressed(..)
   , ValidHoleFits(..), noValidHoleFits
   , HoleFitDispConfig(..)
-  , RelevantBindings(..), pprRelevantBindings
+  , RelevantBindings(..), pprRelevantBindings, diagnosticSumPayload
   , PromotionErr(..), pprPECategory, peCategory
   , TermLevelUseErr(..), teCategory
   , NotInScopeError(..)
@@ -225,12 +229,13 @@ import GHC.Core.Coercion (Coercion)
 import GHC.Core.Coercion.Axiom (CoAxBranch)
 import GHC.Core.ConLike (ConLike)
 import GHC.Core.DataCon (DataCon, FieldLabel)
-import GHC.Core.FamInstEnv (FamInst)
+import GHC.Core.FamInstEnv (FamInst, reduceScopedSumPayload_maybe)
+import GHC.Core.Reduction (reductionReducedType)
 import GHC.Core.InstEnv (LookupInstanceErrReason, ClsInst, DFunId)
 import GHC.Core.PatSyn (PatSyn)
-import GHC.Core.Predicate (EqRel, predTypeEqRel)
+import GHC.Core.Predicate (EqRel, Pred(..), classifyPredType, getEqPredTys, predTypeEqRel)
 import GHC.Core.TyCon (TyCon, FamTyConFlav, AlgTyConRhs)
-import GHC.Core.Type (Kind, Type, ThetaType, PredType, ErrorMsgType, ForAllTyFlag, ForAllTyBinder)
+import GHC.Core.Type (Kind, Type, ThetaType, PredType, ErrorMsgType, ForAllTyFlag, ForAllTyBinder, splitTyConAppNoView_maybe)
 
 import GHC.Driver.Backend (Backend)
 
@@ -1067,6 +1072,9 @@ data TcRnMessage where
                        -> Exported
                        -> TcRnMessage
 
+  -- | A complete user-supplied kind signature supplies a quantified kind.
+  TcRnCusk :: TyCon -> Maybe [LangExt.Extension] -> TcRnMessage
+
   {-| TcRnPolymorphicBinderMissingSig is a warning controlled by -Wmissing-local-signatures
       that occurs when a local polymorphic binding lacks a type signature.
 
@@ -1200,6 +1208,8 @@ data TcRnMessage where
   -}
   TcRnVDQInTermType :: !(Maybe Type) -> TcRnMessage
 
+  TcRnEmptyForallMatchability :: TcRnMessage
+
   {-| TcRnBadQuantPredHead is an error that occurs whenever a quantified predicate
       lacks a class or type variable head.
 
@@ -1324,8 +1334,8 @@ data TcRnMessage where
   -}
   TcRnSimplifiableConstraint :: !PredType -> !InstanceWhat -> TcRnMessage
 
-  {-| TcRnArityMismatch is an error that occurs when a type constructor is supplied with
-      fewer arguments than required.
+  {-| TcRnArityMismatch occurs when a constructor is supplied with the wrong
+      number of arguments.
 
       Examples(s):
         f Left = undefined
@@ -2076,6 +2086,32 @@ data TcRnMessage where
   -}
   TcRnTermNameInType :: !RdrName -> TcRnMessage
 
+  -- | A term used in a type has no checked constructor table.
+  TcRnNoSourceTable :: !Name -> TcRnMessage
+
+  -- | An interface supplies no checked equations for an open callback.
+  TcRnNoSourceCallback :: !RdrName -> TcRnMessage
+
+  -- | GHC could not execute an imported function during type elaboration.
+  TcRnClosedTypeEval :: !Name -> !String -> TcRnMessage
+  -- | The exported body of the first function uses the second function,
+  -- whose body is not exported.
+  -- See Note [Exporting function bodies] in GHC.Tc.Gen.SourceTable.
+  TcRnExportedBodyUsesWithheld :: !Name -> !Name -> TcRnMessage
+  -- | A module imports a function by an import item without @(..)@, but a
+  -- type of the module uses the body of the function: the reduced call, or
+  -- 'Nothing' for a closed call that runs the code of the function.
+  -- See Note [Exporting function bodies] in GHC.Tc.Gen.SourceTable.
+  TcRnMissingBodyImport :: !Name -> !(Maybe Type) -> TcRnMessage
+  -- | A signature without an explicit forall implicitly quantifies a type
+  -- variable whose kind is a function to a value kind. In a module with
+  -- DependentTypes, such a variable usually stands for a function that the
+  -- module does not import.
+  -- See Note [Implicitly quantified functions] in GHC.Tc.Gen.HsType.
+  TcRnImplicitFunctionQuantification :: !Name -> !Kind -> TcRnMessage
+  -- | The second name identifies a definition demanded by an open call.
+  TcRnOpenTypeEval :: !Name -> !(Maybe Name) -> !String -> TcRnMessage
+
   {-| TcRnUntickedPromotedThing is a warning (controlled with -Wunticked-promoted-constructors)
       that is triggered by an unticked occurrence of a promoted data constructor.
 
@@ -2496,6 +2532,9 @@ data TcRnMessage where
       Test cases: typecheck/should_fail/T26862
   -}
   TcRnUnpromotableLit :: !(HsLit GhcRn) -> TcRnMessage
+
+  -- | An Int# field binder occurs outside its closed family constructor pattern.
+  TcRnEscapingPrimFamilyBinder :: ![TyVar] -> TcRnMessage
 
   {- | TcRnIllegalTermLevelUse is an error that occurs when the user attempts to
        use a type-level entity at the term-level.
@@ -3608,6 +3647,40 @@ data TcRnMessage where
                           -> !Arity -- ^ The difference
                           -> TcRnMessage
 
+  {-| A pattern synonym declaration arrow has unsupported matchability.
+      Its matchability must reduce to U.
+      This check does not restrict arrows in the scrutinee type.
+  -}
+  TcRnPatSynUnsupportedMatchability :: !Name -- ^ The pattern synonym name
+                                    -> !Type -- ^ The normalized matchability
+                                    -> TcRnMessage
+
+  {-| An interleaved pattern synonym signature does not satisfy the suffix rules.
+  -}
+  TcRnPatSynInterleavedVisForAll :: !Name -- ^ The pattern synonym name
+                                 -> !Type -- ^ The body type containing the visible forall
+                                 -> !SDoc -- ^ The unsupported part of the signature
+                                 -> TcRnMessage
+
+  {-| A pattern synonym with visible forall binders uses infix or record syntax.
+  -}
+  TcRnPatSynVisForAllNonPrefix :: !Name -- ^ The pattern synonym name
+                               -> !Bool -- ^ True for record syntax, False for infix syntax
+                               -> TcRnMessage
+
+  {-| A pattern synonym equation has fewer arguments than its visible forall binders.
+  -}
+  TcRnPatSynMissingVisTyArg :: !Name  -- ^ The pattern synonym name
+                            -> !Arity -- ^ Required number of visible type parameters
+                            -> !Arity -- ^ Actual number of arguments on the LHS
+                            -> TcRnMessage
+
+  {-| A pattern synonym binds a visible type parameter as a term variable on the RHS.
+  -}
+  TcRnPatSynVisTyArgBoundAsTerm :: !Name -- ^ The pattern synonym name
+                                -> !Name -- ^ The offending parameter name
+                                -> TcRnMessage
+
   {-| TcRnPatSynInvalidRhs is an error group indicating that the pattern on the
     right hand side of a pattern synonym is invalid.
 
@@ -3673,6 +3746,26 @@ data TcRnMessage where
                                  -> ![ConLike]    -- ^ The partial constructors
                                  -> !Int          -- ^ The max number of constructors reported
                                  -> TcRnMessage
+
+  {-| TcRnIncompleteTypeCase is a warning (controlled by -Wincomplete-patterns)
+      triggered by a runtime type case on a retained @foreach (a :: Type)@
+      binder that has no catch-all alternative. 'Type' is open, so such a case
+      can never be exhaustive; types not matched by any alternative raise a
+      pattern-match failure at runtime.
+      See Note [Runtime Type case refinement via eqTypeRep] in GHC.Tc.Gen.Expr.
+
+      Example(s):
+      f :: foreach (a :: Type) -> Maybe a
+      f a = case a of
+        Int  -> Just 0
+        Bool -> Just True
+
+     Test cases:
+       NativeTypeCaseOpenMissingCatchAll
+       NativeTypeCaseMissingCatchAllRun
+  -}
+  TcRnIncompleteTypeCase :: !Name -- ^ The scrutinised @foreach@ binder
+                         -> TcRnMessage
 
   {-| TcRnBadFieldAnnotation is an error/warning group indicating that a
     strictness/unpack related data type field annotation is invalid.
@@ -4011,6 +4104,20 @@ data TcRnMessage where
                      -> !(NE.NonEmpty Name) -- ^ The individual declarations
                      -> TcRnMessage
 
+  -- | A type binding and a term binding share one spelling and scope.
+  TcRnPunBinding :: !Name -- ^ The binding at the diagnostic site
+                 -> !Name -- ^ The other binding
+                 -> TcRnMessage
+
+  -- | An occurrence has a conflicting name in a unified namespace.
+  TcRnPunUse :: !RdrName
+             -> !GlobalRdrElt -- ^ The name resolved by the renamer
+             -> !(NE.NonEmpty GlobalRdrElt) -- ^ Candidates in the other namespace
+             -> TcRnMessage
+
+  -- | Type syntax whose interpretation depends on ListTuplePuns.
+  TcRnPunnedTypeSyntax :: !SDoc -> TcRnMessage
+
   {-| TcRnPackageImportsDisabled is an error indicating that an import uses
     a package qualifier while the extension PackageImports was disabled.
 
@@ -4087,6 +4194,19 @@ data TcRnMessage where
   TcRnTypeApplicationsDisabled :: !(HsType GhcPs)
                                -> !TypeOrKind
                                -> TcRnMessage
+
+  {-| TcRnRetainedQuantificationNotImplemented rejects retained quantification
+      in unsupported source type positions.
+  -}
+  TcRnRetainedQuantificationNotImplemented :: TcRnMessage
+
+  TcRnRetainedQuantificationError :: RetainedQuantificationError -> TcRnMessage
+
+  {-| TcRnClassMethodHeaderError reports an invalid class method header
+      (Proposal #267) or an invalid type argument in an instance or default
+      method equation for a class method with visible class variables.
+  -}
+  TcRnClassMethodHeaderError :: ClassMethodHeaderErrReason -> TcRnMessage
 
   {-| TcRnInvalidRecordField is an error indicating that a record field was
     used that doesn't exist in a constructor.
@@ -4530,6 +4650,15 @@ data TcRnMessage where
   -}
   TcRnUnknownModifierKind :: HsModifier GhcRn -> Maybe Name -> TcRnMessage
 
+  {- | TcRnPolymorphicModifierKind is an error raised when a modifier is used
+       with polymorphic kind.
+
+       Examples:
+
+         foo :: a %Nothing -> b
+  -}
+  TcRnPolymorphicModifierKind :: HsModifier GhcRn -> !Kind -> TcRnMessage
+
   {- | TcRnTooManyMultiplicities is an error raised when more than one
        Multiplicity modifier is used in a place where zero or one are expected.
 
@@ -4539,6 +4668,49 @@ data TcRnMessage where
          bar :: a %1 ⊸ b
   -}
   TcRnTooManyMultiplicities :: TcRnMessage
+
+  -- | More than one matchability modifier on the same arrow.
+  TcRnTooManyMatchabilities :: TcRnMessage
+
+  -- | A type lambda appears with DependentTypes disabled.
+  TcRnTypeLambdaDisabled :: TcRnMessage
+
+  -- | A type-level let appears with DependentTypes disabled.
+  TcRnTypeLetDisabled :: TcRnMessage
+
+  -- | A type lambda appears outside the supported declaration context.
+  TcRnTypeLambdaContext :: TcRnMessage
+
+  -- | A type-level case needs DependentTypes.
+  TcRnTypeCaseDisabled :: TcRnMessage
+
+  -- | The pattern is malformed, or its expansion has no constructor head.
+  TcRnTypeCasePattern :: Maybe Type -> TcRnMessage
+
+  -- | A type case occurs outside the supported synonym RHS.
+  TcRnTypeCaseContext :: TcRnMessage
+
+  -- | A nested case pattern has a constructor that cannot be lowered.
+  TcRnNestedTypeCasePattern :: Type -> TcRnMessage
+
+  -- | A constructor may become possible when its index family reduces.
+  TcRnTypeCaseIndexApartness :: Kind -> TcRnMessage
+
+  -- | An explicit erased existential has a lifted Type binder.
+  TcRnExistentialBinderKind :: !Kind -> TcRnMessage
+
+  -- | Invalid use of the built-in explicit existential constructor.
+  TcRnExistsPack :: !ExistsPackProblem -> TcRnMessage
+
+  -- | A pattern synonym type has an existential type in its spine.
+  -- See Note [Existential types in pattern synonym types] in GHC.Tc.Gen.Sig.
+  TcRnExistsInPatSynType :: !Name -> !Type -> TcRnMessage
+
+  -- | A constrained associated family occurs outside the supported subset.
+  TcRnConstrainedFamilyUnsupported :: !TyCon -> !SDoc -> TcRnMessage
+
+  -- | The data constructor cannot be used in a type-level let pattern.
+  TcRnTypeLetInvalidConstructor :: !DataCon -> TcRnMessage
   deriving Generic
 
 ----
@@ -5297,6 +5469,118 @@ data BootMismatchWhat
                          !(NE.NonEmpty BootTyConMismatch)
   deriving Generic
 
+-- | Explain a restriction of source retained quantification.
+-- | Source contexts in which explicit existential syntax cannot be checked.
+data ExistsPackProblem
+  = ExistsPackExtension
+  | ExistsPackArguments
+  | ExistsPackMissingSchema
+  | ExistsPackInvalidSchema !TcType
+  | ExistsPackInvalidKind !Kind !Kind
+  | ExistsPackInvalidContext
+
+data RetainedQuantificationError
+  = RetainedBinderCount
+  | RetainedBinderNeedsName
+  | RetainedBinderNeedsType
+  | RetainedInvisibleField
+  | RetainedInvisibleArgument Id
+  | RetainedConQuantifierAfterField
+  | RetainedConContextPredicate PredType
+    -- ^ A context after the fields contains an unsupported constraint.
+  | RetainedPromotedFieldContext
+    -- ^ A promoted constructor with a context after its fields.
+  | RetainedConLateResultBinder
+    -- ^ A type variable bound after a field occurs in the result type.
+  | RetainedForEachImplicitVariable RdrName
+    -- ^ See Note [Implicit quantification under an outermost foreach]
+    -- in GHC.Hs.Utils.
+  | RetainedUnsupportedDomain Type
+  | RetainedResultKind Type
+  | RetainedSolverType Type
+  | RetainedQuickLook Type
+  | RetainedConstraintType Type
+  | RetainedPragma
+  | RetainedInference Type
+  | RetainedCallbackResult Type
+  | RetainedInvalidBinder Id
+  | RetainedIndexOutOfScope Id
+  | RetainedPartialSignature
+  | RetainedPartialTypeArgument
+  | RetainedPolymorphicSignature
+  | RetainedUnsupportedContext
+  | RetainedFunctionSignature
+  | RetainedStaging
+  | RetainedConstructorCoverage
+  | RetainedMatrixCoverage
+  | RetainedMatrixFallback
+  | RetainedMatrixPattern
+  | RetainedLaterConstructorPattern
+  | RetainedCasePatterns
+  | RetainedCaseQuotation
+  | RetainedConstructorQuotation
+  | RetainedConstructorArguments
+  | RetainedPatternType Type
+  | RetainedVariablePattern
+  | RetainedFunctionPatterns
+  | RetainedContextPattern
+  | RetainedResultWrapper
+  | RetainedIndexExpression
+  | RetainedIndexArgumentCast Type Type
+  | RetainedInteractiveIndex Name
+  | RetainedUncheckedSourceCall Name
+  | RetainedLocalSourceMethod Name
+  | RetainedLiteralConversion Name Type
+  | RetainedLiteralDepth Integer
+  | RetainedSourceMethodEvidence Name Type
+  | RetainedSourceRule Name
+  | RetainedFinalCoreRulesEnabled Name [RuleName]
+    -- ^ The names are the rewrite rules that GHC does not trust and that
+    -- can change a call of the function, when GHC knows them.
+  | RetainedIndexMultiplicity Type
+  | RetainedFunctionArgument
+  | RetainedFunctionArgumentAmbiguous
+  | RetainedCallIndex
+  | RetainedCallInstrumentation
+  | RetainedIndexLambdaStrict
+  | RetainedLocalSignatureIndex
+  | RetainedTypeArgumentIndex
+  | RetainedPackageDeclaration
+  | RetainedPackagePromotion
+  | RetainedPackagePattern
+  | RetainedRecordDeclaration
+  | RetainedRecordConstruction Name (Maybe FieldLabelString)
+  | RetainedRecordPatternOrder
+  | RetainedRecordUpdate
+  | RetainedRecordUpdateWitness Name FieldLabelString [FieldLabelString]
+  | RetainedUncoveredConstructors Name [Name]
+  | RetainedTypeOperandContext (Maybe Type)
+  | RetainedSelectorReceiver
+  | RetainedConstructorResult Type
+  | RetainedSumContext
+
+-- | Reasons why a class method header or its equation arguments are invalid.
+data ClassMethodHeaderErrReason
+  = CMHE_NotClassVar !Name !Name
+      -- ^ Method name, non-class variable name
+  | CMHE_DuplicateVar !Name !Name
+      -- ^ Method name, duplicated class variable name
+  | CMHE_MissingVars !Name ![Name]
+      -- ^ Method name, omitted class variable names
+  | CMHE_DependencyOrder !Name !Name !Name
+      -- ^ Method name, variable whose kind mentions the second variable
+  | CMHE_DefaultSigMismatch !Name
+      -- ^ Method name whose default signature header differs
+  | CMHE_MissingVisibleArg !Name !Type
+      -- ^ Method name, expected visible class type argument
+  | CMHE_WrongVisibleArg !Name !Type !Type
+      -- ^ Method name, expected type, actual type
+  | CMHE_InvisPatForVisibleVar !Name
+      -- ^ Method name where @ty was written for a visible class variable
+  | CMHE_UnexpectedBind !Name !Name
+      -- ^ Method name, unexpected variable name in instance method equation
+  deriving Generic
+
 -- | An error in the implementation of an abstract datatype using
 -- a type synonym.
 data SynAbstractDataError
@@ -5521,6 +5805,9 @@ data ErrorItem
   = EI { ei_pred     :: PredType         -- report about this
          -- The ei_pred field will never be an unboxed equality with
          -- a (casted) tyvar on the right; this is guaranteed by the solver
+       , ei_eq       :: Maybe (EqRel, Type, Type)
+         -- ^ Structured equality endpoints, retained even when a heterogeneous
+         --   Wanted falls back to '(~~)' in 'ei_pred' (#17368).
        , ei_evdest   :: Maybe TcEvDest
          -- ^ for Wanteds, where to put the evidence
          --   for Givens, Nothing
@@ -5550,13 +5837,24 @@ errorItemOrigin :: ErrorItem -> CtOrigin
 errorItemOrigin = ctLocOrigin . ei_loc
 
 errorItemEqRel :: ErrorItem -> EqRel
-errorItemEqRel = predTypeEqRel . ei_pred
+errorItemEqRel (EI { ei_eq = Just (rel, _, _) }) = rel
+errorItemEqRel (EI { ei_pred = pred })           = predTypeEqRel pred
 
 errorItemCtLoc :: ErrorItem -> CtLoc
 errorItemCtLoc = ei_loc
 
 errorItemPred :: ErrorItem -> PredType
 errorItemPred = ei_pred
+
+-- | Classify an 'ErrorItem', preserving structured equality endpoints when present.
+classifyErrorItem :: ErrorItem -> Pred
+classifyErrorItem (EI { ei_eq = Just (rel, lhs, rhs) }) = EqPred rel lhs rhs
+classifyErrorItem (EI { ei_pred = pred })               = classifyPredType pred
+
+-- | Extract the equality endpoints of an equality 'ErrorItem'.
+errorItemEqTys :: ErrorItem -> (Type, Type)
+errorItemEqTys (EI { ei_eq = Just (_, lhs, rhs) }) = (lhs, rhs)
+errorItemEqTys (EI { ei_pred = pred })             = getEqPredTys pred
 
 {- Note [discardProvCtxtGivens]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -6239,6 +6537,13 @@ data RelevantBindings
     , ranOutOfFuel               :: Bool -- ^ Whether we ran out of fuel generating the bindings.
     }
 
+-- | Show the instantiated source payload in place of its generated family.
+-- Only inspect the outer constructor. Preserve a user-written type synonym.
+diagnosticSumPayload :: Type -> Maybe Type
+diagnosticSumPayload ty = do
+  (family, args) <- splitTyConAppNoView_maybe ty
+  reductionReducedType <$> reduceScopedSumPayload_maybe family args
+
 -- | Display some relevant bindings.
 pprRelevantBindings :: RelevantBindings -> SDoc
 -- This function should be in "GHC.Tc.Errors.Ppr",
@@ -6249,7 +6554,7 @@ pprRelevantBindings (RelevantBindings bds ran_out_of_fuel) =
        2 (vcat (map ppr_binding rel_bds) $$ ppWhen ran_out_of_fuel discardMsg)
   where
     ppr_binding (nm, tidy_ty) =
-      sep [ pprPrefixOcc nm <+> dcolon <+> ppr tidy_ty
+      sep [ pprPrefixOcc nm <+> dcolon <+> maybe (ppr tidy_ty) ppr (diagnosticSumPayload tidy_ty)
           , nest 2 (parens (text "bound at"
                <+> ppr (getSrcLoc nm)))]
     rel_bds = filter (not . isGeneratedSrcSpan . getSrcSpan . fst) bds
@@ -6538,7 +6843,7 @@ data BadInvisPatReason
 data BadEmptyCaseReason
   = EmptyCaseWithoutFlag
   | EmptyCaseDisallowedCtxt
-  | EmptyCaseForall ForAllTyBinder
+  | EmptyCaseForall (Type, ForAllTyBinder)
 
 -- | Either `HsType p` or `HsSigType p`.
 --
@@ -7170,6 +7475,7 @@ data ConversionFailReason
   | IllegalSumAlt !TH.SumAlt
   | IllegalSumArity !TH.SumArity
   | MalformedType !TypeOrKind !TH.Type
+  | InvalidForallMatchabilityWrapper !String
   | IllegalLastStatement !HsDoFlavour !(LStmt GhcPs (LHsExpr GhcPs))
   | KindSigsOnlyAllowedOnGADTs
   | IllegalDeclaration !THDeclDescriptor !IllegalDecls
@@ -7216,6 +7522,12 @@ data UnrepresentableTypeDescr
   = LinearInvisibleArgument
   | CoercionsInTypes
   | DataConVisibleForall
+  | FirstClassExistential
+  | MachineIntTypeLiteral
+  | RetainedFunctionType
+  | RetainedRuntimeIndex
+  | StrictFieldAfterTelescope
+  | NamedRetainedRecordCon
 
 -- FFI error types
 data IllegalForeignTypeReason
