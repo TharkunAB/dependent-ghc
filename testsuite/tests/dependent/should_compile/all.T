@@ -629,3 +629,12 @@ test('RetainedResultIndexO1',
 test('RetainedResultIndexO2',
      [only_ways(['normal']), extra_files(['RetainedResultIndexLib.hs', 'RetainedResultIndex.hs'])],
      multimod_compile, ['RetainedResultIndex', '-v0 -O2 -dcore-lint'])
+test('ForeachResultIndexTable',
+     [extra_files(['ForeachResultIndexTableLib.hs'])],
+     multimod_compile, ['ForeachResultIndexTable', '-v0 -O0 -dcore-lint'])
+test('ForeachResultIndexTableO1',
+     [only_ways(['normal']), extra_files(['ForeachResultIndexTableLib.hs', 'ForeachResultIndexTable.hs'])],
+     multimod_compile, ['ForeachResultIndexTable', '-v0 -O1 -dcore-lint'])
+test('ForeachResultIndexTableO2',
+     [only_ways(['normal']), extra_files(['ForeachResultIndexTableLib.hs', 'ForeachResultIndexTable.hs'])],
+     multimod_compile, ['ForeachResultIndexTable', '-v0 -O2 -dcore-lint'])
