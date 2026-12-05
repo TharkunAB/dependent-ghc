@@ -620,6 +620,15 @@ test('RetainedLargeElimO1',
 test('RetainedLargeElimO2',
      [only_ways(['normal']), extra_files(['RetainedLargeElimLib.hs', 'RetainedLargeElim.hs'])],
      multimod_compile, ['RetainedLargeElim', '-v0 -O2 -dcore-lint'])
+test('RetainedConResult',
+     [extra_files(['RetainedConResultLib.hs'])],
+     multimod_compile, ['RetainedConResult', '-v0 -O0 -dcore-lint'])
+test('RetainedConResultO1',
+     [only_ways(['normal']), extra_files(['RetainedConResultLib.hs', 'RetainedConResult.hs'])],
+     multimod_compile, ['RetainedConResult', '-v0 -O1 -dcore-lint'])
+test('RetainedConResultO2',
+     [only_ways(['normal']), extra_files(['RetainedConResultLib.hs', 'RetainedConResult.hs'])],
+     multimod_compile, ['RetainedConResult', '-v0 -O2 -dcore-lint'])
 test('IndexedFloatedConstant',
      [only_ways(['normal']), extra_files(['IndexedFloatedConstant.hs'])],
      makefile_test, ['IndexedFloatedConstant'])

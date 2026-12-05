@@ -387,7 +387,9 @@ Proposal #378 does not discuss this topic.
   ordinary and retained constructors, and it can have an index. A finite
   character classifier can return such a constructor, with a GADT value in
   a field. Its table checks each result against the promoted telescope
-  (`checkedPromoted`).
+  (`checkedPromoted`). A function whose result type has such a
+  constructor, as `mkD :: Bool -> D`, gets its table from the indexed
+  builder.
 - **Reason:** Such a constructor has no flat field types. The promoted
   constructor and the indexed builder use the same telescope, so the table
   agrees with both.
@@ -395,8 +397,10 @@ Proposal #378 does not discuss this topic.
   `Note [Large eliminations over retained constructors]` in
   `GHC.Tc.Gen.SourceTable`,
   `Note [Retained constructors in character case results]` in
-  `GHC.Core.CharCase`, and the tests `RetainedLargeElim`,
-  `RetainedConFlatFields` and `RetainedLargeElimFail`.
+  `GHC.Core.CharCase`,
+  `Note [Retained constructor fields in indexed tables]` in
+  `GHC.Tc.Gen.SourceClosure`, and the tests `RetainedLargeElim`,
+  `RetainedConFlatFields`, `RetainedConResult` and `RetainedLargeElimFail`.
 
 ### C7. A constructor with a fixed result index in a source table
 
