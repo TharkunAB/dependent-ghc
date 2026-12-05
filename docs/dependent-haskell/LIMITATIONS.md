@@ -223,8 +223,12 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   `Integer`, `Float`, or `Double` and checks the target platform. A
   standalone overloaded string uses closed readback or the opaque
   application of the exact selected worker, such as `pack` for `Text`.
-- **Still open / boundaries:** A specialization at `Natural` or at a user
-  `Num` instance stays unreduced. `NegativeLiteral` stores its target kind
+- **Specialisation at `Natural`:** A `Num`-polymorphic function called at
+  `Natural` reduces, as it does at `Int` (test `NaturalSpecialisedCall`).
+- **Still open / boundaries:** A specialization at a user `Num` instance
+  stays unreduced. For example, `addP (M 2) :~: M 3` reports GHC-70565,
+  because the argument of a closed call must be a literal of a supported
+  kind. `NegativeLiteral` stores its target kind
   and magnitude. A user instance reduction would also need evidence for
   the selected dictionary and its method result. Equal inputs to the
   same opaque string worker give equal indices. Different inputs require
@@ -242,7 +246,7 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   `RoadmapClosedTermEvaluatorInteger`,
   `RoadmapClosedTermEvaluatorNumeralFirst`,
   `RoadmapClosedTermEvaluatorFromIntegral`, and
-  `RoadmapPromoteLiteralsUserNumIf`). The items under **Still open /
+  `RoadmapPromoteLiteralsUserNumIf`, and `NaturalSpecialisedCall`). The items under **Still open /
   boundaries** remain open.
 
 ## L7. Homogeneous equality
@@ -315,6 +319,15 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   `MkT :: foreach (n :: Nat) -> !Int -> T` (GHC-83605) and
   `MkC :: Show b => b -> C` (GHC-28374). A data family instance cannot
   match a promoted retained constructor that carries equalities.
+- **Retained records:** A retained record with several constructors is
+  accepted only when every constructor starts with the same retained field.
+  A field that a retained and an ordinary constructor share is rejected at
+  the declaration (GHC-83605, "A retained record must start with its only
+  retained field"). For example,
+  `data R = MkR { len :: Nat, vec :: Vec len Int } | MkS { other :: Int }`.
+  A retained field that is not the first field of a record is also not
+  available to later fields (GHC-45510). For example,
+  `data R = MkR { tag :: Bool, len :: Nat, vec :: Vec len Int }`.
 - **Where:** `promotedRetainedConFields` and `promotedRetainedConTelescope`
   in `GHC.Core.DataCon`; data instance patterns in `GHC.Tc.TyCl.Instance`.
 - **Workaround:** make the fields lazy, or use record syntax.
@@ -353,15 +366,24 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   - a type family constraint on a `foreach` index, for example
     `h :: foreach (n :: Nat) -> C n => Int`, and a constrained family whose
     class domain cannot be abstracted over the index;
-  - a dependent sum outside a top-level type synonym;
+  - a dependent sum whose captured variables include a coercion variable, a
+    duplicate name, or a binder of a non-lifted or leaked kind
+    (`RetainedSumContext`; not reproduced at a08c651436, needs a program).
+    A dependent sum works in a function signature, a constructor field, a
+    `let` signature, a class method signature, a closed type family
+    equation and an expression annotation (test `DependentSumSites`);
   - a record field that a later field type mentions, in a `data`
     declaration with a parameter whose kind is not `Type` (GHC-83605), or
     in a `data instance` (GHC-45510). For example,
     `data M (m :: Nat) = MkM { len :: Nat, vec :: Vec len Int }`.
-  Some impredicative instantiations at retained types and some equalities
-  between retained function types are also rejected. A type `case` is
-  rejected in an expression annotation, a class method signature and a
-  lambda pattern signature.
+  Some impredicative instantiations at retained types are also rejected.
+  An equality between retained function types is rejected when the
+  function-valued domains differ and the body uses the binder. For example,
+  with `type family Id a = a`, a function of type
+  `(foreach (g :: Nat -> Id Nat) -> Proxy' g -> Int) -> (foreach (g :: Nat -> Nat) -> Proxy' g -> Int)`
+  is rejected with GHC-83865. The same function without `Proxy' g` in the
+  body is accepted. A type `case` is rejected in an expression annotation
+  (GHC-97233), a class method signature and a lambda pattern signature.
 - **Where:** `GHC.Rename.HsType`, `GHC.Tc.Gen.HsType`, `GHC.Tc.Gen.Sig`,
   `GHC.Tc.Utils.Unify` and `GHC.Tc.Validity`.
 - **Workaround:** give the binding a signature, or move the `foreach` to a
@@ -380,17 +402,21 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     retained `Int`, is rejected.
   - Some equation shapes need a variable or a wildcard for a retained
     argument. A strict prefix pattern before a retained context is rejected
-    when later value patterns follow. A result that needs a wrapper after
-    the patterns is rejected.
+    when later value patterns follow (`RetainedContextPattern`). A result
+    that needs a wrapper after the patterns is rejected
+    (`RetainedResultWrapper`). Not reproduced at a08c651436; needs a
+    program.
   - Nested patterns on a retained field together with a later linear
     argument are rejected (test `NativeNestedRetainedLinearFail`).
   - A type-level `case` cannot match a nested pattern on a constructor with
     retained fields, for example `case m of { Just (MkBox Z) -> Int; _ -> Char }`.
   - The pattern-match checker can report a missing alternative that the
     branch cannot reach, when a Given mentions a family call such as
-    `plus n m`.
+    `plus n m` (`Note [Kind-dependent variables of a dependent case]` in
+    `GHC.Tc.Gen.Match`). Not reproduced at a08c651436; needs a program.
   - A record update is rejected for a field that a retained constructor and
-    an ordinary constructor share.
+    an ordinary constructor share (`RetainedRecordUpdate`). Not reproduced:
+    GHC rejects the declaration of such a record first (see L10).
 - **Where:** `GHC.Tc.Gen.Match`, `GHC.Tc.Gen.Pat`, `GHC.Tc.Gen.HsType`
   (type `case`) and `GHC.Tc.Gen.Expr` (record update).
 - **Workaround:** bind a retained field with a variable, and match the
@@ -411,23 +437,51 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     promoted constructor with a matchable arrow, such as `FNode S FLeaf`;
   - a mutually recursive group in which one function needs a result-case
     continuation, and mutually recursive large eliminations;
-  - a local function that applies a constructor (`h x = S x`), and a
-    recursive local function;
+  - a recursive local function, for example `sz n = go n where go (S m) = S (go m)`
+    with the open call `sz (S n) :~: S (sz n)` (GHC-83865). The closed call
+    reduces. A non-recursive local function that applies a constructor
+    reduces (test `LocalConstructorFunction`);
   - a large elimination that a GHCi `let` defines (a declaration works);
   - a non-structural local function in a module with `-XStrict`, `-fhpc`
     or a `SPECIALISE` pragma: GHC refuses it instead of using the opaque
-    head (compare L2);
-  - a function with a class constraint, such as `sz :: Show a => a -> Nat`
-    (GHC-70565); a class method call as a retained index that a later type
-    must reduce; an instance method of the same module as a retained index
-    (compare L5);
+    head (`TcRnNoSourceTable`, GHC-83865 or GHC-68947; compare L2). A soundness check causes this limit. Under
+    these options the compiled code can disagree with the open evaluator, so
+    GHC does not demote the function. See
+    `Note [Fallback for uncertified local source functions]` in
+    `GHC.Tc.Gen.SourceTable`. This is a design item, not a missing case
+    (tests `NativeSameModSpecialisePlug` and `NativeSameModHpcReject`);
+  - a call of a function with a class constraint, such as
+    `szN :: Show a => a -> Nat -> Nat`, when an argument is open
+    (`szN True n :~: S n`, GHC-68947). A closed call reduces. Also a class
+    method call as a retained index that a later type must reduce, and an
+    instance method of the same module as a retained index (compare L5);
   - a function-valued argument that mentions a rigid variable, for example
     `app (kon y) Z :~: y`;
   - a call of an imported library function through a synonym parameter,
     for example `type Space (c :: Char) = isSpace c` with
-    `Space ' ' :~: True`. The direct call `isSpace ' ' :~: True` reduces;
+    `Space ' ' :~: True` (GHC-83865). The direct call `isSpace ' ' :~: True`
+    reduces;
+  - a call of an imported function without a source table, such as
+    `Data.Char.toUpper`, `toLower`, `isDigit` or `isSpace`, when the
+    argument is not closed. A closed call reduces
+    (`toUpper 'a' :~: 'A'`). An open call with a Given does not reduce:
+    `(c ~ 'q') => toUpper c :~: 'Q'` reports GHC-05617. So a constraint
+    such as `(toUpper c ~ uc, KnownChar uc)` does not reduce for a known `c`
+    that arrives later;
   - a polymorphic function at an existential package whose payload
-    mentions a stuck type family (GHC-91028).
+    mentions a stuck type family (GHC-91028). For example, with
+    `type family H (n :: Nat) :: Nat` and
+    `type HiddenH = exists (b :: Nat) | Flag (H b)`, the binding
+    `hh :: HiddenH; hh = undefined` reports GHC-91028
+    (`Note [Closed existential packages in type inference]` in
+    `GHC.Core.Type`);
+  - a synonym in a mutually recursive group that contains a class, when the
+    synonym has no complete kind signature and its kind needs inference. For
+    example, a group of `type S3 = Map (Either Dummy)`, a class `C` and
+    `data Dummy = forall a. C a => Dummy a` reports GHC-83865
+    (`Unmatchable` against `Matchable`). A group with only data
+    declarations works. Kind inference for synonyms covers only a singleton
+    group (`GHC.Tc.TyCl`). Give the synonym a complete kind signature.
 - **Where:** `GHC.Tc.Gen.SourceClosure`, `GHC.Tc.Gen.SourceTable`,
   `GHC.Tc.Gen.OpenTypeEval` and `GHC.Tc.Module`.
 - **Status:** Open.
@@ -435,10 +489,15 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
 ## L15. Closed evaluation and imported tables
 
 - **Limit:**
-  - A call that needs closed execution uses an opaque head in quotations,
-    splices, hs-boot files and Backpack signatures.
+  - A call that needs closed execution is an error in a typed quotation
+    (GHC-70565, "Closed calls in types are only supported outside quotations
+    and splices"). The same call in a signature outside the quotation works.
+    Splices, hs-boot files and Backpack signatures have not been probed.
+  - An imported function without a source table, such as `Data.Char.toUpper`,
+    reduces only in a closed call. See L14.
   - With `ExplicitLevelImports`, GHC rejects a closed call of an imported
-    function in a type.
+    function in a type when the call needs closed execution (GHC-70565). A
+    call with checked equations works.
   - The JavaScript external interpreter cannot run a closed call of the
     same module.
   - An importer's orphan rewrite rule on a boot-library function, such as
@@ -456,7 +515,14 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   retained argument. A function-valued retained argument must be an
   unrestricted local function or a named unary function with checked
   equations.
-- **Workaround:** in GHCi, bind the index inside the expression.
+  A call of an ordinary function is rejected as a retained argument in the
+  step function of a typed lambda calculus. The beta clause `Stepped (substE LZ e2 body) Refl` fails
+  (GHC-83605, "GHC cannot use this expression as a retained index"). With
+  `let e' = substE LZ e2 body`, the solver does not refine `eval` through
+  the dependent case (GHC-05617). The test `TerminatingStlcEval` covers
+  only the three clauses without the beta step.
+- **Workaround:** in a module, bind the index with `let m = S Z in f m ...`.
+  This also fails in GHCi (GHC-83865). Write the index inline in GHCi.
 - **Status:** Open.
 
 ## L17. Compiler options and backends
@@ -466,7 +532,9 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   `-fprof-auto`, `-fprof-callers`, `-fprof-late`), an active `latePlugin`,
   and the JavaScript backend. Opaque call refinement is rejected under
   `-fhpc`, `-prof` or source notes. An `INLINE` or `INLINABLE` pragma whose
-  template contains unsupported retained Core is an error (GHC-92256).
+  template contains unsupported retained Core is an error (GHC-92256; the
+  check is in `GHC.HsToCore.Binds`; not reproduced at a08c651436, needs a
+  program).
 - **Where:** `GHC.Driver.Main.Hsc`, `GHC.Driver.Main.Compile` and
   `GHC.HsToCore.Binds`.
 - **Status:** Open (test `NativeUnsupportedOptionFail`).
@@ -478,9 +546,11 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     a dependent `case` does not refine, and constructor equations with later
     retained arguments are rejected. An untyped quotation cannot contain a
     constructor pattern in a type `let`.
-  - `reify` fails for a retained constructor with a strict or unpacked
-    field after a telescope binder, and for a retained type that contains a
-    scoped dictionary or a term application.
+  - `reify` succeeds for a retained constructor with a strict or unpacked
+    field. But `reify 'MkT` returns a `DataConI` in which a `foreach` binder
+    is an ordinary arrow, while `reify ''T` shows the `foreach`. The
+    `DataConI` type loses the binder. A retained type that contains a scoped
+    dictionary or a term application has not been probed.
   - Template Haskell has no representation for a class method header, or
     for a modifier other than an arrow modifier.
 - **Where:** `GHC.Tc.Gen.Splice`, `GHC.Rename.HsType` and
@@ -496,6 +566,11 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   - an `exists` body of a kind other than `Type`;
   - substitution of `let`-bound variables in the type of a `let` expression;
   - the `@Pack` form with `(/\#)`;
+  - a constructor whose result index uses a later type binder under a type
+    constructor, or whose index changes kind without being the binder itself
+    (GHC-83605, "the result index cannot use this later type binder"). For
+    example, `AtM :: foreach (n :: Nat) -> forall (i :: Fin n) -> AtM n (Just i)`.
+    The direct form `At n i` works;
   - a wildcard as the name of a local type synonym (`let type _ = n`,
     GHC-47568).
 - **Workaround:** use `withEvidence`, `discardEvidence` or a `MkCPair`
