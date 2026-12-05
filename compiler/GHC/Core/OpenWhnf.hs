@@ -12,6 +12,7 @@ module GHC.Core.OpenWhnf
   , checkedMultiplicityCast
   , openFamilyReduction
   , openDataConFieldTypes, openIndexedDataCon, openRetainedDataCon, openReadbackM, OpenReadbackFailure(..)
+  , appliedKind, checkedPromoted
   , isOpenPrimitiveResultKind, boxedFloatingLiteralType
   , openExprEqM
   , neutralRigidVar
@@ -19,6 +20,7 @@ module GHC.Core.OpenWhnf
 
 import GHC.Prelude
 
+import Control.Applicative ((<|>))
 import Control.Monad (foldM, guard)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT, runExceptT, throwE, withExceptT)
@@ -41,6 +43,7 @@ import GHC.Core.DataCon
   , dataConRepArgTys, dataConExTyCoVars, dataConTagZ, eqSpecPair
   , dataConRepArgBinders, dataConStupidTheta, dataConImplBangs
   , dataConWrapId_maybe, dataConUserTyVars, dataConUnivTyVars
+  , dataConHasPromotedRetainedCon, promoteDataCon, promotedDataConMatchabilityArgs
   , instRetainedFieldType, mkPromotedDataConApp, retainedWitnessPayloads
   , isBanged, isTypeDataCon, isVanillaDataCon )
 import GHC.Core (Alt(..), AltCon(..), Bind(..), CoreAlt, CoreExpr, Expr(..), collectArgs, isTyCoArg, mkApps)
@@ -50,7 +53,8 @@ import GHC.Core.Subst (Subst, extendCvSubst, extendTvSubst, mkEmptySubst, substE
 import GHC.Core.TyCo.Compare (eqType, eqTypeIgnoringMultiplicity, eqTypes)
 import GHC.Core.TyCon
   ( closedFamilyTyConCoAxiom_maybe, isBoxedDataTyCon, isClassTyCon
-  , isNewTyCon, isUnaryClassTyCon, newTyConCo_maybe, tyConDataCons, tyConResKind, tyConSingleDataCon_maybe )
+  , isNewTyCon, isUnaryClassTyCon, newTyConCo_maybe, tyConDataCons, tyConKind, tyConResKind
+  , tyConSingleDataCon_maybe )
 import GHC.Core.TyCo.Rep
   ( Coercion(..), MCoercion(MRefl), Type(LitTy, TermVarTy)
   , TyLit(DoublePrimTyLit, FloatPrimTyLit, IntPrimTyLit, WordPrimTyLit)
@@ -59,9 +63,9 @@ import GHC.Core.TyCo.Rep
 import GHC.Core.TyCo.FVs (anyFreeVarsOfType, noFreeVarsOfType, tyCoVarsOfTypeList)
 import GHC.Core.Type
   ( FunTyFlag(FTF_T_T), Kind, Type, isConstraintLikeKind, isLiftedTypeKind, isManyTy, isOneTy
-  , mkAppTy, mkCastTy, mkCharLitTy, mkTyConApp, mkTyVarTy
+  , mkAppTy, mkCastTy, mkCharLitTy, mkTyConApp, mkTyVarTy, piResultTy, piTyBinderType
   , repGetTyVar_maybe, replaceTermVarInType, splitAppTy_maybe, splitForAllForAllTyBinders
-  , splitFunTy_maybe, splitTyConApp_maybe
+  , splitFunTy_maybe, splitPiTy_maybe, splitTyConApp_maybe
   , substTyWith, tyCoVarsOfType, typeKind )
 import GHC.Core.Utils (exprType, findAlt)
 import GHC.Float (castDoubleToWord64, castFloatToWord32)
@@ -977,6 +981,40 @@ openIndexedDataCon con kind source_args = do
     guard (length expected == dataConRepArity con && length expected == length rep_kinds &&
            and (zipWith eqType expected rep_kinds))
     pure (tys, proofs, field_kinds)
+
+-- | The kind of a head of the given kind applied to the arguments. Return
+-- Nothing if an argument has the wrong kind or the kind is not a Pi type
+-- (for example a retained 'DepFunTy').
+appliedKind :: Kind -> [Type] -> Maybe Kind
+appliedKind kind [] = Just kind
+appliedKind kind (arg : rest) = do
+    (_, binder, _) <- splitPiTy_maybe kind
+    guard (typeKind arg `eqType` piTyBinderType binder)
+    appliedKind (piResultTy kind arg) rest
+
+-- | The promoted constructor applied to its user type arguments and its
+-- fields, if the result has the given kind. The constructor can be
+-- ordinary, an indexed GADT constructor or a promotable retained
+-- constructor.
+checkedPromoted :: DataCon -> Kind -> [Type] -> [Type] -> Maybe Type
+checkedPromoted con kind source fields = do
+    (tc, parameters) <- splitTyConApp_maybe kind
+    guard (tc == dataConTyCon con)
+    let value = mkPromotedDataConApp con (source ++ fields)
+        vanilla = do
+          expected <- traverse (`lookup` zip (dataConUnivTyVars con) parameters) (dataConUserTyVars con)
+          guard (eqTypes expected source)
+          openDataConFieldTypes con parameters
+        -- A later field kind can mention an earlier field. Check the
+        -- arguments against the promoted telescope one at a time.
+        -- See Note [Retained constructor fields in indexed tables] in
+        -- GHC.Tc.Gen.SourceClosure.
+        retained = do
+          guard (dataConHasPromotedRetainedCon con)
+          _ <- appliedKind (tyConKind (promoteDataCon con)) (promotedDataConMatchabilityArgs con ++ source ++ fields)
+          pure (map typeKind fields)
+    expected <- vanilla <|> (\(_, _, tys) -> tys) <$> openIndexedDataCon con kind source <|> retained
+    value <$ guard (eqTypes (map typeKind fields) expected && typeKind value `eqType` kind)
 
 {- Note [Observing indexed constructor cases]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
