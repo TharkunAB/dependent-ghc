@@ -592,6 +592,16 @@ test('ClosedEvalNestedNumeralO2',
 test('NativeRetainedFullLaziness', normal, compile, ['-O2 -dcore-lint -dstg-lint'])
 test('UninterpTablePreInline', normal, compile, ['-O2 -dcore-lint -dstg-lint'])
 test('SpecConstrDepRuleMatch', normal, compile, ['-O2 -dcore-lint -dstg-lint'])
+test('RetainedFieldTable',
+     [extra_files(['RetainedFieldTableLib.hs'])],
+     multimod_compile, ['RetainedFieldTable', '-v0 -O0 -dcore-lint'])
+test('RetainedFieldTableO1',
+     [only_ways(['normal']), extra_files(['RetainedFieldTableLib.hs', 'RetainedFieldTable.hs'])],
+     multimod_compile, ['RetainedFieldTable', '-v0 -O1 -dcore-lint'])
+test('RetainedFieldTableO2',
+     [only_ways(['normal']), extra_files(['RetainedFieldTableLib.hs', 'RetainedFieldTable.hs'])],
+     multimod_compile, ['RetainedFieldTable', '-v0 -O2 -dcore-lint'])
+test('RetainedFieldTableDecline', normal, compile, ['-O2 -dcore-lint'])
 test('IndexedFloatedConstant',
      [only_ways(['normal']), extra_files(['IndexedFloatedConstant.hs'])],
      makefile_test, ['IndexedFloatedConstant'])
