@@ -611,3 +611,12 @@ test('IndexedInlinedHelperO1',
 test('IndexedInlinedHelperO2',
      [only_ways(['normal']), extra_files(['IndexedInlinedHelperLib.hs', 'IndexedInlinedHelper.hs'])],
      multimod_compile, ['IndexedInlinedHelper', '-v0 -O2 -dcore-lint'])
+test('GadtFixedIndexTable',
+     [extra_files(['GadtFixedIndexTableLib.hs'])],
+     multimod_compile, ['GadtFixedIndexTable', '-v0 -O0 -dcore-lint'])
+test('GadtFixedIndexTableO1',
+     [only_ways(['normal']), extra_files(['GadtFixedIndexTableLib.hs', 'GadtFixedIndexTable.hs'])],
+     multimod_compile, ['GadtFixedIndexTable', '-v0 -O1 -dcore-lint'])
+test('GadtFixedIndexTableO2',
+     [only_ways(['normal']), extra_files(['GadtFixedIndexTableLib.hs', 'GadtFixedIndexTable.hs'])],
+     multimod_compile, ['GadtFixedIndexTable', '-v0 -O2 -dcore-lint'])

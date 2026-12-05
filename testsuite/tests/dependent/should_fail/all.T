@@ -1127,3 +1127,6 @@ test('NativeOpenCharPairWrong',
      [extra_files(['../should_run/NativeOpenCharReadbackProvider.hs']),
       grep_errmsg(r'(GHC-[0-9]{5})', [1])],
      multimod_compile_fail, ['NativeOpenCharPairWrong', '-XGHC2024 -O0 -v0'])
+test('GadtFixedIndexStrictFail',
+     [extra_files(['GadtFixedIndexStrictLib.hs'])],
+     multimod_compile_fail, ['GadtFixedIndexStrictFail', '-v0 -O0 -dcore-lint'])
