@@ -155,7 +155,11 @@ Sabel, and Machkasova, LMCS 2015):
      and from final Core, because after CSE the final RHS can be another
      function (`countR = sizeR`). A tidied Id has no rules, so the check
      reads the rules of this module from 'tcg_rules'. If the final RHS
-     compiles but its rows do not agree, GHC publishes no table. In a
+     compiles but its rows do not agree, GHC publishes no table. The
+     compiler of the final RHS uses the desugared rows as hints for an
+     inlined helper, so a final RHS that does not agree with a hint does
+     not compile, and the desugared rows stand in for it. This is sound
+     under the same conditions. In a
      mutually recursive group, the desugared rows stand in only for the
      members whose final RHS does not compile.
   2. Constructor fields and scrutinized branches must stay lazy.
