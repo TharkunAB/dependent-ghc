@@ -26,9 +26,6 @@ instance Diagnostic DsMessage where
   diagnosticMessage opts = \case
     DsUnknownMessage (UnknownDiagnostic f _ m)
       -> diagnosticMessage (f opts) m
-    DsRetainedPackagePatterns
-      -> mkSimpleDecorated $
-           text "Retained package matches require prefix patterns with bare variable retained fields and unrestricted multiplicity."
     DsLinearRetainedPackageRows
       -> mkSimpleDecorated $
            vcat [ text "These equations require separate matches of a linear retained package."
@@ -291,7 +288,6 @@ instance Diagnostic DsMessage where
 
   diagnosticReason = \case
     DsUnknownMessage m          -> diagnosticReason m
-    DsRetainedPackagePatterns   -> ErrorWithoutFlag
     DsLinearRetainedPackageRows -> ErrorWithoutFlag
     DsRetainedInlinePragma{}    -> ErrorWithoutFlag
     DsEmptyEnumeration          -> WarningWithFlag Opt_WarnEmptyEnumerations
@@ -327,7 +323,6 @@ instance Diagnostic DsMessage where
 
   diagnosticHints = \case
     DsUnknownMessage m          -> diagnosticHints m
-    DsRetainedPackagePatterns   -> noHints
     DsLinearRetainedPackageRows -> noHints
     DsRetainedInlinePragma{}    -> noHints
     DsEmptyEnumeration          -> noHints

@@ -39,7 +39,7 @@ import GHC.Tc.Types.Evidence ( EvBind(..), TcEvBinds(EvBinds), isIdHsWrapper )
 import GHC.Tc.Utils.TcType
 import GHC.Core.Multiplicity
 import GHC.HsToCore.Monad
-import GHC.HsToCore.Errors.Types (DsMessage(DsRetainedPackagePatterns, DsLinearRetainedPackageRows))
+import GHC.HsToCore.Errors.Types (DsMessage(DsLinearRetainedPackageRows))
 import GHC.HsToCore.Utils
 import GHC.Core ( CoreExpr, Expr(Var), splitNativeIndexedPatternEvidence )
 import GHC.Core.TyCo.Rep ( Type(DepFunTy, ForAllTy, FunTy, ft_mult, ft_af, ft_res) )
@@ -570,8 +570,10 @@ matchOneConLike scrut vars ty (eqn1 :| eqns)   -- All eqns for a single construc
     select_indexed_field (L _ (SigPat _ pat _)) = select_indexed_field pat
     select_indexed_field (L _ pat) = selectMatchVar ManyTy pat
 
+    -- See Note [Retained constructor patterns are prefix] in GHC.Tc.Gen.Pat.
     package_error :: DsM a
-    package_error = failWithDs DsRetainedPackagePatterns
+    package_error = pprPanic "matchOneConLike: retained pattern does not fit the fields"
+                             (ppr con1)
 
     con_pat_args :: Pat GhcTc -> HsConPatDetails GhcTc
     con_pat_args (ConPat { pat_args = args }) = args

@@ -37,7 +37,6 @@ import {-# SOURCE #-} GHC.HsToCore.Binds (dsHsWrapper)
 import GHC.HsToCore.Utils (isTrueLHsExpr, selectMatchVar, decideBangHood)
 import GHC.HsToCore.Match.Literal (dsLit, dsOverLit)
 import GHC.HsToCore.Monad
-import GHC.HsToCore.Errors.Types (DsMessage(DsRetainedPackagePatterns))
 import GHC.Core.TyCo.Rep
 import GHC.Core.TyCo.Compare( eqType )
 import GHC.Core.Type
@@ -346,7 +345,8 @@ desugarConPatOut x con univ_tys ex_tvs dicts con_args
   | RealDataCon dc <- con, not (null (dataConRepArgBinders dc))
   = case con_args of
       PrefixCon _ ps -> go_field_pats (map (hsPatType . unLoc) ps) (zip [0..] ps)
-      _ -> failWithDs DsRetainedPackagePatterns
+      -- See Note [Retained constructor patterns are prefix] in GHC.Tc.Gen.Pat.
+      _ -> pprPanic "desugarConPatOut: retained pattern not in prefix form" (ppr dc)
   | otherwise = case con_args of
     PrefixCon _ ps                   -> go_field_pats arg_tys (zip [0..] ps)
     InfixCon  _ p1 p2                -> go_field_pats arg_tys (zip [0..] [p1,p2])
