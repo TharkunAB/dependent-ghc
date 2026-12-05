@@ -375,6 +375,27 @@ Proposal #378 does not discuss this topic.
   `NativeRetainedFamilyField`, `NativeRetainedFamilyResult`,
   `NativeRetainedFamilyBadEquality`, and `NativeRetainedFamilyClassPromotion`.
 
+### C7. A constructor with a fixed result index in a source table
+
+- **Sources:** Proposal #378 lets a type use a term function. It does not
+  say how GHC builds the equations of a function whose body applies a GADT
+  constructor such as `TVar :: Nat -> Tm STy`.
+- **Resolution:** A function such as `mkVar :: Nat -> Tm STy` with
+  `mkVar y = TVar y` gets the equation `mkVar y = 'TVar y`. The promoted
+  constructor takes the user type variables of the constructor. A match of
+  the original result type against the result type of the function gives
+  them. Core can apply the wrapper or the worker. A worker application
+  must have nominal, reflexive proofs.
+- **Reason:** The promoted constructor has the type that the user wrote,
+  not the type of the worker. The match makes sure that the equation has
+  the same constructor arguments as the Core application.
+- **Boundary:** A constructor with a strict field, a context, or a
+  retained field, and a data instance constructor, give no equation in
+  this form.
+- **Status:** Implemented. See `Note [Constructors with an equality
+  specification in tables]` in `GHC.Tc.Gen.SourceTable`, and the tests
+  `GadtFixedIndexTable` and `GadtFixedIndexStrictFail`.
+
 ## E. Extensions
 
 ### E1. `DependentTypes` and list and tuple puns

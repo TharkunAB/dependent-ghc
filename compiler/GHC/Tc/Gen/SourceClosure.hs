@@ -71,7 +71,7 @@ import GHC.Hs.Utils (CollectFlag(CollNoDictBinders), collectHsBindBinders)
 import GHC.Tc.Errors.Types (RetainedQuantificationError(RetainedSourceRule), TcRnMessage(..))
 import GHC.Tc.Gen.SizeChange (SizeArg(..), SizePat(..), basicSct, callGraph, checkSctGraphs)
 import GHC.Tc.Gen.SourceTable
-  ( currentImportedId, hasSourceMethodRule, isNominalStructuralSource, ordinaryImport
+  ( currentImportedId, hasSourceMethodRule, isNominalStructuralSource, isReflexiveNominalProof, ordinaryImport
   , rebuildSourceFamilyWith, sourceEquationDatatypes, sourceTableCallees, sourceTableOwner
   , tidySourceAxBranch, visibleSourceMethodRules )
 import GHC.Tc.TyCl.Build (buildDataCon, newImplicitBinder, newTyConRepName)
@@ -866,16 +866,14 @@ indexedConstructor specialize callee args = do
     let (erased, values) = span Core.isTyCoArg args
         (tys, proofs) = span (isJust . indexedTypeArg) erased
     types <- traverse (fmap specialize . indexedTypeArg) tys
-    let okProof (Core.Coercion co) = coercionRole co == Nominal &&
-          specialize (coercionLKind co) `eqType` specialize (coercionRKind co)
-        okProof _ = False
     (con, supplied) <- case isDataConWrapId_maybe callee of
       Just con -> (con, types) <$ guard (null proofs)
       Nothing -> do
         con <- isDataConWorkId_maybe callee
         let variables = DC.dataConUnivTyVars con ++ DC.dataConExTyCoVars con
         (_, _, specs, [], _, _) <- pure (DC.dataConFullSig con)
-        guard (length variables == length types && length specs == length proofs && all okProof proofs)
+        guard (length variables == length types && length specs == length proofs &&
+               all (isReflexiveNominalProof specialize) proofs)
         (con,) <$> traverse (`lookup` zip variables types) (DC.dataConUserTyVars con)
     guard (length supplied == length (DC.dataConUserTyVars con))
     pure (con, supplied, values)

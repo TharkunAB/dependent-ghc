@@ -25,7 +25,7 @@ module GHC.Tc.Gen.SourceTable
   , pruneDeadNonRecLets, hasPendingTypedSplice, hasExprHole, toKindMatchableArrows, rebuildSourceFamilyWith, tidySourceAxBranch
   , visibleSourceMethodRules, unloadedSourceRuleHeads, hasSourceMethodRule, hasSourceMethodRuleAt
   , unfoldingTemplateOrDFun, readCachedTypeEvalBodies
-  , sourceEquationDatatypes, publicCaseType, ordinaryImport
+  , sourceEquationDatatypes, publicCaseType, ordinaryImport, isReflexiveNominalProof
   , sourceBinarySelector, sourceMapSelector, lookupSourceUnaryMethod, lookupSourceBinaryMethod, lookupSourceContainerMethod
   , SourceMethodPlan(..), lookupSourceClassMethod, lookupSourceDFunTree
   , dictionarySlotsMulti
@@ -89,7 +89,7 @@ import GHC.Core.TyCo.FVs (tyCoVarsOfTypeList, tyConsOfTypes)
 import GHC.Core.TyCo.Rep (Coercion(..), MCoercion(..), TyLit(IntPrimTyLit), Type(LitTy, TyConApp, AppTy, FunTy, TyVarTy, TermVarTy, DepFunTy, DepDictTy, ForAllTy, ExistsTy, CastTy))
 import GHC.Core.TyCon
 import GHC.Core.Type
-import GHC.Core.Unify (alwaysBindTv, tcMatchTys, tcUnifyTys)
+import GHC.Core.Unify (alwaysBindTv, tcMatchTy, tcMatchTys, tcUnifyTys)
 import GHC.Core.Utils (exprIsTrivial, exprType, findAlt, mergeAlts, stripTicksE, stripTicksTopE)
 import GHC.Data.Bag (emptyBag, isEmptyBag)
 import GHC.Data.FastString (fsLit)
@@ -391,6 +391,101 @@ freshSysTyVar occ kind = flip mkTyVar kind <$> newSysName (mkTyVarOcc occ)
 
 coreTypeArgs :: [Core.CoreExpr] -> Maybe [Type]
 coreTypeArgs = traverse (\case Core.Type ty -> Just ty; _ -> Nothing)
+
+{- Note [Constructors with an equality specification in tables]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A GADT constructor can fix an index of its result type:
+
+  data Tm (s :: Sort) where
+    TVar :: Nat -> Tm STy
+
+The worker of TVar has a universal type variable `s`, the equality
+specification `s ~ STy`, and a proof argument. The promoted constructor
+takes the user type variables of TVar (here none), not the universal
+ones. For `mkVar y = TVar y` at the type `Nat -> Tm STy`, desugared Core
+applies the wrapper, and the Simplifier can change it to the worker:
+
+  mkVar = \y -> $WTVar y
+  mkVar = \y -> TVar @STy @~<STy>_N y
+
+Both give the equation `T:mkVar y = 'TVar y`. 'conAppFields' accepts such
+an application at the expected type only when:
+
+  1. The constructor has no context, no retained field, no strict field,
+     and is not a data instance constructor.
+  2. A match of the original result type (`Tm STy`) against the expected
+     type binds each user type variable to its type argument in the
+     application. Thus the expected type gives the arguments of the
+     promoted constructor.
+  3. For the worker, the universal type arguments give the expected type,
+     and each proof argument is a nominal, reflexive coercion
+     ('isReflexiveNominalProof'). 'indexedConstructor' in
+     GHC.Tc.Gen.SourceClosure uses the same proof test.
+
+The proof test in item 3 is defensive. In well-typed Core, the two type
+checks in items 2 and 3 already make the two kinds of each proof equal.
+When the expected index differs from the index that the constructor fixes,
+Core casts the constructor application to the expected type, so the
+application does not have the expected type. For example
+`mkAt :: Nat -> Tm (sortOfB True)` gives
+`($WTVar y) |> Sub (Tm (Sym D:T:sortOfB[1]))`.
+
+'RhsCon' then holds the user type arguments, and the equation applies the
+promoted constructor to them.
+
+The wrapper is not a callee that needs its own table. Thus the callee list
+in 'sourceTableTyCons' leaves out the wrapper as well as the worker.
+-}
+
+-- | A proof argument that is a nominal, reflexive coercion after the given
+-- substitution.
+-- See Note [Constructors with an equality specification in tables].
+isReflexiveNominalProof :: (Type -> Type) -> Core.CoreExpr -> Bool
+isReflexiveNominalProof specialize (Core.Coercion co) =
+    coercionRole co == Nominal && specialize (coercionLKind co) `eqType` specialize (coercionRKind co)
+isReflexiveNominalProof _ _ = False
+
+-- | Check an application of the worker or the wrapper of a constructor at the
+-- expected type. Return the type arguments of the promoted constructor, and
+-- each field argument with its type.
+-- See Note [Constructors with an equality specification in tables].
+conAppFields :: Id -> DataCon -> Type -> [Core.CoreExpr] -> Maybe ([Type], [(Type, Core.CoreExpr)])
+conAppFields fun dc expected arguments
+  | is_worker, user == universals = do
+      let (type_args, fields) = splitAt (length universals) arguments
+      args <- coreTypeArgs type_args
+      guard (mkTyConApp tc args `eqType` expected)
+      kinds <- openDataConFieldTypes dc args
+      guard (lengthIs fields (length kinds))
+      pure (args, zip kinds fields)
+  | otherwise = do
+      let (_, exs, specs, theta, _, _) = dataConFullSig dc
+          variables = universals ++ exs
+      guard (not (null specs) && null theta && null (dataConStupidTheta dc) &&
+             null (dataConRepArgBinders dc) && not (any isBanged (dataConImplBangs dc)) &&
+             not (isTypeDataCon dc) && isNothing (tyConDataFamInst_maybe tc))
+      (user_args, fields) <- if is_worker
+        then do
+          let (type_args, rest) = splitAt (length variables) arguments
+              (proofs, fields) = splitAt (length specs) rest
+          tys <- coreTypeArgs type_args
+          guard (lengthIs tys (length variables) && lengthIs proofs (length specs) &&
+                 mkTyConApp tc (take (length universals) tys) `eqType` expected &&
+                 all (isReflexiveNominalProof id) proofs)
+          pure (map (substTyWith variables tys . mkTyVarTy) user, fields)
+        else do
+          let (type_args, fields) = splitAt (length user) arguments
+          (, fields) <$> coreTypeArgs type_args
+      match <- tcMatchTy (dataConOrigResTy dc) expected
+      let kinds = map (substTyWith user user_args . scaledThing) (dataConOrigArgTys dc)
+      guard (maybe False (eqTypes user_args) (traverse (lookupTyVar match) user) &&
+             lengthIs fields (length kinds) && all (isLiftedTypeKind . typeKind) kinds)
+      pure (user_args, zip kinds fields)
+  where
+    tc = dataConTyCon dc
+    universals = dataConUnivTyVars dc
+    user = dataConUserTyVars dc
+    is_worker = isJust (isDataConWorkId_maybe fun)
 
 {- Note [Caching verified source table uses]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -4690,15 +4785,10 @@ compileCoreEquations spec owner original_rhs = do
                       (c2, b2) <- checkLeaf seen_vs True allow_full st list_ty f2
                       pure (RhsCon (tupleDataCon Unboxed 2) [list_ty, list_ty] [c1, c2], b1 || b2)
 
-                (Core.Var worker, arguments) | Just dc <- isDataConWorkId_maybe worker -> do
-                  let tc = dataConTyCon dc; universals = dataConUnivTyVars dc
-                      (type_args, fields) = splitAt (length universals) arguments
-                  guard (public tc && dataConUserTyVars dc == universals)
-                  args <- coreTypeArgs type_args
-                  guard (all public_kind args && mkTyConApp tc args `eqType` expected)
-                  kinds <- openDataConFieldTypes dc args
-                  guard (lengthIs fields (length kinds))
-                  (children, b_flags) <- unzip <$> zipWithM (checkLeaf seen_vs True allow_full st) kinds fields
+                (Core.Var con_id, arguments) | Just dc <- isDataConId_maybe con_id -> do
+                  (args, fields) <- conAppFields con_id dc expected arguments
+                  guard (public (dataConTyCon dc) && all public_kind args)
+                  (children, b_flags) <- unzip <$> traverse (uncurry (checkLeaf seen_vs True allow_full st)) fields
                   pure (RhsCon dc args children, or b_flags)
 
                 (Core.Var callee, arguments) | Just table <- ccs_helper spec callee -> do
@@ -4760,15 +4850,10 @@ compileCoreEquations spec owner original_rhs = do
               child <- checkClosedConTree seen_vs closed_lets field_ty inner_expr
               pure (RhsCon dc args [child])
             _ -> case Core.collectArgs expr of
-              (Core.Var worker, arguments) | Just dc <- isDataConWorkId_maybe worker -> do
-                let tc = dataConTyCon dc; universals = dataConUnivTyVars dc
-                    (type_args, fields) = splitAt (length universals) arguments
-                guard (public tc && dataConUserTyVars dc == universals)
-                args <- coreTypeArgs type_args
-                guard (all public_kind args && mkTyConApp tc args `eqType` expected)
-                kinds <- openDataConFieldTypes dc args
-                guard (lengthIs fields (length kinds))
-                children <- zipWithM (checkClosedConTree seen_vs closed_lets) kinds fields
+              (Core.Var con_id, arguments) | Just dc <- isDataConId_maybe con_id -> do
+                (args, fields) <- conAppFields con_id dc expected arguments
+                guard (public (dataConTyCon dc) && all public_kind args)
+                children <- traverse (uncurry (checkClosedConTree seen_vs closed_lets)) fields
                 pure (RhsCon dc args children)
               (Core.Var v, ty_args)
                 | isNothing (isDataConWorkId_maybe v), all Core.isTypeArg ty_args, v `notElem` seen_vs ->
@@ -7171,9 +7256,12 @@ sourceTableTyCons local final_exports raw_binds = do
                 Just rhs -> do
                   rewritten <- rewriteCertifiedDictCalls env (prepare rhs)
                   let opt_rhs = prepare rewritten
+                      -- A constructor wrapper is not a callee. 'conAppFields'
+                      -- checks its application. See Note [Constructors with
+                      -- an equality specification in tables].
                       callees = exprSomeFreeVarsList
                         (\v -> isId v && isExternalName (idName v) && idName v /= idName owner &&
-                               not (v `hasKey` patErrorIdKey) && isNothing (isDataConWorkId_maybe v) && not (isBuiltin v))
+                               not (v `hasKey` patErrorIdKey) && isNothing (isDataConId_maybe v) && not (isBuiltin v))
                         opt_rhs
                   pure (Just (owner, Right (rhs, opt_rhs, callees), callees))
 
