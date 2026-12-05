@@ -419,6 +419,29 @@ Proposal #378 does not discuss this topic.
   tables]` in `GHC.Tc.Gen.SourceClosure`, and the test
   `ForeachResultIndexTable`.
 
+### C9. Rows from desugared Core for a late indexed table
+
+- **Sources:** Proposal #378 does not say from which Core GHC takes the
+  equations of a term function. An early table takes them from desugared
+  Core.
+- **Resolution:** A late indexed table (its module uses the owner in no
+  type) also compiles the final Core of the owner. If the final RHS does
+  not compile to rows, the desugared rows give the table. The conditions
+  are those of an early table: no HPC, no Core plugin or late plugin, and
+  no active rule of the module on the owner or a reachable helper. If the
+  final RHS compiles and its rows are different, the owner gets no table.
+- **Reason:** Under these conditions the Simplifier keeps the meaning of
+  the owner. At `-O1` it inlines helpers from other modules and changes
+  casts, so the final Core often does not compile to rows.
+- **Boundary:** More owners get a table at `-O1` and `-O2`. An owner whose
+  final RHS compiles to different rows gets no table. An example is
+  `sizeR` when CSE makes it an alias of `countR` and `countR` already has
+  a table.
+- **Status:** Implemented. See item 1 of `Note [Certifying a checked
+  source closure]` in `GHC.Tc.Gen.SourceClosure`, and the tests
+  `DesugaredRowsTable`, `DesugaredRowsNested`, `DesugaredRowsCse`,
+  `DesugaredRowsRuleFail` and `RetainedSortPick`.
+
 ## E. Extensions
 
 ### E1. `DependentTypes` and list and tuple puns

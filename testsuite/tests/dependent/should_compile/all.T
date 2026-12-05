@@ -647,3 +647,39 @@ test('OrdinaryCallerTableO1',
 test('OrdinaryCallerTableO2',
      [only_ways(['normal']), extra_files(['OrdinaryCallerTableLib.hs', 'OrdinaryCallerTable.hs'])],
      multimod_compile, ['OrdinaryCallerTable', '-v0 -O2 -dcore-lint'])
+test('DesugaredRowsTable',
+     [extra_files(['DesugaredRowsTableBase.hs', 'DesugaredRowsTableLib.hs'])],
+     multimod_compile, ['DesugaredRowsTable', '-v0 -O0 -dcore-lint'])
+test('DesugaredRowsTableO1',
+     [only_ways(['normal']), extra_files(['DesugaredRowsTableBase.hs', 'DesugaredRowsTableLib.hs', 'DesugaredRowsTable.hs'])],
+     multimod_compile, ['DesugaredRowsTable', '-v0 -O1 -dcore-lint'])
+test('DesugaredRowsTableO2',
+     [only_ways(['normal']), extra_files(['DesugaredRowsTableBase.hs', 'DesugaredRowsTableLib.hs', 'DesugaredRowsTable.hs'])],
+     multimod_compile, ['DesugaredRowsTable', '-v0 -O2 -dcore-lint'])
+test('DesugaredRowsNested',
+     [extra_files(['DesugaredRowsNestedLib.hs'])],
+     multimod_compile, ['DesugaredRowsNested', '-v0 -O0 -dcore-lint'])
+test('DesugaredRowsNestedO1',
+     [only_ways(['normal']), extra_files(['DesugaredRowsNestedLib.hs', 'DesugaredRowsNested.hs'])],
+     multimod_compile, ['DesugaredRowsNested', '-v0 -O1 -dcore-lint'])
+test('DesugaredRowsNestedO2',
+     [only_ways(['normal']), extra_files(['DesugaredRowsNestedLib.hs', 'DesugaredRowsNested.hs'])],
+     multimod_compile, ['DesugaredRowsNested', '-v0 -O2 -dcore-lint'])
+test('DesugaredRowsCse',
+     [extra_files(['DesugaredRowsCseLib.hs'])],
+     multimod_compile, ['DesugaredRowsCse', '-v0 -O0 -dcore-lint'])
+test('DesugaredRowsCseO1',
+     [only_ways(['normal']), extra_files(['DesugaredRowsCseLib.hs', 'DesugaredRowsCse.hs'])],
+     multimod_compile, ['DesugaredRowsCse', '-v0 -O1 -dcore-lint'])
+test('DesugaredRowsCseO2',
+     [only_ways(['normal']), extra_files(['DesugaredRowsCseLib.hs', 'DesugaredRowsCse.hs'])],
+     multimod_compile, ['DesugaredRowsCse', '-v0 -O2 -dcore-lint'])
+test('RetainedSortPick',
+     [extra_files(['RetainedSortPickLib.hs'])],
+     multimod_compile, ['RetainedSortPick', '-v0 -O0 -dcore-lint'])
+test('RetainedSortPickO1',
+     [only_ways(['normal']), extra_files(['RetainedSortPickLib.hs', 'RetainedSortPick.hs'])],
+     multimod_compile, ['RetainedSortPick', '-v0 -O1 -dcore-lint'])
+test('RetainedSortPickO2',
+     [only_ways(['normal']), extra_files(['RetainedSortPickLib.hs', 'RetainedSortPick.hs'])],
+     multimod_compile, ['RetainedSortPick', '-v0 -O2 -dcore-lint'])

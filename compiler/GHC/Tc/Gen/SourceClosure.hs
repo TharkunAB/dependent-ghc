@@ -66,14 +66,14 @@ import GHC.Data.Graph.Directed (Node(..), SCC(..), stronglyConnCompFromEdgedVert
 import GHC.Driver.Config (initSimpleOpts)
 import GHC.Driver.DynFlags (GeneralFlag(Opt_Hpc), HasDynFlags(getDynFlags))
 import GHC.Driver.Env (visibleSourceRuleHeads)
-import GHC.Driver.Plugins (hasActiveLatePlugins)
+import GHC.Driver.Plugins (hasActiveCorePlugins, hasActiveLatePlugins)
 import GHC.Hs.Utils (CollectFlag(CollNoDictBinders), collectHsBindBinders)
 import GHC.Tc.Errors.Types (RetainedQuantificationError(RetainedSourceRule), TcRnMessage(..))
 import GHC.Tc.Gen.SizeChange (SizeArg(..), SizePat(..), basicSct, callGraph, checkSctGraphs)
 import GHC.Tc.Gen.SourceTable
   ( currentImportedId, hasSourceMethodRule, isNominalStructuralSource, isReflexiveNominalProof, ordinaryImport
-  , rebuildSourceFamilyWith, sourceEquationDatatypes, sourceTableCallees, sourceTableKind, sourceTableOwner
-  , splitRequiredForeach, tidySourceAxBranch, visibleSourceMethodRules )
+  , rebuildSourceFamilyWith, sourceEquationDatatypes, sourceRuleOwners, sourceTableCallees, sourceTableKind
+  , sourceTableOwner, splitRequiredForeach, tidySourceAxBranch, visibleSourceMethodRules )
 import GHC.Tc.TyCl.Build (buildDataCon, newImplicitBinder, newTyConRepName)
 import GHC.Tc.Types (tcVisibleOrphanMods)
 import GHC.Tc.Utils.Env (tcLookupIdMaybe)
@@ -143,6 +143,21 @@ Sabel, and Machkasova, LMCS 2015):
      rule gives the error `RetainedSourceRule`. A traversal recipe
      (`$closure:`, `$substMap:`, `$weaken:`) must still be identical in
      desugared and post-Simplifier Core.
+
+     A late indexed table ('publishCheckedSourceClosures') also compiles
+     the final RHS of the owner. If the final RHS compiles, its rows must
+     agree with the desugared rows. If it does not compile, the desugared
+     rows stand in for it, under the same conditions as an early table:
+     no HPC, no Core plugin, no late plugin, no active user rule of this
+     module on the owner or a reachable helper, and only certified calls
+     in desugared Core. A rule does not give an error here; GHC only
+     publishes no table. The reachable helpers come from desugared Core
+     and from final Core, because after CSE the final RHS can be another
+     function (`countR = sizeR`). A tidied Id has no rules, so the check
+     reads the rules of this module from 'tcg_rules'. If the final RHS
+     compiles but its rows do not agree, GHC publishes no table. In a
+     mutually recursive group, the desugared rows stand in only for the
+     members whose final RHS does not compile.
   2. Constructor fields and scrutinized branches must stay lazy.
   3. Referenced source datatypes and constructors must be exported or ordinarily
      imported, with no active user `RULES` on the owner or reachable helpers.
@@ -2919,6 +2934,9 @@ publishCheckedSourceClosures original_binds final_binds final_types = do
         opts <- initSimpleOpts <$> getDynFlags
         visible <- visibleSourceMethodRules env
         rule_heads <- visibleClosureRuleHeads env
+        hpc <- goptM Opt_Hpc
+        hsc <- getTopEnv
+        th_plugins <- readTcRef (tcg_th_coreplugins env)
         let -- See Note [Export lists and published tables] in GHC.Tc.Gen.SourceTable.
             public tc = let n = tyConName tc
                         in nameModule_maybe n == here || isWiredInName n || ordinaryImport rdr_env n
@@ -2947,9 +2965,21 @@ publishCheckedSourceClosures original_binds final_binds final_types = do
               new_rhs <- lookupVarEnv fin_env actual
               guard (hasOnlyAllowedCalls (const False) allowed old_rhs && hasOnlyAllowedCalls floated allowed new_rhs)
             safe owner hs = all (\v -> (isNominalStructuralSource v || not (hasSourceMethodRule visible v)) && not (idName v `elemNameSet` rule_heads)) (owner : hs)
+            -- The conditions for rows from desugared Core. A tidied Id has
+            -- no rules, so 'safe' does not see the rules of this module.
+            -- See Note [Certifying a checked source closure], item 1.
+            local_rules = sourceRuleOwners (tcg_rules env)
+            desugaredCheck
+              | hpc || hasActiveCorePlugins hsc || not (null th_plugins) = Nothing
+              | otherwise = Just $ \allowed old hs -> do
+                  raw_rhs <- lookupVarEnv unopt_env old
+                  opt_rhs <- lookupVarEnv orig_env old
+                  guard (hasOnlyAllowedCalls (const False) allowed raw_rhs &&
+                         hasOnlyAllowedCalls (const False) allowed opt_rhs &&
+                         not (any ((`elemNameSet` local_rules) . idName) (old : hs)))
             init_tables = [(idName v, tc) | v <- typeEnvIds final_types ++ nonDetNameEnvElts imp_callees
                                           , Just tc <- [sourceTableId_maybe v]]
-        entries <- runClosureStage False public (map fst unoptimized) orig_env (Just fin_env)
+        entries <- runClosureStage False public (map fst unoptimized) orig_env (Just fin_env) desugaredCheck
                      lookupOwner lookupClosureRoot resolveDepId extDeps onlyCalls safe init_tables
         pure ([v | (v, _, _) <- entries], [tc | (_, tcs, _) <- entries, tc <- tcs])
 
@@ -2992,7 +3022,7 @@ sourceEarlyClosureTables group_owners definitions = do
             guard (hasOnlyAllowedCalls (const False) allowed raw_rhs && hasOnlyAllowedCalls (const False) allowed opt_rhs)
           init_tables = [(idName v, tc) | v <- group_owners ++ typeEnvIds (tcg_type_env env) ++ nonDetNameEnvElts imp_callees
                                         , Just tc <- [sourceTableId_maybe v]]
-      entries <- runClosureStage True public group_owners orig_env Nothing
+      entries <- runClosureStage True public group_owners orig_env Nothing Nothing
                    lookupOwner lookupClosureRoot resolveDepId extDeps onlyCalls (\_ _ -> True) init_tables
       pure ( [(v, tc) | (v, tc : _, _) <- entries]
            , [tc | (_, _ : rest, _) <- entries, tc <- rest]
@@ -3000,10 +3030,11 @@ sourceEarlyClosureTables group_owners definitions = do
 
 runClosureStage
   :: Bool -> (TyCon -> Bool) -> [Id] -> BindEnv -> Maybe BindEnv
+  -> Maybe ([Name] -> Id -> [Id] -> Maybe ())
   -> (Id -> Maybe Id) -> (Id -> Maybe Id) -> (Id -> Maybe Id)
   -> ((Name -> Bool) -> Id -> Id -> Maybe [Id]) -> ([Name] -> Id -> Id -> Maybe ())
   -> (Id -> [Id] -> Bool) -> [(Name, TyCon)] -> TcM [(Id, [TyCon], [Id])]
-runClosureStage is_early public candidates orig_env mb_fin_env
+runClosureStage is_early public candidates orig_env mb_fin_env desugared_check
                 lookupOwner lookupClosureRoot resolveDepId extDeps onlyCalls safe init_tables = do
     let sameId a b = idName a == idName b
         checkModScope shape = isNothing mb_fin_env ||
@@ -3129,6 +3160,22 @@ runClosureStage is_early public candidates orig_env mb_fin_env
     for_list = flip traverse
     sameId a b = idName a == idName b
 
+    -- Compile the final RHS of an owner. When it does not compile, the
+    -- desugared rows stand in for it, and the result carries the check of
+    -- the desugared calls and rules.
+    -- See Note [Certifying a checked source closure], item 1.
+    finalRows compile_final = do
+      fin_res <- lift (runMaybeT compile_final)
+      case fin_res of
+        Just (mb_fin_ci, mb_alias) -> pure (mb_fin_ci, mb_alias, Nothing)
+        Nothing -> (\check -> (Nothing, Nothing, Just check)) <$> MaybeT (pure desugared_check)
+
+    checkCalls mb_check base_allowed full_allowed mb_alias old actual hs = case mb_check of
+      Nothing -> do
+        onlyCalls full_allowed old actual
+        for_ mb_alias (onlyCalls base_allowed old)
+      Just check -> check full_allowed old hs
+
     collectReachableIdNames bind_env root = walk emptyVarSet emptyNameSet [root]
       where
         walk !_ acc [] = acc
@@ -3159,7 +3206,7 @@ runClosureStage is_early public candidates orig_env mb_fin_env
         guard (maybe True (intersectsNameSet deps) mb_new_names)
         orig_ci <- compileIndexedCore orig_env resolveTable Nothing Nothing old orig_rhs
         sem_callees <- MaybeT (pure (traverse resolveDepId (ci_table_callees orig_ci)))
-        (mb_fin_ci, mb_alias) <- case mb_fin_env of
+        (mb_fin_ci, mb_alias, mb_check) <- finalRows $ case mb_fin_env of
           Nothing -> pure (Nothing, Nothing)
           Just fin_env -> do
             raw_fin_rhs <- MaybeT (pure (lookupVarEnv fin_env actual))
@@ -3173,10 +3220,9 @@ runClosureStage is_early public candidates orig_env mb_fin_env
             base_allowed = idName old : map idName (workers ++ sem_callees)
             full_allowed = base_allowed ++ maybe [] (pure . idName) mb_alias
         hs <- MaybeT $ pure $ do
-          onlyCalls full_allowed old actual
-          for_ mb_alias (onlyCalls base_allowed old)
           local_hs <- extDeps isExternalName old actual
           let hs = [h | h <- nubBy sameId (sem_callees ++ local_hs), not (any (sameId h) workers)]
+          checkCalls mb_check base_allowed full_allowed mb_alias old actual hs
           hs <$ guard (safe actual hs)
         (v, tcs) <- MaybeT (publishCompiledIndexedM is_early public actual orig_ci mb_fin_ci hs)
         pure (v, tcs, hs)
@@ -3229,7 +3275,7 @@ runClosureStage is_early public candidates orig_env mb_fin_env
         orig_ci <- compileIndexedCore orig_env resolveTable' Nothing Nothing old orig_rhs
         guard (all (isNothing . snd) (ci_rows orig_ci))
         sem_callees <- MaybeT (pure (traverse resolveDepId (ci_table_callees orig_ci)))
-        (mb_fin_ci, mb_alias) <- case mb_fin_env of
+        (mb_fin_ci, mb_alias, mb_check) <- finalRows $ case mb_fin_env of
           Nothing -> pure (Nothing, Nothing)
           Just fin_env -> do
             raw_fin_rhs <- MaybeT (pure (lookupVarEnv fin_env actual))
@@ -3238,22 +3284,21 @@ runClosureStage is_early public candidates orig_env mb_fin_env
             f_ci <- compileIndexedCore fin_env resolveTable' Nothing (Just exp_brs) actual eff_fin_rhs
             guard (all (isNothing . snd) (ci_rows f_ci))
             pure (Just f_ci, mb_alias)
-        pure (orig_ci, mb_fin_ci, mb_alias, sem_callees, ph_tc)
+        pure (orig_ci, (mb_fin_ci, mb_alias, mb_check), sem_callees, ph_tc)
       let peer_names = [idName old | (old, _, _) <- group]
-          scc_callees = nubBy sameId (concat [cs | (_, _, _, cs, _) <- compiled])
-      hs_list <- flip traverse (zip group compiled) $ \((old, actual, _), (orig_ci, mb_fin_ci, mb_alias, sem_callees, _)) -> do
+          scc_callees = nubBy sameId (concat [cs | (_, _, cs, _) <- compiled])
+      hs_list <- flip traverse (zip group compiled) $ \((old, actual, _), (orig_ci, (mb_fin_ci, mb_alias, mb_check), sem_callees, _)) -> do
         let fin_w = mb_fin_ci >>= ci_mb_worker; orig_w = ci_mb_worker orig_ci
             workers = maybeToList orig_w ++ maybeToList fin_w
             base_allowed = peer_names ++ map idName (workers ++ scc_callees)
             full_allowed = base_allowed ++ maybe [] (pure . idName) mb_alias
         MaybeT $ pure $ do
-          onlyCalls full_allowed old actual
-          for_ mb_alias (onlyCalls base_allowed old)
           local_hs <- extDeps isExternalName old actual
           let hs = [h | h <- nubBy sameId (sem_callees ++ local_hs), not (any (sameId h) workers)]
+          checkCalls mb_check base_allowed full_allowed mb_alias old actual hs
           hs <$ guard (safe actual hs)
       terminating <- lift (getGblEnv >>= readTcRef . tcg_terminating)
-      let orig_brs_list = [[applyRow eq ph | (eq, _) <- ci_rows orig_ci] | (orig_ci, _, _, _, ph) <- compiled]
+      let orig_brs_list = [[applyRow eq ph | (eq, _) <- ci_rows orig_ci] | (orig_ci, _, _, ph) <- compiled]
           all_asserted  = all (\(old, _, _) -> idName old `elemNameSet` terminating) group
       guard (all (all validBranch) orig_brs_list)
       guard (all_asserted || checkMutualIndexedSct ph_tcs orig_brs_list)
@@ -3265,7 +3310,7 @@ runClosureStage is_early public candidates orig_env mb_fin_env
                 subst_tc tc = fromMaybe tc (lookupNameEnv subst_env (tyConName tc))
                 tied_tcs = map (rebuildSourceFamilyWith subst_tc) raw_tcs
             in tied_tcs
-          tied_orig = tieFamilies [orig_ci | (orig_ci, _, _, _, _) <- compiled]
+          tied_orig = tieFamilies [orig_ci | (orig_ci, _, _, _) <- compiled]
           sameTiedMutual orig_tc fin_tc = do
             orig_ax <- MaybeT (pure (closedFamilyTyConCoAxiom_maybe orig_tc))
             fin_ax  <- MaybeT (pure (closedFamilyTyConCoAxiom_maybe fin_tc))
@@ -3279,9 +3324,12 @@ runClosureStage is_early public candidates orig_env mb_fin_env
             if length orig_brs == length fin_brs
               then zipWithM_ sameIndexedRow orig_brs fin_brs <|> norm_ok
               else norm_ok
-      case traverse (\(_, mb_fin_ci, _, _, _) -> mb_fin_ci) compiled of
-        Nothing      -> pure ()
-        Just fin_cis -> zipWithM_ sameTiedMutual tied_orig (tieFamilies fin_cis)
+      -- A member whose final RHS does not compile uses its desugared rows.
+      -- The other members must still agree.
+      -- See Note [Certifying a checked source closure], item 1.
+      when (any (\(_, (mb_fin_ci, _, _), _, _) -> isJust mb_fin_ci) compiled) $
+        zipWithM_ sameTiedMutual tied_orig
+          (tieFamilies [fromMaybe orig_ci mb_fin_ci | (orig_ci, (mb_fin_ci, _, _), _, _) <- compiled])
       guard (all (\tc -> tc `elem` tied_orig || public tc) (sourceEquationDatatypes tied_orig))
       pure [ (setIdDetails actual (mkClosureOwnerDetails actual tc hs), [tc], hs)
            | ((_, actual, _), hs, tc) <- zip3 group hs_list tied_orig ]
