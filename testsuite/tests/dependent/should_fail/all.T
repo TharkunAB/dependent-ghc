@@ -1170,3 +1170,4 @@ test('EtaForgetDistinct',
      [extra_files(['../should_compile/EtaForgetBase.hs', '../should_compile/EtaForgetA.hs']),
       grep_errmsg(r'^(EtaForgetDistinct\.hs:\d+:\d+: error: \[GHC-[0-9]{5}\])', [1])],
      multimod_compile_fail, ['EtaForgetDistinct', '-v0'])
+test('ForallMatchabilityContext', normal, compile_fail, [''])
