@@ -4,7 +4,7 @@
 -- gets a source table. A later field type can mention the retained field.
 module RetainedFieldTableLib
   ( Nat (..), plus (..), arity (..)
-  , R (..), sizeR (..)
+  , R (..), sizeR (..), pickR (..)
   , Args (..), Tm (..), isVar (..), sizeTm (..), sizeArgs (..), shiftTm (..), shiftArgs (..)
   ) where
 
@@ -26,6 +26,12 @@ data R (n :: Nat) where
 sizeR :: forall {n :: Nat}. R n -> Nat
 sizeR RLeaf = Z
 sizeR (RNode _ t) = S (sizeR t)
+
+-- An equation can match a constructor on the retained field itself.
+pickR :: forall {n :: Nat}. R n -> Nat
+pickR RLeaf = Z
+pickR (RNode Z _) = S Z
+pickR (RNode (S k) t) = plus k (pickR t)
 
 -- The type of the second field mentions the retained field.
 data Args (m :: Nat) (n :: Nat) where

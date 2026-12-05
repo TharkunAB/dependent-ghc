@@ -28,7 +28,7 @@ import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMayb
 
 import GHC.Builtin.KnownKeys (patErrorIdKey)
 import GHC.Builtin.WiredIn.Types (manyDataConTy, matchableDataConTy, unmatchableDataConTy)
-import GHC.Core (CoreBind, CoreExpr, CoreRule)
+import GHC.Core (CoreBind, CoreExpr, CoreRule, isNativeIndexDataAlt, isNativeIndexedDataAlt)
 import qualified GHC.Core as Core
 import GHC.Core.Coercion (abstractNativeIndices, coercionLKind, coercionRKind, coercionRole)
 import GHC.Core.Coercion.Axiom
@@ -707,9 +707,25 @@ and test RetainedFieldTableDecline keeps each shape:
   * a function-valued retained field;
   * a constructor with two retained fields, because only one retained
     field is promoted (see Note [Promoting one retained witness] in
-    GHC.Core.DataCon);
-  * an equation that matches a constructor on the retained field itself,
-    for example `pick (QNode Z _)`.
+    GHC.Core.DataCon).
+
+An equation can match a constructor on the retained field itself, as in
+`pickR (RNode Z _)`. See Note [Native index proofs in indexed tables].
+-}
+
+{- Note [Native index proofs in indexed tables]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+An equation that matches a constructor on a retained field
+
+  pick (QNode Z _) = S Z
+
+gives a case on the retained field whose alternatives end with a virtual
+proof: Z co, where co :: TermVarTy retained_field ~# 'Z. See Note [Native
+indexed branch evidence] in GHC.Core. indexedAlt drops this last CoVar
+before it matches the binders against the constructor. The table
+equation comes from the pattern, so it does not need the proof. A cast
+in the branch body that uses the proof does not pass caseCoercion, and
+the table check then fails. It does not succeed wrongly.
 -}
 
 {- Note [Inlined helper case on a computed index]
@@ -791,7 +807,12 @@ retainedFieldTypes con values fields =
     witnesses = [(b, TermVarTy v) | (Just b, v) <- zip (DC.dataConRepArgBinders con) values]
 
 indexedAlt :: Id -> DC.DataCon -> [Var] -> Maybe (IndexedPattern, [Var])
-indexedAlt scrutinee con binders = do
+indexedAlt scrutinee con all_binders = do
+    -- See Note [Native index proofs in indexed tables].
+    binders <- case all_binders of
+      _ | isNativeIndexDataAlt con all_binders || isNativeIndexedDataAlt con all_binders
+        , proof : rev_ordinary <- reverse all_binders -> reverse rev_ordinary <$ guard (isCoVar proof)
+      _ -> pure all_binders
     let kind = varType scrutinee
     (tc, args) <- splitTyConApp_maybe kind
     (universals, exs, specs, [], fields, _) <- pure (DC.dataConFullSig con)
