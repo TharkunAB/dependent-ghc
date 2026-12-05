@@ -8248,6 +8248,17 @@ unmatchable. For example, with
 the field of 'FNode has the kind Nat %U -> Nat, and S in FNode S FLeaf
 becomes an eta family.
 
+A type variable can be a binder of the declaration that GHC checks, as g in
+
+  type V (g :: Nat %M -> Nat) = FNode g FLeaf
+
+Without a standalone kind signature, GHC infers the kind of V, and g is a
+TyVarTv during that inference. GHC accepts a TyVarTv as a capture of the
+eta family, as it accepts a skolem. The family definition uses a fresh
+copy of the variable, and only the application of the family mentions
+the TyVarTv. A TyVarTv unifies only with another type variable, so the
+application stays valid after zonking. GHC rejects other metavariables.
+
 Apply the rule only to the parameters of promoted term functions and to
 the visible arguments of promoted data constructors. Ordinary type families
 and type synonyms keep the rule of #242.
@@ -10797,7 +10808,9 @@ getOrCreateEtaForgetGeneral
   :: CtOrigin -> TcType -> TcKind -> TcKind -> [Bool] -> TcM (Maybe TcType)
 getOrCreateEtaForgetGeneral origin res_ty act_k exp_kind0 flags
   | let raw_fvs = tyCoVarsOfTypeList res_ty
-  , all (\v -> isTyVar v && not (isMetaTyVar v)) raw_fvs
+    -- A binder of a declaration header can be a TyVarTv.
+    -- See Note [Matchability forgetfulness in visible type applications].
+  , all (\v -> isTyVar v && (not (isMetaTyVar v) || isTyVarTyVar v)) raw_fvs
   , not (hasNativeDependentExpr (Core.Type res_ty))
   = do
       cur_mod <- tcg_mod <$> getGblEnv
