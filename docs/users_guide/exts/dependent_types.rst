@@ -1011,9 +1011,11 @@ during type checking::
     evenSum :: Prelude.odd (Prelude.sum '[2, 3, 5]) :~: 'False
     evenSum = Refl
 
-``base`` publishes checked character equations for ``Data.Char.toUpper``, so an
-exported constraint such as ``(Data.Char.toUpper c ~ uc, KnownChar uc)`` also
-reduces on concrete character arguments in downstream ``Haskell2010`` modules.
+A closed call of ``Data.Char.toUpper``, ``toLower``, ``isDigit`` or ``isSpace``
+reduces, as in ``toUpper 'x' :~: 'X'``. ``base`` publishes no checked equations
+for these functions. So an open call does not reduce. For example,
+``(toUpper c ~ uc, KnownChar uc)`` has no ``KnownChar`` instance for a known
+``c`` that arrives later, and an open call with a Given reports GHC-05617.
 Safe Haskell rejects closed bytecode execution during type checking.
 
 A call that GHC cannot reduce stays an opaque type that is equal only to
@@ -1241,7 +1243,7 @@ pragma, it reduces to ``Succ (Succ Zero)``.
       eval TT          = TTVal
 
   Mutually recursive functions over such types, such as a separate ``apply``,
-  are not supported yet.
+  work when each function has the pragma.
 - Without :extension:`DependentTypes`, GHC does not know the pragma. It warns
   under :ghc-flag:`-Wunrecognised-pragmas` and ignores it.
 

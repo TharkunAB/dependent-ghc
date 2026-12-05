@@ -613,7 +613,7 @@ termination.
       so the cast alone is not the cause. With `let e' = ...`, the solver does not refine
       `$case:eval v e2` through the dependent case on the retained `v`. Both are outside the
       certifier.
-    - A mutual `eval`/`apply` pair is not supported in the closure certifier. Inline `apply` instead.
+    - A mutual `eval`/`apply` pair works when both functions have the pragma.
 
 ## R. Runtime reflection
 

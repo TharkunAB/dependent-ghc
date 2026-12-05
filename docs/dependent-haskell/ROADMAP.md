@@ -178,8 +178,6 @@ gives the status of each entry. By roadmap card:
 
 Other open items:
 
-- Dependent binder annotations in applied type lambdas need separate
-  qualification (type-level lambdas, promote syntactic sugar).
 - Provisional specs [visible forall in pattern synonyms](specs/vdq-pattern-synonyms.md)
   and [visible class variables](specs/visible-class-variables.md) still require
   accepted GHC proposals before entering upstream GHC.

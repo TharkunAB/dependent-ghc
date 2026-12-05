@@ -365,7 +365,7 @@ as transport through a saturated family. Keep that proof in its own case.
 
 Use toIfaceTypeX for the function-value index. It retains the diagnostic free
 form when f is outside the telescope; the raw writer rejects that form.
-The wire encoding adds no axiom or tag. DepFunCo persistence remains gated.
+The wire encoding adds no axiom or tag. IfaceDepFunCo carries a dependent function coercion in an interface.
 -}
 
 toIfaceCoercion :: Coercion -> IfaceCoercion
