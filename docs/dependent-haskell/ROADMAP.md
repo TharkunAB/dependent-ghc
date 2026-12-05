@@ -168,13 +168,13 @@ gives the status of each entry. By roadmap card:
   literals (`L8`), and `Dependent Core language` formalization and
   termination-modality work.
 
-- **L10 to L21**: open limits in the promotion of retained constructors
+- **L10 to L22**: open limits in the promotion of retained constructors
   (L10), the domains of retained binders (L11), the positions of `foreach`
   (L12), pattern matching on retained values (L13), calls in types that do
   not reduce (L14), closed evaluation (L15), retained arguments (L16),
   compiler options and backends (L17), Template Haskell (L18), existential
   types (L19), visible `forall` in pattern synonyms (L20), and boot files
-  (L21).
+  (L21), and the totality and positivity checks (L22).
 
 Other open items:
 
