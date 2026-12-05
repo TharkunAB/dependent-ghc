@@ -447,6 +447,33 @@ RHSs or rules. Do not use simpleOptPgm: it runs ordinary occurrence analysis
 before simplification. Module tidying sets the final arities afterward.
 -}
 
+-- | Does the variable occur in the type of a lambda body?
+-- See Note [Type bodies in native beta reduction].
+bodyTypeMentions :: Var -> CoreExpr -> Bool
+bodyTypeMentions b body = case collectBinders body of
+  (_, Type {}) -> False
+  _            -> anyFreeVarsOfType (== b) (exprType body)
+
+{- Note [Type bodies in native beta reduction]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The native beta rule in simple_app checks if a binder occurs in the type
+of the lambda body. See Note [Restricted dependent simplification]. The
+body can be a type argument under lambdas. specUnfolding makes such a body
+for each type slot of a DFun unfolding:
+
+  (\@n (v :: NATTY n) -> TYPE (P n)) @(S Z) dx
+
+exprType is not defined for a type argument, so do not ask for its type.
+The other test, hasFreeVarInCoreAnnotations, scans the type argument and
+the types of the lambda binders. Thus it finds each occurrence of the
+binder.
+
+The specialiser makes this redex when it specialises a DFun at a
+dictionary that is not trivial. The dictionary gets its own let binding.
+If the dictionary contains native Core, the whole unfolding is native
+(simpleOptUnfolding in GHC.Core.Unfold.Make), so this pass simplifies it.
+-}
+
 simpleOptExprWith :: HasDebugCallStack => SimpleOpts -> Subst -> InExpr -> OutExpr
 -- See Note [The simple optimiser]
 simpleOptExprWith opts subst expr
@@ -886,7 +913,7 @@ simple_app env e0@(Lam {}) as0@(_:_)
       | soe_native env
       , isNativeClassDictionaryId b'
       , hasFreeVarInCoreAnnotations b body
-        || anyFreeVarsOfType (== b) (exprType body)
+        || bodyTypeMentions b body
       = let arg = simple_opt_clo (soeInScope env') a
         in case arg of
              Var actual | isNativeClassDictionaryId actual
@@ -909,7 +936,7 @@ simple_app env e0@(Lam {}) as0@(_:_)
       , isNativeIndexId b'
         || (isNativeOpaqueValueId b'
             && (hasFreeVarInCoreAnnotations b body
-                || anyFreeVarsOfType (== b) (exprType body)))
+                || bodyTypeMentions b body))
       -- See Note [Restricted dependent simplification].
       = let arg = simple_opt_clo (soeInScope env') a
         in case exprToNativeIndex arg of
