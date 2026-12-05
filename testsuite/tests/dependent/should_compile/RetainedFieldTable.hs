@@ -24,6 +24,12 @@ applyFNode = Refl
 sizeGNode :: forall (n :: Nat) (g :: Nat -> Nat) (v :: V (g Z)). sizeG (GNode g v :: G n) :~: S Z
 sizeGNode = Refl
 
+sizeRUNode :: forall (k :: Nat) (t :: RU). sizeRU (RUNode k t) :~: S (sizeRU t)
+sizeRUNode = Refl
+
+sizeRDNode :: forall (k :: Nat) (v :: V k). sizeRD (RDNode k v) :~: S k
+sizeRDNode = Refl
+
 sizeCon :: forall (n :: Nat) (k :: Nat) (as :: Args (arity k) n). sizeTm (Con k as) :~: S (sizeArgs as)
 sizeCon = Refl
 
