@@ -766,3 +766,9 @@ test('RetainedSortedDescO1',
 test('RetainedSortedDescO2',
      [only_ways(['normal']), extra_files(['RetainedSortedDescLib.hs', 'RetainedSortedDesc.hs'])],
      multimod_compile, ['RetainedSortedDesc', '-v0 -O2 -dcore-lint'])
+test('NativeLinearConUnfoldingO1',
+     [only_ways(['normal']), extra_files(['NativeLinearConUnfoldingLib.hs', 'NativeLinearConUnfolding.hs'])],
+     multimod_compile, ['NativeLinearConUnfolding', '-v0 -O1 -dcore-lint'])
+test('NativeLinearConUnfoldingO2',
+     [only_ways(['normal']), extra_files(['NativeLinearConUnfoldingLib.hs', 'NativeLinearConUnfolding.hs'])],
+     multimod_compile, ['NativeLinearConUnfolding', '-v0 -O2 -dcore-lint'])

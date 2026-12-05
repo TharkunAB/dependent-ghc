@@ -3579,7 +3579,9 @@ tcUnfoldingRhs source toplvl name declared_ty expr
             | otherwise -> liftIO $
                 displayLintResults logger doc
                                    (pprCoreExpr core_expr') (emptyBag, errs)
-    when (native && not (exprType core_expr' `eqType` declared_ty)) $
+    -- See Note [Multiplicities in the native unfolding type check].
+    let lint_flags = l_flags (initLintConfig dflags [])
+    when (native && not (lintEqType lint_flags (exprType core_expr') declared_ty)) $
       failIfM (text "Native interface unfolding does not match its declared type:" <+> ppr name
                $$ text "Declared type:" <+> ppr declared_ty
                $$ text "Unfolding type:" <+> ppr (exprType core_expr'))
@@ -3602,6 +3604,28 @@ tcUnfoldingRhs source toplvl name declared_ty expr
     bindingsVars ufm = mkVarSet $ nonDetEltsUFM ufm
       -- It's OK to use nonDetEltsUFM here because we immediately forget
       -- the ordering by creating a set
+
+{- Note [Multiplicities in the native unfolding type check]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A native unfolding must have the declared type of its Id. The check uses
+lintEqType, so it ignores multiplicities unless -dlinear-core-lint is on.
+Core Lint uses the same rule. See Note [Linting linearity] in
+GHC.Core.Lint.
+
+An unfolding can have a linear type where the Id has an unrestricted
+type. For example:
+
+  data T where
+    MkT :: (exists a. [a]) -> T
+
+  pattern Q :: (exists a. [a]) -> T
+  pattern Q xs = MkT xs
+
+The simple optimiser eta-reduces the builder to $bQ = MkT. The worker MkT
+has the type (exists a. [a]) %1 -> T, and $bQ has the type
+(exists a. [a]) -> T. A linear function can be used where an unrestricted
+function is expected, so the unfolding is correct.
+-}
 
 tcIfaceOneShot :: IfaceOneShot -> OneShotInfo
 tcIfaceOneShot IfaceNoOneShot = NoOneShotInfo
