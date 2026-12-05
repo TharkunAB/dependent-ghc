@@ -36,6 +36,7 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
 | L19 | Existential types | Open |
 | L20 | Visible `forall` in pattern synonyms | Open |
 | L21 | Boot and signature files | Open |
+| L22 | The totality and positivity checks | Open |
 
 ## L1. Promotion of a constructor with a post-field telescope
 
@@ -633,4 +634,212 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
 - **Limit:** a type family with class constraints in its kind cannot be
   declared in an hs-boot file or a Backpack signature.
 - **Where:** `GHC.Tc.TyCl`.
+- **Status:** Open.
+
+## L22. The totality and positivity checks
+
+- **Introduction:** `-ddump-totality` shows the verdict of each binding and
+  each non-positive datatype. `-Wnon-positive-datatypes`,
+  `-Wnon-total-bindings` and the group `-Wnon-total` warn about them.
+  `-fwrite-totality` records the verdicts in the interface. A run over
+  `dependent-libraries` at `-O1` finds 1442 of 2519 value bindings total.
+  Every limit below gives the verdict that `-ddump-totality` shows for a
+  minimal program. All verdicts are the same at `-O0` and `-O1`, and the
+  frozen and the promoted compiler agree (except where a bullet says
+  otherwise). The limits C1, C10 and C11 are design items. The others are
+  open for a fix.
+- **C1. An open type family in a field (design item).** An application of
+  an open family, or of a closed family without equations, counts as an
+  occurrence of every type constructor. The reason is sound: another module
+  can add a `type instance` that gives a negative occurrence. It also holds
+  behind a container at an existential variable. The users guide documents
+  the rule under `-Wnon-positive-datatypes`.
+
+  ```haskell
+  type family MorEq (a :: Type) (f :: a) (g :: a) :: Type
+  newtype EqMor a (f :: a) (g :: a) = MkEqMor (MorEq a f g)
+  data InitialMor a where
+    MkInitialMor :: forall a (u :: a). (foreach (v :: a) -> EqMor a v u) -> InitialMor a
+  ```
+
+  `-ddump-totality`: `datatype EqMor: non-positive` and
+  `datatype InitialMor: non-positive`. The same container at universal
+  parameters is accepted.
+- **C2. An existential of a kind that can hold types, in an index-only
+  position.** A field is rejected when it applies a kind-polymorphic
+  existential variable to an argument that carries another such variable,
+  or when it uses a promoted constructor of such variables. This holds also
+  when the position cannot hold a value.
+
+  ```haskell
+  data Assoc a where
+    MkAssoc :: forall a (op :: a -> a -> a). (foreach (x :: a) -> op (op x x) x :~: x) -> Assoc a
+  data PairView (u :: Type) (v :: Type) (p :: (u, v)) where
+    MkPairView :: forall {u :: Type} {v :: Type} {p :: (u, v)} (x :: u) (y :: v).
+                  (p :~: '(x, y)) -> PairView u v p
+  ```
+
+  Verdict: `datatype Assoc: non-positive` and `datatype PairView:
+  non-positive`. The same types with a single application `op x x`, or
+  with elements of a data kind such as `Bool`, are accepted.
+- **C3. An indexed type with an existential index in the recursive
+  occurrence and a parameter left of an arrow.**
+
+  ```haskell
+  data HC a b where
+    HCFn       :: (a -> b) -> HC a b
+    HCMapMaybe :: HC a b -> HC (Maybe a) (Maybe b)
+  ```
+
+  Verdict: `datatype HC: non-positive`. The type is strictly positive,
+  because `HC` never occurs left of an arrow. Without `HCFn` it is
+  accepted.
+- **C4. The type-level form of `absurd` in a closed family.** A family
+  without equations counts as opaque, also when its argument kind is empty.
+
+  ```haskell
+  type family Ev (s :: Sel) (x :: Type) (v :: Void) :: Type where
+    Ev 'SelVoid x v = absurd v
+    Ev 'SelId   x v = x
+  data UsesEv s (v :: Void) where
+    MkUsesEv :: (Ev s Int v :~: Ev s Bool v) -> UsesEv s v
+  ```
+
+  Verdict: `datatype UsesEv: non-positive`. The same family without the
+  `absurd` equation is accepted. So is a variant whose equation calls a
+  total function `constV :: a -> Void -> a`.
+- **C5. Derived `Eq` instances are not total.** The derived `(==)` of a
+  type with several constructors keeps an unreachable `patError` branch.
+  For a recursive type it also recurses through the dictionary.
+
+  ```haskell
+  data E k = B | K k | T deriving (Eq, Show)
+  data W = W Int deriving (Eq, Show)
+  ```
+
+  Verdict for a function `eqE x y = x == y` at `E Bool`:
+  `eqE: unknown (calls ‘$c==’, which is not total (missing cases: B))`. For
+  `eqW` at `W` (one constructor) it is `total`. A
+  hand-written instance with the same meaning is total. Derived `Show`
+  instances are `unknown` too (see C9).
+- **C6. Structural recursion under an equality constraint.**
+
+  ```haskell
+  allLeavesEq :: forall a. (a ~ Bool) => Tree -> a
+  allLeavesEq Leaf = True
+  allLeavesEq (Node l r) = allLeavesEq l && allLeavesEq r
+  ```
+
+  Verdict: `unknown (recursion does not decrease: ‘allLeavesEq’ ->
+  ‘allLeavesEq’)`. The same function without the constraint is `total`.
+  The value lambda is under a `case` on the evidence, so the check does
+  not see the matched value as a parameter.
+- **C7. A recursive call with a rebuilt GADT node that has an equality
+  field.**
+
+  ```haskell
+  data H (r :: N) where
+    E :: H Z
+    T :: forall {r :: N} (rr :: N). (r ~ S rr) => Int -> H rr -> H r
+  data SomeH where
+    MkSomeH :: H r -> SomeH
+
+  mergeR :: H r1 -> H r2 -> SomeH
+  mergeR E h = MkSomeH h
+  mergeR h E = MkSomeH h
+  mergeR (T x r1) (T y r2)
+    | x <= y = case mergeR r1 (T y r2) of MkSomeH m -> MkSomeH (T x m)
+    | otherwise = case mergeR (T x r1) r2 of MkSomeH m -> MkSomeH (T y m)
+  ```
+
+  Verdict: `mergeR: unknown (recursion does not decrease: ‘mergeR’ ->
+  ‘mergeR’ -> ‘mergeR’)`. The same code with the calls
+  `merge r1 h2` and `merge h1 r2`, where `h1@(T x r1)` and `h2@(T y r2)`
+  reuse the matched values, is `total`.
+- **C8. Coverage with a `foreach` index of an empty type.** For
+  `lookupA :: AllB k bs -> foreach (i :: Fin k) -> Box (lookupVec i bs)`
+  without a clause for `ANil`, `-Wincomplete-patterns` is silent, but the
+  totality check says `unknown (missing cases: ANil)`. The clause
+  `lookupC ANil i = case i of {}` is `total`, but then
+  `-Wincomplete-patterns` warns about `case i of {}`. The warning does not
+  use the Given `k ~ Zero`. With an ordinary (erased) `Fin k` argument the
+  same clause gives no warning. This is a program for the bullet on the
+  pattern-match checker in L13.
+- **C9. Verdicts of boot-library functions.**
+  - `isTrue#` is `unknown`. So `integerLt`, `Num`, `Eq` and `Ord` of
+    `Integer` and `Natural` are `unknown`. A literal and `integerSignum` are
+    `total`. `isTrue# (x <# y)` in a user module is `total`.
+  - The `Monad` and `Applicative` instances of `IO` and `STM` are `unknown`
+    (`recursion does not decrease`). `fmap` is `total`.
+  - `readTVar`, `writeTVar`, `newTVar`, `readTVarIO` and `newTVarIO` are
+    `unknown (uses an unsafe operation)`.
+  - `unsafeShiftL` and `unsafeShiftR` of `Bits Word` are `unknown`, because
+    the checker reports `uncheckedShiftL#` as an operation that can fail.
+  - A call that passes a whole dictionary is `unknown` when one method of
+    the dictionary is partial, also when the callee uses only total
+    methods. For example, `fromIntegral` at `Int` is `unknown`.
+  - `Show Int` and `Show Bool` are `unknown`.
+- **C10. Productivity (design item).** The check reads a data type
+  inductively. A consumer such as `countS (Cons _ xs) = 1 + countS xs` is
+  `total`, and so is `mapS`. A producer of an infinite stream is not:
+
+  ```haskell
+  data Stream a = Cons a (Stream a)
+  repeatS x = Cons x (repeatS x)
+  ```
+
+  Verdict: `repeatS: unknown (recursion does not decrease)`. The same
+  holds for `iterateS` and for a proof by infinite recursion. The users
+  guide documents that the check does not check productivity. A fix needs
+  coinductive types with a guardedness or sized-type check.
+- **C11. No pragma records a reviewed axiom or a trusted boundary (design
+  item).** `{-# TERMINATING f #-}` on a function that calls `unsafeCoerce`
+  keeps the verdict `unknown (calls ‘unsafeCoerce’ ...)`, and
+  `{-# PARTIAL f #-}` gives `not total`.
+
+  ```haskell
+  {-# TERMINATING cmpNatSwapT #-}
+  cmpNatSwapT :: CmpNat a b :~: o -> CmpNat b a :~: Swap o
+  cmpNatSwapT Refl = unsafeCoerce (Refl :: o :~: o)
+  ```
+
+  A package that states a trusted boundary once, such as an array package
+  over memory primitives, has no way to say it. The design question is a
+  pragma that records its own verdict, so that a `TOTAL` caller can choose
+  to accept it.
+- **C12. Primitive operations and wired-in Ids.** The allow list
+  `isTotalPrimOp` omits some operations that cannot fail, and wired-in Ids
+  have no verdict:
+  - `realWorld#` has no totality information, so `runRW#` and `runST` are
+    `unknown`. The cause chain ends in `calls ‘realWorld#’, which has no
+    totality information`;
+  - `sizeofArray#` and `sizeofByteArray#` are `unknown (... which can
+    fail)`;
+  - `quotInt#` and `remInt#` by a literal other than 0 and -1 are
+    `unknown`;
+  - `chr` and `chr#` are `unknown`;
+  - `uncheckedShiftL#` and `uncheckedIShiftRA#` are `unknown`.
+- **C13. A field that calls a function whose argument type is indexed.**
+  With `constI :: forall {n :: N} {a}. a -> F n -> a` (total) and
+  `F` an indexed type,
+
+  ```haskell
+  data C5 n a (spec :: F n -> a) (x :: a) where
+    MkC5 :: (foreach (i :: F n) -> constI x i :~: spec i) -> C5 n a spec x
+  ```
+
+  Verdict: `datatype C5: non-positive`. The same field with
+  `constL :: a -> N -> a` (an unindexed argument), or without the call, is
+  accepted. The cause in the checker is not located.
+- **C14. Smaller findings.**
+  - `-Wterminating-pragmas` reports "Binding ‘cmpNatSwapT’ is total
+    assuming TERMINATING" for the function of C11, while `-ddump-totality`
+    reports `unknown`.
+  - An instance with an `Unsatisfiable` context has an `unknown` method
+    (its body is `unsatisfiable`), although GHC never selects the
+    instance. The interface lists `dfun [unknown (calls-not-total)]`. No
+    caller is affected.
+  - `stmRetry = retry` is `unknown` at `-O0` and `not total` at `-O1`. Both
+    compilers agree.
+- **Where:** `GHC.Tc.Gen.Totality`.
 - **Status:** Open.
