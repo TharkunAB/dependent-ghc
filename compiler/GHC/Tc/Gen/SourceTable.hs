@@ -26,6 +26,7 @@ module GHC.Tc.Gen.SourceTable
   , visibleSourceMethodRules, unloadedSourceRuleHeads, hasSourceMethodRule, hasSourceMethodRuleAt
   , unfoldingTemplateOrDFun, readCachedTypeEvalBodies
   , sourceEquationDatatypes, publicCaseType, ordinaryImport, isReflexiveNominalProof
+  , splitRequiredForeach, sourceTableKind
   , sourceBinarySelector, sourceMapSelector, lookupSourceUnaryMethod, lookupSourceBinaryMethod, lookupSourceContainerMethod
   , SourceMethodPlan(..), lookupSourceClassMethod, lookupSourceDFunTree
   , dictionarySlotsMulti
@@ -6165,9 +6166,34 @@ toKindMatchableArrows ty
 
 -- | Compare a term owner's `varType` against a certified `SourceTable` `tyConKind`,
 -- accounting for residual matchable kind arrows on higher-kinded large eliminations.
+-- | Split a visible foreach binder over a lifted datatype. Return the binder
+-- as a type variable, and the body with that type variable in place of the
+-- runtime index of the binder.
+-- See Note [Visible foreach owners of indexed tables] in GHC.Tc.Gen.SourceClosure.
+splitRequiredForeach :: Type -> Maybe (TyVar, Type)
+splitRequiredForeach ty = do
+    DepFunTy DepFunVisible b body <- pure (coreFullView ty)
+    tc <- tyConAppTyCon_maybe (varType b)
+    guard (isManyTy (idMult b) && isAlgTyCon tc && isLiftedTypeKind (typeKind (varType b)))
+    let tv = mkTyVar (idName b) (varType b)
+        body' = replaceTermVarInType b (mkTyVarTy tv) body
+    guard (tv `elem` tyCoVarsOfTypeList body')
+    pure (tv, body')
+
+-- | The kind of the source table of a term with the given type. Each visible
+-- foreach binder becomes a required binder.
+-- See Note [Visible foreach owners of indexed tables] in GHC.Tc.Gen.SourceClosure.
+sourceTableKind :: Type -> Kind
+sourceTableKind ty
+  | Just (tv, body) <- splitRequiredForeach ty = mkForAllTy unmatchableDataConTy (Bndr tv Required) (sourceTableKind body)
+  | otherwise = case ty of
+      ForAllTy ma bndr body    -> ForAllTy ma bndr (sourceTableKind body)
+      FunTy af ma mult arg res -> FunTy af ma mult arg (sourceTableKind res)
+      _                        -> ty
+
 matchesSourceFamilyKind :: Type -> TyCon -> Bool
 matchesSourceFamilyKind term_ty fam
-  | term_ty `eqType` tyConKind fam = True
+  | sourceTableKind term_ty `eqType` tyConKind fam = True
   | isLargeElimTable fam =
       let (tele, tau) = splitForAllForAllTyBinders term_ty
           vis_arity = length [() | Bndr _ AnonTCB <- tyConBinders fam]

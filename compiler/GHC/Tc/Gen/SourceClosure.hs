@@ -72,8 +72,8 @@ import GHC.Tc.Errors.Types (RetainedQuantificationError(RetainedSourceRule), TcR
 import GHC.Tc.Gen.SizeChange (SizeArg(..), SizePat(..), basicSct, callGraph, checkSctGraphs)
 import GHC.Tc.Gen.SourceTable
   ( currentImportedId, hasSourceMethodRule, isNominalStructuralSource, isReflexiveNominalProof, ordinaryImport
-  , rebuildSourceFamilyWith, sourceEquationDatatypes, sourceTableCallees, sourceTableOwner
-  , tidySourceAxBranch, visibleSourceMethodRules )
+  , rebuildSourceFamilyWith, sourceEquationDatatypes, sourceTableCallees, sourceTableKind, sourceTableOwner
+  , splitRequiredForeach, tidySourceAxBranch, visibleSourceMethodRules )
 import GHC.Tc.TyCl.Build (buildDataCon, newImplicitBinder, newTyConRepName)
 import GHC.Tc.Types (tcVisibleOrphanMods)
 import GHC.Tc.Utils.Env (tcLookupIdMaybe)
@@ -107,7 +107,7 @@ import GHC.Types.TypeEnv (TypeEnv, lookupTypeEnv, typeEnvElts, typeEnvIds)
 import GHC.Types.Unique (hasKey)
 import GHC.Types.Unique.Set (addOneToUniqSet, elementOfUniqSet, emptyUniqSet, mkUniqSet, nonDetEltsUniqSet, unionUniqSets)
 import GHC.Types.Var
-  ( ForAllTyFlag(Inferred, Specified), TyVar, Var, VarBndr(Bndr), eqForAllVis, isCoVar, isId
+  ( CoVar, ForAllTyFlag(Inferred, Required, Specified), TyVar, Var, VarBndr(Bndr), eqForAllVis, isCoVar, isId
   , isLocalId, isTyVar, mkTyVar, mkTyVarBinders, piTyBinderType, setIdDetails, varType )
 import GHC.Types.Var.Env (VarEnv, elemVarEnv, emptyVarEnv, lookupVarEnv, mkInScopeSet, mkVarEnv)
 import GHC.Types.Var.Set (VarSet, elemVarSet, emptyVarSet, extendVarSet, mkVarSet, subVarSet, unionVarSet)
@@ -322,6 +322,15 @@ caseCoercion scope = go
     go (SelCo _ c)         = go c
     go _                   = False
 
+-- | The proofs of a row that unification uses. A proof with a runtime index
+-- on its left side stays only a Given of the row.
+-- See Note [Visible foreach owners of indexed tables].
+unifiedProofs :: [CoVar] -> [Coercion]
+unifiedProofs proofs =
+    [co | p <- proofs, let co = CoVarCo p, not (isRuntimeIndex (coercionLKind co))]
+  where
+    isRuntimeIndex ty = case coreFullView ty of { TermVarTy{} -> True; _ -> False }
+
 branchBody :: [Var] -> CoreExpr -> Maybe CoreExpr
 branchBody binders (Core.Cast body co) = guard (caseCoercion (filter isCoVar binders) co) *> branchBody binders body
 branchBody _ body                      = Just body
@@ -454,6 +463,10 @@ splitMixedPiTys raw_ty = case splitForAllForAllTyBinders raw_ty of
           pure (Left (flag, tv) : more, res)
     (_ : _, _) -> Nothing
     ([], tau)
+      -- See Note [Visible foreach owners of indexed tables].
+      | Just (tv, body) <- splitRequiredForeach tau -> do
+          (more, res) <- splitMixedPiTys body
+          pure (Left (Required, tv) : more, res)
       | Just (FTF_T_T, match, mult, dom, cod) <- splitFunTy_maybe tau
       , match `eqType` unmatchableDataConTy, isManyTy mult -> do
           (more, res) <- splitMixedPiTys cod
@@ -483,9 +496,9 @@ isIndexedAlgDomain ty
 isIndexedCallbackTy :: Type -> Bool
 isIndexedCallbackTy ty
   | Just (pis, cod) <- splitMixedPiTys ty, isIndexedAlgDomain cod = case pis of
-      [Right dom]         -> isIndexedAlgDomain dom
-      [Left _, Right dom] -> isIndexedAlgDomain dom
-      _                   -> False
+      [Right dom] -> isIndexedAlgDomain dom
+      [Left (flag, _), Right dom] | isInvisiblePiFlag flag -> isIndexedAlgDomain dom
+      _ -> False
   | otherwise = False
 
 -- | Select functions whose signatures can head an early indexed lookup,
@@ -496,8 +509,15 @@ earlyClosureCandidateType ty
   , let val_doms = [d | Right d <- pis]
   , Right first_dom : _ <- [Right d | Right d <- pis]
   , isLiftedTypeKind (typeKind out_ty)
-  = any (\d -> isIndexedAlgDomain d || isRetainedConDomain d) val_doms || isIndexedCallbackTy first_dom
+  = any (\d -> isIndexedAlgDomain d || isRetainedConDomain d) val_doms || isIndexedCallbackTy first_dom ||
+    any isForeachPi pis
   | otherwise = False
+
+-- | A visible foreach binder of the signature.
+-- See Note [Visible foreach owners of indexed tables].
+isForeachPi :: MixedPiSpec -> Bool
+isForeachPi (Left (Required, _)) = True
+isForeachPi _                    = False
 
 companionTyConLookup :: [TyCon] -> Id -> [TyCon]
 companionTyConLookup tcs =
@@ -636,7 +656,7 @@ publishRenamingTable is_early public owner helpers binders result rows = do
     axiom <- lift (mkClosureTableAxiom is_early root)
     let equations = rows table
         table = mkFamily root axiom binders result (fromMaybe [] equations)
-    guard (tyConKind table `eqType` varType owner)
+    guard (tyConKind table `eqType` sourceTableKind (varType owner))
     branches <- MaybeT (pure equations)
     guard (all validBranch branches && all public (sourceEquationDatatypes [table]))
     pure (setIdDetails owner (mkClosureOwnerDetails owner table helpers), [table])
@@ -778,6 +798,56 @@ before it matches the binders against the constructor. The table
 equation comes from the pattern, so it does not need the proof. A cast
 in the branch body that uses the proof does not pass caseCoercion, and
 the table check then fails. It does not succeed wrongly.
+
+A match on a visible foreach parameter keeps the proof as a Given. See
+Note [Visible foreach owners of indexed tables].
+-}
+
+{- Note [Visible foreach owners of indexed tables]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+An owner can take a visible foreach argument that a later type uses:
+
+  pick :: foreach (s :: Sort) -> Repl -> Tm s
+  pick STy (Repl a _) = a
+  pick SE (Repl _ e) = e
+
+Its table has a required binder for that argument:
+
+  T:pick :: forall (s :: Sort) -> Repl -> Tm s
+  T:pick 'STy ('Repl a e) = a
+  T:pick 'SE ('Repl a e) = e
+
+The builder treats the argument as follows:
+
+  1. splitRequiredForeach (in GHC.Tc.Gen.SourceTable) turns the DepFunTy
+     binder into a type variable. It puts that type variable in place of
+     the runtime index of the binder in the later types. splitMixedPiTys
+     gives it the Required flag, so the header has a required binder.
+     sourceTableKind gives the same kind for the guards that compare a
+     table kind with the type of its owner. splitRequiredForeach accepts
+     only a binder that a later type uses. The U: family of the owner
+     has a required binder for exactly such a binder (Note [Synthesizing
+     uninterpreted families with DepFunTy] in GHC.Iface.Load), so the
+     T: and U: families have the same kind.
+  2. peelMixedBinders expects a value lambda for the binder. The Core
+     binder is a value parameter of the rows, so a case can match on it.
+  3. A row puts the left-side type of the parameter in place of its
+     runtime index, as retainedFieldSpec does for a retained field.
+  4. A match on the parameter, case s of STy co, binds the native proof
+     co :: s ~# 'STy, with the runtime index s on the left (see Note
+     [Native index proofs in indexed tables]). The row keeps the proof as
+     a Given, so a cast that uses it can pass caseCoercion. The row does
+     not unify the proof (unifiedProofs), because its left side is not a
+     type variable. A cast passes only when the row makes its two kinds
+     equal, as in item 3.
+  5. A call such as pick s r gives the table a value argument at the
+     required binder. compileTableCall compiles that argument as an
+     expression.
+
+buildRowLhs does not put the left-side type in a later parameter kind. So
+an owner such as foreach (s :: Sort) -> Tm s -> Nat gets no table. An
+owner with a visible foreach binder that no later type uses also gets no
+table.
 -}
 
 {- Note [Inlined helper case on a computed index]
@@ -1015,7 +1085,8 @@ indexedSigHeader owner = do
     let val_sig_doms = [d | Right d <- pis]
     guard (not (null val_sig_doms) &&
            all (isLiftedTypeKind . typeKind) (sig_out_ty : val_sig_doms) &&
-           any (\d -> isIndexedAlgDomain d || isIndexedCallbackTy d || isRetainedConDomain d) val_sig_doms)
+           (any (\d -> isIndexedAlgDomain d || isIndexedCallbackTy d || isRetainedConDomain d) val_sig_doms ||
+            any isForeachPi pis))
     pure (pis, sig_out_ty)
 
 -- | A datatype with a retained constructor field, with or without an index.
@@ -1076,6 +1147,9 @@ compileIndexedCore bindings resolveTable mb_case_names mb_expected owner rhs = d
       let val_params = [v | Right v <- bndrs]
           prenex_tvs = [tv | Left (_, tv) <- takeWhile (\case { Left _ -> True; _ -> False }) bndrs]
           is_prenex = length prenex_tvs + length val_params == length bndrs
+          -- The value parameters at visible foreach binders.
+          -- See Note [Visible foreach owners of indexed tables].
+          foreach_params = [v | (pi, Right v) <- zip pis bndrs, isForeachPi pi]
       (mb_pack, mb_worker, pats0, tree0) <- unwrapPackWorker is_prenex prenex_tvs val_params body0
       let unwrapScrutCast eq_scope = go_scrut
             where
@@ -1194,7 +1268,13 @@ compileIndexedCore bindings resolveTable mb_case_names mb_expected owner rhs = d
                             [] <$ guard refuted
                           else do
                             (node, eqs) <- MaybeT (pure (indexedAlt bndr dc bs))
-                            descendTree allow_rc known' [(p, replacePat scrut node pat) | (p, pat) <- pats] (proofs ++ eqs) rhs_s
+                            -- See Note [Visible foreach owners of indexed tables].
+                            let foreach_proofs
+                                  | scrut `elem` foreach_params, isNativeIndexDataAlt dc bs
+                                  , proof : _ <- reverse bs, isCoVar proof = [proof]
+                                  | otherwise = []
+                            descendTree allow_rc known' [(p, replacePat scrut node pat) | (p, pat) <- pats]
+                                        (proofs ++ eqs ++ foreach_proofs) rhs_s
                       Nothing -> do
                         refuted <- lift (isRefutedBranch scrut (varType bndr) dc leaf_vars proofs)
                         if refuted
@@ -1285,6 +1365,10 @@ compileIndexedCore bindings resolveTable mb_case_names mb_expected owner rhs = d
                     step idx acc (Bndr _ AnonTCB : rbs) (val_a : ras) | not (Core.isTyCoArg val_a) = do
                       ca <- go fl False (peelEtaCall val_a) <|> compileInlinedCb idx mb_exp_args fl val_a
                       step (idx + 1) (ca : acc) rbs ras
+                    -- See Note [Visible foreach owners of indexed tables].
+                    step idx acc (Bndr _ (NamedTCB Required) : rbs) (val_a : ras) | not (Core.isTyCoArg val_a) = do
+                      ca <- go fl False (peelEtaCall val_a)
+                      step (idx + 1) (ca : acc) rbs ras
                     step _ _ _ _ = MaybeT (pure Nothing)
                 compiled_args <- step 0 [] (tyConBinders callee_tc) args
                 let (s_flags, t_lists, fns) = unzip3 compiled_args
@@ -1305,7 +1389,7 @@ compileIndexedCore bindings resolveTable mb_case_names mb_expected owner rhs = d
                     guard (not (null cb_rows))
                     for_ cb_rows $ \case
                       (cb_row_pats, cb_all_proofs, Left cb_leaf) -> do
-                        let cb_eqs = map CoVarCo cb_all_proofs
+                        let cb_eqs = unifiedProofs cb_all_proofs
                         cb_sub <- MaybeT (pure (tcUnifyTys alwaysBindTv (map coercionLKind cb_eqs) (map coercionRKind cb_eqs)))
                         let cb_spec = substTyUnchecked cb_sub
                         (cb_suffix, cb_inner_env) <- buildRowLhs cb_spec cb_mixed cb_row_pats
@@ -1486,21 +1570,25 @@ compileIndexedCore bindings resolveTable mb_case_names mb_expected owner rhs = d
                   pure (True, concat table_lists, \fam -> mkTyConApp fam (tys ++ map ($ fam) arg_fns))
 
           compileRow mb_cnames (row_pats, proofs, leaf_or_rc) = do
-            let equalities = map CoVarCo proofs
+            let equalities = unifiedProofs proofs
             subst <- MaybeT (pure (tcUnifyTys alwaysBindTv (map coercionLKind equalities) (map coercionRKind equalities)))
             let base_spec = substTyUnchecked subst
             (lhs_tys, val_env0) <- buildRowLhs base_spec bndrs row_pats
-            -- See Note [Retained constructor fields in indexed tables].
-            let row_retained = retainedFieldSpec (map snd row_pats) val_env0
+            let param_lhs_env = [(p, t) | (Right p, t) <- zip bndrs lhs_tys]
+                -- See Note [Visible foreach owners of indexed tables].
+                foreach_env = [(p, t) | (p, t) <- param_lhs_env, p `elem` foreach_params]
+                instForeach | null foreach_env = id
+                            | otherwise        = DC.instRetainedFieldType foreach_env
+                -- See Note [Retained constructor fields in indexed tables].
+                row_retained spec = instForeach . retainedFieldSpec (map snd row_pats) val_env0 spec
                 specialize = row_retained base_spec
                 res_kind = specialize inst_out_ty
-                param_lhs_env = [(p, t) | (Right p, t) <- zip bndrs lhs_tys]
                 val_env       = val_env0 ++ [(p, t) | (p, t) <- param_lhs_env, isNothing (lookup p val_env0)]
             (rhs_fn, mb_helper, used_self, used_callees) <- case leaf_or_rc of
               Right (IndexedResultCase steps c_body) -> do
                 (c_name, c_ax) <- MaybeT (pure mb_cnames)
                 let all_rc_proofs = proofs ++ concat [eqs | (_, _, _, eqs) <- steps]
-                    rc_eqs = map CoVarCo all_rc_proofs
+                    rc_eqs = unifiedProofs all_rc_proofs
                 -- Try the substitution of all proofs first. Then bind the
                 -- variables of the matched alternatives to the row's types.
                 -- See Note [Orienting a result-case substitution].
@@ -1600,6 +1688,12 @@ compileIndexedCore bindings resolveTable mb_case_names mb_expected owner rhs = d
       inner <$ guard (lazyConstructor dc && all Core.isTyCoArg args)
 
     peelMixedBinders [] sig_out sub expr = pure ([], substTy sub sig_out, stripNoise expr)
+    -- See Note [Visible foreach owners of indexed tables].
+    peelMixedBinders (Left (Required, sig_tv) : rest) sig_out sub expr = do
+      Core.Lam b body <- pure (stripNoise expr)
+      guard (isValueVar b && varType b `eqType` substTy sub (varType sig_tv))
+      (more, out, final_b) <- peelMixedBinders rest sig_out (extendTvSubst sub sig_tv (TermVarTy b)) body
+      pure (Right b : more, out, final_b)
     peelMixedBinders (Left (flag, sig_tv) : rest) sig_out sub expr = do
       let exp_k = substTy sub (varType sig_tv)
           e' = stripNoise expr
@@ -1730,7 +1824,7 @@ compileIndexedCore bindings resolveTable mb_case_names mb_expected owner rhs = d
       let (univs, exs, specs, _, fields, orig_res) = DC.dataConFullSig dc
       (ren, _) <- freshenTyVarBndrs (univs ++ exs)
       let inst = substTyUnchecked ren
-          proof_cos = map CoVarCo proofs
+          proof_cos = unifiedProofs proofs
           lhs_tys = map coercionLKind proof_cos ++ [inst (mkTyVarTy tv) | s <- specs, let (tv, _) = DC.eqSpecPair s] ++ [scrut_ty]
           rhs_tys = map coercionRKind proof_cos ++ [inst rhs_t | s <- specs, let (_, rhs_t) = DC.eqSpecPair s] ++ [inst orig_res]
       pure $ case tcUnifyTys alwaysBindTv lhs_tys rhs_tys of
@@ -2601,7 +2695,7 @@ allocateUntypedSubstViaSubstU is_early subst_tc shape = do
           root_eq = mkBranch vars (mkTyVarTys vars) root_rhs
           root = mkFamily root_name root_axiom (mkNamedTyConBinders Specified [g] ++ map mkAnonTyConBinder value_vars)
                    (termAt gk) [root_eq]
-      guard (typeKind root_rhs `eqType` termAt gk && tyConKind root `eqType` varType owner &&
+      guard (typeKind root_rhs `eqType` termAt gk && tyConKind root `eqType` sourceTableKind (varType owner) &&
              all validBranch (root_eq : map_brs))
       pure (root, [root, map_fam])
 

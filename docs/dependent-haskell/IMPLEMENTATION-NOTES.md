@@ -396,6 +396,29 @@ Proposal #378 does not discuss this topic.
   specification in tables]` in `GHC.Tc.Gen.SourceTable`, and the tests
   `GadtFixedIndexTable` and `GadtFixedIndexStrictFail`.
 
+### C8. A visible `foreach` argument in a source table
+
+- **Sources:** Proposal #378 lets a type use a term function with a
+  `foreach` argument. A type family can take that argument with a required
+  binder, `forall (s :: Sort) ->`. Proposal #378 does not say how GHC
+  builds the equations of such a function.
+- **Resolution:** `pick :: foreach (s :: Sort) -> Repl -> Tm s` gets the
+  table `T:pick :: forall (s :: Sort) -> Repl -> Tm s`. The required binder
+  takes the place of the `foreach` binder in the later types. A row puts
+  the left-side type of the argument in place of its runtime index. The
+  proof from a match on the argument is a Given of the row, but the row
+  does not unify it. A call of such a table takes a value argument at the
+  required binder.
+- **Reason:** The runtime index of the argument and the left-side type
+  stand for the same value in an equation. A required binder is the kind
+  of a type family argument that a visible `foreach` binder becomes.
+- **Boundary:** A later argument whose type mentions the `foreach` binder
+  gives no table. A `foreach` binder that no later type uses gives no
+  table. An ordinary function that calls such a table gives no table.
+- **Status:** Implemented. See `Note [Visible foreach owners of indexed
+  tables]` in `GHC.Tc.Gen.SourceClosure`, and the test
+  `ForeachResultIndexTable`.
+
 ## E. Extensions
 
 ### E1. `DependentTypes` and list and tuple puns
