@@ -1,5 +1,5 @@
 -- Roadmap card existential-quantification: implicit opening of a qualified pair C /\ t in applications.
--- Expected: this program compiles and runs.
+-- This works now; the test guards it.
 {-# LANGUAGE DependentTypes, NoListTuplePuns #-}
 module Main where
 

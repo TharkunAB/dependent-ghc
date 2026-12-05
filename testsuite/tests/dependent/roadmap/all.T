@@ -2,7 +2,7 @@
 #
 # One group per card of the Dependent Haskell roadmap (https://ghc.serokell.io/dh),
 # in the order of that page. Each card has at least one test here.
-# A test without a marker checks a behaviour that works. A test with
+# A test without a marker checks a behaviour that works. A test name that ends in Broken always has a marker. A test with
 # expect_broken or expect_fail states a behaviour that the card asks for and
 # that GHC does not have yet: a fix shows up as an unexpected pass, and then
 # the marker goes. expect_broken names an upstream GHC issue; expect_fail marks
@@ -22,18 +22,18 @@ test('RoadmapDependentRetainedQuantifiers', [only_ways(['normal'])], compile_and
 # --- dependent-products: Dependent products (upstream: pending; this fork: Implemented)
 # foreach with a run-time argument, a dependent match, foreach callbacks, and a certified call as the argument.
 test('RoadmapDependentProducts', [only_ways(['normal'])], compile_and_run, [''])
-# a call of a function without checked equations as a retained argument (IMPLEMENTATION-NOTES L3). GHC Proposal #378 allows `f (reverse xs)`.
-test('RoadmapDependentProductsBroken', [only_ways(['normal'])], compile_and_run, [''])
+# a call of a function without checked equations as a retained argument (see LIMITATIONS L3). GHC Proposal #378 allows `f (reverse xs)`.
+test('RoadmapDependentProductsUncertifiedCall', [only_ways(['normal'])], compile_and_run, [''])
 
 # --- dependent-sums: Dependent sums (upstream: pending; this fork: Implemented)
 # some (a :: Bool) | F a with refinement on a match, and a single dependent field projection.
 test('RoadmapDependentSums', [only_ways(['normal'])], compile_and_run, [''])
 # a nested dot projection of a dependent field, b.inner.letters (GHC Proposal #282).
-test('RoadmapDependentSumsBrokenNestedDot', [only_ways(['normal'])], compile_and_run, [''])
+test('RoadmapDependentSumsNestedDot', [only_ways(['normal'])], compile_and_run, [''])
 # a dependent field projection through a let-bound inner record without a signature.
-test('RoadmapDependentSumsBrokenLetDot', [only_ways(['normal'])], compile_and_run, [''])
+test('RoadmapDependentSumsLetDot', [only_ways(['normal'])], compile_and_run, [''])
 # a record type with two constructors that share a dependent field, and an update of it.
-test('RoadmapDependentSumsBrokenMultiCon', [only_ways(['normal'])], compile_and_run, [''])
+test('RoadmapDependentSumsMultiCon', [only_ways(['normal'])], compile_and_run, [''])
 
 # --- dependent-core-language: Dependent Core language (upstream: pending; this fork: Partial)
 # Open: CORE.md specifies the typing rules and homogeneous equality is implemented; the mechanized model covers the core fragment while GHC extensions are checked by Core Lint.
@@ -51,13 +51,13 @@ test('RoadmapPromoteLiterals', [only_ways(['normal'])], compile_and_run, [''])
 # a string literal at kind String is the list of its characters (GHC #10776).
 test('RoadmapPromoteLiteralsString', [only_ways(['normal'])], compile, [''])
 # numerals at kind Integer, also negative.
-test('RoadmapPromoteLiteralsBrokenInteger', [only_ways(['normal'])], compile, [''])
+test('RoadmapPromoteLiteralsInteger', [only_ways(['normal'])], compile, [''])
 # a fractional literal at kind Double, in a type and as a retained argument.
-test('RoadmapPromoteLiteralsBrokenFractional', [only_ways(['normal'])], compile, [''])
+test('RoadmapPromoteLiteralsFractional', [only_ways(['normal'])], compile, [''])
 # an overloaded numeral at an abstract Num type in a type, as 3 :: a in a term.
-test('RoadmapPromoteLiteralsBrokenPoly', [only_ways(['normal'])], compile, [''])
+test('RoadmapPromoteLiteralsPoly', [only_ways(['normal'])], compile, [''])
 # numerals at a user Peano type whose fromInteger uses an if expression (the guard form works).
-test('RoadmapPromoteLiteralsBrokenUserNumIf', [only_ways(['normal'])], compile_and_run, [''])
+test('RoadmapPromoteLiteralsUserNumIf', [only_ways(['normal'])], compile_and_run, [''])
 
 # --- promote-char: Promote Char (upstream: completed; this fork: Upstream completed)
 # a character literal as a type of kind Char, read back with charVal.
@@ -71,20 +71,20 @@ test('RoadmapPromoteNatural', [only_ways(['normal'])], compile_and_run, [''])
 # a promoted constructor with an Int field, and a closed family that matches I# 3#.
 test('RoadmapPromoteUnboxedTypes', [only_ways(['normal'])], compile, [''])
 # a promoted constructor with an Integer field and a numeral argument.
-test('RoadmapPromoteUnboxedTypesBrokenIntegerField', [only_ways(['normal'])], compile, [''])
+test('RoadmapPromoteUnboxedTypesIntegerField', [only_ways(['normal'])], compile, [''])
 # a type family over the unlifted kind Int# (GHC #14180).
-test('RoadmapPromoteUnboxedTypesBrokenUnliftedKind', [only_ways(['normal'])], compile, [''])
+test('RoadmapPromoteUnboxedTypesUnliftedKind', [only_ways(['normal'])], compile, [''])
 test('RoadmapInferPromotedUnboxedKinds', [only_ways(['normal'])], compile, ['-dcore-lint -dstg-lint'])
 
 # --- homogeneous-equality: Homogeneous equality (upstream: pending; this fork: Implemented)
 # the Core equality (~#) is homogeneous: one kind binder and two types (GHC #17368).
-test('RoadmapHomogeneousEqualityBroken', [only_ways(['normal'])], compile_and_run, ['-package ghc'])
+test('RoadmapHomogeneousEquality', [only_ways(['normal'])], compile_and_run, ['-package ghc'])
 
 # --- promote-classes: Promote classes (upstream: pending; this fork: Implemented)
 # a class method at a known instance in an index, also for a retained receiver and a let-bound receiver; (==) at Bool.
 test('RoadmapPromoteClasses', [only_ways(['normal'])], compile_and_run, [''])
-# a class method in a type that gets its dictionary from a constraint (IMPLEMENTATION-NOTES L5); rigid dictionaries stay abstract until evidence selects an instance.
-test('RoadmapPromoteClassesBrokenDictionary', [only_ways(['normal'])], compile_and_run, [''])
+# a class method in a type that gets its dictionary from a constraint (LIMITATIONS L5); rigid dictionaries stay abstract until evidence selects an instance.
+test('RoadmapPromoteClassesDictionary', [only_ways(['normal'])], compile_and_run, [''])
 # Prelude foldr with an unannotated [] reduces in a type.
 test('RoadmapPromoteClassesFoldrNil', [only_ways(['normal'])], compile, [''])
 
@@ -92,11 +92,11 @@ test('RoadmapPromoteClassesFoldrNil', [only_ways(['normal'])], compile, [''])
 # structural functions, Prelude list functions, lambdas, a user fold and qualified names reduce in types; a wrong equation is rejected elsewhere.
 test('RoadmapFunctionPromotion', [only_ways(['normal'])], compile, [''])
 # a top-level constant in a type unfolds, alone and under a function (constructor-only constants unfold, as local constructor lets do).
-test('RoadmapFunctionPromotionBrokenConstant', [only_ways(['normal'])], compile, [''])
-# a nullary Int constant as the argument of a closed call in a type (IMPLEMENTATION-NOTES L6).
+test('RoadmapFunctionPromotionConstant', [only_ways(['normal'])], compile, [''])
+# a nullary Int constant as the argument of a closed call in a type (LIMITATIONS L6).
 test('RoadmapFunctionPromotionIntConstant', [only_ways(['normal'])], compile, [''])
 # an imported top-level constant as a retained argument whose result type mentions it.
-test('RoadmapFunctionPromotionBrokenImportedConstant', [only_ways(['normal']), extra_files(['RoadmapFunctionPromotionBrokenImportedConstantLib.hs'])], multimod_compile_and_run, ['RoadmapFunctionPromotionBrokenImportedConstant', ''])
+test('RoadmapFunctionPromotionImportedConstant', [only_ways(['normal']), extra_files(['RoadmapFunctionPromotionImportedConstantLib.hs'])], multimod_compile_and_run, ['RoadmapFunctionPromotionImportedConstant', ''])
 
 # --- promote-syntactic-sugar: Promote syntactic sugar (upstream: pending; this fork: Implemented)
 # a direct finite range in a guarded list comprehension
@@ -106,22 +106,22 @@ test('RoadmapPromoteSyntacticSugar', [only_ways(['normal'])], compile, [''])
 # a data-instance constructor is promoted and matched by a closed type family.
 test('RoadmapDataFamilyPromotion', [only_ways(['normal'])], compile, [''])
 # a dependent match on a retained value of a boxed data-family type refines the types; unlifted fields, class contexts and retained representation binders remain restricted.
-test('RoadmapDataFamilyPromotionBroken', [only_ways(['normal'])], compile_and_run, [''])
+test('RoadmapDataFamilyPromotionDependentMatch', [only_ways(['normal'])], compile_and_run, [''])
 
 # --- closed-term-evaluator: Closed term evaluator (upstream: pending; this fork: Implemented)
 # the card example Vec (length [1, 2, 3]) Bool, and the #378 collatz on Natural, evaluated on closed inputs.
 test('RoadmapClosedTermEvaluator', [only_ways(['normal'])], compile_and_run, [''])
-# a closed call over Word in a type (IMPLEMENTATION-NOTES L6).
-test('RoadmapClosedTermEvaluatorBrokenWord', [only_ways(['normal'])], compile, [''])
-# a closed call over Integer in a type (IMPLEMENTATION-NOTES L6).
-test('RoadmapClosedTermEvaluatorBrokenInteger', [only_ways(['normal'])], compile, [''])
+# a closed call over Word in a type (LIMITATIONS L6).
+test('RoadmapClosedTermEvaluatorWord', [only_ways(['normal'])], compile, [''])
+# a closed call over Integer in a type (LIMITATIONS L6).
+test('RoadmapClosedTermEvaluatorInteger', [only_ways(['normal'])], compile, [''])
 # a list of Int numerals on the left of a closed call over List Int; the order of the two sides must not matter.
-test('RoadmapClosedTermEvaluatorBrokenNumeralFirst', [only_ways(['normal'])], compile, [''])
+test('RoadmapClosedTermEvaluatorNumeralFirst', [only_ways(['normal'])], compile, [''])
 # a closed call of a function that converts with fromIntegral.
-test('RoadmapClosedTermEvaluatorBrokenFromIntegral', [only_ways(['normal'])], compile, [''])
+test('RoadmapClosedTermEvaluatorFromIntegral', [only_ways(['normal'])], compile, [''])
 
 # --- open-term-evaluator: Open term evaluator (upstream: pending; this fork: Implemented)
-# The rewrite-rule refusal of map and (++) (IMPLEMENTATION-NOTES L4) is fixed separately; Prelude foldr with an unannotated [] is in promote-classes.
+# Boot-library rewrite rules of map and (++) are trusted (see LIMITATIONS L4). Prelude foldr with an unannotated [] is in promote-classes.
 # the card example `x :: forall a. Num a => id a`, open list equations, and an inductive proof over a retained callback.
 test('RoadmapOpenTermEvaluator', [only_ways(['normal'])], compile_and_run, [''])
 
@@ -152,7 +152,7 @@ test('RoadmapDependencyAnalysis', [only_ways(['normal'])], compile_and_run, ['']
 # exists a. Show a /\ a opened with withEvidence, Pack @Int with the | form, and implicit opening of a plain exists.
 test('RoadmapExistentialQuantification', [only_ways(['normal'])], compile_and_run, [''])
 # implicit opening of a qualified pair C /\ t in applications.
-test('RoadmapExistentialQuantificationBroken', [only_ways(['normal'])], compile_and_run, [''])
+test('RoadmapExistentialQuantificationQualifiedOpen', [only_ways(['normal'])], compile_and_run, [''])
 
 # --- unsaturated-type-families: Unsaturated type families (upstream: accepted; this fork: Implemented)
 # a %U Map takes a partially applied type family and a partially applied type synonym.
@@ -247,7 +247,7 @@ test('RoadmapRequiredTypeArguments', [only_ways(['normal'])], compile_and_run, [
 
 # --- visible-class-variables: Visible class variables (upstream: pending; this fork: Implemented)
 # a class method header binds the class variable visibly (proposal #267, GHC #25352).
-test('RoadmapVisibleClassVariablesBroken', [only_ways(['normal'])], compile_and_run, [''])
+test('RoadmapVisibleClassVariables', [only_ways(['normal'])], compile_and_run, [''])
 
 # --- visible-forall-in-gadts: Visible forall in GADTs (upstream: completed; this fork: Upstream completed)
 # a data constructor with a visible forall: MkT :: forall a -> a -> T a.
@@ -255,14 +255,14 @@ test('RoadmapVisibleForallInGadts', [only_ways(['normal'])], compile_and_run, ['
 
 # --- visible-forall-in-pattern-synonyms: Visible forall in pattern synonyms (upstream: pending; this fork: Implemented)
 # the card example: a pattern synonym with a visible forall (GHC #23704).
-test('RoadmapVisibleForallInPatternSynonymsBroken', [only_ways(['normal'])], compile_and_run, [''])
+test('RoadmapVisibleForallInPatternSynonyms', [only_ways(['normal'])], compile_and_run, [''])
 
 # --- visibility-coercions: Visibility coercions (upstream: completed; this fork: Upstream completed)
 # visible and invisible foralls in kinds, functions and constructors pass Core Lint at -O1.
 test('RoadmapVisibilityCoercions', [only_ways(['normal'])], compile_and_run, ['-O1 -dcore-lint'])
 
 # --- nested-quantification-in-gadts: Nested quantification in GADTs (upstream: accepted; this fork: Implemented)
-# The foreach extension (a forall or a class constraint after a foreach field) is tracked with the C1.2 limits, not here.
+# A forall or a class constraint after a foreach field works; see IMPLEMENTATION-NOTES C1.
 # the card example Y :: forall a. Int -> forall b -> G a b, a parenthesised forall, curried contexts, and a context before a nested forall.
 test('RoadmapNestedQuantificationInGadts', [only_ways(['normal'])], compile_and_run, [''])
 

@@ -1,8 +1,7 @@
 -- Roadmap card promote-literals: a fractional literal at kind Double, in a type and as a retained argument.
--- Desired: this module compiles.
--- GHC does not do this yet, so the test is marked as expected to fail.
+-- This works now; the test guards it.
 {-# LANGUAGE DependentTypes, NoListTuplePuns #-}
-module RoadmapPromoteLiteralsBrokenFractional where
+module RoadmapPromoteLiteralsFractional where
 
 import Data.Kind (Type)
 import Data.Proxy (Proxy (Proxy))

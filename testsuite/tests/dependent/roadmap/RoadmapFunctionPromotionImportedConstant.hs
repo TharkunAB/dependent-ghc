@@ -1,6 +1,5 @@
 -- Roadmap card function-promotion: an imported top-level constant as a retained argument whose result type mentions it.
--- Desired: this program compiles and runs.
--- GHC does not do this yet, so the test is marked as expected to fail.
+-- This works now; the test guards it.
 {-# LANGUAGE DependentTypes, NoListTuplePuns #-}
 module Main where
 
@@ -9,7 +8,7 @@ import Data.Proxy (Proxy (Proxy))
 import Data.Type.Equality ((:~:) (Refl))
 import GHC.Tuple (Unit)
 import GHC.Types (List)
-import RoadmapFunctionPromotionBrokenImportedConstantLib
+import RoadmapFunctionPromotionImportedConstantLib
 
 data Vec :: Nat -> Type -> Type where
   VNil :: Vec Z a

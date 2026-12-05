@@ -141,45 +141,46 @@ idMatrix Z     = Mat V0
 idMatrix (S n) = Mat ((1 :> vcopies n 0) :> vmap (0 :>) (unMat (idMatrix n)))
 
 ------------------------------------------------------------------------------
--- 4. Merge sort. Retained constructors can't carry class constraints, so the
---    paper's LeN/LeB instances become proof data.
+-- 4. Merge sort. A retained constructor carries the paper's LeN and LeB
+--    class constraints directly.
 
-data LeN (m :: Nat) (n :: Nat) where
-  LeZ :: LeN Z n
-  LeS :: LeN m n -> LeN (S m) (S n)
+class LeN (m :: Nat) (n :: Nat)
+instance LeN Z n
+instance LeN m n => LeN (S m) (S n)
 
 data OWOTO (m :: Nat) (n :: Nat) where
-  LE :: LeN m n -> OWOTO m n
-  GE :: LeN n m -> OWOTO m n
+  LE :: LeN m n => OWOTO m n
+  GE :: LeN n m => OWOTO m n
 
 owoto :: foreach (m :: Nat) -> foreach (n :: Nat) -> OWOTO m n
-owoto Z     _     = LE LeZ
-owoto (S _) Z     = GE LeZ
+owoto Z     _     = LE
+owoto (S _) Z     = GE
 owoto (S m) (S n) = case owoto m n of
-  LE p -> LE (LeS p)
-  GE p -> GE (LeS p)
+  LE -> LE
+  GE -> GE
 
 data Bound x = Bot | Val x | Top
 
-data LeB (a :: Bound Nat) (b :: Bound Nat) where
-  LeBot :: LeB Bot b
-  LeVal :: LeN x y -> LeB (Val x) (Val y)
-  LeTop :: LeB a Top
+class LeB (a :: Bound Nat) (b :: Bound Nat)
+instance LeB Bot b
+instance LeN x y => LeB (Val x) (Val y)
+instance LeB (Val x) Top
+instance LeB Top Top
 
 data OList (l :: Bound Nat) (u :: Bound Nat) where
-  ONil  :: LeB l u -> OList l u
-  OCons :: foreach (x :: Nat) -> LeB l (Val x) -> OList (Val x) u -> OList l u
+  ONil  :: LeB l u => OList l u
+  OCons :: foreach (x :: Nat) -> LeB l (Val x) => OList (Val x) u -> OList l u
 
 instance Show (OList l u) where
-  show (ONil _)       = "ONil"
-  show (OCons x _ xs) = show (natToInt x) ++ " :< " ++ show xs
+  show ONil       = "ONil"
+  show (OCons x xs) = show (natToInt x) ++ " :< " ++ show xs
 
 merge :: OList l u -> OList l u -> OList l u
-merge (ONil _) lu = lu
-merge lu (ONil _) = lu
-merge (OCons x lx xu) (OCons y ly yu) = case owoto x y of
-  LE p -> OCons x lx (merge xu (OCons y (LeVal p) yu))
-  GE p -> OCons y ly (merge (OCons x (LeVal p) xu) yu)
+merge ONil lu = lu
+merge lu ONil = lu
+merge (OCons x xu) (OCons y yu) = case owoto x y of
+  LE -> OCons x (merge xu (OCons y yu))
+  GE -> OCons y (merge (OCons x xu) yu)
 
 deal :: [x] -> ([x], [x])
 deal []       = ([], [])
@@ -187,8 +188,8 @@ deal (x : xs) = (x : zs, ys) where (ys, zs) = deal xs
 
 -- No wrapNat: the runtime Nat goes straight into the list.
 sort :: [Nat] -> OList Bot Top
-sort []  = ONil LeBot
-sort [n] = OCons n LeBot (ONil LeTop)
+sort []  = ONil
+sort [n] = OCons n ONil
 sort xs  = merge (sort ys) (sort zs) where (ys, zs) = deal xs
 
 ------------------------------------------------------------------------------

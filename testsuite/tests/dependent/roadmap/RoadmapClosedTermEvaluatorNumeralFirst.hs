@@ -1,8 +1,7 @@
 -- Roadmap card closed-term-evaluator: a list of Int numerals on the left of a closed call over List Int; the order of the two sides must not matter.
--- Desired: this module compiles.
--- GHC does not do this yet, so the test is marked as expected to fail.
+-- This works now; the test guards it.
 {-# LANGUAGE DependentTypes, NoListTuplePuns #-}
-module RoadmapClosedTermEvaluatorBrokenNumeralFirst where
+module RoadmapClosedTermEvaluatorNumeralFirst where
 
 import Data.Kind (Type)
 import Data.Proxy (Proxy (Proxy))

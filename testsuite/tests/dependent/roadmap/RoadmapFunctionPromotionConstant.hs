@@ -1,8 +1,7 @@
 -- Roadmap card function-promotion: a top-level constant in a type unfolds, alone and under a function (constructor-only constants unfold, as local constructor lets do).
--- Desired: this module compiles.
 -- This works now; the test guards it.
 {-# LANGUAGE DependentTypes, NoListTuplePuns #-}
-module RoadmapFunctionPromotionBrokenConstant where
+module RoadmapFunctionPromotionConstant where
 
 import Data.Kind (Type)
 import Data.Proxy (Proxy (Proxy))

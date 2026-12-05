@@ -1,6 +1,5 @@
 -- Roadmap card promote-literals: numerals at a user Peano type whose fromInteger uses an if expression (the guard form works).
--- Desired: this program compiles and runs.
--- GHC does not do this yet, so the test is marked as expected to fail.
+-- This works now; the test guards it.
 {-# LANGUAGE DependentTypes, NoListTuplePuns #-}
 module Main where
 

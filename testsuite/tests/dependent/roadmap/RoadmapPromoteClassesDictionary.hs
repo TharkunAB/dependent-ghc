@@ -1,5 +1,5 @@
--- Roadmap card promote-classes: a class method in a type that gets its dictionary from a constraint (IMPLEMENTATION-NOTES L5).
--- Desired: this program compiles and runs.
+-- Roadmap card promote-classes: a class method in a type that gets its dictionary from a constraint (LIMITATIONS L5).
+-- This works now; the test guards it.
 {-# LANGUAGE DependentTypes, NoListTuplePuns #-}
 module Main where
 

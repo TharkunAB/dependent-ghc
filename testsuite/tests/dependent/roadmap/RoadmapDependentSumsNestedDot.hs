@@ -1,6 +1,5 @@
--- Roadmap card dependent-sums: a dependent field projection through a let-bound inner record without a signature.
--- Desired: this program compiles and runs.
--- GHC does not do this yet, so the test is marked as expected to fail.
+-- Roadmap card dependent-sums: a nested dot projection of a dependent field, b.inner.letters (GHC Proposal #282).
+-- This works now; the test guards it.
 {-# LANGUAGE DependentTypes, NoListTuplePuns, OverloadedRecordDot #-}
 module Main where
 
@@ -24,7 +23,7 @@ data Inner = MkInner { size :: Nat, letters :: Vec size Char }
 data Outer = MkOuter { tag :: Int, inner :: Inner }
 
 count :: Outer -> Int
-count b = let i = b.inner in vlen i.letters
+count b = vlen b.inner.letters
 
 main :: IO Unit
 main = print (count (MkOuter 0 (MkInner (S (S Z)) ('a' :> 'b' :> VNil))))

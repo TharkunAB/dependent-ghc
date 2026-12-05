@@ -121,9 +121,9 @@ pattern Ex :: forall. () => forall a -> Show a => a -> Box      -- visible exist
 pattern Q  :: forall a. forall b -> (a, b) -> U a b             -- mixed universals
 ```
 
-The initial implementation supports both quantifier groups before term
-arguments. Proposal [#402][proposal-402] allows interleaving in GADT
-constructors and lists pattern synonyms as future work. The rules below
+The fork supports both quantifier groups before term arguments and
+interleaved groups after term arguments. Proposal [#402][proposal-402]
+lists interleaved pattern synonyms as future work. The rules below
 for interleaved pattern synonyms are part of this fork's provisional design.
 
 A prefix pattern synonym can place a visible `forall` after a term arrow,

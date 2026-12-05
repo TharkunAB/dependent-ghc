@@ -445,13 +445,20 @@ impossible constructor combinations without writing absurd clauses. GHC checks
 pattern coverage and redundancy with the standard warnings
 (:ghc-flag:`-Wincomplete-patterns` and :ghc-flag:`-Woverlapping-patterns`), as
 for any other function. A missing equation makes the function partial; it is
-not an error. GHC rejects guards on retained constructor equations::
+not an error. A retained constructor equation can have guards. The
+pattern-match checker decides coverage. For example::
 
     fromListExact :: foreach (n :: Nat) -> [a] -> Maybe (Vec a n)
     fromListExact Z     []       = Just VNil
     fromListExact Z     (_ : _)  = Nothing
     fromListExact (S _) []       = Nothing
     fromListExact (S n) (x : xs) = VCons x <$> fromListExact n xs
+
+    fillIf :: foreach (n :: Nat) -> Bool -> Vec Int n
+    fillIf Z     _ = VNil
+    fillIf (S m) b
+      | b         = VCons 1 (fillIf m b)
+      | otherwise = VCons 0 (fillIf m b)
 
 An equation can omit a combination of constructors when a later argument has
 no possible constructors for it. The later argument must have a constructor
@@ -473,8 +480,9 @@ function-application scrutinee) when GHC checks the result type, and refine
 referenced local bindings whose types mention that index. Dependent ``case``
 branches accept flat and nested constructor patterns and catch-all ``_``
 fallback rows. A ``case`` can omit a constructor that the context refutes, such
-as ``Z`` after a match on a ``VCons`` of type ``Vec n a``. GHC rejects guards
-and Template Haskell quotations in dependent ``case`` expressions.
+as ``Z`` after a match on a ``VCons`` of type ``Vec n a``. Branches can have
+guards. GHC rejects Template Haskell quotations in dependent ``case``
+expressions.
 
 Calls to ``foreach`` functions accept constructor arguments with fields
 (including ``S n``, ``S (S n)``, and indexed or existential GADT constructors),
@@ -1539,8 +1547,9 @@ Under :extension:`DependentTypes`, two per-binding pragmas complement
     that recorded no verdicts, or of a ``{-# SOURCE #-}`` import, makes
     the caller ``unknown``. A function whose result is a type is
     ``total`` when GHC certifies its equations for use in types, because
-    the certification checks that they terminate. Instances are not checked
-    yet, so a binding that uses one is ``unknown``. The check does not check
+    the certification checks that they terminate. GHC checks instance
+    methods like other bindings. A binding that calls a method of an instance
+    that is not total is ``unknown``. The check does not check
     productivity: ``ones = 1 : ones`` is ``unknown``.
 
 .. ghc-flag:: -ferase-total-proofs

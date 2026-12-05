@@ -27,8 +27,6 @@ type family Count (bs :: [Bool]) :: Nat where
 Fin is the ordinary finite-position GADT used in Agda. Its bound is a promoted
 Nat. Count reduces after a retained list constructor refines the actual list.
 The inner Fin case then supplies the ordinary successor equality for recursion.
-Explicit constructor type arguments name Count rest. An unconstrained meta
-cannot stand for that native-dependent bound in the current source checker.
 
 The bound proves a position is below the list length. It does not identify the
 list. Equal-count evidence permits reuse with another list. It does not imply
