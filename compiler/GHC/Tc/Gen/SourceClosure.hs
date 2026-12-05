@@ -39,7 +39,7 @@ import qualified GHC.Core.DataCon as DC
 import GHC.Core.Dependent (hasExistentialExpr, hasNativeDependentExpr)
 import GHC.Core.FamInstEnv (emptyFamInstEnvs, mkBranchedCoAxiom, mkCoAxBranch, normaliseTcAppWithFuel)
 import GHC.Core.FVs (exprFreeVars, exprSomeFreeVarsList)
-import GHC.Core.OpenWhnf (checkedMultiplicityCast, openDataConFieldTypes, openIndexedDataCon)
+import GHC.Core.OpenWhnf (appliedKind, checkedMultiplicityCast, checkedPromoted)
 import GHC.Core.Predicate (isDictId, mkNomEqPred, tyCoVarsOfTypesWellScoped)
 import GHC.Core.Reduction (reductionReducedType)
 import GHC.Core.SimpleOpt (SimpleOpts(so_eta_red), simpleOptExpr)
@@ -58,8 +58,8 @@ import GHC.Core.TyCon.Set (TyConSet)
 import GHC.Core.Type
   ( FunTyFlag(FTF_T_T), Kind, coreFullView, getTyVar_maybe, isLiftedTypeKind, isManyTy, isOneTy
   , liftedTypeKind, lookupTyVar, mkAppTys, mkSpecForAllTys, mkTyConApp, mkTyVarTy, mkTyVarTys
-  , mkVisFunTyManyU, piResultTy, splitForAllForAllTyBinders, splitForAllTyVars, splitFunTy_maybe, splitFunTys
-  , splitPiTy_maybe, splitTyConApp_maybe, substTyUnchecked, substTyWith, tyCoVarsOfTypes, typeKind )
+  , mkVisFunTyManyU, splitForAllForAllTyBinders, splitForAllTyVars, splitFunTy_maybe, splitFunTys
+  , splitTyConApp_maybe, substTyUnchecked, substTyWith, tyCoVarsOfTypes, typeKind )
 import GHC.Core.Unify (alwaysBindTv, tcMatchTys, tcUnifyTys)
 import GHC.Core.Utils (exprType, stripTicksE)
 import GHC.Data.Graph.Directed (Node(..), SCC(..), stronglyConnCompFromEdgedVerticesUniq)
@@ -108,7 +108,7 @@ import GHC.Types.Unique (hasKey)
 import GHC.Types.Unique.Set (addOneToUniqSet, elementOfUniqSet, emptyUniqSet, mkUniqSet, nonDetEltsUniqSet, unionUniqSets)
 import GHC.Types.Var
   ( CoVar, ForAllTyFlag(Inferred, Required, Specified), TyVar, Var, VarBndr(Bndr), eqForAllVis, isCoVar, isId
-  , isLocalId, isTyVar, mkTyVar, mkTyVarBinders, piTyBinderType, setIdDetails, varType )
+  , isLocalId, isTyVar, mkTyVar, mkTyVarBinders, setIdDetails, varType )
 import GHC.Types.Var.Env (VarEnv, elemVarEnv, emptyVarEnv, lookupVarEnv, mkInScopeSet, mkVarEnv)
 import GHC.Types.Var.Set (VarSet, elemVarSet, emptyVarSet, extendVarSet, mkVarSet, subVarSet, unionVarSet)
 
@@ -631,35 +631,6 @@ conAt con result fields = do
     args <- traverse (lookupTyVar subst . snd) annotated
     let value = mkTyConApp promoted (args ++ fields)
     value <$ guard (typeKind value `eqType` result)
-
--- | The kind of a head of the given kind applied to the arguments. Return
--- Nothing if an argument has the wrong kind or the kind is not a Pi type
--- (for example a retained 'DepFunTy').
-appliedKind :: Kind -> [Type] -> Maybe Kind
-appliedKind kind [] = Just kind
-appliedKind kind (arg : rest) = do
-    (_, binder, _) <- splitPiTy_maybe kind
-    guard (typeKind arg `eqType` piTyBinderType binder)
-    appliedKind (piResultTy kind arg) rest
-
-checkedPromoted :: DC.DataCon -> Type -> [Type] -> [Type] -> Maybe Type
-checkedPromoted con kind source fields = do
-    (tc, parameters) <- splitTyConApp_maybe kind
-    guard (tc == DC.dataConTyCon con)
-    let value = DC.mkPromotedDataConApp con (source ++ fields)
-        vanilla = do
-          expected <- traverse (`lookup` zip (DC.dataConUnivTyVars con) parameters) (DC.dataConUserTyVars con)
-          guard (eqTypes expected source)
-          openDataConFieldTypes con parameters
-        -- A later field kind can mention an earlier field. Check the
-        -- arguments against the promoted telescope one at a time.
-        -- See Note [Retained constructor fields in indexed tables].
-        retained = do
-          guard (retainedTableConstructor con)
-          _ <- appliedKind (tyConKind (DC.promoteDataCon con)) (DC.promotedDataConMatchabilityArgs con ++ source ++ fields)
-          pure (map typeKind fields)
-    expected <- vanilla <|> (\(_, _, tys) -> tys) <$> openIndexedDataCon con kind source <|> retained
-    value <$ guard (eqTypes (map typeKind fields) expected && typeKind value `eqType` kind)
 
 mkClosureOwnerDetails :: Id -> TyCon -> [Id] -> IdDetails
 mkClosureOwnerDetails owner table helpers =
