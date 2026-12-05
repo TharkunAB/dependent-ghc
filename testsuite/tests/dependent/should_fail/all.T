@@ -1171,3 +1171,11 @@ test('EtaForgetDistinct',
       grep_errmsg(r'^(EtaForgetDistinct\.hs:\d+:\d+: error: \[GHC-[0-9]{5}\])', [1])],
      multimod_compile_fail, ['EtaForgetDistinct', '-v0'])
 test('ForallMatchabilityContext', normal, compile_fail, [''])
+test('PromotedConFieldNoDepErr',
+     [only_ways(['normal']),
+      extra_files(['PromotedConFieldNoDepLib.hs', 'PromotedConFieldNoDepErr.hs'])],
+     multimod_compile_fail, ['PromotedConFieldNoDepErr', '-v0'])
+test('PromotedConFieldPolyWildcard',
+     [only_ways(['normal']),
+      extra_files(['PromotedConFieldNoDepLib.hs', 'PromotedConFieldPolyWildcard.hs'])],
+     multimod_compile_fail, ['PromotedConFieldPolyWildcard', '-v0'])

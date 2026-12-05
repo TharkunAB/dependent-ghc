@@ -5508,20 +5508,22 @@ tcReduceUninterpInSyn ty0
 -- See Note [Matchability forgetfulness in visible type applications].
 tcCheckUnmatchableOperand :: TcTyMode -> LHsType GhcRn -> TcKind -> TcM TcType
 tcCheckUnmatchableOperand mode arg expected = do
-  mb_forgot <- case tcSplitFunTy_maybe expected of
+  dep <- xoptM LangExt.DependentTypes
+  case tcSplitFunTy_maybe expected of
     Just (ma, _, _)
-      | ma `tcEqType` unmatchableDataConTy
-      , has_forgetful_head arg -> do
+      | dep
+      , ma `tcEqType` unmatchableDataConTy
+      , has_forgetful_head arg -> setSrcSpanA (getLoc arg) $ do
           (arg_ty, arg_kind) <- tc_infer_lhs_type mode arg
           let orig = TypeEqOrigin { uo_actual    = arg_kind
                                   , uo_expected  = expected
                                   , uo_thing     = Just (HsTypeRnThing (unLoc arg))
                                   , uo_invisible = Nothing }
-          tcForgetMatchabilityArrows orig arg_ty arg_kind expected
-    _ -> pure Nothing
-  case mb_forgot of
-    Just forgotten -> pure forgotten
-    Nothing        -> tc_check_lhs_type mode arg expected
+          mb_forgot <- tcForgetMatchabilityArrows orig arg_ty arg_kind expected
+          case mb_forgot of
+            Just forgotten -> pure forgotten
+            Nothing        -> checkExpectedKind mode (unLoc arg) arg_ty arg_kind expected
+    _ -> tc_check_lhs_type mode arg expected
   where
     has_forgetful_head (L _ (HsParTy _ inner))   = has_forgetful_head inner
     has_forgetful_head (L _ (HsAppTy _ f _))     = has_forgetful_head f
