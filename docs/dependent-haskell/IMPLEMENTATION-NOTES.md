@@ -20,8 +20,8 @@ Dependent Haskell:
   show matchability, where the result differs from GHC without Dependent
   Haskell. Each entry gives the difference, the reason, and the status.
 - **Matchability and coercion** (section M): where Proposal #242 matchability
-  distinctions affect `Coercible` and representational equality. Each entry
-  gives the difference, the reason, and the status.
+  distinctions affect `Coercible`, representational equality and kind
+  checking. Each entry gives the difference, the reason, and the status.
 - **Plugins** (section P): plugin hooks added for Dependent Haskell beyond
   Proposal #378. Each entry gives the hook contract, validation rules, and
   status.
@@ -658,6 +658,29 @@ termination.
   which is false. Coercion to a visible `forall k ->` still works when both
   sides share `@U` (see `CoerceToVDQUnmatchable`).
 - **Status:** Implemented.
+
+### M2. A matchable function at an unmatchable arrow
+
+- **Difference:** GHC Proposal #242 has no subsumption between matchable
+  (`M`) and unmatchable (`U`) arrows. GHC accepts a matchable function
+  where an unmatchable one is expected at two places: a parameter of a
+  promoted term function (`compM Fin Succ Zero`), and a visible argument of
+  a promoted data constructor (`FNode S FLeaf`, where the field is
+  `foreach (g :: Nat -> Nat)`). The argument becomes a closed eta family
+  with unmatchable arrows. Ordinary type families and type synonyms keep
+  the rule of #242. GHC always rejects `U` where `M` is expected. See
+  `Note [Matchability forgetfulness in visible type applications]` in
+  `GHC.Tc.Gen.HsType`.
+- **Reason:** Rule Sub_Fun of Eisenberg's thesis (2016, §6.4.2) accepts a
+  matchable function where an unmatchable one is expected. Kiss et al.
+  (ICFP 2019) show that a matchable constructor eta-expands to an
+  unmatchable function. The parameters of a promoted term function and the
+  retained fields of a constructor have term types, so their arrows are
+  `U`, and GHC accepts the same program as a term. Going from `M` to `U`
+  drops injectivity and generativity, and adds no assumption.
+- **Status:** Implemented. The eta family is local to the module that
+  makes it, so a third module cannot prove that the same type written in
+  two modules is equal.
 
 ## P. Plugins
 

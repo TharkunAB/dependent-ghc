@@ -772,3 +772,4 @@ test('NativeLinearConUnfoldingO1',
 test('NativeLinearConUnfoldingO2',
      [only_ways(['normal']), extra_files(['NativeLinearConUnfoldingLib.hs', 'NativeLinearConUnfolding.hs'])],
      multimod_compile, ['NativeLinearConUnfolding', '-v0 -O2 -dcore-lint'])
+test('PromotedConFieldForget', normal, compile, ['-O1 -dcore-lint'])
