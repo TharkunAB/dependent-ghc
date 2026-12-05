@@ -1130,3 +1130,9 @@ test('NativeOpenCharPairWrong',
 test('GadtFixedIndexStrictFail',
      [extra_files(['GadtFixedIndexStrictLib.hs'])],
      multimod_compile_fail, ['GadtFixedIndexStrictFail', '-v0 -O0 -dcore-lint'])
+test('DesugaredRowsRuleFail',
+     [only_ways(['normal']), extra_files(['DesugaredRowsRuleLib.hs'])],
+     multimod_compile_fail, ['DesugaredRowsRuleFail', '-v0 -O1 -dcore-lint'])
+test('DesugaredRowsRuleFailO2',
+     [only_ways(['normal']), extra_files(['DesugaredRowsRuleLib.hs', 'DesugaredRowsRuleFail.hs'])],
+     multimod_compile_fail, ['DesugaredRowsRuleFail', '-v0 -O2 -dcore-lint'])
