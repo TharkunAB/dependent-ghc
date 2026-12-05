@@ -4075,8 +4075,8 @@ pprRetainedQuantificationError reason = case reason of
            <+> text "for example" <+> quotes (text "(n ~ plus m z) =>") <> dot ]
   RetainedPackagePromotion ->
     vcat [ text "This retained constructor has no supported promoted field telescope."
-         , text "Promotion requires the first field to be the only retained field."
-         , text "Later fields can mention it anywhere, but no other runtime value." ]
+         , text "Promotion requires lazy fields, unrestricted retained fields, and no class context."
+         , text "A field can mention an earlier retained field, but no other runtime value." ]
   RetainedPackagePattern ->
     vcat [ text "A retained package pattern requires prefix constructor syntax and unrestricted multiplicity."
          , text "Retained fields require variables, wildcards, or constructor patterns for their index domain."

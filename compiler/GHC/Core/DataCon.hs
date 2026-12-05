@@ -139,7 +139,7 @@ import qualified Data.ByteString.Lazy    as LBS
 import qualified Data.Data as Data
 import Data.Char
 import Data.List( find, mapAccumL )
-import Data.Maybe ( fromMaybe, isJust, isNothing )
+import Data.Maybe ( catMaybes, fromMaybe, isJust, isNothing )
 
 {-
 Note [Data constructor representation]
@@ -1904,12 +1904,12 @@ The supported payload multiplicities affect the runtime constructor
 only. Promotion does not supply any evidence that a runtime scrutinee
 equals this promoted constructor.
 
-The remaining limit is one retained binder, in the first field. The
-runtime constructor accepts more retained binders, but some users of a
-promoted constructor take its first field as the only witness: pattern
-checking (check_fields in GHC.Tc.Gen.Pat), nativeIndexType in
-GHC.Core.Type and the retained witness tables in GHC.Tc.Gen.SourceTable.
-Records keep the same limit.
+This package shape has one retained binder, in the first field. Its users
+take the first field as the only witness: pattern checking (check_fields in
+GHC.Tc.Gen.Pat), nativeIndexType in GHC.Core.Type and the retained witness
+tables in GHC.Tc.Gen.SourceTable. Records use the same shape. A constructor
+with several retained fields is not a package, but it can still appear in
+types. See Note [Promoting retained constructors].
 -}
 
 -- | Can this retained constructor use a checked promoted telescope?
@@ -1925,21 +1925,25 @@ shape with no result equalities, used by structural index domains
 and the 'IfaceRetainedSiblings' interface tag.
 
 'promotedRetainedConFields' generalizes pure type-level promotion to any
-lazy retained constructor whose first field is its only retained field and
-that has no post-field telescope binders ('dcTeleBndrs'), no class
-context, and no stupid theta. This admits:
+lazy retained constructor that has no post-field telescope binders
+('dcTeleBndrs'), no class context, and no stupid theta. Each field type can
+mention only the earlier retained fields. This admits:
 
   * Single-retained-field constructors with zero payloads (for example
     @MkSingle :: foreach (n :: Nat) -> Single@ and
     @MkWrap :: foreach (n :: Nat) -> Wrap n@).
+  * Constructors with several retained fields, in any position (for example
+    @PNode :: foreach (a :: Nat) -> foreach (b :: Nat) -> V a -> V b -> P@
+    and @QNode :: foreach (a :: Nat) -> Nat -> foreach (b :: Nat) -> V b -> Q@).
   * Retained constructors with result equalities or computed result
     indices (for example @LTNatA :: foreach (z :: Nat) -> CmpA m (plus m (S z))@).
 
-'promoteDataCon' replaces the retained field 'Id' by a fresh named type
+'promoteDataCon' replaces each retained field 'Id' by a fresh named type
 variable in all later field kinds and in the result kind, so the promoted
-kind contains no runtime 'Id's and no constraints. Constructors with
-equality contexts after a retained field ('dcTeleBndrs' non-empty) stay
-rejected because kinds cannot contain constraints.
+kind contains no runtime 'Id's and no constraints. This path does not take
+a constructor with equality contexts after a retained field ('dcTeleBndrs'
+non-empty). 'promotedRetainedConTelescope' promotes those; see
+Note [Promoting constructor telescopes with equalities].
 -}
 
 -- | Can this retained constructor be promoted into a type?
@@ -1947,31 +1951,35 @@ rejected because kinds cannot contain constraints.
 dataConHasPromotedRetainedCon :: DataCon -> Bool
 dataConHasPromotedRetainedCon = isJust . promotedRetainedConFields
 
--- | The source telescope of a single-retained-field constructor that can be
--- promoted into a type. See Note [Promoting retained constructors].
+-- | The source telescope of a retained constructor that can be promoted into
+-- a type. See Note [Promoting retained constructors].
 promotedRetainedConFields :: DataCon -> Maybe [(Maybe Id, Type)]
 promotedRetainedConFields con
   | Just telescope <- promotedRetainedFields con
   = Just telescope
-  | binders@(Just witness : rest) <- dataConRepArgBinders con
-  , all isNothing rest
+  | let binders = dataConRepArgBinders con
+  , any isJust binders
   , null (dcTeleBndrs con)
   , all (not . isBanged) (dataConImplBangs con)
-  , (univs, exs, eq_spec, [], fields@(Scaled witness_mult witness_ty : payloads), result)
-      <- dataConFullSig con
+  , (univs, exs, eq_spec, [], fields, result) <- dataConFullSig con
   , binders `equalLength` fields
   , all isTyVar univs && all isTyVar exs
   , null (dataConStupidTheta con)
   , valid_user_tvbs univs exs eq_spec (dataConUserTyVarBinders con)
-  , isManyTy witness_mult
-  , isLiftedTypeKind (typeKind witness_ty)
-  , not (anyFreeVarsOfType isId witness_ty)
-  , witness_ty `eqType` varType witness
-  , all (validRetainedPayload witness) payloads
-  , not (anyFreeVarsOfType (\v -> isId v && v /= witness) result)
+  , valid_fields [] (zip binders fields)
+  , not (anyFreeVarsOfType (\v -> isId v && v `notElem` catMaybes binders) result)
   = Just (zip binders (map scaledThing fields))
   | otherwise = Nothing
   where
+    -- A field type can mention only the earlier retained fields.
+    valid_fields _ [] = True
+    valid_fields earlier ((mb_binder, Scaled mult ty) : rest) =
+      not (anyFreeVarsOfType (\v -> isId v && v `notElem` earlier) ty) &&
+      case mb_binder of
+        Just binder -> isManyTy mult && isLiftedTypeKind (typeKind ty)
+                       && ty `eqType` varType binder
+                       && valid_fields (binder : earlier) rest
+        Nothing -> (isOneTy mult || isManyTy mult) && valid_fields earlier rest
     valid_user_tvbs univs exs eq_spec user_tvbs
       | null eq_spec
       = let expected = univs ++ exs
