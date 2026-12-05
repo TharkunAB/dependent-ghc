@@ -43,7 +43,8 @@ import GHC.Core.DataCon
   , dataConRepArgTys, dataConExTyCoVars, dataConTagZ, eqSpecPair
   , dataConRepArgBinders, dataConStupidTheta, dataConImplBangs
   , dataConWrapId_maybe, dataConUserTyVars, dataConUnivTyVars
-  , dataConHasPromotedRetainedCon, dataConInstOrigArgTys_maybe, promoteDataCon
+  , ConTeleBndr(ctb_var), dataConHasPromotedRetainedCon, dataConHasPromotedRetainedTele
+  , dataConInstOrigArgTys_maybe, dataConTeleBndrs, promoteDataCon
   , promotedDataConMatchabilityArgs, promotedRetainedConFields
   , instRetainedFieldType, mkPromotedDataConApp, retainedWitnessPayloads
   , isBanged, isTypeDataCon, isVanillaDataCon )
@@ -63,7 +64,7 @@ import GHC.Core.TyCo.Rep
   , UnivCoDeps(NoUnivCoDeps), scaledThing )
 import GHC.Core.TyCo.FVs (anyFreeVarsOfType, noFreeVarsOfType, tyCoVarsOfTypeList)
 import GHC.Core.Type
-  ( FunTyFlag(FTF_T_T), Kind, Type, isConstraintLikeKind, isLiftedTypeKind, isManyTy, isOneTy
+  ( FunTyFlag(FTF_T_T), Kind, Type, isCoercionTy, isConstraintLikeKind, isLiftedTypeKind, isManyTy, isOneTy
   , mkAppTy, mkCastTy, mkCharLitTy, mkTyConApp, mkTyVarTy, piResultTy, piTyBinderType
   , repGetTyVar_maybe, replaceTermVarInType, splitAppTy_maybe, splitForAllForAllTyBinders
   , splitFunTy_maybe, splitPiTy_maybe, splitTyConApp_maybe
@@ -76,7 +77,7 @@ import GHC.Types.Literal
   ( LitFloatingType(LitDouble, LitFloat), LitNumType(LitNumInt, LitNumWord)
   , Literal(LitChar, LitFloating, LitNumber), literalType, mkLitIntUnchecked )
 import GHC.Types.Literal.Floating (litFloatingToHostDouble, litFloatingToHostFloat)
-import GHC.Types.Var (Id, Var, VarBndr(..), eqForAllVis, isCoVar, isId, isTyVar, varType)
+import GHC.Types.Var (Id, PiTyBinder(Named), Var, VarBndr(..), eqForAllVis, isCoVar, isId, isTyVar, varType)
 import GHC.Types.Var.Env (VarEnv, delVarEnv, emptyVarEnv, extendVarEnv, extendVarEnvList, lookupVarEnv,
                           mkInScopeSet)
 import GHC.Types.Var.Set (VarSet, delVarSet, emptyVarSet, elemVarSet, extendVarSet, extendVarSetList, unionVarSet)
@@ -990,13 +991,16 @@ appliedKind :: Kind -> [Type] -> Maybe Kind
 appliedKind kind [] = Just kind
 appliedKind kind (arg : rest) = do
     (_, binder, _) <- splitPiTy_maybe kind
+    case binder of
+      Named (Bndr v _) | isCoVar v -> guard (isCoercionTy arg)
+      _                            -> guard (not (isCoercionTy arg))
     guard (typeKind arg `eqType` piTyBinderType binder)
     appliedKind (piResultTy kind arg) rest
 
 -- | The promoted constructor applied to its user type arguments and its
 -- fields, if the result has the given kind. The constructor can be
 -- ordinary, an indexed GADT constructor or a promotable retained
--- constructor.
+-- constructor (including one with post-field equality proofs).
 checkedPromoted :: DataCon -> Kind -> [Type] -> [Type] -> Maybe Type
 checkedPromoted con kind source fields = do
     (tc, parameters) <- splitTyConApp_maybe kind
@@ -1008,10 +1012,13 @@ checkedPromoted con kind source fields = do
           openDataConFieldTypes con parameters
         -- A later field kind can mention an earlier field. Check the
         -- arguments against the promoted telescope one at a time.
-        -- See Note [Retained constructor fields in indexed tables] in
-        -- GHC.Tc.Gen.SourceClosure.
+        -- See Note [Retained constructor fields in indexed tables] and
+        -- Note [Telescope proofs in indexed tables] in GHC.Tc.Gen.SourceClosure.
         retained = do
-          guard (dataConHasPromotedRetainedCon con)
+          guard (dataConHasPromotedRetainedCon con ||
+                 (not (null (dataConTeleBndrs con)) &&
+                  dataConHasPromotedRetainedTele con &&
+                  all (isCoVar . ctb_var) (dataConTeleBndrs con)))
           _ <- appliedKind (tyConKind (promoteDataCon con)) (promotedDataConMatchabilityArgs con ++ source ++ fields)
           pure (map typeKind fields)
     expected <- vanilla <|> (\(_, _, tys) -> tys) <$> openIndexedDataCon con kind source <|> retained

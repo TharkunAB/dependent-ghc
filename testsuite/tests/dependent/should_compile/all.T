@@ -733,3 +733,12 @@ test('PromotedConEqBinderXM',
      [only_ways(['normal']),
       extra_files(['PromotedConEqBinderLib.hs', 'PromotedConEqBinderClient.hs'])],
      multimod_compile, ['PromotedConEqBinderClient', '-v0 -dcore-lint'])
+test('RetainedTeleProofTable',
+     [extra_files(['RetainedTeleProofTableLib.hs'])],
+     multimod_compile, ['RetainedTeleProofTable', '-v0 -O0 -dcore-lint'])
+test('RetainedTeleProofTableO1',
+     [only_ways(['normal']), extra_files(['RetainedTeleProofTableLib.hs', 'RetainedTeleProofTable.hs'])],
+     multimod_compile, ['RetainedTeleProofTable', '-v0 -O1 -dcore-lint'])
+test('RetainedTeleProofTableO2',
+     [only_ways(['normal']), extra_files(['RetainedTeleProofTableLib.hs', 'RetainedTeleProofTable.hs'])],
+     multimod_compile, ['RetainedTeleProofTable', '-v0 -O2 -dcore-lint'])

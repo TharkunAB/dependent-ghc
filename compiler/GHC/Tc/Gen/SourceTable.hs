@@ -87,7 +87,7 @@ import qualified GHC.Core.Subst as CoreSubst
 import GHC.Core.Tidy (tidyCbvInfoTop)
 import GHC.Core.TyCo.Compare (eqType, eqTypeIgnoringMultiplicity, eqTypes)
 import GHC.Core.TyCo.FVs (tyCoVarsOfTypeList, tyConsOfTypes)
-import GHC.Core.TyCo.Rep (Coercion(..), MCoercion(..), TyLit(IntPrimTyLit), Type(LitTy, TyConApp, AppTy, FunTy, TyVarTy, TermVarTy, DepFunTy, DepDictTy, ForAllTy, ExistsTy, CastTy))
+import GHC.Core.TyCo.Rep (Coercion(..), MCoercion(..), TyLit(IntPrimTyLit), Type(LitTy, TyConApp, AppTy, FunTy, TyVarTy, TermVarTy, DepFunTy, DepDictTy, ForAllTy, ExistsTy, CastTy, CoercionTy))
 import GHC.Core.TyCon
 import GHC.Core.Type
 import GHC.Core.Unify (alwaysBindTv, tcMatchTy, tcMatchTys, tcUnifyTys)
@@ -176,7 +176,7 @@ import GHC.Types.Unique (hasKey, minLocalUnique)
 import GHC.Types.Unique.FM (plusUFM_C)
 import GHC.Types.Unique.Set (addOneToUniqSet, elementOfUniqSet, emptyUniqSet, mkUniqSet, nonDetEltsUniqSet, sizeUniqSet)
 import GHC.Types.Unique.Supply (UniqSupply)
-import GHC.Types.Var (CoVar, ForAllTyFlag(Invisible), Id, VarBndr(..), idDetails, isCoVar, isGlobalId, isId, mkTyVar, setIdDetails, varName)
+import GHC.Types.Var (CoVar, ForAllTyFlag(Invisible), Id, VarBndr(..), idDetails, isCoVar, isGlobalId, isId, mkTyVar, setIdDetails, setVarType, varName)
 import GHC.Types.Var.Env (InScopeSet, VarEnv, emptyVarEnv, extendInScopeSet, extendVarEnv, extendVarEnvList, lookupVarEnv, mkInScopeSet, uniqAway)
 import GHC.Types.Var.Set (TyCoVarSet, VarSet, delVarSet, elemVarSet, emptyVarSet, extendVarSet, extendVarSetList, intersectVarSet, isEmptyVarSet, mkVarSet, unionVarSets)
 import GHC.Unit.External (eps_PIT, eps_PTE, eps_rule_base)
@@ -5373,8 +5373,11 @@ tidySourceAxBranch br
             in (tv' : rest_tvs, ty' : rest_tys)
           (tvs', tys') = go [] reserved [] [] tvs
           sub = substTyWith tvs tys'
-      in mkCoAxBranch tvs' [] (coAxBranchCoVars br)
-           (map sub (coAxBranchLHS br)) (sub (coAxBranchRHS br))
+          cvs = coAxBranchCoVars br
+          cvs' = map (\cv -> setVarType cv (sub (varType cv))) cvs
+          sub_all = substTy (zipTCvSubst (tvs ++ cvs) (tys' ++ map (CoercionTy . CoVarCo) cvs'))
+      in mkCoAxBranch tvs' [] cvs'
+           (map sub_all (coAxBranchLHS br)) (sub_all (coAxBranchRHS br))
            (coAxBranchRoles br) (coAxBranchSpan br)
   where
     tvs = coAxBranchTyVars br
@@ -6341,7 +6344,8 @@ sourceEquationDatatypes tables =
             , let parent = maybe tc dataConTyCon (isPromotedDataCon_maybe tc), isAlgTyCon parent]
   where
     eq_tys tc = tyConKind tc : [ty | ax <- maybeToList (closedFamilyTyConCoAxiom_maybe tc), br <- fromBranches (coAxiomBranches ax)
-                                   , ty <- coAxBranchRHS br : coAxBranchLHS br ++ map tyVarKind (coAxBranchTyVars br)]
+                                   , ty <- coAxBranchRHS br : coAxBranchLHS br ++ map tyVarKind (coAxBranchTyVars br)
+                                           ++ map varType (coAxBranchCoVars br)]
 
 isMonomorphicRetainedWitness :: Id -> Bool
 isMonomorphicRetainedWitness = isJust . directRetainedWitnessType . varType
