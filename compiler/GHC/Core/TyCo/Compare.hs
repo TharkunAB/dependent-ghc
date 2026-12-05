@@ -321,6 +321,11 @@ Its generated decisions can carry that owner, but each has a different
 Name. A retained-sum root still has the sum flag. The interface has a
 separate tag for a type lambda root, which restores its own Name as the
 owner when GHC reads the declaration.
+
+An eta family is also a type lambda root. It is the eta-expansion of a
+matchable function at an unmatchable arrow (rule Sub_Fun). See Note
+[Matchability forgetfulness in visible type applications] in
+GHC.Tc.Gen.HsType.
 -}
 -- | Check alpha-equivalence of two generated retained-sum codomains.
 eqScopedSigmaClosures :: Type -> Type -> Bool

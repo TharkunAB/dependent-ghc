@@ -1166,3 +1166,7 @@ test('CharCaseHiddenConFail',
      multimod_compile_fail, ['CharCaseHiddenConFail', '-v0 -O0 -dcore-lint'])
 test('ZapCheckCastKind', normal, compile_fail, ['-dcore-lint'])
 test('PromotedConFieldForgetBad', normal, compile_fail, [''])
+test('EtaForgetDistinct',
+     [extra_files(['../should_compile/EtaForgetBase.hs', '../should_compile/EtaForgetA.hs']),
+      grep_errmsg(r'^(EtaForgetDistinct\.hs:\d+:\d+: error: \[GHC-[0-9]{5}\])', [1])],
+     multimod_compile_fail, ['EtaForgetDistinct', '-v0'])

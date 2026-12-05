@@ -678,9 +678,9 @@ termination.
   retained fields of a constructor have term types, so their arrows are
   `U`, and GHC accepts the same program as a term. Going from `M` to `U`
   drops injectivity and generativity, and adds no assumption.
-- **Status:** Implemented. The eta family is local to the module that
-  makes it, so a third module cannot prove that the same type written in
-  two modules is equal.
+- **Status:** Implemented. Each module makes its own eta families. They
+  are type lambda roots, so a third module can prove that the same type
+  written in two modules is equal.
 
 ## P. Plugins
 

@@ -773,3 +773,16 @@ test('NativeLinearConUnfoldingO2',
      [only_ways(['normal']), extra_files(['NativeLinearConUnfoldingLib.hs', 'NativeLinearConUnfolding.hs'])],
      multimod_compile, ['NativeLinearConUnfolding', '-v0 -O2 -dcore-lint'])
 test('PromotedConFieldForget', normal, compile, ['-O1 -dcore-lint'])
+test('PromotedConEqBinder', normal, compile, ['-dcore-lint'])
+test('PromotedConEqBinderXM',
+     [only_ways(['normal']),
+      extra_files(['PromotedConEqBinderLib.hs', 'PromotedConEqBinderClient.hs'])],
+     multimod_compile, ['PromotedConEqBinderClient', '-v0 -dcore-lint'])
+test('EtaForgetCrossModule',
+     [only_ways(['normal']),
+      extra_files(['EtaForgetBase.hs', 'EtaForgetA.hs', 'EtaForgetB.hs', 'EtaForgetCrossModule.hs'])],
+     multimod_compile, ['EtaForgetCrossModule', '-v0 -O1 -dcore-lint'])
+test('EtaForgetMixed',
+     [only_ways(['normal']),
+      extra_files(['EtaForgetBase.hs', 'EtaForgetA.hs', 'EtaForgetLambda.hs', 'EtaForgetMixed.hs'])],
+     multimod_compile, ['EtaForgetMixed', '-v0 -O1 -dcore-lint'])
