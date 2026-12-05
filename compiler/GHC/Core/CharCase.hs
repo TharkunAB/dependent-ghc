@@ -14,18 +14,20 @@ module GHC.Core.CharCase (
 import GHC.Prelude
 
 import Control.Applicative ((<|>))
-import Control.Monad (guard, unless, zipWithM)
+import Control.Monad (guard, unless)
 import GHC.Builtin.WiredIn.Prim (charPrimTy)
 import GHC.Builtin.WiredIn.Types
     ( charDataCon, charTy, unboxedUnitDataCon, unboxedUnitTy, unmatchableDataConTy
     )
-import GHC.Core (Alt (..), AltCon (..), Bind (..), CoreExpr, Expr (..), collectArgs)
+import GHC.Core (Alt (..), AltCon (..), Bind (..), CoreExpr, Expr (..), collectArgs, isTyCoArg)
+import GHC.Core.Coercion (coercionLKind, coercionRKind, coercionRole)
+import GHC.Core.Coercion.Axiom (Role (Nominal))
 import GHC.Core.DataCon
-    ( dataConInstOrigArgTys_maybe, dataConTyCon, dataConUnivTyVars, dataConUserTyVars
-    , dataConWorkId, isVanillaDataCon, promoteDataCon, promotedDataConMatchabilityArity
+    ( DataCon, dataConExTyCoVars, dataConFullSig, dataConTyCon, dataConUnivTyVars
+    , dataConUserTyVars, dataConWorkId, isVanillaDataCon
     )
+import GHC.Core.OpenWhnf (checkedPromoted)
 import GHC.Core.FVs (exprFreeVars)
-import GHC.Core.Multiplicity (scaledThing)
 import GHC.Core.TyCo.Compare (eqType)
 import GHC.Core.TyCon
     ( isAbstractTyCon, isAlgTyCon, isBoxedDataTyCon, isLiftedAlgTyCon
@@ -33,11 +35,11 @@ import GHC.Core.TyCon
     )
 import GHC.Core.Type
     ( FunTyFlag (FTF_T_T), Type, isLiftedTypeKind, isManyTy, isTauTy
-    , mkCharLitTy, mkTyConApp, mkVisFunTyManyU, noFreeVarsOfType
+    , mkCharLitTy, mkVisFunTyManyU, noFreeVarsOfType
     , splitFunTy_maybe, splitTyConApp_maybe, typeKind
     )
 import GHC.Core.Utils (exprType)
-import GHC.Types.Id (Id, idName, idType, isDataConWorkId_maybe)
+import GHC.Types.Id (Id, idName, idType, isDataConWorkId_maybe, isDataConWrapId_maybe)
 import GHC.Types.Literal (Literal (LitChar))
 import GHC.Types.Name (Name, isExternalName)
 import GHC.Types.Var (isId, varType)
@@ -201,6 +203,8 @@ boxedCharResult expected (App (Var worker) (Lit (LitChar value)))
 boxedCharResult _ _ = Nothing
 
 -- | Reify a closed constructor tree or character literal with no computation.
+-- A field type can mention an earlier retained field, and a field can be a
+-- GADT value. See Note [Retained constructors in character case results].
 literalResult :: Type -> CoreExpr -> Maybe Type
 literalResult expected (Let (NonRec binder _) rest)
     | isId binder
@@ -209,26 +213,70 @@ literalResult expected (Let (NonRec binder _) rest)
     = literalResult expected rest
 literalResult expected expr
     | Just literal <- boxedCharResult expected expr = Just literal
-    | (Var worker, raw_args) <- collectArgs expr
-    , Just dc <- isDataConWorkId_maybe worker = do
-        let tc    = dataConTyCon dc
-            univs = dataConUnivTyVars dc
-            (ty_args, val_args) = splitAt (length univs) raw_args
+    | (Var fn, raw_args) <- collectArgs expr
+    , Just (dc, user_args, val_args) <- constructorCall fn raw_args = do
+        let tc = dataConTyCon dc
         guard (isAlgTyCon tc && isBoxedDataTyCon tc && isLiftedAlgTyCon tc
                && not (isTypeDataTyCon tc) && not (isAbstractTyCon tc)
-               && null (tyConStupidTheta tc) && isVanillaDataCon dc
-               && dataConUserTyVars dc == univs)
-        args <- traverse (\case { Type t -> Just t; _ -> Nothing }) ty_args
-        guard (all (\t -> noFreeVarsOfType t && isTauTy t) args
-               && mkTyConApp tc args `eqType` expected)
-        -- A constructor with a retained field can have no flat field types.
-        -- See Note [Retained constructor field telescopes] in GHC.Core.DataCon.
-        field_tys <- map scaledThing <$> dataConInstOrigArgTys_maybe dc args
-        guard (length val_args == length field_tys)
-        guard (promotedDataConMatchabilityArity dc == 0)
-        children <- zipWithM literalResult field_tys val_args
-        pure (mkTyConApp (promoteDataCon dc) (args ++ children))
+               && null (tyConStupidTheta tc)
+               && all (\t -> noFreeVarsOfType t && isTauTy t) user_args)
+        children <- traverse (\arg -> literalResult (exprType arg) arg) val_args
+        checkedPromoted dc expected user_args children
 literalResult _ _ = Nothing
+
+{- Note [Retained constructors in character case results]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A finite classifier can return a constructor with a retained field, and a
+field can be a GADT value:
+
+  data D where
+    MkD :: foreach (n :: Nat) -> Vec n Bool -> D
+
+  fromCharD 'a' = MkD Z VNil
+
+The fields of MkD are a telescope: the type of the second field mentions
+the first field. So MkD has no flat field types. The desugared body also
+calls the wrapper $WVNil, not the worker of VNil.
+
+'literalResult' reads a call of a constructor worker or wrapper
+('constructorCall'). It reifies each field at the type of its Core
+argument. Then 'checkedPromoted' checks the promoted constructor
+application against the expected kind. For a retained constructor it
+checks each field against the promoted telescope, one at a time. For a
+GADT constructor it uses the equalities of the constructor
+('openIndexedDataCon'). The indexed builder uses the same check. See
+Note [Retained constructor fields in indexed tables] in
+GHC.Tc.Gen.SourceClosure.
+
+A use in the defining module reads the desugared Core of the function
+(GHC.Tc.Gen.SourceTable). There a call of a constructor wrapper is not a
+callee that needs its own table. Otherwise the wrapper call of VNil
+stops the certification before this certifier runs.
+
+The result type of the function itself must still have vanilla
+constructors ('charCaseResultType').
+-}
+
+-- | The constructor, its user type arguments and its value arguments in a
+-- call of its worker or wrapper. A worker call must give each equality of
+-- the constructor as a reflexive nominal coercion.
+-- See Note [Retained constructors in character case results].
+constructorCall :: Id -> [CoreExpr] -> Maybe (DataCon, [Type], [CoreExpr])
+constructorCall fn args = do
+    let (erased, values) = span isTyCoArg args
+        types = [t | Type t <- erased]
+        proofs = [co | Coercion co <- erased]
+    guard (length types + length proofs == length erased)
+    case isDataConWrapId_maybe fn of
+      Just dc -> (dc, types, values) <$ guard (null proofs && length types == length (dataConUserTyVars dc))
+      Nothing -> do
+        dc <- isDataConWorkId_maybe fn
+        let variables = dataConUnivTyVars dc ++ dataConExTyCoVars dc
+            (_, _, specs, _, _, _) = dataConFullSig dc
+            okProof co = coercionRole co == Nominal && coercionLKind co `eqType` coercionRKind co
+        guard (length variables == length types && length specs == length proofs && all okProof proofs)
+        user_args <- traverse (`lookup` zip variables types) (dataConUserTyVars dc)
+        pure (dc, user_args, values)
 
 -- | Recognize an input character, a ground constructor value, or a checked continuation.
 defaultBody :: Type -> [Id] -> [Id] -> [(Id, Default)] -> CoreExpr -> Maybe Default
