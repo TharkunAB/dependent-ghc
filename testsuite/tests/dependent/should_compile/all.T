@@ -601,7 +601,6 @@ test('RetainedFieldTableO1',
 test('RetainedFieldTableO2',
      [only_ways(['normal']), extra_files(['RetainedFieldTableLib.hs', 'RetainedFieldTable.hs'])],
      multimod_compile, ['RetainedFieldTable', '-v0 -O2 -dcore-lint'])
-test('RetainedFieldTableDecline', normal, compile, ['-O2 -dcore-lint'])
 test('IndexedFloatedConstant',
      [only_ways(['normal']), extra_files(['IndexedFloatedConstant.hs'])],
      makefile_test, ['IndexedFloatedConstant'])

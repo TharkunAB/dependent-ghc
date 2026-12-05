@@ -7,6 +7,7 @@ module RetainedFieldTableLib
   , R (..), sizeR (..), pickR (..)
   , F (..), sizeF (..), applyF (..), V (..), G (..), sizeG (..)
   , RU (..), sizeRU (..), RD (..), sizeRD (..)
+  , P (..), sizeP (..), W (..), sizeW (..), Q (..), isLeafQ (..)
   , Args (..), Tm (..), isVar (..), sizeTm (..), sizeArgs (..), shiftTm (..), shiftArgs (..)
   ) where
 
@@ -80,9 +81,40 @@ sizeRD :: RD -> Nat
 sizeRD RDLeaf = Z
 sizeRD (RDNode k _) = S k
 
+-- Two retained fields.
+data P (n :: Nat) where
+  PLeaf :: P n
+  PNode :: foreach (a :: Nat) -> foreach (b :: Nat) -> V a -> V b -> P n -> P n
+
+sizeP :: forall {n :: Nat}. P n -> Nat
+sizeP PLeaf = Z
+sizeP (PNode a _ _ _ t) = plus a (sizeP t)
+
+-- A retained field after a plain field.
+data W where
+  WLeaf :: W
+  WNode :: Nat -> foreach (k :: Nat) -> V k -> W
+
+sizeW :: W -> Nat
+sizeW WLeaf = Z
+sizeW (WNode m k _) = plus m k
+
+-- A default branch covers the retained constructor.
+data Q (n :: Nat) where
+  QLeaf :: Q n
+  QNode :: foreach (k :: Nat) -> Q n -> Q n
+
+isLeafQ :: forall {n :: Nat}. Q n -> Bool
+isLeafQ QLeaf = True
+isLeafQ _ = False
+
 -- The tables also reduce in the defining module.
 sizeRUNodeHere :: forall (k :: Nat) (t :: RU). sizeRU (RUNode k t) :~: S (sizeRU t)
 sizeRUNodeHere = Refl
+
+sizePNodeHere :: forall (n :: Nat) (a :: Nat) (b :: Nat) (x :: V a) (y :: V b) (t :: P n).
+                 sizeP (PNode a b x y t) :~: plus a (sizeP t)
+sizePNodeHere = Refl
 
 -- The type of the second field mentions the retained field.
 data Args (m :: Nat) (n :: Nat) where

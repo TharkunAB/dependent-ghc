@@ -719,10 +719,11 @@ field, such as V (g Z), becomes an application of the type variable,
 because replaceTermVarInType turns a TermAppTy with the field as its head
 into an AppTy.
 
-A constructor with two retained fields does not get a table yet, because
-only one retained field is promoted (see Note [Promoting one retained
-witness] in GHC.Core.DataCon). The function compiles without a table,
-and test RetainedFieldTableDecline keeps the shape.
+A constructor can have several retained fields, in any position, as in
+PNode :: foreach (a :: Nat) -> foreach (b :: Nat) -> V a -> V b -> P n -> P n.
+Each retained field becomes a type variable of the table, and
+retainedFieldSpec replaces all of them (see Note [Promoting retained
+constructors] in GHC.Core.DataCon).
 
 An equation can match a constructor on the retained field itself, as in
 `pickR (RNode Z _)`. See Note [Native index proofs in indexed tables].

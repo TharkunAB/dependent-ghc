@@ -30,6 +30,16 @@ sizeRUNode = Refl
 sizeRDNode :: forall (k :: Nat) (v :: V k). sizeRD (RDNode k v) :~: S k
 sizeRDNode = Refl
 
+sizePNode :: forall (a :: Nat) (b :: Nat) (x :: V a) (y :: V b) (t :: P Z).
+             sizeP (PNode a b x y t) :~: plus a (sizeP t)
+sizePNode = Refl
+
+sizeWNode :: forall (m :: Nat) (k :: Nat) (v :: V k). sizeW (WNode m k v) :~: plus m k
+sizeWNode = Refl
+
+isLeafQNode :: forall (k :: Nat) (t :: Q Z). isLeafQ (QNode k t) :~: False
+isLeafQNode = Refl
+
 sizeCon :: forall (n :: Nat) (k :: Nat) (as :: Args (arity k) n). sizeTm (Con k as) :~: S (sizeArgs as)
 sizeCon = Refl
 
