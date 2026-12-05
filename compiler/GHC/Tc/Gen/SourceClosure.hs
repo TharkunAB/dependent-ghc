@@ -40,7 +40,7 @@ import GHC.Core.Dependent (hasExistentialExpr, hasNativeDependentExpr)
 import GHC.Core.FamInstEnv (emptyFamInstEnvs, mkBranchedCoAxiom, mkCoAxBranch, normaliseTcAppWithFuel)
 import GHC.Core.FVs (exprFreeVars, exprSomeFreeVarsList)
 import GHC.Core.OpenWhnf (checkedMultiplicityCast, openDataConFieldTypes, openIndexedDataCon)
-import GHC.Core.Predicate (mkNomEqPred, tyCoVarsOfTypesWellScoped)
+import GHC.Core.Predicate (isDictId, mkNomEqPred, tyCoVarsOfTypesWellScoped)
 import GHC.Core.Reduction (reductionReducedType)
 import GHC.Core.SimpleOpt (SimpleOpts(so_eta_red), simpleOptExpr)
 import GHC.Core.Subst (extendTvSubst, mkEmptySubst, mkOpenSubst, substExpr, substTy)
@@ -783,6 +783,13 @@ simplifyTreeExpr does not change an expression with native dependent
 parts, but it still removes such a let. Otherwise the case is not at the
 head of the tree, and the owner gets no table. The substitution also
 replaces an occurrence of the variable in a type (TermVarTy).
+
+simplifyTreeExpr removes only a let of a local value that is not a
+dictionary. A ClassAppMethod coercion names the local dictionary Id of
+its class application (Note [Reduction rules for scoped class
+applications] in GHC.Builtin.CoercionRules). If the substitution puts a
+DFun Id or another dictionary in its place, the coercion is not valid,
+and exprType of the cast fails.
 -}
 
 {- Note [Native index proofs in indexed tables]
@@ -1193,8 +1200,8 @@ compileIndexedCore bindings resolveTable mb_case_names mb_expected owner rhs = d
             where
               -- See Note [Retained constructor fields in indexed tables].
               dropAliasLets (Core.Let (Core.NonRec b (Core.Var v)) inner)
-                | isLocalId b, isValueVar b, isValueVar v, null (idCoreRules b)
-                , VanillaId <- idDetails b
+                | isLocalId b, isLocalId v, isValueVar b, isValueVar v, not (isDictId b)
+                , null (idCoreRules b), VanillaId <- idDetails b
                 = dropAliasLets (substPairs [(b, Core.Var v)] inner)
               dropAliasLets e = e
 
