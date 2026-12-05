@@ -23,7 +23,7 @@ The grammar below follows `GHC.Core.TyCo.Rep`, `GHC.Core`, and `GHC.Core.DataCon
 Role            ρ  ::= N | R | P                           -- Nominal, Representational, Phantom
 Matchability    μ  ::= M | U | τ                           -- Matchable, Unmatchable, or type of kind Matchability
 ForAllVis       vf ::= Inferred | Specified | Required     -- ForAllTyFlag (erased quantifier visibility)
-DepFunVis       vd ::= DepFunVisible | DepFunInvisible     -- foreach -> | foreach .
+DepFunVis       vd ::= DepFunVisible | DepFunInvisibleSpec s  -- foreach -> | foreach .  (s ::= SpecifiedSpec | InferredSpec)
 ExistsFlag      ef ::= ExplicitExists | ImplicitExists     -- exists . | existential constraint form
 FunTyFlag       af ::= FTF_T_T | FTF_T_C | FTF_C_T | FTF_C_C
 Multiplicity    π  ::= 0 | 1 | Many | τ                    -- Type of kind Multiplicity (0 only at type/coercion level)
@@ -81,7 +81,7 @@ Coercion    γ  ::=
     | CoVarCo c                                            -- Coercion variable occurrence
     | HoleCo h                                             -- Solver coercion hole (eliminated before Core output)
     | AxiomCo ax [γ_1, ..., γ_n]                           -- Type-family, newtype, or built-in CoAxiomRule
-    | UnivCo prov ρ [γ_dep...] τ_1 τ_2                     -- Unsafe, phantom, canonical, or plugin coercion
+    | UnivCo prov ρ [γ_dep...] τ_1 τ_2                     -- Phantom, proof-irrelevance, plugin, sub-multiplicity, zapped, or canonical coercion
     | SymCo γ                                              -- Symmetry
     | TransCo γ_1 γ_2                                      -- Transitivity
     | SelCo cs γ                                           -- Projection from TyConApp, FunTy, or ForAllTy
@@ -178,18 +178,21 @@ An algebraic GADT constructor can interleave universal `forall` binders, existen
 MkT :: forall a -> foreach (n :: Nat) -> Vec a n -> T
 ```
 
-`GHC.Core.DataCon` uses these fields to represent a constructor telescope:
+`GHC.Core.DataCon` uses these fields to represent a constructor telescope. A source GADT can also give its worker leading existential `CoVar`s (see below):
 
 - `dcUnivTyVars`: datatype parameters in datatype declaration order.
 - `dcExTyCoVars`: existential type and coercion variables bound before source fields. Leading `dcExTyCoVars` and prefix `dcOtherTheta` constraints can coexist with late `dcTeleBndrs` on the same constructor.
 - `dcOrigArgBinders :: [Maybe Id]` (expanded to worker slots by `dataConRepFieldBinders`): optional retained field binders aligned with `dcOrigArgTys`. Retained runtime `Id`s live here rather than in `dcExTyCoVars`.
 - `dcTeleBndrs :: [ConTeleBndr]`: worker binders interleaved after source fields at non-decreasing `ctb_after` positions (`Note [Constructor telescope after the fields]` in `GHC.Core.DataCon`). Each `ConTeleBndr { ctb_after, ctb_var, ctb_vis }` binds a nominal equality `CoVar`, a post-field class dictionary `Id` (`Inferred`), or a late type variable `TyVar` (`Specified` or `Required`). Its type or kind can mention prefix type variables, retained fields before `ctb_after`, and earlier telescope type variables.
+- Worker kind evidence: when an earlier `EqSpec` relates the kinds of later index `EqSpec`s, the worker binds the initial homogeneous proofs as existential `CoVar`s in `dcExTyCoVars`. A later kind that mentions a refined index extends this prefix through the proof for that index. The wrapper supplies reflexive proofs in source order (`Note [Kind evidence in GADT workers]` in `GHC.Core.DataCon`; `dataConGadtSourceCoercions_maybe` recovers the source coercions).
 - `dcEqSpec :: [EqSpec]`: trailing equality constraints derived from the constructor's return type (for example, `Cmp m (plus m (S z))` elaborates to a fresh universal parameter `r` and `r ~# plus m (S z)`). By `Note [The dcEqSpec domain invariant]`, the left-hand variables of `dcEqSpec` belong to `dcUnivTyVars` and never occur in `dcExTyCoVars` or `dcOtherTheta`.
 
 A result equality can mention a late erased type binder. For example,
 `Pack :: foreach (n :: Nat) -> forall a. Vec a n -> Sized a` gives the
 worker a fresh universal parameter `r`. The worker binds `a` after
 `n` and takes `r ~# a` after the fields.
+
+The boxed equality class `(a :: k) ~~ (b :: l)` is the built-in case. Its worker is `HEq# :: forall k l (a :: k) (b :: l). forall (ck :: k ~# l). (a |> ck) ~# b => a ~~ b`. Both coercion variables are homogeneous, and the index field depends on the existential `ck`. A superclass selector cannot bind `ck` in its result, so `(~~)` has no ordinary superclass selector (`Note [The HEq# evidence telescope]` in `GHC.Builtin.WiredIn.Types`).
 
 A direct late type variable can also refine an index with a different
 kind. For `At :: foreach (n :: Nat) -> forall (i :: Fin n) -> At n i`,
@@ -439,6 +442,8 @@ When `mγ = MRefl`, `GRefl ρ τ MRefl` has type `τ ~_ρ τ`.
        : (DepFunTy vd_1 (b :_π τ_dom1) τ_1) ~_ρ (DepFunTy vd_2 (b' :_π τ_dom2) τ_2[b := b' |> SymCo mγ_dom])
 ```
 
+The Haskell type is `DepFunTyFlag`. As a pattern, `DepFunInvisible` matches both `DepFunInvisibleSpec` forms. As an expression, `DepFunInvisible` builds `DepFunInvisibleSpec SpecifiedSpec`. The pattern and expression `DepFunInferred` is `DepFunInvisibleSpec InferredSpec`. `eqDepFunVis` equates the two invisible forms, so the rules below treat them as one `DepFunInvisible`. The interface type `trRetVis` keeps the three values `Required`, `Specified`, and `Inferred`.
+
 A representational `DepFunCo` with `vd_1 ≠ vd_2` converts between `DepFunVisible` (`foreach ->`) and `DepFunInvisible` (`foreach .`) without allocating a wrapper lambda at runtime.
 
 #### Decomposition and Instantiation Rules
@@ -481,14 +486,24 @@ Decomposition via `LRCo` requires matchability `M` on both function kinds (`isMa
 ```text
    ∀i. Γ ⊢ γ_i : τ_i ~_{ρ_i} σ_i    [ρ_1, ..., ρ_n] = coAxiomRuleArgRoles(ax)
    ax proves (τ_L, τ_R) from [(τ_1, σ_1), ..., (τ_n, σ_n)] at role ρ
+   (checked per form of ax: see below)
   ----------------------------------------------------------------------------- (C-Axiom)
                    Γ ⊢ AxiomCo ax [γ_1, ..., γ_n] : τ_L ~_ρ τ_R
 
    Γ ⊢ τ_1 : κ_1    Γ ⊢ τ_2 : κ_2    ∀j. Γ ⊢ γ_dep,j : _ ~_N _
-   prov admits role ρ  (PhantomProv: P; CanonicalProv: R; PluginProv/UnsafeCoerceProv: N/R/P)
+   prov admits role ρ  (PhantomProv: P; CanonicalProv: R; ProofIrrelProv: N/R; PluginProv, SubMultProv, ZappedProv: unchecked)
   --------------------------------------------------------------------------------------------- (C-Univ)
                       Γ ⊢ UnivCo prov ρ [γ_dep...] τ_1 τ_2 : τ_1 ~_ρ τ_2
 ```
+
+The premise "`ax` proves" depends on the form of the `CoAxiomRule`. `lintCoercion` checks each argument role exactly against `coAxiomRuleArgRoles`. It then checks the premise as follows:
+
+- `BuiltInFamRew`: `bifrw_proves` returns `Just` for the argument types.
+- `BuiltInFamInj`: exactly one argument, and `bifinj_proves` returns `Just`.
+- `BuiltInRule`: the `proves` function returns `Just`. The `FromNaturalNum` rule instead uses `validFromNaturalNumStepWithPlatform` with the target platform.
+- `UnbranchedAxiom` and `BranchedAxiom`: the branch index is in range, and `lintBranch` checks the branch against the argument types.
+
+`lintCoercion` for `UnivCo` enforces the role only for `PhantomProv` and `CanonicalProv`. The provenances are `PhantomProv`, `ProofIrrelProv`, `PluginProv`, `SubMultProv`, `ZappedProv`, and `CanonicalProv`. `ProofIrrelProv` relates two `Coercion` types of equal kind. Its role is nominal or representational, and Lint checks this only for type-evaluation plugin evidence. `SubMultProv`, `CanonicalProv`, and `ZappedProv` are compiler-only provenances. Type-evaluation plugin evidence can contain them only when they match compiler evidence in scope (`matchesCompilerUnivCo`).
 
 ### 5.3 Built-In Coercion Rules (`GHC.Builtin.CoercionRules`)
 
@@ -633,6 +648,7 @@ Retained argument admissibility (`admissible_retained_arg`, enforced by `lintRet
 
    Γ ⊢ e_1 : τ_pkg | Δ_1    coreFullView(τ_pkg) = ExistsTy ef (a : κ) τ_body
    isTyVar(b)    varType(b) = κ    isNonCoVarId(x)    not (isJoinId x)
+   Rel(Γ) ⊢ π : Multiplicity    where π = idMult(x)
    τ_x = τ_body[a := b]    Γ, b : κ, x :_π τ_x ⊢ e_2 : τ_res | Δ_2
    b ∉ fv(τ_res)    x ∉ fv(τ_res)
   ---------------------------------------------------------------------------- (T-Unpack)
@@ -656,6 +672,16 @@ In `case e of b :_π τ_scrut :: τ_res { alt_1; ...; alt_m }`, the result type 
   ------------------------------------------------------------------------------ (T-Case-Alt)
         DataAlt K [b_1, ..., b_k] -> rhs  is well-typed at τ_res
 ```
+
+`lintCoreAlt` selects the alternative form from the shape of the alternative. A `DEFAULT` alternative with one `CoVar` is the alias form (`isNativeIndexAliasAlt`). A `DataAlt` is checked as a strict retained record alternative (`isStrictRetainedRecordDataAlt`), as an index-refining alternative (`isNativeIndexDataAlt`), or as a standard alternative. A standard alternative of an indexed GADT constructor (`isNativeIndexedDataAlt`) binds one extra trailing proof `CoVar`.
+
+#### Indexed Constructor Proof Binder (`isNativeIndexedDataAlt`)
+
+When the constructor is an indexed GADT constructor, the alternative binds the ordinary fields (existential variables first, then the runtime fields) followed by one fresh local `CoVar` `cv`. The scrutinee must have a supported native index `idx` (`isNativeIndexedCaseScrutinee`), and `nativeIndexedCon_maybe` must rebuild the constructor index `con` from the scrutinee type and the fields. Lint checks `varType cv = idx ~# con`. The variable `cv` scopes only over `rhs`.
+
+#### Strict Retained Record Alternative (`isStrictRetainedRecordDataAlt`)
+
+For a constructor of a strict retained record, the alternative binds the runtime fields followed by one fresh local `CoVar` `cv`. The first field is the witness and satisfies `isNativeOpaqueValueId`. The scrutinee must have a supported native index `idx`. The type of `cv` is `fam σ_1 ... σ_r idx ~# witness`, where `fam` is a closed witness-projection family that `isValidRetainedRecordWitnessFamily` accepts. See `Note [Unpacked ordinary fields in retained constructors]` in `GHC.Core.DataCon`.
 
 #### Dependent Index-Refining Alternative (`isNativeIndexDataAlt`)
 
@@ -706,7 +732,8 @@ Every formal judgment in Sections 3 through 6 maps directly to a checking functi
 | Coercion typing (`Γ ⊢ γ : τ₁ ~_ρ τ₂`) | `lintCoercion`, `lintCoVarOcc` | Homogeneous `CoVar` and `Coercion` expression endpoints, `GRefl` nominal kind match, `TermAppCo` nominal argument & domain kind, `DepFunCo` nominal domain conversion & visibility/role match, `ForAllCo` matchability & `CoVar` constraints, `FunCo` role propagation, `SelCo` injectivity, `LRCo` `isMatchableFunTy`, `InstCo` kind match, `AxiomCo` role & rule verification, `SubCo` nominal input. |
 | Expressions (`Γ ⊢ e : τ`) | `lintCoreExpr`, `lintLambda`, `lintCoreArgs`, `lintApp`, `lintValApp`, `lintRetainedArgument`, `lintCoreForAllArg` | `Pack`/`Unpack` witness kind & skolem escape, `DepFunTy` retained argument admissibility & source-table owner check, `DepDictTy` dictionary variable check, `Cast` representational role, `Coercion` homogeneous endpoints. |
 | Dependent `Case` & telescopes | `lintCaseExpr`, `checkCaseAlts`, `lintCoreAlt`, `lintAltBinders` | Proof-bearing branch exhaustiveness, fresh field and trailing `CoVar` binders, `DEFAULT [cv]` alias equality, `dcTeleBndrs` + `dcEqSpec` binder interleaving. |
-| Graded linearity | `lintLinearBinder`, `checkLinearity`, `checkCaseLinearity`, `lintValArg` | Zero usage for types and coercions, runtime usage sub-multiplicity checks on lambdas, applications, lets, and case branches. |
+| Ticks | `lintCoreExpr` (`Tick`) | A `Breakpoint` tick checks each id in its id list as an occurrence. Other ticks add no check. |
+| Graded linearity | `lintLinearBinder`, `checkLinearity`, `checkCaseLinearity`, `lintValArg` | Zero usage for types and coercions. Usage sub-multiplicity checks on lambdas, applications, lets, and case branches run only when `lf_check_linearity` is set: after the `CoreDesugar` pass, or when `-dlinear-core-lint` is given. Otherwise `ensureSubMult` does nothing and type equality ignores multiplicity. |
 
 ## 8. Simplifier, Source Equations, Plugins, and Interface Serialization
 
@@ -750,7 +777,7 @@ Every formal judgment in Sections 3 through 6 maps directly to a checking functi
 
 `GHC.CoreToStg` defines the erasure translation from prepared Dependent Core to untyped STG:
 
-- Types (`Type τ`), nominal and representational casts (`Cast e γ`), `Pack` wrappers, and `Unpack` type-witness binders erase completely.
+- Types (`Type τ`), representational casts (`Cast e γ`; a nominal coercion enters a cast through `SubCo`), `Pack` wrappers, and `Unpack` type-witness binders erase completely.
 - Trailing virtual alternative coercion binders (`DataAlt K [x_1, ..., x_k, cv]` and `DEFAULT [cv]`) erase completely.
 - Retained `DepFunTy` binders and arguments remain ordinary runtime lambda parameters and call arguments (identical in calling convention to `FunTy`).
 - Scoped `DepDictTy` binders remain ordinary runtime class dictionary parameters.
