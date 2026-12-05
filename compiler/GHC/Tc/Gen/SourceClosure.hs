@@ -56,7 +56,7 @@ import GHC.Core.TyCon
   , tyConBinders, tyConDataCons, tyConKind, tyConName, tyConRepName_maybe, unwrapNewTyConEtad_maybe )
 import GHC.Core.TyCon.Set (TyConSet)
 import GHC.Core.Type
-  ( FunTyFlag(FTF_T_T), Kind, coreFullView, getTyVar_maybe, isFunTy, isLiftedTypeKind, isManyTy, isOneTy
+  ( FunTyFlag(FTF_T_T), Kind, coreFullView, getTyVar_maybe, isLiftedTypeKind, isManyTy, isOneTy
   , liftedTypeKind, lookupTyVar, mkAppTys, mkSpecForAllTys, mkTyConApp, mkTyVarTy, mkTyVarTys
   , mkVisFunTyManyU, piResultTy, splitForAllForAllTyBinders, splitForAllTyVars, splitFunTy_maybe, splitFunTys
   , splitPiTy_maybe, splitTyConApp_maybe, substTyUnchecked, substTyWith, tyCoVarsOfTypes, typeKind )
@@ -698,16 +698,17 @@ does not instantiate them:
     See Note [Promoting retained constructors] in GHC.Core.DataCon.
 
 Only a constructor with a promoted telescope can appear in a type, so
-retainedTableConstructor requires one. It also requires a retained field
-that is not a function: a function-valued field occurs in later types
-as the head of a TermAppTy, and a type variable cannot replace it.
+retainedTableConstructor requires one. A retained field can be a
+function, as in FNode :: foreach (g :: Nat -> Nat) -> F n -> F n. Its
+type variable has a function kind. A later field type that applies the
+field, such as V (g Z), becomes an application of the type variable,
+because replaceTermVarInType turns a TermAppTy with the field as its head
+into an AppTy.
 
-These shapes do not get a table yet. The function compiles without one,
-and test RetainedFieldTableDecline keeps each shape:
-  * a function-valued retained field;
-  * a constructor with two retained fields, because only one retained
-    field is promoted (see Note [Promoting one retained witness] in
-    GHC.Core.DataCon).
+A constructor with two retained fields does not get a table yet, because
+only one retained field is promoted (see Note [Promoting one retained
+witness] in GHC.Core.DataCon). The function compiles without a table,
+and test RetainedFieldTableDecline keeps the shape.
 
 An equation can match a constructor on the retained field itself, as in
 `pickR (RNode Z _)`. See Note [Native index proofs in indexed tables].
@@ -769,9 +770,7 @@ type a field compiles as before.
 -- | Can a table pattern or a table right-hand side use this retained constructor?
 -- See Note [Retained constructor fields in indexed tables].
 retainedTableConstructor :: DC.DataCon -> Bool
-retainedTableConstructor con =
-    DC.dataConHasPromotedRetainedCon con &&
-    all (maybe True (not . isFunTy . varType)) (DC.dataConRepArgBinders con)
+retainedTableConstructor = DC.dataConHasPromotedRetainedCon
 
 -- | A lazy constructor that an indexed table can match or build.
 -- See Note [Retained constructor fields in indexed tables].
