@@ -1029,6 +1029,44 @@ owners back to installSourceTables before writing the interface, so
 the final rule environment can withdraw that authority.
 -}
 
+{- Note [Ordinary callers of indexed tables]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+An early batch checks the ordinary owners first. Then it checks the
+mapper and closure candidates. An ordinary owner can call an owner of
+the same batch that gets a closure table:
+
+  shiftTm :: forall {s :: Sort}. Nat -> Tm s -> Tm s
+  shiftRepl :: Nat -> Repl -> Repl
+  shiftRepl c (Repl a e) = Repl (shiftTm c a) (shiftTm c e)
+
+When the ordinary pass checks shiftRepl, T:shiftTm does not exist yet.
+So shiftRepl gets no table, and a later batch cannot use shiftRepl in
+its own tables.
+
+callerTables therefore repeats two steps until a round adds no table:
+
+  1. Check again each owner of the batch that has no table and that uses
+     an owner with a table of the last round. The DefUses of the renamer
+     give the uses.
+  2. Check again each closure candidate that has no table and that uses
+     an owner with a table of the last round or of step 1.
+
+Each round sees the tables of the earlier rounds in its environment. The
+caller installs all tables once. pruneUnusedIndexedLookups (in
+GHC.Tc.Gen.SourceClosure) keeps an early closure table that a used table
+calls, also when the caller is an ordinary table such as T:shiftRepl.
+
+Each round that continues adds at least one table, and the batch has a
+finite set of owners, so the loop stops.
+The rounds check the owners in the order of the bindings, so the result
+is deterministic.
+
+A round uses the same checks as the first round (Note [Certifying source
+equations from Core] in GHC.Tc.Gen.SourceTable). A U: family comes only
+from installUninterpEquationTables after the batch, and a T: row does not
+mention a U: head. So no published row keeps a U: head.
+-}
+
 -- | Check the requested constructor cases after solving their value group.
 -- See Note [Early constructor mapper equations].
 sourceTablesWithMappers :: Bool -> NameSet -> Bag EvBind -> TcGblEnv
@@ -1076,16 +1114,67 @@ sourceTablesWithMappers structural names evidence env = do
                 else do
                   ty <- liftZonkM (zonkTcType (idType owner))
                   pure (owner <$ guard (earlyClosureCandidateType ty))
-            (closures, companions, helpers) <-
+            (closures, companions, helpers, definitions) <-
               if null closure_cands
-                then pure ([], [], [])
-                else tryTcDiscardingErrs (pure ([], [], [])) $ do
+                then pure ([], [], [], emptyNameEnv)
+                else tryTcDiscardingErrs (pure ([], [], [], emptyNameEnv)) $ do
                   let demands = [(idName owner, nameSrcSpan (idName owner)) | owner <- closure_cands]
                   checkLocalOpenDeferrals demands
                   (definitions, _) <- localOpenDefinitions demands
                                         (tcg_ev_binds env `unionBags` evidence) (tcg_binds env)
-                  sourceEarlyClosureTables closure_cands definitions
-            pure (ordinary ++ catMaybes mappers ++ closures, ord_guards ++ companions, helpers)
+                  (cls, comps, hs) <- sourceEarlyClosureTables closure_cands definitions
+                  pure (cls, comps, hs, definitions)
+            let later_tables = catMaybes mappers ++ closures
+            -- See Note [Ordinary callers of indexed tables].
+            callerTables structural (tcg_dus env) in_group closure_cands definitions
+              (mkNameSet (map (idName . fst) later_tables))
+              (ordinary ++ later_tables, ord_guards ++ companions, helpers)
+
+-- | Check again the batch owners that call a table of a later stage.
+-- See Note [Ordinary callers of indexed tables].
+callerTables :: Bool -> DefUses -> [Id] -> [Id] -> NameEnv (Id, CoreExpr) -> NameSet
+             -> ([(Id, TyCon)], [TyCon], [Id]) -> TcM ([(Id, TyCon)], [TyCon], [Id])
+callerTables structural dus owners closure_cands definitions = go
+  where
+    uses_of name = unionNameSets [uses | (Just defs, uses) <- fromOL dus, name `elemNameSet` defs]
+    go new_names acc@(tables, companions, helpers)
+      | isEmptyNameSet new_names = pure acc
+      | otherwise = do
+          env0 <- getGblEnv
+          let done = mkNameSet (map (idName . fst) tables)
+              calls_new owner = not (idName owner `elemNameSet` done) &&
+                                uses_of (idName owner) `intersectsNameSet` new_names
+              new_ids = [ case idDetails fn of
+                            VanillaId -> setIdDetails fn (SourceTableId (idName fn) tc NominalSourceTable)
+                            _         -> fn
+                        | (fn, tc) <- tables, idName fn `elemNameSet` new_names ]
+              new_tcs = [ tc | tc <- [tc | (fn, tc) <- tables, idName fn `elemNameSet` new_names] ++ companions
+                             , isNothing (lookupTypeEnv (tcg_type_env env0) (tyConName tc)) ]
+              -- A helper can own a table of this batch. Its table Id comes
+              -- last, so the environment keeps the table.
+              new_helpers = [ h | h <- helpers, not (idName h `elemNameSet` done)
+                                , isNothing (lookupTypeEnv (tcg_type_env env0) (idName h)) ]
+              ord_names = mkNameSet [idName o | o <- owners, calls_new o]
+          tcExtendGlobalValEnv (new_helpers ++ new_ids) $ do
+            env1 <- if null new_tcs then getGblEnv else fst <$> addTyConsToGblEnv new_tcs
+            setGblEnv env1 $ do
+              ordinary <- if isEmptyNameSet ord_names then pure []
+                          else sourceTablesFor structural ord_names env1
+              let ord_new = mkNameSet (map (idName . fst) ordinary)
+                  ord_ids = [setIdDetails fn (SourceTableId (idName fn) tbl NominalSourceTable)
+                            | (fn, tbl) <- ordinary]
+                  ord_tcs = [tc | (_, tc) <- ordinary, isNothing (lookupTypeEnv (tcg_type_env env1) (tyConName tc))]
+                  done' = done `unionNameSet` ord_new
+                  cands = [ c | c <- closure_cands, not (idName c `elemNameSet` done')
+                              , uses_of (idName c) `intersectsNameSet` (new_names `unionNameSet` ord_new) ]
+              (closures, comps, hs) <- if null cands then pure ([], [], []) else
+                tcExtendGlobalValEnv ord_ids $ do
+                  env2 <- if null ord_tcs then getGblEnv else fst <$> addTyConsToGblEnv ord_tcs
+                  setGblEnv env2 $ tryTcDiscardingErrs (pure ([], [], [])) $
+                    sourceEarlyClosureTables cands definitions
+              let added = ordinary ++ closures
+              go (mkNameSet (map (idName . fst) added))
+                 (tables ++ added, companions ++ comps, helpers ++ hs)
 
 installEarlyTables :: ([(Id, TyCon)], [TyCon], [Id]) -> TcM TcGblEnv
 installEarlyTables (tables, companions, helpers) = do
