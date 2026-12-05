@@ -748,6 +748,14 @@ Options affecting code generation
     only the kind of the reason and the name of the function or type that
     it names, so moving code does not change the interface.
 
+    GHC can also record that a function invokes a unary callback only on
+    proper constructor subterms of one input. An importing module can use
+    this fact when checking a recursive callback, even when the interface
+    omits the function body. The caller must still establish a decrease
+    from its own parameters. For example, scanning the elements of a
+    caller's list can establish a decrease; scanning a singleton built
+    from the caller's argument cannot.
+
     The flag is off by default, also for modules that use
     :extension:`DependentTypes`. A module without the flag gets the same
     interface as before.

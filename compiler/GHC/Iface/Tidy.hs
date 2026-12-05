@@ -44,7 +44,7 @@ import GHC.Tc.Types
 import GHC.Tc.Utils.Env
 
 import GHC.Core
-import GHC.Core.Utils ( exprType, applyTypeToArgs, exprWeightExceeds )
+import GHC.Core.Utils ( exprType, applyTypeToArgs, exprWeightExceeds, isVacuousRetainedBinder )
 import GHC.Core.DataCon ( dataConWorkId, dataConExTyCoVars, dataConRepArgTys, isZeroPayloadProofDataCon )
 import GHC.Core.Unfold
 import GHC.Core.FVs
@@ -1500,6 +1500,7 @@ localiseNativeTopIndices name_cache binds = mapM localise_bind binds
     -- them or run isNativeIndexId across all top-level binders.
     top_binders = mkVarSet (bindersOfBinds binds)
     candidate_top = filterVarSet (\v -> isNativeIndexId v || isNativeIndexFunctionId v
+                                     || isStrictRetainedRecordId v
                                      || isNativeOpaqueValueId v || isNativeClassDictionaryId v)
                                  top_binders
     top_tables = filterVarSet (\v -> isNonCoVarId v
@@ -1529,22 +1530,35 @@ localiseNativeTopIndices name_cache binds = mapM localise_bind binds
       = assertPpr (not (anyFreeVarsOfType (`elemVarSet` index_set) (idType bndr)))
                   (text "localiseNativeTopIndices: escaping top-level index" $$ ppr bndr) $
         do { aliases <- mapM new_alias indices
-           ; let in_scope = mkInScopeSet (extendVarSetList (exprFreeVars protected_rhs) aliases)
+           ; let (outer_bndrs, inner_body) = peel_outer_lams protected_rhs
+                 in_scope = mkInScopeSet
+                              (extendVarSetList
+                                (extendVarSetList (exprFreeVars protected_rhs) outer_bndrs)
+                                aliases)
                  subst = CoreSubst.extendIdSubstList (CoreSubst.mkEmptySubst in_scope)
                            (zip indices (map Var aliases))
                  alias_binds = zipWith (\index alias -> NonRec alias (Var index))
                                        indices aliases
-           ; return (mkLets alias_binds (CoreSubst.substExpr subst protected_rhs)) }
+           ; return (mkLams outer_bndrs
+                       (mkLets alias_binds (CoreSubst.substExpr subst inner_body))) }
       where
         (operand_vars, protected_rhs) = protect_calls expr
         index_vars = operand_vars `unionVarSet` exprAnnotationFreeVars expr
         indices = filter (\v -> v `elemVarSet` candidate_top
-                            && (isNativeIndexId v || isNativeIndexFunctionId v
-                                || isStrictRetainedRecordId v
-                                || (v `elemVarSet` index_vars
-                                    && (isNativeOpaqueValueId v || isNativeClassDictionaryId v))))
+                            && v `elemVarSet` index_vars)
                          (exprFreeVarsList protected_rhs)
         index_set = mkVarSet indices
+
+        -- Keep leading lambdas outside the local aliases so tidyTopIdInfo
+        -- preserves the top-level function arity. Stop before any binder whose
+        -- type or multiplicity mentions a localised index.
+        peel_outer_lams (Lam b body)
+          | not (b `elemVarSet` index_set)
+          , not (anyFreeVarsOfType (`elemVarSet` index_set) (varType b))
+          , maybe True (not . anyFreeVarsOfType (`elemVarSet` index_set)) (varMultMaybe b)
+          = let (bs, inner) = peel_outer_lams body
+            in (b : bs, inner)
+        peel_outer_lams e = ([], e)
 
     -- Core.Subst leaves the global reference intact. tidyVarOcc finds the
     -- final top-level binder by Unique. See Note [Local indices across Core Tidy].
@@ -1563,11 +1577,14 @@ localiseNativeTopIndices name_cache binds = mapM localise_bind binds
                     | Var dict <- arg
                     , isNativeClassDictionaryId dict
                     -> ((unitVarSet dict, arg), applyTypeToArgs ty [arg])
-                  DepFunTy _ binder _
+                  DepFunTy _ binder body
+                    | isVacuousRetainedBinder binder body
+                    -> (protect_calls arg, body)
                     | isNativeIndexFunctionId binder
-                    , Just index@(TyConApp{}) <- nativeIndexFunctionArgIndex arg
-                    -> ((tyCoVarsOfType index, protect_callback arg), applyTypeToArgs ty [arg])
-                  DepFunTy{}
+                    , Just index <- nativeIndexFunctionArgIndex arg
+                    -> let arg' | TyConApp{} <- index = protect_callback arg
+                                | otherwise           = arg
+                       in ((tyCoVarsOfType index, arg'), applyTypeToArgs ty [arg])
                     | Just index <- retainedArgIndex arg
                     -> let arg' | not (isEmptyVarSet top_tables), Just{} <- nativeComputedIndex arg
                                 = protect_operand arg
@@ -1586,13 +1603,21 @@ localiseNativeTopIndices name_cache binds = mapM localise_bind binds
     protect_calls (Lam b body) = Lam b <$> protect_calls body
     protect_calls (Let bind body) = Let <$> protect_bind bind <*> protect_calls body
     protect_calls (Case scrut b ty alts)
-      -- The scrutinee of an alias case is a retained operand.
+      -- The scrutinee of an alias or proof case is a retained operand.
       -- See Note [Source opaque call refinement] in GHC.Tc.Gen.Match.
       | any isNativeIndexAliasAlt alts
       , Just index <- nativeSourceCallIndex scrut
-      , not (isEmptyVarSet top_tables)
-      = (\s as -> Case s b ty as) <$> (tyCoVarsOfType index, protect_operand scrut)
-                                  <*> traverse protect_alt alts
+      = let scrut' | not (isEmptyVarSet top_tables) = protect_operand scrut
+                   | otherwise                      = scrut
+        in (\s as -> Case s b ty as) <$> (tyCoVarsOfType index, scrut')
+                                     <*> traverse protect_alt alts
+      | any isNativeIndexAlt alts
+      , Just index <- exprToNativeCaseIndex scrut
+      = let scrut' | not (isEmptyVarSet top_tables), Just{} <- nativeComputedIndex scrut
+                   = protect_operand scrut
+                   | otherwise = scrut
+        in (\s as -> Case s b ty as) <$> (tyCoVarsOfType index, scrut')
+                                     <*> traverse protect_alt alts
       | otherwise =
       (\s as -> Case s b ty as) <$> protect_calls scrut <*> traverse protect_alt alts
     protect_calls (Cast e co) = (\e' -> Cast e' co) <$> protect_calls e
@@ -1658,12 +1683,18 @@ the solver's closed evidence under a lazy local alias.
 TermAppTy also requires a local unrestricted function head. Do not extend
 either grammar to arbitrary GlobalIds.
 
-Before tidyTopBinds, give each native RHS lazy local aliases for its free
-native top-level Ids. Use the deterministic exprFreeVarsList order. Substitute
-the whole RHS, including type and coercion occurrences, with Core.Subst.
-Wrap the aliases outside this substituted body. Their RHSs still refer to the
-original top-level Ids. Tidy then globalises those references and keeps each
-alias local. Local binder and type tidying already share the same environment.
+Before tidyTopBinds, give each native RHS lazy local aliases for the free
+native top-level Ids that occur in its annotations or retained operands.
+Skip top-level Ids that occur only in ordinary value positions, such as
+floated constants. Use the deterministic exprFreeVarsList order. Peel leading
+lambdas whose binder types and multiplicities do not mention those Ids.
+Substitute the remaining inner body, including type and coercion occurrences,
+with Core.Subst, and place the aliases inside the peeled lambdas. This keeps
+manifest lambdas at the top of the RHS so tidyTopIdInfo preserves the function
+arity instead of turning the binding into an Arity=0 thunk. Their RHSs still
+refer to the original top-level Ids. Tidy then globalises those references and
+keeps each alias local. Local binder and type tidying already share the same
+environment.
 
 In a retained argument such as `atBit (flipBit b)`, the certified top-level
 function determines the result index. Exclude each such occurrence from

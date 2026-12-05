@@ -16,6 +16,7 @@ module GHC.CoreToStg ( CoreToStgOpts (..), coreToStg ) where
 import GHC.Prelude
 
 import GHC.Core
+import GHC.Core.FVs         ( exprFreeVars, exprsFreeVars )
 import GHC.Core.Make        ( mkImpossibleExpr )
 import GHC.Core.Utils
 import GHC.Core.Opt.Arity   ( manifestArity )
@@ -41,8 +42,8 @@ import GHC.Types.Totality ( TotalityInfo (..), TotalityVerdict (..) )
 import GHC.Types.CostCentre
 import GHC.Types.Tickish
 import GHC.Types.Var.Env
-import GHC.Types.Var.Set ( VarSet, elemVarSet, emptyVarSet, extendVarSet )
-import GHC.Types.Name   ( isExternalName )
+import GHC.Types.Var.Set ( VarSet, disjointVarSet, elemVarSet, emptyVarSet, extendVarSet, mkVarSet )
+import GHC.Types.Name   ( isExternalName, isInternalName )
 import GHC.Types.Basic  ( Arity, TypeOrConstraint(..) )
 import GHC.Types.Literal
 import GHC.Types.ForeignCall
@@ -65,12 +66,12 @@ import GHC.Builtin.WiredIn.Prim
 
 import GHC.Utils.Outputable
 import GHC.Utils.Monad
-import GHC.Utils.Misc ( HasDebugCallStack, equalLength )
+import GHC.Utils.Misc ( HasDebugCallStack, equalLength, lengthIs )
 import GHC.Utils.Panic
 import GHC.Data.FastString
 
 import Control.Monad (ap)
-import Data.Maybe ( isNothing )
+import Data.Maybe ( isJust, isNothing )
 
 {- Note [Live vs free]
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -327,6 +328,14 @@ coreTopBindsToStg _ _ ccs []
 coreTopBindsToStg opts this_mod ccs (b:bs)
   | NonRec _ rhs <- b, isTyCoArg rhs
   = coreTopBindsToStg opts this_mod ccs bs
+  | NonRec id rhs <- b
+  , isInternalName (idName id)
+  , not (isExportedId id)
+  , Just p <- unwrapTrivialAliasVar id rhs
+  = do { p' <- resolvePayloadAlias p
+       ; env <- getCtsEnv
+       ; let env' = extendVarEnv env id (PayloadAlias p')
+       ; setCtsEnv env' $ coreTopBindsToStg opts this_mod ccs bs }
   | otherwise
   = do { (env1, ccs1, b' ) <- coreTopBindToStg opts this_mod ccs b
        ; (env2, ccs2, bs') <- setCtsEnv env1 $
@@ -525,6 +534,15 @@ coreToStgExpr (Case scrut bndr _ alts)
   | Just rhs <- isUnsafeEqualityCase scrut bndr alts
   -- See (U2) in Note [Implementing unsafeCoerce] in base:Unsafe.Coerce
   = coreToStgExpr rhs
+
+  | [alt@(Alt DEFAULT [cv] rhs)] <- alts
+  , isNativeIndexAliasAlt alt
+  , isCoVar cv
+  , isSaturatedLiftedDataConApp bndr scrut
+  -- A saturated algebraic DataConWorkId application is already WHNF; lower
+  -- the erased index-alias case as a StgRhsCon let binding instead of StgCase
+  -- so heap checks coalesce and StgCse can reuse an identical scrutinee.
+  = coreToStgLet (NonRec bndr scrut) rhs
 
   | otherwise
   = do { erase_proofs <- getEraseTotalProofs
@@ -816,6 +834,19 @@ coreToStgLet bind body
   | NonRec _ rhs <- bind, isTyCoArg rhs
   = coreToStgExpr body
 
+  | NonRec bndr rhs <- bind
+  , not (isJoinId bndr)
+  , Just p <- unwrapTrivialAliasVar bndr rhs
+  = do { p' <- resolvePayloadAlias p
+       ; extendVarEnvCts [(bndr, PayloadAlias p')] (coreToStgExpr body) }
+
+  | NonRec f rhs <- bind
+  , not (isJoinId f)
+  , isInternalName (idName f)
+  , not (isExportedId f)
+  , Just lowered <- tryBetaReduceStgLet f rhs body
+  = lowered
+
   | otherwise
   = do { (bind2, env_ext) <- vars_bind bind
 
@@ -984,6 +1015,135 @@ An arbitrary package expression is a normal lazy RHS. Use a single STG
 binding and do not introduce a data constructor or a strict case. An
 ordinary case inside the body can still demand the payload.
 -}
+
+-- | Unwrap a trivial lifted variable alias (through erased Cast, Pack, and
+-- type/coercion applications) that CorePrep retained for native Core Lint.
+unwrapTrivialAliasVar :: Id -> CoreExpr -> Maybe Id
+unwrapTrivialAliasVar bndr rhs
+  | definitelyLiftedType (idType bndr)
+  , Just p <- go rhs
+  , not (isPrimOpId p)
+  , not (isFCallId p)
+  , not (isDataConWorkId p)
+  , not (isCoVar p)
+  , definitelyLiftedType (idType p)
+  = Just p
+  | otherwise = Nothing
+  where
+    go (Var p)        = Just p
+    go (Cast e _)     = go e
+    go (Pack _ _ e)   = go e
+    go (App f arg)
+      | isTyCoArg arg = go f
+    go _              = Nothing
+
+-- | Recognize a saturated lifted algebraic DataConWorkId application whose
+-- value arguments are already trivial (post-CorePrep).
+isSaturatedLiftedDataConApp :: Id -> CoreExpr -> Bool
+isSaturatedLiftedDataConApp bndr scrut
+  | not (isDeadEndId bndr)
+  , definitelyLiftedType (idType bndr)
+  , (Var f, args) <- collectArgs (strip_casts scrut)
+  , Just dc <- isDataConWorkId_maybe f
+  , not (isUnboxedTupleDataCon dc)
+  , not (isUnboxedSumDataCon dc)
+  , not (isNewDataCon dc)
+  , let val_args = filter (not . isTypeArg) args
+  , val_args `lengthIs` dataConRepArity dc
+  , all exprIsTrivial val_args
+  = True
+  | otherwise = False
+  where
+    strip_casts (Cast e _)   = strip_casts e
+    strip_casts (Pack _ _ e) = strip_casts e
+    strip_casts e            = e
+
+-- | Beta-reduce a single-use internal local lambda immediately applied to
+-- saturated arguments in STG (after type and coercion erasure), avoiding heap
+-- closure allocation for unreduced retained beta-redexes and let-with-proofs.
+tryBetaReduceStgLet :: Id -> CoreExpr -> CoreExpr -> Maybe (CtsM StgExpr)
+tryBetaReduceStgLet f rhs body
+  | not (null lam_bndrs)
+  , any isId lam_bndrs
+  , (Var call_f, call_args) <- collectArgs (strip_casts call_expr)
+  , call_f == f
+  , lam_bndrs `equalLength` call_args
+  , not (any peeled_mentions_f peeled_lets)
+  , not (f `elemVarSet` exprsFreeVars call_args)
+  , disjointVarSet peeled_bndr_set (exprFreeVars rhs)
+  , disjointVarSet lam_bndr_set peeled_bndr_set
+  , disjointVarSet lam_bndr_set (exprsFreeVars call_args)
+  , Just arg_actions <- mapM match_arg (zip lam_bndrs call_args)
+  = Just (wrap_peeled peeled_lets (apply_args arg_actions (coreToStgExpr lam_body)))
+  | otherwise = Nothing
+  where
+    (lam_bndrs, lam_body) = collectBinders (strip_casts rhs)
+    lam_bndr_set = mkVarSet lam_bndrs
+    (peeled_lets, call_expr) = peel_lets (8 :: Int) body
+    peeled_bndr_set = mkVarSet [a | NonRec a _ <- peeled_lets]
+
+    strip_casts (Cast e _)   = strip_casts e
+    strip_casts (Pack _ _ e) = strip_casts e
+    strip_casts e            = e
+
+    peeled_mentions_f (NonRec _ a_rhs) = f `elemVarSet` exprFreeVars a_rhs
+    peeled_mentions_f _                = True
+
+    peel_lets !n (Cast e _) = peel_lets n e
+    peel_lets !n (Let b@(NonRec a _) e)
+      | n > 0
+      , not (isJoinId a)
+      , a /= f
+      = let (bs, inner) = peel_lets (n - 1) e in (b : bs, inner)
+    peel_lets !n (Case scrut cb _ [alt@(Alt DEFAULT [cv] e)])
+      | n > 0
+      , isNativeIndexAliasAlt alt
+      , isCoVar cv
+      , cb /= f
+      , isSaturatedLiftedDataConApp cb scrut
+      = let (bs, inner) = peel_lets (n - 1) e in (NonRec cb scrut : bs, inner)
+    peel_lets _ e = ([], e)
+
+    match_arg (b, arg)
+      | isTyVar b = if isTypeArg arg then Just Nothing else Nothing
+      | isCoVar b = if isCoArg arg then Just Nothing else Nothing
+      | isId b, not (isTyCoArg arg) = case unwrapTrivialAliasVar b arg of
+          Just p -> Just (Just (Left (b, p)))
+          Nothing
+            | definitelyLiftedType (idType b)
+            , definitelyLiftedType (exprType arg)
+            , isSaturatedLiftedDataConApp b arg || isJust (nativeDeferredArgIndex arg)
+            -> Just (Just (Right (NonRec b arg)))
+            | otherwise -> Nothing
+      | otherwise = Nothing
+
+    wrap_peeled [] action = action
+    wrap_peeled (b : bs) action = case b of
+      NonRec bndr a_rhs
+        | isTyCoArg a_rhs
+        -> wrap_peeled bs action
+        | Just p <- unwrapTrivialAliasVar bndr a_rhs
+        -> do { p' <- resolvePayloadAlias p
+              ; extendVarEnvCts [(bndr, PayloadAlias p')] (wrap_peeled bs action) }
+        | otherwise
+        -> do { rhs2 <- coreToStgRhs (bndr, a_rhs)
+              ; body2 <- extendVarEnvCts [(bndr, LetBound NestedLet (manifestArity a_rhs))]
+                                         (wrap_peeled bs action)
+              ; return (StgLet noExtFieldSilent (StgNonRec bndr rhs2) body2) }
+      _ -> pprPanic "tryBetaReduceStgLet: unexpected Rec" (ppr b)
+
+    apply_args [] action = action
+    apply_args (Nothing : rest) action = apply_args rest action
+    apply_args (Just (Left (b, p)) : rest) action = do
+      p' <- resolvePayloadAlias p
+      extendVarEnvCts [(b, PayloadAlias p')] (apply_args rest action)
+    apply_args (Just (Right (NonRec b arg)) : rest) action = do
+      arg' <- if exprIsTrivial arg then return arg else nameComputedOperands arg
+      rhs2 <- coreToStgRhs (b, arg')
+      body2 <- extendVarEnvCts [(b, LetBound NestedLet (manifestArity arg'))]
+                               (apply_args rest action)
+      return (StgLet noExtFieldSilent (StgNonRec b rhs2) body2)
+    apply_args (Just (Right b) : _) _ = pprPanic "tryBetaReduceStgLet: unexpected Rec" (ppr b)
 
 resolvePayloadAlias :: Id -> CtsM Id
 resolvePayloadAlias var = do

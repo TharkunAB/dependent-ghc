@@ -1,10 +1,14 @@
 {-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE PatternSynonyms #-}
 
 -- | The totality verdicts that a module records for its bindings, so that
 -- importing modules can use them.
 -- See Note [Totality verdicts in interfaces] in GHC.Tc.Gen.Totality.
 module GHC.Types.Totality
-  ( TotalityInfo (..)
+  ( TotalityInfo (TotalityUnchecked, TotalityFun, TotalityDFun, TotalityDefault)
+  , CallbackSubtermSummary (..)
+  , totalityCallbackSummary
+  , totalityFunWithCallbackSummary
   , TotalityProvenance (..)
   , mkPluginTotalityProv
   , mergeTotalityProv
@@ -27,8 +31,7 @@ import qualified Data.Semigroup as Semi
 data TotalityInfo
   = TotalityUnchecked
     -- ^ The module did not record a verdict
-  | TotalityFun !TotalityVerdict
-    -- ^ A function, a value or a record selector
+  | TotalityFunInfo !TotalityVerdict !(Maybe CallbackSubtermSummary)
   | TotalityDFun ![TotalityVerdict]
     -- ^ A dictionary function: one verdict for each field of the dictionary,
     -- the superclasses and then the methods
@@ -36,6 +39,45 @@ data TotalityInfo
     -- ^ A default method: its verdict, and the methods that it selects from
     -- its dictionary ('Nothing' when the dictionary escapes)
   deriving Eq
+
+-- | The verdict of a function, a value or a record selector.
+-- Construction records the verdict alone. Matching also accepts entries with
+-- a callback summary.
+pattern TotalityFun :: TotalityVerdict -> TotalityInfo
+pattern TotalityFun verdict <- TotalityFunInfo verdict _ where
+  TotalityFun verdict = TotalityFunInfo verdict Nothing
+
+{-# COMPLETE TotalityUnchecked, TotalityFun, TotalityDFun, TotalityDefault :: TotalityInfo #-}
+
+-- | The provider only calls the callback on proper subterms of the root
+-- argument. The slots are zero-based Core argument positions that include
+-- dictionaries and coercions and omit type arguments.
+data CallbackSubtermSummary = CallbackSubtermSummary
+  { callbackProviderArity :: !Int
+  , callbackValueSlot     :: !Int
+  , callbackRootSlot      :: !Int
+  }
+  deriving Eq
+
+-- | Get the callback summary of a binding, if present.
+totalityCallbackSummary :: TotalityInfo -> Maybe CallbackSubtermSummary
+totalityCallbackSummary (TotalityFunInfo _ summary) = summary
+totalityCallbackSummary _                           = Nothing
+
+-- | Record a callback summary for a verdict established by the built-in
+-- checker. Other verdicts and invalid slots leave only the verdict. The
+-- caller must establish the subterm property separately.
+totalityFunWithCallbackSummary :: TotalityVerdict -> CallbackSubtermSummary -> TotalityInfo
+totalityFunWithCallbackSummary verdict summary
+  | validCallbackSubtermSummary verdict summary = TotalityFunInfo verdict (Just summary)
+  | otherwise                                   = TotalityFun verdict
+
+validCallbackSubtermSummary :: TotalityVerdict -> CallbackSubtermSummary -> Bool
+validCallbackSubtermSummary (VerdictTotal CoreTotalityProv) (CallbackSubtermSummary arity callback root) =
+  arity > 0 && callback /= root && inBounds callback && inBounds root
+  where
+    inBounds slot = slot >= 0 && slot < arity
+validCallbackSubtermSummary _ _ = False
 
 -- | How a total verdict was established.
 data TotalityProvenance
@@ -122,6 +164,11 @@ instance Outputable TotalityInfo where
   ppr (TotalityDFun vs)       = text "dfun" <+> brackets (pprWithCommas ppr vs)
   ppr (TotalityDefault v sel) = text "default" <+> ppr v <+> maybe (text "escapes") ppr sel
 
+instance Outputable CallbackSubtermSummary where
+  ppr (CallbackSubtermSummary arity callback root) =
+    braces (pprWithCommas (\(field, value) -> text field <+> equals <+> ppr value)
+                         [("arity", arity), ("callback", callback), ("root", root)])
+
 instance Outputable TotalityProvenance where
   ppr CoreTotalityProv        = text "core"
   ppr (PluginTotalityProv ps) = parens (text "plugin" <+> brackets (pprWithCommas text ps))
@@ -159,9 +206,12 @@ instance Outputable ReasonKind where
 
 instance NFData TotalityInfo where
   rnf TotalityUnchecked       = ()
-  rnf (TotalityFun v)         = rnf v
+  rnf (TotalityFunInfo v summary) = rnf v `seq` rnf summary
   rnf (TotalityDFun vs)       = rnf vs
   rnf (TotalityDefault v sel) = rnf v `seq` rnf sel
+
+instance NFData CallbackSubtermSummary where
+  rnf summary = summary `seq` ()
 
 instance NFData TotalityProvenance where
   rnf CoreTotalityProv        = ()
@@ -174,15 +224,29 @@ instance NFData TotalityVerdict where
   rnf (VerdictUnknown k culprit)  = k `seq` rnf culprit
 
 instance Binary TotalityInfo where
+  -- Keep the original tags for entries without callback summaries.
   put_ bh TotalityUnchecked       = putByte bh 0
-  put_ bh (TotalityFun v)         = putByte bh 1 >> put_ bh v
+  put_ bh (TotalityFunInfo v Nothing) = putByte bh 1 >> put_ bh v
   put_ bh (TotalityDFun vs)       = putByte bh 2 >> put_ bh vs
   put_ bh (TotalityDefault v sel) = putByte bh 3 >> put_ bh v >> put_ bh sel
+  put_ bh (TotalityFunInfo v (Just (CallbackSubtermSummary arity callback root))) = do
+    putByte bh 4
+    put_ bh v
+    put_ bh arity
+    put_ bh callback
+    put_ bh root
   get bh = getByte bh >>= \case
     0 -> pure TotalityUnchecked
     1 -> TotalityFun <$> get bh
     2 -> TotalityDFun <$> get bh
-    _ -> TotalityDefault <$> get bh <*> get bh
+    3 -> TotalityDefault <$> get bh <*> get bh
+    4 -> do
+      verdict <- get bh
+      summary <- CallbackSubtermSummary <$> get bh <*> get bh <*> get bh
+      if validCallbackSubtermSummary verdict summary
+        then pure (TotalityFunInfo verdict (Just summary))
+        else fail "Invalid totality callback subterm summary"
+    _ -> fail "Invalid totality information tag"
 
 instance Binary TotalityVerdict where
   put_ bh (VerdictTotal CoreTotalityProv)        = putByte bh 0

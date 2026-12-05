@@ -4290,6 +4290,7 @@ data CompiledCoreTable = CompiledCoreTable
 data CoreCompileSpec = CoreCompileSpec
   { ccs_public                :: TyCon -> Bool
   , ccs_helper                :: Id -> Maybe TyCon
+  , ccs_inlined_helper        :: Id -> Core.CoreExpr -> Maybe TyCon
   , ccs_predicate             :: Id -> Maybe TyCon
   , ccs_bindings              :: [(Id, Core.CoreExpr)]
   , ccs_expand_closed_globals :: Bool
@@ -4313,6 +4314,7 @@ data CoreCompileSpec = CoreCompileSpec
 defaultCoreSpec :: (TyCon -> Bool) -> CoreCompileSpec
 defaultCoreSpec public = CoreCompileSpec
   { ccs_public = public, ccs_helper = const Nothing, ccs_predicate = const Nothing
+  , ccs_inlined_helper = \_ _ -> Nothing
   , ccs_bindings = [], ccs_expand_closed_globals = False, ccs_blocked_globals = emptyNameSet
   , ccs_spec_worker = Nothing, ccs_partial_root = False
   , ccs_allow_build = False, ccs_allow_zero_cases = False, ccs_allow_empty_root = False
@@ -4649,6 +4651,11 @@ compileCoreEquations spec owner original_rhs = do
             _ -> checkNonBuild seen under_con scoped expr
           where
             checkNonBuild _ _ _ expr | Just lit <- boxedIntRhs expr = Just (lit, False)
+            checkNonBuild _ True scoped expr@(Core.Case (Core.Var arg) _ _ _)
+              | let operand = resolveCaseAlias (bs_aliases st) arg
+              , scoped operand
+              , Just table <- ccs_inlined_helper spec arg expr
+              = Just (RhsCall table [] [RhsVar operand], False)
             checkNonBuild seen_vs under_c scoped expr =
               (do Core.Cast inner_expr sym_co <- pure expr
                   (tc, args) <- caseDatatype expected
@@ -4718,15 +4725,6 @@ compileCoreEquations spec owner original_rhs = do
                       guard (isNothing (isDataConWorkId_maybe out_v) && all Core.isTypeArg ty_args)
                       (, False) <$> expandClosedGlobal seen_vs expected out_v ty_args))
 
-        -- See Note [Expanding closed global constants in post-Simplifier checks].
-        isSafeClosedGlobal binder_v =
-          not (idName binder_v `elemNameSet` ccs_blocked_globals spec) &&
-          all (isNeverActive . ruleActivation) (idCoreRules binder_v) &&
-          not (isOpaquePragma (idInlinePragma binder_v)) &&
-          case idDetails binder_v of
-            WithheldBodyId -> False
-            _              -> True
-
         instantiateClosedTypeArgs [] expr = Just expr
         instantiateClosedTypeArgs ty_args expr = do
           tys <- coreTypeArgs ty_args
@@ -4741,7 +4739,7 @@ compileCoreEquations spec owner original_rhs = do
         expandClosedGlobal seen_vs expected out_v ty_args = do
           guard (ccs_expand_closed_globals spec && out_v `notElem` seen_vs)
           (binder_v, bound) <- find ((== out_v) . fst) (ccs_bindings spec)
-          guard (isSafeClosedGlobal binder_v)
+          guard (safeFinalCoreGlobal (ccs_blocked_globals spec) binder_v)
           inst_bound <- instantiateClosedTypeArgs ty_args bound
           checkClosedConTree (binder_v : seen_vs) [] expected inst_bound
 
@@ -5379,6 +5377,17 @@ only when ccs_expand_closed_globals is True and every condition below holds:
    constant in a client module is still detected and verified.
 -}
 
+-- | Check whether the verifier can use a global binding's definition.
+-- See Note [Expanding closed global constants in post-Simplifier checks].
+safeFinalCoreGlobal :: NameSet -> Id -> Bool
+safeFinalCoreGlobal blocked v =
+    not (idName v `elemNameSet` blocked) &&
+    all (isNeverActive . ruleActivation) (idCoreRules v) &&
+    not (isOpaquePragma (idInlinePragma v)) &&
+    case idDetails v of
+      WithheldBodyId -> False
+      _              -> True
+
 verifyFinalCoreMapper :: NameSet -> [Core.CoreBind] -> Id -> Bool
 verifyFinalCoreMapper blocked_globals binds original =
     case [p | p@(v, _) <- bindings, idName v == idName original] of
@@ -5474,14 +5483,59 @@ checkedFinalCaseTable blocked_globals bindings table = isJust $ do
                   , ccs_allow_accum_self = isReverseWorkerTable table
                   , ccs_allow_call_self  = isFinalSourceListTable table
                   , ccs_allow_top_apply  = isListFoldTable table }
-            cct <- compileCoreEquations spec owner rhs
-            when (isListFoldTable table) (guard (isValidFoldTable cct))
-            when (isListZipWithTable table) (guard (isValidZipTable cct))
-            when (isReverseWorkerTable table) (guard (isValidReverseWorkerTable cct))
-            guard (matchesCompiledTable table Nothing cct)
+                check spec' = do
+                  cct <- compileCoreEquations spec' owner rhs
+                  when (isListFoldTable table) (guard (isValidFoldTable cct))
+                  when (isListZipWithTable table) (guard (isValidZipTable cct))
+                  when (isReverseWorkerTable table) (guard (isValidReverseWorkerTable cct))
+                  guard (matchesCompiledTable table Nothing cct)
+                -- See Note [Inlined calls in final-Core source tables].
+                helpers =
+                  [ (callee, fam, input)
+                  | fam <- callee_tcs
+                  , tyConArity fam == 1
+                  , hasSourceTableAxiom True (const True) fam
+                  , (callee, _) <- maybeToList (find (owns fam . fst) bindings)
+                  , sourceTableId_maybe callee == Just fam
+                  , safeFinalCoreGlobal blocked_globals callee
+                  , Just (input, _) <- [caseArrow (idType callee)]
+                  , Just (tc, []) <- [caseDatatype input]
+                  , isEnumerationTyCon tc ]
+                inlinedHelper arg expr = do
+                  [fam] <- pure
+                    [ fam
+                    | (callee, fam, input) <- helpers
+                    , varType arg `eqType` input
+                    , Just cct <- [compileCoreEquations base_spec callee (Core.Lam arg expr)]
+                    , matchesCompiledTable fam Nothing cct ]
+                  pure fam
+            check spec <|> do
+              guard (isFinalSourceListTable table && not (null helpers))
+              check (spec { ccs_inlined_helper = inlinedHelper })
   where
     owns fam val = nameModule_maybe (idName val) == nameModule_maybe (tyConName fam) &&
                    sourceTableTermOcc (nameOccName (tyConName fam)) == Just (nameOccName (idName val))
+
+{- Note [Inlined calls in final-Core source tables]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Suppose a checked source table has a row such as
+
+    singleton (Just f) = [tag f]
+
+The Simplifier can inline tag as a case on f inside the list field.
+Checking only explicit calls would withdraw the row. Splitting the row on
+the constructors of f would lose the equation for an open f.
+
+On failure, check the final Core again with a limited way to recover a
+call in a constructor field. Use only a local, rule-free helper from
+the original table's dependencies. Abstract over the case scrutinee
+and check the exact case against the helper's complete nominal table.
+Both sides scrutinize the same argument, including when it is bottom.
+Keep the case in its original field so that the enclosing constructor
+does not force it. The outer comparison still checks the exact helper
+family and operand at that position in the original equation. If more
+than one helper matches, reject the case.
+-}
 
 checkedImportedSpecConstr :: RuleEnv -> Id -> TyCon -> CoreRule -> Maybe ()
 checkedImportedSpecConstr env owner table rule = do

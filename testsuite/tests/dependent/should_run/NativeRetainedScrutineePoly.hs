@@ -34,7 +34,7 @@ withExtra [] _ = Refl
 withExtra (_ : xs) v = case withExtra xs v of
   Refl -> Refl
 
--- 1. Direct PiTA Entry 5 reproducer (polymorphic ys :: [a]):
+-- 1. Polymorphic retained scrutinee reproducer (ys :: [a]):
 withRev :: forall a. foreach (ys :: List a) -> appList (rev ys) [] :~: rev ys
 withRev ys = appendNilR (rev ys)
 

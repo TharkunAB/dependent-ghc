@@ -2579,10 +2579,10 @@ lintType (TermVarTy v)
   | isNativeNamedOpaqueFunctionId v || isNativeNamedOpaqueValueId v = lintVarOcc v
   | otherwise
   = do { in_scope <- getInScope
-       ; allow_dicts <- lintScopedDictionaryMode
        ; let_vars <- getLetVars
-       ; let eligible b = (isNativeOpaqueValueId b && (not (b `elemVarSet` let_vars) || isManyTy (idMult b)))
-                          || (allow_dicts && isNativeClassDictionaryId b)
+       -- ClassAppTy checks its dictionary separately.
+       ; let eligible b = isNativeOpaqueValueId b
+                            && (not (b `elemVarSet` let_vars) || isManyTy (idMult b))
        ; lintL (eligible v
                  && maybe False (\b -> eligible b && varType b `eqType` varType v
                                                   && idMult b `eqType` idMult v)
@@ -3510,8 +3510,8 @@ lintCoercion the_co@(LRCo _lr co)
                               2 (ppr the_co $$ ppr s $$ ppr t)) }
 
 
-lintCoercion orig_co@(InstCo co arg)
-  = go co [arg]
+lintCoercion orig_co@InstCo{}
+  = go orig_co []
   where
     go (InstCo co arg) args = do { lintCoercion arg; go co (arg:args) }
     go co              args = do { lintCoercion co
@@ -3537,8 +3537,11 @@ lintCoercion orig_co@(InstCo co arg)
            ; let Pair arg_lty arg_rty = coercionKind arg
 
            ; case (splitForAllTyCoVar_maybe lty, splitForAllTyCoVar_maybe rty) of
-              -- forall over tvar
+              -- forall over a type or coercion variable
                 (Just (_lma,ltv,lty1), Just (_rma,rtv,rty1))
+                  | (isCoVar ltv && not (isCoercionTy arg_lty))
+                    || (isCoVar rtv && not (isCoercionTy arg_rty))
+                  -> failWithL (text "InstCo expects a coercion argument:" <+> ppr arg)
                   | typeKind arg_lty `eqType` substTy lsubst (tyVarKind ltv)
                   , typeKind arg_rty `eqType` substTy rsubst (tyVarKind rtv)
                   -> return ( (extendTCvSubst lsubst ltv arg_lty, lty1)

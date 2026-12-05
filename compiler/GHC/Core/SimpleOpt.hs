@@ -30,10 +30,13 @@ import GHC.Core.FVs
 import GHC.Core.Unfold
 import GHC.Core.Unfold.Make
 import GHC.Core.Make
-import GHC.Core.Opt.OccurAnal( OccurAnalOpts(..), SimplCoreMode(..), occurAnalyseExpr, occurAnalyseNativeExpr,
+import GHC.Core.Opt.OccurAnal( OccurAnalOpts(..), SimplCoreMode(..), occurAnalyseExpr,
+                             occurAnalyseNativeExpr, occurAnalyseNativeExprExcept,
                              canDropNativeLocalBinding,
                              occurAnalysePgm, zapLambdaBndrs )
 import GHC.Core.DataCon
+import GHC.Core.TyCon ( isAlgTyCon, isNewTyCon, isTypeDataTyCon, isUnaryClassTyCon
+                      , tyConDataCons_maybe, isPromotedDataCon_maybe )
 import GHC.Core.Dependent ( hasNativeDependentExpr )
 import GHC.Core.Coercion.Opt ( optCoercion, optTransCo, OptCoercionOpts (..) )
 import GHC.Core.Type hiding ( substTy, extendTvSubst, extendCvSubst, extendTvSubstList
@@ -51,6 +54,7 @@ import GHC.Types.InlinePragma ( isAlwaysActive )
 import GHC.Types.Var      ( isNonCoVarId )
 import GHC.Types.Var.Set
 import GHC.Types.Var.Env
+import GHC.Types.Unique.Set ( mkUniqSet, elementOfUniqSet )
 import GHC.Types.Demand( etaConvertDmdSig, topSubDmd )
 import GHC.Types.Tickish
 import GHC.Types.Basic
@@ -282,13 +286,31 @@ simpleOptExprNoInline opts expr
 -- See Note [Restricted dependent simplification].
 simpleOptNativeExpr :: HasDebugCallStack => CoreExpr -> CoreExpr
 simpleOptNativeExpr expr
-  = simple_opt_expr init_env (occurAnalyseNativeExpr expr)
+  = occurAnalyseNativeExprExcept protected
+      (simple_opt_expr init_env (occurAnalyseNativeExpr expr))
   where
     opts = defaultSimpleOpts { so_inline = const False
                              , so_can_drop = const False
                              , so_eta_red = False }
     init_env = (emptyEnv opts) { soe_subst = init_subst, soe_native = True }
     init_subst = mkEmptySubst (mkInScopeSet (exprFreeVars expr))
+
+    -- Keep bindings whose input IdInfo excluded them from dead-binding removal
+    -- even after simple_opt_expr zaps local unfoldings.
+    protected = collect_protected expr
+    collect_protected (Let bind body) = collect_bind bind `unionVarSet` collect_protected body
+    collect_protected (Lam _ body)    = collect_protected body
+    collect_protected (App f a)       = collect_protected f `unionVarSet` collect_protected a
+    collect_protected (Case s _ _ as) = collect_protected s `unionVarSet` unionVarSets [collect_protected r | Alt _ _ r <- as]
+    collect_protected (Cast e _)      = collect_protected e
+    collect_protected (Tick _ e)      = collect_protected e
+    collect_protected (Pack _ _ e)    = collect_protected e
+    collect_protected (Unpack _ _ p b)= collect_protected p `unionVarSet` collect_protected b
+    collect_protected _               = emptyVarSet
+    collect_bind (NonRec b rhs)
+      | not (canDropNativeLocalBinding b) = extendVarSet (collect_protected rhs) b
+      | otherwise                         = collect_protected rhs
+    collect_bind (Rec pairs) = unionVarSets [collect_protected rhs | (_, rhs) <- pairs]
 
 {- Note [Boxing retained GHCi results]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -592,18 +614,8 @@ simple_opt_expr env expr = go expr
       = Case e' b' (substTyUnchecked subst ty) (map (go_alt env') as)
 
       | soe_native env
-      , Just index <- exprToBoolIndex e'
-      , Just (tc, []) <- splitTyConApp_maybe index
-      , Just con <- if tc == promoteDataCon trueDataCon then Just trueDataCon
-                    else if tc == promoteDataCon falseDataCon then Just falseDataCon
-                    else Nothing
-      , Just (Alt (DataAlt _) [cv] rhs) <- findAlt (DataAlt con) as
-      , isCoVar cv
-      , Just (Nominal, left, right) <- getEqPredTys_maybe (substTyUnchecked subst (varType cv))
-      , eqType left index, eqType right index
-      = let proof_env = env { soe_subst = extendCvSubst (extendIdSubst subst b e')
-                                                      cv (mkNomReflCo index) }
-        in simple_opt_expr proof_env rhs
+      , Just body <- simple_native_known_con_case env e' b ty as
+      = body
 
       | not (soe_native env)
       , isDeadBinder b
@@ -629,11 +641,38 @@ simple_opt_expr env expr = go expr
       = go rhs
 
       | otherwise
-      = Case e' b' (substTyUnchecked subst ty)
-                   (map (go_alt env') as)
+      = Case e' b' (substTyUnchecked subst ty) alts'
       where
         e' = go e
         (env', b') = subst_opt_bndr env b
+        raw_alts = map (go_alt env') as
+        alts'
+          | soe_native env
+          , not (any (\a -> isNativeIndexAlt a || isNativeIndexAliasAlt a) as)
+          = prune_impossible_gadt_alts (idType b') raw_alts
+          | otherwise
+          = raw_alts
+
+        -- Remove type-impossible GADT branches and unreachable DEFAULT
+        -- alternatives on ordinary (non-proof-bearing) cases.
+        prune_impossible_gadt_alts scrut_ty alts
+          | Just (tc, inst_tys) <- splitTyConApp_maybe scrut_ty
+          , isAlgTyCon tc
+          , not (isNewTyCon tc)
+          , not (isTypeDataTyCon tc)
+          , not (isUnaryClassTyCon tc)
+          , Just all_cons <- tyConDataCons_maybe tc
+          , not (null all_cons)
+          = let (imposs_deflt_cons, trimmed) = filterAlts tc inst_tys [] alts
+            in case trimmed of
+                 Alt DEFAULT _ _ : rest_alts
+                   | let imposs_set = mkUniqSet [con | DataAlt con <- imposs_deflt_cons]
+                         impossible con = con `elementOfUniqSet` imposs_set
+                                          || dataConCannotMatch inst_tys con
+                   , all impossible all_cons
+                   -> rest_alts
+                 _ -> trimmed
+          | otherwise = alts
 
     ----------------------
     go_co co = mapNativeIndexCastCo (optCoercion (so_co_opts (soe_opts env)) subst) co
@@ -689,6 +728,47 @@ Only bind fields mentioned by the surviving expression or its annotations.
 Use the same deep free variables as the scope check. No second occurrence
 analysis or constructor unfolding is needed.
 -}
+
+-- | Reduce a proof-bearing case on a known vanilla promoted DataCon scrutinee.
+simple_native_known_con_case :: SimpleOptEnv -> OutExpr -> InId -> InType
+                             -> [InAlt] -> Maybe OutExpr
+simple_native_known_con_case env scrut case_bndr result_ty alts
+  | Just index <- exprToNativeIndex scrut
+  , Just (tc, _) <- splitTyConApp_maybe index
+  , Just con <- isPromotedDataCon_maybe tc
+  , (Var worker, args) <- collectArgs scrut
+  , isDataConWorkId_maybe worker == Just con
+  , isVanillaDataCon con, not (isNewDataCon con)
+  , null (dataConRepArgBinders con)
+  , let (type_args, actuals) = span isTypeArg args
+  , type_args `equalLength` dataConUnivTyVars con
+  , length actuals == dataConRepArity con
+  , all (not . isTyCoArg) actuals
+  , Just (Alt (DataAlt _) alt_bndrs rhs) <- findAlt (DataAlt con) alts
+  , Just (fields, cv) <- snocView alt_bndrs
+  , isCoVar cv
+  , fields `equalLength` actuals
+  , all canDropNativeLocalBinding fields
+  , all safe_field (zip fields actuals)
+  , exprIsTrivial scrut
+    || not (case_bndr `elemVarSet` (exprFreeVars rhs `unionVarSet` tyCoVarsOfType result_ty))
+  , let base_subst | exprIsTrivial scrut = extendIdSubst subst case_bndr scrut
+                   | otherwise           = subst
+        field_subst = extendIdSubstList base_subst (zip fields actuals)
+  , Just (Nominal, left, right) <- getEqPredTys_maybe (substTyUnchecked field_subst (varType cv))
+  , eqType left index, eqType right index
+  = let proof_env = env { soe_subst = extendCvSubst field_subst cv (mkNomReflCo index) }
+    in Just (simple_opt_expr proof_env rhs)
+  | otherwise = Nothing
+  where
+    subst = soe_subst env
+
+    safe_field (field, actual) = case actual of
+      Var v | isLocalId v, not (isJoinId v), isManyTy (idMult v)
+            -> idType v `eqType` substTyUnchecked subst (idType field)
+      _ | exprIsTrivial actual, Just idx <- exprToNativeIndex actual
+        -> typeKind idx `eqType` substTyUnchecked subst (idType field)
+      _ -> False
 
 -- | Remove an adjacent ordinary constructor binding and its case.
 simple_native_con_case :: SimpleOptEnv -> Id -> CoreExpr -> Id -> Type
@@ -936,7 +1016,8 @@ add_cast env co1 as
     compose_cast first second
       | Just first_n <- nativeIndexCastCo_maybe first
       , Just second_n <- nativeIndexCastCo_maybe second
-      = SubCo (optTransCo opts in_scope first_n second_n)
+      = let delta' = optTransCo opts in_scope first_n second_n
+        in if isReflCo delta' then mkSubCo delta' else SubCo delta'
       | otherwise = optTransCo opts in_scope first second
 
 rebuild_app :: HasDebugCallStack
