@@ -1720,6 +1720,7 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
 
     zonk_field field = setIdType field <$> liftZonkM (zonkTcType (idType field))
 
+    -- See Note [Retained constructor patterns are prefix].
     split_rep_args rep_binders (InfixCon _ left right) =
       split_rep_args rep_binders (PrefixCon noExtField [left, right])
     split_rep_args rep_binders (PrefixCon ann raw_pats) =
@@ -2074,6 +2075,25 @@ McBride & McKinna 2006; Cockx, Devriese & Piessens, ICFP 2014; GHC Proposal
    families (checking constrained family domains and rewriting family-free
    arguments under lexical nominal Givens when stuck) so a closed or open type
    family returning a dependent package matches directly.
+-}
+
+{- Note [Retained constructor patterns are prefix]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The typechecker gives each pattern of a retained constructor in prefix form,
+with one pattern for each source field. A constructor is retained when its
+'dataConRepArgBinders' list is not empty. 'tcDataConPatWithIndex' uses this
+test, and the desugarer uses the same test.
+
+'split_rep_args' changes an infix pattern to prefix form. It changes a record
+pattern to prefix form, or reports RetainedRecordPatternOrder. It reports
+RetainedPackagePattern for every other form. Both successful paths build
+PrefixCon. 'check_con_pat_arity' makes sure that there is one pattern for
+each source field.
+
+The desugarer relies on this invariant. 'desugarConPatOut' in
+GHC.HsToCore.Pmc.Desugar and 'matchOneConLike' in GHC.HsToCore.Match.Constructor
+panic if a retained pattern is not in prefix form, or if its patterns do not
+fit the field telescope.
 -}
 
 {- Note [Wrappers of retained constructor patterns]
