@@ -1,6 +1,5 @@
--- Roadmap card dependent-products: a call of a function without checked equations as a retained argument (IMPLEMENTATION-NOTES L3). GHC Proposal #378 allows `f (reverse xs)`.
--- Desired: this program compiles and runs.
--- GHC does not do this yet, so the test is marked as expected to fail.
+-- Roadmap card dependent-products: a call of a function without checked equations as a retained argument (LIMITATIONS L3). GHC Proposal #378 allows `f (reverse xs)`.
+-- This works now; the test guards it.
 {-# LANGUAGE DependentTypes, NoListTuplePuns #-}
 module Main where
 

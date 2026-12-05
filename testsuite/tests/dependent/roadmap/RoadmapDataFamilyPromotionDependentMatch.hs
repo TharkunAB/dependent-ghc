@@ -1,6 +1,5 @@
 -- Roadmap card data-family-promotion: a dependent match on a retained value of a data-family type refines the types.
--- Desired: this program compiles and runs.
--- GHC does not do this yet, so the test is marked as expected to fail.
+-- This works now; the test guards it.
 {-# LANGUAGE DependentTypes, NoListTuplePuns, TypeFamilies #-}
 module Main where
 

@@ -3999,7 +3999,7 @@ in GHC.Tc.Gen.App and Note [Rigid retained indices] in GHC.Tc.Utils.Unify.
 
 Container clients load one ImpredicativeTypes provider. It imports the actual
 PackedVecLibrary types. Compile the provider to object code without linking.
-Native bytecode module compilation remains unsupported. Most clients disable
+This test does not cover native bytecode module compilation. Most clients disable
 ImpredicativeTypes. Ground application clients enable it after these defaults.
 They retain the written type applications and check the saved invisible
 arguments as well as the residual type. Complete Refl witnesses use the

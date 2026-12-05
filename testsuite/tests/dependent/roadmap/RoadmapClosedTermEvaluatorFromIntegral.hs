@@ -1,8 +1,7 @@
 -- Roadmap card closed-term-evaluator: a closed call of a function that converts with fromIntegral.
--- Desired: this module compiles.
--- GHC does not do this yet, so the test is marked as expected to fail.
+-- This works now; the test guards it.
 {-# LANGUAGE DependentTypes, NoListTuplePuns #-}
-module RoadmapClosedTermEvaluatorBrokenFromIntegral where
+module RoadmapClosedTermEvaluatorFromIntegral where
 
 import Data.Kind (Type)
 import Data.Proxy (Proxy (Proxy))

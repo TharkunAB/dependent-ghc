@@ -10,8 +10,9 @@ import PackedVecLibrary (Nat, Vec, fromListExact, genericVector, replicateNative
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 The imported signatures retain their runtime indices. Application checking
 uses those signatures to infer the erased length required by toList.
-The exported functions return ordinary lists. The native implementation still
-needs the restricted compiler options documented in Showcase.hs.
+The exported functions return ordinary lists.
+The native implementation works with the default compiler options.
+-fwrite-if-simplified-core is not supported.
 -}
 
 -- | Build an indexed vector at a runtime length and return its elements.

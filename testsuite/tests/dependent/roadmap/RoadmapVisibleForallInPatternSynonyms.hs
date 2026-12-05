@@ -1,6 +1,5 @@
 -- Roadmap card visible-forall-in-pattern-synonyms: the card example: a pattern synonym with a visible forall (GHC #23704).
--- Desired: this program compiles and runs.
--- GHC does not do this yet, so the test is marked as expected to fail.
+-- This works now; the test guards it.
 {-# LANGUAGE DependentTypes, NoListTuplePuns, PatternSynonyms #-}
 module Main where
 

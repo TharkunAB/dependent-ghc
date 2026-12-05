@@ -1,6 +1,5 @@
 -- Roadmap card homogeneous-equality: the Core equality (~#) is homogeneous: one kind binder and two types (GHC #17368).
--- Desired: this program compiles and runs.
--- GHC does not do this yet, so the test is marked as expected to fail.
+-- This works now; the test guards it.
 {-# LANGUAGE Haskell2010 #-}
 module Main where
 

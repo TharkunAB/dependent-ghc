@@ -5,6 +5,6 @@ import Data.Kind (Type)
 
 type Lifted = Type
 
-type Unsupported = foreach (a :: Type). a -> a
+type Quantified = foreach (a :: Type). a -> a
 
-type UnsupportedAlias = foreach (a :: Lifted) -> a -> a
+type QuantifiedAlias = foreach (a :: Lifted) -> a -> a

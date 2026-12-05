@@ -1,8 +1,7 @@
 -- Roadmap card promote-literals: numerals at kind Integer, also negative.
--- Desired: this module compiles.
--- GHC does not do this yet, so the test is marked as expected to fail.
+-- This works now; the test guards it.
 {-# LANGUAGE DependentTypes, NoListTuplePuns, NegativeLiterals #-}
-module RoadmapPromoteLiteralsBrokenInteger where
+module RoadmapPromoteLiteralsInteger where
 
 import Data.Kind (Type)
 import Data.Proxy (Proxy (Proxy))

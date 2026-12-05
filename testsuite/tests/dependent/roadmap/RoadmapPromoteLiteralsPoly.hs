@@ -1,8 +1,7 @@
 -- Roadmap card promote-literals: an overloaded numeral at an abstract Num type in a type, as 3 :: a in a term.
--- Desired: this module compiles.
--- GHC does not do this yet, so the test is marked as expected to fail.
+-- This works now; the test guards it.
 {-# LANGUAGE DependentTypes, NoListTuplePuns #-}
-module RoadmapPromoteLiteralsBrokenPoly where
+module RoadmapPromoteLiteralsPoly where
 
 import Data.Kind (Type)
 import Data.Proxy (Proxy (Proxy))

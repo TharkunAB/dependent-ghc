@@ -1,8 +1,7 @@
 -- Roadmap card promote-unboxed-types: a type family over the unlifted kind Int# (GHC #14180).
--- Desired: this module compiles.
--- GHC does not do this yet, so the test is marked as expected to fail.
+-- This works now; the test guards it.
 {-# LANGUAGE DependentTypes, NoListTuplePuns, MagicHash, TypeFamilies #-}
-module RoadmapPromoteUnboxedTypesBrokenUnliftedKind where
+module RoadmapPromoteUnboxedTypesUnliftedKind where
 
 import Data.Kind (Type)
 import Data.Proxy (Proxy (Proxy))
