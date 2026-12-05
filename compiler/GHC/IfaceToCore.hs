@@ -2579,8 +2579,8 @@ domain shapes] for the diagnostic boundary around eligibility.
 
 IfaceFreeTermVar preserves an open Id only for diagnostics. It cannot enter
 this decoding path. Boolean branch proof reconstruction is described in
-Note [Native constructor evidence in interfaces]. Module unfolding generation
-remains separately gated.
+Note [Native constructor evidence in interfaces]. For unfoldings, see
+Note [Serializing native DepFunTy unfoldings] in GHC.Iface.Tidy.
 -}
 
 {- Note [Imported matchability prefixes]

@@ -6433,10 +6433,10 @@ existential binders and class contexts. A retained result gets one EqSpec per
 result argument that uses a retained field, with no existential binders or
 class contexts.
 See Note [Retained constructor result equality] in GHC.Core.DataCon.
-Neither form permits strict fields or newtypes.
-Reject StrictData rather than changing its field evaluation rules.
-See Note [Retained constructor field telescopes] in GHC.Core.DataCon and
-Note [Source retained signatures] in GHC.Tc.Gen.HsType.
+Neither form permits newtypes. Strict fields and StrictData are accepted;
+see Note [Unpacked ordinary fields in retained constructors] in
+GHC.Core.DataCon. See also Note [Retained constructor field telescopes] in
+GHC.Core.DataCon and Note [Source retained signatures] in GHC.Tc.Gen.HsType.
 -}
 
 {- Note [GADT return types]

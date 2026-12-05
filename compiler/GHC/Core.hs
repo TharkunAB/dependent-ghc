@@ -863,10 +863,10 @@ Case expressions are one of the more complicated elements of the Core
 language, and come with a number of invariants.  All of them should be
 checked by Core Lint.
 
-Experimental native algebraic alternatives can bind one virtual coercion variable
-after their ordinary fields. They require checked coverage and branch evidence.
-The ordinary optimizer remains gated. See Note [Native algebraic branch evidence]
-in GHC.Core.Lint.
+Native algebraic alternatives can bind one virtual coercion variable after
+their ordinary fields. They require checked coverage and branch evidence. The
+retained pipeline simplifies them; the ordinary optimizer does not. See
+Note [Native algebraic branch evidence] in GHC.Core.Lint.
 
 1. The list of alternatives may be empty;
    See Note [Empty case alternatives]

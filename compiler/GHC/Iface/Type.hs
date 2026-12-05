@@ -301,8 +301,9 @@ Many, lifted-domain, scope and result-kind checks for both forms.
 
 Print a visible binder with an arrow and a hidden binder with a dot. This is
 a diagnostic spelling; it adds no source grammar. IfaceDepFunCo preserves
-both endpoint flags for diagnostics, including a change of visibility.
-Native coercion serialization and import remain blocked.
+both endpoint flags, including a change of visibility. The interface
+writes IfaceDepFunCo with tag 18. IfaceTermAppCo is a diagnostic form only:
+it has no wire encoding.
 -}
 
 {- Note [Opaque call indices in interfaces]
@@ -336,8 +337,8 @@ argument for printing and traversal, but reject this form in the raw writer
 and importer. Do not encode an open head as a local spelling that could resolve
 to a different binder. Shared-type table writers use the same raw writer.
 
-Tag 12 uses the current interface format version. Native call coercions and
-unfolding generation remain separately gated; see GHC Proposal #378 (§4.7 and §4.9).
+Tag 12 uses the current interface format version. A native call coercion
+(IfaceTermAppCo) has no interface encoding; see GHC Proposal #378 (§4.7 and §4.9).
 -}
 
 {-

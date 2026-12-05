@@ -3097,8 +3097,10 @@ the order that a case alternative uses to instantiate it.
 A retained result uses a wrapper and its own EqSpec, with no existential
 binders or class context. See Note [Retained constructor result equality].
 
-Neither form permits
-data families, newtypes, type data, strict fields, or unpacked fields.
+Neither form permits newtypes or type data. For strict and unpacked
+fields, see Note [Unpacked ordinary fields in retained constructors]. For
+data family instances, see Note [Retained data family constructor operands]
+in GHC.Core.
 The parent and all fields are lifted. A named field has a checked
 domain and multiplicity Many. Its Id must be fresh. Only earlier retained
 fields can occur free in a field type. Rebuild the worker and wrapper types
