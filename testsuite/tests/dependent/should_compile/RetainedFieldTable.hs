@@ -15,6 +15,15 @@ pickZero = Refl
 pickSucc :: forall (n :: Nat) (k :: Nat) (t :: R n). pickR (RNode (S k) t) :~: plus k (pickR t)
 pickSucc = Refl
 
+sizeFNode :: forall (n :: Nat) (g :: Nat -> Nat) (t :: F n). sizeF (FNode g t) :~: S (sizeF t)
+sizeFNode = Refl
+
+applyFNode :: forall (n :: Nat) (g :: Nat -> Nat) (t :: F n). applyF (FNode g t) :~: g Z
+applyFNode = Refl
+
+sizeGNode :: forall (n :: Nat) (g :: Nat -> Nat) (v :: V (g Z)). sizeG (GNode g v :: G n) :~: S Z
+sizeGNode = Refl
+
 sizeCon :: forall (n :: Nat) (k :: Nat) (as :: Args (arity k) n). sizeTm (Con k as) :~: S (sizeArgs as)
 sizeCon = Refl
 

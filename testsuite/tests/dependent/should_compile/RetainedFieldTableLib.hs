@@ -5,6 +5,7 @@
 module RetainedFieldTableLib
   ( Nat (..), plus (..), arity (..)
   , R (..), sizeR (..), pickR (..)
+  , F (..), sizeF (..), applyF (..), V (..), G (..), sizeG (..)
   , Args (..), Tm (..), isVar (..), sizeTm (..), sizeArgs (..), shiftTm (..), shiftArgs (..)
   ) where
 
@@ -32,6 +33,32 @@ pickR :: forall {n :: Nat}. R n -> Nat
 pickR RLeaf = Z
 pickR (RNode Z _) = S Z
 pickR (RNode (S k) t) = plus k (pickR t)
+
+-- A retained field can be a function. A table equation binds it as a type
+-- variable of function kind, and the right-hand side can apply it.
+data F (n :: Nat) where
+  FLeaf :: F n
+  FNode :: foreach (g :: Nat -> Nat) -> F n -> F n
+
+sizeF :: forall {n :: Nat}. F n -> Nat
+sizeF FLeaf = Z
+sizeF (FNode _ t) = S (sizeF t)
+
+applyF :: forall {n :: Nat}. F n -> Nat
+applyF FLeaf = Z
+applyF (FNode g _) = g Z
+
+-- A later field type applies the function-valued retained field.
+data V (n :: Nat) where
+  VNil :: V Z
+
+data G (n :: Nat) where
+  GLeaf :: G n
+  GNode :: foreach (g :: Nat -> Nat) -> V (g Z) -> G n
+
+sizeG :: forall {n :: Nat}. G n -> Nat
+sizeG GLeaf = Z
+sizeG (GNode _ _) = S Z
 
 -- The type of the second field mentions the retained field.
 data Args (m :: Nat) (n :: Nat) where
