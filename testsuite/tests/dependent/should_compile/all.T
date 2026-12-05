@@ -605,3 +605,9 @@ test('RetainedFieldTableDecline', normal, compile, ['-O2 -dcore-lint'])
 test('IndexedFloatedConstant',
      [only_ways(['normal']), extra_files(['IndexedFloatedConstant.hs'])],
      makefile_test, ['IndexedFloatedConstant'])
+test('IndexedInlinedHelperO1',
+     [only_ways(['normal']), extra_files(['IndexedInlinedHelperLib.hs', 'IndexedInlinedHelper.hs'])],
+     multimod_compile, ['IndexedInlinedHelper', '-v0 -O1 -dcore-lint'])
+test('IndexedInlinedHelperO2',
+     [only_ways(['normal']), extra_files(['IndexedInlinedHelperLib.hs', 'IndexedInlinedHelper.hs'])],
+     multimod_compile, ['IndexedInlinedHelper', '-v0 -O2 -dcore-lint'])

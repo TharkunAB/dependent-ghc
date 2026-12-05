@@ -30,7 +30,7 @@ import GHC.Builtin.KnownKeys (patErrorIdKey)
 import GHC.Builtin.WiredIn.Types (manyDataConTy, matchableDataConTy, unmatchableDataConTy)
 import GHC.Core (CoreBind, CoreExpr, CoreRule)
 import qualified GHC.Core as Core
-import GHC.Core.Coercion (coercionLKind, coercionRKind, coercionRole)
+import GHC.Core.Coercion (abstractNativeIndices, coercionLKind, coercionRKind, coercionRole)
 import GHC.Core.Coercion.Axiom
   ( CoAxBranch, ClosedTyFam(CTF), Role(Nominal)
   , coAxiomBranches, coAxiomName, coAxBranchLHS, coAxBranchRHS, coAxBranchTyVars, fromBranches )
@@ -50,7 +50,7 @@ import GHC.Core.TyCo.Rep (Coercion(..), MCoercion(MRefl), Scaled(..), Type(..), 
 import GHC.Core.TyCon
   ( AlgTyConFlav(VanillaAlgTyCon), FamTyConFlav(ClosedTypeFamilyTyCon), Injectivity(NotInjective)
   , TyCon, TyConBinder, TyConBndrVis(AnonTCB, NamedTCB), closedFamilyTyConCoAxiom_maybe
-  , isAlgTyCon, isNewTyCon, isPromotedDataCon, isPromotedDataCon_maybe, isTypeDataTyCon
+  , isAlgTyCon, isNewTyCon, isPromotedDataCon, isPromotedDataCon_maybe, isTypeDataTyCon, isTypeFamilyTyCon
   , mkAlgTyCon, mkAnonTyConBinder, mkFamilyTyCon, mkLevPolyDataTyConRhs, mkNamedTyConBinder
   , mkNamedTyConBinders, mkTyConKind, mkTyConKindWithMatchability, synTyConRhs_maybe, tyConArity
   , tyConBinders, tyConDataCons, tyConKind, tyConName, tyConRepName_maybe, unwrapNewTyConEtad_maybe )
@@ -712,6 +712,44 @@ and test RetainedFieldTableDecline keeps each shape:
     for example `pick (QNode Z _)`.
 -}
 
+{- Note [Inlined helper case on a computed index]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The scrutinee of an inlined helper case can have a computed index:
+
+  Con _ as -> S (case as of { ANil co -> Z; ACons _ co _ _ -> lvl })
+
+Here as :: Args (arity k) n, and the ANil alternative has the Given
+co :: T:arity k ~# 'Z. tcUnifyTys binds only type variables, so it cannot
+use this Given. compileInlinedHelperCase first replaces each type-family
+application on the left of a Given by a fresh type variable
+(abstractNativeIndices), and then unifies as before. The alternative then
+sees 'Z where the expected type has T:arity k. This is sound, because the
+Given proves the two types equal in the alternative. If the replacement
+fails for a type, that type keeps T:arity k, and the checks of the
+alternative fail. They do not succeed wrongly.
+
+Only a type-family application is replaced. A constructor application
+such as 'S n must stay, so that unification relates its arguments.
+-}
+
+{- Note [Expected fields of a constructor in final Core]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+At -O1 the simplifier can inline a helper call in a constructor field:
+
+  sizeTm (Con _ as) = S (sizeArgs as)
+
+becomes, in final Core,
+
+  Con _ as -> S (case as of { ANil -> Z; ACons _ _ -> lvl })
+
+The expected branch from the original Core is
+T:sizeTm ('Con k as) = 'S (T:sizeArgs as). compileInlinedHelperCase checks
+a case against an expected helper family application. So compileCon gives
+each field the matching argument of the expected promoted constructor
+application, here T:sizeArgs as for the field of 'S. Without an expected
+type a field compiles as before.
+-}
+
 -- | Can a table pattern or a table right-hand side use this retained constructor?
 -- See Note [Retained constructor fields in indexed tables].
 retainedTableConstructor :: DC.DataCon -> Bool
@@ -1117,7 +1155,17 @@ compileIndexedCore bindings resolveTable mb_case_names mb_expected owner rhs = d
               compileCon fl callee expr args = do
                 (con, supplied, val_args) <- MaybeT (pure (indexedConstructor specialize callee args))
                 guard (tableConstructor con && all (caseCoercion proofs) [co | Core.Coercion co <- args])
-                children <- traverse (go fl True) val_args
+                -- See Note [Expected fields of a constructor in final Core].
+                let exp_fields = case mb_exp_rhs of
+                      Just (TyConApp exp_tc exp_as)
+                        | exp_tc == DC.promoteDataCon con, length exp_as >= length val_args ->
+                            map Just (drop (length exp_as - length val_args) exp_as)
+                      _ -> map (const Nothing) val_args
+                    child exp_field
+                      | isJust exp_field =
+                          compileExpr allow_self row_pats param_lhs_env fl val_env specialize proofs exp_field True
+                      | otherwise = go fl True
+                children <- zipWithM child exp_fields val_args
                 let (s_flags, t_lists, fns) = unzip3 children
                 _ <- MaybeT (pure (checkedPromoted con (specialize (exprType expr)) supplied [f header | f <- fns]))
                 pure (or s_flags, concat t_lists, \fam -> DC.mkPromotedDataConApp con (supplied ++ [f fam | f <- fns]))
@@ -1212,10 +1260,19 @@ compileIndexedCore bindings resolveTable mb_case_names mb_expected owner rhs = d
                         then pure specialize
                         else do
                           let step_cos = map CoVarCo alt_eqs
+                              -- See Note [Inlined helper case on a computed index].
+                              computed = nubBy eqType
+                                [ idx | co <- step_cos, let idx = specialize (coercionLKind co)
+                                , Just (idx_tc, _) <- [splitTyConApp_maybe idx], isTypeFamilyTyCon idx_tc ]
+                          idx_vars <- lift (traverse (freshVar "idx" . typeKind) computed)
+                          let pairs = zip computed idx_vars
+                              abstract ty
+                                | null pairs = ty
+                                | otherwise  = fromMaybe ty (abstractNativeIndices pairs ty)
                           step_sub <- MaybeT (pure (tcUnifyTys alwaysBindTv
                             (map (specialize . coercionRKind) step_cos)
-                            (map (specialize . coercionLKind) step_cos)))
-                          pure (substTyUnchecked step_sub . specialize)
+                            (map (abstract . specialize . coercionLKind) step_cos)))
+                          pure (substTyUnchecked step_sub . abstract . specialize)
                       (alt_pat_ty, alt_val_env) <- indexedPatternTypes alt_spec alt_pat
                       let merged_env = (bndr, alt_pat_ty) : alt_val_env ++ [(u, alt_spec t) | (u, t) <- val_env]
                           -- See Note [Retained constructor fields in indexed tables].
