@@ -56,10 +56,10 @@ import GHC.Core.TyCon
   , tyConBinders, tyConDataCons, tyConKind, tyConName, tyConRepName_maybe, unwrapNewTyConEtad_maybe )
 import GHC.Core.TyCon.Set (TyConSet)
 import GHC.Core.Type
-  ( FunTyFlag(FTF_T_T), Kind, coreFullView, getTyVar_maybe, isLiftedTypeKind, isManyTy, isOneTy
+  ( FunTyFlag(FTF_T_T), Kind, coreFullView, getTyVar_maybe, isFunTy, isLiftedTypeKind, isManyTy, isOneTy
   , liftedTypeKind, lookupTyVar, mkAppTys, mkSpecForAllTys, mkTyConApp, mkTyVarTy, mkTyVarTys
-  , mkVisFunTyManyU, splitForAllForAllTyBinders, splitForAllTyVars, splitFunTy_maybe, splitFunTys
-  , splitTyConApp_maybe, substTyUnchecked, substTyWith, tyCoVarsOfTypes, typeKind )
+  , mkVisFunTyManyU, piResultTy, splitForAllForAllTyBinders, splitForAllTyVars, splitFunTy_maybe, splitFunTys
+  , splitPiTy_maybe, splitTyConApp_maybe, substTyUnchecked, substTyWith, tyCoVarsOfTypes, typeKind )
 import GHC.Core.Unify (alwaysBindTv, tcMatchTys, tcUnifyTys)
 import GHC.Core.Utils (exprType, stripTicksE)
 import GHC.Data.Graph.Directed (Node(..), SCC(..), stronglyConnCompFromEdgedVerticesUniq)
@@ -108,7 +108,7 @@ import GHC.Types.Unique (hasKey)
 import GHC.Types.Unique.Set (addOneToUniqSet, elementOfUniqSet, emptyUniqSet, mkUniqSet, nonDetEltsUniqSet, unionUniqSets)
 import GHC.Types.Var
   ( ForAllTyFlag(Inferred, Specified), TyVar, Var, VarBndr(Bndr), eqForAllVis, isCoVar, isId
-  , isLocalId, isTyVar, mkTyVar, mkTyVarBinders, setIdDetails, varType )
+  , isLocalId, isTyVar, mkTyVar, mkTyVarBinders, piTyBinderType, setIdDetails, varType )
 import GHC.Types.Var.Env (VarEnv, elemVarEnv, emptyVarEnv, lookupVarEnv, mkInScopeSet, mkVarEnv)
 import GHC.Types.Var.Set (VarSet, elemVarSet, emptyVarSet, extendVarSet, mkVarSet, subVarSet, unionVarSet)
 
@@ -593,6 +593,16 @@ conAt con result fields = do
     let value = mkTyConApp promoted (args ++ fields)
     value <$ guard (typeKind value `eqType` result)
 
+-- | The kind of a head of the given kind applied to the arguments. Return
+-- Nothing if an argument has the wrong kind or the kind is not a Pi type
+-- (for example a retained 'DepFunTy').
+appliedKind :: Kind -> [Type] -> Maybe Kind
+appliedKind kind [] = Just kind
+appliedKind kind (arg : rest) = do
+    (_, binder, _) <- splitPiTy_maybe kind
+    guard (typeKind arg `eqType` piTyBinderType binder)
+    appliedKind (piResultTy kind arg) rest
+
 checkedPromoted :: DC.DataCon -> Type -> [Type] -> [Type] -> Maybe Type
 checkedPromoted con kind source fields = do
     (tc, parameters) <- splitTyConApp_maybe kind
@@ -602,7 +612,14 @@ checkedPromoted con kind source fields = do
           expected <- traverse (`lookup` zip (DC.dataConUnivTyVars con) parameters) (DC.dataConUserTyVars con)
           guard (eqTypes expected source)
           openDataConFieldTypes con parameters
-    expected <- vanilla <|> (\(_, _, tys) -> tys) <$> openIndexedDataCon con kind source
+        -- A later field kind can mention an earlier field. Check the
+        -- arguments against the promoted telescope one at a time.
+        -- See Note [Retained constructor fields in indexed tables].
+        retained = do
+          guard (retainedTableConstructor con)
+          _ <- appliedKind (tyConKind (DC.promoteDataCon con)) (DC.promotedDataConMatchabilityArgs con ++ source ++ fields)
+          pure (map typeKind fields)
+    expected <- vanilla <|> (\(_, _, tys) -> tys) <$> openIndexedDataCon con kind source <|> retained
     value <$ guard (eqTypes (map typeKind fields) expected && typeKind value `eqType` kind)
 
 mkClosureOwnerDetails :: Id -> TyCon -> [Id] -> IdDetails
@@ -654,11 +671,89 @@ indexedFields pat = go pat []
     go (IndexedVariable v) acc           = v : acc
     go (IndexedConstructor _ _ _ fs) acc = foldr go acc fs
 
+{- Note [Retained constructor fields in indexed tables]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A table equation can match a constructor with a retained field:
+
+  data Tm (n :: Nat) where
+    Var :: Nat -> Tm n
+    Con :: foreach (k :: Nat) -> Args (arity k) n -> Tm n
+
+  sizeTm (Con _ as) = S (sizeArgs as)
+
+gives T:sizeTm ('Con k as) = 'S (T:sizeArgs @(T:arity k) as). A later
+field type can mention the retained field, as `Args (arity k) n` mentions
+`k`. So the fields are a Pico telescope, where later binders can depend
+on earlier ones (Eisenberg, 2016, §5). A plain type-variable substitution
+does not instantiate them:
+
+  * indexedAlt and freshAltBinders replace the retained binder of the
+    constructor by the field Id of the case alternative.
+  * indexedPatternTypes gives each field a type variable in order, and
+    replaces each earlier field Id by its type variable in the kind.
+  * The equation sides replace each retained field Id by its type
+    variable (retainedFieldSpec). Without this, a type argument such as
+    @(arity k) keeps the runtime Id and the row checks fail.
+  * checkedPromoted checks the arguments against the promoted telescope.
+    See Note [Promoting retained constructors] in GHC.Core.DataCon.
+
+Only a constructor with a promoted telescope can appear in a type, so
+retainedTableConstructor requires one. It also requires a retained field
+that is not a function: a function-valued field occurs in later types
+as the head of a TermAppTy, and a type variable cannot replace it.
+
+These shapes do not get a table yet. The function compiles without one,
+and test RetainedFieldTableDecline keeps each shape:
+  * a function-valued retained field;
+  * a constructor with two retained fields, because only one retained
+    field is promoted (see Note [Promoting one retained witness] in
+    GHC.Core.DataCon);
+  * an equation that matches a constructor on the retained field itself,
+    for example `pick (QNode Z _)`.
+-}
+
+-- | Can a table pattern or a table right-hand side use this retained constructor?
+-- See Note [Retained constructor fields in indexed tables].
+retainedTableConstructor :: DC.DataCon -> Bool
+retainedTableConstructor con =
+    DC.dataConHasPromotedRetainedCon con &&
+    all (maybe True (not . isFunTy . varType)) (DC.dataConRepArgBinders con)
+
+-- | A lazy constructor that an indexed table can match or build.
+-- See Note [Retained constructor fields in indexed tables].
+tableConstructor :: DC.DataCon -> Bool
+tableConstructor con =
+    not (any DC.isBanged (DC.dataConImplBangs con)) && null (DC.dataConStupidTheta con) &&
+    (null (DC.dataConRepArgBinders con) || retainedTableConstructor con)
+
+-- | The retained field Ids that a pattern binds.
+indexedRetainedFields :: IndexedPattern -> [Id]
+indexedRetainedFields (IndexedVariable _) = []
+indexedRetainedFields (IndexedConstructor _ con _ fs) =
+    [v | (Just _, IndexedVariable v) <- zip (DC.dataConRepArgBinders con) fs] ++
+    concatMap indexedRetainedFields fs
+
+-- | Replace the retained field Ids of the patterns by their table types.
+-- See Note [Retained constructor fields in indexed tables].
+retainedFieldSpec :: [IndexedPattern] -> [(Id, Type)] -> (Type -> Type) -> Type -> Type
+retainedFieldSpec pats env specialize
+  | null pairs = specialize
+  | otherwise  = DC.instRetainedFieldType pairs . specialize
+  where
+    pairs = [(v, t) | v <- concatMap indexedRetainedFields pats, Just t <- [lookup v env]]
+
+-- | Instantiate the field types of a constructor at the given field Ids.
+-- A retained field binder of the constructor scopes over the later field
+-- types, so each one becomes the corresponding field Id.
+-- See Note [Retained constructor fields in indexed tables].
+retainedFieldTypes :: DC.DataCon -> [Id] -> [Scaled Type] -> [Type]
+retainedFieldTypes con values fields =
+    map (DC.instRetainedFieldType witnesses . scaledThing) fields
+  where
+    witnesses = [(b, TermVarTy v) | (Just b, v) <- zip (DC.dataConRepArgBinders con) values]
+
 indexedAlt :: Id -> DC.DataCon -> [Var] -> Maybe (IndexedPattern, [Var])
 indexedAlt scrutinee con binders = do
-    -- Constructors with retained field binders carry dependent field types
-    -- that cannot be flattened by a plain type-variable substitution.
-    guard (null (DC.dataConRepArgBinders con))
     let kind = varType scrutinee
     (tc, args) <- splitTyConApp_maybe kind
     (universals, exs, specs, [], fields, _) <- pure (DC.dataConFullSig con)
@@ -669,8 +764,9 @@ indexedAlt scrutinee con binders = do
            length locals == length exs && all isTyVar locals &&
            eqTypes (map (instantiate . varType) exs) (map varType locals) &&
            length proofs == length specs && all isCoVar proofs &&
-           all isValueVar values && eqTypes (map (instantiate . scaledThing) fields) (map varType values) &&
-           lazyConstructor con)
+           all isValueVar values && length values == length fields &&
+           eqTypes (map instantiate (retainedFieldTypes con values fields)) (map varType values) &&
+           tableConstructor con)
     zipWithM_ (\spec b -> let (tv, ty) = DC.eqSpecPair spec; co = CoVarCo b in
       guard (coercionRole co == Nominal && coercionLKind co `eqType` instantiate (mkTyVarTy tv) &&
              coercionRKind co `eqType` instantiate ty)) specs proofs
@@ -679,12 +775,16 @@ indexedAlt scrutinee con binders = do
 
 indexedPatternTypes :: (Type -> Type) -> IndexedPattern -> MaybeT TcM (Type, [(Id, Type)])
 indexedPatternTypes specialize pat = do
-    let ids = indexedFields pat
-    variables <- lift $ traverse (freshVar "field" . specialize . varType) ids
-    let fields = zip ids (mkTyVarTys variables)
+    -- The fields form a telescope. See Note [Retained constructor fields in indexed tables].
+    let field_spec = retainedFieldSpec [pat]
+        fresh acc v = do
+          tv <- freshVar "field" (field_spec acc specialize (varType v))
+          pure (acc ++ [(v, mkTyVarTy tv)])
+    fields <- lift $ foldM fresh [] (indexedFields pat)
+    let spec = field_spec fields specialize
         write_pat (IndexedVariable v) = lookup v fields
         write_pat (IndexedConstructor kind con source cs) =
-          checkedPromoted con (specialize kind) (map specialize source) =<< traverse write_pat cs
+          checkedPromoted con (spec kind) (map spec source) =<< traverse write_pat cs
     packed <- MaybeT (pure (write_pat pat))
     pure (packed, fields)
 
@@ -858,11 +958,10 @@ compileIndexedCore bindings resolveTable mb_case_names mb_expected owner rhs = d
               go_scrut _ = Nothing
 
           freshAltBinders scrut_ty dc = do
-            guard (null (DC.dataConRepArgBinders dc))
             (tc, args) <- MaybeT (pure (splitTyConApp_maybe scrut_ty))
             let (univs, exs, specs, thetas, fields, _) = DC.dataConFullSig dc
             guard (tc == DC.dataConTyCon dc && null thetas && length args == length univs &&
-                   all isTyVar exs && lazyConstructor dc)
+                   all isTyVar exs && tableConstructor dc)
             let base_sub = zip univs args
             locals <- lift $ foldM (\acc tv -> do
               let k = substTyWith (map fst (base_sub ++ acc)) (map snd (base_sub ++ acc)) (varType tv)
@@ -873,7 +972,12 @@ compileIndexedCore bindings resolveTable mb_case_names mb_expected owner rhs = d
               let (tv, rty) = DC.eqSpecPair spec
               nm <- newSysName (mkVarOcc "co")
               pure (mkLocalCoVar nm (mkNomEqPred (inst (mkTyVarTy tv)) (inst rty)))) specs
-            val_vars <- lift $ traverse (\(Scaled _ fty) -> freshLocalId "fld" (inst fty)) fields
+            -- See Note [Retained constructor fields in indexed tables].
+            let fresh acc (mb_b, Scaled _ fty) = do
+                  let witnesses = [(b, TermVarTy v) | (Just b, v) <- acc]
+                  v <- freshLocalId "fld" (inst (DC.instRetainedFieldType witnesses fty))
+                  pure (acc ++ [(mb_b, v)])
+            val_vars <- lift $ map snd <$> foldM fresh [] (zip (DC.dataConRepArgBinders dc ++ repeat Nothing) fields)
             pure ([tv | Just tv <- map (getTyVar_maybe . snd) locals] ++ eq_vars ++ val_vars)
 
           simplifyTreeExpr known_alts eq_scope raw_e
@@ -1006,12 +1110,13 @@ compileIndexedCore bindings resolveTable mb_case_names mb_expected owner rhs = d
                     _ -> MaybeT (pure Nothing)) args
                   let (s_flags, t_lists, fns) = unzip3 arg_res
                       res fam = mkAppTys v_ty [f fam | f <- fns]
-                  guard (typeKind (res header) `eqType` specialize (exprType expr))
+                  res_kind <- MaybeT (pure (appliedKind (typeKind v_ty) [f header | f <- fns]))
+                  guard (res_kind `eqType` specialize (exprType expr))
                   pure (or s_flags, concat t_lists, res)
 
               compileCon fl callee expr args = do
                 (con, supplied, val_args) <- MaybeT (pure (indexedConstructor specialize callee args))
-                guard (lazyConstructor con && all (caseCoercion proofs) [co | Core.Coercion co <- args])
+                guard (tableConstructor con && all (caseCoercion proofs) [co | Core.Coercion co <- args])
                 children <- traverse (go fl True) val_args
                 let (s_flags, t_lists, fns) = unzip3 children
                 _ <- MaybeT (pure (checkedPromoted con (specialize (exprType expr)) supplied [f header | f <- fns]))
@@ -1113,11 +1218,13 @@ compileIndexedCore bindings resolveTable mb_case_names mb_expected owner rhs = d
                           pure (substTyUnchecked step_sub . specialize)
                       (alt_pat_ty, alt_val_env) <- indexedPatternTypes alt_spec alt_pat
                       let merged_env = (bndr, alt_pat_ty) : alt_val_env ++ [(u, alt_spec t) | (u, t) <- val_env]
+                          -- See Note [Retained constructor fields in indexed tables].
+                          alt_body_spec = retainedFieldSpec [alt_pat] alt_val_env alt_spec
                       (a_self, a_tabs, a_fn) <-
-                        compileExpr False row_pats param_lhs_env fl merged_env alt_spec (proofs ++ alt_eqs) Nothing False
+                        compileExpr False row_pats param_lhs_env fl merged_env alt_body_spec (proofs ++ alt_eqs) Nothing False
                                     (unwrapLocalCallbackLets alt_rhs)
                       guard (not a_self)
-                      let exp_as_at_con = [if i == arg_idx then alt_pat_ty else alt_spec a | (i, a) <- zip [0 ..] exp_as]
+                      let exp_as_at_con = [if i == arg_idx then alt_pat_ty else alt_body_spec a | (i, a) <- zip [0 ..] exp_as]
                           reduced = reductionReducedType $
                             normaliseTcAppWithFuel 2000 emptyFamInstEnvs Nominal exp_tc exp_as_at_con
                       guard (reduced `eqType` a_fn header)
@@ -1222,10 +1329,13 @@ compileIndexedCore bindings resolveTable mb_case_names mb_expected owner rhs = d
           compileRow mb_cnames (row_pats, proofs, leaf_or_rc) = do
             let equalities = map CoVarCo proofs
             subst <- MaybeT (pure (tcUnifyTys alwaysBindTv (map coercionLKind equalities) (map coercionRKind equalities)))
-            let specialize = substTyUnchecked subst
-                res_kind = specialize inst_out_ty
-            (lhs_tys, val_env0) <- buildRowLhs specialize bndrs row_pats
-            let param_lhs_env = [(p, t) | (Right p, t) <- zip bndrs lhs_tys]
+            let base_spec = substTyUnchecked subst
+                res_kind = base_spec inst_out_ty
+            (lhs_tys, val_env0) <- buildRowLhs base_spec bndrs row_pats
+            -- See Note [Retained constructor fields in indexed tables].
+            let row_retained = retainedFieldSpec (map snd row_pats) val_env0
+                specialize = row_retained base_spec
+                param_lhs_env = [(p, t) | (Right p, t) <- zip bndrs lhs_tys]
                 val_env       = val_env0 ++ [(p, t) | (p, t) <- param_lhs_env, isNothing (lookup p val_env0)]
             (rhs_fn, mb_helper, used_self, used_callees) <- case leaf_or_rc of
               Right (IndexedResultCase steps c_body) -> do
@@ -1236,7 +1346,7 @@ compileIndexedCore bindings resolveTable mb_case_names mb_expected owner rhs = d
                 -- variables of the matched alternatives to the row's types.
                 -- See Note [Orienting a result-case substitution].
                 let step_eqs = map CoVarCo (concat [eqs | (_, _, _, eqs) <- steps])
-                    whole_spec = substTyUnchecked <$>
+                    whole_spec = row_retained . substTyUnchecked <$>
                       tcUnifyTys alwaysBindTv (map coercionLKind rc_eqs) (map coercionRKind rc_eqs)
                     step_spec = (\sub -> substTyUnchecked sub . specialize) <$>
                       tcUnifyTys alwaysBindTv (map (specialize . coercionRKind) step_eqs)
@@ -1255,10 +1365,12 @@ compileIndexedCore bindings resolveTable mb_case_names mb_expected owner rhs = d
                           locals = tyCoVarsOfTypesWellScoped (case_kinds ++ [rc_res_kind])
                           local_tys = mkTyVarTys locals
                           merged_fields = concat c_field_lists ++ [(u, rc_spec t) | (u, t) <- val_env]
+                          -- See Note [Retained constructor fields in indexed tables].
+                          body_spec = retainedFieldSpec [c_pat | (_, _, c_pat, _) <- steps] (concat c_field_lists) rc_spec
                       guard (or s_selfs && all isTyVar locals)
                       -- The body of an asserted owner can call the owner again.
                       -- See Note [The TERMINATING pragma in the closure certifier].
-                      (b_self, b_tabs, b_fn) <- compileExpr asserted [] [] bindings merged_fields rc_spec all_rc_proofs Nothing False (unwrapLocalCallbackLets c_body)
+                      (b_self, b_tabs, b_fn) <- compileExpr asserted [] [] bindings merged_fields body_spec all_rc_proofs Nothing False (unwrapLocalCallbackLets c_body)
                       guard (asserted || not b_self)
                       -- The body can use variables of the row. Pass them to
                       -- the continuation as more arguments.
