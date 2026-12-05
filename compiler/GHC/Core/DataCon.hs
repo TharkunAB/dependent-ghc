@@ -3137,10 +3137,12 @@ MkR :: foreach (n :: Nat) -> Int -> R or LTNat :: foreach (z :: Nat) ->
 variants return Nothing and the plain functions panic. Use dataConRepInstPat
 for scoped Core patterns. Raw argument-type accessors must be used with
 dataConRepArgBinders. Most compiler passes decline retained constructors
-before they ask for flat field types (null dataConRepArgBinders). The Char
-case and large elimination tables (GHC.Core.CharCase, GHC.Tc.Gen.SourceTable)
-use the _maybe variant and decline only the constructors without flat field
-types.
+before they ask for flat field types (null dataConRepArgBinders). The large
+elimination tables (GHC.Tc.Gen.SourceTable) read the fields of a promotable
+constructor as a telescope with dataConSourceTelescope (GHC.Core.OpenWhnf).
+See Note [Large eliminations over retained constructors] in
+GHC.Tc.Gen.SourceTable. The Char case tables (GHC.Core.CharCase) use the
+_maybe variant and decline only the constructors without flat field types.
 The product splitter declines retained constructors for the same reason.
 Constructor impossibility checking returns False without calling the flat
 signature API. The coverage checker must arrange its own field scope

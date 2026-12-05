@@ -3,15 +3,18 @@
 -- with retained fields. A constructor whose field types do not mention a
 -- retained field has flat field types, and the table works as for any
 -- constructor. A constructor whose field types mention a retained field has
--- none: the function compiles, and its uses in types stay opaque.
--- A large elimination whose own argument is a retained constructor (big)
--- gets no table yet (an open limit); one under an ordinary constructor
--- (big2) does.
--- See Note [Retained constructor field telescopes] in GHC.Core.DataCon.
+-- none: the Char case compiles, and its uses in types stay opaque.
+-- A large elimination reads the fields as a telescope, so it gets a table
+-- for both kinds of constructor, at the root (big, bigD) and under an
+-- ordinary constructor (big2).
+-- See Note [Retained constructor field telescopes] in GHC.Core.DataCon and
+-- Note [Large eliminations over retained constructors] in
+-- GHC.Tc.Gen.SourceTable.
 -- These used to panic in dataConInstOrigArgTys.
 module RetainedConFlatFields where
 
 import Data.Kind (Type)
+import Data.Type.Equality ((:~:) (Refl))
 
 data Nat = Z | S Nat
 
@@ -65,3 +68,13 @@ x = 5
 
 y :: big2 'NoWrap
 y = True
+
+-- The large eliminations at the root reduce.
+bigTrue :: big (MkR Z True) :~: Int
+bigTrue = Refl
+
+bigFalse :: forall (n :: Nat). big (MkR n False) :~: Bool
+bigFalse = Refl
+
+bigDCons :: bigD (MkD (S Z) (VCons True VNil)) :~: Int
+bigDCons = Refl

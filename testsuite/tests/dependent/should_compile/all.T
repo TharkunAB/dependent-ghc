@@ -602,6 +602,15 @@ test('RetainedFieldTableO1',
 test('RetainedFieldTableO2',
      [only_ways(['normal']), extra_files(['RetainedFieldTableLib.hs', 'RetainedFieldTable.hs'])],
      multimod_compile, ['RetainedFieldTable', '-v0 -O2 -dcore-lint'])
+test('RetainedLargeElim',
+     [extra_files(['RetainedLargeElimLib.hs'])],
+     multimod_compile, ['RetainedLargeElim', '-v0 -O0 -dcore-lint'])
+test('RetainedLargeElimO1',
+     [only_ways(['normal']), extra_files(['RetainedLargeElimLib.hs', 'RetainedLargeElim.hs'])],
+     multimod_compile, ['RetainedLargeElim', '-v0 -O1 -dcore-lint'])
+test('RetainedLargeElimO2',
+     [only_ways(['normal']), extra_files(['RetainedLargeElimLib.hs', 'RetainedLargeElim.hs'])],
+     multimod_compile, ['RetainedLargeElim', '-v0 -O2 -dcore-lint'])
 test('IndexedFloatedConstant',
      [only_ways(['normal']), extra_files(['IndexedFloatedConstant.hs'])],
      makefile_test, ['IndexedFloatedConstant'])

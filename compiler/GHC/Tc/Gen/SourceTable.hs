@@ -73,7 +73,7 @@ import GHC.Core.InstEnv
   ( ClsInst(is_tcs, is_tvs, is_tys), classInstances, instanceCantMatch, instanceDFunId
   , isIncoherent, lookupUniqueInstEnv, roughMatchTcs )
 import GHC.Core.Multiplicity (scaledThing)
-import GHC.Core.OpenWhnf (boxedFloatingLiteralType, openDataConFieldTypes, openExprEqM)
+import GHC.Core.OpenWhnf (appliedKind, boxedFloatingLiteralType, dataConSourceTelescope, openDataConFieldTypes, openExprEqM)
 import GHC.Core.Predicate
   (classMethodInstTy, classOpPredicateArgs, classOpSelectorArgs, getClassPredTys_maybe,
    isPredTy, isUnaryClass, mkClassPred)
@@ -3900,6 +3900,82 @@ ordinaryDataType ty
       isVanillaDataCon con && dataConUserTyVars con == dataConUnivTyVars con &&
       maybe False (all ordinaryField) (openDataConFieldTypes con args)
 
+{- Note [Large eliminations over retained constructors]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A large elimination can match a constructor with a retained field:
+
+  data D where
+    MkD :: foreach (n :: Nat) -> Vec n Bool -> D
+
+  bigD :: D -> Type
+  bigD (MkD n v) = Vec n Bool
+
+gives the equation T:bigD ('MkD n v) = Vec n Bool, with the binders
+(n :: Nat) and (v :: Vec n Bool). A large elimination has no runtime value,
+so its table comes only from the source equations ('certifyEmbSpec').
+
+The fields of such a constructor are a telescope: a later field type can
+mention an earlier retained field (Eisenberg, 2016, §5). So the flat field
+types of 'dataConInstOrigArgTys_maybe' do not exist for MkD.
+'dataConSourceTelescope' gives the fields with the binder of each retained
+field. The certifier uses it in these places:
+
+  * 'checkDom' accepts a datatype that has a constructor with a promoted
+    telescope ('retainedSourceDataType'). Each other constructor of the
+    type must have open field types, as for 'ordinaryDataType'. So the
+    datatype can mix ordinary and retained constructors. It can also have
+    an index, in the branch for a polymorphic domain.
+  * 'checkExhaustiveEmbMatrix' uses the telescope types as column types. A
+    constructor pattern in a column whose type mentions a retained field
+    has a type with GADT constructors or a type that the matrix check does
+    not know. Then the certifier declines.
+  * 'elabEmbPat' elaborates the fields from left to right. When a retained
+    field elaborates to a type t, 'instRetainedFieldType' replaces the
+    binder by t in the later field types. Then 'appliedKind' checks the
+    promoted constructor application against the promoted telescope.
+
+The source type of a pattern variable can mention the source Id of an
+earlier retained field, as v :: Vec n Bool mentions n above. The table
+binds a type variable for each of these Ids. Before the certifier compares
+the kind of a pattern variable, or of a variable in the right-hand side,
+it replaces each such source Id by its type variable ('scopedKind').
+
+The type checker gives a wildcard on a retained field a fresh Id. The
+certifier binds a table variable for it as for a named field. So
+bigDW (MkD _ v) = Proxy v also gets a table.
+
+The indexed builder uses the same telescope. See Note [Retained constructor
+fields in indexed tables] in GHC.Tc.Gen.SourceClosure.
+-}
+
+-- | The source fields of each constructor of a datatype that has a
+-- constructor with a promoted retained telescope, at the given type
+-- arguments. See Note [Large eliminations over retained constructors].
+retainedSourceDataType :: TyCon -> [Type] -> Maybe [[(Maybe Id, Type)]]
+retainedSourceDataType tc args = do
+    guard (isAlgTyCon tc && isLiftedDataOrNewTyCon tc && not (isAbstractTyCon tc) &&
+           null (tyConStupidTheta tc) && any (not . null . dataConRepArgBinders) cons)
+    forM cons $ \con -> do
+      guard (isVanillaDataCon con && dataConUserTyVars con == dataConUnivTyVars con)
+      fields <- if null (dataConRepArgBinders con)
+                  then map (Nothing,) <$> openDataConFieldTypes con args
+                  else guard (dataConHasPromotedRetainedCon con) *> dataConSourceTelescope con args
+      fields <$ guard (all (\(_, f) -> tcIsLiftedTypeKind (typeKind f) && isTauTy f &&
+                                       strictlyPositiveSourceField rec_tcs emptyVarSet f) fields)
+  where
+    cons = tyConDataCons tc
+    rec_tcs = unitNameSet (tyConName tc)
+
+-- | A closed domain of a large elimination with a retained constructor.
+-- The conditions on the type arguments are those of 'ordinaryDataType'.
+-- See Note [Large eliminations over retained constructors].
+retainedDataType :: Type -> Maybe (TyCon, [Type])
+retainedDataType ty = do
+    (tc, args) <- caseDatatype ty
+    guard (all (tcIsLiftedTypeKind . tyVarKind) (tyConTyVars tc) &&
+           all (\a -> tcIsLiftedTypeKind (typeKind a) && noFreeVarsOfType a && isTauTy a) args)
+    (tc, args) <$ retainedSourceDataType tc args
+
 ordinaryArrows :: Type -> Maybe ([Type], Type)
 ordinaryArrows ty
   | Just (arg, rest) <- caseArrow ty = ordinaryDataType arg *> ((\(as, r) -> (arg : as, r)) <$> ordinaryArrows rest)
@@ -6604,9 +6680,9 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
           guard (null (tyConStupidTheta tc))
           forM_ (tyConDataCons tc) $ \dc -> do
             guard (isVanillaDataCon dc && dataConUserTyVars dc == dataConUnivTyVars dc)
-            -- A constructor with a retained field can have no flat field types.
-            -- See Note [Retained constructor field telescopes] in GHC.Core.DataCon.
-            d_fts <- map scaledThing <$> dataConInstOrigArgTys_maybe dc tc_args
+            -- A later field type can mention a retained field.
+            -- See Note [Large eliminations over retained constructors].
+            d_fts <- map snd <$> dataConSourceTelescope dc tc_args
             let spec_row (EmbPatCon dc' _ sub_ps : rest_ps)
                   | dc' == dc = [sub_ps ++ rest_ps | length sub_ps == length d_fts]
                   | otherwise = []
@@ -6638,9 +6714,11 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
             guard (not strict && embCarried tvs arg_ty && all (`elem` lhs_fvs) tvs)
             pure (inst_body arg_ty, [])
           else do
+            -- See Note [Large eliminations over retained constructors].
             (tc, iargs) <- case tvs of
               [] | Just (tc, ps) <- ordinaryDataType arg_ty -> pure (tc, ps)
                  | not strict, Just (tc, as) <- caseDatatype arg_ty, polySourceType [] arg_ty -> pure (tc, as)
+                 | Just (tc, ps) <- retainedDataType arg_ty -> pure (tc, ps)
                  | otherwise -> Nothing
               _  | Just (tc, []) <- ordinaryDataType arg_ty -> (tc, []) <$ guard (not strict && all (`elem` lhs_fvs) tvs)
                  | otherwise -> do
@@ -6648,10 +6726,16 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
                      params <- traverse getTyVar_maybe args
                      guard (equalLength params (nubBy (==) params) && all (`elem` tvs) params && all (`elem` lhs_fvs) tvs)
                      unless (tc == listTyCon) $ do
-                       guard (not strict && null (tyConStupidTheta tc) && strictlyPositiveTyCon tc)
-                       forM_ (tyConDataCons tc) $ \con -> do
-                         guard (isVanillaDataCon con && dataConUserTyVars con == dataConUnivTyVars con)
-                         openDataConFieldTypes con args >>= guard . all (caseKind args)
+                       guard (not strict && null (tyConStupidTheta tc))
+                       case retainedSourceDataType tc args of
+                         -- A field kind can mention an earlier retained field.
+                         Just teles -> forM_ teles $ \tele ->
+                           guard (all (caseKind (args ++ [TermVarTy b | (Just b, _) <- tele]) . snd) tele)
+                         Nothing -> do
+                           guard (strictlyPositiveTyCon tc)
+                           forM_ (tyConDataCons tc) $ \con -> do
+                             guard (isVanillaDataCon con && dataConUserTyVars con == dataConUnivTyVars con)
+                             openDataConFieldTypes con args >>= guard . all (caseKind args)
                      pure (tc, map inst_body args)
             pure (mkTyConApp tc iargs, iargs)
       let has_nested = any (\(EmbClause _ p _ _) -> case p of { EmbPatCon _ _ subs -> any (\case EmbPatCon{} -> True; _ -> False) subs; _ -> False }) clauses
@@ -6665,30 +6749,47 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
       qvars <- forM body_tvs $ \sk -> flip mkTyVar (tyVarKind sk) <$> newSysName (nameOccName (varName sk))
       let inst = substTyWith body_tvs (mkTyVarTys qvars)
           allocVar mb_v k = flip mkTyVar k <$> newSysName (maybe (mkTyVarOcc "_") (setOccNameSpace tvName . nameOccName . varName) mb_v)
-          elabEmbPat :: Type -> EmbPat -> TcM (Maybe (Type, [(Maybe Id, TyVar)]))
-          elabEmbPat exp_ty (EmbPatVar mb_v) = do
+          -- The first argument maps the source Ids that the pattern binds
+          -- to the left to their table types.
+          -- See Note [Large eliminations over retained constructors].
+          elabEmbPat :: [(Id, Type)] -> Type -> EmbPat -> TcM (Maybe (Type, [(Maybe Id, TyVar)]))
+          elabEmbPat src exp_ty (EmbPatVar mb_v) = do
             mb_v_ty <- liftZonkM (traverse (zonkTcType . varType) mb_v)
-            if not (maybe True (\vt -> exp_ty `eqType` inst vt) mb_v_ty)
+            if not (maybe True (\vt -> exp_ty `eqType` instRetainedFieldType src (inst vt)) mb_v_ty)
               then pure Nothing
               else do
                 tv <- allocVar mb_v exp_ty
                 pure (Just (mkTyVarTy tv, [(mb_v, tv)]))
-          elabEmbPat exp_ty (EmbPatCon dc pat_args sub_pats) = do
+          elabEmbPat src exp_ty (EmbPatCon dc pat_args sub_pats) = do
             z_args <- liftZonkM (zonkTcTypes pat_args)
             case splitTyConApp_maybe exp_ty of
               Just (exp_tc, exp_tc_args)
                 | dataConTyCon dc == exp_tc
                 , isVanillaDataCon dc && dataConUserTyVars dc == dataConUnivTyVars dc
                 , eqTypes (map inst z_args) exp_tc_args
-                , Just f_tys <- map scaledThing <$> dataConInstOrigArgTys_maybe dc exp_tc_args
-                , length sub_pats == length f_tys -> do
-                    mb_subs <- zipWithM elabEmbPat f_tys sub_pats
+                , Just fields <- dataConSourceTelescope dc exp_tc_args
+                , length sub_pats == length fields -> do
+                    mb_subs <- elabFields src [] (zip fields sub_pats)
                     pure $ do
-                      subs <- sequence mb_subs
-                      let (sub_lhs_tys, sub_scopes) = unzip subs
-                      pure (mkPromotedDataConApp dc (exp_tc_args ++ sub_lhs_tys), concat sub_scopes)
+                      (sub_lhs_tys, sub_scopes) <- unzip <$> mb_subs
+                      let value_args = exp_tc_args ++ sub_lhs_tys
+                      kind <- appliedKind (tyConKind (promoteDataCon dc))
+                                          (promotedDataConMatchabilityArgs dc ++ value_args)
+                      guard (kind `eqType` exp_ty)
+                      pure (mkPromotedDataConApp dc value_args, concat sub_scopes)
               _ -> pure Nothing
-      mb_elab <- elabEmbPat (inst dom) c_pat
+          -- Elaborate the fields from left to right. Replace each earlier
+          -- retained binder by its elaborated type in the later field types.
+          elabFields _ _ [] = pure (Just [])
+          elabFields src done (((mb_binder, field_ty), pat) : rest) = do
+            mb_sub <- elabEmbPat src (instRetainedFieldType done field_ty) pat
+            case mb_sub of
+              Nothing -> pure Nothing
+              Just sub@(lhs_ty, scope) ->
+                fmap (sub :) <$>
+                  elabFields (src ++ [(v, mkTyVarTy tv) | (Just v, tv) <- scope])
+                             (done ++ [(b, lhs_ty) | Just b <- [mb_binder]]) rest
+      mb_elab <- elabEmbPat [] (inst dom) c_pat
       case mb_elab of
         Nothing -> pure Nothing
         Just (lhs_con, fields_scope) -> do
@@ -6706,7 +6807,7 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
               case emb_rhs of
                 EmbAbsurdRhs v -> pure $ do
                   tv <- lookup (Just v) (fields_scope ++ carried_scope)
-                  Nothing <$ guard (all isTyFamFree patterns && inst (varType v) `eqType` tyVarKind tv &&
+                  Nothing <$ guard (all isTyFamFree patterns && scopedKind inst fields_scope v `eqType` tyVarKind tv &&
                                     isJust (emptyCaseDatatype (tyVarKind tv)))
                 _ -> do
                   zonked_rhs <- zonk_emb_rhs emb_rhs
@@ -6718,6 +6819,12 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
                                     rewriteEmb fam qvars binders inst (inst dom) (mkTyVarTys qvars) fields_scope carried_scope zonked_rhs
                       in mkCoAxBranch binders [] [] patterns rhs_t (map (const Nominal) binders) loc
       where
+        -- The kind of a source variable, with each field Id that the pattern
+        -- binds replaced by its table variable.
+        -- See Note [Large eliminations over retained constructors].
+        scopedKind inst fields_scope v =
+          instRetainedFieldType [(f, mkTyVarTy tv) | (Just f, tv) <- fields_scope] (inst (varType v))
+
         zonk_emb_rhs (EmbTypeRhs t) = EmbTypeRhs <$> liftZonkM (zonkTcType t)
         zonk_emb_rhs (EmbCallRhs f ts args) =
           EmbCallRhs <$> (setIdType f <$> liftZonkM (zonkTcType (varType f)))
@@ -6800,7 +6907,7 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
                 let sk_map = extra_sk ++ zip body_tvs qvars
                     (map_ty, _, _, _) = mapTyCo TyCoMapper
                       { tcm_tyvar = \tv -> pure (mkTyVarTy (fromMaybe tv (lookup tv sk_map)))
-                      , tcm_termvar = \v -> lookup (Just v) all_scope >>= \tv -> mkTyVarTy tv <$ guard (inst (varType v) `eqType` tyVarKind tv)
+                      , tcm_termvar = \v -> lookup (Just v) all_scope >>= \tv -> mkTyVarTy tv <$ guard (scopedKind inst fields_scope v `eqType` tyVarKind tv)
                       , tcm_termbinder = \_ _ -> Nothing, tcm_covar = \_ -> Nothing, tcm_hole = \_ -> Nothing
                       , tcm_tycobinder = \tv _ k -> guard (tv `notElem` body_tvs) *> k tv
                       , tcm_tcapp_ty = \_ tc mapped ->
@@ -6824,7 +6931,7 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
                 map_with carry_pairs inner_ty
               go_rhs (EmbApplyRhs v arg_rhss) = do
                 tv <- lookup (Just v) all_scope
-                guard (inst (varType v) `eqType` tyVarKind tv)
+                guard (scopedKind inst fields_scope v `eqType` tyVarKind tv)
                 mapped_args <- traverse go_rhs arg_rhss
                 guard (check_app_kinds (tyVarKind tv) mapped_args)
                 pure (mkAppTys (mkTyVarTy tv) mapped_args)
