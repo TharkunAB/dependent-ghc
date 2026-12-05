@@ -799,3 +799,6 @@ test('NamedOpaqueIndexBeta',
       extra_files(['NamedOpaqueIndexAliasLib.hs', 'NamedOpaqueIndexBeta.hs'])],
      multimod_compile, ['NamedOpaqueIndexBeta', '-v0 -O1 -dcore-lint'])
 test('PromotedConFieldPolyFam', normal, compile, ['-dcore-lint'])
+test('NaturalSpecialisedCall', normal, compile, ['-dcore-lint'])
+test('LocalConstructorFunction', normal, compile, ['-dcore-lint'])
+test('DependentSumSites', normal, compile, ['-dcore-lint'])
