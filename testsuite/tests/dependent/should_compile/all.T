@@ -786,3 +786,7 @@ test('EtaForgetMixed',
      [only_ways(['normal']),
       extra_files(['EtaForgetBase.hs', 'EtaForgetA.hs', 'EtaForgetLambda.hs', 'EtaForgetMixed.hs'])],
      multimod_compile, ['EtaForgetMixed', '-v0 -O1 -dcore-lint'])
+test('NamedOpaqueIndexNormalise',
+     [only_ways(['normal']),
+      extra_files(['NamedOpaqueIndexNormaliseLib.hs', 'NamedOpaqueIndexNormalise.hs'])],
+     multimod_compile, ['NamedOpaqueIndexNormalise', '-v0 -O1 -dcore-lint'])

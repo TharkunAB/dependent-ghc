@@ -1859,6 +1859,7 @@ normalise_type ty
     go (TermVarTy v)
       -- See Note [Normalising retained runtime indices].
       | isNativeOpaqueValueId v
+        || isNativeNamedOpaqueValueId v || isNativeNamedOpaqueFunctionId v
       = do { lc <- getLC
            ; r <- getRole
            ; return $ coercionRedn (liftCoSubstNative lc r v) }
@@ -2030,6 +2031,19 @@ normalise the body in that scope and bind its proof with DepFunCo. The body
 relation uses the target Id and its forward nominal domain cast. It does not
 assert equality between distinct runtime values. Eligible native function
 heads keep their fixed domain policy.
+
+A runtime index can also be a named opaque value or function: a closed
+top-level Id from another module. See isNativeNamedOpaqueValueId and
+isNativeNamedOpaqueFunctionId in GHC.Core.Type. It occurs after the simplifier
+inlines a local alias of that Id into a type. For example, with
+
+  withTrue k = withOp opTrue (\m Refl -> k m Refl Refl)
+
+in an imported module, the inlined body binds op' = opTrue, and a type such
+as El (ApplyH (Base op') u) becomes El (ApplyH (Base opTrue) u). Then
+improveSeq in the simplifier normalises that type. The type of a named Id is
+closed, so no lifting relation can change it: liftCoSubstNative gives
+reflexivity. Core Lint accepts the same three kinds of Id.
 
 Ordinary forall binders still normalise their kinds through normalise_var_bndr.
 Agda compares Pi codomains in one shared extended context. The System DC PiCong
