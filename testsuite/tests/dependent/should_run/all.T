@@ -499,3 +499,19 @@ test('CorePrepRetainedCoerceArgO2',
 test('CastCoercionArgLint',
      [req_host_target_ghc, extra_run_opts(f'"{config.libdir}"'), only_ways(['normal'])],
      compile_and_run, ['-package ghc'])
+test('NativeDFunSpecialiseO1',
+     [only_ways(['normal']), extra_files(['NativeDFunSpecialise.hs']),
+      use_specs({'stdout': 'NativeDFunSpecialise.stdout'})],
+     multimod_compile_and_run, ['NativeDFunSpecialise', '-O1 -dcore-lint'])
+test('NativeDFunSpecialiseO2',
+     [only_ways(['normal']), extra_files(['NativeDFunSpecialise.hs']),
+      use_specs({'stdout': 'NativeDFunSpecialise.stdout'})],
+     multimod_compile_and_run, ['NativeDFunSpecialise', '-O2 -dcore-lint'])
+test('HasochismDependentO1',
+     [only_ways(['normal']), extra_files(['HasochismDependent.hs']),
+      use_specs({'stdout': 'HasochismDependent.stdout'})],
+     multimod_compile_and_run, ['HasochismDependent', '-O1 -dcore-lint'])
+test('HasochismDependentO2',
+     [only_ways(['normal']), extra_files(['HasochismDependent.hs']),
+      use_specs({'stdout': 'HasochismDependent.stdout'})],
+     multimod_compile_and_run, ['HasochismDependent', '-O2 -dcore-lint'])
