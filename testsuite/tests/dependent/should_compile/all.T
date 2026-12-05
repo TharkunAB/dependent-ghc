@@ -790,3 +790,11 @@ test('NamedOpaqueIndexNormalise',
      [only_ways(['normal']),
       extra_files(['NamedOpaqueIndexNormaliseLib.hs', 'NamedOpaqueIndexNormalise.hs'])],
      multimod_compile, ['NamedOpaqueIndexNormalise', '-v0 -O1 -dcore-lint'])
+test('NamedOpaqueIndexBinderSwap',
+     [only_ways(['normal']),
+      extra_files(['NamedOpaqueIndexAliasLib.hs', 'NamedOpaqueIndexBinderSwap.hs'])],
+     multimod_compile, ['NamedOpaqueIndexBinderSwap', '-v0 -O1 -dcore-lint'])
+test('NamedOpaqueIndexBeta',
+     [only_ways(['normal']),
+      extra_files(['NamedOpaqueIndexAliasLib.hs', 'NamedOpaqueIndexBeta.hs'])],
+     multimod_compile, ['NamedOpaqueIndexBeta', '-v0 -O1 -dcore-lint'])

@@ -2036,6 +2036,21 @@ leaving a Lam around a join jump violates the join-point invariant.
 
 When beta-reduction cannot fire, simplify only the single retained binder
 instead of bundling inner ordinary lambdas with collectBinders.
+
+A value variable argument can be a local Id or a global named opaque value.
+The global appears after the simplifier inlines a local alias of an imported
+value (see Note [Normalising retained runtime indices] in
+GHC.Core.FamInstEnv). Substitution of a variable does not duplicate work.
+
+A worker/wrapper join-point wrapper unpacks non-retained arguments before it
+jumps to the worker join point. 'is_direct_join_jump_arg' walks through those
+wrapper 'Case' and non-recursive 'Let' bindings when the retained binder only
+occurs as a top-level argument of each join jump. For such a wrapper,
+beta-reduction also accepts any valid 'retainedArgIndex' (for value binders)
+or 'nativeIndexFunctionArgIndex' (for function binders, including global named
+opaque functions and certified source functions). If beta-reduction does not
+fire for a join-point wrapper, the lambda stays around a join jump, which Core
+Lint rejects.
 -}
 simpl_lam env bndr body cont@(ApplyToVal { sc_arg = arg_clo
                                          , sc_cont = next_cont
@@ -2072,6 +2087,7 @@ simpl_lam env bndr body cont@(ApplyToVal { sc_arg = arg_clo
               | isReflMCo mco -> Just (CoreSubst.substExpr (getFullSubst (getInScope env) se') e')
               | otherwise     -> Nothing
         | isJust (retainedArgIndex arg)
+          || (is_fn_bndr && isJust (nativeIndexFunctionArgIndex arg))
           -> Just (CoreSubst.substExpr (getFullSubst (getInScope env) se) arg)
         | otherwise -> Nothing
 
@@ -2099,10 +2115,16 @@ simpl_lam env bndr body cont@(ApplyToVal { sc_arg = arg_clo
       | is_fn_bndr
       = case nativeIndexFunctionVar_maybe arg' of
           Just f  -> varType f `eqType` expected_ty
-          Nothing -> False
+          Nothing
+            | is_direct_join_jump_arg bndr core_body
+            -> case nativeIndexFunctionArgIndex arg' of
+                 Just idx -> typeKind idx `eqType` expected_ty
+                 Nothing  -> False
+            | otherwise -> False
       | otherwise
       = case arg' of
-          Var v | isLocalId v, not (isJoinId v)
+          -- See Note [Retained beta-reduction in simpl_lam].
+          Var v | (isLocalId v && not (isJoinId v)) || isNativeNamedOpaqueValueId v
                 -> case retainedArgIndex arg' of
                      Just idx -> typeKind idx `eqType` expected_ty
                      Nothing  -> False
@@ -2115,6 +2137,8 @@ simpl_lam env bndr body cont@(ApplyToVal { sc_arg = arg_clo
     core_body = peel_saturated_lams body next_cont
 
     safe_to_subst (Var v) | isLocalId v = not (isJoinId v)
+                          | isNativeNamedOpaqueValueId v = True
+                          | isNativeNamedOpaqueFunctionId v = True
     safe_to_subst arg'
       = case occ_in_body bndr core_body of
           0 -> exprOkForSpeculation arg'
@@ -2128,13 +2152,30 @@ simpl_lam env bndr body cont@(ApplyToVal { sc_arg = arg_clo
       | b /= bndr = peel_saturated_lams e k
     peel_saturated_lams e _ = e
 
-    -- True when the saturated body is a direct join jump and @target@ only
-    -- appears as a top-level argument of that jump (never nested inside a
-    -- class selector or strict alias scrutinee).
-    is_direct_join_jump_arg target e = case collectArgs e of
-      (Var j, args) | isJoinId j -> all ok_arg args
-      _                          -> False
+    -- True when the saturated body reaches direct join jumps through wrapper
+    -- cases or non-recursive lets and @target@ only appears as a top-level
+    -- argument of each jump (never in a scrutinee, let RHS, class selector,
+    -- or strict alias scrutinee).
+    is_direct_join_jump_arg target = go
       where
+        go (Tick _ e) = go e
+        go (Case scrut b _ alts)
+          | not (null alts)
+          , occ_in_body target scrut == 0
+          , b /= target
+          = all go_alt alts
+        go (Let (NonRec b r) body)
+          | occ_in_body target r == 0
+          , b /= target
+          = go body
+        go e = case collectArgs e of
+          (Var j, args) | isJoinId j -> all ok_arg args
+          _                          -> False
+
+        go_alt (Alt _ bs rhs)
+          | target `elem` bs = False
+          | otherwise        = go rhs
+
         ok_arg (Var _) = True
         ok_arg a       = occ_in_body target a == 0
 
@@ -2923,7 +2964,8 @@ tryInlining env logger var cont
             -> isJust (nativeIndexFunctionVar_maybe arg')
             | otherwise
             -> case arg' of
-                 Var v -> isLocalId v && not (isJoinId v)
+                 Var v -> (isLocalId v && not (isJoinId v))
+                          || isNativeNamedOpaqueValueId v
                  _     -> False
 
         resolve_clo (DoneId v')               = Just (Var v')
