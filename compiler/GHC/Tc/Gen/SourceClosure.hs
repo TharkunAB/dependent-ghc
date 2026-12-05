@@ -727,6 +727,42 @@ constructors] in GHC.Core.DataCon).
 
 An equation can match a constructor on the retained field itself, as in
 `pickR (RNode Z _)`. See Note [Native index proofs in indexed tables].
+
+A retained field can be the result index:
+
+  Var :: foreach (s :: Sort) -> Nat -> Tm s
+
+  shiftTm c (Var s x) = Var s (shiftVar c x)
+
+The worker takes the EqSpec proof after the fields (Note [Retained
+constructor result equality] in GHC.Core.DataCon). So the alternative is
+Var s1 x co, with co :: s ~# s1, and the construction is
+Var @s1 s1 e @~<s1>. When dataConHasLateEvidence holds, indexedAlt and
+freshAltBinders take the proofs from the end of the binders, and
+indexedConstructor takes them from the end of the arguments. The EqSpec
+of the constructor mentions its own retained field binders, so the
+proof check first replaces them by the field Ids of the alternative.
+
+The row unifies the proofs, which binds the header variable s to
+TermVarTy s1. buildRowLhs therefore builds the constructor patterns
+first. Then it uses their field types for the other parameters and the
+result kind, so the runtime Id does not stay in the equation:
+
+  T:shiftTm @s1' c ('Var s1' x') = 'Var s1' (T:shiftVar c x')
+
+This changes nothing for a row without such a proof, because a runtime
+Id on the left side fails the check that all its variables are type
+variables.
+
+The desugarer binds a variable of a later equation to the variable of the
+first equation:
+
+  let c' = c in case ds of { Var s x co -> ...; All co b -> ... c' ... }
+
+simplifyTreeExpr does not change an expression with native dependent
+parts, but it still removes such a let. Otherwise the case is not at the
+head of the tree, and the owner gets no table. The substitution also
+replaces an occurrence of the variable in a type (TermVarTy).
 -}
 
 {- Note [Native index proofs in indexed tables]
@@ -830,9 +866,15 @@ indexedAlt scrutinee con all_binders = do
     let kind = varType scrutinee
     (tc, args) <- splitTyConApp_maybe kind
     (universals, exs, specs, [], fields, _) <- pure (DC.dataConFullSig con)
+    -- See Note [Retained constructor fields in indexed tables].
     let (locals, remaining) = splitAt (length exs) binders
-        (proofs, values) = splitAt (length specs) remaining
+        (proofs, values)
+          | DC.dataConHasLateEvidence con
+          , let (late_values, late_proofs) = splitAt (length remaining - length specs) remaining
+          = (late_proofs, late_values)
+          | otherwise = splitAt (length specs) remaining
         instantiate = substTyWith (universals ++ exs) (args ++ mkTyVarTys locals)
+        witnesses = [(b, TermVarTy v) | (Just b, v) <- zip (DC.dataConRepArgBinders con) values]
     guard (tc == DC.dataConTyCon con && length args == length universals &&
            length locals == length exs && all isTyVar locals &&
            eqTypes (map (instantiate . varType) exs) (map varType locals) &&
@@ -842,7 +884,7 @@ indexedAlt scrutinee con all_binders = do
            tableConstructor con)
     zipWithM_ (\spec b -> let (tv, ty) = DC.eqSpecPair spec; co = CoVarCo b in
       guard (coercionRole co == Nominal && coercionLKind co `eqType` instantiate (mkTyVarTy tv) &&
-             coercionRKind co `eqType` instantiate ty)) specs proofs
+             coercionRKind co `eqType` instantiate (DC.instRetainedFieldType witnesses ty))) specs proofs
     pure (IndexedConstructor kind con (map (instantiate . mkTyVarTy) (DC.dataConUserTyVars con))
             (map IndexedVariable values), proofs)
 
@@ -863,17 +905,23 @@ indexedPatternTypes specialize pat = do
 
 indexedConstructor :: (Type -> Type) -> Id -> [CoreExpr] -> Maybe (DC.DataCon, [Type], [CoreExpr])
 indexedConstructor specialize callee args = do
-    let (erased, values) = span Core.isTyCoArg args
-        (tys, proofs) = span (isJust . indexedTypeArg) erased
+    let (erased, rest) = span Core.isTyCoArg args
+        (tys, early_proofs) = span (isJust . indexedTypeArg) erased
+        -- A late proof follows the fields.
+        -- See Note [Retained constructor fields in indexed tables].
+        (values, late_proofs) = span (not . Core.isTyCoArg) rest
     types <- traverse (fmap specialize . indexedTypeArg) tys
     (con, supplied) <- case isDataConWrapId_maybe callee of
-      Just con -> (con, types) <$ guard (null proofs)
+      Just con -> (con, types) <$ guard (null early_proofs && null late_proofs)
       Nothing -> do
         con <- isDataConWorkId_maybe callee
         let variables = DC.dataConUnivTyVars con ++ DC.dataConExTyCoVars con
+            (proofs, others)
+              | DC.dataConHasLateEvidence con = (late_proofs, early_proofs)
+              | otherwise                     = (early_proofs, late_proofs)
         (_, _, specs, [], _, _) <- pure (DC.dataConFullSig con)
-        guard (length variables == length types && length specs == length proofs &&
-               all (isReflexiveNominalProof specialize) proofs)
+        guard (null others && length variables == length types &&
+               length specs == length proofs && all (isReflexiveNominalProof specialize) proofs)
         (con,) <$> traverse (`lookup` zip variables types) (DC.dataConUserTyVars con)
     guard (length supplied == length (DC.dataConUserTyVars con))
     pure (con, supplied, values)
@@ -1047,22 +1095,35 @@ compileIndexedCore bindings resolveTable mb_case_names mb_expected owner rhs = d
               tv' <- freshVar "ex" k
               pure (acc ++ [(tv, mkTyVarTy tv')])) [] exs
             let inst = substTyWith (univs ++ exs) (args ++ map snd locals)
-            eq_vars <- lift $ traverse (\spec -> do
-              let (tv, rty) = DC.eqSpecPair spec
-              nm <- newSysName (mkVarOcc "co")
-              pure (mkLocalCoVar nm (mkNomEqPred (inst (mkTyVarTy tv)) (inst rty)))) specs
             -- See Note [Retained constructor fields in indexed tables].
             let fresh acc (mb_b, Scaled _ fty) = do
                   let witnesses = [(b, TermVarTy v) | (Just b, v) <- acc]
                   v <- freshLocalId "fld" (inst (DC.instRetainedFieldType witnesses fty))
                   pure (acc ++ [(mb_b, v)])
-            val_vars <- lift $ map snd <$> foldM fresh [] (zip (DC.dataConRepArgBinders dc ++ repeat Nothing) fields)
-            pure ([tv | Just tv <- map (getTyVar_maybe . snd) locals] ++ eq_vars ++ val_vars)
+            val_pairs <- lift $ foldM fresh [] (zip (DC.dataConRepArgBinders dc ++ repeat Nothing) fields)
+            let val_vars = map snd val_pairs
+                witnesses = [(b, TermVarTy v) | (Just b, v) <- val_pairs]
+            eq_vars <- lift $ traverse (\spec -> do
+              let (tv, rty) = DC.eqSpecPair spec
+              nm <- newSysName (mkVarOcc "co")
+              pure (mkLocalCoVar nm (mkNomEqPred (inst (mkTyVarTy tv)) (inst (DC.instRetainedFieldType witnesses rty))))) specs
+            -- A late proof follows the fields.
+            let evidence_and_values
+                  | DC.dataConHasLateEvidence dc = val_vars ++ eq_vars
+                  | otherwise                    = eq_vars ++ val_vars
+            pure ([tv | Just tv <- map (getTyVar_maybe . snd) locals] ++ evidence_and_values)
 
           simplifyTreeExpr known_alts eq_scope raw_e
-            | hasExistentialExpr raw_e || hasNativeDependentExpr raw_e = raw_e
+            | hasExistentialExpr raw_e || hasNativeDependentExpr raw_e = dropAliasLets raw_e
             | otherwise = go_simp raw_e
             where
+              -- See Note [Retained constructor fields in indexed tables].
+              dropAliasLets (Core.Let (Core.NonRec b (Core.Var v)) inner)
+                | isLocalId b, isValueVar b, isValueVar v, null (idCoreRules b)
+                , VanillaId <- idDetails b
+                = dropAliasLets (substPairs [(b, Core.Var v)] inner)
+              dropAliasLets e = e
+
               substPairs prs target
                 | null prs  = target
                 | otherwise =
@@ -1428,11 +1489,11 @@ compileIndexedCore bindings resolveTable mb_case_names mb_expected owner rhs = d
             let equalities = map CoVarCo proofs
             subst <- MaybeT (pure (tcUnifyTys alwaysBindTv (map coercionLKind equalities) (map coercionRKind equalities)))
             let base_spec = substTyUnchecked subst
-                res_kind = base_spec inst_out_ty
             (lhs_tys, val_env0) <- buildRowLhs base_spec bndrs row_pats
             -- See Note [Retained constructor fields in indexed tables].
             let row_retained = retainedFieldSpec (map snd row_pats) val_env0
                 specialize = row_retained base_spec
+                res_kind = specialize inst_out_ty
                 param_lhs_env = [(p, t) | (Right p, t) <- zip bndrs lhs_tys]
                 val_env       = val_env0 ++ [(p, t) | (p, t) <- param_lhs_env, isNothing (lookup p val_env0)]
             (rhs_fn, mb_helper, used_self, used_callees) <- case leaf_or_rc of
@@ -1684,19 +1745,28 @@ compileIndexedCore bindings resolveTable mb_case_names mb_expected owner rhs = d
               other_tys = [substTyUnchecked subst (varType v) | v <- leaf_vars, v /= scrut]
           in any isUninhabited (field_tys ++ other_tys)
 
-    buildRowLhs specialize mixed_bndrs row_pats = go [] [] mixed_bndrs
-      where
-        go lhs_acc env_acc [] = pure (reverse lhs_acc, env_acc)
-        go lhs_acc env_acc (Left (_, tv) : rest) = go (specialize (mkTyVarTy tv) : lhs_acc) env_acc rest
-        go lhs_acc env_acc (Right v : rest) = do
-          pat <- MaybeT (pure (lookup v row_pats))
-          case pat of
-            IndexedVariable u -> do
-              fv <- lift (freshVar "arg" (specialize (varType u)))
+    -- Build the constructor patterns first. A proof can bind a header
+    -- variable to a retained field of a pattern, so the other parameters
+    -- use the field types of the patterns.
+    -- See Note [Retained constructor fields in indexed tables].
+    buildRowLhs specialize mixed_bndrs row_pats = do
+      let packPattern v = do
+            pat <- MaybeT (pure (lookup v row_pats))
+            case pat of
+              IndexedVariable{} -> pure Nothing
+              IndexedConstructor{} -> Just . (v,) <$> indexedPatternTypes specialize pat
+      packed <- catMaybes <$> traverse packPattern [v | Right v <- mixed_bndrs]
+      let pat_fields = concat [p_fields | (_, (_, p_fields)) <- packed]
+          spec = retainedFieldSpec (map snd row_pats) pat_fields specialize
+          go lhs_acc env_acc [] = pure (reverse lhs_acc, env_acc)
+          go lhs_acc env_acc (Left (_, tv) : rest) = go (spec (mkTyVarTy tv) : lhs_acc) env_acc rest
+          go lhs_acc env_acc (Right v : rest) = case lookup v packed of
+            Just (packed_ty, p_fields) -> go (packed_ty : lhs_acc) (p_fields ++ env_acc) rest
+            Nothing -> do
+              IndexedVariable u <- MaybeT (pure (lookup v row_pats))
+              fv <- lift (freshVar "arg" (spec (varType u)))
               go (mkTyVarTy fv : lhs_acc) ((u, mkTyVarTy fv) : env_acc) rest
-            IndexedConstructor{} -> do
-              (packed, p_fields) <- indexedPatternTypes specialize pat
-              go (packed : lhs_acc) (p_fields ++ env_acc) rest
+      go [] [] mixed_bndrs
 
     oneSmaller pat_fs actual_vs =
       length pat_fs == length actual_vs && maybe False ((== 1) . length . filter id) (zipWithM cmpField pat_fs actual_vs)

@@ -620,3 +620,12 @@ test('GadtFixedIndexTableO1',
 test('GadtFixedIndexTableO2',
      [only_ways(['normal']), extra_files(['GadtFixedIndexTableLib.hs', 'GadtFixedIndexTable.hs'])],
      multimod_compile, ['GadtFixedIndexTable', '-v0 -O2 -dcore-lint'])
+test('RetainedResultIndex',
+     [extra_files(['RetainedResultIndexLib.hs'])],
+     multimod_compile, ['RetainedResultIndex', '-v0 -O0 -dcore-lint'])
+test('RetainedResultIndexO1',
+     [only_ways(['normal']), extra_files(['RetainedResultIndexLib.hs', 'RetainedResultIndex.hs'])],
+     multimod_compile, ['RetainedResultIndex', '-v0 -O1 -dcore-lint'])
+test('RetainedResultIndexO2',
+     [only_ways(['normal']), extra_files(['RetainedResultIndexLib.hs', 'RetainedResultIndex.hs'])],
+     multimod_compile, ['RetainedResultIndex', '-v0 -O2 -dcore-lint'])
