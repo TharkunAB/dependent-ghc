@@ -7391,7 +7391,9 @@ sourceTableTyCons local final_exports raw_binds = do
                   let opt_rhs = prepare rewritten
                       -- A constructor wrapper is not a callee. 'conAppFields'
                       -- checks its application. See Note [Constructors with
-                      -- an equality specification in tables].
+                      -- an equality specification in tables] and Note
+                      -- [Retained constructors in character case results]
+                      -- in GHC.Core.CharCase.
                       callees = exprSomeFreeVarsList
                         (\v -> isId v && isExternalName (idName v) && idName v /= idName owner &&
                                not (v `hasKey` patErrorIdKey) && isNothing (isDataConId_maybe v) && not (isBuiltin v))

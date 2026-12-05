@@ -349,6 +349,15 @@ test('NativeFoldrEmptyList', normal, compile, ['-dcore-lint'])
 test('NativeFoldrEmptyListO1', [extra_files(['NativeFoldrEmptyList.hs'])], multimod_compile, ['NativeFoldrEmptyList', '-v0 -O1 -dcore-lint'])
 test('NativeStringLiteralKind', normal, compile, ['-dcore-lint'])
 test('RetainedConFlatFields', normal, compile, ['-dcore-lint'])
+test('RetainedConFlatFieldsClient',
+     [extra_files(['RetainedConFlatFields.hs'])],
+     multimod_compile, ['RetainedConFlatFieldsClient', '-v0 -O0 -dcore-lint'])
+test('RetainedConFlatFieldsClientO1',
+     [only_ways(['normal']), extra_files(['RetainedConFlatFields.hs', 'RetainedConFlatFieldsClient.hs'])],
+     multimod_compile, ['RetainedConFlatFieldsClient', '-v0 -O1 -dcore-lint'])
+test('RetainedConFlatFieldsClientO2',
+     [only_ways(['normal']), extra_files(['RetainedConFlatFields.hs', 'RetainedConFlatFieldsClient.hs'])],
+     multimod_compile, ['RetainedConFlatFieldsClient', '-v0 -O2 -dcore-lint'])
 test('RetainedTeleSpecConstr', [extra_files(['RetainedTeleSpecConstrDefs.hs'])], multimod_compile, ['RetainedTeleSpecConstr', '-v0 -O2 -dcore-lint -Wno-unusable-unpack-pragmas'])
 test('CoerceToVDQUnmatchable', normal, compile, ['-dlint'])
 test('SimplifierFloatRetainedArgLint', normal, compile, ['-O2 -dcore-lint'])

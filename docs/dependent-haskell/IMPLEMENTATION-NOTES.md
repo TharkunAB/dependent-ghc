@@ -384,13 +384,18 @@ Proposal #378 does not discuss this topic.
   retained field, also when a later field type mentions that field, as in
   `MkD :: foreach (n :: Nat) -> Vec n Bool -> D`. Its source table reads
   the fields as a telescope (`dataConSourceTelescope`). The domain can mix
-  ordinary and retained constructors, and it can have an index.
+  ordinary and retained constructors, and it can have an index. A finite
+  character classifier can return such a constructor, with a GADT value in
+  a field. Its table checks each result against the promoted telescope
+  (`checkedPromoted`).
 - **Reason:** Such a constructor has no flat field types. The promoted
   constructor and the indexed builder use the same telescope, so the table
   agrees with both.
 - **Status:** Implemented. See
   `Note [Large eliminations over retained constructors]` in
-  `GHC.Tc.Gen.SourceTable`, and the tests `RetainedLargeElim`,
+  `GHC.Tc.Gen.SourceTable`,
+  `Note [Retained constructors in character case results]` in
+  `GHC.Core.CharCase`, and the tests `RetainedLargeElim`,
   `RetainedConFlatFields` and `RetainedLargeElimFail`.
 
 ### C7. A constructor with a fixed result index in a source table
