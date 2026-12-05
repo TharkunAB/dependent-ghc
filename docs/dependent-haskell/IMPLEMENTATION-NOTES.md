@@ -375,6 +375,24 @@ Proposal #378 does not discuss this topic.
   `NativeRetainedFamilyField`, `NativeRetainedFamilyResult`,
   `NativeRetainedFamilyBadEquality`, and `NativeRetainedFamilyClassPromotion`.
 
+### C6. Source tables over a retained constructor telescope
+
+- **Sources:** In Pico (thesis, §5), "later binders may depend on earlier
+  ones". Proposal #378 lets a type use a function, but it does not discuss
+  how GHC finds the equations of the function.
+- **Resolution:** A large elimination can match a constructor with a
+  retained field, also when a later field type mentions that field, as in
+  `MkD :: foreach (n :: Nat) -> Vec n Bool -> D`. Its source table reads
+  the fields as a telescope (`dataConSourceTelescope`). The domain can mix
+  ordinary and retained constructors, and it can have an index.
+- **Reason:** Such a constructor has no flat field types. The promoted
+  constructor and the indexed builder use the same telescope, so the table
+  agrees with both.
+- **Status:** Implemented. See
+  `Note [Large eliminations over retained constructors]` in
+  `GHC.Tc.Gen.SourceTable`, and the tests `RetainedLargeElim`,
+  `RetainedConFlatFields` and `RetainedLargeElimFail`.
+
 ### C7. A constructor with a fixed result index in a source table
 
 - **Sources:** Proposal #378 lets a type use a term function. It does not

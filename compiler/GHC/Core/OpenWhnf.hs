@@ -12,7 +12,7 @@ module GHC.Core.OpenWhnf
   , checkedMultiplicityCast
   , openFamilyReduction
   , openDataConFieldTypes, openIndexedDataCon, openRetainedDataCon, openReadbackM, OpenReadbackFailure(..)
-  , appliedKind, checkedPromoted
+  , appliedKind, checkedPromoted, dataConSourceTelescope
   , isOpenPrimitiveResultKind, boxedFloatingLiteralType
   , openExprEqM
   , neutralRigidVar
@@ -43,7 +43,8 @@ import GHC.Core.DataCon
   , dataConRepArgTys, dataConExTyCoVars, dataConTagZ, eqSpecPair
   , dataConRepArgBinders, dataConStupidTheta, dataConImplBangs
   , dataConWrapId_maybe, dataConUserTyVars, dataConUnivTyVars
-  , dataConHasPromotedRetainedCon, promoteDataCon, promotedDataConMatchabilityArgs
+  , dataConHasPromotedRetainedCon, dataConInstOrigArgTys_maybe, promoteDataCon
+  , promotedDataConMatchabilityArgs, promotedRetainedConFields
   , instRetainedFieldType, mkPromotedDataConApp, retainedWitnessPayloads
   , isBanged, isTypeDataCon, isVanillaDataCon )
 import GHC.Core (Alt(..), AltCon(..), Bind(..), CoreAlt, CoreExpr, Expr(..), collectArgs, isTyCoArg, mkApps)
@@ -1060,6 +1061,21 @@ function uses its argument. The callback still runs the same code.
 -- Both the source operand decoder and the Core observer use this check.
 openDataConFieldTypes :: DataCon -> [Type] -> Maybe [Type]
 openDataConFieldTypes = checkedConFieldTypes False
+
+-- | The source fields of a vanilla constructor at the given universal type
+-- arguments, with the binder of each retained field. A later field type can
+-- mention an earlier retained binder. A constructor without a promoted
+-- telescope gives its flat field types, or Nothing if it has none.
+-- See Note [Retained constructor field telescopes] in GHC.Core.DataCon.
+dataConSourceTelescope :: DataCon -> [Type] -> Maybe [(Maybe Id, Type)]
+dataConSourceTelescope con args
+  | Just telescope <- promotedRetainedConFields con = do
+      guard (isVanillaDataCon con && length univs == length args)
+      pure [ (binder, substTyWith univs args ty) | (binder, ty) <- telescope ]
+  | otherwise
+  = map (\ty -> (Nothing, scaledThing ty)) <$> dataConInstOrigArgTys_maybe con args
+  where
+    univs = dataConUnivTyVars con
 
 -- | Check the field telescope for the source constructor or its Core worker.
 -- See Note [Observing superclass fields].
