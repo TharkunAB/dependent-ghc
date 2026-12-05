@@ -1165,3 +1165,4 @@ test('CharCaseHiddenConFail',
      [extra_files(['CharCaseHiddenConLib.hs', 'CharCaseHiddenConMid.hs'])],
      multimod_compile_fail, ['CharCaseHiddenConFail', '-v0 -O0 -dcore-lint'])
 test('ZapCheckCastKind', normal, compile_fail, ['-dcore-lint'])
+test('PromotedConFieldForgetBad', normal, compile_fail, [''])

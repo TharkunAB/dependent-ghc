@@ -7645,9 +7645,10 @@ tcInferTyApps_nosat index_level expected_kind mode0 orig_hs_ty fun orig_hs_args
            ; case owner of
                Nothing -> tc_check_lhs_type (mode { mode_arrow_site = KindArgumentArrow }) arg expected
                Just (defaults, _) -> check_arrows defaults arg expected }
+      -- See Note [Matchability forgetfulness in visible type applications].
       | TypeLevel <- mode_tyki mode
       , Just (tc, _) <- tcSplitTyConApp_maybe fun
-      , isSourceFamilyName (tyConName tc)
+      , isSourceFamilyName (tyConName tc) || isPromotedDataCon tc
       = tcCheckUnmatchableOperand mode arg expected
       | otherwise = tc_check_lhs_type mode arg expected
 
@@ -8234,8 +8235,22 @@ variable, applied to some arguments. For example, with
 both Fin and Succ in compM Fin Succ Zero become eta families. This follows
 rule Sub_Fun of Eisenberg's thesis (2016, §6.4.2): a matchable function is
 acceptable where an unmatchable one is expected. GHC Proposal #242 does not
-include this subsumption. Apply it only to the parameters of promoted term
-functions. Ordinary type families and type synonyms keep the rule of #242.
+include this subsumption.
+
+A visible argument of a promoted data constructor gets the same treatment.
+A retained field is a term parameter of the constructor, so its arrows are
+unmatchable. For example, with
+
+  data F (n :: Nat) where
+    FLeaf :: F n
+    FNode :: foreach (g :: Nat -> Nat) -> F n -> F n
+
+the field of 'FNode has the kind Nat %U -> Nat, and S in FNode S FLeaf
+becomes an eta family.
+
+Apply the rule only to the parameters of promoted term functions and to
+the visible arguments of promoted data constructors. Ordinary type families
+and type synonyms keep the rule of #242.
 -}
 
 -- | Extract @(kind, ty)@ when a type is @TypeRep \@kind ty@, peeling outer
