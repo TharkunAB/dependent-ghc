@@ -592,3 +592,6 @@ test('ClosedEvalNestedNumeralO2',
 test('NativeRetainedFullLaziness', normal, compile, ['-O2 -dcore-lint -dstg-lint'])
 test('UninterpTablePreInline', normal, compile, ['-O2 -dcore-lint -dstg-lint'])
 test('SpecConstrDepRuleMatch', normal, compile, ['-O2 -dcore-lint -dstg-lint'])
+test('IndexedFloatedConstant',
+     [only_ways(['normal']), extra_files(['IndexedFloatedConstant.hs'])],
+     makefile_test, ['IndexedFloatedConstant'])

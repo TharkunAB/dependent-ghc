@@ -237,10 +237,13 @@ isPatErrorExpr bindings = check (2 :: Int)
 isPatErrorHelper :: BindEnv -> Id -> Bool
 isPatErrorHelper bind_env v = maybe False (isPatErrorExpr bind_env) (lookupVarEnv bind_env v)
 
+-- | A private binding that the simplifier floated out of a table owner:
+-- a constructor tree, possibly under type lambdas. A constant such as
+-- @lvl = S Z@ has no type lambda. expandTypeHelper puts the body back.
 isFloatedConstructorHelper :: (Id -> Bool) -> BindEnv -> Id -> Bool
 isFloatedConstructorHelper is_public bind_env v
   | not (is_public v), Just decl <- lookupVarEnv bind_env v =
-      (case function decl of { Just (_ : _, [], body) -> constructorOnlyExpr body; _ -> False }) ||
+      (case function decl of { Just (_, [], body) -> constructorOnlyExpr body; _ -> False }) ||
       isJust (validConstructorAliasBody decl)
   | otherwise = False
 
