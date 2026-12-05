@@ -4078,7 +4078,7 @@ pprRetainedQuantificationError reason = case reason of
          , text "Promotion requires lazy fields, unrestricted retained fields, and no class context."
          , text "A field can mention an earlier retained field, but no other runtime value." ]
   RetainedPackagePattern ->
-    vcat [ text "A retained package pattern requires prefix constructor syntax and unrestricted multiplicity."
+    vcat [ text "GHC cannot check this pattern of a retained constructor."
          , text "Retained fields require variables, wildcards, or constructor patterns for their index domain."
          , text "A retained variable or wildcard can be parenthesized or have a bang. Fields of an index constructor must be bare variables or wildcards."
          , text "Lazy patterns and pattern bindings are not supported yet." ]
