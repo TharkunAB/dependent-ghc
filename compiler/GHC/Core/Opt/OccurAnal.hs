@@ -3879,8 +3879,9 @@ addBndrSwap scrut case_bndr alts
   | DoBinderSwap scrut_var mco <- scrutOkForBinderSwap scrut
   , scrut_var /= case_bndr
   , oa_core_mode (occ_opts env) /= RetainedCore
-      || not (maybe True (scrut_var `elemVarSet`) (occ_ann_vars env)
-              && any (usesIndex scrut_var) alts)
+      || not (isGlobalId scrut_var
+              || (maybe True (scrut_var `elemVarSet`) (occ_ann_vars env)
+                  && any (usesIndex scrut_var) alts))
       -- Consider: case x of x { ... }
       -- Do not add [x :-> x] to occ_bs_env, else lookupBndrSwap will loop
   = env { occ_bs_env = extendVarEnv swap_env scrut_var (case_bndr', mkSymMCo mco)
@@ -3913,6 +3914,17 @@ clear 'occ_ann_vars' to 'Nothing' because 'bindsAnnotationVars' does not walk
 rules or DFun unfoldings.
 See Note [Annotation variables of the input program] in
 GHC.Core.Opt.Simplify.Env.
+
+'occ_ann_vars' and 'hasFreeVarInCoreAnnotations' track only local Ids (see
+'scopedTermOccurrence' in GHC.Core.TyCo.FVs). An annotation can also reference
+a global Id: a named opaque value or function after the simplifier inlines a
+local alias (see Note [Normalising retained runtime indices] in
+GHC.Core.FamInstEnv), a nullary constructor worker, or a certified source
+function head. For example:
+     case opTrue of wild { MkOp b co -> k @opTrue opTrue Refl b }
+A swap gives (k @opTrue wild Refl b). The type of Refl still names opTrue,
+so the application is ill-typed. Thus 'addBndrSwap' skips every global
+scrutinee in RetainedCore mode.
 -}
 
 {- Note [Binder swaps and native index evidence]
