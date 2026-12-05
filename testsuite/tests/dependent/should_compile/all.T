@@ -638,6 +638,24 @@ test('ForeachResultIndexTableO1',
 test('ForeachResultIndexTableO2',
      [only_ways(['normal']), extra_files(['ForeachResultIndexTableLib.hs', 'ForeachResultIndexTable.hs'])],
      multimod_compile, ['ForeachResultIndexTable', '-v0 -O2 -dcore-lint'])
+test('ForeachEarlyTable',
+     normal,
+     compile, ['-v0 -O0 -dcore-lint'])
+test('ForeachEarlyTableO1',
+     [only_ways(['normal']), extra_files(['ForeachEarlyTable.hs'])],
+     multimod_compile, ['ForeachEarlyTable', '-v0 -O1 -dcore-lint'])
+test('ForeachEarlyTableO2',
+     [only_ways(['normal']), extra_files(['ForeachEarlyTable.hs'])],
+     multimod_compile, ['ForeachEarlyTable', '-v0 -O2 -dcore-lint'])
+test('ForeachEarlyTableOpaque',
+     normal,
+     compile, ['-v0 -O0 -dcore-lint'])
+test('ForeachEarlyTableOpaqueO1',
+     [only_ways(['normal']), extra_files(['ForeachEarlyTableOpaque.hs'])],
+     multimod_compile, ['ForeachEarlyTableOpaque', '-v0 -O1 -dcore-lint'])
+test('ForeachEarlyTableOpaqueO2',
+     [only_ways(['normal']), extra_files(['ForeachEarlyTableOpaque.hs'])],
+     multimod_compile, ['ForeachEarlyTableOpaque', '-v0 -O2 -dcore-lint'])
 test('OrdinaryCallerTable',
      [extra_files(['OrdinaryCallerTableLib.hs'])],
      multimod_compile, ['OrdinaryCallerTable', '-v0 -O0 -dcore-lint'])

@@ -25,6 +25,7 @@ import GHC.Hs
 import qualified GHC.Hs.Decls as HsDecls
 import GHC.Hs.Decls.Overlap ( OverlapMode(..) )
 import GHC.Core.TyCo.Rep ( Type )
+import GHC.Types.Var ( DepFunTyFlag(DepFunVisible) )
 
 import GHC.Rename.HsType
 import GHC.Rename.Bind
@@ -397,6 +398,23 @@ producer checks the callee's identity and the decrease of each self call.
 Exclude bindings that contain an expression hole. A binding with a hole
 cannot certify a source table, and leaving it in its value binding group
 keeps peer signatures in scope at the hole.
+
+A signature with a constraint or a foreach gets no private name, with one
+exception: a visible foreach with plain binders on the spine of the
+signature, as in
+
+  pick :: foreach (s :: Sort) -> Repl -> Tm s
+
+A plain binder has no braces, no multiplicity, and a written kind whose
+head is a type constructor other than Type, TYPE or Constraint. The
+typechecker builds the table of such a function with a required binder.
+See Note [Visible foreach owners of indexed tables] in
+GHC.Tc.Gen.SourceClosure. An invisible foreach, another binder, and a
+foreach inside an argument type keep the rule: the function gets no
+private name, and a call in a type stays opaque. A binder of kind Type
+scrutinizes a type with a type case, and no table exists for that. When
+the typechecker cannot build the table of an eligible function, a call in
+a type also stays opaque, as for any other candidate.
 -}
 
 -- | Allocate private names for signed function bindings and retained record witnesses.
@@ -543,12 +561,31 @@ localSourceTableBinders tycl_decls binds sigs = do
     eligible_ps_sig :: Bool -> LHsType GhcPs -> Bool
     eligible_ps_sig seen_arr ty =
       let expanded = expand_ps_syn 4 ty
-      in not (has_ps_qual_or_foreach expanded) &&
-         case unLoc (ignoreParens expanded) of
-           HsForAllTy{hst_body = body} -> eligible_ps_sig seen_arr body
-           HsFunTy _ (HsModifiedFunArr _ [] HsStandardArr{}) _ cod -> eligible_ps_sig True cod
-           HsFunTy{} -> False
-           _ -> seen_arr
+      in case unLoc (ignoreParens expanded) of
+           HsForAllTy{hst_tele = tele, hst_body = body} ->
+             not (has_ps_qual_or_foreach tele) && eligible_ps_sig seen_arr body
+           -- A visible foreach on the spine.
+           -- See Note [Ordering local source tables].
+           HsForEachTy{hst_xforeach = x, hst_bndrs = bndrs, hst_body = body}
+             | DepFunVisible <- hsForEachVisibility x
+             , all plain_ps_foreach_bndr bndrs ->
+                 not (has_ps_qual_or_foreach bndrs) && eligible_ps_sig True body
+           HsFunTy _ (HsModifiedFunArr _ [] HsStandardArr{}) arg cod ->
+             not (has_ps_qual_or_foreach arg) && eligible_ps_sig True cod
+           other -> not (has_ps_qual_or_foreach other) &&
+                    case other of { HsFunTy{} -> False; _ -> seen_arr }
+
+    -- A plain binder has a data kind, as in (s :: Sort).
+    plain_ps_foreach_bndr :: LHsTyVarBndr () GhcPs -> Bool
+    plain_ps_foreach_bndr (L _ b) = case splitForEachBndrModifiers b of
+      ([], HsBndrKind _ kind) -> not (isInferredForEachBndr b) && data_kind_head (fst (split_ty_apps kind))
+      _                       -> False
+
+    data_kind_head :: LHsType GhcPs -> Bool
+    data_kind_head (L _ (HsTyVar _ NotPromoted (L _ rdr))) =
+      isTcOcc occ && occNameString occ `notElem` ["Type", "TYPE", "Constraint"]
+      where occ = rdrNameOcc rdr
+    data_kind_head _ = False
 
     has_ps_qual_or_foreach :: Data a => a -> Bool
     has_ps_qual_or_foreach node =
@@ -1019,6 +1056,9 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
     has_std_arrow _ (L _ (HsFunTy _ (HsModifiedFunArr _ [] HsStandardArr{}) _ _)) = True
     has_std_arrow fuel (L _ (HsParTy _ t)) = has_std_arrow fuel t
     has_std_arrow fuel (L _ HsForAllTy{hst_body = b}) = has_std_arrow fuel b
+    -- See Note [Ordering local source tables].
+    has_std_arrow _ (L _ HsForEachTy{hst_xforeach = x})
+      | DepFunVisible <- hsForEachVisibility x = True
     has_std_arrow fuel ty
       | fuel > 0
       , (L _ (HsTyVar _ NotPromoted (L _ (WithUserRdr _ syn))), n_args) <- syn_head 0 ty
