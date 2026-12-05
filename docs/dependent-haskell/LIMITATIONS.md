@@ -406,6 +406,22 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     that needs a wrapper after the patterns is rejected
     (`RetainedResultWrapper`). Not reproduced at a08c651436; needs a
     program.
+  - An expression signature inside a dependent case branch does not see the
+    refinement of the scrutinee that it names. The same claim in the
+    signature of a helper works. For example:
+
+    ```haskell
+    isZ :: Nat -> Bool
+    annotated :: foreach (t :: Nat) -> Bool
+    annotated t = case t of
+      Z -> case (Refl :: isZ t :~: True) of Refl -> True   -- GHC-83865
+      S _ -> True
+
+    need :: foreach (t :: Nat) -> isZ t :~: True -> Bool
+    need _ Refl = True
+    helper :: foreach (t :: Nat) -> Bool
+    helper t = case t of { Z -> need t Refl; S _ -> True }  -- accepted
+    ```
   - Nested patterns on a retained field together with a later linear
     argument are rejected (test `NativeNestedRetainedLinearFail`).
   - A type-level `case` cannot match a nested pattern on a constructor with
