@@ -1,4 +1,4 @@
-{-# LANGUAGE DependentTypes, NoListTuplePuns #-}
+{-# LANGUAGE AllowAmbiguousTypes, DependentTypes, NoListTuplePuns #-}
 
 -- A function that matches on a constructor with a retained (foreach) field
 -- gets a source table. A later field type can mention the retained field.
@@ -6,8 +6,11 @@ module RetainedFieldTableLib
   ( Nat (..), plus (..), arity (..)
   , R (..), sizeR (..), pickR (..)
   , F (..), sizeF (..), applyF (..), V (..), G (..), sizeG (..)
+  , RU (..), sizeRU (..), RD (..), sizeRD (..)
   , Args (..), Tm (..), isVar (..), sizeTm (..), sizeArgs (..), shiftTm (..), shiftArgs (..)
   ) where
+
+import Data.Type.Equality ((:~:) (Refl))
 
 data Nat = Z | S Nat
 
@@ -60,6 +63,27 @@ sizeG :: forall {n :: Nat}. G n -> Nat
 sizeG GLeaf = Z
 sizeG (GNode _ _) = S Z
 
+-- A datatype without an index can mix plain and retained constructors.
+data RU where
+  RULeaf :: RU
+  RUNode :: foreach (k :: Nat) -> RU -> RU
+
+sizeRU :: RU -> Nat
+sizeRU RULeaf = Z
+sizeRU (RUNode _ t) = S (sizeRU t)
+
+data RD where
+  RDLeaf :: RD
+  RDNode :: foreach (k :: Nat) -> V k -> RD
+
+sizeRD :: RD -> Nat
+sizeRD RDLeaf = Z
+sizeRD (RDNode k _) = S k
+
+-- The tables also reduce in the defining module.
+sizeRUNodeHere :: forall (k :: Nat) (t :: RU). sizeRU (RUNode k t) :~: S (sizeRU t)
+sizeRUNodeHere = Refl
+
 -- The type of the second field mentions the retained field.
 data Args (m :: Nat) (n :: Nat) where
   ANil  :: Args Z n
@@ -88,3 +112,7 @@ shiftTm (Con k as) = Con k (shiftArgs as)
 shiftArgs :: forall {m :: Nat} {n :: Nat}. Args m n -> Args m (S n)
 shiftArgs ANil = ANil
 shiftArgs (ACons t as) = ACons (shiftTm t) (shiftArgs as)
+
+sizeConHere :: forall (n :: Nat) (k :: Nat) (as :: Args (arity k) n).
+               sizeTm (Con k as) :~: S (sizeArgs as)
+sizeConHere = Refl

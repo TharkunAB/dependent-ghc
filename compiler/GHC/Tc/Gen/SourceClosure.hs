@@ -496,7 +496,7 @@ earlyClosureCandidateType ty
   , let val_doms = [d | Right d <- pis]
   , Right first_dom : _ <- [Right d | Right d <- pis]
   , isLiftedTypeKind (typeKind out_ty)
-  = any isIndexedAlgDomain val_doms || isIndexedCallbackTy first_dom
+  = any (\d -> isIndexedAlgDomain d || isRetainedConDomain d) val_doms || isIndexedCallbackTy first_dom
   | otherwise = False
 
 companionTyConLookup :: [TyCon] -> Id -> [TyCon]
@@ -696,6 +696,20 @@ does not instantiate them:
     @(arity k) keeps the runtime Id and the row checks fail.
   * checkedPromoted checks the arguments against the promoted telescope.
     See Note [Promoting retained constructors] in GHC.Core.DataCon.
+
+The ordinary builder in GHC.Tc.Gen.SourceTable matches a constructor with
+a retained field only when every constructor of the type is a retained
+native index package (isRetainedCaseRoot). Otherwise it needs
+openDataConFieldTypes, which refuses a constructor with a retained field.
+So a type that mixes plain and retained constructors gets no table there:
+
+  data RU where { RULeaf :: RU; RUNode :: foreach (k :: Nat) -> RU -> RU }
+
+indexedSigHeader and earlyClosureCandidateType therefore also accept an
+argument type with a retained constructor and no index
+(isRetainedConDomain). A function that already has a table from the
+ordinary builder is not a candidate here, so the two builders do not both
+publish a table.
 
 Only a constructor with a promoted telescope can appear in a type, so
 retainedTableConstructor requires one. A retained field can be a
@@ -954,8 +968,16 @@ indexedSigHeader owner = do
     let val_sig_doms = [d | Right d <- pis]
     guard (not (null val_sig_doms) &&
            all (isLiftedTypeKind . typeKind) (sig_out_ty : val_sig_doms) &&
-           any (\d -> isIndexedAlgDomain d || isIndexedCallbackTy d) val_sig_doms)
+           any (\d -> isIndexedAlgDomain d || isIndexedCallbackTy d || isRetainedConDomain d) val_sig_doms)
     pure (pis, sig_out_ty)
+
+-- | A datatype with a retained constructor field, with or without an index.
+-- See Note [Retained constructor fields in indexed tables].
+isRetainedConDomain :: Type -> Bool
+isRetainedConDomain ty
+  | Just (tc, _) <- splitTyConApp_maybe ty
+  = isRuntimeAlgTyCon tc && any (not . null . DC.dataConRepArgBinders) (tyConDataCons tc)
+  | otherwise = False
 
 buildIndexedHeaderTelescope :: Id -> [MixedPiSpec] -> Type -> TcM ([TyConBinder], Kind)
 buildIndexedHeaderTelescope owner pis out_ty =
