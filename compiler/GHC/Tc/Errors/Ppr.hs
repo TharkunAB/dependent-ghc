@@ -4061,10 +4061,10 @@ pprRetainedQuantificationError reason = case reason of
   RetainedTypeArgumentIndex ->
     text "A runtime index in a visible type argument must refer to an already-bound unrestricted local value of a supported index domain."
   RetainedPackageDeclaration ->
-    vcat [ text "A retained constructor requires a lazy ordinary data declaration with a lifted result kind."
-         , text "Records, existential binders, equality specifications, and StrictData are not supported."
-         , text "Its erased quantifiers must name exactly the datatype parameters."
-         , text "A context may contain only homogeneous (~) constraints and requires datatype parameter order." ]
+    vcat [ text "A retained constructor requires an ordinary data declaration (not a newtype) with a lifted result kind."
+         , text "Its erased quantifiers must name the datatype parameters first, in datatype order."
+         , text "Its result type cannot fix a datatype parameter, as in P Int. Use an equality context instead, as in (b ~ Int) => ... -> P b."
+         , text "A record field that a later field type mentions requires datatype parameters of kind Type." ]
   RetainedConstructorResult ty ->
     vcat [ text "Each retained field must appear in a result argument."
          , text "The fields and the result arguments that mention them must have closed structural index types."
