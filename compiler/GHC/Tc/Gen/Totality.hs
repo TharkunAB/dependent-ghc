@@ -570,7 +570,7 @@ pprReasonKind k culprit = case k of
   ReasonInstance           -> text "uses an unchecked or non-total instance"
   ReasonForeignCall        -> text "calls a foreign function"
   ReasonUnsafe             -> text "uses an unsafe operation"
-  ReasonLargeElim          -> text "type-valued functions are not checked yet"
+  ReasonLargeElim          -> text "the type-level equations are not certified"
   ReasonUnsupported        -> text "the binding could not be checked"
   ReasonSourceImport       -> text "calls" <+> named <+> text "through a {-# SOURCE #-} import"
   ReasonPluginRefuted      -> text "refuted by a totality plugin"
