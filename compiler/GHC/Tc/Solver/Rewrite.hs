@@ -2450,6 +2450,16 @@ Core Lint is enabled. We check the following:
     role, and its LHS (RHS) type equals the redex we are rewriting (respectively,
     the rewritten type), up to zonking.
 
+    Zonk the rewritten type too, not only the redex and the coercion. The
+    rewritten type can contain a cast whose coercion contains an earlier zapped
+    'UnivCo'. 'zapRedn' gives that 'UnivCo' the redex as its LHS, without a
+    zonk. Thus the kind of the cast can mention filled metavariables. 'eqType'
+    compares the kinds of two types that contain casts, and an unzonked kind
+    does not match the zonked kind of the coercion. For example, the rewriter
+    rewrites the reduct 'B (F a) (G a) :: hom (F a) (G a)'. An inert equality
+    rewrites 'F a', and the rewriter casts the result back to the kind
+    'hom (F a) (G a)'.
+
   (ZapCheck2)
     The dependencies we are about to declare (the 'UnivCoDeps'), together with
     the LHS and RHS types of the 'UnivCo' we are about to build, cover every
@@ -2813,6 +2823,9 @@ checkZappedRedn dflags deps r lhs_ty (Reduction co xi)
          -- See (F0) in Note [Rewriting].
          lhs_ty <- zonkTcType lhs_ty
        ; co     <- zonkCo co
+         -- The kind of a cast in xi can mention filled metavariables.
+         -- See (ZapCheck1) in Note [Core Lint and zapped coercions].
+       ; xi     <- zonkTcType xi
 
        ; let (Pair co_lhs co_rhs, co_role) = coercionKindRole co
 
