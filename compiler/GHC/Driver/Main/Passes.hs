@@ -2284,9 +2284,10 @@ The retained simplifier preserves the binder, and SimpleOpt substitutes
 only a matching evidence variable into a private selector type.
 
 An exported signature can contain a scoped dictionary binder and selector.
-Omit interface pragmas for the module. The experimental interface stores
-signatures and does not store expressions that apply these binders.
-See Note [Scoped class selectors in interfaces] in GHC.Iface.Type.
+The interface stores the signature. Tidy withholds the ordinary unfoldings
+of the module; see Note [Serializing native DepFunTy unfoldings] in
+GHC.Iface.Tidy and Note [Scoped class selectors in interfaces] in
+GHC.Iface.Type.
 -}
 
 {- Note [Retained Core in the Gentle simplifier]
@@ -2521,7 +2522,8 @@ removes that evidence after checking its scope and runtime representations.
 
 Report an unsupported backend as Sorry. It is a feature restriction, not an
 internal compiler error. The checked module path is separate; see
-Note [Compiling native dependent modules]. Native unfoldings remain gated.
+Note [Compiling native dependent modules]. For native unfoldings, see
+Note [Serializing native DepFunTy unfoldings] in GHC.Iface.Tidy.
 See Weirich et al. (ICFP 2017) and docs/dependent-haskell/CORE.md.
 -}
 

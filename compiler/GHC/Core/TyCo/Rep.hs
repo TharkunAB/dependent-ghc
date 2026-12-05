@@ -279,7 +279,7 @@ dictionary and operand.
 A dictionary application passes ordinary evidence at runtime. The scoped
 interface stores the selector, its type arguments, the dictionary reference,
 and the operand index. CorePrep erases the type dependency. See
-Note [Scoped selector application prototype] in GHC.Core.Lint. DepFunInvisible
+Note [Scoped selector application] in GHC.Core.Lint. DepFunInvisible
 describes a retained value with different source application rules.
 -}
 
@@ -317,8 +317,9 @@ and draft GHC proposal #473, alternative Core.
 
 {- Note [Restricted retained dependent types]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-TermVarTy and DepFunTy implement an internal experiment. An opaque runtime
-index remains an actual local, non-CoVar, non-join Many Id of lifted value type.
+TermVarTy and DepFunTy represent retained runtime indices and dependent
+functions in Dependent Core. An opaque runtime index remains an actual
+local, non-CoVar, non-join Many Id of lifted value type.
 Its complete type can contain outer erased variables and earlier runtime
 indices. Check the actual lexical binding and its type and multiplicity
 metadata. See Note [Opaque runtime index values] in GHC.Core.Type.

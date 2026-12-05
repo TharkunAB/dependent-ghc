@@ -1638,7 +1638,7 @@ enableCodeGenWhen logger tmpfs staticLife dynLife unit_env mod_graph = do
 
     -- The direct dependencies of modules which require byte code.
     -- Closed calls in types always use byte code.
-    -- TODO: See Note [Code for closed calls in types].
+    -- See Note [Code for closed calls in types].
     need_bc_set =
         [ (mkNodeKey m, RunStage)
         | m@(ModuleNode _deps (ModuleNodeCompile ms)) <- nodes

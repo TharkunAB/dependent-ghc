@@ -135,9 +135,9 @@ However, do note point (4) above. Core Lint does not check for incomplete case-m
 see Note [Case expression invariants] in GHC.Core, invariant (4). As explained there,
 an incomplete case-match might slip by Core Lint and cause trouble at runtime.
 
-The experimental native dependent forms are outside this guarantee. They cannot
-enter the ordinary optimizer or backend. Their Boolean proof alternatives have
-an additional coverage check. See Note [Native algebraic branch evidence].
+The native dependent forms are outside this guarantee. The retained pipeline,
+not the ordinary optimizer, simplifies them. Their Boolean proof alternatives
+have an additional coverage check. See Note [Native algebraic branch evidence].
 
 Note [GHC Formalism]
 ~~~~~~~~~~~~~~~~~~~~
@@ -582,9 +582,9 @@ lintExpr cfg expr
              addLoc TopLevelBindings $
              lintCoreExpr expr
 
--- | Check the scope of experimental dictionary indices in a standalone type.
--- This entry point is only for an in-memory scope experiment. It does not
--- authorise ordinary Core or interface types with these evidence binders.
+-- | Check the scope of dictionary indices in a standalone type.
+-- Only tests use this entry point. It does not authorise ordinary Core or
+-- interface types with these evidence binders.
 lintScopedDictionaryType :: LintConfig -> Type -> Maybe (Bag SDoc)
 lintScopedDictionaryType cfg ty = lintScopedDictionary cfg (lintValueType ty)
 
@@ -609,8 +609,8 @@ withScopedDictionaryLint False check = check
 withScopedDictionaryLint True check = LintM $ \env lint_errs ->
   unLintM check (env { le_scoped_dictionaries = True }) lint_errs
 
--- | An experimental neutral selector application held outside the Type AST.
--- See Note [Scoped selector application prototype].
+-- | A neutral selector application held outside the Type AST.
+-- See Note [Scoped selector application].
 data ScopedSelectorApp = ScopedSelectorApp Id [Type] Id CoreExpr Id Type
 
 -- | Check a direct class selector with class type arguments and one value operand.
@@ -677,8 +677,8 @@ substScopedSelectorApp cfg subst (ScopedSelectorApp selector insts dictionary _ 
 scopedSelectorResultKind :: ScopedSelectorApp -> Type
 scopedSelectorResultKind (ScopedSelectorApp _ _ _ _ _ kind) = kind
 
-{- Note [Scoped selector application prototype]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+{- Note [Scoped selector application]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 The kind-index checker needs a neutral term with the actual dictionary
 argument. Associating the selector with its class predicate would equate
 different dictionary bindings of the same type. Use the ordinary Core
