@@ -106,16 +106,18 @@ main = do
             cfg = initLintConfig flags []
         env <- getSession
         liftIO $ do
-            pass cfg "two dictionary binders" both
-            pass cfg "first dictionary reference" scoped
-            pass cfg "second dictionary reference" other
-            pass cfg "first evidence at the same predicate" sameClassFirst
-            pass cfg "second evidence at the same predicate" sameClassSecond
+            -- The raw indices are valid inputs for the scope operations below.
+            -- Lint accepts a dictionary reference only in a ClassAppTy dictionary slot.
+            reject cfg "two raw dictionary binders" both
+            reject cfg "first raw dictionary reference" scoped
+            reject cfg "second raw dictionary reference" other
+            reject cfg "first raw evidence at the same predicate" sameClassFirst
+            reject cfg "second raw evidence at the same predicate" sameClassSecond
             when (eqType sameClassFirst sameClassSecond) (fail "distinct evidence at one predicate compares equal")
             unless (isEmptyVarSet (tyCoVarsOfType both)) (fail "dictionary binder escaped from free variables")
             when (eqType scoped other) (fail "two dictionary references compare equal")
             let tidied = tidyTopType both
-            pass cfg "tidied evidence type" tidied
+            reject cfg "tidied raw evidence type" tidied
             unless (eqType both tidied) (fail "tidy changed evidence scope")
             reject cfg "escaped reference" escaped
             reject cfg "forged predicate" mislabeled
@@ -234,8 +236,8 @@ main = do
             reject (initLintConfig flags [a, x]) "typed selector rejects an escaped dictionary"
                 (resultUnder selectA)
             let typedCarrier = valueId 20 "typedCarrier" sigma
-            when (isNothing (lintExpr cfg (Lam typedCarrier (Var typedCarrier)))) $
-                fail "normal Lint accepted the typed selector signature"
+            unless (isNothing (lintExpr cfg (Lam typedCarrier (Var typedCarrier)))) $
+                fail "Core Lint rejected the typed selector signature"
             rejectsPhase "typed substitution of computed evidence"
                 "unsupported experimental dictionary substitution"
                 (case Subst.substTy computed selectA of
@@ -291,8 +293,8 @@ main = do
             passExpr shadowCfg "the second call substitutes a new same-predicate dictionary"
                 (App shadow (Var ea2)) nextType
 
-            when (isNothing (lintExpr cfg abstract)) $
-                fail "ordinary Core Lint accepted a dependent dictionary lambda"
+            unless (isNothing (lintExpr cfg abstract)) $
+                fail "Core Lint rejected a dependent dictionary lambda"
             let receiver = valueId 23 "receiver" (qualified ea x selectA)
             case toIfaceExpr (App (Var receiver) (Var ea2)) of
                 IfaceDictApp (IfaceLcl _) dict | ifLclNameFS dict == fsLit "ea2" ->
@@ -318,6 +320,7 @@ main = do
                     Left _ -> putStrLn ("interface reader rejected dictionary " ++ dict)
                     Right _ -> fail ("interface reader accepted dictionary " ++ dict)
 
+            -- Only the scoped dictionary program entry point accepts this lambda.
             prep <- initCorePrepConfigFor True env
             logger <- initLogger
             rejectsIOPhase "CorePrep rejects dependent dictionary expressions"

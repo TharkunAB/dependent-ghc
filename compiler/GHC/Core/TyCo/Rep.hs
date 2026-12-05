@@ -1523,8 +1523,12 @@ checked by the SelCo case of GHC.Core.Lint.lintCoercion.
   stored metadata proof. SelKind selects the binder-kind proof.
   See Note [Phantom forall selectors].
 
-* The SelFun form, for functions, has three sub-forms for the three
-  components of the function type (multiplicity, argument, result).
+* SelFun projects a function's multiplicity, argument, result, or
+  matchability. A representational parent gives representational argument
+  and result coercions, and nominal multiplicity and matchability coercions.
+  These roles match the premises of FunCo. SelFun derives the role from
+  the parent and the selected component. See funRoleRepresentational in
+  GHC.Core.TyCo.Make.
 
       co : (s1 %{m1}-> t1) ~r0 (s2 %{m2}-> t2)
       r = funRole r0 SelMult
@@ -1540,6 +1544,11 @@ checked by the SelCo case of GHC.Core.Lint.lintCoercion.
       r = funRole r0 SelRes
       ----------------------------------
       SelCo (SelFun SelRes) co : t1 ~r t2
+
+      co : FUN @ma1 m1 s1 t1 ~r0 FUN @ma2 m2 s2 t2
+      r = funRole r0 SelMatch
+      ----------------------------------
+      SelCo (SelFun SelMatch) co : ma1 ~r ma2
 
 Note [Phantom forall selectors]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

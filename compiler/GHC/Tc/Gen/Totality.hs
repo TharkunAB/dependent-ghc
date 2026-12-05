@@ -26,9 +26,9 @@ import GHC.Builtin.PrimOps (PrimOp (..), isComparisonPrimOp)
 import GHC.Builtin.WiredIn.Types
   ( boolTyCon, consDataConName, listTyConName, nilDataConName, tupleDataCon, tupleTyCon )
 import GHC.Core
-  ( Alt (..), AltCon (..), Bind (..), CoreArg, CoreExpr, CoreProgram, Expr (..)
+  ( Alt (..), AltCon (..), Bind (..), CoreArg, CoreExpr, CoreProgram, CoreRule (..), Expr (..)
   , bindersOfBinds, collectArgs, flattenBinds, isNativeIndexDataAlt, isValArg
-  , mkApps, mkLams, splitNativeIndexedDataAlt )
+  , maybeUnfoldingTemplate, mkApps, mkLams, notOrphan, splitNativeIndexedDataAlt )
 import GHC.Core.Class (Class, classAllSelIds, classKey, classTyCon)
 import GHC.Core.Coercion (coercionLKind, coercionRKind)
 import GHC.Core.Coercion.Axiom (CoAxBranch, coAxBranchRHS, coAxiomBranches, fromBranches)
@@ -42,8 +42,8 @@ import GHC.Core.Make (mkWildValBinder)
 import GHC.Core.Multiplicity (pattern ManyTy, scaledThing)
 import GHC.Core.Predicate (Pred (..), classifyPredType, getClassPredTys_maybe, isDictTy, isEqualityClass)
 import GHC.Core.Reduction (reductionReducedType)
-import GHC.Core.Rules (RuleEnv (..), emptyRuleEnv, getRules)
-import GHC.Core.Rules.Trust (bootRuleUnit, trustedClosedRule)
+import GHC.Core.Rules (RuleBase, RuleEnv (..), emptyRuleEnv, getRules)
+import GHC.Core.Rules.Trust (bootRuleUnit, ruleReach, trustedClosedRule)
 import GHC.Core.SimpleOpt (SimpleOpts(so_eta_red), simpleOptExpr)
 import GHC.Core.Subst (extendSubstList, mkEmptySubst, substCo, substExprSC)
 import GHC.Core.Utils (exprType)
@@ -60,6 +60,7 @@ import GHC.Core.TyCon
   , isClassTyCon
   , isFamilyTyCon
   , isNewTyCon
+  , isOpenFamilyTyCon
   , isTypeSynonymTyCon
   , tyConDataCons
   , tyConName
@@ -113,6 +114,7 @@ import GHC.HsToCore.Monad (initDs)
 import GHC.HsToCore.Pmc.Ppr (pprUncovered)
 import GHC.HsToCore.Pmc.Utils (exhaustive)
 import GHC.HsToCore.Types (DsGblEnv (..))
+import GHC.Tc.Gen.CallbackSubterms (callbackSubtermSummary)
 import GHC.Tc.Gen.SourceTable (sourceRuleOwners)
 import GHC.Tc.Gen.SizeChange
   ( SctVerdict (..), SizeArg (..), SizePat (..), callGraph, extendedNoContextSct, extendedSct, maxSctGraphs, sizeChange )
@@ -138,8 +140,10 @@ import GHC.Types.Error
   , mkMessages
   )
 import GHC.Types.Id
-  ( Id, idDetails, idInfo, idMult, idName, idType, modifyIdInfo, isClassOpId_maybe, isDFunId, isDataConWorkId_maybe
-  , isDataConWrapId_maybe, isDeadEndId, isFCallId, isJoinId, isPrimOpId_maybe )
+  ( Id, globaliseId, idCoreRules, idDetails, idInfo, idMult, idName, idType, modifyIdInfo
+  , isClassOpId_maybe, isDFunId, isDataConId_maybe, isDataConWorkId_maybe
+  , isDataConWrapId_maybe, isDeadEndId, isFCallId, isJoinId, isPrimOpId_maybe, realIdUnfolding )
+import GHC.Types.InlinePragma (isNeverActive)
 import GHC.Types.Literal (Literal (LitString))
 import GHC.Types.Name
   ( Name
@@ -165,19 +169,23 @@ import GHC.Types.SrcLoc
   , unLoc
   )
 import GHC.Types.Totality
-  ( ReasonKind (..)
+  ( CallbackSubtermSummary (..)
+  , ReasonKind (..)
   , TotalityInfo (..)
   , TotalityProvenance (..)
   , TotalityVerdict (..)
   , mergeTotalityProv
   , mkPluginTotalityProv
+  , totalityCallbackSummary
+  , totalityFunWithCallbackSummary
   )
 import GHC.Types.TyThing (TyThing (..))
 import GHC.Types.TypeEnv (TypeEnv, extendTypeEnv, lookupTypeEnv)
 import GHC.Types.Unique (hasKey)
 import GHC.Types.Unique.DSet (uniqDSetToList)
-import GHC.Types.Unique.Set (nonDetEltsUniqSet)
-import GHC.Types.Var (Var, binderType, binderVar, isCoVar, isId, isInvisibleFunArg, isNonCoVarId, isTyVar, tyVarKind, varType)
+import GHC.Types.Unique.FM (nonDetEltsUFM)
+import GHC.Types.Unique.Set (UniqSet, emptyUniqSet, minusUniqSet, mkUniqSet, nonDetEltsUniqSet, unionManyUniqSets, unionUniqSets)
+import GHC.Types.Var (TyVar, Var, binderType, binderVar, isCoVar, isId, isInvisibleFunArg, isNonCoVarId, isTyVar, tyVarKind, varType)
 import GHC.Types.Var.Env (VarEnv, delVarEnv, delVarEnvList, emptyVarEnv, extendVarEnv, extendVarEnvList, lookupVarEnv, mkInScopeSet, mkVarEnv)
 import GHC.Types.Var.Set
   ( VarSet
@@ -189,6 +197,7 @@ import GHC.Types.Var.Set
   , extendVarSetList
   , intersectVarSet
   , isEmptyVarSet
+  , minusVarSet
   , mkVarSet
   , sizeVarSet
   , unionVarSet
@@ -198,8 +207,9 @@ import GHC.Unit.External (ExternalPackageState (..))
 import GHC.Unit.Home (homeUnitId)
 import GHC.Unit.Module (Module, mkModule, moduleName, moduleUnit, moduleUnitId)
 import GHC.Unit.Module.Deps (ImportAvails (..))
-import GHC.Unit.Module.Env (lookupInstalledModuleEnv)
-import GHC.Unit.Types (GenWithIsBoot (..), IsBootInterface (..))
+import GHC.Unit.Module.Env (ModuleSet, elemModuleSet, lookupInstalledModuleEnv)
+import GHC.Unit.State (UnitState)
+import GHC.Unit.Types (GenWithIsBoot (..))
 import GHC.Utils.Error (mkMsgEnvelope)
 import GHC.Utils.Logger (DumpFormat (FormatText), logHasDumpFlag, putDumpFileMaybe')
 import GHC.Types.Id.Info (IdDetails (..), setTotalityInfo, totalityInfo)
@@ -733,11 +743,8 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
   let want_total_pragmas = not (isEmptyNameSet required_total)
   home_rules <- hugRulesBelow hsc_env (homeUnitId (hsc_home_unit hsc_env))
                   (GWIB (moduleName (tcg_mod tcg_env)) NotBoot)
-  let units    = hsc_units hsc_env
-      rule_env = emptyRuleEnv { re_home_rules    = home_rules
-                              , re_eps_rules     = eps_rule_base eps
-                              , re_visible_orphs = tcVisibleOrphanMods tcg_env }
-  let fam_envs      = (eps_fam_inst_env eps, tcg_fam_inst_env tcg_env)
+  let units         = hsc_units hsc_env
+      fam_envs      = (eps_fam_inst_env eps, tcg_fam_inst_env tcg_env)
       local_non_pos = findNonPositiveDatatypes fam_envs this_mod (tcg_tcs tcg_env)
       non_pos_tcs   = filter isUserTyCon local_non_pos
 
@@ -757,7 +764,13 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
               Just bc -> pure bc
               Nothing -> desugarBinding pmc_hsc_env tcg_env tb
         cores <- mapM get_core tops
-        let ev_entries =
+        eps_now <- hscEPS hsc_env
+        let rule_env = emptyRuleEnv
+              { re_home_rules    = home_rules
+              , re_eps_rules     = eps_rule_base eps_now
+              , re_visible_orphs = tcVisibleOrphanMods tcg_env
+              }
+            ev_entries =
               [ ( TopBinding
                     { tbPolyId    = b
                     , tbName      = idName b
@@ -773,14 +786,25 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
                 )
               | (b, rhs) <- ev_pairs
               ]
-            raw_entries = zip tops cores ++ ev_entries
-            rule_heads  = untrustedRuleHeads hsc_env tcg_env
-            is_rewritten v = any (not . trustedClosedRule units) (getRules rule_env v)
+            raw_entries  = zip tops cores ++ ev_entries
+            rule_heads   = untrustedRuleHeads hsc_env tcg_env
+            is_rewritten = mkUntrustedRulePredicate units this_mod rule_heads rule_env raw_entries
             is_rule_head v = idName v `elemNameSet` rule_heads || is_rewritten v
             raw_universe = concatMap (\(_, bc) -> concatMap (coreTyCons . snd) (bc_pairs bc)) raw_entries
-            raw_non_pos  = nonPositiveTyCon fam_envs this_mod
-                             (mkNameSet (map tyConName local_non_pos)) raw_universe
-            is_bad_co co = any raw_non_pos (coercionTyCons fam_envs co)
+            fam_cache    = mkFamReachCache fam_envs raw_universe
+            scc_env      = computeDatatypeSccs fam_cache fam_envs raw_universe
+            non_pos_fn   = nonPositiveTyCon fam_cache fam_envs this_mod
+                             (mkNameSet (map tyConName local_non_pos)) scc_env raw_universe
+            same_scc_fn  = sameInductiveScc fam_cache fam_envs non_pos_fn scc_env
+            raw_rhss = mkNameEnv
+              [ (idName b, (b, rhs))
+              | (tb, bc) <- raw_entries, tbUser tb
+              , (b, rhs) <- bc_pairs bc, idName b == tbName tb
+              , not (is_rule_head b)
+              ]
+            is_source_imp = sourceImported tcg_env
+            cast_reason   = mkCastReason fam_cache fam_envs non_pos_fn raw_universe
+            is_bad_co     = isJust . cast_reason
             raw_dfuns   = mkNameEnv
               [ (idName b, ldf)
               | (_, bc) <- raw_entries
@@ -812,25 +836,49 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
                   ]
               }
             entries     = [ (tb, resolve_bc bc) | (tb, bc) <- raw_entries ]
-            universe    = concatMap (\(_, bc) -> concatMap (coreTyCons . snd) (bc_pairs bc)) entries
-            non_pos_fn  = nonPositiveTyCon fam_envs this_mod
-                            (mkNameSet (map tyConName local_non_pos)) universe
-            is_bad_co' co = any non_pos_fn (coercionTyCons fam_envs co)
             local_dfuns = mkNameEnv
               [ (idName b, ldf)
               | (_, bc) <- entries
               , (b, rhs) <- bc_pairs bc
               , not (is_rule_head b)
-              , Just ldf <- [extractLocalDFun is_bad_co' b rhs]
+              , Just ldf <- [extractLocalDFun is_bad_co b rhs]
               ]
             top_set  = mkNameSet (map (tbName . fst) entries)
+            nodes    = [ DigraphNode e (tbName tb) (bindingCallees top_set bc)
+                       | e@(tb, bc) <- entries ]
+            sccs     = stronglyConnCompFromEdgedVerticesUniq nodes
+            -- Compute callback summaries in topological SCC order (before
+            -- dictionary/method substitutions) so wrappers can forward a
+            -- callback to an imported or strictly earlier local provider.
+            -- See Note [Callback subterms in interfaces].
+            callback_summaries = foldl' addSccSummaries emptyNameEnv sccs
+              where
+                addSccSummaries acc scc =
+                  let lookup_helper v
+                        | is_rule_head v = Nothing
+                        | Just m_sum <- lookupNameEnv acc (idName v) = m_sum
+                        | isExternalName (idName v)
+                        , nameModule_maybe (idName v) /= Just this_mod
+                        , not (is_source_imp (idName v))
+                        , let info = totalityInfo (idInfo v)
+                        , TotalityFun (VerdictTotal CoreTotalityProv) <- info
+                        = totalityCallbackSummary info
+                        | otherwise = Nothing
+                      new_entries =
+                        [ (tbName tb, callbackSubtermSummary non_pos_fn lookup_helper b rhs)
+                        | (tb, _) <- flattenSCC scc
+                        , Just (b, rhs) <- [lookupNameEnv raw_rhss (tbName tb)]
+                        ]
+                  in extendNameEnvList acc new_entries
             ctx      = ClassifyCtx
               { cc_this_mod  = this_mod
               , cc_fam_envs  = fam_envs
               , cc_non_pos   = non_pos_fn
+              , cc_same_scc  = same_scc_fn
+              , cc_cast_reason = cast_reason
               , cc_rule_heads = rule_heads
               , cc_rewritten  = is_rewritten
-              , cc_source_import = sourceImported tcg_env
+              , cc_source_import = is_source_imp
               , cc_asserted   = asserted
               , cc_declared_partial = declared_partial
               , cc_certified  = \n -> case lookupTypeEnv (tcg_type_env tcg_env) n of
@@ -838,10 +886,9 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
                   _                                               -> False
               , cc_ev_env      = ev_env
               , cc_local_dfuns = local_dfuns
+              , cc_callback_summary = \name -> fromMaybe Nothing
+                  (lookupNameEnv callback_summaries name)
               }
-            nodes    = [ DigraphNode e (tbName tb) (bindingCallees top_set bc)
-                       | e@(tb, bc) <- entries ]
-            sccs     = stronglyConnCompFromEdgedVerticesUniq nodes
             raw_plugins = catMaybes (mapPlugins (hsc_plugins hsc_env) totalityCheckPlugin)
         status_env <-
           if null raw_plugins
@@ -1065,6 +1112,9 @@ totalityInfoForBind ctx status_env local_dfuns dm_rhss v status
   | isDefaultMethodOcc (getOccName (idName v)) =
       let sels = lookupNameEnv dm_rhss (idName v) >>= defaultMethodSelections
       in TotalityDefault (verdictOf status) sels
+  | Total CoreTotalityProv <- status
+  , Just summary <- cc_callback_summary ctx (idName v)
+  = totalityFunWithCallbackSummary (verdictOf status) summary
   | otherwise = TotalityFun (verdictOf status)
 
 -- | Compute per-field verdicts for a dictionary function.
@@ -1110,6 +1160,7 @@ dfunTotalityInfo ctx status_env local_dfuns dfun status =
                       , we_known      = emptyVarEnv
                       , we_ho_funs    = emptyVarEnv
                       , we_ho_vals    = emptyVarEnv
+                      , we_subterms   = emptyVarEnv
                       , we_nodes      = emptyVarEnv
                       , we_checked    = True
                       , we_allow_type_error = False
@@ -1989,6 +2040,8 @@ allMatchesChecked dflags bind = not (hasExplicitPatError bind) && go bind
 
     -- Reject refutable patterns in do/ApplicativeDo bind statements so that
     -- monadic pattern failure (patError) is never suppressed by we_checked.
+    -- Single-constructor algebraic data constructors and tuples whose
+    -- subpatterns are irrefutable cannot fail.
     isSimpleIrrefutablePat :: Pat GhcTc -> Bool
     isSimpleIrrefutablePat pat = case pat of
       WildPat {}                       -> True
@@ -1998,6 +2051,11 @@ allMatchesChecked dflags bind = not (hasExplicitPatError bind) && go bind
       BangPat _ p                      -> isSimpleIrrefutablePat (unLoc p)
       AsPat _ _ p                      -> isSimpleIrrefutablePat (unLoc p)
       SigPat _ p _                     -> isSimpleIrrefutablePat (unLoc p)
+      ModifiedPat _ _ p                -> isSimpleIrrefutablePat (unLoc p)
+      TuplePat _ ps _                  -> all (isSimpleIrrefutablePat . unLoc) ps
+      ConPat { pat_con = L _ (RealDataCon dc), pat_args = details }
+        | Just dc' <- tyConSingleDataCon_maybe (dataConTyCon dc)
+        , dc' == dc -> all (isSimpleIrrefutablePat . unLoc) (hsConPatArgs details)
       XPat (CoPat _ p _)               -> isSimpleIrrefutablePat p
       XPat (ExpansionPat _ p)          -> isSimpleIrrefutablePat p
       XPat (NativeExistsPat _ _ _ _ p) -> isSimpleIrrefutablePat p
@@ -2038,8 +2096,14 @@ occurrenceSpan nm bind = case sortBy leftmost_smallest (go bind) of
 -- | Context for the classification of the units of a module.
 data ClassifyCtx = ClassifyCtx
   { cc_this_mod :: !Module
+  , cc_callback_summary :: Name -> Maybe CallbackSubtermSummary
+    -- ^ Locally checked callback flow, independent of the totality verdict.
   , cc_fam_envs :: !FamInstEnvs
   , cc_non_pos  :: !(TyCon -> Bool)
+  , cc_same_scc :: !(TyCon -> TyCon -> Bool)
+    -- ^ Cached check that two datatypes belong to the same strictly positive SCC.
+  , cc_cast_reason :: !(Coercion -> Maybe TotalityReason)
+    -- ^ Memoised non-positive coercion check for this module.
   , cc_rule_heads :: !NameSet
     -- ^ The heads of the rewrite rules of the module that GHC does not trust
   , cc_asserted :: !NameSet
@@ -2075,6 +2139,115 @@ untrustedRuleHeads hsc_env tcg_env
   | bootRuleUnit (hsc_units hsc_env) (moduleUnitId (tcg_mod tcg_env)) = emptyNameSet
   | otherwise = sourceRuleOwners (tcg_rules tcg_env)
 
+-- | Build a predicate telling whether a call of an identifier can be replaced
+-- by an untrusted rewrite rule, directly or after inlining exposed unfoldings
+-- and active rule right-hand sides ('ruleReach').
+-- See Note [Totality and rewrite rules].
+mkUntrustedRulePredicate
+  :: UnitState
+  -> Module
+  -> NameSet
+  -> RuleEnv
+  -> [(TopBinding, BindingCore)]
+  -> (Id -> Bool)
+mkUntrustedRulePredicate units this_mod rule_heads rule_env entries
+  | not has_env_rule = direct_core_rule
+  | otherwise        = \v ->
+      let nm = idName v
+      in if is_ext_imported v
+           then if nm `elemNameSet` reach_visited
+                  then nm `elemNameSet` reach_tainted
+                  else any direct_untrusted (ruleReach rule_env ext_unfolding ext_non_con [v])
+           else direct_untrusted v
+  where
+    vis_orphs = re_visible_orphs rule_env
+    has_env_rule =
+      not (isEmptyNameSet rule_heads)
+      || hasUntrustedVisibleRule units vis_orphs (re_home_rules rule_env)
+      || hasUntrustedVisibleRule units vis_orphs (re_eps_rules rule_env)
+
+    direct_core_rule v =
+      any (not . trustedClosedRule units) (idCoreRules v)
+
+    direct_untrusted v =
+      idName v `elemNameSet` rule_heads
+      || any (not . trustedClosedRule units) (getRules rule_env (globaliseId v))
+
+    is_ext_imported v =
+      isExternalName (idName v)
+      && nameModule_maybe (idName v) /= Just this_mod
+
+    ext_non_con u =
+      isId u && isExternalName (idName u) && isNothing (isDataConId_maybe u)
+
+    ext_unfolding u
+      | is_ext_imported u = maybeUnfoldingTemplate (realIdUnfolding u)
+      | otherwise         = Nothing
+
+    seeds =
+      [ u
+      | (_, bc) <- entries
+      , (_, rhs) <- bc_pairs bc
+      , u <- exprSomeFreeVarsList (\x -> ext_non_con x && is_ext_imported x) rhs
+      ]
+
+    (reach_visited, reach_tainted) =
+      untrustedRuleReachSets rule_env ext_unfolding ext_non_con direct_untrusted seeds
+
+-- | Does a rule base contain at least one visible rewrite rule that GHC does
+-- not trust? See Note [Totality and rewrite rules].
+hasUntrustedVisibleRule :: UnitState -> ModuleSet -> RuleBase -> Bool
+hasUntrustedVisibleRule units vis_orphs rb =
+  any (any is_bad) (nonDetEltsUFM rb)
+  where
+    is_bad r@Rule{ru_orphan = orph, ru_origin = origin} =
+      (notOrphan orph || origin `elemModuleSet` vis_orphs)
+      && not (trustedClosedRule units r)
+    is_bad BuiltinRule{} = False
+
+-- | Precompute which external identifiers reachable through exposed unfoldings
+-- and active rule right-hand sides can trigger an untrusted rewrite rule.
+-- Returns @(visited, tainted)@.
+-- See Note [Totality and rewrite rules].
+untrustedRuleReachSets
+  :: RuleEnv
+  -> (Id -> Maybe CoreExpr)
+  -> (Var -> Bool)
+  -> (Id -> Bool)
+  -> [Id]
+  -> (NameSet, NameSet)
+untrustedRuleReachSets env unfolding_of follow is_bad seeds = (visited, tainted)
+  where
+    callees v =
+      maybe [] (exprSomeFreeVarsList follow) (unfolding_of v)
+      ++ [ u
+         | Rule{ru_bndrs = bndrs, ru_rhs = rhs, ru_act = act} <- getRules env (globaliseId v)
+         , not (isNeverActive act)
+         , let bound = mkVarSet bndrs
+         , u <- exprSomeFreeVarsList follow rhs
+         , not (u `elemVarSet` bound)
+         ]
+
+    (visited, edges) = go emptyNameSet [] seeds
+    go !vis acc [] = (vis, acc)
+    go !vis acc (v : vs)
+      | nm `elemNameSet` vis = go vis acc vs
+      | is_bad v             = go (extendNameSet vis nm) ((nm, True, []) : acc) vs
+      | otherwise            =
+          let nexts = callees v
+          in go (extendNameSet vis nm) ((nm, False, map idName nexts) : acc) (nexts ++ vs)
+      where
+        nm = idName v
+
+    nodes = [ DigraphNode e nm deps | e@(nm, _, deps) <- edges ]
+    sccs  = stronglyConnCompFromEdgedVerticesUniq nodes
+    tainted = foldl' step emptyNameSet sccs
+    step acc scc =
+      let ms = flattenSCC scc
+      in if any (\(_, bad_here, deps) -> bad_here || any (`elemNameSet` acc) deps) ms
+           then extendNameSetList acc [ nm | (nm, _, _) <- ms ]
+           else acc
+
 {- Note [Totality and rewrite rules]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 A rewrite rule replaces a call of its head by its right-hand side when GHC
@@ -2091,6 +2264,14 @@ Note [Rewrite rules and closed calls] in GHC.Tc.Gen.ClosedEval). A rule of
 the module can also have an imported head, and an imported module can have
 a rule on an imported function. A call of such a function is not total
 either ('cc_rewritten').
+
+An imported wrapper with an exposed unfolding (for example from INLINE or
+optimised compilation) can also inline in the client and expose a call to an
+underlying helper that a visible orphan or local rule rewrites. Therefore
+'mkUntrustedRulePredicate' follows exposed external unfoldings and active
+rule right-hand sides ('ruleReach' in GHC.Core.Rules.Trust) whenever the
+current module has a local or visible untrusted rule. An OPAQUE wrapper with
+no exposed unfolding cannot inline into the client and remains unaffected.
 -}
 
 {- Note [Totality of imported functions]
@@ -2350,6 +2531,10 @@ data WalkEnv = WalkEnv
     -- inductive field from a 'we_ho_vals' value. Never consulted as a
     -- function head.
     -- See Note [Higher-order structural subterms and Acc].
+  , we_subterms   :: !(VarEnv SizeArg)
+    -- ^ Non-function callback parameters and fields projected from them,
+    -- mapped to their structural size bound (such as 'ArgElemOf').
+    -- See Note [Parametric higher-order callback subterms].
   , we_nodes            :: !(VarEnv NodeShape)
   , we_checked          :: Bool
   , we_allow_type_error :: !Bool
@@ -2552,6 +2737,7 @@ analyseUnit ctx status_env members =
               , we_known      = emptyVarEnv
               , we_ho_funs    = emptyVarEnv
               , we_ho_vals    = emptyVarEnv
+              , we_subterms   = emptyVarEnv
               , we_nodes      = emptyVarEnv
               , we_checked    = bc_checked bc
               , we_allow_type_error = isLargeElim (idType b) && cc_certified ctx (idName b)
@@ -2828,6 +3014,15 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
           `andOut` foldMap (walkExpr env) fields
           `andOut` foldMap (walkExpr env) rest
 
+      -- See Note [Parametric higher-order callback subterms] and
+      -- Note [Callback subterms in interfaces].
+      | isNothing (nodeShape env v)
+      , Just comb_out <- verifiedTotalCombinatorOut env v
+      , let arity = length val_args
+      , Just plan <- refineCallbackPlan (parametricCallbackPlan non_pos (idType v) arity)
+                                       (recordedCallbackPlan v arity)
+      = comb_out `andOut` walkCallbackPlan env plan val_args
+
       | otherwise = headOut `andOut` foldMap (walkExpr env) args
       where
         val_args = filter isValArg args
@@ -2843,6 +3038,137 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
                        , wo_refs = [node] }
             | otherwise -> mempty { wo_refs = [node], wo_vals = [node] }
           Nothing -> idOut env v
+
+    verifiedTotalCombinatorOut :: WalkEnv -> Id -> Maybe WalkOut
+    verifiedTotalCombinatorOut _ v
+      | v `hasKey` patErrorIdKey
+        || v `hasKey` typeErrorIdKey
+        || v `hasKey` recConErrorIdKey
+        || v `hasKey` recSelErrorIdKey
+        || v `hasKey` unsafeEqualityProofIdKey
+        || v `hasKey` unsafeCoercePrimIdKey = Nothing
+      | hasUntrustedRule v = Nothing
+      | isDeadEndId v && not (hasTotalVerdict v) = Nothing
+      | isJust (dataConOf v) || isFCallId v || isJust (isPrimOpId_maybe v) || isJust (isClassOpId_maybe v) = Nothing
+      | isLargeElim (idType v) = Nothing
+      | Just status <- lookupNameEnv status_env (idName v) = case status of
+          Total p          -> Just (provOut p)
+          TotalAssuming ns -> Just (assumed ns)
+          _                -> Nothing
+      | isExternalName (idName v)
+      , nameModule_maybe (idName v) /= Just this_mod
+      , TotalityFun verdict <- totalityInfo (idInfo v) = case verdict of
+          VerdictTotal p          -> Just (provOut p)
+          VerdictTotalAssuming [] -> Just (assumed [idName v])
+          VerdictTotalAssuming ns -> Just (assumed ns)
+          _                       -> Nothing
+      | otherwise = Nothing
+
+    recordedCallbackPlan :: Id -> Int -> Maybe (Int, Int)
+    recordedCallbackPlan v arity = do
+      let name = idName v
+      summary <- case lookupNameEnv status_env name of
+        Just (Total CoreTotalityProv) -> cc_callback_summary ctx name
+        Nothing | isExternalName name, nameModule_maybe name /= Just this_mod
+                , not (cc_source_import ctx name)
+                , let info = totalityInfo (idInfo v)
+                , TotalityFun (VerdictTotal CoreTotalityProv) <- info
+                -> totalityCallbackSummary info
+        _ -> Nothing
+      if callbackProviderArity summary == arity
+        then Just (callbackValueSlot summary, callbackRootSlot summary)
+        else Nothing
+
+    walkCallbackPlan :: WalkEnv -> CallbackPlan -> [CoreExpr] -> WalkOut
+    walkCallbackPlan env plan val_args =
+      foldMap walkOne (zip [0 :: Int ..] val_args)
+      where
+        evalSource (CbSrcStrict i) = ArgElemOf (sizeArgOf env (val_args !! i))
+        evalSource (CbSrcWeak i)   = sizeArgOf env (val_args !! i)
+
+        walkOne (i, arg) = case lookup i plan of
+          Just raw_specs ->
+            let slot_specs = map (fmap (map evalSource)) raw_specs
+            in walkCallbackArg env slot_specs arg
+          Nothing -> walkExpr env arg
+
+    walkCallbackArg :: WalkEnv -> [Maybe [SizeArg]] -> CoreExpr -> WalkOut
+    walkCallbackArg env slot_specs cb_expr =
+      let (cb_cos, cb_tvs, core_cb) = peelCb cb_expr
+          env0    = forget cb_tvs env
+          cos_out = foldMap castOut cb_cos
+      in case peelValLams (length slot_specs) core_cb of
+           (val_bndrs@(_ : _), lam_body)
+             | let (bound_specs, rem_specs) = splitAt (length val_bndrs) slot_specs
+             , Just bound_combos <- combosOf bound_specs ->
+                 cos_out `andOut` foldMap (walkLamCombo env0 val_bndrs bound_specs rem_specs lam_body) bound_combos
+           ([], _)
+             | (head_e, cb_args) <- collectArgs core_cb
+             , (head_cos, Var f) <- peelHead head_e
+             , Just (node, shape) <- nodeShape env0 f
+             , let val_prefix = filter isValArg cb_args
+             , length val_prefix + length slot_specs >= ns_arity shape
+             , Just cb_combos <- combosOf slot_specs ->
+                 cos_out
+                   `andOut` foldMap castOut head_cos
+                   `andOut` foldMap (walkExpr env0) cb_args
+                   `andOut` mempty
+                     { wo_calls =
+                         [ CallSite
+                             { cs_caller = we_self env0
+                             , cs_callee = node
+                             , cs_pats   = we_pats env0
+                             , cs_args   = map patArg (take (ns_prefix shape) (we_pats env0))
+                                           ++ take (ns_arity shape)
+                                                (map (sizeArgOf env0) val_prefix ++ assigned)
+                             }
+                         | assigned <- cb_combos
+                         ]
+                     , wo_refs = [node]
+                     }
+           _ -> walkExpr env cb_expr
+      where
+        maxCallbackCombos :: Int
+        maxCallbackCombos = 16
+
+        combosOf :: [Maybe [SizeArg]] -> Maybe [[SizeArg]]
+        combosOf = go 1
+          where
+            go _ [] = Just [[]]
+            go !n (ms : rest) =
+              let choices = fromMaybe [ArgOther] ms
+                  k       = length choices
+                  n'      = n * k
+              in if k == 0 || n' > maxCallbackCombos
+                   then Nothing
+                   else do
+                     rest_combos <- go n' rest
+                     pure [ c : ts | c <- choices, ts <- rest_combos ]
+
+        peelCb e = case e of
+          Cast inner co           -> let (cs, tvs, h) = peelCb inner in (co : cs, tvs, h)
+          Tick _ inner            -> peelCb inner
+          Lam b inner | isTyVar b -> let (cs, tvs, h) = peelCb inner in (cs, b : tvs, h)
+          _                       -> ([], [], e)
+
+        peelValLams :: Int -> CoreExpr -> ([Id], CoreExpr)
+        peelValLams 0 e = ([], e)
+        peelValLams n (Lam b inner)
+          | isId b = let (bs, bdy) = peelValLams (n - 1) inner in (b : bs, bdy)
+        peelValLams _ e = ([], e)
+
+        walkLamCombo env0 val_bndrs bound_specs rem_specs lam_body assigned =
+          let env_f = forget val_bndrs env0
+              sub_pairs =
+                [ (b, sa)
+                | (b, spec, sa) <- zip3 val_bndrs bound_specs assigned
+                , isJust spec
+                , not (isFunLikeType (cc_fam_envs ctx) (idType b))
+                ]
+              env1 = env_f { we_subterms = extendVarEnvList (we_subterms env_f) sub_pairs }
+          in if null rem_specs
+               then walkExpr env1 lam_body
+               else walkCallbackArg env1 rem_specs lam_body
 
     nodeShape env v = case lookupVarEnv (we_nodes env) v of
       Just s  -> Just (v, s)
@@ -2988,6 +3314,13 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
 
     walkLet :: WalkEnv -> Bind Id -> CoreExpr -> WalkOut
     walkLet env (NonRec b rhs) body
+      -- Inline trivial identity wrappers @let b = rhs in b@ (including those
+      -- emitted by AbsBinds for non-recursive polymorphic local helpers and
+      -- dependent nested-match join points) instead of creating a node that
+      -- immediately escapes as a bare value.
+      | (body_cos, Var b') <- peelHead body
+      , b == b' =
+          foldMap castOut body_cos `andOut` walkExpr env rhs
       | isNodeRhs b rhs =
           let (shape, d) = localNode env env b rhs
               env' = env { we_nodes = extendVarEnv (we_nodes env) b shape }
@@ -2998,6 +3331,9 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
                        { we_dict_exprs = extendVarEnv (we_dict_exprs env) b rhs }
           in walkExpr env' body
       | otherwise = walkExpr env rhs `andOut` walkExpr (aliasTo env b rhs (forget [b] env)) body
+    walkLet env (Rec [(b, rhs)]) body
+      | not (b `elemVarSet` exprFreeVars rhs) =
+          walkLet env (NonRec b rhs) body
     walkLet env (Rec pairs) body =
       let shapes = [ (b, NodeShape (length (we_pats env)) (ownArity b rhs)) | (b, rhs) <- pairs ]
           env'   = env { we_nodes = foldl' (\m (b, s) -> extendVarEnv m b s) (we_nodes env) shapes }
@@ -3046,17 +3382,26 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
         env2 = case con of
           DataAlt dc ->
             let mb_root  = hoValRoot env scrut
-                ho_fs    = hoRecFields (cc_fam_envs ctx) non_pos dc ordinary_fields
+                ho_fs    = hoRecFields (cc_fam_envs ctx) non_pos (cc_same_scc ctx) dc ordinary_fields
                 ho_pairs = [ (f, fromMaybe f mb_root) | f <- ho_fs ]
                 fo_pairs = case mb_root of
                   Just root ->
                     [ (x, root)
-                    | x <- firstOrderRecFields (cc_fam_envs ctx) non_pos dc ordinary_fields
+                    | x <- firstOrderRecFields (cc_fam_envs ctx) non_pos (cc_same_scc ctx) dc ordinary_fields
                     ]
                   Nothing -> []
+                sub_pairs = case scrutVar env scrut >>= lookupVarEnv (we_subterms env) of
+                  Just sa | not (non_pos (dataConTyCon dc)) ->
+                    let fld_sa = if isNewTyCon (dataConTyCon dc) then sa else ArgElemOf sa
+                    in [ (x, fld_sa)
+                       | x <- val_fields
+                       , not (isFunLikeType (cc_fam_envs ctx) (idType x))
+                       ]
+                  _ -> []
                 env_ho = env1
-                  { we_ho_funs = extendVarEnvList (we_ho_funs env1) ho_pairs
-                  , we_ho_vals = extendVarEnvList (we_ho_vals env1) fo_pairs
+                  { we_ho_funs  = extendVarEnvList (we_ho_funs env1) ho_pairs
+                  , we_ho_vals  = extendVarEnvList (we_ho_vals env1) fo_pairs
+                  , we_subterms = extendVarEnvList (we_subterms env1) sub_pairs
                   }
             in case scrutVar env scrut of
                  Just v  -> refine dc val_fields v env_ho
@@ -3096,6 +3441,7 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
       , we_known      = delVarEnvList (we_known env) vs
       , we_ho_funs    = delVarEnvList (we_ho_funs env) vs
       , we_ho_vals    = delVarEnvList (we_ho_vals env) vs
+      , we_subterms   = delVarEnvList (we_subterms env) vs
       , we_nodes      = delVarEnvList (we_nodes env) vs }
 
     -- Look up a local higher-order recursive field (or partial application
@@ -3139,11 +3485,13 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
         -> ArgCon dc [] (map (sizeArgOf env) (filter isValArg args))
       (Var x, []) ->
         let x' = resolve env x
-        in case lookupVarEnv (we_ho_vals env) x' of
-             Just root -> ArgApp root
-             Nothing   -> case lookupVarEnv (we_known env) x' of
-               Just (dc, fs) -> ArgCon dc [] (map (sizeArgOf env . Var) fs)
-               Nothing       -> ArgVar x'
+        in case lookupVarEnv (we_subterms env) x' of
+             Just sa -> sa
+             Nothing -> case lookupVarEnv (we_ho_vals env) x' of
+               Just root -> ArgApp root
+               Nothing   -> case lookupVarEnv (we_known env) x' of
+                 Just (dc, fs) -> ArgCon dc [] (map (sizeArgOf env . Var) fs)
+                 Nothing       -> ArgVar x'
       (Var f, args)
         | any isValArg args
         , Just root <- hoFunRoot env f
@@ -3212,13 +3560,13 @@ repAltFields dc ordinary_fields
 -- | Pattern-bound fields of @dc@ whose declared type is a strictly positive
 -- recursive higher-order field (for example @f@ in @Acc f@ or @Node f@).
 -- See Note [Higher-order structural subterms and Acc].
-hoRecFields :: FamInstEnvs -> (TyCon -> Bool) -> DataCon -> [Var] -> [Id]
-hoRecFields fam_envs non_pos dc ordinary_fields
+hoRecFields :: FamInstEnvs -> (TyCon -> Bool) -> (TyCon -> TyCon -> Bool) -> DataCon -> [Var] -> [Id]
+hoRecFields fam_envs non_pos same_scc dc ordinary_fields
   | non_pos tc = []
   | otherwise  =
       [ f
       | (f, arg_ty) <- repAltFields dc ordinary_fields
-      , isHoRecField fam_envs non_pos tc arg_ty
+      , isHoRecField fam_envs same_scc tc arg_ty
       ]
   where
     tc = dataConTyCon dc
@@ -3227,97 +3575,449 @@ hoRecFields fam_envs non_pos dc ordinary_fields
 -- occurrence of a datatype in the same strictly positive inductive SCC as
 -- @dc@ (with no function arrows).
 -- See Note [Higher-order structural subterms and Acc].
-firstOrderRecFields :: FamInstEnvs -> (TyCon -> Bool) -> DataCon -> [Var] -> [Id]
-firstOrderRecFields fam_envs non_pos dc ordinary_fields
+firstOrderRecFields :: FamInstEnvs -> (TyCon -> Bool) -> (TyCon -> TyCon -> Bool) -> DataCon -> [Var] -> [Id]
+firstOrderRecFields fam_envs non_pos same_scc dc ordinary_fields
   | non_pos tc = []
   | otherwise  =
       [ f
       | (f, arg_ty) <- repAltFields dc ordinary_fields
-      , isFirstOrderRecField fam_envs non_pos tc arg_ty
+      , isFirstOrderRecField fam_envs same_scc tc arg_ty
       ]
   where
     tc = dataConTyCon dc
 
 -- | Does @ty@ take at least one value argument and return a datatype in the
 -- same strictly positive inductive SCC as @tc@?
-isHoRecField :: FamInstEnvs -> (TyCon -> Bool) -> TyCon -> Type -> Bool
-isHoRecField fam_envs non_pos tc ty0 = go False (normaliseField fam_envs ty0)
+isHoRecField :: FamInstEnvs -> (TyCon -> TyCon -> Bool) -> TyCon -> Type -> Bool
+isHoRecField fam_envs same_scc tc = go False False
   where
-    go seen_arrow ty = case coreFullView ty of
-      FunTy _ _ _ _ res  -> go True res
-      DepFunTy _ _ res   -> go True res
-      ForAllTy _ _ res   -> go seen_arrow res
-      DepDictTy _ res    -> go seen_arrow res
-      CastTy inner _     -> go seen_arrow inner
-      TyConApp res_tc _  -> seen_arrow && sameInductiveScc fam_envs non_pos tc res_tc
+    go normed seen_arrow ty = case coreFullView ty of
+      FunTy _ _ _ _ res  -> go normed True res
+      DepFunTy _ _ res   -> go normed True res
+      ForAllTy _ _ res   -> go normed seen_arrow res
+      DepDictTy _ res    -> go normed seen_arrow res
+      CastTy inner _     -> go normed seen_arrow inner
+      app@(AppTy {})
+        | not normed
+        , Just hd <- tyConAppTyCon_maybe (coreFullView (fst (splitAppTys app)))
+        , isFamilyTyCon hd
+        -> go True seen_arrow (normaliseField fam_envs ty)
+      TyConApp res_tc _
+        | not normed, isFamilyTyCon res_tc
+        -> go True seen_arrow (normaliseField fam_envs ty)
+        | otherwise
+        -> seen_arrow && same_scc tc res_tc
       _                  -> False
 
 -- | Does @ty@ directly name a datatype in the same strictly positive inductive
 -- SCC as @tc@ with no function arrows?
-isFirstOrderRecField :: FamInstEnvs -> (TyCon -> Bool) -> TyCon -> Type -> Bool
-isFirstOrderRecField fam_envs non_pos tc ty0 = go (normaliseField fam_envs ty0)
+isFirstOrderRecField :: FamInstEnvs -> (TyCon -> TyCon -> Bool) -> TyCon -> Type -> Bool
+isFirstOrderRecField fam_envs same_scc tc = go False
   where
-    go ty = case coreFullView ty of
-      CastTy inner _    -> go inner
-      TyConApp res_tc _ -> sameInductiveScc fam_envs non_pos tc res_tc
+    go normed ty = case coreFullView ty of
+      CastTy inner _    -> go normed inner
+      app@(AppTy {})
+        | not normed
+        , Just hd <- tyConAppTyCon_maybe (coreFullView (fst (splitAppTys app)))
+        , isFamilyTyCon hd
+        -> go True (normaliseField fam_envs ty)
+      TyConApp res_tc _
+        | not normed, isFamilyTyCon res_tc
+        -> go True (normaliseField fam_envs ty)
+        | otherwise
+        -> same_scc tc res_tc
       _                 -> False
 
 -- | Does @ty@ still expect at least one value argument (after stripping
 -- outer erased quantifiers, dictionary binders, and casts)?
 isFunLikeType :: FamInstEnvs -> Type -> Bool
-isFunLikeType fam_envs ty0 = go (normaliseField fam_envs ty0)
+isFunLikeType fam_envs = go False
   where
-    go ty = case coreFullView ty of
+    go normed ty = case coreFullView ty of
       FunTy {}         -> True
       DepFunTy {}      -> True
-      ForAllTy _ _ res -> go res
-      DepDictTy _ res  -> go res
-      CastTy inner _   -> go inner
+      ForAllTy _ _ res -> go normed res
+      DepDictTy _ res  -> go normed res
+      CastTy inner _   -> go normed inner
+      app@(AppTy {})
+        | not normed
+        , Just hd <- tyConAppTyCon_maybe (coreFullView (fst (splitAppTys app)))
+        , isFamilyTyCon hd
+        -> go True (normaliseField fam_envs ty)
+      TyConApp tc _
+        | not normed, isFamilyTyCon tc
+        -> go True (normaliseField fam_envs ty)
       _                -> False
 
 -- | Is @res_tc@ in the same strictly positive inductive SCC as @tc@?
-sameInductiveScc :: FamInstEnvs -> (TyCon -> Bool) -> TyCon -> TyCon -> Bool
-sameInductiveScc fam_envs non_pos tc res_tc
+-- Uses the shared lazy SCC map from 'computeDatatypeSccs'.
+sameInductiveScc :: FamReachCache -> FamInstEnvs -> (TyCon -> Bool)
+                 -> NameEnv ([TyCon], NameSet) -> TyCon -> TyCon -> Bool
+sameInductiveScc fam_cache fam_envs non_pos scc_env tc res_tc
   | res_tc == tc = True
-  | isAlgTyCon res_tc
-  , not (isClassTyCon res_tc)
-  , not (isFamilyTyCon res_tc)
-  , not (isAbstractTyCon res_tc)
+  | isAlgDataTyCon res_tc
   , not (non_pos res_tc)
   , sameUnit tc res_tc
-  = tyConReaches fam_envs res_tc tc
+  = tyConName res_tc `elemNameSet` sccNamesOf tc
   | otherwise = False
   where
     sameUnit t t' =
       fmap moduleUnit (nameModule_maybe (tyConName t))
         == fmap moduleUnit (nameModule_maybe (tyConName t'))
+    sccNamesOf t = case lookupNameEnv scc_env (tyConName t) of
+      Just (_, names) -> names
+      Nothing ->
+        maybe (unitNameSet (tyConName t)) snd
+              (lookupNameEnv (computeDatatypeSccs fam_cache fam_envs [t]) (tyConName t))
 
--- | Is @target@ reachable from @start@ through constructor fields of algebraic
--- datatypes in the same unit?
-tyConReaches :: FamInstEnvs -> TyCon -> TyCon -> Bool
-tyConReaches fam_envs start target = search emptyNameSet [start]
+{- Note [Callback subterms in interfaces]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A total higher-order function can invoke its callback with a smaller input,
+with its original input, or with a value that the callback returned. Its
+totality verdict alone does not distinguish these cases.
+
+The provider can establish one additional fact from its desugared body:
+every invocation of a particular unary callback supplies a proper
+constructor subterm of a particular input. Record the two value-argument
+positions and the provider arity. Use the same positions as the size-change
+call graph, including dictionary and coercion arguments. The ordinary
+totality check must independently establish an unconditional built-in
+verdict before the fact can be used or exported.
+
+For a local provider, check the verdict from an already classified SCC.
+For an imported provider, read its recorded verdict and callback summary.
+The usual rule-head eligibility and saturation checks still apply. The plan
+adds a bound on the callback argument; the size-change graph still has to
+relate the provider's actual input to the caller's parameters. For example,
+calling a scanner on a newly built singleton does not establish a decrease
+from its element. See Note [Parametric higher-order callback subterms].
+
+A combinator of type @(a -> Bool) -> a -> [a] -> Bool@ can take the
+callback argument from either of its last two inputs. If the body only
+uses list elements, keep that single source for the callback. Otherwise
+the unused scalar input can add a non-decreasing edge. Preserve any
+independently inferred bounds on the other callbacks.
+-}
+
+{- Note [Parametric higher-order callback subterms]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Recursive functions frequently traverse recursive values through verified-total
+higher-order combinators, such as @map@, @foldr@, @zipWith@, @bimap@, or an
+indexed relation eliminator such as
+
+  fieldStepUnique
+    :: (forall l x r. red (lit l) x -> r)
+    -> (forall x a b. red x a -> red x b -> a :~: b)
+    -> FieldStep lit red ord xs ys
+    -> FieldStep lit red ord xs zs
+    -> ys :~: zs
+
+Without callback analysis, passing an SCC member @f@ as a callback causes
+'walkHead' to record @f@ in 'wo_vals', rejecting the SCC with
+'EscapingRecursion'.
+
+When a call @comb args@ applies a verified-total, rule-free, non-SCC binding
+@comb@, parametricity bounds every value of a universally quantified type
+variable @alpha@ that @comb@ can pass to a callback, provided all of the
+following conditions hold:
+
+  1. @alpha@ does not occur free in any class or equality constraint of @comb@,
+     nor in the kind of any other outer type parameter of @comb@.
+  2. Every value parameter of @comb@ that mentions @alpha@ is one of:
+       * a bare @alpha u1 ... uk@ (with @alpha@ absent from @u1 ... uk@) or a
+         parametric strictly-positive newtype over @alpha@ (supplying a weak
+         bound 'CbSrcWeak', @<=@);
+       * a strictly positive algebraic @data@ container (not a @newtype@)
+         whose constructors keep @alpha@ strictly positive and absent from
+         'dataConEqSpecPreds', constructor @theta@, existential kinds, and type
+         families (supplying a strict bound 'CbSrcStrict', emitting 'ArgElemOf');
+       * a callback function whose value arguments are either unrelated to
+         @alpha@ or bare @alpha u1 ... uk@, whose constraints and return type
+         do not mention @alpha@.
+     Any other parameter mentioning @alpha@ (such as a producer @Int -> alpha@,
+     an endomorphism @alpha -> alpha@, a callback returning @Maybe (F alpha)@,
+     or a GADT equating @alpha ~ T@) disqualifies @alpha@.
+  3. At least one @alpha@-supplying argument is present, and the remaining
+     result type of @comb@ does not place @alpha@ in any contravariant or
+     function-argument position (rejecting partial applications of @comb@ that
+     still expect another @alpha@ input).
+
+Under these conditions, every @alpha@ value supplied to a callback originates
+either from a strict structural subterm of one of the 'CbSrcStrict' algebraic
+data arguments ('ArgElemOf') or from one of the 'CbSrcWeak' arguments.
+Because 'ArgElemOf' only certifies a strict decrease against patterns greater
+than or equal to the container argument, newly constructed wrappers such as
+@map f [n]@ do not produce a decrease against @n@.
+-}
+
+-- | A value argument of a parametric combinator that supplies elements of a
+-- universally quantified type variable.
+-- See Note [Parametric higher-order callback subterms].
+data ParamSource
+  = CbSrcStrict !Int
+    -- ^ Strictly positive algebraic data container at value-argument index (@<@).
+  | CbSrcWeak !Int
+    -- ^ Bare @alpha@ or parametric newtype at value-argument index (@<=@).
+
+-- | Map from callback value-argument index to per-parameter source lists.
+-- 'Just srcs' constrains a callback parameter to originate from @srcs@;
+-- 'Nothing' marks a callback parameter unrelated to any tracked type variable.
+type CallbackPlan = [(Int, [Maybe [ParamSource]])]
+
+-- | Use a verified body bound to refine a unary callback's existing bounds.
+-- Keep bounds for other callbacks and any bound with no matching root.
+refineCallbackPlan :: Maybe CallbackPlan -> Maybe (Int, Int) -> Maybe CallbackPlan
+refineCallbackPlan inferred Nothing = inferred
+refineCallbackPlan inferred (Just (slot, root)) = Just (refine (fromMaybe [] inferred))
   where
-    target_nm = tyConName target
-    start_unit = fmap moduleUnit (nameModule_maybe (tyConName start))
+    precise = (slot, [Just [CbSrcStrict root]])
 
-    search _ [] = False
-    search seen (t : ts)
-      | tyConName t == target_nm = True
-      | tyConName t `elemNameSet` seen = search seen ts
+    refine [] = [precise]
+    refine (entry@(slot', specs) : rest)
+      | slot' /= slot = entry : refine rest
+      | [Nothing] <- specs = precise : rest
+      | [Just sources] <- specs, any sameRoot sources = precise : rest
+      | otherwise = entry : rest
+
+    sameRoot (CbSrcStrict i) = i == root
+    sameRoot (CbSrcWeak i)   = i == root
+
+-- | Role of one value parameter of a combinator with respect to a candidate
+-- universally quantified type variable @alpha@.
+data ParamAlphaRole
+  = ParamUnrelated
+  | ParamBareAlpha
+  | ParamStrictContainer
+  | ParamCallback ![Bool]
+  | ParamUnsupported
+
+-- | Compute parametric callback subterm bounds for a saturated or partially
+-- applied call to a verified-total combinator with @n_val_args@ value arguments.
+-- Returns 'Nothing' when no callback parameter receives parametric bounds.
+-- See Note [Parametric higher-order callback subterms].
+parametricCallbackPlan :: (TyCon -> Bool) -> Type -> Int -> Maybe CallbackPlan
+parametricCallbackPlan non_pos comb_ty n_val_args
+  | n_val_args <= 0 = Nothing
+  | null merged     = Nothing
+  | otherwise       = Just merged
+  where
+    (outer_tvs, outer_preds, val_params, res_ty) = peelCombType n_val_args comb_ty
+
+    merged = foldl' mergePlan [] (mapMaybe planForAlpha outer_tvs)
+
+    planForAlpha :: TyVar -> Maybe CallbackPlan
+    planForAlpha alpha
+      | any (\p -> not (disjointVS alpha_set (tyCoVarsOfType p))) outer_preds = Nothing
+      | any (\tv -> tv /= alpha && not (disjointVS alpha_set (tyCoVarsOfType (tyVarKind tv)))) outer_tvs = Nothing
+      | not (safeResultType non_pos alpha_set res_ty) = Nothing
       | otherwise =
-          let next =
-                [ t'
-                | dc <- tyConDataCons t
-                , let (_, _, _, theta, orig_args, _) = dataConFullSig dc
-                , ty <- dataConEqSpecPreds dc ++ theta ++ map scaledThing orig_args
-                , t' <- reachableTyCons fam_envs ty
-                , isAlgTyCon t'
-                , not (isClassTyCon t')
-                , not (isFamilyTyCon t')
-                , not (isAbstractTyCon t')
-                , fmap moduleUnit (nameModule_maybe (tyConName t')) == start_unit
-                ]
-          in search (extendNameSet seen (tyConName t)) (next ++ ts)
+          let classified = [ (idx, classifyParam non_pos alpha ty) | (idx, ty) <- val_params ]
+          in if any (isUnsupported . snd) classified
+               then Nothing
+               else
+                 let sources =
+                       [ CbSrcStrict idx | (idx, ParamStrictContainer) <- classified ]
+                       ++ [ CbSrcWeak idx | (idx, ParamBareAlpha) <- classified ]
+                     callbacks =
+                       [ (idx, [ if b then Just sources else Nothing | b <- mask ])
+                       | (idx, ParamCallback mask) <- classified
+                       ]
+                 in if null sources || null callbacks
+                      then Nothing
+                      else Just callbacks
+      where
+        alpha_set = unitVarSet alpha
+        isUnsupported ParamUnsupported = True
+        isUnsupported _                = False
+
+    mergePlan :: CallbackPlan -> CallbackPlan -> CallbackPlan
+    mergePlan = foldl' insertOne
+      where
+        insertOne [] entry = [entry]
+        insertOne ((k, slots) : rest) entry@(k', slots')
+          | k == k', equalLength slots slots' =
+              (k, zipWith mergeSlot slots slots') : rest
+          | otherwise = (k, slots) : insertOne rest entry
+
+        mergeSlot Nothing   y         = y
+        mergeSlot x         Nothing   = x
+        mergeSlot (Just xs) (Just ys) = Just (xs ++ ys)
+
+-- | Peel up to @max_vals@ value binders (including invisible dictionaries and
+-- coercions) from a combinator's polymorphic type.
+peelCombType :: Int -> Type -> ([TyVar], [Type], [(Int, Type)], Type)
+peelCombType max_vals = go 0 [] [] []
+  where
+    go !idx tvs preds params ty = case coreFullView ty of
+      ForAllTy _ bndr res ->
+        go idx (binderVar bndr : tvs) preds params res
+      FunTy { ft_af = af, ft_arg = arg, ft_res = res }
+        | idx < max_vals ->
+            if isInvisibleFunArg af
+              then go (idx + 1) tvs (arg : preds) params res
+              else go (idx + 1) tvs preds ((idx, arg) : params) res
+      DepFunTy _ bndr res
+        | idx < max_vals ->
+            go (idx + 1) tvs preds ((idx, varType bndr) : params) res
+      DepDictTy d res
+        | idx < max_vals ->
+            go (idx + 1) tvs (varType d : preds) params res
+      other -> (reverse tvs, reverse preds, reverse params, other)
+
+-- | Check whether @alpha_set@ is safe in the remaining result type of a
+-- combinator: no remaining arrows or contravariant positions may accept
+-- @alpha_set@ inputs.
+safeResultType :: (TyCon -> Bool) -> VarSet -> Type -> Bool
+safeResultType non_pos alpha_set ty
+  | disjointVS alpha_set (tyCoVarsOfType ty) = True
+  | otherwise = case coreFullView ty of
+      FunTy {}    -> False
+      DepFunTy {} -> False
+      DepDictTy {} -> False
+      ForAllTy _ bndr res ->
+        disjointVS alpha_set (tyCoVarsOfType (binderType bndr))
+          && safeResultType non_pos (delVarSet alpha_set (binderVar bndr)) res
+      _ -> checkParamFieldPos non_pos [] alpha_set ty
+
+-- | Classify one value parameter of a combinator with respect to @alpha@.
+classifyParam :: (TyCon -> Bool) -> TyVar -> Type -> ParamAlphaRole
+classifyParam non_pos alpha ty0
+  | disjointVS alpha_set (tyCoVarsOfType ty) = ParamUnrelated
+  | isHeadInVarSet alpha_set ty              = ParamBareAlpha
+  | Just mask <- classifyCallback alpha ty   = ParamCallback mask
+  | TyConApp tc tc_args <- ty
+  , isAlgDataTyCon tc
+  , not (non_pos tc)
+  , equalLength tc_args (tyConTyVars tc)
+  , let sub_idxs =
+          [ i
+          | (i, a) <- zip [0 :: Int ..] tc_args
+          , not (disjointVS alpha_set (tyCoVarsOfType a))
+          ]
+  , not (null sub_idxs)
+  , checkTyConParametric non_pos [] tc sub_idxs
+  , all (\i -> checkParamFieldPos non_pos [] alpha_set (tc_args !! i)) sub_idxs
+  = if isNewTyCon tc then ParamBareAlpha else ParamStrictContainer
+  | otherwise = ParamUnsupported
+  where
+    alpha_set = unitVarSet alpha
+    ty        = coreFullView ty0
+
+-- | Recognise a callback function type whose value arguments are either
+-- unrelated to @alpha@ or bare @alpha u1 ... uk@, and whose constraints and
+-- return type do not mention @alpha@.
+classifyCallback :: TyVar -> Type -> Maybe [Bool]
+classifyCallback alpha = go False []
+  where
+    alpha_set = unitVarSet alpha
+    go seen_arg acc ty = case coreFullView ty of
+      ForAllTy _ bndr res
+        | disjointVS alpha_set (tyCoVarsOfType (binderType bndr))
+        , binderVar bndr /= alpha ->
+            go seen_arg acc res
+      FunTy { ft_af = af, ft_arg = arg, ft_res = res }
+        | isInvisibleFunArg af ->
+            if disjointVS alpha_set (tyCoVarsOfType arg)
+              then go True (False : acc) res
+              else Nothing
+        | disjointVS alpha_set (tyCoVarsOfType arg) ->
+            go True (False : acc) res
+        | isHeadInVarSet alpha_set arg ->
+            go True (True : acc) res
+        | otherwise -> Nothing
+      DepFunTy _ bndr res
+        | let arg = varType bndr
+        , disjointVS alpha_set (tyCoVarsOfType arg) ->
+            go True (False : acc) res
+        | isHeadInVarSet alpha_set (varType bndr) ->
+            go True (True : acc) res
+        | otherwise -> Nothing
+      DepDictTy d res
+        | disjointVS alpha_set (tyCoVarsOfType (varType d)) ->
+            go True (False : acc) res
+        | otherwise -> Nothing
+      res
+        | seen_arg
+        , disjointVS alpha_set (tyCoVarsOfType res)
+        , let mask = reverse acc
+        , or mask ->
+            Just mask
+        | otherwise -> Nothing
+
+-- | Check whether @ty@ is @tv u1 ... uk@ for some @tv@ in @tvs@, with @tvs@
+-- absent from every argument @u1 ... uk@.
+isHeadInVarSet :: VarSet -> Type -> Bool
+isHeadInVarSet tvs ty = case coreFullView ty of
+  TyVarTy tv   -> tv `elemVarSet` tvs
+  AppTy fn arg -> disjointVS tvs (tyCoVarsOfType arg) && isHeadInVarSet tvs fn
+  _            -> False
+
+-- | Check whether algebraic datatype @tc@ is purely parametric and strictly
+-- positive in the parameter positions @idxs@ across all of its constructors
+-- (absent from GADT equalities, constructor theta, existential kinds, type
+-- families, and negative arrow positions).
+checkTyConParametric :: (TyCon -> Bool) -> [(Name, [Int])] -> TyCon -> [Int] -> Bool
+checkTyConParametric non_pos visited tc idxs
+  | not (isAlgDataTyCon tc) || non_pos tc = False
+  | key `elem` visited                    = True
+  | otherwise = all checkCon (tyConDataCons tc)
+  where
+    key     = (tyConName tc, idxs)
+    visited' = key : visited
+    tc_tvs  = tyConTyVars tc
+
+    checkCon dc =
+      let (univ_tvs, ex_tvs, eq_spec, theta, orig_args, _) = dataConFullSig dc
+          dc_pos_tvs = mkVarSet [ tv | (i, tv) <- zip [0 :: Int ..] univ_tvs, i `elem` idxs ]
+          eq_ok =
+            all (\eq -> let (tv, rhs) = eqSpecPair eq
+                        in not (tv `elemVarSet` dc_pos_tvs)
+                           && disjointVS dc_pos_tvs (tyCoVarsOfType rhs)) eq_spec
+            && all (\p -> disjointVS dc_pos_tvs (tyCoVarsOfType p)) (dataConEqSpecPreds dc)
+          theta_ok = all (\p -> disjointVS dc_pos_tvs (tyCoVarsOfType p)) theta
+          ex_ok    = all (\tv -> disjointVS dc_pos_tvs (tyCoVarsOfType (tyVarKind tv))) ex_tvs
+      in equalLength univ_tvs tc_tvs
+         && eq_ok && theta_ok && ex_ok
+         && all (checkParamFieldPos non_pos visited' dc_pos_tvs . scaledThing) orig_args
+
+-- | Check that every occurrence of @pos_tvs@ inside @ty@ is strictly positive
+-- and purely parametric (never under a type family, cast, or left of an arrow).
+checkParamFieldPos :: (TyCon -> Bool) -> [(Name, [Int])] -> VarSet -> Type -> Bool
+checkParamFieldPos non_pos visited pos_tvs ty0
+  | disjointVS pos_tvs (tyCoVarsOfType ty) = True
+  | otherwise = case ty of
+      TyVarTy tv -> tv `elemVarSet` pos_tvs
+      AppTy fn arg ->
+        disjointVS pos_tvs (tyCoVarsOfType arg) && isHeadInVarSet pos_tvs fn
+      FunTy { ft_arg = arg, ft_res = res } ->
+        disjointVS pos_tvs (tyCoVarsOfType arg)
+          && checkParamFieldPos non_pos visited pos_tvs res
+      DepFunTy _ bndr res ->
+        disjointVS pos_tvs (tyCoVarsOfType (varType bndr))
+          && checkParamFieldPos non_pos visited pos_tvs res
+      ForAllTy _ bndr res ->
+        disjointVS pos_tvs (tyCoVarsOfType (binderType bndr))
+          && checkParamFieldPos non_pos visited (delVarSet pos_tvs (binderVar bndr)) res
+      DepDictTy d res ->
+        disjointVS pos_tvs (tyCoVarsOfType (varType d))
+          && checkParamFieldPos non_pos visited pos_tvs res
+      TyConApp tc args
+        | isAlgDataTyCon tc
+        , not (non_pos tc)
+        , equalLength args (tyConTyVars tc)
+        , let sub_idxs =
+                [ i
+                | (i, a) <- zip [0 :: Int ..] args
+                , not (disjointVS pos_tvs (tyCoVarsOfType a))
+                ] ->
+            checkTyConParametric non_pos visited tc sub_idxs
+              && all (\i -> checkParamFieldPos non_pos visited pos_tvs (args !! i)) sub_idxs
+      _ -> False
+  where
+    ty = coreFullView ty0
+
+disjointVS :: VarSet -> VarSet -> Bool
+disjointVS a b = isEmptyVarSet (intersectVarSet a b)
 
 -- | The lambdas of a node, also under casts and ticks: the casts, the
 -- binders and the body. A call of the node passes its arguments to the
@@ -3422,21 +4122,80 @@ isTotalPrimOp op = case op of
   DataToTagSmallOp -> True; DataToTagLargeOp -> True
   _ -> False
 
--- | All 'TyCon's reachable from a coercion: its left and right endpoint kinds
--- (after family normalisation) plus every intermediate axiom and 'TyCon'
--- inside the coercion itself (and any closed-family equations they reach).
-coercionTyCons :: FamInstEnvs -> Coercion -> [TyCon]
-coercionTyCons fam_envs co =
-  reachableTyCons fam_envs (coercionLKind co)
-    ++ reachableTyCons fam_envs (coercionRKind co)
-    ++ reachableFromTyCons fam_envs (nonDetEltsUniqSet (tyConsOfType (CoercionTy co)))
+{- Note [Memoised non-positive coercion reachability]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Checking a cast for non-positive datatypes ('mkCastReason') can run on
+hundreds of coercions in a single dependent module. Each coercion often
+mentions promoted source-table closed type families whose equations refer to
+many other closed families.
+
+Normalising every coercion endpoint and every reachable closed-family equation
+for every cast is redundant when no non-positive datatype and no open type
+family is reachable:
+
+  1. Build a lazy per-module table @risky_memo@ mapping each 'TyCon' in the
+     module universe to whether it is non-positive, an open family, a type
+     synonym, or a closed family whose un-normalised transitive branch closure
+     reaches a non-positive datatype or an open family.
+  2. For each coercion endpoint (after synonym expansion) and for the coercion
+     itself, check @risky_memo@ on its immediate 'TyCon's first. If none is
+     risky, normalisation cannot introduce a non-positive datatype, so skip
+     'normaliseField' completely.
+  3. Only when an immediate 'TyCon' is risky (for example a closed family with
+     one non-positive branch and one positive branch, or an open family) fall
+     back to the exact normalised 'reachableTyCons' check.
+-}
+
+-- | Build a memoised check that reports the first non-positive 'TyCon'
+-- reachable from a coercion (its left and right endpoint kinds after family
+-- normalisation, plus every intermediate axiom and 'TyCon' inside the
+-- coercion itself).
+-- See Note [Memoised non-positive coercion reachability].
+mkCastReason :: FamReachCache -> FamInstEnvs -> (TyCon -> Bool) -> [TyCon] -> Coercion -> Maybe TotalityReason
+mkCastReason fam_cache fam_envs non_pos universe = checkCo
+  where
+    risky_memo = mkNameEnv [ (tyConName tc, computeRisky tc) | tc <- universe ]
+    isRisky tc = fromMaybe (computeRisky tc) (lookupNameEnv risky_memo (tyConName tc))
+
+    computeRisky tc
+      | isAlgDataTyCon tc = non_pos tc
+      | isOpenFamilyTyCon tc || isTypeSynonymTyCon tc = True
+      | isFamilyTyCon tc =
+          any (\t -> non_pos t || isOpenFamilyTyCon t)
+              (nonDetEltsUniqSet (fam_cache tc))
+      | otherwise = False
+
+    badInType ty =
+      let ty' = expandTypeSynonyms ty
+          raw = nonDetEltsUniqSet (tyConsOfType ty')
+      in if not (any isRisky raw)
+           then Nothing
+           else listToMaybe [ NonPositiveType (tyConName tc)
+                            | tc <- reachableTyConsWith fam_cache fam_envs ty', non_pos tc ]
+
+    badInCo co =
+      let raw = nonDetEltsUniqSet (tyConsOfType (CoercionTy co))
+      in if not (any isRisky raw)
+           then Nothing
+           else listToMaybe [ NonPositiveType (tyConName tc)
+                            | tc <- reachableFromTyConsWith fam_cache fam_envs raw, non_pos tc ]
+
+    checkCo co =
+      let l = coercionLKind co
+          r = coercionRKind co
+      in case badInType l of
+           Just rsn -> Just rsn
+           Nothing
+             | l `eqType` r -> badInCo co
+             | otherwise -> case badInType r of
+                 Just rsn -> Just rsn
+                 Nothing  -> badInCo co
 
 -- | A cast through a non-positive datatype is a positivity obligation.
--- See Note [Totality of desugared Core].
+-- See Note [Totality of desugared Core] and
+-- Note [Memoised non-positive coercion reachability].
 castReason :: ClassifyCtx -> Coercion -> Maybe TotalityReason
-castReason ctx co =
-  listToMaybe [ NonPositiveType (tyConName tc)
-              | tc <- coercionTyCons (cc_fam_envs ctx) co, cc_non_pos ctx tc ]
+castReason = cc_cast_reason
 
 -- | The class constraint that a dictionary function gives.
 dfunHead :: Type -> Type
@@ -3489,11 +4248,11 @@ isAlgDataTyCon tc =
 -- | Compute the mutually recursive algebraic datatype SCCs reachable within
 -- the same unit from a seed list of 'TyCon's (covering both local and
 -- same-unit imported datatypes, including @hs-boot@ cycles).
-computeDatatypeSccs :: FamInstEnvs -> [TyCon] -> NameEnv ([TyCon], NameSet)
-computeDatatypeSccs fam_envs seeds = mkNameEnv
+computeDatatypeSccs :: FamReachCache -> FamInstEnvs -> [TyCon] -> NameEnv ([TyCon], NameSet)
+computeDatatypeSccs fam_cache fam_envs seeds = mkNameEnv
   [ (tyConName t, (ts, names))
   | scc <- stronglyConnCompFromEdgedVerticesUniq
-             [ DigraphNode t (tyConName t) (map tyConName next) | (t, next) <- reached ]
+             [ DigraphNode t (tyConName t) (map tyConName next) | (t, next) <- refined_reached ]
   , let ts    = flattenSCC scc
         names = mkNameSet (map tyConName ts)
   , t <- ts
@@ -3504,20 +4263,106 @@ computeDatatypeSccs fam_envs seeds = mkNameEnv
     go seen (t : ts)
       | tyConName t `elemNameSet` seen = go seen ts
       | otherwise =
-          let next = [ t' | t' <- fieldTyCons t, isAlgDataTyCon t', sameUnit t t' ]
+          let next = fastNext t
           in (t, next) : go (extendNameSet seen (tyConName t)) (next ++ ts)
+
+    -- First compute SCCs using the fast un-normalised closed-family closure.
+    -- Only refine a multi-member SCC when one of its members has a family
+    -- subterm or cast whose over-approximated closure hits another SCC member.
+    coarse_sccs = stronglyConnCompFromEdgedVerticesUniq
+      [ DigraphNode t (tyConName t) (map tyConName next) | (t, next) <- reached ]
+    needs_refine = mkNameEnv
+      [ (tyConName t, scc_set)
+      | CyclicSCC ts@(_ : _ : _) <- coarse_sccs
+      , let scc_set = mkNameSet (map tyConName ts)
+      , t <- ts
+      , any (fieldNeedsRefine scc_set t) (conTys t)
+      ]
+    refined_reached
+      | isEmptyNameEnv needs_refine = reached
+      | otherwise =
+          [ case lookupNameEnv needs_refine (tyConName t) of
+              Just scc_set -> (t, refineNext scc_set t)
+              Nothing      -> (t, next)
+          | (t, next) <- reached
+          ]
 
     sameUnit t t' =
       fmap moduleUnit (nameModule_maybe (tyConName t))
         == fmap moduleUnit (nameModule_maybe (tyConName t'))
 
-    fieldTyCons t =
-      [ t'
+    conTys t =
+      [ ty
       | dc <- tyConDataCons t
       , let (_, _, _, theta, orig_args, _) = dataConFullSig dc
       , ty <- dataConEqSpecPreds dc ++ theta ++ map scaledThing orig_args
-      , t' <- reachableTyCons fam_envs ty
       ]
+
+    fastNext t =
+      [ t'
+      | t' <- nonDetEltsUniqSet $ unionManyUniqSets
+                [ let ty' = expandTypeSynonyms ty
+                      raw = nonDetEltsUniqSet (tyConsOfType ty')
+                      fast = reachableFromTyConsSetWith fam_cache raw
+                  in if any isOpenFamilyTyCon (nonDetEltsUniqSet fast)
+                       then mkUniqSet (reachableTyConsWith fam_cache fam_envs ty')
+                       else fast
+                | ty <- conTys t
+                ]
+      , isAlgDataTyCon t'
+      , sameUnit t t'
+      ]
+
+    fieldNeedsRefine scc_set t ty =
+      let ty' = expandTypeSynonyms ty
+      in any (\t' -> isAlgDataTyCon t' && t' /= t && tyConName t' `elemNameSet` scc_set)
+             (nonDetEltsUniqSet (tyConsUnderFamily fam_cache ty'))
+
+    refineNext scc_set t =
+      [ t'
+      | t' <- nonDetEltsUniqSet $ unionManyUniqSets
+                [ let ty' = expandTypeSynonyms ty
+                      raw = nonDetEltsUniqSet (tyConsOfType ty')
+                      fast = reachableFromTyConsSetWith fam_cache raw
+                      needs_norm =
+                        any isOpenFamilyTyCon (nonDetEltsUniqSet fast)
+                          || any (\u -> isAlgDataTyCon u && u /= t && tyConName u `elemNameSet` scc_set)
+                                 (nonDetEltsUniqSet (tyConsUnderFamily fam_cache ty'))
+                  in if needs_norm
+                       then mkUniqSet (reachableTyConsWith fam_cache fam_envs ty')
+                       else fast
+                | ty <- conTys t
+                ]
+      , isAlgDataTyCon t'
+      , sameUnit t t'
+      ]
+
+-- | Collect the 'TyCon's reachable from any type-family subterm or cast inside
+-- a synonym-expanded type. Normalisation can add or remove a 'TyCon' only if
+-- that 'TyCon' belongs to this set.
+tyConsUnderFamily :: FamReachCache -> Type -> UniqSet TyCon
+tyConsUnderFamily fam_cache = go
+  where
+    go ty = case coreFullView ty of
+      TyConApp tc args
+        | isFamilyTyCon tc
+        -> reachableFromTyConsSetWith fam_cache
+             (tc : nonDetEltsUniqSet (tyConsOfTypes args))
+        | otherwise
+        -> unionManyUniqSets (map go args)
+      AppTy f a -> go f `unionUniqSets` go a
+      FunTy _ _ w a b -> go w `unionUniqSets` go a `unionUniqSets` go b
+      ForAllTy _ bndr body -> go (binderType bndr) `unionUniqSets` go body
+      DepFunTy _ b body -> go (varType b) `unionUniqSets` go (idMult b) `unionUniqSets` go body
+      ExistsTy _ tv body -> go (varType tv) `unionUniqSets` go body
+      DepDictTy b body -> go (varType b) `unionUniqSets` go body
+      CastTy t co ->
+        go t `unionUniqSets`
+          reachableFromTyConsSetWith fam_cache (nonDetEltsUniqSet (tyConsOfType (CoercionTy co)))
+      TermAppTy _ arg -> go arg
+      ClassAppTy _ insts dict operand kind ->
+        unionManyUniqSets (map go (dict : operand : kind : insts))
+      _ -> emptyUniqSet
 
 -- | Is a TyCon not strictly positive? Local and same-unit imported datatypes
 -- share one SCC graph so cross-module @hs-boot@ cycles are detected. Any
@@ -3525,24 +4370,46 @@ computeDatatypeSccs fam_envs seeds = mkNameEnv
 -- computes its SCC on demand. The table is lazy, so each TyCon in the
 -- universe is analysed at most once.
 -- See Note [Positivity through type families and indices].
-nonPositiveTyCon :: FamInstEnvs -> Module -> NameSet -> [TyCon] -> TyCon -> Bool
-nonPositiveTyCon fam_envs this_mod local_non_pos universe = \tc ->
+nonPositiveTyCon :: FamReachCache -> FamInstEnvs -> Module -> NameSet
+                 -> NameEnv ([TyCon], NameSet) -> [TyCon] -> TyCon -> Bool
+nonPositiveTyCon fam_cache fam_envs this_mod local_non_pos scc_env universe = \tc ->
   fromMaybe (compute tc) (lookupNameEnv memo (tyConName tc))
   where
     memo = mkNameEnv [ (tyConName tc, compute tc) | tc <- universe ]
+    -- Lazily cache per-TyCon eq-spec cleanliness across all members of each SCC.
+    eq_specs_memo = mkNameEnv
+      [ ( tyConName m
+        , not (any (mentionsTyConsWith fam_cache fam_envs scc_names)
+                   (concatMap dataConEqSpecPreds (tyConDataCons m)))
+        )
+      | (scc_members, scc_names) <- nonDetNameEnvElts scc_env
+      , m <- scc_members
+      ]
     compute tc
       | isLocal tc = tyConName tc `elemNameSet` local_non_pos
       | not (isAlgDataTyCon tc) = False
       | otherwise =
-          let scc_names = snd (sccOf tc)
-          in not (isStrictlyPositiveDatatype fam_envs scc_names tc)
+          let (scc_names, eq_clean) = sccOf tc
+          in not (isStrictlyPositiveDatatype fam_cache fam_envs eq_clean scc_names tc)
 
     isLocal tc = nameModule_maybe (tyConName tc) == Just this_mod
-    scc_env = computeDatatypeSccs fam_envs universe
     sccOf tc = case lookupNameEnv scc_env (tyConName tc) of
-      Just entry -> entry
-      Nothing    -> fromMaybe ([tc], unitNameSet (tyConName tc))
-                      (lookupNameEnv (computeDatatypeSccs fam_envs [tc]) (tyConName tc))
+      Just (_, nms) -> (nms, eq_specs_memo)
+      Nothing ->
+        let (ms, nms) = fromMaybe ([tc], unitNameSet (tyConName tc))
+                          (lookupNameEnv (computeDatatypeSccs fam_cache fam_envs [tc]) (tyConName tc))
+        in (nms, mkEqSpecsClean fam_cache fam_envs ms nms)
+
+-- | Lazily compute, for each member of a datatype SCC, whether its GADT
+-- equality specs avoid reaching any member of the SCC or any opaque family.
+mkEqSpecsClean :: FamReachCache -> FamInstEnvs -> [TyCon] -> NameSet -> NameEnv Bool
+mkEqSpecsClean fam_cache fam_envs scc_members scc_names = mkNameEnv
+  [ ( tyConName m
+    , not (any (mentionsTyConsWith fam_cache fam_envs scc_names)
+               (concatMap dataConEqSpecPreds (tyConDataCons m)))
+    )
+  | m <- scc_members
+  ]
 
 -- | Find the data and newtype declarations of the module that contain a
 -- non-strictly-positive recursive occurrence, including mutual recursion
@@ -3556,13 +4423,14 @@ findNonPositiveDatatypes fam_envs this_mod tcs =
   , let (scc_members, scc_names) =
           fromMaybe ([tc], unitNameSet (tyConName tc))
                     (lookupNameEnv scc_env (tyConName tc))
+        eq_clean = mkEqSpecsClean fam_cache fam_envs scc_members scc_names
         -- Report a local datatype if it fails strict positivity itself, or if
         -- a non-local mutually recursive partner (via hs-boot) fails strict
         -- positivity in their shared SCC.
-        fails_itself = not (isStrictlyPositiveDatatype fam_envs scc_names tc)
+        fails_itself = not (isStrictlyPositiveDatatype fam_cache fam_envs eq_clean scc_names tc)
         fails_imported_partner =
           any (\m -> nameModule_maybe (tyConName m) /= Just this_mod
-                     && not (isStrictlyPositiveDatatype fam_envs scc_names m))
+                     && not (isStrictlyPositiveDatatype fam_cache fam_envs eq_clean scc_names m))
               scc_members
   , fails_itself || fails_imported_partner
   ]
@@ -3575,7 +4443,8 @@ findNonPositiveDatatypes fam_envs this_mod tcs =
       , isAlgDataTyCon tc
       , nameModule_maybe (tyConName tc) == Just this_mod
       ]
-    scc_env = computeDatatypeSccs fam_envs local_tcs
+    fam_cache = mkFamReachCache fam_envs local_tcs
+    scc_env = computeDatatypeSccs fam_cache fam_envs local_tcs
 
 {- Note [Positivity through type families and indices]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -3632,37 +4501,165 @@ constructor. A syntactic search is not enough:
     check sees the parameters that the container's arguments carry, also for
     an imported container. The constructor's existential variables stay.
 
+  * A higher-order container such as @FieldStep lit red ord es es'@ can take
+    a partially applied recursive TyCon (such as @RStep@ or
+    @PrimFieldReduction sig@) as a parameter. The supplied prefix arguments
+    must satisfy the recursive occurrence rules, and the container parameter
+    becomes an active recursive variable. Inside the container's constructors,
+    any application headed by an active recursive variable requires all
+    arguments to carry no recursive or risky variables.
+
+  * Container arguments that carry only a bare first-order risky existential
+    variable (not tied to a recursive TyCon, constraint, or higher-kinded
+    existential) stay in the risky set inside the container instead of being
+    promoted to recursive variables. That keeps negative positions and
+    compound arguments rejected while allowing strictly positive indexed
+    fields such as @red x x'@ in non-recursive polymorphic GADTs.
+
 The normalisation uses a fuel bound, so that a looping family cannot make
 the check loop.
 -}
+
+-- | Memoised map from a closed type family 'TyCon' to the deduplicated set of
+-- 'TyCon's reachable through its equations.
+type FamReachCache = TyCon -> UniqSet TyCon
+
+-- | Build a per-module closed-family reachability cache covering all closed
+-- families reachable from @seeds@ and from the constructor signatures of
+-- same-unit algebraic datatypes reachable from @seeds@. Each closed-family
+-- equation RHS is expanded and scanned at most once.
+mkFamReachCache :: FamInstEnvs -> [TyCon] -> FamReachCache
+mkFamReachCache fam_envs seeds = \tc ->
+  fromMaybe (reachableFromTyConsSet fam_envs [tc]) (lookupNameEnv fam_env (tyConName tc))
+  where
+    -- Collect initial closed families from @seeds@ and same-unit datatype fields.
+    seed_fams = collectFams emptyNameSet emptyNameSet seeds []
+
+    collectFams _ _ [] acc = acc
+    collectFams seen_d seen_f (tc : rest) acc
+      | isFamilyTyCon tc =
+          if tyConName tc `elemNameSet` seen_f
+            then collectFams seen_d seen_f rest acc
+            else collectFams seen_d (extendNameSet seen_f (tyConName tc)) rest (tc : acc)
+      | isAlgDataTyCon tc
+      , not (tyConName tc `elemNameSet` seen_d) =
+          let u = fmap moduleUnit (nameModule_maybe (tyConName tc))
+              raw_tcs = nonDetEltsUniqSet $ tyConsOfTypes
+                [ expandTypeSynonyms ty
+                | dc <- tyConDataCons tc
+                , let (_, _, _, theta, orig_args, _) = dataConFullSig dc
+                , ty <- dataConEqSpecPreds dc ++ theta ++ map scaledThing orig_args
+                ]
+              more = [ t' | t' <- raw_tcs
+                          , isFamilyTyCon t'
+                            || (isAlgDataTyCon t'
+                                && fmap moduleUnit (nameModule_maybe (tyConName t')) == u) ]
+          in collectFams (extendNameSet seen_d (tyConName tc)) seen_f (more ++ rest) acc
+      | otherwise = collectFams seen_d seen_f rest acc
+
+    -- Build the closed-family dependency graph once.
+    fam_graph = buildGraph emptyNameSet seed_fams
+    buildGraph _ [] = []
+    buildGraph seen (fam : fams)
+      | tyConName fam `elemNameSet` seen = buildGraph seen fams
+      | otherwise =
+          let direct = directFamTyCons fam_envs fam
+              next_fams = [ tc | tc <- nonDetEltsUniqSet direct
+                               , isFamilyTyCon tc, tyConName tc /= tyConName fam ]
+          in (fam, direct, next_fams)
+               : buildGraph (extendNameSet seen (tyConName fam)) (next_fams ++ fams)
+
+    fam_sccs = stronglyConnCompFromEdgedVerticesUniq
+      [ DigraphNode (fam, direct, next_fams) (tyConName fam) (map tyConName next_fams)
+      | (fam, direct, next_fams) <- fam_graph
+      ]
+
+    -- Fold SCCs in reverse topological order so downstream families are already cached.
+    fam_env = foldl' addScc emptyNameEnv fam_sccs
+      where
+        addScc env scc =
+          let members = flattenSCC scc
+              combined = unionManyUniqSets $
+                [ mkUniqSet [fam] `unionUniqSets` direct
+                | (fam, direct, _) <- members ]
+                ++ [ cached
+                   | (_, _, nexts) <- members
+                   , nxt <- nexts
+                   , Just cached <- [lookupNameEnv env (tyConName nxt)]
+                   ]
+          in extendNameEnvList env [ (tyConName fam, combined) | (fam, _, _) <- members ]
+
+-- | Direct 'TyCon's mentioned by the equations of a closed type family.
+directFamTyCons :: FamInstEnvs -> TyCon -> UniqSet TyCon
+directFamTyCons fam_envs fam =
+  unionManyUniqSets
+    [ let raw_set = tyConsOfType ty
+      in if any isOpenFamilyTyCon (nonDetEltsUniqSet raw_set)
+           then tyConsOfType (normaliseField fam_envs ty) `unionUniqSets` raw_set
+           else raw_set
+    | branch <- closedFamilyBranches fam
+    , let ty = expandTypeSynonyms (coAxBranchRHS branch)
+    ]
 
 -- | Normalise the type families of a constructor field.
 -- See Note [Positivity through type families and indices].
 normaliseField :: FamInstEnvs -> Type -> Type
 normaliseField fam_envs ty =
-  reductionReducedType (normaliseTypeWithFuel 64 fam_envs Nominal (expandTypeSynonyms ty))
+  let ty' = expandTypeSynonyms ty
+  in if any isFamilyTyCon (nonDetEltsUniqSet (tyConsOfType ty'))
+       then reductionReducedType (normaliseTypeWithFuel 64 fam_envs Nominal ty')
+       else ty'
+
+-- | Normalise only if the outer head is a type family application.
+whnfField :: FamInstEnvs -> Type -> Type
+whnfField fam_envs ty = case splitAppTys (coreFullView ty) of
+  (fun, _) | Just tc <- tyConAppTyCon_maybe (coreFullView fun)
+           , isFamilyTyCon tc
+           -> normaliseField fam_envs ty
+  _        -> ty
 
 -- | The TyCons that a type mentions after normalisation, including the TyCons
 -- on the right-hand sides of the closed family equations that it reaches.
 -- See Note [Positivity through type families and indices].
-reachableTyCons :: FamInstEnvs -> Type -> [TyCon]
-reachableTyCons fam_envs ty0 =
-  reachableFromTyCons fam_envs (nonDetEltsUniqSet (tyConsOfType (normaliseField fam_envs ty0)))
+reachableTyConsWith :: FamReachCache -> FamInstEnvs -> Type -> [TyCon]
+reachableTyConsWith fam_cache fam_envs ty0 =
+  reachableFromTyConsWith fam_cache fam_envs
+    (nonDetEltsUniqSet (tyConsOfType (normaliseField fam_envs ty0)))
 
--- | Expand an initial list of 'TyCon's by following the right-hand sides of
--- any closed type families they reach.
-reachableFromTyCons :: FamInstEnvs -> [TyCon] -> [TyCon]
-reachableFromTyCons fam_envs initial_tcs =
-  let fams0 = [ tc | tc <- initial_tcs, isFamilyTyCon tc ]
-      seen0 = mkNameSet (map tyConName fams0)
-  in go seen0 (concatMap familyRhss fams0) initial_tcs
+-- | Cached variant of 'reachableFromTyConsSet' returning a 'UniqSet'.
+reachableFromTyConsSetWith :: FamReachCache -> [TyCon] -> UniqSet TyCon
+reachableFromTyConsSetWith fam_cache initial_tcs =
+  unionManyUniqSets (mkUniqSet initial_tcs : [ fam_cache tc | tc <- initial_tcs, isFamilyTyCon tc ])
+
+-- | Expand an initial list of 'TyCon's using the per-module closed-family
+-- reachability cache.
+reachableFromTyConsWith :: FamReachCache -> FamInstEnvs -> [TyCon] -> [TyCon]
+reachableFromTyConsWith fam_cache _ initial_tcs =
+  nonDetEltsUniqSet (reachableFromTyConsSetWith fam_cache initial_tcs)
+
+-- | Set-returning uncached closed-family reachability fallback.
+reachableFromTyConsSet :: FamInstEnvs -> [TyCon] -> UniqSet TyCon
+reachableFromTyConsSet fam_envs initial_tcs =
+  go seen0 (concatMap familyRhss fams0) (mkUniqSet initial_tcs)
   where
+    fams0 = [ tc | tc <- initial_tcs, isFamilyTyCon tc ]
+    seen0 = mkNameSet (map tyConName fams0)
+
     go _ [] acc = acc
     go seen (ty : tys) acc =
-      let tcs   = nonDetEltsUniqSet (tyConsOfType (normaliseField fam_envs ty))
-          fams  = [ tc | tc <- tcs, isFamilyTyCon tc, not (tyConName tc `elemNameSet` seen) ]
-          seen' = extendNameSetList seen (map tyConName fams)
-      in go seen' (concatMap familyRhss fams ++ tys) (tcs ++ acc)
+      let raw_set = tyConsOfType ty
+          -- Closed family applications in a branch RHS are already traversed
+          -- transitively via 'familyRhss', and synonyms are already expanded.
+          -- Only normalise the RHS when it mentions an open family.
+          tc_set
+            | any isOpenFamilyTyCon (nonDetEltsUniqSet raw_set)
+            = tyConsOfType (normaliseField fam_envs ty) `unionUniqSets` raw_set
+            | otherwise
+            = raw_set
+          new_tcs = nonDetEltsUniqSet (tc_set `minusUniqSet` acc)
+          fams    = [ tc | tc <- new_tcs, isFamilyTyCon tc, not (tyConName tc `elemNameSet` seen) ]
+          seen'   = extendNameSetList seen (map tyConName fams)
+      in go seen' (concatMap familyRhss fams ++ tys) (acc `unionUniqSets` tc_set)
 
     familyRhss fam = map (expandTypeSynonyms . coAxBranchRHS) (closedFamilyBranches fam)
 
@@ -3686,104 +4683,204 @@ isOpaqueFamily tc =
 -- and @UTerm n@ with @n :: Nat@ cannot.
 -- See Note [Positivity through type families and indices].
 kindHoldsTypes :: Kind -> Bool
-kindHoldsTypes = go emptyNameSet
+kindHoldsTypes = fst . kindHoldsTypesState emptyNameSet
+
+-- | Variant of 'kindHoldsTypes' that threads a set of nullary algebraic
+-- 'TyCon's already proven not to hold types across repeated checks.
+kindHoldsTypesState :: NameSet -> Kind -> (Bool, NameSet)
+kindHoldsTypesState known_safe k0 = case go emptyNameSet known_safe k0 of
+  (True, _)      -> (True, known_safe)
+  res@(False, _) -> res
   where
-    go :: NameSet -> Kind -> Bool
-    go seen k = case coreFullView k of
-      TyVarTy tv -> go seen (varType tv)
+    -- @seen@ tracks parameterised algebraic TyCons on the current path;
+    -- @no_types@ tracks nullary algebraic TyCons already proven not to hold
+    -- types within this traversal, avoiding exponential re-walks of mutually
+    -- recursive first-order syntax datatypes.
+    go :: NameSet -> NameSet -> Kind -> (Bool, NameSet)
+    go seen no_types k = case coreFullView k of
+      TyVarTy tv -> go seen no_types (varType tv)
 
       TyConApp tc args
         | isTypeTc tc || isFamilyTyCon tc || isClassTyCon tc
           || isAbstractTyCon tc || isTypeSynonymTyCon tc
-        -> True
+        -> (True, no_types)
         | isAlgTyCon tc
-        -> if tyConName tc `elemNameSet` seen
-           then any (go seen) args
-           else let seen' = extendNameSet seen (tyConName tc)
-                in any (conHoldsTypes seen' args) (tyConDataCons tc)
+        -> if null args
+             then if tyConName tc `elemNameSet` no_types
+                    then (False, no_types)
+                    else let no_types' = extendNameSet no_types (tyConName tc)
+                         in anyState (conHoldsTypes seen []) no_types' (tyConDataCons tc)
+             else if tyConName tc `elemNameSet` seen
+                    then anyState (go seen) no_types args
+                    else let seen' = extendNameSet seen (tyConName tc)
+                         in anyState (conHoldsTypes seen' args) no_types (tyConDataCons tc)
         | otherwise
-        -> any (go seen) args
+        -> anyState (go seen) no_types args
 
-      AppTy f a -> go seen f || go seen a
+      AppTy f a -> orState (go seen) no_types f a
 
-      FunTy { ft_arg = arg, ft_res = res } -> go seen arg || go seen res
+      FunTy { ft_arg = arg, ft_res = res } -> orState (go seen) no_types arg res
 
-      ForAllTy _ bndr body -> go seen (binderType bndr) || go seen body
+      ForAllTy _ bndr body -> orState (go seen) no_types (binderType bndr) body
 
-      DepFunTy _ b body -> go seen (varType b) || go seen body
+      DepFunTy _ b body -> orState (go seen) no_types (varType b) body
 
-      ExistsTy _ tv body -> go seen (varType tv) || go seen body
+      ExistsTy _ tv body -> orState (go seen) no_types (varType tv) body
 
-      DepDictTy b body -> go seen (varType b) || go seen body
+      DepDictTy b body -> orState (go seen) no_types (varType b) body
 
-      CastTy t _ -> go seen t
+      CastTy t _ -> go seen no_types t
 
-      LitTy _ -> False
+      LitTy _ -> (False, no_types)
 
-      CoercionTy _ -> False
+      CoercionTy _ -> (False, no_types)
 
-      TermVarTy v -> go seen (varType v)
+      TermVarTy v -> go seen no_types (varType v)
 
-      TermAppTy f arg -> go seen (varType f) || go seen arg
+      TermAppTy f arg -> orState (go seen) no_types (varType f) arg
 
       ClassAppTy _ insts dict operand kind ->
-        any (go seen) insts || go seen dict || go seen operand || go seen kind
+        anyState (go seen) no_types (dict : operand : kind : insts)
 
     isTypeTc tc = tc `hasKey` tYPETyConKey || tc `hasKey` cONSTRAINTTyConKey
 
-    conHoldsTypes :: NameSet -> [Type] -> DataCon -> Bool
-    conHoldsTypes seen' args dc =
+    orState f st x y = case f st x of
+      res@(True, _) -> res
+      (False, st')  -> f st' y
+
+    anyState _ st [] = (False, st)
+    anyState f st (x : xs) = case f st x of
+      res@(True, _) -> res
+      (False, st')  -> anyState f st' xs
+
+    conHoldsTypes :: NameSet -> [Type] -> NameSet -> DataCon -> (Bool, NameSet)
+    conHoldsTypes seen' args no_types dc =
       let (univ_tvs, ex_tvs, _, _, orig_args, _) = dataConFullSig dc
           (univ_args, extra_args) = splitAt (length univ_tvs) args
           (bound_tvs, bound_args) = unzip
             [ (tv, arg) | (tv, arg) <- zip univ_tvs univ_args
                         , not (isCoercionTy arg) ]
           rem_univ_tvs = drop (length univ_args) univ_tvs
-          src_fvs = tyCoVarsOfTypes (map varType rem_univ_tvs
-                                     ++ map varType ex_tvs
-                                     ++ map scaledThing orig_args)
-          subst0 = extendSubstInScopeSetFromSource
-                     (mkTvSubstPrs (zip bound_tvs bound_args)) src_fvs
-          (subst1, rem_univ_tvs') = substVarBndrs subst0 rem_univ_tvs
-          (subst2, ex_tvs') = substVarBndrs subst1 ex_tvs
-      in any (go seen' . varType) rem_univ_tvs'
-           || any (go seen' . varType) ex_tvs'
-           || any (go seen' . substTy subst2 . scaledThing) orig_args
-           || any (go seen') extra_args
+          tys_to_check
+            | null bound_tvs
+            = map varType rem_univ_tvs
+                ++ map varType ex_tvs
+                ++ map scaledThing orig_args
+                ++ extra_args
+            | otherwise
+            = let src_fvs = tyCoVarsOfTypes (map varType rem_univ_tvs
+                                             ++ map varType ex_tvs
+                                             ++ map scaledThing orig_args)
+                  subst0 = extendSubstInScopeSetFromSource
+                             (mkTvSubstPrs (zip bound_tvs bound_args)) src_fvs
+                  (subst1, rem_univ_tvs') = substVarBndrs subst0 rem_univ_tvs
+                  (subst2, ex_tvs') = substVarBndrs subst1 ex_tvs
+              in map varType rem_univ_tvs'
+                   ++ map varType ex_tvs'
+                   ++ map (substTy subst2 . scaledThing) orig_args
+                   ++ extra_args
+      in anyState (go seen') no_types tys_to_check
+
+-- | Does @ty@ contain a non-family, non-synonym 'TyCon' in @rec_tcs@ outside
+-- any type-family application or coercion? Normalisation cannot remove such
+-- an occurrence.
+hasDirectRecTyCon :: NameSet -> Type -> Bool
+hasDirectRecTyCon rec_tcs = go
+  where
+    go ty = case coreFullView ty of
+      TyConApp tc args
+        | isFamilyTyCon tc || isTypeSynonymTyCon tc -> False
+        | tyConName tc `elemNameSet` rec_tcs        -> True
+        | otherwise                                 -> any go args
+      FunTy _ _ w a b       -> go w || go a || go b
+      AppTy f a             -> go f || go a
+      ForAllTy _ bndr b     -> go (binderType bndr) || go b
+      DepFunTy _ bndr b     -> go (varType bndr) || go (idMult bndr) || go b
+      ExistsTy _ tv b       -> go (varType tv) || go b
+      DepDictTy d b         -> go (varType d) || go b
+      CastTy t _            -> go t
+      TermAppTy _ a         -> go a
+      ClassAppTy _ is d o k -> go d || go o || go k || any go is
+      _                     -> False
 
 -- | Does a type reach one of the given TyCons, or an opaque family?
-mentionsTyCons :: FamInstEnvs -> NameSet -> Type -> Bool
-mentionsTyCons fam_envs rec_tcs ty =
-  any (\tc -> tyConName tc `elemNameSet` rec_tcs || isOpaqueFamily tc)
-      (reachableTyCons fam_envs ty)
+mentionsTyConsWith :: FamReachCache -> FamInstEnvs -> NameSet -> Type -> Bool
+mentionsTyConsWith fam_cache fam_envs rec_tcs ty
+  | hasDirectRecTyCon rec_tcs ty = True
+  | otherwise =
+      let ty' = expandTypeSynonyms ty
+      in hasDirectRecTyCon rec_tcs ty'
+           || let fast = nonDetEltsUniqSet $
+                    reachableFromTyConsSetWith fam_cache (nonDetEltsUniqSet (tyConsOfType ty'))
+              in any (\tc -> tyConName tc `elemNameSet` rec_tcs || isOpaqueFamily tc || isOpenFamilyTyCon tc) fast
+                   && any (\tc -> tyConName tc `elemNameSet` rec_tcs || isOpaqueFamily tc)
+                          (reachableTyConsWith fam_cache fam_envs ty')
+
+-- | Does a kind contain a function or quantifier arrow?
+hasHigherKinded :: Kind -> Bool
+hasHigherKinded k = case coreFullView k of
+  FunTy {}        -> True
+  ForAllTy {}     -> True
+  DepFunTy {}     -> True
+  TyConApp _ args -> any hasHigherKinded args
+  AppTy f a       -> hasHigherKinded f || hasHigherKinded a
+  CastTy t _      -> hasHigherKinded t
+  _               -> False
 
 -- | Check that every constructor of a data or newtype declaration is strictly
 -- positive with respect to its mutually recursive SCC.
-isStrictlyPositiveDatatype :: FamInstEnvs -> NameSet -> TyCon -> Bool
-isStrictlyPositiveDatatype fam_envs scc_names tc =
-  all strictlyPositiveCon (tyConDataCons tc)
+isStrictlyPositiveDatatype :: FamReachCache -> FamInstEnvs -> NameEnv Bool
+                           -> NameSet -> TyCon -> Bool
+isStrictlyPositiveDatatype fam_cache fam_envs scc_eq_specs_clean scc_names tc =
+  fromMaybe True (lookupNameEnv scc_eq_specs_clean (tyConName tc))
+    && go_dcs emptyNameSet (tyConDataCons tc)
   where
-    strictlyPositiveCon :: DataCon -> Bool
-    strictlyPositiveCon dc =
+    go_dcs _ [] = True
+    go_dcs safe0 (dc : dcs) = case strictlyPositiveCon safe0 dc of
+      (True, safe1) -> go_dcs safe1 dcs
+      (False, _)    -> False
+
+    strictlyPositiveCon :: NameSet -> DataCon -> (Bool, NameSet)
+    strictlyPositiveCon safe0 dc =
       let (_, ex_tvs, _, theta, orig_args, _) = dataConFullSig dc
-          constraints = dataConEqSpecPreds dc ++ theta
-          risky = mkVarSet [ tv | tv <- ex_tvs, kindHoldsTypes (tyVarKind tv) ]
+          collect_risky (s, acc) tv = case kindHoldsTypesState s (tyVarKind tv) of
+            (True, s')  -> (s', tv : acc)
+            (False, s') -> (s', acc)
+          (safe1, risky_list) = foldl' collect_risky (safe0, []) ex_tvs
+          risky = mkVarSet risky_list
+          hk_risky = [ tv | tv <- risky_list, hasHigherKinded (tyVarKind tv) ]
           -- An existential variable that appears alongside a recursive TyCon
-          -- inside a non-recursive container field (such as @b :~: S@) can be
-          -- equated to the recursive datatype itself, so treat it as carrying
-          -- a recursive occurrence across all fields of the constructor.
-          eq_risky = mkVarSet
-            [ tv
-            | arg <- orig_args
-            , let ty = normaliseField fam_envs (scaledThing arg)
-            , not (isDirectRecApp ty)
-            , mentionsTyCons fam_envs scc_names ty
-            , tv <- ex_tvs
-            , tv `elemVarSet` risky
-            , tv `elemVarSet` tyCoVarsOfType ty
-            ]
-      in not (any (mentionsTyCons fam_envs scc_names) constraints)
-           && all (strictlyPositiveInSet fam_envs scc_names eq_risky risky . scaledThing) orig_args
+          -- inside a non-recursive container field (such as @b :~: S@), in a
+          -- constructor constraint @theta@ (such as @Typeable xs@ or an
+          -- equality), or alongside a higher-kinded risky variable in a field
+          -- can be equated to a recursive or higher-kinded type, so treat it
+          -- as carrying a recursive occurrence across all fields.
+          eq_risky
+            | isEmptyVarSet risky = emptyVarSet
+            | otherwise =
+                let theta_fvs = tyCoVarsOfTypes theta
+                    arg_infos =
+                      [ (ty, tyCoVarsOfType ty)
+                      | arg <- orig_args
+                      , let raw = scaledThing arg
+                      , not (isEmptyVarSet (tyCoVarsOfType raw `intersectVarSet` risky))
+                      , let ty = normaliseField fam_envs raw
+                      ]
+                in mkVarSet
+                  [ tv
+                  | tv <- risky_list
+                  , tv `elemVarSet` theta_fvs
+                    || any (\(ty, fvs) ->
+                         tv `elemVarSet` fvs
+                            && ((not (isDirectRecApp ty) && mentionsTyConsWith fam_cache fam_envs scc_names ty)
+                                || (not (hasHigherKinded (tyVarKind tv))
+                                    && any (`elemVarSet` fvs) hk_risky)))
+                           arg_infos
+                  ]
+          ok = not (any (mentionsTyConsWith fam_cache fam_envs scc_names) theta)
+                 && all (strictlyPositiveInSet fam_cache fam_envs scc_eq_specs_clean safe1 scc_names eq_risky risky . scaledThing)
+                        orig_args
+      in (ok, safe1)
 
     isDirectRecApp ty = case tyConAppTyCon_maybe (coreFullView ty) of
       Just hd -> tyConName hd `elemNameSet` scc_names
@@ -3877,95 +4974,161 @@ paramPositiveInTyCon fam_envs rec_tcs tc param_tv =
 -- container argument; and that no variable in @initial_risky_tvs@ occurs there
 -- either. A risky variable in a strictly positive position is harmless.
 -- See Note [Positivity through type families and indices].
-strictlyPositiveInSet :: FamInstEnvs -> NameSet -> VarSet -> VarSet -> Type -> Bool
-strictlyPositiveInSet fam_envs initial_rec_tcs initial_pos_tvs initial_risky_tvs ty_in =
-  go initial_rec_tcs initial_pos_tvs initial_risky_tvs (normaliseField fam_envs ty_in)
+strictlyPositiveInSet :: FamReachCache -> FamInstEnvs -> NameEnv Bool -> NameSet
+                      -> NameSet -> VarSet -> VarSet -> Type -> Bool
+strictlyPositiveInSet fam_cache fam_envs scc_eq_specs_clean safe_kinds
+                      initial_rec_tcs initial_pos_tvs initial_risky_tvs ty_in =
+  go True initial_rec_tcs initial_pos_tvs initial_risky_tvs ty_in
   where
+    kindHolds k = fst (kindHoldsTypesState safe_kinds k)
+    hasFamily ty =
+      any isFamilyTyCon (nonDetEltsUniqSet (tyConsOfType (expandTypeSynonyms ty)))
+
     -- No occurrence: no variable that carries a recursive TyCon, and no
     -- recursive TyCon (also behind a family).
-    no_occ rec_tcs pos_tvs ty =
-      isEmptyVarSet (tyCoVarsOfType ty `intersectVarSet` pos_tvs)
-        && not (mentionsTyCons fam_envs rec_tcs ty)
+    no_occ rec_tcs pos_tvs ty
+      | isEmptyVarSet (tyCoVarsOfType ty `intersectVarSet` pos_tvs)
+      = not (mentionsTyConsWith fam_cache fam_envs rec_tcs ty)
+      | hasFamily ty
+      = let ty' = normaliseField fam_envs ty
+        in isEmptyVarSet (tyCoVarsOfType ty' `intersectVarSet` pos_tvs)
+             && not (mentionsTyConsWith fam_cache fam_envs rec_tcs ty')
+      | otherwise = False
 
     -- Nothing that can become an occurrence: also no risky variable. A
     -- position that is not strictly positive needs this.
     no_risk rec_tcs pos_tvs risky_tvs ty =
-      no_occ rec_tcs pos_tvs ty
-        && isEmptyVarSet (tyCoVarsOfType ty `intersectVarSet` risky_tvs)
-
-    isHigherKinded k = case coreFullView k of
-      FunTy {}    -> True
-      ForAllTy {} -> True
-      DepFunTy {} -> True
-      _           -> False
+      let fvs = tyCoVarsOfType ty
+          hit_var = not (isEmptyVarSet (fvs `intersectVarSet` pos_tvs))
+                      || not (isEmptyVarSet (fvs `intersectVarSet` risky_tvs))
+      in if not hit_var
+           then not (mentionsTyConsWith fam_cache fam_envs rec_tcs ty)
+           else if hasFamily ty
+                  then let ty' = normaliseField fam_envs ty
+                           fvs' = tyCoVarsOfType ty'
+                       in isEmptyVarSet (fvs' `intersectVarSet` pos_tvs)
+                            && isEmptyVarSet (fvs' `intersectVarSet` risky_tvs)
+                            && not (mentionsTyConsWith fam_cache fam_envs rec_tcs ty')
+                  else False
 
     safeAppArg rec_tcs pos_tvs risky_tvs arg
       | no_risk rec_tcs pos_tvs risky_tvs arg = True
       | no_occ rec_tcs pos_tvs arg
-      , Just tv <- getTyVar_maybe (coreFullView arg)
-      , not (isHigherKinded (tyVarKind tv))
+      , let arg' = whnfField fam_envs arg
+      , Just tv <- getTyVar_maybe (coreFullView arg')
+      , not (hasHigherKinded (tyVarKind tv))
       = True
       | otherwise = False
 
-    go rec_tcs pos_tvs risky_tvs ty0
+    eqSpecsSafe same_rec rec_tcs pos_tvs tc
+      | same_rec
+      , isEmptyVarSet pos_tvs
+      , Just ok <- lookupNameEnv scc_eq_specs_clean (tyConName tc)
+      = ok
+      | otherwise
+      = all (\dc -> let (univ_tvs, _, _, _, _, _) = dataConFullSig dc
+                        outer_pos = delVarSetList pos_tvs univ_tvs
+                    in all (no_occ rec_tcs outer_pos . expandTypeSynonyms) (dataConEqSpecPreds dc))
+            (tyConDataCons tc)
+
+    go same_rec rec_tcs pos_tvs risky_tvs ty0
       | no_risk rec_tcs pos_tvs risky_tvs ty0 = True
       | otherwise = case coreFullView ty0 of
           TyVarTy _ -> True
           FunTy _ _ _ a b ->
-            no_risk rec_tcs pos_tvs risky_tvs a && go rec_tcs pos_tvs risky_tvs b
+            no_risk rec_tcs pos_tvs risky_tvs a && go same_rec rec_tcs pos_tvs risky_tvs b
           DepFunTy _ bndr b ->
             no_risk rec_tcs pos_tvs risky_tvs (varType bndr)
               && no_risk rec_tcs pos_tvs risky_tvs (idMult bndr)
-              && go rec_tcs pos_tvs risky_tvs b
+              && go same_rec rec_tcs pos_tvs risky_tvs b
           ForAllTy _ bndr b ->
             let tv = binderVar bndr
             in no_risk rec_tcs pos_tvs risky_tvs (binderType bndr)
-                 && go rec_tcs (delVarSet pos_tvs tv) (delVarSet risky_tvs tv) b
+                 && go same_rec rec_tcs (delVarSet pos_tvs tv) (delVarSet risky_tvs tv) b
           ExistsTy _ tv b ->
             let risky_tvs'
-                  | kindHoldsTypes (varType tv) = extendVarSet risky_tvs tv
-                  | otherwise                   = delVarSet risky_tvs tv
+                  | kindHolds (varType tv) = extendVarSet risky_tvs tv
+                  | otherwise              = delVarSet risky_tvs tv
             in no_risk rec_tcs pos_tvs risky_tvs (varType tv)
-                 && go rec_tcs (delVarSet pos_tvs tv) risky_tvs' b
+                 && go same_rec rec_tcs (delVarSet pos_tvs tv) risky_tvs' b
           DepDictTy d b ->
-            no_risk rec_tcs pos_tvs risky_tvs (varType d) && go rec_tcs pos_tvs risky_tvs b
-          CastTy t _ -> go rec_tcs pos_tvs risky_tvs t
+            no_risk rec_tcs pos_tvs risky_tvs (varType d) && go same_rec rec_tcs pos_tvs risky_tvs b
+          CastTy t _ -> go same_rec rec_tcs pos_tvs risky_tvs t
           app@(AppTy {})
             -- An application of a variable in a strictly positive position
-            -- is fine only when its arguments carry no recursive occurrence
-            -- and no compound or higher-kinded risky variable.
+            -- is fine when its arguments carry no recursive occurrence and no
+            -- compound or higher-kinded risky variable. When the head itself
+            -- carries a recursive TyCon (from a higher-order container), no
+            -- argument may carry a risky variable either.
             | (fun, args) <- splitAppTys app
-            , Just _ <- getTyVar_maybe fun
-            -> all (safeAppArg rec_tcs pos_tvs risky_tvs) args
+            -> case coreFullView fun of
+                 TyVarTy _ ->
+                   if no_occ rec_tcs pos_tvs fun
+                     then all (safeAppArg rec_tcs pos_tvs risky_tvs) args
+                     else all (no_risk rec_tcs pos_tvs risky_tvs) args
+                 TyConApp tc _ | isFamilyTyCon tc ->
+                   let ty1 = normaliseField fam_envs app
+                   in not (ty1 `eqType` app) && go same_rec rec_tcs pos_tvs risky_tvs ty1
+                 _ -> False
+          TyConApp tc _
+            | isFamilyTyCon tc
+            -> let ty1 = normaliseField fam_envs ty0
+               in not (ty1 `eqType` ty0) && go same_rec rec_tcs pos_tvs risky_tvs ty1
           TyConApp tc args
             | isAlgDataTyCon tc
             , let tc_tvs = tyConTyVars tc
-            , equalLength args tc_tvs
-            , all (\dc -> let (univ_tvs, _, _, _, _, _) = dataConFullSig dc
-                              outer_pos = delVarSetList pos_tvs univ_tvs
-                          in all (no_occ rec_tcs outer_pos . expandTypeSynonyms) (dataConEqSpecPreds dc))
-                  (tyConDataCons tc)
+            , eqSpecsSafe same_rec rec_tcs pos_tvs tc
             -> if tyConName tc `elemNameSet` rec_tcs
-                 then all (\(tv, arg) ->
+                 then length args <= length tc_tvs &&
+                      all (\(tv, arg) ->
                         no_risk rec_tcs pos_tvs risky_tvs arg
-                          || arg `eqType` mkTyVarTy tv
+                          || whnfField fam_envs arg `eqType` mkTyVarTy tv
                           || (no_occ rec_tcs pos_tvs arg
                               && paramPositiveInTyCon fam_envs rec_tcs tc tv))
                           (zip tc_tvs args)
-                 else all (go rec_tcs pos_tvs risky_tvs) args &&
-                      let active_tvs = mkVarSet [ tv | (tv, arg) <- zip tc_tvs args
-                                                     , not (no_risk rec_tcs pos_tvs risky_tvs arg) ]
-                          rec_tcs'   = extendNameSet rec_tcs (tyConName tc)
+                 else equalLength args tc_tvs &&
+                      all (go same_rec rec_tcs pos_tvs risky_tvs) args &&
+                      let active_pos = mkVarSet
+                            [ tv | (tv, arg) <- zip tc_tvs args
+                                 , not (safeAppArg rec_tcs pos_tvs risky_tvs arg) ]
+                          active_risky = mkVarSet
+                            [ tv | (tv, arg) <- zip tc_tvs args
+                                 , safeAppArg rec_tcs pos_tvs risky_tvs arg
+                                 , not (no_risk rec_tcs pos_tvs risky_tvs arg) ]
+                          rec_tcs' = extendNameSet rec_tcs (tyConName tc)
                           check_dc dc =
-                            let (univ_tvs, _, eq_spec, theta, orig_args, _) = dataConFullSig dc
+                            let (univ_tvs, ex_tvs, eq_spec, theta, orig_args, _) = dataConFullSig dc
                                 inst = substTyWithUnchecked univ_tvs (mkTyVarTys tc_tvs)
                                 eqs = [ (inst (mkTyVarTy lhs), inst rhs)
                                       | spec <- eq_spec, let (lhs, rhs) = eqSpecPair spec ]
-                                dc_active = closeEqActive active_tvs eqs
-                                dc_theta = map (normaliseField fam_envs . inst) theta
-                                fields = map (normaliseField fam_envs . inst . scaledThing) orig_args
-                            in all (no_occ rec_tcs' dc_active) dc_theta
-                                 && all (go rec_tcs' dc_active emptyVarSet) fields
-                      in isEmptyVarSet active_tvs ||
+                                dc_pos0 = closeEqActive active_pos eqs
+                                dc_risky0 = closeEqActive active_risky eqs `minusVarSet` dc_pos0
+                                dc_theta = map inst theta
+                                fields = map (inst . scaledThing) orig_args
+                                ex_risky = mkVarSet
+                                  [ tv | tv <- ex_tvs, kindHolds (inst (tyVarKind tv)) ]
+                                is_container_eq_field ty = case coreFullView ty of
+                                  TyConApp hd _ -> not (tyConName hd `elemNameSet` rec_tcs')
+                                  _             -> False
+                                dc_ex_pos
+                                  | isEmptyVarSet ex_risky = emptyVarSet
+                                  | otherwise = mkVarSet
+                                      [ tv
+                                      | raw_field <- fields
+                                      , not (isEmptyVarSet (tyCoVarsOfType raw_field `intersectVarSet` ex_risky))
+                                      , let field = if hasFamily raw_field
+                                                      then normaliseField fam_envs raw_field
+                                                      else raw_field
+                                      , is_container_eq_field field
+                                      , not (no_occ rec_tcs' dc_pos0 field)
+                                      , tv <- ex_tvs
+                                      , tv `elemVarSet` ex_risky
+                                      , tv `elemVarSet` tyCoVarsOfType field
+                                      ]
+                                dc_pos = dc_pos0 `unionVarSet` dc_ex_pos
+                                dc_risky = dc_risky0 `minusVarSet` dc_pos
+                            in all (no_risk rec_tcs' dc_pos dc_risky) dc_theta
+                                 && all (go False rec_tcs' dc_pos dc_risky) fields
+                      in (isEmptyVarSet active_pos && isEmptyVarSet active_risky) ||
                          all check_dc (tyConDataCons tc)
           _ -> False

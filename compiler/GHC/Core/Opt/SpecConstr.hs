@@ -26,7 +26,8 @@ import GHC.Core.Subst
 import GHC.Core.Utils
 import GHC.Core.Unfold
 import GHC.Core.Opt.Simplify.Inline
-import GHC.Core.FVs     ( exprsFreeVarsList, exprFreeVars, exprAnnotationFreeVars )
+import GHC.Core.FVs     ( exprsFreeVarsList, exprFreeVars, exprAnnotationFreeVars
+                        , hasFreeVarInCoreAnnotations )
 import GHC.Core.Opt.Monad
 import GHC.Core.Opt.WorkWrap.Utils
 import GHC.Core.DataCon
@@ -1563,7 +1564,11 @@ the outer environment and combine the calls from both expressions.
 A retained case can bind a nominal proof after the constructor fields.
 Keep such a case intact. A constructor value describes only the fields
 and cannot supply that proof. Keep the constructor occurrence unknown
-when its alternative binds this evidence. For a retained application the argument domain is the
+when its alternative binds this evidence. Also keep a known-constructor
+case intact when the constructor has retained fields or when the case
+binder or field binders occur in annotations, because a ConVal can hold
+arbitrary non-index expressions that cannot be substituted into TermVarTy.
+For a retained application the argument domain is the
 type of the value binder. applyTypeToArgs substitutes the selected
 argument pattern in the rest of the telescope.
 -}
@@ -1582,7 +1587,9 @@ scExpr' env (Case scrut b ty alts)
   = do  { (scrut_usg, scrut', ws) <- scExpr env scrut
         ; case isValue (sc_vals env) scrut' of
                 Just (ConVal args_are_work_free con args)
-                   | args_are_work_free, not (any binds_index_evidence alts)
+                   | args_are_work_free
+                   , not (any binds_index_evidence alts)
+                   , not (binds_annotation_vars con)
                    -> sc_con_app con args scrut' ws
                      -- Don't duplicate work!!  #7865
                      -- See Note [ConVal work-free-ness] (1)
@@ -1615,8 +1622,18 @@ scExpr' env (Case scrut b ty alts)
     single_alt = isSingleton alts
 
     -- Constructor arguments do not include the nominal branch proof.
+    -- Also skip known-constructor reduction when the constructor has retained
+    -- fields or when the case binder or field binders occur in annotations,
+    -- because ConVal arguments can be arbitrary non-index expressions.
     -- See Note [Specialising dependent Core].
     binds_index_evidence alt = isNativeIndexAlt alt || isNativeIndexAliasAlt alt
+    binds_annotation_vars con
+      | DataAlt dc <- con
+      , not (null (dataConRepArgBinders dc))
+      = True
+      | Just (Alt _ bs rhs) <- findAlt con alts
+      = any (\v -> hasFreeVarInCoreAnnotations v rhs) (b : bs)
+      | otherwise = False
 
     sc_alt env scrut' b' alt@(Alt con bs rhs)
      = do { let (env1, bs1) = extendBndrsWith RecArg env bs

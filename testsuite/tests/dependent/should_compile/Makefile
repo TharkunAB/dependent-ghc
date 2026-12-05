@@ -107,6 +107,24 @@ NativeTotalityIface:
 	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface plainf/NativeTotalityIfacePlain.hi > plainf.iface
 	grep -Fq 'Totality: total' plainf.iface
 
+TotalityThreadPreserver:
+	set -e; for opt in O0 O2; do \
+	  mkdir -p $$opt; \
+	  $(totality_iface_hc) -$$opt -fwrite-totality -dcore-lint -dstg-lint \
+	    -outputdir $$opt -c TotalityThreadPreserver.hs; \
+	  '$(TEST_HC)' $(TEST_HC_OPTS) --show-iface $$opt/TotalityThreadPreserver.hi > $$opt/iface; \
+	  awk '/^  [^ ]+ ::/{name=$$1} /^  Totality:/{print name, substr($$0, 13)}' \
+	    $$opt/iface > $$opt/verdicts; \
+	  grep -Fxq 'peel total' $$opt/verdicts || { cat $$opt/verdicts; exit 1; }; \
+	  grep -Fxq 'permute total' $$opt/verdicts; \
+	  grep -Fxq 'rankedPeel total' $$opt/verdicts || { cat $$opt/verdicts; exit 1; }; \
+	  grep -Fxq 'rankedAgain total' $$opt/verdicts; \
+	  grep -Fxq 'badPeel unknown (too-many-graphs)' $$opt/verdicts; \
+	  grep -Fxq 'badPermute unknown (too-many-graphs)' $$opt/verdicts; \
+	  grep -Eq '^castLike unknown \(no-decrease ' $$opt/verdicts; \
+	  grep -Eq '^checkKind unknown \(no-decrease ' $$opt/verdicts; \
+	done
+
 # A client recompiles when the verdict of an imported function changes.
 # See Note [Totality verdicts in interfaces] in GHC.Tc.Gen.Totality.
 NativeTotalityRecomp:
@@ -169,6 +187,18 @@ ImportedSourceTablesIface:
 	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O0 -c imported_tables/ImportedLemmaClient.hs -iimported_tables
 	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface imported_tables/ImportedLemma.hi | grep -q 'GHC.Internal.Classes.T:&&'
 
+well_founded_hc = '$(TEST_HC)' $(TEST_HC_OPTS) $(ghcThWayFlags) -v0 -fforce-recomp -fwrite-totality -ferase-total-proofs -Werror=non-total
+
+TotalityWellFoundedClosed:
+	mkdir -p library wrong
+	sed 's/ :~: Succ (Succ Zero)$$/ :~: Succ (Succ (Succ Zero))/' TotalityWellFoundedClosed.hs > wrong/TotalityWellFoundedClosed.hs
+	set -e; for opt in 0 2; do \
+	  $(well_founded_hc) -O$$opt -outputdir library -c TotalityWellFoundedClosedProofs.hs; \
+	  $(well_founded_hc) -O$$opt -i -ilibrary -c TotalityWellFoundedClosed.hs; \
+	  (cd wrong && ! $(well_founded_hc) -O$$opt -i -i../library -c TotalityWellFoundedClosed.hs 2> wrong.stderr); \
+	  grep -q 'GHC-83865' wrong/wrong.stderr; \
+	done
+
 # A dependent module builds the table of a function of a home module from its
 # unfolding, in --make mode and in one-shot mode. A change to the body
 # recompiles the client.
@@ -184,7 +214,33 @@ ImportedHomeTables:
 	grep -q 'GHC-83865' make/err.log
 
 O0DepDropUnfoldings:
-	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O0 -fexpose-all-unfoldings -fno-omit-interface-pragmas -dcore-lint -c O0DepDropUnfoldings.hs
+	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O0 -fexpose-all-unfoldings -fno-ignore-interface-pragmas -fno-omit-interface-pragmas -dcore-lint -ddebug-output -c O0DepDropUnfoldings.hs
 	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface O0DepDropUnfoldings.hi > o0.iface
 	awk '/^  f ::/,/^  g ::/' o0.iface | grep -q 'Unfolding: Core:'
 	awk '/^  g ::/,/^Warnings:/' o0.iface | grep -q 'Unfolding: Core:'
+	awk '/^  \$$fEqT_\$$c\/= ::/,/^[[:xdigit:]]+$$/' o0.iface | grep -q 'Unfolding: Core: StableUser'
+
+optimized_equations_hc = '$(TEST_HC)' $(TEST_HC_OPTS) -v0 -dcore-lint -dstg-lint
+
+# Give the client only the compiled provider.
+OptimizedSourceEquationsO0 OptimizedSourceEquationsO2: OptimizedSourceEquations%:
+	mkdir -p provider client
+	$(optimized_equations_hc) -$* -outputdir provider -c OptimizedSourceEqProvider.hs
+	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface provider/OptimizedSourceEqProvider.hi > provider.iface
+	grep -Fq 'axiom D:T:tag ::' provider.iface
+	grep -Fq 'axiom D:T:singleton ::' provider.iface
+	cp OptimizedSourceEquations.hs client/
+	cd client && $(optimized_equations_hc) -O0 -i -i../provider -c OptimizedSourceEquations.hs
+	sed 's/\[tag f\]/[f]/' OptimizedSourceEquations.hs > client/OptimizedSourceEquations.hs
+	cd client && ! $(optimized_equations_hc) -O0 -i -i../provider -fforce-recomp -c OptimizedSourceEquations.hs > wrong.stderr 2>&1
+	grep -q 'GHC-83865' client/wrong.stderr
+
+OptimizedSourceEquationsRule:
+	mkdir -p provider client
+	$(optimized_equations_hc) -O2 -DCHANGE_TAG -ddump-rule-firings -outputdir provider -c OptimizedSourceEqProvider.hs > provider.rules
+	grep -Fq 'Rule fired: tag/changed' provider.rules
+	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface provider/OptimizedSourceEqProvider.hi > provider.iface
+	! grep -Fq 'axiom D:T:singleton ::' provider.iface
+	cp OptimizedSourceEquations.hs client/
+	cd client && ! $(optimized_equations_hc) -O0 -i -i../provider -c OptimizedSourceEquations.hs > changed.stderr 2>&1
+	grep -q 'GHC-83605' client/changed.stderr

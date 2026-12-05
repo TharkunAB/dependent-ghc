@@ -67,7 +67,7 @@ import GHC.Types.Unique ( hasKey )
 import GHC.Types.Demand
 import GHC.Types.Cpr
 import GHC.Types.Name
-import GHC.Types.Totality (TotalityInfo (..), TotalityVerdict (..))
+import GHC.Types.Totality (TotalityInfo (..), TotalityVerdict (..), totalityCallbackSummary)
 import GHC.Types.Name.Set
 import GHC.Types.Name.Reader
 import GHC.Types.CostCentre
@@ -1701,7 +1701,9 @@ pprIfaceDecl ss (IfaceId { ifName = var, ifType = ty,
          , ppShowIface ss (ppr details)
          , ppShowIface ss (ppr info)
          , ppShowIface ss (ppUnless (null deps) (text "SourceProof" <+> ppr deps))
-         , ppShowIface ss (ppUnless (tot == TotalityUnchecked) (text "Totality:" <+> ppr tot)) ]
+         , ppShowIface ss (ppUnless (tot == TotalityUnchecked) (text "Totality:" <+> ppr tot))
+         , ppShowIface ss (maybe empty ((text "CallbackSubterm:" <+>) . ppr)
+                                 (totalityCallbackSummary tot)) ]
 
 pprIfaceDecl ss (IfaceAxiom { ifName = name, ifTyCon = tycon
                             , ifAxBranches = branches, ifAxSourceProofRules = deps })

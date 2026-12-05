@@ -344,9 +344,11 @@ data AnnotationAppScan refs
 
 -- | Strict-accumulator traversal for binder-ignoring annotation variable
 -- collection ('bindsAnnotationVars*' and 'exprAnnotationVars*').
--- Skips closed 'GlobalId's, scans each local 'Id' type/multiplicity at most
--- once, and never builds intermediate 'TyVar' sets.
+-- Skips closed 'GlobalId's, scans each binding site's type and multiplicity
+-- unconditionally, caches repeated occurrences of the same in-scope 'Id',
+-- and never builds intermediate 'TyVar' sets.
 -- See Note [Direct local Id collection for RetainedCore annotations] in GHC.Core.TyCo.FVs.
+-- See Note [Reused binder Uniques in annotation collection].
 collectCoreAnnotationVars
   :: AnnotationAppScan VarSet
   -> (VarSet, VarSet)
@@ -354,30 +356,49 @@ collectCoreAnnotationVars
   -> (VarSet, VarSet)
 collectCoreAnnotationVars app_scan = go_expr
   where
-    add_bndr :: Var -> (VarSet, VarSet) -> (VarSet, VarSet)
-    add_bndr b st@(!seen, !acc)
-      | isGlobalId b          = st
-      | b `elemVarSet` seen   = st
+    add_var_ann :: Var -> VarSet -> VarSet
+    add_var_ann b !acc
+      | isGlobalId b = acc
       | otherwise =
-          let !seen' = extendVarSet seen b
-              !acc1  = addAllLocalIdVarsOfType (varType b) acc
-              !acc2  = case varMultMaybe b of
-                         Nothing -> acc1
-                         Just m  -> addAllLocalIdVarsOfType m acc1
-          in (seen', acc2)
+          let !acc1 = addAllLocalIdVarsOfType (varType b) acc
+          in case varMultMaybe b of
+               Nothing -> acc1
+               Just m  -> addAllLocalIdVarsOfType m acc1
+
+    add_occ :: Var -> (VarSet, VarSet) -> (VarSet, VarSet)
+    add_occ v st@(!seen, !acc)
+      | isGlobalId v        = st
+      | v `elemVarSet` seen = st
+      | otherwise           = (extendVarSet seen v, add_var_ann v acc)
+
+    bind_one :: Var -> (VarSet, VarSet) -> (VarSet, VarSet)
+    bind_one b (!seen, !acc)
+      | isGlobalId b = (seen, acc)
+      | otherwise    = (extendVarSet seen b, add_var_ann b acc)
+
+    restore_one :: VarSet -> Var -> VarSet -> VarSet
+    restore_one outer_seen b inner_seen
+      | isGlobalId b || b `elemVarSet` outer_seen = inner_seen
+      | otherwise                                 = delVarSet inner_seen b
+
+    restore_many :: VarSet -> [Var] -> VarSet -> VarSet
+    restore_many outer_seen bs inner_seen =
+      foldl' (\s b -> restore_one outer_seen b s) inner_seen bs
 
     add_unfolding :: Var -> (VarSet, VarSet) -> (VarSet, VarSet)
-    add_unfolding b st
+    add_unfolding b st@(outer_seen, _)
       | isId b
       , CoreUnfolding { uf_src = src, uf_tmpl = rhs } <- realIdUnfolding b
-      , isStableSource src = go_expr st rhs
+      , isStableSource src =
+          let !(_, !acc') = go_expr st rhs
+          in (outer_seen, acc')
       | otherwise          = st
 
     go_expr :: (VarSet, VarSet) -> CoreExpr -> (VarSet, VarSet)
     go_expr !st@(!seen, !acc) e = case e of
       Type t        -> (seen, addAllLocalIdVarsOfType t acc)
       Coercion c    -> (seen, addAllLocalIdVarsOfCo c acc)
-      Var v         -> add_bndr v st
+      Var v         -> add_occ v st
       Lit{}         -> st
       Tick tick body -> go_expr (go_tick st tick) body
       App fun arg -> case app_scan of
@@ -389,33 +410,66 @@ collectCoreAnnotationVars app_scan = go_expr
           let (hd, args) = collectArgs e
               !st1 = (seen, acc `unionVarSet` app hd args)
           in foldl' go_expr (go_expr st1 hd) args
-      Lam b body    -> go_expr (add_bndr b st) body
-      Cast body c   ->
+      Lam b body ->
+        let !(!seen1, !acc1) = go_expr (bind_one b st) body
+        in (restore_one seen b seen1, acc1)
+      Cast body c ->
         let !(!s1, !a1) = go_expr st body
         in (s1, addAllLocalIdVarsOfCo c a1)
       Pack schema witness payload ->
         let !acc1 = addAllLocalIdVarsOfType witness (addAllLocalIdVarsOfType schema acc)
         in go_expr (seen, acc1) payload
       Unpack witness payload package body ->
-        let !st1 = go_expr st package
-        in go_expr (add_bndr payload (add_bndr witness st1)) body
+        let !st1@(seen1, _) = go_expr st package
+            !(!seen2, !acc2) = go_expr (bind_one payload (bind_one witness st1)) body
+        in (restore_one seen1 witness (restore_one seen1 payload seen2), acc2)
       Case scrut b t alts ->
         let !(!s1, !a1) = go_expr st scrut
-            !st2 = add_bndr b (s1, addAllLocalIdVarsOfType t a1)
-        in foldl' go_alt st2 alts
+            !st2 = bind_one b (s1, addAllLocalIdVarsOfType t a1)
+            !(!s2, !a2) = foldl' go_alt st2 alts
+        in (restore_one s1 b s2, a2)
       Let (NonRec b rhs) body ->
-        let !st1 = add_bndr b (add_unfolding b (go_expr st rhs))
-        in go_expr st1 body
+        let !st1@(s1, _) = go_expr st rhs
+            !st2 = add_unfolding b (bind_one b st1)
+            !(!s2, !a2) = go_expr st2 body
+        in (restore_one s1 b s2, a2)
       Let (Rec pairs) body ->
-        let !st1 = foldl' (\s (b, rhs) -> add_unfolding b (go_expr (add_bndr b s) rhs)) st pairs
-        in go_expr st1 body
+        let bs = map fst pairs
+            !st_rec@(s_rec, _) = foldl' (flip bind_one) st bs
+            !st_rhs = foldl' (\(!s, !a) (b, rhs) ->
+                                let !(_, !a1) = go_expr (add_unfolding b (s, a)) rhs
+                                in (s, a1))
+                             st_rec pairs
+            !(!s_end, !a_end) = go_expr st_rhs body
+        in (restore_many seen bs s_end, a_end)
 
     go_alt :: (VarSet, VarSet) -> CoreAlt -> (VarSet, VarSet)
-    go_alt !st (Alt _ bs rhs) = go_expr (foldl' (flip add_bndr) st bs) rhs
+    go_alt !st@(outer_seen, _) (Alt _ bs rhs) =
+      let !(!s1, !a1) = go_expr (foldl' (flip bind_one) st bs) rhs
+      in (restore_many outer_seen bs s1, a1)
 
     go_tick :: (VarSet, VarSet) -> CoreTickish -> (VarSet, VarSet)
-    go_tick !st (Breakpoint _ _ ids) = foldl' (flip add_bndr) st ids
+    go_tick !st (Breakpoint _ _ ids) = foldl' (flip add_occ) st ids
     go_tick !st _                    = st
+
+{- Note [Reused binder Uniques in annotation collection]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Core transformations such as SpecConstr and Specialise clone function bodies
+into specialised siblings whose inner binders can keep the same 'Unique' with
+different instantiated types. For example, a specialised worker may bind
+@rest :: Field '[] sub@ while the original function binds
+@rest :: Field es sub@ with the same 'Unique'.
+
+Caching a binder 'Unique' in a flat @seen@ set across binding sites would skip
+scanning the second binder's type and omit @es@ from 'bindsAnnotationVars'.
+That omission breaks retained-Core guards in 'GHC.Core.Opt.OccurAnal'
+('addBndrSwap') and 'GHC.Core.Opt.Simplify.Iteration' ('altKeepsRetainedIndex').
+
+Therefore 'collectCoreAnnotationVars' and 'collectBindAnnotationVars' always
+scan the type and multiplicity at every binding site, cache only repeated
+'Var' occurrences within scope, and restore @seen@ when leaving a local scope
+so locally bound 'Unique's never shadow sibling bindings or outer free uses.
+-}
 
 collectBindAnnotationVars
   :: AnnotationAppScan VarSet
@@ -425,9 +479,8 @@ collectBindAnnotationVars
 collectBindAnnotationVars app_scan = go_bind
   where
     go_expr = collectCoreAnnotationVars app_scan
-    add_bndr b st@(!seen, !acc)
-      | isGlobalId b          = st
-      | b `elemVarSet` seen   = st
+    bind_one b (!seen, !acc)
+      | isGlobalId b = (seen, acc)
       | otherwise =
           let !seen' = extendVarSet seen b
               !acc1  = addAllLocalIdVarsOfType (varType b) acc
@@ -435,14 +488,22 @@ collectBindAnnotationVars app_scan = go_bind
                          Nothing -> acc1
                          Just m  -> addAllLocalIdVarsOfType m acc1
           in (seen', acc2)
-    add_unfolding b st
+    add_unfolding b st@(outer_seen, _)
       | isId b
       , CoreUnfolding { uf_src = src, uf_tmpl = rhs } <- realIdUnfolding b
-      , isStableSource src = go_expr st rhs
+      , isStableSource src =
+          let !(_, !acc') = go_expr st rhs
+          in (outer_seen, acc')
       | otherwise          = st
-    go_pair !st (b, rhs) = go_expr (add_unfolding b (add_bndr b st)) rhs
-    go_bind !st (NonRec b rhs) = go_pair st (b, rhs)
-    go_bind !st (Rec pairs)    = foldl' go_pair st pairs
+    go_rhs (!seen, !acc) (b, rhs) =
+      let !(_, !acc') = go_expr (add_unfolding b (seen, acc)) rhs
+      in (seen, acc')
+    go_bind !st (NonRec b rhs) =
+      let !st1 = bind_one b st
+      in go_rhs st1 (b, rhs)
+    go_bind !st (Rec pairs) =
+      let !st_rec = foldl' (\s (b, _) -> bind_one b s) st pairs
+      in foldl' go_rhs st_rec pairs
 
 coreAnnotationFVs
     :: Monoid refs

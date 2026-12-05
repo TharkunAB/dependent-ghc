@@ -15,6 +15,6 @@ headOnly: unknown (missing cases: [])
 revExternal: total
 evenN: total
 oddN: total
-main: unknown (calls ‘Prelude.ioError’, which is not total (calls ‘GHC.Internal.IO.Exception.ioException’, which is not total) at 116:14)
+main: unknown (calls ‘$c==’, which is not total (missing cases: Zero))
 
 

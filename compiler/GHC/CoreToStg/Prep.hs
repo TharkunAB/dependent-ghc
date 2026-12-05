@@ -49,7 +49,7 @@ import GHC.Core.Coercion
 import GHC.Core.Predicate ( mkNomEqPred )
 import GHC.Core.TyCon
 import GHC.Core.DataCon
-import GHC.Core.Opt.OccurAnal ( occurAnalyseExpr_Prep )
+import GHC.Core.Opt.OccurAnal ( occurAnalyseExpr_Prep, occurAnalyseNativeExpr )
 import GHC.Core.SimpleOpt ( joinPointBinding_maybe, joinPointBindings_maybe )
 
 import GHC.Data.Maybe
@@ -313,11 +313,12 @@ lets first. See Note [Native Core Lint is opt-in] in GHC.Driver.Main.Passes.
 deFloatTop must also preserve bindings that occur only in native type
 indices. Ordinary occurrence analysis does not count these runtime Ids.
 It can delete their bindings and leave an index out of scope. The native
-path therefore skips occurAnalyseExpr_Prep. corePrepExpr does not call
-deFloatTop and needs no corresponding change. When a retained trivial
-alias floats to top level, reset its demand to topDmd in mkNonRecFloat.
-Top-level static indirections have no entry info table and cannot use a
-local SingleEntry demand.
+path therefore uses occurAnalyseNativeExpr instead of occurAnalyseExpr_Prep,
+removing dead local bindings while preserving every annotation dependency.
+corePrepExpr does not call deFloatTop and needs no corresponding change. When
+a retained trivial alias floats to top level, reset its demand to topDmd in
+mkNonRecFloat. Top-level static indirections have no entry info table and
+cannot use a local SingleEntry demand.
 
 This restriction preserves lazy bindings. Agda's application and runtime
 irrelevance rules do not justify forcing a Haskell runtime index; see
@@ -686,6 +687,16 @@ cpeBind top_lvl env (NonRec bndr rhs)
       | isNativeClassDictionaryId bndr
       = case rhs of
           Var actual -> isNativeClassDictionaryId actual && idType actual `eqType` idType bndr
+          _ -> False
+      | Just fam <- sourceTableId_maybe bndr
+      = case rhs of
+          Var fun -> sourceTableId_maybe fun == Just fam
+                  && idType fun `eqType` idType bndr
+          _ -> False
+      | Just fam <- uninterpTableId_maybe bndr
+      = case rhs of
+          Var fun -> uninterpTableId_maybe fun == Just fam
+                  && idType fun `eqType` idType bndr
           _ -> False
       | isNativeIndexFunctionId bndr
       = case rhs of
@@ -1645,9 +1656,13 @@ This bridge belongs to an already strict case. Do not admit opaque calls as
 retained arguments through exprToNativeIndex: a strict alias for such a call
 could change the demand of a retained function that ignores its argument.
 Keep a local function head in its lazy binding unless its RHS is another
-eligible local variable of the same type. In particular, do not substitute a
-GlobalId or lambda into TermAppTy. Core Tidy supplies lazy aliases for free
-top-level heads; see Note [Local indices across Core Tidy] in GHC.Iface.Tidy.
+eligible local variable of the same type. Keep a source-table or
+uninterpreted-table function head in its binding unless its RHS carries the
+same table family and type; otherwise eta-wrapping a floated binding would
+drop the table metadata from calls to that head. In particular, do not
+substitute a GlobalId or lambda into TermAppTy. Core Tidy supplies lazy
+aliases for free top-level heads; see Note [Local indices across Core Tidy]
+in GHC.Iface.Tidy.
 
 TermAppCo supplies forward argument congruence only. It neither evaluates the
 head nor decomposes an equality between call results; see Weirich et al.
@@ -3357,7 +3372,8 @@ deFloatTop native floats
 
     -- See Note [Dead code in CorePrep]
     -- See Note [CorePrep for retained dependent programs].
-    get_bind bind | native = bind
+    get_bind (NonRec x e) | native = NonRec x (occurAnalyseNativeExpr e)
+    get_bind (Rec xes)    | native = Rec [(x, occurAnalyseNativeExpr e) | (x, e) <- xes]
     get_bind (NonRec x e) = NonRec x (occurAnalyseExpr_Prep e)
     get_bind (Rec xes)    = Rec [(x, occurAnalyseExpr_Prep e) | (x, e) <- xes]
 

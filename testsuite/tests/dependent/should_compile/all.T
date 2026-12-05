@@ -151,6 +151,7 @@ test('NativeTotalityIface',
      extra_files(['NativeTotalityIface.hs', 'NativeTotalityIfaceClient.hs',
                   'NativeTotalityIfacePlain.hs']),
      makefile_test, ['NativeTotalityIface'])
+test('TotalityThreadPreserver', normal, makefile_test, ['TotalityThreadPreserver'])
 test('NativeTotalityRecomp',
      extra_files(['NativeTotalityRecomp.hs', 'NativeTotalityRecompProvA.hs',
                   'NativeTotalityRecompProvB.hs']),
@@ -196,13 +197,13 @@ test('NativeSourceFieldCoverage', normal, compile, [''])
 test('NativeSourceLengthRecursion', normal, compile, [''])
 test('NativeSourceProductRecursion', extra_files(['../should_compile/PackedVecLibrary.hs']), multimod_compile, ['NativeSourceProductRecursion', '-v0 -fomit-interface-pragmas -fno-write-if-simplified-core'])
 test('NativeSourceTablePartial', normal, compile, [''])
-test('NativeClosedBatchBadWitness', [req_interp, req_rts_linker, only_ways(['normal']), extra_files(['../should_run/ExistentialVec.hs', '../should_run/IndexedVec.hs', '../should_run/WitnessedBatch.hs', '../should_run/RectangularTable.hs', '../should_fail_extracted/NativeClosedBatchWrongWitnessLib.hs'])], multimod_compile, ['NativeClosedBatchBadWitness', '-v0 ' + config.ghc_th_way_flags])
-test('NativeClosedBatchClassEvidence', [req_interp, req_rts_linker, only_ways(['normal']), extra_files(['../should_run/ExistentialVec.hs', '../should_run/IndexedVec.hs', '../should_run/WitnessedBatch.hs', '../should_run/RectangularTable.hs', '../should_fail_extracted/NativeClosedBatchWrongWitnessLib.hs'])], multimod_compile, ['NativeClosedBatchClassEvidence', '-v0 ' + config.ghc_th_way_flags])
+test('NativeClosedBatchBadWitness', [req_interp, req_rts_linker, only_ways(['normal']), extra_files(['../should_run/ExistentialVec.hs', '../should_run/IndexedVec.hs', '../should_run/WitnessedBatch.hs', '../should_run/RectangularTable.hs', '../should_fail/NativeClosedBatchWrongWitnessLib.hs'])], multimod_compile, ['NativeClosedBatchBadWitness', '-v0 ' + config.ghc_th_way_flags])
+test('NativeClosedBatchClassEvidence', [req_interp, req_rts_linker, only_ways(['normal']), extra_files(['../should_run/ExistentialVec.hs', '../should_run/IndexedVec.hs', '../should_run/WitnessedBatch.hs', '../should_run/RectangularTable.hs', '../should_fail/NativeClosedBatchWrongWitnessLib.hs'])], multimod_compile, ['NativeClosedBatchClassEvidence', '-v0 ' + config.ghc_th_way_flags])
 test('NativeClosedBatchDemandTail', [req_interp, req_rts_linker, only_ways(['normal']), extra_files(['../should_run/ExistentialVec.hs', '../should_run/IndexedVec.hs', '../should_run/WitnessedBatch.hs'])], multimod_compile, ['NativeClosedBatchDemandTail', '-v0 ' + config.ghc_th_way_flags])
-test('NativeClosedBatchEqualityEvidence', [req_interp, req_rts_linker, only_ways(['normal']), extra_files(['../should_run/ExistentialVec.hs', '../should_run/IndexedVec.hs', '../should_run/WitnessedBatch.hs', '../should_run/RectangularTable.hs', '../should_fail_extracted/NativeClosedBatchWrongWitnessLib.hs'])], multimod_compile, ['NativeClosedBatchEqualityEvidence', '-v0 ' + config.ghc_th_way_flags])
+test('NativeClosedBatchEqualityEvidence', [req_interp, req_rts_linker, only_ways(['normal']), extra_files(['../should_run/ExistentialVec.hs', '../should_run/IndexedVec.hs', '../should_run/WitnessedBatch.hs', '../should_run/RectangularTable.hs', '../should_fail/NativeClosedBatchWrongWitnessLib.hs'])], multimod_compile, ['NativeClosedBatchEqualityEvidence', '-v0 ' + config.ghc_th_way_flags])
 test('NativeClosedBatchHiddenRejects', [req_interp, req_rts_linker, only_ways(['normal']), extra_files(['../should_run/ExistentialVec.hs', '../should_run/IndexedVec.hs', '../should_run/WitnessedBatch.hs', '../should_run/RectangularTable.hs'])], multimod_compile, ['NativeClosedBatchHiddenRejects', '-v0 ' + config.ghc_th_way_flags])
-test('NativeClosedBatchNestedField', [req_interp, req_rts_linker, only_ways(['normal']), extra_files(['../should_run/ExistentialVec.hs', '../should_run/IndexedVec.hs', '../should_run/WitnessedBatch.hs', '../should_run/RectangularTable.hs', '../should_fail_extracted/NativeClosedBatchWrongWitnessLib.hs'])], multimod_compile, ['NativeClosedBatchNestedField', '-v0 ' + config.ghc_th_way_flags])
-test('NativeClosedBatchUnsupportedField', [req_interp, req_rts_linker, only_ways(['normal']), extra_files(['../should_run/ExistentialVec.hs', '../should_run/IndexedVec.hs', '../should_run/WitnessedBatch.hs', '../should_run/RectangularTable.hs', '../should_fail_extracted/NativeClosedBatchWrongWitnessLib.hs'])], multimod_compile, ['NativeClosedBatchUnsupportedField', '-v0 ' + config.ghc_th_way_flags])
+test('NativeClosedBatchNestedField', [req_interp, req_rts_linker, only_ways(['normal']), extra_files(['../should_run/ExistentialVec.hs', '../should_run/IndexedVec.hs', '../should_run/WitnessedBatch.hs', '../should_run/RectangularTable.hs', '../should_fail/NativeClosedBatchWrongWitnessLib.hs'])], multimod_compile, ['NativeClosedBatchNestedField', '-v0 ' + config.ghc_th_way_flags])
+test('NativeClosedBatchUnsupportedField', [req_interp, req_rts_linker, only_ways(['normal']), extra_files(['../should_run/ExistentialVec.hs', '../should_run/IndexedVec.hs', '../should_run/WitnessedBatch.hs', '../should_run/RectangularTable.hs', '../should_fail/NativeClosedBatchWrongWitnessLib.hs'])], multimod_compile, ['NativeClosedBatchUnsupportedField', '-v0 ' + config.ghc_th_way_flags])
 test('NativeClosedComputedPairRepeatPartial', [req_interp, req_rts_linker, only_ways(['normal']), extra_files(['../should_run/ComputedPair.hs'])], multimod_compile, ['NativeClosedComputedPairRepeatPartial', '-v0 -fomit-interface-pragmas -fno-write-if-simplified-core -fenable-rewrite-rules -Wno-inline-rule-shadowing ' + config.ghc_th_way_flags])
 test('NativeGadtImplicitSourcePartialFail', normal, compile, [''])
 test('NativeLocalBooleanResultStagingFail', normal, compile, [''])
@@ -211,11 +212,11 @@ test('NativeLocalOpenTermCycle', normal, compile, [''])
 test('NativeOpenBuildDepthFail', extra_files(['../should_run/OpenBuildWorker.hs', '../should_run/NativeOpenBuildControls.hs']), multimod_compile, ['NativeOpenBuildDepthFail', '-v0 -freduction-depth=110'])
 test('NativeOpenBuildHiddenFail', extra_files(['../should_run/OpenBuildWorker.hs', '../should_run/NativeOpenBuildControls.hs']), multimod_compile, ['NativeOpenBuildHiddenFail', '-v0'])
 test('NativeOpenBuildStrictFail', extra_files(['../should_run/OpenBuildWorker.hs', '../should_run/NativeOpenBuildControls.hs']), multimod_compile, ['NativeOpenBuildStrictFail', '-v0'])
-test('NativeOpenConcreteGuardedListStrictFail', extra_files(['../should_fail_extracted/NativeOpenConcreteGuardedListStrictLib.hs']), multimod_compile, ['NativeOpenConcreteGuardedListStrictFail', '-v0 -fomit-interface-pragmas -fno-write-if-simplified-core'])
-test('NativeOpenInstalledAppendBadWorkersFail', extra_files(['../should_fail_extracted/NativeOpenInstalledAppendBadWorkers.hs']), multimod_compile, ['NativeOpenInstalledAppendBadWorkersFail', '-v0 -O2 -fomit-interface-pragmas'])
+test('NativeOpenConcreteGuardedListStrictFail', extra_files(['../should_fail/NativeOpenConcreteGuardedListStrictLib.hs']), multimod_compile, ['NativeOpenConcreteGuardedListStrictFail', '-v0 -fomit-interface-pragmas -fno-write-if-simplified-core'])
+test('NativeOpenInstalledAppendBadWorkersFail', extra_files(['../should_fail/NativeOpenInstalledAppendBadWorkers.hs']), multimod_compile, ['NativeOpenInstalledAppendBadWorkersFail', '-v0 -O2 -fomit-interface-pragmas'])
 test('NativeOpenInstalledDropWhileStrictFail', extra_files(['../should_run/NativeOpenSpanShapes.hs']), multimod_compile, ['NativeOpenInstalledDropWhileStrictFail', '-v0'])
-test('NativeOpenInstalledDropWhileWalkFail', extra_files(['../should_fail_extracted/NativeOpenInstalledDropWhileBadWalks.hs']), multimod_compile, ['NativeOpenInstalledDropWhileWalkFail', '-v0 -O2'])
-test('NativeOpenUserGuardedTailFail', extra_files(['../should_fail_extracted/NativeOpenUserGuardedTailStrictLib.hs']), multimod_compile, ['NativeOpenUserGuardedTailFail', '-v0 -fomit-interface-pragmas -fno-write-if-simplified-core'])
+test('NativeOpenInstalledDropWhileWalkFail', extra_files(['../should_fail/NativeOpenInstalledDropWhileBadWalks.hs']), multimod_compile, ['NativeOpenInstalledDropWhileWalkFail', '-v0 -O2'])
+test('NativeOpenUserGuardedTailFail', extra_files(['../should_fail/NativeOpenUserGuardedTailStrictLib.hs']), multimod_compile, ['NativeOpenUserGuardedTailFail', '-v0 -fomit-interface-pragmas -fno-write-if-simplified-core'])
 test('NativeSizeListNoDescentFail', extra_files(['../should_run/PreludeMapLengthSize.hs', '../should_run/NativeSizeListNoDescentSource.hs']), multimod_compile, ['NativeSizeListNoDescentFail', '-v0'])
 test('NativeVoidAbsurdMissingRow', normal, compile, [''])
 test('NativeOpaqueUncertifiedCalls', normal, compile, ['-O2 -dcore-lint'])
@@ -352,6 +353,7 @@ test('CoerceToVDQUnmatchable', normal, compile, ['-dlint'])
 test('SimplifierFloatRetainedArgLint', normal, compile, ['-O2 -dcore-lint'])
 test('FloatOutBottomCoercionOrderLint', normal, compile, ['-O2 -dcore-lint'])
 test('TotalityListIndexNonPositive', normal, compile, ['-Werror=non-positive-datatypes'])
+test('TotalityHigherOrderContainerPositivity', normal, compile, ['-Werror=non-positive-datatypes'])
 test('WriteTotalityUnexported', normal, compile, ['-fwrite-interface -fwrite-totality'])
 test('PromotedRetainedGadtTypeable', normal, compile, ['-O0 -dcore-lint'])
 test('ClosedEvalRetainedCtor',
@@ -386,6 +388,10 @@ test('TotalityTerminatingAssume',
      [extra_files(['TotalityTerminatingAssumeProv.hs'])],
      multimod_compile, ['TotalityTerminatingAssume', '-v0 -fwrite-interface -fwrite-totality -Werror=non-total-bindings -Werror=non-positive-datatypes'])
 test('TotalityWellFoundedAcc', normal, compile, ['-Werror=non-total'])
+test('TotalityWellFoundedClosed',
+     [req_interp, req_rts_linker, only_ways(['normal']),
+      extra_files(['TotalityWellFoundedClosed.hs', 'TotalityWellFoundedClosedProofs.hs'])],
+     makefile_test, ['TotalityWellFoundedClosed ghcThWayFlags="' + config.ghc_th_way_flags + '"'])
 test('TotalityDeadEndImport',
      [extra_files(['TotalityDeadEndImportProv.hs'])],
      multimod_compile, ['TotalityDeadEndImport', '-v0 -O1 -fwrite-interface -fwrite-totality -Werror=non-total'])
@@ -519,6 +525,8 @@ test('RetainedArgFamCastZonk', [only_ways(['normal'])], compile, ['-O0 -dcore-li
 test('TotalityIntEqOrd', [only_ways(['normal'])], compile, ['-O0 -fno-code -Werror=non-total'])
 test('TotalityMutualStructuralFastPath', [only_ways(['normal'])], compile, ['-O0 -fno-code -Werror=non-total'])
 test('TotalityMutualEqDagFastPath', [only_ways(['normal'])], compile, ['-O0 -fno-code -Werror=non-total'])
+test('TotalityAbsBindsJoin', [only_ways(['normal'])], compile, ['-O0 -fno-code -Werror=non-total'])
+test('TotalityParametricCallbacks', [only_ways(['normal'])], compile, ['-O0 -fno-code -Werror=non-total'])
 test('LooseTypeMapCastKey', [only_ways(['normal'])], compile, ['-O0 -dcore-lint -fno-zap-coercions'])
 test('CseListLitFinalCore', [only_ways(['normal'])], compile, ['-O2'])
 
@@ -545,6 +553,16 @@ test('NativePromotedNestedComprehension', [only_ways(['normal'])], compile,
      ['-O0 -dcore-lint'])
 test('NativeMillerCapturedEta', normal, compile, ['-dcore-lint'])
 test('O0DepDropUnfoldings', [only_ways(['normal']), extra_files(['O0DepDropUnfoldings.hs'])], makefile_test, ['O0DepDropUnfoldings'])
+optimized_equations_files = ['OptimizedSourceEqProvider.hs', 'OptimizedSourceEquations.hs']
+test('OptimizedSourceEquationsO0',
+     [only_ways(['normal']), extra_files(optimized_equations_files)],
+     makefile_test, ['OptimizedSourceEquationsO0'])
+test('OptimizedSourceEquationsO2',
+     [only_ways(['normal']), extra_files(optimized_equations_files)],
+     makefile_test, ['OptimizedSourceEquationsO2'])
+test('OptimizedSourceEquationsRule',
+     [only_ways(['normal']), extra_files(optimized_equations_files)],
+     makefile_test, ['OptimizedSourceEquationsRule'])
 test('CorePrepCallIndexDefaultO0',
      [only_ways(['normal']), extra_files(['CorePrepCallIndexDefaultLib.hs', 'CorePrepCallIndexDefault.hs'])],
      multimod_compile, ['CorePrepCallIndexDefault', '-v0 -O0 -dcore-lint'])
@@ -571,3 +589,6 @@ test('ClosedEvalNestedNumeral',
 test('ClosedEvalNestedNumeralO2',
      [only_ways(['normal']), extra_files(['ClosedEvalNestedNumeralProvider.hs', 'ClosedEvalNestedNumeral.hs'])],
      multimod_compile, ['ClosedEvalNestedNumeral', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('NativeRetainedFullLaziness', normal, compile, ['-O2 -dcore-lint -dstg-lint'])
+test('UninterpTablePreInline', normal, compile, ['-O2 -dcore-lint -dstg-lint'])
+test('SpecConstrDepRuleMatch', normal, compile, ['-O2 -dcore-lint -dstg-lint'])
