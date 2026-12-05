@@ -8262,6 +8262,16 @@ application stays valid after zonking. GHC rejects other metavariables.
 Apply the rule only to the parameters of promoted term functions and to
 the visible arguments of promoted data constructors. Ordinary type families
 and type synonyms keep the rule of #242.
+
+An eta family is the type lambda \z -> S z, the eta-expansion in the proof
+of Sub_Fun. GHC makes it a type lambda root: its scope owner is its own
+Name. Each module makes its own eta families. Thus two modules that write
+FNode S FLeaf have two different eta families for S. The scoped comparison
+equates two type lambda roots when their equations are alpha-equivalent, so
+a third module can prove that the two types are equal. Different functions,
+or different arguments in front of the forgotten arrows, keep the types
+different. See Note [Scoped retained sum codomains] in
+GHC.Core.TyCo.Compare.
 -}
 
 -- | Extract @(kind, ty)@ when a type is @TypeRep \@kind ty@, peeling outer
@@ -10772,8 +10782,11 @@ getOrCreateEtaForgetTyCon tc n_prefix flags = do
            && not (any (has_matchable_arrow . tyVarKind) all_tvs))
     let lhs_pats = mkTyVarTys all_tvs
         rhs_ty   = mkTyConApp tc lhs_pats
+    -- An eta family is a type lambda root.
+    -- See Note [Matchability forgetfulness in visible type applications].
     pure (p_tvs, z_tvs, final_res_kind,
-          SynthClosedEqns Nothing [(all_tvs, lhs_pats, rhs_ty, noSrcSpan)])
+          SynthClosedEqns (Just (\nm -> (nm, False)))
+            [(all_tvs, lhs_pats, rhs_ty, noSrcSpan)])
   where
     peel_prefix 0 subst k = pure (Just ([], Subst.substTy subst k))
     peel_prefix n subst k = case splitPiTy_maybe k of
@@ -10830,8 +10843,11 @@ getOrCreateEtaForgetGeneral origin res_ty act_k exp_kind0 flags
         let all_tvs  = p_tvs ++ z_tvs
             lhs_pats = mkTyVarTys all_tvs
             rhs_ty   = mkAppTys res_ty_sub (mkTyVarTys z_tvs)
+        -- An eta family is a type lambda root.
+        -- See Note [Matchability forgetfulness in visible type applications].
         pure (p_tvs, z_tvs, final_res_kind,
-              SynthClosedEqns Nothing [(all_tvs, lhs_pats, rhs_ty, noSrcSpan)])
+              SynthClosedEqns (Just (\nm -> (nm, False)))
+                [(all_tvs, lhs_pats, rhs_ty, noSrcSpan)])
       case mb_tc of
         Nothing -> pure Nothing
         Just eta_tc -> do
