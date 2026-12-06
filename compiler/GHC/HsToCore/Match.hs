@@ -1000,7 +1000,9 @@ matchWrapper ctxt scrs (MG { mg_alts = L _ matches
             -- See Note [Long-distance information in matchWrapper] and
             -- Note [Pattern evidence in skipped match groups] in GHC.HsToCore.Pmc.
             else do { ldi_nablas <- getLdiNablas
-                    ; initNablasMatchesWithPatEvs ldi_nablas matches }
+                    ; if needToRunPmCheck dflags FromSource
+                      then initNablasMatchesWithPatEvs ldi_nablas matches
+                      else pure (initNablasMatches ldi_nablas matches) }
 
         -- See Note [Coverage checking under total arguments] in GHC.HsToCore.Pmc.
         ; assume_total <- dsAssumeTotalArgs

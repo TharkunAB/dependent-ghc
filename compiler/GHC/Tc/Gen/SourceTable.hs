@@ -110,8 +110,9 @@ import {-# SOURCE #-} GHC.HsToCore.Binds (dsHsWrapper, dsTopLHsBinds)
 import {-# SOURCE #-} GHC.HsToCore.Expr (dsLExpr)
 import GHC.HsToCore.Errors.Ppr ()
 import GHC.HsToCore.Errors.Types (DsMessage)
-import GHC.HsToCore.Monad (DsM, initDsTc)
+import GHC.HsToCore.Monad (DsM, initDsTc, updPmNablas)
 import GHC.HsToCore.Pmc.Utils (allPmCheckWarnings)
+import GHC.HsToCore.Types (LdiNablas(NoPmc))
 import GHC.Iface.Binary (getWithUserData)
 import GHC.Iface.Env (lookupOrig)
 import GHC.Iface.Ext.Fields (readFieldWith, typeEvalBodiesField)
@@ -7363,11 +7364,12 @@ On modules with many proof matches, this change reduces the allocation of
 the compiler by 5-8%.
 -}
 
--- | Desugar inside 'TcM' with pattern-match exhaustiveness and overlap
--- warnings disabled. See Note [No pattern-match checks in certification].
+-- | Desugar inside 'TcM' with pattern-match checking and warnings disabled.
+-- See Note [No pattern-match checks in certification].
 initDsTcNoPmCheck :: DsM a -> TcM (Messages DsMessage, Maybe a)
 initDsTcNoPmCheck action =
-  updTopFlags (\df -> foldl' wopt_unset df allPmCheckWarnings) (initDsTc action)
+  updTopFlags (\df -> foldl' wopt_unset df allPmCheckWarnings)
+    (initDsTc (updPmNablas NoPmc action))
 
 bindingCore :: LHsBind GhcTc -> Id -> TcM (Maybe Core.CoreExpr)
 bindingCore bind owner = do
