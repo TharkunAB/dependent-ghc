@@ -686,6 +686,9 @@ test('ForeachEarlyTableOpaqueO2',
 test('ForeachTypeKindGate',
      normal,
      compile, ['-v0 -O0 -dcore-lint'])
+test('ForeachSynKindTable',
+     [extra_files(['ForeachSynKindTableLib.hs'])],
+     multimod_compile, ['ForeachSynKindTable', '-v0 -O0 -dcore-lint'])
 test('OrdinaryCallerTable',
      [extra_files(['OrdinaryCallerTableLib.hs'])],
      multimod_compile, ['OrdinaryCallerTable', '-v0 -O0 -dcore-lint'])

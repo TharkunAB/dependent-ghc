@@ -6208,8 +6208,10 @@ publishCharacterAliases env candidates direct = do
 
 publishCertifiedCharacter :: Id -> Core.CoreExpr -> TcM (Maybe (Id, TyCon))
 publishCertifiedCharacter owner rhs
-  | Right c <- certify owner rhs, certOwner c == idName owner =
-      Just <$> publishSourceCharacter owner (certResultType c) (certRows c) (certDefault c)
+  | Right c <- certify owner rhs, certOwner c == idName owner = do
+      env <- getGblEnv
+      entry@(_, table) <- publishSourceCharacter owner (certResultType c) (certRows c) (certDefault c)
+      pure (entry <$ guard (publicTableTypes env table))
   | otherwise = pure Nothing
 
 compatibleForwarding :: Id -> Id -> Type -> TyCon -> Bool
@@ -6380,7 +6382,7 @@ splitRequiredForeach ty = do
 sourceTableKind :: Type -> Kind
 sourceTableKind ty
   | Just (tv, body) <- splitRequiredForeach ty = mkForAllTy unmatchableDataConTy (Bndr tv Required) (sourceTableKind body)
-  | otherwise = case ty of
+  | otherwise = case coreFullView ty of
       ForAllTy ma bndr body    -> ForAllTy ma bndr (sourceTableKind body)
       FunTy af ma mult arg res -> FunTy af ma mult arg (sourceTableKind res)
       _                        -> ty
