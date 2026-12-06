@@ -667,6 +667,19 @@ simple_opt_expr env expr = go expr
          -- without this last check, we get #11230
       = go rhs
 
+      -- Flatten single-alt HEq# coercion projections so an existential kind
+      -- coercion binder cannot escape into an IfaceCase alternative type when
+      -- IfaceToCore reconstructs the result type via coreAltType.
+      -- See Note [Projecting HEq# evidence] in GHC.Tc.Solver.Monad.
+      | [Alt DEFAULT [] rhs] <- as
+      , isCoVar b
+      , Case inner_scrut inner_b _ [Alt (DataAlt con) bs (Coercion inner_co)] <- e'
+      , con `hasKey` heqDataConKey
+      = let env_in  = env { soe_subst = extendSubstInScopeList (soe_subst env) (inner_b : bs) }
+            env_rhs = env_in { soe_subst = extendCvSubst (soe_subst env_in) b inner_co }
+        in Case inner_scrut inner_b (substTyUnchecked subst ty)
+             [Alt (DataAlt con) bs (simple_opt_expr env_rhs rhs)]
+
       | otherwise
       = Case e' b' (substTyUnchecked subst ty) alts'
       where

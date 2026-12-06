@@ -958,6 +958,16 @@ test('RetainedConBeforeVarGadt', normal, compile, ['-O0 -dcore-lint -dstg-lint']
 test('RetainedConBeforeVarGadtO2',
      [only_ways(['normal']), extra_files(['RetainedConBeforeVarGadt.hs'])],
      multimod_compile, ['RetainedConBeforeVarGadt', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('HeqIfaceCoreAltType',
+     [only_ways(['normal']),
+      extra_files(['HeqIfaceCoreAltTypeLib.hs', 'HeqIfaceCoreAltType.hs'])],
+     multimod_compile,
+     ['HeqIfaceCoreAltType', '-v0 -dcore-lint -dstg-lint'])
+test('HeqIfaceCoreAltTypeO2',
+     [only_ways(['normal']),
+      extra_files(['HeqIfaceCoreAltTypeLib.hs', 'HeqIfaceCoreAltType.hs'])],
+     multimod_compile,
+     ['HeqIfaceCoreAltType', '-v0 -O2 -dcore-lint -dstg-lint'])
 test('PolyGuardSourceTable',
      [only_ways(['normal']),
       extra_files(['PolyGuardSourceTableLib.hs', 'PolyGuardSourceTable.hs'])],
