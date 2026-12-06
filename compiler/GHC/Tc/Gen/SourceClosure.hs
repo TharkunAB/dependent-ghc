@@ -34,7 +34,8 @@ import GHC.Core.Coercion (abstractNativeIndices, coercionLKind, coercionRKind, c
 import GHC.Core.Coercion.Axiom
   ( CoAxBranch, ClosedTyFam(CTF), Role(Nominal)
   , coAxiomBranches, coAxiomName, coAxBranchCoVars, coAxBranchLHS, coAxBranchRHS, coAxBranchTyVars, fromBranches )
-import GHC.Core.ConLike (ConLike(RealDataCon))
+import GHC.Core.ConLike (ConLike(PatSynCon, RealDataCon))
+import GHC.Core.PatSyn (patSynSig)
 import qualified GHC.Core.DataCon as DC
 import GHC.Core.Dependent (hasExistentialExpr, hasNativeDependentExpr)
 import GHC.Core.FamInstEnv (emptyFamInstEnvs, mkBranchedCoAxiom, mkCoAxBranch, normaliseTcAppWithFuel)
@@ -102,11 +103,11 @@ import GHC.Types.Name.Set (NameSet, elemNameSet, emptyNameSet, extendNameSet, ex
 import GHC.Types.SourceText (SourceText(NoSourceText))
 import GHC.Types.SrcLoc (noSrcSpan, unLoc)
 import GHC.Types.Tickish (GenTickish(Breakpoint))
-import GHC.Types.TyThing (TyThing(AConLike, ATyCon, AnId), implicitTyConThings)
+import GHC.Types.TyThing (TyThing(ACoAxiom, AConLike, ATyCon, AnId), implicitTyConThings)
 import GHC.Types.TypeEnv (TypeEnv, lookupTypeEnv, typeEnvElts, typeEnvIds)
 import GHC.Types.Unique (hasKey)
 import GHC.Types.Unique.DSet (isEmptyUniqDSet)
-import GHC.Types.Unique.Set (addOneToUniqSet, elementOfUniqSet, emptyUniqSet, mkUniqSet, nonDetEltsUniqSet, unionUniqSets)
+import GHC.Types.Unique.Set (addOneToUniqSet, delOneFromUniqSet, elementOfUniqSet, emptyUniqSet, mkUniqSet, nonDetEltsUniqSet, unionManyUniqSets, unionUniqSets)
 import GHC.Types.Var
   ( CoVar, ForAllTyFlag(Inferred, Required, Specified), TyVar, Var, VarBndr(Bndr), eqForAllVis, isCoVar, isId
   , isLocalId, isTyVar, mkTyVar, mkTyVarBinders, setIdDetails, varType )
@@ -3134,16 +3135,28 @@ publishCheckedSourceClosures original_binds final_binds final_types = do
     let here = Just (tcg_mod env)
         exported = availsToNameSet (tcg_exports env)
         -- See Note [Ordinary callers of late indexed tables].
-        referenced_uninterp = tyConsOfTypes $
-          exportedInterfaceTypes exported final_types ++
+        axBranchTypes ax =
           [ ty
-          | AnId v <- typeEnvElts final_types
-          , Just tc <- [sourceTableId_maybe v]
-          , ax <- maybeToList (closedFamilyTyConCoAxiom_maybe tc)
-          , br <- fromBranches (coAxiomBranches ax)
+          | br <- fromBranches (coAxiomBranches ax)
           , ty <- coAxBranchRHS br : coAxBranchLHS br
                   ++ map varType (coAxBranchTyVars br)
                   ++ map varType (coAxBranchCoVars br) ]
+        patSynTypes ps =
+          let (univs, req, exs, prov, args, res) = patSynSig ps
+          in map varType (univs ++ exs) ++ req ++ prov ++ map scaledThing args ++ [res]
+        referenced_uninterp = unionManyUniqSets $
+          tyConsOfTypes (exportedInterfaceTypes exported final_types) :
+          [ case thing of
+              ACoAxiom ax -> tyConsOfTypes (axBranchTypes ax)
+              ATyCon tc | Just ax <- closedFamilyTyConCoAxiom_maybe tc ->
+                delOneFromUniqSet (tyConsOfTypes (axBranchTypes ax)) tc
+              AConLike (PatSynCon ps) | getName ps `elemNameSet` exported ->
+                tyConsOfTypes (patSynTypes ps)
+              AnId v | Just tc <- sourceTableId_maybe v
+                     , Just ax <- closedFamilyTyConCoAxiom_maybe tc ->
+                delOneFromUniqSet (tyConsOfTypes (axBranchTypes ax)) tc
+              _ -> emptyUniqSet
+          | thing <- typeEnvElts final_types ]
         canUpgradeUninterp (UninterpTableId _ u_tc False) =
           not (u_tc `elementOfUniqSet` referenced_uninterp)
         canUpgradeUninterp _ = False

@@ -76,7 +76,7 @@ import GHC.Core.Multiplicity (scaledThing)
 import GHC.Core.OpenWhnf (appliedKind, boxedFloatingLiteralType, dataConSourceTelescope, openDataConFieldTypes, openExprEqM)
 import GHC.Core.Predicate
   (classMethodInstTy, classOpPredicateArgs, classOpSelectorArgs, getClassPredTys_maybe,
-   isEqPred, isPredTy, isUnaryClass, mkClassPred)
+   isPredTy, isUnaryClass, mkClassPred)
 import GHC.Core.Reduction (reductionCoercion, reductionReducedType)
 import GHC.Core.RoughMap (RoughMatchTc(RM_KnownTc))
 import GHC.Core.Rules (RuleEnv(..), emptyRuleBase, emptyRuleEnv, extendRuleBaseList, getRules)
@@ -3991,7 +3991,7 @@ strictlyPositiveRetainedField ancestors pos_tvs ty0
   | Just ty' <- coreView ty0 = strictlyPositiveRetainedField ancestors pos_tvs ty'
   | otherwise = case ty0 of
       TyVarTy _    -> True
-      TermVarTy _  -> True
+      TermVarTy v  -> not (tcIsLiftedTypeKind (varType v))
       LitTy _      -> True
       CoercionTy _ -> True
       CastTy t _   -> strictlyPositiveRetainedField ancestors pos_tvs t
@@ -4048,7 +4048,8 @@ strictlyPositiveRetainedField ancestors pos_tvs ty0
                                , maybe False (`elemVarSet` active_tvs) (lookup tv (zip univs tc_tvs)) ]
                              con_pos = active_tvs `unionVarSet` eq_active
                          in equalLength univs tc_tvs &&
-                            all isEqPred thetas &&
+                            null thetas &&
+                            null (dataConTeleBndrs con) &&
                             all (strictlyPositiveRetainedField ancestors' con_pos . inst) orig_fields
                    in all check_con (tyConDataCons tc)
       _ -> not (tcIsLiftedTypeKind (typeKind ty0)) &&
@@ -4061,7 +4062,7 @@ strictlyPositiveRetainedField ancestors pos_tvs ty0
           | Just t' <- coreView t0 = go seen tvs t'
           | otherwise = case t0 of
               TyVarTy v         -> v `elemVarSet` tvs
-              TermVarTy _       -> False
+              TermVarTy v       -> tcIsLiftedTypeKind (varType v)
               LitTy _           -> False
               CoercionTy _      -> False
               CastTy t _        -> go seen tvs t
@@ -4077,8 +4078,13 @@ strictlyPositiveRetainedField ancestors pos_tvs ty0
                 || (isAlgTyCon tc && isLiftedDataOrNewTyCon tc && not (isAbstractTyCon tc)
                     && not (tyConName tc `elemNameSet` seen)
                     && let seen' = extendNameSet seen (tyConName tc)
-                       in any (\con -> any (go seen' emptyVarSet . scaledThing) (dataConOrigArgTys con))
-                              (tyConDataCons tc))
+                           con_reaches con =
+                             let (_, _, specs, thetas, orig_scaled, _) = dataConFullSig con
+                             in not (null thetas)
+                                || not (null (dataConTeleBndrs con))
+                                || any (go seen' emptyVarSet . scaledThing) orig_scaled
+                                || any (go seen' emptyVarSet . snd . eqSpecPair) specs
+                       in any con_reaches (tyConDataCons tc))
               _ -> not (isEmptyNameSet targets) || not (isEmptyVarSet tvs)
 
 -- | A closed domain of a large elimination with a retained constructor.

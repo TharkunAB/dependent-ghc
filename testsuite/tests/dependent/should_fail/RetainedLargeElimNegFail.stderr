@@ -55,3 +55,43 @@ RetainedLargeElimNegFail.hs:24:11: error: [GHC-83865]
     • In the expression: Refl
       In an equation for ‘checkBG’: checkBG = Refl
 
+RetainedLargeElimNegFail.hs:27:11: error: [GHC-83865]
+    • Couldn't match type ‘bigTN (MkBadTN Z t)’ with ‘Int’
+      Expected: bigTN (MkBadTN Z t) :~: Int
+        Actual: Int :~: Int
+    • In the expression: Refl
+      In an equation for ‘checkTN’: checkTN = Refl
+    • Relevant bindings include
+        checkTN :: bigTN (MkBadTN Z t) :~: Int
+          (bound at RetainedLargeElimNegFail.hs:27:1)
+
+RetainedLargeElimNegFail.hs:30:12: error: [GHC-83865]
+    • Couldn't match type ‘bigTP0 (MkBadTP0 Z f)’ with ‘Int’
+      Expected: bigTP0 (MkBadTP0 Z f) :~: Int
+        Actual: Int :~: Int
+    • In the expression: Refl
+      In an equation for ‘checkTP0’: checkTP0 = Refl
+    • Relevant bindings include
+        checkTP0 :: bigTP0 (MkBadTP0 Z f) :~: Int
+          (bound at RetainedLargeElimNegFail.hs:30:1)
+
+RetainedLargeElimNegFail.hs:33:13: error: [GHC-83865]
+    • Couldn't match type ‘bigHide (MkBadHide Z h)’ with ‘Int’
+      Expected: bigHide (MkBadHide Z h) :~: Int
+        Actual: Int :~: Int
+    • In the expression: Refl
+      In an equation for ‘checkHide’: checkHide = Refl
+    • Relevant bindings include
+        checkHide :: bigHide (MkBadHide Z h) :~: Int
+          (bound at RetainedLargeElimNegFail.hs:33:1)
+
+RetainedLargeElimNegFail.hs:36:14: error: [GHC-83865]
+    • Couldn't match type ‘bigHide0 (MkBadHide0 Z f)’ with ‘Int’
+      Expected: bigHide0 (MkBadHide0 Z f) :~: Int
+        Actual: Int :~: Int
+    • In the expression: Refl
+      In an equation for ‘checkHide0’: checkHide0 = Refl
+    • Relevant bindings include
+        checkHide0 :: bigHide0 (MkBadHide0 Z f) :~: Int
+          (bound at RetainedLargeElimNegFail.hs:36:1)
+

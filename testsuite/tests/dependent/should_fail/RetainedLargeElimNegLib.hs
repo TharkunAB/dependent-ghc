@@ -1,8 +1,8 @@
 {-# LANGUAGE DependentTypes #-}
 
 -- Large eliminations over retained-constructor datatypes that have direct,
--- mutual, nested, indirect contravariant, or GADT negative recursion must
--- get no source table.
+-- mutual, nested, indirect contravariant, telescope-equality, theta-equality,
+-- or GADT negative recursion must get no source table.
 module RetainedLargeElimNegLib where
 
 import Data.Kind (Type)
@@ -64,3 +64,43 @@ data BadG where
 
 bigBG :: BadG -> Type
 bigBG (MkBG _ _) = Int
+
+-- 7. Telescope equality hiding negative recursion.
+data TeleNeg (a :: Type) where
+  MkTN :: foreach (n :: Nat) -> forall (b :: Type). (a ~ b) => (b -> Nat) -> TeleNeg a
+
+data BadTN where
+  MkBadTN :: foreach (n :: Nat) -> TeleNeg BadTN -> BadTN
+
+bigTN :: BadTN -> Type
+bigTN (MkBadTN _ _) = Int
+
+-- 8. Telescope equality reaching target in function domain.
+data TelePos0 where
+  MkTP0 :: foreach (n :: Nat) -> forall (b :: Type). (b ~ BadTP0) => b -> TelePos0
+
+data BadTP0 where
+  MkBadTP0 :: foreach (n :: Nat) -> (TelePos0 -> Nat) -> BadTP0
+
+bigTP0 :: BadTP0 -> Type
+bigTP0 (MkBadTP0 _ _) = Int
+
+-- 9. Theta equality (~) hiding negative recursion.
+data Hide (a :: Type) where
+  MkHide :: forall a b. (a ~ b) => (b -> Nat) -> Hide a
+
+data BadHide where
+  MkBadHide :: foreach (n :: Nat) -> Hide BadHide -> BadHide
+
+bigHide :: BadHide -> Type
+bigHide (MkBadHide _ _) = Int
+
+-- 10. Theta equality (~) reaching target in function domain.
+data Hide0 where
+  MkHide0 :: forall b. (b ~ BadHide0) => b -> Hide0
+
+data BadHide0 where
+  MkBadHide0 :: foreach (n :: Nat) -> (Hide0 -> Nat) -> BadHide0
+
+bigHide0 :: BadHide0 -> Type
+bigHide0 (MkBadHide0 _ _) = Int
