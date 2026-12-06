@@ -4794,7 +4794,8 @@ compileCoreEquations spec owner original_rhs = do
                   pure (concat row_lists, or build_flags)
 
             Core.Case test g_binder case_res [Core.Alt (Core.DataAlt no_dc) [] no_e, Core.Alt (Core.DataAlt yes_dc) [] yes_e]
-              | ccs_allow_guard spec, not (bs_root st), no_dc == falseDataCon, yes_dc == trueDataCon
+              | ccs_allow_guard spec, not (bs_root st) || ccs_allow_zero_cases spec
+              , no_dc == falseDataCon, yes_dc == trueDataCon
               , case_res `eqType` eff_result, varType g_binder `eqType` boolTy
               , null (bs_susps st), null (bs_projs st) -> do
                   guard_spec <- matchGuardSpec st test
@@ -4855,6 +4856,7 @@ compileCoreEquations spec owner original_rhs = do
         matchGuardSpec st test = matchCallback <|> matchPred
           where
             matchCallback = do
+              guard (not (bs_root st))
               [PatVar p, PatCon dc _ [PatVar x, PatVar xs]] <- pure (bs_pats st)
               (Core.Var pred_fn, [Core.Var arg_v]) <- pure (Core.collectArgs (stripTicksE isSourceBreakpoint test))
               guard (dc == consDataCon && resolveCaseAlias (bs_aliases st) pred_fn == p &&
@@ -4864,7 +4866,9 @@ compileCoreEquations spec owner original_rhs = do
               (Core.Var callee, arguments) <- pure (Core.collectArgs (stripTicksE isSourceBreakpoint test))
               table <- ccs_predicate spec callee
               let (type_args, fields) = splitAt (helperInvisibleArity table) arguments
-                  st_pred = st { bs_known = [], bs_susps = [], bs_projs = [] }
+                  -- Preserve bs_known so a scrutinee already split by an outer
+                  -- pattern match reconstructs its constructor argument.
+                  st_pred = st { bs_susps = [], bs_projs = [] }
               args <- coreTypeArgs type_args
               guard (all public_kind args)
               (input_kinds, result_kind) <- helperKinds table args
@@ -7921,7 +7925,10 @@ checkNominalCoreShapeWithOpts strict run_sct allow_phantom_tvs cct = do
              allowedNominalType result)
       pure cct
     [CompiledCoreRow pats rhs] | all isPatVar pats -> do
-      let is_prod RhsCon{} = True; is_prod RhsCall{} = True; is_prod _ = False
+      let is_prod RhsCon{}                  = True
+          is_prod RhsCall{}                 = True
+          is_prod (RhsGuard PredicateGuard{} _ _) = True
+          is_prod _                         = False
       guard (allow_phantom_tvs || all (`elem` concatMap tyCoVarsOfTypeList domains) tvs)
       cct <$ guard (not strict && is_prod rhs && not (rhsHasSelf rhs) &&
                     all allowedNominalType domains && allowedNominalType result)
@@ -8406,10 +8413,16 @@ certifyLocalInstanceMethods env0 pairs
               Just (RhsCall eq_tc [] [RhsVar x, RhsVar y], Core.mkApps (Core.Var cid) [Core.Var x, Core.Var y])
           | otherwise = Nothing
 
-compileBooleanGuardCase :: (TyCon -> Bool) -> (Id -> Maybe TyCon) -> Id -> Core.CoreExpr -> TcM (Maybe ((Id, TyCon), TyCon))
-compileBooleanGuardCase public predicate owner body
+isPartialRootRow :: TyCon -> CompiledCoreRow -> Bool
+isPartialRootRow root (CompiledCoreRow (PatCon dc _ fs : carried) _) =
+  dataConTyCon dc == root && all isPatVar fs && all isPatVar carried
+isPartialRootRow _ _ = False
+
+compileBooleanGuardCase :: Maybe TyCon -> (TyCon -> Bool) -> (Id -> Maybe TyCon) -> Id -> Core.CoreExpr -> TcM (Maybe ((Id, TyCon), TyCon))
+compileBooleanGuardCase mb_root public predicate owner body
   | Just cct <- compileCoreEquations ((defaultCoreSpec public) { ccs_predicate = predicate, ccs_allow_guard = True }) owner body
-  , any (\(CompiledCoreRow _ r) -> rhsHasPredicateGuard r) (cct_rows cct) = do
+  , any (\(CompiledCoreRow _ r) -> rhsHasPredicateGuard r) (cct_rows cct)
+  , maybe True (\root -> all (isPartialRootRow root) (cct_rows cct)) mb_root = do
       mb_pub <- publishCompiledWithGuard owner cct
       pure $ case mb_pub of { Just (table, [sel]) -> Just ((owner, table), sel); _ -> Nothing }
   | otherwise = pure Nothing
@@ -8548,7 +8561,7 @@ caseTablesFromCore scope callee nominal_owners owners = do
           (do guard (partial_cand o)
               ConstructorCaseType _ root _ _ _ _ <- partialConstructorCaseType (varType o)
               cct <- compileCoreEquations ((defaultCoreSpec public) { ccs_partial_root = True }) o opt_b
-              cct <$ guard (length (cct_rows cct) < length (tyConDataCons root))) <|>
+              cct <$ guard (all (isPartialRootRow root) (cct_rows cct) && length (cct_rows cct) < length (tyConDataCons root))) <|>
           (guard (fold_cand o) *>
              compileCoreEquations ((defaultCoreSpec (const True)) { ccs_allow_top_apply = True, ccs_check_kind_public = False }) o opt_b >>=
              \c -> c <$ guard (isValidFoldTable c)) <|>
@@ -8581,7 +8594,11 @@ caseTablesFromCore scope callee nominal_owners owners = do
           , not (idName c `elemNameSet` exported) = Nothing
           | otherwise = checkedBranchPredicate (fromMaybe c (lookupNameEnv checked_preds (idName c)))
     boolean_cases <- fmap catMaybes $ forM [(o, prepare b) | (o, b, _, Nothing) <- prepared, partial_cand o] $
-      \(o, b) -> fmap (\((o', t), sel) -> ((finalOwner o' t, t), sel)) <$> compileBooleanGuardCase public predicate o b
+      \(o, b) -> case partialConstructorCaseType (varType o) of
+        Just (ConstructorCaseType _ root _ _ _ _) ->
+          fmap (\((o', t), sel) -> ((finalOwner o' t, t), sel)) <$>
+            compileBooleanGuardCase (Just root) public predicate o b
+        Nothing -> pure Nothing
 
     let reverse_workers = mkNameEnv [(idName w, t) | (Just (w, t), _) <- final, isReverseWorkerTable t]
     reverse_wrappers <- forM
@@ -8744,7 +8761,7 @@ sourceLocalBooleanCases roots definitions = do
     let local_map = mkNameEnv [(idName o, t) | (o, t) <- predicates]
         predicate c = lookupNameEnv local_map (idName c) <|> (sourceTableOccurrence env c >>= checkedBranchPredicate)
     pairs <- fmap catMaybes $ forM [(o, prepare b) | (o, b) <- ordered roots, fresh o, isJust (partialConstructorCaseType (varType o))] $
-      uncurry (compileBooleanGuardCase public predicate)
+      uncurry (compileBooleanGuardCase Nothing public predicate)
     let (cases, selectors) = unzip pairs
         used = mkNameSet [tyConName c | (_, t) <- cases, c <- fromMaybe [] (sourceTableCallees t)]
     pure (filter ((`elemNameSet` used) . tyConName . snd) predicates ++ cases, selectors)
