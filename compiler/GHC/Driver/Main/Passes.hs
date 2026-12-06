@@ -170,7 +170,7 @@ import GHC.Types.Name.Cache (NameCache)
 import GHC.Types.Name.Env (elemNameEnv, filterNameEnv, lookupNameEnv, mapNameEnv, mkNameEnv)
 import GHC.Types.Name.Reader (ImpItemSpec(..), ImportSpec(..), gre_imp, lookupGRE_Name)
 import GHC.Types.InlinePragma (isInlinePragma, isNeverActive)
-import GHC.Types.Name.Set (NameSet, emptyNameSet, mkNameSet, elemNameSet, extendNameSet, extendNameSetList, isEmptyNameSet, nameSetElemsStable, unionNameSet)
+import GHC.Types.Name.Set (NameSet, emptyNameSet, mkNameSet, elemNameSet, extendNameSet, extendNameSetList, intersectNameSet, isEmptyNameSet, minusNameSet, nameSetElemsStable, unionNameSet)
 import GHC.Types.IPE
 import GHC.Types.Name
 import GHC.Types.Name.Ppr
@@ -1449,7 +1449,10 @@ checkLocalEvaluatedPluginMutations hsc_env hsc_src logger print_config diag_opts
 After the Simplifier, 'invalidSourceMappers' finds the source tables that
 optimised Core does not confirm: a final-Core mapper that
 'verifyFinalCoreMapper' rejects, a final-Core list table that
-'failedFinalListTables' rejects, and a table whose owner a plugin changed.
+'failedFinalListTables' rejects, a table whose owner a plugin changed, and
+a table whose optimised body reaches a local active-rule target that was
+not reachable before simplification (for example when CSE shares a
+top-level constant that carries an active rewrite rule).
 It also adds every table that calls such a table. 'keepValidatedSourceMappers'
 and 'validateSimpleSourceTables' then remove these tables from the module and
 clear the certificates of their owners.
@@ -1507,12 +1510,21 @@ checkUsedSourceTableWithdrawals hsc_env hsc_src logger print_config diag_opts tc
 -- See Note [Withdrawing source tables after the Simplifier].
 invalidSourceMappers :: NameSet -> ModGuts -> Maybe ModGuts -> (NameSet, NameSet)
 invalidSourceMappers mutated_names original final =
-    (mkNameSet (map idName (failed ++ mutated_owners)),
+    (mkNameSet (map idName (failed ++ mutated_owners ++ cse_ruled_owners)),
      close (mkNameSet (map tyConName
-            (rejected_list_tables ++ mutated_tables ++ concatMap finalCoreSourceFamilies failed))))
+            (rejected_list_tables ++ mutated_tables ++ cse_ruled_tables ++ concatMap finalCoreSourceFamilies failed))))
   where
     orig_pairs = flattenBinds (mg_binds original)
     bind_map = mkNameEnv [ (idName b, rhs) | (b, rhs) <- orig_pairs ]
+    reachable_in bmap = go emptyNameSet
+      where
+        go !seen [] = seen
+        go !seen (n : ns)
+          | n `elemNameSet` seen = go seen ns
+          | Just rhs <- lookupNameEnv bmap n =
+              let deps = [ idName v | v <- exprSomeFreeVarsList isId rhs, idName v `elemNameEnv` bmap ]
+              in go (extendNameSet seen n) (deps ++ ns)
+          | otherwise = go (extendNameSet seen n) ns
     reaches_mutated !_ [] = False
     reaches_mutated !seen (n : ns)
       | n `elemNameSet` mutated_names = True
@@ -1525,6 +1537,26 @@ invalidSourceMappers mutated_names original final =
       | isEmptyNameSet mutated_names = []
       | otherwise = [ b | (b, _) <- orig_pairs, isJust (sourceTableId_maybe b), reaches_mutated emptyNameSet [idName b] ]
     mutated_tables = mapMaybe sourceTableId_maybe mutated_owners
+    cse_ruled_owners = case final of
+      Nothing -> []
+      Just guts ->
+        let final_pairs = flattenBinds (mg_binds guts)
+            active_rules = mkNameSet
+              [ fn
+              | r@(Rule { ru_fn = fn }) <- mg_rules original ++ mg_rules guts
+                                           ++ concatMap (idCoreRules . fst) (orig_pairs ++ final_pairs)
+              , not (isAutoRule r)
+              , not (isNeverActive (ruleActivation r)) ]
+        in if isEmptyNameSet active_rules
+             then []
+             else
+               let final_map = mkNameEnv [ (idName b, rhs) | (b, rhs) <- final_pairs ]
+                   new_ruled b =
+                     let orig_r  = reachable_in bind_map [idName b]
+                         final_r = reachable_in final_map [idName b]
+                     in not (isEmptyNameSet ((final_r `minusNameSet` orig_r) `intersectNameSet` active_rules))
+               in [ b | (b, _) <- orig_pairs, isJust (sourceTableId_maybe b), new_ruled b ]
+    cse_ruled_tables = mapMaybe sourceTableId_maybe cse_ruled_owners
     blocked_globals guts = mutated_names `unionNameSet` mkNameSet
       [ fn
       | r@(Rule { ru_fn = fn }) <- mg_rules original ++ mg_rules guts

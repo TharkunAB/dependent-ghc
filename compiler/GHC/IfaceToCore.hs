@@ -3485,11 +3485,17 @@ tcIdDetails owner ty (IfSourceTableId table_name origin) = do
     table <- tcIfaceSourceTable owner ty table_name
     return (SourceTableId owner table origin)
 tcIdDetails owner ty (IfCheckedClosureSourceTableId table_name helpers)
-  | null helpers || any (\h -> nameModule_maybe h /= nameModule_maybe owner && not (h `hasKey` buildIdKey)) helpers =
+  | null helpers || any (not . valid_helper) helpers =
       failIfM (text "Invalid source closure helpers for" <+> ppr owner)
   | otherwise = do
       table <- tcIfaceSourceTable owner ty table_name
       return (CheckedClosureSourceTableId owner table helpers)
+  where
+    -- See Note [List literals in nominal source tables] in GHC.Tc.Gen.SourceTable
+    -- and Note [Expanding desugared build list literals in source closures] in
+    -- GHC.Tc.Gen.SourceClosure.
+    valid_helper h =
+      nameModule_maybe h == nameModule_maybe owner || h `hasKey` buildIdKey
 tcIdDetails _ _  (IfWorkerLikeId dmds) = return $ WorkerLikeId dmds
 tcIdDetails _ ty IfDFunId              = return (mkDFunIdDetails cls)
   where

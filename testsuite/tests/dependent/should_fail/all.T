@@ -1250,3 +1250,4 @@ test('GadtListLitBuildRuleClientFail',
      [only_ways(['normal']),
       extra_files(['../should_compile/GadtListLitO1CertLateLib.hs'])],
      multimod_compile_fail, ['GadtListLitBuildRuleClientFail', '-v0 -O1'])
+test('NativeLocalListLitRecRuleFail', normal, compile_fail, ['-O1 -fenable-rewrite-rules'])
