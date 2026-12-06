@@ -1143,3 +1143,6 @@ test('RetainedTeleProofFail',
 test('GadtFixedIndexTeleFail',
      [extra_files(['GadtFixedIndexTeleDef.hs', 'GadtFixedIndexTeleMid.hs'])],
      multimod_compile_fail, ['GadtFixedIndexTeleFail', '-v0 -O1 -dcore-lint'])
+test('GadtFixedIndexWrapperFail',
+     [extra_files(['GadtFixedIndexWrapperLib.hs'])],
+     multimod_compile_fail, ['GadtFixedIndexWrapperFail', '-v0 -O1 -dcore-lint'])
