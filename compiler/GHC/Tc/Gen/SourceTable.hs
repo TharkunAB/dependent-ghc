@@ -76,7 +76,7 @@ import GHC.Core.Multiplicity (scaledThing)
 import GHC.Core.OpenWhnf (appliedKind, boxedFloatingLiteralType, dataConSourceTelescope, openDataConFieldTypes, openExprEqM)
 import GHC.Core.Predicate
   (classMethodInstTy, classOpPredicateArgs, classOpSelectorArgs, getClassPredTys_maybe,
-   isPredTy, isUnaryClass, mkClassPred)
+   isEqPred, isPredTy, isUnaryClass, mkClassPred)
 import GHC.Core.Reduction (reductionCoercion, reductionReducedType)
 import GHC.Core.RoughMap (RoughMatchTc(RM_KnownTc))
 import GHC.Core.Rules (RuleEnv(..), emptyRuleBase, emptyRuleEnv, extendRuleBaseList, getRules)
@@ -178,7 +178,7 @@ import GHC.Types.Unique.Set (addOneToUniqSet, elementOfUniqSet, emptyUniqSet, mk
 import GHC.Types.Unique.Supply (UniqSupply)
 import GHC.Types.Var (CoVar, ForAllTyFlag(Invisible), Id, VarBndr(..), idDetails, isCoVar, isGlobalId, isId, mkTyVar, setIdDetails, setVarType, varName)
 import GHC.Types.Var.Env (InScopeSet, VarEnv, emptyVarEnv, extendInScopeSet, extendVarEnv, extendVarEnvList, lookupVarEnv, mkInScopeSet, uniqAway)
-import GHC.Types.Var.Set (TyCoVarSet, VarSet, delVarSet, elemVarSet, emptyVarSet, extendVarSet, extendVarSetList, intersectVarSet, isEmptyVarSet, mkVarSet, unionVarSets)
+import GHC.Types.Var.Set (TyCoVarSet, VarSet, delVarSet, elemVarSet, emptyVarSet, extendVarSet, extendVarSetList, intersectVarSet, isEmptyVarSet, mkVarSet, unionVarSet, unionVarSets)
 import GHC.Unit.External (eps_PIT, eps_PTE, eps_rule_base)
 import GHC.Unit.Home (homeUnitId)
 import GHC.Unit.Home.Graph (lookupHugByModule)
@@ -3975,10 +3975,111 @@ retainedSourceDataType tc args = do
                   then map (Nothing,) <$> openDataConFieldTypes con args
                   else guard (dataConHasPromotedRetainedCon con) *> dataConSourceTelescope con args
       fields <$ guard (all (\(_, f) -> tcIsLiftedTypeKind (typeKind f) && isTauTy f &&
-                                       strictlyPositiveSourceField rec_tcs emptyVarSet f) fields)
+                                       strictlyPositiveRetainedField rec_tcs emptyVarSet f) fields)
   where
     cons = tyConDataCons tc
     rec_tcs = unitNameSet (tyConName tc)
+
+-- | Hereditary strict positivity check for constructor fields of a datatype
+-- with a promoted retained telescope. Unlike 'strictlyPositiveSourceField',
+-- this descends into referenced algebraic datatypes (including GADTs and
+-- retained constructors) so mutual negative recursion, nested negative
+-- datatypes, and indirect contravariant wrappers are rejected.
+-- See Note [Large eliminations over retained constructors].
+strictlyPositiveRetainedField :: NameSet -> TyCoVarSet -> Type -> Bool
+strictlyPositiveRetainedField ancestors pos_tvs ty0
+  | Just ty' <- coreView ty0 = strictlyPositiveRetainedField ancestors pos_tvs ty'
+  | otherwise = case ty0 of
+      TyVarTy _    -> True
+      TermVarTy _  -> True
+      LitTy _      -> True
+      CoercionTy _ -> True
+      CastTy t _   -> strictlyPositiveRetainedField ancestors pos_tvs t
+      FunTy _ _ _ a b ->
+        not (reachesTarget ancestors pos_tvs a) &&
+        strictlyPositiveRetainedField emptyNameSet emptyVarSet a &&
+        strictlyPositiveRetainedField ancestors pos_tvs b
+      DepFunTy _ b body ->
+        not (reachesTarget ancestors pos_tvs (varType b)) &&
+        not (reachesTarget ancestors pos_tvs (idMult b)) &&
+        strictlyPositiveRetainedField emptyNameSet emptyVarSet (varType b) &&
+        strictlyPositiveRetainedField ancestors pos_tvs body
+      DepDictTy d body ->
+        not (reachesTarget ancestors pos_tvs (varType d)) &&
+        strictlyPositiveRetainedField emptyNameSet emptyVarSet (varType d) &&
+        strictlyPositiveRetainedField ancestors pos_tvs body
+      ForAllTy _ b body ->
+        not (reachesTarget ancestors pos_tvs (binderType b)) &&
+        strictlyPositiveRetainedField emptyNameSet emptyVarSet (binderType b) &&
+        strictlyPositiveRetainedField ancestors (delVarSet pos_tvs (binderVar b)) body
+      ExistsTy _ b body ->
+        not (reachesTarget ancestors pos_tvs (varType b)) &&
+        strictlyPositiveRetainedField emptyNameSet emptyVarSet (varType b) &&
+        strictlyPositiveRetainedField ancestors (delVarSet pos_tvs b) body
+      TyConApp tc args
+        | isPrimTyCon tc || isPromotedDataCon tc ->
+            all (strictlyPositiveRetainedField ancestors pos_tvs) args
+        | isAlgTyCon tc, isLiftedDataOrNewTyCon tc, not (isAbstractTyCon tc)
+        , null (tyConStupidTheta tc)
+        , let tc_tvs = tyConTyVars tc
+        , equalLength args tc_tvs ->
+            if tyConName tc `elemNameSet` ancestors
+              then all (\(tv, arg) -> not (reachesTarget ancestors pos_tvs arg) ||
+                                      arg `eqType` mkTyVarTy tv) (zip tc_tvs args) &&
+                   all (strictlyPositiveRetainedField ancestors pos_tvs) args
+              else all (strictlyPositiveRetainedField ancestors pos_tvs) args &&
+                   let active_tvs = mkVarSet [ tv | (tv, arg) <- zip tc_tvs args
+                                                  , reachesTarget ancestors pos_tvs arg ]
+                       ancestors' = extendNameSet ancestors (tyConName tc)
+                       formal     = mkTyVarTys tc_tvs
+                       check_con con =
+                         let (univs, exs, specs, thetas, orig_scaled, _) = dataConFullSig con
+                             orig_fields = map scaledThing orig_scaled
+                             in_scope = mkInScopeSet $
+                               mkVarSet tc_tvs `unionVarSet`
+                               mkVarSet exs `unionVarSet`
+                               tyCoVarsOfTypes orig_fields
+                             sub = extendTvSubstList (mkEmptySubst in_scope) (zip univs formal)
+                             inst = substTy sub
+                             eq_active = unionVarSets
+                               [ tyCoVarsOfType (inst rhs)
+                               | spec <- specs
+                               , let (tv, rhs) = eqSpecPair spec
+                               , maybe False (`elemVarSet` active_tvs) (lookup tv (zip univs tc_tvs)) ]
+                             con_pos = active_tvs `unionVarSet` eq_active
+                         in equalLength univs tc_tvs &&
+                            all isEqPred thetas &&
+                            all (strictlyPositiveRetainedField ancestors' con_pos . inst) orig_fields
+                   in all check_con (tyConDataCons tc)
+      _ -> not (tcIsLiftedTypeKind (typeKind ty0)) &&
+           not (reachesTarget ancestors pos_tvs ty0)
+  where
+    reachesTarget :: NameSet -> TyCoVarSet -> Type -> Bool
+    reachesTarget targets init_tvs = go emptyNameSet init_tvs
+      where
+        go seen tvs t0
+          | Just t' <- coreView t0 = go seen tvs t'
+          | otherwise = case t0 of
+              TyVarTy v         -> v `elemVarSet` tvs
+              TermVarTy _       -> False
+              LitTy _           -> False
+              CoercionTy _      -> False
+              CastTy t _        -> go seen tvs t
+              AppTy a b         -> go seen tvs a || go seen tvs b
+              FunTy _ _ _ a b   -> go seen tvs a || go seen tvs b
+              DepFunTy _ b body -> go seen tvs (varType b) || go seen tvs (idMult b) || go seen tvs body
+              DepDictTy d body  -> go seen tvs (varType d) || go seen tvs body
+              ForAllTy _ b body -> go seen tvs (binderType b) || go seen (delVarSet tvs (binderVar b)) body
+              ExistsTy _ b body -> go seen tvs (varType b) || go seen (delVarSet tvs b) body
+              TyConApp tc args  ->
+                tyConName tc `elemNameSet` targets
+                || any (go seen tvs) args
+                || (isAlgTyCon tc && isLiftedDataOrNewTyCon tc && not (isAbstractTyCon tc)
+                    && not (tyConName tc `elemNameSet` seen)
+                    && let seen' = extendNameSet seen (tyConName tc)
+                       in any (\con -> any (go seen' emptyVarSet . scaledThing) (dataConOrigArgTys con))
+                              (tyConDataCons tc))
+              _ -> not (isEmptyNameSet targets) || not (isEmptyVarSet tvs)
 
 -- | A closed domain of a large elimination with a retained constructor.
 -- The conditions on the type arguments are those of 'ordinaryDataType'.
