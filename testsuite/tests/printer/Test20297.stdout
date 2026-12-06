@@ -49,6 +49,7 @@
    (EpVirtualBraces
     (EpaSpan { Test20297.hs:7:1 }))
    (Nothing)
+   (Nothing)
    (Nothing))
   (Just
    (L
@@ -741,6 +742,7 @@
      []))
    (EpVirtualBraces
     (EpaSpan { Test20297.ppr.hs:4:1 }))
+   (Nothing)
    (Nothing)
    (Nothing))
   (Just
