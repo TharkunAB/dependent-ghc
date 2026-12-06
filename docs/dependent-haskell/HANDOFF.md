@@ -45,6 +45,7 @@ layout closing before `->` in pattern guards and view patterns.
 | `f94c63ff8e` | Share rendering of an empty, singleton, or multiple-constraint context between `HsQual` and `HsQualTy`. Compiled cleanly on Stage 2 (`-O1`). Verified across `() =>`, singleton, and multiple constraints in both `GhcPs` and `GhcRn`, ASCII and Unicode (`⇒`), normal and `-dppr-debug` modes; output is byte-for-byte identical to `dependent-haskell@3d21de8fc5`. |
 | `095a29219b` | Merge `dependent-haskell` (`3d21de8fc5`) into `syntactic-unification` with zero conflicts. |
 | `b7d3b60e32` | Parameterize declaration RHS grammar rules in `compiler/GHC/Parser.y` so top-level, class, instance, and pattern-synonym `where` declarations parse `exp2`, while local `let` binding groups and `case`-alternative `where` clauses parse `exp` and still close via layout before `->`. Happy reports 1,080 rules, 1,889 states, and 0 conflicts. Restored Stage 1 self-hosting (`GHC.IfaceToCore`) and added `RhsLayoutArrows`. |
+| `9fd0ee5d4b` | Align `XPar (GhcPass _)` with `XParTy (GhcPass _)` so renamed and typechecked `HsPar` nodes carry `(EpToken "(", EpToken ")")` tokens. Thread tokens through renaming, `splitHsApps`/`EPar`/`rebuildHsApps`, `expr_to_type`, and `type_to_retained_expr`, preserve `HsParTy` tokens in `GHC.Rename.HsType`, and keep `ParPat` tokens on retained type patterns. Updates `T25121_status` to 38 matching and 22 mismatching and adds `ExprParToken`. |
 
 ## Build and verify
 
@@ -71,32 +72,32 @@ optimization setting on subsequent builds. Run the focused suite first.
 ```sh
 hadrian/build -j2 --flavour=quick --docs=none \
   'stage1.ghc.ghc.hs.opts += -O1' test --test-way=normal \
-  --only='ExprSigToken T25121_status ReflectedRhs RhsLayoutArrows ReflectedIfWrong RtaStandaloneArrowWrong ArrowCaseArmAmbiguity PunnedArrowOperandWrong QuotedRequiredArrow LeftAssociativeTypeChain'
+  --only='ExprParToken ExprSigToken T25121_status ReflectedRhs RhsLayoutArrows ReflectedIfWrong RtaStandaloneArrowWrong ArrowCaseArmAmbiguity PunnedArrowOperandWrong QuotedRequiredArrow LeftAssociativeTypeChain'
 ```
 
-Verification recorded on `b7d3b60e32` (Stage 2 `-O1`, 286 unfoldings in
+Verification recorded on `9fd0ee5d4b` (Stage 2 `-O1`, 286 unfoldings in
 `GHC.Core.Type.dyn_hi`):
 
-- Focused suite (`normal`, Stage 2 `ghc`): 9/9 passed (`ExprSigToken`,
-  `T25121_status`, `ReflectedRhs`, `ReflectedIfWrong`,
-  `RtaStandaloneArrowWrong`, `ArrowCaseArmAmbiguity`,
+- Focused suite (`normal`, Stage 2 `ghc`): 11/11 passed (`ExprParToken`,
+  `ExprSigToken`, `T25121_status`, `ReflectedRhs`, `RhsLayoutArrows`,
+  `ReflectedIfWrong`, `RtaStandaloneArrowWrong`, `ArrowCaseArmAmbiguity`,
   `PunnedArrowOperandWrong`, `QuotedRequiredArrow`,
-  `LeftAssociativeTypeChain`), plus `RhsLayoutArrows` with
-  `-Wall -Werror -dcore-lint -dstg-lint`.
-- `rename`, `vdq-rta`, `printer`, and `ghc-api` (`normal`): 874/874 passed
+  `LeftAssociativeTypeChain`).
+- `rename`, `vdq-rta`, `printer`, and `ghc-api` (`normal`): 875/875 passed
   (5 expected failures; `T3103` requires optional `ghc-bignum`).
-- `dependent` (`normal`): 1,639/1,639 passed (1 expected failure).
+- `dependent` (`normal`): 1,640/1,640 passed (1 expected failure).
 - GHC API tools: `haddock`, `ghc-pkg`, `hsc2hs`, `hp2ps`, `hpc-bin`,
   `runghc`, `unlit`, `check-ppr`, `check-exact`, `count-deps`, and
   `dump-decls` built cleanly; `lint:notes`, `lint:codes`, and
   `lint:whitespace` passed.
 - Haddock output on a GADT module with symbolic constructors and both `::`
-  and `∷` spellings: 100% (5/5) coverage, local links verified, HTML
-  byte-for-byte identical to base in both ASCII and `--use-unicode` modes.
+  and `∷` spellings (verified on `b7d3b60e32`): 100% (5/5) coverage, local
+  links verified, HTML byte-for-byte identical to base in both ASCII and
+  `--use-unicode` modes.
 - Bidirectional source-hidden interface exchange (`ReflectedRhsProvider` to
-  `ReflectedRhs`): `-O0 -> -O0`, `-O2 -> -O2`, `-O0 -> -O2`, and
-  `-O2 -> -O0` all passed with `-dcore-lint -dstg-lint`. The interface
-  format version for user programs is 85.
+  `ReflectedRhs`, verified on `b7d3b60e32`): `-O0 -> -O0`, `-O2 -> -O2`,
+  `-O0 -> -O2`, and `-O2 -> -O0` all passed with `-dcore-lint -dstg-lint`.
+  The interface format version for user programs is 85.
 
 Before proposing integration into `dependent-haskell`, run the complete GHC
 testsuite (including `ghc-bignum` for `T3103`) and compare against
@@ -118,11 +119,8 @@ The parser still has distinct term and type productions. The syntax card
 remains partial. [Proposal #281](https://ghc-proposals.readthedocs.io/en/latest/proposals/0281-visible-forall.html) · [Roadmap](ROADMAP.md)
 
 For #25121, `HsExpr` and `HsType` remain distinct. The base census has
-34 matching and 26 mismatching field comparisons. On `b7d3b60e32`,
-`T25121_status` confirms 36 matching and 24 mismatching comparisons.
+34 matching and 26 mismatching field comparisons. On `9fd0ee5d4b`,
+`T25121_status` confirms 38 matching and 22 mismatching comparisons.
 Promotion spelling, wildcard scope, and delimiter locations in type
 patterns are observable. Preserve them in any further representation
-change. The next incremental `#25121` step is preserving `HsPar`
-`(EpToken "(", EpToken ")")` tokens across renaming, typechecking, and
-`expr_to_type`/`type_to_retained_expr` (moving `T25121_status` to 38/22),
-together with `ParPat` tokens on retained type patterns.
+change.
