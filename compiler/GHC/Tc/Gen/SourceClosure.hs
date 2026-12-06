@@ -85,7 +85,7 @@ import GHC.Tc.Utils.TcType (isTyFamFree)
 import GHC.Types.Avail (AvailInfo, availsToNameSet)
 import GHC.Types.Basic (SourceTableOrigin(NominalSourceTable))
 import GHC.Types.Id
-  ( Id, idCoreRules, idDetails, idName, isClassOpId_maybe, isDFunId, isDataConWorkId_maybe
+  ( Id, idCoreRules, idDetails, idMult, idName, isClassOpId_maybe, isDFunId, isDataConWorkId_maybe
   , isDataConWrapId_maybe, isFCallId, isJoinId, isPrimOpId_maybe
   , mkLocalCoVar, mkLocalId, setIdExported, sourceTableId_maybe )
 import GHC.Types.Id.Info (IdDetails(CheckedClosureSourceTableId, SourceTableId, UninterpTableId, VanillaId))
@@ -1387,7 +1387,9 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                 | isCoVar cv
                 = dropAliasLets (substPairs [(cv, Core.Coercion co)] inner)
               dropAliasLets (Core.Let (Core.NonRec b (Core.Var v)) inner)
-                | isLocalId b, isLocalId v, isValueVar b, isValueVar v, not (isDictId b)
+                | isLocalId b, isLocalId v, isValueVar b, isValueVar v
+                , not (isDictId b), not (isDictId v)
+                , varType b `eqType` varType v, idMult b `eqType` idMult v
                 , null (idCoreRules b), VanillaId <- idDetails b
                 = dropAliasLets (substPairs [(b, Core.Var v)] inner)
               dropAliasLets e = e

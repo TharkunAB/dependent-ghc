@@ -23,8 +23,8 @@ import GHC.Core (Alt (..), AltCon (..), Bind (..), CoreExpr, Expr (..), collectA
 import GHC.Core.Coercion (coercionLKind, coercionRKind, coercionRole)
 import GHC.Core.Coercion.Axiom (Role (Nominal))
 import GHC.Core.DataCon
-    ( DataCon, dataConExTyCoVars, dataConFullSig, dataConTyCon, dataConUnivTyVars
-    , dataConUserTyVars, dataConWorkId, isVanillaDataCon
+    ( DataCon, dataConExTyCoVars, dataConFullSig, dataConTeleBndrs, dataConTyCon
+    , dataConUnivTyVars, dataConUserTyVars, dataConWorkId, isVanillaDataCon
     )
 import GHC.Core.OpenWhnf (checkedPromoted)
 import GHC.Core.FVs (exprFreeVars)
@@ -266,15 +266,15 @@ constructorCall fn args = do
     let (erased, values) = span isTyCoArg args
         types = [t | Type t <- erased]
         proofs = [co | Coercion co <- erased]
-    guard (length types + length proofs == length erased)
+    guard (length types + length proofs == length erased && not (any isTyCoArg values))
     case isDataConWrapId_maybe fn of
-      Just dc -> (dc, types, values) <$ guard (null proofs && length types == length (dataConUserTyVars dc))
+      Just dc -> (dc, types, values) <$ guard (null proofs && null (dataConTeleBndrs dc) && length types == length (dataConUserTyVars dc))
       Nothing -> do
         dc <- isDataConWorkId_maybe fn
         let variables = dataConUnivTyVars dc ++ dataConExTyCoVars dc
             (_, _, specs, _, _, _) = dataConFullSig dc
             okProof co = coercionRole co == Nominal && coercionLKind co `eqType` coercionRKind co
-        guard (length variables == length types && length specs == length proofs && all okProof proofs)
+        guard (null (dataConTeleBndrs dc) && length variables == length types && length specs == length proofs && all okProof proofs)
         user_args <- traverse (`lookup` zip variables types) (dataConUserTyVars dc)
         pure (dc, user_args, values)
 

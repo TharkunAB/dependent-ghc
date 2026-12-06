@@ -1163,7 +1163,12 @@ callerTables structural dus owners closure_cands definitions = go
               let ord_new = mkNameSet (map (idName . fst) ordinary)
                   ord_ids = [setIdDetails fn (SourceTableId (idName fn) tbl NominalSourceTable)
                             | (fn, tbl) <- ordinary]
-                  ord_tcs = [tc | (_, tc) <- ordinary, isNothing (lookupTypeEnv (tcg_type_env env1) (tyConName tc))]
+                  ord_guards = [g | (_, tc) <- ordinary
+                                  , g <- fromMaybe [] (sourceTableCallees tc)
+                                  , isSourceFilterGuard g
+                                  , isNothing (lookupTypeEnv (tcg_type_env env1) (tyConName g))]
+                  ord_tcs = [tc | (_, tc) <- ordinary
+                                , isNothing (lookupTypeEnv (tcg_type_env env1) (tyConName tc))] ++ ord_guards
                   done' = done `unionNameSet` ord_new
                   cands = [ c | c <- closure_cands, not (idName c `elemNameSet` done')
                               , uses_of (idName c) `intersectsNameSet` (new_names `unionNameSet` ord_new) ]
@@ -1174,7 +1179,7 @@ callerTables structural dus owners closure_cands definitions = go
                     sourceEarlyClosureTables cands definitions
               let added = ordinary ++ closures
               go (mkNameSet (map (idName . fst) added))
-                 (tables ++ added, companions ++ comps, helpers ++ hs)
+                 (tables ++ added, companions ++ ord_guards ++ comps, helpers ++ hs)
 
 installEarlyTables :: ([(Id, TyCon)], [TyCon], [Id]) -> TcM TcGblEnv
 installEarlyTables (tables, companions, helpers) = do

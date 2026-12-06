@@ -1161,3 +1161,6 @@ test('RetainedTeleZappedFailO1',
 test('RetainedLargeElimNegFail',
      [extra_files(['RetainedLargeElimNegLib.hs'])],
      multimod_compile_fail, ['RetainedLargeElimNegFail', '-v0 -O0 -dcore-lint'])
+test('CharCaseHiddenConFail',
+     [extra_files(['CharCaseHiddenConLib.hs', 'CharCaseHiddenConMid.hs'])],
+     multimod_compile_fail, ['CharCaseHiddenConFail', '-v0 -O0 -dcore-lint'])
