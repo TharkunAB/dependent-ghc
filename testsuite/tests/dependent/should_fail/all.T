@@ -1137,6 +1137,12 @@ test('DesugaredRowsRuleFail',
 test('DesugaredRowsRuleFailO2',
      [only_ways(['normal']), extra_files(['DesugaredRowsRuleLib.hs', 'DesugaredRowsRuleFail.hs'])],
      multimod_compile_fail, ['DesugaredRowsRuleFail', '-v0 -O2 -dcore-lint'])
+test('DesugaredRowsTransRuleFail',
+     [only_ways(['normal']), extra_files(['DesugaredRowsTransRuleLib.hs', 'DesugaredRowsTransRuleMid.hs'])],
+     multimod_compile_fail, ['DesugaredRowsTransRuleFail', '-v0 -O1 -dcore-lint'])
+test('DesugaredRowsTransRuleFailO2',
+     [only_ways(['normal']), extra_files(['DesugaredRowsTransRuleLib.hs', 'DesugaredRowsTransRuleMid.hs', 'DesugaredRowsTransRuleFail.hs'])],
+     multimod_compile_fail, ['DesugaredRowsTransRuleFail', '-v0 -O2 -dcore-lint'])
 test('RetainedTeleProofFail',
      [extra_files(['RetainedTeleProofFailLib.hs'])],
      multimod_compile_fail, ['RetainedTeleProofFail', '-v0 -O0 -dcore-lint'])
