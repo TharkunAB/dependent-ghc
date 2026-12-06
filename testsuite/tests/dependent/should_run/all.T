@@ -496,3 +496,6 @@ test('CorePrepRetainedCoerceArgO2',
      [only_ways(['normal']), extra_files(['CorePrepRetainedCoerceArg.hs']),
       use_specs({'stdout': 'CorePrepRetainedCoerceArg.stdout'})],
      multimod_compile_and_run, ['CorePrepRetainedCoerceArg', '-O2 -dcore-lint -dstg-lint'])
+test('CastCoercionArgLint',
+     [req_host_target_ghc, extra_run_opts(f'"{config.libdir}"'), only_ways(['normal'])],
+     compile_and_run, ['-package ghc'])

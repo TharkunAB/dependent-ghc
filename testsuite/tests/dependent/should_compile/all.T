@@ -728,3 +728,8 @@ test('RetainedSortPickO1',
 test('RetainedSortPickO2',
      [only_ways(['normal']), extra_files(['RetainedSortPickLib.hs', 'RetainedSortPick.hs'])],
      multimod_compile, ['RetainedSortPick', '-v0 -O2 -dcore-lint'])
+test('PromotedConEqBinder', normal, compile, ['-dcore-lint'])
+test('PromotedConEqBinderXM',
+     [only_ways(['normal']),
+      extra_files(['PromotedConEqBinderLib.hs', 'PromotedConEqBinderClient.hs'])],
+     multimod_compile, ['PromotedConEqBinderClient', '-v0 -dcore-lint'])
