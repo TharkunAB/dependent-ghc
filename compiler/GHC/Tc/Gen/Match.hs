@@ -953,7 +953,7 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
     tc_retained_general gadt_cols matches
       | arity >= 1
       , all_fun_cols_are_vars matches
-      , plain_visible_arrows arity ty
+      , plain_visible_arrows_with_req arity ty
       , let ret_or_gadt = nub (retained_columns 0 ty ++ gadt_cols)
       -- Nested patterns in retained columns are checked in place.
       -- TODO: the shapes below still lower to case trees whose generated
@@ -976,30 +976,28 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
       | [source_column] <- filter (`elem` constructor_columns matches) (retained_columns 0 ty)
       , source_column > 0
       , all_fun_cols_are_vars matches
-      = do { (wrap, (pat_tys, plan, rhs_ty)) <- tcRetainedConArgs herald ctxt arity ty
-           ; let visible = filter (isRetainedSourceArg . snd) (zip [0..] plan)
-           ; case drop source_column visible of
+      = tcRetainedConArgs herald ctxt arity ty $ \pat_tys plan rhs_ty ->
+          let visible = filter (isRetainedSourceArg . snd) (zip [0..] plan)
+          in case drop source_column visible of
                (column, RetainedConIndex index) : _
                  | isNativeIndexId index || isStrictRetainedRecordId index
-                 -> do { checked <- tcRetainedLaterMatches (column, index) invis_pat_tys
-                                     pat_tys plan rhs_ty matches
-                       ; return (wrap, checked) }
-               _ -> function_pattern_error }
+                 -> tcRetainedLaterMatches (column, index) invis_pat_tys
+                      pat_tys plan rhs_ty matches
+               _ -> function_pattern_error
       | cols@(_ : _ : _) <- filter (`elem` constructor_columns matches) (retained_columns 0 ty)
       , head cols > 0
       , all_fun_cols_are_vars matches
-      = do { (wrap, (pat_tys, plan, rhs_ty)) <- tcRetainedConArgs herald ctxt arity ty
-           ; let visible = filter (isRetainedSourceArg . snd) (zip [0..] plan)
-                 lookup_col c = case drop c visible of
-                   (idx_col, RetainedConIndex idx) : _
-                     | isNativeIndexId idx || isStrictRetainedRecordId idx -> Just (idx_col, idx)
-                   _ -> Nothing
-           ; case traverse lookup_col cols of
+      = tcRetainedConArgs herald ctxt arity ty $ \pat_tys plan rhs_ty ->
+          let visible = filter (isRetainedSourceArg . snd) (zip [0..] plan)
+              lookup_col c = case drop c visible of
+                (idx_col, RetainedConIndex idx) : _
+                  | isNativeIndexId idx || isStrictRetainedRecordId idx -> Just (idx_col, idx)
+                _ -> Nothing
+          in case traverse lookup_col cols of
                Just mat_cols@(_ : _ : _) ->
-                 do { checked <- tcRetainedMatrixMatches False mat_cols
-                                   invis_pat_tys pat_tys plan rhs_ty matches
-                    ; return (wrap, checked) }
-               _ -> function_pattern_error }
+                 tcRetainedMatrixMatches False mat_cols
+                   invis_pat_tys pat_tys plan rhs_ty matches
+               _ -> function_pattern_error
       | has_function_binder ty
       , not (all_fun_cols_are_vars matches)
       = function_pattern_error
@@ -1020,11 +1018,15 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
               tcRetainedVarGroupMatches herald ctxt mctxt arity invis_pat_tys ty matches
           _ | (case coreFullView ty of { DepFunTy DepFunVisible _ _ -> True; _ -> starts_with_req_then_retained ty })
             , arity >= 1 ->
-              do { (wrap, (pat_tys, plan, rhs_ty)) <- tcRetainedConArgs herald ctxt arity ty
-                 ; result <- tcRetainedConEntry invis_pat_tys pat_tys plan rhs_ty matches
-                 ; return (wrap, result) }
+              tcRetainedConArgs herald ctxt arity ty $ \pat_tys plan rhs_ty ->
+                tcRetainedConEntry invis_pat_tys pat_tys plan rhs_ty matches
             | otherwise -> failWithTc $
                 TcRnRetainedQuantificationError RetainedConstructorCoverage
+
+    leading_req_count :: Type -> Int
+    leading_req_count sigma = case coreFullView sigma of
+      ForAllTy _ (Bndr _ Required) body -> 1 + leading_req_count body
+      _                                 -> 0
 
     starts_with_req_then_retained sigma
       | ForAllTy _ (Bndr _ Required) body <- coreFullView sigma = req_body body
@@ -1110,6 +1112,11 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
     indexed_con_name (L _ (SigPat _ p _)) = indexed_con_name p
     indexed_con_name (L _ (ConPat { pat_con = L _ con })) = Just (unwrapUserRdr con)
     indexed_con_name _ = Nothing
+
+    plain_visible_arrows_with_req 0 _ = True
+    plain_visible_arrows_with_req n sigma = case coreFullView sigma of
+      ForAllTy _ (Bndr _ Required) body -> plain_visible_arrows_with_req (n - 1) body
+      _                                 -> plain_visible_arrows n sigma
 
     plain_visible_arrows 0 _ = True
     plain_visible_arrows n sigma = case coreFullView sigma of
@@ -1220,12 +1227,8 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
       | DepFunTy DepFunVisible _ _ <- coreFullView ty
       = maybe False isRetainedConPat (listToMaybe (filter isVisArgLPat pats))
       | starts_with_req_then_retained ty
-      = maybe False isRetainedConPat (listToMaybe (dropWhile is_req_ty_pat (filter isVisArgLPat pats)))
+      = maybe False isRetainedConPat (listToMaybe (drop (leading_req_count ty) (filter isVisArgLPat pats)))
       | otherwise = False
-
-    is_req_ty_pat (L _ (ParPat _ p)) = is_req_ty_pat p
-    is_req_ty_pat (L _ EmbTyPat{})   = True
-    is_req_ty_pat _                  = False
 
 {- Note [Equations over an indexed retained argument]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -2455,29 +2458,33 @@ isRetainedRuntimeArg RetainedConErasedType = False
 isRetainedRuntimeArg _ = True
 
 -- | Collect shared binders in telescope order without counting evidence as values.
+-- Run the continuation inside the skolem scope introduced by leading required
+-- @forall@ binders so their skolems do not escape 'matchExpectedFunTys'.
 tcRetainedConArgs :: ExpectedFunTyCtxt -> UserTypeCtxt -> Int -> Type
-                  -> TcM (HsWrapper, ([ExpPatType], [RetainedConArg], ExpRhoType))
+                  -> ([ExpPatType] -> [RetainedConArg] -> ExpRhoType -> TcM a)
+                  -> TcM (HsWrapper, a)
 tcRetainedConArgs herald ctxt = go [] []
   where
-    go acc argument_plan n ty
+    go acc argument_plan n ty thing_inside
       | (theta, tau) <- tcSplitPhiTy ty, not (null theta)
       = do { givens <- newEvVars theta
            ; let pat_tys = map (mkCheckExpFunPatTy . Scaled ManyTy . varType) givens
            ; (wrap, result) <- go (reverse pat_tys ++ acc)
-                (reverse (map RetainedConDict givens) ++ argument_plan) n tau
+                (reverse (map RetainedConDict givens) ++ argument_plan) n tau thing_inside
            ; let wrap' = case wrap of
                    WpCast co -> mkWpCastR (foldr (mkFunResCo Representational unmatchableDataConTy) co givens)
                    _ -> wrap
            ; return (wrap', result) }
       | n == 0
-      = return (idHsWrapper, (reverse acc, reverse argument_plan, mkCheckExpType ty))
+      = do { result <- thing_inside (reverse acc) (reverse argument_plan) (mkCheckExpType ty)
+           ; return (idHsWrapper, result) }
       | ForAllTy _ (Bndr _ Required) _ <- coreFullView ty
       , not (any isRetainedRuntimeArg argument_plan)
       = do { (wrap, (inner_wrap, result)) <- matchExpectedFunTys herald ctxt 1 (mkCheckExpType ty) $
                \pat_tys rhs_ty -> do
                  rhs_ty' <- readExpType rhs_ty
                  let plan_entries = [RetainedConErasedType | p <- pat_tys, isVisibleExpPatType p]
-                 go (reverse pat_tys ++ acc) (reverse plan_entries ++ argument_plan) (n - 1) rhs_ty'
+                 go (reverse pat_tys ++ acc) (reverse plan_entries ++ argument_plan) (n - 1) rhs_ty' thing_inside
            ; return (wrap <.> inner_wrap, result) }
       | ForAllTy _ binder _ <- coreFullView ty
       , isInvisibleForAllTyFlag (binderFlag binder)
@@ -2487,11 +2494,11 @@ tcRetainedConArgs herald ctxt = go [] []
            ; let index = mkLocalId name (idMult binder) (varType binder)
                  pat_ty = mkCheckExpFunPatTy (Scaled (idMult binder) (varType binder))
            ; (wrap, result) <- go (pat_ty : acc) (RetainedConIndex index : argument_plan) (n-1)
-                                  (applyTypeToArgs ty [Var index])
+                                  (applyTypeToArgs ty [Var index]) thing_inside
            ; return (liftRetainedLambdaWrap index wrap, result) }
       | FunTy { ft_af = af } <- coreFullView ty
       = do { (ma_co, arg_ty, rhs_ty) <- matchRetainedLambdaArrow herald (n, ty) ty
-           ; (wrap, result) <- go (mkCheckExpFunPatTy arg_ty : acc) (RetainedConValue : argument_plan) (n-1) rhs_ty
+           ; (wrap, result) <- go (mkCheckExpFunPatTy arg_ty : acc) (RetainedConValue : argument_plan) (n-1) rhs_ty thing_inside
            ; wrap' <- liftOrdinaryLambdaWrap af ma_co arg_ty rhs_ty wrap
            ; return (wrap', result) }
       | otherwise
@@ -2499,7 +2506,7 @@ tcRetainedConArgs herald ctxt = go [] []
                \pat_tys rhs_ty ->
                  do { rhs_ty <- readExpType rhs_ty
                     ; go (reverse pat_tys ++ acc)
-                         (map (const RetainedConValue) pat_tys ++ argument_plan) (n-1) rhs_ty }
+                         (map (const RetainedConValue) pat_tys ++ argument_plan) (n-1) rhs_ty thing_inside }
            ; unless (isIdHsWrapper wrap) $
                failWithTc (TcRnRetainedQuantificationError RetainedResultWrapper)
            ; return (wrap <.> inner_wrap, result) }
@@ -3857,7 +3864,7 @@ mkDepJoinBinds dep_vars raw_preds res_ty fb_rhs = do
 -- See Note [Dependent clause-tree compilation with join points].
 compileDepClauseCols
   :: MatchGroupAnn
-  -> (LHsExpr GhcRn -> (LHsExpr GhcRn -> LHsExpr GhcRn) -> TcM (LHsExpr GhcRn))
+  -> (LHsExpr GhcRn -> (LHsExpr GhcRn -> LHsExpr GhcRn) -> MaybeT TcM (LHsExpr GhcRn))
   -> [(Name, Bool)]
   -> [(([LPat GhcRn], LHsExpr GhcRn), Bool)]
   -> Bool
@@ -3910,7 +3917,7 @@ compileDepClauseCols mg_ann mk_join ((v, can_alias) : vs) cur_rows has_outer_fb
            Nothing -> pure (build_case, total_uses)
            Just local_fb
              | total_uses <= 1 -> pure (const (build_case local_fb), 0)
-             | otherwise       -> (, 0) . const <$> liftMaybeT (mk_join local_fb build_case) }
+             | otherwise       -> (, 0) . const <$> mk_join local_fb build_case }
   where
     collect_var_and_as p = collectPatAsNames p ++ case unLoc (stripClausePatWrappers p) of
       VarPat _ (L _ nm) -> [nm]
@@ -4111,7 +4118,7 @@ desugarDepCaseAlts scrut_id raw_alts = do
                _ -> mzero }
       | otherwise = mzero
 
-    mk_untyped_join local_fb plug = do
+    mk_untyped_join local_fb plug = liftMaybeT $ do
       join_nm <- newSysName (mkVarOcc "dep_sub_join")
       let binds = HsValBinds noAnn (XValBindsLR (HsVBG [(NonRecursive, [genSimpleFunBind join_nm [nlWildPatName] local_fb])] []))
       pure (wrapGenSpan (genHsLet (wrapGenSpan binds) (plug (wrapGenSpan (genHsApps join_nm [genLHsVar (dataConName unitDataCon)])))))
@@ -4147,12 +4154,17 @@ desugarDepClauseTree mctxt arity ty group@(MG { mg_alts = L loc rows })
           col_has_con   = map (any (not . isRetainedVarPat)) col_pats_by_c
       arg_specs <- liftMaybeT $ zipWith3M choose_col_name [1 .. arity] col_pats_by_c (col_ty_infos arity ty)
       let (peeled_args, rhs_ty) = peel_dep_sig (zip arg_specs col_has_con) ty
+          has_leading_req = case coreFullView ty of
+            ForAllTy _ (Bndr _ Required) _ -> True
+            _                              -> False
           root_ids = [aid | (True, True, aid) <- peeled_args, anyFreeVarsOfType (== aid) rhs_ty]
           dep_vars = [(is_dep, aid) | not (null root_ids), (is_dep, _, aid) <- peeled_args
                                     , aid `elem` root_ids || anyFreeVarsOfType (`elem` root_ids) (varType aid)]
-          mk_join local_fb plug = do
-            (jb, jc) <- mkDepJoinBinds dep_vars [] rhs_ty local_fb
-            pure (wrapGenSpan (genHsLet (wrapGenSpan jb) (plug jc)))
+          mk_join local_fb plug
+            | has_leading_req = mzero
+            | otherwise = do
+                (jb, jc) <- liftMaybeT $ mkDepJoinBinds dep_vars [] rhs_ty local_fb
+                pure (wrapGenSpan (genHsLet (wrapGenSpan jb) (plug jc)))
       (plug_body, _) <- compileDepClauseCols (snd (mg_ext group)) mk_join arg_specs
                           [(r, has_hole (snd r)) | r <- parsed] False
       let vis_arg_pats = map (nlVarPat . fst) arg_specs

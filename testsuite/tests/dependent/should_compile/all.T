@@ -1020,3 +1020,7 @@ test('RetainedInteriorConstraintMatch', normal, compile, ['-O0 -dcore-lint -dstg
 test('RetainedInteriorConstraintMatchO2',
      [only_ways(['normal']), extra_files(['RetainedInteriorConstraintMatch.hs'])],
      multimod_compile, ['RetainedInteriorConstraintMatch', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('RetainedLeadingReqForAllMatch', normal, compile, ['-O0 -dcore-lint -dstg-lint'])
+test('RetainedLeadingReqForAllMatchO2',
+     [only_ways(['normal']), extra_files(['RetainedLeadingReqForAllMatch.hs'])],
+     multimod_compile, ['RetainedLeadingReqForAllMatch', '-v0 -O2 -dcore-lint -dstg-lint'])
