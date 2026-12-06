@@ -2586,6 +2586,7 @@ tcRetainedConstructorArgTypeWith view mb_exp = collect []
                      guard valid
                      return res_ty
                 | null (dataConRepArgBinders dc)
+                  || Core.isNativeOpaqueOrdinaryCon dc
                 , let (_, _, _, theta, _, _) = dataConFullSig dc
                       raw_tvs = dataConUserTyVars dc
                       raw_fields = dataConOrigArgTys dc
@@ -2638,16 +2639,17 @@ tcRetainedConstructorArgTypeWith view mb_exp = collect []
           { thing <- tcLookupGlobal name
           ; case thing of
               AConLike (RealDataCon dc)
-                | null (dataConRepArgBinders dc)
-                , let (_, _, _, theta, _, _) = dataConFullSig dc
+                | let (_, _, _, theta, _, _) = dataConFullSig dc
                       raw_tvs = dataConUserTyVars dc
                       raw_fields = dataConOrigArgTys dc
                       raw_result = dataConOrigResTy dc
                 , null theta
-                , raw_fields `equalLength` args
-                  || (length raw_fields == length args + 1
-                      && let mult = scaledMult (last raw_fields)
-                         in isOneTy mult || isManyTy mult)
+                , (null (dataConRepArgBinders dc)
+                   && (raw_fields `equalLength` args
+                       || (length raw_fields == length args + 1
+                           && let mult = scaledMult (last raw_fields)
+                              in isOneTy mult || isManyTy mult)))
+                  || (Core.isNativeOpaqueOrdinaryCon dc && raw_fields `equalLength` args)
                 -> do { (clone_s, tvs) <- clone_tvs
                           (Subst.mkEmptySubst (mkInScopeSet (mkVarSet raw_tvs))) raw_tvs
                       ; let fields = map (Subst.substScaledTy clone_s) raw_fields
@@ -7800,14 +7802,26 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
                    -> TcM (Core.CoreExpr, LHsExpr GhcTc)
     apply_ordinary env m_here app_loc core_fun fun_tc arg = case splitFunTy_maybe (exprType core_fun) of
       Just (_, _, f_mult, arg_ty, _) -> do
-        (core_arg, arg_tc) <- tcScalingUsage f_mult $ case Core.collectArgs core_fun of
+        loc_ct <- getCtLocM (lexprCtOrigin arg) (Just TypeLevel)
+        Reduction dom_co dom_nf <- if isTyFamFree arg_ty
+                                   then pure (mkReduction (mkNomReflCo arg_ty) arg_ty)
+                                   else tcRewriteFamilyAxioms loc_ct arg_ty
+        (core0, tc0) <- tcScalingUsage f_mult $ case Core.collectArgs core_fun of
           (Core.Var owner, _)
             | Just _ <- sourceTableId_maybe owner
-            , Just _ <- nativeIndexFunctionTypeTys_maybe arg_ty
+            , Just _ <- nativeIndexFunctionTypeTys_maybe dom_nf
             , Just (name, _) <- retainedSourceHead arg
             , isExternalName name
-            -> tcCheckRetainedFunctionArgM arg_ty arg
-          _ -> resolve env (mkMultMul m_here f_mult) arg_ty arg
+            -> tcCheckRetainedFunctionArgM dom_nf arg
+          _ -> resolve env (mkMultMul m_here f_mult) dom_nf arg
+        (core_arg, arg_tc) <- if isReflCo dom_co
+          then return (core0, tc0)
+          else do
+            dom_co' <- liftZonkM (zonkCo dom_co)
+            if isReflCo dom_co'
+              then return (core0, tc0)
+              else let sym_co = mkSymCo dom_co'
+                   in return (Core.Cast core0 (SubCo sym_co), mkLHsWrap (WpCast (SubCo sym_co)) tc0)
         let app_core = Core.App core_fun core_arg
             app_tc   = L app_loc (HsApp noExtField fun_tc arg_tc)
         -- See Note [Retained argument cast diagnostics].

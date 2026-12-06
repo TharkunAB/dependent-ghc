@@ -3619,9 +3619,11 @@ nativeIndexedOperandSignature_maybe con
                           (_, d_exs, d_eqs, _, _, _) -> not (null d_eqs) || not (null d_exs))
                 (tyConDataCons tc))
         && not (isNativeIndexGenericTyCon tc))
+    || isNativeOpaqueOrdinaryCon con
   , null (dataConStupidTheta con)
   , isVanillaAlgTyCon tc, isBoxedDataTyCon tc
-  , not (isTypeDataCon con), null (dataConRepArgBinders con)
+  , not (isTypeDataCon con)
+  , null (dataConRepArgBinders con) || isNativeOpaqueOrdinaryCon con
   , all (\(Scaled mult ty) -> (isOneTy mult || isManyTy mult) && isNativeOpaqueValueType ty) fields
   , not (any isBanged (dataConImplBangs con))
   , dataConRepArity con == length eqs + length fields
@@ -4154,7 +4156,9 @@ nativeIndexedPromotedCon_maybe :: DataCon -> [Type] -> [Type] -> Maybe Type
 nativeIndexedPromotedCon_maybe con tys fields = do
   (_, domains) <- nativeIndexedConArgs con tys
   guard (fields `equalLength` domains)
-  guard (and (zipWith sameNativeIndexDomain (map typeKind fields) domains))
+  guard (all (isNativeOpaqueValueType . typeKind) fields)
+  guard (not (null (dataConRepArgBinders con))
+         || and (zipWith sameNativeIndexDomain (map typeKind fields) domains))
   let promoted = promoteDataCon con
       user_vars = dataConUserTyVars con
       all_args = promotedDataConMatchabilityArgs con ++ tys ++ fields

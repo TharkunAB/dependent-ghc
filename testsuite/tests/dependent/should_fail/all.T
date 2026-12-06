@@ -1192,3 +1192,4 @@ test('RetainedRefineUnsupported', normal, compile_fail, [''])
 test('CaseBranchTypeAnnFail',
      [extra_files(['../should_compile/RetainedFieldTableLib.hs'])],
      multimod_compile_fail, ['CaseBranchTypeAnnFail', '-v0 -dcore-lint'])
+test('RetainedConArgUnsupported', normal, compile_fail, [''])

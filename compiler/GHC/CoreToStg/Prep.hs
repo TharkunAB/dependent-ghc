@@ -1449,7 +1449,7 @@ nativeConFields_maybe expr
 nameNativeConFields :: Bool -> Platform -> Type -> DataCon -> [Type] -> ([CoreArg] -> CoreExpr) -> [CoreArg]
                     -> UniqSM (CoreExpr, CoercionN, CoreExpr -> CoreExpr)
 nameNativeConFields do_lint platform result_ty con tys build fields
-  | Just telescope <- promotedRetainedFields con
+  | Just telescope <- promotedRetainedConFields con
   , telescope `equalLength` fields
   = do { let inst = substTyWith (dataConUnivTyVars con) tys
              -- Each retained field gets a marker Id. Its naming coercion
