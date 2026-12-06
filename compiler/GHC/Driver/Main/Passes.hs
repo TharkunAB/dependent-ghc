@@ -58,7 +58,7 @@ import GHC.Driver.Errors
 import GHC.Driver.Messager
 import GHC.Driver.Errors.Types
 import GHC.Driver.Config.Core.Opt.Simplify ( initSimplifyExprOpts )
-import GHC.Driver.Config.Core.Lint ( endPassHscEnvIO, initEndPassConfig )
+import GHC.Driver.Config.Core.Lint ( endPassHscEnvIOWithBodies, initEndPassConfig )
 import GHC.Driver.Config.Core.Lint.Interactive ( lintInteractiveExpr, lintInteractiveExprAfterPrep )
 import GHC.Driver.Config.CoreToStg
 import GHC.Driver.Config.CoreToStg.Prep
@@ -109,7 +109,7 @@ import GHC.Core.Dependent ( hasExistentialExpr, hasNativeDependentExpr, rejectNa
                           , hasScopedDictionaryExpr, hasScopedDictionaryProgram, supportsScopedDictionaryCore
                           , supportsNativeGentle, supportsNativeRuleBinds, supportsLocalUserRule
                           , supportsNativeUserUnfolding )
-import GHC.Core.Lint ( endScopedDictionaryPassIO )
+import GHC.Core.Lint ( endScopedDictionaryPassIO, withLintLogicalBodies, withLogicalBodies )
 import GHC.Core.Lint.Interactive ( interactiveInScope )
 import GHC.Core.TyCon (TyCon, tyConName, tyConDataCons, isBoxedDataTyCon, isTypeDataTyCon)
 import GHC.Core.DataCon (dataConName)
@@ -117,7 +117,7 @@ import GHC.Core.FVs            ( exprSomeFreeVarsList, mkRuleInfo )
 import GHC.Core.Tidy           ( tidyExpr )
 import GHC.Core.Utils          ( exprType )
 import GHC.Core.Opt.Pipeline
-import GHC.Core.Opt.Simplify (simplifyPgm)
+import GHC.Core.Opt.Simplify ( SimplifyOpts(..), simplifyPgm )
 import GHC.Core.Opt.Simplify.Env (SimplMode(..))
 import GHC.Core.Opt.Simplify.Inline (activeUnfolding)
 import GHC.Core.Opt.Simplify.Utils (activeRule)
@@ -2130,6 +2130,7 @@ hscSimplifyWithPluginMutations mb_mut_ref plugins ds_result = do
               rules = mg_rules ds_result
               env = hsc_env_with_plugins
               finish = endScopedDictionaryPassIO (hsc_logger env)
+                . withLogicalBodies (mg_logical_bodies ds_result)
                 . initEndPassConfig (hsc_dflags env) (interactiveInScope (hsc_IC env)) alwaysQualify
               module_loc = mg_loc ds_result
           let flat_binds = flattenBinds binds
@@ -2168,6 +2169,7 @@ hscSimplifyWithPluginMutations mb_mut_ref plugins ds_result = do
           let name_ppr_ctx = alwaysQualify
               binds = mg_binds ds_result
               rules = mg_rules ds_result
+              end_pass = endPassHscEnvIOWithBodies (mg_logical_bodies ds_result) hsc_env_with_plugins name_ppr_ctx
               report = throw_driver hsc_env_with_plugins
               module_loc = mg_loc ds_result
               check_binds_supported pred_fn level candidate_binds =
@@ -2182,9 +2184,9 @@ hscSimplifyWithPluginMutations mb_mut_ref plugins ds_result = do
                     [] -> report module_loc (DriverUnsupportedRetainedBinding Nothing level)
           -- Desugaring can bind a GADT's existential with a type let.
           -- See Note [Substituting type-lets] in GHC.Core.Lint.SubstTypeLets.
-          endPassHscEnvIO hsc_env_with_plugins name_ppr_ctx CoreDesugar binds rules
+          end_pass CoreDesugar binds rules
           let simplified = simpleOptNativeProgram binds
-          endPassHscEnvIO hsc_env_with_plugins name_ppr_ctx CoreDesugarOpt simplified rules
+          end_pass CoreDesugarOpt simplified rules
           let result = ds_result { mg_binds = simplified }
               dflags = hsc_dflags hsc_env_with_plugins
               needs_retained_gentle
@@ -2202,25 +2204,25 @@ hscSimplifyWithPluginMutations mb_mut_ref plugins ds_result = do
               check_binds_supported supportsNativeRuleBinds level
                 (stripSupportedAutoRules simplified)
               optimized <- core2coreRetainedWithPluginMutations mb_mut_ref hsc_env_with_plugins result
-              endPassHscEnvIO hsc_env_with_plugins name_ppr_ctx CoreDesugarOpt (mg_binds optimized) (mg_rules optimized)
+              end_pass CoreDesugarOpt (mg_binds optimized) (mg_rules optimized)
               when (hasActiveCorePlugins hsc_env_with_plugins) $
                 check_binds_supported supportsNativeRuleBinds level
                   (stripSupportedAutoRules (mg_binds optimized))
               return optimized
             Nothing | null rules && needs_retained_gentle && supportsNativeGentle simplified -> do
               gentle <- simplifyRetainedGentle hsc_env_with_plugins result
-              endPassHscEnvIO hsc_env_with_plugins name_ppr_ctx CoreDesugarOpt (mg_binds gentle) rules
+              end_pass CoreDesugarOpt (mg_binds gentle) rules
               if hasActiveCorePlugins hsc_env_with_plugins
                 then do
                   optimized <- runRetainedCorePluginPassesWithPluginMutations mb_mut_ref hsc_env_with_plugins gentle
-                  endPassHscEnvIO hsc_env_with_plugins name_ppr_ctx CoreDesugarOpt (mg_binds optimized) (mg_rules optimized)
+                  end_pass CoreDesugarOpt (mg_binds optimized) (mg_rules optimized)
                   check_binds_supported supportsNativeGentle 0 (mg_binds optimized)
                   return optimized
                 else return gentle
             Nothing
               | hasActiveCorePlugins hsc_env_with_plugins -> do
                   optimized <- runRetainedCorePluginPassesWithPluginMutations mb_mut_ref hsc_env_with_plugins result
-                  endPassHscEnvIO hsc_env_with_plugins name_ppr_ctx CoreDesugarOpt (mg_binds optimized) (mg_rules optimized)
+                  end_pass CoreDesugarOpt (mg_binds optimized) (mg_rules optimized)
                   return optimized
               | otherwise -> return result
         else {-# SCC "Core2Core" #-} core2coreWithPluginMutations mb_mut_ref hsc_env_with_plugins ds_result
@@ -2265,7 +2267,10 @@ simplifyRetainedGentle :: HscEnv -> ModGuts -> IO ModGuts
 simplifyRetainedGentle env result = do
   let df = hsc_dflags env
       mode = (initGentleSimplMode df) { sm_core_mode = RetainedCore }
-      opts = initSimplifyOpts df [] 1 mode emptyRuleBase
+      opts0 = initSimplifyOpts df [] 1 mode emptyRuleBase
+      opts = opts0
+        { so_pass_result_cfg =
+            fmap (withLintLogicalBodies (mg_logical_bodies result)) (so_pass_result_cfg opts0) }
   -- See Note [Timing the native dependent passes]
   (_, optimized) <- withTiming (hsc_logger env) (text "Simplifier" <+> brackets (ppr (mg_module result)))
                                (const ()) $
@@ -2475,8 +2480,9 @@ hscTidy hsc_env guts = do
   let this_mod = mg_module guts
       end_pass ppr_ctx pass
         | scoped = endScopedDictionaryPassIO logger $
-            initEndPassConfig (hsc_dflags hsc_env) (interactiveInScope (hsc_IC hsc_env)) ppr_ctx pass
-        | otherwise = endPassHscEnvIO hsc_env ppr_ctx pass
+            withLogicalBodies (mg_logical_bodies guts) $
+              initEndPassConfig (hsc_dflags hsc_env) (interactiveInScope (hsc_IC hsc_env)) ppr_ctx pass
+        | otherwise = endPassHscEnvIOWithBodies (mg_logical_bodies guts) hsc_env ppr_ctx pass
 
   when native $
     end_pass alwaysQualify CoreDesugarOpt (mg_binds guts) (mg_rules guts)

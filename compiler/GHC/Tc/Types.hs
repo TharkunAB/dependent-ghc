@@ -181,7 +181,7 @@ import GHC.Types.Name.Env
 import GHC.Types.Name.Set
 import GHC.Types.Avail
 import GHC.Types.Var
-import GHC.Types.Var.Env (VarEnv)
+import GHC.Types.Var.Env (VarEnv, emptyVarEnv)
 import GHC.Types.Var.Set (VarSet)
 import GHC.Types.Totality (ReasonKind, TotalityInfo, TotalityVerdict)
 import GHC.Types.TypeEnv
@@ -646,6 +646,14 @@ data SourceCheckState = SourceCheckState
   , scs_closed_reach   :: ![(SrcSpan, NameSet)]
     -- ^ Each closed call in a type and the functions that its code reaches.
     -- See Note [Rewrite rules and closed calls] in GHC.Tc.Gen.ClosedEval.
+  , scs_logical_rule_uses :: ![(SrcSpan, Name)]
+    -- ^ Imported functions whose published bodies justified logical arguments
+    -- under active rewrite rules.
+    -- See Note [Published logical constructor functions] in GHC.Core.Termination.
+  , scs_logical_bodies :: !(VarEnv CoreExpr)
+    -- ^ Published Core bodies read for imported logical-result functions so
+    -- Core Lint can recheck them independently.
+    -- See Note [Published logical constructor functions] in GHC.Core.Termination.
   , scs_discarded :: !Bool
     -- ^ Nothing reads this state after the current type checker run, so
     -- the solver does not record source uses in it.
@@ -689,6 +697,8 @@ emptySourceCheckState = SourceCheckState
   , scs_home_rule_deps = M.empty
   , scs_optional_uses  = []
   , scs_closed_reach   = []
+  , scs_logical_rule_uses = []
+  , scs_logical_bodies = emptyVarEnv
   , scs_discarded = False
   , scs_unloaded_heads = Nothing
   , scs_type_heads = emptyNameSet

@@ -69,7 +69,8 @@ import GHC.Tc.Utils.Monad (TcM, getGblEnv, getTopEnv, initIfaceLcl, initIfaceTcR
 import GHC.Tc.Utils.TcType (TcTyVarDetails(SkolemTv), isMetaTyVar, isTyFamFree, noFreeVarsOfType, tcEqType, tcSplitDFunTy, tcSplitSigmaTy)
 import GHC.Tc.Zonk.TcType (zonkCo, zonkTcType)
 import GHC.Types.Basic (IntWithInf, mkIntWithInf)
-import GHC.Types.Id (Id, idName, idType, isClassOpId_maybe, isWithheldBodyId, mkSysLocal, realIdUnfolding, sourceTableId_maybe)
+import GHC.Types.Id (Id, idInlinePragma, idName, idType, isClassOpId_maybe, isWithheldBodyId, mkSysLocal, realIdUnfolding, sourceTableId_maybe)
+import GHC.Types.InlinePragma (isOpaquePragma)
 import GHC.Types.Id.Make (mkDictSelRhs)
 import GHC.Types.Name (Name, getOccName, getOccString, isBuiltInSyntax, isExternalName, nameModule_maybe,
                        nameOccName, sourceTableTermOcc, stableNameCmp)
@@ -739,6 +740,7 @@ readOpenDefinition identifier = do
   tcgEnv <- getGblEnv
   let this_mod = tcg_semantic_mod tcgEnv
   if isWithheldBodyId identifier
+     || isOpaquePragma (idInlinePragma identifier)
      || maybe False (isImportedTableWithoutEquations this_mod) (sourceTableId_maybe identifier)
     then pure (Left MissingTemplate)
     else do
@@ -767,6 +769,7 @@ readOpenDefinition identifier = do
                    pure $ if sameTemplateType (exprType body) (idType identifier)
                             then Just body else Nothing
       case info of
+        Left MissingTemplate -> pure (Left MissingTemplate)
         Left failure -> do
           fb <- fallback
           pure $ case fb of
@@ -834,6 +837,7 @@ readOpenIdInfo identifier = do
   let requested = idName identifier
       this_mod = tcg_semantic_mod tcgEnv
   if isWithheldBodyId identifier
+     || isOpaquePragma (idInlinePragma identifier)
      || maybe False (isImportedTableWithoutEquations this_mod) (sourceTableId_maybe identifier)
     then pure (Left MissingTemplate)
     else case nameModule_maybe requested of
@@ -857,13 +861,16 @@ readOpenIdInfo identifier = do
                          , name == requested
                          ] of
                       [(dets, info)]
-                        | not (is_withheld_dets dets) -> pure (Right (iface, info))
+                        | not (is_withheld_dets dets)
+                        , not (any is_opaque_item info) -> pure (Right (iface, info))
                       _ -> pure (Left MissingTemplate)
       _ -> pure (Left UnavailableModule)
   where
     is_withheld_dets IfWithheldBodyId           = True
     is_withheld_dets (IfUninterpTableId _ True) = True
     is_withheld_dets _                          = False
+    is_opaque_item (HsInline prag) = isOpaquePragma prag
+    is_opaque_item _               = False
     isBootImport env installed =
       case lookupInstalledModuleEnv (imp_boot_mods (tcg_imports env)) installed of
         Just dep -> gwib_isBoot dep == IsBoot

@@ -23,7 +23,7 @@ module GHC.Tc.Gen.SourceTable
   , sourceLocalBooleanCases, isFinalStructuralSource, isStructuralSourceTable
   , isNominalStructuralSource, isSimpleNominalTable, isLargeElimTable, isLargeElimResultKind
   , pruneDeadNonRecLets, hasPendingTypedSplice, hasExprHole, toKindMatchableArrows, rebuildSourceFamilyWith, tidySourceAxBranch
-  , visibleSourceMethodRules, unloadedSourceRuleHeads, hasSourceMethodRule, hasSourceMethodRuleAt
+  , visibleSourceMethodRules, unloadedSourceRuleHeads, recordCommittedHomeRules, hasSourceMethodRule, hasSourceMethodRuleAt
   , unfoldingTemplateOrDFun, readCachedTypeEvalBodies
   , sourceEquationDatatypes, publicCaseType, ordinaryImport
   , sourceBinarySelector, sourceMapSelector, lookupSourceUnaryMethod, lookupSourceBinaryMethod, lookupSourceContainerMethod
@@ -1526,23 +1526,39 @@ sourceTableCoreTemplate owner table
   , Just (doms, res_ty) <- peelValArrows rho
   , not (null doms) = do
       arg_ids <- mapM (freshLocal "st_arg") doms
-      wild_ids <- mapM (freshLocal "st_wild") doms
-      let try_col col_idx
-            | Just (tc, tc_args) <- splitTyConApp_maybe (doms !! col_idx)
-            , isBoxedDataTyCon tc = do
-                mb_alts <- traverse (build_alt col_idx tc tc_args arg_ids) branches
-                pure $ do
-                  alts <- sequence mb_alts
-                  let sorted = sortBy (\(Core.Alt c1 _ _) (Core.Alt c2 _ _) -> compare c1 c2) alts
-                      scrut  = arg_ids !! col_idx
-                      wild   = wild_ids !! col_idx
-                      tmpl   = Core.mkLams (tvs ++ arg_ids) (Core.Case (Core.Var scrut) wild res_ty sorted)
-                  tmpl <$ guard (sameTemplateType (exprType tmpl) (idType owner))
-            | otherwise = pure Nothing
-      candidates <- mapM try_col [0 .. length doms - 1]
-      pure (foldr (\a b -> case a of { Just{} -> a; Nothing -> b }) Nothing candidates)
+      case branches of
+        [br]
+          | let (q_tys, lhs_pats) = splitAt (length tvs) (coAxBranchLHS br)
+          , equalLength lhs_pats arg_ids
+          , Just q_tvs <- traverse getTyVar_maybe q_tys
+          , Just lhs_tvs <- traverse getTyVar_maybe lhs_pats
+          , distinct_tvs lhs_tvs
+          , let ty_subst = zipTvSubst q_tvs (map mkTyVarTy tvs)
+                term_env = zip lhs_tvs (map Core.Var arg_ids)
+          , Just rhs <- trans_rhs ty_subst term_env (coAxBranchRHS br)
+          , let tmpl = Core.mkLams (tvs ++ arg_ids) rhs
+          , sameTemplateType (exprType tmpl) (idType owner)
+          -> pure (Just tmpl)
+        _ -> do
+          wild_ids <- mapM (freshLocal "st_wild") doms
+          let try_col col_idx
+                | Just (tc, tc_args) <- splitTyConApp_maybe (doms !! col_idx)
+                , isBoxedDataTyCon tc = do
+                    mb_alts <- traverse (build_alt col_idx tc tc_args arg_ids) branches
+                    pure $ do
+                      alts <- sequence mb_alts
+                      let sorted = sortBy (\(Core.Alt c1 _ _) (Core.Alt c2 _ _) -> compare c1 c2) alts
+                          scrut  = arg_ids !! col_idx
+                          wild   = wild_ids !! col_idx
+                          tmpl   = Core.mkLams (tvs ++ arg_ids) (Core.Case (Core.Var scrut) wild res_ty sorted)
+                      tmpl <$ guard (sameTemplateType (exprType tmpl) (idType owner))
+                | otherwise = pure Nothing
+          candidates <- mapM try_col [0 .. length doms - 1]
+          pure (foldr (\a b -> case a of { Just{} -> a; Nothing -> b }) Nothing candidates)
   | otherwise = pure Nothing
   where
+    distinct_tvs [] = True
+    distinct_tvs (v : vs) = v `notElem` vs && distinct_tvs vs
     freshLocal :: String -> Type -> TcM Id
     freshLocal lbl ty = do
       u <- newUnique

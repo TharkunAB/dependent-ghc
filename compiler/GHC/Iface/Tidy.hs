@@ -80,7 +80,7 @@ import GHC.Types.Var.Set
 import GHC.Types.Var
 import GHC.Types.Id
 import GHC.Types.Id.Info
-import GHC.Types.InlinePragma ( inlinePragmaActivation, isNeverActive )
+import GHC.Types.InlinePragma ( inlinePragmaActivation, isNeverActive, isOpaquePragma )
 import GHC.Types.Demand  ( isDeadEndAppSig, isNopSig, nopSig, isDeadEndSig )
 import GHC.Types.Basic
 import GHC.Types.TyThing( implicitTyConThings )
@@ -444,6 +444,7 @@ tidyProgram opts (ModGuts { mg_module           = mod
                           , mg_boot_exports     = boot_exports
                           , mg_hpc_info         = hpc_info
                           , mg_has_dep_constructs = has_dep_constructs
+                          , mg_logical_bodies   = logical_bodies
                           }) = do
 
   let marked = retainedUserReferences binds
@@ -556,6 +557,7 @@ tidyProgram opts (ModGuts { mg_module           = mod
                  , cg_spt_entries   = spt_entries
                  , cg_hpc_info      = hpc_info
                  , cg_has_dep_constructs = has_dep_constructs || opt_has_retained_core opts
+                 , cg_logical_bodies = logical_bodies
                  }
          , ModDetails { md_types            = tidy_type_env
                       , md_rules            = tidy_rules
@@ -625,8 +627,9 @@ trimId :: Bool -> Id -> Id
 trimId do_trim id
   | do_trim, not (isImplicitId id)
   , not (hasNativeDepFunType (idType id) && isStableUserUnfolding (idUnfolding id))
-  = id `setIdInfo`      (vanillaIdInfo `setSourceProofRuleInfo` sourceProofRuleInfo (idInfo id)
-                                        `setTotalityInfo` totalityInfo (idInfo id))
+  = id `setIdInfo`      (keep_opaque_prag $
+                         vanillaIdInfo `setSourceProofRuleInfo` sourceProofRuleInfo (idInfo id)
+                                       `setTotalityInfo` totalityInfo (idInfo id))
        `setIdUnfolding` idUnfolding id
        -- We respect the final unfolding chosen by tidyTopIdInfo.
        -- We have already trimmed it if we don't want it for -O0;
@@ -634,6 +637,12 @@ trimId do_trim id
 
   | otherwise   -- No trimming
   = id
+  where
+    prag = inlinePragInfo (idInfo id)
+    keep_opaque_prag info
+      | isOpaquePragma prag, isJust (sourceTableId_maybe id)
+      = info `setInlinePragInfo` prag
+      | otherwise = info
 
 {- Note [Drop wired-in things]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

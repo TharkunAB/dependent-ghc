@@ -33,12 +33,12 @@ import GHC.Tc.Gen.Head
 import GHC.Tc.Gen.Match ( tcCloseRuntimeScope )
 import {-# SOURCE #-} GHC.Tc.Gen.ClosedEval
   ( tcHasClosedCallExecutable, tcPrepareClosedApplication, tcPrepareClosedResult )
-import GHC.Tc.Gen.OpenTypeEval ( OpenTypeFailure(..), observeOpenType, openTypeConstantSignature )
+import GHC.Tc.Gen.OpenTypeEval ( OpenTypeFailure(..), observeOpenType, openTypeConstantSignature, readOpenDefinition )
 import GHC.Core.OpenWhnf ( EvalFailure(UnsupportedCore) )
 import GHC.Float ( castWord32ToFloat, castWord64ToDouble )
 import GHC.Builtin.WiredIn.Types ( integerINDataCon, integerIPDataCon, integerISDataCon, listTyCon, naturalTy )
 import GHC.Platform ( Platform )
-import GHC.Tc.Gen.SourceTable ( tcLookupSourceTableId, sourceTableOccurrence, recordSourceMethodUse, recordSourceLiteralUse, recordUnfoldedSourceUses, lookupBootModuleIdMaybe, currentImportedId )
+import GHC.Tc.Gen.SourceTable ( tcLookupSourceTableId, sourceTableOccurrence, recordSourceMethodUse, recordSourceLiteralUse, recordUnfoldedSourceUses, lookupBootModuleIdMaybe, currentImportedId, visibleSourceMethodRules, unloadedSourceRuleHeads, recordCommittedHomeRules )
 import GHC.Tc.Gen.Sig ( isCompleteHsSig )
 import GHC.Tc.Errors.Types
 import GHC.Tc.Errors.Ppr
@@ -80,9 +80,10 @@ import GHC.Core.FamInstEnv ( reduceTyFamApp_maybe )
 import GHC.Core.Make ( mkCharExpr, mkCoreTup, mkIfThenElse, mkIntegerExpr, mkNaturalExpr, mkWildCase )
 import GHC.Core.Multiplicity ( mkMultMul )
 import GHC.Core.Reduction ( Reduction(..), mkReduction )
-import GHC.Core.Termination ( isFiniteLogicalArgument, isFiniteLogicalIndex )
+import GHC.Core.Rules ( getRules )
+import GHC.Core.Termination ( isFiniteLogicalArgument, isFiniteLogicalArgumentWith, isFiniteLogicalFunctionBody, isFiniteLogicalIndex, logicalConstructorFnSig_maybe )
 import GHC.Core.Utils ( applyTypeToArgs, exprType, isVacuousRetainedBinder )
-import GHC.Core.FVs ( exprFreeVars, exprFreeVarsList )
+import GHC.Core.FVs ( exprFreeVars, exprFreeVarsList, exprSomeFreeVarsList )
 import GHC.Core.InstEnv ( ClsInst(is_tys), classNameInstances, lookupUniqueInstEnv, instanceDFunId )
 import GHC.Core.Predicate ( classMethodInstTy, getClassPredTys_maybe, getEqPredTys_maybe, isCoVarType, mkNomEqPred )
 import GHC.Core.TyCon
@@ -102,14 +103,14 @@ import GHC.Builtin.KnownKeys
 import GHC.Builtin.KnownOccs ( composeIdOcc, fromIntegerClassOpOcc, negateClassOpOcc )
 import GHC.Builtin.Modules ( gHC_INTERNAL_BASE, gHC_INTERNAL_DATA_TYPE_EQUALITY )
 
-import GHC.Driver.DynFlags ( GeneralFlag(Opt_DeferTypeErrors, Opt_DeferTypedHoles, Opt_DeferOutOfScopeVariables), DynFlags(reductionDepth), HasDynFlags(getDynFlags) )
+import GHC.Driver.DynFlags ( GeneralFlag(Opt_DeferTypeErrors, Opt_DeferTypedHoles, Opt_DeferOutOfScopeVariables, Opt_EnableRewriteRules), DynFlags(reductionDepth), HasDynFlags(getDynFlags) )
 import GHC.Types.TyThing ( TyThing(AnId, AConLike, ATyCon) )
 import GHC.Types.Basic ( LeftOrRight(..), pickLR, RecFlag(NonRecursive), TypeOrKind(TypeLevel), intGtLimit
                        , Origin(Generated), GenReason(OtherExpansion), DoPmc(SkipPmc) )
 import GHC.Types.TypeEnv ( lookupTypeEnv )
 import GHC.Types.Var
-import GHC.Types.Id ( idDetails, idName, idType, isRecordSelector, isWithheldBodyId, mkLocalId, isClassOpId_maybe, isDFunId, realIdUnfolding, recordSelectorTyCon_maybe, setInlinePragma, sourceTableId_maybe, sourceMethodTarget_maybe, sourceLiteralCons_maybe )
-import GHC.Types.InlinePragma ( neverInlinePragma )
+import GHC.Types.Id ( idInlinePragma, idName, idType, isDataConWorkId, isDataConWrapId, isFCallId, isPrimOpId, isRecordSelector, isWithheldBodyId, mkLocalId, isClassOpId_maybe, isDFunId, realIdUnfolding, recordSelectorTyCon_maybe, setInlinePragma, sourceTableId_maybe, sourceMethodTarget_maybe, sourceLiteralCons_maybe )
+import GHC.Types.InlinePragma ( isNeverActive, isOpaquePragma, neverInlinePragma )
 import GHC.Types.Id.Info ( IdDetails(UninterpTableId, VanillaId, WithheldBodyId), RecSelParent(RecSelData) )
 import GHC.Types.FieldLabel ( FieldLabel(flSelector) )
 import GHC.Types.Var.Set ( VarSet, IdSet, elemVarSet, emptyVarSet, extendVarSet, isEmptyVarSet, lookupVarSet, mkVarSet, sizeVarSet, unionVarSet, unitVarSet
@@ -119,14 +120,14 @@ import GHC.Types.Name
 import GHC.Unit.Module ( moduleName, moduleNameString )
 import GHC.Unit.Types ( isInteractiveModule )
 import GHC.Types.Name.Env
-import GHC.Types.Name.Set ( NameSet, elemNameSet, emptyNameSet, extendNameSet, mkNameSet, unionNameSet )
+import GHC.Types.Name.Set ( NameSet, elemNameSet, emptyNameSet, extendNameSet, extendNameSetList, mkNameSet, unionNameSet )
 import GHC.Types.Unique ( getKey )
 import GHC.Types.Name.Reader
 import GHC.Types.SrcLoc
 import GHC.Types.SourceText ( SourceText(NoSourceText) )
 import GHC.Types.Literal ( Literal(LitFloating), litValue, mkLitIntWrap, mkLitWordWrap )
 import GHC.Types.Literal.Floating ( LitFloatingType(..), doubleToLitFloating, floatToLitFloating )
-import GHC.Types.Var.Env  ( emptyTidyEnv, mkInScopeSet )
+import GHC.Types.Var.Env  ( emptyTidyEnv, extendVarEnvList, lookupVarEnv, mkInScopeSet, mkVarEnv )
 
 import GHC.Data.Maybe
 import GHC.Data.Bag ( bagToList, filterBagM, unitBag, unionBags )
@@ -6305,13 +6306,69 @@ checkLogicalSourceArgument :: Bool -> TcType -> LHsExpr GhcRn -> TcM ()
 checkLogicalSourceArgument ordinary_arrow dom arg = setSrcSpanA (getLoc arg) $ do
   deferred <- anyDeferHoleFlags
   when deferred $ failWithTc (TcRnLogicalArrowRestriction LogicalArrowDeferredErrors)
+  gbl_env <- getGblEnv
   lcl <- getLclEnvTypeEnv <$> getLclEnv
-  let lexical locals name =
+  used_ref <- newTcRef ([] :: [(SrcSpan, Id, Core.CoreExpr, [(Id, Core.CoreExpr)])])
+  let this_mod = tcg_semantic_mod gbl_env
+      wrapProviderCafs fun body0 = case nameModule_maybe (idName fun) of
+        Nothing -> pure (body0, [])
+        Just prov_mod -> do
+          let caf_cands expr =
+                [ v
+                | v <- exprSomeFreeVarsList isId expr
+                , isGlobalId v
+                , v /= fun
+                , not (isDataConWorkId v)
+                , not (isDataConWrapId v)
+                , nameModule_maybe (idName v) == Just prov_mod
+                , not (isWithheldBodyId v)
+                , not (isOpaquePragma (idInlinePragma v))
+                , isNativeClosedIndexType (idType v)
+                ]
+              collect _ done [] = pure done
+              collect visiting done@(seen, _) (v : vs)
+                | v `elemVarSet` seen || v `elemVarSet` visiting = collect visiting done vs
+                | otherwise = do
+                    mb_rhs <- readOpenDefinition v
+                    done' <- case mb_rhs of
+                      Right rhs -> do
+                        (seen1, rev_pairs1) <- collect (extendVarSet visiting v) done (caf_cands rhs)
+                        let rhs_wrapped = foldl' (\acc (c, r) -> Core.Let (Core.NonRec c r) acc) rhs rev_pairs1
+                            seen2 = extendVarSet seen1 v
+                        if isFiniteLogicalArgument (const False) rhs_wrapped
+                          then pure (seen2, (v, rhs_wrapped) : rev_pairs1)
+                          else pure (seen2, rev_pairs1)
+                      Left _ -> pure (extendVarSet seen v, snd done)
+                    collect visiting done' vs
+          (_, rev_pairs) <- collect (unitVarSet fun) (emptyVarSet, []) (caf_cands body0)
+          let pairs = reverse rev_pairs
+          pure (foldr (\(v, rhs) acc -> Core.Let (Core.NonRec v rhs) acc) body0 pairs, pairs)
+      lexical locals name =
         lookupNameEnv locals name <|> case lookupNameEnv lcl name of
           Just ATcId { tct_id = v } -> Just v
           _ -> Nothing
 
-      witness locals expected args (L _ e) = case e of
+      publishedLogicalFn name
+        | ordinary_arrow
+        , not (isDataConName name)
+        , isExternalName name
+        , not (nameIsLocalOrFrom this_mod name) = do
+            AnId fun <- MaybeT (Just <$> tcLookupGlobal name)
+            guard (isGlobalId fun
+                   && not (isDataConWorkId fun)
+                   && not (isDataConWrapId fun)
+                   && isNothing (isClassOpId_maybe fun)
+                   && not (isDFunId fun)
+                   && not (isRecordSelector fun)
+                   && not (isFCallId fun)
+                   && not (isPrimOpId fun)
+                   && not (isWithheldBodyId fun)
+                   && not (isOpaquePragma (idInlinePragma fun)))
+            (domains, res_ty) <- MaybeT (pure (logicalConstructorFnSig_maybe (idType fun)))
+            pure (fun, domains, res_ty)
+        | otherwise = mzero
+
+      witness locals expected args (L loc e) = case e of
         HsPar _ inner -> witness locals expected args inner
         HsApp _ fun operand -> witness locals expected (operand : args) fun
         HsLam _ LamSingle MG{ mg_alts = L _ [L _ Match
@@ -6342,10 +6399,21 @@ checkLogicalSourceArgument ordinary_arrow dom arg = setSrcSpanA (getLoc arg) $ d
           | null args
           , Just v <- lexical locals name
           , idType v `tcEqType` expected -> return (Core.Var v)
+          | not (null args)
+          , isNothing (lexical locals name) -> do
+              (fun, domains, res_ty) <- publishedLogicalFn name
+              guard (equalLength domains args && res_ty `tcEqType` expected)
+              operands <- zipWithM (\d -> witness locals d []) domains args
+              mb_body <- liftMaybeT (readOpenDefinition fun)
+              body0 <- MaybeT (pure (either (const Nothing) Just mb_body))
+              (body, cafs) <- liftMaybeT (wrapProviderCafs fun body0)
+              guard (isFiniteLogicalFunctionBody domains res_ty body)
+              liftMaybeT (updTcRef used_ref ((locA loc, fun, body, cafs) :))
+              return (Core.mkApps (Core.Var fun) operands)
         _ -> mzero
 
       lambdaOperand locals (L _ (VarPat _ (L _ name)), operand) = do
-        ty <- bindingDomain locals operand
+        ty <- bindingDomain locals [] operand
         guard (isNativeClosedIndexType ty)
         value <- witness locals ty [] operand
         return (mkLocalId name ManyTy ty, value)
@@ -6354,7 +6422,7 @@ checkLogicalSourceArgument ordinary_arrow dom arg = setSrcSpanA (getLoc arg) $ d
       bindings locals expected [] body = witness locals expected [] body
       bindings locals expected ((NonRecursive, [L _ FunBind{ fun_id = L _ name, fun_matches = matches }]) : rest) body
         | Just rhs <- lazyLetRhs matches = do
-            ty <- bindingDomain locals rhs
+            ty <- bindingDomain locals [] rhs
             value <- witness locals ty [] rhs
             let binder = mkLocalId name ManyTy ty
             result <- bindings (extendNameEnv locals name binder) expected rest body
@@ -6362,13 +6430,17 @@ checkLogicalSourceArgument ordinary_arrow dom arg = setSrcSpanA (getLoc arg) $ d
             return (Core.Case value binder expected [Core.Alt Core.DEFAULT [] result])
       bindings _ _ _ _ = mzero
 
-      bindingDomain locals expr = case unLoc (stripParensLHsExpr expr) of
-        HsApp _ fun _ -> bindingDomain locals fun
+      bindingDomain locals args expr = case unLoc (stripParensLHsExpr expr) of
+        HsApp _ fun operand -> bindingDomain locals (operand : args) fun
         HsVar _ (L _ ident@(WithUserRdr _ name))
           | isDataConName name -> do
               RealDataCon con <- liftMaybeT (tcLookupConLike ident)
               return (dataConOrigResTy con)
-          | otherwise -> MaybeT (pure (idType <$> lexical locals name))
+          | null args -> MaybeT (pure (idType <$> lexical locals name))
+          | isNothing (lexical locals name) -> do
+              (_, domains, res_ty) <- publishedLogicalFn name
+              guard (equalLength domains args)
+              return res_ty
         _ -> mzero
 
       caseDomain locals args expr = case unLoc (stripParensLHsExpr expr) of
@@ -6391,6 +6463,10 @@ checkLogicalSourceArgument ordinary_arrow dom arg = setSrcSpanA (getLoc arg) $ d
               v <- MaybeT (pure (lexical locals name))
               guard (isNativeClosedIndexType (idType v))
               return (idType v)
+          | not (null args), isNothing (lexical locals name) -> do
+              (_, domains, res_ty) <- publishedLogicalFn name
+              guard (equalLength domains args)
+              return res_ty
         _ -> mzero
 
       constructorFields domain con = do
@@ -6436,9 +6512,38 @@ checkLogicalSourceArgument ordinary_arrow dom arg = setSrcSpanA (getLoc arg) $ d
         | isJust (logicalEnumerationTyCon_maybe dom) = LogicalArrowEnumOperand
         | otherwise = LogicalArrowStructuralOperand
   core <- runMaybeT (witness emptyNameEnv dom [] arg)
-  let valid = maybe False (isFiniteLogicalArgument ((== LogicalMode) . varTermMode)) core
+  used <- reverse <$> readTcRef used_ref
+  let bodies = mkVarEnv [(fun, body) | (_, fun, body, _) <- used]
+      valid = maybe False
+                (isFiniteLogicalArgumentWith (lookupVarEnv bodies) ((== LogicalMode) . varTermMode))
+                core
   unless valid $
     failWithTc (TcRnLogicalArrowRestriction reason)
+  unless (null used) $ do
+    rewriting <- goptM Opt_EnableRewriteRules
+    let dep_ids = [ (call_loc, v) | (call_loc, fun, _, cafs) <- used, v <- fun : map fst cafs ]
+        lint_bodies = [ pair | (_, fun, body, cafs) <- used, pair <- (fun, body) : cafs ]
+    when rewriting $ do
+      visible <- visibleSourceMethodRules gbl_env
+      unloaded <- unloadedSourceRuleHeads gbl_env
+      let blocks_rule Core.BuiltinRule{} = False
+          blocks_rule r = not (Core.isAutoRule r) && not (isNeverActive (Core.ruleActivation r))
+          bad_rule fun =
+            idName fun `elemNameSet` unloaded
+            || any blocks_rule (getRules visible (globaliseId fun))
+      forM_ dep_ids $ \(call_loc, v) ->
+        when (bad_rule v) $
+          setSrcSpan call_loc $
+            failWithTc (TcRnRetainedQuantificationError (RetainedSourceRule (idName v)))
+      recordCommittedHomeRules gbl_env
+    updTcRef (tcg_source_check gbl_env) $ \s -> s
+      { scs_evaluated_uses = extendNameSetList (scs_evaluated_uses s) [idName v | (_, v) <- dep_ids]
+      , scs_logical_rule_uses =
+          if rewriting
+            then [(call_loc, idName v) | (call_loc, v) <- dep_ids] ++ scs_logical_rule_uses s
+            else scs_logical_rule_uses s
+      , scs_logical_bodies = extendVarEnvList (scs_logical_bodies s) lint_bodies
+      }
 
 {- Note [Ordinary source logical arrows]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -6476,6 +6581,15 @@ For a fully applied lambda with variable patterns, read each argument
 domain by the same rule. Check every operand in the outer scope. Then
 check the body under its renamed binders. Retain the source lambda for
 desugaring.
+
+For a saturated call to an imported published nonrecursive constructor
+function in an ordinary logical argument, read the function body through
+'readOpenDefinition', check every argument in the caller's outer scope,
+and check the imported body in a closed scope via
+'isFiniteLogicalFunctionBody'. Record the body dependency for
+recompilation, reject active imported or local rewrite rules on the
+function, and pass the loaded body to Core Lint. See
+Note [Published logical constructor functions] in GHC.Core.Termination.
 
 For a case, read the scrutinee type from a lexical variable. For ordinary
 logical arrows also read it from a saturated constructor application or

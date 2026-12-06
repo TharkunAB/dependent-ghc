@@ -27,6 +27,7 @@ module GHC.Core.Lint (
 
     -- ** Debug output
     EndPassConfig (..),
+    withLogicalBodies, withLintLogicalBodies,
     endPassIO, endScopedDictionaryPassIO, endDetectedScopesPassIO, endPassDumpFlag,
     lintMessage,
     displayLintResults, dumpPassResult
@@ -47,7 +48,7 @@ import GHC.Core
 import GHC.Core.FVs
 import GHC.Core.Utils
 import GHC.Core.Dependent (hasScopedDictionaryExpr, hasScopedDictionaryProgram)
-import GHC.Core.Termination (isFiniteLogicalArgumentIn, isFiniteLogicalIndex)
+import GHC.Core.Termination (isFiniteLogicalArgumentInWith, isFiniteLogicalIndex)
 import GHC.Core.Stats ( coreBindsStats )
 import GHC.Core.Class (classMethods, classTyVars)
 import GHC.Core.DataCon
@@ -389,7 +390,20 @@ data LintPassResultConfig = LintPassResultConfig
   , lpr_preSubst         :: !Bool  -- True <=> run substTypeLets before linting
                                    -- See Note [Substituting type-lets]
   , lpr_localsInScope    :: ![Var]
+  , lpr_logicalBodies    :: !(VarEnv CoreExpr)
   }
+
+-- | Attach published logical-result bodies to an 'EndPassConfig'.
+withLogicalBodies :: VarEnv CoreExpr -> EndPassConfig -> EndPassConfig
+withLogicalBodies bodies cfg
+  | isEmptyVarEnv bodies = cfg
+  | otherwise = cfg { ep_lintPassResult = fmap (withLintLogicalBodies bodies) (ep_lintPassResult cfg) }
+
+-- | Attach published logical-result bodies to a 'LintPassResultConfig'.
+withLintLogicalBodies :: VarEnv CoreExpr -> LintPassResultConfig -> LintPassResultConfig
+withLintLogicalBodies bodies cfg
+  | isEmptyVarEnv bodies = cfg
+  | otherwise = cfg { lpr_logicalBodies = bodies }
 
 lintPassResult :: Logger -> LintPassResultConfig
                -> CoreProgram -> IO ()
@@ -438,6 +452,7 @@ lintPassResultWith mb_scoped logger cfg binds
                 , l_platform = lpr_platform cfg
                 , l_flags    = lpr_makeLintFlags cfg
                 , l_vars     = lpr_localsInScope cfg
+                , l_logical_bodies = lpr_logicalBodies cfg
                 }
 
        -- Do the pre-substitution if necessary
@@ -4198,6 +4213,9 @@ data LintEnv
            -- See Note [Join points]
 
        , le_logical_values :: VarEnv Bool -- See Note [Finite values in Core Lint].
+       , le_logical_bodies :: !(VarEnv CoreExpr)
+           -- ^ Published Core bodies for imported logical-result functions.
+           -- See Note [Published logical constructor functions] in GHC.Core.Termination.
        , le_logical_tyvars :: !TyVarSet -- Erased logical binders in scope.
        , le_let_vars :: !VarSet
            -- ^ Non-top-level let-bound Ids in scope (must be Many if used in TermVarTy)
@@ -4543,6 +4561,8 @@ data LintConfig = LintConfig
   , l_platform   :: !Platform         -- ^ Target platform
   , l_flags      :: !LintFlags        -- ^ Linting the result of this pass
   , l_vars       :: ![Var]            -- ^ 'Id's that should be treated as being in scope
+  , l_logical_bodies :: !(VarEnv CoreExpr)
+      -- ^ Published Core bodies for imported logical-result functions.
   }
 
 initL :: LintConfig
@@ -4565,6 +4585,7 @@ initL cfg m
              , le_in_scope = mkInScopeSetList vars
              , le_joins    = emptyUniqMap
              , le_logical_values = emptyVarEnv
+             , le_logical_bodies = l_logical_bodies cfg
              , le_logical_tyvars = emptyVarSet
              , le_let_vars = emptyVarSet
              , le_loc      = []
@@ -4596,22 +4617,29 @@ withLogicalValue v finite body
 -- | The finite-argument check is evaluated only if its result is needed.
 logicalArgumentFact :: CoreExpr -> LintM Bool
 logicalArgumentFact arg = LintM $ \env errs ->
-  fromBoxedLResult (Just (isFiniteLogicalArgumentIn (le_logical_values env) arg), errs)
+  fromBoxedLResult
+    (Just (isFiniteLogicalArgumentInWith
+             (lookupVarEnv (le_logical_bodies env))
+             (le_logical_values env)
+             arg),
+     errs)
 
 -- | Use the original binding groups before the top-level lint scope gloms them.
 withLogicalTopLevelBinds :: [CoreBind] -> LintM a -> LintM a
 withLogicalTopLevelBinds [] body = body
 withLogicalTopLevelBinds binds body = LintM $ \env errs ->
-  let values = foldl' (add (lf_after_core_prep (le_flags env))) (le_logical_values env) binds
+  let bodies = le_logical_bodies env
+      values = foldl' (add bodies (lf_after_core_prep (le_flags env))) (le_logical_values env) binds
   in unLintM body (env { le_logical_values = values }) errs
   where
-    add _ values (NonRec v rhs) = add_binding values (v, rhs)
-    add True values (Rec pairs) =
-      foldl' add_binding (delVarEnvList values (map fst pairs)) pairs
-    add False values (Rec _) = values
+    add bodies _ values (NonRec v rhs) = add_binding bodies values (v, rhs)
+    add bodies True values (Rec pairs) =
+      foldl' (add_binding bodies) (delVarEnvList values (map fst pairs)) pairs
+    add _ False values (Rec _) = values
 
-    add_binding values (v, rhs)
-      | isNonCoVarId v, not (isJoinId v) = extendVarEnv values v (isFiniteLogicalArgumentIn values rhs)
+    add_binding bodies values (v, rhs)
+      | isNonCoVarId v, not (isJoinId v)
+      = extendVarEnv values v (isFiniteLogicalArgumentInWith (lookupVarEnv bodies) values rhs)
       | otherwise = values
 
 {- Note [Finite values in Core Lint]

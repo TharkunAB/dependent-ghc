@@ -20,7 +20,7 @@ import GHC.Prelude
 
 import GHC.Driver.DynFlags
 import GHC.Driver.Config
-import GHC.Driver.Config.Core.Lint ( endPassHscEnvIO )
+import GHC.Driver.Config.Core.Lint ( endPassHscEnvIOWithBodies )
 import GHC.Driver.Config.HsToCore.Ticks
 import GHC.Driver.Env
 import GHC.Driver.Backend
@@ -257,7 +257,8 @@ deSugar hsc_env
         -- You might think it doesn't matter, but the simplifier brings all top-level
         -- things into the in-scope set before simplifying; so we get no unfolding for F#!
 
-        ; endPassHscEnvIO hsc_env name_ppr_ctx CoreDesugar ds_binds ds_rules_for_imps
+        ; logical_bodies <- scs_logical_bodies <$> readIORef (tcg_source_check tcg_env)
+        ; endPassHscEnvIOWithBodies logical_bodies hsc_env name_ppr_ctx CoreDesugar ds_binds ds_rules_for_imps
 
         ; (totality_msgs, verdicts) <-
             if want_totality
@@ -321,7 +322,8 @@ deSugar hsc_env
                 mg_trust_pkg    = imp_trust_own_pkg imports,
                 mg_complete_matches = complete_matches,
                 mg_docs         = docs,
-                mg_has_dep_constructs = xopt LangExt.DependentTypes dflags || has_dep_imports
+                mg_has_dep_constructs = xopt LangExt.DependentTypes dflags || has_dep_imports,
+                mg_logical_bodies = logical_bodies
               }
         ; let all_msgs = msgs `unionMessages` totality_msgs
         ; if errorsFound all_msgs

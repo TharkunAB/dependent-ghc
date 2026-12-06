@@ -11,6 +11,7 @@ import GHC.Prelude
 import GHC.Core.Dependent ( hasScopedDictionaryExpr, hasScopedDictionaryProgram
                           , mayHaveNativeDepFunType )
 import GHC.Core.Subst
+import GHC.Core.Termination ( isPublishedLogicalConstructorFn )
 import GHC.Core.Opt.OccurAnal ( SimplCoreMode(..) )
 import GHC.Core.TyCo.Rep ( Type(DepDictTy, DepFunTy, FunTy, TermVarTy) )
 import GHC.Types.Var.Env ( mkInScopeSet, mkInScopeSetList )
@@ -458,6 +459,14 @@ cse_bind toplevel env_rhs env_body (in_id, in_rhs) out_id
         out_body = tryForCSE env' in_body
     in (env_body , (out_id, mkLams params' out_body))
 
+  | isTopLevel toplevel
+  , cs_mode env_rhs == RetainedCore
+  , isPublishedLogicalConstructorFn out_id
+      -- See Note [CSE for published logical constructor functions]
+  = let out_rhs = cseExpr env_rhs in_rhs
+        (env_body', out_id') = extendCSEnvWithBinding env_body in_id out_id out_rhs False
+    in (env_body', (out_id', out_rhs))
+
   | otherwise
   = (env_body', (out_id'', out_rhs))
   where
@@ -527,6 +536,7 @@ noCSE id
   | isJoinId id                = no_cse  -- See Note [CSE for join points?]
   | isStableUserUnfolding  unf = no_cse  -- See Note [CSE for stable unfoldings]
   | user_activation_control    = no_cse  -- See Note [CSE for INLINE and NOINLINE]
+  | isWithheldBodyId id        = no_cse  -- See Note [CSE for published logical constructor functions]
   | otherwise = yes_cse
    where
      unf = idUnfolding id
@@ -534,6 +544,19 @@ noCSE id
                             && not (noUserInlineSpec (inlinePragmaSpec (idInlinePragma id)))
      yes_cse = False
      no_cse  = True
+
+{- Note [CSE for published logical constructor functions]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In RetainedCore mode, CSE must not replace the entire top-level right-hand side
+of a published logical constructor function with a reference to another binding.
+Otherwise two published functions with identical constructor bodies (for
+example, a NOINLINE function and an inlineable copy) collapse to an alias whose
+exported body calls another named function, which
+'isFiniteLogicalFunctionBody' rejects.
+
+Also keep withheld bindings out of the CSE map so CSE never replaces a
+published body or subexpression with an abstraction-barrier binding.
+-}
 
 {- Note [Take care with literal strings]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

@@ -79,12 +79,14 @@ import qualified GHC.ByteCode.Serialize as ByteCode
 import GHC.Core
 import GHC.Core.Dependent ( hasScopedDictionaryProgram, supportsScopedDictionaryCore
                           , rejectNativeDependentProgram )
+import GHC.Core.Lint ( withLogicalBodies )
 import GHC.Core.Lint.Interactive ( interactiveInScope )
+import GHC.Types.Var.Env ( VarEnv, emptyVarEnv )
 import GHC.Core.TyCon
 import GHC.Core.LateCC
 import GHC.Core.LateCC.Types
 
-import GHC.CoreToStg.Prep( CorePrepPgmConfig, corePrepPgm, corePrepScopedDictionaryPgm )
+import GHC.CoreToStg.Prep( CorePrepPgmConfig(..), corePrepPgm, corePrepScopedDictionaryPgm )
 import GHC.CoreToStg.AddImplicitBinds( addImplicitBinds )
 import GHC.CoreToStg    ( coreToStg )
 
@@ -326,7 +328,7 @@ compileWholeCoreBindings hsc_env type_env wcb = do
     gen_bytecode core_binds stubs foreign_files = do
       let cgi_guts = CgInteractiveGuts wcb_module core_binds
                       (typeEnvTyCons type_env) stubs foreign_files
-                      wcb_modBreaks [] NoHpcInfo
+                      wcb_modBreaks [] NoHpcInfo emptyVarEnv
       trace_if logger (text "Generating ByteCode for" <+> ppr wcb_module)
       -- Interface bindings are closed over the provider module. The
       -- one-shot interface loader has discarded its interactive context.
@@ -580,9 +582,12 @@ hscGenHardCodeInternal native_binding hsc_env cgguts mod_loc output_filename = d
         -- ADD IMPLICIT BINDINGS
         -- NB: we must feed mkImplicitBinds through corePrep too
         -- so that they are suitably cloned and eta-expanded
-        let cp_pgm_cfg :: CorePrepPgmConfig
-            cp_pgm_cfg = initCorePrepPgmConfig dflags
-                                               (interactiveInScope $ hsc_IC hsc_env)
+        let cp_pgm_cfg0 = initCorePrepPgmConfig dflags
+                                                (interactiveInScope $ hsc_IC hsc_env)
+            cp_pgm_cfg :: CorePrepPgmConfig
+            cp_pgm_cfg = cp_pgm_cfg0
+              { cpPgm_endPassConfig =
+                  withLogicalBodies (cg_logical_bodies cgguts) (cpPgm_endPassConfig cp_pgm_cfg0) }
         binds_with_implicits <- addImplicitBinds cp_pgm_cfg mod_loc (cg_tycons cgguts) core_binds
 
         -------------------
@@ -774,11 +779,12 @@ data CgInteractiveGuts = CgInteractiveGuts { cgi_module :: Module
                                            , cgi_modBreaks ::  Maybe ModBreaks
                                            , cgi_spt_entries :: [SptEntry]
                                            , cgi_hpc_info :: HpcInfo
+                                           , cgi_logical_bodies :: !(VarEnv CoreExpr)
                                            }
 
 mkCgInteractiveGuts :: CgGuts -> CgInteractiveGuts
-mkCgInteractiveGuts CgGuts{cg_module, cg_binds, cg_tycons, cg_foreign, cg_foreign_files, cg_modBreaks, cg_spt_entries, cg_hpc_info}
-  = CgInteractiveGuts cg_module cg_binds cg_tycons cg_foreign cg_foreign_files cg_modBreaks cg_spt_entries cg_hpc_info
+mkCgInteractiveGuts CgGuts{cg_module, cg_binds, cg_tycons, cg_foreign, cg_foreign_files, cg_modBreaks, cg_spt_entries, cg_hpc_info, cg_logical_bodies}
+  = CgInteractiveGuts cg_module cg_binds cg_tycons cg_foreign cg_foreign_files cg_modBreaks cg_spt_entries cg_hpc_info cg_logical_bodies
 
 
 hscInteractive :: HscEnv
@@ -818,9 +824,12 @@ hscGenerateByteCode hsc_env cgguts location = do
 
     -------------------
     -- ADD IMPLICIT BINDINGS
-    let cp_pgm_cfg :: CorePrepPgmConfig
-        cp_pgm_cfg = initCorePrepPgmConfig dflags
-                                           (interactiveInScope $ hsc_IC hsc_env)
+    let cp_pgm_cfg0 = initCorePrepPgmConfig dflags
+                                            (interactiveInScope $ hsc_IC hsc_env)
+        cp_pgm_cfg :: CorePrepPgmConfig
+        cp_pgm_cfg = cp_pgm_cfg0
+          { cpPgm_endPassConfig =
+              withLogicalBodies (cgi_logical_bodies cgguts) (cpPgm_endPassConfig cp_pgm_cfg0) }
     binds_to_prep <- addImplicitBinds cp_pgm_cfg location tycons core_binds
 
     -------------------

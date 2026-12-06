@@ -36,6 +36,7 @@ import GHC.Driver.Errors ( printOrThrowDiagnostics )
 import GHC.Driver.Errors.Types ( GhcMessage(GhcTcRnMessage) )
 import GHC.Driver.Config.Diagnostic ( initDiagOpts, initPrintConfig )
 import GHC.Iface.Env ( lookupNameCache )
+import GHC.Core.Termination ( logicalConstructorFnSig_maybe )
 import GHC.Core.TyCon ( tyConName, isAlgTyCon, isClassTyCon, isNewTyCon, tyConDataCons )
 import GHC.Utils.Error ( mkMsgEnvelope )
 import GHC.Types.Error ( mkMessages )
@@ -88,7 +89,7 @@ import GHC.Types.Var.Set ( elemVarSet, emptyVarSet
                            , unionVarSet, unionVarSets )
 import GHC.Types.Fixity.Env
 import GHC.Types.ForeignStubs (ForeignStubs (NoStubs))
-import GHC.Types.InlinePragma (isNeverActive)
+import GHC.Types.InlinePragma (isNeverActive, isOpaquePragma)
 import GHC.Types.SafeHaskell
 import GHC.Types.Annotations
 import GHC.Types.Name
@@ -975,7 +976,7 @@ mkTypeEvalBodies dflags semantic_mod withheld_set type_env local_iface_occs decl
         is_unfold (HsUnfold _ IfDFunUnfold{}) = True
         is_unfold _                           = False
 
-    top_rhs_env = mkVarEnv (flattenBinds core_prog)
+    top_bind_env = mkVarEnv [(b, (b, rhs)) | (b, rhs) <- flattenBinds core_prog]
 
     -- Private non-external top-level bindings, kept in CoreProgram order.
     -- CoreTidy globalises every top-level binder, so private helpers are
@@ -1025,7 +1026,7 @@ mkTypeEvalBodies dflags semantic_mod withheld_set type_env local_iface_occs decl
       , getOccName v `elemOccSet` local_iface_occs
       , not (getOccName v `elemOccSet` has_iface_unfold)
       , Just (cls, [domain]) <- [getClassPredTys_maybe (idType v)]
-      , Just rhs <- [lookupVarEnv top_rhs_env v]
+      , Just (_, rhs) <- [lookupVarEnv top_bind_env v]
       , let raw_workers = extract_dfun_workers cls rhs
             valid = [ (idName sel, w)
                     | (sel, w) <- raw_workers
@@ -1152,8 +1153,10 @@ mkTypeEvalBodies dflags semantic_mod withheld_set type_env local_iface_occs decl
                        || is_const
                        || idName v `elemNameSet` dfun_worker_names
                        || isJust (openTypeFunctionSignature False v)
+                       || isJust (logicalConstructorFnSig_maybe (idType v))
       , eligible
-      , Just rhs0 <- [lookupVarEnv top_rhs_env v]
+      , Just (orig_v, rhs0) <- [lookupVarEnv top_bind_env v]
+      , not (isOpaquePragma (idInlinePragma orig_v))
       , Just wrapped <- [wrap_local_helpers rhs0]
       , not (hasExistentialExpr wrapped)
       , not (has_fcall wrapped)

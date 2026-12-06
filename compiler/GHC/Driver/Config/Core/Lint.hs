@@ -1,6 +1,7 @@
 module GHC.Driver.Config.Core.Lint
   ( endPass
   , endPassHscEnvIO
+  , endPassHscEnvIOWithBodies
   , initEndPassConfig
   , initLintPassResultConfig
   , initLintConfig
@@ -22,6 +23,7 @@ import GHC.Core.Opt.Monad
 import GHC.Core.Coercion
 
 import GHC.Types.InlinePragma ( CompilerPhase(..) )
+import GHC.Types.Var.Env ( VarEnv, emptyVarEnv )
 
 import GHC.Utils.Outputable as Outputable
 
@@ -41,12 +43,18 @@ endPass pass binds rules
 
 endPassHscEnvIO :: HscEnv -> NamePprCtx
           -> CoreToDo -> CoreProgram -> [CoreRule] -> IO ()
-endPassHscEnvIO hsc_env name_ppr_ctx pass binds rules
+endPassHscEnvIO = endPassHscEnvIOWithBodies emptyVarEnv
+
+-- | Like 'endPassHscEnvIO', supplying published logical-result bodies to Core Lint.
+endPassHscEnvIOWithBodies :: VarEnv CoreExpr -> HscEnv -> NamePprCtx
+                          -> CoreToDo -> CoreProgram -> [CoreRule] -> IO ()
+endPassHscEnvIOWithBodies logical_bodies hsc_env name_ppr_ctx pass binds rules
   = do { let dflags = hsc_dflags hsc_env
        -- See Note [Deferred scoped dictionary Lint] in GHC.Core.Lint
        ; endDetectedScopesPassIO
            (hsc_logger hsc_env)
-           (initEndPassConfig dflags (interactiveInScope $ hsc_IC hsc_env) name_ppr_ctx pass)
+           (withLogicalBodies logical_bodies $
+              initEndPassConfig dflags (interactiveInScope $ hsc_IC hsc_env) name_ppr_ctx pass)
            binds rules
        }
 
@@ -97,6 +105,7 @@ initLintPassResultConfig dflags extra_vars pass = LintPassResultConfig
   , lpr_passPpr       = ppr pass
   , lpr_preSubst      = doPreSubst pass
   , lpr_localsInScope = extra_vars
+  , lpr_logicalBodies = emptyVarEnv
   }
 
 doPreSubst :: CoreToDo -> Bool
@@ -168,6 +177,7 @@ initLintConfig dflags vars =LintConfig
   , l_platform = targetPlatform dflags
   , l_flags    = defaultLintFlags dflags
   , l_vars     = vars
+  , l_logical_bodies = emptyVarEnv
   }
 
 defaultLintFlags :: DynFlags -> LintFlags

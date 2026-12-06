@@ -18,7 +18,7 @@ import GHC.Unit.Module.Warnings
 
 import GHC.Core.InstEnv ( InstEnv, ClsInst )
 import GHC.Core.FamInstEnv
-import GHC.Core         ( CoreProgram, CoreRule )
+import GHC.Core         ( CoreExpr, CoreProgram, CoreRule )
 import GHC.Core.TyCon
 import GHC.Core.PatSyn
 
@@ -33,6 +33,7 @@ import GHC.Types.ForeignStubs
 import GHC.Types.HpcInfo
 import GHC.Types.Name.Reader
 import GHC.Types.Name.Set (NameSet)
+import GHC.Types.Var.Env (VarEnv)
 import GHC.Types.SafeHaskell
 import GHC.Types.SourceFile ( HscSource(..), hscSourceToIsBoot )
 import GHC.Types.SrcLoc
@@ -100,9 +101,11 @@ data ModGuts
 
         mg_docs         :: !(Maybe Docs),       -- ^ Documentation.
 
-        mg_has_dep_constructs :: !Bool          -- ^ True when @-XDependentTypes@
+        mg_has_dep_constructs :: !Bool,         -- ^ True when @-XDependentTypes@
                                                 -- is enabled or an imported interface
                                                 -- carries dependent constructs.
+        mg_logical_bodies :: !(VarEnv CoreExpr) -- ^ Published Core bodies for imported
+                                                -- logical-result functions.
     }
 
 mg_mnwib :: ModGuts -> ModuleNameWithIsBoot
@@ -150,5 +153,6 @@ data CgGuts
                 -- the module.
                 -- See Note [Grand plan for static forms] in "GHC.Iface.Tidy.StaticPtrTable"
         cg_hpc_info :: HpcInfo,
-        cg_has_dep_constructs :: !Bool
+        cg_has_dep_constructs :: !Bool,
+        cg_logical_bodies :: !(VarEnv CoreExpr)
     }

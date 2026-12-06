@@ -1267,18 +1267,27 @@ recordClosedCallProof name loc deps = do
       unless (null deps) (recordSourceProofUse loc name deps)
       pure False
 
--- | Check the closed calls of the module against its own rewrite rules.
--- See Note [Rewrite rules and closed calls].
+-- | Check the closed calls and published logical-result calls of the module
+-- against its own rewrite rules.
+-- See Note [Rewrite rules and closed calls] and
+-- Note [Published logical constructor functions] in GHC.Core.Termination.
 checkClosedCallLocalRules :: TcGblEnv -> TcM ()
 checkClosedCallLocalRules env = do
   rewriting <- goptM Opt_EnableRewriteRules
-  calls <- scs_closed_reach <$> readTcRef (tcg_source_check env)
-  when (rewriting && not (isEmptyNameSet (sourceRuleOwners (tcg_rules env)))) $ do
-    local <- unverifiedLocalRuleOwners env Nothing (tcg_rules env)
-    when (not (isEmptyNameSet local)) $
-      forM_ (reverse calls) $ \(loc, reached) ->
-        forM_ (nameSetElemsStable (reached `intersectNameSet` local)) $ \name ->
-          setSrcSpan loc (addErr (TcRnRetainedQuantificationError (RetainedSourceRule name)))
+  scs <- readTcRef (tcg_source_check env)
+  let calls = scs_closed_reach scs
+      logical_calls = scs_logical_rule_uses scs
+      rule_owners = sourceRuleOwners (tcg_rules env)
+  when (rewriting && not (isEmptyNameSet rule_owners)) $ do
+    unless (null calls) $ do
+      local <- unverifiedLocalRuleOwners env Nothing (tcg_rules env)
+      when (not (isEmptyNameSet local)) $
+        forM_ (reverse calls) $ \(loc, reached) ->
+          forM_ (nameSetElemsStable (reached `intersectNameSet` local)) $ \name ->
+            setSrcSpan loc (addErr (TcRnRetainedQuantificationError (RetainedSourceRule name)))
+    forM_ (reverse logical_calls) $ \(loc, name) ->
+      when (name `elemNameSet` rule_owners) $
+        setSrcSpan loc (addErr (TcRnRetainedQuantificationError (RetainedSourceRule name)))
 
 -- | The functions that the code of a closed call can reach, in a stable order:
 -- through the local definitions, the exposed unfoldings and the right-hand

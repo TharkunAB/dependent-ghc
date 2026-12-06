@@ -5,15 +5,23 @@ import GHC (CoreModule(..), compileToCoreModule, getSessionDynFlags, runGhc, set
 import GHC.Builtin.WiredIn.Types (boolTy, falseDataCon, justDataCon, manyDataConTy, maybeTyCon,
                                   nothingDataCon, trueDataCon, unboxedUnitDataCon, unboxedUnitTy)
 import GHC.Core (Alt(..), AltCon(..), Bind(..), Expr(..), flattenBinds)
+import GHC.Core.Coercion (Role(Nominal), mkSubCo, mkUnivCo)
 import GHC.Core.DataCon (dataConWorkId, promoteDataCon)
-import GHC.Core.Termination (isFiniteLogicalArgument, isFiniteLogicalIndex)
-import GHC.Core.TyCo.Rep (Type(..))
+import GHC.Core.Termination (isFiniteLogicalArgument, isFiniteLogicalArgumentWith,
+                             isFiniteLogicalFunctionBody, isFiniteLogicalIndex,
+                             logicalConstructorFnSig_maybe)
+import GHC.Core.TyCo.Compare (eqType, eqTypes)
+import GHC.Core.TyCo.Rep (Type(..), UnivCoProvenance(PluginProv, SubMultProv))
 import GHC.Core.TyCon (tyConDataCons)
 import GHC.Core.Type (mkVisFunTyManyU)
 import GHC.Core.Utils (exprType)
 import GHC.Data.FastString (fsLit)
-import GHC.Types.Id (mkSysLocal, setOneShotLambda)
-import GHC.Types.Name (getOccString, mkSysTvName)
+import GHC.Types.Id (mkGlobalId, mkSysLocal, setOneShotLambda)
+import GHC.Types.Id.Info (IdDetails(VanillaId, WithheldBodyId), vanillaIdInfo)
+import GHC.Types.Name (getOccString, mkExternalName, mkSysTvName, mkVarOcc)
+import GHC.Types.SrcLoc (noSrcSpan)
+import GHC.Unit.Types (mkModule, stringToUnit)
+import GHC.Unit.Module.Name (mkModuleName)
 import GHC.Types.Unique (mkUniqueGrimilyWithTag)
 import GHC.Types.TypeEnv (typeEnvTyCons)
 import GHC.Types.Var (mkTyVar)
@@ -88,6 +96,55 @@ main = do
               && not (finite (withFallback cyclic invoke))
               && not (finite (withFallback z (Var handler)))) $
         fail "only a saturated continuation with a finite body supplies a finite value"
+      let natTy = exprType z
+          fnTy = mkVisFunTyManyU natTy natTy
+          extMod = mkModule (stringToUnit "main") (mkModuleName "LogicalProvider")
+          mkExtFn key occ details =
+            mkGlobalId details
+              (mkExternalName (mkUniqueGrimilyWithTag 'g' key) extMod (mkVarOcc occ) noSrcSpan)
+              fnTy vanillaIdInfo
+          pubFn = mkExtFn 1 "copy" VanillaId
+          withheldFn = mkExtFn 2 "hidden" WithheldBodyId
+          mkExtCaf key occ details =
+            mkGlobalId details
+              (mkExternalName (mkUniqueGrimilyWithTag 'g' key) extMod (mkVarOcc occ) noSrcSpan)
+              natTy vanillaIdInfo
+          pubCaf = mkExtCaf 3 "caf" VanillaId
+          withheldCaf = mkExtCaf 4 "hiddenCaf" WithheldBodyId
+          subMultCo = mkSubCo (mkUnivCo SubMultProv [] Nominal (exprType s) fnTy)
+          badCastCo = mkSubCo (mkUnivCo (PluginProv "bad") [] Nominal (exprType s) fnTy)
+          param = local 9
+          goodBody = Lam param (App s (Var param))
+          partialBody = Lam param (App s cyclic)
+          recBody = Lam param (App (Var pubFn) (Var param))
+          lookupBody v | v == pubFn || v == withheldFn = Just goodBody
+                       | v == pubCaf || v == withheldCaf = Just (App s z)
+                       | otherwise = Nothing
+      let sigOk = case logicalConstructorFnSig_maybe fnTy of
+            Just (ds, r) -> eqTypes ds [natTy] && eqType r natTy
+            Nothing -> False
+      unless (sigOk
+              && null (logicalConstructorFnSig_maybe natTy)
+              && isFiniteLogicalFunctionBody [natTy] natTy goodBody
+              && isFiniteLogicalFunctionBody [natTy] natTy s
+              && isFiniteLogicalFunctionBody [natTy] natTy (Cast s subMultCo)
+              && not (isFiniteLogicalFunctionBody [natTy] natTy (Cast s badCastCo))
+              && not (isFiniteLogicalFunctionBody [natTy] natTy partialBody)
+              && not (isFiniteLogicalFunctionBody [natTy] natTy recBody)
+              && not (isFiniteLogicalFunctionBody [natTy] natTy z)) $
+        fail "published logical constructor function body check"
+      unless (isFiniteLogicalArgumentWith lookupBody inScope (App (Var pubFn) (Var (local 1)))
+              && isFiniteLogicalArgumentWith lookupBody inScope (App (Cast s subMultCo) z)
+              && not (isFiniteLogicalArgumentWith lookupBody inScope (App (Cast s badCastCo) z))
+              && isFiniteLogicalArgumentWith lookupBody inScope (Var pubCaf)
+              && not (isFiniteLogicalArgumentWith lookupBody inScope (Var withheldCaf))
+              && not (isFiniteLogicalArgumentWith (const (Just cyclic)) inScope (Var pubCaf))
+              && not (isFiniteLogicalArgumentWith lookupBody inScope (App (Var pubFn) (Var (local 2))))
+              && not (isFiniteLogicalArgumentWith lookupBody inScope (Var pubFn))
+              && not (isFiniteLogicalArgumentWith lookupBody inScope (App (Var withheldFn) z))
+              && not (isFiniteLogicalArgumentWith (const (Just partialBody)) inScope (App (Var pubFn) z))
+              && not (isFiniteLogicalArgumentWith (const (Just recBody)) inScope (App (Var pubFn) z))) $
+        fail "saturated published logical constructor function call check"
     _ -> fail "missing source constructors or binding"
   case (lookup "Z" constructors, lookup "S" constructors, lookup "Pair" constructors) of
     (Just z, Just s, Just pair) -> do

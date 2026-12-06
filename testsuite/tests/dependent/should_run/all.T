@@ -572,3 +572,11 @@ test('SystemDELogicalEqualityGate',
       extra_files(['SystemDELogicalEqualityGate.sh', 'SystemDELogicalEqualityGate.hs',
                    'SystemDELogicalEqualityGateProvider.hs'])],
      run_command, ['bash SystemDELogicalEqualityGate.sh "{compiler}" "{libdir}"'])
+
+test('SystemDENamedLogicalResult',
+     [only_ways(['normal']),
+      extra_files(['SystemDENamedLogicalResult.sh',
+                   'SystemDENamedLogicalResultProvider.hs',
+                   'SystemDENamedLogicalResultRule.hs',
+                   'SystemDENamedLogicalResultClient.hs'])],
+     run_command, ['bash SystemDENamedLogicalResult.sh "{compiler}" "{libdir}"'])

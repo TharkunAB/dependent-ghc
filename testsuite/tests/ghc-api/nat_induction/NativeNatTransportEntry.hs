@@ -16,6 +16,7 @@ import GHC.Types.ForeignStubs (ForeignStubs(NoStubs))
 import GHC.Types.HpcInfo (emptyHpcInfo)
 import GHC.Types.Name (getOccString)
 import GHC.Types.TypeEnv (lookupTypeEnv)
+import GHC.Types.Var.Env (emptyVarEnv)
 import GHC.Unit.Module.ModGuts (CgGuts(..))
 import GHC.Unit.Module.ModSummary (ms_hsc_src, ms_location, ms_mod)
 import GHC.Types.SourceFile (HscSource(HsBootFile))
@@ -68,7 +69,7 @@ run = do
         { cg_module = modl, cg_tycons = [], cg_binds = [], cg_ccs = []
         , cg_foreign = NoStubs, cg_foreign_files = [], cg_dep_pkgs = Set.empty
         , cg_modBreaks = Nothing, cg_spt_entries = [], cg_hpc_info = emptyHpcInfo
-        , cg_has_dep_constructs = False }
+        , cg_has_dep_constructs = False, cg_logical_bodies = emptyVarEnv }
       ncg = hscSetFlags (effective { backend = ncgBackend }) env
       generate with = hscGenNativeNatTransportHardCode with guts (ms_location summary)
   liftIO $ do
