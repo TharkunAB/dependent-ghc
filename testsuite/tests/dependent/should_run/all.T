@@ -546,3 +546,11 @@ test('RetainedConArgRunO2',
                    '../should_compile/RetainedConArg.hs', 'RetainedConArgRun.hs']),
       use_specs({'stdout': 'RetainedConArgRun.stdout'})],
      multimod_compile_and_run, ['RetainedConArgRun', '-O2 -dcore-lint -dstg-lint'])
+test('LateConResultTyCon',
+     [extra_files(['LateConResultTyConProv.hs'])],
+     multimod_compile_and_run, ['LateConResultTyCon', '-O0 -dcore-lint -dstg-lint'])
+test('LateConResultTyConO2',
+     [only_ways(['normal']),
+      extra_files(['LateConResultTyConProv.hs', 'LateConResultTyCon.hs']),
+      use_specs({'stdout': 'LateConResultTyCon.stdout'})],
+     multimod_compile_and_run, ['LateConResultTyCon', '-O2 -dcore-lint -dstg-lint'])

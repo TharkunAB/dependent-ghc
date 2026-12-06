@@ -3879,7 +3879,7 @@ pprRetainedQuantificationError reason = case reason of
   RetainedConLateResultBinder ->
     vcat [ text "In a constructor with a" <+> quotes (text "foreach") <+> text "field,"
            <+> text "the result index cannot use this later type binder."
-         , text "If the index changes kind, it must be the binder itself."
+         , text "If the index changes kind, it must be a monotype mentioning a later type binder."
          , text "Earlier result equalities must relate the two kinds." ]
   RetainedPromotedFieldContext ->
     vcat [ text "A constructor with a class constraint after its fields cannot be promoted."

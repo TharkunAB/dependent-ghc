@@ -2933,28 +2933,40 @@ validRetainedResultEqSpec family_inst univs fields late_tvs eq_spec
   = pairs `equalLength` eq_spec
     && sizeVarSet (mkVarSet result_tvs) == length pairs
     && all (`elemVarSet` universal_set) result_tvs
-    && (isEmptyVarSet result_fields || sizeVarSet result_fields == length fields)
-    && result_fields `subVarSet` mkVarSet fields
+    && ((not any_retained_in_eq && isEmptyVarSet result_fields)
+        || sizeVarSet result_fields == length fields)
+    && result_fields `subVarSet` field_set
     && (null transported ||
-          (all (direct_late_index . eqSpecType) transported && isJust (gadtKindTransport_maybe eq_spec)))
+          (all (late_index . eqSpecType) transported && isJust (gadtKindTransport_maybe eq_spec)))
   where
     transported = filter (not . isHomogeneousEqSpec) eq_spec
+    field_set = mkVarSet fields
+    any_retained_in_eq = any (anyFreeVarsOfType isId . eqSpecType) eq_spec
     direct_late_index result
       | Just tv <- getTyVar_maybe result = tv `elemVarSet` late_tvs
       | otherwise = False
+    late_index result
+      | direct_late_index result = True
+      | let fvs = tyCoVarsOfType result
+      = fvs `intersectsVarSet` late_tvs
+        && allVarSet (\v -> isTyVar v || v `elemVarSet` field_set) fvs
+        && isTauTy result && not (hasCoercionHole result)
     pairs = [(tv, retained) | EqSpec tv result <- eq_spec
                             , Just retained <- [fields_of result]]
     fields_of result
-      -- A direct late type variable can mention retained fields in its
-      -- kind. Its binder's scope is checked by validConTeleBndrs.
+      -- A direct late type variable or a monotype mentioning a late type
+      -- variable can mention retained fields in its kind or type arguments.
+      -- Scope is checked by validConTeleBndrs and kind transport by
+      -- gadtKindTransport_maybe.
       | direct_late_index result = Just []
       | Just retained <- retainedResultFields_maybe result
       , validRetainedResultKind result
       = Just retained
       | Just retained <- computedResultFields_maybe result
       = Just retained
+      | late_index result = Just []
       | let fvs = tyCoVarsOfType result
-      , family_inst || fvs `intersectsVarSet` late_tvs
+      , family_inst
       , allVarSet isTyVar fvs
       , isTauTy result, not (hasCoercionHole result)
       = Just []
@@ -3001,8 +3013,11 @@ The interface reader regenerates the binders from the ordered EqSpecs
 in the scope of the decoded fields and types. The promoted constructor
 uses the source telescope and result, which already bind n and i.
 
-Only direct late type variables can use this transport. Each mismatched
-kind must be related by nominal lifting of the earlier EqSpecs.
+Only a late type variable or a monotype mentioning a late type variable
+(for example `Just i` or `FS i`) can use this transport. For a non-variable
+right-hand side, `gadtKindTransport_maybe` casts the right-hand side by the
+inverse lifted kind coercion (`m ~# (Just i |> sym (Maybe (Fin c)))`). Each
+mismatched kind must be related by nominal lifting of the earlier EqSpecs.
 When the result equalities use only erased variables, the other retained
 fields need not occur in the result. Those equalities can coexist with
 leading existentials and constructor contexts.
