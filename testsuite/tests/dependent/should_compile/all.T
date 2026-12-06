@@ -954,6 +954,10 @@ test('RetainedCallCaseEarlyLookup', normal, compile, ['-O0 -dcore-lint -dstg-lin
 test('RetainedCallCaseEarlyLookupO2',
      [only_ways(['normal']), extra_files(['RetainedCallCaseEarlyLookup.hs'])],
      multimod_compile, ['RetainedCallCaseEarlyLookup', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('RetainedConBeforeVarGadt', normal, compile, ['-O0 -dcore-lint -dstg-lint'])
+test('RetainedConBeforeVarGadtO2',
+     [only_ways(['normal']), extra_files(['RetainedConBeforeVarGadt.hs'])],
+     multimod_compile, ['RetainedConBeforeVarGadt', '-v0 -O2 -dcore-lint -dstg-lint'])
 test('PolyGuardSourceTable',
      [only_ways(['normal']),
       extra_files(['PolyGuardSourceTableLib.hs', 'PolyGuardSourceTable.hs'])],

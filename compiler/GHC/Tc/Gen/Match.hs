@@ -1027,7 +1027,14 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
                 -> reverse rev_init
               _ -> vis_rs
             col0_pats = [p | ps <- non_fb, p : _ <- [ps]]
+            -- When no later constructor column is retained (only ordinary GADT
+            -- columns follow), tcRetainedConMatches already handles all-con
+            -- rows followed by trailing var rows via one shared fail join point
+            -- without cloning the trailing row across unreachable constructors.
+            has_var_before_con =
+              any isRetainedConPat (dropWhile (not . isRetainedVarPat) col0_pats)
       = any isRetainedVarPat col0_pats && any isRetainedConPat col0_pats
+        && (any (`elem` ret_cols) later || has_var_before_con)
       | otherwise = False
 
     has_multi_arg_indexed_gadt_matches :: [Int] -> [Int] -> MatchGroup GhcRn (LHsExpr GhcRn) -> Bool
