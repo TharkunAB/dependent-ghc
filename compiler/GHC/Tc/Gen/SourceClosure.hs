@@ -88,7 +88,7 @@ import GHC.Types.Id
   ( Id, idCoreRules, idDetails, idName, isClassOpId_maybe, isDFunId, isDataConWorkId_maybe
   , isDataConWrapId_maybe, isFCallId, isJoinId, isPrimOpId_maybe
   , mkLocalCoVar, mkLocalId, setIdExported, sourceTableId_maybe )
-import GHC.Types.Id.Info (IdDetails(CheckedClosureSourceTableId, SourceTableId, VanillaId))
+import GHC.Types.Id.Info (IdDetails(CheckedClosureSourceTableId, SourceTableId, UninterpTableId, VanillaId))
 import GHC.Types.Id.Make (DataConBangOpts(FixedBangOpts))
 import GHC.Types.InlinePragma (isNeverActive)
 import GHC.Types.Name
@@ -1225,14 +1225,45 @@ check of the owner's equation (validBranch) makes sure that they are bound
 there.
 -}
 
-indexedSigHeader :: Id -> Maybe ([MixedPiSpec], Type)
-indexedSigHeader owner = do
+{- Note [Ordinary callers of late indexed tables]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+An ordinary exported function can call a late indexed table without having an
+indexed or retained domain of its own, for example:
+
+  shiftRepl :: Nat -> Repl -> Repl
+  shiftRepl c (Repl a e) = Repl (shiftTm c a) (shiftTm c e)
+
+When no type in the defining module demands `shiftTm`, typechecking does not
+certify `shiftTm` early, so `shiftRepl` cannot get a `T:` table during
+typechecking and may receive `UninterpTableId _ U:shiftRepl False`.
+
+In `publishCheckedSourceClosures`, once `runIndexedPasses` certifies a batch
+of late indexed tables (including mutual SCCs), later passes also try
+ordinary exported callers whose reachable Ids intersect the newly certified
+batch and whose `IdDetails` is `VanillaId` or an unreferenced, non-withheld
+`UninterpTableId`. Checking that the `U:` family does not appear in any
+exported interface type or existing `T:` table ensures the upgrade does not
+conflict with any type already published by the module. Certifying `shiftRepl`
+then unblocks downstream indexed groups such as `substTm` in the next pass.
+-}
+
+-- | Signature header for an ordinary top-level function that calls a late
+-- indexed table.
+-- See Note [Ordinary callers of late indexed tables].
+ordinaryCallerSigHeader :: Id -> Maybe ([MixedPiSpec], Type)
+ordinaryCallerSigHeader owner = do
     (pis, sig_out_ty) <- splitMixedPiTys (varType owner)
     let val_sig_doms = [d | Right d <- pis]
     guard (not (null val_sig_doms) &&
-           all (isLiftedTypeKind . typeKind) (sig_out_ty : val_sig_doms) &&
-           (any (\d -> isIndexedAlgDomain d || isIndexedCallbackTy d || isRetainedConDomain d) val_sig_doms ||
-            any isForeachPi pis || isRetainedConDomain sig_out_ty))
+           all (isLiftedTypeKind . typeKind) (sig_out_ty : val_sig_doms))
+    pure (pis, sig_out_ty)
+
+indexedSigHeader :: Id -> Maybe ([MixedPiSpec], Type)
+indexedSigHeader owner = do
+    (pis, sig_out_ty) <- ordinaryCallerSigHeader owner
+    let val_sig_doms = [d | Right d <- pis]
+    guard (any (\d -> isIndexedAlgDomain d || isIndexedCallbackTy d || isRetainedConDomain d) val_sig_doms ||
+           any isForeachPi pis || isRetainedConDomain sig_out_ty)
     pure (pis, sig_out_ty)
 
 -- | A datatype with a retained constructor field, with or without an index.
@@ -1256,11 +1287,14 @@ buildIndexedHeaderTelescope owner pis out_ty =
       go sub (mkAnonTyConBinder v' : acc) rest
 
 -- | Compile a mixed-telescope indexed Core definition into closed-family equations.
--- See Note [Indexed GADT decision-tree and continuation compilation].
-compileIndexedCore :: BindEnv -> (Id -> Maybe TyCon) -> Maybe (Name, Name) -> Maybe [CoAxBranch]
+-- When @allow_ordinary@ is True, accept an ordinary caller of a late indexed table.
+-- See Note [Indexed GADT decision-tree and continuation compilation] and
+-- Note [Ordinary callers of late indexed tables].
+compileIndexedCore :: Bool -> BindEnv -> (Id -> Maybe TyCon) -> Maybe (Name, Name) -> Maybe [CoAxBranch]
                    -> Id -> CoreExpr -> MaybeT TcM CompiledIndexed
-compileIndexedCore bindings resolveTable mb_case_names mb_expected owner rhs = do
-    (pis, sig_out_ty) <- MaybeT (pure (indexedSigHeader owner))
+compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expected owner rhs = do
+    let sig_header = if allow_ordinary then ordinaryCallerSigHeader else indexedSigHeader
+    (pis, sig_out_ty) <- MaybeT (pure (sig_header owner))
     (hdr_binders, hdr_res) <- lift (buildIndexedHeaderTelescope owner pis sig_out_ty)
     dummy_name <- lift (newImplicitBinder (idName owner) mkSourceTableOcc)
     dummy_ax <- lift (newImplicitBinder dummy_name mkInstTyCoOcc)
@@ -3053,6 +3087,7 @@ hasCheckedSourceClosureCandidates avails binds =
          && case idDetails v of
               VanillaId                     -> True
               CheckedClosureSourceTableId{} -> True
+              UninterpTableId _ _ False     -> True
               _                             -> False
     is_cand v =
       (is_root v && (eligibleScopeClosureType (varType v) || isJust (indexedSigHeader v)))
@@ -3088,6 +3123,20 @@ publishCheckedSourceClosures original_binds final_binds final_types = do
     env <- getGblEnv
     let here = Just (tcg_mod env)
         exported = availsToNameSet (tcg_exports env)
+        -- See Note [Ordinary callers of late indexed tables].
+        referenced_uninterp = tyConsOfTypes $
+          exportedInterfaceTypes exported final_types ++
+          [ ty
+          | AnId v <- typeEnvElts final_types
+          , Just tc <- [sourceTableId_maybe v]
+          , ax <- maybeToList (closedFamilyTyConCoAxiom_maybe tc)
+          , br <- fromBranches (coAxiomBranches ax)
+          , ty <- coAxBranchRHS br : coAxBranchLHS br
+                  ++ map varType (coAxBranchTyVars br)
+                  ++ map varType (coAxBranchCoVars br) ]
+        canUpgradeUninterp (UninterpTableId _ u_tc False) =
+          not (u_tc `elementOfUniqSet` referenced_uninterp)
+        canUpgradeUninterp _ = False
         lookupLocal name = case lookupTypeEnv final_types name of
           Just (AnId actual) | idName actual == name, nameModule_maybe name == here -> Just actual
           _ -> Nothing
@@ -3095,12 +3144,19 @@ publishCheckedSourceClosures original_binds final_binds final_types = do
           let owner = idName old
           guard (isExternalName owner && owner `elemNameSet` exported)
           actual <- lookupLocal owner
-          actual <$ case idDetails actual of { VanillaId -> Just (); _ -> Nothing }
+          actual <$ case idDetails actual of
+            VanillaId                     -> Just ()
+            dets | canUpgradeUninterp dets -> Just ()
+            _                             -> Nothing
         lookupClosureRoot old = do
           let owner = idName old
           guard (isExternalName owner && owner `elemNameSet` exported)
           actual <- lookupLocal owner
-          actual <$ case idDetails actual of { VanillaId -> Just (); CheckedClosureSourceTableId{} -> Just (); _ -> Nothing }
+          actual <$ case idDetails actual of
+            VanillaId                     -> Just ()
+            CheckedClosureSourceTableId{} -> Just ()
+            dets | canUpgradeUninterp dets -> Just ()
+            _                             -> Nothing
         is_candidate v =
           (isJust (lookupClosureRoot v) && (eligibleScopeClosureType (varType v) || isJust (indexedSigHeader v)))
           || eligibleDirectScopeType (varType v)
@@ -3366,7 +3422,8 @@ runClosureStage is_early public candidates orig_env mb_fin_env desugared_check
           | otherwise = walk seen acc rest
 
     -- Pre-filter indexed candidates once by export status and signature header.
-    -- See Note [Filtering source-closure candidates].
+    -- See Note [Filtering source-closure candidates] and
+    -- Note [Ordinary callers of late indexed tables].
     indexed_cands =
       [ (old, actual, orig_rhs, deps)
       | old <- candidates
@@ -3376,13 +3433,27 @@ runClosureStage is_early public candidates orig_env mb_fin_env desugared_check
       , let deps = collectReachableIdNames orig_env old
                    `unionNameSet` maybe emptyNameSet (`collectReachableIdNames` actual) mb_fin_env ]
 
+    ordinary_cands =
+      [ (old, actual, orig_rhs, deps)
+      | not is_early
+      , old <- candidates
+      , Just actual <- [lookupOwner old]
+      , isNothing (indexedSigHeader old)
+      , isJust (ordinaryCallerSigHeader old)
+      , Just orig_rhs <- [lookupVarEnv orig_env old]
+      , let deps = collectReachableIdNames orig_env old
+                   `unionNameSet` maybe emptyNameSet (`collectReachableIdNames` actual) mb_fin_env ]
+
     runIndexedPasses mb_new_names done known_tables = do
       let resolveTable v = lookupNameEnv known_tables (idName v) <|> sourceTableId_maybe v
-      pass_entries <- fmap catMaybes $ for_list indexed_cands $ \(old, actual, orig_rhs, deps) -> runMaybeT $ do
+          pass_cands = [(False, c) | c <- indexed_cands] ++
+                       [(True, c) | isJust mb_new_names, c <- ordinary_cands]
+      pass_entries <- fmap catMaybes $ for_list pass_cands $ \(allow_ord, (old, actual, orig_rhs, deps)) -> runMaybeT $ do
         guard (not (idName old `elemNameSet` done))
         guard (maybe True (intersectsNameSet deps) mb_new_names)
-        orig_ci <- compileIndexedCore orig_env resolveTable Nothing Nothing old orig_rhs
+        orig_ci <- compileIndexedCore allow_ord orig_env resolveTable Nothing Nothing old orig_rhs
         sem_callees <- MaybeT (pure (traverse resolveDepId (ci_table_callees orig_ci)))
+        guard (not allow_ord || not (null sem_callees))
         (mb_fin_ci, mb_alias, mb_check) <- finalRows $ case mb_fin_env of
           Nothing -> pure (Nothing, Nothing)
           Just fin_env -> do
@@ -3390,15 +3461,17 @@ runClosureStage is_early public candidates orig_env mb_fin_env desugared_check
             let (mb_alias, eff_fin_rhs) = resolveForwardCseAlias fin_env actual raw_fin_rhs
                 d_tc = mkFamily (idName actual) (idName actual) (ci_binders orig_ci) (ci_res_kind orig_ci) []
                 exp_brs = [applyRow eq d_tc | (eq, _) <- ci_rows orig_ci]
-            f_ci <- compileIndexedCore fin_env resolveTable (ci_case_names orig_ci) (Just exp_brs) actual eff_fin_rhs
+            f_ci <- compileIndexedCore allow_ord fin_env resolveTable (ci_case_names orig_ci) (Just exp_brs) actual eff_fin_rhs
             pure (Just f_ci, mb_alias)
-        let fin_w = mb_fin_ci >>= ci_mb_worker; orig_w = ci_mb_worker orig_ci
+        fin_callees <- MaybeT (pure (traverse resolveDepId (maybe [] ci_table_callees mb_fin_ci)))
+        let all_sem_callees = nubBy sameId (sem_callees ++ fin_callees)
+            fin_w = mb_fin_ci >>= ci_mb_worker; orig_w = ci_mb_worker orig_ci
             workers = maybeToList orig_w ++ maybeToList fin_w
-            base_allowed = idName old : map idName (workers ++ sem_callees)
+            base_allowed = idName old : map idName (workers ++ all_sem_callees)
             full_allowed = base_allowed ++ maybe [] (pure . idName) mb_alias
         hs <- MaybeT $ pure $ do
           local_hs <- extDeps isExternalName old actual
-          let hs = [h | h <- nubBy sameId (sem_callees ++ local_hs), not (any (sameId h) workers)]
+          let hs = [h | h <- nubBy sameId (all_sem_callees ++ local_hs), not (any (sameId h) workers)]
           checkCalls mb_check base_allowed full_allowed mb_alias old actual hs
           hs <$ guard (safe actual hs)
         (v, tcs) <- MaybeT (publishCompiledIndexedM is_early public actual orig_ci mb_fin_ci hs)
@@ -3449,7 +3522,7 @@ runClosureStage is_early public candidates orig_env mb_fin_env desugared_check
                         <|> lookupNameEnv known_tables (idName v)
                         <|> sourceTableId_maybe v
       compiled <- flip traverse (zip group ph_tcs) $ \((old, actual, orig_rhs), ph_tc) -> do
-        orig_ci <- compileIndexedCore orig_env resolveTable' Nothing Nothing old orig_rhs
+        orig_ci <- compileIndexedCore False orig_env resolveTable' Nothing Nothing old orig_rhs
         guard (all (isNothing . snd) (ci_rows orig_ci))
         sem_callees <- MaybeT (pure (traverse resolveDepId (ci_table_callees orig_ci)))
         (mb_fin_ci, mb_alias, mb_check) <- finalRows $ case mb_fin_env of
@@ -3458,10 +3531,12 @@ runClosureStage is_early public candidates orig_env mb_fin_env desugared_check
             raw_fin_rhs <- MaybeT (pure (lookupVarEnv fin_env actual))
             let (mb_alias, eff_fin_rhs) = resolveForwardCseAlias fin_env actual raw_fin_rhs
                 exp_brs = [applyRow eq ph_tc | (eq, _) <- ci_rows orig_ci]
-            f_ci <- compileIndexedCore fin_env resolveTable' Nothing (Just exp_brs) actual eff_fin_rhs
+            f_ci <- compileIndexedCore False fin_env resolveTable' Nothing (Just exp_brs) actual eff_fin_rhs
             guard (all (isNothing . snd) (ci_rows f_ci))
             pure (Just f_ci, mb_alias)
-        pure (orig_ci, (mb_fin_ci, mb_alias, mb_check), sem_callees, ph_tc)
+        fin_callees <- MaybeT (pure (traverse resolveDepId (maybe [] ci_table_callees mb_fin_ci)))
+        let all_sem_callees = nubBy sameId (sem_callees ++ fin_callees)
+        pure (orig_ci, (mb_fin_ci, mb_alias, mb_check), all_sem_callees, ph_tc)
       let peer_names = [idName old | (old, _, _) <- group]
           scc_callees = nubBy sameId (concat [cs | (_, _, cs, _) <- compiled])
       hs_list <- flip traverse (zip group compiled) $ \((old, actual, _), (orig_ci, (mb_fin_ci, mb_alias, mb_check), sem_callees, _)) -> do
@@ -3797,7 +3872,7 @@ validateEarlyIndexedLookups plugins_free rules desugared_binds mb_simplified mb_
                 (actual, raw_s_rhs) <- lookupStage owner check_rules helpers sb
                 let (mb_alias, rhs) = if allow_floated then resolveForwardCseAlias (sb_env sb) actual raw_s_rhs else (Nothing, raw_s_rhs)
                 for_ mb_alias (guard . noUserIdRules)
-                ci <- compileIndexedCore (sb_env sb) resolveTable mb_cnames (Just expected) actual rhs
+                ci <- compileIndexedCore False (sb_env sb) resolveTable mb_cnames (Just expected) actual rhs
                 let w_names = maybe [] (pure . idName) (ci_mb_worker ci)
                 checkOnlyCalls exported allow_floated (idName actual : w_names ++ maybe [] (pure . idName) mb_alias ++ helpers) sb rhs
                 guard (length (ci_rows ci) == length expected)

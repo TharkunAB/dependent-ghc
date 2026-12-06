@@ -751,3 +751,12 @@ test('RetainedTeleZappedTableO1',
 test('RetainedTeleZappedTableO2',
      [only_ways(['normal']), extra_files(['RetainedTeleZappedTableLib.hs', 'RetainedTeleZappedTable.hs'])],
      multimod_compile, ['RetainedTeleZappedTable', '-v0 -O2 -dcore-lint'])
+test('RetainedSortedDesc',
+     [extra_files(['RetainedSortedDescLib.hs'])],
+     multimod_compile, ['RetainedSortedDesc', '-v0 -O0 -dcore-lint'])
+test('RetainedSortedDescO1',
+     [only_ways(['normal']), extra_files(['RetainedSortedDescLib.hs', 'RetainedSortedDesc.hs'])],
+     multimod_compile, ['RetainedSortedDesc', '-v0 -O1 -dcore-lint'])
+test('RetainedSortedDescO2',
+     [only_ways(['normal']), extra_files(['RetainedSortedDescLib.hs', 'RetainedSortedDesc.hs'])],
+     multimod_compile, ['RetainedSortedDesc', '-v0 -O2 -dcore-lint'])
