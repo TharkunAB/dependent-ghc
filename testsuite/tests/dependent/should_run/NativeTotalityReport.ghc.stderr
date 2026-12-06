@@ -15,6 +15,6 @@ headOnly: unknown (missing cases: [])
 revExternal: total
 evenN: total
 oddN: total
-main: unknown (calls ‘$c==’, which is not total (missing cases: Zero))
+main: unknown (calls ‘headOnly’, which is not total (missing cases: []) at 110:25)
 
 
