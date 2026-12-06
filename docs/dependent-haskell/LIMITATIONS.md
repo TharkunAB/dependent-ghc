@@ -596,7 +596,6 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
 ## L19. Existential types
 
 - **Limit:** these parts of draft proposal #473 and of #523 are missing:
-  - a pattern synonym with an `exists` result (GHC-61428);
   - the implicit opening of `c /\ t` in every scope;
   - `Witness` applied to an expression;
   - an `exists` body of a kind other than `Type`;

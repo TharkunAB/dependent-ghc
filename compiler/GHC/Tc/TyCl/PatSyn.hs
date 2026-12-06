@@ -1273,6 +1273,46 @@ tcPatToExpr ps_name args pat = go pat
                     -> [LPat GhcRn]
                     -> TcM (HsExpr GhcRn)
     mkPrefixConExpr lcon@(L loc con_name) pats
+      = do { is_pack <- isExistsPackName (getName con_name)
+           ; if is_pack
+             then mkExistsPackExpr lcon pats
+             else mkNormalPrefixConExpr lcon pats }
+
+    -- Invert `Pack @w p` or `Pack (type w) p` for an implicitly bidirectional
+    -- explicit existential pattern synonym.
+    -- See Note [Existential types in pattern synonym types] in GHC.Tc.Gen.Sig.
+    mkExistsPackExpr :: LocatedN (WithUserRdr Name)
+                     -> [LPat GhcRn]
+                     -> TcM (HsExpr GhcRn)
+    mkExistsPackExpr lcon@(L loc _) [witness_pat, payload_pat]
+      = case strip_par witness_pat of
+          L wloc (InvisPat SpecifiedSpec (HsTP _ wty))
+            | not (is_wild_ty wty) -> do
+                payload_expr <- go payload_pat
+                let con = L (l2l loc) (HsVar noExtField lcon)
+                    app_ty = L (l2l wloc) (HsAppType Nothing con (HsWC [] wty))
+                return (HsApp noExtField app_ty payload_expr)
+          L wloc (EmbTyPat _ (HsTP _ wty))
+            | not (is_wild_ty wty) -> do
+                payload_expr <- go payload_pat
+                let con = L (l2l loc) (HsVar noExtField lcon)
+                    emb = L (l2l wloc) (HsEmbTy noExtField (HsWC [] wty))
+                return (HsApp noExtField (nlHsApp con emb) payload_expr)
+          _ -> notInvertible (ConPat noExtField lcon (PrefixCon noExtField [witness_pat, payload_pat]))
+      where
+        strip_par (L _ (ParPat _ p)) = strip_par p
+        strip_par p                  = p
+
+        is_wild_ty (L _ (HsParTy _ t))  = is_wild_ty t
+        is_wild_ty (L _ HsWildCardTy{}) = True
+        is_wild_ty _                    = False
+    mkExistsPackExpr lcon pats
+      = notInvertible (ConPat noExtField lcon (PrefixCon noExtField pats))
+
+    mkNormalPrefixConExpr :: LocatedN (WithUserRdr Name)
+                          -> [LPat GhcRn]
+                          -> TcM (HsExpr GhcRn)
+    mkNormalPrefixConExpr lcon@(L loc con_name) pats
       = do { con_like <- tcLookupConLike con_name
            ; let (early, late) = case con_like of
                    RealDataCon dc -> dataConUserTyVarGroups dc
