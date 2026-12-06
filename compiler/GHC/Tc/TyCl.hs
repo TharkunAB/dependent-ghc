@@ -6263,11 +6263,15 @@ checkRetainedConShape new_or_data telescope args res_ty
     plain_prefix PrefixConGADT{} = True
     plain_prefix _ = False
 
--- | A retained result has no erased binders or context.
+-- | A retained result permits outer universal quantifiers (implicit or
+-- explicit) but no leading context or inner telescope before the fields.
+-- Existential binders in an explicit outer @forall@ are rejected later by
+-- 'checkValidDataCon'.
 retainedResultAllowed :: HsOuterSigTyVarBndrs GhcRn
                       -> [LHsGadtTelescope GhcRn] -> HsConDeclGADTDetails GhcRn
                       -> Bool
 retainedResultAllowed HsOuterImplicit{} [] PrefixConGADT{} = True
+retainedResultAllowed HsOuterExplicit{} [] PrefixConGADT{} = True
 retainedResultAllowed _ _ _ = False
 
 -- | The primitive equality of a homogeneous boxed equality in a context after

@@ -838,3 +838,6 @@ test('TotalityEmptyFamilyPos',
 test('TotalityPromotedConPos', normal, compile, ['-O0 -dcore-lint -Werror=non-total'])
 test('TotalityForeachCoverage', normal, compile, ['-O0 -dcore-lint -Werror=incomplete-patterns -Werror=non-total'])
 test('TotalityForeachCoverageTotalOnly', normal, compile, ['-O0 -dcore-lint -Werror=non-total'])
+test('RetainedResultExplicitForall',
+     [only_ways(['normal']), extra_files(['RetainedResultExplicitForallLib.hs', 'RetainedResultExplicitForall.hs'])],
+     multimod_compile, ['RetainedResultExplicitForall', '-v0 -O0 -dcore-lint'])
