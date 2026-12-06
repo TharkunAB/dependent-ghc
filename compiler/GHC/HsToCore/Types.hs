@@ -103,6 +103,12 @@ data DsGblEnv
 
   , ds_solver_gbl_env :: IORef (Maybe TcGblEnv)
     -- ^ Cached read-only 'TcGblEnv' reused across 'initTcDsForSolver' calls.
+
+  , ds_assume_total_args :: !Bool
+    -- ^ True only during private totality desugaring: every function and lambda
+    -- argument of a concrete algebraic datatype is assumed non-bottom when
+    -- checking coverage. See Note [Coverage checking under total arguments]
+    -- in GHC.HsToCore.Pmc.
   }
 
 instance ContainsModule DsGblEnv where
@@ -137,6 +143,10 @@ data DsLclEnv
   -- This field collects all un-specialisable evidence variables in scope.
   -- Nothing <=> don't collect this info (used for the LHS of Rules)
   , dsl_in_generated_code :: Bool -- ^ Are we desugaring compiler-generated code?
+
+  , dsl_total_vars :: ![Id]
+    -- ^ Function and lambda parameters currently in scope that are assumed
+    -- non-bottom when 'ds_assume_total_args' is True.
   }
 
 -- Inside [| |] brackets, the desugarer looks
