@@ -1179,3 +1179,13 @@ test('PromotedConFieldPolyWildcard',
      [only_ways(['normal']),
       extra_files(['PromotedConFieldNoDepLib.hs', 'PromotedConFieldPolyWildcard.hs'])],
      multimod_compile_fail, ['PromotedConFieldPolyWildcard', '-v0'])
+test('RetainedRefineFalseLaw',
+     [extra_files(['../should_compile/RetainedFieldTableLib.hs'])],
+     multimod_compile_fail, ['RetainedRefineFalseLaw', '-v0 -dcore-lint'])
+test('RetainedRefineWrongFields',
+     [extra_files(['../should_compile/RetainedFieldTableLib.hs'])],
+     multimod_compile_fail, ['RetainedRefineWrongFields', '-v0 -dcore-lint'])
+test('RetainedRefineWrongFieldEqn',
+     [extra_files(['../should_compile/RetainedFieldTableLib.hs'])],
+     multimod_compile_fail, ['RetainedRefineWrongFieldEqn', '-v0 -dcore-lint'])
+test('RetainedRefineUnsupported', normal, compile_fail, [''])

@@ -87,7 +87,7 @@ module GHC.Core.DataCon (
         dataConHasPromotedRetainedTele,
         dataConHasPromotedRetainedSiblings, validRetainedRecordFields,
         dataConNativeIndexedGadtSpecs, isNativeOpaqueOrdinaryCon,
-        isNativeIndexedDiagonalCon
+        isNativeOpaquePlainCon, isNativeIndexedDiagonalCon
     ) where
 
 import GHC.Prelude
@@ -3884,16 +3884,94 @@ dataConNativeIndexedGadtSpecs :: DataCon -> Maybe [EqSpec]
 dataConNativeIndexedGadtSpecs = dcNativeIndexedGadtSpecs
 
 -- | Check whether an ordinary constructor needs opaque branch evidence.
--- See Note [Native indexed branch evidence] in "GHC.Core".
+-- A promotable retained constructor without a wrapper counts as ordinary.
+-- See Note [Native indexed branch evidence] in "GHC.Core" and
+-- Note [Opaque evidence for retained constructors].
 isNativeOpaqueOrdinaryCon :: DataCon -> Bool
 isNativeOpaqueOrdinaryCon con
   = isVanillaAlgTyCon tc && isBoxedDataTyCon tc && not (isTypeDataTyCon tc)
-    && all plain (tyConDataCons tc)
+    && all isNativeOpaquePlainCon (tyConDataCons tc)
     && not (isNativeIndexGenericTyCon tc)
   where
     tc = dataConTyCon con
-    plain dc = isVanillaDataCon dc && null (dataConRepArgBinders dc)
-               && isNothing (dataConWrapId_maybe dc)
+
+-- | Check the constructor condition of 'isNativeOpaqueOrdinaryCon'.
+-- Accept a lazy ordinary or promotable retained constructor with no wrapper
+-- and with lifted fields of multiplicity One or Many.
+-- See Note [Opaque evidence for retained constructors].
+isNativeOpaquePlainCon :: DataCon -> Bool
+isNativeOpaquePlainCon dc
+  = isVanillaDataCon dc && isNothing (dataConWrapId_maybe dc)
+    && all (not . isBanged) (dataConImplBangs dc)
+    && all (\(Scaled mult ty) -> (isOneTy mult || isManyTy mult) && isNativeOpaqueValueType ty)
+           (dataConOrigArgTys dc)
+    && (null (dataConRepArgBinders dc) || dataConHasPromotedRetainedCon dc)
+
+{- Note [Opaque evidence for retained constructors]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A dependent match on a foreach value gives each branch an equality between
+the value and the constructor of the branch. GHC Proposal #378 says that "the
+type-checker can use the matched-against pattern to refine the type", and it
+calls this "the essence of informative pattern-matches (also called dependent
+pattern-match)". This is the case rule of Pico, Eisenberg's thesis §5.6.5,
+rule Alt_Match (Figure 5.6): each alternative has an assumption that relates
+the scrutinee to the constructor form.
+
+A datatype can have both ordinary and retained constructors:
+
+  data Tm (n :: Nat) where
+    Var :: Nat -> Tm n
+    Con :: foreach (k :: Nat) -> Args (arity k) n -> Tm n
+
+Tm is not a structural index type (see nativeIndexTypeWith in GHC.Core.Type),
+so the structural path does not refine a match on Tm. The opaque path of
+Note [Native indexed branch evidence] in GHC.Core refines it. That path
+accepts a retained constructor as an ordinary constructor when all of these
+are true:
+
+  * promotedRetainedConFields promotes it.
+  * isVanillaDataCon is true: it has no existential, no context, no EqSpec,
+    and no post-field telescope.
+  * It has no wrapper and no strict or unpacked fields.
+  * Every field is lifted and has multiplicity One or Many.
+
+isNativeOpaqueOrdinaryCon and nativeIndexedGadtSpecsUncached use this rule.
+The branch Con k as then binds the proof
+
+  cv :: TermVarTy t ~# 'Con @n k as
+
+as the last binder of the Core alternative. The type of the field as mentions
+the field k. Thus nativeIndexedCon_maybe walks the binders of the promoted
+constructor. The universal binders take the arguments of the scrutinee type.
+Each field binder takes the actual field, so the kind of a later binder
+mentions the actual earlier fields. A flat substitution of the field types
+leaves the declared field k in the type of as. If the result kind differs
+from the scrutinee type, the EqSpec coercions give the cast, as for an
+ordinary GADT constructor. See Note [Retained constructor field telescopes].
+
+tcDataConPatWithIndex in GHC.Tc.Gen.Pat makes the proof after the last field,
+because the proof mentions all the fields. It scopes proof_binds after the
+field patterns via cpt_ordered_binds, and enforces an unrestricted scrutinee.
+It gives a wildcard field a name, as for an ordinary constructor
+(see Note [Wildcards in indexed GADT cases] in GHC.Tc.Gen.Pat). A field with
+a nested pattern gives no proof. CoreToStg erases the proof. The match does
+not force a field.
+
+An interface stores the alternative with the existing tag
+IfaceOpaqueOrdinaryAltWithProof, so the interface format does not change. A
+compiler without this rule does not accept such an alternative: the interface
+reader fails with "Invalid indexed constructor proof in interface alternative".
+
+Two predicates keep their old answers. isNativeIndexedGadtFieldDomain rejects
+a type with a retained constructor, so such a type does not become the domain
+of a retained field. nativeIndexedOperandSpec_maybe needs one EqSpec, and
+these constructors have none.
+
+Retained constructors with a telescope after the fields, with strict,
+unpacked, or unlifted fields, or with a result equality do not get the proof.
+A match on their type refines no branch. In the equations of a function, the
+error RetainedConstructorRefinement names such a constructor.
+-}
 
 -- | Identify a nullary branch whose result equalities mention universal variables.
 -- See Note [Native indexed branch evidence] in "GHC.Core".
@@ -3919,7 +3997,8 @@ nativeIndexedGadtSpecsUncached = eligible True
       | let tc = dataConTyCon con
             is_df = isDataFamInstTyCon tc && isJust (tyConDataFamCoercion_maybe tc)
       , isVanillaAlgTyCon tc || is_df, isBoxedDataTyCon tc, not (isTypeDataTyCon tc)
-      , null (dataConRepArgBinders con)
+      -- See Note [Opaque evidence for retained constructors].
+      , null (dataConRepArgBinders con) || isNativeOpaqueOrdinaryCon con
       , (univs, exs, specs, [], fields, _) <- dataConFullSig con
       , all isTyVar exs, null (dataConStupidTheta con)
       , dataConRepArity con == length specs + length fields

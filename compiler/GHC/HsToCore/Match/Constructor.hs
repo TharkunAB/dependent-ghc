@@ -562,9 +562,12 @@ matchOneConLike scrut vars ty (eqn1 :| eqns)   -- All eqns for a single construc
           FunTy { ft_mult = w } -> select (mkMultMul mult w)
           _ -> package_error
       where
-        select w = do { field <- selectMatchVar w pat
+        select w = do { field <- select_pat w pat
                       ; fields <- retained_fields late (applyTypeToArgs ty [Var field]) rest
                       ; return (field : fields) }
+        select_pat w (ParPat _ (L _ p))   = select_pat w p
+        select_pat w (SigPat _ (L _ p) _) = select_pat w p
+        select_pat w p                    = selectMatchVar w p
 
     select_indexed_field (L _ (ParPat _ pat)) = select_indexed_field pat
     select_indexed_field (L _ (SigPat _ pat _)) = select_indexed_field pat

@@ -85,6 +85,7 @@ import GHC.Core.Type ( coreFullView, expandTypeSynonyms, isFamFreeTy, isManyTy, 
                      , anyFreeVarsOfType, typeKind, isNativeIndexFunctionId, isNativeOpaqueValueId
                      , isInvisibleForAllTyFlag, isNativeIndexId, nativeIndexDataConTyArgs
                      , isStrictRetainedRecordId, strictRetainedRecordDataConTyArgs
+                     , isNativeIndexType, isStrictRetainedRecordType
                      , splitFunTy_maybe, nativeCallSpine_maybe, isInferredRetainedBinder
                      , mkDepFunTyWithVis )
 import GHC.Core.Coercion ( CoercionR, MCoercion(MRefl, MCo), mkCoVarCo, mkCoCast, coercionType, isReflCo
@@ -92,7 +93,8 @@ import GHC.Core.Coercion ( CoercionR, MCoercion(MRefl, MCo), mkCoVarCo, mkCoCast
                          , mkFunCo, mkFunResCo, mkHomoForAllCos
                          , mkTransCo, mkNomReflCo, mkRepReflCo, mkDepFunCoWithVis )
 import GHC.Core.DataCon ( DataCon, dataConCannotMatch, dataConFieldLabels, dataConInStrictRetainedRecord
-                        , dataConName, dataConSourceArity, dataConTyCon, dataConUnivTyVars, dataConWorkId )
+                        , dataConName, dataConSourceArity, dataConTyCon, dataConUnivTyVars, dataConWorkId
+                        , dataConRepArgBinders, isNativeOpaquePlainCon )
 import GHC.Types.FieldLabel ( flSelector )
 import GHC.Types.Var ( setVarName, tyVarKind )
 import GHC.Core.ConLike ( ConLike(RealDataCon) )
@@ -2288,9 +2290,23 @@ tcRetainedMatrixMatchesWithEnv lex_env is_split cols invis_pat_tys pat_tys plan 
 
     resolve index pat = setSrcSpanA (getLoc pat) $
       do { con <- tcRetainedConScaled (Scaled (idMult index) (varType index)) pat
-         ; (dc, fields) <- maybe pattern_error pure con
+         ; (dc, fields) <- maybe (refinement_error index) pure con
          ; nested <- nestedRetainedCons fields pat
          ; pure (dc, fields, nested) }
+
+    -- If a constructor of a type with retained constructors prevents any
+    -- refinement, name it. Otherwise the equations are the cause.
+    -- See Note [Opaque evidence for retained constructors] in GHC.Core.DataCon.
+    refinement_error index
+      | is_one_col
+      , let ty = varType index
+            cons = domain_cons index
+      , not (isNativeIndexType ty || isStrictRetainedRecordType ty)
+      , any (not . null . dataConRepArgBinders) cons
+      , dc : _ <- filter (not . isNativeOpaquePlainCon) cons
+      = failWithTc (TcRnRetainedQuantificationError
+                      (RetainedConstructorRefinement (dataConName dc) (getName (dataConTyCon dc))))
+      | otherwise = pattern_error
 
     constructors position (L match_loc match@(Match { m_grhss = grhss }))
       = setSrcSpanA match_loc $

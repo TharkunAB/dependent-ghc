@@ -5512,6 +5512,9 @@ data RetainedQuantificationError
   | RetainedFunctionSignature
   | RetainedStaging
   | RetainedConstructorCoverage
+  | RetainedConstructorRefinement Name Name
+    -- ^ A constructor and its type. The constructor cannot carry the
+    -- equality of a branch, so no constructor pattern refines the argument.
   | RetainedMatrixCoverage
   | RetainedMatrixFallback
   | RetainedMatrixPattern

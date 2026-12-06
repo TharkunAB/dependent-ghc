@@ -3961,6 +3961,10 @@ pprRetainedQuantificationError reason = case reason of
   RetainedConstructorCoverage ->
     vcat [text "A retained constructor match requires unguarded equations."
          ,text "Repeated constructors need a later ordinary pattern to distinguish the equations."]
+  RetainedConstructorRefinement con tc ->
+    vcat [ text "GHC cannot refine this retained argument by a constructor pattern."
+         , text "The type" <+> quotes (ppr tc) <+> text "has the constructor" <+> quotes (ppr con) <> comma
+           <+> text "which cannot carry the equality of a branch." ]
   RetainedMatrixCoverage ->
     vcat [text "The unguarded equations must cover each possible retained constructor pair."
          ,text "A bare second index pattern covers the remaining pairs for its first constructor."

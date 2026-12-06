@@ -1571,18 +1571,51 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
                 = tcConValArgs con_like tys penv pats $
                     tcConTyArgs tenv penv (concatMap snd late_ty_args) action
 
+              -- Check the branch under the proof scrut ~ K args fields, when
+              -- the actual fields give a well-kinded promoted constructor.
+              -- The binders before the fields come first.
+              -- See Note [Native indexed branch evidence] in GHC.Core.
+              indexed_body scrut prior names = do
+                fields <- traverse tcLookupId names
+                actual <- traverse zonk_field fields
+                rep_tys <- liftZonkM (zonkTcTypes ctxt_res_tys)
+                let rep_domain = mkTyConApp tycon rep_tys
+                case nativeIndexedCon_maybe rep_domain data_con (prior ++ actual) of
+                  Just con
+                    | typeKind con `eqType` varType scrut -> do
+                        proof <- newEvVar (mkNomEqPred (TermVarTy scrut) con)
+                        -- Scope proof_binds over the entire branch
+                        -- (where bindings, guards, and RHSs) via cpt_ordered_binds.
+                        (proof_binds, result) <- checkConstraints skol [] [proof] (thing_inside (Just proof))
+                        return (Just (proof, proof_binds), result)
+                  _ -> (Nothing,) <$> thing_inside Nothing
+
         ; (early_wrap, cpt_tvs', cpt_dicts', ev_binds, ordered_binds, arg_pats', res) <-
             tcConTyArgs tenv penv univ_ty_args $
             if has_rep_binders
             then setSrcSpanA con_span $
-              do { let PrefixCon ann pats = val_arg_pats
-                       check_rep = tc_rep_fields late_ty_args mc tenv [] 1 (zipEqual rep_binders arg_tys) pats
+              do { let PrefixCon ann raw_pats = val_arg_pats
+                 -- See Note [Opaque evidence for retained constructors] in GHC.Core.DataCon.
+                 ; (pats, rep_end, has_indexed) <- case index of
+                     Just scrut
+                       | isIdHsWrapper wrap
+                       , null ex_tvs && null theta
+                       , isNativeIndexedGadtCon data_con
+                       , Just prepare <- traverse indexed_field raw_pats
+                       -> do { (names, named_pats) <- mapAndUnzipM id prepare
+                             ; return (named_pats, indexed_body scrut ex_tvs' names, not (null names)) }
+                     _ -> return (raw_pats, (Nothing,) <$> thing_inside Nothing, False)
+                 ; when has_indexed $ tcSubMult (pe_orig penv) ManyTy pat_mult
+                 ; let rep_mult  = if has_indexed then ManyTy else pat_mult
+                       check_rep = tc_rep_fields rep_mult rep_end late_ty_args mc tenv [] 1
+                                     (zipEqual rep_binders arg_tys) pats
                  ; if null ex_tvs' && null theta
                    then do { (pats', (givens, late_tvs, groups, binds, r)) <- check_rep
                            -- Telescope coercions between fields need ordered groups.
                            -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
                            ; let (end_binds, ordered)
                                    | null groups = (binds, [])
+                                   | EvBinds{} <- binds, isEmptyTcEvBinds binds = (emptyTcEvBinds, groups)
                                    | otherwise   = (emptyTcEvBinds, groups ++ [(length rep_binders, binds)])
                            ; pure (idHsWrapper, late_tvs, givens, end_binds, ordered, PrefixCon ann pats', r) }
                    else do { when (any isEqClassPred theta) warnMonoLocalBinds
@@ -1639,20 +1672,8 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
               -- See Note [Native indexed branch evidence] in GHC.Core.
               ; let check_body = case indexed_fields of
                       Just (scrut, names) -> do
-                        fields <- traverse tcLookupId names
-                        actual <- traverse zonk_field fields
                         given_zonked <- traverse zonk_field given
-                        rep_tys <- liftZonkM (zonkTcTypes ctxt_res_tys)
-                        let rep_domain = mkTyConApp tycon rep_tys
-                        case nativeIndexedCon_maybe rep_domain data_con (ex_tvs' ++ given_zonked ++ actual) of
-                          Just con
-                            | typeKind con `eqType` varType scrut -> do
-                                proof <- newEvVar (mkNomEqPred (TermVarTy scrut) con)
-                                -- Scope proof_binds over the entire branch
-                                -- (where bindings, guards, and RHSs) via cpt_ordered_binds.
-                                (proof_binds, result) <- checkConstraints skol [] [proof] (thing_inside (Just proof))
-                                return (Just (proof, proof_binds), result)
-                          _ -> (Nothing,) <$> thing_inside Nothing
+                        indexed_body scrut (ex_tvs' ++ given_zonked) names
                       Nothing -> (Nothing,) <$> thing_inside Nothing
               ; (ew, eb, ob, ap', (extra_proof_info, r)) <- case source_order of
                   OrderedConArgs (_ : groups) -> do
@@ -1835,9 +1856,13 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
     -- A telescope coercion between fields scopes over the later fields. Its
     -- group records the number of fields before it.
     -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
-    tc_rep_fields tps _ subst _ pos [] []
+    tc_rep_fields _ end tps _ subst _ pos [] []
       | null end_tvs, null end_preds, null result_proofs
-      = do { r <- thing_inside Nothing; pure ([], ([], [], [], emptyTcEvBinds, r)) }
+      = do { (proof, r) <- end
+           ; let (givens, groups) = case proof of
+                   Just (p, pb) -> ([p], [(pos - 1, pb)])
+                   Nothing      -> ([], [])
+           ; pure ([], (givens, [], groups, emptyTcEvBinds, r)) }
       | otherwise
       = do { let mc = case pe_ctxt penv of { LamPat c -> c; LetPat {} -> PatBindRhs }
            ; skol <- mkSkolemInfo (PatSkol (RealDataCon data_con) mc)
@@ -1853,7 +1878,7 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
         (end_tvs, tele_end) = tele_at (pos - 1)
         result_proofs = dataConRetainedResultProofs data_con
         end_preds = tele_end ++ [ pred_ty | null result_proofs, pred_ty <- eqSpecPreds eq_spec ]
-    tc_rep_fields tps mc subst refs pos args pats
+    tc_rep_fields rep_mult end tps mc subst refs pos args pats
       | not (null args)
       , (tvs0, preds) <- tele_at (pos - 1)
       , not (null tvs0 && null preds)
@@ -1863,9 +1888,9 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
            ; (binds, (pats', (later, later_tvs, groups, end_binds, r))) <-
                checkConstraints (getSkolemInfo skol) tvs givens $
                  tcConTyArgs subst' penv (tele_ty_pats tps (pos - 1)) $
-                 tc_rep_field tps mc subst' refs pos args pats
+                 tc_rep_field rep_mult end tps mc subst' refs pos args pats
            ; pure (pats', (givens ++ later, tvs ++ later_tvs, (pos - 1, binds) : groups, end_binds, r)) }
-      | otherwise = tc_rep_field tps mc subst refs pos args pats
+      | otherwise = tc_rep_field rep_mult end tps mc subst refs pos args pats
 
     -- The type patterns of the telescope type binders after n fields.
     tele_ty_pats tps n = fromMaybe [] (lookup n tps)
@@ -1874,18 +1899,18 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
     tele_at n = ( [v | ConTeleBndr p v _ <- dataConTeleBndrs data_con, p == n, isTyVar v]
                 , [varType v | ConTeleBndr p v _ <- dataConTeleBndrs data_con, p == n, not (isTyVar v)] )
 
-    tc_rep_field tps mc subst refs pos ((Nothing, arg_ty) : args) (pat : pats)
+    tc_rep_field rep_mult end tps mc subst refs pos ((Nothing, arg_ty) : args) (pat : pats)
       = setSrcSpanA (getLoc pat) $
-        do { let orig_ty = scaleScaled (scaledMult pat_ty_scaled) (substScaledTy subst arg_ty)
+        do { let orig_ty = scaleScaled rep_mult (substScaledTy subst arg_ty)
            ; co <- refine_rep_type (isRetainedVarPat pat) refs (scaledThing orig_ty)
            ; let scaled_ty = Scaled (scaledMult orig_ty) (pSnd (coercionKind co))
                  wrap_pat (L loc checked) = L loc (mkHsWrapPat (mkWpCastN co) checked (scaledThing orig_ty))
            ; (pat', (pats', r)) <- tcConArg (RealDataCon data_con) penv (pos, pat, scaled_ty) $
-                                     tc_rep_fields tps mc subst refs (pos + 1) args pats
+                                     tc_rep_fields rep_mult end tps mc subst refs (pos + 1) args pats
            ; pure (wrap_pat pat' : pats', r) }
-    tc_rep_field tps mc subst refs pos ((Just template, arg_ty) : args) (pat : pats)
+    tc_rep_field rep_mult end tps mc subst refs pos ((Just template, arg_ty) : args) (pat : pats)
       = setSrcSpanA (getLoc pat) $
-        do { let orig_ty = scaleScaled (scaledMult pat_ty_scaled) (substScaledTy subst arg_ty)
+        do { let orig_ty = scaleScaled rep_mult (substScaledTy subst arg_ty)
                  as_pat  = split_alias pat
            ; mb_field <- bind_rep_leaf id pat
            ; name <- case mb_field of
@@ -1898,7 +1923,7 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
            ; case mb_field of
                Just (_, field) ->
                  do { (pat', (pats', r)) <- tcConArg (RealDataCon data_con) penv (pos, field, orig_ty) $
-                                              tc_rep_fields tps mc subst' refs (pos + 1) args pats
+                                              tc_rep_fields rep_mult end tps mc subst' refs (pos + 1) args pats
                     ; pure (pat' : pats', r) }
                Nothing ->
                  do { unless (isNativeIndexId idx) $
@@ -1909,9 +1934,9 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
                             -- The kind of a later telescope type binder can mention the
                             -- field, also when the pattern does not name it: MkIx Z @t q.
                             tcExtendIdEnv [idx] $
-                            tc_rep_fields tps mc subst' (refs ++ new_refs) (pos + 1) args pats
+                            tc_rep_fields rep_mult end tps mc subst' (refs ++ new_refs) (pos + 1) args pats
                     ; pure (pat' : pats', r) } }
-    tc_rep_field _ _ _ _ _ _ _ = bad_pkg_pat
+    tc_rep_field _ _ _ _ _ _ _ _ _ = bad_pkg_pat
 
     tc_rep_con_field
       :: HsMatchContextRn -> ConLike -> Int -> Maybe (LocatedN Name) -> Id -> LPat GhcRn

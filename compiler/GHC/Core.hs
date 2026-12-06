@@ -4344,12 +4344,15 @@ isNativeIndexedGadtCon :: DataCon -> Bool
 isNativeIndexedGadtCon = isJust . nativeIndexedGadtSpecs_maybe
 
 -- | Test whether a type is an indexed GADT domain whose constructors
--- all satisfy 'isNativeIndexedGadtCon'.
+-- all satisfy 'isNativeIndexedGadtCon'. A domain with a retained constructor
+-- does not qualify. See Note [Opaque evidence for retained constructors] in
+-- GHC.Core.DataCon.
 isNativeIndexedGadtFieldDomain :: Type -> Bool
 isNativeIndexedGadtFieldDomain ty
   | isNativeIndexedFieldDomain ty
   , TyConApp tc _ <- coreFullView ty
-  = all isNativeIndexedGadtCon (tyConDataCons tc)
+  , let cons = tyConDataCons tc
+  = all (null . dataConRepArgBinders) cons && all isNativeIndexedGadtCon cons
   | otherwise = False
 
 -- | Check the domain of a retained constructor field, enforcing
@@ -4445,9 +4448,13 @@ nativeIndexedCon_maybe domain con binders
   , Just con_args <- traverse (`lookup` substitution) (dataConUserTyVars con)
   , Just refinements <- traverse (check_equality params instantiate) (zip specs equalities)
   , all isNativeOpaqueValueId fields
-  , and (zipWith (\field (Scaled _ ty) -> varType field `eqType` instantiate ty)
-                 fields (dataConOrigArgTys con))
-  , let constructor = mkPromotedDataConApp con (con_args ++ map TermVarTy fields)
+    -- Walk the binders of the promoted constructor. Each field binder takes
+    -- the actual field, so a later binder sees the actual earlier fields.
+    -- See Note [Opaque evidence for retained constructors] in GHC.Core.DataCon.
+  , let promoted = promoteDataCon con
+        promoted_args = promotedDataConMatchabilityArgs con ++ con_args ++ map TermVarTy fields
+  , Just con_kind <- foldM apply_binder (tyConKind promoted) promoted_args
+  , let constructor = mkTyConApp promoted promoted_args
         param_cos = [fromMaybe (mkNomReflCo ty) (lookup tv refinements) | (tv, ty) <- params]
   , Just (expected_dom, kind_co) <- case tyConDataFamInstSig_maybe tc of
       Just (fam_tc, fam_pats, fam_ax)
@@ -4459,10 +4466,15 @@ nativeIndexedCon_maybe domain con binders
         | otherwise -> Nothing
       Nothing -> Just (domain, mkTyConAppCo Nominal tc param_cos)
   , coercionLKind kind_co `eqType` expected_dom
-  , coercionRKind kind_co `eqType` typeKind constructor
+  , coercionRKind kind_co `eqType` con_kind
   = Just (mkCastTy constructor (mkSymCo kind_co))
   | otherwise = Nothing
   where
+    apply_binder kind arg = do
+      (_, binder, _) <- splitPiTy_maybe kind
+      guard (typeKind arg `eqType` piTyBinderType binder)
+      return (piResultTy kind arg)
+
     check_equality params instantiate (spec, equality)
       | let refined = eqSpecTyVar spec
       , Just actual <- lookup refined params

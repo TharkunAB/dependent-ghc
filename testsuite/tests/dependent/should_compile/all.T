@@ -629,6 +629,16 @@ test('RetainedConResultO1',
 test('RetainedConResultO2',
      [only_ways(['normal']), extra_files(['RetainedConResultLib.hs', 'RetainedConResult.hs'])],
      multimod_compile, ['RetainedConResult', '-v0 -O2 -dcore-lint'])
+test('RetainedCaseRefine',
+     [extra_files(['RetainedFieldTableLib.hs'])],
+     multimod_compile, ['RetainedCaseRefine', '-v0 -O0 -dcore-lint'])
+test('RetainedCaseRefineO1',
+     [only_ways(['normal']), extra_files(['RetainedFieldTableLib.hs', 'RetainedCaseRefine.hs'])],
+     multimod_compile, ['RetainedCaseRefine', '-v0 -O1 -dcore-lint'])
+test('RetainedCaseRefineO2',
+     [only_ways(['normal']), extra_files(['RetainedFieldTableLib.hs', 'RetainedCaseRefine.hs'])],
+     multimod_compile, ['RetainedCaseRefine', '-v0 -O2 -dcore-lint'])
+test('RetainedRefineTotal', normal, compile, ['-dcore-lint -Werror=non-total'])
 test('IndexedFloatedConstant',
      [only_ways(['normal']), extra_files(['IndexedFloatedConstant.hs'])],
      makefile_test, ['IndexedFloatedConstant'])
