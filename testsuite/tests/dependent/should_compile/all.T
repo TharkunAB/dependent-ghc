@@ -890,3 +890,15 @@ test('NonRecGuardSourceTableO2',
      [only_ways(['normal']),
       extra_files(['NonRecGuardSourceTableLib.hs', 'NonRecGuardSourceTable.hs'])],
      multimod_compile, ['NonRecGuardSourceTable', '-v0 -O2 -dcore-lint'])
+test('CseSourceTableCompareNat',
+     [only_ways(['normal']),
+      extra_files(['CseSourceTableCompareNatLib.hs', 'CseSourceTableCompareNat.hs'])],
+     multimod_compile, ['CseSourceTableCompareNat', '-v0 -O0 -dcore-lint'])
+test('CseSourceTableCompareNatO1',
+     [only_ways(['normal']),
+      extra_files(['CseSourceTableCompareNatLib.hs', 'CseSourceTableCompareNat.hs'])],
+     multimod_compile, ['CseSourceTableCompareNat', '-v0 -O1 -dcore-lint'])
+test('CseSourceTableCompareNatO2',
+     [only_ways(['normal']),
+      extra_files(['CseSourceTableCompareNatLib.hs', 'CseSourceTableCompareNat.hs'])],
+     multimod_compile, ['CseSourceTableCompareNat', '-v0 -O2 -dcore-lint'])

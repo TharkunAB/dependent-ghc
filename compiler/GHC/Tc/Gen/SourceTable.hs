@@ -5677,6 +5677,62 @@ safeFinalCoreGlobal blocked v =
       WithheldBodyId -> False
       _              -> True
 
+{- Note [Forward CSE aliases in post-Simplifier checks]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Under -O1 and -O2, CSE can replace a top-level FinalCoreSourceTable binding
+whose body matches another local binding (for example a recursive comparison
+function that matches a derived Ord compare method) with a trivial alias
+`owner = target` (or an eta-expanded wrapper around `target`).
+
+During post-Simplifier re-verification (verifyFinalCoreMapper and
+checkedFinalCaseTable), resolveFinalCoreAlias follows such a local forward
+alias when every condition below holds:
+
+1. `target` is a local binding in the same module with the same type as the
+   owner, guarded against alias cycles.
+2. `target` satisfies safeFinalCoreGlobal (no active local or Core rules, not
+   mutated by a plugin, not OPAQUE, and not WithheldBodyId).
+3. For imported callers, finalCoreRuleConflict checks finalCoreReach across
+   exposed unfoldings, so an orphan rule on `target` in a client module is
+   still detected through `owner`'s unfolding `target`.
+-}
+
+-- | Follow a safe local forward CSE alias to the binding whose body implements
+-- a final-Core source-table owner.
+-- See Note [Forward CSE aliases in post-Simplifier checks].
+resolveFinalCoreAlias :: NameSet -> [(Id, Core.CoreExpr)] -> Id -> Core.CoreExpr -> (Id, Core.CoreExpr)
+resolveFinalCoreAlias blocked_globals bindings = go emptyNameSet
+  where
+    go seen cur_owner cur_rhs = case peelEtaAlias cur_rhs of
+      Just target
+        | not (idName target `elemNameSet` seen)
+        , idName target /= idName cur_owner
+        , varType target `eqType` varType cur_owner
+        , safeFinalCoreGlobal blocked_globals target
+        , Just (target_bndr, target_rhs) <- find ((== target) . fst) bindings
+        , safeFinalCoreGlobal blocked_globals target_bndr
+        -> go (extendNameSet seen (idName cur_owner)) target_bndr target_rhs
+      _ -> (cur_owner, cur_rhs)
+
+    peelEtaAlias raw_e = case stripTicksE isSourceBreakpoint raw_e of
+      Core.Var target -> Just target
+      expr ->
+        let (lams, body) = Core.collectBinders expr
+            (head_e, args) = Core.collectArgs (stripTicksE isSourceBreakpoint body)
+        in case head_e of
+          Core.Var target
+            | not (null lams)
+            , equalLength lams args
+            , and (zipWith matchesEta lams args)
+            -> Just target
+          _ -> Nothing
+
+    matchesEta b (Core.Type (TyVarTy tv)) = isTyVar b && tv == b
+    matchesEta b arg
+      | isId b
+      , Core.Var v <- stripTicksE isSourceBreakpoint arg = v == b
+    matchesEta _ _ = False
+
 verifyFinalCoreMapper :: NameSet -> [Core.CoreBind] -> Id -> Bool
 verifyFinalCoreMapper blocked_globals binds original =
     case [p | p@(v, _) <- bindings, idName v == idName original] of
@@ -5684,26 +5740,30 @@ verifyFinalCoreMapper blocked_globals binds original =
         | not (varType owner `eqType` varType original) -> False
         | isIdentitySourceType (varType owner) -> verifyIdentity (unitNameSet (idName owner)) owner expression
         | isJust (compositionSourceType (varType owner)), Just table <- sourceTableId_maybe original ->
-            matchesSpec ((defaultCoreSpec (const True))
-              { ccs_allow_zero_cases = True, ccs_allow_top_apply = True, ccs_check_kind_public = False })
-              table Nothing owner expression
+            let (eff_owner, eff_expr) = resolveFinalCoreAlias blocked_globals bindings owner expression
+            in matchesSpec ((defaultCoreSpec (const True))
+                 { ccs_allow_zero_cases = True, ccs_allow_top_apply = True, ccs_check_kind_public = False })
+                 table Nothing eff_owner eff_expr
         | Just table <- sourceTableId_maybe original, isFinalCoreCaseTable table ->
             checkedFinalCaseTable blocked_globals bindings table
         | Just (_, constructors) <- indexedProjectionSource original ->
-            maybe False (\(_, rec_row) -> lengthIs constructors 1 || isJust rec_row)
-              (checkedIndexedProjection id owner expression)
-        | otherwise -> case finalCoreSourceFamilies original of
-            [table] -> case compileCoreEquations ((defaultCoreSpec (const False))
-                { ccs_bindings = bindings, ccs_expand_closed_globals = True, ccs_blocked_globals = blocked_globals
-                , ccs_check_kind_public = False }) owner expression of
-              Just cct -> (isValidMapperTable cct || isValidAppendTable cct) && matchesCompiledTable table Nothing cct
-              Nothing  -> False
-            [table, guard_tc] ->
-              matchesSpec ((defaultCoreSpec (const True))
-                { ccs_bindings = bindings, ccs_expand_closed_globals = True, ccs_blocked_globals = blocked_globals
-                , ccs_allow_guard = True, ccs_allow_tail_self = True, ccs_check_kind_public = False })
-                table (Just guard_tc) owner expression
-            _ -> False
+            let (eff_owner, eff_expr) = resolveFinalCoreAlias blocked_globals bindings owner expression
+            in maybe False (\(_, rec_row) -> lengthIs constructors 1 || isJust rec_row)
+                 (checkedIndexedProjection id eff_owner eff_expr)
+        | otherwise ->
+            let (eff_owner, eff_expr) = resolveFinalCoreAlias blocked_globals bindings owner expression
+            in case finalCoreSourceFamilies original of
+              [table] -> case compileCoreEquations ((defaultCoreSpec (const False))
+                  { ccs_bindings = bindings, ccs_expand_closed_globals = True, ccs_blocked_globals = blocked_globals
+                  , ccs_check_kind_public = False }) eff_owner eff_expr of
+                Just cct -> (isValidMapperTable cct || isValidAppendTable cct) && matchesCompiledTable table Nothing cct
+                Nothing  -> False
+              [table, guard_tc] ->
+                matchesSpec ((defaultCoreSpec (const True))
+                  { ccs_bindings = bindings, ccs_expand_closed_globals = True, ccs_blocked_globals = blocked_globals
+                  , ccs_allow_guard = True, ccs_allow_tail_self = True, ccs_check_kind_public = False })
+                  table (Just guard_tc) eff_owner eff_expr
+              _ -> False
       _ -> False
   where
     bindings = Core.flattenBinds binds
@@ -5733,16 +5793,17 @@ failedFinalListTables blocked_globals original binds tables =
 
 checkedFinalCaseTable :: NameSet -> [(Id, Core.CoreExpr)] -> TyCon -> Bool
 checkedFinalCaseTable blocked_globals bindings table = isJust $ do
-    (owner, rhs) <- find (owns table . fst) bindings
+    (owner, raw_rhs) <- find (owns table . fst) bindings
     guard (sourceTableId_maybe owner == Just table)
-    let base_spec = (defaultCoreSpec (const True))
+    let (eff_owner, rhs) = resolveFinalCoreAlias blocked_globals bindings owner raw_rhs
+        base_spec = (defaultCoreSpec (const True))
           { ccs_check_kind_public     = False
           , ccs_bindings              = bindings
           , ccs_expand_closed_globals = True
           , ccs_blocked_globals       = blocked_globals }
     case reverseWrapperWorker table of
       Just worker_tc -> do
-        (_, _, _, callee) <- directListReverseWrapper owner rhs
+        (_, _, _, callee) <- directListReverseWrapper eff_owner rhs
         guard (owns worker_tc callee)
         w_rhs <- lookup callee bindings
         w_cct <- compileCoreEquations (base_spec { ccs_allow_tail_self = True, ccs_allow_accum_self = True }) callee w_rhs
@@ -5750,15 +5811,15 @@ checkedFinalCaseTable blocked_globals bindings table = isJust $ do
       Nothing
         | Just select <- booleanSelector table -> do
             let pred_fn c = checkedBranchPredicate (fromMaybe c (fst <$> find ((== c) . fst) bindings))
-            cct <- compileCoreEquations (base_spec { ccs_predicate = pred_fn, ccs_allow_guard = True }) owner rhs
+            cct <- compileCoreEquations (base_spec { ccs_predicate = pred_fn, ccs_allow_guard = True }) eff_owner rhs
             guard (matchesCompiledTable table (Just select) cct)
         | isPartialConstructorCaseTable table -> do
-            cct <- compileCoreEquations (base_spec { ccs_partial_root = True }) owner rhs
+            cct <- compileCoreEquations (base_spec { ccs_partial_root = True }) eff_owner rhs
             guard (matchesCompiledTable table Nothing cct)
         | isTwoListCaseTable table -> do
-            let check mb_w = compileCoreEquations (base_spec { ccs_spec_worker = mb_w }) owner rhs >>=
+            let check mb_w = compileCoreEquations (base_spec { ccs_spec_worker = mb_w }) eff_owner rhs >>=
                              \cct -> guard (matchesCompiledTable table Nothing cct)
-            check Nothing <|> (checkedSpecConstrWorker bindings table owner >>= check . Just)
+            check Nothing <|> (checkedSpecConstrWorker bindings table eff_owner >>= check . Just)
         | otherwise -> do
             let callee_tcs = fromMaybe [] (sourceTableCallees table)
                 named_callee fn = find (\fam ->
@@ -5773,7 +5834,7 @@ checkedFinalCaseTable blocked_globals bindings table = isJust $ do
                   , ccs_allow_call_self  = isFinalSourceListTable table
                   , ccs_allow_top_apply  = isListFoldTable table }
                 check spec' = do
-                  cct <- compileCoreEquations spec' owner rhs
+                  cct <- compileCoreEquations spec' eff_owner rhs
                   when (isListFoldTable table) (guard (isValidFoldTable cct))
                   when (isListZipWithTable table) (guard (isValidZipTable cct))
                   when (isReverseWorkerTable table) (guard (isValidReverseWorkerTable cct))
