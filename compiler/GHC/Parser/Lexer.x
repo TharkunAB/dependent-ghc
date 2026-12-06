@@ -2854,6 +2854,7 @@ data ExtBits
   | ViewPatternsBit
   | RequiredTypeArgumentsBit
   | DependentTypesBit
+  | SizedTypesBit
   | ClassMethodHeadersBit
   | MultilineStringsBit
   | LevelImportsBit
@@ -2942,6 +2943,7 @@ mkParserOpts extensionFlags diag_opts
       .|. ViewPatternsBit             `xoptBit` LangExt.ViewPatterns
       .|. RequiredTypeArgumentsBit    `xoptBit` LangExt.RequiredTypeArguments
       .|. DependentTypesBit `xoptBit` LangExt.DependentTypes
+      .|. SizedTypesBit               `xoptBit` LangExt.SizedTypes
       .|. ClassMethodHeadersBit       `xoptBit` LangExt.ClassMethodHeaders
       .|. MultilineStringsBit         `xoptBit` LangExt.MultilineStrings
       .|. LevelImportsBit             `xoptBit` LangExt.ExplicitLevelImports
@@ -3577,10 +3579,10 @@ dependentPrags = Map.fromList [
 {- Note [Pragmas of DependentTypes]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 The pragmas {-# TERMINATING f #-}, {-# TOTAL f #-}, {-# PARTIAL f #-}, and
-{-# COINDUCTIVE T #-} belong to DependentTypes. The lexer knows them only when
-DependentTypesBit is set. Without DependentTypes, these pragmas are unknown,
-as in stock GHC: warn_unknown_prag warns about them under
--Wunrecognised-pragmas, and GHC ignores them.
+{-# COINDUCTIVE T #-} belong to DependentTypes and SizedTypes. The lexer knows
+them only when DependentTypesBit or SizedTypesBit is set. Without either
+extension, these pragmas are unknown, as in stock GHC: warn_unknown_prag warns
+about them under -Wunrecognised-pragmas, and GHC ignores them.
 -}
 
 twoWordPrags = Map.fromList [
@@ -3600,11 +3602,12 @@ dispatch_pragmas prags span buf len buf2 =
     Just found -> found span buf len buf2
     Nothing -> lexError LexUnknownPragma
 
--- | A pragma of 'dependentPrags', when DependentTypes is on.
+-- | A pragma of 'dependentPrags', when DependentTypes or SizedTypes is on.
 -- See Note [Pragmas of DependentTypes].
 known_dependent_pragma :: Map String Action -> AlexAccPred ExtsBitmap
 known_dependent_pragma prags bits a b c
- = xtest DependentTypesBit bits && known_pragma prags bits a b c
+ = (xtest DependentTypesBit bits || xtest SizedTypesBit bits)
+   && known_pragma prags bits a b c
 
 known_pragma :: Map String Action -> AlexAccPred ExtsBitmap
 known_pragma prags _ (AI _ startbuf) _ (AI _ curbuf)

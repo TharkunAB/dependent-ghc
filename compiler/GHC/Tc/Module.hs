@@ -1803,6 +1803,8 @@ checkBootTyCon boot_or_sig tc1 tc2
      ; embedErrs (TyConMismatchedData rhs1 rhs2) $
   do { check (tyConFixpoint tc1 == tyConFixpoint tc2)
              (MismatchedDataFixpoint (tyConFixpoint tc1) (tyConFixpoint tc2))
+     ; check (isAbstractTyCon tc1 || tyConSizeVariances tc1 == tyConSizeVariances tc2)
+             (MismatchedSizeVariances (tyConSizeVariances tc1) (tyConSizeVariances tc2))
      ; check (liftEq (eqTypeX env)
                      (tyConStupidTheta tc1) (tyConStupidTheta tc2))
                       MismatchedDatatypeContexts

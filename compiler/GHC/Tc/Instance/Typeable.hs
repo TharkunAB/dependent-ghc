@@ -32,7 +32,7 @@ import GHC.Iface.Env( newGlobalBinder )
 
 import GHC.Builtin.Modules( gHC_TYPES, gHC_PRIM )
 import GHC.Builtin.KnownOccs
-import GHC.Builtin.KnownKeys (charPrimLitTyConKey, hasKey, trTyConTyConKey)
+import GHC.Builtin.KnownKeys (charPrimLitTyConKey, getUnique, hasKey, isSizePrimTyConKey, trTyConTyConKey)
 import GHC.Builtin.WiredIn.Prim ( primTyCons )
 import GHC.Builtin.WiredIn.Types
                   ( runtimeRepTyCon
@@ -677,6 +677,7 @@ mkTyConRepBinds stuff todo (TypeableTyCon {..})
 tyConIsTypeable :: TyCon -> TcM Bool
 tyConIsTypeable tc
   | tc `hasKey` charPrimLitTyConKey = return False
+  | isSizePrimTyConKey (getUnique tc) = return False
   | not (isJust (tyConRepName_maybe tc)) = return False
   | Just dc <- isPromotedDataCon_maybe tc
   , not (dataConCanPromote dc)

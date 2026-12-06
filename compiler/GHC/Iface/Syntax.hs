@@ -85,7 +85,7 @@ import GHC.Types.Var( VarBndr(..), DepFunTyFlag(..), ForAllTyFlag(..), binderVar
 import GHC.Unit.Module
 import GHC.Unit.Module.Warnings
 
-import GHC.Core.TyCon ( DataFixpoint (..), Role (..), Injectivity(..), tyConBndrVisForAllTyFlag )
+import GHC.Core.TyCon ( DataFixpoint (..), SizeVariance (..), Role (..), Injectivity(..), tyConBndrVisForAllTyFlag )
 import GHC.Core.DataCon (SrcStrictness(..), SrcUnpackedness(..), interleaveAt)
 import GHC.Core.PatSyn (foldPatSynArgs, splitPatSynUniversals)
 import GHC.Stg.EnforceEpt.TagSig
@@ -224,7 +224,8 @@ data IfaceDecl
                                                 -- GADT syntax
                 ifParent     :: IfaceTyConParent, -- The axiom, for a newtype,
                                                   -- or data/newtype family instance
-                ifFixpoint   :: !DataFixpoint   -- Least or greatest fixed-point flavour
+                ifFixpoint   :: !DataFixpoint,  -- Least or greatest fixed-point flavour
+                ifSizeVariances :: [SizeVariance] -- Polarized size variances (empty if unsized)
     }
 
   | IfaceSynonym { ifName    :: IfaceTopBndr,      -- Type constructor
@@ -2708,12 +2709,14 @@ instance Binary IfaceDecl where
           _                 -> put_ bh tot
         -- See Note [Lazy deserialization of IfaceId]
 
-    put_ bh (IfaceData a1 a10 a2 a11 a3 a4 a5 a6 a7 a8 a9 fp) = do
-        -- Tag 2 preserves the original encoding (0 extra bytes) for ordinary
-        -- inductive datatypes; tag 20 marks coinductive datatypes.
-        putByte bh (case fp of
-                      InductiveData   -> 2
-                      CoinductiveData -> 20)
+    put_ bh (IfaceData a1 a10 a2 a11 a3 a4 a5 a6 a7 a8 a9 fp svs) = do
+        -- Tags 2 and 20 omit ifSizeVariances (0 extra bytes for unsized types);
+        -- tags 21 and 22 encode non-empty ifSizeVariances.
+        putByte bh (case (fp, null svs) of
+                      (InductiveData,   True)  -> 2
+                      (CoinductiveData, True)  -> 20
+                      (InductiveData,   False) -> 21
+                      (CoinductiveData, False) -> 22)
         putIfaceTopBndr bh a1
         put_ bh a2
         put_ bh a3
@@ -2725,6 +2728,7 @@ instance Binary IfaceDecl where
         put_ bh a9
         put_ bh a10
         put_ bh a11
+        unless (null svs) (put_ bh svs)
 
     put_ bh (IfaceSynonym a1 a6 a2 a3 a4 a5 deps) = do
         putSourceProofTag bh deps 3 9 13
@@ -2830,8 +2834,10 @@ instance Binary IfaceDecl where
             17 -> get_id (getLegacySourceProofRules bh) (get bh)
             18 -> get_id (get bh) (get bh)
             1 -> error "Binary.get(TyClDecl): ForeignType"
-            2  -> get_data InductiveData
-            20 -> get_data CoinductiveData
+            2  -> get_data InductiveData False
+            20 -> get_data CoinductiveData False
+            21 -> get_data InductiveData True
+            22 -> get_data CoinductiveData True
             3 -> get_synonym (pure [])
             9 -> get_synonym (getLegacySourceProofRules bh)
             13 -> get_synonym (get bh)
@@ -2902,7 +2908,7 @@ instance Binary IfaceDecl where
           groups <- get_groups
           return (IfacePatSyn a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 groups)
 
-        get_data fp = do
+        get_data fp has_svs = do
           a1  <- getIfaceTopBndr bh
           a2  <- get bh
           a3  <- get bh
@@ -2914,7 +2920,8 @@ instance Binary IfaceDecl where
           a9  <- get bh
           a10 <- get bh
           a11 <- get bh
-          return (IfaceData a1 a10 a2 a11 a3 a4 a5 a6 a7 a8 a9 fp)
+          svs <- if has_svs then get bh else pure []
+          return (IfaceData a1 a10 a2 a11 a3 a4 a5 a6 a7 a8 a9 fp svs)
 
         get_id get_rules get_tot = do
           name <- get bh
@@ -3809,10 +3816,10 @@ instance NFData IfaceDecl where
     IfaceId f1 f2 f3 f4 deps tot ->
       rnf f1 `seq` rnf f2 `seq` rnf f3 `seq` rnf f4 `seq` rnf deps `seq` rnf tot
 
-    IfaceData f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 ->
+    IfaceData f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 f13 ->
       rnf f1 `seq` rnf f2 `seq` rnf f3 `seq` rnf f4 `seq` rnf f5 `seq`
       rnf f6 `seq` rnf f7 `seq` rnf f8 `seq` rnf f9 `seq` rnf f10 `seq`
-      rnf f11 `seq` rnf f12
+      rnf f11 `seq` rnf f12 `seq` rnf f13
 
     IfaceSynonym f1 f2 f3 f4 f5 f6 deps ->
       rnf f1 `seq` rnf f2 `seq` rnf f3 `seq` rnf f4 `seq` rnf f5 `seq` rnf f6 `seq` rnf deps

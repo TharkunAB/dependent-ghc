@@ -815,7 +815,9 @@ xoptM flag = xopt flag <$> getDynFlags
 -- extension's TypeFamilies and printing implications to umbrella modules.
 unsaturatedTypeFamiliesEnabled :: TcM Bool
 unsaturatedTypeFamiliesEnabled =
-  xoptM LangExt.UnsaturatedTypeFamilies <||> xoptM LangExt.DependentTypes
+  xoptM LangExt.UnsaturatedTypeFamilies
+    <||> xoptM LangExt.DependentTypes
+    <||> xoptM LangExt.SizedTypes
 
 doptM :: DumpFlag -> TcRnIf gbl lcl Bool
 doptM flag = do

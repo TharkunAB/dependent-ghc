@@ -7909,6 +7909,9 @@ pprBootDataMismatch = \case
   MismatchedDataFixpoint fp1 fp2 ->
     text "The inductive/coinductive fixpoint flavours do not match:" <+>
     ppr fp1 <+> text "vs." <+> ppr fp2 <> dot
+  MismatchedSizeVariances sv1 sv2 ->
+    text "The polarized size variances do not match:" <+>
+    ppr sv1 <+> text "vs." <+> ppr sv2 <> dot
   MismatchedConstructors dc_errs ->
     pprBootListMismatches (text "The constructors do not match:")
       pprBootDataConMismatch dc_errs

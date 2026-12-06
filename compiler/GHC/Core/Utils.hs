@@ -90,7 +90,7 @@ import GHC.Core.Reduction
 import GHC.Core.TyCon
 import GHC.Core.Multiplicity
 
-import GHC.Builtin.KnownKeys ( makeStaticKey, unsafeEqualityProofIdKey, unsafeReflDataConKey )
+import GHC.Builtin.KnownKeys ( isSizeEvidenceIdKey, makeStaticKey, unsafeEqualityProofIdKey, unsafeReflDataConKey )
 import GHC.Builtin.PrimOps
 import GHC.Builtin.WiredIn.Types (unmatchableDataConTy)
 
@@ -2596,6 +2596,10 @@ app_ok fun_ok primop_ok fun val_args
          -- Functions that terminate fast without raising exceptions etc
          -- See (U12) of Note [Implementing unsafeCoerce]
          | fun `hasKey` unsafeEqualityProofIdKey -> True
+
+         -- Pure zero-bit size evidence combinators always terminate without
+         -- allocating or throwing exceptions.
+         | isSizeEvidenceIdKey (getUnique fun) -> args_ok
 
          | otherwise -> False
              -- NB: even in the nullary case, do /not/ check

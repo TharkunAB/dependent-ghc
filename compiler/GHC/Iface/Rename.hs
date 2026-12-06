@@ -592,6 +592,7 @@ rnIfaceDecl = \case
     , ifGadtSyntax = gadt
     , ifParent     = parent0
     , ifFixpoint   = fixpoint
+    , ifSizeVariances = size_vars
     } -> do
     name     <- rnIfaceGlobal name0
     binders  <- mapM rnIfaceTyConBinder binders0
@@ -614,6 +615,7 @@ rnIfaceDecl = \case
         , ifGadtSyntax = gadt
         , ifParent     = parent
         , ifFixpoint   = fixpoint
+        , ifSizeVariances = size_vars
         }
   IfaceSynonym
     { ifName    = name0

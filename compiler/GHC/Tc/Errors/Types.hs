@@ -235,7 +235,7 @@ import GHC.Core.Reduction (reductionReducedType)
 import GHC.Core.InstEnv (LookupInstanceErrReason, ClsInst, DFunId)
 import GHC.Core.PatSyn (PatSyn)
 import GHC.Core.Predicate (EqRel, Pred(..), classifyPredType, getEqPredTys, predTypeEqRel)
-import GHC.Core.TyCon (TyCon, FamTyConFlav, AlgTyConRhs, DataFixpoint)
+import GHC.Core.TyCon (TyCon, FamTyConFlav, AlgTyConRhs, DataFixpoint, SizeVariance)
 import GHC.Core.Type (Kind, Type, ThetaType, PredType, ErrorMsgType, ForAllTyFlag, ForAllTyBinder, splitTyConAppNoView_maybe)
 
 import GHC.Driver.Backend (Backend)
@@ -5723,6 +5723,8 @@ data BootDataMismatch
   = MismatchedNewtypeVsData
   -- | The inductive/coinductive fixpoint flavour differs.
   | MismatchedDataFixpoint !DataFixpoint !DataFixpoint
+  -- | The polarized size variances differ.
+  | MismatchedSizeVariances ![SizeVariance] ![SizeVariance]
   -- | The constructors don't match.
   | MismatchedConstructors !(BootListMismatches DataCon BootDataConMismatch)
   -- | The datatype contexts differ.
