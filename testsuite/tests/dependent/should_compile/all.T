@@ -917,3 +917,7 @@ test('RetainedSortedConArgO2',
      [only_ways(['normal']),
       extra_files(['RetainedSortedRefineLib.hs', 'RetainedSortedRefine.hs', 'RetainedSortedConArg.hs'])],
      multimod_compile, ['RetainedSortedConArg', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('RetainedConGivenEvBind', normal, compile, ['-O0 -dcore-lint -dstg-lint'])
+test('RetainedConGivenEvBindO2',
+     [only_ways(['normal']), extra_files(['RetainedConGivenEvBind.hs'])],
+     multimod_compile, ['RetainedConGivenEvBind', '-v0 -O2 -dcore-lint -dstg-lint'])

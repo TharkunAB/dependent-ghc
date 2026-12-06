@@ -39,3 +39,27 @@ specEq (MkW2s s _) = s
 
 n2Proof :: N Ix ('S ('S 'Z)) -> ('S ('S 'Z) :~: 'S ('S 'Z))
 n2Proof (N2 _ _ _) = Refl
+
+mkEx :: ExCon Int ('S 'Z)
+mkEx = MkEx @Int @Bool (S Z) (MkBox True)
+
+unEx :: ExCon a n -> Nat
+unEx (MkEx s _) = s
+
+mkCtx :: CtxCon Int ('S 'Z)
+mkCtx = MkCtx @Int (S Z) (MkBox 7)
+
+unCtx :: CtxCon a n -> Bool
+unCtx (MkCtx _ (MkBox x)) = x == x
+
+mkFix :: FixCon Int ('S 'Z)
+mkFix = MkFix @Bool (S Z) (MkBox False)
+
+unFix :: FixCon a n -> Nat
+unFix (MkFix s _) = s
+
+mkAtZ :: AtZ ('S 'Z) 'FZ
+mkAtZ = AtZ Z (type 'FZ)
+
+unAtZ :: AtZ n i -> Nat
+unAtZ (AtZ m _) = m
