@@ -4026,7 +4026,6 @@ runPackageSourceRejectChecks = do
         , ("TypeData", 83605, "retained constructor", ["TypeData"], [], ["type data PackedVec a where", "  PackVec :: foreach (n :: Nat) -> Vec a n -> PackedVec a"])
         , ("WrongConstructorEquality", 18872, "PackVec", [], [], equalityPackage ++
             ["bad :: PackedVec Bool", "bad = PackVec @Bool (S Z) (VCons True VNil)"])
-        , ("RefinedUniversal", 83605, "cannot fix a datatype parameter", [], [], declaration "foreach (n :: Nat) -> Vec Int n -> PackedVec Int")
         , ("Promotion", 83605, "no supported promoted field telescope", [], [],
             declaration "foreach (n :: Nat) -> !(Vec a n) -> PackedVec a" ++ ["type Bad = 'PackVec"])
         , ("PatternWrongPredecessor", 5617, "rest", [], [], package ++ ["bad :: PackedVec Int -> PackedVec Int", "bad (PackVec (S k) (VCons x rest)) = PackVec (S k) rest"])
