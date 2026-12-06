@@ -2092,24 +2092,38 @@ tcPrepareNativeQLApp True DoQL exp_ty rn_head fun sigma args
          then do
            { expected0 <- readExpType_maybe exp_ty >>= mapM zonkAppTypeIfNeeded
            ; sigma0    <- zonkAppTypeIfNeeded sigma
-           ; non_ql_arg <- if not (supportsQuickLookType sigma0)
-                              || maybe False (not . supportsQuickLookType) expected0
-                           then return True
-                           else anyM arg_has_non_ql_anchor
-                                  [arg | EValArg { ea_arg = arg } <- args]
-           ; return ([], if non_ql_arg then NoQL else DoQL, sigma, args) }
+           ; mb_fam <- if null args
+                       then return Nothing
+                       else tcReduceDepFunFamHead (snd rn_head) (exprCtOrigin (fst rn_head)) sigma0
+           ; case mb_fam of
+               Just (fam_co, fam_ty) ->
+                 return ([EWrap (EHsWrap (mkWpCastN fam_co))], NoQL, fam_ty, args)
+               Nothing -> do
+                 { non_ql_arg <- if not (supportsQuickLookType sigma0)
+                                    || maybe False (not . supportsQuickLookType) expected0
+                                 then return True
+                                 else anyM arg_has_non_ql_anchor
+                                        [arg | EValArg { ea_arg = arg } <- args]
+                 ; return ([], if non_ql_arg then NoQL else DoQL, sigma, args) } }
          else if not (known_head fun)
          then return ([], DoQL, sigma, args)
          else do
            { let (leading, rest) = span isNonValExprArg args
-           ; (prefix, residual0, remaining) <-
+           ; (prefix0, residual0, remaining) <-
                if any isETypeArg leading
                then do { (checked, ty) <- tcInstFunWithPrefix quickLookArg True [] Nothing Nothing
                                             Nothing DoQL False rn_head fun sigma leading
                        ; return (checked, ty, rest) }
                else return ([], sigma, args)
            ; expected <- readExpType_maybe exp_ty >>= mapM zonkAppTypeIfNeeded
-           ; residual <- zonkAppTypeIfNeeded residual0
+           ; residual1 <- zonkAppTypeIfNeeded residual0
+           ; mb_fam <- if null remaining
+                       then return Nothing
+                       else tcReduceDepFunFamHead (snd rn_head) (exprCtOrigin (fst rn_head)) residual1
+           ; let (prefix, residual) = case mb_fam of
+                   Just (fam_co, fam_ty) ->
+                     (prefix0 ++ [EWrap (EHsWrap (mkWpCastN fam_co))], fam_ty)
+                   Nothing -> (prefix0, residual1)
            ; mb_ranked_con <- match_ranked_container_con prefix expected remaining residual
            ; case mb_ranked_con of
                Just (inst_tys, body) ->
@@ -2261,6 +2275,47 @@ tcPrepareNativeQLApp True DoQL exp_ty rn_head fun sigma args
              (zip domains val_args)
       | otherwise = return False
 tcPrepareNativeQLApp _ ql _ _ _ sigma args = return ([], ql, sigma, args)
+
+-- | Reduce a leading type-family application when it exposes a dependent
+-- function or scoped dictionary quantifier.
+-- See Note [Reducing type-family heads of dependent applications].
+tcReduceDepFunFamHead :: SrcSpan -> CtOrigin -> TcType
+                      -> TcM (Maybe (TcCoercionN, TcType))
+tcReduceDepFunFamHead lspan orig ty
+  | Just (fam, _) <- tcSplitTyConApp_maybe ty
+  , isTypeFamilyTyCon fam
+  = do { loc_ct <- setSrcSpan lspan $ getCtLocM orig (Just TypeLevel)
+       ; Reduction fam_co fam_ty <- tcRewriteFamilyAxioms loc_ct ty
+       ; if not (isReflCo fam_co) && exposes_dep_quantifier fam_ty
+         then return (Just (fam_co, fam_ty))
+         else return Nothing }
+  | otherwise = return Nothing
+  where
+    exposes_dep_quantifier sigma = case coreFullView sigma of
+      DepFunTy{}          -> True
+      DepDictTy{}         -> True
+      ForAllTy _ _ body   -> exposes_dep_quantifier body
+      FunTy _ _ _ _ body  -> exposes_dep_quantifier body
+      _                   -> False
+
+{- Note [Reducing type-family heads of dependent applications]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A retained sum @some (x :: A) | P@ lowers its payload type to a private closed
+type family @M.$lambda:...:0-sigma x@. When @P@ is a @foreach@ function type
+(or a user type family reduces to one), unpacking @Pair x k@ gives @k@ that
+unreduced family application as its type. Without reducing the head before
+argument instantiation, 'tcInstFunWithPrefix' falls through to
+'matchActualFunTy', which creates an ordinary arrow and fails to unify it with
+the @DepFunTy@.
+
+'tcReduceDepFunFamHead' normalises a leading type-family application via
+'tcRewriteFamilyAxioms' when arguments are present and accepts the reduction
+only if the reduced type exposes a 'DepFunTy' or 'DepDictTy' quantifier.
+Calling it in 'tcPrepareNativeQLApp' switches Quick Look off and casts the
+function head before instantiation; calling it in 'tcInstFunWithPrefix' handles
+intermediate family results and non-Quick-Look calls. Ordinary type families
+that reduce to non-dependent arrows are left to 'matchActualFunTy'.
+-}
 
 tcAllInvisTvsInArgs :: Type -> [HsExprArg 'TcpRn] -> Bool
 tcAllInvisTvsInArgs sigma0 args0 =
@@ -4515,7 +4570,14 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
      = do { fun_ty' <- case do_ql of
               NoQL | pos > 1 || not (null acc) -> zonkAppTypeIfNeeded fun_ty
               _ -> return fun_ty
-          ; go1 plan fun_orig pos acc fun_ty' args }
+          ; mb_fam <- if fun_is_out_of_scope || null args
+                      then return Nothing
+                      else tcReduceDepFunFamHead fun_lspan fun_orig fun_ty'
+          ; case mb_fam of
+              Just (fam_co, fam_ty) ->
+                go1 plan fun_orig pos (addArgWrap (mkWpCastN fam_co) acc) fam_ty args
+              Nothing ->
+                go1 plan fun_orig pos acc fun_ty' args }
 
     written_prefix_arg (ETypeArg { ea_loc_span = loc })
       = not (isGeneratedSrcSpan (locA loc))

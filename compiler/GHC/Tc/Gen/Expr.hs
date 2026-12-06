@@ -50,6 +50,7 @@ import GHC.Tc.Gen.Match( tcBody, tcScopedRuntimeBody, tcLambdaMatches, tcExprCas
                        , matchImplicitPayloadPatM
                        , tcGRHSNE, tcDoStmts )
 import GHC.Tc.Instance.Family ( tcGetFamInstEnvs )
+import GHC.Tc.Solver ( tcRewriteFamilyAxioms )
 import GHC.Tc.Zonk.TcType
 import GHC.Tc.Utils.TcMType
 import GHC.Tc.Utils.TcType as TcType
@@ -77,6 +78,7 @@ import GHC.Core.TyCon
 import GHC.Core.Type
 import GHC.Core.TyCo.Rep (Type(AppTy, CastTy, DepDictTy, DepFunTy, ExistsTy, ForAllTy, FunTy, TermAppTy, TermVarTy, TyConApp, TyVarTy))
 import GHC.Core.Coercion
+import GHC.Core.Reduction ( Reduction(..) )
 import GHC.Core.Predicate( decomposeIPPred, getEqPredTys_maybe, mkNomEqPred )
 
 import GHC.Types.Basic
@@ -275,14 +277,38 @@ tcPolyExprCheck :: HsExpr GhcRn
 -- See Note [Skolemisation overview] in GHC.Tc.Utils.Unify
 
 tcPolyExprCheck expr res_ty
-  | any (\(ma, _) -> not (ma `tcEqType` unmatchableDataConTy)) expected_bndrs
-  , case res_ty of
-      Left{}  -> True
-      Right{} -> bare_variable expr
-  = tc_existing_value expr
+  | Left ty <- res_ty
+  , is_lam_expr expr
+  , Just (fam, _) <- tcSplitTyConApp_maybe ty
+  , isTypeFamilyTyCon fam
+  = do { loc_ct <- getCtLocM (exprCtOrigin expr) (Just TypeLevel)
+       ; Reduction fam_co fam_ty <- tcRewriteFamilyAxioms loc_ct ty
+       ; if not (isReflCo fam_co) && exposes_dep_lam fam_ty
+         then mkHsWrap (mkWpCastN (mkSymCo fam_co)) <$> tcPolyExprCheck expr (Left fam_ty)
+         else tc_poly_expr_check }
   | otherwise
-  = tc_skolemise expr
+  = tc_poly_expr_check
   where
+    is_lam_expr (HsPar _ (L _ e)) = is_lam_expr e
+    is_lam_expr HsLam{}           = True
+    is_lam_expr _                 = False
+
+    exposes_dep_lam sigma = case coreFullView sigma of
+      DepFunTy{}         -> True
+      DepDictTy{}        -> True
+      ForAllTy _ _ body  -> exposes_dep_lam body
+      FunTy _ _ _ _ body -> exposes_dep_lam body
+      _                  -> False
+
+    -- See Note [Reducing type-family heads of dependent applications] in GHC.Tc.Gen.App.
+    tc_poly_expr_check
+      | any (\(ma, _) -> not (ma `tcEqType` unmatchableDataConTy)) expected_bndrs
+      , case res_ty of
+          Left{}  -> True
+          Right{} -> bare_variable expr
+      = tc_existing_value expr
+      | otherwise
+      = tc_skolemise expr
     expected_ty = case res_ty of
       Left ty   -> ty
       Right sig -> idType (sig_bndr sig)
