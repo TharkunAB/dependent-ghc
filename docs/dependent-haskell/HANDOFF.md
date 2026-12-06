@@ -1,11 +1,45 @@
 # Syntactic unification handoff
 
-**Updated on 2026-12-06.** The branch is `syntactic-unification` in
-`TharkunAB/dependent-ghc`. It merges `dependent-haskell` (`3d21de8fc5`) at
-`095a29219b` (strictly fast-forward from `ad7147f9c8`). Stage 2 (`-O1`),
-Haddock, and all GHC API test consumers compile and pass the focused,
-renamer, required-type-argument, printer, GHC API, and dependent suites.
-This branch has not yet passed the complete GHC testsuite.
+**Status (2026-12-06): Parked, waiting on upstream GHC #25121 decisions.**
+The branch is `syntactic-unification` in `TharkunAB/dependent-ghc`. It merges
+`dependent-haskell` (`3d21de8fc5`) at `095a29219b` (strictly fast-forward from
+`ad7147f9c8`) and completes all non-breaking `#24159` and `#25121` alignments
+(`44` matching and `16` mismatching comparisons in `T25121_status`, `.hi`-free).
+Stage 2 (`-O1`), Haddock, and all GHC API test consumers compile and pass the
+focused, renamer, required-type-argument, printer, GHC API, and dependent
+suites. This branch has not yet passed the complete GHC testsuite.
+
+## Why this branch is parked (upstream decision blockers)
+
+Every remaining mismatch in `T25121_status` (detailed in [Roadmap gap](#roadmap-gap)
+below) requires a public `Language.Haskell.Syntax` or GHC API breaking change
+that only pays off once upstream GHC `#25121` settles the merged AST design:
+
+1. **Promotion tick representation (`7` mismatches):** Upstream `#25121` has not
+   settled whether ticks use a dedicated `HsPromoted` wrapper or `PromotionFlag`
+   plus `EpToken "'"` fields directly on `HsVar`, `ExplicitList`, and
+   `ExplicitTuple`. Changing those constructors now would break GHC API and
+   ExactPrint consumers twice if upstream picks the other form.
+2. **Wildcard and tuple-section wrappers (`3` mismatches):** Aligning
+   `HsAppKindTy`, `HsKindSig`, and `HsExplicitTupleTy` with `HsWildCardBndrs`
+   and `HsTupArg` + `Boxity` changes core `Language.Haskell.Syntax` constructor
+   arities while wildcard scope and tuple-section semantics still differ between
+   types and terms.
+3. **Polymorphic `IsPass p` `HsType` helpers (`3` mismatches):** Setting
+   `XOpTy GhcTc` and `XFunTy GhcTc` to `DataConCantHappen` narrows public
+   `GHC.Hs.Utils` builders (`nlHsFunTy`, `mkHsOpTy`, `nlHsAppKindTy`,
+   `nlHsTyConApp`) away from unconstrained `IsPass p =>`.
+4. **Expression-renamer metadata (`2` mismatches) and recursive AST identity (`1` mismatch):**
+   `Fixity` on `XOpApp GhcRn`, `Maybe HsAppTypeSource` on `XAppTypeE GhcRn`,
+   and `LHsExpr` vs `LHsType` in `XUntypedSplice GhcRn` depend directly on how
+   renaming and the merged `HsExpr`/`HsType` type are structured.
+
+**When to resume or merge:**
+- Resume `#25121` AST alignment once upstream GHC settles items (1)–(2).
+- The 22 existing commits on this branch are `.hi`-free and non-breaking, so
+  they can be rebased onto `dependent-haskell` and verified through the complete
+  GHC testsuite independently whenever the `#24159` reflected `TypeRep` RHS
+  forms are needed.
 
 ## What works from source
 
