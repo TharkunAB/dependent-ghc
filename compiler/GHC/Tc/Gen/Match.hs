@@ -69,6 +69,7 @@ import GHC.Tc.Gen.Head( tcCheckId )
 import GHC.Tc.Utils.TcMType
 import GHC.Tc.Utils.TcType
 import GHC.Tc.Gen.Bind
+import GHC.Tc.Gen.SourceTable ( sourceTableFamilyAppUse )
 import GHC.Tc.Utils.Concrete ( hasFixedRuntimeRep_syntactic )
 import GHC.Tc.Utils.Unify
 import GHC.Tc.Types.Origin
@@ -1502,64 +1503,78 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
                               else pure False
       if not (existing_trigger || metadata_trigger)
         then pure Nothing
-        else setSrcSpanA loc $ do
-          check_common_preconditions
-          constructors <- resolve_case_rows (Scaled ManyTy domain) False False
-          dflags <- getDynFlags
-          unless (all (== Breakpoints) (ticks_passes (initTicksConfig dflags))
-                  && not (sccProfilingEnabled dflags)) $
-            failWithTc (TcRnRetainedQuantificationError RetainedCallInstrumentation)
-          alias <- newSysLocalId (fsLit "call_index") ManyTy domain
-          proof <- newEvVar (mkNomEqPred (TermVarTy alias) call_ty)
-          let alias_co = mkSymCo (mkCoVarCo proof)
-              transport ty = do
-                Reduction fam_co fam_ty <- family_view ty
-                mkTransCo fam_co <$> tcRetainedCallCoercion call_ty alias_co fam_ty
-          result_co   <- if kind_dependent result_ty then pure (mkNomReflCo result_ty)
-                         else transport result_ty
-          capture_cos <- mapM (transport . varType) captures
-          given_cos   <- mapM (transport . varType) givens
-          motive_idx  <- newSysLocalId (fsLit "call_motive") ManyTy domain
-          let in_scope = mkInScopeSetList
-                (alias : motive_idx : tyCoVarsOfTypesList
-                  (call_ty : result_ty : map varType (givens ++ captures)))
-              subst0     = Subst.mkIdSubst in_scope (unitVarEnv alias (Var motive_idx))
-              generalize = Subst.substTy subst0 . pSnd . coercionKind
-          motive_proof     <- newEvVar (mkNomEqPred (TermVarTy motive_idx) call_ty)
-          old_dictionaries <- newEvVars (map generalize given_cos)
-          shared_names     <- mapM (newSysName . nameOccName . idName) captures
-          let dictionaries = motive_proof : old_dictionaries
-              aliases_of c = nub (idName c : [nm | (nm, u) <- resolved_caps, u == c])
-              lex_env      = (Nothing, [(aliases_of c, sh_nm) | (c, sh_nm) <- zip captures shared_names])
-              matches'     = prepare_motive_alts (Just (fun, indices)) False shared_names constructors
-              pat_tys      = map (mkCheckExpFunPatTy . Scaled ManyTy)
-                               (domain : map varType dictionaries ++ map generalize capture_cos)
-              plan         = RetainedConIndex motive_idx
-                             : map RetainedConDict dictionaries
-                             ++ map (const RetainedConValue) captures
-          checked <- tcRetainedConEntryWithEnv lex_env [] pat_tys plan
-                       (mkCheckExpType (generalize result_co)) matches'
-          strict <- xoptM LangExt.Strict
-          mapM_ (tcEmitBindingUsage . singleUsageUE) captures
-          let protect_row (L rloc row@(Match { m_pats = L ploc (first : rest) }))
-                = L rloc (row { m_pats = L ploc (first : map (noLocA . LazyPat noExtField) rest) })
-              protect_row row = row
-              checked' | strict, MG { mg_alts = L gloc rows } <- checked
-                       = checked { mg_alts = L gloc (map protect_row rows) }
-                       | otherwise = checked
-              motive     = HsLam noAnn LamCases checked'
-              alias_arg  = noLocA (HsVar noExtField (noLocA alias))
-              ev_args    = zipWith (\g co -> if isCoVar g
-                                             then evCoercion (mkCoCast (mkCoVarCo g) (mkSubCo co))
-                                             else evCast (Var g) (mkSubCo co))
-                                   givens given_cos
-              with_ev    = mkHsWrap (mkWpEvApps (evCoercion (mkCoVarCo proof) : ev_args))
-                             (HsApp noExtField (noLocA motive) alias_arg)
-              cap_args   = zipWith (\v co -> mkLHsWrapCo co (noLocA (HsVar noExtField (noLocA v))))
-                                   captures capture_cos
-              applied    = foldl' (\f a -> HsApp noExtField (noLocA f) a) with_ev cap_args
-              transported = mkHsWrapCo (mkSymCo result_co) applied
-          pure (Just (XExpr (NativeCaseAlias scrut alias proof result_ty (noLocA transported))))
+        else do
+          -- Record the source table before emitting NativeCaseAlias so
+          -- pruneUnusedIndexedLookups retains the local table and its owner's
+          -- SourceTableId, and reject rule-rewritten tables cleanly.
+          table_ok <- case call_ty of
+            TyConApp table args
+              | isJust (sourceTableTermOcc (nameOccName (tyConName table)))
+              -> if existing_trigger
+                   then True <$ setSrcSpanA loc (sourceTableFamilyAppUse table args)
+                   else tryTcDiscardingErrs (pure False)
+                          (True <$ setSrcSpanA loc (sourceTableFamilyAppUse table args))
+            _ -> pure True
+          if not table_ok
+            then pure Nothing
+            else setSrcSpanA loc $ do
+              check_common_preconditions
+              constructors <- resolve_case_rows (Scaled ManyTy domain) False False
+              dflags <- getDynFlags
+              unless (all (== Breakpoints) (ticks_passes (initTicksConfig dflags))
+                      && not (sccProfilingEnabled dflags)) $
+                failWithTc (TcRnRetainedQuantificationError RetainedCallInstrumentation)
+              alias <- newSysLocalId (fsLit "call_index") ManyTy domain
+              proof <- newEvVar (mkNomEqPred (TermVarTy alias) call_ty)
+              let alias_co = mkSymCo (mkCoVarCo proof)
+                  transport ty = do
+                    Reduction fam_co fam_ty <- family_view ty
+                    mkTransCo fam_co <$> tcRetainedCallCoercion call_ty alias_co fam_ty
+              result_co   <- if kind_dependent result_ty then pure (mkNomReflCo result_ty)
+                             else transport result_ty
+              capture_cos <- mapM (transport . varType) captures
+              given_cos   <- mapM (transport . varType) givens
+              motive_idx  <- newSysLocalId (fsLit "call_motive") ManyTy domain
+              let in_scope = mkInScopeSetList
+                    (alias : motive_idx : tyCoVarsOfTypesList
+                      (call_ty : result_ty : map varType (givens ++ captures)))
+                  subst0     = Subst.mkIdSubst in_scope (unitVarEnv alias (Var motive_idx))
+                  generalize = Subst.substTy subst0 . pSnd . coercionKind
+              motive_proof     <- newEvVar (mkNomEqPred (TermVarTy motive_idx) call_ty)
+              old_dictionaries <- newEvVars (map generalize given_cos)
+              shared_names     <- mapM (newSysName . nameOccName . idName) captures
+              let dictionaries = motive_proof : old_dictionaries
+                  aliases_of c = nub (idName c : [nm | (nm, u) <- resolved_caps, u == c])
+                  lex_env      = (Nothing, [(aliases_of c, sh_nm) | (c, sh_nm) <- zip captures shared_names])
+                  matches'     = prepare_motive_alts (Just (fun, indices)) False shared_names constructors
+                  pat_tys      = map (mkCheckExpFunPatTy . Scaled ManyTy)
+                                   (domain : map varType dictionaries ++ map generalize capture_cos)
+                  plan         = RetainedConIndex motive_idx
+                                 : map RetainedConDict dictionaries
+                                 ++ map (const RetainedConValue) captures
+              checked <- tcRetainedConEntryWithEnv lex_env [] pat_tys plan
+                           (mkCheckExpType (generalize result_co)) matches'
+              strict <- xoptM LangExt.Strict
+              mapM_ (tcEmitBindingUsage . singleUsageUE) captures
+              let protect_row (L rloc row@(Match { m_pats = L ploc (first : rest) }))
+                    = L rloc (row { m_pats = L ploc (first : map (noLocA . LazyPat noExtField) rest) })
+                  protect_row row = row
+                  checked' | strict, MG { mg_alts = L gloc rows } <- checked
+                           = checked { mg_alts = L gloc (map protect_row rows) }
+                           | otherwise = checked
+                  motive     = HsLam noAnn LamCases checked'
+                  alias_arg  = noLocA (HsVar noExtField (noLocA alias))
+                  ev_args    = zipWith (\g co -> if isCoVar g
+                                                 then evCoercion (mkCoCast (mkCoVarCo g) (mkSubCo co))
+                                                 else evCast (Var g) (mkSubCo co))
+                                       givens given_cos
+                  with_ev    = mkHsWrap (mkWpEvApps (evCoercion (mkCoVarCo proof) : ev_args))
+                                 (HsApp noExtField (noLocA motive) alias_arg)
+                  cap_args   = zipWith (\v co -> mkLHsWrapCo co (noLocA (HsVar noExtField (noLocA v))))
+                                       captures capture_cos
+                  applied    = foldl' (\f a -> HsApp noExtField (noLocA f) a) with_ev cap_args
+                  transported = mkHsWrapCo (mkSymCo result_co) applied
+              pure (Just (XExpr (NativeCaseAlias scrut alias proof result_ty (noLocA transported))))
   where
     -- Does the case use a value or a type variable whose type satisfies p,
     -- or is the result type such a type?
