@@ -128,6 +128,11 @@ test('ExprSigToken',
       extra_files(['ExprSigTokenInput.hs']),
       extra_run_opts(f'"{config.libdir}"')],
      compile_and_run, ['-Wall -Werror -package ghc'])
+test('ExprParToken',
+     [only_ways(['normal']), req_th, req_rts_linker,
+      extra_files(['ExprParTokenInput.hs']),
+      extra_run_opts(f'"{config.libdir}"')],
+     compile_and_run, ['-Wall -Werror -package ghc'])
 test('T24386', [extra_run_opts(f'"{config.libdir}"')], compile_and_run, ['-package ghc'])
 test('T27240', [extra_run_opts(f'"{config.libdir}"')], compile_and_run, ['-package ghc'])
 test('T27273', [extra_run_opts(f'"{config.libdir}"')],

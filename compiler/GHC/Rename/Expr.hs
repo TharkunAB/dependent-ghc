@@ -448,17 +448,17 @@ rnExpr (HsUntypedSplice _ splice) = rnUntypedSpliceExpr splice
 ---------------------------------------------
 --      Sections
 -- See Note [Parsing sections] in GHC.Parser
-rnExpr (HsPar _ (L loc (section@(SectionL {}))))
+rnExpr (HsPar tok (L loc (section@(SectionL {}))))
   = do  { (section', fvs) <- rnSection section
-        ; return (HsPar noExtField (L loc section'), fvs) }
+        ; return (HsPar tok (L loc section'), fvs) }
 
-rnExpr (HsPar _ (L loc (section@(SectionR {}))))
+rnExpr (HsPar tok (L loc (section@(SectionR {}))))
   = do  { (section', fvs) <- rnSection section
-        ; return (HsPar noExtField (L loc section'), fvs) }
+        ; return (HsPar tok (L loc section'), fvs) }
 
-rnExpr (HsPar _ e)
+rnExpr (HsPar tok e)
   = do  { (e', fvs_e) <- rnLExpr e
-        ; return (HsPar noExtField e', fvs_e) }
+        ; return (HsPar tok e', fvs_e) }
 
 rnExpr expr@(SectionL {})
   = do  { addErr (sectionErr expr); rnSection expr }
@@ -850,14 +850,14 @@ rnTypeCaseMatchesMaybe scrut matches@(MG { mg_alts = L lm alts, mg_ext = (origin
 
 -- | Convert a top-level runtime `Type` case pattern into a surface type.
 patToHsTypeTopPs :: LPat GhcPs -> Maybe (LHsType GhcPs)
-patToHsTypeTopPs (L l (ParPat _ inner))     = L l . HsParTy noAnn <$> patToHsTypeTopPs inner
+patToHsTypeTopPs (L l (ParPat tok inner))     = L l . HsParTy tok <$> patToHsTypeTopPs inner
 patToHsTypeTopPs (L _ (EmbTyPat _ (HsTP _ t))) = Just t
 patToHsTypeTopPs pat                        = patToHsTypePs pat
 
 -- | Convert a nested runtime `Type` case subpattern into a surface type.
 patToHsTypePs :: LPat GhcPs -> Maybe (LHsType GhcPs)
 patToHsTypePs (L l pat) = case pat of
-  ParPat _ inner -> L l . HsParTy noAnn <$> patToHsTypePs inner
+  ParPat tok inner -> L l . HsParTy tok <$> patToHsTypePs inner
   VarPat _ (L vl rdr) ->
     let tv_rdr = fromMaybe rdr (promoteRdrName rdr)
     in Just (L (l2l vl) (HsTyVar noAnn NotPromoted (L vl tv_rdr)))

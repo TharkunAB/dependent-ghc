@@ -1342,7 +1342,7 @@ tcPatToExpr ps_name args pat = go pat
         = return $ mkHsVar (L l var)
         | otherwise
         = invalidRhs (PatSynUnboundVar var)
-    go1 (ParPat _ pat) = fmap (HsPar noExtField) (go pat)
+    go1 (ParPat _ pat) = fmap (HsPar noAnn) (go pat)
     go1 (ListPat _ pats)
       = do { exprs <- mapM go pats
            ; return $ ExplicitList noExtField exprs }

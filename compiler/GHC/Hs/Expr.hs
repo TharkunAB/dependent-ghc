@@ -265,9 +265,7 @@ type instance XNegApp        GhcPs = EpToken "-"
 type instance XNegApp        GhcRn = NoExtField
 type instance XNegApp        GhcTc = NoExtField
 
-type instance XPar           GhcPs = (EpToken "(", EpToken ")")
-type instance XPar           GhcRn = NoExtField
-type instance XPar           GhcTc = NoExtField
+type instance XPar           (GhcPass _) = (EpToken "(", EpToken ")")
 
 type instance XExplicitTuple GhcPs = AnnParen
 type instance XExplicitTuple GhcRn = NoExtField
@@ -1330,12 +1328,7 @@ hsExprNeedsParens prec = go
 
 -- | Parenthesize an expression without token information
 gHsPar :: forall p. IsPass p => LHsExpr (GhcPass p) -> HsExpr (GhcPass p)
-gHsPar e = HsPar x e
-  where
-    x = case ghcPass @p of
-      GhcPs -> noAnn
-      GhcRn -> noExtField
-      GhcTc -> noExtField
+gHsPar e = HsPar noAnn e
 
 -- | @'parenthesizeHsExpr' p e@ checks if @'hsExprNeedsParens' p e@ is true,
 -- and if so, surrounds @e@ with an 'HsPar'. Otherwise, it simply returns @e@.

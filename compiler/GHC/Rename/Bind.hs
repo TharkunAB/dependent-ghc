@@ -805,10 +805,10 @@ rnBind _ (VarBind { var_ext = x }) = dataConCantHappen x
 -- @rnExpr (HsPar _ SectionL/SectionR)@.
 rnLExprWithInvisSlots :: Maybe [(VisArity, [Bool])]
                       -> LHsExpr GhcPs -> RnM (LHsExpr GhcRn, FreeNames)
-rnLExprWithInvisSlots slots (L l (HsPar _ inner))
+rnLExprWithInvisSlots slots (L l (HsPar tok inner))
   | has_lam inner = do
       (inner', fvs) <- rnLExprWithInvisSlots slots inner
-      pure (L l (HsPar noExtField inner'), fvs)
+      pure (L l (HsPar tok inner'), fvs)
   where
     has_lam (L _ (HsPar _ e)) = has_lam e
     has_lam (L _ HsLam{})     = True

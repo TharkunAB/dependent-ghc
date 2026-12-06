@@ -216,7 +216,7 @@ type family XRetainedTc (p :: TcPass) where
 
 data QLFlag = DoQL | NoQL
 
-data EWrap = EPar    HsExprLoc
+data EWrap = EPar    (XPar GhcRn) HsExprLoc
            | EExpand HsExprLoc HsCtxt
            | EHsWrap HsWrapper
 
@@ -254,7 +254,7 @@ getFunSrcSpan (ETypeArg { ea_loc_span = l }    : _)    = return (locA l)
 getFunSrcSpan (EValArg  { ea_loc_span = l }    : _)    = return (locA l)
 getFunSrcSpan (ERetainedArg { ea_loc_span = l } : _)   = return (locA l)
 getFunSrcSpan (EPrag l _                       : _)    = return (locA l)
-getFunSrcSpan (EWrap (EPar l)                  : _)    = return (locA l)
+getFunSrcSpan (EWrap (EPar _ l)                : _)    = return (locA l)
 getFunSrcSpan (EWrap (EExpand l _)             : _)    = return (locA l)
 getFunSrcSpan (EWrap (EHsWrap {})              : args) = getFunSrcSpan args
 
@@ -308,7 +308,7 @@ pprArgInst (EValArgQL { eaql_tc_fun = fun, eaql_args = args, eaql_res_rho = ty})
        2 (vcat [ vcat (map pprArgInst args), text "ea_ql_ty:" <+> ppr ty ])
 
 instance Outputable EWrap where
-  ppr (EPar _)      = text "EPar"
+  ppr (EPar _ _)    = text "EPar"
   ppr (EHsWrap w)   = text "EHsWrap" <+> ppr w
   ppr (EExpand _ _) = text "EExpand"  -- No Outputable instance for HsCtxt yet
 
@@ -326,7 +326,7 @@ instance Outputable EWrap where
 splitHsApps :: HsExpr GhcRn -> TcM (HsExpr GhcRn, [HsExprArg 'TcpRn])
 splitHsApps e = go e []
   where
-    go (HsPar _ (L l fun))        args = go fun (EWrap (EPar l)   : args)
+    go (HsPar tok (L l fun))      args = go fun (EWrap (EPar tok l) : args)
     go (HsPragE _ p (L l fun))    args = go fun (EPrag      l p   : args)
     go (HsAppType source (L l fun) ty) args = go fun (mkETypeArg l source ty : args)
     go (HsApp _ (L l fun) arg)    args = go fun (mkEValArg  l arg : args)
@@ -356,8 +356,8 @@ rebuildHsApps fun (arg : args)
         -> rebuildHsApps (XExpr (RetainedAppTc vis ty (L l fun) arg)) args
       EPrag l p
         -> rebuildHsApps (HsPragE noExtField p (L l fun)) args
-      EWrap (EPar l)
-        -> rebuildHsApps (HsPar noExtField (L l fun)) args
+      EWrap (EPar tok l)
+        -> rebuildHsApps (HsPar tok (L l fun)) args
       EWrap (EExpand l o)
         -> rebuildHsApps (XExpr (ExpandedThingTc (HSE o (L l fun)))) args
       EWrap (EHsWrap wrap)

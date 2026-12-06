@@ -401,9 +401,9 @@ rnRetainedGadtSuffix doc = rnRetainedSigTypeWith (mkTyKiEnv doc TypeLevel RnGadt
 -- | Preserve the splice continuation while traversing a retained telescope.
 rnRetainedSigTypeWith :: RnTyKiEnv -> LHsType GhcPs
                      -> RnM (LHsType GhcRn, FreeNames)
-rnRetainedSigTypeWith env (L loc (HsParTy _ body))
+rnRetainedSigTypeWith env (L loc (HsParTy tok body))
   = do { (body', fvs) <- rnRetainedSigTypeWith env body
-       ; pure (L loc (HsParTy noAnn body'), fvs) }
+       ; pure (L loc (HsParTy tok body'), fvs) }
 rnRetainedSigTypeWith env (L loc (HsQualTy _ ctxt body))
   = setSrcSpanA loc $
     do { (ctxt', ctxt_fvs) <- rnTyKiContext env ctxt
@@ -1137,9 +1137,9 @@ rnHsTyKi env ty@(HsOpTy _ lhs op rhs) = do
   (result, fvs) <- rnHsOpTy env False ty lhs op rhs
   return (finishOpTy result, fvs)
 
-rnHsTyKi env (HsParTy _ ty)
+rnHsTyKi env (HsParTy tok ty)
   = do { (ty', fvs) <- rnLHsTyKi env ty
-       ; return (HsParTy noAnn ty', fvs) }
+       ; return (HsParTy tok ty', fvs) }
 
 rnHsTyKi env (HsFunTy u mult ty1 ty2)
   -- See Note [Late GADT field annotations].
@@ -2097,9 +2097,9 @@ rnHsAppTy env (eligible, has_sym) fun arg = do
                     then rnHsDataHeraldTyVar DataHeraldCallOperand env tv name
                     else rnHsTyVar lookupTypeCallOperandRn env tv NotPromoted name
       return (L l tv', fvs)
-    rn_operand (L l (HsParTy _ ty)) = do
+    rn_operand (L l (HsParTy tok ty)) = do
       (ty', fvs) <- rn_operand ty
-      return (L l (HsParTy noAnn ty'), fvs)
+      return (L l (HsParTy tok ty'), fvs)
     rn_operand ty = rnLHsTyKi env ty
 
 {- Note [Unquoted constructors in symbolic source operands]
@@ -2140,9 +2140,9 @@ rnLHsAppHead env state (L l (HsAppKindTy _ ty k)) = setSrcSpanA l $ do
   (ty', fvs1) <- rnLHsAppHead env state ty
   (k', fvs2) <- rnLHsTyKi (env { rtke_level = KindLevel }) k
   return (L l (HsAppKindTy noExtField ty' k'), fvs1 `plusFN` fvs2)
-rnLHsAppHead env state (L l (HsParTy _ ty)) = do
+rnLHsAppHead env state (L l (HsParTy tok ty)) = do
   (ty', fvs) <- rnLHsAppHead env state ty
-  return (L l (HsParTy noAnn ty'), fvs)
+  return (L l (HsParTy tok ty'), fvs)
 rnLHsAppHead env _ ty = rnLHsTyKi env ty
 
 -- | Permit unqualified local closed evaluation outside type synonym declarations,

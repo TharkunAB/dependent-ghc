@@ -28,9 +28,7 @@ X(Var) mismatch
   >>> NoExtField
   <<< EpToken "'"
 X(LitE) match = NoExtField
-X(Par) mismatch
-  >>> NoExtField
-  <<< ((EpToken "("),(EpToken ")"))
+X(Par) match = ((EpToken "("),(EpToken ")"))
 X(App) match = NoExtField
 X(AppTypeE) mismatch
   >>> Maybe HsAppTypeSource
@@ -56,9 +54,7 @@ X(Var) mismatch
   >>> NoExtField
   <<< EpToken "'"
 X(LitE) match = NoExtField
-X(Par) mismatch
-  >>> NoExtField
-  <<< ((EpToken "("),(EpToken ")"))
+X(Par) match = ((EpToken "("),(EpToken ")"))
 X(App) match = NoExtField
 X(AppTypeE) mismatch
   >>> Type

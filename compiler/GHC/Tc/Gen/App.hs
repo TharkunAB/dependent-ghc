@@ -1242,7 +1242,7 @@ tcOrdinaryApp rn_expr rn_fun rn_args exp_res_ty = do
       runAppUnpackScopeIf may_unpack exp_res_ty $ \mb_root_st inner_exp ->
         tcOrdinaryAppHead mb_root_st [] rn_expr rn_head tc_fun0 fun_sigma rn_args inner_exp
   where
-    is_par_wrap (EWrap (EPar _)) = True
+    is_par_wrap (EWrap (EPar _ _)) = True
     is_par_wrap _                = False
 
 -- | Unpack a checked nullary expression (bare variable or parenthesised head)
@@ -1282,8 +1282,8 @@ tcUnpackNullaryHead cur_st rn_expr rn_head@(rn_fun, fun_lspan) tc_fun0 fun_sigma
           wrap <- tcSubTypeSigma (exprCtOrigin rn_expr) GenSigCtxt (varType payload_id) exp_rho
           let unpacked = mkHsWrap wrap (mkHsVar (noLocA payload_id))
           pure $ foldl' (\e arg -> case arg of
-                                     EWrap (EPar _) -> gHsPar (L (noAnnSrcSpan fun_lspan) e)
-                                     _              -> e)
+                                     EWrap (EPar tok _) -> HsPar tok (L (noAnnSrcSpan fun_lspan) e)
+                                     _                  -> e)
                         unpacked rn_args
 
 tcOrdinaryAppHead
@@ -1971,7 +1971,7 @@ tcExistsPack rn_expr args expected
            _ -> failWithTc (TcRnExistsPack ExistsPackArguments) }
   where
     filter_not_parens = filter $ \case
-      EWrap (EPar _) -> False
+      EWrap (EPar _ _) -> False
       _ -> True
 
     check_pack_payload schema binder body witness_src payload
@@ -6659,9 +6659,9 @@ tcCheckRetainedFunctionArgM domain arg = setSrcSpanA (getLoc arg) $
               pure (core_arg, arg_tc)
             _ -> unsupported
     _
-      | L ploc (HsPar _ inner) <- arg -> do
+      | L ploc (HsPar tok inner) <- arg -> do
           (core_arg, inner_tc) <- tcCheckRetainedFunctionArgM domain inner
-          pure (core_arg, L ploc (HsPar noExtField inner_tc))
+          pure (core_arg, L ploc (HsPar tok inner_tc))
       | L eloc (XExpr (ExpandedThingRn (HSE ctxt inner))) <- arg ->
           case ctxt of
             ExprCtxt (SectionL _ lhs_rn op_rn) -> do
@@ -7235,9 +7235,9 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
                  -> TcM (Core.CoreExpr, LHsExpr GhcTc)
     resolve_expr env m_here expected later original@(L loc expr)
       = setSrcSpanA loc $ case expr of
-          HsPar _ inner -> do
+          HsPar tok inner -> do
             (core, inner_tc) <- resolve_with_args env m_here expected later inner
-            return (core, L loc (HsPar noExtField inner_tc))
+            return (core, L loc (HsPar tok inner_tc))
           XExpr (ExpandedThingRn (HSE ctxt inner)) -> do
             mb_dot <- case ctxt of
               ExprCtxt (HsGetField _ recv (L _ dfo))
@@ -7591,10 +7591,10 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
 
     resolve_app :: NameEnv Id -> Mult -> Type -> [LHsExpr GhcRn] -> SrcSpanAnnA
                 -> LHsExpr GhcRn -> LHsExpr GhcRn -> TcM (Core.CoreExpr, LHsExpr GhcTc)
-    resolve_app env m_here expected later app_loc (L ploc (HsPar _ fun)) arg = do
+    resolve_app env m_here expected later app_loc (L ploc (HsPar tok fun)) arg = do
       (core, call_tc) <- resolve_app env m_here expected later app_loc fun arg
       case call_tc of
-        L cloc (HsApp x f_tc a_tc) -> return (core, L cloc (HsApp x (L ploc (HsPar noExtField f_tc)) a_tc))
+        L cloc (HsApp x f_tc a_tc) -> return (core, L cloc (HsApp x (L ploc (HsPar tok f_tc)) a_tc))
         _                          -> return (core, call_tc)
     resolve_app env m_here expected later app_loc (L eloc (XExpr (ExpandedThingRn (HSE ctxt fun)))) arg = do
       (core, call_tc) <- resolve_app env m_here expected later app_loc fun arg
@@ -8825,10 +8825,10 @@ expr_to_type earg =
           | otherwise  = illegal_implicit_tvs bndrs
         unwrap_sig (L ls (HsSig _ HsOuterExplicit{hso_matchability=ma,hso_bndrs=bndrs} body)) =
           return $ L ls (HsForAllTy noExtField (HsForAllInvis noAnn ma bndrs) body)
-    go in_data (L l (HsPar _ e)) =
+    go in_data (L l (HsPar tok e)) =
       do { let in_data' = in_data || is_data_herald_par l
          ; t <- go in_data' e
-         ; return (L l (HsParTy noAnn t)) }
+         ; return (L l (HsParTy tok t)) }
     go in_data (L l (HsUntypedSplice splice_result splice))
       | HsUntypedSpliceTop finalizers e <- splice_result
       = do { t <- go in_data (L l e)
@@ -9356,7 +9356,7 @@ type_to_retained_expr wc_ty = do
   go body
   where
     go :: LHsType GhcRn -> TcM (LHsExpr GhcRn)
-    go (L l (HsParTy _ t)) = L l . HsPar noExtField <$> go t
+    go (L l (HsParTy tok t)) = L l . HsPar tok <$> go t
     go (L _ (HsKindSig _ t _)) = go t
     go (L l (HsSpliceTy (HsUntypedSpliceTop _ t) _)) = setSrcSpanA l (go t)
     go (L l (HsTyVar _ _ (L lv (WithUserRdr rdr nm)))) = do
