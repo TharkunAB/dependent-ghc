@@ -13,7 +13,7 @@ Main pass of renamer
 -}
 
 module GHC.Rename.Module (
-        rnSrcDecls, SourceTableUse(..), splitLocalSourceTables, addTcgDUs, findSplice, rnWarningTxt, rnLWarningTxt
+        rnSrcDecls, SourceTableUse(..), localFamInstHeads, splitLocalSourceTables, addTcgDUs, findSplice, rnWarningTxt, rnLWarningTxt
     ) where
 
 import GHC.Prelude hiding ( head )
@@ -777,11 +777,32 @@ localSourceTableBinders tycl_decls binds sigs = do
     closure_wrapper_shape _ = False
 
 -- | Context in which local source-table candidates are scheduled.
--- 'TableInType' carries a predicate validating external 'TyCon' names.
+-- 'TableInType' carries a predicate validating external 'TyCon' names and
+-- a set of external names whose definitions transitively mention a family
+-- with a local instance in the current declaration group.
 -- See Note [Ordering local source tables].
 data SourceTableUse
-  = TableInType (Name -> Bool)
+  = TableInType (Name -> Bool) NameSet
   | TableInTerm
+
+-- | Collect the family heads of all standalone and associated type or data
+-- family instances in a list of renamed 'TyClGroup's.
+-- See Note [Instances in early source-table batches].
+localFamInstHeads :: [TyClGroup GhcRn] -> NameSet
+localFamInstHeads tycls = mkNameSet
+  [ fam
+  | tg <- tycls
+  , L _ inst <- group_instds tg
+  , fam <- inst_fam_heads inst ]
+  where
+    inst_fam_heads TyFamInstD{tfid_inst = TyFamInstDecl{tfid_eqn = FamEqn{feqn_tycon = L _ fam}}} =
+      [fam]
+    inst_fam_heads DataFamInstD{dfid_inst = DataFamInstDecl{dfid_eqn = FamEqn{feqn_tycon = L _ fam}}} =
+      [fam]
+    inst_fam_heads ClsInstD{cid_inst = ClsInstDecl{cid_ext = (_, HsNestedGroup{ ng_tyfam_insts = tfis
+                                                                              , ng_datafam_insts = dfis })}} =
+      [ fam | L _ TyFamInstDecl{tfid_eqn = FamEqn{feqn_tycon = L _ fam}} <- tfis ] ++
+      [ fam | L _ DataFamInstDecl{dfid_eqn = FamEqn{feqn_tycon = L _ fam}} <- dfis ]
 
 {- Note [Instances in early source-table batches]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -836,6 +857,13 @@ body needs Functor (Vec n), so B0 must contain the head of that instance.
   GHC.Tc.TyCl.Instance. B0 does not see the equations of B1. So a Num
   instance stays in B1 when the declaration group has a FromNatural
   equation.
+
+* Type and data family instances stay in B1 (standalone or associated). A B0
+  declaration, source-table candidate, or class instance cannot see those local
+  equations. So any type declaration, candidate, or class instance that
+  mentions a family with a local instance in the declaration group — or an
+  imported declaration whose definition transitively mentions such a family —
+  stays in B1.
 
 * B0 derives the attached deriving clauses of its types when the clauses
   are ready. See Note [Deriving for early source tables] in GHC.Tc.Module.
@@ -996,7 +1024,9 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
         -- See Note [Instances in early source-table batches].
         early_inst inst
           | has_from_natural, isNumInstance inst = Nothing
-          | otherwise = earlyBatchInstance local_binders is_pending_local_table
+          | otherwise = earlyBatchInstance
+                          (local_binders `unionNameSet` blocked_fam_names)
+                          is_pending_local_table
                           (mkNameSet (hsTyClForeignBinders early_type_groups [])) inst
         has_from_natural = any isFromNaturalInstance [ inst | tg <- tycls, inst <- group_instds tg ]
         early_instance_groups =
@@ -1125,12 +1155,21 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
     syn_head k (L _ (HsAppKindTy _ f _)) = syn_head k f
     syn_head k t = (t, k)
 
+    -- Families with a local type or data family instance in this group, plus
+    -- imported names whose definitions transitively mention those families.
+    -- Family instances stay in B1, so B0 declarations and candidates must not
+    -- mention them. See Note [Instances in early source-table batches].
+    blocked_fam_names :: NameSet
+    blocked_fam_names = localFamInstHeads tycls `unionNameSet` case use of
+      TableInType _ ext_blocked -> ext_blocked
+      TableInTerm               -> emptyNameSet
+
     -- Identify movable DataDecl / SynDecl TyClGroups and their transitive local closures.
     local_tycon_names = mkNameSet [tcdName (unLoc d) | tg <- tycls, d <- group_tyclds tg]
-    non_movable_binders = mkNameSet $
-      collectHsValBinders CollNoDictBinders vals ++
-      [ b | tg <- tycls, L _ d <- group_tyclds tg, not (is_data_or_syn d)
-          , b <- hsTyClForeignBinders [TyClGroup emptyNameSet [noLocA d] [] [] []] [] ]
+    non_movable_binders = blocked_fam_names `unionNameSet` mkNameSet
+      (collectHsValBinders CollNoDictBinders vals ++
+       [ b | tg <- tycls, L _ d <- group_tyclds tg, not (is_data_or_syn d)
+           , b <- hsTyClForeignBinders [TyClGroup emptyNameSet [noLocA d] [] [] []] [] ])
       where
         is_data_or_syn DataDecl{tcdModifiers = [], tcdDataDefn = HsDataDefn{dd_ctxt = Nothing}} = True
         is_data_or_syn SynDecl{} = True
@@ -1154,7 +1193,7 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
                         && isEmptyNameSet ((all_refs `minusNameSet` all_bndrs) `intersectNameSet` non_movable_binders)
             ext_ok = case use of
               TableInTerm -> True
-              TableInType ok_ext ->
+              TableInType ok_ext _ ->
                 all ok_ext [ nm | nm <- nameSetElemsStable all_refs
                                 , isTyConName nm
                                 , not (nm `elemNameSet` local_tycon_names) ] ]
@@ -1205,14 +1244,16 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
           guard (not (any (`elemNameSet` local_values) sig_nms))
           guard (not (any is_source_table_nm sig_nms))
           guard (not (nameSetAny bad_rhs_tbl non_val_fvs))
+          guard (not (all_refs `intersectsNameSet` blocked_fam_names))
           let root_idxs = [ idx | nm <- nameSetElemsStable all_refs
                                 , Just idx <- [lookupNameEnv binder_to_tg nm] ]
           (needed_tcs, allowed_bndrs) <- close_movable_tgs root_idxs
           guard (nameSetAll (`elemNameSet` allowed_bndrs) (all_refs `intersectNameSet` local_binders))
           pure needed_tcs
-        TableInType ok_ext -> do
+        TableInType ok_ext _ -> do
           guard (not (any is_source_table_nm sig_nms))
           guard (not (nameSetAny bad_rhs_tbl non_val_fvs))
+          guard (not (all_refs `intersectsNameSet` blocked_fam_names))
           let ext_sig_tcs = [ nm | nm <- sig_nms
                                  , isTyConName nm
                                  , not (nm `elemNameSet` local_tycon_names) ]
