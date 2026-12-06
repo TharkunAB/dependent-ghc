@@ -3374,6 +3374,10 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
             , isCoVar cv -> ordinary
           _ -> fields
         val_fields = filter isId ordinary_fields
+        -- Omit equality-evidence fields from SCT patterns and known-constructor
+        -- maps so rebuilt GADT nodes with fresh equality evidence still match.
+        -- See Note [Equality-evidence fields in size-change patterns].
+        size_fields = filter (not . isEqualityEvidence . idType) val_fields
         posOut = case con of
           DataAlt dc | non_pos (dataConTyCon dc) -> bad (NonPositiveType (tyConName (dataConTyCon dc)))
           _ -> mempty
@@ -3394,7 +3398,7 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
                   Just sa | not (non_pos (dataConTyCon dc)) ->
                     let fld_sa = if isNewTyCon (dataConTyCon dc) then sa else ArgElemOf sa
                     in [ (x, fld_sa)
-                       | x <- val_fields
+                       | x <- size_fields
                        , not (isFunLikeType (cc_fam_envs ctx) (idType x))
                        ]
                   _ -> []
@@ -3404,7 +3408,7 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
                   , we_subterms = extendVarEnvList (we_subterms env1) sub_pairs
                   }
             in case scrutVar env scrut of
-                 Just v  -> refine dc val_fields v env_ho
+                 Just v  -> refine dc size_fields v env_ho
                  Nothing -> env_ho
           _ -> env1
 
@@ -3478,11 +3482,12 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
     patArg (SizeCon dc ts ps) = ArgCon dc ts (map patArg ps)
 
     -- The size of an argument, as far as a pattern can describe it.
+    -- See Note [Equality-evidence fields in size-change patterns].
     sizeArgOf :: WalkEnv -> CoreExpr -> SizeArg
     sizeArgOf env e = case collectArgs (stripCasts e) of
       (Var f, args)
         | Just dc <- dataConOf f
-        -> ArgCon dc [] (map (sizeArgOf env) (filter isValArg args))
+        -> ArgCon dc [] (map (sizeArgOf env) (filter isSizeValArg args))
       (Var x, []) ->
         let x' = resolve env x
         in case lookupVarEnv (we_subterms env) x' of
@@ -3498,6 +3503,12 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
         , not (isFunLikeType (cc_fam_envs ctx) (exprType e))
         -> ArgApp root
       _ -> ArgOther
+
+    isSizeValArg :: CoreExpr -> Bool
+    isSizeValArg arg
+      | not (isValArg arg) = False
+      | Coercion _ <- arg  = False
+      | otherwise          = not (isEqualityEvidence (exprType arg))
 
 {- Note [Higher-order structural subterms and Acc]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -4018,6 +4029,28 @@ checkParamFieldPos non_pos visited pos_tvs ty0
 
 disjointVS :: VarSet -> VarSet -> Bool
 disjointVS a b = isEmptyVarSet (intersectVarSet a b)
+
+{- Note [Equality-evidence fields in size-change patterns]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A GADT constructor can carry unlifted equality fields (@a ~# b@, @a ~R# b@)
+or boxed equality-class fields (@a ~ b@, @a ~~ b@, @Coercible a b@). When a
+recursive function matches a GADT node and rebuilds it at a new index with
+fresh equality evidence, the pattern binds the old evidence while the call
+constructs new evidence (such as @Eq# co@ or @Coercion co@).
+
+Both 'walkAlt' (when calling 'refine') and 'sizeArgOf' omit equality-evidence
+fields from 'SizeCon', 'we_known', and 'ArgCon'.
+
+Soundness:
+  * Equality evidence carries only an erased coercion and has no recursive
+    value subterms. It adds a constant size to every node of that constructor,
+    so omitting it preserves the structural order of 'sizeRel'.
+  * Omitting an equality field never turns an equal node into a strictly
+    smaller one: a rebuilt node still requires all remaining fields to relate
+    and at least one argument to decrease strictly.
+  * 'walkExpr' still walks all constructor arguments, including equality
+    evidence, so non-total or unsafe evidence expressions remain rejected.
+-}
 
 {- Note [Peeling equality evidence from node parameters]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
