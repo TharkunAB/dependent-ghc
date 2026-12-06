@@ -1255,3 +1255,6 @@ test('PublicTableBootImportFail',
      [only_ways(['normal']),
       extra_files(['PublicTableBootImportFailBoot.hs-boot', 'PublicTableBootImportFailBoot.hs', 'PublicTableBootImportFailMid.hs', 'PublicTableBootImportFail.hs'])],
      multimod_compile_fail, ['PublicTableBootImportFail', '-v0 -O0'])
+test('RetainedGadtCastConArgFail',
+     [only_ways(['normal']), grep_errmsg(r'(\[GHC-83605\])', [1])],
+     compile_fail, ['-O0'])

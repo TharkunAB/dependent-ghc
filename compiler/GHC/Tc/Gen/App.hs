@@ -45,7 +45,7 @@ import GHC.Tc.Errors.Ppr
 import GHC.Tc.Utils.Monad
 import GHC.Tc.Solver ( simplifyTopWanteds, solveEqualities, tcRewriteFamilyAxioms )
 import GHC.Tc.Solver.Monad ( bumpReductionDepthTcM, matchFamTcM, runTcS, runTcSEqualities )
-import GHC.Tc.Solver.Rewrite ( rewrite, rewriteType, rewriteTyConAppArgsNom )
+import GHC.Tc.Solver.Rewrite ( rewrite, rewriteType )
 import GHC.Tc.Solver.Solve ( solveSimpleGivens )
 import GHC.Tc.Validity ( checkConstrainedSignature )
 import GHC.Tc.Utils.Unify
@@ -7502,23 +7502,43 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
             (core, call_tc) <- apply env m_here loc partial_core partial_tc right
             return (core, L loc (XExpr (ExpandedThingTc (HSE (ExprCtxt expr) call_tc))))
           ExplicitList _ elements
-            | Just [element_ty] <- nativeIndexDataConTyArgs expected nilDataCon
-            -> do { _ <- constructor loc expected [] nilDataCon
-                  ; _ <- constructor loc expected [] consDataCon
-                  ; pairs <- mapM (resolve env m_here element_ty) elements
-                  ; let nil_c = Core.mkConApp nilDataCon [Core.Type element_ty]
+            | null later -> do
+                mb_elem_ty <- case nativeIndexDataConTyArgs expected nilDataCon of
+                  Just [el] -> pure (Just el)
+                  _ -> do
+                    refined <- refine_expected_domain (lexprCtOrigin original) expected
+                    pure $ case nativeIndexDataConTyArgs refined nilDataCon of
+                      Just [el] -> Just el
+                      _         -> Nothing
+                case mb_elem_ty of
+                  Just element_ty -> do
+                    let list_ty = mkListTy element_ty
+                    _ <- constructor loc list_ty [] nilDataCon
+                    _ <- constructor loc list_ty [] consDataCon
+                    pairs <- mapM (resolve env m_here element_ty) elements
+                    let nil_c = Core.mkConApp nilDataCon [Core.Type element_ty]
                         cons_c (v, _) r = Core.mkConApp consDataCon [Core.Type element_ty, v, r]
-                  ; return (foldr cons_c nil_c pairs, L loc (ExplicitList element_ty (map snd pairs))) }
+                    return (foldr cons_c nil_c pairs, L loc (ExplicitList element_ty (map snd pairs)))
+                  Nothing -> unsupported
           ExplicitTuple _ tup_args Boxed
             | null later
-            , Just elem_exprs <- tupArgsPresent_maybe tup_args
-            , let dc = tupleDataCon Boxed (length elem_exprs)
-            , Just elem_tys <- nativeIndexDataConTyArgs expected dc
-            , equalLength elem_exprs elem_tys
-            -> do { _ <- constructor loc expected [] dc
-                  ; pairs <- zipWithM (resolve env m_here) elem_tys elem_exprs
-                  ; let tup_tc = L loc (ExplicitTuple noExtField [Present noExtField e_tc | (_, e_tc) <- pairs] Boxed)
-                  ; return (mkCoreTup (map fst pairs), tup_tc) }
+            , Just elem_exprs <- tupArgsPresent_maybe tup_args -> do
+                let dc = tupleDataCon Boxed (length elem_exprs)
+                mb_elem_tys <- case nativeIndexDataConTyArgs expected dc of
+                  Just tys | equalLength elem_exprs tys -> pure (Just tys)
+                  _ -> do
+                    refined <- refine_expected_domain (lexprCtOrigin original) expected
+                    pure $ case nativeIndexDataConTyArgs refined dc of
+                      Just tys | equalLength elem_exprs tys -> Just tys
+                      _ -> Nothing
+                case mb_elem_tys of
+                  Just elem_tys -> do
+                    let tup_ty = mkTyConApp (dataConTyCon dc) elem_tys
+                    _ <- constructor loc tup_ty [] dc
+                    pairs <- zipWithM (resolve env m_here) elem_tys elem_exprs
+                    let tup_tc = L loc (ExplicitTuple noExtField [Present noExtField e_tc | (_, e_tc) <- pairs] Boxed)
+                    return (mkCoreTup (map fst pairs), tup_tc)
+                  Nothing -> unsupported
           RecordCon { rcon_con = L cloc qcon, rcon_flds = rbinds }
             | null later, isNothing (rec_dotdot rbinds) -> do
                 con_like <- tcLookupConLike qcon
@@ -7621,50 +7641,62 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
            Core.Var v | v /= var_id   -> L loc (HsVar noExtField (L loc_n v))
            _                          -> base
 
+    -- Normalize an expected constructor domain under lexical nominal Givens and
+    -- type-family axioms. The outer cast in 'resolve_with_args' still proves the
+    -- real nominal equality between the constructed type and 'expected'.
+    refine_expected_domain :: CtOrigin -> Type -> TcM Type
+    refine_expected_domain orig dom0 = do
+      dom1 <- tcRetainedDeclaredTypeView dom0
+      givens <- filter (nominal_eq_given . varType) <$> getLexicalGivens
+      if null givens && isFamFreeTy dom1
+        then pure dom1
+        else do
+          loc_ct <- getCtLocM orig (Just TypeLevel)
+          let given_loc = mkGivenLoc (ctLocLevel loc_ct) (getSkolemInfo unkSkol) (ctLocEnv loc_ct)
+          (dom', _) <- runTcS $ do
+            unless (null givens) $ solveSimpleGivens (mkGivens given_loc givens)
+            rewriteType loc_ct dom1
+          pure dom'
+      where
+        nominal_eq_given p
+          | Just (Nominal, _, _) <- getEqPredTys_maybe p = True
+          | Just (cls, _) <- getClassPredTys_maybe p = cls == eqClass || cls == heqClass
+          | otherwise = False
+
     constructor :: SrcSpanAnnA -> Type -> [LHsExpr GhcRn] -> DataCon -> TcM (Core.CoreExpr, LHsExpr GhcTc)
-    constructor loc expected later dc = case nativeIndexDataConTyArgs expected dc of
-      Just univ_tys -> do
-        let user_tvs = dataConUserTyVars dc
-            univ_map = zip (dataConUnivTyVars dc) univ_tys
-        user_tys <- maybe unsupported pure $
-          if user_tvs == dataConUnivTyVars dc
-            then Just univ_tys
-            else traverse (`lookup` univ_map) user_tvs
-        let con_id   | isNewTyCon (dataConTyCon dc) = dataConWrapId dc
-                     | otherwise                    = dataConWorkId dc
-            con_tc   = mkLHsWrap (mkWpTyApps user_tys) (L loc (XExpr (ConLikeTc (RealDataCon dc))))
-            con_core = Core.mkTyApps (Core.Var con_id) univ_tys
-        return (con_core, con_tc)
-      Nothing -> do
-        first <- indexed expected
-        case first of
-          Just pair -> pure (build_con pair)
-          Nothing -> do
-            refined <- tcRetainedDeclaredTypeView expected
-            second <- if refined `eqType` expected then pure Nothing else indexed refined
-            case second of
-              Just pair -> pure (build_con pair)
-              Nothing -> do
-                given_view <- refine_lexical_givens refined
-                if given_view `eqType` refined
-                  then unsupported
-                  else maybe unsupported (pure . build_con) =<< indexed given_view
+    constructor loc expected later dc = do
+      first <- try_domain expected
+      case first of
+        Just pair -> pure pair
+        Nothing -> do
+          refined <- tcRetainedDeclaredTypeView expected
+          second <- if refined `eqType` expected then pure Nothing else try_domain refined
+          case second of
+            Just pair -> pure pair
+            Nothing -> do
+              given_view <- refine_expected_domain (OccurrenceOf (dataConName dc)) refined
+              if given_view `eqType` refined
+                then unsupported
+                else maybe unsupported pure =<< try_domain given_view
       where
         build_con (con_core, user_tys) =
           (con_core, mkLHsWrap (mkWpTyApps user_tys) (L loc (XExpr (ConLikeTc (RealDataCon dc)))))
 
-        refine_lexical_givens dom
-          | Just (tc, args) <- tcSplitTyConApp_maybe dom
-          , all (\a -> isFamFreeTy a && isFamFreeTy (typeKind a)) args = do
-              givens <- filter (nominalBranchEquality . varType) <$> getLexicalGivens
-              if null givens then pure dom else do
-                loc_ct <- getCtLocM (OccurrenceOf (dataConName dc)) (Just TypeLevel)
-                let given_loc = mkGivenLoc (ctLocLevel loc_ct) (getSkolemInfo unkSkol) (ctLocEnv loc_ct)
-                (Reduction _ dom', _) <- runTcS $ do
-                  solveSimpleGivens (mkGivens given_loc givens)
-                  rewriteTyConAppArgsNom loc_ct tc args
-                pure dom'
-          | otherwise = pure dom
+        try_domain dom = case nativeIndexDataConTyArgs dom dc of
+          Just univ_tys -> do
+            let user_tvs = dataConUserTyVars dc
+                univ_map = zip (dataConUnivTyVars dc) univ_tys
+            case (if user_tvs == dataConUnivTyVars dc
+                    then Just univ_tys
+                    else traverse (`lookup` univ_map) user_tvs) of
+              Nothing -> pure Nothing
+              Just user_tys -> do
+                let con_id | isNewTyCon (dataConTyCon dc) = dataConWrapId dc
+                           | otherwise                    = dataConWorkId dc
+                    con_tc   = mkLHsWrap (mkWpTyApps user_tys) (L loc (XExpr (ConLikeTc (RealDataCon dc))))
+                    con_core = Core.mkTyApps (Core.Var con_id) univ_tys
+                pure (Just (con_core, con_tc))
+          Nothing -> fmap build_con <$> indexed dom
 
         indexed domain
           | Core.isNativeIndexedRetainedCon dc, dataConHasLateEvidence dc = do
@@ -7686,7 +7718,13 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
               subst <- if isJust (traverse (Subst.lookupTyVar subst0) tvs)
                           || not (orig_fields `equalLength` later)
                        then return subst0
-                       else foldM (tcMatchDeclaredField tvs) subst0 (zip orig_fields later)
+                       else do
+                         subst1 <- foldM (tcMatchDeclaredField tvs) subst0 (zip orig_fields later)
+                         if isJust (traverse (Subst.lookupTyVar subst1) tvs)
+                           then return subst1
+                           else foldM (tcMatchDeclaredFieldWith
+                                         (refine_expected_domain (OccurrenceOf (dataConName dc))) tvs)
+                                      subst1 (zip orig_fields later)
               return $ do
                 tys <- traverse (Subst.lookupTyVar subst) tvs
                 guard (substTyWith tvs tys (dataConOrigResTy dc) `eqType` domain)
