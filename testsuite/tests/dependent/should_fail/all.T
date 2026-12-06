@@ -1158,3 +1158,6 @@ test('RetainedTeleZappedFail',
 test('RetainedTeleZappedFailO1',
      [only_ways(['normal']), extra_files(['RetainedTeleZappedFailLib.hs', 'RetainedTeleZappedFail.hs'])],
      multimod_compile_fail, ['RetainedTeleZappedFail', '-v0 -O1 -dcore-lint'])
+test('RetainedLargeElimNegFail',
+     [extra_files(['RetainedLargeElimNegLib.hs'])],
+     multimod_compile_fail, ['RetainedLargeElimNegFail', '-v0 -O0 -dcore-lint'])
