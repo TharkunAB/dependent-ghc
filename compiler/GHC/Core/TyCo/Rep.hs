@@ -250,6 +250,8 @@ data Type
                       -- INVARIANT: The cast is never reflexive \(EQ2)
                       -- INVARIANT: The Type is not a CastTy (use TransCo instead) \(EQ3)
                       -- INVARIANT: The Type is not a ForAllTy over a tyvar \(EQ4)
+                      -- INVARIANT: The Type is not a CoercionTy when the kind coercion
+                      --            relates two saturated apps of that coercion's equality TyCon \(EQ5)
                       -- See Note [Respecting definitional equality]
 
   | CoercionTy
@@ -728,6 +730,30 @@ are `eqType`. But only the first can be split by splitForAllTy. So we forbid
 the second form, instead pushing the coercion inside to get the first form.
 This is done in mkCastTy.
 
+A coercion argument (CoercionTy co) needs a similar rule. It instantiates a
+coercion binder, for example in piResultTys, and extendTCvSubst maps a CoVar
+only to a bare CoercionTy. A cast on a coercion argument occurs when the
+rewriter rewrites an earlier argument that the kind of a coercion binder
+mentions. For example, the promoted constructor in
+
+  data Tm (s :: Sort) where
+    Con :: foreach (o :: Op) -> (s ~ sortOf o) => Args (arity o) -> Tm s
+
+has a named coercion binder. When the rewriter reduces the argument for s,
+it casts the coercion argument to the new binder kind. Coercions are proof
+irrelevant, so mkCastTy puts the cast into the coercion instead:
+
+  CoercionTy co |> kco   ==>   CoercionTy (sym (SelCo 1 kco) ; co ; SelCo 2 kco)
+
+Here kco :: (t1 ~r# t2) ~N (t1' ~r# t2'), where both endpoints are saturated
+applications of the primitive equality TyCon for coercionRole co (~#, ~R#, or
+~P#). Argument 0 is the kind, so SelCo 1 and SelCo 2 select the two sides, and
+downgradeRole adjusts their role from Nominal to r. When kco does not relate
+two saturated applications of that equality TyCon (for example in an
+unreachable branch with a bogus Given such as (Int ~# Int) ~ F a or
+(Int ~# Bool) ~ (Int ~R# Bool)), mkCastTy keeps CastTy instead. This is (EQ5)
+below.
+
 In sum, in order to uphold (EQ), we need the following invariants:
 
   (EQ1) No decomposable CastTy to the left of an AppTy,
@@ -737,6 +763,8 @@ In sum, in order to uphold (EQ), we need the following invariants:
   (EQ3) No nested CastTys.
   (EQ4) No CastTy over (ForAllTy ma (Bndr tyvar vis) body).
         See Note [Weird typing rule for ForAllTy]
+  (EQ5) No CastTy over a CoercionTy when the kind coercion relates two
+        saturated applications of that coercion's primitive equality TyCon.
 
 These invariants are all documented above, in the declaration for Type.
 

@@ -263,7 +263,7 @@ import {-# SOURCE #-} GHC.Core.DataCon
 import GHC.Core.Coercion.Axiom
 
 import {-# SOURCE #-} GHC.Core.Coercion
-   ( isReflexiveCo
+   ( isReflexiveCo, mkSelCo
    , coercionLKind, coercionRKind, coercionRole, coercionType
    , topNormaliseNewType_maybe
    )
@@ -1464,7 +1464,33 @@ mk_cast_ty orig_ty co = go orig_ty
              in ForAllTy ma (Bndr tv' vis) (substTy subst inner_ty `mk_cast_ty` co)
         else ForAllTy ma (Bndr tv vis) (inner_ty `mk_cast_ty` co)
 
+    go (CoercionTy arg_co)
+      -- (EQ5) from the Note
+      | Just arg_co' <- castCoercionArg_maybe arg_co co
+      = CoercionTy arg_co'
+
     go _ = CastTy orig_ty co -- NB: orig_ty: preserve synonyms if possible
+
+-- | Cast a coercion argument with a nominal kind coercion when both endpoints
+-- are saturated applications of the primitive equality TyCon for the
+-- coercion's role. See (EQ5) in Note [Respecting definitional equality] in
+-- GHC.Core.TyCo.Rep.
+castCoercionArg_maybe :: Coercion -> CoercionN -> Maybe Coercion
+castCoercionArg_maybe co kco
+  | Just (tc1, tys1) <- splitTyConApp_maybe (coercionLKind kco)
+  , Just (tc2, tys2) <- splitTyConApp_maybe (coercionRKind kco)
+  , tc1 == tc2
+  , tc1 == equalityTyCon r
+  , tys1 `lengthIs` 3
+  , tys2 `lengthIs` 3
+  = Just (mkSymCo (side 1) `mkTransCo` co `mkTransCo` side 2)
+  | otherwise
+  = Nothing
+  where
+    r = coercionRole co
+    -- (~#), (~R#), and (~P#) have kind forall k. k -> k -> CONSTRAINT ZeroBitRep.
+    -- Argument 1 and argument 2 are the two sides.
+    side n = downgradeRole r Nominal (mkSelCo (SelTyCon n Nominal) kco)
 
 {-
 Note [Using coreView in mk_cast_ty]
