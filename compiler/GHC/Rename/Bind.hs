@@ -456,11 +456,17 @@ rnLocalValBindsAndThen (ValBinds x vbinds) thing_inside
                                             | L loc (FixSig _ sig) <- sigs ]
         ; (bound_names, (binds_lhs, sigs_ps)) <- rnLocalValBindsLHS new_fixities ordinary_binds
         ; syn_names <- mapM (\(_, _, tc, _, _) -> newLocalBndrRn tc) local_syns
+        ; let is_wild_syn rdr = isTvNameSpace (rdrNameSpace rdr)
+                                && occNameFS (rdrNameOcc rdr) == fsLit "_"
+              named_syn_names =
+                [ nm
+                | (nm, (_, _, L _ rdr, _, _)) <- zip syn_names local_syns
+                , not (is_wild_syn rdr) ]
         ; envs <- getRdrEnvs
-        ; checkDupAndShadowedNames envs syn_names
+        ; checkDupAndShadowedNames envs named_syn_names
         ; bindLocalNamesFV bound_names              $
           addLocalFixities new_fixities bound_names $
-          bindLocalNamesFV syn_names                $ do
+          bindLocalNamesFV named_syn_names          $ do
         { let bound_set = mkNameSet bound_names
         ; (syn_sigs_rn, syn_fvs) <- rnLocalTySyns bound_set (zip syn_names local_syns)
         ; let new_lhs :: HsValBindsLR GhcRn GhcPs =
@@ -632,15 +638,19 @@ The parser accepts `type lhs = rhs` in `decls` and wraps each declaration as a
 tcClsName-headed TypeSig so ValBind and HsLocalBinds keep their existing layouts.
 
 Draft proposal #523 (PR 523, head f7861dfa72, section "let-binding types",
-items 2 and 3) also adds `decl -> 'type' tyvar '=' type`: a lower-case
-synonym that has no parameters and is not allowed at the top level. The
-proposal is not accepted and can change. mkLocalTySynonym accepts a bare type
-variable on the left-hand side only in a local block. The TypeSig then has a
-tvName head. The synonym name scopes over the group like an upper-case one.
+items 2 and 3) also adds `decl -> 'type' tyvar '=' type` and wildcard
+`type _ = type`: a lower-case or anonymous synonym that has no parameters
+and is not allowed at the top level. The proposal is not accepted and can
+change. mkLocalTySynonym accepts a bare type variable or wildcard on the
+left-hand side only in a local block. The TypeSig then has a tvName head.
+A named lower-case synonym scopes over the group like an upper-case one.
 Thus a signature `x :: b -> b` in the same group refers to the synonym and
-does not quantify b implicitly. A top-level `type b = Int` keeps the parse
-error for a malformed head, and `type f a = ...` is still malformed in a local
-block.
+does not quantify b implicitly. A wildcard `type _ = rhs` still renames and
+kind-checks `rhs` (including retained-index aliases), but does not enter the
+local RdrEnv or TcLclEnv, so multiple `type _ = ...` bindings do not collide
+and `_` retains its ordinary wildcard meaning in types. A top-level
+`type b = Int` or `type _ = Int` keeps the parse error for a malformed head,
+and `type f a = ...` or `type _ a = ...` is still malformed in a local block.
 
 In rnLocalValBindsAndThen:
 

@@ -838,8 +838,11 @@ tcWithLocalTySyns (L loc (TypeSig _ [] [L _ syn_name]
                                                    , sig_body = hs_ty }) })) : rest)
                   thing_inside
   = do { entry <- setSrcSpanA loc $ check_one syn_name tvbs hs_ty
-       ; updLclCtxt (tcExtendLocalTypeEnv [(syn_name, entry)]) $
-           tcWithLocalTySyns rest thing_inside }
+       ; let extend = if isTvNameSpace (nameNameSpace syn_name)
+                         && occNameFS (nameOccName syn_name) == fsLit "_"
+                      then id
+                      else updLclCtxt (tcExtendLocalTypeEnv [(syn_name, entry)])
+       ; extend $ tcWithLocalTySyns rest thing_inside }
   where
     check_one name [] rhs_hs =
       do { indices <- tcRetainedAmbientIndices RetainedLocalSignatureIndex rhs_hs
