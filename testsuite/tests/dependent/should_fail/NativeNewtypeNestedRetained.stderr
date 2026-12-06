@@ -4,7 +4,7 @@ NativeNewtypeNestedRetained.hs:23:10: error: [GHC-83605]
       In an equation for ‘g’:
           g (MkBox (MkPair (MkWrap (Succ _)) _) _) = 1
 
-NativeNewtypeNestedRetained.hs:27:18: error: [GHC-83605]
+NativeNewtypeNestedRetained.hs:27:26: error: [GHC-83605]
     • GHC cannot use this expression as a retained index.
       Build the index from local variables, supported constructors, and fully applied functions with checked equations.
       An immediate application of a supported lambda is also allowed.
