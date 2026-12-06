@@ -34,7 +34,7 @@ module GHC.Tc.Gen.SourceTable
   , lookupSourceGroundDFun, lookupSourceCheckedMapMethod, publishListFoldMethods, publishListFoldMethodsWith
   , keepCheckedMapWorkers, publishCheckedMapMethods, publishCheckedMapMethodsWith, addSourceMethods, certifyLocalInstanceMethods, sourceRuleOwnersAt
   , recordSourceMethodUse, recordSourceDFunUses, recordSourceLiteralUse, sourceLiteralWorkers
-  , lookupBootModuleIdMaybe, currentImportedId, canHaveImportedSourceTable, isEligibleSourceDFun, isSourceFilterGuard
+  , isBootModuleReady, lookupBootModuleIdMaybe, currentImportedId, canHaveImportedSourceTable, isEligibleSourceDFun, isSourceFilterGuard
   , OptionalSourceUses, optionalSourceUses, registerOptionalSourceUses
   , checkOptionalSourceUses, checkSourceMethodUses
   , withSourceProofSignature, recordSourceProofAliasUse

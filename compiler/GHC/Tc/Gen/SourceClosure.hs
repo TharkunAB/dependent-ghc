@@ -26,8 +26,9 @@ import Data.Foldable (asum, for_)
 import Data.List (elemIndex, find, findIndex, isPrefixOf, nubBy, partition, sortBy, sortOn)
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
 
-import GHC.Builtin.KnownKeys (patErrorIdKey)
-import GHC.Builtin.WiredIn.Types (manyDataConTy, matchableDataConTy, unmatchableDataConTy)
+import GHC.Builtin.KnownKeys (buildIdKey, patErrorIdKey)
+import GHC.Builtin.Modules (gHC_INTERNAL_BASE)
+import GHC.Builtin.WiredIn.Types (consDataCon, manyDataConTy, matchableDataConTy, nilDataCon, unmatchableDataConTy)
 import GHC.Core (CoreBind, CoreExpr, CoreRule, isNativeIndexDataAlt, isNativeIndexedDataAlt)
 import qualified GHC.Core as Core
 import GHC.Core.Coercion (abstractNativeIndices, coercionLKind, coercionRKind, coercionRole, lookupCoVar, mkNomReflCo, mkSymCo, mkTransCo, mkTyConAppCo, setNominalRole_maybe)
@@ -43,6 +44,7 @@ import GHC.Core.FVs (exprFreeVars, exprSomeFreeVarsList)
 import GHC.Core.OpenWhnf (appliedKind, checkedMultiplicityCast, checkedPromoted)
 import GHC.Core.Predicate (isDictId, mkNomEqPred, tyCoVarsOfTypesWellScoped)
 import GHC.Core.Reduction (reductionReducedType)
+import GHC.Core.Rules (RuleEnv)
 import GHC.Core.SimpleOpt (SimpleOpts(so_eta_red), simpleOptExpr)
 import GHC.Core.Subst (extendTvSubst, mkEmptySubst, mkOpenSubst, substExpr, substTy)
 import GHC.Core.TyCo.Compare (eqType, eqTypes)
@@ -65,14 +67,15 @@ import GHC.Core.Unify (alwaysBindTv, tcMatchTys, tcUnifyTys)
 import GHC.Core.Utils (exprType, stripTicksE)
 import GHC.Data.Graph.Directed (Node(..), SCC(..), stronglyConnCompFromEdgedVerticesUniq)
 import GHC.Driver.Config (initSimpleOpts)
-import GHC.Driver.DynFlags (GeneralFlag(Opt_Hpc), HasDynFlags(getDynFlags))
+import GHC.Driver.DynFlags (GeneralFlag(Opt_EnableRewriteRules, Opt_Hpc), HasDynFlags(getDynFlags))
 import GHC.Driver.Env (visibleSourceRuleHeads)
 import GHC.Driver.Plugins (hasActiveCorePlugins)
 import GHC.Hs.Utils (CollectFlag(CollNoDictBinders), collectHsBindBinders)
+import GHC.Iface.Env (lookupOrig)
 import GHC.Tc.Errors.Types (RetainedQuantificationError(RetainedSourceRule), TcRnMessage(..))
 import GHC.Tc.Gen.SizeChange (SizeArg(..), SizePat(..), basicSct, callGraph, checkSctGraphs)
 import GHC.Tc.Gen.SourceTable
-  ( currentImportedId, hasSourceMethodRule, isNominalStructuralSource, isReflexiveNominalProof, ordinaryImport
+  ( currentImportedId, hasSourceMethodRule, isBootModuleReady, isNominalStructuralSource, isReflexiveNominalProof, ordinaryImport
   , rebuildSourceFamilyWith, sourceEquationDatatypes, sourceRuleOwners, sourceTableCallees, sourceTableKind
   , sourceTableOwner, splitRequiredForeach, tidySourceAxBranch, visibleSourceMethodRules )
 import GHC.Tc.TyCl.Build (buildDataCon, newImplicitBinder, newTyConRepName)
@@ -96,7 +99,7 @@ import GHC.Types.Name
   ( Name, NamedThing(getName), isExternalName, isWiredInName, mkDataOcc, mkInstTyCoOcc
   , mkSourceTableOcc, mkTcOcc, mkTyVarOcc, mkVarOcc, nameModule_maybe, nameOccName, nameSrcSpan
   , nameStableString, occNameString, stableNameCmp )
-import GHC.Types.Name.Env (NameEnv, extendNameEnvList, filterNameEnv, lookupNameEnv, mapNameEnv, mkNameEnv, nonDetNameEnvElts)
+import GHC.Types.Name.Env (NameEnv, emptyNameEnv, extendNameEnvList, filterNameEnv, isEmptyNameEnv, lookupNameEnv, mapNameEnv, mkNameEnv, nonDetNameEnvElts, plusNameEnv_C)
 import GHC.Types.Name.Occurrence (lookupOccEnv, mkOccEnv_C, sourceTableTermOcc)
 import GHC.Types.Name.Reader (isLocalGRE, lookupGRE_Name)
 import GHC.Types.Name.Set (NameSet, elemNameSet, emptyNameSet, extendNameSet, extendNameSetList, intersectsNameSet, mkNameSet, nameSetElemsStable, unionNameSet)
@@ -112,7 +115,7 @@ import GHC.Types.Var
   ( CoVar, ForAllTyFlag(Inferred, Required, Specified), TyVar, Var, VarBndr(Bndr), eqForAllVis, isCoVar, isId
   , isLocalId, isTyVar, mkTyVar, mkTyVarBinders, setIdDetails, varType )
 import GHC.Types.Var.Env (VarEnv, elemVarEnv, emptyVarEnv, lookupVarEnv, mkInScopeSet, mkVarEnv)
-import GHC.Types.Var.Set (VarSet, dVarSetElems, elemVarSet, emptyVarSet, extendVarSet, mkVarSet, subVarSet, unionVarSet)
+import GHC.Types.Var.Set (VarSet, dVarSetElems, elemVarSet, emptyVarSet, extendVarSet, intersectsVarSet, mkVarSet, subVarSet, unionVarSet)
 
 {- Note [Certifying a checked source closure]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -227,6 +230,129 @@ isSourceBreakpoint _            = False
 
 stripBreakpointTicks :: [CoreBind] -> [(Id, CoreExpr)]
 stripBreakpointTicks binds = [(v, stripTicksE isSourceBreakpoint rhs) | (v, rhs) <- Core.flattenBinds binds]
+
+{- Note [Expanding desugared build list literals in source closures]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+When '-fenable-rewrite-rules' is active (for example at '-O1' and '-O2'), the
+desugarer lowers a non-empty list literal @[e1, e2]@ into a call to
+@GHC.Internal.Base.build@:
+
+  build @el (\@a c n -> c e1 (c e2 n))
+
+Without expansion, 'hasOnlyAllowedCalls' and 'compileIndexedCore' reject the
+binding because @build@ is neither a data constructor nor a source-table
+callee.
+
+'expandBuildListLiterals' rewrites closed list-literal calls to
+@GHC.Internal.Base.build@ back into @(:)@ and @[]@ constructor applications
+when all of the following hold:
+  1. No local, visible, or unloaded rewrite rule targets @build@
+     ('buildListLiteralsClean').
+  2. None of the list elements mentions the @build@ algebra binders
+     (@a@, @c@, @n@).
+
+Whenever a binding (or a reachable helper) uses this expansion, the owner's
+'CheckedClosureSourceTableId' records @GHC.Internal.Base.build@ in its helper
+list. This preserves soundness across local rule validation
+('validateEarlyIndexedLookups'), interface serialization, and downstream
+clients that import an unfolding (for example under @INLINABLE@) while
+defining an orphan rule on @build@.
+-}
+
+-- | Expand GHC-desugared list-literal calls to @GHC.Internal.Base.build@
+-- back into @(:)@ and @[]@ constructors, returning the @build@ 'Id' when any
+-- expansion occurred.
+-- See Note [Expanding desugared build list literals in source closures].
+expandBuildListLiterals :: CoreExpr -> (CoreExpr, Maybe Id)
+expandBuildListLiterals = go
+  where
+    go expr
+      | Just (b_id, expanded) <- unwrap_build expr = (expanded, Just b_id)
+    go (Core.App f a) =
+      let (f', b1) = go f; (a', b2) = go a
+      in (Core.App f' a', b1 <|> b2)
+    go (Core.Lam b e) =
+      let (e', b1) = go e
+      in (Core.Lam b e', b1)
+    go (Core.Let bind e) =
+      let (bind', b1) = go_bind bind; (e', b2) = go e
+      in (Core.Let bind' e', b1 <|> b2)
+    go (Core.Case s b t alts) =
+      let (s', b0) = go s
+          (alts', bs) = unzip [let (rhs', br) = go rhs in (Core.Alt con vs rhs', br) | Core.Alt con vs rhs <- alts]
+      in (Core.Case s' b t alts', asum (b0 : bs))
+    go (Core.Cast e co) =
+      let (e', b1) = go e
+      in (Core.Cast e' co, b1)
+    go (Core.Tick tk e) =
+      let (e', b1) = go e
+      in (Core.Tick tk e', b1)
+    go e = (e, Nothing)
+
+    go_bind (Core.NonRec b e) =
+      let (e', b1) = go e
+      in (Core.NonRec b e', b1)
+    go_bind (Core.Rec bs) =
+      let (bs', bs_used) = unzip [let (e', bu) = go e in ((b, e'), bu) | (b, e) <- bs]
+      in (Core.Rec bs', asum bs_used)
+
+    unwrap_build expr
+      | (Core.Var b_id, [Core.Type el, lam_arg]) <- Core.collectArgs expr
+      , b_id `hasKey` buildIdKey
+      , Core.Lam tv lam1 <- stripTicksE isSourceBreakpoint lam_arg
+      , Core.Lam c_id lam2 <- stripTicksE isSourceBreakpoint lam1
+      , Core.Lam n_id alg <- stripTicksE isSourceBreakpoint lam2
+      , isTyVar tv, isValueVar c_id, isValueVar n_id, c_id /= n_id
+      = (b_id,) <$> expand_alg (mkVarSet [tv, c_id, n_id]) el c_id n_id (stripTicksE isSourceBreakpoint alg)
+      | otherwise = Nothing
+
+    expand_alg _ el _ n_id (Core.Var v)
+      | v == n_id = Just (Core.mkConApp nilDataCon [Core.Type el])
+    expand_alg bound el c_id n_id e
+      | (Core.Var hd_fn, [item, rest]) <- Core.collectArgs e
+      , hd_fn == c_id
+      , not (Core.isTyCoArg item), not (Core.isTyCoArg rest)
+      , not (exprFreeVars item `intersectsVarSet` bound)
+      = let (item', _) = go item
+        in (\r -> Core.mkConApp consDataCon [Core.Type el, item', r])
+           <$> expand_alg bound el c_id n_id (stripTicksE isSourceBreakpoint rest)
+    expand_alg _ _ _ _ _ = Nothing
+
+-- | Lazily apply 'expandBuildListLiterals' to each binding when enabled,
+-- returning the expanded pairs and a per-binding map recording whether @build@
+-- was expanded.
+-- See Note [Expanding desugared build list literals in source closures].
+expandBuildBinds :: Bool -> [(Id, CoreExpr)] -> ([(Id, CoreExpr)], NameEnv (Maybe Id))
+expandBuildBinds False pairs = (pairs, emptyNameEnv)
+expandBuildBinds True pairs =
+    let results = [(v, expandBuildListLiterals rhs) | (v, rhs) <- pairs]
+    in ([(v, fst r) | (v, r) <- results], mkNameEnv [(idName v, snd r) | (v, r) <- results])
+
+-- | Return @[GHC.Internal.Base.build]@ when any binding in @names@ expanded a
+-- desugared @build@ list literal.
+buildDepsOf :: NameEnv (Maybe Id) -> [Name] -> [Id]
+buildDepsOf build_used names
+  | isEmptyNameEnv build_used = []
+  | otherwise = take 1 [b | n <- names, Just (Just b) <- [lookupNameEnv build_used n]]
+
+-- | True when @GHC.Internal.Base.build@ has no local, visible, or unloaded
+-- rewrite rules under '-fenable-rewrite-rules'.
+-- See Note [Expanding desugared build list literals in source closures].
+buildListLiteralsClean :: RuleEnv -> NameSet -> NameSet -> TcM Bool
+buildListLiteralsClean visible rule_heads local_rules = do
+    rewriting <- goptM Opt_EnableRewriteRules
+    if not rewriting
+      then pure False
+      else do
+        build_ready <- isBootModuleReady gHC_INTERNAL_BASE
+        if not build_ready
+          then pure False
+          else do
+            build_name <- lookupOrig gHC_INTERNAL_BASE (mkVarOcc "build")
+            mb_build <- tcLookupIdMaybe build_name
+            pure $ not (build_name `elemNameSet` local_rules)
+                && not (build_name `elemNameSet` rule_heads)
+                && maybe True (not . hasSourceMethodRule visible) mb_build
 
 safeSimpleOptBind :: SimpleOpts -> (Id, CoreExpr) -> (Id, CoreExpr)
 safeSimpleOptBind opts (v, rhs)
@@ -680,7 +806,10 @@ conAt con result fields = do
 mkClosureOwnerDetails :: Id -> TyCon -> [Id] -> IdDetails
 mkClosureOwnerDetails owner table helpers =
     case nameSetElemsStable $ mkNameSet
-           [idName h | h <- helpers, idName h /= idName owner, nameModule_maybe (idName h) == nameModule_maybe (idName owner)] of
+           [ idName h
+           | h <- helpers
+           , idName h /= idName owner
+           , nameModule_maybe (idName h) == nameModule_maybe (idName owner) || h `hasKey` buildIdKey ] of
       []  -> SourceTableId (idName owner) table NominalSourceTable
       nms -> CheckedClosureSourceTableId (idName owner) table nms
 
@@ -3290,14 +3419,17 @@ publishCheckedSourceClosures original_binds final_binds final_types = do
         opts <- initSimpleOpts <$> getDynFlags
         visible <- visibleSourceMethodRules env
         rule_heads <- visibleClosureRuleHeads env
+        let local_rules = sourceRuleOwners (tcg_rules env)
+        build_clean <- buildListLiteralsClean visible rule_heads local_rules
         hpc <- goptM Opt_Hpc
         hsc <- getTopEnv
         th_plugins <- readTcRef (tcg_th_coreplugins env)
         let -- See Note [Export lists and published tables] in GHC.Tc.Gen.SourceTable.
             public tc = let n = tyConName tc
                         in nameModule_maybe n == here || isWiredInName n || ordinaryImport rdr_env n
-            unoptimized = stripBreakpointTicks original_binds
-            final = stripBreakpointTicks final_binds
+            (unoptimized, unopt_builds) = expandBuildBinds build_clean (stripBreakpointTicks original_binds)
+            (final, fin_builds) = expandBuildBinds build_clean (stripBreakpointTicks final_binds)
+            build_used = plusNameEnv_C (<|>) unopt_builds fin_builds
             unopt_env = mkBindEnv unoptimized
             -- Apply 'safeSimpleOptBind' lazily per binding so non-candidates never run it.
             -- See Note [Filtering source-closure candidates].
@@ -3313,9 +3445,11 @@ publishCheckedSourceClosures original_binds final_binds final_types = do
               | isJust (sourceTableId_maybe v) = Just v
               | Just cur <- lookupNameEnv imp_callees (idName v) = Just cur
               | otherwise = Nothing
-            extDeps keep old actual =
-              traverse lookupLocal $ nameSetElemsStable $ mkNameSet $
-                filter (\n -> n /= idName old && keep n) (reachable orig_env old ++ reachable fin_env actual)
+            extDeps keep old actual = do
+              let reach = reachable orig_env old ++ reachable fin_env actual
+              locals <- traverse lookupLocal $ nameSetElemsStable $ mkNameSet $
+                filter (\n -> n /= idName old && keep n) reach
+              pure (locals ++ buildDepsOf build_used reach)
             onlyCalls allowed old actual = do
               old_rhs <- lookupVarEnv unopt_env old
               new_rhs <- lookupVarEnv fin_env actual
@@ -3323,7 +3457,6 @@ publishCheckedSourceClosures original_binds final_binds final_types = do
             -- A tidied Id has no rules, so 'safe' also checks the local rules
             -- of this module from 'tcg_rules'.
             -- See Note [Certifying a checked source closure], item 1.
-            local_rules = sourceRuleOwners (tcg_rules env)
             safe owner hs = all (\v -> (isNominalStructuralSource v || not (hasSourceMethodRule visible v))
                                        && not (idName v `elemNameSet` rule_heads)
                                        && not (idName v `elemNameSet` local_rules)) (owner : hs)
@@ -3345,6 +3478,13 @@ sourceEarlyClosureTables :: [Id] -> NameEnv (Id, CoreExpr) -> TcM ([(Id, TyCon)]
 sourceEarlyClosureTables group_owners definitions = do
     env <- getGblEnv
     dflags <- getDynFlags
+    rewriting <- goptM Opt_EnableRewriteRules
+    build_clean <- if rewriting
+      then do
+        visible <- visibleSourceMethodRules env
+        rule_heads <- visibleClosureRuleHeads env
+        buildListLiteralsClean visible rule_heads (sourceRuleOwners (tcg_rules env))
+      else pure False
     let here = Just (tcg_semantic_mod env)
         rdr_env = tcg_rdr_env env
         available name
@@ -3352,7 +3492,9 @@ sourceEarlyClosureTables group_owners definitions = do
           | otherwise = isWiredInName name || ordinaryImport rdr_env name
         -- See Note [Export lists and published tables] in GHC.Tc.Gen.SourceTable.
         public tc = available (tyConName tc)
-        orig_pairs = map (safeSimpleOptBind (initSimpleOpts dflags)) (nonDetNameEnvElts definitions)
+        (raw_pairs, build_used) = expandBuildBinds build_clean (nonDetNameEnvElts definitions)
+        defs_expanded = mkNameEnv [(idName v, p) | p@(v, _) <- raw_pairs]
+        orig_pairs = map (safeSimpleOptBind (initSimpleOpts dflags)) raw_pairs
         orig_env = mkBindEnv orig_pairs
     imp_callees <- refreshImportedCallees env (ordinaryImport rdr_env) (map snd orig_pairs)
     let in_group_set = mkNameSet (map idName group_owners)
@@ -3369,11 +3511,13 @@ sourceEarlyClosureTables group_owners definitions = do
           | isJust (sourceTableId_maybe v) = Just v
           | Just cur <- lookupNameEnv imp_callees (idName v) = Just cur
           | otherwise = Nothing
-        extDeps keep old _ =
-          traverse lookupDef $ nameSetElemsStable $ mkNameSet $
-            filter (\n -> n /= idName old && keep n && nameModule_maybe n == here) (reachable orig_env old)
+        extDeps keep old _ = do
+          let reach = reachable orig_env old
+          locals <- traverse lookupDef $ nameSetElemsStable $ mkNameSet $
+            filter (\n -> n /= idName old && keep n && nameModule_maybe n == here) reach
+          pure (locals ++ buildDepsOf build_used reach)
         onlyCalls allowed old _ = do
-          raw_rhs <- snd <$> lookupNameEnv definitions (idName old)
+          raw_rhs <- snd <$> lookupNameEnv defs_expanded (idName old)
           opt_rhs <- lookupVarEnv orig_env old
           guard (hasOnlyAllowedCalls (const False) allowed raw_rhs && hasOnlyAllowedCalls (const False) allowed opt_rhs)
         lookupLocal name = lookupDef name <|> case lookupTypeEnv (tcg_type_env env) name of
@@ -3955,7 +4099,7 @@ finalizeEarlyClosureTypes mb_tidy exported type_env =
                                           , nameModule_maybe nm == nameModule_maybe owner, isJust (lookupTypeEnv type_env nm)]
                        Nothing -> []
                      merged = nameSetElemsStable $ mkNameSet $
-                       filter (\nm -> nm /= owner && nameModule_maybe nm == nameModule_maybe owner) (helpers ++ floated)
+                       filter (\nm -> nm /= owner && (nameModule_maybe nm == nameModule_maybe owner || nm `hasKey` buildIdKey)) (helpers ++ floated)
                  in AnId (setIdDetails v (if null merged then SourceTableId owner table NominalSourceTable
                                                          else CheckedClosureSourceTableId owner table merged))
     update thing = thing
@@ -3981,13 +4125,17 @@ validateEarlyIndexedLookups plugins_free rules desugared_binds mb_simplified mb_
       let exported = availsToNameSet (tcg_exports env)
           known_tables = [(idName v, tc) | v <- typeEnvIds (tcg_type_env env), Just tc <- [sourceTableId_maybe v]]
           resolveTable v = lookup (idName v) known_tables <|> sourceTableId_maybe v
-          raw_desugared = stripBreakpointTicks desugared_binds
-          raw_desug_sb = mkStageBinds raw_desugared
-          desug_sb = mkStageBinds (map (safeSimpleOptBind opts) raw_desugared)
-          mb_simp_sb = mkStageBinds . stripBreakpointTicks <$> mb_simplified
-          mb_tidy_sb = mkStageBinds . stripBreakpointTicks <$> mb_tidy
           active_rule_owners = mkNameSet
             [fn | Core.Rule{Core.ru_fn = fn, Core.ru_auto = auto, Core.ru_act = act} <- rules, not (auto || isNeverActive act)]
+      visible <- visibleSourceMethodRules env
+      rule_heads <- visibleClosureRuleHeads env
+      build_clean <- buildListLiteralsClean visible rule_heads active_rule_owners
+      let expand_stage = fst . expandBuildBinds build_clean . stripBreakpointTicks
+          raw_desugared = expand_stage desugared_binds
+          raw_desug_sb = mkStageBinds raw_desugared
+          desug_sb = mkStageBinds (map (safeSimpleOptBind opts) raw_desugared)
+          mb_simp_sb = mkStageBinds . expand_stage <$> mb_simplified
+          mb_tidy_sb = mkStageBinds . expand_stage <$> mb_tidy
       for_ candidates $ \(owner, table, helpers, companions) -> do
         callee_owners <- traverse sourceTableOwner (fromMaybe [] (sourceTableCallees table))
         let name = idName owner
