@@ -1238,3 +1238,6 @@ test('ThTypeLetProductQuoteFail',
       grep_errmsg(r'(The data constructor .(?:Just|MkPair2).|Expected kind .Pair2 )', [1])],
      multimod_compile_fail, ['ThTypeLetProductQuoteFail', '-v0 ' + config.ghc_th_way_flags])
 test('RetainedSortedRefineUnsupported', normal, compile_fail, [''])
+test('TotalityDictFootprintsFail',
+     [only_ways(['normal']), extra_files(['TotalityDictFootprintsFailProv.hs'])],
+     multimod_compile_fail, ['TotalityDictFootprintsFail', '-v0 -O0 -fwrite-interface -fwrite-totality'])

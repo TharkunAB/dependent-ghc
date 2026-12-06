@@ -33,7 +33,7 @@ import GHC.Types.FieldLabel
 import GHC.Types.Var
 import GHC.Types.Basic
 import GHC.Types.Name
-import GHC.Types.Totality (TotalityInfo (..), TotalityVerdict (..))
+import GHC.Types.Totality (DFunFieldTotality (..), TotalityInfo (..), TotalityVerdict (..))
 import GHC.Types.Name.Shape
 import GHC.Types.Unique.Supply
 
@@ -1055,13 +1055,16 @@ rnIfaceIdDetails details
 -- | Rename the functions and TyCons that the reasons of a verdict name.
 rnTotalityInfo :: Rename TotalityInfo
 rnTotalityInfo = \case
-  TotalityUnchecked       -> pure TotalityUnchecked
-  -- This verdict and its optional callback summary have no Names.
-  info@(TotalityFun (VerdictTotal _)) -> pure info
-  TotalityFun v           -> TotalityFun <$> rnVerdict v
-  TotalityDFun vs         -> TotalityDFun <$> traverse rnVerdict vs
-  TotalityDefault v sel   -> (\v' -> TotalityDefault v' sel) <$> rnVerdict v
+  TotalityUnchecked         -> pure TotalityUnchecked
+  TotalityFunInfo v cb fp   -> (\v' -> TotalityFunInfo v' cb fp) <$> rnVerdict v
+  TotalityDFunInfo own fs   -> TotalityDFunInfo <$> rnVerdict own <*> traverse rnField fs
+  TotalityDefault v sel     -> (\v' -> TotalityDefault v' sel) <$> rnVerdict v
   where
+    rnField (DFunField v fp)         = (\v' -> DFunField v' fp) <$> rnVerdict v
+    rnField (DFunSuperField v fs fp) =
+      (\v' fs' -> DFunSuperField v' fs' fp) <$> rnVerdict v <*> traverse rnField fs
+    rnField f@(DFunParamField _ _)   = pure f
+
     rnVerdict (VerdictTotal p) = pure (VerdictTotal p)
     rnVerdict (VerdictTotalAssuming ns) = VerdictTotalAssuming <$> traverse rnIfaceGlobal ns
     rnVerdict (VerdictNotTotal k culprit) = VerdictNotTotal k <$> traverse rnIfaceGlobal culprit

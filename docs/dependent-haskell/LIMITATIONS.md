@@ -767,9 +767,12 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     `unknown (uses an unsafe operation)`.
   - `unsafeShiftL` and `unsafeShiftR` of `Bits Word` are `unknown`, because
     the checker reports `uncheckedShiftL#` as an operation that can fail.
-  - A call that passes a whole dictionary is `unknown` when one method of
-    the dictionary is partial, also when the callee uses only total
-    methods. For example, `fromIntegral` at `Int` is `unknown`.
+  - Per-method dictionary footprints are now tracked across functions,
+    parameterized instances, and superclass chains, so calls such as
+    `fromIntegral @Int @Integer`, `subtract @Int`, and `fmap` through
+    `Monad IO` are `total` even when unrelated methods in those dictionaries
+    are partial. `fromIntegral @Int @Int` remains `unknown` only because
+    `Num Int`'s `fromInteger` calls `bigNatToWord#` (see C12).
   - `Show Int` and `Show Bool` are `unknown`.
 - **C10. Productivity (design item).** The check reads a data type
   inductively. A consumer such as `countS (Cons _ xs) = 1 + countS xs` is

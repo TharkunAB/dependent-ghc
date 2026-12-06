@@ -5,10 +5,28 @@
 -- importing modules can use them.
 -- See Note [Totality verdicts in interfaces] in GHC.Tc.Gen.Totality.
 module GHC.Types.Totality
-  ( TotalityInfo (TotalityUnchecked, TotalityFun, TotalityDFun, TotalityDefault)
+  ( TotalityInfo
+      ( TotalityUnchecked
+      , TotalityFun
+      , TotalityFunInfo
+      , TotalityDFunInfo
+      , TotalityDefault
+      )
   , CallbackSubtermSummary (..)
+  , DictUsage (..)
+  , DictParamFootprint
+  , DFunFieldTotality (..)
+  , maxDictUsageDepth
+  , mergeDictUsage
+  , nestPathUsage
+  , lookupDictUsage
+  , mergeDictFootprints
   , totalityCallbackSummary
+  , totalityDictFootprint
   , totalityFunWithCallbackSummary
+  , totalityFunWithSummaries
+  , dfunFieldWholeVerdict
+  , pprDictParamFootprint
   , TotalityProvenance (..)
   , mkPluginTotalityProv
   , mergeTotalityProv
@@ -31,10 +49,11 @@ import qualified Data.Semigroup as Semi
 data TotalityInfo
   = TotalityUnchecked
     -- ^ The module did not record a verdict
-  | TotalityFunInfo !TotalityVerdict !(Maybe CallbackSubtermSummary)
-  | TotalityDFun ![TotalityVerdict]
-    -- ^ A dictionary function: one verdict for each field of the dictionary,
-    -- the superclasses and then the methods
+  | TotalityFunInfo !TotalityVerdict !(Maybe CallbackSubtermSummary) !DictParamFootprint
+  | TotalityDFunInfo !TotalityVerdict ![DFunFieldTotality]
+    -- ^ A dictionary function: its own verdict (checking own obligations such
+    -- as recursion, positivity, or rewrite rules) and one summary per field of
+    -- the dictionary, the superclasses and then the methods
   | TotalityDefault !TotalityVerdict !(Maybe [Int])
     -- ^ A default method: its verdict, and the methods that it selects from
     -- its dictionary ('Nothing' when the dictionary escapes)
@@ -42,12 +61,12 @@ data TotalityInfo
 
 -- | The verdict of a function, a value or a record selector.
 -- Construction records the verdict alone. Matching also accepts entries with
--- a callback summary.
+-- a callback summary or dictionary parameter footprints.
 pattern TotalityFun :: TotalityVerdict -> TotalityInfo
-pattern TotalityFun verdict <- TotalityFunInfo verdict _ where
-  TotalityFun verdict = TotalityFunInfo verdict Nothing
+pattern TotalityFun verdict <- TotalityFunInfo verdict _ _ where
+  TotalityFun verdict = TotalityFunInfo verdict Nothing []
 
-{-# COMPLETE TotalityUnchecked, TotalityFun, TotalityDFun, TotalityDefault :: TotalityInfo #-}
+{-# COMPLETE TotalityUnchecked, TotalityFun, TotalityDFunInfo, TotalityDefault :: TotalityInfo #-}
 
 -- | The provider only calls the callback on proper subterms of the root
 -- argument. The slots are zero-based Core argument positions that include
@@ -59,18 +78,137 @@ data CallbackSubtermSummary = CallbackSubtermSummary
   }
   deriving Eq
 
+-- | How a binding or dictionary-function field uses one class dictionary
+-- parameter. 'DictWhole' requires every field of the dictionary.
+-- 'DictFields' records a sorted, deduplicated list of projected field indices
+-- (in 'classAllSelIds' order: superclasses, then methods) together with the
+-- nested usage of each projected field. An empty list means the dictionary
+-- parameter is unused.
+data DictUsage
+  = DictWhole
+  | DictFields ![(Int, DictUsage)]
+  deriving (Eq, Ord)
+
+-- | Dictionary parameter footprints keyed by zero-based Core value-argument
+-- slot (including dictionaries and coercions, omitting type arguments).
+-- Entries are sorted by slot with distinct keys, and omit 'DictWhole' slots.
+type DictParamFootprint = [(Int, DictUsage)]
+
+-- | Recorded totality summary for one field of a dictionary function.
+data DFunFieldTotality
+  = DFunField !TotalityVerdict !DictParamFootprint
+    -- ^ A method or opaque superclass field: its verdict and how it uses the
+    -- enclosing dictionary function's dictionary parameters.
+  | DFunSuperField !TotalityVerdict ![DFunFieldTotality] !DictParamFootprint
+    -- ^ A superclass dictionary field backed by a known dictionary function:
+    -- its whole-dictionary verdict, per-field summaries, and whole-dictionary
+    -- parameter footprint.
+  | DFunParamField !Int ![Int]
+    -- ^ A superclass dictionary field that directly projects a path (possibly
+    -- empty) from parameter slot @Int@ of the enclosing dictionary function.
+  deriving Eq
+
+-- | Maximum nesting depth for superclass projections in 'DictUsage' and
+-- 'DFunFieldTotality'. Deeper accesses collapse conservatively to 'DictWhole'.
+maxDictUsageDepth :: Int
+maxDictUsageDepth = 8
+
+-- | Combine two dictionary usages conservatively (lattice join).
+mergeDictUsage :: DictUsage -> DictUsage -> DictUsage
+mergeDictUsage = go 0
+  where
+    go :: Int -> DictUsage -> DictUsage -> DictUsage
+    go _ DictWhole _ = DictWhole
+    go _ _ DictWhole = DictWhole
+    go d (DictFields xs) (DictFields ys)
+      | d >= maxDictUsageDepth = DictWhole
+      | otherwise              = DictFields (merge_list (d + 1) xs ys)
+
+    merge_list _ [] bs = bs
+    merge_list _ as [] = as
+    merge_list d a@((i, u) : as) b@((j, v) : bs) = case compare i j of
+      LT -> (i, trimDepth d u) : merge_list d as b
+      GT -> (j, trimDepth d v) : merge_list d a bs
+      EQ -> (i, go d u v)      : merge_list d as bs
+
+    trimDepth :: Int -> DictUsage -> DictUsage
+    trimDepth _ DictWhole = DictWhole
+    trimDepth d (DictFields fs)
+      | d >= maxDictUsageDepth = DictWhole
+      | otherwise              = DictFields [ (k, trimDepth (d + 1) u) | (k, u) <- fs ]
+
+-- | Wrap a dictionary usage under a superclass projection path.
+-- Collapses conservatively to 'DictWhole' if the path exceeds 'maxDictUsageDepth'.
+nestPathUsage :: [Int] -> DictUsage -> DictUsage
+nestPathUsage path u0 = go 0 path
+  where
+    go _ [] = trim_at 0 u0
+    go d (k : ks)
+      | d >= maxDictUsageDepth = DictWhole
+      | otherwise              = DictFields [(k, go (d + 1) ks)]
+
+    trim_at d DictWhole = d `seq` DictWhole
+    trim_at d (DictFields fs)
+      | length path + d >= maxDictUsageDepth = DictWhole
+      | otherwise = DictFields [ (k, trim_at (d + 1) u) | (k, u) <- fs ]
+
+-- | Look up the usage of value-argument slot @slot@. Omitted slots default
+-- conservatively to 'DictWhole'.
+lookupDictUsage :: DictParamFootprint -> Int -> DictUsage
+lookupDictUsage [] _ = DictWhole
+lookupDictUsage ((k, u) : rest) slot = case compare k slot of
+  LT -> lookupDictUsage rest slot
+  EQ -> u
+  GT -> DictWhole
+
+-- | Combine two parameter footprints conservatively. Because omitted slots
+-- mean 'DictWhole', a slot survives only when both footprints bound it.
+mergeDictFootprints :: DictParamFootprint -> DictParamFootprint -> DictParamFootprint
+mergeDictFootprints [] _ = []
+mergeDictFootprints _ [] = []
+mergeDictFootprints a@((i, u) : as) b@((j, v) : bs) = case compare i j of
+  LT -> mergeDictFootprints as b
+  GT -> mergeDictFootprints a bs
+  EQ -> case mergeDictUsage u v of
+    DictWhole -> mergeDictFootprints as bs
+    u'        -> (i, u') : mergeDictFootprints as bs
+
 -- | Get the callback summary of a binding, if present.
 totalityCallbackSummary :: TotalityInfo -> Maybe CallbackSubtermSummary
-totalityCallbackSummary (TotalityFunInfo _ summary) = summary
-totalityCallbackSummary _                           = Nothing
+totalityCallbackSummary (TotalityFunInfo _ summary _) = summary
+totalityCallbackSummary _                             = Nothing
+
+-- | Get the dictionary parameter footprint of a binding, if present.
+totalityDictFootprint :: TotalityInfo -> DictParamFootprint
+totalityDictFootprint (TotalityFunInfo _ _ fp) = fp
+totalityDictFootprint _                        = []
 
 -- | Record a callback summary for a verdict established by the built-in
 -- checker. Other verdicts and invalid slots leave only the verdict. The
 -- caller must establish the subterm property separately.
 totalityFunWithCallbackSummary :: TotalityVerdict -> CallbackSubtermSummary -> TotalityInfo
-totalityFunWithCallbackSummary verdict summary
-  | validCallbackSubtermSummary verdict summary = TotalityFunInfo verdict (Just summary)
-  | otherwise                                   = TotalityFun verdict
+totalityFunWithCallbackSummary verdict summary =
+  totalityFunWithSummaries verdict (Just summary) []
+
+-- | Record optional callback and dictionary-parameter summaries alongside a
+-- function verdict. Invalid summaries are dropped conservatively.
+totalityFunWithSummaries
+  :: TotalityVerdict -> Maybe CallbackSubtermSummary -> DictParamFootprint -> TotalityInfo
+totalityFunWithSummaries verdict mb_summary fp =
+  let summary' = case mb_summary of
+        Just s | validCallbackSubtermSummary verdict s -> Just s
+        _                                              -> Nothing
+      fp' = case verdict of
+        VerdictTotal _         | validDictParamFootprint fp -> fp
+        VerdictTotalAssuming _ | validDictParamFootprint fp -> fp
+        _                                                   -> []
+  in TotalityFunInfo verdict summary' fp'
+
+-- | Whole-field verdict of one dictionary-function field entry.
+dfunFieldWholeVerdict :: DFunFieldTotality -> TotalityVerdict
+dfunFieldWholeVerdict (DFunField v _)        = v
+dfunFieldWholeVerdict (DFunSuperField v _ _) = v
+dfunFieldWholeVerdict (DFunParamField _ _)   = VerdictTotal CoreTotalityProv
 
 validCallbackSubtermSummary :: TotalityVerdict -> CallbackSubtermSummary -> Bool
 validCallbackSubtermSummary (VerdictTotal CoreTotalityProv) (CallbackSubtermSummary arity callback root) =
@@ -78,6 +216,31 @@ validCallbackSubtermSummary (VerdictTotal CoreTotalityProv) (CallbackSubtermSumm
   where
     inBounds slot = slot >= 0 && slot < arity
 validCallbackSubtermSummary _ _ = False
+
+validDictUsage :: Int -> DictUsage -> Bool
+validDictUsage _ DictWhole = True
+validDictUsage d (DictFields fs) =
+  d <= maxDictUsageDepth && go (-1) fs
+  where
+    go _ [] = True
+    go prev ((k, u) : rest) =
+      k > prev && validDictUsage (d + 1) u && go k rest
+
+validDictParamFootprint :: DictParamFootprint -> Bool
+validDictParamFootprint = go (-1)
+  where
+    go _ [] = True
+    go prev ((slot, u) : rest) =
+      slot > prev && u /= DictWhole && validDictUsage 0 u && go slot rest
+
+validDFunFieldTotality :: Int -> DFunFieldTotality -> Bool
+validDFunFieldTotality _ (DFunField _ fp) = validDictParamFootprint fp
+validDFunFieldTotality d (DFunSuperField _ fs fp) =
+  d < maxDictUsageDepth
+  && validDictParamFootprint fp
+  && all (validDFunFieldTotality (d + 1)) fs
+validDFunFieldTotality _ (DFunParamField slot path) =
+  slot >= 0 && length path <= maxDictUsageDepth && all (>= 0) path
 
 -- | How a total verdict was established.
 data TotalityProvenance
@@ -161,8 +324,33 @@ data ReasonKind
 instance Outputable TotalityInfo where
   ppr TotalityUnchecked       = text "unchecked"
   ppr (TotalityFun v)         = ppr v
-  ppr (TotalityDFun vs)       = text "dfun" <+> brackets (pprWithCommas ppr vs)
+  ppr (TotalityDFunInfo own fs)
+    | VerdictTotal CoreTotalityProv <- own
+    = text "dfun" <+> brackets (pprWithCommas ppr fs)
+    | otherwise
+    = text "dfun" <+> ppr own <+> brackets (pprWithCommas ppr fs)
   ppr (TotalityDefault v sel) = text "default" <+> ppr v <+> maybe (text "escapes") ppr sel
+
+instance Outputable DictUsage where
+  ppr DictWhole       = char '*'
+  ppr (DictFields fs) = brackets (pprWithCommas ppr_entry fs)
+    where
+      ppr_entry (k, DictWhole) = int k
+      ppr_entry (k, u)         = int k <> colon <> ppr u
+
+-- | Pretty-print a dictionary parameter footprint.
+pprDictParamFootprint :: DictParamFootprint -> SDoc
+pprDictParamFootprint fp =
+  braces (pprWithCommas (\(slot, u) -> int slot <+> text "->" <+> ppr u) fp)
+
+instance Outputable DFunFieldTotality where
+  ppr (DFunField v []) = ppr v
+  ppr (DFunField v fp) = ppr v <+> pprDictParamFootprint fp
+  ppr (DFunSuperField v fs fp) =
+    text "super" <+> parens (ppr v) <+> brackets (pprWithCommas ppr fs)
+      <> if null fp then empty else space <> pprDictParamFootprint fp
+  ppr (DFunParamField slot [])   = text "param" <+> int slot
+  ppr (DFunParamField slot path) = text "param" <+> int slot <> ppr path
 
 instance Outputable CallbackSubtermSummary where
   ppr (CallbackSubtermSummary arity callback root) =
@@ -205,13 +393,22 @@ instance Outputable ReasonKind where
     ReasonPluginRefuted      -> "plugin-refuted"
 
 instance NFData TotalityInfo where
-  rnf TotalityUnchecked       = ()
-  rnf (TotalityFunInfo v summary) = rnf v `seq` rnf summary
-  rnf (TotalityDFun vs)       = rnf vs
-  rnf (TotalityDefault v sel) = rnf v `seq` rnf sel
+  rnf TotalityUnchecked              = ()
+  rnf (TotalityFunInfo v summary fp) = rnf v `seq` rnf summary `seq` rnf fp
+  rnf (TotalityDFunInfo own fs)      = rnf own `seq` rnf fs
+  rnf (TotalityDefault v sel)        = rnf v `seq` rnf sel
 
 instance NFData CallbackSubtermSummary where
   rnf summary = summary `seq` ()
+
+instance NFData DictUsage where
+  rnf DictWhole       = ()
+  rnf (DictFields fs) = rnf fs
+
+instance NFData DFunFieldTotality where
+  rnf (DFunField v fp)          = rnf v `seq` rnf fp
+  rnf (DFunSuperField v fs fp)  = rnf v `seq` rnf fs `seq` rnf fp
+  rnf (DFunParamField slot p)   = slot `seq` rnf p
 
 instance NFData TotalityProvenance where
   rnf CoreTotalityProv        = ()
@@ -223,29 +420,76 @@ instance NFData TotalityVerdict where
   rnf (VerdictNotTotal k culprit) = k `seq` rnf culprit
   rnf (VerdictUnknown k culprit)  = k `seq` rnf culprit
 
+instance Binary DictUsage where
+  put_ bh DictWhole       = putByte bh 0
+  put_ bh (DictFields fs) = putByte bh 1 >> put_ bh fs
+  get bh = getByte bh >>= \case
+    0 -> pure DictWhole
+    1 -> DictFields <$> get bh
+    _ -> fail "Invalid dictionary usage tag"
+
+instance Binary DFunFieldTotality where
+  put_ bh (DFunField v fp)         = putByte bh 0 >> put_ bh v >> put_ bh fp
+  put_ bh (DFunSuperField v fs fp) = putByte bh 1 >> put_ bh v >> put_ bh fs >> put_ bh fp
+  put_ bh (DFunParamField slot p)  = putByte bh 2 >> put_ bh slot >> put_ bh p
+  get bh = getByte bh >>= \case
+    0 -> DFunField <$> get bh <*> get bh
+    1 -> DFunSuperField <$> get bh <*> get bh <*> get bh
+    2 -> DFunParamField <$> get bh <*> get bh
+    _ -> fail "Invalid DFun field totality tag"
+
 instance Binary TotalityInfo where
-  -- Keep the original tags for entries without callback summaries.
-  put_ bh TotalityUnchecked       = putByte bh 0
-  put_ bh (TotalityFunInfo v Nothing) = putByte bh 1 >> put_ bh v
-  put_ bh (TotalityDFun vs)       = putByte bh 2 >> put_ bh vs
-  put_ bh (TotalityDefault v sel) = putByte bh 3 >> put_ bh v >> put_ bh sel
-  put_ bh (TotalityFunInfo v (Just (CallbackSubtermSummary arity callback root))) = do
+  -- Keep compact tags when optional summaries are absent.
+  put_ bh TotalityUnchecked          = putByte bh 0
+  put_ bh (TotalityFunInfo v Nothing []) = putByte bh 1 >> put_ bh v
+  put_ bh (TotalityDFunInfo own fs)  = putByte bh 2 >> put_ bh own >> put_ bh fs
+  put_ bh (TotalityDefault v sel)    = putByte bh 3 >> put_ bh v >> put_ bh sel
+  put_ bh (TotalityFunInfo v (Just (CallbackSubtermSummary arity callback root)) []) = do
     putByte bh 4
     put_ bh v
     put_ bh arity
     put_ bh callback
     put_ bh root
+  put_ bh (TotalityFunInfo v Nothing fp) = do
+    putByte bh 5
+    put_ bh v
+    put_ bh fp
+  put_ bh (TotalityFunInfo v (Just (CallbackSubtermSummary arity callback root)) fp) = do
+    putByte bh 6
+    put_ bh v
+    put_ bh arity
+    put_ bh callback
+    put_ bh root
+    put_ bh fp
   get bh = getByte bh >>= \case
     0 -> pure TotalityUnchecked
     1 -> TotalityFun <$> get bh
-    2 -> TotalityDFun <$> get bh
+    2 -> do
+      own <- get bh
+      fs  <- get bh
+      if all (validDFunFieldTotality 0) fs
+        then pure (TotalityDFunInfo own fs)
+        else fail "Invalid dictionary function totality summary"
     3 -> TotalityDefault <$> get bh <*> get bh
     4 -> do
       verdict <- get bh
       summary <- CallbackSubtermSummary <$> get bh <*> get bh <*> get bh
       if validCallbackSubtermSummary verdict summary
-        then pure (TotalityFunInfo verdict (Just summary))
+        then pure (TotalityFunInfo verdict (Just summary) [])
         else fail "Invalid totality callback subterm summary"
+    5 -> do
+      verdict <- get bh
+      fp      <- get bh
+      if not (null fp) && validDictParamFootprint fp
+        then pure (TotalityFunInfo verdict Nothing fp)
+        else fail "Invalid totality dictionary footprint"
+    6 -> do
+      verdict <- get bh
+      summary <- CallbackSubtermSummary <$> get bh <*> get bh <*> get bh
+      fp      <- get bh
+      if validCallbackSubtermSummary verdict summary && not (null fp) && validDictParamFootprint fp
+        then pure (TotalityFunInfo verdict (Just summary) fp)
+        else fail "Invalid totality callback and dictionary summaries"
     _ -> fail "Invalid totality information tag"
 
 instance Binary TotalityVerdict where
