@@ -68,6 +68,7 @@ import GHC.Types.Name.Env (emptyNameEnv)
 import GHC.Core.Multiplicity
 import GHC.Core.InstEnv
 import GHC.Core.Predicate( classMethodInstTy, getClassPredTys_maybe, isCoVarType )
+import GHC.Core.Size ( findSizeInspection )
 import GHC.Core.TyCon
 import GHC.Core.Coercion.Axiom
 import GHC.Core.DataCon
@@ -979,6 +980,11 @@ tcDataFamInstDecl mb_clsinfo tv_skol_env
                     -- put in the CoAxiom that we are about to build.
               ; return (ty_binders, res_kind, all_pats, eta_pats, stupid_theta,
                          zonked_post_eta_qtvs, zonked_eta_tvs) }
+
+       ; unless (isWiredInName (tyConName fam_tc)) $
+           case findSizeInspection all_pats of
+             Just failure -> addErrTc (TcRnIllegalSizeInspection fam_tc failure)
+             Nothing      -> pure ()
 
        ; traceTc "tcDataFamInstDecl" $
          vcat [ text "Fam tycon:" <+> ppr fam_tc

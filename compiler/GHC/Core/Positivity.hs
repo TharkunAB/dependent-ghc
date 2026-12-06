@@ -21,7 +21,9 @@ module GHC.Core.Positivity
 import GHC.Prelude
 
 import GHC.Builtin.KnownKeys (cONSTRAINTTyConKey, tYPETyConKey)
+import GHC.Builtin.WiredIn.Size (isDelayedTyCon)
 import GHC.Core.Coercion.Axiom (CoAxBranch, coAxBranchRHS, coAxiomBranches, fromBranches)
+import GHC.Core.Size (expandDelayedBody)
 import GHC.Core.DataCon
   ( DataCon, dataConEqSpecPreds, dataConFullSig, dataConImplBangs
   , dataConOrigArgTys, eqSpecPair, isBanged )
@@ -142,9 +144,12 @@ coinductiveStrictRecFields fam_cache fam_envs scc_env tc
       , (idx, Scaled _ field_ty, impl_bang) <-
           zip3 [1 :: Int ..] (dataConOrigArgTys dc) (dataConImplBangs dc)
       , isBanged impl_bang || isStrictFieldType field_ty
+      , not (isDelayedField field_ty)
       , mentionsTyConsWith fam_cache fam_envs scc_names field_ty
       ]
   where
+    isDelayedField ty =
+      maybe False isDelayedTyCon (tyConAppTyCon_maybe (coreFullView (expandTypeSynonyms ty)))
     scc_names =
       maybe (unitNameSet (tyConName tc)) snd
             (lookupNameEnv scc_env (tyConName tc))
@@ -767,6 +772,12 @@ paramPositiveInTyCon fam_envs rec_tcs tc param_tv =
             -> all (\a -> isEmptyVarSet (tyCoVarsOfType a `intersectVarSet` active)
                           || isJust (getTyVar_maybe (coreFullView a))) args
           TyConApp tc' args
+            | isDelayedTyCon tc'
+            , [s_arg, f_arg] <- args
+            -> isEmptyVarSet (tyCoVarsOfType s_arg `intersectVarSet` active)
+                 && let avoid = active `unionVarSet` tyCoVarsOfType f_arg
+                        (j_tv, body) = expandDelayedBody (Just fam_envs) avoid f_arg
+                    in pos_in seen (delVarSet active j_tv) (normaliseField fam_envs body)
             | tyConName tc' `elemNameSet` rec_tcs || tyConName tc' `elemNameSet` seen
             -> all (pos_in seen active) args
             | isAlgDataTyCon tc'
@@ -887,6 +898,12 @@ strictlyPositiveInSet fam_cache fam_envs scc_eq_specs_clean safe_kinds
             -> let ty1 = normaliseField fam_envs ty0
                in not (ty1 `eqType` ty0) && go same_rec rec_tcs pos_tvs risky_tvs ty1
           TyConApp tc args
+            | isDelayedTyCon tc
+            , [s_arg, f_arg] <- args
+            -> no_risk rec_tcs pos_tvs risky_tvs s_arg
+                 && let avoid = pos_tvs `unionVarSet` risky_tvs `unionVarSet` tyCoVarsOfType f_arg
+                        (j_tv, body) = expandDelayedBody (Just fam_envs) avoid f_arg
+                    in go same_rec rec_tcs (delVarSet pos_tvs j_tv) (delVarSet risky_tvs j_tv) body
             | isAlgDataTyCon tc
             , let tc_tvs = tyConTyVars tc
             , eqSpecsSafe same_rec rec_tcs pos_tvs tc

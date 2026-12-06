@@ -235,6 +235,7 @@ import GHC.Core.Reduction (reductionReducedType)
 import GHC.Core.InstEnv (LookupInstanceErrReason, ClsInst, DFunId)
 import GHC.Core.PatSyn (PatSyn)
 import GHC.Core.Predicate (EqRel, Pred(..), classifyPredType, getEqPredTys, predTypeEqRel)
+import GHC.Core.Size (SizeInspectionFailure(..))
 import GHC.Core.TyCon (TyCon, FamTyConFlav, AlgTyConRhs, DataFixpoint, SizeVariance)
 import GHC.Core.Type (Kind, Type, ThetaType, PredType, ErrorMsgType, ForAllTyFlag, ForAllTyBinder, splitTyConAppNoView_maybe)
 
@@ -4001,6 +4002,70 @@ data TcRnMessage where
                              -> !Int      -- ^ 1-based source field position
                              -> !Type     -- ^ Field type
                              -> TcRnMessage
+
+  {-| TcRnSizedTypesDisabled is an error indicating that a sized datatype was
+    declared while the SizedTypes extension was disabled.
+
+    Test cases:
+      SizedNonInspectionFail
+  -}
+  TcRnSizedTypesDisabled :: !Name
+                         -> TcRnMessage
+
+  {-| TcRnNonUniformSizeParam is an error indicating that a constructor of a
+    sized datatype refines or equates a Size parameter non-uniformly.
+
+    Test cases:
+      SizedNonInspectionFail
+  -}
+  TcRnNonUniformSizeParam :: !Name     -- ^ Sized TyCon name
+                          -> !DataCon  -- ^ Offending constructor
+                          -> TcRnMessage
+
+  {-| TcRnNonPositiveSizedDatatype is an error indicating that a sized datatype
+    declaration is not strictly positive.
+
+    Test cases:
+      SizedAgda1946Fail
+  -}
+  TcRnNonPositiveSizedDatatype :: !Name
+                               -> TcRnMessage
+
+  {-| TcRnInvalidSizeVariance is an error indicating that a Size parameter of
+    a datatype violates polarized size variance.
+
+    Test cases:
+      SizedAgda1946Fail
+  -}
+  TcRnInvalidSizeVariance :: !Name          -- ^ Sized TyCon name
+                          -> !TyVar         -- ^ Offending Size parameter
+                          -> !DataFixpoint  -- ^ InductiveData or CoinductiveData
+                          -> !SizeVariance  -- ^ Inferred variance
+                          -> TcRnMessage
+
+  {-| TcRnNonDecreasingSizedRec is an error indicating that a recursive
+    occurrence in a sized datatype constructor does not decrease its Size
+    parameter (or lacks a coinductive delay guard).
+
+    Test cases:
+      SizedAgda1946Fail
+  -}
+  TcRnNonDecreasingSizedRec :: !Name     -- ^ Sized TyCon name
+                            -> !DataCon  -- ^ Offending constructor
+                            -> !Bool     -- ^ True if coinductive
+                            -> !Type     -- ^ Offending recursive occurrence type
+                            -> TcRnMessage
+
+  {-| TcRnIllegalSizeInspection is an error indicating that a type family
+    equation, data family instance, or class instance inspects or equates
+    a Size argument.
+
+    Test cases:
+      SizedNonInspectionFail
+  -}
+  TcRnIllegalSizeInspection :: !TyCon
+                            -> !SizeInspectionFailure
+                            -> TcRnMessage
 
   {-| TcRnRoleAnnotationsDisabled is an error indicating that a role
     annotation was declared while the extension RoleAnnotations was disabled.

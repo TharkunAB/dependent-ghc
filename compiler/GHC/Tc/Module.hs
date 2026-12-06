@@ -1209,8 +1209,9 @@ tc_rn_src_decls ds
                                       captureTopConstraints $
                                       tcTopSrcDecls demands rn_decls
 
-      ; restoreEnvs (tcg_env, tcl_env) $
+      ; restoreEnvs (tcg_env, tcl_env) $ do
           checkCoinductiveDatatypes (hs_tyclds rn_decls)
+          checkSizedDatatypes (hs_tyclds rn_decls)
 
         -- If there is no splice, we're nearly done
       ; restoreEnvs (tcg_env, tcl_env) $
@@ -1283,6 +1284,7 @@ tcRnHsBootDecls boot_or_sig decls
              <- tcTyClsInstDecls (DeriveAll []) tycl_decls deriv_decls def_decls val_binds
         ; setGblEnv tcg_env     $ do {
         ; checkCoinductiveDatatypes tycl_decls
+        ; checkSizedDatatypes tycl_decls
 
         -- Emit (signatures for) Typeable bindings
         ; tcg_env <- mkTypeableBinds

@@ -66,6 +66,7 @@ import GHC.Core.TyCo.Ppr (pprWithInvisibleBitsWhen, pprSourceTyCon,
 import GHC.Core.PatSyn ( patSynName, pprPatSynType, PatSyn )
 import GHC.Core.TyCo.Tidy
 import GHC.Core.Predicate
+import GHC.Core.Size (SizeInspectionFailure(..))
 import GHC.Core.Type
 import GHC.Core.FVs( orphNamesOfTypes )
 import GHC.CoreToIface
@@ -1966,6 +1967,36 @@ instance Diagnostic TcRnMessage where
                <+> text "of coinductive datatype" <+> quotes (ppr tc_nm) <+> text "must be lazy."
            , text "Field type:" <+> ppr field_ty
            , text "Remove '!' or add '~' on the recursive field under StrictData." ]
+    TcRnSizedTypesDisabled nm -> mkSimpleDecorated $
+      text "Illegal sized datatype declaration for" <+> quotes (ppr nm) <> dot
+    TcRnNonUniformSizeParam tc_nm dc -> mkSimpleDecorated $
+      vcat [ text "Constructor" <+> quotes (ppr dc) <+> text "of sized datatype" <+> quotes (ppr tc_nm)
+               <+> text "must keep all Size parameters uniform."
+           , text "Use an existential constraint such as '(j <# i) =>' instead of refining a Size parameter in the result type." ]
+    TcRnNonPositiveSizedDatatype nm -> mkSimpleDecorated $
+      text "Sized datatype" <+> quotes (ppr nm) <+> text "is not strictly positive."
+    TcRnInvalidSizeVariance tc_nm tv fixpoint sv ->
+      let (kind_desc, expected_msg) = case fixpoint of
+            InductiveData   -> (text "inductive", "Inductive datatypes require covariant (+) or irrelevant size parameters.")
+            CoinductiveData -> (text "coinductive", "Coinductive datatypes require contravariant (-) or irrelevant size parameters.")
+      in mkSimpleDecorated $
+           vcat [ text "Size parameter" <+> quotes (ppr tv) <+> text "of" <+> kind_desc <+> text "datatype"
+                    <+> quotes (ppr tc_nm) <+> text "has invalid size variance" <+> quotes (ppr sv) <> dot
+                , text expected_msg ]
+    TcRnNonDecreasingSizedRec tc_nm dc is_coind occ_ty -> mkSimpleDecorated $
+      vcat [ text "Recursive occurrence" <+> quotes (ppr occ_ty) <+> text "in constructor" <+> quotes (ppr dc)
+               <+> text "of sized datatype" <+> quotes (ppr tc_nm) <+> text "must use a strictly smaller Size."
+           , if is_coind
+               then text "Guard coinductive recursive occurrences under 'Delayed i' or a lazy 'forall j. (j <# i) =>' field."
+               else text "Bind an existential size 'j' with '(j <# i) =>' and pass 'j' to the recursive occurrence." ]
+    TcRnIllegalSizeInspection tc failure -> mkSimpleDecorated $
+      vcat [ text "Illegal inspection of 'Size' in instance or family equation for" <+> quotes (ppr tc) <> dot
+           , case failure of
+               SizeNonVarPattern pat ->
+                 text "Pattern" <+> quotes (ppr pat) <+> text "matches a Size constructor or expression."
+               SizeNonLinearVar tv ->
+                 text "Size variable" <+> quotes (ppr tv) <+> text "appears more than once in the pattern."
+           , text "Size parameters must be linear type variables." ]
     TcRnRoleAnnotationsDisabled  tc -> mkSimpleDecorated $
       text "Illegal role annotation for" <+> ppr tc
     TcRnIncoherentRoles _ -> mkSimpleDecorated $
@@ -2906,6 +2937,18 @@ instance Diagnostic TcRnMessage where
       -> ErrorWithoutFlag
     TcRnStrictCoinductiveField{}
       -> ErrorWithoutFlag
+    TcRnSizedTypesDisabled{}
+      -> ErrorWithoutFlag
+    TcRnNonUniformSizeParam{}
+      -> ErrorWithoutFlag
+    TcRnNonPositiveSizedDatatype{}
+      -> ErrorWithoutFlag
+    TcRnInvalidSizeVariance{}
+      -> ErrorWithoutFlag
+    TcRnNonDecreasingSizedRec{}
+      -> ErrorWithoutFlag
+    TcRnIllegalSizeInspection{}
+      -> ErrorWithoutFlag
     TcRnRoleAnnotationsDisabled{}
       -> ErrorWithoutFlag
     TcRnIncoherentRoles{}
@@ -3681,6 +3724,18 @@ instance Diagnostic TcRnMessage where
     TcRnNonPositiveCoinductiveDatatype{}
       -> noHints
     TcRnStrictCoinductiveField{}
+      -> noHints
+    TcRnSizedTypesDisabled{}
+      -> [suggestExtension LangExt.SizedTypes]
+    TcRnNonUniformSizeParam{}
+      -> noHints
+    TcRnNonPositiveSizedDatatype{}
+      -> noHints
+    TcRnInvalidSizeVariance{}
+      -> noHints
+    TcRnNonDecreasingSizedRec{}
+      -> noHints
+    TcRnIllegalSizeInspection{}
       -> noHints
     TcRnRoleAnnotationsDisabled{}
       -> [suggestExtension LangExt.RoleAnnotations]

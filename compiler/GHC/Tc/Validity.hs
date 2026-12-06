@@ -58,6 +58,7 @@ import GHC.Core.Class
 import GHC.Core.TyCon
 import GHC.Core.TyCon.Set (emptyTyConSet, elemTyConSet, extendTyConSet)
 import GHC.Core.Predicate
+import GHC.Core.Size ( findSizeInspection )
 import GHC.Core.Reduction ( Reduction(..), mkReflRedn, mkReduction, mkFunRedn, mkForAllRedn )
 import GHC.Core.TyCo.FVs
 import GHC.Core.TyCo.Rep
@@ -3906,7 +3907,14 @@ checkValidTypePatsWith mb_qtvs record tc pat_ty_args
             ((tf_is_invis_arg, tf_tc, tf_args):_) ->
               failWithTc $ TcRnIllegalInstance $
                 IllegalFamilyApplicationInInstance inst_ty
-                  tf_is_invis_arg tf_tc tf_args }
+                  tf_is_invis_arg tf_tc tf_args
+
+       -- Parametric non-inspection of Size in type family equations and class
+       -- instance heads.
+       ; when (isNothing mb_qtvs && not (isWiredInName (tyConName tc))) $
+           case findSizeInspection pat_ty_args of
+             Just failure -> addErrTc (TcRnIllegalSizeInspection tc failure)
+             Nothing      -> pure () }
   where
     inst_ty = mkTyConApp tc pat_ty_args
     skol_info
