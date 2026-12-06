@@ -530,3 +530,19 @@ test('RetainedRefineRunO2',
                    'RetainedRefineRun.hs']),
       use_specs({'stdout': 'RetainedRefineRun.stdout'})],
      multimod_compile_and_run, ['RetainedRefineRun', '-O2 -dcore-lint -dstg-lint'])
+test('RetainedConArgRun',
+     [extra_files(['../should_compile/RetainedFieldTableLib.hs', '../should_compile/RetainedCaseRefine.hs',
+                   '../should_compile/RetainedConArg.hs'])],
+     multimod_compile_and_run, ['RetainedConArgRun', '-dcore-lint -dstg-lint'])
+test('RetainedConArgRunO1',
+     [only_ways(['normal']),
+      extra_files(['../should_compile/RetainedFieldTableLib.hs', '../should_compile/RetainedCaseRefine.hs',
+                   '../should_compile/RetainedConArg.hs', 'RetainedConArgRun.hs']),
+      use_specs({'stdout': 'RetainedConArgRun.stdout'})],
+     multimod_compile_and_run, ['RetainedConArgRun', '-O1 -dcore-lint -dstg-lint'])
+test('RetainedConArgRunO2',
+     [only_ways(['normal']),
+      extra_files(['../should_compile/RetainedFieldTableLib.hs', '../should_compile/RetainedCaseRefine.hs',
+                   '../should_compile/RetainedConArg.hs', 'RetainedConArgRun.hs']),
+      use_specs({'stdout': 'RetainedConArgRun.stdout'})],
+     multimod_compile_and_run, ['RetainedConArgRun', '-O2 -dcore-lint -dstg-lint'])

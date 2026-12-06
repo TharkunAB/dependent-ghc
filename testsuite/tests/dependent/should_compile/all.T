@@ -645,6 +645,13 @@ test('CaseBranchTypeAnn',
 test('CaseBranchTypeAnnO2',
      [only_ways(['normal']), extra_files(['RetainedFieldTableLib.hs', 'CaseBranchTypeAnn.hs'])],
      multimod_compile, ['CaseBranchTypeAnn', '-v0 -O2 -dcore-lint'])
+test('RetainedConArg',
+     [extra_files(['RetainedFieldTableLib.hs', 'RetainedCaseRefine.hs'])],
+     multimod_compile, ['RetainedConArg', '-v0 -O0 -dcore-lint -dstg-lint'])
+test('RetainedConArgO2',
+     [only_ways(['normal']),
+      extra_files(['RetainedFieldTableLib.hs', 'RetainedCaseRefine.hs', 'RetainedConArg.hs'])],
+     multimod_compile, ['RetainedConArg', '-v0 -O2 -dcore-lint -dstg-lint'])
 test('IndexedFloatedConstant',
      [only_ways(['normal']), extra_files(['IndexedFloatedConstant.hs'])],
      makefile_test, ['IndexedFloatedConstant'])
