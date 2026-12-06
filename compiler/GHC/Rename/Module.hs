@@ -1067,7 +1067,7 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
              -> Just wc
         _ -> Nothing
 
-    has_std_arrow _ (L _ (HsFunTy _ (HsModifiedFunArr _ [] HsStandardArr{}) _ _)) = True
+    has_std_arrow fuel (L _ (HsFunTy _ (HsModifiedFunArr _ [] HsStandardArr{}) _ cod)) = rn_foreach_body_ok fuel cod
     has_std_arrow fuel (L _ (HsParTy _ t)) = has_std_arrow fuel t
     has_std_arrow fuel (L _ HsForAllTy{hst_body = b}) = has_std_arrow fuel b
     -- See Note [Ordering local source tables].
