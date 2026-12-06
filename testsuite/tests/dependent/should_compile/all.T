@@ -841,3 +841,6 @@ test('TotalityForeachCoverageTotalOnly', normal, compile, ['-O0 -dcore-lint -Wer
 test('RetainedResultExplicitForall',
      [only_ways(['normal']), extra_files(['RetainedResultExplicitForallLib.hs', 'RetainedResultExplicitForall.hs'])],
      multimod_compile, ['RetainedResultExplicitForall', '-v0 -O0 -dcore-lint'])
+test('ReifyDataConForEach',
+     [req_th, req_interp, req_rts_linker, only_ways(['normal'])],
+     compile, ['-O0 -dcore-lint ' + config.ghc_th_way_flags])
