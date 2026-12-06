@@ -35,7 +35,7 @@ import GHC.Prelude
 import GHC.Builtin.KnownKeys (size0TyConKey, sizeMaxTyConKey, sizeUpTyConKey, hasKey)
 import GHC.Builtin.Uniques (mkBuiltinUnique)
 import GHC.Builtin.WiredIn.Size
-import GHC.Builtin.WiredIn.Types (liftedRepTy, unmatchableDataConTy)
+import GHC.Builtin.WiredIn.Types (liftedRepTy, manyDataConTy, unmatchableDataConTy)
 
 import GHC.Core (CoreExpr, Expr(..), mkTyApps)
 import GHC.Core.Coercion (mkNomReflCo, mkSymCo, mkTyConAppCo)
@@ -43,11 +43,10 @@ import GHC.Core.Coercion.Axiom (CoAxBranch(..), coAxiomBranches, fromBranches)
 import GHC.Core.DataCon (DataCon, dataConFullSig, dataConImplBangs, eqSpecPair, isBanged)
 import GHC.Core.FamInstEnv (FamInstEnvs, normaliseTypeWithFuel)
 import GHC.Core.Map.Type (TypeMap, emptyTypeMap, extendTypeMap, lookupTypeMap)
-import GHC.Core.Multiplicity (scaledThing)
-import GHC.Core.Predicate (isEqPred)
+import GHC.Core.Multiplicity (scaledMult, scaledThing)
 import GHC.Core.Reduction (Reduction(..), reductionReducedType)
 import GHC.Core.TyCo.Compare (eqType, tcEqType)
-import GHC.Core.TyCo.FVs (tyCoVarsOfType)
+import GHC.Core.TyCo.FVs (tyCoVarsOfCo, tyCoVarsOfType)
 import GHC.Core.TyCo.Rep (Type(..))
 import GHC.Core.TyCon
   ( Role(..)
@@ -86,9 +85,10 @@ import GHC.Core.Type
   )
 import GHC.Core.Unify (tcMatchTys)
 import GHC.Core.Utils (mkCast)
+import GHC.Types.Id (mkLocalId)
 import GHC.Types.Name (Name, mkSystemName)
 import GHC.Types.Name.Env (NameEnv, lookupNameEnv, mkNameEnv)
-import GHC.Types.Name.Occurrence (mkTyVarOcc)
+import GHC.Types.Name.Occurrence (mkTyVarOcc, mkVarOcc)
 import GHC.Types.Name.Set (NameSet, elemNameSet, emptyNameSet, extendNameSet)
 import GHC.Types.Var (TyVar, binderType, binderVar, isInvisibleFunArg, isVisibleFunArg, mkTyVar, tyVarKind, varType)
 import GHC.Types.Var.Set
@@ -135,6 +135,20 @@ Shortest-path relaxation (Bellman-Ford, O(|V| * |E|)) finds the tightest bound
 @dist(u, v) = w@. When @w <= req_w@, the solver reconstructs a Core-Lint-valid
 evidence expression from the simple shortest path using only the 16 wired-in
 @size*#@ ordering combinators.
+
+See Note [Solver architecture and Agda WarshallSolver reference].
+-}
+
+{- Note [Solver architecture and Agda WarshallSolver reference]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Phase 1 solves size constraints over rigid, explicit sizes only. Bellman-Ford
+gives exact shortest paths and lets the solver reconstruct minimal zero-bit
+Core @size*#@ evidence expressions directly from each witness path.
+
+When Phase 2 introduces flexible size meta-variables during implicit
+@SizeSub#@ elaboration, the solver can keep Bellman-Ford as a rigid fast path
+and fall back to Agda's @Agda.TypeChecking.SizedTypes.WarshallSolver@
+all-pairs dioid closure when flexible size meta-variables are present.
 -}
 
 -- | A Given size ordering constraint together with its Core evidence term.
@@ -651,14 +665,12 @@ solveSizeSub
   -> Type -- ^ @lhs :: TYPE r@
   -> Type -- ^ @rhs :: TYPE r@
   -> Maybe CoreExpr
-solveSizeSub fam_envs ord_givens sub_givens rep0 lhs0 rhs0 =
-  go (16 :: Int) rep0 lhs0 rhs0
+solveSizeSub fam_envs ord_givens0 sub_givens rep0 lhs0 rhs0 =
+  go (16 :: Int) ord_givens0 (mkSizeGraph ord_givens0) rep0 lhs0 rhs0
   where
-    graph = mkSizeGraph ord_givens
-
-    go :: Int -> Type -> Type -> Type -> Maybe CoreExpr
-    go fuel _ _ _ | fuel <= 0 = Nothing
-    go fuel rep t1_raw t2_raw
+    go :: Int -> [SizeOrdGiven] -> SizeGraph -> Type -> Type -> Type -> Maybe CoreExpr
+    go fuel _ _ _ _ _ | fuel <= 0 = Nothing
+    go fuel ord_givens graph rep t1_raw t2_raw
       | t1 `tcEqType` t2 =
           Just (Var sizeSubReflId `mkTyApps` [rep, t1])
       | Just ev <- findSubChain rep t1 t2 =
@@ -672,34 +684,44 @@ solveSizeSub fam_envs ord_givens sub_givens rep0 lhs0 rhs0 =
       , typeKind b1 `tcEqType` typeKind b2 = do
           let r1 = getRuntimeRep a1
               r2 = getRuntimeRep b1
-          ev_a <- go (fuel - 1) r1 a2 a1
-          ev_b <- go (fuel - 1) r2 b1 b2
+          ev_a <- go (fuel - 1) ord_givens graph r1 a2 a1
+          ev_b <- go (fuel - 1) ord_givens graph r2 b1 b2
           pure (Var sizeSubFunId `mkTyApps` [r1, r2, m1, a1, a2, b1, b2] `App` ev_a `App` ev_b)
       | Just (tc1, [i, f]) <- splitTyConApp_maybe t1
       , Just (tc2, [j, g]) <- splitTyConApp_maybe t2
       , isDelayedTyCon tc1, isDelayedTyCon tc2 = do
           ev_le <- solveSizeOrd graph SizeLe j i
-          let k_tv = freshSizeTyVar (tyCoVarsOfType f `unionVars` tyCoVarsOfType g)
-              k_ty = mkTyVarTy k_tv
-              fk   = mkAppTy f k_ty
-              gk   = mkAppTy g k_ty
+          let ord_fvs = foldl' (\s (_, l, r, _) -> s `unionVars` tyCoVarsOfType l `unionVars` tyCoVarsOfType r)
+                               emptyVarSet ord_givens
+              avoid   = ord_fvs `unionVars` tyCoVarsOfType i `unionVars` tyCoVarsOfType j
+                          `unionVars` tyCoVarsOfType f `unionVars` tyCoVarsOfType g
+              k_tv    = freshSizeTyVar avoid
+              k_ty    = mkTyVarTy k_tv
+              lt_ty   = mkSizeLtPred k_ty j
+              ev_lt   = mkLocalId (mkSystemName (mkBuiltinUnique (9500 + fuel)) (mkVarOcc "$size_lt"))
+                                  manyDataConTy lt_ty
+              fk      = mkAppTy f k_ty
+              gk      = mkAppTy g k_ty
           ev_body <- if f `tcEqType` g
             then pure (Var sizeSubReflId `mkTyApps` [liftedRepTy, fk])
             else do
               let Reduction co_f fk' = normaliseTypeWithFuel 16 fam_envs Nominal fk
                   Reduction co_g gk' = normaliseTypeWithFuel 16 fam_envs Nominal gk
-              ev_inner <- go (fuel - 1) liftedRepTy fk' gk'
+                  ord_givens' = (SizeLt, k_ty, j, Var ev_lt) : ord_givens
+                  graph'      = mkSizeGraph ord_givens'
+              ev_inner <- go (fuel - 1) ord_givens' graph' liftedRepTy fk' gk'
               let cast_co = mkTyConAppCo Representational sizeSubTyCon
                               [mkNomReflCo liftedRepTy, mkSymCo co_f, mkSymCo co_g]
               pure (mkCast ev_inner cast_co)
-          pure (Var sizeSubDelayId `mkTyApps` [i, j, f, g] `App` ev_le `App` Lam k_tv ev_body)
+          pure (Var sizeSubDelayId `mkTyApps` [i, j, f, g] `App` ev_le
+                  `App` Lam k_tv (Lam ev_lt ev_body))
       | Just (tc1, args1) <- splitTyConApp_maybe t1
       , Just (tc2, args2) <- splitTyConApp_maybe t2
       , tc1 == tc2
       , isAlgTyCon tc1
       , not (null (tyConSizeVariances tc1))
       , equalLength args1 args2 =
-          solveSizedTyConSub rep tc1 args1 args2
+          solveSizedTyConSub graph rep tc1 args1 args2
       | otherwise = Nothing
       where
         t1 = coreFullView t1_raw
@@ -727,8 +749,8 @@ solveSizeSub fam_envs ord_givens sub_givens rep0 lhs0 rhs0 =
                     ]
               in bfs seen' (queue ++ nexts)
 
-    solveSizedTyConSub :: Type -> TyCon -> [Type] -> [Type] -> Maybe CoreExpr
-    solveSizedTyConSub rep tc args1 args2 = do
+    solveSizedTyConSub :: SizeGraph -> Type -> TyCon -> [Type] -> [Type] -> Maybe CoreExpr
+    solveSizedTyConSub graph rep tc args1 args2 = do
       let tc_tvs = tyConTyVars tc
           coind  = isCoinductiveTyCon tc
           step :: ([Type], Maybe CoreExpr) -> (Int, TyVar, Type, Type) -> Maybe ([Type], Maybe CoreExpr)
@@ -859,10 +881,21 @@ expandClosedPure fuel ty =
 
 -- | Infer polarized size variances for a mutually recursive group of 'TyCon's.
 -- Returns @[]@ for every non-sized 'TyCon'.
+--
+-- Fail-closed invariant: if the fixed-point iteration exhausts its fuel, every
+-- @Size@ parameter in the group receives 'SizeInvariant'.
 inferSizeVariances :: [TyCon] -> Name -> [SizeVariance]
 inferSizeVariances group_tcs =
   let init_env = mkNameEnv [ (tyConName tc, initOne tc) | tc <- group_tcs, isAlgTyCon tc ]
-      final_env = fixpoint (max 1 (2 * length group_tcs + 2)) init_env
+      total_size_vars = sum
+        [ length [ tv | tv <- tyConTyVars tc, isSizeKind (tyVarKind tv) ]
+        | tc <- group_tcs
+        , isAlgTyCon tc
+        ]
+      -- Each Size parameter climbs a lattice of height 2 (Irr -> Cov/Contra -> Inv),
+      -- so 2 * total_size_vars + 1 iterations suffice to reach the fixed point.
+      fuel = max 2 (3 * total_size_vars + 2)
+      final_env = fixpoint fuel init_env
   in \nm -> fromMaybe [] (lookupNameEnv final_env nm)
   where
     initOne tc
@@ -874,7 +907,14 @@ inferSizeVariances group_tcs =
           | tv <- tyConTyVars tc ]
       | otherwise = replicate (length (tyConTyVars tc)) SizeIrrelevant
 
-    fixpoint 0 env = env
+    failClosedOne tc
+      | not (any (isSizeKind . tyVarKind) (tyConTyVars tc)) = []
+      | otherwise =
+          [ if isSizeKind (tyVarKind tv) then SizeInvariant else SizeIrrelevant
+          | tv <- tyConTyVars tc ]
+
+    fixpoint 0 _ =
+      mkNameEnv [ (tyConName tc, failClosedOne tc) | tc <- group_tcs, isAlgTyCon tc ]
     fixpoint !k env =
       let env' = mkNameEnv
             [ (tyConName tc, stepOne env tc)
@@ -895,7 +935,10 @@ inferSizeVariances group_tcs =
           let tc_tvs     = tyConTyVars tc
               size_tvs   = mkVarSet [ tv | tv <- tc_tvs, isSizeKind (tyVarKind tv) ]
               idx_of tv  = lookup tv (zip tc_tvs [0 :: Int ..])
-              start_vec  = IM.fromList [ (i, SizeIrrelevant) | i <- [0 .. length tc_tvs - 1] ]
+              start_vec0 = IM.fromList [ (i, SizeIrrelevant) | i <- [0 .. length tc_tvs - 1] ]
+              -- Any Size parameter occurring in another parameter's kind is invariant.
+              start_vec  = foldl' (\acc tv -> walkTy env tc_tvs idx_of emptyNameSet size_tvs SizeInvariant (tyVarKind tv) acc)
+                                  start_vec0 tc_tvs
               end_vec    = foldl' (walkDataCon env tc_tvs size_tvs idx_of) start_vec (tyConDataCons tc)
           in [ IM.findWithDefault SizeIrrelevant i end_vec | i <- [0 .. length tc_tvs - 1] ]
 
@@ -904,33 +947,48 @@ inferSizeVariances group_tcs =
           inst     = substTyWithUnchecked univ_tvs (mkTyVarTys tc_tvs)
           -- Shadow existential vars just in case.
           active0  = foldl' delVarSet size_tvs ex_tvs
+          -- Any Size param occurring in an existential binder's kind is invariant.
+          acc1a    = foldl' (\acc ev ->
+                               walkTy env tc_tvs idx_of emptyNameSet active0 SizeInvariant (inst (tyVarKind ev)) acc)
+                            acc0 ex_tvs
           -- Any Size param constrained by a GADT eqSpec is invariant (and rejected by uniformity check).
           acc1     = foldl' (\acc spec ->
                                let (lhs, rhs) = eqSpecPair spec
-                               in walkTy env idx_of emptyNameSet active0 SizeInvariant (inst (mkTyVarTy lhs))
-                                $ walkTy env idx_of emptyNameSet active0 SizeInvariant (inst rhs) acc)
-                            acc0 eq_spec
+                               in walkTy env tc_tvs idx_of emptyNameSet active0 SizeInvariant (inst (mkTyVarTy lhs))
+                                $ walkTy env tc_tvs idx_of emptyNameSet active0 SizeInvariant (inst rhs) acc)
+                            acc1a eq_spec
           -- Existential constructor context theta is in positive/existential polarity.
-          acc2     = foldl' (\acc p -> walkPred env idx_of emptyNameSet active0 SizeCovariant (inst p) acc)
+          acc2     = foldl' (\acc p -> walkPred env tc_tvs idx_of emptyNameSet active0 SizeCovariant (inst p) acc)
                             acc1 theta
+          -- Multiplicity annotations mentioning Size parameters are invariant.
+          acc3     = foldl' (\acc arg ->
+                               walkTy env tc_tvs idx_of emptyNameSet active0 SizeInvariant (inst (scaledMult arg)) acc)
+                            acc2 orig_args
           -- Constructor value fields are in covariant (+) polarity.
-      in foldl' (\acc arg -> walkTy env idx_of emptyNameSet active0 SizeCovariant (inst (scaledThing arg)) acc)
-                acc2 orig_args
+      in foldl' (\acc arg -> walkTy env tc_tvs idx_of emptyNameSet active0 SizeCovariant (inst (scaledThing arg)) acc)
+                acc3 orig_args
 
-    walkPred env idx_of seen active amb pred_ty acc
+    markActiveInvariant :: [TyVar] -> VarSet -> VarSet -> IM.IntMap SizeVariance -> IM.IntMap SizeVariance
+    markActiveInvariant tc_tvs active fvs acc =
+      foldl' (\m (i, tv) ->
+                if tv `elemVarSet` active && tv `elemVarSet` fvs
+                  then IM.insertWith joinSizeVariance i SizeInvariant m
+                  else m)
+             acc (zip [0 ..] tc_tvs)
+
+    walkPred env tc_tvs idx_of seen active amb pred_ty acc
       | not (tyCoVarsOfType pred_ty `intersectsVarSet` active) = acc
       | Just (_, lhs, rhs) <- splitSizeOrdPred_maybe pred_ty =
-          walkTy env idx_of seen active (flipSizeVariance amb) lhs
-        $ walkTy env idx_of seen active amb rhs acc
+          walkTy env tc_tvs idx_of seen active (flipSizeVariance amb) lhs
+        $ walkTy env tc_tvs idx_of seen active amb rhs acc
       | Just (_, lhs, rhs) <- splitSizeSubPred_maybe pred_ty =
-          walkTy env idx_of seen active (flipSizeVariance amb) lhs
-        $ walkTy env idx_of seen active amb rhs acc
-      | isEqPred pred_ty =
-          walkTy env idx_of seen active SizeInvariant pred_ty acc
+          walkTy env tc_tvs idx_of seen active (flipSizeVariance amb) lhs
+        $ walkTy env tc_tvs idx_of seen active amb rhs acc
       | otherwise =
-          walkTy env idx_of seen active amb pred_ty acc
+          walkTy env tc_tvs idx_of seen active SizeInvariant pred_ty acc
 
     walkTy :: NameEnv [SizeVariance]
+           -> [TyVar]
            -> (TyVar -> Maybe Int)
            -> NameSet
            -> VarSet
@@ -938,7 +996,7 @@ inferSizeVariances group_tcs =
            -> Type
            -> IM.IntMap SizeVariance
            -> IM.IntMap SizeVariance
-    walkTy env idx_of seen active amb ty0 acc
+    walkTy env tc_tvs idx_of seen active amb ty0 acc
       | amb == SizeIrrelevant = acc
       | not (tyCoVarsOfType ty0 `intersectsVarSet` active) = acc
       | otherwise = case coreFullView ty0 of
@@ -946,101 +1004,116 @@ inferSizeVariances group_tcs =
             | tv `elemVarSet` active
             , Just i <- idx_of tv ->
                 IM.insertWith joinSizeVariance i amb acc
-            | otherwise -> acc
-
-          FunTy af _ _ a b
-            | isInvisibleFunArg af ->
-                walkPred env idx_of seen active (flipSizeVariance amb) a
-              $ walkTy env idx_of seen active amb b acc
             | otherwise ->
-                walkTy env idx_of seen active (flipSizeVariance amb) a
-              $ walkTy env idx_of seen active amb b acc
+                markActiveInvariant tc_tvs active (tyCoVarsOfType (tyVarKind tv)) acc
+
+          FunTy af ma mult a b ->
+            let acc1 = markActiveInvariant tc_tvs active
+                         (tyCoVarsOfType ma `unionVarSet` tyCoVarsOfType mult) acc
+            in if isInvisibleFunArg af
+                 then walkPred env tc_tvs idx_of seen active (flipSizeVariance amb) a
+                    $ walkTy env tc_tvs idx_of seen active amb b acc1
+                 else walkTy env tc_tvs idx_of seen active (flipSizeVariance amb) a
+                    $ walkTy env tc_tvs idx_of seen active amb b acc1
 
           DepFunTy _ bndr b ->
-            walkTy env idx_of seen active (flipSizeVariance amb) (varType bndr)
-              $ walkTy env idx_of seen active amb b acc
+            walkTy env tc_tvs idx_of seen active (flipSizeVariance amb) (varType bndr)
+              $ walkTy env tc_tvs idx_of seen active amb b acc
 
           DepDictTy d b ->
-            walkPred env idx_of seen active (flipSizeVariance amb) (varType d)
-              $ walkTy env idx_of seen active amb b acc
+            walkPred env tc_tvs idx_of seen active (flipSizeVariance amb) (varType d)
+              $ walkTy env tc_tvs idx_of seen active amb b acc
 
           ForAllTy _ bndr b ->
             let tv = binderVar bndr
-            in walkTy env idx_of seen active SizeInvariant (binderType bndr)
-             $ walkTy env idx_of seen (delVarSet active tv) amb b acc
+            in walkTy env tc_tvs idx_of seen active SizeInvariant (binderType bndr)
+             $ walkTy env tc_tvs idx_of seen (delVarSet active tv) amb b acc
 
           ExistsTy _ tv b ->
-            walkTy env idx_of seen active SizeInvariant (varType tv)
-              $ walkTy env idx_of seen (delVarSet active tv) amb b acc
+            walkTy env tc_tvs idx_of seen active SizeInvariant (varType tv)
+              $ walkTy env tc_tvs idx_of seen (delVarSet active tv) amb b acc
 
-          CastTy inner _ ->
-            walkTy env idx_of seen active amb inner acc
+          CastTy inner co ->
+            let acc1 = markActiveInvariant tc_tvs active (tyCoVarsOfCo co) acc
+            in walkTy env tc_tvs idx_of seen active amb inner acc1
 
           TyConApp tc args
             | isDelayedTyCon tc
             , [s_arg, f_arg] <- args ->
                 let (j_tv, body) = expandDelayedBody Nothing active f_arg
-                    acc1 = walkTy env idx_of seen active (flipSizeVariance amb) s_arg acc
-                in walkTy env idx_of seen (delVarSet active j_tv) amb body acc1
+                    acc1 = walkTy env tc_tvs idx_of seen active (flipSizeVariance amb) s_arg acc
+                in walkTy env tc_tvs idx_of seen (delVarSet active j_tv) amb body acc1
 
             | Just _ <- splitSizeOrdPred_maybe ty0 ->
-                walkPred env idx_of seen active amb ty0 acc
+                walkPred env tc_tvs idx_of seen active amb ty0 acc
 
             | Just _ <- splitSizeSubPred_maybe ty0 ->
-                walkPred env idx_of seen active amb ty0 acc
+                walkPred env tc_tvs idx_of seen active amb ty0 acc
 
             | tc `hasKey` sizeUpTyConKey || tc `hasKey` sizeMaxTyConKey ->
-                foldl' (\m a -> walkTy env idx_of seen active amb a m) acc args
+                foldl' (\m a -> walkTy env tc_tvs idx_of seen active amb a m) acc args
 
             | isTypeSynonymTyCon tc
             , not (tyConName tc `elemNameSet` seen) ->
                 let expanded = expandTypeSynonyms ty0
                 in if expanded `eqType` ty0
-                     then foldl' (\m a -> walkTy env idx_of seen active SizeInvariant a m) acc args
-                     else walkTy env idx_of (extendNameSet seen (tyConName tc)) active amb expanded acc
+                     then foldl' (\m a -> walkTy env tc_tvs idx_of seen active SizeInvariant a m) acc args
+                     else walkTy env tc_tvs idx_of (extendNameSet seen (tyConName tc)) active amb expanded acc
 
             | isFamilyTyCon tc ->
                 let expanded = expandClosedPure 8 ty0
                 in if expanded `eqType` ty0
-                     then foldl' (\m a -> walkTy env idx_of seen active SizeInvariant a m) acc args
-                     else walkTy env idx_of seen active amb expanded acc
+                     then foldl' (\m a -> walkTy env tc_tvs idx_of seen active SizeInvariant a m) acc args
+                     else walkTy env tc_tvs idx_of seen active amb expanded acc
 
             | isAlgTyCon tc && not (isClassTyCon tc) ->
-                let tc_tvs  = tyConTyVars tc
+                let tc_tvs' = tyConTyVars tc
                     svs     = fromMaybe (tyConSizeVariances tc) (lookupNameEnv env (tyConName tc))
                     arg_var i tv =
                       if isSizeKind (tyVarKind tv)
                         then case drop i svs of
                                v : _ -> v
-                               []    -> SizeIrrelevant
+                               []    -> SizeInvariant
                         else typeParamPolarity emptyNameSet tc i
-                in foldl' (\m (i, tv, a) ->
-                             if tyCoVarsOfType a `intersectsVarSet` active
-                               then walkTy env idx_of seen active (composeSizeVariance amb (arg_var i tv)) a m
-                               else m)
-                          acc (zip3 [0 ..] tc_tvs args)
+                    acc1 = foldl' (\m (i, tv, a) ->
+                                     if tyCoVarsOfType a `intersectsVarSet` active
+                                       then walkTy env tc_tvs idx_of seen active (composeSizeVariance amb (arg_var i tv)) a m
+                                       else m)
+                                  acc (zip3 [0 ..] tc_tvs' args)
+                    extra_args = drop (length tc_tvs') args
+                in foldl' (\m a -> walkTy env tc_tvs idx_of seen active SizeInvariant a m) acc1 extra_args
 
             | otherwise ->
-                foldl' (\m a -> walkTy env idx_of seen active SizeInvariant a m) acc args
+                foldl' (\m a -> walkTy env tc_tvs idx_of seen active SizeInvariant a m) acc args
 
           AppTy f a ->
             let expanded = expandClosedPure 8 ty0
             in if not (expanded `eqType` ty0)
-                 then walkTy env idx_of seen active amb expanded acc
-                 else walkTy env idx_of seen active SizeInvariant f
-                    $ walkTy env idx_of seen active SizeInvariant a acc
+                 then walkTy env tc_tvs idx_of seen active amb expanded acc
+                 else walkTy env tc_tvs idx_of seen active SizeInvariant f
+                    $ walkTy env tc_tvs idx_of seen active SizeInvariant a acc
 
-          _ -> acc
+          _ -> markActiveInvariant tc_tvs active (tyCoVarsOfType ty0) acc
 
 -- | Polarity of a non-@Size@ type parameter @param_idx@ of an algebraic 'TyCon'
 -- (for propagating size variance through containers such as @[]@ or @Maybe@).
+--
+-- Fail-closed invariant: any cycle other than regular covariant self-recursion
+-- on the exact current 'TyCon' at @param_idx@ with bare variable @tv@, as well
+-- as any kind dependency, GADT equality, constraint, coercion, higher-order
+-- application, type family, or non-algebraic constructor mentioning @tv@,
+-- returns 'SizeInvariant'.
 typeParamPolarity :: NameSet -> TyCon -> Int -> SizeVariance
 typeParamPolarity seen tc param_idx
   | not (isAlgTyCon tc) || isClassTyCon tc || isAbstractTyCon tc = SizeInvariant
-  | tyConName tc `elemNameSet` seen = SizeIrrelevant
+  | tyConName tc `elemNameSet` seen = SizeInvariant
   | Just target_tv <- listToMaybe (drop param_idx (tyConTyVars tc)) =
       let seen'  = extendNameSet seen (tyConName tc)
           tc_tvs = tyConTyVars tc
+          univ_kind_hit =
+            any (\tv' -> tv' /= target_tv
+                      && target_tv `elemVarSet` tyCoVarsOfType (tyVarKind tv'))
+                tc_tvs
           go_dc dc =
             let (univ_tvs, ex_tvs, eq_spec, theta, orig_args, _) = dataConFullSig dc
                 inst   = substTyWithUnchecked univ_tvs (mkTyVarTys tc_tvs)
@@ -1048,42 +1121,83 @@ typeParamPolarity seen tc param_idx
             in if not active
                  then SizeIrrelevant
                  else
-                   let eq_hit = any (\s ->
+                   let ex_kind_hit = any (\ev -> target_tv `elemVarSet` tyCoVarsOfType (inst (tyVarKind ev))) ex_tvs
+                       eq_hit = any (\s ->
                                   let (l, r) = eqSpecPair s
                                   in target_tv `elemVarSet` tyCoVarsOfType (inst (mkTyVarTy l))
                                      || target_tv `elemVarSet` tyCoVarsOfType (inst r)) eq_spec
                        th_hit = any (\p -> target_tv `elemVarSet` tyCoVarsOfType (inst p)) theta
-                   in if eq_hit || th_hit
+                       mult_hit = any (\arg -> target_tv `elemVarSet` tyCoVarsOfType (inst (scaledMult arg))) orig_args
+                   in if ex_kind_hit || eq_hit || th_hit || mult_hit
                         then SizeInvariant
                         else foldl' joinSizeVariance SizeIrrelevant
                                (map (go_ty seen' target_tv SizeCovariant . inst . scaledThing) orig_args)
-      in foldl' joinSizeVariance SizeIrrelevant (map go_dc (tyConDataCons tc))
+      in if univ_kind_hit
+           then SizeInvariant
+           else foldl' joinSizeVariance SizeIrrelevant (map go_dc (tyConDataCons tc))
   | otherwise = SizeInvariant
   where
     go_ty seen' tv amb ty
+      | amb == SizeIrrelevant = SizeIrrelevant
       | not (tv `elemVarSet` tyCoVarsOfType ty) = SizeIrrelevant
       | otherwise = case coreFullView ty of
-          TyVarTy v | v == tv -> amb
-          FunTy _ _ _ a b ->
-            joinSizeVariance (go_ty seen' tv (flipSizeVariance amb) a)
-                             (go_ty seen' tv amb b)
-          ForAllTy _ bndr b
-            | binderVar bndr == tv -> SizeIrrelevant
+          TyVarTy v
+            | v == tv   -> amb
+            | otherwise -> SizeInvariant
+          FunTy af ma mult a b
+            | tv `elemVarSet` tyCoVarsOfType ma
+              || tv `elemVarSet` tyCoVarsOfType mult -> SizeInvariant
+            | isInvisibleFunArg af ->
+                joinSizeVariance
+                  (if tv `elemVarSet` tyCoVarsOfType a then SizeInvariant else SizeIrrelevant)
+                  (go_ty seen' tv amb b)
             | otherwise ->
-                joinSizeVariance (if tv `elemVarSet` tyCoVarsOfType (binderType bndr)
-                                    then SizeInvariant else SizeIrrelevant)
+                joinSizeVariance (go_ty seen' tv (flipSizeVariance amb) a)
                                  (go_ty seen' tv amb b)
-          ExistsTy _ ev b
-            | ev == tv -> SizeIrrelevant
-            | otherwise -> go_ty seen' tv amb b
-          CastTy inner _ -> go_ty seen' tv amb inner
+          DepFunTy _ bndr b ->
+            joinSizeVariance (go_ty seen' tv (flipSizeVariance amb) (varType bndr))
+                             (go_ty seen' tv amb b)
+          DepDictTy d b ->
+            joinSizeVariance
+              (if tv `elemVarSet` tyCoVarsOfType (varType d) then SizeInvariant else SizeIrrelevant)
+              (go_ty seen' tv amb b)
+          ForAllTy _ bndr b ->
+            let k_pol = if tv `elemVarSet` tyCoVarsOfType (binderType bndr)
+                          then SizeInvariant else SizeIrrelevant
+                b_pol = if binderVar bndr == tv
+                          then SizeIrrelevant else go_ty seen' tv amb b
+            in joinSizeVariance k_pol b_pol
+          ExistsTy _ ev b ->
+            let k_pol = if tv `elemVarSet` tyCoVarsOfType (varType ev)
+                          then SizeInvariant else SizeIrrelevant
+                b_pol = if ev == tv
+                          then SizeIrrelevant else go_ty seen' tv amb b
+            in joinSizeVariance k_pol b_pol
+          CastTy inner co ->
+            joinSizeVariance (if tv `elemVarSet` tyCoVarsOfCo co
+                                then SizeInvariant else SizeIrrelevant)
+                             (go_ty seen' tv amb inner)
           TyConApp tc' args
-            | isDelayedTyCon tc', [_, f_arg] <- args ->
-                let (_, body) = expandDelayedBody Nothing (tyCoVarsOfType f_arg) f_arg
-                in go_ty seen' tv amb body
-            | isAlgTyCon tc' && not (isClassTyCon tc') ->
+            | isDelayedTyCon tc', [s_arg, f_arg] <- args ->
+                let s_pol = if tv `elemVarSet` tyCoVarsOfType s_arg
+                              then SizeInvariant else SizeIrrelevant
+                    (_, body) = expandDelayedBody Nothing (extendVarSet (tyCoVarsOfType f_arg) tv) f_arg
+                in joinSizeVariance s_pol (go_ty seen' tv amb body)
+            | tyConName tc' `elemNameSet` seen' ->
+                let hits = [ (i, a)
+                           | (i, a) <- zip [0 ..] args
+                           , tv `elemVarSet` tyCoVarsOfType a ]
+                    regular_self =
+                      tc' == tc
+                        && amb == SizeCovariant
+                        && all (\(i, a) -> i == param_idx && coreFullView a `eqType` mkTyVarTy tv) hits
+                in if regular_self then SizeIrrelevant else SizeInvariant
+            | isAlgTyCon tc' && not (isClassTyCon tc') && not (isAbstractTyCon tc') ->
                 foldl' joinSizeVariance SizeIrrelevant
-                  [ go_ty seen' tv (composeSizeVariance amb (typeParamPolarity seen' tc' i)) a
+                  [ let pol = typeParamPolarity seen' tc' i
+                    in if pol == SizeIrrelevant
+                         then SizeIrrelevant
+                         else go_ty seen' tv (composeSizeVariance amb pol) a
                   | (i, a) <- zip [0 ..] args
                   , tv `elemVarSet` tyCoVarsOfType a ]
             | otherwise -> SizeInvariant

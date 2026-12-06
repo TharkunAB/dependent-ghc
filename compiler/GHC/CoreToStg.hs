@@ -1241,7 +1241,7 @@ isPureSizeEvidenceExpr = go
     go (App f (Type _))     = go f
     go (App f (Coercion _)) = go f
     go (App f a)            = go f && go a
-    go (Lam b body)         = isTyCoVar b && go body
+    go (Lam b body)         = (isTyCoVar b || isSizeEvidencePredTy (idType b)) && go body
     go (Cast e _)           = go e
     go (Tick _ e)           = go e
     go (Let (NonRec b r) body)

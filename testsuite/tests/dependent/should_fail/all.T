@@ -1151,6 +1151,11 @@ test('SizedCoerceShrinkFail', normal, compile_fail, ['-package ghc-experimental'
 test('SizedNonInspectionFail', normal, compile_fail, ['-package ghc-experimental'])
 test('SizedNonUniformFail', normal, compile_fail, ['-package ghc-experimental'])
 test('SizedDisabledFail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedTypeParamPolarityVoidFail', normal, compile_fail,
+     ['-Werror=non-total -dcore-lint -dstg-lint -package ghc-experimental'])
+test('SizedMutualNonRegularPolarityFail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedExistsGadtPolarityFail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedMultiParamVarianceFail', normal, compile_fail, ['-package ghc-experimental'])
 test('SizedIfaceShrinkFail',
      [only_ways(['normal']), extra_files(['../should_compile/SizedIfaceProvider.hs'])],
      multimod_compile_fail, ['SizedIfaceShrinkFail', '-v0 -package ghc-experimental'])

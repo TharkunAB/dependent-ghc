@@ -616,3 +616,9 @@ test('SizedIfaceClientO2',
      [only_ways(['normal']), extra_files(['SizedIfaceProvider.hs', 'SizedIfaceClient.hs'])],
      multimod_compile,
      ['SizedIfaceClient', '-v0 -O2 -dcore-lint -dstg-lint -dcmm-lint -Werror=non-total -Werror=incomplete-patterns -package ghc-experimental'])
+test('SizedDelaySub', [only_ways(['normal'])], compile,
+     ['-O0 -dcore-lint -dstg-lint -dcmm-lint -package ghc-experimental'])
+test('SizedDelaySubO2',
+     [only_ways(['normal']), extra_files(['SizedDelaySub.hs'])],
+     multimod_compile,
+     ['SizedDelaySub', '-v0 -O2 -dcore-lint -dstg-lint -dcmm-lint -package ghc-experimental'])

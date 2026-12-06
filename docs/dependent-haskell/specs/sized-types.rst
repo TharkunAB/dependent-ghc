@@ -249,6 +249,14 @@ zero-bit Core evidence terms, and reports negative cycles (``i <# i``, such as
 ``j <# Size0``) to GHC's pattern-match coverage checker (PMC) as inaccessible
 branches.
 
+**Phase 1 vs. Phase 2 solver architecture.** Phase 1 solves constraints over
+rigid, explicit sizes using Bellman-Ford shortest paths, which directly yield
+exact bounds and minimal Core ``size*#`` evidence terms. When Phase 2 adds
+flexible size meta-variables during implicit ``SizeSub#`` elaboration, the
+solver can keep Bellman-Ford as the rigid fast path and fall back to Agda's
+``Agda.TypeChecking.SizedTypes.WarshallSolver`` all-pairs dioid closure when
+flexible size meta-variables are present.
+
 Datatypes, polarity, and strict-field rules
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -320,8 +328,8 @@ follows polarized structural congruence with **no symmetry rule**::
                  -------------------------------------------
                  G |- SizeSub# (a1 -> b1) (a2 -> b2)
 
-    (Sub-Delay)  G |- j <=# i    forall k. G |- SizeSub# (f k) (g k)
-                 ---------------------------------------------------
+    (Sub-Delay)  G |- j <=# i    forall k. G, k <# j |- SizeSub# (f k) (g k)
+                 -----------------------------------------------------------
                  G |- SizeSub# (Delayed i f) (Delayed j g)
 
 * **Phase 1 (MVP):** Programmers insert explicit ``coerceSize`` calls when

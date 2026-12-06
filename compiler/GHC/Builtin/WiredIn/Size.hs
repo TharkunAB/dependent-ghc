@@ -117,6 +117,7 @@ import GHC.Core.Type
   , mkVisFunTy
   , mkVisFunTyManyU
   , splitForAllTyCoVar_maybe
+  , splitFunTy_maybe
   , splitTyConApp_maybe
   )
 import GHC.Core.Unfold.Make (mkCompulsoryUnfolding)
@@ -128,7 +129,7 @@ import GHC.Types.Id.Info (IdInfo, noCafIdInfo, setArityInfo, setInlinePragInfo, 
 import GHC.Types.InlinePragma (alwaysInlinePragma)
 import GHC.Types.Name (BuiltInSyntax(..), Name)
 import GHC.Types.Unique (Unique)
-import GHC.Types.Var (Specificity(..), VarBndr(..))
+import GHC.Types.Var (Specificity(..), VarBndr(..), isInvisibleFunArg)
 
 import Data.Maybe (isJust)
 
@@ -623,7 +624,8 @@ sizeSubDelayId = mkEvId (fsLit "sizeSubDelay#") sizeSubDelayIdKey 2 $
         mkTemplateTyVars [sizeTy, sizeTy, sizeFunKind, sizeFunKind, sizeTy]
       [i, j, f, g, k] = mkTyVarTys [iv, jv, fv, gv, kv]
       pointwise = mkSpecForAllTy unmatchableDataConTy kv $
-                    mkSizeSubPred liftedRepTy (mkAppTy f k) (mkAppTy g k)
+                    mkInvisFunTy (mkSizeLtPred k j) $
+                      mkSizeSubPred liftedRepTy (mkAppTy f k) (mkAppTy g k)
   in mkSpecForAllTys [(unmatchableDataConTy, tv) | tv <- [iv, jv, fv, gv]] $
      mkInvisFunTy (mkSizeLePred j i) $
      mkInvisFunTy pointwise $
@@ -703,13 +705,19 @@ isSizePredTy :: Type -> Bool
 isSizePredTy ty = isSizeOrdPredTy ty || isSizeSubPredTy ty
 
 -- | Return 'True' for any zero-bit size evidence type, including a universally
--- quantified size predicate such as @forall k. SizeSub# (f k) (g k)@.
+-- quantified or size-guarded size predicate such as
+-- @forall k. (k <# j) => SizeSub# (f k) (g k)@.
 isSizeEvidencePredTy :: Type -> Bool
 isSizeEvidencePredTy ty = go (coreFullView ty)
   where
-    go t = case splitForAllTyCoVar_maybe t of
-      Just (_, _, body) -> go (coreFullView body)
-      Nothing           -> isSizePredTy t
+    go t
+      | Just (_, _, body) <- splitForAllTyCoVar_maybe t =
+          go (coreFullView body)
+      | Just (af, _, _, arg, res) <- splitFunTy_maybe t
+      , isInvisibleFunArg af
+      , isSizePredTy arg =
+          go (coreFullView res)
+      | otherwise = isSizePredTy t
 
 -- | Return 'True' when @v@ is one of the unexposed @size*#@ evidence 'Id's
 -- or @sizeToken#@.

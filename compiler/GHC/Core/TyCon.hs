@@ -2768,11 +2768,11 @@ tyConSizeVariances (TyCon { tyConDetails = details })
   | otherwise                                        = []
 
 -- | Return the polarized size variance of parameter index @k@ of @tc@,
--- defaulting to 'SizeIrrelevant' when unsized or out of range.
+-- failing closed to 'SizeInvariant' when unsized or out of range.
 tyConSizeVariance :: TyCon -> Int -> SizeVariance
 tyConSizeVariance tc k
   | k >= 0, v : _ <- drop k (tyConSizeVariances tc) = v
-  | otherwise                                       = SizeIrrelevant
+  | otherwise                                       = SizeInvariant
 
 -- | Return 'True' when the 'TyCon' carries polarized size-variance metadata
 -- (that is, has one or more @Size@ parameters).
