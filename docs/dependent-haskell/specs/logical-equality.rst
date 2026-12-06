@@ -371,6 +371,83 @@ can now convert an index while leaving the payload lazy::
 See the `library definitions`_, the `complete proof`_ including the
 arithmetic lemmas, and the `separately compiled client`_.
 
+Target example: zero-bounds-check, zero-copy mutable arrays
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The example below illustrates the target language combining
+``-XDependentTypes``, ``-XLinearTypes``, and ``-XLogicalTypes`` (the planned
+name for ``-XLogicalEquality``). Erased logical value proofs (``%0 %L``) and
+linear-mode combinations (``%1`` alongside ``%L``) remain target stages beyond
+the current ``Many``-multiplicity prototype::
+
+    {-# LANGUAGE DependentTypes, LinearTypes, LogicalTypes #-}
+
+    -- Inductive strict-inequality proof k < n in %L.
+    data Lt (k :: Nat) (n :: Nat) where
+      LtZero :: forall (m :: Nat). Lt Zero (Succ m)
+      LtSucc :: forall (k :: Nat) (m :: Nat). Lt k m -> Lt (Succ k) (Succ m)
+
+    -- Structural bounds lemma in %L.
+    weakenLt :: forall (k :: Nat) (n :: Nat). (Lt k n %L) -> Lt k (Succ n)
+    weakenLt LtZero     = LtZero
+    weakenLt (LtSucc p) = LtSucc (weakenLt p)
+
+    -- Unchecked MutableArray primop wrappers (readArray# / writeArray#),
+    -- gated on a linear (%1) handle and an erased logical (%0 %L) proof.
+    readUnchecked
+      :: forall (k :: Nat) (n :: Nat) a.
+         (MutArr n a %1) -> Idx k -> (Lt k n %0 %L)
+      -> (Ur a, MutArr n a)
+
+    writeUnchecked
+      :: forall (k :: Nat) (n :: Nat) a.
+         (MutArr n a %1) -> Idx k -> a -> (Lt k n %0 %L)
+      -> MutArr n a
+
+    -- Programmatic (%P) boundary: validate an untrusted index once,
+    -- then run an in-place (%1) loop with zero runtime bounds checks.
+    scalePrefix
+      :: forall (n :: Nat).
+         Int -> (MutArr n Double %1)
+      -> Either BoundsError (MutArr n Double)
+    scalePrefix hi arr = case checkBounds hi arr of
+      Left err -> Left err
+      Right (CheckedIdx @k idx proof arr1) ->
+        -- %P code calls %L functions directly (%L <= %P).
+        -- Passing `undefined` or a diverging %P term in the %0 %L slot is
+        -- rejected statically; the valid `Lt k n` proof erases at compile time.
+        Right (go idx proof arr1)
+      where
+        -- stepDown decrements the runtime index and derives the erased (%0 %L)
+        -- predecessor proof without forcing `p` at runtime.
+        go :: forall (k :: Nat).
+              Idx k -> (Lt k n %0 %L) -> (MutArr n Double %1)
+           -> MutArr n Double
+        go idx p a =
+          case readUnchecked a idx p of
+            (Ur x, a1) ->
+              let a2 = writeUnchecked a1 idx (x * 2.0) p
+              in case stepDown idx p of
+                   Nothing             -> a2
+                   Just (Prev idx' p') -> go idx' p' a2
+
+Three extensions compose here with a small trusted base and zero runtime
+overhead:
+
+* ``-XDependentTypes`` links the runtime index ``Idx k`` and array length
+  ``MutArr n Double`` to the bounds proof ``Lt k n``.
+* ``-XLinearTypes`` (``%1``) enforces unique ownership of ``MutArr n Double``
+  so ``writeUnchecked`` mutates the underlying ``MutableArray`` in place
+  without copying.
+* ``-XLogicalTypes`` (``%0 %L``) erases the bounds proof at runtime and
+  rejects ``undefined`` or partial ``%P`` terms in the proof slot.
+
+Because ``%L`` is a sub-mode of ``%P``, ordinary ``%P`` boundary code calls
+``%L`` proofs directly at zero runtime cost. The inner loop runs no bounds
+checks, forces no proofs, and allocates no array copies. More general
+recursive bounds proofs (such as stride or midpoint lemmas) can be verified
+directly in Core Lint when combined with ``-XSizedTypes``.
+
 Effect and Interactions
 -----------------------
 

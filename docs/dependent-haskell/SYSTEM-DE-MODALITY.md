@@ -57,7 +57,7 @@ foreach (n %L :: Nat) -> Vec a n
 forall (n %L :: Nat). Vec a n
 ```
 
-Omitting a mode or writing `%P` selects the programmatic mode. Multiplicity, termination and matchability are independent. The notation `a %1 %L -> b` would require a logical argument and use it linearly. The current checked ordinary logical arrow requires `Many`. Preserve the existing meaning of a required erased binder, an invisible retained binder, and an ordinary lazy application. Print an explicit `%L` where needed for the user to recover the type.
+Omitting a mode or writing `%P` selects the programmatic mode. Multiplicity, termination and matchability are independent. The notation `a %1 %L -> b` would require a logical argument and use it linearly. Similarly, combining `-XDependentTypes`, `-XLinearTypes` (`%1`), and `-XLogicalTypes` (`%0 %L`) gates unchecked in-place `MutableArray` indexing on an erased logical bounds proof with zero runtime bounds checks. [Zero-bounds-check mutable array target example](specs/logical-equality.rst) The current checked ordinary logical arrow requires `Many`. Preserve the existing meaning of a required erased binder, an invisible retained binder, and an ordinary lazy application. Print an explicit `%L` where needed for the user to recover the type.
 
 The checked ordinary source form supports `A %L -> R`. The argument and result must be closed, lifted structural types. Compiler `9925c54916` accepts closed applied arguments such as `Maybe Bool`. The current extension also accepts closed applied results. A function of type `Bool %L -> Maybe Bool` can return `Just` with a partial field. Checking the argument supplies no logical evidence for the result. This arrow uses multiplicity `Many` and matchability `U`.
 
