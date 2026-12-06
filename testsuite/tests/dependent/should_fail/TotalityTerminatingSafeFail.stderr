@@ -5,7 +5,7 @@ TotalityTerminatingSafeFail.hs:14:1: error: [GHC-92843] [-Wterminating-pragmas, 
     Binding ‘useUnexported’ is total assuming TERMINATING (‘wrapped’).
 
 TotalityTerminatingSafeFail.hs:18:1: error: [GHC-92843] [-Wterminating-pragmas, Werror=terminating-pragmas]
-    Binding ‘partial’ is total assuming TERMINATING (‘partial’).
+    Binding ‘partial’ has a TERMINATING pragma, but could not be verified as total: missing cases: Z.
 
 TotalityTerminatingSafeFail.hs:18:1: error: [GHC-92842] [-Wnon-total-bindings (in -Wnon-total), Werror=non-total-bindings]
     Binding ‘partial’ could not be verified as total: missing cases: Z.

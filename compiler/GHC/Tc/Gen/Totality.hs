@@ -19,7 +19,7 @@ import GHC.Builtin.KnownKeys
   ( patErrorIdKey, recConErrorIdKey, recSelErrorIdKey, typeErrorIdKey, unpackCStringAppendIdKey
   , unpackCStringAppendUtf8IdKey, unpackCStringFoldrIdKey, unpackCStringFoldrUtf8IdKey
   , unpackCStringIdKey, unpackCStringUtf8IdKey, cstringLengthIdKey
-  , unsafeCoercePrimIdKey, unsafeEqualityProofIdKey, withDictClassKey
+  , unsafeCoercePrimIdKey, unsafeEqualityProofIdKey, unsatisfiableIdKey, withDictClassKey
   , cONSTRAINTTyConKey, tYPETyConKey )
 import GHC.Builtin.Modules (gHC_INTERNAL_ERR, gHC_TYPES)
 import GHC.Builtin.PrimOps (PrimOp (..), isComparisonPrimOp)
@@ -1030,13 +1030,14 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
               (\(tb, status) acc -> case status of
                 TotalAssuming ns ->
                   mkMsgEnvelope diag_opts (tbSpan tb) name_ppr_ctx
-                    (DsAssumedTermination (tbName tb) ns)
+                    (DsAssumedTermination (tbName tb) ns Nothing)
                     `addMessage` acc
                 _
-                  | isJust (statusReason status)
+                  | Just r <- statusReason status
                   , tbName tb `elemNameSet` asserted ->
                       mkMsgEnvelope diag_opts (tbSpan tb) name_ppr_ctx
-                        (DsAssumedTermination (tbName tb) [tbName tb])
+                        (DsAssumedTermination (tbName tb) [tbName tb]
+                          (Just (ppr r <+> locate tb r)))
                         `addMessage` acc
                 _ -> acc)
               total_pragma_msgs
@@ -2646,7 +2647,7 @@ isUnconditionalBottomExpr allow_type_error = go emptyVarSet
         || v `hasKey` recSelErrorIdKey = True
       | isKnownErrBottomName (idName v) = True
       | isRecordedNotTotal v = True
-      | isDeadEndId v && not (hasRecordedTotalVerdict v) = True
+      | isUncheckedDeadEndId v = True
       | otherwise = False
 
     -- Recognise GHC.Internal.Err bottoming functions even at -O0 where
@@ -2664,16 +2665,39 @@ isUnconditionalBottomExpr allow_type_error = go emptyVarSet
       TotalityFun (VerdictNotTotal _ _) -> True
       _                                 -> False
 
-    hasRecordedTotalVerdict v = case totalityInfo (idInfo v) of
-      TotalityFun verdict       -> is_total_verdict verdict
-      TotalityDFun vs           -> all is_total_verdict vs
-      TotalityDefault verdict _ -> is_total_verdict verdict
-      TotalityUnchecked         -> False
-      where
-        is_total_verdict (VerdictTotal _)         = True
-        is_total_verdict (VerdictTotalAssuming _) = True
-        is_total_verdict (VerdictNotTotal _ _)    = False
-        is_total_verdict (VerdictUnknown _ _)     = False
+{- Note [Recorded verdicts take precedence over demand signatures]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+At @-O0@, @-fignore-interface-pragmas@ drops imported strictness signatures,
+so 'isDeadEndId' returns False for imported bindings such as
+@GHC.Internal.STM.retry@. At @-O1@, 'isDeadEndId' returns True for both empty-
+case eliminators (such as @absurd :: Void -> a@) and imported bindings whose
+recorded verdict is @VerdictUnknown@ (such as @retry@) or @VerdictNotTotal@.
+
+Consult 'isDeadEndId' only when 'totalityInfo' is 'TotalityUnchecked' (for
+example primitive operations such as @raise#@ and @retry#@, whose built-in
+demand signatures do not depend on @-O0@ vs @-O1@, and imports compiled without
+@-fwrite-totality@). Any identifier with a recorded verdict uses that verdict
+directly, keeping totality classification consistent across @-O0@ and @-O1@.
+-}
+
+{- Note [Totality of Unsatisfiable]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+@GHC.Internal.TypeError.unsatisfiable :: Unsatisfiable msg => a@ is the
+constraint-level counterpart of @absurd :: Void -> a@. GHC forbids user
+instances of @Unsatisfiable@, so no total expression can construct an
+@Unsatisfiable@ dictionary. Treating @unsatisfiable@ as total in 'idOut'
+allows methods of @instance Unsatisfiable msg => C T@ declarations to verify
+as total, while any caller that attempts to pass a forged dictionary (using
+@error@, @unsafeCoerce@, or @withDict@) is still rejected when 'walkHead'
+checks the argument.
+-}
+
+-- | Is @v@ a bottoming identifier with no recorded totality verdict?
+-- See Note [Recorded verdicts take precedence over demand signatures].
+isUncheckedDeadEndId :: Id -> Bool
+isUncheckedDeadEndId v = case totalityInfo (idInfo v) of
+  TotalityUnchecked -> isDeadEndId v
+  _                 -> False
 
 -- | Classify the members of one unit. See Note [Totality of desugared Core].
 analyseUnit :: ClassifyCtx -> NameEnv TotalityStatus -> [(TopBinding, BindingCore)]
@@ -3061,7 +3085,7 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
         || v `hasKey` unsafeEqualityProofIdKey
         || v `hasKey` unsafeCoercePrimIdKey = Nothing
       | hasUntrustedRule v = Nothing
-      | isDeadEndId v && not (hasTotalVerdict v) = Nothing
+      | isUncheckedDeadEndId v = Nothing
       | isJust (dataConOf v) || isFCallId v || isJust (isPrimOpId_maybe v) || isJust (isClassOpId_maybe v) = Nothing
       | isLargeElim (idType v) = Nothing
       | Just status <- lookupNameEnv status_env (idName v) = case status of
@@ -3200,7 +3224,9 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
           if nameModule_maybe name == Just this_mod
             then bad (CallsNotTotal name RuleHead)
             else bad (CallsImported name ReasonRuleHead Nothing)
-      | isDeadEndId v && not (hasTotalVerdict v) = bad (CallsBottom name)
+      -- See Note [Totality of Unsatisfiable].
+      | v `hasKey` unsatisfiableIdKey = mempty
+      | isUncheckedDeadEndId v = bad (CallsBottom name)
       | Just dc <- dataConOf v =
           if non_pos (dataConTyCon dc) then bad (NonPositiveType (tyConName (dataConTyCon dc))) else mempty
       | isFCallId v = bad (ForeignCall name)
@@ -3235,21 +3261,6 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
             _                 -> bad (UsesInstance (dfunHead (idType v)))
           else bad (CallsNotTotal (idName v) r)
         | otherwise -> mempty
-
-    -- An empty-case eliminator such as @absurd :: Void -> a@ receives a
-    -- bottoming demand signature at @-O1@, so 'isDeadEndId' is True even
-    -- though its defining module verified it as total. Trust a recorded total
-    -- verdict before treating the identifier as bottoming.
-    hasTotalVerdict v = case totalityInfo (idInfo v) of
-      TotalityFun verdict       -> isTotalVerdict verdict
-      TotalityDFun vs           -> all isTotalVerdict vs
-      TotalityDefault verdict _ -> isTotalVerdict verdict
-      TotalityUnchecked         -> False
-      where
-        isTotalVerdict (VerdictTotal _)         = True
-        isTotalVerdict (VerdictTotalAssuming _) = True
-        isTotalVerdict (VerdictNotTotal _ _)    = False
-        isTotalVerdict (VerdictUnknown _ _)     = False
 
     verdictOut name verdict = case verdict of
       VerdictTotal p            -> provOut p

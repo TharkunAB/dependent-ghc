@@ -183,8 +183,9 @@ data DsMessage
   -- A top-level binding could not be verified as total, with the reason.
   | DsNonTotalBinding !Name !SDoc
 
-  -- A top-level binding is total only assuming TERMINATING pragmas.
-  | DsAssumedTermination !Name ![Name]
+  -- A top-level binding relies on TERMINATING pragmas, or carries a
+  -- TERMINATING pragma while still failing totality verification (with reason).
+  | DsAssumedTermination !Name ![Name] !(Maybe SDoc)
 
   -- A top-level binding with a TOTAL pragma could not be verified as total.
   | DsTotalPragmaFailed !Name !SDoc
