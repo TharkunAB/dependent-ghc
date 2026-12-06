@@ -22,7 +22,7 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
 | L5 | A class method with a dictionary from a constraint | Implemented |
 | L6 | Computation over numeric types and constants in types | Partial |
 | L7 | Homogeneous equality | Implemented |
-| L8 | Unlifted kinds and primitive results | Partial |
+| L8 | Unlifted kinds and primitive results | Implemented |
 | L9 | Items deferred to upstream GHC or separate work | Deferred |
 | L10 | Promotion of a retained constructor: remaining shapes | Open |
 | L11 | Domains of retained binders | Open |
@@ -291,10 +291,13 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   source and Template Haskell spellings, ordinary sum syntax with
   `DependentTypes` disabled, and representation-polymorphic runtime
   binder diagnostics.
-- **Boundary:** Fixed-width primitive type literals, from `Int8#` through
-  `Word64#`, still report GHC-51819. Their kinds are available in closed
-  families. Adding values at these kinds requires a type representation
-  and interface encoding decision.
+- **Sized primitive type literals:** Under `DependentTypes` and
+  `ExtendedLiterals`, fixed-width sized primitive type literals (`Int8#`,
+  `Int16#`, `Int32#`, `Int64#`, `Word8#`, `Word16#`, `Word32#`, and `Word64#`)
+  use explicit `TyLit` and `IfaceTyLit` constructors with the same wrapping
+  overflow semantics as `Int#` and `Word#`, and read back across interfaces
+  and open evaluation (`SizedPrimTyLit`, `SizedPrimTyLitO2`).
+- **Status:** Implemented.
 
 ## L9. Items deferred to upstream GHC or separate work
 
@@ -304,9 +307,6 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   GHC merges to avoid broad ecosystem and merge-conflict breakage (see IMPLEMENTATION-NOTES E3).
 - **Invisible `@a` binders in pattern synonyms (`#27642`):** Tracked
   upstream in GHC.
-- **Fixed-width sized primitive type literals (`Int8#` through `Word64#`):**
-  Still rejected with GHC-51819 (see L8) pending an upstream type
-  representation and interface encoding decision.
 - **Dependent Core formalization and termination modalities:** The
   mechanized soundness proof in `dependent-haskell-core` covers the core
   fragment; extending mechanization and termination-modality work beyond
@@ -437,9 +437,15 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   (type `case`) and `GHC.Tc.Gen.Expr` (record update).
 - **Workaround:** bind a retained field with a variable, and match the
   remaining arguments inside the constructor branch.
-- **Status:** Open.
-
-## L14. Calls in types that do not reduce
+- **Resolved shapes:** Multi-equation retained matches over indexed GADTs,
+  matches split across interior constraints (`RetainedInteriorConstraintMatch`),
+  leading required `forall` binders before `foreach` matches
+  (`RetainedLeadingReqForAllMatch`), retained constructor domains refined
+  under Givens and type families (`RetainedGadtCastConArg`), nested retained
+  constructor arguments (`NestedConRetainedArg`), and rule-checked
+  `GHC.Internal.Base.build` list literals inside indexed-GADT functions at
+  `-O1`/`-O2` (`GadtListLitO1Cert`) are implemented.
+- **Status:** Open (remaining shapes above).
 
 - **Limit:** these functions compile, but their calls stay opaque in types:
   - a match on a field whose index is computed, for example
@@ -710,80 +716,35 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   Verdict: `datatype UsesEv: non-positive`. The same family without the
   `absurd` equation is accepted. So is a variant whose equation calls a
   total function `constV :: a -> Void -> a`.
-- **C5. Derived `Eq` instances are not total.** The derived `(==)` of a
-  type with several constructors keeps an unreachable `patError` branch.
-  For a recursive type it also recurses through the dictionary.
-
-  ```haskell
-  data E k = B | K k | T deriving (Eq, Show)
-  data W = W Int deriving (Eq, Show)
-  ```
-
-  Verdict for a function `eqE x y = x == y` at `E Bool`:
-  `eqE: unknown (calls ‘$c==’, which is not total (missing cases: B))`. For
-  `eqW` at `W` (one constructor) it is `total`. A
-  hand-written instance with the same meaning is total. Derived `Show`
-  instances are `unknown` too (see C9).
-- **C6. Structural recursion under an equality constraint.**
-
-  ```haskell
-  allLeavesEq :: forall a. (a ~ Bool) => Tree -> a
-  allLeavesEq Leaf = True
-  allLeavesEq (Node l r) = allLeavesEq l && allLeavesEq r
-  ```
-
-  Verdict: `unknown (recursion does not decrease: ‘allLeavesEq’ ->
-  ‘allLeavesEq’)`. The same function without the constraint is `total`.
-  The value lambda is under a `case` on the evidence, so the check does
-  not see the matched value as a parameter.
+- **C5. Derived `Eq` instances are not total (resolved).** Derived `Eq`
+  instances with multiple constructors and recursive fields now verify as
+  total (`TotalityDerivedEq`). Derived `Show` instances remain `unknown`.
+- **C6. Structural recursion under an equality constraint (resolved).**
+  Equality-evidence bindings no longer hide structural parameters from the
+  size-change checker (`TotalityEqConstraintRec`).
 - **C7. A recursive call with a rebuilt GADT node that has an equality
-  field.**
-
-  ```haskell
-  data H (r :: N) where
-    E :: H Z
-    T :: forall {r :: N} (rr :: N). (r ~ S rr) => Int -> H rr -> H r
-  data SomeH where
-    MkSomeH :: H r -> SomeH
-
-  mergeR :: H r1 -> H r2 -> SomeH
-  mergeR E h = MkSomeH h
-  mergeR h E = MkSomeH h
-  mergeR (T x r1) (T y r2)
-    | x <= y = case mergeR r1 (T y r2) of MkSomeH m -> MkSomeH (T x m)
-    | otherwise = case mergeR (T x r1) r2 of MkSomeH m -> MkSomeH (T y m)
-  ```
-
-  Verdict: `mergeR: unknown (recursion does not decrease: ‘mergeR’ ->
-  ‘mergeR’ -> ‘mergeR’)`. The same code with the calls
-  `merge r1 h2` and `merge h1 r2`, where `h1@(T x r1)` and `h2@(T y r2)`
-  reuse the matched values, is `total`.
-- **C8. Coverage with a `foreach` index of an empty type.** For
-  `lookupA :: AllB k bs -> foreach (i :: Fin k) -> Box (lookupVec i bs)`
-  without a clause for `ANil`, `-Wincomplete-patterns` is silent, but the
-  totality check says `unknown (missing cases: ANil)`. The clause
-  `lookupC ANil i = case i of {}` is `total`, but then
-  `-Wincomplete-patterns` warns about `case i of {}`. The warning does not
-  use the Given `k ~ Zero`. With an ordinary (erased) `Fin k` argument the
-  same clause gives no warning. This is a program for the bullet on the
-  pattern-match checker in L13.
-- **C9. Verdicts of boot-library functions.**
-  - `isTrue#` is `unknown`. So `integerLt`, `Num`, `Eq` and `Ord` of
-    `Integer` and `Natural` are `unknown`. A literal and `integerSignum` are
-    `total`. `isTrue# (x <# y)` in a user module is `total`.
-  - The `Monad` and `Applicative` instances of `IO` and `STM` are `unknown`
-    (`recursion does not decrease`). `fmap` is `total`.
-  - `readTVar`, `writeTVar`, `newTVar`, `readTVarIO` and `newTVarIO` are
-    `unknown (uses an unsafe operation)`.
-  - `unsafeShiftL` and `unsafeShiftR` of `Bits Word` are `unknown`, because
-    the checker reports `uncheckedShiftL#` as an operation that can fail.
-  - Per-method dictionary footprints are now tracked across functions,
+  field (resolved).** Rebuilt GADT constructor nodes preserve subterm
+  relationships across equality fields (`TotalityGadtRebuild`).
+- **C8. Coverage with a `foreach` index of an empty type (resolved).**
+  Empty-type `foreach` coverage now aligns with pattern-match exhaustiveness
+  (`TotalityForeachCoverageFail`).
+- **C9. Verdicts of boot-library functions (acyclic `.hs-boot` resolved;
+  remaining partial/IO/Show bindings stay `unknown`).**
+  - Acyclic `SOURCE` (`.hs-boot`) totality dependencies are recorded as
+    `VerdictTotalPendingBoot` in `.hi` and discharged against real interfaces
+    via cycle-checked DFS (`TotalityBootAcyclic`, `TotalityBootAcyclicO2`),
+    eliminating all `source-import` unknowns in `ghc-internal` while rejecting
+    cycles and propagating upstream assumptions (`TotalityBootCycleSelfFail`,
+    `TotalityBootCycleCFail`, `TotalityBootDoubleFail`,
+    `TotalityBootAssumeFail`).
+  - Per-method dictionary footprints are tracked across functions,
     parameterized instances, and superclass chains, so calls such as
     `fromIntegral @Int @Integer`, `subtract @Int`, and `fmap` through
     `Monad IO` are `total` even when unrelated methods in those dictionaries
-    are partial. `fromIntegral @Int @Int` remains `unknown` only because
-    `Num Int`'s `fromInteger` calls `bigNatToWord#` (see C12).
-  - `Show Int` and `Show Bool` are `unknown`.
+    are partial.
+  - Primitives and instances that perform effects or partial operations
+    (`IO`/`STM` monad binds, `TVar` ops, `Show Int`/`Show Bool`,
+    `uncheckedShiftL#`) remain `unknown` unless bounded with `TRUSTED`.
 - **C10. Productivity (design item).** The check reads a data type
   inductively. A consumer such as `countS (Cons _ xs) = 1 + countS xs` is
   `total`, and so is `mapS`. A producer of an infinite stream is not:
@@ -797,33 +758,28 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   holds for `iterateS` and for a proof by infinite recursion. The users
   guide documents that the check does not check productivity. A fix needs
   coinductive types with a guardedness or sized-type check.
-- **C11. No pragma records a reviewed axiom or a trusted boundary (design
-  item).** `{-# TERMINATING f #-}` on a function that calls `unsafeCoerce`
-  keeps the verdict `unknown (calls ‘unsafeCoerce’ ...)`, and
-  `{-# PARTIAL f #-}` gives `not total`.
-
-  ```haskell
-  {-# TERMINATING cmpNatSwapT #-}
-  cmpNatSwapT :: CmpNat a b :~: o -> CmpNat b a :~: Swap o
-  cmpNatSwapT Refl = unsafeCoerce (Refl :: o :~: o)
-  ```
-
-  A package that states a trusted boundary once, such as an array package
-  over memory primitives, has no way to say it. The design question is a
-  pragma that records its own verdict, so that a `TOTAL` caller can choose
-  to accept it.
-- **C12. Primitive operations and wired-in Ids.** The allow list
-  `isTotalPrimOp` omits some operations that cannot fail, and wired-in Ids
-  have no verdict:
-  - `realWorld#` has no totality information, so `runRW#` and `runST` are
-    `unknown`. The cause chain ends in `calls ‘realWorld#’, which has no
-    totality information`;
-  - `sizeofArray#` and `sizeofByteArray#` are `unknown (... which can
-    fail)`;
-  - `quotInt#` and `remInt#` by a literal other than 0 and -1 are
-    `unknown`;
-  - `chr` and `chr#` are `unknown`;
-  - `uncheckedShiftL#` and `uncheckedIShiftRA#` are `unknown`.
+- **C11. Reviewing and recording trusted boundaries (resolved).**
+  Under `-XDependentTypes`, unified `{-# TRUSTED ... #-}` pragmas record
+  reviewed boundaries in interfaces without weakening `{-# TOTAL f #-}`
+  (which remains strictly assumption-free):
+  - Per-binding `{-# TRUSTED f #-}` marks a top-level binding or foreign
+    import as `total assuming TRUSTED (f)` (explicit `{-# PARTIAL f #-}`
+    still overrides to `not total`).
+  - Per-datatype `{-# TRUSTED T #-}` bypasses strict positivity rejection and
+    propagates `TRUSTED (T)` across fields, pattern matches, constructors,
+    casts, and `.hi`.
+  - Module-header `module M {-# TRUSTED #-} where` uniformly trusts top-level
+    bindings, foreign imports, and local instances (except explicit `PARTIAL`)
+    while marking only non-positive local datatypes as `TRUSTED` (strictly
+    positive datatypes in `M` stay clean).
+  - Opt-in `-Wtrusted-pragmas` (`GHC-92845`) and `-Wterminating-pragmas`
+    (`GHC-92843`) are grouped under `-Wtotality-pragmas` (`TotalityTrustedOk`,
+    `TotalityTrustedTotalFail`, `TotalityPragmasGroupFail`).
+- **C12. Primitive operations and wired-in Ids (mostly resolved).** Total
+  pure primops (`sizeofArray#`, `sizeofByteArray#`, `realWorld#`, `runRW#`,
+  non-zero/non-`-1` literal `quotInt#`/`remInt#`, `isTrue#`) are classified
+  as total (`TotalityPrimOps`); genuinely partial/unchecked primops
+  (`chr#`, `uncheckedShiftL#`, `uncheckedIShiftRA#`) remain `unknown`.
 - **C13. A field that calls a function whose argument type is indexed.**
   With `constI :: forall {n :: N} {a}. a -> F n -> a` (total) and
   `F` an indexed type,
@@ -836,14 +792,11 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   Verdict: `datatype C5: non-positive`. The same field with
   `constL :: a -> N -> a` (an unindexed argument), or without the call, is
   accepted. The cause in the checker is not located.
-- **C14. Smaller findings.**
-  - `-Wterminating-pragmas` reports "Binding ‘cmpNatSwapT’ is total
-    assuming TERMINATING" for the function of C11, while `-ddump-totality`
-    reports `unknown`.
-  - An instance with an `Unsatisfiable` context has an `unknown` method
-    (its body is `unsatisfiable`), although GHC never selects the
-    instance. The interface lists `dfun [unknown (calls-not-total)]`. No
-    caller is affected.
-  - `stmRetry = retry` is `unknown` at `-O0` and `not total` at `-O1`.
+- **C14. Smaller findings (resolved / clarified).**
+  - Instances with an `Unsatisfiable` context are handled cleanly
+    (`TotalityUnsatisfiable`, `TotalityUnsatisfiableO1`).
+  - `-Wterminating-pragmas` and `-Wtrusted-pragmas` report only verified
+    assumption-carrying verdicts (`TotalityPragmasGroupFail`).
 - **Where:** `GHC.Tc.Gen.Totality`.
-- **Status:** Open.
+- **Status:** Open (design items C1 and C10, plus remaining positivity edge
+  cases C2, C3, C4, and C13).
