@@ -97,7 +97,7 @@ import GHC.Types.Name.Reader
 import GHC.Types.Name.Env
 import GHC.Types.Name.Set
 import GHC.Types.DefaultEnv ( ClassDefaults (..), DefaultEnv, defaultList )
-import GHC.Types.Totality ( TotalityInfo(..), TotalityVerdict(..) )
+import GHC.Types.Totality ( DFunFieldTotality(..), TotalityInfo(..), TotalityVerdict(..) )
 import GHC.Types.Unique.DSet
 import GHC.Types.TypeEnv
 import GHC.Types.SourceFile
@@ -758,12 +758,16 @@ sanitizeIfaceDeclTotality write_totality semantic_mod local_occs decl@(IfaceId {
   | not write_totality = decl { ifIdTotality = TotalityUnchecked }
   | otherwise          = decl { ifIdTotality = sanitize_info tot }
   where
-    sanitize_info TotalityUnchecked       = TotalityUnchecked
-    -- This verdict has no Names. Keep its callback summary, if present.
-    sanitize_info info@(TotalityFun (VerdictTotal _)) = info
-    sanitize_info (TotalityFun v)         = TotalityFun (sanitize_verdict v)
-    sanitize_info (TotalityDFun vs)       = TotalityDFun (map sanitize_verdict vs)
-    sanitize_info (TotalityDefault v sel) = TotalityDefault (sanitize_verdict v) sel
+    sanitize_info TotalityUnchecked            = TotalityUnchecked
+    sanitize_info (TotalityFunInfo v cb fp)    = TotalityFunInfo (sanitize_verdict v) cb fp
+    sanitize_info (TotalityDFunInfo own fs)    =
+      TotalityDFunInfo (sanitize_verdict own) (map sanitize_field fs)
+    sanitize_info (TotalityDefault v sel)      = TotalityDefault (sanitize_verdict v) sel
+
+    sanitize_field (DFunField v fp)         = DFunField (sanitize_verdict v) fp
+    sanitize_field (DFunSuperField v fs fp) =
+      DFunSuperField (sanitize_verdict v) (map sanitize_field fs) fp
+    sanitize_field f@(DFunParamField _ _)   = f
 
     sanitize_verdict (VerdictTotal p) = VerdictTotal p
     sanitize_verdict (VerdictTotalAssuming ns) =

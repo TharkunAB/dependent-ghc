@@ -29,7 +29,7 @@ import GHC.Core
   ( Alt (..), AltCon (..), Bind (..), CoreArg, CoreExpr, CoreProgram, CoreRule (..), Expr (..)
   , bindersOfBinds, collectArgs, flattenBinds, isNativeIndexDataAlt, isValArg
   , maybeUnfoldingTemplate, mkApps, mkLams, notOrphan, splitNativeIndexedDataAlt )
-import GHC.Core.Class (Class, classAllSelIds, classKey, classTyCon)
+import GHC.Core.Class (Class, classAllSelIds, classKey, classSCTheta, classTyCon)
 import GHC.Core.Coercion (coercionLKind, coercionRKind)
 import GHC.Core.Coercion.Axiom (ClosedTyFam (..), CoAxBranch, coAxBranchRHS, coAxiomBranches, fromBranches)
 import GHC.Core.ConLike (ConLike (..))
@@ -185,14 +185,23 @@ import GHC.Types.SrcLoc
   )
 import GHC.Types.Totality
   ( CallbackSubtermSummary (..)
+  , DFunFieldTotality (..)
+  , DictParamFootprint
+  , DictUsage (..)
   , ReasonKind (..)
   , TotalityInfo (..)
   , TotalityProvenance (..)
   , TotalityVerdict (..)
+  , dfunFieldWholeVerdict
+  , lookupDictUsage
+  , maxDictUsageDepth
+  , mergeDictUsage
   , mergeTotalityProv
   , mkPluginTotalityProv
+  , nestPathUsage
   , totalityCallbackSummary
-  , totalityFunWithCallbackSummary
+  , totalityDictFootprint
+  , totalityFunWithSummaries
   )
 import GHC.Types.TyThing (TyThing (..))
 import GHC.Types.TypeEnv (TypeEnv, extendTypeEnv, lookupTypeEnv)
@@ -239,6 +248,7 @@ import Control.Monad (foldM, mfilter)
 import qualified Data.ByteString.Char8 as BS8
 import Data.Char (isSpace)
 import Data.Data (Data, cast, gmapQ, gmapT)
+import qualified Data.IntMap.Strict as IntMap
 import Data.IORef (readIORef)
 import Data.List (isPrefixOf, sortBy)
 import qualified Data.List as List
@@ -865,6 +875,17 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
             nodes    = [ DigraphNode e (tbName tb) (bindingCallees top_set bc)
                        | e@(tb, bc) <- entries ]
             sccs     = stronglyConnCompFromEdgedVerticesUniq nodes
+            local_sc_wrappers = mkNameEnv
+              [ (idName b, lsw)
+              | AcyclicSCC (_, bc) <- sccs
+              , isNothing (bc_coverage bc)
+              , bc_checked bc
+              , (b, rhs) <- bc_pairs bc
+              , not (isDFunId b)
+              , not (is_rule_head b)
+              , Just lsw <- [extractLocalScWrapper is_bad_co b rhs]
+              ]
+            dict_footprints = computeModuleDictFootprints this_mod is_rule_head is_source_imp sccs
             -- Compute callback summaries in topological SCC order (before
             -- dictionary/method substitutions) so wrappers can forward a
             -- callback to an imported or strictly earlier local provider.
@@ -905,18 +926,20 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
                   _                                               -> False
               , cc_ev_env      = ev_env
               , cc_local_dfuns = local_dfuns
+              , cc_local_sc_wrappers = local_sc_wrappers
+              , cc_dict_footprints = dict_footprints
               , cc_callback_summary = \name -> fromMaybe Nothing
                   (lookupNameEnv callback_summaries name)
               }
             raw_plugins = catMaybes (mapPlugins (hsc_plugins hsc_env) totalityCheckPlugin)
-        status_env <-
+        (status_env, dfun_summaries) <-
           if null raw_plugins
-            then pure (foldl' (classifyUnit ctx) emptyNameEnv sccs)
+            then pure (foldl' (classifyUnit ctx) (emptyNameEnv, emptyNameEnv) sccs)
             else
               let imported_verdicts = collectImportedVerdicts entries
               in withTotalityPlugins hsc_env raw_plugins $ \started ->
                    foldM (classifyUnitWithPlugins hsc_env tcg_env eps imported_verdicts ctx started)
-                         emptyNameEnv sccs
+                         (emptyNameEnv, emptyNameEnv) sccs
         let results  =
               [ (tb, fromMaybe (UnknownTotality UnsupportedBinding) (lookupNameEnv status_env (tbName tb)))
               | tb <- tops
@@ -944,7 +967,7 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
         verdicts' <-
           if attach_verdicts && not (null results)
             then evaluate (forceVerdicts (mkNameEnv
-                   [ (tbName tb, totalityInfoForBind ctx status_env local_dfuns dm_rhss (tbPolyId tb) status)
+                   [ (tbName tb, totalityInfoForBind ctx dfun_summaries dm_rhss (tbPolyId tb) status)
                    | (tb, status) <- results, should_attach tb ]))
                  `catch` \(_ :: GhcException) -> pure emptyNameEnv
             else pure emptyNameEnv
@@ -1082,7 +1105,7 @@ The verdict is the 'TotalityInfo' field of the IdInfo of the binder
 typecheck-only module copies it into its type environment
 ('copyTotalityVerdicts'). The interface stores it in the field
 'ifIdTotality' of 'IfaceId'. Dictionary functions record per-field verdicts
-('TotalityDFun') and default methods record their verdict and dictionary
+('TotalityDFunInfo') and default methods record their verdict and dictionary
 selections ('TotalityDefault'); see Note [Totality of class instances and methods].
 
 Stability:
@@ -1117,45 +1140,484 @@ verdictOf (UnknownTotality r) =
   VerdictUnknown (reasonKind r) (mfilter isExternalName (recordedCulprit r))
 
 -- | The verdict to record for a classified external binding.
--- See Note [Totality verdicts in interfaces] and
--- Note [Totality of class instances and methods].
+-- See Note [Totality verdicts in interfaces],
+-- Note [Totality of class instances and methods], and
+-- Note [Per-method dictionary totality footprints].
 totalityInfoForBind
   :: ClassifyCtx
-  -> NameEnv TotalityStatus
-  -> NameEnv LocalDFun
+  -> NameEnv LocalDFunSummary
   -> NameEnv CoreExpr
   -> Id
   -> TotalityStatus
   -> TotalityInfo
-totalityInfoForBind ctx status_env local_dfuns dm_rhss v status
-  | isDFunId v = dfunTotalityInfo ctx status_env local_dfuns v status
+totalityInfoForBind ctx dfun_summaries dm_rhss v status
+  | isDFunId v = case lookupNameEnv dfun_summaries (idName v) of
+      Just lds -> lds_info lds
+      Nothing  -> TotalityFun (verdictOf status)
   | isDefaultMethodOcc (getOccName (idName v)) =
       let sels = lookupNameEnv dm_rhss (idName v) >>= defaultMethodSelections
       in TotalityDefault (verdictOf status) sels
-  | Total CoreTotalityProv <- status
-  , Just summary <- cc_callback_summary ctx (idName v)
-  = totalityFunWithCallbackSummary (verdictOf status) summary
-  | otherwise = TotalityFun (verdictOf status)
+  | otherwise =
+      let cb_summary = case status of
+            Total CoreTotalityProv -> cc_callback_summary ctx (idName v)
+            _                      -> Nothing
+          dict_fp = fromMaybe [] (lookupNameEnv (cc_dict_footprints ctx) (idName v))
+      in totalityFunWithSummaries (verdictOf status) cb_summary dict_fp
 
--- | Compute per-field verdicts for a dictionary function.
--- See Note [Totality of class instances and methods].
-dfunTotalityInfo
+{- Note [Per-method dictionary totality footprints]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A polymorphic function that takes a class dictionary parameter often projects
+only a subset of the dictionary's methods (for example, @fromIntegral@ projects
+only @toInteger@ from @Integral@ and @fromInteger@ from @Num@; @subtract@
+projects only @(-)@ from @Num@). Passing a dictionary whose other methods are
+partial or unverified must not taint callers that never invoke those methods.
+
+1. Function footprints ('DictParamFootprint').
+   In topological SCC order, 'computeModuleDictFootprints' walks the Core body
+   of each top-level binding and records, for each class-dictionary value
+   parameter slot, a conservative 'DictUsage':
+     * A direct class selector application @sel d args@ records the projected
+       field index (in 'classAllSelIds' order). Nested superclass projections
+       (inline or via non-recursive @let@ bindings) extend the projection path
+       up to 'maxDictUsageDepth'.
+     * A call to an earlier local or imported rule-free function with a known
+       footprint composes the callee's slot usage onto the argument's path
+       (after verifying the class matches).
+     * Calls between members of the same SCC propagate usage through a bounded
+       least fixpoint.
+     * Any other occurrence of the dictionary (returning it, storing it in a
+       constructor, scrutinising it in a @case@, casting it, or passing it to a
+       lambda, unknown function, or rule head) collapses its usage to
+       'DictWhole'.
+   Slots with 'DictWhole' are omitted from 'DictParamFootprint'; unused
+   dictionary slots are recorded explicitly as @DictFields []@.
+
+2. Dictionary-function summaries ('TotalityDFunInfo').
+   Immediately after classifying each SCC, 'buildLocalDFunSummary' builds a
+   'LocalDFunSummary' for every local dictionary function in that SCC:
+     * The DFun's own verdict records DFun-level failures (recursion,
+       non-positivity, rewrite rules, missing cases, or plugin refutation), so
+       even an unused dictionary parameter still rejects an invalid DFun.
+     * Each field records its own verdict and how it uses the DFun's own
+       context-dictionary parameters ('DFunField').
+     * A superclass field backed by a parameter projection records
+       'DFunParamField', and a superclass field backed by a known DFun
+       application records 'DFunSuperField' with composed per-field summaries
+       (omitted when the superclass is already unconditionally total with no
+       context parameters).
+
+3. Call-site checking ('walkDictArg').
+   When 'walkHead' visits a direct class selector or a rule-free call to a
+   verified-total (or @TERMINATING@-assumed) function with no head cast, it
+   checks each dictionary argument against its required 'DictUsage'. If the
+   argument resolves (through acyclic evidence bindings, local dictionary lets,
+   and superclass selectors, without stripping casts) to a checked local or
+   imported DFun, only the required fields and their transitive context-dict
+   requirements are checked. Any non-DFun argument, unchecked DFun, rule head,
+   cast, or escaping usage falls back conservatively to the full 'walkExpr'.
+-}
+
+-- | Precomputed per-field summary of a local dictionary function, built
+-- immediately after its SCC is classified so later SCCs in the same module
+-- can check per-method dictionary footprints without losing internal culprit
+-- names in diagnostics.
+data LocalDFunSummary = LocalDFunSummary
+  { lds_info          :: !TotalityInfo
+  , lds_own_reason    :: !(Maybe TotalityReason)
+  , lds_field_reasons :: ![Maybe TotalityReason]
+  }
+
+-- | Non-recursive local superclass helper ($cp...) whose body builds or
+-- projects a superclass dictionary without unsafe coercions.
+data LocalScWrapper = LocalScWrapper
+  { lsw_bndrs :: ![Var]
+  , lsw_body  :: !CoreExpr
+  , lsw_cos   :: ![Coercion]
+  }
+
+-- | Strip outer source ticks without stripping casts.
+stripTicksOnly :: CoreExpr -> CoreExpr
+stripTicksOnly (Tick _ inner) = stripTicksOnly inner
+stripTicksOnly e              = e
+
+-- | Collect outer value-level lambda parameters (including dictionaries and
+-- coercions, excluding type binders) without stripping outer casts.
+collectDictParams :: CoreExpr -> ([Id], CoreExpr)
+collectDictParams rhs = case stripTicksOnly rhs of
+  Lam b body ->
+    let (params, rest) = collectDictParams body
+    in (if isId b then b : params else params, rest)
+  body -> ([], body)
+
+-- | Extract the class dictionary parameter slots from a Core value parameter list.
+dictSlotsOf :: [Id] -> [(Int, Id, Class)]
+dictSlotsOf params =
+  [ (i, p, cls)
+  | (i, p) <- zip [0 :: Int ..] params
+  , isNonCoVarId p
+  , Just (cls, _) <- [getClassPredTys_maybe (idType p)]
+  , classKey cls /= withDictClassKey
+  ]
+
+-- | Look up the class expected at zero-based Core value-argument slot @target@
+-- of a function type (matching 'filter isId' and 'filter isValArg').
+paramClassOf :: Type -> Int -> Maybe Class
+paramClassOf ty0 target = go 0 ty0
+  where
+    go !idx ty = case coreFullView ty of
+      ForAllTy _ _ res -> go idx res
+      FunTy { ft_arg = arg, ft_res = res }
+        | idx == target -> check_cls arg
+        | otherwise     -> go (idx + 1) res
+      DepFunTy _ bndr res
+        | idx == target -> check_cls (varType bndr)
+        | otherwise     -> go (idx + 1) res
+      DepDictTy d res
+        | idx == target -> check_cls (varType d)
+        | otherwise     -> go (idx + 1) res
+      _ -> Nothing
+
+    check_cls arg = case getClassPredTys_maybe arg of
+      Just (cls, _) | classKey cls /= withDictClassKey -> Just cls
+      _                                                -> Nothing
+
+-- | Match an expression that is a tracked dictionary parameter or a bounded
+-- chain of rule-free superclass projections applied to one (without stripping
+-- casts).
+matchDictArg
+  :: (Id -> Bool)
+  -> VarEnv (Int, [Int], Class)
+  -> CoreExpr
+  -> Maybe (Int, [Int], Class)
+matchDictArg is_rule_head env expr = case stripTicksOnly expr of
+  Var x -> lookupVarEnv env x
+  e@App {}
+    | (fun, args) <- collectArgs e
+    , Var sel <- stripTicksOnly fun
+    , Just cls <- isClassOpId_maybe sel
+    , classKey cls /= withDictClassKey
+    , not (is_rule_head sel)
+    , Just sel_idx <- List.elemIndex sel (classAllSelIds cls)
+    , [inner_d] <- filter isValArg args
+    , Just (slot, path, d_cls) <- matchDictArg is_rule_head env inner_d
+    , cls == d_cls
+    , length path < maxDictUsageDepth
+    , Just (res_cls, _) <- getClassPredTys_maybe (exprType e)
+    , classKey res_cls /= withDictClassKey
+    -> Just (slot, path ++ [sel_idx], res_cls)
+  _ -> Nothing
+
+-- | Walk a Core expression to collect direct dictionary usages on tracked
+-- parameter slots and same-SCC forwarding edges.
+-- See Note [Per-method dictionary totality footprints].
+exprDictUsage
+  :: (Id -> Bool)
+  -> (Id -> Maybe DictParamFootprint)
+  -> NameEnv (Int, [(Int, Class)])
+  -> VarEnv (Int, [Int], Class)
+  -> IntMap.IntMap DictUsage
+  -> CoreExpr
+  -> (IntMap.IntMap DictUsage, [(Int, [Int], Int, Int)])
+exprDictUsage is_rule_head lookup_fp scc_targets env0 init_usage expr0 =
+  go env0 (init_usage, []) expr0
+  where
+    addUsage slot u (um, es) =
+      (IntMap.insertWith mergeDictUsage slot u um, es)
+
+    addEdge edge (um, es) = (um, edge : es)
+
+    go :: VarEnv (Int, [Int], Class)
+       -> (IntMap.IntMap DictUsage, [(Int, [Int], Int, Int)])
+       -> CoreExpr
+       -> (IntMap.IntMap DictUsage, [(Int, [Int], Int, Int)])
+    go env acc expr = case expr of
+      Lit _      -> acc
+      Type _     -> acc
+      Coercion _ -> acc
+      Var x
+        | Just (slot, path, _) <- lookupVarEnv env x
+        -> addUsage slot (nestPathUsage path DictWhole) acc
+        | otherwise -> acc
+      Tick _ e   -> go env acc e
+      Cast e _   -> go env acc e
+      Pack _ _ e -> go env acc e
+      Lam b body -> go (delVarEnv env b) acc body
+      Unpack tv x pkg body ->
+        let acc1 = go env acc pkg
+        in go (delVarEnvList env [tv, x]) acc1 body
+      Case scrut b _ alts ->
+        let acc1 = go env acc scrut
+            goAlt a (Alt _ bs rhs) = go (delVarEnvList env (b : bs)) a rhs
+        in foldl' goAlt acc1 alts
+      Let (NonRec b r) body -> bindArg env acc b r body
+      Let (Rec prs) body ->
+        let env' = delVarEnvList env (map fst prs)
+            acc1 = foldl' (\a (_, r) -> go env' a r) acc prs
+        in go env' acc1 body
+      App {} ->
+        let (fun, args) = collectArgs expr
+            val_args    = filter isValArg args
+        in case stripTicksOnly fun of
+             Var sel
+               | Just cls <- isClassOpId_maybe sel
+               , classKey cls /= withDictClassKey
+               , not (is_rule_head sel)
+               , Just sel_idx <- List.elemIndex sel (classAllSelIds cls)
+               , d_arg : rest <- val_args
+               , Just (slot, path, d_cls) <- matchDictArg is_rule_head env d_arg
+               , cls == d_cls ->
+                   let acc1 = addUsage slot (nestPathUsage (path ++ [sel_idx]) DictWhole) acc
+                   in foldl' (go env) acc1 rest
+             Var g
+               | not (is_rule_head g)
+               , Just (dst_idx, dst_slots) <- lookupNameEnv scc_targets (idName g) ->
+                   foldl' (stepSccArg env dst_idx dst_slots) acc (zip [0 :: Int ..] val_args)
+               | not (is_rule_head g)
+               , Just fp_g <- lookup_fp g ->
+                   foldl' (stepKnownArg env g fp_g) acc (zip [0 :: Int ..] val_args)
+             Lam b inner
+               | arg : rest <- args ->
+                   bindArg env acc b arg (mkApps inner rest)
+             _ ->
+               let acc1 = go env acc fun
+               in foldl' (go env) acc1 args
+
+    bindArg env acc b r body
+      | isId b
+      , isValArg r
+      , Just info <- matchDictArg is_rule_head env r =
+          go (extendVarEnv env b info) acc body
+      | otherwise =
+          let acc1 = go env acc r
+          in go (delVarEnv env b) acc1 body
+
+    stepSccArg env dst_idx dst_slots acc (j, arg_j)
+      | Just (slot, path, d_cls) <- matchDictArg is_rule_head env arg_j
+      , Just dst_cls <- lookup j dst_slots
+      , d_cls == dst_cls =
+          addEdge (slot, path, dst_idx, j) acc
+      | otherwise = go env acc arg_j
+
+    stepKnownArg env g fp_g acc (j, arg_j) =
+      let u_j = lookupDictUsage fp_g j
+      in case matchDictArg is_rule_head env arg_j of
+           Just (slot, path, d_cls)
+             | u_j /= DictWhole
+             , paramClassOf (idType g) j == Just d_cls ->
+                 addUsage slot (nestPathUsage path u_j) acc
+           _ -> go env acc arg_j
+
+-- | Convert a slot-usage map into a canonical 'DictParamFootprint' (omitting
+-- 'DictWhole' entries).
+dictUsageMapToFootprint :: IntMap.IntMap DictUsage -> DictParamFootprint
+dictUsageMapToFootprint mp =
+  [ (slot, u) | (slot, u) <- IntMap.toAscList mp, u /= DictWhole ]
+
+-- | Compute per-parameter dictionary footprints for all top-level bindings in
+-- topological SCC order.
+-- See Note [Per-method dictionary totality footprints].
+computeModuleDictFootprints
+  :: Module
+  -> (Id -> Bool)
+  -> (Name -> Bool)
+  -> [SCC (TopBinding, BindingCore)]
+  -> NameEnv DictParamFootprint
+computeModuleDictFootprints this_mod is_rule_head is_source_imp =
+  foldl' addScc emptyNameEnv
+  where
+    addScc acc scc =
+      let lookup_fp v
+            | is_rule_head v = Nothing
+            | Just fp <- lookupNameEnv acc (idName v) = Just fp
+            | isExternalName (idName v)
+            , nameModule_maybe (idName v) /= Just this_mod
+            , not (is_source_imp (idName v))
+            , let info = totalityInfo (idInfo v)
+            , isTotalOrAssumingInfo info
+            , let fp = totalityDictFootprint info
+            , not (null fp)
+            = Just fp
+            | otherwise = Nothing
+
+          raw_binds = dedupByName emptyNameSet
+            [ (b, rhs)
+            | (_, bc) <- flattenSCC scc
+            , (b, rhs) <- bc_pairs bc
+            , not (isDFunId b)
+            , not (is_rule_head b)
+            ]
+
+          analyzed =
+            [ (idx, b, rhs, params, body, dictSlotsOf params)
+            | (idx, (b, rhs)) <- zip [0 :: Int ..] raw_binds
+            , let (params, body) = collectDictParams rhs
+            ]
+
+          scc_targets = mkNameEnv
+            [ (idName b, (idx, [ (i, cls) | (i, _, cls) <- dslots ]))
+            | (idx, b, _, _, _, dslots) <- analyzed
+            , not (null dslots)
+            ]
+
+          (init_state, all_edges, alias_fps) = foldl' collectMember (IntMap.empty, [], []) analyzed
+
+          collectMember (st, es, aliases) (idx, b, rhs, params, body, dslots)
+            | null dslots =
+                case matchTrivialAlias lookup_fp b params rhs of
+                  Just fp -> (st, es, (idName b, fp) : aliases)
+                  Nothing -> (st, es, aliases)
+            | otherwise =
+                let env0 = mkVarEnv [ (p, (i, [], cls)) | (i, p, cls) <- dslots ]
+                    um0  = IntMap.fromList [ (i, DictFields []) | (i, _, _) <- dslots ]
+                    (um1, local_edges) = exprDictUsage is_rule_head lookup_fp scc_targets env0 um0 body
+                    tagged_edges = [ (idx, s, p, d, ds) | (s, p, d, ds) <- local_edges ]
+                in (IntMap.insert idx um1 st, tagged_edges ++ es, aliases)
+
+          solved = runFixpoint 256 init_state all_edges
+          new_fps = case solved of
+            Nothing -> alias_fps
+            Just final_state ->
+              alias_fps ++
+              [ (idName b, fp)
+              | (idx, b, _, _, _, dslots) <- analyzed
+              , not (null dslots)
+              , Just um <- [IntMap.lookup idx final_state]
+              , let fp = dictUsageMapToFootprint um
+              , not (null fp)
+              ]
+      in extendNameEnvList acc new_fps
+
+    dedupByName _ [] = []
+    dedupByName seen (p@(b, _) : rest)
+      | idName b `elemNameSet` seen = dedupByName seen rest
+      | otherwise                   = p : dedupByName (extendNameSet seen (idName b)) rest
+
+    matchTrivialAlias lookup_fp b params rhs
+      | null params
+      , (fun, args) <- collectArgs (stripTicksOnly rhs)
+      , Var g <- stripTicksOnly fun
+      , not (any isValArg args)
+      , not (is_rule_head g)
+      , Just fp_g <- lookup_fp g
+      , all (\(slot, _) -> paramClassOf (idType b) slot == paramClassOf (idType g) slot) fp_g
+      = Just fp_g
+      | otherwise = Nothing
+
+    runFixpoint :: Int
+                -> IntMap.IntMap (IntMap.IntMap DictUsage)
+                -> [(Int, Int, [Int], Int, Int)]
+                -> Maybe (IntMap.IntMap (IntMap.IntMap DictUsage))
+    runFixpoint 0 _ _ = Nothing
+    runFixpoint fuel state edges =
+      let (changed, state') = foldl' stepEdge (False, state) edges
+      in if changed
+           then runFixpoint (fuel - 1) state' edges
+           else Just state'
+
+    stepEdge (changed, state) (src_idx, src_slot, path, dst_idx, dst_slot) =
+      let dst_u  = maybe DictWhole (IntMap.findWithDefault DictWhole dst_slot) (IntMap.lookup dst_idx state)
+          pushed = nestPathUsage path dst_u
+          src_um = IntMap.findWithDefault IntMap.empty src_idx state
+          old_u  = IntMap.findWithDefault DictWhole src_slot src_um
+          new_u  = mergeDictUsage old_u pushed
+      in if new_u == old_u
+           then (changed, state)
+           else (True, IntMap.insert src_idx (IntMap.insert src_slot new_u src_um) state)
+
+isTotalOrAssumingInfo :: TotalityInfo -> Bool
+isTotalOrAssumingInfo (TotalityFun (VerdictTotal _))         = True
+isTotalOrAssumingInfo (TotalityFun (VerdictTotalAssuming _)) = True
+isTotalOrAssumingInfo _                                      = False
+
+isTotalOrAssumingStatus :: TotalityStatus -> Bool
+isTotalOrAssumingStatus (Total _)         = True
+isTotalOrAssumingStatus (TotalAssuming _) = True
+isTotalOrAssumingStatus _                 = False
+
+-- | Combine two verdicts conservatively.
+combineTwoVerdicts :: TotalityVerdict -> TotalityVerdict -> TotalityVerdict
+combineTwoVerdicts (VerdictTotal p1) (VerdictTotal p2) =
+  VerdictTotal (mergeTotalityProv p1 p2)
+combineTwoVerdicts (VerdictTotal _) (VerdictTotalAssuming ns) =
+  VerdictTotalAssuming ns
+combineTwoVerdicts (VerdictTotalAssuming ns) (VerdictTotal _) =
+  VerdictTotalAssuming ns
+combineTwoVerdicts (VerdictTotalAssuming ns1) (VerdictTotalAssuming ns2) =
+  VerdictTotalAssuming (nubSortNames (ns1 ++ ns2))
+combineTwoVerdicts v1@(VerdictNotTotal _ _) _ = v1
+combineTwoVerdicts _ v2@(VerdictNotTotal _ _) = v2
+combineTwoVerdicts v1@(VerdictUnknown _ _) _  = v1
+combineTwoVerdicts _ v2@(VerdictUnknown _ _)  = v2
+
+-- | Extract a local non-recursive superclass helper ($cp...) whose body has no
+-- unsafe outer coercions.
+extractLocalScWrapper :: (Coercion -> Bool) -> Id -> CoreExpr -> Maybe LocalScWrapper
+extractLocalScWrapper is_bad_co b rhs
+  | Just _ <- getClassPredTys_maybe (dfunHead (idType b))
+  , let (rhs_cos, bndrs, body) = splitNodeRhs rhs
+  , not (any is_bad_co rhs_cos)
+  = Just (LocalScWrapper bndrs body rhs_cos)
+  | otherwise = Nothing
+
+-- | Build per-field verdicts, parameter footprints, and superclass summaries
+-- for a local dictionary function immediately after its SCC is classified.
+-- See Note [Totality of class instances and methods] and
+-- Note [Per-method dictionary totality footprints].
+buildLocalDFunSummary
   :: ClassifyCtx
   -> NameEnv TotalityStatus
-  -> NameEnv LocalDFun
-  -> Id
+  -> NameEnv LocalDFunSummary
+  -> LocalDFun
   -> TotalityStatus
-  -> TotalityInfo
-dfunTotalityInfo ctx status_env local_dfuns dfun status =
-  case lookupNameEnv local_dfuns (idName dfun) of
-    Nothing  -> TotalityFun (verdictOf status)
-    Just ldf -> case status of
-      Total CoreTotalityProv ->
-        TotalityDFun (replicate (length (ldf_fields ldf)) (VerdictTotal CoreTotalityProv))
-      _ | Just r <- statusReason status, isDFunOwnFailure r ->
-        TotalityDFun (replicate (length (ldf_fields ldf)) (verdictOf status))
-      _ -> TotalityDFun (map (fieldVerdict ldf) (ldf_fields ldf))
+  -> LocalDFunSummary
+buildLocalDFunSummary ctx status_env dfun_summaries ldf status
+  | Just r <- statusReason status, isDFunOwnFailure r =
+      let v = verdictOf status
+          n = length (ldf_fields ldf)
+      in LocalDFunSummary
+           { lds_info          = TotalityDFunInfo v (replicate n (DFunField v []))
+           , lds_own_reason    = Just r
+           , lds_field_reasons = replicate n (Just r)
+           }
+  | otherwise =
+      let own_v = case status of
+            Total (PluginTotalityProv ps) -> VerdictTotal (PluginTotalityProv ps)
+            _ | idName dfun `elemNameSet` cc_asserted ctx ->
+                  VerdictTotalAssuming (filter isExternalName [idName dfun])
+            _ -> VerdictTotal CoreTotalityProv
+          (fld_infos, fld_reasons) = unzip
+            [ buildOneField idx field
+            | (idx, field) <- zip [0 :: Int ..] (ldf_fields ldf)
+            ]
+      in LocalDFunSummary
+           { lds_info          = TotalityDFunInfo own_v fld_infos
+           , lds_own_reason    = Nothing
+           , lds_field_reasons = fld_reasons
+           }
   where
+    dfun       = ldf_id ldf
+    own_ids    = filter isId (ldf_bndrs ldf)
+    dslots     = dictSlotsOf own_ids
+    dict_env   = mkVarEnv [ (p, (i, [], cls)) | (i, p, cls) <- dslots ]
+    init_um    = IntMap.fromList [ (i, DictFields []) | (i, _, _) <- dslots ]
+    n_sc       = length (classSCTheta (ldf_cls ldf))
+    is_bad_co  = isJust . cc_cast_reason ctx
+    is_rule v  = idName v `elemNameSet` cc_rule_heads ctx || cc_rewritten ctx v
+
+    lookup_fp v
+      | is_rule v = Nothing
+      | Just fp <- lookupNameEnv (cc_dict_footprints ctx) (idName v)
+      , Just st <- lookupNameEnv status_env (idName v)
+      , isTotalOrAssumingStatus st = Just fp
+      | isExternalName (idName v)
+      , nameModule_maybe (idName v) /= Just (cc_this_mod ctx)
+      , not (cc_source_import ctx (idName v))
+      , let info = totalityInfo (idInfo v)
+      , isTotalOrAssumingInfo info
+      , let fp = totalityDictFootprint info
+      , not (null fp) = Just fp
+      | otherwise = Nothing
+
     isDFunOwnFailure r = case r of
       MissingCases {}      -> True
       NonPositiveType {}   -> True
@@ -1167,42 +1629,157 @@ dfunTotalityInfo ctx status_env local_dfuns dfun status =
       PluginRefuted {}     -> True
       _                    -> False
 
-    fieldVerdict ldf field =
-      let own = filter isId (ldf_bndrs ldf)
-          nd  = NodeDef
-                  { nd_var   = dfun
-                  , nd_body  = field
-                  , nd_env   = WalkEnv
-                      { we_self       = dfun
-                      , we_pats       = map SizeVar own
-                      , we_aliases    = emptyVarEnv
-                      , we_dict_exprs = emptyVarEnv
-                      , we_known      = emptyVarEnv
-                      , we_ho_funs    = emptyVarEnv
-                      , we_ho_vals    = emptyVarEnv
-                      , we_subterms   = emptyVarEnv
-                      , we_nodes      = emptyVarEnv
-                      , we_checked    = True
-                      , we_allow_type_error = False
-                      , we_bound      = mkVarSet own
-                      }
-                  , nd_extra       = []
-                  , nd_asserted_by = Nothing
-                  }
-          out = walkNode ctx status_env emptyNameEnv nd
-      in if not (null (wo_defs out))
-           then verdictOf status
-           else case wo_bad out of
-             rs@(_ : _) -> case status of
-               Total _ -> verdictOf status
-               _ ->
-                 let r = List.minimumBy (comparing reasonRank) rs
-                     st | isUnconditionalBottomExpr False field = NotTotal r
-                        | otherwise                             = UnknownTotality r
-                 in verdictOf st
-             [] -> case nubSortNames (wo_assumed out) of
-               [] -> VerdictTotal (wo_prov out)
-               ns -> VerdictTotalAssuming (filter isExternalName ns)
+    mkFieldNode expr = NodeDef
+      { nd_var   = dfun
+      , nd_body  = expr
+      , nd_env   = WalkEnv
+          { we_self       = dfun
+          , we_pats       = map SizeVar own_ids
+          , we_aliases    = emptyVarEnv
+          , we_dict_exprs = emptyVarEnv
+          , we_known      = emptyVarEnv
+          , we_ho_funs    = emptyVarEnv
+          , we_ho_vals    = emptyVarEnv
+          , we_subterms   = emptyVarEnv
+          , we_nodes      = emptyVarEnv
+          , we_checked    = True
+          , we_allow_type_error = False
+          , we_bound      = mkVarSet own_ids
+          }
+      , nd_extra       = []
+      , nd_asserted_by = Nothing
+      }
+
+    outToStatus expr out
+      | not (null (wo_defs out)) = (status, statusReason status)
+      | rs@(_ : _) <- wo_bad out = case status of
+          Total _ -> (status, Nothing)
+          _ ->
+            let r = List.minimumBy (comparing reasonRank) rs
+                st | isUnconditionalBottomExpr False expr = NotTotal r
+                   | otherwise                            = UnknownTotality r
+            in (st, Just r)
+      | otherwise = case nubSortNames (wo_assumed out) of
+          [] -> (Total (wo_prov out), Nothing)
+          ns -> (TotalAssuming ns, Nothing)
+
+    evalFieldExpr field =
+      outToStatus field (walkNode ctx status_env dfun_summaries emptyNameEnv (mkFieldNode field))
+
+    evalFieldExprUsage u expr =
+      fst (outToStatus expr (walkNodeWithUsage ctx status_env dfun_summaries emptyNameEnv (Just u) (mkFieldNode expr)))
+
+    fieldFootprint field
+      | null dslots = []
+      | otherwise   =
+          let (um, _) = exprDictUsage is_rule lookup_fp emptyNameEnv dict_env init_um field
+          in dictUsageMapToFootprint um
+
+    buildOneField idx field =
+      let (st, mb_r) = evalFieldExpr field
+          ver        = verdictOf st
+          fp         = fieldFootprint field
+          info
+            | idx < n_sc = buildSuperField ver fp field
+            | otherwise  = DFunField ver fp
+      in (info, mb_r)
+
+    resolveSuperExpr :: Int -> CoreExpr -> Maybe CoreExpr
+    resolveSuperExpr 0 e = Just e
+    resolveSuperExpr fuel e = do
+      inner <- stripSafeCasts is_bad_co e
+      case collectArgs inner of
+        (Var v, args)
+          | Just rhs <- lookupVarEnv (cc_ev_env ctx) v ->
+              resolveSuperExpr (fuel - 1) (mkApps rhs args)
+          | Just lsw <- lookupNameEnv (cc_local_sc_wrappers ctx) (idName v)
+          , not (is_rule v)
+          , equalLength (lsw_bndrs lsw) args
+          , Just body' <- substCoreAndCheckCos is_bad_co (zip (lsw_bndrs lsw) args) (lsw_cos lsw) (lsw_body lsw) ->
+              resolveSuperExpr (fuel - 1) body'
+        _ -> Just inner
+
+    lookupKnownDFunInfo :: Id -> Maybe (TotalityVerdict, [DFunFieldTotality])
+    lookupKnownDFunInfo v
+      | is_rule v = Nothing
+      | Just lds <- lookupNameEnv dfun_summaries (idName v)
+      , TotalityDFunInfo sub_own sub_fs <- lds_info lds
+      = Just (sub_own, sub_fs)
+      | isDFunId v
+      , isExternalName (idName v)
+      , nameModule_maybe (idName v) /= Just (cc_this_mod ctx)
+      , not (cc_source_import ctx (idName v))
+      , TotalityDFunInfo sub_own sub_fs <- totalityInfo (idInfo v)
+      = Just (sub_own, sub_fs)
+      | otherwise = Nothing
+
+    buildSuperField :: TotalityVerdict -> DictParamFootprint -> CoreExpr -> DFunFieldTotality
+    buildSuperField whole_v whole_fp field =
+      case resolveSuperExpr 8 field of
+        Just resolved
+          | VerdictTotal CoreTotalityProv <- whole_v
+          , Just (slot, path, _) <- matchDictArg is_rule dict_env resolved
+          -> DFunParamField slot path
+          | (Var sub_df, sub_args) <- collectArgs (stripTicksOnly resolved)
+          , Just (res_cls, _) <- getClassPredTys_maybe (exprType resolved)
+          , Just (df_cls, _)  <- getClassPredTys_maybe (dfunHead (idType sub_df))
+          , res_cls == df_cls
+          , Just (sub_own, sub_fs) <- lookupKnownDFunInfo sub_df
+          -> if whole_v == VerdictTotal CoreTotalityProv && null dslots
+               then DFunField whole_v whole_fp
+               else let sub_val_args = filter isValArg sub_args
+                        composed = map (composeSubField 1 sub_own sub_val_args) sub_fs
+                    in DFunSuperField whole_v composed whole_fp
+        _ -> DFunField whole_v whole_fp
+
+    composeSubField :: Int -> TotalityVerdict -> [CoreExpr] -> DFunFieldTotality -> DFunFieldTotality
+    composeSubField _ sub_own sub_val_args (DFunParamField sub_slot sub_path) =
+      case listToMaybe (drop sub_slot sub_val_args) of
+        Just arg
+          | sub_own == VerdictTotal CoreTotalityProv
+          , Just (slot, path, _) <- matchDictArg is_rule dict_env arg
+          , length path + length sub_path <= maxDictUsageDepth
+          -> DFunParamField slot (path ++ sub_path)
+          | otherwise ->
+              let u = nestPathUsage sub_path DictWhole
+                  usage_at j = if j == sub_slot then u else DictFields []
+                  (v', fp') = evalSubArgs sub_own (VerdictTotal CoreTotalityProv) usage_at sub_val_args
+              in DFunField v' fp'
+        Nothing -> DFunField sub_own []
+    composeSubField _ sub_own sub_val_args (DFunField sv sfp) =
+      let (v', fp') = evalSubArgs sub_own sv (lookupDictUsage sfp) sub_val_args
+      in DFunField v' fp'
+    composeSubField depth sub_own sub_val_args (DFunSuperField sv sfs sfp) =
+      let (v', fp') = evalSubArgs sub_own sv (lookupDictUsage sfp) sub_val_args
+      in if depth >= maxDictUsageDepth - 1 || (v' == VerdictTotal CoreTotalityProv && null dslots)
+           then DFunField v' fp'
+           else DFunSuperField v' (map (composeSubField (depth + 1) sub_own sub_val_args) sfs) fp'
+
+    evalSubArgs
+      :: TotalityVerdict
+      -> TotalityVerdict
+      -> (Int -> DictUsage)
+      -> [CoreExpr]
+      -> (TotalityVerdict, DictParamFootprint)
+    evalSubArgs sub_own sv usage_at sub_val_args =
+      let (v_final, um_final) = foldl' step (combineTwoVerdicts sub_own sv, init_um) (zip [0 :: Int ..] sub_val_args)
+      in (v_final, dictUsageMapToFootprint um_final)
+      where
+        step (v_acc, um_acc) (j, arg_j) =
+          let u_j = usage_at j
+          in case matchDictArg is_rule dict_env arg_j of
+               Just (slot, path, _) ->
+                 (v_acc, IntMap.insertWith mergeDictUsage slot (nestPathUsage path u_j) um_acc)
+               Nothing ->
+                 let st_j   = evalFieldExprUsage u_j arg_j
+                     v_acc' = combineTwoVerdicts v_acc (verdictOf st_j)
+                     fvs    = exprFreeIds arg_j
+                     um_acc' = foldl' (\m (slot, p, _) ->
+                                         if p `elemVarSet` fvs
+                                           then IntMap.insert slot DictWhole m
+                                           else m)
+                                      um_acc dslots
+                 in (v_acc', um_acc')
 
 -- | Which dictionary fields a default method selects from its class dictionary
 -- parameter, or 'Nothing' if the dictionary escapes.
@@ -1642,10 +2219,13 @@ remaining hidden from user-facing reports ('tbUser = False').
 
 3. Interface verdicts for dictionary functions and default methods.
    Under -fwrite-totality:
-     * A dictionary function records 'TotalityDFun' with one verdict per
-       dictionary field (superclasses, then methods). Direct method selection
-       @op ($f ...)@ checks only the selected field, while passing a
-       dictionary as a whole checks every field of the dictionary.
+     * A dictionary function records 'TotalityDFunInfo' with its own verdict
+       and per-field summaries (superclasses, then methods). Direct method
+       selection @op ($f ...)@ and calls to verified functions with a
+       'DictParamFootprint' check only the projected fields and their
+       transitive context-dictionary requirements, while an escaping dictionary
+       checks every field of the dictionary.
+       See Note [Per-method dictionary totality footprints].
      * A default method records 'TotalityDefault' with its own verdict and
        the indices of the fields it selects from its dictionary parameter (or
        'Nothing' if the dictionary escapes). When an instance in another
@@ -2145,6 +2725,10 @@ data ClassifyCtx = ClassifyCtx
     -- ^ Acyclic top-level dictionary evidence bindings.
   , cc_local_dfuns :: !(NameEnv LocalDFun)
     -- ^ Local dictionary functions of this module.
+  , cc_local_sc_wrappers :: !(NameEnv LocalScWrapper)
+    -- ^ Non-recursive local superclass helper bindings ($cp...).
+  , cc_dict_footprints :: !(NameEnv DictParamFootprint)
+    -- ^ Precomputed per-parameter dictionary footprints for local bindings.
   }
 
 -- | Does a name come from a module that this module imports through a
@@ -2320,13 +2904,37 @@ Agda (`funTerminates`) and Idris 2 (`Totality`) use the same model.
 -}
 
 -- | Classify one SCC of top-level bindings (a unit), after the units it
--- depends on. See Note [Totality of desugared Core].
-classifyUnit :: ClassifyCtx -> NameEnv TotalityStatus -> SCC (TopBinding, BindingCore)
-             -> NameEnv TotalityStatus
-classifyUnit ctx status_env scc =
-  extendNameEnvList status_env (analyseUnit ctx status_env members)
+-- depends on, and update local dictionary-function summaries.
+-- See Note [Totality of desugared Core] and
+-- Note [Per-method dictionary totality footprints].
+classifyUnit
+  :: ClassifyCtx
+  -> (NameEnv TotalityStatus, NameEnv LocalDFunSummary)
+  -> SCC (TopBinding, BindingCore)
+  -> (NameEnv TotalityStatus, NameEnv LocalDFunSummary)
+classifyUnit ctx (status_env, dfun_summaries) scc =
+  let status_env'     = extendNameEnvList status_env (analyseUnit ctx status_env dfun_summaries members)
+      dfun_summaries' = extendDFunSummaries ctx status_env' dfun_summaries members
+  in (status_env', dfun_summaries')
   where
     members = sortBy (\(a, _) (b, _) -> compareTopBinding a b) (flattenSCC scc)
+
+-- | Compute and store 'LocalDFunSummary' entries for any local dictionary
+-- functions in a just-classified SCC.
+extendDFunSummaries
+  :: ClassifyCtx
+  -> NameEnv TotalityStatus
+  -> NameEnv LocalDFunSummary
+  -> [(TopBinding, BindingCore)]
+  -> NameEnv LocalDFunSummary
+extendDFunSummaries ctx status_env dfun_summaries members =
+  extendNameEnvList dfun_summaries
+    [ (nm, buildLocalDFunSummary ctx status_env dfun_summaries ldf st)
+    | (tb, _) <- members
+    , let nm = tbName tb
+    , Just ldf <- [lookupNameEnv (cc_local_dfuns ctx) nm]
+    , let st = fromMaybe (UnknownTotality UnsupportedBinding) (lookupNameEnv status_env nm)
+    ]
 
 {- Note [Totality-checking plugins]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -2382,10 +2990,10 @@ withTotalityPlugins hsc_env (TotalityCheckPlugin init_fn check_fn stop_fn : rest
 -- 'TotalityInfo', if present.
 idRecordedVerdict :: Id -> Maybe TotalityVerdict
 idRecordedVerdict v = case totalityInfo (idInfo v) of
-  TotalityFun ver       -> Just ver
-  TotalityDefault ver _ -> Just ver
-  TotalityDFun vs       -> Just (combineDFunVerdicts vs)
-  TotalityUnchecked     -> Nothing
+  TotalityFun ver         -> Just ver
+  TotalityDefault ver _   -> Just ver
+  TotalityDFunInfo own fs -> Just (combineDFunVerdicts (own : map dfunFieldWholeVerdict fs))
+  TotalityUnchecked       -> Nothing
   where
     combineDFunVerdicts = go CoreTotalityProv Nothing
       where
@@ -2422,16 +3030,19 @@ classifyUnitWithPlugins
   -> NameEnv TotalityVerdict
   -> ClassifyCtx
   -> [TotalityCheckCtx -> [TcTypes.TotalityBinding] -> IO TotalityPluginResult]
-  -> NameEnv TotalityStatus
+  -> (NameEnv TotalityStatus, NameEnv LocalDFunSummary)
   -> SCC (TopBinding, BindingCore)
-  -> IO (NameEnv TotalityStatus)
-classifyUnitWithPlugins hsc_env tcg_env eps imported_verdicts ctx plugins status_env scc = do
+  -> IO (NameEnv TotalityStatus, NameEnv LocalDFunSummary)
+classifyUnitWithPlugins hsc_env tcg_env eps imported_verdicts ctx plugins (status_env, dfun_summaries) scc = do
   let members       = sortBy (\(a, _) (b, _) -> compareTopBinding a b) (flattenSCC scc)
-      builtin_pairs = analyseUnit ctx status_env members
+      builtin_pairs = analyseUnit ctx status_env dfun_summaries members
       unknowns      = [ (nm, r) | (nm, UnknownTotality r) <- builtin_pairs ]
       has_not_total = any (\(_, st) -> case st of { NotTotal _ -> True; _ -> False }) builtin_pairs
   if null unknowns || has_not_total
-    then pure (extendNameEnvList status_env builtin_pairs)
+    then do
+      let status_env'     = extendNameEnvList status_env builtin_pairs
+          dfun_summaries' = extendDFunSummaries ctx status_env' dfun_summaries members
+      pure (status_env', dfun_summaries')
     else do
       let (_, primary_r) = List.minimumBy (comparing (reasonRank . snd)) unknowns
           lookup_verdict nm
@@ -2448,8 +3059,10 @@ classifyUnitWithPlugins hsc_env tcg_env eps imported_verdicts ctx plugins status
             }
           bindings = sccTotalityBindings members
       res <- runPlugins plugins plugin_ctx bindings
-      let final_pairs = applyPluginResult members lookup_verdict builtin_pairs res
-      pure (extendNameEnvList status_env final_pairs)
+      let final_pairs     = applyPluginResult members lookup_verdict builtin_pairs res
+          status_env'     = extendNameEnvList status_env final_pairs
+          dfun_summaries' = extendDFunSummaries ctx status_env' dfun_summaries members
+      pure (status_env', dfun_summaries')
   where
     runPlugins [] _ _ = pure TotalityPluginUnknown
     runPlugins (check_fn : rest) pctx bs = do
@@ -2540,8 +3153,9 @@ data WalkEnv = WalkEnv
   , we_aliases    :: !(VarEnv Id)
   , we_dict_exprs :: !(VarEnv CoreExpr)
     -- ^ Local non-recursive dictionary bindings deferred until use so direct
-    -- method selection on an imported 'TotalityDFun' checks only the selected
-    -- field. See Note [Totality of class instances and methods].
+    -- method selection and per-method footprints check only the projected
+    -- fields of a dictionary function.
+    -- See Note [Per-method dictionary totality footprints].
   , we_known      :: !(VarEnv (DataCon, [Id]))
   , we_ho_funs    :: !(VarEnv Id)
     -- ^ Higher-order recursive fields (satisfying 'isHoRecField') and partial
@@ -2718,9 +3332,13 @@ isUncheckedDeadEndId v = case totalityInfo (idInfo v) of
   _                 -> False
 
 -- | Classify the members of one unit. See Note [Totality of desugared Core].
-analyseUnit :: ClassifyCtx -> NameEnv TotalityStatus -> [(TopBinding, BindingCore)]
-            -> [(Name, TotalityStatus)]
-analyseUnit ctx status_env members =
+analyseUnit
+  :: ClassifyCtx
+  -> NameEnv TotalityStatus
+  -> NameEnv LocalDFunSummary
+  -> [(TopBinding, BindingCore)]
+  -> [(Name, TotalityStatus)]
+analyseUnit ctx status_env dfun_summaries members =
   [ (tbName tb, status)
   | (tb, bc) <- members
   , let status = case bc_coverage bc of
@@ -2807,7 +3425,7 @@ analyseUnit ctx status_env members =
     walked = go top_defs
       where
         go [] = []
-        go (d : ds) = let out = walkNode ctx status_env top_shapes d
+        go (d : ds) = let out = walkNode ctx status_env dfun_summaries top_shapes d
                       in (d, out) : go (wo_defs out ++ ds)
 
     order :: VarEnv Int
@@ -2915,20 +3533,41 @@ analyseUnit ctx status_env members =
     startCycleReason _ r = r
 
 -- | Walk the body of one node. See Note [Totality of desugared Core].
-walkNode :: ClassifyCtx -> NameEnv TotalityStatus -> NameEnv (Id, NodeShape) -> NodeDef
-         -> WalkOut
-walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
+walkNode
+  :: ClassifyCtx
+  -> NameEnv TotalityStatus
+  -> NameEnv LocalDFunSummary
+  -> NameEnv (Id, NodeShape)
+  -> NodeDef
+  -> WalkOut
+walkNode ctx status_env dfun_summaries top_shapes def =
+  walkNodeWithUsage ctx status_env dfun_summaries top_shapes Nothing def
+
+-- | Walk the body of one node, optionally checking the top expression as a
+-- dictionary argument against a specific 'DictUsage'.
+walkNodeWithUsage
+  :: ClassifyCtx
+  -> NameEnv TotalityStatus
+  -> NameEnv LocalDFunSummary
+  -> NameEnv (Id, NodeShape)
+  -> Maybe DictUsage
+  -> NodeDef
+  -> WalkOut
+walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case mb_usage of
+  Just usage -> walkDictArg (nd_env def) usage (nd_body def)
+  Nothing    -> walkExpr (nd_env def) (nd_body def)
   where
     this_mod = cc_this_mod ctx
     non_pos  = cc_non_pos ctx
 
     walkExpr :: WalkEnv -> CoreExpr -> WalkOut
     walkExpr env expr = case expr of
-      Var v -> walkHead env v []
+      Var v -> walkHead env False v []
       Lit _ -> mempty
       App {} -> case collectArgs expr of
         (f, args)
-          | (head_cos, Var v) <- peelHead f -> foldMap castOut head_cos `andOut` walkHead env v args
+          | (head_cos, Var v) <- peelHead f ->
+              foldMap castOut head_cos `andOut` walkHead env (not (null head_cos)) v args
           | (head_cos, Lam b inner) <- peelHead f, a : rest <- args ->
               -- Track immediate beta-redexes emitted by dependent foreach
               -- desugaring so subterm refinement flows to outer parameters.
@@ -2980,8 +3619,8 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
         stripTicks (Tick _ inner) = stripTicks inner
         stripTicks other          = other
 
-    walkHead :: WalkEnv -> Id -> [CoreExpr] -> WalkOut
-    walkHead env v args
+    walkHead :: WalkEnv -> Bool -> Id -> [CoreExpr] -> WalkOut
+    walkHead env has_head_cast v args
       -- Certified type-valued functions compile their type-expression RHS to
       -- @typeError "evaluated type expression"#@. Tolerate that sentinel only
       -- inside a certified large elimination, never in value-level functions.
@@ -3031,19 +3670,17 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
       , isLargeElim (idType v)
       = bad (CallsBottom (idName v)) `andOut` foldMap (walkExpr env) args
 
-      -- Class selector applied to an imported dictionary function with
-      -- per-field verdicts: check only the selected field plus arguments.
-      -- See Note [Totality of class instances and methods].
-      | Just cls <- isClassOpId_maybe v
+      -- Class selector applied to a dictionary: check only the selected field
+      -- when the dictionary resolves to a checked DFun (local or imported).
+      -- See Note [Totality of class instances and methods] and
+      -- Note [Per-method dictionary totality footprints].
+      | not has_head_cast
+      , Just cls <- isClassOpId_maybe v
       , classKey cls /= withDictClassKey
       , not (hasUntrustedRule v)
       , Just sel_idx <- List.elemIndex v (classAllSelIds cls)
       , d : rest <- val_args
-      , Just (dfun, dfun_args) <- resolveImportedDFun 16 env d
-      , TotalityDFun vs <- totalityInfo (idInfo dfun)
-      , Just verdict <- listToMaybe (drop sel_idx vs)
-      = importedVerdictOut dfun verdict
-          `andOut` foldMap (walkExpr env) dfun_args
+      = walkDictArg env (DictFields [(sel_idx, DictWhole)]) d
           `andOut` foldMap (walkExpr env) rest
 
       -- Imported default method with known dictionary selections applied to a
@@ -3076,9 +3713,15 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
       , let arity = length val_args
       , Just plan <- refineCallbackPlan (parametricCallbackPlan non_pos (idType v) arity)
                                        (recordedCallbackPlan v arity)
-      = comb_out `andOut` walkCallbackPlan env plan val_args
+      = let fp = callDictFootprint env has_head_cast v
+        in comb_out `andOut` walkCallbackPlan env fp plan val_args
 
-      | otherwise = headOut `andOut` foldMap (walkExpr env) args
+      | otherwise =
+          let fp = callDictFootprint env has_head_cast v
+          in headOut `andOut`
+               if null fp
+                 then foldMap (walkExpr env) args
+                 else walkArgsWithFootprint env fp args
       where
         val_args = filter isValArg args
         headOut = case nodeShape env v of
@@ -3093,6 +3736,176 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
                        , wo_refs = [node] }
             | otherwise -> mempty { wo_refs = [node], wo_vals = [node] }
           Nothing -> idOut env v
+
+    callDictFootprint :: WalkEnv -> Bool -> Id -> DictParamFootprint
+    callDictFootprint env has_head_cast v
+      | has_head_cast            = []
+      | isJust (nodeShape env v) = []
+      | hasUntrustedRule v       = []
+      | Just fp <- lookupNameEnv (cc_dict_footprints ctx) (idName v)
+      , Just st <- lookupNameEnv status_env (idName v)
+      , isTotalOrAssumingStatus st = fp
+      | isExternalName (idName v)
+      , nameModule_maybe (idName v) /= Just this_mod
+      , not (cc_source_import ctx (idName v))
+      , let info = totalityInfo (idInfo v)
+      , isTotalOrAssumingInfo info = totalityDictFootprint info
+      | otherwise                = []
+
+    walkArgsWithFootprint :: WalkEnv -> DictParamFootprint -> [CoreExpr] -> WalkOut
+    walkArgsWithFootprint env fp = go 0
+      where
+        go _ [] = mempty
+        go !i (a : as)
+          | isValArg a = walkDictArg env (lookupDictUsage fp i) a `andOut` go (i + 1) as
+          | otherwise  = walkExpr env a `andOut` go i as
+
+    matchSuperSel :: CoreExpr -> Maybe (Int, CoreExpr)
+    matchSuperSel e = case collectArgs (stripTicksOnly e) of
+      (fun, args)
+        | Var sel <- stripTicksOnly fun
+        , Just cls <- isClassOpId_maybe sel
+        , classKey cls /= withDictClassKey
+        , not (hasUntrustedRule sel)
+        , Just sel_idx <- List.elemIndex sel (classAllSelIds cls)
+        , [inner_d] <- filter isValArg args
+        -> Just (sel_idx, inner_d)
+      _ -> Nothing
+
+    -- Check a dictionary argument against its required 'DictUsage'.
+    -- Falls back conservatively to 'walkExpr' whenever the expression does not
+    -- resolve cleanly to a checked local or imported DFun.
+    walkDictArg :: WalkEnv -> DictUsage -> CoreExpr -> WalkOut
+    walkDictArg env DictWhole expr = walkExpr env expr
+    walkDictArg env usage0 expr0   = go (16 :: Int) env usage0 expr0
+      where
+        go 0 e_env _ e = walkExpr e_env e
+        go fuel e_env usage e = case collectArgs (stripTicksOnly e) of
+          (fun, args)
+            | Var x <- stripTicksOnly fun
+            , Just rhs <- lookupDictExpr e_env x ->
+                go (fuel - 1) (e_env { we_dict_exprs = delVarEnv (we_dict_exprs e_env) x })
+                   usage (mkApps rhs args)
+          _ | Just (sel_idx, inner_d) <- matchSuperSel e ->
+                go (fuel - 1) e_env (nestPathUsage [sel_idx] usage) inner_d
+            | Just (dfun, dfun_args, mb_local, own_v, fields) <- resolveTrackedDFun e ->
+                checkDFunUsage e_env e dfun dfun_args mb_local own_v fields usage
+            | otherwise -> walkExpr e_env e
+
+    resolveTrackedDFun
+      :: CoreExpr
+      -> Maybe (Id, [CoreArg], Maybe LocalDFunSummary, TotalityVerdict, [DFunFieldTotality])
+    resolveTrackedDFun expr = case collectArgs (stripTicksOnly expr) of
+      (fun, args)
+        | Var df <- stripTicksOnly fun
+        , isDFunId df
+        , Just (res_cls, _) <- getClassPredTys_maybe (exprType expr)
+        , Just (df_cls, _)  <- getClassPredTys_maybe (dfunHead (idType df))
+        , res_cls == df_cls ->
+            case lookupNameEnv dfun_summaries (idName df) of
+              Just lds
+                | TotalityDFunInfo own_v fields <- lds_info lds ->
+                    Just (df, args, Just lds, own_v, fields)
+              _ | isExternalName (idName df)
+                , nameModule_maybe (idName df) /= Just this_mod
+                , not (cc_source_import ctx (idName df))
+                , TotalityDFunInfo own_v fields <- totalityInfo (idInfo df) ->
+                    Just (df, args, Nothing, own_v, fields)
+                | otherwise -> Nothing
+      _ -> Nothing
+
+    resolveTrackedDict :: Int -> WalkEnv -> CoreExpr -> Bool
+    resolveTrackedDict 0 _ _ = False
+    resolveTrackedDict fuel env expr = case collectArgs (stripTicksOnly expr) of
+      (fun, args)
+        | Var x <- stripTicksOnly fun
+        , Just rhs <- lookupDictExpr env x ->
+            resolveTrackedDict (fuel - 1) (env { we_dict_exprs = delVarEnv (we_dict_exprs env) x }) (mkApps rhs args)
+      _ | Just (_, inner_d) <- matchSuperSel expr ->
+            resolveTrackedDict (fuel - 1) env inner_d
+        | otherwise -> isJust (resolveTrackedDFun expr)
+
+    checkDFunUsage
+      :: WalkEnv
+      -> CoreExpr
+      -> Id
+      -> [CoreArg]
+      -> Maybe LocalDFunSummary
+      -> TotalityVerdict
+      -> [DFunFieldTotality]
+      -> DictUsage
+      -> WalkOut
+    checkDFunUsage env orig_expr dfun dfun_args mb_local own_v fields usage
+      | hasUntrustedRule dfun =
+          if nameModule_maybe (idName dfun) == Just this_mod
+            then bad (CallsNotTotal (idName dfun) RuleHead)
+            else bad (CallsImported (idName dfun) ReasonRuleHead Nothing)
+      | otherwise = case usage of
+          DictWhole -> walkExpr env orig_expr
+          DictFields reqs ->
+            let val_args = filter isValArg dfun_args
+                n_val    = length val_args
+                own_out  = dfunVerdictOut dfun (mb_local >>= lds_own_reason) own_v
+                init_req = IntMap.fromList [ (j, DictFields []) | j <- [0 .. n_val - 1] ]
+            in case evalReqs True n_val fields reqs (own_out, init_req) of
+                 Nothing -> walkExpr env orig_expr
+                 Just (ver_out, slot_reqs) ->
+                   ver_out `andOut` foldMap (walkOneDFunArg slot_reqs) (zip [0 :: Int ..] val_args)
+      where
+        walkOneDFunArg slot_reqs (j, arg_j) =
+          walkDictArg env (IntMap.findWithDefault DictWhole j slot_reqs) arg_j
+
+        evalReqs :: Bool
+                 -> Int
+                 -> [DFunFieldTotality]
+                 -> [(Int, DictUsage)]
+                 -> (WalkOut, IntMap.IntMap DictUsage)
+                 -> Maybe (WalkOut, IntMap.IntMap DictUsage)
+        evalReqs _ _ _ [] acc = Just acc
+        evalReqs is_top n_val fs ((k, sub_u) : rest) acc = do
+          fld <- listToMaybe (drop k fs)
+          let local_r = if is_top
+                          then mb_local >>= (\lds -> listToMaybe (drop k (lds_field_reasons lds))) >>= id
+                          else Nothing
+          acc' <- evalOneField n_val local_r fld sub_u acc
+          evalReqs is_top n_val fs rest acc'
+
+        evalOneField :: Int
+                     -> Maybe TotalityReason
+                     -> DFunFieldTotality
+                     -> DictUsage
+                     -> (WalkOut, IntMap.IntMap DictUsage)
+                     -> Maybe (WalkOut, IntMap.IntMap DictUsage)
+        evalOneField n_val local_r fld sub_u (v_acc, r_acc) = case fld of
+          DFunField v fp ->
+            let v_acc' = v_acc `andOut` dfunVerdictOut dfun local_r v
+                r_acc' = mergeFpIntoReq n_val fp r_acc
+            in Just (v_acc', r_acc')
+          DFunSuperField v sub_fs fp -> case sub_u of
+            DictWhole ->
+              let v_acc' = v_acc `andOut` dfunVerdictOut dfun local_r v
+                  r_acc' = mergeFpIntoReq n_val fp r_acc
+              in Just (v_acc', r_acc')
+            DictFields [] -> Just (v_acc, r_acc)
+            DictFields sub_reqs -> evalReqs False n_val sub_fs sub_reqs (v_acc, r_acc)
+          DFunParamField slot path
+            | slot >= 0 && slot < n_val ->
+                let r_acc' = IntMap.insertWith mergeDictUsage slot (nestPathUsage path sub_u) r_acc
+                in Just (v_acc, r_acc')
+            | otherwise -> Nothing
+
+        mergeFpIntoReq n_val fp r_acc =
+          foldl' (\m j -> IntMap.insertWith mergeDictUsage j (lookupDictUsage fp j) m)
+                 r_acc [0 .. n_val - 1]
+
+    dfunVerdictOut :: Id -> Maybe TotalityReason -> TotalityVerdict -> WalkOut
+    dfunVerdictOut dfun mb_local_r verdict = case verdict of
+      VerdictTotal p          -> provOut p
+      VerdictTotalAssuming [] -> assumed [idName dfun]
+      VerdictTotalAssuming ns -> assumed ns
+      _ -> case mb_local_r of
+             Just r  -> bad (CallsNotTotal (idName dfun) r)
+             Nothing -> verdictOut (idName dfun) verdict
 
     verifiedTotalCombinatorOut :: WalkEnv -> Id -> Maybe WalkOut
     verifiedTotalCombinatorOut _ v
@@ -3134,8 +3947,8 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
         then Just (callbackValueSlot summary, callbackRootSlot summary)
         else Nothing
 
-    walkCallbackPlan :: WalkEnv -> CallbackPlan -> [CoreExpr] -> WalkOut
-    walkCallbackPlan env plan val_args =
+    walkCallbackPlan :: WalkEnv -> DictParamFootprint -> CallbackPlan -> [CoreExpr] -> WalkOut
+    walkCallbackPlan env fp plan val_args =
       foldMap walkOne (zip [0 :: Int ..] val_args)
       where
         evalSource (CbSrcStrict i) = ArgElemOf (sizeArgOf env (val_args !! i))
@@ -3145,7 +3958,7 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
           Just raw_specs ->
             let slot_specs = map (fmap (map evalSource)) raw_specs
             in walkCallbackArg env slot_specs arg
-          Nothing -> walkExpr env arg
+          Nothing -> walkDictArg env (lookupDictUsage fp i) arg
 
     walkCallbackArg :: WalkEnv -> [Maybe [SizeArg]] -> CoreExpr -> WalkOut
     walkCallbackArg env slot_specs cb_expr =
@@ -3298,7 +4111,7 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
           bad (CallsImported name ReasonRuleHead Nothing)
       | otherwise = case totalityInfo (idInfo v) of
           TotalityFun verdict       -> verdictOut name verdict
-          TotalityDFun vs           -> foldMap (verdictOut name) vs
+          TotalityDFunInfo own fs   -> verdictOut name own `andOut` foldMap (verdictOut name . dfunFieldWholeVerdict) fs
           TotalityDefault verdict _ -> verdictOut name verdict
           TotalityUnchecked
             | cc_source_import ctx name -> bad (CallsSourceImport name)
@@ -3310,23 +4123,6 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
     lookupDictExpr env x = case lookupVarEnv (we_dict_exprs env) x of
       Just e  -> Just e
       Nothing -> lookupVarEnv (cc_ev_env ctx) x
-
-    -- Resolve a dictionary expression (without stripping casts) to an imported
-    -- dictionary function application.
-    resolveImportedDFun :: Int -> WalkEnv -> CoreExpr -> Maybe (Id, [CoreArg])
-    resolveImportedDFun 0 _ _ = Nothing
-    resolveImportedDFun fuel env expr = case expr of
-      Tick _ inner -> resolveImportedDFun fuel env inner
-      _ -> case collectArgs expr of
-        (Var df, args)
-          | isDFunId df
-          , isExternalName (idName df)
-          , nameModule_maybe (idName df) /= Just this_mod
-          -> Just (df, args)
-        (Var x, args)
-          | Just rhs <- lookupDictExpr env x
-          -> resolveImportedDFun (fuel - 1) env (mkApps rhs args)
-        _ -> Nothing
 
     -- Resolve a dictionary expression to a local dictionary function
     -- application during the walk, without stripping unsafe casts.
@@ -3368,7 +4164,8 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
               env' = env { we_nodes = extendVarEnv (we_nodes env) b shape }
           in mempty { wo_defs = [d] } `andOut` walkExpr (withNode (forget [b] env') (b, shape)) body
       | isDictTy (idType b)
-      , isJust (resolveImportedDFun 16 env rhs) =
+      , b `elemVarSet` exprFreeIds body
+      , resolveTrackedDict 16 env rhs =
           let env' = (aliasTo env b rhs (forget [b] env))
                        { we_dict_exprs = extendVarEnv (we_dict_exprs env) b rhs }
           in walkExpr env' body

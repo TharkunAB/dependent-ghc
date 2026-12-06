@@ -867,3 +867,10 @@ test('RetainedSortedRefineTotal',
      [only_ways(['normal']),
       extra_files(['RetainedSortedRefineLib.hs'])],
      multimod_compile, ['RetainedSortedRefineTotal', '-v0 -dcore-lint'])
+test('TotalityDictFootprints', [only_ways(['normal'])], compile, ['-O0 -fno-code -Werror=non-total'])
+test('TotalityDictFootprintsCrossModO0',
+     [only_ways(['normal']), extra_files(['TotalityDictFootprintsProv.hs', 'TotalityDictFootprintsCrossMod.hs'])],
+     multimod_compile, ['TotalityDictFootprintsCrossMod', '-v0 -O0 -fwrite-interface -fwrite-totality -Werror=non-total'])
+test('TotalityDictFootprintsCrossModO1',
+     [only_ways(['normal']), extra_files(['TotalityDictFootprintsProv.hs', 'TotalityDictFootprintsCrossMod.hs'])],
+     multimod_compile, ['TotalityDictFootprintsCrossMod', '-v0 -O1 -fwrite-interface -fwrite-totality -Werror=non-total'])

@@ -67,7 +67,9 @@ import GHC.Types.Unique ( hasKey )
 import GHC.Types.Demand
 import GHC.Types.Cpr
 import GHC.Types.Name
-import GHC.Types.Totality (TotalityInfo (..), TotalityVerdict (..), totalityCallbackSummary)
+import GHC.Types.Totality
+  ( DFunFieldTotality (..), TotalityInfo (..), TotalityVerdict (..)
+  , pprDictParamFootprint, totalityCallbackSummary, totalityDictFootprint )
 import GHC.Types.Name.Set
 import GHC.Types.Name.Reader
 import GHC.Types.CostCentre
@@ -1703,7 +1705,9 @@ pprIfaceDecl ss (IfaceId { ifName = var, ifType = ty,
          , ppShowIface ss (ppUnless (null deps) (text "SourceProof" <+> ppr deps))
          , ppShowIface ss (ppUnless (tot == TotalityUnchecked) (text "Totality:" <+> ppr tot))
          , ppShowIface ss (maybe empty ((text "CallbackSubterm:" <+>) . ppr)
-                                 (totalityCallbackSummary tot)) ]
+                                 (totalityCallbackSummary tot))
+         , ppShowIface ss (let fp = totalityDictFootprint tot
+                           in ppUnless (null fp) (text "DictFootprint:" <+> pprDictParamFootprint fp)) ]
 
 pprIfaceDecl ss (IfaceAxiom { ifName = name, ifTyCon = tycon
                             , ifAxBranches = branches, ifAxSourceProofRules = deps })
@@ -2343,10 +2347,13 @@ freeNamesTotality :: TotalityInfo -> NameSet
 freeNamesTotality tot = mkNameSet (concatMap verdict_names verdicts)
   where
     verdicts = case tot of
-      TotalityUnchecked     -> []
-      TotalityFun v         -> [v]
-      TotalityDFun vs       -> vs
-      TotalityDefault v _   -> [v]
+      TotalityUnchecked       -> []
+      TotalityFun v           -> [v]
+      TotalityDFunInfo own fs -> own : concatMap field_verdicts fs
+      TotalityDefault v _     -> [v]
+    field_verdicts (DFunField v _)        = [v]
+    field_verdicts (DFunSuperField v fs _) = v : concatMap field_verdicts fs
+    field_verdicts (DFunParamField _ _)   = []
     verdict_names (VerdictTotal _)             = []
     verdict_names (VerdictTotalAssuming ns)    = ns
     verdict_names (VerdictNotTotal _ (Just n)) = [n]
