@@ -1205,3 +1205,10 @@ test('TotalityGadtRebuildFail',
 test('TotalityPrimOpsFail',
      [grep_errmsg(r'(Binding .(?:badQuotZero|badQuotNegOne|badRemZero|badRemNegOne|badQuotRemNegOne|badQuotVar|badQuotInt8NegOne|badQuotWordZero|badQuotWordVar|badQuotRemWord2|badShiftNeg|badShiftTooBig|badShiftVar|badSraNeg|badSraTooBig|badShiftWord8TooBig|badChrNeg|badChrTooBig|badChrVar|badMutVar|badReadTVar|badWriteTVar). has a TOTAL pragma, but could not be verified as total)', [1])],
      compile_fail, ['-O0 -Werror=non-total'])
+test('TotalityRetryConsistency', normal, compile_fail, ['-O0 -Werror=non-total'])
+test('TotalityRetryConsistencyO1',
+     [only_ways(['normal']), extra_files(['TotalityRetryConsistency.hs'])],
+     multimod_compile_fail, ['TotalityRetryConsistency', '-v0 -O1 -Werror=non-total'])
+test('TotalityUnsatisfiableFail',
+     [grep_errmsg(r'(Binding .(?:badUnsatErr|badUnsatCoerce). has a TOTAL pragma, but could not be verified as total)', [1])],
+     compile_fail, ['-O0 -Werror=non-total'])

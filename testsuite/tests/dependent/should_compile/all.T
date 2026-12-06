@@ -828,3 +828,7 @@ test('TotalityDerivedEq', normal, compile, ['-O0 -dcore-lint -Werror=non-total']
 test('TotalityEqConstraintRec', normal, compile, ['-O0 -dcore-lint -Werror=non-total'])
 test('TotalityGadtRebuild', normal, compile, ['-O0 -dcore-lint -Werror=non-total'])
 test('TotalityPrimOps', normal, compile, ['-O0 -dcore-lint -Werror=non-total'])
+test('TotalityUnsatisfiable', normal, compile, ['-O0 -dcore-lint -Werror=non-total'])
+test('TotalityUnsatisfiableO1',
+     [only_ways(['normal']), extra_files(['TotalityUnsatisfiable.hs'])],
+     multimod_compile, ['TotalityUnsatisfiable', '-v0 -O1 -dcore-lint -Werror=non-total'])

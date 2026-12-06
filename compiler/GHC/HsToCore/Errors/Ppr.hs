@@ -275,13 +275,18 @@ instance Diagnostic DsMessage where
     DsNonTotalBinding name reason -> mkSimpleDecorated $
       text "Binding" <+> quotes (ppr name)
         <+> text "could not be verified as total:" <+> reason <> dot
-    DsAssumedTermination name assumed -> mkSimpleDecorated $
-      text "Binding" <+> quotes (ppr name)
-        <+> text "is total assuming TERMINATING"
-        <> (if null assumed
-            then empty
-            else space <> parens (pprWithCommas (quotes . ppr) assumed))
-        <> dot
+    DsAssumedTermination name assumed mb_reason -> mkSimpleDecorated $ case mb_reason of
+      Nothing ->
+        text "Binding" <+> quotes (ppr name)
+          <+> text "is total assuming TERMINATING"
+          <> (if null assumed
+              then empty
+              else space <> parens (pprWithCommas (quotes . ppr) assumed))
+          <> dot
+      Just reason ->
+        text "Binding" <+> quotes (ppr name)
+          <+> text "has a TERMINATING pragma, but could not be verified as total:"
+          <+> reason <> dot
     DsTotalPragmaFailed name reason -> mkSimpleDecorated $
       text "Binding" <+> quotes (ppr name)
         <+> text "has a TOTAL pragma, but could not be verified as total:" <+> reason <> dot
