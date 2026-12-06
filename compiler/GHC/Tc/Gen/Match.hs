@@ -17,7 +17,7 @@
 module GHC.Tc.Gen.Match
    ( tcFunBindMatches
    , tcCaseMatches, tcExprCaseMatches, tcIndexedCaseMatches, caseDependsOnIndex
-   , tcRetainedCase
+   , tcRetainedCase, tcRetainedCaseWithDomain, tcNormaliseRetainedScrutineeDomain
    , tcRetainedCallCase, tcEmptyRetainedScrutinee
    , tcLambdaMatches
    , tcMatches
@@ -58,9 +58,12 @@ import GHC.Tc.Utils.Env
 import GHC.Tc.Instance.Family ( tcGetFamInstEnvs, tcLookupDataFamInst_maybe )
 import GHC.Tc.Solver ( tcCheckGivens, tcNormalise, tcRewriteFamilyAxioms )
 import GHC.Tc.Solver.InertSet ( emptyInertSet )
-import GHC.Tc.Solver.Monad ( runTcSEqualities )
-import GHC.Tc.Solver.Rewrite ( rewriteFamilyAxioms )
-import GHC.Tc.Zonk.TcType ( zonkTcType )
+import GHC.Tc.Solver.Monad ( runTcS, runTcSEqualities )
+import GHC.Tc.Solver.Solve ( solveSimpleGivens )
+import GHC.Tc.Solver.Rewrite ( rewriteFamilyAxioms, rewriteTyConAppArgsNom )
+import GHC.Tc.Types.Constraint ( mkGivens )
+import GHC.Tc.Types.CtLoc ( ctLocEnv, ctLocLevel, mkGivenLoc )
+import GHC.Tc.Zonk.TcType ( zonkId, zonkTcType )
 import GHC.Tc.Gen.Pat
 import GHC.Tc.Gen.Head( tcCheckId )
 import GHC.Tc.Utils.TcMType
@@ -76,22 +79,25 @@ import GHC.Rename.Env ( irrefutableConLikeTc )
 import GHC.Core.Multiplicity
 import GHC.Core.UsageEnv
 import GHC.Core.TyCon
-import GHC.Core ( Expr(Var, App, Type), exprToNativeIndex, isNativeIndexedGadtCon )
+import GHC.Core ( Expr(Var, App, Cast, Type), exprToNativeIndex, isNativeIndexedGadtCon )
 import GHC.Core.Dependent ( hasNativeDependentExpr, hasNativeDepFunType )
-import GHC.Core.TyCo.Rep ( Type(DepDictTy, DepFunTy, ExistsTy, ForAllTy, FunTy, ft_af, ft_res, TermVarTy, TyConApp) )
+import GHC.Core.TyCo.Rep ( Type(DepDictTy, DepFunTy, ExistsTy, ForAllTy, FunTy, ft_af, ft_res, TermVarTy, TyConApp)
+                         , Coercion(SubCo) )
 import GHC.Core.Subst ( extendIdSubstWithClone )
 import qualified GHC.Core.TyCo.Subst as Subst
 import GHC.Core.Type ( coreFullView, expandTypeSynonyms, isFamFreeTy, isManyTy, splitTyConApp_maybe
                      , anyFreeVarsOfType, typeKind, isNativeIndexFunctionId, isNativeOpaqueValueId
+                     , isNativeOpaqueValueType, isNativeIndexType, isStrictRetainedRecordType
                      , isInvisibleForAllTyFlag, isNativeIndexId, nativeIndexDataConTyArgs
                      , isStrictRetainedRecordId, strictRetainedRecordDataConTyArgs
                      , isNativeIndexType, isStrictRetainedRecordType
                      , splitFunTy_maybe, nativeCallSpine_maybe, isInferredRetainedBinder
-                     , mkDepFunTyWithVis )
+                     , mkCastTy, mkDepFunTyWithVis )
 import GHC.Core.Coercion ( CoercionR, MCoercion(MRefl, MCo), mkCoVarCo, mkCoCast, coercionType, isReflCo
                          , mkSymCo, mkSubCo, coercionKind, coercionLKind
                          , mkFunCo, mkFunResCo, mkHomoForAllCos
                          , mkTransCo, mkNomReflCo, mkRepReflCo, mkDepFunCoWithVis )
+import GHC.Core.TyCo.FVs ( tyCoVarsOfCoList )
 import GHC.Core.DataCon ( DataCon, dataConCannotMatch, dataConFieldLabels, dataConInStrictRetainedRecord
                         , dataConName, dataConSourceArity, dataConTyCon, dataConUnivTyVars, dataConWorkId
                         , dataConRepArgBinders, isNativeOpaquePlainCon
@@ -99,7 +105,7 @@ import GHC.Core.DataCon ( DataCon, dataConCannotMatch, dataConFieldLabels, dataC
 import GHC.Types.FieldLabel ( flSelector )
 import GHC.Types.Var ( setVarName, tyVarKind )
 import GHC.Core.ConLike ( ConLike(RealDataCon) )
-import GHC.Core.Predicate ( getEqPredTys_maybe, mkNomEqPred )
+import GHC.Core.Predicate ( getClassPredTys_maybe, getEqPredTys_maybe, mkNomEqPred )
 import GHC.Core.Reduction ( Reduction(..) )
 import GHC.Core.Utils ( applyTypeToArgs, exprType, isEmptyTy )
 -- Create chunkified tuple types for monad comprehensions
@@ -129,7 +135,7 @@ import GHC.Types.Var.Env ( mkInScopeSetList, unitVarEnv )
 import GHC.Types.Var.Set ( mkVarSet )
 import GHC.Types.SrcLoc
 import GHC.Types.Basic( VisArity, RecFlag(NonRecursive), TypeOrKind(TypeLevel), Origin(Generated), GenReason(OtherExpansion), DoPmc(SkipPmc) )
-import GHC.Data.Bag ( listToBag, unionBags )
+import GHC.Data.Bag ( Bag, emptyBag, isEmptyBag, listToBag, unionBags )
 import GHC.Data.FastString ( fsLit )
 import GHC.Data.Pair ( pSnd )
 import GHC.Data.Maybe ( MaybeT, catMaybes, fromMaybe, isJust, isNothing, liftMaybeT, runMaybeT )
@@ -1042,14 +1048,73 @@ noMotiveLexEnv :: MotiveLexEnv
 noMotiveLexEnv = (Nothing, [])
 
 data DepCaseSpec
-  = DepVarScrut  Bool Mult Id
+  = DepVarScrut  Bool Mult Id TcCoercionN TcType (Bag EvBind)
   | DepCallScrut Type Id [Type] Type (LHsExpr GhcTc)
 
 -- | Elaborate a checked dependent @case@ on a local variable through a shared
 -- motive telescope. See Note [Source retained case refinement].
 tcRetainedCase :: Bool -> Mult -> Id -> MatchGroup GhcRn (LHsExpr GhcRn) -> ExpRhoType
                -> TcM (Maybe (HsExpr GhcTc))
-tcRetainedCase dependent scrut_mult index = tcDependentCaseWithMotive (DepVarScrut dependent scrut_mult index)
+tcRetainedCase dependent scrut_mult index
+  = tcDependentCaseWithMotive (DepVarScrut dependent scrut_mult index (mkNomReflCo domain) domain emptyBag)
+  where
+    domain = varType index
+
+-- | Elaborate a checked dependent @case@ on a local variable whose domain
+-- normalises via a nominal coercion to a supported algebraic index domain.
+-- See Note [Normalising open-family dependent case scrutinees].
+tcRetainedCaseWithDomain
+  :: Bool -> Mult -> Id -> TcCoercionN -> TcType -> Bag EvBind
+  -> MatchGroup GhcRn (LHsExpr GhcRn) -> ExpRhoType
+  -> TcM (Maybe (HsExpr GhcTc))
+tcRetainedCaseWithDomain dependent scrut_mult index fam_co norm_domain ev_binds
+  = tcDependentCaseWithMotive (DepVarScrut dependent scrut_mult index fam_co norm_domain ev_binds)
+
+-- | Normalise a scrutinee variable's type to a supported algebraic or strict
+-- retained record domain via family axioms and lexical nominal Givens.
+-- Returns 'Nothing' when the type is already normalised or does not reduce to
+-- a supported domain.
+-- See Note [Normalising open-family dependent case scrutinees].
+tcNormaliseRetainedScrutineeDomain :: Id -> TcM (Maybe (TcCoercionN, TcType, Bag EvBind))
+tcNormaliseRetainedScrutineeDomain index = do
+  ty0 <- liftZonkM (zonkTcType (varType index))
+  if not (isNativeOpaqueValueType ty0)
+    then pure Nothing
+    else if isNativeIndexType ty0 || isStrictRetainedRecordType ty0
+      then pure (Just (mkNomReflCo ty0, ty0, emptyBag))
+      else case tcSplitTyConApp_maybe (coreFullView ty0) of
+        Just (tc, _) | isTypeFamilyTyCon tc -> do
+          ct_loc <- getCtLocM PatCheckOrigin Nothing
+          Reduction co1 ty1 <- runTcSEqualities (rewriteFamilyAxioms ct_loc ty0)
+          if isNativeIndexType ty1 || isStrictRetainedRecordType ty1
+            then pure (Just (co1, ty1, emptyBag))
+            else refine_with_givens ct_loc co1 ty1
+        _ -> pure Nothing
+  where
+    refine_with_givens ct_loc co1 ty1 = case tcSplitTyConApp_maybe (coreFullView ty1) of
+      Just (tc, args) | isTypeFamilyTyCon tc -> do
+        givens <- filter (nominal_eq . varType) <$> getLexicalGivens
+        if null givens
+          then pure Nothing
+          else do
+            let given_loc = mkGivenLoc (ctLocLevel ct_loc) (getSkolemInfo unkSkol) (ctLocEnv ct_loc)
+            (Reduction co2 ty2, ev_binds) <- runTcS $ do
+              solveSimpleGivens (mkGivens given_loc givens)
+              Reduction ca ty_mid <- rewriteTyConAppArgsNom ct_loc tc args
+              Reduction cf ty_end <- rewriteFamilyAxioms ct_loc ty_mid
+              pure (Reduction (mkTransCo ca cf) ty_end)
+            if not (ty1 `tcEqType` ty2)
+               && isNativeOpaqueValueType ty2
+               && (isNativeIndexType ty2 || isStrictRetainedRecordType ty2)
+              then pure (Just (mkTransCo co1 co2, ty2, evBindMapBinds ev_binds))
+              else pure Nothing
+      _ -> pure Nothing
+
+    nominal_eq p
+      | not (isFamFreeTy p) = False
+      | Just (Nominal, _, _) <- getEqPredTys_maybe p = True
+      | Just (cls, _) <- getClassPredTys_maybe p = cls == eqClass || cls == heqClass
+      | otherwise = False
 
 -- | Elaborate a checked dependent @case@ on an opaque call through a strict
 -- alias and shared motive telescope. See Note [Source opaque call refinement].
@@ -1091,9 +1156,11 @@ tcDependentCaseWithMotiveNorm
 tcDependentCaseWithMotiveNorm _ _ (MG { mg_alts = L _ [] }) = pure Nothing
 tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L loc alternatives }) =
   case spec of
-    DepVarScrut dependent scrut_mult index -> do
-      -- See Note [Kind-dependent variables of a dependent case].
-      let domain  = varType index
+    DepVarScrut dependent scrut_mult index fam_co domain ev_binds -> do
+      -- See Note [Kind-dependent variables of a dependent case] and
+      -- Note [Normalising open-family dependent case scrutinees].
+      let domain0    = varType index
+          has_fam_co = not (isReflCo fam_co)
           kind_dependent = mentionsKindDependentTyVar index
           depends ty = anyFreeVarsOfType (== index) ty && not (kind_dependent ty)
           dep_givens = filter (depends . varType) <$> getNativeGivens
@@ -1119,6 +1186,7 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
                 let retained_worker_ty ty = case coreFullView ty of
                       DepFunTy DepFunVisible b body ->
                         (varType b `eqType` domain
+                         || varType b `eqType` domain0
                          || (dependent && anyFreeVarsOfType (const True) (varType b)))
                         && anyFreeVarsOfType (== b) body
                       ForAllTy _ _ body
@@ -1193,22 +1261,40 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
           resolved_nms <- if dependent then pure resolved_nms0 else lookup_case_names
           constructors <- resolve_case_rows (Scaled idx_mult domain) (not application) True
           motive_idx   <- newSysLocalId (occNameFS (getOccName index)) idx_mult domain
+          -- When the scrutinee domain needed zonking or family reduction,
+          -- zonk the index metadata and dependent types so TermVarTy kinds
+          -- match fam_co during motive substitution.
+          let need_zonk = has_fam_co || not (domain0 `eqType` domain)
+          (index_ty_var, result_ty_z, cap_tys_z, given_tys_z) <-
+            if need_zonk
+              then liftZonkM $ do
+                iz  <- zonkId index
+                rz  <- zonkTcType result_ty
+                czs <- mapM (zonkTcType . varType) captures
+                gzs <- mapM (zonkTcType . varType) givens
+                pure (iz, rz, czs, gzs)
+              else pure (index, result_ty, map varType captures, map varType givens)
           let in_scope = mkInScopeSetList
-                (motive_idx : tyCoVarsOfTypesList (result_ty : map varType (index : givens ++ captures)))
-              subst0   = Subst.mkIdSubst in_scope (unitVarEnv index (Var motive_idx))
-              used_as_idx v = any (anyFreeVarsOfType (== v)) (result_ty : map varType (captures ++ givens))
-              bind_cap scope v = do
+                (motive_idx : tyCoVarsOfCoList fam_co
+                  ++ tyCoVarsOfTypesList (result_ty_z : varType index_ty_var : given_tys_z ++ cap_tys_z))
+              motive_expr
+                | has_fam_co = Cast (Var motive_idx) (SubCo (mkSymCo fam_co))
+                | otherwise  = Var motive_idx
+              subst0   = Subst.mkIdSubst in_scope (unitVarEnv index motive_expr)
+              used_as_idx v = any (anyFreeVarsOfType (== v)) (result_ty_z : cap_tys_z ++ given_tys_z)
+              bind_cap scope (v, v_ty) = do
                 nm <- newSysName (nameOccName (idName v))
-                let sh = mkLocalId nm (idMult v) (Subst.substTy scope (varType v))
+                let sh = mkLocalId nm (idMult v) (Subst.substTy scope v_ty)
                 pure (extendIdSubstWithClone scope v sh, sh)
-          (cap_subst, shared) <- mapAccumLM bind_cap subst0 captures
+          (cap_subst, shared) <- mapAccumLM bind_cap subst0 (zip captures cap_tys_z)
           let generalize = Subst.substTy cap_subst
-          dictionaries <- newEvVars (map (generalize . varType) givens)
+          dictionaries <- newEvVars (map generalize given_tys_z)
           -- The scrutinee is equal to the motive index. Each branch gets this
           -- equality at its constructor.
           -- See Note [Kind-dependent variables of a dependent case].
+          let motive_cast = mkCastTy (TermVarTy motive_idx) (mkSymCo fam_co)
           eqv <- if need_eqv
-                 then Just <$> newEvVar (mkNomEqPred (TermVarTy index) (TermVarTy motive_idx))
+                 then Just <$> newEvVar (mkNomEqPred (TermVarTy index_ty_var) motive_cast)
                  else pure Nothing
           let all_dicts    = dictionaries ++ maybeToList eqv
               shared_names = map idName shared
@@ -1224,20 +1310,21 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
                              ++ map RetainedConDict all_dicts
           checked <- maybe id (const (withMotiveScrutinee index)) eqv $
                      tcRetainedConEntryWithEnv lex_env [] arg_tys plan
-                       (mkCheckExpType (if kind_dependent result_ty then result_ty
-                                        else generalize result_ty)) matches'
+                       (mkCheckExpType (if kind_dependent result_ty_z then result_ty_z
+                                        else generalize result_ty_z)) matches'
           mapM_ (\v -> tcEmitBindingUsage (scaleUE (idMult v) (singleUsageUE v))) captures
           -- The checked alternatives keep their contexts. LamCases makes
           -- the pattern-match checker treat them as case alternatives.
           -- See Note [Refuting absurd foreach branches via GADT indices].
           let fun     = HsLam noAnn LamCases checked
-              idx_arg = noLocA (HsVar noExtField (noLocA index))
+              idx_arg = noLocA (mkHsWrap (mkWpCastN fam_co) (HsVar noExtField (noLocA index)))
               args    = map (noLocA . HsVar noExtField . noLocA) captures
               applied = foldl' (\f a -> HsApp noExtField (noLocA f) a)
                                (HsApp noExtField (noLocA fun) idx_arg) args
               evidence = map (EvExpr . evId) givens
-                         ++ [evCoercion (mkNomReflCo (TermVarTy index)) | isJust eqv]
-          pure (Just (mkHsWrap (mkWpEvApps evidence) applied))
+                         ++ [evCoercion (mkNomReflCo (TermVarTy index_ty_var)) | isJust eqv]
+              ev_wrap  = if isEmptyBag ev_binds then idHsWrapper else mkWpLet (EvBinds ev_binds)
+          pure (Just (mkHsWrap (ev_wrap <.> mkWpEvApps evidence) applied))
 
     DepCallScrut call_ty fun indices domain scrut -> do
       let call_ids = filter (\v -> isId v && not (isCoVar v)) (tyCoVarsOfTypeList call_ty)
@@ -1801,6 +1888,36 @@ lexical 'MotiveLexEnv' around each branch's 'tcGRHSs':
   in 'TcLclEnv', preserving 'bind_fvs' and source spans without AST mutation.
 The checked motive lambda is then applied to @x@, the captured locals, and the
 enclosing Given evidence.
+-}
+
+{- Note [Normalising open-family dependent case scrutinees]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A local variable bound by a polymorphic constructor pattern can have an
+unnormalized type-family domain, such as @p :: SCarrier (ProdSetoid a b)@
+where a type family instance reduces @SCarrier (ProdSetoid a b)@ to
+@(SCarrier a, SCarrier b)@. Its raw type is not yet an algebraic index
+domain, so 'isNativeIndexId' returns 'False'.
+
+'tcNormaliseRetainedScrutineeDomain' zonks the variable's type and reduces
+leading type-family applications with 'rewriteFamilyAxioms' (falling back to
+lexical nominal Givens when needed). When the reduced type @norm_dom@ is a
+supported algebraic index domain or strict retained record domain, the nominal
+coercion @fam_co :: dom0 ~N norm_dom@ bridges the motive and the scrutinee:
+
+1. The motive binder @motive_idx@ has type @norm_dom@.
+2. Motive abstraction replaces occurrences of @TermVarTy index@ in captures,
+   Givens, and the result type by @CastTy (TermVarTy motive_idx) (Sym fam_co)@
+   (represented in the substitution by @Cast (Var motive_idx) (SubCo (Sym fam_co))@).
+   Because @fam_co@ does not mention @motive_idx@, 'abstractNativeIndices'
+   transports that cast through each branch proof @motive_idx ~# 'K fields@.
+3. The motive is applied to @Cast (Var index) (SubCo fam_co)@. Its retained
+   argument index is @CastTy (TermVarTy index) fam_co@, so substituting
+   @motive_idx@ collapses @CastTy (CastTy (TermVarTy index) fam_co) (Sym fam_co)@
+   back to @TermVarTy index@ via 'mkCastTy'.
+4. Any lexical Given evidence bindings used by @fam_co@ wrap the whole motive
+   application via 'mkWpLet'.
+
+See Note [Nominal native index casts] in GHC.Core.
 -}
 
 {- Note [Source opaque call refinement]

@@ -43,7 +43,8 @@ import GHC.Tc.Gen.Bind        ( tcLocalBinds, tcNonRecLets, tcNonRecLetAtType )
 import GHC.Tc.Gen.Sig         ( isCompleteHsSig )
 import GHC.Tc.Gen.HsType
 import GHC.Tc.Gen.Arrow
-import GHC.Tc.Gen.Match( tcBody, tcScopedRuntimeBody, tcLambdaMatches, tcExprCaseMatches, tcIndexedCaseMatches, caseDependsOnIndex, tcRetainedCase
+import GHC.Tc.Gen.Match( tcBody, tcScopedRuntimeBody, tcLambdaMatches, tcExprCaseMatches, tcIndexedCaseMatches, caseDependsOnIndex
+                       , tcRetainedCase, tcRetainedCaseWithDomain, tcNormaliseRetainedScrutineeDomain
                        , tcRetainedCallCase, tcEmptyRetainedScrutinee
                        , tcOpenImplicitPackageWith
                        , matchImplicitPayloadPatM
@@ -1076,21 +1077,18 @@ tcExpr expr@(HsCase ctxt scrut matches) res_ty
                   HsVar _ (L _ index)
                     | not dependent || isNativeIndexId index || isStrictRetainedRecordId index ->
                     tcRetainedCase dependent mult index matches expected
+                  HsVar _ (L _ index)
+                    | dependent, isNativeOpaqueValueId index -> do
+                    mb_norm <- tcNormaliseRetainedScrutineeDomain index
+                    mb_ret <- case mb_norm of
+                      Just (fam_co, norm_dom, ev_binds) ->
+                        tcRetainedCaseWithDomain dependent mult index fam_co norm_dom ev_binds matches expected
+                      Nothing -> pure Nothing
+                    case mb_ret of
+                      Just ret_expr -> pure (Just ret_expr)
+                      Nothing       -> non_retained_dep_case scrut' scrut_ty mult matches expected
                   _ | dependent ->
-                    do { mb_ty_case <- case unLoc (stripParensLHsExpr scrut') of
-                           HsVar _ (L _ index) ->
-                             fmap (fmap preserve_origin) $
-                               tcTypeWitnessCase index scrut_ty mult matches expected
-                           _ -> pure Nothing
-                       ; case mb_ty_case of
-                           Just ty_expr -> pure (Just ty_expr)
-                           Nothing -> do
-                             { call_index <- checkedNativeCallIndex scrut' scrut_ty
-                             ; case call_index of
-                                 Nothing -> return Nothing
-                                 Just index ->
-                                   fmap (fmap preserve_origin) $
-                                     tcRetainedCallCase index scrut' matches expected } }
+                    non_retained_dep_case scrut' scrut_ty mult matches expected
                   _ -> return Nothing
             ; case special of
                 Just expr -> return expr
@@ -1120,6 +1118,22 @@ tcExpr expr@(HsCase ctxt scrut matches) res_ty
                       Nothing ->
                         tcExprCaseMatches ctxt tcBody (Scaled mult scrut_ty) matches expected
                   ; return (HsCase ctxt scrut' matches') } } }
+
+    non_retained_dep_case scrut' scrut_ty mult matches expected = do
+      mb_ty_case <- case unLoc (stripParensLHsExpr scrut') of
+        HsVar _ (L _ index) ->
+          fmap (fmap preserve_origin) $
+            tcTypeWitnessCase index scrut_ty mult matches expected
+        _ -> pure Nothing
+      case mb_ty_case of
+        Just ty_expr -> pure (Just ty_expr)
+        Nothing -> do
+          call_index <- checkedNativeCallIndex scrut' scrut_ty
+          case call_index of
+            Nothing -> return Nothing
+            Just index ->
+              fmap (fmap preserve_origin) $
+                tcRetainedCallCase index scrut' matches expected
 
     preserve_origin expr' =
       XExpr (ExpandedThingTc (HSE { hse_ctxt = ExprCtxt expr, hse_exp = noLocA expr' }))
