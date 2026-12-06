@@ -76,7 +76,7 @@ module GHC.Tc.Gen.HsType (
 
         -- Utils
         tyLitFromOverloadedLit,
-        tcTypeRepTarget_maybe,
+        tcTypeRepTarget_maybe, isTypeRepHsSig,
         splitClassMethodArguments, tcScopedClassMethodInsts,
         tcRetainedAmbientIndices,
         isLocalTySynLSig, tcWithLocalTySyns,
@@ -8238,6 +8238,74 @@ include this subsumption. Apply it only to the parameters of promoted term
 functions. Ordinary type families and type synonyms keep the rule of #242.
 -}
 
+-- | Test whether a 'TyCon' is @Type.Reflection.TypeRep@.
+isTypeRepTyCon :: TyCon -> TcM Bool
+isTypeRepTyCon tc
+  | occNameFS (nameOccName (tyConName tc)) == fsLit "TypeRep" = do
+      selector <- tcLookupKnownOccId typeRepIdOcc
+      let (_, _, rep) = tcSplitSigmaTy (varType selector)
+      pure $ case tcSplitTyConApp_maybe rep of
+        Just (rep_tc, _) -> tc == rep_tc
+        Nothing          -> False
+  | otherwise = pure False
+
+-- | Test whether a renamed expression signature names @Type.Reflection.TypeRep@,
+-- including through type synonyms.
+isTypeRepHsSig :: LHsSigWcType GhcRn -> TcM Bool
+isTypeRepHsSig (HsWC _ (L _ (HsSig _ _ body))) = go_hs body
+  where
+    go_hs :: LHsType GhcRn -> TcM Bool
+    go_hs (L _ ty) = case ty of
+      HsParTy _ inner       -> go_hs inner
+      HsForAllTy _ _ inner  -> go_hs inner
+      HsQualTy _ _ inner    -> go_hs inner
+      HsKindSig _ inner _   -> go_hs inner
+      HsAppTy _ fun _       -> go_hs fun
+      HsAppKindTy _ fun _   -> go_hs fun
+      HsDocTy _ inner _     -> go_hs inner
+      HsSpliceTy (HsUntypedSpliceTop _ inner) _ -> go_hs inner
+      HsTyVar _ NotPromoted (L _ (WithUserRdr _ nm)) -> is_type_rep_name nm
+      XHsType (HsCoreTyRn core_ty) -> is_type_rep_core core_ty
+      _ -> pure False
+
+    is_type_rep_name :: Name -> TcM Bool
+    is_type_rep_name nm
+      | not (isTcClsNameSpace (occNameSpace (nameOccName nm))) = pure False
+      | otherwise = do
+          mb_lcl <- tcLookupLcl_maybe nm
+          case mb_lcl of
+            Just (ATcTyCon tc)         -> is_type_rep_syn tc
+            Just (AGlobal (ATyCon tc)) -> is_type_rep_syn tc
+            Just _                     -> pure False
+            Nothing -> do
+              env <- getGblEnv
+              case lookupNameEnv (tcg_type_env env) nm of
+                Just (ATyCon tc) -> is_type_rep_syn tc
+                Just _           -> pure False
+                Nothing
+                  | nameIsLocalOrFrom (tcg_semantic_mod env) nm -> pure False
+                  | otherwise -> do
+                      mb_thing <- tcLookupImported_maybe nm
+                      case mb_thing of
+                        Maybe.Succeeded (ATyCon tc) -> is_type_rep_syn tc
+                        _                           -> pure False
+
+    is_type_rep_syn :: TyCon -> TcM Bool
+    is_type_rep_syn tc
+      | Just (_, rhs) <- synTyConDefn_maybe tc = is_type_rep_core rhs
+      | otherwise = isTypeRepTyCon tc
+
+    is_type_rep_core :: Type -> TcM Bool
+    is_type_rep_core ty
+      | Just ty' <- coreView ty = is_type_rep_core ty'
+      | CastTy ty' _ <- ty      = is_type_rep_core ty'
+      | ForAllTy _ _ body' <- ty = is_type_rep_core body'
+      | FunTy { ft_af = af, ft_res = body' } <- ty
+      , not (isVisibleFunArg af) = is_type_rep_core body'
+      | AppTy fun _ <- ty        = is_type_rep_core fun
+      | TyConApp tc _ <- ty      = is_type_rep_syn tc
+      | otherwise                = pure False
+
 -- | Extract @(kind, ty)@ when a type is @TypeRep \@kind ty@, peeling outer
 -- synonyms, casts, and filled metavariables without zonking unrelated types.
 tcTypeRepTarget_maybe :: TcType -> TcM (Maybe (TcKind, TcType))
@@ -8245,13 +8313,13 @@ tcTypeRepTarget_maybe ty0 = do
   mb_app <- split_head [] ty0
   case mb_app of
     Just (tc, [raw_kind, raw_target]) -> do
-      selector <- tcLookupKnownOccId typeRepIdOcc
-      kind   <- zonkTcTypeIfNeeded raw_kind
-      target <- zonkTcTypeIfNeeded raw_target
-      let (_, rep) = tcSplitPhiTy (piResultTys (varType selector) [kind, target])
-      pure $ case tcSplitTyConApp_maybe rep of
-        Just (rep_tc, _) | tc == rep_tc -> Just (kind, target)
-        _                               -> Nothing
+      is_rep <- isTypeRepTyCon tc
+      if is_rep
+        then do
+          kind   <- zonkTcTypeIfNeeded raw_kind
+          target <- zonkTcTypeIfNeeded raw_target
+          pure (Just (kind, target))
+        else pure Nothing
     _ -> pure Nothing
   where
     split_head :: [TcType] -> TcType -> TcM (Maybe (TyCon, [TcType]))

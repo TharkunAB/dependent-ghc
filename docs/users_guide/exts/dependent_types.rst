@@ -218,6 +218,18 @@ branch can supply a type. Put a function type in parentheses.
    pick useDefault existing =
      if useDefault then (Int -> Bool) else existing
 
+Expression signatures that name ``TypeRep`` keep their expression-signature
+meaning even inside a checked ``TypeRep`` context. Checked boxed tuple sections
+propagate expected ``TypeRep`` component types into present fields.
+
+.. code-block:: haskell
+
+   asSig :: TypeRep (Int -> Bool)
+   asSig = (Int -> Bool) :: TypeRep (Int -> Bool)
+
+   pairWithArrow :: Int -> (Int, TypeRep (Bool -> Int))
+   pairWithArrow = (, Bool -> Int)
+
 A signature that starts with an invisible ``foreach .`` obeys the
 forall-or-nothing rule, as one that starts with an invisible ``forall .``:
 GHC quantifies no type variable implicitly there. So write

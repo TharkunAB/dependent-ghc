@@ -109,6 +109,7 @@ import GHC.HsToCore.Ticks (TicksConfig(ticks_passes), TickishType(Breakpoints))
 import GHC.Driver.DynFlags
 
 import GHC.Utils.Misc
+import GHC.Utils.Monad (anyM)
 import GHC.Utils.Outputable as Outputable
 import GHC.Utils.Panic
 
@@ -862,15 +863,22 @@ tcExpr expr@(ExplicitTuple x tup_args boxity) res_ty
        ; known_tys <- case (boxity, res_ty') of
              (Boxed, Check expected)
                -> do { expected <- liftZonkM (zonkTcType expected)
-                     ; let known
-                             | hasNativeDependentExpr (Core.Type expected)
-                             , Right (_mas, missing, result) <- tcSplitFunTysN
-                                 (count (not . tupArgPresent) tup_args) expected
-                             , Just (tc, tys) <- tcSplitTyConApp_maybe result
-                             , tc == tupleTyCon Boxed (length tup_args)
-                             = Just (map scaledMult missing, tys)
-                             | otherwise = Nothing
-                     ; return known }
+                     ; case tcSplitFunTysN (count (not . tupArgPresent) tup_args) expected of
+                         Right (_mas, missing, result)
+                           | Just (tc, tys) <- tcSplitTyConApp_maybe result
+                           , tc == tupleTyCon Boxed (length tup_args)
+                           -> do { use_known <-
+                                     if hasNativeDependentExpr (Core.Type expected)
+                                       then pure True
+                                       else do { dep <- xoptM LangExt.DependentTypes
+                                               ; if dep
+                                                 then anyM has_type_rep_slot
+                                                        [ ty | (Present{}, ty) <- zip tup_args tys ]
+                                                 else pure False }
+                                 ; pure $ if use_known
+                                          then Just (map scaledMult missing, tys)
+                                          else Nothing }
+                         _ -> pure Nothing }
              _ -> return Nothing
        ; (tup_args1, arg_tys) <- case known_tys of
              Just (mults, tys)
@@ -888,6 +896,22 @@ tcExpr expr@(ExplicitTuple x tup_args boxity) res_ty
        ; traceTc "ExplicitTuple" (ppr act_res_ty $$ ppr res_ty')
 
        ; mkHsWrap pack_wrap <$> tcWrapResultMono expr expr' act_res_ty res_ty' }
+  where
+    has_type_rep_slot :: TcType -> TcM Bool
+    has_type_rep_slot ty0 = do
+      mb_rep <- tcTypeRepTarget_maybe ty0
+      if isJust mb_rep
+        then pure True
+        else case coreView ty0 of
+               Just ty1 -> has_type_rep_slot ty1
+               Nothing  -> case ty0 of
+                 CastTy ty1 _ -> has_type_rep_slot ty1
+                 ForAllTy _ _ body -> has_type_rep_slot body
+                 FunTy _ _ _ _ res -> has_type_rep_slot res
+                 TyConApp _ args -> anyM has_type_rep_slot args
+                 AppTy f a -> do { ok <- has_type_rep_slot f
+                                 ; if ok then pure True else has_type_rep_slot a }
+                 _ -> pure False
 
 tcExpr (ExplicitSum _ alt arity expr) res_ty
   = do { let sum_tc = sumTyCon arity
@@ -2492,12 +2516,15 @@ representation. Other present fields and missing-field metas keep ordinary
 inference. Missing fields supply no native anchor.
 
 A native expected visible-arrow function with a boxed tuple result supplies
-component types and hole multiplicities. Check present fields at those types.
-Store a missing field's tuple component type and the corresponding arrow
-multiplicity. Reconstruct the whole section function, then use the existing
-tcWrapResultMono against the original expected type. It keeps any required
-domain and result coercions. A tuple-result cast cannot wrap the section AST,
-which denotes a function. Other expected shapes keep the ordinary path.
+component types and hole multiplicities. Under DependentTypes, a checked boxed
+tuple section whose present result components contain a TypeRep uses the same
+path so those present fields receive their expected TypeRep types. Check
+present fields at those types. Store a missing field's tuple component type and
+the corresponding arrow multiplicity. Reconstruct the whole section function,
+then use the existing tcWrapResultMono against the original expected type. It
+keeps any required domain and result coercions. A tuple-result cast cannot wrap
+the section AST, which denotes a function. Other expected shapes keep the
+ordinary path.
 
 The existing desugaring creates missing-field lambdas in source order.
 Present expressions stay inside their tuple body. Do not add a sharing let

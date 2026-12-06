@@ -9096,7 +9096,13 @@ isUnadornedTypeExpr expr = case expr of
   ExplicitTuple _ tup_args Boxed
     | Just es <- tupArgsPresent_maybe tup_args
     -> and <$> mapM (isUnadornedTypeExpr . unLoc) es
-  ExprWithTySig _ (L _ inner) _ -> isUnadornedTypeExpr inner
+  -- Keep an expression TypeRep signature as a term signature rather than
+  -- lowering it to a kind signature on the inner type operand.
+  ExprWithTySig _ (L _ inner) sig -> do
+    is_rep_sig <- isTypeRepHsSig sig
+    if is_rep_sig
+      then pure False
+      else isUnadornedTypeExpr inner
   HsApp _ (L _ f) _     -> isUnadornedTypeExpr f
   HsAppType _ (L _ f) _ -> isUnadornedTypeExpr f
   OpApp _ _ (L _ op) _  -> isUnadornedTypeExpr op
