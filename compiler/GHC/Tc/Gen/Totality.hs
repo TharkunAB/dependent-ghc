@@ -31,7 +31,7 @@ import GHC.Core
   , maybeUnfoldingTemplate, mkApps, mkLams, notOrphan, splitNativeIndexedDataAlt )
 import GHC.Core.Class (Class, classAllSelIds, classKey, classTyCon)
 import GHC.Core.Coercion (coercionLKind, coercionRKind)
-import GHC.Core.Coercion.Axiom (CoAxBranch, coAxBranchRHS, coAxiomBranches, fromBranches)
+import GHC.Core.Coercion.Axiom (ClosedTyFam (..), CoAxBranch, coAxBranchRHS, coAxiomBranches, fromBranches)
 import GHC.Core.ConLike (ConLike (..))
 import GHC.Core.DataCon
   ( DataCon, dataConExTyCoVars, dataConFullSig, dataConHasLateEvidence, dataConName
@@ -55,6 +55,7 @@ import GHC.Core.TyCo.Subst (extendSubstInScopeSetFromSource)
 import GHC.Core.TyCon
   ( TyCon
   , closedFamilyTyConCoAxiom_maybe
+  , closedTypeFamily_maybe
   , isAbstractTyCon
   , isAlgTyCon
   , isClassTyCon
@@ -91,6 +92,7 @@ import GHC.Data.Graph.Directed
   , flattenSCC
   , stronglyConnCompFromEdgedVerticesUniq
   )
+import GHC.Data.Maybe (MaybeErr (..))
 import GHC.Data.OrdList (fromOL)
 import GHC.Driver.Config (initSimpleOpts)
 import GHC.Driver.Config.Diagnostic (initDiagOpts)
@@ -106,7 +108,7 @@ import GHC.Driver.DynFlags
   , wopt
   , wopt_set
   )
-import GHC.Driver.Env (HscEnv (..), hscEPS, hscUpdateFlags, hsc_home_unit, hsc_unit_env, hsc_units, hugRulesBelow)
+import GHC.Driver.Env (HscEnv (..), hscEPS, hscUpdateFlags, hsc_home_unit, hsc_unit_env, hsc_units, hugRulesBelow, lookupType)
 import GHC.Driver.Plugins (mapPlugins, totalityCheckPlugin)
 import GHC.Hs
 import GHC.HsToCore.Binds (dsEvBinds, dsTopLHsBinds)
@@ -115,6 +117,8 @@ import GHC.HsToCore.Monad (initDs)
 import GHC.HsToCore.Pmc.Ppr (pprUncovered)
 import GHC.HsToCore.Pmc.Utils (exhaustive)
 import GHC.HsToCore.Types (DsGblEnv (..))
+import GHC.Iface.Env (lookupNameCache)
+import GHC.Iface.Load (importDecl)
 import GHC.Platform (platformWordSizeInBits)
 import GHC.Tc.Gen.CallbackSubterms (callbackSubtermSummary)
 import GHC.Tc.Gen.SourceTable (sourceRuleOwners)
@@ -129,7 +133,7 @@ import GHC.Tc.Types
   )
 import qualified GHC.Tc.Types as TcTypes (TotalityBinding (..))
 import GHC.Tc.Types.Evidence (HsWrapper, TcEvBinds)
-import GHC.Tc.Utils.Monad (updGblEnv)
+import GHC.Tc.Utils.Monad (initIfaceLoad, updGblEnv)
 import GHC.Types.Basic (DoPmc (..), Origin (..), requiresPMC)
 import GHC.Types.CompleteMatch (CompleteMatchX (..), CompleteMatches)
 import GHC.Types.Error
@@ -144,7 +148,8 @@ import GHC.Types.Error
 import GHC.Types.Id
   ( Id, globaliseId, idCoreRules, idDetails, idInfo, idMult, idName, idType, modifyIdInfo
   , isClassOpId_maybe, isDFunId, isDataConId_maybe, isDataConWorkId_maybe
-  , isDataConWrapId_maybe, isDeadEndId, isFCallId, isJoinId, isPrimOpId_maybe, realIdUnfolding )
+  , isDataConWrapId_maybe, isDeadEndId, isFCallId, isJoinId, isPrimOpId_maybe
+  , isWithheldBodyId, realIdUnfolding )
 import GHC.Types.InlinePragma (isNeverActive)
 import GHC.Types.Literal (LitNumType (..), Literal (LitNumber, LitString))
 import GHC.Types.Name
@@ -153,11 +158,18 @@ import GHC.Types.Name
   , isDefaultMethodOcc
   , isDerivedOccName
   , isExternalName
+  , isTcOcc
+  , isWiredInName
   , nameModule_maybe
   , nameSrcSpan
   , occNameFS
+  , occNameString
+  , sourceTableTermOcc
   , stableNameCmp
+  , uninterpretedTermOcc
+  , wiredInNameTyThing_maybe
   )
+import GHC.Types.Name.Cache (NameCache (..), lookupOrigNameCache)
 import GHC.Types.Name.Env (NameEnv, emptyNameEnv, extendNameEnvList, isEmptyNameEnv, lookupNameEnv, mkNameEnv, nonDetNameEnvElts)
 import GHC.Types.Name.Ppr (mkNamePprCtx)
 import GHC.Types.Name.Set (NameSet, elemNameSet, emptyNameSet, extendNameSet, extendNameSetList, isEmptyNameSet, mkNameSet, unitNameSet)
@@ -207,7 +219,7 @@ import GHC.Types.Var.Set
   )
 import GHC.Unit.External (ExternalPackageState (..))
 import GHC.Unit.Home (homeUnitId)
-import GHC.Unit.Module (Module, mkModule, moduleName, moduleUnit, moduleUnitId)
+import GHC.Unit.Module (Module, isInteractiveModule, mkModule, moduleName, moduleUnit, moduleUnitId)
 import GHC.Unit.Module.Deps (ImportAvails (..))
 import GHC.Unit.Module.Env (ModuleSet, elemModuleSet, lookupInstalledModuleEnv)
 import GHC.Unit.State (UnitState)
@@ -219,6 +231,7 @@ import GHC.Utils.Misc (equalLength)
 import GHC.Utils.Panic (GhcException)
 import GHC.Utils.Outputable
 
+import Control.Concurrent.MVar (readMVar)
 import Control.DeepSeq (rnf)
 import Control.Exception (bracket, catch, evaluate)
 import Control.Monad (foldM, mfilter)
@@ -226,7 +239,7 @@ import qualified Data.ByteString.Char8 as BS8
 import Data.Char (isSpace)
 import Data.Data (Data, cast, gmapQ, gmapT)
 import Data.IORef (readIORef)
-import Data.List (sortBy)
+import Data.List (isPrefixOf, sortBy)
 import qualified Data.List as List
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
 import Data.Ord (comparing)
@@ -747,7 +760,9 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
                   (GWIB (moduleName (tcg_mod tcg_env)) NotBoot)
   let units         = hsc_units hsc_env
       fam_envs      = (eps_fam_inst_env eps, tcg_fam_inst_env tcg_env)
-      local_non_pos = findNonPositiveDatatypes fam_envs this_mod (tcg_tcs tcg_env)
+      is_source_imp = sourceImported tcg_env
+  local_pos_env <- mkPosFamEnv hsc_env tcg_env fam_envs is_source_imp (tcg_tcs tcg_env)
+  let local_non_pos = findNonPositiveDatatypes local_pos_env fam_envs this_mod (tcg_tcs tcg_env)
       non_pos_tcs   = filter isUserTyCon local_non_pos
 
   (all_results, verdicts) <-
@@ -793,9 +808,10 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
             is_rewritten = mkUntrustedRulePredicate units this_mod rule_heads rule_env raw_entries
             is_rule_head v = idName v `elemNameSet` rule_heads || is_rewritten v
             raw_universe = concatMap (\(_, bc) -> concatMap (coreTyCons . snd) (bc_pairs bc)) raw_entries
-            fam_cache    = mkFamReachCache fam_envs raw_universe
+        pos_env <- mkPosFamEnv hsc_env tcg_env fam_envs is_source_imp (tcg_tcs tcg_env ++ raw_universe)
+        let fam_cache    = mkFamReachCache pos_env fam_envs raw_universe
             scc_env      = computeDatatypeSccs fam_cache fam_envs raw_universe
-            non_pos_fn   = nonPositiveTyCon fam_cache fam_envs this_mod
+            non_pos_fn   = nonPositiveTyCon pos_env fam_cache fam_envs this_mod
                              (mkNameSet (map tyConName local_non_pos)) scc_env raw_universe
             same_scc_fn  = sameInductiveScc fam_cache fam_envs non_pos_fn scc_env
             raw_rhss = mkNameEnv
@@ -804,7 +820,6 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
               , (b, rhs) <- bc_pairs bc, idName b == tbName tb
               , not (is_rule_head b)
               ]
-            is_source_imp = sourceImported tcg_env
             cast_reason   = mkCastReason fam_cache fam_envs non_pos_fn raw_universe
             is_bad_co     = isJust . cast_reason
             raw_dfuns   = mkNameEnv
@@ -4600,16 +4615,16 @@ tyConsUnderFamily fam_cache = go
 -- computes its SCC on demand. The table is lazy, so each TyCon in the
 -- universe is analysed at most once.
 -- See Note [Positivity through type families and indices].
-nonPositiveTyCon :: FamReachCache -> FamInstEnvs -> Module -> NameSet
+nonPositiveTyCon :: PosFamEnv -> FamReachCache -> FamInstEnvs -> Module -> NameSet
                  -> NameEnv ([TyCon], NameSet) -> [TyCon] -> TyCon -> Bool
-nonPositiveTyCon fam_cache fam_envs this_mod local_non_pos scc_env universe = \tc ->
+nonPositiveTyCon pos_env fam_cache fam_envs this_mod local_non_pos scc_env universe = \tc ->
   fromMaybe (compute tc) (lookupNameEnv memo (tyConName tc))
   where
     memo = mkNameEnv [ (tyConName tc, compute tc) | tc <- universe ]
     -- Lazily cache per-TyCon eq-spec cleanliness across all members of each SCC.
     eq_specs_memo = mkNameEnv
       [ ( tyConName m
-        , not (any (mentionsTyConsWith fam_cache fam_envs scc_names)
+        , not (any (mentionsTyConsWith pos_env fam_cache fam_envs scc_names)
                    (concatMap dataConEqSpecPreds (tyConDataCons m)))
         )
       | (scc_members, scc_names) <- nonDetNameEnvElts scc_env
@@ -4620,7 +4635,7 @@ nonPositiveTyCon fam_cache fam_envs this_mod local_non_pos scc_env universe = \t
       | not (isAlgDataTyCon tc) = False
       | otherwise =
           let (scc_names, eq_clean) = sccOf tc
-          in not (isStrictlyPositiveDatatype fam_cache fam_envs eq_clean scc_names tc)
+          in not (isStrictlyPositiveDatatype pos_env fam_cache fam_envs eq_clean scc_names tc)
 
     isLocal tc = nameModule_maybe (tyConName tc) == Just this_mod
     sccOf tc = case lookupNameEnv scc_env (tyConName tc) of
@@ -4628,14 +4643,14 @@ nonPositiveTyCon fam_cache fam_envs this_mod local_non_pos scc_env universe = \t
       Nothing ->
         let (ms, nms) = fromMaybe ([tc], unitNameSet (tyConName tc))
                           (lookupNameEnv (computeDatatypeSccs fam_cache fam_envs [tc]) (tyConName tc))
-        in (nms, mkEqSpecsClean fam_cache fam_envs ms nms)
+        in (nms, mkEqSpecsClean pos_env fam_cache fam_envs ms nms)
 
 -- | Lazily compute, for each member of a datatype SCC, whether its GADT
 -- equality specs avoid reaching any member of the SCC or any opaque family.
-mkEqSpecsClean :: FamReachCache -> FamInstEnvs -> [TyCon] -> NameSet -> NameEnv Bool
-mkEqSpecsClean fam_cache fam_envs scc_members scc_names = mkNameEnv
+mkEqSpecsClean :: PosFamEnv -> FamReachCache -> FamInstEnvs -> [TyCon] -> NameSet -> NameEnv Bool
+mkEqSpecsClean pos_env fam_cache fam_envs scc_members scc_names = mkNameEnv
   [ ( tyConName m
-    , not (any (mentionsTyConsWith fam_cache fam_envs scc_names)
+    , not (any (mentionsTyConsWith pos_env fam_cache fam_envs scc_names)
                (concatMap dataConEqSpecPreds (tyConDataCons m)))
     )
   | m <- scc_members
@@ -4645,22 +4660,22 @@ mkEqSpecsClean fam_cache fam_envs scc_members scc_names = mkNameEnv
 -- non-strictly-positive recursive occurrence, including mutual recursion
 -- across @hs-boot@ files within the same unit.
 -- See Note [Positivity through type families and indices].
-findNonPositiveDatatypes :: FamInstEnvs -> Module -> [TyCon] -> [TyCon]
-findNonPositiveDatatypes fam_envs this_mod tcs =
+findNonPositiveDatatypes :: PosFamEnv -> FamInstEnvs -> Module -> [TyCon] -> [TyCon]
+findNonPositiveDatatypes pos_env fam_envs this_mod tcs =
   [ tc
   | tc <- sortBy (\a b -> compareSpanAndName (nameSrcSpan (tyConName a)) (tyConName a)
                                              (nameSrcSpan (tyConName b)) (tyConName b)) local_tcs
   , let (scc_members, scc_names) =
           fromMaybe ([tc], unitNameSet (tyConName tc))
                     (lookupNameEnv scc_env (tyConName tc))
-        eq_clean = mkEqSpecsClean fam_cache fam_envs scc_members scc_names
+        eq_clean = mkEqSpecsClean pos_env fam_cache fam_envs scc_members scc_names
         -- Report a local datatype if it fails strict positivity itself, or if
         -- a non-local mutually recursive partner (via hs-boot) fails strict
         -- positivity in their shared SCC.
-        fails_itself = not (isStrictlyPositiveDatatype fam_cache fam_envs eq_clean scc_names tc)
+        fails_itself = not (isStrictlyPositiveDatatype pos_env fam_cache fam_envs eq_clean scc_names tc)
         fails_imported_partner =
           any (\m -> nameModule_maybe (tyConName m) /= Just this_mod
-                     && not (isStrictlyPositiveDatatype fam_cache fam_envs eq_clean scc_names m))
+                     && not (isStrictlyPositiveDatatype pos_env fam_cache fam_envs eq_clean scc_names m))
               scc_members
   , fails_itself || fails_imported_partner
   ]
@@ -4673,7 +4688,7 @@ findNonPositiveDatatypes fam_envs this_mod tcs =
       , isAlgDataTyCon tc
       , nameModule_maybe (tyConName tc) == Just this_mod
       ]
-    fam_cache = mkFamReachCache fam_envs local_tcs
+    fam_cache = mkFamReachCache pos_env fam_envs local_tcs
     scc_env = computeDatatypeSccs fam_cache fam_envs local_tcs
 
 {- Note [Positivity through type families and indices]
@@ -4692,11 +4707,16 @@ constructor. A syntactic search is not enough:
     large elimination, such as `dP u` on a retained field, is such a family.
 
   * The check cannot see the types that an application of an open family,
-    or of a closed type family without equations, stands for. Another module
-    can add an instance that makes the application equal to the datatype.
-    So such an application counts as an occurrence of every TyCon
-    ('isOpaqueFamily'). An application whose kind cannot hold the type of a
-    value, such as `n + 1 :: Natural`, does not count.
+    an abstract closed family (@CTF_Abstract@ from an @hs-boot@ file), a
+    withheld source table (@T:f@), a pair placeholder (@P1:@ / @P2:@), or an
+    unverified uninterpreted family (@U:f@) stands for. Such an application
+    counts as an occurrence of every TyCon ('isOpaqueFamilyWith'). An
+    ordinary closed type family with zero equations (@type family Emp x
+    where {}@) or a non-withheld uninterpreted family (@U:f@) cannot gain
+    new equations elsewhere, so it is not opaque; any recursive TyCon or
+    risky variable in its arguments is still rejected.
+    See Note [Equationless closed and uninterpreted families in positivity].
+
 
   * A GADT index can relate an existential type variable to the datatype
     itself. In
@@ -4750,6 +4770,146 @@ The normalisation uses a fuel bound, so that a looping family cannot make
 the check loop.
 -}
 
+{- Note [Equationless closed and uninterpreted families in positivity]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A closed type family with no equations ('CTF Nothing') arises in four ways:
+
+  1. A user declaration @type family Emp x where {}@. No other module can
+     add equations to a closed family. An @hs-boot@ abstract closed family
+     uses 'CTF_Abstract' instead.
+  2. A withheld source table @T:f@ whose equations were omitted because the
+     owner body was withheld. Another module or runtime context can equate it
+     to an arbitrary type, so it must stay opaque.
+  3. Private pair-field placeholders @P1:f@ and @P2:f@, which stand for
+     unevaluated pair components and must stay opaque.
+  4. An uninterpreted term family @U:f@ created for a function without
+     checked equations (such as @absurd :: Void -> a@ or a function over an
+     indexed argument). As long as @U:f@ is not from an @hs-boot@ import and
+     its owner @f@ is not withheld ('isWithheldBodyId'), no equations can be
+     added to @U:f@ outside its defining module. Local @TyCon@s are also
+     refreshed through 'tcg_type_env' ('pfe_resolve') so equations published
+     after datatype declarations are always visible.
+
+Because any recursive 'TyCon' or risky variable inside an argument of an
+equationless family is already caught by 'tyConsOfType', 'tyCoVarsOfType',
+and the unreduced-family rejection in 'strictlyPositiveInSet', treating cases
+(1) and non-withheld (4) as non-opaque preserves strict positivity while
+accepting empty closed families and uninterpreted calls such as @absurd v@.
+-}
+
+-- | Module-local family resolution and opacity policy for positivity checking.
+-- See Note [Equationless closed and uninterpreted families in positivity].
+data PosFamEnv = PosFamEnv
+  { pfe_resolve       :: TyCon -> TyCon
+  , pfe_is_source_imp :: Name -> Bool
+  , pfe_safe_uninterp :: !NameSet
+  }
+
+-- | Build a 'PosFamEnv' covering all closed and uninterpreted families
+-- reachable from @seeds@.
+-- See Note [Equationless closed and uninterpreted families in positivity].
+mkPosFamEnv :: HscEnv -> TcGblEnv -> FamInstEnvs -> (Name -> Bool) -> [TyCon] -> IO PosFamEnv
+mkPosFamEnv hsc_env tcg_env fam_envs is_source_imp seeds = do
+  let this_mod = tcg_semantic_mod tcg_env
+      resolve tc = case lookupTypeEnv (tcg_type_env tcg_env) (tyConName tc) of
+        Just (ATyCon tc') -> tc'
+        _                 -> tc
+      fams = collectAllFams resolve fam_envs seeds
+      candidates =
+        [ tc
+        | tc0 <- fams
+        , let tc = resolve tc0
+        , Just (CTF Nothing) <- [closedTypeFamily_maybe tc]
+        , isJust (uninterpretedTermOcc (getOccName (tyConName tc)))
+        ]
+  safe_names <- foldM (check_one this_mod) emptyNameSet candidates
+  pure PosFamEnv
+    { pfe_resolve       = resolve
+    , pfe_is_source_imp = is_source_imp
+    , pfe_safe_uninterp = safe_names
+    }
+  where
+    check_one this_mod acc tc
+      | nm `elemNameSet` acc = pure acc
+      | is_source_imp nm     = pure acc
+      | Just term_occ <- uninterpretedTermOcc (getOccName nm)
+      , Just mod_ <- nameModule_maybe nm
+      = do
+          safe <- if mod_ == this_mod
+            then do
+              orig_nc <- readMVar (nsNames (hsc_NC hsc_env))
+              pure $ case lookupOrigNameCache orig_nc mod_ term_occ of
+                Just owner_nm
+                  | Just (AnId owner) <- lookupTypeEnv (tcg_type_env tcg_env) owner_nm
+                  -> not (isWithheldBodyId owner)
+                _ -> False
+            else if isInteractiveModule mod_
+            then pure False
+            else do
+              owner_nm <- lookupNameCache (hsc_NC hsc_env) mod_ term_occ
+              if is_source_imp owner_nm
+                then pure False
+                else case wiredInNameTyThing_maybe owner_nm of
+                  Just (AnId owner) -> pure (not (isWithheldBodyId owner))
+                  Just _            -> pure False
+                  Nothing -> do
+                    mb_thing <- lookupType hsc_env owner_nm
+                    case mb_thing of
+                      Just (AnId owner) -> pure (not (isWithheldBodyId owner))
+                      Just _            -> pure False
+                      Nothing
+                        | isWiredInName owner_nm -> pure False
+                        | otherwise -> do
+                            res <- initIfaceLoad hsc_env (importDecl owner_nm)
+                            pure $ case res of
+                              Succeeded (AnId owner) -> not (isWithheldBodyId owner)
+                              _                      -> False
+          pure (if safe then extendNameSet acc nm else acc)
+      | otherwise = pure acc
+      where
+        nm = tyConName tc
+
+-- | Collect all family 'TyCon's reachable from @seeds@, same-unit algebraic
+-- datatype fields, and closed-family equation right-hand sides.
+collectAllFams :: (TyCon -> TyCon) -> FamInstEnvs -> [TyCon] -> [TyCon]
+collectAllFams resolve fam_envs = go emptyNameSet emptyNameSet []
+  where
+    go _ _ acc [] = acc
+    go seen_d seen_f acc (tc0 : rest)
+      | isFamilyTyCon tc =
+          if nm `elemNameSet` seen_f
+            then go seen_d seen_f acc rest
+            else
+              let rhs_tcs = nonDetEltsUniqSet $ unionManyUniqSets
+                    [ let ty = expandTypeSynonyms (coAxBranchRHS br)
+                          raw_set = tyConsOfType ty
+                      in if any isOpenFamilyTyCon (nonDetEltsUniqSet raw_set)
+                           then tyConsOfType (normaliseField fam_envs ty) `unionUniqSets` raw_set
+                           else raw_set
+                    | br <- closedFamilyBranches tc
+                    ]
+                  more = [ t' | t' <- rhs_tcs, isFamilyTyCon (resolve t') ]
+              in go seen_d (extendNameSet seen_f nm) (tc : acc) (more ++ rest)
+      | isAlgDataTyCon tc
+      , not (nm `elemNameSet` seen_d) =
+          let u = fmap moduleUnit (nameModule_maybe nm)
+              raw_tcs = nonDetEltsUniqSet $ tyConsOfTypes
+                [ expandTypeSynonyms ty
+                | dc <- tyConDataCons tc
+                , let (_, _, _, theta, orig_args, _) = dataConFullSig dc
+                , ty <- dataConEqSpecPreds dc ++ theta ++ map scaledThing orig_args
+                ]
+              more = [ t' | t' <- raw_tcs
+                          , let t'' = resolve t'
+                          , isFamilyTyCon t''
+                            || (isAlgDataTyCon t''
+                                && fmap moduleUnit (nameModule_maybe (tyConName t'')) == u) ]
+          in go (extendNameSet seen_d nm) seen_f acc (more ++ rest)
+      | otherwise = go seen_d seen_f acc rest
+      where
+        tc = resolve tc0
+        nm = tyConName tc
+
 -- | Memoised map from a closed type family 'TyCon' to the deduplicated set of
 -- 'TyCon's reachable through its equations.
 type FamReachCache = TyCon -> UniqSet TyCon
@@ -4758,15 +4918,16 @@ type FamReachCache = TyCon -> UniqSet TyCon
 -- families reachable from @seeds@ and from the constructor signatures of
 -- same-unit algebraic datatypes reachable from @seeds@. Each closed-family
 -- equation RHS is expanded and scanned at most once.
-mkFamReachCache :: FamInstEnvs -> [TyCon] -> FamReachCache
-mkFamReachCache fam_envs seeds = \tc ->
-  fromMaybe (reachableFromTyConsSet fam_envs [tc]) (lookupNameEnv fam_env (tyConName tc))
+mkFamReachCache :: PosFamEnv -> FamInstEnvs -> [TyCon] -> FamReachCache
+mkFamReachCache pos_env fam_envs seeds = \tc0 ->
+  let tc = pfe_resolve pos_env tc0
+  in fromMaybe (reachableFromTyConsSet pos_env fam_envs [tc]) (lookupNameEnv fam_env (tyConName tc))
   where
     -- Collect initial closed families from @seeds@ and same-unit datatype fields.
     seed_fams = collectFams emptyNameSet emptyNameSet seeds []
 
     collectFams _ _ [] acc = acc
-    collectFams seen_d seen_f (tc : rest) acc
+    collectFams seen_d seen_f (tc0 : rest) acc
       | isFamilyTyCon tc =
           if tyConName tc `elemNameSet` seen_f
             then collectFams seen_d seen_f rest acc
@@ -4781,23 +4942,29 @@ mkFamReachCache fam_envs seeds = \tc ->
                 , ty <- dataConEqSpecPreds dc ++ theta ++ map scaledThing orig_args
                 ]
               more = [ t' | t' <- raw_tcs
-                          , isFamilyTyCon t'
-                            || (isAlgDataTyCon t'
-                                && fmap moduleUnit (nameModule_maybe (tyConName t')) == u) ]
+                          , let t'' = pfe_resolve pos_env t'
+                          , isFamilyTyCon t''
+                            || (isAlgDataTyCon t''
+                                && fmap moduleUnit (nameModule_maybe (tyConName t'')) == u) ]
           in collectFams (extendNameSet seen_d (tyConName tc)) seen_f (more ++ rest) acc
       | otherwise = collectFams seen_d seen_f rest acc
+      where
+        tc = pfe_resolve pos_env tc0
 
     -- Build the closed-family dependency graph once.
     fam_graph = buildGraph emptyNameSet seed_fams
     buildGraph _ [] = []
-    buildGraph seen (fam : fams)
+    buildGraph seen (fam0 : fams)
       | tyConName fam `elemNameSet` seen = buildGraph seen fams
       | otherwise =
-          let direct = directFamTyCons fam_envs fam
+          let direct = directFamTyCons pos_env fam_envs fam
               next_fams = [ tc | tc <- nonDetEltsUniqSet direct
-                               , isFamilyTyCon tc, tyConName tc /= tyConName fam ]
+                               , isFamilyTyCon (pfe_resolve pos_env tc)
+                               , tyConName tc /= tyConName fam ]
           in (fam, direct, next_fams)
                : buildGraph (extendNameSet seen (tyConName fam)) (next_fams ++ fams)
+      where
+        fam = pfe_resolve pos_env fam0
 
     fam_sccs = stronglyConnCompFromEdgedVerticesUniq
       [ DigraphNode (fam, direct, next_fams) (tyConName fam) (map tyConName next_fams)
@@ -4820,14 +4987,14 @@ mkFamReachCache fam_envs seeds = \tc ->
           in extendNameEnvList env [ (tyConName fam, combined) | (fam, _, _) <- members ]
 
 -- | Direct 'TyCon's mentioned by the equations of a closed type family.
-directFamTyCons :: FamInstEnvs -> TyCon -> UniqSet TyCon
-directFamTyCons fam_envs fam =
+directFamTyCons :: PosFamEnv -> FamInstEnvs -> TyCon -> UniqSet TyCon
+directFamTyCons pos_env fam_envs fam =
   unionManyUniqSets
     [ let raw_set = tyConsOfType ty
       in if any isOpenFamilyTyCon (nonDetEltsUniqSet raw_set)
            then tyConsOfType (normaliseField fam_envs ty) `unionUniqSets` raw_set
            else raw_set
-    | branch <- closedFamilyBranches fam
+    | branch <- closedFamilyBranchesWith pos_env fam
     , let ty = expandTypeSynonyms (coAxBranchRHS branch)
     ]
 
@@ -4868,11 +5035,11 @@ reachableFromTyConsWith fam_cache _ initial_tcs =
   nonDetEltsUniqSet (reachableFromTyConsSetWith fam_cache initial_tcs)
 
 -- | Set-returning uncached closed-family reachability fallback.
-reachableFromTyConsSet :: FamInstEnvs -> [TyCon] -> UniqSet TyCon
-reachableFromTyConsSet fam_envs initial_tcs =
+reachableFromTyConsSet :: PosFamEnv -> FamInstEnvs -> [TyCon] -> UniqSet TyCon
+reachableFromTyConsSet pos_env fam_envs initial_tcs =
   go seen0 (concatMap familyRhss fams0) (mkUniqSet initial_tcs)
   where
-    fams0 = [ tc | tc <- initial_tcs, isFamilyTyCon tc ]
+    fams0 = [ tc' | tc <- initial_tcs, let tc' = pfe_resolve pos_env tc, isFamilyTyCon tc' ]
     seen0 = mkNameSet (map tyConName fams0)
 
     go _ [] acc = acc
@@ -4887,23 +5054,55 @@ reachableFromTyConsSet fam_envs initial_tcs =
             | otherwise
             = raw_set
           new_tcs = nonDetEltsUniqSet (tc_set `minusUniqSet` acc)
-          fams    = [ tc | tc <- new_tcs, isFamilyTyCon tc, not (tyConName tc `elemNameSet` seen) ]
+          fams    = [ tc' | tc <- new_tcs
+                          , let tc' = pfe_resolve pos_env tc
+                          , isFamilyTyCon tc'
+                          , not (tyConName tc' `elemNameSet` seen) ]
           seen'   = extendNameSetList seen (map tyConName fams)
       in go seen' (concatMap familyRhss fams ++ tys) (acc `unionUniqSets` tc_set)
 
-    familyRhss fam = map (expandTypeSynonyms . coAxBranchRHS) (closedFamilyBranches fam)
+    familyRhss fam = map (expandTypeSynonyms . coAxBranchRHS) (closedFamilyBranchesWith pos_env fam)
 
 -- | The equations of a closed type family.
 closedFamilyBranches :: TyCon -> [CoAxBranch]
 closedFamilyBranches fam =
   maybe [] (fromBranches . coAxiomBranches) (closedFamilyTyConCoAxiom_maybe fam)
 
--- | An open family, or a closed type family without equations, whose
--- applications can be types of values.
--- See Note [Positivity through type families and indices].
-isOpaqueFamily :: TyCon -> Bool
-isOpaqueFamily tc =
-  isFamilyTyCon tc && null (closedFamilyBranches tc) && kindHoldsTypes (tyConResKind tc)
+-- | The equations of a closed type family after refreshing local 'TyCon's.
+closedFamilyBranchesWith :: PosFamEnv -> TyCon -> [CoAxBranch]
+closedFamilyBranchesWith pos_env = closedFamilyBranches . pfe_resolve pos_env
+
+-- | Is this family opaque for strict-positivity checking?
+-- See Note [Equationless closed and uninterpreted families in positivity].
+isOpaqueFamilyWith :: PosFamEnv -> TyCon -> Bool
+isOpaqueFamilyWith pos_env tc0 =
+  let tc = pfe_resolve pos_env tc0
+  in isFamilyTyCon tc
+       && kindHoldsTypes (tyConResKind tc)
+       && case closedTypeFamily_maybe tc of
+            Just (CTF (Just _))     -> False
+            Just (CTF_Scoped _ _ _) -> False
+            Just (CTF Nothing)      -> isOpaqueEmptyClosed pos_env tc
+            Just CTF_Abstract       -> True
+            Just (CTF_BuiltIn _)    -> True
+            Nothing                 -> True
+
+-- | True if an equationless closed family ('CTF Nothing') can stand for
+-- hidden equations (withheld @T:@ tables, @P1:/P2:@ placeholders, @hs-boot@
+-- imports, or unverified @U:@ families).
+isOpaqueEmptyClosed :: PosFamEnv -> TyCon -> Bool
+isOpaqueEmptyClosed pos_env tc
+  | pfe_is_source_imp pos_env nm    = True
+  | isJust (sourceTableTermOcc occ) = True
+  | isSourcePairOcc occ             = True
+  | isJust (uninterpretedTermOcc occ) =
+      not (nm `elemNameSet` pfe_safe_uninterp pos_env)
+  | otherwise                       = False
+  where
+    nm  = tyConName tc
+    occ = getOccName nm
+    isSourcePairOcc o =
+      isTcOcc o && ("P1:" `isPrefixOf` occNameString o || "P2:" `isPrefixOf` occNameString o)
 
 -- | Can a type of this kind be, or contain, the type of a value? A kind can
 -- when it mentions @TYPE@, @CONSTRAINT@, a type family, a class, an abstract
@@ -5034,16 +5233,16 @@ hasDirectRecTyCon rec_tcs = go
       _                     -> False
 
 -- | Does a type reach one of the given TyCons, or an opaque family?
-mentionsTyConsWith :: FamReachCache -> FamInstEnvs -> NameSet -> Type -> Bool
-mentionsTyConsWith fam_cache fam_envs rec_tcs ty
+mentionsTyConsWith :: PosFamEnv -> FamReachCache -> FamInstEnvs -> NameSet -> Type -> Bool
+mentionsTyConsWith pos_env fam_cache fam_envs rec_tcs ty
   | hasDirectRecTyCon rec_tcs ty = True
   | otherwise =
       let ty' = expandTypeSynonyms ty
       in hasDirectRecTyCon rec_tcs ty'
            || let fast = nonDetEltsUniqSet $
                     reachableFromTyConsSetWith fam_cache (nonDetEltsUniqSet (tyConsOfType ty'))
-              in any (\tc -> tyConName tc `elemNameSet` rec_tcs || isOpaqueFamily tc || isOpenFamilyTyCon tc) fast
-                   && any (\tc -> tyConName tc `elemNameSet` rec_tcs || isOpaqueFamily tc)
+              in any (\tc -> tyConName tc `elemNameSet` rec_tcs || isOpaqueFamilyWith pos_env tc || isOpenFamilyTyCon tc) fast
+                   && any (\tc -> tyConName tc `elemNameSet` rec_tcs || isOpaqueFamilyWith pos_env tc)
                           (reachableTyConsWith fam_cache fam_envs ty')
 
 -- | Does a kind contain a function or quantifier arrow?
@@ -5059,9 +5258,9 @@ hasHigherKinded k = case coreFullView k of
 
 -- | Check that every constructor of a data or newtype declaration is strictly
 -- positive with respect to its mutually recursive SCC.
-isStrictlyPositiveDatatype :: FamReachCache -> FamInstEnvs -> NameEnv Bool
+isStrictlyPositiveDatatype :: PosFamEnv -> FamReachCache -> FamInstEnvs -> NameEnv Bool
                            -> NameSet -> TyCon -> Bool
-isStrictlyPositiveDatatype fam_cache fam_envs scc_eq_specs_clean scc_names tc =
+isStrictlyPositiveDatatype pos_env fam_cache fam_envs scc_eq_specs_clean scc_names tc =
   fromMaybe True (lookupNameEnv scc_eq_specs_clean (tyConName tc))
     && go_dcs emptyNameSet (tyConDataCons tc)
   where
@@ -5102,13 +5301,13 @@ isStrictlyPositiveDatatype fam_cache fam_envs scc_eq_specs_clean scc_names tc =
                   , tv `elemVarSet` theta_fvs
                     || any (\(ty, fvs) ->
                          tv `elemVarSet` fvs
-                            && ((not (isDirectRecApp ty) && mentionsTyConsWith fam_cache fam_envs scc_names ty)
+                            && ((not (isDirectRecApp ty) && mentionsTyConsWith pos_env fam_cache fam_envs scc_names ty)
                                 || (not (hasHigherKinded (tyVarKind tv))
                                     && any (`elemVarSet` fvs) hk_risky)))
                            arg_infos
                   ]
-          ok = not (any (mentionsTyConsWith fam_cache fam_envs scc_names) theta)
-                 && all (strictlyPositiveInSet fam_cache fam_envs scc_eq_specs_clean safe1 scc_names eq_risky risky . scaledThing)
+          ok = not (any (mentionsTyConsWith pos_env fam_cache fam_envs scc_names) theta)
+                 && all (strictlyPositiveInSet pos_env fam_cache fam_envs scc_eq_specs_clean safe1 scc_names eq_risky risky . scaledThing)
                         orig_args
       in (ok, safe1)
 
@@ -5204,9 +5403,9 @@ paramPositiveInTyCon fam_envs rec_tcs tc param_tv =
 -- container argument; and that no variable in @initial_risky_tvs@ occurs there
 -- either. A risky variable in a strictly positive position is harmless.
 -- See Note [Positivity through type families and indices].
-strictlyPositiveInSet :: FamReachCache -> FamInstEnvs -> NameEnv Bool -> NameSet
+strictlyPositiveInSet :: PosFamEnv -> FamReachCache -> FamInstEnvs -> NameEnv Bool -> NameSet
                       -> NameSet -> VarSet -> VarSet -> Type -> Bool
-strictlyPositiveInSet fam_cache fam_envs scc_eq_specs_clean safe_kinds
+strictlyPositiveInSet pos_env fam_cache fam_envs scc_eq_specs_clean safe_kinds
                       initial_rec_tcs initial_pos_tvs initial_risky_tvs ty_in =
   go True initial_rec_tcs initial_pos_tvs initial_risky_tvs ty_in
   where
@@ -5218,11 +5417,11 @@ strictlyPositiveInSet fam_cache fam_envs scc_eq_specs_clean safe_kinds
     -- recursive TyCon (also behind a family).
     no_occ rec_tcs pos_tvs ty
       | isEmptyVarSet (tyCoVarsOfType ty `intersectVarSet` pos_tvs)
-      = not (mentionsTyConsWith fam_cache fam_envs rec_tcs ty)
+      = not (mentionsTyConsWith pos_env fam_cache fam_envs rec_tcs ty)
       | hasFamily ty
       = let ty' = normaliseField fam_envs ty
         in isEmptyVarSet (tyCoVarsOfType ty' `intersectVarSet` pos_tvs)
-             && not (mentionsTyConsWith fam_cache fam_envs rec_tcs ty')
+             && not (mentionsTyConsWith pos_env fam_cache fam_envs rec_tcs ty')
       | otherwise = False
 
     -- Nothing that can become an occurrence: also no risky variable. A
@@ -5232,13 +5431,13 @@ strictlyPositiveInSet fam_cache fam_envs scc_eq_specs_clean safe_kinds
           hit_var = not (isEmptyVarSet (fvs `intersectVarSet` pos_tvs))
                       || not (isEmptyVarSet (fvs `intersectVarSet` risky_tvs))
       in if not hit_var
-           then not (mentionsTyConsWith fam_cache fam_envs rec_tcs ty)
+           then not (mentionsTyConsWith pos_env fam_cache fam_envs rec_tcs ty)
            else if hasFamily ty
                   then let ty' = normaliseField fam_envs ty
                            fvs' = tyCoVarsOfType ty'
                        in isEmptyVarSet (fvs' `intersectVarSet` pos_tvs)
                             && isEmptyVarSet (fvs' `intersectVarSet` risky_tvs)
-                            && not (mentionsTyConsWith fam_cache fam_envs rec_tcs ty')
+                            && not (mentionsTyConsWith pos_env fam_cache fam_envs rec_tcs ty')
                   else False
 
     safeAppArg rec_tcs pos_tvs risky_tvs arg

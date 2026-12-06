@@ -1212,3 +1212,14 @@ test('TotalityRetryConsistencyO1',
 test('TotalityUnsatisfiableFail',
      [grep_errmsg(r'(Binding .(?:badUnsatErr|badUnsatCoerce). has a TOTAL pragma, but could not be verified as total)', [1])],
      compile_fail, ['-O0 -Werror=non-total'])
+test('TotalityEmptyFamilyPosFail',
+     [grep_errmsg(r'(Datatype .(?:BadEmp|BadEmpArrow|BadEmpWrap|BadOpen). is not strictly positive)', [1])],
+     compile_fail, ['-O0 -Werror=non-total'])
+test('TotalityEmptyFamilyPosAttackB',
+     [only_ways(['normal']), extra_files(['TotalityEmptyFamilyPosAttackA.hs', 'TotalityEmptyFamilyPosAttackB.hs']),
+      grep_errmsg(r'(Datatype .(?:BadWithheldT|BadWithheldU). is not strictly positive)', [1])],
+     multimod_compile_fail, ['TotalityEmptyFamilyPosAttackB', '-v0 -O0 -Werror=non-total'])
+test('TotalityAbstractClosedFail',
+     [only_ways(['normal']), extra_files(['TotalityAbstractClosedBoot.hs-boot', 'TotalityAbstractClosedBoot.hs', 'TotalityAbstractClosedFail.hs']),
+      grep_errmsg(r'(Datatype .BadAbstract. is not strictly positive)', [1])],
+     multimod_compile_fail, ['TotalityAbstractClosedBoot', '-v0 -O0 -Werror=non-total'])

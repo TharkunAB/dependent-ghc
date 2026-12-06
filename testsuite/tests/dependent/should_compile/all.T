@@ -832,3 +832,6 @@ test('TotalityUnsatisfiable', normal, compile, ['-O0 -dcore-lint -Werror=non-tot
 test('TotalityUnsatisfiableO1',
      [only_ways(['normal']), extra_files(['TotalityUnsatisfiable.hs'])],
      multimod_compile, ['TotalityUnsatisfiable', '-v0 -O1 -dcore-lint -Werror=non-total'])
+test('TotalityEmptyFamilyPos',
+     [only_ways(['normal']), extra_files(['TotalityEmptyFamilyPosLib.hs', 'TotalityEmptyFamilyPos.hs'])],
+     multimod_compile, ['TotalityEmptyFamilyPos', '-v0 -O0 -dcore-lint -Werror=non-total'])
