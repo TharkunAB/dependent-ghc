@@ -792,6 +792,19 @@ test('RetainedSortedDescO1',
 test('RetainedSortedDescO2',
      [only_ways(['normal']), extra_files(['RetainedSortedDescLib.hs', 'RetainedSortedDesc.hs'])],
      multimod_compile, ['RetainedSortedDesc', '-v0 -O2 -dcore-lint'])
+test('RetainedSortedResultDesc',
+     [extra_files(['RetainedSortedResultDescLib.hs'])],
+     multimod_compile, ['RetainedSortedResultDesc', '-v0 -O0 -dcore-lint'])
+test('RetainedSortedResultDescO1',
+     [only_ways(['normal']), extra_files(['RetainedSortedResultDescLib.hs', 'RetainedSortedResultDesc.hs'])],
+     multimod_compile, ['RetainedSortedResultDesc', '-v0 -O1 -dcore-lint'])
+test('RetainedSortedResultDescO2',
+     [only_ways(['normal']), extra_files(['RetainedSortedResultDescLib.hs', 'RetainedSortedResultDesc.hs'])],
+     multimod_compile, ['RetainedSortedResultDesc', '-v0 -O2 -dcore-lint'])
+test('RetainedSortedResultDescEarly', normal, compile, ['-O0 -dcore-lint'])
+test('RetainedSortedResultDescEarlyO1',
+     [only_ways(['normal']), extra_files(['RetainedSortedResultDescEarly.hs'])],
+     multimod_compile, ['RetainedSortedResultDescEarly', '-v0 -O1 -dcore-lint'])
 test('NativeLinearConUnfoldingO1',
      [only_ways(['normal']), extra_files(['NativeLinearConUnfoldingLib.hs', 'NativeLinearConUnfolding.hs'])],
      multimod_compile, ['NativeLinearConUnfolding', '-v0 -O1 -dcore-lint'])
