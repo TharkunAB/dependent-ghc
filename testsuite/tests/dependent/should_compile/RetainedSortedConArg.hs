@@ -172,12 +172,10 @@ appConRes2CustomVar n = witnessRes2 (ConRes2 (Custom (S n)) (AConsRes2 (VarRes2 
 
 caseConEq2Custom :: Bool
 caseConEq2Custom = case ConEq2 @Ty (Custom (S Z)) (AConsEq2 (VarEq2 Ty Z) ANilEq2) of
-  VarEq2 _ _ -> False
   ConEq2 o _ -> case o of
     Custom _ -> True
 
 caseConRes2Custom :: Bool
 caseConRes2Custom = case ConRes2 (Custom (S Z)) (AConsRes2 (VarRes2 Ty Z) ANilRes2) of
-  VarRes2 _ _ -> False
   ConRes2 o _ -> case o of
     Custom _ -> True
