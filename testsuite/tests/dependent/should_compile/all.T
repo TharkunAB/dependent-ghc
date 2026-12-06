@@ -942,3 +942,7 @@ test('RetainedNestedCastAndPartial', normal, compile, ['-O0 -dcore-lint -dstg-li
 test('RetainedNestedCastAndPartialO2',
      [only_ways(['normal']), extra_files(['RetainedNestedCastAndPartial.hs'])],
      multimod_compile, ['RetainedNestedCastAndPartial', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('RetainedEquationShapes', normal, compile, ['-O0 -dcore-lint -dstg-lint'])
+test('RetainedEquationShapesO2',
+     [only_ways(['normal']), extra_files(['RetainedEquationShapes.hs'])],
+     multimod_compile, ['RetainedEquationShapes', '-v0 -O2 -dcore-lint -dstg-lint'])
