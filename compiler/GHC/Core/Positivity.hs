@@ -664,9 +664,11 @@ hasHigherKinded k = case coreFullView k of
 -- positive with respect to its mutually recursive SCC.
 isStrictlyPositiveDatatype :: FamReachCache -> FamInstEnvs -> NameEnv Bool
                            -> NameSet -> TyCon -> Bool
-isStrictlyPositiveDatatype fam_cache fam_envs scc_eq_specs_clean scc_names tc =
-  fromMaybe True (lookupNameEnv scc_eq_specs_clean (tyConName tc))
-    && go_dcs emptyNameSet (tyConDataCons tc)
+isStrictlyPositiveDatatype fam_cache fam_envs scc_eq_specs_clean scc_names tc
+  | isDelayedTyCon tc = True
+  | otherwise =
+      fromMaybe True (lookupNameEnv scc_eq_specs_clean (tyConName tc))
+        && go_dcs emptyNameSet (tyConDataCons tc)
   where
     go_dcs _ [] = True
     go_dcs safe0 (dc : dcs) = case strictlyPositiveCon safe0 dc of

@@ -1141,3 +1141,16 @@ test('CoinductiveIfaceInductiveConsumeFail',
 test('CoinductiveBootMismatchFail',
      [only_ways(['normal']), extra_files(['CoinductiveBootMismatchFail.hs-boot', 'CoinductiveBootMismatchUse.hs'])],
      multimod_compile_fail, ['CoinductiveBootMismatchFail', '-v0'])
+
+test('SizedAgda1946Fail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedAgda1946ElimFail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedAgda2820Fail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedAgda3026Fail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedEvensFail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedCoerceShrinkFail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedNonInspectionFail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedNonUniformFail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedDisabledFail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedIfaceShrinkFail',
+     [only_ways(['normal']), extra_files(['../should_compile/SizedIfaceProvider.hs'])],
+     multimod_compile_fail, ['SizedIfaceShrinkFail', '-v0 -package ghc-experimental'])

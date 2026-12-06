@@ -601,3 +601,18 @@ test('CoinductiveIfaceClient',
 test('CoinductiveBoot',
      [only_ways(['normal']), extra_files(['CoinductiveBoot.hs-boot', 'CoinductiveBootUse.hs'])],
      multimod_compile, ['CoinductiveBoot', '-v0 -dcore-lint -dstg-lint'])
+
+test('SizedBisim', [only_ways(['normal'])], compile,
+     ['-O0 -dcore-lint -dstg-lint -dcmm-lint -Werror=non-total -package ghc-experimental'])
+test('SizedBisimO2',
+     [only_ways(['normal']), extra_files(['SizedBisim.hs'])],
+     multimod_compile,
+     ['SizedBisim', '-v0 -O2 -dcore-lint -dstg-lint -dcmm-lint -Werror=non-total -package ghc-experimental'])
+test('SizedIfaceClient',
+     [only_ways(['normal']), extra_files(['SizedIfaceProvider.hs'])],
+     multimod_compile,
+     ['SizedIfaceClient', '-v0 -O0 -dcore-lint -dstg-lint -dcmm-lint -Werror=non-total -Werror=incomplete-patterns -package ghc-experimental'])
+test('SizedIfaceClientO2',
+     [only_ways(['normal']), extra_files(['SizedIfaceProvider.hs', 'SizedIfaceClient.hs'])],
+     multimod_compile,
+     ['SizedIfaceClient', '-v0 -O2 -dcore-lint -dstg-lint -dcmm-lint -Werror=non-total -Werror=incomplete-patterns -package ghc-experimental'])
