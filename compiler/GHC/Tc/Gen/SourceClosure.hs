@@ -46,7 +46,7 @@ import GHC.Core.SimpleOpt (SimpleOpts(so_eta_red), simpleOptExpr)
 import GHC.Core.Subst (extendTvSubst, mkEmptySubst, mkOpenSubst, substExpr, substTy)
 import GHC.Core.TyCo.Compare (eqType, eqTypes)
 import GHC.Core.TyCo.FVs (tyConsOfType, tyConsOfTypes)
-import GHC.Core.TyCo.Rep (Coercion(..), MCoercion(MRefl), Scaled(..), Type(..), scaledThing)
+import GHC.Core.TyCo.Rep (Coercion(..), MCoercion(MRefl), Scaled(..), Type(..), UnivCoDeps(..), UnivCoProvenance(ZappedProv), scaledThing)
 import GHC.Core.TyCon
   ( AlgTyConFlav(VanillaAlgTyCon), FamTyConFlav(ClosedTypeFamilyTyCon), Injectivity(NotInjective)
   , TyCon, TyConBinder, TyConBndrVis(AnonTCB, NamedTCB), closedFamilyTyConCoAxiom_maybe
@@ -105,12 +105,13 @@ import GHC.Types.Tickish (GenTickish(Breakpoint))
 import GHC.Types.TyThing (TyThing(AConLike, ATyCon, AnId), implicitTyConThings)
 import GHC.Types.TypeEnv (TypeEnv, lookupTypeEnv, typeEnvElts, typeEnvIds)
 import GHC.Types.Unique (hasKey)
+import GHC.Types.Unique.DSet (isEmptyUniqDSet)
 import GHC.Types.Unique.Set (addOneToUniqSet, elementOfUniqSet, emptyUniqSet, mkUniqSet, nonDetEltsUniqSet, unionUniqSets)
 import GHC.Types.Var
   ( CoVar, ForAllTyFlag(Inferred, Required, Specified), TyVar, Var, VarBndr(Bndr), eqForAllVis, isCoVar, isId
   , isLocalId, isTyVar, mkTyVar, mkTyVarBinders, setIdDetails, varType )
 import GHC.Types.Var.Env (VarEnv, elemVarEnv, emptyVarEnv, lookupVarEnv, mkInScopeSet, mkVarEnv)
-import GHC.Types.Var.Set (VarSet, elemVarSet, emptyVarSet, extendVarSet, mkVarSet, subVarSet, unionVarSet)
+import GHC.Types.Var.Set (VarSet, dVarSetElems, elemVarSet, emptyVarSet, extendVarSet, mkVarSet, subVarSet, unionVarSet)
 
 {- Note [Certifying a checked source closure]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -333,6 +334,30 @@ caseCoercion scope = go
     go (Refl _)            = True
     go (GRefl _ _ MRefl)   = True
     go (CoVarCo cv)        = cv `elem` scope
+    go (TyConAppCo _ _ cs) = all go cs
+    go (AppCo a b)         = go a && go b
+    go (TransCo a b)       = go a && go b
+    go (SubCo c)           = go c
+    go (SymCo c)           = go c
+    go (SelCo _ c)         = go c
+    go _                   = False
+
+-- | Check a coercion argument to a constructor application. Accept the
+-- coercions allowed by 'caseCoercion', plus a nominal zapped 'UnivCo'
+-- whose dependencies have no coercion holes and all lie in @scope@.
+-- The caller still requires the substituted endpoints to agree ('eqType')
+-- or match a pattern 'CoVar', so no 'UnivCo' enters a published branch.
+-- See Note [Telescope proofs in indexed tables].
+conProofCoercion :: [Var] -> Coercion -> Bool
+conProofCoercion scope = go
+  where
+    go (Refl _)            = True
+    go (GRefl _ _ MRefl)   = True
+    go (CoVarCo cv)        = cv `elem` scope
+    go (UnivCo { uco_prov = ZappedProv, uco_role = Nominal, uco_deps = deps }) =
+      case deps of
+        NoUnivCoDeps      -> True
+        UnivCoDeps cvs hs -> isEmptyUniqDSet hs && all (`elem` scope) (dVarSetElems cvs)
     go (TyConAppCo _ _ cs) = all go cs
     go (AppCo a b)         = go a && go b
     go (TransCo a b)       = go a && go b
@@ -946,9 +971,17 @@ The builder handles telescope equality binders as follows:
      `CoercionTy (CoVarCo cv)` into the promoted application, and records the
      mapping from the Core alternative `CoVar` to the pattern `CoVar`.
   4. `indexedConstructor` splits telescope coercion arguments from value
-     arguments for both the wrapper and the worker. `compileCon` replaces each
-     nominal proof argument by `Refl` when its substituted endpoints match, or
-     by the matching pattern `CoVar` (or its symmetry). Other proofs decline.
+     arguments for both the wrapper and the worker. `dropAliasLets` and
+     `compileExpr` inline local coercion bindings (`let co' = Sym co in ...`)
+     emitted by desugaring before `compileCon` checks proof dependencies.
+     `compileCon` checks each constructor coercion argument with
+     `conProofCoercion`, which allows a nominal zapped `UnivCo` only when it
+     has no coercion holes and every listed `CoVar` is an alternative proof
+     binder of the row. `compileTeleProof` then replaces each nominal proof
+     argument by `Refl` when its substituted endpoints satisfy `eqType`, or by
+     a matching pattern `CoVar` (or its symmetry). Any other proof (such as
+     rebuilding a different operator whose endpoints do not match the pattern
+     `CoVar`) declines, and no `UnivCo` ever enters a published branch.
 -}
 
 -- | Can a table pattern or a table right-hand side use this retained constructor?
@@ -1310,7 +1343,11 @@ compileIndexedCore bindings resolveTable mb_case_names mb_expected owner rhs = d
             | hasExistentialExpr raw_e || hasNativeDependentExpr raw_e = dropAliasLets raw_e
             | otherwise = go_simp raw_e
             where
-              -- See Note [Retained constructor fields in indexed tables].
+              -- See Note [Retained constructor fields in indexed tables] and
+              -- Note [Telescope proofs in indexed tables].
+              dropAliasLets (Core.Let (Core.NonRec cv (Core.Coercion co)) inner)
+                | isCoVar cv
+                = dropAliasLets (substPairs [(cv, Core.Coercion co)] inner)
               dropAliasLets (Core.Let (Core.NonRec b (Core.Var v)) inner)
                 | isLocalId b, isLocalId v, isValueVar b, isValueVar v, not (isDictId b)
                 , null (idCoreRules b), VanillaId <- idDetails b
@@ -1425,7 +1462,7 @@ compileIndexedCore bindings resolveTable mb_case_names mb_expected owner rhs = d
 
               -- See Note [Telescope proofs in indexed tables].
               compileTeleProof co = do
-                guard (coercionRole co == Nominal && caseCoercion proofs co)
+                guard (coercionRole co == Nominal && conProofCoercion proofs co)
                 let lhs = specialize (coercionLKind co)
                     rhs = specialize (coercionRKind co)
                 if lhs `eqType` rhs
@@ -1439,6 +1476,10 @@ compileIndexedCore bindings resolveTable mb_case_names mb_expected owner rhs = d
                     | (_, cv) <- co_env ]
 
               go fl uc (Core.Cast e co) = guard (validCast co) *> go fl uc e
+              go fl uc (Core.Let (Core.NonRec cv (Core.Coercion co)) inner)
+                | isCoVar cv =
+                    let free = exprFreeVars inner `unionVarSet` exprFreeVars (Core.Coercion co)
+                    in go fl uc (substExpr (mkOpenSubst (mkInScopeSet free) [(cv, Core.Coercion co)]) inner)
               go fl _ expr@(Core.Case scrut_e bndr res_ty alts)
                 | Just (TyConApp exp_tc exp_as) <- mb_exp_rhs
                 , isJust (closedFamilyTyConCoAxiom_maybe exp_tc) =
@@ -1470,7 +1511,7 @@ compileIndexedCore bindings resolveTable mb_case_names mb_expected owner rhs = d
 
               compileCon fl callee expr args = do
                 (con, supplied, val_args, tele_cos) <- MaybeT (pure (indexedConstructor specialize callee args))
-                guard (tableConstructor con && all (caseCoercion proofs) [co | Core.Coercion co <- args])
+                guard (tableConstructor con && all (conProofCoercion proofs) [co | Core.Coercion co <- args])
                 compiled_tele <- MaybeT (pure (traverse compileTeleProof tele_cos))
                 let tele = DC.dataConTeleBndrs con
                     n_mid = length val_args + length tele
@@ -1671,7 +1712,7 @@ compileIndexedCore bindings resolveTable mb_case_names mb_expected owner rhs = d
                                 guard (con == pat_con && lazyConstructor con &&
                                        eqTypes supplied (map specialize pat_src) &&
                                        length sub_es == length pat_fs &&
-                                       all (caseCoercion proofs) [co | Core.Coercion co <- ops])
+                                       all (conProofCoercion proofs) [co | Core.Coercion co <- ops])
                                 compiled_tele <- traverse compileTeleProof tele_cos
                                 sub_res <- zipWithM checkSubterm pat_fs sub_es
                                 let (sub_dec, sub_tys) = unzip sub_res

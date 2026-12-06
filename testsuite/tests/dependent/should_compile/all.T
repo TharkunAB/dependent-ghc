@@ -742,3 +742,12 @@ test('RetainedTeleProofTableO1',
 test('RetainedTeleProofTableO2',
      [only_ways(['normal']), extra_files(['RetainedTeleProofTableLib.hs', 'RetainedTeleProofTable.hs'])],
      multimod_compile, ['RetainedTeleProofTable', '-v0 -O2 -dcore-lint'])
+test('RetainedTeleZappedTable',
+     [extra_files(['RetainedTeleZappedTableLib.hs'])],
+     multimod_compile, ['RetainedTeleZappedTable', '-v0 -O0 -dcore-lint'])
+test('RetainedTeleZappedTableO1',
+     [only_ways(['normal']), extra_files(['RetainedTeleZappedTableLib.hs', 'RetainedTeleZappedTable.hs'])],
+     multimod_compile, ['RetainedTeleZappedTable', '-v0 -O1 -dcore-lint'])
+test('RetainedTeleZappedTableO2',
+     [only_ways(['normal']), extra_files(['RetainedTeleZappedTableLib.hs', 'RetainedTeleZappedTable.hs'])],
+     multimod_compile, ['RetainedTeleZappedTable', '-v0 -O2 -dcore-lint'])
