@@ -67,7 +67,7 @@ import GHC.Core.Unify ( matchBindTv, tcMatchRetainedTyX_BM )
 import GHC.Core.Type
 import GHC.Core.Multiplicity
 import GHC.Core.Predicate
-import GHC.Core.TyCo.Rep( Type(DepFunTy, ExistsTy), mkNakedFunTy )
+import GHC.Core.TyCo.Rep( Type(DepFunTy), mkNakedFunTy )
 import GHC.Core.TyCon( isTypeFamilyTyCon )
 
 import GHC.Types.Var
@@ -468,7 +468,7 @@ tcPatSynSig name sig_ty
        ; checkValidType ctxt $
          build_patsyn_type implicit_bndrs univ_bndrs req ex_bndrs prov body_ty
        ; (late_bndrs, body_ty) <- splitPatSynLateForAlls name hs_body_ty body_ty
-       ; checkPatSynExistsSpine name body_ty
+       -- See Note [Existential types in pattern synonym types].
 
        -- Neither argument types nor the return type may be representation polymorphic.
        -- This is because, when creating a matcher:
@@ -551,41 +551,25 @@ splitPatSynLateForAlls name hs_body_ty body_ty
           pure (bndr : bndrs, body)
       | otherwise = reject (text "Each late type binder must have unmatchable quantification.")
 
--- | Reject an existential result type in a pattern synonym type.
--- See Note [Existential types in pattern synonym types].
-checkPatSynExistsSpine :: Name -> Type -> TcM ()
-checkPatSynExistsSpine name body_ty
-  | ExistsTy {} <- coreFullView res_ty
-  = failWithTc (TcRnExistsInPatSynType name res_ty)
-  | otherwise
-  = return ()
-  where
-    (_, _, res_ty) = tcSplitFunTys body_ty
-
 {- Note [Existential types in pattern synonym types]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-Draft GHC proposal #473 (PR 473, head 72de21d16a, "Proposed Change
-Specification" 3.5) says: "Existential quantification is not allowed in the
-top-level "spine" of a GADT data constructor type, nor in a pattern synonym
-type. Arguments of existential type are fine." The proposal is not accepted
-and can change.
+Pattern synonyms permit first-class existential types (`exists a. ty` and
+`exists a | ty`) in both argument and result positions:
 
-The sentence does not say clearly whether the rule for pattern synonyms
-applies to the spine or to the whole type. We use the spine reading. It is
-the same rule as for GADT constructors, and the next sentence permits
-arguments of existential type. Thus we reject
+  pattern PEmpty :: exists a. Maybe a
+  pattern PEmpty <- Nothing
 
-  pattern P :: exists a. Maybe a
   pattern Q :: Int -> (exists a | Maybe a)
+  pattern Q n <- (const 0 -> n)
 
-and we accept
+  pattern PBarVis :: () => forall a -> a -> (exists b | Maybe b)
+  pattern PBarVis a x = Pack (type a) (Just x)
 
-  pattern R :: (exists a. Maybe a) -> T
-
-The check uses the zonked body after the outer quantifiers and contexts.
-It splits the argument arrows and looks through type synonyms at the result.
-Both the dot form and the bar form are rejected. A type without ExistsTy is
-not affected, so a program without ExistentialTypes keeps its behaviour.
+Because `ExistsTy` has kind `Type` (lifted, fixed RuntimeRep), the matcher
+scrutinee, builder result, and `IfacePatSyn.ifPatTy` handle existential
+results directly. Implicitly bidirectional synonyms whose RHS pattern uses
+`GHC.Exists.Pack` convert `Pack @w p` and `Pack (type w) p` back to `Pack`
+expressions in `GHC.Tc.TyCl.PatSyn.tcPatToExpr`.
 -}
 
 ppr_tvs :: [TyVar] -> SDoc

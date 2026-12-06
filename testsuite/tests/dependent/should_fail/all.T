@@ -353,7 +353,6 @@ test('NativeBodyExportH2010Fail',
 test('NativeBodyExportSyntax', normal, compile_fail, [''])
 test('NativeUnsaturatedFamilyNoExt', normal, compile_fail, [''])
 test('NativeRetainedNestedListFail', normal, compile_fail, [''])
-test('NativeExistsPatSynSpineFail', normal, compile_fail, [''])
 test('NativeExistsQualifiedPackFail', normal, compile_fail, [''])
 test('NativeExistsQualifiedOpenFail', [only_ways(['normal']), grep_errmsg(r'(GHC-[0-9]{5})', [1])], compile_fail, [''])
 test('NativeExistsTierBFail', [only_ways(['normal']), grep_errmsg(r'(GHC-[0-9]{5})', [1])], compile_fail, [''])
@@ -1195,3 +1194,5 @@ test('CaseBranchTypeAnnFail',
 test('RetainedConArgUnsupported', normal, compile_fail, [''])
 test('NativeLocalWildcardTypeSynonymFail', normal, compile_fail, [''])
 test('NativeTopLevelWildcardTypeSynonymFail', normal, compile_fail, [''])
+test('NativeExistsPatSynResultFail', normal, compile_fail, [''])
+test('NativeExistsPatSynPackInvertFail', normal, compile_fail, [''])

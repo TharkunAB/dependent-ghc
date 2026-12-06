@@ -5,8 +5,8 @@ module Main where
 import GHC.Tuple (Unit)
 import GHC.Types (List)
 
--- Draft proposal #473 accepts an existential argument in a pattern synonym
--- type. See NativeExistsPatSynSpineFail for a rejected result.
+-- Pattern synonyms accept existential types in argument position.
+-- See NativeExistsPatSynResult for existential result types.
 
 data T where
   MkT :: (exists a. List a) -> T

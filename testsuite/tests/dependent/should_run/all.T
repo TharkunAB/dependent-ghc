@@ -554,3 +554,11 @@ test('LateConResultTyConO2',
       extra_files(['LateConResultTyConProv.hs', 'LateConResultTyCon.hs']),
       use_specs({'stdout': 'LateConResultTyCon.stdout'})],
      multimod_compile_and_run, ['LateConResultTyCon', '-O2 -dcore-lint -dstg-lint'])
+test('NativeExistsPatSynResult',
+     [extra_files(['NativeExistsPatSynResultProv.hs'])],
+     multimod_compile_and_run, ['NativeExistsPatSynResult', '-O0 -dcore-lint -dstg-lint'])
+test('NativeExistsPatSynResultO2',
+     [only_ways(['normal']),
+      extra_files(['NativeExistsPatSynResultProv.hs', 'NativeExistsPatSynResult.hs']),
+      use_specs({'stdout': 'NativeExistsPatSynResult.stdout'})],
+     multimod_compile_and_run, ['NativeExistsPatSynResult', '-O2 -dcore-lint -dstg-lint'])
