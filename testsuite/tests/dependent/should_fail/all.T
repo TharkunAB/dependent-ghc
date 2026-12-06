@@ -1199,3 +1199,6 @@ test('NativeExistsPatSynPackInvertFail', normal, compile_fail, [''])
 test('TotalityEqConstraintRecFail',
      [grep_errmsg(r'(Binding .(?:badEqSelf|badEqLoop|badEqGrow|badEqEvidence). has a TOTAL pragma, but could not be verified as total)', [1])],
      compile_fail, ['-O0 -Werror=non-total'])
+test('TotalityGadtRebuildFail',
+     [grep_errmsg(r'(Binding .(?:badRebuildSame|badRebuildGrow|badRebuildVecSame|badRebuildErrField). has a TOTAL pragma, but could not be verified as total)', [1])],
+     compile_fail, ['-O0 -Werror=non-total'])
