@@ -778,6 +778,7 @@ tcRetainedAmbientIndices invalid_reason hs_ty
                       ; level <- getThLevel
                       ; case level of
                           Comp -> return ()
+                          TypedBrack{} -> return ()
                           _ -> failWithTc $ TcRnRetainedQuantificationError RetainedStaging
                       ; when flexible $ tcSubMult (OccurrenceOf name) ManyTy mult
                       ; index <- zonkIdIfNeeded index
@@ -1212,6 +1213,7 @@ tcCheckRetainedType allow_function witness_skol = go
         do { level <- getThLevel
            ; case level of
                Comp -> return ()
+               TypedBrack{} -> return ()
                _ -> failWithTc $ TcRnRetainedQuantificationError RetainedStaging
            ; when (null bndrs) $
                failWithTc $ TcRnRetainedQuantificationError RetainedBinderCount

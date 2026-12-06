@@ -562,3 +562,7 @@ test('NativeExistsPatSynResultO2',
       extra_files(['NativeExistsPatSynResultProv.hs', 'NativeExistsPatSynResult.hs']),
       use_specs({'stdout': 'NativeExistsPatSynResult.stdout'})],
      multimod_compile_and_run, ['NativeExistsPatSynResult', '-O2 -dcore-lint -dstg-lint'])
+test('ThTypedQuotePlumbing',
+     [req_th, req_interp, req_rts_linker, only_ways(['normal']),
+      extra_files(['ThTypedQuotePlumbingLib.hs'])],
+     multimod_compile_and_run, ['ThTypedQuotePlumbing', '-O0 -dcore-lint ' + config.ghc_th_way_flags])

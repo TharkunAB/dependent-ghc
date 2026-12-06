@@ -3290,16 +3290,15 @@ runCaseSourceChecks = do
         source =
             "{-# LANGUAGE TemplateHaskellQuotes #-}\n"
                 ++ unlines
-                    (map replace (lines (retainedCaseSource quoteName "pure \"unused\"")))
+                    (map replace (lines (retainedCaseSource quoteName "driveNats (\\n -> observeVec (replicateCaseNative @Int n 42))")))
         replace "      replicateCaseNative n x = case n of { Z -> VNil; S k -> VCons x (replicateCaseNative k x) }" =
-            "      replicateCaseNative n x = case n of { Z -> VNil; S k -> let quoted = ''Int in VCons x (replicateCaseNative k x) }"
+            "      replicateCaseNative n x = case n of { Z -> VNil; S k -> let quoted = ''Int in quoted `seq` VCons x (replicateCaseNative k x) }"
         replace line = line
-    sourceModuleRejects
-        "dependent case name quotation"
-        83605
-        "Dependent case refinement does not support Template Haskell quotations"
-        quoteName
-        source
+    quoteExpression <- sourceEntry quoteName source
+    quoteEnvironment <- GHC.getSession
+    quoteActual <- liftIO $ execute quoteEnvironment flags "dependent case name quotation" quoteExpression
+    unless (lines quoteActual == ["[]:0", "[42,42]:2", "[42,42,42]:3"]) $
+        fail ("FAIL: dependent case name quotation: " ++ show quoteActual)
 
 -- | Preserve function WHNF while retained binders remain in the result type.
 runNatPartialSourceChecks :: GHC.Ghc ()

@@ -1232,3 +1232,8 @@ test('TotalityForeachCoverageFail',
 test('RetainedResultExplicitForallFail',
      [grep_errmsg(r'(In the definition of data constructor .(?:MkBadEx|MkBadCtx|MkBadFix).)', [1])],
      compile_fail, ['-O0'])
+test('ThTypeLetProductQuoteFail',
+     [req_th, req_interp, req_rts_linker, only_ways(['normal']),
+      extra_files(['ThTypeLetProductQuoteFailLib.hs']),
+      grep_errmsg(r'(The data constructor .(?:Just|MkPair2).|Expected kind .Pair2 )', [1])],
+     multimod_compile_fail, ['ThTypeLetProductQuoteFail', '-v0 ' + config.ghc_th_way_flags])
