@@ -499,7 +499,7 @@ rnUntypedSpliceExpr :: HsUntypedSplice GhcPs -> RnM (HsExpr GhcRn, FreeNames)
 rnUntypedSpliceExpr splice
   = rnUntypedSpliceGen run_expr_splice pend_expr_splice splice
   where
-    pend_expr_splice :: (UntypedSpliceFlavour, HsUntypedSpliceResult (HsExpr GhcRn) -> HsUntypedSplice GhcRn -> RnM (HsExpr GhcRn))
+    pend_expr_splice :: (UntypedSpliceFlavour, HsUntypedSpliceResult (LHsExpr GhcRn) -> HsUntypedSplice GhcRn -> RnM (HsExpr GhcRn))
     pend_expr_splice
       = (UntypedExpSplice, \x y -> pure $ HsUntypedSplice x y)
 
@@ -512,13 +512,13 @@ rnUntypedSpliceExpr splice
                 -- mod_finalizers: See Note [Delaying modFinalizers in untyped splices].
 
            -- Rename the expanded expression
-           ; (L l expr_rn, fvs) <- checkNoErrs (rnLExpr expr_ps)
+           ; (expr_rn@(L l _), fvs) <- checkNoErrs (rnLExpr expr_ps)
 
            -- rn_splice :: HsUntypedSplice GhcRn is the original TH expression,
            --                                       before expansion
            -- expr_ps   :: LHsExpr GhcPs is the result of running the splice
-           -- expr_rn   :: HsExpr GhcRn is the result of renaming ps_expr
-           ; let res :: HsUntypedSpliceResult (HsExpr GhcRn)
+           -- expr_rn   :: LHsExpr GhcRn is the result of renaming expr_ps
+           ; let res :: HsUntypedSpliceResult (LHsExpr GhcRn)
                  res  = HsUntypedSpliceTop
                           { utsplice_result_finalizers = ThModFinalizers mod_finalizers
                           , utsplice_result            = expr_rn }

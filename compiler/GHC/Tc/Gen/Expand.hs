@@ -12,6 +12,7 @@ import GHC.Prelude
 import {-# SOURCE #-} GHC.Tc.Gen.Splice( getUntypedSpliceBody )
 
 import GHC.Hs
+import GHC.Types.SrcLoc ( GenLocated(L) )
 
 import GHC.Tc.Utils.Monad
 import GHC.Tc.Types.ErrCtxt
@@ -115,7 +116,7 @@ tcExpand (XExpr (ExpandedThingRn hse))
 
 tcExpand e@(HsUntypedSplice splice_res _)
 -- See Note [Looking through Template Haskell splices in splitHsApps]
-  = do { fun <- getUntypedSpliceBody splice_res
+  = do { L _ fun <- getUntypedSpliceBody splice_res
        ; return $ Just $
          HSE { hse_ctxt = ExprCtxt e
              , hse_exp  = wrapGenSpan fun } }

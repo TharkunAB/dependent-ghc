@@ -51,7 +51,7 @@ import GHC.Prelude
 import Language.Haskell.Syntax.Pat
 import Language.Haskell.Syntax.Expr ( HsExpr )
 
-import {-# SOURCE #-} GHC.Hs.Expr (pprLExpr, pprUntypedSplice, HsUntypedSpliceResult(..))
+import {-# SOURCE #-} GHC.Hs.Expr (pprLExpr, pprUntypedSplice, pprHsUntypedSpliceRn, HsUntypedSpliceResult(..))
 
 -- friends:
 import GHC.Hs.Binds
@@ -459,8 +459,7 @@ pprPat (NPlusKPat _ n k _ _ _)  = hcat [ppr_n, char '+', ppr k]
 pprPat (SplicePat ext splice)   =
     case ghcPass @p of
       GhcPs -> pprUntypedSplice True Nothing splice
-      GhcRn | HsUntypedSpliceNested n <- ext -> pprUntypedSplice True (Just n) splice
-      GhcRn | HsUntypedSpliceTop _ p  <- ext -> ppr p
+      GhcRn -> pprHsUntypedSpliceRn ext splice
       GhcTc -> dataConCantHappen ext
 pprPat (SigPat _ pat ty)        = ppr pat <+> dcolon <+> ppr ty
 pprPat (ListPat _ pats)         = brackets (interpp'SP pats)

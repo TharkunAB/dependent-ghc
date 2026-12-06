@@ -102,7 +102,7 @@ import GHC.Prelude
 
 import Language.Haskell.Syntax.Type
 
-import {-# SOURCE #-} GHC.Hs.Expr ( pprUntypedSplice, HsUntypedSpliceResult(..), HoleKind )
+import {-# SOURCE #-} GHC.Hs.Expr ( pprUntypedSplice, pprHsUntypedSpliceRn, HsUntypedSpliceResult(..), HoleKind )
 
 import Language.Haskell.Syntax.Extension
 import GHC.Core.DataCon ( SrcStrictness(..), SrcUnpackedness(..)
@@ -519,7 +519,7 @@ type instance XAppKindTy       GhcTc = NoExtField
 
 type instance XSpliceTy        GhcPs = NoExtField
 type instance XSpliceTy        GhcRn = HsUntypedSpliceResult (LHsType GhcRn)
-type instance XSpliceTy        GhcTc = Kind
+type instance XSpliceTy        GhcTc = DataConCantHappen
 
 type instance XDocTy           (GhcPass _) = NoExtField
 type instance XConDeclField    (GhcPass _) = ((EpaLocation, EpToken "#-}", EpaLocation), SourceText)
@@ -2129,9 +2129,8 @@ ppr_mono_ty (HsIParamTy _ n ty)   = (ppr n <+> dcolon <+> ppr_mono_lty ty)
 ppr_mono_ty (HsSpliceTy ext s)    =
     case ghcPass @p of
       GhcPs -> pprUntypedSplice True Nothing s
-      GhcRn | HsUntypedSpliceNested n <- ext -> pprUntypedSplice True (Just n) s
-      GhcRn | HsUntypedSpliceTop _ t  <- ext -> ppr t
-      GhcTc -> pprUntypedSplice True Nothing s
+      GhcRn -> pprHsUntypedSpliceRn ext s
+      GhcTc -> dataConCantHappen ext
 ppr_mono_ty (HsExplicitListTy _ prom tys)
   | isPromoted prom = quote $ brackets (spaceIfSingleQuote $ interpp'SP tys)
   | otherwise       = brackets (interpp'SP tys)

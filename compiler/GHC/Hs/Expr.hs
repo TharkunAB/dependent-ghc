@@ -1073,8 +1073,7 @@ ppr_expr (HsTypedSplice ext e)   =
 ppr_expr (HsUntypedSplice ext s) =
     case ghcPass @p of
       GhcPs -> pprUntypedSplice True Nothing s
-      GhcRn | HsUntypedSpliceNested n <- ext -> pprUntypedSplice True (Just n) s
-      GhcRn | HsUntypedSpliceTop _ e  <- ext -> ppr e
+      GhcRn -> pprHsUntypedSpliceRn ext s
       GhcTc -> dataConCantHappen ext
 
 ppr_expr (HsTypedBracket b e)
@@ -2309,7 +2308,7 @@ instance Data ThModFinalizers where
 -- See Note [Delaying modFinalizers in untyped splices] in GHC.Rename.Splice.
 -- This is the result of splicing a splice. It is produced by
 -- the renamer and consumed by the typechecker. It lives only between the two.
-data HsUntypedSpliceResult thing  -- 'thing' can be HsExpr or HsType
+data HsUntypedSpliceResult thing  -- 'thing' can be LHsExpr, LHsType, or Pat
   = HsUntypedSpliceTop
       { utsplice_result_finalizers :: ThModFinalizers -- ^ TH finalizers produced by the splice.
       , utsplice_result            :: thing           -- ^ The result of splicing; See Note [Lifecycle of a splice]
@@ -2327,7 +2326,7 @@ type instance XTypedSplice   GhcRn = HsTypedSpliceResult
 type instance XTypedSplice   GhcTc = DelayedSplice
 
 type instance XUntypedSplice GhcPs = NoExtField
-type instance XUntypedSplice GhcRn = HsUntypedSpliceResult (HsExpr GhcRn)
+type instance XUntypedSplice GhcRn = HsUntypedSpliceResult (LHsExpr GhcRn)
 type instance XUntypedSplice GhcTc = DataConCantHappen
 
 -- HsUntypedSplice
@@ -2423,6 +2422,14 @@ pprTypedSplice n (XTypedSplice p) =
   case ghcPass @p of
     GhcRn -> case p of
               HsImplicitLiftSplice _ _ _ lid -> ppr lid <+> whenPprDebug (maybe empty (brackets . ppr) n)
+
+-- | Print the renamed result or nested splice point of an untyped splice.
+pprHsUntypedSpliceRn :: Outputable thing
+                     => HsUntypedSpliceResult thing
+                     -> HsUntypedSplice GhcRn
+                     -> SDoc
+pprHsUntypedSpliceRn (HsUntypedSpliceNested n) s = pprUntypedSplice True (Just n) s
+pprHsUntypedSpliceRn (HsUntypedSpliceTop _ x)  _ = ppr x
 
 pprUntypedSplice :: forall p. (OutputableBndrId p)
                  => Bool -- Whether to precede the splice with "$"

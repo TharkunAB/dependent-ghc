@@ -8831,7 +8831,7 @@ expr_to_type earg =
          ; return (L l (HsParTy tok t)) }
     go in_data (L l (HsUntypedSplice splice_result splice))
       | HsUntypedSpliceTop finalizers e <- splice_result
-      = do { t <- go in_data (L l e)
+      = do { t <- go in_data e
            ; let splice_result' = HsUntypedSpliceTop finalizers t
            ; return (L l (HsSpliceTy splice_result' splice)) }
     go _ (L l (HsStar x))

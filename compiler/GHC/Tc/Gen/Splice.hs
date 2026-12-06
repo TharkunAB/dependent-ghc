@@ -677,7 +677,7 @@ tcUntypedBracket  :: HsExpr GhcRn -> HsQuote GhcRn -> [PendingRnSplice] -> ExpRh
                   -> TcM (HsExpr GhcTc)
 tcTypedSplice     :: HsTypedSpliceResult -> HsTypedSplice GhcRn -> ExpRhoType -> TcM (HsExpr GhcTc)
 
-getUntypedSpliceBody :: HsUntypedSpliceResult (HsExpr GhcRn) -> TcM (HsExpr GhcRn)
+getUntypedSpliceBody :: HsUntypedSpliceResult (LHsExpr GhcRn) -> TcM (LHsExpr GhcRn)
 runAnnotation        :: CoreAnnTarget -> LHsExpr GhcRn -> TcM Annotation
 
 {-

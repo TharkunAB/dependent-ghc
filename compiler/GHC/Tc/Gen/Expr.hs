@@ -297,7 +297,7 @@ tcPolyExprCheck expr res_ty
         do { e' <- tc_existing_value e
            ; return (HsPar x (L loc e')) }
     tc_existing_value (HsUntypedSplice splice_res _)
-      = do { body <- getUntypedSpliceBody splice_res
+      = do { L _ body <- getUntypedSpliceBody splice_res
            ; tc_existing_value body }
     tc_existing_value e
       = do { inferred <- tcInferAppHead_maybe e
@@ -322,7 +322,7 @@ tcPolyExprCheck expr res_ty
           -- Look through any untyped splices (#24559)
           -- See Note [Type Checking Template Haskell Splices]
           tc_body (HsUntypedSplice splice_res _)
-            = do { body <- getUntypedSpliceBody splice_res
+            = do { L _ body <- getUntypedSpliceBody splice_res
                  ; tc_body body }
 
           -- The special case for lambda: go to tcLambdaMatches, passing pat_tys

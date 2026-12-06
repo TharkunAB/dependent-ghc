@@ -42,7 +42,7 @@ X(Star) match = EpUniToken "*" "\9733"
 X(FunArr) match = NoExtField
 X(ExprWithTySig) match = EpUniToken "::" "\8759"
 X(UntypedSplice) mismatch
-  >>> HsUntypedSpliceResult (HsExpr (GhcPass 'Renamed))
+  >>> HsUntypedSpliceResult (GenLocated (EpAnn [TrailingAnn]) (HsExpr (GhcPass 'Renamed)))
   <<< HsUntypedSpliceResult (GenLocated (EpAnn [TrailingAnn]) (HsType (GhcPass 'Renamed)))
 X(ExplicitList) match = NoExtField
 X(ExplicitTuple) match = NoExtField
@@ -75,9 +75,7 @@ X(FunArr) mismatch
   >>> DataConCantHappen
   <<< NoExtField
 X(ExprWithTySig) match = EpUniToken "::" "\8759"
-X(UntypedSplice) mismatch
-  >>> DataConCantHappen
-  <<< Type
+X(UntypedSplice) match = DataConCantHappen
 X(ExplicitList) match = Type
 X(ExplicitTuple) mismatch
   >>> NoExtField
