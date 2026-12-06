@@ -1024,3 +1024,7 @@ test('RetainedLeadingReqForAllMatch', normal, compile, ['-O0 -dcore-lint -dstg-l
 test('RetainedLeadingReqForAllMatchO2',
      [only_ways(['normal']), extra_files(['RetainedLeadingReqForAllMatch.hs'])],
      multimod_compile, ['RetainedLeadingReqForAllMatch', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('RetainedGadtCastConArg', normal, compile, ['-O0 -dcore-lint -dstg-lint'])
+test('RetainedGadtCastConArgO2',
+     [only_ways(['normal']), extra_files(['RetainedGadtCastConArg.hs'])],
+     multimod_compile, ['RetainedGadtCastConArg', '-v0 -O2 -dcore-lint -dstg-lint'])
