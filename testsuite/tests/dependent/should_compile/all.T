@@ -938,3 +938,7 @@ test('RetainedSumForeachPayload', normal, compile, ['-O0 -dcore-lint -dstg-lint'
 test('RetainedSumForeachPayloadO2',
      [only_ways(['normal']), extra_files(['RetainedSumForeachPayload.hs'])],
      multimod_compile, ['RetainedSumForeachPayload', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('RetainedNestedCastAndPartial', normal, compile, ['-O0 -dcore-lint -dstg-lint'])
+test('RetainedNestedCastAndPartialO2',
+     [only_ways(['normal']), extra_files(['RetainedNestedCastAndPartial.hs'])],
+     multimod_compile, ['RetainedNestedCastAndPartial', '-v0 -O2 -dcore-lint -dstg-lint'])
