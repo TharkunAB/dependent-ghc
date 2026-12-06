@@ -385,7 +385,9 @@ constraints (~), because unboxing Eq# to extract the underlying (~#) coercion
 still forces ev_var and therefore pair_id. When payload or any free local Id of
 pair' is non-Many, desugar into a single strict Case so LinearTypes Core Lint
 sees exactly one use of pair'. At -O1 and -O2, demand analysis restores a
-single strict case when body' demands pair_id strictly.
+single strict case when body' demands pair_id strictly. See Note [Lazy
+implicit opening of qualified pairs] in GHC.Tc.Gen.Match for why GHC opens
+qualified pairs only at demand sites instead of using ambient IGiven scoping.
 -}
 
       -- See Note [Checked opaque case alias] in GHC.Hs.Expr.

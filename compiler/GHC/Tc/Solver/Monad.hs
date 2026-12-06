@@ -2431,10 +2431,16 @@ newBoundEvVarId pred rhs
 newHEqEvVars :: (EvVar -> EvTerm -> EvBind) -> [Type] -> EvVar -> TcS (CoVar, CoVar)
 newHEqEvVars mk_bind [k,l,a,b] dict
   = do { kind_var <- newEvVar kind_pred
-       ; kind_rhs <- project kind_pred const
+       ; kind_rhs <- project kind_pred (\ik _ -> mkCoVarCo ik)
        ; setEvBind (mk_bind kind_var kind_rhs)
        ; index_var <- newEvVar (index_pred kind_var)
-       ; index_rhs <- project (index_pred kind_var) (flip const)
+       ; index_rhs <- project (index_pred kind_var) $ \ik ii ->
+           -- Transport the LHS cast from the existential @ik@ to the outer
+           -- @kind_var@ so the alternative RHS type does not mention @ik@
+           -- (preventing @coreAltType@ panics when reading -O0 unfoldings).
+           mkGReflLeftCo Nominal a (mkCoVarCo kind_var)
+             `mkTransCo` mkGReflRightCo Nominal a (mkCoVarCo ik)
+             `mkTransCo` mkCoVarCo ii
        ; setEvBind (mk_bind index_var index_rhs)
        ; return (kind_var, index_var) }
   where
@@ -2442,13 +2448,13 @@ newHEqEvVars mk_bind [k,l,a,b] dict
     kind_pred = mkTyConApp eqPrimTyCon [liftedTypeKind, k, l]
     index_pred co = mkNomEqPred (mkCastTy a (mkCoVarCo co)) b
 
-    project result_pred pick
+    project result_pred mk_co
       = do { inner_kind <- newEvVar kind_pred
            ; inner_index <- newEvVar (index_pred inner_kind)
            ; return $ EvExpr $
                mkWildCase (Var dict) (unrestricted (varType dict)) result_pred
                  [Alt (DataAlt heqDataCon) [inner_kind, inner_index]
-                      (Coercion (mkCoVarCo (pick inner_kind inner_index)))] }
+                      (Coercion (mk_co inner_kind inner_index))] }
 newHEqEvVars _ tys _ = pprPanic "newHEqEvVars" (ppr tys)
 
 {- Note [Projecting HEq# evidence]
@@ -2458,12 +2464,15 @@ The solver stores each component in an ordinary evidence binding. Each
 projection matches both fields of the same dictionary.
 
   ck = case d of HEq# kc vc -> kc
-  cv = case d of HEq# kc vc -> vc :: (a |> ck) ~# b
+  cv = case d of HEq# kc vc -> (sym (GRefl a ck) ; GRefl a kc ; vc) :: (a |> ck) ~# b
 
-In the second case, the field has type (a |> kc) ~# b. Its type equals
-the result type (a |> ck) ~# b by proof irrelevance. The type of cv
-depends on ck, so evidence desugaring places ck in scope first. This
-keeps the two coercions in scope without binding a heterogeneous CoVar.
+In the second case, the field vc has type (a |> kc) ~# b, which mentions the
+existential binder kc. Transporting the left cast from kc to the outer ck
+gives the RHS the exact syntactic type (a |> ck) ~# b without mentioning kc,
+so IfaceToCore's coreAltType can reconstruct the case result type when reading
+exposed -O0 unfoldings from interfaces. The type of cv depends on ck, so
+evidence desugaring places ck in scope first. This keeps the two coercions in
+scope without binding a heterogeneous CoVar.
 -}
 
 -- | Split a possibly heterogeneous nominal Given kind coercion into homogeneous

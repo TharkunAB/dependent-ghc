@@ -168,5 +168,6 @@ toList (fill 2)
 | Status against the Serokell roadmap | [Roadmap status](ROADMAP.md) |
 | Provisional specs for features without an accepted proposal | [Visible forall in pattern synonyms](specs/vdq-pattern-synonyms.md), [visible class variables](specs/visible-class-variables.md) |
 | Typed Core and `.hi` invariants | [Dependent Core specification](CORE.md) |
-| Ambiguities, deviations and known limitations | [Notes on the implementation](IMPLEMENTATION-NOTES.md) |
+| Ambiguities and deviations | [Notes on the implementation](IMPLEMENTATION-NOTES.md) |
+| Known limitations | [Known limitations](LIMITATIONS.md) |
 | End-to-end runnable examples | [Showcase.hs](Showcase.hs), [Showcase.stdout](Showcase.stdout), [indexed vectors](examples/packed-vector/README.md), [qualified retained functions](examples/qualified-pi/README.md) |

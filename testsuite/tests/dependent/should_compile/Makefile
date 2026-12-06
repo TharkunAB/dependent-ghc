@@ -244,3 +244,11 @@ OptimizedSourceEquationsRule:
 	cp OptimizedSourceEquations.hs client/
 	cd client && ! $(optimized_equations_hc) -O0 -i -i../provider -c OptimizedSourceEquations.hs > changed.stderr 2>&1
 	grep -q 'GHC-83605' client/changed.stderr
+
+# At -O1 and -O2 the simplifier floats a constant branch of `size` to a
+# top-level binding. The interface must still have the source table.
+IndexedFloatedConstant:
+	for o in -O1 -O2; do \
+	  '$(TEST_HC)' $(TEST_HC_OPTS) -v0 -fforce-recomp $$o -dcore-lint -c IndexedFloatedConstant.hs && \
+	  '$(TEST_HC)' $(TEST_HC_OPTS) --show-iface IndexedFloatedConstant.hi | grep -Fq 'type family T:size' || exit 1; \
+	done

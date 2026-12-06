@@ -39,7 +39,7 @@ import GHC.Prelude hiding ( head, init, last, tail )
 import GHC.Core
 import GHC.Core.Dependent ( hasExistentialExpr )
 import GHC.Core.FVs
-import GHC.Core.Utils   ( exprIsTrivial, isDefaultAlt, isExpandableApp,
+import GHC.Core.Utils   ( exprIsTrivial, exprType, isDefaultAlt, isExpandableApp,
                           mkCastMCo, mkTicks, BinderSwapDecision(..), scrutOkForBinderSwap )
 import GHC.Core.Opt.Arity   ( joinRhsArity, isOneShotBndr )
 import GHC.Core.Coercion
@@ -3081,12 +3081,20 @@ occAnalApp env (fun, args, ticks)
     !(WUD args_uds app') = occAnalArgs env fun' args []
     !(WUD fun_uds fun')  = go_fun env fun args
 
-    -- See (A2) in Note [occAnal for applications]
-    go_fun env (Lam bndr body) (_ : args)
+    -- See (A2) in Note [occAnal for applications] and
+    -- Note [Retained join points and beta-reduction] in
+    -- GHC.Core.Opt.Simplify.Iteration.
+    go_fun env (Lam bndr body) (arg : args)
       = addInScopeOne env bndr $ \ env' ->
         let !(WUD body_uds body') = go_fun env' body args
             !bndr' = tagLamBinder body_uds bndr
-        in WUD body_uds (Lam bndr' body')
+            !body_uds'
+              | oa_core_mode (occ_opts env) == RetainedCore
+              , retainedBetaMayNotReduce env bndr body arg
+              = markAllNonTail body_uds
+              | otherwise
+              = body_uds
+        in WUD body_uds' (Lam bndr' body')
     go_fun env fun args
       | null args
       = occAnal env fun
@@ -3094,6 +3102,19 @@ occAnalApp env (fun, args, ticks)
       = let !env' = addAppCtxt env args
             !(WUD fun_uds fun') = occAnal env' fun
         in WUD (markAllNonTail fun_uds) fun'
+
+    retainedBetaMayNotReduce env bndr body arg
+      | isId bndr, not (isCoVar bndr)
+      , not (is_simple_var arg)
+      = bndr `elemVarSet` tyCoVarsOfType (exprType body)
+        || (not (isManyTy (idMult bndr))
+            && maybe True (bndr `elemVarSet`) (occ_ann_vars env))
+      | otherwise = False
+
+    is_simple_var (Var v) = (isLocalId v && not (isJoinId v))
+                            || isNativeNamedOpaqueValueId v
+                            || isNativeNamedOpaqueFunctionId v
+    is_simple_var _       = False
 
 addAppCtxt :: OccEnv -> [Arg CoreBndr] -> OccEnv
 -- See (A3) in Note [occAnal for applications]
@@ -3879,8 +3900,9 @@ addBndrSwap scrut case_bndr alts
   | DoBinderSwap scrut_var mco <- scrutOkForBinderSwap scrut
   , scrut_var /= case_bndr
   , oa_core_mode (occ_opts env) /= RetainedCore
-      || not (maybe True (scrut_var `elemVarSet`) (occ_ann_vars env)
-              && any (usesIndex scrut_var) alts)
+      || not (isGlobalId scrut_var
+              || (maybe True (scrut_var `elemVarSet`) (occ_ann_vars env)
+                  && any (usesIndex scrut_var) alts))
       -- Consider: case x of x { ... }
       -- Do not add [x :-> x] to occ_bs_env, else lookupBndrSwap will loop
   = env { occ_bs_env = extendVarEnv swap_env scrut_var (case_bndr', mkSymMCo mco)
@@ -3913,6 +3935,17 @@ clear 'occ_ann_vars' to 'Nothing' because 'bindsAnnotationVars' does not walk
 rules or DFun unfoldings.
 See Note [Annotation variables of the input program] in
 GHC.Core.Opt.Simplify.Env.
+
+'occ_ann_vars' and 'hasFreeVarInCoreAnnotations' track only local Ids (see
+'scopedTermOccurrence' in GHC.Core.TyCo.FVs). An annotation can also reference
+a global Id: a named opaque value or function after the simplifier inlines a
+local alias (see Note [Normalising retained runtime indices] in
+GHC.Core.FamInstEnv), a nullary constructor worker, or a certified source
+function head. For example:
+     case opTrue of wild { MkOp b co -> k @opTrue opTrue Refl b }
+A swap gives (k @opTrue wild Refl b). The type of Refl still names opTrue,
+so the application is ill-typed. Thus 'addBndrSwap' skips every global
+scrutinee in RetainedCore mode.
 -}
 
 {- Note [Binder swaps and native index evidence]

@@ -861,6 +861,9 @@ let pair = importedPair in second pair, the local pair can occur in the
 result type of second. An imported value has no local index identity.
 Keep the local binding when its replacement cannot occur in that type.
 A variable used as an index function needs another eligible function head.
+A top-level identifier with a source or uninterpreted table owns its own
+type-level family (`T:f` or `U:f`). Do not substitute it to a different
+identifier, because a retained call to `f` expects `T:f` rather than `T:g`.
 
 A scoped class selector stores its receiver as a variable. In a module
 with such a selector, keep a local variable if its replacement denotes
@@ -1047,6 +1050,8 @@ extendCSSubst cse x rhs
   | otherwise = cse { cs_subst = extendSubst (cs_subst cse) x rhs }
   where
     preserves_index
+      | isJust (sourceTableId_maybe x) || isJust (uninterpTableId_maybe x)
+      = termVar_maybe rhs == Just x
       | cs_scoped_dicts cse, isNativeClassDictionaryId x
       = maybe False isNativeClassDictionaryId (termVar_maybe rhs)
       | not (isNativeOpaqueValueId x) = True

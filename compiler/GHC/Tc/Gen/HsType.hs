@@ -170,7 +170,7 @@ import GHC.Core.Predicate
   ( classOpHeaderBinders, classOpPredicateArgs, classOpSelectorArgs, getClassPredTys_maybe, isCTupleClass )
 import GHC.Core.Type
 import GHC.Core.Utils (exprType)
-import GHC.Core.TyCo.FVs (injectiveVarsOfType)
+import GHC.Core.TyCo.FVs (anyFreeVarsOfCo, injectiveVarsOfType)
 import GHC.Core.TyCo.Rep
 import GHC.Core.TyCo.Ppr
 import qualified GHC.Core.TyCo.Subst as Subst
@@ -188,7 +188,10 @@ import GHC.Builtin.WiredIn.TypeLits (negativeLiteralTyCon)
 import GHC.Builtin.WiredIn.Prim
 import Language.Haskell.Syntax.Text (unpackHText)
 
-import GHC.Types.Literal (litValue, mkLitIntWrap, mkLitWordWrap)
+import GHC.Types.Literal
+  ( litValue, mkLitIntWrap, mkLitWordWrap
+  , mkLitInt8Wrap, mkLitInt16Wrap, mkLitInt32Wrap, mkLitInt64Wrap
+  , mkLitWord8Wrap, mkLitWord16Wrap, mkLitWord32Wrap, mkLitWord64Wrap )
 import GHC.Types.Literal.Floating (LitFloatingType(..), litFloatingToHostDouble, litFloatingToHostFloat)
 import GHC.Platform (platformInIntRange)
 import GHC.Float (castDoubleToWord64, castFloatToWord32)
@@ -787,6 +790,7 @@ tcRetainedAmbientIndices invalid_reason hs_ty
                       ; level <- getThLevel
                       ; case level of
                           Comp -> return ()
+                          TypedBrack{} -> return ()
                           _ -> failWithTc $ TcRnRetainedQuantificationError RetainedStaging
                       ; when flexible $ tcSubMult (OccurrenceOf name) ManyTy mult
                       ; index <- zonkIdIfNeeded index
@@ -847,8 +851,11 @@ tcWithLocalTySyns (L loc (TypeSig _ [] [L _ syn_name]
                                                    , sig_body = hs_ty }) })) : rest)
                   thing_inside
   = do { entry <- setSrcSpanA loc $ check_one syn_name tvbs hs_ty
-       ; updLclCtxt (tcExtendLocalTypeEnv [(syn_name, entry)]) $
-           tcWithLocalTySyns rest thing_inside }
+       ; let extend = if isTvNameSpace (nameNameSpace syn_name)
+                         && occNameFS (nameOccName syn_name) == fsLit "_"
+                      then id
+                      else updLclCtxt (tcExtendLocalTypeEnv [(syn_name, entry)])
+       ; extend $ tcWithLocalTySyns rest thing_inside }
   where
     check_one name [] rhs_hs =
       do { indices <- tcRetainedAmbientIndices RetainedLocalSignatureIndex rhs_hs
@@ -1307,6 +1314,7 @@ tcCheckRetainedType allow_function witness_skol = go
         do { level <- getThLevel
            ; case level of
                Comp -> return ()
+               TypedBrack{} -> return ()
                _ -> failWithTc $ TcRnRetainedQuantificationError RetainedStaging
            ; when (null bndrs) $
                failWithTc $ TcRnRetainedQuantificationError RetainedBinderCount
@@ -1511,18 +1519,18 @@ tcCheckRetainedConType :: Bool
                       -> (HsModifiedFunArr GhcRn -> TcM Mult)
                       -> LHsType GhcRn -> TcM ([Maybe Id], [HsSrcBang], TcType)
 tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
-  = go allow_result typeLevelMode
+  = go allow_result emptyNameSet typeLevelMode
   where
     unbanged = HsSrcBang NoSourceText NoSrcUnpack NoSrcStrict
     valid_field_domain ty = not validate_domain || Core.isNativeRetainedGadtFieldType ty
-    go allow mode (L _ (HsParTy _ body)) = go allow mode body
-    go allow mode (L loc (HsForEachTy ann bndrs body))
+    go allow late_names mode (L _ (HsParTy _ body)) = go allow late_names mode body
+    go allow late_names mode (L loc (HsForEachTy ann bndrs body))
       = setSrcSpanA loc $
         do { when (null bndrs) $
                failWithTc $ TcRnRetainedQuantificationError RetainedBinderCount
            ; let vis = hsForEachVisibility ann
-           ; bind_indices allow vis mode bndrs body }
-    go allow mode (L loc (HsFunTy _ mult arg res))
+           ; bind_indices allow late_names vis mode bndrs body }
+    go allow late_names mode (L loc (HsFunTy _ mult arg res))
       = setSrcSpanA loc $
         do { let (arg_ty_hs, arg_bang) = case unLoc arg of
                    XHsType (HsGadtFieldRn field) ->
@@ -1531,28 +1539,29 @@ tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
            ; arg_ty <- tc_check_lhs_type mode arg_ty_hs liftedTypeKind
            ; mult_ty <- tc_field_mult mult
            ; let independent = not (anyFreeVarsOfType isId mult_ty)
-           ; (binders, bangs, body_ty) <- go (allow && independent) mode res
+           ; (binders, bangs, body_ty) <- go (allow && independent) late_names mode res
            ; return (Nothing : binders, arg_bang : bangs,
                      tcMkVisFunTy unmatchableDataConTy mult_ty arg_ty body_ty) }
     -- An erased type binder after a field, invisible (forall b.) or required
     -- (forall b ->). Its kind can mention the fields.
     -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
-    go allow mode (L loc (HsForAllTy { hst_tele = tele, hst_body = body }))
+    go allow late_names mode (L loc (HsForAllTy { hst_tele = tele, hst_body = body }))
       | allow_context
       = setSrcSpanA loc $
         tcExtendIdEnv (nonDetNameEnvElts (mode_indices mode)) $
-        do { (tvbs, (binders, bangs, body_ty)) <- tcTKTelescope mode tele (go allow mode body)
+        do { let late_names' = unionNameSet late_names (mkNameSet (hsForAllTelescopeNames tele))
+           ; (tvbs, (binders, bangs, body_ty)) <- tcTKTelescope mode tele (go allow late_names' mode body)
            ; return (binders, bangs, mkForAllTys tvbs body_ty) }
-    go _ _ (L loc HsForAllTy{}) = quantifier_after_field loc
+    go _ _ _ (L loc HsForAllTy{}) = quantifier_after_field loc
     -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
-    go allow mode (L loc (HsQualTy _ ctxt body))
+    go allow late_names mode (L loc (HsQualTy _ ctxt body))
       | allow_context
       = setSrcSpanA loc $
         do { preds <- mapM (field_predicate mode) (hsc_ctxt (unLoc ctxt))
-           ; (binders, bangs, res_ty) <- go allow mode body
+           ; (binders, bangs, res_ty) <- go allow late_names mode body
            ; return (binders, bangs, tcMkPhiTy preds res_ty) }
-    go _ _ (L loc HsQualTy{})   = quantifier_after_field loc
-    go allow mode body@(L loc _)
+    go _ _ _ (L loc HsQualTy{})   = quantifier_after_field loc
+    go allow late_names mode body@(L loc _)
       = setSrcSpanA loc $
         do { res_ty <- tc_check_lhs_type mode body liftedTypeKind
            -- A kind cast can mention a coercion hole, for example under a
@@ -1562,7 +1571,7 @@ tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
                do { checked <- if validate_domain
                                then liftZonkM $ zonkTcType res_ty
                                else pure res_ty
-                  ; unless (allow && retained_result mode checked) $
+                  ; unless (allow && retained_result late_names mode checked) $
                       failWithTc $ TcRnRetainedQuantificationError (RetainedConstructorResult checked) }
            ; return ([], [], res_ty) }
 
@@ -1574,16 +1583,26 @@ tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
                _ -> setSrcSpanA loc $ failWithTc $
                       TcRnRetainedQuantificationError (RetainedConContextPredicate pred_ty) }
 
-    retained_result mode ty
+    retained_result late_names mode ty
       | Just (_, args) <- tcSplitTyConApp_maybe ty
-      , Just fields <- traverse result_fields (filter (isNothing . getTyVar_maybe) args)
+      , Just fields <- traverse (result_fields late_names mode) (filter (not . unchanged_tyvar) args)
       , let binders = nonDetNameEnvElts (mode_indices mode)
             field_set = mkVarSet (concat fields)
-      = sizeVarSet field_set == length binders
+      = not (isEmptyVarSet field_set)
         && field_set `subVarSet` mkVarSet binders
       | otherwise = False
 
-    result_fields ty
+    -- An outer implicit type variable used under a late @forall@ can carry a
+    -- deferred kind cast before outer equalities are solved. Look through
+    -- casts that mention no runtime Ids.
+    unchanged_tyvar (CastTy t co)
+      | not (anyFreeVarsOfCo isId co) = unchanged_tyvar t
+    unchanged_tyvar t = isJust (getTyVar_maybe t)
+
+    result_fields late_names mode ty
+      | not (anyFreeVarsOfType (\v -> isId v && not (isCoVar v)) ty)
+      , not validate_domain || (isTauTy ty && not (hasCoercionHole ty))
+      = Just []
       | Just fields <- retainedResultFields_maybe ty
       , not validate_domain ||
           (all (valid_result_field_domain True . varType) fields && validRetainedResultKind ty)
@@ -1596,6 +1615,14 @@ tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
       | Just fields <- computedResultFields_maybe ty
       , all (valid_result_field_domain False . varType) fields
       = Just fields
+      -- A monotype mentioning a later type binder, such as Just i or FS i.
+      -- Kind transport is validated by validRetainedResultEqSpec.
+      | let fvs = tyCoVarsOfTypeList ty
+      , any (\v -> isTyVar v && getName v `elemNameSet` late_names) fvs
+      , all (\v -> isTyVar v || (isId v && not (isCoVar v) && isLocalId v
+                                 && getName v `elemNameEnv` mode_indices mode)) fvs
+      , isTauTy ty, not (hasCoercionHole ty)
+      = Just []
       | otherwise = Nothing
       where
         valid_result_field_domain allow_tyvar fty
@@ -1603,8 +1630,8 @@ tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
             || Core.isNativeIndexedGadtFieldDomain fty
             || (allow_tyvar && isTyVarTy fty && isNativeOpaqueValueType fty)
 
-    bind_indices allow _ mode [] body = go allow mode body
-    bind_indices allow vis mode (L loc bndr : rest) body
+    bind_indices allow late_names _ mode [] body = go allow late_names mode body
+    bind_indices allow late_names vis mode (L loc bndr : rest) body
       = setSrcSpanA loc $
         let mark_bndr
               | isInvisibleDepFunFlag vis
@@ -1619,7 +1646,7 @@ tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
                      vis'  | isInvisibleDepFunFlag vis, isInferredForEachBndr bndr = DepFunInferred
                            | otherwise = vis
                ; (binders, bangs, body_ty) <- tcExtendTermScopeBinders [index] $
-                                                bind_indices allow vis mode' rest body
+                                                bind_indices allow late_names vis mode' rest body
                ; return (Just index : binders, unbanged : bangs, mkDepFunTyWithVis vis' index body_ty) }
           HsTvb _ () (HsBndrWildCard _) (HsBndrKind _ domain)
             | isInvisibleDepFunFlag vis ->
@@ -1629,18 +1656,18 @@ tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
                        vis'  | isInferredForEachBndr bndr = DepFunInferred
                              | otherwise                 = DepFunInvisible
                  ; (binders, bangs, body_ty) <- tcExtendTermScopeBinders [index] $
-                                                  bind_indices allow vis mode rest body
+                                                  bind_indices allow late_names vis mode rest body
                  ; return (Just index : binders, unbanged : bangs, mkDepFunTyWithVis vis' index body_ty) }
             | otherwise ->
               do { domain_ty <- tc_check_lhs_type mode domain liftedTypeKind
-                 ; (binders, bangs, body_ty) <- bind_indices allow vis mode rest body
+                 ; (binders, bangs, body_ty) <- bind_indices allow late_names vis mode rest body
                  ; return (Nothing : binders, unbanged : bangs, tcMkVisFunTy unmatchableDataConTy ManyTy domain_ty body_ty) }
           HsTvb _ () (HsBndrVar _ (L _ name)) (HsBndrNoKind _) ->
             do { domain_meta <- newFlexiTyVarTy liftedTypeKind
                ; let temp_index = mark_bndr (mkLocalId name ManyTy domain_meta)
                      mode' = mode { mode_indices = extendNameEnv (mode_indices mode) name temp_index }
                ; (binders, bangs, raw_body_ty) <- tcExtendTermScopeBinders [temp_index] $
-                                                    bind_indices allow vis mode' rest body
+                                                    bind_indices allow late_names vis mode' rest body
                ; domain_ty <- liftZonkM (zonkTcType domain_meta)
                ; unless (valid_field_domain domain_ty) $
                    failWithTc $ TcRnRetainedQuantificationError (RetainedUnsupportedDomain domain_ty)
@@ -3338,6 +3365,22 @@ tc_hs_lit_ty mode rn_ty lit exp_kind
       Just (\platform -> IntPrimTyLit (litValue (mkLitIntWrap platform n)), intPrimTy)
     prim_lit (HsWordPrim _ n) =
       Just (\platform -> WordPrimTyLit (litValue (mkLitWordWrap platform n)), wordPrimTy)
+    prim_lit (HsInt8Prim _ n) =
+      Just (\_ -> Int8PrimTyLit (litValue (mkLitInt8Wrap n)), int8PrimTy)
+    prim_lit (HsInt16Prim _ n) =
+      Just (\_ -> Int16PrimTyLit (litValue (mkLitInt16Wrap n)), int16PrimTy)
+    prim_lit (HsInt32Prim _ n) =
+      Just (\_ -> Int32PrimTyLit (litValue (mkLitInt32Wrap n)), int32PrimTy)
+    prim_lit (HsInt64Prim _ n) =
+      Just (\_ -> Int64PrimTyLit (litValue (mkLitInt64Wrap n)), int64PrimTy)
+    prim_lit (HsWord8Prim _ n) =
+      Just (\_ -> Word8PrimTyLit (litValue (mkLitWord8Wrap n)), word8PrimTy)
+    prim_lit (HsWord16Prim _ n) =
+      Just (\_ -> Word16PrimTyLit (litValue (mkLitWord16Wrap n)), word16PrimTy)
+    prim_lit (HsWord32Prim _ n) =
+      Just (\_ -> Word32PrimTyLit (litValue (mkLitWord32Wrap n)), word32PrimTy)
+    prim_lit (HsWord64Prim _ n) =
+      Just (\_ -> Word64PrimTyLit (litValue (mkLitWord64Wrap n)), word64PrimTy)
     prim_lit (HsFloatPrim _ fl) =
       let bits = castFloatToWord32 (litFloatingToHostFloat (litFloatingFromFractionalLit LitFloat fl))
       in Just (\_ -> FloatPrimTyLit bits, floatPrimTy)
@@ -5750,20 +5793,22 @@ tcReduceUninterpInSyn ty0
 -- See Note [Matchability forgetfulness in visible type applications].
 tcCheckUnmatchableOperand :: TcTyMode -> LHsType GhcRn -> TcKind -> TcM TcType
 tcCheckUnmatchableOperand mode arg expected = do
-  mb_forgot <- case tcSplitFunTy_maybe expected of
+  dep <- xoptM LangExt.DependentTypes
+  case tcSplitFunTy_maybe expected of
     Just (ma, _, _)
-      | ma `tcEqType` unmatchableDataConTy
-      , has_forgetful_head arg -> do
+      | dep
+      , ma `tcEqType` unmatchableDataConTy
+      , has_forgetful_head arg -> setSrcSpanA (getLoc arg) $ do
           (arg_ty, arg_kind) <- tc_infer_lhs_type mode arg
           let orig = TypeEqOrigin { uo_actual    = arg_kind
                                   , uo_expected  = expected
                                   , uo_thing     = Just (HsTypeRnThing (unLoc arg))
                                   , uo_invisible = Nothing }
-          tcForgetMatchabilityArrows orig arg_ty arg_kind expected
-    _ -> pure Nothing
-  case mb_forgot of
-    Just forgotten -> pure forgotten
-    Nothing        -> tc_check_lhs_type mode arg expected
+          mb_forgot <- tcForgetMatchabilityArrows orig arg_ty arg_kind expected
+          case mb_forgot of
+            Just forgotten -> pure forgotten
+            Nothing        -> checkExpectedKind mode (unLoc arg) arg_ty arg_kind expected
+    _ -> tc_check_lhs_type mode arg expected
   where
     has_forgetful_head (L _ (HsParTy _ inner))   = has_forgetful_head inner
     has_forgetful_head (L _ (HsAppTy _ f _))     = has_forgetful_head f
@@ -7887,9 +7932,10 @@ tcInferTyApps_nosat index_level expected_kind mode0 orig_hs_ty fun orig_hs_args
            ; case owner of
                Nothing -> tc_check_lhs_type (mode { mode_arrow_site = KindArgumentArrow }) arg expected
                Just (defaults, _) -> check_arrows defaults arg expected }
+      -- See Note [Matchability forgetfulness in visible type applications].
       | TypeLevel <- mode_tyki mode
       , Just (tc, _) <- tcSplitTyConApp_maybe fun
-      , isSourceFamilyName (tyConName tc)
+      , isSourceFamilyName (tyConName tc) || isPromotedDataCon tc
       = tcCheckUnmatchableOperand mode arg expected
       | otherwise = tc_check_lhs_type mode arg expected
 
@@ -8479,8 +8525,43 @@ variable, applied to some arguments. For example, with
 both Fin and Succ in compM Fin Succ Zero become eta families. This follows
 rule Sub_Fun of Eisenberg's thesis (2016, §6.4.2): a matchable function is
 acceptable where an unmatchable one is expected. GHC Proposal #242 does not
-include this subsumption. Apply it only to the parameters of promoted term
-functions. Ordinary type families and type synonyms keep the rule of #242.
+include this subsumption.
+
+A visible argument of a promoted data constructor gets the same treatment.
+A retained field is a term parameter of the constructor, so its arrows are
+unmatchable. For example, with
+
+  data F (n :: Nat) where
+    FLeaf :: F n
+    FNode :: foreach (g :: Nat -> Nat) -> F n -> F n
+
+the field of 'FNode has the kind Nat %U -> Nat, and S in FNode S FLeaf
+becomes an eta family.
+
+A type variable can be a binder of the declaration that GHC checks, as g in
+
+  type V (g :: Nat %M -> Nat) = FNode g FLeaf
+
+Without a standalone kind signature, GHC infers the kind of V, and g is a
+TyVarTv during that inference. GHC accepts a TyVarTv as a capture of the
+eta family, as it accepts a skolem. The family definition uses a fresh
+copy of the variable, and only the application of the family mentions
+the TyVarTv. A TyVarTv unifies only with another type variable, so the
+application stays valid after zonking. GHC rejects other metavariables.
+
+Apply the rule only to the parameters of promoted term functions and to
+the visible arguments of promoted data constructors. Ordinary type families
+and type synonyms keep the rule of #242.
+
+An eta family is the type lambda \z -> S z, the eta-expansion in the proof
+of Sub_Fun. GHC makes it a type lambda root: its scope owner is its own
+Name. Each module makes its own eta families. Thus two modules that write
+FNode S FLeaf have two different eta families for S. The scoped comparison
+equates two type lambda roots when their equations are alpha-equivalent, so
+a third module can prove that the two types are equal. Different functions,
+or different arguments in front of the forgotten arrows, keep the types
+different. See Note [Scoped retained sum codomains] in
+GHC.Core.TyCo.Compare.
 -}
 
 -- | Extract @(kind, ty)@ when a type is @TypeRep \@kind ty@, peeling outer
@@ -10995,8 +11076,11 @@ getOrCreateEtaForgetTyCon tc n_prefix flags = do
            && not (any (has_matchable_arrow . tyVarKind) all_tvs))
     let lhs_pats = mkTyVarTys all_tvs
         rhs_ty   = mkTyConApp tc lhs_pats
+    -- An eta family is a type lambda root.
+    -- See Note [Matchability forgetfulness in visible type applications].
     pure (p_tvs, z_tvs, final_res_kind,
-          SynthClosedEqns Nothing [(all_tvs, lhs_pats, rhs_ty, noSrcSpan)])
+          SynthClosedEqns (Just (\nm -> (nm, False)))
+            [(all_tvs, lhs_pats, rhs_ty, noSrcSpan)])
   where
     peel_prefix 0 subst k = pure (Just ([], Subst.substTy subst k))
     peel_prefix n subst k = case splitPiTy_maybe k of
@@ -11031,7 +11115,9 @@ getOrCreateEtaForgetGeneral
   :: CtOrigin -> TcType -> TcKind -> TcKind -> [Bool] -> TcM (Maybe TcType)
 getOrCreateEtaForgetGeneral origin res_ty act_k exp_kind0 flags
   | let raw_fvs = tyCoVarsOfTypeList res_ty
-  , all (\v -> isTyVar v && not (isMetaTyVar v)) raw_fvs
+    -- A binder of a declaration header can be a TyVarTv.
+    -- See Note [Matchability forgetfulness in visible type applications].
+  , all (\v -> isTyVar v && (not (isMetaTyVar v) || isTyVarTyVar v)) raw_fvs
   , not (hasNativeDependentExpr (Core.Type res_ty))
   = do
       cur_mod <- tcg_mod <$> getGblEnv
@@ -11051,8 +11137,11 @@ getOrCreateEtaForgetGeneral origin res_ty act_k exp_kind0 flags
         let all_tvs  = p_tvs ++ z_tvs
             lhs_pats = mkTyVarTys all_tvs
             rhs_ty   = mkAppTys res_ty_sub (mkTyVarTys z_tvs)
+        -- An eta family is a type lambda root.
+        -- See Note [Matchability forgetfulness in visible type applications].
         pure (p_tvs, z_tvs, final_res_kind,
-              SynthClosedEqns Nothing [(all_tvs, lhs_pats, rhs_ty, noSrcSpan)])
+              SynthClosedEqns (Just (\nm -> (nm, False)))
+                [(all_tvs, lhs_pats, rhs_ty, noSrcSpan)])
       case mb_tc of
         Nothing -> pure Nothing
         Just eta_tc -> do

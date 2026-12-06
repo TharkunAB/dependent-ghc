@@ -1853,6 +1853,12 @@ preInlineLetUnconditionally env top_lvl bndr rhs rhs_env
   , not (isDeadOcc (idOccInfo bndr))
   , isJust (sourceTableId_maybe bndr) || isJust (uninterpTableId_maybe bndr)
                                              = Nothing -- Note [Do not unconditionally inline table-owning Ids]
+  | sm_core_mode (seMode env) == RetainedCore
+  , Just arity <- join_or_tail_arity
+  , not (isDeadOcc (idOccInfo bndr))
+  , joinMayBlockRetainedBeta arity (idType bndr)
+                                             = Nothing -- Note [Retained join points and beta-reduction]
+                                                       -- in GHC.Core.Opt.Simplify.Iteration
   | not (one_occ (idOccInfo bndr))           = Nothing
   | not (isStableUnfolding unf)              = Just $! (extend_subst_with rhs)
 
@@ -1881,6 +1887,34 @@ preInlineLetUnconditionally env top_lvl bndr rhs rhs_env
            $ inlinePragmaActivation inline_prag
              -- See Note [pre/postInlineUnconditionally in gentle mode]
     inline_prag = idInlinePragma bndr
+
+    -- See Note [Retained join points and beta-reduction] in
+    -- GHC.Core.Opt.Simplify.Iteration.
+    join_or_tail_arity :: Maybe JoinArity
+    join_or_tail_arity
+      | isTopLevel top_lvl = Nothing
+      | JoinPoint arity <- idJoinPointHood bndr = Just arity
+      | AlwaysTailCalled arity <- tailCallInfo (idOccInfo bndr) = Just arity
+      | otherwise = Nothing
+
+    joinMayBlockRetainedBeta :: JoinArity -> Type -> Bool
+    joinMayBlockRetainedBeta 0 _ = False
+    joinMayBlockRetainedBeta n ty
+      | Just (_, _, res) <- splitForAllTyCoVar_maybe ty
+      = joinMayBlockRetainedBeta (n - 1) res
+      | DepFunTy _ fv res <- coreFullView ty
+      = fv `elemVarSet` tyCoVarsOfType res
+        || not (isManyTy (idMult fv))
+        || isNothing (typeLevity_maybe (varType fv))
+        || joinMayBlockRetainedBeta (n - 1) res
+      | DepDictTy fv res <- coreFullView ty
+      = fv `elemVarSet` tyCoVarsOfType res
+        || joinMayBlockRetainedBeta (n - 1) res
+      | Just (_, _, mult, arg_ty, res) <- splitFunTy_maybe ty
+      = not (isManyTy mult)
+        || isNothing (typeLevity_maybe arg_ty)
+        || joinMayBlockRetainedBeta (n - 1) res
+      | otherwise = False
 
     early_phase =
       case sePhase env of

@@ -98,7 +98,7 @@ import GHC.Types.Name.Reader
 import GHC.Types.Name.Env
 import GHC.Types.Name.Set
 import GHC.Types.DefaultEnv ( ClassDefaults (..), DefaultEnv, defaultList )
-import GHC.Types.Totality ( TotalityInfo(..), TotalityVerdict(..) )
+import GHC.Types.Totality ( DFunFieldTotality(..), ReasonKind(ReasonSourceImport), TotalityInfo(..), TotalityVerdict(..), filterTotalityAssumptions )
 import GHC.Types.Unique.DSet
 import GHC.Types.TypeEnv
 import GHC.Types.SourceFile
@@ -153,7 +153,7 @@ mkPartialIface :: HscEnv
                -> ModGuts
                -> IO PartialModIface
 mkPartialIface hsc_env core_prog mod_details mod_summary import_decls guts =
-  mkPartialIfaceWithRuleHeads hsc_env core_prog mod_details mod_summary import_decls guts emptyNameSet Nothing
+  mkPartialIfaceWithRuleHeads hsc_env core_prog mod_details mod_summary import_decls guts emptyNameSet Nothing emptyNameSet
 
 -- | Variant of 'mkPartialIface' preserving typechecked source-rule heads even
 -- when interface pragmas are omitted. The last argument contains the
@@ -168,6 +168,7 @@ mkPartialIfaceWithRuleHeads
   -> ModGuts
   -> NameSet
   -> Maybe NameSet
+  -> NameSet
   -> IO PartialModIface
 mkPartialIfaceWithRuleHeads hsc_env core_prog mod_details mod_summary import_decls
   ModGuts{ mg_module       = this_mod
@@ -182,11 +183,11 @@ mkPartialIfaceWithRuleHeads hsc_env core_prog mod_details mod_summary import_dec
          , mg_docs         = docs
          , mg_modBreaks    = modBreaks
          }
-  source_rule_owners withheld_bodies
+  source_rule_owners withheld_bodies trusted_tcs
   = do
       self_recomp <- traverse (mkSelfRecomp hsc_env this_mod (ms_hs_hash mod_summary)) usages
       mkIface_ hsc_env this_mod core_prog hsc_src deps rdr_env import_decls fix_env warns self_trust
-                safe_mode self_recomp docs mod_details modBreaks source_rule_owners withheld_bodies
+                safe_mode self_recomp docs mod_details modBreaks source_rule_owners withheld_bodies trusted_tcs
 
 -- | Warn about each published body that calls a function whose body the
 -- interface withholds: -Wexported-body-uses-withheld.
@@ -349,6 +350,7 @@ mkIfaceTc hsc_env safe_mode mod_details mod_summary mb_program mb_modBreaks
           docs  <- extractDocs dflags tc_result
           self_recomp <- traverse (mkSelfRecomp hsc_env this_mod (ms_hs_hash mod_summary)) usage
 
+          trusted_tcs <- readIORef (tcg_trusted_tcs tc_result)
           partial_iface <- mkIface_ hsc_env
                    this_mod (fromMaybe [] mb_program) hsc_src
                    deps rdr_env import_decls
@@ -359,6 +361,7 @@ mkIfaceTc hsc_env safe_mode mod_details mod_summary mb_program mb_modBreaks
                    mb_modBreaks
                    (sourceRuleOwners (tcg_rules tc_result))
                    (tcg_withheld_bodies tc_result)
+                   trusted_tcs
 
           mkFullIface hsc_env partial_iface Nothing Nothing NoStubs []
 
@@ -412,6 +415,7 @@ mkIface_ :: HscEnv -> Module -> CoreProgram -> HscSource
          -> Maybe ModBreaks
          -> NameSet
          -> Maybe NameSet
+         -> NameSet
          -> IO PartialModIface
 mkIface_ hsc_env
          this_mod core_prog hsc_src deps rdr_env import_decls fix_env src_warns
@@ -432,6 +436,7 @@ mkIface_ hsc_env
         modBreaks
         source_rule_owners
         withheld_bodies
+        trusted_tcs
   = do
     iface_rules <- traverse (coreRuleToIfaceRule hsc_env type_env) rules
     for_ withheld_bodies $ \withheld -> warnWithheldBodyUses hsc_env this_mod withheld type_env
@@ -461,7 +466,7 @@ mkIface_ hsc_env
           | d <- raw_decls
           , occ <- getOccName d : ifaceDeclImplicitBndrs d ]
         decls = map (sanitizeIfaceDeclTotality (gopt Opt_WriteTotality dflags)
-                                               semantic_mod local_iface_occs) raw_decls
+                                               semantic_mod local_iface_occs trusted_tcs) raw_decls
 
         fixities    = sortBy (comparing fst)
           [(occ,fix) | FixItem occ fix <- nonDetNameEnvElts fix_env]
@@ -754,21 +759,31 @@ binding relies on a TERMINATING assumption.
 -- | Drop local names in 'ifIdTotality' that are absent from the interface
 -- declarations, and clear 'ifIdTotality' when '-fwrite-totality' is off.
 -- See Note [Sanitising totality culprits in interfaces].
-sanitizeIfaceDeclTotality :: Bool -> Module -> OccSet -> IfaceDecl -> IfaceDecl
-sanitizeIfaceDeclTotality write_totality semantic_mod local_occs decl@(IfaceId { ifIdTotality = tot })
+sanitizeIfaceDeclTotality :: Bool -> Module -> OccSet -> NameSet -> IfaceDecl -> IfaceDecl
+sanitizeIfaceDeclTotality write_totality semantic_mod local_occs _trusted_tcs decl@(IfaceId { ifIdTotality = tot })
   | not write_totality = decl { ifIdTotality = TotalityUnchecked }
   | otherwise          = decl { ifIdTotality = sanitize_info tot }
   where
-    sanitize_info TotalityUnchecked       = TotalityUnchecked
-    -- This verdict has no Names. Keep its callback summary, if present.
-    sanitize_info info@(TotalityFun (VerdictTotal _)) = info
-    sanitize_info (TotalityFun v)         = TotalityFun (sanitize_verdict v)
-    sanitize_info (TotalityDFun vs)       = TotalityDFun (map sanitize_verdict vs)
-    sanitize_info (TotalityDefault v sel) = TotalityDefault (sanitize_verdict v) sel
+    sanitize_info TotalityUnchecked            = TotalityUnchecked
+    sanitize_info (TotalityFunInfo v cb fp)    = TotalityFunInfo (sanitize_verdict v) cb fp
+    sanitize_info (TotalityDFunInfo own fs)    =
+      TotalityDFunInfo (sanitize_verdict own) (map sanitize_field fs)
+    sanitize_info (TotalityDefault v sel)      = TotalityDefault (sanitize_verdict v) sel
+
+    sanitize_field (DFunField v fp)         = DFunField (sanitize_verdict v) fp
+    sanitize_field (DFunSuperField v fs fp) =
+      DFunSuperField (sanitize_verdict v) (map sanitize_field fs) fp
+    sanitize_field f@(DFunParamField _ _)   = f
 
     sanitize_verdict (VerdictTotal p) = VerdictTotal p
-    sanitize_verdict (VerdictTotalAssuming ns) =
-      VerdictTotalAssuming (filter (not . drop_name) ns)
+    sanitize_verdict (VerdictTotalAssuming ta) =
+      VerdictTotalAssuming (filterTotalityAssumptions (not . drop_name) ta)
+    sanitize_verdict (VerdictTotalPendingBoot p ta bs) =
+      let ta' = filterTotalityAssumptions (not . drop_name) ta
+          bs' = filter (not . drop_name) bs
+      in case bs' of
+           [] -> VerdictUnknown ReasonSourceImport Nothing
+           _  -> VerdictTotalPendingBoot p ta' bs'
     sanitize_verdict (VerdictNotTotal k (Just n))
       | drop_name n = VerdictNotTotal k Nothing
     sanitize_verdict (VerdictUnknown k (Just n))
@@ -780,7 +795,9 @@ sanitizeIfaceDeclTotality write_totality semantic_mod local_occs decl@(IfaceId {
       && (not (isExternalName n)
           || (nameModule n == semantic_mod
               && not (getOccName n `elemOccSet` local_occs)))
-sanitizeIfaceDeclTotality _ _ _ decl = decl
+sanitizeIfaceDeclTotality _ _ _ trusted_tcs decl@(IfaceData { ifName = nm, ifAssumedTrusted = cur }) =
+  decl { ifAssumedTrusted = cur || nm `elemNameSet` trusted_tcs }
+sanitizeIfaceDeclTotality _ _ _ _ decl = decl
 
 --------------------------
 defaultsToIfaceDefaults :: DefaultEnv -> [IfaceDefault]

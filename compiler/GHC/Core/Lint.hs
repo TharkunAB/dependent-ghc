@@ -24,6 +24,7 @@ module GHC.Core.Lint (
     substScopedSelectorApp, scopedSelectorResultKind,
     lintAxioms,
     lintTcCoercion, lintCoercion_InScope, validateTypeEvalPluginRewrite,
+    lintEqType,
 
     -- ** Debug output
     EndPassConfig (..),
@@ -137,9 +138,9 @@ However, do note point (4) above. Core Lint does not check for incomplete case-m
 see Note [Case expression invariants] in GHC.Core, invariant (4). As explained there,
 an incomplete case-match might slip by Core Lint and cause trouble at runtime.
 
-The experimental native dependent forms are outside this guarantee. They cannot
-enter the ordinary optimizer or backend. Their Boolean proof alternatives have
-an additional coverage check. See Note [Native algebraic branch evidence].
+The native dependent forms are outside this guarantee. The retained pipeline,
+not the ordinary optimizer, simplifies them. Their Boolean proof alternatives
+have an additional coverage check. See Note [Native algebraic branch evidence].
 
 Note [GHC Formalism]
 ~~~~~~~~~~~~~~~~~~~~
@@ -598,9 +599,9 @@ lintExpr cfg expr
              addLoc TopLevelBindings $
              lintCoreExpr expr
 
--- | Check the scope of experimental dictionary indices in a standalone type.
--- This entry point is only for an in-memory scope experiment. It does not
--- authorise ordinary Core or interface types with these evidence binders.
+-- | Check the scope of dictionary indices in a standalone type.
+-- Only tests use this entry point. It does not authorise ordinary Core or
+-- interface types with these evidence binders.
 lintScopedDictionaryType :: LintConfig -> Type -> Maybe (Bag SDoc)
 lintScopedDictionaryType cfg ty = lintScopedDictionary cfg (lintValueType ty)
 
@@ -625,8 +626,8 @@ withScopedDictionaryLint False check = check
 withScopedDictionaryLint True check = LintM $ \env lint_errs ->
   unLintM check (env { le_scoped_dictionaries = True }) lint_errs
 
--- | An experimental neutral selector application held outside the Type AST.
--- See Note [Scoped selector application prototype].
+-- | A neutral selector application held outside the Type AST.
+-- See Note [Scoped selector application].
 data ScopedSelectorApp = ScopedSelectorApp Id [Type] Id CoreExpr Id Type
 
 -- | Check a direct class selector with class type arguments and one value operand.
@@ -693,8 +694,8 @@ substScopedSelectorApp cfg subst (ScopedSelectorApp selector insts dictionary _ 
 scopedSelectorResultKind :: ScopedSelectorApp -> Type
 scopedSelectorResultKind (ScopedSelectorApp _ _ _ _ _ kind) = kind
 
-{- Note [Scoped selector application prototype]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+{- Note [Scoped selector application]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 The kind-index checker needs a neutral term with the actual dictionary
 argument. Associating the selector with its class predicate would equate
 different dictionary bindings of the same type. Use the ordinary Core
@@ -2922,6 +2923,38 @@ lintTyLit (WordPrimTyLit n)
   = do { platform <- getPlatform
        ; lintL (platformInWordRange platform n)
            (text "Machine word type literal out of range:" <+> integer n) }
+lintTyLit (Int8PrimTyLit n)
+  = do { platform <- getPlatform
+       ; lintL (litNumCheckRange platform LitNumInt8 n)
+           (text "Int8# type literal out of range:" <+> integer n) }
+lintTyLit (Int16PrimTyLit n)
+  = do { platform <- getPlatform
+       ; lintL (litNumCheckRange platform LitNumInt16 n)
+           (text "Int16# type literal out of range:" <+> integer n) }
+lintTyLit (Int32PrimTyLit n)
+  = do { platform <- getPlatform
+       ; lintL (litNumCheckRange platform LitNumInt32 n)
+           (text "Int32# type literal out of range:" <+> integer n) }
+lintTyLit (Int64PrimTyLit n)
+  = do { platform <- getPlatform
+       ; lintL (litNumCheckRange platform LitNumInt64 n)
+           (text "Int64# type literal out of range:" <+> integer n) }
+lintTyLit (Word8PrimTyLit n)
+  = do { platform <- getPlatform
+       ; lintL (litNumCheckRange platform LitNumWord8 n)
+           (text "Word8# type literal out of range:" <+> integer n) }
+lintTyLit (Word16PrimTyLit n)
+  = do { platform <- getPlatform
+       ; lintL (litNumCheckRange platform LitNumWord16 n)
+           (text "Word16# type literal out of range:" <+> integer n) }
+lintTyLit (Word32PrimTyLit n)
+  = do { platform <- getPlatform
+       ; lintL (litNumCheckRange platform LitNumWord32 n)
+           (text "Word32# type literal out of range:" <+> integer n) }
+lintTyLit (Word64PrimTyLit n)
+  = do { platform <- getPlatform
+       ; lintL (litNumCheckRange platform LitNumWord64 n)
+           (text "Word64# type literal out of range:" <+> integer n) }
 lintTyLit (BigNatPrimTyLit n)
   | n >= 0    = return ()
   | otherwise = failWithL (text "Negative BigNat# type literal:" <+> integer n)
@@ -4970,13 +5003,14 @@ ensureEqTys :: Type -> Type -> SDoc -> LintM ()
 {-# INLINE ensureEqTys #-} -- See Note [INLINE ensureEqTys]
 ensureEqTys ty1 ty2 msg
   = do { flags <- getLintFlags
-       ; lintL (eq_type flags ty1 ty2) msg }
+       ; lintL (lintEqType flags ty1 ty2) msg }
 
-eq_type :: LintFlags -> Type -> Type -> Bool
+-- | Compare two types as Core Lint does.
 -- When `-dlinear-core-lint` is off, then consider `a -> b` and `a %1 -> b` to
 -- be equal. See Note [Linting linearity].
-eq_type flags ty1 ty2 | lf_check_linearity flags = eqType                     ty1 ty2
-                      | otherwise                = eqTypeIgnoringMultiplicity ty1 ty2
+lintEqType :: LintFlags -> Type -> Type -> Bool
+lintEqType flags ty1 ty2 | lf_check_linearity flags = eqType                     ty1 ty2
+                         | otherwise                = eqTypeIgnoringMultiplicity ty1 ty2
 
 {- Note [INLINE ensureEqTys]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~

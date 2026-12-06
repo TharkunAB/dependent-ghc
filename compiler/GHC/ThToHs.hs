@@ -2025,6 +2025,14 @@ cvtTypeKindOnGadtSpine in_gadt typeOrKind ty
                returnLA (HsTypeCaseAlt pat' noEpUniTok rhs')
              mk_apps (XHsType (HsTypeCase (noEpTok, noEpTok) Nothing scrutinee' rows')) tys'
 
+           -- See Note [Quoting product patterns in type lets] in GHC.HsToCore.Quote.
+           LetT name (AppT (PromotedT con) (LitT (NumTyLit arity))) body
+             | typeLetProductCheckPrefix `isPrefixOf` TH.nameBase name
+             , arity >= 0 -> do
+                 con'  <- cNameN con
+                 body' <- cvtTypeKind typeOrKind body
+                 mk_apps (XHsType (HsTypeLetProductCheck con' (fromInteger arity) body')) tys'
+
            LetT name rhs body -> do
              name' <- tNameN name
              rhs'  <- cvtTypeKind typeOrKind rhs

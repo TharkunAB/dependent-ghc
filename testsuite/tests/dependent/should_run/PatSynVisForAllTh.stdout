@@ -8,4 +8,6 @@ True
 3:True
 4:'z'
 (12,True)
+(13,"False")
+(14,"'x'")
 True

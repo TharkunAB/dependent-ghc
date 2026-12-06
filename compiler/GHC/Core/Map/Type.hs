@@ -632,6 +632,14 @@ data NumericTyLitKind
   = NaturalLit
   | IntPrimLit
   | WordPrimLit
+  | Int8PrimLit
+  | Int16PrimLit
+  | Int32PrimLit
+  | Int64PrimLit
+  | Word8PrimLit
+  | Word16PrimLit
+  | Word32PrimLit
+  | Word64PrimLit
   | BigNatPrimLit
   | FloatPrimLit
   | DoublePrimLit
@@ -665,6 +673,14 @@ lkTyLit l =
     NumTyLit n -> tlm_number >.> Map.lookup (NaturalLit, n)
     IntPrimTyLit n -> tlm_number >.> Map.lookup (IntPrimLit, n)
     WordPrimTyLit n -> tlm_number >.> Map.lookup (WordPrimLit, n)
+    Int8PrimTyLit n -> tlm_number >.> Map.lookup (Int8PrimLit, n)
+    Int16PrimTyLit n -> tlm_number >.> Map.lookup (Int16PrimLit, n)
+    Int32PrimTyLit n -> tlm_number >.> Map.lookup (Int32PrimLit, n)
+    Int64PrimTyLit n -> tlm_number >.> Map.lookup (Int64PrimLit, n)
+    Word8PrimTyLit n -> tlm_number >.> Map.lookup (Word8PrimLit, n)
+    Word16PrimTyLit n -> tlm_number >.> Map.lookup (Word16PrimLit, n)
+    Word32PrimTyLit n -> tlm_number >.> Map.lookup (Word32PrimLit, n)
+    Word64PrimTyLit n -> tlm_number >.> Map.lookup (Word64PrimLit, n)
     BigNatPrimTyLit n -> tlm_number >.> Map.lookup (BigNatPrimLit, n)
     FloatPrimTyLit w -> tlm_number >.> Map.lookup (FloatPrimLit, toInteger w)
     DoublePrimTyLit w -> tlm_number >.> Map.lookup (DoublePrimLit, toInteger w)
@@ -677,6 +693,14 @@ xtTyLit l f m =
     NumTyLit n ->  m { tlm_number = Map.alter f (NaturalLit, n) (tlm_number m) }
     IntPrimTyLit n -> m { tlm_number = Map.alter f (IntPrimLit, n) (tlm_number m) }
     WordPrimTyLit n -> m { tlm_number = Map.alter f (WordPrimLit, n) (tlm_number m) }
+    Int8PrimTyLit n -> m { tlm_number = Map.alter f (Int8PrimLit, n) (tlm_number m) }
+    Int16PrimTyLit n -> m { tlm_number = Map.alter f (Int16PrimLit, n) (tlm_number m) }
+    Int32PrimTyLit n -> m { tlm_number = Map.alter f (Int32PrimLit, n) (tlm_number m) }
+    Int64PrimTyLit n -> m { tlm_number = Map.alter f (Int64PrimLit, n) (tlm_number m) }
+    Word8PrimTyLit n -> m { tlm_number = Map.alter f (Word8PrimLit, n) (tlm_number m) }
+    Word16PrimTyLit n -> m { tlm_number = Map.alter f (Word16PrimLit, n) (tlm_number m) }
+    Word32PrimTyLit n -> m { tlm_number = Map.alter f (Word32PrimLit, n) (tlm_number m) }
+    Word64PrimTyLit n -> m { tlm_number = Map.alter f (Word64PrimLit, n) (tlm_number m) }
     BigNatPrimTyLit n -> m { tlm_number = Map.alter f (BigNatPrimLit, n) (tlm_number m) }
     FloatPrimTyLit w -> m { tlm_number = Map.alter f (FloatPrimLit, toInteger w) (tlm_number m) }
     DoublePrimTyLit w -> m { tlm_number = Map.alter f (DoublePrimLit, toInteger w) (tlm_number m) }

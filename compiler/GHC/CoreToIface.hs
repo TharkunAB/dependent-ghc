@@ -347,6 +347,14 @@ toIfaceTyLit :: TyLit -> IfaceTyLit
 toIfaceTyLit (NumTyLit x) = IfaceNumTyLit x
 toIfaceTyLit (IntPrimTyLit x) = IfaceIntPrimTyLit x
 toIfaceTyLit (WordPrimTyLit x) = IfaceWordPrimTyLit x
+toIfaceTyLit (Int8PrimTyLit x) = IfaceInt8PrimTyLit x
+toIfaceTyLit (Int16PrimTyLit x) = IfaceInt16PrimTyLit x
+toIfaceTyLit (Int32PrimTyLit x) = IfaceInt32PrimTyLit x
+toIfaceTyLit (Int64PrimTyLit x) = IfaceInt64PrimTyLit x
+toIfaceTyLit (Word8PrimTyLit x) = IfaceWord8PrimTyLit x
+toIfaceTyLit (Word16PrimTyLit x) = IfaceWord16PrimTyLit x
+toIfaceTyLit (Word32PrimTyLit x) = IfaceWord32PrimTyLit x
+toIfaceTyLit (Word64PrimTyLit x) = IfaceWord64PrimTyLit x
 toIfaceTyLit (BigNatPrimTyLit x) = IfaceBigNatPrimTyLit x
 toIfaceTyLit (FloatPrimTyLit w) = IfaceFloatPrimTyLit w
 toIfaceTyLit (DoublePrimTyLit w) = IfaceDoublePrimTyLit w
@@ -365,7 +373,7 @@ as transport through a saturated family. Keep that proof in its own case.
 
 Use toIfaceTypeX for the function-value index. It retains the diagnostic free
 form when f is outside the telescope; the raw writer rejects that form.
-The wire encoding adds no axiom or tag. DepFunCo persistence remains gated.
+The wire encoding adds no axiom or tag. IfaceDepFunCo carries a dependent function coercion in an interface.
 -}
 
 toIfaceCoercion :: Coercion -> IfaceCoercion
@@ -538,7 +546,7 @@ patSynToIfaceDecl ps
                 , ifPatArgs       = map (tidyToIfaceType env2 . scaledThing) args
                 , ifPatTy         = tidyToIfaceType env2 rhs_ty
                 , ifFieldLabels   = (patSynFieldLabels ps)
-                , ifPatLateBndrGroups = psLateBndrGroups ps
+                , ifPatLateSteps  = psLateSteps ps
                 }
   where
     (_univ_tvs, req_theta, _ex_tvs, prov_theta, args, rhs_ty) = patSynSig ps
@@ -830,7 +838,9 @@ toIfaceAltWith legacy_structural alt@(Alt (DataAlt con) bs rhs)
       (_, [cv]) | isCoVar cv, isLocalId cv ->
         let iface_con
               | isNativeOpaqueOrdinaryCon con =
-                  if legacy_structural then IfaceDataAltWithProof else IfaceOpaqueOrdinaryAltWithProof
+                  if legacy_structural && null (dataConRepArgBinders con)
+                    then IfaceDataAltWithProof
+                    else IfaceOpaqueOrdinaryAltWithProof
               | isNativeIndexedOrdinaryCon con = IfaceIndexedOrdinaryAltWithProof
               | isNativeIndexedDiagonalCon con = IfaceIndexedDiagonalAltWithProof
               | dataConSourceArity con > 0 = IfaceIndexedFieldsAltWithProof

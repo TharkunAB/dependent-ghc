@@ -3290,16 +3290,15 @@ runCaseSourceChecks = do
         source =
             "{-# LANGUAGE TemplateHaskellQuotes #-}\n"
                 ++ unlines
-                    (map replace (lines (retainedCaseSource quoteName "pure \"unused\"")))
+                    (map replace (lines (retainedCaseSource quoteName "driveNats (\\n -> observeVec (replicateCaseNative @Int n 42))")))
         replace "      replicateCaseNative n x = case n of { Z -> VNil; S k -> VCons x (replicateCaseNative k x) }" =
-            "      replicateCaseNative n x = case n of { Z -> VNil; S k -> let quoted = ''Int in VCons x (replicateCaseNative k x) }"
+            "      replicateCaseNative n x = case n of { Z -> VNil; S k -> let quoted = ''Int in quoted `seq` VCons x (replicateCaseNative k x) }"
         replace line = line
-    sourceModuleRejects
-        "dependent case name quotation"
-        83605
-        "Dependent case refinement does not support Template Haskell quotations"
-        quoteName
-        source
+    quoteExpression <- sourceEntry quoteName source
+    quoteEnvironment <- GHC.getSession
+    quoteActual <- liftIO $ execute quoteEnvironment flags "dependent case name quotation" quoteExpression
+    unless (lines quoteActual == ["[]:0", "[42,42]:2", "[42,42,42]:3"]) $
+        fail ("FAIL: dependent case name quotation: " ++ show quoteActual)
 
 -- | Preserve function WHNF while retained binders remain in the result type.
 runNatPartialSourceChecks :: GHC.Ghc ()
@@ -3999,7 +3998,7 @@ in GHC.Tc.Gen.App and Note [Rigid retained indices] in GHC.Tc.Utils.Unify.
 
 Container clients load one ImpredicativeTypes provider. It imports the actual
 PackedVecLibrary types. Compile the provider to object code without linking.
-Native bytecode module compilation remains unsupported. Most clients disable
+This test does not cover native bytecode module compilation. Most clients disable
 ImpredicativeTypes. Ground application clients enable it after these defaults.
 They retain the written type applications and check the saved invisible
 arguments as well as the residual type. Complete Refl witnesses use the
@@ -4027,9 +4026,8 @@ runPackageSourceRejectChecks = do
         , ("TypeData", 83605, "retained constructor", ["TypeData"], [], ["type data PackedVec a where", "  PackVec :: foreach (n :: Nat) -> Vec a n -> PackedVec a"])
         , ("WrongConstructorEquality", 18872, "PackVec", [], [], equalityPackage ++
             ["bad :: PackedVec Bool", "bad = PackVec @Bool (S Z) (VCons True VNil)"])
-        , ("RefinedUniversal", 83605, "equality specifications", [], [], declaration "foreach (n :: Nat) -> Vec Int n -> PackedVec Int")
         , ("Promotion", 83605, "no supported promoted field telescope", [], [],
-            declaration "foreach (n :: Nat) -> foreach (m :: Nat) -> Vec a m -> PackedVec a" ++ ["type Bad = 'PackVec"])
+            declaration "foreach (n :: Nat) -> !(Vec a n) -> PackedVec a" ++ ["type Bad = 'PackVec"])
         , ("PatternWrongPredecessor", 5617, "rest", [], [], package ++ ["bad :: PackedVec Int -> PackedVec Int", "bad (PackVec (S k) (VCons x rest)) = PackVec (S k) rest"])
         , ("IndependentWildcards", 83865, "bad _ _ xs = xs", [], [], package ++ ["bad :: foreach (n :: Nat) -> foreach (m :: Nat) -> Vec Int n -> Vec Int m", "bad _ _ xs = xs"])
         , ("PatternIndependent", 5617, "rest", [], [], package ++ ["bad :: foreach (m :: Nat) -> PackedVec Int -> PackedVec Int", "bad m (PackVec (S k) (VCons x rest)) = PackVec m rest"])
@@ -4191,10 +4189,10 @@ runPackageSourceRejectChecks = do
         , ("QualifiedPiUnrelatedGiven", 25897, "Could not deduce", qualifiedPiExtensions, [], ["unrelated :: forall value other. other ~ (foreach (n :: Nat) -> Eq Int => Vec Int n) => value -> (foreach (n :: Nat) -> Eq Int => Vec Int n)", "unrelated f = f"])
         , ("QualifiedPiRepresentationalGiven", 25897, "Could not deduce", qualifiedPiExtensions, ["import Data.Coerce (Coercible)"], ["representation :: forall value. Coercible value (foreach (n :: Nat) -> Eq Int => Vec Int n) => value -> (foreach (n :: Nat) -> Eq Int => Vec Int n)", "representation f = f"])
         , ("QualifiedPiPredicateMismatch", 5617, "Could not deduce", qualifiedPiExtensions, [], ["wrongDictionary :: forall value. value ~ (foreach (n :: Nat) -> Eq Int => Vec Int n) => (foreach (m :: Nat) -> (value, Vec Bool m)) -> (foreach (m :: Nat) -> ((foreach (n :: Nat) -> Eq Bool => Vec Int n), Vec Bool m))", "wrongDictionary f = f"])
-        , ("MatrixFallbackUntypedQuote", 83605, "Constructor equations with later retained arguments", ["TemplateHaskellQuotes"], equalityImports, ["bad :: foreach (n :: Nat) -> foreach (m :: Nat) -> Maybe (n :~: m)", "bad Z Z = Nothing", "bad (S left) (S right) = Nothing", "bad first second = let ignored = [| 42 :: Int |] in Nothing"])
-        , ("MatrixFallbackTypedQuote", 83605, "Constructor equations with later retained arguments", ["TemplateHaskellQuotes"], equalityImports, ["bad :: foreach (n :: Nat) -> foreach (m :: Nat) -> Maybe (n :~: m)", "bad Z Z = Nothing", "bad (S left) (S right) = Nothing", "bad first second = let ignored = [|| 42 :: Int ||] in Nothing"])
-        , ("LaterUntypedQuote", 83605, "Constructor equations with later retained arguments", ["TemplateHaskellQuotes"], [], package ++ ["bad :: foreach (n :: Nat) -> foreach (m :: Nat) -> Vec Int n -> Vec Int m -> Vec Int m", "bad Z right xs ys = let ignored = [| 42 :: Int |] in ys", "bad (S k) later xs ys = ys"])
-        , ("LaterTypedQuote", 83605, "Constructor equations with later retained arguments", ["TemplateHaskellQuotes"], [], package ++ ["bad :: foreach (n :: Nat) -> foreach (m :: Nat) -> Vec Int n -> Vec Int m -> Vec Int m", "bad Z right xs ys = let ignored = [|| 42 :: Int ||] in ys", "bad (S k) later xs ys = ys"])
+        , ("MatrixFallbackUntypedQuote", 83605, "Constructor equations with later retained arguments", ["TemplateHaskellQuotes"], equalityImports, ["bad :: foreach (n :: Nat) -> foreach (m :: Nat) -> Maybe (n :~: m)", "bad Z Z = Nothing", "bad (S left) (S right) = Nothing", "bad first second = let ignored = [| first |] in Nothing"])
+        , ("MatrixFallbackTypedQuote", 83605, "Constructor equations with later retained arguments", ["TemplateHaskellQuotes"], equalityImports, ["bad :: foreach (n :: Nat) -> foreach (m :: Nat) -> Maybe (n :~: m)", "bad Z Z = Nothing", "bad (S left) (S right) = Nothing", "bad first second = let ignored = [|| first ||] in Nothing"])
+        , ("LaterUntypedQuote", 83605, "Constructor equations with later retained arguments", ["TemplateHaskellQuotes"], [], package ++ ["bad :: foreach (n :: Nat) -> foreach (m :: Nat) -> Vec Int n -> Vec Int m -> Vec Int m", "bad Z right xs ys = let ignored = [| right |] in ys", "bad (S k) later xs ys = ys"])
+        , ("LaterTypedQuote", 83605, "Constructor equations with later retained arguments", ["TemplateHaskellQuotes"], [], package ++ ["bad :: foreach (n :: Nat) -> foreach (m :: Nat) -> Vec Int n -> Vec Int m -> Vec Int m", "bad Z right xs ys = let ignored = [|| right ||] in ys", "bad (S k) later xs ys = ys"])
         , ("LaterWrongResult", 5617, "xs", [], [], package ++ ["bad :: foreach (n :: Nat) -> foreach (m :: Nat) -> Vec Int n -> Vec Int m -> Vec Int m", "bad Z right xs ys = xs", "bad (S k) later xs ys = ys"])
         , ("LaterIndependentIndex", 5617, "ys", [], [], package ++ ["bad :: foreach (n :: Nat) -> foreach (m :: Nat) -> foreach (j :: Nat) -> Vec Int n -> Vec Int m -> Vec Int j -> Vec Int j", "bad Z first second xs ys zs = zs", "bad (S k) later final xs ys zs = ys"])
         , ("LaterForgedSuccessor", 5617, "Refl", ["TypeFamilies"], equalityImports, package ++ sums ++ ["bad :: foreach (n :: Nat) -> foreach (m :: Nat) -> Add n (S m) :~: S (Add n m)", "bad Z right = Refl", "bad (S predecessor) later = Refl"])
@@ -4248,6 +4246,8 @@ runPackageSourceRejectChecks = do
         , ("OrdinaryArrowGiven", ["TypeFamilies", "FlexibleContexts"], [], ["ordinaryArrow :: forall value. value ~ (Int -> Int) => value -> Int -> Int", "ordinaryArrow f = f"])
         , ("LaterOrdinaryPattern", [], [], package ++ ["good :: foreach (n :: Nat) -> foreach (m :: Nat) -> Vec Int n -> Vec Int m -> Vec Int m", "good Z right VNil ys = ys", "good (S k) later xs ys = ys"])
         , ("ExistentialConstructor", [], [], declaration "forall a hidden. foreach (n :: Nat) -> Vec a n -> hidden -> PackedVec a")
+        , ("TwoRetainedPromotion", [], [], declaration "foreach (n :: Nat) -> foreach (m :: Nat) -> Vec a m -> PackedVec a" ++
+            ["type Good = ('PackVec 'Z 'Z 'VNil :: PackedVec Bool)"])
         , ("PatternNestedField", [], [], package ++ ["good :: PackedVec Int -> Int", "good (PackVec (S (S k)) xs) = 0", "good (PackVec _ _) = 1"])
         , ("MatrixNestedComplete", [], equalityImports, ["good :: foreach (n :: Nat) -> foreach (m :: Nat) -> Maybe (n :~: m)", "good Z Z = Just Refl", "good Z (S Z) = Nothing", "good Z (S (S right)) = Nothing", "good (S left) Z = Nothing", "good (S left) (S right) = Nothing"])
         , ("LocalSignatureAliasIndex", [], [], localSignatures ++ ["good :: Nat -> PackedVec Int", "good n = let m = n in let { xs :: Vec Int n; xs = localVector m } in PackVec n xs"])
@@ -4551,12 +4551,12 @@ runPackageSourceRejectChecks = do
                    ]
                 ++ declarations
     flagSensitiveCases =
-        [ ("PiOperandQuotedPiOperandCaptureRejected", (83605, "Template Haskell"), Just (28914, "bound at level 0"), ["TypeFamilies", "FlexibleContexts", "TemplateHaskell"], ["import Language.Haskell.TH (Q, Exp)"], ["bad :: Nat -> Q Exp", "bad k = [| let { keep :: forall value. value ~ (foreach (n :: Nat) -> (Vec Int k, Vec Bool n)) => value -> value; keep f = f } in (42 :: Int) |]"])
-        , ("PiVTAQuotationRuntimeCapture", (83605, "Template Haskell"), Just (28914, "bound at level 0"), ["TypeApplications", "TemplateHaskell"], ["import Language.Haskell.TH (Q, Exp)"], ["bad :: Nat -> Q Exp", "bad k = [| id @(Vec Int k) undefined |]"])
+        [ ("PiOperandQuotedPiOperandCaptureRejected", (28914, "bound at level 0"), Just (28914, "bound at level 0"), ["TypeFamilies", "FlexibleContexts", "TemplateHaskell"], ["import Language.Haskell.TH (Q, Exp)"], ["bad :: Nat -> Q Exp", "bad k = [| let { keep :: forall value. value ~ (foreach (n :: Nat) -> (Vec Int k, Vec Bool n)) => value -> value; keep f = f } in (42 :: Int) |]"])
+        , ("PiVTAQuotationRuntimeCapture", (28914, "bound at level 0"), Just (28914, "bound at level 0"), ["TypeApplications", "TemplateHaskell"], ["import Language.Haskell.TH (Q, Exp)"], ["bad :: Nat -> Q Exp", "bad k = [| id @(Vec Int k) undefined |]"])
         , ("LocalSignatureGlobalIndex", (25897, "localVector globalIndex"), Nothing, [], [], localSignatures ++ ["globalIndex :: Nat", "globalIndex = Z", "bad :: PackedVec Int", "bad = let { xs :: Vec Int globalIndex; xs = localVector globalIndex } in PackVec globalIndex xs"])
         , ("LocalSignatureUnderscoreNamedHole", (83605, "explicit signature"), Nothing, ["NamedWildCards", "PartialTypeSignatures"], [], localSignatures ++ ["bad :: Nat -> PackedVec Int", "bad _n = let { xs :: Vec Int _n; xs = localVector _n } in PackVec _n xs"])
-        , ("LocalSignatureTypedQuotation", (83605, "Template Haskell"), Just (28914, "bound at level 0"), ["TemplateHaskellQuotes"], ["import Language.Haskell.TH.Syntax (Code, Q)"], localSignatures ++ ["bad :: Nat -> Code Q (PackedVec Int)", "bad n = [|| let { xs :: Vec Int n; xs = localVector n } in PackVec n xs ||]"])
-        , ("LocalSignatureUntypedQuotation", (83605, "Template Haskell"), Just (28914, "bound at level 0"), ["TemplateHaskellQuotes"], ["import Language.Haskell.TH.Syntax (Exp, Q)"], localSignatures ++ ["bad :: Nat -> Q Exp", "bad n = [| let { xs :: Vec Int n; xs = localVector n } in PackVec n xs |]"])
+        , ("LocalSignatureTypedQuotation", (28914, "bound at level 0"), Just (28914, "bound at level 0"), ["TemplateHaskellQuotes"], ["import Language.Haskell.TH.Syntax (Code, Q)"], localSignatures ++ ["bad :: Nat -> Code Q (PackedVec Int)", "bad n = [|| let { xs :: Vec Int n; xs = localVector n } in PackVec n xs ||]"])
+        , ("LocalSignatureUntypedQuotation", (28914, "bound at level 0"), Just (28914, "bound at level 0"), ["TemplateHaskellQuotes"], ["import Language.Haskell.TH.Syntax (Exp, Q)"], localSignatures ++ ["bad :: Nat -> Q Exp", "bad n = [| let { xs :: Vec Int n; xs = localVector n } in PackVec n xs |]"])
         ]
     qualifiedPiExtensions = ["TypeFamilies", "FlexibleContexts", "ConstraintKinds", "AllowAmbiguousTypes", "ImpredicativeTypes"]
     declaration signature = ["data PackedVec a where", "  PackVec :: " ++ signature]

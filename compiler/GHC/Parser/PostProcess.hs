@@ -289,8 +289,9 @@ mkTySynonym loc lhs rhs antype aneq
                                  , tcdRhs = rhs })) }
 
 -- | Build a type synonym in a term-level @let@ or @where@ block. A bare type
--- variable on the left-hand side declares a lower-case local synonym. See
--- Note [Local type synonyms in let and where] in GHC.Rename.Bind.
+-- variable or wildcard on the left-hand side declares a lower-case or
+-- anonymous local synonym. See Note [Local type synonyms in let and where] in
+-- GHC.Rename.Bind.
 mkLocalTySynonym :: SrcSpan
                  -> LHsType GhcPs  -- LHS
                  -> LHsType GhcPs  -- RHS
@@ -302,6 +303,13 @@ mkLocalTySynonym loc (L _ (HsTyVar _ NotPromoted tv)) rhs antype aneq
   = return (L (EpAnn (spanAsAnchor loc) noAnn emptyComments)
               (SynDecl { tcdSExt = AnnSynDecl [] [] antype aneq
                        , tcdLName = tv, tcdTyVars = HsQTvs noExtField []
+                       , tcdFixity = Prefix
+                       , tcdRhs = rhs }))
+mkLocalTySynonym loc (L _ (HsWildCardTy (HoleVar (L hloc _)))) rhs antype aneq
+  = return (L (EpAnn (spanAsAnchor loc) noAnn emptyComments)
+              (SynDecl { tcdSExt = AnnSynDecl [] [] antype aneq
+                       , tcdLName = L hloc (mkUnqual tvName (fsLit "_"))
+                       , tcdTyVars = HsQTvs noExtField []
                        , tcdFixity = Prefix
                        , tcdRhs = rhs }))
 mkLocalTySynonym loc lhs rhs antype aneq = mkTySynonym loc lhs rhs antype aneq
@@ -4111,6 +4119,7 @@ addModifiersToDecl (L lMods mods') semis (L (EpAnn lDecl anns1 cs1) topDecl) = d
       TerminatingSig{}   -> forbidden decl
       TotalSig{}         -> forbidden decl
       PartialSig{}       -> forbidden decl
+      TrustedSig{}       -> forbidden decl
       CompleteMatchSig{} -> forbidden decl
     DefD x d@(DefaultDecl{defd_modifiers = mods'}) ->
       pure $ DefD x (d { defd_modifiers = mods ++ mods' })

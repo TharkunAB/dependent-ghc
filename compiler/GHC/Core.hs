@@ -44,7 +44,7 @@ module GHC.Core (
         ScopedDictResolution(..), projectUniqueClassDict, reachableClassPredArgs,
         nativeIndexedConArgs,
         nativeIndexedOperandSignature_maybe,
-        splitNativeIndexedConApp, isNativeConstructedGadtIndex,
+        splitNativeIndexedConApp, splitNativeRetainedConApp, isNativeConstructedGadtIndex,
         nativeFamilyConHead_maybe, nativeFamilyPromotedCon_maybe, isDataFamInstCoercion,
         containsIndexedConOperand, containsGeneralIndexedConOperand, containsRetainedCharLiteral,
         containsRetainedDataFamilyConOperand,
@@ -54,7 +54,8 @@ module GHC.Core (
         isStrictRetainedRecordDataAlt, isValidRetainedRecordWitnessFamily,
         isNativeIndexedDataAlt, splitNativeIndexedDataAlt, isNativeIndexedGadtCon,
         isNativeIndexedGadtFieldDomain, isNativeRetainedGadtFieldType, isNewtypeRetainedDomain,
-        isNativeIndexedOrdinaryCon, isNativeOpaqueOrdinaryCon, isNativeIndexedDiagonalCon,
+        isNativeIndexedOrdinaryCon, isNativeOpaqueOrdinaryCon, isNativeIndexedRetainedCon,
+        isNativeIndexedDiagonalCon,
         splitNativeIndexedPatternEvidence, nativeIndexedCon_maybe,
 
         mkBinds,
@@ -863,10 +864,10 @@ Case expressions are one of the more complicated elements of the Core
 language, and come with a number of invariants.  All of them should be
 checked by Core Lint.
 
-Experimental native algebraic alternatives can bind one virtual coercion variable
-after their ordinary fields. They require checked coverage and branch evidence.
-The ordinary optimizer remains gated. See Note [Native algebraic branch evidence]
-in GHC.Core.Lint.
+Native algebraic alternatives can bind one virtual coercion variable after
+their ordinary fields. They require checked coverage and branch evidence. The
+retained pipeline simplifies them; the ordinary optimizer does not. See
+Note [Native algebraic branch evidence] in GHC.Core.Lint.
 
 1. The list of alternatives may be empty;
    See Note [Empty case alternatives]
@@ -3452,6 +3453,11 @@ nativeIndexExprWith allow_conversions extra = go emptyVarEnv
            ; if nativeIndexArgKinds con tys [index]
              then Just (build field', mkPromotedDataConApp con (tys ++ [index]))
              else Nothing }
+      | Just (con, user_tys, body_args, mb_worker) <- splitNativeRetainedConApp expr
+      = do { (body_args', prom_body, field_indices) <- norm_retained_body env body_args
+           ; index <- nativeIndexedPromotedCon_maybe con user_tys prom_body
+           ; normal <- rebuild_retained_con env con user_tys body_args' field_indices mb_worker
+           ; return (normal, index) }
       | Just (con, tys, fields) <- splitNativeIndexedConApp expr
       , (builder, args) <- collectArgs expr
       = do { (fields', indices) <- unzip <$> traverse (go env) fields
@@ -3485,6 +3491,39 @@ nativeIndexExprWith allow_conversions extra = go emptyVarEnv
         range_fvs = tyCoVarsOfTypes (map snd (nonDetEltsUFM env))
         in_scope = mkInScopeSet (tyCoVarsOfCo delta `unionVarSet` range_fvs)
         subst = TyCoSubst.mkSubst in_scope (mapVarEnv fst env) emptyVarEnv emptyVarEnv
+
+    norm_retained_body _ [] = Just ([], [], [])
+    norm_retained_body env (Left co : rest) = do
+      let co' = subst_cast env co
+      guard (coercionRole co' == Nominal)
+      (bs, ps, fs) <- norm_retained_body env rest
+      return (Left co' : bs, mkCoercionTy co' : ps, fs)
+    norm_retained_body env (Right field : rest) = do
+      (field', idx) <- go env field
+      (bs, ps, fs) <- norm_retained_body env rest
+      return (Right field' : bs, idx : ps, idx : fs)
+
+    rebuild_retained_con env con user_tys body_args' field_indices mb_worker =
+      let runtime_args = map (either Coercion id) body_args'
+      in case mb_worker of
+           Nothing ->
+             let builder = fromMaybe (dataConWorkId con) (dataConWrapId_maybe con)
+             in Just (mkApps (Var builder) (map Type user_tys ++ runtime_args))
+           Just (univ_tys, eq_cos) -> do
+             let (_, _, specs, _, _, _) = dataConFullSig con
+                 field_pairs = [ (b, idx)
+                               | (Just b, idx) <- zip (dataConRepArgBinders con) field_indices ]
+                 inst_ty = instRetainedFieldType field_pairs
+                         . substTyWith (dataConUserTyVars con) user_tys
+                 expected_univs = map inst_ty (dataConResRepTyArgs con)
+                 eq_cos' = map (subst_cast env) eq_cos
+             guard (univ_tys `equalLength` expected_univs
+                    && and (zipWith eqType univ_tys expected_univs))
+             guard (specs `equalLength` eq_cos'
+                    && and (zipWith (\spec co -> coercionRole co == Nominal && isReflCo co
+                                                 && coercionLKind co `eqType` inst_ty (eqSpecType spec))
+                                    specs eq_cos'))
+             return (mkConApp con (map Type univ_tys ++ runtime_args ++ map Coercion eq_cos'))
 
 {- Note [Checked native index beta exposure]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -3594,7 +3633,8 @@ nativeIndexArgKinds con tys indices
 -- See Note [Indexed GADT constructor operands].
 nativeIndexedConArgs :: DataCon -> [Type] -> Maybe ([CoreExpr], [Type])
 nativeIndexedConArgs con params
-  | Just (exs, eqs, fields) <- nativeIndexedOperandSignature_maybe con
+  | not (dataConHasLateEvidence con)
+  , Just (exs, eqs, fields) <- nativeIndexedOperandSignature_maybe con
   , params `equalLength` user_tvs
   , and [typeKind ty `eqType` inst (tyVarKind tv) | (tv, ty) <- zip user_tvs params]
   , Just ex_args <- traverse (`lookup` zip user_tvs params) exs
@@ -3613,19 +3653,26 @@ nativeIndexedOperandSignature_maybe :: DataCon
 nativeIndexedOperandSignature_maybe con
   | (_, exs, eqs, [], fields, _) <- dataConFullSig con
   , let tc = dataConTyCon con
+        tele = dataConTeleBndrs con
   , not (null eqs) || not (null exs)
     || ((any (not . tcIsLiftedTypeKind . tyVarKind) (tyConTyVars tc)
          || any (\dc -> case dataConFullSig dc of
                           (_, d_exs, d_eqs, _, _, _) -> not (null d_eqs) || not (null d_exs))
                 (tyConDataCons tc))
         && not (isNativeIndexGenericTyCon tc))
+    || isNativeOpaqueOrdinaryCon con
+    || (isNativeIndexedRetainedCon con && dataConHasLateEvidence con)
   , null (dataConStupidTheta con)
   , isVanillaAlgTyCon tc, isBoxedDataTyCon tc
-  , not (isTypeDataCon con), null (dataConRepArgBinders con)
+  , not (isTypeDataCon con)
+  , null (dataConRepArgBinders con)
+    || isNativeOpaqueOrdinaryCon con
+    || (isNativeIndexedRetainedCon con && dataConHasLateEvidence con)
   , all (\(Scaled mult ty) -> (isOneTy mult || isManyTy mult) && isNativeOpaqueValueType ty) fields
   , not (any isBanged (dataConImplBangs con))
-  , dataConRepArity con == length eqs + length fields
+  , dataConRepArity con == length eqs + length tele + length fields
   , all isTyVar exs
+  , all (isCoVar . ctb_var) tele
   = Just (exs, eqs, fields)
   | otherwise = Nothing
 
@@ -3691,6 +3738,24 @@ mapNativeIndexWithNatural mk_natural subst expr
       , Just _ <- nativeFamilyPromotedCon_maybe con tys fields
       = do { values <- traverse from_index fields
            ; pure (Cast (mkConApp con (prefix ++ values)) cast) }
+      | Just con <- isPromotedDataCon_maybe tc
+      , isNativeIndexedRetainedCon con, dataConHasLateEvidence con
+      , Just rest_args <- stripPromotedDataConMatchabilityArgs con args
+      , let (params, body_args) = splitAt (length (dataConUserTyVars con)) rest_args
+      , Just _ <- nativeIndexedPromotedCon_maybe con params body_args
+      = do { let rebuild_arg ty
+                   | Just co <- isCoercionTy_maybe ty = Just (Coercion co)
+                   | otherwise                        = from_index ty
+           ; values <- traverse rebuild_arg body_args
+           ; let (_, _, specs, _, _, _) = dataConFullSig con
+                 field_indices = [ty | ty <- body_args, not (isCoercionTy ty)]
+                 field_pairs = [ (b, idx)
+                               | (Just b, idx) <- zip (dataConRepArgBinders con) field_indices ]
+                 inst_ty = instRetainedFieldType field_pairs
+                         . substTyWith (dataConUserTyVars con) params
+                 univ_tys = map inst_ty (dataConResRepTyArgs con)
+                 eq_cos = [Coercion (mkNomReflCo (inst_ty (eqSpecType spec))) | spec <- specs]
+           ; return (mkConApp con (map Type univ_tys ++ values ++ eq_cos)) }
       | Just con <- isPromotedDataCon_maybe tc
       , Just rest_args <- stripPromotedDataConMatchabilityArgs con args
       , let (params, fields) = splitAt (length (dataConUserTyVars con)) rest_args
@@ -4149,23 +4214,104 @@ sameNativeConPrefixArg (Coercion co) (Coercion expected)
     coercionRKind co `eqType` coercionRKind expected
 sameNativeConPrefixArg _ _ = False
 
+-- | Read a saturated retained late-evidence constructor application in wrapper
+-- or worker form, preserving interleaved post-field equality coercions and
+-- trailing EqSpec coercions.
+splitNativeRetainedConApp
+  :: CoreExpr
+  -> Maybe (DataCon, [Type], [Either Coercion CoreExpr], Maybe ([Type], [Coercion]))
+splitNativeRetainedConApp expr = case collectArgs expr of
+  (Var builder, args)
+    | Just con <- isDataConWrapId_maybe builder
+    , isNativeIndexedRetainedCon con, dataConHasLateEvidence con
+    , let user_tvs = dataConUserTyVars con
+          (type_args, rest) = splitAt (length user_tvs) args
+    -> do { user_tys <- traverse type_arg type_args
+          ; guard (user_tys `equalLength` user_tvs)
+          ; guard (and [typeKind ty `eqType` substTyWith user_tvs user_tys (tyVarKind tv)
+                       | (tv, ty) <- zip user_tvs user_tys])
+          ; body_args <- split_body con rest
+          ; return (con, user_tys, body_args, Nothing) }
+    | Just con <- isDataConWorkId_maybe builder
+    , isNativeIndexedRetainedCon con, dataConHasLateEvidence con
+    , let (univs, _, specs, _, fields, _) = dataConFullSig con
+          tele = dataConTeleBndrs con
+          (type_args, rest) = splitAt (length univs) args
+          (body_raw, eq_raw) = splitAt (length fields + length tele) rest
+    -> do { univ_tys <- traverse type_arg type_args
+          ; guard (univ_tys `equalLength` univs)
+          ; let user_tvs = dataConUserTyVars con
+          ; user_tys <- traverse (`lookup` zip univs univ_tys) user_tvs
+          ; guard (and [typeKind ty `eqType` substTyWith user_tvs user_tys (tyVarKind tv)
+                       | (tv, ty) <- zip user_tvs user_tys])
+          ; body_args <- split_body con body_raw
+          ; eq_cos <- traverse co_arg eq_raw
+          ; guard (eq_cos `equalLength` specs)
+          ; return (con, user_tys, body_args, Just (univ_tys, eq_cos)) }
+  _ -> Nothing
+  where
+    type_arg (Type ty) = Just ty
+    type_arg _         = Nothing
+
+    co_arg (Coercion co) = Just co
+    co_arg _             = Nothing
+
+    split_body con = go 0 (dataConTeleBndrs con) (dataConOrigArgTys con)
+      where
+        go pos (ConTeleBndr after _ _ : tl) fs (Coercion co : rest)
+          | after <= pos = (Left co :) <$> go pos tl fs rest
+        go pos tl (_ : fs) (arg : rest)
+          | not (isTyCoArg arg) = (Right arg :) <$> go (pos + 1) tl fs rest
+        go _ [] [] [] = Just []
+        go _ _  _  _  = Nothing
+
 -- | Check the erased arguments and value indices in the promoted telescope.
 nativeIndexedPromotedCon_maybe :: DataCon -> [Type] -> [Type] -> Maybe Type
-nativeIndexedPromotedCon_maybe con tys fields = do
-  (_, domains) <- nativeIndexedConArgs con tys
-  guard (fields `equalLength` domains)
-  guard (and (zipWith sameNativeIndexDomain (map typeKind fields) domains))
-  let promoted = promoteDataCon con
-      user_vars = dataConUserTyVars con
-      all_args = promotedDataConMatchabilityArgs con ++ tys ++ fields
-  result <- foldM apply (tyConKind promoted) all_args
-  guard (sameNativeIndexDomain result (substTyWith user_vars tys (dataConOrigResTy con)))
-  return (mkTyConApp promoted all_args)
+nativeIndexedPromotedCon_maybe con tys fields
+  | isNativeIndexedRetainedCon con, dataConHasLateEvidence con = do
+      let user_vars = dataConUserTyVars con
+      guard (tys `equalLength` user_vars)
+      guard (and [typeKind ty `eqType` substTyWith user_vars tys (tyVarKind tv)
+                 | (tv, ty) <- zip user_vars tys])
+      field_indices <- check_retained_body 0 (dataConTeleBndrs con) (dataConOrigArgTys con) fields
+      let field_pairs = [ (b, idx)
+                        | (Just b, idx) <- zip (dataConRepArgBinders con) field_indices ]
+          promoted = promoteDataCon con
+          all_args = promotedDataConMatchabilityArgs con ++ tys ++ fields
+      result <- foldM apply (tyConKind promoted) all_args
+      let expected_res = instRetainedFieldType field_pairs
+                           (substTyWith user_vars tys (dataConOrigResTy con))
+      guard (sameNativeIndexDomain result expected_res)
+      return (mkTyConApp promoted all_args)
+  | otherwise = do
+      (_, domains) <- nativeIndexedConArgs con tys
+      guard (fields `equalLength` domains)
+      guard (all (isNativeOpaqueValueType . typeKind) fields)
+      guard (not (null (dataConRepArgBinders con))
+             || and (zipWith sameNativeIndexDomain (map typeKind fields) domains))
+      let promoted = promoteDataCon con
+          user_vars = dataConUserTyVars con
+          all_args = promotedDataConMatchabilityArgs con ++ tys ++ fields
+      result <- foldM apply (tyConKind promoted) all_args
+      guard (sameNativeIndexDomain result (substTyWith user_vars tys (dataConOrigResTy con)))
+      return (mkTyConApp promoted all_args)
   where
     apply kind arg = do
       (_, binder, _) <- splitPiTy_maybe kind
       guard (typeKind arg `eqType` piTyBinderType binder)
       return (piResultTy kind arg)
+
+    check_retained_body pos (ConTeleBndr after _ _ : tl) fs (arg : rest)
+      | after <= pos
+      , Just co <- isCoercionTy_maybe arg
+      , coercionRole co == Nominal
+      = check_retained_body pos tl fs rest
+    check_retained_body pos tl (_ : fs) (arg : rest)
+      | not (isCoercionTy arg)
+      , isNativeOpaqueValueType (typeKind arg)
+      = (arg :) <$> check_retained_body (pos + 1) tl fs rest
+    check_retained_body _ [] [] [] = Just []
+    check_retained_body _ _  _  _  = Nothing
 
 -- | Check the indexed GADT shapes that can be reified as retained operands.
 nativeIndexedOperandSpec_maybe :: DataCon -> Maybe EqSpec
@@ -4344,12 +4490,15 @@ isNativeIndexedGadtCon :: DataCon -> Bool
 isNativeIndexedGadtCon = isJust . nativeIndexedGadtSpecs_maybe
 
 -- | Test whether a type is an indexed GADT domain whose constructors
--- all satisfy 'isNativeIndexedGadtCon'.
+-- all satisfy 'isNativeIndexedGadtCon'. A domain with a retained constructor
+-- does not qualify. See Note [Opaque evidence for retained constructors] in
+-- GHC.Core.DataCon.
 isNativeIndexedGadtFieldDomain :: Type -> Bool
 isNativeIndexedGadtFieldDomain ty
   | isNativeIndexedFieldDomain ty
   , TyConApp tc _ <- coreFullView ty
-  = all isNativeIndexedGadtCon (tyConDataCons tc)
+  , let cons = tyConDataCons tc
+  = all (null . dataConRepArgBinders) cons && all isNativeIndexedGadtCon cons
   | otherwise = False
 
 -- | Check the domain of a retained constructor field, enforcing
@@ -4405,7 +4554,8 @@ isNativeIndexedOrdinaryCon con
   | (_, [], [], [], _, _) <- dataConFullSig con = isNativeIndexedGadtCon con
   | otherwise = False
 
--- | Separate the ordinary GADT equalities from the virtual branch proof.
+-- | Separate the ordinary GADT equalities (and any post-field equality
+-- coercions of a retained constructor) from the virtual branch proof.
 -- Reject empty evidence lists and lists whose shape or CoVar binders cannot
 -- hold the trailing proof before inspecting the constructor family.
 -- See Note [Native indexed branch evidence].
@@ -4413,7 +4563,9 @@ splitNativeIndexedPatternEvidence :: DataCon -> [Var] -> Maybe ([Var], Var)
 splitNativeIndexedPatternEvidence _ [] = Nothing
 splitNativeIndexedPatternEvidence con dicts
   | (_, _, specs, [], _, _) <- dataConFullSig con
-  , (eqs, [proof]) <- splitAtList specs dicts
+  , let tele = dataConTeleBndrs con
+  , all (isCoVar . ctb_var) tele
+  , (eqs, [proof]) <- splitAt (length tele + length specs) dicts
   , isCoVar proof
   , all isCoVar eqs
   , isJust (nativeIndexedGadtSpecs_maybe con)
@@ -4421,33 +4573,51 @@ splitNativeIndexedPatternEvidence con dicts
   | otherwise = Nothing
 
 -- | Reconstruct the promoted constructor from the ordinary alternative binders.
--- See Note [Native indexed branch evidence].
+-- See Note [Native indexed branch evidence] and
+-- Note [Opaque evidence for retained constructors] in GHC.Core.DataCon.
 nativeIndexedCon_maybe :: Type -> DataCon -> [Var] -> Maybe Type
 nativeIndexedCon_maybe domain con binders
   | TyConApp tc args <- coreFullView domain
   , tc == dataConTyCon con
   , (univs, exs, specs, [], orig_args, _) <- dataConFullSig con
-  , let (existentials, remaining) = splitAtList exs binders
-        (equalities, fields) = splitAtList specs remaining
+  , let tele = dataConTeleBndrs con
+        (existentials, remaining) = splitAtList exs binders
   , univs `equalLength` args, exs `equalLength` existentials
-  , specs `equalLength` equalities
-  , fields `equalLength` orig_args
   , all isTyVar existentials
-  , all isCoVar equalities
   , isJust (nativeIndexedGadtSpecs_maybe con)
   , isNativeOpaqueValueType domain
+  , Just (equalities, fields, body_args) <-
+      if dataConHasLateEvidence con
+      then do
+        let (interleaved, eqs) = splitAt (length orig_args + length tele) remaining
+        (fs, bargs) <- uninterleave 0 tele interleaved
+        return (eqs, fs, bargs)
+      else do
+        let (eqs, fs) = splitAtList specs remaining
+        guard (all isNativeOpaqueValueId fs)
+        return (eqs, fs, map TermVarTy fs)
+  , specs `equalLength` equalities
+  , fields `equalLength` orig_args
+  , all isCoVar equalities
   , let params = zip univs args
         substitution = params ++ zip exs (mkTyVarTys existentials)
-        instantiate = substTyWith (map fst substitution) (map snd substitution)
+        field_pairs = [ (template, TermVarTy actual)
+                      | (Just template, actual) <- zip (dataConRepArgBinders con) fields ]
+        instantiate ty = instRetainedFieldType field_pairs $
+                         substTyWith (map fst substitution) (map snd substitution) ty
   , all (\tv -> all (not . anyFreeVarsOfType (== tv) . varType) (univs ++ exs))
         (map eqSpecTyVar specs)
   , and (zipWith (\tv actual -> instantiate (varType tv) `eqType` varType actual) exs existentials)
   , Just con_args <- traverse (`lookup` substitution) (dataConUserTyVars con)
   , Just refinements <- traverse (check_equality params instantiate) (zip specs equalities)
-  , all isNativeOpaqueValueId fields
-  , and (zipWith (\field (Scaled _ ty) -> varType field `eqType` instantiate ty)
-                 fields (dataConOrigArgTys con))
-  , let constructor = mkPromotedDataConApp con (con_args ++ map TermVarTy fields)
+    -- Walk the binders of the promoted constructor. Each field binder takes
+    -- the actual field (and each telescope CoVar takes its CoercionTy), so a
+    -- later binder sees the actual earlier fields and equalities.
+    -- See Note [Opaque evidence for retained constructors] in GHC.Core.DataCon.
+  , let promoted = promoteDataCon con
+        promoted_args = promotedDataConMatchabilityArgs con ++ con_args ++ body_args
+  , Just con_kind <- foldM apply_binder (tyConKind promoted) promoted_args
+  , let constructor = mkTyConApp promoted promoted_args
         param_cos = [fromMaybe (mkNomReflCo ty) (lookup tv refinements) | (tv, ty) <- params]
   , Just (expected_dom, kind_co) <- case tyConDataFamInstSig_maybe tc of
       Just (fam_tc, fam_pats, fam_ax)
@@ -4459,10 +4629,27 @@ nativeIndexedCon_maybe domain con binders
         | otherwise -> Nothing
       Nothing -> Just (domain, mkTyConAppCo Nominal tc param_cos)
   , coercionLKind kind_co `eqType` expected_dom
-  , coercionRKind kind_co `eqType` typeKind constructor
+  , coercionRKind kind_co `eqType` con_kind
   = Just (mkCastTy constructor (mkSymCo kind_co))
   | otherwise = Nothing
   where
+    uninterleave pos (ConTeleBndr after _ _ : tl) (b : bs)
+      | after == pos = do
+          guard (isCoVar b)
+          (fs, args) <- uninterleave pos tl bs
+          return (fs, mkCoercionTy (mkCoVarCo b) : args)
+    uninterleave pos tl (b : bs) = do
+      guard (isNativeOpaqueValueId b)
+      (fs, args) <- uninterleave (pos + 1) tl bs
+      return (b : fs, TermVarTy b : args)
+    uninterleave _ [] [] = Just ([], [])
+    uninterleave _ _  _  = Nothing
+
+    apply_binder kind arg = do
+      (_, binder, _) <- splitPiTy_maybe kind
+      guard (typeKind arg `eqType` piTyBinderType binder)
+      return (piResultTy kind arg)
+
     check_equality params instantiate (spec, equality)
       | let refined = eqSpecTyVar spec
       , Just actual <- lookup refined params

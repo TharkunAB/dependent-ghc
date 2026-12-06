@@ -58,7 +58,7 @@ instance PairOp Nat where
   badOp  _ = error "partial"
 
 polyPair :: PairOp a => a -> Nat
-polyPair x = goodOp x
+polyPair x = badOp x
 
 useLoop :: BadLoop -> Nat
 useLoop x = sz x

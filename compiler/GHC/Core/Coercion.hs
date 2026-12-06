@@ -448,7 +448,9 @@ decomposePiCosK orig_co (Pair orig_k1 orig_k2) orig_args
         --      res_co :: t1[ty |> arg_co / a] ~ t2[ty / b]
       = let arg_co  = mkSelCo (SelForAll SelKind) (mkSymCo co)
             res_co  = mkInstCo co (mkGReflLeftCo Nominal ty arg_co)
-            subst1' = extendTCvSubst subst1 a (ty `CastTy` arg_co)
+            -- 'a' can be a coercion binder; see (EQ5) in
+            -- Note [Respecting definitional equality] in GHC.Core.TyCo.Rep.
+            subst1' = extendTCvSubst subst1 a (ty `mkCastTy` arg_co)
             subst2' = extendTCvSubst subst2 b ty
         in
         go (arg_co : acc_arg_cos) (subst1', t1) res_co (subst2', t2) tys

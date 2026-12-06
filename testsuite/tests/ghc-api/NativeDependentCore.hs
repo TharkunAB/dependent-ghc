@@ -34,7 +34,7 @@ import GHC.Core.TyCo.FVs (isInjectiveInType, tyCoVarsOfCo, tyCoVarsOfType)
 import GHC.Core.TyCo.Rep (Coercion (..), CoSel (..), ForAllSel (..), FunSel (..), Scaled (..), TyLit (..), Type (..))
 import qualified GHC.Core.TyCo.Subst as Subst
 import GHC.Core.TyCo.Tidy (tidyTopType)
-import GHC.Core.TyCon (AlgTyConFlav (VanillaAlgTyCon), FamTyConFlav (..), Injectivity (..), PromDataConInfo (NoPromInfo), NativeDomainShape (NativeInvalidDomain), TyCon, mkAlgTyCon, mkAnonTyConBinder, mkNamedTyConBinder, mkDataTyConRhs, mkFamilyTyCon, mkSynonymTyCon, mkTyConKind, mkTyConKindWithMatchability, newTyConCo, setTyConNativeDomainShape, tyConDataCons, tyConNativeDomainShape, tyConSingleDataCon)
+import GHC.Core.TyCon (AlgTyConFlav (VanillaAlgTyCon), FamTyConFlav (..), Injectivity (..), PromDataConInfo (NoPromInfo), NativeDomainShape (NativeInvalidDomain), TyCon, mkAlgTyCon, mkAnonTyConBinder, mkNamedTyConBinder, mkDataTyConRhs, mkFamilyTyCon, mkSynonymTyCon, mkTyConKind, mkTyConKindWithMatchability, newTyConCo, setTyConNativeDomainShape, tyConDataCons, tyConKind, tyConNativeDomainShape, tyConSingleDataCon)
 import GHC.Core.Type
 import GHC.Core.Unfold.Make (mkCoreUnfolding)
 import GHC.Core.Unify (BindFlag (..), MaybeApartReason (..), UnifyResultM (..), alwaysBindFam, alwaysBindTv, ruleMatchTyKiX, tcMatchRetainedTyX_BM, tcMatchTy, tcMatchTyKi, tcMatchTyX_BM, tcMatchTys, tcUnifyTysFG)
@@ -2768,25 +2768,63 @@ runIfaceChecks libdir = runGhc (Just libdir) $ do
         uncached <- restore [uncachedIndex] (IfaceTermVar (mkIfLclName (fsLit "uncached_domain_index")))
         checkType dflags "absent raw view retains typed Bool eligibility" (TermVarTy uncachedIndex) uncached
         promotionMessages <- newIORef []
-        temporaryTypes <- newIORef (mkTypeEnv [AConLike (RealDataCon firstParameterizedCon)])
-        let promotionModule = nameModule (dataConName firstParameterizedCon)
-            promotionEnv =
-                env
-                    { hsc_logger = pushLogHook (\_ _ _ _ message -> modifyIORef' promotionMessages (showSDoc dflags message :)) (hsc_logger env)
-                    , hsc_type_env_vars = KnotVars [promotionModule] (\modu -> if modu == promotionModule then Just temporaryTypes else Nothing)
-                    }
-            promotedType = IfaceTyConApp (IfaceTyCon (dataConName firstParameterizedCon) (mkIfaceTyConInfo IsPromoted IfaceNormalTyCon)) IA_Nil
-        promotion <-
-            try @IOEnvFailure
-                $ initIfaceCheck (text "retained promotion test") promotionEnv
-                $ initIfaceLcl promotionModule (text "retained promotion test") NotBoot
-                $ tcIfaceExpr (IfaceType promotedType)
+        let promoteImported con = do
+                writeIORef promotionMessages []
+                temporaryTypes <- newIORef (mkTypeEnv [AConLike (RealDataCon con)])
+                let promotionModule = nameModule (dataConName con)
+                    promotionEnv =
+                        env
+                            { hsc_logger = pushLogHook (\_ _ _ _ message -> modifyIORef' promotionMessages (showSDoc dflags message :)) (hsc_logger env)
+                            , hsc_type_env_vars = KnotVars [promotionModule] (\modu -> if modu == promotionModule then Just temporaryTypes else Nothing)
+                            }
+                    promotedType = IfaceTyConApp (IfaceTyCon (dataConName con) (mkIfaceTyConInfo IsPromoted IfaceNormalTyCon)) IA_Nil
+                try @IOEnvFailure
+                    $ initIfaceCheck (text "retained promotion test") promotionEnv
+                    $ initIfaceLcl promotionModule (text "retained promotion test") NotBoot
+                    $ tcIfaceExpr (IfaceType promotedType)
+        -- Each retained field becomes a named binder, and the payload kind
+        -- mentions both of them. See Note [Promoting retained constructors]
+        -- in GHC.Core.DataCon.
+        promotion <- promoteImported firstParameterizedCon
         case promotion of
+            Right (Type (TyConApp promoted [])) -> do
+                let kindVar n occurrence = mkTyVar (mkSystemName (unique n) (mkTyVarOcc occurrence))
+                    parameterVar = kindVar 2890 "a" liftedTypeKind
+                    leftVar = kindVar 2891 "left" boolTy
+                    rightVar = kindVar 2892 "right" boolTy
+                    selfEquality v = mkTyConApp eqTyCon [boolTy, mkTyVarTy v, mkTyVarTy v]
+                    payloadVar =
+                        kindVar 2893 "payload" $
+                            mkFunctionType unmatchableDataConTy ManyTy (selfEquality leftVar) $
+                                mkFunctionType unmatchableDataConTy ManyTy (selfEquality rightVar) (mkTyVarTy parameterVar)
+                    expected =
+                        mkTyConKind
+                            [ mkNamedTyConBinder Specified parameterVar
+                            , mkNamedTyConBinder Required leftVar
+                            , mkNamedTyConBinder Required rightVar
+                            , mkAnonTyConBinder payloadVar
+                            ]
+                            (mkTyConApp firstParameterized [mkTyVarTy parameterVar])
+                checkType dflags "imported constructor with two retained fields promotes" expected (tyConKind promoted)
+            Right _ -> fail "FAIL: imported promotion has the wrong shape"
             Left _ -> do
                 diagnostics <- unlines <$> readIORef promotionMessages
-                check ("imported retained constructor rejects promotion; diagnostic: " ++ diagnostics) $
+                fail ("FAIL: imported constructor with two retained fields was not promoted; diagnostic: " ++ diagnostics)
+        -- A strict positional field stays unpromotable.
+        let strictPayload con =
+                con
+                    { ifConStricts = [IfNoBang, IfNoBang, IfStrict]
+                    , ifConSrcStricts = [IfSrcBang NoSrcUnpack NoSrcStrict, IfSrcBang NoSrcUnpack NoSrcStrict, IfSrcBang NoSrcUnpack SrcStrict]
+                    }
+        strictParameterized <- restorePackage env =<< roundtrip MaximumCompression (changePackage strictPayload parameterized)
+        forcePackage strictParameterized
+        strictPromotion <- promoteImported (tyConSingleDataCon strictParameterized)
+        case strictPromotion of
+            Left _ -> do
+                diagnostics <- unlines <$> readIORef promotionMessages
+                check ("imported retained constructor with a strict field rejects promotion; diagnostic: " ++ diagnostics) $
                     "This retained constructor has no supported promoted field telescope." `isInfixOf` diagnostics
-            Right _ -> fail "FAIL: imported retained constructor was promoted"
+            Right _ -> fail "FAIL: imported retained constructor with a strict field was promoted"
         ordinary <- restorePackage env =<< roundtrip NormalCompression (tyThingToIfaceDecl (ATyCon boolTyCon))
         forcePackage ordinary
         check "ordinary constructor interface has no retained metadata" (all (null . dataConRepArgBinders) (tyConDataCons ordinary))

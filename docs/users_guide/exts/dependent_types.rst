@@ -431,18 +431,22 @@ the kind of that index. For example, the result index here has kind
 
 Write a type pattern at the binder's position. For ``forall a.`` that
 pattern is ``@a``. For a required ``forall a ->`` the pattern is ``a``.
-A result index can also be the late type variable itself when
-earlier result equalities relate the two kinds. For example, the
-result here refines its first index to the retained ``n``. That
-equality relates the kinds of the second index::
+A result index can also be a late type variable or a monotype mentioning
+a late type variable when earlier result equalities relate the two kinds
+by nominal lifting. For example, the result here refines its first index
+to the retained ``n``. That equality relates the kinds of the second
+index::
 
     type At :: forall (n :: Nat) -> Fin n -> Type
     data At n i where
       At :: foreach (n :: Nat) -> forall (i :: Fin n) -> At n i
 
+    type AtM :: forall (n :: Nat) -> Maybe (Fin n) -> Type
+    data AtM n m where
+      AtM :: foreach (n :: Nat) -> forall (i :: Fin n) -> AtM n (Just i)
+
 GHC binds both result proofs after ``n`` and ``i`` in the worker.
-This transport is limited to direct late type variables as result
-indices. The pattern-match checker can miss redundant or inaccessible
+The pattern-match checker can miss redundant or inaccessible
 branches that it could identify with a transported result equality.
 It can also report an incomplete match if that equality would rule
 out a constructor. GHCi inspects the pointer fields of these
@@ -462,13 +466,20 @@ impossible constructor combinations without writing absurd clauses. GHC checks
 pattern coverage and redundancy with the standard warnings
 (:ghc-flag:`-Wincomplete-patterns` and :ghc-flag:`-Woverlapping-patterns`), as
 for any other function. A missing equation makes the function partial; it is
-not an error. GHC rejects guards on retained constructor equations::
+not an error. A retained constructor equation can have guards. The
+pattern-match checker decides coverage. For example::
 
     fromListExact :: foreach (n :: Nat) -> [a] -> Maybe (Vec a n)
     fromListExact Z     []       = Just VNil
     fromListExact Z     (_ : _)  = Nothing
     fromListExact (S _) []       = Nothing
     fromListExact (S n) (x : xs) = VCons x <$> fromListExact n xs
+
+    fillIf :: foreach (n :: Nat) -> Bool -> Vec Int n
+    fillIf Z     _ = VNil
+    fillIf (S m) b
+      | b         = VCons 1 (fillIf m b)
+      | otherwise = VCons 0 (fillIf m b)
 
 An equation can omit a combination of constructors when a later argument has
 no possible constructors for it. The later argument must have a constructor
@@ -490,8 +501,9 @@ function-application scrutinee) when GHC checks the result type, and refine
 referenced local bindings whose types mention that index. Dependent ``case``
 branches accept flat and nested constructor patterns and catch-all ``_``
 fallback rows. A ``case`` can omit a constructor that the context refutes, such
-as ``Z`` after a match on a ``VCons`` of type ``Vec n a``. GHC rejects guards
-and Template Haskell quotations in dependent ``case`` expressions.
+as ``Z`` after a match on a ``VCons`` of type ``Vec n a``. Branches can have
+guards. GHC rejects Template Haskell quotations in dependent ``case``
+expressions.
 
 Calls to ``foreach`` functions accept constructor arguments with fields
 (including ``S n``, ``S (S n)``, and indexed or existential GADT constructors),
@@ -653,8 +665,6 @@ change. GHC does not yet implement these parts of draft #473:
   expressions in types.
 - The ``@Pack`` form in expressions and patterns, and ``(/\#)``. Write
   ``Pack @w`` to give a witness.
-
-Of draft #523, GHC does not yet implement wildcards in local synonyms.
 
 Term promotion, large eliminations, and compile-time evaluation
 ---------------------------------------------------------------
@@ -1020,9 +1030,11 @@ during type checking::
     evenSum :: Prelude.odd (Prelude.sum '[2, 3, 5]) :~: 'False
     evenSum = Refl
 
-``base`` publishes checked character equations for ``Data.Char.toUpper``, so an
-exported constraint such as ``(Data.Char.toUpper c ~ uc, KnownChar uc)`` also
-reduces on concrete character arguments in downstream ``Haskell2010`` modules.
+A closed call of ``Data.Char.toUpper``, ``toLower``, ``isDigit`` or ``isSpace``
+reduces, as in ``toUpper 'x' :~: 'X'``. ``base`` publishes no checked equations
+for these functions. So an open call does not reduce. For example,
+``(toUpper c ~ uc, KnownChar uc)`` has no ``KnownChar`` instance for a known
+``c`` that arrives later, and an open call with a Given reports GHC-05617.
 Safe Haskell rejects closed bytecode execution during type checking.
 
 A call that GHC cannot reduce stays an opaque type that is equal only to
@@ -1250,7 +1262,7 @@ pragma, it reduces to ``Succ (Succ Zero)``.
       eval TT          = TTVal
 
   Mutually recursive functions over such types, such as a separate ``apply``,
-  are not supported yet.
+  work when each function has the pragma.
 - Without :extension:`DependentTypes`, GHC does not know the pragma. It warns
   under :ghc-flag:`-Wunrecognised-pragmas` and ignores it.
 
@@ -1556,8 +1568,9 @@ Under :extension:`DependentTypes`, two per-binding pragmas complement
     that recorded no verdicts, or of a ``{-# SOURCE #-}`` import, makes
     the caller ``unknown``. A function whose result is a type is
     ``total`` when GHC certifies its equations for use in types, because
-    the certification checks that they terminate. Instances are not checked
-    yet, so a binding that uses one is ``unknown``. The check does not check
+    the certification checks that they terminate. GHC checks instance
+    methods like other bindings. A binding that calls a method of an instance
+    that is not total is ``unknown``. The check does not check
     productivity: ``ones = 1 : ones`` is ``unknown``.
 
 .. ghc-flag:: -ferase-total-proofs

@@ -5,9 +5,10 @@ import Data.Kind (Type)
 
 data Nat = Z | S Nat
 data Fin (n :: Nat) where
-  FS :: Fin n -> Fin (S n)
+  FZ :: forall n. Fin (S n)
 
--- Transport is restricted to a late binder as the full result index.
-type At :: forall (n :: Nat) -> Fin n -> Type
-data At n i where
-  At :: foreach (n :: Nat) -> forall (i :: Fin n) -> At (S n) (FS i)
+-- Kind transport across a retained index requires a late type binder in the
+-- transported argument; a ground constructor FZ with no late binder is rejected.
+type AtFZ :: forall (n :: Nat) -> Fin n -> Type
+data AtFZ n i where
+  AtFZ :: foreach (m :: Nat) -> AtFZ (S m) FZ

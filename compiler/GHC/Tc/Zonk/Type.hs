@@ -1717,8 +1717,9 @@ zonk_pat p@(ConPat { pat_con = L con_loc con
                    ; pure (binds', wrapper, args', []) }
             _ | not (null ordered_binds), PrefixCon x pats <- args ->
                 do { binds' <- zonkTcEvBinds binds
+                   ; wrapper' <- zonkCoFn wrapper
                    ; (pats', scopes) <- zonkOrderedConPats 0 pats ordered_binds
-                   ; pure (binds', wrapper, PrefixCon x pats', scopes) }
+                   ; pure (binds', wrapper', PrefixCon x pats', scopes) }
             RealDataCon dc | dataConHasTrailingContext dc ->
               do { wrapper' <- zonkCoFn wrapper
                  ; args' <- zonkConStuff args

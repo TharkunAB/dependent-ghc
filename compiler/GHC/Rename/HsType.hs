@@ -225,6 +225,8 @@ rnWithRetainedAliases bound_names partial_error free_vars syntax action
            do { level <- getThLevel
               ; case level of
                   Comp -> return ()
+                  UntypedBrack{} -> return ()
+                  TypedBrack{} -> return ()
                   _ -> failWithTc $ TcRnRetainedQuantificationError RetainedStaging
               ; partial_sigs <- xoptM LangExt.PartialTypeSignatures
               ; (wildcards, _) <- partition_nwcs free_vars
@@ -452,6 +454,7 @@ rnRetainedTelescope env rn_body bndrs body
        ; case level of
            Comp -> pure ()
            UntypedBrack{} -> pure ()
+           TypedBrack{} -> pure ()
            _ -> failWithTc $ TcRnRetainedQuantificationError RetainedStaging
        ; when (null bndrs) $
            failWithTc $ TcRnRetainedQuantificationError RetainedBinderCount
@@ -1453,12 +1456,6 @@ rnHsTyKi env (XHsType let_ty@(HsTypeLet (let_kw, _) _ _ binds result)) = do
           rhs_fvs `plusFN` body_fvs)
 
 rnHsTyKi env (XHsType (HsTypeLetProductCheck con arity rhs)) = do
-  level <- getThLevel
-  case level of
-    UntypedBrack{} -> setSrcSpanA (getLoc con) $
-      failWithTc (mkTcRnUnknownMessage (mkPlainError []
-        (text "Constructor patterns in type lets are not supported in quotations.")))
-    _ -> pure ()
   con' <- lookupLocatedOccRn WL_Constructor con
   (rhs', rhs_fvs) <- rnLHsTyKi env rhs
   pure (XHsType (HsTypeLetProductCheckRn con' arity rhs'), extendNameSet rhs_fvs (unLoc con'))

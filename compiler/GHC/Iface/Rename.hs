@@ -33,7 +33,7 @@ import GHC.Types.FieldLabel
 import GHC.Types.Var
 import GHC.Types.Basic
 import GHC.Types.Name
-import GHC.Types.Totality (TotalityInfo (..), TotalityVerdict (..))
+import GHC.Types.Totality (DFunFieldTotality (..), TotalityAssumptions (..), TotalityInfo (..), TotalityVerdict (..))
 import GHC.Types.Name.Shape
 import GHC.Types.Unique.Supply
 
@@ -591,6 +591,7 @@ rnIfaceDecl = \case
     , ifCons       = cons0
     , ifGadtSyntax = gadt
     , ifParent     = parent0
+    , ifAssumedTrusted = assumed_trusted
     } -> do
     name     <- rnIfaceGlobal name0
     binders  <- mapM rnIfaceTyConBinder binders0
@@ -604,7 +605,7 @@ rnIfaceDecl = \case
         { ifName       = name
         , ifKind       = kind
         , ifBinders    = binders
-       , ifNbEtaBinders = nb_eta
+        , ifNbEtaBinders = nb_eta
         , ifResKind    = res_kind
         , ifCType      = ctype
         , ifRoles      = roles
@@ -612,6 +613,7 @@ rnIfaceDecl = \case
         , ifCons       = cons
         , ifGadtSyntax = gadt
         , ifParent     = parent
+        , ifAssumedTrusted = assumed_trusted
         }
   IfaceSynonym
     { ifName    = name0
@@ -718,7 +720,7 @@ rnIfaceDecl = \case
     , ifPatTy        = pat_ty0
     , ifPatIsInfix   = is_infix
     , ifFieldLabels  = field_labels
-    , ifPatLateBndrGroups = late_groups
+    , ifPatLateSteps = late_steps
     } -> do
     let rnPat (n, b) = (,) <$> rnIfaceGlobal n <*> pure b
     name           <- rnIfaceGlobal name0
@@ -743,7 +745,7 @@ rnIfaceDecl = \case
         , ifPatTy        = pat_ty
         , ifPatIsInfix   = is_infix
         , ifFieldLabels  = field_labels
-        , ifPatLateBndrGroups = late_groups
+        , ifPatLateSteps = late_steps
         }
 
 rnIfaceClassBody :: Rename IfaceClassBody
@@ -1057,17 +1059,26 @@ rnIfaceIdDetails details
 -- | Rename the functions and TyCons that the reasons of a verdict name.
 rnTotalityInfo :: Rename TotalityInfo
 rnTotalityInfo = \case
-  TotalityUnchecked       -> pure TotalityUnchecked
-  -- This verdict and its optional callback summary have no Names.
-  info@(TotalityFun (VerdictTotal _)) -> pure info
-  TotalityFun v           -> TotalityFun <$> rnVerdict v
-  TotalityDFun vs         -> TotalityDFun <$> traverse rnVerdict vs
-  TotalityDefault v sel   -> (\v' -> TotalityDefault v' sel) <$> rnVerdict v
+  TotalityUnchecked         -> pure TotalityUnchecked
+  TotalityFunInfo v cb fp   -> (\v' -> TotalityFunInfo v' cb fp) <$> rnVerdict v
+  TotalityDFunInfo own fs   -> TotalityDFunInfo <$> rnVerdict own <*> traverse rnField fs
+  TotalityDefault v sel     -> (\v' -> TotalityDefault v' sel) <$> rnVerdict v
   where
+    rnField (DFunField v fp)         = (\v' -> DFunField v' fp) <$> rnVerdict v
+    rnField (DFunSuperField v fs fp) =
+      (\v' fs' -> DFunSuperField v' fs' fp) <$> rnVerdict v <*> traverse rnField fs
+    rnField f@(DFunParamField _ _)   = pure f
+
     rnVerdict (VerdictTotal p) = pure (VerdictTotal p)
-    rnVerdict (VerdictTotalAssuming ns) = VerdictTotalAssuming <$> traverse rnIfaceGlobal ns
+    rnVerdict (VerdictTotalAssuming ta) = VerdictTotalAssuming <$> rnAssumptions ta
+    rnVerdict (VerdictTotalPendingBoot p ta bs) =
+      VerdictTotalPendingBoot p <$> rnAssumptions ta <*> traverse rnIfaceGlobal bs
     rnVerdict (VerdictNotTotal k culprit) = VerdictNotTotal k <$> traverse rnIfaceGlobal culprit
     rnVerdict (VerdictUnknown k culprit)  = VerdictUnknown k <$> traverse rnIfaceGlobal culprit
+
+    rnAssumptions (TotalityAssumptions a b) =
+      TotalityAssumptions <$> traverse (traverse rnIfaceGlobal) a
+                          <*> traverse (traverse rnIfaceGlobal) b
 
 rnSourceProofRule :: Rename IfaceSourceProofRule
 rnSourceProofRule ((owner, first, mapper), args) = do

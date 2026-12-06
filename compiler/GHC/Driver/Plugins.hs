@@ -509,9 +509,12 @@ output is checked:
    Core Lint and re-verify supported retained Core shapes afterward.
 
 4. Late plugins ('latePlugin') run in 'GHC.Driver.Main.Compile' *after*
-   interface creation and post-optimization validation. Only an active
-   'latePlugin' ('hasActiveLatePlugins') withholds unchecked source equations
-   and rejects native dependent Core.
+   interface creation and post-optimization validation. Dependent Haskell
+   permits 'latePlugin' on both native dependent Core and modules with
+   certified source equations. Because 'latePlugin' runs after Core Lint,
+   totality checks, and source-equation validation, preserving Core
+   well-typedness and agreement with certified source equations in any
+   'latePlugin' rewrite is the plugin author's responsibility.
 
 Each default hook in 'defaultPlugin' is bound to a @NOINLINE@ top-level
 closure. 'samePluginHook' forces both closures to WHNF (normalizing dynamic

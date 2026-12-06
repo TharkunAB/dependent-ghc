@@ -2425,6 +2425,7 @@ wWarningFlagsDeps = [minBound..maxBound] >>= \x -> case x of
   Opt_WarnNonPositiveDatatypes -> warnSpec x
   Opt_WarnNonTotalBindings -> warnSpec x
   Opt_WarnTerminatingPragmas -> warnSpec x
+  Opt_WarnTrustedPragmas -> warnSpec x
   Opt_WarnExportedBodyUsesWithheld -> warnSpec x
   Opt_WarnMissingBodyImports -> warnSpec x
   Opt_WarnImplicitFunctionQuantification -> warnSpec x

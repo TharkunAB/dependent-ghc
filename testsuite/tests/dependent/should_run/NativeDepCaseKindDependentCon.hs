@@ -1,9 +1,7 @@
 {-# LANGUAGE DependentTypes #-}
 -- A dependent case on a retained constructor field n, with a type binder t
--- after the field whose kind mentions n. Needs the change that accepts
--- existential type binders after retained fields (C1.2), and the dependent-case
--- fix for kind-dependent variables. The constructions use Z and a variable
--- index, so they do not need the CorePrep cast for constructed indices.
+-- after the field whose kind mentions n. The constructions use Z and a variable
+-- index.
 module Main where
 
 data Nat = Z | S Nat

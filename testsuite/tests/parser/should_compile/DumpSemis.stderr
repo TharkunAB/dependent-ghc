@@ -47,6 +47,7 @@
    (EpVirtualBraces
     (EpaSpan { DumpSemis.hs:4:1 }))
    (Nothing)
+   (Nothing)
    (Nothing))
   (Just
    (L

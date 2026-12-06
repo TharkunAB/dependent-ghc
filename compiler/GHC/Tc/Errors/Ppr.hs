@@ -1199,11 +1199,6 @@ instance Diagnostic TcRnMessage where
           2 (text "The argument is" <+> quotes (ppr kind) <> dot)
       ExistsPackInvalidContext ->
         text "Use GHC.Exists.Pack in an explicit existential application or a sole case alternative with a fresh type variable or _ for the witness, followed by a payload pattern."
-    TcRnExistsInPatSynType name ty
-      -> mkSimpleDecorated $
-           hang (text "The type of pattern synonym" <+> quotes (ppr name)
-                   <+> text "cannot have an existential result type.")
-              2 (text "The result type is" <+> quotes (ppr ty) <> dot)
     TcRnTypeCaseContext
       -> mkSimpleDecorated $
            text "A type case needs a supported position in a top-level type synonym, a closed type family equation RHS, a top-level value signature, or a constructor field."
@@ -2697,7 +2692,6 @@ instance Diagnostic TcRnMessage where
     TcRnTypeCaseIndexApartness{} -> ErrorWithoutFlag
     TcRnExistentialBinderKind{} -> ErrorWithoutFlag
     TcRnExistsPack{} -> ErrorWithoutFlag
-    TcRnExistsInPatSynType{} -> ErrorWithoutFlag
     TcRnTypeCaseContext{} -> ErrorWithoutFlag
     TcRnTypeLambdaContext{}
       -> ErrorWithoutFlag
@@ -3464,7 +3458,6 @@ instance Diagnostic TcRnMessage where
     TcRnTypeCaseIndexApartness{} -> noHints
     TcRnExistentialBinderKind{} -> noHints
     TcRnExistsPack{} -> noHints
-    TcRnExistsInPatSynType{} -> noHints
     TcRnTypeCaseContext{} -> noHints
     TcRnTypeLambdaContext{}
       -> noHints
@@ -3972,7 +3965,7 @@ pprRetainedQuantificationError reason = case reason of
   RetainedConLateResultBinder ->
     vcat [ text "In a constructor with a" <+> quotes (text "foreach") <+> text "field,"
            <+> text "the result index cannot use this later type binder."
-         , text "If the index changes kind, it must be the binder itself."
+         , text "If the index changes kind, it must be a monotype mentioning a later type binder."
          , text "Earlier result equalities must relate the two kinds." ]
   RetainedPromotedFieldContext ->
     vcat [ text "A constructor with a class constraint after its fields cannot be promoted."
@@ -4054,6 +4047,10 @@ pprRetainedQuantificationError reason = case reason of
   RetainedConstructorCoverage ->
     vcat [text "A retained constructor match requires unguarded equations."
          ,text "Repeated constructors need a later ordinary pattern to distinguish the equations."]
+  RetainedConstructorRefinement con tc ->
+    vcat [ text "GHC cannot refine this retained argument by a constructor pattern."
+         , text "The type" <+> quotes (ppr tc) <+> text "has the constructor" <+> quotes (ppr con) <> comma
+           <+> text "which cannot carry the equality of a branch." ]
   RetainedMatrixCoverage ->
     vcat [text "The unguarded equations must cover each possible retained constructor pair."
          ,text "A bare second index pattern covers the remaining pairs for its first constructor."
@@ -4154,24 +4151,23 @@ pprRetainedQuantificationError reason = case reason of
   RetainedTypeArgumentIndex ->
     text "A runtime index in a visible type argument must refer to an already-bound unrestricted local value of a supported index domain."
   RetainedPackageDeclaration ->
-    vcat [ text "A retained constructor requires a lazy ordinary data declaration with a lifted result kind."
-         , text "Records, existential binders, equality specifications, and StrictData are not supported."
-         , text "Its erased quantifiers must name exactly the datatype parameters."
-         , text "A context may contain only homogeneous (~) constraints and requires datatype parameter order." ]
+    vcat [ text "A retained constructor requires an ordinary data declaration (not a newtype) with a lifted result kind."
+         , text "Its erased quantifiers must name the datatype parameters first, in datatype order."
+         , text "A record field that a later field type mentions requires datatype parameters of kind Type and no result refinement." ]
   RetainedConstructorResult ty ->
-    vcat [ text "Each retained field must appear in a result argument."
-         , text "The fields and the result arguments that mention them must have closed structural index types."
-         , text "Other result arguments must be unchanged erased parameters."
+    vcat [ text "Retained fields that appear in a result argument must have closed structural index types,"
+         , text "indexed GADT domains, or lifted type-variable domains."
+         , text "Other result arguments must be erased monotypes."
          , text "The result type is" <+> quotes (ppr ty) <> dot
          , text "For other results, use an ordinary datatype parameter in the result type."
          , text "Relate it to the retained fields with an equality context after the fields,"
            <+> text "for example" <+> quotes (text "(n ~ plus m z) =>") <> dot ]
   RetainedPackagePromotion ->
     vcat [ text "This retained constructor has no supported promoted field telescope."
-         , text "Promotion requires the first field to be the only retained field."
-         , text "Later fields can mention it anywhere, but no other runtime value." ]
+         , text "Promotion requires lazy fields, unrestricted retained fields, and no class context."
+         , text "A field can mention an earlier retained field, but no other runtime value." ]
   RetainedPackagePattern ->
-    vcat [ text "A retained package pattern requires prefix constructor syntax and unrestricted multiplicity."
+    vcat [ text "GHC cannot check this pattern of a retained constructor."
          , text "Retained fields require variables, wildcards, or constructor patterns for their index domain."
          , text "A retained variable or wildcard can be parenthesized or have a bang. Fields of an index constructor must be bare variables or wildcards."
          , text "Lazy patterns and pattern bindings are not supported yet." ]

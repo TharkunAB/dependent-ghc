@@ -580,3 +580,123 @@ test('SystemDENamedLogicalResult',
                    'SystemDENamedLogicalResultRule.hs',
                    'SystemDENamedLogicalResultClient.hs'])],
      run_command, ['bash SystemDENamedLogicalResult.sh "{compiler}" "{libdir}"'])
+
+test('CastCoercionArgLint',
+     [req_host_target_ghc, extra_run_opts(f'"{config.libdir}"'), only_ways(['normal'])],
+     compile_and_run, ['-package ghc'])
+test('NativeDFunSpecialiseO1',
+     [only_ways(['normal']), extra_files(['NativeDFunSpecialise.hs']),
+      use_specs({'stdout': 'NativeDFunSpecialise.stdout'})],
+     multimod_compile_and_run, ['NativeDFunSpecialise', '-O1 -dcore-lint'])
+test('NativeDFunSpecialiseO2',
+     [only_ways(['normal']), extra_files(['NativeDFunSpecialise.hs']),
+      use_specs({'stdout': 'NativeDFunSpecialise.stdout'})],
+     multimod_compile_and_run, ['NativeDFunSpecialise', '-O2 -dcore-lint'])
+test('HasochismDependentO1',
+     [only_ways(['normal']), extra_files(['HasochismDependent.hs']),
+      use_specs({'stdout': 'HasochismDependent.stdout'})],
+     multimod_compile_and_run, ['HasochismDependent', '-O1 -dcore-lint'])
+test('HasochismDependentO2',
+     [only_ways(['normal']), extra_files(['HasochismDependent.hs']),
+      use_specs({'stdout': 'HasochismDependent.stdout'})],
+     multimod_compile_and_run, ['HasochismDependent', '-O2 -dcore-lint'])
+test('RetainedRefineRun',
+     [extra_files(['../should_compile/RetainedFieldTableLib.hs', '../should_compile/RetainedCaseRefine.hs'])],
+     multimod_compile_and_run, ['RetainedRefineRun', '-dcore-lint -dstg-lint'])
+test('RetainedRefineRunO1',
+     [only_ways(['normal']),
+      extra_files(['../should_compile/RetainedFieldTableLib.hs', '../should_compile/RetainedCaseRefine.hs',
+                   'RetainedRefineRun.hs']),
+      use_specs({'stdout': 'RetainedRefineRun.stdout'})],
+     multimod_compile_and_run, ['RetainedRefineRun', '-O1 -dcore-lint -dstg-lint'])
+test('RetainedRefineRunO2',
+     [only_ways(['normal']),
+      extra_files(['../should_compile/RetainedFieldTableLib.hs', '../should_compile/RetainedCaseRefine.hs',
+                   'RetainedRefineRun.hs']),
+      use_specs({'stdout': 'RetainedRefineRun.stdout'})],
+     multimod_compile_and_run, ['RetainedRefineRun', '-O2 -dcore-lint -dstg-lint'])
+test('RetainedConArgRun',
+     [extra_files(['../should_compile/RetainedFieldTableLib.hs', '../should_compile/RetainedCaseRefine.hs',
+                   '../should_compile/RetainedConArg.hs'])],
+     multimod_compile_and_run, ['RetainedConArgRun', '-dcore-lint -dstg-lint'])
+test('RetainedConArgRunO1',
+     [only_ways(['normal']),
+      extra_files(['../should_compile/RetainedFieldTableLib.hs', '../should_compile/RetainedCaseRefine.hs',
+                   '../should_compile/RetainedConArg.hs', 'RetainedConArgRun.hs']),
+      use_specs({'stdout': 'RetainedConArgRun.stdout'})],
+     multimod_compile_and_run, ['RetainedConArgRun', '-O1 -dcore-lint -dstg-lint'])
+test('RetainedConArgRunO2',
+     [only_ways(['normal']),
+      extra_files(['../should_compile/RetainedFieldTableLib.hs', '../should_compile/RetainedCaseRefine.hs',
+                   '../should_compile/RetainedConArg.hs', 'RetainedConArgRun.hs']),
+      use_specs({'stdout': 'RetainedConArgRun.stdout'})],
+     multimod_compile_and_run, ['RetainedConArgRun', '-O2 -dcore-lint -dstg-lint'])
+test('LateConResultTyCon',
+     [extra_files(['LateConResultTyConProv.hs'])],
+     multimod_compile_and_run, ['LateConResultTyCon', '-O0 -dcore-lint -dstg-lint'])
+test('LateConResultTyConO2',
+     [only_ways(['normal']),
+      extra_files(['LateConResultTyConProv.hs', 'LateConResultTyCon.hs']),
+      use_specs({'stdout': 'LateConResultTyCon.stdout'})],
+     multimod_compile_and_run, ['LateConResultTyCon', '-O2 -dcore-lint -dstg-lint'])
+test('NativeExistsPatSynResult',
+     [extra_files(['NativeExistsPatSynResultProv.hs'])],
+     multimod_compile_and_run, ['NativeExistsPatSynResult', '-O0 -dcore-lint -dstg-lint'])
+test('NativeExistsPatSynResultO2',
+     [only_ways(['normal']),
+      extra_files(['NativeExistsPatSynResultProv.hs', 'NativeExistsPatSynResult.hs']),
+      use_specs({'stdout': 'NativeExistsPatSynResult.stdout'})],
+     multimod_compile_and_run, ['NativeExistsPatSynResult', '-O2 -dcore-lint -dstg-lint'])
+test('ThTypedQuotePlumbing',
+     [req_th, req_interp, req_rts_linker, only_ways(['normal']),
+      extra_files(['ThTypedQuotePlumbingLib.hs'])],
+     multimod_compile_and_run, ['ThTypedQuotePlumbing', '-O0 -dcore-lint ' + config.ghc_th_way_flags])
+test('RetainedSortedRefineRun',
+     [extra_files(['../should_compile/RetainedSortedRefineLib.hs',
+                   '../should_compile/RetainedSortedRefine.hs'])],
+     multimod_compile_and_run, ['RetainedSortedRefineRun', '-O0 -dcore-lint -dstg-lint'])
+test('RetainedSortedRefineRunO2',
+     [only_ways(['normal']),
+      extra_files(['../should_compile/RetainedSortedRefineLib.hs',
+                   '../should_compile/RetainedSortedRefine.hs',
+                   'RetainedSortedRefineRun.hs']),
+      use_specs({'stdout': 'RetainedSortedRefineRun.stdout'})],
+     multimod_compile_and_run, ['RetainedSortedRefineRun', '-O2 -dcore-lint -dstg-lint'])
+test('PatSynLateSteps',
+     [only_ways(['normal']), extra_files(['PatSynLateStepsLib.hs'])],
+     multimod_compile_and_run, ['PatSynLateSteps', '-O0 -dcore-lint -dstg-lint'])
+test('PatSynLateStepsO2',
+     [only_ways(['normal']), extra_files(['PatSynLateStepsLib.hs', 'PatSynLateSteps.hs']),
+      use_specs({'stdout': 'PatSynLateSteps.stdout'})],
+     multimod_compile_and_run, ['PatSynLateSteps', '-O2 -dcore-lint -dstg-lint'])
+test('DepCaseOpenFamScrut',
+     [only_ways(['normal']), extra_files(['DepCaseOpenFamScrut.hs']),
+      use_specs({'stdout': 'DepCaseOpenFamScrut.stdout'})],
+     multimod_compile_and_run, ['DepCaseOpenFamScrut', '-O0 -dcore-lint -dstg-lint'])
+test('DepCaseOpenFamScrutO2',
+     [only_ways(['normal']), extra_files(['DepCaseOpenFamScrut.hs']),
+      use_specs({'stdout': 'DepCaseOpenFamScrut.stdout'})],
+     multimod_compile_and_run, ['DepCaseOpenFamScrut', '-O2 -dcore-lint -dstg-lint'])
+test('RetainedConResultIndex',
+     [only_ways(['normal']),
+      extra_files(['RetainedConResultIndexLib.hs', 'RetainedConResultIndex.hs']),
+      use_specs({'stdout': 'RetainedConResultIndex.stdout'})],
+     multimod_compile_and_run, ['RetainedConResultIndex', '-O0 -dcore-lint -dstg-lint'])
+test('RetainedConResultIndexO2',
+     [only_ways(['normal']),
+      extra_files(['RetainedConResultIndexLib.hs', 'RetainedConResultIndex.hs']),
+      use_specs({'stdout': 'RetainedConResultIndex.stdout'})],
+     multimod_compile_and_run, ['RetainedConResultIndex', '-O2 -dcore-lint -dstg-lint'])
+test('RetainedSortedConArgRun',
+     [extra_files(['../should_compile/RetainedSortedRefineLib.hs',
+                   '../should_compile/RetainedSortedRefine.hs',
+                   '../should_compile/RetainedSortedConArg.hs'])],
+     multimod_compile_and_run, ['RetainedSortedConArgRun', '-O0 -dcore-lint -dstg-lint'])
+test('RetainedSortedConArgRunO2',
+     [only_ways(['normal']),
+      extra_files(['../should_compile/RetainedSortedRefineLib.hs',
+                   '../should_compile/RetainedSortedRefine.hs',
+                   '../should_compile/RetainedSortedConArg.hs',
+                   'RetainedSortedConArgRun.hs']),
+      use_specs({'stdout': 'RetainedSortedConArgRun.stdout'})],
+     multimod_compile_and_run, ['RetainedSortedConArgRun', '-O2 -dcore-lint -dstg-lint'])

@@ -189,9 +189,11 @@ possibly zero of them).  Here's an example, with both \tr{N}ullary and
         True -> False
         False -> case a of       -- Here we already know that tags match
             B a1 -> case b of
-                B b1 -> a1 == b1 -- Only one branch
+                B b1 -> a1 == b1
+                _    -> False    -- Unreachable because tags match; keeps the match exhaustive
             C a1 -> case b of
-                C b1 -> a1 == b1 -- Only one branch
+                C b1 -> a1 == b1
+                _    -> False
             _ -> True            -- catch-all to match all nullary ctors
 
   An older approach preferred regular pattern matches in some cases
@@ -279,7 +281,14 @@ gen_Eq_binds loc dit@(DerivInstTys{ dit_rep_tc = tycon
       , con1_pat <- nlParPat $ nlConVarPat data_con_RDR as_needed
       , con2_pat <- nlParPat $ nlConVarPat data_con_RDR bs_needed
       , fields_eq_expr <- nested_eq_expr tys_needed as_needed bs_needed
-      = mkHsCaseAlt con1_pat (nlHsCase (nlHsVar b_RDR) [mkHsCaseAlt con2_pat fields_eq_expr])
+      -- Include an unreachable wildcard branch so pattern-match coverage
+      -- checking proves the inner match exhaustive without relying on the
+      -- earlier dataToTag# guard.
+      = mkHsCaseAlt con1_pat
+          (nlHsCase (nlHsVar b_RDR)
+            [ mkHsCaseAlt con2_pat fields_eq_expr
+            , mkHsCaseAlt nlWildPat false_Expr
+            ])
 
 {-
 ************************************************************************

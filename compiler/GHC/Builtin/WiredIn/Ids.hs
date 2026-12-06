@@ -56,6 +56,11 @@ import GHC.Types.Name.Env
 import GHC.Types.Id
 import GHC.Types.Id.Info
 import GHC.Types.InlinePragma
+import GHC.Types.Totality
+  ( TotalityInfo (TotalityFun)
+  , TotalityProvenance (CoreTotalityProv)
+  , TotalityVerdict (VerdictTotal)
+  )
 import GHC.Types.Var (VarBndr(Bndr), visArgConstraintLike, tyVarName)
 
 import GHC.Tc.Types.Origin
@@ -199,11 +204,17 @@ lazyIdName        = mkWiredInIdName gHC_MAGIC (fsLit "lazy")           lazyIdKey
 oneShotName       = mkWiredInIdName gHC_MAGIC (fsLit "oneShot")        oneShotKey         oneShotId
 nospecIdName      = mkWiredInIdName gHC_MAGIC (fsLit "nospec")         nospecIdKey        nospecId
 
+-- | Base 'IdInfo' for pure, non-failing wired-in Ids (constants, identities,
+-- and safe coercions). Error and partial Ids must not use this helper.
+totalWiredInInfo :: IdInfo
+totalWiredInInfo =
+  noCafIdInfo `setTotalityInfo` TotalityFun (VerdictTotal CoreTotalityProv)
+
 ------------------------------------------------
 proxyHashId :: Id
 proxyHashId
   = pcMiscPrelId proxyName ty
-       (noCafIdInfo `setUnfoldingInfo` evaldUnfolding) -- Note [evaldUnfoldings]
+       (totalWiredInInfo `setUnfoldingInfo` evaldUnfolding) -- Note [evaldUnfoldings]
   where
     -- proxy# :: forall {k} (a:k). Proxy# k a
     --
@@ -221,16 +232,16 @@ nullAddrId :: Id
 -- a way to write this literal in Haskell.
 nullAddrId = pcMiscPrelId nullAddrName addrPrimTy info
   where
-    info = noCafIdInfo `setInlinePragInfo` alwaysInlinePragma
-                       `setUnfoldingInfo`  mkCompulsoryUnfolding (Lit nullAddrLit)
+    info = totalWiredInInfo `setInlinePragInfo` alwaysInlinePragma
+                            `setUnfoldingInfo`  mkCompulsoryUnfolding (Lit nullAddrLit)
 
 ------------------------------------------------
 seqId :: Id     -- See Note [seqId magic]
 seqId = pcRepPolyId seqName ty concs info
   where
-    info = noCafIdInfo `setInlinePragInfo` inline_prag
-                       `setUnfoldingInfo`  mkCompulsoryUnfolding rhs
-                       `setArityInfo`      arity
+    info = totalWiredInInfo `setInlinePragInfo` inline_prag
+                            `setUnfoldingInfo`  mkCompulsoryUnfolding rhs
+                            `setArityInfo`      arity
 
     inline_prag
          = alwaysInlinePragma `setInlinePragmaActivation` activeAfter (Phase 0)
@@ -258,7 +269,7 @@ seqId = pcRepPolyId seqName ty concs info
 lazyId :: Id    -- See Note [lazyId magic]
 lazyId = pcMiscPrelId lazyIdName ty info
   where
-    info = noCafIdInfo
+    info = totalWiredInInfo
     ty  = mkSpecForAllTy unmatchableDataConTy alphaTyVar (mkVisFunTyManyU alphaTy alphaTy)
 
 ------------------------------------------------
@@ -271,14 +282,14 @@ noinlineConstraintIdName = mkWiredInIdName gHC_MAGIC (fsLit "noinlineConstraint"
 noinlineId :: Id -- See Note [noinlineId magic]
 noinlineId = pcMiscPrelId noinlineIdName ty info
   where
-    info = noCafIdInfo
+    info = totalWiredInInfo
     ty  = mkSpecForAllTy unmatchableDataConTy alphaTyVar $
           mkVisFunTyManyU alphaTy alphaTy
 
 noinlineConstraintId :: Id -- See Note [noinlineId magic]
 noinlineConstraintId = pcMiscPrelId noinlineConstraintIdName ty info
   where
-    info = noCafIdInfo
+    info = totalWiredInInfo
     ty   = mkSpecForAllTy unmatchableDataConTy alphaConstraintTyVar $
            mkFunTy visArgConstraintLike unmatchableDataConTy ManyTy alphaTy alphaConstraintTy
 
@@ -286,15 +297,15 @@ noinlineConstraintId = pcMiscPrelId noinlineConstraintIdName ty info
 nospecId :: Id -- See Note [nospecId magic]
 nospecId = pcMiscPrelId nospecIdName ty info
   where
-    info = noCafIdInfo
+    info = totalWiredInInfo
     ty  = mkSpecForAllTy unmatchableDataConTy alphaTyVar (mkVisFunTyManyU alphaTy alphaTy)
 
 oneShotId :: Id -- See Note [oneShot magic]
 oneShotId = pcRepPolyId oneShotName ty concs info
   where
-    info = noCafIdInfo `setInlinePragInfo` alwaysInlinePragma
-                       `setUnfoldingInfo`  mkCompulsoryUnfolding rhs
-                       `setArityInfo`      arity
+    info = totalWiredInInfo `setInlinePragInfo` alwaysInlinePragma
+                            `setUnfoldingInfo`  mkCompulsoryUnfolding rhs
+                            `setArityInfo`      arity
     -- oneShot :: forall {r1 r2} (a :: TYPE r1) (b :: TYPE r2). (a -> b) -> (a -> b)
     ty  = mkInfForAllTys  [(unmatchableDataConTy, tv) | tv <- [ runtimeRep1TyVar, runtimeRep2TyVar ]] $
           mkSpecForAllTys [(unmatchableDataConTy, tv) | tv <- [ openAlphaTyVar, openBetaTyVar ]]      $
@@ -337,9 +348,9 @@ does not linger for long.
 leftSectionId :: Id
 leftSectionId = pcRepPolyId leftSectionName ty concs info
   where
-    info = noCafIdInfo `setInlinePragInfo` alwaysInlinePragma
-                       `setUnfoldingInfo`  mkCompulsoryUnfolding rhs
-                       `setArityInfo`      arity
+    info = totalWiredInInfo `setInlinePragInfo` alwaysInlinePragma
+                            `setUnfoldingInfo`  mkCompulsoryUnfolding rhs
+                            `setArityInfo`      arity
     ty  = mkInfForAllTys  [(unmatchableDataConTy, tv) | tv <- [runtimeRep1TyVar,runtimeRep2TyVar, multiplicityTyVar1]] $
           mkSpecForAllTys [(unmatchableDataConTy, tv) | tv <- [openAlphaTyVar,  openBetaTyVar]]    $
           exprType body
@@ -365,9 +376,9 @@ leftSectionId = pcRepPolyId leftSectionName ty concs info
 rightSectionId :: Id
 rightSectionId = pcRepPolyId rightSectionName ty concs info
   where
-    info = noCafIdInfo `setInlinePragInfo` alwaysInlinePragma
-                       `setUnfoldingInfo`  mkCompulsoryUnfolding rhs
-                       `setArityInfo`      arity
+    info = totalWiredInInfo `setInlinePragInfo` alwaysInlinePragma
+                            `setUnfoldingInfo`  mkCompulsoryUnfolding rhs
+                            `setArityInfo`      arity
     ty  = mkInfForAllTys  [(unmatchableDataConTy, tv) | tv <- [runtimeRep1TyVar,runtimeRep2TyVar,runtimeRep3TyVar
                           , multiplicityTyVar1, multiplicityTyVar2 ]] $
           mkSpecForAllTys [(unmatchableDataConTy, tv) | tv <- [openAlphaTyVar,  openBetaTyVar,   openGammaTyVar ]]  $
@@ -406,7 +417,7 @@ unboxIdName = mkWiredInIdName gHC_PRIM (fsLit "unbox") unboxIdKey unboxId
 boxId :: Id
 boxId = pcRepPolyId boxIdName ty concs info
   where
-    info = noCafIdInfo
+    info = totalWiredInInfo
     ty  = mkInfForAllTy unmatchableDataConTy runtimeRep1TyVar $
           mkSpecForAllTy unmatchableDataConTy openAlphaTyVar   $
           mkVisFunTyManyU openAlphaTy
@@ -422,7 +433,7 @@ boxId = pcRepPolyId boxIdName ty concs info
 unboxId :: Id
 unboxId = pcRepPolyId unboxIdName ty concs info
   where
-    info = noCafIdInfo
+    info = totalWiredInInfo
     ty  = mkInfForAllTy unmatchableDataConTy runtimeRep1TyVar $
           mkSpecForAllTy unmatchableDataConTy openAlphaTyVar   $
           mkVisFunTyManyU
@@ -438,9 +449,9 @@ unboxId = pcRepPolyId unboxIdName ty concs info
 coerceId :: Id
 coerceId = pcRepPolyId coerceName ty concs info
   where
-    info = noCafIdInfo `setInlinePragInfo` alwaysInlinePragma
-                       `setUnfoldingInfo`  mkCompulsoryUnfolding rhs
-                       `setArityInfo`      2
+    info = totalWiredInInfo `setInlinePragInfo` alwaysInlinePragma
+                            `setUnfoldingInfo`  mkCompulsoryUnfolding rhs
+                            `setArityInfo`      2
     eqRTy     = mkTyConApp coercibleTyCon  [ tYPE_r, a, b ]
     eqRPrimTy = mkTyConApp eqReprPrimTyCon [ tYPE_r, a, b ]
     ty        = mkInvisForAllTys [(unmatchableDataConTy, tv) | tv <- [ Bndr rv InferredSpec
@@ -787,8 +798,8 @@ inlined.
 
 realWorldPrimId :: Id   -- :: State# RealWorld
 realWorldPrimId = pcMiscPrelId realWorldName id_ty
-                     (noCafIdInfo `setUnfoldingInfo` evaldUnfolding    -- Note [evaldUnfoldings]
-                                  `setOneShotInfo`   typeOneShot id_ty)
+                     (totalWiredInInfo `setUnfoldingInfo` evaldUnfolding    -- Note [evaldUnfoldings]
+                                       `setOneShotInfo`   typeOneShot id_ty)
    where
      id_ty = realWorldStatePrimTy
 
@@ -799,7 +810,7 @@ voidPrimId :: Id     -- Global constant :: Void#
                      -- We cannot define it in normal Haskell, since it's
                      -- a top-level unlifted value.
 voidPrimId  = pcMiscPrelId voidPrimIdName unboxedUnitTy
-                (noCafIdInfo `setUnfoldingInfo` mkCompulsoryUnfolding unboxedUnitExpr)
+                (totalWiredInInfo `setUnfoldingInfo` mkCompulsoryUnfolding unboxedUnitExpr)
 
 unboxedUnitExpr :: CoreExpr
 unboxedUnitExpr = Var (dataConWorkId unboxedUnitDataCon)
@@ -811,7 +822,7 @@ coercionTokenId :: Id         -- :: () ~# ()
 coercionTokenId -- See Note [Coercion tokens] in "GHC.CoreToStg"
   = pcMiscPrelId coercionTokenName
                  (mkTyConApp eqPrimTyCon [liftedTypeKind, unitTy, unitTy])
-                 noCafIdInfo
+                 totalWiredInInfo
 
 pcMiscPrelId :: Name -> Type -> IdInfo -> Id
 pcMiscPrelId name ty info

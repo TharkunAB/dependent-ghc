@@ -250,6 +250,8 @@ data Type
                       -- INVARIANT: The cast is never reflexive \(EQ2)
                       -- INVARIANT: The Type is not a CastTy (use TransCo instead) \(EQ3)
                       -- INVARIANT: The Type is not a ForAllTy over a tyvar \(EQ4)
+                      -- INVARIANT: The Type is not a CoercionTy when the kind coercion
+                      --            relates two saturated apps of that coercion's equality TyCon \(EQ5)
                       -- See Note [Respecting definitional equality]
 
   | CoercionTy
@@ -279,7 +281,7 @@ dictionary and operand.
 A dictionary application passes ordinary evidence at runtime. The scoped
 interface stores the selector, its type arguments, the dictionary reference,
 and the operand index. CorePrep erases the type dependency. See
-Note [Scoped selector application prototype] in GHC.Core.Lint. DepFunInvisible
+Note [Scoped selector application] in GHC.Core.Lint. DepFunInvisible
 describes a retained value with different source application rules.
 -}
 
@@ -317,8 +319,9 @@ and draft GHC proposal #473, alternative Core.
 
 {- Note [Restricted retained dependent types]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-TermVarTy and DepFunTy implement an internal experiment. An opaque runtime
-index remains an actual local, non-CoVar, non-join Many Id of lifted value type.
+TermVarTy and DepFunTy represent retained runtime indices and dependent
+functions in Dependent Core. An opaque runtime index remains an actual
+local, non-CoVar, non-join Many Id of lifted value type.
 Its complete type can contain outer erased variables and earlier runtime
 indices. Check the actual lexical binding and its type and multiplicity
 metadata. See Note [Opaque runtime index values] in GHC.Core.Type.
@@ -454,6 +457,14 @@ data TyLit
   | CharTyLit Char
   | IntPrimTyLit Integer    -- ^ A signed machine integer of kind @Int#@.
   | WordPrimTyLit Integer   -- ^ An unsigned machine integer of kind @Word#@.
+  | Int8PrimTyLit Integer   -- ^ A signed 8-bit integer of kind @Int8#@.
+  | Int16PrimTyLit Integer  -- ^ A signed 16-bit integer of kind @Int16#@.
+  | Int32PrimTyLit Integer  -- ^ A signed 32-bit integer of kind @Int32#@.
+  | Int64PrimTyLit Integer  -- ^ A signed 64-bit integer of kind @Int64#@.
+  | Word8PrimTyLit Integer  -- ^ An unsigned 8-bit integer of kind @Word8#@.
+  | Word16PrimTyLit Integer -- ^ An unsigned 16-bit integer of kind @Word16#@.
+  | Word32PrimTyLit Integer -- ^ An unsigned 32-bit integer of kind @Word32#@.
+  | Word64PrimTyLit Integer -- ^ An unsigned 64-bit integer of kind @Word64#@.
   | BigNatPrimTyLit Integer -- ^ A nonnegative big natural of kind @ByteArray#@ (@BigNat#@).
   | FloatPrimTyLit Word32   -- ^ An IEEE-754 binary32 bit pattern of kind @Float#@.
   | DoublePrimTyLit Word64  -- ^ An IEEE-754 binary64 bit pattern of kind @Double#@.
@@ -474,6 +485,14 @@ cmpTyLitWith w (StrTyLit  x) (StrTyLit  y) = compare (w x) (w y)
 cmpTyLitWith _ (CharTyLit x) (CharTyLit y) = compare x y
 cmpTyLitWith _ (IntPrimTyLit x) (IntPrimTyLit y) = compare x y
 cmpTyLitWith _ (WordPrimTyLit x) (WordPrimTyLit y) = compare x y
+cmpTyLitWith _ (Int8PrimTyLit x) (Int8PrimTyLit y) = compare x y
+cmpTyLitWith _ (Int16PrimTyLit x) (Int16PrimTyLit y) = compare x y
+cmpTyLitWith _ (Int32PrimTyLit x) (Int32PrimTyLit y) = compare x y
+cmpTyLitWith _ (Int64PrimTyLit x) (Int64PrimTyLit y) = compare x y
+cmpTyLitWith _ (Word8PrimTyLit x) (Word8PrimTyLit y) = compare x y
+cmpTyLitWith _ (Word16PrimTyLit x) (Word16PrimTyLit y) = compare x y
+cmpTyLitWith _ (Word32PrimTyLit x) (Word32PrimTyLit y) = compare x y
+cmpTyLitWith _ (Word64PrimTyLit x) (Word64PrimTyLit y) = compare x y
 cmpTyLitWith _ (BigNatPrimTyLit x) (BigNatPrimTyLit y) = compare x y
 cmpTyLitWith _ (FloatPrimTyLit x) (FloatPrimTyLit y) = compare x y
 cmpTyLitWith _ (DoublePrimTyLit x) (DoublePrimTyLit y) = compare x y
@@ -488,6 +507,14 @@ cmpTyLitWith _ a b = compare (tag a) (tag b)
     tag BigNatPrimTyLit{} = 5
     tag FloatPrimTyLit{}  = 6
     tag DoublePrimTyLit{} = 7
+    tag Int8PrimTyLit{}   = 8
+    tag Int16PrimTyLit{}  = 9
+    tag Int32PrimTyLit{}  = 10
+    tag Int64PrimTyLit{}  = 11
+    tag Word8PrimTyLit{}  = 12
+    tag Word16PrimTyLit{} = 13
+    tag Word32PrimTyLit{} = 14
+    tag Word64PrimTyLit{} = 15
 
 instance Outputable TyLit where
    ppr = pprTyLit
@@ -730,6 +757,30 @@ are `eqType`. But only the first can be split by splitForAllTy. So we forbid
 the second form, instead pushing the coercion inside to get the first form.
 This is done in mkCastTy.
 
+A coercion argument (CoercionTy co) needs a similar rule. It instantiates a
+coercion binder, for example in piResultTys, and extendTCvSubst maps a CoVar
+only to a bare CoercionTy. A cast on a coercion argument occurs when the
+rewriter rewrites an earlier argument that the kind of a coercion binder
+mentions. For example, the promoted constructor in
+
+  data Tm (s :: Sort) where
+    Con :: foreach (o :: Op) -> (s ~ sortOf o) => Args (arity o) -> Tm s
+
+has a named coercion binder. When the rewriter reduces the argument for s,
+it casts the coercion argument to the new binder kind. Coercions are proof
+irrelevant, so mkCastTy puts the cast into the coercion instead:
+
+  CoercionTy co |> kco   ==>   CoercionTy (sym (SelCo 1 kco) ; co ; SelCo 2 kco)
+
+Here kco :: (t1 ~r# t2) ~N (t1' ~r# t2'), where both endpoints are saturated
+applications of the primitive equality TyCon for coercionRole co (~#, ~R#, or
+~P#). Argument 0 is the kind, so SelCo 1 and SelCo 2 select the two sides, and
+downgradeRole adjusts their role from Nominal to r. When kco does not relate
+two saturated applications of that equality TyCon (for example in an
+unreachable branch with a bogus Given such as (Int ~# Int) ~ F a or
+(Int ~# Bool) ~ (Int ~R# Bool)), mkCastTy keeps CastTy instead. This is (EQ5)
+below.
+
 In sum, in order to uphold (EQ), we need the following invariants:
 
   (EQ1) No decomposable CastTy to the left of an AppTy,
@@ -739,6 +790,8 @@ In sum, in order to uphold (EQ), we need the following invariants:
   (EQ3) No nested CastTys.
   (EQ4) No CastTy over (ForAllTy ma (Bndr tyvar vis) body).
         See Note [Weird typing rule for ForAllTy]
+  (EQ5) No CastTy over a CoercionTy when the kind coercion relates two
+        saturated applications of that coercion's primitive equality TyCon.
 
 These invariants are all documented above, in the declaration for Type.
 

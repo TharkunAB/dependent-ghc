@@ -6263,11 +6263,12 @@ checkRetainedConShape new_or_data telescope args res_ty
     plain_prefix PrefixConGADT{} = True
     plain_prefix _ = False
 
--- | A retained result has no erased binders or context.
+-- | A retained result permits prefix GADT constructors with outer quantifiers,
+-- leading existentials, and leading contexts.
 retainedResultAllowed :: HsOuterSigTyVarBndrs GhcRn
                       -> [LHsGadtTelescope GhcRn] -> HsConDeclGADTDetails GhcRn
                       -> Bool
-retainedResultAllowed HsOuterImplicit{} [] PrefixConGADT{} = True
+retainedResultAllowed _ _ PrefixConGADT{} = True
 retainedResultAllowed _ _ _ = False
 
 -- | The primitive equality of a homogeneous boxed equality in a context after
@@ -6433,10 +6434,10 @@ existential binders and class contexts. A retained result gets one EqSpec per
 result argument that uses a retained field, with no existential binders or
 class contexts.
 See Note [Retained constructor result equality] in GHC.Core.DataCon.
-Neither form permits strict fields or newtypes.
-Reject StrictData rather than changing its field evaluation rules.
-See Note [Retained constructor field telescopes] in GHC.Core.DataCon and
-Note [Source retained signatures] in GHC.Tc.Gen.HsType.
+Neither form permits newtypes. Strict fields and StrictData are accepted;
+see Note [Unpacked ordinary fields in retained constructors] in
+GHC.Core.DataCon. See also Note [Retained constructor field telescopes] in
+GHC.Core.DataCon and Note [Source retained signatures] in GHC.Tc.Gen.HsType.
 -}
 
 {- Note [GADT return types]
@@ -7397,8 +7398,7 @@ checkValidDataCon dflags existential_ok tc con
                        && all isTyVar ex_tvs
                        && valid_theta
                        && ((null theta && null ex_tvs)
-                           || (not (dataConHasRetainedResult con)
-                               && (user_tvs == expected_user_tvs || not (null tele))))
+                           || user_tvs == expected_user_tvs || not (null tele))
                        && valid_eq_spec && checkDataConTyVars con
                        && sizeVarSet (mkVarSet user_tvs) == length user_tvs) $
                  failWithTc $ TcRnRetainedQuantificationError RetainedPackageDeclaration

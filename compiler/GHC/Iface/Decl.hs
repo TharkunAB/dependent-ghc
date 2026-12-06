@@ -172,7 +172,8 @@ tyConToIfaceDecl env tycon
                   ifCtxt    = tidyToIfaceContext tc_env1 (tyConStupidTheta tycon),
                   ifCons    = ifaceConDecls (algTyConRhs tycon),
                   ifGadtSyntax = isGadtSyntaxTyCon tycon,
-                  ifParent  = parent })
+                  ifParent  = parent,
+                  ifAssumedTrusted = isAssumedTrustedTyCon tycon })
 
   | otherwise  -- FunTyCon, PrimTyCon, promoted TyCon/DataCon
   -- We only convert these TyCons to IfaceTyCons when we are
@@ -189,7 +190,8 @@ tyConToIfaceDecl env tycon
                   ifCtxt       = [],
                   ifCons       = IfDataTyCon False [],
                   ifGadtSyntax = False,
-                  ifParent     = IfNoParent })
+                  ifParent     = IfNoParent,
+                  ifAssumedTrusted = False })
   where
     -- NOTE: Not all TyCons have `tyConTyVars` field. Forcing this when `tycon`
     -- is one of these TyCons (FunTyCon, PrimTyCon, PromotedDataCon) will cause

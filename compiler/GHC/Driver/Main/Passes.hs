@@ -170,7 +170,7 @@ import GHC.Types.Name.Cache (NameCache)
 import GHC.Types.Name.Env (elemNameEnv, filterNameEnv, lookupNameEnv, mapNameEnv, mkNameEnv)
 import GHC.Types.Name.Reader (ImpItemSpec(..), ImportSpec(..), gre_imp, lookupGRE_Name)
 import GHC.Types.InlinePragma (isInlinePragma, isNeverActive)
-import GHC.Types.Name.Set (NameSet, emptyNameSet, mkNameSet, elemNameSet, extendNameSet, extendNameSetList, isEmptyNameSet, nameSetElemsStable, unionNameSet)
+import GHC.Types.Name.Set (NameSet, emptyNameSet, mkNameSet, elemNameSet, extendNameSet, extendNameSetList, intersectNameSet, isEmptyNameSet, minusNameSet, nameSetElemsStable, unionNameSet)
 import GHC.Types.IPE
 import GHC.Types.Name
 import GHC.Types.Name.Ppr
@@ -1015,12 +1015,10 @@ hscDesugarAndSimplifyInternal opaque summary (FrontendTypecheck tc_result) tc_wa
           (cg_guts, original_details) <-
               liftIO $ hscTidy hsc_env simplified_guts
 
-          let no_late_plugins = not (hasActiveLatePlugins hsc_env)
-              exported_names = availsToNameSet (tcg_exports tc_result)
-              want_closures = gopt Opt_WriteSourceEquations dflags &&
-                              no_late_plugins
+          let exported_names = availsToNameSet (tcg_exports tc_result)
+              want_closures = gopt Opt_WriteSourceEquations dflags
           checkSimplifiedSourceInvariants hsc_env hsc_src logger print_config diag_opts tc_result
-            no_late_plugins local_eval_terms mutated_names
+            True local_eval_terms mutated_names
             (mg_rules desugared_guts ++ mg_rules simplified_guts)
             (mg_binds desugared_guts) (Just (mg_binds simplified_guts)) (Just (cg_binds cg_guts))
           let base_types = finalizeEarlyClosureTypes (Just (cg_binds cg_guts)) exported_names
@@ -1047,6 +1045,7 @@ hscDesugarAndSimplifyInternal opaque summary (FrontendTypecheck tc_result) tc_wa
               when (isJust (lookupTypeEnv (md_types details) (idName i))) $
                 liftIO $ throwGhcExceptionIO (ProgramError "duplicate checked native binding after Tidy")
               pure details { md_types = extendTypeEnv (md_types details) (AnId i) }
+          trusted_tcs <- liftIO $ readIORef (tcg_trusted_tcs tc_result)
           !partial_iface <- liftIO $
                 {-# SCC "GHC.Driver.Main.mkPartialIface" #-}
                 -- This `force` saves 2M residency in test T10370
@@ -1054,7 +1053,8 @@ hscDesugarAndSimplifyInternal opaque summary (FrontendTypecheck tc_result) tc_wa
                 fmap force (mkPartialIfaceWithRuleHeads hsc_env (cg_binds cg_guts) public_details summary
                               (tcg_import_decls tc_result) simplified_guts
                               (sourceRuleOwners (tcg_rules tc_result))
-                              (tcg_withheld_bodies tc_result))
+                              (tcg_withheld_bodies tc_result)
+                              trusted_tcs)
 
           return HscRecomp { hscs_guts = cg_guts,
                              hscs_mod_location = ms_location summary,
@@ -1073,10 +1073,9 @@ hscDesugarAndSimplifyInternal opaque summary (FrontendTypecheck tc_result) tc_wa
           (cg_guts, _) <-
               liftIO $ hscTidy hsc_env simplified_guts
 
-          let no_late_plugins = not (hasActiveLatePlugins hsc_env)
-              exported_names = availsToNameSet (tcg_exports tc_result)
+          let exported_names = availsToNameSet (tcg_exports tc_result)
           checkSimplifiedSourceInvariants hsc_env hsc_src logger print_config diag_opts tc_result
-            no_late_plugins local_eval_terms mutated_names
+            True local_eval_terms mutated_names
             (mg_rules desugared_guts ++ mg_rules simplified_guts)
             (mg_binds desugared_guts) (Just (mg_binds simplified_guts)) (Just (cg_binds cg_guts))
           let tc_result_final = tc_result
@@ -1101,11 +1100,10 @@ hscDesugarAndSimplifyInternal opaque summary (FrontendTypecheck tc_result) tc_wa
       -- See Note [Checked source equations in typecheck-only interfaces].
       _ -> do
         added_plugins0 <- liftIO $ readIORef (tcg_th_coreplugins tc_result)
-        let no_late_plugins = not (hasActiveLatePlugins hsc_env)
-            has_early_lookups = not (null (earlyIndexedLookups tc_result))
+        let has_early_lookups = not (null (earlyIndexedLookups tc_result))
             has_local_eval_plugins =
               not (null local_eval_terms) &&
-              (hasActiveCorePlugins hsc_env || not (null added_plugins0) || not no_late_plugins)
+              (hasActiveCorePlugins hsc_env || not (null added_plugins0))
             produces_iface = gopt Opt_WriteInterface dflags || not (isOneShot (ghcMode dflags))
             want_source_iface = produces_iface &&
                                 gopt Opt_WriteSourceEquations dflags &&
@@ -1115,9 +1113,9 @@ hscDesugarAndSimplifyInternal opaque summary (FrontendTypecheck tc_result) tc_wa
         checked_tc <- case mb_desugar of
           Just guts
             | let no_rules = null (mg_rules guts)
-                  can_publish_methods = want_source_iface && no_late_plugins && no_rules &&
+                  can_publish_methods = want_source_iface && no_rules &&
                                         not (null (tcg_insts tc_result))
-                  can_publish_closures = want_closures && no_late_plugins && no_rules &&
+                  can_publish_closures = want_closures && no_rules &&
                                          hasCheckedSourceClosureCandidates (tcg_exports tc_result) (mg_binds guts)
                   has_mappers = not (null (finalCoreMappers (mg_binds guts)))
             , has_mappers || has_early_lookups || has_local_eval_plugins ||
@@ -1130,17 +1128,15 @@ hscDesugarAndSimplifyInternal opaque summary (FrontendTypecheck tc_result) tc_wa
                   then pure Nothing
                   else if not retained
                     then Just <$> hscSimplifyWithPluginMutations mb_mut_ref added_plugins0 guts
-                    else if no_late_plugins
-                      then do
-                        hsc_env_p <- if null added_plugins0
-                          then pure hsc_env
-                          else liftIO $ initializePlugins $
-                                 hscUpdateFlags (\df -> foldr addPluginModuleName df added_plugins0) hsc_env
-                        liftIO $ validateRetainedLookupBodies mb_mut_ref hsc_env_p guts
-                      else pure Nothing
+                    else do
+                      hsc_env_p <- if null added_plugins0
+                        then pure hsc_env
+                        else liftIO $ initializePlugins $
+                               hscUpdateFlags (\df -> foldr addPluginModuleName df added_plugins0) hsc_env
+                      liftIO $ validateRetainedLookupBodies mb_mut_ref hsc_env_p guts
                 mutated_names <- read_plugin_mutations
                 checkSimplifiedSourceInvariants hsc_env hsc_src logger print_config diag_opts tc_result
-                  no_late_plugins local_eval_terms mutated_names
+                  True local_eval_terms mutated_names
                   (mg_rules guts ++ maybe [] mg_rules active_opt)
                   (mg_binds guts) (mg_binds <$> active_opt) Nothing
                 -- See Note [Withdrawing source tables after the Simplifier].
@@ -1433,9 +1429,11 @@ runPostTcDiagnostics hsc_env hsc_src logger print_config diag_opts tc_result act
       setGblEnv tc_result action
   liftIO $ printOrThrowDiagnostics logger print_config diag_opts (GhcTcRnMessage <$> msgs)
 
--- | Reject same-module evaluated bindings when a 'latePlugin' is active or when
--- a 'CoreDoPluginPass' mutated the binding or one of its local helpers.
--- See Note [Same-module closed term evaluation] in GHC.Tc.Gen.HsType.
+-- | Reject same-module evaluated bindings when a 'CoreDoPluginPass' mutated
+-- the binding or one of its local helpers, or when checks cannot inspect the
+-- simplified Core.
+-- See Note [Same-module closed term evaluation] in GHC.Tc.Gen.HsType and
+-- Note [Plugin hooks and Dependent Haskell pipelines] in GHC.Driver.Plugins.
 checkLocalEvaluatedPluginMutations
   :: HscEnv -> HscSource -> Logger -> GhcMessageOpts -> DiagOpts
   -> TcGblEnv -> Bool -> [Name] -> [CoreBind] -> NameSet -> Hsc ()
@@ -1471,7 +1469,10 @@ checkLocalEvaluatedPluginMutations hsc_env hsc_src logger print_config diag_opts
 After the Simplifier, 'invalidSourceMappers' finds the source tables that
 optimised Core does not confirm: a final-Core mapper that
 'verifyFinalCoreMapper' rejects, a final-Core list table that
-'failedFinalListTables' rejects, and a table whose owner a plugin changed.
+'failedFinalListTables' rejects, a table whose owner a plugin changed, and
+a table whose optimised body reaches a local active-rule target that was
+not reachable before simplification (for example when CSE shares a
+top-level constant that carries an active rewrite rule).
 It also adds every table that calls such a table. 'keepValidatedSourceMappers'
 and 'validateSimpleSourceTables' then remove these tables from the module and
 clear the certificates of their owners.
@@ -1529,12 +1530,21 @@ checkUsedSourceTableWithdrawals hsc_env hsc_src logger print_config diag_opts tc
 -- See Note [Withdrawing source tables after the Simplifier].
 invalidSourceMappers :: NameSet -> ModGuts -> Maybe ModGuts -> (NameSet, NameSet)
 invalidSourceMappers mutated_names original final =
-    (mkNameSet (map idName (failed ++ mutated_owners)),
+    (mkNameSet (map idName (failed ++ mutated_owners ++ cse_ruled_owners)),
      close (mkNameSet (map tyConName
-            (rejected_list_tables ++ mutated_tables ++ concatMap finalCoreSourceFamilies failed))))
+            (rejected_list_tables ++ mutated_tables ++ cse_ruled_tables ++ concatMap finalCoreSourceFamilies failed))))
   where
     orig_pairs = flattenBinds (mg_binds original)
     bind_map = mkNameEnv [ (idName b, rhs) | (b, rhs) <- orig_pairs ]
+    reachable_in bmap = go emptyNameSet
+      where
+        go !seen [] = seen
+        go !seen (n : ns)
+          | n `elemNameSet` seen = go seen ns
+          | Just rhs <- lookupNameEnv bmap n =
+              let deps = [ idName v | v <- exprSomeFreeVarsList isId rhs, idName v `elemNameEnv` bmap ]
+              in go (extendNameSet seen n) (deps ++ ns)
+          | otherwise = go (extendNameSet seen n) ns
     reaches_mutated !_ [] = False
     reaches_mutated !seen (n : ns)
       | n `elemNameSet` mutated_names = True
@@ -1547,6 +1557,26 @@ invalidSourceMappers mutated_names original final =
       | isEmptyNameSet mutated_names = []
       | otherwise = [ b | (b, _) <- orig_pairs, isJust (sourceTableId_maybe b), reaches_mutated emptyNameSet [idName b] ]
     mutated_tables = mapMaybe sourceTableId_maybe mutated_owners
+    cse_ruled_owners = case final of
+      Nothing -> []
+      Just guts ->
+        let final_pairs = flattenBinds (mg_binds guts)
+            active_rules = mkNameSet
+              [ fn
+              | r@(Rule { ru_fn = fn }) <- mg_rules original ++ mg_rules guts
+                                           ++ concatMap (idCoreRules . fst) (orig_pairs ++ final_pairs)
+              , not (isAutoRule r)
+              , not (isNeverActive (ruleActivation r)) ]
+        in if isEmptyNameSet active_rules
+             then []
+             else
+               let final_map = mkNameEnv [ (idName b, rhs) | (b, rhs) <- final_pairs ]
+                   new_ruled b =
+                     let orig_r  = reachable_in bind_map [idName b]
+                         final_r = reachable_in final_map [idName b]
+                     in not (isEmptyNameSet ((final_r `minusNameSet` orig_r) `intersectNameSet` active_rules))
+               in [ b | (b, _) <- orig_pairs, isJust (sourceTableId_maybe b), new_ruled b ]
+    cse_ruled_tables = mapMaybe sourceTableId_maybe cse_ruled_owners
     blocked_globals guts = mutated_names `unionNameSet` mkNameSet
       [ fn
       | r@(Rule { ru_fn = fn }) <- mg_rules original ++ mg_rules guts
@@ -2307,9 +2337,10 @@ The retained simplifier preserves the binder, and SimpleOpt substitutes
 only a matching evidence variable into a private selector type.
 
 An exported signature can contain a scoped dictionary binder and selector.
-Omit interface pragmas for the module. The experimental interface stores
-signatures and does not store expressions that apply these binders.
-See Note [Scoped class selectors in interfaces] in GHC.Iface.Type.
+The interface stores the signature. Tidy withholds the ordinary unfoldings
+of the module; see Note [Serializing native DepFunTy unfoldings] in
+GHC.Iface.Tidy and Note [Scoped class selectors in interfaces] in
+GHC.Iface.Type.
 -}
 
 {- Note [Retained Core in the Gentle simplifier]
@@ -2545,7 +2576,8 @@ removes that evidence after checking its scope and runtime representations.
 
 Report an unsupported backend as Sorry. It is a feature restriction, not an
 internal compiler error. The checked module path is separate; see
-Note [Compiling native dependent modules]. Native unfoldings remain gated.
+Note [Compiling native dependent modules]. For native unfoldings, see
+Note [Serializing native DepFunTy unfoldings] in GHC.Iface.Tidy.
 See Weirich et al. (ICFP 2017) and docs/dependent-haskell/CORE.md.
 -}
 

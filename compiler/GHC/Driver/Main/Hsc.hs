@@ -208,9 +208,6 @@ checkNativeDependentModule hsc_env binds rules tycons = do
       unsupported "automatic or late cost-centre insertion (-fprof-auto, -fprof-callers or -fprof-late)"
     when (usesOptimizedFlags dflags && isNothing opt_level) $
       unsupported "these optimisation flags (use -O0, or -O1 or -O2 with a native object backend)"
-    -- See Note [Plugin hooks and Dependent Haskell pipelines] in GHC.Driver.Plugins.
-    when (hasActiveLatePlugins hsc_env) $
-      unsupported "late plugins"
   return native
 
 -- | Detect retained Core in the checked module, including implicit constructors.
