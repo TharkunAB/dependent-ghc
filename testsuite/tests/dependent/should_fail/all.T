@@ -1140,3 +1140,6 @@ test('DesugaredRowsRuleFailO2',
 test('RetainedTeleProofFail',
      [extra_files(['RetainedTeleProofFailLib.hs'])],
      multimod_compile_fail, ['RetainedTeleProofFail', '-v0 -O0 -dcore-lint'])
+test('GadtFixedIndexTeleFail',
+     [extra_files(['GadtFixedIndexTeleDef.hs', 'GadtFixedIndexTeleMid.hs'])],
+     multimod_compile_fail, ['GadtFixedIndexTeleFail', '-v0 -O1 -dcore-lint'])

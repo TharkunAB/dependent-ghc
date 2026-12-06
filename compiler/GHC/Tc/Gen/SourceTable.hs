@@ -146,7 +146,7 @@ import GHC.Tc.Zonk.TcType (zonkTcType, zonkTcTypes)
 import GHC.Tc.Zonk.Type (withReadOnlyFinalZonk, zonkTopDecls)
 import GHC.Types.Literal (Literal(LitNumber), LitNumType(LitNumInt))
 import GHC.Types.Avail (availsToNameSet)
-import GHC.Types.Basic (LeftOrRight(..), Origin(..), SourceTableOrigin(..), UnfoldingSource(VanillaSrc), isMarkedCbv, mkIntWithInf, pickLR)
+import GHC.Types.Basic (ConSourceOrder(LegacyConOrder), LeftOrRight(..), Origin(..), SourceTableOrigin(..), UnfoldingSource(VanillaSrc), isMarkedCbv, mkIntWithInf, pickLR)
 import GHC.Types.Error (Messages, errorsFound)
 import GHC.Types.Id
   ( globaliseId, idArity, idCbvMarks_maybe, idCoreRules, idInfo, idInlineActivation, idInlinePragma, idJoinArity, idMult, idName
@@ -412,12 +412,15 @@ applies the wrapper, and the Simplifier can change it to the worker:
 Both give the equation `T:mkVar y = 'TVar y`. 'conAppFields' accepts such
 an application at the expected type only when:
 
-  1. The constructor has no context, no retained field, no strict field,
-     and is not a data instance constructor.
+  1. The constructor has no context, no retained field, no post-field
+     telescope binder, no existential coercion binder, no strict field,
+     uses the default source binder order, and is not a data instance
+     constructor.
   2. A match of the original result type (`Tm STy`) against the expected
      type binds each user type variable to its type argument in the
-     application. Thus the expected type gives the arguments of the
-     promoted constructor.
+     application. 'appliedKind' checks that the promoted constructor at
+     those user type arguments takes the expected non-dependent field
+     kinds and gives the expected result type.
   3. For the worker, the universal type arguments give the expected type,
      and each proof argument is a nominal, reflexive coercion
      ('isReflexiveNominalProof'). 'indexedConstructor' in
@@ -455,15 +458,17 @@ conAppFields fun dc expected arguments
   | is_worker, user == universals = do
       let (type_args, fields) = splitAt (length universals) arguments
       args <- coreTypeArgs type_args
-      guard (mkTyConApp tc args `eqType` expected)
+      guard (mkTyConApp tc args `eqType` expected && all (not . Core.isTyCoArg) fields)
       kinds <- openDataConFieldTypes dc args
       guard (lengthIs fields (length kinds))
       pure (args, zip kinds fields)
   | otherwise = do
       let (_, exs, specs, theta, _, _) = dataConFullSig dc
           variables = universals ++ exs
+      LegacyConOrder 0 <- pure (dataConSourceOrder dc)
       guard (not (null specs) && null theta && null (dataConStupidTheta dc) &&
-             null (dataConRepArgBinders dc) && not (any isBanged (dataConImplBangs dc)) &&
+             null (dataConRepArgBinders dc) && null (dataConTeleBndrs dc) &&
+             all isTyVar exs && not (any isBanged (dataConImplBangs dc)) &&
              not (isTypeDataCon dc) && isNothing (tyConDataFamInst_maybe tc))
       (user_args, fields) <- if is_worker
         then do
@@ -479,14 +484,23 @@ conAppFields fun dc expected arguments
           (, fields) <$> coreTypeArgs type_args
       match <- tcMatchTy (dataConOrigResTy dc) expected
       let kinds = map (substTyWith user user_args . scaledThing) (dataConOrigArgTys dc)
+      rest_kind <- appliedKind (tyConKind (promoteDataCon dc)) (promotedDataConMatchabilityArgs dc ++ user_args)
+      (promoted_kinds, promoted_res) <- peelAnonKinds (length kinds) rest_kind
       guard (maybe False (eqTypes user_args) (traverse (lookupTyVar match) user) &&
-             lengthIs fields (length kinds) && all (isLiftedTypeKind . typeKind) kinds)
+             all (not . Core.isTyCoArg) fields &&
+             lengthIs fields (length kinds) && all (isLiftedTypeKind . typeKind) kinds &&
+             eqTypes promoted_kinds kinds && promoted_res `eqType` expected)
       pure (user_args, zip kinds fields)
   where
     tc = dataConTyCon dc
     universals = dataConUnivTyVars dc
     user = dataConUserTyVars dc
     is_worker = isJust (isDataConWorkId_maybe fun)
+    peelAnonKinds 0 ty = Just ([], ty)
+    peelAnonKinds n ty = do
+      (FTF_T_T, _, _, dom, rest) <- splitFunTy_maybe ty
+      (more, res) <- peelAnonKinds (n - 1) rest
+      pure (dom : more, res)
 
 {- Note [Caching verified source table uses]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -4842,7 +4856,7 @@ compileCoreEquations spec owner original_rhs = do
                   (side, list_ty, self_rhs) <- matchSuspendedProj (bs_susps st) expr
                   (RhsTupleProj side list_ty self_rhs, False) <$ guard (list_ty `eqType` expected)) <|>
               (case Core.collectArgs expr of
-                (Core.Var out_v, []) | isNothing (isDataConWorkId_maybe out_v) ->
+                (Core.Var out_v, []) | isNothing (isDataConId_maybe out_v) ->
                   let sel = resolveCaseAlias (bs_aliases st) out_v
                   in (guard (scoped sel && varType sel `eqType` expected) $> (RhsVar sel, False)) <|>
                      (guard under_c *> ((, False) <$> lookup out_v (bs_projs st))) <|>
@@ -4889,7 +4903,7 @@ compileCoreEquations spec owner original_rhs = do
                       (rhs_args, b_flags) <- unzip <$> zipWithM (checkLeaf seen_vs True allow_full st) arg_doms val_args
                       pure (RhsApply fn rhs_args, or b_flags)) <|>
                   (do (Core.Var out_v, ty_args@(_ : _)) <- pure (Core.collectArgs expr)
-                      guard (isNothing (isDataConWorkId_maybe out_v) && all Core.isTypeArg ty_args)
+                      guard (isNothing (isDataConId_maybe out_v) && all Core.isTypeArg ty_args)
                       (, False) <$> expandClosedGlobal seen_vs expected out_v ty_args))
 
         instantiateClosedTypeArgs [] expr = Just expr
@@ -4933,7 +4947,7 @@ compileCoreEquations spec owner original_rhs = do
                 children <- traverse (uncurry (checkClosedConTree seen_vs closed_lets)) fields
                 pure (RhsCon dc args children)
               (Core.Var v, ty_args)
-                | isNothing (isDataConWorkId_maybe v), all Core.isTypeArg ty_args, v `notElem` seen_vs ->
+                | isNothing (isDataConId_maybe v), all Core.isTypeArg ty_args, v `notElem` seen_vs ->
                   (do guard (null ty_args)
                       bound <- lookup v closed_lets
                       checkClosedConTree (v : seen_vs) closed_lets expected bound) <|>
