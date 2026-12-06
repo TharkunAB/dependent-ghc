@@ -10,11 +10,11 @@ HC_BASE = '$(TEST_HC)' $(TEST_HC_OPTS) -package-env -
 # General GHC plugins on dependent modules.
 # Builds the test plugins once at -O0 without a package database, checks the
 # hook predicates at -O2, runs the four read-only plugins together across
-# -fno-code, -O2 codegen, and typed-hole fits, and rejects Core-mutating and
-# late plugins.
+# -fno-code, -O2 codegen, and typed-hole fits, rejects Core-mutating plugins,
+# and verifies latePlugin runs cleanly on native dependent and source-table modules.
 DepGeneralPlugins:
 	@set -euo pipefail; \
-	mkdir -p api_o2 plug nc cg neg_m1 neg_m2 neg_late; \
+	mkdir -p api_o2 plug nc cg neg_m1 neg_m2 late_ok; \
 	$(HC_BASE) -v0 -O2 -package ghc NativePluginsGeneral.hs -outputdir api_o2 -o api_o2/api-check; \
 	./api_o2/api-check; \
 	$(HC_BASE) -v0 -O0 -dynamic-too -package ghc -i. -odir plug -hidir plug -c \
@@ -24,7 +24,7 @@ DepGeneralPlugins:
 	  TestCoreInspectPlugin.hs \
 	  TestCoreMutatePlugin.hs \
 	  TestLatePlugin.hs; \
-	for d in nc cg neg_m1 neg_m2 neg_late; do \
+	for d in nc cg neg_m1 neg_m2 late_ok; do \
 	  ln -sf "$$PWD"/plug/Test* "$$d/"; \
 	done; \
 	ro_plugs="-fplugin=TestTcPlugin -fplugin=TestSourcePlugin -fplugin=TestHoleFitPlugin -fplugin=TestCoreInspectPlugin"; \
@@ -56,5 +56,15 @@ DepGeneralPlugins:
 	cp MutatedProvider.hs MutatedClient.hs neg_m2/; \
 	if $(HC_BASE) -v0 -O0 -package ghc -fplugin=TestCoreMutatePlugin -i -i. -ineg_m2 -odir neg_m2 -hidir neg_m2 -c neg_m2/MutatedProvider.hs neg_m2/MutatedClient.hs > neg_m2/out.log 2>&1; then cat neg_m2/out.log; exit 1; fi; \
 	grep -Eq '\[GHC-(70565|68947|05617)\]' neg_m2/out.log; \
-	if $(HC_BASE) -v0 -O0 -package ghc -fplugin=TestLatePlugin -i -i. -odir neg_late -hidir neg_late -c NativeLate.hs > neg_late/out.log 2>&1; then cat neg_late/out.log; exit 1; fi; \
-	grep -Fq '[GHC-47213]' neg_late/out.log && grep -Fq 'does not support late plugins' neg_late/out.log
+	: > late_ok/trace; \
+	$(HC_BASE) -v0 -O0 -package ghc -fplugin=TestLatePlugin -fplugin-opt=TestLatePlugin:late_ok/trace -i -i. -ilate_ok -odir late_ok -hidir late_ok -c NativeLate.hs; \
+	grep -Fq 'late:NativeLate:' late_ok/trace; \
+	cp DepProg.hs late_ok/DepProg.hs; \
+	$(HC_BASE) -v0 -O2 -XGHC2024 -package ghc -package ghc-experimental -package ghc-internal -fplugin=TestLatePlugin -fplugin-opt=TestLatePlugin:late_ok/trace -i -i. -ilate_ok -odir late_ok -hidir late_ok -c \
+	  mini_dep_base/Data/Nat/Dependent.hs \
+	  mini_dep_base/Data/Nat/Dependent/Properties.hs \
+	  late_ok/DepProg.hs; \
+	$(HC_BASE) -v0 -package ghc-experimental -package ghc-internal late_ok/Data/Nat/Dependent.o late_ok/Data/Nat/Dependent/Properties.o late_ok/Main.o -o late_ok/prog; \
+	./late_ok/prog; \
+	grep -Fq 'late:Data.Nat.Dependent:' late_ok/trace; \
+	grep -Fq 'late:Main:' late_ok/trace

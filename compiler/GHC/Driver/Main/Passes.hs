@@ -1003,12 +1003,10 @@ hscDesugarAndSimplify summary (FrontendTypecheck tc_result) tc_warnings mb_old_h
           (cg_guts, original_details) <-
               liftIO $ hscTidy hsc_env simplified_guts
 
-          let no_late_plugins = not (hasActiveLatePlugins hsc_env)
-              exported_names = availsToNameSet (tcg_exports tc_result)
-              want_closures = gopt Opt_WriteSourceEquations dflags &&
-                              no_late_plugins
+          let exported_names = availsToNameSet (tcg_exports tc_result)
+              want_closures = gopt Opt_WriteSourceEquations dflags
           checkSimplifiedSourceInvariants hsc_env hsc_src logger print_config diag_opts tc_result
-            no_late_plugins local_eval_terms mutated_names
+            True local_eval_terms mutated_names
             (mg_rules desugared_guts ++ mg_rules simplified_guts)
             (mg_binds desugared_guts) (Just (mg_binds simplified_guts)) (Just (cg_binds cg_guts))
           let base_types = finalizeEarlyClosureTypes (Just (cg_binds cg_guts)) exported_names
@@ -1055,10 +1053,9 @@ hscDesugarAndSimplify summary (FrontendTypecheck tc_result) tc_warnings mb_old_h
           (cg_guts, _) <-
               liftIO $ hscTidy hsc_env simplified_guts
 
-          let no_late_plugins = not (hasActiveLatePlugins hsc_env)
-              exported_names = availsToNameSet (tcg_exports tc_result)
+          let exported_names = availsToNameSet (tcg_exports tc_result)
           checkSimplifiedSourceInvariants hsc_env hsc_src logger print_config diag_opts tc_result
-            no_late_plugins local_eval_terms mutated_names
+            True local_eval_terms mutated_names
             (mg_rules desugared_guts ++ mg_rules simplified_guts)
             (mg_binds desugared_guts) (Just (mg_binds simplified_guts)) (Just (cg_binds cg_guts))
           let tc_result_final = tc_result
@@ -1083,11 +1080,10 @@ hscDesugarAndSimplify summary (FrontendTypecheck tc_result) tc_warnings mb_old_h
       -- See Note [Checked source equations in typecheck-only interfaces].
       _ -> do
         added_plugins0 <- liftIO $ readIORef (tcg_th_coreplugins tc_result)
-        let no_late_plugins = not (hasActiveLatePlugins hsc_env)
-            has_early_lookups = not (null (earlyIndexedLookups tc_result))
+        let has_early_lookups = not (null (earlyIndexedLookups tc_result))
             has_local_eval_plugins =
               not (null local_eval_terms) &&
-              (hasActiveCorePlugins hsc_env || not (null added_plugins0) || not no_late_plugins)
+              (hasActiveCorePlugins hsc_env || not (null added_plugins0))
             produces_iface = gopt Opt_WriteInterface dflags || not (isOneShot (ghcMode dflags))
             want_source_iface = produces_iface &&
                                 gopt Opt_WriteSourceEquations dflags &&
@@ -1097,9 +1093,9 @@ hscDesugarAndSimplify summary (FrontendTypecheck tc_result) tc_warnings mb_old_h
         checked_tc <- case mb_desugar of
           Just guts
             | let no_rules = null (mg_rules guts)
-                  can_publish_methods = want_source_iface && no_late_plugins && no_rules &&
+                  can_publish_methods = want_source_iface && no_rules &&
                                         not (null (tcg_insts tc_result))
-                  can_publish_closures = want_closures && no_late_plugins && no_rules &&
+                  can_publish_closures = want_closures && no_rules &&
                                          hasCheckedSourceClosureCandidates (tcg_exports tc_result) (mg_binds guts)
                   has_mappers = not (null (finalCoreMappers (mg_binds guts)))
             , has_mappers || has_early_lookups || has_local_eval_plugins ||
@@ -1112,17 +1108,15 @@ hscDesugarAndSimplify summary (FrontendTypecheck tc_result) tc_warnings mb_old_h
                   then pure Nothing
                   else if not retained
                     then Just <$> hscSimplifyWithPluginMutations mb_mut_ref added_plugins0 guts
-                    else if no_late_plugins
-                      then do
-                        hsc_env_p <- if null added_plugins0
-                          then pure hsc_env
-                          else liftIO $ initializePlugins $
-                                 hscUpdateFlags (\df -> foldr addPluginModuleName df added_plugins0) hsc_env
-                        liftIO $ validateRetainedLookupBodies mb_mut_ref hsc_env_p guts
-                      else pure Nothing
+                    else do
+                      hsc_env_p <- if null added_plugins0
+                        then pure hsc_env
+                        else liftIO $ initializePlugins $
+                               hscUpdateFlags (\df -> foldr addPluginModuleName df added_plugins0) hsc_env
+                      liftIO $ validateRetainedLookupBodies mb_mut_ref hsc_env_p guts
                 mutated_names <- read_plugin_mutations
                 checkSimplifiedSourceInvariants hsc_env hsc_src logger print_config diag_opts tc_result
-                  no_late_plugins local_eval_terms mutated_names
+                  True local_eval_terms mutated_names
                   (mg_rules guts ++ maybe [] mg_rules active_opt)
                   (mg_binds guts) (mg_binds <$> active_opt) Nothing
                 -- See Note [Withdrawing source tables after the Simplifier].
@@ -1415,9 +1409,11 @@ runPostTcDiagnostics hsc_env hsc_src logger print_config diag_opts tc_result act
       setGblEnv tc_result action
   liftIO $ printOrThrowDiagnostics logger print_config diag_opts (GhcTcRnMessage <$> msgs)
 
--- | Reject same-module evaluated bindings when a 'latePlugin' is active or when
--- a 'CoreDoPluginPass' mutated the binding or one of its local helpers.
--- See Note [Same-module closed term evaluation] in GHC.Tc.Gen.HsType.
+-- | Reject same-module evaluated bindings when a 'CoreDoPluginPass' mutated
+-- the binding or one of its local helpers, or when checks cannot inspect the
+-- simplified Core.
+-- See Note [Same-module closed term evaluation] in GHC.Tc.Gen.HsType and
+-- Note [Plugin hooks and Dependent Haskell pipelines] in GHC.Driver.Plugins.
 checkLocalEvaluatedPluginMutations
   :: HscEnv -> HscSource -> Logger -> GhcMessageOpts -> DiagOpts
   -> TcGblEnv -> Bool -> [Name] -> [CoreBind] -> NameSet -> Hsc ()
