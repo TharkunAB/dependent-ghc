@@ -1202,3 +1202,6 @@ test('TotalityEqConstraintRecFail',
 test('TotalityGadtRebuildFail',
      [grep_errmsg(r'(Binding .(?:badRebuildSame|badRebuildGrow|badRebuildVecSame|badRebuildErrField). has a TOTAL pragma, but could not be verified as total)', [1])],
      compile_fail, ['-O0 -Werror=non-total'])
+test('TotalityPrimOpsFail',
+     [grep_errmsg(r'(Binding .(?:badQuotZero|badQuotNegOne|badRemZero|badRemNegOne|badQuotRemNegOne|badQuotVar|badQuotInt8NegOne|badQuotWordZero|badQuotWordVar|badQuotRemWord2|badShiftNeg|badShiftTooBig|badShiftVar|badSraNeg|badSraTooBig|badShiftWord8TooBig|badChrNeg|badChrTooBig|badChrVar|badMutVar|badReadTVar|badWriteTVar). has a TOTAL pragma, but could not be verified as total)', [1])],
+     compile_fail, ['-O0 -Werror=non-total'])
