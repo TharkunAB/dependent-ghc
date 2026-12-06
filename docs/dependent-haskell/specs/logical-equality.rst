@@ -101,9 +101,12 @@ The following obligations define the full target.
   the erased language (Lemmas 3.8–3.9). Coercions, reified evidence, and
   irrelevant arguments need their specified erasures. The proof of equality
   joinability uses mode-aware parallel reduction (§4.2 and Appendix C);
-  GHC need not evaluate programs with that relation. The paper's Coq artifact establishes results about System DE.
-  Tests of GHC, and the finite-motive proof in this repository, answer
-  narrower questions.
+  GHC need not evaluate programs with that relation. The paper's Coq artifact
+  establishes results about System DE. Formal proofs of motive soundness,
+  call-by-need erasure, and ``%L`` normalization for this compiler are written
+  in Dependent Haskell in an external formalization (not in Lean inside the
+  GHC repository); tests in this repository check concrete elaborations and
+  runtime observations.
 
 Logical soundness obligations
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -113,29 +116,52 @@ consistency (that ``Void`` has no closed inhabitant in the logical fragment).
 Bridging that gap requires four conditions together:
 
 1. **Termination modality and mode separation.** Ban general recursion,
-   partial matches (``patError``), exceptions, ``IO``, and ``unsafeCoerce``
-   from the logical fragment (``%L``). Admit only structural or well-founded
-   recursion. Prove mode separation so programmatic (``%P``) terms cannot
+   partial matches (``patError``), exceptions, ``IO``, ``unsafeCoerce``,
+   ``TERMINATING`` assertions, and ``TRUSTED`` assumptions from the logical
+   fragment (``%L``). Admit only structural or well-founded recursion verified
+   unconditionally. Prove mode separation so programmatic (``%P``) terms cannot
    enter logical positions, including erased arguments and equality witnesses.
 2. **Strict positivity and guarded recursive newtypes.** Require every
    logical datatype to be strictly positive (a non-strictly-positive type such
    as ``data Bad = Bad (Bad -> Void)`` inhabits ``Void`` without general
-   recursion) and reject unguarded recursive ``newtype`` declarations in the
-   logical fragment.
-3. **Universe stratification.** GHC currently inherits ``Type :: Type``. Even
-   without general recursion and with strict positivity, an impredicative
-   self-typed universe admits Hurkens' paradox and produces a closed logical
-   inhabitant of ``Void``. Logical consistency therefore requires universe
-   stratification (such as predicative levels ``Type 0 : Type 1 : ...``) for
-   logical sorts, rather than relying on termination and positivity alone.
+   recursion), reject unguarded recursive ``newtype`` declarations in ``%L``,
+   and reject ``TRUSTED`` datatypes in ``%L``.
+3. **Universe stratification (Variant A under ``-XLogicalTypes``).** GHC keeps
+   ``Type :: Type`` unchanged outside ``-XLogicalTypes``: ordinary Haskell and
+   ``-XDependentTypes`` alone have no universe-level parameters and no syntax
+   changes. Even without general recursion and with strict positivity, an
+   impredicative self-typed universe admits Hurkens' paradox and produces a
+   closed logical inhabitant of ``Void``. Under ``-XLogicalTypes``, GHC
+   therefore enforces Variant A inferred predicative universe stratification
+   for ``%L`` binders, arrows, reflections, and checked induction:
+
+   * **Option A (``T-TYPE`` / ``LTy``) with inferred predicative levels.**
+     Small strictly positive predicative datatypes (such as ``Bool``, ``Nat``,
+     ``Maybe``, ``Tree``, and ``Vec``) receive level ``L0``. Rank-1 and
+     type-classifying signatures (such as ``forall (a :: Type). a -> a`` or
+     ``p :: Nat -> Type``) live at ``L1``. The checker rejects ``Type :: Type``
+     self-typing in ``%L``, impredicative datatype constructors (existential or
+     higher-rank ``forall (a :: Type)`` inside a ``Type``-kinded ``data``
+     declaration), impredicative instantiation of ``L0`` parameters with ``L1``
+     types, and cyclic ``l < l`` quantification, closing Hurkens' paradox.
+   * **On-demand level-checking of ordinary imports.** Declarations imported
+     from ordinary (non-``-XLogicalTypes``) modules such as ``base`` and
+     ``dependent-base`` remain usable without edits. When an imported type or
+     binding crosses into ``%L``, GHC checks its strict positivity, absence of
+     ``TRUSTED``/``TERMINATING`` assumptions, and predicative level on demand,
+     failing closed if the declaration uses ``Type :: Type`` impredicativity or
+     non-positive recursion.
+   * **Orthogonality with ``-XSizedTypes``.** Sized-type termination indices
+     (``Size``) remain orthogonal to universe levels.
+
 4. **Normalization to consistency.** Once the logical fragment enforces
    conditions (1)–(3), prove normalization (for example, Normalization by
-   Evaluation or a semantic logical-relations model) for the logical fragment.
-   Normalization together with progress and canonical forms yields
-   uninhabitedness of ``Void``, subject to Gödel's second incompleteness
-   theorem: proving consistency for logical universe levels below ``n``
-   requires a metatheory of at least level ``n`` (for example, ``n + 1``
-   universes or an external universe-stratified prover).
+   Evaluation or a semantic logical-relations model) for the logical fragment
+   in an external Dependent Haskell formalization. Normalization together with
+   progress and canonical forms yields uninhabitedness of ``Void``, subject to
+   Gödel's second incompleteness theorem: proving consistency for logical
+   universe levels below ``n`` requires a metatheory of at least level ``n``
+   (for example, ``n + 1`` universes or an external universe-stratified prover).
 
 Totality checking
 ~~~~~~~~~~~~~~~~~
@@ -515,6 +541,31 @@ Alternatives
 * **Require whole-module totality.** This excludes useful programs that
   combine a logical argument with an ordinary, potentially partial result.
   The binder contract expresses the smaller obligation at the API boundary.
+
+Scoped explicit universe stratification under ``-XLogicalTypes``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+An alternative to Variant A's inferred ``L0``/``L1`` stratification is to add
+explicit universe-level syntax scoped strictly under ``-XLogicalTypes`` — for
+example, ``Type 0``, ``Type 1``, and universe polymorphism
+``forall l. ... Type l``, following prior art in Agda (``Set l`` / ``Level``),
+Lean 4 (``Type u`` / ``Sort u``), and Rocq (``Type@{u}``).
+
+* **Advantages.** Explicit levels support universe-polymorphic logical
+  libraries, logical large eliminations returning ``Type 0`` inside ``%L``, and
+  in-language normalization or semantic-model proofs that quantify over a
+  smaller universe level from a larger one.
+* **Drawbacks.** Explicit levels introduce new surface syntax, universe-level
+  constraint solving, and Core/interface representation for level variables,
+  adding complexity that most ``-XLogicalTypes`` users do not need for ``L0``
+  inductive datatypes and ``L1`` polymorphic helpers.
+
+Variant A starts with inferred ``L0``/``L1`` stratification (zero syntax
+changes, zero changes outside ``-XLogicalTypes``, and on-demand checking of
+ordinary imports) and stages smoothly to optional explicit
+``Type 0`` / ``Type 1`` / ``forall l`` under ``-XLogicalTypes`` later if
+logical large eliminations or in-Dependent-Haskell normalization proofs require
+explicit level polymorphism. ``-XSizedTypes`` stays orthogonal to both designs.
 
 Unresolved Questions
 --------------------

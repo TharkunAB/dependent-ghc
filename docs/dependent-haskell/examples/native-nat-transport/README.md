@@ -161,3 +161,7 @@ assoc = reflectEq (associate @m @k n) Refl
 
 The native entry contains the ordinary `Refl` value. An importing
 module can observe it with `seq` or match on it to use the equality.
+
+Formal metatheory proofs (motive soundness, call-by-need erasure, and
+logical-fragment normalization) are maintained in Dependent Haskell in an
+external formalization rather than inside the GHC repository.
