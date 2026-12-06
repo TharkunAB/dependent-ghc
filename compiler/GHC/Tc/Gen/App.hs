@@ -1933,7 +1933,8 @@ with Quick Look (Serrano et al., ICFP 2020) and GHC Proposal #473.
    unfilled metavariable, the argument stays packed so polymorphic forwarding
    calls preserve laziness. Opened qualified pairs contribute their dictionary
    evidence to the application implication's Givens and bind them with
-   'NativeExistsQualUnpack'.
+   'NativeExistsQualUnpack'. See Note [Lazy implicit opening of qualified pairs]
+   in GHC.Tc.Gen.Match.
 
 3. Lexical witness sharing ('OpeningKey'):
    Unrestricted operands within one pure application spine share a single
