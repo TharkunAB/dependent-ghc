@@ -1846,7 +1846,7 @@ rebuild_go env expr cont
 
       StrictBind { sc_bndr = b, sc_body = body, sc_env = se
                  , sc_cont = cont, sc_from = from_what }
-        -> completeBindX body_env from_what b expr body cont
+        -> completeBindX body_env False from_what b expr body cont
         where
           (_saf, body_env) = mkAltEnv env se
           -- In the Simplified case, it's always a OkDup, so we accept that
@@ -1860,13 +1860,14 @@ rebuild_go env expr cont
               ; rebuild_go env (App expr arg') cont }
 
 completeBindX :: SimplEnv
+              -> Bool              -- Keep a binder used in annotations.
               -> FromWhat
               -> InId -> OutExpr   -- Non-recursively bind this Id to this (simplified) expression
                                    -- (the let-can-float invariant may not be satisfied)
               -> InExpr            -- In this body
               -> SimplCont         -- Consumed by this continuation
               -> SimplM (SimplFloats, OutExpr)
-completeBindX env from_what bndr rhs body cont
+completeBindX env keep_index from_what bndr rhs body cont
   | FromBeta arg_levity <- from_what
   , needsCaseBindingL arg_levity rhs -- Enforcing the let-can-float-invariant
   = do { (env1, bndr1)   <- simplNonRecBndr env bndr  -- Lambda binders don't have rules
@@ -1893,7 +1894,7 @@ completeBindX env from_what bndr rhs body cont
               -- because this is completeBindX, so bndr is not in scope in the RHS.
 
         ; let env3 = env2 `setInScopeFromF` rhs_floats
-        ; (bind_float, env4) <- completeBind False (BC_Let NotTopLevel NonRecursive)
+        ; (bind_float, env4) <- completeBind keep_index (BC_Let NotTopLevel NonRecursive)
                                              (bndr,env) (bndr2, rhs1, env3)
               -- Must pass env1 to completeBind in case simplBinder had to clone,
               -- and extended the substitution with [bndr :-> new_bndr]
@@ -2063,6 +2064,36 @@ opaque functions and certified source functions). If beta-reduction does not
 fire for a join-point wrapper, the lambda stays around a join jump, which Core
 Lint rejects.
 -}
+{- Note [Retained join points and beta-reduction]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In RetainedCore mode, a local helper with a retained parameter can jump to an
+enclosing join point (for example a recursive @where@-bound helper). When the
+simplifier inlines that helper at a call site whose argument is not a variable
+(such as @go (getSig env)@), 'simpl_lam' must not leave a 'Lam' around the
+jump, because Core Lint rejects a join jump inside a lambda.
+
+Three coordinated rules keep join jumps in tail position:
+
+1. In 'simpl_lam', when 'retained_beta_arg' cannot substitute the argument
+   directly, check whether the result type of 'fun_ty' does not mention the
+   binder, the binder has multiplicity 'Many', and the binder has a fixed
+   levity. If so, beta-reduce to a pinned 'Let' (or 'Case' for unlifted
+   binders) with @keep_index = True@ via 'simplNonRecE' / 'completeBindX'.
+   The pinned binder stays in scope for all annotations in the body, while
+   keeping every jump in tail position.
+2. In 'preInlineLetUnconditionally' (GHC.Core.Opt.Simplify.Utils) and
+   'blocks_retained_inline' in 'tryInlining', do not inline a live join point
+   (or a non-top-level binding marked 'AlwaysTailCalled' before
+   'joinPointBinding_maybe' turns it into a join point) whose parameters can
+   fail retained beta-reduction (a dependent arrow whose binder occurs in the
+   remainder of the type, or a non-'Many' or representation-polymorphic binder
+   whose argument cannot substitute directly). Keeping the 'join' binding
+   preserves tail position with zero closure allocation.
+3. In 'occAnalApp' (GHC.Core.Opt.OccurAnal), mark an explicit retained beta
+   redex non-tail when its binder occurs in the body type or is non-'Many' and
+   the argument is not a simple variable, so occurrence analysis does not
+   create a join point under a lambda that 'simpl_lam' cannot eliminate.
+-}
 simpl_lam env bndr body cont@(ApplyToVal { sc_arg = arg_clo
                                          , sc_cont = next_cont
                                          , sc_hole_ty = fun_ty })
@@ -2072,11 +2103,30 @@ simpl_lam env bndr body cont@(ApplyToVal { sc_arg = arg_clo
       Just arg' -> do
         tick (BetaReduction bndr)
         simplLam (extendRetainedIdSubst env bndr arg') body next_cont
-      Nothing -> do
-        (env', bndr') <- simplLamBndr env bndr
-        body' <- simplExpr env' body
-        rebuild env (Lam bndr' body') cont
+      Nothing
+        -- See Note [Retained join points and beta-reduction].
+        | not result_mentions_bndr
+        , isManyTy (substTy env (idMult bndr))
+        , Just arg_levity <- typeLevity_maybe expected_ty
+        -> do { tick (BetaReduction bndr)
+              ; let from_what = FromBeta arg_levity
+              ; case arg_clo of
+                  ContEx arg_env arg_expr MRefl
+                    | Lifted <- arg_levity
+                    -> simplNonRecE env True from_what bndr (arg_expr, arg_env) body next_cont
+                  _ -> do { arg' <- simplArg env Nothing fun_ty arg_clo
+                          ; completeBindX env True from_what bndr arg' body next_cont }
+              }
+        | otherwise -> do
+            (env', bndr') <- simplLamBndr env bndr
+            body' <- simplExpr env' body
+            rebuild env (Lam bndr' body') cont
   where
+    result_mentions_bndr = case coreFullView fun_ty of
+      DepFunTy _ fv res_ty -> fv `elemVarSet` tyCoVarsOfType res_ty
+      DepDictTy fv res_ty  -> fv `elemVarSet` tyCoVarsOfType res_ty
+      _                    -> False
+
     retained_beta_arg
       | Just arg' <- resolve_arg
       , range_ok arg'
@@ -2127,7 +2177,7 @@ simpl_lam env bndr body cont@(ApplyToVal { sc_arg = arg_clo
       = case nativeIndexFunctionVar_maybe arg' of
           Just f  -> varType f `eqType` expected_ty
           Nothing
-            | is_direct_join_jump_arg bndr core_body
+            | isDirectJoinJumpArg bndr core_body
             -> case nativeIndexFunctionArgIndex arg' of
                  Just idx -> typeKind idx `eqType` expected_ty
                  Nothing  -> False
@@ -2139,91 +2189,23 @@ simpl_lam env bndr body cont@(ApplyToVal { sc_arg = arg_clo
                 -> case retainedArgIndex arg' of
                      Just idx -> typeKind idx `eqType` expected_ty
                      Nothing  -> False
-          _ | is_direct_join_jump_arg bndr core_body
+          _ | isDirectJoinJumpArg bndr core_body
             -> case retainedArgIndex arg' of
                  Just idx -> typeKind idx `eqType` expected_ty
                  Nothing  -> False
             | otherwise -> False
 
-    core_body = peel_saturated_lams body next_cont
+    core_body = peelSaturatedLams bndr body next_cont
 
     safe_to_subst (Var v) | isLocalId v = not (isJoinId v)
                           | isNativeNamedOpaqueValueId v = True
                           | isNativeNamedOpaqueFunctionId v = True
     safe_to_subst arg'
-      = case occ_in_body bndr core_body of
+      = case retainedOccInBody bndr core_body of
           0 -> exprOkForSpeculation arg'
           1 -> (exprIsCheap arg' && exprOkForSpeculation arg')
-               || is_direct_join_jump_arg bndr core_body
+               || isDirectJoinJumpArg bndr core_body
           _ -> False
-
-    peel_saturated_lams (Lam b e) (ApplyToTy { sc_cont = k })
-      | b /= bndr = peel_saturated_lams e k
-    peel_saturated_lams (Lam b e) (ApplyToVal { sc_cont = k })
-      | b /= bndr = peel_saturated_lams e k
-    peel_saturated_lams e _ = e
-
-    -- True when the saturated body reaches direct join jumps through wrapper
-    -- cases or non-recursive lets and @target@ only appears as a top-level
-    -- argument of each jump (never in a scrutinee, let RHS, class selector,
-    -- or strict alias scrutinee).
-    is_direct_join_jump_arg target = go
-      where
-        go (Tick _ e) = go e
-        go (Case scrut b _ alts)
-          | not (null alts)
-          , occ_in_body target scrut == 0
-          , b /= target
-          = all go_alt alts
-        go (Let (NonRec b r) body)
-          | occ_in_body target r == 0
-          , b /= target
-          = go body
-        go e = case collectArgs e of
-          (Var j, args) | isJoinId j -> all ok_arg args
-          _                          -> False
-
-        go_alt (Alt _ bs rhs)
-          | target `elem` bs = False
-          | otherwise        = go rhs
-
-        ok_arg (Var _) = True
-        ok_arg a       = occ_in_body target a == 0
-
-    -- Count term occurrences of target; return 2 when it appears under a
-    -- remaining lambda, in a recursive binding, or more than once.
-    occ_in_body :: Id -> CoreExpr -> Int
-    occ_in_body target = go
-      where
-        add2 a b = let !s = a + b in if s >= 2 then 2 else s
-        go (Var v)          = if v == target then 1 else 0
-        go (Lit _)          = 0
-        go (Type _)         = 0
-        go (Coercion _)     = 0
-        go (App f a)        = add2 (go f) (go a)
-        go (Cast e _)       = go e
-        go (Tick _ e)       = go e
-        go (Pack _ _ e)     = go e
-        go (Lam b e)
-          | b == target     = 0
-          | go e > 0        = 2
-          | otherwise       = 0
-        go (Let (NonRec b r) e)
-          | b == target     = go r
-          | otherwise       = add2 (go r) (go e)
-        go (Let (Rec prs) e)
-          | any ((== target) . fst) prs = 0
-          | any ((> 0) . go . snd) prs  = 2
-          | otherwise                   = go e
-        go (Case s b _ alts)
-          | b == target     = go s
-          | otherwise       = add2 (go s) (foldl' max 0 (map go_alt alts))
-        go (Unpack w p pkg e)
-          | w == target || p == target = go pkg
-          | otherwise                  = add2 (go pkg) (go e)
-        go_alt (Alt _ bs r)
-          | target `elem` bs = 0
-          | otherwise        = go r
 
 -- Value beta-reduction
 -- This works for /coercion/ lambdas too
@@ -2248,7 +2230,7 @@ simpl_lam env bndr body (ApplyToVal { sc_arg = arg, sc_cont = cont
              -> simplNonRecE env False from_what bndr (arg_expr, arg_env) body cont
 
            _ -> do { arg' <- simplArg env Nothing fun_ty arg
-                   ; completeBindX env from_what bndr arg' body cont }
+                   ; completeBindX env False from_what bndr arg' body cont }
        }
   where
     arg_levity
@@ -2291,6 +2273,77 @@ simplLamBndr env bndr = simplBinder env (zapIdUnfolding bndr)
 
 simplLamBndrs :: SimplEnv -> [InBndr] -> SimplM (SimplEnv, [OutBndr])
 simplLamBndrs env bndrs = mapAccumLM simplLamBndr env bndrs
+
+-- | Peel saturated outer lambdas matching the continuation without capturing
+-- @target@.
+peelSaturatedLams :: Id -> CoreExpr -> SimplCont -> CoreExpr
+peelSaturatedLams target (Lam b e) (ApplyToTy { sc_cont = k })
+  | b /= target = peelSaturatedLams target e k
+peelSaturatedLams target (Lam b e) (ApplyToVal { sc_cont = k })
+  | b /= target = peelSaturatedLams target e k
+peelSaturatedLams _ e _ = e
+
+-- | Test whether the saturated body reaches direct join jumps through wrapper
+-- cases or non-recursive lets and @target@ only appears as a top-level
+-- argument of each jump.
+isDirectJoinJumpArg :: Id -> CoreExpr -> Bool
+isDirectJoinJumpArg target = go
+  where
+    go (Tick _ e) = go e
+    go (Case scrut b _ alts)
+      | not (null alts)
+      , retainedOccInBody target scrut == 0
+      , b /= target
+      = all go_alt alts
+    go (Let (NonRec b r) body)
+      | retainedOccInBody target r == 0
+      , b /= target
+      = go body
+    go e = case collectArgs e of
+      (Var j, args) | isJoinId j -> all ok_arg args
+      _                          -> False
+
+    go_alt (Alt _ bs rhs)
+      | target `elem` bs = False
+      | otherwise        = go rhs
+
+    ok_arg (Var _) = True
+    ok_arg a       = retainedOccInBody target a == 0
+
+-- | Count term occurrences of @target@; return 2 when it appears under a
+-- remaining lambda, in a recursive binding, or more than once.
+retainedOccInBody :: Id -> CoreExpr -> Int
+retainedOccInBody target = go
+  where
+    add2 a b = let !s = a + b in if s >= 2 then 2 else s
+    go (Var v)          = if v == target then 1 else 0
+    go (Lit _)          = 0
+    go (Type _)         = 0
+    go (Coercion _)     = 0
+    go (App f a)        = add2 (go f) (go a)
+    go (Cast e _)       = go e
+    go (Tick _ e)       = go e
+    go (Pack _ _ e)     = go e
+    go (Lam b e)
+      | b == target     = 0
+      | go e > 0        = 2
+      | otherwise       = 0
+    go (Let (NonRec b r) e)
+      | b == target     = go r
+      | otherwise       = add2 (go r) (go e)
+    go (Let (Rec prs) e)
+      | any ((== target) . fst) prs = 0
+      | any ((> 0) . go . snd) prs  = 2
+      | otherwise                   = go e
+    go (Case s b _ alts)
+      | b == target     = go s
+      | otherwise       = add2 (go s) (foldl' max 0 (map go_alt alts))
+    go (Unpack w p pkg e)
+      | w == target || p == target = go pkg
+      | otherwise                  = add2 (go pkg) (go e)
+    go_alt (Alt _ bs r)
+      | target `elem` bs = 0
+      | otherwise        = go r
 
 ------------------
 {- Note [Preserving retained annotation uses]
@@ -2943,26 +2996,57 @@ tryInlining env logger var cont
     (lone_variable, arg_infos, call_cont) = contArgs env cont
     interesting_cont = interestingCallContext env call_cont
 
-    -- Do not inline a non-INLINE retained function when a leading retained
+    -- Do not inline a retained function or join point when a leading retained
     -- argument cannot beta-reduce in simpl_lam; inlining would leave an
-    -- unreduced lambda closure at the call site.
+    -- unreduced lambda closure at the call site (and for join points, would
+    -- place any nested join jump under a lambda).
+    -- See Note [Retained join points and beta-reduction].
     blocks_retained_inline :: OutExpr -> SimplCont -> Bool
     blocks_retained_inline unf_expr c
+      | isJoinId var = go True unf_expr c
       | isCompulsoryUnfolding (realIdUnfolding var)
         || (isInlinePragma (idInlinePragma var) && not (isDataConWrapId var))
-        || isJoinId var
       = False
-      | otherwise = go unf_expr c
+      | otherwise = go False unf_expr c
       where
-        go (Tick _ e) k = go e k
-        go (Lam b body) (ApplyToTy { sc_cont = k })
-          | isTyVar b = go body k
-        go (Lam b body) (ApplyToVal { sc_arg = arg_clo, sc_hole_ty = fun_ty, sc_cont = k })
+        go is_join (Tick _ e) k = go is_join e k
+        go is_join (Lam b body) (ApplyToTy { sc_cont = k })
+          | isTyVar b = go is_join body k
+        go is_join (Lam b body) (ApplyToVal { sc_arg = arg_clo, sc_hole_ty = fun_ty, sc_cont = k })
           | isId b
-          = if isJust (retainedArgBinder fun_ty) && not (arg_can_beta_reduce b arg_clo)
-            then True
-            else go body k
-        go _ _ = False
+          = let dep_arg = isJust (retainedArgBinder fun_ty)
+                dep_res = case coreFullView fun_ty of
+                  DepFunTy _ fv res_ty -> fv `elemVarSet` tyCoVarsOfType res_ty
+                  DepDictTy fv res_ty  -> fv `elemVarSet` tyCoVarsOfType res_ty
+                  _                    -> False
+                can_let_beta = not dep_res && isManyTy (idMult b)
+                               && isJust (typeLevity_maybe (varType b))
+                ann_cant_let = is_join && not can_let_beta
+                               && hasFreeVarInCoreAnnotationsWith
+                                    (\fun arg -> isNativeIndexFunctionId b
+                                              && b `elemVarSet` retainedCallbackOperandVars fun arg)
+                                    b body
+                core_body = peelSaturatedLams b body k
+                blocked
+                  | dep_arg
+                  = not (arg_can_beta_reduce b arg_clo)
+                    && not can_let_beta
+                    && not (is_join && arg_has_retained_index b arg_clo
+                            && isDirectJoinJumpArg b core_body
+                            && retainedOccInBody b core_body == 1)
+                  | ann_cant_let = not (arg_can_beta_reduce b arg_clo)
+                  | otherwise    = False
+            in if blocked
+               then True
+               else go is_join body k
+        go _ _ _ = False
+
+        arg_has_retained_index b arg_clo = case resolve_clo arg_clo of
+          Nothing -> False
+          Just arg'
+            | is_dict_ty (varType b) -> False
+            | is_fn_bndr b           -> isJust (nativeIndexFunctionArgIndex arg')
+            | otherwise              -> isJust (retainedArgIndex arg')
 
         arg_can_beta_reduce b arg_clo = case resolve_clo arg_clo of
           Nothing -> False

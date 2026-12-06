@@ -1002,3 +1002,7 @@ test('PublicTableTransitiveO2',
      [only_ways(['normal']),
       extra_files(['PublicTableTransitiveInternal.hs', 'PublicTableTransitiveMid.hs', 'PublicTableTransitiveWrap.hs', 'PublicTableTransitive.hs'])],
      multimod_compile, ['PublicTableTransitive', '-v0 -O2 -Werror -dcore-lint -dstg-lint'])
+test('LocalForEachJoinRec', normal, compile, ['-O0 -dcore-lint -dstg-lint'])
+test('LocalForEachJoinRecO2',
+     [only_ways(['normal']), extra_files(['LocalForEachJoinRec.hs'])],
+     multimod_compile, ['LocalForEachJoinRec', '-v0 -O2 -dcore-lint -dstg-lint'])
