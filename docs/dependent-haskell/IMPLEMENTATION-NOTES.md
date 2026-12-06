@@ -477,19 +477,31 @@ Proposal #378 does not discuss this topic.
   a type that has both ordinary and retained constructors.
 - **Resolution:** A match on such a type, for example `Tm n` with
   `Var :: Nat -> Tm n` and `Con :: foreach (k :: Nat) -> Args (arity k) n -> Tm n`,
-  gives the branch `Con k as` the Given `t ~ 'Con k as`. This applies to a
-  `case` and to the equations of a function with a `foreach` argument. A
-  retained constructor gets the Given when GHC can promote it and it has no
-  existential, no context, no wrapper, and only lazy lifted fields of
-  multiplicity One or Many. GHC uses the existing opaque branch evidence and
-  the existing interface tag. It checks the type of each later field with
-  the actual earlier fields.
+  or a sorted term datatype `Tm (s :: Sort)` with
+  `Var :: foreach (s :: Sort) -> Nat -> Tm s` (or `Var :: HasVar s -> Nat -> Tm s`)
+  and `Con :: foreach (o :: Op) -> (s ~ sortOf o) => Args (arity o) -> Tm s`
+  (or `Con :: foreach (o :: Op) -> Args (arity o) -> Tm (sortOf o)`),
+  gives each branch the Given `t ~ 'C ...`. This applies to a `case` and to
+  the equations of a function with a `foreach` argument. A retained
+  constructor gets the Given when GHC can promote it (`promotedRetainedConFields`
+  or `promotedRetainedConTelescope`) and it has no existential, no prefix
+  context, no heterogeneous transported result proofs, only nominal equality
+  coercions in its post-field telescope, and only lazy lifted fields of
+  multiplicity One or Many. GHC reuses the existing opaque branch evidence
+  and existing interface tags (`IfaceOpaqueOrdinaryAltWithProof`,
+  `IfaceIndexedOrdinaryAltWithProof`, and `IfaceIndexedFieldsAltWithProof`),
+  checks the type of each later field with the actual earlier fields, passes
+  interleaved post-field equality coercions into the promoted constructor
+  application, and casts homogeneous retained-result `EqSpec` branches by the
+  inverse lifted result equality.
 - **Reason:** The structural path needs a type whose constructors are all
   ordinary or all one-witness packages. The opaque path has no such
   restriction, and a match on an ordinary GADT already uses it.
-- **Status:** Implemented for these constructors. A retained constructor
-  with a telescope after its fields, strict, unpacked, or unlifted fields,
-  or a result equality does not give the Given. See
+- **Status:** Implemented for plain retained constructors, post-field nominal
+  equality constructors, and homogeneous retained-result `EqSpec`
+  constructors. A retained constructor with late type binders, class-dictionary
+  constraints, existentials, heterogeneous transported result proofs, or
+  strict, unpacked, or unlifted fields does not give the Given. See
   `Note [Opaque evidence for retained constructors]` in `GHC.Core.DataCon`.
 
 ## E. Extensions

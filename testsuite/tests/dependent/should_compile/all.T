@@ -856,3 +856,14 @@ test('UninterpTableIfaceApplyExposeO0',
      [only_ways(['normal']),
       extra_files(['UninterpTableIfaceApplyDefs.hs', 'UninterpTableIfaceApplyMid.hs', 'UninterpTableIfaceApplyClient.hs'])],
      multimod_compile, ['UninterpTableIfaceApplyClient', '-v0 -O0 -fexpose-all-unfoldings -fno-omit-interface-pragmas -dcore-lint -dstg-lint'])
+test('RetainedSortedRefine',
+     [extra_files(['RetainedSortedRefineLib.hs'])],
+     multimod_compile, ['RetainedSortedRefine', '-v0 -O0 -dcore-lint -dstg-lint'])
+test('RetainedSortedRefineO2',
+     [only_ways(['normal']),
+      extra_files(['RetainedSortedRefineLib.hs', 'RetainedSortedRefine.hs'])],
+     multimod_compile, ['RetainedSortedRefine', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('RetainedSortedRefineTotal',
+     [only_ways(['normal']),
+      extra_files(['RetainedSortedRefineLib.hs'])],
+     multimod_compile, ['RetainedSortedRefineTotal', '-v0 -dcore-lint'])

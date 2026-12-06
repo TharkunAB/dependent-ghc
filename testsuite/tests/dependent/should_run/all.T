@@ -566,3 +566,14 @@ test('ThTypedQuotePlumbing',
      [req_th, req_interp, req_rts_linker, only_ways(['normal']),
       extra_files(['ThTypedQuotePlumbingLib.hs'])],
      multimod_compile_and_run, ['ThTypedQuotePlumbing', '-O0 -dcore-lint ' + config.ghc_th_way_flags])
+test('RetainedSortedRefineRun',
+     [extra_files(['../should_compile/RetainedSortedRefineLib.hs',
+                   '../should_compile/RetainedSortedRefine.hs'])],
+     multimod_compile_and_run, ['RetainedSortedRefineRun', '-O0 -dcore-lint -dstg-lint'])
+test('RetainedSortedRefineRunO2',
+     [only_ways(['normal']),
+      extra_files(['../should_compile/RetainedSortedRefineLib.hs',
+                   '../should_compile/RetainedSortedRefine.hs',
+                   'RetainedSortedRefineRun.hs']),
+      use_specs({'stdout': 'RetainedSortedRefineRun.stdout'})],
+     multimod_compile_and_run, ['RetainedSortedRefineRun', '-O2 -dcore-lint -dstg-lint'])

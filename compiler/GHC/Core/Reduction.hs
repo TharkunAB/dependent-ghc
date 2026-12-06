@@ -219,6 +219,9 @@ mkReflRedn r ty = mkReduction (mkReflCo r ty) ty
 -- at the given 'Role'.
 mkGReflRightRedn :: Role -> Type -> CoercionN -> Reduction
 mkGReflRightRedn role ty co
+  | Just co2 <- isCoercionTy_maybe ty
+  = mkCoherenceRightCoercionRedn role (mkReflCo role ty) co2 co
+  | otherwise
   = mkReduction
       (mkGReflRightCo role ty co)
       (mkCastTy ty co)
@@ -231,10 +234,8 @@ mkGReflRightRedn role ty co
 -- produces the 'Reduction' @ty ~res_co~> (ty |> mco)@
 -- at the given 'Role'.
 mkGReflRightMRedn :: Role -> Type -> MCoercionN -> Reduction
-mkGReflRightMRedn role ty mco
-  = mkReduction
-      (mkGReflRightMCo role ty mco)
-      (mkCastTyMCo ty mco)
+mkGReflRightMRedn role ty MRefl    = mkReflRedn role ty
+mkGReflRightMRedn role ty (MCo co) = mkGReflRightRedn role ty co
 {-# INLINE mkGReflRightMRedn #-}
 
 -- | Create a 'Reduction' from a kind cast, in which
@@ -269,8 +270,14 @@ mkGReflLeftMRedn role ty mco
 -- with LHS kind @k2@, produce a new 'Reduction' @ty1 ~co2~> ( ty2 |> kco )@
 -- of the given 'Role' (which must match the role of the coercion stored
 -- in the 'Reduction' argument).
+--
+-- For a 'CoercionTy' argument, this adjusts the inner coercion directly rather
+-- than wrapping it in 'CastTy'. See Note [CoercionTy arguments in coherence reductions].
 mkCoherenceRightRedn :: Role -> Reduction -> CoercionN -> Reduction
 mkCoherenceRightRedn r (Reduction co1 ty2) kco
+  | Just co2 <- isCoercionTy_maybe ty2
+  = mkCoherenceRightCoercionRedn r co1 co2 kco
+  | otherwise
   = mkReduction
       (mkCoherenceRightCo r ty2 kco co1)
       (mkCastTy ty2 kco)
@@ -283,11 +290,46 @@ mkCoherenceRightRedn r (Reduction co1 ty2) kco
 -- of the given 'Role' (which must match the role of the coercion stored
 -- in the 'Reduction' argument).
 mkCoherenceRightMRedn :: Role -> Reduction -> MCoercionN -> Reduction
-mkCoherenceRightMRedn r (Reduction co1 ty2) kco
-  = mkReduction
-      (mkCoherenceRightMCo r ty2 kco co1)
-      (mkCastTyMCo ty2 kco)
+mkCoherenceRightMRedn _ redn MRefl     = redn
+mkCoherenceRightMRedn r redn (MCo kco) = mkCoherenceRightRedn r redn kco
 {-# INLINE mkCoherenceRightMRedn #-}
+
+{- Note [CoercionTy arguments in coherence reductions]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Core expects every coercion argument of a promoted constructor or axiom to be a
+bare CoercionTy, never a CastTy around a CoercionTy. Functions such as
+extendTCvSubst, stripCoercionTy, liftEnvSubst, and Core Lint reject CastTy
+around CoercionTy.
+
+When simplifyArgsWorker rewrites a TyConApp whose kind has a named CoVar binder,
+an earlier argument rewrite can change the CoVar binder's kind by a nominal
+coercion kco :: (s1 ~r2 s2) ~N (t1 ~r2 t2). Wrapping the CoercionTy argument
+co2 :: s1 ~r2 s2 in CastTy breaks the bare CoercionTy invariant.
+
+Instead, mkCoherenceRightCoercionRedn decomposes kco into endpoint coercions
+eta1 :: s1 ~r2 t1 and eta2 :: s2 ~r2 t2, builds the adjusted coercion
+co2' = sym eta1 ; co2 ; eta2 :: t1 ~r2 t2, and relates CoercionTy co2 to
+CoercionTy co2' with proof irrelevance (or mkPhantomCo at Phantom role).
+-}
+
+-- | Adjust the kind of a 'CoercionTy' reduction without wrapping it in 'CastTy'.
+-- See Note [CoercionTy arguments in coherence reductions].
+mkCoherenceRightCoercionRedn :: Role -> Coercion -> Coercion -> CoercionN -> Reduction
+mkCoherenceRightCoercionRedn r co1 co2 kco
+  | isReflKindCo kco || isReflexiveCo kco
+  = mkReduction co1 (mkCoercionTy co2)
+  | otherwise
+  = mkReduction
+      (co1 `mkTransCo` step_co)
+      (mkCoercionTy co2')
+  where
+    r2      = coercionRole co2
+    eta1    = downgradeRole r2 Nominal (mkSelCo (SelTyCon 1 Nominal) kco)
+    eta2    = downgradeRole r2 Nominal (mkSelCo (SelTyCon 2 Nominal) kco)
+    co2'    = mkSymCo eta1 `mkTransCo` co2 `mkTransCo` eta2
+    step_co = case r of
+                Phantom -> mkPhantomCo kco (mkCoercionTy co2) (mkCoercionTy co2')
+                _       -> mkProofIrrelCo r kco co2 co2'
 
 -- | Apply a cast to a 'Reduction', casting both the original and the reduced type.
 --

@@ -1237,3 +1237,4 @@ test('ThTypeLetProductQuoteFail',
       extra_files(['ThTypeLetProductQuoteFailLib.hs']),
       grep_errmsg(r'(The data constructor .(?:Just|MkPair2).|Expected kind .Pair2 )', [1])],
      multimod_compile_fail, ['ThTypeLetProductQuoteFail', '-v0 ' + config.ghc_th_way_flags])
+test('RetainedSortedRefineUnsupported', normal, compile_fail, [''])

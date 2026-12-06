@@ -94,7 +94,8 @@ import GHC.Core.Coercion ( CoercionR, MCoercion(MRefl, MCo), mkCoVarCo, mkCoCast
                          , mkTransCo, mkNomReflCo, mkRepReflCo, mkDepFunCoWithVis )
 import GHC.Core.DataCon ( DataCon, dataConCannotMatch, dataConFieldLabels, dataConInStrictRetainedRecord
                         , dataConName, dataConSourceArity, dataConTyCon, dataConUnivTyVars, dataConWorkId
-                        , dataConRepArgBinders, isNativeOpaquePlainCon )
+                        , dataConRepArgBinders, isNativeOpaquePlainCon
+                        , isNativeIndexedRetainedCon )
 import GHC.Types.FieldLabel ( flSelector )
 import GHC.Types.Var ( setVarName, tyVarKind )
 import GHC.Core.ConLike ( ConLike(RealDataCon) )
@@ -2419,10 +2420,15 @@ tcRetainedMatrixMatchesWithEnv lex_env is_split cols invis_pat_tys pat_tys plan 
             cons = domain_cons index
       , not (isNativeIndexType ty || isStrictRetainedRecordType ty)
       , any (not . null . dataConRepArgBinders) cons
-      , dc : _ <- filter (not . isNativeOpaquePlainCon) cons
+      , dc : _ <- filter (not . refinable_con) cons
       = failWithTc (TcRnRetainedQuantificationError
                       (RetainedConstructorRefinement (dataConName dc) (getName (dataConTyCon dc))))
       | otherwise = pattern_error
+      where
+        refinable_con dc
+          = isNativeOpaquePlainCon dc
+            || isNativeIndexedRetainedCon dc
+            || (null (dataConRepArgBinders dc) && isNativeIndexedGadtCon dc)
 
     constructors position (L match_loc match@(Match { m_grhss = grhss }))
       = setSrcSpanA match_loc $
