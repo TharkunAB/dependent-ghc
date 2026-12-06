@@ -820,6 +820,20 @@ data TcGblEnv
           -- ^ The functions of this module with a PARTIAL pragma.
           -- See Note [The TOTAL and PARTIAL pragmas] in GHC.Tc.Gen.Totality.
 
+        tcg_module_trusted :: !(Maybe SrcSpan),
+          -- ^ Location of a module-header @{-# TRUSTED #-}@ pragma, if present.
+          -- See Note [The TRUSTED pragma] in GHC.Tc.Gen.Totality.
+
+        tcg_trusted :: !(TcRef NameSet),
+          -- ^ The functions of this module with a per-binding TRUSTED pragma.
+          -- See Note [The TRUSTED pragma] in GHC.Tc.Gen.Totality.
+
+        tcg_trusted_tcs :: !(TcRef NameSet),
+          -- ^ The local datatypes of this module with a TRUSTED positivity
+          -- assumption (declared via per-datatype @{-# TRUSTED T #-}@ or
+          -- discovered as non-positive in a @{-# TRUSTED #-}@ module).
+          -- See Note [The TRUSTED pragma] in GHC.Tc.Gen.Totality.
+
         tcg_local_open_demands :: Maybe (TcRef [(Name, SrcSpan)]),
           -- ^ Record only the local term heads admitted by the source group renamer.
 

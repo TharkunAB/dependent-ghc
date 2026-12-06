@@ -236,6 +236,7 @@ type family GhcDiagnosticCode c = n | n -> c where
   GhcDiagnosticCode "DsNonTotalBinding"                             = 92842
   GhcDiagnosticCode "DsAssumedTermination"                          = 92843
   GhcDiagnosticCode "DsTotalPragmaFailed"                           = 92844
+  GhcDiagnosticCode "DsAssumedTrusted"                              = 92845
 
     -- Constructors of 'UselessSpecialisePragmaReason'
   GhcDiagnosticCode "UselessSpecialiseForClassMethodSelector"       = 93315

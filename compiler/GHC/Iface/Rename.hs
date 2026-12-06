@@ -33,7 +33,7 @@ import GHC.Types.FieldLabel
 import GHC.Types.Var
 import GHC.Types.Basic
 import GHC.Types.Name
-import GHC.Types.Totality (DFunFieldTotality (..), TotalityInfo (..), TotalityVerdict (..))
+import GHC.Types.Totality (DFunFieldTotality (..), TotalityAssumptions (..), TotalityInfo (..), TotalityVerdict (..))
 import GHC.Types.Name.Shape
 import GHC.Types.Unique.Supply
 
@@ -591,6 +591,7 @@ rnIfaceDecl = \case
     , ifCons       = cons0
     , ifGadtSyntax = gadt
     , ifParent     = parent0
+    , ifAssumedTrusted = assumed_trusted
     } -> do
     name     <- rnIfaceGlobal name0
     binders  <- mapM rnIfaceTyConBinder binders0
@@ -604,7 +605,7 @@ rnIfaceDecl = \case
         { ifName       = name
         , ifKind       = kind
         , ifBinders    = binders
-       , ifNbEtaBinders = nb_eta
+        , ifNbEtaBinders = nb_eta
         , ifResKind    = res_kind
         , ifCType      = ctype
         , ifRoles      = roles
@@ -612,6 +613,7 @@ rnIfaceDecl = \case
         , ifCons       = cons
         , ifGadtSyntax = gadt
         , ifParent     = parent
+        , ifAssumedTrusted = assumed_trusted
         }
   IfaceSynonym
     { ifName    = name0
@@ -1066,7 +1068,10 @@ rnTotalityInfo = \case
     rnField f@(DFunParamField _ _)   = pure f
 
     rnVerdict (VerdictTotal p) = pure (VerdictTotal p)
-    rnVerdict (VerdictTotalAssuming ns) = VerdictTotalAssuming <$> traverse rnIfaceGlobal ns
+    rnVerdict (VerdictTotalAssuming (TotalityAssumptions a b)) =
+      VerdictTotalAssuming <$>
+        (TotalityAssumptions <$> traverse (traverse rnIfaceGlobal) a
+                             <*> traverse (traverse rnIfaceGlobal) b)
     rnVerdict (VerdictNotTotal k culprit) = VerdictNotTotal k <$> traverse rnIfaceGlobal culprit
     rnVerdict (VerdictUnknown k culprit)  = VerdictUnknown k <$> traverse rnIfaceGlobal culprit
 

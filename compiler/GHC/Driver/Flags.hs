@@ -27,6 +27,7 @@ module GHC.Driver.Flags
    , minusWcompatOpts
    , unusedBindsFlags
    , nonTotalFlags
+   , totalityPragmaFlags
 
    , OnOff(..)
    , TurnOnFlag
@@ -1143,6 +1144,7 @@ data WarningFlag =
    | Opt_WarnNonPositiveDatatypes                   -- ^ @since 10.2
    | Opt_WarnNonTotalBindings                       -- ^ @since 10.2
    | Opt_WarnTerminatingPragmas                     -- ^ @since 10.2
+   | Opt_WarnTrustedPragmas                         -- ^ @since 10.2
    | Opt_WarnExportedBodyUsesWithheld               -- ^ @since 10.2
    | Opt_WarnMissingBodyImports                     -- ^ @since 10.2
    | Opt_WarnImplicitFunctionQuantification         -- ^ @since 10.2
@@ -1278,6 +1280,7 @@ warnFlagNames wflag = case wflag of
   Opt_WarnNonPositiveDatatypes                    -> "non-positive-datatypes" :| []
   Opt_WarnNonTotalBindings                        -> "non-total-bindings" :| []
   Opt_WarnTerminatingPragmas                      -> "terminating-pragmas" :| []
+  Opt_WarnTrustedPragmas                          -> "trusted-pragmas" :| []
   Opt_WarnExportedBodyUsesWithheld                -> "exported-body-uses-withheld" :| []
   Opt_WarnMissingBodyImports                      -> "missing-body-imports" :| []
   Opt_WarnImplicitFunctionQuantification          -> "implicit-function-quantification" :| []
@@ -1299,6 +1302,7 @@ warnFlagNames wflag = case wflag of
 data WarningGroup = W_compat
                   | W_unused_binds
                   | W_non_total
+                  | W_totality_pragmas
                   | W_extended_warnings
                   | W_default
                   | W_extra
@@ -1310,6 +1314,7 @@ warningGroupName :: WarningGroup -> String
 warningGroupName W_compat            = "compat"
 warningGroupName W_unused_binds      = "unused-binds"
 warningGroupName W_non_total         = "non-total"
+warningGroupName W_totality_pragmas  = "totality-pragmas"
 warningGroupName W_extended_warnings = "extended-warnings"
 warningGroupName W_default           = "default"
 warningGroupName W_extra             = "extra"
@@ -1320,6 +1325,7 @@ warningGroupFlags :: WarningGroup -> [WarningFlag]
 warningGroupFlags W_compat            = minusWcompatOpts
 warningGroupFlags W_unused_binds      = unusedBindsFlags
 warningGroupFlags W_non_total         = nonTotalFlags
+warningGroupFlags W_totality_pragmas  = totalityPragmaFlags
 warningGroupFlags W_extended_warnings = []
 warningGroupFlags W_default           = standardWarnings
 warningGroupFlags W_extra             = minusWOpts
@@ -1336,6 +1342,7 @@ warningGroupIncludesExtendedWarnings :: WarningGroup -> Bool
 warningGroupIncludesExtendedWarnings W_compat            = False
 warningGroupIncludesExtendedWarnings W_unused_binds      = False
 warningGroupIncludesExtendedWarnings W_non_total         = False
+warningGroupIncludesExtendedWarnings W_totality_pragmas  = False
 warningGroupIncludesExtendedWarnings W_extended_warnings = True
 warningGroupIncludesExtendedWarnings W_default           = True
 warningGroupIncludesExtendedWarnings W_extra             = True
@@ -1498,9 +1505,16 @@ unusedBindsFlags = [ Opt_WarnUnusedTopBinds
                    ]
 
 -- | Things you get with @-Wnon-total@.
--- @-Wterminating-pragmas@ is a standalone opt-in audit flag and is not part
--- of this group.
+-- The @-Wtotality-pragmas@ audit flags are standalone opt-in flags and are not
+-- part of this group.
 nonTotalFlags :: [WarningFlag]
 nonTotalFlags = [ Opt_WarnNonPositiveDatatypes
                 , Opt_WarnNonTotalBindings
                 ]
+
+-- | Things you get with @-Wtotality-pragmas@.
+-- Standalone opt-in audit group for unchecked termination and trust pragmas.
+totalityPragmaFlags :: [WarningFlag]
+totalityPragmaFlags = [ Opt_WarnTerminatingPragmas
+                      , Opt_WarnTrustedPragmas
+                      ]

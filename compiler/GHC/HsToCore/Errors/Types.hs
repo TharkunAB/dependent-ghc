@@ -16,6 +16,7 @@ import GHC.Types.Error
 import GHC.Types.Id
 import GHC.Types.InlinePragma (ActivationGhc, InlineSpec)
 import GHC.Types.Name (Name)
+import GHC.Unit.Module (ModuleName)
 import qualified GHC.LanguageExtensions as LangExt
 
 import GHC.Generics (Generic)
@@ -187,9 +188,20 @@ data DsMessage
   -- TERMINATING pragma while still failing totality verification (with reason).
   | DsAssumedTermination !Name ![Name] !(Maybe SDoc)
 
+  -- A module, datatype, or top-level binding relies on TRUSTED pragmas, or
+  -- carries a TRUSTED pragma while still failing totality verification.
+  | DsAssumedTrusted !TrustedSubject ![Name] !(Maybe SDoc)
+
   -- A top-level binding with a TOTAL pragma could not be verified as total.
   | DsTotalPragmaFailed !Name !SDoc
 
+  deriving Generic
+
+-- | Subject reported by 'DsAssumedTrusted'.
+data TrustedSubject
+  = TrustedModule  !ModuleName
+  | TrustedTyCon   !Name
+  | TrustedBinding !Name
   deriving Generic
 
 -- The positional number of the argument for an expression (first, second, third, etc)
@@ -207,6 +219,7 @@ data ThRejectionReason
   | ThTerminatingPragmas
   | ThTotalPragmas
   | ThPartialPragmas
+  | ThTrustedPragmas
   | ThNoUserInline
   | ThExoticFormOfType !(HsType GhcRn)
   | ThAmbiguousRecordSelectors !(HsExpr GhcRn)

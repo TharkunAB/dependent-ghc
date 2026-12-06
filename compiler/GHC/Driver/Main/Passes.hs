@@ -1027,6 +1027,7 @@ hscDesugarAndSimplify summary (FrontendTypecheck tc_result) tc_warnings mb_old_h
                   method_details { md_types = md_types method_details `plusTypeEnv` typeEnvFromEntities ids fams [] [] }
                 _ -> method_details
 
+          trusted_tcs <- liftIO $ readIORef (tcg_trusted_tcs tc_result)
           !partial_iface <- liftIO $
                 {-# SCC "GHC.Driver.Main.mkPartialIface" #-}
                 -- This `force` saves 2M residency in test T10370
@@ -1034,7 +1035,8 @@ hscDesugarAndSimplify summary (FrontendTypecheck tc_result) tc_warnings mb_old_h
                 fmap force (mkPartialIfaceWithRuleHeads hsc_env (cg_binds cg_guts) details summary
                               (tcg_import_decls tc_result) simplified_guts
                               (sourceRuleOwners (tcg_rules tc_result))
-                              (tcg_withheld_bodies tc_result))
+                              (tcg_withheld_bodies tc_result)
+                              trusted_tcs)
 
           return HscRecomp { hscs_guts = cg_guts,
                              hscs_mod_location = ms_location summary,

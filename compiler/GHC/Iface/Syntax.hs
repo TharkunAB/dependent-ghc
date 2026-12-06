@@ -69,7 +69,7 @@ import GHC.Types.Cpr
 import GHC.Types.Name
 import GHC.Types.Totality
   ( DFunFieldTotality (..), TotalityInfo (..), TotalityVerdict (..)
-  , pprDictParamFootprint, totalityCallbackSummary, totalityDictFootprint )
+  , assumptionNames, pprDictParamFootprint, totalityCallbackSummary, totalityDictFootprint )
 import GHC.Types.Name.Set
 import GHC.Types.Name.Reader
 import GHC.Types.CostCentre
@@ -226,8 +226,9 @@ data IfaceDecl
                 ifCons       :: IfaceConDecls,  -- Includes new/data/data family info
                 ifGadtSyntax :: Bool,           -- True <=> declared using
                                                 -- GADT syntax
-                ifParent     :: IfaceTyConParent -- The axiom, for a newtype,
-                                                 -- or data/newtype family instance
+                ifParent     :: IfaceTyConParent, -- The axiom, for a newtype,
+                                                  -- or data/newtype family instance
+                ifAssumedTrusted :: Bool        -- True <=> carries a TRUSTED positivity assumption
     }
 
   | IfaceSynonym { ifName    :: IfaceTopBndr,      -- Type constructor
@@ -1417,6 +1418,7 @@ pprIfaceDecl ss decl@(IfaceData { ifName = tycon, ifCType = ctype,
                                   ifRoles = roles, ifCons = condecls,
                                   ifParent = parent,
                                   ifGadtSyntax = gadt_syntax,
+                                  ifAssumedTrusted = assumed_trusted,
                                   ifBinders = binders })
 
   | gadt      = vcat [ pp_roles
@@ -1492,7 +1494,9 @@ pprIfaceDecl ss decl@(IfaceData { ifName = tycon, ifCType = ctype,
               IfDataTyCon{}     -> text "data"
               IfNewTyCon{}      -> text "newtype"
 
-    pp_extra = vcat [pprCType ctype]
+    pp_extra = vcat [ pprCType ctype
+                    , ppWhen assumed_trusted (text "AssumedTrusted: True")
+                    ]
 
 pprIfaceDecl ss decl@(IfaceClass { ifName  = clas
                                  , ifKind = kind
@@ -2361,7 +2365,7 @@ freeNamesTotality tot = mkNameSet (concatMap verdict_names verdicts)
     field_verdicts (DFunSuperField v fs _) = v : concatMap field_verdicts fs
     field_verdicts (DFunParamField _ _)   = []
     verdict_names (VerdictTotal _)             = []
-    verdict_names (VerdictTotalAssuming ns)    = ns
+    verdict_names (VerdictTotalAssuming ta)    = assumptionNames ta
     verdict_names (VerdictNotTotal _ (Just n)) = [n]
     verdict_names (VerdictNotTotal _ Nothing)  = []
     verdict_names (VerdictUnknown _ (Just n))  = [n]
@@ -2712,8 +2716,8 @@ instance Binary IfaceDecl where
           _                 -> put_ bh tot
         -- See Note [Lazy deserialization of IfaceId]
 
-    put_ bh (IfaceData a1 a10 a2 a11 a3 a4 a5 a6 a7 a8 a9) = do
-        putByte bh 2
+    put_ bh (IfaceData a1 a10 a2 a11 a3 a4 a5 a6 a7 a8 a9 assumed_trusted) = do
+        putByte bh (if assumed_trusted then 20 else 2)
         putIfaceTopBndr bh a1
         put_ bh a2
         put_ bh a3
@@ -2830,18 +2834,8 @@ instance Binary IfaceDecl where
             17 -> get_id (getLegacySourceProofRules bh) (get bh)
             18 -> get_id (get bh) (get bh)
             1 -> error "Binary.get(TyClDecl): ForeignType"
-            2 -> do a1  <- getIfaceTopBndr bh
-                    a2  <- get bh
-                    a3  <- get bh
-                    a4  <- get bh
-                    a5  <- get bh
-                    a6  <- get bh
-                    a7  <- get bh
-                    a8  <- get bh
-                    a9  <- get bh
-                    a10 <- get bh
-                    a11 <- get bh
-                    return (IfaceData a1 a10 a2 a11 a3 a4 a5 a6 a7 a8 a9)
+            2 -> get_data False
+            20 -> get_data True
             3 -> get_synonym (pure [])
             9 -> get_synonym (getLegacySourceProofRules bh)
             13 -> get_synonym (get bh)
@@ -2897,6 +2891,20 @@ instance Binary IfaceDecl where
                         ifBody = IfAbstractClass })
             _ -> panic (unwords ["Unknown IfaceDecl tag:", show h])
       where
+        get_data assumed_trusted = do
+          a1  <- getIfaceTopBndr bh
+          a2  <- get bh
+          a3  <- get bh
+          a4  <- get bh
+          a5  <- get bh
+          a6  <- get bh
+          a7  <- get bh
+          a8  <- get bh
+          a9  <- get bh
+          a10 <- get bh
+          a11 <- get bh
+          return (IfaceData a1 a10 a2 a11 a3 a4 a5 a6 a7 a8 a9 assumed_trusted)
+
         get_pat_syn get_groups = do
           a1 <- getIfaceTopBndr bh
           a2 <- get bh
@@ -3805,9 +3813,10 @@ instance NFData IfaceDecl where
     IfaceId f1 f2 f3 f4 deps tot ->
       rnf f1 `seq` rnf f2 `seq` rnf f3 `seq` rnf f4 `seq` rnf deps `seq` rnf tot
 
-    IfaceData f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 ->
+    IfaceData f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 ->
       rnf f1 `seq` rnf f2 `seq` rnf f3 `seq` rnf f4 `seq` rnf f5 `seq`
-      rnf f6 `seq` rnf f7 `seq` rnf f8 `seq` rnf f9 `seq` rnf f10 `seq` rnf f11
+      rnf f6 `seq` rnf f7 `seq` rnf f8 `seq` rnf f9 `seq` rnf f10 `seq`
+      rnf f11 `seq` rnf f12
 
     IfaceSynonym f1 f2 f3 f4 f5 f6 deps ->
       rnf f1 `seq` rnf f2 `seq` rnf f3 `seq` rnf f4 `seq` rnf f5 `seq` rnf f6 `seq` rnf deps
