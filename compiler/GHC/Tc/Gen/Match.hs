@@ -586,13 +586,65 @@ splitInteriorForAllMatches arity ty group@(MG { mg_alts = L loc rows, mg_ext = e
   , prefix_arity > 0
   , prefix_arity < arity || any (has_trailing_invis prefix_arity) rows
   , let vis_prefixes = [take prefix_arity (filter isVisArgLPat (hsLMatchPats r)) | r <- rows]
-  , any (any (not . isRetainedVarPat)) vis_prefixes
   , not (retainedCaseHasQuote group)
-  , Just grouped <- group_adjacent prefix_arity rows
-  , sound_split grouped
-  = Just . (prefix_arity,) <$> build_split grouped
+  = if any (any (not . isRetainedVarPat)) vis_prefixes
+    then case group_adjacent prefix_arity rows of
+           Just grouped | sound_split grouped ->
+             Just . (prefix_arity,) <$> build_split grouped
+           _ -> pure Nothing
+    else if (length rows >= 2
+             || any (any isRetainedConPat . drop prefix_arity . filter isVisArgLPat . hsLMatchPats) rows)
+            && all (all is_plain_var_prefix) vis_prefixes
+            && not (any (has_invis_in_prefix prefix_arity) rows)
+    then Just . (prefix_arity,) <$> build_var_prefix_split prefix_arity rows
+    else pure Nothing
   | otherwise = pure Nothing
   where
+    -- Plain variable or wildcard prefix patterns without bang or signature
+    -- wrappers can share one outer binder across all equations without
+    -- altering strictness or clause order.
+    is_plain_var_prefix (L _ (ParPat _ p))    = is_plain_var_prefix p
+    is_plain_var_prefix (L _ (AsPat _ _ p))   = is_plain_var_prefix p
+    is_plain_var_prefix (L _ VarPat{})        = True
+    is_plain_var_prefix (L _ WildPat{})       = True
+    is_plain_var_prefix _                     = False
+
+    has_invis_in_prefix k m =
+      any (not . isVisArgLPat) (fst (split_at_vis k (hsLMatchPats m)))
+
+    build_var_prefix_split k rs = do
+      let splits   = [(r, split_at_vis k (hsLMatchPats r)) | r <- rs]
+          col_pats = transpose [pref | (_, (pref, _)) <- splits]
+      shared_nms <- forM col_pats $ \ps ->
+        case [ (locA nloc, nameOccName nm)
+             | p <- ps, (nloc, nm) <- pat_var_locs p ] of
+          (vspan, occ) : _ -> newNameAt occ vspan
+          []               -> newSysName (mkVarOcc "_")
+      let lam_var = case splits of
+            [(L _ m0, _)]
+              | GRHSs { grhssGRHSs = L _ (GRHS _ [] _) :| []
+                      , grhssLocalBinds = L _ EmptyLocalBinds{} } <- m_grhss m0
+              -> LamSingle
+            _ -> LamCases
+          mk_inner (L iloc im, (pref, suf)) =
+            let ren = [ (old, sh)
+                      | (p, sh) <- zip pref shared_nms
+                      , old <- pat_vars p, old /= sh ]
+                im' = renameRetainedMatch ren
+                        (im { m_ctxt = LamAlt lam_var
+                            , m_pats = L (getLoc (m_pats im)) suf })
+            in L iloc im'
+          L first_loc first_m = head rs
+          inner_alts = map mk_inner splits
+          lam_e = L first_loc (HsLam noAnn lam_var (MG { mg_alts = L loc inner_alts, mg_ext = ext }))
+          outer_m = first_m { m_pats  = L (getLoc (m_pats first_m)) (map nlVarPat shared_nms)
+                            , m_grhss = unguardedGRHSs (locA first_loc) lam_e noAnn }
+      pure (group { mg_alts = L loc [L first_loc outer_m] })
+
+    pat_var_locs (L _ (ParPat _ p))          = pat_var_locs p
+    pat_var_locs (L _ (AsPat _ (L l nm) p))  = (l, nm) : pat_var_locs p
+    pat_var_locs (L _ (VarPat _ (L l nm)))   = [(l, nm)]
+    pat_var_locs _                           = []
     interior_forall_prefix seen_rt k sigma = case coreFullView sigma of
       DepFunTy DepFunVisible _ body -> interior_forall_prefix True (k + 1) body
       FunTy af _ _ _ body
@@ -761,18 +813,19 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
            ; let names = mkNameSet (map dataConName constructors)
            ; case mg_alts matches of
                L loc rows@(_ : _)
-                 | Just alternatives <- indexed_rows names rows -> do
+                 | Just (lead_invis, alternatives) <- indexed_rows names rows -> do
                      name <- newSysName (getOccName binder)
                      let pat = L loc (VarPat noExtField (noLocA name))
+                         outer_pats = lead_invis ++ [pat]
                          scrutinee = L loc (HsVar noExtField (noLocA (noUserRdr name)))
-                         outer = mkSimpleMatch (LamAlt LamSingle) (L loc [pat]) scrutinee
+                         outer = mkSimpleMatch (LamAlt LamSingle) (L loc outer_pats) scrutinee
                          check_case _ result = do
                            index <- tcLookupId name
                            tcEmitBindingUsage (singleUsageUE index)
                            cases <- tcIndexedCaseMatches index CaseAlt (Scaled (idMult index) (varType index))
                                       (matches { mg_alts = L loc alternatives }) result
                            return (L loc (HsCase CaseAlt (nlHsVar index) cases))
-                     tcRetainedVarMatches herald ctxt ty [pat] $ \pat_tys rhs_ty _ _ ->
+                     tcRetainedVarMatches herald ctxt ty outer_pats $ \pat_tys rhs_ty _ _ ->
                        tcMatches mctxt check_case (invis_pat_tys ++ pat_tys) rhs_ty
                          (matches { mg_alts = L loc [outer] })
                _ -> tc_retained_general gadt_cols matches }
@@ -780,7 +833,7 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
 
     tc_retained_general gadt_cols matches
       | arity >= 1
-      , not (has_function_binder ty)
+      , all_fun_cols_are_vars matches
       , plain_visible_arrows arity ty
       , let ret_or_gadt = nub (retained_columns 0 ty ++ gadt_cols)
       -- Nested patterns in retained columns are checked in place.
@@ -803,6 +856,7 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
                Nothing -> failWithTc (TcRnRetainedQuantificationError RetainedConstructorArguments) }
       | [source_column] <- filter (`elem` constructor_columns matches) (retained_columns 0 ty)
       , source_column > 0
+      , all_fun_cols_are_vars matches
       = do { (wrap, (pat_tys, plan, rhs_ty)) <- tcRetainedConArgs herald ctxt arity ty
            ; let visible = filter (isRetainedSourceArg . snd) (zip [0..] plan)
            ; case drop source_column visible of
@@ -812,9 +866,9 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
                                      pat_tys plan rhs_ty matches
                        ; return (wrap, checked) }
                _ -> function_pattern_error }
-      | DepFunTy DepFunVisible callback _ <- coreFullView ty
-      , isNativeIndexFunctionId callback
-      , cols@(_ : _ : _) <- constructor_columns matches
+      | cols@(_ : _ : _) <- filter (`elem` constructor_columns matches) (retained_columns 0 ty)
+      , head cols > 0
+      , all_fun_cols_are_vars matches
       = do { (wrap, (pat_tys, plan, rhs_ty)) <- tcRetainedConArgs herald ctxt arity ty
            ; let visible = filter (isRetainedSourceArg . snd) (zip [0..] plan)
                  lookup_col c = case drop c visible of
@@ -828,7 +882,7 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
                     ; return (wrap, checked) }
                _ -> function_pattern_error }
       | has_function_binder ty
-      , not (one_variable_equation matches)
+      , not (all_fun_cols_are_vars matches)
       = function_pattern_error
       | otherwise
       = case unLoc (mg_alts matches) of
@@ -871,15 +925,58 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
 
     -- See Note [Equations over an indexed retained argument].
     indexed_rows names rs
-      | Just con_rows <- traverse (indexed_row names) rs
-      = Just con_rows
-      | not (null (init rs))
-      , Just init_rows <- traverse (indexed_row names) (init rs)
-      , L loc row@Match { m_pats = L pats_loc [source] } <- last rs
-      , let pat = stripParPat source
-      , isRetainedVarPat pat
-      = Just (init_rows ++ [L loc (row { m_pats = L pats_loc [pat] })])
+      | Just parsed <- traverse split_invis rs
+      , let invis_cols = map fst parsed
+      , all null invis_cols
+        || (not (retainedCaseHasQuote (MG { mg_alts = noLocA rs, mg_ext = (Generated OtherExpansion SkipPmc, noAnn) }))
+            && same_len invis_cols
+            && all (all is_simple_invis_pat) invis_cols)
+      , let (lead_invis, vis_rows) = unify_invis parsed
+      = (lead_invis,) <$> match_vis_rows vis_rows
       | otherwise = Nothing
+      where
+        split_invis (L loc row@Match { m_pats = L pats_loc raw_pats })
+          | (invis_ps, [source]) <- span (not . isVisArgLPat) raw_pats
+          , isVisArgLPat source
+          = Just (invis_ps, L loc (row { m_pats = L pats_loc [source] }))
+        split_invis _ = Nothing
+
+        same_len []       = True
+        same_len (x : xs) = all (equalLength x) xs
+
+        is_simple_invis_pat (L _ (InvisPat _ (HsTP _ (L _ HsTyVar{}))))    = True
+        is_simple_invis_pat (L _ (InvisPat _ (HsTP _ (L _ HsWildCardTy{})))) = True
+        is_simple_invis_pat _ = False
+
+        invis_pat_nm (L _ (InvisPat _ (HsTP _ (L _ (HsTyVar _ _ (L _ wn)))))) = Just (unwrapUserRdr wn)
+        invis_pat_nm _ = Nothing
+
+        unify_invis [] = ([], [])
+        unify_invis parsed@((first_invis, _) : _)
+          | all (null . fst) parsed = ([], map snd parsed)
+          | otherwise =
+              let by_col = transpose (map fst parsed)
+                  chosen = [ fromMaybe (head col) (find (isJust . invis_pat_nm) col)
+                           | col <- by_col ]
+                  chosen_nms = map invis_pat_nm chosen
+                  ren_row (ips, r) =
+                    let ren = [ (old, tgt)
+                              | (ip, Just tgt) <- zip ips chosen_nms
+                              , Just old <- [invis_pat_nm ip]
+                              , old /= tgt ]
+                    in if null ren then r else renameRetainedMatch ren r
+              in (if null first_invis then [] else chosen, map ren_row parsed)
+
+        match_vis_rows vrs
+          | Just con_rows <- traverse (indexed_row names) vrs
+          = Just con_rows
+          | not (null (init vrs))
+          , Just init_rows <- traverse (indexed_row names) (init vrs)
+          , L loc row@Match { m_pats = L pats_loc [source] } <- last vrs
+          , let pat = stripParPat source
+          , isRetainedVarPat pat
+          = Just (init_rows ++ [L loc (row { m_pats = L pats_loc [pat] })])
+          | otherwise = Nothing
 
     indexed_row names (L loc row@Match { m_pats = L pats_loc [source] })
       | let pat = stripParPat source
@@ -912,12 +1009,14 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
                         [p | (col, p) <- zip [0 :: Int ..] (filter isVisArgLPat (hsLMatchPats r)), col `elem` ret_cols])
                rows
 
-    -- Detect multi-column retained matrices where column 0 mixes variables and
-    -- constructors across equations (e.g. stepPN a Zero / stepPN Zero (Succ b)),
-    -- routing them to Maranget specialization in 'desugarDepClauseTree'.
+    -- Detect multi-column matrices where column 0 is a retained index mixing
+    -- variables and constructors across equations (e.g. stepPN a Zero /
+    -- stepPN Zero (Succ b), or tgt x LeRefl / tgt (Succ n) LeStep), routing
+    -- them to Maranget specialization in 'desugarDepClauseTree'.
     has_mixed_matrix_wildcards :: [Int] -> MatchGroup GhcRn (LHsExpr GhcRn) -> Bool
     has_mixed_matrix_wildcards ret_cols gp@(MG { mg_alts = L _ rows })
-      | 0 : later@(_ : _) <- filter (`elem` constructor_columns gp) ret_cols
+      | 0 `elem` ret_cols
+      , 0 : later@(_ : _) <- constructor_columns gp
       , length rows >= 2
       , all unguarded_row rows
       , let vis_rs = map (filter isVisArgLPat . hsLMatchPats) rows
@@ -936,14 +1035,9 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
         && all unguarded_row rows
         && not (null c_cols)
         && any (`elem` gadt_cols) c_cols
-        && not first_col_is_vanilla_retained
       where
         c_cols = constructor_columns gp
         _ = all_ret_cols
-        first_col_is_vanilla_retained = case coreFullView ty of
-          DepFunTy DepFunVisible b _ ->
-            (isNativeIndexId b || isStrictRetainedRecordId b) && (0 `elem` c_cols)
-          _ -> False
 
     function_pattern_error = failWithTc $ TcRnRetainedQuantificationError RetainedFunctionPatterns
 
@@ -975,10 +1069,12 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
       FunTy _ _ _ _ body -> has_function_binder body
       _ -> False
 
-    one_variable_equation :: MatchGroup GhcRn (LHsExpr GhcRn) -> Bool
-    one_variable_equation (MG { mg_alts = L _ [L _ (Match { m_pats = L _ pats })] })
-      = variable_retained_patterns ty (filter isVisArgLPat pats)
-    one_variable_equation _ = False
+    all_fun_cols_are_vars :: MatchGroup GhcRn (LHsExpr GhcRn) -> Bool
+    all_fun_cols_are_vars gp =
+      let fun_cols = matching_dep_columns isNativeIndexFunctionId 0 ty
+      in null fun_cols
+         || all (\r -> all (\c -> maybe True isRetainedVarPat (listToMaybe (drop c r))) fun_cols)
+                (visible_rows gp)
 
     variable_retained_patterns :: Type -> [LPat GhcRn] -> Bool
     variable_retained_patterns _ [] = True
