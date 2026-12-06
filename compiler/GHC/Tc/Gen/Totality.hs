@@ -103,14 +103,18 @@ import GHC.Driver.DynFlags
   , DynFlags
   , GeneralFlag (Opt_EnableRewriteRules, Opt_Hpc, Opt_WriteTotality)
   , WarningFlag (..)
+  , ghcMode
   , gopt
   , gopt_unset
   , initPromotionTickContext
+  , isOneShot
   , targetPlatform
   , wopt
   , wopt_set
   )
-import GHC.Driver.Env (HscEnv (..), hscEPS, hscUpdateFlags, hsc_home_unit, hsc_unit_env, hsc_units, hugRulesBelow, lookupType)
+import GHC.Driver.Env
+  ( HscEnv (..), hscEPS, hscUpdateFlags, hsc_HUG, hsc_all_home_unit_ids
+  , hsc_home_unit, hsc_unit_env, hsc_units, hugRulesBelow, lookupType )
 import GHC.Driver.Plugins (mapPlugins, totalityCheckPlugin)
 import GHC.Hs
 import GHC.HsToCore.Binds (dsEvBinds, dsTopLHsBinds)
@@ -120,7 +124,8 @@ import GHC.HsToCore.Pmc.Ppr (pprUncovered)
 import GHC.HsToCore.Pmc.Utils (exhaustive)
 import GHC.HsToCore.Types (DsGblEnv (..))
 import GHC.Iface.Env (lookupNameCache)
-import GHC.Iface.Load (importDecl)
+import GHC.Iface.Load (findAndReadIface, importDecl)
+import GHC.Iface.Syntax (IfaceDecl (IfaceId, ifIdTotality, ifName))
 import GHC.Platform (platformWordSizeInBits)
 import GHC.Tc.Gen.CallbackSubterms (callbackSubtermSummary)
 import GHC.Tc.Gen.SourceTable (sourceRuleOwners)
@@ -164,6 +169,7 @@ import GHC.Types.Name
   , isWiredInName
   , nameModule_maybe
   , nameSrcSpan
+  , nameUnique
   , occNameFS
   , occNameString
   , sourceTableTermOcc
@@ -172,9 +178,10 @@ import GHC.Types.Name
   , wiredInNameTyThing_maybe
   )
 import GHC.Types.Name.Cache (NameCache (..), lookupOrigNameCache)
-import GHC.Types.Name.Env (NameEnv, emptyNameEnv, extendNameEnvList, isEmptyNameEnv, lookupNameEnv, mkNameEnv, nonDetNameEnvElts)
+import GHC.Types.Name.Env (NameEnv, elemNameEnv, emptyNameEnv, extendNameEnv, extendNameEnvList, isEmptyNameEnv, lookupNameEnv, mkNameEnv, nonDetNameEnvElts)
 import GHC.Types.Name.Ppr (mkNamePprCtx)
 import GHC.Types.Name.Set (NameSet, elemNameSet, emptyNameSet, extendNameSet, extendNameSetList, isEmptyNameSet, mkNameSet, unionNameSet, unitNameSet)
+import GHC.Types.SourceFile (isHsBootOrSig)
 import GHC.Types.SrcLoc
   ( GenLocated (..)
   , SrcSpan (..)
@@ -211,13 +218,14 @@ import GHC.Types.Totality
   , totalityCallbackSummary
   , totalityDictFootprint
   , totalityFunWithSummaries
+  , totalityInfoHasPendingBoot
   , trustedAssumptions
   )
 import GHC.Types.TyThing (TyThing (..))
 import GHC.Types.TypeEnv (TypeEnv, extendTypeEnv, lookupTypeEnv)
 import GHC.Types.Unique (hasKey)
 import GHC.Types.Unique.DSet (uniqDSetToList)
-import GHC.Types.Unique.FM (nonDetEltsUFM)
+import GHC.Types.Unique.FM (lookupUFM, nonDetEltsUFM)
 import GHC.Types.Unique.Set (UniqSet, emptyUniqSet, minusUniqSet, mkUniqSet, nonDetEltsUniqSet, unionManyUniqSets, unionUniqSets)
 import GHC.Types.Var (TyVar, Var, binderType, binderVar, isCoVar, isId, isInvisibleFunArg, isNonCoVarId, isTyVar, tyVarKind, varType)
 import GHC.Types.Var.Env (VarEnv, delVarEnv, delVarEnvList, emptyVarEnv, extendVarEnv, extendVarEnvList, lookupVarEnv, mkInScopeSet, mkVarEnv)
@@ -239,9 +247,13 @@ import GHC.Types.Var.Set
   )
 import GHC.Unit.External (ExternalPackageState (..))
 import GHC.Unit.Home (homeUnitId)
-import GHC.Unit.Module (Module, isInteractiveModule, mkModule, moduleName, moduleUnit, moduleUnitId)
+import qualified GHC.Unit.Home.Graph as HUG
+import GHC.Unit.Home.ModInfo (hm_details, hm_iface)
+import GHC.Unit.Module (Module, getModuleInstantiation, isHoleModule, isInteractiveModule, mkModule, moduleName, moduleUnit, moduleUnitId, toUnitId)
 import GHC.Unit.Module.Deps (ImportAvails (..))
-import GHC.Unit.Module.Env (ModuleSet, elemModuleSet, lookupInstalledModuleEnv)
+import GHC.Unit.Module.Env (ModuleEnv, ModuleSet, elemModuleSet, emptyModuleEnv, extendModuleEnv, lookupInstalledModuleEnv, lookupModuleEnv)
+import GHC.Unit.Module.ModDetails (md_types)
+import GHC.Unit.Module.ModIface (ModIface, mi_decls, mi_hsc_src)
 import GHC.Unit.State (UnitState)
 import GHC.Unit.Types (GenWithIsBoot (..))
 import GHC.Utils.Error (mkMsgEnvelope)
@@ -254,17 +266,18 @@ import GHC.Utils.Outputable
 import Control.Concurrent.MVar (readMVar)
 import Control.DeepSeq (rnf)
 import Control.Exception (bracket, catch, evaluate)
-import Control.Monad (foldM, mfilter, when)
+import Control.Monad (foldM, mfilter, unless, when)
 import qualified Data.ByteString.Char8 as BS8
 import Data.Char (isSpace)
 import Data.Data (Data, cast, gmapQ, gmapT)
 import qualified Data.IntMap.Strict as IntMap
-import Data.IORef (readIORef, writeIORef)
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (isPrefixOf, sortBy)
 import qualified Data.List as List
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
 import Data.Ord (comparing)
 import qualified Data.Semigroup as Semi
+import qualified Data.Set as Set
 
 {- Note [Advisory totality report]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -451,17 +464,24 @@ data TotalityStatus
     -- ^ Proven total by GHC's built-in checker or a totality-checking plugin.
   | TotalAssuming !TotalityAssumptions
     -- ^ Total assuming the recorded TERMINATING or TRUSTED pragmas.
+  | TotalPendingBoot !TotalityProvenance !TotalityAssumptions ![Name]
+    -- ^ Verified total except for unresolved @{-# SOURCE #-}@-imported
+    -- dependencies. Treated as unknown inside the defining module and
+    -- discharged by downstream modules against real @.hi@ interfaces.
+    -- See Note [Deferred boot-import totality verdicts].
   | NotTotal !TotalityReason
     -- ^ Definitely partial or refuted (unconditional bottom, explicit
     -- PARTIAL pragma, or refuted by a totality-checking plugin).
   | UnknownTotality !TotalityReason
     -- ^ Could not verify totality.
 
--- | Extract the failure reason from a non-total or unknown status.
+-- | Extract the failure reason from a non-total, unknown, or pending-boot status.
 statusReason :: TotalityStatus -> Maybe TotalityReason
-statusReason (NotTotal r)        = Just r
-statusReason (UnknownTotality r) = Just r
-statusReason _                   = Nothing
+statusReason (NotTotal r)                 = Just r
+statusReason (UnknownTotality r)          = Just r
+statusReason (TotalPendingBoot _ _ (n:_)) = Just (CallsSourceImport n)
+statusReason (TotalPendingBoot _ _ [])    = Just UnsupportedBinding
+statusReason _                            = Nothing
 
 -- | Why a binding is not verified as total. See Note [Advisory totality report].
 data TotalityReason
@@ -539,6 +559,8 @@ instance Outputable TotalityStatus where
   ppr (Total (PluginTotalityProv ps)) =
     text "total" <+> parens (text "plugin" <+> brackets (pprWithCommas text ps))
   ppr (TotalAssuming ta) = text "total assuming" <+> pprTotalityAssumptions (quotes . ppr) ta
+  ppr (TotalPendingBoot _ _ (n : _)) = text "unknown" <+> parens (ppr (CallsSourceImport n))
+  ppr (TotalPendingBoot _ _ [])      = text "unknown" <+> parens (ppr UnsupportedBinding)
   ppr (NotTotal r)       = text "not total" <+> parens (ppr r)
   ppr (UnknownTotality r) = text "unknown" <+> parens (ppr r)
 
@@ -962,7 +984,11 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
               , not (is_rule_head b)
               , Just lsw <- [extractLocalScWrapper is_bad_co b rhs]
               ]
-            dict_footprints = computeModuleDictFootprints this_mod is_rule_head is_source_imp sccs
+        resolved_boot_infos <-
+          resolveBootVerdicts hsc_env tcg_env eps_now units rule_heads rule_env is_source_imp ev_env entries
+        let imported_totality v =
+              fromMaybe (totalityInfo (idInfo v)) (lookupNameEnv resolved_boot_infos (idName v))
+            dict_footprints = computeModuleDictFootprints this_mod is_rule_head is_source_imp imported_totality sccs
             -- Compute callback summaries in topological SCC order (before
             -- dictionary/method substitutions) so wrappers can forward a
             -- callback to an imported or strictly earlier local provider.
@@ -976,7 +1002,7 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
                         | isExternalName (idName v)
                         , nameModule_maybe (idName v) /= Just this_mod
                         , not (is_source_imp (idName v))
-                        , let info = totalityInfo (idInfo v)
+                        , let info = imported_totality v
                         , TotalityFun (VerdictTotal CoreTotalityProv) <- info
                         = totalityCallbackSummary info
                         | otherwise = Nothing
@@ -1007,6 +1033,7 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
               , cc_rule_heads = rule_heads
               , cc_rewritten  = is_rewritten
               , cc_source_import = is_source_imp
+              , cc_imported_totality = imported_totality
               , cc_asserted   = asserted
               , cc_trusted    = effective_trusted
               , cc_declared_partial = declared_partial
@@ -1041,7 +1068,7 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
           if null raw_plugins
             then pure (foldl' (classifyUnit ctx) (init_status_env, emptyNameEnv) sccs)
             else
-              let imported_verdicts = collectImportedVerdicts entries
+              let imported_verdicts = collectImportedVerdicts imported_totality entries
               in withTotalityPlugins hsc_env raw_plugins $ \started ->
                    foldM (classifyUnitWithPlugins hsc_env tcg_env eps imported_verdicts ctx started)
                          (init_status_env, emptyNameEnv) sccs
@@ -1093,6 +1120,11 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
           text "total" <+> parens (text "plugin" <+> brackets (pprWithCommas text ps))
         TotalAssuming ta -> text "total assuming"
                               <+> pprTotalityAssumptions (quotes . ppr) ta
+        TotalPendingBoot _ _ (n : _) ->
+          let r = CallsSourceImport n
+          in text "unknown" <+> parens (ppr r <+> locate tb r)
+        TotalPendingBoot _ _ [] ->
+          text "unknown" <+> parens (ppr UnsupportedBinding)
         NotTotal r        -> text "not total" <+> parens (ppr r <+> locate tb r)
         UnknownTotality r -> text "unknown" <+> parens (ppr r <+> locate tb r)
 
@@ -1160,6 +1192,15 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
                         (DsTotalPragmaFailed (tbName tb)
                           (text "relies on"
                             <+> pprTotalityAssumptions (quotes . ppr) ta))
+                        `addMessage` acc
+                    TotalPendingBoot _ _ (n : _) ->
+                      let r = CallsSourceImport n
+                      in mkMsgEnvelope diag_opts (tbSpan tb) name_ppr_ctx
+                           (DsTotalPragmaFailed (tbName tb) (ppr r <+> locate tb r))
+                           `addMessage` acc
+                    TotalPendingBoot _ _ [] ->
+                      mkMsgEnvelope diag_opts (tbSpan tb) name_ppr_ctx
+                        (DsTotalPragmaFailed (tbName tb) (ppr UnsupportedBinding))
                         `addMessage` acc
                     NotTotal r ->
                       mkMsgEnvelope diag_opts (tbSpan tb) name_ppr_ctx
@@ -1287,6 +1328,10 @@ verdictOf :: TotalityStatus -> TotalityVerdict
 verdictOf (Total p)          = VerdictTotal p
 verdictOf (TotalAssuming ta) =
   VerdictTotalAssuming (filterTotalityAssumptions isExternalName ta)
+verdictOf (TotalPendingBoot p ta bs) =
+  case filter isExternalName bs of
+    []  -> VerdictUnknown ReasonSourceImport Nothing
+    bs' -> VerdictTotalPendingBoot p (filterTotalityAssumptions isExternalName ta) bs'
 verdictOf (NotTotal r)       =
   VerdictNotTotal (reasonKind r) (mfilter isExternalName (recordedCulprit r))
 verdictOf (UnknownTotality r) =
@@ -1573,9 +1618,10 @@ computeModuleDictFootprints
   :: Module
   -> (Id -> Bool)
   -> (Name -> Bool)
+  -> (Id -> TotalityInfo)
   -> [SCC (TopBinding, BindingCore)]
   -> NameEnv DictParamFootprint
-computeModuleDictFootprints this_mod is_rule_head is_source_imp =
+computeModuleDictFootprints this_mod is_rule_head is_source_imp imported_totality =
   foldl' addScc emptyNameEnv
   where
     addScc acc scc =
@@ -1585,7 +1631,7 @@ computeModuleDictFootprints this_mod is_rule_head is_source_imp =
             | isExternalName (idName v)
             , nameModule_maybe (idName v) /= Just this_mod
             , not (is_source_imp (idName v))
-            , let info = totalityInfo (idInfo v)
+            , let info = imported_totality v
             , isTotalOrAssumingInfo info
             , let fp = totalityDictFootprint info
             , not (null fp)
@@ -1697,6 +1743,18 @@ combineTwoVerdicts (VerdictTotalAssuming ta) (VerdictTotal _) =
   VerdictTotalAssuming ta
 combineTwoVerdicts (VerdictTotalAssuming ta1) (VerdictTotalAssuming ta2) =
   VerdictTotalAssuming (mergeTotalityAssumptions ta1 ta2)
+combineTwoVerdicts (VerdictTotal p1) (VerdictTotalPendingBoot p2 ta2 bs2) =
+  VerdictTotalPendingBoot (mergeTotalityProv p1 p2) ta2 bs2
+combineTwoVerdicts (VerdictTotalPendingBoot p1 ta1 bs1) (VerdictTotal p2) =
+  VerdictTotalPendingBoot (mergeTotalityProv p1 p2) ta1 bs1
+combineTwoVerdicts (VerdictTotalAssuming ta1) (VerdictTotalPendingBoot p2 ta2 bs2) =
+  VerdictTotalPendingBoot p2 (mergeTotalityAssumptions ta1 ta2) bs2
+combineTwoVerdicts (VerdictTotalPendingBoot p1 ta1 bs1) (VerdictTotalAssuming ta2) =
+  VerdictTotalPendingBoot p1 (mergeTotalityAssumptions ta1 ta2) bs1
+combineTwoVerdicts (VerdictTotalPendingBoot p1 ta1 bs1) (VerdictTotalPendingBoot p2 ta2 bs2) =
+  VerdictTotalPendingBoot (mergeTotalityProv p1 p2)
+                          (mergeTotalityAssumptions ta1 ta2)
+                          (nubSortNames (bs1 ++ bs2))
 combineTwoVerdicts v1@(VerdictNotTotal _ _) _ = v1
 combineTwoVerdicts _ v2@(VerdictNotTotal _ _) = v2
 combineTwoVerdicts v1@(VerdictUnknown _ _) _  = v1
@@ -1767,7 +1825,7 @@ buildLocalDFunSummary ctx status_env dfun_summaries ldf status
       | isExternalName (idName v)
       , nameModule_maybe (idName v) /= Just (cc_this_mod ctx)
       , not (cc_source_import ctx (idName v))
-      , let info = totalityInfo (idInfo v)
+      , let info = cc_imported_totality ctx v
       , isTotalOrAssumingInfo info
       , let fp = totalityDictFootprint info
       , not (null fp) = Just fp
@@ -1819,10 +1877,12 @@ buildLocalDFunSummary ctx status_env dfun_summaries ldf status
                 st | isUnconditionalBottomExpr False expr = NotTotal r
                    | otherwise                            = UnknownTotality r
             in (st, Just r)
-      | otherwise =
-          if isEmptyTotalityAssumptions (wo_assumed out)
-            then (Total (wo_prov out), Nothing)
-            else (TotalAssuming (wo_assumed out), Nothing)
+      | otherwise = case nubSortNames (wo_boot out) of
+          bs@(_ : _) -> (TotalPendingBoot (wo_prov out) (wo_assumed out) bs, Just (CallsSourceImport (head bs)))
+          [] ->
+            if isEmptyTotalityAssumptions (wo_assumed out)
+              then (Total (wo_prov out), Nothing)
+              else (TotalAssuming (wo_assumed out), Nothing)
 
     evalFieldExpr field =
       outToStatus field (walkNode ctx status_env dfun_summaries emptyNameEnv (mkFieldNode field))
@@ -1870,7 +1930,7 @@ buildLocalDFunSummary ctx status_env dfun_summaries ldf status
       , isExternalName (idName v)
       , nameModule_maybe (idName v) /= Just (cc_this_mod ctx)
       , not (cc_source_import ctx (idName v))
-      , TotalityDFunInfo sub_own sub_fs <- totalityInfo (idInfo v)
+      , TotalityDFunInfo sub_own sub_fs <- cc_imported_totality ctx v
       = Just (sub_own, sub_fs)
       | otherwise = Nothing
 
@@ -2885,6 +2945,9 @@ data ClassifyCtx = ClassifyCtx
     -- ^ Does the function have a certified source table?
   , cc_source_import :: Name -> Bool
     -- ^ Does the name come from a {-# SOURCE #-} import?
+  , cc_imported_totality :: !(Id -> TotalityInfo)
+    -- ^ Totality information for an imported identifier after discharging any
+    -- resolved pending boot dependencies.
   , cc_rewritten :: Id -> Bool
     -- ^ Can a visible rewrite rule that GHC does not trust replace a call
     -- of this imported function?
@@ -2898,14 +2961,21 @@ data ClassifyCtx = ClassifyCtx
     -- ^ Precomputed per-parameter dictionary footprints for local bindings.
   }
 
--- | Does a name come from a module that this module imports through a
--- {-# SOURCE #-} import? See Note [Totality of imported functions].
+-- | Does a name come from a module that this module imports only through a
+-- {-# SOURCE #-} import (directly or transitively)?
+-- See Note [Totality of imported functions] and
+-- Note [Deferred boot-import totality verdicts].
 sourceImported :: TcGblEnv -> Name -> Bool
 sourceImported tcg_env n = case nameModule_maybe n of
-  Just m | Just (_, gwib) <- lookupInstalledModuleEnv (imp_direct_dep_mods (tcg_imports tcg_env))
-                                                      (mkModule (moduleUnitId m) (moduleName m))
-         -> gwib_isBoot gwib == IsBoot
-  _ -> False
+  Just m ->
+    let im      = mkModule (moduleUnitId m) (moduleName m)
+        imports = tcg_imports tcg_env
+    in case lookupInstalledModuleEnv (imp_direct_dep_mods imports) im of
+         Just (_, gwib) -> gwib_isBoot gwib == IsBoot
+         Nothing -> case lookupInstalledModuleEnv (imp_boot_mods imports) im of
+           Just gwib -> gwib_isBoot gwib == IsBoot
+           Nothing   -> False
+  Nothing -> False
 
 -- | The functions of the module that a rewrite rule can replace, unless GHC
 -- trusts the rules of this unit. See Note [Totality and rewrite rules].
@@ -3062,13 +3132,292 @@ Agda (`funTerminates`) and Idris 2 (`Totality`) use the same model.
     message gives the recorded reason, one level deep: the record names one
     function or TyCon, and the dump of the defining module has the rest.
   * A function without a verdict, from a module that did not record
-    verdicts or from a {-# SOURCE #-} import, makes the caller unknown. A
-    boot interface has no bodies, so it has no verdicts. In a cycle of
-    modules through an hs-boot file, each module sees the other's functions
-    without verdicts, so nothing on the cycle is total.
+    verdicts or from a {-# SOURCE #-} import, makes the caller unknown inside
+    the defining module. A boot interface has no bodies, so it has no verdicts.
+    When the only unresolved obligations on a binding are {-# SOURCE #-}
+    dependencies, the defining module records a deferred pending-boot verdict
+    ('VerdictTotalPendingBoot') so downstream modules with real interfaces can
+    discharge acyclic module-level boot cycles.
+    See Note [Deferred boot-import totality verdicts].
   * A rewrite rule that GHC does not trust can replace a call of an
     imported function (Note [Totality and rewrite rules]).
 -}
+
+{- Note [Deferred boot-import totality verdicts]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+An hs-boot file breaks a module-level import cycle (for example, module A
+defines a type T and calls B.f through {-# SOURCE #-} B, while module B
+imports T from A and defines B.f without calling back into A). At the moment A
+compiles, B.hi-boot has no bodies and no totality verdicts, so A cannot verify
+A.g as total locally.
+
+When every other obligation on A.g (coverage, strict positivity, local SCT,
+unsafe operations, rewrite rules, and non-boot callees) succeeds, A records
+'VerdictTotalPendingBoot prov assumps [B.f]' in A.hi while still treating A.g
+as unknown ('CallsSourceImport B.f') inside A itself. Any binding with a real
+failure (missing cases, non-decreasing recursion, bottom, etc.) never produces
+a pending-boot verdict.
+
+When a downstream module C imports A.g, 'resolveBootVerdicts' discharges each
+pending boot dependency against the real @.hi@ interface (never @.hi-boot@)
+using a memoised DFS with a 'visiting' set:
+
+  1. Acyclic total: if every pending dependency resolves to 'VerdictTotal' with
+     zero cycles, no untrusted rewrite rules, and without hitting any binding
+     in the current module C, A.g resolves to 'VerdictTotal'.
+  2. Assumptions preserved: if any pending dependency resolves to
+     'VerdictTotalAssuming' (from TERMINATING or TRUSTED pragmas),
+     those assumptions merge faithfully into the discharged verdict.
+  3. Sound cycle rejection: if the DFS encounters any name already on the
+     active 'visiting' stack (including a double-SOURCE cycle A -> B.hs-boot
+     and B -> A.hs-boot), or any dependency whose module is C itself (catching
+     direct mutual recursion A -> B.hs-boot and B -> A), or any non-total,
+     unknown, unchecked, or rewritten dependency, discharge fails cleanly to
+     'VerdictUnknown' or 'VerdictNotTotal'.
+  4. Still-boot propagation: if a pending dependency is still only imported
+     through {-# SOURCE #-} in C, it remains pending in C's own interface so a
+     later module after the boot cycle closes can still discharge it.
+-}
+
+-- | Discharge any 'VerdictTotalPendingBoot' verdicts on imported identifiers
+-- referenced by this module against the real @.hi@ interfaces of their
+-- pending boot dependencies, rejecting any cycle or self-module dependency.
+-- See Note [Deferred boot-import totality verdicts].
+resolveBootVerdicts
+  :: HscEnv
+  -> TcGblEnv
+  -> ExternalPackageState
+  -> UnitState
+  -> NameSet
+  -> RuleEnv
+  -> (Name -> Bool)
+  -> VarEnv CoreExpr
+  -> [(TopBinding, BindingCore)]
+  -> IO (NameEnv TotalityInfo)
+resolveBootVerdicts hsc_env tcg_env eps units local_rule_heads rule_env is_source_imp ev_env entries
+  | null pending_ids = pure emptyNameEnv
+  | otherwise = do
+      iface_cache_ref   <- newIORef emptyModuleEnv
+      verdict_cache_ref <- newIORef emptyNameEnv
+      let go_root acc v = do
+            let nm = idName v
+            if nm `elemNameEnv` acc
+              then pure acc
+              else do
+                info' <- resolveInfo iface_cache_ref verdict_cache_ref (unitNameSet nm) nm (totalityInfo (idInfo v))
+                pure (extendNameEnv acc nm info')
+      foldM go_root emptyNameEnv pending_ids
+  where
+    this_mod  = tcg_semantic_mod tcg_env
+    dflags    = hsc_dflags hsc_env
+    vis_orphs = re_visible_orphs rule_env
+
+    pending_ids :: [Id]
+    pending_ids =
+      [ v
+      | rhs <- [ e | (_, bc) <- entries, (_, e) <- bc_pairs bc ]
+               ++ nonDetEltsUFM ev_env
+      , v <- exprSomeFreeVarsList isId rhs
+      , isExternalName (idName v)
+      , nameModule_maybe (idName v) /= Just this_mod
+      , totalityInfoHasPendingBoot (totalityInfo (idInfo v))
+      ]
+
+    hasUntrustedRuleOn :: Name -> Maybe Id -> Bool
+    hasUntrustedRuleOn nm mb_id =
+      nm `elemNameSet` local_rule_heads
+      || maybe False (any (not . trustedClosedRule units) . idCoreRules) mb_id
+      || any is_bad_rule (fromMaybe [] (lookupUFM (re_home_rules rule_env) (nameUnique nm)))
+      || any is_bad_rule (fromMaybe [] (lookupUFM (re_eps_rules rule_env) (nameUnique nm)))
+      where
+        is_bad_rule r@Rule{ru_orphan = orph, ru_origin = origin} =
+          (notOrphan orph || origin `elemModuleSet` vis_orphs)
+          && not (trustedClosedRule units r)
+        is_bad_rule BuiltinRule{} = False
+
+    resolveInfo
+      :: IORef (ModuleEnv (Maybe (NameEnv TotalityInfo)))
+      -> IORef (NameEnv TotalityVerdict)
+      -> NameSet
+      -> Name
+      -> TotalityInfo
+      -> IO TotalityInfo
+    resolveInfo iface_ref ver_ref visiting owner info = case info of
+      TotalityUnchecked       -> pure TotalityUnchecked
+      TotalityFunInfo v cb fp -> do
+        (v', _) <- resolveVerdict iface_ref ver_ref visiting owner v
+        pure (totalityFunWithSummaries v' cb fp)
+      TotalityDefault v sel   -> do
+        (v', _) <- resolveVerdict iface_ref ver_ref visiting owner v
+        pure (TotalityDefault v' sel)
+      TotalityDFunInfo own fs -> do
+        (own', _) <- resolveVerdict iface_ref ver_ref visiting owner own
+        fs' <- traverse (resolveField iface_ref ver_ref visiting owner) fs
+        pure (TotalityDFunInfo own' fs')
+
+    resolveField iface_ref ver_ref visiting owner fld = case fld of
+      DFunField v fp -> do
+        (v', _) <- resolveVerdict iface_ref ver_ref visiting owner v
+        pure (DFunField v' fp)
+      DFunSuperField v sub_fs fp -> do
+        (v', _) <- resolveVerdict iface_ref ver_ref visiting owner v
+        sub_fs' <- traverse (resolveField iface_ref ver_ref visiting owner) sub_fs
+        pure (DFunSuperField v' sub_fs' fp)
+      DFunParamField slot path -> pure (DFunParamField slot path)
+
+    resolveVerdict
+      :: IORef (ModuleEnv (Maybe (NameEnv TotalityInfo)))
+      -> IORef (NameEnv TotalityVerdict)
+      -> NameSet
+      -> Name
+      -> TotalityVerdict
+      -> IO (TotalityVerdict, Bool)
+    resolveVerdict iface_ref ver_ref visiting owner v = case v of
+      VerdictTotalPendingBoot prov0 ta0 boot_deps ->
+        goDeps prov0 (fillStrippedAssumptions owner ta0) [] False boot_deps
+      other -> pure (other, False)
+      where
+        goDeps prov ta rem_boot hit_cyc []
+          | not (null rem_boot) =
+              pure (VerdictTotalPendingBoot prov ta (nubSortNames rem_boot), hit_cyc)
+          | not (isEmptyTotalityAssumptions ta) =
+              pure (VerdictTotalAssuming ta, hit_cyc)
+          | otherwise =
+              pure (VerdictTotal prov, hit_cyc)
+        goDeps prov ta rem_boot hit_cyc (dep : rest) = do
+          (dep_v, dep_cyc) <- resolveBootDep iface_ref ver_ref visiting dep
+          let hit_cyc' = hit_cyc || dep_cyc
+          case dep_v of
+            VerdictTotal p ->
+              goDeps (mergeTotalityProv prov p) ta rem_boot hit_cyc' rest
+            VerdictTotalAssuming ta2 ->
+              goDeps prov (mergeTotalityAssumptions ta (fillStrippedAssumptions dep ta2)) rem_boot hit_cyc' rest
+            VerdictTotalPendingBoot p ta2 more_bs ->
+              goDeps (mergeTotalityProv prov p)
+                     (mergeTotalityAssumptions ta (fillStrippedAssumptions dep ta2))
+                     (more_bs ++ rem_boot) hit_cyc' rest
+            VerdictNotTotal k c ->
+              pure (VerdictNotTotal k c, hit_cyc')
+            VerdictUnknown k c ->
+              pure (VerdictUnknown k c, hit_cyc')
+
+    resolveBootDep
+      :: IORef (ModuleEnv (Maybe (NameEnv TotalityInfo)))
+      -> IORef (NameEnv TotalityVerdict)
+      -> NameSet
+      -> Name
+      -> IO (TotalityVerdict, Bool)
+    resolveBootDep iface_ref ver_ref visiting dep
+      | dep `elemNameSet` visiting =
+          pure (VerdictUnknown ReasonSourceImport (Just dep), True)
+      | nameModule_maybe dep == Just this_mod =
+          pure (VerdictUnknown ReasonSourceImport (Just dep), True)
+      | is_source_imp dep =
+          pure (VerdictTotalPendingBoot CoreTotalityProv emptyTotalityAssumptions [dep], False)
+      | otherwise = do
+          cached <- readIORef ver_ref
+          case lookupNameEnv cached dep of
+            Just v  -> pure (v, False)
+            Nothing -> do
+              (mb_info, mb_id) <- lookupRealTotalityInfo iface_ref dep
+              if hasUntrustedRuleOn dep mb_id
+                then do
+                  let res = VerdictUnknown ReasonRuleHead (Just dep)
+                  modifyIORef' ver_ref (\m -> extendNameEnv m dep res)
+                  pure (res, False)
+                else case mb_info of
+                  Nothing ->
+                    pure (VerdictUnknown ReasonSourceImport (Just dep), False)
+                  Just TotalityUnchecked ->
+                    pure (VerdictUnknown ReasonCallsUnchecked (Just dep), False)
+                  Just info -> do
+                    let visiting' = extendNameSet visiting dep
+                        raw_vs = case info of
+                          TotalityFun v           -> [v]
+                          TotalityDefault v _     -> [v]
+                          TotalityDFunInfo own fs -> own : map dfunFieldWholeVerdict fs
+                    (res, hit_cyc) <- resolveAndCombine iface_ref ver_ref visiting' dep raw_vs
+                    unless hit_cyc $
+                      modifyIORef' ver_ref (\m -> extendNameEnv m dep res)
+                    pure (res, hit_cyc)
+
+    resolveAndCombine iface_ref ver_ref visiting dep = go (VerdictTotal CoreTotalityProv) False
+      where
+        go acc cyc [] = pure (acc, cyc)
+        go acc cyc (v : vs) = do
+          (v', cyc') <- resolveVerdict iface_ref ver_ref visiting dep v
+          let acc'  = combineTwoVerdicts acc v'
+              cyc'' = cyc || cyc'
+          case acc' of
+            VerdictNotTotal {} -> pure (acc', cyc'')
+            VerdictUnknown {}  -> pure (acc', cyc'')
+            _                  -> go acc' cyc'' vs
+
+    lookupRealTotalityInfo
+      :: IORef (ModuleEnv (Maybe (NameEnv TotalityInfo)))
+      -> Name
+      -> IO (Maybe TotalityInfo, Maybe Id)
+    lookupRealTotalityInfo iface_ref dep = case nameModule_maybe dep of
+      Nothing -> pure (Nothing, Nothing)
+      Just m  -> do
+        mb_hmi <- HUG.lookupHugByModule m (hsc_HUG hsc_env)
+        case mb_hmi of
+          Just hmi
+            | not (isHsBootOrSig (mi_hsc_src (hm_iface hmi))) ->
+                case lookupTypeEnv (md_types (hm_details hmi)) dep of
+                  Just (AnId v) -> pure (Just (totalityInfo (idInfo v)), Just v)
+                  _             -> pure (lookupNameEnv (ifaceDeclTotalityEnv (hm_iface hmi)) dep, Nothing)
+            | otherwise -> pure (Nothing, Nothing)
+          Nothing -> do
+            let pte_id = case lookupTypeEnv (eps_PTE eps) dep of
+                           Just (AnId v) -> Just v
+                           _             -> Nothing
+            case pte_id of
+              Just v
+                | totalityInfo (idInfo v) /= TotalityUnchecked ->
+                    pure (Just (totalityInfo (idInfo v)), Just v)
+                | Just iface <- lookupModuleEnv (eps_PIT eps) m
+                , not (isHsBootOrSig (mi_hsc_src iface)) ->
+                    pure (Just TotalityUnchecked, Just v)
+              _ ->
+                if not (isOneShot (ghcMode dflags))
+                   && toUnitId (moduleUnit m) `Set.member` hsc_all_home_unit_ids hsc_env
+                  then pure (Nothing, pte_id)
+                  else do
+                    mb_tbl <- lookupCachedIface iface_ref m
+                    pure (mb_tbl >>= (`lookupNameEnv` dep), pte_id)
+
+    lookupCachedIface
+      :: IORef (ModuleEnv (Maybe (NameEnv TotalityInfo)))
+      -> Module
+      -> IO (Maybe (NameEnv TotalityInfo))
+    lookupCachedIface iface_ref m
+      | isHoleModule m || isInteractiveModule m = pure Nothing
+      | Just iface <- lookupModuleEnv (eps_PIT eps) m
+      , not (isHsBootOrSig (mi_hsc_src iface)) =
+          pure (Just (ifaceDeclTotalityEnv iface))
+      | otherwise = do
+          cache <- readIORef iface_ref
+          case lookupModuleEnv cache m of
+            Just res -> pure res
+            Nothing  -> case getModuleInstantiation m of
+              (installed, Nothing) -> do
+                loaded <- findAndReadIface hsc_env (text "totality boot dependency") installed m NotBoot
+                let res = case loaded of
+                      Succeeded (iface, _)
+                        | not (isHsBootOrSig (mi_hsc_src iface)) -> Just (ifaceDeclTotalityEnv iface)
+                      _ -> Nothing
+                modifyIORef' iface_ref (\c -> extendModuleEnv c m res)
+                pure res
+              _ -> do
+                modifyIORef' iface_ref (\c -> extendModuleEnv c m Nothing)
+                pure Nothing
+
+    ifaceDeclTotalityEnv :: ModIface -> NameEnv TotalityInfo
+    ifaceDeclTotalityEnv iface = mkNameEnv
+      [ (nm, tot)
+      | (_, IfaceId { ifName = nm, ifIdTotality = tot }) <- mi_decls iface
+      ]
 
 -- | Classify one SCC of top-level bindings (a unit), after the units it
 -- depends on, and update local dictionary-function summaries.
@@ -3156,31 +3505,24 @@ withTotalityPlugins hsc_env (TotalityCheckPlugin init_fn check_fn stop_fn : rest
 -- | Extract a single 'TotalityVerdict' from an identifier's recorded
 -- 'TotalityInfo', if present.
 idRecordedVerdict :: Id -> Maybe TotalityVerdict
-idRecordedVerdict v = case totalityInfo (idInfo v) of
+idRecordedVerdict = idRecordedVerdictWith (totalityInfo . idInfo)
+
+idRecordedVerdictWith :: (Id -> TotalityInfo) -> Id -> Maybe TotalityVerdict
+idRecordedVerdictWith get_info v = case get_info v of
   TotalityFun ver         -> Just ver
   TotalityDefault ver _   -> Just ver
-  TotalityDFunInfo own fs -> Just (combineDFunVerdicts (own : map dfunFieldWholeVerdict fs))
+  TotalityDFunInfo own fs -> Just (foldl' combineTwoVerdicts own (map dfunFieldWholeVerdict fs))
   TotalityUnchecked       -> Nothing
-  where
-    combineDFunVerdicts = go CoreTotalityProv emptyTotalityAssumptions
-      where
-        go prov ta []
-          | isEmptyTotalityAssumptions ta = VerdictTotal prov
-          | otherwise                     = VerdictTotalAssuming ta
-        go prov ta (VerdictTotal p : rest) = go (mergeTotalityProv prov p) ta rest
-        go prov ta (VerdictTotalAssuming ta2 : rest) =
-          go prov (mergeTotalityAssumptions ta ta2) rest
-        go _ _ (v_bad : _) = v_bad
 
 -- | Pre-collect recorded verdicts of all free imported identifiers appearing in
 -- desugared module bindings (covering both home-unit and package imports).
-collectImportedVerdicts :: [(TopBinding, BindingCore)] -> NameEnv TotalityVerdict
-collectImportedVerdicts entries = mkNameEnv
+collectImportedVerdicts :: (Id -> TotalityInfo) -> [(TopBinding, BindingCore)] -> NameEnv TotalityVerdict
+collectImportedVerdicts get_info entries = mkNameEnv
   [ (idName v, ver)
   | (_, bc) <- entries
   , (_, rhs) <- bc_pairs bc
   , v <- exprSomeFreeVarsList isId rhs
-  , Just ver <- [idRecordedVerdict v]
+  , Just ver <- [idRecordedVerdictWith get_info v]
   ]
 
 -- | Trim leading and trailing whitespace from a plugin provenance label.
@@ -3366,6 +3708,7 @@ data CallSite = CallSite
 data WalkOut = WalkOut
   { wo_bad     :: [TotalityReason]
   , wo_assumed :: !TotalityAssumptions
+  , wo_boot    :: [Name]
   , wo_prov    :: !TotalityProvenance
   , wo_calls   :: [CallSite]
   , wo_refs    :: [Id]
@@ -3378,11 +3721,11 @@ instance Semi.Semigroup WalkOut where
 
 -- | Combine the findings of two walks.
 andOut :: WalkOut -> WalkOut -> WalkOut
-andOut (WalkOut a1 m1 p1 b1 c1 d1 e1) (WalkOut a2 m2 p2 b2 c2 d2 e2) =
-  WalkOut (a1 ++ a2) (mergeTotalityAssumptions m1 m2) (mergeTotalityProv p1 p2) (b1 ++ b2) (c1 ++ c2) (d1 ++ d2) (e1 ++ e2)
+andOut (WalkOut a1 m1 bo1 p1 b1 c1 d1 e1) (WalkOut a2 m2 bo2 p2 b2 c2 d2 e2) =
+  WalkOut (a1 ++ a2) (mergeTotalityAssumptions m1 m2) (bo1 ++ bo2) (mergeTotalityProv p1 p2) (b1 ++ b2) (c1 ++ c2) (d1 ++ d2) (e1 ++ e2)
 
 instance Monoid WalkOut where
-  mempty = WalkOut [] emptyTotalityAssumptions CoreTotalityProv [] [] [] []
+  mempty = WalkOut [] emptyTotalityAssumptions [] CoreTotalityProv [] [] [] []
 
 bad :: TotalityReason -> WalkOut
 bad r = mempty { wo_bad = [r] }
@@ -3393,6 +3736,10 @@ assumed ta = mempty { wo_assumed = ta }
 assumedTrusted :: [Name] -> WalkOut
 assumedTrusted [] = mempty
 assumedTrusted ns = mempty { wo_assumed = trustedAssumptions ns }
+
+pendingBoot :: [Name] -> WalkOut
+pendingBoot [] = mempty
+pendingBoot ns = mempty { wo_boot = ns }
 
 provOut :: TotalityProvenance -> WalkOut
 provOut CoreTotalityProv = mempty
@@ -3634,6 +3981,7 @@ analyseUnit ctx status_env dfun_summaries members =
             | v <- wo_refs out
             , not (v `elemVarSet` in_scc)
             , Just st <- [lookupVarEnv acc v]
+            , case st of { TotalPendingBoot {} -> False; _ -> True }
             , Just r  <- [statusReason st] ]
           own (d, out)
             | any isLargeElimReason (nd_extra d) = Just UncheckedLargeElim
@@ -3654,7 +4002,18 @@ analyseUnit ctx status_env dfun_summaries members =
                  | (_, out) <- ms
                  , v <- wo_refs out
                  , not (v `elemVarSet` in_scc)
-                 , Just (TotalAssuming ta) <- [lookupVarEnv acc v] ]
+                 , Just st <- [lookupVarEnv acc v]
+                 , Just ta <- [case st of
+                                 TotalAssuming t        -> Just t
+                                 TotalPendingBoot _ t _ -> Just t
+                                 _                      -> Nothing] ]
+          scc_boot = nubSortNames $
+            concat [ wo_boot out | (_, out) <- ms ]
+            ++ concat [ bs
+                      | (_, out) <- ms
+                      , v <- wo_refs out
+                      , not (v `elemVarSet` in_scc)
+                      , Just (TotalPendingBoot _ _ bs) <- [lookupVarEnv acc v] ]
           scc_prov =
             foldl' mergeTotalityProv CoreTotalityProv $
               [ wo_prov out | (_, out) <- ms ]
@@ -3662,10 +4021,17 @@ analyseUnit ctx status_env dfun_summaries members =
                  | (_, out) <- ms
                  , v <- wo_refs out
                  , not (v `elemVarSet` in_scc)
-                 , Just (Total p) <- [lookupVarEnv acc v] ]
-          withAssumed (Total p) | not (isEmptyTotalityAssumptions scc_assumed) = TotalAssuming scc_assumed
-                                | otherwise                                    = Total (mergeTotalityProv p scc_prov)
-          withAssumed s                                                        = s
+                 , Just st <- [lookupVarEnv acc v]
+                 , Just p  <- [case st of
+                                 Total pr                -> Just pr
+                                 TotalPendingBoot pr _ _ -> Just pr
+                                 _                       -> Nothing] ]
+          withAssumed (Total p)
+            | not (null scc_boot) =
+                TotalPendingBoot (mergeTotalityProv p scc_prov) scc_assumed scc_boot
+            | not (isEmptyTotalityAssumptions scc_assumed) = TotalAssuming scc_assumed
+            | otherwise = Total (mergeTotalityProv p scc_prov)
+          withAssumed s = s
           failStatus d r
             | idName (nd_var d) `elemNameSet` cc_declared_partial ctx
               || isUnconditionalBottomExpr (we_allow_type_error (nd_env d)) (nd_body d)
@@ -3896,7 +4262,7 @@ walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case m
       , isExternalName (idName v)
       , nameModule_maybe (idName v) /= Just this_mod
       , not (hasUntrustedRule v)
-      , TotalityDefault verdict (Just sel_idxs) <- totalityInfo (idInfo v)
+      , TotalityDefault verdict (Just sel_idxs) <- cc_imported_totality ctx v
       , d : rest <- val_args
       , Just (ldf, dfun_args) <- resolveLocalDFunInWalk 16 env d
       , not (hasUntrustedRule (ldf_id ldf))
@@ -3953,7 +4319,7 @@ walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case m
       | isExternalName (idName v)
       , nameModule_maybe (idName v) /= Just this_mod
       , not (cc_source_import ctx (idName v))
-      , let info = totalityInfo (idInfo v)
+      , let info = cc_imported_totality ctx v
       , isTotalOrAssumingInfo info = totalityDictFootprint info
       | otherwise                = []
 
@@ -4014,7 +4380,7 @@ walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case m
               _ | isExternalName (idName df)
                 , nameModule_maybe (idName df) /= Just this_mod
                 , not (cc_source_import ctx (idName df))
-                , TotalityDFunInfo own_v fields <- totalityInfo (idInfo df) ->
+                , TotalityDFunInfo own_v fields <- cc_imported_totality ctx df ->
                     Just (df, args, Nothing, own_v, fields)
                 | otherwise -> Nothing
       _ -> Nothing
@@ -4107,6 +4473,8 @@ walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case m
     dfunVerdictOut dfun mb_local_r verdict = case verdict of
       VerdictTotal p          -> provOut p
       VerdictTotalAssuming ta -> assumed (fillStrippedAssumptions (idName dfun) ta)
+      VerdictTotalPendingBoot p ta bs ->
+        provOut p `andOut` assumed (fillStrippedAssumptions (idName dfun) ta) `andOut` pendingBoot bs
       _ -> case mb_local_r of
              Just r  -> bad (CallsNotTotal (idName dfun) r)
              Nothing -> verdictOut (idName dfun) verdict
@@ -4129,7 +4497,7 @@ walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case m
           _                -> Nothing
       | isExternalName (idName v)
       , nameModule_maybe (idName v) /= Just this_mod
-      , TotalityFun verdict <- totalityInfo (idInfo v) = case verdict of
+      , TotalityFun verdict <- cc_imported_totality ctx v = case verdict of
           VerdictTotal p          -> Just (provOut p)
           VerdictTotalAssuming ta -> Just (assumed (fillStrippedAssumptions (idName v) ta))
           _                       -> Nothing
@@ -4142,7 +4510,7 @@ walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case m
         Just (Total CoreTotalityProv) -> cc_callback_summary ctx name
         Nothing | isExternalName name, nameModule_maybe name /= Just this_mod
                 , not (cc_source_import ctx name)
-                , let info = totalityInfo (idInfo v)
+                , let info = cc_imported_totality ctx v
                 , TotalityFun (VerdictTotal CoreTotalityProv) <- info
                 -> totalityCallbackSummary info
         _ -> Nothing
@@ -4288,6 +4656,7 @@ walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case m
     localStatusOut v status = case status of
       Total p          -> provOut p
       TotalAssuming ta -> assumed ta
+      TotalPendingBoot p ta bs -> provOut p `andOut` assumed ta `andOut` pendingBoot bs
       _ | Just r <- statusReason status ->
         if not (isExternalName (idName v)) && isDictTy (idType v)
           then case r of
@@ -4302,6 +4671,8 @@ walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case m
     verdictOut name verdict = case verdict of
       VerdictTotal p            -> provOut p
       VerdictTotalAssuming ta   -> assumed (fillStrippedAssumptions name ta)
+      VerdictTotalPendingBoot p ta bs ->
+        provOut p `andOut` assumed (fillStrippedAssumptions name ta) `andOut` pendingBoot bs
       VerdictNotTotal k c       -> bad (CallsImported name k c)
       VerdictUnknown k c        -> bad (CallsImported name k c)
 
@@ -4310,16 +4681,17 @@ walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case m
           bad (CallsImported (idName v) ReasonRuleHead Nothing)
       | otherwise = verdictOut (idName v) verdict
 
-    -- See Note [Totality of imported functions].
+    -- See Note [Totality of imported functions] and
+    -- Note [Deferred boot-import totality verdicts].
     importedOut v
       | name `elemNameSet` cc_rule_heads ctx || cc_rewritten ctx v =
           bad (CallsImported name ReasonRuleHead Nothing)
-      | otherwise = case totalityInfo (idInfo v) of
+      | otherwise = case cc_imported_totality ctx v of
           TotalityFun verdict       -> verdictOut name verdict
           TotalityDFunInfo own fs   -> verdictOut name own `andOut` foldMap (verdictOut name . dfunFieldWholeVerdict) fs
           TotalityDefault verdict _ -> verdictOut name verdict
           TotalityUnchecked
-            | cc_source_import ctx name -> bad (CallsSourceImport name)
+            | cc_source_import ctx name -> pendingBoot [name]
             | isDFunId v                -> bad (UsesInstance (dfunHead (idType v)))
             | otherwise                 -> bad (CallsUnchecked name)
       where

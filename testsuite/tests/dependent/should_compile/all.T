@@ -1043,3 +1043,11 @@ test('TotalityTrustedOkO2',
       extra_files(['TotalityTrustedProv.hs', 'TotalityTrustedModProv.hs', 'TotalityTrustedModWarnOrder.hs',
                    'TotalityTrustedOk.hs'])],
      multimod_compile, ['TotalityTrustedOk', '-v0 -O2 -dcore-lint -dstg-lint -dcmm-lint -fwrite-interface -fwrite-totality -Werror=non-total'])
+test('TotalityBootAcyclic',
+     [only_ways(['normal']),
+      extra_files(['TotalityBootAcyclicB.hs-boot', 'TotalityBootAcyclicA.hs', 'TotalityBootAcyclicB.hs'])],
+     multimod_compile, ['TotalityBootAcyclic', '-v0 -O0 -dcore-lint -dstg-lint -dcmm-lint -fwrite-interface -fwrite-totality -Werror=non-total -Werror=totality-pragmas'])
+test('TotalityBootAcyclicO2',
+     [only_ways(['normal']),
+      extra_files(['TotalityBootAcyclicB.hs-boot', 'TotalityBootAcyclicA.hs', 'TotalityBootAcyclicB.hs', 'TotalityBootAcyclic.hs'])],
+     multimod_compile, ['TotalityBootAcyclic', '-v0 -O2 -dcore-lint -dstg-lint -dcmm-lint -fwrite-interface -fwrite-totality -Werror=non-total -Werror=totality-pragmas'])

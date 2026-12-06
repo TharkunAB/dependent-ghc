@@ -1068,12 +1068,15 @@ rnTotalityInfo = \case
     rnField f@(DFunParamField _ _)   = pure f
 
     rnVerdict (VerdictTotal p) = pure (VerdictTotal p)
-    rnVerdict (VerdictTotalAssuming (TotalityAssumptions a b)) =
-      VerdictTotalAssuming <$>
-        (TotalityAssumptions <$> traverse (traverse rnIfaceGlobal) a
-                             <*> traverse (traverse rnIfaceGlobal) b)
+    rnVerdict (VerdictTotalAssuming ta) = VerdictTotalAssuming <$> rnAssumptions ta
+    rnVerdict (VerdictTotalPendingBoot p ta bs) =
+      VerdictTotalPendingBoot p <$> rnAssumptions ta <*> traverse rnIfaceGlobal bs
     rnVerdict (VerdictNotTotal k culprit) = VerdictNotTotal k <$> traverse rnIfaceGlobal culprit
     rnVerdict (VerdictUnknown k culprit)  = VerdictUnknown k <$> traverse rnIfaceGlobal culprit
+
+    rnAssumptions (TotalityAssumptions a b) =
+      TotalityAssumptions <$> traverse (traverse rnIfaceGlobal) a
+                          <*> traverse (traverse rnIfaceGlobal) b
 
 rnSourceProofRule :: Rename IfaceSourceProofRule
 rnSourceProofRule ((owner, first, mapper), args) = do
