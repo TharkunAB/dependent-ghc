@@ -67,7 +67,7 @@ import GHC.Data.Graph.Directed (Node(..), SCC(..), stronglyConnCompFromEdgedVert
 import GHC.Driver.Config (initSimpleOpts)
 import GHC.Driver.DynFlags (GeneralFlag(Opt_Hpc), HasDynFlags(getDynFlags))
 import GHC.Driver.Env (visibleSourceRuleHeads)
-import GHC.Driver.Plugins (hasActiveCorePlugins, hasActiveLatePlugins)
+import GHC.Driver.Plugins (hasActiveCorePlugins)
 import GHC.Hs.Utils (CollectFlag(CollNoDictBinders), collectHsBindBinders)
 import GHC.Tc.Errors.Types (RetainedQuantificationError(RetainedSourceRule), TcRnMessage(..))
 import GHC.Tc.Gen.SizeChange (SizeArg(..), SizePat(..), basicSct, callGraph, checkSctGraphs)
@@ -3228,7 +3228,7 @@ publishCheckedSourceClosures original_binds final_binds final_types = do
                                        && not (idName v `elemNameSet` rule_heads)
                                        && not (idName v `elemNameSet` local_rules)) (owner : hs)
             desugaredCheck
-              | hpc || hasActiveCorePlugins hsc || hasActiveLatePlugins hsc || not (null th_plugins) = Nothing
+              | hpc || hasActiveCorePlugins hsc || not (null th_plugins) = Nothing
               | otherwise = Just $ \allowed old -> do
                   raw_rhs <- lookupVarEnv unopt_env old
                   opt_rhs <- lookupVarEnv orig_env old
@@ -3240,53 +3240,52 @@ publishCheckedSourceClosures original_binds final_binds final_types = do
                      lookupLocal lookupOwner lookupClosureRoot resolveDepId extDeps onlyCalls safe init_tables
         pure ([v | (v, _, _) <- entries], [tc | (_, tcs, _) <- entries, tc <- tcs])
 
+-- See Note [Plugin hooks and Dependent Haskell pipelines] in GHC.Driver.Plugins.
 sourceEarlyClosureTables :: [Id] -> NameEnv (Id, CoreExpr) -> TcM ([(Id, TyCon)], [TyCon], [Id])
 sourceEarlyClosureTables group_owners definitions = do
     env <- getGblEnv
     dflags <- getDynFlags
-    hsc <- getTopEnv
-    if hasActiveLatePlugins hsc then pure ([], [], []) else do
-      let here = Just (tcg_semantic_mod env)
-          rdr_env = tcg_rdr_env env
-          available name
-            | nameModule_maybe name == here = maybe False isLocalGRE (lookupGRE_Name rdr_env name)
-            | otherwise = isWiredInName name || ordinaryImport rdr_env name
-          -- See Note [Export lists and published tables] in GHC.Tc.Gen.SourceTable.
-          public tc = available (tyConName tc)
-          orig_pairs = map (safeSimpleOptBind (initSimpleOpts dflags)) (nonDetNameEnvElts definitions)
-          orig_env = mkBindEnv orig_pairs
-      imp_callees <- refreshImportedCallees env (ordinaryImport rdr_env) (map snd orig_pairs)
-      let in_group_set = mkNameSet (map idName group_owners)
-          lookupDef name = fst <$> lookupNameEnv definitions name
-          lookupOwner v = do
-            actual <- lookupDef (idName v) <|> (v <$ guard (idName v `elemNameSet` in_group_set))
-            actual <$ guard (idName actual `elemNameSet` in_group_set && isNothing (sourceTableId_maybe actual))
-          lookupClosureRoot v = lookupDef (idName v) <|> (v <$ guard (idName v `elemNameSet` in_group_set))
-          resolveDepId v
-            | nameModule_maybe (idName v) == here =
-                lookupDef (idName v) <|> case lookupTypeEnv (tcg_type_env env) (idName v) of
-                  Just (AnId actual) | isJust (sourceTableId_maybe actual) -> Just actual
-                  _ -> Nothing
-            | isJust (sourceTableId_maybe v) = Just v
-            | Just cur <- lookupNameEnv imp_callees (idName v) = Just cur
-            | otherwise = Nothing
-          extDeps keep old _ =
-            traverse lookupDef $ nameSetElemsStable $ mkNameSet $
-              filter (\n -> n /= idName old && keep n && nameModule_maybe n == here) (reachable orig_env old)
-          onlyCalls allowed old _ = do
-            raw_rhs <- snd <$> lookupNameEnv definitions (idName old)
-            opt_rhs <- lookupVarEnv orig_env old
-            guard (hasOnlyAllowedCalls (const False) allowed raw_rhs && hasOnlyAllowedCalls (const False) allowed opt_rhs)
-          lookupLocal name = lookupDef name <|> case lookupTypeEnv (tcg_type_env env) name of
-            Just (AnId actual) -> Just actual
-            _                  -> Nothing
-          init_tables = [(v, tc) | v <- group_owners ++ typeEnvIds (tcg_type_env env) ++ nonDetNameEnvElts imp_callees
-                                 , Just tc <- [sourceTableId_maybe v]]
-      entries <- runClosureStage True public group_owners orig_env Nothing Nothing
-                   lookupLocal lookupOwner lookupClosureRoot resolveDepId extDeps onlyCalls (\_ _ -> True) init_tables
-      pure ( [(v, tc) | (v, tc : _, _) <- entries]
-           , [tc | (_, _ : rest, _) <- entries, tc <- rest]
-           , nubBy (\a b -> idName a == idName b) [h | (_, _, hs) <- entries, h <- hs, nameModule_maybe (idName h) == here] )
+    let here = Just (tcg_semantic_mod env)
+        rdr_env = tcg_rdr_env env
+        available name
+          | nameModule_maybe name == here = maybe False isLocalGRE (lookupGRE_Name rdr_env name)
+          | otherwise = isWiredInName name || ordinaryImport rdr_env name
+        -- See Note [Export lists and published tables] in GHC.Tc.Gen.SourceTable.
+        public tc = available (tyConName tc)
+        orig_pairs = map (safeSimpleOptBind (initSimpleOpts dflags)) (nonDetNameEnvElts definitions)
+        orig_env = mkBindEnv orig_pairs
+    imp_callees <- refreshImportedCallees env (ordinaryImport rdr_env) (map snd orig_pairs)
+    let in_group_set = mkNameSet (map idName group_owners)
+        lookupDef name = fst <$> lookupNameEnv definitions name
+        lookupOwner v = do
+          actual <- lookupDef (idName v) <|> (v <$ guard (idName v `elemNameSet` in_group_set))
+          actual <$ guard (idName actual `elemNameSet` in_group_set && isNothing (sourceTableId_maybe actual))
+        lookupClosureRoot v = lookupDef (idName v) <|> (v <$ guard (idName v `elemNameSet` in_group_set))
+        resolveDepId v
+          | nameModule_maybe (idName v) == here =
+              lookupDef (idName v) <|> case lookupTypeEnv (tcg_type_env env) (idName v) of
+                Just (AnId actual) | isJust (sourceTableId_maybe actual) -> Just actual
+                _ -> Nothing
+          | isJust (sourceTableId_maybe v) = Just v
+          | Just cur <- lookupNameEnv imp_callees (idName v) = Just cur
+          | otherwise = Nothing
+        extDeps keep old _ =
+          traverse lookupDef $ nameSetElemsStable $ mkNameSet $
+            filter (\n -> n /= idName old && keep n && nameModule_maybe n == here) (reachable orig_env old)
+        onlyCalls allowed old _ = do
+          raw_rhs <- snd <$> lookupNameEnv definitions (idName old)
+          opt_rhs <- lookupVarEnv orig_env old
+          guard (hasOnlyAllowedCalls (const False) allowed raw_rhs && hasOnlyAllowedCalls (const False) allowed opt_rhs)
+        lookupLocal name = lookupDef name <|> case lookupTypeEnv (tcg_type_env env) name of
+          Just (AnId actual) -> Just actual
+          _                  -> Nothing
+        init_tables = [(v, tc) | v <- group_owners ++ typeEnvIds (tcg_type_env env) ++ nonDetNameEnvElts imp_callees
+                               , Just tc <- [sourceTableId_maybe v]]
+    entries <- runClosureStage True public group_owners orig_env Nothing Nothing
+                 lookupLocal lookupOwner lookupClosureRoot resolveDepId extDeps onlyCalls (\_ _ -> True) init_tables
+    pure ( [(v, tc) | (v, tc : _, _) <- entries]
+         , [tc | (_, _ : rest, _) <- entries, tc <- rest]
+         , nubBy (\a b -> idName a == idName b) [h | (_, _, hs) <- entries, h <- hs, nameModule_maybe (idName h) == here] )
 
 runClosureStage
   :: Bool -> (TyCon -> Bool) -> [Id] -> BindEnv -> Maybe BindEnv

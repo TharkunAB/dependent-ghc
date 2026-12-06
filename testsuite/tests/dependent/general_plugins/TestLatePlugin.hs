@@ -5,6 +5,12 @@ import GHC.Plugins
 
 plugin :: Plugin
 plugin = defaultPlugin
-  { latePlugin      = \_ _ x -> pure x
+  { latePlugin      = \_ opts x@(guts, _) -> do
+      case opts of
+        path : _ -> appendFile path
+          ("late:" ++ moduleNameString (moduleName (cg_module guts))
+           ++ ":" ++ show (length (flattenBinds (cg_binds guts))) ++ "\n")
+        [] -> pure ()
+      pure x
   , pluginRecompile = purePlugin
   }

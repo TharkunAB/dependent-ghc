@@ -102,7 +102,6 @@ import GHC.Driver.Config (initSimpleOpts)
 import GHC.Driver.DynFlags (DynFlags(ghcMode, homeUnitId_), isOneShot, reductionDepth, unitSettings)
 import GHC.Driver.Env (hsc_HUG, hsc_NC, hsc_all_home_unit_ids, hsc_home_unit, hsc_hooks, hsc_units, hugRuleInterfacesBelow, hugRulesBelow, lookupIfaceByModuleHsc, visibleUnloadedSourceRuleHeads)
 import GHC.Driver.Hooks (importedSourceTablesHook)
-import GHC.Driver.Plugins (hasActiveLatePlugins)
 import GHC.Driver.Session
   ( GeneralFlag(Opt_EnableRewriteRules, Opt_Hpc, Opt_WriteIfSimplifiedCore, Opt_WriteInterface, Opt_WriteSourceEquations)
   , HasDynFlags(getDynFlags), backend, gopt, wopt_unset )
@@ -7451,11 +7450,11 @@ sourceTableTyCons local final_exports raw_binds = do
     let asserted owner = dep_types && idName owner `elemNameSet` terminating
     let generates_code = backendGeneratesCode (backend dflags)
         produces_iface = gopt Opt_WriteInterface dflags || not (isOneShot (ghcMode dflags))
-    no_code_final <- if generates_code || not final_exports || not produces_iface ||
-                        not (gopt Opt_WriteSourceEquations dflags) || gopt Opt_WriteIfSimplifiedCore dflags ||
-                        gopt Opt_Hpc dflags || not (null (tcg_rules env))
-      then pure False else not . hasActiveLatePlugins <$> getTopEnv
-    let checks_final_core = generates_code || no_code_final
+        no_code_final = not generates_code && final_exports && produces_iface &&
+                        gopt Opt_WriteSourceEquations dflags &&
+                        not (gopt Opt_WriteIfSimplifiedCore dflags) &&
+                        not (gopt Opt_Hpc dflags) && null (tcg_rules env)
+        checks_final_core = generates_code || no_code_final
         prepare = safeSimpleOptExpr (initSimpleOpts dflags)
     units <- hsc_units <$> getTopEnv
     (visible_rules, unloaded_rules, local_rules, build_clean) <- if rules && checks_final_core
@@ -8424,9 +8423,10 @@ sourceCaseTables nominal_owners binds = do
   eps <- getEps
   let generates_code = backendGeneratesCode (backend dflags)
       produces_iface = gopt Opt_WriteInterface dflags || not (isOneShot (ghcMode dflags))
-  no_code_structural <- if generates_code || gopt Opt_WriteIfSimplifiedCore dflags || not (null (tcg_rules env))
-    then pure False else not . hasActiveLatePlugins <$> getTopEnv
-  let scope = CaseTableScope
+      no_code_structural = not generates_code &&
+                           not (gopt Opt_WriteIfSimplifiedCore dflags) &&
+                           null (tcg_rules env)
+      scope = CaseTableScope
         { cts_public     = publicCaseType env (ordinaryImport rdr_env)
         , cts_characters = char_tables
         , cts_final_core = generates_code || (no_code_structural && produces_iface &&
