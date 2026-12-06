@@ -39,7 +39,7 @@ import GHC.Prelude hiding ( head, init, last, tail )
 import GHC.Core
 import GHC.Core.Dependent ( hasExistentialExpr )
 import GHC.Core.FVs
-import GHC.Core.Utils   ( exprIsTrivial, isDefaultAlt, isExpandableApp,
+import GHC.Core.Utils   ( exprIsTrivial, exprType, isDefaultAlt, isExpandableApp,
                           mkCastMCo, mkTicks, BinderSwapDecision(..), scrutOkForBinderSwap )
 import GHC.Core.Opt.Arity   ( joinRhsArity, isOneShotBndr )
 import GHC.Core.Coercion
@@ -3081,12 +3081,20 @@ occAnalApp env (fun, args, ticks)
     !(WUD args_uds app') = occAnalArgs env fun' args []
     !(WUD fun_uds fun')  = go_fun env fun args
 
-    -- See (A2) in Note [occAnal for applications]
-    go_fun env (Lam bndr body) (_ : args)
+    -- See (A2) in Note [occAnal for applications] and
+    -- Note [Retained join points and beta-reduction] in
+    -- GHC.Core.Opt.Simplify.Iteration.
+    go_fun env (Lam bndr body) (arg : args)
       = addInScopeOne env bndr $ \ env' ->
         let !(WUD body_uds body') = go_fun env' body args
             !bndr' = tagLamBinder body_uds bndr
-        in WUD body_uds (Lam bndr' body')
+            !body_uds'
+              | oa_core_mode (occ_opts env) == RetainedCore
+              , retainedBetaMayNotReduce env bndr body arg
+              = markAllNonTail body_uds
+              | otherwise
+              = body_uds
+        in WUD body_uds' (Lam bndr' body')
     go_fun env fun args
       | null args
       = occAnal env fun
@@ -3094,6 +3102,19 @@ occAnalApp env (fun, args, ticks)
       = let !env' = addAppCtxt env args
             !(WUD fun_uds fun') = occAnal env' fun
         in WUD (markAllNonTail fun_uds) fun'
+
+    retainedBetaMayNotReduce env bndr body arg
+      | isId bndr, not (isCoVar bndr)
+      , not (is_simple_var arg)
+      = bndr `elemVarSet` tyCoVarsOfType (exprType body)
+        || (not (isManyTy (idMult bndr))
+            && maybe True (bndr `elemVarSet`) (occ_ann_vars env))
+      | otherwise = False
+
+    is_simple_var (Var v) = (isLocalId v && not (isJoinId v))
+                            || isNativeNamedOpaqueValueId v
+                            || isNativeNamedOpaqueFunctionId v
+    is_simple_var _       = False
 
 addAppCtxt :: OccEnv -> [Arg CoreBndr] -> OccEnv
 -- See (A3) in Note [occAnal for applications]
