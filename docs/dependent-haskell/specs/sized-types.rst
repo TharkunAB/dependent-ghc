@@ -7,7 +7,7 @@ Sized types and coinductive datatypes for Haskell
 .. contents::
 
 Introduce ``{-# COINDUCTIVE T #-}`` and ``-XSizedTypes``. Together with
-``-XDependentTypes`` and System DE's logical modality (``-XLogicalEquality``,
+``-XDependentTypes`` and System DE's logical modality (``-XLogicalTypes``,
 and the planned ``-XLogical`` and ``-XLogicalData`` module defaults), they
 form a compositional foundation for termination, productivity, and logical
 reasoning in Haskell. ``{-# COINDUCTIVE T #-}`` marks an algebraic datatype
@@ -156,7 +156,7 @@ Source syntax and scope
 ~~~~~~~~~~~~~~~~~~~~~~~
 
 1. ``-XSizedTypes`` is an opt-in language extension. It does not imply
-   ``-XDependentTypes`` or ``-XLogicalEquality``, though it composes with
+   ``-XDependentTypes`` or ``-XLogicalTypes``, though it composes with
    both. Importing a module that exports sized datatypes or functions does not
    require the client to enable ``-XSizedTypes`` unless the client writes
    bounded quantifier sugar or defines new sized datatypes.
@@ -472,7 +472,7 @@ interacting bugs:
 Synergy with System DE (``-XLogical`` / ``-XLogicalData``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``-XDependentTypes``, System DE's logical extensions (``-XLogicalEquality``,
+``-XDependentTypes``, System DE's logical extensions (``-XLogicalTypes``,
 ``-XLogical``, ``-XLogicalData``), and ``-XSizedTypes`` reinforce one another
 symmetrically:
 
@@ -837,10 +837,26 @@ Effect and Interactions
   ``CoInf``, and ``ExistsTy`` (``exists``) for ``IndInf``. Open and closed
   type-level evaluation continues to treat ``Size`` parametrically and never
   branches on ``Size``.
-* **Logical modality** (``-XLogicalEquality``, ``-XLogical``, ``-XLogicalData``): Mode
+* **Logical modality** (``-XLogicalTypes``, ``-XLogical``, ``-XLogicalData``): Mode
   separation isolates ``%P`` bottoms from ``%L`` sized code, while sized types
   supply modular termination and productivity evidence to ``GHC.Core.Termination``
   and ``reflectEq``.
+* **Two-tier TCB reduction:** Once ``-XLogicalTypes`` and ``-XSizedTypes``
+  both land, termination and productivity checking split into two tiers:
+
+  * **Strict** ``%L`` **and Core-verifier TCB:** Logical bindings and
+    Core-level logical verifiers (using normalization by evaluation per Abel,
+    Vezzosi, and Winterhalter, ICFP 2017) accept only simple first-order
+    structural decrease or Core-Lint-checked ``-XSizedTypes`` evidence.
+    Brittle Core heuristics—``GHC.Tc.Gen.CallbackSubterms``, parametric
+    callback subterm inference in ``GHC.Tc.Gen.Totality``, rebuilt-constructor
+    and ``Acc`` higher-order subterm heuristics, and Phase 0 syntactic Core
+    guardedness (``guardedCoinductiveScc``)—are retired from the ``%L``
+    trusted computing base.
+  * **Ordinary unsized Haskell** (``-Wnon-total`` / ``{-# TOTAL #-}``):
+    Simple structural size-change checking remains active so existing unsized
+    libraries (such as ``Nat``, ``List``, and ``dependent-base``) stay
+    annotation-free.
 * **StrictData and UNPACK:** Recursive fields of ``CoinductiveData``
   types must remain lazy; ``!`` is rejected and ``-XStrictData`` requires
   explicit ``~`` or ``Delayed``. Strict fields and ``UNPACK`` remain valid on
@@ -886,11 +902,19 @@ partial semantics.
 Alternatives
 ------------
 
-* **Global automatic size inference (Chan, Li, and Bowman, JFP 2023).**
-  Automatic kernel-level size inference in Coq (``CIC^*``) incurred severe
-  compile-time slowdowns on standard libraries due to global constraint
-  fixpoints. Explicit, opt-in ``Size`` annotations keep constraint solving
-  local and fast (``O(|V| * |E|)``).
+* **Module-wide** ``-XSized`` **and** ``-XSizedData`` **(rejected).**
+  Global automatic size inference (``-XSized``) is fragile and unpredictable
+  under dependent types, and incurred severe compile-time slowdowns in Coq
+  (``CIC^*``; Chan, Li, and Bowman, JFP 2023) due to global constraint
+  fixpoints. Unlike ``-XStrictData`` or ``-XLogicalData``, a module-wide
+  ``-XSizedData`` default would silently change the kind and arity of every
+  datatype, break ``Functor`` instances and importing modules, and become
+  ambiguous on nested definitions such as ``data Rose a = Node a (List (Rose a))``.
+  Explicit, opt-in ``(i :: Size)`` header parameters keep constraint solving
+  local and fast (``O(|V| * |E|)``). As a clean ergonomic alternative in
+  Phases 2–3, optional constructor-field sugar such as ``SList (< i) a``
+  may abbreviate existential ``(j <# i) => SList j a`` fields on datatypes
+  that already declare an explicit ``Size`` header parameter.
 * **Single kind Size with Infty and** ``∞ < ∞`` **(Agda).**
   Causes logical inconsistency (Agda #1201, #1946, #3026). Even without
   ``∞ < ∞``, putting ``Infty`` inside ``Size`` forces a ``Bounded i``
@@ -921,7 +945,7 @@ Unresolved Questions
    ``InductiveData`` and ``CoinductiveData`` types (for example, a coinductive
    stream of inductive rose trees whose nodes contain delayed streams)?
 3. **Coinductive equality reflection:** Beyond finite observation prefixes,
-   should ``-XLogicalEquality`` ever allow an opt-in coextensionality axiom
+   should ``-XLogicalTypes`` ever allow an opt-in coextensionality axiom
    lifting ``Bisim Infty xs ys`` to ``xs :~: ys``, or keep ``Bisim`` strictly
    distinct from nominal FC equality?
 4. **Implicit subtyping and Quick Look:** Which higher-rank positions in
@@ -966,7 +990,12 @@ Lint at ``-O0`` and ``-O2``, plus full GHC testsuite regression checks.
    inductive ``Infty`` unfolding, and Core-Lint-checked ``closeCo``; add
    checked ``{-# POSITIVE F #-}`` contracts on ``IfaceFamily``; connect
    ``VerdictTotal`` / ``VerdictProductive`` to ``GHC.Core.Termination`` and
-   ``reflectEq``; integrate ``{-# TRUSTED #-}`` / ``-Wtrusted-pragmas``
+   ``reflectEq``; enforce the two-tier TCB split by retiring brittle Core
+   heuristics (``GHC.Tc.Gen.CallbackSubterms``, parametric callback inference,
+   rebuilt-constructor/``Acc`` heuristics, and ``guardedCoinductiveScc``) from
+   ``%L`` while retaining simple structural SCT for ordinary unsized
+   ``-Wnon-total`` / ``{-# TOTAL #-}`` modules; integrate ``{-# TRUSTED #-}`` /
+   ``-Wtrusted-pragmas``
    provenance boundaries; support mixed mutual inductive-coinductive SCCs; and
    place ``Size`` / ``ExtSize`` in ``SizeUniv`` alongside System DE universe
    stratification.
