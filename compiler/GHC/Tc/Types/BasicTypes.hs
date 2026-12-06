@@ -9,7 +9,7 @@ module GHC.Tc.Types.BasicTypes (
 
   -- * Signatures
   , TcSigFun, TcSigInfo(..), TcIdSig(..)
-  , TcCompleteSig(..), TcPartialSig(..), TcPatSynSig(..)
+  , TcCompleteSig(..), TcPartialSig(..), TcPatSynSig(..), TcPatSynLateItem(..)
   , TcIdSigInst(..), TcPendingTypeCall(..)
   , isPartialSig, hasCompleteSig
   , tcSigInfoName, tcIdSigLoc, completeSigPolyId_maybe
@@ -37,7 +37,7 @@ import GHC.Types.TyThing
 
 import GHC.Hs.Extension ( GhcRn )
 
-import Language.Haskell.Syntax.Type ( LHsSigWcType )
+import Language.Haskell.Syntax.Type ( LHsSigWcType, LHsType )
 
 import GHC.Tc.Errors.Types.PromotionErr (PromotionErr, peCategory)
 
@@ -141,6 +141,14 @@ data TcPartialSig  -- A partial type signature (i.e. includes one or more
          , psig_loc   :: SrcSpan            -- Location of the type signature
          }
 
+-- | One late item removed from the value spine of a checked pattern synonym
+-- signature before declaration checking partitions late binders into
+-- universals and existentials.
+data TcPatSynLateItem
+  = TcPatSynLateVal !Int
+  | TcPatSynLateForAll ![TyVarBinder]
+  | TcPatSynLateContext !TcThetaType
+
 data TcPatSynSig
   = PatSig {
         patsig_name           :: Name,
@@ -151,7 +159,8 @@ data TcPatSynSig
         patsig_req            :: TcThetaType,
         patsig_ex_bndrs       :: [TyVarBinder],   -- Bound by explicit user forall
         patsig_prov           :: TcThetaType,
-        patsig_late_bndrs     :: [(Int, [TyVarBinder])], -- Value arguments since the previous group
+        patsig_late_items     :: [TcPatSynLateItem],
+        patsig_hs_body_ty     :: LHsType GhcRn,
         patsig_body_ty        :: TcSigmaType
     }
 

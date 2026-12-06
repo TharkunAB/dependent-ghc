@@ -126,18 +126,25 @@ interleaved groups after term arguments. Proposal [#402][proposal-402]
 lists interleaved pattern synonyms as future work. The rules below
 for interleaved pattern synonyms are part of this fork's provisional design.
 
-A prefix pattern synonym can place a visible `forall` after a term arrow,
-as in `pattern R :: Int -> forall a -> a -> T a`. These binders scope over
-the following arguments and result. The result must determine their type
-variables. A late invisible `forall` in the same position can bind a kind
-or type variable that the result also determines. Check the kinds of these
-binders in source order. The builder and matcher accept arguments in the
-order written in the signature, including across module interfaces.
+A prefix pattern synonym can place a `forall` or a provided context after a
+term arrow, as in `pattern Context :: Int -> forall a -> Show a => a -> T a`
+or `pattern LateEx :: Int -> forall a -> Show a => a -> ShowBox`. Each late
+binder scopes over the following arguments, contexts, and result:
 
-The two leading context groups retain their existing scope. A context
-after a term arrow in an interleaved signature requires a separate rule
-for the point at which its evidence enters scope. A parenthesized
-higher-rank result retains its existing interpretation.
+- A late binder that occurs in the result (or its kind) is a late universal.
+  The result must determine it injectively, and its kind must not mention an
+  existential variable (otherwise GHC rejects the declaration with `GHC-83607`).
+- A late binder that does not occur in the result is a late existential. The
+  right-hand side pattern must bind every visible late existential.
+- A context after a term arrow is a late provided context. When matching on the
+  pattern synonym, its evidence enters scope only for the arguments that follow
+  it and the match body, never for earlier arguments.
+
+Check the kinds of late binders in source order. The builder, matcher, Template
+Haskell reification, and interface serialization (`PatSynLateStep`) preserve
+the written step order across modules. The two leading context groups retain
+their existing scope. A parenthesized higher-rank result, or a qualified result
+that is not split by the declared arity, retains its existing interpretation.
 
 [proposal-402]: https://ghc-proposals.readthedocs.io/en/latest/proposals/0402-gadt-syntax.html#future-work
 
@@ -284,10 +291,11 @@ The Core of a pattern synonym does not change, only the flags on two types.
 
 ## 7. Open questions
 
-- **Q1. Interleaving.** The suffix rule in section 3.1 covers universals
-  determined by the result. Late existentials and contexts need rules for
-  when the matcher introduces their evidence. Invisible abstractions on
-  the matcher declaration retain their leading universal scope.
+- **Q1. Interleaving.** Resolved in section 3.1: late universals (determined
+  injectively by the result), late existentials, and late provided contexts
+  after value arrows are supported and serialized via `PatSynLateStep`.
+  Invisible `@a` abstractions on the matcher declaration retain their leading
+  universal scope.
 - **Q2. Universal type patterns that refine.** A type pattern for a visible universal can
   only bind variables of the scrutinee type (`P (Maybe b) x` against `T (Maybe Int)`). Should
   `P Int x` against a polymorphic scrutinee `T a` be an error (rigid mismatch), or a

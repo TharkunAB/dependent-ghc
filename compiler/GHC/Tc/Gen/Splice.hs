@@ -3278,16 +3278,18 @@ reifyPatSynType :: PatSyn -> TcM TH.Type
 -- Haskell] in GHC.ThToHs
 reifyPatSynType patsyn
   = do { req'  <- reifyCxt req
-       ; prov' <- reifyCxt prov
-       ; tau'  <- foldPatSynArgs reify_values reify_late lateGroups
-                    (map scaledThing argTys) lateTyVars reify_result
+       ; prov' <- reifyCxt earlyProv
+       ; tau'  <- foldPatSynSteps reify_values reify_late reify_late reify_late_prov lateSteps
+                    (map scaledThing argTys) lateTyVars lateExVars lateProv reify_result
          -- No ForallMatchT: see Note [Reifying forall matchability].
-       ; inner <- reify_group False exTyVars prov' tau'
+       ; inner <- reify_group False earlyExVars prov' tau'
        ; reify_group True earlyTyVars req' inner }
   where
     (univTyVars, req, exTyVars, prov, argTys, resTy) = patSynSigBndr patsyn
-    lateGroups = psLateBndrGroups patsyn
-    (earlyTyVars, lateTyVars) = splitPatSynUniversals lateGroups univTyVars
+    lateSteps = psLateSteps patsyn
+    (earlyTyVars, lateTyVars) = splitPatSynUniversals   lateSteps univTyVars
+    (earlyExVars, lateExVars) = splitPatSynExistentials lateSteps exTyVars
+    (earlyProv,   lateProv)   = splitPatSynProvided     lateSteps prov
 
     reify_values args body = do
       tys <- reifyTypes args
@@ -3296,10 +3298,21 @@ reifyPatSynType patsyn
 
     reify_late bndrs body = body >>= reify_runs False bndrs Nothing
 
+    reify_late_prov preds body = do
+      cxt <- reifyCxt preds
+      res <- body
+      pure (TH.ForallT [] cxt res)
+
     -- Parentheses distinguish a higher-rank result from late quantifiers.
     reify_result
-      | not (null argTys), has_visible_forall resTy = TH.ParensT <$> reifyType resTy
+      | not (null argTys)
+      , has_visible_forall resTy || (not (null lateSteps) && has_late_spine_head resTy)
+      = TH.ParensT <$> reifyType resTy
       | otherwise = reifyType resTy
+
+    has_late_spine_head ty =
+      isJust (tcSplitForAllTyVarBinder_maybe ty)
+      || not (null (fst (tcSplitPhiTy ty)))
 
     has_visible_forall ty
       | Just (_, bndr, rest) <- tcSplitForAllTyVarBinder_maybe ty =

@@ -34,7 +34,7 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
 | L17 | Compiler options and backends | Open |
 | L18 | Template Haskell | Open |
 | L19 | Existential types | Open |
-| L20 | Visible `forall` in pattern synonyms | Open |
+| L20 | Visible `forall` in pattern synonyms | Implemented |
 | L21 | Boot and signature files | Open |
 | L22 | The totality and positivity checks | Open |
 
@@ -613,14 +613,24 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
 
 ## L20. Visible `forall` in pattern synonyms
 
-- **Limit:** a pattern synonym signature cannot have a context or a late
-  existential after a value arrow (GHC-83607), and a late binder must be
-  determined by the result. Example:
-  `pattern Context :: Int -> forall a -> Show a => a -> T a`. L9 lists
-  invisible `@a` binders.
-- **Where:** `specs/vdq-pattern-synonyms.md`, open question Q1.
-- **Status:** Open (tests `PatSynVisForAllLateContext` and
-  `PatSynVisForAllLateAmbiguous`).
+- **Former limit:** a pattern synonym signature could not have a context or a
+  late existential after a value arrow (GHC-83607). Example:
+  `pattern Context :: Int -> forall a -> Show a => a -> T a`.
+- **Resolution:** `PatSynLateStep` records interleaved value arguments, late
+  universals, late existentials, and late provided contexts in signature order
+  (and serializes them in `.hi` under `hiVersion 86`). Late binders in the
+  result are late universals (checked for injective determination by the
+  result); late binders absent from the result are late existentials (checked
+  for binding in the RHS pattern). Late provided contexts enter scope only for
+  later argument patterns and the match body, not earlier arguments.
+- **Remaining boundary:** a late universal binder that occurs in the result
+  only under a non-injective type family (or whose kind mentions an
+  existential) remains rejected with GHC-83607. L9 lists invisible `@a`
+  binders.
+- **Where:** `specs/vdq-pattern-synonyms.md`, section 3.1 and Q1.
+- **Status:** Implemented (tests `PatSynLateSteps`, `PatSynLateStepsO2`,
+  `PatSynVisForAllTh`, `PatSynVisForAllLateAmbiguous`,
+  `PatSynVisForAllLateScopeFail`, and `PatSynVisForAllLateUnboundExFail`).
 
 ## L21. Boot and signature files
 
