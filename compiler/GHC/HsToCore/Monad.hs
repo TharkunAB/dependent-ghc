@@ -36,6 +36,7 @@ module GHC.HsToCore.Monad (
 
         -- Getting and setting pattern match oracle states
         getPmNablas, updPmNablas,
+        dsAssumeTotalArgs, getDsTotalVars, addDsTotalVars,
 
         -- Tracking evidence variable coherence
         addUnspecables, getUnspecables, zapUnspecables,
@@ -613,6 +614,7 @@ mkDsEnvs unit_env mod rdr_env type_env fam_inst_env tcm_plugins ptc msg_var
                            , ds_known_key_maps = known_key_maps_var
                            , ds_has_dep_constructs = has_dep_constructs
                            , ds_solver_gbl_env = solver_gbl_var
+                           , ds_assume_total_args = False
                            }
         lcl_env = DsLclEnv { dsl_meta        = emptyNameEnv
                            , dsl_loc         = real_span
@@ -620,6 +622,7 @@ mkDsEnvs unit_env mod rdr_env type_env fam_inst_env tcm_plugins ptc msg_var
                            , dsl_runtime_indices = emptyVarSet
                            , dsl_unspecables = Just emptyVarSet
                            , dsl_in_generated_code = False
+                           , dsl_total_vars  = []
                            }
     in (gbl_env, lcl_env)
 
@@ -706,6 +709,22 @@ getPmNablas = do { env <- getLclEnv; return (dsl_nablas env) }
 -- See 'dsl_nablas'.
 updPmNablas :: LdiNablas -> DsM a -> DsM a
 updPmNablas nablas = updLclEnv (\env -> env { dsl_nablas = nablas })
+
+-- | Whether the current desugaring pass assumes total (non-bottom) arguments
+-- for coverage checking.
+dsAssumeTotalArgs :: DsM Bool
+dsAssumeTotalArgs = ds_assume_total_args <$> getGblEnv
+
+-- | Return the in-scope function and lambda parameter Ids assumed non-bottom
+-- under 'ds_assume_total_args'.
+getDsTotalVars :: DsM [Id]
+getDsTotalVars = dsl_total_vars <$> getLclEnv
+
+-- | Extend the in-scope total-argument Ids within the given action.
+addDsTotalVars :: [Id] -> DsM a -> DsM a
+addDsTotalVars [] action = action
+addDsTotalVars vs action =
+  updLclEnv (\env -> env { dsl_total_vars = vs ++ dsl_total_vars env }) action
 
 addUnspecables :: [EvVar] -> DsM a -> DsM a
 addUnspecables new_unspecables

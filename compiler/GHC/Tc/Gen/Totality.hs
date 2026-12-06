@@ -1573,7 +1573,9 @@ desugarBinding pmc_hsc_env tcg_env tb = case tbOuterBind tb of
   Just raw_outer -> do
     let outer = enableDepMatchPmc raw_outer
     (msgs, mb_res) <- initDs pmc_hsc_env tcg_env $
-      updGblEnv (\env -> env { ds_complete_matches = [] }) (dsTopLHsBinds [outer])
+      updGblEnv (\env -> env { ds_complete_matches = []
+                             , ds_assume_total_args = True })
+        (dsTopLHsBinds [outer])
     let dflags   = hsc_dflags pmc_hsc_env
         opts     = initSimpleOpts dflags
         all_ms   = bagToList (getMessages msgs)

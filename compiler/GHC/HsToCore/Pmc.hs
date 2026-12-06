@@ -30,7 +30,7 @@
 module GHC.HsToCore.Pmc (
         -- Checking and printing
         pmcPatBind, pmcMatches, pmcGRHSs, pmcRecSel,
-        initNablasMatches,
+        initNablasMatches, initNablasMatchesWithPatEvs,
         isMatchContextPmChecked, isMatchContextPmChecked_SinglePat,
 
         -- See Note [Long-distance information]
@@ -49,9 +49,12 @@ import GHC.HsToCore.Pmc.Solver
 import GHC.HsToCore.Types
 import GHC.Types.Basic (Origin(..))
 import GHC.Core
-import GHC.Core.TyCon (closedFamilyScope_maybe, isTypeSynonymTyCon, tyConArity)
+import GHC.Core.ConLike (ConLike(..))
+import GHC.Core.TyCon
+  ( closedFamilyScope_maybe, isAbstractTyCon, isAlgTyCon, isClassTyCon
+  , isFamilyTyCon, isTypeDataTyCon, isTypeSynonymTyCon, tyConArity )
 import GHC.Core.TyCo.Compare (eqType)
-import GHC.Core.Type (Type, splitTyConApp_maybe, splitTyConAppNoView_maybe)
+import GHC.Core.Type (Type, expandTypeSynonyms, splitTyConApp_maybe, splitTyConAppNoView_maybe)
 import GHC.Driver.DynFlags
 import GHC.Hs
 import GHC.Types.Id
@@ -190,7 +193,9 @@ pmcMatches origin ctxt arg_tys vars matches = {-# SCC "pmcMatches" #-}
         -- This must be an -XEmptyCase. See Note [Checking EmptyCase]
         let var = only vars
         empty_case <- dontDoPmc $ desugarEmptyCase var
-        result <- unCA (checkEmptyCase empty_case) missing
+        result0 <- unCA (checkEmptyCase empty_case) missing
+        -- See Note [Coverage checking under total arguments].
+        result <- applyTotalArgNotBots vars result0
         tracePm "}: " (ppr (cr_uncov result))
         formatReportWarnings ReportEmptyCase ctxt display_vars result
         return []
@@ -201,18 +206,73 @@ pmcMatches origin ctxt arg_tys vars matches = {-# SCC "pmcMatches" #-}
         result0 <- {-# SCC "checkMatchGroup" #-}
                    unCA (checkMatchGroup matches) missing
         -- See Note [Implicit absurd clauses of retained matches] in
-        -- GHC.HsToCore.Pmc.Utils.
-        result  <- case retainedAbsurdForcedVars vars (NE.toList matches_ne) of
+        -- GHC.HsToCore.Pmc.Utils and
+        -- Note [Coverage checking under total arguments].
+        let retained_forced = retainedAbsurdForcedVars vars (NE.toList matches_ne)
+        result1 <- case retained_forced of
           []     -> pure result0
           forced -> do
             uncov <- addPhiCtsNablas (cr_uncov result0) (listToBag (map PhiNotBotCt forced))
             pure result0 { cr_uncov = uncov }
+        result <- applyTotalArgNotBots vars result1
         tracePm "}: " (ppr (cr_uncov result))
         ({-# SCC "formatReportWarnings" #-}
           formatReportWarnings ReportMatchGroup ctxt display_vars result)
         return (NE.toList (ldiMatchGroup (cr_ret result)))
   where
     display_vars = zipWithEqual (\ty var -> (var, matchDisplayType ty var)) arg_tys vars
+
+    applyTotalArgNotBots :: [Id] -> CheckResult a -> DsM (CheckResult a)
+    applyTotalArgNotBots match_vars res = do
+      assume_total <- dsAssumeTotalArgs
+      if not assume_total
+        then pure res
+        else do
+          total_vars <- getDsTotalVars
+          case filter isTotalInhabCheckVar (match_vars ++ total_vars) of
+            []     -> pure res
+            forced -> do
+              uncov <- addPhiCtsNablas (cr_uncov res) (listToBag (map PhiNotBotCt forced))
+              pure res { cr_uncov = uncov }
+
+{- Note [Coverage checking under total arguments]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+During private totality checking (see 'desugarBinding' in GHC.Tc.Gen.Totality),
+'ds_assume_total_args' is True. Every total caller must pass total (non-bottom)
+arguments, so an uncovered clause is unreachable if any in-scope function or
+lambda parameter has an uninhabited concrete algebraic datatype under the
+refined type constraints of that clause. For example:
+
+  lookup :: AllB k bs -> foreach (i :: Fin k) -> Box (lookupVec i bs)
+  lookup (ACons x _)    FZ     = x
+  lookup (ACons _ rest) (FS i) = lookup rest i
+
+When the outer match leaves @ANil@ uncovered (with @k ~ Zero@), the in-scope
+parameter @i :: Fin k@ has type @Fin Zero@, which has no constructors.
+Adding @PhiNotBotCt@ for eligible in-scope parameters refutes the uncovered
+clause without changing ordinary Haskell @-Wincomplete-patterns@ diagnostics
+(where 'ds_assume_total_args' is False).
+
+Only variables whose synonym-expanded head is a concrete algebraic datatype
+(excluding @TYPE@, @type data@, type classes, type/data families, and abstract
+@hs-boot@ types) receive @PhiNotBotCt@. GHC's pattern-match solver treats
+@TYPE@ and @type data@ as having no term constructors, whereas in Dependent
+Haskell a retained binder @foreach (a :: Type) -> ...@ is inhabited at runtime.
+-}
+
+-- | True if @v@ has a concrete algebraic datatype whose constructors are
+-- completely known, so assuming @v@ is non-bottom is sound under totality.
+-- See Note [Coverage checking under total arguments].
+isTotalInhabCheckVar :: Id -> Bool
+isTotalInhabCheckVar v =
+  case splitTyConApp_maybe (expandTypeSynonyms (idType v)) of
+    Just (tc, _) ->
+      isAlgTyCon tc
+        && not (isTypeDataTyCon tc)
+        && not (isClassTyCon tc)
+        && not (isAbstractTyCon tc)
+        && not (isFamilyTyCon tc)
+    Nothing -> False
 
 {- Note [Aliases of retained sums in coverage warnings]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -251,6 +311,62 @@ initNablasMatches ldi_nablas ms
   where
     initNablasGRHSs :: LdiNablas -> GRHSs GhcTc b -> NonEmpty LdiNablas
     initNablasGRHSs ldi_nablas m = NE.map (const ldi_nablas) (grhssGRHSs m)
+
+{- Note [Pattern evidence in skipped match groups]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+When 'matchWrapper' skips pattern-match checking on a generated match group
+(such as a dependent column-dispatch @case@ marked @SkipPmc@), the patterns in
+each alternative can still bind GADT type equalities in 'cpt_dicts'. Passing
+the outer 'LdiNablas' unchanged hides those equalities from nested source
+matches, causing false @-Wincomplete-patterns@ warnings on empty cases such as
+@lookupC ANil i = case i of {}@.
+
+'initNablasMatchesWithPatEvs' adds the ordinary pattern evidence of each match
+to its reaching 'Nablas' (filtering native indexed evidence with
+'splitNativeIndexedPatternEvidence', just as 'desugarPat' does). Matches with
+no constructor evidence skip the solver completely.
+-}
+
+-- | Variant of 'initNablasMatches' that propagates GADT and existential
+-- evidence bound by constructor patterns into each match's 'LdiNablas'.
+-- See Note [Pattern evidence in skipped match groups].
+initNablasMatchesWithPatEvs
+  :: LdiNablas
+  -> [LMatch GhcTc b]
+  -> DsM [(LdiNablas, NonEmpty LdiNablas)]
+initNablasMatchesWithPatEvs NoPmc ms = pure (initNablasMatches NoPmc ms)
+initNablasMatchesWithPatEvs ldi@(Ldi nablas) ms = mapM init_one ms
+  where
+    init_one lm@(L _ m) = do
+      let evs = concatMap (pat_evs . unLoc) (hsLMatchPats lm)
+      ldi' <- if null evs
+                then pure ldi
+                else Ldi <$> addPhiCtsNablas nablas (listToBag (map (PhiTyCt . evVarPred) evs))
+      pure (ldi', NE.map (const ldi') (grhssGRHSs (m_grhss m)))
+
+    pat_evs :: Pat GhcTc -> [EvVar]
+    pat_evs pat = case pat of
+      AsPat _ _ p     -> pat_evs (unLoc p)
+      ParPat _ p      -> pat_evs (unLoc p)
+      BangPat _ p     -> pat_evs (unLoc p)
+      SigPat _ p _    -> pat_evs (unLoc p)
+      ListPat _ ps    -> concatMap (pat_evs . unLoc) ps
+      TuplePat _ ps _ -> concatMap (pat_evs . unLoc) ps
+      SumPat _ p _ _  -> pat_evs (unLoc p)
+      ConPat { pat_con = L _ con
+             , pat_args = args
+             , pat_con_ext = ConPatTc { cpt_dicts = dicts } } ->
+        let ordinary_dicts = case con of
+              RealDataCon dc
+                | not (null dicts)
+                , Just (eqs, _) <- splitNativeIndexedPatternEvidence dc dicts -> eqs
+              _ -> dicts
+        in ordinary_dicts ++ concatMap (pat_evs . unLoc) (hsConPatArgs args)
+      XPat ext -> case ext of
+        CoPat _ p _               -> pat_evs p
+        ExpansionPat _ p          -> pat_evs p
+        NativeExistsPat _ _ _ _ p -> pat_evs p
+      _ -> []
 
 {-
 Note [Detecting incomplete record selectors]
