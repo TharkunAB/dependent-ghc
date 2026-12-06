@@ -1,2 +1,1 @@
 GHC-83605
-the result index cannot use this later type binder.

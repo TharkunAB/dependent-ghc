@@ -110,7 +110,7 @@ import GHC.Types.Id ( idDetails, idName, idType, isDataConWorkId_maybe, isDataCo
 import GHC.Types.InlinePragma ( neverInlinePragma )
 import GHC.Types.Id.Info ( IdDetails(UninterpTableId, VanillaId, WithheldBodyId), RecSelParent(RecSelData) )
 import GHC.Types.FieldLabel ( FieldLabel(flSelector) )
-import GHC.Types.Var.Set ( VarSet, IdSet, elemVarSet, emptyVarSet, extendVarSet, isEmptyVarSet, mkVarSet, sizeVarSet, unionVarSet, unitVarSet
+import GHC.Types.Var.Set ( VarSet, IdSet, elemVarSet, emptyVarSet, extendVarSet, intersectVarSet, isEmptyVarSet, mkVarSet, nonDetVarSetElems, sizeVarSet, unionVarSet, unitVarSet
                          , emptyDVarSet, isEmptyDVarSet, elemDVarSet, unionDVarSet, dVarSetElems )
 import GHC.Types.Var.FV
 import GHC.Types.Name
@@ -7912,7 +7912,7 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
                       ev_givens = mkGivens given_loc givens
                   case ev_givens of
                     ev1 : _ -> do
-                      ((Reduction g1 r1, rws1), (Reduction g2 r2, rws2)) <- fmap fst $ runTcS $ do
+                      (((Reduction g1 r1, rws1), (Reduction g2 r2, rws2)), ev_binds) <- runTcS $ do
                         solveSimpleGivens ev_givens
                         p1 <- rewrite (ctEvidence ev1) nf1
                         p2 <- rewrite (ctEvidence ev1) nf2
@@ -7921,7 +7921,8 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
                          && isEmptyCoHoleSet rws1 && isEmptyCoHoleSet rws2
                          && not (hasCoercionHole (CoercionTy g1))
                          && not (hasCoercionHole (CoercionTy g2))
-                        then return (Just (c1 `mkTransCo` g1 `mkTransCo` mkSymCo g2 `mkTransCo` mkSymCo c2))
+                        then return (inline_co_ev_binds ev_binds
+                                       (c1 `mkTransCo` g1 `mkTransCo` mkSymCo g2 `mkTransCo` mkSymCo c2))
                         else return Nothing
                     [] -> return Nothing
               case mb_given_co of
@@ -7934,6 +7935,32 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
                     else do
                       co <- unifyType Nothing t1 t2
                       liftZonkM (zonkCo co)
+
+    -- Inline local coercion EvBinds produced by solveSimpleGivens (such as
+    -- Sym or Nth decompositions of lexical CoVars) before discarding the
+    -- local EvBindsMap, so no locally bound CoVar escapes into Core or types.
+    inline_co_ev_binds :: EvBindsMap -> CoercionN -> Maybe CoercionN
+    inline_co_ev_binds ev_binds co0 = go emptyVarSet co0
+      where
+        local_evs = evBindMapToVarSet ev_binds
+        go seen co
+          | isEmptyVarSet pending = Just co
+          | otherwise = do
+              let pending_list = nonDetVarSetElems pending
+              guard (not (any (`elemVarSet` seen) pending_list))
+              let seen' = seen `unionVarSet` pending
+              pairs <- forM pending_list $ \cv -> do
+                EvBind { eb_rhs = rhs } <- lookupEvBind ev_binds cv
+                rhs_co <- evTermCoercion_maybe rhs
+                pure (cv, rhs_co)
+              let in_scope = mkInScopeSet (tyCoVarsOfCo co
+                                           `unionVarSet` local_evs
+                                           `unionVarSet` tyCoVarsOfCos (map snd pairs))
+                  subst = foldl' (\s (cv, c) -> Subst.extendCvSubst s cv c)
+                                 (Subst.mkEmptySubst in_scope) pairs
+              go seen' (Subst.substCo subst co)
+          where
+            pending = tyCoVarsOfCo co `intersectVarSet` local_evs
 
     unsupported :: TcM a
     unsupported = failWithTc (TcRnRetainedQuantificationError RetainedIndexExpression)
