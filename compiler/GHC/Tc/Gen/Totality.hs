@@ -62,6 +62,7 @@ import GHC.Core.TyCon
   , isFamilyTyCon
   , isNewTyCon
   , isOpenFamilyTyCon
+  , isPromotedDataCon
   , isTypeSynonymTyCon
   , tyConDataCons
   , tyConName
@@ -4717,6 +4718,14 @@ constructor. A syntactic search is not enough:
     risky variable in its arguments is still rejected.
     See Note [Equationless closed and uninterpreted families in positivity].
 
+  * Promoted data constructors (such as @y ': ys@ or @'(x, y)@) are
+    generative and carry no negative arrows of their own, so in strictly
+    positive positions the check recurses structurally over their arguments
+    ('isPromotedDataCon'). Negative positions still require 'no_risk'.
+    By contrast, index-only arguments of @(:~:)@ and kind-based shortcuts
+    for phantom-parameter datatypes must stay checked: an equality witness
+    @(x :~: c (c ()))@ or @(b :~: c (c ()))@ with higher-kinded existential
+    @c :: Type -> Type@ encodes non-termination with zero recursion.
 
   * A GADT index can relate an existential type variable to the datatype
     itself. In
@@ -5375,6 +5384,8 @@ paramPositiveInTyCon fam_envs rec_tcs tc param_tv =
             -> all (\a -> isEmptyVarSet (tyCoVarsOfType a `intersectVarSet` active)
                           || isJust (getTyVar_maybe (coreFullView a))) args
           TyConApp tc' args
+            | isPromotedDataCon tc'
+            -> all (pos_in seen active) args
             | tyConName tc' `elemNameSet` rec_tcs || tyConName tc' `elemNameSet` seen
             -> all (pos_in seen active) args
             | isAlgDataTyCon tc'
@@ -5504,6 +5515,8 @@ strictlyPositiveInSet pos_env fam_cache fam_envs scc_eq_specs_clean safe_kinds
             -> let ty1 = normaliseField fam_envs ty0
                in not (ty1 `eqType` ty0) && go same_rec rec_tcs pos_tvs risky_tvs ty1
           TyConApp tc args
+            | isPromotedDataCon tc
+            -> all (go same_rec rec_tcs pos_tvs risky_tvs) args
             | isAlgDataTyCon tc
             , let tc_tvs = tyConTyVars tc
             , eqSpecsSafe same_rec rec_tcs pos_tvs tc

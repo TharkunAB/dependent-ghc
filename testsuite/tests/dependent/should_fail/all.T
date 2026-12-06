@@ -1223,3 +1223,6 @@ test('TotalityAbstractClosedFail',
      [only_ways(['normal']), extra_files(['TotalityAbstractClosedBoot.hs-boot', 'TotalityAbstractClosedBoot.hs', 'TotalityAbstractClosedFail.hs']),
       grep_errmsg(r'(Datatype .BadAbstract. is not strictly positive)', [1])],
      multimod_compile_fail, ['TotalityAbstractClosedBoot', '-v0 -O0 -Werror=non-total'])
+test('TotalityPositivityIndexFail',
+     [grep_errmsg(r'(Datatype .(?:BadEqVal|BadEqIndex|BadPromNeg|BadPromEx). is not strictly positive)', [1])],
+     compile_fail, ['-O0 -Werror=non-total'])

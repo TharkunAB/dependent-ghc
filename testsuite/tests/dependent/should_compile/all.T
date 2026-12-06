@@ -835,3 +835,4 @@ test('TotalityUnsatisfiableO1',
 test('TotalityEmptyFamilyPos',
      [only_ways(['normal']), extra_files(['TotalityEmptyFamilyPosLib.hs', 'TotalityEmptyFamilyPos.hs'])],
      multimod_compile, ['TotalityEmptyFamilyPos', '-v0 -O0 -dcore-lint -Werror=non-total'])
+test('TotalityPromotedConPos', normal, compile, ['-O0 -dcore-lint -Werror=non-total'])
