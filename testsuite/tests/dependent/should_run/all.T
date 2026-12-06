@@ -515,3 +515,18 @@ test('HasochismDependentO2',
      [only_ways(['normal']), extra_files(['HasochismDependent.hs']),
       use_specs({'stdout': 'HasochismDependent.stdout'})],
      multimod_compile_and_run, ['HasochismDependent', '-O2 -dcore-lint'])
+test('RetainedRefineRun',
+     [extra_files(['../should_compile/RetainedFieldTableLib.hs', '../should_compile/RetainedCaseRefine.hs'])],
+     multimod_compile_and_run, ['RetainedRefineRun', '-dcore-lint -dstg-lint'])
+test('RetainedRefineRunO1',
+     [only_ways(['normal']),
+      extra_files(['../should_compile/RetainedFieldTableLib.hs', '../should_compile/RetainedCaseRefine.hs',
+                   'RetainedRefineRun.hs']),
+      use_specs({'stdout': 'RetainedRefineRun.stdout'})],
+     multimod_compile_and_run, ['RetainedRefineRun', '-O1 -dcore-lint -dstg-lint'])
+test('RetainedRefineRunO2',
+     [only_ways(['normal']),
+      extra_files(['../should_compile/RetainedFieldTableLib.hs', '../should_compile/RetainedCaseRefine.hs',
+                   'RetainedRefineRun.hs']),
+      use_specs({'stdout': 'RetainedRefineRun.stdout'})],
+     multimod_compile_and_run, ['RetainedRefineRun', '-O2 -dcore-lint -dstg-lint'])

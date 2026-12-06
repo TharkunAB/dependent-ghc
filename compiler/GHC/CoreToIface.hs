@@ -830,7 +830,9 @@ toIfaceAltWith legacy_structural alt@(Alt (DataAlt con) bs rhs)
       (_, [cv]) | isCoVar cv, isLocalId cv ->
         let iface_con
               | isNativeOpaqueOrdinaryCon con =
-                  if legacy_structural then IfaceDataAltWithProof else IfaceOpaqueOrdinaryAltWithProof
+                  if legacy_structural && null (dataConRepArgBinders con)
+                    then IfaceDataAltWithProof
+                    else IfaceOpaqueOrdinaryAltWithProof
               | isNativeIndexedOrdinaryCon con = IfaceIndexedOrdinaryAltWithProof
               | isNativeIndexedDiagonalCon con = IfaceIndexedDiagonalAltWithProof
               | dataConSourceArity con > 0 = IfaceIndexedFieldsAltWithProof

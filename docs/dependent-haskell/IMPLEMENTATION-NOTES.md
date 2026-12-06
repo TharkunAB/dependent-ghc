@@ -469,6 +469,29 @@ Proposal #378 does not discuss this topic.
   `DesugaredRowsTable`, `DesugaredRowsNested`, `DesugaredRowsCse`,
   `DesugaredRowsRuleFail` and `RetainedSortPick`.
 
+### C10. A dependent match on a type with retained constructors
+
+- **Sources:** Proposal #378 says that "the type-checker can use the
+  matched-against pattern to refine the type". The thesis gives the case rule
+  of Pico in §5.6.5 (rule Alt_Match, Figure 5.6). Neither source discusses
+  a type that has both ordinary and retained constructors.
+- **Resolution:** A match on such a type, for example `Tm n` with
+  `Var :: Nat -> Tm n` and `Con :: foreach (k :: Nat) -> Args (arity k) n -> Tm n`,
+  gives the branch `Con k as` the Given `t ~ 'Con k as`. This applies to a
+  `case` and to the equations of a function with a `foreach` argument. A
+  retained constructor gets the Given when GHC can promote it and it has no
+  existential, no context, no wrapper, and only lazy lifted fields of
+  multiplicity One or Many. GHC uses the existing opaque branch evidence and
+  the existing interface tag. It checks the type of each later field with
+  the actual earlier fields.
+- **Reason:** The structural path needs a type whose constructors are all
+  ordinary or all one-witness packages. The opaque path has no such
+  restriction, and a match on an ordinary GADT already uses it.
+- **Status:** Implemented for these constructors. A retained constructor
+  with a telescope after its fields, strict, unpacked, or unlifted fields,
+  or a result equality does not give the Given. See
+  `Note [Opaque evidence for retained constructors]` in `GHC.Core.DataCon`.
+
 ## E. Extensions
 
 ### E1. `DependentTypes` and list and tuple puns
