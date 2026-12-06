@@ -369,6 +369,8 @@ initTcGblEnv hsc_env hsc_src keep_rn_syntax mod loc =
      ; terminating_var      <- newIORef emptyNameSet
      ; total_var            <- newIORef emptyNameSet
      ; partial_var          <- newIORef emptyNameSet
+     ; coinductive_var      <- newIORef emptyNameEnv
+     ; coinductive_chk_var  <- newIORef emptyNameSet
      ; th_var               <- newIORef False
      ; infer_var            <- newIORef True
      ; infer_reasons_var    <- newIORef emptyMessages
@@ -447,6 +449,8 @@ initTcGblEnv hsc_env hsc_src keep_rn_syntax mod loc =
           , tcg_terminating         = terminating_var
           , tcg_total               = total_var
           , tcg_partial             = partial_var
+          , tcg_coinductive         = coinductive_var
+          , tcg_coinductive_checked = coinductive_chk_var
           , tcg_local_open_demands  = Nothing
           , tcg_local_open_defs     = emptyNameEnv
           , tcg_local_open_owners   = emptyNameEnv

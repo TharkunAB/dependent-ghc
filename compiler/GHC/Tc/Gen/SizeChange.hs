@@ -16,9 +16,10 @@ module GHC.Tc.Gen.SizeChange
 
 import GHC.Prelude
 
-import GHC.Core.DataCon (DataCon)
+import GHC.Core.DataCon (DataCon, dataConTyCon)
 import GHC.Core.TyCo.Compare (eqTypes)
 import GHC.Core.TyCo.Rep (Type)
+import GHC.Core.TyCon (isCoinductiveTyCon)
 import GHC.Data.Graph.Directed (Node (..), SCC (..), stronglyConnCompFromEdgedVerticesOrd)
 import GHC.Types.Id (Id)
 import GHC.Types.Name (getName, stableNameCmp)
@@ -201,9 +202,14 @@ patArg :: SizePat -> SizeArg
 patArg (SizeVar v)        = ArgVar v
 patArg (SizeCon dc ts ps) = ArgCon dc ts (map patArg ps)
 
+-- | Strict structural subpatterns of an inductive pattern.
+-- Coinductive constructors do not establish well-founded inductive subterms.
+-- See Note [Coinductive datatypes and future SizedTypes] in GHC.Tc.Gen.Totality.
 strictSubPats :: SizePat -> [SizePat]
-strictSubPats (SizeVar _)      = []
-strictSubPats (SizeCon _ _ ps) = ps ++ concatMap strictSubPats ps
+strictSubPats (SizeVar _) = []
+strictSubPats (SizeCon dc _ ps)
+  | isCoinductiveTyCon (dataConTyCon dc) = []
+  | otherwise                            = ps ++ concatMap strictSubPats ps
 
 sameArg :: SizeArg -> SizeArg -> Bool
 sameArg (ArgVar a) (ArgVar b) = a == b
@@ -228,6 +234,7 @@ sizeRel opts pat arg
         Nothing -> Nothing
       (ArgCon dc ts as, SizeCon dc' ts' ps)
         | dc == dc', equalLength ts ts', eqTypes ts ts', equalLength as ps
+        , not (isCoinductiveTyCon (dataConTyCon dc))
         , Just rels <- sequence (zipWith (sizeRel opts) ps as)
         -> Just (if SctStrict `elem` rels then SctStrict else SctEq)
       _ -> Nothing

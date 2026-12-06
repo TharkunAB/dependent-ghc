@@ -13,7 +13,7 @@ import GHC.Core.DataCon
   , dataConTyCon )
 import GHC.Core.FVs (exprSomeFreeVars)
 import GHC.Core.TyCo.Rep (Type (..))
-import GHC.Core.TyCon (TyCon, isAlgTyCon, isClassTyCon, isNewTyCon)
+import GHC.Core.TyCon (TyCon, isAlgTyCon, isClassTyCon, isCoinductiveTyCon, isNewTyCon)
 import GHC.Core.Type (coreFullView)
 import GHC.Core.Utils (exprType)
 import GHC.Types.Totality (CallbackSubtermSummary (..))
@@ -80,7 +80,8 @@ callbackSubtermSummary non_pos lookupHelper self rhs = do
       _             -> False
 
     positiveData tc =
-      isAlgTyCon tc && not (isClassTyCon tc || isNewTyCon tc || non_pos tc)
+      isAlgTyCon tc
+        && not (isClassTyCon tc || isNewTyCon tc || isCoinductiveTyCon tc || non_pos tc)
 
     unaryCallback ty = case coreFullView ty of
       ForAllTy _ b t | isTyVar (binderVar b) -> unaryCallback t

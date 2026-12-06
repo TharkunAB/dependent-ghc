@@ -207,6 +207,7 @@ data ThRejectionReason
   | ThTerminatingPragmas
   | ThTotalPragmas
   | ThPartialPragmas
+  | ThCoinductivePragmas
   | ThNoUserInline
   | ThExoticFormOfType !(HsType GhcRn)
   | ThAmbiguousRecordSelectors !(HsExpr GhcRn)

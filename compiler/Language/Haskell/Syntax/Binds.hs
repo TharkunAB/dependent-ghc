@@ -433,6 +433,14 @@ data Sig pass
         -- it uncertified for type-level reduction and callers.
   | PartialSig (XPartialSig pass)
                (LIdP pass)        -- Function name
+        -- | A coinductive datatype pragma, under DependentTypes
+        --
+        -- > {-# COINDUCTIVE TypeName #-}
+        --
+        -- Marks a top-level algebraic datatype as a greatest fixed point
+        -- (coinductive datatype).
+  | CoinductiveSig (XCoinductiveSig pass)
+                   (LIdP pass)    -- Type constructor name
        -- | A complete match pragma
        --
        -- > {-# COMPLETE C, D [:: T] #-}
@@ -480,6 +488,7 @@ isPragLSig (unXRec @p -> SCCFunSig {}) = True
 isPragLSig (unXRec @p -> TerminatingSig {}) = True
 isPragLSig (unXRec @p -> TotalSig {}) = True
 isPragLSig (unXRec @p -> PartialSig {}) = True
+isPragLSig (unXRec @p -> CoinductiveSig {}) = True
 isPragLSig (unXRec @p -> CompleteMatchSig {}) = True
 isPragLSig _                    = False
 

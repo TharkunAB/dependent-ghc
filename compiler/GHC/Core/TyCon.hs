@@ -11,6 +11,7 @@ module GHC.Core.TyCon(
         TyCon,
         AlgTyConRhs(..), visibleDataCons,
         AlgTyConFlav(..), isNoParent,
+        DataFixpoint(..),
         FamTyConFlav(..), Role(..), Injectivity(..),
         PromDataConInfo(..), TyConFlavour(..),
 
@@ -29,6 +30,7 @@ module GHC.Core.TyCon(
 
         -- ** Constructing TyCons
         mkAlgTyCon,
+        mkAlgTyConWithFixpoint,
         mkClassTyCon,
         mkPrimTyCon,
         mkTupleTyCon,
@@ -72,6 +74,7 @@ module GHC.Core.TyCon(
         closedFamilyTyConCoAxiom_maybe, closedFamilyScope_maybe,
         tyConInjectivityInfo,
         isGadtSyntaxTyCon, isInjectiveTyCon, isGenerativeTyCon,
+        isCoinductiveTyCon, tyConFixpoint,
         isTyConAssoc, tyConAssoc_maybe, tyConFlavourAssoc_maybe,
         isImplicitTyCon,
         isTyConWithSrcDataCons,
@@ -917,6 +920,12 @@ data TyConDetails =
                                     -- was used.  This field is used only to
                                     -- guide pretty-printing
 
+        algTcFixpoint    :: !DataFixpoint,
+                                    -- ^ Least ('InductiveData') or greatest
+                                    -- ('CoinductiveData') fixed-point flavour.
+                                    -- See Note [Coinductive datatypes and future SizedTypes]
+                                    -- in GHC.Tc.Gen.Totality.
+
         algTcStupidTheta :: [PredType], -- ^ The \"stupid theta\" for the data
                                         -- type (always empty for GADTs).  A
                                         -- \"stupid theta\" is the context to
@@ -1390,6 +1399,18 @@ isNoParent (VanillaAlgTyCon {}) = True
 isNoParent _                   = False
 
 --------------------
+
+-- | Whether an algebraic datatype denotes a least fixed point (inductive)
+-- or a greatest fixed point (coinductive).
+-- See Note [Coinductive datatypes and future SizedTypes] in GHC.Tc.Gen.Totality.
+data DataFixpoint
+  = InductiveData
+  | CoinductiveData
+  deriving (Eq, Ord, Enum, Bounded, Data.Data)
+
+instance Outputable DataFixpoint where
+  ppr InductiveData   = text "inductive"
+  ppr CoinductiveData = text "coinductive"
 
 data Injectivity
   = NotInjective
@@ -2211,6 +2232,27 @@ mkAlgTyCon :: Name
            -> Bool                -- ^ Was the 'TyCon' declared with GADT syntax?
            -> TyCon
 mkAlgTyCon name kind binders nb_eta_bndrs res_kind roles cType stupid rhs parent gadt_syn
+  = mkAlgTyConWithFixpoint name kind binders nb_eta_bndrs res_kind roles cType stupid rhs parent gadt_syn InductiveData
+
+-- | Construct an algebraic 'TyCon' with an explicit 'DataFixpoint' flavour.
+-- See Note [Coinductive datatypes and future SizedTypes] in GHC.Tc.Gen.Totality.
+mkAlgTyConWithFixpoint
+           :: Name
+           -> Kind                -- ^ TyCon kind
+           -> [TyConBinder]       -- ^ Binders of the 'TyCon'
+           -> Int                 -- ^ Number of binders introduced by eta expansion
+           -> Kind                -- ^ Result kind
+           -> [Role]              -- ^ The roles for each TyVar
+           -> Maybe (CType GhcTc) -- ^ The C type this type corresponds to
+                                  --   when using the CAPI FFI
+           -> [PredType]          -- ^ Stupid theta: see 'algTcStupidTheta'
+           -> AlgTyConRhs         -- ^ Information about data constructors
+           -> AlgTyConFlav        -- ^ What flavour is it?
+                                  -- (e.g. vanilla, type family)
+           -> Bool                -- ^ Was the 'TyCon' declared with GADT syntax?
+           -> DataFixpoint        -- ^ Least or greatest fixed-point flavour
+           -> TyCon
+mkAlgTyConWithFixpoint name kind binders nb_eta_bndrs res_kind roles cType stupid rhs parent gadt_syn fixpoint
   = tc
   where
     tc = mkTyCon name kind binders nb_eta_bndrs res_kind roles $
@@ -2221,6 +2263,7 @@ mkAlgTyCon name kind binders nb_eta_bndrs res_kind roles cType stupid rhs parent
                   , algTcFlavour            = assertPpr (okParent name parent)
                                                         (ppr name $$ ppr parent) parent
                   , algTcGadtSyntax         = gadt_syn
+                  , algTcFixpoint           = fixpoint
                   , algTcNativeIndex        = null binders && isNativeIndexTyConUncached tc
                   , algTcNativeClosedIndex  = null binders && isNativeClosedIndexTyConUncached tc
                   , algTcNativeIndexGeneric = isNativeIndexGenericTyConUncached tc }
@@ -2252,6 +2295,7 @@ mkTupleTyCon name binders res_kind con sort parent
                  (constRoles binders Representational) $
          AlgTyCon { tyConCType              = Nothing
                   , algTcGadtSyntax         = False
+                  , algTcFixpoint           = InductiveData
                   , algTcStupidTheta        = []
                   , algTcRhs                = TupleTyCon { data_con = con
                                                          , tup_sort = sort }
@@ -2275,6 +2319,7 @@ mkSumTyCon name binders res_kind cons parent
             (constRoles binders Representational) $
     AlgTyCon { tyConCType              = Nothing
              , algTcGadtSyntax         = False
+             , algTcFixpoint           = InductiveData
              , algTcStupidTheta        = []
              , algTcRhs                = mkSumTyConRhs cons
              , algTcFields             = M.empty
@@ -2652,6 +2697,19 @@ isGadtSyntaxTyCon :: TyCon -> Bool
 isGadtSyntaxTyCon (TyCon { tyConDetails = details })
   | AlgTyCon { algTcGadtSyntax = res } <- details = res
   | otherwise                                     = False
+
+-- | Return the fixed-point flavour of a 'TyCon' ('InductiveData' for
+-- non-algebraic or ordinary datatypes, 'CoinductiveData' for datatypes
+-- carrying @{-# COINDUCTIVE T #-}@).
+tyConFixpoint :: TyCon -> DataFixpoint
+tyConFixpoint (TyCon { tyConDetails = details })
+  | AlgTyCon { algTcFixpoint = fp } <- details = fp
+  | otherwise                                  = InductiveData
+
+-- | Return 'True' when the 'TyCon' is an algebraic datatype marked with
+-- @{-# COINDUCTIVE T #-}@.
+isCoinductiveTyCon :: TyCon -> Bool
+isCoinductiveTyCon tc = tyConFixpoint tc == CoinductiveData
 
 -- | Is this an algebraic 'TyCon' which is just an enumeration of values?
 isEnumerationTyCon :: TyCon -> Bool
@@ -3461,6 +3519,19 @@ instance Data.Data TyCon where
     toConstr _   = abstractConstr "TyCon"
     gunfold _ _  = error "gunfold"
     dataTypeOf _ = mkNoRepType "TyCon"
+
+instance Binary DataFixpoint where
+    put_ bh InductiveData   = putByte bh 0
+    put_ bh CoinductiveData = putByte bh 1
+    get bh = do { h <- getByte bh
+                ; case h of
+                    0 -> return InductiveData
+                    1 -> return CoinductiveData
+                    _ -> fail "Invalid DataFixpoint tag" }
+
+instance NFData DataFixpoint where
+  rnf InductiveData   = ()
+  rnf CoinductiveData = ()
 
 instance Binary Injectivity where
     put_ bh NotInjective   = putByte bh 0

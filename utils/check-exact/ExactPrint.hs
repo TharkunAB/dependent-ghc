@@ -2785,6 +2785,12 @@ instance ExactPrint (Sig GhcPs) where
     c' <- markEpToken c
     return (PartialSig ((o',c'),src) ln')
 
+  exact (CoinductiveSig ((o,c),src) ln) = do
+    o' <- markAnnOpen'' o src "{-# COINDUCTIVE"
+    ln' <- markAnnotated ln
+    c' <- markEpToken c
+    return (CoinductiveSig ((o',c'),src) ln')
+
   exact (CompleteMatchSig ((o,md,c),src) cs mty) = do
     o' <- markAnnOpen'' o src "{-# COMPLETE"
     cs' <- mapM markAnnotated cs

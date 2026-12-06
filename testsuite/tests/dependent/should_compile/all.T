@@ -592,3 +592,12 @@ test('ClosedEvalNestedNumeralO2',
 test('NativeRetainedFullLaziness', normal, compile, ['-O2 -dcore-lint -dstg-lint'])
 test('UninterpTablePreInline', normal, compile, ['-O2 -dcore-lint -dstg-lint'])
 test('SpecConstrDepRuleMatch', normal, compile, ['-O2 -dcore-lint -dstg-lint'])
+test('CoinductiveStream', normal, compile, ['-dcore-lint -dstg-lint -Werror=non-total'])
+test('CoinductiveBisim', normal, compile, ['-dcore-lint -dstg-lint -Werror=non-total'])
+test('CoinductiveStrictDataLazy', normal, compile, ['-dcore-lint -dstg-lint -Werror=non-total'])
+test('CoinductiveIfaceClient',
+     [only_ways(['normal']), extra_files(['CoinductiveIfaceProvider.hs'])],
+     multimod_compile, ['CoinductiveIfaceClient', '-v0 -dcore-lint -dstg-lint -Werror=non-total'])
+test('CoinductiveBoot',
+     [only_ways(['normal']), extra_files(['CoinductiveBoot.hs-boot', 'CoinductiveBootUse.hs'])],
+     multimod_compile, ['CoinductiveBoot', '-v0 -dcore-lint -dstg-lint'])

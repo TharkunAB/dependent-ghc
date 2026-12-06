@@ -118,11 +118,14 @@ instance Semi.Semigroup TotalityProvenance where
 instance Monoid TotalityProvenance where
   mempty = CoreTotalityProv
 
--- | Whether a binding is total, total assuming TERMINATING pragmas,
--- definitely partial (not total), or unverified (unknown).
+-- | Whether a binding is total, productive (guarded coinductive), total
+-- assuming TERMINATING pragmas, definitely partial (not total), or
+-- unverified (unknown).
 data TotalityVerdict
   = VerdictTotal !TotalityProvenance
     -- ^ Proven total by GHC's built-in checker or a totality plugin.
+  | VerdictProductive !TotalityProvenance
+    -- ^ Proven productive (guarded corecursion on a coinductive datatype).
   | VerdictTotalAssuming ![Name]
     -- ^ Total assuming the listed TERMINATING functions terminate.
     -- Sorted by 'stableNameCmp'. Empty when all assumed names were
@@ -177,6 +180,9 @@ instance Outputable TotalityVerdict where
   ppr (VerdictTotal CoreTotalityProv)        = text "total"
   ppr (VerdictTotal (PluginTotalityProv ps)) =
     text "total" <+> parens (text "plugin" <+> brackets (pprWithCommas text ps))
+  ppr (VerdictProductive CoreTotalityProv)        = text "productive"
+  ppr (VerdictProductive (PluginTotalityProv ps)) =
+    text "productive" <+> parens (text "plugin" <+> brackets (pprWithCommas text ps))
   ppr (VerdictTotalAssuming [])   = text "total assuming TERMINATING"
   ppr (VerdictTotalAssuming ns)   = text "total assuming TERMINATING" <+> parens (pprWithCommas ppr ns)
   ppr (VerdictNotTotal k culprit) = text "not total" <+> parens (ppr k <> maybe empty ((space <>) . ppr) culprit)
@@ -219,6 +225,7 @@ instance NFData TotalityProvenance where
 
 instance NFData TotalityVerdict where
   rnf (VerdictTotal p)            = rnf p
+  rnf (VerdictProductive p)       = rnf p
   rnf (VerdictTotalAssuming ns)   = rnf ns
   rnf (VerdictNotTotal k culprit) = k `seq` rnf culprit
   rnf (VerdictUnknown k culprit)  = k `seq` rnf culprit
@@ -248,18 +255,29 @@ instance Binary TotalityInfo where
         else fail "Invalid totality callback subterm summary"
     _ -> fail "Invalid totality information tag"
 
+instance Binary TotalityProvenance where
+  put_ bh CoreTotalityProv        = putByte bh 0
+  put_ bh (PluginTotalityProv ps) = putByte bh 1 >> put_ bh ps
+  get bh = getByte bh >>= \case
+    0 -> pure CoreTotalityProv
+    1 -> PluginTotalityProv <$> get bh
+    _ -> fail "Invalid totality provenance tag"
+
 instance Binary TotalityVerdict where
   put_ bh (VerdictTotal CoreTotalityProv)        = putByte bh 0
   put_ bh (VerdictNotTotal k culprit)            = putByte bh 1 >> put_ bh k >> put_ bh culprit
   put_ bh (VerdictTotalAssuming ns)              = putByte bh 2 >> put_ bh ns
   put_ bh (VerdictTotal (PluginTotalityProv ps)) = putByte bh 3 >> put_ bh ps
   put_ bh (VerdictUnknown k culprit)             = putByte bh 4 >> put_ bh k >> put_ bh culprit
+  put_ bh (VerdictProductive prov)               = putByte bh 5 >> put_ bh prov
   get bh = getByte bh >>= \case
     0 -> pure (VerdictTotal CoreTotalityProv)
     1 -> VerdictNotTotal <$> get bh <*> get bh
     2 -> VerdictTotalAssuming <$> get bh
     3 -> VerdictTotal . PluginTotalityProv <$> get bh
-    _ -> VerdictUnknown <$> get bh <*> get bh
+    4 -> VerdictUnknown <$> get bh <*> get bh
+    5 -> VerdictProductive <$> get bh
+    _ -> fail "Invalid totality verdict tag"
 
 instance Binary ReasonKind where
   put_ bh k = putByte bh (fromIntegral (fromEnum k))

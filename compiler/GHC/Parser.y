@@ -669,6 +669,7 @@ are the most common patterns, rewritten as regular expressions for clarity:
  '{-# TERMINATING'        { L _ (ITterminating_prag _)}
  '{-# TOTAL'              { L _ (ITtotal_prag _)}
  '{-# PARTIAL'            { L _ (ITpartial_prag _)}
+ '{-# COINDUCTIVE'        { L _ (ITcoinductive_prag _)}
  '{-# DEPRECATED'         { L _ (ITdeprecated_prag _) }
  '{-# WARNING'            { L _ (ITwarning_prag _) }
  '{-# UNPACK'             { L _ (ITunpack_prag _) }
@@ -3232,6 +3233,9 @@ sigdecl_rest :: { LHsDecl GhcPs }
         | '{-# PARTIAL' qvar '#-}'
           {% amsA' (sLL $1 $> (SigD noExtField (PartialSig ((glR $1, epTok $3), (getPARTIAL_PRAGs $1)) $2))) }
 
+        | '{-# COINDUCTIVE' oqtycon '#-}'
+          {% amsA' (sLL $1 $> (SigD noExtField (CoinductiveSig ((glR $1, epTok $3), (getCOINDUCTIVE_PRAGs $1)) $2))) }
+
         | '{-# SCC' qvar STRING '#-}'
           {% do { scc <- getSCC $3
                 ; let str_lit = StringLiteral (getSTRINGs $3) scc
@@ -4800,6 +4804,7 @@ getSCC_PRAGs          (L _ (ITscc_prag          src)) = src
 getTERMINATING_PRAGs  (L _ (ITterminating_prag  src)) = src
 getTOTAL_PRAGs        (L _ (ITtotal_prag        src)) = src
 getPARTIAL_PRAGs      (L _ (ITpartial_prag      src)) = src
+getCOINDUCTIVE_PRAGs  (L _ (ITcoinductive_prag  src)) = src
 getUNPACK_PRAGs       (L _ (ITunpack_prag       src)) = src
 getNOUNPACK_PRAGs     (L _ (ITnounpack_prag     src)) = src
 getANN_PRAGs          (L _ (ITann_prag          src)) = src

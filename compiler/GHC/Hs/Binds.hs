@@ -765,6 +765,7 @@ type instance XSCCFunSig        (GhcPass p) = ((EpaLocation, EpToken "#-}"), Sou
 type instance XTerminatingSig   (GhcPass p) = ((EpaLocation, EpToken "#-}"), SourceText)
 type instance XTotalSig         (GhcPass p) = ((EpaLocation, EpToken "#-}"), SourceText)
 type instance XPartialSig       (GhcPass p) = ((EpaLocation, EpToken "#-}"), SourceText)
+type instance XCoinductiveSig   (GhcPass p) = ((EpaLocation, EpToken "#-}"), SourceText)
 type instance XCompleteMatchSig (GhcPass p) = ((EpaLocation, Maybe TokDcolon, EpToken "#-}"), SourceText)
 
 type instance XSpecSigE         GhcPs = AnnSpecSig
@@ -949,6 +950,13 @@ ppr_sig (PartialSig (_, src) fn)
           GhcPs -> ppr fn
           GhcRn -> ppr fn
           GhcTc -> ppr fn
+ppr_sig (CoinductiveSig (_, src) tc)
+  = pragSrcBrackets src "{-# COINDUCTIVE" ppr_tc
+      where
+        ppr_tc = case ghcPass @p of
+          GhcPs -> ppr tc
+          GhcRn -> ppr tc
+          GhcTc -> ppr tc
 ppr_sig (SCCFunSig (_, src) fn mlabel)
   = pragSrcBrackets src "{-# SCC" (ppr_fn <+> maybe empty ppr mlabel )
       where
@@ -989,6 +997,7 @@ hsSigDoc (SCCFunSig {})         = text "SCC pragma"
 hsSigDoc (TerminatingSig {})    = text "TERMINATING pragma"
 hsSigDoc (TotalSig {})          = text "TOTAL pragma"
 hsSigDoc (PartialSig {})        = text "PARTIAL pragma"
+hsSigDoc (CoinductiveSig {})    = text "COINDUCTIVE pragma"
 hsSigDoc (CompleteMatchSig {})  = text "COMPLETE pragma"
 hsSigDoc (XSig _)               = case ghcPass @p of
                                     GhcRn -> text "id signature"

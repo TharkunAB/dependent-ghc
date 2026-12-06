@@ -1128,3 +1128,16 @@ test('NativeOpenCharPairWrong',
      [extra_files(['../should_run/NativeOpenCharReadbackProvider.hs']),
       grep_errmsg(r'(GHC-[0-9]{5})', [1])],
      multimod_compile_fail, ['NativeOpenCharPairWrong', '-XGHC2024 -O0 -v0'])
+test('CoinductiveIllegalPragmaFail', normal, compile_fail, [''])
+test('CoinductiveNotLocalFail', normal, compile_fail, [''])
+test('CoinductiveNegPosFail', normal, compile_fail, [''])
+test('CoinductiveStrictFail', normal, compile_fail, [''])
+test('CoinductiveStrictDataFail', normal, compile_fail, [''])
+test('CoinductiveInductiveConsumeFail', normal, compile_fail, [''])
+test('CoinductiveUnguardedFail', normal, compile_fail, [''])
+test('CoinductiveIfaceInductiveConsumeFail',
+     [only_ways(['normal']), extra_files(['../should_compile/CoinductiveIfaceProvider.hs'])],
+     multimod_compile_fail, ['CoinductiveIfaceInductiveConsumeFail', '-v0'])
+test('CoinductiveBootMismatchFail',
+     [only_ways(['normal']), extra_files(['CoinductiveBootMismatchFail.hs-boot', 'CoinductiveBootMismatchUse.hs'])],
+     multimod_compile_fail, ['CoinductiveBootMismatchFail', '-v0'])

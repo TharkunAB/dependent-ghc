@@ -744,7 +744,8 @@ tc_iface_decl _ _
               ifRoles = roles,
               ifCtxt = ctxt, ifGadtSyntax = gadt_syn,
               ifCons = rdr_cons,
-              ifParent = mb_parent })
+              ifParent = mb_parent,
+              ifFixpoint = fixpoint })
   = do { let has_retained = case rdr_cons of
                               IfDataTyCon _ cons -> any (not . null . ifConArgBinders) cons
                               IfNewTyCon _ con   -> not (null (ifConArgBinders con))
@@ -769,9 +770,9 @@ tc_iface_decl _ _
                ; stupid_theta <- tcIfaceCtxt ctxt
                ; parent' <- tc_parent tc_name mb_parent
                ; return (setTyConNativeDomainShape
-                         (mkAlgTyCon tc_name kind' binders' nb_eta_binders res_kind'
-                                    roles cType stupid_theta
-                                    cons parent' gadt_syn) shape) } }
+                         (mkAlgTyConWithFixpoint tc_name kind' binders' nb_eta_binders res_kind'
+                                                 roles cType stupid_theta
+                                                 cons parent' gadt_syn fixpoint) shape) } }
        ; traceIf (text "tcIfaceDecl4" <+> ppr tycon)
        ; return (ATyCon tycon) }
   where

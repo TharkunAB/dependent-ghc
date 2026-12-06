@@ -1940,6 +1940,32 @@ instance Diagnostic TcRnMessage where
     TcRnIllegalRoleAnnotation (RoleAnnotDecl _ tycon _) -> mkSimpleDecorated $
       (text "Illegal role annotation for" <+> ppr tycon <> char ';' $$
        text "they are allowed only for datatypes and classes.")
+    TcRnIllegalCoinductivePragma nm reason -> mkSimpleDecorated $
+      text "Illegal COINDUCTIVE pragma for" <+> quotes (ppr nm) <> colon $$
+      nest 2 (case reason of
+        CoinductiveNotLocal ->
+          text "COINDUCTIVE pragmas apply only to algebraic data declarations defined in the current module."
+        CoinductiveOnNewtype ->
+          text "COINDUCTIVE pragmas are not allowed on newtype declarations."
+        CoinductiveOnSynonym ->
+          text "COINDUCTIVE pragmas are not allowed on type synonym declarations."
+        CoinductiveOnClass ->
+          text "COINDUCTIVE pragmas are not allowed on class declarations."
+        CoinductiveOnFamily ->
+          text "COINDUCTIVE pragmas are not allowed on type or data family declarations."
+        CoinductiveOnTypeData ->
+          text "COINDUCTIVE pragmas are not allowed on type data declarations."
+        CoinductiveNotInSameGroup ->
+          text "COINDUCTIVE pragmas must appear in the same declaration group as the data declaration."
+        CoinductiveDuplicate ->
+          text "Duplicate COINDUCTIVE pragma.")
+    TcRnNonPositiveCoinductiveDatatype nm -> mkSimpleDecorated $
+      text "Coinductive datatype" <+> quotes (ppr nm) <+> text "is not strictly positive."
+    TcRnStrictCoinductiveField tc_nm dc idx field_ty -> mkSimpleDecorated $
+      vcat [ text "Recursive field" <+> int idx <+> text "of constructor" <+> quotes (ppr dc)
+               <+> text "of coinductive datatype" <+> quotes (ppr tc_nm) <+> text "must be lazy."
+           , text "Field type:" <+> ppr field_ty
+           , text "Remove '!' or add '~' on the recursive field under StrictData." ]
     TcRnRoleAnnotationsDisabled  tc -> mkSimpleDecorated $
       text "Illegal role annotation for" <+> ppr tc
     TcRnIncoherentRoles _ -> mkSimpleDecorated $
@@ -2874,6 +2900,12 @@ instance Diagnostic TcRnMessage where
       -> ErrorWithoutFlag
     TcRnIllegalRoleAnnotation{}
       -> ErrorWithoutFlag
+    TcRnIllegalCoinductivePragma{}
+      -> ErrorWithoutFlag
+    TcRnNonPositiveCoinductiveDatatype{}
+      -> ErrorWithoutFlag
+    TcRnStrictCoinductiveField{}
+      -> ErrorWithoutFlag
     TcRnRoleAnnotationsDisabled{}
       -> ErrorWithoutFlag
     TcRnIncoherentRoles{}
@@ -3643,6 +3675,12 @@ instance Diagnostic TcRnMessage where
     TcRnRoleCountMismatch{}
       -> noHints
     TcRnIllegalRoleAnnotation{}
+      -> noHints
+    TcRnIllegalCoinductivePragma{}
+      -> noHints
+    TcRnNonPositiveCoinductiveDatatype{}
+      -> noHints
+    TcRnStrictCoinductiveField{}
       -> noHints
     TcRnRoleAnnotationsDisabled{}
       -> [suggestExtension LangExt.RoleAnnotations]
@@ -7868,6 +7906,9 @@ pprBootDataMismatch = \case
     text "Cannot match a" <+> quotes (text "data") <+>
     text "definition with a" <+> quotes (text "newtype") <+>
     text "definition."
+  MismatchedDataFixpoint fp1 fp2 ->
+    text "The inductive/coinductive fixpoint flavours do not match:" <+>
+    ppr fp1 <+> text "vs." <+> ppr fp2 <> dot
   MismatchedConstructors dc_errs ->
     pprBootListMismatches (text "The constructors do not match:")
       pprBootDataConMismatch dc_errs

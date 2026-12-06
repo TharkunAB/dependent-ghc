@@ -36,6 +36,7 @@ import GHC.Prelude
 
 import {-# SOURCE #-} GHC.Rename.Expr( rnExpr, rnLExpr, rnStmts )
 
+import GHC.Builtin ( isUnboundName )
 import GHC.Hs
 import GHC.Parser.PostProcess ( setRdrNameSpace )
 import GHC.Tc.Errors.Types
@@ -1654,6 +1655,32 @@ renameSig ctxt sig@(PartialSig (_, st) v)
         ; updTcRef (tcg_partial env) (`extendNameSet` unLoc new_v)
         ; return (PartialSig (noAnn, st) new_v, emptyFNs) }
 
+-- See Note [Coinductive datatypes and future SizedTypes] in GHC.Tc.Gen.Totality.
+renameSig _ctxt (CoinductiveSig (_, st) tc)
+  = do  { env <- getGblEnv
+        ; new_tc <- wrapLocMA (lookup_coind_tc env) tc
+        ; let nm = unLoc new_tc
+              sp = locA (getLoc new_tc)
+              this_mod = tcg_mod env
+        ; unless (isUnboundName nm) $
+            if not (nameIsLocalOrFrom this_mod nm)
+              then addErrAt sp (TcRnIllegalCoinductivePragma nm CoinductiveNotLocal)
+              else do { existing <- readTcRef (tcg_coinductive env)
+                      ; case lookupNameEnv existing nm of
+                          Just _ ->
+                            addErrAt sp (TcRnIllegalCoinductivePragma nm CoinductiveDuplicate)
+                          Nothing ->
+                            updTcRef (tcg_coinductive env)
+                              (\m -> extendNameEnv m nm (nm, sp)) }
+        ; return (CoinductiveSig (noAnn, st) new_tc, emptyFNs) }
+  where
+    lookup_coind_tc env rdr_name =
+      case filter isLocalGRE
+             (lookupGRE (tcg_rdr_env env)
+                        (LookupRdrName rdr_name (RelevantGREsFOS WantNormal))) of
+        [gre] -> pure (greName gre)
+        _     -> lookupOccRn WL_TyCon rdr_name
+
 -- COMPLETE Sigs can refer to imported IDs which is why we use
 -- lookupLocatedOccRn rather than lookupSigOccRn
 renameSig _ctxt (CompleteMatchSig (_, s) bf mty)
@@ -1746,6 +1773,10 @@ okHsSig ctxt (L _ sig)
      (PartialSig {}, TopSigCtxt {})     -> True
      (PartialSig {}, _)                 -> False
 
+     (CoinductiveSig {}, TopSigCtxt {}) -> True
+     (CoinductiveSig {}, HsBootCtxt {}) -> True
+     (CoinductiveSig {}, _)             -> False
+
      (CompleteMatchSig {}, TopSigCtxt {} ) -> True
      (CompleteMatchSig {}, _)              -> False
 
@@ -1783,6 +1814,7 @@ findDupSigs sigs
     expand_sig sig@(TerminatingSig _ n)             = [(n,sig)]
     expand_sig sig@(TotalSig _ n)                   = [(n,sig)]
     expand_sig sig@(PartialSig _ n)                 = [(n,sig)]
+    expand_sig sig@(CoinductiveSig _ n)             = [(n,sig)]
     expand_sig _ = []
 
     matching_sig :: (LocatedN RdrName, Sig GhcPs) -> (LocatedN RdrName, Sig GhcPs) -> Bool --AZ
@@ -1796,6 +1828,7 @@ findDupSigs sigs
     mtch (TerminatingSig{})    (TerminatingSig{})  = True
     mtch (TotalSig{})          (TotalSig{})        = True
     mtch (PartialSig{})        (PartialSig{})      = True
+    mtch (CoinductiveSig{})    (CoinductiveSig{})  = True
     mtch _ _ = False
 
 -- Warn about multiple MINIMAL signatures

@@ -1379,7 +1379,10 @@ splitTotalFunSig = go emptyVarSet []
 -- requires a generative algebraic representation.
 zeroPayloadProofConOfType :: Type -> Maybe DataCon
 zeroPayloadProofConOfType ty = case zeroPayloadProofDataCon_maybe ty of
-  Just dc | not (isFamilyTyCon (dataConTyCon dc)) -> Just dc
+  Just dc
+    | not (isFamilyTyCon (dataConTyCon dc))
+    , not (isCoinductiveTyCon (dataConTyCon dc))
+    -> Just dc
   _ -> Nothing
 
 -- | Return True if @ty@ is hereditarily inhabited, treating @poly_tvs@ as

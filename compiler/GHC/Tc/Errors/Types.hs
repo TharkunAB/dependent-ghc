@@ -129,6 +129,7 @@ module GHC.Tc.Errors.Types (
   , typeSyntaxExtension
   , SuggestLinear(..)
   , ImplicitStrictnessField(..)
+  , IllegalCoinductivePragmaReason(..)
 
     -- * Errors for hs-boot and signature files
   , BadBootDecls(..)
@@ -234,7 +235,7 @@ import GHC.Core.Reduction (reductionReducedType)
 import GHC.Core.InstEnv (LookupInstanceErrReason, ClsInst, DFunId)
 import GHC.Core.PatSyn (PatSyn)
 import GHC.Core.Predicate (EqRel, Pred(..), classifyPredType, getEqPredTys, predTypeEqRel)
-import GHC.Core.TyCon (TyCon, FamTyConFlav, AlgTyConRhs)
+import GHC.Core.TyCon (TyCon, FamTyConFlav, AlgTyConRhs, DataFixpoint)
 import GHC.Core.Type (Kind, Type, ThetaType, PredType, ErrorMsgType, ForAllTyFlag, ForAllTyBinder, splitTyConAppNoView_maybe)
 
 import GHC.Driver.Backend (Backend)
@@ -3970,6 +3971,37 @@ data TcRnMessage where
   TcRnIllegalRoleAnnotation :: !(RoleAnnotDecl GhcRn) -- ^ The role annotation
                             -> TcRnMessage
 
+  {-| TcRnIllegalCoinductivePragma is an error indicating that a COINDUCTIVE
+    pragma was attached to an invalid target declaration.
+
+    Test cases:
+      CoinductiveIllegalPragmaFail
+  -}
+  TcRnIllegalCoinductivePragma :: !Name
+                               -> !IllegalCoinductivePragmaReason
+                               -> TcRnMessage
+
+  {-| TcRnNonPositiveCoinductiveDatatype is an error indicating that a
+    coinductive datatype declaration is not strictly positive.
+
+    Test cases:
+      CoinductiveNegPosFail
+  -}
+  TcRnNonPositiveCoinductiveDatatype :: !Name
+                                     -> TcRnMessage
+
+  {-| TcRnStrictCoinductiveField is an error indicating that a recursive field
+    of a coinductive datatype constructor is strict.
+
+    Test cases:
+      CoinductiveStrictFail, CoinductiveStrictDataFail
+  -}
+  TcRnStrictCoinductiveField :: !Name     -- ^ Coinductive TyCon name
+                             -> !DataCon  -- ^ Constructor containing the strict field
+                             -> !Int      -- ^ 1-based source field position
+                             -> !Type     -- ^ Field type
+                             -> TcRnMessage
+
   {-| TcRnRoleAnnotationsDisabled is an error indicating that a role
     annotation was declared while the extension RoleAnnotations was disabled.
 
@@ -5672,11 +5704,25 @@ data BootATMismatch
   -- | Two associated type defaults don't match.
   | MismatchedATDefaultType
 
+-- | Why a @{-# COINDUCTIVE T #-}@ pragma is invalid.
+data IllegalCoinductivePragmaReason
+  = CoinductiveNotLocal
+  | CoinductiveOnNewtype
+  | CoinductiveOnSynonym
+  | CoinductiveOnClass
+  | CoinductiveOnFamily
+  | CoinductiveOnTypeData
+  | CoinductiveNotInSameGroup
+  | CoinductiveDuplicate
+  deriving Generic
+
 -- | A mismatch in a datatype declaration, between an hs-boot file or signature
 -- file and its implementing module.
 data BootDataMismatch
   -- | A datatype is implemented as a newtype or vice-versa.
   = MismatchedNewtypeVsData
+  -- | The inductive/coinductive fixpoint flavour differs.
+  | MismatchedDataFixpoint !DataFixpoint !DataFixpoint
   -- | The constructors don't match.
   | MismatchedConstructors !(BootListMismatches DataCon BootDataConMismatch)
   -- | The datatype contexts differ.

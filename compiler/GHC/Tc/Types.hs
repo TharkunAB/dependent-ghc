@@ -820,6 +820,13 @@ data TcGblEnv
           -- ^ The functions of this module with a PARTIAL pragma.
           -- See Note [The TOTAL and PARTIAL pragmas] in GHC.Tc.Gen.Totality.
 
+        tcg_coinductive :: !(TcRef (NameEnv (Name, SrcSpan))),
+          -- ^ Local type constructors carrying a COINDUCTIVE pragma and its span.
+          -- See Note [Coinductive datatypes and future SizedTypes] in GHC.Tc.Gen.Totality.
+
+        tcg_coinductive_checked :: !(TcRef NameSet),
+          -- ^ Local type constructors whose COINDUCTIVE pragma has been checked.
+
         tcg_local_open_demands :: Maybe (TcRef [(Name, SrcSpan)]),
           -- ^ Record only the local term heads admitted by the source group renamer.
 

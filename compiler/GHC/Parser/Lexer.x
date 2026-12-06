@@ -860,6 +860,7 @@ data Token
   | ITterminating_prag  SourceText
   | ITtotal_prag        SourceText
   | ITpartial_prag      SourceText
+  | ITcoinductive_prag  SourceText
   | ITunpack_prag       SourceText
   | ITnounpack_prag     SourceText
   | ITann_prag          SourceText
@@ -3569,16 +3570,17 @@ dependentPrags :: Map String Action
 dependentPrags = Map.fromList [
      ("terminating", fstrtoken (\s -> ITterminating_prag (SourceText s))),
      ("total",       fstrtoken (\s -> ITtotal_prag (SourceText s))),
-     ("partial",     fstrtoken (\s -> ITpartial_prag (SourceText s)))
+     ("partial",     fstrtoken (\s -> ITpartial_prag (SourceText s))),
+     ("coinductive", fstrtoken (\s -> ITcoinductive_prag (SourceText s)))
      ]
 
 {- Note [Pragmas of DependentTypes]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-The pragmas {-# TERMINATING f #-}, {-# TOTAL f #-}, and {-# PARTIAL f #-}
-belong to DependentTypes. The lexer knows them only when DependentTypesBit is
-set. Without DependentTypes, these pragmas are unknown, as in stock GHC:
-warn_unknown_prag warns about them under -Wunrecognised-pragmas, and GHC
-ignores them.
+The pragmas {-# TERMINATING f #-}, {-# TOTAL f #-}, {-# PARTIAL f #-}, and
+{-# COINDUCTIVE T #-} belong to DependentTypes. The lexer knows them only when
+DependentTypesBit is set. Without DependentTypes, these pragmas are unknown,
+as in stock GHC: warn_unknown_prag warns about them under
+-Wunrecognised-pragmas, and GHC ignores them.
 -}
 
 twoWordPrags = Map.fromList [

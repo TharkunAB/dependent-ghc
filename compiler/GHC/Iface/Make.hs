@@ -759,13 +759,15 @@ sanitizeIfaceDeclTotality write_totality semantic_mod local_occs decl@(IfaceId {
   | otherwise          = decl { ifIdTotality = sanitize_info tot }
   where
     sanitize_info TotalityUnchecked       = TotalityUnchecked
-    -- This verdict has no Names. Keep its callback summary, if present.
+    -- These verdicts have no Names. Keep any callback summary.
     sanitize_info info@(TotalityFun (VerdictTotal _)) = info
+    sanitize_info info@(TotalityFun (VerdictProductive _)) = info
     sanitize_info (TotalityFun v)         = TotalityFun (sanitize_verdict v)
     sanitize_info (TotalityDFun vs)       = TotalityDFun (map sanitize_verdict vs)
     sanitize_info (TotalityDefault v sel) = TotalityDefault (sanitize_verdict v) sel
 
     sanitize_verdict (VerdictTotal p) = VerdictTotal p
+    sanitize_verdict (VerdictProductive p) = VerdictProductive p
     sanitize_verdict (VerdictTotalAssuming ns) =
       VerdictTotalAssuming (filter (not . drop_name) ns)
     sanitize_verdict (VerdictNotTotal k (Just n))

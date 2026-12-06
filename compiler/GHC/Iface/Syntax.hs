@@ -85,7 +85,7 @@ import GHC.Types.Var( VarBndr(..), DepFunTyFlag(..), ForAllTyFlag(..), binderVar
 import GHC.Unit.Module
 import GHC.Unit.Module.Warnings
 
-import GHC.Core.TyCon ( Role (..), Injectivity(..), tyConBndrVisForAllTyFlag )
+import GHC.Core.TyCon ( DataFixpoint (..), Role (..), Injectivity(..), tyConBndrVisForAllTyFlag )
 import GHC.Core.DataCon (SrcStrictness(..), SrcUnpackedness(..), interleaveAt)
 import GHC.Core.PatSyn (foldPatSynArgs, splitPatSynUniversals)
 import GHC.Stg.EnforceEpt.TagSig
@@ -222,8 +222,9 @@ data IfaceDecl
                 ifCons       :: IfaceConDecls,  -- Includes new/data/data family info
                 ifGadtSyntax :: Bool,           -- True <=> declared using
                                                 -- GADT syntax
-                ifParent     :: IfaceTyConParent -- The axiom, for a newtype,
-                                                 -- or data/newtype family instance
+                ifParent     :: IfaceTyConParent, -- The axiom, for a newtype,
+                                                  -- or data/newtype family instance
+                ifFixpoint   :: !DataFixpoint   -- Least or greatest fixed-point flavour
     }
 
   | IfaceSynonym { ifName    :: IfaceTopBndr,      -- Type constructor
@@ -1413,14 +1414,17 @@ pprIfaceDecl ss decl@(IfaceData { ifName = tycon, ifCType = ctype,
                                   ifRoles = roles, ifCons = condecls,
                                   ifParent = parent,
                                   ifGadtSyntax = gadt_syntax,
+                                  ifFixpoint = fixpoint,
                                   ifBinders = binders })
 
-  | gadt      = vcat [ pp_roles
+  | gadt      = vcat [ pp_fixpoint
+                     , pp_roles
                      , pp_ki_sig
                      , pp_nd <+> pp_lhs <+> pp_kind <+> pp_where
                      , nest 2 (vcat pp_cons)
                      , nest 2 $ ppShowIface ss pp_extra ]
-  | otherwise = vcat [ pp_roles
+  | otherwise = vcat [ pp_fixpoint
+                     , pp_roles
                      , pp_ki_sig
                      , hang (pp_nd <+> pp_lhs) 2 (add_bars pp_cons)
                      , nest 2 $ ppShowIface ss pp_extra ]
@@ -1447,6 +1451,10 @@ pprIfaceDecl ss decl@(IfaceData { ifName = tycon, ifCType = ctype,
                IfDataInstance{}
                           -> text "instance" <+> pp_data_inst_forall
                                              <+> pprIfaceTyConParent parent
+
+    pp_fixpoint = case fixpoint of
+      InductiveData   -> Outputable.empty
+      CoinductiveData -> text "{-# COINDUCTIVE" <+> name_doc <+> text "#-}"
 
     pp_roles
       | is_data_instance = empty
@@ -2348,6 +2356,7 @@ freeNamesTotality tot = mkNameSet (concatMap verdict_names verdicts)
       TotalityDFun vs       -> vs
       TotalityDefault v _   -> [v]
     verdict_names (VerdictTotal _)             = []
+    verdict_names (VerdictProductive _)        = []
     verdict_names (VerdictTotalAssuming ns)    = ns
     verdict_names (VerdictNotTotal _ (Just n)) = [n]
     verdict_names (VerdictNotTotal _ Nothing)  = []
@@ -2699,8 +2708,12 @@ instance Binary IfaceDecl where
           _                 -> put_ bh tot
         -- See Note [Lazy deserialization of IfaceId]
 
-    put_ bh (IfaceData a1 a10 a2 a11 a3 a4 a5 a6 a7 a8 a9) = do
-        putByte bh 2
+    put_ bh (IfaceData a1 a10 a2 a11 a3 a4 a5 a6 a7 a8 a9 fp) = do
+        -- Tag 2 preserves the original encoding (0 extra bytes) for ordinary
+        -- inductive datatypes; tag 20 marks coinductive datatypes.
+        putByte bh (case fp of
+                      InductiveData   -> 2
+                      CoinductiveData -> 20)
         putIfaceTopBndr bh a1
         put_ bh a2
         put_ bh a3
@@ -2817,18 +2830,8 @@ instance Binary IfaceDecl where
             17 -> get_id (getLegacySourceProofRules bh) (get bh)
             18 -> get_id (get bh) (get bh)
             1 -> error "Binary.get(TyClDecl): ForeignType"
-            2 -> do a1  <- getIfaceTopBndr bh
-                    a2  <- get bh
-                    a3  <- get bh
-                    a4  <- get bh
-                    a5  <- get bh
-                    a6  <- get bh
-                    a7  <- get bh
-                    a8  <- get bh
-                    a9  <- get bh
-                    a10 <- get bh
-                    a11 <- get bh
-                    return (IfaceData a1 a10 a2 a11 a3 a4 a5 a6 a7 a8 a9)
+            2  -> get_data InductiveData
+            20 -> get_data CoinductiveData
             3 -> get_synonym (pure [])
             9 -> get_synonym (getLegacySourceProofRules bh)
             13 -> get_synonym (get bh)
@@ -2898,6 +2901,20 @@ instance Binary IfaceDecl where
           a11 <- get bh
           groups <- get_groups
           return (IfacePatSyn a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 groups)
+
+        get_data fp = do
+          a1  <- getIfaceTopBndr bh
+          a2  <- get bh
+          a3  <- get bh
+          a4  <- get bh
+          a5  <- get bh
+          a6  <- get bh
+          a7  <- get bh
+          a8  <- get bh
+          a9  <- get bh
+          a10 <- get bh
+          a11 <- get bh
+          return (IfaceData a1 a10 a2 a11 a3 a4 a5 a6 a7 a8 a9 fp)
 
         get_id get_rules get_tot = do
           name <- get bh
@@ -3792,9 +3809,10 @@ instance NFData IfaceDecl where
     IfaceId f1 f2 f3 f4 deps tot ->
       rnf f1 `seq` rnf f2 `seq` rnf f3 `seq` rnf f4 `seq` rnf deps `seq` rnf tot
 
-    IfaceData f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 ->
+    IfaceData f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 ->
       rnf f1 `seq` rnf f2 `seq` rnf f3 `seq` rnf f4 `seq` rnf f5 `seq`
-      rnf f6 `seq` rnf f7 `seq` rnf f8 `seq` rnf f9 `seq` rnf f10 `seq` rnf f11
+      rnf f6 `seq` rnf f7 `seq` rnf f8 `seq` rnf f9 `seq` rnf f10 `seq`
+      rnf f11 `seq` rnf f12
 
     IfaceSynonym f1 f2 f3 f4 f5 f6 deps ->
       rnf f1 `seq` rnf f2 `seq` rnf f3 `seq` rnf f4 `seq` rnf f5 `seq` rnf f6 `seq` rnf deps

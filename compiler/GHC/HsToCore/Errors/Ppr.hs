@@ -183,6 +183,8 @@ instance Diagnostic DsMessage where
                -> mkMsg "TOTAL pragmas" empty
              ThPartialPragmas
                -> mkMsg "PARTIAL pragmas" empty
+             ThCoinductivePragmas
+               -> mkMsg "COINDUCTIVE pragmas" empty
              ThNoUserInline
                -> mkMsg "NOUSERINLINE" empty
              ThTypeCase

@@ -1209,6 +1209,9 @@ tc_rn_src_decls ds
                                       captureTopConstraints $
                                       tcTopSrcDecls demands rn_decls
 
+      ; restoreEnvs (tcg_env, tcl_env) $
+          checkCoinductiveDatatypes (hs_tyclds rn_decls)
+
         -- If there is no splice, we're nearly done
       ; restoreEnvs (tcg_env, tcl_env) $
         case group_tail of
@@ -1279,6 +1282,7 @@ tcRnHsBootDecls boot_or_sig decls
         ; (tcg_env, inst_infos, _th_bndrs, _deriv_binds, _)
              <- tcTyClsInstDecls (DeriveAll []) tycl_decls deriv_decls def_decls val_binds
         ; setGblEnv tcg_env     $ do {
+        ; checkCoinductiveDatatypes tycl_decls
 
         -- Emit (signatures for) Typeable bindings
         ; tcg_env <- mkTypeableBinds
@@ -1774,6 +1778,7 @@ checkBootTyCon boot_or_sig tc1 tc2
   -- See Note [Synonyms implement abstract data]
   | Hsig <- boot_or_sig -- don't support for hs-boot yet
   , isAbstractTyCon tc1
+  , not (isCoinductiveTyCon tc1)
   , Just (tvs, ty) <- synTyConDefn_maybe tc2
   = checkSynAbsData tc1 tc2 tvs ty
 
@@ -1796,7 +1801,9 @@ checkBootTyCon boot_or_sig tc1 tc2
      ; let rhs1 = algTyConRhs tc1
            rhs2 = algTyConRhs tc2
      ; embedErrs (TyConMismatchedData rhs1 rhs2) $
-  do { check (liftEq (eqTypeX env)
+  do { check (tyConFixpoint tc1 == tyConFixpoint tc2)
+             (MismatchedDataFixpoint (tyConFixpoint tc1) (tyConFixpoint tc2))
+     ; check (liftEq (eqTypeX env)
                      (tyConStupidTheta tc1) (tyConStupidTheta tc2))
                       MismatchedDatatypeContexts
      ; compatAlgRhs rhs1 rhs2 } }

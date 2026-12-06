@@ -591,6 +591,7 @@ rnIfaceDecl = \case
     , ifCons       = cons0
     , ifGadtSyntax = gadt
     , ifParent     = parent0
+    , ifFixpoint   = fixpoint
     } -> do
     name     <- rnIfaceGlobal name0
     binders  <- mapM rnIfaceTyConBinder binders0
@@ -612,6 +613,7 @@ rnIfaceDecl = \case
         , ifCons       = cons
         , ifGadtSyntax = gadt
         , ifParent     = parent
+        , ifFixpoint   = fixpoint
         }
   IfaceSynonym
     { ifName    = name0
@@ -1056,13 +1058,15 @@ rnIfaceIdDetails details
 rnTotalityInfo :: Rename TotalityInfo
 rnTotalityInfo = \case
   TotalityUnchecked       -> pure TotalityUnchecked
-  -- This verdict and its optional callback summary have no Names.
+  -- These verdicts and any optional callback summary have no Names.
   info@(TotalityFun (VerdictTotal _)) -> pure info
+  info@(TotalityFun (VerdictProductive _)) -> pure info
   TotalityFun v           -> TotalityFun <$> rnVerdict v
   TotalityDFun vs         -> TotalityDFun <$> traverse rnVerdict vs
   TotalityDefault v sel   -> (\v' -> TotalityDefault v' sel) <$> rnVerdict v
   where
     rnVerdict (VerdictTotal p) = pure (VerdictTotal p)
+    rnVerdict (VerdictProductive p) = pure (VerdictProductive p)
     rnVerdict (VerdictTotalAssuming ns) = VerdictTotalAssuming <$> traverse rnIfaceGlobal ns
     rnVerdict (VerdictNotTotal k culprit) = VerdictNotTotal k <$> traverse rnIfaceGlobal culprit
     rnVerdict (VerdictUnknown k culprit)  = VerdictUnknown k <$> traverse rnIfaceGlobal culprit

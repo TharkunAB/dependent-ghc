@@ -4111,6 +4111,7 @@ addModifiersToDecl (L lMods mods') semis (L (EpAnn lDecl anns1 cs1) topDecl) = d
       TerminatingSig{}   -> forbidden decl
       TotalSig{}         -> forbidden decl
       PartialSig{}       -> forbidden decl
+      CoinductiveSig{}   -> forbidden decl
       CompleteMatchSig{} -> forbidden decl
     DefD x d@(DefaultDecl{defd_modifiers = mods'}) ->
       pure $ DefD x (d { defd_modifiers = mods ++ mods' })
