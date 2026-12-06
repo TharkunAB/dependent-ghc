@@ -5312,7 +5312,7 @@ publishCompiledWithGuard owner cct = do
         mb_guard <- if any (\(CompiledCoreRow _ r) -> rhsHasCallbackGuard r) rows
           then Just . Left <$> allocateCallbackGuard term kind_binders instantiate domains
           else if any (\(CompiledCoreRow _ r) -> rhsHasPredicateGuard r) rows
-          then Just . Right <$> publishBooleanSelector owner inst_res
+          then Just . Right <$> publishBooleanSelector owner kind_binders quantifiers inst_res
           else pure Nothing
         built <- forM rows $ \(CompiledCoreRow patterns rhs) -> do
           (lhs_pats, scoped) <- publishPats instantiate [] patterns
@@ -5332,7 +5332,7 @@ publishCompiledWithGuard owner cct = do
             let mk_br (vars, lhs_pats, fields, rhs) fam =
                   let rhs_ty = case rhs of
                         RhsGuard (PredicateGuard pr) nr yr ->
-                          mkTyConApp select (map (translateRhs fam projs instantiate fields) [pr, nr, yr])
+                          mkTyConApp select (q_tys ++ map (translateRhs fam projs instantiate fields) [pr, nr, yr])
                         _ -> translateRhs fam projs instantiate fields rhs
                   in mkCoAxBranch vars [] [] (q_tys ++ lhs_pats) rhs_ty (map (const Nominal) vars) loc
             table <- makeSourceFamily term hdr inst_res (map mk_br built)
@@ -5410,16 +5410,22 @@ translateRhs family (fst_tc, snd_tc) instantiate fields = go
     go (RhsTupleProj side l r)    = let il = instantiate l in mkTyConApp (pickLR side (fst_tc, snd_tc)) [il, il, go r]
     go RhsGuard{}                 = panic "translateRhs: nested RhsGuard"
 
-publishBooleanSelector :: Id -> Type -> TcM TyCon
-publishBooleanSelector owner result = do
+-- | Synthesize the private @#guard:@ Boolean selector companion closed family,
+-- quantifying any outer type variables of the owning function.
+publishBooleanSelector :: Id -> [TyConBinder] -> [TyVar] -> Type -> TcM TyCon
+publishBooleanSelector owner kind_binders quantifiers result = do
     let term = idName owner; loc = nameSrcSpan term
+        q_tys = mkTyVarTys quantifiers
     binders <- traverse (uncurry freshSysTyVar) [("test", boolTy), ("no", result), ("yes", result)]
     no <- freshSysTyVar "no" result; yes <- freshSysTyVar "yes" result
     name <- newImplicitBinder term filterGuardOcc
     axiom <- newImplicitBinder name mkInstTyCoOcc
-    let choose con sel _ = mkCoAxBranch [no, yes] [] [] (mkTyConTy (promoteDataCon con) : mkTyVarTys [no, yes])
-                             (mkTyVarTy sel) [Nominal, Nominal] loc
-    pure (buildSourceFamily name axiom (mkAnonTyConBinders binders) result [choose falseDataCon no, choose trueDataCon yes])
+    let br_tvs = quantifiers ++ [no, yes]
+        choose con sel _ = mkCoAxBranch br_tvs [] []
+                             (q_tys ++ (mkTyConTy (promoteDataCon con) : mkTyVarTys [no, yes]))
+                             (mkTyVarTy sel) (map (const Nominal) br_tvs) loc
+    pure (buildSourceFamily name axiom (kind_binders ++ mkAnonTyConBinders binders) result
+            [choose falseDataCon no, choose trueDataCon yes])
 
 makeSourceFamily :: Name -> [TyConBinder] -> Kind -> [TyCon -> CoAxBranch] -> TcM TyCon
 makeSourceFamily = makeSourceFamilyWithOcc mkSourceTableOcc
@@ -5566,7 +5572,7 @@ matchesCompiledTable table mb_guard cct = isJust $ do
           patToTy (PatCon dc c_as cs) =
             mkPromotedDataConApp dc . (map inst c_as ++) <$> traverse patToTy cs
           rhsToTy (RhsGuard (PredicateGuard pr) nr yr) | Just sel <- mb_sel =
-            mkTyConApp sel (map (translateRhs fam projs inst f_map) [pr, nr, yr])
+            mkTyConApp sel (mkTyVarTys params ++ map (translateRhs fam projs inst f_map) [pr, nr, yr])
           rhsToTy r = translateRhs fam projs inst f_map r
       guard (null (coAxBranchCoVars branch) && equalLength params telescope && equalLength ids fields &&
              eqTypes (map (inst . varType) ids) (map varType fields))
