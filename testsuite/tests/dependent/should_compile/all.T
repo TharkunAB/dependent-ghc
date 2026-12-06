@@ -934,3 +934,7 @@ test('RetainedConGivenEvBind', normal, compile, ['-O0 -dcore-lint -dstg-lint'])
 test('RetainedConGivenEvBindO2',
      [only_ways(['normal']), extra_files(['RetainedConGivenEvBind.hs'])],
      multimod_compile, ['RetainedConGivenEvBind', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('RetainedSumForeachPayload', normal, compile, ['-O0 -dcore-lint -dstg-lint'])
+test('RetainedSumForeachPayloadO2',
+     [only_ways(['normal']), extra_files(['RetainedSumForeachPayload.hs'])],
+     multimod_compile, ['RetainedSumForeachPayload', '-v0 -O2 -dcore-lint -dstg-lint'])
