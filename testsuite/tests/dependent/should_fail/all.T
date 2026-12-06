@@ -1189,3 +1189,6 @@ test('RetainedRefineWrongFieldEqn',
      [extra_files(['../should_compile/RetainedFieldTableLib.hs'])],
      multimod_compile_fail, ['RetainedRefineWrongFieldEqn', '-v0 -dcore-lint'])
 test('RetainedRefineUnsupported', normal, compile_fail, [''])
+test('CaseBranchTypeAnnFail',
+     [extra_files(['../should_compile/RetainedFieldTableLib.hs'])],
+     multimod_compile_fail, ['CaseBranchTypeAnnFail', '-v0 -dcore-lint'])
