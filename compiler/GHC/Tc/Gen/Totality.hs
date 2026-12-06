@@ -102,6 +102,7 @@ import GHC.Driver.DynFlags
   , gopt
   , gopt_unset
   , initPromotionTickContext
+  , targetPlatform
   , wopt
   , wopt_set
   )
@@ -114,6 +115,7 @@ import GHC.HsToCore.Monad (initDs)
 import GHC.HsToCore.Pmc.Ppr (pprUncovered)
 import GHC.HsToCore.Pmc.Utils (exhaustive)
 import GHC.HsToCore.Types (DsGblEnv (..))
+import GHC.Platform (platformWordSizeInBits)
 import GHC.Tc.Gen.CallbackSubterms (callbackSubtermSummary)
 import GHC.Tc.Gen.SourceTable (sourceRuleOwners)
 import GHC.Tc.Gen.SizeChange
@@ -144,7 +146,7 @@ import GHC.Types.Id
   , isClassOpId_maybe, isDFunId, isDataConId_maybe, isDataConWorkId_maybe
   , isDataConWrapId_maybe, isDeadEndId, isFCallId, isJoinId, isPrimOpId_maybe, realIdUnfolding )
 import GHC.Types.InlinePragma (isNeverActive)
-import GHC.Types.Literal (Literal (LitString))
+import GHC.Types.Literal (LitNumType (..), Literal (LitNumber, LitString))
 import GHC.Types.Name
   ( Name
   , getOccName
@@ -872,6 +874,7 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
                   in extendNameEnvList acc new_entries
             ctx      = ClassifyCtx
               { cc_this_mod  = this_mod
+              , cc_word_bits = platformWordSizeInBits (targetPlatform dflags)
               , cc_fam_envs  = fam_envs
               , cc_non_pos   = non_pos_fn
               , cc_same_scc  = same_scc_fn
@@ -2096,6 +2099,8 @@ occurrenceSpan nm bind = case sortBy leftmost_smallest (go bind) of
 -- | Context for the classification of the units of a module.
 data ClassifyCtx = ClassifyCtx
   { cc_this_mod :: !Module
+  , cc_word_bits :: !Int
+    -- ^ Target machine word size in bits for unchecked shift range checks.
   , cc_callback_summary :: Name -> Maybe CallbackSubtermSummary
     -- ^ Locally checked callback flow, independent of the totality verdict.
   , cc_fam_envs :: !FamInstEnvs
@@ -2960,6 +2965,14 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
       , arg : rest <- filter isValArg rest_args
       , isTotalComparisonExpr arg
       = walkExpr env arg `andOut` foldMap (walkExpr env) rest
+
+      -- Division, remainder, unchecked shifts, and chr# are total when a
+      -- literal argument satisfies the safety precondition of the primop.
+      -- See Note [Total primitive operations].
+      | Just op <- isPrimOpId_maybe v
+      , not (hasUntrustedRule v)
+      , isSafeLiteralPrimOpApp (cc_word_bits ctx) op val_args
+      = foldMap (walkExpr env) args
 
       -- String-literal unpacking helpers are total only when applied to a
       -- static string literal and not rewritten by an untrusted rule.
@@ -4128,10 +4141,43 @@ splitNodeParams = go emptyVarSet
     isEqAlt (DataAlt _) = True
     isEqAlt (LitAlt _)  = False
 
+{- Note [Total primitive operations]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+'isTotalPrimOp' is the explicit allowlist of primitive operations that are
+always memory-safe, non-trapping, and terminating for every well-typed input.
+'isSafeLiteralPrimOpApp' adds local rules for primitive operations that are
+safe only when a literal argument satisfies a specific precondition:
+
+  * Signed division and remainder (@quotInt#@, @remInt#@, @quotRemInt#@, and
+    fixed-width signed forms): total when the divisor is a literal other than
+    @0@ and @-1@. Division by @0@ traps, and signed @minBound / (-1)@ traps
+    on overflow.
+  * Unsigned single-word division and remainder (@quotWord#@, @remWord#@,
+    @quotRemWord#@, and fixed-width unsigned forms): total when the divisor is
+    a non-zero literal. @quotRemWord2#@ stays excluded because it traps unless
+    the high word is smaller than the divisor.
+  * Unchecked shifts (@uncheckedShiftL#@, @uncheckedIShiftRA#@, and siblings):
+    total only when the shift count is a literal in @[0 .. width - 1]@ for the
+    operand bit width (using the target platform word size for @Int#@ and
+    @Word#@). Out-of-range shifts have undefined behaviour and produce poison
+    on the LLVM backend, so variable or out-of-range shifts stay excluded.
+  * @chr#@: total only when the argument is a literal in @[0 .. 0x10FFFF]@,
+    matching the valid Unicode scalar range of 'Char#'. Arbitrary @Int#@
+    arguments stay excluded.
+
+Operations that remain excluded from 'isTotalPrimOp':
+  * Operations that dereference or fabricate addresses (@addrToAny#@,
+    @anyToAddr#@, @remAddr#@, @int2Addr#@) or forge tags (@tagToEnum#@, except
+    the @Bool@ comparison rule in 'walkHead').
+  * Mutable-reference and STM operations (@newMutVar#@, @readMutVar#@,
+    @writeMutVar#@, @newTVar#@, @readTVar#@, @writeTVar#@): higher-order
+    mutable cells encode Landin's knot (non-termination without syntactic
+    recursion or non-positive datatypes), and @readTVar#@/@writeTVar#@ abort
+    in the RTS if called outside @atomically#@.
+-}
+
 -- | Explicit allowlist of pure, memory-safe, non-trapping primitive operations.
--- Operations that can trap (integer division/remainder, unchecked shifts),
--- dereference or fabricate addresses (@addrToAny#@, @anyToAddr#@, @remAddr#@,
--- @int2Addr#@), or forge tags (@tagToEnum#@) are excluded.
+-- See Note [Total primitive operations].
 isTotalPrimOp :: PrimOp -> Bool
 isTotalPrimOp op = case op of
   -- Char comparisons and ord#
@@ -4219,7 +4265,81 @@ isTotalPrimOp op = case op of
   CastDoubleToWord64Op -> True; CastWord64ToDoubleOp -> True
   -- Tag inspection (never tagToEnum#)
   DataToTagSmallOp -> True; DataToTagLargeOp -> True
+  -- Array length header reads (no indexing, cannot fail or diverge)
+  SizeofArrayOp -> True; SizeofMutableArrayOp -> True
+  SizeofSmallArrayOp -> True; SizeofSmallMutableArrayOp -> True
+  GetSizeofSmallMutableArrayOp -> True
+  SizeofByteArrayOp -> True; SizeofMutableByteArrayOp -> True
+  GetSizeofMutableByteArrayOp -> True
   _ -> False
+
+-- | Check whether a conditionally safe primitive operation is applied to a
+-- literal argument that satisfies its safety precondition.
+-- See Note [Total primitive operations].
+isSafeLiteralPrimOpApp :: Int -> PrimOp -> [CoreExpr] -> Bool
+isSafeLiteralPrimOpApp word_bits op val_args = case (op, val_args) of
+  (ChrOp, [arg])
+    | Just c <- litNumArg LitNumInt arg -> c >= 0 && c <= 0x10FFFF
+  (_, [_, divisor])
+    | Just (nt, is_signed) <- safeDivisorPrimOp op
+    , Just d <- litNumArg nt divisor ->
+        d /= 0 && (not is_signed || d /= (-1))
+  (_, [_, shift_amt])
+    | Just width <- safeShiftWidth word_bits op
+    , Just n <- litNumArg LitNumInt shift_amt ->
+        n >= 0 && n < fromIntegral width
+  _ -> False
+  where
+    stripTicks (Tick _ inner) = stripTicks inner
+    stripTicks other          = other
+
+    litNumArg expected e = case stripTicks e of
+      Lit (LitNumber nt n) | nt == expected -> Just n
+      _                                     -> Nothing
+
+    safeDivisorPrimOp p = case p of
+      IntQuotOp       -> Just (LitNumInt, True)
+      IntRemOp        -> Just (LitNumInt, True)
+      IntQuotRemOp    -> Just (LitNumInt, True)
+      Int8QuotOp      -> Just (LitNumInt8, True)
+      Int8RemOp       -> Just (LitNumInt8, True)
+      Int8QuotRemOp   -> Just (LitNumInt8, True)
+      Int16QuotOp     -> Just (LitNumInt16, True)
+      Int16RemOp      -> Just (LitNumInt16, True)
+      Int16QuotRemOp  -> Just (LitNumInt16, True)
+      Int32QuotOp     -> Just (LitNumInt32, True)
+      Int32RemOp      -> Just (LitNumInt32, True)
+      Int32QuotRemOp  -> Just (LitNumInt32, True)
+      Int64QuotOp     -> Just (LitNumInt64, True)
+      Int64RemOp      -> Just (LitNumInt64, True)
+      WordQuotOp      -> Just (LitNumWord, False)
+      WordRemOp       -> Just (LitNumWord, False)
+      WordQuotRemOp   -> Just (LitNumWord, False)
+      Word8QuotOp     -> Just (LitNumWord8, False)
+      Word8RemOp      -> Just (LitNumWord8, False)
+      Word8QuotRemOp  -> Just (LitNumWord8, False)
+      Word16QuotOp    -> Just (LitNumWord16, False)
+      Word16RemOp     -> Just (LitNumWord16, False)
+      Word16QuotRemOp -> Just (LitNumWord16, False)
+      Word32QuotOp    -> Just (LitNumWord32, False)
+      Word32RemOp     -> Just (LitNumWord32, False)
+      Word32QuotRemOp -> Just (LitNumWord32, False)
+      Word64QuotOp    -> Just (LitNumWord64, False)
+      Word64RemOp     -> Just (LitNumWord64, False)
+      _               -> Nothing
+
+    safeShiftWidth wb p = case p of
+      Int8SllOp   -> Just 8;  Int8SraOp   -> Just 8;  Int8SrlOp   -> Just 8
+      Word8SllOp  -> Just 8;  Word8SrlOp  -> Just 8
+      Int16SllOp  -> Just 16; Int16SraOp  -> Just 16; Int16SrlOp  -> Just 16
+      Word16SllOp -> Just 16; Word16SrlOp -> Just 16
+      Int32SllOp  -> Just 32; Int32SraOp  -> Just 32; Int32SrlOp  -> Just 32
+      Word32SllOp -> Just 32; Word32SrlOp -> Just 32
+      Int64SllOp  -> Just 64; Int64SraOp  -> Just 64; Int64SrlOp  -> Just 64
+      Word64SllOp -> Just 64; Word64SrlOp -> Just 64
+      IntSllOp    -> Just wb; IntSraOp    -> Just wb; IntSrlOp    -> Just wb
+      WordSllOp   -> Just wb; WordSrlOp   -> Just wb
+      _           -> Nothing
 
 {- Note [Memoised non-positive coercion reachability]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
