@@ -82,14 +82,16 @@ import GHC.Types.InlinePragma
 import GHC.Types.Tickish
 import GHC.Types.SrcLoc
 import GHC.Types.SourceText
-import GHC.Types.Var( VarBndr(..), DepFunTyFlag(..), ForAllTyFlag(..), binderVar, binderFlag, visArgTypeLike, isSpecifiedForAllTyFlag )
+import GHC.Types.Var( VarBndr(..), DepFunTyFlag(..), ForAllTyFlag(..), binderVar, binderFlag, visArgTypeLike, invisArgTypeLike, isSpecifiedForAllTyFlag )
 
 import GHC.Unit.Module
 import GHC.Unit.Module.Warnings
 
 import GHC.Core.TyCon ( Role (..), Injectivity(..), tyConBndrVisForAllTyFlag )
 import GHC.Core.DataCon (SrcStrictness(..), SrcUnpackedness(..), interleaveAt)
-import GHC.Core.PatSyn (foldPatSynArgs, splitPatSynUniversals)
+import GHC.Core.PatSyn
+  ( PatSynLateStep(..), foldPatSynSteps
+  , splitPatSynExistentials, splitPatSynProvided, splitPatSynUniversals )
 import GHC.Stg.EnforceEpt.TagSig
 import GHC.Parser.Annotation (noLocA, noAnn)
 import GHC.Hs.Extension ( GhcPass, GhcRn, GhcTc )
@@ -277,7 +279,7 @@ data IfaceDecl
                   ifPatArgs       :: [IfaceType],
                   ifPatTy         :: IfaceType,
                   ifFieldLabels   :: [FieldLabel],
-                  ifPatLateBndrGroups :: [(Int, Int)] }
+                  ifPatLateSteps  :: [PatSynLateStep] }
 
 -- See also 'ClassBody'
 data IfaceClassBody
@@ -1664,7 +1666,7 @@ pprIfaceDecl _ (IfacePatSyn { ifName = name,
                               ifPatUnivBndrs = univ_bndrs, ifPatExBndrs = ex_bndrs,
                               ifPatProvCtxt = prov_ctxt, ifPatReqCtxt = req_ctxt,
                               ifPatArgs = arg_tys, ifFieldLabels = pat_fldlbls,
-                              ifPatTy = pat_ty, ifPatLateBndrGroups = late_groups} )
+                              ifPatTy = pat_ty, ifPatLateSteps = late_steps} )
   = sdocWithContext mk_msg
   where
     pat_keywrd = text "pattern"
@@ -1680,20 +1682,24 @@ pprIfaceDecl _ (IfacePatSyn { ifName = name,
                               , pprIfaceContextArr req_ctxt
                               , ppWhen insert_empty_ctxt $ parens empty <+> darrow
                               , ex_msg
-                              , pprIfaceContextArr prov_ctxt
-                              , pprIfaceType $ foldPatSynArgs
+                              , pprIfaceContextArr early_prov
+                              , pprIfaceType $ foldPatSynSteps
                                   (flip (foldr (IfaceFunTy visArgTypeLike ifaceUnmatchable many_ty)))
                                   (flip (foldr (IfaceForAllTy ifaceUnmatchable)))
-                                  late_groups arg_tys late_bndrs pat_ty ])
+                                  (flip (foldr (IfaceForAllTy ifaceUnmatchable)))
+                                  (flip (foldr (IfaceFunTy invisArgTypeLike ifaceUnmatchable many_ty)))
+                                  late_steps arg_tys late_univs late_ex late_prov pat_ty ])
         pat_body = braces $ sep $ punctuate comma $ map ppr pat_fldlbls
-        (early_bndrs, late_bndrs) = splitPatSynUniversals late_groups univ_bndrs
+        (early_univs, late_univs) = splitPatSynUniversals   late_steps univ_bndrs
+        (early_ex,    late_ex)    = splitPatSynExistentials late_steps ex_bndrs
+        (early_prov,  late_prov)  = splitPatSynProvided     late_steps prov_ctxt
         univ_msg = pprUserIfaceForAllWithMatchability $
-                     map (ifaceUnmatchable,) early_bndrs
+                     map (ifaceUnmatchable,) early_univs
         ex_msg   = pprUserIfaceForAllWithMatchability $
-                     map (ifaceUnmatchable,) ex_bndrs
+                     map (ifaceUnmatchable,) early_ex
 
         insert_empty_ctxt = null req_ctxt
-            && not (null prov_ctxt && isEmpty sdocCtx ex_msg)
+            && not (null early_prov && isEmpty sdocCtx ex_msg)
 
 pprIfaceDecl ss (IfaceId { ifName = var, ifType = ty,
                               ifIdDetails = details, ifIdInfo = info

@@ -29,6 +29,12 @@ $( [d|
     pattern LateSpliced :: Int -> forall a -> a -> Late a
     pattern LateSpliced n a x = MkLate a n x
 
+    pattern LateCtxSpliced :: Int -> forall a -> Show a => a -> LateCtx a
+    pattern LateCtxSpliced n a x = MkLateCtx a n x
+
+    pattern LateExCtxSpliced :: Int -> forall a -> Show a => a -> LateShowBox
+    pattern LateExCtxSpliced n a x = MkLateShowBox a n x
+
     pattern HigherSpliced :: (forall a -> a -> a) -> (forall a -> a -> a)
     pattern HigherSpliced f = f
   |] )
@@ -37,10 +43,14 @@ $( [d|
 $(do PatSynI _ qTy <- reify 'QLib
      PatSynI _ bTy <- reify 'BothNoReqLib
      PatSynI _ lateTy <- reify 'LateLib
+     PatSynI _ lateCtxTy <- reify 'LateCtxLib
+     PatSynI _ lateExCtxTy <- reify 'LateExCtxLib
      PatSynI _ higherTy <- reify 'HigherLib
      let qName = mkName "QReified"
          bName = mkName "BothNoReqReified"
          lateName = mkName "LateReified"
+         lateCtxName = mkName "LateCtxReified"
+         lateExCtxName = mkName "LateExCtxReified"
          higherName = mkName "HigherReified"
          a = mkName "a"
          b = mkName "b"
@@ -55,6 +65,10 @@ $(do PatSynI _ qTy <- reify 'QLib
        , PatSynD bName (PrefixPatSyn [a, b, x, y]) ImplBidir (ConP 'MkPair [] [VarP a, VarP b, VarP x, VarP y])
        , PatSynSigD lateName lateTy
        , PatSynD lateName (PrefixPatSyn [n, a, x]) ImplBidir (ConP 'MkLate [] [VarP a, VarP n, VarP x])
+       , PatSynSigD lateCtxName lateCtxTy
+       , PatSynD lateCtxName (PrefixPatSyn [n, a, x]) ImplBidir (ConP 'MkLateCtx [] [VarP a, VarP n, VarP x])
+       , PatSynSigD lateExCtxName lateExCtxTy
+       , PatSynD lateExCtxName (PrefixPatSyn [n, a, x]) ImplBidir (ConP 'MkLateShowBox [] [VarP a, VarP n, VarP x])
        , PatSynSigD higherName higherTy
        , PatSynD higherName (PrefixPatSyn [x]) ImplBidir (VarP x)
        ])
@@ -74,6 +88,12 @@ useBothReified (BothNoReqReified Int _ n y) = show n ++ ":" ++ show y
 useLate :: Late Bool -> (Int, Bool)
 useLate (LateReified n Bool x) = (n, x)
 
+useLateCtx :: LateCtx a -> (Int, String)
+useLateCtx (LateCtxReified n _ x) = (n, show x)
+
+useLateExCtx :: LateShowBox -> (Int, String)
+useLateExCtx (LateExCtxReified n _ x) = (n, show x)
+
 useHigher :: (forall a -> a -> a) -> Bool
 useHigher (HigherReified f) = f Bool True
 
@@ -89,4 +109,6 @@ main = do
   putStrLn (useBoth (BothNoReqSpliced Int Bool 3 True))
   putStrLn (useBothReified (BothNoReqReified Int Char 4 'z'))
   print (useLate (LateSpliced 12 Bool True))
+  print (useLateCtx (LateCtxSpliced 13 Bool False))
+  print (useLateExCtx (LateExCtxSpliced 14 Char 'x'))
   print (useHigher (HigherSpliced (\_ x -> x)))

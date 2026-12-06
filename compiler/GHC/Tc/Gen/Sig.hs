@@ -15,6 +15,7 @@ module GHC.Tc.Gen.Sig(
        lhsSigWcTypeContextSpan, lhsSigTypeContextSpan,
 
        tcTySigs, tcUserTypeSig, completeSigFromId,
+       splitPatSynLateItemsWith,
        tcInstSig,
 
        TcPragEnv, emptyPragEnv, lookupPragEnv, extendPragEnv,
@@ -467,7 +468,7 @@ tcPatSynSig name sig_ty
        -- Now do validity checking
        ; checkValidType ctxt $
          build_patsyn_type implicit_bndrs univ_bndrs req ex_bndrs prov body_ty
-       ; (late_bndrs, body_ty) <- splitPatSynLateForAlls name hs_body_ty body_ty
+       ; (late_items, body_ty) <- splitPatSynLateItems name hs_body_ty body_ty
        -- See Note [Existential types in pattern synonym types].
 
        -- Neither argument types nor the return type may be representation polymorphic.
@@ -499,7 +500,8 @@ tcPatSynSig name sig_ty
                 , patsig_req            = req
                 , patsig_ex_bndrs       = ex_bndrs
                 , patsig_prov           = prov
-                , patsig_late_bndrs     = late_bndrs
+                , patsig_late_items     = late_items
+                , patsig_hs_body_ty     = hs_body_ty
                 , patsig_body_ty        = body_ty } }
   where
     ctxt = PatSynCtxt name
@@ -520,28 +522,42 @@ tcPatSynSig name sig_ty
     mk_naked_phi_ty :: [TcPredType] -> TcType -> TcType
     mk_naked_phi_ty theta body = foldr (mkNakedFunTy unmatchableDataConTy invisArgTypeLike) body theta
 
--- | Remove late forall groups from the value spine and keep their positions.
--- Use the surface signature to distinguish groups from higher-rank results.
+-- | Remove late forall groups and contexts from the value spine and keep
+-- their source order. Use the surface signature to distinguish late groups
+-- from parenthesized higher-rank results.
 -- See Note [Visible forall in pattern synonyms] in GHC.Tc.TyCl.PatSyn.
-splitPatSynLateForAlls :: Name -> LHsType GhcRn -> Type
-                       -> TcM ([(Int, [TyVarBinder])], Type)
-splitPatSynLateForAlls name hs_body_ty body_ty
-  | late_context = reject (text "A context cannot follow a value argument in an interleaved signature.")
-  | otherwise    = go 0 groups body_ty
+splitPatSynLateItems :: Name -> LHsType GhcRn -> Type
+                     -> TcM ([TcPatSynLateItem], Type)
+splitPatSynLateItems name hs_body_ty body_ty =
+  splitPatSynLateItemsWith name (fst (patSynLateItems hs_body_ty)) body_ty
+
+-- | Split a checked list of syntactic late items out of a pattern synonym
+-- body type.
+splitPatSynLateItemsWith
+  :: Name -> [(Int, HsPatSynLateItem GhcRn)] -> Type
+  -> TcM ([TcPatSynLateItem], Type)
+splitPatSynLateItemsWith name raw_items body_ty = go 0 raw_items body_ty
   where
-    (late_context, groups) = patSynLateForAlls hs_body_ty
     reject :: SDoc -> TcM a
     reject = failWithTc . TcRnPatSynInterleavedVisForAll name body_ty
 
     go _ [] ty = pure ([], ty)
-    go previous ((position, teles) : later) ty
-      | Right (mas, args, rest) <- tcSplitFunTysN count ty = do
-          (tvs, suffix) <- take_binders (concatMap hsForAllTelescopeBndrs teles) rest
-          (groups', result) <- go position later suffix
-          pure ((count, tvs) : groups', mkScaledFunTys (zip mas args) result)
-      | otherwise = reject (text "A late type binder must follow ordinary value arguments.")
+    go previous ((position, item) : later) ty
+      | Right (mas, args, rest) <- tcSplitFunTysN val_count ty = do
+          (step_items, suffix) <- take_item item rest
+          (items', result) <- go position later suffix
+          let prefix = [TcPatSynLateVal val_count | val_count > 0]
+          pure (prefix ++ step_items ++ items', mkScaledFunTys (zip mas args) result)
+      | otherwise = reject (text "A late type binder or context must follow ordinary value arguments.")
       where
-        count = position - previous
+        val_count = position - previous
+
+    take_item (HsPatSynLateForAll tele) ty = do
+      (tvs, suffix) <- take_binders (hsForAllTelescopeBndrs tele) ty
+      pure ([TcPatSynLateForAll tvs | not (null tvs)], suffix)
+    take_item (HsPatSynLateContext (L _ (HsContext _ ctxt))) ty = do
+      (preds, suffix) <- take_preds (length ctxt) ty
+      pure ([TcPatSynLateContext preds | not (null preds)], suffix)
 
     take_binders [] ty = pure ([], ty)
     take_binders (_ : more) ty
@@ -551,6 +567,12 @@ splitPatSynLateForAlls name hs_body_ty body_ty
           pure (bndr : bndrs, body)
       | otherwise = reject (text "Each late type binder must have unmatchable quantification.")
 
+    take_preds 0 ty = pure ([], ty)
+    take_preds k ty
+      | Just (pred_ty, rest) <- tcSplitPredFunTy_maybe ty = do
+          (preds, body) <- take_preds (k - 1) rest
+          pure (pred_ty : preds, body)
+      | otherwise = reject (text "A late context must precede ordinary value arguments or the result.")
 {- Note [Existential types in pattern synonym types]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 Pattern synonyms permit first-class existential types (`exists a. ty` and

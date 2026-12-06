@@ -294,7 +294,7 @@ mkDataConStupidTheta tycon arg_tys univ_tvs
 
 ------------------------------------------------------
 buildPatSyn :: Name -> Bool
-            -> [(Int, Int)]               -- ^ Value and universal binder counts per suffix group
+            -> [PatSynLateStep]           -- ^ Source-order steps for interleaved late groups
             -> PatSynMatcher -> PatSynBuilder
             -> ([TyVarBinder], ThetaType) -- ^ Univ and req
             -> ([TyVarBinder], ThetaType) -- ^ Ex and prov
@@ -303,7 +303,7 @@ buildPatSyn :: Name -> Bool
             -> [FieldLabel]               -- ^ Field labels for
                                           --   a record pattern synonym
             -> PatSyn
-buildPatSyn src_name declared_infix late_groups matcher@(_, matcher_ty,_) builder
+buildPatSyn src_name declared_infix late_steps matcher@(_, matcher_ty,_) builder
             (univ_tvs, req_theta) (ex_tvs, prov_theta) arg_tys
             pat_ty field_labels
   = -- The assertion checks that the matcher is
@@ -321,7 +321,7 @@ buildPatSyn src_name declared_infix late_groups matcher@(_, matcher_ty,_) builde
                     , ppr prov_theta <+> twiddle <+> ppr prov_theta1
                     , ppr req_theta <+> twiddle <+> ppr req_theta1
                     , ppr arg_tys <+> twiddle <+> ppr arg_tys1]) $
-    mkPatSyn src_name declared_infix late_groups
+    mkPatSyn src_name declared_infix late_steps
              (univ_tvs, req_theta) (ex_tvs, prov_theta)
              arg_tys pat_ty
              matcher builder field_labels

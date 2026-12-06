@@ -1428,8 +1428,10 @@ synifyMultRec boundTvs t = HsModifiedFunArr noExtField mods (HsStandardArr noExt
 synifyPatSynType :: PatSyn -> LHsType GhcRn
 synifyPatSynType ps =
   let (univ_tvbs, req_theta, ex_tvbs, prov_theta, arg_tys, res_ty) = patSynSigBndr ps
-      late_groups = psLateBndrGroups ps
-      (early_tvbs, late_tvbs) = splitPatSynUniversals late_groups univ_tvbs
+      late_steps = psLateSteps ps
+      (early_tvbs, late_tvbs) = splitPatSynUniversals   late_steps univ_tvbs
+      (early_ex,   late_ex)   = splitPatSynExistentials late_steps ex_tvbs
+      (early_prov, late_prov) = splitPatSynProvided     late_steps prov_theta
 
 {- Recall that pattern synonyms have both "required" and "provided" constraints,
 e.g.
@@ -1460,28 +1462,28 @@ Remarks:
 
 
       -- Add an explicit "() => ..." when req_theta is empty but there are
-      -- existential variables or provided constraints.
+      -- early existential variables or early provided constraints.
       req_theta'
         | null req_theta
-        , not (null prov_theta && null ex_tvbs) =
+        , not (null early_prov && null early_ex) =
             [unitTy]
         | otherwise = req_theta
       univ_tvs = mkVarSet $ binderVars early_tvbs
-      ex_tvs = mkVarSet $ binderVars ex_tvbs
+      ex_tvs = mkVarSet $ binderVars early_ex
 
 
    in synifyPatSynForAll
-        ex_tvs    -- consider the ex_tvs non-free, so that we don't quantify over them here
+        ex_tvs     -- consider the early ex_tvs non-free, so that we don't quantify over them here
         early_tvbs -- quantify over the universals before the value arguments
         req_theta'
         ( \_ ->
           synifyPatSynForAll
             univ_tvs -- the univ_tvs are already bound
-            ex_tvbs -- quantify only over the existentials
-            prov_theta
+            early_ex -- quantify only over the early existentials
+            early_prov
             (synifyType WithinType)
         )
-        (mkPatSynArgType late_groups (map scaledThing arg_tys) late_tvbs res_ty)
+        (mkPatSynArgType late_steps (map scaledThing arg_tys) late_tvbs late_ex late_prov res_ty)
   where
     to_invis_bndr :: TyVarBinder -> Maybe InvisTVBinder
     to_invis_bndr (Bndr tv (Invisible spec)) = Just (Bndr tv spec)

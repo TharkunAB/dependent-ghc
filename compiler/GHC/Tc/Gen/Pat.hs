@@ -2535,19 +2535,28 @@ tcPatSynPat (L con_span con_name) pat_syn pat_ty penv arg_pats thing_inside
 
         ; traceTc "checkConstraints {" Outputable.empty
         ; prov_dicts' <- newEvVars prov_theta'
-        ; (ev_binds, (val_arg_pats', res))
+        ; let late_steps = psLateSteps pat_syn
+              (early_prov_dicts', late_prov_dicts') = splitPatSynProvided late_steps prov_dicts'
+        ; (ev_binds, (val_arg_pats', ordered_binds, res))
              <- -- See Note [Type applications in patterns] (W4)
-                tcConTyArgs tenv penv univ_ty_args                             $
-                checkConstraints (getSkolemInfo skol_info) ex_tvs' prov_dicts' $
-                tcConTyArgs tenv penv ex_ty_args                               $
-                case psLateBndrGroups pat_syn of
-                  [] -> tcConValArgs con_like arg_tys_scaled penv val_arg_pats thing_inside
-                  groups -> do
-                    let ordered = concatMap (\(n, m) -> [ConValueArgs n, ConTypeArgs m]) groups
-                          ++ [ConValueArgs (length arg_tys_scaled - sum (map fst groups))]
-                    (pats, _, result) <- tcOrderedConArgs con_like penv tenv
-                      (getSkolemInfo skol_info) ordered arg_tys_scaled val_arg_pats late_ty_args [] thing_inside
-                    pure (pats, result)
+                tcConTyArgs tenv penv univ_ty_args                                   $
+                checkConstraints (getSkolemInfo skol_info) ex_tvs' early_prov_dicts' $
+                tcConTyArgs tenv penv ex_ty_args                                     $
+                case late_steps of
+                  [] -> do
+                    (pats, result) <- tcConValArgs con_like arg_tys_scaled penv val_arg_pats thing_inside
+                    pure (pats, [], result)
+                  steps -> do
+                    let trailing_vals = length arg_tys_scaled - sum [n | PatSynLateVal n <- steps]
+                        ordered = map step_to_group steps
+                               ++ [ConValueArgs trailing_vals | trailing_vals > 0]
+                        step_to_group (PatSynLateVal n)  = ConValueArgs n
+                        step_to_group (PatSynLateUniv m) = ConTypeArgs m
+                        step_to_group (PatSynLateEx m)   = ConTypeArgs m
+                        step_to_group (PatSynLateProv k) = ConContextArgs k
+                    tcOrderedConArgs con_like penv tenv
+                      (getSkolemInfo skol_info) ordered arg_tys_scaled val_arg_pats
+                      late_ty_args late_prov_dicts' thing_inside
         ; traceTc "checkConstraints }" (ppr ev_binds)
 
         ; let res_pat = ConPat { pat_con   = L con_span $ PatSynCon pat_syn
@@ -2556,7 +2565,7 @@ tcPatSynPat (L con_span con_name) pat_syn pat_ty penv arg_pats thing_inside
                                  { cpt_tvs   = ex_tvs'
                                  , cpt_dicts = prov_dicts'
                                  , cpt_binds = ev_binds
-                                 , cpt_ordered_binds = []
+                                 , cpt_ordered_binds = ordered_binds
                                  , cpt_arg_tys = mkTyVarTys univ_tvs'
                                  , cpt_wrap  = req_wrap
                                  }
@@ -3074,10 +3083,11 @@ zipConPatsBndrs con_like pats
        ; (value_pats, later_pairs) <- zip_groups remaining late groups
        ; return (early_pairs, value_pats, later_pairs) }
   | PatSynCon ps <- con_like
-  , groups@(_ : _) <- psLateBndrGroups ps
-  , let (early, late) = splitPatSynUniversals groups (patSynUnivTyVarBinders ps)
-  = do { (early_pairs, remaining) <- zipPatsBndrs pats (early ++ patSynExTyVarBinders ps)
-       ; (value_pats, later_pairs) <- zip_groups remaining late groups
+  , steps@(_ : _) <- psLateSteps ps
+  , let (early_univ, late_univ) = splitPatSynUniversals   steps (patSynUnivTyVarBinders ps)
+        (early_ex,   late_ex)   = splitPatSynExistentials steps (patSynExTyVarBinders ps)
+  = do { (early_pairs, remaining) <- zipPatsBndrs pats (early_univ ++ early_ex)
+       ; (value_pats, later_pairs) <- zip_steps remaining late_univ late_ex steps
        ; return (early_pairs, value_pats, later_pairs) }
   | otherwise
   = do { (pairs, value_pats) <- zipPatsBndrs pats (conLikeUserTyVarBinders con_like)
@@ -3090,6 +3100,25 @@ zipConPatsBndrs con_like pats
       (pairs, remaining) <- zipPatsBndrs ty_pats this_group
       (values, later) <- zip_groups remaining other_binders groups
       return (value_pats ++ values, (n, pairs) : later)
+
+    zip_steps ps [] [] [] = return (ps, [])
+    zip_steps ps us es (PatSynLateVal n : rest) = do
+      let (value_pats, after) = span_value_pats n ps
+      (more_vals, later) <- zip_steps after us es rest
+      return (value_pats ++ more_vals, later)
+    zip_steps ps us es (PatSynLateUniv m : rest) = do
+      let (this_group, us') = splitAt m us
+      (pairs, after) <- zipPatsBndrs ps this_group
+      (more_vals, later) <- zip_steps after us' es rest
+      return (more_vals, (0, pairs) : later)
+    zip_steps ps us es (PatSynLateEx m : rest) = do
+      let (this_group, es') = splitAt m es
+      (pairs, after) <- zipPatsBndrs ps this_group
+      (more_vals, later) <- zip_steps after us es' rest
+      return (more_vals, (0, pairs) : later)
+    zip_steps ps us es (PatSynLateProv _ : rest) =
+      zip_steps ps us es rest
+    zip_steps _ _ _ [] = panic "zipConPatsBndrs: unplaced late binders"
 
     -- An invalid invisible pattern does not occupy a value field.
     span_value_pats 0 ps = ([], ps)

@@ -955,7 +955,7 @@ depAnalBinds binds_w_dus
 -- written kinds, and pattern-synonym visible forall counts scoped over a
 -- definition.
 type ScopedSignatureBinders =
-  ([Name], [(VisArity, [Name])], Maybe [(VisArity, [Bool])], LocalSignatureKinds, (Int, Int, [(Int, Int)]))
+  ([Name], [(VisArity, [Name])], Maybe [(VisArity, [Bool])], LocalSignatureKinds, (Int, Int, [(Int, [Bool])]))
 
 -- | Unwrap parentheses and top-level type splices in a renamed signature.
 stripParensAndSplice :: LHsType GhcRn -> LHsType GhcRn
@@ -1014,6 +1014,44 @@ mkScopedSigBndrs sigs = \n -> lookupNameEnv env n `orElse` ([], [], Nothing, [],
     get_scoped (L _ (PatSynSig _ names sig_ty))
       = Just (names, (hsScopedTvs sig_ty, [], Nothing, [], patSynSigVisCounts sig_ty))
     get_scoped _ = Nothing
+
+    -- Count visible prefix binders and locate visible suffix binders.
+    -- Each suffix slot records the cumulative count of preceding value arrows
+    -- and, for each visible binder at that position, whether its name appears
+    -- in the syntactic result type (closing over written kind annotations of
+    -- late binders).
+    patSynSigVisCounts :: LHsSigType GhcRn -> (Int, Int, [(Int, [Bool])])
+    patSynSigVisCounts sig_ty =
+      let (_, univ_teles, _, ex_teles, _, body) = splitLHsPatSynSigTy sig_ty
+          (late_items, res_ty) = patSynLateItems body
+          late_teles = [ tele | (_, HsPatSynLateForAll tele) <- late_items ]
+          all_late_bndrs = concatMap hsForAllTelescopeBndrs late_teles
+          res_names = close_written_kinds all_late_bndrs (collect_names res_ty)
+          slots = group_slots
+            [ (n, [ maybe True (`elemNameSet` res_names) (hsLTyVarName b) | b <- bndrs ])
+            | (n, HsPatSynLateForAll (HsForAllVis { hsf_vis_bndrs = bndrs@(_ : _) })) <- late_items
+            ]
+      in (count_vis univ_teles, count_vis ex_teles, slots)
+      where
+        count_vis = sum . map tele_vis
+        tele_vis (HsForAllVis { hsf_vis_bndrs = bndrs }) = length bndrs
+        tele_vis _                                       = 0
+
+        group_slots [] = []
+        group_slots ((n, bs) : (m, bs') : rest)
+          | n == m = group_slots ((n, bs ++ bs') : rest)
+        group_slots (x : rest) = x : group_slots rest
+
+        collect_names :: Data a => a -> NameSet
+        collect_names node
+          | Just nm <- cast node :: Maybe Name = unitNameSet nm
+          | otherwise                          = unionNameSets (gmapQ collect_names node)
+
+        close_written_kinds bndrs names0 = foldr step names0 bndrs
+          where
+            step bndr acc = case hsLTyVarName bndr of
+              Just nm | nm `elemNameSet` acc -> acc `unionNameSet` collect_names bndr
+              _                              -> acc
 
     after_context ty
       | L _ (HsQualTy _ _ body) <- stripParensAndSplice ty = after_context body
@@ -1114,7 +1152,7 @@ makeMiniFixityEnv decls = foldlM add_one_sig emptyMiniFixityEnv decls
 *                                                                      *
 ********************************************************************* -}
 
-rnPatSynBind :: (Name -> ([Name], (Int, Int, [(Int, Int)]))) -- Signature variables and visible binder slots
+rnPatSynBind :: (Name -> ([Name], (Int, Int, [(Int, [Bool])]))) -- Signature variables and visible binder slots
              -> PatSynBind GhcRn GhcPs
              -> RnM (PatSynBind GhcRn GhcRn, [Name], Uses)
 rnPatSynBind sig_fn bind@(PSB { psb_ext = ann_psb
@@ -1242,7 +1280,7 @@ rnPatSynBind sig_fn bind@(PSB { psb_ext = ann_psb
     is_wild_rdr :: RdrName -> Bool
     is_wild_rdr r = occNameFS (rdrNameOcc r) == fsLit "_"
 
-    tag_prefix_args :: Int -> Int -> Int -> [(Int, Int)]
+    tag_prefix_args :: Int -> Int -> Int -> [(Int, [Bool])]
                     -> [LocatedN RdrName] -> [(PatSynLhsArgRole, LocatedN RdrName)]
     tag_prefix_args _ _ _ _ [] = []
     tag_prefix_args n_univ n_ex n_vals slots (lv : lvs)
@@ -1252,9 +1290,10 @@ rnPatSynBind sig_fn bind@(PSB { psb_ext = ann_psb
       = (LhsVisUniv, lv) : tag_prefix_args (n_univ - 1) n_ex n_vals slots lvs
       | n_ex > 0
       = (LhsVisEx, lv) : tag_prefix_args 0 (n_ex - 1) n_vals slots lvs
-      | (pos, count) : rest <- slots, pos == n_vals
-      = (LhsVisUniv, lv) : tag_prefix_args 0 0 n_vals
-          (if count == 1 then rest else (pos, count - 1) : rest) lvs
+      | (pos, is_univ : more) : rest <- slots, pos == n_vals
+      = (if is_univ then LhsVisUniv else LhsVisEx, lv)
+          : tag_prefix_args 0 0 n_vals
+              (if null more then rest else (pos, more) : rest) lvs
       | otherwise
       = (LhsTerm, lv) : tag_prefix_args 0 0 (n_vals + 1) slots lvs
 

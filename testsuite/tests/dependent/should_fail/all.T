@@ -566,7 +566,8 @@ for test_name in ['NativeScopedRigidHeaderAmbiguous', 'NativeScopedRigidHeaderMi
 test('PatSynVisForAllFailTypeNoExt', [grep_errmsg(r'(\[GHC-47007\])', [1])], compile_fail, [''])
 test('PatSynVisForAllFailTypeTerm', [grep_errmsg(r'(\[GHC-70206\])', [1])], compile_fail, [''])
 test('PatSynVisForAllLateAmbiguous', [grep_errmsg(r'(\[GHC-83607\])', [1])], compile_fail, [''])
-test('PatSynVisForAllLateContext', [grep_errmsg(r'(\[GHC-83607\])', [1])], compile_fail, [''])
+test('PatSynVisForAllLateScopeFail', normal, compile_fail, [''])
+test('PatSynVisForAllLateUnboundExFail', normal, compile_fail, [''])
 test('PatSynVisForAllFailDupAt', [grep_errmsg(r'(\[GHC-10498\])', [1])], compile_fail, [''])
 test('PatSynVisForAllFailAtNoExt', [grep_errmsg(r'(\[GHC-78249\])', [1])], compile_fail, [''])
 test('CseListLitFinalCoreRuleFail',

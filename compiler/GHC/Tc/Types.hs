@@ -77,7 +77,7 @@ module GHC.Tc.Types(
         TcSigFun,
         LexicalGivens(..), emptyLexicalGivens,
         TcSigInfo(..), TcIdSig(..),
-        TcCompleteSig(..), TcPartialSig(..), TcPatSynSig(..),
+        TcCompleteSig(..), TcPartialSig(..), TcPatSynSig(..), TcPatSynLateItem(..),
         TcIdSigInst(..), TcPendingTypeCall(..),
         isPartialSig, hasCompleteSig, tcSigInfoName, tcIdSigLoc,
         completeSigPolyId_maybe,

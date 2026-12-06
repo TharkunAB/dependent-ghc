@@ -577,3 +577,10 @@ test('RetainedSortedRefineRunO2',
                    'RetainedSortedRefineRun.hs']),
       use_specs({'stdout': 'RetainedSortedRefineRun.stdout'})],
      multimod_compile_and_run, ['RetainedSortedRefineRun', '-O2 -dcore-lint -dstg-lint'])
+test('PatSynLateSteps',
+     [only_ways(['normal']), extra_files(['PatSynLateStepsLib.hs'])],
+     multimod_compile_and_run, ['PatSynLateSteps', '-O0 -dcore-lint -dstg-lint'])
+test('PatSynLateStepsO2',
+     [only_ways(['normal']), extra_files(['PatSynLateStepsLib.hs', 'PatSynLateSteps.hs']),
+      use_specs({'stdout': 'PatSynLateSteps.stdout'})],
+     multimod_compile_and_run, ['PatSynLateSteps', '-O2 -dcore-lint -dstg-lint'])
