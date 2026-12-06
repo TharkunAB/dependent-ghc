@@ -194,15 +194,19 @@ worker a fresh universal parameter `r`. The worker binds `a` after
 
 The boxed equality class `(a :: k) ~~ (b :: l)` is the built-in case. Its worker is `HEq# :: forall k l (a :: k) (b :: l). forall (ck :: k ~# l). (a |> ck) ~# b => a ~~ b`. Both coercion variables are homogeneous, and the index field depends on the existential `ck`. A superclass selector cannot bind `ck` in its result, so `(~~)` has no ordinary superclass selector (`Note [The HEq# evidence telescope]` in `GHC.Builtin.WiredIn.Types`).
 
-A direct late type variable can also refine an index with a different
-kind. For `At :: foreach (n :: Nat) -> forall (i :: Fin n) -> At n i`,
+A late type variable (or a monotype mentioning a late type variable, such as
+`AtM :: foreach (n :: Nat) -> forall (i :: Fin n) -> AtM n (Just i)`) can also
+refine an index with a different kind. For
+`At :: foreach (n :: Nat) -> forall (i :: Fin n) -> At n i`,
 the worker takes `c :: m ~# n` followed by
-`d :: (j |> Fin c) ~# i`. Both equalities are homogeneous. The
+`d :: (j |> Fin c) ~# i`. For a non-variable right-hand side such as `Just i`,
+the worker casts the right-hand side by the inverse lifted kind coercion,
+`d :: m' ~# (Just i |> sym (Maybe (Fin c)))`. Both equalities are homogeneous. The
 `dcRetainedResultProofs` suffix places both proofs after `n` and
 `i`. The first proof needs a named binder because the second proof
 refers to it. The interface reader regenerates the binders from
 the source EqSpecs. The promoted constructor keeps its source binders
-and source result `At n i`.
+and source result.
 
 Each retained field enters scope over subsequent field types, later `dcTeleBndrs`, and `dcEqSpec` equations in source order. A retained field that determines another type stays boxed in one worker slot so its `Id` preserves `DepFunTy` scope. A strict independent retained field in a positional constructor without result equalities or a post-field telescope can unpack. The source telescope keeps the binder, and the boxer can rebuild its value inside a pattern match. The worker uses `dcr_field_counts` and `dataConRepTeleBndrs` to remap `ctb_after` from source fields to worker slots. See `Note [Unpacked ordinary fields in retained constructors]`. When the user quantifier order differs from datatype parameter order, GHC generates a wrapper that reorders arguments while the worker quantifies in datatype order. Eligible retained constructors with telescopes also promote into type constructors via `promotedRetainedConTelescope` (`dataConHasPromotedRetainedTele` in `GHC.Core.DataCon`), lifting retained fields and post-field equality constraints into promoted `TyCon` binders and closed-family branch coercion binders (`cab_cvs`).
 

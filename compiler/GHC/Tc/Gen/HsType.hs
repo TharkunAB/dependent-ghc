@@ -1399,18 +1399,18 @@ tcCheckRetainedConType :: Bool
                       -> (HsModifiedFunArr GhcRn -> TcM Mult)
                       -> LHsType GhcRn -> TcM ([Maybe Id], [HsSrcBang], TcType)
 tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
-  = go allow_result typeLevelMode
+  = go allow_result emptyNameSet typeLevelMode
   where
     unbanged = HsSrcBang NoSourceText NoSrcUnpack NoSrcStrict
     valid_field_domain ty = not validate_domain || Core.isNativeRetainedGadtFieldType ty
-    go allow mode (L _ (HsParTy _ body)) = go allow mode body
-    go allow mode (L loc (HsForEachTy ann bndrs body))
+    go allow late_names mode (L _ (HsParTy _ body)) = go allow late_names mode body
+    go allow late_names mode (L loc (HsForEachTy ann bndrs body))
       = setSrcSpanA loc $
         do { when (null bndrs) $
                failWithTc $ TcRnRetainedQuantificationError RetainedBinderCount
            ; let vis = hsForEachVisibility ann
-           ; bind_indices allow vis mode bndrs body }
-    go allow mode (L loc (HsFunTy _ mult arg res))
+           ; bind_indices allow late_names vis mode bndrs body }
+    go allow late_names mode (L loc (HsFunTy _ mult arg res))
       = setSrcSpanA loc $
         do { let (arg_ty_hs, arg_bang) = case unLoc arg of
                    XHsType (HsGadtFieldRn field) ->
@@ -1419,28 +1419,29 @@ tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
            ; arg_ty <- tc_check_lhs_type mode arg_ty_hs liftedTypeKind
            ; mult_ty <- tc_field_mult mult
            ; let independent = not (anyFreeVarsOfType isId mult_ty)
-           ; (binders, bangs, body_ty) <- go (allow && independent) mode res
+           ; (binders, bangs, body_ty) <- go (allow && independent) late_names mode res
            ; return (Nothing : binders, arg_bang : bangs,
                      tcMkVisFunTy unmatchableDataConTy mult_ty arg_ty body_ty) }
     -- An erased type binder after a field, invisible (forall b.) or required
     -- (forall b ->). Its kind can mention the fields.
     -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
-    go allow mode (L loc (HsForAllTy { hst_tele = tele, hst_body = body }))
+    go allow late_names mode (L loc (HsForAllTy { hst_tele = tele, hst_body = body }))
       | allow_context
       = setSrcSpanA loc $
         tcExtendIdEnv (nonDetNameEnvElts (mode_indices mode)) $
-        do { (tvbs, (binders, bangs, body_ty)) <- tcTKTelescope mode tele (go allow mode body)
+        do { let late_names' = unionNameSet late_names (mkNameSet (hsForAllTelescopeNames tele))
+           ; (tvbs, (binders, bangs, body_ty)) <- tcTKTelescope mode tele (go allow late_names' mode body)
            ; return (binders, bangs, mkForAllTys tvbs body_ty) }
-    go _ _ (L loc HsForAllTy{}) = quantifier_after_field loc
+    go _ _ _ (L loc HsForAllTy{}) = quantifier_after_field loc
     -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
-    go allow mode (L loc (HsQualTy _ ctxt body))
+    go allow late_names mode (L loc (HsQualTy _ ctxt body))
       | allow_context
       = setSrcSpanA loc $
         do { preds <- mapM (field_predicate mode) (hsc_ctxt (unLoc ctxt))
-           ; (binders, bangs, res_ty) <- go allow mode body
+           ; (binders, bangs, res_ty) <- go allow late_names mode body
            ; return (binders, bangs, tcMkPhiTy preds res_ty) }
-    go _ _ (L loc HsQualTy{})   = quantifier_after_field loc
-    go allow mode body@(L loc _)
+    go _ _ _ (L loc HsQualTy{})   = quantifier_after_field loc
+    go allow late_names mode body@(L loc _)
       = setSrcSpanA loc $
         do { res_ty <- tc_check_lhs_type mode body liftedTypeKind
            -- A kind cast can mention a coercion hole, for example under a
@@ -1450,7 +1451,7 @@ tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
                do { checked <- if validate_domain
                                then liftZonkM $ zonkTcType res_ty
                                else pure res_ty
-                  ; unless (allow && retained_result mode checked) $
+                  ; unless (allow && retained_result late_names mode checked) $
                       failWithTc $ TcRnRetainedQuantificationError (RetainedConstructorResult checked) }
            ; return ([], [], res_ty) }
 
@@ -1462,16 +1463,16 @@ tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
                _ -> setSrcSpanA loc $ failWithTc $
                       TcRnRetainedQuantificationError (RetainedConContextPredicate pred_ty) }
 
-    retained_result mode ty
+    retained_result late_names mode ty
       | Just (_, args) <- tcSplitTyConApp_maybe ty
-      , Just fields <- traverse result_fields (filter (isNothing . getTyVar_maybe) args)
+      , Just fields <- traverse (result_fields late_names mode) (filter (isNothing . getTyVar_maybe) args)
       , let binders = nonDetNameEnvElts (mode_indices mode)
             field_set = mkVarSet (concat fields)
       = sizeVarSet field_set == length binders
         && field_set `subVarSet` mkVarSet binders
       | otherwise = False
 
-    result_fields ty
+    result_fields late_names mode ty
       | Just fields <- retainedResultFields_maybe ty
       , not validate_domain ||
           (all (valid_result_field_domain True . varType) fields && validRetainedResultKind ty)
@@ -1484,6 +1485,14 @@ tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
       | Just fields <- computedResultFields_maybe ty
       , all (valid_result_field_domain False . varType) fields
       = Just fields
+      -- A monotype mentioning a later type binder, such as Just i or FS i.
+      -- Kind transport is validated by validRetainedResultEqSpec.
+      | let fvs = tyCoVarsOfTypeList ty
+      , any (\v -> isTyVar v && getName v `elemNameSet` late_names) fvs
+      , all (\v -> isTyVar v || (isId v && not (isCoVar v) && isLocalId v
+                                 && getName v `elemNameEnv` mode_indices mode)) fvs
+      , isTauTy ty, not (hasCoercionHole ty)
+      = Just []
       | otherwise = Nothing
       where
         valid_result_field_domain allow_tyvar fty
@@ -1491,8 +1500,8 @@ tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
             || Core.isNativeIndexedGadtFieldDomain fty
             || (allow_tyvar && isTyVarTy fty && isNativeOpaqueValueType fty)
 
-    bind_indices allow _ mode [] body = go allow mode body
-    bind_indices allow vis mode (L loc bndr : rest) body
+    bind_indices allow late_names _ mode [] body = go allow late_names mode body
+    bind_indices allow late_names vis mode (L loc bndr : rest) body
       = setSrcSpanA loc $
         let mark_bndr
               | isInvisibleDepFunFlag vis
@@ -1507,7 +1516,7 @@ tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
                      vis'  | isInvisibleDepFunFlag vis, isInferredForEachBndr bndr = DepFunInferred
                            | otherwise = vis
                ; (binders, bangs, body_ty) <- tcExtendTermScopeBinders [index] $
-                                                bind_indices allow vis mode' rest body
+                                                bind_indices allow late_names vis mode' rest body
                ; return (Just index : binders, unbanged : bangs, mkDepFunTyWithVis vis' index body_ty) }
           HsTvb _ () (HsBndrWildCard _) (HsBndrKind _ domain)
             | isInvisibleDepFunFlag vis ->
@@ -1517,18 +1526,18 @@ tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
                        vis'  | isInferredForEachBndr bndr = DepFunInferred
                              | otherwise                 = DepFunInvisible
                  ; (binders, bangs, body_ty) <- tcExtendTermScopeBinders [index] $
-                                                  bind_indices allow vis mode rest body
+                                                  bind_indices allow late_names vis mode rest body
                  ; return (Just index : binders, unbanged : bangs, mkDepFunTyWithVis vis' index body_ty) }
             | otherwise ->
               do { domain_ty <- tc_check_lhs_type mode domain liftedTypeKind
-                 ; (binders, bangs, body_ty) <- bind_indices allow vis mode rest body
+                 ; (binders, bangs, body_ty) <- bind_indices allow late_names vis mode rest body
                  ; return (Nothing : binders, unbanged : bangs, tcMkVisFunTy unmatchableDataConTy ManyTy domain_ty body_ty) }
           HsTvb _ () (HsBndrVar _ (L _ name)) (HsBndrNoKind _) ->
             do { domain_meta <- newFlexiTyVarTy liftedTypeKind
                ; let temp_index = mark_bndr (mkLocalId name ManyTy domain_meta)
                      mode' = mode { mode_indices = extendNameEnv (mode_indices mode) name temp_index }
                ; (binders, bangs, raw_body_ty) <- tcExtendTermScopeBinders [temp_index] $
-                                                    bind_indices allow vis mode' rest body
+                                                    bind_indices allow late_names vis mode' rest body
                ; domain_ty <- liftZonkM (zonkTcType domain_meta)
                ; unless (valid_field_domain domain_ty) $
                    failWithTc $ TcRnRetainedQuantificationError (RetainedUnsupportedDomain domain_ty)

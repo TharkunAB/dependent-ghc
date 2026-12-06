@@ -5,9 +5,10 @@ import Data.Kind (Type)
 
 data Nat = Z | S Nat
 data Fin (n :: Nat) where
-  FS :: Fin n -> Fin (S n)
+  FZ :: forall n. Fin (S n)
 
--- Transport is restricted to a late binder as the full result index.
-type At :: forall (n :: Nat) -> Fin n -> Type
-data At n i where
-  At :: foreach (n :: Nat) -> forall (i :: Fin n) -> At (S n) (FS i)
+-- Transport requires the earlier index refinement to be valid in the telescope;
+-- a closed constant refinement (S Z) unrelated to the retained field is rejected.
+type AtZ :: forall (n :: Nat) -> Fin n -> Type
+data AtZ n i where
+  AtZ :: foreach (m :: Nat) -> forall (i :: Fin (S Z)) -> AtZ (S Z) i

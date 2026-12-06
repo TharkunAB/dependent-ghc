@@ -414,18 +414,22 @@ the kind of that index. For example, the result index here has kind
 
 Write a type pattern at the binder's position. For ``forall a.`` that
 pattern is ``@a``. For a required ``forall a ->`` the pattern is ``a``.
-A result index can also be the late type variable itself when
-earlier result equalities relate the two kinds. For example, the
-result here refines its first index to the retained ``n``. That
-equality relates the kinds of the second index::
+A result index can also be a late type variable or a monotype mentioning
+a late type variable when earlier result equalities relate the two kinds
+by nominal lifting. For example, the result here refines its first index
+to the retained ``n``. That equality relates the kinds of the second
+index::
 
     type At :: forall (n :: Nat) -> Fin n -> Type
     data At n i where
       At :: foreach (n :: Nat) -> forall (i :: Fin n) -> At n i
 
+    type AtM :: forall (n :: Nat) -> Maybe (Fin n) -> Type
+    data AtM n m where
+      AtM :: foreach (n :: Nat) -> forall (i :: Fin n) -> AtM n (Just i)
+
 GHC binds both result proofs after ``n`` and ``i`` in the worker.
-This transport is limited to direct late type variables as result
-indices. The pattern-match checker can miss redundant or inaccessible
+The pattern-match checker can miss redundant or inaccessible
 branches that it could identify with a transported result equality.
 It can also report an incomplete match if that equality would rule
 out a constructor. GHCi inspects the pointer fields of these
