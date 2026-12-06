@@ -844,3 +844,15 @@ test('RetainedResultExplicitForall',
 test('ReifyDataConForEach',
      [req_th, req_interp, req_rts_linker, only_ways(['normal'])],
      compile, ['-O0 -dcore-lint ' + config.ghc_th_way_flags])
+test('UninterpTableIfaceApplyO1',
+     [only_ways(['normal']),
+      extra_files(['UninterpTableIfaceApplyDefs.hs', 'UninterpTableIfaceApplyMid.hs', 'UninterpTableIfaceApplyClient.hs'])],
+     multimod_compile, ['UninterpTableIfaceApplyClient', '-v0 -O1 -dcore-lint -dstg-lint'])
+test('UninterpTableIfaceApplyO2',
+     [only_ways(['normal']),
+      extra_files(['UninterpTableIfaceApplyDefs.hs', 'UninterpTableIfaceApplyMid.hs', 'UninterpTableIfaceApplyClient.hs'])],
+     multimod_compile, ['UninterpTableIfaceApplyClient', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('UninterpTableIfaceApplyExposeO0',
+     [only_ways(['normal']),
+      extra_files(['UninterpTableIfaceApplyDefs.hs', 'UninterpTableIfaceApplyMid.hs', 'UninterpTableIfaceApplyClient.hs'])],
+     multimod_compile, ['UninterpTableIfaceApplyClient', '-v0 -O0 -fexpose-all-unfoldings -fno-omit-interface-pragmas -dcore-lint -dstg-lint'])
