@@ -46,6 +46,8 @@ layout closing before `->` in pattern guards and view patterns.
 | `095a29219b` | Merge `dependent-haskell` (`3d21de8fc5`) into `syntactic-unification` with zero conflicts. |
 | `b7d3b60e32` | Parameterize declaration RHS grammar rules in `compiler/GHC/Parser.y` so top-level, class, instance, and pattern-synonym `where` declarations parse `exp2`, while local `let` binding groups and `case`-alternative `where` clauses parse `exp` and still close via layout before `->`. Happy reports 1,080 rules, 1,889 states, and 0 conflicts. Restored Stage 1 self-hosting (`GHC.IfaceToCore`) and added `RhsLayoutArrows`. |
 | `9fd0ee5d4b` | Align `XPar (GhcPass _)` with `XParTy (GhcPass _)` so renamed and typechecked `HsPar` nodes carry `(EpToken "(", EpToken ")")` tokens. Thread tokens through renaming, `splitHsApps`/`EPar`/`rebuildHsApps`, `expr_to_type`, and `type_to_retained_expr`, preserve `HsParTy` tokens in `GHC.Rename.HsType`, and keep `ParPat` tokens on retained type patterns. Updates `T25121_status` to 38 matching and 22 mismatching and adds `ExprParToken`. |
+| `0709e7a284` | Store the located `LHsExpr GhcRn` in `XUntypedSplice GhcRn` (matching `XSpliceTy GhcRn`), change unused `XSpliceTy GhcTc` to `DataConCantHappen`, and share `pprHsUntypedSpliceRn` across `HsExpr`, `HsType`, and `Pat`. Updates `T25121_status` to 39/21 (with `X(UntypedSplice) @GhcRn` now differing only in `HsExpr` vs `HsType`) and adds `UntypedSpliceLoc`. |
+| `a8573266a8` | Align unused `HsType GhcTc` extension fields (`XForAllTy`, `XQualTy`, `XStarTy`, `XExplicitTupleTy`, `XWildCardTy`) with `HsExpr GhcTc` per `Note [NoGhcTc]` without changing polymorphic GHC API helper signatures. Updates `T25121_status` to 44 matching and 16 mismatching. |
 
 ## Build and verify
 
@@ -72,18 +74,19 @@ optimization setting on subsequent builds. Run the focused suite first.
 ```sh
 hadrian/build -j2 --flavour=quick --docs=none \
   'stage1.ghc.ghc.hs.opts += -O1' test --test-way=normal \
-  --only='ExprParToken ExprSigToken T25121_status ReflectedRhs RhsLayoutArrows ReflectedIfWrong RtaStandaloneArrowWrong ArrowCaseArmAmbiguity PunnedArrowOperandWrong QuotedRequiredArrow LeftAssociativeTypeChain'
+  --only='UntypedSpliceLoc ExprParToken ExprSigToken T25121_status ReflectedRhs RhsLayoutArrows ReflectedIfWrong RtaStandaloneArrowWrong ArrowCaseArmAmbiguity PunnedArrowOperandWrong QuotedRequiredArrow LeftAssociativeTypeChain T24559'
 ```
 
-Verification recorded on `9fd0ee5d4b` (Stage 2 `-O1`, 286 unfoldings in
+Verification recorded on `a8573266a8` (Stage 2 `-O1`, 286 unfoldings in
 `GHC.Core.Type.dyn_hi`):
 
-- Focused suite (`normal`, Stage 2 `ghc`): 11/11 passed (`ExprParToken`,
-  `ExprSigToken`, `T25121_status`, `ReflectedRhs`, `RhsLayoutArrows`,
-  `ReflectedIfWrong`, `RtaStandaloneArrowWrong`, `ArrowCaseArmAmbiguity`,
+- Focused suite + `T24559` (`normal`, Stage 2 `ghc`): 13/13 passed
+  (`UntypedSpliceLoc`, `ExprParToken`, `ExprSigToken`, `T25121_status`,
+  `ReflectedRhs`, `RhsLayoutArrows`, `ReflectedIfWrong`,
+  `RtaStandaloneArrowWrong`, `ArrowCaseArmAmbiguity`,
   `PunnedArrowOperandWrong`, `QuotedRequiredArrow`,
-  `LeftAssociativeTypeChain`).
-- `rename`, `vdq-rta`, `printer`, and `ghc-api` (`normal`): 875/875 passed
+  `LeftAssociativeTypeChain`, `T24559`).
+- `rename`, `vdq-rta`, `printer`, and `ghc-api` (`normal`): 876/876 passed
   (5 expected failures; `T3103` requires optional `ghc-bignum`).
 - `dependent` (`normal`): 1,640/1,640 passed (1 expected failure).
 - GHC API tools: `haddock`, `ghc-pkg`, `hsc2hs`, `hp2ps`, `hpc-bin`,
@@ -91,9 +94,8 @@ Verification recorded on `9fd0ee5d4b` (Stage 2 `-O1`, 286 unfoldings in
   `dump-decls` built cleanly; `lint:notes`, `lint:codes`, and
   `lint:whitespace` passed.
 - Haddock output on a GADT module with symbolic constructors and both `::`
-  and `∷` spellings (verified on `b7d3b60e32`): 100% (5/5) coverage, local
-  links verified, HTML byte-for-byte identical to base in both ASCII and
-  `--use-unicode` modes.
+  and `∷` spellings: 100% (5/5) coverage, local links verified, HTML
+  byte-for-byte identical to base in both ASCII and `--use-unicode` modes.
 - Bidirectional source-hidden interface exchange (`ReflectedRhsProvider` to
   `ReflectedRhs`, verified on `b7d3b60e32`): `-O0 -> -O0`, `-O2 -> -O2`,
   `-O0 -> -O2`, and `-O2 -> -O0` all passed with `-dcore-lint -dstg-lint`.
@@ -119,8 +121,15 @@ The parser still has distinct term and type productions. The syntax card
 remains partial. [Proposal #281](https://ghc-proposals.readthedocs.io/en/latest/proposals/0281-visible-forall.html) · [Roadmap](ROADMAP.md)
 
 For #25121, `HsExpr` and `HsType` remain distinct. The base census has
-34 matching and 26 mismatching field comparisons. On `9fd0ee5d4b`,
-`T25121_status` confirms 38 matching and 22 mismatching comparisons.
+34 matching and 26 mismatching field comparisons. On `a8573266a8`,
+`T25121_status` confirms 44 matching and 16 mismatching comparisons. The
+remaining 16 mismatches fall into five groups: promotion ticks and flags
+on `Var`, `ExplicitList`, and `ExplicitTuple` (7), wildcard/signature and
+tuple-argument wrappers on `AppTypeE`, `ExprWithTySig`, and
+`ExplicitTuple` (3), polymorphic `IsPass p` `HsType` helper constraints on
+`AppKindTy`, `OpTy`, and `FunTy` at `GhcTc` (3), expression-renamer
+metadata (`Fixity` on `OpApp`, `Maybe HsAppTypeSource` on `HsAppType`) (2),
+and the `HsExpr`/`HsType` distinction inside `X(UntypedSplice) @GhcRn` (1).
 Promotion spelling, wildcard scope, and delimiter locations in type
 patterns are observable. Preserve them in any further representation
 change.
