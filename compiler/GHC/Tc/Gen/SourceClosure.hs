@@ -49,7 +49,7 @@ import GHC.Core.TyCo.FVs (tyConsOfType, tyConsOfTypes)
 import GHC.Core.TyCo.Rep (Coercion(..), MCoercion(MRefl), Scaled(..), Type(..), UnivCoDeps(..), UnivCoProvenance(ZappedProv), scaledThing)
 import GHC.Core.TyCon
   ( AlgTyConFlav(VanillaAlgTyCon), FamTyConFlav(ClosedTypeFamilyTyCon), Injectivity(NotInjective)
-  , TyCon, TyConBinder, TyConBndrVis(AnonTCB, NamedTCB), closedFamilyTyConCoAxiom_maybe
+  , TyCon, TyConBinder, TyConBndrVis(AnonTCB, NamedTCB), closedFamilyTyConCoAxiom_maybe, famTyConFlav_maybe
   , isAlgTyCon, isNewTyCon, isPromotedDataCon, isPromotedDataCon_maybe, isTypeDataTyCon, isTypeFamilyTyCon
   , mkAlgTyCon, mkAnonTyConBinder, mkFamilyTyCon, mkLevPolyDataTyConRhs, mkNamedTyConBinder
   , mkNamedTyConBinders, mkTyConKind, mkTyConKindWithMatchability, synTyConRhs_maybe, tyConArity
@@ -79,8 +79,8 @@ import GHC.Tc.Types (tcVisibleOrphanMods)
 import GHC.Tc.Utils.Env (tcLookupIdMaybe)
 import GHC.Tc.Utils.Instantiate (freshenTyVarBndrs)
 import GHC.Tc.Utils.Monad
-  ( SourceCheckState(..), TcGblEnv(..), TcM, addErr, failIfErrsM, getGblEnv, getGlobalRdrEnv, getTopEnv, goptM, liftIO
-  , newSysName, readTcRef, setSrcSpan )
+  ( SourceCheckState(..), TcGblEnv(..), TcM, TcRef, addErr, failIfErrsM, getGblEnv, getGlobalRdrEnv, getTopEnv, goptM
+  , liftIO, newSysName, newTcRef, readTcRef, setSrcSpan, writeTcRef )
 import GHC.Tc.Utils.TcType (isTyFamFree)
 import GHC.Types.Avail (AvailInfo, availsToNameSet)
 import GHC.Types.Basic (SourceTableOrigin(NominalSourceTable))
@@ -98,7 +98,7 @@ import GHC.Types.Name
 import GHC.Types.Name.Env (NameEnv, extendNameEnvList, filterNameEnv, lookupNameEnv, mapNameEnv, mkNameEnv, nonDetNameEnvElts)
 import GHC.Types.Name.Occurrence (lookupOccEnv, mkOccEnv_C, sourceTableTermOcc)
 import GHC.Types.Name.Reader (isLocalGRE, lookupGRE_Name)
-import GHC.Types.Name.Set (NameSet, elemNameSet, emptyNameSet, extendNameSetList, intersectsNameSet, mkNameSet, nameSetElemsStable, unionNameSet)
+import GHC.Types.Name.Set (NameSet, elemNameSet, emptyNameSet, extendNameSet, extendNameSetList, intersectsNameSet, mkNameSet, nameSetElemsStable, unionNameSet)
 import GHC.Types.SourceText (SourceText(NoSourceText))
 import GHC.Types.SrcLoc (noSrcSpan, unLoc)
 import GHC.Types.Tickish (GenTickish(Breakpoint))
@@ -149,20 +149,22 @@ Sabel, and Machkasova, LMCS 2015):
      the final RHS of the owner. If the final RHS compiles, its rows must
      agree with the desugared rows. If it does not compile, the desugared
      rows stand in for it, under the same conditions as an early table:
-     no HPC, no Core plugin, no late plugin, no active user rule of this
-     module on the owner or a reachable helper, and only certified calls
-     in desugared Core. A rule does not give an error here; GHC only
-     publishes no table. The reachable helpers come from desugared Core
-     and from final Core, because after CSE the final RHS can be another
-     function (`countR = sizeR`). A tidied Id has no rules, so the check
-     reads the rules of this module from 'tcg_rules'. If the final RHS
+     no HPC, no Core plugin, no late plugin, no active user rule on the
+     owner or a reachable helper, and only certified calls in desugared
+     Core. A rule does not give an error here; GHC only publishes no table.
+     The reachable helpers come from desugared Core, from final Core
+     (because after CSE the final RHS can be another function such as
+     `countR = sizeR`), and from the transitive closure of called source
+     tables and their companion families. A tidied Id has no rules, so the
+     rule check reads the rules of this module from 'tcg_rules' for both
+     compiled final rows and desugared fallback rows. If the final RHS
      compiles but its rows do not agree, GHC publishes no table. The
      compiler of the final RHS uses the desugared rows as hints for an
-     inlined helper, so a final RHS that does not agree with a hint does
-     not compile, and the desugared rows stand in for it. This is sound
-     under the same conditions. In a
-     mutually recursive group, the desugared rows stand in only for the
-     members whose final RHS does not compile.
+     inlined helper or callback. If a compiled branch disagrees with its
+     hint, GHC records a semantic mismatch and publishes no table instead
+     of falling back to the desugared rows. In a mutually recursive group,
+     the desugared rows stand in only for the members whose final RHS does
+     not compile without a hint mismatch.
   2. Constructor fields and scrutinized branches must stay lazy.
   3. Referenced source datatypes and constructors must be exported or ordinarily
      imported, with no active user `RULES` on the owner or reachable helpers.
@@ -1290,7 +1292,8 @@ buildIndexedHeaderTelescope owner pis out_ty =
 -- When @allow_ordinary@ is True, accept an ordinary caller of a late indexed table.
 -- See Note [Indexed GADT decision-tree and continuation compilation] and
 -- Note [Ordinary callers of late indexed tables].
-compileIndexedCore :: Bool -> BindEnv -> (Id -> Maybe TyCon) -> Maybe (Name, Name) -> Maybe [CoAxBranch]
+compileIndexedCore :: Bool -> BindEnv -> (Id -> Maybe TyCon) -> Maybe (Name, Name)
+                   -> Maybe (Maybe (TcRef Bool), [CoAxBranch])
                    -> Id -> CoreExpr -> MaybeT TcM CompiledIndexed
 compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expected owner rhs = do
     let sig_header = if allow_ordinary then ordinaryCallerSigHeader else indexedSigHeader
@@ -1306,6 +1309,7 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
     compileConAlias pis hdr_binders hdr_res header <|>
       compileFullTree asserted pis sig_out_ty init_in_scope hdr_binders hdr_res header
   where
+    mb_mismatch = mb_expected >>= fst
     compileConAlias pis hdr_binders hdr_res header = do
       let (left_pis, rest_pis) = span (\case { Left _ -> True; _ -> False }) pis
       [Right _] <- pure rest_pis
@@ -1611,9 +1615,11 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                         (cb_suffix, cb_inner_env, cb_co_env) <- buildRowLhs cb_spec cb_mixed cb_row_pats
                         let merged_env = cb_inner_env ++ [(u, cb_spec t) | (u, t) <- val_env]
                         (_, _, c_fn) <- compileExpr False cb_row_pats [] fl merged_env (cb_co_env ++ co_env) cb_spec (cb_all_proofs ++ map fst cb_co_env) Nothing False cb_leaf
-                        let reduced = reductionReducedType $
-                              normaliseTcAppWithFuel 2000 emptyFamInstEnvs Nominal map_tc (map cb_spec map_prefix ++ cb_suffix)
-                        guard (reduced `eqType` c_fn header)
+                        let reduced = normaliseClosedTables (mkTyConApp map_tc (map cb_spec map_prefix ++ cb_suffix))
+                            actual_ty = normaliseClosedTables (c_fn header)
+                        unless (reduced `eqType` actual_ty) $ do
+                          lift (for_ mb_mismatch (\r -> writeTcRef r True))
+                          MaybeT (pure Nothing)
                       _ -> MaybeT (pure Nothing)
                     pure (False, [], const (mkTyConApp map_tc map_prefix))
               compileInlinedCb _ _ _ _ = MaybeT (pure Nothing)
@@ -1684,9 +1690,11 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                                     (unwrapLocalCallbackLets alt_rhs)
                       guard (not a_self)
                       let exp_as_at_con = [if i == arg_idx then alt_pat_ty else alt_body_spec a | (i, a) <- zip [0 ..] exp_as]
-                          reduced = reductionReducedType $
-                            normaliseTcAppWithFuel 2000 emptyFamInstEnvs Nominal exp_tc exp_as_at_con
-                      guard (reduced `eqType` a_fn header)
+                          reduced = normaliseClosedTables (mkTyConApp exp_tc exp_as_at_con)
+                          actual_ty = normaliseClosedTables (a_fn header)
+                      unless (reduced `eqType` actual_ty) $ do
+                        lift (for_ mb_mismatch (\r -> writeTcRef r True))
+                        MaybeT (pure Nothing)
                       pure a_tabs) cons
                 let res fam = mkTyConApp exp_tc [if i == arg_idx then s_fn fam else a | (i, a) <- zip [0 ..] exp_as]
                 guard (typeKind (res header) `eqType` specialize (exprType expr))
@@ -1873,7 +1881,7 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                               , [g | (_, _, _, _, _, _, g) <- xs] )
               Left leaf_expr -> do
                 let mb_exp_rhs = case mb_expected of
-                      Just exp_brs -> asum
+                      Just (_, exp_brs) -> asum
                         [ Just (substTyUnchecked m_sub (coAxBranchRHS exp_br))
                         | exp_br <- exp_brs
                         , Just m_sub <- [tcMatchTys (coAxBranchLHS exp_br) lhs_tys] ]
@@ -3197,23 +3205,24 @@ publishCheckedSourceClosures original_binds final_binds final_types = do
               old_rhs <- lookupVarEnv unopt_env old
               new_rhs <- lookupVarEnv fin_env actual
               guard (hasOnlyAllowedCalls (const False) allowed old_rhs && hasOnlyAllowedCalls floated allowed new_rhs)
-            safe owner hs = all (\v -> (isNominalStructuralSource v || not (hasSourceMethodRule visible v)) && not (idName v `elemNameSet` rule_heads)) (owner : hs)
-            -- The conditions for rows from desugared Core. A tidied Id has
-            -- no rules, so 'safe' does not see the rules of this module.
+            -- A tidied Id has no rules, so 'safe' also checks the local rules
+            -- of this module from 'tcg_rules'.
             -- See Note [Certifying a checked source closure], item 1.
             local_rules = sourceRuleOwners (tcg_rules env)
+            safe owner hs = all (\v -> (isNominalStructuralSource v || not (hasSourceMethodRule visible v))
+                                       && not (idName v `elemNameSet` rule_heads)
+                                       && not (idName v `elemNameSet` local_rules)) (owner : hs)
             desugaredCheck
-              | hpc || hasActiveCorePlugins hsc || not (null th_plugins) = Nothing
-              | otherwise = Just $ \allowed old hs -> do
+              | hpc || hasActiveCorePlugins hsc || hasActiveLatePlugins hsc || not (null th_plugins) = Nothing
+              | otherwise = Just $ \allowed old -> do
                   raw_rhs <- lookupVarEnv unopt_env old
                   opt_rhs <- lookupVarEnv orig_env old
                   guard (hasOnlyAllowedCalls (const False) allowed raw_rhs &&
-                         hasOnlyAllowedCalls (const False) allowed opt_rhs &&
-                         not (any ((`elemNameSet` local_rules) . idName) (old : hs)))
-            init_tables = [(idName v, tc) | v <- typeEnvIds final_types ++ nonDetNameEnvElts imp_callees
-                                          , Just tc <- [sourceTableId_maybe v]]
+                         hasOnlyAllowedCalls (const False) allowed opt_rhs)
+            init_tables = [(v, tc) | v <- typeEnvIds final_types ++ nonDetNameEnvElts imp_callees
+                                   , Just tc <- [sourceTableId_maybe v]]
         entries <- runClosureStage False public (map fst unoptimized) orig_env (Just fin_env) desugaredCheck
-                     lookupOwner lookupClosureRoot resolveDepId extDeps onlyCalls safe init_tables
+                     lookupLocal lookupOwner lookupClosureRoot resolveDepId extDeps onlyCalls safe init_tables
         pure ([v | (v, _, _) <- entries], [tc | (_, tcs, _) <- entries, tc <- tcs])
 
 sourceEarlyClosureTables :: [Id] -> NameEnv (Id, CoreExpr) -> TcM ([(Id, TyCon)], [TyCon], [Id])
@@ -3253,23 +3262,27 @@ sourceEarlyClosureTables group_owners definitions = do
             raw_rhs <- snd <$> lookupNameEnv definitions (idName old)
             opt_rhs <- lookupVarEnv orig_env old
             guard (hasOnlyAllowedCalls (const False) allowed raw_rhs && hasOnlyAllowedCalls (const False) allowed opt_rhs)
-          init_tables = [(idName v, tc) | v <- group_owners ++ typeEnvIds (tcg_type_env env) ++ nonDetNameEnvElts imp_callees
-                                        , Just tc <- [sourceTableId_maybe v]]
+          lookupLocal name = lookupDef name <|> case lookupTypeEnv (tcg_type_env env) name of
+            Just (AnId actual) -> Just actual
+            _                  -> Nothing
+          init_tables = [(v, tc) | v <- group_owners ++ typeEnvIds (tcg_type_env env) ++ nonDetNameEnvElts imp_callees
+                                 , Just tc <- [sourceTableId_maybe v]]
       entries <- runClosureStage True public group_owners orig_env Nothing Nothing
-                   lookupOwner lookupClosureRoot resolveDepId extDeps onlyCalls (\_ _ -> True) init_tables
+                   lookupLocal lookupOwner lookupClosureRoot resolveDepId extDeps onlyCalls (\_ _ -> True) init_tables
       pure ( [(v, tc) | (v, tc : _, _) <- entries]
            , [tc | (_, _ : rest, _) <- entries, tc <- rest]
            , nubBy (\a b -> idName a == idName b) [h | (_, _, hs) <- entries, h <- hs, nameModule_maybe (idName h) == here] )
 
 runClosureStage
   :: Bool -> (TyCon -> Bool) -> [Id] -> BindEnv -> Maybe BindEnv
-  -> Maybe ([Name] -> Id -> [Id] -> Maybe ())
-  -> (Id -> Maybe Id) -> (Id -> Maybe Id) -> (Id -> Maybe Id)
+  -> Maybe ([Name] -> Id -> Maybe ())
+  -> (Name -> Maybe Id) -> (Id -> Maybe Id) -> (Id -> Maybe Id) -> (Id -> Maybe Id)
   -> ((Name -> Bool) -> Id -> Id -> Maybe [Id]) -> ([Name] -> Id -> Id -> Maybe ())
-  -> (Id -> [Id] -> Bool) -> [(Name, TyCon)] -> TcM [(Id, [TyCon], [Id])]
+  -> (Id -> [Id] -> Bool) -> [(Id, TyCon)] -> TcM [(Id, [TyCon], [Id])]
 runClosureStage is_early public candidates orig_env mb_fin_env desugared_check
-                lookupOwner lookupClosureRoot resolveDepId extDeps onlyCalls safe init_tables = do
-    let sameId a b = idName a == idName b
+                lookupLocalName lookupOwner lookupClosureRoot resolveDepId extDeps onlyCalls safe init_tables = do
+    let init_name_tables = [(idName v, tc) | (v, tc) <- init_tables]
+        sameId a b = idName a == idName b
         checkModScope shape = isNothing mb_fin_env ||
           let req = [ss_term shape, ss_index shape] ++ [ss_ext shape | isJust (ss_sort shape)]
               owner_mod = nameModule_maybe (idName (ss_owner shape))
@@ -3316,7 +3329,7 @@ runClosureStage is_early public candidates orig_env mb_fin_env desugared_check
 
     pub_exts <- fmap catMaybes $ for_list ext_cands $ \(act_ext, s, _) ->
       fmap (\(v, tcs) -> (v, tcs, [])) <$> publishScopeLookupExtension is_early public act_ext [] s Nothing
-    let ext_tables = [(idName v, tc) | (v, tc : _, _) <- pub_exts] ++ init_tables
+    let ext_tables = [(idName v, tc) | (v, tc : _, _) <- pub_exts] ++ init_name_tables
 
     pub_rens <- fmap catMaybes $ for_list [c | c@(act_ren, _, _) <- ren_cands, isJust (lookupOwner act_ren)] $
       \cand@(_, _, hs) -> fmap (\(v, tcs) -> (v, tcs, hs)) <$> publishTraversalFamily False is_early public ext_tables cand
@@ -3386,28 +3399,78 @@ runClosureStage is_early public candidates orig_env mb_fin_env desugared_check
 
     let phase1 = pub_exts ++ pub_rens ++ pub_weaks ++ pub_sexts ++ pub_substs ++ pub_closures
         done1 = mkNameSet [idName v | (v, _, _) <- phase1]
-        tables1_env = mkNameEnv (reverse init_tables)
+        tables1_env = mkNameEnv (reverse init_name_tables)
                       `extendNameEnvList` [(idName v, tc) | (v, tc : _, _) <- phase1]
-    (phase1 ++) <$> runIndexedPasses Nothing done1 tables1_env
+        owners1_env = mkNameEnv [(tyConName tc, v) | (v, tc) <- reverse init_tables]
+                      `extendNameEnvList` [(tyConName tc, v) | (v, tc : _, _) <- phase1]
+    (phase1 ++) <$> runIndexedPasses Nothing done1 tables1_env owners1_env
   where
     for_list = flip traverse
     sameId a b = idName a == idName b
 
-    -- Compile the final RHS of an owner. When it does not compile, the
-    -- desugared rows stand in for it, and the result carries the check of
-    -- the desugared calls and rules.
+    isCompanionFam tc =
+      let s = occNameString (nameOccName (tyConName tc))
+      in any (`isPrefixOf` s) ["$case:", "$apply:", "$lookup:", "$weaken:", "$substMap:"]
+
+    tableEdges tc = case famTyConFlav_maybe tc of
+      Just (ClosedTypeFamilyTyCon (CTF Nothing)) -> Just ([], [])
+      Just (ClosedTypeFamilyTyCon (CTF (Just ax))) ->
+        let rhs_tcs = nonDetEltsUniqSet $ tyConsOfTypes
+                        (map coAxBranchRHS (fromBranches (coAxiomBranches ax)))
+            src_tcs = sortBy (\a b -> stableNameCmp (tyConName a) (tyConName b))
+                        [t | t <- rhs_tcs, tyConName t /= tyConName tc
+                           , isJust (sourceTableTermOcc (nameOccName (tyConName t)))]
+            comp_tcs = sortBy (\a b -> stableNameCmp (tyConName a) (tyConName b))
+                         [t | t <- rhs_tcs, tyConName t /= tyConName tc, isCompanionFam t]
+        in Just (src_tcs, comp_tcs)
+      _ -> Nothing
+
+    -- Transitively collect all callees reachable through certified source
+    -- tables and companion families so rule checks cover indirect callees.
+    -- See Note [Certifying a checked source closure], item 1.
+    closeRuleCallees tbl_env owner_env seeds
+      | is_early  = pure seeds
+      | otherwise = go emptyNameSet emptyNameSet [] seeds []
+      where
+        resolve_tc v = lookupNameEnv tbl_env (idName v) <|> sourceTableId_maybe v
+        lookup_id nm = maybe (MaybeT (tcLookupIdMaybe nm)) pure (lookupLocalName nm)
+        lookup_owner tc = maybe (MaybeT (sourceTableOwner tc)) pure (lookupNameEnv owner_env (tyConName tc))
+
+        go _ _ acc [] [] = pure (reverse acc)
+        go seen_ids seen_tcs acc (v : vs) tcs
+          | idName v `elemNameSet` seen_ids = go seen_ids seen_tcs acc vs tcs
+          | otherwise = do
+              ch_ids <- case idDetails v of
+                CheckedClosureSourceTableId _ _ chs -> traverse lookup_id chs
+                _                                   -> pure []
+              let tcs' = maybe tcs (: tcs) (resolve_tc v)
+              go (extendNameSet seen_ids (idName v)) seen_tcs (v : acc) (ch_ids ++ vs) tcs'
+        go seen_ids seen_tcs acc [] (tc : tcs)
+          | tyConName tc `elemNameSet` seen_tcs = go seen_ids seen_tcs acc [] tcs
+          | otherwise = do
+              (src_tcs, comp_tcs) <- MaybeT (pure (tableEdges tc))
+              callee_ids <- traverse lookup_owner src_tcs
+              go seen_ids (extendNameSet seen_tcs (tyConName tc)) acc callee_ids (src_tcs ++ comp_tcs ++ tcs)
+
+    -- Compile the final RHS of an owner. When it does not compile without a
+    -- hint mismatch, the desugared rows stand in for it, and the result
+    -- carries the check of the desugared calls.
     -- See Note [Certifying a checked source closure], item 1.
     finalRows compile_final = do
-      fin_res <- lift (runMaybeT compile_final)
+      mismatch_ref <- lift (newTcRef False)
+      fin_res <- lift (runMaybeT (compile_final mismatch_ref))
       case fin_res of
         Just (mb_fin_ci, mb_alias) -> pure (mb_fin_ci, mb_alias, Nothing)
-        Nothing -> (\check -> (Nothing, Nothing, Just check)) <$> MaybeT (pure desugared_check)
+        Nothing -> do
+          mismatched <- lift (readTcRef mismatch_ref)
+          guard (not mismatched)
+          (\check -> (Nothing, Nothing, Just check)) <$> MaybeT (pure desugared_check)
 
-    checkCalls mb_check base_allowed full_allowed mb_alias old actual hs = case mb_check of
+    checkCalls mb_check base_allowed full_allowed mb_alias old actual = case mb_check of
       Nothing -> do
         onlyCalls full_allowed old actual
         for_ mb_alias (onlyCalls base_allowed old)
-      Just check -> check full_allowed old hs
+      Just check -> check full_allowed old
 
     collectReachableIdNames bind_env root = walk emptyVarSet emptyNameSet [root]
       where
@@ -3444,7 +3507,7 @@ runClosureStage is_early public candidates orig_env mb_fin_env desugared_check
       , let deps = collectReachableIdNames orig_env old
                    `unionNameSet` maybe emptyNameSet (`collectReachableIdNames` actual) mb_fin_env ]
 
-    runIndexedPasses mb_new_names done known_tables = do
+    runIndexedPasses mb_new_names done known_tables known_owners = do
       let resolveTable v = lookupNameEnv known_tables (idName v) <|> sourceTableId_maybe v
           pass_cands = [(False, c) | c <- indexed_cands] ++
                        [(True, c) | isJust mb_new_names, c <- ordinary_cands]
@@ -3454,14 +3517,14 @@ runClosureStage is_early public candidates orig_env mb_fin_env desugared_check
         orig_ci <- compileIndexedCore allow_ord orig_env resolveTable Nothing Nothing old orig_rhs
         sem_callees <- MaybeT (pure (traverse resolveDepId (ci_table_callees orig_ci)))
         guard (not allow_ord || not (null sem_callees))
-        (mb_fin_ci, mb_alias, mb_check) <- finalRows $ case mb_fin_env of
+        (mb_fin_ci, mb_alias, mb_check) <- finalRows $ \mismatch_ref -> case mb_fin_env of
           Nothing -> pure (Nothing, Nothing)
           Just fin_env -> do
             raw_fin_rhs <- MaybeT (pure (lookupVarEnv fin_env actual))
             let (mb_alias, eff_fin_rhs) = resolveForwardCseAlias fin_env actual raw_fin_rhs
                 d_tc = mkFamily (idName actual) (idName actual) (ci_binders orig_ci) (ci_res_kind orig_ci) []
                 exp_brs = [applyRow eq d_tc | (eq, _) <- ci_rows orig_ci]
-            f_ci <- compileIndexedCore allow_ord fin_env resolveTable (ci_case_names orig_ci) (Just exp_brs) actual eff_fin_rhs
+            f_ci <- compileIndexedCore allow_ord fin_env resolveTable (ci_case_names orig_ci) (Just (Just mismatch_ref, exp_brs)) actual eff_fin_rhs
             pure (Just f_ci, mb_alias)
         fin_callees <- MaybeT (pure (traverse resolveDepId (maybe [] ci_table_callees mb_fin_ci)))
         let all_sem_callees = nubBy sameId (sem_callees ++ fin_callees)
@@ -3472,8 +3535,10 @@ runClosureStage is_early public candidates orig_env mb_fin_env desugared_check
         hs <- MaybeT $ pure $ do
           local_hs <- extDeps isExternalName old actual
           let hs = [h | h <- nubBy sameId (all_sem_callees ++ local_hs), not (any (sameId h) workers)]
-          checkCalls mb_check base_allowed full_allowed mb_alias old actual hs
-          hs <$ guard (safe actual hs)
+          checkCalls mb_check base_allowed full_allowed mb_alias old actual
+          pure hs
+        rule_hs <- closeRuleCallees known_tables known_owners hs
+        guard (safe actual rule_hs)
         (v, tcs) <- MaybeT (publishCompiledIndexedM is_early public actual orig_ci mb_fin_ci hs)
         pure (v, tcs, hs)
       if not (null pass_entries)
@@ -3481,17 +3546,19 @@ runClosureStage is_early public candidates orig_env mb_fin_env desugared_check
           let added_names = [idName v | (v, _, _) <- pass_entries]
               done' = done `extendNameSetList` added_names
               tables' = known_tables `extendNameEnvList` [(idName v, tc) | (v, tc : _, _) <- pass_entries]
-          (pass_entries ++) <$> runIndexedPasses (Just (mkNameSet added_names)) done' tables'
+              owners' = known_owners `extendNameEnvList` [(tyConName tc, v) | (v, tc : _, _) <- pass_entries]
+          (pass_entries ++) <$> runIndexedPasses (Just (mkNameSet added_names)) done' tables' owners'
         else do
-          scc_entries <- runMutualIndexedPass done known_tables
+          scc_entries <- runMutualIndexedPass done known_tables known_owners
           if null scc_entries then pure [] else do
             let added_names = [idName v | (v, _, _) <- scc_entries]
                 done' = done `extendNameSetList` added_names
                 tables' = known_tables `extendNameEnvList` [(idName v, tc) | (v, tc : _, _) <- scc_entries]
-            (scc_entries ++) <$> runIndexedPasses (Just (mkNameSet added_names)) done' tables'
+                owners' = known_owners `extendNameEnvList` [(tyConName tc, v) | (v, tc : _, _) <- scc_entries]
+            (scc_entries ++) <$> runIndexedPasses (Just (mkNameSet added_names)) done' tables' owners'
 
     -- See Note [Mutually recursive indexed source tables].
-    runMutualIndexedPass done known_tables = do
+    runMutualIndexedPass done known_tables known_owners = do
       let rem_cands =
             [ (old, actual, orig_rhs)
             | (old, actual, orig_rhs, _) <- indexed_cands
@@ -3501,14 +3568,15 @@ runClosureStage is_early public candidates orig_env mb_fin_env desugared_check
             [ DigraphNode entry (idName old)
                 [idName v | v <- exprSomeFreeVarsList isId orig_rhs, idName v `elemNameSet` rem_set]
             | entry@(old, _, orig_rhs) <- rem_cands ]
-          stepScc (tbls, acc) (CyclicSCC group) | length group >= 2 = do
-            new_entries <- fromMaybe [] <$> runMaybeT (certifyMutualScc tbls group)
+          stepScc (tbls, ownrs, acc) (CyclicSCC group) | length group >= 2 = do
+            new_entries <- fromMaybe [] <$> runMaybeT (certifyMutualScc tbls ownrs group)
             let tbls' = tbls `extendNameEnvList` [(idName v, tc) | (v, tc : _, _) <- new_entries]
-            pure (tbls', acc ++ new_entries)
+                ownrs' = ownrs `extendNameEnvList` [(tyConName tc, v) | (v, tc : _, _) <- new_entries]
+            pure (tbls', ownrs', acc ++ new_entries)
           stepScc st _ = pure st
-      snd <$> foldM stepScc (known_tables, []) sccs
+      (\(_, _, acc) -> acc) <$> foldM stepScc (known_tables, known_owners, []) sccs
 
-    certifyMutualScc known_tables group = do
+    certifyMutualScc known_tables known_owners group = do
       let mkPlaceholder (old, actual, _) = do
             (pis, sig_out_ty) <- MaybeT (pure (indexedSigHeader old))
             (hdr_binders, hdr_res) <- lift (buildIndexedHeaderTelescope old pis sig_out_ty)
@@ -3518,6 +3586,8 @@ runClosureStage is_early public candidates orig_env mb_fin_env desugared_check
       phs <- traverse mkPlaceholder group
       let ph_tcs = map fst phs
           scc_table_env = mkNameEnv [(idName old, ph) | ((old, _, _), ph) <- zip group ph_tcs]
+          scc_tbls = known_tables `extendNameEnvList` [(idName old, ph) | ((old, _, _), ph) <- zip group ph_tcs]
+          scc_owners = known_owners `extendNameEnvList` [(tyConName ph, actual) | ((_, actual, _), ph) <- zip group ph_tcs]
           resolveTable' v = lookupNameEnv scc_table_env (idName v)
                         <|> lookupNameEnv known_tables (idName v)
                         <|> sourceTableId_maybe v
@@ -3525,13 +3595,13 @@ runClosureStage is_early public candidates orig_env mb_fin_env desugared_check
         orig_ci <- compileIndexedCore False orig_env resolveTable' Nothing Nothing old orig_rhs
         guard (all (isNothing . snd) (ci_rows orig_ci))
         sem_callees <- MaybeT (pure (traverse resolveDepId (ci_table_callees orig_ci)))
-        (mb_fin_ci, mb_alias, mb_check) <- finalRows $ case mb_fin_env of
+        (mb_fin_ci, mb_alias, mb_check) <- finalRows $ \mismatch_ref -> case mb_fin_env of
           Nothing -> pure (Nothing, Nothing)
           Just fin_env -> do
             raw_fin_rhs <- MaybeT (pure (lookupVarEnv fin_env actual))
             let (mb_alias, eff_fin_rhs) = resolveForwardCseAlias fin_env actual raw_fin_rhs
                 exp_brs = [applyRow eq ph_tc | (eq, _) <- ci_rows orig_ci]
-            f_ci <- compileIndexedCore False fin_env resolveTable' Nothing (Just exp_brs) actual eff_fin_rhs
+            f_ci <- compileIndexedCore False fin_env resolveTable' Nothing (Just (Just mismatch_ref, exp_brs)) actual eff_fin_rhs
             guard (all (isNothing . snd) (ci_rows f_ci))
             pure (Just f_ci, mb_alias)
         fin_callees <- MaybeT (pure (traverse resolveDepId (maybe [] ci_table_callees mb_fin_ci)))
@@ -3544,11 +3614,13 @@ runClosureStage is_early public candidates orig_env mb_fin_env desugared_check
             workers = maybeToList orig_w ++ maybeToList fin_w
             base_allowed = peer_names ++ map idName (workers ++ scc_callees)
             full_allowed = base_allowed ++ maybe [] (pure . idName) mb_alias
-        MaybeT $ pure $ do
+        hs <- MaybeT $ pure $ do
           local_hs <- extDeps isExternalName old actual
           let hs = [h | h <- nubBy sameId (sem_callees ++ local_hs), not (any (sameId h) workers)]
-          checkCalls mb_check base_allowed full_allowed mb_alias old actual hs
-          hs <$ guard (safe actual hs)
+          checkCalls mb_check base_allowed full_allowed mb_alias old actual
+          pure hs
+        rule_hs <- closeRuleCallees scc_tbls scc_owners (nubBy sameId (hs ++ scc_callees))
+        hs <$ guard (safe actual rule_hs)
       terminating <- lift (getGblEnv >>= readTcRef . tcg_terminating)
       let orig_brs_list = [[applyRow eq ph | (eq, _) <- ci_rows orig_ci] | (orig_ci, _, _, ph) <- compiled]
           all_asserted  = all (\(old, _, _) -> idName old `elemNameSet` terminating) group
@@ -3872,7 +3944,7 @@ validateEarlyIndexedLookups plugins_free rules desugared_binds mb_simplified mb_
                 (actual, raw_s_rhs) <- lookupStage owner check_rules helpers sb
                 let (mb_alias, rhs) = if allow_floated then resolveForwardCseAlias (sb_env sb) actual raw_s_rhs else (Nothing, raw_s_rhs)
                 for_ mb_alias (guard . noUserIdRules)
-                ci <- compileIndexedCore False (sb_env sb) resolveTable mb_cnames (Just expected) actual rhs
+                ci <- compileIndexedCore False (sb_env sb) resolveTable mb_cnames (Just (Nothing, expected)) actual rhs
                 let w_names = maybe [] (pure . idName) (ci_mb_worker ci)
                 checkOnlyCalls exported allow_floated (idName actual : w_names ++ maybe [] (pure . idName) mb_alias ++ helpers) sb rhs
                 guard (length (ci_rows ci) == length expected)

@@ -1,11 +1,10 @@
 {-# LANGUAGE DependentTypes #-}
 {-# OPTIONS_GHC -Wno-inline-rule-shadowing #-}
 
--- Two owners whose final Core does not compile to rows at -O1. A rule of
--- this module is active on a function that each final RHS uses. So GHC
--- does not take their rows from desugared Core, and they get no table.
+-- Three owners affected by local rules at -O1. None of them may get a table.
 -- The module itself has no error.
 --
+-- sizeR: compiles in final Core, but has an active local rule on itself.
 -- countR: CSE makes countR an alias of sizeR, which has a rule. The rule
 -- cannot match the recursive call in sizeR.
 -- sizeTm2: the Simplifier inlines sizeArgs, which has a rule.
