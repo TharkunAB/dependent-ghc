@@ -878,3 +878,15 @@ test('UnShUnKleisliEarlyTable',
      [only_ways(['normal']),
       extra_files(['UnShUnKleisliEarlyTableLib.hs', 'UnShUnKleisliEarlyTable.hs'])],
      multimod_compile, ['UnShUnKleisliEarlyTable', '-v0 -dcore-lint'])
+test('NonRecGuardSourceTable',
+     [only_ways(['normal']),
+      extra_files(['NonRecGuardSourceTableLib.hs', 'NonRecGuardSourceTable.hs'])],
+     multimod_compile, ['NonRecGuardSourceTable', '-v0 -O0 -dcore-lint'])
+test('NonRecGuardSourceTableO1',
+     [only_ways(['normal']),
+      extra_files(['NonRecGuardSourceTableLib.hs', 'NonRecGuardSourceTable.hs'])],
+     multimod_compile, ['NonRecGuardSourceTable', '-v0 -O1 -dcore-lint'])
+test('NonRecGuardSourceTableO2',
+     [only_ways(['normal']),
+      extra_files(['NonRecGuardSourceTableLib.hs', 'NonRecGuardSourceTable.hs'])],
+     multimod_compile, ['NonRecGuardSourceTable', '-v0 -O2 -dcore-lint'])
