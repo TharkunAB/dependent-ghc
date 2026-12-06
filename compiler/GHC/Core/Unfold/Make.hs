@@ -24,7 +24,7 @@ where
 import GHC.Prelude
 import GHC.Core
 import GHC.Core.Unfold
-import GHC.Core.Opt.OccurAnal ( SimplCoreMode(..), occurAnalyseExpr )
+import GHC.Core.Opt.OccurAnal ( SimplCoreMode(..), occurAnalyseExpr, occurAnalyseExprWithMode )
 import GHC.Core.Opt.Arity   ( manifestArity )
 import GHC.Core.DataCon
 import GHC.Core.Dependent ( hasNativeDependentUnfolding )
@@ -109,10 +109,31 @@ mkDFunUnfolding bndrs con ops
                   , df_args = map occurAnalyseExpr ops }
                   -- See Note [OccInfo in unfoldings and rules] in GHC.Core
 
+{- Note [Occurrence analysis of retained DataCon wrappers]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A data constructor with retained fields produces a synthetic wrapper whose
+unfolding satisfies 'hasNativeDependentUnfolding'. Skipping occurrence
+analysis on that wrapper leaves its non-retained field binders (@conrep@)
+with 'NoOccInfo' instead of 'OneOcc'.
+
+When the simplifier inlines that wrapper inside a retained argument, such as
+
+  Reveal (MkNatLECat mv kmv (PreStep r)) Refl
+
+the missing 'OneOcc' blocks 'preInlineBetaUnconditionally' on @conrep@. The
+simplifier then floats @let conrep = PreStep r@ inside the retained argument,
+which Core Lint rejects because a 'Let' has no retained runtime index.
+
+Run 'occurAnalyseExprWithMode RetainedCore' lazily inside 'mkDataConUnfolding'
+so each non-retained wrapper parameter receives 'OneOcc' while preserving
+retained-index invariants and avoiding knot-tying forces.
+-}
+
 mkDataConUnfolding :: CoreExpr -> Unfolding
 -- Used for non-newtype data constructors with non-trivial wrappers
+-- See Note [Occurrence analysis of retained DataCon wrappers].
 mkDataConUnfolding expr
-  = mkCoreUnfolding StableSystemSrc True expr Nothing guide
+  = mkCoreUnfoldingWith True StableSystemSrc True expr Nothing guide
     -- No need to simplify the expression
   where
     guide = UnfWhen { ug_arity     = manifestArity expr
@@ -372,10 +393,16 @@ mkUnfolding opts src top_lvl is_bottoming is_join expr cache
 mkCoreUnfolding :: UnfoldingSource -> Bool -> CoreExpr
                 -> Maybe UnfoldingCache -> UnfoldingGuidance -> Unfolding
 -- Occurrence-analyse ordinary templates. Preserve native templates.
-mkCoreUnfolding src top_lvl expr precomputed_cache guidance
+mkCoreUnfolding = mkCoreUnfoldingWith False
+
+mkCoreUnfoldingWith :: Bool -> UnfoldingSource -> Bool -> CoreExpr
+                    -> Maybe UnfoldingCache -> UnfoldingGuidance -> Unfolding
+mkCoreUnfoldingWith occ_native src top_lvl expr precomputed_cache guidance
   = CoreUnfolding { uf_tmpl = cache `seq`
                               if hasNativeDependentUnfolding expr
-                                then expr
+                                then if occ_native
+                                       then occurAnalyseExprWithMode RetainedCore expr
+                                       else expr
                                 else occurAnalyseExpr expr
       -- occAnalyseExpr: see Note [OccInfo in unfoldings and rules] in GHC.Core
       -- See #20905 for what a discussion of this 'seq'.

@@ -1006,3 +1006,13 @@ test('LocalForEachJoinRec', normal, compile, ['-O0 -dcore-lint -dstg-lint'])
 test('LocalForEachJoinRecO2',
      [only_ways(['normal']), extra_files(['LocalForEachJoinRec.hs'])],
      multimod_compile, ['LocalForEachJoinRec', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('NestedConRetainedArg', normal, compile, ['-O0 -dcore-lint -dstg-lint -dcmm-lint'])
+test('NestedConRetainedArgO1',
+     [only_ways(['normal']), extra_files(['NestedConRetainedArg.hs'])],
+     multimod_compile, ['NestedConRetainedArg', '-v0 -O1 -dcore-lint -dstg-lint -dcmm-lint'])
+test('NestedConRetainedArgO2',
+     [only_ways(['normal']), extra_files(['NestedConRetainedArg.hs'])],
+     multimod_compile, ['NestedConRetainedArg', '-v0 -O2 -dcore-lint -dstg-lint -dcmm-lint'])
+test('NestedConRetainedArgNoPre',
+     [only_ways(['normal']), extra_files(['NestedConRetainedArg.hs'])],
+     multimod_compile, ['NestedConRetainedArg', '-v0 -O1 -fno-pre-inlining -dcore-lint -dstg-lint -dcmm-lint'])

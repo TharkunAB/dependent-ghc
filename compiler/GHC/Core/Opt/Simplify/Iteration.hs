@@ -1957,6 +1957,14 @@ simplArg env mb_arg_info fun_ty (ContEx arg_se arg mco)
         | isJust (nativeComputedIndex subst_arg)
           || isJust (nativeClassSelectorIndex subst_arg)
           || (hasNamedOpaqueValue subst_arg && not (isVacuousRetainedBinder binder body))
+          -- When pre-inlining is disabled, inlining a constructor wrapper on a
+          -- non-trivial nested argument creates a local let inside the retained
+          -- operand. Keep structural index trees intact in that mode.
+          -- See Note [Occurrence analysis of retained DataCon wrappers] in
+          -- GHC.Core.Unfold.Make.
+          || (not (sePreInline env)
+              && isJust (exprToNativeIndex subst_arg)
+              && not (isVacuousRetainedBinder binder body))
         -> Just subst_arg
       _ -> Nothing
 
