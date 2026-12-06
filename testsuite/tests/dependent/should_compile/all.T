@@ -1016,3 +1016,7 @@ test('NestedConRetainedArgO2',
 test('NestedConRetainedArgNoPre',
      [only_ways(['normal']), extra_files(['NestedConRetainedArg.hs'])],
      multimod_compile, ['NestedConRetainedArg', '-v0 -O1 -fno-pre-inlining -dcore-lint -dstg-lint -dcmm-lint'])
+test('RetainedInteriorConstraintMatch', normal, compile, ['-O0 -dcore-lint -dstg-lint'])
+test('RetainedInteriorConstraintMatchO2',
+     [only_ways(['normal']), extra_files(['RetainedInteriorConstraintMatch.hs'])],
+     multimod_compile, ['RetainedInteriorConstraintMatch', '-v0 -O2 -dcore-lint -dstg-lint'])

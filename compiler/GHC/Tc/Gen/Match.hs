@@ -568,9 +568,9 @@ normalizeRetainedMatchGroup group@(MG { mg_alts = L loc rows })
 -- 'splitInteriorForAllMatches'. Non-constructor patterns return 'Nothing' so
 -- the split bails out rather than conflating distinct patterns.
 data PrefixPatShape
-  = ShapeWild
-  | ShapeVar
-  | ShapeCon Name [PrefixPatShape]
+  = ShapeLeaf
+  | ShapeBangLeaf
+  | ShapeCon Bool Name [PrefixPatShape]
   deriving Eq
 
 -- | Split multi-clause matches across an interior @forall@ or constraint suffix
@@ -583,24 +583,53 @@ splitInteriorForAllMatches
   :: VisArity -> Type -> MatchGroup GhcRn (LHsExpr GhcRn)
   -> TcM (Maybe (VisArity, MatchGroup GhcRn (LHsExpr GhcRn)))
 splitInteriorForAllMatches arity ty group@(MG { mg_alts = L loc rows, mg_ext = ext })
-  | Just prefix_arity <- interior_forall_prefix False 0 ty
+  | not (retainedCaseHasQuote group)
+  , Just (prefix_arity, is_constraint) <- match_interior_prefix ty
   , prefix_arity > 0
-  , prefix_arity < arity || any (has_trailing_invis prefix_arity) rows
+  , prefix_arity < arity || (not is_constraint && any (has_trailing_invis prefix_arity) rows)
   , let vis_prefixes = [take prefix_arity (filter isVisArgLPat (hsLMatchPats r)) | r <- rows]
-  , not (retainedCaseHasQuote group)
   = if any (any (not . isRetainedVarPat)) vis_prefixes
-    then case group_adjacent prefix_arity rows of
-           Just grouped | sound_split grouped ->
-             Just . (prefix_arity,) <$> build_split grouped
-           _ -> pure Nothing
+    then if is_constraint
+            && (length rows < 2 || any (has_con_in_retained_prefix prefix_arity ty) rows)
+         then pure Nothing
+         else case group_adjacent prefix_arity rows of
+                Just grouped | sound_split grouped ->
+                  Just . (prefix_arity,) <$> build_split grouped
+                _ -> pure Nothing
     else if (length rows >= 2
-             || any (any isRetainedConPat . drop prefix_arity . filter isVisArgLPat . hsLMatchPats) rows)
+             || if is_constraint
+                then any (has_con_in_retained_suffix prefix_arity ty) rows
+                else any (any isRetainedConPat . drop prefix_arity . filter isVisArgLPat . hsLMatchPats) rows)
             && all (all is_plain_var_prefix) vis_prefixes
             && not (any (has_invis_in_prefix prefix_arity) rows)
     then Just . (prefix_arity,) <$> build_var_prefix_split prefix_arity rows
     else pure Nothing
   | otherwise = pure Nothing
   where
+    match_interior_prefix sigma =
+      case interior_forall_prefix False 0 sigma of
+        Just k  -> Just (k, False)
+        Nothing -> (, True) <$> interior_constraint_prefix False 0 sigma
+
+    dep_cols :: Int -> Type -> [Int]
+    dep_cols col sigma = case coreFullView sigma of
+      DepFunTy DepFunVisible _ body     -> col : dep_cols (col + 1) body
+      ForAllTy _ (Bndr _ Required) body -> dep_cols (col + 1) body
+      ForAllTy _ _ body                 -> dep_cols col body
+      FunTy af _ _ _ body
+        | isVisibleFunArg af -> dep_cols (col + 1) body
+        | otherwise          -> dep_cols col body
+      _ -> []
+
+    has_con_in_retained_prefix k sigma row =
+      let rcols = filter (< k) (dep_cols 0 sigma)
+          vis   = filter isVisArgLPat (hsLMatchPats row)
+      in any (\c -> maybe False (not . isRetainedVarPat) (listToMaybe (drop c vis))) rcols
+
+    has_con_in_retained_suffix k sigma row =
+      let rcols = filter (>= k) (dep_cols 0 sigma)
+          vis   = filter isVisArgLPat (hsLMatchPats row)
+      in any (\c -> maybe False isRetainedConPat (listToMaybe (drop c vis))) rcols
     -- Plain variable or wildcard prefix patterns without bang or signature
     -- wrappers can share one outer binder across all equations without
     -- altering strictness or clause order.
@@ -659,6 +688,20 @@ splitInteriorForAllMatches arity ty group@(MG { mg_alts = L loc rows, mg_ext = e
         | seen_rt            -> Just k
       _                      -> Nothing
 
+    -- Find the first interior constraint after a visible runtime binder so
+    -- variable-prefix equations can split into a lambda under that context.
+    interior_constraint_prefix seen_rt k sigma = case coreFullView sigma of
+      DepFunTy DepFunVisible _ body -> interior_constraint_prefix True (k + 1) body
+      FunTy af _ _ _ body
+        | isVisibleFunArg af -> interior_constraint_prefix True (k + 1) body
+        | seen_rt            -> Just k
+        | otherwise          -> interior_constraint_prefix False k body
+      ForAllTy _ (Bndr _ Required) body
+        | not seen_rt        -> interior_constraint_prefix False (k + 1) body
+        | otherwise          -> Nothing
+      ForAllTy{}             -> Nothing
+      _                      -> Nothing
+
     has_trailing_invis k m =
       not (null (snd (split_at_vis k (hsLMatchPats m))))
 
@@ -670,10 +713,22 @@ splitInteriorForAllMatches arity ty group@(MG { mg_alts = L loc rows, mg_ext = e
 
     build_split grouped = do
       outer_rows <- forM grouped $ \(_, (L mloc first_m, pref_pats), members) -> do
-        let (first_vars, _) = head members
-            mk_inner (vars, (L iloc im, suf_pats)) =
-              let ren = [(o, f) | (o, f) <- zip vars first_vars, o /= f]
-                  im' = renameRetainedMatch ren (im { m_pats = L (getLoc (m_pats im)) suf_pats })
+        (outer_pref, ren_per_member) <- case members of
+          [_] -> pure (pref_pats, [[]])
+          _   -> do
+            let slot_cols = transpose [slots | (slots, _) <- members]
+            shared_nms <- forM slot_cols $ \col ->
+              case concat col of
+                (vloc, nm) : _ -> newNameAt (nameOccName nm) (locA vloc)
+                []             -> newSysName (mkVarOcc "_")
+            let outer_pref' = fill_vis_slots shared_nms pref_pats
+                rens = [ [ (nm, sh)
+                         | (slot, sh) <- zip slots shared_nms
+                         , (_, nm) <- slot, nm /= sh ]
+                       | (slots, _) <- members ]
+            pure (outer_pref', rens)
+        let mk_inner (ren, (_, (L iloc im, suf_pats))) =
+              let im' = renameRetainedMatch ren (im { m_pats = L (getLoc (m_pats im)) suf_pats })
               in L iloc im'
             lam_var = case members of
               [(_, (L _ m0, _))]
@@ -681,10 +736,10 @@ splitInteriorForAllMatches arity ty group@(MG { mg_alts = L loc rows, mg_ext = e
                         , grhssLocalBinds = L _ EmptyLocalBinds{} } <- m_grhss m0
                 -> LamSingle
               _ -> LamCases
-            inner_alts = [mk_inner (v, (L il (im { m_ctxt = LamAlt lam_var }), sp))
-                         | (v, (L il im, sp)) <- members]
+            inner_alts = [mk_inner (ren, (v, (L il (im { m_ctxt = LamAlt lam_var }), sp)))
+                         | (ren, (v, (L il im, sp))) <- zip ren_per_member members]
             lam_e = L mloc (HsLam noAnn lam_var (MG { mg_alts = L loc inner_alts, mg_ext = ext }))
-            outer_m = first_m { m_pats  = L (getLoc (m_pats first_m)) pref_pats
+            outer_m = first_m { m_pats  = L (getLoc (m_pats first_m)) outer_pref
                               , m_grhss = unguardedGRHSs (locA mloc) lam_e noAnn }
         pure (L mloc outer_m)
       pure (group { mg_alts = L loc outer_rows })
@@ -696,21 +751,21 @@ splitInteriorForAllMatches arity ty group@(MG { mg_alts = L loc rows, mg_ext = e
       let (pref, suf) = split_at_vis k ps
           vis_pref    = filter isVisArgLPat pref
       key <- traverse pat_shape vis_pref
-      let vars = concatMap pat_vars vis_pref
-      (same, others) <- take_same k key (length vars) rest
+      let slots = concatMap pat_slots vis_pref
+      (same, others) <- take_same k key (length slots) rest
       more <- group_adjacent k others
-      pure ((key, (r, pref), (vars, (r, suf)) : same) : more)
+      pure ((key, (r, pref), (slots, (r, suf)) : same) : more)
 
     take_same _ _ _ [] = Just ([], [])
-    take_same k key nvars (cand@(L _ (Match { m_pats = L _ cps })) : rest) = do
+    take_same k key nslots (cand@(L _ (Match { m_pats = L _ cps })) : rest) = do
       let (cpref, csuf) = split_at_vis k cps
           cvis          = filter isVisArgLPat cpref
       ckey <- traverse pat_shape cvis
-      let cvars = concatMap pat_vars cvis
-      if ckey == key && length cvars == nvars
+      let cslots = concatMap pat_slots cvis
+      if ckey == key && length cslots == nslots
         then do
-          (more_same, others) <- take_same k key nvars rest
-          pure ((cvars, (cand, csuf)) : more_same, others)
+          (more_same, others) <- take_same k key nslots rest
+          pure ((cslots, (cand, csuf)) : more_same, others)
         else pure ([], cand : rest)
 
     -- An earlier group whose prefix can overlap a later group must have an
@@ -739,20 +794,90 @@ splitInteriorForAllMatches arity ty group@(MG { mg_alts = L loc rows, mg_ext = e
     prefixes_overlap ps qs =
       length ps == length qs && and (zipWith shapes_overlap ps qs)
 
-    shapes_overlap ShapeWild _ = True
-    shapes_overlap _ ShapeWild = True
-    shapes_overlap ShapeVar _  = True
-    shapes_overlap _ ShapeVar  = True
-    shapes_overlap (ShapeCon c1 as1) (ShapeCon c2 as2) =
+    shapes_overlap ShapeLeaf _ = True
+    shapes_overlap _ ShapeLeaf = True
+    shapes_overlap ShapeBangLeaf _ = True
+    shapes_overlap _ ShapeBangLeaf = True
+    shapes_overlap (ShapeCon _ c1 as1) (ShapeCon _ c2 as2) =
       c1 == c2 && length as1 == length as2 && and (zipWith shapes_overlap as1 as2)
 
     pat_shape :: LPat GhcRn -> Maybe PrefixPatShape
-    pat_shape p = case unLoc (strip_w (retainedConPat p)) of
-      WildPat{} -> Just ShapeWild
-      VarPat{}  -> Just ShapeVar
-      ConPat { pat_con = L _ cn, pat_args = PrefixCon _ subs } ->
-        ShapeCon (unwrapUserRdr cn) <$> traverse pat_shape subs
-      _ -> Nothing
+    pat_shape = go False False
+      where
+        go has_as is_bang p = case unLoc (retainedConPat p) of
+          ParPat _ inner       -> go has_as is_bang inner
+          BangPat _ inner      -> go has_as True inner
+          AsPat _ _ inner      -> go True is_bang inner
+          XPat (HsPatExpanded _ inner) -> go has_as is_bang (noLocA inner)
+          WildPat{}            -> Just (if is_bang then ShapeBangLeaf else ShapeLeaf)
+          VarPat{}             -> Just (if is_bang then ShapeBangLeaf else ShapeLeaf)
+          ConPat { pat_con = L _ cn, pat_args = PrefixCon _ subs }
+            | not is_bang      -> ShapeCon has_as (unwrapUserRdr cn) <$> traverse pat_shape subs
+          _                    -> Nothing
+
+    pat_slots :: LPat GhcRn -> [[(SrcSpanAnnN, Name)]]
+    pat_slots = go []
+      where
+        go as_acc p = case unLoc (retainedConPat p) of
+          ParPat _ inner       -> go as_acc inner
+          BangPat _ inner      -> go as_acc inner
+          AsPat _ (L nloc nm) inner -> go ((nloc, nm) : as_acc) inner
+          XPat (HsPatExpanded _ inner) -> go as_acc (noLocA inner)
+          WildPat{}            -> [reverse as_acc]
+          VarPat _ (L nloc nm) -> [reverse ((nloc, nm) : as_acc)]
+          ConPat { pat_args = PrefixCon _ subs } ->
+            let con_as = [reverse as_acc | not (null as_acc)]
+            in con_as ++ concatMap pat_slots subs
+          _                    -> []
+
+    fill_vis_slots :: [Name] -> [LPat GhcRn] -> [LPat GhcRn]
+    fill_vis_slots _ [] = []
+    fill_vis_slots nms (p : ps)
+      | isVisArgLPat p =
+          let (nms', p') = fill_pat nms p
+          in p' : fill_vis_slots nms' ps
+      | otherwise = p : fill_vis_slots nms ps
+
+    fill_pat :: [Name] -> LPat GhcRn -> ([Name], LPat GhcRn)
+    fill_pat nms p@(L ploc _) = case unLoc (retainedConPat p) of
+      ParPat x inner ->
+        let (nms', inner') = fill_pat nms inner
+        in (nms', L ploc (ParPat x inner'))
+      BangPat x inner ->
+        let (nms', inner') = fill_pat nms inner
+        in (nms', L ploc (BangPat x inner'))
+      AsPat x (L nloc _) inner
+        | is_con_inner inner ->
+            case nms of
+              sh : rest ->
+                let (rest', inner') = fill_pat rest inner
+                in (rest', L ploc (AsPat x (L nloc sh) inner'))
+              [] -> ([], p)
+        | otherwise -> fill_pat nms inner
+      XPat (HsPatExpanded _ inner) -> fill_pat nms (L ploc inner)
+      WildPat{} -> case nms of
+        sh : rest -> (rest, L ploc (VarPat noExtField (L (l2l ploc) sh)))
+        []        -> ([], p)
+      VarPat{} -> case nms of
+        sh : rest -> (rest, L ploc (VarPat noExtField (L (l2l ploc) sh)))
+        []        -> ([], p)
+      cp@ConPat { pat_args = PrefixCon ty_args subs } ->
+        let (nms', subs') = fill_pats nms subs
+        in (nms', L ploc (cp { pat_args = PrefixCon ty_args subs' }))
+      _ -> (nms, p)
+      where
+        fill_pats ns [] = (ns, [])
+        fill_pats ns (q : qs) =
+          let (ns1, q')  = fill_pat ns q
+              (ns2, qs') = fill_pats ns1 qs
+          in (ns2, q' : qs')
+
+        is_con_inner q = case unLoc (retainedConPat q) of
+          ParPat _ i             -> is_con_inner i
+          AsPat _ _ i            -> is_con_inner i
+          XPat (HsPatExpanded _ i) -> is_con_inner (noLocA i)
+          ConPat{}               -> True
+          _                      -> False
 
     pat_vars :: LPat GhcRn -> [Name]
     pat_vars p = case unLoc (retainedConPat p) of
@@ -764,13 +889,6 @@ splitInteriorForAllMatches arity ty group@(MG { mg_alts = L loc rows, mg_ext = e
       VarPat _ (L _ nm)  -> [nm]
       ConPat { pat_args = PrefixCon _ subs } -> concatMap pat_vars subs
       _ -> []
-
-    strip_w (L _ (ParPat _ p))             = strip_w p
-    strip_w (L _ (BangPat _ p))            = strip_w p
-    strip_w (L _ (SigPat _ p _))           = strip_w p
-    strip_w (L _ (AsPat _ _ p))            = strip_w p
-    strip_w (L loc (XPat (HsPatExpanded _ p))) = strip_w (retainedConPat (L loc p))
-    strip_w p                              = p
 
 -- | Check source patterns against an expected retained function telescope.
 -- See Note [Checked retained lambdas].
