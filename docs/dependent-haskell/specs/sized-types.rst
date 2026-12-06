@@ -522,6 +522,11 @@ System DE's ``%L`` / ``%P`` modality solves this boundary cleanly:
 * Mode separation guarantees that programmatic (``%P``) terms, ``undefined``,
   non-positive ``%P`` datatypes, and ``unsafeCoerce#`` cannot flow into ``%L``
   arguments or ``%L`` function bodies.
+* In the other direction, programmatic callers invoke ``%L`` and sized
+  functions directly at zero runtime cost: ``%L`` is a sub-mode of ``%P``
+  (``%L ⊆ %P``), and under Phase 2–3 subtyping every bounded size satisfies
+  ``i <: Infty``. Library authors therefore write one logical, size-verified
+  definition and reuse it from both ``%L`` proofs and ``%P`` application code.
 * Under ``-XLogical`` and ``-XLogicalData``, datatypes default to inductive
   strictly positive logical data (with ``{-# COINDUCTIVE T #-}`` selecting
   logical codata and ``data %P`` selecting programmatic data), and arrows
@@ -828,6 +833,89 @@ signatures to ``forall (j <# i). a -> SList j a -> SList i a``, and implicit
 subtyping eliminates manual ``coerceSize`` calls (for example, in ``diffs`` or
 ``Delay`` ``bind``). In Phase 3, ``Stream Infty a`` and ``Bisim Infty xs ys``
 replace ``CoInf (\i -> Stream i a)`` directly.
+
+Example 5: "Unsafe safely" — zero-bounds-check, zero-copy mutable arrays::
+
+    {-# LANGUAGE DependentTypes, LinearTypes, LogicalTypes, SizedTypes #-}
+
+    -- Sized strict-inequality proof k < n in %L.
+    data SLt (i :: Size) (k :: Nat) (n :: Nat) where
+      SLtZero :: forall (i :: Size) (m :: Nat). SLt i Zero (Succ m)
+      SLtSucc :: forall (i :: Size) (j :: Size) (k :: Nat) (m :: Nat).
+                 (j <# i) => SLt j k m -> SLt i (Succ k) (Succ m)
+
+    -- Recursive bounds and midpoint proofs live in %L.
+    -- Core Lint checks termination via -XSizedTypes (no totality heuristics).
+    weakenLt :: forall (i :: Size) (k :: Nat) (n :: Nat).
+                (SLt i k n %L) -> SLt i k (Succ n)
+    weakenLt SLtZero         = SLtZero
+    weakenLt (SLtSucc @j p)  = SLtSucc @i @j (weakenLt @j p)
+
+    halfLt :: forall (i :: Size) (k :: Nat) (n :: Nat).
+              (SLt i k n %L) -> SLt i (half k) n
+    halfLt SLtZero                        = SLtZero
+    halfLt (SLtSucc @j SLtZero)           = SLtZero
+    halfLt (SLtSucc @j (SLtSucc @j2 p))   =
+      SLtSucc @i @j2 (weakenLt @j2 (halfLt @j2 p))
+
+    -- Unchecked primop wrappers (readSmallArray# / writeSmallArray#)
+    -- gated on a linear (%1) array handle and an erased logical (%0 %L) proof.
+    {-# TRUSTED readUnchecked #-}
+    readUnchecked
+      :: forall (i :: Size) (k :: Nat) (n :: Nat) a.
+         (MutArr n a %1) -> Idx k -> (SLt i k n %0 %L)
+      -> (Ur a, MutArr n a)
+
+    {-# TRUSTED writeUnchecked #-}
+    writeUnchecked
+      :: forall (i :: Size) (k :: Nat) (n :: Nat) a.
+         (MutArr n a %1) -> Idx k -> a -> (SLt i k n %0 %L)
+      -> MutArr n a
+
+    -- Programmatic (%P) boundary: validate an untrusted slice once,
+    -- then run a tight in-place (%1) loop with zero runtime bounds checks.
+    updateHalfSlice
+      :: forall (n :: Nat).
+         Int -> Int -> (MutArr n Double %1)
+      -> Either SliceError (MutArr n Double)
+    updateHalfSlice lo hi arr = case checkSliceBounds lo hi arr of
+      Left err -> Left err
+      Right (CheckedSlice @i @k idx proof arr1) ->
+        -- %P code calls %L sized proofs directly (%L ⊆ %P, i <: Infty).
+        -- Passing `undefined` or a diverging %P loop in the %0 %L slot is
+        -- rejected statically; the valid proof and all Size arguments erase.
+        Right (go @i idx proof arr1)
+      where
+        -- stepDown decrements the runtime index and derives the erased (%0 %L)
+        -- predecessor proof without forcing `p` at runtime.
+        go :: forall (i :: Size) (k :: Nat).
+              Idx k -> (SLt i k n %0 %L) -> (MutArr n Double %1)
+           -> MutArr n Double
+        go idx p a =
+          case readUnchecked @i a (halfIdx idx) (halfLt @i p) of
+            (Ur midVal, a1) ->
+              let a2 = writeUnchecked @i a1 idx (midVal * 2.0) p
+              in case stepDown idx p of
+                   Nothing                -> a2
+                   Just (Prev @j idx' p') -> go @j idx' p' a2
+
+In Example 5, four extensions compose into a small trusted base with zero
+runtime overhead:
+
+* ``-XDependentTypes`` links the runtime index ``Idx k`` and array length
+  ``MutArr n Double`` to the bounds proof ``SLt i k n``.
+* ``-XLinearTypes`` (``%1``) enforces unique ownership of ``MutArr n Double``
+  so ``writeUnchecked`` mutates in place without copying.
+* ``-XLogicalTypes`` (``%0 %L``) erases the bounds proof at runtime and rejects
+  ``undefined`` or partial ``%P`` terms in the proof slot.
+* ``-XSizedTypes`` verifies recursive bounds, stride, and midpoint proofs such
+  as ``weakenLt`` and ``halfLt`` directly in Core Lint, keeping Core totality
+  heuristics out of the ``%L`` trusted computing base.
+
+Because ``%L ⊆ %P`` (and ``i <: Infty`` under Phase 2–3 subtyping), ordinary
+``%P`` code calls ``%L`` and sized functions directly at zero runtime cost.
+The inner loop performs no bounds checks, forces no proofs, allocates no copies,
+and erases every ``Size`` and ``SLt`` argument at compile time.
 
 Effect and Interactions
 -----------------------
