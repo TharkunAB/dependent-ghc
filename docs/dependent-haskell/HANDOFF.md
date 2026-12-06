@@ -1,10 +1,11 @@
 # Syntactic unification handoff
 
-**Paused on 2026-12-03.** The branch is `syntactic-unification` in
-`TharkunAB/dependent-ghc`. Its base is `85da58eb0a`.
-Start the next run by building the branch tip and testing the public GHC
-API. The last three code commits are work in progress. This branch has
-not passed the complete GHC testsuite.
+**Updated on 2026-12-06.** The branch is `syntactic-unification` in
+`TharkunAB/dependent-ghc`. It merges `dependent-haskell` (`3d21de8fc5`) at
+`095a29219b` (strictly fast-forward from `ad7147f9c8`). Stage 2 (`-O1`),
+Haddock, and all GHC API test consumers compile and pass the focused,
+renamer, required-type-argument, printer, GHC API, and dependent suites.
+This branch has not yet passed the complete GHC testsuite.
 
 ## What works from source
 
@@ -27,9 +28,11 @@ pick useDefault existing =
 The source-hidden client also checks guarded equations, both directions
 of the conditional, and laziness of the unused branch. Writing
 `(Bool -> Int)` where `TypeRep (Int -> Bool)` is expected fails with
-GHC-83865. Keep the parentheses in conditional arms. Allowing an
-unparenthesized arrow in both arms steals the view arrow from the valid
-pattern `f p (if p then not else id -> x) = x`.
+GHC-83865. Keep parentheses in conditional arms, local `let` bindings, and
+`case`-arm `where` clauses. Allowing an unparenthesized arrow in conditional
+arms steals the view arrow from `f p (if p then not else id -> x) = x`, and
+allowing it in local `let` bindings or `case`-arm `where` clauses breaks
+layout closing before `->` in pattern guards and view patterns.
 
 | Commit | Change and evidence |
 | --- | --- |
@@ -37,9 +40,11 @@ pattern `f p (if p then not else id -> x) = x`.
 | `cff5f1b1d1`, `bd4b4db4d5`, `c203baadac` | Shared arrow-modifier traversal, guide updates and shared ExactPrint traversal. Seven printer inputs preserved their source bytes and annotated trees. |
 | `d880eea19e` | The renamer builds an equal-precedence left-associative source type chain once. At 1,024 operators, renaming and typechecking allocated 182,466,448 bytes before and 53,106,480 after. Whole-process allocation fell 35.2%. The right-associative control allocated 0.26% more during renaming and typechecking. The registered performance test needs a matching performance baseline to enforce its tolerance. |
 | `bc5b307cac` | Checked conditional operands. Five registered cases passed. The source-hidden client passed at `-O0` and `-O2` with Core and STG lint. Ordinary hole diagnostics and a custom `ifThenElse` were checked separately. |
-| `2e8ba5b0fb` | Renamed and typechecked `ExprWithTySig` carry the written `::` or `∷` token, as `HsKindSig` does. Clients constructing this node must supply a `TokDcolon`. Use `noAnn` for generated syntax. The bootstrap compiled and linked the first compiler with this API. Stage 2 and its API clients still need verification. |
-| `828f2d23fe` | Preserve the colon in an unadorned retained type pattern. The old compiler lost both source spellings. An isolated fix recovered both spans and preserved runtime and warning output. The extended `ExprSigToken` test awaits the combined compiler. |
-| `f94c63ff8e` | Share rendering of an empty, singleton or multiple-constraint context between `HsQual` and `HsQualTy`. The isolated compile stopped because three compiler dependency interfaces were missing. The patch still needs compilation and output comparison. |
+| `2e8ba5b0fb` | Renamed and typechecked `ExprWithTySig` carry the written `::` or `∷` token, as `HsKindSig` does. Clients constructing this node must supply a `TokDcolon`. Use `noAnn` for generated syntax. Verified on Stage 2 (`-O1`) with `haddock`, `check-ppr`, `check-exact`, `count-deps`, `dump-decls`, `ExprSigToken`, and `T25121_status` (36 matching, 24 mismatching). |
+| `828f2d23fe` | Preserve the colon in an unadorned retained type pattern. Verified on Stage 2 (`-O1`) via `ExprSigToken` across both source spellings. |
+| `f94c63ff8e` | Share rendering of an empty, singleton, or multiple-constraint context between `HsQual` and `HsQualTy`. Compiled cleanly on Stage 2 (`-O1`). Verified across `() =>`, singleton, and multiple constraints in both `GhcPs` and `GhcRn`, ASCII and Unicode (`⇒`), normal and `-dppr-debug` modes; output is byte-for-byte identical to `dependent-haskell@3d21de8fc5`. |
+| `095a29219b` | Merge `dependent-haskell` (`3d21de8fc5`) into `syntactic-unification` with zero conflicts. |
+| `b7d3b60e32` | Parameterize declaration RHS grammar rules in `compiler/GHC/Parser.y` so top-level, class, instance, and pattern-synonym `where` declarations parse `exp2`, while local `let` binding groups and `case`-alternative `where` clauses parse `exp` and still close via layout before `->`. Happy reports 1,080 rules, 1,889 states, and 0 conflicts. Restored Stage 1 self-hosting (`GHC.IfaceToCore`) and added `RhsLayoutArrows`. |
 
 ## Build and verify
 
@@ -51,7 +56,7 @@ The bootstrap here used GHC 9.14.1 and Happy 2.1.7. The fork of
 ```sh
 git clone --branch syntactic-unification --single-branch https://github.com/TharkunAB/dependent-ghc.git
 cd dependent-ghc
-git config submodule.libraries/binary.url https://github.com/tritlo/binary.git
+git config submodule.libraries/binary.url https://github.com/haskell/binary.git
 git submodule update --init --recursive
 ./boot
 GHC=ghc-9.14.1 ./configure
@@ -66,19 +71,36 @@ optimization setting on subsequent builds. Run the focused suite first.
 ```sh
 hadrian/build -j2 --flavour=quick --docs=none \
   'stage1.ghc.ghc.hs.opts += -O1' test --test-way=normal \
-  --only='ExprSigToken T25121_status ReflectedRhs ReflectedIfWrong RtaStandaloneArrowWrong ArrowCaseArmAmbiguity PunnedArrowOperandWrong QuotedRequiredArrow LeftAssociativeTypeChain'
+  --only='ExprSigToken T25121_status ReflectedRhs RhsLayoutArrows ReflectedIfWrong RtaStandaloneArrowWrong ArrowCaseArmAmbiguity PunnedArrowOperandWrong QuotedRequiredArrow LeftAssociativeTypeChain'
 ```
 
-Then compare the normal-way renamer suite, required-type-argument tests
-and printer fixtures with the base. The recorded comparison set has 584
-baseline cases. Its candidate run was paused. Compare Haddock output for
-an ordinary module with a GADT and a symbolic constructor; check local
-links and both signature spellings. For the shared context renderer,
-compare expression and type output for `() =>`, one constraint, and
-multiple constraints in ASCII and Unicode, in normal and debug modes.
-Finally exchange source-hidden interfaces in both directions at `-O0`
-and `-O2` and run the whole GHC testsuite before proposing integration.
-The interface format for user programs is still 84.
+Verification recorded on `b7d3b60e32` (Stage 2 `-O1`, 286 unfoldings in
+`GHC.Core.Type.dyn_hi`):
+
+- Focused suite (`normal`, Stage 2 `ghc`): 9/9 passed (`ExprSigToken`,
+  `T25121_status`, `ReflectedRhs`, `ReflectedIfWrong`,
+  `RtaStandaloneArrowWrong`, `ArrowCaseArmAmbiguity`,
+  `PunnedArrowOperandWrong`, `QuotedRequiredArrow`,
+  `LeftAssociativeTypeChain`), plus `RhsLayoutArrows` with
+  `-Wall -Werror -dcore-lint -dstg-lint`.
+- `rename`, `vdq-rta`, `printer`, and `ghc-api` (`normal`): 874/874 passed
+  (5 expected failures; `T3103` requires optional `ghc-bignum`).
+- `dependent` (`normal`): 1,639/1,639 passed (1 expected failure).
+- GHC API tools: `haddock`, `ghc-pkg`, `hsc2hs`, `hp2ps`, `hpc-bin`,
+  `runghc`, `unlit`, `check-ppr`, `check-exact`, `count-deps`, and
+  `dump-decls` built cleanly; `lint:notes`, `lint:codes`, and
+  `lint:whitespace` passed.
+- Haddock output on a GADT module with symbolic constructors and both `::`
+  and `∷` spellings: 100% (5/5) coverage, local links verified, HTML
+  byte-for-byte identical to base in both ASCII and `--use-unicode` modes.
+- Bidirectional source-hidden interface exchange (`ReflectedRhsProvider` to
+  `ReflectedRhs`): `-O0 -> -O0`, `-O2 -> -O2`, `-O0 -> -O2`, and
+  `-O2 -> -O0` all passed with `-dcore-lint -dstg-lint`. The interface
+  format version for user programs is 85.
+
+Before proposing integration into `dependent-haskell`, run the complete GHC
+testsuite (including `ghc-bignum` for `T3103`) and compare against
+`dependent-haskell`.
 
 Two earlier tooling differences reproduced on the base as well. In
 `T24159_type_syntax_th_fail`, GHCi printed `42` where the golden expected
@@ -96,7 +118,11 @@ The parser still has distinct term and type productions. The syntax card
 remains partial. [Proposal #281](https://ghc-proposals.readthedocs.io/en/latest/proposals/0281-visible-forall.html) · [Roadmap](ROADMAP.md)
 
 For #25121, `HsExpr` and `HsType` remain distinct. The base census has
-34 matching and 26 mismatching field comparisons. The new golden expects
-36 and 24. Confirm those counts on the rebuilt GHC API. Promotion
-spelling, wildcard scope, and delimiter locations in type patterns are
-observable. Preserve them in any further representation change.
+34 matching and 26 mismatching field comparisons. On `b7d3b60e32`,
+`T25121_status` confirms 36 matching and 24 mismatching comparisons.
+Promotion spelling, wildcard scope, and delimiter locations in type
+patterns are observable. Preserve them in any further representation
+change. The next incremental `#25121` step is preserving `HsPar`
+`(EpToken "(", EpToken ")")` tokens across renaming, typechecking, and
+`expr_to_type`/`type_to_retained_expr` (moving `T25121_status` to 38/22),
+together with `ParPat` tokens on retained type patterns.
