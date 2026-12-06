@@ -1229,3 +1229,6 @@ test('TotalityPositivityIndexFail',
 test('TotalityForeachCoverageFail',
      [grep_errmsg(r'(Binding .(?:badMissingFS|badForEachType|badTypeData|badPartialApp). has a TOTAL pragma, but could not be verified as total)', [1])],
      compile_fail, ['-O0 -Werror=non-total'])
+test('RetainedResultExplicitForallFail',
+     [grep_errmsg(r'(In the definition of data constructor .(?:MkBadEx|MkBadCtx|MkBadFix).)', [1])],
+     compile_fail, ['-O0'])

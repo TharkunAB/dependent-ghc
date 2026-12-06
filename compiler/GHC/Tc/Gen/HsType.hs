@@ -169,7 +169,7 @@ import GHC.Core.Predicate
   ( classOpHeaderBinders, classOpPredicateArgs, classOpSelectorArgs, getClassPredTys_maybe, isCTupleClass )
 import GHC.Core.Type
 import GHC.Core.Utils (exprType)
-import GHC.Core.TyCo.FVs (injectiveVarsOfType)
+import GHC.Core.TyCo.FVs (anyFreeVarsOfCo, injectiveVarsOfType)
 import GHC.Core.TyCo.Rep
 import GHC.Core.TyCo.Ppr
 import qualified GHC.Core.TyCo.Subst as Subst
@@ -1465,12 +1465,19 @@ tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
 
     retained_result late_names mode ty
       | Just (_, args) <- tcSplitTyConApp_maybe ty
-      , Just fields <- traverse (result_fields late_names mode) (filter (isNothing . getTyVar_maybe) args)
+      , Just fields <- traverse (result_fields late_names mode) (filter (not . unchanged_tyvar) args)
       , let binders = nonDetNameEnvElts (mode_indices mode)
             field_set = mkVarSet (concat fields)
       = sizeVarSet field_set == length binders
         && field_set `subVarSet` mkVarSet binders
       | otherwise = False
+
+    -- An outer implicit type variable used under a late @forall@ can carry a
+    -- deferred kind cast before outer equalities are solved. Look through
+    -- casts that mention no runtime Ids.
+    unchanged_tyvar (CastTy t co)
+      | not (anyFreeVarsOfCo isId co) = unchanged_tyvar t
+    unchanged_tyvar t = isJust (getTyVar_maybe t)
 
     result_fields late_names mode ty
       | Just fields <- retainedResultFields_maybe ty
