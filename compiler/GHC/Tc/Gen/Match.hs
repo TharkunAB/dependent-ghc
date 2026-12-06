@@ -101,7 +101,7 @@ import GHC.Core.TyCo.FVs ( tyCoVarsOfCoList )
 import GHC.Core.DataCon ( DataCon, dataConCannotMatch, dataConFieldLabels, dataConInStrictRetainedRecord
                         , dataConName, dataConSourceArity, dataConTyCon, dataConUnivTyVars, dataConWorkId
                         , dataConRepArgBinders, isNativeOpaquePlainCon
-                        , isNativeIndexedRetainedCon )
+                        , isNativeIndexedRetainedCon, isVanillaDataCon )
 import GHC.Types.FieldLabel ( flSelector )
 import GHC.Types.Var ( setVarName, tyVarKind )
 import GHC.Core.ConLike ( ConLike(RealDataCon) )
@@ -1448,6 +1448,42 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
               pure (Just (nm, v))
           _ -> pure Nothing
       let captures = nub (map snd resolved_caps)
+          -- Refine a complete case on a dependent call when a branch uses a
+          -- GADT or retained constructor and the result or a referenced local
+          -- mentions the call's variables (for example Sorted cmp (x : y : ys)
+          -- containing NotGT (cmp x y) inside SCons).
+          gadt_call_trigger = do
+            dflags <- getDynFlags
+            if not (isLiftedTypeKind (typeKind result_ty)
+                    && isTauTy result_ty
+                    && (isNativeIndexType domain || isStrictRetainedRecordType domain)
+                    && all (== Breakpoints) (ticks_passes (initTicksConfig dflags))
+                    && not (sccProfilingEnabled dflags)
+                    && not (retainedCaseHasQuote matches))
+              then pure False
+              else do
+                let nms = nameSetElemsStable (retainedCaseNames matches)
+                uses_gadt <- anyM is_indexed_con_name nms
+                if not uses_gadt
+                  then pure False
+                  else if null call_ids || any (\v -> anyFreeVarsOfType (== v) result_ty) call_ids
+                       then pure True
+                       else anyM (local_mentions_call_ids call_ids) nms
+          is_indexed_con_name nm
+            | isDataOcc (nameOccName nm) = do
+                mb_cl <- tryTcDiscardingErrs (pure Nothing) (Just <$> tcLookupGlobal nm)
+                pure $ case mb_cl of
+                  Just (AConLike (RealDataCon dc)) ->
+                    not (isVanillaDataCon dc) || not (null (dataConRepArgBinders dc))
+                  _ -> False
+            | otherwise = pure False
+          local_mentions_call_ids cids nm = do
+            thing <- tcLookupLcl_maybe nm
+            pure $ case thing of
+              Just (ATcId { tct_id = v })
+                | isLocalId v, not (isCoVar v)
+                -> any (\c -> anyFreeVarsOfType (== c) (varType v)) cids
+              _ -> False
       givens <- getNativeGivens >>= filterM (depends . varType)
       result_depends <- depends result_ty
       kind_trigger <- case_mentions kind_dependent
@@ -1458,7 +1494,11 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
                           else do
                             complete <- completeRetainedCaseRows domain alternatives
                             if complete
-                              then hasRetainedApplication (namedCallWorkerApp domain depends) matches
+                              then do
+                                worker_hit <- hasRetainedApplication (namedCallWorkerApp domain depends) matches
+                                if worker_hit
+                                  then pure True
+                                  else gadt_call_trigger
                               else pure False
       if not (existing_trigger || metadata_trigger)
         then pure Nothing

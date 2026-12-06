@@ -946,3 +946,7 @@ test('RetainedEquationShapes', normal, compile, ['-O0 -dcore-lint -dstg-lint'])
 test('RetainedEquationShapesO2',
      [only_ways(['normal']), extra_files(['RetainedEquationShapes.hs'])],
      multimod_compile, ['RetainedEquationShapes', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('RetainedNestedCallCaseGadt', normal, compile, ['-O0 -dcore-lint -dstg-lint'])
+test('RetainedNestedCallCaseGadtO2',
+     [only_ways(['normal']), extra_files(['RetainedNestedCallCaseGadt.hs'])],
+     multimod_compile, ['RetainedNestedCallCaseGadt', '-v0 -O2 -dcore-lint -dstg-lint'])
