@@ -406,8 +406,11 @@ signature, as in
   pick :: foreach (s :: Sort) -> Repl -> Tm s
 
 A plain binder has no braces, no multiplicity, and a written kind whose
-head is a type constructor other than Type, TYPE or Constraint. The
-typechecker builds the table of such a function with a required binder.
+head (after expanding local type synonyms) is a type constructor other
+than Type, TYPE, Constraint, *, ★, CONSTRAINT, LiftedType, or
+UnliftedType. Both 'localSourceTableBinders' and 'splitLocalSourceTables'
+apply this check. The typechecker builds the table of such a function with
+a required binder.
 See Note [Visible foreach owners of indexed tables] in
 GHC.Tc.Gen.SourceClosure. An invisible foreach, another binder, and a
 foreach inside an argument type keep the rule: the function gets no
@@ -416,6 +419,15 @@ scrutinizes a type with a type case, and no table exists for that. When
 the typechecker cannot build the table of an eligible function, a call in
 a type also stays opaque, as for any other candidate.
 -}
+
+-- | Kind-constructor names excluded from the early foreach source-table gate.
+-- Functions whose visible foreach binder ranges over types or constraints
+-- rather than a data kind cannot receive an early source table.
+-- See Note [Ordering local source tables].
+isExcludedForEachKindOcc :: OccName -> Bool
+isExcludedForEachKindOcc occ =
+  occNameString occ `elem`
+    ["Type", "TYPE", "Constraint", "*", "\x2605", "CONSTRAINT", "LiftedType", "UnliftedType"]
 
 -- | Allocate private names for signed function bindings and retained record witnesses.
 -- Core certification checks constructor coverage and size-change termination after typechecking.
@@ -578,12 +590,14 @@ localSourceTableBinders tycl_decls binds sigs = do
     -- A plain binder has a data kind, as in (s :: Sort).
     plain_ps_foreach_bndr :: LHsTyVarBndr () GhcPs -> Bool
     plain_ps_foreach_bndr (L _ b) = case splitForEachBndrModifiers b of
-      ([], HsBndrKind _ kind) -> not (isInferredForEachBndr b) && data_kind_head (fst (split_ty_apps kind))
-      _                       -> False
+      ([], HsBndrKind _ kind) ->
+        not (isInferredForEachBndr b) &&
+        data_kind_head (fst (split_ty_apps (expand_ps_syn 4 kind)))
+      _ -> False
 
     data_kind_head :: LHsType GhcPs -> Bool
     data_kind_head (L _ (HsTyVar _ NotPromoted (L _ rdr))) =
-      isTcOcc occ && occNameString occ `notElem` ["Type", "TYPE", "Constraint"]
+      isTcOcc occ && not (isExcludedForEachKindOcc occ)
       where occ = rdrNameOcc rdr
     data_kind_head _ = False
 
@@ -1057,8 +1071,10 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
     has_std_arrow fuel (L _ (HsParTy _ t)) = has_std_arrow fuel t
     has_std_arrow fuel (L _ HsForAllTy{hst_body = b}) = has_std_arrow fuel b
     -- See Note [Ordering local source tables].
-    has_std_arrow _ (L _ HsForEachTy{hst_xforeach = x})
-      | DepFunVisible <- hsForEachVisibility x = True
+    has_std_arrow fuel (L _ HsForEachTy{hst_xforeach = x, hst_bndrs = bndrs, hst_body = b})
+      | DepFunVisible <- hsForEachVisibility x
+      , all (plain_rn_foreach_bndr fuel) bndrs
+      = rn_foreach_body_ok fuel b
     has_std_arrow fuel ty
       | fuel > 0
       , (L _ (HsTyVar _ NotPromoted (L _ (WithUserRdr _ syn))), n_args) <- syn_head 0 ty
@@ -1066,6 +1082,42 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
       , arity == n_args
       = has_std_arrow (fuel - 1) rhs
     has_std_arrow _ _ = False
+
+    rn_foreach_body_ok :: Int -> LHsType GhcRn -> Bool
+    rn_foreach_body_ok fuel (L _ (HsParTy _ t)) = rn_foreach_body_ok fuel t
+    rn_foreach_body_ok fuel (L _ HsForAllTy{hst_body = b}) = rn_foreach_body_ok fuel b
+    rn_foreach_body_ok fuel (L _ HsForEachTy{hst_xforeach = x, hst_bndrs = bndrs, hst_body = b}) =
+      case hsForEachVisibility x of
+        DepFunVisible -> all (plain_rn_foreach_bndr fuel) bndrs && rn_foreach_body_ok fuel b
+        _             -> False
+    rn_foreach_body_ok fuel (L _ (HsFunTy _ (HsModifiedFunArr _ [] HsStandardArr{}) _ cod)) =
+      rn_foreach_body_ok fuel cod
+    rn_foreach_body_ok _ (L _ HsFunTy{}) = False
+    rn_foreach_body_ok fuel ty
+      | fuel > 0
+      , (L _ (HsTyVar _ NotPromoted (L _ (WithUserRdr _ syn))), n_args) <- syn_head 0 ty
+      , Just (arity, rhs) <- lookupNameEnv local_syn_rhss syn
+      , arity == n_args
+      = rn_foreach_body_ok (fuel - 1) rhs
+    rn_foreach_body_ok _ _ = True
+
+    plain_rn_foreach_bndr :: Int -> LHsTyVarBndr () GhcRn -> Bool
+    plain_rn_foreach_bndr fuel (L _ b) = case splitForEachBndrModifiers b of
+      ([], HsBndrKind _ kind) ->
+        not (isInferredForEachBndr b) && rn_data_kind_head fuel kind
+      _ -> False
+
+    rn_data_kind_head :: Int -> LHsType GhcRn -> Bool
+    rn_data_kind_head fuel ty = case syn_head 0 ty of
+      (L _ (HsTyVar _ NotPromoted (L _ (WithUserRdr _ nm))), n_args)
+        | fuel > 0
+        , Just (arity, rhs) <- lookupNameEnv local_syn_rhss nm
+        , arity == n_args
+        -> rn_data_kind_head (fuel - 1) rhs
+        | otherwise
+        -> let occ = nameOccName nm
+           in isTcOcc occ && not (isExcludedForEachKindOcc occ)
+      _ -> False
 
     syn_head :: Int -> LHsType GhcRn -> (LHsType GhcRn, Int)
     syn_head k (L _ (HsParTy _ t)) = syn_head k t
