@@ -33,6 +33,7 @@ import GHC.Prelude
 import GHC.ByteCode.Types
 
 import GHC.Driver.Session
+import GHC.Driver.Env ( hsc_NC )
 import GHC.Driver.Config.Core.Lint ( initLintConfig )
 
 import GHC.Builtin.CoercionRules (builtInCoAxiomRules)
@@ -57,7 +58,7 @@ import GHC.Core.Coercion.Axiom
 import GHC.Core.FVs
 import GHC.Core.TyCo.Rep    -- needs to build types & coercions in a knot
 import GHC.Core.TyCo.FVs ( mkUnivCoDepsSets )
-import GHC.Core.TyCo.Subst ( substTyCoVars )
+import GHC.Core.TyCo.Subst ( hasRuntimeIdTy, substTyCoVars )
 import GHC.Core.InstEnv
 import GHC.Core.FamInstEnv
 import GHC.Core
@@ -119,8 +120,10 @@ import GHC.Types.Unique.Supply
 import GHC.Types.Demand( isDeadEndSig )
 import GHC.Types.Literal
 import GHC.Types.Var as Var
+import GHC.Types.Var.Env ( emptyVarEnv, isEmptyVarEnv, extendVarEnv, delVarEnv, mkInScopeSet )
 import GHC.Types.Var.Set
 import GHC.Types.Name
+import GHC.Types.Name.Cache ( NameCache(nsNames) )
 import GHC.Types.Name.Set
 import GHC.Types.Name.Env
 import GHC.Types.DefaultEnv ( ClassDefaults(..), DefaultEnv, mkDefaultEnv, DefaultProvenance(..) )
@@ -135,6 +138,7 @@ import GHC.Parser.Annotation (noLocA, noAnn)
 
 import GHC.Fingerprint
 
+import Control.Concurrent.MVar ( readMVar )
 import Control.Monad
 import GHC.Driver.Env.KnotVars
 import GHC.Unit.Module.WholeCoreBindings
@@ -2861,9 +2865,7 @@ tcIfaceExpr (IfaceUnpack witness@(name, _) value package body)
                 ; return (Unpack witness' value' package' body') }
            _ -> failIfM (text "Unpack requires an existential package in interface.") }
 
-tcIfaceExpr (IfaceApp fun arg@IfaceIndexedConArg{}) = tcIfaceRetainedApp fun arg
-tcIfaceExpr (IfaceApp fun arg@IfaceRetainedCharArg{}) = tcIfaceRetainedApp fun arg
-tcIfaceExpr (IfaceApp fun arg@IfaceRetainedNaturalArg{}) = tcIfaceRetainedApp fun arg
+tcIfaceExpr e@IfaceApp{} = tcIfaceApp e
 tcIfaceExpr (IfaceDictApp fun name)
   = do { f <- tcIfaceExpr fun
        ; dict <- tcIfaceLclId name
@@ -2879,8 +2881,6 @@ tcIfaceExpr (IfaceRetainedCharArg _)
   = failIfM (text "Character operand outside a retained application or proof case.")
 tcIfaceExpr (IfaceRetainedNaturalArg _)
   = failIfM (text "Natural operand outside a retained application or proof case.")
-tcIfaceExpr (IfaceApp fun arg)
-  = App <$> tcIfaceExpr fun <*> tcIfaceExpr arg
 
 tcIfaceExpr (IfaceECase scrut ty)
   = do { scrut' <- tcIfaceExpr scrut
@@ -2896,7 +2896,23 @@ tcIfaceExpr (IfaceCase scrut case_bndr alts)  = do
         [proof] | proof /= case_bndr -> return ()
         _ -> failIfM (text "An index alias alternative requires one proof distinct from its case binder:" <+> ppr names)
       _ -> return ()
-    (tagged_literal, tagged_operand, scrut') <- tcIfaceRetainedOperand scrut
+    (tagged_literal, tagged_operand, scrut0) <- tcIfaceRetainedOperand scrut
+    let has_proof_alt = any is_proof_alt alts
+        is_proof_alt (IfaceAlt IfaceDefaultAltWithProof _ _)             = True
+        is_proof_alt (IfaceAlt IfaceDataAltWithProof{} _ _)              = True
+        is_proof_alt (IfaceAlt IfaceIndexedDataAltWithProof{} _ _)       = True
+        is_proof_alt (IfaceAlt IfaceIndexedDiagonalAltWithProof{} _ _)   = True
+        is_proof_alt (IfaceAlt IfaceIndexedFieldsAltWithProof{} _ _)     = True
+        is_proof_alt (IfaceAlt IfaceIndexedExistentialAltWithProof{} _ _)= True
+        is_proof_alt (IfaceAlt IfaceIndexedOrdinaryAltWithProof{} _ _)   = True
+        is_proof_alt (IfaceAlt IfaceOpaqueOrdinaryAltWithProof{} _ _)    = True
+        is_proof_alt (IfaceAlt IfaceRetainedSiblingsAltWithProof{} _ _)  = True
+        is_proof_alt _                                                   = False
+    -- See Note [Refreshing table-owning Ids in interface expressions].
+    scrut' <- if (tagged_literal || not (null tagged_operand) || has_proof_alt)
+                 && isNothing (exprToNativeCaseIndex scrut0)
+              then refreshIfaceTableOperand scrut0
+              else pure scrut0
     -- Resolve each constructor once, before inspecting its representation arity.
     let scrut_index = exprToNativeCaseIndex scrut'
         constructed = maybe False isNativeConstructedGadtIndex scrut_index
@@ -3042,35 +3058,203 @@ tcIfaceExpr (IfaceTick tickish expr) = do
         tickish' <- tcIfaceTickish tickish
         return (Tick tickish' expr')
 
--- | Check the indexed type of an application with a tagged operand.
-tcIfaceRetainedApp :: IfaceExpr -> IfaceExpr -> IfL CoreExpr
-tcIfaceRetainedApp fun arg
-  = do { f <- tcIfaceExpr fun
-       ; (_, shape, a0) <- tcIfaceRetainedOperand arg
-       ; a <- if isJust (retainedArgIndex a0)
-              then pure a0
-              else refresh_uninterp a0
-       ; case coreFullView (exprType f) of
-           DepFunTy _ binder _ | all (`matchesIndexedConShape` a) shape
-             , Just index <- retainedArgIndex a
-             , typeKind index `eqType` varType binder -> return (App f a)
-           _ -> failIfM (text "Invalid tagged operand in retained interface application.") }
+{- Note [Refreshing table-owning Ids in interface expressions]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A module @Defs@ can export a function @f@ with no @T:f@ or @U:f@ family in
+@Defs.hi@, so @Defs.f@ is serialized as a 'VanillaId' (or 'WithheldBodyId').
+A downstream module @Mid@ may use @f@ in a type (synthesizing @Defs.U:f@ on
+demand) and export an unfolding that passes @f xs@ to a 'DepFunTy' argument
+or scrutinizes @f xs@ in a proof-carrying 'Case'.
+
+When a third module @Client@ deserializes @Mid.hi@:
+- Under @--make@, @Defs@ lives in the HPT, so 'synthImportedUninterpretedTyCon'
+  registers @Defs.U:f@ in @eps_PTE@ without modifying the HPT entry for
+  @Defs.f@.
+- Under one-shot compilation, @Defs.f@ may be deserialized before @Defs.U:f@
+  is referenced.
+
+In both cases, @Defs.f@ arrives in 'tcIfaceExpr' as a 'VanillaId' (or
+'WithheldBodyId'), causing 'applyTypeToArgs' or 'lintUnfolding' to fail on the
+retained application or proof case.
+
+'tcIfaceApp' collects each application spine in linear time. Non-dependent
+applications without tagged retained operands take the fast path unchanged.
+When a spine carries a tagged retained operand or its head can produce a
+'DepFunTy', 'tcIfaceApp' steps through the head type (mirroring
+'applyTypeToArgs') and runs 'refreshIfaceTableOperand' on any 'DepFunTy'
+argument whose index is missing. 'tcIfaceExpr' on 'IfaceCase' similarly
+refreshes proof-carrying case scrutinees whose index is missing.
+'refreshIfaceTableOperand' prefers an already-loaded @T:f@ or @Id@ upgrade in
+@eps_PTE@ before loading or synthesizing @U:f@ via 'loadGlobalName'.
+Soundness is unchanged: 'applyTypeToArgs' remains strict, and 'tcUnfoldingRhs'
+still runs Core Lint and checks the unfolding type against the declared type.
+-}
+
+-- | Typecheck an application spine, checking tagged retained operands and
+-- refreshing table-owning global Ids in 'DepFunTy' argument positions.
+-- See Note [Refreshing table-owning Ids in interface expressions].
+tcIfaceApp :: IfaceExpr -> IfL CoreExpr
+tcIfaceApp expr0 = do
+    let (head_if, args_if) = collect_if_args expr0 []
+    head_core <- tcIfaceExpr head_if
+    let has_tagged = any is_tagged_arg args_if
+    decoded <- mapM decode_arg args_if
+    let raw_args = [a | (_, _, a) <- decoded]
+    if not has_tagged && not (might_have_dep_fun head_core raw_args)
+      then pure (mkApps head_core raw_args)
+      else do
+        args' <- go_val emptyVarEnv [] (exprType head_core) decoded
+        pure (mkApps head_core args')
   where
-    refresh_uninterp (App e1 e2) = App <$> refresh_uninterp e1 <*> refresh_uninterp e2
-    refresh_uninterp (Cast e co) = (`Cast` co) <$> refresh_uninterp e
-    refresh_uninterp (Tick t e)  = Tick t <$> refresh_uninterp e
-    refresh_uninterp e@(Var v)
-      | isGlobalId v, isExternalName (idName v)
-      , isNothing (sourceTableId_maybe v), isNothing (uninterpTableId_maybe v)
-      , case idDetails v of { VanillaId -> True; WithheldBodyId -> True; _ -> False }
-      , Just md <- nameModule_maybe (idName v), not (isInteractiveModule md) = do
-          u_nm <- lookupOrig md (mkTcOcc ("U:" ++ occNameString (nameOccName (idName v))))
-          res <- importDecl u_nm
-          pure $ case res of
-            Succeeded (ATyCon fam_tc) ->
-              Var (setIdDetails v (UninterpTableId (idName v) fam_tc (isWithheldBodyId v)))
-            _ -> e
-    refresh_uninterp e = pure e
+    collect_if_args (IfaceApp f a) acc = collect_if_args f (a : acc)
+    collect_if_args f acc              = (f, acc)
+
+    is_tagged_arg IfaceIndexedConArg{}      = True
+    is_tagged_arg IfaceRetainedCharArg{}    = True
+    is_tagged_arg IfaceRetainedNaturalArg{} = True
+    is_tagged_arg _                         = False
+
+    decode_arg arg
+      | is_tagged_arg arg = do
+          (_, shape, a) <- tcIfaceRetainedOperand arg
+          pure (True, shape, a)
+      | otherwise = do
+          a <- tcIfaceExpr arg
+          pure (False, [], a)
+
+    might_have_dep_fun head_core args_core = case head_core of
+      Var v           -> might_produce_dep_fun (idType v) args_core
+      Cast _ co       -> might_produce_dep_fun (coercionRKind co) args_core
+      Case _ _ t _    -> might_produce_dep_fun t args_core
+      Lam{}           -> True
+      App{}           -> True
+      Let _ body      -> might_have_dep_fun body args_core
+      Tick _ body     -> might_have_dep_fun body args_core
+      Unpack _ _ _ b  -> might_have_dep_fun b args_core
+      _               -> False
+
+    might_produce_dep_fun ty args_core = go ty
+      where
+        go t = case coreFullView t of
+          DepFunTy{}           -> True
+          DepDictTy _ res      -> go res
+          ForAllTy _ _ res     -> go res
+          FunTy { ft_res = r } -> go r
+          TyVarTy{}            -> any is_dep_ty_arg args_core
+          AppTy{}              -> any is_dep_ty_arg args_core
+          TyConApp tc _
+            | isTypeFamilyTyCon tc -> any is_dep_ty_arg args_core
+          _                    -> False
+        is_dep_ty_arg (Type t) = hasNativeDepFunType t
+        is_dep_ty_arg _        = False
+
+    flush id_env rev_args ty
+      | isEmptyVarEnv id_env || not (hasRuntimeIdTy ty) = ty
+      | otherwise
+      = let in_scope = mkInScopeSet (tyCoVarsOfType ty `unionVarSet` exprsFreeVars rev_args)
+        in substTy (Subst in_scope id_env emptyVarEnv emptyVarEnv) ty
+
+    safe_pi_result_tys :: Type -> [Type] -> Maybe Type
+    safe_pi_result_tys ty ts =
+      let (vs, _) = splitForAllTyCoVars ty
+      in if vs `lengthAtLeast` length ts
+            && all (\((_, v), a) -> isTyVar v || isCoercionTy a) (zip vs ts)
+         then Just (piResultTys ty ts)
+         else Nothing
+
+    invalid_tagged :: IfL a
+    invalid_tagged = failIfM (text "Invalid tagged operand in retained interface application.")
+
+    retained_arg_matches :: Id -> CoreExpr -> Bool
+    retained_arg_matches b arg
+      | isNativeIndexFunctionId b
+      = case nativeIndexFunctionArgIndex arg of
+          Just index -> typeKind index `eqType` varType b
+          Nothing    -> False
+      | isNativeOpaqueValueId b
+      , Just index <- retainedArgIndex arg
+      = typeKind index `eqType` varType b
+      | otherwise = False
+
+    go_val _ _ _ [] = pure []
+    go_val id_env rev_args ty ((False, [], arg@(Type t)) : rest) =
+      (arg :) <$> go_ty_args (flush id_env rev_args ty) [t] rest
+    go_val id_env rev_args ty ((False, [], arg@(Coercion co)) : rest) =
+      (arg :) <$> go_ty_args (flush id_env rev_args ty) [mkCoercionTy co] rest
+    go_val id_env rev_args ty ((tagged, shape, arg0) : rest) = case coreFullView ty of
+      DepDictTy b res_ty
+        | not tagged ->
+            (arg0 :) <$> go_val (extendVarEnv id_env b arg0) (arg0 : rev_args) res_ty rest
+        | otherwise -> invalid_tagged
+      DepFunTy _ b res_ty -> do
+        let b' | isEmptyVarEnv id_env || not (hasRuntimeIdTy (varType b)) = b
+               | otherwise = setVarType b (flush id_env rev_args (varType b))
+        arg' <- if isNativeOpaqueValueId b' && retained_arg_matches b' arg0
+                then pure arg0
+                else refreshIfaceTableOperand arg0
+        if tagged
+          then case retainedArgIndex arg' of
+                 Just index
+                   | all (`matchesIndexedConShape` arg') shape
+                   , typeKind index `eqType` varType b' ->
+                       (arg' :) <$> go_val (extendVarEnv id_env b arg') (arg' : rev_args) res_ty rest
+                 _ -> invalid_tagged
+          else if isNativeOpaqueValueId b' && retained_arg_matches b' arg'
+               then (arg' :) <$> go_val (extendVarEnv id_env b arg') (arg' : rev_args) res_ty rest
+               else if isVacuousRetainedBinder b res_ty
+                    then (arg' :) <$> go_val (delVarEnv id_env b) rev_args res_ty rest
+                    else pure (arg' : [a | (_, _, a) <- rest])
+      _ | tagged -> invalid_tagged
+        | Just (_, _, _, _, res_ty) <- splitFunTy_maybe ty ->
+            (arg0 :) <$> go_val id_env rev_args res_ty rest
+        | otherwise -> pure (arg0 : [a | (_, _, a) <- rest])
+
+    go_ty_args ty rev_tys ((False, [], arg@(Type t)) : rest) =
+      (arg :) <$> go_ty_args ty (t : rev_tys) rest
+    go_ty_args ty rev_tys ((False, [], arg@(Coercion co)) : rest) =
+      (arg :) <$> go_ty_args ty (mkCoercionTy co : rev_tys) rest
+    go_ty_args ty rev_tys rest = case safe_pi_result_tys ty (reverse rev_tys) of
+      Just ty' -> go_val emptyVarEnv [] ty' rest
+      Nothing
+        | any (\(t, _, _) -> t) rest -> invalid_tagged
+        | otherwise                  -> pure [a | (_, _, a) <- rest]
+
+-- | Upgrade 'VanillaId' and 'WithheldBodyId' references inside a retained
+-- operand or proof-case scrutinee to their 'SourceTableId' or 'UninterpTableId'.
+-- See Note [Refreshing table-owning Ids in interface expressions].
+refreshIfaceTableOperand :: CoreExpr -> IfL CoreExpr
+refreshIfaceTableOperand (App e1 e2) = App <$> refreshIfaceTableOperand e1 <*> refreshIfaceTableOperand e2
+refreshIfaceTableOperand (Cast e co) = (`Cast` co) <$> refreshIfaceTableOperand e
+refreshIfaceTableOperand (Tick t e)  = Tick t <$> refreshIfaceTableOperand e
+refreshIfaceTableOperand e@(Var v)
+  | isGlobalId v, isExternalName (idName v)
+  , isNothing (sourceTableId_maybe v), isNothing (uninterpTableId_maybe v)
+  , case idDetails v of { VanillaId -> True; WithheldBodyId -> True; _ -> False }
+  , Just md <- nameModule_maybe (idName v), not (isInteractiveModule md) = do
+      eps <- getEps
+      case lookupTypeEnv (eps_PTE eps) (idName v) of
+        Just (AnId v')
+          | isJust (sourceTableId_maybe v') || isJust (uninterpTableId_maybe v') ->
+              pure (Var v')
+        _ -> do
+          hsc_env <- getTopEnv
+          nc <- liftIO (readMVar (nsNames (hsc_NC hsc_env)))
+          let t_occ = mkSourceTableOcc (nameOccName (idName v))
+          case lookupOrigNameCache nc md t_occ >>= lookupTypeEnv (eps_PTE eps) of
+            Just (ATyCon fam_tc)
+              | let v' = setIdDetails v (SourceTableId (idName v) fam_tc NominalSourceTable)
+              , isJust (sourceTableId_maybe v') ->
+                  pure (Var v')
+            _ -> do
+              u_nm <- lookupOrig md (mkTcOcc ("U:" ++ occNameString (nameOccName (idName v))))
+              res <- loadGlobalName u_nm md
+              pure $ case res of
+                Succeeded (ATyCon fam_tc)
+                  | let v' = setIdDetails v (UninterpTableId (idName v) fam_tc (isWithheldBodyId v))
+                  , isJust (uninterpTableId_maybe v') ->
+                      Var v'
+                _ -> e
+refreshIfaceTableOperand e = pure e
 
 -- | Read optional capability tags in their writer order.
 tcIfaceRetainedOperand :: IfaceExpr -> IfL (Bool, [IfaceIndexedConShape], CoreExpr)
