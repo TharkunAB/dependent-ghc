@@ -1452,11 +1452,17 @@ simplExprF1 env expr@(Lam {}) cont
 
 simplExprF1 env (Case scrut bndr _ alts) cont
   | sm_core_mode (seMode env) == RetainedCore
-  , (any isNativeIndexAliasAlt alts && isJust (nativeSourceCallIndex scrut))
-    || (any (\alt -> isNativeIndexAlt alt || isNativeIndexAliasAlt alt) alts
-        && hasNamedOpaqueValue scrut)
+  , let has_idx_alias = any isNativeIndexAliasAlt alts
+        has_idx_alt   = has_idx_alias || any isNativeIndexAlt alts
+  , has_idx_alt
+  , let scrut' = CoreSubst.substExpr (getFullSubst (getInScope env) env) scrut
+  , (has_idx_alias && isJust (nativeSourceCallIndex scrut'))
+    || hasNamedOpaqueValue scrut'
   -- See Note [Keep checked source calls in retained arguments].
-  = rebuild env (CoreSubst.substExpr (getFullSubst (getInScope env) env) scrut)
+  -- Check the substituted scrutinee so beta-reducing a retained lambda onto a
+  -- global INLINE alias (e.g. idTermAlias = idTerm) keeps the alias scrutinee
+  -- aligned with the case alternative's indexed constructor proof.
+  = rebuild env scrut'
       (Select { sc_bndr = bndr, sc_alts = alts
               , sc_env = UnSimplified env, sc_cont = cont })
 
@@ -1918,9 +1924,9 @@ simplArg _ _ _ (DoneEx arg _) = return arg  -- See Note [Avoid repeated simplifi
 simplArg _ _ _ (DoneId v)     = return (Var v)
 simplArg env mb_arg_info fun_ty (ContEx arg_se arg mco)
   | sm_core_mode (seMode env) == RetainedCore
-  , keep_retained_operand
+  , Just arg' <- keep_retained_operand
   -- See Note [Keep checked source calls in retained arguments].
-  = return (mkCastMCo (CoreSubst.substExpr (getFullSubst (getInScope env) arg_se) arg) mco)
+  = return (mkCastMCo arg' mco)
   | otherwise
   = do { let arg_env' = arg_se `setInScopeFromE` env
              arg_ty
@@ -1934,21 +1940,26 @@ simplArg env mb_arg_info fun_ty (ContEx arg_se arg mco)
        ; simplExprC arg_env' arg cont }
   where
     keep_retained_operand = case coreFullView fun_ty of
-      DepDictTy{} -> True
+      DepDictTy{} -> Just subst_arg
       DepFunTy _ binder body
         -- Check argument shape before 'isVacuousRetainedBinder' so lazy
         -- result-type thunks from 'applyTypeToArgHoles' stay unforced.
+        -- Inspect the substituted argument so a local binder substituted to
+        -- an imported INLINE named opaque value is not inlined out from under
+        -- a retained application.
         | isNativeIndexFunctionId binder
-        , (Var fun, _) <- collectArgs arg
+        , (Var fun, _) <- collectArgs subst_arg
         , isExternalName (idName fun)
-        , isJust (nativeIndexFunctionArgIndex arg)
+        , isJust (nativeIndexFunctionArgIndex subst_arg)
         , not (isVacuousRetainedBinder binder body)
-        -> True
-        | otherwise
-        -> isJust (nativeComputedIndex arg)
-           || isJust (nativeClassSelectorIndex arg)
-           || (hasNamedOpaqueValue arg && not (isVacuousRetainedBinder binder body))
-      _ -> False
+        -> Just subst_arg
+        | isJust (nativeComputedIndex subst_arg)
+          || isJust (nativeClassSelectorIndex subst_arg)
+          || (hasNamedOpaqueValue subst_arg && not (isVacuousRetainedBinder binder body))
+        -> Just subst_arg
+      _ -> Nothing
+
+    subst_arg = CoreSubst.substExpr (getFullSubst (getInScope env) arg_se) arg
 
 -- | Test whether an expression mentions an imported opaque global value
 -- that must not be inlined out from under a retained operand or case proof.
