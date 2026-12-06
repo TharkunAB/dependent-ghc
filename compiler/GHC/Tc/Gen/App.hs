@@ -7289,17 +7289,44 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
           (resolve_expr env m_here expected later)
           (resolve env ManyTy)
           expected original
+      expected' <- liftZonkM (zonkTcType expected)
+      let actual = exprType core
       if isJust (Core.splitNativeIndexedConApp core)
          || isJust (Core.splitNativeRetainedConApp core)
-        then let actual = exprType core
-             in if actual `tcEqType` expected
-                  then return result
-                  else do
-                    co' <- solve_nom_eq (getLoc original) actual expected
-                    if isReflCo co'
-                      then return result
-                      else return (Core.Cast core (SubCo co'), mkLHsWrap (WpCast (SubCo co')) checked_tc)
-        else return result
+        then if actual `tcEqType` expected'
+               then return result
+               else do
+                 co' <- solve_nom_eq (getLoc original) actual expected'
+                 if isReflCo co'
+                   then return result
+                   else return (Core.Cast core (SubCo co'), mkLHsWrap (WpCast (SubCo co')) checked_tc)
+        else if null later
+                && not (actual `tcEqType` expected')
+                && isNativeIndexDomainConversion actual expected'
+                && not (distinct_concrete_tycons actual expected')
+          then do
+            -- Cast a nested complete retained operand (such as a source call
+            -- inside a constructor argument) across a Given nominal equality.
+            co <- unifyType Nothing actual expected'
+            co' <- liftZonkM (zonkCo co)
+            expected'' <- liftZonkM (zonkTcType expected')
+            if isReflCo co' && actual `tcEqType` expected''
+              then return result
+              else case if isNativeIndexDomainConversion actual expected''
+                        then nativeIndexCastCo_maybe (SubCo co')
+                        else Nothing of
+                Just delta ->
+                  return (Core.Cast core (SubCo delta),
+                          mkLHsWrap (WpCast (SubCo delta)) checked_tc)
+                Nothing -> return result
+          else return result
+      where
+        distinct_concrete_tycons t1 t2
+          | Just (tc1, _) <- tcSplitTyConApp_maybe t1
+          , Just (tc2, _) <- tcSplitTyConApp_maybe t2
+          , isAlgTyCon tc1, isAlgTyCon tc2
+          = tc1 /= tc2
+          | otherwise = False
 
     resolve_expr :: NameEnv Id -> Mult -> Type -> [LHsExpr GhcRn] -> LHsExpr GhcRn
                  -> TcM (Core.CoreExpr, LHsExpr GhcTc)
@@ -7835,13 +7862,19 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
       | not (isFunTy result)
       , case coreFullView result of { DepFunTy{} -> False; _ -> True }
       , isTyFamFree result
-      = pure ([], [(result, known_expected expected)])
+      = pure ([], [(result, known_expected False expected)])
+      | isJust (nativeIndexFunctionTypeTys_maybe result)
+      , isTyFamFree result
+      = pure ([], [(result, known_expected True expected)])
     declared_operands _ _ _ = pure ([], [])
 
-    known_expected expected = do
+    known_expected expect_fun expected = do
       expected' <- liftZonkM (zonkTcType expected)
+      let ok_shape
+            | expect_fun = isJust (nativeIndexFunctionTypeTys_maybe expected')
+            | otherwise  = isRetainedValueType expected'
       if not (anyFreeVarsOfType flexible expected')
-         && isRetainedValueType expected'
+         && ok_shape
          && noQuickLookVars expected'
         then return (Just expected')
         else return Nothing
