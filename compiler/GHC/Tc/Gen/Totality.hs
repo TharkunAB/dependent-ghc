@@ -58,6 +58,7 @@ import GHC.Core.TyCon
   , closedTypeFamily_maybe
   , isAbstractTyCon
   , isAlgTyCon
+  , isAssumedTrustedTyCon
   , isClassTyCon
   , isFamilyTyCon
   , isNewTyCon
@@ -113,7 +114,7 @@ import GHC.Driver.Env (HscEnv (..), hscEPS, hscUpdateFlags, hsc_home_unit, hsc_u
 import GHC.Driver.Plugins (mapPlugins, totalityCheckPlugin)
 import GHC.Hs
 import GHC.HsToCore.Binds (dsEvBinds, dsTopLHsBinds)
-import GHC.HsToCore.Errors.Types (DsMessage (..), ExhaustivityCheckType (..))
+import GHC.HsToCore.Errors.Types (DsMessage (..), ExhaustivityCheckType (..), TrustedSubject (..))
 import GHC.HsToCore.Monad (initDs)
 import GHC.HsToCore.Pmc.Ppr (pprUncovered)
 import GHC.HsToCore.Pmc.Utils (exhaustive)
@@ -173,7 +174,7 @@ import GHC.Types.Name
 import GHC.Types.Name.Cache (NameCache (..), lookupOrigNameCache)
 import GHC.Types.Name.Env (NameEnv, emptyNameEnv, extendNameEnvList, isEmptyNameEnv, lookupNameEnv, mkNameEnv, nonDetNameEnvElts)
 import GHC.Types.Name.Ppr (mkNamePprCtx)
-import GHC.Types.Name.Set (NameSet, elemNameSet, emptyNameSet, extendNameSet, extendNameSetList, isEmptyNameSet, mkNameSet, unitNameSet)
+import GHC.Types.Name.Set (NameSet, elemNameSet, emptyNameSet, extendNameSet, extendNameSetList, isEmptyNameSet, mkNameSet, unionNameSet, unitNameSet)
 import GHC.Types.SrcLoc
   ( GenLocated (..)
   , SrcSpan (..)
@@ -189,19 +190,28 @@ import GHC.Types.Totality
   , DictParamFootprint
   , DictUsage (..)
   , ReasonKind (..)
+  , TotalityAssumptions (..)
   , TotalityInfo (..)
   , TotalityProvenance (..)
   , TotalityVerdict (..)
   , dfunFieldWholeVerdict
+  , emptyTotalityAssumptions
+  , fillStrippedAssumptions
+  , filterTotalityAssumptions
+  , isEmptyTotalityAssumptions
   , lookupDictUsage
   , maxDictUsageDepth
   , mergeDictUsage
+  , mergeTotalityAssumptions
   , mergeTotalityProv
   , mkPluginTotalityProv
   , nestPathUsage
+  , pprTotalityAssumptions
+  , terminatingAssumptions
   , totalityCallbackSummary
   , totalityDictFootprint
   , totalityFunWithSummaries
+  , trustedAssumptions
   )
 import GHC.Types.TyThing (TyThing (..))
 import GHC.Types.TypeEnv (TypeEnv, extendTypeEnv, lookupTypeEnv)
@@ -244,12 +254,12 @@ import GHC.Utils.Outputable
 import Control.Concurrent.MVar (readMVar)
 import Control.DeepSeq (rnf)
 import Control.Exception (bracket, catch, evaluate)
-import Control.Monad (foldM, mfilter)
+import Control.Monad (foldM, mfilter, when)
 import qualified Data.ByteString.Char8 as BS8
 import Data.Char (isSpace)
 import Data.Data (Data, cast, gmapQ, gmapT)
 import qualified Data.IntMap.Strict as IntMap
-import Data.IORef (readIORef)
+import Data.IORef (readIORef, writeIORef)
 import Data.List (isPrefixOf, sortBy)
 import qualified Data.List as List
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
@@ -439,9 +449,8 @@ is not total.
 data TotalityStatus
   = Total !TotalityProvenance
     -- ^ Proven total by GHC's built-in checker or a totality-checking plugin.
-  | TotalAssuming ![Name]
-    -- ^ Total assuming the listed TERMINATING functions terminate.
-    -- Non-empty, deduplicated, sorted by 'stableNameCmp'.
+  | TotalAssuming !TotalityAssumptions
+    -- ^ Total assuming the recorded TERMINATING or TRUSTED pragmas.
   | NotTotal !TotalityReason
     -- ^ Definitely partial or refuted (unconditional bottom, explicit
     -- PARTIAL pragma, or refuted by a totality-checking plugin).
@@ -529,7 +538,7 @@ instance Outputable TotalityStatus where
   ppr (Total CoreTotalityProv)        = text "total"
   ppr (Total (PluginTotalityProv ps)) =
     text "total" <+> parens (text "plugin" <+> brackets (pprWithCommas text ps))
-  ppr (TotalAssuming ns) = text "total assuming TERMINATING" <+> parens (pprWithCommas (quotes . ppr) ns)
+  ppr (TotalAssuming ta) = text "total assuming" <+> pprTotalityAssumptions (quotes . ppr) ta
   ppr (NotTotal r)       = text "not total" <+> parens (ppr r)
   ppr (UnknownTotality r) = text "unknown" <+> parens (ppr r)
 
@@ -661,6 +670,49 @@ The renamer accepts both pragmas only at top level and records their names in
 'tcg_total' and 'tcg_partial'. Neither pragma alters interface files.
 -}
 
+{- Note [The TRUSTED pragma]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Under DependentTypes, @{-# TRUSTED ... #-}@ marks an explicit totality or
+positivity trust boundary without proving totality or strict positivity. It
+has three forms:
+
+  1. Per-binding (@{-# TRUSTED f #-}@): lets a top-level function or foreign
+     import @f@ whose body cannot be verified (for example FFI, unsafe
+     operations, or external primitives) be treated as total assuming
+     @TRUSTED ('f')@, unless @f@ also carries @{-# PARTIAL f #-}@.
+  2. Per-datatype (@{-# TRUSTED T #-}@): lets a local algebraic datatype @T@
+     bypass strict positivity rejection while recording @T@ in
+     'tcg_trusted_tcs' (and @ifAssumedTrusted = True@ in 'IfaceData'). Any
+     datatype or function that depends on @T@ (directly, through a datatype
+     field, through pattern matching or construction, or through a coercion
+     cast) inherits @TRUSTED ('T')@.
+  3. Whole-module (@module M {-# TRUSTED #-} (...) where@): recorded in
+     'tcg_module_trusted'. Uniformly marks every top-level value binding,
+     foreign import, default method, and local dictionary function in @M@
+     (except bindings explicitly marked @{-# PARTIAL f #-}@) as total assuming
+     @TRUSTED@. For datatypes, it uses a hybrid rule: any algebraic datatype
+     in @M@ that fails strict positivity bypasses @-Wnon-positive-datatypes@
+     and is added to 'tcg_trusted_tcs' (and serialized with
+     @ifAssumedTrusted = True@), while genuinely strictly-positive datatypes
+     remain clean and do not taint callers.
+
+Because 'checkModuleTotality' discovers non-positive datatypes in a
+@{-# TRUSTED #-}@ module after 'tcDataDefn' ties the 'TyCon'/'DataCon' knot,
+local trusted datatypes are tracked in 'tcg_trusted_tcs' rather than by
+mutating 'TyCon' after the knot. 'GHC.Iface.Make' reads 'tcg_trusted_tcs' when
+setting 'ifAssumedTrusted', and 'GHC.IfaceToCore' sets 'algTcAssumedTrusted'
+inside its knot when loading imported interfaces.
+
+All @TRUSTED@ assumptions are strictly tracked: @{-# TOTAL f #-}@ fails when
+@f@ or any transitive callee or datatype relies on @TERMINATING@ or @TRUSTED@,
+and @GHC.CoreToStg@ never erases proof calls with 'VerdictTotalAssuming'.
+@-Wtrusted-pragmas@ ('DsAssumedTrusted', @GHC-92845@) reports @TRUSTED@
+modules, datatypes, bindings, and downstream callers; the standalone opt-in
+group @-Wtotality-pragmas@ enables @-Wterminating-pragmas@ and
+@-Wtrusted-pragmas@ together so @-Werror=totality-pragmas@ enforces zero
+unchecked pragmas.
+-}
+
 {- Note [Sharing desugaring with totality checking]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 Running 'desugarBinding' on every top-level binding repeats desugaring and
@@ -760,12 +812,17 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
       want_non_pos     = wopt Opt_WarnNonPositiveDatatypes dflags
       want_non_total   = wopt Opt_WarnNonTotalBindings dflags
       want_terminating = wopt Opt_WarnTerminatingPragmas dflags
+      want_trusted     = wopt Opt_WarnTrustedPragmas dflags
       want_record      = gopt Opt_WriteTotality dflags
+      mod_trusted_span = tcg_module_trusted tcg_env
+      mod_trusted      = isJust mod_trusted_span
 
   eps <- hscEPS hsc_env
   asserted <- readIORef (tcg_terminating tcg_env)
   required_total <- readIORef (tcg_total tcg_env)
   declared_partial <- readIORef (tcg_partial tcg_env)
+  trusted <- readIORef (tcg_trusted tcg_env)
+  explicit_trusted_tcs <- readIORef (tcg_trusted_tcs tcg_env)
   let want_total_pragmas = not (isEmptyNameSet required_total)
   home_rules <- hugRulesBelow hsc_env (homeUnitId (hsc_home_unit hsc_env))
                   (GWIB (moduleName (tcg_mod tcg_env)) NotBoot)
@@ -773,11 +830,29 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
       fam_envs      = (eps_fam_inst_env eps, tcg_fam_inst_env tcg_env)
       is_source_imp = sourceImported tcg_env
   local_pos_env <- mkPosFamEnv hsc_env tcg_env fam_envs is_source_imp (tcg_tcs tcg_env)
-  let local_non_pos = findNonPositiveDatatypes local_pos_env fam_envs this_mod (tcg_tcs tcg_env)
+  let raw_local_non_pos = findNonPositiveDatatypes local_pos_env fam_envs this_mod explicit_trusted_tcs (tcg_tcs tcg_env)
+      trusted_tcs
+        | mod_trusted = explicit_trusted_tcs `unionNameSet` mkNameSet (map tyConName raw_local_non_pos)
+        | otherwise   = explicit_trusted_tcs
+      local_non_pos
+        | mod_trusted = []
+        | otherwise   = raw_local_non_pos
       non_pos_tcs   = filter isUserTyCon local_non_pos
+  when (mod_trusted && not (null raw_local_non_pos)) $
+    writeIORef (tcg_trusted_tcs tcg_env) trusted_tcs
+  let local_tc_fam_cache = mkFamReachCache local_pos_env fam_envs (tcg_tcs tcg_env)
+      local_tc_assumed_trusted = assumedTrustedDepsFn local_tc_fam_cache fam_envs trusted_tcs (tcg_tcs tcg_env)
+      assumed_trusted_tcs =
+        [ (tc, deps)
+        | tc <- sortBy (\a b -> compareSpanAndName (nameSrcSpan (tyConName a)) (tyConName a)
+                                                   (nameSrcSpan (tyConName b)) (tyConName b))
+                       (filter (\tc -> isUserTyCon tc && isAlgDataTyCon tc) (tcg_tcs tcg_env))
+        , let deps = local_tc_assumed_trusted tc
+        , not (null deps)
+        ]
 
   (all_results, verdicts) <-
-    if want_non_total || want_terminating || want_dump || want_record || want_total_pragmas
+    if want_non_total || want_terminating || want_trusted || want_dump || want_record || want_total_pragmas
       then do
         let tops           = sortBy compareTopBinding (collectTopBindings this_mod (tcg_binds tcg_env))
             pmc_hsc_env    = hscUpdateFlags enablePmcFlags hsc_env
@@ -823,7 +898,8 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
         let fam_cache    = mkFamReachCache pos_env fam_envs raw_universe
             scc_env      = computeDatatypeSccs fam_cache fam_envs raw_universe
             non_pos_fn   = nonPositiveTyCon pos_env fam_cache fam_envs this_mod
-                             (mkNameSet (map tyConName local_non_pos)) scc_env raw_universe
+                             trusted_tcs (mkNameSet (map tyConName local_non_pos)) scc_env raw_universe
+            assumed_trusted_fn = assumedTrustedDepsFn fam_cache fam_envs trusted_tcs raw_universe
             same_scc_fn  = sameInductiveScc fam_cache fam_envs non_pos_fn scc_env
             raw_rhss = mkNameEnv
               [ (idName b, (b, rhs))
@@ -832,6 +908,7 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
               , not (is_rule_head b)
               ]
             cast_reason   = mkCastReason fam_cache fam_envs non_pos_fn raw_universe
+            cast_assumed_trusted = mkCastAssumedTrusted fam_cache fam_envs assumed_trusted_fn raw_universe
             is_bad_co     = isJust . cast_reason
             raw_dfuns   = mkNameEnv
               [ (idName b, ldf)
@@ -909,17 +986,29 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
                         , Just (b, rhs) <- [lookupNameEnv raw_rhss (tbName tb)]
                         ]
                   in extendNameEnvList acc new_entries
+            effective_trusted
+              | mod_trusted =
+                  trusted `unionNameSet`
+                    mkNameSet
+                      [ tbName tb
+                      | (tb, _) <- raw_entries
+                      , not (tbName tb `elemNameSet` declared_partial)
+                      ]
+              | otherwise = trusted
             ctx      = ClassifyCtx
               { cc_this_mod  = this_mod
               , cc_word_bits = platformWordSizeInBits (targetPlatform dflags)
               , cc_fam_envs  = fam_envs
               , cc_non_pos   = non_pos_fn
+              , cc_assumed_trusted_deps = assumed_trusted_fn
               , cc_same_scc  = same_scc_fn
               , cc_cast_reason = cast_reason
+              , cc_cast_assumed_trusted = cast_assumed_trusted
               , cc_rule_heads = rule_heads
               , cc_rewritten  = is_rewritten
               , cc_source_import = is_source_imp
               , cc_asserted   = asserted
+              , cc_trusted    = effective_trusted
               , cc_declared_partial = declared_partial
               , cc_certified  = \n -> case lookupTypeEnv (tcg_type_env tcg_env) n of
                   Just (AnId v) | SourceTableId {} <- idDetails v -> True
@@ -932,18 +1021,36 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
                   (lookupNameEnv callback_summaries name)
               }
             raw_plugins = catMaybes (mapPlugins (hsc_plugins hsc_env) totalityCheckPlugin)
+            trusted_fords =
+              [ ( TopBinding
+                    { tbPolyId    = f_id
+                    , tbName      = idName f_id
+                    , tbSpan      = locA loc
+                    , tbOuterBind = Nothing
+                    , tbUser      = True
+                    }
+                , if idName f_id `elemNameSet` declared_partial
+                    then NotTotal DeclaredPartial
+                    else TotalAssuming (trustedAssumptions [idName f_id])
+                )
+              | L loc (ForeignImport { fd_name = L _ f_id }) <- tcg_fords tcg_env
+              , mod_trusted || idName f_id `elemNameSet` trusted
+              ]
+            init_status_env = mkNameEnv [ (tbName tb, st) | (tb, st) <- trusted_fords ]
         (status_env, dfun_summaries) <-
           if null raw_plugins
-            then pure (foldl' (classifyUnit ctx) (emptyNameEnv, emptyNameEnv) sccs)
+            then pure (foldl' (classifyUnit ctx) (init_status_env, emptyNameEnv) sccs)
             else
               let imported_verdicts = collectImportedVerdicts entries
               in withTotalityPlugins hsc_env raw_plugins $ \started ->
                    foldM (classifyUnitWithPlugins hsc_env tcg_env eps imported_verdicts ctx started)
-                         (emptyNameEnv, emptyNameEnv) sccs
+                         (init_status_env, emptyNameEnv) sccs
         let results  =
-              [ (tb, fromMaybe (UnknownTotality UnsupportedBinding) (lookupNameEnv status_env (tbName tb)))
-              | tb <- tops
-              ]
+              sortBy (\(a, _) (b, _) -> compareTopBinding a b) $
+                trusted_fords ++
+                [ (tb, fromMaybe (UnknownTotality UnsupportedBinding) (lookupNameEnv status_env (tbName tb)))
+                | tb <- tops
+                ]
             dm_rhss  = mkNameEnv
               [ (idName b, rhs)
               | (_, bc) <- entries
@@ -984,8 +1091,8 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
         Total CoreTotalityProv        -> text "total"
         Total (PluginTotalityProv ps) ->
           text "total" <+> parens (text "plugin" <+> brackets (pprWithCommas text ps))
-        TotalAssuming ns -> text "total assuming TERMINATING"
-                              <+> parens (pprWithCommas (quotes . ppr) ns)
+        TotalAssuming ta -> text "total assuming"
+                              <+> pprTotalityAssumptions (quotes . ppr) ta
         NotTotal r        -> text "not total" <+> parens (ppr r <+> locate tb r)
         UnknownTotality r -> text "unknown" <+> parens (ppr r <+> locate tb r)
 
@@ -994,6 +1101,10 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
       let tc_lines =
             [ text "datatype" <+> ppr (getOccName (tyConName tc)) <> colon <+> text "non-positive"
             | tc <- non_pos_tcs
+            ] ++
+            [ text "datatype" <+> ppr (getOccName (tyConName tc)) <> colon
+                <+> text "positive assuming TRUSTED" <+> parens (pprWithCommas (quotes . ppr) deps)
+            | (tc, deps) <- assumed_trusted_tcs
             ]
           bind_lines =
             [ ppr (getOccName (tbName tb)) <> colon <+> pprResult tb status
@@ -1044,11 +1155,11 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
                               (text "also carries a PARTIAL pragma"))
                             `addMessage` acc
                     Total _ -> acc
-                    TotalAssuming ns ->
+                    TotalAssuming ta ->
                       mkMsgEnvelope diag_opts (tbSpan tb) name_ppr_ctx
                         (DsTotalPragmaFailed (tbName tb)
-                          (text "relies on TERMINATING"
-                            <+> parens (pprWithCommas (quotes . ppr) ns)))
+                          (text "relies on"
+                            <+> pprTotalityAssumptions (quotes . ppr) ta))
                         `addMessage` acc
                     NotTotal r ->
                       mkMsgEnvelope diag_opts (tbSpan tb) name_ppr_ctx
@@ -1063,14 +1174,15 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
               binding_results
         | otherwise = non_total_msgs
 
-      all_msgs
+      term_pragma_msgs
         | want_terminating =
             foldr
               (\(tb, status) acc -> case status of
-                TotalAssuming ns ->
-                  mkMsgEnvelope diag_opts (tbSpan tb) name_ppr_ctx
-                    (DsAssumedTermination (tbName tb) ns Nothing)
-                    `addMessage` acc
+                TotalAssuming ta
+                  | Just ns <- taTerminating ta ->
+                      mkMsgEnvelope diag_opts (tbSpan tb) name_ppr_ctx
+                        (DsAssumedTermination (tbName tb) ns Nothing)
+                        `addMessage` acc
                 _
                   | Just r <- statusReason status
                   , tbName tb `elemNameSet` asserted ->
@@ -1082,6 +1194,47 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
               total_pragma_msgs
               binding_results
         | otherwise = total_pragma_msgs
+
+      mod_trusted_msgs
+        | want_trusted
+        , Just sp <- mod_trusted_span =
+            mkMsgEnvelope diag_opts sp name_ppr_ctx
+              (DsAssumedTrusted (TrustedModule (moduleName this_mod)) [] Nothing)
+              `addMessage` term_pragma_msgs
+        | otherwise = term_pragma_msgs
+
+      trusted_tc_msgs
+        | want_trusted =
+            foldr
+              (\(tc, deps) acc ->
+                let nm = tyConName tc
+                in mkMsgEnvelope diag_opts (nameSrcSpan nm) name_ppr_ctx
+                     (DsAssumedTrusted (TrustedTyCon nm) deps Nothing)
+                     `addMessage` acc)
+              mod_trusted_msgs
+              assumed_trusted_tcs
+        | otherwise = mod_trusted_msgs
+
+      all_msgs
+        | want_trusted =
+            foldr
+              (\(tb, status) acc -> case status of
+                TotalAssuming ta
+                  | Just ns <- taTrusted ta ->
+                      mkMsgEnvelope diag_opts (tbSpan tb) name_ppr_ctx
+                        (DsAssumedTrusted (TrustedBinding (tbName tb)) ns Nothing)
+                        `addMessage` acc
+                _
+                  | Just r <- statusReason status
+                  , tbName tb `elemNameSet` trusted ->
+                      mkMsgEnvelope diag_opts (tbSpan tb) name_ppr_ctx
+                        (DsAssumedTrusted (TrustedBinding (tbName tb)) [tbName tb]
+                          (Just (ppr r <+> locate tb r)))
+                        `addMessage` acc
+                _ -> acc)
+              trusted_tc_msgs
+              binding_results
+        | otherwise = trusted_tc_msgs
 
   return (all_msgs, verdicts)
   where
@@ -1132,8 +1285,8 @@ ask for the check: the module then records no verdicts.
 -- | Convert one classification status into a serializable interface verdict.
 verdictOf :: TotalityStatus -> TotalityVerdict
 verdictOf (Total p)          = VerdictTotal p
-verdictOf (TotalAssuming ns) =
-  VerdictTotalAssuming (filter isExternalName ns)
+verdictOf (TotalAssuming ta) =
+  VerdictTotalAssuming (filterTotalityAssumptions isExternalName ta)
 verdictOf (NotTotal r)       =
   VerdictNotTotal (reasonKind r) (mfilter isExternalName (recordedCulprit r))
 verdictOf (UnknownTotality r) =
@@ -1538,12 +1691,12 @@ isTotalOrAssumingStatus _                 = False
 combineTwoVerdicts :: TotalityVerdict -> TotalityVerdict -> TotalityVerdict
 combineTwoVerdicts (VerdictTotal p1) (VerdictTotal p2) =
   VerdictTotal (mergeTotalityProv p1 p2)
-combineTwoVerdicts (VerdictTotal _) (VerdictTotalAssuming ns) =
-  VerdictTotalAssuming ns
-combineTwoVerdicts (VerdictTotalAssuming ns) (VerdictTotal _) =
-  VerdictTotalAssuming ns
-combineTwoVerdicts (VerdictTotalAssuming ns1) (VerdictTotalAssuming ns2) =
-  VerdictTotalAssuming (nubSortNames (ns1 ++ ns2))
+combineTwoVerdicts (VerdictTotal _) (VerdictTotalAssuming ta) =
+  VerdictTotalAssuming ta
+combineTwoVerdicts (VerdictTotalAssuming ta) (VerdictTotal _) =
+  VerdictTotalAssuming ta
+combineTwoVerdicts (VerdictTotalAssuming ta1) (VerdictTotalAssuming ta2) =
+  VerdictTotalAssuming (mergeTotalityAssumptions ta1 ta2)
 combineTwoVerdicts v1@(VerdictNotTotal _ _) _ = v1
 combineTwoVerdicts _ v2@(VerdictNotTotal _ _) = v2
 combineTwoVerdicts v1@(VerdictUnknown _ _) _  = v1
@@ -1582,8 +1735,10 @@ buildLocalDFunSummary ctx status_env dfun_summaries ldf status
   | otherwise =
       let own_v = case status of
             Total (PluginTotalityProv ps) -> VerdictTotal (PluginTotalityProv ps)
-            _ | idName dfun `elemNameSet` cc_asserted ctx ->
-                  VerdictTotalAssuming (filter isExternalName [idName dfun])
+            _ | idName dfun `elemNameSet` cc_trusted ctx ->
+                  VerdictTotalAssuming (filterTotalityAssumptions isExternalName (trustedAssumptions [idName dfun]))
+              | idName dfun `elemNameSet` cc_asserted ctx ->
+                  VerdictTotalAssuming (filterTotalityAssumptions isExternalName (terminatingAssumptions [idName dfun]))
             _ -> VerdictTotal CoreTotalityProv
           (fld_infos, fld_reasons) = unzip
             [ buildOneField idx field
@@ -1647,10 +1802,15 @@ buildLocalDFunSummary ctx status_env dfun_summaries ldf status
           , we_bound      = mkVarSet own_ids
           }
       , nd_extra       = []
+      , nd_extra_assumed = emptyTotalityAssumptions
       , nd_asserted_by = Nothing
+      , nd_trusted_by  = Nothing
       }
 
     outToStatus expr out
+      | idName dfun `elemNameSet` cc_trusted ctx
+      , not (idName dfun `elemNameSet` cc_declared_partial ctx)
+      = (TotalAssuming (mergeTotalityAssumptions (trustedAssumptions [idName dfun]) (wo_assumed out)), Nothing)
       | not (null (wo_defs out)) = (status, statusReason status)
       | rs@(_ : _) <- wo_bad out = case status of
           Total _ -> (status, Nothing)
@@ -1659,9 +1819,10 @@ buildLocalDFunSummary ctx status_env dfun_summaries ldf status
                 st | isUnconditionalBottomExpr False expr = NotTotal r
                    | otherwise                            = UnknownTotality r
             in (st, Just r)
-      | otherwise = case nubSortNames (wo_assumed out) of
-          [] -> (Total (wo_prov out), Nothing)
-          ns -> (TotalAssuming ns, Nothing)
+      | otherwise =
+          if isEmptyTotalityAssumptions (wo_assumed out)
+            then (Total (wo_prov out), Nothing)
+            else (TotalAssuming (wo_assumed out), Nothing)
 
     evalFieldExpr field =
       outToStatus field (walkNode ctx status_env dfun_summaries emptyNameEnv (mkFieldNode field))
@@ -2704,14 +2865,20 @@ data ClassifyCtx = ClassifyCtx
     -- ^ Locally checked callback flow, independent of the totality verdict.
   , cc_fam_envs :: !FamInstEnvs
   , cc_non_pos  :: !(TyCon -> Bool)
+  , cc_assumed_trusted_deps :: !(TyCon -> [Name])
+    -- ^ Cached @TRUSTED@-assumed datatype dependencies of each 'TyCon'.
   , cc_same_scc :: !(TyCon -> TyCon -> Bool)
     -- ^ Cached check that two datatypes belong to the same strictly positive SCC.
   , cc_cast_reason :: !(Coercion -> Maybe TotalityReason)
     -- ^ Memoised non-positive coercion check for this module.
+  , cc_cast_assumed_trusted :: !(Coercion -> [Name])
+    -- ^ Memoised @TRUSTED@-assumed coercion dependency check for this module.
   , cc_rule_heads :: !NameSet
     -- ^ The heads of the rewrite rules of the module that GHC does not trust
   , cc_asserted :: !NameSet
     -- ^ The functions of the module with a TERMINATING pragma
+  , cc_trusted :: !NameSet
+    -- ^ The functions or foreign imports of the module with a TRUSTED pragma
   , cc_declared_partial :: !NameSet
     -- ^ The functions of the module with a PARTIAL pragma
   , cc_certified :: Name -> Bool
@@ -2995,15 +3162,14 @@ idRecordedVerdict v = case totalityInfo (idInfo v) of
   TotalityDFunInfo own fs -> Just (combineDFunVerdicts (own : map dfunFieldWholeVerdict fs))
   TotalityUnchecked       -> Nothing
   where
-    combineDFunVerdicts = go CoreTotalityProv Nothing
+    combineDFunVerdicts = go CoreTotalityProv emptyTotalityAssumptions
       where
-        -- A conditional verdict can have no visible assumption names.
-        -- See Note [Sanitising totality culprits in interfaces] in GHC.Iface.Make.
-        go prov Nothing   [] = VerdictTotal prov
-        go _    (Just ns) [] = VerdictTotalAssuming (nubSortNames ns)
-        go prov ns (VerdictTotal p : rest) = go (mergeTotalityProv prov p) ns rest
-        go prov ns (VerdictTotalAssuming ms : rest) =
-          go prov (Just (ms ++ fromMaybe [] ns)) rest
+        go prov ta []
+          | isEmptyTotalityAssumptions ta = VerdictTotal prov
+          | otherwise                     = VerdictTotalAssuming ta
+        go prov ta (VerdictTotal p : rest) = go (mergeTotalityProv prov p) ta rest
+        go prov ta (VerdictTotalAssuming ta2 : rest) =
+          go prov (mergeTotalityAssumptions ta ta2) rest
         go _ _ (v_bad : _) = v_bad
 
 -- | Pre-collect recorded verdicts of all free imported identifiers appearing in
@@ -3113,14 +3279,14 @@ classifyUnitWithPlugins hsc_env tcg_env eps imported_verdicts ctx plugins (statu
             , v <- exprSomeFreeVarsList isId rhs
             , not (idName v `elemNameSet` scc_names)
             ]
-          (callee_prov, callee_assumed) = foldl' accum (CoreTotalityProv, []) callees
+          (callee_prov, callee_assumed) = foldl' accum (CoreTotalityProv, emptyTotalityAssumptions) callees
           accum (p_acc, a_acc) nm = case lookup_verdict nm of
             Just (VerdictTotal p)          -> (mergeTotalityProv p_acc p, a_acc)
-            Just (VerdictTotalAssuming []) -> (p_acc, nm : a_acc)
-            Just (VerdictTotalAssuming ns) -> (p_acc, ns ++ a_acc)
+            Just (VerdictTotalAssuming ta) ->
+              (p_acc, mergeTotalityAssumptions a_acc (fillStrippedAssumptions nm ta))
             _                              -> (p_acc, a_acc)
           new_status
-            | not (null callee_assumed) = TotalAssuming (nubSortNames callee_assumed)
+            | not (isEmptyTotalityAssumptions callee_assumed) = TotalAssuming callee_assumed
             | otherwise = Total (mergeTotalityProv (mkPluginTotalityProv prov) callee_prov)
       in [ (nm, case st of
                   UnknownTotality _ -> new_status
@@ -3142,8 +3308,12 @@ data NodeDef = NodeDef
   , nd_env         :: !WalkEnv
   , nd_extra       :: ![TotalityReason]
     -- ^ Reasons that do not come from the walk, such as missing cases
+  , nd_extra_assumed :: !TotalityAssumptions
+    -- ^ Pragma assumptions from outer casts on the node RHS
   , nd_asserted_by :: !(Maybe Name)
     -- ^ The enclosing top-level TERMINATING binding, if any
+  , nd_trusted_by  :: !(Maybe Name)
+    -- ^ The enclosing top-level TRUSTED binding, if any
   }
 
 -- | The walk environment of one node.
@@ -3195,7 +3365,7 @@ data CallSite = CallSite
 -- | What the walk of a node finds.
 data WalkOut = WalkOut
   { wo_bad     :: [TotalityReason]
-  , wo_assumed :: [Name]
+  , wo_assumed :: !TotalityAssumptions
   , wo_prov    :: !TotalityProvenance
   , wo_calls   :: [CallSite]
   , wo_refs    :: [Id]
@@ -3209,16 +3379,20 @@ instance Semi.Semigroup WalkOut where
 -- | Combine the findings of two walks.
 andOut :: WalkOut -> WalkOut -> WalkOut
 andOut (WalkOut a1 m1 p1 b1 c1 d1 e1) (WalkOut a2 m2 p2 b2 c2 d2 e2) =
-  WalkOut (a1 ++ a2) (m1 ++ m2) (mergeTotalityProv p1 p2) (b1 ++ b2) (c1 ++ c2) (d1 ++ d2) (e1 ++ e2)
+  WalkOut (a1 ++ a2) (mergeTotalityAssumptions m1 m2) (mergeTotalityProv p1 p2) (b1 ++ b2) (c1 ++ c2) (d1 ++ d2) (e1 ++ e2)
 
 instance Monoid WalkOut where
-  mempty = WalkOut [] [] CoreTotalityProv [] [] [] []
+  mempty = WalkOut [] emptyTotalityAssumptions CoreTotalityProv [] [] [] []
 
 bad :: TotalityReason -> WalkOut
 bad r = mempty { wo_bad = [r] }
 
-assumed :: [Name] -> WalkOut
-assumed ns = mempty { wo_assumed = ns }
+assumed :: TotalityAssumptions -> WalkOut
+assumed ta = mempty { wo_assumed = ta }
+
+assumedTrusted :: [Name] -> WalkOut
+assumedTrusted [] = mempty
+assumedTrusted ns = mempty { wo_assumed = trustedAssumptions ns }
 
 provOut :: TotalityProvenance -> WalkOut
 provOut CoreTotalityProv = mempty
@@ -3345,10 +3519,16 @@ analyseUnit ctx status_env dfun_summaries members =
           Just r | null (bc_pairs bc) ->
             if tbName tb `elemNameSet` cc_declared_partial ctx
               then NotTotal r
-              else UnknownTotality r
+              else if tbName tb `elemNameSet` cc_trusted ctx
+                then TotalAssuming (trustedAssumptions [tbName tb])
+                else UnknownTotality r
           _ -> case [ b | (b, _) <- bc_pairs bc, idName b == tbName tb ] of
                  b : _ -> fromMaybe (UnknownTotality UnsupportedBinding) (lookupVarEnv node_status b)
-                 []    -> UnknownTotality UnsupportedBinding
+                 []
+                   | tbName tb `elemNameSet` cc_trusted ctx
+                   , not (tbName tb `elemNameSet` cc_declared_partial ctx) ->
+                       TotalAssuming (trustedAssumptions [tbName tb])
+                   | otherwise -> UnknownTotality UnsupportedBinding
   ]
   where
     -- The pairs of all members, once each: the members of a pattern
@@ -3372,6 +3552,7 @@ analyseUnit ctx status_env dfun_summaries members =
         info = mkVarEnv [ (b, (rhs, bc)) | (b, rhs, bc) <- top_pairs ]
         hasOwnObligation b rhs_cos bc =
           any (isJust . castReason ctx) rhs_cos
+          || any (not . null . cc_cast_assumed_trusted ctx) rhs_cos
           || isJust (bc_coverage bc)
           || not (bc_checked bc)
           || any (\(_, bc') -> isJust (bc_coverage bc'))
@@ -3379,6 +3560,7 @@ analyseUnit ctx status_env dfun_summaries members =
           || idName b `elemNameSet` cc_rule_heads ctx
           || cc_rewritten ctx b
           || idName b `elemNameSet` cc_asserted ctx
+          || idName b `elemNameSet` cc_trusted ctx
           || isLargeElim (idType b)
         -- The set stops a cycle of aliases such as @x = y; y = x@.
         target seen b rhs bc = case splitNodeParams rhs of
@@ -3412,9 +3594,15 @@ analyseUnit ctx status_env dfun_summaries members =
                        ++ [ UncheckedLargeElim | isLargeElim (idType b), not (cc_certified ctx (idName b)) ]
                        ++ [ RuleHead | idName b `elemNameSet` cc_rule_heads ctx || cc_rewritten ctx b ]
                        ++ mapMaybe (castReason ctx) rhs_cos
+          , nd_extra_assumed = case concatMap (cc_cast_assumed_trusted ctx) rhs_cos of
+              [] -> emptyTotalityAssumptions
+              ns -> trustedAssumptions ns
           , nd_asserted_by = if idName b `elemNameSet` cc_asserted ctx
                              then Just (idName b)
                              else Nothing
+          , nd_trusted_by = if idName b `elemNameSet` cc_trusted ctx
+                            then Just (idName b)
+                            else Nothing
           }
       | (b, rhs, bc) <- top_pairs
       , let (rhs_cos, bndrs, inner) = splitNodeParams rhs
@@ -3454,16 +3642,19 @@ analyseUnit ctx status_env dfun_summaries members =
           firstReason rs = Just (List.minimumBy (comparing reasonRank) rs)
           isLargeElimReason UncheckedLargeElim = True
           isLargeElimReason _                  = False
-          owns = [ (d, r) | m@(d, _) <- ms, Just r <- [own m] ]
-          all_asserted = all (isJust . nd_asserted_by . fst) ms
-          scc_assumed = nubSortNames $
-            [ nm | (d, _) <- ms, Just nm <- [nd_asserted_by d] ]
-            ++ concat [ wo_assumed out | (_, out) <- ms ]
-            ++ concat [ ns
-                      | (_, out) <- ms
-                      , v <- wo_refs out
-                      , not (v `elemVarSet` in_scc)
-                      , Just (TotalAssuming ns) <- [lookupVarEnv acc v] ]
+          owns = [ (d, r) | m@(d, _) <- ms, isNothing (nd_trusted_by d), Just r <- [own m] ]
+          all_asserted = all (\m -> isJust (nd_asserted_by (fst m)) || isJust (nd_trusted_by (fst m))) ms
+          scc_assumed =
+            foldl' mergeTotalityAssumptions emptyTotalityAssumptions $
+              [ terminatingAssumptions [nm] | (d, _) <- ms, Just nm <- [nd_asserted_by d] ]
+              ++ [ trustedAssumptions [nm] | (d, _) <- ms, Just nm <- [nd_trusted_by d] ]
+              ++ [ nd_extra_assumed d | (d, _) <- ms ]
+              ++ [ wo_assumed out | (_, out) <- ms ]
+              ++ [ ta
+                 | (_, out) <- ms
+                 , v <- wo_refs out
+                 , not (v `elemVarSet` in_scc)
+                 , Just (TotalAssuming ta) <- [lookupVarEnv acc v] ]
           scc_prov =
             foldl' mergeTotalityProv CoreTotalityProv $
               [ wo_prov out | (_, out) <- ms ]
@@ -3472,9 +3663,9 @@ analyseUnit ctx status_env dfun_summaries members =
                  , v <- wo_refs out
                  , not (v `elemVarSet` in_scc)
                  , Just (Total p) <- [lookupVarEnv acc v] ]
-          withAssumed (Total p) | not (null scc_assumed) = TotalAssuming scc_assumed
-                                | otherwise              = Total (mergeTotalityProv p scc_prov)
-          withAssumed s                                  = s
+          withAssumed (Total p) | not (isEmptyTotalityAssumptions scc_assumed) = TotalAssuming scc_assumed
+                                | otherwise                                    = Total (mergeTotalityProv p scc_prov)
+          withAssumed s                                                        = s
           failStatus d r
             | idName (nd_var d) `elemNameSet` cc_declared_partial ctx
               || isUnconditionalBottomExpr (we_allow_type_error (nd_env d)) (nd_body d)
@@ -3486,24 +3677,36 @@ analyseUnit ctx status_env dfun_summaries members =
             CyclicSCC {} -> True
             AcyclicSCC _ -> False
           calls = [ c | (_, out) <- ms, c <- wo_calls out, cs_callee c `elemVarSet` in_scc ]
+          trustedResult d
+            | Just nm <- nd_trusted_by d =
+                if idName (nd_var d) `elemNameSet` cc_declared_partial ctx
+                  then Just (NotTotal DeclaredPartial)
+                  else Just (TotalAssuming (mergeTotalityAssumptions (trustedAssumptions [nm]) scc_assumed))
+            | otherwise = Nothing
           verdict
             | (d0, r0) : _ <- owns =
-                \d -> case lookup (nd_var d) [ (nd_var d', r) | (d', r) <- owns ] of
-                        Just r  -> failStatus d r
-                        Nothing -> failStatus d (CallsNotTotal (idName (nd_var d0)) r0)
+                \d -> fromMaybe
+                        (case lookup (nd_var d) [ (nd_var d', r) | (d', r) <- owns ] of
+                           Just r  -> failStatus d r
+                           Nothing -> failStatus d (CallsNotTotal (idName (nd_var d0)) r0))
+                        (trustedResult d)
             | not all_asserted, v : _ <- escapes =
-                \d -> failStatus d (EscapingRecursion (idName v))
+                \d -> fromMaybe (failStatus d (EscapingRecursion (idName v))) (trustedResult d)
             | cyclic, not all_asserted =
                 let status = sizeChangeStatus ms calls
-                in \d -> case status of
-                           UnknownTotality r -> failStatus d (startCycleReason (idName (nd_var d)) r)
-                           _ | idName (nd_var d) `elemNameSet` cc_declared_partial ctx
-                             -> NotTotal DeclaredPartial
-                           _ -> withAssumed status
+                in \d -> fromMaybe
+                           (case status of
+                              UnknownTotality r -> failStatus d (startCycleReason (idName (nd_var d)) r)
+                              _ | idName (nd_var d) `elemNameSet` cc_declared_partial ctx
+                                -> NotTotal DeclaredPartial
+                              _ -> withAssumed status)
+                           (trustedResult d)
             | otherwise = \d ->
-                if idName (nd_var d) `elemNameSet` cc_declared_partial ctx
-                  then NotTotal DeclaredPartial
-                  else withAssumed (Total CoreTotalityProv)
+                fromMaybe
+                  (if idName (nd_var d) `elemNameSet` cc_declared_partial ctx
+                     then NotTotal DeclaredPartial
+                     else withAssumed (Total CoreTotalityProv))
+                  (trustedResult d)
       in foldl' (\m (d, _) -> extendVarEnv m (nd_var d) (verdict d)) acc ms
 
     sizeChangeStatus ms calls =
@@ -3588,7 +3791,9 @@ walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case m
       Unpack _ x pkg body ->
         walkExpr env pkg `andOut` walkExpr (aliasTo env x pkg (forget [x] env)) body
 
-    castOut co = maybe mempty bad (castReason ctx co)
+    castOut co =
+      maybe mempty bad (castReason ctx co)
+        `andOut` assumedTrusted (cc_cast_assumed_trusted ctx co)
 
     hasUntrustedRule v =
       idName v `elemNameSet` cc_rule_heads ctx || cc_rewritten ctx v
@@ -3901,8 +4106,7 @@ walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case m
     dfunVerdictOut :: Id -> Maybe TotalityReason -> TotalityVerdict -> WalkOut
     dfunVerdictOut dfun mb_local_r verdict = case verdict of
       VerdictTotal p          -> provOut p
-      VerdictTotalAssuming [] -> assumed [idName dfun]
-      VerdictTotalAssuming ns -> assumed ns
+      VerdictTotalAssuming ta -> assumed (fillStrippedAssumptions (idName dfun) ta)
       _ -> case mb_local_r of
              Just r  -> bad (CallsNotTotal (idName dfun) r)
              Nothing -> verdictOut (idName dfun) verdict
@@ -3921,14 +4125,13 @@ walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case m
       | isLargeElim (idType v) = Nothing
       | Just status <- lookupNameEnv status_env (idName v) = case status of
           Total p          -> Just (provOut p)
-          TotalAssuming ns -> Just (assumed ns)
+          TotalAssuming ta -> Just (assumed ta)
           _                -> Nothing
       | isExternalName (idName v)
       , nameModule_maybe (idName v) /= Just this_mod
       , TotalityFun verdict <- totalityInfo (idInfo v) = case verdict of
           VerdictTotal p          -> Just (provOut p)
-          VerdictTotalAssuming [] -> Just (assumed [idName v])
-          VerdictTotalAssuming ns -> Just (assumed ns)
+          VerdictTotalAssuming ta -> Just (assumed (fillStrippedAssumptions (idName v) ta))
           _                       -> Nothing
       | otherwise = Nothing
 
@@ -4059,7 +4262,10 @@ walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case m
       | v `hasKey` unsatisfiableIdKey = mempty
       | isUncheckedDeadEndId v = bad (CallsBottom name)
       | Just dc <- dataConOf v =
-          if non_pos (dataConTyCon dc) then bad (NonPositiveType (tyConName (dataConTyCon dc))) else mempty
+          let tc = dataConTyCon dc
+          in if non_pos tc
+               then bad (NonPositiveType (tyConName tc))
+               else assumedTrusted (cc_assumed_trusted_deps ctx tc)
       | isFCallId v = bad (ForeignCall name)
       | Just op <- isPrimOpId_maybe v =
           if isTotalPrimOp op then mempty else bad (UnsafePrimOp name)
@@ -4081,7 +4287,7 @@ walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case m
 
     localStatusOut v status = case status of
       Total p          -> provOut p
-      TotalAssuming ns -> assumed ns
+      TotalAssuming ta -> assumed ta
       _ | Just r <- statusReason status ->
         if not (isExternalName (idName v)) && isDictTy (idType v)
           then case r of
@@ -4095,8 +4301,7 @@ walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case m
 
     verdictOut name verdict = case verdict of
       VerdictTotal p            -> provOut p
-      VerdictTotalAssuming []   -> assumed [name]
-      VerdictTotalAssuming ns   -> assumed ns
+      VerdictTotalAssuming ta   -> assumed (fillStrippedAssumptions name ta)
       VerdictNotTotal k c       -> bad (CallsImported name k c)
       VerdictUnknown k c        -> bad (CallsImported name k c)
 
@@ -4196,7 +4401,11 @@ walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case m
                     , we_pats = we_pats outer ++ map SizeVar own }
       in (shape, NodeDef { nd_var = b, nd_body = inner, nd_env = env
                          , nd_extra = mapMaybe (castReason ctx) rhs_cos
-                         , nd_asserted_by = nd_asserted_by def })
+                         , nd_extra_assumed = case concatMap (cc_cast_assumed_trusted ctx) rhs_cos of
+                             [] -> emptyTotalityAssumptions
+                             ns -> trustedAssumptions ns
+                         , nd_asserted_by = nd_asserted_by def
+                         , nd_trusted_by  = nd_trusted_by def })
 
     walkAlt :: WalkEnv -> CoreExpr -> Id -> Alt Id -> WalkOut
     walkAlt env scrut b (Alt con fields rhs) = posOut `andOut` walkExpr env2 rhs
@@ -4218,7 +4427,11 @@ walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case m
         -- See Note [Equality-evidence fields in size-change patterns].
         size_fields = filter (not . isEqualityEvidence . idType) val_fields
         posOut = case con of
-          DataAlt dc | non_pos (dataConTyCon dc) -> bad (NonPositiveType (tyConName (dataConTyCon dc)))
+          DataAlt dc ->
+            let tc = dataConTyCon dc
+            in if non_pos tc
+                 then bad (NonPositiveType (tyConName tc))
+                 else assumedTrusted (cc_assumed_trusted_deps ctx tc)
           _ -> mempty
         env1 = aliasTo env b scrut (forget (b : fields) env)
         -- See Note [Higher-order structural subterms and Acc].
@@ -5236,6 +5449,40 @@ mkCastReason fam_cache fam_envs non_pos universe = checkCo
                  Just rsn -> Just rsn
                  Nothing  -> badInCo co
 
+-- | Collect @TRUSTED@-assumed datatype names reached through a coercion.
+-- Uses a fast empty-universe check so modules without @TRUSTED@ datatypes
+-- pay zero traversal cost. See Note [The TRUSTED pragma].
+mkCastAssumedTrusted :: FamReachCache -> FamInstEnvs -> (TyCon -> [Name]) -> [TyCon] -> Coercion -> [Name]
+mkCastAssumedTrusted fam_cache fam_envs assumed_deps universe
+  | not (any (not . null . assumed_deps) universe) = const []
+  | otherwise = checkCo
+  where
+    isRisky tc
+      | not (null (assumed_deps tc)) = True
+      | isFamilyTyCon tc =
+          isOpenFamilyTyCon tc
+            || any (not . null . assumed_deps) (nonDetEltsUniqSet (fam_cache tc))
+      | otherwise = False
+
+    inType ty =
+      let ty' = expandTypeSynonyms ty
+          raw = nonDetEltsUniqSet (tyConsOfType ty')
+      in if not (any isRisky raw)
+           then []
+           else concatMap assumed_deps (reachableTyConsWith fam_cache fam_envs ty')
+
+    inCo co =
+      let raw = nonDetEltsUniqSet (tyConsOfType (CoercionTy co))
+      in if not (any isRisky raw)
+           then []
+           else concatMap assumed_deps (reachableFromTyConsWith fam_cache fam_envs raw)
+
+    checkCo co =
+      let l = coercionLKind co
+          r = coercionRKind co
+          ns = inType l ++ (if l `eqType` r then [] else inType r) ++ inCo co
+      in if null ns then [] else nubSortNames ns
+
 -- | A cast through a non-positive datatype is a positivity obligation.
 -- See Note [Totality of desugared Core] and
 -- Note [Memoised non-positive coercion reachability].
@@ -5409,17 +5656,56 @@ tyConsUnderFamily fam_cache = go
         unionManyUniqSets (map go (dict : operand : kind : insts))
       _ -> emptyUniqSet
 
+-- | Collect all @TRUSTED@-assumed algebraic 'TyCon' names reachable from
+-- each algebraic 'TyCon' (including the 'TyCon' itself), across modules
+-- and package boundaries. Memoised over the supplied universe.
+-- See Note [The TRUSTED pragma].
+assumedTrustedDepsFn
+  :: FamReachCache -> FamInstEnvs -> NameSet -> [TyCon] -> TyCon -> [Name]
+assumedTrustedDepsFn fam_cache fam_envs local_trusted_tcs universe =
+  \tc -> fromMaybe (compute tc) (lookupNameEnv memo (tyConName tc))
+  where
+    is_assumed tc =
+      isAssumedTrustedTyCon tc || tyConName tc `elemNameSet` local_trusted_tcs
+    memo = mkNameEnv [ (tyConName tc, compute tc) | tc <- universe ]
+    compute tc
+      | not (isAlgDataTyCon tc) = []
+      | otherwise = nubSortNames (go emptyNameSet [tc])
+    go _ [] = []
+    go seen (t : ts)
+      | tyConName t `elemNameSet` seen = go seen ts
+      | otherwise =
+          let seen' = extendNameSet seen (tyConName t)
+              here  = [ tyConName t | is_assumed t ]
+              next  = [ t'
+                      | dc <- tyConDataCons t
+                      , let (_, _, _, theta, orig_args, _) = dataConFullSig dc
+                      , ty <- dataConEqSpecPreds dc ++ theta ++ map scaledThing orig_args
+                      , let ty' = expandTypeSynonyms ty
+                            raw = nonDetEltsUniqSet (tyConsOfType ty')
+                            fast = reachableFromTyConsSetWith fam_cache raw
+                            tcs' = if any isOpenFamilyTyCon (nonDetEltsUniqSet fast)
+                                     then reachableTyConsWith fam_cache fam_envs ty'
+                                     else nonDetEltsUniqSet fast
+                      , t' <- tcs'
+                      , isAlgDataTyCon t'
+                      , not (tyConName t' `elemNameSet` seen')
+                      ]
+          in here ++ go seen' (next ++ ts)
+
 -- | Is a TyCon not strictly positive? Local and same-unit imported datatypes
 -- share one SCC graph so cross-module @hs-boot@ cycles are detected. Any
 -- TyCon discovered later (for example through synonym or family expansion)
 -- computes its SCC on demand. The table is lazy, so each TyCon in the
 -- universe is analysed at most once.
 -- See Note [Positivity through type families and indices].
-nonPositiveTyCon :: PosFamEnv -> FamReachCache -> FamInstEnvs -> Module -> NameSet
+nonPositiveTyCon :: PosFamEnv -> FamReachCache -> FamInstEnvs -> Module -> NameSet -> NameSet
                  -> NameEnv ([TyCon], NameSet) -> [TyCon] -> TyCon -> Bool
-nonPositiveTyCon pos_env fam_cache fam_envs this_mod local_non_pos scc_env universe = \tc ->
+nonPositiveTyCon pos_env fam_cache fam_envs this_mod local_trusted_tcs local_non_pos scc_env universe = \tc ->
   fromMaybe (compute tc) (lookupNameEnv memo (tyConName tc))
   where
+    is_assumed_trusted tc =
+      isAssumedTrustedTyCon tc || tyConName tc `elemNameSet` local_trusted_tcs
     memo = mkNameEnv [ (tyConName tc, compute tc) | tc <- universe ]
     -- Lazily cache per-TyCon eq-spec cleanliness across all members of each SCC.
     eq_specs_memo = mkNameEnv
@@ -5431,6 +5717,7 @@ nonPositiveTyCon pos_env fam_cache fam_envs this_mod local_non_pos scc_env unive
       , m <- scc_members
       ]
     compute tc
+      | is_assumed_trusted tc = False
       | isLocal tc = tyConName tc `elemNameSet` local_non_pos
       | not (isAlgDataTyCon tc) = False
       | otherwise =
@@ -5460,11 +5747,12 @@ mkEqSpecsClean pos_env fam_cache fam_envs scc_members scc_names = mkNameEnv
 -- non-strictly-positive recursive occurrence, including mutual recursion
 -- across @hs-boot@ files within the same unit.
 -- See Note [Positivity through type families and indices].
-findNonPositiveDatatypes :: PosFamEnv -> FamInstEnvs -> Module -> [TyCon] -> [TyCon]
-findNonPositiveDatatypes pos_env fam_envs this_mod tcs =
+findNonPositiveDatatypes :: PosFamEnv -> FamInstEnvs -> Module -> NameSet -> [TyCon] -> [TyCon]
+findNonPositiveDatatypes pos_env fam_envs this_mod local_trusted_tcs tcs =
   [ tc
   | tc <- sortBy (\a b -> compareSpanAndName (nameSrcSpan (tyConName a)) (tyConName a)
                                              (nameSrcSpan (tyConName b)) (tyConName b)) local_tcs
+  , not (is_assumed_trusted tc)
   , let (scc_members, scc_names) =
           fromMaybe ([tc], unitNameSet (tyConName tc))
                     (lookupNameEnv scc_env (tyConName tc))
@@ -5475,11 +5763,14 @@ findNonPositiveDatatypes pos_env fam_envs this_mod tcs =
         fails_itself = not (isStrictlyPositiveDatatype pos_env fam_cache fam_envs eq_clean scc_names tc)
         fails_imported_partner =
           any (\m -> nameModule_maybe (tyConName m) /= Just this_mod
+                     && not (is_assumed_trusted m)
                      && not (isStrictlyPositiveDatatype pos_env fam_cache fam_envs eq_clean scc_names m))
               scc_members
   , fails_itself || fails_imported_partner
   ]
   where
+    is_assumed_trusted tc =
+      isAssumedTrustedTyCon tc || tyConName tc `elemNameSet` local_trusted_tcs
     -- The analysis includes generated TyCons, such as the representation
     -- TyCons of data family instances; the report leaves them out.
     local_tcs =

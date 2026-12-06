@@ -1703,6 +1703,41 @@ renameSig ctxt sig@(PartialSig (_, st) v)
         ; updTcRef (tcg_partial env) (`extendNameSet` unLoc new_v)
         ; return (PartialSig (noAnn, st) new_v, emptyFNs) }
 
+-- See Note [The TRUSTED pragma] in GHC.Tc.Gen.Totality.
+renameSig ctxt sig@(TrustedSig (_, st) nm)
+  = do  { env <- getGblEnv
+        ; let this_mod = tcg_mod env
+        ; if isTcClsNameSpace (rdrNameSpace (unLoc nm))
+            then do
+              let local_tc_names = mkNameSet
+                    [ greName gre
+                    | gre <- globalRdrEnvElts (tcg_rdr_env env)
+                    , isLocalGRE gre
+                    , isTcClsNameSpace (nameNameSpace (greName gre))
+                    , nameIsLocalOrFrom this_mod (greName gre)
+                    ]
+                  tc_ctxt = case ctxt of
+                    TopSigCtxt _ -> TopSigCtxt local_tc_names
+                    other        -> other
+              new_tc <- lookupSigOccRn tc_ctxt sig nm
+              updTcRef (tcg_trusted_tcs env) (`extendNameSet` unLoc new_tc)
+              return (TrustedSig (noAnn, st) new_tc, emptyFNs)
+            else do
+              let local_top_var_names = mkNameSet
+                    [ greName gre
+                    | gre <- globalRdrEnvElts (tcg_rdr_env env)
+                    , isLocalGRE gre
+                    , gre_par gre == NoParent
+                    , isValName (greName gre)
+                    , nameIsLocalOrFrom this_mod (greName gre)
+                    ]
+                  trusted_ctxt = case ctxt of
+                    TopSigCtxt ns -> TopSigCtxt (ns `unionNameSet` local_top_var_names)
+                    other         -> other
+              new_v <- lookupSigOccRn trusted_ctxt sig nm
+              updTcRef (tcg_trusted env) (`extendNameSet` unLoc new_v)
+              return (TrustedSig (noAnn, st) new_v, emptyFNs) }
+
 -- COMPLETE Sigs can refer to imported IDs which is why we use
 -- lookupLocatedOccRn rather than lookupSigOccRn
 renameSig _ctxt (CompleteMatchSig (_, s) bf mty)
@@ -1795,6 +1830,9 @@ okHsSig ctxt (L _ sig)
      (PartialSig {}, TopSigCtxt {})     -> True
      (PartialSig {}, _)                 -> False
 
+     (TrustedSig {}, TopSigCtxt {})     -> True
+     (TrustedSig {}, _)                 -> False
+
      (CompleteMatchSig {}, TopSigCtxt {} ) -> True
      (CompleteMatchSig {}, _)              -> False
 
@@ -1832,6 +1870,7 @@ findDupSigs sigs
     expand_sig sig@(TerminatingSig _ n)             = [(n,sig)]
     expand_sig sig@(TotalSig _ n)                   = [(n,sig)]
     expand_sig sig@(PartialSig _ n)                 = [(n,sig)]
+    expand_sig sig@(TrustedSig _ n)                 = [(n,sig)]
     expand_sig _ = []
 
     matching_sig :: (LocatedN RdrName, Sig GhcPs) -> (LocatedN RdrName, Sig GhcPs) -> Bool --AZ
@@ -1845,6 +1884,7 @@ findDupSigs sigs
     mtch (TerminatingSig{})    (TerminatingSig{})  = True
     mtch (TotalSig{})          (TotalSig{})        = True
     mtch (PartialSig{})        (PartialSig{})      = True
+    mtch (TrustedSig{})        (TrustedSig{})      = True
     mtch _ _ = False
 
 -- Warn about multiple MINIMAL signatures

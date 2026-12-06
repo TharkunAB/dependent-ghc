@@ -1258,3 +1258,24 @@ test('PublicTableBootImportFail',
 test('RetainedGadtCastConArgFail',
      [only_ways(['normal']), grep_errmsg(r'(\[GHC-83605\])', [1])],
      compile_fail, ['-O0'])
+test('TotalityTrustedTotalFail',
+     [only_ways(['normal']),
+      extra_files(['../should_compile/TotalityTrustedProv.hs', '../should_compile/TotalityTrustedModProv.hs'])],
+     multimod_compile_fail, ['TotalityTrustedTotalFail', '-v0 -O0 -fwrite-interface -fwrite-totality -Werror=non-total'])
+test('TotalityTrustedModSelfTotalFail',
+     [only_ways(['normal'])],
+     compile_fail, ['-O0 -Werror=non-total'])
+test('TotalityPragmasGroupFail',
+     [only_ways(['normal']),
+      extra_files(['../should_compile/TotalityTrustedProv.hs', '../should_compile/TotalityTrustedModProv.hs'])],
+     multimod_compile_fail, ['TotalityPragmasGroupFail', '-v0 -O0 -fwrite-interface -fwrite-totality -Werror=non-total -Werror=totality-pragmas'])
+test('TotalityTrustedOnlyFail',
+     [only_ways(['normal']),
+      extra_files(['../should_compile/TotalityTrustedProv.hs', '../should_compile/TotalityTrustedModProv.hs'])],
+     multimod_compile_fail, ['TotalityTrustedOnlyFail', '-v0 -O0 -fwrite-interface -fwrite-totality -Werror=non-total -Werror=trusted-pragmas'])
+test('TotalityTrustedModEmptyFail',
+     [only_ways(['normal'])],
+     compile_fail, ['-O0 -Werror=totality-pragmas'])
+test('TotalityTrustedNoDependentTypesFail',
+     [only_ways(['normal'])],
+     compile_fail, ['-Werror=unrecognised-pragmas'])

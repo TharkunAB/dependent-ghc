@@ -31,18 +31,29 @@ module GHC.Types.Totality
   , mkPluginTotalityProv
   , mergeTotalityProv
   , isPluginTotalityProv
+  , TotalityAssumptions (..)
+  , emptyTotalityAssumptions
+  , isEmptyTotalityAssumptions
+  , terminatingAssumptions
+  , trustedAssumptions
+  , mergeTotalityAssumptions
+  , filterTotalityAssumptions
+  , fillStrippedAssumptions
+  , assumptionNames
+  , pprTotalityAssumptions
   , TotalityVerdict (..)
   , ReasonKind (..)
   ) where
 
 import GHC.Prelude
 
-import GHC.Types.Name (Name)
+import GHC.Types.Name (Name, stableNameCmp)
 import GHC.Utils.Binary
 import GHC.Utils.Outputable
 
 import Control.DeepSeq (NFData (..))
-import Data.List (sort)
+import Data.List (sort, sortBy)
+import Data.Maybe (catMaybes, fromMaybe)
 import qualified Data.Semigroup as Semi
 
 -- | The recorded totality of one binding.
@@ -281,15 +292,91 @@ instance Semi.Semigroup TotalityProvenance where
 instance Monoid TotalityProvenance where
   mempty = CoreTotalityProv
 
--- | Whether a binding is total, total assuming TERMINATING pragmas,
+-- | Pragmas assumed to establish a conditional total verdict.
+-- Each field is 'Nothing' when no assumption of that kind was used, and
+-- 'Just ns' when at least one assumption of that kind was used (@ns@ is
+-- sorted by 'stableNameCmp' and deduplicated; @Just []@ occurs when all
+-- local names of that kind were stripped from an interface).
+data TotalityAssumptions = TotalityAssumptions
+  { taTerminating :: !(Maybe [Name])
+  , taTrusted     :: !(Maybe [Name])
+  }
+  deriving Eq
+
+emptyTotalityAssumptions :: TotalityAssumptions
+emptyTotalityAssumptions = TotalityAssumptions Nothing Nothing
+
+isEmptyTotalityAssumptions :: TotalityAssumptions -> Bool
+isEmptyTotalityAssumptions (TotalityAssumptions Nothing Nothing) = True
+isEmptyTotalityAssumptions _                                   = False
+
+terminatingAssumptions :: [Name] -> TotalityAssumptions
+terminatingAssumptions ns = TotalityAssumptions (Just (nubSortAssumpNames ns)) Nothing
+
+trustedAssumptions :: [Name] -> TotalityAssumptions
+trustedAssumptions ns = TotalityAssumptions Nothing (Just (nubSortAssumpNames ns))
+
+-- | Merge two assumption records conservatively.
+mergeTotalityAssumptions :: TotalityAssumptions -> TotalityAssumptions -> TotalityAssumptions
+mergeTotalityAssumptions (TotalityAssumptions a1 b1) (TotalityAssumptions a2 b2) =
+  TotalityAssumptions (mergeField a1 a2) (mergeField b1 b2)
+  where
+    mergeField Nothing y           = y
+    mergeField x Nothing           = x
+    mergeField (Just xs) (Just ys) = Just (nubSortAssumpNames (xs ++ ys))
+
+-- | Filter assumption names while preserving whether each pragma kind was used.
+filterTotalityAssumptions :: (Name -> Bool) -> TotalityAssumptions -> TotalityAssumptions
+filterTotalityAssumptions keep (TotalityAssumptions a b) =
+  TotalityAssumptions (fmap (filter keep) a) (fmap (filter keep) b)
+
+-- | Replace any stripped empty name list with a fallback external name.
+fillStrippedAssumptions :: Name -> TotalityAssumptions -> TotalityAssumptions
+fillStrippedAssumptions fallback (TotalityAssumptions a b) =
+  TotalityAssumptions (fill a) (fill b)
+  where
+    fill (Just []) = Just [fallback]
+    fill other     = other
+
+-- | Collect every external name referenced by a 'TotalityAssumptions'.
+assumptionNames :: TotalityAssumptions -> [Name]
+assumptionNames (TotalityAssumptions a b) =
+  fromMaybe [] a ++ fromMaybe [] b
+
+-- | Pretty-print assumption kinds and names.
+pprTotalityAssumptions :: (Name -> SDoc) -> TotalityAssumptions -> SDoc
+pprTotalityAssumptions ppr_nm (TotalityAssumptions m_term m_trust) =
+  hsep (punctuate comma (catMaybes
+    [ one "TERMINATING" m_term
+    , one "TRUSTED" m_trust
+    ]))
+  where
+    one label (Just []) = Just (text label)
+    one label (Just ns) = Just (text label <+> parens (pprWithCommas ppr_nm ns))
+    one _     Nothing   = Nothing
+
+nubSortAssumpNames :: [Name] -> [Name]
+nubSortAssumpNames = dedup . sortBy stableNameCmp
+  where
+    dedup []       = []
+    dedup [x]      = [x]
+    dedup (x:y:xs)
+      | x == y     = dedup (y:xs)
+      | otherwise  = x : dedup (y:xs)
+
+instance Semi.Semigroup TotalityAssumptions where
+  (<>) = mergeTotalityAssumptions
+
+instance Monoid TotalityAssumptions where
+  mempty = emptyTotalityAssumptions
+
+-- | Whether a binding is total, total assuming pragmas,
 -- definitely partial (not total), or unverified (unknown).
 data TotalityVerdict
   = VerdictTotal !TotalityProvenance
     -- ^ Proven total by GHC's built-in checker or a totality plugin.
-  | VerdictTotalAssuming ![Name]
-    -- ^ Total assuming the listed TERMINATING functions terminate.
-    -- Sorted by 'stableNameCmp'. Empty when all assumed names were
-    -- unexported local bindings stripped from the interface.
+  | VerdictTotalAssuming !TotalityAssumptions
+    -- ^ Total assuming the recorded TERMINATING or TRUSTED pragmas.
   | VerdictNotTotal !ReasonKind !(Maybe Name)
     -- ^ Definitely partial or refuted (unconditional bottom, explicit
     -- PARTIAL pragma, or refuted by a totality-checking plugin).
@@ -365,8 +452,7 @@ instance Outputable TotalityVerdict where
   ppr (VerdictTotal CoreTotalityProv)        = text "total"
   ppr (VerdictTotal (PluginTotalityProv ps)) =
     text "total" <+> parens (text "plugin" <+> brackets (pprWithCommas text ps))
-  ppr (VerdictTotalAssuming [])   = text "total assuming TERMINATING"
-  ppr (VerdictTotalAssuming ns)   = text "total assuming TERMINATING" <+> parens (pprWithCommas ppr ns)
+  ppr (VerdictTotalAssuming ta)   = text "total assuming" <+> pprTotalityAssumptions ppr ta
   ppr (VerdictNotTotal k culprit) = text "not total" <+> parens (ppr k <> maybe empty ((space <>) . ppr) culprit)
   ppr (VerdictUnknown k culprit)  = text "unknown" <+> parens (ppr k <> maybe empty ((space <>) . ppr) culprit)
 
@@ -414,9 +500,12 @@ instance NFData TotalityProvenance where
   rnf CoreTotalityProv        = ()
   rnf (PluginTotalityProv ps) = rnf ps
 
+instance NFData TotalityAssumptions where
+  rnf (TotalityAssumptions a b) = rnf a `seq` rnf b
+
 instance NFData TotalityVerdict where
   rnf (VerdictTotal p)            = rnf p
-  rnf (VerdictTotalAssuming ns)   = rnf ns
+  rnf (VerdictTotalAssuming ta)   = rnf ta
   rnf (VerdictNotTotal k culprit) = k `seq` rnf culprit
   rnf (VerdictUnknown k culprit)  = k `seq` rnf culprit
 
@@ -492,10 +581,14 @@ instance Binary TotalityInfo where
         else fail "Invalid totality callback and dictionary summaries"
     _ -> fail "Invalid totality information tag"
 
+instance Binary TotalityAssumptions where
+  put_ bh (TotalityAssumptions a b) = put_ bh a >> put_ bh b
+  get bh = TotalityAssumptions <$> get bh <*> get bh
+
 instance Binary TotalityVerdict where
   put_ bh (VerdictTotal CoreTotalityProv)        = putByte bh 0
   put_ bh (VerdictNotTotal k culprit)            = putByte bh 1 >> put_ bh k >> put_ bh culprit
-  put_ bh (VerdictTotalAssuming ns)              = putByte bh 2 >> put_ bh ns
+  put_ bh (VerdictTotalAssuming ta)              = putByte bh 2 >> put_ bh ta
   put_ bh (VerdictTotal (PluginTotalityProv ps)) = putByte bh 3 >> put_ bh ps
   put_ bh (VerdictUnknown k culprit)             = putByte bh 4 >> put_ bh k >> put_ bh culprit
   get bh = getByte bh >>= \case

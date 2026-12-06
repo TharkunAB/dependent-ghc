@@ -1578,6 +1578,7 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
     sig_names (TerminatingSig _ (L _ b)) = [b]
     sig_names (TotalSig _ (L _ b)) = [b]
     sig_names (PartialSig _ (L _ b)) = [b]
+    sig_names (TrustedSig _ (L _ b)) = [b | isValName b]
     sig_names _ = []
 
     spec_name :: Sig GhcRn -> [Name]

@@ -295,7 +295,7 @@ tcRnModuleTcRnM :: HscEnv
 tcRnModuleTcRnM hsc_env mod_sum
                 (HsParsedModule {
                    hpm_module =
-                      (L loc (HsModule (XModulePs _ _ mod_deprec maybe_doc_hdr)
+                      (L loc (HsModule (XModulePs _ _ mod_deprec mod_trusted maybe_doc_hdr)
                                        maybe_mod export_ies import_decls local_decls)),
                    hpm_src_files = src_files
                 })
@@ -309,7 +309,8 @@ tcRnModuleTcRnM hsc_env mod_sum
         -- automatically considered to be loop breakers
         tcg_env <- getGblEnv
       ; boot_info <- tcHiBootIface hsc_src this_mod
-      ; setGblEnv (tcg_env { tcg_self_boot = boot_info })
+      ; setGblEnv (tcg_env { tcg_self_boot = boot_info
+                           , tcg_module_trusted = fmap getLocA mod_trusted })
         $ do
         { -- Deal with imports; first add all the implicit imports.
           dflags <- getDynFlags
@@ -4139,6 +4140,7 @@ signatureOwners (SCCFunSig _ (L _ n) _) = [n]
 signatureOwners (TerminatingSig _ (L _ n)) = [n]
 signatureOwners (TotalSig _ (L _ n)) = [n]
 signatureOwners (PartialSig _ (L _ n)) = [n]
+signatureOwners (TrustedSig _ (L _ n)) = [n | isValName n]
 signatureOwners (SpecSig _ (L _ n) _ _) = [n]
 signatureOwners (SpecSigE n _ _ _) = [n]
 signatureOwners _ = []

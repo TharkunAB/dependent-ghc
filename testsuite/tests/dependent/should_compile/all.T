@@ -1034,3 +1034,12 @@ test('SizedPrimTyLit',
 test('SizedPrimTyLitO2',
      [only_ways(['normal']), extra_files(['SizedPrimTyLitProv.hs', 'SizedPrimTyLit.hs'])],
      multimod_compile, ['SizedPrimTyLit', '-v0 -O2 -dcore-lint -dstg-lint -dcmm-lint'])
+test('TotalityTrustedOk',
+     [only_ways(['normal']),
+      extra_files(['TotalityTrustedProv.hs', 'TotalityTrustedModProv.hs', 'TotalityTrustedModWarnOrder.hs'])],
+     multimod_compile, ['TotalityTrustedOk', '-v0 -O0 -dcore-lint -dstg-lint -dcmm-lint -fwrite-interface -fwrite-totality -Werror=non-total'])
+test('TotalityTrustedOkO2',
+     [only_ways(['normal']),
+      extra_files(['TotalityTrustedProv.hs', 'TotalityTrustedModProv.hs', 'TotalityTrustedModWarnOrder.hs',
+                   'TotalityTrustedOk.hs'])],
+     multimod_compile, ['TotalityTrustedOk', '-v0 -O2 -dcore-lint -dstg-lint -dcmm-lint -fwrite-interface -fwrite-totality -Werror=non-total'])
