@@ -3701,6 +3701,14 @@ typeLiteralKind :: TyLit -> Kind
 typeLiteralKind (NumTyLit {}) = naturalTy
 typeLiteralKind (IntPrimTyLit {}) = intPrimTy
 typeLiteralKind (WordPrimTyLit {}) = wordPrimTy
+typeLiteralKind (Int8PrimTyLit {}) = int8PrimTy
+typeLiteralKind (Int16PrimTyLit {}) = int16PrimTy
+typeLiteralKind (Int32PrimTyLit {}) = int32PrimTy
+typeLiteralKind (Int64PrimTyLit {}) = int64PrimTy
+typeLiteralKind (Word8PrimTyLit {}) = word8PrimTy
+typeLiteralKind (Word16PrimTyLit {}) = word16PrimTy
+typeLiteralKind (Word32PrimTyLit {}) = word32PrimTy
+typeLiteralKind (Word64PrimTyLit {}) = word64PrimTy
 typeLiteralKind (BigNatPrimTyLit {}) = byteArrayPrimTy
 typeLiteralKind (FloatPrimTyLit {}) = floatPrimTy
 typeLiteralKind (DoublePrimTyLit {}) = doublePrimTy

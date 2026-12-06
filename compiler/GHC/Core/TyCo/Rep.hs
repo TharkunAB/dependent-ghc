@@ -454,6 +454,14 @@ data TyLit
   | CharTyLit Char
   | IntPrimTyLit Integer    -- ^ A signed machine integer of kind @Int#@.
   | WordPrimTyLit Integer   -- ^ An unsigned machine integer of kind @Word#@.
+  | Int8PrimTyLit Integer   -- ^ A signed 8-bit integer of kind @Int8#@.
+  | Int16PrimTyLit Integer  -- ^ A signed 16-bit integer of kind @Int16#@.
+  | Int32PrimTyLit Integer  -- ^ A signed 32-bit integer of kind @Int32#@.
+  | Int64PrimTyLit Integer  -- ^ A signed 64-bit integer of kind @Int64#@.
+  | Word8PrimTyLit Integer  -- ^ An unsigned 8-bit integer of kind @Word8#@.
+  | Word16PrimTyLit Integer -- ^ An unsigned 16-bit integer of kind @Word16#@.
+  | Word32PrimTyLit Integer -- ^ An unsigned 32-bit integer of kind @Word32#@.
+  | Word64PrimTyLit Integer -- ^ An unsigned 64-bit integer of kind @Word64#@.
   | BigNatPrimTyLit Integer -- ^ A nonnegative big natural of kind @ByteArray#@ (@BigNat#@).
   | FloatPrimTyLit Word32   -- ^ An IEEE-754 binary32 bit pattern of kind @Float#@.
   | DoublePrimTyLit Word64  -- ^ An IEEE-754 binary64 bit pattern of kind @Double#@.
@@ -474,6 +482,14 @@ cmpTyLitWith w (StrTyLit  x) (StrTyLit  y) = compare (w x) (w y)
 cmpTyLitWith _ (CharTyLit x) (CharTyLit y) = compare x y
 cmpTyLitWith _ (IntPrimTyLit x) (IntPrimTyLit y) = compare x y
 cmpTyLitWith _ (WordPrimTyLit x) (WordPrimTyLit y) = compare x y
+cmpTyLitWith _ (Int8PrimTyLit x) (Int8PrimTyLit y) = compare x y
+cmpTyLitWith _ (Int16PrimTyLit x) (Int16PrimTyLit y) = compare x y
+cmpTyLitWith _ (Int32PrimTyLit x) (Int32PrimTyLit y) = compare x y
+cmpTyLitWith _ (Int64PrimTyLit x) (Int64PrimTyLit y) = compare x y
+cmpTyLitWith _ (Word8PrimTyLit x) (Word8PrimTyLit y) = compare x y
+cmpTyLitWith _ (Word16PrimTyLit x) (Word16PrimTyLit y) = compare x y
+cmpTyLitWith _ (Word32PrimTyLit x) (Word32PrimTyLit y) = compare x y
+cmpTyLitWith _ (Word64PrimTyLit x) (Word64PrimTyLit y) = compare x y
 cmpTyLitWith _ (BigNatPrimTyLit x) (BigNatPrimTyLit y) = compare x y
 cmpTyLitWith _ (FloatPrimTyLit x) (FloatPrimTyLit y) = compare x y
 cmpTyLitWith _ (DoublePrimTyLit x) (DoublePrimTyLit y) = compare x y
@@ -488,6 +504,14 @@ cmpTyLitWith _ a b = compare (tag a) (tag b)
     tag BigNatPrimTyLit{} = 5
     tag FloatPrimTyLit{}  = 6
     tag DoublePrimTyLit{} = 7
+    tag Int8PrimTyLit{}   = 8
+    tag Int16PrimTyLit{}  = 9
+    tag Int32PrimTyLit{}  = 10
+    tag Int64PrimTyLit{}  = 11
+    tag Word8PrimTyLit{}  = 12
+    tag Word16PrimTyLit{} = 13
+    tag Word32PrimTyLit{} = 14
+    tag Word64PrimTyLit{} = 15
 
 instance Outputable TyLit where
    ppr = pprTyLit

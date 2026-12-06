@@ -29,7 +29,10 @@ import Data.IntMap.Strict (IntMap)
 import qualified Data.IntMap.Strict as IntMap
 import Data.Maybe (isJust, isNothing)
 import GHC.Builtin.PrimOps (PrimOp(..))
-import GHC.Builtin.WiredIn.Prim (charPrimTy, doublePrimTy, floatPrimTy, intPrimTy, wordPrimTy)
+import GHC.Builtin.WiredIn.Prim
+  ( charPrimTy, doublePrimTy, floatPrimTy, intPrimTy, wordPrimTy
+  , int8PrimTy, int16PrimTy, int32PrimTy, int64PrimTy
+  , word8PrimTy, word16PrimTy, word32PrimTy, word64PrimTy )
 import GHC.Builtin.WiredIn.Types
   (charDataCon, charTy, doubleDataCon, floatDataCon, mkCharPrimLitTy, mkPromotedPairTy,
    pairTyCon, tupleDataCon, unboxedUnitDataCon, unboxedUnitTy, unmatchableDataConTy)
@@ -59,7 +62,9 @@ import GHC.Core.TyCon
   , tyConSingleDataCon_maybe )
 import GHC.Core.TyCo.Rep
   ( Coercion(..), MCoercion(MRefl), Type(LitTy, TermVarTy)
-  , TyLit(DoublePrimTyLit, FloatPrimTyLit, IntPrimTyLit, WordPrimTyLit)
+  , TyLit(DoublePrimTyLit, FloatPrimTyLit, IntPrimTyLit, WordPrimTyLit,
+          Int8PrimTyLit, Int16PrimTyLit, Int32PrimTyLit, Int64PrimTyLit,
+          Word8PrimTyLit, Word16PrimTyLit, Word32PrimTyLit, Word64PrimTyLit)
   , UnivCoProvenance(SubMultProv)
   , UnivCoDeps(NoUnivCoDeps), scaledThing )
 import GHC.Core.TyCo.FVs (anyFreeVarsOfType, noFreeVarsOfType, tyCoVarsOfTypeList)
@@ -74,7 +79,9 @@ import GHC.Float (castDoubleToWord64, castFloatToWord32)
 import GHC.Types.Basic (Boxity(Boxed), IntWithInf, intGtLimit)
 import GHC.Types.Id (dataConWrapUnfolding_maybe, isDataConWorkId_maybe, isDataConWrapId_maybe, isJoinId, isPrimOpId_maybe)
 import GHC.Types.Literal
-  ( LitFloatingType(LitDouble, LitFloat), LitNumType(LitNumInt, LitNumWord)
+  ( LitFloatingType(LitDouble, LitFloat)
+  , LitNumType(LitNumInt, LitNumWord, LitNumInt8, LitNumInt16, LitNumInt32, LitNumInt64,
+               LitNumWord8, LitNumWord16, LitNumWord32, LitNumWord64)
   , Literal(LitChar, LitFloating, LitNumber), literalType, mkLitIntUnchecked )
 import GHC.Types.Literal.Floating (litFloatingToHostDouble, litFloatingToHostFloat)
 import GHC.Types.Var (Id, PiTyBinder(Named), Var, VarBndr(..), eqForAllVis, isCoVar, isId, isTyVar, varType)
@@ -312,13 +319,24 @@ openReadbackM local_families indexed limit obtain local origin visible expected 
 -- See Note [Open primitive literal results].
 isOpenPrimitiveResultKind :: Kind -> Bool
 isOpenPrimitiveResultKind kind =
-  any (eqType kind) [intPrimTy, wordPrimTy, charPrimTy, floatPrimTy, doublePrimTy]
+  any (eqType kind)
+    [ intPrimTy, wordPrimTy, charPrimTy, floatPrimTy, doublePrimTy
+    , int8PrimTy, int16PrimTy, int32PrimTy, int64PrimTy
+    , word8PrimTy, word16PrimTy, word32PrimTy, word64PrimTy ]
 
 -- | Convert an observed primitive literal to the type of the corresponding source literal.
 -- See Note [Open primitive literal results].
 openPrimitiveLiteralType :: Literal -> Maybe Type
 openPrimitiveLiteralType (LitNumber LitNumInt n) = Just (LitTy (IntPrimTyLit n))
 openPrimitiveLiteralType (LitNumber LitNumWord n) = Just (LitTy (WordPrimTyLit n))
+openPrimitiveLiteralType (LitNumber LitNumInt8 n) = Just (LitTy (Int8PrimTyLit n))
+openPrimitiveLiteralType (LitNumber LitNumInt16 n) = Just (LitTy (Int16PrimTyLit n))
+openPrimitiveLiteralType (LitNumber LitNumInt32 n) = Just (LitTy (Int32PrimTyLit n))
+openPrimitiveLiteralType (LitNumber LitNumInt64 n) = Just (LitTy (Int64PrimTyLit n))
+openPrimitiveLiteralType (LitNumber LitNumWord8 n) = Just (LitTy (Word8PrimTyLit n))
+openPrimitiveLiteralType (LitNumber LitNumWord16 n) = Just (LitTy (Word16PrimTyLit n))
+openPrimitiveLiteralType (LitNumber LitNumWord32 n) = Just (LitTy (Word32PrimTyLit n))
+openPrimitiveLiteralType (LitNumber LitNumWord64 n) = Just (LitTy (Word64PrimTyLit n))
 openPrimitiveLiteralType (LitChar c) = Just (mkCharPrimLitTy c)
 openPrimitiveLiteralType (LitFloating LitFloat f) =
   Just (LitTy (FloatPrimTyLit (castFloatToWord32 (litFloatingToHostFloat f))))

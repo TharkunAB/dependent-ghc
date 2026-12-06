@@ -750,6 +750,14 @@ kindIsTypeable (TyConApp tc args)
 kindIsTypeable (ForAllTy{})         = return False
 kindIsTypeable (LitTy IntPrimTyLit{})    = return False
 kindIsTypeable (LitTy WordPrimTyLit{})   = return False
+kindIsTypeable (LitTy Int8PrimTyLit{})   = return False
+kindIsTypeable (LitTy Int16PrimTyLit{})  = return False
+kindIsTypeable (LitTy Int32PrimTyLit{})  = return False
+kindIsTypeable (LitTy Int64PrimTyLit{})  = return False
+kindIsTypeable (LitTy Word8PrimTyLit{})  = return False
+kindIsTypeable (LitTy Word16PrimTyLit{}) = return False
+kindIsTypeable (LitTy Word32PrimTyLit{}) = return False
+kindIsTypeable (LitTy Word64PrimTyLit{}) = return False
 kindIsTypeable (LitTy BigNatPrimTyLit{}) = return False
 kindIsTypeable (LitTy FloatPrimTyLit{})  = return False
 kindIsTypeable (LitTy DoublePrimTyLit{}) = return False
@@ -948,6 +956,30 @@ mkKindRepRhs stuff@(Stuff {..}) in_scope = new_kind_rep_shortcut
 
     new_kind_rep ki@(LitTy WordPrimTyLit{})
       = pprPanic "mkKindRepRhs: unsupported primitive Word# literal" (ppr ki)
+
+    new_kind_rep ki@(LitTy Int8PrimTyLit{})
+      = pprPanic "mkKindRepRhs: unsupported primitive Int8# literal" (ppr ki)
+
+    new_kind_rep ki@(LitTy Int16PrimTyLit{})
+      = pprPanic "mkKindRepRhs: unsupported primitive Int16# literal" (ppr ki)
+
+    new_kind_rep ki@(LitTy Int32PrimTyLit{})
+      = pprPanic "mkKindRepRhs: unsupported primitive Int32# literal" (ppr ki)
+
+    new_kind_rep ki@(LitTy Int64PrimTyLit{})
+      = pprPanic "mkKindRepRhs: unsupported primitive Int64# literal" (ppr ki)
+
+    new_kind_rep ki@(LitTy Word8PrimTyLit{})
+      = pprPanic "mkKindRepRhs: unsupported primitive Word8# literal" (ppr ki)
+
+    new_kind_rep ki@(LitTy Word16PrimTyLit{})
+      = pprPanic "mkKindRepRhs: unsupported primitive Word16# literal" (ppr ki)
+
+    new_kind_rep ki@(LitTy Word32PrimTyLit{})
+      = pprPanic "mkKindRepRhs: unsupported primitive Word32# literal" (ppr ki)
+
+    new_kind_rep ki@(LitTy Word64PrimTyLit{})
+      = pprPanic "mkKindRepRhs: unsupported primitive Word64# literal" (ppr ki)
 
     new_kind_rep ki@(LitTy BigNatPrimTyLit{})
       = pprPanic "mkKindRepRhs: unsupported primitive BigNat# literal" (ppr ki)

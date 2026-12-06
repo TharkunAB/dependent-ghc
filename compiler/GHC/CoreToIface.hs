@@ -347,6 +347,14 @@ toIfaceTyLit :: TyLit -> IfaceTyLit
 toIfaceTyLit (NumTyLit x) = IfaceNumTyLit x
 toIfaceTyLit (IntPrimTyLit x) = IfaceIntPrimTyLit x
 toIfaceTyLit (WordPrimTyLit x) = IfaceWordPrimTyLit x
+toIfaceTyLit (Int8PrimTyLit x) = IfaceInt8PrimTyLit x
+toIfaceTyLit (Int16PrimTyLit x) = IfaceInt16PrimTyLit x
+toIfaceTyLit (Int32PrimTyLit x) = IfaceInt32PrimTyLit x
+toIfaceTyLit (Int64PrimTyLit x) = IfaceInt64PrimTyLit x
+toIfaceTyLit (Word8PrimTyLit x) = IfaceWord8PrimTyLit x
+toIfaceTyLit (Word16PrimTyLit x) = IfaceWord16PrimTyLit x
+toIfaceTyLit (Word32PrimTyLit x) = IfaceWord32PrimTyLit x
+toIfaceTyLit (Word64PrimTyLit x) = IfaceWord64PrimTyLit x
 toIfaceTyLit (BigNatPrimTyLit x) = IfaceBigNatPrimTyLit x
 toIfaceTyLit (FloatPrimTyLit w) = IfaceFloatPrimTyLit w
 toIfaceTyLit (DoublePrimTyLit w) = IfaceDoublePrimTyLit w
