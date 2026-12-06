@@ -90,7 +90,7 @@ import GHC.Core.Reduction
 import GHC.Core.TyCon
 import GHC.Core.Multiplicity
 
-import GHC.Builtin.KnownKeys ( isSizeEvidenceIdKey, makeStaticKey, unsafeEqualityProofIdKey, unsafeReflDataConKey )
+import GHC.Builtin.KnownKeys ( isSizeEvidenceIdKey, isSizeLoweredPrimIdKey, makeStaticKey, unsafeEqualityProofIdKey, unsafeReflDataConKey )
 import GHC.Builtin.PrimOps
 import GHC.Builtin.WiredIn.Types (unmatchableDataConTy)
 
@@ -2685,6 +2685,9 @@ cantEtaReduceFun fun
     || isJust (idCbvMarks_maybe fun) -- (W)
        -- Don't undersaturate StrictWorkerIds.
        -- See Note [CBV Function Ids: overview] in GHC.Types.Id.Info.
+
+    || isSizeLoweredPrimIdKey (getUnique fun)
+       -- Don't undersaturate coerceSize#, delay#, or force#, which are lowered in CoreToStg.
 
 {- Note [exprOkForSpeculation]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

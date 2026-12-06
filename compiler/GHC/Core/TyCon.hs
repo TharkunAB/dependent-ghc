@@ -2343,6 +2343,7 @@ mkTupleTyCon name binders res_kind con sort parent
          AlgTyCon { tyConCType              = Nothing
                   , algTcGadtSyntax         = False
                   , algTcFixpoint           = InductiveData
+                  , algTcSizeVariances      = []
                   , algTcStupidTheta        = []
                   , algTcRhs                = TupleTyCon { data_con = con
                                                          , tup_sort = sort }
@@ -2367,6 +2368,7 @@ mkSumTyCon name binders res_kind cons parent
     AlgTyCon { tyConCType              = Nothing
              , algTcGadtSyntax         = False
              , algTcFixpoint           = InductiveData
+             , algTcSizeVariances      = []
              , algTcStupidTheta        = []
              , algTcRhs                = mkSumTyConRhs cons
              , algTcFields             = M.empty

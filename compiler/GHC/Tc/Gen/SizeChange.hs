@@ -2,6 +2,7 @@
 -- See Note [Size-change termination].
 module GHC.Tc.Gen.SizeChange
   ( SctGraph
+  , SctRel (..)
   , SizePat (..)
   , SizeArg (..)
   , basicSct
@@ -9,6 +10,7 @@ module GHC.Tc.Gen.SizeChange
   , extendedSct
   , maxSctGraphs
   , callGraph
+  , callGraphWithSizeEdges
   , SctVerdict (..)
   , sizeChange
   , checkSctGraphs
@@ -255,11 +257,27 @@ argShape pats arg
 -- patterns @pats@, to function @dst@ with the arguments @args@.
 callGraph :: SctOptions -> Int -> [SizePat] -> Int -> [SizeArg] -> SctGraph
 callGraph opts src pats dst args =
-  mkSctGraph src src_shapes dst dst_shapes
+  callGraphWithSizeEdges opts src pats dst args []
+
+-- | Like 'callGraph', also inserting proven @Size@ parameter edges in a
+-- strictly negative index domain @(-(si + 1), -(sj + 1))@ disjoint from
+-- non-negative inductive value parameter indices @0, 1, ...@.
+callGraphWithSizeEdges
+  :: SctOptions
+  -> Int
+  -> [SizePat]
+  -> Int
+  -> [SizeArg]
+  -> [((Int, Int), SctRel)]
+  -> SctGraph
+callGraphWithSizeEdges opts src pats dst args size_edges =
+  mkSctGraph src src_shapes dst dst_shapes $
     [ ((i, j), rel)
     | (i, pat_i) <- zip [0 ..] pats
     , (j, arg_j) <- zip [0 ..] args
     , Just rel <- [sizeRel opts pat_i arg_j] ]
+    ++ [ ((-(si + 1), -(sj + 1)), rel)
+       | ((si, sj), rel) <- size_edges ]
   where
     (src_shapes, dst_shapes)
       | sct_contexts opts = (map patShape pats, map (argShape pats) args)

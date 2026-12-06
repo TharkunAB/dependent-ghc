@@ -89,6 +89,7 @@ import GHC.Types.Basic
 import GHC.Types.Demand      ( splitDmdSig, isDeadEndDiv )
 
 import GHC.Builtin.KnownKeys
+import GHC.Builtin.WiredIn.Size ( isSizeKind )
 import GHC.Builtin.WiredIn.Types (matchabilityTy, unmatchableDataConTy)
 import GHC.Builtin.WiredIn.Prim
 
@@ -1194,6 +1195,13 @@ lintCoreExpr e@(App _ _)
   = do { fun_pair <- lintCoreFun fun (length args)
        ; app_pair <- lintCoreArgs fun_pair args
 
+       -- Verify polarized size subtyping witness applications.
+       ; case fun of
+           Var fun_id
+             | fun_id `hasKey` sizeSubCovIdKey || fun_id `hasKey` sizeSubContraIdKey
+             -> lintSizeSubApp fun_id args
+           _ -> return ()
+
        -- See Note [Linting representation-polymorphic builtins]
        ; checkRepPolyBuiltin fun args
        ; --checkDataToTagPrimOpTyCon fun args
@@ -1427,6 +1435,60 @@ checkDataToTagPrimOpTyCon _ _ = pure ()
 -- | Check representation-polymorphic invariants in an application of a
 -- built-in function.
 --
+-- | Verify @sizeSubCov#@ and @sizeSubContra#@ witness applications against
+-- 'tyConFixpoint', 'tyConSizeVariance', and mandatory 'Nominal' size roles.
+lintSizeSubApp :: Id -> [CoreArg] -> LintM ()
+lintSizeSubApp fun_id (Type _r : Type a_ty : Type b_ty : Type i_ty : Type j_ty : _ev : _) = do
+  let is_cov = fun_id `hasKey` sizeSubCovIdKey
+  case (splitTyConApp_maybe (coreFullView a_ty), splitTyConApp_maybe (coreFullView b_ty)) of
+    (Just (tc1, args1), Just (tc2, args2))
+      | tc1 == tc2
+      , isAlgTyCon tc1
+      , equalLength args1 args2 -> do
+          let tc_tvs   = tyConTyVars tc1
+              tc_roles = tyConRoles tc1
+              coind    = isCoinductiveTyCon tc1
+          lintL (if is_cov then not coind else coind) $
+            hang (text "Size subtyping witness does not match datatype fixpoint:" <+> ppr fun_id) 2
+                 (text "TyCon:" <+> ppr tc1)
+          lintL (all (\(tv, r) -> not (isSizeKind (tyVarKind tv)) || r == Nominal)
+                     (zip tc_tvs tc_roles)) $
+            text "Size subtyping witness on TyCon with non-Nominal Size parameter:" <+> ppr tc1
+          let extra_ok = all (uncurry eqType) (drop (length tc_tvs) (zip args1 args2))
+              diffs =
+                [ (k, tv, a1, a2)
+                | (k, tv, a1, a2) <- zip4 [0 :: Int ..] tc_tvs args1 args2
+                , not (a1 `eqType` a2)
+                ]
+          lintL extra_ok $
+            text "Size subtyping witness differs in extra arguments:" <+> ppr a_ty <+> text "vs" <+> ppr b_ty
+          case diffs of
+            [] -> return ()
+            [(k, tv, a1, a2)] -> do
+              lintL (isSizeKind (tyVarKind tv)) $
+                text "Size subtyping witness varies a non-Size parameter:" <+> ppr tv
+              lintL (a1 `eqType` i_ty && a2 `eqType` j_ty) $
+                hang (text "Size subtyping witness size endpoints mismatch:" <+> ppr fun_id) 2
+                     (vcat [ text "Expected:" <+> ppr i_ty <+> text "->" <+> ppr j_ty
+                           , text "Actual:  " <+> ppr a1 <+> text "->" <+> ppr a2 ])
+              let sv = tyConSizeVariance tc1 k
+                  var_ok = if is_cov
+                             then sv == SizeCovariant || sv == SizeIrrelevant
+                             else sv == SizeContravariant || sv == SizeIrrelevant
+              lintL var_ok $
+                hang (text "Size subtyping witness violates polarized size variance:" <+> ppr fun_id) 2
+                     (text "TyCon:" <+> ppr tc1 <+> text "param:" <+> ppr tv <+> text "variance:" <+> ppr sv)
+            _ -> failWithL $
+              text "Size subtyping witness must vary at most one Size parameter:" <+> ppr a_ty <+> text "vs" <+> ppr b_ty
+    _ -> failWithL $
+      hang (text "Invalid size subtyping witness application:" <+> ppr fun_id) 2
+           (ppr a_ty <+> text "vs" <+> ppr b_ty)
+  where
+    zip4 (x1:xs1) (x2:xs2) (x3:xs3) (x4:xs4) = (x1, x2, x3, x4) : zip4 xs1 xs2 xs3 xs4
+    zip4 _ _ _ _ = []
+lintSizeSubApp fun_id args =
+  failWithL $ text "Undersaturated size subtyping witness:" <+> ppr fun_id <+> ppr args
+
 -- See Note [Linting representation-polymorphic builtins].
 checkRepPolyBuiltin :: CoreExpr   -- ^ the function (head of the application) we are checking
                     -> [CoreArg]  -- ^ the arguments to the application
@@ -2447,6 +2509,10 @@ lintIdBndr top_lvl bind_site id thing_inside
        ; lintL (not (isCoVarType id_ty))
                (text "Non-CoVar has coercion type" <+> ppr id <+> dcolon <+> ppr id_ty)
 
+       -- Size is a type-level-only index kind; no runtime Id may have type Size.
+       ; lintL (not (isSizeKind id_ty))
+               (text "Runtime Id binder cannot have kind Size:" <+> ppr id <+> dcolon <+> ppr id_ty)
+
        -- Check that lambda-bound Ids have no unfolding; not even OtherCon
        -- See #21496
        ; let unf = idUnfolding id
@@ -2650,7 +2716,9 @@ lintType (ClassAppTy selector insts (TermVarTy dict) arg kind)
 lintType ClassAppTy{} = failWithL (text "Class selector application requires a scoped dictionary variable")
 
 lintType (DepFunTy vis b body)
-  = do { lintL (isNativeOpaqueValueId b)
+  = do { lintL (not (isSizeKind (varType b)))
+           (text "Retained dependent binder cannot have kind Size:" <+> ppr b <+> dcolon <+> ppr (varType b))
+       ; lintL (isNativeOpaqueValueId b)
            (text "Invalid retained runtime binder:" <+> ppr b <+> dcolon <+> ppr (varType b))
        ; lintL (isInvisibleDepFunFlag vis || b `elemVarSet` tyCoVarsOfType body)
            (text "Vacuous visible retained dependent binder:" <+> ppr b)
@@ -2706,6 +2774,10 @@ lintType ty@(TyConApp tc tys)
 
   | otherwise  -- Data types, data families, primitive types
   = do { checkTyCon tc
+       ; when (isAlgTyCon tc && isSizedTyCon tc) $
+           lintL (all (\(tv, r) -> not (isSizeKind (tyVarKind tv)) || r == Nominal)
+                      (zip (tyConTyVars tc) (tyConRoles tc)))
+                 (text "Sized algebraic TyCon has non-Nominal Size parameter:" <+> ppr tc)
        ; lint_ty_app ty (tyConKind tc) tys }
 
 -- arrows can related *unlifted* kinds, so this has to be separate from
@@ -3374,7 +3446,12 @@ lintCoercion co@(UnivCo { uco_role = r, uco_prov = prov
        ; lintType ty2
        ; let tk1 = typeKind ty1
              tk2 = typeKind ty2
-             check_allowed allowed = do
+       ; case prov of
+           ProofIrrelProv ->
+             lintL (not (isSizeKind tk1) && not (isSizeKind tk2))
+               (text "ProofIrrelProv cannot equate types of kind Size:" <+> ppr ty1 <+> text "~" <+> ppr ty2)
+           _ -> return ()
+       ; let check_allowed allowed = do
                scope <- getInScope
                unless (any (matchesCompilerUnivCo scope co) allowed) $
                  failWithL $
