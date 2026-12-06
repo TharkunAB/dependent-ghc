@@ -62,27 +62,17 @@ X(AppTypeE) mismatch
 X(OpApp) mismatch
   >>> DataConCantHappen
   <<< NoExtField
-X(ForAll) mismatch
-  >>> DataConCantHappen
-  <<< NoExtField
-X(Qual) mismatch
-  >>> DataConCantHappen
-  <<< NoExtField
-X(Star) mismatch
-  >>> DataConCantHappen
-  <<< EpUniToken "*" "\9733"
+X(ForAll) match = DataConCantHappen
+X(Qual) match = DataConCantHappen
+X(Star) match = DataConCantHappen
 X(FunArr) mismatch
   >>> DataConCantHappen
   <<< NoExtField
 X(ExprWithTySig) match = EpUniToken "::" "\8759"
 X(UntypedSplice) match = DataConCantHappen
 X(ExplicitList) match = Type
-X(ExplicitTuple) mismatch
-  >>> NoExtField
-  <<< [Type]
-X(Hole) mismatch
-  >>> (HoleKind,HoleExprRef)
-  <<< NoExtField
+X(ExplicitTuple) match = NoExtField
+X(Hole) match = (HoleKind,HoleExprRef)
 
 Direct fields
 -------------

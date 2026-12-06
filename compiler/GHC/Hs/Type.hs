@@ -125,6 +125,7 @@ import GHC.Builtin.WiredIn.Types( anyTyCon, mkTupleStr )
 import GHC.Core.Ppr ( pprOccWithTick)
 import GHC.Core.Type
 import GHC.Core.Multiplicity( pprArrowWithModifiers )
+import GHC.Tc.Types.Evidence ( HoleExprRef )
 import GHC.Hs.Doc
 import GHC.Types.Basic
 import GHC.Types.SrcLoc
@@ -498,9 +499,16 @@ type instance XModifier GhcPs = EpToken "%"
 type instance XModifier GhcRn = ModifierPrintsAs
 type instance XModifier GhcTc = ModifierPrintsAs
 
-type instance XForAllTy        (GhcPass _) = NoExtField
+-- See Note [NoGhcTc] in GHC.Hs.Extension: GHC never constructs HsType GhcTc,
+-- so its GhcTc extension fields match the corresponding HsExpr GhcTc fields
+-- where no polymorphic GHC API helper depends on NoExtField.
+type instance XForAllTy        GhcPs = NoExtField
+type instance XForAllTy        GhcRn = NoExtField
+type instance XForAllTy        GhcTc = DataConCantHappen
 type instance XForEachTy       (GhcPass _) = (EpToken "foreach", Either TokRarrow (EpToken "."))
-type instance XQualTy          (GhcPass _) = NoExtField
+type instance XQualTy          GhcPs = NoExtField
+type instance XQualTy          GhcRn = NoExtField
+type instance XQualTy          GhcTc = DataConCantHappen
 type instance XTyVar           (GhcPass _) = EpToken "'"
 type instance XAppTy           (GhcPass _) = NoExtField
 type instance XFunTy           (GhcPass _) = NoExtField
@@ -510,7 +518,9 @@ type instance XSumTy           (GhcPass _) = AnnParen
 type instance XOpTy            (GhcPass _) = NoExtField
 type instance XParTy           (GhcPass _) = (EpToken "(", EpToken ")")
 type instance XIParamTy        (GhcPass _) = TokDcolon
-type instance XStarTy          (GhcPass _) = TokStar
+type instance XStarTy          GhcPs = TokStar
+type instance XStarTy          GhcRn = TokStar
+type instance XStarTy          GhcTc = DataConCantHappen
 type instance XKindSig         (GhcPass _) = TokDcolon
 
 type instance XAppKindTy       GhcPs = EpToken "@"
@@ -531,13 +541,13 @@ type instance XExplicitListTy  GhcTc = Kind
 
 type instance XExplicitTupleTy GhcPs = (EpToken "'", AnnParen)
 type instance XExplicitTupleTy GhcRn = NoExtField
-type instance XExplicitTupleTy GhcTc = [Kind]
+type instance XExplicitTupleTy GhcTc = NoExtField
 
 type instance XTyLit           (GhcPass _) = NoExtField
 
 type instance XWildCardTy      GhcPs = HoleKind
 type instance XWildCardTy      GhcRn = HoleKind
-type instance XWildCardTy      GhcTc = NoExtField
+type instance XWildCardTy      GhcTc = (HoleKind, HoleExprRef)
 
 type instance XXType           GhcPs = HsTypeGhcPsExt
 type instance XXType           GhcRn = HsTypeGhcRnExt
