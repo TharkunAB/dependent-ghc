@@ -1590,6 +1590,33 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
                         return (Just (proof, proof_binds), result)
                   _ -> (Nothing,) <$> thing_inside Nothing
 
+              -- Check a retained constructor branch under its proof, assembling
+              -- worker-order binders (interleaved telescope CoVars and trailing
+              -- EqSpec CoVars) before reconstructing the promoted constructor.
+              -- See Note [Opaque evidence for retained constructors] in GHC.Core.DataCon.
+              indexed_rep_body scrut names all_givens = do
+                let tele = dataConTeleBndrs data_con
+                    (tele_evs, eq_evs) = splitAt (count (not . isTyVar . ctb_var) tele) all_givens
+                fields <- traverse tcLookupId names
+                actual <- traverse zonk_field fields
+                tele_zonked <- traverse zonk_field tele_evs
+                eq_zonked   <- traverse zonk_field eq_evs
+                let worker_binders
+                      = ex_tvs'
+                        ++ interleaveAt (zip (map ctb_after tele) tele_zonked) actual
+                        ++ eq_zonked
+                rep_tys <- liftZonkM (zonkTcTypes ctxt_res_tys)
+                let rep_domain = mkTyConApp tycon rep_tys
+                case nativeIndexedCon_maybe rep_domain data_con worker_binders of
+                  Just con
+                    | typeKind con `eqType` varType scrut -> do
+                        proof <- newEvVar (mkNomEqPred (TermVarTy scrut) con)
+                        -- Scope proof_binds over the entire branch
+                        -- (where bindings, guards, and RHSs) via cpt_ordered_binds.
+                        (proof_binds, result) <- checkConstraints skol [] [proof] (thing_inside (Just proof))
+                        return (Just (proof, proof_binds), result)
+                  _ -> (Nothing,) <$> thing_inside Nothing
+
         ; (early_wrap, cpt_tvs', cpt_dicts', ev_binds, ordered_binds, arg_pats', res) <-
             tcConTyArgs tenv penv univ_ty_args $
             if has_rep_binders
@@ -1603,8 +1630,8 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
                        , isNativeIndexedGadtCon data_con
                        , Just prepare <- traverse indexed_field raw_pats
                        -> do { (names, named_pats) <- mapAndUnzipM id prepare
-                             ; return (named_pats, indexed_body scrut ex_tvs' names, not (null names)) }
-                     _ -> return (raw_pats, (Nothing,) <$> thing_inside Nothing, False)
+                             ; return (named_pats, indexed_rep_body scrut names, not (null names)) }
+                     _ -> return (raw_pats, const ((Nothing,) <$> thing_inside Nothing), False)
                  ; when has_indexed $ tcSubMult (pe_orig penv) ManyTy pat_mult
                  ; let rep_mult  = if has_indexed then ManyTy else pat_mult
                        check_rep = tc_rep_fields rep_mult rep_end late_ty_args mc tenv [] 1
@@ -1858,7 +1885,7 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
     -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
     tc_rep_fields _ end tps _ subst _ pos [] []
       | null end_tvs, null end_preds, null result_proofs
-      = do { (proof, r) <- end
+      = do { (proof, r) <- end []
            ; let (givens, groups) = case proof of
                    Just (p, pb) -> ([p], [(pos - 1, pb)])
                    Nothing      -> ([], [])
@@ -1870,9 +1897,15 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
            ; tele_givens <- newEvVars (substTheta subst' end_preds)
            ; (_, proof_givens) <- freshenCoVarBndrsX subst' result_proofs
            ; let givens = tele_givens ++ proof_givens
-           ; (binds, r) <- checkConstraints (getSkolemInfo skol) tvs givens $
-                             tcConTyArgs subst' penv (tele_ty_pats tps (pos - 1)) (thing_inside Nothing)
-           ; pure ([], (givens, tvs, [], binds, r)) }
+           ; (binds, (proof, r)) <- checkConstraints (getSkolemInfo skol) tvs givens $
+                                      tcConTyArgs subst' penv (tele_ty_pats tps (pos - 1)) $
+                                        if null end_tvs && null result_proofs
+                                          then end givens
+                                          else (Nothing,) <$> thing_inside Nothing
+           ; let (end_binds, extra_givens, extra_groups) = case proof of
+                   Just (p, pb) -> (emptyTcEvBinds, [p], [(pos - 1, binds), (pos - 1, pb)])
+                   Nothing      -> (binds, [], [])
+           ; pure ([], (givens ++ extra_givens, tvs, extra_groups, end_binds, r)) }
       where
         (_, _, eq_spec, _, _, _) = dataConFullSig data_con
         (end_tvs, tele_end) = tele_at (pos - 1)
@@ -1888,7 +1921,7 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
            ; (binds, (pats', (later, later_tvs, groups, end_binds, r))) <-
                checkConstraints (getSkolemInfo skol) tvs givens $
                  tcConTyArgs subst' penv (tele_ty_pats tps (pos - 1)) $
-                 tc_rep_field rep_mult end tps mc subst' refs pos args pats
+                 tc_rep_field rep_mult (\later_ev -> end (givens ++ later_ev)) tps mc subst' refs pos args pats
            ; pure (pats', (givens ++ later, tvs ++ later_tvs, (pos - 1, binds) : groups, end_binds, r)) }
       | otherwise = tc_rep_field rep_mult end tps mc subst refs pos args pats
 

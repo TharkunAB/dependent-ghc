@@ -87,7 +87,8 @@ module GHC.Core.DataCon (
         dataConHasPromotedRetainedTele,
         dataConHasPromotedRetainedSiblings, validRetainedRecordFields,
         dataConNativeIndexedGadtSpecs, isNativeOpaqueOrdinaryCon,
-        isNativeOpaquePlainCon, isNativeIndexedDiagonalCon
+        isNativeOpaquePlainCon, isNativeIndexedRetainedCon,
+        isNativeIndexedDiagonalCon
     ) where
 
 import GHC.Prelude
@@ -3911,16 +3912,46 @@ isNativeOpaqueOrdinaryCon con
     tc = dataConTyCon con
 
 -- | Check the constructor condition of 'isNativeOpaqueOrdinaryCon'.
--- Accept a lazy ordinary or promotable retained constructor with no wrapper
--- and with lifted fields of multiplicity One or Many.
+-- Accept a lazy ordinary constructor with no wrapper, a plain promotable
+-- retained constructor with no wrapper, or a promotable retained constructor
+-- whose post-field telescope contains only nominal equality coercions and
+-- whose EqSpec is empty. Every field must be lifted with multiplicity One or
+-- Many.
 -- See Note [Opaque evidence for retained constructors].
 isNativeOpaquePlainCon :: DataCon -> Bool
 isNativeOpaquePlainCon dc
+  | null (dataConRepArgBinders dc)
   = isVanillaDataCon dc && isNothing (dataConWrapId_maybe dc)
-    && all (not . isBanged) (dataConImplBangs dc)
+    && lazy_lifted_fields dc
+  | otherwise
+  = isNativeIndexedRetainedCon dc && null (dcEqSpec dc)
+    && (not (null (dataConTeleBndrs dc))
+        || (isVanillaDataCon dc && isNothing (dataConWrapId_maybe dc)))
+
+-- | Check whether a retained constructor can carry opaque indexed branch
+-- evidence. Accept a promotable retained constructor with no existentials,
+-- no prefix context, no heterogeneous transported result proofs, only nominal
+-- equality coercions in its post-field telescope, and only lazy lifted fields
+-- of multiplicity One or Many.
+-- See Note [Opaque evidence for retained constructors].
+isNativeIndexedRetainedCon :: DataCon -> Bool
+isNativeIndexedRetainedCon dc
+  = not (null (dataConRepArgBinders dc))
+    && (dataConHasPromotedRetainedCon dc || dataConHasPromotedRetainedTele dc)
+    && null exs && null theta && null (dataConStupidTheta dc)
+    && all (isCoVar . ctb_var) tele
+    && null (dataConRetainedResultProofs dc)
+    && lazy_lifted_fields dc
+    && dataConRepArity dc == length specs + length tele + length fields
+  where
+    (_, exs, specs, theta, fields, _) = dataConFullSig dc
+    tele = dataConTeleBndrs dc
+
+lazy_lifted_fields :: DataCon -> Bool
+lazy_lifted_fields dc
+  = all (not . isBanged) (dataConImplBangs dc)
     && all (\(Scaled mult ty) -> (isOneTy mult || isManyTy mult) && isNativeOpaqueValueType ty)
            (dataConOrigArgTys dc)
-    && (null (dataConRepArgBinders dc) || dataConHasPromotedRetainedCon dc)
 
 {- Note [Opaque evidence for retained constructors]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -3932,60 +3963,80 @@ pattern-match)". This is the case rule of Pico, Eisenberg's thesis §5.6.5,
 rule Alt_Match (Figure 5.6): each alternative has an assumption that relates
 the scrutinee to the constructor form.
 
-A datatype can have both ordinary and retained constructors:
+A datatype can combine ordinary and retained constructors, including retained
+constructors with post-field nominal equalities or homogeneous result
+equalities:
 
-  data Tm (n :: Nat) where
-    Var :: Nat -> Tm n
-    Con :: foreach (k :: Nat) -> Args (arity k) n -> Tm n
+  data Tm (s :: Sort) where
+    Var :: foreach (s :: Sort) -> Nat -> Tm s
+    Con :: foreach (o :: Op) -> (s ~ sortOf o) => Args (arity o) -> Tm s
 
 Tm is not a structural index type (see nativeIndexTypeWith in GHC.Core.Type),
 so the structural path does not refine a match on Tm. The opaque path of
 Note [Native indexed branch evidence] in GHC.Core refines it. That path
-accepts a retained constructor as an ordinary constructor when all of these
-are true:
+accepts a retained constructor ('isNativeIndexedRetainedCon') when all of
+these hold:
 
-  * promotedRetainedConFields promotes it.
-  * isVanillaDataCon is true: it has no existential, no context, no EqSpec,
-    and no post-field telescope.
-  * It has no wrapper and no strict or unpacked fields.
-  * Every field is lifted and has multiplicity One or Many.
+  * 'promotedRetainedConFields' or 'promotedRetainedConTelescope' promotes it.
+  * It has no prefix existential, no prefix context, no stupid theta, and no
+    heterogeneous transported result proofs ('dataConRetainedResultProofs').
+  * Every binder in its post-field telescope ('dataConTeleBndrs') is a
+    primitive nominal equality 'CoVar' (no late type variables or class
+    dictionaries).
+  * It has no strict or unpacked fields, and every field is lifted with
+    multiplicity One or Many.
 
-isNativeOpaqueOrdinaryCon and nativeIndexedGadtSpecsUncached use this rule.
-The branch Con k as then binds the proof
+'isNativeOpaquePlainCon' admits ordinary vanilla constructors without a
+wrapper plus retained constructors that satisfy 'isNativeIndexedRetainedCon'
+with an empty 'EqSpec' (and no wrapper when the post-field telescope is
+empty). 'nativeIndexedGadtSpecsUncached' accepts all retained constructors
+that satisfy 'isNativeIndexedRetainedCon', including those with homogeneous
+retained-result 'EqSpec's such as @Var :: foreach (s :: Sort) -> Nat -> Tm s@
+or @Con :: foreach (o :: Op) -> Args (arity o) -> Tm (sortOf o)@.
 
-  cv :: TermVarTy t ~# 'Con @n k as
+Each matched branch binds the proof as the last binder of the Core
+alternative, after all fields, interleaved post-field equality coercions, and
+trailing 'EqSpec' coercions:
 
-as the last binder of the Core alternative. The type of the field as mentions
-the field k. Thus nativeIndexedCon_maybe walks the binders of the promoted
-constructor. The universal binders take the arguments of the scrutinee type.
-Each field binder takes the actual field, so the kind of a later binder
-mentions the actual earlier fields. A flat substitution of the field types
-leaves the declared field k in the type of as. If the result kind differs
-from the scrutinee type, the EqSpec coercions give the cast, as for an
-ordinary GADT constructor. See Note [Retained constructor field telescopes].
+  * For @Con :: foreach (o :: Op) -> (s ~ sortOf o) => Args (arity o) -> Tm s@,
+    the worker binds @[o, co, as]@ and the branch proof is
+    @cv :: TermVarTy t ~# 'Con \@s o co as@ (exact kind @Tm s@).
+  * For @Con :: foreach (o :: Op) -> Args (arity o) -> Tm (sortOf o)@,
+    the worker binds @[o, as, eq_co]@ and the branch proof is
+    @cv :: TermVarTy t ~# ('Con o as |> sym (Tm eq_co))@.
 
-tcDataConPatWithIndex in GHC.Tc.Gen.Pat makes the proof after the last field,
-because the proof mentions all the fields. It scopes proof_binds after the
-field patterns via cpt_ordered_binds, and enforces an unrestricted scrutinee.
-It gives a wildcard field a name, as for an ordinary constructor
+Because later field types and equality coercions can mention earlier fields,
+'nativeIndexedCon_maybe' splits retained late-evidence worker binders in
+worker order, passes each interleaved telescope 'CoVar' as a 'CoercionTy'
+argument, walks the promoted constructor kind telescope, and substitutes the
+actual retained fields when checking trailing 'EqSpec' equalities.
+
+'tcDataConPatWithIndex' in GHC.Tc.Gen.Pat threads telescope and trailing
+'EqSpec' Givens through 'tc_rep_fields', builds the branch proof after the
+last field and after all 'EqSpec' Givens, and scopes 'proof_binds' after any
+earlier evidence groups via 'cpt_ordered_binds'. It enforces an unrestricted
+scrutinee and names wildcard fields as for an ordinary constructor
 (see Note [Wildcards in indexed GADT cases] in GHC.Tc.Gen.Pat). A field with
 a nested pattern gives no proof. CoreToStg erases the proof. The match does
 not force a field.
 
-An interface stores the alternative with the existing tag
-IfaceOpaqueOrdinaryAltWithProof, so the interface format does not change. A
-compiler without this rule does not accept such an alternative: the interface
-reader fails with "Invalid indexed constructor proof in interface alternative".
+Interfaces reuse the existing alternative tags ('IfaceOpaqueOrdinaryAltWithProof'
+when every constructor of the datatype satisfies 'isNativeOpaquePlainCon',
+'IfaceIndexedOrdinaryAltWithProof' for zero-EqSpec constructors alongside an
+EqSpec sibling, and 'IfaceIndexedFieldsAltWithProof' for retained-EqSpec
+constructors), so the interface binary format does not change.
 
-Two predicates keep their old answers. isNativeIndexedGadtFieldDomain rejects
-a type with a retained constructor, so such a type does not become the domain
-of a retained field. nativeIndexedOperandSpec_maybe needs one EqSpec, and
-these constructors have none.
+Two predicates keep their old answers. 'isNativeIndexedGadtFieldDomain'
+rejects a type with a retained constructor, so such a type does not become
+the domain of a retained field. 'nativeIndexedOperandSignature_maybe' still
+requires @dataConRepArity == length eqs + length fields@, excluding
+post-field telescope constructors from retained call arguments until
+CorePrep supports lifting coercions across them.
 
-Retained constructors with a telescope after the fields, with strict,
-unpacked, or unlifted fields, or with a result equality do not get the proof.
-A match on their type refines no branch. In the equations of a function, the
-error RetainedConstructorRefinement names such a constructor.
+Retained constructors with late type binders, class-dictionary constraints,
+existentials, heterogeneous transported result proofs, or strict, unpacked,
+or unlifted fields do not get the proof. In function equations,
+'RetainedConstructorRefinement' names such a constructor.
 -}
 
 -- | Identify a nullary branch whose result equalities mention universal variables.
@@ -4011,12 +4062,13 @@ nativeIndexedGadtSpecsUncached = eligible True
     eligible allow_ordinary con
       | let tc = dataConTyCon con
             is_df = isDataFamInstTyCon tc && isJust (tyConDataFamCoercion_maybe tc)
+            tele = dataConTeleBndrs con
       , isVanillaAlgTyCon tc || is_df, isBoxedDataTyCon tc, not (isTypeDataTyCon tc)
       -- See Note [Opaque evidence for retained constructors].
-      , null (dataConRepArgBinders con) || isNativeOpaqueOrdinaryCon con
+      , null (dataConRepArgBinders con) || isNativeIndexedRetainedCon con
       , (univs, exs, specs, [], fields, _) <- dataConFullSig con
       , all isTyVar exs, null (dataConStupidTheta con)
-      , dataConRepArity con == length specs + length fields
+      , dataConRepArity con == length specs + length tele + length fields
       , all (\(Scaled mult ty) -> (isOneTy mult || isManyTy mult) && isNativeOpaqueValueType ty) fields
       , all (not . isBanged) (dataConImplBangs con)
       , all (\spec -> tyVarKind (eqSpecTyVar spec) `eqType` typeKind (eqSpecType spec)) specs

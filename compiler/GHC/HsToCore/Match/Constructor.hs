@@ -566,12 +566,16 @@ matchOneConLike scrut vars ty (eqn1 :| eqns)   -- All eqns for a single construc
                       ; fields <- retained_fields late (applyTypeToArgs ty [Var field]) rest
                       ; return (field : fields) }
         select_pat w (ParPat _ (L _ p))   = select_pat w p
+        select_pat w (BangPat _ (L _ p))  = select_pat w p
+        select_pat w (LazyPat _ (L _ p))  = select_pat w p
         select_pat w (SigPat _ (L _ p) _) = select_pat w p
         select_pat w p                    = selectMatchVar w p
 
-    select_indexed_field (L _ (ParPat _ pat)) = select_indexed_field pat
+    select_indexed_field (L _ (ParPat _ pat))   = select_indexed_field pat
+    select_indexed_field (L _ (BangPat _ pat))  = select_indexed_field pat
+    select_indexed_field (L _ (LazyPat _ pat))  = select_indexed_field pat
     select_indexed_field (L _ (SigPat _ pat _)) = select_indexed_field pat
-    select_indexed_field (L _ pat) = selectMatchVar ManyTy pat
+    select_indexed_field (L _ pat)              = selectMatchVar ManyTy pat
 
     -- See Note [Retained constructor patterns are prefix] in GHC.Tc.Gen.Pat.
     package_error :: DsM a

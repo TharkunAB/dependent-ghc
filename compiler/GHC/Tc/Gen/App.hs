@@ -71,7 +71,7 @@ import GHC.Tc.Zonk.TcType
 
 import GHC.Core.Class ( Class, classTyVars )
 import GHC.Core.ConLike ( ConLike(..) )
-import GHC.Core.DataCon ( DataCon, dataConConcreteTyVars, dataConFieldLabels, dataConFullSig, dataConName, isNewDataCon, dataConOrigArgTys, dataConOrigResTy, dataConSourceArity, dataConHasRetainedResult, dataConRepArgBinders, dataConTyCon, dataConUnivTyVars, dataConUserTyVarBinders, dataConUserTyVars, dataConWorkId, dataConWrapId, promotedDataConMatchabilityArity )
+import GHC.Core.DataCon ( DataCon, dataConConcreteTyVars, dataConFieldLabels, dataConFullSig, dataConName, isNewDataCon, dataConOrigArgTys, dataConOrigResTy, dataConSourceArity, dataConHasRetainedResult, dataConRepArgBinders, dataConTeleBndrs, dataConTyCon, dataConUnivTyVars, dataConUserTyVarBinders, dataConUserTyVars, dataConWorkId, dataConWrapId, promotedDataConMatchabilityArity )
 import qualified GHC.Core as Core
 import GHC.Core.Dependent ( hasNativeDependentExpr, hasScopedDictionaryType
                           , supportsQuickLookType )
@@ -2587,7 +2587,7 @@ tcRetainedConstructorArgTypeWith view mb_exp = collect []
                      guard valid
                      return res_ty
                 | null (dataConRepArgBinders dc)
-                  || Core.isNativeOpaqueOrdinaryCon dc
+                  || (Core.isNativeOpaqueOrdinaryCon dc && null (dataConTeleBndrs dc))
                 , let (_, _, _, theta, _, _) = dataConFullSig dc
                       raw_tvs = dataConUserTyVars dc
                       raw_fields = dataConOrigArgTys dc
@@ -2650,7 +2650,9 @@ tcRetainedConstructorArgTypeWith view mb_exp = collect []
                        || (length raw_fields == length args + 1
                            && let mult = scaledMult (last raw_fields)
                               in isOneTy mult || isManyTy mult)))
-                  || (Core.isNativeOpaqueOrdinaryCon dc && raw_fields `equalLength` args)
+                  || (Core.isNativeOpaqueOrdinaryCon dc
+                      && null (dataConTeleBndrs dc)
+                      && raw_fields `equalLength` args)
                 -> do { (clone_s, tvs) <- clone_tvs
                           (Subst.mkEmptySubst (mkInScopeSet (mkVarSet raw_tvs))) raw_tvs
                       ; let fields = map (Subst.substScaledTy clone_s) raw_fields
