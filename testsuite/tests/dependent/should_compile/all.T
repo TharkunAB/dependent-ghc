@@ -976,3 +976,17 @@ test('PolyGuardSourceTableO2',
      [only_ways(['normal']),
       extra_files(['PolyGuardSourceTableLib.hs', 'PolyGuardSourceTable.hs'])],
      multimod_compile, ['PolyGuardSourceTable', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('GadtListLitO1Cert',
+     [only_ways(['normal'])],
+     compile, ['-O1 -dcore-lint -dstg-lint'])
+test('GadtListLitO1CertO2',
+     [only_ways(['normal']), extra_files(['GadtListLitO1Cert.hs'])],
+     multimod_compile, ['GadtListLitO1Cert', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('GadtListLitO1CertLate',
+     [only_ways(['normal']),
+      extra_files(['GadtListLitO1CertLateLib.hs', 'GadtListLitO1CertLate.hs'])],
+     multimod_compile, ['GadtListLitO1CertLate', '-v0 -O1 -dcore-lint -dstg-lint'])
+test('GadtListLitO1CertLateO2',
+     [only_ways(['normal']),
+      extra_files(['GadtListLitO1CertLateLib.hs', 'GadtListLitO1CertLate.hs'])],
+     multimod_compile, ['GadtListLitO1CertLate', '-v0 -O2 -dcore-lint -dstg-lint'])

@@ -1243,3 +1243,10 @@ test('RetainedConResultIndexBad', [only_ways(['normal'])], compile_fail, [''])
 test('RetainedSortedConArgFail',
      [extra_files(['../should_compile/RetainedSortedRefineLib.hs'])],
      multimod_compile_fail, ['RetainedSortedConArgFail', '-v0 -dcore-lint'])
+test('GadtListLitBuildRuleFail',
+     [only_ways(['normal'])],
+     compile_fail, ['-O1'])
+test('GadtListLitBuildRuleClientFail',
+     [only_ways(['normal']),
+      extra_files(['../should_compile/GadtListLitO1CertLateLib.hs'])],
+     multimod_compile_fail, ['GadtListLitBuildRuleClientFail', '-v0 -O1'])

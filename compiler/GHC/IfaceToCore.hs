@@ -113,6 +113,7 @@ import GHC.Types.CompleteMatch
 import GHC.Types.SrcLoc
 import GHC.Types.Avail
 import GHC.Types.TypeEnv
+import GHC.Types.Unique ( hasKey )
 import GHC.Types.Unique.FM
 import GHC.Types.Unique.DSet ( mkUniqDSet, emptyUniqDSet )
 import GHC.Types.Unique.Set ( nonDetEltsUniqSet )
@@ -151,7 +152,7 @@ import GHC.Iface.Errors.Types
 import Language.Haskell.Syntax.BooleanFormula (BooleanFormula)
 import Language.Haskell.Syntax.BooleanFormula qualified as BF(BooleanFormula(..))
 import Language.Haskell.Syntax.Extension (NoExtField (NoExtField))
-import GHC.Builtin.KnownKeys (ioTyConKey)
+import GHC.Builtin.KnownKeys (buildIdKey, ioTyConKey)
 
 {-
 This module takes
@@ -3484,7 +3485,7 @@ tcIdDetails owner ty (IfSourceTableId table_name origin) = do
     table <- tcIfaceSourceTable owner ty table_name
     return (SourceTableId owner table origin)
 tcIdDetails owner ty (IfCheckedClosureSourceTableId table_name helpers)
-  | null helpers || any ((/= nameModule_maybe owner) . nameModule_maybe) helpers =
+  | null helpers || any (\h -> nameModule_maybe h /= nameModule_maybe owner && not (h `hasKey` buildIdKey)) helpers =
       failIfM (text "Invalid source closure helpers for" <+> ppr owner)
   | otherwise = do
       table <- tcIfaceSourceTable owner ty table_name
