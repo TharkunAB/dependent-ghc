@@ -26,7 +26,7 @@ import Data.Foldable (asum, for_)
 import Data.List (elemIndex, find, findIndex, isPrefixOf, nubBy, partition, sortBy, sortOn)
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
 
-import GHC.Builtin.KnownKeys (buildIdKey, patErrorIdKey)
+import GHC.Builtin.KnownKeys (buildIdKey, patErrorIdKey, wildCardKey)
 import GHC.Builtin.Modules (gHC_INTERNAL_BASE)
 import GHC.Builtin.WiredIn.Types (consDataCon, manyDataConTy, matchableDataConTy, nilDataCon, unmatchableDataConTy)
 import GHC.Core (CoreBind, CoreExpr, CoreRule, isNativeIndexDataAlt, isNativeIndexedDataAlt)
@@ -46,14 +46,14 @@ import GHC.Core.Predicate (isDictId, mkNomEqPred, tyCoVarsOfTypesWellScoped)
 import GHC.Core.Reduction (reductionReducedType)
 import GHC.Core.Rules (RuleEnv)
 import GHC.Core.SimpleOpt (SimpleOpts(so_eta_red), simpleOptExpr)
-import GHC.Core.Subst (extendTvSubst, mkEmptySubst, mkOpenSubst, substExpr, substTy)
+import GHC.Core.Subst (Subst(Subst), extendCvSubst, extendIdSubst, extendTvSubst, mkEmptySubst, mkOpenSubst, substCo, substExpr, substTy)
 import GHC.Core.TyCo.Compare (eqType, eqTypes)
-import GHC.Core.TyCo.FVs (tyConsOfType, tyConsOfTypes)
+import GHC.Core.TyCo.FVs (tyCoVarsOfCo, tyCoVarsOfType, tyConsOfType, tyConsOfTypes)
 import GHC.Core.TyCo.Rep (Coercion(..), MCoercion(MRefl), Scaled(..), Type(..), UnivCoDeps(..), UnivCoProvenance(ZappedProv), scaledThing)
 import GHC.Core.TyCon
   ( AlgTyConFlav(VanillaAlgTyCon), FamTyConFlav(ClosedTypeFamilyTyCon), Injectivity(NotInjective)
   , TyCon, TyConBinder, TyConBndrVis(AnonTCB, NamedTCB), closedFamilyTyConCoAxiom_maybe, famTyConFlav_maybe
-  , isAlgTyCon, isNewTyCon, isPromotedDataCon, isPromotedDataCon_maybe, isTypeDataTyCon, isTypeFamilyTyCon
+  , isAlgTyCon, isFamilyTyCon, isNewTyCon, isPromotedDataCon, isPromotedDataCon_maybe, isTypeDataTyCon, isTypeFamilyTyCon
   , mkAlgTyCon, mkAnonTyConBinder, mkFamilyTyCon, mkLevPolyDataTyConRhs, mkNamedTyConBinder
   , mkNamedTyConBinders, mkTyConKind, mkTyConKindWithMatchability, synTyConRhs_maybe, tyConArity
   , tyConBinders, tyConDataCons, tyConKind, tyConName, tyConRepName_maybe, unwrapNewTyConEtad_maybe )
@@ -62,10 +62,10 @@ import GHC.Core.Type
   ( FunTyFlag(FTF_T_T), Kind, coreFullView, getTyVar_maybe, isLiftedTypeKind, isManyTy, isOneTy
   , liftedTypeKind, lookupTyVar, mkAppTys, mkCastTy, mkSpecForAllTys, mkTyConApp, mkTyVarTy, mkTyVarTys
   , mkVisFunTyManyU, splitForAllForAllTyBinders, splitForAllTyVars, splitFunTy_maybe, splitFunTys
-  , splitTyConApp_maybe, substTyUnchecked, substTyWith, tyCoVarsOfTypes, typeKind )
+  , splitTyConApp_maybe, substTyUnchecked, substTyWith, tyCoVarsOfTypes, typeKind, zipTvSubst )
 import GHC.Core.Unify (alwaysBindTv, tcMatchTys, tcUnifyTys)
 import GHC.Core.Utils (exprType, stripTicksE)
-import GHC.Data.Graph.Directed (Node(..), SCC(..), stronglyConnCompFromEdgedVerticesUniq)
+import GHC.Data.Graph.Directed (Node(..), SCC(..), flattenSCC, stronglyConnCompFromEdgedVerticesUniq)
 import GHC.Driver.Config (initSimpleOpts)
 import GHC.Driver.DynFlags (GeneralFlag(Opt_EnableRewriteRules, Opt_Hpc), HasDynFlags(getDynFlags))
 import GHC.Driver.Env (visibleSourceRuleHeads)
@@ -90,7 +90,7 @@ import GHC.Types.Avail (AvailInfo, availsToNameSet)
 import GHC.Types.Basic (SourceTableOrigin(NominalSourceTable))
 import GHC.Types.Id
   ( Id, idCoreRules, idDetails, idMult, idName, isClassOpId_maybe, isDFunId, isDataConWorkId_maybe
-  , isDataConWrapId_maybe, isFCallId, isJoinId, isPrimOpId_maybe
+  , isDataConWrapId_maybe, isDeadBinder, isFCallId, isJoinId, isPrimOpId_maybe
   , mkLocalCoVar, mkLocalId, setIdExported, sourceTableId_maybe )
 import GHC.Types.Id.Info (IdDetails(CheckedClosureSourceTableId, SourceTableId, UninterpTableId, VanillaId))
 import GHC.Types.Id.Make (DataConBangOpts(FixedBangOpts))
@@ -102,7 +102,7 @@ import GHC.Types.Name
 import GHC.Types.Name.Env (NameEnv, emptyNameEnv, extendNameEnvList, filterNameEnv, isEmptyNameEnv, lookupNameEnv, mapNameEnv, mkNameEnv, nonDetNameEnvElts, plusNameEnv_C)
 import GHC.Types.Name.Occurrence (lookupOccEnv, mkOccEnv_C, sourceTableTermOcc)
 import GHC.Types.Name.Reader (isLocalGRE, lookupGRE_Name)
-import GHC.Types.Name.Set (NameSet, elemNameSet, emptyNameSet, extendNameSet, extendNameSetList, intersectsNameSet, mkNameSet, nameSetElemsStable, unionNameSet)
+import GHC.Types.Name.Set (NameSet, elemNameSet, emptyNameSet, extendNameSet, extendNameSetList, intersectsNameSet, mkNameSet, nameSetElemsStable, unionNameSet, unionNameSets)
 import GHC.Types.SourceText (SourceText(NoSourceText))
 import GHC.Types.SrcLoc (noSrcSpan, unLoc)
 import GHC.Types.Tickish (GenTickish(Breakpoint))
@@ -113,9 +113,9 @@ import GHC.Types.Unique.DSet (isEmptyUniqDSet)
 import GHC.Types.Unique.Set (addOneToUniqSet, delOneFromUniqSet, elementOfUniqSet, emptyUniqSet, mkUniqSet, nonDetEltsUniqSet, unionManyUniqSets, unionUniqSets)
 import GHC.Types.Var
   ( CoVar, ForAllTyFlag(Inferred, Required, Specified), TyVar, Var, VarBndr(Bndr), eqForAllVis, isCoVar, isId
-  , isLocalId, isTyVar, mkTyVar, mkTyVarBinders, setIdDetails, varType )
-import GHC.Types.Var.Env (VarEnv, elemVarEnv, emptyVarEnv, lookupVarEnv, mkInScopeSet, mkVarEnv)
-import GHC.Types.Var.Set (VarSet, dVarSetElems, elemVarSet, emptyVarSet, extendVarSet, intersectsVarSet, mkVarSet, subVarSet, unionVarSet)
+  , isLocalId, isTyVar, mkTyVar, mkTyVarBinders, setIdDetails, setVarType, varType )
+import GHC.Types.Var.Env (VarEnv, delVarEnvList, elemVarEnv, emptyVarEnv, extendVarEnv, extendVarEnvList, isEmptyVarEnv, lookupVarEnv, mapVarEnv, mkInScopeSet, mkVarEnv)
+import GHC.Types.Var.Set (VarSet, anyVarSet, dVarSetElems, elemVarSet, emptyVarSet, extendVarSet, intersectsVarSet, isEmptyVarSet, mkVarSet, subVarSet, unionVarSet)
 
 {- Note [Certifying a checked source closure]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -356,7 +356,7 @@ buildListLiteralsClean visible rule_heads local_rules = do
 
 safeSimpleOptBind :: SimpleOpts -> (Id, CoreExpr) -> (Id, CoreExpr)
 safeSimpleOptBind opts (v, rhs)
-  | hasNativeDependentExpr (Core.Type (varType v)) || hasExistentialExpr rhs || hasNativeDependentExpr rhs = (v, rhs)
+  | hasNativeDependentExpr (Core.Type (varType v)) || hasNativeDependentExpr rhs || hasExistentialExpr rhs = (v, rhs)
   | otherwise = (v, simpleOptExpr (opts { so_eta_red = False }) rhs)
 
 isValueVar :: Id -> Bool
@@ -551,7 +551,7 @@ caseOn _ _ = Nothing
 
 unwrapLocalCallbackLets :: CoreExpr -> CoreExpr
 unwrapLocalCallbackLets expr
-  | hasExistentialExpr expr || hasNativeDependentExpr expr = expr
+  | hasNativeDependentExpr expr || hasExistentialExpr expr = expr
   | otherwise = unwrapCallbackLetsGo expr
 
 unwrapCallbackLetsGo :: CoreExpr -> CoreExpr
@@ -567,7 +567,7 @@ unwrapCallbackLetsGo expr                = expr
 
 betaReduceTypeApps :: CoreExpr -> CoreExpr
 betaReduceTypeApps expr
-  | hasExistentialExpr expr || hasNativeDependentExpr expr = expr
+  | hasNativeDependentExpr expr || hasExistentialExpr expr = expr
   | otherwise = reduceUnwrapped (unwrapCallbackLetsGo expr)
   where
     reduceUnwrapped unwrapped
@@ -1223,7 +1223,8 @@ indexedAlt scrutinee con all_binders = do
           = (late_eqs, late_mid)
           | otherwise = splitAt (length specs) remaining
     (values, tele_proofs) <- splitConTele tele (length fields) mid
-    let instantiate = substTyWith (universals ++ exs) (args ++ mkTyVarTys locals)
+    let inst_sub = zipTvSubst (universals ++ exs) (args ++ mkTyVarTys locals)
+        instantiate = substTyUnchecked inst_sub
         witnesses = [(b, TermVarTy v) | (Just b, v) <- zip (DC.dataConRepArgBinders con) values]
     guard (tc == DC.dataConTyCon con && length args == length universals &&
            length locals == length exs && all isTyVar locals &&
@@ -1559,22 +1560,56 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                   | otherwise                    = eq_vars ++ mid_vars
             pure ([tv | Just tv <- map (getTyVar_maybe . snd) locals] ++ evidence_and_values)
 
-          simplifyTreeExpr known_alts eq_scope raw_e
-            | hasExistentialExpr raw_e || hasNativeDependentExpr raw_e = dropAliasLets raw_e
-            | otherwise = go_simp raw_e
+          simplifyTreeExpr known_alts eq_scope raw_e =
+            let peeled = dropAliasLets raw_e
+            in case peeled of
+              -- Fast path: expressions that 'go_simp' cannot transform skip
+              -- the full-subtree native/existential scan.
+              Core.Var{}      -> peeled
+              Core.Lit{}      -> peeled
+              Core.Type{}     -> peeled
+              Core.Coercion{} -> peeled
+              Core.Lam{}      -> peeled
+              Core.Case s_e _ _ _
+                | isSimpleCaseScrut s_e
+                , maybe True (isNothing . (`lookup` known_alts)) (unwrapScrutCast eq_scope s_e)
+                -> peeled
+              _ | hasNativeDependentExpr peeled || hasExistentialExpr peeled -> peeled
+                | otherwise -> go_simp peeled
             where
+              isSimpleCaseScrut (Core.Var{})    = True
+              isSimpleCaseScrut (Core.Cast e _) = isSimpleCaseScrut e
+              isSimpleCaseScrut _               = False
+              -- Peel all consecutive leading coercion and local-variable alias
+              -- lets and apply them in one substitution pass over the body.
               -- See Note [Retained constructor fields in indexed tables] and
               -- Note [Telescope proofs in indexed tables].
-              dropAliasLets (Core.Let (Core.NonRec cv (Core.Coercion co)) inner)
+              dropAliasLets expr0 = case peelAliases [] expr0 of
+                ([], _)        -> expr0
+                (chain, inner) ->
+                  let applied = applyAliasChain (reverse chain) inner
+                  in case applied of
+                    Core.Let (Core.NonRec _ (Core.Coercion _)) _ -> dropAliasLets applied
+                    Core.Let (Core.NonRec _ (Core.Var _)) _      -> dropAliasLets applied
+                    _                                            -> applied
+
+              peelAliases acc (Core.Let (Core.NonRec cv (Core.Coercion co)) inner)
                 | isCoVar cv
-                = dropAliasLets (substPairs [(cv, Core.Coercion co)] inner)
-              dropAliasLets (Core.Let (Core.NonRec b (Core.Var v)) inner)
+                = peelAliases ((cv, Core.Coercion co) : acc) inner
+              peelAliases acc (Core.Let (Core.NonRec b (Core.Var v)) inner)
                 | isLocalId b, isLocalId v, isValueVar b, isValueVar v
                 , not (isDictId b), not (isDictId v)
                 , varType b `eqType` varType v, idMult b `eqType` idMult v
                 , null (idCoreRules b), VanillaId <- idDetails b
-                = dropAliasLets (substPairs [(b, Core.Var v)] inner)
-              dropAliasLets e = e
+                = peelAliases ((b, Core.Var v) : acc) inner
+              peelAliases acc e = (acc, e)
+
+              applyAliasChain chain target =
+                let free = foldl' (\s (_, r) -> s `unionVarSet` exprFreeVars r) (exprFreeVars target) chain
+                    step sub (b, Core.Coercion co) = extendCvSubst sub b (substCo sub co)
+                    step sub (b, r)                = extendIdSubst sub b (substExpr sub r)
+                    sub = foldl' step (mkEmptySubst (mkInScopeSet free)) chain
+                in substExpr sub target
 
               substPairs prs target
                 | null prs  = target
@@ -1616,64 +1651,245 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                       _ -> Core.Case (go_simp s_e) inner_bndr r_ty inner_alts
               go_simp other = other
 
-          descendTree allow_rc known_alts pats proofs raw_expr =
-            let expr = simplifyTreeExpr known_alts proofs raw_expr
-                leaf_vars = concatMap (indexedFields . snd) pats
-            in case expr of
-              Core.Case scrut_e bndr res_ty alts
-                | Just scrut <- unwrapScrutCast proofs scrut_e
-                , scrut `elem` leaf_vars -> do
-                    guard (varType bndr `eqType` exprType scrut_e && res_ty `eqType` exprType expr)
-                    (tc, _) <- MaybeT (pure (splitTyConApp_maybe (varType bndr)))
-                    guard (isRuntimeAlgTyCon tc)
-                    let cons = tyConDataCons tc
-                        mb_def = listToMaybe [def_e | Core.Alt Core.DEFAULT [] def_e <- alts]
-                        substBndr e
-                          | bndr == scrut || not (bndr `elemVarSet` exprFreeVars e) = e
-                          | otherwise = substExpr (mkOpenSubst (mkInScopeSet (exprFreeVars e `extendVarSet` scrut)) [(bndr, Core.Var scrut)]) e
-                    parsed <- fmap catMaybes $ MaybeT $ pure $ traverse (\case
-                      Core.Alt (Core.DataAlt dc) bs rhs_e | dc `elem` cons -> Just (Just (dc, (bs, substBndr rhs_e)))
-                      Core.Alt Core.DEFAULT [] _ -> Just Nothing
-                      _ -> Nothing) alts
-                    guard (length parsed == length (nubBy (\a b -> fst a == fst b) parsed))
-                    fmap concat $ traverse (\dc -> case lookup dc parsed of
-                      Just (bs, rhs_e) -> do
-                        let known' = (scrut, (dc, bs)) : known_alts
-                            rhs_s  = simplifyTreeExpr known' proofs rhs_e
+          emptyAliasEnv = (emptyVarEnv, emptyVarEnv, emptyVarEnv, emptyVarSet)
+
+          lookupIdAlias (_, is, _, _) v = fromMaybe v (lookupVarEnv is v)
+
+          extendIdAlias (cs, is, ies, fvs) b v =
+            (cs, extendVarEnv is b v, extendVarEnv ies b (Core.Var v), extendVarSet fvs v)
+
+          extendCoAlias ae@(cs, is, ies, fvs) cv co =
+            let co' = applyCoAlias ae co
+                fvs' = case co' of
+                  CoVarCo cv' -> extendVarSet fvs cv'
+                  _           -> fvs `unionVarSet` tyCoVarsOfCo co'
+            in (extendVarEnv cs cv co', is, ies, fvs')
+
+          dropAliasBinders ae@(cs, is, ies, fvs) bs
+            | isEmptyVarEnv cs && isEmptyVarEnv is = ae
+            | otherwise = (delVarEnvList cs bs, delVarEnvList is bs, delVarEnvList ies bs, fvs)
+
+          applyCoAlias (cs, _, _, fvs) co
+            | isEmptyVarEnv cs = co
+            | otherwise        = go co
+            where
+              go c@(CoVarCo cv)       = fromMaybe c (lookupVarEnv cs cv)
+              go (TyConAppCo r tc as) = TyConAppCo r tc (map go as)
+              go (AppCo c1 c2)        = AppCo (go c1) (go c2)
+              go (TransCo c1 c2)      = TransCo (go c1) (go c2)
+              go (SubCo c)            = SubCo (go c)
+              go (SymCo c)            = SymCo (go c)
+              go (SelCo i c)          = SelCo i (go c)
+              go c@(Refl ty)
+                | not (typeMentionsCoVar cs ty) = c
+              go c@(GRefl _ ty MRefl)
+                | not (typeMentionsCoVar cs ty) = c
+              go c =
+                let co_fvs = tyCoVarsOfCo c
+                in if isEmptyVarSet co_fvs || not (anyVarSet (`elemVarEnv` cs) co_fvs)
+                     then c
+                     else substCo (Subst (mkInScopeSet (co_fvs `unionVarSet` fvs)) emptyVarEnv emptyVarEnv cs) c
+
+          typeMentionsCoVar cs = go
+            where
+              go (TyConApp _ args)          = any go args
+              go (AppTy a b)                = go a || go b
+              go (FunTy _ ma m a r)         = go ma || go m || go a || go r
+              go (ForAllTy ma (Bndr v _) b) = go ma || go (varType v) || go b
+              go (DepFunTy _ v b)           = go (varType v) || go b
+              go (DepDictTy v b)            = go (varType v) || go b
+              go (TermAppTy _ t)            = go t
+              go (ExistsTy _ tv b)          = go (varType tv) || go b
+              go (ClassAppTy _ as d m r)    = any go as || go d || go m || go r
+              go (CastTy t co)              = go t || anyVarSet (`elemVarEnv` cs) (tyCoVarsOfCo co)
+              go (CoercionTy co)            = anyVarSet (`elemVarEnv` cs) (tyCoVarsOfCo co)
+              go (TyVarTy _)                = False
+              go (TermVarTy _)              = False
+              go (LitTy _)                  = False
+
+          applyTyAlias (cs, _, _, fvs) ty
+            | isEmptyVarEnv cs || not (typeMentionsCoVar cs ty) = ty
+            | otherwise =
+                let ty_fvs = tyCoVarsOfType ty
+                in substTy (Subst (mkInScopeSet (ty_fvs `unionVarSet` fvs)) emptyVarEnv emptyVarEnv cs) ty
+
+          applyExprAlias (cs, is, ies, fvs) e
+            | isEmptyVarEnv cs && isEmptyVarEnv is = e
+            | otherwise = substExpr (Subst (mkInScopeSet (exprFreeVars e `unionVarSet` fvs)) ies emptyVarEnv cs) e
+
+          applyScrutAlias (_, is, _, _) (Core.Var v)
+            | isEmptyVarEnv is = Core.Var v
+            | otherwise        = Core.Var (fromMaybe v (lookupVarEnv is v))
+          applyScrutAlias ae (Core.Cast e co) = Core.Cast (applyScrutAlias ae e) (applyCoAlias ae co)
+          applyScrutAlias ae other            = applyExprAlias ae other
+
+          updateBndrTy ae@(cs, _, _, _) b
+            | isEmptyVarEnv cs = b
+            | otherwise =
+                let ty0 = varType b
+                    ty1 = applyTyAlias ae ty0
+                in if ty1 `eqType` ty0 then b else setVarType b ty1
+
+          updateAltBinders ae@(cs, _, _, _) bs
+            | isEmptyVarEnv cs = (bs, dropAliasBinders ae bs)
+            | otherwise =
+                let ae0 = dropAliasBinders ae bs
+                    step (acc_bs, acc_ae) b =
+                      let b' = updateBndrTy ae b
+                          acc_ae'
+                            | varType b' `eqType` varType b = acc_ae
+                            | isCoVar b' = extendCoAlias acc_ae b (CoVarCo b')
+                            | isId b'    = extendIdAlias acc_ae b b'
+                            | otherwise  = acc_ae
+                      in (b' : acc_bs, acc_ae')
+                    (rev_bs, ae1) = foldl' step ([], ae0) bs
+                in (reverse rev_bs, ae1)
+
+          peelDirectTreeStep known_alts eq_scope !ae expr = case expr of
+            Core.Let (Core.NonRec cv (Core.Coercion co)) inner | isCoVar cv ->
+              peelDirectTreeStep known_alts eq_scope (extendCoAlias ae cv co) inner
+            Core.Let (Core.NonRec b (Core.Var v)) inner
+              | isLocalId b, isLocalId v, isValueVar b, isValueVar v
+              , not (isDictId b), not (isDictId v)
+              , let v' = lookupIdAlias ae v
+              , applyTyAlias ae (varType b) `eqType` varType v'
+              , applyTyAlias ae (idMult b) `eqType` idMult v'
+              , null (idCoreRules b), VanillaId <- idDetails b ->
+                peelDirectTreeStep known_alts eq_scope (extendIdAlias ae b v') inner
+            Core.Case s_e bndr _ alts@(_ : _)
+              | isSimpleScrut s_e
+              , let s_e' = applyScrutAlias ae s_e
+              , Just sv <- unwrapScrutCast eq_scope s_e'
+              , isNothing (lookup sv known_alts) -> Just (ae, s_e', sv, bndr, alts)
+            _ -> Nothing
+            where
+              isSimpleScrut (Core.Var{})    = True
+              isSimpleScrut (Core.Cast e _) = isSimpleScrut e
+              isSimpleScrut _               = False
+
+          fastDataConCannotMatch scrut_args dc
+            | not (null (DC.dataConRepArgBinders dc)) = False
+            | otherwise =
+                let (univs, _, specs, _, _, _) = DC.dataConFullSig dc
+                    univ_map = zip univs scrut_args
+                    is_generative tc = isPromotedDataCon tc || (isAlgTyCon tc && not (isFamilyTyCon tc))
+                in any (\spec ->
+                     let (tv, rhs_ty) = DC.eqSpecPair spec
+                     in case lookup tv univ_map of
+                          Just arg_ty ->
+                            case (splitTyConApp_maybe (coreFullView arg_ty), splitTyConApp_maybe (coreFullView rhs_ty)) of
+                              (Just (tc1, _), Just (tc2, _))
+                                | tc1 /= tc2, is_generative tc1, is_generative tc2 -> True
+                              _ -> False
+                          Nothing -> False) specs
+
+          descendTree allow_rc known_alts pats proofs !ae raw_expr =
+            let leaf_vars = concatMap (indexedFields . snd) pats
+            in case raw_expr of
+              -- Peel leading coercion and local-variable alias lets into the
+              -- lazy alias environment without copying or walking the body.
+              Core.Let (Core.NonRec cv (Core.Coercion co)) inner
+                | isCoVar cv ->
+                    descendTree allow_rc known_alts pats proofs (extendCoAlias ae cv co) inner
+              Core.Let (Core.NonRec b (Core.Var v)) inner
+                | isLocalId b, isLocalId v, isValueVar b, isValueVar v
+                , not (isDictId b), not (isDictId v)
+                , let v' = lookupIdAlias ae v
+                , applyTyAlias ae (varType b) `eqType` varType v'
+                , applyTyAlias ae (idMult b) `eqType` idMult v'
+                , null (idCoreRules b), VanillaId <- idDetails b ->
+                    descendTree allow_rc known_alts pats proofs (extendIdAlias ae b v') inner
+              Core.Case scrut_e bndr _ alts
+                | let scrut_e' = applyScrutAlias ae scrut_e
+                , Just scrut <- unwrapScrutCast proofs scrut_e'
+                , isNothing (lookup scrut known_alts)
+                , scrut `elem` leaf_vars ->
+                    descendCase allow_rc known_alts pats proofs ae leaf_vars scrut scrut_e' (updateBndrTy ae bndr) alts
+              _ ->
+                let expr = simplifyTreeExpr known_alts proofs (applyExprAlias ae raw_expr)
+                in case expr of
+                  Core.Case scrut_e bndr res_ty alts
+                    | Just scrut <- unwrapScrutCast proofs scrut_e
+                    , scrut `elem` leaf_vars -> do
+                        guard (res_ty `eqType` exprType expr)
+                        descendCase allow_rc known_alts pats proofs emptyAliasEnv leaf_vars scrut scrut_e bndr alts
+                  _ | allow_rc, is_prenex, isNothing mb_pack
+                    , any (\(_, pat) -> case pat of { IndexedConstructor{} -> True; _ -> False }) pats
+                    , Just rc <- indexedResultCase (isPatErrorExpr bindings) (unwrapLocalCallbackLets expr)
+                    -> pure [(pats, proofs, Right rc)]
+                  Core.Case{}
+                    | isJust mb_expected -> pure [(pats, proofs, Left (unwrapLocalCallbackLets expr))]
+                    | otherwise          -> MaybeT (pure Nothing)
+                  _ -> pure [(pats, proofs, Left (unwrapLocalCallbackLets expr))]
+
+          descendCase allow_rc known_alts pats proofs ae leaf_vars scrut scrut_e' bndr' alts = do
+            guard (varType bndr' `eqType` exprType scrut_e')
+            (tc, scrut_args) <- MaybeT (pure (splitTyConApp_maybe (varType bndr')))
+            guard (isRuntimeAlgTyCon tc)
+            let cons = tyConDataCons tc
+                mb_def = listToMaybe [def_e | Core.Alt Core.DEFAULT [] def_e <- alts]
+                proof_res = case unifiedProofs proofs of
+                  []        -> Right Nothing
+                  proof_cos -> case tcUnifyTys alwaysBindTv (map coercionLKind proof_cos) (map coercionRKind proof_cos) of
+                    Nothing  -> Left ()
+                    Just sub -> Right (Just (map (substTyUnchecked sub) scrut_args))
+                checkRefuted dc
+                  | fastDataConCannotMatch scrut_args dc = pure True
+                  | DC.dataConCannotMatch scrut_args dc  = pure True
+                  | Left () <- proof_res                 = pure True
+                  | Right (Just resolved) <- proof_res
+                  , fastDataConCannotMatch resolved dc || DC.dataConCannotMatch resolved dc = pure True
+                  | otherwise                            = lift (isRefutedBranch scrut (varType bndr') dc leaf_vars proofs)
+                ae_bndr
+                  | bndr' == scrut || bndr' `hasKey` wildCardKey || isDeadBinder bndr' = ae
+                  | otherwise = extendIdAlias ae bndr' scrut
+            parsed <- fmap catMaybes $ MaybeT $ pure $ traverse (\case
+              Core.Alt (Core.DataAlt dc) bs rhs_e | dc `elem` cons -> Just (Just (dc, (bs, rhs_e)))
+              Core.Alt Core.DEFAULT [] _ -> Just Nothing
+              _ -> Nothing) alts
+            guard (length parsed == length (nubBy (\a b -> fst a == fst b) parsed))
+            fmap concat $ traverse (\dc -> case lookup dc parsed of
+              Just (bs, rhs_e) -> do
+                let (bs', ae_alt) = updateAltBinders ae_bndr bs
+                    known' = (scrut, (dc, bs')) : known_alts
+                if isPatErrorExpr bindings rhs_e
+                  then do
+                    refuted <- checkRefuted dc
+                    [] <$ guard refuted
+                  else do
+                    (node, eqs) <- MaybeT (pure (indexedAlt bndr' dc bs'))
+                    -- See Note [Visible foreach owners of indexed tables].
+                    let foreach_proofs
+                          | scrut `elem` foreach_params, isNativeIndexDataAlt dc bs'
+                          , proof : _ <- reverse bs', isCoVar proof = [proof]
+                          | otherwise = []
+                        proofs' = proofs ++ eqs ++ foreach_proofs
+                        pats'   = [(p, replacePat scrut node pat) | (p, pat) <- pats]
+                    case peelDirectTreeStep known' proofs' ae_alt rhs_e of
+                      Just (ae', s_e', sv, next_bndr, next_alts)
+                        | let leaf_vars' = concatMap (indexedFields . snd) pats'
+                        , sv `elem` leaf_vars' ->
+                            descendCase allow_rc known' pats' proofs' ae' leaf_vars' sv s_e' (updateBndrTy ae' next_bndr) next_alts
+                      _ -> do
+                        let rhs_s = simplifyTreeExpr known' proofs (applyExprAlias ae_alt rhs_e)
                         if isPatErrorExpr bindings rhs_s
                           then do
-                            refuted <- lift (isRefutedBranch scrut (varType bndr) dc leaf_vars proofs)
+                            refuted <- checkRefuted dc
                             [] <$ guard refuted
-                          else do
-                            (node, eqs) <- MaybeT (pure (indexedAlt bndr dc bs))
-                            -- See Note [Visible foreach owners of indexed tables].
-                            let foreach_proofs
-                                  | scrut `elem` foreach_params, isNativeIndexDataAlt dc bs
-                                  , proof : _ <- reverse bs, isCoVar proof = [proof]
-                                  | otherwise = []
-                            descendTree allow_rc known' [(p, replacePat scrut node pat) | (p, pat) <- pats]
-                                        (proofs ++ eqs ++ foreach_proofs) rhs_s
-                      Nothing -> do
-                        refuted <- lift (isRefutedBranch scrut (varType bndr) dc leaf_vars proofs)
-                        if refuted
-                          then pure []
-                          else case mb_def of
-                            Just def_raw | not (isPatErrorExpr bindings def_raw) -> do
-                              bs <- freshAltBinders (varType bndr) dc
-                              (node, eqs) <- MaybeT (pure (indexedAlt bndr dc bs))
-                              let known' = (scrut, (dc, bs)) : known_alts
-                                  rhs_s  = simplifyTreeExpr known' (proofs ++ eqs) (substBndr def_raw)
-                              guard (not (isPatErrorExpr bindings rhs_s))
-                              descendTree allow_rc known' [(p, replacePat scrut node pat) | (p, pat) <- pats] (proofs ++ eqs) rhs_s
-                            _ -> MaybeT (pure Nothing)) cons
-              _ | allow_rc, is_prenex, isNothing mb_pack
-                , any (\(_, pat) -> case pat of { IndexedConstructor{} -> True; _ -> False }) pats
-                , Just rc <- indexedResultCase (isPatErrorExpr bindings) (unwrapLocalCallbackLets expr)
-                -> pure [(pats, proofs, Right rc)]
-              Core.Case{}
-                | isJust mb_expected -> pure [(pats, proofs, Left (unwrapLocalCallbackLets expr))]
-                | otherwise          -> MaybeT (pure Nothing)
-              _ -> pure [(pats, proofs, Left (unwrapLocalCallbackLets expr))]
+                          else descendTree allow_rc known' pats' proofs' emptyAliasEnv rhs_s
+              Nothing -> do
+                refuted <- checkRefuted dc
+                if refuted
+                  then pure []
+                  else case mb_def of
+                    Just def_raw | not (isPatErrorExpr bindings def_raw) -> do
+                      bs <- freshAltBinders (varType bndr') dc
+                      (node, eqs) <- MaybeT (pure (indexedAlt bndr' dc bs))
+                      let known' = (scrut, (dc, bs)) : known_alts
+                          rhs_s  = simplifyTreeExpr known' (proofs ++ eqs) (applyExprAlias ae_bndr def_raw)
+                      guard (not (isPatErrorExpr bindings rhs_s))
+                      descendTree allow_rc known' [(p, replacePat scrut node pat) | (p, pat) <- pats] (proofs ++ eqs) emptyAliasEnv rhs_s
+                    _ -> MaybeT (pure Nothing)) cons
 
           compileExpr allow_self row_pats param_lhs_env floats val_env co_env specialize proofs mb_exp_rhs = go floats
             where
@@ -1835,7 +2051,7 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                       else if isValueVar b then Just (Right b) else Nothing) cb_raw_bs
                     let cb_vals = [v | Right v <- cb_mixed]
                     guard (not (null cb_vals))
-                    cb_rows <- descendTree False [] [(v, IndexedVariable v) | v <- cb_vals] proofs cb_body
+                    cb_rows <- descendTree False [] [(v, IndexedVariable v) | v <- cb_vals] proofs emptyAliasEnv cb_body
                     guard (not (null cb_rows))
                     for_ cb_rows $ \case
                       (cb_row_pats, cb_all_proofs, Left cb_leaf) -> do
@@ -1860,7 +2076,7 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
               -- family reduced on that constructor.
               compileInlinedHelperCase fl expr scrut_e bndr res_ty alts exp_tc exp_as = do
                 guard (varType bndr `eqType` exprType scrut_e && res_ty `eqType` exprType expr)
-                (tc, _) <- MaybeT (pure (splitTyConApp_maybe (varType bndr)))
+                (tc, scrut_args) <- MaybeT (pure (splitTyConApp_maybe (varType bndr)))
                 guard (isRuntimeAlgTyCon tc)
                 (s_self, s_tabs, s_fn) <- go fl False scrut_e
                 let self_tc = fromMaybe header $
@@ -1869,22 +2085,33 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                 arg_idx <- MaybeT (pure (findIndex (`eqType` scrut_ty) exp_as))
                 let cons = tyConDataCons tc
                     mb_def = listToMaybe [def_e | Core.Alt Core.DEFAULT [] def_e <- alts]
+                    proof_res = case unifiedProofs proofs of
+                      []        -> Right Nothing
+                      proof_cos -> case tcUnifyTys alwaysBindTv (map coercionLKind proof_cos) (map coercionRKind proof_cos) of
+                        Nothing  -> Left ()
+                        Just sub -> Right (Just (map (substTyUnchecked sub) scrut_args))
                 parsed <- fmap catMaybes $ MaybeT $ pure $ traverse (\case
                   Core.Alt (Core.DataAlt dc) bs rhs_e | dc `elem` cons -> Just (Just (dc, (bs, rhs_e)))
                   Core.Alt Core.DEFAULT [] _ -> Just Nothing
                   _ -> Nothing) alts
                 guard (length parsed == length (nubBy (\a b -> fst a == fst b) parsed))
                 let leaf_vars = concatMap (indexedFields . snd) row_pats
+                    checkRefuted dc
+                      | DC.dataConCannotMatch scrut_args dc = pure True
+                      | Left () <- proof_res                = pure True
+                      | Right (Just resolved) <- proof_res
+                      , DC.dataConCannotMatch resolved dc   = pure True
+                      | otherwise                           = lift (isRefutedBranch bndr (varType bndr) dc leaf_vars proofs)
                 alt_tabs <- fmap concat $ traverse (\dc -> do
                   mb_branch <- case lookup dc parsed of
                     Just (bs, rhs_e) ->
                       if isPatErrorExpr bindings rhs_e
                         then do
-                          refuted <- lift (isRefutedBranch bndr (varType bndr) dc leaf_vars proofs)
+                          refuted <- checkRefuted dc
                           Nothing <$ guard refuted
                         else pure (Just (bs, rhs_e))
                     Nothing -> do
-                      refuted <- lift (isRefutedBranch bndr (varType bndr) dc leaf_vars proofs)
+                      refuted <- checkRefuted dc
                       if refuted then pure Nothing else case mb_def of
                         Just def_raw | not (isPatErrorExpr bindings def_raw) -> do
                           bs <- freshAltBinders (varType bndr) dc
@@ -2027,7 +2254,7 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                          specialize (exprType expr) `eqType` substTyWith prenex_tvs tys inst_out_ty)
                   pure (True, concat table_lists, \fam -> mkTyConApp fam (tys ++ map ($ fam) arg_fns))
 
-          compileRow mb_cnames (row_pats, proofs, leaf_or_rc) = do
+          compileRow mb_cnames (mb_hint_br, (row_pats, proofs, leaf_or_rc)) = do
             let equalities = unifiedProofs proofs
             subst <- MaybeT (pure (tcUnifyTys alwaysBindTv (map coercionLKind equalities) (map coercionRKind equalities)))
             let base_spec = substTyUnchecked subst
@@ -2110,11 +2337,11 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                               , [f | (_, _, _, _, _, f, _) <- xs]
                               , [g | (_, _, _, _, _, _, g) <- xs] )
               Left leaf_expr -> do
-                let mb_exp_rhs = case mb_expected of
-                      Just (_, exp_brs) -> asum
-                        [ Just (substTyUnchecked m_sub (coAxBranchRHS exp_br))
-                        | exp_br <- exp_brs
-                        , Just m_sub <- [tcMatchTys (coAxBranchLHS exp_br) lhs_tys] ]
+                let match_exp exp_br = do
+                      m_sub <- tcMatchTys (coAxBranchLHS exp_br) lhs_tys
+                      pure (substTyUnchecked m_sub (coAxBranchRHS exp_br))
+                    mb_exp_rhs = case mb_expected of
+                      Just (_, exp_brs) -> (mb_hint_br >>= match_exp) <|> asum (map match_exp exp_brs)
                       Nothing -> Nothing
                 (b_self, b_tabs, b_fn) <- compileExpr True row_pats param_lhs_env bindings val_env co_env specialize row_proofs mb_exp_rhs False leaf_expr
                 pure (b_fn, Nothing, b_self, b_tabs)
@@ -2125,13 +2352,16 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                    typeKind (rhs_fn header) `eqType` res_kind && validBranch (applyRow eq header))
             pure ((eq, mb_helper), used_self, used_callees)
 
-      raw_rows <- descendTree True [] pats0 [] tree0
+      raw_rows <- descendTree True [] pats0 [] emptyAliasEnv tree0
       guard (not (null raw_rows) && (isNothing mb_pack || length raw_rows > 1))
       case_names <- case [() | (_, _, Right _) <- raw_rows] of
         [] -> pure Nothing
         [_] | isNothing mb_pack -> maybe (Just <$> lift (allocateCaseNames owner)) (pure . Just) mb_case_names
         _ -> MaybeT (pure Nothing)
-      compiled <- traverse (compileRow case_names) raw_rows
+      let row_hints = case mb_expected of
+            Just (_, exp_brs) -> map Just exp_brs ++ repeat Nothing
+            Nothing           -> repeat Nothing
+      compiled <- traverse (compileRow case_names) (zip row_hints raw_rows)
       let (eq_pairs, self_flags, callee_lists) = unzip3 compiled
           all_callees = nubBy (\a b -> idName a == idName b) (concat callee_lists)
       guard (certifiedShape (or self_flags) val_params inst_out_ty)
@@ -3730,40 +3960,100 @@ runClosureStage is_early public candidates orig_env mb_fin_env desugared_check
         for_ mb_alias (onlyCalls base_allowed old)
       Just check -> check full_allowed old
 
-    collectReachableIdNames bind_env root = walk emptyVarSet emptyNameSet [root]
-      where
-        walk !_ acc [] = acc
-        walk !seen acc (v : rest)
-          | v `elemVarSet` seen = walk seen acc rest
-          | Just body <- lookupVarEnv bind_env v =
-              let fvs = exprSomeFreeVarsList isId body
-                  acc' = acc `extendNameSetList` (idName v : map idName fvs)
-                  locals = [u | u <- fvs, u `elemVarEnv` bind_env]
-              in walk (extendVarSet seen v) acc' (locals ++ rest)
-          | otherwise = walk seen acc rest
+    -- Memoize direct Id free-variable scans lazily per binding so transitive
+    -- reachability and SCC construction walk each binding body at most once.
+    -- See Note [Filtering source-closure candidates].
+    mkDirectFvs bind_env = mapVarEnv (\body ->
+      let fvs = exprSomeFreeVarsList isId body
+          names = mkNameSet (map idName fvs)
+          locals = [u | u <- fvs, u `elemVarEnv` bind_env]
+      in (fvs, names, locals)) bind_env
+
+    orig_fvs = mkDirectFvs orig_env
+    mb_fin_fvs = mkDirectFvs <$> mb_fin_env
+
+    -- Build transitive reachable Id name sets in O(V+E) over the SCC DAG
+    -- of bindings reachable from the candidate roots.
+    buildReachableNameSets fv_env roots =
+      let visited = collect emptyVarSet [] roots
+          collect !_ acc [] = acc
+          collect !seen acc (v : rest)
+            | v `elemVarSet` seen = collect seen acc rest
+            | Just (_, _, locals) <- lookupVarEnv fv_env v =
+                collect (extendVarSet seen v) (v : acc) (locals ++ rest)
+            | otherwise = collect seen acc rest
+          sccs = stronglyConnCompFromEdgedVerticesUniq
+            [ DigraphNode v (idName v) [idName u | u <- locals]
+            | v <- visited
+            , Just (_, _, locals) <- [lookupVarEnv fv_env v] ]
+          step env scc =
+            let ms = flattenSCC scc
+                scc_names = unionNameSets
+                  [ extendNameSet names (idName v) `unionNameSet`
+                    unionNameSets [fromMaybe emptyNameSet (lookupVarEnv env u) | u <- locals]
+                  | v <- ms
+                  , Just (_, names, locals) <- [lookupVarEnv fv_env v] ]
+            in extendVarEnvList env [(v, scc_names) | v <- ms]
+      in foldl' step emptyVarEnv sccs
 
     -- Pre-filter indexed candidates once by export status and signature header.
     -- See Note [Filtering source-closure candidates] and
     -- Note [Ordinary callers of late indexed tables].
-    indexed_cands =
-      [ (old, actual, orig_rhs, deps)
+    indexed_base =
+      [ (old, actual, orig_rhs)
       | old <- candidates
       , Just actual <- [lookupOwner old]
       , isJust (indexedSigHeader old)
-      , Just orig_rhs <- [lookupVarEnv orig_env old]
-      , let deps = collectReachableIdNames orig_env old
-                   `unionNameSet` maybe emptyNameSet (`collectReachableIdNames` actual) mb_fin_env ]
+      , Just orig_rhs <- [lookupVarEnv orig_env old] ]
 
-    ordinary_cands =
-      [ (old, actual, orig_rhs, deps)
+    ordinary_base =
+      [ (old, actual, orig_rhs)
       | not is_early
       , old <- candidates
       , Just actual <- [lookupOwner old]
       , isNothing (indexedSigHeader old)
       , isJust (ordinaryCallerSigHeader old)
-      , Just orig_rhs <- [lookupVarEnv orig_env old]
-      , let deps = collectReachableIdNames orig_env old
-                   `unionNameSet` maybe emptyNameSet (`collectReachableIdNames` actual) mb_fin_env ]
+      , Just orig_rhs <- [lookupVarEnv orig_env old] ]
+
+    all_orig_roots = [old | (old, _, _) <- indexed_base] ++ [old | (old, _, _) <- ordinary_base]
+    all_fin_roots  = [actual | (_, actual, _) <- indexed_base] ++ [actual | (_, actual, _) <- ordinary_base]
+    orig_reach = buildReachableNameSets orig_fvs all_orig_roots
+    mb_fin_reach = (\fe -> buildReachableNameSets fe all_fin_roots) <$> mb_fin_fvs
+    deps_of old actual =
+      fromMaybe emptyNameSet (lookupVarEnv orig_reach old)
+      `unionNameSet` fromMaybe emptyNameSet (mb_fin_reach >>= (`lookupVarEnv` actual))
+
+    indexed_cands =
+      [ (old, actual, orig_rhs, deps_of old actual)
+      | (old, actual, orig_rhs) <- indexed_base ]
+
+    ordinary_cands =
+      [ (old, actual, orig_rhs, deps_of old actual)
+      | (old, actual, orig_rhs) <- ordinary_base ]
+
+    -- Identify local top-level value functions that cannot be inlined by
+    -- 'expandTypeHelper' or 'isPatErrorExpr', so single-pass indexed
+    -- certification skips candidates that directly call them before they
+    -- have a source table.
+    orig_must_have_table = mapVarEnv (\body ->
+      not (isPatErrorExpr orig_env body)
+      && isNothing (validConstructorAliasBody body)
+      && case function body of { Just (_, [], _) -> False; _ -> True }) orig_env
+
+    hasUnresolvedLocalCallee resolveTable old orig_rhs =
+      not (mayInlineWorkerOrDeadLet orig_rhs)
+      && any (\u -> u /= old
+                    && isValueVar u
+                    && isExternalName (idName u)
+                    && isNothing (resolveTable u)
+                    && fromMaybe False (lookupVarEnv orig_must_have_table u))
+             (maybe [] (\(_, _, locals) -> locals) (lookupVarEnv orig_fvs old))
+      where
+        mayInlineWorkerOrDeadLet (Core.Lam _ e)  = mayInlineWorkerOrDeadLet e
+        mayInlineWorkerOrDeadLet (Core.Cast e _) = mayInlineWorkerOrDeadLet e
+        mayInlineWorkerOrDeadLet Core.Let{}      = True
+        mayInlineWorkerOrDeadLet (Core.Case (Core.Var _) _ _ [Core.Alt (Core.DataAlt _) _ _]) = True
+        mayInlineWorkerOrDeadLet _               = False
 
     runIndexedPasses mb_new_names done known_tables known_owners = do
       let resolveTable v = lookupNameEnv known_tables (idName v) <|> sourceTableId_maybe v
@@ -3772,6 +4062,7 @@ runClosureStage is_early public candidates orig_env mb_fin_env desugared_check
       pass_entries <- fmap catMaybes $ for_list pass_cands $ \(allow_ord, (old, actual, orig_rhs, deps)) -> runMaybeT $ do
         guard (not (idName old `elemNameSet` done))
         guard (maybe True (intersectsNameSet deps) mb_new_names)
+        guard (not (hasUnresolvedLocalCallee resolveTable old orig_rhs))
         orig_ci <- compileIndexedCore allow_ord orig_env resolveTable Nothing Nothing old orig_rhs
         sem_callees <- MaybeT (pure (traverse resolveDepId (ci_table_callees orig_ci)))
         guard (not allow_ord || not (null sem_callees))
@@ -3824,8 +4115,9 @@ runClosureStage is_early public candidates orig_env mb_fin_env desugared_check
           rem_set = mkNameSet [idName old | (old, _, _) <- rem_cands]
           sccs = stronglyConnCompFromEdgedVerticesUniq
             [ DigraphNode entry (idName old)
-                [idName v | v <- exprSomeFreeVarsList isId orig_rhs, idName v `elemNameSet` rem_set]
-            | entry@(old, _, orig_rhs) <- rem_cands ]
+                [idName v | v <- maybe [] (\(fvs, _, _) -> fvs) (lookupVarEnv orig_fvs old)
+                          , idName v `elemNameSet` rem_set]
+            | entry@(old, _, _) <- rem_cands ]
           stepScc (tbls, ownrs, acc) (CyclicSCC group) | length group >= 2 = do
             new_entries <- fromMaybe [] <$> runMaybeT (certifyMutualScc tbls ownrs group)
             let tbls' = tbls `extendNameEnvList` [(idName v, tc) | (v, tc : _, _) <- new_entries]
