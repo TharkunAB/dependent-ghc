@@ -710,7 +710,7 @@ tc_infer_id (L loc (WithUserRdr rdr id_name))
       ; when pack $ failWithTc (TcRnExistsPack ExistsPackInvalidContext)
       ; reflect <- isReflectEqName id_name
       ; when reflect $
-          do { enabled <- xoptM LangExt.LogicalEquality
+          do { enabled <- xoptM LangExt.LogicalTypes
              ; failWithTc $ TcRnReflectEq $
                  if enabled then ReflectEqSaturation else ReflectEqExtension }
       ; thing <- tcLookup id_name

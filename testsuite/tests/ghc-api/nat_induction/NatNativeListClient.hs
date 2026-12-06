@@ -1,4 +1,4 @@
-{-# LANGUAGE CPP, DataKinds, DependentTypes, LogicalEquality, GADTs, ScopedTypeVariables #-}
+{-# LANGUAGE CPP, DataKinds, DependentTypes, LogicalTypes, GADTs, ScopedTypeVariables #-}
 {-# LANGUAGE TypeApplications, TypeFamilies, TypeOperators #-}
 #ifdef NO_PUNS
 {-# LANGUAGE NoListTuplePuns #-}

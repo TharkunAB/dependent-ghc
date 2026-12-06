@@ -1173,10 +1173,10 @@ tcCheckRetainedSigType allow_function allow_result_forall skol_info hs_ty kind
                _ -> Nothing
        ; let mode = typeLevelMode { mode_indices = indices, mode_source_proof_owner = proof_owner }
              check = tcCheckRetainedType allow_function (Just skol_info) mode
-       ; logical_equality <- xoptM LangExt.LogicalEquality
+       ; logical_types <- xoptM LangExt.LogicalTypes
        ; rank_n <- xoptM LangExt.RankNTypes
        ; let allow_callback = rank_n && isEmptyNameEnv indices
-       ; case if logical_equality && (allow_result_forall || allow_callback)
+       ; case if logical_types && (allow_result_forall || allow_callback)
               then checkPrefix mode allow_callback False hs_ty
               else Nothing of
            Just check_prefix -> do { level <- getThLevel
@@ -3907,11 +3907,11 @@ tc_pi_modifiers :: PiModifierContext -> TcTyMode -> [LHsModifier GhcRn]
 tc_pi_modifiers context mode mods = do
   linear_types <- xoptM LangExt.LinearTypes
   dep_types <- xoptM LangExt.DependentTypes
-  logical_equality <- xoptM LangExt.LogicalEquality
+  logical_types <- xoptM LangExt.LogicalTypes
   let suggest_kind = case context of
         RetainedBinder -> Just multiplicityTyConName
         ErasedBinder{} -> Nothing
-        _ | linear_types && not (dep_types || logical_equality) -> Just multiplicityTyConName
+        _ | linear_types && not (dep_types || logical_types) -> Just multiplicityTyConName
           | otherwise -> Nothing
       classify k
         | isTerminationModeTyCon "TerminationMode" k = Right ArrowTermination
@@ -3967,7 +3967,7 @@ A raw Template Haskell quotation can carry a modifier in MulArrowT.
 Splicing that type reconstructs the modifier without a percent token.
 The renamer records that provenance in ModifierPrintsAsGenerated. The
 splice can have different language extensions from the quotation. If a
-modifier has the exact TerminationMode kind, require LogicalEquality in
+modifier has the exact TerminationMode kind, require LogicalTypes in
 the module that checks the type. Apply this check to source modifiers and
 modifiers from splices. A context that cannot use a generated termination
 modifier must also report an error. Discarding it could change a logical
@@ -3991,7 +3991,7 @@ An explicit matchability takes precedence over the context's default.
 For example, Map can specify an unmatchable callback as (a %U -> b).
 A constructor field arrow must still be matchable.
 
-With LogicalEquality, the same classification recognises one termination
+With LogicalTypes, the same classification recognises one termination
 modifier on an arrow or binder. Check its kind and its concrete value
 against their defining names in ghc-internal:GHC.Internal.Types.
 
@@ -4072,8 +4072,8 @@ tc_modifier_with mode (L loc mod@(HsModifier modPrintsAs ty)) mSuggestKind check
   inf_kind' <- liftZonkM $ zonkTcType inf_kind
   let termination_kind = isTerminationModeTyCon "TerminationMode" inf_kind'
   when termination_kind $
-    unlessXOptM LangExt.LogicalEquality $ setSrcSpanA loc $
-      failWithTc TcRnTerminationModifierRequiresLogicalEquality
+    unlessXOptM LangExt.LogicalTypes $ setSrcSpanA loc $
+      failWithTc TcRnTerminationModifierRequiresLogicalTypes
   case inf_kind' of
     -- A modifier of unknown kind is an error (#370, item 11).
     TyVarTy _ -> failWithTc $ TcRnUnknownModifierKind mod mSuggestKind

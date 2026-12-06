@@ -1,4 +1,4 @@
-{-# LANGUAGE DependentTypes, LogicalEquality #-}
+{-# LANGUAGE DependentTypes, LogicalTypes #-}
 {-# LANGUAGE ListTuplePuns #-}
 {-# LANGUAGE EmptyDataDecls #-}
 {-# LANGUAGE FlexibleContexts #-}

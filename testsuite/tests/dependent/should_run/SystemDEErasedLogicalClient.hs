@@ -1,4 +1,4 @@
-{-# LANGUAGE CPP, DataKinds, DependentTypes, LogicalEquality, ScopedTypeVariables, TypeApplications, TypeFamilies #-}
+{-# LANGUAGE CPP, DataKinds, DependentTypes, LogicalTypes, ScopedTypeVariables, TypeApplications, TypeFamilies #-}
 module Main (main) where
 
 import Data.Proxy (Proxy(..))

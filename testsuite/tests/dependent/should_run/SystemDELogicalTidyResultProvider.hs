@@ -1,4 +1,4 @@
-{-# LANGUAGE LogicalEquality #-}
+{-# LANGUAGE LogicalTypes #-}
 module SystemDELogicalTidyResultProvider (partialResult, keepProgrammatic) where
 
 {-# NOINLINE partialResult #-}

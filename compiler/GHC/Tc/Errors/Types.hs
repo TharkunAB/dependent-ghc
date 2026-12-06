@@ -4681,8 +4681,8 @@ data TcRnMessage where
   -- | A termination modifier does not reduce to a concrete mode.
   TcRnNonConcreteTerminationModifier :: TcType -> TcRnMessage
 
-  -- | A recognized termination modifier needs LogicalEquality.
-  TcRnTerminationModifierRequiresLogicalEquality :: TcRnMessage
+  -- | A recognized termination modifier needs LogicalTypes.
+  TcRnTerminationModifierRequiresLogicalTypes :: TcRnMessage
 
   -- | A logical modifier requires the logical argument checking rules.
   TcRnLogicalModifierUnavailable :: TcRnMessage

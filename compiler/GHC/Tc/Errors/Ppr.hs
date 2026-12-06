@@ -2309,8 +2309,8 @@ instance Diagnostic TcRnMessage where
     TcRnNonConcreteTerminationModifier ty -> mkSimpleDecorated $
       hang (text "A termination modifier must be Logical or Programmatic.") 2 $
         text "The given modifier has type" <+> quotes (ppr ty)
-    TcRnTerminationModifierRequiresLogicalEquality -> mkSimpleDecorated $
-      text "Termination modifiers require LogicalEquality."
+    TcRnTerminationModifierRequiresLogicalTypes -> mkSimpleDecorated $
+      text "Termination modifiers require LogicalTypes."
     TcRnLogicalModifierUnavailable -> mkSimpleDecorated $
       text "This binder does not support that termination modifier."
     TcRnErasedLogicalModifierUnavailable problem -> mkSimpleDecorated $ case problem of
@@ -2351,7 +2351,7 @@ instance Diagnostic TcRnMessage where
         text "Logical arrows require immediate type errors, unbound variable errors, and typed hole errors."
 
     TcRnReflectEq problem -> mkSimpleDecorated $ case problem of
-      ReflectEqExtension -> text "reflectEq requires LogicalEquality."
+      ReflectEqExtension -> text "reflectEq requires LogicalTypes."
       ReflectEqStaging -> text "reflectEq requires the ordinary compilation stage."
       ReflectEqSaturation -> text "Use reflectEq with exactly two arguments and no visible type applications."
       ReflectEqDeferredErrors -> text "reflectEq requires immediate type errors, unbound variable errors, and typed hole errors."
@@ -3092,7 +3092,7 @@ instance Diagnostic TcRnMessage where
       -> ErrorWithoutFlag
     TcRnNonConcreteTerminationModifier{}
       -> ErrorWithoutFlag
-    TcRnTerminationModifierRequiresLogicalEquality{}
+    TcRnTerminationModifierRequiresLogicalTypes{}
       -> ErrorWithoutFlag
     TcRnLogicalModifierUnavailable{}
       -> ErrorWithoutFlag
@@ -3928,8 +3928,8 @@ instance Diagnostic TcRnMessage where
       -> noHints
     TcRnNonConcreteTerminationModifier{}
       -> noHints
-    TcRnTerminationModifierRequiresLogicalEquality{}
-      -> [suggestExtension LangExt.LogicalEquality]
+    TcRnTerminationModifierRequiresLogicalTypes{}
+      -> [suggestExtension LangExt.LogicalTypes]
     TcRnLogicalModifierUnavailable{}
       -> noHints
     TcRnErasedLogicalModifierUnavailable{}
@@ -3939,7 +3939,7 @@ instance Diagnostic TcRnMessage where
     TcRnLogicalArrowRestriction{}
       -> noHints
     TcRnReflectEq ReflectEqExtension
-      -> [suggestExtension LangExt.LogicalEquality]
+      -> [suggestExtension LangExt.LogicalTypes]
     TcRnReflectEq{}
       -> noHints
 

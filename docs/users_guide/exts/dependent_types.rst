@@ -20,7 +20,7 @@ Dependent types
     extensions. Enabling this extension also enables
     :ghc-flag:`-fwrite-source-equations` by default.
 
-.. extension:: LogicalEquality
+.. extension:: LogicalTypes
     :shortdesc: Enable logical argument modes and checked equality reflection.
     :implies: :extension:`Modifiers`
     :status: Experimental

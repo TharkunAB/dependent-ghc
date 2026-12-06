@@ -742,7 +742,7 @@ Options affecting code generation
     :category: codegen
 
     Select the experimental native transport producer for a module that uses
-    :extension:`DependentTypes` and :extension:`LogicalEquality`. Enable both
+    :extension:`DependentTypes` and :extension:`LogicalTypes`. Enable both
     extensions in the producer.
     The producer requires a complete transport signature with an erased
     logical Nat index, an exported transport function, and a retained

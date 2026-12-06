@@ -1,4 +1,4 @@
-{-# LANGUAGE DataKinds, DependentTypes, LogicalEquality #-}
+{-# LANGUAGE DataKinds, DependentTypes, LogicalTypes #-}
 module NativeNatTransportDecl
   (transport, transportCopy, transportElements, transportNumeral, transportSuccessor,
    transportNested, tooLargeNumeral, alienZero,

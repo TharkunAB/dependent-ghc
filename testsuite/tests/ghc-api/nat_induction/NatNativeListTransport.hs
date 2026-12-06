@@ -1,4 +1,4 @@
-{-# LANGUAGE DataKinds, DependentTypes, LogicalEquality, GADTs, TypeOperators #-}
+{-# LANGUAGE DataKinds, DependentTypes, LogicalTypes, GADTs, TypeOperators #-}
 module NatNativeListTransport (transport) where
 
 import Data.Kind (Type)

@@ -23,7 +23,7 @@ type L = Logical
 type P = Programmatic
 
 -- | Use a checked proof of nominal equality in the body.
--- Enable @LogicalEquality@ and supply both arguments. Write the witness as an
+-- Enable @LogicalTypes@ and supply both arguments. Write the witness as an
 -- explicitly typed @Refl@ or compose such witnesses with @sym@, @trans@ or @apply@
 -- from @Data.Type.Equality@. The compiler checks the witness before it
 -- checks the body under the equality. The checked call uses a nominal

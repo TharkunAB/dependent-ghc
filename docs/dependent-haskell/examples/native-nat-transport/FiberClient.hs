@@ -1,4 +1,4 @@
-{-# LANGUAGE CPP, DataKinds, DependentTypes, LogicalEquality, GADTs, ScopedTypeVariables #-}
+{-# LANGUAGE CPP, DataKinds, DependentTypes, LogicalTypes, GADTs, ScopedTypeVariables #-}
 {-# LANGUAGE TypeApplications, TypeOperators #-}
 module Main (main) where
 

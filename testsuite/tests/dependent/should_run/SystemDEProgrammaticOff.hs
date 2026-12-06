@@ -1,5 +1,5 @@
 {-# LANGUAGE Modifiers #-}
-{-# LANGUAGE NoDependentTypes, NoLogicalEquality #-}
+{-# LANGUAGE NoDependentTypes, NoLogicalTypes #-}
 {-# OPTIONS_GHC -Wno-unrecognised-modifiers #-}
 
 module SystemDEProgrammaticOff (keepExistingArrow) where

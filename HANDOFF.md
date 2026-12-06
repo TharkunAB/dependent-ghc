@@ -1,20 +1,20 @@
 # System DE compiler handoff
 
 The `system-de` branch includes the dependent Haskell compiler at `85da58eb0a`.
-The compiler checkpoint at `a79fd4beba` introduces `LogicalEquality` and checks
+The compiler checkpoint at `a79fd4beba` introduces `LogicalTypes` and checks
 multiple recursive hypotheses on user-defined datatypes. A provider can export
 a boxed equality at an erased index. A client can demand the witness and use
 it with the provider source hidden. This implements part of Liu and Weirich’s
 System DE. [Paper correspondence and open rules](docs/dependent-haskell/SYSTEM-DE-MODALITY.md)
 
-The [LogicalEquality proposal draft](docs/dependent-haskell/specs/logical-equality.rst) specifies the full System DE target, the current language fragment, and the planned use of totality evidence. [Implementation notes](docs/dependent-haskell/IMPLEMENTATION-NOTES.md#e5-logical-equality-and-dependent-binders) record the extension and interface rules.
+The [LogicalTypes proposal draft](docs/dependent-haskell/specs/logical-equality.rst) specifies the full System DE target, the current language fragment, and the planned use of totality evidence. [Implementation notes](docs/dependent-haskell/IMPLEMENTATION-NOTES.md#e5-logical-equality-and-dependent-binders) record the extension and interface rules.
 
 ## What runs from source
 
 This provider uses the ordinary `Nat` and `plus` from `dependent-base`. The build flag selects the checked native path for this module. The first function proves the law by induction on a natural that exists at runtime. The second uses that induction at an erased index. GHC checks the two source equations, the lexical predecessor, the fixed parameter, and the nominal family reductions before it emits the boxed result.
 
 ```haskell
-{-# LANGUAGE DependentTypes, LogicalEquality, ScopedTypeVariables, TypeApplications, TypeOperators #-}
+{-# LANGUAGE DependentTypes, LogicalTypes, ScopedTypeVariables, TypeApplications, TypeOperators #-}
 {-# OPTIONS_GHC -fchecked-native-nat-transport #-}
 module NativePlusSuccessor (plusSucc) where
 

@@ -163,7 +163,7 @@ toList (fill 2)
 | Topic | Document |
 | --- | --- |
 | Surface language and flags | [GHC User's Guide (`-XDependentTypes`)](../users_guide/exts/dependent_types.rst) |
-| Logical argument modes and checked equality reflection | [LogicalEquality proposal](specs/logical-equality.rst) |
+| Logical argument modes and checked equality reflection | [LogicalTypes proposal](specs/logical-equality.rst) |
 | Proposal conformance | [Proposal `#378` and companion proposals](PROPOSAL-378.md) |
 | Status against the Serokell roadmap | [Roadmap status](ROADMAP.md) |
 | Provisional specs for features without an accepted proposal | [Visible forall in pattern synonyms](specs/vdq-pattern-synonyms.md), [visible class variables](specs/visible-class-variables.md) |

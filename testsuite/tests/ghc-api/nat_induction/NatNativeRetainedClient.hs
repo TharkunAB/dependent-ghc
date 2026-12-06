@@ -1,4 +1,4 @@
-{-# LANGUAGE CPP, DataKinds, DependentTypes, LogicalEquality, GADTs, ScopedTypeVariables, TypeApplications #-}
+{-# LANGUAGE CPP, DataKinds, DependentTypes, LogicalTypes, GADTs, ScopedTypeVariables, TypeApplications #-}
 module Main (main) where
 
 import Control.Exception (SomeException, displayException, evaluate, try)

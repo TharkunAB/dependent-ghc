@@ -10,7 +10,7 @@ flags=(-v0 -fforce-recomp -package-env - -fdiagnostics-color=never "$@")
 sed '/^import GHC.Matchability/a import qualified GHC.TerminationMode as Mode' \
     SystemDEProgrammaticOff.hs | sed 's/Int %U ->/Int %Mode.P %U ->/' > ModeOff.hs
 if "$compiler" "${flags[@]}" -fno-code ModeOff.hs > direct.log 2>&1; then
-  echo 'Accepted an explicit programmatic mode with LogicalEquality disabled' >&2
+  echo 'Accepted an explicit programmatic mode with LogicalTypes disabled' >&2
   exit 1
 fi
 grep -Fq '[GHC-57429]' direct.log

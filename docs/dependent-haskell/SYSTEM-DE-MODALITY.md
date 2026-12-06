@@ -2,7 +2,7 @@
 
 A termination mode on a binder specifies what its caller must supply. An argument for a logical binder needs a logical typing derivation. A programmatic binder admits ordinary Haskell expressions. The body of a function has its own typing judgment. The design below targets a restricted implementation of Liu and Weirich’s System DE in lazy Haskell. [ICFP 2023](https://doi.org/10.1145/3607852) · [Mechanization](https://github.com/yiyunliu/LogicProgram/tree/ad37a65ffac3822040ea8a6094b86f16e62bf2c7/coq)
 
-The [LogicalEquality proposal](specs/logical-equality.rst) describes the source language.
+The [LogicalTypes proposal](specs/logical-equality.rst) describes the source language.
 
 ## Source contract
 
@@ -10,7 +10,7 @@ For `Bool %L -> Bool`, a caller can pass `True`, `False`, or a variable bound
 by another logical Boolean arrow. The function can forward that variable:
 
 ```haskell
-{-# LANGUAGE LogicalEquality #-}
+{-# LANGUAGE LogicalTypes #-}
 
 truth :: Bool %L -> Bool
 truth x = if x then True else False
@@ -49,7 +49,7 @@ Here `Plus 'Zero m = m` and `Plus ('Succ n) m = 'Succ (Plus n m)`.
 The function inspects the natural and its induction hypothesis at runtime.
 Its result has the ordinary Haskell equality type. [Example using ordinary addition](Showcase.hs)
 
-Use `LogicalEquality` to write an explicit mode. The `foreach` example also uses `DependentTypes`.
+Use `LogicalTypes` to write an explicit mode. The `foreach` example also uses `DependentTypes`.
 
 ```haskell
 a %L -> b
@@ -168,7 +168,7 @@ this form. Template Haskell formation and deferred checking remain disabled.
 
 ## Typing and evidence
 
-With `LogicalEquality`, `GHC.TerminationMode.reflectEq (Refl :: A :~: B) body` checks a literal `Refl` with a complete type signature. The checker uses existing nominal conversion or an exact primitive nominal coercion already bound in the outer context. It checks the proof before it adds the equality to the body’s context. The inner context is empty. The witness may compose checked proofs with `Data.Type.Equality.sym`, `trans`, and `apply`. Each operand checks in the outer context. Transitivity requires nominal evidence connecting the middle endpoints. For `apply`, the first proof relates two matchable type functions and the second proof relates arguments of their domain kind. The compiler constructs their nominal application coercion. The resulting cast uses ordinary Core coercions and emits no proof expression. The checked form requires the ordinary compilation stage and immediate type errors.
+With `LogicalTypes`, `GHC.TerminationMode.reflectEq (Refl :: A :~: B) body` checks a literal `Refl` with a complete type signature. The checker uses existing nominal conversion or an exact primitive nominal coercion already bound in the outer context. It checks the proof before it adds the equality to the body’s context. The inner context is empty. The witness may compose checked proofs with `Data.Type.Equality.sym`, `trans`, and `apply`. Each operand checks in the outer context. Transitivity requires nominal evidence connecting the middle endpoints. For `apply`, the first proof relates two matchable type functions and the second proof relates arguments of their domain kind. The compiler constructs their nominal application coercion. The resulting cast uses ordinary Core coercions and emits no proof expression. The checked form requires the ordinary compilation stage and immediate type errors.
 
 Within the witness, a nonrecursive let can name a checked equality and reuse it in `sym`, `trans` or `apply`. Each binding must have a simple right-hand side that checks even if the body does not use it. A recursive binding or a boxed proof variable fails this check.
 

@@ -571,7 +571,7 @@ tcApp rn_expr rn_fun rn_args exp_res_ty
 -- See Note [Reflection of convertible endpoints].
 tcReflectEq :: HsExpr GhcRn -> [HsExprArg 'TcpRn] -> ExpRhoType -> TcM (HsExpr GhcTc)
 tcReflectEq original args result_ty = do
-  unlessXOptM LangExt.LogicalEquality $ reject ReflectEqExtension
+  unlessXOptM LangExt.LogicalTypes $ reject ReflectEqExtension
   level <- getThLevel
   case level of
     Comp -> return ()

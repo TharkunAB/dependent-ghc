@@ -1,4 +1,4 @@
-{-# LANGUAGE CPP, DependentTypes, LogicalEquality #-}
+{-# LANGUAGE CPP, DependentTypes, LogicalTypes #-}
 module SystemDELogicalStructuralCase (main, Nat(..), isZero, accept) where
 
 import GHC.TerminationMode (L)

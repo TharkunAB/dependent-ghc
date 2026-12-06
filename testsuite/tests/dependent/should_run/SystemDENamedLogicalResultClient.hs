@@ -1,4 +1,4 @@
-{-# LANGUAGE CPP, LogicalEquality #-}
+{-# LANGUAGE CPP, LogicalTypes #-}
 #if defined(LOCAL_RULE) || defined(LOCAL_LOOP_RULE) || defined(LOCAL_PLAIN_RULE)
 {-# OPTIONS_GHC -Wno-orphans -Wno-inline-rule-shadowing #-}
 #endif

@@ -1,4 +1,4 @@
-{-# LANGUAGE DataKinds, DependentTypes, LogicalEquality, GADTs, ScopedTypeVariables, TypeApplications #-}
+{-# LANGUAGE DataKinds, DependentTypes, LogicalTypes, GADTs, ScopedTypeVariables, TypeApplications #-}
 module Main (main) where
 
 import Control.Exception (SomeException, displayException, evaluate, try)

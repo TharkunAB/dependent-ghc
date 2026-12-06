@@ -1,4 +1,4 @@
-{-# LANGUAGE LogicalEquality #-}
+{-# LANGUAGE LogicalTypes #-}
 {-# OPTIONS_GHC -Wno-orphans -Wno-inline-rule-shadowing #-}
 module SystemDENamedLogicalResultRule () where
 

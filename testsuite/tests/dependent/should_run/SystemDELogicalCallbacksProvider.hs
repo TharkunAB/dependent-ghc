@@ -1,4 +1,4 @@
-{-# LANGUAGE DataKinds, DependentTypes, LogicalEquality, RankNTypes, ScopedTypeVariables #-}
+{-# LANGUAGE DataKinds, DependentTypes, LogicalTypes, RankNTypes, ScopedTypeVariables #-}
 {-# LANGUAGE TypeApplications #-}
 module SystemDELogicalCallbacksProvider
   ( Nat(..), callback, partial, atZero, atLexical, atSuccessor, ignoreCallback, atProgrammatic

@@ -1,4 +1,4 @@
-{-# LANGUAGE DataKinds, DependentTypes, LogicalEquality, GADTs, RankNTypes #-}
+{-# LANGUAGE DataKinds, DependentTypes, LogicalTypes, GADTs, RankNTypes #-}
 {-# LANGUAGE ScopedTypeVariables, TypeApplications, TypeOperators #-}
 module Sample.CallbackProof (withProof) where
 

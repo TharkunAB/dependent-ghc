@@ -45,8 +45,8 @@ reject() {
     fi
 }
 
-sed 's/DependentTypes, LogicalEquality/DependentTypes/' "$fixtures/TreeMirrorSize.hs" > TreeMirrorSize.hs
-reject TreeMirrorSize 'requires LogicalEquality'
+sed 's/DependentTypes, LogicalTypes/DependentTypes/' "$fixtures/TreeMirrorSize.hs" > TreeMirrorSize.hs
+reject TreeMirrorSize 'requires LogicalTypes'
 sed 's/plusZero Z = Refl/plusZero Z = undefined/' "$fixtures/TreeMirrorSize.hs" > TreeMirrorSize.hs
 reject TreeMirrorSize 'branching proof and its calls must pass the built-in totality check'
 

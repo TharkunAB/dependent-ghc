@@ -1,4 +1,4 @@
-{-# LANGUAGE DependentTypes, LogicalEquality #-}
+{-# LANGUAGE DependentTypes, LogicalTypes #-}
 {-# OPTIONS_GHC -fchecked-native-nat-transport #-}
 module TreeMirrorSize (mirrorSize) where
 

@@ -1001,7 +1001,7 @@ rnPiModifier env mod@(L loc (HsModifier tok (L ty_loc (HsTyVar _ NotPromoted (L 
       "L" -> Just (mkTcOcc "Logical")
       "P" -> Just (mkTcOcc "Programmatic")
       _   -> Nothing
-  = do { mode_names <- xoptM LangExt.LogicalEquality <||> xoptM LangExt.DependentTypes
+  = do { mode_names <- xoptM LangExt.LogicalTypes <||> xoptM LangExt.DependentTypes
        ; modifiers <- xoptM LangExt.Modifiers
        ; if not (mode_names && modifiers) then rnModifier env mod else do
        { local <- getLocalRdrEnv
@@ -1026,7 +1026,7 @@ when compiling its defining module. The public aliases in base can also
 be used with an ordinary explicit import.
 
 The fallback also resolves these annotations under DependentTypes alone.
-This lets the typechecker diagnose the missing LogicalEquality extension.
+This lets the typechecker diagnose the missing LogicalTypes extension.
 -}
 
 rnModifierAndWarn :: RnTyKiEnv -> LHsModifier GhcPs -> RnM (LHsModifier GhcRn, FreeNames)

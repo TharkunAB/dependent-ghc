@@ -76,8 +76,8 @@ checkNativeDefinition env summary = do
         [Opt_DeferTypeErrors, Opt_DeferTypedHoles, Opt_DeferOutOfScopeVariables]
       unsupported = any (`xopt` flags)
         [LangExt.TemplateHaskell, LangExt.TemplateHaskellQuotes, LangExt.QuasiQuotes, LangExt.Strict]
-  unless (xopt LangExt.LogicalEquality flags) $
-    reject "reflectEq requires LogicalEquality"
+  unless (xopt LangExt.LogicalTypes flags) $
+    reject "reflectEq requires LogicalTypes"
   unless (ms_hsc_src summary == HsSrcFile && not deferred && not unsupported
           && not (hasNonHoleFitPlugins source_env)) $
     reject "expected ordinary source without deferred checks, plugins, TH, or Strict"

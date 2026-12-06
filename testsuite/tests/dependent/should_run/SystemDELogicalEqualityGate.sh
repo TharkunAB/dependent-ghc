@@ -7,9 +7,9 @@ provider=SystemDELogicalEqualityGateProvider
 client=SystemDELogicalEqualityGate
 flags=(-B"$libdir" -v0 -fforce-recomp -package-env - -no-user-package-db
        -XGHC2024 -fdiagnostics-color=never -O2 -dcore-lint -dstg-lint)
-ordinary=(-XNoDependentTypes -XNoLogicalEquality)
-dependent_only=(-XDependentTypes -XNoLogicalEquality)
-logical_only=(-XNoDependentTypes -XLogicalEquality)
+ordinary=(-XNoDependentTypes -XNoLogicalTypes)
+dependent_only=(-XDependentTypes -XNoLogicalTypes)
+logical_only=(-XNoDependentTypes -XLogicalTypes)
 
 mkdir -p provider interfaces client
 cp "$provider.hs" provider/
@@ -80,4 +80,4 @@ import Data.Proxy (Proxy(..))
 result :: foreach (b %L :: Bool) -> Proxy b
 result _ = Proxy
 HASKELL
-"$ghc" "${flags[@]}" -XDependentTypes -XLogicalEquality -fno-code -c Reject.hs
+"$ghc" "${flags[@]}" -XDependentTypes -XLogicalTypes -fno-code -c Reject.hs

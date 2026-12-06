@@ -6,7 +6,7 @@ Logical equality for Haskell
 .. sectnum::
 .. contents::
 
-Introduce ``-XLogicalEquality``. A library can require a *logical* argument,
+Introduce ``-XLogicalTypes``. A library can require a *logical* argument,
 one for which the caller supplies a logical typing derivation. For a
 structural value such as a natural or tree, the derivation establishes
 finiteness.
@@ -199,7 +199,7 @@ not evaluate that expression.
 Source syntax and scope
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-1. ``LogicalEquality`` implies ``Modifiers``. It is independent of
+1. ``LogicalTypes`` implies ``Modifiers``. It is independent of
    ``DependentTypes``, ``LinearTypes``, and ``UnsaturatedTypeFamilies``.
    Existing requirements on ``forall``, ``foreach``, type applications, and
    the syntax of a type continue to apply.
@@ -333,7 +333,7 @@ Examples
 
 A provider uses only the new extension::
 
-    {-# LANGUAGE LogicalEquality #-}
+    {-# LANGUAGE LogicalTypes #-}
     module Truth (truth) where
 
     truth :: Bool %L -> Bool
@@ -375,8 +375,8 @@ Target example: zero-bounds-check, zero-copy mutable arrays
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The example below illustrates the target language combining
-``-XDependentTypes``, ``-XLinearTypes``, and ``-XLogicalTypes`` (the planned
-name for ``-XLogicalEquality``). Erased logical value proofs (``%0 %L``) and
+``-XDependentTypes``, ``-XLinearTypes``, and ``-XLogicalTypes``. Erased
+logical value proofs (``%0 %L``) and
 linear-mode combinations (``%1`` alongside ``%L``) remain target stages beyond
 the current ``Many``-multiplicity prototype::
 
@@ -490,7 +490,7 @@ Backward Compatibility
 The default arrow remains programmatic. Existing ``%1`` and matchability
 annotations keep their meanings. The extension adds no Haskell-wide
 termination check. Early users of the fork who wrote a mode or invoked
-``reflectEq`` under ``DependentTypes`` must add ``LogicalEquality``. A module
+``reflectEq`` under ``DependentTypes`` must add ``LogicalTypes``. A module
 that only consumes an exported theorem can keep its language settings.
 A compiler upgrading the modal Core/interface representation must rebuild
 libraries whose interfaces use that representation.

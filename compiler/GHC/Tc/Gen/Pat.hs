@@ -236,7 +236,7 @@ tcMatchPatsWithColHook match_ctxt col_hook pats pat_tys thing_inside
                , LamAlt LamSingle <- match_ctxt
                , isTcTyVar tv, isSkolemTyVar tv
                , Just name <- plainTypePatBinder tp
-               = do { enabled <- xoptM LangExt.LogicalEquality
+               = do { enabled <- xoptM LangExt.LogicalTypes
                     ; if enabled
                       then tcExtendNameTyVarEnv [(name, tv)] (loop col pats pat_tys)
                       else loop col all_pats pat_tys }

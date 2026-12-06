@@ -7,7 +7,7 @@ libdir=$2
 reject() {
     local signature=$1 code=$2 modifier=$3 column
     cat > ModeDiagnostic.hs <<EOF
-{-# LANGUAGE DependentTypes, LogicalEquality, LinearTypes #-}
+{-# LANGUAGE DependentTypes, LogicalTypes, LinearTypes #-}
 module ModeDiagnostic where
 import qualified GHC.TerminationMode as Mode
 import qualified GHC.Types as Mult

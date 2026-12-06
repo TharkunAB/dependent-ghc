@@ -452,13 +452,13 @@ Proposal #378 does not discuss this topic.
 
 ### E5. Logical equality and dependent binders
 
-**Sources.** The [LogicalEquality proposal](specs/logical-equality.rst) gives
+**Sources.** The [LogicalTypes proposal](specs/logical-equality.rst) gives
 the language and library specifications. Liu and Weirich distinguish
 logical arguments from programmatic
 arguments in [System DE](https://doi.org/10.1145/3607852). Proposal #378
 describes dependent types. It leaves equality reflection open.
 
-**Resolution.** Enable `LogicalEquality` to write a termination mode or to
+**Resolution.** Enable `LogicalTypes` to write a termination mode or to
 call `GHC.TerminationMode.reflectEq`. The extension implies `Modifiers`.
 An ordinary arrow such as `Bool %L -> Bool` can use this extension alone.
 A retained binder such as `foreach (t %L :: Tree Bool) -> ...` needs

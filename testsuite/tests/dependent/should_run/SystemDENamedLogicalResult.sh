@@ -69,7 +69,7 @@ for opt in O0 O2; do
         recomp_flags=(-B"$libdir" -package-env - -no-user-package-db
                       -fdiagnostics-color=never -dcore-lint -dstg-lint)
         cat > RecompProvider.hs <<'EOF'
-{-# LANGUAGE DependentTypes, LogicalEquality #-}
+{-# LANGUAGE DependentTypes, LogicalTypes #-}
 module RecompProvider (Nat(..), isZero, copy(..)) where
 
 import GHC.TerminationMode (L)
@@ -99,7 +99,7 @@ EOF
 
         sleep 2
         cat > RecompProvider.hs <<'EOF'
-{-# LANGUAGE DependentTypes, LogicalEquality #-}
+{-# LANGUAGE DependentTypes, LogicalTypes #-}
 module RecompProvider (Nat(..), isZero, copy(..)) where
 
 import GHC.TerminationMode (L)
@@ -126,7 +126,7 @@ EOF
 
         sleep 2
         cat > RecompProvider.hs <<'EOF'
-{-# LANGUAGE DependentTypes, LogicalEquality #-}
+{-# LANGUAGE DependentTypes, LogicalTypes #-}
 module RecompProvider (Nat(..), isZero, copy(..)) where
 
 import GHC.TerminationMode (L)
