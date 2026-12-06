@@ -45,7 +45,7 @@ import GHC.Tc.Errors.Ppr
 import GHC.Tc.Utils.Monad
 import GHC.Tc.Solver ( simplifyTopWanteds, solveEqualities, tcRewriteFamilyAxioms )
 import GHC.Tc.Solver.Monad ( bumpReductionDepthTcM, matchFamTcM, runTcS, runTcSEqualities )
-import GHC.Tc.Solver.Rewrite ( rewriteType, rewriteTyConAppArgsNom )
+import GHC.Tc.Solver.Rewrite ( rewrite, rewriteType, rewriteTyConAppArgsNom )
 import GHC.Tc.Solver.Solve ( solveSimpleGivens )
 import GHC.Tc.Validity ( checkConstrainedSignature )
 import GHC.Tc.Utils.Unify
@@ -60,7 +60,7 @@ import GHC.Tc.Utils.Concrete  ( unifyConcrete, idConcreteTvs )
 import GHC.Tc.Utils.TcMType
 import GHC.Tc.Types.Evidence
 import GHC.Tc.Types.Constraint (WantedConstraints(wc_simple, wc_impl), emptyWC, andWC, isEmptyWC, CtEvidence(CtWanted), TcEvDest(EvVarDest),
-                                ctPred, ctEvLoc, ctEvEvId, mkGivens, mkWantedCt,
+                                ctEvidence, ctPred, ctEvLoc, ctEvEvId, mkGivens, mkWantedCt,
                                 mkNonCanonical, DelayedError(DE_SourceMethod), mkExpectedSourceDFun, Implication(..))
 import GHC.Tc.Types.CtLoc ( CtLoc, ctLocEnv, ctLocLevel, mkGivenLoc )
 import GHC.Tc.Types.ErrCtxt ( FunAppCtxtFunArg(..), ReportRedundantConstraints(NoRRC) )
@@ -71,7 +71,7 @@ import GHC.Tc.Zonk.TcType
 
 import GHC.Core.Class ( Class, classTyVars )
 import GHC.Core.ConLike ( ConLike(..) )
-import GHC.Core.DataCon ( DataCon, dataConConcreteTyVars, dataConFieldLabels, dataConFullSig, dataConName, isNewDataCon, dataConOrigArgTys, dataConOrigResTy, dataConSourceArity, dataConHasRetainedResult, dataConRepArgBinders, dataConTeleBndrs, dataConTyCon, dataConUnivTyVars, dataConUserTyVarBinders, dataConUserTyVars, dataConWorkId, dataConWrapId, promotedDataConMatchabilityArity )
+import GHC.Core.DataCon ( DataCon, dataConConcreteTyVars, dataConFieldLabels, dataConFullSig, dataConHasLateEvidence, dataConName, isNewDataCon, dataConOrigArgTys, dataConOrigResTy, dataConSourceArity, dataConHasRetainedResult, dataConRepArgBinders, dataConTeleBndrs, dataConTyCon, dataConUnivTyVars, dataConUserTyVarBinders, dataConUserTyVars, dataConWorkId, dataConWrapId, dataConWrapId_maybe, promotedDataConMatchabilityArity )
 import qualified GHC.Core as Core
 import GHC.Core.Dependent ( hasNativeDependentExpr, hasScopedDictionaryType
                           , supportsQuickLookType )
@@ -106,7 +106,7 @@ import GHC.Types.Basic ( RecFlag(NonRecursive), TypeOrKind(TypeLevel), intGtLimi
                        , Origin(Generated), GenReason(OtherExpansion), DoPmc(SkipPmc) )
 import GHC.Types.TypeEnv ( lookupTypeEnv )
 import GHC.Types.Var
-import GHC.Types.Id ( idDetails, idName, idType, isRecordSelector, isWithheldBodyId, mkLocalId, isClassOpId_maybe, isDFunId, realIdUnfolding, recordSelectorTyCon_maybe, setInlinePragma, sourceTableId_maybe, sourceMethodTarget_maybe, sourceLiteralCons_maybe )
+import GHC.Types.Id ( idDetails, idName, idType, isDataConWorkId_maybe, isDataConWrapId_maybe, isRecordSelector, isWithheldBodyId, mkLocalId, isClassOpId_maybe, isDFunId, realIdUnfolding, recordSelectorTyCon_maybe, setInlinePragma, sourceTableId_maybe, sourceMethodTarget_maybe, sourceLiteralCons_maybe )
 import GHC.Types.InlinePragma ( neverInlinePragma )
 import GHC.Types.Id.Info ( IdDetails(UninterpTableId, VanillaId, WithheldBodyId), RecSelParent(RecSelData) )
 import GHC.Types.FieldLabel ( FieldLabel(flSelector) )
@@ -2587,7 +2587,7 @@ tcRetainedConstructorArgTypeWith view mb_exp = collect []
                      guard valid
                      return res_ty
                 | null (dataConRepArgBinders dc)
-                  || (Core.isNativeOpaqueOrdinaryCon dc && null (dataConTeleBndrs dc))
+                  || Core.isNativeOpaqueOrdinaryCon dc
                 , let (_, _, _, theta, _, _) = dataConFullSig dc
                       raw_tvs = dataConUserTyVars dc
                       raw_fields = dataConOrigArgTys dc
@@ -2615,6 +2615,7 @@ tcRetainedConstructorArgTypeWith view mb_exp = collect []
                            , let res_ty = substTyWith tvs choices result
                            , isJust (nativeIndexDataConTyArgs res_ty dc)
                              || isJust (Core.nativeIndexedConArgs dc choices)
+                             || (Core.isNativeOpaqueOrdinaryCon dc && not (null (dataConTeleBndrs dc)))
                            , isRetainedValueType res_ty && noQuickLookVars res_ty
                            -> do { valid <- tcRetainedInstScope [res_ty]
                                  ; return (if valid then Just res_ty else Nothing) }
@@ -2651,7 +2652,6 @@ tcRetainedConstructorArgTypeWith view mb_exp = collect []
                            && let mult = scaledMult (last raw_fields)
                               in isOneTy mult || isManyTy mult)))
                   || (Core.isNativeOpaqueOrdinaryCon dc
-                      && null (dataConTeleBndrs dc)
                       && raw_fields `equalLength` args)
                 -> do { (clone_s, tvs) <- clone_tvs
                           (Subst.mkEmptySubst (mkInScopeSet (mkVarSet raw_tvs))) raw_tvs
@@ -2674,6 +2674,7 @@ tcRetainedConstructorArgTypeWith view mb_exp = collect []
                                   ty     = substTyWith tvs choices target
                             , isJust (nativeIndexDataConTyArgs res_ty dc)
                               || isJust (Core.nativeIndexedConArgs dc choices)
+                              || (Core.isNativeOpaqueOrdinaryCon dc && not (null (dataConTeleBndrs dc)))
                             , isRetainedValueType ty && noQuickLookVars ty
                             -> do { valid <- tcRetainedInstScope [ty]
                                   ; return (if valid then Just ty else Nothing) }
@@ -5241,7 +5242,7 @@ tcExprToRetainedCore mode0 lexpr0 = runMaybeT (go mode0 lexpr0)
       return (Core.App body (Core.Type ty'))
     apply_wrap RCM_RetainedArg (WpEvApp (EvExpr (Core.Coercion co))) body = do
       co' <- liftMaybeT (liftZonkM (zonkCo co))
-      guard (not (hasCoercionHole (CoercionTy co')))
+      guard (coercionRole co' == Nominal || not (hasCoercionHole (CoercionTy co')))
       return (Core.App body (Core.Coercion co'))
     apply_wrap RCM_RetainedArg (WpCast co) body = do
       co' <- liftMaybeT (liftZonkM (mapNativeIndexCastCoM zonkCo co))
@@ -7226,14 +7227,17 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
           (resolve_expr env m_here expected later)
           (resolve env ManyTy)
           expected original
-      case Core.splitNativeIndexedConApp core of
-        Just _ | let actual = exprType core, not (actual `tcEqType` expected) -> do
-          co <- unifyType Nothing actual expected
-          co' <- liftZonkM (zonkCo co)
-          if isReflCo co'
-            then return result
-            else return (Core.Cast core (SubCo co'), mkLHsWrap (WpCast (SubCo co')) checked_tc)
-        _ -> return result
+      if isJust (Core.splitNativeIndexedConApp core)
+         || isJust (Core.splitNativeRetainedConApp core)
+        then let actual = exprType core
+             in if actual `tcEqType` expected
+                  then return result
+                  else do
+                    co' <- solve_nom_eq (getLoc original) actual expected
+                    if isReflCo co'
+                      then return result
+                      else return (Core.Cast core (SubCo co'), mkLHsWrap (WpCast (SubCo co')) checked_tc)
+        else return result
 
     resolve_expr :: NameEnv Id -> Mult -> Type -> [LHsExpr GhcRn] -> LHsExpr GhcRn
                  -> TcM (Core.CoreExpr, LHsExpr GhcTc)
@@ -7573,6 +7577,17 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
                 pure dom'
           | otherwise = pure dom
 
+        indexed domain
+          | Core.isNativeIndexedRetainedCon dc, dataConHasLateEvidence dc = do
+              let univ_tvs = dataConUnivTyVars dc
+                  user_tvs = dataConUserTyVars dc
+              return $ case tcSplitTyConApp_maybe domain of
+                Just (tc, dom_args)
+                  | tc == dataConTyCon dc, dom_args `equalLength` univ_tvs
+                  , Just user_tys <- traverse (`lookup` zip univ_tvs dom_args) user_tvs ->
+                      let builder = fromMaybe (dataConWorkId dc) (dataConWrapId_maybe dc)
+                      in Just (Core.mkTyApps (Core.Var builder) user_tys, user_tys)
+                _ -> Nothing
         indexed domain = do
           let tvs = dataConUserTyVars dc
               orig_fields = dataConOrigArgTys dc
@@ -7796,8 +7811,8 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
            ; case Core.retainedArgIndex core_arg of
                Just index | typeKind index `tcEqType` dom' ->
                  let res_ty = applyTypeToArgs fun_ty' [core_arg]
-                 in return (Core.App core_fun core_arg,
-                            L app_loc (XExpr (RetainedAppTc DepFunVisible res_ty fun_tc arg_tc)))
+                 in discharge_tele_eqs app_loc (Core.App core_fun core_arg)
+                      (L app_loc (XExpr (RetainedAppTc DepFunVisible res_ty fun_tc arg_tc)))
                _ -> setSrcSpanA (getLoc arg) unsupported }
       | otherwise = apply_ordinary env m_here app_loc core_fun fun_tc arg
 
@@ -7838,8 +7853,87 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
             -> setSrcSpanA (getLoc arg) $
                  failWithTc (TcRnRetainedQuantificationError
                    (RetainedIndexArgumentCast (varType actual) (coercionRKind co)))
-          _ -> return (app_core, app_tc)
+          _ -> discharge_tele_eqs app_loc app_core app_tc
       _ -> unsupported
+
+    is_retained_con_head :: Core.CoreExpr -> Bool
+    is_retained_con_head e = case Core.collectArgs e of
+      (Core.Var v, _)
+        | Just dc <- isDataConWrapId_maybe v -> Core.isNativeIndexedRetainedCon dc
+        | Just dc <- isDataConWorkId_maybe v -> Core.isNativeIndexedRetainedCon dc
+      _ -> False
+
+    -- Discharge post-field nominal equality constraints on retained constructor
+    -- applications immediately after the fields they depend on.
+    discharge_tele_eqs :: SrcSpanAnnA -> Core.CoreExpr -> LHsExpr GhcTc
+                       -> TcM (Core.CoreExpr, LHsExpr GhcTc)
+    discharge_tele_eqs loc core_e tc_e
+      | is_retained_con_head core_e
+      , Just (af, _, _, pred_ty, _) <- splitFunTy_maybe (exprType core_e)
+      , isInvisibleFunArg af
+      , Just (Nominal, t1, t2) <- getEqPredTys_maybe pred_ty
+      = do { co <- solve_nom_eq loc t1 t2
+           ; core_e' <- if anyFreeVarsOfType flexible pred_ty
+                          then zonk_core_args core_e
+                          else pure core_e
+           ; let next_core = Core.App core_e' (Core.Coercion co)
+                 next_tc   = mkLHsWrap (WpEvApp (EvExpr (Core.Coercion co))) tc_e
+           ; discharge_tele_eqs loc next_core next_tc }
+      | otherwise = return (core_e, tc_e)
+
+    zonk_core_args :: Core.CoreExpr -> TcM Core.CoreExpr
+    zonk_core_args (Core.App f (Core.Type ty)) =
+      Core.App <$> zonk_core_args f <*> (Core.Type <$> liftZonkM (zonkTcType ty))
+    zonk_core_args (Core.App f (Core.Coercion co)) =
+      Core.App <$> zonk_core_args f <*> (Core.Coercion <$> liftZonkM (zonkCo co))
+    zonk_core_args (Core.App f a) = Core.App <$> zonk_core_args f <*> pure a
+    zonk_core_args e = pure e
+
+    solve_nom_eq :: SrcSpanAnnA -> Type -> Type -> TcM CoercionN
+    solve_nom_eq loc t1 t2
+      | t1 `tcEqType` t2 = return (mkNomReflCo t1)
+      | otherwise = do
+          loc_ct <- getCtLocM (lexprCtOrigin arg0) (Just TypeLevel)
+          Reduction c1 nf1 <- if isTyFamFree t1
+                              then pure (mkReduction (mkNomReflCo t1) t1)
+                              else tcRewriteFamilyAxioms loc_ct t1
+          Reduction c2 nf2 <- if isTyFamFree t2
+                              then pure (mkReduction (mkNomReflCo t2) t2)
+                              else tcRewriteFamilyAxioms loc_ct t2
+          if nf1 `tcEqType` nf2
+            then return (c1 `mkTransCo` mkSymCo c2)
+            else do
+              givens <- filter (\g -> isCoVar g && nominalBranchEquality (varType g))
+                        <$> getLexicalGivens
+              mb_given_co <- case givens of
+                [] -> return Nothing
+                _  -> do
+                  let given_loc = mkGivenLoc (ctLocLevel loc_ct) (getSkolemInfo unkSkol) (ctLocEnv loc_ct)
+                      ev_givens = mkGivens given_loc givens
+                  case ev_givens of
+                    ev1 : _ -> do
+                      ((Reduction g1 r1, rws1), (Reduction g2 r2, rws2)) <- fmap fst $ runTcS $ do
+                        solveSimpleGivens ev_givens
+                        p1 <- rewrite (ctEvidence ev1) nf1
+                        p2 <- rewrite (ctEvidence ev1) nf2
+                        return (p1, p2)
+                      if r1 `tcEqType` r2
+                         && isEmptyCoHoleSet rws1 && isEmptyCoHoleSet rws2
+                         && not (hasCoercionHole (CoercionTy g1))
+                         && not (hasCoercionHole (CoercionTy g2))
+                        then return (Just (c1 `mkTransCo` g1 `mkTransCo` mkSymCo g2 `mkTransCo` mkSymCo c2))
+                        else return Nothing
+                    [] -> return Nothing
+              case mb_given_co of
+                Just co -> return co
+                Nothing -> setSrcSpanA loc $ do
+                  if anyFreeVarsOfType flexible nf1 || anyFreeVarsOfType flexible nf2
+                    then do
+                      co_nf <- unifyType Nothing nf1 nf2
+                      liftZonkM (zonkCo (c1 `mkTransCo` co_nf `mkTransCo` mkSymCo c2))
+                    else do
+                      co <- unifyType Nothing t1 t2
+                      liftZonkM (zonkCo co)
 
     unsupported :: TcM a
     unsupported = failWithTc (TcRnRetainedQuantificationError RetainedIndexExpression)
@@ -7889,17 +7983,20 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
                 pure (tys ++ [choice'], body')
             | otherwise = unsupported
       (written_tys, rem_sig) <- foldM step ([], con_sigma) ty_args
-      (con_core, _) <- constructor cloc expected later dc
       let (rem_bndrs, _) = tcSplitForAllInvisTyVars rem_sig
       if null rem_bndrs
         then do
           let base_con = L cloc (XExpr (ConLikeTc (RealDataCon dc)))
               vta_tc   = foldl' (\acc (ty, hs_wc) -> L loc (HsAppType ty acc hs_wc))
                                 base_con (zip written_tys ty_args)
+          con_core <- if Core.isNativeIndexedRetainedCon dc && dataConHasLateEvidence dc
+                        then let builder = fromMaybe (dataConWorkId dc) (dataConWrapId_maybe dc)
+                             in pure (Core.mkTyApps (Core.Var builder) written_tys)
+                        else fst <$> constructor cloc expected later dc
           return (con_core, vta_tc)
         else do
           -- Fall back to full constructor wrapper when remaining type variables exist
-          (_, full_tc) <- constructor loc expected later dc
+          (con_core, full_tc) <- constructor loc expected later dc
           return (con_core, full_tc)
 
 -- | Split a written source head into its name and visible type arguments.

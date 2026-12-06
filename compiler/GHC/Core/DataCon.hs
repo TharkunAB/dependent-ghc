@@ -4025,12 +4025,13 @@ when every constructor of the datatype satisfies 'isNativeOpaquePlainCon',
 EqSpec sibling, and 'IfaceIndexedFieldsAltWithProof' for retained-EqSpec
 constructors), so the interface binary format does not change.
 
-Two predicates keep their old answers. 'isNativeIndexedGadtFieldDomain'
-rejects a type with a retained constructor, so such a type does not become
-the domain of a retained field. 'nativeIndexedOperandSignature_maybe' still
-requires @dataConRepArity == length eqs + length fields@, excluding
-post-field telescope constructors from retained call arguments until
-CorePrep supports lifting coercions across them.
+'isNativeIndexedGadtFieldDomain' still rejects a type with a retained
+constructor, so such a type does not become the domain of a retained field.
+Saturated applications of constructors that satisfy 'isNativeIndexedRetainedCon'
+are admitted as retained call arguments via 'splitNativeRetainedConApp' in
+"GHC.Core", 'nameNativeRetainedConFields' in "GHC.CoreToStg.Prep", and
+'tcCheckRetainedScalarArgM' in "GHC.Tc.Gen.App". Interfaces encode them with
+the existing 'IfaceGeneralIndexedCon' tag.
 
 Retained constructors with late type binders, class-dictionary constraints,
 existentials, heterogeneous transported result proofs, or strict, unpacked,

@@ -910,3 +910,10 @@ test('NativeOpenIndexedAppendNoRulesO2',
      [only_ways(['normal']),
       extra_files(['../should_run/PackedVecLibrary.hs', 'NativeOpenIndexedAppendNoRules.hs'])],
      multimod_compile, ['NativeOpenIndexedAppendNoRules', '-v0 -O2 -fenable-rewrite-rules -fwrite-source-equations -dcore-lint'])
+test('RetainedSortedConArg',
+     [extra_files(['RetainedSortedRefineLib.hs', 'RetainedSortedRefine.hs'])],
+     multimod_compile, ['RetainedSortedConArg', '-v0 -O0 -dcore-lint -dstg-lint'])
+test('RetainedSortedConArgO2',
+     [only_ways(['normal']),
+      extra_files(['RetainedSortedRefineLib.hs', 'RetainedSortedRefine.hs', 'RetainedSortedConArg.hs'])],
+     multimod_compile, ['RetainedSortedConArg', '-v0 -O2 -dcore-lint -dstg-lint'])

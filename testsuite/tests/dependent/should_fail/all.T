@@ -1243,3 +1243,6 @@ test('TotalityDictFootprintsFail',
      [only_ways(['normal']), extra_files(['TotalityDictFootprintsFailProv.hs'])],
      multimod_compile_fail, ['TotalityDictFootprintsFail', '-v0 -O0 -fwrite-interface -fwrite-totality'])
 test('RetainedConResultIndexBad', [only_ways(['normal'])], compile_fail, [''])
+test('RetainedSortedConArgFail',
+     [extra_files(['../should_compile/RetainedSortedRefineLib.hs'])],
+     multimod_compile_fail, ['RetainedSortedConArgFail', '-v0 -dcore-lint'])
