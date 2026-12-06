@@ -1251,3 +1251,7 @@ test('GadtListLitBuildRuleClientFail',
       extra_files(['../should_compile/GadtListLitO1CertLateLib.hs'])],
      multimod_compile_fail, ['GadtListLitBuildRuleClientFail', '-v0 -O1'])
 test('NativeLocalListLitRecRuleFail', normal, compile_fail, ['-O1 -fenable-rewrite-rules'])
+test('PublicTableBootImportFail',
+     [only_ways(['normal']),
+      extra_files(['PublicTableBootImportFailBoot.hs-boot', 'PublicTableBootImportFailBoot.hs', 'PublicTableBootImportFailMid.hs', 'PublicTableBootImportFail.hs'])],
+     multimod_compile_fail, ['PublicTableBootImportFail', '-v0 -O0'])

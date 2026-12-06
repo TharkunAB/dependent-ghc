@@ -6505,6 +6505,11 @@ export list says, and an imported type whose name comes from a non-boot
 import, also when the import does not bring all its constructors into
 scope. publicCaseType and visibleCaseType check only the name of the type.
 
+publicTableTypes checks only the published table itself and its local
+callee tables. An imported callee table already passed publicTableTypes in
+its defining module, so a caller module does not have to import datatypes
+that appear only inside that imported callee table.
+
 A callee table is different. The interface contains the table of an
 exported function only, so a published equation must not call the table
 of a function that the module does not export. unexportedLargeElimCallees
@@ -7783,12 +7788,21 @@ sourceTableTyCons local final_exports raw_binds = do
     snd <$> foldM stepScc (struct_names, structural) sccs
 
 -- | Check that every promoted datatype mentioned in a published source table
--- is publicly visible and not from an hs-boot module.
+-- and its local callee tables is publicly visible and not from an hs-boot
+-- module.
 -- See Note [Export lists and published tables].
 publicTableTypes :: TcGblEnv -> TyCon -> Bool
 publicTableTypes env table =
-  let tables = sourceTableWithCallees table; rdr_env = tcg_rdr_env env; imported = ordinaryImport rdr_env
-      not_boot n | nameModule_maybe n == Just (tcg_semantic_mod env) = True
+  let here = Just (tcg_semantic_mod env)
+      is_local t = t == table || nameModule_maybe (tyConName t) == here
+      tables = go emptyUniqSet [table]
+        where
+          go _ [] = []
+          go seen (t : ts)
+            | t `elementOfUniqSet` seen || not (is_local t) = go seen ts
+            | otherwise = t : go (addOneToUniqSet seen t) (fromMaybe [] (sourceTableCallees t) ++ ts)
+      rdr_env = tcg_rdr_env env; imported = ordinaryImport rdr_env
+      not_boot n | nameModule_maybe n == here = True
                  | Just gre <- lookupGRE_Name rdr_env n = nonBootGRE gre
                  | otherwise = True
       builtin tc = tc == listTyCon || isBoxedTupleTyCon tc || isKindTyCon tc

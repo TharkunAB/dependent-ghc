@@ -994,3 +994,11 @@ test('NativeLocalListLitRecRules', normal, compile, ['-O1 -fenable-rewrite-rules
 test('NativeLocalListLitRecRulesO2',
      [only_ways(['normal']), extra_files(['NativeLocalListLitRecRules.hs'])],
      multimod_compile, ['NativeLocalListLitRecRules', '-v0 -O2 -fenable-rewrite-rules -dcore-lint -dstg-lint'])
+test('PublicTableTransitive',
+     [only_ways(['normal']),
+      extra_files(['PublicTableTransitiveInternal.hs', 'PublicTableTransitiveMid.hs', 'PublicTableTransitiveWrap.hs', 'PublicTableTransitive.hs'])],
+     multimod_compile, ['PublicTableTransitive', '-v0 -O0 -Werror -dcore-lint -dstg-lint'])
+test('PublicTableTransitiveO2',
+     [only_ways(['normal']),
+      extra_files(['PublicTableTransitiveInternal.hs', 'PublicTableTransitiveMid.hs', 'PublicTableTransitiveWrap.hs', 'PublicTableTransitive.hs'])],
+     multimod_compile, ['PublicTableTransitive', '-v0 -O2 -Werror -dcore-lint -dstg-lint'])
