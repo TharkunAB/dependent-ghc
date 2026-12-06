@@ -369,7 +369,7 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     class domain cannot be abstracted over the index;
   - a dependent sum whose captured variables include a coercion variable, a
     duplicate name, or a binder of a non-lifted or leaked kind
-    (`RetainedSumContext`; not reproduced at a08c651436, needs a program).
+    (`RetainedSumContext`; not currently reproduced).
     A dependent sum works in a function signature, a constructor field, a
     `let` signature, a class method signature, a closed type family
     equation and an expression annotation (test `DependentSumSites`);
@@ -405,8 +405,7 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     argument. A strict prefix pattern before a retained context is rejected
     when later value patterns follow (`RetainedContextPattern`). A result
     that needs a wrapper after the patterns is rejected
-    (`RetainedResultWrapper`). Not reproduced at a08c651436; needs a
-    program.
+    (`RetainedResultWrapper`; not currently reproduced).
   - An expression signature inside a dependent case branch does not see the
     refinement of the scrutinee that it names. The same claim in the
     signature of a helper works. For example:
@@ -430,7 +429,7 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   - The pattern-match checker can report a missing alternative that the
     branch cannot reach, when a Given mentions a family call such as
     `plus n m` (`Note [Kind-dependent variables of a dependent case]` in
-    `GHC.Tc.Gen.Match`). Not reproduced at a08c651436; needs a program.
+    `GHC.Tc.Gen.Match`; not currently reproduced).
   - A record update is rejected for a field that a retained constructor and
     an ordinary constructor share (`RetainedRecordUpdate`). Not reproduced:
     GHC rejects the declaration of such a record first (see L10).
@@ -444,14 +443,13 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
 
 - **Limit:** these functions compile, but their calls stay opaque in types:
   - a match on a field whose index is computed, for example
-    `f (Con _ ANil)` with `Con :: foreach (k :: Nat) -> Args (arity k) n -> Tm n`;
-  - a function over a type whose constructors are all retained packages,
-    for example `big (MkR _ True) = Int` with
-    `MkR :: foreach (n :: Nat) -> Bool -> R`, and a function that builds
-    `MkD n (v :: Vec n Bool)` (test `RetainedConFlatFields`);
-  - an alias `g = f` that the simplifier creates at -O1;
-  - a constructor whose field kind has an unmatchable arrow, applied to a
-    promoted constructor with a matchable arrow, such as `FNode S FLeaf`;
+    `f (Con _ ANil)` with `Con :: foreach (k :: Nat) -> Args (arity k) n -> Tm n`
+    (explicit equality-binder telescopes, such as
+    `Con :: foreach (o :: Op) -> (s ~ sortOf o) => Args (arity o) -> Tm s`,
+    now build indexed source tables; see test `RetainedSortedDesc`);
+  - an alias `g = f` that the simplifier creates at `-O1` for a non-indexed
+    source table (late indexed source tables take desugared rows and preserve
+    aliases; see test `DesugaredRowsCse`);
   - a mutually recursive group in which one function needs a result-case
     continuation, and mutually recursive large eliminations;
   - a recursive local function, for example `sz n = go n where go (S m) = S (go m)`
@@ -509,7 +507,6 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   - A call that needs closed execution is an error in a typed quotation
     (GHC-70565, "Closed calls in types are only supported outside quotations
     and splices"). The same call in a signature outside the quotation works.
-    Splices, hs-boot files and Backpack signatures have not been probed.
   - An imported function without a source table, such as `Data.Char.toUpper`,
     reduces only in a closed call. See L14.
   - With `ExplicitLevelImports`, GHC rejects a closed call of an imported
@@ -573,8 +570,7 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   and the JavaScript backend. Opaque call refinement is rejected under
   `-fhpc`, `-prof` or source notes. An `INLINE` or `INLINABLE` pragma whose
   template contains unsupported retained Core is an error (GHC-92256; the
-  check is in `GHC.HsToCore.Binds`; not reproduced at a08c651436, needs a
-  program).
+  check is in `GHC.HsToCore.Binds`; not currently reproduced).
 - **Where:** `GHC.Driver.Main.Hsc`, `GHC.Driver.Main.Compile` and
   `GHC.HsToCore.Binds`.
 - **Status:** Open (test `NativeUnsupportedOptionFail`).
@@ -644,10 +640,9 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   `-fwrite-totality` records the verdicts in the interface. A run over
   `dependent-libraries` at `-O1` finds 1442 of 2519 value bindings total.
   Every limit below gives the verdict that `-ddump-totality` shows for a
-  minimal program. All verdicts are the same at `-O0` and `-O1`, and the
-  frozen and the promoted compiler agree (except where a bullet says
-  otherwise). The limits C1, C10 and C11 are design items. The others are
-  open for a fix.
+  minimal program. All verdicts are the same at `-O0` and `-O1` (except
+  where a bullet says otherwise). The limits C1, C10 and C11 are design
+  items. The others are open for a fix.
 - **C1. An open type family in a field (design item).** An application of
   an open family, or of a closed family without equations, counts as an
   occurrence of every type constructor. The reason is sound: another module
@@ -839,7 +834,6 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     (its body is `unsatisfiable`), although GHC never selects the
     instance. The interface lists `dfun [unknown (calls-not-total)]`. No
     caller is affected.
-  - `stmRetry = retry` is `unknown` at `-O0` and `not total` at `-O1`. Both
-    compilers agree.
+  - `stmRetry = retry` is `unknown` at `-O0` and `not total` at `-O1`.
 - **Where:** `GHC.Tc.Gen.Totality`.
 - **Status:** Open.
