@@ -23,6 +23,7 @@ module GHC.Types.Totality
   , mergeDictFootprints
   , totalityCallbackSummary
   , totalityDictFootprint
+  , totalityInfoHasPendingBoot
   , totalityFunWithCallbackSummary
   , totalityFunWithSummaries
   , dfunFieldWholeVerdict
@@ -194,6 +195,20 @@ totalityDictFootprint :: TotalityInfo -> DictParamFootprint
 totalityDictFootprint (TotalityFunInfo _ _ fp) = fp
 totalityDictFootprint _                        = []
 
+-- | Return 'True' when a 'TotalityInfo' contains any 'VerdictTotalPendingBoot'.
+totalityInfoHasPendingBoot :: TotalityInfo -> Bool
+totalityInfoHasPendingBoot = \case
+  TotalityUnchecked       -> False
+  TotalityFun v           -> verdictHasPending v
+  TotalityDefault v _     -> verdictHasPending v
+  TotalityDFunInfo own fs -> verdictHasPending own || any fieldHasPending fs
+  where
+    verdictHasPending VerdictTotalPendingBoot{} = True
+    verdictHasPending _                         = False
+    fieldHasPending (DFunField v _)         = verdictHasPending v
+    fieldHasPending (DFunSuperField v fs _) = verdictHasPending v || any fieldHasPending fs
+    fieldHasPending (DFunParamField _ _)    = False
+
 -- | Record a callback summary for a verdict established by the built-in
 -- checker. Other verdicts and invalid slots leave only the verdict. The
 -- caller must establish the subterm property separately.
@@ -210,9 +225,10 @@ totalityFunWithSummaries verdict mb_summary fp =
         Just s | validCallbackSubtermSummary verdict s -> Just s
         _                                              -> Nothing
       fp' = case verdict of
-        VerdictTotal _         | validDictParamFootprint fp -> fp
-        VerdictTotalAssuming _ | validDictParamFootprint fp -> fp
-        _                                                   -> []
+        VerdictTotal _               | validDictParamFootprint fp -> fp
+        VerdictTotalAssuming _       | validDictParamFootprint fp -> fp
+        VerdictTotalPendingBoot {}   | validDictParamFootprint fp -> fp
+        _                                                         -> []
   in TotalityFunInfo verdict summary' fp'
 
 -- | Whole-field verdict of one dictionary-function field entry.
@@ -377,6 +393,13 @@ data TotalityVerdict
     -- ^ Proven total by GHC's built-in checker or a totality plugin.
   | VerdictTotalAssuming !TotalityAssumptions
     -- ^ Total assuming the recorded TERMINATING or TRUSTED pragmas.
+  | VerdictTotalPendingBoot !TotalityProvenance !TotalityAssumptions ![Name]
+    -- ^ Verified total (with the given provenance and pragma assumptions)
+    -- except for the non-empty, sorted, deduplicated list of external
+    -- @{-# SOURCE #-}@-imported (or transitive pending-boot) dependencies.
+    -- Downstream modules discharge these against the real @.hi@ interfaces
+    -- with an acyclic DFS.
+    -- See Note [Deferred boot-import totality verdicts] in GHC.Tc.Gen.Totality.
   | VerdictNotTotal !ReasonKind !(Maybe Name)
     -- ^ Definitely partial or refuted (unconditional bottom, explicit
     -- PARTIAL pragma, or refuted by a totality-checking plugin).
@@ -453,6 +476,15 @@ instance Outputable TotalityVerdict where
   ppr (VerdictTotal (PluginTotalityProv ps)) =
     text "total" <+> parens (text "plugin" <+> brackets (pprWithCommas text ps))
   ppr (VerdictTotalAssuming ta)   = text "total assuming" <+> pprTotalityAssumptions ppr ta
+  ppr (VerdictTotalPendingBoot prov ta bs) =
+    text "total pending boot"
+      <+> brackets (pprWithCommas ppr bs)
+      <> (case prov of
+            CoreTotalityProv      -> empty
+            PluginTotalityProv ps -> space <> parens (text "plugin" <+> brackets (pprWithCommas text ps)))
+      <> (if isEmptyTotalityAssumptions ta
+            then empty
+            else space <> text "assuming" <+> pprTotalityAssumptions ppr ta)
   ppr (VerdictNotTotal k culprit) = text "not total" <+> parens (ppr k <> maybe empty ((space <>) . ppr) culprit)
   ppr (VerdictUnknown k culprit)  = text "unknown" <+> parens (ppr k <> maybe empty ((space <>) . ppr) culprit)
 
@@ -504,10 +536,11 @@ instance NFData TotalityAssumptions where
   rnf (TotalityAssumptions a b) = rnf a `seq` rnf b
 
 instance NFData TotalityVerdict where
-  rnf (VerdictTotal p)            = rnf p
-  rnf (VerdictTotalAssuming ta)   = rnf ta
-  rnf (VerdictNotTotal k culprit) = k `seq` rnf culprit
-  rnf (VerdictUnknown k culprit)  = k `seq` rnf culprit
+  rnf (VerdictTotal p)                   = rnf p
+  rnf (VerdictTotalAssuming ta)          = rnf ta
+  rnf (VerdictTotalPendingBoot p ta bs)  = rnf p `seq` rnf ta `seq` rnf bs
+  rnf (VerdictNotTotal k culprit)        = k `seq` rnf culprit
+  rnf (VerdictUnknown k culprit)         = k `seq` rnf culprit
 
 instance Binary DictUsage where
   put_ bh DictWhole       = putByte bh 0
@@ -591,12 +624,30 @@ instance Binary TotalityVerdict where
   put_ bh (VerdictTotalAssuming ta)              = putByte bh 2 >> put_ bh ta
   put_ bh (VerdictTotal (PluginTotalityProv ps)) = putByte bh 3 >> put_ bh ps
   put_ bh (VerdictUnknown k culprit)             = putByte bh 4 >> put_ bh k >> put_ bh culprit
+  put_ bh (VerdictTotalPendingBoot prov ta bs)   =
+    putByte bh 5 >> put_ bh prov >> put_ bh ta >> put_ bh bs
   get bh = getByte bh >>= \case
     0 -> pure (VerdictTotal CoreTotalityProv)
     1 -> VerdictNotTotal <$> get bh <*> get bh
     2 -> VerdictTotalAssuming <$> get bh
     3 -> VerdictTotal . PluginTotalityProv <$> get bh
-    _ -> VerdictUnknown <$> get bh <*> get bh
+    4 -> VerdictUnknown <$> get bh <*> get bh
+    5 -> do
+      prov <- get bh
+      ta   <- get bh
+      bs   <- get bh
+      if null bs
+        then fail "Invalid empty pending boot totality verdict"
+        else pure (VerdictTotalPendingBoot prov ta bs)
+    _ -> fail "Invalid totality verdict tag"
+
+instance Binary TotalityProvenance where
+  put_ bh CoreTotalityProv        = putByte bh 0
+  put_ bh (PluginTotalityProv ps) = putByte bh 1 >> put_ bh ps
+  get bh = getByte bh >>= \case
+    0 -> pure CoreTotalityProv
+    1 -> PluginTotalityProv <$> get bh
+    _ -> fail "Invalid totality provenance tag"
 
 instance Binary ReasonKind where
   put_ bh k = putByte bh (fromIntegral (fromEnum k))

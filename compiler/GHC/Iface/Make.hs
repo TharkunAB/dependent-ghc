@@ -97,7 +97,7 @@ import GHC.Types.Name.Reader
 import GHC.Types.Name.Env
 import GHC.Types.Name.Set
 import GHC.Types.DefaultEnv ( ClassDefaults (..), DefaultEnv, defaultList )
-import GHC.Types.Totality ( DFunFieldTotality(..), TotalityInfo(..), TotalityVerdict(..), filterTotalityAssumptions )
+import GHC.Types.Totality ( DFunFieldTotality(..), ReasonKind(ReasonSourceImport), TotalityInfo(..), TotalityVerdict(..), filterTotalityAssumptions )
 import GHC.Types.Unique.DSet
 import GHC.Types.TypeEnv
 import GHC.Types.SourceFile
@@ -777,6 +777,12 @@ sanitizeIfaceDeclTotality write_totality semantic_mod local_occs _trusted_tcs de
     sanitize_verdict (VerdictTotal p) = VerdictTotal p
     sanitize_verdict (VerdictTotalAssuming ta) =
       VerdictTotalAssuming (filterTotalityAssumptions (not . drop_name) ta)
+    sanitize_verdict (VerdictTotalPendingBoot p ta bs) =
+      let ta' = filterTotalityAssumptions (not . drop_name) ta
+          bs' = filter (not . drop_name) bs
+      in case bs' of
+           [] -> VerdictUnknown ReasonSourceImport Nothing
+           _  -> VerdictTotalPendingBoot p ta' bs'
     sanitize_verdict (VerdictNotTotal k (Just n))
       | drop_name n = VerdictNotTotal k Nothing
     sanitize_verdict (VerdictUnknown k (Just n))

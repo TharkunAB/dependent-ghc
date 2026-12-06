@@ -1279,3 +1279,24 @@ test('TotalityTrustedModEmptyFail',
 test('TotalityTrustedNoDependentTypesFail',
      [only_ways(['normal'])],
      compile_fail, ['-Werror=unrecognised-pragmas'])
+test('TotalityBootCycleSelfFail',
+     [only_ways(['normal']),
+      extra_files(['TotalityBootCycleSelfFail.hs-boot', 'TotalityBootCycleSelfA.hs'])],
+     multimod_compile_fail, ['TotalityBootCycleSelfFail', '-v0 -O0 -fwrite-interface -fwrite-totality -Werror=non-total'])
+test('TotalityBootCycleCFail',
+     [only_ways(['normal']),
+      extra_files(['TotalityBootCycleB.hs-boot', 'TotalityBootCycleA.hs', 'TotalityBootCycleB.hs'])],
+     multimod_compile_fail, ['TotalityBootCycleCFail', '-v0 -O0 -fwrite-interface -fwrite-totality -Werror=non-total'])
+test('TotalityBootDoubleFail',
+     [only_ways(['normal']),
+      extra_files(['TotalityBootDoubleA.hs-boot', 'TotalityBootDoubleB.hs-boot',
+                   'TotalityBootDoubleA.hs', 'TotalityBootDoubleB.hs'])],
+     multimod_compile_fail, ['TotalityBootDoubleFail', '-v0 -O0 -fwrite-interface -fwrite-totality -Werror=non-total'])
+test('TotalityBootAssumeFail',
+     [only_ways(['normal']),
+      extra_files(['TotalityBootAssumeB.hs-boot', 'TotalityBootAssumeA.hs', 'TotalityBootAssumeB.hs'])],
+     multimod_compile_fail, ['TotalityBootAssumeFail', '-v0 -O0 -fwrite-interface -fwrite-totality -Werror=non-total'])
+test('TotalityBootAssumeWarnFail',
+     [only_ways(['normal']),
+      extra_files(['TotalityBootAssumeB.hs-boot', 'TotalityBootAssumeA.hs', 'TotalityBootAssumeB.hs'])],
+     multimod_compile_fail, ['TotalityBootAssumeWarnFail', '-v0 -O0 -fwrite-interface -fwrite-totality -Werror=non-total -Werror=totality-pragmas'])
