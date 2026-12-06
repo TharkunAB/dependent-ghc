@@ -6263,15 +6263,12 @@ checkRetainedConShape new_or_data telescope args res_ty
     plain_prefix PrefixConGADT{} = True
     plain_prefix _ = False
 
--- | A retained result permits outer universal quantifiers (implicit or
--- explicit) but no leading context or inner telescope before the fields.
--- Existential binders in an explicit outer @forall@ are rejected later by
--- 'checkValidDataCon'.
+-- | A retained result permits prefix GADT constructors with outer quantifiers,
+-- leading existentials, and leading contexts.
 retainedResultAllowed :: HsOuterSigTyVarBndrs GhcRn
                       -> [LHsGadtTelescope GhcRn] -> HsConDeclGADTDetails GhcRn
                       -> Bool
-retainedResultAllowed HsOuterImplicit{} [] PrefixConGADT{} = True
-retainedResultAllowed HsOuterExplicit{} [] PrefixConGADT{} = True
+retainedResultAllowed _ _ PrefixConGADT{} = True
 retainedResultAllowed _ _ _ = False
 
 -- | The primitive equality of a homogeneous boxed equality in a context after
@@ -7401,8 +7398,7 @@ checkValidDataCon dflags existential_ok tc con
                        && all isTyVar ex_tvs
                        && valid_theta
                        && ((null theta && null ex_tvs)
-                           || (not (dataConHasRetainedResult con)
-                               && (user_tvs == expected_user_tvs || not (null tele))))
+                           || user_tvs == expected_user_tvs || not (null tele))
                        && valid_eq_spec && checkDataConTyVars con
                        && sizeVarSet (mkVarSet user_tvs) == length user_tvs) $
                  failWithTc $ TcRnRetainedQuantificationError RetainedPackageDeclaration

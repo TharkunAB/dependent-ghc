@@ -1,16 +1,5 @@
-NativeIndexedFinConstructorsBad.hs:10:65: error: [GHC-83605]
-    • Each retained field must appear in a result argument.
-      The fields and the result arguments that mention them must have closed structural index types.
-      Other result arguments must be unchanged erased parameters.
-      The result type is ‘TwoFieldsResult ys’.
-      For other results, use an ordinary datatype parameter in the result type.
-      Relate it to the retained fields with an equality context after the fields, for example ‘(n ~ plus m z) =>’.
-    • In the definition of data constructor ‘TwoFieldsResult’
-      In the data type declaration for ‘TwoFieldsResult’
-
 NativeIndexedFinConstructorsBad.hs:13:37: error: [GHC-83865]
     • Expected kind ‘[a0]’, but ‘True’ has kind ‘Bool’
     • In the first argument of ‘sourceLength’, namely ‘True’
       In the first argument of ‘Proxy’, namely ‘(sourceLength True)’
       In the type ‘Proxy (sourceLength True)’
-
