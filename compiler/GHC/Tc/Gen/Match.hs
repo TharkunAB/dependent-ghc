@@ -382,7 +382,8 @@ tcOpenImplicitPackageAt = tcOpenImplicitPackageWith False
 
 -- | Open checked implicit existential binders and, when @open_qual@ is True,
 -- qualified pairs @C /\\ t@, keeping the result type outside every scope.
--- See Note [Type synonyms in implicit existential openings].
+-- See Note [Type synonyms in implicit existential openings]
+-- and Note [Lazy implicit opening of qualified pairs].
 tcOpenImplicitPackageWith :: Bool -> Mult -> SrcSpan -> TcType -> LHsExpr GhcTc -> TcRhoType
                           -> (Id -> TcM (HsExpr GhcTc)) -> TcM (HsExpr GhcTc)
 tcOpenImplicitPackageWith open_qual mult loc schema checked result_ty check_body =
@@ -439,6 +440,48 @@ The synonym is equal to Bool, but its argument still refers to shape in
 Core. Expand synonyms in the payload before checking the reader. This
 keeps discarded arguments out of the inferred result. Any genuine use of
 the witness stays in scope for checking the reader.
+-}
+
+{- Note [Lazy implicit opening of qualified pairs]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Draft GHC proposal #473 sketches an implicit-Given mechanism (IGiven) that
+exposes every in-scope qualified pair @C /\\ t@ to the constraint solver
+across the entire enclosing scope. GHC does not implement ambient IGiven
+scoping. Instead, GHC opens qualified pairs lazily at well-defined demand
+sites and relies on 'withEvidence' (or an explicit 'MkCPair' match) when a
+program needs broader evidence scope.
+
+Three design constraints motivate this choice:
+
+1. Laziness and forcing order:
+   A qualified pair @MkCPair d x@ is a lifted value. Evaluating the
+   projected dictionary @d@ (or unboxing an equality witness @(~)@) forces
+   the pair thunk. If the solver silently pulled an IGiven dictionary from
+   an arbitrary in-scope binding that the program never otherwise demands,
+   solver search order would decide which thunks are forced and could turn
+   a terminating lazy expression into bottom.
+
+2. Coherence and instance shadowing:
+   Opening every in-scope qualified pair eagerly puts local Given
+   dictionaries from unused bindings into scope. Those Givens would
+   silently shadow top-level class instances and make dictionary resolution
+   depend on unrelated parameters.
+
+3. Deterministic elaboration scope:
+   GHC opens qualified pairs only at explicit demand boundaries:
+   applications whose formal parameter demands a payload rather than
+   @C' /\\ t'@ ('GHC.Tc.Gen.App'), compound expressions (tuples, lists,
+   @if@ conditions, @case@ scrutinees, and singleton non-recursive @let@
+   RHSs in 'GHC.Tc.Gen.Expr'), function equations and lambdas
+   ('GHC.Tc.Gen.Match'), and nested constructor or literal patterns
+   ('GHC.Tc.Gen.Pat'). Each 'NativeExistsQualUnpack' then has a single
+   syntactic anchor and a deterministic lazy projection scope. See
+   Note [Lazy qualified pair unpacking] in GHC.HsToCore.Expr.
+
+When a program intentionally wants the constraint @C@ from a qualified
+pair in scope across an entire block or independent of payload demand,
+'withEvidence' or an explicit 'MkCPair' pattern states both the exact
+evaluation point and the exact lexical scope of the evidence.
 -}
 
 {- Note [Invisible retained definition patterns]
