@@ -902,3 +902,11 @@ test('CseSourceTableCompareNatO2',
      [only_ways(['normal']),
       extra_files(['CseSourceTableCompareNatLib.hs', 'CseSourceTableCompareNat.hs'])],
      multimod_compile, ['CseSourceTableCompareNat', '-v0 -O2 -dcore-lint'])
+test('NativeOpenIndexedAppendNoRulesO1',
+     [only_ways(['normal']),
+      extra_files(['../should_run/PackedVecLibrary.hs', 'NativeOpenIndexedAppendNoRules.hs'])],
+     multimod_compile, ['NativeOpenIndexedAppendNoRules', '-v0 -O1 -fenable-rewrite-rules -fwrite-source-equations -dcore-lint'])
+test('NativeOpenIndexedAppendNoRulesO2',
+     [only_ways(['normal']),
+      extra_files(['../should_run/PackedVecLibrary.hs', 'NativeOpenIndexedAppendNoRules.hs'])],
+     multimod_compile, ['NativeOpenIndexedAppendNoRules', '-v0 -O2 -fenable-rewrite-rules -fwrite-source-equations -dcore-lint'])

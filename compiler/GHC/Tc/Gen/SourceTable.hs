@@ -1295,9 +1295,12 @@ Note [Rule-free final-Core identities]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 An owner with type forall a. a -> a, such as Prelude id, keeps a
 FinalCoreSourceTable only when its final Core is \x -> x
-(verifyFinalCoreMapper). This Core calls no other function. So only a
-rule for the owner itself can change a call of the owner. Accept the
-owner when it has no active rule that GHC does not trust, as for a
+(verifyFinalCoreMapper). Similarly, an indexed structural projection
+(indexedProjectionSource, such as appendVec) keeps a FinalCoreSourceTable
+only when its final Core contains only constructors, pattern variables,
+coercions, and self-recursion. Neither Core body calls any other function.
+So only a rule for the owner itself can change a call of the owner. Accept
+the owner when it has no active rule that GHC does not trust, as for a
 composition table. finalCoreRuleConflict already rejects a rule in the
 current module and a rule head that a loaded interface records without
 its rule (unloadedSourceRuleHeads). GHC loads the orphan modules of the
@@ -1320,7 +1323,8 @@ checkedMapperRules units env owner = case untrustedMapperRules units env owner o
       isJust (checkedImportedSpecConstr env owner table rule)
     rules | Just table <- sourceTableId_maybe owner
           , isFinalCoreCaseTable table || isCompositionSourceTable table
-            || isIdentitySourceType (varType owner) ->
+            || isIdentitySourceType (varType owner)
+            || isJust (indexedProjectionSource owner) ->
       null rules
     [] -> False
     rules -> all (\r -> identityTraversal r || consTraversal r || composeTraversals r) rules
