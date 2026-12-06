@@ -1146,3 +1146,9 @@ test('GadtFixedIndexTeleFail',
 test('GadtFixedIndexWrapperFail',
      [extra_files(['GadtFixedIndexWrapperLib.hs'])],
      multimod_compile_fail, ['GadtFixedIndexWrapperFail', '-v0 -O1 -dcore-lint'])
+test('RetainedTeleZappedFail',
+     [extra_files(['RetainedTeleZappedFailLib.hs'])],
+     multimod_compile_fail, ['RetainedTeleZappedFail', '-v0 -O0 -dcore-lint'])
+test('RetainedTeleZappedFailO1',
+     [only_ways(['normal']), extra_files(['RetainedTeleZappedFailLib.hs', 'RetainedTeleZappedFail.hs'])],
+     multimod_compile_fail, ['RetainedTeleZappedFail', '-v0 -O1 -dcore-lint'])
