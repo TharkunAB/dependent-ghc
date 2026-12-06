@@ -2716,7 +2716,7 @@ analyseUnit ctx status_env members =
           || idName b `elemNameSet` cc_asserted ctx
           || isLargeElim (idType b)
         -- The set stops a cycle of aliases such as @x = y; y = x@.
-        target seen b rhs bc = case splitNodeRhs rhs of
+        target seen b rhs bc = case splitNodeParams rhs of
           (rhs_cos, [], Var y)
             | not (hasOwnObligation b rhs_cos bc)
             , not (y `elemVarSet` seen')
@@ -2752,7 +2752,7 @@ analyseUnit ctx status_env members =
                              else Nothing
           }
       | (b, rhs, bc) <- top_pairs
-      , let (rhs_cos, bndrs, inner) = splitNodeRhs rhs
+      , let (rhs_cos, bndrs, inner) = splitNodeParams rhs
             own = filter isId bndrs
       ]
 
@@ -3343,13 +3343,13 @@ walkNode ctx status_env top_shapes def = walkExpr (nd_env def) (nd_body def)
     withNode env (b, shape) = env { we_nodes = extendVarEnv (we_nodes env) b shape }
 
     isNodeRhs b rhs = isJoinId b || ownArity b rhs > 0
-    ownArity _ rhs = let (_, bndrs, _) = splitNodeRhs rhs in length (filter isId bndrs)
+    ownArity _ rhs = let (_, bndrs, _) = splitNodeParams rhs in length (filter isId bndrs)
 
     -- A local node: its lifted parameters are the current parameters of the
     -- enclosing node, then its own. See Note [Totality of desugared Core].
     localNode :: WalkEnv -> WalkEnv -> Id -> CoreExpr -> (NodeShape, NodeDef)
     localNode outer scope b rhs =
-      let (rhs_cos, bndrs, inner) = splitNodeRhs rhs
+      let (rhs_cos, bndrs, inner) = splitNodeParams rhs
           own   = filter isId bndrs
           shape = NodeShape (length (we_pats outer)) (length own)
           env   = (forget own scope)
@@ -4019,6 +4019,38 @@ checkParamFieldPos non_pos visited pos_tvs ty0
 disjointVS :: VarSet -> VarSet -> Bool
 disjointVS a b = isEmptyVarSet (intersectVarSet a b)
 
+{- Note [Peeling equality evidence from node parameters]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+When a function carries an equality constraint such as @(a ~ Bool) => Tree -> a@,
+the desugarer emits an equality-evidence @let@ and a @case@ on @eq_sel $d~@
+before the lambda that binds the remaining value parameters:
+
+  \ @a ($d~ :: a ~ Bool) ->
+    let $d~1 = Eq# ... in
+    case eq_sel $d~ of co { __DEFAULT ->
+    \ (ds :: Tree) -> ... }
+
+'splitNodeRhs' stops at the @let@ or @case@, so size-change termination does
+not see @ds@ as a node parameter and rejects structural recursion on @ds@.
+
+'splitNodeParams' peels lambdas through casts, ticks, non-recursive equality
+or dictionary @let@ bindings, and single-alternative @case@ expressions on
+equality evidence, and wraps the peeled bindings back around the node body.
+It peels a @let@ or @case@ wrapper only when at least one value lambda follows
+it and no peeled lambda shadows a wrapper binder.
+
+Soundness:
+  * Every peeled @let@ right-hand side and @case@ scrutinee stays in the
+    reconstructed node body, so 'walkNode' checks all of its obligations
+    (bottom calls, unsafe casts, non-positive datatypes, and recursive calls).
+  * Because the inner value parameters are not in scope in the peeled prefix
+    and no earlier parameter has been scrutinised yet, a recursive call inside
+    the prefix cannot pass a strict subterm of any parameter.
+  * Equality evidence has no computational content beyond forcing the coercion
+    dictionary, so floating the lambda across it preserves the call-argument
+    relations that size-change termination checks.
+-}
+
 -- | The lambdas of a node, also under casts and ticks: the casts, the
 -- binders and the body. A call of the node passes its arguments to the
 -- lambdas.
@@ -4028,6 +4060,40 @@ splitNodeRhs e = case e of
   Tick _ inner  -> splitNodeRhs inner
   Lam b inner   -> let (cs, bs, body) = splitNodeRhs inner in (cs, b : bs, body)
   _             -> ([], [], e)
+
+-- | Like 'splitNodeRhs', but also peels value lambdas across equality-evidence
+-- @let@/@case@ wrappers and dictionary @let@ bindings, keeping the wrappers
+-- in the returned body so all obligations remain checked.
+-- See Note [Peeling equality evidence from node parameters].
+splitNodeParams :: CoreExpr -> ([Coercion], [Var], CoreExpr)
+splitNodeParams = go emptyVarSet
+  where
+    go !wb e = case e of
+      Cast inner co ->
+        let (cs, bs, body) = go wb inner
+        in (co : cs, bs, body)
+      Tick _ inner -> go wb inner
+      Lam b inner
+        | not (b `elemVarSet` wb) ->
+            let (cs, bs, body) = go wb inner
+            in (cs, b : bs, body)
+      Let (NonRec d rhs) inner
+        | isEqualityEvidence (idType d) || isDictTy (idType d)
+        , let (cs, bs, body) = go (extendVarSet wb d) inner
+        , any isNonCoVarId bs ->
+            (cs, bs, Let (NonRec d rhs) body)
+      Case scrut b ty [Alt con alt_bs inner]
+        | isEqualityEvidence (exprType scrut)
+        , isEqAlt con
+        , let wb' = extendVarSetList wb (b : alt_bs)
+        , let (cs, bs, body) = go wb' inner
+        , any isNonCoVarId bs ->
+            (cs, bs, Case scrut b ty [Alt con alt_bs body])
+      _ -> ([], [], e)
+
+    isEqAlt DEFAULT     = True
+    isEqAlt (DataAlt _) = True
+    isEqAlt (LitAlt _)  = False
 
 -- | Explicit allowlist of pure, memory-safe, non-trapping primitive operations.
 -- Operations that can trap (integer division/remainder, unchecked shifts),
