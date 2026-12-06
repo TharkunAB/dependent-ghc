@@ -784,11 +784,25 @@ tcRnSrcDecls explicit_mod_hdr export_ies decls
                                 || isNominalStructuralSource fun
                                 || isLargeElimTable table
                                 || sourceMapperType (idType fun)]
+              early_nominal_owners = mkNameSet (map (idName . fst) early_nominal)
+              -- Strip any early build-dependency table that final_exports
+              -- declined to republish (for example because of a later local
+              -- rule on build) and that no local type used.
+              stale_early_closures =
+                [ setIdDetails fun VanillaId
+                | fun <- installed
+                , not (idName fun `elemNameSet` early_closure_owners)
+                , not (idName fun `elemNameSet` all_table_owners)
+                , not (idName fun `elemNameSet` early_nominal_owners)
+                , CheckedClosureSourceTableId{} <- [idDetails fun] ]
           setGblEnv with_fields $ do
             checkLocalRetainedWitnessExports with_fields installed
             checkLocalIndexedLookupExports with_fields
             failIfErrsM
-            env0 <- installSourceTables (early_nominal ++ new_tables ++ cases)
+            env_clean <- if null stale_early_closures
+                           then getGblEnv
+                           else tcExtendGlobalValEnv stale_early_closures getGblEnv
+            env0 <- setGblEnv env_clean $ installSourceTables (early_nominal ++ new_tables ++ cases)
             env_u <- installUninterpEquationTables True env0
             env <- if (tables_enabled || write_equations) && not (null (tcg_insts env_u))
               then setGblEnv env_u $ do
@@ -1075,8 +1089,10 @@ sourceTablesWithMappers :: Bool -> NameSet -> Bag EvBind -> TcGblEnv
 sourceTablesWithMappers structural names evidence env = do
     ordinary <- sourceTablesFor structural names env
     let ordinary_owners = mkNameSet (map (idName . fst) ordinary)
-        ordinary_ids = [setIdDetails fn (SourceTableId (idName fn) tbl NominalSourceTable)
-                       | (fn, tbl) <- ordinary]
+        ordinary_ids = [ case idDetails fn of
+                           VanillaId -> setIdDetails fn (SourceTableId (idName fn) tbl NominalSourceTable)
+                           _         -> fn
+                       | (fn, tbl) <- ordinary ]
         ord_guards = [g | (_, tc) <- ordinary
                         , g <- fromMaybe [] (sourceTableCallees tc)
                         , isSourceFilterGuard g
@@ -1162,8 +1178,10 @@ callerTables structural dus owners closure_cands definitions = go
               ordinary <- if isEmptyNameSet ord_names then pure []
                           else sourceTablesFor structural ord_names env1
               let ord_new = mkNameSet (map (idName . fst) ordinary)
-                  ord_ids = [setIdDetails fn (SourceTableId (idName fn) tbl NominalSourceTable)
-                            | (fn, tbl) <- ordinary]
+                  ord_ids = [ case idDetails fn of
+                                VanillaId -> setIdDetails fn (SourceTableId (idName fn) tbl NominalSourceTable)
+                                _         -> fn
+                            | (fn, tbl) <- ordinary ]
                   ord_guards = [g | (_, tc) <- ordinary
                                   , g <- fromMaybe [] (sourceTableCallees tc)
                                   , isSourceFilterGuard g

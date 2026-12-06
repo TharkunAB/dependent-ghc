@@ -7512,6 +7512,25 @@ its callers as "total assuming TERMINATING" (flagged by -Wterminating-pragmas,
 included in -Wtotality), because the pragma does not prove termination.
 -}
 
+{- Note [List literals in nominal source tables]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+With -fenable-rewrite-rules on, dsExplicitList desugars a non-empty list
+literal such as [x] to a call of GHC.Internal.Base.build. unwrapBuildExpr
+checks that the argument of build is a literal list algebra, so the
+desugared body matches the nominal equations unless an active untrusted
+rewrite rule targets the owner, a callee, or GHC.Internal.Base.build (or a
+Core pass introduces a newly reached local binding with an active rule;
+see Note [Withdrawing source tables after the Simplifier] in
+GHC.Driver.Main.Passes).
+
+Record GHC.Internal.Base.build in CheckedClosureSourceTableId rather than
+marking the owner as FinalCoreSourceTable. sourceTableDependencies then
+includes build for both local uses and downstream importers, so any rule
+on build is still rejected with GHC-83605, while ordinary Simplifier
+optimisations (such as worker/wrapper or inlining a mutually recursive
+helper) do not cause post-Simplifier shape matching to withdraw the table.
+-}
+
 sourceTableTyCons :: Bool -> Bool -> LHsBinds GhcTc -> TcM [(Id, TyCon)]
 sourceTableTyCons local final_exports raw_binds = do
     let binds = unpackSourceBinds raw_binds
@@ -7532,7 +7551,7 @@ sourceTableTyCons local final_exports raw_binds = do
         checks_final_core = generates_code || no_code_final
         prepare = safeSimpleOptExpr (initSimpleOpts dflags)
     units <- hsc_units <$> getTopEnv
-    (visible_rules, unloaded_rules, local_rules, build_clean) <- if rules && checks_final_core
+    (visible_rules, unloaded_rules, local_rules, build_clean, mb_build_name) <- if rules && checks_final_core
       then do
         visible <- visibleSourceMethodRules env
         unloaded <- unloadedSourceRuleHeads env
@@ -7542,8 +7561,8 @@ sourceTableTyCons local final_exports raw_binds = do
         mb_build <- if build_ready then tcLookupIdMaybe build_name else pure Nothing
         let ok = build_ready && not (build_name `elemNameSet` local_r) &&
                  not (build_name `elemNameSet` unloaded) && maybe True (not . hasSourceMethodRule visible) mb_build
-        pure (Just visible, unloaded, local_r, ok)
-      else pure (Nothing, emptyNameSet, emptyNameSet, False)
+        pure (Just visible, unloaded, local_r, ok, if build_ready then Just build_name else Nothing)
+      else pure (Nothing, emptyNameSet, emptyNameSet, False, Nothing)
 
     let bind_owners = concatMap (collectHsBindBinders CollNoDictBinders . unLoc) raw_binds
         local_names = mkNameSet (map idName bind_owners)
@@ -7640,11 +7659,7 @@ sourceTableTyCons local final_exports raw_binds = do
           pure (table >>= \fam -> (actual', fam) <$ guard (matchesSourceFamilyKind ty fam && tyConArity fam > 0))
         certifyNominal callee_pairs owner raw_rhs opt_rhs = do
           let owner_clean = isDefaultInlinePragma (idInlinePragma owner) && calleeClean owner && all (calleeClean . fst) callee_pairs
-              -- A list literal is a call of build when rewrite rules are on.
-              -- The rules of this module are not known yet at type checking;
-              -- the final pass checks them and withdraws a used table. See
-              -- Note [Withdrawing source tables after the Simplifier] in
-              -- GHC.Driver.Main.Passes.
+              -- See Note [List literals in nominal source tables].
               allow_build = not rules || (checks_final_core && build_clean && owner_clean)
               spec = (defaultCoreSpec (const True))
                 { ccs_helper = (`lookup` callee_pairs), ccs_predicate = (`lookup` callee_pairs)
@@ -7663,9 +7678,10 @@ sourceTableTyCons local final_exports raw_binds = do
                 Just (table, _)
                   | final_exports && not (publicTableTypes env table) -> pure Nothing
                   | otherwise ->
-                      pure $ Just (if rules && cct_used_build cct
-                                     then setIdDetails owner (SourceTableId (idName owner) table FinalCoreSourceTable)
-                                     else owner, table)
+                      pure $ Just (case mb_build_name of
+                                     Just bn | rules && cct_used_build cct ->
+                                       setIdDetails owner (CheckedClosureSourceTableId (idName owner) table [bn])
+                                     _ -> owner, table)
             Nothing
               | null callee_pairs, isJust (charCaseResultType (varType owner)) -> do
                   mb_ch <- publishCertifiedCharacter owner raw_rhs
@@ -7732,9 +7748,10 @@ sourceTableTyCons local final_exports raw_binds = do
                                   tied_tcs  = map (rebuildSourceFamilyWith subst_tc) raw_tcs
                               if final_exports && not (all (publicTableTypes env) tied_tcs)
                                 then pure []
-                                else pure [ (if rules && cct_used_build cct
-                                               then setIdDetails o (SourceTableId (idName o) tbl FinalCoreSourceTable)
-                                               else o, tbl)
+                                else pure [ (case mb_build_name of
+                                               Just bn | rules && cct_used_build cct ->
+                                                 setIdDetails o (CheckedClosureSourceTableId (idName o) tbl [bn])
+                                               _ -> o, tbl)
                                           | ((o, _, _, _), cct, tbl) <- zip3 members ccts tied_tcs ]
                             _ -> pure []
                         _ -> pure []

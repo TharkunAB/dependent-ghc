@@ -990,3 +990,7 @@ test('GadtListLitO1CertLateO2',
      [only_ways(['normal']),
       extra_files(['GadtListLitO1CertLateLib.hs', 'GadtListLitO1CertLate.hs'])],
      multimod_compile, ['GadtListLitO1CertLate', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('NativeLocalListLitRecRules', normal, compile, ['-O1 -fenable-rewrite-rules -dcore-lint -dstg-lint'])
+test('NativeLocalListLitRecRulesO2',
+     [only_ways(['normal']), extra_files(['NativeLocalListLitRecRules.hs'])],
+     multimod_compile, ['NativeLocalListLitRecRules', '-v0 -O2 -fenable-rewrite-rules -dcore-lint -dstg-lint'])
