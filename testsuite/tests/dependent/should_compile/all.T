@@ -683,6 +683,9 @@ test('ForeachEarlyTableOpaqueO1',
 test('ForeachEarlyTableOpaqueO2',
      [only_ways(['normal']), extra_files(['ForeachEarlyTableOpaque.hs'])],
      multimod_compile, ['ForeachEarlyTableOpaque', '-v0 -O2 -dcore-lint'])
+test('ForeachTypeKindGate',
+     normal,
+     compile, ['-v0 -O0 -dcore-lint'])
 test('OrdinaryCallerTable',
      [extra_files(['OrdinaryCallerTableLib.hs'])],
      multimod_compile, ['OrdinaryCallerTable', '-v0 -O0 -dcore-lint'])
