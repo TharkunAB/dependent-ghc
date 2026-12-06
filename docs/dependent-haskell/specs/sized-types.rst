@@ -482,8 +482,7 @@ In the current System DE implementation
 only lexical ``%L`` variables, saturated constructor trees of closed native
 types (``isNativeClosedIndexType``), exhaustive cases, non-recursive ``let``
 bindings, fully applied variable lambdas, and *non-recursive* published
-constructor functions (``logicalConstructorFnSig_maybe``;
-``Note [Published logical constructor functions]``). Separately,
+constructor functions (``logicalConstructorFnSig_maybe``). Separately,
 ``GHC.Driver.NativeNatTransport`` checks only a restricted structural induction
 fragment for erased ``reflectEq`` proofs.
 
