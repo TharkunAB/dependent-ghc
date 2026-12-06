@@ -2929,7 +2929,7 @@ tcTopSrcTablesContWith group_names has_open_demands prev_deriv prev_methods fini
       , goptM Opt_DeferOutOfScopeVariables ]
     blocked_fam_ext <- if enabled
                          then externalNamesMentioningFamilies env (localFamInstHeads (hs_tyclds group))
-                         else pure emptyNameSet
+                         else pure emptyNameEnv
     let use = TableInType (sourceTableExternalTyConOk env) blocked_fam_ext
         finish = finish_cont prev_deriv prev_methods []
         specialised_in grp = mkNameSet
@@ -3647,13 +3647,16 @@ whether the types of a table are public. It sees only names of other
 modules, so it accepts every GRE without an import spec.
 -}
 
--- | External 'TyCon', 'DataCon', 'PatSyn', and 'Id' names referenced by the
--- current module whose definitions transitively mention a family in
--- @fam_heads@. Returns the empty set immediately when @fam_heads@ is empty.
+-- | Map each external 'TyCon', 'DataCon', 'PatSyn', and 'Id' name referenced
+-- by the current module to the subset of @fam_heads@ that its definition
+-- transitively mentions. Returns the empty map immediately when @fam_heads@ is
+-- empty. Ordinary algebraic 'TyCon' names inspect only their kind, because
+-- using a datatype name does not expose its constructors' types unless a
+-- constructor is also referenced.
 -- See Note [Instances in early source-table batches] in GHC.Rename.Module.
-externalNamesMentioningFamilies :: TcGblEnv -> NameSet -> TcM NameSet
+externalNamesMentioningFamilies :: TcGblEnv -> NameSet -> TcM (NameEnv NameSet)
 externalNamesMentioningFamilies env fam_heads
-  | isEmptyNameSet fam_heads = pure emptyNameSet
+  | isEmptyNameSet fam_heads = pure emptyNameEnv
   | otherwise = do
       let cur_mod = tcg_semantic_mod env
           ext_names =
@@ -3662,48 +3665,48 @@ externalNamesMentioningFamilies env fam_heads
             , isTyConName nm || isDataConName nm || isVarName nm
             , not (isWiredInName nm)
             , not (nameIsLocalOrFrom cur_mod nm) ]
-          tc_mentions :: [TyCon] -> Bool
-          tc_mentions = go emptyNameSet
+          tc_fams :: [TyCon] -> NameSet
+          tc_fams = go emptyNameSet emptyNameSet
             where
-              go _ [] = False
-              go seen (tc : rest)
-                | nm `elemNameSet` fam_heads = True
-                | isWiredInName nm || isPrimTyCon tc || nm `elemNameSet` seen = go seen rest
+              go _ acc [] = acc
+              go seen acc (tc : rest)
+                | nm `elemNameSet` fam_heads = go seen (extendNameSet acc nm) rest
+                | isWiredInName nm || isPrimTyCon tc || nm `elemNameSet` seen = go seen acc rest
                 | otherwise =
                     let seen' = extendNameSet seen nm
                         tys   = tyConKind tc
                                 : maybeToList (synTyConRhs_maybe tc)
-                                ++ [ ty | dc <- tyConDataCons tc
+                                ++ [ ty | isClassTyCon tc
+                                        , dc <- tyConDataCons tc
                                         , ty <- [dataConRepType dc, dataConWrapperType dc] ]
                                 ++ [ cab_rhs br
                                    | Just ax <- [closedFamilyTyConCoAxiom_maybe tc]
                                    , br <- fromBranches (coAxiomBranches ax) ]
                         next_tcs = nonDetEltsUniqSet
                                      (foldr (unionUniqSets . tyConsOfType) emptyUniqSet tys)
-                    in go seen' (next_tcs ++ rest)
+                    in go seen' acc (next_tcs ++ rest)
                 where
                   nm = tyConName tc
-          tys_mention tys =
-            tc_mentions (nonDetEltsUniqSet
-                           (foldr (unionUniqSets . tyConsOfType) emptyUniqSet tys))
-      blocked <- forM ext_names $ \nm ->
+          tys_fams tys =
+            tc_fams (nonDetEltsUniqSet
+                       (foldr (unionUniqSets . tyConsOfType) emptyUniqSet tys))
+      entries <- forM ext_names $ \nm ->
         if nm `elemNameSet` fam_heads
-          then pure (Just nm)
+          then pure (Just (nm, unitNameSet nm))
           else do
             mb_thing <- tryTcDiscardingErrs (pure Nothing) (Just <$> tcLookupGlobal nm)
-            pure $ case mb_thing of
-              Just (ATyCon tc)
-                | tc_mentions [tc] -> Just nm
-              Just (AConLike (RealDataCon dc))
-                | tc_mentions [dataConTyCon dc]
-                  || tys_mention [dataConRepType dc, dataConWrapperType dc] -> Just nm
-              Just (AConLike (PatSynCon ps))
-                | let (_, req, _, prov, args, res) = patSynSig ps
-                , tys_mention (req ++ prov ++ map scaledThing args ++ [res]) -> Just nm
-              Just (AnId fn)
-                | tys_mention [idType fn] -> Just nm
-              _ -> Nothing
-      pure (mkNameSet (catMaybes blocked))
+            let fams = case mb_thing of
+                  Just (ATyCon tc) -> tc_fams [tc]
+                  Just (AConLike (RealDataCon dc)) ->
+                    tc_fams [dataConTyCon dc]
+                    `unionNameSet` tys_fams [dataConRepType dc, dataConWrapperType dc]
+                  Just (AConLike (PatSynCon ps)) ->
+                    let (_, req, _, prov, args, res) = patSynSig ps
+                    in tys_fams (req ++ prov ++ map scaledThing args ++ [res])
+                  Just (AnId fn) -> tys_fams [idType fn]
+                  _ -> emptyNameSet
+            pure (if isEmptyNameSet fams then Nothing else Just (nm, fams))
+      pure (mkNameEnv (catMaybes entries))
 
 -- | Check that an external 'TyCon' referenced by an early source-table
 -- candidate is family-free and non-boot, or an already-installed source table.

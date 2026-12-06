@@ -874,3 +874,7 @@ test('TotalityDictFootprintsCrossModO0',
 test('TotalityDictFootprintsCrossModO1',
      [only_ways(['normal']), extra_files(['TotalityDictFootprintsProv.hs', 'TotalityDictFootprintsCrossMod.hs'])],
      multimod_compile, ['TotalityDictFootprintsCrossMod', '-v0 -O1 -fwrite-interface -fwrite-totality -Werror=non-total'])
+test('UnShUnKleisliEarlyTable',
+     [only_ways(['normal']),
+      extra_files(['UnShUnKleisliEarlyTableLib.hs', 'UnShUnKleisliEarlyTable.hs'])],
+     multimod_compile, ['UnShUnKleisliEarlyTable', '-v0 -dcore-lint'])
