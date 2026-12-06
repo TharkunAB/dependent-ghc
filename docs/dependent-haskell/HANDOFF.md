@@ -10,8 +10,14 @@ This branch has not yet passed the complete GHC testsuite.
 ## What works from source
 
 With `DependentTypes`, a checked `TypeRep` result can reflect a function
-type written directly in a declaration body or a grouped conditional arm.
-The conditional can return an ordinary representation value in its other arm.
+type written directly in a declaration body, a grouped conditional arm,
+a checked expression form (`case`, `\case`, `MultiWayIf`, `let`, records,
+lists, tuples), or a present field of a checked boxed tuple section. The
+conditional can return an ordinary representation value in its other arm.
+Expression signatures that name `TypeRep` (including through type
+synonyms) remain expression signatures inside checked `TypeRep` contexts,
+while genuine kind signatures such as `(Int -> Bool) :: Type` still lower
+to kind-annotated type operands.
 
 ```haskell
 {-# LANGUAGE DependentTypes #-}
@@ -48,6 +54,7 @@ layout closing before `->` in pattern guards and view patterns.
 | `9fd0ee5d4b` | Align `XPar (GhcPass _)` with `XParTy (GhcPass _)` so renamed and typechecked `HsPar` nodes carry `(EpToken "(", EpToken ")")` tokens. Thread tokens through renaming, `splitHsApps`/`EPar`/`rebuildHsApps`, `expr_to_type`, and `type_to_retained_expr`, preserve `HsParTy` tokens in `GHC.Rename.HsType`, and keep `ParPat` tokens on retained type patterns. Updates `T25121_status` to 38 matching and 22 mismatching and adds `ExprParToken`. |
 | `0709e7a284` | Store the located `LHsExpr GhcRn` in `XUntypedSplice GhcRn` (matching `XSpliceTy GhcRn`), change unused `XSpliceTy GhcTc` to `DataConCantHappen`, and share `pprHsUntypedSpliceRn` across `HsExpr`, `HsType`, and `Pat`. Updates `T25121_status` to 39/21 (with `X(UntypedSplice) @GhcRn` now differing only in `HsExpr` vs `HsType`) and adds `UntypedSpliceLoc`. |
 | `a8573266a8` | Align unused `HsType GhcTc` extension fields (`XForAllTy`, `XQualTy`, `XStarTy`, `XExplicitTupleTy`, `XWildCardTy`) with `HsExpr GhcTc` per `Note [NoGhcTc]` without changing polymorphic GHC API helper signatures. Updates `T25121_status` to 44 matching and 16 mismatching. |
+| `fa535769db` | Keep `ExprWithTySig` nodes whose signature names `Type.Reflection.TypeRep` (including through type synonyms) as expression signatures in `isUnadornedTypeExpr`, and propagate expected `TypeRep` component types into present fields of checked boxed tuple sections in `tcExpr`. Adds `ReflectedExprForms` and four negative regression tests (`ReflectedSigWrong`, `ReflectedSigInnerWrong`, `ReflectedTupleSectionWrong`, `ReflectedTupleSectionInferWrong`) and updates the user guide. |
 
 ## Build and verify
 
@@ -74,28 +81,31 @@ optimization setting on subsequent builds. Run the focused suite first.
 ```sh
 hadrian/build -j2 --flavour=quick --docs=none \
   'stage1.ghc.ghc.hs.opts += -O1' test --test-way=normal \
-  --only='UntypedSpliceLoc ExprParToken ExprSigToken T25121_status ReflectedRhs RhsLayoutArrows ReflectedIfWrong RtaStandaloneArrowWrong ArrowCaseArmAmbiguity PunnedArrowOperandWrong QuotedRequiredArrow LeftAssociativeTypeChain T24559'
+  --only='ReflectedExprForms ReflectedSigWrong ReflectedSigInnerWrong ReflectedTupleSectionWrong ReflectedTupleSectionInferWrong UntypedSpliceLoc ExprParToken ExprSigToken T25121_status ReflectedRhs RhsLayoutArrows ReflectedIfWrong RtaStandaloneArrowWrong ArrowCaseArmAmbiguity PunnedArrowOperandWrong QuotedRequiredArrow LeftAssociativeTypeChain T24559'
 ```
 
-Verification recorded on `a8573266a8` (Stage 2 `-O1`, 286 unfoldings in
+Verification recorded on `fa535769db` (Stage 2 `-O1`, 286 unfoldings in
 `GHC.Core.Type.dyn_hi`):
 
-- Focused suite + `T24559` (`normal`, Stage 2 `ghc`): 13/13 passed
-  (`UntypedSpliceLoc`, `ExprParToken`, `ExprSigToken`, `T25121_status`,
+- Focused suite + `T24559` (`normal`, Stage 2 `ghc`): 18/18 passed
+  (`ReflectedExprForms`, `ReflectedSigWrong`, `ReflectedSigInnerWrong`,
+  `ReflectedTupleSectionWrong`, `ReflectedTupleSectionInferWrong`,
+  `UntypedSpliceLoc`, `ExprParToken`, `ExprSigToken`, `T25121_status`,
   `ReflectedRhs`, `RhsLayoutArrows`, `ReflectedIfWrong`,
   `RtaStandaloneArrowWrong`, `ArrowCaseArmAmbiguity`,
   `PunnedArrowOperandWrong`, `QuotedRequiredArrow`,
   `LeftAssociativeTypeChain`, `T24559`).
 - `rename`, `vdq-rta`, `printer`, and `ghc-api` (`normal`): 876/876 passed
   (5 expected failures; `T3103` requires optional `ghc-bignum`).
-- `dependent` (`normal`): 1,640/1,640 passed (1 expected failure).
+- `dependent` (`normal`): 1,645/1,645 passed (1 expected failure).
 - GHC API tools: `haddock`, `ghc-pkg`, `hsc2hs`, `hp2ps`, `hpc-bin`,
   `runghc`, `unlit`, `check-ppr`, `check-exact`, `count-deps`, and
   `dump-decls` built cleanly; `lint:notes`, `lint:codes`, and
   `lint:whitespace` passed.
 - Haddock output on a GADT module with symbolic constructors and both `::`
-  and `∷` spellings: 100% (5/5) coverage, local links verified, HTML
-  byte-for-byte identical to base in both ASCII and `--use-unicode` modes.
+  and `∷` spellings (verified on `a8573266a8`): 100% (5/5) coverage, local
+  links verified, HTML byte-for-byte identical to base in both ASCII and
+  `--use-unicode` modes.
 - Bidirectional source-hidden interface exchange (`ReflectedRhsProvider` to
   `ReflectedRhs`, verified on `b7d3b60e32`): `-O0 -> -O0`, `-O2 -> -O2`,
   `-O0 -> -O2`, and `-O2 -> -O0` all passed with `-dcore-lint -dstg-lint`.
@@ -121,15 +131,60 @@ The parser still has distinct term and type productions. The syntax card
 remains partial. [Proposal #281](https://ghc-proposals.readthedocs.io/en/latest/proposals/0281-visible-forall.html) · [Roadmap](ROADMAP.md)
 
 For #25121, `HsExpr` and `HsType` remain distinct. The base census has
-34 matching and 26 mismatching field comparisons. On `a8573266a8`,
-`T25121_status` confirms 44 matching and 16 mismatching comparisons. The
-remaining 16 mismatches fall into five groups: promotion ticks and flags
-on `Var`, `ExplicitList`, and `ExplicitTuple` (7), wildcard/signature and
-tuple-argument wrappers on `AppTypeE`, `ExprWithTySig`, and
-`ExplicitTuple` (3), polymorphic `IsPass p` `HsType` helper constraints on
-`AppKindTy`, `OpTy`, and `FunTy` at `GhcTc` (3), expression-renamer
-metadata (`Fixity` on `OpApp`, `Maybe HsAppTypeSource` on `HsAppType`) (2),
-and the `HsExpr`/`HsType` distinction inside `X(UntypedSplice) @GhcRn` (1).
+34 matching and 26 mismatching field comparisons. On `fa535769db`,
+`T25121_status` confirms 44 matching and 16 mismatching comparisons. All
+remaining 16 mismatches involve public GHC API signature, constructor, or
+fork-metadata trade-offs and are held for review:
+
+1. **Promotion ticks and `PromotionFlag` (7 mismatches):** `X(Var)` at
+   `GhcPs`/`GhcRn`/`GhcTc` (3), `T(Var)` (1), `X(ExplicitList)` at `GhcPs`
+   (1), `T(ExplicitList)` (1), and `X(ExplicitTuple)` at `GhcPs` (1).
+   - *Option A:* Wait for upstream #25121 to settle the unified tick
+     representation (separate `HsPromoted` wrapper vs `PromotionFlag` +
+     `EpToken "'"` on `HsExpr` constructors) so `Language.Haskell.Syntax`
+     does not churn twice.
+   - *Option B:* Add `PromotionFlag` and `EpToken "'"` to `HsVar`,
+     `ExplicitList`, and `ExplicitTuple` now (breaking every GHC API and
+     ExactPrint consumer of those constructors).
+2. **Wildcard/signature and tuple-argument wrappers (3 mismatches):**
+   `T(AppTypeE)` (`HsWildCardBndrs` vs bare `LHsType`), `T(ExprWithTySig)`
+   (`HsWildCardBndrs (LHsSigType)` vs bare `LHsKind`), and
+   `T(ExplicitTuple)` (`[HsTupArg p]` + `Boxity` vs `PromotionFlag` +
+   `[LHsType p]`).
+   - *Option A:* Hold until `HsExpr` and `HsType` merge, since changing
+     these alters core `Language.Haskell.Syntax` constructor arities and
+     types while wildcard scope and tuple-section semantics differ.
+   - *Option B:* Wrap `HsAppKindTy`/`HsKindSig` in `HsWildCardBndrs` (and
+     unify `HsExplicitTupleTy` with `HsTupArg`) across GHC, Haddock, and
+     ExactPrint.
+3. **Polymorphic `IsPass p` `HsType` helper constraints (3 mismatches):**
+   `X(AppTypeE)` at `GhcTc` (`Type` vs `NoExtField`), `X(OpApp)` at `GhcTc`
+   (`DataConCantHappen` vs `NoExtField`), and `X(FunArr)` at `GhcTc`
+   (`DataConCantHappen` vs `NoExtField`).
+   - *Option A:* Keep `NoExtField` on `XAppKindTy GhcTc`, `XOpTy GhcTc`,
+     and `XFunTy GhcTc` so public polymorphic GHC API helpers
+     (`nlHsFunTy`, `mkHsOpTy`, `nlHsAppKindTy`, `nlHsTyConApp`) keep their
+     unconstrained `IsPass p =>` / `IsSrcSpanAnn p a =>` signatures.
+   - *Option B:* Narrow those public helpers to `NoGhcTcPass p ~ p` (or
+     `GhcPs`/`GhcRn`) to align `GhcTc` fields (`47/13` in `T25121_status`).
+4. **Expression-renamer metadata (2 mismatches):** `X(OpApp)` at `GhcRn`
+   (`Fixity` vs `NoExtField`, used by `mkOpAppRn`/`mkNegAppRn` for operator
+   fixity resolution) and `X(AppTypeE)` at `GhcRn` (`Maybe HsAppTypeSource`
+   vs `NoExtField`, used by this fork to preserve diagnostics for lifted
+   type lambdas in `@(...)` arguments).
+   - *Option A:* Keep both fields until `HsExpr`/`HsType` share operator
+     renaming and `@(...)` type-lambda diagnostics (adding `Fixity` to
+     `XOpTy GhcRn` is also possible, but `HsOpTy` already resolves fixity
+     during renaming without retaining it).
+   - *Option B:* Move `HsAppTypeSource` out of `XAppTypeE GhcRn` (or carry
+     both on `HsType GhcRn` as well) at the cost of extra unused fields on
+     `HsType GhcRn`.
+5. **`HsExpr` vs `HsType` recursive type identity (1 mismatch):**
+   `X(UntypedSplice)` at `GhcRn` (`HsUntypedSpliceResult (LHsExpr GhcRn)`
+   vs `HsUntypedSpliceResult (LHsType GhcRn)`).
+   - No separate action needed; this mismatch closes automatically when
+     `HsExpr` and `HsType` merge.
+
 Promotion spelling, wildcard scope, and delimiter locations in type
 patterns are observable. Preserve them in any further representation
 change.
