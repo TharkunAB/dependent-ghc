@@ -1419,6 +1419,8 @@ tcIfaceDataCons tycon_name tycon parent if_cons
                     do { checkAcyclicIfaceTypes (ppr dc_name)
                            (map varType univ_tvs ++ map varType retained_fields ++ map eqSpecType eq_spec)
                        ; let has_retained_result = any (anyFreeVarsOfType isId . eqSpecType) eq_spec
+                             result_id_set = tyCoVarsOfTypes (map eqSpecType eq_spec)
+                             result_retained_fields = filter (`elemVarSet` result_id_set) retained_fields
                              valid_retained_domain field
                                = isNativeClosedIndexType (varType field)
                                  || isNativeIndexedGadtFieldDomain (varType field)
@@ -1426,7 +1428,7 @@ tcIfaceDataCons tycon_name tycon parent if_cons
                              valid = validRetainedResultEqSpec family_inst univ_tvs retained_fields
                                        (mkVarSet late_tvs) eq_spec
                                   && (not has_retained_result
-                                      || (all valid_retained_domain retained_fields
+                                      || (all valid_retained_domain result_retained_fields
                                           && all (not . anyFreeVarsOfType isId . scaledMult) arg_tys))
                        ; unless valid $
                            failIfM (text "Invalid retained result field in interface:" <+> ppr dc_name) }
@@ -1512,9 +1514,9 @@ tcIfaceDataCons tycon_name tycon parent if_cons
                 && hasNoDups user_names
                 && valid_result && valid_record
                 && ((null ctxt && null exs)
-                    || (null result_fields && (not (null tele)
-                                      || ((family_inst || not wrapper || has_unpack || has_req_forall)
-                                          && user_names == expected_users))))
+                    || not (null tele)
+                    || ((family_inst || not wrapper || not (null spec) || has_unpack || has_req_forall)
+                        && user_names == expected_users))
                 && ordinary_data
                 && (null bangs || bangs `equalLength` args)
                 && valid_bangs
@@ -1525,7 +1527,6 @@ tcIfaceDataCons tycon_name tycon parent if_cons
                    $$ text "User type binders must match the universal and existential binders outside the result equalities.")
       where
         names = [n | Just n <- binders]
-        late_tv_names = [tv | (_, Bndr (IfaceTvBndr (tv, _)) _) <- tele]
         coercion_bndr (after, _) = after >= 0 && after <= length args
         univ_names = map ifaceBndrName univs
         ex_names = map ifaceBndrName exs
@@ -1548,7 +1549,6 @@ tcIfaceDataCons tycon_name tycon parent if_cons
           , not (null spec)
           = pairs `equalLength` spec
             && hasNoDups result_names
-            && (null result_fields || length names == length (nub result_fields))
             && all (`elem` univ_names) result_names
             && all (`elem` names) result_fields
             && matching_users expected_users
@@ -1578,9 +1578,8 @@ tcIfaceDataCons tycon_name tycon parent if_cons
         fields_in_result ty
           | fields@(_ : _) <- filter (`elem` names) (Set.toList (ifaceLocalNames ty))
           = Just fields
-          | family_inst || any (`Set.member` ifaceLocalNames ty) late_tv_names
+          | otherwise
           = Just []
-        fields_in_result _ = Nothing
         field_arg (IfaceTermVar field, Required) = Just [field]
         field_arg (IfaceTermVar _, _)            = Nothing
         field_arg (_, Required)                  = Nothing

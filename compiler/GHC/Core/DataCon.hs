@@ -1626,8 +1626,7 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs result_proofs name de
 
     valid_universals
       = ((null theta && null ex_tvs)
-         || (not (dataConHasRetainedResult con)
-             && (user_tvs == expected_user_tvs || not (null tele_bndrs))))
+         || user_tvs == expected_user_tvs || not (null tele_bndrs))
         && all isTyVar univ_tvs && all isTyVar ex_tvs && all isTyVar user_tvs
         && sizeVarSet univ_set == length univ_tvs
         && sizeVarSet ex_set == length ex_tvs
@@ -2930,19 +2929,17 @@ validRetainedResultKind _ = False
 -- | Check each result equality and its use of telescope binders.
 -- See Note [Retained constructor result equality].
 validRetainedResultEqSpec :: Bool -> [TyVar] -> [Id] -> VarSet -> [EqSpec] -> Bool
-validRetainedResultEqSpec family_inst univs fields late_tvs eq_spec
+validRetainedResultEqSpec _family_inst univs fields late_tvs eq_spec
   = pairs `equalLength` eq_spec
     && sizeVarSet (mkVarSet result_tvs) == length pairs
     && all (`elemVarSet` universal_set) result_tvs
-    && ((not any_retained_in_eq && isEmptyVarSet result_fields)
-        || sizeVarSet result_fields == length fields)
+    && disjointVarSet (tyCoVarsOfTypes (map eqSpecType eq_spec)) (mkVarSet result_tvs)
     && result_fields `subVarSet` field_set
     && (null transported ||
           (all (late_index . eqSpecType) transported && isJust (gadtKindTransport_maybe eq_spec)))
   where
     transported = filter (not . isHomogeneousEqSpec) eq_spec
     field_set = mkVarSet fields
-    any_retained_in_eq = any (anyFreeVarsOfType isId . eqSpecType) eq_spec
     direct_late_index result
       | Just tv <- getTyVar_maybe result = tv `elemVarSet` late_tvs
       | otherwise = False
@@ -2967,7 +2964,6 @@ validRetainedResultEqSpec family_inst univs fields late_tvs eq_spec
       = Just retained
       | late_index result = Just []
       | let fvs = tyCoVarsOfType result
-      , family_inst
       , allVarSet isTyVar fvs
       , isTauTy result, not (hasCoercionHole result)
       = Just []
@@ -3019,9 +3015,12 @@ Only a late type variable or a monotype mentioning a late type variable
 right-hand side, `gadtKindTransport_maybe` casts the right-hand side by the
 inverse lifted kind coercion (`m ~# (Just i |> sym (Maybe (Fin c)))`). Each
 mismatched kind must be related by nominal lifting of the earlier EqSpecs.
-When the result equalities use only erased variables, the other retained
-fields need not occur in the result. Those equalities can coexist with
-leading existentials and constructor contexts.
+Result equalities can fix datatype parameters to erased monotypes (for
+example ground promoted constructors such as 'R or 'B, or types mentioning
+erased universals or existentials), and a constructor need not mention every
+retained field in its result. Retained result equalities can coexist with
+leading and post-field existentials and constructor contexts because the
+worker places all EqSpec proofs after the source fields and telescope binders.
 
 Do not put this proof in the ordinary EqSpec prefix. The source field Id
 would be out of scope there. Keep the same order when copying alternative

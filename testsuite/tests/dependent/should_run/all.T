@@ -592,3 +592,13 @@ test('DepCaseOpenFamScrutO2',
      [only_ways(['normal']), extra_files(['DepCaseOpenFamScrut.hs']),
       use_specs({'stdout': 'DepCaseOpenFamScrut.stdout'})],
      multimod_compile_and_run, ['DepCaseOpenFamScrut', '-O2 -dcore-lint -dstg-lint'])
+test('RetainedConResultIndex',
+     [only_ways(['normal']),
+      extra_files(['RetainedConResultIndexLib.hs', 'RetainedConResultIndex.hs']),
+      use_specs({'stdout': 'RetainedConResultIndex.stdout'})],
+     multimod_compile_and_run, ['RetainedConResultIndex', '-O0 -dcore-lint -dstg-lint'])
+test('RetainedConResultIndexO2',
+     [only_ways(['normal']),
+      extra_files(['RetainedConResultIndexLib.hs', 'RetainedConResultIndex.hs']),
+      use_specs({'stdout': 'RetainedConResultIndex.stdout'})],
+     multimod_compile_and_run, ['RetainedConResultIndex', '-O2 -dcore-lint -dstg-lint'])

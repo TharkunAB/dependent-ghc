@@ -1470,7 +1470,7 @@ tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
       , Just fields <- traverse (result_fields late_names mode) (filter (not . unchanged_tyvar) args)
       , let binders = nonDetNameEnvElts (mode_indices mode)
             field_set = mkVarSet (concat fields)
-      = sizeVarSet field_set == length binders
+      = not (isEmptyVarSet field_set)
         && field_set `subVarSet` mkVarSet binders
       | otherwise = False
 
@@ -1482,6 +1482,9 @@ tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
     unchanged_tyvar t = isJust (getTyVar_maybe t)
 
     result_fields late_names mode ty
+      | not (anyFreeVarsOfType (\v -> isId v && not (isCoVar v)) ty)
+      , not validate_domain || (isTauTy ty && not (hasCoercionHole ty))
+      = Just []
       | Just fields <- retainedResultFields_maybe ty
       , not validate_domain ||
           (all (valid_result_field_domain True . varType) fields && validRetainedResultKind ty)
