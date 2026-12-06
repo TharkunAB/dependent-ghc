@@ -1627,6 +1627,7 @@ check_retained_index ve v
        ; level <- getThLevel
        ; case level of
            Comp -> return ()
+           TypedBrack{} -> return ()
            _ -> failWithTc $ TcRnRetainedQuantificationError RetainedStaging
        ; if isNativeNamedOpaqueFunctionId v || isNativeNamedOpaqueValueId v
          then do { actual <- tcLookupId (getName v)

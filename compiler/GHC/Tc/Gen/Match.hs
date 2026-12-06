@@ -1156,7 +1156,7 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
                   else do
                     complete <- completeRetainedCaseRows domain alternatives
                     known <- if complete then hasRetainedApplication known_local_app matches else pure False
-                    if not known || retainedCaseHasQuote matches
+                    if not known
                       then pure False
                       else if dependent then pure True
                            else (&&) <$> (null . snd <$> dep_captures []) <*> (null <$> dep_givens)
@@ -1269,7 +1269,7 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
       kind_trigger <- case_mentions kind_dependent
       let existing_trigger = not (null captures) || not (null givens) || kind_trigger
                              || result_depends || hasCallTypeAnnotation fun indices matches
-      metadata_trigger <- if existing_trigger || retainedCaseHasQuote matches
+      metadata_trigger <- if existing_trigger
                           then pure False
                           else do
                             complete <- completeRetainedCaseRows domain alternatives
@@ -1357,8 +1357,6 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
       _                 -> False
 
     check_common_preconditions = do
-      when (retainedCaseHasQuote matches) $
-        failWithTc (TcRnRetainedQuantificationError RetainedCaseQuotation)
       unless (isLiftedTypeKind (typeKind result_ty)) $
         failWithTc (TcRnRetainedQuantificationError (RetainedResultKind result_ty))
 
@@ -1690,17 +1688,20 @@ hasRetainedApplication check thing
   where
     children = anyM id (gmapQ (hasRetainedApplication check) thing)
 
--- | Collect resolved names outside quotations and stored free-name sets.
+-- | Collect resolved names that are typechecked in a dependent case branch.
+-- Typed quotations and pending splices inside untyped quotations are typechecked
+-- in the branch environment; un-typechecked untyped quote bodies are skipped.
+-- See Note [Dependent case refinement and Template Haskell quotations].
 retainedCaseNames :: Data a => a -> NameSet
 retainedCaseNames thing
-  | Just HsTypedBracket{}   <- (cast thing :: Maybe (HsExpr GhcRn)) = emptyNameSet
-  | Just HsUntypedBracket{} <- (cast thing :: Maybe (HsExpr GhcRn)) = emptyNameSet
+  | Just (HsUntypedBracket ps _) <- (cast thing :: Maybe (HsExpr GhcRn))
+  = retainedCaseNames ps
   | Just name <- cast thing                                         = unitNameSet name
   | Just _ <- (cast thing :: Maybe NameSet)                         = emptyNameSet
   | Just _ <- (cast thing :: Maybe Type)                            = emptyNameSet
   | otherwise = unionNameSets (gmapQ retainedCaseNames thing)
 
--- | Detect quotations before lexical index or variable aliasing enters scope.
+-- | Detect quotations before SYB renaming rewrites a match group.
 retainedCaseHasQuote :: Data a => a -> Bool
 retainedCaseHasQuote = isJust . retainedMatchQuotation
 
@@ -1733,6 +1734,53 @@ retainedMatchQuotation thing
     is_quote HsTypedBracket{}   = True
     is_quote HsUntypedBracket{} = True
     is_quote _                  = False
+
+-- | Find a quotation whose syntax mentions one of the renamed names.
+-- See Note [Dependent case refinement and Template Haskell quotations].
+retainedQuoteMentions :: Data a => NameSet -> a -> Maybe SrcSpan
+retainedQuoteMentions renamed
+  | isEmptyNameSet renamed = const Nothing
+  | otherwise              = go
+  where
+    go :: Data b => b -> Maybe SrcSpan
+    go thing
+      | Just (L loc expr) <- (cast thing :: Maybe (LHsExpr GhcRn))
+      , is_quote expr
+      = if any_name expr then Just (locA loc) else Nothing
+      | Just _ <- (cast thing :: Maybe Name)    = Nothing
+      | Just _ <- (cast thing :: Maybe NameSet) = Nothing
+      | Just _ <- (cast thing :: Maybe Type)    = Nothing
+      | otherwise = msum (gmapQ go thing)
+
+    is_quote :: HsExpr GhcRn -> Bool
+    is_quote HsTypedBracket{}   = True
+    is_quote HsUntypedBracket{} = True
+    is_quote _                  = False
+
+    any_name :: Data b => b -> Bool
+    any_name thing
+      | Just nm <- (cast thing :: Maybe Name)     = nm `elemNameSet` renamed
+      | Just fvs <- (cast thing :: Maybe NameSet) = not (isEmptyNameSet (fvs `intersectNameSet` renamed))
+      | Just _ <- (cast thing :: Maybe Type)      = False
+      | otherwise = or (gmapQ any_name thing)
+
+{- Note [Dependent case refinement and Template Haskell quotations]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+'tcDependentCaseWithMotive' refines branch bindings lexically through
+'MotiveLexEnv' (see Note [Source retained case refinement]) instead of
+rewriting branch ASTs with SYB. Consequently, quotations inside dependent
+case branches do not suffer AST name corruption:
+
+* 'retainedCaseNames' traverses 'HsTypedBracket' and the 'PendingRnSplice'
+  list of 'HsUntypedBracket' (which carries both explicit splices and implicit
+  cross-stage lifts) so captured locals mentioned inside quotations receive
+  branch-refined types in 'MotiveLexEnv'.
+* Un-typechecked untyped quote bodies (such as name quotes @''Int@) are
+  skipped by 'retainedCaseNames' and left untouched.
+* Paths that still perform SYB renaming ('renameRetainedMatch') across
+  constructor equations use 'retainedQuoteMentions' to reject only quotations
+  that actually mention a renamed binder, allowing unrelated quotations.
+-}
 
 {- Note [Source retained case refinement]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -2153,11 +2201,10 @@ tcRetainedVarGroupMatches herald ctxt mctxt arity invis_pat_tys ty
                   | (Just shared_nm, p) <- zip shared_names vis_rpats
                   , (_, old_nm) <- pat_var_locs p
                   , old_nm /= shared_nm ]
-    unless (null renames) $
-      case retainedMatchQuotation rm of
-        Nothing -> pure ()
-        Just sp -> setSrcSpan sp $
-          failWithTc (TcRnRetainedQuantificationError RetainedConstructorQuotation)
+    case retainedQuoteMentions (mkNameSet (map fst renames)) rm of
+      Nothing -> pure ()
+      Just sp -> setSrcSpan sp $
+        failWithTc (TcRnRetainedQuantificationError RetainedConstructorQuotation)
     let rm1@(Match { m_pats = L ploc1 rpats1 }) = renameRetainedMatch renames rm
         rpats2 = rewrite_vis shared_names rpats1
     pure (L rloc (rm1 { m_pats = L ploc1 rpats2 }))
@@ -2545,10 +2592,10 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
     value_alt drop_k shared ctxt ([(_, _, (_, fields))], L row_loc source@Match { m_pats = L pats_loc pats })
       | length pats >= drop_k
       = do { let names = [(idName own, idName common) | (own, common) <- zipEqual fields shared, own /= common]
-           ; case retainedMatchQuotation source of
-               Just sp | not (null names) -> setSrcSpan sp $
+           ; case retainedQuoteMentions (mkNameSet (map fst names)) source of
+               Just sp -> setSrcSpan sp $
                  failWithTc (TcRnRetainedQuantificationError RetainedConstructorQuotation)
-               _ -> pure ()
+               Nothing -> pure ()
            ; pure (L row_loc (renameRetainedMatch names
                      (source { m_ctxt = ctxt, m_pats = L pats_loc (drop drop_k pats) }))) }
     value_alt _ _ _ (_, L row_loc _) = setSrcSpanA row_loc argument_error
@@ -2639,11 +2686,10 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
            ; match@(Match { m_pats = L _ pats }) <-
                if is_split then split_second_col (drop 1 arg_cos) source_match else pure source_match
            ; names <- check_columns [column | (column, _, _) <- row] 0 plan (filter isVisArgLPat pats)
-           ; when (null row || not (null names)) $
-               case retainedMatchQuotation source_match of
-                 Nothing -> pure ()
-                 Just sp -> setSrcSpan sp $
-                   failWithTc (TcRnRetainedQuantificationError RetainedConstructorQuotation)
+           ; case retainedQuoteMentions (mkNameSet (map fst names)) source_match of
+               Nothing -> pure ()
+               Just sp -> setSrcSpan sp $
+                 failWithTc (TcRnRetainedQuantificationError RetainedConstructorQuotation)
            ; let refined_rt_domains = zipWith3 (\argument (Scaled mult ty) co ->
                                    Scaled mult (case argument of
                                      RetainedConValue -> pSnd (coercionKind co)
