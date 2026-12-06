@@ -1321,7 +1321,7 @@ topdecl :: { LHsDecl GhcPs }
         | '{-# WARNING' warnings '#-}'          {% amsA' (sLL $1 $> $ WarningD noExtField (Warnings ((glR $1,epTok $3), (getWARNING_PRAGs $1)) (fromOL $2))) }
         | '{-# RULES' rules '#-}'               {% amsA' (sLL $1 $> $ RuleD noExtField (HsRules ((glR $1,epTok $3), (getRULES_PRAGs $1)) (reverse $2))) }
         | annotation { $1 }
-        | decl_no_th                            { $1 }
+        | decl_no_th_gen(exp2)                  { $1 }
         | modifiers1 semis1 topdecl             {% do { hintModifiers (getLoc $1)
                                                       ; addModifiersToDecl $1 (reverse $ unLoc $2) $3 }}
 
@@ -1833,10 +1833,10 @@ cvars1 :: { [RecordPatSynField GhcPs] }
                                             ; return ((RecordPatSynField (mkFieldOcc h) h) : $3 )}}
 
 where_decls :: { LocatedA (OrdList (LHsDecl GhcPs), EpToken "where", AnnList) }
-        : 'where' '{' decls '}'       {% amsA' (sLL $1 $> (thdOf3 $ unLoc $3,
+        : 'where' '{' decls_gen(exp2) '}'       {% amsA' (sLL $1 $> (thdOf3 $ unLoc $3,
                                                 epTok $1,
                                                 AnnList (EpExplicitBraces (epTok $2) (epTok $4)) (sndOf3 $ unLoc $3))) }
-        | 'where' vocurly decls close {% amsA' (sLL $1 $3 (thdOf3 $ unLoc $3,
+        | 'where' vocurly decls_gen(exp2) close {% amsA' (sLL $1 $3 (thdOf3 $ unLoc $3,
                                                 epTok $1,
                                                 AnnList (EpVirtualBraces (glR $3)) (sndOf3 $ unLoc $3))) }
 
@@ -1858,7 +1858,7 @@ qvarcon :: { LocatedN RdrName }
 decl_cls  :: { LHsDecl GhcPs }
 decl_cls  : at_decl_cls                 { $1 }
           | sigdecl_cls                 { $1 }
-          | infixexp opt_sig rhs        {% mkValDefDecl $1 $2 $3 }
+          | infixexp opt_sig rhs_gen(exp2) {% mkValDefDecl $1 $2 $3 }
           | pattern_synonym_decl        { $1 }
           | splice_exp                  { mkSpliceDecl $1 }
 
@@ -1914,7 +1914,7 @@ where_cls :: { Located ((EpToken "where", AnnList)
 --
 decl_inst  :: { Located (OrdList (LHsDecl GhcPs)) }
 decl_inst  : at_decl_inst               { sL1 $1 (unitOL (sL1a $1 (InstD noExtField (unLoc $1)))) }
-           | decl                       { sL1 $1 (unitOL $1) }
+           | decl_gen(exp2)             { sL1 $1 (unitOL $1) }
 
 decls_inst :: { Located ([EpToken ";"],OrdList (LHsDecl GhcPs)) }   -- Reversed
            : decls_inst ';' decl_inst   {% if isNilOL (snd $ unLoc $1)
@@ -1952,9 +1952,10 @@ where_inst :: { Located ((EpToken "where", AnnList)
         | {- empty -}                   { noLoc (noAnn,nilOL) }
 
 -- Declarations in binding groups other than classes and instances
+-- See Note [Declaration RHS type syntax and layout]
 --
-decls   :: { Located (EpaLocation, [EpToken ";"], OrdList (LHsDecl GhcPs)) }
-        : decls ';' decl_bind {% if isNilOL (thdOf3 $ unLoc $1)
+decls_gen(E) :: { Located (EpaLocation, [EpToken ";"], OrdList (LHsDecl GhcPs)) }
+        : decls_gen(E) ';' decl_bind_gen(E) {% if isNilOL (thdOf3 $ unLoc $1)
                                  then return (sLL $2 $> (glR $3, (sndOf3 $ unLoc $1) ++ (msemiA $2)
                                                         , unitOL $3))
                                  else case (thdOf3 $ unLoc $1) of
@@ -1965,32 +1966,32 @@ decls   :: { Located (EpaLocation, [EpToken ";"], OrdList (LHsDecl GhcPs)) }
                                             these = rest `appOL` this }
                                       return (rest `seq` this `seq` these `seq`
                                                  (sLL $1 $> (glEE (fstOf3 $ unLoc $1) $3, sndOf3 $ unLoc $1, these))) }
-        | decls ';'          {% if isNilOL (thdOf3 $ unLoc $1)
+        | decls_gen(E) ';'   {% if isNilOL (thdOf3 $ unLoc $1)
                                   then return (sLZ $1 $> (glR $2, (sndOf3 $ unLoc $1) ++ (msemiA $2)
                                                           ,thdOf3 $ unLoc $1))
                                   else case (thdOf3 $ unLoc $1) of
                                     SnocOL hs t -> do
                                        t' <- addTrailingSemiA t (epTok $2)
                                        return (sLZ $1 $> (glEEz $1 $2, sndOf3 $ unLoc $1, snocOL hs t')) }
-        | decl_bind                     { sL1 $1 (glR $1,  [], unitOL $1) }
+        | decl_bind_gen(E)              { sL1 $1 (glR $1,  [], unitOL $1) }
         | {- empty -}                   { noLoc (noAnn, [],nilOL) }
 
-decl_bind :: { LHsDecl GhcPs }
-        : decl                  { $1 }
+decl_bind_gen(E) :: { LHsDecl GhcPs }
+        : decl_gen(E)           { $1 }
         | 'type' type '=' ktype {% liftM mkTyClD (mkLocalTySynonym (comb2 $1 $4) $2 $4 (epTok $1) (epTok $3)) }
 
-decllist :: { Located (AnnList,Located (OrdList (LHsDecl GhcPs))) }
-        : '{'            decls '}'     { sLL $1 $> (AnnList (EpExplicitBraces (epTok $1) (epTok $3)) (sndOf3 $ unLoc $2)
+decllist_gen(E) :: { Located (AnnList,Located (OrdList (LHsDecl GhcPs))) }
+        : '{'            decls_gen(E) '}'     { sLL $1 $> (AnnList (EpExplicitBraces (epTok $1) (epTok $3)) (sndOf3 $ unLoc $2)
                                                    ,sL1 $2 $ thdOf3 $ unLoc $2) }
-        |     vocurly    decls close   { sL1 $2    (AnnList (EpVirtualBraces (fstOf3 $ unLoc $2)) (sndOf3 $ unLoc $2)
+        |     vocurly    decls_gen(E) close   { sL1 $2    (AnnList (EpVirtualBraces (fstOf3 $ unLoc $2)) (sndOf3 $ unLoc $2)
                                                    ,sL1 $2 $ thdOf3 $ unLoc $2) }
 
 -- Binding groups other than those of class and instance declarations
 --
-binds   ::  { LHsLocalBinds GhcPs }
+binds_gen(E) :: { LHsLocalBinds GhcPs }
                                          -- May have implicit parameters
                                          -- No type declarations
-        : decllist          {% do { let { (ann, decls) = unLoc $1 }
+        : decllist_gen(E)   {% do { let { (ann, decls) = unLoc $1 }
                                   ; val_binds <- cvBindGroup (unLoc $ decls)
                                   ; !cs <- getCommentsFor (gl $1)
                                   ; return (L (EpAnn (glR $1) noAnn cs) $ HsValBinds (ann, noEpTok) val_binds)} }
@@ -2001,13 +2002,18 @@ binds   ::  { LHsLocalBinds GhcPs }
         |     vocurly    dbinds close   {% amsA' (sLL $1 $2
                                              $ HsIPBinds (AnnList (EpVirtualBraces $ glR $2) [], noEpTok) (IPBinds noExtField (reverse $ unLoc $2))) }
 
+binds   ::  { LHsLocalBinds GhcPs }
+        : binds_gen(exp)                { $1 }
 
-wherebinds :: { Maybe (LHsLocalBinds GhcPs) }
+wherebinds_gen(E) :: { Maybe (LHsLocalBinds GhcPs) }
                                                 -- May have implicit parameters
                                                 -- No type declarations
-        : 'where' binds                 {% do { !cs <- getCommentsFor (comb2 $1 $>)
+        : 'where' binds_gen(E)          {% do { !cs <- getCommentsFor (comb2 $1 $>)
                                               ; return $ Just (annBinds (epTok $1) cs $2)} }
         | {- empty -}                   { Nothing }
+
+wherebinds :: { Maybe (LHsLocalBinds GhcPs) }
+        : wherebinds_gen(exp)           { $1 }
 
 -----------------------------------------------------------------------------
 -- Transformation Rules
@@ -3125,38 +3131,62 @@ There's an awkward overlap with a type signature.  Consider
   We can't tell whether to reduce var to qvar until after we've read the signatures.
 -}
 
-decl_no_th :: { LHsDecl GhcPs }
-        : sigdecl               { $1 }
+{- Note [Declaration RHS type syntax and layout]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Top-level, class, instance, and pattern-synonym `where` declarations never end
+before `->` through layout. Their guarded and unguarded right-hand sides
+therefore parse `exp2`, which accepts unparenthesized function types such as
+`rep = Int -> Bool`.
 
-        | infixexp opt_sig rhs  {% mkValDefDecl $1 $2 $3 }
-        | pattern_synonym_decl  { $1 }
+Local `let` binding groups and `case`-alternative `where` clauses can appear
+directly before a layout-closing `->`, for example in a pattern guard:
 
-decl    :: { LHsDecl GhcPs }
-        : decl_no_th            { $1 }
+  case args of
+    [arg] | let premise = coercionKind arg -> ...
+
+or in a view pattern:
+
+  f (case x of _ -> 1 where y = 2 -> z) = z
+
+If those right-hand sides accepted `exp2`, the parser would shift `->` as a
+function arrow instead of using the layout parse-error rule to close the block.
+`let ... in ...` and guard or statement `let` bindings also share the `binds`
+nonterminal to prevent an LALR(1) conflict after `'let'`. Therefore `binds` and
+`case`-alternative `wherebinds` instantiate `rhs_gen` with `exp`.
+-}
+
+decl_no_th_gen(E) :: { LHsDecl GhcPs }
+        : sigdecl                       { $1 }
+
+        | infixexp opt_sig rhs_gen(E)   {% mkValDefDecl $1 $2 $3 }
+        | pattern_synonym_decl          { $1 }
+
+decl_gen(E) :: { LHsDecl GhcPs }
+        : decl_no_th_gen(E)     { $1 }
 
         -- Why do we only allow naked declaration splices in top-level
         -- declarations and not here? Short answer: because readFail009
         -- fails terribly with a panic in cvBindsAndSigs otherwise.
         | splice_exp            { mkSpliceDecl $1 }
 
-rhs     :: { Located (GRHSs GhcPs (LHsExpr GhcPs)) }
-        : '=' exp2 wherebinds    {% runPV (unECP $2) >>= \ $2 ->
+rhs_gen(E) :: { Located (GRHSs GhcPs (LHsExpr GhcPs)) }
+        : '=' E wherebinds_gen(E) {% runPV (unECP $2) >>= \ $2 ->
                                   do { let bs = adaptWhereBinds $3
                                      ; let loc = (comb3 $1 $2 bs)
                                      ; let locg = (comb2 $1 $2)
                                      ; acs loc (\loc cs ->
                                        sL loc (GRHSs emptyComments (unguardedRHS (EpAnn (spanAsAnchor locg) (GrhsAnn Nothing (Left $ epTok $1)) cs) locg $2)
                                                       bs)) } }
-        | gdrhs wherebinds      {% do { let {bs = adaptWhereBinds $2}
+        | gdrhs_gen(E) wherebinds_gen(E) {% do { let {bs = adaptWhereBinds $2}
                                       ; acs (comb2 $1 bs) (\loc cs -> L loc
                                                 (GRHSs cs (NE.reverse (unLoc $1)) bs)) }}
 
-gdrhs :: { Located (NonEmpty (LGRHS GhcPs (LHsExpr GhcPs))) }
-        : gdrhs gdrh            { sLL $1 $> ($2 NE.<| unLoc $1) }
-        | gdrh                  { sL1 $1 (NE.singleton $1) }
+gdrhs_gen(E) :: { Located (NonEmpty (LGRHS GhcPs (LHsExpr GhcPs))) }
+        : gdrhs_gen(E) gdrh_gen(E) { sLL $1 $> ($2 NE.<| unLoc $1) }
+        | gdrh_gen(E)              { sL1 $1 (NE.singleton $1) }
 
-gdrh :: { LGRHS GhcPs (LHsExpr GhcPs) }
-        : '|' guardquals '=' exp2  {% runPV (unECP $4) >>= \ $4 ->
+gdrh_gen(E) :: { LGRHS GhcPs (LHsExpr GhcPs) }
+        : '|' guardquals '=' E  {% runPV (unECP $4) >>= \ $4 ->
                                      acsA (comb2 $1 $>) (\loc cs -> L loc $ GRHS (EpAnn (glEE $1 $>) (GrhsAnn (Just $ epTok $1) (Left $ epTok $3)) cs) (unLoc $2) $4) }
 
 sigdecl :: { LHsDecl GhcPs }

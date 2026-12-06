@@ -194,7 +194,9 @@ Telescope binders in ``foreach`` follow the same syntactic rules as ``forall``:
 
 A declaration can use a function type directly on its right-hand side
 when its signature specifies the expected representation. This also
-applies to the right-hand side of a guarded equation.
+applies to the right-hand side of a guarded equation, a ``where`` clause
+of a declaration, and class or instance methods. Put a function type in
+parentheses in a local ``let`` binding or a ``case``-arm ``where`` clause.
 
 .. code-block:: haskell
 
