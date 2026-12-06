@@ -379,6 +379,14 @@ data IfaceTyLit
   | IfaceCharTyLit Char
   | IfaceIntPrimTyLit Integer
   | IfaceWordPrimTyLit Integer
+  | IfaceInt8PrimTyLit Integer
+  | IfaceInt16PrimTyLit Integer
+  | IfaceInt32PrimTyLit Integer
+  | IfaceInt64PrimTyLit Integer
+  | IfaceWord8PrimTyLit Integer
+  | IfaceWord16PrimTyLit Integer
+  | IfaceWord32PrimTyLit Integer
+  | IfaceWord64PrimTyLit Integer
   | IfaceBigNatPrimTyLit Integer
   | IfaceFloatPrimTyLit Word32
   | IfaceDoublePrimTyLit Word64
@@ -2734,6 +2742,14 @@ pprIfaceTyLit (IfaceStrTyLit n) = text (show n)
 pprIfaceTyLit (IfaceCharTyLit c) = text (show c)
 pprIfaceTyLit (IfaceIntPrimTyLit n) = integer n <> char '#'
 pprIfaceTyLit (IfaceWordPrimTyLit n) = integer n <> text "##"
+pprIfaceTyLit (IfaceInt8PrimTyLit n) = integer n <> text "#Int8"
+pprIfaceTyLit (IfaceInt16PrimTyLit n) = integer n <> text "#Int16"
+pprIfaceTyLit (IfaceInt32PrimTyLit n) = integer n <> text "#Int32"
+pprIfaceTyLit (IfaceInt64PrimTyLit n) = integer n <> text "#Int64"
+pprIfaceTyLit (IfaceWord8PrimTyLit n) = integer n <> text "#Word8"
+pprIfaceTyLit (IfaceWord16PrimTyLit n) = integer n <> text "#Word16"
+pprIfaceTyLit (IfaceWord32PrimTyLit n) = integer n <> text "#Word32"
+pprIfaceTyLit (IfaceWord64PrimTyLit n) = integer n <> text "#Word64"
 pprIfaceTyLit (IfaceBigNatPrimTyLit n) = integer n <> text "#bn"
 pprIfaceTyLit (IfaceFloatPrimTyLit w) = ppr (castWord32ToFloat w) <> char '#'
 pprIfaceTyLit (IfaceDoublePrimTyLit w) = ppr (castWord64ToDouble w) <> text "##"
@@ -2950,7 +2966,9 @@ instance Binary IfaceTyLit where
   -- Binary tags for IfaceTyLit:
   --   1 = Natural, 2 = Symbol, 3 = Char, 4 = Int#, 5 = Word#,
   --   6 = BigNat# (ByteArray#), 7 = Float# (IEEE-754 Word32),
-  --   8 = Double# (IEEE-754 Word64).
+  --   8 = Double# (IEEE-754 Word64),
+  --   9 = Int8#, 10 = Int16#, 11 = Int32#, 12 = Int64#,
+  --   13 = Word8#, 14 = Word16#, 15 = Word32#, 16 = Word64#.
   put_ bh (IfaceNumTyLit n)        = putByte bh 1 >> put_ bh n
   put_ bh (IfaceStrTyLit n)        = putByte bh 2 >> put_ bh n
   put_ bh (IfaceCharTyLit n)       = putByte bh 3 >> put_ bh n
@@ -2959,6 +2977,14 @@ instance Binary IfaceTyLit where
   put_ bh (IfaceBigNatPrimTyLit n) = putByte bh 6 >> put_ bh n
   put_ bh (IfaceFloatPrimTyLit w)  = putByte bh 7 >> put_ bh w
   put_ bh (IfaceDoublePrimTyLit w) = putByte bh 8 >> put_ bh w
+  put_ bh (IfaceInt8PrimTyLit n)   = putByte bh 9 >> put_ bh n
+  put_ bh (IfaceInt16PrimTyLit n)  = putByte bh 10 >> put_ bh n
+  put_ bh (IfaceInt32PrimTyLit n)  = putByte bh 11 >> put_ bh n
+  put_ bh (IfaceInt64PrimTyLit n)  = putByte bh 12 >> put_ bh n
+  put_ bh (IfaceWord8PrimTyLit n)  = putByte bh 13 >> put_ bh n
+  put_ bh (IfaceWord16PrimTyLit n) = putByte bh 14 >> put_ bh n
+  put_ bh (IfaceWord32PrimTyLit n) = putByte bh 15 >> put_ bh n
+  put_ bh (IfaceWord64PrimTyLit n) = putByte bh 16 >> put_ bh n
 
   get bh =
     do tag <- getByte bh
@@ -2974,6 +3000,14 @@ instance Binary IfaceTyLit where
          6 -> IfaceBigNatPrimTyLit <$> get bh
          7 -> IfaceFloatPrimTyLit <$> get bh
          8 -> IfaceDoublePrimTyLit <$> get bh
+         9 -> IfaceInt8PrimTyLit <$> get bh
+         10 -> IfaceInt16PrimTyLit <$> get bh
+         11 -> IfaceInt32PrimTyLit <$> get bh
+         12 -> IfaceInt64PrimTyLit <$> get bh
+         13 -> IfaceWord8PrimTyLit <$> get bh
+         14 -> IfaceWord16PrimTyLit <$> get bh
+         15 -> IfaceWord32PrimTyLit <$> get bh
+         16 -> IfaceWord64PrimTyLit <$> get bh
          _ -> panic ("get IfaceTyLit " ++ show tag)
 
 instance Binary IfaceAppArgs where
@@ -3501,6 +3535,14 @@ instance NFData IfaceTyLit where
     IfaceNumTyLit f1 -> rnf f1
     IfaceIntPrimTyLit f1 -> rnf f1
     IfaceWordPrimTyLit f1 -> rnf f1
+    IfaceInt8PrimTyLit f1 -> rnf f1
+    IfaceInt16PrimTyLit f1 -> rnf f1
+    IfaceInt32PrimTyLit f1 -> rnf f1
+    IfaceInt64PrimTyLit f1 -> rnf f1
+    IfaceWord8PrimTyLit f1 -> rnf f1
+    IfaceWord16PrimTyLit f1 -> rnf f1
+    IfaceWord32PrimTyLit f1 -> rnf f1
+    IfaceWord64PrimTyLit f1 -> rnf f1
     IfaceBigNatPrimTyLit f1 -> rnf f1
     IfaceFloatPrimTyLit f1 -> rnf f1
     IfaceDoublePrimTyLit f1 -> rnf f1

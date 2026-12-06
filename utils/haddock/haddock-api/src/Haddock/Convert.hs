@@ -1523,6 +1523,14 @@ synifyTyLit :: TyLit -> HsLit GhcRn
 synifyTyLit (NumTyLit n) = HsNatural noExtField (mkIntegralLit n)
 synifyTyLit (IntPrimTyLit n) = HsIntPrim NoSourceText n
 synifyTyLit (WordPrimTyLit n) = HsWordPrim NoSourceText n
+synifyTyLit (Int8PrimTyLit n) = HsInt8Prim NoSourceText n
+synifyTyLit (Int16PrimTyLit n) = HsInt16Prim NoSourceText n
+synifyTyLit (Int32PrimTyLit n) = HsInt32Prim NoSourceText n
+synifyTyLit (Int64PrimTyLit n) = HsInt64Prim NoSourceText n
+synifyTyLit (Word8PrimTyLit n) = HsWord8Prim NoSourceText n
+synifyTyLit (Word16PrimTyLit n) = HsWord16Prim NoSourceText n
+synifyTyLit (Word32PrimTyLit n) = HsWord32Prim NoSourceText n
+synifyTyLit (Word64PrimTyLit n) = HsWord64Prim NoSourceText n
 synifyTyLit (BigNatPrimTyLit n) = HsNatural noExtField (mkIntegralLit n)
 synifyTyLit (FloatPrimTyLit w) =
   let f = castWord32ToFloat w

@@ -1028,3 +1028,9 @@ test('RetainedGadtCastConArg', normal, compile, ['-O0 -dcore-lint -dstg-lint'])
 test('RetainedGadtCastConArgO2',
      [only_ways(['normal']), extra_files(['RetainedGadtCastConArg.hs'])],
      multimod_compile, ['RetainedGadtCastConArg', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('SizedPrimTyLit',
+     [extra_files(['SizedPrimTyLitProv.hs'])],
+     multimod_compile, ['SizedPrimTyLit', '-v0 -O0 -dcore-lint -dstg-lint -dcmm-lint'])
+test('SizedPrimTyLitO2',
+     [only_ways(['normal']), extra_files(['SizedPrimTyLitProv.hs', 'SizedPrimTyLit.hs'])],
+     multimod_compile, ['SizedPrimTyLit', '-v0 -O2 -dcore-lint -dstg-lint -dcmm-lint'])

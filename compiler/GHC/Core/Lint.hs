@@ -2856,6 +2856,38 @@ lintTyLit (WordPrimTyLit n)
   = do { platform <- getPlatform
        ; lintL (platformInWordRange platform n)
            (text "Machine word type literal out of range:" <+> integer n) }
+lintTyLit (Int8PrimTyLit n)
+  = do { platform <- getPlatform
+       ; lintL (litNumCheckRange platform LitNumInt8 n)
+           (text "Int8# type literal out of range:" <+> integer n) }
+lintTyLit (Int16PrimTyLit n)
+  = do { platform <- getPlatform
+       ; lintL (litNumCheckRange platform LitNumInt16 n)
+           (text "Int16# type literal out of range:" <+> integer n) }
+lintTyLit (Int32PrimTyLit n)
+  = do { platform <- getPlatform
+       ; lintL (litNumCheckRange platform LitNumInt32 n)
+           (text "Int32# type literal out of range:" <+> integer n) }
+lintTyLit (Int64PrimTyLit n)
+  = do { platform <- getPlatform
+       ; lintL (litNumCheckRange platform LitNumInt64 n)
+           (text "Int64# type literal out of range:" <+> integer n) }
+lintTyLit (Word8PrimTyLit n)
+  = do { platform <- getPlatform
+       ; lintL (litNumCheckRange platform LitNumWord8 n)
+           (text "Word8# type literal out of range:" <+> integer n) }
+lintTyLit (Word16PrimTyLit n)
+  = do { platform <- getPlatform
+       ; lintL (litNumCheckRange platform LitNumWord16 n)
+           (text "Word16# type literal out of range:" <+> integer n) }
+lintTyLit (Word32PrimTyLit n)
+  = do { platform <- getPlatform
+       ; lintL (litNumCheckRange platform LitNumWord32 n)
+           (text "Word32# type literal out of range:" <+> integer n) }
+lintTyLit (Word64PrimTyLit n)
+  = do { platform <- getPlatform
+       ; lintL (litNumCheckRange platform LitNumWord64 n)
+           (text "Word64# type literal out of range:" <+> integer n) }
 lintTyLit (BigNatPrimTyLit n)
   | n >= 0    = return ()
   | otherwise = failWithL (text "Negative BigNat# type literal:" <+> integer n)

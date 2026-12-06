@@ -187,7 +187,10 @@ import GHC.Builtin.WiredIn.TypeLits (negativeLiteralTyCon)
 import GHC.Builtin.WiredIn.Prim
 import Language.Haskell.Syntax.Text (unpackHText)
 
-import GHC.Types.Literal (litValue, mkLitIntWrap, mkLitWordWrap)
+import GHC.Types.Literal
+  ( litValue, mkLitIntWrap, mkLitWordWrap
+  , mkLitInt8Wrap, mkLitInt16Wrap, mkLitInt32Wrap, mkLitInt64Wrap
+  , mkLitWord8Wrap, mkLitWord16Wrap, mkLitWord32Wrap, mkLitWord64Wrap )
 import GHC.Types.Literal.Floating (LitFloatingType(..), litFloatingToHostDouble, litFloatingToHostFloat)
 import GHC.Platform (platformInIntRange)
 import GHC.Float (castDoubleToWord64, castFloatToWord32)
@@ -3247,6 +3250,22 @@ tc_hs_lit_ty mode rn_ty lit exp_kind
       Just (\platform -> IntPrimTyLit (litValue (mkLitIntWrap platform n)), intPrimTy)
     prim_lit (HsWordPrim _ n) =
       Just (\platform -> WordPrimTyLit (litValue (mkLitWordWrap platform n)), wordPrimTy)
+    prim_lit (HsInt8Prim _ n) =
+      Just (\_ -> Int8PrimTyLit (litValue (mkLitInt8Wrap n)), int8PrimTy)
+    prim_lit (HsInt16Prim _ n) =
+      Just (\_ -> Int16PrimTyLit (litValue (mkLitInt16Wrap n)), int16PrimTy)
+    prim_lit (HsInt32Prim _ n) =
+      Just (\_ -> Int32PrimTyLit (litValue (mkLitInt32Wrap n)), int32PrimTy)
+    prim_lit (HsInt64Prim _ n) =
+      Just (\_ -> Int64PrimTyLit (litValue (mkLitInt64Wrap n)), int64PrimTy)
+    prim_lit (HsWord8Prim _ n) =
+      Just (\_ -> Word8PrimTyLit (litValue (mkLitWord8Wrap n)), word8PrimTy)
+    prim_lit (HsWord16Prim _ n) =
+      Just (\_ -> Word16PrimTyLit (litValue (mkLitWord16Wrap n)), word16PrimTy)
+    prim_lit (HsWord32Prim _ n) =
+      Just (\_ -> Word32PrimTyLit (litValue (mkLitWord32Wrap n)), word32PrimTy)
+    prim_lit (HsWord64Prim _ n) =
+      Just (\_ -> Word64PrimTyLit (litValue (mkLitWord64Wrap n)), word64PrimTy)
     prim_lit (HsFloatPrim _ fl) =
       let bits = castFloatToWord32 (litFloatingToHostFloat (litFloatingFromFractionalLit LitFloat fl))
       in Just (\_ -> FloatPrimTyLit bits, floatPrimTy)
