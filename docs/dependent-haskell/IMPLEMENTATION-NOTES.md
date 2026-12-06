@@ -499,10 +499,13 @@ Proposal #378 does not discuss this topic.
   restriction, and a match on an ordinary GADT already uses it.
 - **Status:** Implemented for plain retained constructors, post-field nominal
   equality constructors, and homogeneous retained-result `EqSpec`
-  constructors. A retained constructor with late type binders, class-dictionary
-  constraints, existentials, heterogeneous transported result proofs, or
-  strict, unpacked, or unlifted fields does not give the Given. See
-  `Note [Opaque evidence for retained constructors]` in `GHC.Core.DataCon`.
+  constructors, both in dependent pattern refinement and when passed directly
+  as retained call arguments (reusing `IfaceGeneralIndexedCon`). A retained
+  constructor with late type binders, class-dictionary constraints,
+  existentials, heterogeneous transported result proofs, or strict, unpacked,
+  or unlifted fields does not give the Given or construct a retained call
+  argument. See `Note [Opaque evidence for retained constructors]` in
+  `GHC.Core.DataCon`.
 
 ## E. Extensions
 

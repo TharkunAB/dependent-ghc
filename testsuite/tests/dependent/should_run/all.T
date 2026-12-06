@@ -602,3 +602,16 @@ test('RetainedConResultIndexO2',
       extra_files(['RetainedConResultIndexLib.hs', 'RetainedConResultIndex.hs']),
       use_specs({'stdout': 'RetainedConResultIndex.stdout'})],
      multimod_compile_and_run, ['RetainedConResultIndex', '-O2 -dcore-lint -dstg-lint'])
+test('RetainedSortedConArgRun',
+     [extra_files(['../should_compile/RetainedSortedRefineLib.hs',
+                   '../should_compile/RetainedSortedRefine.hs',
+                   '../should_compile/RetainedSortedConArg.hs'])],
+     multimod_compile_and_run, ['RetainedSortedConArgRun', '-O0 -dcore-lint -dstg-lint'])
+test('RetainedSortedConArgRunO2',
+     [only_ways(['normal']),
+      extra_files(['../should_compile/RetainedSortedRefineLib.hs',
+                   '../should_compile/RetainedSortedRefine.hs',
+                   '../should_compile/RetainedSortedConArg.hs',
+                   'RetainedSortedConArgRun.hs']),
+      use_specs({'stdout': 'RetainedSortedConArgRun.stdout'})],
+     multimod_compile_and_run, ['RetainedSortedConArgRun', '-O2 -dcore-lint -dstg-lint'])
