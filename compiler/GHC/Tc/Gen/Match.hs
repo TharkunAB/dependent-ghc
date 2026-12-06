@@ -1120,8 +1120,19 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
       givens <- if dependent then dep_givens else pure []
       (resolved_nms0, captures) <- if dependent then dep_captures givens else pure ([], [])
       need_eqv <- if dependent then case_mentions kind_dependent else pure False
-      let explicit = dependent && (not (null captures) || not (null givens) || depends result_ty
-                                   || need_eqv)
+      let explicit0 = dependent && (not (null captures) || not (null givens) || depends result_ty
+                                    || need_eqv)
+          grhss_list = map (m_grhss . unLoc) alternatives
+      -- Trigger branch refinement when a branch type annotation names the
+      -- scrutinee, if the alternatives form a supported constructor match.
+      ty_ann <- if dependent && not explicit0
+                   && isLiftedTypeKind (typeKind result_ty)
+                   && not (retainedCaseHasQuote matches)
+                   && hasVarTypeAnnotation (idName index) grhss_list
+                then isJust <$> tryTcDiscardingErrs (pure Nothing)
+                       (Just <$> resolve_case_rows (Scaled (idMult index) domain) True True)
+                else pure False
+      let explicit = explicit0 || ty_ann
       application <- if explicit || not (isTauTy result_ty)
                         || not (isLiftedTypeKind (typeKind result_ty))
                         || anyFreeVarsOfType (const True) result_ty
@@ -1438,6 +1449,21 @@ through the interior forall split of a function equation, so this needs a
 second form of the motive. The per-branch assumption above is the rule of the
 thesis, and it is a smaller change.
 -}
+
+-- | Detect whether a renamed AST contains a type annotation naming @target@.
+hasVarTypeAnnotation :: Data a => Name -> a -> Bool
+hasVarTypeAnnotation target = go
+  where
+    go :: Data b => b -> Bool
+    go thing
+      | Just HsTypedBracket{}   <- (cast thing :: Maybe (HsExpr GhcRn)) = False
+      | Just HsUntypedBracket{} <- (cast thing :: Maybe (HsExpr GhcRn)) = False
+      | Just ty <- (cast thing :: Maybe (HsType GhcRn))
+      = target `elemNameSet` retainedCaseNames ty
+      | Just _ <- (cast thing :: Maybe Name)    = False
+      | Just _ <- (cast thing :: Maybe NameSet) = False
+      | Just _ <- (cast thing :: Maybe Type)    = False
+      | otherwise = or (gmapQ go thing)
 
 -- | Detect whether a renamed AST contains a type annotation spelling the exact
 -- checked opaque call @fun indices@.
@@ -3100,7 +3126,11 @@ caseDependsOnIndex index expected matches = case expected of
             if dep_local
               then pure True
               else if idName index `elemNameSet` nms
-                then anyM dep_fun_name nm_list
+                then if isManyTy (idMult index)
+                        && hasVarTypeAnnotation (idName index)
+                             (map (m_grhss . unLoc) (unLoc (mg_alts matches)))
+                       then pure True
+                       else anyM dep_fun_name nm_list
                 else pure False
   Infer _ -> pure False
   where
