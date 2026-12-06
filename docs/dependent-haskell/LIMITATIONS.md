@@ -606,9 +606,7 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     constructor, or whose index changes kind without being the binder itself
     (GHC-83605, "the result index cannot use this later type binder"). For
     example, `AtM :: foreach (n :: Nat) -> forall (i :: Fin n) -> AtM n (Just i)`.
-    The direct form `At n i` works;
-  - a wildcard as the name of a local type synonym (`let type _ = n`,
-    GHC-47568).
+    The direct form `At n i` works.
 - **Workaround:** use `withEvidence`, `discardEvidence` or a `MkCPair`
   match to open a pair. Write `Pack @w` to give a witness.
 - **Status:** Open. The users guide section on existential types lists

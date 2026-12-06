@@ -645,8 +645,6 @@ change. GHC does not yet implement these parts of draft #473:
 - The ``@Pack`` form in expressions and patterns, and ``(/\#)``. Write
   ``Pack @w`` to give a witness.
 
-Of draft #523, GHC does not yet implement wildcards in local synonyms.
-
 Term promotion, large eliminations, and compile-time evaluation
 ---------------------------------------------------------------
 
