@@ -583,11 +583,11 @@ splitInteriorForAllMatches
   :: VisArity -> Type -> MatchGroup GhcRn (LHsExpr GhcRn)
   -> TcM (Maybe (VisArity, MatchGroup GhcRn (LHsExpr GhcRn)))
 splitInteriorForAllMatches arity ty group@(MG { mg_alts = L loc rows, mg_ext = ext })
-  | not (retainedCaseHasQuote group)
-  , Just (prefix_arity, is_constraint) <- match_interior_prefix ty
+  | Just (prefix_arity, is_constraint) <- match_interior_prefix ty
   , prefix_arity > 0
   , prefix_arity < arity || (not is_constraint && any (has_trailing_invis prefix_arity) rows)
   , let vis_prefixes = [take prefix_arity (filter isVisArgLPat (hsLMatchPats r)) | r <- rows]
+  , not (retainedCaseHasQuote group)
   = if any (any (not . isRetainedVarPat)) vis_prefixes
     then if is_constraint
             && (length rows < 2 || any (has_con_in_retained_prefix prefix_arity ty) rows)
