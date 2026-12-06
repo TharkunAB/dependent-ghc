@@ -43,6 +43,7 @@
    (EpVirtualBraces
     (EpaSpan { DumpParsedAstComments.hs:9:1 }))
    (Nothing)
+   (Nothing)
    (Nothing))
   (Just
    (L

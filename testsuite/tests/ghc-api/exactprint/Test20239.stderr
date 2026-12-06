@@ -36,6 +36,7 @@
    (EpVirtualBraces
     (EpaSpan { Test20239.hs:5:1 }))
    (Nothing)
+   (Nothing)
    (Nothing))
   (Just
    (L
