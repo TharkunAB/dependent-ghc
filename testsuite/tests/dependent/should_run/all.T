@@ -651,3 +651,12 @@ test('NativeOpaqueCallHpcO2',
       extra_files(['NativeOpaqueCallHpc.hs']),
       use_specs({'stdout': 'NativeOpaqueCallHpc.stdout'})],
      multimod_compile_and_run, ['NativeOpaqueCallHpc', '-O2 -fhpc -package hpc -dcore-lint -dstg-lint'])
+test('ThReifyRetainedApps',
+     [req_th,
+      extra_files(['ThReifyRetainedAppsLib.hs'])],
+     multimod_compile_and_run, ['ThReifyRetainedApps', '-O0 -dcore-lint -dstg-lint'])
+test('ThReifyRetainedAppsO2',
+     [req_th, only_ways(['normal']),
+      extra_files(['ThReifyRetainedAppsLib.hs', 'ThReifyRetainedApps.hs']),
+      use_specs({'stdout': 'ThReifyRetainedApps.stdout'})],
+     multimod_compile_and_run, ['ThReifyRetainedApps', '-O2 -dcore-lint -dstg-lint'])
