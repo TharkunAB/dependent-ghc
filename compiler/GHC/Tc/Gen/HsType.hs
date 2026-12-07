@@ -552,7 +552,8 @@ tc_hs_sig_type allow_function ctxt sig_ty
        ; skol_info <- mkSkolemInfo skol_info
           -- Generalise here: see Note [Kind generalisation]
        ; let retained_sig = case ctxt of
-               FunSigCtxt{} -> Just allow_function
+               FunSigCtxt{}  -> Just allow_function
+               ExprSigCtxt{} -> Just allow_function
                _ -> Nothing
        ; (implic, ty) <- tc_lhs_sig_type retained_sig skol_info sig_ty (expectedKindInCtxt ctxt)
 
