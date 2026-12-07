@@ -922,3 +922,11 @@ test('NativeTypeCaseExtraSitesRunO1',
 test('NativeOptFlagsRun',
      [only_ways(['normal'])],
      compile_and_run, ['-O2 -flate-specialise -fworker-wrapper-cbv -fspec-eval-dictfun -dcore-lint -dstg-lint'])
+test('NativeNonTypeParamRecordRun',
+     normal,
+     compile_and_run, ['-O0 -dcore-lint -dstg-lint'])
+test('NativeNonTypeParamRecordRunO1',
+     [only_ways(['normal']),
+      extra_files(['NativeNonTypeParamRecordRun.hs']),
+      use_specs({'stdout': 'NativeNonTypeParamRecordRun.stdout'})],
+     multimod_compile_and_run, ['NativeNonTypeParamRecordRun', '-O1 -dcore-lint -dstg-lint'])

@@ -1585,7 +1585,7 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs result_proofs name de
       | null fields = True
       | Just _ : rest@(_ : _) <- arg_binders
       = all isNothing rest && fields `equalLength` orig_arg_tys
-        && all (\tv -> varType tv `eqType` liftedTypeKind) univ_tvs
+        && all (isValidRetainedRecordParamKind . varType) univ_tvs
         && map binderVar user_tvbs == univ_tvs && null ex_tvs && null eq_spec && null theta
       | otherwise = False
 
