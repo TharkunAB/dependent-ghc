@@ -776,7 +776,10 @@ rnHsSigType ctx level
        ; imp_vars <- filterInScopeM $ extractHsTyRdrTyVars body
        ; checkForEachForallOrNothing outer_bndrs body imp_vars
        ; bindHsOuterTyVarBndrs ctx Nothing imp_vars outer_bndrs $ \outer_bndrs' ->
-    do { (body', fvs) <- rnLHsTyKi env body
+    do { (body', fvs) <- case ctx of
+           SpecialiseSigCtx{} | hsHasForEachTy (unLoc body)
+             -> rnRetainedSigTypeWith env body
+           _ -> rnLHsTyKi env body
 
        ; return ( L loc $ HsSig { sig_ext = noExtField
                                 , sig_bndrs = outer_bndrs', sig_body = body' }

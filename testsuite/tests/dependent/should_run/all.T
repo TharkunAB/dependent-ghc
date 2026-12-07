@@ -930,3 +930,11 @@ test('NativeNonTypeParamRecordRunO1',
       extra_files(['NativeNonTypeParamRecordRun.hs']),
       use_specs({'stdout': 'NativeNonTypeParamRecordRun.stdout'})],
      multimod_compile_and_run, ['NativeNonTypeParamRecordRun', '-O1 -dcore-lint -dstg-lint'])
+test('NativeForEachSpecialiseRun',
+     [only_ways(['normal'])],
+     compile_and_run, ['-O1 -dcore-lint -dstg-lint'])
+test('NativeForEachSpecialiseRunO2',
+     [only_ways(['normal']),
+      extra_files(['NativeForEachSpecialiseRun.hs']),
+      use_specs({'stdout': 'NativeForEachSpecialiseRun.stdout'})],
+     multimod_compile_and_run, ['NativeForEachSpecialiseRun', '-O2 -dcore-lint -dstg-lint'])
