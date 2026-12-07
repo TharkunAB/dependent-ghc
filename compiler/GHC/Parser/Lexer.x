@@ -3582,10 +3582,12 @@ dependentPrags = Map.fromList [
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 The pragmas {-# TERMINATING f #-}, {-# TOTAL f #-}, {-# PARTIAL f #-},
 {-# COINDUCTIVE T #-}, and {-# TRUSTED ... #-} belong to DependentTypes and
-SizedTypes. The lexer knows them only when DependentTypesBit or SizedTypesBit
+SizedTypes. The lexer recognizes them when DependentTypesBit or SizedTypesBit
 is set. Without either extension, these pragmas are unknown, as in stock GHC:
 warn_unknown_prag warns about them under -Wunrecognised-pragmas, and GHC
-ignores them.
+ignores them. COINDUCTIVE pragmas require SizedTypes; the lexer still accepts
+them under DependentTypes so the renamer reports an explicit error instead of
+silently ignoring the pragma.
 -}
 
 twoWordPrags = Map.fromList [

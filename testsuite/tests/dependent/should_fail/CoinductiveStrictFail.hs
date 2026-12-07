@@ -1,4 +1,4 @@
-{-# LANGUAGE DependentTypes #-}
+{-# LANGUAGE DependentTypes, SizedTypes #-}
 module CoinductiveStrictFail where
 
 {-# COINDUCTIVE StrictStream #-}

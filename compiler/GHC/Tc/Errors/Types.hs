@@ -5862,7 +5862,8 @@ data BootATMismatch
 
 -- | Why a @{-# COINDUCTIVE T #-}@ pragma is invalid.
 data IllegalCoinductivePragmaReason
-  = CoinductiveNotLocal
+  = CoinductiveRequiresSizedTypes
+  | CoinductiveNotLocal
   | CoinductiveOnNewtype
   | CoinductiveOnSynonym
   | CoinductiveOnClass

@@ -39,13 +39,11 @@ import GHC.Core
   , maybeUnfoldingTemplate, mkApps, mkLams, notOrphan, splitNativeIndexedDataAlt )
 import GHC.Core.Class (Class, classAllSelIds, classKey, classSCTheta, classTyCon)
 import GHC.Core.Coercion (coercionKind)
-import GHC.Core.Coercion.Axiom (ClosedTyFam (..), CoAxBranch, coAxBranchRHS, coAxiomBranches, fromBranches)
+import GHC.Core.Coercion.Axiom (ClosedTyFam (..))
 import GHC.Core.ConLike (ConLike (..))
 import GHC.Core.DataCon
   ( DataCon, dataConEqSpecPreds, dataConExTyCoVars, dataConFullSig, dataConHasLateEvidence
-  , dataConImplBangs, dataConName, dataConOrigArgTys, dataConOtherTheta, dataConRepArgTys
-  , dataConRepArity, dataConRepStrictness, dataConStupidTheta, dataConTyCon, eqSpecPair
-  , isBanged, isMarkedStrict )
+  , dataConName, dataConRepArgTys, dataConRepArity, dataConTyCon, eqSpecPair )
 import GHC.Core.FamInstEnv (FamInstEnvs)
 import GHC.Core.FVs (exprFreeIds, exprFreeVars, exprSomeFreeVarsList, exprsFreeVars)
 import GHC.Core.Make (mkWildValBinder)
@@ -59,15 +57,13 @@ import GHC.Core.Positivity
   , computeDatatypeSccs
   , findNonPositiveDatatypes
   , isAlgDataTyCon
-  , isStrictFieldType
-  , mentionsTyConsWith
   , mkFamReachCache
   , nonPositiveTyCon
   , normaliseField
   , reachableFromTyConsWith
   , reachableTyConsWith
   )
-import GHC.Core.Predicate (Pred (..), classifyPredType, getClassPredTys_maybe, isDictTy, isEqualityClass, isPredTy)
+import GHC.Core.Predicate (Pred (..), classifyPredType, getClassPredTys_maybe, isDictTy, isEqualityClass)
 import GHC.Core.Rules (RuleBase, RuleEnv (..), emptyRuleEnv, getRules)
 import GHC.Core.Rules.Trust (bootRuleUnit, ruleReach, trustedClosedRule)
 import GHC.Core.SimpleOpt (SimpleOpts(so_eta_red), simpleOptExpr)
@@ -77,9 +73,8 @@ import GHC.Core.Subst (extendSubstList, mkEmptySubst, substCo, substExprSC)
 import GHC.Core.Utils (exprType)
 import GHC.Core.Dependent (hasExistentialExpr, hasNativeDependentExpr)
 import GHC.Core.TyCo.Compare (eqType)
-import GHC.Core.TyCo.FVs (tyCoVarsOfType, tyCoVarsOfTypes, tyConsOfType, tyConsOfTypes)
-import GHC.Core.TyCo.Rep (Coercion (GRefl, Refl), Kind, MCoercion (MRefl), Type (..))
-import GHC.Core.TyCo.Subst (extendSubstInScopeSetFromSource)
+import GHC.Core.TyCo.FVs (tyCoVarsOfType, tyConsOfType, tyConsOfTypes)
+import GHC.Core.TyCo.Rep (Coercion (GRefl, Refl), MCoercion (MRefl), Type (..))
 import GHC.Core.TyCon
   ( TyCon
   , closedTypeFamily_maybe
@@ -87,10 +82,8 @@ import GHC.Core.TyCon
   , isFamilyTyCon
   , isNewTyCon
   , isOpenFamilyTyCon
-  , isSizedTyCon
   , isTypeSynonymTyCon
   , synTyConRhs_maybe
-  , tyConArity
   , tyConDataCons
   , tyConName
   , tyConSingleDataCon_maybe
@@ -245,7 +238,7 @@ import GHC.Types.TypeEnv (TypeEnv, extendTypeEnv, lookupTypeEnv)
 import GHC.Types.Unique (hasKey)
 import GHC.Types.Unique.DSet (uniqDSetToList)
 import GHC.Types.Unique.FM (lookupUFM, nonDetEltsUFM)
-import GHC.Types.Unique.Set (UniqSet, addOneToUniqSet, emptyUniqSet, minusUniqSet, mkUniqSet, nonDetEltsUniqSet, unionManyUniqSets, unionUniqSets)
+import GHC.Types.Unique.Set (UniqSet, addOneToUniqSet, emptyUniqSet, nonDetEltsUniqSet, unionUniqSets)
 import GHC.Types.Var (TyVar, Var, binderType, binderVar, isCoVar, isId, isInvisibleFunArg, isNonCoVarId, isTyVar, tyVarKind, varType)
 import GHC.Types.Var.Env (VarEnv, delVarEnv, delVarEnvList, emptyVarEnv, extendVarEnv, extendVarEnvList, lookupVarEnv, mkInScopeSet, mkVarEnv)
 import GHC.Types.Var.Set
@@ -277,7 +270,7 @@ import GHC.Unit.Types (GenWithIsBoot (..))
 import GHC.Utils.Error (mkMsgEnvelope)
 import GHC.Utils.Logger (DumpFormat (FormatText), logHasDumpFlag, putDumpFileMaybe')
 import GHC.Types.Id.Info (IdDetails (..), setTotalityInfo, totalityInfo)
-import GHC.Utils.Misc (count, equalLength)
+import GHC.Utils.Misc (equalLength)
 import GHC.Utils.Panic (GhcException (Signal))
 import GHC.Utils.Outputable
 
@@ -483,7 +476,7 @@ data TotalityStatus
   = Total !TotalityProvenance
     -- ^ Proven total by GHC's built-in checker or a totality-checking plugin.
   | Productive !TotalityProvenance
-    -- ^ Proven productive (guarded corecursion on a coinductive datatype).
+    -- ^ Proven productive (sized corecursion on a coinductive datatype).
   | TotalAssuming !TotalityAssumptions
     -- ^ Total assuming the recorded TERMINATING or TRUSTED pragmas.
   | TotalPendingBoot !TotalityProvenance !TotalityAssumptions ![Name]
@@ -1056,16 +1049,9 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
               { cc_this_mod  = this_mod
               , cc_word_bits = platformWordSizeInBits (targetPlatform dflags)
               , cc_fam_envs  = fam_envs
-              , cc_pos_env   = pos_env
-              , cc_fam_cache = fam_cache
               , cc_non_pos   = non_pos_fn
               , cc_assumed_trusted_deps = assumed_trusted_fn
               , cc_same_scc  = same_scc_fn
-              , cc_coind_scc_names = \tc -> case lookupNameEnv scc_env (tyConName tc) of
-                  Just (_, names) -> names
-                  Nothing ->
-                    maybe (unitNameSet (tyConName tc)) snd
-                          (lookupNameEnv (computeDatatypeSccs fam_cache fam_envs [tc]) (tyConName tc))
               , cc_cast_reason = cast_reason
               , cc_cast_assumed_trusted = cast_assumed_trusted
               , cc_rule_heads = rule_heads
@@ -3150,16 +3136,12 @@ data ClassifyCtx = ClassifyCtx
   , cc_callback_summary :: Name -> Maybe CallbackSubtermSummary
     -- ^ Locally checked callback flow, independent of the totality verdict.
   , cc_fam_envs :: !FamInstEnvs
-  , cc_pos_env  :: !PosFamEnv
-  , cc_fam_cache :: !FamReachCache
   , cc_non_pos  :: !(TyCon -> Bool)
   , cc_assumed_trusted_deps :: !(TyCon -> [Name])
     -- ^ Cached @TRUSTED@-assumed datatype dependencies of each 'TyCon'.
   , cc_same_scc :: !(TyCon -> TyCon -> Bool)
     -- ^ Cached check that two datatypes belong to the same strictly positive
     -- inductive SCC.
-  , cc_coind_scc_names :: !(TyCon -> NameSet)
-    -- ^ Names of all datatypes in the recursive datatype SCC of a TyCon.
   , cc_cast_reason :: !(Coercion -> Maybe TotalityReason)
     -- ^ Memoised non-positive coercion check for this module.
   , cc_cast_assumed_trusted :: !(Coercion -> [Name])
@@ -4386,10 +4368,6 @@ analyseUnit ctx status_env dfun_summaries members =
                       Total CoreTotalityProv
                         | all (\(d, _) -> isJust (resultCoinductiveTyCon (cc_fam_envs ctx) (exprType (nd_body d)))) ms ->
                             Productive CoreTotalityProv
-                      UnknownTotality r
-                        | guardedCoinductiveScc ctx top_shapes in_scc ms ->
-                            Productive CoreTotalityProv
-                        | otherwise -> UnknownTotality r
                       other -> other
                 in \d -> fromMaybe
                            (case status of
@@ -4438,36 +4416,29 @@ analyseUnit ctx status_env dfun_summaries members =
 
 {- Note [Coinductive datatypes and future SizedTypes]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-A datatype carrying {-# COINDUCTIVE T #-} is recorded with
-@algTcFixpoint = CoinductiveData@ on its 'AlgTyCon' and serialized in
-'IfaceData'. Unlike inductive datatypes (@InductiveData@), values of @T@
-represent potentially infinite greatest fixed points (nu) rather than
-finite least fixed points (mu).
+A datatype with {-# COINDUCTIVE T #-} requires the SizedTypes extension. GHC
+records @algTcFixpoint = CoinductiveData@ on its 'AlgTyCon' and serializes it
+in 'IfaceData'. Unlike inductive datatypes (@InductiveData@), values of @T@
+denote potentially infinite greatest fixed points (nu) rather than finite
+least fixed points (mu).
 
-Three invariants are shared between Phase 0 syntactic guardedness and
-the full -XSizedTypes extension:
+Three invariants govern every @CoinductiveData@ declaration:
 
   1. Strict positivity applies equally to inductive and coinductive
      datatypes (see Note [Positivity through type families and indices]).
-  2. Recursive fields of a @CoinductiveData@ type must be lazy: strict
-     fields (@!@) force corecursion at construction time and destroy
+  2. Recursive fields of a @CoinductiveData@ type must be lazy. Strict
+     fields (@!@) force corecursion at construction time and break
      productivity.
-  3. 'GHC.Tc.Gen.SizeChange' must NEVER emit inductive structural subterm
-     edges ('SizePat', 'ArgApp', or 'ArgElemOf') through fields of a
+  3. 'GHC.Tc.Gen.SizeChange' never emits inductive structural subterm edges
+     ('SizePat', 'ArgApp', or 'ArgElemOf') through fields of a
      @CoinductiveData@ type. Mixing inductive elimination with coinductive
-     introduction causes Agda issue #1946.
+     introduction is unsound (Agda issue #1946).
 
-Extension point for -XSizedTypes:
-  * Phase 0 certifies unsized @CoinductiveData@ bindings via direct
-    syntactic constructor guardedness and emits 'VerdictProductive'.
-  * When -XSizedTypes is implemented on the @sized-types@ branch,
-    'AlgTyCon' and 'IfaceData' extend this metadata with
-    @algTcSizeVariances :: [SizeVariance]@ (covariant '+' for inductive
-    size parameters, contravariant '-' for coinductive size parameters).
-  * Sized recursive and corecursive SCCs bypass syntactic guardedness and
-    feed proven primitive size edges (@<#@ -> 'SctStrict', @<=#@ ->
-    'SctEq') into 'GHC.Tc.Gen.SizeChange.sizeChange' in a domain disjoint
-    from inductive value parameters.
+Productivity is established through -XSizedTypes: 'AlgTyCon' and 'IfaceData'
+carry polarized size variances (@algTcSizeVariances :: [SizeVariance]@,
+contravariant '-' for coinductive size parameters), and sized corecursive SCCs
+feed proven size-order edges (@<#@ -> 'SctStrict', @<=#@ -> 'SctEq') into
+'GHC.Tc.Gen.SizeChange.sizeChange', producing 'VerdictProductive'.
 -}
 
 -- | Return the outer 'CoinductiveData' 'TyCon' of a non-function type,
@@ -4498,236 +4469,6 @@ resultCoinductiveTyCon fam_envs = go
       DepDictTy _ body   -> go body
       CastTy inner _     -> go inner
       other              -> directCoinductiveTyCon fam_envs other
-
--- | Guardedness position inside a coinductive SCC body.
-data GuardMode
-  = SeekingGuard
-    -- ^ Top of a coinductive result before a coinductive constructor guard.
-  | UnderGuard
-    -- ^ Inside a lazy recursive field of a constructor of the coinductive SCC.
-  | Forbidden
-    -- ^ Scrutinee, strict field, non-recursive field, or function argument.
-  deriving Eq
-
--- | Environment for syntactic constructor-guardedness checking.
-data GuardEnv = GuardEnv
-  { ge_mode        :: !GuardMode
-  , ge_shadowed    :: !VarSet
-  , ge_tail_joins  :: !(VarEnv GuardMode)
-  , ge_guarded_let :: !(VarEnv GuardMode)
-  }
-
--- | Return 'True' when a binding verified in mode @verified@ may be used in
--- mode @current@. Never permits use in 'Forbidden'.
-modeCompatible :: GuardMode -> GuardMode -> Bool
-modeCompatible SeekingGuard SeekingGuard = True
-modeCompatible SeekingGuard UnderGuard   = True
-modeCompatible UnderGuard   UnderGuard   = True
-modeCompatible _            _            = False
-
--- | Check direct syntactic constructor guardedness for a cyclic SCC returning
--- coinductive datatypes.
--- See Note [Coinductive datatypes and future SizedTypes].
-guardedCoinductiveScc
-  :: ClassifyCtx
-  -> NameEnv (Id, NodeShape)
-  -> VarSet
-  -> [(NodeDef, WalkOut)]
-  -> Bool
-guardedCoinductiveScc ctx top_shapes in_scc ms =
-  case traverse nodeRetTc ms of
-    Just (tc0 : tcs)
-      | let coind_scc_names = cc_coind_scc_names ctx tc0
-      , all (\tc -> tyConName tc `elemNameSet` coind_scc_names
-                    && isCoinductiveTyCon tc
-                    && not (isSizedTyCon tc)
-                    && not (cc_non_pos ctx tc)) (tc0 : tcs)
-      -> all (\(d, _) -> guardedExpr coind_scc_names init_env (nd_body d)) ms
-    _ -> False
-  where
-    fam_envs  = cc_fam_envs ctx
-    pos_env   = cc_pos_env ctx
-    fam_cache = cc_fam_cache ctx
-
-    nodeRetTc (d, _)
-      | isLargeElim (idType (nd_var d)) = Nothing
-      | otherwise = directCoinductiveTyCon fam_envs (exprType (nd_body d))
-
-    init_env = GuardEnv
-      { ge_mode        = SeekingGuard
-      , ge_shadowed    = emptyVarSet
-      , ge_tail_joins  = emptyVarEnv
-      , ge_guarded_let = emptyVarEnv
-      }
-
-    withMode m ge = ge { ge_mode = m }
-
-    shadow vs ge = ge
-      { ge_shadowed    = extendVarSetList (ge_shadowed ge) vs
-      , ge_tail_joins  = delVarEnvList (ge_tail_joins ge) vs
-      , ge_guarded_let = delVarEnvList (ge_guarded_let ge) vs
-      }
-
-    isSccRef ge v
-      | v `elemVarSet` ge_shadowed ge = False
-      | v `elemVarSet` in_scc         = True
-      | Just (node, _) <- lookupNameEnv top_shapes (idName v) = node `elemVarSet` in_scc
-      | otherwise = False
-
-    -- Align saturated constructor value arguments with their laziness and
-    -- recursive-field flags for both DataCon workers and wrappers.
-    conArgSpecs :: NameSet -> Id -> [CoreExpr] -> Maybe [(CoreExpr, Bool, Bool)]
-    conArgSpecs coind_scc_names con_id val_args
-      | Just dc <- isDataConWorkId_maybe con_id
-      , length val_args == dataConRepArity dc =
-          let n_ex_co = count isCoVar (dataConExTyCoVars dc)
-              (co_args, rep_args) = splitAt n_ex_co val_args
-              rep_tys   = map scaledThing (dataConRepArgTys dc)
-              rep_marks = drop n_ex_co (dataConRepStrictness dc)
-          in if equalLength rep_args rep_tys && equalLength rep_args rep_marks
-               then Just $
-                 [ (a, False, False) | a <- co_args ]
-                 ++ [ (a, lazy, rec_f)
-                    | (a, ty, mark) <- zip3 rep_args rep_tys rep_marks
-                    , let lazy  = not (isMarkedStrict mark)
-                                  && not (isStrictFieldType ty)
-                                  && not (isPredTy ty)
-                          rec_f = lazy && mentionsTyConsWith pos_env fam_cache fam_envs coind_scc_names ty
-                    ]
-               else Nothing
-      | Just dc <- isDataConWrapId_maybe con_id
-      , not (dataConHasLateEvidence dc) =
-          let n_theta    = length (dataConStupidTheta dc) + length (dataConOtherTheta dc)
-              orig_tys   = map scaledThing (dataConOrigArgTys dc)
-              impl_bangs = dataConImplBangs dc
-              (th_args, fld_args) = splitAt n_theta val_args
-          in if length th_args == n_theta
-                && equalLength fld_args orig_tys
-                && equalLength fld_args impl_bangs
-               then Just $
-                 [ (a, False, False) | a <- th_args ]
-                 ++ [ (a, lazy, rec_f)
-                    | (a, ty, bang) <- zip3 fld_args orig_tys impl_bangs
-                    , let lazy  = not (isBanged bang)
-                                  && not (isStrictFieldType ty)
-                                  && not (isPredTy ty)
-                          rec_f = lazy && mentionsTyConsWith pos_env fam_cache fam_envs coind_scc_names ty
-                    ]
-               else Nothing
-      | otherwise = Nothing
-
-    guardedExpr :: NameSet -> GuardEnv -> CoreExpr -> Bool
-    guardedExpr coind_scc_names ge expr = case expr of
-      Lit _          -> True
-      Type _         -> True
-      Coercion _     -> True
-      Cast inner _   -> guardedExpr coind_scc_names ge inner
-      Tick _ inner   -> guardedExpr coind_scc_names ge inner
-      Pack _ _ inner -> guardedExpr coind_scc_names ge inner
-
-      Var v
-        | isSccRef ge v -> ge_mode ge == UnderGuard
-        | Just m <- lookupVarEnv (ge_guarded_let ge) v -> modeCompatible m (ge_mode ge)
-        | Just m <- lookupVarEnv (ge_tail_joins ge) v  -> modeCompatible m (ge_mode ge)
-        | otherwise -> True
-
-      App {} ->
-        let (f, args) = collectArgs expr
-            val_args  = filter isValArg args
-        in case stripCasts f of
-          Var v
-            | Just dc <- dataConOf v
-            , ge_mode ge /= Forbidden
-            , Just specs <- conArgSpecs coind_scc_names v val_args ->
-                let tc = dataConTyCon dc
-                    in_coind_scc = tyConName tc `elemNameSet` coind_scc_names
-                    pos_alg = isAlgDataTyCon tc && not (cc_non_pos ctx tc) && not (isNewTyCon tc)
-                    checkField (arg, is_lazy, is_rec) = case ge_mode ge of
-                      SeekingGuard
-                        | in_coind_scc && is_lazy && is_rec ->
-                            guardedExpr coind_scc_names (withMode UnderGuard ge) arg
-                        | otherwise ->
-                            guardedExpr coind_scc_names (withMode Forbidden ge) arg
-                      UnderGuard
-                        | in_coind_scc && is_lazy && is_rec ->
-                            guardedExpr coind_scc_names (withMode UnderGuard ge) arg
-                        | not in_coind_scc && pos_alg && is_lazy ->
-                            guardedExpr coind_scc_names (withMode UnderGuard ge) arg
-                        | otherwise ->
-                            guardedExpr coind_scc_names (withMode Forbidden ge) arg
-                      Forbidden ->
-                        guardedExpr coind_scc_names (withMode Forbidden ge) arg
-                in all checkField specs
-
-            | isSccRef ge v ->
-                ge_mode ge == UnderGuard
-                  && all (guardedExpr coind_scc_names (withMode Forbidden ge)) val_args
-
-            | Just m <- lookupVarEnv (ge_tail_joins ge) v ->
-                modeCompatible m (ge_mode ge)
-                  && all (guardedExpr coind_scc_names (withMode Forbidden ge)) val_args
-
-          Lam b inner
-            | a : rest <- args ->
-                let arg_ok = not (isValArg a)
-                             || guardedExpr coind_scc_names (withMode Forbidden ge) a
-                in arg_ok && guardedExpr coind_scc_names (shadow [b] ge) (mkApps inner rest)
-
-          _ ->
-            guardedExpr coind_scc_names (withMode Forbidden ge) f
-              && all (guardedExpr coind_scc_names (withMode Forbidden ge)) val_args
-
-      Lam b body -> case ge_mode ge of
-        UnderGuard   -> guardedExpr coind_scc_names (shadow [b] ge) body
-        Forbidden    -> guardedExpr coind_scc_names (shadow [b] ge) body
-        SeekingGuard -> guardedExpr coind_scc_names (withMode Forbidden (shadow [b] ge)) body
-
-      Case scrut b _ alts ->
-        guardedExpr coind_scc_names (withMode Forbidden ge) scrut
-          && all (\(Alt _ bs rhs) -> guardedExpr coind_scc_names (shadow (b : bs) ge) rhs) alts
-
-      Let (NonRec b rhs) body -> case ge_mode ge of
-        Forbidden ->
-          guardedExpr coind_scc_names ge rhs
-            && guardedExpr coind_scc_names (shadow [b] ge) body
-        _
-          | guardedExpr coind_scc_names (withMode Forbidden ge) rhs ->
-              guardedExpr coind_scc_names (shadow [b] ge) body
-          | isJoinId b ->
-              let (_, j_bndrs, j_body) = splitNodeRhs rhs
-                  ge_j = shadow j_bndrs ge
-                  ge_b = shadow [b] ge
-              in if guardedExpr coind_scc_names (withMode SeekingGuard ge_j) j_body
-                   then guardedExpr coind_scc_names
-                          (ge_b { ge_tail_joins = extendVarEnv (ge_tail_joins ge_b) b SeekingGuard })
-                          body
-                   else if ge_mode ge == UnderGuard
-                           && guardedExpr coind_scc_names (withMode UnderGuard ge_j) j_body
-                          then guardedExpr coind_scc_names
-                                 (ge_b { ge_tail_joins = extendVarEnv (ge_tail_joins ge_b) b UnderGuard })
-                                 body
-                          else False
-          | not (isStrictFieldType (idType b)) ->
-              let ge_b = shadow [b] ge
-              in if guardedExpr coind_scc_names (withMode SeekingGuard ge) rhs
-                   then guardedExpr coind_scc_names
-                          (ge_b { ge_guarded_let = extendVarEnv (ge_guarded_let ge_b) b SeekingGuard })
-                          body
-                   else if guardedExpr coind_scc_names (withMode UnderGuard ge) rhs
-                          then guardedExpr coind_scc_names
-                                 (ge_b { ge_guarded_let = extendVarEnv (ge_guarded_let ge_b) b UnderGuard })
-                                 body
-                          else False
-          | otherwise -> False
-
-      Let (Rec pairs) body ->
-        let ge' = shadow (map fst pairs) ge
-        in all (\(_, r) -> guardedExpr coind_scc_names (withMode Forbidden ge') r) pairs
-             && guardedExpr coind_scc_names ge' body
-
-      Unpack _ x pkg body ->
-        guardedExpr coind_scc_names (withMode Forbidden ge) pkg
-          && guardedExpr coind_scc_names (shadow [x] ge) body
 
 -- | Walk the body of one node. See Note [Totality of desugared Core].
 walkNode

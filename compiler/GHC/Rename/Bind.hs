@@ -1711,16 +1711,19 @@ renameSig _ctxt (CoinductiveSig (_, st) tc)
         ; let nm = unLoc new_tc
               sp = locA (getLoc new_tc)
               this_mod = tcg_mod env
-        ; unless (isUnboundName nm) $
-            if not (nameIsLocalOrFrom this_mod nm)
-              then addErrAt sp (TcRnIllegalCoinductivePragma nm CoinductiveNotLocal)
-              else do { existing <- readTcRef (tcg_coinductive env)
-                      ; case lookupNameEnv existing nm of
-                          Just _ ->
-                            addErrAt sp (TcRnIllegalCoinductivePragma nm CoinductiveDuplicate)
-                          Nothing ->
-                            updTcRef (tcg_coinductive env)
-                              (\m -> extendNameEnv m nm (nm, sp)) }
+        ; unless (isUnboundName nm) $ do
+            { sized_enabled <- xoptM LangExt.SizedTypes
+            ; if not sized_enabled
+                then addErrAt sp (TcRnIllegalCoinductivePragma nm CoinductiveRequiresSizedTypes)
+                else if not (nameIsLocalOrFrom this_mod nm)
+                  then addErrAt sp (TcRnIllegalCoinductivePragma nm CoinductiveNotLocal)
+                  else do { existing <- readTcRef (tcg_coinductive env)
+                          ; case lookupNameEnv existing nm of
+                              Just _ ->
+                                addErrAt sp (TcRnIllegalCoinductivePragma nm CoinductiveDuplicate)
+                              Nothing ->
+                                updTcRef (tcg_coinductive env)
+                                  (\m -> extendNameEnv m nm (nm, sp)) } }
         ; return (CoinductiveSig (noAnn, st) new_tc, emptyFNs) }
   where
     lookup_coind_tc env rdr_name =

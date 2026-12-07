@@ -1,4 +1,4 @@
-{-# LANGUAGE DependentTypes, TypeData, TypeFamilies #-}
+{-# LANGUAGE DependentTypes, SizedTypes, TypeData, TypeFamilies #-}
 module CoinductiveIllegalPragmaFail where
 
 {-# COINDUCTIVE MyNew #-}

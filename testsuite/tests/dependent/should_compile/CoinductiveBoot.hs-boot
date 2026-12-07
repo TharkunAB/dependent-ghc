@@ -1,4 +1,4 @@
-{-# LANGUAGE DependentTypes #-}
+{-# LANGUAGE DependentTypes, SizedTypes #-}
 module CoinductiveBoot where
 
 import Data.Kind (Type)

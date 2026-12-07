@@ -1940,6 +1940,8 @@ instance Diagnostic TcRnMessage where
     TcRnIllegalCoinductivePragma nm reason -> mkSimpleDecorated $
       text "Illegal COINDUCTIVE pragma for" <+> quotes (ppr nm) <> colon $$
       nest 2 (case reason of
+        CoinductiveRequiresSizedTypes ->
+          text "COINDUCTIVE pragmas require the SizedTypes extension."
         CoinductiveNotLocal ->
           text "COINDUCTIVE pragmas apply only to algebraic data declarations defined in the current module."
         CoinductiveOnNewtype ->
@@ -3815,6 +3817,8 @@ instance Diagnostic TcRnMessage where
       -> noHints
     TcRnIllegalRoleAnnotation{}
       -> noHints
+    TcRnIllegalCoinductivePragma _ CoinductiveRequiresSizedTypes
+      -> [suggestExtension LangExt.SizedTypes]
     TcRnIllegalCoinductivePragma{}
       -> noHints
     TcRnNonPositiveCoinductiveDatatype{}

@@ -1,4 +1,4 @@
-{-# LANGUAGE DependentTypes, TypeFamilies #-}
+{-# LANGUAGE DependentTypes, SizedTypes, TypeFamilies #-}
 module CoinductiveNegPosFail where
 
 {-# COINDUCTIVE BadCo #-}
