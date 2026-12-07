@@ -4417,7 +4417,7 @@ tcMatchesFromWithRowEnv col_hook wrap_row row_infos source ctxt tc_body pat_tys 
                  tcMatchWithColHookAndEnv (col_hook row_info) id tc_body pat_tys exp_ty' original match
        ; (usages, matches') <- mapAndUnzipM tc_match (zip3 row_infos (source matches) matches)
        ; tcEmitBindingUsage $ supUEs usages
-       ; pat_tys' <- mapM readScaledExpType [t | ExpFunPatTy t <- pat_tys]
+       ; pat_tys' <- mapM readScaledExpType [t | ExpFunPatTy _ t <- pat_tys]
        ; rhs_ty   <- readExpType exp_ty
        ; return (MG { mg_alts = L l matches'
                     , mg_ext  = MatchGroupTc pat_tys' rhs_ty origin }) }
