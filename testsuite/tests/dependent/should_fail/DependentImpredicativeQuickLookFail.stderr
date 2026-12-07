@@ -1,8 +1,0 @@
-DependentImpredicativeQuickLookFail.hs:16:7: error: [GHC-83605]
-    • Quick Look inference does not support this retained type yet:
-      ((forall a. foreach (n :: Nat) -> Vec n a -> Nat) -> Nat) -> Nat
-    • In the expression:
-        contra (\ f -> f (S Z) (VCons (1 :: Int) VNil))
-      In an equation for ‘bad’:
-          bad = contra (\ f -> f (S Z) (VCons (1 :: Int) VNil))
-

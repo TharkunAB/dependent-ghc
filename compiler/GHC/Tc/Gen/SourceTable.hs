@@ -6753,6 +6753,8 @@ readEmbSpec binding = do
       VarPat _ (L _ v) -> Just ([], EmbPatVar (Just v))
       WildPat _        -> Just ([], EmbPatVar Nothing)
       SigPat _ inner _ -> readEmbPat inner
+      -- See Note [Redundant bang patterns on constructor patterns].
+      BangPat _ inner | isStrictConPat inner -> readEmbPat inner
       XPat (ExpansionPat _ inner) -> readEmbPat (noLocA inner)
       XPat (CoPat WpHole inner _) -> readEmbPat (noLocA inner)
       ConPat (ConPatTc ps [] [] cevs WpHole []) (L _ (RealDataCon con)) details -> do
@@ -7496,6 +7498,34 @@ pruneDeadNonRecLets (Core.Case s cb ty alts) =
     [Core.Alt con bs (pruneDeadNonRecLets r) | Core.Alt con bs r <- alts]
 pruneDeadNonRecLets expr = expr
 
+{- Note [Redundant bang patterns on constructor patterns]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Matching a non-newtype data constructor, a list pattern, or a literal pattern
+already forces the scrutinee to WHNF. An outer bang pattern such as @!(S n)@
+or @!Z@ therefore has the same runtime strictness as @(S n)@ or @Z@.
+'isStrictConPat' recognizes only those already-strict patterns and rejects
+variable, wildcard, lazy, tuple (which may be irrefutable under
+@-firrefutable-tuples@), and newtype patterns so genuine strictness changes
+such as @!m@ or @!(MkNewtype x)@ remain excluded from source-table
+certification.
+-}
+
+-- | True when matching the pattern already forces its scrutinee to WHNF.
+-- See Note [Redundant bang patterns on constructor patterns].
+isStrictConPat :: LPat GhcTc -> Bool
+isStrictConPat (L _ p) = case p of
+  ParPat _ inner              -> isStrictConPat inner
+  SigPat _ inner _            -> isStrictConPat inner
+  AsPat _ _ inner             -> isStrictConPat inner
+  BangPat _ inner             -> isStrictConPat inner
+  XPat (ExpansionPat _ inner) -> isStrictConPat (noLocA inner)
+  XPat (CoPat WpHole inner _) -> isStrictConPat (noLocA inner)
+  LitPat{}                    -> True
+  ListPat{}                   -> True
+  ConPat (ConPatTc _ [] [] _ WpHole []) (L _ (RealDataCon dc)) _ ->
+    not (isNewTyCon (dataConTyCon dc))
+  _                           -> False
+
 nominalBindPrecheck :: HsBind GhcTc -> Maybe (Id, [TyVar], [TcEvBinds])
 nominalBindPrecheck binding = do
     (fun, _, body_tvs, evs, matches) <- sourceMatches binding
@@ -7511,6 +7541,8 @@ nominalBindPrecheck binding = do
       ParPat _ inner -> checkPat inner
       SigPat _ inner _ -> checkPat inner
       AsPat _ _ inner -> checkPat inner
+      -- See Note [Redundant bang patterns on constructor patterns].
+      BangPat _ inner | isStrictConPat inner -> checkPat inner
       VarPat{} -> Just []; WildPat{} -> Just []; LitPat{} -> Just []
       ListPat _ ps -> concat <$> traverse checkPat ps
       TuplePat _ ps Boxed | length ps /= 1 -> concat <$> traverse checkPat ps

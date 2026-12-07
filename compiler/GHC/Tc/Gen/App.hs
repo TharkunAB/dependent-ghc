@@ -2457,9 +2457,7 @@ tcPrepareNativeQLApp True _ DoQL exp_ty rn_head fun sigma args
                          | stuck_con_family
                          , not (supportsQuickLookType residual) = False
                          | not (supportsQuickLookType residual) =
-                             if null tvs
-                               then isRetainedValueType tau || isGroundRetainedCallType tau
-                               else isRetainedValueType tau
+                             isRetainedValueType tau || isGroundRetainedCallType tau
                          | maybe False (not . supportsQuickLookType) expected =
                              maybe True (\t -> isRetainedValueType t || isRankedRetainedContainer t) expected
                          | otherwise =
@@ -3948,6 +3946,11 @@ isGroundRetainedCallType ty
   = isTauTy ma && isTauTy mult
     && (isRetainedValueType arg || isRankedRetainedArgument arg)
     && isGroundRetainedCallType res
+  | DepFunTy _ index res <- coreFullView ty
+  = isTauTy (idMult index)
+    && (isNativeOpaqueValueId index || isNativeIndexFunctionId index)
+    && typeKind res `eqType` liftedTypeKind
+    && isGroundRetainedCallType res
   | otherwise
   = isRetainedValueType ty || isRankedRetainedContainer ty
 
@@ -3967,17 +3970,24 @@ isRankedRetainedContainer ty
 isRankedRetainedCallback :: Type -> Bool
 isRankedRetainedCallback ty
   = case tcRetainedInstTelescope ty of
-      (_ : _, _, rho) -> isRetainedCallbackRho rho
-      _              -> False
+      (_ : _, _, rho) ->
+        isRetainedCallbackRho rho
+        || (not (supportsQuickLookType rho) && isGroundRetainedCallType rho)
+      _               -> False
 
 isRetainedCallbackRho :: Type -> Bool
 isRetainedCallbackRho ty
   | DepFunTy{} <- coreFullView ty = isRetainedValueType ty
   | otherwise                    = False
 
--- | Recognize a declared retained callback or a container for it.
+-- | Recognize a declared retained callback, a container for it, or a
+-- higher-rank ground retained call type (such as a contravariant callback
+-- taking a polymorphic retained function).
 isRankedRetainedArgument :: Type -> Bool
-isRankedRetainedArgument ty = isRankedRetainedCallback ty || isRankedRetainedContainer ty
+isRankedRetainedArgument ty
+  = isRankedRetainedCallback ty
+    || isRankedRetainedContainer ty
+    || (not (supportsQuickLookType ty) && isGroundRetainedCallType ty)
 
 -- | Defer a nested call with a fixed ordinary result and a ranked retained input.
 -- See Note [Quick Look and ordinary argument checking].

@@ -1,4 +1,0 @@
-DependentThReifyRetainedRecordFail.hs:18:2: error: [GHC-75721]
-    Can't represent a named retained record constructor in Template Haskell:
-      foreach (sLen :: Nat) -> Vec sLen Int -> Sized
-

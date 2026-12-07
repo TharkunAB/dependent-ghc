@@ -2350,9 +2350,30 @@ reifyTyCon tc
 
 reifyDataCon :: Bool -> [Type] -> DataCon -> TcM TH.Con
 reifyDataCon isGadtDataCon tys dc
-  -- RetainedGadtC has no field labels.
+  -- Named retained record constructor: reify as RecC with IndexVarT referring
+  -- to the witness field's TH.Name. See Note [Reifying retained record constructors].
   | not (null (dataConRepArgBinders dc)), not (null (dataConFieldLabels dc))
-  = noTH NamedRetainedRecordCon (dataConWrapperType dc)
+  = case (isGadtDataCon, dataConTeleBndrs dc, promotedRetainedRecordFields dc,
+          dataConFullSig dc, dataConFieldLabels dc) of
+      (False, [], Just ((Just witness, _) : _),
+       (univ_tvs, [], [], [], fields_tys@(_ : _), _),
+       fields@(first_fl : _))
+        | univ_tvs `equalLength` tys
+        , fields `equalLength` fields_tys
+        -> do { let (srcUnpks, srcStricts) = mapAndUnzip reifySourceBang (dataConSrcBangs dc)
+                    dcdBangs = zipWith TH.Bang srcUnpks srcStricts
+                    inst_tys = map (substTyWith univ_tvs tys . scaledThing) fields_tys
+                    witness_th_nm = reifyFieldLabel first_fl
+                    payload_scope = ReifyScope (unitNameEnv (getName witness) witness_th_nm) [] []
+              ; r_tys <- case inst_tys of
+                  dom : payloads -> do
+                    { r_dom <- reifyType dom
+                    ; r_payloads <- mapM (reifyTypeWithScope payload_scope) payloads
+                    ; pure (r_dom : r_payloads) }
+                  [] -> panic "reifyDataCon: empty retained record"
+              ; pure $ TH.RecC (reifyName dc)
+                         (zip3 (map reifyFieldLabel fields) dcdBangs r_tys) }
+      _ -> noTH NamedRetainedRecordCon (dataConWrapperType dc)
   -- The Type representation of a telescope suffix has no field bangs.
   -- See Note [Reifying a constructor telescope].
   | not (all lazy_bang (teleSuffixBangs dc))
@@ -3137,16 +3158,16 @@ reifyModeArg m                 = m
 -- | Lexical retained term binders and scoped dictionaries in scope during reification.
 -- See Note [Reifying scoped dictionaries and term applications].
 data ReifyScope = ReifyScope
-  { rs_terms :: !NameSet
+  { rs_terms :: !(NameEnv TH.Name)
   , rs_dicts :: ![Id]
   , rs_preds :: ![PredType]
   }
 
 emptyReifyScope :: ReifyScope
-emptyReifyScope = ReifyScope emptyNameSet [] []
+emptyReifyScope = ReifyScope emptyNameEnv [] []
 
 extendReifyTerm :: ReifyScope -> Name -> ReifyScope
-extendReifyTerm rs n = rs { rs_terms = extendNameSet (rs_terms rs) n }
+extendReifyTerm rs n = rs { rs_terms = extendNameEnv (rs_terms rs) n (reifyName n) }
 
 extendReifyContext :: ReifyScope -> [PredType] -> [Id] -> ReifyScope
 extendReifyContext rs preds ds =
@@ -3196,16 +3217,32 @@ Dependent Core types can contain four retained application forms:
    'TH.VarT (reifyName v)' for a closed external named opaque value or function.
 -}
 
+{- Note [Reifying retained record constructors]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A Haskell98 dependent record constructor binds its first field as a retained
+witness that scopes over later payload field types. 'reifyDataCon' represents
+it as 'TH.RecC' with the record's field names and bangs. The first field's
+domain type is reified in 'emptyReifyScope', and each payload field type is
+reified with 'rs_terms' mapping the witness Id 'Name' to the first field's
+'TH.Name' ('reifyFieldLabel'). Occurrences of the witness Id in payload types
+then become 'TH.IndexVarT' naming the first field, matching declaration
+quotations and round-tripping through 'GHC.ThToHs.cvtConstr'.
+-}
+
 reifyType :: TyCoRep.Type -> TcM TH.Type
 -- Monadic only because of failure
 reifyType = reifyTypeWithScope emptyReifyScope
 
 -- | Keep the scope of retained term binders while reifying their result types.
 reifyTypeInScope :: NameSet -> TyCoRep.Type -> TcM TH.Type
-reifyTypeInScope terms = reifyTypeWithScope (ReifyScope terms [] [])
+reifyTypeInScope terms = reifyTypeWithScope (ReifyScope term_env [] [])
+  where
+    term_env = mkNameEnv [(n, reifyName n) | n <- nonDetEltsUniqSet terms]
 
 reifyKindInScope :: NameSet -> Kind -> TcM TH.Kind
-reifyKindInScope terms = reifyKindWithScope (ReifyScope terms [] [])
+reifyKindInScope terms = reifyKindWithScope (ReifyScope term_env [] [])
+  where
+    term_env = mkNameEnv [(n, reifyName n) | n <- nonDetEltsUniqSet terms]
 
 reifyTypeWithScope :: ReifyScope -> TyCoRep.Type -> TcM TH.Type
 reifyTypeWithScope = reifyTypeInScopeWith (ReifyTypeMode False)
@@ -3218,9 +3255,9 @@ reifyTypeInScopeWith _ _ ty | tcIsLiftedTypeKind ty = return TH.StarT
   -- Make sure to use tcIsLiftedTypeKind here, since we don't want to confuse it
   -- with Constraint (#14869).
 reifyTypeInScopeWith mode scope ty@(TermAppTy fun arg)
-  | getName fun `elemNameSet` rs_terms scope
+  | Just th_nm <- lookupNameEnv (rs_terms scope) (getName fun)
   = do { arg' <- reifyTypeInScopeWith (reifyModeArg mode) scope arg
-       ; pure (TH.AppT (TH.IndexVarT (reifyName fun)) arg') }
+       ; pure (TH.AppT (TH.IndexVarT th_nm) arg') }
   | isExternalName (getName fun)
   , isNativeNamedOpaqueFunctionId fun
   = do { fun_ki <- reifyKindWithScope scope (varType fun)
@@ -3231,7 +3268,7 @@ reifyTypeInScopeWith mode scope ty@DepDictTy{} = reify_context mode scope ty
 reifyTypeInScopeWith mode scope ty@(ClassAppTy selector insts dict operand _)
   = reify_class_app mode scope selector insts dict operand [] ty
 reifyTypeInScopeWith _ scope ty@(TermVarTy v)
-  | getName v `elemNameSet` rs_terms scope = pure (TH.IndexVarT (reifyName v))
+  | Just th_nm <- lookupNameEnv (rs_terms scope) (getName v) = pure (TH.IndexVarT th_nm)
   | isExternalName (getName v)
   , isNativeNamedOpaqueValueId v || isNativeNamedOpaqueFunctionId v
   = pure (TH.VarT (reifyName v))

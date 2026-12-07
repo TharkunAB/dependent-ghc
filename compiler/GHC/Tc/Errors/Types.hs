@@ -8,6 +8,7 @@ module GHC.Tc.Errors.Types (
   , LogicalArrowRestriction(..)
   , ErasedLogicalProblem(..)
   , ReflectEqProblem(..)
+  , RetainedRecordClause(..)
   , ExistsPackProblem(..)
   , ClassMethodHeaderErrReason(..)
   , mkTcRnUnknownMessage
@@ -5726,6 +5727,7 @@ data RetainedQuantificationError
   | RetainedPackagePromotion
   | RetainedPackagePattern
   | RetainedRecordDeclaration
+  | RetainedRecordUnsupportedClause RetainedRecordClause
   | RetainedRecordConstruction Name (Maybe FieldLabelString)
   | RetainedRecordPatternOrder
   | RetainedRecordUpdate
@@ -5735,6 +5737,15 @@ data RetainedQuantificationError
   | RetainedSelectorReceiver
   | RetainedConstructorResult Type
   | RetainedSumContext
+
+-- | Declaration clauses or flags that are not supported on a Haskell98
+-- dependent record declaration.
+data RetainedRecordClause
+  = RetainedRecordDatatypeContext
+  | RetainedRecordStrictExt
+  | RetainedRecordStrictWitness
+  | RetainedRecordCType
+  | RetainedRecordKindSig
 
 -- | Reasons why a class method header or its equation arguments are invalid.
 data ClassMethodHeaderErrReason

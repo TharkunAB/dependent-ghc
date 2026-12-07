@@ -2756,7 +2756,13 @@ GHC.IfaceToCore reads the coercion in the source field's lexical scope.
 The DataConBoxer in GHC.Types.Id.Make substitutes earlier retained and
 telescope binders with binders from the alternative. The substitution
 applies to worker field types, product arguments, and newtype casts.
-Retained fields that scope later types stay boxed. In a positional
+Retained fields that scope later types stay boxed. Under -XStrictData, an
+unannotated dependent retained field (where 'canUnpackRetainedBinder' is False)
+stays 'HsLazy' because it must stay boxed and 'foreach' domains do not take a
+laziness (~) annotation. This lets retained constructors with no strict ordinary
+fields (such as @LTNat@ or @MkBox :: foreach (n :: Nat) -> ~(Vec n Int) -> Box@)
+promote cleanly under -XStrictData, while ordinary strict fields stay strict and
+rejected from promotion. In a positional
 constructor with no result equalities or post-field telescope, a strict
 retained field can unpack if no field type or multiplicity mentions its Id.
 The source telescope still binds that Id. The worker takes ordinary

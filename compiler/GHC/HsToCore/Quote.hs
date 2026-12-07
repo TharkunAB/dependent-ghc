@@ -889,14 +889,15 @@ repAnnProv ModuleAnnProvenance
 -------------------------------------------------------
 
 repC :: LConDecl GhcRn -> MetaM (Core (M TH.Con))
-repC (L l (ConDeclH98 { con_name = con
+repC (L l (ConDeclH98 { con_ext = mb_retained
+                      , con_name = con
                       , con_telescope = teles
                       , con_args = args
                       , con_modifiers = mods }))
   | modsMentionNames (gadtTelesNames teles) mods
-  = repConTelescope (locA l) teles (repH98DataCon con args >>= wrapModifiedC mods)
+  = repConTelescope (locA l) teles (repH98DataCon (isJust mb_retained) con args >>= wrapModifiedC mods)
   | otherwise
-  = repConTelescope (locA l) teles (repH98DataCon con args) >>= wrapModifiedC mods
+  = repConTelescope (locA l) teles (repH98DataCon (isJust mb_retained) con args) >>= wrapModifiedC mods
 
 repC (L l (ConDeclGADT { con_names  = cons
                        , con_outer_bndrs = L _ outer_bndrs
@@ -1719,7 +1720,7 @@ repTy _ (HsTyVar _ _ (L _ (WithUserRdr _ n)))
   | n `hasKey` fUNTyConKey             = repMulArrowTyCon
   | n `hasKey` eqTyConKey              = repTequality
   -- See Note [Quoting term variables in types].
-  | isVarName n && not (isExternalName n) = do
+  | (isVarName n || isFieldNameSpace ns) && not (isExternalName n) = do
       mb_val <- lift $ dsLookupMetaEnv n
       case mb_val of
         Just DsBound{} -> lookupOcc n >>= repTvar
@@ -3427,10 +3428,11 @@ repImplicitParamBind (MkC n) (MkC e) = krep2 implicitParamBindDOcc [n, e]
 repCtxt :: Core [(M TH.Pred)] -> MetaM (Core (M TH.Cxt))
 repCtxt (MkC tys) = rep2 cxtName [tys]
 
-repH98DataCon :: LocatedN Name
+repH98DataCon :: Bool
+              -> LocatedN Name
               -> HsConDeclH98Details GhcRn
               -> MetaM (Core (M TH.Con))
-repH98DataCon con details
+repH98DataCon is_retained con details
     = do con' <- lookupLOcc con -- See Note [Binders and occurrences]
          case details of
            PrefixCon _ ps -> do
@@ -3442,7 +3444,9 @@ repH98DataCon con details
              arg2 <- repConDeclField st2
              rep2 infixCOcc [unC arg1, unC con', unC arg2]
            RecCon _ ips -> do
-             arg_vtys <- repRecConArgs ips
+             arg_vtys <- if is_retained
+                           then repRetainedRecConArgs ips
+                           else repRecConArgs ips
              rep2 recCOcc [unC con', unC arg_vtys]
 
 repGadtDataCons :: NonEmpty (LocatedN Name)
@@ -3603,15 +3607,34 @@ repRecConArgs :: LocatedA [LHsConDeclRecField GhcRn]
 repRecConArgs lips = do
   let ips = map unLoc (unLoc lips)
   verifyLinearFields IsNotPrefixConGADT (map cdrf_spec ips)
-  args <- concatMapM rep_ip ips
+  args <- concatMapM repRecField ips
   coreListM varBangTypeTyConOcc args
-    where
-      rep_ip ip = mapM (rep_one_ip (cdrf_spec ip)) (cdrf_names ip)
 
-      rep_one_ip :: HsConDeclField GhcRn -> LFieldOcc GhcRn -> MetaM (Core (M TH.VarBangType))
-      rep_one_ip t n = do { MkC v  <- lookupOcc (unLoc . foLabel $ unLoc n)
-                          ; MkC ty <- repConDeclField t
-                          ; rep2 varBangTypeName [v,ty] }
+-- | Desugar the fields of a Haskell98 retained record constructor, binding its
+-- first field as a 'DsRetained' index over the remaining fields so payload
+-- types quote the witness with 'TH.IndexVarT'.
+repRetainedRecConArgs :: LocatedA [LHsConDeclRecField GhcRn]
+                      -> MetaM (Core [M TH.VarBangType])
+repRetainedRecConArgs lips
+  | first_ip@(L _ (HsConDeclRecField _ [L _ (FieldOcc _ (L _ sel_nm))] _)) : rest_ips
+      <- unLoc lips
+  = do { verifyLinearFields IsNotPrefixConGADT (map (cdrf_spec . unLoc) (first_ip : rest_ips))
+       ; first_args <- repRecField (unLoc first_ip)
+       ; mb_meta <- lift $ dsLookupMetaEnv sel_nm
+       ; let extend_retained = case mb_meta of
+               Just (DsBound v _) -> mapReaderT (dsExtendMetaEnv (unitNameEnv sel_nm (DsRetained v)))
+               _                  -> id
+       ; rest_args <- extend_retained (concatMapM (repRecField . unLoc) rest_ips)
+       ; coreListM varBangTypeTyConOcc (first_args ++ rest_args) }
+  | otherwise = repRecConArgs lips
+
+repRecField :: HsConDeclRecField GhcRn -> MetaM [Core (M TH.VarBangType)]
+repRecField ip = mapM (rep_one_ip (cdrf_spec ip)) (cdrf_names ip)
+  where
+    rep_one_ip :: HsConDeclField GhcRn -> LFieldOcc GhcRn -> MetaM (Core (M TH.VarBangType))
+    rep_one_ip t n = do { MkC v  <- lookupOcc (unLoc . foLabel $ unLoc n)
+                        ; MkC ty <- repConDeclField t
+                        ; rep2 varBangTypeName [v,ty] }
 
 ------------ Types -------------------
 
