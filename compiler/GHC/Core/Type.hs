@@ -1937,7 +1937,7 @@ isTauTy (TermAppTy _ arg) = isTauTy arg
 isTauTy (TermVarTy _)     = True
 isTauTy ty@(ExistsTy _ binder body)
   = isTauTy (varType binder) && isTauTy body
-    && noFreeVarsOfType ty && isFamFreeTy ty
+    && noFreeVarsOfType ty
     -- See Note [Closed existential packages in type inference].
 isTauTy (DepFunTy {})     = False
 isTauTy (LitTy {})        = True
@@ -1957,11 +1957,13 @@ when a polymorphic function returns the package. It is safe to assign
 a result metavariable to a closed package with a tau payload. The binder
 is not a forall, and the payload stays inside its scope.
 
-This first implementation only admits closed, family-free packages. A
-slow unification check can return reflexivity for the whole type.
-There are no free variables to promote or check for escape. The solver
-does not rewrite the payload or use a forall coercion for an existential.
-Continue to reject polymorphic payloads on the ordinary tau path.
+The payload may contain a stuck type family application over the bound witness
+(for example @exists (b :: Nat) | Flag (H b)@). Slow unification checks both
+the binder kind and the payload with @no_break@ (@TEFA_Recurse@) so type family
+applications cannot float out of the existential binder's scope, and requires
+reflexivity for the whole package. There are no free variables to promote or
+check for escape. Continue to reject polymorphic payloads on the ordinary tau
+path.
 -}
 
 isAtomicTy :: Type -> Bool

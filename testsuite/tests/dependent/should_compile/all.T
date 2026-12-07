@@ -1162,3 +1162,9 @@ test('OpenWhnfNewtypeBang',
 test('OpenWhnfNewtypeBangO1',
      [only_ways(['normal']), extra_files(['OpenWhnfNewtypeBang.hs'])],
      multimod_compile, ['OpenWhnfNewtypeBang', '-v0 -O1 -dcore-lint -dstg-lint'])
+test('ExistsStuckFamilyPayload',
+     normal,
+     compile, ['-O0 -dcore-lint -dstg-lint'])
+test('ExistsStuckFamilyPayloadO1',
+     [only_ways(['normal']), extra_files(['ExistsStuckFamilyPayload.hs'])],
+     multimod_compile, ['ExistsStuckFamilyPayload', '-v0 -O1 -dcore-lint -dstg-lint'])
