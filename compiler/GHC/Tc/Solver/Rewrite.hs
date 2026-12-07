@@ -971,6 +971,7 @@ rewrite_source_let env ty role v proof nominal_co = do
   liftTcS $ updTcRef (re_used_cos env) (addUnivCoDepCoVar proof)
   let redn = downgradeRedn role Nominal (coercionRedn nominal_co)
       rhs_env = env { re_source_lets = delVarEnv (re_source_lets env) v
+                    , re_index_expanding = extendVarSet (re_index_expanding env) v
                     , re_fam_axioms_only = True }
   withRewriteEnv (const rhs_env) (bumpReductionDepthRM ty (rewrite_reduction redn))
 
@@ -3093,11 +3094,12 @@ rewrite_tyvar2 :: TcTyVar -> CtFlavourRole -> RewriteM RewriteTvResult
 rewrite_tyvar2 tv fr@(_, eq_rel)
   = do { axioms_only <- getRewriteEnvField re_fam_axioms_only
        ; native_binders <- getRewriteEnvField re_native_binders
+       ; expanding <- getRewriteEnvField re_index_expanding
        ; ieqs <- liftTcS $ getInertEqs
        ; case lookupDVarEnv ieqs tv of
            Just equal_ct_list
-             | not axioms_only
-             , Just ct <- find (can_rewrite native_binders) equal_ct_list
+             | not axioms_only || not (isEmptyVarSet expanding)
+             , Just ct <- find (can_rewrite axioms_only native_binders expanding) equal_ct_list
              , EqCt { eq_ev = ctev, eq_lhs = TyVarLHS tv
                     , eq_rhs = rhs_ty, eq_eq_rel = ct_eq_rel } <- ct
              -> do { traceRewriteM "Following inert tyvar" $
@@ -3121,9 +3123,10 @@ rewrite_tyvar2 tv fr@(_, eq_rel)
            _other -> return RTRNotFollowed }
 
   where
-    can_rewrite :: VarSet -> EqCt -> Bool
-    can_rewrite native_binders ct
+    can_rewrite :: Bool -> VarSet -> VarSet -> EqCt -> Bool
+    can_rewrite axioms_only native_binders expanding ct
       = eqCtFlavourRole ct `eqCanRewriteFR` fr
+        && (not axioms_only || (isGiven ev && disjointVarSet expanding fvs))
         && (isEmptyVarSet native_binders
             || (isGiven ev
                 && disjointVarSet native_binders fvs

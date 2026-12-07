@@ -36,7 +36,7 @@ module GHC.Tc.Gen.SourceTable
   , recordSourceMethodUse, recordSourceDFunUses, recordSourceLiteralUse, sourceLiteralWorkers
   , isBootModuleReady, lookupBootModuleIdMaybe, currentImportedId, canHaveImportedSourceTable, isEligibleSourceDFun, isSourceFilterGuard
   , OptionalSourceUses, optionalSourceUses, registerOptionalSourceUses
-  , checkOptionalSourceUses, checkSourceMethodUses
+  , commitOptionalSourceUses, checkOptionalSourceUses, checkSourceMethodUses
   , withSourceProofSignature, recordSourceProofAliasUse
   , sourceProofRulesFor, takeSourceProofRulesFor
   , captureSourceMethodProof, closedSourceProofArgs, checkAndInstallSourceProofs

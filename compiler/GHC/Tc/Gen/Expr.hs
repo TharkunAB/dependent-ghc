@@ -2027,7 +2027,7 @@ tcNativeLet original (L loc (HsValBinds ann (XValBindsLR (HsVBG groups sigs)))) 
         value <- candidate rhs
         index <- MaybeT (pure (Core.retainedArgIndex value))
         let domain = typeKind index
-        guard (isNativeIndexType domain)
+        guard (isNativeOpaqueValueType domain)
         template_name <- liftMaybeT (newSysName (mkTyVarOcc "let_index"))
         let template = mkTyVar template_name domain
         result <- MaybeT (pure (abstractNativeIndices [(index, template)] expected))
@@ -2127,8 +2127,8 @@ tcOptionalLet checked rest expected
       initial <- liftMaybeT (liftZonkM (zonkId binder))
       let mult = idMult initial
           flexible = maybe False isMetaTyVar (getTyVar_maybe mult)
-          is_value = isNativeIndexId (setIdMult initial ManyTy)
           is_fun = isNativeIndexFunctionId (setIdMult initial ManyTy)
+          is_value = not is_fun && isNativeOpaqueValueId (setIdMult initial ManyTy)
       guard ((is_value || is_fun) && (isManyTy mult || flexible))
       if is_value
         then case rhs_kind of
@@ -2139,7 +2139,7 @@ tcOptionalLet checked rest expected
             step <- prepare_step initial rhs canonical index owners methods
             liftMaybeT (tcSubMult (OccurrenceOf (idName initial)) ManyTy mult)
             value <- liftMaybeT (liftZonkM (zonkId binder))
-            guard (isNativeIndexId value)
+            guard (isNativeOpaqueValueId value && not (isNativeIndexFunctionId value))
             liftMaybeT (unLoc <$> emit_steps [(value, foldr mkHsDictLet rhs ev_binds, canonical, index, step)] rest)
           LazyUnaryRhs{} -> mzero
         else do
