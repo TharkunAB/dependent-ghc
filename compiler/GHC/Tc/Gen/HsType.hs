@@ -1545,7 +1545,7 @@ tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
                    XHsType (HsGadtFieldRn field) ->
                      (cdf_type field, HsSrcBang NoSourceText (cdf_unpack field) (cdf_bang field))
                    _ -> (arg, unbanged)
-           ; arg_ty <- tc_check_lhs_type mode arg_ty_hs liftedTypeKind
+           ; arg_ty <- check_field_ty mode arg_ty_hs liftedTypeKind
            ; mult_ty <- tc_field_mult mult
            ; let independent = not (anyFreeVarsOfType isId mult_ty)
            ; (binders, bangs, body_ty) <- go (allow && independent) late_names mode res
@@ -1583,6 +1583,25 @@ tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
                   ; unless (allow && retained_result late_names mode checked) $
                       failWithTc $ TcRnRetainedQuantificationError (RetainedConstructorResult checked) }
            ; return ([], [], res_ty) }
+
+    -- Allow invisible higher-rank foralls in a constructor field under
+    -- retained indices, mirroring 'tcCheckRetainedType'.
+    check_field_ty :: TcTyMode -> LHsType GhcRn -> TcKind -> TcM TcType
+    check_field_ty mode (L _ (HsParTy _ inner)) kind = check_field_ty mode inner kind
+    check_field_ty mode (L loc (HsForAllTy { hst_tele = tele@HsForAllInvis{}, hst_body = body })) kind
+      | not (isEmptyNameEnv (mode_indices mode))
+      = setSrcSpanA loc $
+        tcExtendIdEnv (nonDetNameEnvElts (mode_indices mode)) $
+        do { (binders, body_ty) <- tcTKTelescope mode tele
+               (check_field_ty (mode { mode_under_forall = True }) body kind)
+           ; return (mkForAllTys binders body_ty) }
+    check_field_ty mode (L loc (HsFunTy _ mult arg res)) kind
+      | not (isEmptyNameEnv (mode_indices mode))
+      = setSrcSpanA loc $
+        tc_fun_type_x (check_field_ty mode) (\_ -> pure unmatchableDataConTy)
+          mode mult arg res (Check kind)
+    check_field_ty mode ty_hs kind
+      = tc_check_lhs_type mode ty_hs kind
 
     field_predicate mode pred@(L loc _)
       = do { pred_ty <- tc_lhs_pred mode pred
