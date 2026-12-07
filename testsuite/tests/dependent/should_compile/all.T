@@ -1085,3 +1085,6 @@ test('DependentSafeOpenInfer',
 test('DependentUnsafeClosedWarn',
      [req_interp, only_ways(['normal'])],
      compile, ['-O0 -dcore-lint -dstg-lint -dcmm-lint -Wunsafe'])
+test('TotalityKindHoldsTypesParam',
+     [only_ways(['normal'])],
+     compile, ['-O0 -Wnon-positive-datatypes -Werror=non-positive-datatypes -dcore-lint'])
