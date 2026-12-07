@@ -1385,3 +1385,4 @@ test('SizedLogicalStratificationFail',
 test('SizedLogicalResultFail',
      [only_ways(['normal'])],
      compile_fail, [''])
+test('OpenWhnfNewtypeBangFail', normal, compile_fail, [''])

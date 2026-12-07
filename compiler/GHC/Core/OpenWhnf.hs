@@ -140,13 +140,15 @@ data Neutral
   | Unsolved Var
   | Applied Neutral Suspension
   | NewtypeUnwrap Neutral DataCon [Type]
+  | NewtypeWrap Neutral DataCon [Type]
   | PrimBlocked PrimOp [Type] [Either Neutral Suspension] Neutral
   | CaseBlocked Neutral CaseContinuation
 
--- | Recover the underlying rigid variable of a neutral head or newtype projection.
+-- | Recover the underlying rigid variable of a neutral head or newtype cast.
 neutralRigidVar :: Neutral -> Maybe Var
 neutralRigidVar (Rigid v)               = Just v
 neutralRigidVar (NewtypeUnwrap n _ _)   = neutralRigidVar n
+neutralRigidVar (NewtypeWrap n _ _)     = neutralRigidVar n
 neutralRigidVar (PrimBlocked _ _ _ n)   = neutralRigidVar n
 neutralRigidVar _                       = Nothing
 
@@ -225,7 +227,9 @@ openReadbackM local_families indexed limit obtain local origin visible expected 
 
     readback used kind suspension = do
       whnf <- observe suspension
-      case whnf of
+      readbackWhnf used kind whnf
+
+    readbackWhnf used kind whnf = case whnf of
         -- See Note [Open primitive literal results].
         Literal lit
           | Just ty <- openPrimitiveLiteralType lit
@@ -237,6 +241,23 @@ openReadbackM local_families indexed limit obtain local origin visible expected 
           if typeKind ty `eqType` kind
             then pure (ty, used')
             else lift (throwE (ReadbackOpaque whnf))
+        -- See Note [Newtype wraps of neutral values].
+        Neutral (NewtypeWrap inner_n con arguments)
+          | mkTyConApp (dataConTyCon con) arguments `eqType` kind
+          , dataConUserTyVars con == dataConUnivTyVars con
+          , Just [field_kind] <- openDataConFieldTypes con arguments -> do
+              in_scope <- lift (lift (visible con))
+              if not in_scope then lift (throwE (ReadbackHidden con)) else do
+                (field_ty, used') <- readbackWhnf (con : used) field_kind (Neutral inner_n)
+                let result   = mkPromotedDataConApp con (arguments ++ [field_ty])
+                    res_kind = typeKind result
+                if res_kind `eqType` kind
+                  then pure (result, used')
+                  else let Reduction co_res norm_res = openFamilyReduction res_kind
+                           Reduction co_exp norm_exp = openFamilyReduction kind
+                       in if norm_res `eqType` norm_exp
+                            then pure (mkCastTy result (mkTransCo co_res (mkSymCo co_exp)), used')
+                            else lift (throwE (ReadbackOpaque whnf))
         BoxedChar c
           | charTy `eqType` kind -> pure (mkCharLitTy c, used)
         BoxedData con [] [Suspension _ (Lit lit) _]
@@ -542,6 +563,9 @@ evaluate local_families indexed limit obtain local record resolve_ty unsolved fi
               Neutral (NewtypeUnwrap inner_n con' tys')
                 | con' == con, eqTypes tys' tys ->
                     pure (Neutral inner_n)
+              -- See Note [Newtype wraps of neutral values].
+              Neutral inner_n ->
+                pure (Neutral (NewtypeWrap inner_n con tys))
               _ -> do
                 EvalState s n m r <- get
                 put (EvalState s (n + 1) (IntMap.insert n whnf m) r)
@@ -554,6 +578,9 @@ evaluate local_families indexed limit obtain local record resolve_ty unsolved fi
               BoxedData con' tys' [field_susp]
                 | con' == con, eqTypes tys' tys ->
                     recurHead first_type field_susp
+              Neutral (NewtypeWrap inner_n con' tys')
+                | con' == con, eqTypes tys' tys ->
+                    pure (Neutral inner_n)
               Neutral inner_n ->
                 pure (Neutral (NewtypeUnwrap inner_n con tys))
               _ -> lift (throwE UnsupportedCore)
@@ -865,10 +892,12 @@ retainedAltBindings con arguments (w_bndr : p_bndrs) (w_field : p_fields) = do
 retainedAltBindings _ _ _ _ = Nothing
 
 -- | Read a fully applied ordinary constructor worker and its suspended fields.
+-- Newtypes are handled only by coercion casts; see Note [Newtype wraps of neutral values].
 constructorApplication :: CoreExpr -> Maybe (DataCon, [Type], [CoreExpr], Int)
 constructorApplication expr
   | (Var worker, args) <- collectArgs expr
   , Just con <- isDataConWorkId_maybe worker
+  , not (isNewTyCon (dataConTyCon con))
   , let (types, fields) = span isTyCoArg args
   , Just parameters <- traverse typeArgument types
   , Just expected <- checkedConFieldTypes (isClassTyCon (dataConTyCon con)) con parameters
@@ -1156,6 +1185,22 @@ matchNewtypeWrapCo :: Coercion -> Maybe (DataCon, [Type], Type)
 matchNewtypeWrapCo (SymCo co) = matchNewtypeUnwrapCo co
 matchNewtypeWrapCo _          = Nothing
 
+{- Note [Newtype wraps of neutral values]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A newtype wrap in Core is a representational cast and does not allocate a box.
+At runtime, forcing @MkWrap x@ forces @x@, so @constStrict !(MkWrap _) = Z@
+diverges on @MkWrap bottom@.
+
+If 'evaluate' wrapped a 'Neutral' value into 'BoxedData', a strict @case@
+(such as a bang pattern on the newtype) would match @DEFAULT@ and reduce
+@constStrict ('MkWrap n)@ to @Z@. Instead, wrap a 'Neutral' value in
+'Neutral' ('NewtypeWrap' ...) so strict @case@ stays 'CaseBlocked'. Non-neutral
+values are already in weak head normal form and wrap into 'BoxedData', so
+@constStrict ('MkWrap Z)@ still reduces to @Z@. Unwrapping cancels
+'NewtypeWrap' back to its inner neutral, and 'openReadbackM' reads
+'NewtypeWrap' back to the promoted newtype constructor application.
+-}
+
 -- | Compare a constructor wrapper unfolding's type against its 'Id' type,
 -- ignoring 'Inferred' versus 'Specified' specificity introduced by Core 'Lam'
 -- and arrow multiplicities that eta-reduction may change.
@@ -1267,6 +1312,9 @@ openExprEqM limit obtain fresh_var rigid0 lhs0 rhs0 =
       (NewtypeUnwrap n1' dc1 ts1, NewtypeUnwrap n2' dc2 ts2)
         | dc1 == dc2, eqTypes ts1 ts2 ->
             eqNeutral split_depth case_depth split_env rigid n1' n2'
+      (NewtypeWrap n1' dc1 ts1, NewtypeWrap n2' dc2 ts2)
+        | dc1 == dc2, eqTypes ts1 ts2 ->
+            eqNeutral split_depth case_depth split_env rigid n1' n2'
       (PrimBlocked op1 tys1 args1 _, PrimBlocked op2 tys2 args2 _)
         | op1 == op2, eqTypes tys1 tys2, length args1 == length args2 ->
             andM (zipWith (eqPrimArg split_depth case_depth split_env rigid) args1 args2)
@@ -1314,6 +1362,7 @@ openExprEqM limit obtain fresh_var rigid0 lhs0 rhs0 =
     strictHeadRigid rigid (CaseBlocked n _)       = strictHeadRigid rigid n
     strictHeadRigid rigid (Applied n _)           = strictHeadRigid rigid n
     strictHeadRigid rigid (NewtypeUnwrap n _ _)   = strictHeadRigid rigid n
+    strictHeadRigid rigid (NewtypeWrap n _ _)     = strictHeadRigid rigid n
     strictHeadRigid rigid (PrimBlocked _ _ _ n)   = strictHeadRigid rigid n
     strictHeadRigid _     _                       = Nothing
 

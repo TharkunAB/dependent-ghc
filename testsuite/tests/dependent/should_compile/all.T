@@ -1156,3 +1156,9 @@ test('CoreToStgEtaCastDepFun',
 test('SizedLogicalStratification',
      normal,
      compile, ['-O0 -dcore-lint'])
+test('OpenWhnfNewtypeBang',
+     normal,
+     compile, ['-O0 -dcore-lint -dstg-lint'])
+test('OpenWhnfNewtypeBangO1',
+     [only_ways(['normal']), extra_files(['OpenWhnfNewtypeBang.hs'])],
+     multimod_compile, ['OpenWhnfNewtypeBang', '-v0 -O1 -dcore-lint -dstg-lint'])
