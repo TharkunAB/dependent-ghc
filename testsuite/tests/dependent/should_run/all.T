@@ -629,3 +629,25 @@ test('NativeSimplifiedCoreHydrate',
      [req_th, req_interp, unless(ghc_dynamic(), skip), only_ways(['normal']),
       extra_files(['NativeSimplifiedCoreProv.hs', 'NativeSimplifiedCoreTH.hs'])],
      makefile_test, ['NativeSimplifiedCoreHydrate'])
+test('NativeDependentProf',
+     [extra_files(['NativeDependentProfCore.hs', 'NativeDependentProfScoped.hs'])],
+     multimod_compile_and_run,
+     ['NativeDependentProf', '-O0 -fprof-auto -fprof-callers=*.* -fprof-late -fprof-late-overloaded-calls -g2 -dcore-lint -dstg-lint'])
+test('NativeDependentProfO2',
+     [only_ways(['normal']),
+      extra_files(['NativeDependentProfCore.hs', 'NativeDependentProfScoped.hs', 'NativeDependentProf.hs']),
+      use_specs({'stdout': 'NativeDependentProf.stdout'})],
+     multimod_compile_and_run,
+     ['NativeDependentProf', '-O2 -fprof-auto -fprof-callers=*.* -fprof-late -fprof-late-overloaded-calls -g2 -dcore-lint -dstg-lint'])
+test('NativeWayProfLint',
+     [req_host_target_ghc, extra_run_opts(f'"{config.libdir}"'), only_ways(['normal']),
+      extra_files(['NativeDependentProfCore.hs', 'NativeDependentProfScoped.hs'])],
+     compile_and_run, ['-package ghc'])
+test('NativeOpaqueCallHpc',
+     [omit_ways(ghci_ways)],
+     compile_and_run, ['-O0 -fhpc -package hpc -dcore-lint -dstg-lint'])
+test('NativeOpaqueCallHpcO2',
+     [only_ways(['normal']),
+      extra_files(['NativeOpaqueCallHpc.hs']),
+      use_specs({'stdout': 'NativeOpaqueCallHpc.stdout'})],
+     multimod_compile_and_run, ['NativeOpaqueCallHpc', '-O2 -fhpc -package hpc -dcore-lint -dstg-lint'])

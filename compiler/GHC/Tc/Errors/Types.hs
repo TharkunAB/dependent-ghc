@@ -5540,7 +5540,6 @@ data RetainedQuantificationError
   | RetainedFunctionArgument
   | RetainedFunctionArgumentAmbiguous
   | RetainedCallIndex
-  | RetainedCallInstrumentation
   | RetainedIndexLambdaStrict
   | RetainedLocalSignatureIndex
   | RetainedTypeArgumentIndex
