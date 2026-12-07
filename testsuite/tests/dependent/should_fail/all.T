@@ -1300,3 +1300,6 @@ test('TotalityBootAssumeWarnFail',
      [only_ways(['normal']),
       extra_files(['TotalityBootAssumeB.hs-boot', 'TotalityBootAssumeA.hs', 'TotalityBootAssumeB.hs'])],
      multimod_compile_fail, ['TotalityBootAssumeWarnFail', '-v0 -O0 -fwrite-interface -fwrite-totality -Werror=non-total -Werror=totality-pragmas'])
+test('TotalityIndexedRecPosFail',
+     [grep_errmsg(r'(Datatype .(?:BadDirect|BadEqLink|BadHKGrow|BadHKWrap|BadEraseFam|BadUnbounded|WrapHC|WrapSwap). is not strictly positive)', [1])],
+     compile_fail, ['-O0 -Werror=non-total'])
