@@ -1858,8 +1858,8 @@ checkBootTyCon boot_or_sig tc1 tc2
   , not (null tvs)
   = checkSynAbsData tc1 tc2 tvs ty
 
-  | not (eqType (tyConKind tc1) (tyConKind tc2))
-  -- First off, check the kind
+  | not (eqType (boot_tc_kind tc1) (boot_tc_kind tc2))
+  -- First off, check the kind, including standalone constrained family premises
   = bootErr TyConKindMismatch
 
   | Just c1 <- tyConClass_maybe tc1
@@ -1935,6 +1935,7 @@ checkBootTyCon boot_or_sig tc1 tc2
                 -- two very different types;
                 -- should be obvious to the user what the problem is
   where
+    boot_tc_kind tc = fromMaybe (tyConKind tc) (standaloneFamilyConstrainedKind_maybe tc)
     check_roles = checkRoles boot_or_sig tc1 (tyConRoles tc2)
 
 

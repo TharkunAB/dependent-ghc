@@ -1168,3 +1168,9 @@ test('ExistsStuckFamilyPayload',
 test('ExistsStuckFamilyPayloadO1',
      [only_ways(['normal']), extra_files(['ExistsStuckFamilyPayload.hs'])],
      multimod_compile, ['ExistsStuckFamilyPayload', '-v0 -O1 -dcore-lint -dstg-lint'])
+test('ConstrainedFamBoot',
+     [extra_files(['ConstrainedFamBootA.hs-boot', 'ConstrainedFamBootA.hs', 'ConstrainedFamBootUse.hs'])],
+     multimod_compile, ['ConstrainedFamBoot', '-v0 -dcore-lint'])
+test('ConstrainedFamHsig',
+     normal,
+     backpack_compile, ['-v0 -XDependentTypes -XTypeFamilies -XListTuplePuns -XUndecidableInstances'])
