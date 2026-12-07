@@ -1053,30 +1053,36 @@ cpeBodyF env (Case scrut bndr ty alts)
              -> return (snocFloat floats float, rhs)
            _ -> return (floats, Case scrut' bndr3 (cpSubstTy env ty) alts'') }
   where
-    -- Preserve deferred computed operands of a proof-bearing certified-call
-    -- scrutinee until STG erasure so ANF naming does not break the proof.
+    -- Preserve deferred computed operands of a proof-bearing call or
+    -- ticked-operand scrutinee until STG erasure so ANF naming does not break
+    -- the proof.
     -- See Note [Naming computed retained arguments at erasure].
     prepare_case_scrut
       | cp_allowNativeDependent (cpe_config env)
       , any (\alt -> isNativeIndexAlt alt || isNativeIndexAliasAlt alt) alts
-      , Just index <- nativeSourceCallIndex scrut
-      , has_deferred_source_operands scrut
+      , Just index <- exprToNativeCaseIndex scrut
+      , has_deferred_case_operands scrut
       = let call = prepareNativeComputation env scrut
-        in case nativeSourceCallIndex call of
+        in case exprToPreparedNativeCaseIndex (Just (cpSubstTy env index)) call of
              Just index' | index' `eqType` cpSubstTy env index ->
                return (emptyFloats, call)
              _ -> throwGhcException (Sorry
                "CorePrep could not preserve the index of a computed case scrutinee.")
       | otherwise = cpeBodyF env scrut
 
-    has_deferred_source_operands expr =
-      let (_, args) = collectArgs (strip_casts expr)
-          vals = dropWhile isTypeArg args
-      in all (\a -> exprIsTrivial a || isJust (nativeDeferredArgIndex a)) vals
+    has_deferred_case_operands expr =
+      let vals = collect_case_val_args expr []
+      in not (null vals)
+         && all (\a -> exprIsTrivial a || isJust (nativeDeferredArgIndex a)) vals
          && any (\a -> not (exprIsTrivial a) && isJust (nativeDeferredArgIndex a)) vals
 
-    strip_casts (Cast body _) = strip_casts body
-    strip_casts body          = body
+    collect_case_val_args (Cast body _) acc = collect_case_val_args body acc
+    collect_case_val_args (Tick tick body) acc
+      | isTransparentNativeTick tick = collect_case_val_args body acc
+    collect_case_val_args (App fun arg) acc
+      | isTyCoArg arg = collect_case_val_args fun acc
+      | otherwise     = collect_case_val_args fun (arg : acc)
+    collect_case_val_args _ acc = acc
 
     sat_alt env (Alt con bs rhs)
        = do { (env2, bs') <- cpCloneBndrs env bs
@@ -1487,7 +1493,10 @@ nameNativeRetainedConFields do_lint platform result_ty con user_tys body_args mb
               | isReflCo domain_co = field
               | otherwise = Cast field (SubCo (mkSymCo domain_co))
         (atom, naming_co, wrap_field) <-
-          nameNativeIndexArg do_lint platform result_ty prepared_field
+          case nativeDeferredArgIndex prepared_field of
+            Just index | not (exprIsTrivial prepared_field) ->
+              return (prepared_field, mkNomReflCo index, id)
+            _ -> nameNativeIndexArg do_lint platform result_ty prepared_field
         let field_co = mkTransCo naming_co
               (mkGReflRightCo Nominal (coercionRKind naming_co) domain_co)
         (transport', pairs', left_pairs') <- case mb_bndr of
@@ -1549,7 +1558,10 @@ nameNativeConFields do_lint platform result_ty con tys build fields
                      | isReflCo domain_co = field
                      | otherwise = Cast field (SubCo (mkSymCo domain_co))
                (atom, naming_co, wrap_field) <-
-                 nameNativeIndexArg do_lint platform result_ty prepared_field
+                 case nativeDeferredArgIndex prepared_field of
+                   Just index | not (exprIsTrivial prepared_field) ->
+                     return (prepared_field, mkNomReflCo index, id)
+                   _ -> nameNativeIndexArg do_lint platform result_ty prepared_field
                let field_co = mkTransCo naming_co
                      (mkGReflRightCo Nominal (coercionRKind naming_co) domain_co)
                later <- case mb_binder of
@@ -1566,18 +1578,29 @@ nameNativeConFields do_lint platform result_ty con tys build fields
                     (ma_cos ++ map mkNomReflCo tys ++ [field_co | (_, field_co, _) <- named])
        ; return (scrut, co, foldr (.) id [wrap | (_, _, wrap) <- named]) }
 nameNativeConFields do_lint platform result_ty con tys build fields
-  = do { named <- mapM (nameNativeIndexArg do_lint platform result_ty) fields
+  = do { named <- mapM name_field fields
        ; let scrut = build [atom | (atom, _, _) <- named]
              ma_cos = replicate (promotedDataConMatchabilityArity con) (mkNomReflCo unmatchableDataConTy)
              co = mkTyConAppCo Nominal (promoteDataCon con)
                     (ma_cos ++ map mkNomReflCo tys ++ [field_co | (_, field_co, _) <- named])
        ; return (scrut, co, foldr (.) id [wrap | (_, _, wrap) <- named]) }
+  where
+    name_field field
+      | not (exprIsTrivial field)
+      , Just index <- nativeDeferredArgIndex field
+      = return (field, mkNomReflCo index, id)
+      | otherwise = nameNativeIndexArg do_lint platform result_ty field
 
 -- | Prepare a scrutinee whose branch proofs refer to its original index.
 -- See Note [Naming fields of a dependent case scrutinee].
 prepareNativeCaseScrutinee :: Bool -> Platform -> Type -> CoreExpr
                            -> Maybe (UniqSM (CoreExpr, CoercionN, CoreExpr -> CoreExpr))
 prepareNativeCaseScrutinee do_lint platform ty scrut
+  | Tick tick inner <- scrut
+  , isTransparentNativeTick tick
+  , Just prepare_inner <- prepareNativeCaseScrutinee do_lint platform ty inner
+  = Just $ do { (inner', inner_co, wrap) <- prepare_inner
+              ; return (Tick tick inner', inner_co, wrap) }
   | Cast inner co <- scrut
   , coercionRole co == Representational
   , Just nominal <- setNominalRole_maybe Representational co
@@ -1612,24 +1635,38 @@ prepareNativeCaseScrutinee do_lint platform ty scrut
       | otherwise = nameNativeIndexArg do_lint platform ty v
 prepareNativeCaseScrutinee do_lint platform ty (App (Var fun) arg)
   | isNativeIndexFunctionId fun, not (exprIsTrivial arg)
+  , isNothing (nativeDeferredArgIndex arg)
   = Just $ do { (atom, co, wrap) <- nameNativeIndexArg do_lint platform ty arg
               ; return (App (Var fun) atom, mkTermAppCo fun co, wrap) }
 prepareNativeCaseScrutinee do_lint platform ty scrut
   | Just (True, prepare) <- prepare_call scrut
   = Just prepare
   | Just (con, tys, body_args, mb_worker) <- splitNativeRetainedConApp scrut
-  , any (not . exprIsTrivial) [f | Right f <- body_args]
+  , any needs_field_name [f | Right f <- body_args]
   , Just index <- exprToNativeCaseIndex scrut
   , not (isBoxedLiteralIndex index)
   = Just (nameNativeRetainedConFields do_lint platform ty con tys body_args mb_worker)
   | Just (con, tys, build, fields) <- nativeConFields_maybe scrut
-  , any (not . exprIsTrivial) fields
+  , any needs_field_name fields
   , Just index <- exprToNativeCaseIndex scrut
   , not (isBoxedLiteralIndex index)
   = Just (nameNativeConFields do_lint platform ty con tys build fields)
   | otherwise = Nothing
   where
+    needs_field_name f = not (exprIsTrivial f) && isNothing (nativeDeferredArgIndex f)
+
+    prepare_call (Tick tick inner)
+      | isTransparentNativeTick tick
+      , Just (names, prepare) <- prepare_call inner
+      = Just (names, do
+           (inner', proof, wrap) <- prepare
+           pure (Tick tick inner', proof, wrap))
     prepare_call (App fun arg)
+      | Just index <- nativeDeferredArgIndex arg
+      , Just (names, prepare) <- prepare_call fun
+      = Just (names, do
+           (fun', fun_co, wrap_fun) <- prepare
+           pure (App fun' arg, mkAppCo fun_co (mkNomReflCo index), wrap_fun))
       | Just index <- exprToNativeIndex arg
       , Just (names, prepare) <- prepare_call fun
       = let name_arg = not (exprIsTrivial arg)
@@ -2289,10 +2326,9 @@ prepareNativeComputation env' (App (Cast (Lam b (Cast (Var b') nt_co)) fun_fam_c
          (mkTransCo (cpSubstNativeCo env' nt_co) (cpSubstNativeCo env' res_co))
 prepareNativeComputation env' (App f a) =
   App (prepareNativeComputation env' f) (prepareNativeComputation env' a)
-prepareNativeComputation env' (Tick tick@HpcTick{} body) =
-  Tick tick (prepareNativeComputation env' body)
 prepareNativeComputation env' (Tick tick body)
-  | not (tickishIsCode tick) = Tick tick (prepareNativeComputation env' body)
+  | isTransparentNativeTick tick || not (tickishIsCode tick)
+  = Tick tick (prepareNativeComputation env' body)
 prepareNativeComputation env' (Type ty) = Type (cpSubstTy env' ty)
 prepareNativeComputation env' (Coercion co) = Coercion (cpSubstNativeCo env' co)
 prepareNativeComputation env' (Cast body co) =

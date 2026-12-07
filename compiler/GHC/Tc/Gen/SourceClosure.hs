@@ -105,7 +105,7 @@ import GHC.Types.Name.Reader (isLocalGRE, lookupGRE_Name)
 import GHC.Types.Name.Set (NameSet, elemNameSet, emptyNameSet, extendNameSet, extendNameSetList, intersectsNameSet, mkNameSet, nameSetElemsStable, unionNameSet, unionNameSets)
 import GHC.Types.SourceText (SourceText(NoSourceText))
 import GHC.Types.SrcLoc (noSrcSpan, unLoc)
-import GHC.Types.Tickish (GenTickish(Breakpoint))
+import GHC.Types.Tickish (GenTickish(Breakpoint, ProfNote, SourceNote))
 import GHC.Types.TyThing (TyThing(ACoAxiom, AConLike, ATyCon, AnId), implicitTyConThings)
 import GHC.Types.TypeEnv (TypeEnv, lookupTypeEnv, typeEnvElts, typeEnvIds)
 import GHC.Types.Unique (hasKey)
@@ -224,8 +224,14 @@ type MixedPiSpec = Either (ForAllTyFlag, TyVar) Type
 mkBindEnv :: [(Id, CoreExpr)] -> BindEnv
 mkBindEnv = mkVarEnv . reverse
 
+-- | Ticks that do not change pure value semantics or strictness.
+-- Keep 'HpcTick' excluded to preserve the HPC soundness guard in
+-- Note [Fallback for uncertified local source functions] in
+-- GHC.Tc.Gen.SourceTable.
 isSourceBreakpoint :: GenTickish pass -> Bool
 isSourceBreakpoint Breakpoint{} = True
+isSourceBreakpoint SourceNote{} = True
+isSourceBreakpoint ProfNote{}   = True
 isSourceBreakpoint _            = False
 
 stripBreakpointTicks :: [CoreBind] -> [(Id, CoreExpr)]

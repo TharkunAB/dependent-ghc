@@ -1632,6 +1632,7 @@ localiseNativeTopIndices name_cache binds = mapM localise_bind binds
     -- (both the callback head and nested source-function or scalar arguments)
     -- so alias substitution does not strip their SourceTableId.
     protect_callback :: CoreExpr -> CoreExpr
+    protect_callback (Tick tick body) = Tick tick (protect_callback body)
     protect_callback expr
       | Just (TyConApp family _) <- nativeIndexFunctionArgIndex expr
       , (Var callback, cb_args) <- collectArgs expr

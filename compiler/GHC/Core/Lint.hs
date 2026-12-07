@@ -1848,7 +1848,8 @@ lintRetainedArgument b body arg
        ; lint_source_owners arg }
   | otherwise = failWithL unsupported
   where
-    lint_source_owners (Tick HpcTick{} body) = lint_source_owners body
+    lint_source_owners (Tick tick body)
+      | isTransparentNativeTick tick = lint_source_owners body
     lint_source_owners (Cast body _) = lint_source_owners body
     lint_source_owners expr = case collectArgs expr of
       -- See Note [Linting source certificate owners].
