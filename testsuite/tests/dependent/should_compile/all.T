@@ -1060,3 +1060,10 @@ test('TotalitySealedLawPos', normal, compile, ['-O0 -dcore-lint -dstg-lint -dcmm
 test('TotalitySealedLawPosO2',
      [only_ways(['normal']), extra_files(['TotalitySealedLawPos.hs'])],
      multimod_compile, ['TotalitySealedLawPos', '-v0 -O2 -dcore-lint -dstg-lint -dcmm-lint -Werror=non-total'])
+test('RetainedPolyFloatBind', normal, compile, ['-O0 -dcore-lint -dstg-lint -dcmm-lint'])
+test('RetainedPolyFloatBindO1',
+     [only_ways(['normal']), extra_files(['RetainedPolyFloatBind.hs'])],
+     multimod_compile, ['RetainedPolyFloatBind', '-v0 -O1 -dcore-lint -dstg-lint -dcmm-lint'])
+test('RetainedPolyFloatBindO2',
+     [only_ways(['normal']), extra_files(['RetainedPolyFloatBind.hs'])],
+     multimod_compile, ['RetainedPolyFloatBind', '-v0 -O2 -dcore-lint -dstg-lint -dcmm-lint'])
