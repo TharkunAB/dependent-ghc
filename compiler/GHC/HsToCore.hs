@@ -104,7 +104,7 @@ import GHC.Types.InlinePragma ( alwaysInlinePragma, competesWith )
 import GHC.Types.ForeignStubs
 import GHC.Types.Avail
 import GHC.Types.Var ( isNonCoVarId )
-import GHC.Types.Var.Env ( mkInScopeSet )
+import GHC.Types.Var.Env ( isEmptyVarEnv, mkInScopeSet )
 import GHC.Types.Var.Set
 import GHC.Types.SrcLoc
 import GHC.Types.SourceFile
