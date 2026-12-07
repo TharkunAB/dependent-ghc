@@ -5744,7 +5744,7 @@ check_ty_eq_rhs_bvs under_pi bound_ids flags ty
         -> return $ PuFail impredicativeProblem
         | otherwise
         -> do { kind_res <- check_ty_eq_rhs_bvs False bound_ids (no_break flags) (tyVarKind binder)
-              ; body_res <- check_ty_eq_rhs_bvs False (extendVarSet bound_ids binder) flags body
+              ; body_res <- check_ty_eq_rhs_bvs False (extendVarSet bound_ids binder) (no_break flags) body
               ; case (kind_res, body_res) of
                   (PuOK c1 r_k, PuOK c2 r_b)
                     | isReflRedn r_k, isReflRedn r_b ->
@@ -6935,9 +6935,9 @@ intact. Unused parameters are never opened eagerly, avoiding silent shadowing
 of top-level instances. See Note [Lazy implicit opening of qualified pairs] in
 GHC.Tc.Gen.Match. -}
 
--- | Test whether an existential package has a predicative, family-free tau
--- structure, allowing in-scope free type variables that 'check_ty_eq_rhs'
--- validates separately.
+-- | Test whether an existential package has a predicative tau structure,
+-- allowing in-scope free type variables that 'check_ty_eq_rhs' validates
+-- separately.
 isPredicativeExistsTy :: Type -> Bool
 isPredicativeExistsTy ty
   | Just ty' <- coreView ty = isPredicativeExistsTy ty'
@@ -6953,7 +6953,7 @@ isPredicativeExistsTy (ExistsTy _ b r)
     is_tau (AppTy f a)                          = is_tau f && is_tau a
     is_tau (CastTy t _)                         = is_tau t
     is_tau (ExistsTy _ vb vr)                   = is_tau (tyVarKind vb) && is_tau vr
-    is_tau (TyConApp tc tys)                    = isTauTyCon tc && isFamFreeTyCon tc && all is_tau tys
+    is_tau (TyConApp tc tys)                    = isTauTyCon tc && all is_tau tys
     is_tau (FunTy af ma mult a r)               = isVisibleFunArg af && all is_tau [ma, mult, a, r]
     is_tau _                                    = False
 isPredicativeExistsTy _ = False
