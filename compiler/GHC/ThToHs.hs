@@ -117,7 +117,8 @@ convertToHsTypeWithIndices names exts origin loc t
 data CvtCtx =
   CvtCtx { cvt_origin :: !Origin
          , cvt_listTuplePuns :: !Bool
-         , cvt_retained_indices :: [(TH.Name, RdrName)] }
+         , cvt_retained_indices :: [(TH.Name, RdrName)]
+         , cvt_rec_indices :: [(TH.Name, RdrName)] }
 
 -- State of CvtM
 type CvtSt = SrcSpan
@@ -163,7 +164,8 @@ initCvtWithIndices :: [(TH.Name, RdrName)] -> EnumSet LangExt.Extension
 initCvtWithIndices names exts origin loc m = fmap fst (unCvtM m ctx loc)
   where ctx = CvtCtx { cvt_origin = origin
                      , cvt_listTuplePuns = listTuplePuns
-                     , cvt_retained_indices = names }
+                     , cvt_retained_indices = names
+                     , cvt_rec_indices = [] }
         listTuplePuns = EnumSet.member LangExt.ListTuplePuns exts
 
 force :: a -> CvtM ()
@@ -183,10 +185,22 @@ lookupRetainedIndex :: TH.Name -> CvtM (Maybe RdrName)
 lookupRetainedIndex nm = CvtM $ \ctx loc ->
   Right (lookup nm (cvt_retained_indices ctx), loc)
 
+-- | Find a runtime binder in either an enclosing retained telescope or the
+-- first field of an enclosing 'TH.RecC' constructor.
+lookupAnyRetainedIndex :: TH.Name -> CvtM (Maybe RdrName)
+lookupAnyRetainedIndex nm = CvtM $ \ctx loc ->
+  Right (maybe (lookup nm (cvt_rec_indices ctx)) Just (lookup nm (cvt_retained_indices ctx)), loc)
+
 -- | Add the binder to the scope of the result of a retained function type.
 withRetainedIndex :: TH.Name -> RdrName -> CvtM a -> CvtM a
 withRetainedIndex nm rdr action = CvtM $ \ctx ->
   unCvtM action ctx { cvt_retained_indices = (nm, rdr) : cvt_retained_indices ctx }
+
+-- | Add the first field of a 'TH.RecC' constructor to the index scope of its
+-- later fields without forbidding an ordinary type variable of the same name.
+withRecRetainedIndex :: TH.Name -> RdrName -> CvtM a -> CvtM a
+withRecRetainedIndex nm rdr action = CvtM $ \ctx ->
+  unCvtM action ctx { cvt_rec_indices = (nm, rdr) : cvt_rec_indices ctx }
 
 getL :: CvtM SrcSpan
 getL = CvtM (\_ loc -> Right (loc,loc))
@@ -815,9 +829,19 @@ cvtConstr _ _ do_con_name (NormalC c strtys)
 
 cvtConstr _ parent_con do_con_name (RecC c varstrtys)
   = do  { c'    <- do_con_name c
-        ; args' <- mapM (cvt_id_arg parent_con) varstrtys
+        ; args' <- cvt_rec_args parent_con varstrtys
         ; con_decl <- wrapParLA (mkConDeclH98 [] c' [] . RecCon noAnn) args'
         ; returnLA con_decl }
+  where
+    cvt_rec_args _ [] = return []
+    cvt_rec_args pcon (first@(f0, _, _) : rest) = do
+      arg0 <- cvt_id_arg pcon first
+      let f0_rdr = case unLoc arg0 of
+            HsConDeclRecField _ [L _ (FieldOcc _ (L _ rdr))] _ ->
+              mkRdrUnqual (OccName.setOccNameSpace OccName.tvName (rdrNameOcc rdr))
+            _ -> panic "cvtConstr(RecC): expected single field"
+      rest' <- withRecRetainedIndex f0 f0_rdr (mapM (cvt_id_arg pcon) rest)
+      return (arg0 : rest')
 
 cvtConstr _ _ do_con_name (InfixC st1 c st2)
   = do  { c'   <- do_con_name c
@@ -2054,7 +2078,7 @@ cvtTypeKindOnGadtSpine in_gadt typeOrKind ty
                          ; nm' <- tNameN nm
                          ; mk_apps (HsTyVar noAnn NotPromoted nm') tys' }
            IndexVarT nm -> do
-             retained <- lookupRetainedIndex nm
+             retained <- lookupAnyRetainedIndex nm
              case retained of
                Nothing -> failWith (MalformedType typeOrKind ty)
                Just rdr -> do
