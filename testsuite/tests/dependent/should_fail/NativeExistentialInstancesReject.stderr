@@ -17,7 +17,8 @@ NativeExistentialInstancesReject.hs:26:9: error: [GHC-83865]
     • Couldn't match type ‘IsBoolean (Stream (Element Int))’
                      with ‘False’
       Expected: IsBoolean (Stream (Element Int)) :~: False
-        Actual: False :~: False
+        Actual: IsBoolean (Stream (Element Int))
+                :~: IsBoolean (Stream (Element Int))
     • In the expression: Refl
       In an equation for ‘stuck’: stuck = Refl
 
