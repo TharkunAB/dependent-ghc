@@ -239,9 +239,7 @@ tcUserTypeSig loc hs_sig_ty mb_name
 
   | isCompleteHsSig hs_sig_ty
   = do { -- See Note [Source retained signatures] in GHC.Tc.Gen.HsType.
-         let allow_function = case mb_name of
-               Just _ -> True
-               Nothing -> False
+         let allow_function = True
        ; sigma_ty <- withSourceProofSignature mb_name $ tcHsSigWcType allow_function ctxt_no_rrc hs_sig_ty
        ; when (isExternalName name && closedSourceProofResult hs_sig_ty) $ do
            env <- getGblEnv

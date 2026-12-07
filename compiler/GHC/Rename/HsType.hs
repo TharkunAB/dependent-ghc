@@ -364,7 +364,8 @@ rnHsSigWcType doc (HsWC { hswc_body =
        ; (wcs, body_ty', fvs) <-
            if | hsHasForEachTy (unLoc body_ty)
               -> do { case doc of
-                       TypeSigCtx{} -> pure ()
+                       TypeSigCtx{}       -> pure ()
+                       ExprWithTySigCtx{} -> pure ()
                        _ -> failWithTc $ TcRnRetainedQuantificationError RetainedUnsupportedContext
                    ; unless (null nwc_rdrs) $
                        failWithTc $ TcRnRetainedQuantificationError RetainedPartialSignature
@@ -383,6 +384,9 @@ rnHsSigWcType doc (HsWC { hswc_body =
   where
     rnSpliceSigBody ctxt raw
       | TypeSigCtx{} <- ctxt
+      , hsHasForEachTy (unLoc raw)
+      = rnRetainedSigType ctxt raw
+      | ExprWithTySigCtx{} <- ctxt
       , hsHasForEachTy (unLoc raw)
       = rnRetainedSigType ctxt raw
       | otherwise
