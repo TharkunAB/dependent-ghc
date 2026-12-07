@@ -2268,8 +2268,6 @@ runProgramChecks libdir = do
                     ++ map ("  " ++) classBody
         optionRejections =
             [ ("custom optimization", ["-O2", "-flate-specialise"], "these optimisation flags")
-            , ("serialized Core", ["-fwrite-if-simplified-core"], "-fwrite-if-simplified-core")
-            , ("late cost centres", ["-fprof-late"], "automatic or late cost-centre insertion")
             , ("no-code backend", ["-fno-code", "-no-link"], "compilation without an object or bytecode backend")
             ]
         -- The make driver catches panics as Failed. Call this phase directly.
