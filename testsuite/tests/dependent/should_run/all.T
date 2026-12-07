@@ -710,3 +710,11 @@ test('DependentStrictDataPromoteRun',
 test('DependentRecordExtensionsRun',
      normal,
      compile_and_run, ['-O1 -dcore-lint -dstg-lint'])
+test('DependentThReifyRetainedRecord',
+     [req_th],
+     compile_and_run, ['-O0 -dcore-lint -dstg-lint'])
+test('DependentThReifyRetainedRecordO2',
+     [req_th, only_ways(['normal']),
+      extra_files(['DependentThReifyRetainedRecord.hs']),
+      use_specs({'stdout': 'DependentThReifyRetainedRecord.stdout'})],
+     multimod_compile_and_run, ['DependentThReifyRetainedRecord', '-O2 -dcore-lint -dstg-lint'])
