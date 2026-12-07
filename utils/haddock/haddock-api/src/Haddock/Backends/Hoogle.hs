@@ -35,7 +35,6 @@ import GHC.Core.InstEnv
 import GHC.Core.Type (typeKind)
 import qualified GHC.Driver.DynFlags as DynFlags
 import GHC.Driver.Ppr
-import GHC.Rename.HsType (isInferredForEachBndr, splitForEachBndrModifiers)
 import GHC.Types.SourceText
 import GHC.Types.Var (DepFunTyFlag (..), ExistsTyFlag (..))
 import GHC.Unit.State
