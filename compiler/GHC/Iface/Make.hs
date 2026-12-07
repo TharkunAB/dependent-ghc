@@ -944,7 +944,7 @@ sanitizeIfaceDeclTotality write_totality semantic_mod local_occs trusted_tcs rul
                                else TotalityUnchecked
        , ifIdLogicalResult = lr && not (totalityInfoAssumesPragmas tot)
                                 && not (nm `elemNameSet` rule_heads)
-                                && not (intersectsNameSet (freeNamesIfDecl decl) trusted_tcs)
+                                && not (intersectsNameSet trusted_tcs (freeNamesIfDecl decl))
        }
   where
     sanitize_info TotalityUnchecked            = TotalityUnchecked
@@ -985,7 +985,7 @@ sanitizeIfaceDeclTotality _ _ _ trusted_tcs _ local_rule_occs decl@(IfaceFamily 
   decl { ifFamLogicalResult = lr
                               && not (maybe False (`elemOccSet` local_rule_occs)
                                             (sourceEquationOwnerOcc (nameOccName nm)))
-                              && not (intersectsNameSet (freeNamesIfDecl decl) trusted_tcs) }
+                              && not (intersectsNameSet trusted_tcs (freeNamesIfDecl decl)) }
 sanitizeIfaceDeclTotality _ _ _ _ _ _ decl = decl
 
 --------------------------

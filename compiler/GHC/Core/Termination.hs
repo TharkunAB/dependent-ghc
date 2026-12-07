@@ -66,6 +66,7 @@ import GHC.Core.DataCon (DataCon, dataConEqSpecPreds, dataConExTyCoVars, dataCon
                          dataConWorkId)
 import GHC.Core.FamInstEnv (FamInstEnvs, emptyFamInstEnvs, reduceTyFamApp_maybe)
 import GHC.Core.FVs (exprFreeVars)
+import GHC.Core.Map.Type (TypeMap, emptyTypeMap, extendTypeMap, lookupTypeMap)
 import GHC.Core.Positivity
   ( FamReachCache
   , PosFamEnv(..)
@@ -139,8 +140,7 @@ import GHC.Types.Var.Set (VarSet, elemVarSet, emptyVarSet,
                           mkVarSet, unionVarSet, unitVarSet)
 import GHC.Utils.Misc (equalLength, splitAtList)
 
-import Control.Monad (forM_, unless, when)
-import Data.Either (isRight)
+import Control.Monad (foldM, forM_, unless, when)
 import Data.Maybe (fromMaybe, isJust, isNothing)
 
 -- | Finite values and the validated continuation used by match compilation.
@@ -384,7 +384,18 @@ checkLogicalTypeWith :: FamInstEnvs
                      -> Type
                      -> Either LogicalSoundnessFailure LogicalLevel
 checkLogicalTypeWith fam_envs trusted_tcs root_ty =
-    infer emptyNameSet emptyNameSet 64 root_ty
+    fst <$> checkLogicalTypeWithState fam_envs trusted_tcs emptyNameSet root_ty
+
+-- | Like 'checkLogicalTypeWith', threading the set of already-verified
+-- algebraic and class 'TyCon' names so repeated checks in the same module
+-- run the SCC positivity analysis at most once per 'TyCon'.
+checkLogicalTypeWithState :: FamInstEnvs
+                          -> NameSet
+                          -> NameSet
+                          -> Type
+                          -> Either LogicalSoundnessFailure (LogicalLevel, NameSet)
+checkLogicalTypeWithState fam_envs trusted_tcs init_checked root_ty =
+    infer init_checked emptyNameSet 64 root_ty
   where
     is_trusted_tc tc =
       isAssumedTrustedTyCon tc || tyConName tc `elemNameSet` trusted_tcs
@@ -424,113 +435,118 @@ checkLogicalTypeWith fam_envs trusted_tcs root_ty =
           in (isNamedTyConBinder bndr && tv `elemVarSet` later_fvs) : go rest
 
     check_kind_predicative :: NameSet -> NameSet -> Int -> Kind
-                           -> Either LogicalSoundnessFailure ()
+                           -> Either LogicalSoundnessFailure NameSet
     check_kind_predicative checked seen_fams fuel k = do
-      lk <- infer checked seen_fams fuel k
+      (lk, checked') <- infer checked seen_fams fuel k
       if lk <= logicalLevel1
-        then Right ()
+        then Right checked'
         else Left (LogicalUniverseViolation k)
 
     check_small_predicative :: NameSet -> NameSet -> Int -> Type
-                            -> Either LogicalSoundnessFailure ()
+                            -> Either LogicalSoundnessFailure NameSet
     check_small_predicative checked seen_fams fuel t = do
-      lt <- infer checked seen_fams fuel t
+      (lt, checked') <- infer checked seen_fams fuel t
       if lt <= logicalLevel0
-        then Right ()
+        then Right checked'
         else Left (LogicalUniverseViolation t)
 
     check_co_endpoints :: NameSet -> NameSet -> Int -> Coercion
-                       -> Either LogicalSoundnessFailure ()
+                       -> Either LogicalSoundnessFailure NameSet
     check_co_endpoints checked seen_fams fuel co = do
-      check_kind_predicative checked seen_fams fuel (coercionLKind co)
-      check_kind_predicative checked seen_fams fuel (coercionRKind co)
+      c1 <- check_kind_predicative checked seen_fams fuel (coercionLKind co)
+      check_kind_predicative c1 seen_fams fuel (coercionRKind co)
 
-    infer :: NameSet -> NameSet -> Int -> Type -> Either LogicalSoundnessFailure LogicalLevel
+    infer :: NameSet -> NameSet -> Int -> Type
+          -> Either LogicalSoundnessFailure (LogicalLevel, NameSet)
     infer checked seen_fams fuel0 ty0
       | fuel0 <= 0 = Left (LogicalUniverseViolation root_ty)
       | otherwise = do
           (fuel, ty) <- view_type fuel0 ty0
           case ty of
             TyVarTy tv -> do
-              lk <- infer checked seen_fams fuel (tyVarKind tv)
-              Right (LogicalLevel (max 0 (unLogicalLevel lk - 1)))
+              (lk, c1) <- infer checked seen_fams fuel (tyVarKind tv)
+              Right (LogicalLevel (max 0 (unLogicalLevel lk - 1)), c1)
             TermVarTy v -> do
-              lk <- infer checked seen_fams fuel (varType v)
-              Right (LogicalLevel (max 0 (unLogicalLevel lk - 1)))
+              (lk, c1) <- infer checked seen_fams fuel (varType v)
+              Right (LogicalLevel (max 0 (unLogicalLevel lk - 1)), c1)
             TermAppTy f arg -> do
               if totalityInfoAssumesPragmas (totalityInfo (idInfo f))
                 then Left (LogicalAssumedTotalBinding (idName f))
                 else do
-                  lf <- infer checked seen_fams fuel (varType f)
-                  la <- infer checked seen_fams fuel arg
+                  (lf, c1) <- infer checked seen_fams fuel (varType f)
+                  (la, c2) <- infer c1 seen_fams fuel arg
                   if la > logicalLevel0
                     then Left (LogicalUniverseViolation ty)
-                    else Right (max (LogicalLevel (max 0 (unLogicalLevel lf - 1))) la)
+                    else Right (max (LogicalLevel (max 0 (unLogicalLevel lf - 1))) la, c2)
             ClassAppTy _ insts dict operand kind -> do
-              forM_ insts $ \a -> do
-                la <- infer checked seen_fams fuel a
-                unless (la <= logicalLevel1) $
-                  Left (LogicalUniverseViolation ty)
-              check_small_predicative checked seen_fams fuel dict
-              check_small_predicative checked seen_fams fuel operand
-              check_kind_predicative checked seen_fams fuel kind
-              Right logicalLevel0
-            LitTy _ -> Right logicalLevel0
+              c1 <- foldM (\c a -> do
+                             (la, c') <- infer c seen_fams fuel a
+                             unless (la <= logicalLevel1) $
+                               Left (LogicalUniverseViolation ty)
+                             Right c')
+                          checked insts
+              c2 <- check_small_predicative c1 seen_fams fuel dict
+              c3 <- check_small_predicative c2 seen_fams fuel operand
+              c4 <- check_kind_predicative c3 seen_fams fuel kind
+              Right (logicalLevel0, c4)
+            LitTy _ -> Right (logicalLevel0, checked)
             CoercionTy co -> do
-              check_co_endpoints checked seen_fams fuel co
-              Right logicalLevel0
+              c1 <- check_co_endpoints checked seen_fams fuel co
+              Right (logicalLevel0, c1)
             CastTy t co -> do
-              check_co_endpoints checked seen_fams fuel co
-              infer checked seen_fams fuel t
+              c1 <- check_co_endpoints checked seen_fams fuel co
+              infer c1 seen_fams fuel t
             AppTy f a -> do
-              lf <- infer checked seen_fams fuel f
-              la <- infer checked seen_fams fuel a
+              (lf, c1) <- infer checked seen_fams fuel f
+              (la, c2) <- infer c1 seen_fams fuel a
               if la > logicalLevel0
                 then Left (LogicalUniverseViolation ty)
-                else Right (max lf la)
+                else Right (max lf la, c2)
             FunTy _ ma mult arg res -> do
-              check_small_predicative checked seen_fams fuel ma
-              check_small_predicative checked seen_fams fuel mult
-              la <- infer checked seen_fams fuel arg
-              lr <- infer checked seen_fams fuel res
-              Right (max la lr)
+              c1 <- check_small_predicative checked seen_fams fuel ma
+              c2 <- check_small_predicative c1 seen_fams fuel mult
+              (la, c3) <- infer c2 seen_fams fuel arg
+              (lr, c4) <- infer c3 seen_fams fuel res
+              Right (max la lr, c4)
             DepFunTy _ b res -> do
-              check_small_predicative checked seen_fams fuel (idMult b)
-              lb <- infer checked seen_fams fuel (varType b)
-              lr <- infer checked seen_fams fuel res
-              Right (max lb lr)
+              c1 <- check_small_predicative checked seen_fams fuel (idMult b)
+              (lb, c2) <- infer c1 seen_fams fuel (varType b)
+              (lr, c3) <- infer c2 seen_fams fuel res
+              Right (max lb lr, c3)
             DepDictTy b res -> do
-              lb <- infer checked seen_fams fuel (varType b)
-              lr <- infer checked seen_fams fuel res
-              Right (max lb lr)
+              (lb, c1) <- infer checked seen_fams fuel (varType b)
+              (lr, c2) <- infer c1 seen_fams fuel res
+              Right (max lb lr, c2)
             ForAllTy ma (Bndr tv _) body -> do
-              check_small_predicative checked seen_fams fuel ma
-              lk <- infer checked seen_fams fuel (tyVarKind tv)
-              lb <- infer checked seen_fams fuel body
-              Right (max lk lb)
+              c1 <- check_small_predicative checked seen_fams fuel ma
+              (lk, c2) <- infer c1 seen_fams fuel (tyVarKind tv)
+              (lb, c3) <- infer c2 seen_fams fuel body
+              Right (max lk lb, c3)
             ExistsTy _ tv body -> do
-              lk <- infer checked seen_fams fuel (tyVarKind tv)
-              lb <- infer checked seen_fams fuel body
-              Right (max lk lb)
+              (lk, c1) <- infer checked seen_fams fuel (tyVarKind tv)
+              (lb, c2) <- infer c1 seen_fams fuel body
+              Right (max lk lb, c2)
             TyConApp tc args
               | is_type_sort_tc tc -> do
-                  forM_ args $ \a -> do
-                    la <- infer checked seen_fams fuel a
-                    unless (la <= logicalLevel0) $
-                      Left (LogicalUniverseViolation ty)
-                  Right logicalLevel1
+                  c1 <- foldM (\c a -> do
+                                 (la, c') <- infer c seen_fams fuel a
+                                 unless (la <= logicalLevel0) $
+                                   Left (LogicalUniverseViolation ty)
+                                 Right c')
+                              checked args
+                  Right (logicalLevel1, c1)
               | Just dc <- isPromotedDataCon_maybe tc -> do
                   let parent = dataConTyCon dc
-                  checked' <- check_alg_or_class_tycon checked seen_fams fuel parent
-                  check_tycon_args checked' seen_fams fuel ty tc args
-                  Right logicalLevel0
+                  c1 <- check_alg_or_class_tycon checked seen_fams fuel parent
+                  c2 <- check_tycon_args c1 seen_fams fuel ty tc args
+                  Right (logicalLevel0, c2)
               | isLogicalAlgOrClassTyCon tc -> do
-                  checked' <- check_alg_or_class_tycon checked seen_fams fuel tc
-                  check_tycon_args checked' seen_fams fuel ty tc args
-                  Right logicalLevel0
+                  c1 <- check_alg_or_class_tycon checked seen_fams fuel tc
+                  c2 <- check_tycon_args c1 seen_fams fuel ty tc args
+                  Right (logicalLevel0, c2)
               | isPrimTyCon tc -> do
-                  check_tycon_args checked seen_fams fuel ty tc args
-                  Right logicalLevel0
+                  c1 <- check_tycon_args checked seen_fams fuel ty tc args
+                  Right (logicalLevel0, c1)
               | isTypeFamilyTyCon tc ->
                   check_stuck_type_family checked seen_fams fuel ty tc args
               | isDataFamilyTyCon tc ->
@@ -547,35 +563,35 @@ checkLogicalTypeWith fam_envs trusted_tcs root_ty =
                   Left (LogicalUniverseViolation ty)
 
     check_stuck_type_family :: NameSet -> NameSet -> Int -> Type -> TyCon -> [Type]
-                            -> Either LogicalSoundnessFailure LogicalLevel
+                            -> Either LogicalSoundnessFailure (LogicalLevel, NameSet)
     check_stuck_type_family checked seen_fams fuel ty tc args =
       case closedTypeFamily_maybe tc of
         Just (CTF (Just ax)) -> do
-          check_tycon_args checked seen_fams fuel ty tc args
+          c1 <- check_tycon_args checked seen_fams fuel ty tc args
           if tyConName tc `elemNameSet` seen_fams
             then do
-              rk <- infer checked seen_fams fuel (tyConResKind tc)
-              Right (LogicalLevel (max 0 (unLogicalLevel rk - 1)))
+              (rk, c2) <- infer c1 seen_fams fuel (tyConResKind tc)
+              Right (LogicalLevel (max 0 (unLogicalLevel rk - 1)), c2)
             else do
               let seen_fams' = extendNameSet seen_fams (tyConName tc)
                   branches   = fromBranches (coAxiomBranches ax)
-              rk <- infer checked seen_fams' fuel (tyConResKind tc)
-              branch_lvls <- mapM (\br -> do
-                                     forM_ (coAxBranchTyVars br) $ \tv ->
-                                       check_kind_predicative checked seen_fams' fuel (tyVarKind tv)
-                                     infer checked seen_fams' fuel (coAxBranchRHS br))
-                                  branches
+              (rk, c2) <- infer c1 seen_fams' fuel (tyConResKind tc)
               let base_lvl = LogicalLevel (max 0 (unLogicalLevel rk - 1))
-              Right (foldl' max base_lvl branch_lvls)
+              foldM (\(acc_lvl, c) br -> do
+                       c' <- foldM (\ci tv -> check_kind_predicative ci seen_fams' fuel (tyVarKind tv))
+                                   c (coAxBranchTyVars br)
+                       (blvl, c'') <- infer c' seen_fams' fuel (coAxBranchRHS br)
+                       Right (max acc_lvl blvl, c''))
+                    (base_lvl, c2) branches
         Just (CTF Nothing)
           | not (isOpaqueEmptyClosed defaultLogicalPosFamEnv tc) -> do
-              check_tycon_args checked seen_fams fuel ty tc args
-              rk <- infer checked seen_fams fuel (tyConResKind tc)
-              Right (LogicalLevel (max 0 (unLogicalLevel rk - 1)))
+              c1 <- check_tycon_args checked seen_fams fuel ty tc args
+              (rk, c2) <- infer c1 seen_fams fuel (tyConResKind tc)
+              Right (LogicalLevel (max 0 (unLogicalLevel rk - 1)), c2)
         Just (CTF_BuiltIn _)
           | not (kindHoldsTypes (tyConResKind tc)) -> do
-              check_tycon_args checked seen_fams fuel ty tc args
-              Right logicalLevel0
+              c1 <- check_tycon_args checked seen_fams fuel ty tc args
+              Right (logicalLevel0, c1)
         _ ->
           -- Open type families, abstract closed families (hs-boot), withheld
           -- source tables (T:f), pair placeholders, uninterpreted families
@@ -583,21 +599,21 @@ checkLogicalTypeWith fam_envs trusted_tcs root_ty =
           Left (LogicalUniverseViolation ty)
 
     check_tycon_args :: NameSet -> NameSet -> Int -> Type -> TyCon -> [Type]
-                     -> Either LogicalSoundnessFailure ()
+                     -> Either LogicalSoundnessFailure NameSet
     check_tycon_args checked seen_fams fuel whole_ty tc args =
-      go (kind_param_flags tc) args
+      go checked (kind_param_flags tc) args
       where
-        go _ [] = Right ()
-        go flags (arg : rest) = do
+        go c _ [] = Right c
+        go c flags (arg : rest) = do
           let is_kind_param = case flags of { f : _ -> f; [] -> False }
               rest_flags    = case flags of { _ : fs -> fs; [] -> [] }
-          la <- infer checked seen_fams fuel arg
+          (la, c') <- infer c seen_fams fuel arg
           if is_kind_param
             then if la <= logicalLevel1
-                   then go rest_flags rest
+                   then go c' rest_flags rest
                    else Left (LogicalUniverseViolation whole_ty)
             else if la <= logicalLevel0
-                   then go rest_flags rest
+                   then go c' rest_flags rest
                    else Left (LogicalUniverseViolation whole_ty)
 
     check_alg_or_class_tycon :: NameSet -> NameSet -> Int -> TyCon
@@ -630,15 +646,16 @@ checkLogicalTypeWith fam_envs trusted_tcs root_ty =
                         (dataConExTyCoVars dc)) $
                 Left (LogicalNonPositiveDatatype (tyConName m))
           let checked' = extendNameSetList checked (map tyConName scc_members)
-          forM_ scc_members $ \m -> do
-            check_kind_predicative checked' seen_fams fuel (tyConResKind m)
-            forM_ (tyConTyVars m) $ \tv ->
-              check_kind_predicative checked' seen_fams fuel (tyVarKind tv)
-            forM_ (tyConDataCons m) $
-              check_datacon_predicative checked' seen_fams fuel
-            when (isNewTyCon m) $
-              check_small_predicative checked' seen_fams fuel (snd (newTyConRhs m))
-          Right checked'
+          foldM (\c m -> do
+                   c1 <- check_kind_predicative c seen_fams fuel (tyConResKind m)
+                   c2 <- foldM (\ci tv -> check_kind_predicative ci seen_fams fuel (tyVarKind tv))
+                               c1 (tyConTyVars m)
+                   c3 <- foldM (\ci dc -> check_datacon_predicative ci seen_fams fuel dc)
+                               c2 (tyConDataCons m)
+                   if isNewTyCon m
+                     then check_small_predicative c3 seen_fams fuel (snd (newTyConRhs m))
+                     else Right c3)
+                checked' scc_members
 
     -- Reject unguarded recursive newtypes (for example @newtype Loop = Loop Loop@).
     when_newtype_guarded :: NameSet -> Int -> TyCon -> Either LogicalSoundnessFailure ()
@@ -656,19 +673,20 @@ checkLogicalTypeWith fam_envs trusted_tcs root_ty =
             _ -> Right ()
 
     check_datacon_predicative :: NameSet -> NameSet -> Int -> DataCon
-                              -> Either LogicalSoundnessFailure ()
+                              -> Either LogicalSoundnessFailure NameSet
     check_datacon_predicative checked seen_fams fuel dc = do
       let (_, ex_tvs, _, theta, orig_args, _) = dataConFullSig dc
-      forM_ ex_tvs $ \tv ->
-        if isCoVar tv
-          then check_small_predicative checked seen_fams fuel (varType tv)
-          else check_small_predicative checked seen_fams fuel (tyVarKind tv)
-      forM_ (dataConEqSpecPreds dc) $
-        check_small_predicative checked seen_fams fuel
-      forM_ theta $
-        check_small_predicative checked seen_fams fuel
-      forM_ orig_args $ \sfty ->
-        check_small_predicative checked seen_fams fuel (scaledThing sfty)
+      c1 <- foldM (\c tv ->
+                     if isCoVar tv
+                       then check_small_predicative c seen_fams fuel (varType tv)
+                       else check_small_predicative c seen_fams fuel (tyVarKind tv))
+                  checked ex_tvs
+      c2 <- foldM (\c p -> check_small_predicative c seen_fams fuel p)
+                  c1 (dataConEqSpecPreds dc)
+      c3 <- foldM (\c p -> check_small_predicative c seen_fams fuel p)
+                  c2 theta
+      foldM (\c sfty -> check_small_predicative c seen_fams fuel (scaledThing sfty))
+            c3 orig_args
 
 -- | Split a monomorphic function type over closed structural domains into its
 -- argument types and closed structural result type.
@@ -790,7 +808,23 @@ certifyLogicalResultBinds extra_rules trusted_tcs binds =
       idName v `elemNameSet` rule_blocked_names
       || any blocks_rule (idCoreRules v)
 
-    domain_ok ty = isRight (checkLogicalDomainType emptyFamInstEnvs trusted_tcs ty)
+    domain_ok :: (NameSet, TypeMap Bool) -> Type -> (Bool, (NameSet, TypeMap Bool))
+    domain_ok st@(checked_tcs, cache) ty =
+      case lookupTypeMap cache ty of
+        Just ok -> (ok, st)
+        Nothing ->
+          case checkLogicalTypeWithState emptyFamInstEnvs trusted_tcs checked_tcs ty of
+            Right (lvl, checked_tcs') ->
+              let !ok = lvl <= logicalLevel0
+              in (ok, (checked_tcs', extendTypeMap cache ty ok))
+            Left _ ->
+              (False, (checked_tcs, extendTypeMap cache ty False))
+
+    all_domains_ok :: (NameSet, TypeMap Bool) -> [Type] -> (Bool, (NameSet, TypeMap Bool))
+    all_domains_ok st [] = (True, st)
+    all_domains_ok st (t : ts) =
+      let (ok, st') = domain_ok st t
+      in if ok then all_domains_ok st' ts else (False, st')
 
     eligible v =
       isNonCoVarId v
@@ -802,22 +836,24 @@ certifyLogicalResultBinds extra_rules trusted_tcs binds =
       && not (totalityInfoAssumesPragmas (totalityInfo (idInfo v)))
       && not (has_active_rule v)
 
-    caf_candidates =
-      [ (v, rhs)
-      | (v, rhs) <- pairs
-      , eligible v
-      , isNothing (logicalConstructorFnSig_maybe (varType v))
-      , isNativeClosedIndexType (varType v)
-      , domain_ok (varType v)
-      ]
+    -- Classify each binding once while sharing the verified TyCon and Type
+    -- domain cache across the module.
+    classify (!cafs, !fns, !st) (v, rhs)
+      | not (eligible v) = (cafs, fns, st)
+      | Just (doms, res) <- logicalConstructorFnSig_maybe (varType v) =
+          let (ok, st') = all_domains_ok st (res : doms)
+          in if ok
+               then (cafs, (v, rhs, doms, res) : fns, st')
+               else (cafs, fns, st')
+      | isNativeClosedIndexType (varType v) =
+          let (ok, st') = domain_ok st (varType v)
+          in if ok
+               then ((v, rhs) : cafs, fns, st')
+               else (cafs, fns, st')
+      | otherwise = (cafs, fns, st)
 
-    fn_candidates =
-      [ (v, rhs, doms, res)
-      | (v, rhs) <- pairs
-      , eligible v
-      , Just (doms, res) <- [logicalConstructorFnSig_maybe (varType v)]
-      , all domain_ok (res : doms)
-      ]
+    (caf_candidates, fn_candidates, _) =
+      foldl' classify ([], [], (emptyNameSet, emptyTypeMap)) pairs
 
     -- Certify 0-ary closed finite CAFs bottom-up (for example compiler-floated
     -- constructor trees at -O2). Do not certify calls to other named functions

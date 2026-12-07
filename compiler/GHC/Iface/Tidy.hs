@@ -427,6 +427,7 @@ data TidyOpts = TidyOpts
       -- ^ Options for generated static pointers, if enabled (/= Nothing).
   , opt_has_retained_core :: !Bool
   , opt_has_scoped_dict_core :: !Bool
+  , opt_certify_logical_results :: !Bool
   , opt_check_imported_rule :: CoreRule -> IO (Maybe (Id, Bool))
   , opt_keep_auto_rules :: !Bool
   }
@@ -501,16 +502,22 @@ tidyProgram opts (ModGuts { mg_module           = mod
   local_index_binds <- if opt_has_retained_core opts
                          then localiseNativeTopIndices (opt_name_cache opts) trimmed_binds
                          else pure trimmed_binds
-  let certified_lr = certifyLogicalResultBinds trimmed_rules emptyNameSet local_index_binds
-      mark_lr b
-        | b `elemVarSet` certified_lr = b `setIdInfo` setLogicalResultInfo (idInfo b) True
-        | otherwise                   = b
-      certified_binds =
-        [ case bind of
-            NonRec b rhs -> NonRec (mark_lr b) rhs
-            Rec prs      -> Rec [(mark_lr b, rhs) | (b, rhs) <- prs]
-        | bind <- local_index_binds
-        ]
+  let certified_lr
+        | opt_certify_logical_results opts
+        = certifyLogicalResultBinds trimmed_rules emptyNameSet local_index_binds
+        | otherwise
+        = emptyVarSet
+      certified_binds
+        | isEmptyVarSet certified_lr = local_index_binds
+        | otherwise =
+            let mark_lr b
+                  | b `elemVarSet` certified_lr = b `setIdInfo` setLogicalResultInfo (idInfo b) True
+                  | otherwise                   = b
+            in [ case bind of
+                   NonRec b rhs -> NonRec (mark_lr b) rhs
+                   Rec prs      -> Rec [(mark_lr b, rhs) | (b, rhs) <- prs]
+               | bind <- local_index_binds
+               ]
   (tidy_env, tidy_binds) <- tidyTopBinds unfold_env boot_exports tidy_occ_env certified_binds
 
   -- See Note [Grand plan for static forms] in GHC.Iface.Tidy.StaticPtrTable.
@@ -541,20 +548,25 @@ tidyProgram opts (ModGuts { mg_module           = mod
                    , not (isWiredIn id)
                    ]   -- See Note [Drop wired-in things]
 
-      certified_fam_names = mkNameSet
-        [ tyConName tc
-        | id <- final_ids
-        , logicalResultInfo (idInfo id)
-        , tc <- case sourceTableId_maybe id of
-                  Just t  -> [t]
-                  Nothing -> maybe [] (:[]) (uninterpTableId_maybe id)
-        ]
-      final_tcs      = [ if tyConName tc `elemNameSet` certified_fam_names
-                           then setFamilyTyConLogicalResult True tc
-                           else tc
-                       | tc <- filterOut isWiredIn tcs
-                       ]
-                       -- See Note [Drop wired-in things]
+      certified_fam_names
+        | isEmptyVarSet certified_lr = emptyNameSet
+        | otherwise = mkNameSet
+            [ tyConName tc
+            | id <- final_ids
+            , logicalResultInfo (idInfo id)
+            , tc <- case sourceTableId_maybe id of
+                      Just t  -> [t]
+                      Nothing -> maybe [] (:[]) (uninterpTableId_maybe id)
+            ]
+      final_tcs
+        | isEmptyNameSet certified_fam_names = filterOut isWiredIn tcs
+        | otherwise =
+            [ if tyConName tc `elemNameSet` certified_fam_names
+                then setFamilyTyConLogicalResult True tc
+                else tc
+            | tc <- filterOut isWiredIn tcs
+            ]
+            -- See Note [Drop wired-in things]
       tidy_type_env  = typeEnvFromEntities final_ids final_tcs patsyns fam_insts
       tidy_cls_insts = mkFinalClsInsts tidy_type_env $ mkInstEnv cls_insts
       tidy_rules     = tidyRules tidy_env trimmed_rules
