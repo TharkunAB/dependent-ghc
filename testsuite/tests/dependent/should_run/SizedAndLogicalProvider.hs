@@ -9,7 +9,8 @@ module SizedAndLogicalProvider
   , tailInf
   , repeatS
   , repeatInf
-  , notL
+  , notL (..)
+  , copyL (..)
   , notNotL
   , flipProof
   ) where
@@ -58,11 +59,19 @@ repeatInf :: forall a. a -> Stream Infty a
 repeatInf x = closeCo @(\t -> Stream t a) (\ @i -> repeatS @i x)
 
 notL :: Bool %L -> Bool
-notL True  = False
-notL False = True
+notL b = case b of
+  True  -> False
+  False -> True
+
+copyL :: Bool %L -> Maybe Bool
+copyL b = Just b
+
+type family NotB (b :: Bool) :: Bool where
+  NotB 'True  = 'False
+  NotB 'False = 'True
 
 {-# TOTAL notNotL #-}
-notNotL :: foreach (b %L :: Bool) -> notL (notL b) :~: b
+notNotL :: foreach (b %L :: Bool) -> NotB (NotB b) :~: b
 notNotL True  = Refl
 notNotL False = Refl
 
