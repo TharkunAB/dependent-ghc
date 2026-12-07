@@ -1979,7 +1979,9 @@ promotedRetainedConFields con
         Just binder -> isManyTy mult && isLiftedTypeKind (typeKind ty)
                        && ty `eqType` varType binder
                        && valid_fields (binder : earlier) rest
-        Nothing -> (isOneTy mult || isManyTy mult) && valid_fields earlier rest
+        Nothing -> (isOneTy mult || isManyTy mult)
+                   && not (hasHigherRankField ty)
+                   && valid_fields earlier rest
     valid_user_tvbs univs exs eq_spec user_tvbs
       | null eq_spec
       = let expected = univs ++ exs
@@ -2048,6 +2050,7 @@ promotedRetainedConTelescope con
   , null stupid_theta
   , all isTyVar ex_tvs
   , all (\b -> isTyVar (ctb_var b) || isCoVar (ctb_var b)) tele
+  , all (not . hasHigherRankField . scaledThing) orig_arg_tys
   , let (bndrs, rls, res_k) = build_tele
   , not (anyFreeVarsOfType is_runtime_id res_k)
   , all (not . anyFreeVarsOfType is_runtime_id . varType . binderVar) bndrs
@@ -2198,6 +2201,7 @@ promotedRetainedWitnessFields allow_strict_record con
   , witness_ty `eqType` varType witness
   , not (anyFreeVarsOfType isId result)
   , all (validRetainedPayload witness) payloads
+  , all (not . hasHigherRankField . scaledThing) payloads
   = Just (zip binders (map scaledThing fields))
   | otherwise = Nothing
 
@@ -2236,6 +2240,20 @@ validRetainedPayload :: Id -> Scaled Type -> Bool
 validRetainedPayload witness (Scaled mult ty)
   = (isOneTy mult || isManyTy mult)
     && not (anyFreeVarsOfType (\v -> isId v && v /= witness) ty)
+
+-- | Test whether a constructor field type contains a higher-rank quantifier
+-- or constraint that prevents promoting a retained constructor.
+hasHigherRankField :: Type -> Bool
+hasHigherRankField ty = case Type.coreFullView ty of
+  ForAllTy {}        -> True
+  DepFunTy {}        -> True
+  DepDictTy {}       -> True
+  FunTy { ft_af = af, ft_arg = a, ft_res = r } ->
+    not (isVisibleFunArg af) || hasHigherRankField a || hasHigherRankField r
+  TyConApp _ args    -> any hasHigherRankField args
+  AppTy f a          -> hasHigherRankField f || hasHigherRankField a
+  CastTy t _         -> hasHigherRankField t
+  _                  -> False
 
 -- | Check that the record has a closed or quantified first witness and promoted payloads.
 -- See Note [Retained constructor field telescopes].
