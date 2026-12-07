@@ -6237,6 +6237,20 @@ constructor. A syntactic search is not enough:
     compound arguments rejected while allowing strictly positive indexed
     fields such as @red x x'@ in non-recursive polymorphic GADTs.
 
+  * A recursive occurrence of a datatype in a constructor field can pass a
+    GADT existential index into a parameter that occurs negatively in another
+    constructor (such as @HC a b -> HC (Maybe a) (Maybe b)@ alongside
+    @HCFn :: (a -> b) -> HC a b@) when the argument is a family-free,
+    first-order generative type that appears as a strict subterm of one of
+    the constructor's GADT @eq_spec@ right-hand sides reached strictly through
+    generative non-family, non-recursive constructors
+    ('isStrictGenerativeEqSpecSubterm'). Because nominal equality decomposes
+    generative constructors injectively, any ground instantiation of the
+    scrutinee's universal index strictly bounds the type depth of that
+    argument, preventing self-application cycles while continuing to reject
+    unbounded existentials, higher-kinded applications such as @c (c ())@,
+    and type-family indices.
+
 The normalisation uses a fuel bound, so that a looping family cannot make
 the check loop.
 -}
@@ -6742,7 +6756,8 @@ isStrictlyPositiveDatatype pos_env fam_cache fam_envs scc_eq_specs_clean scc_nam
 
     strictlyPositiveCon :: NameSet -> DataCon -> (Bool, NameSet)
     strictlyPositiveCon safe0 dc =
-      let (_, ex_tvs, _, theta, orig_args, _) = dataConFullSig dc
+      let (_, ex_tvs, eq_spec, theta, orig_args, _) = dataConFullSig dc
+          eq_rhss = [ expandTypeSynonyms rhs | spec <- eq_spec, let (_, rhs) = eqSpecPair spec ]
           collect_risky (s, acc) tv = case kindHoldsTypesState s (tyVarKind tv) of
             (True, s')  -> (s', tv : acc)
             (False, s') -> (s', acc)
@@ -6778,7 +6793,7 @@ isStrictlyPositiveDatatype pos_env fam_cache fam_envs scc_eq_specs_clean scc_nam
                            arg_infos
                   ]
           ok = not (any (mentionsTyConsWith pos_env fam_cache fam_envs scc_names) theta)
-                 && all (strictlyPositiveInSet pos_env fam_cache fam_envs scc_eq_specs_clean safe1 scc_names eq_risky risky . scaledThing)
+                 && all (strictlyPositiveInSet pos_env fam_cache fam_envs scc_eq_specs_clean safe1 scc_names eq_risky risky eq_rhss . scaledThing)
                         orig_args
       in (ok, safe1)
 
@@ -6871,16 +6886,58 @@ paramPositiveInTyCon fam_envs rec_tcs tc param_tv =
                in isEmptyVarSet sub_active || all check_sub (tyConDataCons tc')
           _ -> False
 
+-- | Check whether @arg@ is a family-free, first-order generative type that
+-- occurs as a strict structural subterm of one of the constructor's GADT
+-- @eq_spec@ right-hand sides reached strictly through generative non-family,
+-- non-recursive constructors.
+-- See Note [Positivity through type families and indices].
+isStrictGenerativeEqSpecSubterm :: FamInstEnvs -> NameSet -> VarSet -> [Type] -> Type -> Bool
+isStrictGenerativeEqSpecSubterm fam_envs rec_tcs risky_tvs eq_rhss arg0 =
+  let arg_norm
+        | any isFamilyTyCon (nonDetEltsUniqSet (tyConsOfType (expandTypeSynonyms arg0)))
+        = normaliseField fam_envs arg0
+        | otherwise
+        = expandTypeSynonyms arg0
+      arg_risky = tyCoVarsOfType arg_norm `intersectVarSet` risky_tvs
+  in not (null eq_rhss)
+       && not (isEmptyVarSet arg_risky)
+       && not (any (hasHigherKinded . tyVarKind) (nonDetEltsUniqSet arg_risky))
+       && is_gen_arg arg_norm
+       && any (strict_subterm arg_norm) eq_rhss
+  where
+    is_gen_arg ty = case coreFullView ty of
+      TyVarTy _ -> True
+      TyConApp tc args
+        | isAlgDataTyCon tc || isPromotedDataCon tc
+        , not (tyConName tc `elemNameSet` rec_tcs)
+        -> all is_gen_arg args
+        | otherwise -> False
+      FunTy _ _ _ a b -> is_gen_arg a && is_gen_arg b
+      LitTy _ -> True
+      _ -> False
+
+    strict_subterm needle rhs = case coreFullView (expandTypeSynonyms rhs) of
+      TyConApp tc args
+        | isAlgDataTyCon tc || isPromotedDataCon tc
+        , not (tyConName tc `elemNameSet` rec_tcs)
+        -> any (subterm needle) args
+      FunTy _ _ _ a b -> subterm needle a || subterm needle b
+      _ -> False
+
+    subterm needle ty =
+      let ty' = expandTypeSynonyms ty
+      in ty' `eqType` needle || strict_subterm needle ty'
+
 -- | Check that no 'TyCon' in 'initial_rec_tcs' occurs to the left of an arrow,
 -- inside a binder kind, under a type family, or in a non-strictly-positive
 -- container argument; and that no variable in @initial_risky_tvs@ occurs there
 -- either. A risky variable in a strictly positive position is harmless.
 -- See Note [Positivity through type families and indices].
 strictlyPositiveInSet :: PosFamEnv -> FamReachCache -> FamInstEnvs -> NameEnv Bool -> NameSet
-                      -> NameSet -> VarSet -> VarSet -> Type -> Bool
+                      -> NameSet -> VarSet -> VarSet -> [Type] -> Type -> Bool
 strictlyPositiveInSet pos_env fam_cache fam_envs scc_eq_specs_clean safe_kinds
-                      initial_rec_tcs initial_pos_tvs initial_risky_tvs ty_in =
-  go True initial_rec_tcs initial_pos_tvs initial_risky_tvs ty_in
+                      initial_rec_tcs initial_pos_tvs initial_risky_tvs initial_eq_rhss ty_in =
+  go True initial_rec_tcs initial_pos_tvs initial_risky_tvs initial_eq_rhss ty_in
   where
     kindHolds k = fst (kindHoldsTypesState safe_kinds k)
     hasFamily ty =
@@ -6933,29 +6990,31 @@ strictlyPositiveInSet pos_env fam_cache fam_envs scc_eq_specs_clean safe_kinds
                     in all (no_occ rec_tcs outer_pos . expandTypeSynonyms) (dataConEqSpecPreds dc))
             (tyConDataCons tc)
 
-    go same_rec rec_tcs pos_tvs risky_tvs ty0
+    go same_rec rec_tcs pos_tvs risky_tvs eq_rhss ty0
       | no_risk rec_tcs pos_tvs risky_tvs ty0 = True
       | otherwise = case coreFullView ty0 of
           TyVarTy _ -> True
           FunTy _ _ _ a b ->
-            no_risk rec_tcs pos_tvs risky_tvs a && go same_rec rec_tcs pos_tvs risky_tvs b
+            no_risk rec_tcs pos_tvs risky_tvs a && go same_rec rec_tcs pos_tvs risky_tvs eq_rhss b
           DepFunTy _ bndr b ->
             no_risk rec_tcs pos_tvs risky_tvs (varType bndr)
               && no_risk rec_tcs pos_tvs risky_tvs (idMult bndr)
-              && go same_rec rec_tcs pos_tvs risky_tvs b
+              && go same_rec rec_tcs pos_tvs risky_tvs eq_rhss b
           ForAllTy _ bndr b ->
             let tv = binderVar bndr
+                eq_rhss' = filter (not . elemVarSet tv . tyCoVarsOfType) eq_rhss
             in no_risk rec_tcs pos_tvs risky_tvs (binderType bndr)
-                 && go same_rec rec_tcs (delVarSet pos_tvs tv) (delVarSet risky_tvs tv) b
+                 && go same_rec rec_tcs (delVarSet pos_tvs tv) (delVarSet risky_tvs tv) eq_rhss' b
           ExistsTy _ tv b ->
             let risky_tvs'
                   | kindHolds (varType tv) = extendVarSet risky_tvs tv
                   | otherwise              = delVarSet risky_tvs tv
+                eq_rhss' = filter (not . elemVarSet tv . tyCoVarsOfType) eq_rhss
             in no_risk rec_tcs pos_tvs risky_tvs (varType tv)
-                 && go same_rec rec_tcs (delVarSet pos_tvs tv) risky_tvs' b
+                 && go same_rec rec_tcs (delVarSet pos_tvs tv) risky_tvs' eq_rhss' b
           DepDictTy d b ->
-            no_risk rec_tcs pos_tvs risky_tvs (varType d) && go same_rec rec_tcs pos_tvs risky_tvs b
-          CastTy t _ -> go same_rec rec_tcs pos_tvs risky_tvs t
+            no_risk rec_tcs pos_tvs risky_tvs (varType d) && go same_rec rec_tcs pos_tvs risky_tvs eq_rhss b
+          CastTy t _ -> go same_rec rec_tcs pos_tvs risky_tvs eq_rhss t
           app@(AppTy {})
             -- An application of a variable in a strictly positive position
             -- is fine when its arguments carry no recursive occurrence and no
@@ -6970,15 +7029,15 @@ strictlyPositiveInSet pos_env fam_cache fam_envs scc_eq_specs_clean safe_kinds
                      else all (no_risk rec_tcs pos_tvs risky_tvs) args
                  TyConApp tc _ | isFamilyTyCon tc ->
                    let ty1 = normaliseField fam_envs app
-                   in not (ty1 `eqType` app) && go same_rec rec_tcs pos_tvs risky_tvs ty1
+                   in not (ty1 `eqType` app) && go same_rec rec_tcs pos_tvs risky_tvs eq_rhss ty1
                  _ -> False
           TyConApp tc _
             | isFamilyTyCon tc
             -> let ty1 = normaliseField fam_envs ty0
-               in not (ty1 `eqType` ty0) && go same_rec rec_tcs pos_tvs risky_tvs ty1
+               in not (ty1 `eqType` ty0) && go same_rec rec_tcs pos_tvs risky_tvs eq_rhss ty1
           TyConApp tc args
             | isPromotedDataCon tc
-            -> all (go same_rec rec_tcs pos_tvs risky_tvs) args
+            -> all (go same_rec rec_tcs pos_tvs risky_tvs eq_rhss) args
             | isAlgDataTyCon tc
             , let tc_tvs = tyConTyVars tc
             , eqSpecsSafe same_rec rec_tcs pos_tvs tc
@@ -6988,10 +7047,11 @@ strictlyPositiveInSet pos_env fam_cache fam_envs scc_eq_specs_clean safe_kinds
                         no_risk rec_tcs pos_tvs risky_tvs arg
                           || whnfField fam_envs arg `eqType` mkTyVarTy tv
                           || (no_occ rec_tcs pos_tvs arg
-                              && paramPositiveInTyCon fam_envs rec_tcs tc tv))
+                              && (paramPositiveInTyCon fam_envs rec_tcs tc tv
+                                  || isStrictGenerativeEqSpecSubterm fam_envs rec_tcs risky_tvs eq_rhss arg)))
                           (zip tc_tvs args)
                  else equalLength args tc_tvs &&
-                      all (go same_rec rec_tcs pos_tvs risky_tvs) args &&
+                      all (go same_rec rec_tcs pos_tvs risky_tvs eq_rhss) args &&
                       let active_pos = mkVarSet
                             [ tv | (tv, arg) <- zip tc_tvs args
                                  , not (safeAppArg rec_tcs pos_tvs risky_tvs arg) ]
@@ -7005,6 +7065,7 @@ strictlyPositiveInSet pos_env fam_cache fam_envs scc_eq_specs_clean safe_kinds
                                 inst = substTyWithUnchecked univ_tvs (mkTyVarTys tc_tvs)
                                 eqs = [ (inst (mkTyVarTy lhs), inst rhs)
                                       | spec <- eq_spec, let (lhs, rhs) = eqSpecPair spec ]
+                                dc_eq_rhss = map (expandTypeSynonyms . snd) eqs
                                 dc_pos0 = closeEqActive active_pos eqs
                                 dc_risky0 = closeEqActive active_risky eqs `minusVarSet` dc_pos0
                                 dc_theta = map inst theta
@@ -7032,7 +7093,7 @@ strictlyPositiveInSet pos_env fam_cache fam_envs scc_eq_specs_clean safe_kinds
                                 dc_pos = dc_pos0 `unionVarSet` dc_ex_pos
                                 dc_risky = dc_risky0 `minusVarSet` dc_pos
                             in all (no_risk rec_tcs' dc_pos dc_risky) dc_theta
-                                 && all (go False rec_tcs' dc_pos dc_risky) fields
+                                 && all (go False rec_tcs' dc_pos dc_risky dc_eq_rhss) fields
                       in (isEmptyVarSet active_pos && isEmptyVarSet active_risky) ||
                          all check_dc (tyConDataCons tc)
           _ -> False

@@ -1051,3 +1051,7 @@ test('TotalityBootAcyclicO2',
      [only_ways(['normal']),
       extra_files(['TotalityBootAcyclicB.hs-boot', 'TotalityBootAcyclicA.hs', 'TotalityBootAcyclicB.hs', 'TotalityBootAcyclic.hs'])],
      multimod_compile, ['TotalityBootAcyclic', '-v0 -O2 -dcore-lint -dstg-lint -dcmm-lint -fwrite-interface -fwrite-totality -Werror=non-total -Werror=totality-pragmas'])
+test('TotalityIndexedRecPos', normal, compile, ['-O0 -dcore-lint -dstg-lint -dcmm-lint -Werror=non-total'])
+test('TotalityIndexedRecPosO2',
+     [only_ways(['normal']), extra_files(['TotalityIndexedRecPos.hs'])],
+     multimod_compile, ['TotalityIndexedRecPos', '-v0 -O2 -dcore-lint -dstg-lint -dcmm-lint -Werror=non-total'])
