@@ -12,7 +12,7 @@ module SizedAndLogicalProvider
   , notL (..)
   , copyL (..)
   , notNotL
-  , flipProof
+  , invertProof
   ) where
 
 import Data.Type.Equality ((:~:)(Refl))
@@ -75,6 +75,6 @@ notNotL :: foreach (b %L :: Bool) -> NotB (NotB b) :~: b
 notNotL True  = Refl
 notNotL False = Refl
 
-flipProof :: Bool %L -> Bool
-flipProof b = case notNotL b of
+invertProof :: Bool %L -> Bool
+invertProof b = case notNotL b of
   Refl -> notL b

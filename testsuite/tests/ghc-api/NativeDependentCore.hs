@@ -2114,7 +2114,7 @@ runIfaceChecks libdir = runGhc (Just libdir) $ do
             importTemplate :: HscEnv -> IfaceType -> IfaceExpr -> IO CoreExpr
             importTemplate importEnv declared body = do
                 let name = mkExternalName (unique 330) ifaceModule (mkVarOcc "native_unfolding") noSrcSpan
-                    declaration = IfaceId name declared IfVanillaId [HsUnfold False (IfCoreUnfold VanillaSrc cache (IfWhen 0 False False) body)] [] TotalityUnchecked
+                    declaration = IfaceId name declared IfVanillaId [HsUnfold False (IfCoreUnfold VanillaSrc cache (IfWhen 0 False False) body)] [] TotalityUnchecked False
                 thing <-
                     initIfaceLoad importEnv
                         $ initIfaceLcl ifaceModule (text "native unfolding test") NotBoot
@@ -3273,7 +3273,7 @@ runIfaceChecks libdir = runGhc (Just libdir) $ do
             let name = mkExternalName (unique 337) ifaceModule (mkVarOcc "native_dictionary") noSrcSpan
                 dfunType = mkTyConApp eqTyCon [liftedTypeKind, original, original]
                 operators = map toIfaceExpr [Type liftedTypeKind, Type original, Type original, Coercion (mkNomReflCo original)]
-                declaration = IfaceId name (toIfaceType dfunType) IfDFunId [HsUnfold False (IfDFunUnfold [] operators)] [] TotalityUnchecked
+                declaration = IfaceId name (toIfaceType dfunType) IfDFunId [HsUnfold False (IfDFunUnfold [] operators)] [] TotalityUnchecked False
             thing <-
                 initIfaceLoad importEnv
                     $ initIfaceLcl ifaceModule (text "native dictionary test") NotBoot
@@ -3548,7 +3548,7 @@ runIfaceChecks libdir = runGhc (Just libdir) $ do
             hiddenTypes =
                 map (tidyTopType . mkDepFunTyWithVis DepFunInvisible b) [intTy, keepResult (TermVarTy b)]
             hiddenDecl (u, ty) =
-                (fingerprint0, IfaceId name (toIfaceType ty) IfVanillaId [] [] TotalityUnchecked)
+                (fingerprint0, IfaceId name (toIfaceType ty) IfVanillaId [] [] TotalityUnchecked False)
               where
                 name = mkExternalName (unique u) hiddenModule (mkVarOcc ("hidden" ++ show u)) noSrcSpan
             hiddenIface = set_mi_decls (map hiddenDecl (zip [17206, 17207] hiddenTypes)) (emptyFullModIface hiddenModule)
@@ -3563,7 +3563,7 @@ runIfaceChecks libdir = runGhc (Just libdir) $ do
             check "versioned hidden retained interface declaration count" (length (mi_decls decoded) == length hiddenTypes)
             forM_ (zip hiddenTypes (mi_decls decoded)) $ \(hidden, (_, decl)) ->
                 case decl of
-                    IfaceId _ converted@(IfaceDepFunTy DepFunInvisible _ _) _ _ _ _ -> do
+                    IfaceId _ converted@(IfaceDepFunTy DepFunInvisible _ _) _ _ _ _ _ -> do
                         restored <- restore [] converted
                         checkType dflags "hidden retained interface round trip" hidden restored
                     _ -> fail "FAIL: the interface lost a hidden retained binder"

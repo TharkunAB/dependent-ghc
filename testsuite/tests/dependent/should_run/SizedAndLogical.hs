@@ -32,7 +32,7 @@ main = do
       widened = widenList @S2 sample
   print (lengthS widened)
   let st :: Stream Infty Bool
-      st = repeatInf (flipProof True)
+      st = repeatInf (invertProof True)
   print (shead st, shead (tailInf st))
   case notNotL True of
     Refl -> print (useLogical False, erasedNested @'True)
