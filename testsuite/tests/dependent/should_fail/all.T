@@ -1161,6 +1161,12 @@ test('SizedImplicitSubCompatFail', normal, compile_fail, ['-package ghc-experime
 test('SizedIfaceShrinkFail',
      [only_ways(['normal']), extra_files(['../should_compile/SizedIfaceProvider.hs'])],
      multimod_compile_fail, ['SizedIfaceShrinkFail', '-v0 -package ghc-experimental'])
+test('SizedExtKindFail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedExtCloseCoFail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedExtInspectFail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedExtDeclFail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedExtSolverFail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedExtCoerceFail', normal, compile_fail, ['-package ghc-experimental'])
 test('GadtFixedIndexStrictFail',
      [extra_files(['GadtFixedIndexStrictLib.hs'])],
      multimod_compile_fail, ['GadtFixedIndexStrictFail', '-v0 -O0 -dcore-lint'])

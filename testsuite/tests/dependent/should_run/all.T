@@ -539,6 +539,20 @@ test('SizedImplicitSubO2',
       use_specs({'stdout': 'SizedImplicitSub.stdout'})],
      multimod_compile_and_run,
      ['SizedImplicitSub', '-O2 -dcore-lint -dstg-lint -dcmm-lint -package ghc-experimental'])
+test('SizedExtInductive', [only_ways(['normal'])], compile_and_run,
+     ['-O0 -dcore-lint -dstg-lint -dcmm-lint -Werror=incomplete-patterns -package ghc-experimental'])
+test('SizedExtInductiveO2',
+     [only_ways(['normal']), extra_files(['SizedExtInductive.hs']),
+      use_specs({'stdout': 'SizedExtInductive.stdout'})],
+     multimod_compile_and_run,
+     ['SizedExtInductive', '-O2 -dcore-lint -dstg-lint -dcmm-lint -Werror=incomplete-patterns -package ghc-experimental'])
+test('SizedExtCoinductive', [only_ways(['normal'])], compile_and_run,
+     ['-O0 -dcore-lint -dstg-lint -dcmm-lint -package ghc-experimental'])
+test('SizedExtCoinductiveO2',
+     [only_ways(['normal']), extra_files(['SizedExtCoinductive.hs']),
+      use_specs({'stdout': 'SizedExtCoinductive.stdout'})],
+     multimod_compile_and_run,
+     ['SizedExtCoinductive', '-O2 -dcore-lint -dstg-lint -dcmm-lint -package ghc-experimental'])
 test('CastCoercionArgLint',
      [req_host_target_ghc, extra_run_opts(f'"{config.libdir}"'), only_ways(['normal'])],
      compile_and_run, ['-package ghc'])

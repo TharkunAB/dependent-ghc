@@ -632,6 +632,14 @@ test('SizedDelaySubO2',
      [only_ways(['normal']), extra_files(['SizedDelaySub.hs'])],
      multimod_compile,
      ['SizedDelaySub', '-v0 -O2 -dcore-lint -dstg-lint -dcmm-lint -package ghc-experimental'])
+test('SizedExtIfaceClient',
+     [only_ways(['normal']), extra_files(['SizedExtIfaceProvider.hs'])],
+     multimod_compile,
+     ['SizedExtIfaceClient', '-v0 -O0 -dcore-lint -dstg-lint -dcmm-lint -Werror=non-total -Werror=incomplete-patterns -package ghc-experimental'])
+test('SizedExtIfaceClientO2',
+     [only_ways(['normal']), extra_files(['SizedExtIfaceProvider.hs', 'SizedExtIfaceClient.hs'])],
+     multimod_compile,
+     ['SizedExtIfaceClient', '-v0 -O2 -dcore-lint -dstg-lint -dcmm-lint -Werror=non-total -Werror=incomplete-patterns -package ghc-experimental'])
 test('RetainedFieldTable',
      [extra_files(['RetainedFieldTableLib.hs'])],
      multimod_compile, ['RetainedFieldTable', '-v0 -O0 -dcore-lint'])
