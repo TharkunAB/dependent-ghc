@@ -328,7 +328,13 @@ compileWholeCoreBindings hsc_env type_env wcb = do
       trace_if logger (text "Generating ByteCode for" <+> ppr wcb_module)
       -- Interface bindings are closed over the provider module. The
       -- one-shot interface loader has discarded its interactive context.
-      let module_env = hsc_env { hsc_IC = emptyInteractiveContext (hsc_dflags hsc_env) }
+      -- Use the bytecode backend when the caller runs with -fno-code so
+      -- checkNativeDependentModule sees the active bytecode code generator.
+      let dflags = hsc_dflags hsc_env
+          dflags' | backendGeneratesCode (backend dflags) = dflags
+                  | otherwise = dflags { backend = interpreterBackend }
+          module_env = hsc_env { hsc_dflags = dflags'
+                               , hsc_IC = emptyInteractiveContext dflags' }
       mkModuleByteCode module_env wcb_module wcb_mod_location cgi_guts
 
     WholeCoreBindings {wcb_module, wcb_mod_location, wcb_foreign, wcb_modBreaks} = wcb

@@ -1058,16 +1058,42 @@ mk_top_id (IfGblTopBndr gbl_name)
   | otherwise = tcIfaceExtId gbl_name
 mk_top_id (IfLclTopBndr raw_name iface_type info details) = do
    ty <- tcIfaceType iface_type
-   rec { details' <- tcIdDetails name ty details
-       ; let occ = case details' of
-                 RecSelId { sel_tycon = parent }
-                   -> let con_fs = getOccFS $ recSelFirstConName parent
-                      in mkRecFieldOccFS con_fs (ifLclNameFS raw_name)
-                 _ -> mkVarOccFS (ifLclNameFS raw_name)
-       ; name <- newIfaceName occ }
+   lcl_mod <- if_mod <$> getLclEnv
+   (details', name) <- case details of
+     -- Private top-level binders with module-owned tables keep an External
+     -- owner Name with the same Unique as their localised Id Name, matching
+     -- tidyTopName's localiseName output.
+     IfSourceTableId{} -> mk_table_bndr lcl_mod ty
+     IfCheckedClosureSourceTableId{} -> mk_table_bndr lcl_mod ty
+     IfUninterpTableId{} -> mk_table_bndr lcl_mod ty
+     IfSourceDFunId{} -> mk_table_bndr lcl_mod ty
+     IfRecSelId _ _ _ _ (Just _) -> do
+       rec { details' <- tcIdDetails owner ty details
+           ; let occ = case details' of
+                     RecSelId { sel_tycon = parent }
+                       -> let con_fs = getOccFS $ recSelFirstConName parent
+                          in mkRecFieldOccFS con_fs (ifLclNameFS raw_name)
+                     _ -> mkVarOccFS (ifLclNameFS raw_name)
+           ; owner <- lookupOrig lcl_mod occ }
+       return (details', localiseName owner)
+     _ -> do
+       rec { details' <- tcIdDetails name ty details
+           ; let occ = case details' of
+                     RecSelId { sel_tycon = parent }
+                       -> let con_fs = getOccFS $ recSelFirstConName parent
+                          in mkRecFieldOccFS con_fs (ifLclNameFS raw_name)
+                     _ -> mkVarOccFS (ifLclNameFS raw_name)
+           ; name <- newIfaceName occ }
+       return (details', name)
    info' <- tcIdInfo False TopLevel name ty info
    let new_id = mkGlobalId details' name ty info'
    return new_id
+  where
+    mk_table_bndr lcl_mod ty = do
+      let occ = mkVarOccFS (ifLclNameFS raw_name)
+      owner <- lookupOrig lcl_mod occ
+      details' <- tcIdDetails owner ty details
+      return (details', localiseName owner)
 
 -- | Read declarations, omitting optional templates outside the supported subset.
 tcIfaceDeclsFromIface :: Bool -> ModIface -> IfL [(Name, TyThing)]

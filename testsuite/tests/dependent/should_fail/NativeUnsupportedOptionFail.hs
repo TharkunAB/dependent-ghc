@@ -1,5 +1,5 @@
 {-# LANGUAGE DependentTypes #-}
--- A module with retained dependent types and -fwrite-if-simplified-core
+-- A module with retained dependent types and an unsupported optimisation flag
 -- gets an ordinary error that names the option.
 module NativeUnsupportedOptionFail where
 

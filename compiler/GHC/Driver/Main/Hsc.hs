@@ -71,7 +71,7 @@ import GHC.HsToCore.Breakpoints.Types (ModBreaks)
 
 import GHC.Core
 import GHC.Core.Dependent
-    ( supportsScopedDictionaryCore, hasNativeDependentProgram
+    ( hasNativeDependentProgram
     , hasNativeDependentExpr, hasRetainedRuleHead )
 import GHC.Core.DataCon ( dataConWorkId, dataConWrapId_maybe )
 import GHC.Core.TyCon ( TyCon, isTypeDataTyCon, tyConDataCons_maybe )
@@ -193,11 +193,7 @@ checkNativeDependentModule hsc_env binds rules tycons = do
         mkPlainErrorMsgEnvelope noSrcSpan (GhcDriverMessage (DriverUnsupportedRetainedOption option))
   when native $ do
     -- See Note [Compiling native dependent modules] in GHC.Driver.Main.Passes.
-    -- Check the interface option first: with -fno-code it is the reason
-    -- that the module reaches this check without a backend.
-    when (gopt Opt_WriteIfSimplifiedCore dflags && not (supportsScopedDictionaryCore binds)) $
-      unsupported "-fwrite-if-simplified-core"
-    unless (backendGeneratesCode (backend dflags)) $
+    unless (backendGeneratesCode (backend dflags) || gopt Opt_WriteIfSimplifiedCore dflags) $
       unsupported "compilation without an object or bytecode backend"
     when (backendUseJSLinker (backend dflags) || platformArch (targetPlatform dflags) == ArchJavaScript) $
       unsupported "the JavaScript backend"

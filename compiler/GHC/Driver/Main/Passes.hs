@@ -1052,7 +1052,7 @@ hscDesugarAndSimplify summary (FrontendTypecheck tc_result) tc_warnings mb_old_h
           plugins <- liftIO $ readIORef (tcg_th_coreplugins tc_result)
           simplified_guts <- hscSimplifyWithPluginMutations mb_mut_ref plugins desugared_guts
           mutated_names <- read_plugin_mutations
-          (cg_guts, _) <-
+          (cg_guts, tidy_details) <-
               liftIO $ hscTidy hsc_env simplified_guts
 
           let exported_names = availsToNameSet (tcg_exports tc_result)
@@ -1060,10 +1060,26 @@ hscDesugarAndSimplify summary (FrontendTypecheck tc_result) tc_warnings mb_old_h
             True local_eval_terms mutated_names
             (mg_rules desugared_guts ++ mg_rules simplified_guts)
             (mg_binds desugared_guts) (Just (mg_binds simplified_guts)) (Just (cg_binds cg_guts))
-          let tc_result_final = tc_result
-                { tcg_type_env = copyTotalityVerdicts (mg_binds desugared_guts) $
-                                 finalizeEarlyClosureTypes (Just (cg_binds cg_guts)) exported_names
-                                   (tcg_type_env tc_result) }
+          let type_env0 = copyTotalityVerdicts (mg_binds desugared_guts) $
+                          finalizeEarlyClosureTypes (Just (cg_binds cg_guts)) exported_names
+                            (tcg_type_env tc_result)
+              -- Keep every external top-level binder referenced by
+              -- mi_extra_decls in the boot TypeEnv so
+              -- typecheckWholeCoreBindings can resolve each IfGblTopBndr.
+              extra_ext_ids =
+                [ setIdExported id'
+                | b <- bindersOfBinds (cg_binds cg_guts)
+                , isExternalName (idName b)
+                , Just (AnId tidy_id) <- [lookupTypeEnv (md_types tidy_details) (idName b)]
+                , not (isImplicitId tidy_id)
+                , let (in_env, id') = case lookupTypeEnv type_env0 (idName b) of
+                        Just (AnId existing) -> (True, existing)
+                        _                    -> (False, tidy_id)
+                , not in_env || not (isExportedId id' || idName id' `elemNameSet` exported_names)
+                ]
+              tc_result_final = tc_result
+                { tcg_type_env = type_env0 `plusTypeEnv`
+                                 typeEnvFromEntities extra_ext_ids [] [] [] }
 
           (iface, _details) <- liftIO $
             hscSimpleIface hsc_env (Just $ cg_binds cg_guts) (cg_modBreaks cg_guts) tc_result_final summary
