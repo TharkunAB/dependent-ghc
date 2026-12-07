@@ -1627,12 +1627,13 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
               indexed_body scrut prior names = do
                 fields <- traverse tcLookupId names
                 actual <- traverse zonk_field fields
+                scrut_z <- zonk_field scrut
                 rep_tys <- liftZonkM (zonkTcTypes ctxt_res_tys)
                 let rep_domain = mkTyConApp tycon rep_tys
                 case nativeIndexedCon_maybe rep_domain data_con (prior ++ actual) of
                   Just con
-                    | typeKind con `eqType` varType scrut -> do
-                        proof <- newEvVar (mkNomEqPred (TermVarTy scrut) con)
+                    | typeKind con `eqType` varType scrut_z -> do
+                        proof <- newEvVar (mkNomEqPred (TermVarTy scrut_z) con)
                         -- Scope proof_binds over the entire branch
                         -- (where bindings, guards, and RHSs) via cpt_ordered_binds.
                         (proof_binds, result) <- checkConstraints skol [] [proof] (thing_inside (Just proof))
@@ -1655,11 +1656,12 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
                         ++ interleaveAt (zip (map ctb_after tele) tele_zonked) actual
                         ++ eq_zonked
                 rep_tys <- liftZonkM (zonkTcTypes ctxt_res_tys)
+                scrut_z <- zonk_field scrut
                 let rep_domain = mkTyConApp tycon rep_tys
                 case nativeIndexedCon_maybe rep_domain data_con worker_binders of
                   Just con
-                    | typeKind con `eqType` varType scrut -> do
-                        proof <- newEvVar (mkNomEqPred (TermVarTy scrut) con)
+                    | typeKind con `eqType` varType scrut_z -> do
+                        proof <- newEvVar (mkNomEqPred (TermVarTy scrut_z) con)
                         -- Scope proof_binds over the entire branch
                         -- (where bindings, guards, and RHSs) via cpt_ordered_binds.
                         (proof_binds, result) <- checkConstraints skol [] [proof] (thing_inside (Just proof))

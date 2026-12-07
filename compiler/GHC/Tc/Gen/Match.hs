@@ -128,7 +128,7 @@ import GHC.Types.Name.Set
 import GHC.Types.Unique.Set (sizeUniqSet)
 import GHC.Types.Id
 import GHC.Types.Var ( binderFlag, EvVar, DepFunTyFlag(..), ExistsTyFlag(ImplicitExists), Specificity(SpecifiedSpec), VarBndr(Bndr), varType, tyVarKind, isCoVar, isTyVar, isVisibleFunArg, isInferredForAllTyFlag )
-import GHC.Types.Var.Env ( mkInScopeSetList, unitVarEnv )
+import GHC.Types.Var.Env ( elemVarEnv, mkInScopeSetList, unitVarEnv )
 import GHC.Types.Var.Set ( mkVarSet )
 import GHC.Types.SrcLoc
 import GHC.Types.Basic( VisArity, RecFlag(NonRecursive), TypeOrKind(TypeLevel), Origin(Generated), GenReason(OtherExpansion), DoPmc(SkipPmc) )
@@ -1459,19 +1459,24 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
                            else (&&) <$> (null . snd <$> dep_captures []) <*> (null <$> dep_givens)
       givens <- if dependent then dep_givens else pure []
       (resolved_nms0, captures) <- if dependent then dep_captures givens else pure ([], [])
-      need_eqv <- if dependent then case_mentions kind_dependent else pure False
+      need_eqv0 <- if dependent then case_mentions kind_dependent else pure False
+      has_let_view <- if dependent
+                      then (index `elemVarEnv`) . tcl_source_let_views . tcl_lcl_ctxt <$> getLclEnv
+                      else pure False
       let explicit0 = dependent && (not (null captures) || not (null givens) || depends result_ty
-                                    || need_eqv)
+                                    || need_eqv0)
           grhss_list = map (m_grhss . unLoc) alternatives
       -- Trigger branch refinement when a branch type annotation names the
-      -- scrutinee, if the alternatives form a supported constructor match.
+      -- scrutinee, or when the scrutinee has an in-scope source-let equality,
+      -- if the alternatives form a supported constructor match.
       ty_ann <- if dependent && not explicit0
                    && isLiftedTypeKind (typeKind result_ty)
-                   && hasVarTypeAnnotation (idName index) grhss_list
+                   && (has_let_view || hasVarTypeAnnotation (idName index) grhss_list)
                 then isJust <$> tryTcDiscardingErrs (pure Nothing)
                        (Just <$> resolve_case_rows (Scaled (idMult index) domain) True True)
                 else pure False
       let explicit = explicit0 || ty_ann
+          need_eqv = need_eqv0 || has_let_view
       application <- if explicit || not (isTauTy result_ty)
                         || not (isLiftedTypeKind (typeKind result_ty))
                         || anyFreeVarsOfType (const True) result_ty
@@ -3660,22 +3665,26 @@ caseDependsOnIndex index expected matches = case expected of
   Check result
     | anyFreeVarsOfType (== index) result -> pure True
     | otherwise -> do
-        givens <- getNativeGivens
-        if any (anyFreeVarsOfType (== index) . varType) givens
+        views <- tcl_source_let_views . tcl_lcl_ctxt <$> getLclEnv
+        if index `elemVarEnv` views
           then pure True
           else do
-            let nms     = retainedCaseNames matches
-                nm_list = nameSetElemsStable nms
-            dep_local <- anyM local_depends nm_list
-            if dep_local
+            givens <- getNativeGivens
+            if any (anyFreeVarsOfType (== index) . varType) givens
               then pure True
-              else if idName index `elemNameSet` nms
-                then if isManyTy (idMult index)
-                        && hasVarTypeAnnotation (idName index)
-                             (map (m_grhss . unLoc) (unLoc (mg_alts matches)))
-                       then pure True
-                       else anyM dep_fun_name nm_list
-                else pure False
+              else do
+                let nms     = retainedCaseNames matches
+                    nm_list = nameSetElemsStable nms
+                dep_local <- anyM local_depends nm_list
+                if dep_local
+                  then pure True
+                  else if idName index `elemNameSet` nms
+                    then if isManyTy (idMult index)
+                            && hasVarTypeAnnotation (idName index)
+                                 (map (m_grhss . unLoc) (unLoc (mg_alts matches)))
+                           then pure True
+                           else anyM dep_fun_name nm_list
+                    else pure False
   Infer _ -> pure False
   where
     local_depends nm = do

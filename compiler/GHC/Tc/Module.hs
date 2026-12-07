@@ -91,7 +91,7 @@ import GHC.Tc.Gen.SourceTable (hasExprHole, hasPendingTypedSplice, sourceTableTy
                                isSourceFilterGuard, sourceTableCallees, sourceTableFamilyUse,
                                sourceRuleOwners, sourceRuleOwnersAt, unverifiedLocalRuleOwners, visibleSourceMethodRules, unloadedSourceRuleHeads,
                                hasSourceMethodRule, hasSourceMethodRuleAt, hasUnverifiedSourceMethodRule, sourceLiteralWorkers, checkSourceMethodUses,
-                               checkOptionalSourceUses, checkAndInstallSourceProofs,
+                               commitOptionalSourceUses, checkOptionalSourceUses, checkAndInstallSourceProofs,
                                desugarLocalDefsForRuleCheck, initDsTcNoPmCheck,
                                addSourceMethods, certifyLocalInstanceMethods,
                                finalCoreMapperOwner, finalCoreRuleConflict, finalCoreRuleConflictM,
@@ -631,8 +631,10 @@ tcRnSrcDecls explicit_mod_hdr export_ies decls
                       ; ev_binds <- simplifyTop (lie `andWC` lie_main)
                       ; installForgetMTyCons (tcg_env `addEvBinds` ev_binds) }
 
-        -- Prune unused speculative tables before generating Typeable bindings
-      ; tcg_env <- pruneUnusedIndexedLookups tcg_env
+        -- Commit optional source-let uses before pruning unused speculative tables
+      ; tcg_env <- setGblEnv tcg_env $ do
+          commitOptionalSourceUses tcg_env
+          pruneUnusedIndexedLookups tcg_env
 
         -- Emit Typeable bindings
       ; tcg_env <- restoreEnvs (tcg_env, tcl_env) $

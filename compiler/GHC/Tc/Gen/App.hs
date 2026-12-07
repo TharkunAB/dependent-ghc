@@ -5583,10 +5583,8 @@ tcExprToRetainedCore mode0 lexpr0 = runMaybeT (go mode0 lexpr0)
           guard (varType owner' `tcEqType` varType sel')
           return (Core.Var owner', [owner'], [])
         RCM_CaseCallArg{} -> mzero
-      XExpr (ConLikeTc (RealDataCon con)) -> case mode of
-        RCM_OptionalLet | not (isNewTyCon (dataConTyCon con)) ->
-          return (Core.Var (dataConWorkId con), [], [])
-        _ -> return (Core.Var (dataConWrapId con), [], [])
+      XExpr (ConLikeTc (RealDataCon con)) ->
+        return (Core.Var (dataConWrapId con), [], [])
       HsLit _ (HsChar _ c)
         | RCM_RetainedArg <- mode -> return (mkCharExpr c, [], [])
       HsLit _ (HsNatural _ il)
