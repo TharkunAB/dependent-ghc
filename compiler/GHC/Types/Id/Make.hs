@@ -991,6 +991,13 @@ mkDataConRep platform dc_bang_opts fam_envs wrap_name data_con
                     boxed arg_ty src_bang =
                       dataConSrcToImplBang platform no_unbox_opts fam_envs arg_ty (strip_unpack src_bang)
                     field_bang mb arg_ty src_bang
+                      -- Keep dependent retained binders lazy under -XStrictData.
+                      -- See Note [Unpacked ordinary fields in retained constructors]
+                      -- in GHC.Core.DataCon.
+                      | Just b <- mb
+                      , HsSrcBang _ _ NoSrcStrict <- src_bang
+                      , not (canUnpackRetainedBinder data_con b)
+                      = HsLazy
                       | canUnpackRetainedField data_con mb (scaledThing arg_ty)
                       = case dataConSrcToImplBang platform bang_opts fam_envs arg_ty src_bang of
                           ibang@HsUnpack{}

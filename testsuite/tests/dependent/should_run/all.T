@@ -704,3 +704,6 @@ test('DependentDeepSubsumptionRunO1',
 test('DependentImpredicativeRun',
      normal,
      compile_and_run, ['-O0 -dcore-lint -dstg-lint'])
+test('DependentStrictDataPromoteRun',
+     normal,
+     compile_and_run, ['-O1 -dcore-lint -dstg-lint'])
