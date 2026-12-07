@@ -1070,3 +1070,18 @@ test('RetainedPolyFloatBindO2',
 test('NativeTickHeadRetained',
      [only_ways(['normal'])],
      compile, ['-O1 -fprof-auto -fprof-late -g2 -dcore-lint -dstg-lint -dcmm-lint'])
+test('DependentLinearRetained',
+     normal,
+     compile, ['-O0 -dcore-lint -dstg-lint -dcmm-lint'])
+test('DependentUnboxedUnliftedExtLit',
+     normal,
+     compile, ['-O0 -dcore-lint -dstg-lint -dcmm-lint'])
+test('DependentSyntaxExtCert',
+     normal,
+     compile, ['-O0 -dcore-lint -dstg-lint -dcmm-lint'])
+test('DependentSafeOpenInfer',
+     [only_ways(['normal'])],
+     compile, ['-O0 -dcore-lint -dstg-lint -dcmm-lint -Wsafe'])
+test('DependentUnsafeClosedWarn',
+     [req_interp, only_ways(['normal'])],
+     compile, ['-O0 -dcore-lint -dstg-lint -dcmm-lint -Wunsafe'])

@@ -1,0 +1,14 @@
+DependentStrictDataRetainedRecordFail.hs:15:19: error: [GHC-45510]
+    • Term variable ‘sLen’ cannot be used here
+        (term variables cannot be promoted)
+    • In the first argument of ‘Vec’, namely ‘sLen’
+      In the type ‘(Vec sLen Int)’
+      In the definition of data constructor ‘MkSized’
+
+DependentStrictDataRetainedRecordFail.hs:22:16: error: [GHC-83605]
+    • This retained constructor has no supported promoted field telescope.
+      Promotion requires lazy fields, unrestricted retained fields, and no class context.
+      A field can mention an earlier retained field, but no other runtime value.
+    • In the type ‘'MkBox Z 'VNil :: Box’
+      In the type synonym declaration for ‘PromBox’
+
