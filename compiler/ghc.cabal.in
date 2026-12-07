@@ -881,6 +881,12 @@ Library
         GHC.Tc.Gen.SourceTable
         GHC.Tc.Gen.Splice
         GHC.Tc.Gen.Totality
+        GHC.Tc.Gen.Totality.Dict
+        GHC.Tc.Gen.Totality.PrimOps
+        GHC.Tc.Gen.Totality.Scan
+        GHC.Tc.Gen.Totality.Subterm
+        GHC.Tc.Gen.Totality.Types
+        GHC.Tc.Gen.Totality.Walk
         GHC.Tc.Instance.Class
         GHC.Tc.Instance.Family
         GHC.Tc.Instance.FunDeps
