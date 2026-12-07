@@ -8,9 +8,23 @@ module GHC.Tc.Solver.Irred(
 
 import GHC.Prelude
 
+import GHC.Builtin.WiredIn.Size
+  ( isSizePredTy
+  , splitSizeOrdPred_maybe
+  , splitSizeSubPred_maybe
+  )
+import GHC.Core ( Expr(Var) )
 import GHC.Core.Coercion
 import GHC.Core.Map.Type ( emptyTypeMap, extendTypeMap, lookupTypeMap )
 import GHC.Core.Predicate
+import GHC.Core.Size
+  ( SizeOrdGiven
+  , SizeSubGiven
+  , mkSizeGraph
+  , sizeGraphHasContradiction
+  , solveSizeOrd
+  , solveSizeSub
+  )
 import GHC.Core.TyCon ( TyCon, isGenerativeTyCon, isPromotedDataCon, tyConArity )
 import GHC.Core.Type
 import GHC.Core.TyCo.Compare ( tcEqType )
@@ -50,10 +64,72 @@ solveIrred :: IrredCt -> SolverStage Void
 solveIrred irred
   = do { simpleStage $ traceTcS "solveIrred:" (ppr irred)
        ; tryInertIrreds irred
+       ; trySizeSolver irred
        ; tryQCsIrredCt irred
        ; simpleStage (kickOutForIndexGiven irred)
        ; simpleStage (updInertIrreds irred)
        ; stopWithStage (irredCtEvidence irred) "Kept inert IrredCt" }
+
+-- | Discharge @(<#)@, @(<=#)@, and @SizeSub#@ constraints via the local
+-- difference-constraint solver, and mark contradictory Given size constraints
+-- insoluble for pattern-match coverage checking.
+-- See Note [Difference-constraint solver for SizedTypes] in GHC.Core.Size.
+trySizeSolver :: IrredCt -> SolverStage ()
+trySizeSolver irred@(IrredCt { ir_ev = ev })
+  | CtGiven {} <- ev
+  , Just (rel, lhs, rhs) <- splitSizeOrdPred_maybe (ctEvPred ev)
+  = Stage $ do
+      ics <- getInertCans
+      let cur_fact   = (rel, lhs, rhs, Var (ctEvEvId ev))
+          ord_givens = cur_fact : collectGivenSizeOrds (inert_irreds ics)
+          graph      = mkSizeGraph ord_givens
+      if sizeGraphHasContradiction graph
+        then do
+          updInertIrreds (irred { ir_reason = SizeContradictionReason })
+          tryEarlyAbortTcS
+          stopWith ev "Contradictory Given size constraint"
+        else continueWith ()
+
+  | CtWanted (WantedCt { ctev_dest = dest@(EvVarDest {}) }) <- ev
+  , let pred_ty = ctEvPred ev
+  , isSizePredTy pred_ty
+  = Stage $ do
+      ics <- getInertCans
+      let ord_givens = collectGivenSizeOrds (inert_irreds ics)
+      case splitSizeOrdPred_maybe pred_ty of
+        Just (rel, lhs, rhs) ->
+          case solveSizeOrd (mkSizeGraph ord_givens) rel lhs rhs of
+            Just ev_expr -> do
+              setWantedDict dest EvCanonical (EvExpr ev_expr)
+              stopWith ev "Solved size ordering constraint"
+            Nothing -> continueWith ()
+        Nothing -> case splitSizeSubPred_maybe pred_ty of
+          Just (rep, lhs, rhs) -> do
+            fam_envs <- getFamInstEnvs
+            let sub_givens = collectGivenSizeSubs (inert_irreds ics)
+            case solveSizeSub fam_envs ord_givens sub_givens rep lhs rhs of
+              Just ev_expr -> do
+                setWantedDict dest EvCanonical (EvExpr ev_expr)
+                stopWith ev "Solved size subtyping constraint"
+              Nothing -> continueWith ()
+          Nothing -> continueWith ()
+
+  | otherwise
+  = nopStage ()
+
+collectGivenSizeOrds :: InertIrreds -> [SizeOrdGiven]
+collectGivenSizeOrds irreds =
+  [ (rel, lhs, rhs, Var (ctEvEvId ev))
+  | IrredCt { ir_ev = ev@CtGiven {} } <- bagToList irreds
+  , Just (rel, lhs, rhs) <- [splitSizeOrdPred_maybe (ctEvPred ev)]
+  ]
+
+collectGivenSizeSubs :: InertIrreds -> [SizeSubGiven]
+collectGivenSizeSubs irreds =
+  [ (rep, lhs, rhs, Var (ctEvEvId ev))
+  | IrredCt { ir_ev = ev@CtGiven {} } <- bagToList irreds
+  , Just (rep, lhs, rhs) <- [splitSizeSubPred_maybe (ctEvPred ev)]
+  ]
 
 -- | Before a Given on a retained index becomes inert, kick out the inert
 -- constraints that mention the index, so that the Given rewrites them.

@@ -70,7 +70,7 @@ module GHC.Tc.Utils.Monad(
   getDeclaredDefaultTys,
   addDependentFiles, addDependentDirectories,
   recordHomeRuleDependencies,
-  tcHasDepImports, tcHasSourceProofEnv,
+  tcHasDepImports, tcHasLogicalImports, tcHasSourceProofEnv,
 
   -- * Error management
   getSrcSpanM, getRealSrcSpanM, setSrcSpan, setSrcSpanA, addLocM,
@@ -151,6 +151,7 @@ module GHC.Tc.Utils.Monad(
   initIfaceCheck,
   initIfaceLcl,
   initIfaceLclWithSubst,
+  withIfaceTrackLogical,
   initIfaceLoad,
   initIfaceLoadModule,
   getIfModule,
@@ -364,11 +365,15 @@ initTcGblEnv :: HscEnv -> HscSource -> Bool -> Module -> RealSrcSpan -> IO TcGbl
 initTcGblEnv hsc_env hsc_src keep_rn_syntax mod loc =
   do { keep_var             <- newIORef emptyNameSet
      ; has_dep_imports      <- newIORef False
+     ; has_logical_imports  <- newIORef False
+     ; has_close_co         <- newIORef False
      ; used_gre_var         <- newIORef []
      ; source_check         <- newIORef emptySourceCheckState
      ; terminating_var      <- newIORef emptyNameSet
      ; total_var            <- newIORef emptyNameSet
      ; partial_var          <- newIORef emptyNameSet
+     ; coinductive_var      <- newIORef emptyNameEnv
+     ; coinductive_chk_var  <- newIORef emptyNameSet
      ; trusted_var          <- newIORef emptyNameSet
      ; trusted_tcs_var      <- newIORef emptyNameSet
      ; th_var               <- newIORef False
@@ -445,10 +450,14 @@ initTcGblEnv hsc_env hsc_src keep_rn_syntax mod loc =
           , tcg_import_decls       = []
           , tcg_used_gres          = used_gre_var
           , tcg_has_dep_imports    = has_dep_imports
+          , tcg_has_logical_imports = has_logical_imports
+          , tcg_has_close_co       = has_close_co
           , tcg_source_check        = source_check
           , tcg_terminating         = terminating_var
           , tcg_total               = total_var
           , tcg_partial             = partial_var
+          , tcg_coinductive         = coinductive_var
+          , tcg_coinductive_checked = coinductive_chk_var
           , tcg_module_trusted      = Nothing
           , tcg_trusted             = trusted_var
           , tcg_trusted_tcs         = trusted_tcs_var
@@ -816,7 +825,9 @@ xoptM flag = xopt flag <$> getDynFlags
 -- extension's TypeFamilies and printing implications to umbrella modules.
 unsaturatedTypeFamiliesEnabled :: TcM Bool
 unsaturatedTypeFamiliesEnabled =
-  xoptM LangExt.UnsaturatedTypeFamilies <||> xoptM LangExt.DependentTypes
+  xoptM LangExt.UnsaturatedTypeFamilies
+    <||> xoptM LangExt.DependentTypes
+    <||> xoptM LangExt.SizedTypes
 
 doptM :: DumpFlag -> TcRnIf gbl lcl Bool
 doptM flag = do
@@ -2847,7 +2858,9 @@ mkIfLclEnv mod loc boot
                                 if_nsubst  = Nothing,
                                 if_implicits_env = Nothing,
                                 if_tv_env  = emptyFsEnv,
-                                if_id_env  = emptyFsEnv }
+                                if_id_env  = emptyFsEnv,
+                                if_track_logical = True,
+                                if_logical_values = emptyVarEnv }
 
 -- | Run an 'IfG' (top-level interface monad) computation inside an existing
 -- 'TcRn' (typecheck-renaming monad) computation by initializing an 'IfGblEnv'
@@ -2867,7 +2880,8 @@ initIfaceTcRn thing_inside
                                 , if_rec_types = if is_instantiate
                                                  then emptyKnotVars
                                                  else readTcRef <$> knot_vars
-                                , if_has_dep_imports = Just (tcg_has_dep_imports tcg_env) }
+                                , if_has_dep_imports = Just (tcg_has_dep_imports tcg_env)
+                                , if_has_logical_imports = Just (tcg_has_logical_imports tcg_env) }
 
         ; setEnvs (if_env, ()) thing_inside }
 
@@ -2875,6 +2889,11 @@ initIfaceTcRn thing_inside
 tcHasDepImports :: TcRn Bool
 tcHasDepImports = getGblEnv >>= readTcRef . tcg_has_dep_imports
 {-# INLINE tcHasDepImports #-}
+
+-- | Return @True@ once an imported interface with logical-mode constructs is loaded.
+tcHasLogicalImports :: TcRn Bool
+tcHasLogicalImports = getGblEnv >>= readTcRef . tcg_has_logical_imports
+{-# INLINE tcHasLogicalImports #-}
 
 -- | Return @True@ when source-proof or retained family checks can be active.
 tcHasSourceProofEnv :: TcRn Bool
@@ -2892,7 +2911,8 @@ initIfaceLoad hsc_env do_this
  = do let gbl_env = IfGblEnv {
                         if_doc = text "initIfaceLoad",
                         if_rec_types = emptyKnotVars,
-                        if_has_dep_imports = Nothing
+                        if_has_dep_imports = Nothing,
+                        if_has_logical_imports = Nothing
                     }
       initTcRnIf IfaceTag (hsc_env { hsc_type_env_vars = emptyKnotVars }) gbl_env () do_this
 
@@ -2904,7 +2924,8 @@ initIfaceLoadModule hsc_env this_mod do_this
  = do let gbl_env = IfGblEnv {
                         if_doc = text "initIfaceLoadModule",
                         if_rec_types = readTcRef <$> knotVarsWithout this_mod (hsc_type_env_vars hsc_env),
-                        if_has_dep_imports = Nothing
+                        if_has_dep_imports = Nothing,
+                        if_has_logical_imports = Nothing
                     }
       initTcRnIf IfaceTag hsc_env gbl_env () do_this
 
@@ -2915,7 +2936,8 @@ initIfaceCheck doc hsc_env do_this
  = do let gbl_env = IfGblEnv {
                         if_doc = text "initIfaceCheck" <+> doc,
                         if_rec_types = readTcRef <$> hsc_type_env_vars hsc_env,
-                        if_has_dep_imports = Nothing
+                        if_has_dep_imports = Nothing,
+                        if_has_logical_imports = Nothing
                     }
       initTcRnIf IfaceTag hsc_env gbl_env () do_this
 
@@ -2929,6 +2951,11 @@ initIfaceLcl mod loc_doc hi_boot_file thing_inside
 initIfaceLclWithSubst :: Module -> SDoc -> IsBootInterface -> NameShape -> IfL a -> IfM lcl a
 initIfaceLclWithSubst mod loc_doc hi_boot_file nsubst thing_inside
   = setLclEnv ((mkIfLclEnv mod loc_doc hi_boot_file) { if_nsubst = Just nsubst }) thing_inside
+
+-- | Enable or disable finite logical-value tracking while decoding an interface.
+withIfaceTrackLogical :: Bool -> IfL a -> IfL a
+withIfaceTrackLogical track = updLclEnv (\lcl -> lcl { if_track_logical = track })
+{-# INLINE withIfaceTrackLogical #-}
 
 getIfModule :: IfL Module
 getIfModule = do { env <- getLclEnv; return (if_mod env) }

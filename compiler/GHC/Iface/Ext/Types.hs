@@ -55,6 +55,10 @@ hieVersion = read (cProjectVersionInt ++ cProjectPatchLevel ++ "66") :: Integer
 hieImplicitExistsVersion :: Integer
 hieImplicitExistsVersion = hieVersion + 1
 
+-- | Type tables that contain logical binders require their own reader.
+hieLogicalBinderVersion :: Integer
+hieLogicalBinderVersion = hieVersion + 2
+
 {- |
 GHC builds up a wealth of information about Haskell source as it compiles it.
 @.hie@ files are a way of persisting some of this information to disk so that
@@ -167,6 +171,10 @@ version is separate from the ordinary interface version. Both HIE readers
 check it. The predicate passed to readHieFileWithVersion can further restrict
 accepted files, but it cannot enable an unsupported payload. HQualTy keeps
 its fixed U matchability and Many multiplicity.
+
+Logical ordinary arrows have a separate type-table tag. Logical erased and
+retained binders use new values of their existing flags. Select the logical
+binder version for all three forms so older readers reject the header.
 -}
 
 -- | A flattened version of 'Type'.
@@ -188,6 +196,8 @@ data HieType a
   | HFunTy a a a a
     -- ^ Matchability, multiplicity, argument and result.
     -- See Note [HIE arrow matchability].
+  | HLogicalFunTy a a a a
+    -- ^ An ordinary arrow with a logical argument and the same four children.
   | HQualTy a a           -- ^ type with constraint: @t1 => t2@ (see 'IfaceDFunTy')
   | HLitTy IfaceTyLit
   | HCastTy a
@@ -211,6 +221,8 @@ instance Eq a => Eq (HieType a) where
     = ma1 == ma2 && n1 == n2 && k1 == k2 && b1 == b2
       && cmpForAllTyFlagExactly vis1 vis2 == EQ
   HFunTy m1 w1 a1 r1  == HFunTy m2 w2 a2 r2  = m1 == m2 && w1 == w2 && a1 == a2 && r1 == r2
+  HLogicalFunTy m1 w1 a1 r1 == HLogicalFunTy m2 w2 a2 r2
+    = m1 == m2 && w1 == w2 && a1 == a2 && r1 == r2
   HQualTy c1 t1       == HQualTy c2 t2       = c1 == c2 && t1 == t2
   HLitTy l1           == HLitTy l2           = l1 == l2
   HCastTy t1          == HCastTy t2          = t1 == t2
@@ -233,6 +245,8 @@ instance Outputable a => Outputable (HieType a) where
       <+> text "@" O.<> ppr ma <+> ppr body
   ppr (HFunTy ma mult arg res)
     = parens $ ppr arg <+> arrow <+> brackets (ppr ma) <+> ppr res <+> ppr mult
+  ppr (HLogicalFunTy ma mult arg res)
+    = parens $ ppr arg <+> text "%L" <+> arrow <+> brackets (ppr ma) <+> ppr res <+> ppr mult
   ppr (HQualTy ctxt ty) = parens $ ppr ctxt <+> text "=>" <+> ppr ty
   ppr (HLitTy lit) = ppr lit
   ppr (HCastTy ty) = text "cast" <+> ppr ty
@@ -316,6 +330,13 @@ instance Binary (HieType TypeIndex) where
     put_ bh bndr
     put_ bh body
 
+  put_ bh (HLogicalFunTy ma w a b) = do
+    putByte bh 14
+    put_ bh ma
+    put_ bh w
+    put_ bh a
+    put_ bh b
+
   get bh = do
     (t :: Word8) <- get bh
     case t of
@@ -333,6 +354,7 @@ instance Binary (HieType TypeIndex) where
       11 -> HDepFunTy <$> get bh <*> get bh <*> get bh
       12 -> HExistsTy ExplicitExists <$> get bh <*> get bh
       13 -> HExistsTy ImplicitExists <$> get bh <*> get bh
+      14 -> HLogicalFunTy <$> get bh <*> get bh <*> get bh <*> get bh
       _ -> panic "Binary (HieArgs Int): invalid tag"
 
 

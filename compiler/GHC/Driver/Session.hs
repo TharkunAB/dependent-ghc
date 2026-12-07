@@ -2615,6 +2615,7 @@ fFlagsDeps = [
   flagSpec "write-source-equations"           Opt_WriteSourceEquations,
   flagSpec "write-totality"                   Opt_WriteTotality,
   flagSpec "erase-total-proofs"               Opt_EraseTotalProofs,
+  flagSpec "checked-native-nat-transport"    Opt_CheckedNativeNatTransport,
   flagSpec "write-if-self-recomp"             Opt_WriteSelfRecompInfo,
   flagSpec "write-if-self-recomp-flags"       Opt_WriteSelfRecompFlags,
   flagSpec "write-ide-info"                   Opt_WriteHie,

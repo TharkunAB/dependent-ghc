@@ -5,6 +5,9 @@ module GHC.Tc.Errors.Types (
     TcRnMessage(..)
   , TcRnMessageOpts(..)
   , RetainedQuantificationError(..)
+  , LogicalArrowRestriction(..)
+  , ErasedLogicalProblem(..)
+  , ReflectEqProblem(..)
   , RetainedRecordClause(..)
   , ExistsPackProblem(..)
   , ClassMethodHeaderErrReason(..)
@@ -130,6 +133,7 @@ module GHC.Tc.Errors.Types (
   , typeSyntaxExtension
   , SuggestLinear(..)
   , ImplicitStrictnessField(..)
+  , IllegalCoinductivePragmaReason(..)
 
     -- * Errors for hs-boot and signature files
   , BadBootDecls(..)
@@ -235,7 +239,9 @@ import GHC.Core.Reduction (reductionReducedType)
 import GHC.Core.InstEnv (LookupInstanceErrReason, ClsInst, DFunId)
 import GHC.Core.PatSyn (PatSyn)
 import GHC.Core.Predicate (EqRel, Pred(..), classifyPredType, getEqPredTys, predTypeEqRel)
-import GHC.Core.TyCon (TyCon, FamTyConFlav, AlgTyConRhs)
+import GHC.Core.Size (CloseCoFailure(..), SizeInspectionFailure(..))
+import GHC.Core.Termination (LogicalSoundnessFailure(..))
+import GHC.Core.TyCon (TyCon, FamTyConFlav, AlgTyConRhs, DataFixpoint, SizeVariance)
 import GHC.Core.Type (Kind, Type, ThetaType, PredType, ErrorMsgType, ForAllTyFlag, ForAllTyBinder, splitTyConAppNoView_maybe)
 
 import GHC.Driver.Backend (Backend)
@@ -3971,6 +3977,122 @@ data TcRnMessage where
   TcRnIllegalRoleAnnotation :: !(RoleAnnotDecl GhcRn) -- ^ The role annotation
                             -> TcRnMessage
 
+  {-| TcRnIllegalCoinductivePragma is an error indicating that a COINDUCTIVE
+    pragma was attached to an invalid target declaration.
+
+    Test cases:
+      CoinductiveIllegalPragmaFail
+  -}
+  TcRnIllegalCoinductivePragma :: !Name
+                               -> !IllegalCoinductivePragmaReason
+                               -> TcRnMessage
+
+  {-| TcRnNonPositiveCoinductiveDatatype is an error indicating that a
+    coinductive datatype declaration is not strictly positive.
+
+    Test cases:
+      CoinductiveNegPosFail
+  -}
+  TcRnNonPositiveCoinductiveDatatype :: !Name
+                                     -> TcRnMessage
+
+  {-| TcRnStrictCoinductiveField is an error indicating that a recursive field
+    of a coinductive datatype constructor is strict.
+
+    Test cases:
+      CoinductiveStrictFail, CoinductiveStrictDataFail
+  -}
+  TcRnStrictCoinductiveField :: !Name     -- ^ Coinductive TyCon name
+                             -> !DataCon  -- ^ Constructor containing the strict field
+                             -> !Int      -- ^ 1-based source field position
+                             -> !Type     -- ^ Field type
+                             -> TcRnMessage
+
+  {-| TcRnSizedTypesDisabled is an error indicating that a sized datatype was
+    declared while the SizedTypes extension was disabled.
+
+    Test cases:
+      SizedNonInspectionFail
+  -}
+  TcRnSizedTypesDisabled :: !Name
+                         -> TcRnMessage
+
+  {-| TcRnNonUniformSizeParam is an error indicating that a constructor of a
+    sized datatype refines or equates a Size parameter non-uniformly.
+
+    Test cases:
+      SizedNonInspectionFail
+  -}
+  TcRnNonUniformSizeParam :: !Name     -- ^ Sized TyCon name
+                          -> !DataCon  -- ^ Offending constructor
+                          -> TcRnMessage
+
+  {-| TcRnNonPositiveSizedDatatype is an error indicating that a sized datatype
+    declaration is not strictly positive.
+
+    Test cases:
+      SizedAgda1946Fail
+  -}
+  TcRnNonPositiveSizedDatatype :: !Name
+                               -> TcRnMessage
+
+  {-| TcRnInvalidSizeVariance is an error indicating that a Size parameter of
+    a datatype violates polarized size variance.
+
+    Test cases:
+      SizedAgda1946Fail
+  -}
+  TcRnInvalidSizeVariance :: !Name          -- ^ Sized TyCon name
+                          -> !TyVar         -- ^ Offending Size parameter
+                          -> !DataFixpoint  -- ^ InductiveData or CoinductiveData
+                          -> !SizeVariance  -- ^ Inferred variance
+                          -> TcRnMessage
+
+  {-| TcRnNonDecreasingSizedRec is an error indicating that a recursive
+    occurrence in a sized datatype constructor does not decrease its Size
+    parameter (or lacks a coinductive delay guard).
+
+    Test cases:
+      SizedAgda1946Fail
+  -}
+  TcRnNonDecreasingSizedRec :: !Name     -- ^ Sized TyCon name
+                            -> !DataCon  -- ^ Offending constructor
+                            -> !Bool     -- ^ True if coinductive
+                            -> !Type     -- ^ Offending recursive occurrence type
+                            -> TcRnMessage
+
+  {-| TcRnIllegalSizeInspection is an error indicating that a type family
+    equation, data family instance, or class instance inspects or equates
+    a Size argument.
+
+    Test cases:
+      SizedNonInspectionFail
+  -}
+  TcRnIllegalSizeInspection :: !TyCon
+                            -> !SizeInspectionFailure
+                            -> TcRnMessage
+
+  {-| TcRnInvalidCloseCo is an error indicating that closeCo is applied to a
+    type family that does not reduce to a strictly positive contravariant
+    coinductive datatype application.
+
+    Test cases:
+      SizedExtCloseCoFail
+  -}
+  TcRnInvalidCloseCo :: !(Maybe Type)
+                     -> !CloseCoFailure
+                     -> TcRnMessage
+
+  {-| TcRnInvalidSizeKindArg is an error indicating that (<#), (<=#), or
+    Delayed is instantiated at a kind other than Size or ExtSize.
+
+    Test cases:
+      SizedExtKindFail
+  -}
+  TcRnInvalidSizeKindArg :: !TyCon
+                         -> !Kind
+                         -> TcRnMessage
+
   {-| TcRnRoleAnnotationsDisabled is an error indicating that a role
     annotation was declared while the extension RoleAnnotations was disabled.
 
@@ -4672,6 +4794,30 @@ data TcRnMessage where
 
   -- | More than one matchability modifier on the same arrow.
   TcRnTooManyMatchabilities :: TcRnMessage
+
+  -- | More than one termination modifier on an arrow or binder.
+  TcRnTooManyTerminationModifiers :: TcRnMessage
+
+  -- | A termination modifier does not reduce to a concrete mode.
+  TcRnNonConcreteTerminationModifier :: TcType -> TcRnMessage
+
+  -- | A recognized termination modifier needs LogicalTypes.
+  TcRnTerminationModifierRequiresLogicalTypes :: TcRnMessage
+
+  -- | A logical modifier requires the logical argument checking rules.
+  TcRnLogicalModifierUnavailable :: TcRnMessage
+
+  -- | Formation or application of an erased logical forall needs a premise.
+  TcRnErasedLogicalModifierUnavailable :: ErasedLogicalProblem -> TcRnMessage
+
+  -- | A modifier on an erased forall binder has a different kind.
+  TcRnUnexpectedErasedBinderModifier :: HsModifier GhcRn -> !Kind -> TcRnMessage
+
+  -- | A source expression is outside the checked logical arrow fragment.
+  TcRnLogicalArrowRestriction :: LogicalArrowRestriction -> TcRnMessage
+
+  -- | A use of the checked source reflection entry is outside its fragment.
+  TcRnReflectEq :: ReflectEqProblem -> TcRnMessage
 
   -- | A type lambda appears with DependentTypes disabled.
   TcRnTypeLambdaDisabled :: TcRnMessage
@@ -5476,6 +5622,39 @@ data ExistsPackProblem
   | ExistsPackInvalidKind !Kind !Kind
   | ExistsPackInvalidContext
 
+-- | The restriction that prevented ordinary logical arrow checking.
+data LogicalArrowRestriction
+  = LogicalArrowShape
+  | LogicalArrowBinder
+  | LogicalArrowOperand
+  | LogicalArrowEnumOperand
+  | LogicalArrowStructuralOperand
+  | LogicalArrowImplicitApplication
+  | LogicalArrowWrapper
+  | LogicalArrowDeferredErrors
+  | LogicalArrowSoundness !LogicalSoundnessFailure
+
+-- | The restriction that prevented erased logical forall checking.
+data ErasedLogicalProblem
+  = ErasedLogicalBinder
+  | ErasedLogicalDomain
+  | ErasedLogicalOperand
+  | ErasedLogicalImplicit
+  | ErasedLogicalContext
+  | ErasedLogicalQuotation
+  | ErasedLogicalDeferredErrors
+  | ErasedLogicalSoundness !LogicalSoundnessFailure
+
+-- | The premise that prevented a checked source reflection.
+data ReflectEqProblem
+  = ReflectEqExtension
+  | ReflectEqStaging
+  | ReflectEqSaturation
+  | ReflectEqDeferredErrors
+  | ReflectEqWitness
+  | ReflectEqEndpoints !Type !Type
+  | ReflectEqSoundness !LogicalSoundnessFailure
+
 data RetainedQuantificationError
   = RetainedBinderCount
   | RetainedBinderNeedsName
@@ -5681,11 +5860,27 @@ data BootATMismatch
   -- | Two associated type defaults don't match.
   | MismatchedATDefaultType
 
+-- | Why a @{-# COINDUCTIVE T #-}@ pragma is invalid.
+data IllegalCoinductivePragmaReason
+  = CoinductiveNotLocal
+  | CoinductiveOnNewtype
+  | CoinductiveOnSynonym
+  | CoinductiveOnClass
+  | CoinductiveOnFamily
+  | CoinductiveOnTypeData
+  | CoinductiveNotInSameGroup
+  | CoinductiveDuplicate
+  deriving Generic
+
 -- | A mismatch in a datatype declaration, between an hs-boot file or signature
 -- file and its implementing module.
 data BootDataMismatch
   -- | A datatype is implemented as a newtype or vice-versa.
   = MismatchedNewtypeVsData
+  -- | The inductive/coinductive fixpoint flavour differs.
+  | MismatchedDataFixpoint !DataFixpoint !DataFixpoint
+  -- | The polarized size variances differ.
+  | MismatchedSizeVariances ![SizeVariance] ![SizeVariance]
   -- | The constructors don't match.
   | MismatchedConstructors !(BootListMismatches DataCon BootDataConMismatch)
   -- | The datatype contexts differ.
@@ -7539,6 +7734,7 @@ data UnrepresentableTypeDescr
   | RetainedRuntimeIndex
   | StrictFieldAfterTelescope
   | NamedRetainedRecordCon
+  | LogicalBinder
 
 -- FFI error types
 data IllegalForeignTypeReason

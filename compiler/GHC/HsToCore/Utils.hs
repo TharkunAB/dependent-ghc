@@ -62,6 +62,7 @@ import GHC.Core.Make.Box ( boxTy )
 import GHC.Core.Make.BigTuple
 import GHC.Core.TyCon
 import GHC.Core.DataCon
+import GHC.Types.Var ( setVarTermMode, varTermMode )
 import GHC.Types.Var.Set ( VarSet, elemVarSet )
 import GHC.Core.PatSyn
 import GHC.Core.Type
@@ -146,11 +147,11 @@ selectMatchVar w pat = go pat
     go (AsPat _ (L _ var) _) = go_leaf var
     go pat                   = new_match_var (hsPatType pat)
 
-    go_leaf var
-      | not (hasRulesOrInline (idInfo var))
-      = return (mkLamBndrFromLetBndr var)
-      | otherwise
-      = new_match_var (idType var)
+    go_leaf var = setVarTermMode (varTermMode var) <$> choose
+      where
+        choose
+          | not (hasRulesOrInline (idInfo var)) = return (mkLamBndrFromLetBndr var)
+          | otherwise = new_match_var (idType var)
 
     new_match_var ty = newSysLocalDs (Scaled w ty)
 

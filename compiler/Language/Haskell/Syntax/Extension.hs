@@ -249,6 +249,7 @@ type family XSCCFunSig        x
 type family XTerminatingSig   x
 type family XTotalSig         x
 type family XPartialSig       x
+type family XCoinductiveSig   x
 type family XTrustedSig       x
 type family XCompleteMatchSig x
 type family XXSig             x

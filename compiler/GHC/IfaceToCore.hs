@@ -53,6 +53,7 @@ import GHC.Tc.Utils.TcType
 import GHC.Tc.Utils.Env
 
 import GHC.Core.Type
+import GHC.Core.Termination (isFiniteLogicalArgumentIn, isFiniteLogicalIndex)
 import GHC.Core.Coercion
 import GHC.Core.Coercion.Axiom
 import GHC.Core.FVs
@@ -104,6 +105,8 @@ import GHC.Data.List.SetOps (hasNoDups)
 import qualified Data.Set as Set
 import GHC.Data.Maybe
 import GHC.Data.FastString
+import GHC.Data.FastString.Env (lookupFsEnv)
+import GHC.Data.Pair (Pair(..))
 
 import GHC.Types.Annotations
 import GHC.Types.SourceFile
@@ -121,7 +124,7 @@ import GHC.Types.Unique.Supply
 import GHC.Types.Demand( isDeadEndSig )
 import GHC.Types.Literal
 import GHC.Types.Var as Var
-import GHC.Types.Var.Env ( emptyVarEnv, isEmptyVarEnv, extendVarEnv, delVarEnv, mkInScopeSet )
+import GHC.Types.Var.Env ( emptyVarEnv, isEmptyVarEnv, extendVarEnv, lookupVarEnv, delVarEnv, mkInScopeSet )
 import GHC.Types.Var.Set
 import GHC.Types.Name
 import GHC.Types.Name.Cache ( NameCache(nsNames) )
@@ -152,7 +155,7 @@ import GHC.Iface.Errors.Types
 import Language.Haskell.Syntax.BooleanFormula (BooleanFormula)
 import Language.Haskell.Syntax.BooleanFormula qualified as BF(BooleanFormula(..))
 import Language.Haskell.Syntax.Extension (NoExtField (NoExtField))
-import GHC.Builtin.KnownKeys (buildIdKey, ioTyConKey)
+import GHC.Builtin.KnownKeys (buildIdKey, ioTyConKey, logicalFunTyConKey)
 
 {-
 This module takes
@@ -228,7 +231,8 @@ typecheckIface :: ModIface      -- Get the decls from here
                -> IfG ModDetails
 typecheckIface iface
   | let iface_mod = mi_semantic_module iface
-  = initIfaceLcl iface_mod (text "typecheckIface") (mi_boot iface) $ do
+  = initIfaceLcl iface_mod (text "typecheckIface") (mi_boot iface) $
+    withIfaceTrackLogical (mi_has_logical_constructs iface) $ do
         {       -- Get the right set of decls and rules.  If we are compiling without -O
                 -- we discard pragmas before typechecking, so that we don't "see"
                 -- information that we shouldn't.  From a versioning point of view
@@ -528,7 +532,8 @@ typecheckIfaceForInstantiate nsubst iface
   | let iface_mod = mi_semantic_module iface
   = initIfaceLclWithSubst iface_mod
                           (text "typecheckIfaceForInstantiate")
-                          (mi_boot iface) nsubst $ do
+                          (mi_boot iface) nsubst $
+    withIfaceTrackLogical (mi_has_logical_constructs iface) $ do
     ignore_prags <- goptM Opt_IgnoreInterfacePragmas
     -- See Note [Resolving never-exported Names] in GHC.IfaceToCore
     type_env <- fixM $ \type_env ->
@@ -730,13 +735,14 @@ tc_iface_decl :: Maybe Class  -- ^ For associated type/data family declarations
 tc_iface_decl _ ignore_prags (IfaceId {ifName = name, ifType = iface_type,
                                        ifIdDetails = raw_details, ifIdInfo = info,
                                        ifIdSourceProofRules = deps,
-                                       ifIdTotality = tot })
+                                       ifIdTotality = tot,
+                                       ifIdLogicalResult = lr })
   = do  { ty <- tcIfaceType iface_type
         ; details <- tcIdDetails name ty raw_details
         ; info <- tcIdInfo ignore_prags TopLevel name ty info
         ; rules <- tcIfaceSourceProofRules deps
         ; let checked_info = if null rules then info else setSourceProofRuleInfo info rules
-              total_info   = setTotalityInfo checked_info tot
+              total_info   = setLogicalResultInfo (setTotalityInfo checked_info tot) lr
         ; return (AnId (mkGlobalId details name ty total_info)) }
 
 tc_iface_decl _ _
@@ -750,6 +756,8 @@ tc_iface_decl _ _
               ifCtxt = ctxt, ifGadtSyntax = gadt_syn,
               ifCons = rdr_cons,
               ifParent = mb_parent,
+              ifFixpoint = fixpoint,
+              ifSizeVariances = size_vars,
               ifAssumedTrusted = assumed_trusted })
   = do { let has_retained = case rdr_cons of
                               IfDataTyCon _ cons -> any (not . null . ifConArgBinders) cons
@@ -776,9 +784,9 @@ tc_iface_decl _ _
                ; parent' <- tc_parent tc_name mb_parent
                ; return (setAlgTyConAssumedTrusted assumed_trusted $
                          setTyConNativeDomainShape
-                           (mkAlgTyCon tc_name kind' binders' nb_eta_binders res_kind'
-                                       roles cType stupid_theta
-                                       cons parent' gadt_syn) shape) } }
+                           (mkAlgTyConWithSizeInfo tc_name kind' binders' nb_eta_binders res_kind'
+                                                   roles cType stupid_theta
+                                                   cons parent' gadt_syn fixpoint size_vars) shape) } }
        ; traceIf (text "tcIfaceDecl4" <+> ppr tycon)
        ; return (ATyCon tycon) }
   where
@@ -828,14 +836,16 @@ tc_iface_decl parent _ (IfaceFamily {ifName = tc_name,
                                      ifBinders = binders,
                                      ifNbEtaBinders = nb_eta,
                                      ifResKind = res_kind,
-                                     ifResVar = res, ifFamInj = inj })
+                                     ifResVar = res, ifFamInj = inj,
+                                     ifFamLogicalResult = lr })
    = do { kind' <- tcIfaceType kind
         ; bindIfaceTyConBinders_AT binders $ \ binders' ->
      do { res_kind' <- tcIfaceType res_kind    -- Note [Synonym kind loop]
         ; rhs      <- forkM (mk_doc tc_name) $
                       tc_fam_flav tc_name fam_flav
         ; res_name <- traverse (newIfaceName . mkTyVarOccFS . ifLclNameFS) res
-        ; let tycon = mkFamilyTyCon tc_name kind' binders' nb_eta res_kind' res_name rhs parent inj
+        ; let tycon = setFamilyTyConLogicalResult lr $
+                        mkFamilyTyCon tc_name kind' binders' nb_eta res_kind' res_name rhs parent inj
         ; return (ATyCon tycon) } }
    where
      mk_doc n = text "Type synonym" <+> ppr n
@@ -1675,7 +1685,7 @@ tcIfaceDataCons tycon_name tycon parent if_cons
                          []       -> (DepFunVisible, [])
                        mark_field = (if isInferredDepFunFlag vis then markInferredRetainedBinder else id)
                                   . (if isInvisibleDepFunFlag vis then markInvisibleRetainedBinder else id)
-                       field = mark_field (mkLocalId field_name ManyTy field_ty)
+                       field = setVarTermMode (depFunTermMode vis) (mark_field (mkLocalId field_name ManyTy field_ty))
                  ; ~(rest, fields, tele') <- extendIfaceIdEnv [field] $
                      tc_retained_args name flags' (extendVarSet scope field) (n + 1) tele bs args
                  ; return (Just field : rest, Scaled mult field_ty : fields, tele') } }
@@ -2264,18 +2274,19 @@ tcIfaceType = go
       -- See Note [Opaque call indices in interfaces] in GHC.Iface.Type.
       = do { f <- tcIfaceLclId fun
            ; checkAcyclicIfaceTypes (ppr fun) [idMult f, varType f]
-           ; case nativeIndexFunctionTys_maybe f of
+           ; arg' <- go arg
+           ; case nativeTermAppKind_maybe f arg' of
                Nothing ->
                  failIfM (text "Invalid retained call head in interface:" <+> ppr fun
                           $$ text "Expected a local unrestricted function with lifted argument and result types."
                           $$ text "Actual type:" <+> ppr (varType f)
                           $$ text "Actual multiplicity:" <+> ppr (idMult f))
                Just (domain, _) ->
-                 do { arg' <- go arg
-                    ; unless (typeKind arg' `eqType` domain) $
+                 do { unless (typeKind arg' `eqType` domain) $
                         failIfM (text "Invalid retained call argument in interface for:" <+> ppr fun
                                  $$ text "Expected kind:" <+> ppr domain
                                  $$ text "Actual kind:" <+> ppr (typeKind arg'))
+                    ; check_call_index_mode f domain arg'
                     ; return (TermAppTy f arg') } }
     go (IfaceNamedTermVar name)
       = do { thing <- tcIfaceGlobal name
@@ -2333,11 +2344,9 @@ tcIfaceType = go
                (text "Invalid retained binder in interface:" <+> ppr name)
                (nativeDomainShapePossible NativeFieldMultUse mult_shape
                 && nativeDomainShapePossible NativeOpaqueUse domain_shape)
-           ; bindIfaceId bndr $ \ v0 ->
-             let v | isInferredDepFunFlag vis = markInferredRetainedBinder v0
-                   | otherwise                = v0
-                 bind_v = if isInferredDepFunFlag vis then extendIfaceIdEnv [v] else id
-             in bind_v $ do
+           ; let mark v | isInferredDepFunFlag vis = markInferredRetainedBinder v
+                        | otherwise                = v
+           ; bindIfaceIdWith (mark . setVarTermMode (depFunTermMode vis)) bndr $ \v -> do
                { checkAcyclicIfaceTypes (ppr name) [idMult v, varType v]
                ; unless (isNativeOpaqueValueId v) $
                    failIfM (text "Invalid retained binder in interface:" <+> ppr v
@@ -2352,6 +2361,9 @@ tcIfaceType = go
                             $$ text "Actual kind:" <+> ppr (typeKind body'))
                ; return (mkDepFunTyWithVis vis v body') } }
     go (IfaceLitTy l)            = LitTy <$> tcIfaceTyLit l
+    go (IfaceFunTy FTF_Logical ma w arg res)
+      = do { ty <- FunTy FTF_Logical <$> go ma <*> go w <*> go arg <*> go res
+           ; check_logical_arrow ty }
     go (IfaceFunTy flag ma w t1 t2) = FunTy flag <$> go ma <*> go w <*> go t1 <*> go t2
     go (IfaceTupleTy s i tks)    = tcIfaceTupleTy s i tks
     go (IfaceAppTy t ts)
@@ -2408,12 +2420,15 @@ tcIfaceType = go
                _ | any (call_operand False) args ->
                      check_call_arg_kinds (ppr tc) (tyConKind tc') tks'
                _ -> return ()
-           ; return (mkTyConApp tc' tks') }
+           ; let ty = mkTyConApp tc' tks'
+           ; if tyConUnique tc' == logicalFunTyConKey then check_logical_arrow ty else return ty }
     go (IfaceForAllTy ma bndr t)
-      = do { ma' <- go ma
+      = do { let Bndr tv iface_vis = bndr
+                 vis = ifaceForAllTyFlag iface_vis
+           ; ma' <- go ma
            ; checkIfaceForAllMatchability ma'
-           ; bindIfaceForAllBndr bndr $ \ tv' vis ->
-        ForAllTy ma' (Bndr tv' (ifaceForAllTyFlag vis)) <$> go t }
+           ; bindIfaceErasedBndr (forAllTermMode vis) tv $ \tv' ->
+        ForAllTy ma' (Bndr tv' vis) <$> go t }
     go (IfaceCastTy ty co)
       = do { ty' <- go ty
            ; co' <- tcIfaceCo co
@@ -2439,12 +2454,25 @@ tcIfaceType = go
     cast_function_head (CastTy ty _) = cast_function_head ty
     cast_function_head _ = Nothing
 
+    check_logical_arrow ty@(FunTy FTF_Logical ma w domain result) = do
+      checkAcyclicIfaceTypes (text "logical arrow") [ma, w, domain, result]
+      unless (isNativeClosedIndexType domain && chooseFunTyFlag domain result == FTF_T_T
+              && typeKind ma `eqType` matchabilityTy && isMultiplicityTy (typeKind w)) $
+        failIfM (text "Invalid logical arrow in interface:" <+> ppr ty)
+      return ty
+    check_logical_arrow partial = return partial
+
+    check_call_index_mode f domain arg =
+      when (nativeDependentCallMode_maybe f == Just LogicalMode) $
+        checkIfaceLogicalIndex (text "Logical call in interface") domain arg
+
     -- A raw ordinary application can expose a native function-value head.
     -- Check its argument before the smart maker forms TermAppTy.
     app _ fun@(TermVarTy f) arg
       = do { checkAcyclicIfaceTypes (ppr f) [varType f, arg]
-           ; case nativeIndexFunctionTys_maybe f of
-               Just (domain, _) | typeKind arg `eqType` domain ->
+           ; case nativeTermAppKind_maybe f arg of
+               Just (domain, _) | typeKind arg `eqType` domain -> do
+                 check_call_index_mode f domain arg
                  return (mkAppTy fun arg)
                _ -> failIfM (text "Invalid retained function-value application in interface:"
                              <+> ppr f) }
@@ -2456,6 +2484,8 @@ tcIfaceType = go
                _ -> failIfM (text "A retained call result cannot be applied to this argument in an interface:"
                              <+> ppr fun <+> ppr arg) }
     app _ fun@(TyConApp tc _) arg
+      | tyConUnique tc == logicalFunTyConKey
+      = check_logical_arrow (mkAppTy fun arg)
       | Just con <- isPromotedDataCon_maybe tc
       , not (null (dataConRepArgBinders con)) || isNativeIndexedGadtCon con
       = do { check_iface_retained_args (ppr tc) (typeKind fun) [arg]
@@ -2566,6 +2596,19 @@ checkAcyclicIfaceTypes :: SDoc -> [Type] -> IfL ()
 checkAcyclicIfaceTypes name tys =
     when (any hasCyclicSynonym tys) $
       failIfM (text "Cyclic type synonym in interface:" <+> name)
+
+-- | Consult the binding in scope and its finite-value evidence.
+checkIfaceLogicalIndex :: SDoc -> Type -> Type -> IfL ()
+checkIfaceLogicalIndex context domain arg = do
+    lcl <- getLclEnv
+    let bound v = case lookupFsEnv (if isTyVar v then if_tv_env lcl else if_id_env lcl)
+                                   (occNameFS (getOccName v)) of
+          Just actual -> actual == v && varType actual `eqType` varType v
+            && (if isTyVar actual then varTermMode actual == LogicalMode
+                else fromMaybe False (lookupVarEnv (if_logical_values lcl) actual))
+          Nothing -> False
+    unless (isFiniteLogicalIndex bound domain arg) $
+      failIfM (context <+> text "requires a finite constructor index:" <+> ppr arg)
 
 -- | Detect cyclic type synonym expansions using a visited 'NameSet'.
 hasCyclicSynonym :: Type -> Bool
@@ -2721,20 +2764,32 @@ tcIfaceCo = go
 
     go (IfaceReflCo t)           = Refl <$> tcIfaceType t
     go (IfaceGReflCo r t mco)    = GRefl r <$> tcIfaceType t <*> go_mco mco
-    go (IfaceFunCo r ma w c1 c2) = mkFunCoNoFTF r <$> go ma <*> go w <*> go c1 <*> go c2
+    go (IfaceFunCo ProgrammaticMode r ma w c1 c2)
+      = mkFunCoNoFTF r <$> go ma <*> go w <*> go c1 <*> go c2
+    go (IfaceFunCo LogicalMode r ma w c1 c2) = do
+      arg <- go c1
+      res <- go c2
+      let Pair a1 a2 = coercionKind arg
+          Pair b1 b2 = coercionKind res
+      unless (chooseFunTyFlag a1 b1 == FTF_T_T && chooseFunTyFlag a2 b2 == FTF_T_T
+              && isNativeClosedIndexType a1 && isNativeClosedIndexType a2) $
+        failIfM (text "Invalid logical function coercion in interface")
+      mkFunCo r FTF_Logical <$> go ma <*> go w <*> pure arg <*> pure res
     go (IfaceDepFunCo visL visR bndr@(_, name, _) domain body)
-      = do { domain' <- go_mco domain
+      = do { unless (depFunTermMode visL == depFunTermMode visR) $
+               failIfM (text "Retained interface coercion changes the argument termination mode:" <+> ppr name)
+           ; domain' <- go_mco domain
            ; case domain' of
                MRefl -> pure ()
                MCo delta -> unless (coercionRole delta == Nominal) $
                  failIfM (text "Invalid retained domain coercion in interface for:" <+> ppr name
                           $$ text "Expected nominal evidence." $$ ppr delta)
-           ; bindIfaceId bndr $ \ bndr' ->
+           ; bindIfaceIdWith (setVarTermMode (depFunTermMode visL)) bndr $ \bndr' ->
         do { body' <- go body
            ; unless (coercionRole body' /= Nominal || visL `eqDepFunVis` visR) $
                failIfM (text "Invalid retained function coercion in interface for:" <+> ppr name
                         $$ text "Nominal evidence requires identical visibilities.")
-           ; return (DepFunCo visL visR bndr' domain' body') } }
+           ; return (mkDepFunCoWithVis visL visR bndr' domain' body') } }
     go (IfaceTermAppCo {})
       = failIfM (text "Opaque runtime call congruence interfaces are not implemented.")
     go (IfaceTyConAppCo r tc cs)
@@ -2748,16 +2803,28 @@ tcIfaceCo = go
            ; return (TyConAppCo r tc' cs') }
     go (IfaceAppCo c1 c2)        = mkAppCo <$> go c1 <*> go c2
     go (IfaceForAllCo tcv visL visR ma k co)
-      = do { ma' <- go ma
+      = do { let left_vis = ifaceForAllTyFlag visL
+                 right_vis = ifaceForAllTyFlag visR
+                 mode = forAllTermMode left_vis
+           ; unless (mode == forAllTermMode right_vis) $
+               failIfM (text "Forall interface coercion changes the argument termination mode:" <+> ppr tcv)
+           ; ma' <- go ma
            ; unless (coercionRole ma' == Nominal) $
                failIfM (text "Invalid forall matchability coercion in interface:"
                         $$ text "Expected a nominal coercion." $$ ppr ma')
            ; checkIfaceForAllMatchability (coercionLKind ma')
            ; checkIfaceForAllMatchability (coercionRKind ma')
            ; k' <- go_mco k
-           ; bindIfaceBndr tcv $ \ tv' ->
+           ; when (mode == LogicalMode) $
+               case k' of
+                 MRefl -> pure ()
+                 MCo kind_co -> unless (isNativeClosedIndexType (coercionRKind kind_co)) $
+                   failIfM (text "Logical forall requires a closed structural kind:" <+> ppr tcv)
+           ; bindIfaceErasedBndr mode tcv $ \tv' ->
         do { co' <- go co
-           ; return (ForAllCo { fco_tcv = tv', fco_visL = ifaceForAllTyFlag visL, fco_visR = ifaceForAllTyFlag visR
+           ; when (coercionRole co' == Nominal && not (left_vis `eqForAllVis` right_vis)) $
+               failIfM (text "Nominal forall interface coercion has different visibilities:" <+> ppr tcv)
+           ; return (ForAllCo { fco_tcv = tv', fco_visL = left_vis, fco_visR = right_vis
                               , fco_ma = ma', fco_kind = k', fco_body = co' }) } }
     go (IfaceCoVarCo n)           = CoVarCo <$> go_var n
     go (IfaceUnivCo p r t1 t2 ds) =
@@ -2775,8 +2842,11 @@ tcIfaceCo = go
     go (IfaceSymCo c)            = SymCo    <$> go c
     go (IfaceTransCo c1 c2)      = TransCo  <$> go c1
                                             <*> go c2
-    go (IfaceInstCo c1 t2)       = InstCo   <$> go c1
-                                            <*> go t2
+    go (IfaceInstCo c1 c2) = do
+      fun <- go c1
+      arg <- go c2
+      checkIfaceLogicalInstCo fun arg
+      return (InstCo fun arg)
     go (IfaceSelCo d c)          = do { c' <- go c
                                       ; return $ mkSelCo d c' }
     go (IfaceLRCo lr c)          = mkLRCo lr <$> go c
@@ -2803,6 +2873,45 @@ tcIfaceCo = go
 
     go_var :: IfLclName -> IfL CoVar
     go_var = tcIfaceLclId
+
+-- | Validate an imported application of a logical forall coercion.
+checkIfaceLogicalInstCo :: Coercion -> Coercion -> IfL ()
+checkIfaceLogicalInstCo ForAllCo { fco_visL = left, fco_visR = right } _
+  | forAllTermMode left == ProgrammaticMode
+  , forAllTermMode right == ProgrammaticMode
+  = pure ()
+checkIfaceLogicalInstCo fun arg
+  | logical left || logical right
+  = case (left, right) of
+      (Just (_, Bndr l _, _), Just (_, Bndr r _, _))
+        | isTyVar l, isTyVar r, coercionRole arg == Nominal -> do
+            let Pair arg_l arg_r = coercionKind arg
+                kind_l = varType l
+                kind_r = varType r
+            checkAcyclicIfaceTypes context [kind_l, kind_r, arg_l, arg_r]
+            unless (typeKind arg_l `eqType` kind_l && typeKind arg_r `eqType` kind_r) $
+              failIfM (text "Kind mismatch in" <+> context)
+            when (logical left) (checkIfaceLogicalIndex context kind_l arg_l)
+            when (logical right) (checkIfaceLogicalIndex context kind_r arg_r)
+      _ -> failIfM (text "Expected two forall type-variable endpoints and a nominal argument in" <+> context)
+  | otherwise = pure ()
+  where
+    Pair lhs rhs = coercionKind fun
+    left = splitForAllForAllTyBinder_maybe lhs
+    right = splitForAllForAllTyBinder_maybe rhs
+    context = text "Logical InstCo in interface"
+    logical (Just (_, Bndr _ vis, _)) = forAllTermMode vis == LogicalMode
+    logical Nothing = False
+
+{- Note [Logical interface coercion arguments]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A logical forall ranges over finite indices. Its coercion application needs
+one check for each logical endpoint. The argument can relate different types
+and the two domain kinds can differ. Check the original lexical binding for
+each index, as for a type application to a logical callback. Run these checks
+when reading the interface, even when Core Lint is off. Leave ordinary
+forall applications on the existing path.
+-}
 
 {-
 ************************************************************************
@@ -2855,12 +2964,14 @@ tcIfaceExpr (IfaceTuple sort args)
   where
     arity = length args
 
-tcIfaceExpr (IfaceLam (bndr, os) body)
-  = bindIfaceBndr bndr $ \bndr' ->
-    Lam (tcIfaceOneShot os bndr') <$> tcIfaceExpr body
+tcIfaceExpr (IfaceLam (bndr, os, mode) body) =
+  case (mode, bndr) of
+    (ProgrammaticMode, _) -> bindIfaceBndr bndr decode
+    (LogicalMode, IfaceIdBndr b) -> bindIfaceIdWith (setVarTermMode mode) b decode
+    (LogicalMode, IfaceTvBndr _) -> bindIfaceErasedBndr mode bndr decode
   where
-    tcIfaceOneShot IfaceOneShot b = setOneShotLambda b
-    tcIfaceOneShot _            b = b
+    decode v = Lam (case os of IfaceOneShot -> setOneShotLambda v; IfaceNoOneShot -> v)
+                 <$> tcIfaceExpr body
 
 tcIfaceExpr (IfacePack schema witness payload)
   = do { schema' <- tcIfaceType schema
@@ -3040,7 +3151,14 @@ tcIfaceExpr (IfaceCase scrut case_bndr alts)  = do
                 --     look through non-rec newtypes to find the tycon that
                 --     corresponds to the datacon in this case alternative
 
-    extendIfaceIdEnv [case_bndr'] $ do
+    lcl <- getLclEnv
+    let extend_case_bndr
+          | if_track_logical lcl =
+              let finite = isFiniteLogicalArgumentIn (if_logical_values lcl) scrut'
+                        && isNativeClosedIndexType (idType case_bndr')
+              in withIfaceLogicalValue case_bndr' finite
+          | otherwise = id
+    extend_case_bndr $ extendIfaceIdEnv [case_bndr'] $ do
      alts' <- mapM (tcIfaceAlt scrut' scrut_index case_bndr' tc_app) resolved
      result_ty <- if native
        then do
@@ -3063,7 +3181,10 @@ tcIfaceExpr (IfaceLet (IfaceNonRec (IfLetBndr fs ty info ji) rhs) body)
         ; let id = mkLocalIdWithInfo name ManyTy ty' id_info
                      `asJoinId_maybe` ji
         ; rhs' <- tcIfaceExpr rhs
-        ; body' <- extendIfaceIdEnv [id] (tcIfaceExpr body)
+        ; lcl <- getLclEnv
+        ; body' <- (if if_track_logical lcl
+                    then withIfaceLogicalValue id (isFiniteLogicalArgumentIn (if_logical_values lcl) rhs')
+                    else \m -> m) $ extendIfaceIdEnv [id] (tcIfaceExpr body)
         ; return (Let (NonRec id rhs') body') }
 
 tcIfaceExpr (IfaceLet (IfaceRec pairs) body)
@@ -3361,7 +3482,7 @@ tcIfaceAlt scrut scrut_index case_bndr (tycon, inst_tys) (DataAlt con, names, rh
                  do { fresh <- newIfaceName (mkVarOccFS (ifLclNameFS proof_name))
                     ; let cv = mkCoVar fresh (mkNomEqPred index constructor)
                     ; rhs' <- extendIfaceEnvs exs $
-                              extendIfaceIdEnv (fields ++ [cv]) (tcIfaceExpr rhs)
+                              extendIfaceIdEnv (fields ++ [cv]) (decode_fields fields)
                     ; return (Alt (DataAlt con) (ordinary ++ [cv]) rhs') }
            _ -> failIfM (text "Invalid indexed constructor proof endpoint:"
                          <+> ppr con <+> ppr (exprType scrut)) }
@@ -3394,7 +3515,7 @@ tcIfaceAlt scrut scrut_index case_bndr (tycon, inst_tys) (DataAlt con, names, rh
        ; fresh <- newIfaceName (mkVarOccFS (ifLclNameFS proof_name))
        ; let cv = mkCoVar fresh (mkNomEqPred (mkTyConApp fam (tys ++ [index])) (TermVarTy witness))
              binders = fields ++ [cv]
-       ; rhs' <- extendIfaceIdEnv binders (tcIfaceExpr rhs)
+       ; rhs' <- extendIfaceIdEnv binders (decode_fields fields)
        ; return (Alt (DataAlt con) binders rhs') }
   | isNativeIndexDataAlt con names
   = do { (field_names, proof_name) <- case splitAt (dataConRepArity con) names of
@@ -3415,7 +3536,7 @@ tcIfaceAlt scrut scrut_index case_bndr (tycon, inst_tys) (DataAlt con, names, rh
        ; fresh <- newIfaceName (mkVarOccFS (ifLclNameFS proof_name))
        ; let cv = mkCoVar fresh (mkNomEqPred index (mkPromotedDataConApp con (tys ++ indices)))
              binders = fields ++ [cv]
-       ; rhs' <- extendIfaceIdEnv binders (tcIfaceExpr rhs)
+       ; rhs' <- extendIfaceIdEnv binders (decode_fields fields)
        ; return (Alt (DataAlt con) binders rhs') }
   | otherwise
   = do { when (debugIsOn && not (con `elem` tyConDataCons tycon))
@@ -3426,10 +3547,21 @@ tcIfaceAlt scrut scrut_index case_bndr (tycon, inst_tys) (DataAlt con, names, rh
        -- A telescope type binder is among the field binders.
        -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
        ; let (late_tvs, ids) = partition isTyVar arg_ids
-       ; rhs' <- extendIfaceEnvs (ex_tvs ++ late_tvs) $ extendIfaceIdEnv ids $ tcIfaceExpr rhs
+       ; rhs' <- extendIfaceEnvs (ex_tvs ++ late_tvs) $ extendIfaceIdEnv ids $ decode_fields ids
        ; return (Alt (DataAlt con) (ex_tvs ++ arg_ids) rhs') }
   where
     mult = idMult case_bndr
+    decode_fields fields = do
+      lcl <- getLclEnv
+      let finite_parent = if_track_logical lcl
+                       && fromMaybe False (lookupVarEnv (if_logical_values lcl) case_bndr)
+                       && dataConTyCon con == tycon
+      if not finite_parent
+        then tcIfaceExpr rhs
+        else
+          let add field = withIfaceLogicalValue field
+                            (isNativeClosedIndexType (varType field))
+          in foldr add (tcIfaceExpr rhs) fields
 
 -- | Check the payload against the capabilities advertised by its wire tag.
 matchesIndexedConShape :: IfaceIndexedConShape -> CoreExpr -> Bool
@@ -4004,13 +4136,30 @@ tcIfaceImplicit n = do
 -}
 
 bindIfaceId :: IfaceIdBndr -> (Id -> IfL a) -> IfL a
-bindIfaceId (w, fs, ty) thing_inside
+bindIfaceId = bindIfaceIdWith id
+
+-- | Install the final binding in the environment used to decode its scope.
+bindIfaceIdWith :: (Id -> Id) -> IfaceIdBndr -> (Id -> IfL a) -> IfL a
+bindIfaceIdWith prepare (w, fs, ty) thing_inside
   = do  { name <- newIfaceName (mkVarOccFS (ifLclNameFS fs))
         ; ty' <- tcIfaceType ty
         ; w' <- tcIfaceType w
-        ; let id = mkLocalIdOrCoVar name w' ty'
+        ; let id = prepare (mkLocalIdOrCoVar name w' ty')
+        ; when (varTermMode id == LogicalMode) $
+            unless (isNonCoVarId id && isNativeClosedIndexType ty') $
+              failIfM (text "Logical binder requires a closed structural value domain:" <+> ppr id)
           -- We should not have "OrCoVar" here, this is a bug (#17545)
-        ; extendIfaceIdEnv [id] (thing_inside id) }
+        ; let inside = extendIfaceIdEnv [id] (thing_inside id)
+        ; if varTermMode id == LogicalMode then withIfaceLogicalValue id True inside else inside }
+
+-- | Keep lexical value evidence while decoding an unfolding. Case fields
+-- derive it from a finite parent. A nonrecursive RHS uses the outer scope.
+-- See Note [Finite values in Core Lint] in GHC.Core.Lint.
+withIfaceLogicalValue :: Id -> Bool -> IfL a -> IfL a
+withIfaceLogicalValue v finite inside
+  | isNonCoVarId v, not (isJoinId v) = updLclEnv (\lcl -> lcl
+      { if_logical_values = extendVarEnv (if_logical_values lcl) v finite }) inside
+  | otherwise = inside
 
 bindIfaceIds :: [IfaceIdBndr] -> ([Id] -> IfL a) -> IfL a
 bindIfaceIds [] thing_inside = thing_inside []
@@ -4024,6 +4173,18 @@ bindIfaceBndr (IfaceIdBndr bndr) thing_inside
   = bindIfaceId bndr thing_inside
 bindIfaceBndr (IfaceTvBndr bndr) thing_inside
   = bindIfaceTyVar bndr thing_inside
+
+-- | Load the mode before decoding the body of an erased binder.
+bindIfaceErasedBndr :: TerminationMode -> IfaceBndr -> (TyCoVar -> IfL a) -> IfL a
+bindIfaceErasedBndr ProgrammaticMode bndr thing_inside =
+  bindIfaceBndr bndr thing_inside
+bindIfaceErasedBndr LogicalMode (IfaceTvBndr bndr) thing_inside =
+  bindIfaceTyVarWith (setVarTermMode LogicalMode) bndr $ \tv -> do
+    unless (isNativeClosedIndexType (tyVarKind tv)) $
+      failIfM (text "Logical forall requires a closed structural kind:" <+> ppr tv)
+    thing_inside tv
+bindIfaceErasedBndr LogicalMode (IfaceIdBndr bndr) _ =
+  failIfM (text "Logical forall requires a type-variable binder:" <+> ppr (ifaceBndrName (IfaceIdBndr bndr)))
 
 bindIfaceBndrs :: [IfaceBndr] -> ([CoreBndr] -> IfL a) -> IfL a
 bindIfaceBndrs []     thing_inside = thing_inside []
@@ -4047,9 +4208,12 @@ bindIfaceForAllBndr (Bndr (IfaceIdBndr tv) vis) thing_inside
   = bindIfaceId tv $ \tv' -> thing_inside tv' vis
 
 bindIfaceTyVar :: IfaceTvBndr -> (TyVar -> IfL a) -> IfL a
-bindIfaceTyVar (occ,kind) thing_inside
+bindIfaceTyVar = bindIfaceTyVarWith id
+
+bindIfaceTyVarWith :: (TyVar -> TyVar) -> IfaceTvBndr -> (TyVar -> IfL a) -> IfL a
+bindIfaceTyVarWith prepare (occ,kind) thing_inside
   = do  { name <- newIfaceName (mkTyVarOccFS (ifLclNameFS occ))
-        ; tyvar <- mk_iface_tyvar name kind
+        ; tyvar <- prepare <$> mk_iface_tyvar name kind
         ; extendIfaceTyVarEnv [tyvar] (thing_inside tyvar) }
 
 bindIfaceTyVars :: [IfaceTvBndr] -> ([TyVar] -> IfL a) -> IfL a

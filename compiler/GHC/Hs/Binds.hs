@@ -765,6 +765,7 @@ type instance XSCCFunSig        (GhcPass p) = ((EpaLocation, EpToken "#-}"), Sou
 type instance XTerminatingSig   (GhcPass p) = ((EpaLocation, EpToken "#-}"), SourceText)
 type instance XTotalSig         (GhcPass p) = ((EpaLocation, EpToken "#-}"), SourceText)
 type instance XPartialSig       (GhcPass p) = ((EpaLocation, EpToken "#-}"), SourceText)
+type instance XCoinductiveSig   (GhcPass p) = ((EpaLocation, EpToken "#-}"), SourceText)
 type instance XTrustedSig       (GhcPass p) = ((EpaLocation, EpToken "#-}"), SourceText)
 type instance XCompleteMatchSig (GhcPass p) = ((EpaLocation, Maybe TokDcolon, EpToken "#-}"), SourceText)
 
@@ -950,6 +951,13 @@ ppr_sig (PartialSig (_, src) fn)
           GhcPs -> ppr fn
           GhcRn -> ppr fn
           GhcTc -> ppr fn
+ppr_sig (CoinductiveSig (_, src) tc)
+  = pragSrcBrackets src "{-# COINDUCTIVE" ppr_tc
+      where
+        ppr_tc = case ghcPass @p of
+          GhcPs -> ppr tc
+          GhcRn -> ppr tc
+          GhcTc -> ppr tc
 ppr_sig (TrustedSig (_, src) fn)
   = pragSrcBrackets src "{-# TRUSTED" ppr_fn
       where
@@ -997,6 +1005,7 @@ hsSigDoc (SCCFunSig {})         = text "SCC pragma"
 hsSigDoc (TerminatingSig {})    = text "TERMINATING pragma"
 hsSigDoc (TotalSig {})          = text "TOTAL pragma"
 hsSigDoc (PartialSig {})        = text "PARTIAL pragma"
+hsSigDoc (CoinductiveSig {})    = text "COINDUCTIVE pragma"
 hsSigDoc (TrustedSig {})        = text "TRUSTED pragma"
 hsSigDoc (CompleteMatchSig {})  = text "COMPLETE pragma"
 hsSigDoc (XSig _)               = case ghcPass @p of
@@ -1083,8 +1092,8 @@ type instance XCRuleBndrs   GhcRn = NoExtField
 type instance XCRuleBndrs   GhcTc = [Var]   -- Binders of the rule, not
                                             -- necessarily in dependency order
 
-type instance XRuleBndrSig  (GhcPass _) = AnnTyVarBndr
-type instance XCRuleBndr    (GhcPass _) = AnnTyVarBndr
+type instance XRuleBndrSig  (GhcPass p) = AnnTyVarBndr p
+type instance XCRuleBndr    (GhcPass p) = AnnTyVarBndr p
 type instance XXRuleBndr    (GhcPass _) = DataConCantHappen
 
 instance (OutputableBndrId p) => Outputable (RuleBndrs (GhcPass p)) where

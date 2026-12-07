@@ -554,6 +554,7 @@ rnIfaceDecl = \case
     , ifIdInfo    = info0
     , ifIdSourceProofRules = deps0
     , ifIdTotality = tot0
+    , ifIdLogicalResult = lr
     } -> do
     name <-
       case details0 of
@@ -578,6 +579,7 @@ rnIfaceDecl = \case
         , ifIdInfo    = info
         , ifIdSourceProofRules = deps
         , ifIdTotality = tot
+        , ifIdLogicalResult = lr
         }
   IfaceData
     { ifName       = name0
@@ -591,6 +593,8 @@ rnIfaceDecl = \case
     , ifCons       = cons0
     , ifGadtSyntax = gadt
     , ifParent     = parent0
+    , ifFixpoint   = fixpoint
+    , ifSizeVariances = size_vars
     , ifAssumedTrusted = assumed_trusted
     } -> do
     name     <- rnIfaceGlobal name0
@@ -613,6 +617,8 @@ rnIfaceDecl = \case
         , ifCons       = cons
         , ifGadtSyntax = gadt
         , ifParent     = parent
+        , ifFixpoint   = fixpoint
+        , ifSizeVariances = size_vars
         , ifAssumedTrusted = assumed_trusted
         }
   IfaceSynonym
@@ -649,6 +655,7 @@ rnIfaceDecl = \case
     , ifFamFlav = fam_flav0
     , ifResVar  = res_var
     , ifFamInj  = inj
+    , ifFamLogicalResult = lr
     } -> do
       name        <- rnIfaceGlobal name0
       binders     <- mapM rnIfaceTyConBinder binders0
@@ -665,6 +672,7 @@ rnIfaceDecl = \case
           , ifFamFlav = fam_flav
           , ifResVar  = res_var
           , ifFamInj  = inj
+          , ifFamLogicalResult = lr
           }
   IfaceClass
     { ifName    = name0
@@ -988,7 +996,9 @@ rnIfaceLetBndr (IfLetBndr fs ty info jpi)
     = IfLetBndr fs <$> rnIfaceType ty <*> rnIfaceIdInfo info <*> pure jpi
 
 rnIfaceLamBndr :: Rename IfaceLamBndr
-rnIfaceLamBndr (bndr, oneshot) = (,) <$> rnIfaceBndr bndr <*> pure oneshot
+rnIfaceLamBndr (bndr, oneshot, mode) = do
+    bndr' <- rnIfaceBndr bndr
+    pure (bndr', oneshot, mode)
 
 rnIfaceMCo :: Rename IfaceMCoercion
 rnIfaceMCo IfaceMRefl    = pure IfaceMRefl
@@ -997,7 +1007,7 @@ rnIfaceMCo (IfaceMCo co) = IfaceMCo <$> rnIfaceCo co
 rnIfaceCo :: Rename IfaceCoercion
 rnIfaceCo (IfaceReflCo ty)              = IfaceReflCo <$> rnIfaceType ty
 rnIfaceCo (IfaceGReflCo role ty mco)    = IfaceGReflCo role <$> rnIfaceType ty <*> rnIfaceMCo mco
-rnIfaceCo (IfaceFunCo role ma w co1 co2) = IfaceFunCo role <$> rnIfaceCo ma <*> rnIfaceCo w <*> rnIfaceCo co1 <*> rnIfaceCo co2
+rnIfaceCo (IfaceFunCo mode role ma w co1 co2) = IfaceFunCo mode role <$> rnIfaceCo ma <*> rnIfaceCo w <*> rnIfaceCo co1 <*> rnIfaceCo co2
 rnIfaceCo (IfaceTermAppCo fun co) = IfaceTermAppCo fun <$> rnIfaceCo co
 rnIfaceCo (IfaceDepFunCo visL visR bndr domain co)
     = IfaceDepFunCo visL visR <$> rnIfaceIdBndr bndr <*> rnIfaceMCo domain <*> rnIfaceCo co
@@ -1068,6 +1078,7 @@ rnTotalityInfo = \case
     rnField f@(DFunParamField _ _)   = pure f
 
     rnVerdict (VerdictTotal p) = pure (VerdictTotal p)
+    rnVerdict (VerdictProductive p) = pure (VerdictProductive p)
     rnVerdict (VerdictTotalAssuming ta) = VerdictTotalAssuming <$> rnAssumptions ta
     rnVerdict (VerdictTotalPendingBoot p ta bs) =
       VerdictTotalPendingBoot p <$> rnAssumptions ta <*> traverse rnIfaceGlobal bs

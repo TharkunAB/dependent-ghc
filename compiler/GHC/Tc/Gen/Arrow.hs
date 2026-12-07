@@ -44,6 +44,7 @@ import GHC.Types.Id( mkLocalId, idType, idName )
 import GHC.Types.Name.Reader (WithUserRdr(..))
 import GHC.Types.Name( KnownOcc )
 import GHC.Types.Name.Occurrence( OccEnv, mkOccEnv, lookupOccEnv )
+import GHC.Types.Var (TerminationMode(ProgrammaticMode))
 import GHC.Types.Var.Set
 import GHC.Types.SrcLoc
 
@@ -361,7 +362,7 @@ tcCmdMatchLambda env ctxt arity
     -- Check the patterns, and the GRHSs inside
     tc_match arg_tys cmd_stk' (L mtch_loc (Match { m_pats = L l pats, m_grhss = grhss }))
       = do { (pats', grhss') <- setSrcSpanA mtch_loc           $
-                                tcMatchPats match_ctxt pats (map ExpFunPatTy arg_tys) $
+                                tcMatchPats match_ctxt pats (map (ExpFunPatTy ProgrammaticMode) arg_tys) $
                                 tc_grhss grhss cmd_stk' (mkCheckExpType res_ty)
 
            ; return $ L mtch_loc (Match { m_ext = noExtField

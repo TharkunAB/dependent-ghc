@@ -2736,8 +2736,8 @@ maybeSaturate fn expr n_args unsat_ticks
 
   where
     must_eta_expand
-      =  (hasNoBinding fn && fn_arity > n_args)
-            -- hasNoBinding functions must be saturated
+      =  ((hasNoBinding fn || isSizeLoweredPrimIdKey (getUnique fn)) && fn_arity > n_args)
+            -- hasNoBinding and CoreToStg-lowered size primitives must be saturated
       || (mark_arity > n_args)
             -- CBV functions must be CBV-saturated
 

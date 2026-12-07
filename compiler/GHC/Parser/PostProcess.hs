@@ -1099,7 +1099,7 @@ checkTyVars pp_what equals_or_where tc tparms
                 an = (reverse ops) ++ cps
               in
                 return (L (widenLocatedAnL (l Semi.<> annt) (for_widening bvis:an))
-                       (HsTvb (AnnTyVarBndr (reverse ops) cps ann tok_dc) bvis bvar bkind))
+                       (HsTvb (AnnTyVarBndr (reverse ops) cps ann tok_dc []) bvis bvar bkind))
     chk ops cps bvis (L l t)
         | Just (ann, bvar) <- match_bndr_var t
             = let
@@ -1107,7 +1107,7 @@ checkTyVars pp_what equals_or_where tc tparms
                 an = (reverse ops) ++ cps
               in
                 return (L (widenLocatedAnL l (for_widening bvis:an))
-                                     (HsTvb (AnnTyVarBndr (reverse ops) cps ann noAnn) bvis bvar bkind))
+                                     (HsTvb (AnnTyVarBndr (reverse ops) cps ann noAnn []) bvis bvar bkind))
     chk _ _ _ t@(L loc _)
         = addFatalError $ mkPlainErrorMsgEnvelope (locA loc) $
             (PsErrUnexpectedTypeInDecl t pp_what (unLoc tc) tparms equals_or_where)
@@ -1138,7 +1138,7 @@ checkDatatypeContext (Just c)
                                        (PsErrIllegalDataTypeContext c)
 
 type LRuleTyTmVar = LocatedAn NoEpAnns RuleTyTmVar
-data RuleTyTmVar = RuleTyTmVar AnnTyVarBndr (LocatedN RdrName) (Maybe (LHsType GhcPs))
+data RuleTyTmVar = RuleTyTmVar (AnnTyVarBndr 'Parsed) (LocatedN RdrName) (Maybe (LHsType GhcPs))
 -- ^ Essentially a wrapper for a @RuleBndr GhcPs@
 
 ruleBndrsOrDef :: Maybe (RuleBndrs GhcPs) -> RuleBndrs GhcPs
@@ -4119,6 +4119,7 @@ addModifiersToDecl (L lMods mods') semis (L (EpAnn lDecl anns1 cs1) topDecl) = d
       TerminatingSig{}   -> forbidden decl
       TotalSig{}         -> forbidden decl
       PartialSig{}       -> forbidden decl
+      CoinductiveSig{}   -> forbidden decl
       TrustedSig{}       -> forbidden decl
       CompleteMatchSig{} -> forbidden decl
     DefD x d@(DefaultDecl{defd_modifiers = mods'}) ->

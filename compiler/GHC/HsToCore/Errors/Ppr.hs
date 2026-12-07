@@ -180,6 +180,8 @@ instance Diagnostic DsMessage where
                -> mkMsg "TOTAL pragmas" empty
              ThPartialPragmas
                -> mkMsg "PARTIAL pragmas" empty
+             ThCoinductivePragmas
+               -> mkMsg "COINDUCTIVE pragmas" empty
              ThTrustedPragmas
                -> mkMsg "TRUSTED pragmas" empty
              ThNoUserInline
@@ -219,6 +221,8 @@ instance Diagnostic DsMessage where
                -> mkMsg "Non-linear fields in data constructors" empty
              ThDataConVisibleForall
                -> mkMsg "Visible forall in data constructors" empty
+             ThErasedBinderModifier
+               -> mkMsg "Modifiers on erased forall binders" empty
              ThUnclassifiedArrowModifier (L _ modifier)
                -> mkMsg "A modifier of unknown kind" $
                     text "Add a Multiplicity or Matchability kind annotation to" <+> pprHsModifier modifier

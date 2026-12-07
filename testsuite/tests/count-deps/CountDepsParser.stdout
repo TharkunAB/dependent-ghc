@@ -9,6 +9,7 @@ GHC.Builtin.PrimOps.Ids
 GHC.Builtin.Uniques
 GHC.Builtin.WiredIn.Ids
 GHC.Builtin.WiredIn.Prim
+GHC.Builtin.WiredIn.Size
 GHC.Builtin.WiredIn.TypeLits
 GHC.Builtin.WiredIn.Types
 GHC.Builtin.WiredIn.Types.Box
@@ -41,6 +42,7 @@ GHC.Core.Opt.ConstantFold
 GHC.Core.Opt.OccurAnal
 GHC.Core.Opt.Range
 GHC.Core.PatSyn
+GHC.Core.Positivity
 GHC.Core.Ppr
 GHC.Core.Predicate
 GHC.Core.Reduction
@@ -48,8 +50,10 @@ GHC.Core.RoughMap
 GHC.Core.Rules.Config
 GHC.Core.Seq
 GHC.Core.SimpleOpt
+GHC.Core.Size
 GHC.Core.Stats
 GHC.Core.Subst
+GHC.Core.Termination
 GHC.Core.TyCo.Compare
 GHC.Core.TyCo.FVs
 GHC.Core.TyCo.Make

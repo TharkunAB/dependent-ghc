@@ -1095,6 +1095,7 @@ rep_sig (L loc (SCCFunSig _ nm str)) = rep_sccFun nm str (locA loc)
 rep_sig (L _   (TerminatingSig {}))  = notHandled ThTerminatingPragmas
 rep_sig (L _   (TotalSig {}))        = notHandled ThTotalPragmas
 rep_sig (L _   (PartialSig {}))      = notHandled ThPartialPragmas
+rep_sig (L _   (CoinductiveSig {}))  = notHandled ThCoinductivePragmas
 rep_sig (L _   (TrustedSig {}))      = notHandled ThTrustedPragmas
 rep_sig (L loc (CompleteMatchSig _ cls mty))
   = rep_complete_sig cls mty (locA loc)
@@ -1516,6 +1517,9 @@ addTyVarBinds fresh_or_reuse exp_tvs imp_tvs thing_inside
 -- | Represent a type variable binder
 repTyVarBndr :: RepTV flag flag'
              => LHsTyVarBndr flag GhcRn -> MetaM (Core (M (TH.TyVarBndr flag')))
+repTyVarBndr (L _ (HsTvb ann _ _ _))
+  | L loc _ : _ <- atv_modifiers ann =
+      notHandledL (locA loc) ThErasedBinderModifier
 repTyVarBndr (L _ (HsTvb _ fl bvar bkind)) = do
   nm' <- repHsBndrVar bvar
   case bkind of
@@ -1868,7 +1872,7 @@ repRetainedTelescope tyki vis
       | otherwise = Just SpecifiedSpec
 repRetainedTelescope _ vis bndrs body =
   notHandled $ ThExoticFormOfType $ HsForEachTy
-    (noAnn, case vis of { DepFunVisible -> Left noAnn; DepFunInvisible -> Right noAnn })
+    (noAnn, if isInvisibleDepFunFlag vis then Right noAnn else Left noAnn)
     bndrs body
 
 -- | Allocate a fresh term name after quoting its domain.

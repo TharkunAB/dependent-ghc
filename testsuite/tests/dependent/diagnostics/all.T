@@ -7,6 +7,9 @@ test('PartialFamilyArityAfterErasure', req_th, compile_fail, [''])
 test('PartialFamilyArityWithSplice', req_th, compile_fail, [''])
 test('PatSynMatchableArrow', normal, compile_fail, [''])
 test('RetainedQuantificationInKind', normal, compile_fail, [''])
+test('SystemDETerminationDiagnostics',
+     [only_ways(['normal']), extra_files(['SystemDETerminationDiagnostics.sh'])],
+     run_command, ['bash SystemDETerminationDiagnostics.sh "{compiler}" "{libdir}"'])
 test('DependentArrowMatchability',
      [extra_files(['DependentArrowProvider.hs'])],
      multi_compile,

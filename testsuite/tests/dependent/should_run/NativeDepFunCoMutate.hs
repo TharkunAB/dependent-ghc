@@ -40,8 +40,8 @@ changeInfo mutation (HsUnfold loop (IfCoreUnfold src cache guidance (IfaceCast r
 changeInfo _ _ = Nothing
 
 changeCo mutation (IfaceSubCo body) = IfaceSubCo <$> changeCo mutation body
-changeCo mutation (IfaceFunCo role ma mult arg res) =
-    IfaceFunCo role ma mult arg <$> changeCo mutation res
+changeCo mutation (IfaceFunCo mode role ma mult arg res) =
+    IfaceFunCo mode role ma mult arg <$> changeCo mutation res
 changeCo mutation (IfaceDepFunCo left right binder@(_, name, _) domain body) =
     case domain of
         IfaceMRefl -> IfaceDepFunCo left right binder domain <$> changeCo mutation body

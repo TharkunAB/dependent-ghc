@@ -97,14 +97,14 @@ import GHC.Core.Type ( coreFullView, expandTypeSynonyms, isFamFreeTy, isManyTy, 
 import GHC.Core.Coercion ( CoercionR, MCoercion(MRefl, MCo), mkCoVarCo, mkCoCast, coercionType, isReflCo
                          , mkSymCo, mkSubCo, coercionKind, coercionLKind
                          , mkFunCo, mkFunResCo, mkHomoForAllCos
-                         , mkTransCo, mkNomReflCo, mkRepReflCo, mkDepFunCoWithVis )
+                         , mkTransCo, mkNomReflCo, mkRepReflCo, mkDepFunCo, mkDepFunCoWithVis )
 import GHC.Core.TyCo.FVs ( tyCoVarsOfCoList )
 import GHC.Core.DataCon ( DataCon, dataConCannotMatch, dataConFieldLabels, dataConInStrictRetainedRecord
                         , dataConName, dataConSourceArity, dataConTyCon, dataConUnivTyVars, dataConWorkId
                         , dataConRepArgBinders, isNativeOpaquePlainCon
                         , isNativeIndexedRetainedCon, isVanillaDataCon )
 import GHC.Types.FieldLabel ( flSelector )
-import GHC.Types.Var ( setVarName, tyVarKind )
+import GHC.Types.Var ( TerminationMode(..), setVarName, setVarTermMode, tyVarKind, varTermMode )
 import GHC.Core.ConLike ( ConLike(RealDataCon) )
 import GHC.Core.Predicate ( getClassPredTys_maybe, getEqPredTys_maybe, mkNomEqPred )
 import GHC.Core.Reduction ( Reduction(..) )
@@ -237,10 +237,10 @@ tcFunBindMatches ctxt fun_name mult written_matches invis_pat_tys source_exp_ty
 -- | Expose leading implicit runtime binders and preserve their scope in the cast.
 exposeInvisibleRetained :: Type -> ([Id], CoercionR)
 exposeInvisibleRetained ty
-  | DepFunTy DepFunInvisible binder body <- coreFullView ty
+  | DepFunTy vis@(InvisibleDepFun mode _) binder body <- coreFullView ty
   = let (binders, co) = exposeInvisibleRetained body
     in ( binder : binders
-       , mkDepFunCoWithVis DepFunVisible DepFunInvisible binder MRefl co )
+       , mkDepFunCoWithVis (VisibleDepFun mode) vis binder MRefl co )
   | otherwise = ([], mkRepReflCo ty)
 
 -- | Align written @\@pat@ abstractions with 'SpecifiedSpec' invisible retained
@@ -301,7 +301,9 @@ tcFunMatchesWithImplicitPackages ctxt pat_tys exp_ty group
            ; if not (any (isJust . snd) plan)
              then tcExprMatchesWithWhereFrom id ctxt pat_tys exp_ty group
              else do
-               { args <- mapM new_arg [scaled | ExpFunPatTy scaled <- pat_tys]
+               { when (any isLogicalExpPatType pat_tys) $
+                   failWithTc (TcRnLogicalArrowRestriction LogicalArrowWrapper)
+               ; args <- mapM new_arg [scaled | ExpFunPatTy _ scaled <- pat_tys]
                ; body <- go result plan args [] []
                ; strict <- xoptM LangExt.Strict
                ; let arg_types = map (\arg -> Scaled (idMult arg) (idType arg)) args
@@ -313,7 +315,7 @@ tcFunMatchesWithImplicitPackages ctxt pat_tys exp_ty group
   | otherwise
   = tcExprMatchesWithWhereFrom id ctxt pat_tys exp_ty group
   where
-    is_pkg_arg (ExpFunPatTy (Scaled _ (Check ty))) = case coreFullView ty of
+    is_pkg_arg (ExpFunPatTy _ (Scaled _ (Check ty))) = case coreFullView ty of
       ExistsTy ImplicitExists _ _ -> pure True
       _ -> isJust <$> matchQualifiedPair ty
     is_pkg_arg _ = pure False
@@ -327,7 +329,7 @@ tcFunMatchesWithImplicitPackages ctxt pat_tys exp_ty group
       | otherwise
       = ((pat_ty, Nothing) :) <$> select rest columns
 
-    source_span (ExpFunPatTy (Scaled _ (Check ty))) pats = first_match ty pats
+    source_span (ExpFunPatTy _ (Scaled _ (Check ty))) pats = first_match ty pats
     source_span _ _ = pure Nothing
 
     first_match _ [] = pure Nothing
@@ -340,7 +342,7 @@ tcFunMatchesWithImplicitPackages ctxt pat_tys exp_ty group
     new_arg (Scaled mult ty) = do { ty' <- readExpType ty
                                  ; newSysLocalId (fsLit "package_arg") mult ty' }
 
-    go result ((ExpFunPatTy _, open):rest) (arg:args) checked_tys operands =
+    go result ((ExpFunPatTy _ _, open):rest) (arg:args) checked_tys operands =
       case open of
         Just (loc, open_qual) ->
           tcOpenImplicitPackageWith open_qual ManyTy loc (idType arg) (nlHsVar arg) result $ \payload ->
@@ -921,9 +923,9 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
 
     tc_retained_dispatched gadt_cols matches
       | arity == 1
-      , DepFunTy DepFunVisible binder _ <- coreFullView ty
-      , not (isNativeIndexId binder || isStrictRetainedRecordId binder)
-      , 0 `elem` gadt_cols
+      , DepFunTy (VisibleDepFun mode) binder _ <- coreFullView ty
+      , mode == LogicalMode ||
+        (not (isNativeIndexId binder || isStrictRetainedRecordId binder) && 0 `elem` gadt_cols)
       = do { (_, constructors) <- lookupMatchDataCons (varType binder)
            ; let names = mkNameSet (map dataConName constructors)
            ; case mg_alts matches of
@@ -934,12 +936,16 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
                          outer_pats = lead_invis ++ [pat]
                          scrutinee = L loc (HsVar noExtField (noLocA (noUserRdr name)))
                          outer = mkSimpleMatch (LamAlt LamSingle) (L loc outer_pats) scrutinee
-                         check_case _ result = do
-                           index <- tcLookupId name
-                           tcEmitBindingUsage (singleUsageUE index)
-                           cases <- tcIndexedCaseMatches index CaseAlt (Scaled (idMult index) (varType index))
-                                      (matches { mg_alts = L loc alternatives }) result
-                           return (L loc (HsCase CaseAlt (nlHsVar index) cases))
+                         case_group = matches { mg_alts = L loc alternatives }
+                         check_case _ result
+                           | mode == LogicalMode
+                           = tcBody (L loc (HsCase CaseAlt scrutinee case_group)) result
+                           | otherwise = do
+                               index <- tcLookupId name
+                               tcEmitBindingUsage (singleUsageUE index)
+                               cases <- tcIndexedCaseMatches index CaseAlt
+                                          (Scaled (idMult index) (varType index)) case_group result
+                               return (L loc (HsCase CaseAlt (nlHsVar index) cases))
                      tcRetainedVarMatches herald ctxt ty outer_pats $ \pat_tys rhs_ty _ _ ->
                        tcMatches mctxt check_case (invis_pat_tys ++ pat_tys) rhs_ty
                          (matches { mg_alts = L loc [outer] })
@@ -1252,7 +1258,7 @@ McBride & McKinna 2006):
 -- | Find a retained binder after ordinary arrows and erased foralls.
 hasRetainedFunTy :: Type -> Bool
 hasRetainedFunTy ty = case coreFullView ty of
-  DepFunTy DepFunVisible _ _ -> True
+  DepFunTy (VisibleDepFun _) _ _ -> True
   ForAllTy _ binder result
     | isInferredForAllTyFlag (binderFlag binder)
     , DepFunTy DepFunInvisible _ _ <- coreFullView result -> True
@@ -1481,7 +1487,8 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
           -- See Note [Nested retained constructor patterns].
           resolved_nms <- if dependent then pure resolved_nms0 else lookup_case_names
           constructors <- resolve_case_rows (Scaled idx_mult domain) (not application) True
-          motive_idx   <- newSysLocalId (occNameFS (getOccName index)) idx_mult domain
+          motive_idx   <- setVarTermMode (varTermMode index) <$>
+                          newSysLocalId (occNameFS (getOccName index)) idx_mult domain
           -- When the scrutinee domain needed zonking or family reduction,
           -- zonk the index metadata and dependent types so TermVarTy kinds
           -- match fam_co during motive substitution.
@@ -1786,6 +1793,17 @@ mentionsKindDependentTyVar :: Id -> Type -> Bool
 mentionsKindDependentTyVar index ty
   = any (\tv -> isTyVar tv && anyFreeVarsOfType (== index) (tyVarKind tv))
         (tyCoVarsOfTypeList ty)
+
+{- Note [Logical fields of a retained case]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A retained logical argument denotes a finite constructor tree. In a
+constructor alternative each field of that tree is finite. Make this
+premise available at occurrences of the actual pattern binders while
+checking the branch. A case on a programmatic argument supplies no such
+premise. The generated motive takes its scrutinee at the original mode,
+so Core Lint can derive the field facts from the enclosing case. For a
+single logical argument, constructor equations use the same case checker.
+-}
 
 {- Note [Kind-dependent variables of a dependent case]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -2213,7 +2231,7 @@ tcRetainedVarMatches herald ctxt initial_ty source_pats = go [] initial_ty initi
       = split_suffix acc ty pats RetainedResultWrapper thing_inside
     go acc ty [] thing_inside = finish acc (mkCheckExpType ty) Nothing thing_inside
     go acc ty (pat : pats) thing_inside
-      | DepFunTy DepFunVisible binder _ <- coreFullView ty
+      | DepFunTy (VisibleDepFun mode) binder _ <- coreFullView ty
       = setSrcSpanA (getLoc pat) $
         do { let extract_var (L _ (ParPat _ p))   = extract_var p
                  extract_var (L _ (BangPat _ p))  = extract_var p
@@ -2229,8 +2247,17 @@ tcRetainedVarMatches herald ctxt initial_ty source_pats = go [] initial_ty initi
                Just (Right (nm, extras)) -> pure (nm, extras)
                Just (Left ())            -> (, []) <$> newSysName (getOccName binder)
                Nothing -> failWithTc (TcRnRetainedQuantificationError RetainedVariablePattern)
-           ; let index = mkLocalId name (idMult binder) (varType binder)
-                 pat_ty = mkCheckExpFunPatTy (Scaled (idMult binder) (varType binder))
+           -- Keep the retained index checks here. 'tcLogicalPat' also
+           -- checks ordinary logical parameters, which can use a bang.
+           ; when (mode == LogicalMode) $
+               do { strict <- xoptM LangExt.Strict
+                  ; when strict $
+                      failWithTc (TcRnLogicalArrowRestriction LogicalArrowWrapper)
+                  ; case stripParPat pat of
+                      L _ BangPat{} -> failWithTc (TcRnLogicalArrowRestriction LogicalArrowBinder)
+                      _ -> pure () }
+           ; let index = setVarTermMode mode (mkLocalId name (idMult binder) (varType binder))
+                 pat_ty = ExpFunPatTy mode (Scaled (idMult binder) (mkCheckExpType (varType binder)))
                  extend_tv act = foldr (\al m ->
                    tcExtendIdEnv1 al index $
                    if isTyVarName al
@@ -2300,7 +2327,9 @@ tcRetainedVarMatches herald ctxt initial_ty source_pats = go [] initial_ty initi
 matchRetainedLambdaArrow :: ExpectedFunTyCtxt -> (VisArity, Type) -> Type
                          -> TcM (TcCoercionN, Scaled TcSigmaTypeFRR, TcSigmaType)
 matchRetainedLambdaArrow herald arity ty
-  = do { (arg_co, ma, arg_ty, rhs_ty) <- matchActualFunTy herald Nothing arity ty
+  = do { (arg_co, mode, ma, arg_ty, rhs_ty) <- matchActualFunTyWithMode herald Nothing arity ty
+       ; when (mode == LogicalMode) $
+           failWithTc (TcRnLogicalArrowRestriction LogicalArrowWrapper)
        ; unless (isReflCo arg_co) $
            failWithTc (TcRnRetainedQuantificationError RetainedResultWrapper)
        ; ma_co <- unifyType Nothing unmatchableDataConTy ma
@@ -2309,7 +2338,7 @@ matchRetainedLambdaArrow herald arity ty
 -- | Lift a result cast through a retained runtime binder.
 liftRetainedLambdaWrap :: Id -> HsWrapper -> HsWrapper
 liftRetainedLambdaWrap index (WpCast co) =
-  mkWpCastR (mkDepFunCoWithVis DepFunVisible DepFunVisible index MRefl co)
+  mkWpCastR (mkDepFunCo index co)
 liftRetainedLambdaWrap _ wrap = wrap
 
 -- | Build the cast for an ordinary runtime lambda and its result.
@@ -2909,7 +2938,7 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
     -- A nested entry has the column of its parent.
     has_nested row = let columns = [c | (c, _, _) <- row] in columns /= nub columns
 
-    argument_type (ExpFunPatTy ty)
+    argument_type (ExpFunPatTy _ ty)
       = do { Scaled mult t <- readScaledExpType ty
            ; unless (allow_linear || isManyTy mult) argument_error
            ; Scaled mult <$> liftZonkM (zonkTcType t) }
@@ -3139,7 +3168,14 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
                          | dataConInStrictRetainedRecord dc = inner_act
                          | otherwise = do
                              actual_fs <- mapM (\f -> lookup_lcl (idName f) f) fields
-                             tcWithSourceLetView idx_id (retainedConIndex (varType idx_id) dc actual_fs) inner_act
+                             -- See Note [Logical fields of a retained case].
+                             let with_fields
+                                   | varTermMode idx_id == LogicalMode
+                                   = tcExtendIdEnv2 [(idName f, setVarTermMode LogicalMode v)
+                                                    | (f,v) <- zip fields actual_fs]
+                                   | otherwise = id
+                             tcWithSourceLetView idx_id (retainedConIndex (varType idx_id) dc actual_fs) $
+                               with_fields inner_act
                    cap_prs <- fmap concat $ forM capture_aliases $ \(orig_nms, sh_nm) -> do
                      bndr <- tcLookupId sh_nm
                      pure [(nm, bndr) | nm <- orig_nms]
@@ -3603,7 +3639,7 @@ tcCaseMatches :: (AnnoBody body, Outputable (body GhcTc))
                 -- wrapper goes from MatchGroup's ty to expected ty
 
 tcCaseMatches ctxt tc_body (Scaled scrut_mult scrut_ty) matches res_ty
-  = tcMatches ctxt tc_body [ExpFunPatTy (Scaled scrut_mult (mkCheckExpType scrut_ty))] res_ty matches
+  = tcMatches ctxt tc_body [ExpFunPatTy ProgrammaticMode (Scaled scrut_mult (mkCheckExpType scrut_ty))] res_ty matches
 
 -- | Check case alternatives on expressions, exposing eligible unguarded @where@ bindings.
 tcExprCaseMatches :: HsMatchContextRn
@@ -3614,7 +3650,7 @@ tcExprCaseMatches :: HsMatchContextRn
                   -> TcM (MatchGroup GhcTc (LHsExpr GhcTc))
 tcExprCaseMatches ctxt tc_body (Scaled scrut_mult scrut_ty) matches res_ty
   = tcExprMatchesWithWhereFromWith tc_body id ctxt
-      [ExpFunPatTy (Scaled scrut_mult (mkCheckExpType scrut_ty))] res_ty matches
+      [ExpFunPatTy ProgrammaticMode (Scaled scrut_mult (mkCheckExpType scrut_ty))] res_ty matches
 
 -- | Test whether an indexed @case@ on @index@ has a result type, captured
 -- local variable, in-scope native Given, or dependent callee application
@@ -3758,7 +3794,7 @@ tcIndexedCaseMatches index ctxt (Scaled mult ty) matches@(MG { mg_alts = L loc a
       prepared <- prepareUnguardedWhereMatches res_ty matches
       tcMatchesFromWithIndex (Just (index, mkLHsWrapCo . mkSymCo, withIndexedCaseProof index))
         (const (map unLoc alts)) ctxt tcBody
-        [ExpFunPatTy (Scaled mult (mkCheckExpType ty))] res_ty prepared
+        [ExpFunPatTy ProgrammaticMode (Scaled mult (mkCheckExpType ty))] res_ty prepared
 
 {- Note [Dependent clause-tree compilation with join points]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -4381,7 +4417,7 @@ tcMatchesFromWithRowEnv col_hook wrap_row row_infos source ctxt tc_body pat_tys 
                  tcMatchWithColHookAndEnv (col_hook row_info) id tc_body pat_tys exp_ty' original match
        ; (usages, matches') <- mapAndUnzipM tc_match (zip3 row_infos (source matches) matches)
        ; tcEmitBindingUsage $ supUEs usages
-       ; pat_tys' <- mapM readScaledExpType [t | ExpFunPatTy t <- pat_tys]
+       ; pat_tys' <- mapM readScaledExpType [t | ExpFunPatTy _ t <- pat_tys]
        ; rhs_ty   <- readExpType exp_ty
        ; return (MG { mg_alts = L l matches'
                     , mg_ext  = MatchGroupTc pat_tys' rhs_ty origin }) }
@@ -4402,11 +4438,13 @@ tcMatchesFromWithIndex index source ctxt tc_body pat_tys exp_ty (MG { mg_alts = 
     -- Since there are no branches, no one else will fill in exp_ty
     -- when in inference mode, so we must do it ourselves,
     -- here, using expTypeToType
-  = do { tcEmitBindingUsage bottomUE
+  = do { when (any isLogicalExpPatType pat_tys) $
+           failWithTc (TcRnLogicalArrowRestriction LogicalArrowBinder)
+       ; tcEmitBindingUsage bottomUE
          -- See Note [Pattern types for EmptyCase]
        ; let vis_pat_tys = filter isVisibleExpPatType pat_tys
        ; pat_ty <- case vis_pat_tys of
-           [ExpFunPatTy t]      -> scaledExpTypeToType t
+           [ExpFunPatTy _ t]      -> scaledExpTypeToType t
            [ExpForAllPatTy ma tvb] -> failWithTc $ TcRnEmptyCase ctxt (EmptyCaseForall (ma,tvb))
            []                   -> panic "tcMatches: no arguments in EmptyCase"
            _t1:(_t2:_ts)        -> panic "tcMatches: multiple arguments in EmptyCase"
@@ -4432,8 +4470,13 @@ tcMatchesFromWithIndex index source ctxt tc_body pat_tys exp_ty (MG { mg_alts = 
     filter_out_forall_pat_tys :: [ExpPatType] -> [Scaled ExpSigmaTypeFRR]
     filter_out_forall_pat_tys = mapMaybe match_fun_pat_ty
       where
-        match_fun_pat_ty (ExpFunPatTy t)  = Just t
+        match_fun_pat_ty (ExpFunPatTy _ t)  = Just t
         match_fun_pat_ty ExpForAllPatTy{} = Nothing
+
+-- | An ordinary parameter with the logical operand judgment.
+isLogicalExpPatType :: ExpPatType -> Bool
+isLogicalExpPatType (ExpFunPatTy LogicalMode _) = True
+isLogicalExpPatType _ = False
 
 {- Note [Pattern types for EmptyCase]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -4466,7 +4509,7 @@ In tcMatches, we might encounter an empty list of matches if the user wrote
   We reject it by inspecting the expected pattern type:
 
     ; pat_ty <- case vis_pat_tys of
-        [ExpFunPatTy t]      -> ...    -- value argument, ok
+        [ExpFunPatTy _ t]      -> ...    -- value argument, ok
         [ExpForAllPatTy tvb] -> ...    -- type argument, error!
 
   Test case: typecheck/should_fail/T25004

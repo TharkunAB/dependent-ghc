@@ -1,4 +1,4 @@
-{-# LANGUAGE DependentTypes #-}
+{-# LANGUAGE DependentTypes, LogicalTypes #-}
 {-# LANGUAGE ListTuplePuns #-}
 {-# LANGUAGE EmptyDataDecls #-}
 {-# LANGUAGE FlexibleContexts #-}
@@ -85,6 +85,7 @@ import qualified FunctionSignatureLibrary as FunctionSignatures
 import qualified GroundApplicationClient as Ground
 import GHC.Exts (FUN, Int (I#), Multiplicity (Many, One))
 import GHC.Matchability (M, U, Matchability(..))
+import GHC.TerminationMode (L, reflectEq)
 import qualified GHC.TypeNats as TypeNats
 import GHC.TypeLits (charVal)
 import qualified IndexBetaClient as IndexBeta
@@ -172,7 +173,7 @@ import qualified Data.List.Dependent.Properties as DepBase
     , lengthZipMap
     , lengthZipWith
     )
-import qualified Data.Nat.Dependent as DepBase (Nat (..), Size, eqSize)
+import qualified Data.Nat.Dependent as DepBase (Nat (..), Size, eqSize, plus)
 import qualified Data.Nat.Dependent.Properties as DepBase (eqSizeRefl)
 import qualified Data.Type.Equality.Dependent as DepBase (rewrite)
 import qualified Data.Vec.Dependent as DepBase (Vec (..), toListVec)
@@ -1034,10 +1035,11 @@ forallMatchability = do
                 | ma `elem` [TH.ConT ''U, TH.PromotedT 'Unmatchable] = False
                 | otherwise = error ("Unexpected matchability: " ++ show ma)
             metadata (TH.ForallMatchT ma (TH.ForallVisT [_] body)) = tag ma : metadata body
-            metadata (TH.ForallVisT [_] body) = False : metadata body
+            -- In a reified kind, an unannotated binder or arrow defaults to M.
+            metadata (TH.ForallVisT [_] body) = True : metadata body
             metadata (TH.AppT (TH.AppT (TH.AppT (TH.AppKindT (TH.ConT fun) ma) _) _) rest)
                 | fun == ''FUN = tag ma : metadata rest
-            metadata (TH.AppT (TH.AppT TH.ArrowT _) rest) = False : metadata rest
+            metadata (TH.AppT (TH.AppT TH.ArrowT _) rest) = True : metadata rest
             metadata _ = []
         kinds <- mapM TH.reifyType [''ForallF0, ''ForallF1, ''ForallF2]
         pure $ TH.ListE
@@ -1334,8 +1336,77 @@ type Vec2 x y = 'IndexedVec.VCons x ('IndexedVec.VCons y 'IndexedVec.VNil)
 -- | A three-element vector used in the table proofs.
 type Vec3 x y z = 'IndexedVec.VCons x (Vec2 y z)
 
+-- | Reverse an ordering supplied as a logical argument.
+reverseOrder :: Ordering %L -> Ordering
+reverseOrder order = case order of
+    LT -> GT
+    EQ -> EQ
+    GT -> LT
+
+-- | The result type records the ordering passed by the caller.
+orderIndex :: foreach (order %L :: Ordering) -> Proxy order
+orderIndex _order = Proxy
+
+-- | Prove right identity of ordinary addition by induction on a retained natural.
+plusZeroLogical :: foreach (n %L :: DepBase.Nat) -> DepBase.plus n 0 :~: n
+plusZeroLogical DepBase.Zero = Refl
+plusZeroLogical (DepBase.Succ k) = case plusZeroLogical k of Refl -> Refl
+
+-- | Match the proof to bring its nominal equality into scope for reflectEq.
+reflectLength :: forall a n. (Add n 'Z :~: n) -> Vec a n -> Vec a (Add n 'Z)
+reflectLength proof values = case proof of
+    Refl -> reflectEq (Refl :: Add n 'Z :~: n) values
+
+-- | Require a finite natural supplied by explicit type application.
+logicalNatIndex :: forall (n %L :: Nat). Proxy n
+logicalNatIndex = Proxy
+
+-- | Use the logical variable as the predecessor of a promoted successor.
+logicalSuccessor :: forall (n %L :: Nat). Proxy ('S n)
+logicalSuccessor = logicalNatIndex @('S n)
+
+-- | Record a finite optional flag in the result type.
+retainedOptional :: foreach (flag %L :: Maybe Bool) -> Proxy flag
+retainedOptional _ = Proxy
+
+-- | Supply the optional flag entirely through type application.
+erasedOptional :: forall (flag %L :: Maybe Bool). Proxy flag
+erasedOptional = Proxy
+
+-- | Check the field selected by a case on a computed optional flag.
+selectedOptional :: Bool %L -> Bool
+selectedOptional flag = optionalFlag (case if flag then Just flag else Just False of
+    Just value -> Just value
+    _ -> Nothing)
+
+-- | Pass a finite value of the closed type Maybe Bool as a logical argument.
+optionalFlag :: Maybe Bool %L -> Bool
+optionalFlag flag = case flag of
+    Nothing -> False
+    Just value -> value
+
+-- | Take an ordinary argument before checking an explicit erased index.
+logicalIndexAfterFlag :: Bool -> forall (n %L :: Nat). Proxy n
+logicalIndexAfterFlag _ = Proxy
+
 main :: IO ()
 main = do
+    observe "pass a logical ordering and retain its index"
+        (reverseOrder LT, orderIndex GT :: Proxy 'GT)
+    observe "prove right identity of addition on a logical natural"
+        (plusZeroLogical (DepBase.Succ (DepBase.Succ DepBase.Zero)))
+    observe "reflect the equality checked in a GADT branch"
+        (toList (reflectLength (rightZero (S Z)) (VCons True VNil)))
+    observe "supply a structural natural as an erased logical argument"
+        (logicalSuccessor @('S 'Z) :: Proxy ('S ('S 'Z)))
+    observe "pass a closed parameterized logical argument with a checked let"
+        (optionalFlag (let enabled = True in Just enabled), optionalFlag Nothing)
+    observe "retain or erase the same optional flag index"
+        (retainedOptional (Just True) :: Proxy ('Just 'True), erasedOptional @('Just 'True))
+    observe "select a logical field from a computed optional flag"
+        (selectedOptional True, selectedOptional False)
+    observe "check an erased logical index after an unused ordinary argument"
+        (logicalIndexAfterFlag (error "unused flag") @('S 'Z) :: Proxy ('S 'Z))
     observe "select the second field of a promoted data family pair" secondFlag
     observe "retain a data family pair and read its fields" retainedPair
     observe "pass a refined data family constructor from an ordinary client"

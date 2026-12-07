@@ -7942,6 +7942,50 @@ module GHC.Sigma.Projection where
   -- Safety: Safe-Inferred
   second :: forall a (b :: a %GHC.Matchability.U -> *). foreach (p :: GHC.Sigma.Sigma a b) -> b (GHC.Sigma.first p)
 
+module GHC.Size where
+  -- Safety: Safe-Inferred
+  type role (<#) nominal nominal
+  type (<#) :: forall k. Size -> k -> GHC.Internal.Prim.CONSTRAINT GHC.Internal.Types.ZeroBitRep
+  data (<#) a b
+  type role (<=#) nominal nominal
+  type (<=#) :: forall k. k -> k -> GHC.Internal.Prim.CONSTRAINT GHC.Internal.Types.ZeroBitRep
+  data (<=#) a b
+  type CoInf :: (Size %GHC.Matchability.U -> *) -> *
+  newtype CoInf f = CoInf {unCoInf :: forall (i :: Size). f i}
+  {-# COINDUCTIVE Delayed #-}
+  type role Delayed nominal nominal
+  type Delayed :: forall k. k -> (Size -> *) -> *
+  data Delayed a b = ...
+  type ExtSize :: *
+  data ExtSize
+  type role Fin nominal
+  type Fin :: Size -> ExtSize
+  data Fin a
+  type IndInf :: (Size %GHC.Matchability.U -> *) -> *
+  type IndInf f = exists (i :: Size). f i
+  type Infty :: ExtSize
+  data Infty
+  type Size :: *
+  data Size
+  type Size0 :: Size
+  data Size0
+  type SizeMax :: Size -> Size -> Size
+  type family SizeMax a b
+  type role SizeSub# nominal nominal
+  type SizeSub# :: forall (k :: GHC.Internal.Types.RuntimeRep). TYPE k -> TYPE k -> GHC.Internal.Prim.CONSTRAINT GHC.Internal.Types.ZeroBitRep
+  data SizeSub# a b
+  type role SizeUp nominal
+  type SizeUp :: Size -> Size
+  data SizeUp a
+  closeCo :: forall (a :: ExtSize -> *). (forall (b :: Size). a (Fin b)) -> a Infty
+  closeCo# :: forall (a :: ExtSize -> *). (forall (b :: Size). a (Fin b)) -> a Infty
+  coerceSize :: forall {k :: GHC.Internal.Types.RuntimeRep} (a :: TYPE k) (b :: TYPE k). SizeSub# a b => a -> b
+  coerceSize# :: forall {k :: GHC.Internal.Types.RuntimeRep} (a :: TYPE k) (b :: TYPE k). SizeSub# a b => a -> b
+  delay :: forall {k} (a :: k) (b :: Size -> *). (forall (c :: Size). (c <# a) => b c) -> Delayed a b
+  delay# :: forall {k} (a :: k) (b :: Size -> *). (forall (c :: Size). (c <# a) => b c) -> Delayed a b
+  force :: forall {k} (a :: k) (b :: Size) (c :: Size -> *). (b <# a) => Delayed a c -> c b
+  force# :: forall {k} (a :: k) (b :: Size) (c :: Size -> *). (b <# a) => Delayed a c -> c b
+
 module GHC.Stack.Annotation.Experimental where
   -- Safety: None
   type CallStackAnnotation :: *

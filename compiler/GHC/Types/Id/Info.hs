@@ -27,6 +27,7 @@ module GHC.Types.Id.Info (
         vanillaIdInfo, noCafIdInfo,
         sourceProofRuleInfo, setSourceProofRuleInfo,
         totalityInfo, setTotalityInfo,
+        logicalResultInfo, setLogicalResultInfo,
         inferredRetainedIdInfo, setInferredRetainedIdInfo,
         invisibleRetainedIdInfo, setInvisibleRetainedIdInfo,
 
@@ -575,13 +576,14 @@ data IdInfo
         totalityInfo :: TotalityInfo
     }
 
--- | Encodes arities, OneShotInfo, CafInfo.
+-- | Encodes arities, OneShotInfo, CafInfo, retained flags, and logicalResultInfo.
 -- From least-significant to most-significant bits:
 --
 -- - Bit   0   (1):  OneShotInfo
 -- - Bit   1   (1):  CafInfo
 -- - Bit   2   (1):  InferredSpec flag on invisible retained DepFunTy binders
--- - Bits  3-32(30): Call Arity info
+-- - Bits  3-31(29): Call Arity info
+-- - Bit  32   (1):  logicalResultInfo (certified logical return value)
 -- - Bits 33-62(30): Arity info
 -- - Bit  63   (1):  DepFunInvisible flag on retained DataCon field binders
 --
@@ -601,12 +603,15 @@ bitfieldGetCafInfo (BitField bits) =
 bitfieldGetInferredRetained :: BitField -> Bool
 bitfieldGetInferredRetained (BitField bits) = testBit bits 2
 
+bitfieldGetLogicalResult :: BitField -> Bool
+bitfieldGetLogicalResult (BitField bits) = testBit bits 32
+
 bitfieldGetInvisibleRetained :: BitField -> Bool
 bitfieldGetInvisibleRetained (BitField bits) = testBit bits 63
 
 bitfieldGetCallArityInfo :: BitField -> ArityInfo
 bitfieldGetCallArityInfo (BitField bits) =
-    fromIntegral (bits `shiftR` 3) .&. ((1 `shiftL` 30) - 1)
+    fromIntegral ((bits `shiftR` 3) .&. ((1 `shiftL` 29) - 1))
 
 bitfieldGetArityInfo :: BitField -> ArityInfo
 bitfieldGetArityInfo (BitField bits) =
@@ -628,20 +633,27 @@ bitfieldSetInferredRetained :: Bool -> BitField -> BitField
 bitfieldSetInferredRetained flag (BitField bits) =
     if flag then BitField (setBit bits 2) else BitField (clearBit bits 2)
 
+bitfieldSetLogicalResult :: Bool -> BitField -> BitField
+bitfieldSetLogicalResult flag (BitField bits) =
+    if flag then BitField (setBit bits 32) else BitField (clearBit bits 32)
+
 bitfieldSetInvisibleRetained :: Bool -> BitField -> BitField
 bitfieldSetInvisibleRetained flag (BitField bits) =
     if flag then BitField (setBit bits 63) else BitField (clearBit bits 63)
 
 bitfieldSetCallArityInfo :: ArityInfo -> BitField -> BitField
-bitfieldSetCallArityInfo info bf@(BitField bits) =
-    assert (info < 2^(30 :: Int) - 1) $
-    bitfieldSetArityInfo (bitfieldGetArityInfo bf) $
-    BitField ((fromIntegral info `shiftL` 3) .|. (bits .&. 0b111))
+bitfieldSetCallArityInfo info (BitField bits) =
+    assert (info < 2^(29 :: Int) - 1) $
+    let call_arity_mask :: Word64
+        call_arity_mask = ((1 `shiftL` 29) - 1) `shiftL` 3
+    in BitField ((bits .&. complement call_arity_mask) .|. (fromIntegral info `shiftL` 3))
 
 bitfieldSetArityInfo :: ArityInfo -> BitField -> BitField
 bitfieldSetArityInfo info (BitField bits) =
     assert (info < 2^(30 :: Int) - 1) $
-    BitField ((fromIntegral info `shiftL` 33) .|. (bits .&. (bit 63 .|. ((1 `shiftL` 33) - 1))))
+    let arity_mask :: Word64
+        arity_mask = ((1 `shiftL` 30) - 1) `shiftL` 33
+    in BitField ((bits .&. complement arity_mask) .|. (fromIntegral info `shiftL` 33))
 
 -- Getters
 
@@ -746,6 +758,17 @@ setSourceProofRuleInfo info deps = info { sourceProofRuleInfo = deps }
 -- | Record the totality verdict of this binding.
 setTotalityInfo :: IdInfo -> TotalityInfo -> IdInfo
 setTotalityInfo info tot = info { totalityInfo = tot }
+
+-- | Test whether this binding has a certified logical return value.
+-- See Note [Certified logical return values] in GHC.Core.Termination.
+logicalResultInfo :: IdInfo -> Bool
+logicalResultInfo = bitfieldGetLogicalResult . bitfield
+
+-- | Record whether this binding has a certified logical return value.
+-- See Note [Certified logical return values] in GHC.Core.Termination.
+setLogicalResultInfo :: IdInfo -> Bool -> IdInfo
+setLogicalResultInfo info lr =
+    info { bitfield = bitfieldSetLogicalResult lr (bitfield info) }
 
 -- | Test whether an invisible retained 'DepFunTy' binder has 'InferredSpec'.
 inferredRetainedIdInfo :: IdInfo -> Bool

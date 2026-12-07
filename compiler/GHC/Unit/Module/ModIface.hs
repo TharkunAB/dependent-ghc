@@ -108,9 +108,11 @@ module GHC.Unit.Module.ModIface
    , ifaceHasDepConstructsBit
    , ifaceHasExistentialBit
    , ifaceHasDepFunUnfoldingBit
+   , ifaceHasLogicalConstructsBit
    , mi_has_dep_constructs
    , mi_has_existential
    , mi_has_depfun_unfolding
+   , mi_has_logical_constructs
    , renameFreeHoles
    , emptyPartialModIface
    , emptyFullModIface
@@ -340,6 +342,10 @@ ifaceHasExistentialBit = 1
 ifaceHasDepFunUnfoldingBit :: Int
 ifaceHasDepFunUnfoldingBit = 2
 
+-- | Bit 3: module declarations, rules, or direct imports carry logical-mode constructs.
+ifaceHasLogicalConstructsBit :: Int
+ifaceHasLogicalConstructsBit = 3
+
 -- | Test whether an interface exposes or transitively imports dependent constructs.
 mi_has_dep_constructs :: ModIface_ phase -> Bool
 mi_has_dep_constructs iface =
@@ -354,6 +360,11 @@ mi_has_existential iface =
 mi_has_depfun_unfolding :: ModIface_ phase -> Bool
 mi_has_depfun_unfolding iface =
   testBit (mi_mod_info_dep_flags (mi_mod_info iface)) ifaceHasDepFunUnfoldingBit
+
+-- | Test whether an interface exposes or transitively imports logical-mode constructs.
+mi_has_logical_constructs :: ModIface_ phase -> Bool
+mi_has_logical_constructs iface =
+  testBit (mi_mod_info_dep_flags (mi_mod_info iface)) ifaceHasLogicalConstructsBit
 
 -- | The public interface of a module which are used by other modules when importing this module.
 -- The ABI of a module.

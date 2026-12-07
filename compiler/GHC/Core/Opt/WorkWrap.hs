@@ -18,6 +18,7 @@ import GHC.Core.Unfold.Make
 import GHC.Core.Utils  ( exprType, exprIsHNF )
 import GHC.Core.Type
 import GHC.Core.Opt.OccurAnal (SimplCoreMode(..))
+import GHC.Core.Termination (isPublishedLogicalConstructorFn)
 import GHC.Core.FVs (bindsAnnotationVars, exprAnnotationFreeVars)
 import GHC.Core.TyCo.FVs (tyCoVarsOfType)
 import GHC.Core.Opt.WorkWrap.Utils
@@ -571,6 +572,12 @@ tryWW ww_opts is_rec fn_id rhs
   | fn_id `elemVarSet` wo_index_uses ww_opts
   = return [(new_fn_id, rhs)]
     -- See Note [Runtime index references in worker/wrapper].
+
+  | wo_core_mode ww_opts == RetainedCore
+  , isNonRec is_rec
+  , isPublishedLogicalConstructorFn fn_id
+  = return [(new_fn_id, rhs)]
+    -- See Note [Published logical constructor functions] in GHC.Core.Termination.
 
   -- See Note [Drop absent bindings]
   | isAbsDmd (demandInfo fn_info)

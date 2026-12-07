@@ -226,6 +226,7 @@ totalityFunWithSummaries verdict mb_summary fp =
         _                                              -> Nothing
       fp' = case verdict of
         VerdictTotal _               | validDictParamFootprint fp -> fp
+        VerdictProductive _          | validDictParamFootprint fp -> fp
         VerdictTotalAssuming _       | validDictParamFootprint fp -> fp
         VerdictTotalPendingBoot {}   | validDictParamFootprint fp -> fp
         _                                                         -> []
@@ -386,11 +387,13 @@ instance Semi.Semigroup TotalityAssumptions where
 instance Monoid TotalityAssumptions where
   mempty = emptyTotalityAssumptions
 
--- | Whether a binding is total, total assuming pragmas,
--- definitely partial (not total), or unverified (unknown).
+-- | Whether a binding is total, productive (guarded coinductive), total
+-- assuming pragmas, definitely partial (not total), or unverified (unknown).
 data TotalityVerdict
   = VerdictTotal !TotalityProvenance
     -- ^ Proven total by GHC's built-in checker or a totality plugin.
+  | VerdictProductive !TotalityProvenance
+    -- ^ Proven productive (guarded corecursion on a coinductive datatype).
   | VerdictTotalAssuming !TotalityAssumptions
     -- ^ Total assuming the recorded TERMINATING or TRUSTED pragmas.
   | VerdictTotalPendingBoot !TotalityProvenance !TotalityAssumptions ![Name]
@@ -475,6 +478,9 @@ instance Outputable TotalityVerdict where
   ppr (VerdictTotal CoreTotalityProv)        = text "total"
   ppr (VerdictTotal (PluginTotalityProv ps)) =
     text "total" <+> parens (text "plugin" <+> brackets (pprWithCommas text ps))
+  ppr (VerdictProductive CoreTotalityProv)        = text "productive"
+  ppr (VerdictProductive (PluginTotalityProv ps)) =
+    text "productive" <+> parens (text "plugin" <+> brackets (pprWithCommas text ps))
   ppr (VerdictTotalAssuming ta)   = text "total assuming" <+> pprTotalityAssumptions ppr ta
   ppr (VerdictTotalPendingBoot prov ta bs) =
     text "total pending boot"
@@ -537,6 +543,7 @@ instance NFData TotalityAssumptions where
 
 instance NFData TotalityVerdict where
   rnf (VerdictTotal p)                   = rnf p
+  rnf (VerdictProductive p)              = rnf p
   rnf (VerdictTotalAssuming ta)          = rnf ta
   rnf (VerdictTotalPendingBoot p ta bs)  = rnf p `seq` rnf ta `seq` rnf bs
   rnf (VerdictNotTotal k culprit)        = k `seq` rnf culprit
@@ -626,6 +633,7 @@ instance Binary TotalityVerdict where
   put_ bh (VerdictUnknown k culprit)             = putByte bh 4 >> put_ bh k >> put_ bh culprit
   put_ bh (VerdictTotalPendingBoot prov ta bs)   =
     putByte bh 5 >> put_ bh prov >> put_ bh ta >> put_ bh bs
+  put_ bh (VerdictProductive prov)               = putByte bh 6 >> put_ bh prov
   get bh = getByte bh >>= \case
     0 -> pure (VerdictTotal CoreTotalityProv)
     1 -> VerdictNotTotal <$> get bh <*> get bh
@@ -639,6 +647,7 @@ instance Binary TotalityVerdict where
       if null bs
         then fail "Invalid empty pending boot totality verdict"
         else pure (VerdictTotalPendingBoot prov ta bs)
+    6 -> VerdictProductive <$> get bh
     _ -> fail "Invalid totality verdict tag"
 
 instance Binary TotalityProvenance where

@@ -20,7 +20,7 @@ import GHC.Prelude
 
 import GHC.Driver.DynFlags
 import GHC.Driver.Config
-import GHC.Driver.Config.Core.Lint ( endPassHscEnvIO )
+import GHC.Driver.Config.Core.Lint ( endPassHscEnvIOWithBodies )
 import GHC.Driver.Config.HsToCore.Ticks
 import GHC.Driver.Env
 import GHC.Driver.Backend
@@ -59,8 +59,9 @@ import GHC.Core.TyCo.Compare( eqType )
 import GHC.Core.TyCon       ( tyConDataCons )
 import GHC.Core
 import GHC.Core.Dependent ( hasExistentialExpr, hasNativeDependentExpr )
-import GHC.Core.FVs       ( exprsSomeFreeVarsList, exprFreeVars )
+import GHC.Core.FVs       ( exprsSomeFreeVarsList, exprFreeVars, exprsFreeVars )
 import GHC.Core.SimpleOpt ( simpleOptExpr, simpleOptNativeExpr )
+import GHC.Core.Subst     ( extendIdSubst, substExpr )
 import GHC.Core.Utils
 import GHC.Core.Unfold.Make
 import GHC.Core.Coercion
@@ -73,6 +74,7 @@ import GHC.Core.Ppr
 
 import GHC.Builtin.KnownKeys
 import GHC.Builtin.WiredIn.Prim
+import GHC.Builtin.WiredIn.Size ( isSizeEvidencePredTy )
 import GHC.Builtin.WiredIn.Types
 import GHC.Builtin.WiredIn.Ids ( mkRepPolyIdConcreteTyVars )
 
@@ -102,13 +104,16 @@ import GHC.Types.InlinePragma ( alwaysInlinePragma, competesWith )
 import GHC.Types.ForeignStubs
 import GHC.Types.Avail
 import GHC.Types.Var ( isNonCoVarId )
+import GHC.Types.Var.Env ( isEmptyVarEnv, mkInScopeSet )
 import GHC.Types.Var.Set
 import GHC.Types.SrcLoc
 import GHC.Types.SourceFile
 import GHC.Types.TypeEnv
 import GHC.Types.Name
 import GHC.Types.Name.Set
-import GHC.Types.Name.Env (emptyNameEnv)
+import GHC.Types.Name.Env (emptyNameEnv, isEmptyNameEnv, mkNameEnv)
+import GHC.Types.Totality ( TotalityInfo(TotalityFun), TotalityVerdict(VerdictTotalAssuming)
+                          , terminatingAssumptions, trustedAssumptions )
 import GHC.Types.Name.Ppr
 import GHC.Types.HpcInfo
 import GHC.Types.Unique.FM
@@ -265,10 +270,15 @@ deSugar hsc_env
         -- You might think it doesn't matter, but the simplifier brings all top-level
         -- things into the in-scope set before simplifying; so we get no unfolding for F#!
 
-        ; endPassHscEnvIO hsc_env name_ppr_ctx CoreDesugar ds_binds ds_rules_for_imps
+        ; logical_bodies <- scs_logical_bodies <$> readIORef (tcg_source_check tcg_env)
+        ; has_logical_imports <- readIORef (tcg_has_logical_imports tcg_env)
+        ; let has_logical_constructs = xopt LangExt.LogicalTypes dflags
+                                    || has_logical_imports
+                                    || not (isEmptyVarEnv logical_bodies)
+        ; endPassHscEnvIOWithBodies has_logical_constructs logical_bodies hsc_env name_ppr_ctx CoreDesugar ds_binds ds_rules_for_imps
 
         ; skip_pmc_inc <- maybe (pure False) readIORef mb_tot_inc_ref
-        ; (totality_msgs, verdicts) <-
+        ; (totality_msgs, raw_verdicts) <-
             if want_totality
               then let shared
                          | want_binding_totality = Just SharedDesugar
@@ -279,6 +289,38 @@ deSugar hsc_env
                          | otherwise = Nothing
                    in checkModuleTotality hsc_env tcg_env shared
               else return (emptyMessages, emptyNameEnv)
+
+        -- Always record TERMINATING/TRUSTED assumptions on Ids so clients
+        -- under -XLogicalTypes can reject assumed-total imports even when the
+        -- provider did not pass -fwrite-totality.
+        -- See Note [Logical sorts and universe stratification] in GHC.Core.Termination.
+        ; verdicts <-
+            if isEmptyNameEnv raw_verdicts
+              then do
+                terminating_pragmas <- readIORef (tcg_terminating tcg_env)
+                trusted_pragmas     <- readIORef (tcg_trusted tcg_env)
+                partial_pragmas     <- readIORef (tcg_partial tcg_env)
+                let mod_trusted = isJust (tcg_module_trusted tcg_env)
+                if not mod_trusted
+                   && isEmptyNameSet terminating_pragmas
+                   && isEmptyNameSet trusted_pragmas
+                  then return emptyNameEnv
+                  else do
+                    let bind_names = [idName b | (b, _) <- flattenBinds ds_binds]
+                        entries =
+                          [ (n, TotalityFun (VerdictTotalAssuming (trustedAssumptions [n])))
+                          | n <- bind_names
+                          , not (n `elemNameSet` partial_pragmas)
+                          , mod_trusted || n `elemNameSet` trusted_pragmas
+                          ] ++
+                          [ (n, TotalityFun (VerdictTotalAssuming (terminatingAssumptions [n])))
+                          | n <- bind_names
+                          , not (n `elemNameSet` partial_pragmas)
+                          , not (mod_trusted || n `elemNameSet` trusted_pragmas)
+                          , n `elemNameSet` terminating_pragmas
+                          ]
+                    return (mkNameEnv entries)
+              else return raw_verdicts
 
         ; let pluginModules = map lpModule (loadedPlugins (hsc_plugins hsc_env))
               home_unit     = hsc_home_unit hsc_env
@@ -331,7 +373,9 @@ deSugar hsc_env
                 mg_trust_pkg    = imp_trust_own_pkg imports,
                 mg_complete_matches = complete_matches,
                 mg_docs         = docs,
-                mg_has_dep_constructs = xopt LangExt.DependentTypes dflags || has_dep_imports
+                mg_has_dep_constructs = xopt LangExt.DependentTypes dflags || has_dep_imports,
+                mg_has_logical_constructs = has_logical_constructs,
+                mg_logical_bodies = logical_bodies
               }
         ; let all_msgs = msgs `unionMessages` totality_msgs
         ; if errorsFound all_msgs
@@ -342,13 +386,37 @@ deSugar hsc_env
 combineEvBinds :: [CoreBind] -> [(Id,CoreExpr)] -> [CoreBind]
 -- Top-level bindings can include coercion bindings, but not via superclasses
 -- See Note [Top-level evidence]
-combineEvBinds [] val_prs
-  = [Rec val_prs]
-combineEvBinds (NonRec b r : bs) val_prs
-  | isId b    = combineEvBinds bs ((b,r):val_prs)
-  | otherwise = NonRec b r : combineEvBinds bs val_prs
-combineEvBinds (Rec prs : bs) val_prs
-  = combineEvBinds bs (prs ++ val_prs)
+combineEvBinds ev_binds val_prs
+  | any is_top_size_ev ev_binds = go init_subst ev_binds val_prs
+  | otherwise                   = go_plain ev_binds val_prs
+  where
+    is_top_size_ev (NonRec b _) = isId b && isSizeEvidencePredTy (idType b)
+    is_top_size_ev _            = False
+
+    init_subst =
+      let fvs = exprsFreeVars (map snd val_prs ++ concatMap rhssOfBind ev_binds)
+          bvs = mkVarSet (map fst val_prs ++ bindersOfBinds ev_binds)
+      in mkEmptySubst (mkInScopeSet (fvs `unionVarSet` bvs))
+
+    go subst [] prs
+      = [Rec [ (b, substExpr subst r) | (b, r) <- prs ]]
+    go subst (NonRec b r : bs) prs
+      | isId b && isSizeEvidencePredTy (idType b)
+      = let r'     = substExpr subst r
+            subst' = extendIdSubst subst b r'
+        in go subst' bs prs
+      | isId b    = go subst bs ((b, substExpr subst r) : prs)
+      | otherwise = NonRec b (substExpr subst r) : go subst bs prs
+    go subst (Rec rprs : bs) prs
+      = go subst bs ([ (b, substExpr subst r) | (b, r) <- rprs ] ++ prs)
+
+    go_plain [] prs
+      = [Rec prs]
+    go_plain (NonRec b r : bs) prs
+      | isId b    = go_plain bs ((b,r):prs)
+      | otherwise = NonRec b r : go_plain bs prs
+    go_plain (Rec rprs : bs) prs
+      = go_plain bs (rprs ++ prs)
 
 {-
 Note [Top-level evidence]

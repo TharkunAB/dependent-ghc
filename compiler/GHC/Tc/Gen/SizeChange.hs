@@ -2,6 +2,7 @@
 -- See Note [Size-change termination].
 module GHC.Tc.Gen.SizeChange
   ( SctGraph
+  , SctRel (..)
   , SizePat (..)
   , SizeArg (..)
   , basicSct
@@ -9,6 +10,7 @@ module GHC.Tc.Gen.SizeChange
   , extendedSct
   , maxSctGraphs
   , callGraph
+  , callGraphWithSizeEdges
   , SctVerdict (..)
   , sizeChange
   , checkSctGraphs
@@ -16,9 +18,10 @@ module GHC.Tc.Gen.SizeChange
 
 import GHC.Prelude
 
-import GHC.Core.DataCon (DataCon)
+import GHC.Core.DataCon (DataCon, dataConTyCon)
 import GHC.Core.TyCo.Compare (eqTypes)
 import GHC.Core.TyCo.Rep (Type)
+import GHC.Core.TyCon (isCoinductiveTyCon)
 import GHC.Data.Graph.Directed (Node (..), SCC (..), stronglyConnCompFromEdgedVerticesOrd)
 import GHC.Types.Id (Id)
 import GHC.Types.Name (getName, stableNameCmp)
@@ -201,9 +204,14 @@ patArg :: SizePat -> SizeArg
 patArg (SizeVar v)        = ArgVar v
 patArg (SizeCon dc ts ps) = ArgCon dc ts (map patArg ps)
 
+-- | Strict structural subpatterns of an inductive pattern.
+-- Coinductive constructors do not establish well-founded inductive subterms.
+-- See Note [Coinductive datatypes and future SizedTypes] in GHC.Tc.Gen.Totality.
 strictSubPats :: SizePat -> [SizePat]
-strictSubPats (SizeVar _)      = []
-strictSubPats (SizeCon _ _ ps) = ps ++ concatMap strictSubPats ps
+strictSubPats (SizeVar _) = []
+strictSubPats (SizeCon dc _ ps)
+  | isCoinductiveTyCon (dataConTyCon dc) = []
+  | otherwise                            = ps ++ concatMap strictSubPats ps
 
 sameArg :: SizeArg -> SizeArg -> Bool
 sameArg (ArgVar a) (ArgVar b) = a == b
@@ -228,6 +236,7 @@ sizeRel opts pat arg
         Nothing -> Nothing
       (ArgCon dc ts as, SizeCon dc' ts' ps)
         | dc == dc', equalLength ts ts', eqTypes ts ts', equalLength as ps
+        , not (isCoinductiveTyCon (dataConTyCon dc))
         , Just rels <- sequence (zipWith (sizeRel opts) ps as)
         -> Just (if SctStrict `elem` rels then SctStrict else SctEq)
       _ -> Nothing
@@ -248,11 +257,27 @@ argShape pats arg
 -- patterns @pats@, to function @dst@ with the arguments @args@.
 callGraph :: SctOptions -> Int -> [SizePat] -> Int -> [SizeArg] -> SctGraph
 callGraph opts src pats dst args =
-  mkSctGraph src src_shapes dst dst_shapes
+  callGraphWithSizeEdges opts src pats dst args []
+
+-- | Like 'callGraph', also inserting proven @Size@ parameter edges in a
+-- strictly negative index domain @(-(si + 1), -(sj + 1))@ disjoint from
+-- non-negative inductive value parameter indices @0, 1, ...@.
+callGraphWithSizeEdges
+  :: SctOptions
+  -> Int
+  -> [SizePat]
+  -> Int
+  -> [SizeArg]
+  -> [((Int, Int), SctRel)]
+  -> SctGraph
+callGraphWithSizeEdges opts src pats dst args size_edges =
+  mkSctGraph src src_shapes dst dst_shapes $
     [ ((i, j), rel)
     | (i, pat_i) <- zip [0 ..] pats
     , (j, arg_j) <- zip [0 ..] args
     , Just rel <- [sizeRel opts pat_i arg_j] ]
+    ++ [ ((-(si + 1), -(sj + 1)), rel)
+       | ((si, sj), rel) <- size_edges ]
   where
     (src_shapes, dst_shapes)
       | sct_contexts opts = (map patShape pats, map (argShape pats) args)

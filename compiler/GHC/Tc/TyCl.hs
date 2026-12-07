@@ -12,6 +12,8 @@
 -- | Typecheck type and class declarations
 module GHC.Tc.TyCl (
         tcTyAndClassDecls,
+        checkCoinductiveDatatypes,
+        checkSizedDatatypes,
 
         -- Functions used by GHC.Tc.TyCl.Instance to check
         -- data/type family instance declarations
@@ -64,6 +66,7 @@ import GHC.Tc.Types.Origin
 import GHC.Tc.Types.ErrCtxt( ReportRedundantConstraints(..) )
 
 import GHC.Builtin.Modules ( gHC_INTERNAL_TYPENATS )
+import GHC.Builtin.WiredIn.Size ( isAnySizeKind )
 import GHC.Builtin.WiredIn.Types ( oneDataConTy, unitTy, makeRecoveryTyCon
                                , boolTy, promotedTrueDataCon, promotedFalseDataCon
                                , consDataCon, nilDataCon, tupleDataCon
@@ -80,12 +83,23 @@ import GHC.Core.FamInstEnv ( mkBranchedCoAxiom, mkCoAxBranch, reduceTyFamApp_may
 import GHC.Core.Reduction ( Reduction(..) )
 import GHC.Core.Coercion
 import GHC.Core.Type
-import GHC.Core.Predicate ( getClassPredTys_maybe, getEqPredTys_maybe, mkNomEqPred )
+import GHC.Core.Predicate ( Pred(..), classifyPredType, getClassPredTys_maybe, getEqPredTys_maybe, mkNomEqPred )
+import GHC.Core.Size ( checkSizedDatatypeRecDecrease, inferSizeVariances )
 import GHC.Core.TyCo.Rep   -- for checkValidRoles
 import GHC.Core.TyCo.Subst ( extendSubstInScopeSetFromSource, mkIdSubst, substNativeIndexBndr )
 import GHC.Core.TyCo.Ppr( pprTyVars )
 import GHC.Core.Class
 import GHC.Core.Coercion.Axiom
+import GHC.Core.Positivity
+  ( PosFamEnv (..)
+  , coinductiveStrictRecFields
+  , compareSpanAndName
+  , computeDatatypeSccs
+  , defaultPosFamEnv
+  , findNonPositiveDatatypes
+  , isAlgDataTyCon
+  , mkFamReachCache
+  )
 import GHC.Core.TyCon
 import GHC.Core.DataCon
 import GHC.Core.Unify
@@ -680,6 +694,7 @@ tcTyClDecls open_indices tyclds kisig_env domain_env role_annots
                ; let !src  = tcg_src tcg_env
                      rec_tyclss = map fst rec_tyclss_with_validity_infos
                      roles = inferRoles src role_annots rec_tyclss
+                     size_vars = inferSizeVariances rec_tyclss
 
                      -- Populate environment with knot-tied ATyCon for TyCons
                      -- NB: if the decls mention any ill-staged data cons
@@ -694,7 +709,7 @@ tcTyClDecls open_indices tyclds kisig_env domain_env role_annots
                      -- and Note [Type environment evolution]
                  tcExtendKindEnvWithTyCons tc_tycons $ do
                    let (helpers, remaining) = partition isCaseLet tyclds
-                       check = tcTyClDecl rec_case_axioms domain_env metadata roles
+                       check = tcTyClDecl rec_case_axioms domain_env metadata roles size_vars
                        checked ((tc, _), _) =
                          [(tyConName tc, ATcCaseLet (binderVars (tyConBinders tc))
                              rhs (tyConResKind tc) (Just tc))
@@ -4045,8 +4060,10 @@ The IRs are already well-equipped to handle unlifted types, and unlifted
 datatypes are just a new sub-class thereof.
 -}
 
-tcTyClDecl :: NameEnv (CoAxiom Branched) -> KindSigEnv -> NameEnv SynonymMetadata -> RolesInfo -> LTyClDecl GhcRn -> TcM ((TyCon, [TyFamEqnValidityInfo]), [DerivInfo])
-tcTyClDecl case_axioms domain_env metadata roles_info (L loc decl)
+type SizeVarInfo = Name -> [SizeVariance]
+
+tcTyClDecl :: NameEnv (CoAxiom Branched) -> KindSigEnv -> NameEnv SynonymMetadata -> RolesInfo -> SizeVarInfo -> LTyClDecl GhcRn -> TcM ((TyCon, [TyFamEqnValidityInfo]), [DerivInfo])
+tcTyClDecl case_axioms domain_env metadata roles_info size_vars_info (L loc decl)
   | Just thing <- wiredInNameTyThing_maybe (tcdName decl)
   = case thing of -- See Note [Declarations for wired-in things]
       ATyCon tc -> return ((tc, []), wiredInDerivInfo tc decl)
@@ -4059,7 +4076,7 @@ tcTyClDecl case_axioms domain_env metadata roles_info (L loc decl)
            tcTyClDecl1 case_axioms
              (lookupNameEnv domain_env (tcdName decl))
              (lookupNameEnv metadata (tcdName decl))
-             roles_info decl
+             roles_info size_vars_info decl
        ; traceTc "---- tcTyClDecl end ---- }" (ppr tc)
        ; return (tc_vi, deriv_infos) }
 
@@ -4083,27 +4100,27 @@ wiredInDerivInfo tycon decl
 wiredInDerivInfo _ _ = []
 
   -- "type family" declarations
-tcTyClDecl1 :: NameEnv (CoAxiom Branched) -> Maybe Kind -> Maybe SynonymMetadata -> RolesInfo -> TyClDecl GhcRn -> TcM ((TyCon, [TyFamEqnValidityInfo]), [DerivInfo])
-tcTyClDecl1 case_axioms mb_domain _ _roles_info (FamDecl { tcdFam = fd })
+tcTyClDecl1 :: NameEnv (CoAxiom Branched) -> Maybe Kind -> Maybe SynonymMetadata -> RolesInfo -> SizeVarInfo -> TyClDecl GhcRn -> TcM ((TyCon, [TyFamEqnValidityInfo]), [DerivInfo])
+tcTyClDecl1 case_axioms mb_domain _ _roles_info _size_vars_info (FamDecl { tcdFam = fd })
   = fmap noDerivInfos $
     tcFamDecl1 case_axioms mb_domain Nothing fd
 
   -- "type" synonym declaration
-tcTyClDecl1 _ _ metadata roles_info
+tcTyClDecl1 _ _ metadata roles_info _size_vars_info
             (SynDecl { tcdLName = L _ tc_name
                      , tcdRhs   = rhs })
   = fmap ( noDerivInfos . noEqnValidityInfos ) $
     tcTySynRhs metadata roles_info tc_name rhs
 
   -- "data/newtype" declaration
-tcTyClDecl1 _ _ _parent roles_info
+tcTyClDecl1 _ _ _parent roles_info size_vars_info
             decl@(DataDecl { tcdLName = L _ tc_name
                            , tcdDataDefn = defn })
   = assert (isNothing _parent) $
     fmap (\(tc, deriv_info) -> ((tc, []), deriv_info)) $
-    tcDataDefn (tcMkDeclCtxt decl) roles_info tc_name defn
+    tcDataDefn (tcMkDeclCtxt decl) roles_info size_vars_info tc_name defn
 
-tcTyClDecl1 _ _ _parent roles_info
+tcTyClDecl1 _ _ _parent roles_info _size_vars_info
             (ClassDecl { tcdLName = L _ class_name
                        , tcdCtxt = hs_ctxt
                        , tcdFDs = fundeps
@@ -4686,10 +4703,10 @@ tcTySynRhs metadata roles_info tc_name hs_ty
   where
     skol_info = TyConSkol TypeSynonymFlavour tc_name
 
-tcDataDefn :: HsCtxt -> RolesInfo -> Name
+tcDataDefn :: HsCtxt -> RolesInfo -> SizeVarInfo -> Name
            -> HsDataDefn GhcRn -> TcM (TyCon, [DerivInfo])
   -- NB: not used for newtype/data instances (whether associated or not)
-tcDataDefn err_ctxt roles_info tc_name
+tcDataDefn err_ctxt roles_info size_vars_info tc_name
            (HsDataDefn { dd_cType = cType
                        , dd_ctxt = ctxt
                        , dd_kindSig = mb_ksig  -- Already in tc's kind
@@ -4738,18 +4755,25 @@ tcDataDefn err_ctxt roles_info tc_name
                    ; res_kind       <- zonkTcTypeToTypeX   res_kind
                    ; return (kind, bndrs, stupid_theta, res_kind) }
 
+       ; coind_env <- readTcRef (tcg_coinductive tcg_env)
+       ; let fixpoint = case lookupNameEnv coind_env tc_name of
+               Just _ | DataTypeCons False _ <- cons -> CoinductiveData
+               _                                     -> InductiveData
+
        ; tycon <- fixM $ \ rec_tycon -> do
              { data_cons <- tcConDecls DDataType rec_tycon tc_bndrs res_kind cons
              ; tc_rhs    <- mk_tc_rhs hsc_src rec_tycon data_cons
              ; tc_rep_nm <- newTyConRepName tc_name
-             ; return (mkAlgTyCon tc_name kind
-                                  bndrs nb_eta
-                                  res_kind
-                                  (roles_info tc_name)
-                                  (fmap (typeCheckCType . unLoc) cType)
-                                  stupid_theta tc_rhs
-                                  (VanillaAlgTyCon tc_rep_nm)
-                                  gadt_syntax)
+             ; return (mkAlgTyConWithSizeInfo tc_name kind
+                                              bndrs nb_eta
+                                              res_kind
+                                              (roles_info tc_name)
+                                              (fmap (typeCheckCType . unLoc) cType)
+                                              stupid_theta tc_rhs
+                                              (VanillaAlgTyCon tc_rep_nm)
+                                              gadt_syntax
+                                              fixpoint
+                                              (size_vars_info tc_name))
          }
 
        ; let scoped_tvs = mkTyVarNamePairs (binderVars tc_bndrs)
@@ -8366,6 +8390,162 @@ illegalRoleAnnotDecl (L loc role)
   = setErrCtxt [] $
     setSrcSpanA loc $
     addErrTc $ TcRnIllegalRoleAnnotation role
+
+-- | Validate pending @{-# COINDUCTIVE T #-}@ pragmas for the current
+-- declaration group: reject non-data targets, enforce strict positivity, and
+-- reject strict recursive constructor fields (including under @-XStrictData@
+-- without explicit @~@).
+-- See Note [Coinductive datatypes and future SizedTypes] in GHC.Tc.Gen.Totality.
+checkCoinductiveDatatypes :: [TyClGroup GhcRn] -> TcM ()
+checkCoinductiveDatatypes tycl_groups = do
+  tcg_env <- getGblEnv
+  coind_env <- readTcRef (tcg_coinductive tcg_env)
+  unless (isEmptyNameEnv coind_env) $ do
+    checked <- readTcRef (tcg_coinductive_checked tcg_env)
+    let pending = List.sortBy
+          (\(n1, sp1) (n2, sp2) -> compareSpanAndName sp1 n1 sp2 n2)
+          [ (nm, sp)
+          | (nm, sp) <- nonDetNameEnvElts coind_env
+          , not (nm `elemNameSet` checked)
+          ]
+    unless (null pending) $ do
+      updTcRef (tcg_coinductive_checked tcg_env)
+        (\s -> extendNameSetList s (map fst pending))
+      let group_tc_names = mkNameSet
+            [ tcdName (unLoc d) | d <- tyClGroupTyClDecls tycl_groups ]
+          type_env = tcg_type_env tcg_env
+          classifyOne (nm, prag_sp) = case lookupTypeEnv type_env nm of
+            Just (ATyCon tc)
+              | isClassTyCon tc -> do
+                  addErrAt prag_sp (TcRnIllegalCoinductivePragma nm CoinductiveOnClass)
+                  pure Nothing
+              | isTypeSynonymTyCon tc -> do
+                  addErrAt prag_sp (TcRnIllegalCoinductivePragma nm CoinductiveOnSynonym)
+                  pure Nothing
+              | isFamilyTyCon tc -> do
+                  addErrAt prag_sp (TcRnIllegalCoinductivePragma nm CoinductiveOnFamily)
+                  pure Nothing
+              | isNewTyCon tc -> do
+                  addErrAt prag_sp (TcRnIllegalCoinductivePragma nm CoinductiveOnNewtype)
+                  pure Nothing
+              | isTypeDataTyCon tc -> do
+                  addErrAt prag_sp (TcRnIllegalCoinductivePragma nm CoinductiveOnTypeData)
+                  pure Nothing
+              | not (nm `elemNameSet` group_tc_names) -> do
+                  addErrAt prag_sp (TcRnIllegalCoinductivePragma nm CoinductiveNotInSameGroup)
+                  pure Nothing
+              | isCoinductiveTyCon tc -> pure (Just tc)
+              | otherwise -> do
+                  addErrAt prag_sp (TcRnIllegalCoinductivePragma nm CoinductiveNotLocal)
+                  pure Nothing
+            _ -> do
+              addErrAt prag_sp (TcRnIllegalCoinductivePragma nm CoinductiveNotInSameGroup)
+              pure Nothing
+      valid_coind_tcs <- catMaybes <$> mapM classifyOne pending
+      unless (null valid_coind_tcs) $ do
+        fam_envs <- tcGetFamInstEnvs
+        let this_mod = tcg_semantic_mod tcg_env
+            pos_env = defaultPosFamEnv
+              { pfe_resolve = \tc -> case lookupTypeEnv type_env (tyConName tc) of
+                  Just (ATyCon tc') -> tc'
+                  _                 -> tc
+              }
+            local_tcs =
+              [ tc
+              | tc <- tcg_tcs tcg_env
+              , isAlgDataTyCon tc
+              , nameModule_maybe (tyConName tc) == Just this_mod
+              ]
+            non_pos_set = mkNameSet
+              (map tyConName (findNonPositiveDatatypes pos_env fam_envs this_mod emptyNameSet (tcg_tcs tcg_env)))
+            fam_cache = mkFamReachCache pos_env fam_envs local_tcs
+            scc_env = computeDatatypeSccs fam_cache fam_envs local_tcs
+        forM_ valid_coind_tcs $ \tc -> do
+          let tc_nm = tyConName tc
+          when (tc_nm `elemNameSet` non_pos_set) $
+            addErrAt (nameSrcSpan tc_nm) (TcRnNonPositiveCoinductiveDatatype tc_nm)
+          forM_ (coinductiveStrictRecFields pos_env fam_cache fam_envs scc_env tc) $
+            \(dc, idx, field_ty) ->
+              addErrAt (nameSrcSpan (dataConName dc))
+                (TcRnStrictCoinductiveField tc_nm dc idx field_ty)
+
+-- | Validate all local sized datatype declarations in the current declaration
+-- group: require @-XSizedTypes@, uniform size parameters, strict positivity,
+-- polarized size variance, and strictly decreasing recursive occurrences.
+-- See Note [Polarized size variance] in GHC.Core.Size.
+checkSizedDatatypes :: [TyClGroup GhcRn] -> TcM ()
+checkSizedDatatypes tycl_groups = do
+  tcg_env <- getGblEnv
+  let type_env = tcg_type_env tcg_env
+      group_tc_names =
+        [ tcdName (unLoc d) | d <- tyClGroupTyClDecls tycl_groups ]
+      sized_tcs = List.sortBy
+        (\a b -> compareSpanAndName (nameSrcSpan (tyConName a)) (tyConName a)
+                                    (nameSrcSpan (tyConName b)) (tyConName b))
+        [ tc
+        | nm <- group_tc_names
+        , Just (ATyCon tc) <- [lookupTypeEnv type_env nm]
+        , isAlgTyCon tc
+        , not (isClassTyCon tc)
+        , not (isWiredInName (tyConName tc))
+        , any (isAnySizeKind . tyVarKind) (tyConTyVars tc)
+        ]
+  unless (null sized_tcs) $ do
+    sized_enabled <- xoptM LangExt.SizedTypes
+    unless sized_enabled $
+      forM_ sized_tcs $ \tc ->
+        addErrAt (nameSrcSpan (tyConName tc)) (TcRnSizedTypesDisabled (tyConName tc))
+    fam_envs <- tcGetFamInstEnvs
+    let this_mod = tcg_semantic_mod tcg_env
+        pos_env = defaultPosFamEnv
+          { pfe_resolve = \tc -> case lookupTypeEnv type_env (tyConName tc) of
+              Just (ATyCon tc') -> tc'
+              _                 -> tc
+          }
+        local_tcs =
+          [ tc
+          | tc <- tcg_tcs tcg_env
+          , isAlgDataTyCon tc
+          , nameModule_maybe (tyConName tc) == Just this_mod
+          ]
+        non_pos_set = mkNameSet
+          (map tyConName (findNonPositiveDatatypes pos_env fam_envs this_mod emptyNameSet (tcg_tcs tcg_env)))
+        fam_cache = mkFamReachCache pos_env fam_envs local_tcs
+        scc_env = computeDatatypeSccs fam_cache fam_envs local_tcs
+    forM_ sized_tcs $ \tc -> do
+      let tc_nm = tyConName tc
+          fixpoint = tyConFixpoint tc
+          svs = tyConSizeVariances tc
+      -- 1. Uniform size parameters
+      unless (isAbstractTyCon tc) $
+        forM_ (tyConDataCons tc) $ \dc -> do
+          let (_, _, eq_spec, theta, _, _) = dataConFullSig dc
+              bad_eq_spec = any (\s -> isAnySizeKind (tyVarKind (eqSpecTyVar s))) eq_spec
+              bad_theta_eq = any is_size_eq_pred theta
+          when (bad_eq_spec || bad_theta_eq) $
+            addErrAt (nameSrcSpan (dataConName dc)) (TcRnNonUniformSizeParam tc_nm dc)
+      -- 2. Strict positivity (coinductive datatypes are already reported above)
+      when (not (isCoinductiveTyCon tc) && tc_nm `elemNameSet` non_pos_set) $
+        addErrAt (nameSrcSpan tc_nm) (TcRnNonPositiveSizedDatatype tc_nm)
+      -- 3. Polarized size variance
+      forM_ (zip (tyConTyVars tc) svs) $ \(tv, sv) ->
+        when (isAnySizeKind (tyVarKind tv)) $ do
+          let ok_var = case fixpoint of
+                InductiveData   -> sv == SizeCovariant || sv == SizeIrrelevant
+                CoinductiveData -> sv == SizeContravariant || sv == SizeIrrelevant
+          unless ok_var $
+            addErrAt (nameSrcSpan tc_nm) (TcRnInvalidSizeVariance tc_nm tv fixpoint sv)
+      -- 4. Recursive size decrease (and coinductive guard)
+      unless (isAbstractTyCon tc) $ do
+        let scc_names =
+              maybe (unitNameSet tc_nm) snd (lookupNameEnv scc_env tc_nm)
+        forM_ (checkSizedDatatypeRecDecrease fam_envs scc_names tc) $ \(dc, bad_ty) ->
+          addErrAt (nameSrcSpan (dataConName dc))
+            (TcRnNonDecreasingSizedRec tc_nm dc (isCoinductiveTyCon tc) bad_ty)
+  where
+    is_size_eq_pred p = case classifyPredType p of
+      EqPred _ t1 t2 -> isAnySizeKind (typeKind t1) || isAnySizeKind (typeKind t2)
+      _              -> False
 
 addTyConCtxt :: TyCon -> TcM a -> TcM a
 addTyConCtxt tc = addErrCtxt (TyConDeclCtxt name flav)

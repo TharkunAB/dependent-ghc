@@ -2586,7 +2586,7 @@ reifyDataCon isGadtDataCon tys dc
     to_invis_bndrs = traverse $ \(Bndr tv vis) ->
       case vis of
         Invisible spec -> Just (Bndr tv spec)
-        Required -> Nothing
+        _ -> Nothing
 
     subst_tv_binders subst tv_bndrs =
       let tvs            = binderVars tv_bndrs
@@ -3273,6 +3273,8 @@ reifyTypeInScopeWith _ scope ty@(TermVarTy v)
   , isNativeNamedOpaqueValueId v || isNativeNamedOpaqueFunctionId v
   = pure (TH.VarT (reifyName v))
   | otherwise = noTH RetainedRuntimeIndex ty
+reifyTypeInScopeWith _ _ ty@(DepFunTy vis _ _)
+  | depFunTermMode vis == LogicalMode = noTH LogicalBinder ty
 reifyTypeInScopeWith mode scope (DepFunTy vis v body)
   = do { mult'   <- reifyKindWithScope scope (idMult v)
        ; domain' <- reifyTypeInScopeWith (reifyModeArg mode) scope (idType v)
@@ -3285,14 +3287,16 @@ reifyTypeInScopeWith mode scope (DepFunTy vis v body)
       | otherwise = Just TH.SpecifiedSpec
 reifyTypeInScopeWith _ _ ty@ExistsTy{} = noTH FirstClassExistential ty
 reifyTypeInScopeWith mode scope ty0@(ForAllTy ma (Bndr tv argf) body)
+  | forAllTermMode argf == LogicalMode
+  = noTH LogicalBinder ty0
   | not (reifyModePreservesExplicit mode)
   , ma `eqType` reifyModeDefaultMa mode
   = case argf of
-      Required -> do
+      RequiredForAll _ -> do
         { tvs <- reifyTyVarBndrsWith (reifyKindWithScope scope) [Bndr tv ()]
         ; body' <- reifyTypeInScopeWith mode scope body
         ; pure (TH.ForallVisT tvs body') }
-      Invisible _ -> do
+      InvisibleForAll _ _ -> do
         { let (invis_bndrs, after_foralls) = split_default_invis ty0
               (cxt, dicts, tau) = case mode of
                 ReifyTypeMode _ -> splitReifyPhi after_foralls
@@ -3306,9 +3310,9 @@ reifyTypeInScopeWith mode scope ty0@(ForAllTy ma (Bndr tv argf) body)
   = do { ma' <- reifyTypeWithScope scope ma
        ; body' <- reifyTypeInScopeWith mode scope body
        ; group <- case argf of
-           Required -> do { tvs <- reifyTyVarBndrsWith (reifyKindWithScope scope) [Bndr tv ()]
+           RequiredForAll _ -> do { tvs <- reifyTyVarBndrsWith (reifyKindWithScope scope) [Bndr tv ()]
                           ; pure (TH.ForallVisT tvs body') }
-           Invisible spec -> do
+           InvisibleForAll _ spec -> do
              { tvs <- reifyTyVarBndrsWith (reifyKindWithScope scope) [Bndr tv spec]
              ; pure (TH.ForallT tvs [] body') }
        ; pure (TH.ForallMatchT ma' group) }
@@ -3343,6 +3347,7 @@ reifyTypeInScopeWith mode scope ty@AppTy{}     = do
       filterByList (map isVisibleForAllTyFlag $ appTyForAllTyFlags ty_head ty_args)
                    ty_args
 -- Explicit metadata preserves non-default arrows while standard arrows reify to ArrowT/MulArrowT.
+reifyTypeInScopeWith _ _ ty@(FunTy { ft_af = FTF_Logical }) = noTH LogicalBinder ty
 reifyTypeInScopeWith mode scope (FunTy { ft_af = FTF_T_T, ft_ma = ma, ft_mult = mult, ft_arg = arg, ft_res = res })
   | not (reifyModePreservesExplicit mode)
   , ma `eqType` reifyModeDefaultMa mode
@@ -3554,7 +3559,7 @@ reifyPatSynType patsyn
       | otherwise = False
 
     to_invis_bndr (Bndr tv (Invisible spec)) = Just (Bndr tv spec)
-    to_invis_bndr (Bndr _  Required)         = Nothing
+    to_invis_bndr _                           = Nothing
 
     reify_group :: Bool -> [TyVarBinder] -> TH.Cxt -> TH.Type -> TcM TH.Type
     reify_group is_univ tvbs cxt body
@@ -3604,16 +3609,22 @@ instance ReifyFlag Specificity TH.Specificity where
     reifyFlag InferredSpec  = TH.InferredSpec
 
 instance ReifyFlag TyConBndrVis (Maybe TH.BndrVis) where
-    reifyFlag AnonTCB              = Just TH.BndrReq
-    reifyFlag (NamedTCB Required)  = Just TH.BndrReq
-    reifyFlag (NamedTCB (Invisible _)) =
+    reifyFlag AnonTCB = Just TH.BndrReq
+    reifyFlag (NamedTCB (RequiredForAll _)) = Just TH.BndrReq
+    reifyFlag (NamedTCB (InvisibleForAll _ _)) =
       Nothing -- See Note [Reifying invisible type variable binders] and #22828.
 
 -- Currently does not return invisible type variable binders (@k-binders).
 -- See Note [Reifying invisible type variable binders] and #22828.
 reifyTyConBinders :: TyCon -> TcM [TH.TyVarBndr TH.BndrVis]
-reifyTyConBinders tc = fmap (mapMaybe get_bndr) (reifyTyVarBndrs (tyConBinders tc))
+reifyTyConBinders tc
+  | any logical bndrs = noTH LogicalBinder (tyConKind tc)
+  | otherwise = fmap (mapMaybe get_bndr) (reifyTyVarBndrs bndrs)
   where
+    bndrs = tyConBinders tc
+    logical (Bndr _ (NamedTCB flag)) = forAllTermMode flag == LogicalMode
+    logical _ = False
+
     get_bndr :: TH.TyVarBndr (Maybe flag) -> Maybe (TH.TyVarBndr flag)
     get_bndr = sequenceA
 
@@ -3667,6 +3678,7 @@ reifyTyVarsToMaybe tys = Just <$> reifyTyVars tys
 
 reify_tc_app_with :: ReifyMode -> ReifyScope -> TyCon -> [Type.Type] -> TcM TH.Type
 reify_tc_app_with mode scope tc tys
+  | tc `hasKey` logicalFunTyConKey = noTH LogicalBinder (TyCoRep.TyConApp tc tys)
   | tc `hasKey` fUNTyConKey
   , ma : _ <- tys
   = do { ma' <- reifyTypeWithScope scope ma

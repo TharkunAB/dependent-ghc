@@ -71,7 +71,8 @@ import GHC.Tc.Utils.Monad (TcM, getGblEnv, getTopEnv, initIfaceLcl, initIfaceTcR
 import GHC.Tc.Utils.TcType (TcTyVarDetails(SkolemTv), isMetaTyVar, isTyFamFree, noFreeVarsOfType, tcEqType, tcSplitDFunTy, tcSplitSigmaTy)
 import GHC.Tc.Zonk.TcType (zonkCo, zonkTcType)
 import GHC.Types.Basic (IntWithInf, mkIntWithInf)
-import GHC.Types.Id (Id, idName, idType, isClassOpId_maybe, isWithheldBodyId, mkSysLocal, realIdUnfolding, sourceTableId_maybe)
+import GHC.Types.Id (Id, idInlinePragma, idName, idType, isClassOpId_maybe, isWithheldBodyId, mkSysLocal, realIdUnfolding, sourceTableId_maybe)
+import GHC.Types.InlinePragma (isOpaquePragma)
 import GHC.Types.Id.Make (mkDictSelRhs)
 import GHC.Types.Name (Name, getOccName, getOccString, isBuiltInSyntax, isExternalName, nameModule_maybe,
                        nameOccName, sourceTableTermOcc, stableNameCmp)
@@ -81,7 +82,7 @@ import GHC.Types.Name.Reader (gre_imp, isLocalGRE, is_decl, is_isboot, lookupGRE
 import GHC.Types.Name.Set (NameSet, emptyNameSet, isEmptyNameSet, mkNameSet, nameSetElemsStable,
                            unionNameSet, unitNameSet)
 import GHC.Types.SourceFile (isHsBootOrSig)
-import GHC.Types.Var (TyVar, Var, ForAllTyFlag(Invisible), VarBndr(..), isGlobalId, isTcTyVar, isTyVar,
+import GHC.Types.Var (TyVar, Var, TerminationMode(ProgrammaticMode), ForAllTyFlag(Invisible), VarBndr(..), isGlobalId, isTcTyVar, isTyVar,
                       tcTyVarDetails, tyVarKind, varName, varType)
 import GHC.Types.Var.Env (VarEnv, emptyVarEnv, extendVarEnv, lookupVarEnv, mkInScopeSet)
 import GHC.Types.Var.Set (VarSet, unionVarSet)
@@ -744,6 +745,7 @@ readOpenDefinition identifier = do
                   && isGlobalId identifier
                   && nameModule_maybe (idName identifier) /= Just this_mod
   if isWithheldBodyId identifier
+     || isOpaquePragma (idInlinePragma identifier)
      || maybe False (isImportedTableWithoutEquations this_mod) (sourceTableId_maybe identifier)
     then pure (Left MissingTemplate)
     else do
@@ -790,6 +792,7 @@ readOpenDefinitionUncached identifier = do
                    pure $ if sameTemplateType (exprType body) (idType identifier)
                             then Just body else Nothing
       case info of
+        Left MissingTemplate -> pure (Left MissingTemplate)
         Left failure -> do
           fb <- fallback
           pure $ case fb of
@@ -806,7 +809,7 @@ readOpenDefinitionUncached identifier = do
           , [IfDFunUnfold bs ops] <- [df | HsUnfold _ df@IfDFunUnfold{} <- items]
           , let (_, _, cls, _) = tcSplitDFunTy (idType identifier)
                 con_name       = idName (dataConWrapId (classDataCon cls))
-                iface_rhs      = foldr (\b e -> IfaceLam (b, IfaceNoOneShot) e)
+                iface_rhs      = foldr (\b e -> IfaceLam (b, IfaceNoOneShot, ProgrammaticMode) e)
                                        (foldl' IfaceApp (IfaceExt con_name) ops) bs -> do
               body <- readOpenIfaceExpr mod (tcIfaceExpr iface_rhs)
               pure $ if sameTemplateType (exprType body) (idType identifier)
@@ -857,6 +860,7 @@ readOpenIdInfo identifier = do
   let requested = idName identifier
       this_mod = tcg_semantic_mod tcgEnv
   if isWithheldBodyId identifier
+     || isOpaquePragma (idInlinePragma identifier)
      || maybe False (isImportedTableWithoutEquations this_mod) (sourceTableId_maybe identifier)
     then pure (Left MissingTemplate)
     else case nameModule_maybe requested of
@@ -893,7 +897,8 @@ readOpenIdInfo identifier = do
               Right (iface, decl_env) ->
                 case lookupNameEnv decl_env requested of
                   Just [(dets, info)]
-                    | not (is_withheld_dets dets) -> pure (Right (iface, info))
+                    | not (is_withheld_dets dets)
+                    , not (any is_opaque_item info) -> pure (Right (iface, info))
                   _ -> pure (Left MissingTemplate)
       _ -> pure (Left UnavailableModule)
   where
@@ -906,6 +911,8 @@ readOpenIdInfo identifier = do
     is_withheld_dets IfWithheldBodyId           = True
     is_withheld_dets (IfUninterpTableId _ True) = True
     is_withheld_dets _                          = False
+    is_opaque_item (HsInline prag) = isOpaquePragma prag
+    is_opaque_item _               = False
     isBootImport env installed =
       case lookupInstalledModuleEnv (imp_boot_mods (tcg_imports env)) installed of
         Just dep -> gwib_isBoot dep == IsBoot

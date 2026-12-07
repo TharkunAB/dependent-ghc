@@ -10,7 +10,7 @@
 module GHC.Rename.HsType (
         -- Type related stuff
         rnHsType, rnLHsType, rnLHsTypes, rnLHsGadtSuffix, rnContext, rnMaybeContext,
-        rnModifier, rnModifierWith,
+        rnModifier, rnModifierWith, rnModifierPrintsAs,
         rnModifierContext, rnModifiersContext, rnModifiersContextAndWarn,
         rnLHsKind, rnLHsTypeArgs,
         rnHsSigType, rnHsWcType, rnHsTypeApp, rnHsModifiedFunArrWith,
@@ -90,7 +90,7 @@ import GHC.Types.Basic  ( TypeOrKind(..) )
 
 import GHC.Builtin( mkUnboundName, isUnboundName )
 import GHC.Builtin.KnownKeys
-import GHC.Builtin.Modules (mkGhcInternalModule)
+import GHC.Builtin.Modules (gHC_TYPES, mkGhcInternalModule)
 import GHC.Builtin.KnownOccs
 import GHC.Builtin.WiredIn.Types
   ( falseDataConName, listTyConName, oneDataConName, trueDataConName
@@ -426,7 +426,7 @@ rnRetainedSigTypeWith env (L loc (HsFunTy x mult arg res))
   = setSrcSpanA loc $
     do { (arg', arg_fvs) <- rnRetainedSigTypeWith field_env arg
        ; (res', res_fvs) <- rnRetainedSigTypeWith env res
-       ; (mult', mult_fvs) <- rnHsModifiedFunArrWith (rnModifier field_env) mult
+       ; (mult', mult_fvs) <- rnHsModifiedFunArrWith (rnPiModifier field_env) mult
        ; pure (L loc (HsFunTy x mult' arg' res'),
                plusFNs [arg_fvs, res_fvs, mult_fvs]) }
   where
@@ -470,7 +470,7 @@ rnRetainedTelescope env rn_body bndrs body
         in case bndr of
           HsTvb xb () (HsBndrVar _ (L lv rdr)) _
             | Just term_rdr <- retained_binder rdr ->
-            do { (mods', mod_fvs) <- mapFvRn (rnModifier env) mods
+            do { (mods', mod_fvs) <- mapFvRn (rnPiModifier env) mods
                ; (mb_kind', domain_fvs) <- rn_bndr_kind raw_kind
                ; name <- newLocalBndrRn (L lv term_rdr)
                ; let occ = setOccNameSpace tvName (rdrNameOcc rdr)
@@ -482,7 +482,7 @@ rnRetainedTelescope env rn_body bndrs body
                           bind_bndrs env' rest }
                ; pure ((bndr' : rest', body'), plusFNs [mod_fvs, domain_fvs, body_fvs]) }
           HsTvb xb () (HsBndrWildCard hk) _ ->
-            do { (mods', mod_fvs) <- mapFvRn (rnModifier env) mods
+            do { (mods', mod_fvs) <- mapFvRn (rnPiModifier env) mods
                ; (mb_kind', domain_fvs) <- rn_bndr_kind raw_kind
                ; let bndr' = L lb (rebuildForEachBndr lb xb (HsBndrWildCard hk) mods' mb_kind')
                ; ((rest', body'), body_fvs) <- bind_bndrs env rest
@@ -506,16 +506,15 @@ rnRetainedTelescope env rn_body bndrs body
       | otherwise
       = Nothing
 
--- | Test whether an invisible @foreach@ binder annotation was written in braces @{...}@.
 -- | Rebuild a @foreach@ binder with optional renamed multiplicity modifiers.
 rebuildForEachBndr
   :: SrcSpanAnnA
-  -> AnnTyVarBndr
+  -> AnnTyVarBndr 'Parsed
   -> HsBndrVar GhcRn
   -> [LHsModifier GhcRn]
   -> HsBndrKind GhcRn
   -> HsTyVarBndr () GhcRn
-rebuildForEachBndr lb xb = mkHsForEachBndr noExtField lb xb spec
+rebuildForEachBndr lb xb = mkHsForEachBndr noExtField lb (xb { atv_modifiers = [] }) spec
   where
     spec | isInferredForEachAnn xb = InferredSpec
          | otherwise               = SpecifiedSpec
@@ -937,7 +936,7 @@ rnModifierWith :: (mPs -> Maybe mRn)
                -> (mPs -> RnM (mRn, FreeNames))
                -> LHsModifierOf mPs GhcPs
                -> RnM (LHsModifierOf mRn GhcRn, FreeNames)
-rnModifierWith acceptLiteral1 rn (L l (HsModifier _ ty)) = do
+rnModifierWith acceptLiteral1 rn (L l (HsModifier tok ty)) = do
   -- If we see a %1 modifier, and have LinearTypes enabled, treat it the same as
   -- %One. Only %1 counts, not e.g. %01. See #18888. With NoLinearTypes, it's
   -- not special and means the same as %(1 :: Nat), but we still mark it
@@ -951,7 +950,13 @@ rnModifierWith acceptLiteral1 rn (L l (HsModifier _ ty)) = do
           return (L l (HsModifier ModifierPrintsAs1 ty'), fns)
     Nothing -> do
       (ty', fns) <- rn ty
-      return (L l (HsModifier ModifierPrintsAsSelf ty'), fns)
+      return (L l (HsModifier (rnModifierPrintsAs tok) ty'), fns)
+
+-- | Preserve whether the parser supplied a percent token.
+-- See Note [Termination modifiers after quotation] in GHC.Tc.Gen.HsType.
+rnModifierPrintsAs :: EpToken "%" -> ModifierPrintsAs
+rnModifierPrintsAs (EpTok (EpaSpan UnhelpfulSpan{})) = ModifierPrintsAsGenerated
+rnModifierPrintsAs _ = ModifierPrintsAsSelf
 
 rnModifier :: RnTyKiEnv -> LHsModifier GhcPs -> RnM (LHsModifier GhcRn, FreeNames)
 rnModifier env =
@@ -965,6 +970,43 @@ rnModifier env =
       _ -> False
     oneType = noLocA $ HsTyVar noAnn NotPromoted $ noLocA $ noUserRdr oneDataConName
 
+-- | In an arrow or binder, try the default mode names after scope
+-- lookup. See Note [Unqualified termination modifiers].
+rnPiModifier :: RnTyKiEnv -> LHsModifier GhcPs -> RnM (LHsModifier GhcRn, FreeNames)
+rnPiModifier env mod@(L loc (HsModifier tok (L ty_loc (HsTyVar _ NotPromoted (L name_loc rdr)))))
+  | Unqual occ <- rdr
+  , Just mode_occ <- case unpackFS (occNameFS occ) of
+      "L" -> Just (mkTcOcc "Logical")
+      "P" -> Just (mkTcOcc "Programmatic")
+      _   -> Nothing
+  = do { mode_names <- xoptM LangExt.LogicalTypes <||> xoptM LangExt.DependentTypes
+       ; modifiers <- xoptM LangExt.Modifiers
+       ; if not (mode_names && modifiers) then rnModifier env mod else do
+       { local <- getLocalRdrEnv
+       ; global <- getGlobalRdrEnv
+       ; this_mod <- getModule
+       ; let in_scope name = isJust (lookupLocalRdrEnv local name)
+                          || not (null (lookupGRE global (LookupRdrName name (RelevantGREsFOS WantNormal))))
+       ; if this_mod == gHC_TYPES || in_scope rdr || maybe False in_scope (demoteRdrNameTcCls rdr)
+         then rnModifier env mod
+         else do { name <- lookupOrig gHC_TYPES mode_occ
+                 ; let ty = L ty_loc (HsTyVar noAnn NotPromoted (L name_loc (WithUserRdr rdr name)))
+                 ; pure (L loc (HsModifier (rnModifierPrintsAs tok) ty), unitFN name) } } }
+rnPiModifier env mod = rnModifier env mod
+
+{- Note [Unqualified termination modifiers]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Only a bare, unqualified %L or %P can use the fallback. Scoped type names
+and data constructors take precedence. Check for candidates without
+recording a use or handling ambiguity here. Ordinary renaming does both.
+Resolve the index in the wired-in ghc-internal unit. Skip the fallback
+when compiling its defining module. The public aliases in base can also
+be used with an ordinary explicit import.
+
+The fallback also resolves these annotations under DependentTypes alone.
+This lets the typechecker diagnose the missing LogicalTypes extension.
+-}
+
 rnModifierAndWarn :: RnTyKiEnv -> LHsModifier GhcPs -> RnM (LHsModifier GhcRn, FreeNames)
 rnModifierAndWarn env mod = do
   (mod', fns) <- rnModifier env mod
@@ -972,7 +1014,7 @@ rnModifierAndWarn env mod = do
   let (L _ mod''@(HsModifier modPrintsAs _)) = mod'
       suggestLinear = case modPrintsAs of
         ModifierPrintsAs1 -> SuggestLinear
-        ModifierPrintsAsSelf -> DontSuggestLinear
+        _ -> DontSuggestLinear
   diagnosticTc warn_unrecognised $ TcRnUnrecognisedModifier mod'' suggestLinear
   return (mod', fns)
 
@@ -1134,7 +1176,7 @@ rnHsTyKi env (HsFunTy u mult ty1 ty2)
   | otherwise
   = do { (ty1', fvs1) <- rnLHsTyKi field_env ty1
        ; (ty2', fvs2) <- rnLHsTyKi env ty2
-       ; (mult', w_fvs) <- rnHsModifiedFunArrWith (rnModifier field_env) mult
+       ; (mult', w_fvs) <- rnHsModifiedFunArrWith (rnPiModifier field_env) mult
        ; return (HsFunTy u mult' ty1' ty2'
                 , plusFNs [fvs1, fvs2, w_fvs]) }
   where
@@ -1426,7 +1468,7 @@ rnTypeLambda
   :: RnTyKiEnv -> [LHsTyVarBndr () GhcPs] -> RnM (LHsType GhcRn, FreeNames)
   -> RnM (HsType GhcRn, FreeNames)
 rnTypeLambda env binders rename_body = do
-  enabled <- xoptM LangExt.DependentTypes
+  enabled <- xoptM LangExt.DependentTypes <||> xoptM LangExt.SizedTypes
   unless enabled $ failWithTc TcRnTypeLambdaDisabled
   when (isRnKindLevel env || null binders) $ failWithTc TcRnTypeLambdaContext
   level <- getThLevel
@@ -1860,6 +1902,7 @@ freeLocalTyVarsInOrder bound0 root = dedup emptyNameSet (go bound0 root)
 
     go_tvbs bound [] body = go bound body
     go_tvbs bound (L _ b : bs) body =
+      concat [ go bound ty | L _ (HsModifier _ ty) <- atv_modifiers (tvb_ext b) ] ++
       go_bkind bound (tvb_kind b) ++
       go_tvbs (maybe bound (extendNameSet bound) (hsTyVarName b)) bs body
 
@@ -1928,6 +1971,7 @@ collectFreeCaseRdrs root = go [] (noLocA root)
 
     go_tvbs bound [] body = go bound body
     go_tvbs bound (L _ b : bs) body =
+      concat [ go bound ty | L _ (HsModifier _ ty) <- atv_modifiers (tvb_ext b) ] ++
       (case tvb_kind b of { HsBndrKind _ k -> go bound k; _ -> [] }) ++
       go_tvbs (maybe bound (: bound) (hsTyVarName b)) bs body
 
@@ -2806,11 +2850,13 @@ bindLHsTyVarBndr :: HsDocContext
                  -> LHsTyVarBndr flag GhcPs
                  -> (LHsTyVarBndr flag GhcRn -> RnM (b, FreeNames))
                  -> RnM (b, FreeNames)
-bindLHsTyVarBndr doc mb_assoc (L loc (HsTvb x fl bvar kind)) thing_inside
-  = do { (kind', fvs1) <- rnHsBndrKind doc kind
-       ; (b, fvs2) <- bindHsBndrVar mb_assoc bvar $ \bvar' ->
-            thing_inside (L loc (HsTvb x fl bvar' kind'))
-       ; return (b, fvs1 `plusFN` fvs2) }
+bindLHsTyVarBndr doc mb_assoc (L loc (HsTvb ann fl bvar kind)) thing_inside
+  = do { (mods', mod_fvs) <-
+           mapFvRn (rnPiModifier (mkTyKiEnv doc KindLevel RnTypeBody)) (atv_modifiers ann)
+       ; (kind', kind_fvs) <- rnHsBndrKind doc kind
+       ; (b, body_fvs) <- bindHsBndrVar mb_assoc bvar $ \bvar' ->
+            thing_inside (L loc (HsTvb (ann { atv_modifiers = mods' }) fl bvar' kind'))
+       ; return (b, plusFNs [mod_fvs, kind_fvs, body_fvs]) }
 
 bindHsBndrVar :: Maybe a   -- associated class
               -> HsBndrVar GhcPs
@@ -3839,8 +3885,8 @@ extractHsTyRdrTyVarsKindVars (L _ ty) =
 extractHsTysRdrTyVars :: [LHsType GhcPs] -> FreeKiTyVars -> FreeKiTyVars
 extractHsTysRdrTyVars tys = extract_ltys tys
 
--- Returns the free kind variables of any explicitly-kinded binders, returning
--- variable occurrences in left-to-right order.
+-- Returns free variables from binder modifiers and kind annotations in
+-- left-to-right order.
 -- See Note [Ordering of implicit variables].
 -- NB: Does /not/ delete the binders themselves.
 --     E.g. given  [k1, a:k1, b:k2]
@@ -4048,15 +4094,18 @@ extract_hs_tv_bndrs tv_bndrs acc_vars body_vars = new_vars ++ acc_vars
     tv_bndr_rdrs = mapMaybe hsLTyVarLocName tv_bndrs
 
 extract_hs_tv_bndrs_kvs :: [LHsTyVarBndr flag GhcPs] -> FreeKiTyVars
--- Returns the free kind variables of any explicitly-kinded binders, returning
--- variable occurrences in left-to-right order.
+-- Returns free variables from binder modifiers and kind annotations in
+-- left-to-right order.
 -- See Note [Ordering of implicit variables].
 -- NB: Does /not/ delete the binders themselves.
 --     E.g. given  [k1, a:k1, b:k2]
 --          the function returns [k1,k2], even though k1 is bound here
-extract_hs_tv_bndrs_kvs tv_bndrs =
-    foldr extract_lty []
-          [k | L _ (HsTvb { tvb_kind = HsBndrKind _ k }) <- tv_bndrs]
+extract_hs_tv_bndrs_kvs = foldr extract_bndr []
+  where
+    extract_bndr (L _ (HsTvb ann _ _ bkind)) acc =
+      extract_hs_modifiers (atv_modifiers ann) $ case bkind of
+        HsBndrKind _ k -> extract_lty k acc
+        HsBndrNoKind _ -> acc
 
 extract_tv :: LocatedN RdrName -> FreeKiTyVars -> FreeKiTyVars
 extract_tv tv acc =

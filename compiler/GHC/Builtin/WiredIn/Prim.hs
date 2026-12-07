@@ -257,6 +257,7 @@ unexposedPrimTyCons
     , ctArrowTyCon  -- (=>)
     , ccArrowTyCon  -- (==>)
     , tcArrowTyCon  -- (-=>)
+    , logicalFunTyCon
     ]
 
 -- | Primitive 'TyCon's that are defined in, and exported from, GHC.Prim.
@@ -624,6 +625,7 @@ funTyFlagTyCon :: FunTyFlag -> TyCon
 -- `anonArgTyCon af` gets the TyCon that corresponds to the `FunTyFlag`
 -- But be careful: fUNTyCon has a different kind to the others!
 -- See Note [Function type constructors and FunTy]
+funTyFlagTyCon FTF_Logical = logicalFunTyCon
 funTyFlagTyCon FTF_T_T = fUNTyCon
 funTyFlagTyCon FTF_T_C = tcArrowTyCon
 funTyFlagTyCon FTF_C_T = ctArrowTyCon
@@ -635,7 +637,7 @@ isArrowTyCon :: TyCon -> Bool
 isArrowTyCon tc
   = assertPpr (not (isTypeSynonymTyCon tc)) (ppr tc)
     getUnique tc `elem`
-    [fUNTyConKey, ctArrowTyConKey, ccArrowTyConKey, tcArrowTyConKey]
+    [fUNTyConKey, logicalFunTyConKey, ctArrowTyConKey, ccArrowTyConKey, tcArrowTyConKey]
 
 fUNTyConName, ctArrowTyConName, ccArrowTyConName, tcArrowTyConName :: Name
 fUNTyConName     = mkPrimTc        (fsLit "FUN") fUNTyConKey       fUNTyCon
@@ -667,6 +669,24 @@ fUNTyCon = mkPrimTyCon fUNTyConName tc_bndrs liftedTypeKind tc_roles
                ++ mkTemplateAnonTyConBinders [ mk_TYPE_app runtimeRep1Ty
                                              , mk_TYPE_app runtimeRep2Ty ]
     tc_roles = [Nominal, Nominal, Nominal, Nominal, Representational, Representational]
+
+-- | The internal head of a logical value arrow.
+-- See Note [Logical function type constructor].
+logicalFunTyCon :: TyCon
+logicalFunTyCon = mkPrimTyCon name (tyConBinders fUNTyCon)
+                    (tyConResKind fUNTyCon) (tyConRoles fUNTyCon)
+  where
+    name = mkBuiltInPrimTc (fsLit "LogicalFUN") logicalFunTyConKey logicalFunTyCon
+
+{- Note [Logical function type constructor]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Generic application views expose a function type as a TyCon and its
+arguments. FUN has a fixed argument list that existing callers use.
+Give its logical counterpart a distinct internal head. Both heads accept
+the same matchability, multiplicity, representation and endpoint arguments.
+Reconstructing a saturated application can then recover the original mode
+from the head. This also distinguishes the heads in TypeMap keys.
+-}
 
 -- (=>) :: forall {rep1 :: RuntimeRep} {rep2 :: RuntimeRep}.
 --         CONSTRAINT rep1 -> TYPE rep2 -> Type

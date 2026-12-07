@@ -210,6 +210,8 @@ extensionName = \case
   LangExt.LinearTypes -> "LinearTypes"
   LangExt.RequiredTypeArguments -> "RequiredTypeArguments"    -- Visible forall (VDQ) in types of terms
   LangExt.DependentTypes -> "DependentTypes"
+  LangExt.SizedTypes -> "SizedTypes"
+  LangExt.LogicalTypes -> "LogicalTypes"
   LangExt.StandaloneDeriving -> "StandaloneDeriving"
   LangExt.DeriveDataTypeable -> "DeriveDataTypeable"
   LangExt.AutoDeriveTypeable -> "AutoDeriveTypeable"       -- Automatic derivation of Typeable
@@ -396,6 +398,7 @@ impliedXFlags
     , (LangExt.DependentTypes, On LangExt.Modifiers)
     , (LangExt.DependentTypes, On LangExt.RequiredTypeArguments)
     , (LangExt.DependentTypes, On LangExt.ExplicitNamespaces)
+    , (LangExt.LogicalTypes, On LangExt.Modifiers)
     , (LangExt.ClassMethodHeaders, On LangExt.RequiredTypeArguments)
   ]
 
@@ -920,6 +923,7 @@ data GeneralFlag
    | Opt_SuppressSourceEquations
    | Opt_WriteTotality
    | Opt_EraseTotalProofs
+   | Opt_CheckedNativeNatTransport
    deriving (Eq, Show, Enum)
 
 -- | The set of flags which affect optimisation for the purposes of
